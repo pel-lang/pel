@@ -1,0 +1,559 @@
+use crate::derive::*;
+use crate::syntax::{is_const, strip_app, term};
+use crate::Res;
+use pel_hol::term::{Kind, Name, Term, Type};
+use pel_hol::thm::Thm;
+use std::cell::Cell;
+use std::rc::Rc;
+
+#[derive(Default, Clone)]
+pub struct Match {
+    pub types: Vec<(Name, Type)>,
+    pub terms: Vec<(Term, Term)>,
+}
+
+impl Match {
+    pub fn get(&self, v: &Term) -> Option<&Term> {
+        self.terms.iter().find(|(x, _)| x == v).map(|p| &p.1)
+    }
+
+    fn bind(&mut self, v: &Term, t: Term) -> bool {
+        match self.get(v) {
+            Some(old) => *old == t,
+            None => {
+                self.terms.push((v.clone(), t));
+                true
+            }
+        }
+    }
+
+    pub fn instantiate(&self, th: &Thm) -> Res<Thm> {
+        let typed = match self.types.iter().all(|(n, t)| *t == Type::Var(n.clone())) {
+            true => th.clone(),
+            false => Thm::inst_type(&self.types, th)?,
+        };
+        let mut map = vec![];
+        for (v, t) in &self.terms {
+            let Kind::Var(n) = v.kind() else { return Err("bad match".into()) };
+            map.push((Term::var(n, v.ty().subst(&self.types))?, t.clone()));
+        }
+        Thm::inst(&map, &typed)
+    }
+}
+
+pub fn match_term(
+    pat: &Term,
+    t: &Term,
+    vars: &[Term],
+    locals: &mut Vec<(Term, Term)>,
+    m: &mut Match,
+) -> bool {
+    let outside = |t: &Term, locals: &[(Term, Term)]| !locals.iter().any(|(_, y)| t.has_free(y));
+    if let Kind::Var(_) = pat.kind() {
+        if let Some((_, y)) = locals.iter().find(|(x, _)| x == pat) {
+            return y == t;
+        }
+        if vars.contains(pat) {
+            return pat.ty().matches(t.ty(), &mut m.types) && outside(t, locals) && m.bind(pat, t.clone());
+        }
+        return pat == t;
+    }
+    if !locals.is_empty() {
+        let (head, args) = strip_app(pat);
+        let found: Option<Vec<Term>> = args
+            .iter()
+            .map(|a| locals.iter().find(|(x, _)| x == a).map(|p| p.1.clone()))
+            .collect();
+        if let (true, Some(found)) = (vars.contains(&head), found) {
+            let distinct = (0..found.len()).all(|i| !found[..i].contains(&found[i]));
+            if distinct && pat.ty().matches(t.ty(), &mut m.types) {
+                let lam = found.iter().rev().try_fold(t.clone(), |b, x| match b.kind() {
+                    Kind::App(f, y) if y == x && !f.has_free(x) => Ok(f.clone()),
+                    _ => Term::abs(x, &b),
+                });
+                return match lam {
+                    Ok(lam) => {
+                        head.ty().matches(lam.ty(), &mut m.types)
+                            && outside(&lam, locals)
+                            && m.bind(&head, lam)
+                    }
+                    Err(_) => false,
+                };
+            }
+        }
+    }
+    match (pat.kind(), t.kind()) {
+        (Kind::Const(a), Kind::Const(b)) => a == b && pat.ty().matches(t.ty(), &mut m.types),
+        (Kind::App(f, x), Kind::App(g, y)) => {
+            match_term(f, g, vars, locals, m) && match_term(x, y, vars, locals, m)
+        }
+        (Kind::Abs(..), Kind::Abs(..)) => {
+            let (Some((a, _)), Some((b, _))) = (pat.ty().dest_fun(), t.ty().dest_fun()) else {
+                return false;
+            };
+            if !a.matches(b, &mut m.types) {
+                return false;
+            }
+            let (Ok(x), Ok(y)) = (fresh("x", a), fresh("y", b)) else { return false };
+            let (Ok(p), Ok(q)) = (pat.open(&x), t.open(&y)) else { return false };
+            locals.push((x, y));
+            let ok = match_term(&p, &q, vars, locals, m);
+            locals.pop();
+            ok
+        }
+        _ => false,
+    }
+}
+
+pub struct Rule {
+    vars: Vec<Term>,
+    conds: usize,
+    lhs: Term,
+    head: Option<(Name, usize)>,
+    thm: Thm,
+    ordered: bool,
+}
+
+fn rules_into(th: &Thm, vars: Vec<Term>, conds: Vec<Term>, out: &mut Vec<Rc<Rule>>) -> Res<()> {
+    let c = th.concl().clone();
+    if let Some((x, _)) = open_quant("!", &c) {
+        let mut vars = vars;
+        vars.push(x.clone());
+        return rules_into(&spec(&x, th)?, vars, conds, out);
+    }
+    if dest_binary("/\\", &c).is_some() {
+        rules_into(&conjunct1(th)?, vars.clone(), conds.clone(), out)?;
+        return rules_into(&conjunct2(th)?, vars, conds, out);
+    }
+    if let Some((a, _)) = dest_binary("==>", &c) {
+        let mut conds = conds;
+        conds.push(a);
+        return rules_into(&undisch(th)?, vars, conds, out);
+    }
+    let usable = |l: &Term, r: &Term| {
+        let mut free = vec![];
+        l.free_vars(&mut free);
+        let covers = |t: &Term| vars.iter().all(|v| !t.has_free(v) || free.contains(v));
+        !vars.contains(l) && l != r && covers(r) && conds.iter().all(covers)
+    };
+    let eq = match c.dest_eq() {
+        Some((l, r)) if usable(l, r) && !occurs(l, r) => th.clone(),
+        Some((l, r)) if usable(r, l) && !occurs(r, l) => sym(th)?,
+        _ if is_const(&c, "T") => return Ok(()),
+        _ => match dest_unary("~", &c) {
+            Some(_) => eqf_intro(th)?,
+            None => eqt_intro(th)?,
+        },
+    };
+    let Some((l, r)) = eq.concl().dest_eq().map(|(l, r)| (l.clone(), r.clone())) else {
+        return Ok(());
+    };
+    if !usable(&l, &r) {
+        return Ok(());
+    }
+    let mut m = Match::default();
+    let ordered = match_term(&l, &r, &vars, &mut vec![], &mut m)
+        && m.terms.iter().all(|(_, t)| vars.contains(t));
+    if let (Some(a), false) = (dest_unary("~", &c), ordered) {
+        if let Some((x, y)) = a.dest_eq() {
+            let flipped = Thm::assume(&Term::eq(y, x)?)?;
+            let no = mp(&not_elim(th)?, &sym(&flipped)?)?;
+            let back = eqf_intro(&not_intro(&disch(flipped.concl(), &no)?)?)?;
+            push_rule(&back, &vars, &conds, false, out)?;
+        }
+    }
+    push_rule(&eq, &vars, &conds, ordered, out)
+}
+
+fn push_rule(eq: &Thm, vars: &[Term], conds: &[Term], ordered: bool, out: &mut Vec<Rc<Rule>>) -> Res<()> {
+    let (lhs, _) = eq.concl().dest_eq().ok_or("bad rewrite rule")?;
+    let lhs = lhs.clone();
+    let thm = conds.iter().rev().try_fold(eq.clone(), |t, c| disch(c, &t))?;
+    let head = match shape(&lhs) {
+        (h, arity) => match h.kind() {
+            Kind::Const(n) => Some((n.clone(), arity)),
+            _ => None,
+        },
+    };
+    out.push(Rc::new(Rule { vars: vars.to_vec(), conds: conds.len(), lhs, head, thm, ordered }));
+    Ok(())
+}
+
+fn shape(t: &Term) -> (&Term, usize) {
+    let (mut head, mut arity) = (t, 0);
+    while let Kind::App(f, _) = head.kind() {
+        head = f;
+        arity += 1;
+    }
+    (head, arity)
+}
+
+fn occurs(l: &Term, r: &Term) -> bool {
+    l == r
+        || match r.kind() {
+            Kind::App(f, x) => occurs(l, f) || occurs(l, x),
+            Kind::Abs(_, b) => occurs(l, b),
+            _ => false,
+        }
+}
+
+fn size(t: &Term) -> usize {
+    match t.kind() {
+        Kind::App(f, x) => 1 + size(f) + size(x),
+        Kind::Abs(_, b) => 1 + size(b),
+        _ => 1,
+    }
+}
+
+fn smaller(a: &Term, b: &Term) -> bool {
+    let key = |t: &Term| (size(t), crate::syntax::show(t));
+    key(a) < key(b)
+}
+
+thread_local! {
+    static PENDING: Cell<u32> = const { Cell::new(0) };
+}
+
+const SEAL_AFTER: u32 = 1000;
+
+struct RuleSet {
+    all: Vec<Rc<Rule>>,
+    by: std::collections::HashMap<(Name, usize), Vec<usize>>,
+    free: Vec<usize>,
+}
+
+impl RuleSet {
+    fn new(all: Vec<Rc<Rule>>) -> RuleSet {
+        let mut by: std::collections::HashMap<(Name, usize), Vec<usize>> = Default::default();
+        let mut free = vec![];
+        for (i, rule) in all.iter().enumerate() {
+            match &rule.head {
+                Some(key) => by.entry(key.clone()).or_default().push(i),
+                None => free.push(i),
+            }
+        }
+        RuleSet { all, by, free }
+    }
+}
+
+pub struct Simp {
+    base: Rc<RuleSet>,
+    rules: Vec<Rc<Rule>>,
+    cong: Option<Rc<Thm>>,
+    depth: u32,
+    fuel: Rc<Cell<u32>>,
+}
+
+impl Simp {
+    pub fn new(thms: &[Thm]) -> Res<Simp> {
+        Simp::over(thms, &[])
+    }
+
+    pub fn rules(thms: &[Thm]) -> Res<Vec<Rc<Rule>>> {
+        let mut all = vec![];
+        for t in thms {
+            rules_into(&beta_rule(t)?, vec![], vec![], &mut all)?;
+        }
+        Ok(all)
+    }
+
+    pub fn over(thms: &[Thm], rest: &[Rc<Rule>]) -> Res<Simp> {
+        let mut all = Simp::rules(thms)?;
+        all.extend(rest.iter().cloned());
+        Ok(Simp { base: Rc::new(RuleSet::new(all)), rules: vec![], cong: None, depth: 3, fuel: Rc::new(Cell::new(16_000_000)) })
+    }
+
+    pub fn with_cong(mut self, cong: Thm) -> Simp {
+        self.cong = Some(Rc::new(cong));
+        self
+    }
+
+    pub fn add(&mut self, th: &Thm) -> Res<()> {
+        rules_into(&beta_rule(th)?, vec![], vec![], &mut self.rules)
+    }
+
+    fn child(&self) -> Simp {
+        Simp {
+            base: self.base.clone(),
+            rules: self.rules.clone(),
+            cong: self.cong.clone(),
+            depth: self.depth,
+            fuel: self.fuel.clone(),
+        }
+    }
+
+    pub fn conv(&self, t: &Term) -> Res<Thm> {
+        match self.norm(t)? {
+            Some(th) => Ok(th),
+            None => Thm::refl(t),
+        }
+    }
+
+    fn then(&self, first: Option<Thm>, t: &Term) -> Res<Option<Thm>> {
+        let Some(first) = first else { return Ok(None) };
+        let next = rhs(&first)?;
+        if next == *t {
+            return Ok(None);
+        }
+        Ok(Some(match self.norm(&next)? {
+            Some(rest) => Thm::trans(&first, &rest)?,
+            None => first,
+        }))
+    }
+
+    fn norm(&self, t: &Term) -> Res<Option<Thm>> {
+        let start = PENDING.get();
+        PENDING.set(start + 1);
+        let th = self.reduce(t)?;
+        if th.is_none() {
+            PENDING.set(start);
+            return Ok(None);
+        }
+        if PENDING.get() - start <= SEAL_AFTER {
+            return Ok(th);
+        }
+        PENDING.set(start);
+        th.map(|th| pel_hol::trace::seal(&th)).transpose()
+    }
+
+    fn reduce(&self, t: &Term) -> Res<Option<Thm>> {
+        if crate::arith::ready() && crate::arith::dest_numeral(t).is_some_and(|n| n > 0) {
+            return Ok(None);
+        }
+        if self.fuel.get() == 0 {
+            return Err("simp ran out of fuel (the rules may loop)".into());
+        }
+        self.fuel.set(self.fuel.get() - 1);
+        if let Some(th) = self.branch(t)? {
+            return Ok(Some(th));
+        }
+        let sub = self.inside(t)?;
+        let now = match &sub {
+            Some(th) => rhs(th)?,
+            None => t.clone(),
+        };
+        let top = self.top(&now)?;
+        let rest = self.then(top, &now)?;
+        Ok(match (sub, rest) {
+            (Some(a), Some(b)) => Some(Thm::trans(&a, &b)?),
+            (a, b) => a.or(b),
+        })
+    }
+
+    fn branch(&self, t: &Term) -> Res<Option<Thm>> {
+        let (head, args) = strip_app(t);
+        if !is_const(&head, "COND") || args.len() != 3 {
+            return Ok(None);
+        }
+        let Some(cond) = self.norm(&args[0])? else { return Ok(None) };
+        let value = rhs(&cond)?;
+        if !is_const(&value, "T") && !is_const(&value, "F") {
+            return Ok(None);
+        }
+        let chosen = ap_thm(&ap_thm(&ap_term(&head, &cond)?, &args[1])?, &args[2])?;
+        let now = rhs(&chosen)?;
+        let Some(top) = self.top(&now)? else { return Ok(None) };
+        let th = Thm::trans(&chosen, &top)?;
+        let next = rhs(&top)?;
+        Ok(Some(match self.norm(&next)? {
+            Some(rest) => Thm::trans(&th, &rest)?,
+            None => th,
+        }))
+    }
+
+    fn inside(&self, t: &Term) -> Res<Option<Thm>> {
+        if let (Some(cong), Some((a, b))) = (&self.cong, dest_binary("==>", t)) {
+            let left = self.conv(&a)?;
+            let new = rhs(&left)?;
+            let mut inner = self.child();
+            if !is_const(&new, "F") && !is_const(&new, "T") {
+                for th in conjuncts(&Thm::assume(&new)?)? {
+                    inner.add(&th)?;
+                }
+            }
+            let right = disch(&new, &inner.conv(&b)?)?;
+            let (_, out) = dest_binary("==>", right.concl()).ok_or("cong")?;
+            let out = out.dest_eq().ok_or("cong")?.1.clone();
+            let map = [
+                (bvar("p")?, a),
+                (bvar("p'")?, new),
+                (bvar("q")?, b),
+                (bvar("q'")?, out),
+            ];
+            let th = mp(&mp(&Thm::inst(&map, cong)?, &left)?, &right)?;
+            return Ok((rhs(&th)? != *t).then_some(th));
+        }
+        Ok(match t.kind() {
+            Kind::App(f, x) => match (self.norm(f)?, self.argument(f, x)?) {
+                (None, None) => None,
+                (Some(a), None) => Some(ap_thm(&a, x)?),
+                (None, Some(b)) => Some(ap_term(f, &b)?),
+                (Some(a), Some(b)) => Some(Thm::comb(&a, &b)?),
+            },
+            Kind::Abs(hint, _) => {
+                let x = fresh(hint, t.ty().dest_fun().ok_or("bad abstraction")?.0)?;
+                match self.norm(&t.open(&x)?)? {
+                    Some(th) => Some(Thm::abs(&x, &th)?),
+                    None => None,
+                }
+            }
+            _ => None,
+        })
+    }
+
+    fn argument(&self, f: &Term, x: &Term) -> Res<Option<Thm>> {
+        let binder = ["!", "?", "@"].iter().any(|q| is_const(f, q));
+        match (binder, x.kind()) {
+            (true, Kind::Abs(..)) => self.inside(x),
+            _ => self.norm(x),
+        }
+    }
+
+    fn top(&self, t: &Term) -> Res<Option<Thm>> {
+        if let Kind::App(f, _) = t.kind() {
+            if let Kind::Abs(..) = f.kind() {
+                return Ok(Some(Thm::beta(t)?));
+            }
+        }
+        if let Some(th) = crate::arith::eval(t)? {
+            return Ok(Some(th));
+        }
+        if let Kind::Abs(_, body) = t.kind() {
+            if let Kind::App(f, x) = body.kind() {
+                if f.is_closed() && matches!(x.kind(), Kind::Bound(0)) {
+                    return Ok(Some(eta(f)?));
+                }
+            }
+        }
+        let (head, arity) = shape(t);
+        let name = if let Kind::Const(n) = head.kind() { Some(n) } else { None };
+        let keyed: &[usize] = match name {
+            Some(n) => self.base.by.get(&(n.clone(), arity)).map_or(&[], |v| v.as_slice()),
+            None => &[],
+        };
+        let (mut i, mut j) = (0, 0);
+        while i < keyed.len() || j < self.base.free.len() {
+            let k = match (keyed.get(i), self.base.free.get(j)) {
+                (Some(&a), Some(&b)) if a < b => { i += 1; a }
+                (Some(&a), None) => { i += 1; a }
+                (_, Some(&b)) => { j += 1; b }
+                (None, None) => break,
+            };
+            if let Some(th) = self.rewrite(&self.base.all[k], t)? {
+                return Ok(Some(th));
+            }
+        }
+        for rule in &self.rules {
+            if rule.head.as_ref().is_some_and(|(n, k)| name != Some(n) || *k != arity) {
+                continue;
+            }
+            if let Some(th) = self.rewrite(rule, t)? {
+                return Ok(Some(th));
+            }
+        }
+        Ok(None)
+    }
+
+    fn rewrite(&self, rule: &Rule, t: &Term) -> Res<Option<Thm>> {
+        let mut m = Match::default();
+        if !match_term(&rule.lhs, t, &rule.vars, &mut vec![], &mut m) {
+            return Ok(None);
+        }
+        let poly = m.types.iter().any(|(n, t)| *t != Type::Var(n.clone()));
+        if poly && !rule.thm.hyps().is_empty() {
+            return Ok(None);
+        }
+        let mut th = beta_rule(&m.instantiate(&rule.thm)?)?;
+        let mut eq = th.concl().clone();
+        for _ in 0..rule.conds {
+            eq = dest_binary("==>", &eq).ok_or("bad conditional rule")?.1;
+        }
+        match eq.dest_eq() {
+            Some((l, r)) if l == t && l != r && (!rule.ordered || smaller(r, l)) => {}
+            _ => return Ok(None),
+        }
+        for _ in 0..rule.conds {
+            if self.depth == 0 {
+                return Ok(None);
+            }
+            let (c, _) = dest_binary("==>", th.concl()).ok_or("bad conditional rule")?;
+            let inner = Simp { depth: self.depth - 1, ..self.child() };
+            let solved = inner.conv(&c)?;
+            if !is_const(&rhs(&solved)?, "T") {
+                return Ok(None);
+            }
+            th = mp(&th, &eqt_elim(&solved)?)?;
+        }
+        Ok(Some(th))
+    }
+}
+
+fn iff(a: Thm, b: Thm) -> Res<Thm> {
+    Thm::deduct(&a, &b)
+}
+
+pub fn basic_rules() -> Res<Vec<Thm>> {
+    let p = bvar("p")?;
+    let (t, f) = (term("T")?, term("F")?);
+    let prop = |s: &str| crate::syntax::term_in(s, &[], Some(&Type::bool()));
+    let asm = |s: &str| Thm::assume(&prop(s)?);
+    let hp = Thm::assume(&p)?;
+    let false_gives = |s: &str| contr(&prop(s)?, &asm("F")?);
+    let mut out = vec![
+        iff(conj(&truth()?, &hp)?, conjunct2(&asm("T /\\ p")?)?)?,
+        iff(false_gives("F /\\ p")?, conjunct1(&asm("F /\\ p")?)?)?,
+        iff(conj(&hp, &truth()?)?, conjunct1(&asm("p /\\ T")?)?)?,
+        iff(false_gives("p /\\ F")?, conjunct2(&asm("p /\\ F")?)?)?,
+        eqt_intro(&disj1(&truth()?, &p)?)?,
+        eqt_intro(&disj2(&p, &truth()?)?)?,
+        iff(disj2(&f, &hp)?, disj_cases(&asm("F \\/ p")?, &false_gives("p")?, &hp)?)?,
+        iff(disj1(&hp, &f)?, disj_cases(&asm("p \\/ F")?, &hp, &false_gives("p")?)?)?,
+        iff(disch(&t, &hp)?, mp(&asm("T ==> p")?, &truth()?)?)?,
+        eqt_intro(&disch(&f, &false_gives("p")?)?)?,
+        eqt_intro(&disch(&p, &truth()?)?)?,
+        iff(
+            false_gives("~T")?,
+            mp(&not_elim(&asm("~T")?)?, &truth()?)?,
+        )?,
+        eqt_intro(&not_intro(&disch(&f, &asm("F")?)?)?)?,
+        iff(sym(&eqt_intro(&hp)?)?, eqt_elim(&sym(&asm("T <=> p")?)?)?)?,
+        iff(eqt_intro(&hp)?, eqt_elim(&asm("p <=> T")?)?)?,
+    ];
+    let no = asm("~p")?;
+    let from_f = Thm::eq_mp(&sym(&asm("F <=> p")?)?, &hp)?;
+    out.push(iff(sym(&eqf_intro(&no)?)?, not_intro(&disch(&p, &from_f)?)?)?);
+    let from_f = Thm::eq_mp(&asm("p <=> F")?, &hp)?;
+    out.push(iff(eqf_intro(&no)?, not_intro(&disch(&p, &from_f)?)?)?);
+    out.push(eqt_intro(&Thm::refl(&term("(x:'a)")?)?)?);
+    out.iter().map(gen_free).collect()
+}
+
+pub fn taut(t: &Term) -> Res<Thm> {
+    let s = Simp::new(&basic_rules()?)?;
+    taut_with(&s, t)
+}
+
+fn taut_with(s: &Simp, t: &Term) -> Res<Thm> {
+    s.fuel.set(4_000_000);
+    let mut free = vec![];
+    t.free_vars(&mut free);
+    let Some(p) = free.into_iter().find(|v| *v.ty() == Type::bool()) else {
+        let th = s.conv(t)?;
+        return match is_const(&rhs(&th)?, "T") {
+            true => eqt_elim(&th),
+            false => Err(format!("not a tautology: {}", crate::syntax::show(t))),
+        };
+    };
+    let f = Term::abs(&p, t)?;
+    let side = |value: &str| -> Res<Thm> {
+        let value = term(value)?;
+        let proved = taut_with(s, &f.open(&value)?)?;
+        let eq = Thm::assume(&Term::eq(&p, &value)?)?;
+        let moved = ap_term(&f, &eq)?;
+        let (l, r) = moved.concl().dest_eq().ok_or("taut")?;
+        let (l, r) = (Thm::beta(l)?, Thm::beta(r)?);
+        let whole = Thm::trans(&Thm::trans(&sym(&l)?, &moved)?, &r)?;
+        Thm::eq_mp(&sym(&whole)?, &proved)
+    };
+    disj_cases(&bool_cases(&p)?, &side("T")?, &side("F")?)
+}
