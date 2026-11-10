@@ -1,0 +1,910 @@
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+mod cpu {
+    use std::arch::asm;
+    use std::ffi::c_void;
+
+    const SIZE: usize = 4 << 20;
+    const ADR_X17: u32 = 0x10000011;
+    const RET: u32 = 0xD65F03C0;
+    const Z: u64 = 1 << 30;
+    const C: u64 = 1 << 29;
+    const KINDS: u64 = 21;
+    const VECTOR_KINDS: u64 = 8;
+    const PAGE: usize = 1 << 14;
+
+    unsafe extern "C" {
+        fn mmap(addr: *mut c_void, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut c_void;
+        fn mprotect(addr: *mut c_void, len: usize, prot: i32) -> i32;
+        fn pthread_jit_write_protect_np(enabled: i32);
+        fn sys_icache_invalidate(start: *mut c_void, len: usize);
+    }
+
+    #[repr(C)]
+    #[derive(Clone)]
+    struct State {
+        regs: [u64; 16],
+        flags: u64,
+        pc: u64,
+        vectors: [[u8; 16]; 8],
+    }
+
+    struct Code(*mut u32);
+
+    impl Code {
+        fn new() -> Result<Code, String> {
+            let p = unsafe { mmap(std::ptr::null_mut(), SIZE, 7, 0x1802, -1, 0) };
+            if p as isize == -1 {
+                return Err("cannot map executable memory".into());
+            }
+            Ok(Code(p.cast()))
+        }
+
+        fn write(&self, at: usize, words: &[u32]) {
+            assert!(at + words.len() <= SIZE / 4);
+            unsafe {
+                pthread_jit_write_protect_np(0);
+                for (i, w) in words.iter().enumerate() {
+                    self.0.add(at + i).write(*w);
+                }
+                pthread_jit_write_protect_np(1);
+                sys_icache_invalidate(self.0.add(at).cast(), words.len() * 4);
+            }
+        }
+
+        fn call(&self, at: usize, s: &mut State) {
+            unsafe {
+                asm!(
+                    "add x16, x20, #144",
+                    "ldp q0, q1, [x16]",
+                    "ldp q2, q3, [x16, #32]",
+                    "ldp q4, q5, [x16, #64]",
+                    "ldp q6, q7, [x16, #96]",
+                    "ldr x16, [x20, #128]",
+                    "msr nzcv, x16",
+                    "ldp x0, x1, [x20]",
+                    "ldp x2, x3, [x20, #16]",
+                    "ldp x4, x5, [x20, #32]",
+                    "ldp x6, x7, [x20, #48]",
+                    "ldp x8, x9, [x20, #64]",
+                    "ldp x10, x11, [x20, #80]",
+                    "ldp x12, x13, [x20, #96]",
+                    "ldp x14, x15, [x20, #112]",
+                    "blr x21",
+                    "stp x0, x1, [x20]",
+                    "stp x2, x3, [x20, #16]",
+                    "stp x4, x5, [x20, #32]",
+                    "stp x6, x7, [x20, #48]",
+                    "stp x8, x9, [x20, #64]",
+                    "stp x10, x11, [x20, #80]",
+                    "stp x12, x13, [x20, #96]",
+                    "stp x14, x15, [x20, #112]",
+                    "mrs x16, nzcv",
+                    "str x16, [x20, #128]",
+                    "str x17, [x20, #136]",
+                    "add x16, x20, #144",
+                    "stp q0, q1, [x16]",
+                    "stp q2, q3, [x16, #32]",
+                    "stp q4, q5, [x16, #64]",
+                    "stp q6, q7, [x16, #96]",
+                    in("x20") s as *mut State,
+                    in("x21") self.0.add(at),
+                    clobber_abi("C"),
+                );
+            }
+        }
+    }
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        fn below(&mut self, n: u64) -> u64 {
+            (self.next() >> 8) % n
+        }
+
+        fn value(&mut self) -> u64 {
+            match self.below(6) {
+                0 => 0,
+                1 => self.below(3),
+                2 => u64::MAX - self.below(3),
+                3 => (1 << 63) - 1 + self.below(3),
+                _ => self.next(),
+            }
+        }
+
+        fn offset(&mut self, near: u64) -> i64 {
+            let k = match self.below(4) {
+                0 => near - 1,
+                1 => self.below(4),
+                _ => self.below(near),
+            } as i64;
+            if self.below(2) == 0 { 4 + 8 * k } else { -8 * (k + 1) }
+        }
+    }
+
+    fn instruction(kind: u64, r: &mut Rng) -> u32 {
+        let (d, n, m) = (r.below(16) as u32, r.below(16) as u32, r.below(16) as u32);
+        match kind {
+            0 => 0xD2800000 | (r.next() as u32 & 0xFFFF) << 5 | d,
+            1 => 0xAA0003E0 | m << 16 | d,
+            2 => 0x8B000000 | m << 16 | n << 5 | d,
+            3 => 0xEB00001F | m << 16 | n << 5,
+            4 => 0x9A9F17E0 | d,
+            5 => 0x9A9F27E0 | d,
+            6 => 0xD348FC00 | n << 5 | d,
+            7 => 0x38606800 | m << 16 | n << 5 | d,
+            8 => 0x38206800 | m << 16 | n << 5 | d,
+            9 => 0xB4000000 | ((r.offset(1 << 17) / 4) as u32 & 0x7FFFF) << 5 | d,
+            10 => 0x91000000 | (r.next() as u32 & 0xFFF) << 10 | n << 5 | d,
+            11 => 0xD1000000 | (r.next() as u32 & 0xFFF) << 10 | n << 5 | d,
+            12 => 0x54000001 | ((r.offset(1 << 17) / 4) as u32 & 0x7FFFF) << 5,
+            13 => 0x54000003 | ((r.offset(1 << 17) / 4) as u32 & 0x7FFFF) << 5,
+            14 => 0x9B007C00 | m << 16 | n << 5 | d,
+            15 => 0xCB000000 | m << 16 | n << 5 | d,
+            16 => 0x9AC00800 | m << 16 | n << 5 | d,
+            17 => 0x8A000000 | m << 16 | n << 5 | d,
+            18 => 0xAA000000 | m << 16 | n << 5 | d,
+            19 => 0xCA000000 | m << 16 | n << 5 | d,
+            _ => 0x14000000 | ((r.offset(1 << 17) / 4) as u32 & 0x3FFFFFF),
+        }
+    }
+
+    fn samples(each: u64) -> Result<String, String> {
+        let code = Code::new()?;
+        let pads: Vec<u32> = (0..SIZE / 4).map(|i| if i % 2 == 0 { ADR_X17 } else { RET }).collect();
+        code.write(0, &pads);
+        let middle = SIZE / 8;
+        code.write(middle + 1, &pads[..SIZE / 4 - middle - 1]);
+        let base = code.0 as u64 + middle as u64 * 4;
+        let mut r = Rng(0x9E3779B97F4A7C15);
+        let mut out = "primrec after:\n  (!r z c p h (Q:(num -> num) -> bool -> bool -> num -> (num -> num) -> bool).\n    after (Mach r z c p h) Q <=> Q r z c p h);\n\n".to_string();
+        let bit = |b: bool| if b { "T" } else { "F" };
+        for i in 0..KINDS * each {
+            let kind = i % KINDS;
+            let mut word = instruction(kind, &mut r);
+            while matches!(kind, 7 | 8) && word >> 16 & 31 == word >> 5 & 31 {
+                word = instruction(kind, &mut r);
+            }
+            let mut s = State { regs: [0; 16], flags: (r.next() & 15) << 28, pc: 0, vectors: [[0; 16]; 8] };
+            s.regs.iter_mut().for_each(|v| *v = r.value());
+            if kind == 3 && i % 3 == 0 {
+                s.regs = [s.regs[0]; 16];
+            }
+            if kind == 16 && i % 3 == 0 {
+                s.regs[(word >> 16 & 31) as usize] = 0;
+            }
+            if kind == 16 && i % 3 == 1 {
+                s.regs[(word >> 16 & 31) as usize] = r.below(20) + 1;
+            }
+            let mut data = [0u8; 8];
+            data.iter_mut().for_each(|b| *b = r.next() as u8);
+            let start = data.as_mut_ptr() as u64;
+            let old = data;
+            if matches!(kind, 7 | 8) {
+                let (n, m) = (word as usize >> 5 & 31, word as usize >> 16 & 31);
+                s.regs[m] = r.value();
+                s.regs[n] = (start + r.below(8)).wrapping_sub(s.regs[m]);
+            }
+            let before = s.clone();
+            code.write(middle, &[word]);
+            code.call(middle, &mut s);
+            let data = unsafe { std::ptr::read_volatile(&data) };
+            let heap = (0..8).fold("(\\n. 0)".to_string(), |t, k| {
+                format!("(UPDATE {t} {} {})", start + k as u64, old[k])
+            });
+            let regs = (0..16).fold("(\\n. 0)".to_string(), |t, k| format!("(UPDATE {t} {k} {})", before.regs[k]));
+            let after: Vec<String> = (0..16)
+                .map(|k| format!("m {k} = {}", s.regs[k]))
+                .chain((0..8).map(|k| format!("g {} = {}", start + k as u64, data[k])))
+                .collect();
+            out += &format!(
+                "theorem cpu_{i}: after (go (decode {word}) (\\q. T) (\\q. T)\n  {regs}\n  {} {} {base}\n  {heap})\n  (\\m z c p g. (z <=> {}) /\\ (c <=> {}) /\\ p = {} /\\\n  {})\nproof simp [decode_def, reg_def, sext_def, UPDATE_def, WADD_def, WSUB_def, WMUL_def, WDIV_def, WORD_def, BAND_def, BOR_def, BXOR_def, bitw_num, and_bit_def, or_bit_def, xor_bit_def] qed\n\n",
+                bit(before.flags & Z != 0),
+                bit(before.flags & C != 0),
+                bit(s.flags & Z != 0),
+                bit(s.flags & C != 0),
+                s.pc,
+                after.join(" /\\ "),
+            );
+        }
+        for i in 0..VECTOR_KINDS * each {
+            out += &vector_sample(&code, middle, base, i, &mut r)?;
+        }
+        out += &stack_lemmas();
+        for i in 0..STACK_KINDS * each {
+            out += &stack_sample(&code, middle, base, i, &mut r)?;
+        }
+        Ok(out)
+    }
+
+    fn vector_sample(
+        code: &Code,
+        at: usize,
+        base: u64,
+        i: u64,
+        r: &mut Rng,
+    ) -> Result<String, String> {
+        let kind = i % VECTOR_KINDS;
+        let (d, n, m) = (r.below(8) as usize, r.below(8) as usize, r.below(8) as usize);
+        let fields = (m << 16 | n << 5 | d) as u32;
+        let (word, width) = match kind {
+            0 => (0x3C606800 | fields, 1),
+            1 => (0xBC606800 | fields, 4),
+            2 => (0xFC606800 | fields, 8),
+            3 => (0x3CE06800 | fields, 16),
+            4 => (0x6E208C00 | fields, 0),
+            5 => (0x6E206C00 | fields, 0),
+            6 => (0x6E31A800 | fields & 0xFFFF, 0),
+            _ => (0x0E013C00 | fields & 0xFFFF, 0),
+        };
+        if width > 0 && n == m {
+            return vector_sample(code, at, base, i, r);
+        }
+        let mut s = State { regs: [0; 16], flags: 0, pc: 0, vectors: [[0; 16]; 8] };
+        s.regs.iter_mut().for_each(|v| *v = r.value());
+        let few = r.below(2) == 0;
+        let floor = if r.below(2) == 0 { 0 } else { 1 };
+        for lane in s.vectors.iter_mut().flatten() {
+            let byte = r.next() as u8;
+            *lane = if few { byte & 1 } else { byte.max(floor) };
+        }
+        let mut data = [0u8; 48];
+        data.iter_mut().for_each(|b| *b = r.next() as u8);
+        let data = std::hint::black_box(data);
+        let start = data.as_ptr() as u64 + r.below(32);
+        let mut regs = "(\\n. 0)".to_string();
+        if width > 0 {
+            s.regs[n] = start.wrapping_sub(s.regs[m]);
+            regs = format!("(UPDATE (UPDATE {regs} {n} {}) {m} {})", s.regs[n], s.regs[m]);
+        } else {
+            for v in if kind < 6 && n != m { vec![n, m] } else { vec![n] } {
+                for (k, x) in s.vectors[v].iter().enumerate() {
+                    regs = format!("(UPDATE {regs} {} {x})", 64 + 16 * v + k);
+                }
+            }
+        }
+        let first = (start - data.as_ptr() as u64) as usize;
+        let heap = (0..width).fold("(\\n. 0)".to_string(), |t, k| {
+            format!("(UPDATE {t} {} {})", start + k as u64, data[first + k])
+        });
+        let before = s.clone();
+        code.write(at, &[word]);
+        code.call(at, &mut s);
+        let mut rest = s.clone();
+        let goals: Vec<String> = if kind == 7 {
+            rest.regs[d] = before.regs[d];
+            vec![format!("m {d} = {}", s.regs[d])]
+        } else {
+            rest.vectors[d] = before.vectors[d];
+            (0..16).map(|k| format!("m {} = {}", 64 + 16 * d + k, s.vectors[d][k])).collect()
+        };
+        if rest.regs != before.regs || rest.vectors != before.vectors || s.flags != before.flags {
+            return Err(format!("{word:#x} changed another register"));
+        }
+        Ok(format!(
+            "theorem cpu_v{i}: after (go (decode {word}) (\\q. T) (\\q. T)\n  {regs} F F {base} {heap})\n  (\\m z c p g. p = {} /\\ {})\nproof simp [decode_def, reg_def, sext_def, setv_def, lanes_def, splice_def, slice_def, MINV_def, MIN_def, UPDATE_def, WADD_def, WORD_def] qed\n\n",
+            s.pc,
+            goals.join(" /\\ "),
+        ))
+    }
+
+    const STACK_KINDS: u64 = 6;
+
+    const LEAVE: [u32; 3] = [0x10000010, 0xAA1E03F1, 0xD61F01E0];
+
+    fn stack_lemmas() -> String {
+        let mut out = "theorem store_next: !n m h a v. m = n + 1 ==>\n  store m h a v = store n (UPDATE h a (MOD v 256)) (a + 1) (DIV v 256)\nproof intro; have e \"m = SUC n\" { arith }; rewrite [e, store_def] qed\n\ntheorem load_next: !n m h a. m = n + 1 ==> load m h a = h a + 256 * load n h (a + 1)\nproof intro; have e \"m = SUC n\" { arith }; rewrite [e, load_def] qed\n\n".to_string();
+        for k in 1..9 {
+            let less = k - 1;
+            out += &format!(
+                "theorem store_{k}: !h a v. store {k} h a v = store {less} (UPDATE h a (MOD v 256)) (a + 1) (DIV v 256)\nproof intro; apply store_next; simp qed\n\ntheorem load_{k}: !h a. load {k} h a = h a + 256 * load {less} h (a + 1)\nproof intro; apply load_next; simp qed\n\n"
+            );
+        }
+        out
+    }
+
+    fn stack_sample(code: &Code, at: usize, base: u64, i: u64, r: &mut Rng) -> Result<String, String> {
+        let kind = i % STACK_KINDS;
+        let page = Fenced::new()?;
+        let t = r.below(8) as u32;
+        let slot = r.below(64);
+        let amount = 16 * r.below(8);
+        let word = match kind {
+            0 => 0xD10003FF | (amount as u32) << 10,
+            1 => 0x910003FF | (amount as u32) << 10,
+            2 => 0xF90003E0 | (slot as u32) << 10 | t,
+            3 => 0xF94003E0 | (slot as u32) << 10 | t,
+            4 => {
+                let off = (r.offset(1 << 20) as u32) & 0x1FFFFC;
+                0x10000000 | (off >> 2) << 5 | t
+            }
+            _ => 0xD63F0000 | t << 5,
+        };
+        let sp = page.0 as u64 + 1024 + 16 * r.below(64);
+        let target = at + 64 + 4 * r.below(8) as usize;
+        let mut data = [0u64; 11];
+        data[..9].iter_mut().for_each(|v| *v = r.value());
+        if kind == 5 {
+            data[t as usize] = code.0 as u64 + 4 * target as u64;
+        }
+        let place = sp + 8 * slot;
+        let spot = (place - page.0 as u64) as usize;
+        unsafe { *page.0.add(spot).cast::<[u8; 8]>() = r.next().to_le_bytes() };
+        let old = page.page();
+        let before = data;
+        code.write(at, &[word]);
+        code.write(at + 1, &LEAVE);
+        code.write(target, &LEAVE);
+        unsafe { pel_step(code.0.add(at), data.as_mut_ptr(), sp as *mut u8) };
+        let new = page.page();
+        let changed = (0..PAGE).filter(|k| old[*k] != new[*k]).all(|k| (spot..spot + 8).contains(&k));
+        expect(changed, "a stack instruction wrote outside its slot")?;
+        let numbers: Vec<u64> = (0..8).chain([30]).collect();
+        let mut regs = format!("(UPDATE (\\n. 0) 31 {sp})");
+        for (k, n) in numbers.iter().enumerate() {
+            regs = format!("(UPDATE {regs} {n} {})", before[k]);
+        }
+        let heap = (0..8).fold("(\\n. 0)".to_string(), |h, k| {
+            format!("(UPDATE {h} {} {})", place + k as u64, old[spot + k])
+        });
+        let goals: Vec<String> = numbers
+            .iter()
+            .enumerate()
+            .map(|(k, n)| format!("m {n} = {}", data[k]))
+            .chain([format!("m 31 = {}", data[9])])
+            .chain((0..8).map(|k| format!("g {} = {}", place + k as u64, new[spot + k])))
+            .collect();
+        let lemmas: String = (1..9).map(|k| format!("store_{k}, load_{k}, ")).collect();
+        Ok(format!(
+            "theorem cpu_s{i}: after (go (decode {word}) (\\q. T) (\\q. T)\n  {regs} F F {base}\n  {heap})\n  (\\m z c p g. p = {} /\\ {})\nproof simp [decode_def, reg_def, sext_def, {lemmas}store_def, load_def, UPDATE_def, WADD_def, WSUB_def, WORD_def] qed\n\n",
+            data[10],
+            goals.join(" /\\ "),
+        ))
+    }
+
+    struct Fenced(*mut u8);
+
+    impl Fenced {
+        fn new() -> Result<Fenced, String> {
+            unsafe {
+                let p = mmap(std::ptr::null_mut(), 3 * PAGE, 3, 0x1002, -1, 0).cast::<u8>();
+                let ok = p as isize != -1
+                    && mprotect(p.cast(), PAGE, 0) == 0
+                    && mprotect(p.add(2 * PAGE).cast(), PAGE, 0) == 0;
+                if ok { Ok(Fenced(p.add(PAGE))) } else { Err("cannot map test memory".into()) }
+            }
+        }
+
+        fn place(&self, bytes: &[u8], at_end: bool) -> *mut u8 {
+            assert!(bytes.len() <= PAGE);
+            unsafe {
+                let p = self.0.add(if at_end { PAGE - bytes.len() } else { 0 });
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
+                p
+            }
+        }
+
+        fn page(&self) -> Vec<u8> {
+            unsafe { std::slice::from_raw_parts(self.0, PAGE) }.to_vec()
+        }
+    }
+
+    fn load(path: &str) -> Result<Code, String> {
+        let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+        if bytes.is_empty() || bytes.len() % 4 != 0 || bytes.len() > SIZE {
+            return Err(format!("{path}: bad code size {}", bytes.len()));
+        }
+        let words: Vec<u32> =
+            bytes.chunks(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+        let code = Code::new()?;
+        code.write(0, &words);
+        Ok(code)
+    }
+
+    fn expect(ok: bool, what: &str) -> Result<(), String> {
+        if ok { Ok(()) } else { Err(format!("wrong result: {what}")) }
+    }
+
+    fn run_add(path: &str) -> Result<u64, String> {
+        let code = load(path)?;
+        let f: extern "C" fn(u64, u64) -> u64 = unsafe { std::mem::transmute(code.0) };
+        let cases =
+            [(0, 0), (1, 2), (20, 22), (12345, 678), (u64::MAX, 0), (u64::MAX - 615, 615)];
+        for (a, b) in cases {
+            expect(f(a, b) == a + b, &format!("{a} + {b}"))?;
+        }
+        Ok(cases.len() as u64)
+    }
+
+    fn run_same(path: &str) -> Result<u64, String> {
+        type Same = extern "C" fn(*const u8, u64, *const u8, u64) -> u64;
+        let code = load(path)?;
+        let f: Same = unsafe { std::mem::transmute(code.0) };
+        let (left, right) = (Fenced::new()?, Fenced::new()?);
+        let mut r = Rng(0x2545F4914F6CDD1D);
+        let mut count = 0;
+        for len in (0..200).chain([255, 256, 257, 1000, PAGE - 1, PAGE]) {
+            for at_end in [false, true] {
+                for change in 0..4 {
+                    let a: Vec<u8> = (0..len).map(|_| r.next() as u8).collect();
+                    let mut b = a.clone();
+                    match change {
+                        1 if len > 0 => b[r.below(len as u64) as usize] ^= 1 << r.below(8),
+                        2 if len > 0 => b[len - 1] ^= 128,
+                        3 => drop(b.pop()),
+                        _ => {}
+                    }
+                    let (p, q) = (left.place(&a, at_end), right.place(&b, at_end));
+                    let before = (left.page(), right.page());
+                    let got = f(p, a.len() as u64, q, b.len() as u64);
+                    expect(got == (a == b) as u64, &format!("same, length {len}"))?;
+                    expect(before == (left.page(), right.page()), "same changed memory")?;
+                    count += 1;
+                }
+                let a: Vec<u8> = (0..len).map(|_| r.next() as u8).collect();
+                let (p, q) = (left.place(&a, at_end), right.place(&a, !at_end));
+                for k in 0..len.min(300) {
+                    let mask = 1 << r.below(8);
+                    unsafe { *q.add(k) ^= mask };
+                    expect(f(p, len as u64, q, len as u64) == 0, &format!("byte {k} of {len}"))?;
+                    unsafe { *q.add(k) ^= mask };
+                    count += 1;
+                }
+                expect(f(p, len as u64, q, len as u64) == 1, &format!("same, length {len}"))?;
+                count += 1;
+            }
+            let a: Vec<u8> = (0..len).map(|_| r.next() as u8).collect();
+            let p = left.place(&a, true);
+            expect(f(p, len as u64, p, len as u64) == 1, "same on one shared slice")?;
+            count += 1;
+        }
+        Ok(count)
+    }
+
+    fn run_prefix(path: &str) -> Result<u64, String> {
+        type Prefix = extern "C" fn(*const u8, u64, *const u8, u64) -> u64;
+        let code = load(path)?;
+        let f: Prefix = unsafe { std::mem::transmute(code.0) };
+        let (left, right) = (Fenced::new()?, Fenced::new()?);
+        let mut r = Rng(0x2545F4914F6CDD1D);
+        let mut count = 0;
+        for n in 0..48 {
+            for m in 0..48 {
+                for at_end in [false, true] {
+                    let a: Vec<u8> = (0..n).map(|_| r.below(256) as u8).collect();
+                    let mut b: Vec<u8> = (0..m).map(|i| a.get(i).copied().unwrap_or(7)).collect();
+                    if m > 0 && r.below(3) > 0 {
+                        b[r.below(m as u64) as usize] ^= 1 << r.below(8);
+                    }
+                    let want = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+                    let (p, q) = (left.place(&a, at_end), right.place(&b, at_end));
+                    let before = (left.page(), right.page());
+                    let got = f(p, n as u64, q, m as u64);
+                    expect(got == want as u64, &format!("common_prefix, lengths {n} and {m}"))?;
+                    expect(before == (left.page(), right.page()), "common_prefix changed memory")?;
+                    count += 1;
+                }
+            }
+        }
+        Ok(count)
+    }
+
+    fn run_starts(path: &str) -> Result<u64, String> {
+        type Starts = extern "C" fn(*const u8, u64, u64, *const u8, u64) -> u64;
+        let code = load(path)?;
+        let f: Starts = unsafe { std::mem::transmute(code.0) };
+        let (left, right) = (Fenced::new()?, Fenced::new()?);
+        let mut r = Rng(0x9E3779B97F4A7C15);
+        let mut count = 0;
+        for n in 0..32 {
+            for at in 0..=n {
+                for m in 0..=n - at {
+                    for at_end in [false, true] {
+                        let a: Vec<u8> = (0..n).map(|_| r.below(256) as u8).collect();
+                        let mut b = a[at..at + m].to_vec();
+                        if m > 0 && r.below(2) > 0 {
+                            b[r.below(m as u64) as usize] ^= 1 << r.below(8);
+                        }
+                        let (p, q) = (left.place(&a, at_end), right.place(&b, at_end));
+                        let before = (left.page(), right.page());
+                        let got = f(p, n as u64, at as u64, q, m as u64);
+                        let what = format!("starts_at, lengths {n} and {m} at {at}");
+                        expect(got == (a[at..at + m] == b[..]) as u64, &what)?;
+                        expect(before == (left.page(), right.page()), "starts_at changed memory")?;
+                        count += 1;
+                    }
+                }
+            }
+        }
+        Ok(count)
+    }
+
+    fn run_get(path: &str) -> Result<u64, String> {
+        type Get = extern "C" fn(*const u8, u64, u64) -> u64;
+        let code = load(path)?;
+        let f: Get = unsafe { std::mem::transmute(code.0) };
+        let memory = Fenced::new()?;
+        let mut r = Rng(0x2545F4914F6CDD1D);
+        let mut count = 0;
+        for len in (4..40).chain([256, PAGE]) {
+            for at_end in [false, true] {
+                for at in (0..=len - 4).take(40).chain([len - 4]) {
+                    let a: Vec<u8> = (0..len).map(|_| [0, 255, r.next() as u8][r.below(3) as usize]).collect();
+                    let want = u32::from_be_bytes([a[at], a[at + 1], a[at + 2], a[at + 3]]);
+                    let p = memory.place(&a, at_end);
+                    let before = memory.page();
+                    let got = f(p, len as u64, at as u64);
+                    expect(got == want as u64, &format!("get_u32, length {len} at {at}"))?;
+                    expect(before == memory.page(), "get_u32 changed memory")?;
+                    count += 1;
+                }
+            }
+        }
+        Ok(count)
+    }
+
+    fn run_trip(path: &str) -> Result<u64, String> {
+        type Trip = extern "C" fn(*mut u8, u64, u64, u64) -> u64;
+        let code = load(path)?;
+        let f: Trip = unsafe { std::mem::transmute(code.0) };
+        let memory = Fenced::new()?;
+        let mut r = Rng(0x9E3779B97F4A7C15);
+        let mut count = 0;
+        for len in (4..40).chain([256, PAGE]) {
+            for at_end in [false, true] {
+                for at in (0..=len - 4).take(40).chain([len - 4]) {
+                    let a: Vec<u8> = (0..len).map(|_| r.next() as u8).collect();
+                    let v = [0, u32::MAX, r.next() as u32][r.below(3) as usize];
+                    let mut want = a.clone();
+                    want[at..at + 4].copy_from_slice(&v.to_be_bytes());
+                    let expected = {
+                        memory.place(&want, at_end);
+                        memory.page()
+                    };
+                    let p = memory.place(&a, at_end) as *mut u8;
+                    let got = f(p, len as u64, at as u64, v as u64);
+                    expect(got == v as u64, &format!("round_trip, length {len} at {at}"))?;
+                    expect(expected == memory.page(), "round_trip wrote the wrong bytes")?;
+                    count += 1;
+                }
+            }
+        }
+        Ok(count)
+    }
+
+    fn run_put(path: &str) -> Result<u64, String> {
+        type Put = extern "C" fn(*mut u8, u64, u64, u64) -> u64;
+        let code = load(path)?;
+        let f: Put = unsafe { std::mem::transmute(code.0) };
+        let memory = Fenced::new()?;
+        let mut r = Rng(0x9E3779B97F4A7C15);
+        let mut count = 0;
+        for len in (4..40).chain([256, PAGE]) {
+            for at_end in [false, true] {
+                for at in [0, (len - 4) / 2, len - 4] {
+                    for v in [0, 1, 0x01020304, u32::MAX, r.next() as u32] {
+                        let a: Vec<u8> = (0..len).map(|_| r.next() as u8).collect();
+                        let p = memory.place(&a, at_end);
+                        let mut want = memory.page();
+                        let first = if at_end { PAGE - len } else { 0 } + at;
+                        want[first..first + 4].copy_from_slice(&v.to_be_bytes());
+                        f(p, len as u64, at as u64, v as u64);
+                        expect(memory.page() == want, &format!("put {v} at {at} of {len}"))?;
+                        count += 1;
+                    }
+                }
+            }
+        }
+        Ok(count)
+    }
+
+    std::arch::global_asm!(
+        ".globl _pel_probe",
+        ".p2align 2",
+        "_pel_probe:",
+        "sub sp, sp, #176",
+        "stp x19, x20, [sp]",
+        "stp x21, x22, [sp, #16]",
+        "stp x23, x24, [sp, #32]",
+        "stp x25, x26, [sp, #48]",
+        "stp x27, x28, [sp, #64]",
+        "stp x29, x30, [sp, #80]",
+        "stp d8, d9, [sp, #96]",
+        "stp d10, d11, [sp, #112]",
+        "stp d12, d13, [sp, #128]",
+        "stp d14, d15, [sp, #144]",
+        "mov x9, sp",
+        "stp x9, x1, [x2]",
+        "mov sp, x2",
+        "mov x8, x0",
+        "mov x10, x1",
+        "ldp x19, x20, [x10, #48]",
+        "ldp x21, x22, [x10, #64]",
+        "ldp x23, x24, [x10, #80]",
+        "ldp x25, x26, [x10, #96]",
+        "ldp x27, x28, [x10, #112]",
+        "ldr x29, [x10, #128]",
+        "ldp d8, d9, [x10, #136]",
+        "ldp d10, d11, [x10, #152]",
+        "ldp d12, d13, [x10, #168]",
+        "ldp d14, d15, [x10, #184]",
+        "ldp x0, x1, [x10]",
+        "ldp x2, x3, [x10, #16]",
+        "ldp x4, x5, [x10, #32]",
+        "blr x8",
+        "ldr x10, [sp, #8]",
+        "mov x9, sp",
+        "stp x0, x9, [x10]",
+        "stp x19, x20, [x10, #48]",
+        "stp x21, x22, [x10, #64]",
+        "stp x23, x24, [x10, #80]",
+        "stp x25, x26, [x10, #96]",
+        "stp x27, x28, [x10, #112]",
+        "str x29, [x10, #128]",
+        "stp d8, d9, [x10, #136]",
+        "stp d10, d11, [x10, #152]",
+        "stp d12, d13, [x10, #168]",
+        "stp d14, d15, [x10, #184]",
+        "ldr x9, [sp]",
+        "mov sp, x9",
+        "ldp x19, x20, [sp]",
+        "ldp x21, x22, [sp, #16]",
+        "ldp x23, x24, [sp, #32]",
+        "ldp x25, x26, [sp, #48]",
+        "ldp x27, x28, [sp, #64]",
+        "ldp x29, x30, [sp, #80]",
+        "ldp d8, d9, [sp, #96]",
+        "ldp d10, d11, [sp, #112]",
+        "ldp d12, d13, [sp, #128]",
+        "ldp d14, d15, [sp, #144]",
+        "add sp, sp, #176",
+        "ret",
+    );
+
+    std::arch::global_asm!(
+        ".globl _pel_step",
+        ".p2align 2",
+        "_pel_step:",
+        "stp x19, x20, [sp, #-32]!",
+        "stp x29, x30, [sp, #16]",
+        "mov x20, sp",
+        "mov x19, x1",
+        "mov x14, x0",
+        "mov sp, x2",
+        "adr x15, 1f",
+        "ldp x0, x1, [x19]",
+        "ldp x2, x3, [x19, #16]",
+        "ldp x4, x5, [x19, #32]",
+        "ldp x6, x7, [x19, #48]",
+        "ldr x30, [x19, #64]",
+        "br x14",
+        "1:",
+        "mov x13, sp",
+        "mov sp, x20",
+        "stp x0, x1, [x19]",
+        "stp x2, x3, [x19, #16]",
+        "stp x4, x5, [x19, #32]",
+        "stp x6, x7, [x19, #48]",
+        "stp x17, x13, [x19, #64]",
+        "str x16, [x19, #80]",
+        "ldp x29, x30, [sp, #16]",
+        "ldp x19, x20, [sp], #32",
+        "ret",
+    );
+
+    extern "C" {
+        fn pel_step(code: *mut u32, data: *mut u64, stack: *mut u8);
+        fn pel_probe(code: *mut u32, data: *mut u64, stack: *mut u8);
+    }
+
+    const STACK: usize = 192;
+
+    fn run_common(path: &str) -> Result<u64, String> {
+        let code = load(path)?;
+        let pages = [Fenced::new()?, Fenced::new()?, Fenced::new()?];
+        let stack = Fenced::new()?;
+        let mut r = Rng(0x2545F4914F6CDD1D);
+        let mut count = 0;
+        for len in (0..140).chain([255, 256, 257, 1000, PAGE - 1, PAGE]) {
+            for round in 0..14 {
+                let first: Vec<u8> = (0..len).map(|_| r.next() as u8).collect();
+                let mut data = [first.clone(), first.clone(), first];
+                let odd = round % 7;
+                if odd > 0 {
+                    let one = &mut data[(odd - 1) / 2];
+                    if odd % 2 == 1 {
+                        one.pop();
+                    } else if len > 0 {
+                        one[r.below(len as u64) as usize] ^= 1 << r.below(8);
+                    }
+                }
+                let mut regs = [0u64; 25];
+                regs.iter_mut().for_each(|v| *v = r.next());
+                for (i, (page, bytes)) in pages.iter().zip(&data).enumerate() {
+                    regs[2 * i] = page.place(bytes, round >= 7) as u64;
+                    regs[2 * i + 1] = bytes.len() as u64;
+                }
+                let kept = regs;
+                let top = unsafe { stack.0.add(STACK) };
+                let before: Vec<Vec<u8>> = pages.iter().map(Fenced::page).collect();
+                unsafe { pel_probe(code.0, regs.as_mut_ptr(), top) };
+                let after: Vec<Vec<u8>> = pages.iter().map(Fenced::page).collect();
+                let same = data[0] == data[1] && data[1] == data[2];
+                let want = if same { len as u64 } else { 0 };
+                expect(regs[0] == want, &format!("common_len, length {len}, round {round}"))?;
+                expect(regs[1] == top as u64, "common_len moved sp")?;
+                expect(regs[6..] == kept[6..], "common_len lost a saved register")?;
+                expect(before == after, "common_len changed memory")?;
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
+    fn run_skip_frames(path: &str) -> Result<u64, String> {
+        let code = load(path)?;
+        let page = Fenced::new()?;
+        let stack = Fenced::new()?;
+        let mut r = Rng(0xD1B54A32D192ED03);
+        let mut count = 0;
+        for len in (0..120).chain([255, 256, 1000, PAGE - 1, PAGE]) {
+            for round in 0..12 {
+                let mut s: Vec<u8> = (0..len).map(|_| r.next() as u8).collect();
+                let mut at = 0;
+                while round % 3 != 0 && at + 4 <= len {
+                    let n = r.below(if round % 3 == 1 { 9 } else { len as u64 }) as u32;
+                    s[at..at + 4].copy_from_slice(&n.to_be_bytes());
+                    at += 4 + n as usize;
+                }
+                let mut want = 0usize;
+                while want + 4 <= len {
+                    let n = u32::from_be_bytes([s[want], s[want + 1], s[want + 2], s[want + 3]]) as usize;
+                    want = if want + 4 + n <= len { want + 4 + n } else { len };
+                }
+                let mut regs = [0u64; 25];
+                regs.iter_mut().for_each(|x| *x = r.next());
+                regs[0] = page.place(&s, round % 2 == 0) as u64;
+                regs[1] = len as u64;
+                let kept = regs;
+                let top = unsafe { stack.0.add(STACK) };
+                let before = page.page();
+                unsafe { pel_probe(code.0, regs.as_mut_ptr(), top) };
+                expect(regs[0] as usize == want && want <= len, &format!("skip_frames, length {len}, round {round}"))?;
+                expect(page.page() == before, "skip_frames changed memory")?;
+                expect(regs[1] == top as u64, "skip_frames moved sp")?;
+                expect(regs[6..] == kept[6..], "skip_frames lost a saved register")?;
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
+    fn run_write_pair(path: &str) -> Result<u64, String> {
+        let code = load(path)?;
+        let page = Fenced::new()?;
+        let stack = Fenced::new()?;
+        let mut r = Rng(0x9E3779B97F4A7C15);
+        let mut count = 0;
+        for len in (8..120).chain([255, 256, 1000, PAGE - 1, PAGE]) {
+            for round in 0..12 {
+                let old: Vec<u8> = (0..len).map(|_| r.next() as u8).collect();
+                let (v, w) = (r.next() as u32, r.next() as u32);
+                let mut regs = [0u64; 25];
+                regs.iter_mut().for_each(|x| *x = r.next());
+                let at = page.place(&old, round % 2 == 0);
+                let start = at as usize - page.0 as usize;
+                regs[0] = at as u64;
+                regs[1] = len as u64;
+                regs[2] = v as u64;
+                regs[3] = w as u64;
+                let kept = regs;
+                let top = unsafe { stack.0.add(STACK) };
+                let before = page.page();
+                unsafe { pel_probe(code.0, regs.as_mut_ptr(), top) };
+                let after = page.page();
+                let mut want = old.clone();
+                want[0..4].copy_from_slice(&v.to_be_bytes());
+                want[4..8].copy_from_slice(&w.to_be_bytes());
+                expect(regs[0] == 8, &format!("write_pair result, length {len}"))?;
+                expect(after[start..start + len] == want[..], &format!("write_pair bytes, length {len}"))?;
+                expect(after[..start] == before[..start] && after[start + len..] == before[start + len..], "write_pair wrote outside its slice")?;
+                expect(regs[1] == top as u64, "write_pair moved sp")?;
+                expect(regs[6..] == kept[6..], "write_pair lost a saved register")?;
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
+    fn run_first_diff(path: &str) -> Result<u64, String> {
+        let code = load(path)?;
+        let pages = [Fenced::new()?, Fenced::new()?];
+        let stack = Fenced::new()?;
+        let mut r = Rng(0x2545F4914F6CDD1D);
+        let mut count = 0;
+        for len in (0..150).chain([255, 256, 257, 1000, PAGE - 1, PAGE]) {
+            for round in 0..12 {
+                let a: Vec<u8> = (0..len).map(|_| r.next() as u8).collect();
+                let mut b = a.clone();
+                match round % 4 {
+                    1 if len > 0 => b[r.below(len as u64) as usize] ^= 1 << r.below(8),
+                    2 => drop(b.pop()),
+                    3 if len > 1 => b.truncate(r.below(len as u64) as usize),
+                    _ => {}
+                }
+                let mut regs = [0u64; 25];
+                regs.iter_mut().for_each(|v| *v = r.next());
+                let at_end = round >= 6;
+                regs[0] = pages[0].place(&a, at_end) as u64;
+                regs[1] = a.len() as u64;
+                regs[2] = pages[1].place(&b, !at_end) as u64;
+                regs[3] = b.len() as u64;
+                let kept = regs;
+                let top = unsafe { stack.0.add(STACK) };
+                let before: Vec<Vec<u8>> = pages.iter().map(Fenced::page).collect();
+                unsafe { pel_probe(code.0, regs.as_mut_ptr(), top) };
+                let n = regs[0] as usize;
+                let ok = if a == b {
+                    n == a.len()
+                } else {
+                    n <= a.len() && n <= b.len() && a[..n] == b[..n]
+                };
+                expect(ok, &format!("first_diff, length {len}, round {round}"))?;
+                expect(regs[1] == top as u64, "first_diff moved sp")?;
+                expect(regs[6..] == kept[6..], "first_diff lost a saved register")?;
+                expect(before == pages.iter().map(Fenced::page).collect::<Vec<_>>(), "first_diff changed memory")?;
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
+    pub fn main(args: &[String]) -> Result<(), String> {
+        match args {
+            [cmd, n, out] if cmd == "sample" => {
+                let n = n.parse().map_err(|e| format!("{n}: {e}"))?;
+                std::fs::write(out, samples(n)?).map_err(|e| format!("{out}: {e}"))
+            }
+            [cmd, name, path] if cmd == "run" => {
+                let count = match name.as_str() {
+                    "add" => run_add(path)?,
+                    "same" | "fast" | "pel_same" => run_same(path)?,
+                    "pel_common_prefix" => run_prefix(path)?,
+                    "pel_starts_at" => run_starts(path)?,
+                    "put" | "pel_put_u32" => run_put(path)?,
+                    "pel_common_len" => run_common(path)?,
+                    "pel_first_diff" => run_first_diff(path)?,
+                    "pel_write_pair" => run_write_pair(path)?,
+                    "pel_skip_frames" => run_skip_frames(path)?,
+                    "pel_get_u32" => run_get(path)?,
+                    "pel_round_trip" => run_trip(path)?,
+                    _ => return Err(format!("unknown function {name}")),
+                };
+                println!("{name}: {count} calls on this CPU gave the right result");
+                Ok(())
+            }
+            _ => Err("usage: pel-cpu sample COUNT FILE | pel-cpu run NAME FILE".into()),
+        }
+    }
+}
+
+#[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
+mod cpu {
+    pub fn main(_: &[String]) -> Result<(), String> {
+        Err("pel-cpu needs macOS on ARM64".into())
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Err(e) = cpu::main(&args) {
+        eprintln!("{e}");
+        std::process::exit(1);
+    }
+}
