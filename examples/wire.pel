@@ -1,0 +1,63 @@
+enum Frame {
+    Complete(usize),
+    Incomplete,
+    TooLarge,
+}
+
+spec fn be32(s: &[u8], at: nat) -> nat {
+    s[at] * 16777216 + s[at + 1] * 65536 + s[at + 2] * 256 + s[at + 3]
+}
+
+pub fn put_u32(out: &mut [u8], at: usize, v: u32)
+    requires at + 4 <= out.len()
+    ensures
+        be32(out, at) == v,
+        forall j in 0..out.len(): j < at || j >= at + 4 ==> out[j] == old(out)[j],
+{
+    assert v / 256 / 256 == v / 65536;
+    assert v / 65536 / 256 == v / 16777216;
+    out[at] = (v / 16777216) as u8;
+    out[at + 1] = (v / 65536 % 256) as u8;
+    out[at + 2] = (v / 256 % 256) as u8;
+    out[at + 3] = (v % 256) as u8;
+}
+
+pub fn get_u32(s: &[u8], at: usize) -> (r: u32)
+    requires at + 4 <= s.len()
+    ensures r == be32(s, at)
+{
+    let a = s[at] as u32;
+    let b = s[at + 1] as u32;
+    let c = s[at + 2] as u32;
+    let d = s[at + 3] as u32;
+    return a * 16777216 + b * 65536 + c * 256 + d;
+}
+
+pub fn round_trip(out: &mut [u8], at: usize, v: u32) -> (r: u32)
+    requires at + 4 <= out.len()
+    ensures r == v
+{
+    put_u32(out, at, v);
+    let r2 = get_u32(out, at);
+    return r2;
+}
+
+pub fn parse_frame(s: &[u8], limit: u32) -> (r: Frame)
+    ensures match r {
+        Complete(end) => s.len() >= 4 && be32(s, 0) <= limit && end == 4 + be32(s, 0) && end <= s.len(),
+        Incomplete => s.len() < 4 || (be32(s, 0) <= limit && s.len() < 4 + be32(s, 0)),
+        TooLarge => s.len() >= 4 && be32(s, 0) > limit,
+    }
+{
+    if s.len() < 4 {
+        return Frame::Incomplete;
+    }
+    let n = get_u32(s, 0);
+    if n > limit {
+        return Frame::TooLarge;
+    }
+    if s.len() - 4 < n as usize {
+        return Frame::Incomplete;
+    }
+    return Frame::Complete(4 + n as usize);
+}

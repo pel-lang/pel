@@ -1,0 +1,28 @@
+spec fn digit(c: nat) -> bool {
+    48 <= c && c <= 57
+}
+
+spec fn dec(s: &[u8], at: nat, n: nat) -> nat decreases n {
+    if n == 0 {
+        0
+    } else {
+        if dec(s, at, n - 1) > 1844674407370955160 {
+            18446744073709551615
+        } else {
+            dec(s, at, n - 1) * 10 + (s[at + n - 1] - 48)
+        }
+    }
+}
+
+spec fn tens(v: nat, n: nat) -> nat decreases n {
+    if n == 0 { v } else { tens(v, n - 1) / 10 }
+}
+
+spec fn run(s: &[u8], at: nat, n: nat) -> bool {
+    at + n <= s.len() && (forall j in at..at + n: digit(s[j])) && (at + n == s.len() || !digit(s[at + n]))
+}
+
+opaque spec fn shows(s: &[u8], at: nat, end: nat, v: nat) -> bool {
+    at < end && tens(v, end - at) == 0 && (end - at == 1 || tens(v, end - at - 1) != 0) &&
+        (forall j in at..end: s[j] == 48 + tens(v, end - 1 - j) % 10)
+}

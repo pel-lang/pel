@@ -1,0 +1,45 @@
+spec fn matches(a: &[u8], b: &[u8], n: nat) -> bool {
+    forall j in 0..n: a[j] == b[j]
+}
+
+pub fn common_prefix(a: &[u8], b: &[u8]) -> (r: usize)
+    ensures
+        r <= a.len(),
+        r <= b.len(),
+        matches(a, b, r),
+        r < a.len() && r < b.len() ==> a[r] != b[r],
+{
+    let mut i: usize = 0;
+    while i < a.len() && i < b.len()
+        invariant
+            i <= a.len(),
+            i <= b.len(),
+            matches(a, b, i),
+        decreases a.len() - i
+    {
+        if a[i] != b[i] {
+            return i;
+        }
+        i = i + 1;
+    }
+    return i;
+}
+
+pub fn starts_at(a: &[u8], at: usize, b: &[u8]) -> (r: bool)
+    requires at + b.len() <= a.len()
+    ensures r <==> (forall j in 0..b.len(): a[at + j] == b[j])
+{
+    let mut i: usize = 0;
+    while i < b.len()
+        invariant
+            i <= b.len(),
+            forall j in 0..i: a[at + j] == b[j],
+        decreases b.len() - i
+    {
+        if a[at + i] != b[i] {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}

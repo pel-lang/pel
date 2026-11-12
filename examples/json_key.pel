@@ -1,0 +1,31 @@
+import bytes "97d89853676106e9f08a63ece45526fa782e3dac186cbde0af3fb544a99aa6b1";
+import json_slice "ce7bc40ba391f66f7d5ca07664b15f40b539c24a78d81b606a554a1c7648c4c3";
+
+enum Member {
+    Value(usize),
+    Missing,
+}
+
+spec fn has_member(s: &[u8], at: nat, key: &[u8]) -> bool {
+    json_slice::has_text(s, at, key)
+        && at + key.len() + 2 < s.len()
+        && s[at + key.len() + 2] == 58
+}
+
+pub fn member(s: &[u8], at: usize, key: &[u8]) -> (r: Member)
+    ensures match r {
+        Value(next) => has_member(s, at, key) && next == at + key.len() + 3,
+        Missing => !has_member(s, at, key),
+    }
+{
+    match json_slice::json_string(s, at) {
+        Text(body, next) => {
+            let found = bytes::same(body, key);
+            if found && next < s.len() && s[next] == 58 {
+                return Member::Value(next + 1);
+            }
+            return Member::Missing;
+        }
+        Invalid => { return Member::Missing; }
+    }
+}

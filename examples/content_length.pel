@@ -1,0 +1,83 @@
+enum Parsed {
+    Ok(u64),
+    Invalid,
+    Overflow,
+}
+
+spec fn digit(b: nat) -> bool {
+    48 <= b && b <= 57
+}
+
+spec fn all_digits(s: &[u8]) -> bool {
+    s.len() > 0 && forall i in 0..s.len(): digit(s[i])
+}
+
+spec fn value(s: &[u8], n: nat) -> nat
+    decreases n
+{
+    if n <= 0 { 0 } else { value(s, n - 1) * 10 + (s[n - 1] - 48) }
+}
+
+proof fn value_grows(s: &[u8], k: nat, n: nat)
+    requires
+        0 <= k,
+        k <= n,
+        0 <= value(s, k),
+        forall i in k..n: digit(s[i]),
+    ensures value(s, k) <= value(s, n)
+    decreases n - k
+{
+    if k < n {
+        value_grows(s, k, n - 1);
+    }
+}
+
+fn check_digits(s: &[u8]) -> (r: bool)
+    ensures r <==> all_digits(s)
+{
+    if s.len() == 0 {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < s.len()
+        invariant
+            i <= s.len(),
+            forall j in 0..i: digit(s[j]),
+        decreases s.len() - i
+    {
+        if s[i] < 48 || s[i] > 57 {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+pub fn content_length(s: &[u8]) -> (r: Parsed)
+    ensures match r {
+        Ok(v) => all_digits(s) && v == value(s, s.len()),
+        Invalid => !all_digits(s),
+        Overflow => all_digits(s) && value(s, s.len()) > 18446744073709551615,
+    }
+{
+    if !check_digits(s) {
+        return Parsed::Invalid;
+    }
+    let mut acc: u64 = 0;
+    let mut i: usize = 0;
+    while i < s.len()
+        invariant
+            i <= s.len(),
+            acc == value(s, i),
+        decreases s.len() - i
+    {
+        let d = (s[i] - 48) as u64;
+        if acc > (18446744073709551615 - d) / 10 {
+            value_grows(s, i + 1, s.len());
+            return Parsed::Overflow;
+        }
+        acc = acc * 10 + d;
+        i = i + 1;
+    }
+    return Parsed::Ok(acc);
+}

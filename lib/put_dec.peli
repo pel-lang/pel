@@ -1,0 +1,7 @@
+pub trust fn put_dec(out: &mut [u8], at: usize, v: u32) -> (r: usize)
+    requires at <= out.len(), out.len() < 4294967296
+    ensures
+        r == at || shows(out, at, r, v),
+        at + 10 <= out.len() ==> shows(out, at, r, v),
+        at <= r, r <= out.len(),
+        forall j in 0..out.len(): j < at || j >= r ==> out[j] == old(out)[j];

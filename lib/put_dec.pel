@@ -1,0 +1,61 @@
+pub fn put_dec(out: &mut [u8], at: usize, v: u32) -> (r: usize)
+    requires at <= out.len(), out.len() < 4294967296
+    ensures
+        r == at || shows(out, at, r, v),
+        at + 10 <= out.len() ==> shows(out, at, r, v),
+        at <= r, r <= out.len(),
+        forall j in 0..out.len(): j < at || j >= r ==> out[j] == old(out)[j],
+{
+    let mut t = v / 10;
+    let mut n: usize = 1;
+    while t > 0
+        invariant
+            1 <= n,
+            t == tens(v, n),
+            t <= v,
+            n == 1 || tens(v, n - 1) != 0,
+            n + t <= v + 1,
+            n <= 10,
+            n == 1 ==> t <= 429496729,
+            n == 2 ==> t <= 42949672,
+            n == 3 ==> t <= 4294967,
+            n == 4 ==> t <= 429496,
+            n == 5 ==> t <= 42949,
+            n == 6 ==> t <= 4294,
+            n == 7 ==> t <= 429,
+            n == 8 ==> t <= 42,
+            n == 9 ==> t <= 4,
+            n == 10 ==> t <= 0,
+            forall j in 0..out.len(): out[j] == old(out)[j],
+        decreases t
+    {
+        t = t / 10;
+        n = n + 1;
+    }
+    if at + n <= out.len() {
+        t = v;
+        let mut k: usize = 0;
+        while k < n
+            invariant
+                k <= n,
+                at + n <= out.len(),
+                t == tens(v, k),
+                t <= v,
+                tens(v, n) == 0,
+                n <= 10,
+                1 <= n,
+                n == 1 || tens(v, n - 1) != 0,
+                forall j in at + n - k..at + n: out[j] == 48 + tens(v, at + n - 1 - j) % 10,
+                forall j in 0..at + n - k: out[j] == old(out)[j],
+                forall j in at + n..out.len(): out[j] == old(out)[j],
+            decreases n - k
+        {
+            out[at + n - 1 - k] = (48 + t % 10) as u8;
+            t = t / 10;
+            k = k + 1;
+        }
+    } else {
+        n = 0;
+    }
+    return at + n;
+}
