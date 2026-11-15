@@ -1,0 +1,7 @@
+spec fn be32(s: &[u8], at: nat) -> nat {
+    s[at] * 16777216 + s[at + 1] * 65536 + s[at + 2] * 256 + s[at + 3]
+}
+
+pub trust fn get_u32(s: &[u8], at: usize) -> (r: u32)
+    requires at + 4 <= s.len()
+    ensures r == be32(s, at);

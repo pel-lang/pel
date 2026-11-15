@@ -1,0 +1,10 @@
+spec fn lower(c: nat) -> bool {
+    97 <= c && c <= 122
+}
+
+pub trust fn upper(buf: &mut [u8], n: usize) -> (r: usize)
+    requires n <= buf.len()
+    ensures
+        r == n,
+        forall j in 0..n: lower(old(buf)[j]) ==> buf[j] + 32 == old(buf)[j],
+        forall j in 0..n: !lower(old(buf)[j]) ==> buf[j] == old(buf)[j];

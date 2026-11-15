@@ -1,0 +1,3 @@
+pub trust fn scan(s: &[u8], n: usize) -> (r: usize)
+    requires s.len() < 4294967296
+    ensures r <= n;

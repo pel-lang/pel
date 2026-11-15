@@ -1,0 +1,8 @@
+pub fn first_diff(a: &[u8], b: &[u8]) -> (r: usize) {
+    let x = same(a, b);
+    if x {
+        return a.len();
+    }
+    let n = common_prefix(a, b);
+    return n;
+}

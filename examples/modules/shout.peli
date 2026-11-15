@@ -1,0 +1,10 @@
+spec fn lower(c: nat) -> bool {
+    97 <= c && c <= 122
+}
+
+pub trust fn shout(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires input.len() <= out.len()
+    ensures
+        r == input.len(),
+        forall j in 0..input.len(): lower(input[j]) ==> out[j] + 32 == input[j],
+        forall j in 0..input.len(): !lower(input[j]) ==> out[j] == input[j];

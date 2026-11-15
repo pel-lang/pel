@@ -1,0 +1,8 @@
+pub fn all_same(a: &[u8], b: &[u8], c: &[u8]) -> (r: bool) {
+    let x = same(a, b);
+    if !x {
+        return false;
+    }
+    let y = same(b, c);
+    return y;
+}

@@ -1,0 +1,13 @@
+pub fn first_zero(s: &[u8]) -> (r: usize) {
+    let mut i: usize = 0;
+    while i < s.len()
+        invariant i <= s.len()
+        decreases s.len() - i
+    {
+        if s[i] == 0 {
+            break;
+        }
+        i = i + 1;
+    }
+    return i;
+}

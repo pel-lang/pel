@@ -1,0 +1,3 @@
+pub trust fn skip_frames(s: &[u8]) -> (r: usize)
+    requires s.len() < 4294967296
+    ensures r <= s.len();

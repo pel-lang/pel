@@ -1,0 +1,2 @@
+pub trust fn first_zero(s: &[u8]) -> (r: usize)
+    ensures r <= s.len();
