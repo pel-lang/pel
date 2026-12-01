@@ -1,0 +1,38 @@
+pub fn sum_pair(input: &[u8]) -> (v: usize)
+    requires input.len() < 4294967296
+    ensures
+        forall a in 1..input.len(): forall b in 1..input.len():
+            run(input, 0, a) && input[a] == 32 && run(input, a + 1, b) &&
+            dec(input, 0, a) + dec(input, a + 1, b) < 4294967296
+            ==> v == dec(input, 0, a) + dec(input, a + 1, b),
+{
+    let mut p: usize = 0;
+    let mut a = span_digits(input, p);
+    assert forall k in 0..input.len() + 1: run(input, 0, k) ==> k == a;
+    if a == 0 {
+        assert forall k in 1..input.len(): forall m in 1..input.len(): run(input, 0, k) && input[k] == 32 && run(input, k + 1, m) && dec(input, 0, k) + dec(input, k + 1, m) < 4294967296 ==> false;
+        return 4294967296;
+    }
+    if a + 1 >= input.len() {
+        assert forall k in 1..input.len(): forall m in 1..input.len(): run(input, 0, k) && input[k] == 32 && run(input, k + 1, m) && dec(input, 0, k) + dec(input, k + 1, m) < 4294967296 ==> false;
+        return 4294967296;
+    }
+    if input[a] != 32 {
+        assert forall k in 1..input.len(): forall m in 1..input.len(): run(input, 0, k) && input[k] == 32 && run(input, k + 1, m) && dec(input, 0, k) + dec(input, k + 1, m) < 4294967296 ==> false;
+        return 4294967296;
+    }
+    let x = parse_dec(input, p, a);
+    p = a + 1;
+    a = span_digits(input, p);
+    assert forall k in 0..input.len() + 1: run(input, p, k) ==> k == a;
+    a = parse_dec(input, p, a);
+    if x >= 4294967296 {
+        assert forall k in 1..input.len(): forall m in 1..input.len(): run(input, 0, k) && input[k] == 32 && run(input, k + 1, m) && dec(input, 0, k) + dec(input, k + 1, m) < 4294967296 ==> false;
+        return 4294967296;
+    }
+    if a >= 4294967296 {
+        assert forall k in 1..input.len(): forall m in 1..input.len(): run(input, 0, k) && input[k] == 32 && run(input, k + 1, m) && dec(input, 0, k) + dec(input, k + 1, m) < 4294967296 ==> false;
+        return 4294967296;
+    }
+    return x + a;
+}
