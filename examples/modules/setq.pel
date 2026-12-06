@@ -1,0 +1,4 @@
+pub fn setq(s: &mut [u64], i: usize, v: u64) -> (r: usize) {
+    s[i] = v;
+    return i;
+}

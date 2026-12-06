@@ -1,0 +1,27 @@
+pub fn value(c: usize) -> (r: usize)
+    requires c < 256
+    ensures r == val(c)
+{
+    if c >= 65 {
+        if c <= 90 {
+            return c - 65;
+        }
+    }
+    if c >= 97 {
+        if c <= 122 {
+            return c - 71;
+        }
+    }
+    if c >= 48 {
+        if c <= 57 {
+            return c + 4;
+        }
+    }
+    if c == 43 {
+        return 62;
+    }
+    if c == 47 {
+        return 63;
+    }
+    return 64;
+}

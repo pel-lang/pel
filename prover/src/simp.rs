@@ -111,6 +111,8 @@ pub struct Rule {
     lhs: Term,
     head: Option<(Name, usize)>,
     thm: Thm,
+    open: Thm,
+    wants: Vec<Thm>,
     ordered: bool,
 }
 
@@ -175,7 +177,8 @@ fn push_rule(eq: &Thm, vars: &[Term], conds: &[Term], ordered: bool, out: &mut V
             _ => None,
         },
     };
-    out.push(Rc::new(Rule { vars: vars.to_vec(), conds: conds.len(), lhs, head, thm, ordered }));
+    let wants = conds.iter().map(Thm::assume).collect::<Res<Vec<Thm>>>()?;
+    out.push(Rc::new(Rule { vars: vars.to_vec(), conds: conds.len(), lhs, head, thm, open: eq.clone(), wants, ordered }));
     Ok(())
 }
 
@@ -242,6 +245,7 @@ pub struct Simp {
     cong: Option<Rc<Thm>>,
     depth: u32,
     fuel: Rc<Cell<u32>>,
+    memo: std::cell::RefCell<std::collections::HashMap<Term, Option<Thm>>>,
 }
 
 impl Simp {
@@ -250,9 +254,23 @@ impl Simp {
     }
 
     pub fn rules(thms: &[Thm]) -> Res<Vec<Rc<Rule>>> {
+        thread_local! {
+            static MADE: std::cell::RefCell<std::collections::HashMap<Term, Vec<Rc<Rule>>>> = Default::default();
+        }
         let mut all = vec![];
         for t in thms {
-            rules_into(&beta_rule(t)?, vec![], vec![], &mut all)?;
+            if !t.hyps().is_empty() {
+                rules_into(&beta_rule(t)?, vec![], vec![], &mut all)?;
+                continue;
+            }
+            if let Some(known) = MADE.with(|m| m.borrow().get(t.concl()).cloned()) {
+                all.extend(known);
+                continue;
+            }
+            let mut own = vec![];
+            rules_into(&beta_rule(t)?, vec![], vec![], &mut own)?;
+            MADE.with(|m| m.borrow_mut().insert(t.concl().clone(), own.clone()));
+            all.extend(own);
         }
         Ok(all)
     }
@@ -260,7 +278,7 @@ impl Simp {
     pub fn over(thms: &[Thm], rest: &[Rc<Rule>]) -> Res<Simp> {
         let mut all = Simp::rules(thms)?;
         all.extend(rest.iter().cloned());
-        Ok(Simp { base: Rc::new(RuleSet::new(all)), rules: vec![], cong: None, depth: 3, fuel: Rc::new(Cell::new(16_000_000)) })
+        Ok(Simp { base: Rc::new(RuleSet::new(all)), rules: vec![], cong: None, depth: 3, fuel: Rc::new(Cell::new(16_000_000)), memo: Default::default() })
     }
 
     pub fn with_cong(mut self, cong: Thm) -> Simp {
@@ -269,6 +287,7 @@ impl Simp {
     }
 
     pub fn add(&mut self, th: &Thm) -> Res<()> {
+        self.memo.borrow_mut().clear();
         rules_into(&beta_rule(th)?, vec![], vec![], &mut self.rules)
     }
 
@@ -279,6 +298,7 @@ impl Simp {
             cong: self.cong.clone(),
             depth: self.depth,
             fuel: self.fuel.clone(),
+            memo: Default::default(),
         }
     }
 
@@ -302,6 +322,15 @@ impl Simp {
     }
 
     fn norm(&self, t: &Term) -> Res<Option<Thm>> {
+        if let Some(done) = self.memo.borrow().get(t) {
+            return Ok(done.clone());
+        }
+        let th = self.fresh_norm(t)?;
+        self.memo.borrow_mut().insert(t.clone(), th.clone());
+        Ok(th)
+    }
+
+    fn fresh_norm(&self, t: &Term) -> Res<Option<Thm>> {
         let start = PENDING.get();
         PENDING.set(start + 1);
         let th = self.reduce(t)?;
@@ -462,6 +491,26 @@ impl Simp {
         let poly = m.types.iter().any(|(n, t)| *t != Type::Var(n.clone()));
         if poly && !rule.thm.hyps().is_empty() {
             return Ok(None);
+        }
+        if rule.conds > 0 {
+            if self.depth == 0 {
+                return Ok(None);
+            }
+            let mut th = beta_rule(&m.instantiate(&rule.open)?)?;
+            match th.concl().dest_eq() {
+                Some((l, r)) if l == t && l != r && (!rule.ordered || smaller(r, l)) => {}
+                _ => return Ok(None),
+            }
+            for w in &rule.wants {
+                let c = m.instantiate(w)?.concl().clone();
+                let inner = Simp { depth: self.depth - 1, ..self.child() };
+                let solved = inner.conv(&c)?;
+                if !is_const(&rhs(&solved)?, "T") {
+                    return Ok(None);
+                }
+                th = prove_hyp(&eqt_elim(&solved)?, &th)?;
+            }
+            return Ok(Some(th));
         }
         let mut th = beta_rule(&m.instantiate(&rule.thm)?)?;
         let mut eq = th.concl().clone();

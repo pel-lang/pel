@@ -174,15 +174,6 @@ proof
       { intro; have no "~pickm A B r p" { assumption }; have yes "pickm A B r p" { unfold [pickm_def]; right; split { assumption } { rewrite [back]; assumption } }; absurd } } }
 qed
 
-theorem pickm_none: !A B (g:num -> num). (!r q. ~A r q) /\ (!r q. ~B r q) ==> !q. ~pickm A B g q
-proof
-  intro1; intro1; intro1; intro1; intro1
-  have a "!r q. ~(A:(num -> num) -> num -> bool) r q" { assumption }
-  have b "!r q. ~(B:(num -> num) -> num -> bool) r q" { assumption }
-  unfold [pickm_def]; intro
-  cases h3 { note n a "g" "q"; absurd } { note n b "UPDATE g 7 (DIFF (g 7) 1)" "q"; absurd }
-qed
-
 theorem meets_runs_ro: !R W h p e n M Z r z w Q.
   meets (within p e (fetch h)) p n M Z /\ untouched W p e /\ fine r h /\ stack R W r n /\
   Z (safe R r n) (safe W r n) r h Q /\ (!r x. ~M r x) ==>
@@ -219,6 +210,28 @@ proof
     { intro; have in "lo <= x /\ x < hi" { apply rg; assumption }; absurd } }
 qed
 
+theorem meets_runs_in2: !R W h p e n M Z r z w Q lo hi lo2 hi2.
+  meets (within p e (fetch h)) p n M Z /\ untouched W p e /\ fine r h /\ stack R W r n /\
+  Z (safe R r n) (safe W r n) r h Q /\ (!x. M r x ==> (lo <= x /\ x < hi) \/ (lo2 <= x /\ x < hi2)) ==>
+  ?k z1 w1 h1. runs R W (Mach r z w p h) (Mach k z1 w1 (r 30) h1) /\ Q (k 0) h1 /\ abi k r /\
+    (!x. ~(r 31 <= x + n /\ x < r 31) /\ ~(lo <= x /\ x < hi) /\ ~(lo2 <= x /\ x < hi2) ==> h1 x = h x)
+proof
+  intro
+  have rg "!x. (M:(num -> num) -> num -> bool) r x ==> (lo <= x /\ x < hi) \/ (lo2 <= x /\ x < hi2)" { assumption }
+  note run meets_runs "R" "W" "h" "p" "e" "n" "M" "Z" "r" "z" "w" "Q"
+  obtain "?k z1 w1 h1. runs R W (Mach r z w p h) (Mach k z1 w1 (r 30) h1) /\ Q (k 0) h1 /\ abi k r /\ (!x. ~(r 31 <= x + n /\ x < r 31) /\ ~(M:(num -> num) -> num -> bool) r x ==> h1 x = h x)"
+    { apply run >> assumption }
+  have fr "!x. ~(r 31 <= x + n /\ x < r 31) /\ ~(M:(num -> num) -> num -> bool) r x ==> h1 x = h x" { assumption }
+  exists "k" "z1" "w1" "h1"; conjs
+  { assumption } { assumption } { assumption }
+  { intro1; intro1; apply fr
+    { assumption }
+    { intro; have in "(lo <= x /\ x < hi) \/ (lo2 <= x /\ x < hi2)" { apply rg; assumption }
+      cases in
+      { have y "lo <= x /\ x < hi" { split >> assumption }; absurd }
+      { have y "lo2 <= x /\ x < hi2" { split >> assumption }; absurd } } }
+qed
+
 theorem pickm_stop: !A B (g:num -> num) q. pickm A B g q /\ g 7 = 0 ==> A g q
 proof
   intro; have z "(g:num -> num) 7 = 0" { assumption }
@@ -239,6 +252,15 @@ qed
 define grows (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) =
   !U V U1 V1 r h Q. Z U V r h Q /\ (!q. U q ==> U1 q) /\ (!q. V q ==> V1 q) ==> Z U1 V1 r h Q;
 
+theorem readq_grow: !U U1 h b n g. readq U h b n g /\ (!q. U q ==> U1 q) ==> readq U1 h b n g
+proof
+  intro
+  have t "readq U h b n g" { assumption }
+  unfold_at t [readq_def]
+  unfold [readq_def]
+  auto
+qed
+
 theorem reads_grow: !U U1 h b n g. reads U h b n g /\ (!q. U q ==> U1 q) ==> reads U1 h b n g
 proof
   intro
@@ -246,6 +268,26 @@ proof
   unfold_at t [reads_def]
   unfold [reads_def]
   auto
+qed
+
+theorem reads_sq: !U h b n g. reads U h b n g ==> reads U h b n (sq_at (sq_of n g))
+proof
+  intro
+  have t "reads U h b n g" { assumption }
+  unfold_at t [reads_def]
+  unfold [reads_def]
+  split { assumption }
+  { intro; have e "sq_at (sq_of n g) i = g i" { apply sq_at_of; assumption }; rewrite [e]; auto }
+qed
+
+theorem readq_sq: !U h b n g. readq U h b n g ==> readq U h b n (sq_at (sq_of n g))
+proof
+  intro
+  have t "readq U h b n g" { assumption }
+  unfold_at t [readq_def]
+  unfold [readq_def]
+  conjs { assumption } { assumption }
+  { intro; have e "sq_at (sq_of n g) i = g i" { apply sq_at_of; assumption }; rewrite [e]; auto }
 qed
 
 theorem meets_deeper: !f q n m (M:(num -> num) -> num -> bool) Z. meets f q n M Z /\ n <= m /\ grows Z ==> meets f q m M Z
@@ -269,4 +311,98 @@ proof
     { apply mw >> assumption }
   exists "k" "z1" "c1" "h1"
   conjs >> assumption | { intro1; intro; have fr "!p. ~(r 31 <= p + n /\ p < r 31) /\ ~M r p ==> h1 p = h p" { assumption }; apply fr; auto }
+qed
+
+theorem stub_back: !f q s n M Z. installed (Cons (Branch (BACK s)) Nil) f (q + s) /\ s <= WORD /\ q < WORD /\
+  meets f q n M Z ==> meets f (q + s) n M Z
+proof
+  intro; unfold_at h1 [installed_def]
+  apply stub_meets "f" "q + s" "BACK s" "q"
+  { assumption }
+  { apply wadd_back >> { arith | assumption } }
+  { assumption }
+qed
+
+theorem meets_never: !f q n (M:(num -> num) -> num -> bool) Z. (!U V r h (Q:num -> (num -> num) -> bool). ~Z U V r h Q) ==> meets f q n M Z
+proof
+  intro; unfold [meets_def]; intro
+  have z "Z (safe R r n) (safe W r n) r h (Q:num -> (num -> num) -> bool)" { assumption }
+  have nz "~Z (safe R r n) (safe W r n) r h (Q:num -> (num -> num) -> bool)" { apply h1 }
+  absurd
+qed
+
+theorem meets_narrow: !f q n (M:(num -> num) -> num -> bool) Z Y. meets f q n M Z /\
+  (!U V r h (Q:num -> (num -> num) -> bool). Y U V r h Q ==> Z U V r h Q) ==> meets f q n M Y
+proof
+  intro
+  unfold_at h1 [meets_def]
+  unfold [meets_def]; intro
+  have z "Z (safe R r n) (safe W r n) r h (Q:num -> (num -> num) -> bool)" { apply h2; assumption }
+  apply h1 >> assumption
+qed
+
+theorem meets_rec: !f q s a (M:(num -> num) -> num -> bool) (Z:num -> (num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool).
+  (!U V r h (Q:num -> (num -> num) -> bool). ~Z 0 U V r h Q) /\
+  (!d n. meets f (q + s) n M (Z d) ==> meets f q (a + n) M (Z (SUC d))) /\
+  installed (Cons (Branch (BACK s)) Nil) f (q + s) /\ s <= WORD /\ q < WORD ==>
+  !d. meets f q (d * a) M (Z d)
+proof
+  intro; gen "d"
+  apply num_induct
+  { simp [mult_def]; apply meets_never; assumption }
+  { intro
+    have b "meets f (q + s) (n * a) M (Z n)" { apply stub_back >> assumption }
+    simp [mult_def]
+    apply h2; assumption }
+qed
+
+theorem meets_rec2: !f q s a n0 (M:(num -> num) -> num -> bool) (Z:num -> (num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) (M1:(num -> num) -> num -> bool) (Z1:num -> (num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool).
+  (!U V r h (Q:num -> (num -> num) -> bool). ~Z 0 U V r h Q) /\
+  (!d n. meets f (q + s) n M1 (Z1 d) ==> meets f q (a + n) M (Z (SUC d))) /\
+  (!d n. n0 <= n ==> meets f q n M (Z d) ==> meets f (q + s) n M1 (Z1 d)) ==>
+  !d. meets f q (n0 + d * a) M (Z d)
+proof
+  intro; gen "d"
+  apply num_induct
+  { apply meets_never; assumption }
+  { intro
+    have b "meets f (q + s) (n0 + n * a) M1 (Z1 n)" { apply h3 { arith } { assumption } }
+    have c "meets f q (a + (n0 + n * a)) M (Z (SUC n))" { apply h2; assumption }
+    simp [mult_def]
+    have e "n0 + (a + n * a) = a + (n0 + n * a)" { arith }
+    rewrite [e]; assumption }
+qed
+
+theorem meets_rec3: !f q s a e n0 (M:(num -> num) -> num -> bool) (Z:num -> (num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) (M1:(num -> num) -> num -> bool) (Z1:num -> (num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool).
+  (!U V r h (Q:num -> (num -> num) -> bool). ~Z 0 U V r h Q) /\
+  (!d n. meets f (q + s) n M1 (Z1 d) ==> meets f q (a + n) M (Z (SUC d))) /\
+  (!d n. n0 <= n ==> meets f q n M (Z d) ==> meets f (q + s) (n + e) M1 (Z1 d)) ==>
+  !d. meets f q (n0 + d * (a + e)) M (Z d)
+proof
+  intro; gen "d"
+  apply num_induct
+  { apply meets_never; assumption }
+  { intro
+    have b "meets f (q + s) (n0 + n * (a + e) + e) M1 (Z1 n)" { apply h3 { arith } { assumption } }
+    have c "meets f q (a + (n0 + n * (a + e) + e)) M (Z (SUC n))" { apply h2; assumption }
+    simp [mult_def]
+    have e1 "n0 + (a + e + n * (a + e)) = a + (n0 + n * (a + e) + e)" { arith }
+    rewrite [e1]; assumption }
+qed
+
+theorem meets_kid: !f q p n m (M:(num -> num) -> num -> bool) (Z:num -> (num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) (M1:(num -> num) -> num -> bool) (Z1:num -> (num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool).
+  (!U V r h (Q:num -> (num -> num) -> bool). ~Z1 0 U V r h Q) /\
+  (!d U V r h (Q:num -> (num -> num) -> bool). Z d U V r h Q ==> Z (SUC d) U V r h Q) /\
+  (!d. meets f q n M (Z d) ==> meets f p m M1 (Z1 (SUC d))) ==>
+  !d. meets f q n M (Z d) ==> meets f p m M1 (Z1 d)
+proof
+  intro
+  have all "!k. meets f q n M (Z k) ==> meets f p m M1 (Z1 k)"
+    { apply num_induct
+      { intro; apply meets_never; assumption }
+      { intro; intro
+        have small "meets f q n M (Z n')"
+          { apply meets_narrow "f" "q" "n" "M" "Z (SUC n')" { assumption } { apply h2 } }
+        apply h3; assumption } }
+  apply all; assumption
 qed

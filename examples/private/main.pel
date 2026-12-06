@@ -1,0 +1,14 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires out.len() >= 1
+    ensures
+        r == 1,
+        input.len() <= 20 ==> out[0] == 66 + input.len()
+{
+    let mut n: u64 = 20;
+    if input.len() < 20 {
+        n = input.len() as u64;
+    }
+    let s = f(n);
+    out[0] = (65 + s) as u8;
+    return 1;
+}

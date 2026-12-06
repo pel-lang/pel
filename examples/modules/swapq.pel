@@ -1,0 +1,7 @@
+pub fn swapq(s: &mut [u64], i: usize, j: usize) -> (r: usize) {
+    let a = s[i];
+    let b = s[j];
+    s[i] = b;
+    s[j] = a;
+    return i;
+}

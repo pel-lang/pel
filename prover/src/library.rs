@@ -71,18 +71,18 @@ pub fn matching(used: &[(&String, String)]) -> Res<()> {
     Ok(())
 }
 
-pub fn save(s: &Script, known: &BTreeSet<Name>, used: &[(&String, String)]) -> String {
+pub fn save(s: &Script, known: &(BTreeSet<Name>, BTreeSet<Name>), used: &[(&String, String)]) -> String {
     let mut w = Writer::default();
     for (_, text) in used {
         let _ = writeln!(w.out, "needs {}", print(text));
     }
     for e in events_from(0) {
         match e {
-            Event::Define(name, t) if !known.contains(&name) => {
+            Event::Define(name, t) if !known.0.contains(&name) => {
                 let t = w.term(&t);
                 let _ = writeln!(w.out, "define {name} {t}");
             }
-            Event::TypeDef { name, abs, rep, witness } if !known.contains(&name) => {
+            Event::TypeDef { name, abs, rep, witness } if !known.1.contains(&name) => {
                 let t = w.term(witness.concl());
                 let _ = writeln!(w.out, "deftype {name} {abs} {rep} {t}");
             }
@@ -133,6 +133,21 @@ pub fn names(text: &str, out: &mut BTreeSet<Name>) {
         let mut words = line.split(' ');
         if let (Some("define" | "deftype"), Some(name)) = (words.next(), words.next()) {
             out.insert(name.into());
+        }
+    }
+}
+
+pub fn kinds(text: &str, out: &mut (BTreeSet<Name>, BTreeSet<Name>)) {
+    for line in text.lines() {
+        let mut words = line.split(' ');
+        match (words.next(), words.next()) {
+            (Some("define"), Some(name)) => {
+                out.0.insert(name.into());
+            }
+            (Some("deftype"), Some(name)) => {
+                out.1.insert(name.into());
+            }
+            _ => {}
         }
     }
 }

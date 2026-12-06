@@ -1,0 +1,4 @@
+pub trust fn fillq(s: &mut [u64], v: u64) -> (r: usize)
+    ensures
+        r == s.len(),
+        forall j in 0..s.len(): s[j] == v;

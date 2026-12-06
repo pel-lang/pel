@@ -31,14 +31,20 @@ fn run(args: Vec<String>) -> Result<(), String> {
         args.windows(2).filter(|w| w[0] == flag).map(|w| &w[1]).collect()
     };
     let (mut known, mut libraries) = (Default::default(), vec![]);
+    let mut kinds = Default::default();
     for path in after("--use") {
         let text = read(path)?;
         library::names(&text, &mut known);
+        library::kinds(&text, &mut kinds);
         libraries.push((path, text));
     }
     library::matching(&libraries)?;
     if let Some(out) = after("--export").first() {
         pel_hol::trace::record(format!("{out}.part").as_ref(), known.clone())?;
+    }
+    let ways = std::env::var("PEL_WAYS_LOG").is_ok();
+    if ways {
+        pel_prover::tactic::ways_open();
     }
     let mut s = Script::new()?;
     for (path, text) in &libraries {
@@ -51,7 +57,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
             let out = args.next().ok_or("--export needs a file and theorem names")?;
             let mut results = vec![];
             if let Some(path) = &saved {
-                let text = library::save(&s, &known, &libraries);
+                let text = library::save(&s, &kinds, &libraries);
                 std::fs::write(path, text).map_err(|e| format!("{path}: {e}"))?;
                 for (name, th, _) in &s.statements {
                     results.push((name.as_str().into(), th.clone(), false));
@@ -63,6 +69,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
             }
             let size = pel_hol::trace::finish(out.as_ref(), &results)?;
             println!("wrote {out} ({size} bytes)");
+            pel_prover::tactic::sizes();
             continue;
         }
         if path == "--bytes" {
@@ -87,6 +94,9 @@ fn run(args: Vec<String>) -> Result<(), String> {
         let (start, before) = (std::time::Instant::now(), s.statements.len());
         s.load(&text).map_err(|e| format!("{path}: {e}"))?;
         println!("{path}: {} theorems in {:.1?}", s.statements.len() - before, start.elapsed());
+    }
+    if ways {
+        pel_prover::tactic::ways_close();
     }
     Ok(())
 }

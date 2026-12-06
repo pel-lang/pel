@@ -1,0 +1,15 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires 0 < out.len()
+    ensures
+        r == 1,
+        utf8(input) ==> out[0] == 49,
+        !utf8(input) ==> out[0] == 48
+{
+    let ok = valid(input);
+    if ok {
+        out[0] = 49;
+    } else {
+        out[0] = 48;
+    }
+    return 1;
+}

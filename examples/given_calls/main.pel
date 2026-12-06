@@ -1,0 +1,9 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires input.len() <= out.len()
+    ensures
+        r == input.len(),
+        forall j in 0..input.len(): out[j] == input[j],
+{
+    let r = mid(input, out);
+    return r;
+}

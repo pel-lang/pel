@@ -1,0 +1,13 @@
+pub fn wipe(s: &mut [u8], i: usize)
+    requires i <= s.len(), s.len() - i <= 64
+    ensures
+        forall j in i..s.len(): s[j] == 0,
+        forall j in 0..i: s[j] == old(s)[j]
+    decreases s.len() - i
+{
+    if i == s.len() {
+        return;
+    }
+    s[i] = 0;
+    wipe(s, i + 1);
+}

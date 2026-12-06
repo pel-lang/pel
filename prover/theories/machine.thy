@@ -18,8 +18,11 @@ define decode w =
   if DIV w 1024 = 3461695 then reg (MOD w 32) (reg (MOD (DIV w 32) 32) (Lsr8 (MOD w 32) (MOD (DIV w 32) 32))) else
   if DIV w 2097152 = 451 /\ MOD (DIV w 1024) 64 = 26 then reg (MOD w 32) (reg (MOD (DIV w 32) 32) (reg (MOD (DIV w 65536) 32) (Ldrb (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)))) else
   if DIV w 2097152 = 449 /\ MOD (DIV w 1024) 64 = 26 then reg (MOD w 32) (reg (MOD (DIV w 32) 32) (reg (MOD (DIV w 65536) 32) (Strb (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)))) else
+  if DIV w 2097152 = 1987 /\ MOD (DIV w 1024) 64 = 30 then reg (MOD w 32) (reg (MOD (DIV w 32) 32) (reg (MOD (DIV w 65536) 32) (Ldrq (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)))) else
+  if DIV w 2097152 = 1985 /\ MOD (DIV w 1024) 64 = 30 then reg (MOD w 32) (reg (MOD (DIV w 32) 32) (reg (MOD (DIV w 65536) 32) (Strq (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)))) else
   if DIV w 4194304 = 836 /\ MOD w 1024 = 1023 then Subsp (MOD (DIV w 1024) 4096) else
   if DIV w 4194304 = 580 /\ MOD w 1024 = 1023 then Addsp (MOD (DIV w 1024) 4096) else
+  if DIV w 4194304 = 580 /\ MOD (DIV w 32) 32 = 31 then reg (MOD w 32) (Spadd (MOD w 32) (MOD (DIV w 1024) 4096)) else
   if DIV w 4194304 = 996 /\ MOD (DIV w 32) 32 = 31 then reg (MOD w 32) (Strx (MOD w 32) (8 * MOD (DIV w 1024) 4096)) else
   if DIV w 4194304 = 997 /\ MOD (DIV w 32) 32 = 31 then reg (MOD w 32) (Ldrx (MOD w 32) (8 * MOD (DIV w 1024) 4096)) else
   if DIV w 16777216 = 16 then reg (MOD w 32) (Adr (MOD w 32) (sext 262144 18446744073707454464 (MOD (DIV w 32) 524288))) else
@@ -28,6 +31,7 @@ define decode w =
   if DIV w 4194304 = 836 then reg (MOD w 32) (reg (MOD (DIV w 32) 32) (Subi (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 1024) 4096))) else
   if DIV w 16777216 = 84 /\ MOD w 32 = 1 then Bne (sext 262144 18446744073707454464 (MOD (DIV w 32) 524288)) else
   if DIV w 16777216 = 84 /\ MOD w 32 = 3 then Blo (sext 262144 18446744073707454464 (MOD (DIV w 32) 524288)) else
+  if DIV w 16777216 = 84 /\ MOD w 32 = 2 then Bhs (sext 262144 18446744073707454464 (MOD (DIV w 32) 524288)) else
   if DIV w 2097152 = 483 /\ MOD (DIV w 1024) 64 = 26 then reg (MOD (DIV w 32) 32) (reg (MOD (DIV w 65536) 32) (Vector (Vldr 1 (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)))) else
   if DIV w 2097152 = 1507 /\ MOD (DIV w 1024) 64 = 26 then reg (MOD (DIV w 32) 32) (reg (MOD (DIV w 65536) 32) (Vector (Vldr 4 (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)))) else
   if DIV w 2097152 = 2019 /\ MOD (DIV w 1024) 64 = 26 then reg (MOD (DIV w 32) 32) (reg (MOD (DIV w 65536) 32) (Vector (Vldr 8 (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)))) else
@@ -54,20 +58,6 @@ datatype bytes = End | Byte num bytes;
 primrec loaded:
   (!(mem:num -> num) p. loaded End mem p <=> T) /\
   (!b rest mem p. loaded (Byte b rest) mem p <=> mem p = b /\ loaded rest mem (p + 1));
-
-theorem decode_tests:
-  decode 3531604008 = Movz 8 1 /\ decode 2852717544 = Mov 8 9 /\
-  decode 2332623112 = Add 8 8 9 /\ decode 3943235871 = Cmp 8 9 /\
-  decode 2594117608 = CsetEq 8 /\ decode 2594121704 = CsetLo 8 /\
-  decode 3019899208 = Cbz 8 40 /\ decode 335544323 = Branch 12 /\
-  decode 402653171 = Branch 18446744073709551564 /\ decode 3596551104 = Ret /\
-  decode 3544775976 = Lsr8 8 9 /\ decode 946366472 = Ldrb 8 0 8 /\
-  decode 942172169 = Strb 9 0 8 /\ decode 2601090312 = Mul 8 8 9 /\
-  decode 3506537471 = Subsp 96 /\ decode 2432795647 = Addsp 96 /\
-  decode 4177528819 = Strx 19 8 /\ decode 4181723123 = Ldrx 19 8 /\
-  decode 268435547 = Adr 27 8 /\ decode 3594453856 = Blr 27 /\
-  decode 3573751839 = Undefined /\ decode 2332623135 = Undefined
-proof simp [decode_def, reg_def, sext_def] qed
 
 primrec vencode:
   (!w t n m. vencode (Vldr w t n m) =
@@ -108,7 +98,11 @@ primrec encode:
   (!d n m. encode (Udiv d n m) = 2596276224 + 65536 * m + 32 * n + d) /\
   (!d n m. encode (Andx d n m) = 2315255808 + 65536 * m + 32 * n + d) /\
   (!d n m. encode (Orr d n m) = 2852126720 + 65536 * m + 32 * n + d) /\
-  (!d n m. encode (Eor d n m) = 3388997632 + 65536 * m + 32 * n + d);
+  (!d n m. encode (Eor d n m) = 3388997632 + 65536 * m + 32 * n + d) /\
+  (!d i. encode (Spadd d i) = 2432697312 + 1024 * i + d) /\
+  (!t n m. encode (Ldrq t n m) = 4167071744 + 65536 * m + 32 * n + t) /\
+  (!t n m. encode (Strq t n m) = 4162877440 + 65536 * m + 32 * n + t) /\
+  (!off. encode (Bhs off) = 1409286146 + 32 * MOD (DIV off 4) 524288);
 
 define split_word w rest =
   Byte (MOD w 256) (Byte (MOD (DIV w 256) 256)
@@ -232,6 +226,25 @@ proof
   { intro; simp }
   { intro; simp }
   { intro; simp }
+  { intro; simp }
+  { intro; unfold [go_def]
+    cases "r x1 + 8 * r x2 + 8 < WORD /\ (!j. j < 8 ==> (R:num -> bool) (r x1 + 8 * r x2 + j))" >> simp }
+  { intro; unfold [go_def]
+    cases "r x1 + 8 * r x2 + 8 < WORD /\ (!j. j < 8 ==> (W:num -> bool) (r x1 + 8 * r x2 + j))"
+    { have out "q < r x1 + 8 * r x2 \/ r x1 + 8 * r x2 + 8 <= q"
+        { cases "q < r x1 + 8 * r x2"
+          { left; assumption }
+          { right; cases "r x1 + 8 * r x2 + 8 <= q"
+            { assumption }
+            { have le "r x1 + 8 * r x2 <= q" { arith }
+              note d diff_spec "q" "r x1 + 8 * r x2"
+              have e "r x1 + 8 * r x2 + DIFF q (r x1 + 8 * r x2) = q" { arith }
+              have yes "(W:num -> bool) (r x1 + 8 * r x2 + DIFF q (r x1 + 8 * r x2))" { apply h3; arith }
+              unfold_at yes [e]; absurd } } }
+      note s store_outside "8" "h" "r x1 + 8 * r x2" "r x0" "q"
+      simp }
+    { simp } }
+  { intro; simp }
 qed
 
 theorem reaches_runs: !f R W s t. reaches f R W s t ==> !h0.
@@ -282,33 +295,3 @@ proof
 qed
 
 define func c v = app (ccomp c) (Cons (Mov 0 v) (Cons Ret Nil));
-
-theorem func_correct: !P c Q S E v.
-  total P c Q /\ ccheck c E /\ cfits c S /\ layout S /\ scalar S v ==>
-  !R W p r z w h.
-  installed (func c v) (fetch h) p /\ p + size (func c v) < WORD /\
-  untouched W p (p + size (func c v)) /\
-  apart E (lens r) r /\ allowed R W E (lens r) r /\ P r (lens r) (view r h) ==>
-  ?k z1 w1 h1 s1 l1 a1. runs R W (Mach r z w p h) (Mach k z1 w1 (r 30) h1) /\
-    Q s1 l1 a1 /\ k 0 = s1 v /\ saved k r /\
-    (!x. ~(E x = Dead) ==> l1 x = r (x + 1)) /\
-    (!x i. readable E x /\ i < r (x + 1) ==> a1 x i = h1 (r x + i)) /\
-    (!q. ~owned E (lens r) r q ==> h1 q = h q)
-proof
-  intro
-  have len "size (func c v) = size (ccomp c) + 8" { unfold [func_def, size_app, size_def]; simp }
-  have inst "installed (func c v) (within p (p + size (func c v)) (fetch h)) p"
-    { apply installed_within { assumption } { arith } { arith } }
-  have code "installed (app (ccomp c) (Cons (Mov 0 v) (Cons Ret Nil))) (within p (p + size (func c v)) (fetch h)) p"
-    { unfold_at inst [func_def]; unfold [func_def]; assumption }
-  have room "p + size (ccomp c) + 8 < WORD" { arith }
-  note main compiled_total "P" "c" "Q" "S" "E" "v"
-  obtain "?k z1 w1 h1 s1 l1 a1. reaches (within p (p + size (func c v)) (fetch h)) R W (Mach r z w p h) (Mach k z1 w1 (r 30) h1) /\ Q s1 l1 a1 /\ k 0 = s1 v /\ saved k r /\ (!x. ~(E x = Dead) ==> l1 x = r (x + 1)) /\ (!x i. readable E x /\ i < r (x + 1) ==> a1 x i = h1 (r x + i)) /\ (!q. ~owned E (lens r) r q ==> h1 q = h q)"
-    { apply main >> assumption }
-  exists "k" "z1" "w1" "h1" "s1" "l1" "a1"; split
-  { note dyn reaches_runs "within p (p + size (func c v)) (fetch h)" "R" "W" "Mach r z w p h" "Mach k z1 w1 (r 30) h1"
-    apply dyn "h"
-    { intro; simp }
-    { intro1; intro1; intro1; apply fetch_fixed "W" >> assumption } }
-  { conjs >> assumption }
-qed

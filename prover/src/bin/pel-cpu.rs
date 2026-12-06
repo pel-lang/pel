@@ -294,7 +294,7 @@ mod cpu {
         ))
     }
 
-    const STACK_KINDS: u64 = 6;
+    const STACK_KINDS: u64 = 9;
 
     const LEAVE: [u32; 3] = [0x10000010, 0xAA1E03F1, 0xD61F01E0];
 
@@ -315,6 +315,9 @@ mod cpu {
         let t = r.below(8) as u32;
         let slot = r.below(64);
         let amount = 16 * r.below(8);
+        let n = r.below(8) as u32;
+        let m = (n + 1 + r.below(7) as u32) % 8;
+        let index = r.below(1000);
         let word = match kind {
             0 => 0xD10003FF | (amount as u32) << 10,
             1 => 0x910003FF | (amount as u32) << 10,
@@ -324,7 +327,10 @@ mod cpu {
                 let off = (r.offset(1 << 20) as u32) & 0x1FFFFC;
                 0x10000000 | (off >> 2) << 5 | t
             }
-            _ => 0xD63F0000 | t << 5,
+            5 => 0xD63F0000 | t << 5,
+            7 => 0xF8607800 | m << 16 | n << 5 | t,
+            8 => 0xF8207800 | m << 16 | n << 5 | t,
+            _ => 0x910003E0 | (r.next() as u32 & 0xFFF) << 10 | t,
         };
         let sp = page.0 as u64 + 1024 + 16 * r.below(64);
         let target = at + 64 + 4 * r.below(8) as usize;
@@ -334,6 +340,10 @@ mod cpu {
             data[t as usize] = code.0 as u64 + 4 * target as u64;
         }
         let place = sp + 8 * slot;
+        if matches!(kind, 7 | 8) {
+            data[n as usize] = place - 8 * index;
+            data[m as usize] = index;
+        }
         let spot = (place - page.0 as u64) as usize;
         unsafe { *page.0.add(spot).cast::<[u8; 8]>() = r.next().to_le_bytes() };
         let old = page.page();

@@ -1,0 +1,6 @@
+struct Span { at: usize, n: u64 }
+pub trust fn sumn(a: &[Span]) -> (r: u64)
+    requires
+        a.len() < 1000,
+        forall j in 0..a.len(): a[j].n <= 1000,
+    ensures r <= 1000 * a.len();

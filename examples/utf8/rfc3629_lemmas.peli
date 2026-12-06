@@ -1,0 +1,9 @@
+proof fn ended(s: &[u8], k: nat)
+    ensures chars(s, s.len(), k) == 1
+{
+    if k == 0 {
+    } else {
+        assert k == k - 1 + 1;
+        assert chars(s, s.len(), k) == chars(s, s.len(), k - 1 + 1);
+    }
+}

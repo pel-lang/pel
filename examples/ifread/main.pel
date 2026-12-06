@@ -1,0 +1,12 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires out.len() == 1048576
+    ensures r <= 8
+    reads at most 2 times, at most 8 bytes
+{
+    let k = fill(&mut out[0..4]);
+    if k > 0 {
+        let j = fill(&mut out[4..8]);
+        return k + j;
+    }
+    return k;
+}

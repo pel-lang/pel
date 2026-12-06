@@ -1,0 +1,5 @@
+struct Span { at: usize, n: u64 }
+
+pub trust fn peek(c: &Span) -> (r: u64)
+    requires c.at < 1000, c.n < 1000
+    ensures r == c.at + c.n;

@@ -26,7 +26,7 @@ pub enum Step {
 
 #[derive(Debug)]
 struct Inner {
-    hyps: Vec<Term>,
+    hyps: Hyps,
     concl: Term,
     step: Step,
 }
@@ -49,22 +49,70 @@ thread_local! {
     static THEORY: RefCell<Theory> = const { RefCell::new(Theory { events: vec![], logic: vec![] }) };
 }
 
-fn thm(hyps: Vec<Term>, concl: Term, step: Step) -> Thm {
+thread_local! {
+    static MADE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+pub fn made() -> u64 {
+    MADE.with(|m| m.get())
+}
+
+type Hyps = Rc<[Term]>;
+
+thread_local! {
+    static NONE: Hyps = Rc::from(Vec::new());
+}
+
+fn none() -> Hyps {
+    NONE.with(|n| n.clone())
+}
+
+fn thm(hyps: Hyps, concl: Term, step: Step) -> Thm {
+    MADE.with(|m| m.set(m.get() + 1));
     Thm(Rc::new(Inner { hyps, concl, step }))
 }
 
-fn union(a: &[Term], b: &[Term]) -> Vec<Term> {
+fn union(a: &Hyps, b: &Hyps) -> Hyps {
+    if b.is_empty() || Rc::ptr_eq(a, b) {
+        return a.clone();
+    }
+    if a.is_empty() {
+        return b.clone();
+    }
     let mut out = a.to_vec();
-    for t in b {
+    for t in b.iter() {
         if !out.contains(t) {
             out.push(t.clone());
         }
     }
-    out
+    match out.len() == a.len() {
+        true => a.clone(),
+        false => Rc::from(out),
+    }
 }
 
-fn without(a: &[Term], t: &Term) -> Vec<Term> {
-    a.iter().filter(|h| *h != t).cloned().collect()
+fn without(a: &Hyps, t: &Term) -> Hyps {
+    match a.iter().any(|h| h == t) {
+        true => Rc::from(a.iter().filter(|h| *h != t).cloned().collect::<Vec<_>>()),
+        false => a.clone(),
+    }
+}
+
+fn mapped(a: &Hyps, f: impl Fn(&Term) -> Term) -> Hyps {
+    if a.is_empty() {
+        return a.clone();
+    }
+    let mut out: Vec<Term> = vec![];
+    for h in a.iter() {
+        let t = f(h);
+        if !out.contains(&t) {
+            out.push(t);
+        }
+    }
+    match out.len() == a.len() && out.iter().zip(a.iter()).all(|(x, y)| x == y) {
+        true => a.clone(),
+        false => Rc::from(out),
+    }
 }
 
 impl Thm {
@@ -81,7 +129,7 @@ impl Thm {
     }
 
     pub(crate) fn seal(&self, id: usize) -> Thm {
-        thm(self.hyps().to_vec(), self.concl().clone(), Step::Sealed(id))
+        thm(self.0.hyps.clone(), self.concl().clone(), Step::Sealed(id))
     }
 
     pub(crate) fn named(name: &str, concl: &Term) -> Res<Thm> {
@@ -91,7 +139,7 @@ impl Thm {
         if *concl.ty() != Type::bool() || !free.is_empty() {
             return Err(format!("{name} is not a closed proposition"));
         }
-        Ok(thm(vec![], concl.clone(), Step::Named(name.into())))
+        Ok(thm(none(), concl.clone(), Step::Named(name.into())))
     }
 
     pub(crate) fn key(&self) -> *const () {
@@ -103,7 +151,7 @@ impl Thm {
     }
 
     pub fn refl(t: &Term) -> Res<Thm> {
-        Ok(thm(vec![], Term::eq(t, t)?, Step::Refl(t.clone())))
+        Ok(thm(none(), Term::eq(t, t)?, Step::Refl(t.clone())))
     }
 
     pub fn trans(a: &Thm, b: &Thm) -> Res<Thm> {
@@ -112,13 +160,13 @@ impl Thm {
             return Err("trans: the middle terms differ".into());
         }
         let concl = Term::eq(l, r)?;
-        Ok(thm(union(a.hyps(), b.hyps()), concl, Step::Trans(a.clone(), b.clone())))
+        Ok(thm(union(&a.0.hyps, &b.0.hyps), concl, Step::Trans(a.clone(), b.clone())))
     }
 
     pub fn comb(a: &Thm, b: &Thm) -> Res<Thm> {
         let ((f, g), (x, y)) = (a.sides()?, b.sides()?);
         let concl = Term::eq(&Term::app(f, x)?, &Term::app(g, y)?)?;
-        Ok(thm(union(a.hyps(), b.hyps()), concl, Step::Comb(a.clone(), b.clone())))
+        Ok(thm(union(&a.0.hyps, &b.0.hyps), concl, Step::Comb(a.clone(), b.clone())))
     }
 
     pub fn abs(x: &Term, a: &Thm) -> Res<Thm> {
@@ -127,13 +175,13 @@ impl Thm {
             return Err("abs: the variable is free in a hypothesis".into());
         }
         let concl = Term::eq(&Term::abs(x, l)?, &Term::abs(x, r)?)?;
-        Ok(thm(a.hyps().to_vec(), concl, Step::Abs(x.clone(), a.clone())))
+        Ok(thm(a.0.hyps.clone(), concl, Step::Abs(x.clone(), a.clone())))
     }
 
     pub fn beta(t: &Term) -> Res<Thm> {
         t.closed()?;
         let Kind::App(f, x) = t.kind() else { return Err("beta: expected a redex".into()) };
-        Ok(thm(vec![], Term::eq(t, &f.open(x)?)?, Step::Beta(t.clone())))
+        Ok(thm(none(), Term::eq(t, &f.open(x)?)?, Step::Beta(t.clone())))
     }
 
     pub fn assume(t: &Term) -> Res<Thm> {
@@ -141,7 +189,7 @@ impl Thm {
         if *t.ty() != Type::bool() {
             return Err("assume: expected a proposition".into());
         }
-        Ok(thm(vec![t.clone()], t.clone(), Step::Assume(t.clone())))
+        Ok(thm(Rc::from(vec![t.clone()]), t.clone(), Step::Assume(t.clone())))
     }
 
     pub fn eq_mp(a: &Thm, b: &Thm) -> Res<Thm> {
@@ -149,21 +197,18 @@ impl Thm {
         if l != b.concl() {
             return Err("eq_mp: the propositions differ".into());
         }
-        Ok(thm(union(a.hyps(), b.hyps()), r.clone(), Step::EqMp(a.clone(), b.clone())))
+        Ok(thm(union(&a.0.hyps, &b.0.hyps), r.clone(), Step::EqMp(a.clone(), b.clone())))
     }
 
     pub fn deduct(a: &Thm, b: &Thm) -> Res<Thm> {
-        let hyps = union(&without(a.hyps(), b.concl()), &without(b.hyps(), a.concl()));
+        let hyps = union(&without(&a.0.hyps, b.concl()), &without(&b.0.hyps, a.concl()));
         let concl = Term::eq(a.concl(), b.concl())?;
         Ok(thm(hyps, concl, Step::Deduct(a.clone(), b.clone())))
     }
 
     pub fn inst_type(map: &[(Name, Type)], a: &Thm) -> Res<Thm> {
         map.iter().try_for_each(|(_, t)| t.check())?;
-        let mut hyps = vec![];
-        for h in a.hyps() {
-            hyps = union(&hyps, &[h.retype(map)]);
-        }
+        let hyps = mapped(&a.0.hyps, |h| h.retype(map));
         Ok(thm(hyps, a.concl().retype(map), Step::InstType(map.to_vec(), a.clone())))
     }
 
@@ -175,10 +220,7 @@ impl Thm {
                 return Err("inst: bad substitution".into());
             }
         }
-        let mut hyps = vec![];
-        for h in a.hyps() {
-            hyps = union(&hyps, &[h.replace(map)]);
-        }
+        let hyps = mapped(&a.0.hyps, |h| h.replace(map));
         Ok(thm(hyps, a.concl().replace(map), Step::Inst(map.to_vec(), a.clone())))
     }
 }
@@ -211,7 +253,7 @@ pub fn define(name: &str, t: &Term) -> Res<Thm> {
     SIG.with(|s| s.borrow_mut().consts.insert(name.into(), t.ty().clone()));
     let concl = Term::eq(&Term::constant(name, t.ty().clone())?, t)?;
     THEORY.with(|th| th.borrow_mut().events.push(Event::Define(name.into(), t.clone())));
-    Ok(thm(vec![], concl, Step::Define(name.into())))
+    Ok(thm(none(), concl, Step::Define(name.into())))
 }
 
 pub fn define_type(name: &str, abs: &str, rep: &str, witness: &Thm) -> Res<(Thm, Thm)> {
@@ -256,8 +298,8 @@ pub fn define_type(name: &str, abs: &str, rep: &str, witness: &Thm) -> Res<(Thm,
     let back = Term::eq(&Term::app(&rep, &Term::app(&abs, &r)?)?, &r)?;
     let second = Term::eq(&Term::app(pred, &r)?, &back)?;
     Ok((
-        thm(vec![], first, Step::TypeAbsRep(name.into())),
-        thm(vec![], second, Step::TypeRepAbs(name.into())),
+        thm(none(), first, Step::TypeAbsRep(name.into())),
+        thm(none(), second, Step::TypeRepAbs(name.into())),
     ))
 }
 
@@ -324,7 +366,7 @@ pub fn eta_axiom() -> Res<Thm> {
     let f = Term::var("f", Type::fun(a.clone(), Type::Var("'b".into())))?;
     let x = Term::var("x", a)?;
     let concl = Term::eq(&Term::abs(&x, &Term::app(&f, &x)?)?, &f)?;
-    Ok(thm(vec![], concl, Step::Axiom("eta")))
+    Ok(thm(none(), concl, Step::Axiom("eta")))
 }
 
 pub fn select_axiom() -> Res<Thm> {
@@ -335,7 +377,7 @@ pub fn select_axiom() -> Res<Thm> {
     let x = Term::var("x", a.clone())?;
     let pick = Term::app(&Term::constant("@", Type::fun(pred, a))?, &p)?;
     let concl = apply("==>", &[&Term::app(&p, &x)?, &Term::app(&p, &pick)?])?;
-    Ok(thm(vec![], concl, Step::Axiom("select")))
+    Ok(thm(none(), concl, Step::Axiom("select")))
 }
 
 pub fn infinity_axiom() -> Res<Thm> {
@@ -345,5 +387,5 @@ pub fn infinity_axiom() -> Res<Thm> {
     let not_onto = apply("~", &[&apply("ONTO", &[&f])?])?;
     let both = apply("/\\", &[&apply("ONE_ONE", &[&f])?, &not_onto])?;
     let concl = apply("?", &[&Term::abs(&f, &both)?])?;
-    Ok(thm(vec![], concl, Step::Axiom("infinity")))
+    Ok(thm(none(), concl, Step::Axiom("infinity")))
 }

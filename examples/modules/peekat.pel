@@ -1,0 +1,9 @@
+struct Span { at: usize, n: u64 }
+
+pub fn peekat(a: &[Span], i: usize) -> (r: u64)
+    requires i < a.len(), a[i].at < 1000, a[i].n < 1000
+    ensures r == a[i].at + a[i].n
+{
+    let b = peek(a[i]);
+    return b;
+}

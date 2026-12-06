@@ -1,0 +1,7 @@
+struct Flag { on: bool, n: u32 }
+pub fn useflag(v: u32) -> (r: u32) {
+    let mut f = Flag { on: false, n: v };
+    toggle(f);
+    let a = count(f);
+    return a;
+}

@@ -5,13 +5,14 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const MODEL: [(&str, &str); 16] = [
+const MODEL: [(&str, &str); 28] = [
     ("bool", include_str!("../../prover/theories/bool.thy")),
     ("num", include_str!("../../prover/theories/num.thy")),
     ("tree", include_str!("../../prover/theories/tree.thy")),
     ("arith", include_str!("../../prover/theories/arith.thy")),
     ("pel", include_str!("../../prover/theories/pel.thy")),
     ("borrow", include_str!("../../prover/theories/borrow.thy")),
+    ("seq", include_str!("../../prover/theories/seq.thy")),
     ("arm", include_str!("../../prover/theories/arm.thy")),
     ("machine", include_str!("../../prover/theories/machine.thy")),
     ("decoding", include_str!("../../prover/theories/decoding.thy")),
@@ -22,9 +23,20 @@ const MODEL: [(&str, &str); 16] = [
     ("function", include_str!("../../prover/theories/function.thy")),
     ("image", include_str!("../../prover/theories/image.thy")),
     ("direct", include_str!("../../prover/theories/direct.thy")),
+    ("trace", include_str!("../../prover/theories/trace.thy")),
+    ("count", include_str!("../../prover/theories/count.thy")),
+    ("sep", include_str!("../../prover/theories/sep.thy")),
+    ("layout", include_str!("../../prover/theories/layout.thy")),
+    ("ends", include_str!("../../prover/theories/ends.thy")),
+    ("conv", include_str!("../../prover/theories/conv.thy")),
+    ("meets2", include_str!("../../prover/theories/meets2.thy")),
+    ("links", include_str!("../../prover/theories/links.thy")),
+    ("grow", include_str!("../../prover/theories/grow.thy")),
+    ("events", include_str!("../../prover/theories/events.thy")),
+    ("evtrace", include_str!("../../prover/theories/evtrace.thy")),
 ];
 
-const STD: [(&str, &str); 7] = [
+const STD: [(&str, &str); 10] = [
     ("digits.peli", include_str!("../../lib/digits.peli")),
     ("span_digits.peli", include_str!("../../lib/span_digits.peli")),
     ("span_digits.pel", include_str!("../../lib/span_digits.pel")),
@@ -32,8 +44,12 @@ const STD: [(&str, &str); 7] = [
     ("parse_dec.pel", include_str!("../../lib/parse_dec.pel")),
     ("put_dec.peli", include_str!("../../lib/put_dec.peli")),
     ("put_dec.pel", include_str!("../../lib/put_dec.pel")),
+    ("put_dec.steps", include_str!("../../lib/put_dec.steps")),
+    ("parse_dec.steps", include_str!("../../lib/parse_dec.steps")),
+    ("span_digits.steps", include_str!("../../lib/span_digits.steps")),
 ];
 
+#[derive(Clone)]
 struct Unit {
     name: String,
     file: String,
@@ -41,12 +57,60 @@ struct Unit {
     face: Vec<Item>,
     items: Vec<Item>,
     calls: Vec<String>,
+    area: usize,
+    trusted: bool,
+    given: Option<String>,
+    again: bool,
+    cycle: Vec<String>,
+    back: Option<String>,
 }
 
 struct Prover {
     exe: PathBuf,
     out: PathBuf,
     quiet: bool,
+}
+
+fn statements(text: &str) -> String {
+    let mut out = String::new();
+    let mut inside = false;
+    for line in text.lines() {
+        let mut rest = line;
+        loop {
+            rest = rest.trim_start();
+            if rest.is_empty() || rest.starts_with("--") {
+                break;
+            }
+            let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '\'';
+            let end = rest.find(|c| !word(c)).unwrap_or(rest.len());
+            let (tok, after) = if end > 0 {
+                (&rest[..end], &rest[end..])
+            } else if let Some(tail) = rest.strip_prefix('"') {
+                let end = tail.find('"').map_or(rest.len(), |e| e + 2);
+                (&rest[..end], &rest[end..])
+            } else {
+                let n = rest.chars().next().map_or(1, |c| c.len_utf8());
+                (&rest[..n], &rest[n..])
+            };
+            rest = after;
+            match tok {
+                "proof" if !inside => inside = true,
+                "qed" if inside => {
+                    inside = false;
+                    out += "proof qed ";
+                }
+                _ if inside => {}
+                _ => {
+                    out += tok;
+                    out.push(' ');
+                }
+            }
+        }
+        if !inside {
+            out.push('\n');
+        }
+    }
+    out
 }
 
 impl Prover {
@@ -56,12 +120,16 @@ impl Prover {
 
     fn run_limited(&self, name: &str, uses: &[PathBuf], thy: &Path, extra: &[String], what: &str, limit: Option<u64>) -> Res<PathBuf> {
         let lib = self.out.join(format!("{name}.lib"));
-        let mut seed = std::fs::read(thy).map_err(|e| format!("{}: {e}", thy.display()))?;
+        let text = std::fs::read_to_string(thy).map_err(|e| format!("{}: {e}", thy.display()))?;
+        let mut seed = match std::env::var("PEL_KEY_PROOFS").is_ok() {
+            true => text.into_bytes(),
+            false => statements(&text).into_bytes(),
+        };
         for u in uses {
             seed.extend(std::fs::read(u).map_err(|e| format!("{}: {e}", u.display()))?);
         }
         seed.extend(extra.join(" ").as_bytes());
-        seed.extend(b"pel-proof-1");
+        seed.extend(b"pel-proof-2");
         let key = hex(&crate::exe::sha256(&seed));
         let stamp = self.out.join(format!("{name}.key"));
         let outputs_exist = extra.windows(3).all(|w| w[0] != "--bytes" || Path::new(&w[2]).exists());
@@ -71,6 +139,9 @@ impl Prover {
                 println!("  {what} (unchanged)");
             }
             return Ok(lib);
+        }
+        if std::env::var("PEL_NO_SEARCH").is_ok() {
+            return Err(format!("{what}: there is no kept proof of these statements, and PEL_NO_SEARCH is set"));
         }
         let _ = std::fs::remove_file(&stamp);
         let mut cmd = Command::new(&self.exe);
@@ -101,10 +172,12 @@ impl Prover {
         };
         let stdout = std::fs::read(&out_path).unwrap_or_default();
         let stderr = std::fs::read(&err_path).unwrap_or_default();
-        let _ = std::fs::remove_file(&err_path);
         if !status.success() {
             let text = String::from_utf8_lossy(&stderr).to_string() + &String::from_utf8_lossy(&stdout);
             return Err(text);
+        }
+        if std::env::var("PEL_TRACE").is_err() {
+            let _ = std::fs::remove_file(&err_path);
         }
         std::fs::write(&stamp, key).map_err(|e| e.to_string())?;
         Ok(lib)
@@ -119,6 +192,34 @@ fn parse(file: &str, text: &str) -> Res<Vec<Item>> {
     syntax::parse(text).map_err(|e| format!("{file}: {e}"))
 }
 
+fn unproved(text: &str, name: &str) -> Res<(String, String)> {
+    let mut blocks: Vec<String> = vec![String::new()];
+    for line in text.lines() {
+        if ["theorem ", "define ", "evaluate ", "compute "].iter().any(|k| line.starts_with(k)) {
+            blocks.push(String::new());
+        }
+        if let Some(b) = blocks.last_mut() {
+            *b += line;
+            *b += "\n";
+        }
+    }
+    let (mut kept, mut claim) = (String::new(), None);
+    for b in &blocks {
+        let Some(rest) = b.strip_prefix("theorem ") else {
+            kept += b;
+            continue;
+        };
+        let (title, body) = rest.split_once(':').unwrap_or((rest, ""));
+        if title == format!("{name}_accepted") {
+            claim = body.split_once("\nproof").map(|p| p.0.split_whitespace().collect::<Vec<_>>().join(" "));
+        }
+        if ["_bytes", "_shape", "_inner_size"].iter().any(|k| title == format!("{name}{k}")) {
+            kept += b;
+        }
+    }
+    Ok((kept, claim.ok_or("the contract of a trust fn could not be read (this is a bug in pel)")?))
+}
+
 fn public(items: &[Item]) -> Vec<&FnDef> {
     items.iter().filter_map(|i| if let Item::Fn(f) = i { Some(f) } else { None }).collect()
 }
@@ -126,7 +227,9 @@ fn public(items: &[Item]) -> Vec<&FnDef> {
 fn walk_expr(e: &Expr, out: &mut Vec<String>) {
     match &e.kind {
         ExprKind::Call(f, args) => {
-            out.push(f.clone());
+            if !f.starts_with('#') {
+                out.push(f.clone());
+            }
             args.iter().for_each(|a| walk_expr(a, out));
         }
         ExprKind::Len(x) | ExprKind::Not(x) | ExprKind::Neg(x) | ExprKind::Cast(x, _) => walk_expr(x, out),
@@ -151,14 +254,22 @@ fn walk_body(body: &[Stmt], out: &mut Vec<String>) {
                 walk_expr(c, out);
                 walk_body(b, out);
             }
+            StmtKind::Call(f, args) => {
+                out.push(f.clone());
+                args.iter().for_each(|a| walk_expr(a, out));
+            }
+            StmtKind::Store(_, i, e) => {
+                walk_expr(i, out);
+                walk_expr(e, out);
+            }
             _ => {}
         }
     }
 }
 
 fn header(items: &[Item], f: &FnDef) -> Vec<Item> {
-    let mut face: Vec<Item> = items.iter().filter(|i| matches!(i, Item::Spec(_))).cloned().collect();
-    face.push(Item::Fn(FnDef { body: None, ..f.clone() }));
+    let mut face: Vec<Item> = items.iter().filter(|i| matches!(i, Item::Spec(_) | Item::Type(_))).cloned().collect();
+    face.push(Item::Fn(FnDef { body: None, measure: None, ..f.clone() }));
     face
 }
 
@@ -169,8 +280,10 @@ fn unit(
     face_text: Option<(&str, &str)>,
     hints: Option<(&str, &str)>,
     specs: &[String],
+    lemmas: &[syntax::FnDef],
 ) -> Res<Unit> {
     let mut items = parse(file, text)?;
+    crate::lower::lemma_calls(&mut items, lemmas).map_err(|e| format!("{file}: {e}"))?;
     let found = match hints {
         Some((path, text)) => syntax::hints(text).map_err(|e| format!("{path}: {e}"))?,
         None => vec![],
@@ -189,24 +302,40 @@ fn unit(
     let mut calls = vec![];
     walk_body(f.body.as_deref().unwrap_or_default(), &mut calls);
     calls.retain(|c| !specs.contains(c));
+    calls.extend(f.uses.iter().cloned());
     calls.sort();
     calls.dedup();
+    let again = calls.iter().any(|c| c == name);
+    calls.retain(|c| c != name);
     let contract = face_text.map(|(p, _)| p).unwrap_or(file).to_string();
-    Ok(Unit { name: name.into(), file: file.into(), contract, face, items, calls })
+    let trusted = f.trusted;
+    let given = f.given.clone();
+    Ok(Unit { name: name.into(), file: file.into(), contract, face, items, calls, area: 0, trusted, given, again, cycle: vec![], back: None })
 }
 
 fn typed(sets: &[&[Item]], file: &str) -> Res<()> {
     let mut items: Vec<Item> = vec![];
-    for item in sets.iter().flat_map(|s| s.iter()) {
+    let own = sets.len().saturating_sub(1);
+    let stripped: Vec<Vec<Item>> = sets.iter().enumerate().map(|(i, s)| if i < own { strip_events(s) } else { s.to_vec() }).collect();
+    for item in stripped.iter().flat_map(|s| s.iter()) {
         let same = |old: &Item| match (old, item) {
             (Item::Spec(a), Item::Spec(b)) => a.name == b.name,
             (Item::Fn(a), Item::Fn(b)) => a.name == b.name,
+            (Item::Type(a), Item::Type(b)) => a.name == b.name,
             _ => false,
         };
         if !items.iter().any(same) {
-            items.push(item.clone());
+            items.push(match item {
+                Item::Fn(f) if f.reads.is_some() => {
+                    let mut f = f.clone();
+                    f.params.push(("read".into(), Type::Slice(false, "u8".into(), None)));
+                    Item::Fn(f)
+                }
+                _ => item.clone(),
+            });
         }
     }
+    let items = crate::spectype::check(&[], &items).map_err(|e| format!("{file}: {e}"))?;
     crate::elab::check("module", &items, &pel_kernel::package::modules(&[])).map_err(|e| format!("{file}: {e}"))
 }
 
@@ -222,12 +351,37 @@ fn cache_root() -> PathBuf {
     Path::new(&home).join(".cache").join("pel")
 }
 
-fn model(prover: &Prover) -> Res<Vec<PathBuf>> {
-    let names = ["base", "arm", "machine", "decoding", "link", "modular", "calls", "program", "function", "image", "direct"];
+const NAMES: [&str; 22] = [
+    "base", "arm", "machine", "decoding", "link", "modular", "calls", "program", "function", "image", "direct", "sep", "layout", "trace", "count", "ends", "conv", "meets2", "links",
+    "grow", "events", "evtrace",
+];
+
+fn needs(name: &str) -> Vec<&'static str> {
+    let upto = |last: &str| NAMES.iter().take_while(|n| **n != last).copied().collect::<Vec<_>>();
+    match name {
+        "trace" | "count" | "sep" => upto("sep"),
+        "events" | "evtrace" => upto(name),
+        _ => upto(name).into_iter().filter(|n| *n != "trace").collect(),
+    }
+}
+
+struct Model(HashMap<&'static str, PathBuf>);
+
+impl Model {
+    fn libs(&self, names: &[&str]) -> Vec<PathBuf> {
+        names.iter().map(|n| self.0[n].clone()).collect()
+    }
+    fn one(&self, name: &str) -> PathBuf {
+        self.0[name].clone()
+    }
+}
+
+fn model(prover: &Prover) -> Res<Model> {
+    let names = NAMES;
+    let done = |dir: &Path| Model(names.iter().map(|n| (*n, dir.join(format!("{n}.lib")))).collect());
     if let Ok(dir) = std::env::var("PEL_MODEL") {
-        let libs: Vec<PathBuf> = names.iter().map(|n| Path::new(&dir).join(format!("{n}.lib"))).collect();
-        if libs.iter().all(|l| l.exists()) {
-            return Ok(libs);
+        if names.iter().all(|n| Path::new(&dir).join(format!("{n}.lib")).exists()) {
+            return Ok(done(Path::new(&dir)));
         }
     }
     let mut all = String::new();
@@ -237,14 +391,14 @@ fn model(prover: &Prover) -> Res<Vec<PathBuf>> {
     let dir = cache_root().join(format!("model-{}", &hex(&crate::exe::sha256(all.as_bytes()))[..16]));
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     if names.iter().all(|n| dir.join(format!("{n}.lib")).exists()) {
-        return Ok(names.iter().map(|n| dir.join(format!("{n}.lib"))).collect());
+        return Ok(done(&dir));
     }
     println!("building the machine model once (a few minutes) in {}", dir.display());
     for (name, text) in MODEL {
         std::fs::write(dir.join(format!("{name}.thy")), text).map_err(|e| e.to_string())?;
     }
     let p = Prover { exe: prover.exe.clone(), out: dir.clone(), quiet: false };
-    let base: Vec<String> = ["bool", "num", "tree", "arith", "pel", "borrow"].iter().map(|n| format!("{n}.thy")).collect();
+    let base: Vec<String> = ["bool", "num", "tree", "arith", "pel", "borrow", "seq"].iter().map(|n| format!("{n}.thy")).collect();
     let mut cmd = Command::new(&p.exe);
     cmd.current_dir(&dir).arg("--save").arg("base.lib").args(&base).arg("--export").arg("base.holproof");
     println!("  proving the base logic");
@@ -252,12 +406,11 @@ fn model(prover: &Prover) -> Res<Vec<PathBuf>> {
     if !got.status.success() {
         return Err(String::from_utf8_lossy(&got.stderr).to_string());
     }
-    let mut uses = vec![dir.join("base.lib")];
     for name in &names[1..] {
-        let lib = p.run(name, &uses, &dir.join(format!("{name}.thy")), &[], &format!("the {name} theory"))?;
-        uses.push(lib);
+        let before: Vec<PathBuf> = needs(name).iter().map(|n| dir.join(format!("{n}.lib"))).collect();
+        p.run(name, &before, &dir.join(format!("{name}.thy")), &[], &format!("the {name} theory"))?;
     }
-    Ok(uses)
+    Ok(done(&dir))
 }
 
 fn rename(text: &str, names: &HashMap<usize, String>) -> String {
@@ -290,10 +443,19 @@ fn rename(text: &str, names: &HashMap<usize, String>) -> String {
                 continue;
             }
         }
-        let core = if let Some(x) = core.strip_prefix("len_") {
-            let name = x.trim_end_matches(')');
-            format!("{name}.len(){}", &x[name.len()..])
-        } else if let Some(x) = core.strip_prefix("v_") {
+        if matches!(core, "sq_len" | "sq_at") && i + 1 < words.len() {
+            if let Some(x) = words[i + 1].strip_prefix("s_") {
+                let name = x.trim_end_matches(')');
+                let shown = match core {
+                    "sq_len" => format!("{name}.len()"),
+                    _ => name.to_string(),
+                };
+                fixed += &format!("{open}{shown}{} ", &x[name.len()..]);
+                i += 2;
+                continue;
+            }
+        }
+        let core = if let Some(x) = core.strip_prefix("v_") {
             x.to_string()
         } else {
             core.to_string()
@@ -380,12 +542,108 @@ fn machine(text: &str, names: &HashMap<usize, String>) -> String {
     text
 }
 
+fn words(text: &str) -> Vec<(String, usize)> {
+    let mut out = vec![];
+    for (n, line) in text.lines().enumerate() {
+        let mut rest = line;
+        loop {
+            rest = rest.trim_start();
+            if rest.is_empty() || rest.starts_with("--") {
+                break;
+            }
+            let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '\'';
+            let end = rest.find(|c| !word(c)).unwrap_or(rest.len());
+            let (tok, after) = if end > 0 {
+                (&rest[..end], &rest[end..])
+            } else if let Some(tail) = rest.strip_prefix('"') {
+                let end = tail.find('"').map_or(rest.len(), |e| e + 2);
+                ("\"", &rest[end..])
+            } else {
+                let k = rest.chars().next().map_or(1, |c| c.len_utf8());
+                (&rest[..k], &rest[k..])
+            };
+            out.push((tok.to_string(), n + 1));
+            rest = after;
+        }
+    }
+    out
+}
+
+fn listing(text: &str, head: &str) -> Res<String> {
+    let t = text.trim();
+    let t = t.strip_prefix(head).unwrap_or(t).trim().trim_end_matches(';').trim();
+    if !(t.starts_with("Cons") || t == "Nil") {
+        return Err("the file should hold the list of instructions only: Cons (I1) (Cons ... Nil)".into());
+    }
+    if let Some((_, n)) = words(t).iter().find(|w| w.0 == ";" || w.0 == "\"") {
+        return Err(format!("line {n}: the file should hold the list of instructions only, without `;`"));
+    }
+    Ok(t.to_string())
+}
+
+fn closed(text: &str) -> Res<()> {
+    match words(text).iter().find(|w| ["proof", "qed"].contains(&w.0.as_str())) {
+        Some((w, n)) => Err(format!("line {n}: `{w}` may not stand in the proof body; the build writes `proof` and `qed` around it")),
+        None => Ok(()),
+    }
+}
+
+fn theorems(text: &str) -> Res<()> {
+    let list = words(text);
+    let mut i = 0;
+    while i < list.len() {
+        let (w, n) = &list[i];
+        if w != "theorem" {
+            return Err(format!(
+                "line {n}: only theorems may stand here, and `{w}` begins something else; a definition (define, datatype, primrec, specify, inductive, typedef, evaluate) cannot be given with a proof"
+            ));
+        }
+        if let Some((x, _)) = list.get(i + 1).filter(|x| x.0.starts_with("pel_")) {
+            return Err(format!("line {n}: the name {x} begins with pel_, which is kept for the names the build gives"));
+        }
+        let open = list[i..].iter().position(|w| w.0 == "proof").ok_or(format!("line {n}: the theorem has no `proof`"))? + i;
+        let shut = list[open..].iter().position(|w| w.0 == "qed").ok_or(format!("line {n}: the proof has no `qed`"))? + open;
+        if let Some((w, m)) = list[open + 1..shut].iter().find(|w| w.0 == "proof") {
+            return Err(format!("line {m}: `{w}` inside a proof"));
+        }
+        i = shut + 1;
+    }
+    Ok(())
+}
+
+fn blame(unit: &str, file: &str, text: &str, map: &[(String, usize, usize)]) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    let mut found = false;
+    while let Some(i) = rest.find("line ") {
+        out += &rest[..i];
+        let after = &rest[i + 5..];
+        let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+        let at = digits.parse::<usize>().ok().and_then(|n| map.iter().find(|(_, a, k)| n >= *a && n < a + k).map(|(p, a, _)| format!("{p} line {}", n - a + 1)));
+        match at {
+            Some(t) => {
+                out += &t;
+                found = true;
+            }
+            None => out += &format!("line {digits}"),
+        }
+        rest = &after[digits.len()..];
+    }
+    out += rest;
+    let mut lines = vec![format!("{file}: the given proof of {unit} does not pass")];
+    lines.extend(out.lines().filter(|l| !l.trim().is_empty()).take(40).map(|l| format!("  {}", l.chars().take(1500).collect::<String>())));
+    if !found {
+        lines.push(format!("  (line numbers are those of build/{unit}_body.thy)"));
+    }
+    lines.join("\n")
+}
+
 fn explain(unit: &str, file: &str, step: &str, text: &str, names: &HashMap<usize, String>) -> String {
     let what = match step {
         "face" => format!("{file}: the interface of {unit} could not be set up"),
-        "leaf" => format!("{file}: pel could not prove that {unit} meets its contract"),
         "direct" => format!("{file}: pel could not prove that {unit} meets its contract"),
-        "caller" => format!("{file}: pel could not prove that {unit} meets its contract, using only the contracts of the functions it calls"),
+        "code" => format!("{file}: the machine code of {unit} could not be set up (this is a bug in pel)"),
+        "shape" => format!("{file}: the product form of the contract of {unit} could not be proved (this is a bug in pel)"),
         _ => format!("{file}: linking failed (this is a bug in pel)"),
     };
     if step == "direct" {
@@ -394,6 +652,17 @@ fn explain(unit: &str, file: &str, step: &str, text: &str, names: &HashMap<usize
             let mut lines = vec![what, format!("  where: {label}")];
             if let Some((_, goal)) = tail.split_once("while proving ") {
                 lines.push(format!("  could not show: {}", machine(goal.lines().next().unwrap_or("").trim(), names)));
+            } else if let Some(goal) = tail.lines().rev().find_map(|l| l.trim().strip_prefix("|- ")) {
+                lines.push(format!("  could not show: {}", machine(goal, names)));
+            }
+            if let Some((_, eg)) = tail.split_once("\n  example: ") {
+                lines.push(format!("  for example when: {}", machine(eg.lines().next().unwrap_or("").trim(), names)));
+            }
+            if lines.iter().any(|l| ["WADD", "WSUB", "WMUL"].iter().any(|w| l.contains(w))) {
+                lines.push("  note: WADD, WSUB and WMUL are + - * on 64 bits; they wrap around when the result does not fit, and pel could not show that it fits here".into());
+            }
+            if label.ends_with("the loop invariant on entry") {
+                lines.push("  note: for a loop `while i < n` whose body steps `i = i + 1` once, pel adds the invariant i <= n by itself, and it must hold when the loop starts".into());
             }
             lines.push("  hint: add a requires clause or a loop invariant that states the missing fact, or an assert to find where the proof breaks".into());
             return lines.join("\n");
@@ -443,6 +712,10 @@ fn explain(unit: &str, file: &str, step: &str, text: &str, names: &HashMap<usize
         if line.contains(".thy: line") {
             let parts: Vec<&str> = line.split(": ").collect();
             let reason = parts.iter().skip(3).filter(|p| !p.starts_with("line ")).cloned().collect::<Vec<_>>().join(": ");
+            let reason = match reason.is_empty() {
+                true => format!("the proof text could not be read: {} (when the line is the start of the next theorem, a `}}` is missing before it)", line.trim()),
+                false => reason,
+            };
             lines.push(format!("  reason: {}", rename(&reason, names)));
             continue;
         }
@@ -484,7 +757,106 @@ fn registers(f: &FnDef) -> HashMap<usize, String> {
     names
 }
 
+static GOAL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static APPROVE: std::sync::Mutex<Option<Option<bool>>> = std::sync::Mutex::new(None);
+static SIGNED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub fn approve(dir: &str, all: Option<bool>) -> Res<()> {
+    *APPROVE.lock().map_err(|e| e.to_string())? = Some(all);
+    make(dir)
+}
+
 pub fn build(dir: &str) -> Res<()> {
+    make(dir)?;
+    if let Some(line) = SIGNED.lock().map_err(|e| e.to_string())?.take() {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+pub fn door(dir: &str, name: &str) -> Res<()> {
+    *GOAL.lock().map_err(|e| e.to_string())? = Some(name.to_string());
+    build(dir)?;
+    match GOAL.lock().map_err(|e| e.to_string())?.take() {
+        Some(_) => Err(format!("{dir} has no function {name}")),
+        None => Ok(()),
+    }
+}
+
+fn goal(dir: &str, out: &Path, u: &Unit, vocab: &[Item], thm: Option<&str>) -> Res<()> {
+    let f = public(&u.items)[0];
+    let accepted = match thm {
+        Some(t) => format!("\n\n-- The theorem the linker takes for {}, proved by the build from the one above:\n{t}", u.name),
+        None => format!("\n\n-- {} is part of a recursion; the linker uses the generator's own pel_{}_contract\n", u.name, u.name),
+    };
+    if !u.calls.is_empty() || u.again || !crate::direct::supported(&u.face, &u.items, vocab) {
+        let path = Path::new(dir).join(format!("{}.goal.thy", u.name));
+        std::fs::write(&path, accepted.trim_start()).map_err(|e| format!("{}: {e}", path.display()))?;
+        println!("wrote {}", path.display());
+        return Ok(());
+    }
+    let here = Path::new(&u.file).parent().unwrap_or(Path::new("."));
+    let head = format!("define pel_{}_code =", u.name);
+    let code = match (&f.given, &f.door) {
+        (Some(c), Some(_)) => std::fs::read_to_string(here.join(c)).ok().and_then(|t| listing(&t, &head).ok()),
+        (Some(c), None) => std::fs::read_to_string(here.join(c)).ok().and_then(|t| t.trim_start().split_once("\n\n").and_then(|(a, _)| listing(a, &head).ok())),
+        _ => None,
+    };
+    let face = read(&out.join(format!("{}_face.thy", u.name)))?;
+    let limit = match &f.within {
+        Some(e) => Some(bound(&face, &u.name, e).map_err(|e| format!("{}: {e}", u.file))?),
+        None => None,
+    };
+    let door = crate::direct::Door::Goal(limit.as_deref());
+    let mut text = crate::direct::door(&u.face, &u.items, vocab, code.as_deref().unwrap_or(""), door).map_err(|e| format!("{}: {e}", u.file))?;
+    let size = match &code {
+        Some(c) => format!("{} bytes: 4 for each of the {} instructions in the code file", 4 * c.matches("Cons").count(), c.matches("Cons").count()),
+        None => {
+            text = text.replacen("q + 0 < WORD", "q + SIZE < WORD", 1);
+            "SIZE is 4 times the number of instructions; the build puts the number there".to_string()
+        }
+    };
+    let (regs, thm) = text.split_once("\n\n").unwrap_or(("", &text));
+    let hyps: Vec<&str> = thm
+        .lines()
+        .skip(1)
+        .take_while(|l| !l.trim_start().starts_with("?u."))
+        .map(|l| l.trim().trim_end_matches("/\\").trim_end_matches("==>").trim())
+        .collect();
+    let what = match &limit {
+        Some(_) => "pel_NAME_steps",
+        None => "pel_NAME_pro",
+    }
+    .replace("NAME", &u.name);
+    let defs: Vec<String> = face
+        .split("\n\n")
+        .filter(|b| [format!("define pel_{}_requires ", u.name), format!("define pel_{}_ensures ", u.name)].iter().any(|h| b.trim_start().starts_with(h.as_str())))
+        .flat_map(|b| b.trim().lines().map(|l| format!("--   {l}")).collect::<Vec<_>>())
+        .collect();
+    let mut doc = format!(
+        "-- The theorem the build states for {n}: {what}.\n\
+         -- Write its proof in {n}.proof: the text between `proof` and `qed`, without them.\n\
+         -- The code goes in {n}.code: Cons (I1) (Cons ... Nil). Lemmas (theorems only) may go in a third file.\n\
+         -- In the header: = \"{n}.code\" by \"{n}.proof\";  or  = \"{n}.code\" by \"{n}.proof\" with \"{n}.lemmas\";\n\
+         -- Code size: {size}.\n\
+         -- Parameters:\n{regs}\n\
+         -- Hypotheses, in order:\n",
+        n = u.name
+    );
+    for (i, h) in hyps.iter().enumerate() {
+        doc += &format!("--   {}. {h}\n", i + 1);
+    }
+    if let Some(b) = &limit {
+        doc += &format!("-- The bound in steps: {b}\n");
+    }
+    doc += &format!("-- The contract, from build/{}_face.thy:\n{}\n\n{thm}{accepted}", u.name, defs.join("\n"));
+    let path = Path::new(dir).join(format!("{}.goal.thy", u.name));
+    std::fs::write(&path, doc).map_err(|e| format!("{}: {e}", path.display()))?;
+    println!("wrote {}", path.display());
+    Ok(())
+}
+
+fn make(dir: &str) -> Res<()> {
     let root = Path::new(dir);
     let out = root.join("build");
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
@@ -502,12 +874,20 @@ pub fn build(dir: &str) -> Res<()> {
     for entry in entries.flatten() {
         let path = entry.path();
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
-        if name.ends_with(".pel") || name.ends_with(".peli") || name.ends_with(".hints") || name.ends_with(".tests") {
+        if name.ends_with(".pel") || name.ends_with(".peli") || name.ends_with(".hints") || name.ends_with(".tests") || name.ends_with(".steps") {
             sources.insert(name.clone(), (path.display().to_string(), read(&path)?));
         }
     }
     if !sources.contains_key("main.pel") {
         return Err(format!("{dir} has no main.pel"));
+    }
+    for (key, (path, text)) in &sources {
+        if key.ends_with(".peli") && !sources.contains_key(&key[..key.len() - 1]) {
+            syntax::share(text).map_err(|e| format!("{path}: {e}"))?;
+        }
+    }
+    for (_, text) in sources.values() {
+        let _ = syntax::parse(text);
     }
     let mut vocab_items: Vec<Item> = vec![];
     let mut vocab_files = vec![];
@@ -517,12 +897,13 @@ pub fn build(dir: &str) -> Res<()> {
         let (path, text) = &sources[key];
         if key.ends_with(".peli") && !sources.contains_key(&key[..key.len() - 1]) {
             let items = parse(path, text)?;
-            if items.iter().all(|i| matches!(i, Item::Spec(_))) {
+            if items.iter().all(|i| matches!(i, Item::Spec(_) | Item::Type(_)) || matches!(i, Item::Fn(f) if f.ghost)) {
                 vocab_files.push((key.trim_end_matches(".peli").to_string(), path.clone(), items.clone()));
                 vocab_items.extend(items);
             }
         }
     }
+    crate::lower::set_vocab(&vocab_items);
     let spec_names: Vec<String> = vocab_items
         .iter()
         .filter_map(|i| if let Item::Spec(d) = i { Some(d.name.clone()) } else { None })
@@ -533,6 +914,7 @@ pub fn build(dir: &str) -> Res<()> {
         name: &str,
         sources: &HashMap<String, (String, String)>,
         spec_names: &[String],
+        lemmas: &[syntax::FnDef],
         units: &mut Vec<Unit>,
         order: &mut Vec<String>,
         open: &mut Vec<String>,
@@ -541,7 +923,7 @@ pub fn build(dir: &str) -> Res<()> {
             return Ok(());
         }
         if open.iter().any(|n| n == name) {
-            return Err(format!("{name} calls itself through other functions"));
+            return Ok(());
         }
         let Some((file, text)) = sources.get(&format!("{name}.pel")) else {
             return Err(format!("there is no {name}.pel in the project or in the standard library"));
@@ -556,17 +938,151 @@ pub fn build(dir: &str) -> Res<()> {
             }
         }
         let hints = sources.get(&format!("{name}.hints")).map(|(p, t)| (p.as_str(), t.as_str()));
-        let u = unit(name, file, text, face, hints, &local)?;
+        let u = unit(name, file, text, face, hints, &local, lemmas)?;
         open.push(name.into());
         for c in u.calls.clone() {
-            visit(&c, sources, spec_names, units, order, open)?;
+            visit(&c, sources, spec_names, lemmas, units, order, open)?;
         }
         open.pop();
         order.push(name.into());
         units.push(u);
         Ok(())
     }
-    visit("main", &sources, &spec_names, &mut units, &mut order, &mut vec![])?;
+    let lemmas: Vec<syntax::FnDef> = vocab_items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Fn(f) => Some(f.clone()),
+            Item::Spec(d) if d.measure.is_none() && !d.opaque => Some(crate::lower::opening(d)),
+            _ => None,
+        })
+        .collect();
+    visit("main", &sources, &spec_names, &lemmas, &mut units, &mut order, &mut vec![])?;
+    crate::lower::set_framed(&units.iter().map(|u| u.items.as_slice()).collect::<Vec<_>>());
+    let ev: Vec<String> = units.iter().filter(|u| public(&u.face).first().is_some_and(|f| f.reads.is_some())).map(|u| u.name.clone()).collect();
+    for u in &units {
+        for c in u.calls.iter().filter(|c| ev.contains(c)) {
+            if !ev.contains(&u.name) {
+                return Err(format!(
+                    "{}: {} calls {c}, which reads, so the contract of {} must say what it reads too: `reads at most K times, at most N bytes`",
+                    u.file, u.name, u.name
+                ));
+            }
+        }
+    }
+    if !ev.is_empty() {
+        let main = units.iter().find(|u| u.name == "main").ok_or("no main")?;
+        if !ev.contains(&main.name) {
+            return Err(format!("{}: main calls a function with events, so its contract must say what it reads: reads at most K times, at most N bytes", main.file));
+        }
+        for u in &units {
+            let f = public(&u.items)[0];
+            if u.trusted {
+                return Err(format!("{}: in a program with events, no function is trusted, for now", u.file));
+            }
+            if !ev.contains(&u.name) {
+                continue;
+            }
+            if f.conv.is_some() || u.again || !u.cycle.is_empty() {
+                return Err(format!("{}: a function with events keeps the standard convention and calls itself through no other, for now", u.file));
+            }
+            match u.given.is_some() {
+                true => {
+                    if f.door.is_some() && !u.calls.is_empty() {
+                        return Err(format!("{}: a function with events given by `= \"...\" by \"...\"` calls no other; one that calls gives one whole theory", u.file));
+                    }
+                }
+                false => {
+                    if !u.calls.iter().any(|c| ev.contains(c)) {
+                        return Err(format!("{}: {} is compiled and says it reads, but calls no function that reads; a compiled function reads only through a call, for now", u.file, u.name));
+                    }
+                    if let Some(c) = nested_event(f.body.as_deref().unwrap_or_default(), &ev) {
+                        return Err(format!("{}: {} calls {c}, which reads, inside a loop or a match; calls that read stand in straight-line code or in an if, for now", u.file, u.name));
+                    }
+                }
+            }
+        }
+    }
+    let mut seen: Vec<Item> = vec![];
+    for (_, path, items) in &vocab_files {
+        crate::spectype::check(&seen, items).map_err(|e| format!("{path}: {e}"))?;
+        seen.extend(items.iter().cloned());
+    }
+    for u in &units {
+        let mut known = vocab_items.clone();
+        for c in u.calls.iter().filter_map(|c| units.iter().find(|x| x.name == *c)) {
+            known.extend(c.face.iter().cloned());
+        }
+        if u.contract != u.file {
+            crate::spectype::check(&known, &u.face).map_err(|e| format!("{}: {e}", u.contract))?;
+        }
+        crate::spectype::check(&known, &u.items).map_err(|e| format!("{}: {e}", u.file))?;
+    }
+    let reach = |from: &str, to: &str, units: &[Unit]| -> bool {
+        let mut seen: Vec<String> = vec![];
+        let mut todo = vec![from.to_string()];
+        while let Some(c) = todo.pop() {
+            if c == to {
+                return true;
+            }
+            if !seen.contains(&c) {
+                if let Some(x) = units.iter().find(|x| x.name == c) {
+                    todo.extend(x.calls.iter().cloned());
+                }
+                seen.push(c);
+            }
+        }
+        false
+    };
+    let cycles: Vec<Vec<String>> = units.iter().map(|u| u.calls.iter().filter(|c| reach(c, &u.name, &units)).cloned().collect()).collect();
+    for (u, c) in units.iter_mut().zip(cycles) {
+        u.cycle = c;
+    }
+    let mut roots: Vec<Option<String>> = vec![];
+    for u in &units {
+        if u.cycle.is_empty() {
+            roots.push(None);
+            continue;
+        }
+        let root = order.iter().rev().find(|n| **n == u.name || (reach(&u.name, n, &units) && reach(n, &u.name, &units))).cloned();
+        roots.push(root);
+    }
+    let mut inner: Vec<String> = vec![];
+    for (u, root) in units.iter().zip(&roots) {
+        let Some(root) = root.as_ref().filter(|r| **r != u.name) else { continue };
+        let mut seen: Vec<String> = vec![];
+        let mut todo: Vec<String> = u.calls.iter().filter(|c| *c != root).cloned().collect();
+        while let Some(c) = todo.pop() {
+            if c == u.name {
+                inner.push(u.name.clone());
+                break;
+            }
+            if !seen.contains(&c) {
+                if let Some(x) = units.iter().find(|x| x.name == c) {
+                    todo.extend(x.calls.iter().filter(|c| *c != root).cloned());
+                }
+                seen.push(c);
+            }
+        }
+    }
+    for (u, root) in units.iter_mut().zip(roots) {
+        let Some(root) = root else { continue };
+        if root == u.name {
+            u.again = true;
+            continue;
+        }
+        if u.again || inner.contains(&u.name) {
+            return Err(format!(
+                "{}: {} and {} call each other in a way that is not supported yet\n  hint: every way around must pass through {}",
+                u.file, root, u.name, root
+            ));
+        }
+        u.calls.retain(|c| *c != root);
+        u.calls.push(root.clone());
+        if !u.cycle.contains(&root) {
+            u.cycle.push(root.clone());
+        }
+        u.back = Some(root);
+    }
     if let Some((path, text)) = sources.get("main.tests") {
         let found = crate::contract::cases(text).map_err(|e| format!("{path}: {e}"))?;
         let main = units.iter().find(|u| u.name == "main").ok_or("no main")?;
@@ -580,28 +1096,20 @@ pub fn build(dir: &str) -> Res<()> {
         }
         println!("contract tests: {} passed", found.len());
     }
-    let uses = model(&prover)?;
-    println!("checking {} function(s): {}", units.len(), order.join(", "));
-    let mut vocab_libs = vec![];
-    for (name, path, items) in &vocab_files {
-        let thy = out.join(format!("vocab_{name}.thy"));
-        std::fs::write(&thy, modular::interface(items, &[]).map_err(|e| format!("{path}: {e}"))?).map_err(|e| e.to_string())?;
-        let all: Vec<PathBuf> = uses.iter().chain(&vocab_libs).cloned().collect();
-        let lib = prover.run(&format!("vocab_{name}"), &all, &thy, &[], &format!("the definitions in {path}"))?;
-        vocab_libs.push(lib);
+    if let Some(name) = GOAL.lock().map_err(|e| e.to_string())?.as_ref().filter(|n| *n != "--all" && !units.iter().any(|u| u.name == **n)) {
+        return Err(format!("{dir} has no function {name}"));
     }
-    let mut faces: HashMap<String, PathBuf> = HashMap::new();
-    let mut bodies: HashMap<String, PathBuf> = HashMap::new();
-    let mut codes: HashMap<String, PathBuf> = HashMap::new();
-    let mode = std::env::var("PEL_DIRECT").unwrap_or_default();
-    let only = mode != "0" && mode != "1";
-    let direct = mode != "0";
-    let mut fallbacks: HashMap<String, (String, Vec<PathBuf>, &str)> = HashMap::new();
-    let mut jobs = vec![];
-    let base: Vec<PathBuf> = uses.iter().chain(&vocab_libs).cloned().collect();
+    let mut vocab_texts: Vec<String> = vec![];
+    let mut earlier: Vec<Item> = vec![];
+    for (_, path, items) in &vocab_files {
+        vocab_texts.push(modular::interface(items, &earlier).map_err(|e| format!("{path}: {e}"))?);
+        earlier.extend(items.iter().cloned());
+    }
+    let mut face_texts: Vec<String> = vec![];
+    let mut shape_texts: Vec<String> = vec![];
+    let mut belows: Vec<Vec<String>> = vec![];
     for u in &units {
         let mut known = vocab_items.clone();
-        let mut deps = base.clone();
         let callees: Vec<&Unit> = u.calls.iter().filter_map(|c| units.iter().find(|x| x.name == *c)).collect();
         let mut below: Vec<String> = vec![];
         let mut todo: Vec<String> = u.calls.clone();
@@ -615,103 +1123,583 @@ pub fn build(dir: &str) -> Res<()> {
         }
         for name in order.iter().filter(|n| below.contains(n)) {
             if let Some(c) = units.iter().find(|x| x.name == *name) {
-                known.extend(c.face.iter().filter(|i| matches!(i, Item::Spec(_))).cloned());
+                known.extend(c.face.iter().filter(|i| matches!(i, Item::Spec(_) | Item::Type(_))).cloned());
             }
-            deps.push(faces[name].clone());
         }
         let mut sets: Vec<&[Item]> = vec![&vocab_items];
         sets.extend(callees.iter().map(|c| c.face.as_slice()));
         sets.push(&u.items);
         typed(&sets, &u.file)?;
-        let text = modular::interface(&u.face, &known).map_err(|e| format!("{}: {e}", u.file))?;
+        let mut text = match ev.contains(&u.name) && u.given.is_none() {
+            true => modular::interface_compiled(&u.face, &known),
+            false => modular::interface(&u.face, &known),
+        }
+        .map_err(|e| format!("{}: {e}", u.file))?;
+        if u.again || !u.cycle.is_empty() {
+            text += &crate::caller::deep_defs(&u.face, &u.items, &known).map_err(|e| format!("{}: {e}", u.file))?;
+        }
+        shape_texts.push(match !ev.is_empty() {
+            true => String::new(),
+            false => modular::shape(&u.face, &text).map_err(|e| format!("{}: {e}", u.file))?,
+        });
+        face_texts.push(text);
+        belows.push(below);
+    }
+    let approving = APPROVE.lock().map_err(|e| e.to_string())?.take();
+    let all = match approving {
+        Some(Some(all)) => all,
+        _ => crate::approve::mode(root)?.unwrap_or(false),
+    };
+    let mut texts: Vec<(String, String)> = MODEL.iter().map(|(n, t)| (format!("base:{n}"), t.to_string())).collect();
+    for ((name, _, _), t) in vocab_files.iter().zip(&vocab_texts) {
+        texts.push((format!("vocab:{name}"), t.clone()));
+    }
+    let faced = texts.len();
+    for ((u, t), sh) in units.iter().zip(&face_texts).zip(&shape_texts) {
+        texts.push((format!("face:{}", u.name), format!("{t}{sh}")));
+    }
+    let mut roots = vec![];
+    for (i, u) in units.iter().enumerate() {
+        let kind = match (u.name == "main", u.trusted, u.given.is_some()) {
+            (true, _, _) => "main",
+            (_, true, _) => "trust fn",
+            (_, _, true) => "given fn",
+            _ => "compiled fn",
+        };
+        if !(all || kind == "main" || kind == "trust fn") {
+            continue;
+        }
+        let mut scope: Vec<usize> = (0..faced).collect();
+        scope.extend(order.iter().enumerate().filter(|(_, n)| belows[i].contains(n)).filter_map(|(_, n)| units.iter().position(|x| x.name == *n)).map(|j| faced + j));
+        scope.push(faced + i);
+        let f = public(&u.items)[0];
+        let mut extra = vec![];
+        if let Some(e) = &f.within {
+            extra.push(("within".to_string(), format!("within {}", bound(&face_texts[i], &u.name, e).map_err(|e| format!("{}: {e}", u.file))?)));
+        }
+        if let Some(n) = f.stack {
+            extra.push(("stack".to_string(), format!("stack {n}")));
+        }
+        roots.push((order.iter().position(|n| *n == u.name).map(|p| (u.name != "main", !u.trusted, p)), crate::approve::Root { name: u.name.clone(), kind, scope, extra }));
+    }
+    roots.sort_by_key(|(k, _)| *k);
+    let roots: Vec<crate::approve::Root> = roots.into_iter().map(|(_, r)| r).collect();
+    let now = crate::approve::entries(&texts, &roots);
+    if approving.is_some() {
+        return crate::approve::write(root, &now, all);
+    }
+    if GOAL.lock().map_err(|e| e.to_string())?.is_none() {
+        match crate::approve::check(root, &now)? {
+            Some(n) => *SIGNED.lock().map_err(|e| e.to_string())? = Some(format!("contracts: match {} ({n} items)", root.join(crate::approve::LOCK).display())),
+            None if std::env::var("PEL_APPROVED").is_ok() => {
+                return Err(format!("{dir}: PEL_APPROVED is set and there is no {}; run `pel approve {dir}` and read what it writes", crate::approve::LOCK));
+            }
+            None => println!("contracts: not under approval (no {}); `pel approve {dir}` starts it", crate::approve::LOCK),
+        }
+    }
+    let lab = model(&prover)?;
+    let uses = match ev.is_empty() {
+        true => lab.libs(&needs("sep")),
+        false => lab.libs(&needs("evtrace")).into_iter().chain([lab.one("evtrace")]).collect(),
+    };
+    let count = lab.one("count");
+    let trace = lab.one("trace");
+    println!("checking {} function(s): {}", units.len(), order.join(", "));
+    let mut vocab_libs = vec![];
+    for ((name, path, _), text) in vocab_files.iter().zip(&vocab_texts) {
+        let thy = out.join(format!("vocab_{name}.thy"));
+        std::fs::write(&thy, text).map_err(|e| e.to_string())?;
+        let all: Vec<PathBuf> = uses.iter().chain(&vocab_libs).cloned().collect();
+        let lib = prover.run(&format!("vocab_{name}"), &all, &thy, &[], &format!("the definitions in {path}"))?;
+        vocab_libs.push(lib);
+    }
+    let mut faces: HashMap<String, PathBuf> = HashMap::new();
+    let mut bodies: HashMap<String, PathBuf> = HashMap::new();
+    let mut codes: HashMap<String, PathBuf> = HashMap::new();
+    let mut jobs = vec![];
+    let base: Vec<PathBuf> = uses.iter().chain(&vocab_libs).cloned().collect();
+    let mut assumed: Vec<(String, String, String)> = vec![];
+    let mut foreign: Vec<(String, String)> = vec![];
+    let mut bounded: Vec<(String, String)> = vec![];
+    let mut areas: HashMap<String, usize> = HashMap::new();
+    let mut doors: HashMap<String, Vec<(String, usize, usize)>> = HashMap::new();
+    let mut raw: HashMap<String, String> = HashMap::new();
+    for (((u, text), below), sh) in units.iter().zip(&face_texts).zip(&belows).zip(&shape_texts) {
+        let mut deps = base.clone();
+        for name in order.iter().filter(|n| below.contains(n)) {
+            if let Some(lib) = faces.get(name) {
+                deps.push(lib.clone());
+            }
+        }
         let thy = out.join(format!("{}_face.thy", u.name));
-        if std::fs::read_to_string(&thy).is_ok_and(|old| old != text) {
+        if std::fs::read_to_string(&thy).is_ok_and(|old| old != *text) {
             println!("note: the contract of {} changed since the last build; read {} again before you trust it", u.name, u.contract);
         }
-        std::fs::write(&thy, text).map_err(|e| e.to_string())?;
+        std::fs::write(&thy, &text).map_err(|e| e.to_string())?;
         let lib = prover
             .run(&format!("{}_face", u.name), &deps, &thy, &[], &format!("the contract of {}", u.name))
             .map_err(|e| explain(&u.name, &u.file, "face", &e, &HashMap::new()))?;
         faces.insert(u.name.clone(), lib.clone());
+        if !sh.is_empty() {
+            let thy = out.join(format!("{}_shape.thy", u.name));
+            std::fs::write(&thy, sh).map_err(|e| e.to_string())?;
+            let mut more = deps.clone();
+            more.extend([lib.clone(), lab.one("sep"), lab.one("layout")]);
+            prover
+                .run(&format!("{}_shape", u.name), &more, &thy, &[], &format!("the contract of {} in product form", u.name))
+                .map_err(|e| explain(&u.name, &u.file, "shape", &e, &HashMap::new()))?;
+        }
+        if std::env::var("PEL_UNIQUE").is_ok() {
+            let result = public(&u.face).first().and_then(|f| f.result.as_ref().map(|r| format!("v_{}", r.0)));
+            let mut uses = deps.clone();
+            uses.push(lib.clone());
+            for line in unique(&prover, &u.name, &text, result.as_deref(), &uses) {
+                println!("  one output: {line}");
+            }
+        }
+    }
+    let mut linked: HashMap<String, PathBuf> = HashMap::new();
+    let logic_log = std::env::var("PEL_LOGIC").ok().or_else(|| std::env::var("PEL_LINK").ok().map(|_| out.join("logic.tsv").display().to_string()));
+    if let Some(path) = logic_log {
+        let mut defs: Vec<String> = vec![];
+        for i in vocab_items.iter().chain(units.iter().flat_map(|x| x.face.iter().chain(x.items.iter()))) {
+            if let Item::Spec(d) = i {
+                if let Some(Expr { kind: ExprKind::Var(n), .. }) = &d.measure {
+                    if let Some(at) = d.params.iter().position(|p| p.0 == *n && crate::spectype::named(&p.1).is_none()) {
+                        crate::oblige::recursive(&d.name, at);
+                    }
+                }
+                let name = format!("spec_{}_def", d.name);
+                if d.measure.is_none() && !d.opaque && !defs.contains(&name) {
+                    defs.push(name);
+                }
+            }
+        }
+        let mut written: HashMap<String, Vec<syntax::Steps>> = HashMap::new();
+        for u in &units {
+            if let Some((file, text)) = sources.get(&format!("{}.steps", u.name)) {
+                written.insert(u.name.clone(), syntax::steps(text).map_err(|e| format!("{file}: {e}"))?);
+            }
+        }
+        linked = logic(&prover, dir, &units, &order, &faces, &base, &defs.join(", "), &written, &path)?;
+        if std::env::var("PEL_LOGIC_ONLY").is_ok() {
+            return Ok(());
+        }
+    }
+    let work: Vec<Unit> = units
+        .iter()
+        .map(|u| Unit { face: strip_events(&u.face), items: strip_events(&u.items), ..u.clone() })
+        .collect();
+    for u in &work {
+        let mut known = vocab_items.clone();
+        let mut deps = base.clone();
+        let callees: Vec<Unit> = u.calls.iter().filter_map(|c| units.iter().find(|x| x.name == *c)).map(|x| Unit { face: strip_events(&x.face), items: strip_events(&x.items), ..x.clone() }).collect();
+        let mut below: Vec<String> = vec![];
+        let mut todo: Vec<String> = u.calls.clone();
+        while let Some(c) = todo.pop() {
+            if !below.contains(&c) {
+                if let Some(x) = units.iter().find(|x| x.name == c) {
+                    todo.extend(x.calls.iter().cloned());
+                }
+                below.push(c);
+            }
+        }
+        for name in order.iter().filter(|n| below.contains(n)) {
+            if let Some(c) = units.iter().find(|x| x.name == *name) {
+                known.extend(c.face.iter().filter(|i| matches!(i, Item::Spec(_) | Item::Type(_))).cloned());
+            }
+            if *name != u.name {
+                deps.push(faces[name].clone());
+            }
+        }
+        let _ = &known;
+        let lib = faces[&u.name].clone();
+        crate::caller::set_cycle(if u.again || !u.cycle.is_empty() { Some(u.cycle.clone()) } else { None });
         let f = public(&u.items)[0];
+        if f.within.is_some() && u.given.is_none() {
+            return Err(format!("{}: `within ... steps` is only for a function given with its proof, for now", u.file));
+        }
+        if u.given.is_none() {
+            for c in &u.calls {
+                if let Some(k) = units.iter().find(|x| x.name == *c).and_then(|x| public(&x.items).first().and_then(|g| g.conv.clone())) {
+                    return Err(format!(
+                        "{}: {} is compiled and calls {c}, which keeps the convention {k} of its own; a compiled function calls only by the standard convention, so only a function given with its proof may call {c}",
+                        u.file, u.name
+                    ));
+                }
+            }
+        }
         let mut deps2 = deps.clone();
         deps2.push(lib);
+        if ev.is_empty() {
+            deps2.extend(lab.libs(&["sep", "layout", "count", "ends", "conv", "meets2", "links"]));
+        }
         let _ = crate::lower::take_names();
-        let (text, step) = if u.calls.is_empty() && direct && crate::direct::supported(&u.face, &u.items, &vocab_items) {
-            let code = crate::direct::code(&u.face, &u.items, &vocab_items).map_err(|e| format!("{}: {e}", u.file))?;
-            let thy = out.join(format!("{}_code.thy", u.name));
+        let flags: Vec<(String, bool)> = u.calls.iter().map(|c| (c.clone(), ev.contains(c))).collect();
+        let conv_of = |c: &String| units.iter().find(|x| x.name == *c).and_then(|x| public(&x.items).first().and_then(|g| g.conv.clone()));
+        let kid_conv: Vec<(String, String)> = u.calls.iter().filter_map(|c| conv_of(c).map(|k| (c.clone(), k))).collect();
+        let cannot = || format!("{}: the machine-level proof cannot handle {} yet", u.file, u.name);
+        let lone = u.calls.is_empty() && !u.again;
+        let framed = lone
+            && !crate::direct::supported(&u.face, &u.items, &vocab_items)
+            && crate::caller::framed(&u.face, &[vocab_items.clone()], &u.items);
+        let wanted = GOAL.lock().map_err(|e| e.to_string())?.clone();
+        if wanted.as_deref() == Some(u.name.as_str()) || wanted.as_deref() == Some("--all") {
+            let looped = u.again || !u.cycle.is_empty() || u.back.is_some();
+            let area = match (&u.given, f.stack) {
+                (Some(_), Some(s)) => s.saturating_sub(96),
+                (Some(_), None) => 0,
+                _ if looped || (lone && !framed) => 0,
+                _ => {
+                    let mut theirs: Vec<Vec<Item>> = vec![vocab_items.clone()];
+                    theirs.extend(callees.iter().map(|c| c.face.clone()));
+                    crate::caller::code(&u.face, &theirs, &u.items).map_err(|e| format!("{}: {e}", u.file))?;
+                    crate::lower::area(&crate::lower::peek_array())
+                }
+            };
+            let given = u.given.is_some() && !ev.contains(&u.name);
+            let stated = crate::direct::Stated {
+                name: &u.name,
+                module: None,
+                ev: ev.contains(&u.name),
+                calls: &flags,
+                framed: framed && u.given.is_none(),
+                conv: f.conv.as_deref().filter(|_| given),
+                kid_conv: kid_conv.first().map(|k| k.1.as_str()).filter(|_| given),
+                area,
+                by: crate::direct::By::Lift,
+            };
+            let thm = match looped {
+                true => None,
+                false => Some(format!("theorem pel_{}_accepted: {}\n", u.name, crate::direct::statement(&stated))),
+            };
+            if wanted.as_deref() == Some("--all") {
+                let path = out.join(format!("{}.door.thy", u.name));
+                let text = thm.unwrap_or_else(|| format!("-- {} is part of a recursion; the linker uses the generator's own pel_{}_contract\n", u.name, u.name));
+                std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+                continue;
+            }
+            *GOAL.lock().map_err(|e| e.to_string())? = None;
+            return goal(dir, &out, u, &vocab_items, thm.as_deref());
+        }
+        let text = if let (Some(file), true) = (&u.given, ev.contains(&u.name)) {
+            let here = Path::new(&u.file).parent().unwrap_or(Path::new("."));
+            let path = here.join(file);
+            let theirs = read(&path)?;
+            let head = format!("define pel_{}_code =", u.name);
+            let n = &u.name;
+            let (list, rest) = match &f.door {
+                None => theirs
+                    .trim_start()
+                    .split_once("\n\n")
+                    .filter(|(first, _)| first.starts_with(&head))
+                    .map(|(a, b)| (a.to_string(), b.to_string()))
+                    .ok_or_else(|| format!("{}: the file should start with `{head} ...;` and an empty line", path.display()))?,
+                Some((proof, lemmas)) => {
+                    let list = format!("{head} {};", listing(&theirs, &head).map_err(|e| format!("{}: {e}", path.display()))?);
+                    let ppath = here.join(proof);
+                    let body = read(&ppath)?;
+                    closed(&body).map_err(|e| format!("{}: {e}", ppath.display()))?;
+                    let mut text = String::new();
+                    if let Some(l) = lemmas {
+                        let lpath = here.join(l);
+                        let more = read(&lpath)?;
+                        theorems(&more).map_err(|e| format!("{}: {e}", lpath.display()))?;
+                        text = format!("{}\n\n", more.trim_end());
+                    }
+                    text += &format!(
+                        "theorem pel_{n}_contract: !m0 lo hi q n. placed pel_{n}_code m0 q /\\ lo <= q /\\ q + pel_{n}_size <= hi /\\ hi < WORD ==>\n  meets2_any tlog (sys_conv lo hi m0) n pel_{n}_writes pel_{n}_allowed pel_{n}_spec q\nproof\n{}\nqed",
+                        body.trim_end()
+                    );
+                    (list, text)
+                }
+            };
+            let decode = crate::lower::DECODE.trim().strip_prefix("apply load_word { ").and_then(|d| d.strip_suffix('}')).ok_or("no decode")?.trim_end();
+            let body = list.trim().strip_prefix(&head).unwrap_or_default().trim().trim_end_matches(';');
+            let ops = instructions(body).map_err(|e| format!("{}: {e}", path.display()))?;
+            let steps: Vec<String> = ops
+                .iter()
+                .map(|o| match o.as_str() {
+                    "Undefined" => "  apply place_svc".to_string(),
+                    _ => format!("  apply place_word {{ {decode} }} {{ simp }}"),
+                })
+                .collect();
+            let code = format!(
+                "{list}\n\ncompute pel_{n}_machine = lay pel_{n}_code [pel_{n}_code_def, split_word_def];\n\nevaluate pel_{n}_size pel_{n}_sized = size pel_{n}_code [pel_{n}_code_def];\n\ntheorem pel_{n}_placed: !mem p.\n  aligned p /\\ loaded pel_{n}_machine mem p ==> placed pel_{n}_code mem p\nproof\n  unfold [pel_{n}_machine_def, pel_{n}_code_def]\n{}\n  intro; apply place_nil >> assumption\nqed\n",
+                steps.join("\n")
+            );
+            let thy = out.join(format!("{n}_code.thy"));
             std::fs::write(&thy, code).map_err(|e| e.to_string())?;
+            let lib = prover.run(&format!("{n}_code"), &deps2, &thy, &[], &format!("the given machine code of {n}")).map_err(|e| format!("{}: {e}", path.display()))?;
+            deps2.push(lib.clone());
+            codes.insert(n.clone(), lib);
+            let from = match &f.door {
+                Some((p, Some(l))) => format!("{}, {}, {}", path.display(), here.join(p).display(), here.join(l).display()),
+                Some((p, None)) => format!("{}, {}", path.display(), here.join(p).display()),
+                None => path.display().to_string(),
+            };
+            foreign.push((n.clone(), from));
+            raw.insert(n.clone(), path.display().to_string());
+            let area = match f.stack {
+                None => 0,
+                Some(s) if s >= 96 && s % 16 == 0 => s - 96,
+                Some(s) => return Err(format!("{}: `stack {s}`: the stack of a function that calls is 96 bytes or more, a multiple of 16", u.file)),
+            };
+            areas.insert(n.clone(), area);
+            let stated = crate::direct::Stated { name: n, module: None, ev: true, calls: &flags, framed: false, conv: None, kid_conv: None, area, by: crate::direct::By::Given };
+            Ok::<String, String>(format!(
+                "{rest}\n\ntheorem pel_{n}_bytes: blen pel_{n}_machine = pel_{n}_size\nproof simp [pel_{n}_machine_def, pel_{n}_size_def] qed\n\n{}",
+                crate::direct::accepted(&stated)
+            ))
+        } else if let Some(file) = &u.given {
+            if u.again || !crate::direct::supported(&u.face, &u.items, &vocab_items) {
+                return Err(format!("{}: a function with a given proof may not call itself, and returns a number, for now", u.file));
+            }
+            let area = match f.stack {
+                None => 0,
+                Some(s) if s >= 96 && s % 16 == 0 => s - 96,
+                Some(s) => return Err(format!("{}: `stack {s}`: the stack of a function that calls is 96 bytes or more, a multiple of 16", u.file)),
+            };
+            areas.insert(u.name.clone(), area);
+            if f.door.is_some() && !u.calls.is_empty() {
+                return Err(format!(
+                    "{}: `= \"...\" by \"...\"` is for a function that calls no other, for now; a function that calls another gives one whole theory: `= \"{}.thy\" calls ...;`",
+                    u.file, u.name
+                ));
+            }
+            let here = Path::new(&u.file).parent().unwrap_or(Path::new("."));
+            let path = here.join(file);
+            let theirs = read(&path)?;
+            let head = format!("define pel_{}_code =", u.name);
+            let (list, rest) = match &f.door {
+                Some(_) => (format!("{head} {};", listing(&theirs, &head).map_err(|e| format!("{}: {e}", path.display()))?), String::new()),
+                None => theirs
+                    .trim_start()
+                    .split_once("\n\n")
+                    .filter(|(first, _)| first.starts_with(&head))
+                    .map(|(a, b)| (a.to_string(), b.to_string()))
+                    .ok_or_else(|| format!("{}: the file should start with `{head} ...;` and an empty line", path.display()))?,
+            };
+            let stub = crate::direct::code(&u.face, &u.items, &vocab_items).map_err(|e| format!("{}: {e}", u.file))?;
+            let eval = format!("evaluate pel_{}_code ", u.name);
+            let com = format!("define pel_{}_com ", u.name);
+            let blocks: Vec<&str> = stub
+                .split("\n\n")
+                .filter(|b| !b.trim_start().starts_with(&com))
+                .map(|b| if b.trim_start().starts_with(&eval) { list.as_str() } else { b })
+                .collect();
+            let thy = out.join(format!("{}_code.thy", u.name));
+            std::fs::write(&thy, blocks.join("\n\n")).map_err(|e| e.to_string())?;
             let lib = prover
-                .run(&format!("{}_code", u.name), &deps2, &thy, &[], &format!("the machine code of {}", u.name))
-                .map_err(|e| explain(&u.name, &u.file, "leaf", &e, &HashMap::new()))?;
-            let printed = read(&out.join(format!("{}_code.out", u.name)))?;
-            let old = modular::leaf(&u.face, &u.items, &vocab_items).map_err(|e| format!("{}: {e}", u.file))?;
-            if !only {
-                fallbacks.insert(u.name.clone(), (old, deps2.clone(), "leaf"));
+                .run(&format!("{}_code", u.name), &deps2, &thy, &[], &format!("the given machine code of {}", u.name))
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            deps2.push(lib.clone());
+            codes.insert(u.name.clone(), lib);
+            let from = match &f.door {
+                Some((p, Some(l))) => format!("{}, {}, {}", path.display(), here.join(p).display(), here.join(l).display()),
+                Some((p, None)) => format!("{}, {}", path.display(), here.join(p).display()),
+                None => path.display().to_string(),
+            };
+            foreign.push((u.name.clone(), from));
+            let limit = match &f.within {
+                Some(e) => Some(bound(&read(&out.join(format!("{}_face.thy", u.name)))?, &u.name, e).map_err(|e| format!("{}: {e}", u.file))?),
+                None => None,
+            };
+            let rest = match &f.door {
+                None => rest,
+                Some((proof, lemmas)) => {
+                    let printed = read(&out.join(format!("{}_code.out", u.name)))?;
+                    let ppath = here.join(proof);
+                    let body = read(&ppath)?;
+                    closed(&body).map_err(|e| format!("{}: {e}", ppath.display()))?;
+                    let door = crate::direct::Door::Given(&body, limit.as_deref());
+                    let stated = crate::direct::door(&u.face, &u.items, &vocab_items, &printed, door).map_err(|e| format!("{}: {e}", u.file))?;
+                    let mut map = vec![];
+                    let mut text = String::new();
+                    if let Some(l) = lemmas {
+                        let lpath = here.join(l);
+                        let more = read(&lpath)?;
+                        theorems(&more).map_err(|e| format!("{}: {e}", lpath.display()))?;
+                        map.push((lpath.display().to_string(), 1, more.lines().count()));
+                        text = format!("{}\n\n", more.trim_end());
+                    }
+                    let at = stated.find("\nproof\n").ok_or("the stated theorem has no proof")? + "\nproof\n".len();
+                    let first = text.matches('\n').count() + stated[..at].matches('\n').count() + 1;
+                    map.push((ppath.display().to_string(), first, body.trim_end().lines().count()));
+                    doors.insert(u.name.clone(), map);
+                    text + &stated
+                }
+            };
+            let mut more = String::new();
+            if let Some(b) = limit {
+                more = format!(
+                    "\ntheorem pel_{n}_within: !f q n. installed pel_{n}_code f q /\\ q + pel_{n}_size < WORD ==>\n  meets_in (\\r. {b}) f q n pel_{n}_writes pel_{n}_spec\nproof\n  intro; apply pel_{n}_bound >> assumption\nqed\n",
+                    n = u.name
+                );
+                if !deps2.contains(&count) {
+                    deps2.push(count.clone());
+                }
+                bounded.push((u.name.clone(), b));
+            }
+            if f.conv.is_some() || !kid_conv.is_empty() {
+                if f.door.is_some() || f.within.is_some() {
+                    return Err(format!("{}: a convention of one's own goes with one whole theory, `= \"{}.thy\" conv \"...\";`, and no bound, for now", u.file, u.name));
+                }
+                if f.conv.is_some() && (!u.calls.is_empty() || u.name == "main") {
+                    return Err(format!("{}: a function with a convention of its own calls no other and is not main, for now", u.file));
+                }
+                if !kid_conv.is_empty() && u.calls.len() > 1 {
+                    return Err(format!("{}: {} calls {}, which keeps a convention of its own; such a callee must be the only one its caller calls, for now", u.file, u.name, kid_conv[0].0));
+                }
+            }
+            let by = match f.conv {
+                Some(_) => crate::direct::By::Conv,
+                None => crate::direct::By::Lift,
+            };
+            let stated = crate::direct::Stated {
+                name: &u.name,
+                module: None,
+                ev: false,
+                calls: &flags,
+                framed: false,
+                conv: f.conv.as_deref(),
+                kid_conv: kid_conv.first().map(|k| k.1.as_str()),
+                area,
+                by,
+            };
+            let accepted = crate::direct::accepted(&stated);
+            if !u.calls.is_empty() && f.within.is_some() {
+                return Err(format!("{}: `within ... steps` is not yet for a function that calls another", u.file));
+            }
+            Ok::<String, String>(format!(
+                "{rest}\n\ntheorem pel_{n}_bytes: blen pel_{n}_machine = pel_{n}_size\nproof simp [pel_{n}_machine_def, pel_{n}_size_def] qed\n\n{accepted}{more}",
+                n = u.name
+            ))
+        } else if lone && !framed {
+            if !crate::direct::supported(&u.face, &u.items, &vocab_items) {
+                modular::leaf(&u.face, &u.items, &vocab_items).map_err(|e| format!("{}: {e}", u.file))?;
+                return Err(cannot());
+            }
+            let code = crate::direct::code(&u.face, &u.items, &vocab_items).map_err(|e| format!("{}: {e}", u.file))?;
+            let draft = out.join(format!("{}_draft.thy", u.name));
+            std::fs::write(&draft, &code).map_err(|e| e.to_string())?;
+            let mut lib = prover
+                .run(&format!("{}_draft", u.name), &deps2, &draft, &[], &format!("the machine code of {}", u.name))
+                .map_err(|e| explain(&u.name, &u.file, "code", &e, &HashMap::new()))?;
+            let mut printed = read(&out.join(format!("{}_draft.out", u.name)))?;
+            if let Some(text) = crate::opt::shorter(&code, &u.name, &printed, &Default::default()) {
+                let thy = out.join(format!("{}_code.thy", u.name));
+                std::fs::write(&thy, text).map_err(|e| e.to_string())?;
+                lib = prover
+                    .run(&format!("{}_code", u.name), &deps2, &thy, &[], &format!("the shorter machine code of {}", u.name))
+                    .map_err(|e| explain(&u.name, &u.file, "code", &e, &HashMap::new()))?;
+                printed = read(&out.join(format!("{}_code.out", u.name)))?;
+                let _ = std::fs::remove_file(out.join(format!("{}_draft.holproof", u.name)));
             }
             deps2.push(lib.clone());
             codes.insert(u.name.clone(), lib);
-            (crate::direct::proof(&u.face, &u.items, &vocab_items, &printed), "direct")
-        } else if only && u.calls.is_empty() {
-            modular::leaf(&u.face, &u.items, &vocab_items).map_err(|e| format!("{}: {e}", u.file))?;
-            return Err(format!("{}: the machine-level proof cannot handle {} yet", u.file, u.name));
-        } else if u.calls.is_empty() {
-            (modular::leaf(&u.face, &u.items, &vocab_items), "leaf")
+            if let Some(ob) = linked.get(&u.name) {
+                deps2.push(ob.clone());
+            }
+            crate::direct::proof(&u.face, &u.items, &vocab_items, &printed)
         } else {
             let mut theirs: Vec<Vec<Item>> = vec![vocab_items.clone()];
             theirs.extend(callees.iter().map(|c| c.face.clone()));
-            if direct && crate::caller::supported(&u.face, &theirs, &u.items) {
-                let code = crate::caller::code(&u.face, &theirs, &u.items).map_err(|e| format!("{}: {e}", u.file))?;
-                let thy = out.join(format!("{}_code.thy", u.name));
-                std::fs::write(&thy, code).map_err(|e| e.to_string())?;
-                let lib = prover
-                    .run(&format!("{}_code", u.name), &deps2, &thy, &[], &format!("the machine code of {}", u.name))
-                    .map_err(|e| explain(&u.name, &u.file, "caller", &e, &HashMap::new()))?;
-                let printed = read(&out.join(format!("{}_code.out", u.name)))?;
-                let old = modular::caller(&u.face, &theirs, &u.items).map_err(|e| format!("{}: {e}", u.file))?;
-                if !only {
-                    fallbacks.insert(u.name.clone(), (old, deps2.clone(), "caller"));
-                }
-                deps2.push(lib.clone());
-                codes.insert(u.name.clone(), lib);
-                (crate::caller::proof(&u.face, &theirs, &u.items, &vocab_items, &printed), "direct")
-            } else if only {
+            if u.again {
+                theirs.push(u.face.clone());
+            }
+            if !framed && !crate::caller::supported(&u.face, &theirs, &u.items) {
                 modular::caller(&u.face, &theirs, &u.items).map_err(|e| format!("{}: {e}", u.file))?;
-                return Err(format!("{}: the machine-level proof cannot handle {} yet", u.file, u.name));
-            } else {
-                (modular::caller(&u.face, &theirs, &u.items), "caller")
+                return Err(cannot());
+            }
+            let mut code = crate::caller::code(&u.face, &theirs, &u.items).map_err(|e| format!("{}: {e}", u.file))?;
+            for k in u.calls.iter().filter(|c| ev.contains(c)) {
+                let face = read(&out.join(format!("{k}_face.thy")))?;
+                let head = format!("define pel_{k}_call");
+                let line = face.lines().find(|l| l.starts_with(&head)).ok_or_else(|| format!("no call of {k}"))?;
+                let list = line[head.len()..].split(" (t:elog)").next().unwrap_or_default();
+                let qty = line.split("(Q:").nth(1).and_then(|r| r.split(" -> elog -> bool)").next()).ok_or_else(|| format!("no call of {k}"))?;
+                code = format!("define pel_{}_{k}_qcall{list} (Q:{qty} -> bool) = T;\n\n{}", u.name, code.replace(&format!("pel_{k}_call "), &format!("pel_{}_{k}_qcall ", u.name)));
+            }
+            areas.insert(u.name.clone(), crate::lower::area(&crate::lower::peek_array()));
+            let draft = out.join(format!("{}_draft.thy", u.name));
+            std::fs::write(&draft, &code).map_err(|e| e.to_string())?;
+            let mut lib = prover
+                .run(&format!("{}_draft", u.name), &deps2, &draft, &[], &format!("the machine code of {}", u.name))
+                .map_err(|e| explain(&u.name, &u.file, "code", &e, &HashMap::new()))?;
+            let mut printed = read(&out.join(format!("{}_draft.out", u.name)))?;
+            let hints = crate::caller::hints(&u.face, &theirs, &u.items).map_err(|e| format!("{}: {e}", u.file))?;
+            if let Some(text) = crate::opt::shorter(&code, &u.name, &printed, &hints) {
+                let thy = out.join(format!("{}_code.thy", u.name));
+                std::fs::write(&thy, text).map_err(|e| e.to_string())?;
+                lib = prover
+                    .run(&format!("{}_code", u.name), &deps2, &thy, &[], &format!("the shorter machine code of {}", u.name))
+                    .map_err(|e| explain(&u.name, &u.file, "code", &e, &HashMap::new()))?;
+                printed = read(&out.join(format!("{}_code.out", u.name)))?;
+                let _ = std::fs::remove_file(out.join(format!("{}_draft.holproof", u.name)));
+            }
+            deps2.push(lib.clone());
+            codes.insert(u.name.clone(), lib);
+            if let Some(ob) = linked.get(&u.name) {
+                deps2.push(ob.clone());
+            }
+            let made = crate::caller::proof(&u.face, &theirs, &u.items, &vocab_items, &printed);
+            match ev.contains(&u.name) {
+                false => made,
+                true => {
+                    let face = read(&out.join(format!("{}_face.thy", u.name)))?;
+                    let (_, k, n) = crate::evcall::may_of(&face, &u.name).ok_or("no may")?;
+                    let mut kids = vec![];
+                    for c in &u.calls {
+                        let theirs = read(&out.join(format!("{c}_face.thy")))?;
+                        kids.push(crate::evcall::Callee { name: c.clone(), event: ev.contains(c), may: crate::evcall::may_of(&theirs, c) });
+                    }
+                    made.and_then(|t| crate::evcall::convert(&t, &u.name, (&k, &n), &kids))
+                }
             }
         };
         let names = registers(f);
-        let (text, step) = match (text, fallbacks.get(&u.name)) {
-            (Err(e), Some((old, deps, back))) if step == "direct" => {
-                println!("  the machine-level proof of {} could not be set up ({e}); proving it through the compiler instead", u.name);
-                let (old, back) = (old.clone(), *back);
-                deps2 = deps.clone();
-                codes.remove(&u.name);
-                fallbacks.remove(&u.name);
-                (Ok(old), back)
+        let mut text = text.map_err(|e| format!("{}: {e}", u.file))?;
+        if u.given.is_none() && !(u.again || !u.cycle.is_empty() || u.back.is_some()) {
+            let by = match ev.contains(&u.name) {
+                true => crate::direct::By::Guard,
+                false => crate::direct::By::Lift,
+            };
+            let area = areas.get(&u.name).copied().unwrap_or(0);
+            let stated = crate::direct::Stated { name: &u.name, module: None, ev: ev.contains(&u.name), calls: &flags, framed, conv: None, kid_conv: None, area, by };
+            text = format!("{}\n\n{}", text.trim_end(), crate::direct::accepted(&stated));
+        }
+        let text = match u.trusted {
+            true if u.again || !u.cycle.is_empty() || u.back.is_some() => {
+                return Err(format!("{}: a trust fn may not be part of a recursion yet", u.file));
             }
-            (text, _) => (text, step),
+            true => {
+                let (kept, claim) = unproved(&text, &format!("pel_{}", u.name)).map_err(|e| format!("{}: {e}", u.file))?;
+                assumed.push((u.name.clone(), u.file.clone(), claim));
+                kept
+            }
+            false => text,
         };
-        let text = text.map_err(|e| format!("{}: {e}", u.file))?;
         let thy = out.join(format!("{}_body.thy", u.name));
         std::fs::write(&thy, text).map_err(|e| e.to_string())?;
-        jobs.push((u.name.clone(), u.file.clone(), step, names, deps2, thy));
+        jobs.push((u.name.clone(), u.file.clone(), names, deps2, thy));
+    }
+    if GOAL.lock().map_err(|e| e.to_string())?.take().is_some() {
+        println!("wrote the accepted theorem of each function to {}", out.join("NAME.door.thy").display());
+        return Ok(());
     }
     let results: Vec<Res<PathBuf>> = std::thread::scope(|scope| {
         let mut out = vec![];
         for chunk in jobs.chunks(4) {
             let handles: Vec<_> = chunk
                 .iter()
-                .map(|(name, _, _, _, deps, thy)| {
+                .map(|(name, _, _, deps, thy)| {
                     let prover = &prover;
-                    let limit = fallbacks.contains_key(name).then(|| {
-                        std::env::var("PEL_DIRECT_LIMIT").ok().and_then(|v| v.parse().ok()).unwrap_or(240)
-                    });
-                    scope.spawn(move || {
-                        prover.run_limited(&format!("{name}_body"), deps, thy, &[], &format!("{name} meets its contract"), limit)
-                    })
+                    let label = match assumed.iter().any(|a| &a.0 == name) {
+                        true => format!("the size of the code of {name} (trusted: the contract is assumed)"),
+                        false => format!("{name} meets its contract"),
+                    };
+                    scope.spawn(move || prover.run(&format!("{name}_body"), deps, thy, &[], &label))
                 })
                 .collect();
             for h in handles {
@@ -720,54 +1708,118 @@ pub fn build(dir: &str) -> Res<()> {
         }
         out
     });
-    for ((name, file, step, names, _, thy), got) in jobs.iter().zip(results) {
-        let got = match (got, fallbacks.get(name)) {
-            (Err(_), Some((old, deps, _))) => {
-                println!("  the machine-level proof of {name} failed; proving it through the compiler instead");
-                codes.remove(name);
-                let _ = std::fs::copy(thy, out.join(format!("{name}_direct.thy")));
-                std::fs::write(thy, old).map_err(|e| e.to_string())?;
-                prover.run(&format!("{name}_body"), deps, thy, &[], &format!("{name} meets its contract"))
-            }
-            (got, _) => got,
-        };
-        let step = match fallbacks.get(name) {
-            Some((_, _, back)) if !codes.contains_key(name) => back,
-            _ => step,
-        };
-        let lib = got.map_err(|e| explain(name, file, step, &e, names))?;
+    for ((name, file, names, _, _), got) in jobs.iter().zip(results) {
+        let lib = got.map_err(|e| match (doors.get(name), raw.get(name)) {
+            (Some(map), _) => blame(name, file, &e, map),
+            (None, Some(path)) => format!("{path}: {e}"),
+            (None, None) => explain(name, file, "direct", &e, names),
+        })?;
         bodies.insert(name.clone(), lib);
     }
-    fn tree(name: &str, units: &[Unit]) -> String {
-        let u = units.iter().find(|u| u.name == name).map(|u| u.calls.clone()).unwrap_or_default();
-        match u.is_empty() {
-            true => format!("pel_{name}:{name}"),
-            false => format!("pel_{name}:{name}({})", u.iter().map(|c| tree(c, units)).collect::<Vec<_>>().join(",")),
+    fn tree(name: &str, units: &[Unit], ev: &[String]) -> Res<String> {
+        let unit = units.iter().find(|u| u.name == name);
+        let mut u = unit.map(|u| u.calls.clone()).unwrap_or_default();
+        let mut area = match unit.map_or(0, |u| u.area) {
+            0 => String::new(),
+            a => format!("+{a}"),
+        };
+        if let Some(x) = unit.filter(|x| x.again) {
+            match crate::caller::depth(public(&x.face)[0], &x.items) {
+                Ok((_, deep)) => area += &format!("*{deep}"),
+                Err(e) if !x.cycle.is_empty() => return Err(format!("{}: {e}", x.file)),
+                Err(_) => {}
+            }
         }
+        if let Some(root) = unit.and_then(|x| x.back.clone()) {
+            u.retain(|c| *c != root);
+            area += "@";
+        }
+        if ev.iter().any(|e| e == name) {
+            area += "!";
+        }
+        let mut kids = vec![];
+        for c in &u {
+            kids.push(tree(c, units, ev)?);
+        }
+        if let Some(c) = unit.and_then(|x| public(&x.items).first().and_then(|g| g.conv.clone())) {
+            area += &format!("#{}", c.replace('(', "{").replace(')', "}").replace(',', ";"));
+        }
+        Ok(match kids.is_empty() {
+            true => format!("pel_{name}:{name}{area}"),
+            false => format!("pel_{name}:{name}{area}({})", kids.join(",")),
+        })
+    }
+    for u in units.iter_mut() {
+        u.area = areas.get(&u.name).copied().unwrap_or(0);
     }
     let main = units.iter().find(|u| u.name == "main").ok_or("no main")?;
-    let shape = tree("main", &units);
-    let text = modular::link(&main.face, "program", &[shape.as_str()]).map_err(|e| format!("main.pel: {e}"))?;
+    let shape = tree("main", &units, &ev)?;
+    let claims: Vec<(String, String)> = assumed.iter().map(|(n, _, c)| (format!("pel_{n}"), c.clone())).collect();
+    let text = modular::link(&main.face, "program", &[shape.as_str()], &claims).map_err(|e| format!("main.pel: {e}"))?;
     let thy = out.join("program.thy");
-    std::fs::write(&thy, text).map_err(|e| e.to_string())?;
+    std::fs::write(&thy, &text).map_err(|e| e.to_string())?;
     let mut all = base.clone();
+    for lib in lab.libs(&["count", "sep", "layout", "ends", "conv", "meets2", "links", "grow"]) {
+        if !all.contains(&lib) {
+            all.push(lib);
+        }
+    }
     for name in &order {
         all.push(faces[name].clone());
+    }
+    for name in &order {
         if let Some(code) = codes.get(name) {
             all.push(code.clone());
         }
+        if let Some(ob) = linked.get(name) {
+            if !all.contains(ob) {
+                all.push(ob.clone());
+            }
+        }
         all.push(bodies[name].clone());
+    }
+    if !ev.is_empty() {
+        let mixed: Vec<String> = order.iter().filter(|n| ev.contains(n) && units.iter().any(|u| u.name == **n && u.given.is_none())).cloned().collect();
+        return events(&prover, root, &out, &mixed, all, &text, &foreign);
+    }
+    let (given, gives) = match public(&main.items)[0].params.as_slice() {
+        [(_, Type::Slice(false, ..)), (_, Type::Slice(true, ..))] => {
+            ("r 1 < 1048576 /\\ r 3 = 1048576", "input.len() < 1048576 and out.len() == 1048576")
+        }
+        [(_, Type::Slice(false, ..)), (_, Type::Slice(true, ..)), (x, Type::Slice(true, ..))] => (
+            "r 1 < 1048576 /\\ r 3 = 1048576 /\\ r 5 = 1048576 /\\ (!i. i < 1048576 ==> view r h 4 i = 0)",
+            &*format!("input.len() < 1048576, out.len() == 1048576, {x}.len() == 1048576 and {x} all zero"),
+        ),
+        _ => ("r 1 = 1048576 /\\ r 2 < 1048576", "input.len() < 1048576 and out.len() == 1048576"),
+    };
+    let mut started = None;
+    if let Some(needs) = text.lines().find_map(|l| l.trim().strip_prefix("pel_main_requires ").and_then(|t| t.strip_suffix(" ==>"))) {
+        let start = format!(
+            "theorem program_start: !(r:num -> num) (h:num -> num). {given} ==> pel_main_requires {needs}\nproof\n  intro; unfold [pel_main_requires_def]\n  {{ {{ arith }} | {{ simp }} | {{ auto 100 [] }} }}\nqed\n"
+        );
+        let thy = out.join("start.thy");
+        std::fs::write(&thy, start).map_err(|e| e.to_string())?;
+        let lib = prover.run("start", &all, &thy, &[], "what main requires").map_err(|_| {
+            format!("main.pel: main requires more than the start code gives\n  the start code gives: {gives}\n  hint: check the other conditions in main with an if")
+        })?;
+        started = Some(lib);
     }
     let bin = out.join("program.bin");
     let extra = vec!["--bytes".to_string(), "program_machine".to_string(), bin.display().to_string()];
-    prover
+    let program = prover
         .run("program", &all, &thy, &extra, "the linked machine code")
         .map_err(|e| explain("main", "main.pel", "link", &e, &HashMap::new()))?;
     let f = public(&main.items)[0];
     let split = match f.params.as_slice() {
-        [(_, Type::Slice(false, ..)), (_, Type::Slice(true, ..))] => true,
-        [(_, Type::Slice(true, ..)), (_, Type::Name(..))] => false,
-        _ => return Err("main.pel: main should be fn main(input: &[u8], out: &mut [u8]) -> (r: usize)".into()),
+        [(_, Type::Slice(false, ..)), (_, Type::Slice(true, ..))] => crate::exe::Shape::Split,
+        [(_, Type::Slice(false, ..)), (_, Type::Slice(true, ..)), (_, Type::Slice(true, ..))] => crate::exe::Shape::Arena,
+        [(_, Type::Slice(true, ..)), (_, Type::Name(..))] => crate::exe::Shape::Whole,
+        _ => {
+            return Err(
+                "main.pel: main should be fn main(input: &[u8], out: &mut [u8]) -> (r: usize)\n  hint: a third parameter heap: &mut [u8] gives main 1048576 bytes of working memory"
+                    .into(),
+            )
+        }
     };
     let code = std::fs::read(&bin).map_err(|e| e.to_string())?;
     let file = crate::exe::executable(&code, split)?;
@@ -779,13 +1831,636 @@ pub fn build(dir: &str) -> Res<()> {
     let target = out.join(&name);
     std::fs::write(&target, file).map_err(|e| e.to_string())?;
     set_mode(&target)?;
+    let linux = out.join(format!("{name}.linux"));
+    std::fs::write(&linux, crate::exe::elf(&code, split)?).map_err(|e| e.to_string())?;
+    set_mode(&linux)?;
     println!("proved and linked {} bytes of ARM64 code", code.len());
-    println!("wrote {}", target.display());
+    for (name, file, _) in &assumed {
+        println!("trusted, not proved: {name} ({file}); its contract is an assumption of program_machine_code");
+    }
+    for (name, file) in &foreign {
+        println!("given, not compiled: {name} (code and proof from {file}); it is proved against the same contract");
+        if let Some((_, b)) = bounded.iter().find(|(n, _)| n == name) {
+            println!("theorem: pel_{name}_within in ./build/{name}_body.thy ({name} returns within this many steps of the machine model: {b})");
+        }
+    }
+    println!("wrote {} (macOS arm64) and {} (Linux arm64)", target.display(), linux.display());
     println!("theorem: program_machine_code in {}", out.join("program.thy").display());
+    let need = text.split("stack R W r ").nth(1).map(|t| t.chars().take_while(|c| c.is_ascii_digit()).collect::<String>());
+    let served = matches!(split, crate::exe::Shape::Split | crate::exe::Shape::Arena);
+    if let (true, true, Some(start), Some(need)) = (served, assumed.is_empty(), started, need) {
+        let batch = split == crate::exe::Shape::Split;
+        let image = out.join("linux.bin");
+        let again = out.join("serve.bin");
+        let decode = crate::lower::DECODE.trim().strip_prefix("apply load_word { ").and_then(|d| d.strip_suffix('}')).ok_or("no decode")?;
+        let source = match batch {
+            true => [include_str!("traces.thy"), include_str!("serves.thy")].concat(),
+            false => include_str!("keeps.thy").to_string(),
+        };
+        let theory = source
+            .replace("@DECODE@", decode.trim_end())
+            .replace("@OFF@", &crate::exe::linux_buffer(&code, split).to_string())
+            .replace("@SOFF@", &crate::exe::serve_buffer(&code, split).to_string())
+            .replace("@NEED@", &need);
+        let thy = out.join("traces.thy");
+        std::fs::write(&thy, theory).map_err(|e| e.to_string())?;
+        let mut libs = all.clone();
+        libs.extend([start, program, trace]);
+        if !batch {
+            let gives = out.join("gives.thy");
+            std::fs::write(&gives, include_str!("gives.thy")).map_err(|e| e.to_string())?;
+            match prover.run("gives", &all, &gives, &[], "that main gives back what it requires") {
+                Ok(lib) => libs.push(lib),
+                Err(_) => {
+                    println!("no serving program: ensures of main does not give back what main requires of the third slice");
+                    return Ok(());
+                }
+            }
+        }
+        let mut extra = ["--bytes", "served_machine", &again.display().to_string()].map(String::from).to_vec();
+        if batch {
+            extra.extend(["--bytes", "linux_machine", &image.display().to_string()].map(String::from));
+        }
+        prover
+            .run("traces", &libs, &thy, &extra, "the start code and every system call")
+            .map_err(|e| explain("main", "main.pel", "link", &e, &HashMap::new()))?;
+        if batch && std::fs::read(&image).map_err(|e| e.to_string())? != crate::exe::linux_code(&code, split)? {
+            return Err("the proved start code is not the start code in the Linux file".into());
+        }
+        if std::fs::read(&again).map_err(|e| e.to_string())? != crate::exe::serve_code(&code, split)? {
+            return Err("the proved serving code is not the code in the serving file".into());
+        }
+        let serve = out.join(format!("{name}.serve"));
+        std::fs::write(&serve, crate::exe::serve_elf(&code, split)?).map_err(|e| e.to_string())?;
+        set_mode(&serve)?;
+        if batch {
+            println!("theorem: program_traces in {} (Linux arm64, from the first instruction)", thy.display());
+        }
+        let kind = if batch { "one answer for each read" } else { "one answer for each read, the third slice kept between them" };
+        println!("wrote {} (Linux arm64, {kind}, until the input ends)", serve.display());
+        println!("theorem: program_serves in {} (Linux arm64, from the first instruction)", thy.display());
+    }
     Ok(())
+}
+
+fn logic(prover: &Prover, dir: &str, units: &[Unit], order: &[String], faces: &HashMap<String, PathBuf>, base: &[PathBuf], defs: &str, written: &HashMap<String, Vec<syntax::Steps>>, path: &str) -> Res<HashMap<String, PathBuf>> {
+    use std::io::Write;
+    let mut log = std::fs::OpenOptions::new().create(true).append(true).open(path).map_err(|e| format!("{path}: {e}"))?;
+    let mut uses: Vec<PathBuf> = base.to_vec();
+    uses.extend(order.iter().filter_map(|n| faces.get(n).cloned()));
+    let fns: Vec<&FnDef> = units.iter().flat_map(|x| public(&x.face)).collect();
+    let listed: Vec<String> = uses.iter().map(|u| format!("--use {}", u.display())).collect();
+    let _ = std::fs::write(prover.out.join("ob.uses"), listed.join(" "));
+    let whole = std::fs::canonicalize(dir).unwrap_or_else(|_| PathBuf::from(dir));
+    let project = whole.file_name().and_then(|n| n.to_str()).unwrap_or("?").to_string();
+    let mut kept = String::new();
+    let mut linked = HashMap::new();
+    for u in units {
+        let mut mine = String::new();
+        let mut own = public(&u.items)[0].clone();
+        if let Some(face) = public(&u.face).into_iter().find(|d| d.name == own.name && d.params == own.params) {
+            own.requires = face.requires.clone();
+            own.ensures = face.ensures.clone();
+            own.result = face.result.clone();
+        }
+        let f = &own;
+        let steps = written.get(&u.name).map(|v| v.as_slice()).unwrap_or_default();
+        let opened = crate::lower::set_open(&u.items);
+        let found = crate::oblige::obligations(f, &fns, steps);
+        drop(opened);
+        let list = match found {
+            Ok(list) => list,
+            Err(e) => {
+                let _ = writeln!(log, "{project}\t{}\t0\tskipped\t0\t0\t{e}", u.name);
+                continue;
+            }
+        };
+        let mut rows: Vec<String> = vec![];
+        for o in &list {
+            let head = o.statement.split_once(".\n").map_or("", |p| p.0);
+            let ones = "intro1; ".repeat(head.matches(':').count());
+            let mut tries: Vec<(&str, String)> = vec![];
+            match &o.lemma {
+                Some(l) if l.starts_with('=') => tries.push(("open", format!("intro; {{ simp [spec_{n}_def] }} | {{ unfold [spec_{n}_def]; close }}", n = &l[1..]))),
+                Some(l) => tries.push(("lemma", format!("intro; apply lemma_{l}{} >> {{ assumption | same | close }}", o.given))),
+                None => {}
+            }
+            tries.push(("close", "intro; close".to_string()));
+            let real = o.statement.clone();
+            let empty = real.rsplit_once("\n  ==> ").map(|p| format!("{}\n  ==> F", p.0)).unwrap_or_default();
+            tries.insert(0, ("vacuous", "intro; close".to_string()));
+            if let Some(script) = &o.script {
+                tries.insert(1, ("steps", format!("{ones}{script}")));
+            }
+            let roles: String = (0..o.facts.max(1)).map(|i| format!("intro_role f{i}; ")).collect();
+            tries.push(("each", format!("{ones}{roles}each f; intro; close")));
+            if !defs.is_empty() {
+                if std::env::var("PEL_LOGIC_OPEN").is_ok() {
+                    tries.push(("open", format!("intro; unfold [{defs}]; close")));
+                    tries.push(("open-each", format!("{ones}{roles}unfold [{defs}]; each f; intro; close")));
+                }
+            }
+            let (mut way, mut secs, mut said) = ("fails", 0.0, String::new());
+            let mut closed = String::new();
+            for (kind, proof) in &tries {
+                let thy = prover.out.join(format!("{}.thy", o.name));
+                let claim = if *kind == "vacuous" { &empty } else { &real };
+                std::fs::write(&thy, format!("theorem {}: {claim}\nproof {proof} qed\n", o.name)).map_err(|e| e.to_string())?;
+                let mut cmd = Command::new(&prover.exe);
+                for x in &uses {
+                    cmd.arg("--use").arg(x);
+                }
+                cmd.arg("--save").arg(prover.out.join("ob.lib")).arg(&thy).arg("--export").arg(prover.out.join("ob.holproof"));
+                cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+                let start = std::time::Instant::now();
+                let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+                let status = loop {
+                    if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+                        break Some(status);
+                    }
+                    let rss = Command::new("ps")
+                        .args(["-o", "rss=", "-p", &child.id().to_string()])
+                        .output()
+                        .ok()
+                        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().ok())
+                        .unwrap_or(0);
+                    if start.elapsed().as_secs() >= 20 || rss > 1_500_000 {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break None;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                };
+                let mut err = String::new();
+                if let Some(mut pipe) = child.stderr.take() {
+                    use std::io::Read;
+                    let _ = pipe.read_to_string(&mut err);
+                }
+                secs += start.elapsed().as_secs_f64();
+                if status.is_some_and(|s| s.success()) {
+                    way = kind;
+                    let proof = if *kind == "vacuous" { "intro; close" } else { proof.as_str() };
+                    kept += &format!("theorem {}: {real}\nproof {proof} qed\n\n", o.name);
+                    mine += &format!("theorem {}: {real}\nproof {proof} qed\n\n", o.name);
+                    crate::oblige::proved(&own.name, &o.name);
+                    break;
+                }
+                if ["steps", "lemma"].contains(kind) || (*kind == "close" && said.is_empty()) {
+                    said = err.lines().next().unwrap_or("timeout").chars().take(300).collect();
+                }
+                if *kind != "vacuous" && (closed.is_empty() || *kind == "close") {
+                    closed = err.lines().next().unwrap_or("timeout").to_string();
+                }
+            }
+            if way != "fails" {
+                said.clear();
+            } else if !o.skipped.is_empty() {
+                said += &format!(" | a step was left out: {}", o.skipped.join("; "));
+            }
+            let _ = writeln!(log, "{project}\t{}\t{}\t{way}\t{secs:.2}\t{}\t{}\t{said}", u.name, o.line, o.facts, o.what);
+            rows.push(row(&u.name, rows.len(), o, way, secs, &closed));
+        }
+        let _ = std::fs::write(prover.out.join(format!("{}.obligations.json", u.name)), format!("[\n{}\n]\n", rows.join(",\n")));
+        if std::env::var("PEL_LINK").is_ok() && !mine.is_empty() {
+            let thy = prover.out.join(format!("{}_ob.thy", u.name));
+            std::fs::write(&thy, mine).map_err(|e| e.to_string())?;
+            let mut below: Vec<String> = vec![];
+            let mut todo: Vec<String> = u.calls.clone();
+            while let Some(c) = todo.pop() {
+                if !below.contains(&c) {
+                    if let Some(x) = units.iter().find(|x| x.name == c) {
+                        todo.extend(x.calls.iter().cloned());
+                    }
+                    below.push(c);
+                }
+            }
+            let mut own: Vec<PathBuf> = base.to_vec();
+            own.extend(order.iter().filter(|n| below.contains(n) && **n != u.name).filter_map(|n| faces.get(n).cloned()));
+            own.extend(faces.get(&u.name).cloned());
+            if let Ok(lib) = prover.run(&format!("{}_ob", u.name), &own, &thy, &[], &format!("the obligations of {}", u.name)) {
+                linked.insert(u.name.clone(), lib);
+            }
+        }
+    }
+    std::fs::write(prover.out.join("obligations.thy"), kept).map_err(|e| e.to_string())?;
+    Ok(linked)
+}
+
+fn arguments(text: &str, name: &str) -> Option<Vec<(String, String)>> {
+    let line = text.lines().find(|l| l.starts_with(&format!("define {name} ")))?;
+    let rest = line.strip_prefix(&format!("define {name} "))?.trim_end().strip_suffix('=')?;
+    let mut out = vec![];
+    let (mut depth, mut start) = (0, 0);
+    for (i, c) in rest.char_indices() {
+        match c {
+            '(' => {
+                if depth == 0 {
+                    start = i + 1;
+                }
+                depth += 1;
+            }
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    let (n, ty) = rest[start..i].split_once(':')?;
+                    out.push((n.trim().to_string(), ty.trim().to_string()));
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(out)
+}
+
+fn unique(prover: &Prover, name: &str, face: &str, result: Option<&str>, uses: &[PathBuf]) -> Vec<String> {
+    let Some(ens) = arguments(face, &format!("pel_{name}_ensures")) else { return vec![] };
+    let req = arguments(face, &format!("pel_{name}_requires"));
+    let is_out = |n: &str| n.starts_with("t_") || Some(n) == result;
+    let ins: Vec<&(String, String)> = ens.iter().filter(|a| !is_out(&a.0)).collect();
+    let outs: Vec<&(String, String)> = ens.iter().filter(|a| is_out(&a.0)).collect();
+    let mut report = vec![];
+    let mut list: Vec<(&(String, String), bool)> = outs.iter().map(|o| (*o, false)).collect();
+    if let Some(r) = result.filter(|r| outs.iter().any(|o| o.0 == *r && o.1 != "seq")) {
+        let _ = r;
+        list.extend(outs.iter().filter(|o| o.1 == "seq").map(|o| (*o, true)));
+    }
+    for (o, short) in &list {
+        let mut binders: Vec<String> = ins.iter().map(|(n, t)| format!("({n}:{t})")).collect();
+        for side in ["a", "b"] {
+            binders.extend(outs.iter().map(|(n, t)| format!("({n}_{side}:{t})")));
+        }
+        let call = |side: &str| -> String {
+            let args: Vec<String> = ens.iter().map(|(n, _)| if is_out(n) { format!("{n}_{side}") } else { n.clone() }).collect();
+            format!("pel_{name}_ensures {}", args.join(" "))
+        };
+        let (what, goal) = match o.1 == "seq" {
+            false => (format!("the result of {name}"), format!("{n}_a = {n}_b", n = o.0)),
+            true => {
+                let x = o.0.trim_start_matches("t_");
+                if !ins.iter().any(|a| a.0 == format!("s_{x}")) {
+                    continue;
+                }
+                match (short, result) {
+                    (true, Some(r)) => (format!("what {name} leaves in {x} below its result"), format!("(!i. i < {r}_a ==> sq_at {n}_a i = sq_at {n}_b i)", n = o.0)),
+                    _ => (format!("what {name} leaves in all of {x}"), format!("(!i. i < sq_len s_{x} ==> sq_at {n}_a i = sq_at {n}_b i)", n = o.0)),
+                }
+            }
+        };
+        let mut hyps = vec![];
+        let mut defs = vec![format!("pel_{name}_ensures_def")];
+        if let Some(req) = &req {
+            let args: Vec<String> = req.iter().map(|a| a.0.clone()).collect();
+            hyps.push(format!("pel_{name}_requires {}", args.join(" ")));
+            defs.push(format!("pel_{name}_requires_def"));
+        }
+        hyps.push(call("a"));
+        hyps.push(call("b"));
+        let claim = format!("!{}.\n  {} ==>\n  {goal}", binders.join(" "), hyps.join(" ==>\n  "));
+        let ones = "intro1; ".repeat(binders.len());
+        let roles: String = (0..hyps.len()).map(|i| format!("intro_role f{i}; ")).collect();
+        let tries = [
+            format!("unfold [{}]; intro; close", defs.join(", ")),
+            format!("unfold [{}]; {ones}{roles}each f; intro; close", defs.join(", ")),
+        ];
+        let thy = prover.out.join(format!("{name}_unique.thy"));
+        let (mut ok, mut said) = (false, String::new());
+        for proof in &tries {
+            if std::fs::write(&thy, format!("theorem {name}_unique: {claim}\nproof {proof} qed\n")).is_err() {
+                break;
+            }
+            let mut cmd = Command::new(&prover.exe);
+            for x in uses {
+                cmd.arg("--use").arg(x);
+            }
+            cmd.arg("--save").arg(prover.out.join("unique.lib")).arg(&thy).arg("--export").arg(prover.out.join("unique.holproof"));
+            cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+            let Ok(mut child) = cmd.spawn() else { break };
+            let start = std::time::Instant::now();
+            let done = loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => break Some(status),
+                    Ok(None) if start.elapsed().as_secs() >= 30 => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break None;
+                    }
+                    Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+                    Err(_) => break None,
+                }
+            };
+            let mut err = String::new();
+            if let Some(mut pipe) = child.stderr.take() {
+                use std::io::Read;
+                let _ = pipe.read_to_string(&mut err);
+            }
+            if done.is_some_and(|s| s.success()) {
+                ok = true;
+                break;
+            }
+            if said.is_empty() || err.contains("false when") {
+                said = err.lines().next().unwrap_or("out of time").rsplit(": ").next().unwrap_or("").chars().take(300).collect();
+            }
+        }
+        report.push(match ok {
+            true => format!("{what}: the contract allows one value only"),
+            false => format!("{what}: not shown to be one value ({said})"),
+        });
+    }
+    let _ = std::fs::remove_file(prover.out.join("unique.holproof"));
+    let _ = std::fs::remove_file(prover.out.join("unique.lib"));
+    report
+}
+
+fn bound(face: &str, name: &str, e: &Expr) -> Res<String> {
+    let names = arguments(face, &format!("pel_{name}_call")).ok_or("the contract has no call form to read the bound against")?;
+    let head = format!("pel_{name}_call ");
+    let at = face.match_indices(&head).map(|(i, _)| i).find(|i| !face[..*i].ends_with("define ")).ok_or("the contract does not say where the values lie")?;
+    let rest = &face[at + head.len()..];
+    let mut given: Vec<String> = vec![];
+    let (mut depth, mut start) = (0usize, None);
+    for (i, c) in rest.char_indices() {
+        if given.len() + 1 >= names.len() {
+            break;
+        }
+        match c {
+            '(' => {
+                if depth == 0 && start.is_none() {
+                    start = Some(i);
+                }
+                depth += 1;
+            }
+            ')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    if let Some(a) = start.take() {
+                        given.push(rest[a..=i].to_string());
+                    }
+                }
+            }
+            c if c.is_whitespace() && depth == 0 => {
+                if let Some(a) = start.take() {
+                    given.push(rest[a..i].to_string());
+                }
+            }
+            _ if depth == 0 && start.is_none() => start = Some(i),
+            _ => {}
+        }
+    }
+    let place = |key: &str| -> Res<String> {
+        if let Some(x) = key.strip_prefix("len_") {
+            let head = format!("sq_len s_{x} = r ");
+            let n: String = face.split(&head).nth(1).map(|t| t.chars().take_while(|c| c.is_ascii_digit()).collect()).unwrap_or_default();
+            return match n.is_empty() {
+                false => Ok(format!("(r {n})")),
+                true => Err(format!("the bound may speak only of numbers and lengths that come in registers ({key} does not)")),
+            };
+        }
+        let i = names.iter().position(|n| n.0 == key).ok_or(format!("the bound speaks of something that is not a parameter ({key})"))?;
+        let text = given.get(i).ok_or("the contract does not say where the values lie")?;
+        let inner = text.trim_start_matches('(').trim_end_matches(')');
+        match inner.strip_prefix("r ").is_some_and(|n| n.chars().all(|c| c.is_ascii_digit())) {
+            true => Ok(format!("({inner})")),
+            false => Err(format!("the bound may speak only of numbers and lengths that come in registers ({key} does not)")),
+        }
+    };
+    fn test(e: &Expr, place: &dyn Fn(&str) -> Res<String>) -> Res<String> {
+        match &e.kind {
+            ExprKind::Bin(op @ ("<" | "<="), a, b) => Ok(format!("({} {op} {})", lower(a, place)?, lower(b, place)?)),
+            ExprKind::Bin("==", a, b) => Ok(format!("({} = {})", lower(a, place)?, lower(b, place)?)),
+            ExprKind::Bin(">", a, b) => Ok(format!("({} < {})", lower(b, place)?, lower(a, place)?)),
+            ExprKind::Bin(">=", a, b) => Ok(format!("({} <= {})", lower(b, place)?, lower(a, place)?)),
+            ExprKind::Bin("&&", a, b) => Ok(format!("({} /\\ {})", test(a, place)?, test(b, place)?)),
+            ExprKind::Bin("||", a, b) => Ok(format!("({} \\/ {})", test(a, place)?, test(b, place)?)),
+            ExprKind::Not(a) => Ok(format!("(~{})", test(a, place)?)),
+            _ => Err("a test in the bound may compare with < <= > >= == and join with && || !".into()),
+        }
+    }
+    fn lower(e: &Expr, place: &dyn Fn(&str) -> Res<String>) -> Res<String> {
+        match &e.kind {
+            ExprKind::Num(n) if *n >= 0 => Ok(n.to_string()),
+            ExprKind::Var(x) => place(&format!("v_{x}")),
+            ExprKind::Len(s) => match &s.kind {
+                ExprKind::Var(x) => place(&format!("len_{x}")),
+                _ => Err("the bound may take the length of a parameter only".into()),
+            },
+            ExprKind::Bin(op @ ("+" | "*"), a, b) => Ok(format!("({} {op} {})", lower(a, place)?, lower(b, place)?)),
+            ExprKind::Bin("/", a, b) => Ok(format!("(DIV {} {})", lower(a, place)?, lower(b, place)?)),
+            ExprKind::Bin("%", a, b) => Ok(format!("(MOD {} {})", lower(a, place)?, lower(b, place)?)),
+            ExprKind::Bin("-", a, b) => Ok(format!("(DIFF {} {})", lower(a, place)?, lower(b, place)?)),
+            ExprKind::If(c, a, b) => Ok(format!("(if {} then {} else {})", test(c, place)?, lower(a, place)?, lower(b, place)?)),
+            _ => Err("the bound may use numbers, parameters, lengths, + - * / % and if only".into()),
+        }
+    }
+    lower(e, &place)
+}
+
+fn quoted(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out += "\\\"",
+            '\\' => out += "\\\\",
+            '\n' => out += "\\n",
+            '\t' => out += "\\t",
+            c if (c as u32) < 32 => out += &format!("\\u{:04x}", c as u32),
+            c => out.push(c),
+        }
+    }
+    out + "\""
+}
+
+fn row(function: &str, index: usize, o: &crate::oblige::Obligation, way: &str, secs: f64, closed: &str) -> String {
+    let link = crate::oblige::link(function).unwrap_or_default();
+    let used = link.used.get(index).cloned().unwrap_or_default();
+    let live = link.lives.get(index).cloned().unwrap_or_default();
+    let mut binders = vec![];
+    for (i, (name, origin)) in link.binders.iter().enumerate().take(o.binders) {
+        if !used.get(i).copied().unwrap_or(true) {
+            continue;
+        }
+        let from = match origin {
+            crate::oblige::Origin::Number(x) => format!("value of {x}"),
+            crate::oblige::Origin::Length(x) => format!("length of {x}"),
+            crate::oblige::Origin::View(x) => format!("view of {x}"),
+            crate::oblige::Origin::Head(l, x) => format!("{x} at the head of the loop at line {l}"),
+            crate::oblige::Origin::Other => "other".to_string(),
+        };
+        let now = live.iter().find(|(v, _)| v == name).map_or("null".to_string(), |(_, x)| quoted(x));
+        binders.push(format!(
+            "{{\"name\": {}, \"type\": {}, \"origin\": {}, \"source\": {now}}}",
+            quoted(name),
+            quoted(link.types.get(i).map_or("", |t| t.as_str())),
+            quoted(&from)
+        ));
+    }
+    let hyps: Vec<String> = o
+        .hyps
+        .iter()
+        .map(|(labels, text)| {
+            let labels: Vec<String> = labels.iter().map(|l| quoted(l)).collect();
+            format!("{{\"labels\": [{}], \"text\": {}}}", labels.join(", "), quoted(text))
+        })
+        .collect();
+    let (status, detail) = match way {
+        "fails" => match closed {
+            c if c.contains("false when ") => ("false", c.split_once("false when ").map_or("", |p| p.1)),
+            c if c.contains("outside") => ("outside", c.split_once("outside").map_or("", |p| p.1.trim_start_matches([':', ' ']))),
+            c if c.contains("not settled") => ("not_settled", ""),
+            c if c.is_empty() || c == "timeout" => ("timeout", ""),
+            c => ("error", c),
+        },
+        _ => ("proved", ""),
+    };
+    let mut more = String::new();
+    if status == "false" {
+        let pairs: Vec<String> = detail
+            .split(", ")
+            .filter_map(|p| p.rsplit_once(" = "))
+            .map(|(a, b)| format!("{}: {}", quoted(a.trim()), quoted(b.trim())))
+            .collect();
+        more += &format!(",\n   \"model\": {{{}}}", pairs.join(", "));
+    } else if !detail.is_empty() {
+        more += &format!(",\n   \"detail\": {}", quoted(&detail.chars().take(600).collect::<String>()));
+    }
+    if !o.skipped.is_empty() {
+        let list: Vec<String> = o.skipped.iter().map(|x| quoted(x)).collect();
+        more += &format!(",\n   \"steps_left_out\": [{}]", list.join(", "));
+    }
+    let trail: Vec<String> = o.trail.iter().map(|l| l.to_string()).collect();
+    format!(
+        "  {{\"name\": {}, \"function\": {}, \"line\": {}, \"kind\": {}, \"path\": [{}],\n   \"binders\": [{}],\n   \"hyps\": [{}],\n   \"goal\": {},\n   \"status\": {}, \"way\": {}, \"seconds\": {secs:.2}{more}}}",
+        quoted(&o.name),
+        quoted(function),
+        o.line,
+        quoted(&o.what),
+        trail.join(", "),
+        binders.join(", "),
+        hyps.join(",\n     "),
+        quoted(&o.goal),
+        quoted(status),
+        quoted(way)
+    )
 }
 
 fn set_mode(path: &Path) -> Res<()> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn instructions(list: &str) -> Res<Vec<String>> {
+    fn arg(s: &str) -> Res<(String, &str)> {
+        let s = s.trim_start();
+        if !s.starts_with('(') {
+            let end = s.find(|c: char| c.is_whitespace() || c == ')').unwrap_or(s.len());
+            return Ok((s[..end].to_string(), &s[end..]));
+        }
+        let mut depth = 0;
+        for (i, c) in s.char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Ok((s[1..i].trim().to_string(), &s[i + 1..]));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Err("unbalanced parentheses in the list of instructions".into())
+    }
+    let mut out = vec![];
+    let mut rest = list.trim().to_string();
+    loop {
+        let t = rest.trim().to_string();
+        let t = t.strip_prefix('(').and_then(|x| x.strip_suffix(')')).map(|x| x.trim().to_string()).filter(|_| arg(&t).is_ok_and(|(_, r)| r.trim().is_empty())).unwrap_or(t);
+        if t == "Nil" {
+            return Ok(out);
+        }
+        let Some(after) = t.strip_prefix("Cons") else { return Err(format!("the list of instructions should be Cons (I1) (Cons ... Nil), not {t}")) };
+        let (head, more) = arg(after)?;
+        let (tail, end) = arg(more)?;
+        if !end.trim().is_empty() {
+            return Err(format!("unexpected {} after the list of instructions", end.trim()));
+        }
+        out.push(head);
+        rest = tail;
+    }
+}
+
+fn nested_event(body: &[Stmt], ev: &[String]) -> Option<String> {
+    fn called(s: &Stmt, ev: &[String]) -> Option<String> {
+        let text = format!("{:?}", s.kind);
+        ev.iter().find(|c| text.contains(&format!("Call(\"{c}\"")) || text.contains(&format!("Call({c:?}"))).cloned()
+    }
+    for s in body {
+        match &s.kind {
+            StmtKind::If(c, a, b) => {
+                let test = Stmt { kind: StmtKind::Assert(c.clone()), line: s.line };
+                if let Some(c) = called(&test, ev).or_else(|| nested_event(a, ev)).or_else(|| nested_event(b, ev)) {
+                    return Some(c);
+                }
+            }
+            StmtKind::While(..) | StmtKind::Match(..) => {
+                if let Some(c) = called(s, ev) {
+                    return Some(c);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn strip_events(items: &[Item]) -> Vec<Item> {
+    items
+        .iter()
+        .map(|i| match i {
+            Item::Fn(f) if f.reads.is_some() => {
+                let mut f = f.clone();
+                f.reads = None;
+                f.ensures.retain(|e| !format!("{e:?}").contains("Var(\"read\")"));
+                Item::Fn(f)
+            }
+            other => other.clone(),
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn events(prover: &Prover, root: &Path, out: &Path, mixed: &[String], mut all: Vec<PathBuf>, text: &str, foreign: &[(String, String)]) -> Res<()> {
+    let decode = crate::lower::DECODE.trim().strip_prefix("apply load_word { ").and_then(|d| d.strip_suffix('}')).ok_or("no decode")?.trim_end();
+    let need = text.split("meets2 tlog (sys_conv lo hi m0) ").nth(1).map(|t| t.chars().take_while(|c| c.is_ascii_digit()).collect::<String>()).ok_or("no depth")?;
+    let thy = out.join("program.thy");
+    std::fs::write(&thy, text).map_err(|e| e.to_string())?;
+    let bin = out.join("program.bin");
+    let extra = vec!["--bytes".to_string(), "program_machine".to_string(), bin.display().to_string()];
+    let program = prover.run("program", &all, &thy, &extra, "the linked machine code").map_err(|e| format!("main.pel: {e}"))?;
+    let split = crate::exe::Shape::Split;
+    let code = std::fs::read(&bin).map_err(|e| e.to_string())?;
+    let name = root.canonicalize().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string())).unwrap_or_else(|| "program".into());
+    let linux = out.join(format!("{name}.linux"));
+    std::fs::write(&linux, crate::exe::elf(&code, split)?).map_err(|e| e.to_string())?;
+    set_mode(&linux)?;
+    println!("proved and linked {} bytes of ARM64 code", code.len());
+    for (name, file) in foreign {
+        println!("given, not compiled: {name} (code and proof from {file}); it is proved against the same contract");
+    }
+    if !mixed.is_empty() {
+        println!("compiled, with events: {} (each proved once against meets2, its callees' accepted theorems as premises)", mixed.join(", "));
+    }
+    println!("wrote {} (Linux arm64; no macOS file: the code makes Linux system calls)", linux.display());
+    println!("theorem: program_contract in {}", thy.display());
+    let image = out.join("linux.bin");
+    let theory = include_str!("evtraces.thy").replace("@DECODE@", decode).replace("@OFF@", &crate::exe::linux_buffer(&code, split).to_string()).replace("@NEED@", &need.to_string());
+    let thy = out.join("traces.thy");
+    std::fs::write(&thy, theory).map_err(|e| e.to_string())?;
+    all.push(program);
+    let extra = ["--bytes", "linux_machine", &image.display().to_string()].map(String::from).to_vec();
+    prover.run("traces", &all, &thy, &extra, "the start code and every system call").map_err(|e| format!("main.pel: {e}"))?;
+    if std::fs::read(&image).map_err(|e| e.to_string())? != crate::exe::linux_code(&code, split)? {
+        return Err("the proved start code is not the start code in the Linux file".into());
+    }
+    println!("theorem: program_traces in {} (Linux arm64, from the first instruction; main's reads as its contract allows)", thy.display());
+    Ok(())
 }

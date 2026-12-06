@@ -1,0 +1,15 @@
+pub fn pong(n: u64) -> (r: u64)
+    requires n <= 20
+    ensures r == n
+    decreases n
+{
+    if n == 0 {
+        return 0;
+    }
+    if n == 3 {
+        let t = ping(n - 1);
+        return t + 1;
+    }
+    let s = pang(n - 1);
+    return s + 1;
+}

@@ -1,0 +1,7 @@
+struct Span { at: usize, n: u64 }
+
+pub fn bump(c: &mut Span, k: u64) -> (r: u64) {
+    c.at = c.at + 1;
+    c.n = k;
+    return c.at;
+}

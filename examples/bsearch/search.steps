@@ -1,0 +1,5 @@
+at 13 use invariant 13 4 (i) use invariant 13 5 (i) use requires 4 (i, mid) use requires 4 (mid, i)
+at 35 use invariant 13 5 (lo)
+at 36 use invariant 13 5 (i) use requires 4 (lo, i)
+at 37 use invariant 13 4 (i)
+at 39 use assert 36 (i) use assert 37 (i)

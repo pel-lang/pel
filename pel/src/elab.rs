@@ -33,9 +33,11 @@ struct Elab {
     preds: HashMap<String, u32>,
     funcs: HashMap<String, u32>,
     results: Vec<Option<VTy>>,
+    quiet: Vec<bool>,
     slots: Vec<(String, Slot)>,
     binders: u32,
     ghost: bool,
+    labels: Vec<String>,
     typing: bool,
 }
 
@@ -134,6 +136,7 @@ fn run(name: &str, items: &[Item], deps: &[&Module], typing: bool) -> Res<Module
                 el.module.enums.push(core::Enum { name: d.name.clone(), variants: variants.clone() });
                 el.enums.insert(d.name.clone(), variants);
             }
+            Item::Type(_) => {}
             Item::Spec(d) => el.spec(d)?,
             Item::Fn(d) => el.function(d)?,
         }
@@ -226,6 +229,7 @@ impl Elab {
             let name = full(&f.name);
             self.funcs.insert(name.clone(), self.module.funcs.len() as u32);
             self.results.push(result);
+            self.quiet.push(false);
             self.module.funcs.push(Func {
                 name,
                 line,
@@ -258,13 +262,20 @@ impl Elab {
         Ok(self.module.enums.len() as u32 - 1)
     }
 
+    fn size(&self) -> Ty {
+        match self.typing {
+            true => Ty::U64,
+            false => Ty::Usize,
+        }
+    }
+
     fn scalar(&self, line: u32, name: &str) -> Res<Ty> {
         Ok(match name {
             "u8" => Ty::U8,
             "u16" => Ty::U16,
             "u32" => Ty::U32,
             "u64" => Ty::U64,
-            "usize" => Ty::Usize,
+            "usize" => self.size(),
             "i64" => Ty::I64,
             "bool" => BOOL,
             "int" => Ty::Int,
@@ -422,7 +433,7 @@ impl Elab {
 
     fn array(&self, scope: &Scope, e: &ast::Expr) -> Res<(u32, Ty)> {
         let (name, base) = match &e.kind {
-            ExprKind::Var(x) => (x, 0),
+            ExprKind::Var(x) | ExprKind::Part(x, _, _) => (x, 0),
             ExprKind::Old(x) => (x, OLD),
             _ => return err(e.line, "expected a slice name"),
         };
@@ -628,6 +639,7 @@ impl Elab {
         self.fresh_name(d.line, &d.name)?;
         self.slots = vec![];
         self.ghost = d.ghost;
+        self.labels = d.names.iter().map(|n| n.0.clone()).collect();
         let mut scope = Scope::new();
         let mut lives: Vec<Option<String>> = vec![];
         let mut regions: Vec<u32> = vec![];
@@ -693,6 +705,7 @@ impl Elab {
         let index = self.module.funcs.len() as u32;
         self.funcs.insert(d.name.clone(), index);
         self.results.push(result.clone());
+        self.quiet.push(d.result.as_ref().is_some_and(|(x, _)| x == "pel__r"));
         self.module.funcs.push(Func {
             name: d.name.clone(),
             line: d.line,
@@ -739,17 +752,17 @@ impl Elab {
                 Some(_) => return err(e.line, format!("{x} is not a scalar")),
                 None => return err(e.line, format!("unknown variable {x}")),
             },
-            ExprKind::Len(a) => (Expr::Len(self.array(scope, a)?.0), Ty::Usize),
+            ExprKind::Len(a) => (Expr::Len(self.array(scope, a)?.0), self.size()),
             ExprKind::Index(a, i) => {
                 let (a, ty) = self.array(scope, a)?;
-                let (i, it) = self.expr(scope, i, Some(Ty::Usize))?;
-                if it != Ty::Usize {
+                let (i, it) = self.expr(scope, i, Some(self.size()))?;
+                if it != self.size() {
                     return err(e.line, "index must be usize");
                 }
                 (Expr::Get(a, Box::new(i)), ty)
             }
             ExprKind::Cast(a, ty) => {
-                let ty = self.machine(e.line, ty)?;
+                let ty = self.machine(e.line, ty.trim_end_matches('!'))?;
                 let (a, from) = self.expr(scope, a, Some(ty))?;
                 if from == BOOL || ty == BOOL {
                     return err(e.line, "bool cannot be cast");
@@ -919,9 +932,9 @@ impl Elab {
             ExprKind::Part(x, lo, hi) => {
                 let source = ast::Expr { line, kind: ExprKind::Var(x.clone()) };
                 let (slot, ty) = self.array(scope, &source)?;
-                let (lo, a) = self.expr(scope, lo, Some(Ty::Usize))?;
-                let (hi, b) = self.expr(scope, hi, Some(Ty::Usize))?;
-                if a != Ty::Usize || b != Ty::Usize {
+                let (lo, a) = self.expr(scope, lo, Some(self.size()))?;
+                let (hi, b) = self.expr(scope, hi, Some(self.size()))?;
+                if a != self.size() || b != self.size() {
                     return err(line, "slice range must be usize");
                 }
                 let tmp = self.alloc("part", &VTy::Slice(ty))[0];
@@ -1034,9 +1047,9 @@ impl Elab {
                 StmtKind::Store(name, i, e) => {
                     let target = ast::Expr { line, kind: ExprKind::Var(name.clone()) };
                     let (a, want) = self.array(&scope, &target)?;
-                    let (i, it) = self.expr(&scope, i, Some(Ty::Usize))?;
+                    let (i, it) = self.expr(&scope, i, Some(self.size()))?;
                     let (x, got) = self.expr(&scope, e, Some(want))?;
-                    if it != Ty::Usize || got != want {
+                    if it != self.size() || got != want {
                         return err(line, "wrong type in slice store");
                     }
                     core::StmtKind::Store(a, i, x)
@@ -1100,8 +1113,17 @@ impl Elab {
                 }
                 StmtKind::ReturnUnit => core::StmtKind::Return(vec![]),
                 StmtKind::Assert(e) => core::StmtKind::Assert(self.formula(&scope, e)?),
+                StmtKind::Array(name, _, wide) if self.typing => {
+                    let t = self.machine(line, if *wide { "u64" } else { "u8" })?;
+                    let slot = self.slots.len() as u32;
+                    self.slots.push((name.clone(), Slot::MutSlice(t)));
+                    scope.insert(name.clone(), Bind::Arr(slot, t));
+                    continue;
+                }
+                StmtKind::Array(..) => return err(line, "a stack array needs pel build"),
                 StmtKind::Break if self.typing => continue,
                 StmtKind::Break => return err(line, "break needs pel build"),
+                StmtKind::Call(f, _) if self.ghost && !self.funcs.contains_key(f) && (self.specs.contains_key(f) || self.preds.contains_key(f) || self.labels.contains(f)) => continue,
                 StmtKind::Call(f, args) => {
                     let Some(&index) = self.funcs.get(f) else {
                         return err(line, format!("unknown function {f}"));
@@ -1109,7 +1131,7 @@ impl Elab {
                     let callee = &self.module.funcs[index as usize];
                     if !callee.ghost {
                         let (index, args) = self.call(&scope, line, f, args)?;
-                        if self.results[index as usize].is_some() {
+                        if self.results[index as usize].is_some() && !self.quiet[index as usize] {
                             return err(line, format!("the result of {f} is unused"));
                         }
                         core::StmtKind::Call(vec![], index, args)

@@ -1,0 +1,25 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires 4 <= out.len(), input.len() < 4294967296
+    ensures r <= 4
+{
+    let mut k: usize = 0;
+    while 3 * k + 2 < input.len()
+        invariant 3 * k <= input.len()
+        decreases input.len() - 3 * k
+    {
+        let a = symbol(1);
+        k = k + 1;
+    }
+    if 3 * k + 2 == input.len() {
+        let a = symbol(1);
+        out[0] = a as u8;
+        return 2;
+    }
+    if 3 * k + 1 == input.len() {
+        let a = symbol(2);
+        out[0] = a as u8;
+        return 1;
+    }
+    assert 3 * k == input.len();
+    return 0;
+}

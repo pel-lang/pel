@@ -1,0 +1,8 @@
+struct Buf { data: &mut [u8], at: usize }
+
+pub trust fn poke(b: Buf, v: u32) -> (r: usize)
+    requires b.at + 4 <= b.data.len()
+    ensures
+        r == b.at + 4,
+        be32(b.data, b.at) == v,
+        forall j in 0..b.data.len(): j < b.at || j >= b.at + 4 ==> b.data[j] == old(b.data)[j];

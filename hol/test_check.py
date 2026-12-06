@@ -15,6 +15,8 @@ def check(*texts):
                 f.write(text)
             paths.append(f.name)
         command = [sys.executable, "-I", os.path.join(HERE, "check.py"), *paths]
+        if os.environ.get("PEL_CHECKER"):
+            command = [os.environ["PEL_CHECKER"], *paths]
         r = subprocess.run(command, capture_output=True, text=True)
         return r.returncode, r.stdout + r.stderr
     finally:

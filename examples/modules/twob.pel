@@ -1,0 +1,5 @@
+pub fn twob(s: &[u8], d: &mut [u64], v: u64) -> (r: u8) {
+    d[0] = v;
+    let x = atq(d, 0);
+    return s[0];
+}

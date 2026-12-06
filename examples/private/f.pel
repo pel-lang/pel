@@ -1,0 +1,4 @@
+pub fn f(n: u64) -> (r: u64)
+    requires n <= 20
+    ensures r == n + 1
+= "f.thy" calls g;

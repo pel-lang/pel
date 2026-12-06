@@ -1,0 +1,3 @@
+pub trust fn usearr(v: u64) -> (r: u64)
+    requires v < 1000
+    ensures r == v + 2;

@@ -10,6 +10,8 @@ use std::cell::Cell;
 pub struct Auto<'a> {
     pub nnf: &'a Simp,
     pub diff: Option<Thm>,
+    pub apart: Vec<(Vec<Term>, Thm)>,
+    pub prep: &'a Simp,
     pub cond: Option<Thm>,
     pub div: Option<Thm>,
     pub split: Option<Thm>,
@@ -17,6 +19,7 @@ pub struct Auto<'a> {
     pub bits: Vec<(&'static str, Thm)>,
     pub budget: Cell<usize>,
     pub uses: std::cell::RefCell<Vec<(Term, usize)>>,
+    pub seq: Option<[Thm; 3]>,
 }
 
 #[derive(Clone, Default)]
@@ -38,6 +41,35 @@ fn is_num(ty: &Type) -> bool {
     matches!(ty, Type::App(n, args) if &**n == "num" && args.is_empty())
 }
 
+fn is_seq(ty: &Type) -> bool {
+    matches!(ty, Type::App(n, args) if &**n == "seq" && args.is_empty())
+}
+
+fn inside(x: &Term, t: &Term) -> bool {
+    let mut found = false;
+    walk(t, &mut |u| found |= u == x);
+    found
+}
+
+fn same_seqs(all: &[Thm]) -> Res<Vec<Thm>> {
+    let mut rules: Vec<(Term, Term, Thm)> = vec![];
+    for th in all {
+        let Some((l, r)) = th.concl().dest_eq().filter(|(l, _)| is_seq(l.ty())) else { continue };
+        if l == r || !l.is_closed() || !r.is_closed() {
+            continue;
+        }
+        for (from, to, eq) in [(l.clone(), r.clone(), th.clone()), (r.clone(), l.clone(), sym(th)?)] {
+            let name = matches!(from.kind(), Kind::Var(_));
+            let fine = name && !inside(&from, &to) && rules.iter().all(|(f, t, _)| !inside(f, &to) && !inside(&from, t) && *f != from);
+            if fine {
+                rules.push((from, to, eq));
+                break;
+            }
+        }
+    }
+    Ok(rules.into_iter().map(|r| r.2).collect())
+}
+
 fn walk(t: &Term, f: &mut dyn FnMut(&Term)) {
     f(t);
     match t.kind() {
@@ -53,7 +85,8 @@ fn walk(t: &Term, f: &mut dyn FnMut(&Term)) {
 fn read(t: &Term) -> Option<(Term, Term)> {
     let Kind::App(f, i) = t.kind() else { return None };
     let (head, _) = strip_app(f);
-    let usable = matches!(head.kind(), Kind::Var(_)) && f.is_closed() && i.is_closed();
+    let known = matches!(head.kind(), Kind::Var(_)) || matches!(head.kind(), Kind::Const(n) if n.as_ref() == "load" || n.as_ref() == "sq_at" || n.starts_with("word_"));
+    let usable = known && f.is_closed() && i.is_closed();
     (usable && is_num(i.ty()) && is_num(t.ty())).then(|| (f.clone(), i.clone()))
 }
 
@@ -116,6 +149,58 @@ fn disjuncts(t: &Term, out: &mut Vec<Term>) {
 thread_local! {
     static DEADLINE: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
     static LATE: Cell<bool> = const { Cell::new(false) };
+    static STEPS: Cell<Option<u64>> = const { Cell::new(None) };
+    static EXTRA: Cell<u64> = const { Cell::new(0) };
+}
+
+pub fn tick(n: u64) {
+    EXTRA.with(|e| e.set(e.get() + n));
+}
+
+pub fn work() -> u64 {
+    pel_hol::thm::made() + EXTRA.with(|e| e.get())
+}
+
+pub fn step_limit(at: Option<u64>) -> Option<u64> {
+    STEPS.with(|d| d.replace(at))
+}
+
+pub fn label_steps() -> u64 {
+    std::env::var("PEL_LABEL_STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(120_000_000)
+}
+
+pub fn label_secs() -> u64 {
+    std::env::var("PEL_LABEL_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(180)
+}
+
+pub struct Limit(Option<std::time::Instant>, Option<u64>);
+
+pub fn limit(part: u64) -> Limit {
+    let (old, steps) = (deadline(None), step_limit(None));
+    let own = std::time::Instant::now() + std::time::Duration::from_secs((label_secs() / part).max(2));
+    let mine = work().saturating_add(label_steps() / part);
+    match part {
+        1 => {
+            deadline(old.or(Some(own)));
+            step_limit(steps.or(Some(mine)));
+        }
+        _ => {
+            deadline(Some(old.map_or(own, |o| o.min(own))));
+            step_limit(Some(steps.map_or(mine, |s| s.min(mine))));
+        }
+    }
+    Limit(old, steps)
+}
+
+impl Limit {
+    pub fn end(&self) {
+        deadline(self.0);
+        step_limit(self.1);
+    }
+
+    pub fn outer_open(&self) -> bool {
+        self.0.map_or(true, |o| std::time::Instant::now() <= o) && self.1.map_or(true, |s| work() <= s)
+    }
 }
 
 pub fn deadline(at: Option<std::time::Instant>) -> Option<std::time::Instant> {
@@ -130,11 +215,16 @@ pub fn first_late(e: &str) -> String {
     FIRST.with(|f| f.borrow_mut().get_or_insert_with(|| e.to_string()).clone())
 }
 
+pub fn revive() {
+    LATE.with(|l| l.set(false));
+}
+
 pub fn late() -> bool {
     if LATE.with(|l| l.get()) {
         return true;
     }
-    let over = DEADLINE.with(|d| d.get()).is_some_and(|at| std::time::Instant::now() > at);
+    let over = DEADLINE.with(|d| d.get()).is_some_and(|at| std::time::Instant::now() > at)
+        || STEPS.with(|d| d.get()).is_some_and(|at| work() > at);
     if over {
         LATE.with(|l| l.set(true));
     }
@@ -157,15 +247,22 @@ impl Auto<'_> {
         if let Some((a, b)) = dest_binary("/\\", goal) {
             return conj(&self.prove(&a, facts)?, &self.prove(&b, facts)?);
         }
+        if let (Some([_, _, ext]), Some((l, r))) = (&self.seq, goal.dest_eq().filter(|(l, r)| is_seq(l.ty()) && l != r)) {
+            let imp = spec(r, &spec(l, ext)?)?;
+            let (a, _) = dest_binary("==>", imp.concl()).ok_or("sq_ext is not an implication")?;
+            let eq = self.prep.conv(&a)?;
+            return mp(&imp, &Thm::eq_mp(&sym(&eq)?, &self.prove(&rhs(&eq)?, facts)?)?);
+        }
         let mut all = vec![];
         for th in facts {
             all.extend(conjuncts(th)?);
         }
-        let swaps: Vec<Thm> = all
+        let mut swaps: Vec<Thm> = all
             .iter()
             .filter(|t| t.concl().dest_eq().is_some_and(|(l, _)| l.ty().dest_fun().is_some()))
             .cloned()
             .collect();
+        swaps.extend(same_seqs(&all)?);
         all.push(Thm::assume(&unary("~", goal)?)?);
         let swap = Simp::new(&swaps)?;
         let mut b = Branch::default();
@@ -178,7 +275,13 @@ impl Auto<'_> {
                 eprintln!("todo: {}", crate::syntax::show(t.concl()));
             }
         }
-        let got = self.refute(b).map_err(|e| format!("{e}\n  while proving {}", crate::syntax::show(goal)))?;
+        let got = self.refute(b).map_err(|e| {
+            let example = match arith::example(goal, facts) {
+                Some(x) => format!("\n  example: {x}"),
+                None => String::new(),
+            };
+            format!("{e}\n  while proving {}{example}", crate::syntax::show(goal))
+        })?;
         ccontr(goal, &got)
     }
 
@@ -245,6 +348,7 @@ impl Auto<'_> {
                         return Ok(f);
                     }
                 }
+                b.todo.extend(self.seqs(&th)?);
                 b.lits.push(th);
             }
         }
@@ -253,6 +357,9 @@ impl Auto<'_> {
         }
         if self.congruence(&mut b)? || self.differences(&mut b)? {
             return self.refute(b);
+        }
+        if let Some((x, n, lit)) = self.small(&b)? {
+            return self.each(&b, &x, n, &lit);
         }
         if let Some((i, open)) = self.pick(&b)? {
             if open <= 1 || b.rounds >= 4 {
@@ -268,6 +375,65 @@ impl Auto<'_> {
         }
         let shown: Vec<String> = b.lits.iter().map(|t| crate::syntax::show(t.concl())).collect();
         Err(format!("auto is stuck with\n    {}", shown.join("\n    ")))
+    }
+
+    fn seqs(&self, th: &Thm) -> Res<Vec<Thm>> {
+        let Some([len, at, ext]) = &self.seq else { return Ok(vec![]) };
+        let c = th.concl();
+        fn seq(t: &Term) -> Option<(Term, Term)> {
+            t.dest_eq().filter(|(l, r)| is_seq(l.ty()) && l != r).map(|(l, r)| (l.clone(), r.clone()))
+        }
+        let mut out = vec![];
+        if let Some((l, r)) = seq(c) {
+            for rule in [len, at] {
+                out.push(mp(&spec(&r, &spec(&l, rule)?)?, th)?);
+            }
+        } else if let Some((l, r)) = dest_unary("~", c).and_then(|t| seq(&t)) {
+            let imp = spec(&r, &spec(&l, ext)?)?;
+            let (a, _) = dest_binary("==>", imp.concl()).ok_or("sq_ext is not an implication")?;
+            let f = mp(&not_elim(th)?, &mp(&imp, &Thm::assume(&a)?)?)?;
+            out.push(not_intro(&disch(&a, &f)?)?);
+        }
+        let mut done = vec![];
+        for t in out {
+            let t = Thm::eq_mp(&self.prep.conv(t.concl())?, &t)?;
+            done.push(Thm::eq_mp(&self.nnf.conv(t.concl())?, &t)?);
+        }
+        Ok(done)
+    }
+
+    fn each(&self, b: &Branch, x: &Term, n: u128, below: &Thm) -> Res<Thm> {
+        let k = arith::mk_numeral(n - 1)?;
+        let low = binary("<", x, &k)?;
+        let high = unary("~", &low)?;
+        let given = arith::prove(&Term::eq(x, &k)?, &[below.clone(), Thm::assume(&high)?])?;
+        let mut c = Branch { rounds: b.rounds, ..Branch::default() };
+        for th in b.lits.iter().chain(&b.ors).chain(&b.alls) {
+            let th = Thm::eq_mp(&replaced(th.concl(), x, &given)?, th)?;
+            c.todo.push(Thm::eq_mp(&self.prep.conv(th.concl())?, &th)?);
+        }
+        let top = self.refute(c)?;
+        let rest = match n {
+            1 => arith::prove(&high, &[])?,
+            _ => not_intro(&disch(&low, &self.each(b, x, n - 1, &Thm::assume(&low)?)?)?)?,
+        };
+        prove_hyp(&rest, &top)
+    }
+
+    fn small(&self, b: &Branch) -> Res<Option<(Term, u128, Thm)>> {
+        let mut best: Option<(Term, u128, Thm)> = None;
+        for th in &b.lits {
+            let Some((x, n)) = dest_binary("<", th.concl()) else { continue };
+            let Some(n) = arith::dest_numeral(&n) else { continue };
+            if !matches!(x.kind(), Kind::Var(..)) || n == 0 {
+                continue;
+            }
+            match &best {
+                Some((y, m, _)) if *y != x || *m <= n => {}
+                _ => best = Some((x, n, th.clone())),
+            }
+        }
+        Ok(best.filter(|b| b.1 <= 4))
     }
 
     fn conflict(&self, lits: &[Thm]) -> Res<Option<Thm>> {
@@ -416,6 +582,19 @@ impl Auto<'_> {
                     }
                 }
             }
+            for (vars, rule) in &self.apart {
+                let Some((_, eq)) = dest_binary("==>", rule.concl()) else { continue };
+                let Some((lhs, _)) = eq.dest_eq() else { continue };
+                let mut m = crate::simp::Match::default();
+                if crate::simp::match_term(&lhs, t, vars, &mut vec![], &mut m) {
+                    if let Ok(th) = m.instantiate(rule) {
+                        match self.prep.conv(th.concl()).and_then(|eq| Thm::eq_mp(&eq, &th)) {
+                            Ok(done) => facts.push(done),
+                            Err(_) => facts.push(th),
+                        }
+                    }
+                }
+            }
             let (head, args) = strip_app(t);
             if let (Some(rule), true, [c, x, y]) = (&self.cond, is_const(&head, "COND"), &args[..]) {
                 facts.push(spec(y, &spec(x, &spec(c, rule)?)?)?);
@@ -530,6 +709,7 @@ impl Auto<'_> {
                 }
             });
             let mut picks: Vec<Term> = vec![];
+            let mut same: Vec<(Term, Thm)> = vec![];
             for (f, i) in &reads {
                 for (g, p) in &patterns {
                     if g != f || p == &x {
@@ -537,7 +717,14 @@ impl Auto<'_> {
                     }
                     let v = match matching(p, i, &x) {
                         Some(Some(v)) => Some(v),
-                        _ => solve_add(p, i, &x),
+                        _ => solve_add(p, i, &x).or_else(|| {
+                            let v = solve_scaled(p, i, &x)?;
+                            let at = Thm::inst(&[(x.clone(), v.clone())], &Thm::refl(p).ok()?).ok()?;
+                            let at = at.concl().dest_eq()?.0.clone();
+                            let eq = arith::prove(&Term::eq(&at, i).ok()?, &[]).ok()?;
+                            same.push((v.clone(), eq));
+                            Some(v)
+                        }),
                     };
                     if let Some(v) = v.filter(|v| !picks.contains(v)) {
                         picks.push(v);
@@ -545,7 +732,8 @@ impl Auto<'_> {
                 }
             }
             for (f, i) in &reads {
-                if *x.ty() == *i.ty() && heads.contains(f) && !picks.contains(i) {
+                let direct = patterns.iter().any(|(g, p)| g == f && *p == x);
+                if *x.ty() == *i.ty() && direct && !picks.contains(i) {
                     picks.push(i.clone());
                 }
             }
@@ -593,6 +781,11 @@ impl Auto<'_> {
             }
             for t in picks {
                 let got = beta_rule(&spec(&t, th)?)?;
+                let eqs: Vec<Thm> = same.iter().filter(|(v, _)| *v == t).map(|(_, e)| e.clone()).collect();
+                let got = match eqs.is_empty() {
+                    true => got,
+                    false => Thm::eq_mp(&Simp::new(&eqs)?.conv(got.concl())?, &got)?,
+                };
                 let got = Thm::eq_mp(&self.nnf.conv(got.concl())?, &got)?;
                 if !b.seen.contains(got.concl()) && !b.todo.iter().any(|o| o.concl() == got.concl()) {
                     b.todo.push(got);
@@ -609,6 +802,24 @@ impl Auto<'_> {
     }
 }
 
+fn replaced(t: &Term, x: &Term, eq: &Thm) -> Res<Thm> {
+    if t == x {
+        return Ok(eq.clone());
+    }
+    if !t.has_free(x) {
+        return Thm::refl(t);
+    }
+    match t.kind() {
+        Kind::App(f, a) => Thm::comb(&replaced(f, x, eq)?, &replaced(a, x, eq)?),
+        Kind::Abs(hint, _) => {
+            let arg = t.ty().dest_fun().ok_or("bad abstraction")?.0;
+            let v = fresh(hint, arg)?;
+            Thm::abs(&v, &replaced(&t.open(&v)?, x, eq)?)
+        }
+        _ => Thm::refl(t),
+    }
+}
+
 fn summands(t: &Term, out: &mut Vec<Term>) -> Option<Term> {
     let (head, args) = strip_app(t);
     if matches!(head.kind(), Kind::Const(n) if n.as_ref() == "+") && args.len() == 2 {
@@ -618,6 +829,54 @@ fn summands(t: &Term, out: &mut Vec<Term>) -> Option<Term> {
     }
     out.push(t.clone());
     None
+}
+
+fn slope(s: &Term, x: &Term) -> Option<(u128, u128)> {
+    if s == x {
+        return Some((1, 0));
+    }
+    if let Some(n) = arith::dest_numeral(s) {
+        return Some((0, n));
+    }
+    let (head, args) = strip_app(s);
+    let Kind::Const(op) = head.kind() else { return None };
+    if args.len() != 2 {
+        return None;
+    }
+    let (a, b) = (slope(&args[0], x)?, slope(&args[1], x)?);
+    match op.as_ref() {
+        "+" => Some((a.0.checked_add(b.0)?, a.1.checked_add(b.1)?)),
+        "*" if a.0 == 0 => Some((a.1.checked_mul(b.0)?, a.1.checked_mul(b.1)?)),
+        "*" if b.0 == 0 => Some((b.1.checked_mul(a.0)?, b.1.checked_mul(a.1)?)),
+        _ => None,
+    }
+}
+
+fn solve_scaled(p: &Term, t: &Term, x: &Term) -> Option<Term> {
+    let (mut fixed, mut have) = (vec![], vec![]);
+    summands(p, &mut fixed);
+    summands(t, &mut have);
+    let scale = |s: &Term| slope(s, x).filter(|p| p.0 > 0);
+    let at = fixed.iter().position(|s| scale(s).is_some())?;
+    let (c, shift) = scale(&fixed.remove(at))?;
+    if fixed.iter().any(|s| s.has_free(x)) || !is_num(x.ty()) {
+        return None;
+    }
+    let (mut want, mut got) = (shift, 0u128);
+    for s in &fixed {
+        match arith::dest_numeral(s) {
+            Some(n) => want = want.checked_add(n)?,
+            None => {
+                let k = have.iter().position(|h| h == s)?;
+                have.remove(k);
+            }
+        }
+    }
+    for h in &have {
+        got = got.checked_add(arith::dest_numeral(h)?)?;
+    }
+    let left = got.checked_sub(want)?;
+    (left % c == 0).then(|| arith::mk_numeral(left / c).ok()).flatten()
 }
 
 fn solve_add(p: &Term, t: &Term, x: &Term) -> Option<Term> {

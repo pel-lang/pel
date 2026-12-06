@@ -1,0 +1,3 @@
+pub trust fn useop(x: u64) -> (r: u64)
+    requires x < 1000
+    ensures r == 1007;

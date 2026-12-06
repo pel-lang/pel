@@ -1,0 +1,8 @@
+pub fn copyq(s: &[u64]) -> (r: u64) {
+    let mut t: [u64; 2];
+    t[0] = s[0];
+    let a = atq(s, 1);
+    t[1] = a;
+    let y = atq(t, 1);
+    return y;
+}

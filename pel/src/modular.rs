@@ -23,9 +23,12 @@ pub(crate) fn post(f: &FnDef, args: &str, value: &str) -> Res<String> {
 }
 
 pub(crate) fn declared(items: &[Item]) -> Res<&FnDef> {
-    let mut found = items.iter().filter_map(|i| if let Item::Fn(f) = i { Some(f) } else { None });
+    let mut found = items.iter().filter_map(|i| match i {
+        Item::Fn(f) if !f.ghost => Some(f),
+        _ => None,
+    });
     match (found.next(), found.next()) {
-        (Some(f), None) if f.body.is_none() && !f.ghost && f.measure.is_none() => Ok(f),
+        (Some(f), None) if f.body.is_none() && f.measure.is_none() => Ok(f),
         _ => Err("an interface needs exactly one trust fn, without a body".into()),
     }
 }
@@ -63,11 +66,29 @@ fn checked(f: &FnDef) -> Res<Signature> {
     signature(f)
 }
 
+fn narrow(f: &FnDef) -> Res<Signature> {
+    let g = signature(f)?;
+    crate::lower::set_wide(&g.wide);
+    Ok(g)
+}
+
+pub(crate) const MANY: usize = 2;
+
 pub(crate) fn mutable(f: &FnDef, g: &Signature) -> Option<(usize, String)> {
     f.params.iter().find_map(|(x, _)| match &g.before[x] {
         Place::Unique(n, _) => Some((*n, x.clone())),
         _ => None,
     })
+}
+
+pub(crate) fn mutables(f: &FnDef, g: &Signature) -> Vec<(usize, String)> {
+    f.params
+        .iter()
+        .filter_map(|(x, _)| match &g.before[x] {
+            Place::Unique(n, _) => Some((*n, x.clone())),
+            _ => None,
+        })
+        .collect()
 }
 
 pub(crate) fn perms_of(g: &Signature) -> String {
@@ -79,17 +100,29 @@ fn no_unique(g: &Signature) -> String {
     g.shared.iter().fold("intro1; simp".to_string(), |p, _| format!("apply no_unique_add; {p}"))
 }
 
+pub(crate) fn extent(g: &Signature, n: usize) -> String {
+    match g.wide.contains(&n) {
+        true => format!("8 * r {}", n + 1),
+        false => format!("r {}", n + 1),
+    }
+}
+
 pub(crate) fn given(f: &FnDef, g: &Signature) -> (Vec<String>, Vec<String>, Vec<String>) {
     let (mut names, mut facts, mut actual) = (vec![], vec![], vec![]);
     for (x, ty) in &f.params {
         match (&g.before[x], ty) {
             (Place::Slice(n, _) | Place::Unique(n, _), _) => {
-                names.push(format!("v_{x}"));
-                facts.push(format!("reads U h (r {n}) (r {}) v_{x}", n + 1));
+                names.push(format!("s_{x}"));
+                let reads = if g.wide.contains(n) { "readq" } else { "reads" };
+                facts.push(format!("sq_len s_{x} = r {}", n + 1));
+                facts.push(format!("{reads} U h (r {n}) (r {}) (sq_at s_{x})", n + 1));
                 if matches!(g.before[x], Place::Unique(..)) {
-                    facts.push(format!("(!i. i < r {} ==> V (r {n} + i))", n + 1));
+                    match g.wide.contains(n) {
+                        true => facts.push(format!("(!p. r {n} <= p /\\ p < r {n} + 8 * r {} ==> V p)", n + 1)),
+                        false => facts.push(format!("(!i. i < r {} ==> V (r {n} + i))", n + 1)),
+                    }
                 }
-                actual.push(format!("(r {}) v_{x}", n + 1));
+                actual.push(format!("s_{x}"));
             }
             (Place::Param(n), Type::Name(t, _)) => {
                 if let Some(bound) = limit(t).filter(|b| *b != "WORD") {
@@ -100,31 +133,49 @@ pub(crate) fn given(f: &FnDef, g: &Signature) -> (Vec<String>, Vec<String>, Vec<
             _ => {}
         }
     }
-    if let Some(u) = g.unique.first() {
-        for n in &g.shared {
-            facts.push(format!(
-                "(!i j. i < r {} ==> j < r {} ==> ~(r {u} + i = r {n} + j))",
-                u + 1,
-                n + 1
-            ));
+    for (k, u) in g.unique.iter().enumerate() {
+        for n in g.shared.iter().chain(&g.unique[k + 1..]) {
+            facts.push(format!("(!i j. i < {} ==> j < {} ==> ~(r {u} + i = r {n} + j))", extent(g, *u), extent(g, *n)));
         }
     }
     (names, facts, actual)
 }
 
 pub fn interface(items: &[Item], known: &[Item]) -> Res<String> {
-    if !items.iter().any(|i| matches!(i, Item::Fn(_))) {
+    interface_as(items, known, false)
+}
+
+pub fn interface_compiled(items: &[Item], known: &[Item]) -> Res<String> {
+    interface_as(items, known, true)
+}
+
+fn interface_as(items: &[Item], known: &[Item], compiled: bool) -> Res<String> {
+    if !items.iter().any(|i| matches!(i, Item::Fn(f) if !f.ghost)) {
         return private(items, &[known]);
     }
     let f = declared(items)?;
     let g = checked(f)?;
     let name = format!("pel_{}", f.name);
     let mut out = private(items, &[known])?;
+    let reads = match &f.reads {
+        Some((times, bytes)) if !compiled => return evented(f, &g, out, times, bytes),
+        Some((times, bytes)) => Some((spec(times, &g.before, false)?, spec(bytes, &g.before, false)?)),
+        None => None,
+    };
     let mut after = g.after.clone();
     let result = f.result.as_ref().map(|(x, _)| x.clone()).unwrap_or_default();
     if after.insert(result.clone(), Place::Logic).is_some() {
         return no(f.line, "the result name");
     }
+    if reads.is_some() {
+        if kind(f)? != "usize" || mutables(f, &g).is_empty() || mutables(f, &g).iter().any(|(n, _)| g.wide.contains(n)) {
+            return no(f.line, "a compiled function with events other than one that writes byte slices and returns usize");
+        }
+        if after.insert("read".to_string(), Place::Slice(1000, "(sq_at s_read)".to_string())).is_some() {
+            return no(f.line, "a parameter named read");
+        }
+    }
+    let gread = if reads.is_some() { " (s_read:seq)" } else { "" };
     let clauses = |list: &[Expr], scope| -> Res<String> {
         let parts: Res<Vec<_>> = list.iter().map(|e| spec(e, scope, false)).collect();
         Ok(join(&parts?, "/\\", "T"))
@@ -133,14 +184,120 @@ pub fn interface(items: &[Item], known: &[Item]) -> Res<String> {
     let (args, list) = (g.args.join(" "), &g.list);
     let ty = if kind(f)? == "bool" { "bool" } else { "num" };
     let (names, facts, actual) = given(f, &g);
-    let binder = mutable(f, &g).map(|(_, x)| format!(" (w_{x}:num -> num)")).unwrap_or_default();
+    let two = mutables(f, &g);
+    let binder: String = two.iter().map(|(_, x)| format!(" (t_{x}:seq)")).collect();
     let perms = perms_of(&g);
     out += &format!("define {name}_requires{list} =\n  {requires};\n\n");
-    out += &format!("define {name}_ensures{list}{binder} (v_{result}:{ty}) =\n  {ensures};\n\n");
-    out += &format!("define {name}_writes = \\r p. owned {perms} (lens r) r p;\n\n");
+    out += &format!("define {name}_ensures{list}{binder} (v_{result}:{ty}){gread} =\n  {ensures};\n\n");
+    let wide_out = mutable(f, &g).filter(|(n, _)| g.wide.contains(n)).map(|(n, _)| n);
+    match wide_out {
+        Some(n) => out += &format!("define {name}_writes = \\(r:num -> num) p. r {n} <= p /\\ p < r {n} + 8 * r {};\n\n", n + 1),
+        None => out += &format!("define {name}_writes = \\r p. owned {perms} (lens r) r p;\n\n"),
+    }
     let (qpost, then) = match mutable(f, &g) {
+        Some(_) if two.len() >= crate::modular::MANY => {
+            if two.iter().all(|(n, _)| n + 1 < 7) {
+                let only = g.shared.iter().fold(
+                    two.iter().skip(1).fold("apply only_one".to_string(), |p, _| format!("apply only_more; {p}")),
+                    |p, _| format!("apply only_keep; {p}"),
+                );
+                let side = |u: usize| {
+                    format!(
+                        "{{ have xu \"x = {u}\" {{ assumption }}\n    \
+                         have e0 \"(r1:num -> num) {u} = r2 {u}\" {{ apply ag; simp }}\n    \
+                         have e1 \"(r1:num -> num) {l} = r2 {l}\" {{ apply ag; simp }}\n    \
+                         have il \"i < (r2:num -> num) {l}\" {{ have t \"i < lens r1 x\" {{ assumption }}; simp_at t [lens_def, xu]; assumption }}\n    \
+                         have qe \"q = (r1:num -> num) x + i\" {{ assumption }}\n    \
+                         unfold [{name}_writes_def, owned_def]; exists \"x\" \"i\"; conjs\n    \
+                         {{ assumption }}\n    {{ unfold [lens_def]; rewrite [xu]; simp; assumption }}\n    \
+                         {{ rewrite [qe, xu, e0] }} }}\n",
+                        l = u + 1
+                    )
+                };
+                let back: Vec<usize> = two.iter().rev().map(|(n, _)| *n).collect();
+                let alts = back.iter().map(|u| format!("x = {u}")).collect::<Vec<_>>().join(" \\/ ");
+                let split = format!("cases xc\n  {}", back.iter().map(|u| side(*u)).collect::<Vec<_>>().join("  "));
+                out += &format!(
+                    "theorem {name}_writes_low: !r1 r2 q. (!j. j < 7 ==> r1 j = r2 j) /\\ {name}_writes r1 q ==> {name}_writes r2 q\n\
+                     proof\n  intro1; intro1; intro1; intro\n  \
+                     have ag \"!j. j < 7 ==> (r1:num -> num) j = r2 j\" {{ assumption }}\n  \
+                     have w \"{name}_writes r1 q\" {{ assumption }}\n  \
+                     unfold_at w [{name}_writes_def, owned_def]\n  \
+                     have only \"!y. {perms} y = Unique ==> {}\" {{ {only} }}\n  \
+                     have xc \"{alts}\" {{ apply only; assumption }}\n  \
+                     {split}qed\n\n",
+                    back.iter().map(|u| format!("y = {u}")).collect::<Vec<_>>().join(" \\/ ")
+                );
+            }
+            {
+                let only = g.shared.iter().fold(
+                    two.iter().skip(1).fold("apply only_one".to_string(), |p, _| format!("apply only_more; {p}")),
+                    |p, _| format!("apply only_keep; {p}"),
+                );
+                let back: Vec<usize> = two.iter().rev().map(|(n, _)| *n).collect();
+                let range = |u: usize| format!("(r {u} <= q /\\ q < r {u} + r {})", u + 1);
+                let goal = two.iter().map(|(n, _)| range(*n)).collect::<Vec<_>>().join(" \\/ ");
+                let sides: String = back
+                    .iter()
+                    .map(|u| {
+                        let at = two.iter().position(|(n, _)| n == u).unwrap_or(0);
+                        let walk = "right; ".repeat(at) + if at + 1 < two.len() { "left; " } else { "" };
+                        format!(
+                            "{{ have xu \"x = {u}\" {{ assumption }}\n    \
+                             have il \"i < (r:num -> num) {l}\" {{ have t \"i < lens r x\" {{ assumption }}; simp_at t [lens_def, xu]; assumption }}\n    \
+                             have qe \"q = (r:num -> num) x + i\" {{ assumption }}\n    \
+                             {walk}rewrite [qe, xu]; split >> arith }}\n  ",
+                            l = u + 1
+                        )
+                    })
+                    .collect();
+                out += &format!(
+                    "theorem {name}_writes_in: !r q. {name}_writes r q ==> {goal}\n\
+                     proof\n  intro1; intro1; intro\n  \
+                     have w \"{name}_writes r q\" {{ assumption }}\n  \
+                     unfold_at w [{name}_writes_def, owned_def]\n  \
+                     have only \"!y. {perms} y = Unique ==> {}\" {{ {only} }}\n  \
+                     have xc \"{}\" {{ apply only; assumption }}\n  \
+                     cases xc\n  {sides}\nqed\n\n",
+                    back.iter().map(|u| format!("y = {u}")).collect::<Vec<_>>().join(" \\/ "),
+                    back.iter().map(|u| format!("x = {u}")).collect::<Vec<_>>().join(" \\/ ")
+                );
+            }
+            let ws: String = (0..two.len()).map(|i| format!(" (w {i})")).collect();
+            match &reads {
+                None => out += &format!(
+                    "define {name}_call{list} (Q:num -> (num -> seq) -> bool) =\n  \
+                     contract_sqn ({name}_requires {args}) (\\w v. {}) Q;\n\n",
+                    post(f, &format!("{args}{ws}"), "v")?
+                ),
+                Some((k, b)) => out += &format!(
+                    "define {name}_may{list} (t:elog) (t1:elog) =\n  rd_ok ({k}) ({b}) t t1;\n\n\
+                     define {name}_call{list} (t:elog) (Q:num -> (num -> seq) -> elog -> bool) =\n  \
+                     contract_evn ({name}_requires {args}) ({k}) ({b}) (\\w v g. {} g) t Q;\n\n",
+                    post(f, &format!("{args}{ws}"), "v")?
+                ),
+            }
+            let outs: Vec<String> =
+                two.iter().enumerate().map(|(i, (n, _))| format!("sq_len (w {i}) = r {m} /\\ (!i. i < r {m} ==> h1 (r {n} + i) = sq_at (w {i}) i)", m = n + 1)).collect();
+            match reads {
+                None => (format!("(\\v w. !h1. {} ==> Q v h1)", outs.join(" /\\ ")), String::new()),
+                Some(_) => (format!("(\\v w t1. !h1. {} ==> Q v h1 t1)", outs.join(" /\\ ")), String::new()),
+            }
+        }
         Some((n, _)) => {
-            if n + 1 < 7 {
+            if let Some(n) = wide_out.filter(|n| n + 1 < 7) {
+                out += &format!(
+                    "theorem {name}_writes_low: !r1 r2 q. (!j. j < 7 ==> r1 j = r2 j) /\\ {name}_writes r1 q ==> {name}_writes r2 q\n\
+                     proof\n  intro1; intro1; intro1; intro\n  \
+                     have ag \"!j. j < 7 ==> (r1:num -> num) j = r2 j\" {{ assumption }}\n  \
+                     have w \"{name}_writes r1 q\" {{ assumption }}\n  \
+                     unfold_at w [{name}_writes_def]\n  \
+                     have e0 \"(r1:num -> num) {n} = r2 {n}\" {{ apply ag; simp }}\n  \
+                     have e1 \"(r1:num -> num) {m} = r2 {m}\" {{ apply ag; simp }}\n  \
+                     unfold [{name}_writes_def]; arith\nqed\n\n",
+                    m = n + 1
+                );
+            } else if n + 1 < 7 {
                 let only = g.shared.iter().fold("apply only_one".to_string(), |p, _| format!("apply only_add; {p}"));
                 out += &format!(
                     "theorem {name}_writes_low: !r1 r2 q. (!j. j < 7 ==> r1 j = r2 j) /\\ {name}_writes r1 q ==> {name}_writes r2 q\n\
@@ -160,13 +317,25 @@ pub fn interface(items: &[Item], known: &[Item]) -> Res<String> {
                     m = n + 1
                 );
             }
+            if let Some((k, b)) = &reads {
+                out += &format!(
+                    "define {name}_may{list} (t:elog) (t1:elog) =\n  rd_ok ({k}) ({b}) t t1;\n\n\
+                     define {name}_call{list} (t:elog) (Q:num -> seq -> elog -> bool) =\n  \
+                     contract_ev ({name}_requires {args}) ({k}) ({b}) (\\w v g. {} g) t Q;\n\n",
+                    post(f, &format!("{args} w"), "v")?
+                );
+                return Ok(spec_ev(out, &name, &names_of(f, &g), format!("(\\v w t1. !h1. sq_len w = r {m} /\\ (!i. i < r {m} ==> h1 (r {n} + i) = sq_at w i) ==> Q v h1 t1)", m = n + 1), &seen_of(f, &g), "contract_ev_more"));
+            }
             out += &format!(
-                "define {name}_call{list} (Q:num -> (num -> num) -> bool) =\n  \
-                 contract2 ({name}_requires {args}) (\\w v. {}) Q;\n\n",
+                "define {name}_call{list} (Q:num -> seq -> bool) =\n  \
+                 contract_sq ({name}_requires {args}) (\\w v. {}) Q;\n\n",
                 post(f, &format!("{args} w"), "v")?
             );
             (
-                format!("(\\v w. !h1. (!i. i < r {} ==> h1 (r {n} + i) = w i) ==> Q v h1)", n + 1),
+                match wide_out {
+                    Some(_) => format!("(\\v w. !h1. sq_len w = r {m} /\\ (!i. i < r {m} ==> load 8 h1 (r {n} + 8 * i) = sq_at w i) ==> Q v h1)", m = n + 1),
+                    None => format!("(\\v w. !h1. sq_len w = r {m} /\\ (!i. i < r {m} ==> h1 (r {n} + i) = sq_at w i) ==> Q v h1)", m = n + 1),
+                },
                 String::new(),
             )
         }
@@ -185,11 +354,14 @@ pub fn interface(items: &[Item], known: &[Item]) -> Res<String> {
             )
         }
     };
+    if reads.is_some() {
+        return Ok(spec_ev(out, &name, &names_of(f, &g), qpost, &seen_of(f, &g), "contract_evn_more"));
+    }
     out += &format!(
         "define {name}_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (Q:num -> (num -> num) -> bool) =\n  \
          ?{}. {} /\\\n    {name}_call {} {qpost};\n\n",
         names.join(" "),
-        facts.join(" /\\ "),
+        if facts.is_empty() { "T".to_string() } else { facts.join(" /\\ ") },
         actual.join(" ")
     );
     let witnesses: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
@@ -197,163 +369,111 @@ pub fn interface(items: &[Item], known: &[Item]) -> Res<String> {
         "theorem {name}_spec_grows: grows {name}_spec\nproof\n  unfold [grows_def]; intro\n  \
          have t \"{name}_spec U V r h Q\" {{ assumption }}; unfold_at t [{name}_spec_def]\n  \
          unfold [{name}_spec_def]\n  exists {}\n  \
-         conjs >> {{ assumption | {{ apply reads_grow \"U\" >> assumption }} | {{ intro1; intro; auto }} }}\nqed\n\n",
+         conjs >> {{ assumption | {{ apply reads_grow \"U\" >> assumption }} | {{ apply readq_grow \"U\" >> assumption }} | {{ intro1; intro; auto }} }}\nqed\n\n",
         witnesses.join(" ")
     );
     out += &then;
     Ok(out)
 }
 
-struct Opening {
-    script: String,
-    start: String,
-    contents: String,
-    views: String,
-    actual: String,
+fn names_of(f: &FnDef, g: &Signature) -> (Vec<String>, Vec<String>, Vec<String>) {
+    given(f, g)
 }
 
-fn opening(f: &FnDef, g: &Signature) -> Res<Opening> {
-    let name = format!("pel_{}", f.name);
-    let (_, _, actual) = given(f, g);
-    let actual = actual.join(" ");
-    let qt = "(Q:num -> (num -> num) -> bool)";
-    let fact = match mutable(f, g) {
-        Some((n, _)) => format!(
-            "!w v. {} ==> (!h1. (!i. i < r {} ==> h1 (r {n} + i) = w i) ==> {qt} v h1)",
-            post(f, &format!("{actual} w"), "v")?,
-            n + 1
-        ),
-        None => format!("!v. {} ==> (!h1. {qt} v h1)", post(f, &actual, "v")?),
-    };
-    let mut script = format!(
-        "    intro1; intro1; intro1; intro1; intro1; intro1\n    \
-         have fn \"fine r h\" {{ assumption }}\n    unfold_at fn [fine_def]\n    \
-         have words \"!y. (r:num -> num) y < WORD\" {{ assumption }}\n    \
-         have bytes \"!q. (h:num -> num) q < 256\" {{ assumption }}\n    \
-         have open \"{name}_spec U V r h Q\" {{ assumption }}\n    \
-         unfold_at open [{name}_spec_def, {name}_call_def, contract_def, contract2_def]\n    \
-         have post \"{fact}\" {{ assumption }}\n"
+fn seen_of(f: &FnDef, g: &Signature) -> String {
+    let mut seen = vec![];
+    for (p, ty) in &f.params {
+        match (&g.before[p], ty) {
+            (Place::Slice(s, _) | Place::Unique(s, _), _) => seen.push(format!("(sq_of (a {}) (view a h {s}))", s + 1)),
+            (Place::Param(s), Type::Name(..)) => seen.push(format!("(a {s})")),
+            _ => {}
+        }
+    }
+    seen.join(" ")
+}
+
+fn guarded(name: &str, names: &[String], call: &str, lemma: &str) -> String {
+    let witnesses: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
+    format!(
+        "theorem {name}_allowed_back: !a h t e k m c. {name}_allowed a h t (Ev k m c (eapp e t)) ==> {name}_allowed a h t (eapp e t)\n\
+         proof intro; unfold_at h1 [{name}_allowed_def, {name}_may_def]; unfold [{name}_allowed_def, {name}_may_def]; apply rd_ok_back_any; exists \"k\" \"m\" \"c\"; assumption qed\n\n\
+         theorem {name}_spec_more: !U V r h t Q. {name}_spec U V r h t Q ==> {name}_spec U V r h t (\\v h1 x. Q v h1 x /\\ {name}_allowed r h t x)\n\
+         proof\n  intro; have a \"{name}_spec U V r h t Q\" {{ assumption }}; unfold_at a [{name}_spec_def]\n  \
+         have c \"{call}\" {{ assumption }}\n  unfold [{name}_spec_def]\n  split {{ assumption | {{ exists \"t0\"; assumption }} }}\n  exists {}\n  \
+         conjs >> {{ assumption | {{ revert c; unfold [{name}_call_def]; apply {lemma}; intro1; intro1; intro1; intro1; apply fore_and >> {{ assumption | {{ unfold [{name}_allowed_def, {name}_may_def, rd_ok_def]; exists \"e\"; simp []; conjs >> {{ assumption | arith }} }} }} }} }}\nqed\n\n",
+        witnesses.join(" ")
+    )
+}
+
+fn spec_ev(mut out: String, name: &str, ga: &(Vec<String>, Vec<String>, Vec<String>), qpost: String, seen: &str, lemma: &str) -> String {
+    let (names, facts, actual) = ga;
+    out += &format!("define {name}_allowed (a:num -> num) (h:num -> num) (t:elog) (t1:elog) =\n  {name}_may {seen} t t1;\n\n");
+    out += &format!(
+        "define {name}_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (t:elog) (Q:num -> (num -> num) -> elog -> bool) =\n  \
+         evlog t /\\ ?{}. {} /\\\n    {name}_call {} t {qpost};\n\n",
+        names.join(" "),
+        if facts.is_empty() { "T".to_string() } else { facts.join(" /\\ ") },
+        actual.join(" ")
     );
-    let (mut start, mut contents) = (Vec::new(), "(\\x i. 0)".to_string());
-    let (mut perms, mut views) = ("(\\y. Dead)".to_string(), "apply views_none".to_string());
-    let mut none = "intro1; simp".to_string();
-    let mut only = "apply only_one".to_string();
-    let unique_first = f.params.iter().filter(|(x, _)| matches!(g.before[x], Place::Unique(..)));
-    let rest = f.params.iter().filter(|(x, _)| !matches!(g.before[x], Place::Unique(..)));
-    let owner = g.unique.first().copied();
-    for (x, _) in unique_first.chain(rest) {
-        match &g.before[x] {
-            Place::Slice(n, _) | Place::Unique(n, _) => {
-                let m = n + 1;
-                script += &format!(
-                    "    have \"r {m} < WORD\" {{ apply words }}\n    \
-                     have \"!i. i < r {m} ==> v_{x} i < 256\"\n      \
-                     {{ intro\n        have rd \"reads U h (r {n}) (r {m}) v_{x}\" {{ assumption }}\n        \
-                     unfold_at rd [reads_def]\n        \
-                     have each \"!i. i < r {m} ==> (U:num -> bool) (r {n} + i) /\\ h (r {n} + i) = v_{x} i\" {{ assumption }}\n        \
-                     use each \"i\"\n        have eq \"h (r {n} + i) = (v_{x}:num -> num) i\" {{ assumption }}\n        \
-                     note b bytes \"r {n} + i\"; unfold_at b [eq]; assumption }}\n"
-                );
-                if matches!(g.before[x], Place::Unique(..)) {
-                    views = format!(
-                        "apply views_unique \"U\" \"V\" \"r\" \"lens r\" \"h\" \"{contents}\" \"{n}\" \"r {m}\" \"v_{x}\"\n      \
-                         {{ simp [lens_def] }}\n      {{ assumption }}\n      {{ assumption }}"
-                    );
-                    perms = format!("(UPDATE {perms} {n} Unique)");
-                } else if let Some(u) = owner {
-                    views = format!(
-                        "apply views_add_shared \"U\" \"V\" \"r\" \"lens r\" \"h\" \"{perms}\" \"{contents}\" \"{n}\" \"r {m}\" \"v_{x}\" \"{u}\"\n      \
-                         {{ {views} }}\n      {{ {only} }}\n      {{ simp [lens_def] }}\n      {{ assumption }}\n      \
-                         {{ simp [lens_def]; assumption }}"
-                    );
-                    only = format!("apply only_add; {only}");
-                    perms = format!("(UPDATE {perms} {n} Shared)");
-                } else {
-                    views = format!(
-                        "apply views_add \"U\" \"V\" \"r\" \"lens r\" \"h\" \"{perms}\" \"{contents}\" \"{n}\" \"r {m}\" \"v_{x}\"\n      \
-                         {{ {views} }}\n      {{ simp [lens_def] }}\n      {{ assumption }}\n      {{ {none} }}"
-                    );
-                    none = format!("apply no_unique_add; {none}");
-                    perms = format!("(UPDATE {perms} {n} Shared)");
-                }
-                contents = format!("(UPDATE {contents} {n} v_{x})");
-            }
-            Place::Param(n) => {
-                script += &format!("    have \"r {n} < WORD\" {{ apply words }}\n");
-            }
-            _ => {}
-        }
-    }
-    for (x, _) in &f.params {
-        match &g.before[x] {
-            Place::Slice(n, _) | Place::Unique(n, _) => start.extend([format!("l {n} = r {}", n + 1), format!("a {n} = v_{x}")]),
-            Place::Param(n) => start.push(format!("s {n} = r {n}")),
-            _ => {}
-        }
-    }
-    Ok(Opening { script, start: start.join(" /\\ "), contents, views, actual })
+    out += &format!(
+        "theorem {name}_spec_log: !U V r h t Q. {name}_spec U V r h t Q ==> ?t0. t = elog_of t0\n\
+         proof intro; have a \"{name}_spec U V r h t Q\" {{ assumption }}; unfold_at a [{name}_spec_def, evlog_def]; exists \"t0\"; assumption qed\n\n"
+    );
+    let witnesses: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
+    out += &format!(
+        "theorem {name}_spec_grows3: grows3 {name}_spec\nproof\n  unfold [grows3_def]; intro\n  \
+         have t \"{name}_spec U V r h t Q\" {{ assumption }}; unfold_at t [{name}_spec_def]\n  \
+         unfold [{name}_spec_def]\n  split {{ assumption }}\n  exists {}\n  \
+         conjs >> {{ assumption | {{ apply reads_grow \"U\" >> assumption }} | {{ apply readq_grow \"U\" >> assumption }} | {{ intro1; intro; auto }} }}\nqed\n\n",
+        witnesses.join(" ")
+    );
+    out += &guarded(name, names, &format!("{name}_call {} t {qpost}", actual.join(" ")), lemma);
+    out
 }
 
-fn weaken(f: &FnDef, g: &Signature, actual: &str, reg: &str, d: &str, leaf: bool) -> Res<String> {
-    let perms = perms_of(g);
-    let lead = match (mutable(f, g), leaf) {
-        (Some((n, _)), true) => format!(
-            "have hv \"!g. (!i. i < r {m} ==> g i = a {n} i) ==> {}\" {{ assumption }}\n      \
-             have e1 \"{}\" {{ apply hv; intro; simp }}\n      ",
-            post(f, &format!("{actual} g"), &format!("({reg})"))?,
-            post(f, &format!("{actual} (a {n})"), &format!("({reg})"))?,
-            m = n + 1
-        ),
-        _ => String::new(),
-    };
-    Ok(match mutable(f, g) {
-        Some((n, _)) => format!(
-            "{{ {lead}note pv post \"{d} {n}\" \"{reg}\"\n      \
-             have all \"!h1. (!i. i < r {m} ==> h1 (r {n} + i) = {d} {n} i) ==> (Q:num -> (num -> num) -> bool) ({reg}) h1\" {{ apply pv; assumption }}\n      \
-             apply all; apply matches_one \"{perms}\" \"{n}\" \"{m}\" \"r\" \"{d}\" \"h1\" {{ simp }} {{ simp [UPDATE_def] }} {{ assumption }} }}",
-            m = n + 1
-        ),
-        None => format!(
-            "{{ note pv post \"{reg}\"\n      \
-             have all \"!h1. (Q:num -> (num -> num) -> bool) ({reg}) h1\" {{ apply pv; assumption }}\n      \
-             apply all }}"
-        ),
-    })
-}
-
-pub(crate) fn leaf_contract(f: &FnDef, g: &Signature, perms: &str, reg: usize) -> Res<String> {
+fn evented(f: &FnDef, g: &Signature, mut out: String, times: &Expr, bytes: &Expr) -> Res<String> {
     let name = format!("pel_{}", f.name);
-    let o = opening(f, g)?;
-    let com = format!("({name}_com {})", o.actual);
-    let start = format!("(\\s l a. {})", o.start);
-    let verified = match mutable(f, g) {
-        Some((n, _)) => format!(
-            "(!g. (!i. i < r {} ==> g i = a {n} i) ==> {})",
-            n + 1,
-            post(f, &format!("{} g", o.actual), &format!("(s {reg})"))?
-        ),
-        None => post(f, &o.actual, &format!("(s {reg})"))?,
+    let two = mutables(f, g);
+    let (n, x) = match two.as_slice() {
+        [(n, x)] if !g.wide.contains(n) && kind(f)? == "usize" => (*n, x.clone()),
+        _ => return no(f.line, "a function that reads input with other than one &mut [u8] and a usize result"),
     };
-    let weak = weaken(f, g, &o.actual, &format!("s {reg}"), "a", true)?;
-    Ok(format!(
-        "theorem {name}_bytes: blen {name}_machine = {name}_size\n\
-         proof simp [{name}_machine_def, {name}_size_def] qed\n\n\
-         theorem {name}_contract: !f q n. installed {name}_code f q /\\ q + {name}_size < WORD ==>\n  \
-         meets f q n {name}_writes {name}_spec\nproof\n  intro; unfold [{name}_writes_def]\n  \
-         apply leaf_meets \"f\" \"q\" \"n\" \"{name}_code\" \"{perms}\" \"{name}_slices\" \"{reg}\"\n  \
-         {{ apply {name}_layout }}\n  {{ simp [{name}_scalars] }}\n  {{ assumption }}\n  \
-         {{ rewrite [{name}_sized]; assumption }}\n  {{\n{}    \
-         exists \"{com}\" \"{start}\" \"{}\"\n    \
-         split {{ apply {name}_compiled }}\n    {{ split {{ apply {name}_checked }}\n    \
-         {{ split {{ apply {name}_fits }}\n    \
-         {{ split\n    {{ apply total_weak \"{start}\" \"{com}\" \"\\s l a. {verified}\"\n      \
-         {{ apply soundness; apply {name}_verified >> assumption }}\n      \
-         {{ intro1; intro1; intro1; intro1; intro1; intro\n      {weak} }} }}\n    \
-         {{ split\n    {{ conjs >> simp [lens_def, UPDATE_def] }}\n    {{ {} }} }} }} }} }} }}\nqed",
-        o.script,
-        o.contents,
-        o.views
-    ))
+    let m = n + 1;
+    let result = f.result.as_ref().map(|(r, _)| r.clone()).unwrap_or_default();
+    let mut after = g.after.clone();
+    if after.insert(result.clone(), Place::Logic).is_some() || after.insert("read".to_string(), Place::Slice(1000, "(sq_at s_read)".to_string())).is_some() {
+        return no(f.line, "the result name or a parameter named read");
+    }
+    let clauses = |list: &[Expr], scope| -> Res<String> {
+        let parts: Res<Vec<_>> = list.iter().map(|e| spec(e, scope, false)).collect();
+        Ok(join(&parts?, "/\\", "T"))
+    };
+    let (requires, ensures) = (clauses(&f.requires, &g.before)?, clauses(&f.ensures, &after)?);
+    let (k, b) = (spec(times, &g.before, false)?, spec(bytes, &g.before, false)?);
+    let (args, list) = (g.args.join(" "), &g.list);
+    let (names, facts, actual) = given(f, g);
+    let perms = perms_of(g);
+    let seen = seen_of(f, g);
+    out += &format!("define {name}_requires{list} =\n  {requires};\n\n");
+    out += &format!("define {name}_ensures{list} (t_{x}:seq) (v_{result}:num) (s_read:seq) =\n  {ensures};\n\n");
+    out += &format!("define {name}_writes = \\r p. owned {perms} (lens r) r p;\n\n");
+    out += &format!("define {name}_may{list} (t:elog) (t1:elog) =\n  rd_ok ({k}) ({b}) t t1;\n\n");
+    out += &format!("define {name}_allowed (a:num -> num) (h:num -> num) (t:elog) (t1:elog) =\n  {name}_may {seen} t t1;\n\n");
+    out += &format!("define {name}_call{list} (t:elog) (Q:num -> seq -> elog -> bool) =\n  contract_ev ({name}_requires {args}) ({k}) ({b}) (\\w v g. {name}_ensures {args} w v g) t Q;\n\n");
+    out += &format!(
+        "define {name}_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (t:elog) (Q:num -> (num -> num) -> elog -> bool) =\n  \
+         (?t0. t = elog_of t0) /\\ ?{}. {} /\\\n    {name}_call {} t (\\v w t1. !h1. sq_len w = r {m} /\\ (!i. i < r {m} ==> h1 (r {n} + i) = sq_at w i) ==> Q v h1 t1);\n\n",
+        names.join(" "),
+        facts.join(" /\\ "),
+        actual.join(" ")
+    );
+    out += &format!(
+        "theorem {name}_spec_log: !U V r h t Q. {name}_spec U V r h t Q ==> ?t0. t = elog_of t0\n\
+         proof intro; have a \"{name}_spec U V r h t Q\" {{ assumption }}; unfold_at a [{name}_spec_def]; exists \"t0\"; assumption qed\n\n"
+    );
+    let call = format!("{name}_call {} t (\\v w t1. !h1. sq_len w = r {m} /\\ (!i. i < r {m} ==> h1 (r {n} + i) = sq_at w i) ==> Q v h1 t1)", actual.join(" "));
+    out += &guarded(&name, &names, &call, "contract_ev_more");
+    Ok(out)
 }
 
 fn implementation<'a>(face: &FnDef, items: &'a [Item]) -> Res<&'a FnDef> {
@@ -390,7 +510,28 @@ fn private(items: &[Item], known: &[&[Item]]) -> Res<String> {
                         }
                     }
                 }
+                Item::Type(d) => {
+                    let text = crate::spectype::theory(d);
+                    match seen.get(d.name.as_str()) {
+                        Some(first) if *first != text => {
+                            return no(d.line, &format!("a second meaning for {}", d.name));
+                        }
+                        Some(_) => {}
+                        None => {
+                            if !old {
+                                out += &text;
+                            }
+                            seen.insert(&d.name, text);
+                        }
+                    }
+                }
                 Item::Import(line, ..) => return no(*line, "an import"),
+                Item::Fn(f) if f.ghost && !old => {
+                    let before: Vec<Item> = set.iter().take_while(|i| !matches!(i, Item::Fn(g) if g.name == f.name)).cloned().collect();
+                    let mut sets: Vec<&[Item]> = known.to_vec();
+                    sets.push(&before);
+                    out += &crate::lower::lemma(f, &clear(&sets), &sets)?;
+                }
                 _ => {}
             }
         }
@@ -403,7 +544,7 @@ pub fn leaf(face: &[Item], items: &[Item], known: &[Item]) -> Res<String> {
     checked(f)?;
     let body = implementation(f, items)?.body.clone();
     let whole = FnDef { body, ..f.clone() };
-    Ok(private(items, &[known, face])? + &function(items, &whole, &unfolds(&[known, face, items]), true)?)
+    Ok(private(items, &[known, face])? + &function(items, &whole, true)?)
 }
 
 #[derive(Clone, Debug)]
@@ -413,7 +554,10 @@ pub(crate) struct CallSite {
     pub(crate) n: usize,
     pub(crate) slices: Vec<(usize, usize)>,
     pub(crate) unique: Option<(usize, usize)>,
+    pub(crate) owns: Vec<(usize, usize)>,
     pub(crate) drops: String,
+    pub(crate) parts: Vec<Option<(String, String)>>,
+    pub(crate) used: Vec<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -444,11 +588,9 @@ pub(crate) fn take_sites() -> Vec<CallSite> {
 }
 
 struct Site {
-    callee: String,
-    writes: String,
     call: String,
     unique: Option<(usize, usize)>,
-    pick: Option<(usize, usize)>,
+    owns: Vec<((usize, usize), (String, String))>,
     z: String,
     map: String,
     slices: Vec<(usize, usize)>,
@@ -461,6 +603,7 @@ struct Outer<'a> {
     imports: Vec<(&'a FnDef, Signature)>,
     sites: Vec<Site>,
     exit: String,
+    fb: Option<usize>,
 }
 
 fn loop_returns(body: &[Stmt]) -> bool {
@@ -478,16 +621,43 @@ impl Outer<'_> {
             return no(e.line, &format!("a call to {called}"));
         };
         let (import, theirs) = (self.imports[k].0, &self.imports[k].1);
+        let whole: Vec<Expr> = import
+            .params
+            .iter()
+            .zip(args)
+            .map(|((x, _), arg)| match (&theirs.before[x], &arg.kind) {
+                (Place::Unique(..), ExprKind::Var(v)) if theirs.unique.len() >= 2 => Expr {
+                    line: arg.line,
+                    kind: ExprKind::Part(
+                        v.clone(),
+                        Box::new(Expr { line: arg.line, kind: ExprKind::Num(0) }),
+                        Box::new(Expr {
+                            line: arg.line,
+                            kind: match slice(arg, &self.lower.scope)
+                                .ok()
+                                .and_then(|s| crate::lower::peek_array().iter().find(|a| a.0 == s.slot).map(|a| a.1))
+                            {
+                                Some(n) => ExprKind::Num(n as i128),
+                                None => ExprKind::Len(Box::new(arg.clone())),
+                            },
+                        }),
+                    ),
+                },
+                _ => arg.clone(),
+            })
+            .collect();
+        let args = match args.len() == import.params.len() {
+            true => &whole[..],
+            false => args,
+        };
         let many = self.imports.len() > 1;
         if many && theirs.next > 7 {
             return no(e.line, "a library function with more than 7 argument registers");
         }
         let mut site = Site {
-            callee: format!("pel_{}_spec", import.name),
-            writes: format!("pel_{}_writes", import.name),
             call: String::new(),
             unique: None,
-            pick: many.then_some((k, self.lower.result)),
+            owns: vec![],
             z: String::new(),
             map: "(\\j. 0)".into(),
             slices: vec![],
@@ -495,14 +665,98 @@ impl Outer<'_> {
             drops: String::new(),
         };
         let (mut values, mut bounds, mut before) = (vec![], vec![], vec![]);
+        let mut parts: Vec<Option<(String, String)>> = vec![];
+        let mut upart: Option<(String, String)> = None;
+        let duo = theirs.unique.len() >= 2;
         let free = self.lower.next;
         if args.len() != import.params.len() {
             return no(e.line, "this call");
         }
         for ((x, ty), arg) in import.params.iter().zip(args) {
+            let x0 = x;
             match &theirs.before[x] {
+                Place::Slice(j, _) | Place::Unique(j, _) if matches!(arg.kind, ExprKind::Part(..)) => {
+                    let ExprKind::Part(x, lo, hi) = &arg.kind else { return no(arg.line, "this slice") };
+                    let whole = Expr { line: arg.line, kind: ExprKind::Var(x.clone()) };
+                    let from = slice(&whole, &self.lower.scope)?.slot;
+                    if theirs.wide.contains(j) || crate::lower::is_wide(from) {
+                        return no(arg.line, "a part of this slice as an argument");
+                    }
+                    let mut base = format!("(Var {from})");
+                    if let (Some(fb), true) = (self.fb, from >= 40) {
+                        let mut off = 0;
+                        for (b, n, _, w) in &crate::lower::peek_array() {
+                            if *b == from {
+                                break;
+                            }
+                            off += crate::lower::bytes(*n, *w);
+                        }
+                        base = match off {
+                            0 => format!("(Var {fb})"),
+                            _ => format!("(Plus (Var {fb}) (Lit {off}))"),
+                        };
+                    }
+                    let (lo_c, hi_c) = (number(lo, &self.lower.scope)?, number(hi, &self.lower.scope)?);
+                    let lo_s = crate::lower::spec(lo, &self.lower.scope, false)?;
+                    let hi_s = crate::lower::spec(hi, &self.lower.scope, false)?;
+                    if matches!(theirs.before[x0], Place::Unique(..)) {
+                        if !matches!(self.lower.scope.get(x), Some(Place::Unique(..))) {
+                            return no(arg.line, "a part of a slice that may not be written, passed as &mut");
+                        }
+                        site.owns.push(((*j, from), (lo_s.clone(), hi_s.clone())));
+                        if site.unique.is_none() {
+                            site.unique = Some((*j, from));
+                            upart = Some((lo_s.clone(), hi_s.clone()));
+                        }
+                        let mut inner = format!("(UPDATE (\\y. Dead) {j} Unique)");
+                        for n in &theirs.shared {
+                            site.drops += &format!("apply owned_drop \"{inner}\" \"{n}\"; ");
+                            inner = format!("(UPDATE {inner} {n} Shared)");
+                        }
+                    }
+                    let zero = matches!(lo.kind, ExprKind::Num(0)) && base == format!("(Var {from})");
+                    let full = zero && matches!(&hi.kind, ExprKind::Len(v) if matches!(&v.kind, ExprKind::Var(y) if y == x));
+                    let pr = match zero {
+                        true => from,
+                        false => {
+                            let pr = self.lower.fresh(arg.line)?;
+                            before.push(format!("(Assign {pr} (Plus {base} {lo_c}))"));
+                            pr
+                        }
+                    };
+                    let ready = match (zero, &hi.kind) {
+                        (true, ExprKind::Len(v)) => slice(v, &self.lower.scope).ok().map(|s| s.slot + 1).filter(|r| *r < 40),
+                        (true, ExprKind::Var(_)) => {
+                            hi_c.strip_prefix("(Var ").and_then(|t| t.strip_suffix(')')).and_then(|t| t.parse::<usize>().ok())
+                        }
+                        _ => None,
+                    };
+                    let lr = match (full, ready) {
+                        (true, _) => from + 1,
+                        (_, Some(reg)) => reg,
+                        _ => {
+                            let lr = self.lower.fresh(arg.line)?;
+                            before.push(format!("(Assign {lr} (Minus {hi_c} {lo_c}))"));
+                            lr
+                        }
+                    };
+                    site.slices.push((*j, from));
+                    site.map = format!("(UPDATE (UPDATE {} {j} {pr}) {} {lr})", site.map, j + 1);
+                    values.push(format!("(sq_of (s {lr}) (\\i. a {from} ({lo_s} + i)))"));
+                    parts.push(Some((lo_s, hi_s)));
+                }
                 Place::Slice(j, _) | Place::Unique(j, _) => {
+                    parts.push(None);
                     let from = slice(arg, &self.lower.scope)?.slot;
+                    if theirs.wide.contains(j) != crate::lower::is_wide(from) {
+                        return no(arg.line, "a slice whose elements are a different size");
+                    }
+                    if duo && matches!(theirs.before[x], Place::Unique(..)) {
+                        return Err(format!(
+                            "line {}: {called} writes two slices, so each one must be given as a part\n  hint: write &mut {x}[a..b]",
+                            arg.line
+                        ));
+                    }
                     if matches!(theirs.before[x], Place::Unique(..)) {
                         site.unique = Some((*j, from));
                         let mut inner = format!("(UPDATE (\\y. Dead) {j} Unique)");
@@ -512,19 +766,55 @@ impl Outer<'_> {
                         }
                     }
                     site.slices.push((*j, from));
-                    site.map = format!("(UPDATE (UPDATE {} {j} {from}) {} {})", site.map, j + 1, from + 1);
-                    values.push(format!("(l {from}) (a {from})"));
+                    let (mut pr, mut lr) = (from, from + 1);
+                    if let (Some(fb), true) = (self.fb, from >= 40) {
+                        let arrays = crate::lower::peek_array();
+                        let mut off = 0;
+                        let mut len = 0;
+                        for (b, n, _, w) in &arrays {
+                            if *b == from {
+                                len = *n;
+                                break;
+                            }
+                            off += crate::lower::bytes(*n, *w);
+                        }
+                        pr = self.lower.fresh(arg.line)?;
+                        before.push(match off {
+                            0 => format!("(Assign {pr} (Var {fb}))"),
+                            _ => format!("(Assign {pr} (Plus (Var {fb}) (Lit {off})))"),
+                        });
+                        let text = format!("(Lit {len})");
+                        lr = match before.iter().find_map(|b: &String| {
+                            let (reg, value) = b.strip_prefix("(Assign ")?.strip_suffix(')')?.split_once(' ')?;
+                            (value == text).then(|| reg.parse::<usize>().ok())?
+                        }) {
+                            Some(tmp) => tmp,
+                            None => {
+                                let tmp = self.lower.fresh(arg.line)?;
+                                before.push(format!("(Assign {tmp} {text})"));
+                                tmp
+                            }
+                        };
+                    }
+                    site.map = format!("(UPDATE (UPDATE {} {j} {pr}) {} {lr})", site.map, j + 1);
+                    values.push(format!("(sq_of (l {from}) (a {from}))"));
                 }
                 Place::Param(j) => {
                     let text = number(arg, &self.lower.scope)?;
                     let reg = text.strip_prefix("(Var ").and_then(|t| t.strip_suffix(')'));
                     let from = match reg.and_then(|t| t.parse::<usize>().ok()) {
                         Some(from) => from,
-                        None => {
-                            let tmp = self.lower.fresh(arg.line)?;
-                            before.push(format!("(Assign {tmp} {text})"));
-                            tmp
-                        }
+                        None => match before.iter().find_map(|b: &String| {
+                            let (reg, value) = b.strip_prefix("(Assign ")?.strip_suffix(')')?.split_once(' ')?;
+                            (value == text && text.starts_with("(Lit ")).then(|| reg.parse::<usize>().ok())?
+                        }) {
+                            Some(tmp) => tmp,
+                            None => {
+                                let tmp = self.lower.fresh(arg.line)?;
+                                before.push(format!("(Assign {tmp} {text})"));
+                                tmp
+                            }
+                        },
                     };
                     if let Type::Name(t, _) = ty {
                         if let Some(bound) = limit(t).filter(|b| *b != "WORD") {
@@ -538,8 +828,8 @@ impl Outer<'_> {
                 _ => return no(e.line, "this call"),
             }
         }
-        if let Some((uj, u)) = site.unique {
-            if site.slices.iter().any(|(j, from)| *j != uj && *from == u) {
+        for (uj, u) in site.unique.iter().chain(site.owns.iter().map(|o| &o.0)) {
+            if site.slices.iter().zip(&parts).any(|((j, from), p)| j != uj && from == u && (p.is_none() || upart.is_none())) {
                 return Err(format!("line {}: the same slice is passed as both & and &mut", e.line));
             }
         }
@@ -549,7 +839,30 @@ impl Outer<'_> {
             bounds.insert(0, format!("s {sel} = {k} /\\ "));
         }
         let then = match site.unique {
-            Some((_, from)) => format!("(\\v w. Q v (UPDATE a {from} w))"),
+            Some(_) if site.owns.len() >= crate::modular::MANY => {
+                let mut froms: Vec<usize> = vec![];
+                for ((_, from), _) in &site.owns {
+                    if !froms.contains(from) {
+                        froms.push(*from);
+                    }
+                }
+                let mut map = "a".to_string();
+                for from in froms {
+                    let mut inner = format!("(a {from} i)");
+                    for (k, ((_, f2), (lo, hi))) in site.owns.iter().enumerate().rev() {
+                        if *f2 == from {
+                            inner = format!("(COND ({lo} <= i /\\ i < {hi}) (sq_at (w {k}) (DIFF i {lo})) {inner})");
+                        }
+                    }
+                    map = format!("(UPDATE {map} {from} (\\i. {inner}))");
+                }
+                format!("(\\v w. Q v {map})")
+            }
+            Some((_, from)) if upart.is_some() => {
+                let (lo, hi) = upart.clone().unwrap_or_default();
+                format!("(\\v w. Q v (UPDATE a {from} (\\i. COND ({lo} <= i /\\ i < {hi}) (sq_at w (DIFF i {lo})) (a {from} i))))")
+            }
+            Some((_, from)) => format!("(\\v w. Q v (UPDATE a {from} (sq_at w)))"),
             None => "(\\v. Q v a)".to_string(),
         };
         site.call = format!("pel_{}_call {} {then}", import.name, values.join(" "));
@@ -570,12 +883,30 @@ impl Outer<'_> {
                 n: self.imports.len(),
                 slices: site.slices.clone(),
                 unique: site.unique,
+                owns: site.owns.iter().map(|o| o.0).collect(),
                 drops: site.drops.clone(),
+                parts: parts.clone(),
+                used: site
+                    .slices
+                    .iter()
+                    .flat_map(|(j, _)| [*j, j + 1])
+                    .chain(site.numbers.iter().map(|(j, _)| *j))
+                    .chain(many.then_some(7))
+                    .collect(),
             })
         });
         crate::lower::note('c', e.line);
         self.sites.push(site);
         Ok(text)
+    }
+
+    fn temp(&mut self, line: u32) -> Res<usize> {
+        if self.fb.is_none() {
+            return self.lower.fresh(line);
+        }
+        let to = self.lower.fresh(line)?;
+        self.lower.next = to;
+        Ok(to)
     }
 
     fn block(&mut self, body: &[Stmt], known: &[String]) -> Res<String> {
@@ -585,6 +916,7 @@ impl Outer<'_> {
                 let fact = crate::lower::assertion(e, &self.lower.scope)?;
                 event(Event::Assert);
                 crate::lower::note('a', first.line);
+                crate::lower::point(first.line, &self.lower.scope);
                 let rest = self.block(rest, known)?;
                 return Ok(format!("(Then (Run {fact})\n  {rest})"));
             }
@@ -601,10 +933,21 @@ impl Outer<'_> {
                             let to = self.lower.result;
                             let call = self.invoke(e, args, to)?;
                             event(Event::Return);
+                            crate::lower::note('r', rest[0].line);
                             return Ok(match self.lower.done {
                                 Some(done) => format!("(Then {call}\n  (Run (Assign {done} (Lit 1))))"),
                                 None => call,
                             });
+                        }
+                    }
+                    if kind(callee)? != "bool" {
+                        if let Some((b, k)) = self.lower.cell() {
+                            let free = self.lower.next;
+                            let to = self.temp(first.line)?;
+                            let call = self.invoke(e, args, to)?;
+                            self.lower.next = free;
+                            self.lower.scope.insert(x.clone(), Place::Cell(b, k));
+                            return Ok(format!("(Then {call}\n  (Then (Run (Writeq {b} (Lit {k}) (Var {to})))\n  {}))", self.block(rest, known)?));
                         }
                     }
                     let to = self.lower.fresh(first.line)?;
@@ -615,17 +958,53 @@ impl Outer<'_> {
                     return Ok(format!("(Then {call}\n  {})", self.block(rest, known)?));
                 }
             }
+            StmtKind::Array(x, n, wide) => {
+                if self.lower.scope.contains_key(x) {
+                    return no(first.line, "a name that is already in use");
+                }
+                if self.fb.is_some() {
+                    let vid = 40 + 2 * crate::lower::peek_array().len();
+                    if !crate::lower::array(vid, *n, x, *wide) {
+                        return no(first.line, "more than 3072 bytes of stack arrays");
+                    }
+                    self.lower.scope.insert(x.clone(), Place::Unique(vid, format!("(a {vid})")));
+                    return self.block(rest, known);
+                }
+                let base = self.lower.fresh(first.line)?;
+                let len = self.lower.fresh(first.line)?;
+                if !crate::lower::array(base, *n, x, *wide) {
+                    return no(first.line, "more than 3072 bytes of stack arrays");
+                }
+                self.lower.scope.insert(x.clone(), Place::Unique(base, format!("(a {base})")));
+                let rest = self.block(rest, known)?;
+                return Ok(format!("(Then (Run (Assign {len} (Lit {n})))\n  {rest})"));
+            }
+            StmtKind::Call(name, args) if self.imports.iter().any(|(f, _)| f.name == *name) => {
+                let e = Expr { line: first.line, kind: ExprKind::Call(name.clone(), args.clone()) };
+                let free = self.lower.next;
+                let to = self.temp(first.line)?;
+                let call = self.invoke(&e, args, to)?;
+                self.lower.next = free;
+                return Ok(format!("(Then {call}\n  {})", self.block(rest, known)?));
+            }
             StmtKind::Assign(x, e) if matches!(e.kind, ExprKind::Call(..)) => {
                 let ExprKind::Call(name, args) = &e.kind else { return no(e.line, "this call") };
                 let Some(callee) = self.imports.iter().find(|(f, _)| f.name == *name).map(|p| p.0) else {
                     return no(e.line, &format!("a call to {name}"));
                 };
-                let Some(Place::Local(to)) = self.lower.scope.get(x).cloned() else {
-                    return no(first.line, "a call result stored in something that is not a local number");
-                };
                 if kind(callee)? == "bool" {
                     return no(first.line, "a bool call result stored in a number");
                 }
+                if let Some(Place::Cell(b, k)) = self.lower.scope.get(x).cloned() {
+                    let free = self.lower.next;
+                    let to = self.temp(first.line)?;
+                    let call = self.invoke(e, args, to)?;
+                    self.lower.next = free;
+                    return Ok(format!("(Then {call}\n  (Then (Run (Writeq {b} (Lit {k}) (Var {to})))\n  {}))", self.block(rest, known)?));
+                }
+                let Some(Place::Local(to)) = self.lower.scope.get(x).cloned() else {
+                    return no(first.line, "a call result stored in something that is not a local number");
+                };
                 let call = self.invoke(e, args, to)?;
                 return Ok(format!("(Then {call}\n  {})", self.block(rest, known)?));
             }
@@ -668,6 +1047,7 @@ impl Outer<'_> {
                 let mut whole = vec![own.clone()];
                 whole.extend(known.iter().cloned());
                 crate::lower::note('l', first.line);
+                crate::lower::head(first.line, &self.lower.scope);
                 crate::lower::record_loop(crate::lower::join(&whole, "/\\", "T"), measure.clone(), returns.map(|d| (d, self.lower.result)));
                 if let Some(done) = returns {
                     cond = format!("(And (Equal (Var {done}) (Lit 0)) {cond})");
@@ -675,6 +1055,7 @@ impl Outer<'_> {
                 }
                 let old = self.lower.scope.clone();
                 let inner = self.block(body, known)?;
+                crate::lower::point(first.line, &self.lower.scope);
                 self.lower.scope = old;
                 let looped = format!(
                     "(Loop {cond}\n  (\\s l a. {})\n  (\\s l a. {measure})\n  {inner})",
@@ -703,7 +1084,8 @@ impl Outer<'_> {
 
 fn calls(body: &[Stmt]) -> bool {
     body.iter().any(|s| match &s.kind {
-        StmtKind::Let(_, _, _, e) => matches!(e.kind, ExprKind::Call(..)),
+        StmtKind::Let(_, _, _, e) | StmtKind::Assign(_, e) => matches!(e.kind, ExprKind::Call(..)),
+        StmtKind::Call(..) => true,
         StmtKind::If(_, a, b) => calls(a) || calls(b),
         StmtKind::While(_, _, _, b) => calls(b),
         _ => false,
@@ -711,42 +1093,273 @@ fn calls(body: &[Stmt]) -> bool {
 }
 
 pub fn caller(face: &[Item], theirs: &[Vec<Item>], items: &[Item]) -> Res<String> {
+    let reset = || {
+        let _ = (take_events(), take_sites(), crate::lower::take_loops(), crate::lower::take_lines(), crate::lower::take_names(), crate::lower::take_stops());
+    };
+    let short = |e: &String| e.contains("not enough registers");
+    match lowered(face, theirs, items, 0, 0) {
+        Err(e) if short(&e) => {
+            reset();
+            match lowered(face, theirs, items, 1, 0) {
+                Err(e) if short(&e) => {
+                    let mut temps = 0;
+                    loop {
+                        reset();
+                        match lowered(face, theirs, items, 2, temps) {
+                            Err(e) if e.starts_with("pel: temps ") => match e[11..].parse::<usize>() {
+                                Ok(n) if n > temps => temps = n,
+                                _ => return Err(e),
+                            },
+                            other => return other,
+                        }
+                    }
+                }
+                other => other,
+            }
+        }
+        other => other,
+    }
+}
+
+struct Sx {
+    a: usize,
+    b: usize,
+    kids: Vec<Sx>,
+}
+
+fn sx(t: &str, i: &mut usize) -> Res<Sx> {
+    let bytes = t.as_bytes();
+    while *i < bytes.len() && bytes[*i].is_ascii_whitespace() {
+        *i += 1;
+    }
+    let a = *i;
+    if *i >= bytes.len() {
+        return Err("pel: the code text ends early".into());
+    }
+    if bytes[*i] != b'(' {
+        while *i < bytes.len() && !bytes[*i].is_ascii_whitespace() && bytes[*i] != b'(' && bytes[*i] != b')' {
+            *i += 1;
+        }
+        return Ok(Sx { a, b: *i, kids: vec![] });
+    }
+    *i += 1;
+    let mut kids = vec![];
+    loop {
+        while *i < bytes.len() && bytes[*i].is_ascii_whitespace() {
+            *i += 1;
+        }
+        if *i >= bytes.len() {
+            return Err("pel: the code text ends early".into());
+        }
+        if bytes[*i] == b')' {
+            *i += 1;
+            return Ok(Sx { a, b: *i, kids });
+        }
+        kids.push(sx(t, i)?);
+    }
+}
+
+struct Loosen<'a> {
+    t: &'a str,
+    fb: usize,
+    spare: &'a [usize],
+    arrays: Vec<(usize, usize, String, bool)>,
+    stores: Vec<usize>,
+    need: usize,
+}
+
+impl Loosen<'_> {
+    fn raw(&self, n: &Sx) -> &str {
+        &self.t[n.a..n.b]
+    }
+
+    fn head(&self, n: &Sx) -> &str {
+        match n.kids.first() {
+            Some(k) if k.kids.is_empty() => self.raw(k),
+            _ => "",
+        }
+    }
+
+    fn slot(&self, n: &Sx) -> Option<usize> {
+        self.raw(n).parse::<usize>().ok().filter(|v| *v >= 40)
+    }
+
+    fn vids(&self, n: &Sx, out: &mut Vec<usize>) {
+        if ["Read", "Readq", "Write", "Writeq"].contains(&self.head(n)) {
+            if let Some(v) = n.kids.get(1).and_then(|k| self.slot(k)).filter(|v| *v > 40) {
+                if !out.contains(&v) {
+                    out.push(v);
+                }
+            }
+        }
+        if self.head(n).starts_with('\\') {
+            return;
+        }
+        n.kids.iter().for_each(|k| self.vids(k, out));
+    }
+
+    fn place(&self, v: usize) -> String {
+        let mut off = 0;
+        for (b, n, _, w) in &self.arrays {
+            if *b == v {
+                break;
+            }
+            off += crate::lower::bytes(*n, *w);
+        }
+        match off {
+            0 => format!("(Var {})", self.fb),
+            _ => format!("(Plus (Var {}) (Lit {off}))", self.fb),
+        }
+    }
+
+    fn pick(&mut self, nodes: &[&Sx]) -> Vec<(usize, usize)> {
+        let mut found = vec![];
+        nodes.iter().for_each(|n| self.vids(n, &mut found));
+        self.need = self.need.max(found.len());
+        found.iter().enumerate().map(|(i, v)| (*v, self.spare.get(i).copied().unwrap_or(0))).collect()
+    }
+
+    fn reg(&self, n: &Sx, map: &[(usize, usize)]) -> String {
+        match self.slot(n) {
+            Some(40) => self.fb.to_string(),
+            Some(v) => map.iter().find(|m| m.0 == v).map(|m| m.1).unwrap_or(0).to_string(),
+            None => self.raw(n).to_string(),
+        }
+    }
+
+    fn exp(&self, n: &Sx, map: &[(usize, usize)]) -> String {
+        if n.kids.is_empty() || self.head(n).starts_with('\\') {
+            return self.raw(n).to_string();
+        }
+        let head = self.head(n);
+        if head == "Len" {
+            if let Some(v) = self.slot(&n.kids[1]) {
+                let len = self.arrays.iter().find(|a| a.0 == v).map(|a| a.1).unwrap_or(0);
+                return format!("(Lit {len})");
+            }
+        }
+        let slotted = ["Read", "Readq", "Write", "Writeq"].contains(&head);
+        let parts: Vec<String> = n
+            .kids
+            .iter()
+            .enumerate()
+            .map(|(i, k)| if slotted && i == 1 { self.reg(k, map) } else { self.exp(k, map) })
+            .collect();
+        format!("({})", parts.join(" "))
+    }
+
+    fn com(&mut self, n: &Sx) -> Res<String> {
+        let head = self.head(n).to_string();
+        let k = &n.kids;
+        match head.as_str() {
+            "Assign" | "Write" | "Writeq" => {
+                let map = self.pick(&[n]);
+                if head != "Assign" {
+                    self.stores.push(self.raw(&k[1]).parse::<usize>().map_err(|_| "pel: a store without a slot")?);
+                }
+                let mut text = self.exp(n, &map);
+                for (v, t) in map.iter().rev() {
+                    text = format!("(Seq (Assign {t} {}) {text})", self.place(*v));
+                }
+                Ok(text)
+            }
+            "Seq" => Ok(format!("(Seq {} {})", self.com(&k[1])?, self.com(&k[2])?)),
+            "If" => {
+                let map = self.pick(&[&k[1]]);
+                let mut text = format!("(If {} {} {})", self.exp(&k[1], &map), self.com(&k[2])?, self.com(&k[3])?);
+                for (v, t) in map.iter().rev() {
+                    text = format!("(Seq (Assign {t} {}) {text})", self.place(*v));
+                }
+                Ok(text)
+            }
+            "While" => {
+                let mut found = vec![];
+                self.vids(&k[1], &mut found);
+                if !found.is_empty() {
+                    return Err("there are not enough registers (a local array is read in a loop condition)".into());
+                }
+                let inner = self.com(&k[4])?;
+                Ok(format!("(While {} {} {} {inner})", self.exp(&k[1], &[]), self.raw(&k[2]), self.raw(&k[3])))
+            }
+            _ => {
+                let mut found = vec![];
+                self.vids(n, &mut found);
+                match found.is_empty() {
+                    true => Ok(self.exp(n, &[])),
+                    false => Err("there are not enough registers (a local array is used in a way that needs one)".into()),
+                }
+            }
+        }
+    }
+
+    fn prog(&mut self, n: &Sx) -> Res<String> {
+        let head = self.head(n).to_string();
+        let k = &n.kids;
+        match head.as_str() {
+            "Run" => Ok(format!("(Run {})", self.com(&k[1])?)),
+            "Then" => Ok(format!("(Then {}\n  {})", self.prog(&k[1])?, self.prog(&k[2])?)),
+            "Choose" => {
+                let map = self.pick(&[&k[1]]);
+                let mut text = format!("(Choose {}\n  {}\n  {})", self.exp(&k[1], &map), self.prog(&k[2])?, self.prog(&k[3])?);
+                for (v, t) in map.iter().rev() {
+                    text = format!("(Then (Run (Assign {t} {}))\n  {text})", self.place(*v));
+                }
+                Ok(text)
+            }
+            "Loop" => {
+                let mut found = vec![];
+                self.vids(&k[1], &mut found);
+                if !found.is_empty() {
+                    return Err("there are not enough registers (a local array is read in a loop condition)".into());
+                }
+                let inner = self.prog(&k[4])?;
+                Ok(format!("(Loop {}\n  {}\n  {}\n  {inner})", self.exp(&k[1], &[]), self.raw(&k[2]), self.raw(&k[3])))
+            }
+            _ => Ok(self.raw(n).to_string()),
+        }
+    }
+}
+
+fn loosen(code: &str, fb: usize, spare: &[usize]) -> Res<String> {
+    let mut at = 0;
+    let tree = sx(code, &mut at)?;
+    let mut l = Loosen { t: code, fb, spare, arrays: crate::lower::peek_array(), stores: vec![], need: 0 };
+    let text = l.prog(&tree)?;
+    if l.need > spare.len() {
+        return Err(format!("pel: temps {}", l.need));
+    }
+    crate::lower::set_loose(Some((fb, l.stores)));
+    Ok(text)
+}
+
+fn lets(body: &[Stmt]) -> usize {
+    body.iter()
+        .map(|s| match &s.kind {
+            StmtKind::Let(..) => 1,
+            StmtKind::If(_, a, b) => lets(a) + lets(b),
+            StmtKind::While(_, _, _, b) => lets(b),
+            _ => 0,
+        })
+        .sum()
+}
+
+fn lowered(face: &[Item], theirs: &[Vec<Item>], items: &[Item], mode: u8, temps: usize) -> Res<String> {
+    let (spill, loose) = (mode >= 1, mode == 2);
+    crate::lower::set_loose(None);
+    let _ = (crate::lower::take_heads(), crate::lower::take_points());
+    let _ = crate::lower::take_array();
     let f = declared(face)?;
     let mut imports = vec![];
-    for t in theirs.iter().filter(|t| t.iter().any(|i| matches!(i, Item::Fn(_)))) {
+    for t in theirs.iter().filter(|t| t.iter().any(|i| matches!(i, Item::Fn(f) if !f.ghost))) {
         let import = declared(t)?;
         if imports.iter().any(|(i, _): &(&FnDef, Signature)| i.name == import.name) {
             return no(import.line, "the same library function twice");
         }
-        imports.push((import, checked(import)?));
+        imports.push((import, signature(import)?));
     }
-    if imports.is_empty() {
-        return Err("a caller needs at least one library interface".into());
-    }
-    let g = checked(f)?;
+    let g = narrow(f)?;
     let body = implementation(f, items)?.body.clone().unwrap_or_default();
     let name = format!("pel_{}", f.name);
-    let specs: Vec<String> = imports.iter().map(|(i, _)| format!("pel_{}_spec", i.name)).collect();
-    let other = specs.iter().rev().skip(1).fold(specs[specs.len() - 1].clone(), |rest, z| format!("(pick {z} {rest})"));
-    let writes: Vec<String> = imports.iter().map(|(i, _)| format!("pel_{}_writes", i.name)).collect();
-    let other_m = writes.iter().rev().skip(1).fold(writes[writes.len() - 1].clone(), |rest, z| format!("(pickm {z} {rest})"));
-    fn none(list: &[String]) -> String {
-        match list {
-            [one] => format!("apply {}_reads_only", one.trim_end_matches("_writes")),
-            [one, rest @ ..] => format!(
-                "apply pickm_none {{ apply {}_reads_only }} {{ intro1; {} }}",
-                one.trim_end_matches("_writes"),
-                none(rest)
-            ),
-            [] => String::new(),
-        }
-    }
-    let nothing = none(&writes);
-    let writer = imports.iter().any(|(_, t)| !t.unique.is_empty());
-    let library: String = imports
-        .iter()
-        .map(|(i, _)| format!("pel_{0}_call_def, pel_{0}_requires_def, pel_{0}_ensures_def, ", i.name))
-        .collect();
     let mut known: Vec<&[Item]> = vec![face];
     known.extend(theirs.iter().map(|t| t.as_slice()));
     let reg = g.next;
@@ -764,92 +1377,89 @@ pub fn caller(face: &[Item], theirs: &[Vec<Item>], items: &[Item]) -> Res<String
         peak: 0,
         stops: vec![],
         nest: 0,
+        cells: None,
     };
     let exit = match mutable(f, &g) {
-        Some((n, _)) => post(f, &format!("{} (a {n})", g.args.join(" ")), &format!("(s {reg})"))?,
+        Some((n, x)) => post(f, &format!("{} (sq_of {} (a {n}))", g.args.join(" "), crate::lower::sq_len(&x)), &format!("(s {reg})"))?,
         None => post(f, &g.args.join(" "), &format!("(s {reg})"))?,
     };
-    let mut outer = Outer { lower, imports, sites: vec![], exit };
+    let mut outer = Outer { lower, imports, sites: vec![], exit, fb: None };
     outer.lower.fresh(f.line)?;
     if loop_returns(&body) {
         outer.lower.done = Some(outer.lower.fresh(f.line)?);
     }
+    let mut room = None;
+    let mut spare = vec![];
+    if loose {
+        outer.fb = Some(outer.lower.fresh(f.line)?);
+        crate::lower::set_loose(Some((outer.fb.unwrap_or(0), vec![])));
+        spare = (0..temps).map(|i| 9 - i).collect();
+        let cap = lets(&body).clamp(1, 380);
+        if !crate::lower::array(40, cap, "pel__cells", true) {
+            return no(f.line, "more than 3072 bytes of stack arrays");
+        }
+        outer.lower.cells = Some((40, 0, cap));
+    } else if spill {
+        let base = outer.lower.fresh(f.line)?;
+        let len = outer.lower.fresh(f.line)?;
+        let cap = lets(&body).clamp(1, 380);
+        if !crate::lower::array(base, cap, "pel__cells", true) {
+            return no(f.line, "more than 3072 bytes of stack arrays");
+        }
+        outer.lower.cells = Some((base, 0, cap));
+        room = Some((len, cap));
+    }
     let mut code = outer.block(&body, &[])?;
+    if let Some((len, cap)) = room {
+        code = format!("(Then (Run (Assign {len} (Lit {cap})))\n  {code})");
+    }
     if let Some(done) = outer.lower.done {
         code = format!("(Then (Run (Assign {done} (Lit 0)))\n  {code})");
     }
-    let leaves: Vec<bool> = code.match_indices('(').filter_map(|(i, _)| {
-        let head = &code[i + 1..];
-        if head.starts_with("Invoke ") { Some(true) } else { head.starts_with("Run ").then_some(false) }
-    }).collect();
-    let (used, sites) = (outer.lower.peak.max(outer.lower.next), outer.sites);
+    if let Some(fb) = outer.fb {
+        code = loosen(&code, fb, &spare)?;
+        let top = crate::lower::top_name().unwrap_or(fb).max(fb);
+        if top + temps >= 10 {
+            return Err(format!("line {}: there are not enough registers", f.line));
+        }
+    }
     let (args, list) = (g.args.join(" "), &g.list);
     let slices: Vec<String> = g.shared.iter().chain(&g.unique).map(|n| format!("x = {n}")).collect();
     let perms = perms_of(&g);
-    let gp = match mutable(f, &g) {
-        Some((n, _)) => format!("(!v (d:num -> num -> num). {} ==> Q v d)", post(f, &format!("{args} (d {n})"), "v")?),
-        None => format!("(!v d. {} ==> Q v d)", post(f, &args, "v")?),
-    };
-    let scalars: Vec<String> = g
-        .numbers
-        .iter()
-        .copied()
-        .chain(reg..used)
-        .map(|n| format!("scalar {name}_slices {n}"))
-        .collect();
     let mut out = private(items, &known)?;
     let mut add = |text: String| {
         out += &text;
         out += "\n\n";
     };
     add(format!("define {name}_prog{list} =\n  {code};"));
-    let head = format!(
-        "!{args} (Q:num -> (num -> num -> num) -> bool) s l a.\n  {name}_requires {args} /\\ {} /\\ {} /\\\n  ",
-        g.facts.join(" /\\ "),
-        g.start.join(" /\\ ")
-    );
-    let tail = format!("wpp ({name}_prog {args}) (\\s l d. Q (s {reg}) d) s l a");
-    let search = format!(
-        "paths [{name}_prog_def, contract_def, contract2_def, cond_twice, below_def, {library}{name}_requires_def, {name}_ensures_def, \
-         {}UPDATE_def, WORD_def, cond_bool]",
-        clear(&[known.as_slice(), &[items]].concat())
-    );
-    match mutable(f, &g) {
-        Some((n, _)) => {
-            let old = format!("(!v w. {} ==> Q v (UPDATE a {n} w))", post(f, &format!("{args} w"), "v")?);
-            add(format!(
-                "theorem {name}_good0: {head}{old} ==>\n  {tail}\nproof\n  intro\n  have gp \"{old}\" {{ assumption }}\n  \
-                 have gp2 \"!v. {} ==> (Q:num -> (num -> num -> num) -> bool) v a\"\n    \
-                 {{ intro1; intro\n      \
-                 have e \"UPDATE (a:num -> num -> num) {n} (a {n}) = a\" {{ apply update_self }}\n      \
-                 have t \"(Q:num -> (num -> num -> num) -> bool) v (UPDATE a {n} (a {n}))\" {{ apply gp; assumption }}\n      \
-                 unfold_at t [e]; assumption }}\n  {search}\nqed",
-                post(f, &format!("{args} (a {n})"), "v")?
-            ));
-            add(format!(
-                "theorem {name}_good: {head}{gp} ==>\n  {tail}\nproof\n  intro\n  have gp \"{gp}\" {{ assumption }}\n  \
-                 apply {name}_good0 >> {{ assumption | {{ intro; \
-                 have e \"UPDATE (a:num -> num -> num) {n} w {n} = w\" {{ simp [UPDATE_def] }}; \
-                 apply gp; rewrite [e]; assumption }} }}\nqed"
-            ));
-        }
-        None => add(format!("theorem {name}_good: {head}{gp} ==>\n  {tail}\nproof\n  {search}\nqed")),
-    }
     add(format!("define {name}_perms = {perms};"));
-    add(format!("define {name}_slices x = ({});", slices.join(" \\/ ")));
+    add(format!("define {name}_slices x = ({});", if slices.is_empty() { "F".to_string() } else { slices.join(" \\/ ") }));
+    let arrays = crate::lower::peek_array();
+    let whole = match arrays.is_empty() {
+        false => {
+            let mut body = format!("(pcomp ({name}_prog {args}))");
+            let mut at = crate::lower::area(&arrays);
+            if let Some(fb) = outer.fb {
+                body = format!("(Cons (Spadd {fb} 96) {body})");
+            } else {
+                for (base, n, _, wide) in arrays.iter().rev() {
+                    at -= crate::lower::bytes(*n, *wide);
+                    body = format!("(Cons (Spadd {base} {}) {body})", 96 + at);
+                }
+            }
+            format!("afunc {body} {reg} {}", crate::lower::area(&arrays))
+        }
+        true => format!("pfunc ({name}_prog {args}) {reg}"),
+    };
     add(format!(
-        "evaluate {name}_code {name}_compiled = pfunc ({name}_prog {args}) {reg}\n  \
-         [pfunc_def, {name}_prog_def, call_code_def, save_regs_def, arg_regs_def, back_regs_def, \
+        "evaluate {name}_code {name}_compiled = {whole}\n  \
+         [pfunc_def, afunc_def, {name}_prog_def, call_code_def, save_regs_def, arg_regs_def, back_regs_def, \
          frame_regs_def, UPDATE_def, back_diff, WORD_def];"
     ));
     add(format!(
         "compute {name}_machine = assemble {name}_code [{name}_code_def, split_word_def];"
     ));
     add(format!("evaluate {name}_size {name}_sized = size {name}_code [{name}_code_def];"));
-    add(format!(
-        "theorem {name}_bytes: blen {name}_machine = {name}_size\n\
-         proof simp [{name}_machine_def, {name}_size_def] qed"
-    ));
     let decode = crate::lower::DECODE;
     add(format!(
         "theorem {name}_installed: !mem p.\n  aligned p /\\ loaded {name}_machine mem p ==> \
@@ -857,307 +1467,54 @@ pub fn caller(face: &[Item], theirs: &[Vec<Item>], items: &[Item]) -> Res<String
          repeat {{\n    {decode}\n  }}\n  \
          intro; apply load_nil >> assumption\nqed"
     ));
-    add(format!(
-        "theorem {name}_scalars: {}\nproof auto [scalar_def, {name}_slices_def] qed",
-        scalars.join(" /\\ ")
-    ));
-    add(format!(
-        "theorem {name}_layout: layout {name}_slices\nproof auto [layout_def, {name}_slices_def] qed"
-    ));
-    add(format!(
-        "theorem {name}_live: !x. {name}_slices x ==> ~({perms} x = Dead)\n\
-         proof\n  intro1; intro1; unfold_at h1 [{name}_slices_def]\n  \
-         {}rewrite [h1] >> simp [UPDATE_def]\nqed",
-        if slices.len() > 1 { "cases h1 >> " } else { "" }
-    ));
-    add(format!(
-        "theorem {name}_fits: !{args}. pfits ({name}_prog {args}) {name}_slices\n\
-         proof auto [{name}_prog_def, scalar_def, {name}_slices_def, UPDATE_def] qed"
-    ));
-    add(format!(
-        "theorem {name}_checked: !{args}. pcheck ({name}_prog {args}) {perms}\n\
-         proof simp [{name}_prog_def, readable_def, UPDATE_def] qed"
-    ));
-    for (i, site) in sites.iter().enumerate() {
-        add(call_lemma(&format!("{name}_site{i}"), &name, &other, &other_m, &writes, writer, &nothing, &perms, site));
-    }
-    let mut site = 0..;
-    let tries: String = leaves
-        .iter()
-        .map(|call| match call.then(|| site.next()).flatten() {
-            Some(i) => format!(
-                "\n  {{ intro; apply {name}_site{i} \"U\" \"V\" \"r\" \"s\" \"l\" \"a\" \"b\" >> assumption }}\n  \
-                 {{ intro; apply {name}_site{i}_own \"r\" \"s\" \"l\" \"a\" \"b\" \"g\" \"q\" \"Q\" >> assumption }}"
-            ),
-            None => "\n  { taut }".to_string(),
-        })
-        .collect();
-    add(format!(
-        "theorem {name}_linked: !{args}. linked ({name}_prog {args}) {other_m} {other} {name}_slices {perms}\n\
-         proof\n  intro; unfold [{name}_prog_def, linked_def]\n  conjs{tries}\nqed"
-    ));
-    let o = opening(f, &g)?;
-    let weak = match mutable(f, &g) {
-        Some((n, _)) => format!(
-            "intro1; intro1; intro1; unfold [after_def]; intro1; intro1\n      \
-             note pv post \"d {n}\" \"v\"\n      \
-             have all \"!h1. (!i. i < r {m} ==> h1 (r {n} + i) = d {n} i) ==> (Q:num -> (num -> num) -> bool) v h1\" {{ apply pv; assumption }}\n      \
-             apply all; intro\n      \
-             apply matches_one \"{perms}\" \"{n}\" \"{m}\" \"r\" \"d\" \"h1\" {{ simp }} {{ simp [UPDATE_def] }} {{ assumption }} {{ assumption }}",
-            m = n + 1
-        ),
-        None => format!(
-            "intro1; intro1; intro1; unfold [after_def]; intro1; intro1\n      {}",
-            weaken(f, &g, &o.actual, "v", "d", false)?
-        ),
-    };
-    add(format!(
-        "theorem {name}_contract: !f q n. (!p. tame (f p)) /\\ installed {name}_code f q /\\\n  \
-         q + {name}_size < WORD /\\ meets f (q + {name}_size) n {other_m} {other} ==>\n  \
-         meets f q (n + 96) {name}_writes {name}_spec\nproof\n  intro; unfold [{name}_writes_def]\n  \
-         apply func_meets \"f\" \"q\" \"n\" \"n + 96\" \"{name}_code\" \"{perms}\" \"{name}_slices\" \"{reg}\" \
-         \"{other_m}\" \"{name}_spec\" \"{other}\"\n  \
-         {{ simp }}\n  {{ assumption }}\n  {{ apply {name}_layout }}\n  {{ simp [{name}_scalars] }}\n  \
-         {{ apply {name}_live }}\n  {{ assumption }}\n  {{ rewrite [{name}_sized]; assumption }}\n  \
-         {{ rewrite [{name}_sized]; assumption }}\n  {{\n{}    \
-         exists \"({name}_prog {})\" \"{}\"\n    conjs\n    \
-         {{ apply {name}_compiled }}\n    {{ apply {name}_checked }}\n    {{ apply {name}_fits }}\n    \
-         {{ apply {name}_linked }}\n    \
-         {{ apply {name}_good >> assumption | simp [lens_def, UPDATE_def] | {{ {weak} }} }}\n    {{ {} }} }}\nqed",
-        o.script, o.actual, o.contents, o.views
-    ));
     Ok(out)
 }
 
-fn chain(writes: &[String], i: usize) -> String {
-    match &writes[i..] {
-        [one] => one.clone(),
-        _ => format!("(pickm {} {})", writes[i], chain(writes, i + 1)),
-    }
-}
-
-fn picked(writes: &[String], k: usize, start: &str, agree: &str) -> String {
-    let w = &writes[k];
-    let mut out = format!("have p0 \"{} {start} q\" {{ assumption }}\n    ", chain(writes, 0));
-    let mut cur = start.to_string();
-    for i in 0..k {
-        let c = k - 1 - i;
-        let proof = if i == 0 { format!("have t \"{start} 7 = {k}\" {{ assumption }}; simp [t]") } else { "simp [update_at]".to_string() };
-        out += &format!(
-            "have k{i} \"{cur} 7 = {c} + 1\" {{ {proof} }}\n    \
-             have p{} \"{} (UPDATE {cur} 7 {c}) q\" {{ apply pickm_skip \"{}\" \"{}\" \"{cur}\" \"q\" \"{c}\" >> assumption }}\n    ",
-            i + 1,
-            chain(writes, i + 1),
-            writes[i],
-            chain(writes, i + 1)
-        );
-        cur = format!("(UPDATE {cur} 7 {c})");
-    }
-    if k + 1 < writes.len() {
-        let proof = if k == 0 { format!("assumption") } else { "simp [update_at]".to_string() };
-        out += &format!(
-            "have z \"{cur} 7 = 0\" {{ {proof} }}\n    \
-             have pw \"{w} {cur} q\" {{ apply pickm_stop \"{w}\" \"{}\" \"{cur}\" \"q\" >> assumption }}\n    ",
-            chain(writes, k + 1)
-        );
-    }
-    if agree == "none" {
-        return out + &format!("note n {}_reads_only \"{cur}\" \"q\"; absurd", w.trim_end_matches("_writes"));
-    }
-    let extra = if agree.is_empty() { "" } else { ", e" };
-    out += &format!(
-        "have wg \"{w} g q\" {{ apply {w}_low \"{cur}\" \"g\" \"q\" {{ intro; have ne \"~(7 = j)\" {{ arith }}; {agree}simp [UPDATE_def, ne{}] }} {{ assumption }} }}\n    ",
-        extra
-    );
-    out
-}
-
-fn call_lemma(label: &str, name: &str, other: &str, other_m: &str, all_writes: &[String], writer: bool, nothing: &str, perms: &str, site: &Site) -> String {
-    let callee = &site.callee;
-    let call_def = callee.trim_end_matches("_spec").to_string() + "_call_def";
-    let post = format!(
-        "(\\v h1. (!q. U q /\\ ~{other_m} g0 q ==> h1 q = h q) ==> ?a1. Q v a1 /\\ matches {perms} l a1 b h1)"
-    );
-    let (bound, at, goal) = match site.pick {
-        Some(_) => ("7", format!("{label}_at"), callee.clone()),
-        None => ("8", label.to_string(), other.to_string()),
-    };
-    let mut pre = String::new();
-    let mut rules = vec![];
-    let mut move_fact = |out: &mut String, j: usize, from: usize, value: String| {
-        *out += &format!(
-            "  have m{j} \"g {j} = {value}\"\n    {{ have t \"g {j} = (r:num -> num) ({} {j})\" {{ apply map; simp }}\n      \
-             have e \"{} {j} = {from}\" {{ simp [UPDATE_def] }}\n      \
-             have v \"r {from} = {value}\" {{ assumption }}\n      rewrite [t, e, v] }}\n",
-            site.map, site.map
-        );
-        rules.push(format!("m{j}"));
-    };
-    let mut witnesses = vec![];
-    for (j, from) in &site.slices {
-        pre += &format!(
-            "  have \"{name}_slices {from}\" {{ simp [{name}_slices_def] }}\n  \
-             have \"readable {perms} {from}\" {{ simp [readable_def, UPDATE_def] }}\n  \
-             note c{j} agree_slice \"{name}_slices\" \"r\" \"s\" \"l\" \"b\" \"{from}\"\n  \
-             have n{j} \"{from} + 1 = {}\" {{ simp }}\n  unfold_at c{j} [n{j}]\n",
-            from + 1
-        );
-        move_fact(&mut pre, *j, *from, format!("b {from}"));
-        move_fact(&mut pre, j + 1, from + 1, format!("l {from}"));
-        witnesses.push(format!("\"(a:num -> num -> num) {from}\""));
-    }
-    for (j, from) in &site.numbers {
-        pre += &format!(
-            "  have \"scalar {name}_slices {from}\" {{ simp [{name}_scalars] }}\n  \
-             note c{j} agree_var \"{name}_slices\" \"r\" \"s\" \"l\" \"b\" \"{from}\"\n"
-        );
-        move_fact(&mut pre, *j, *from, format!("s {from}"));
-    }
-    let mut reads = String::new();
-    for (_, from) in &site.slices {
-        reads += &format!(
-            "  have \"reads U h (b {from}) (l {from}) (a {from})\" {{ apply views_reads \"U\" \"V\" \"b\" \"l\" \"h\" \"{perms}\" \"a\" \"{from}\" >> assumption }}\n"
-        );
-    }
-    if let Some((uj, u)) = site.unique {
-        for (j, from) in &site.slices {
-            if *j != uj {
-                reads += &format!(
-                    "  have \"!i j. i < l {u} ==> j < l {from} ==> ~(b {u} + i = b {from} + j)\" {{ apply views_apart \"U\" \"V\" \"b\" \"l\" \"h\" \"{perms}\" \"a\" \"{u}\" \"{from}\" >> {{ assumption | simp [readable_def, UPDATE_def] }} }}\n"
-                );
-            }
-        }
-    }
-    let range = |n: usize, from: usize, lead: String| {
-        format!(
-            "{lead}have o \"owned (UPDATE (\\y. Dead) {n} Unique) (lens g) g q\" {{ have t \"{w} g q\" {{ assumption }}; unfold_at t [{w}_def]; {}assumption }}\n    \
-             note t owned_one \"{n}\" \"g\" \"q\"\n    \
-             have u \"g {n} <= q /\\ q < g {n} + g ({n} + 1)\" {{ apply t; assumption }}\n    \
-             have e \"{n} + 1 = {}\" {{ simp }}\n    \
-             have rg \"b {from} <= q /\\ q < b {from} + l {from}\" {{ simp_at u [e, {}]; split >> arith }}\n    ",
-            site.drops,
-            n + 1,
-            rules.join(", "),
-            w = site.writes
-        )
-    };
-    let (writes, finish) = match site.unique {
-        Some((n, from)) => (
-            format!(
-                "  have \"!i. i < l {from} ==> V (b {from} + i)\" {{ apply views_writes \"U\" \"V\" \"b\" \"l\" \"h\" \"{perms}\" \"a\" \"{from}\" >> assumption | simp [UPDATE_def] }}\n"
-            ),
-            format!(
-                "{{ apply site_call_unique \"a\" \"V\" {{ assumption }} {{ assumption }} {{ simp [UPDATE_def] }}\n      \
-                 {{ intro1; intro1\n    {}assumption }} }}",
-                range(n, from, match site.pick {
-                    Some((k, _)) => picked(all_writes, k, "g0", "have e \"(g0:num -> num) j = g j\" { apply ag0; arith }; "),
-                    None => String::new(),
-                })
-            ),
-        ),
-        None => (String::new(), format!("{{ apply site_call_shared \"a\" \"V\" {{ assumption }} {{ assumption }} {{ {} }} }}", match (site.pick, writer) {
-            (Some((k, _)), true) => format!("intro1; intro\n    {}", picked(all_writes, k, "g0", "none")),
-            _ => nothing.to_string(),
-        })),
-    };
-    let (more, ag0) = match (site.pick, site.unique) {
-        (Some((k, _)), None) if writer => (format!(" /\\ g0 7 = {k}"), ""),
-        (Some((k, _)), Some(_)) => (
-            format!(" /\\ g0 7 = {k} /\\ (!j. j < 7 ==> g0 j = g j)"),
-            "  have ag0 \"!j. j < 7 ==> (g0:num -> num) j = g j\" { assumption }\n",
-        ),
-        _ => (String::new(), ""),
-    };
-    let mut out = format!(
-        "theorem {at}: !U V r s l a b h Q g g0. agree {name}_slices r s l b /\\ views U V b l h {perms} a /\\\n  \
-         ({}){more} /\\ (!j. j < {bound} ==> g j = r ({} j)) ==>\n  {goal} U V g h {post}\nproof\n  intro\n  \
-         have map \"!j. j < {bound} ==> g j = (r:num -> num) ({} j)\" {{ assumption }}\n{ag0}{pre}{reads}{writes}  \
-         have zc \"{}\" {{ assumption }}\n  unfold_at zc [{call_def}]\n  \
-         unfold [{callee}_def, {call_def}]; rewrite [{}]\n  exists {}\n  conjs >> assumption | {finish}\nqed",
-        site.z,
-        site.map,
-        site.map,
-        site.call,
-        rules.join(", "),
-        witnesses.join(" ")
-    );
-    let g7 = |k: usize, to: usize| {
-        format!(
-            "have \"scalar {name}_slices {to}\" {{ simp [{name}_scalars] }}\n    \
-             note c7 agree_var \"{name}_slices\" \"r\" \"s\" \"l\" \"b\" \"{to}\"\n    \
-             have g7 \"g 7 = {k}\"\n    {{ have t \"g 7 = (r:num -> num) ({m} 7)\" {{ apply map; simp }}\n      \
-             have e \"{m} 7 = {to}\" {{ simp [UPDATE_def] }}\n      \
-             have v \"r {to} = s {to}\" {{ assumption }}\n      have w7 \"s {to} = {k}\" {{ meson }}\n      \
-             rewrite [t, e, v, w7] }}\n    ",
-            m = site.map
-        )
-    };
-    let own_body = match site.unique {
-        Some((n, from)) => format!(
-            "  intro\n  have map \"!j. j < 8 ==> g j = (r:num -> num) ({} j)\" {{ assumption }}\n{pre}  \
-             have w \"{} g q\" {{ assumption }}\n    {}\
-             apply owned_take \"{perms}\" \"l\" \"b\" \"{from}\" \"q\" {{ simp [UPDATE_def] }} {{ arith }} {{ arith }}\n",
-            site.map,
-            other_m,
-            range(n, from, match site.pick {
-                Some((k, to)) => g7(k, to) + &picked(all_writes, k, "g", ""),
-                None => String::new(),
-            })
-        ),
-        None if writer && site.pick.is_some() => {
-            let (k, to) = site.pick.unwrap_or_default();
-            format!(
-                "  intro\n  have map \"!j. j < 8 ==> g j = (r:num -> num) ({} j)\" {{ assumption }}\n    {}{}\n",
-                site.map,
-                g7(k, to),
-                picked(all_writes, k, "g", "none")
-            )
-        }
-        None => format!(
-            "  intro\n  have no \"!q. ~{other_m} g q\" {{ {nothing} }}\n  note n no \"q\"; absurd\n"
-        ),
-    };
-    let own = format!(
-        "\n\ntheorem {label}_own: !r s l a b g q Q. agree {name}_slices r s l b /\\ ({}) /\\ (!j. j < 8 ==> g j = r ({} j)) /\\ {other_m} g q ==>\n  \
-         owned {perms} l b q\nproof\n{own_body}qed",
-        site.z,
-        site.map
-    );
-    if let Some((k, to)) = site.pick {
-        out += &format!(
-            "\n\ntheorem {label}: !U V r s l a b h Q g. agree {name}_slices r s l b /\\ views U V b l h {perms} a /\\\n  \
-             ({}) /\\ (!j. j < 8 ==> g j = r ({} j)) ==>\n  {other} U V g h {}\nproof\n  intro\n  \
-             have map \"!j. j < 8 ==> g j = (r:num -> num) ({} j)\" {{ assumption }}\n  \
-             have \"scalar {name}_slices {to}\" {{ simp [{name}_scalars] }}\n  \
-             note c7 agree_var \"{name}_slices\" \"r\" \"s\" \"l\" \"b\" \"{to}\"\n  \
-             have g7 \"g 7 = {k}\"\n    {{ have t \"g 7 = (r:num -> num) ({} 7)\" {{ apply map; simp }}\n      \
-             have e \"{} 7 = {to}\" {{ simp [UPDATE_def] }}\n      \
-             have v \"r {to} = s {to}\" {{ assumption }}\n      have w \"s {to} = {k}\" {{ assumption }}\n      \
-             rewrite [t, e, v, w] }}\n  \
-             unfold [pick_def]; rewrite [g7]; simp [update_at]\n  \
-             apply {label}_at \"U\" \"V\" \"r\" \"s\" \"l\" \"a\" \"b\" >> assumption | \
-             {{ intro; have ne \"~(j = 7)\" {{ arith }}; \
-             have e \"g j = (r:num -> num) ({} j)\" {{ apply map; arith }}; simp [UPDATE_def, ne, e] }}\nqed",
-            site.z, site.map, post.replace("g0", "g"), site.map, site.map, site.map, site.map
-        );
-    } else {
-        out = out.replace(&format!("theorem {at}: !U V r s l a b h Q g g0."), &format!("theorem {at}: !U V r s l a b h Q g."))
-            .replace(" g0 q ==>", " g q ==>");
-    }
-    out + &own
-}
-
+#[derive(Clone)]
 struct Node {
     module: String,
     spec: String,
+    area: usize,
+    deep: usize,
+    cyc: bool,
+    ev: bool,
+    conv: Option<String>,
     kids: Vec<Node>,
+}
+
+fn conv_of(spec: &str) -> (&str, Option<String>) {
+    match spec.split_once('#') {
+        Some((s, c)) => (s, Some(format!("({})", c.replace('{', "(").replace('}', ")").replace(';', ",")))),
+        None => (spec, None),
+    }
+}
+
+fn area_of(spec: &str) -> (String, usize, usize, bool, bool) {
+    let (spec, ev) = match spec.strip_suffix('!') {
+        Some(s) => (s, true),
+        None => (spec, false),
+    };
+    let (spec, cyc) = match spec.strip_suffix('@') {
+        Some(s) => (s, true),
+        None => (spec, false),
+    };
+    let (spec, deep) = match spec.split_once('*') {
+        Some((s, d)) => (s, d.parse().unwrap_or(0)),
+        None => (spec, 0),
+    };
+    match spec.split_once('+') {
+        Some((s, a)) => (s.to_string(), a.parse().unwrap_or(0), deep, cyc, ev),
+        None => (spec.to_string(), 0, deep, cyc, ev),
+    }
 }
 
 fn tree_parse(text: &str) -> Res<(Node, &str)> {
     let end = text.find(['(', ',', ')']).unwrap_or(text.len());
     let (head, mut rest) = text.split_at(end);
     let (module, spec) = head.trim().split_once(':').ok_or_else(|| format!("{head} should look like module:interface"))?;
-    let mut node = Node { module: module.into(), spec: spec.into(), kids: vec![] };
+    let (spec, conv) = conv_of(spec);
+    let (spec, area, deep, cyc, ev) = area_of(spec);
+    let mut node = Node { module: module.into(), spec, area, deep, cyc, ev, conv, kids: vec![] };
     if let Some(inner) = rest.strip_prefix('(') {
         rest = inner;
         loop {
@@ -1190,11 +1547,14 @@ fn tree(parts: &[&str]) -> Res<Node> {
     for p in parts.iter().rev() {
         let (module, spec) = p.split_once(':').ok_or_else(|| format!("{p} should look like module:interface"))?;
         let kids = nodes.drain(..).collect();
-        nodes.push(Node { module: module.into(), spec: spec.into(), kids });
+        let (spec, conv) = conv_of(spec);
+        let (spec, area, deep, cyc, ev) = area_of(spec);
+        nodes.push(Node { module: module.into(), spec, area, deep, cyc, ev, conv, kids });
     }
     nodes.pop().ok_or_else(|| "there is nothing to link".into())
 }
 
+#[derive(Clone)]
 struct Layout {
     label: String,
     code: String,
@@ -1204,13 +1564,22 @@ struct Layout {
     proof: String,
     modules: Vec<String>,
     sels: usize,
+    backs: Vec<String>,
 }
 
 impl Layout {
     fn size(node: &Node) -> String {
         let mut parts = vec![format!("{}_size", node.module)];
+        if node.deep > 0 || node.cyc {
+            for k in &node.kids {
+                parts.extend(["12".to_string(), Layout::size(k)]);
+            }
+            parts.push("4".into());
+            return parts.join(" + ");
+        }
         match node.kids.len() {
             0 => {}
+            1 if node.ev => parts.push(Layout::size(&node.kids[0])),
             1 => parts.extend(["4".to_string(), Layout::size(&node.kids[0])]),
             n => {
                 for (i, k) in node.kids.iter().enumerate() {
@@ -1231,7 +1600,294 @@ impl Layout {
         at
     }
 
+    fn selector(&mut self, kid: &Node) -> (String, String) {
+        let code = self.code.clone();
+        let k = self.sels;
+        self.sels += 1;
+        let label = self.label.clone();
+        let sz = Layout::size(kid);
+        self.defs += &format!(
+            "define {label}_c{k} = Cons (Cbz 7 12) (Cons (Subi 7 7 1) (Cons (Branch (4 + ({sz}))) Nil));\n\n\
+             compute {label}_s{k} = assemble {label}_c{k} [{label}_c{k}_def, {}split_word_def];\n\n\
+             theorem {label}_s{k}_bytes: blen {label}_s{k} = 12\nproof simp [{label}_s{k}_def] qed\n\n\
+             theorem {label}_s{k}_installed: !mem p. aligned p /\\ loaded {label}_s{k} mem p ==> \
+             installed {label}_c{k} (fetch mem) p\nproof\n  unfold [{label}_s{k}_def, {label}_c{k}_def, {}]\n  \
+             repeat {{\n    {}\n  }}\n  intro; apply load_nil >> assumption\nqed\n\n",
+            size_defs(kid),
+            size_defs(kid).trim_end_matches(", "),
+            crate::lower::DECODE
+        );
+        let at = self.put(format!("{label}_s{k}"), "12");
+        self.proof += &format!(
+            "  have \"installed {label}_c{k} {code} ({at})\"\n    \
+             {{ apply installed_within {{ apply {label}_s{k}_installed >> assumption }} {{ arith }} {{ simp [{label}_c{k}_def]; arith }} }}\n  \
+             have \"installed (Cons (Cbz 7 12) (Cons (Subi 7 7 1) (Cons (Branch (4 + ({sz}))) Nil))) {code} ({at})\"\n    \
+             {{ have t \"installed {label}_c{k} {code} ({at})\" {{ assumption }}; unfold_at t [{label}_c{k}_def]; assumption }}\n  \
+             have \"aligned ({at} + 4)\" {{ apply aligned_next; assumption }}\n  \
+             have \"aligned ({at} + 4 + 4)\" {{ apply aligned_next; assumption }}\n  \
+             have \"aligned ({at} + 12)\" {{ have e \"{at} + 12 = {at} + 4 + 4 + 4\" {{ arith }}; rewrite [e]; apply aligned_next; assumption }}\n"
+        );
+        (at, sz)
+    }
+
+    fn lay_cyc(&mut self, node: &Node, root_at: &str, root: &Node, var: &str, level: usize) -> Res<(String, usize, String, (String, usize))> {
+        let m = node.module.clone();
+        if !self.modules.contains(&m) {
+            self.modules.push(m.clone());
+        }
+        let code = self.code.clone();
+        let at = self.put(format!("{m}_machine"), &format!("{m}_size"));
+        self.proof += &format!(
+            "  have \"installed {m}_code {code} ({at})\"\n    \
+             {{ apply installed_within {{ apply {m}_installed >> assumption }} {{ arith }} {{ rewrite [{m}_sized]; arith }} }}\n  \
+             have \"aligned ({at} + {m}_size)\" {{ note t aligned_size \"{m}_code\" \"{at}\"; unfold_at t [{m}_sized]; assumption }}\n"
+        );
+        let (me, top) = (format!("pel_{}", node.spec), format!("pel_{}", root.spec));
+        let v = format!("e{level}");
+        let mut sels = vec![];
+        let mut low: (String, usize) = ("0".into(), 0);
+        let mut extra = 0;
+        let mut snippets: Vec<Option<(String, String)>> = vec![];
+        for kid in &node.kids {
+            let (sel_at, sz) = self.selector(kid);
+            let kid_at = self.pos.clone();
+            if kid.cyc {
+                let (snippet, frame, fr, floor) = self.lay_cyc(kid, root_at, root, &v, level + 1)?;
+                if floor.1 > low.1 {
+                    low = floor;
+                }
+                extra = extra.max(frame);
+                snippets.push(Some((snippet, fr)));
+                sels.push((sel_at, sz, kid_at, format!("pel_{}_writes", kid.spec), format!("(pel_{}_specd {v})", kid.spec), String::new()));
+                continue;
+            }
+            let got = self.lay_low(kid)?;
+            if got.1 > low.1 {
+                low = got.clone();
+            }
+            snippets.push(None);
+            sels.push((sel_at, sz, kid_at, format!("pel_{}_writes", kid.spec), format!("pel_{}_spec", kid.spec), got.0));
+        }
+        let np = match extra {
+            0 => "n".to_string(),
+            e => format!("(n + {e})"),
+        };
+        let span = self.pos.strip_prefix(&format!("{root_at} + ")).ok_or("link: a position that does not follow its caller")?.to_string();
+        let n = self.backs.len();
+        let back = format!("{}_b{n}", self.label);
+        self.backs.push(back.clone());
+        self.defs += &format!(
+            "evaluate {back}_code {back}_made = Cons (Branch (BACK ({span}))) Nil [{}back_diff, WORD_def];\n\n\
+             compute {back} = assemble {back}_code [{back}_code_def, split_word_def];\n\n\
+             theorem {back}_len: blen {back} = 4\nproof simp [{back}_def] qed\n\n\
+             theorem {back}_installed: !mem p. aligned p /\\ loaded {back} mem p ==> \
+             installed (Cons (Branch (BACK ({span}))) Nil) (fetch mem) p\nproof\n  rewrite [{back}_made]\n  \
+             unfold [{back}_def, {back}_code_def]\n  repeat {{\n    {}\n  }}\n  intro; apply load_nil >> assumption\nqed\n\n",
+            size_defs(root),
+            crate::lower::DECODE
+        );
+        let stub = self.put(back.clone(), "4");
+        self.proof += &format!(
+            "  have \"installed (Cons (Branch (BACK ({span}))) Nil) {code} ({stub})\"\n    \
+             {{ apply installed_within {{ apply {back}_installed >> assumption }} {{ arith }} {{ simp; arith }} }}\n  \
+             have \"aligned ({stub} + 4)\" {{ apply aligned_next; assumption }}\n  \
+             have bk{n} \"{stub} = {root_at} + ({span})\" {{ arith }}\n  \
+             have \"installed (Cons (Branch (BACK ({span}))) Nil) {code} ({root_at} + ({span}))\"\n    \
+             {{ assumption | {{ have t \"installed (Cons (Branch (BACK ({span}))) Nil) {code} ({stub})\" {{ assumption }}; unfold_at t [bk{n}]; assumption }} }}\n"
+        );
+        let own = match node.area {
+            0 => "96".to_string(),
+            a => format!("96 + {a}"),
+        };
+        let fr = match extra {
+            0 => own.clone(),
+            e => format!("{e} + {own}"),
+        };
+        let frame = extra + 96 + node.area;
+        let mut step = String::new();
+        for ((_, _, kid_at, kw, kspec, dk), snippet) in sels.iter().zip(&snippets) {
+            if let Some((text, kfr)) = snippet {
+                let grows = kspec.trim_start_matches('(').trim_end_matches(&format!(" {v})"));
+                step += text;
+                step += &format!(
+                    "          have \"meets {code} ({kid_at}) {np} {kw} {kspec}\"\n            \
+                     {{ assumption | {{ apply meets_deeper \"{code}\" \"{kid_at}\" \"n + {kfr}\" >> {{ assumption | arith | apply {grows}_grows }} }} }}\n"
+                );
+                continue;
+            }
+            step += &format!(
+                "          have \"meets {code} ({kid_at}) {np} {kw} {kspec}\"\n            \
+                 {{ apply meets_deeper \"{code}\" \"{kid_at}\" \"{dk}\" >> {{ assumption | arith | apply {kspec}_grows }} }}\n"
+            );
+        }
+        step += &format!(
+            "          have \"meets {code} ({stub}) n {top}_writes ({top}_specd {v})\"\n            \
+             {{ {{ rewrite [bk{n}]; apply stub_back >> {{ assumption | arith }} }} | {{ apply stub_back >> {{ assumption | arith }} }} }}\n"
+        );
+        if extra > 0 {
+            step += &format!(
+                "          have \"meets {code} ({stub}) {np} {top}_writes ({top}_specd {v})\"\n            \
+                 {{ apply meets_deeper \"{code}\" \"{stub}\" \"n\" >> {{ assumption | arith | apply {top}_specd_grows }} }}\n"
+            );
+        }
+        let (mut ym, mut y, mut y_at) = (format!("{top}_writes"), format!("({top}_specd {v})"), stub.clone());
+        for (sel_at, sz, kid_at, kw, kspec, _) in sels.iter().rev() {
+            step += &format!(
+                "          have \"meets {code} ({sel_at} + 12 + ({sz})) {np} {ym} {y}\"\n            \
+                 {{ assumption | {{ have e0 \"{sel_at} + 12 + ({sz}) = {y_at}\" {{ arith }}; rewrite [e0]; assumption }} }}\n          \
+                 have \"meets {code} ({sel_at} + 12) {np} {kw} {kspec}\" {{ assumption | {{ have e0 \"{sel_at} + 12 = {kid_at}\" {{ arith }}; rewrite [e0]; assumption }} }}\n          \
+                 have \"meets {code} ({sel_at}) {np} (pickm {kw} {ym}) (pick {kspec} {y})\"\n            \
+                 {{ have t \"selector ({sz}) {code} ({sel_at})\" {{ unfold [selector_def]; assumption }}\n              \
+                 apply pick_meets \"{code}\" \"{sel_at}\" \"{sz}\" >> assumption | arith }}\n"
+            );
+            y = format!("(pick {kspec} {y})");
+            ym = format!("(pickm {kw} {ym})");
+            y_at = sel_at.clone();
+        }
+        let _ = (&ym, &y, &y_at);
+        let snippet = format!(
+            "    have \"meets {code} ({at}) (n + {fr}) {me}_writes ({me}_specd {var})\"\n      \
+             {{ apply meets_kid \"{code}\" \"{root_at}\" \"{at}\" \"n\" \"n + {fr}\" \"{top}_writes\" \"{top}_specd\" \"{me}_writes\" \"{me}_specd\"\n        \
+             {{ apply {me}_never }}\n        \
+             {{ apply {top}_shrinks }}\n        \
+             {{ intro_as \"{v}\"; intro\n{step}          \
+             rewrite [arith_suc_add]; apply {me}_contract >> {{ assumption | arith }} }}\n        \
+             {{ assumption }} }}\n"
+        );
+        Ok((snippet, frame, fr, low))
+    }
+
     fn lay(&mut self, node: &Node) -> Res<(String, usize)> {
+        let at = self.pos.clone();
+        let got = self.lay_meets(node)?;
+        if node.deep > 0 {
+            self.proof += &format!(
+                "  have \"meets2 (arm {c}) arm_std ({d}) pel_{s}_writes quiet (lift_z pel_{s}_spec) ({at})\" {{ apply lift2; assumption }}\n",
+                c = self.code,
+                d = got.0,
+                s = node.spec
+            );
+        }
+        Ok(got)
+    }
+
+    fn need(&self, node: &Node) -> Res<usize> {
+        if !node.ev {
+            return Ok(self.clone().lay(node)?.1);
+        }
+        let mut d = 0;
+        for k in &node.kids {
+            d = d.max(self.need(k)?);
+        }
+        Ok(if node.kids.is_empty() { 0 } else { d + 96 + node.area })
+    }
+
+    fn lay_ev(&mut self, node: &Node, want: usize) -> Res<(String, String)> {
+        let code = self.code.clone();
+        let cv = "tlog (sys_conv lo hi m0)";
+        let w = format!("pel_{}_writes", node.spec);
+        let s = format!("pel_{}_spec", node.spec);
+        let at = self.pos.clone();
+        if !node.ev {
+            let (d, n) = self.lay(node)?;
+            if n < want {
+                self.proof += &format!("  have \"meets2 (arm {code}) arm_std {want} {w} quiet (lift_z {s}) ({at})\" {{ apply deeper2 \"{code}\" \"{at}\" \"{d}\" >> {{ assumption | arith | apply {s}_grows }} }}\n");
+            } else if d != want.to_string() {
+                self.proof += &format!("  have \"meets2 (arm {code}) arm_std {want} {w} quiet (lift_z {s}) ({at})\" {{ have k \"meets2 (arm {code}) arm_std ({d}) {w} quiet (lift_z {s}) ({at})\" {{ assumption }}; have e \"{d} = {want}\" {{ arith }}; unfold_at k [e]; assumption }}\n");
+            }
+            let z = format!("(liftq {s})");
+            self.proof += &format!("  have \"meets2 {cv} {want} {w} anyl {z} ({at})\" {{ apply tlog_lift; apply low2; assumption }}\n");
+            return Ok((w, z));
+        }
+        let m = node.module.clone();
+        if !self.modules.contains(&m) {
+            self.modules.push(m.clone());
+        }
+        let at = self.put(format!("{m}_machine"), &format!("{m}_size"));
+        self.proof += &format!("  have \"aligned ({at} + {m}_size)\" {{ note t aligned_size \"{m}_code\" \"{at}\"; unfold_at t [{m}_sized]; assumption }}\n");
+        let d = match node.kids.is_empty() {
+            true => want.to_string(),
+            false => {
+                let below = want.checked_sub(96 + node.area).ok_or("the depth of a call is too small")?;
+                self.block_ev(&node.kids, below)?;
+                match node.area {
+                    0 => format!("{below} + 96"),
+                    a => format!("{below} + 96 + {a}"),
+                }
+            }
+        };
+        let al = format!("pel_{}_allowed", node.spec);
+        let same = match d == want.to_string() {
+            true => String::new(),
+            false => format!("have e \"{d} = {want}\" {{ arith }}; unfold_at k [e]; "),
+        };
+        self.proof += &format!(
+            "  have \"meets2 {cv} {want} {w} {al} {s} ({at})\" {{ have k \"meets2 {cv} ({d}) {w} {al} {s} ({at})\" {{ apply {m}_accepted >> {{ assumption | arith }} }}; {same}assumption }}\n  \
+             have \"meets2 {cv} {want} {w} anyl {s} ({at})\" {{ apply meets2_anyl \"tlog\" \"sys_conv lo hi m0\" \"{want}\" \"{w}\" \"{al}\"; assumption }}\n"
+        );
+        Ok((w, s))
+    }
+
+    fn log(z: &str) -> String {
+        if let Some(rest) = z.strip_prefix("(pick2 ") {
+            let inner = &rest[..rest.len() - 1];
+            let mut depth = 0;
+            let cut = inner
+                .char_indices()
+                .find(|(_, c)| {
+                    match c {
+                        '(' => depth += 1,
+                        ')' => depth -= 1,
+                        _ => {}
+                    }
+                    *c == ' ' && depth == 0
+                })
+                .map_or(inner.len(), |(i, _)| i);
+            return format!("{{ apply pick2_log {} {} }}", Layout::log(&inner[..cut]), Layout::log(inner[cut..].trim()));
+        }
+        if z.starts_with("(liftq ") {
+            return "{ apply liftq_log }".into();
+        }
+        format!("{{ apply {z}_log }}")
+    }
+
+    fn block_ev(&mut self, kids: &[Node], want: usize) -> Res<(String, String)> {
+        let cv = "tlog (sys_conv lo hi m0)";
+        match kids {
+            [] => Err("no callee".into()),
+            [k] => self.lay_ev(k, want),
+            [k, rest @ ..] => {
+                let (at, sz) = self.selector(k);
+                let code = self.code.clone();
+                let (m1, z1) = self.lay_ev(k, want)?;
+                let next = self.pos.clone();
+                let (m2, z2) = self.block_ev(rest, want)?;
+                let (m, z) = (format!("(pickm {m1} {m2})"), format!("(pick2 {z1} {z2})"));
+                self.proof += &format!(
+                    "  have \"selector ({sz}) {code} ({at})\" {{ unfold [selector_def]; assumption }}\n  \
+                     have \"meets2 {cv} {want} {m2} anyl {z2} ({at} + 12 + ({sz}))\" {{ have k \"meets2 {cv} {want} {m2} anyl {z2} ({next})\" {{ assumption }}; have e \"{next} = {at} + 12 + ({sz})\" {{ arith }}; unfold_at k [e]; assumption }}\n  \
+                     have \"meets2 {cv} {want} {m} anyl {z} ({at})\" {{ apply tlog_pick \"lo\" \"hi\" \"m0\" \"{at}\" \"{sz}\" >> {{ assumption | arith | {} | {} }} }}\n",
+                    Layout::log(&z1),
+                    Layout::log(&z2)
+                );
+                Ok((m, z))
+            }
+        }
+    }
+
+    fn lay_low(&mut self, node: &Node) -> Res<(String, usize)> {
+        let at = self.pos.clone();
+        let got = self.lay(node)?;
+        self.proof += &format!(
+            "  have \"meets {c} ({at}) ({d}) pel_{s}_writes pel_{s}_spec\" {{ apply low2; assumption }}\n",
+            c = self.code,
+            d = got.0,
+            s = node.spec
+        );
+        Ok(got)
+    }
+
+    fn lay_meets(&mut self, node: &Node) -> Res<(String, usize)> {
         let m = node.module.clone();
         if !self.modules.contains(&m) {
             self.modules.push(m.clone());
@@ -1244,15 +1900,149 @@ impl Layout {
              have \"aligned ({at} + {m}_size)\" {{ note t aligned_size \"{m}_code\" \"{at}\"; unfold_at t [{m}_sized]; assumption }}\n"
         );
         let spec = format!("pel_{}_writes pel_{}_spec", node.spec, node.spec);
-        if node.kids.is_empty() {
+        if node.kids.iter().any(|k| k.conv.is_some()) && (node.kids.len() > 1 || node.deep > 0 || node.cyc) {
+            return Err(format!("{} calls a function with a convention of its own; it must be the only callee, outside a recursion, for now", node.spec));
+        }
+        if let Some(c) = &node.conv {
+            if !node.kids.is_empty() || node.deep > 0 || node.cyc {
+                return Err(format!("{} keeps a convention of its own and so may call no other, for now", node.spec));
+            }
             self.proof += &format!(
-                "  have \"meets {code} ({at}) 0 {spec}\" {{ apply {m}_contract {{ assumption }} {{ arith }} }}\n"
+                "  have \"meets2 (arm {code}) {c} 0 pel_{s}_writes quiet (lift_z pel_{s}_spec) ({at})\" {{ apply {m}_accepted >> {{ assumption | arith }} }}\n",
+                s = node.spec
             );
             return Ok(("0".into(), 0));
         }
-        let entry = self.pos.clone();
+        if node.deep > 0 {
+            let me = format!("pel_{}", node.spec);
+            let (total, deep) = (96 + node.area, node.deep);
+            let mut sels = vec![];
+            let mut low: (String, usize) = ("0".into(), 0);
+            let mut extra = 0;
+            let mut snippets: Vec<Option<(String, String)>> = vec![];
+            for kid in &node.kids {
+                let (sel_at, sz) = self.selector(kid);
+                let kid_at = self.pos.clone();
+                if kid.cyc {
+                    let (snippet, frame, fr, floor) = self.lay_cyc(kid, &at, node, "d", 1)?;
+                    if floor.1 > low.1 {
+                        low = floor;
+                    }
+                    extra = extra.max(frame);
+                    snippets.push(Some((snippet, fr)));
+                    sels.push((sel_at, sz, kid_at, format!("pel_{}_writes", kid.spec), format!("(pel_{}_specd d)", kid.spec), String::new()));
+                    continue;
+                }
+                let got = self.lay_low(kid)?;
+                if got.1 > low.1 {
+                    low = got.clone();
+                }
+                snippets.push(None);
+                sels.push((sel_at, sz, kid_at, format!("pel_{}_writes", kid.spec), format!("pel_{}_spec", kid.spec), got.0));
+            }
+            let np = match extra {
+                0 => "n".to_string(),
+                e => format!("(n + {e})"),
+            };
+            let mut span = vec![format!("{m}_size")];
+            for k in &node.kids {
+                span.extend(["12".to_string(), Layout::size(k)]);
+            }
+            let span = span.join(" + ");
+            let n = self.backs.len();
+            let back = format!("{}_b{n}", self.label);
+            self.backs.push(back.clone());
+            self.defs += &format!(
+                "evaluate {back}_code {back}_made = Cons (Branch (BACK ({span}))) Nil [{}back_diff, WORD_def];\n\n\
+                 compute {back} = assemble {back}_code [{back}_code_def, split_word_def];\n\n\
+                 theorem {back}_len: blen {back} = 4\nproof simp [{back}_def] qed\n\n\
+                 theorem {back}_installed: !mem p. aligned p /\\ loaded {back} mem p ==> \
+                 installed (Cons (Branch (BACK ({span}))) Nil) (fetch mem) p\nproof\n  rewrite [{back}_made]\n  \
+                 unfold [{back}_def, {back}_code_def]\n  repeat {{\n    {}\n  }}\n  intro; apply load_nil >> assumption\nqed\n\n",
+                size_defs(node),
+                crate::lower::DECODE
+            );
+            let stub = self.put(back.clone(), "4");
+            let mut inner = String::new();
+            for ((_, _, kid_at, kw, kspec, dk), snippet) in sels.iter().zip(&snippets) {
+                if let Some((text, frame)) = snippet {
+                    let grows = kspec.trim_start_matches('(').trim_end_matches(" d)");
+                    inner += text;
+                    inner += &format!(
+                        "    have \"meets {code} ({kid_at}) {np} {kw} {kspec}\"\n      \
+                         {{ assumption | {{ apply meets_deeper \"{code}\" \"{kid_at}\" \"n + {frame}\" >> {{ assumption | arith | apply {grows}_grows }} }} }}\n"
+                    );
+                    continue;
+                }
+                inner += &format!(
+                    "    have \"meets {code} ({kid_at}) {np} {kw} {kspec}\"\n      \
+                     {{ apply meets_deeper \"{code}\" \"{kid_at}\" \"{dk}\" >> {{ assumption | arith | apply {kspec}_grows }} }}\n"
+                );
+            }
+            inner += &format!(
+                "    have \"meets {code} ({stub}) n {me}_writes ({me}_specd d)\"\n      \
+                 {{ {{ rewrite [bk{n}]; apply stub_back >> {{ assumption | arith }} }} | {{ apply stub_back >> {{ assumption | arith }} }} }}\n"
+            );
+            if extra > 0 {
+                inner += &format!(
+                    "    have \"meets {code} ({stub}) {np} {me}_writes ({me}_specd d)\"\n      \
+                     {{ apply meets_deeper \"{code}\" \"{stub}\" \"n\" >> {{ assumption | arith | apply {me}_specd_grows }} }}\n"
+                );
+            }
+            let (mut ym, mut y, mut y_at) = (format!("{me}_writes"), format!("({me}_specd d)"), stub.clone());
+            for (sel_at, sz, kid_at, kw, kspec, _) in sels.iter().rev() {
+                inner += &format!(
+                    "    have \"meets {code} ({sel_at} + 12 + ({sz})) {np} {ym} {y}\"\n      \
+                     {{ assumption | {{ have e \"{sel_at} + 12 + ({sz}) = {y_at}\" {{ arith }}; rewrite [e]; assumption }} | {{ have e \"{sel_at} + 12 + ({sz}) = {y_at}\" {{ arith }}; rewrite [e]; simp_all []; assumption }} }}\n    \
+                     have \"meets {code} ({sel_at} + 12) {np} {kw} {kspec}\" {{ assumption | {{ have e \"{sel_at} + 12 = {kid_at}\" {{ arith }}; rewrite [e]; assumption }} | {{ have e \"{sel_at} + 12 = {kid_at}\" {{ arith }}; rewrite [e]; simp_all []; assumption }} }}\n    \
+                     have \"meets {code} ({sel_at}) {np} (pickm {kw} {ym}) (pick {kspec} {y})\"\n      \
+                     {{ have t \"selector ({sz}) {code} ({sel_at})\" {{ unfold [selector_def]; assumption }}\n        \
+                     apply pick_meets \"{code}\" \"{sel_at}\" \"{sz}\" >> assumption | arith }}\n"
+                );
+                y = format!("(pick {kspec} {y})");
+                ym = format!("(pickm {kw} {ym})");
+                y_at = sel_at.clone();
+            }
+            let floor = low.0.clone();
+            self.proof += &format!(
+                "  have \"installed (Cons (Branch (BACK ({span}))) Nil) {code} ({stub})\"\n    \
+                 {{ apply installed_within {{ apply {back}_installed >> assumption }} {{ arith }} {{ simp; arith }} }}\n  \
+                 have \"aligned ({stub} + 4)\" {{ apply aligned_next; assumption }}\n  \
+                 have bk{n} \"{stub} = {at} + ({span})\" {{ arith }}\n  \
+                 have \"installed (Cons (Branch (BACK ({span}))) Nil) {code} ({at} + ({span}))\"\n    \
+                 {{ assumption | {{ have t \"installed (Cons (Branch (BACK ({span}))) Nil) {code} ({stub})\" {{ assumption }}; unfold_at t [bk{n}]; assumption }} }}\n  \
+                 have \"!d n. {floor} <= n ==> meets {code} ({at}) n {me}_writes ({me}_specd d) ==> \
+                 meets {code} ({at} + {m}_size) {np} {ym} {y}\"\n  {{ intro\n{inner}    assumption }}\n  \
+                 have \"meets {code} ({at}) ({floor} + {deep} * {sum}) {spec}\"\n    \
+                 {{ apply {m}_whole \"{code}\" \"{at}\" \"{floor}\"{earg} {{ assumption }} {{ assumption }} {{ arith }} {{ assumption }} }}\n",
+                sum = match extra {
+                    0 => total.to_string(),
+                    e => format!("({total} + {e})"),
+                },
+                earg = match (extra, snippets.iter().any(|s| s.is_some())) {
+                    (_, false) => String::new(),
+                    (e, true) => format!(" \"{e}\""),
+                }
+            );
+            return Ok((
+                match extra {
+                    0 => format!("{floor} + {deep} * {total}"),
+                    e => format!("{floor} + {deep} * ({total} + {e})"),
+                },
+                low.1 + deep * (total + extra),
+            ));
+        }
+        let base = format!("pel_{s}_writes quiet (lift_z pel_{s}_spec) ({at})", s = node.spec);
+        if node.kids.is_empty() && node.area > 0 {
+            let a = node.area;
+            self.proof += &format!("  have \"meets2 (arm {code}) arm_std (0 + 96 + {a}) {base}\" {{ apply {m}_accepted >> {{ assumption | arith }} }}\n");
+            return Ok((format!("0 + 96 + {a}"), 96 + a));
+        }
+        if node.kids.is_empty() {
+            self.proof += &format!("  have \"meets2 (arm {code}) arm_std 0 {base}\" {{ apply {m}_accepted >> {{ assumption | arith }} }}\n");
+            return Ok(("0".into(), 0));
+        }
         let mut depth = None;
-        let mut chain = vec![];
         if node.kids.len() == 1 {
             let stub = self.put("stub".into(), "4");
             self.proof += &format!(
@@ -1260,50 +2050,22 @@ impl Layout {
                  {{ apply installed_within {{ apply stub_installed >> assumption }} {{ arith }} {{ rewrite [four]; arith }} }}\n  \
                  have \"aligned ({stub} + 4)\" {{ apply aligned_next; assumption }}\n"
             );
-            let kid_at = self.pos.clone();
             let (d, n) = self.lay(&node.kids[0])?;
-            let kspec = format!("pel_{0}_writes pel_{0}_spec", node.kids[0].spec);
+            let (kw, ks) = (format!("pel_{}_writes", node.kids[0].spec), format!("pel_{}_spec", node.kids[0].spec));
+            let (c, moves) = match &node.kids[0].conv {
+                Some(c) => (c.clone(), "apply arm_conv_moves".to_string()),
+                None => ("arm_std".to_string(), "apply arm_std_moves".to_string()),
+            };
             self.proof += &format!(
-                "  have \"meets {code} ({stub}) ({d}) {kspec}\" {{ apply stub_next {{ assumption }} {{ arith }} {{ assumption }} }}\n"
+                "  have \"meets2 (arm {code}) {c} ({d}) {kw} quiet (lift_z {ks}) ({stub})\" {{ apply stub2 >> {{ assumption | arith | {moves} | apply quiet_refl }} }}\n"
             );
-            let _ = kid_at;
             depth = Some((d, n));
-            chain.push(kspec);
         } else {
             let count = node.kids.len();
             let mut sels = vec![];
             let mut depths: Vec<(String, usize)> = vec![];
             for (i, kid) in node.kids.iter().enumerate() {
-                let sel = if i + 1 < count {
-                    let k = self.sels;
-                    self.sels += 1;
-                    let label = self.label.clone();
-                    let sz = Layout::size(kid);
-                    self.defs += &format!(
-                        "define {label}_c{k} = Cons (Cbz 7 12) (Cons (Subi 7 7 1) (Cons (Branch (4 + ({sz}))) Nil));\n\n\
-                         compute {label}_s{k} = assemble {label}_c{k} [{label}_c{k}_def, {}split_word_def];\n\n\
-                         theorem {label}_s{k}_bytes: blen {label}_s{k} = 12\nproof simp [{label}_s{k}_def] qed\n\n\
-                         theorem {label}_s{k}_installed: !mem p. aligned p /\\ loaded {label}_s{k} mem p ==> \
-                         installed {label}_c{k} (fetch mem) p\nproof\n  unfold [{label}_s{k}_def, {label}_c{k}_def, {}]\n  \
-                         repeat {{\n    {}\n  }}\n  intro; apply load_nil >> assumption\nqed\n\n",
-                        size_defs(kid),
-                        size_defs(kid).trim_end_matches(", "),
-                        crate::lower::DECODE
-                    );
-                    let at = self.put(format!("{label}_s{k}"), "12");
-                    self.proof += &format!(
-                        "  have \"installed {label}_c{k} {code} ({at})\"\n    \
-                         {{ apply installed_within {{ apply {label}_s{k}_installed >> assumption }} {{ arith }} {{ simp [{label}_c{k}_def]; arith }} }}\n  \
-                         have \"installed (Cons (Cbz 7 12) (Cons (Subi 7 7 1) (Cons (Branch (4 + ({sz}))) Nil))) {code} ({at})\"\n    \
-                         {{ have t \"installed {label}_c{k} {code} ({at})\" {{ assumption }}; unfold_at t [{label}_c{k}_def]; assumption }}\n  \
-                         have \"aligned ({at} + 4)\" {{ apply aligned_next; assumption }}\n  \
-                         have \"aligned ({at} + 4 + 4)\" {{ apply aligned_next; assumption }}\n  \
-                         have \"aligned ({at} + 12)\" {{ have e \"{at} + 12 = {at} + 4 + 4 + 4\" {{ arith }}; rewrite [e]; apply aligned_next; assumption }}\n"
-                    );
-                    Some((at, sz))
-                } else {
-                    None
-                };
+                let sel = if i + 1 < count { Some(self.selector(kid)) } else { None };
                 let kid_at = self.pos.clone();
                 let got = self.lay(kid)?;
                 if depth.as_ref().map_or(true, |d: &(String, usize)| got.1 > d.1) {
@@ -1316,8 +2078,8 @@ impl Layout {
             for ((dk, nk), (_, kid_at, (kw, kspec))) in depths.iter().zip(&sels) {
                 if *nk < deepest {
                     self.proof += &format!(
-                        "  have \"meets {code} ({kid_at}) ({d}) {kw} {kspec}\"\n    \
-                         {{ apply meets_deeper \"{code}\" \"{kid_at}\" \"{dk}\" >> {{ assumption | arith | apply {kspec}_grows }} }}\n"
+                        "  have \"meets2 (arm {code}) arm_std ({d}) {kw} quiet (lift_z {kspec}) ({kid_at})\"\n    \
+                         {{ apply deeper2 \"{code}\" \"{kid_at}\" \"{dk}\" >> {{ assumption | arith | apply {kspec}_grows }} }}\n"
                     );
                 }
             }
@@ -1325,29 +2087,28 @@ impl Layout {
             let mut y_at = sels.last().map(|s| s.1.clone()).ok_or("no libraries")?;
             for (sel, kid_at, (kw, kspec)) in sels.iter().rev().skip(1) {
                 let (at, sz) = sel.clone().ok_or("a selector is missing")?;
+                let n2 = format!("meets2 (arm {code}) arm_std ({d})");
                 self.proof += &format!(
-                    "  have \"meets {code} ({at} + 12 + ({sz})) ({d}) {ym} {y}\"\n    \
-                     {{ assumption | {{ have e \"{at} + 12 + ({sz}) = {y_at}\" {{ arith }}; rewrite [e]; assumption }} }}\n  \
-                     have \"meets {code} ({at} + 12) ({d}) {kw} {kspec}\" {{ assumption | {{ have e \"{at} + 12 = {kid_at}\" {{ arith }}; rewrite [e]; assumption }} }}\n  \
-                     have \"meets {code} ({at}) ({d}) (pickm {kw} {ym}) (pick {kspec} {y})\"\n    \
+                    "  have \"{n2} {ym} quiet (lift_z {y}) ({at} + 12 + ({sz}))\"\n    \
+                     {{ assumption | {{ have e \"{at} + 12 + ({sz}) = {y_at}\" {{ arith }}; rewrite [e]; assumption }} | {{ have e \"{at} + 12 + ({sz}) = {y_at}\" {{ arith }}; rewrite [e]; simp_all []; assumption }} }}\n  \
+                     have \"{n2} {kw} quiet (lift_z {kspec}) ({at} + 12)\" {{ assumption | {{ have e \"{at} + 12 = {kid_at}\" {{ arith }}; rewrite [e]; assumption }} | {{ have e \"{at} + 12 = {kid_at}\" {{ arith }}; rewrite [e]; simp_all []; assumption }} }}\n  \
+                     have \"{n2} (pickm {kw} {ym}) quiet (lift_z (pick {kspec} {y})) ({at})\"\n    \
                      {{ have t \"selector ({sz}) {code} ({at})\" {{ unfold [selector_def]; assumption }}\n      \
-                     apply pick_meets \"{code}\" \"{at}\" \"{sz}\" >> assumption | arith }}\n"
+                     apply pick2_lifted \"{code}\" \"{at}\" \"{sz}\" >> {{ assumption | arith }} }}\n"
                 );
                 y = format!("(pick {kspec} {y})");
                 ym = format!("(pickm {kw} {ym})");
                 y_at = at;
             }
-            let _ = entry;
-            chain.push(format!("{ym} {y}"));
         }
         let (d, n) = depth.ok_or("no libraries")?;
-        let y = chain.pop().ok_or("no libraries")?;
-        self.proof += &format!(
-            "  have \"meets {code} ({at} + {m}_size) ({d}) {y}\" {{ assumption }}\n  \
-             have \"meets {code} ({at}) ({d} + 96) {spec}\"\n    \
-             {{ apply {m}_contract {{ assumption }} {{ assumption }} {{ arith }} {{ assumption }} }}\n"
-        );
-        Ok((format!("{d} + 96"), n + 96))
+        let fr = match node.area {
+            0 => "96".to_string(),
+            a => format!("96 + {a}"),
+        };
+        let c = node.conv.clone().unwrap_or("arm_std".into());
+        self.proof += &format!("  have \"meets2 (arm {code}) {c} ({d} + {fr}) {base}\" {{ apply {m}_accepted >> {{ assumption | arith }} }}\n");
+        Ok((format!("{d} + {fr}"), n + 96 + node.area))
     }
 }
 
@@ -1359,12 +2120,44 @@ fn size_defs(node: &Node) -> String {
     out
 }
 
-pub fn link(face: &[Item], label: &str, parts: &[&str]) -> Res<String> {
+pub fn link_modules(face: &[Item], label: &str, parts: &[&str]) -> Res<String> {
+    fn walk(node: &Node, seen: &mut Vec<String>, out: &mut String) {
+        for k in &node.kids {
+            walk(k, seen, out);
+        }
+        if node.deep > 0 || node.cyc || node.conv.is_some() || node.ev || seen.contains(&node.module) {
+            return;
+        }
+        seen.push(node.module.clone());
+        let calls: Vec<(String, bool)> = node.kids.iter().map(|k| (k.spec.clone(), false)).collect();
+        let kid_conv = node.kids.iter().find_map(|k| k.conv.clone());
+        let stated = crate::direct::Stated {
+            name: &node.spec,
+            module: Some(&node.module),
+            ev: false,
+            calls: &calls,
+            framed: node.kids.is_empty() && node.area > 0,
+            conv: None,
+            kid_conv: kid_conv.as_deref(),
+            area: node.area,
+            by: crate::direct::By::Lift,
+        };
+        *out += &format!("{}\n", crate::direct::accepted(&stated));
+    }
+    let mut out = String::new();
+    walk(&tree(parts)?, &mut vec![], &mut out);
+    Ok(out + &link(face, label, parts, &[])?)
+}
+
+pub fn link(face: &[Item], label: &str, parts: &[&str], claims: &[(String, String)]) -> Res<String> {
     let f = declared(face)?;
     let g = checked(f)?;
     let root = tree(parts)?;
     if root.spec != f.name {
         return Err(format!("the first module does not implement {}", f.name));
+    }
+    if root.ev {
+        return link_ev(f, label, &root);
     }
     let code = format!("(within p (p + {label}_size) (fetch h))");
     let mut lay = Layout {
@@ -1376,39 +2169,29 @@ pub fn link(face: &[Item], label: &str, parts: &[&str]) -> Res<String> {
         proof: String::new(),
         modules: vec![],
         sels: 0,
+        backs: vec![],
     };
     let (depth, need) = lay.lay(&root)?;
-    let image = lay.items.iter().rev().skip(1).fold(lay.items[lay.items.len() - 1].0.clone(), |rest, (b, _)| {
-        format!("(join {b} {rest})")
-    });
-    let machine_defs: String = lay.modules.iter().map(|m| format!("{m}_machine_def, ")).collect();
-    let size_list: String = lay.modules.iter().map(|m| format!("{m}_size_def, ")).collect();
-    let sel_defs: String = (0..lay.sels).map(|k| format!("{label}_s{k}_def, ")).collect();
-    let bytes: String = lay.modules.iter().map(|m| format!("{m}_bytes, ")).chain((0..lay.sels).map(|k| format!("{label}_s{k}_bytes, "))).collect();
-    let total: Vec<String> = lay
-        .items
-        .iter()
-        .map(|(b, _)| match b.as_str() {
-            "stub" => "4".to_string(),
-            b if b.ends_with("_machine") => format!("{}_size", b.trim_end_matches("_machine")),
-            _ => "12".to_string(),
-        })
-        .collect();
+    let (image, machine_defs, size_list, sel_defs, rest) = image_of(&lay, label);
+    let (bytes, total) = rest.split_once('\u{1}').unwrap_or_default();
     let mut out = lay.defs.clone();
     let wr = format!("pel_{}_writes", f.name);
+    let claimed: String = claims.iter().map(|(_, c)| format!("({c}) /\\\n  ")).collect();
+    let claim_facts: String =
+        claims.iter().map(|(n, c)| format!("  have {n}_accepted \"{c}\" {{ assumption }}\n")).collect();
     out += &format!(
         "define {label}_image = {image};\n\n\
          evaluate {label}_machine {label}_made = {label}_image [{label}_image_def, {machine_defs}{sel_defs}stub_def, split_word_def];\n\n\
          evaluate {label}_size {label}_sized = blen {label}_machine [{label}_machine_def];\n\n\
-         theorem {label}_contract: !h p. aligned p /\\ loaded {label}_machine h p /\\ p + {label}_size < WORD ==>\n  \
-         meets {code} p {need} {wr} pel_{}_spec\nproof\n  intro\n  \
+         theorem {label}_contract: !h p. {claimed}aligned p /\\ loaded {label}_machine h p /\\ p + {label}_size < WORD ==>\n  \
+         meets2 (arm {code}) arm_std {need} {wr} quiet (lift_z pel_{}_spec) p\nproof\n  intro\n{claim_facts}  \
          have total \"{label}_size = {}\" {{ simp [{label}_size_def, {size_list}] }}\n  \
          have tame \"!x. tame ({code} x)\" {{ apply tame_within; intro; apply tame_fetch }}\n  \
          have four \"size (Cons (Branch 4) Nil) = 4\" {{ simp }}\n  \
          have all \"loaded {label}_image h p\" {{ rewrite [{label}_made]; assumption }}\n  \
          unfold_at all [{label}_image_def, loaded_join, {bytes}stub_size]\n{}",
         f.name,
-        total.join(" + "),
+        total,
         lay.proof,
     );
     let mut pre = vec![];
@@ -1424,11 +2207,12 @@ pub fn link(face: &[Item], label: &str, parts: &[&str]) -> Res<String> {
                 pre.push(format!(
                     "(!i. i < r {m} ==> R (r {n} + i){w} /\\ ~(r 31 <= r {n} + i + {need} /\\ r {n} + i < r 31))"
                 ));
-                views.push(format!("\"view r h {n}\""));
+                views.push(format!("\"sq_of (r {m}) (view r h {n})\""));
                 reads += &format!(
                     "  have each{n} \"!i. i < r {m} ==> R (r {n} + i){w} /\\ ~(r 31 <= r {n} + i + {need} /\\ r {n} + i < r 31)\" {{ assumption }}\n  \
-                     have \"reads (safe R r {need}) h (r {n}) (r {m}) (view r h {n})\"\n    \
-                     {{ unfold [reads_def, safe_def, view_def]; split {{ assumption }}\n      \
+                     have \"sq_len (sq_of (r {m}) (view r h {n})) = r {m}\" {{ apply sq_len_of }}\n  \
+                     have \"reads (safe R r {need}) h (r {n}) (r {m}) (sq_at (sq_of (r {m}) (view r h {n})))\"\n    \
+                     {{ apply reads_sq; unfold [reads_def, safe_def, view_def]; split {{ assumption }}\n      \
                      {{ intro1; intro1; use each{n} \"i\"; split {{ split >> assumption }} {{ simp }} }} }}\n"
                 );
                 if mine {
@@ -1446,9 +2230,9 @@ pub fn link(face: &[Item], label: &str, parts: &[&str]) -> Res<String> {
             _ => {}
         }
     }
-    if let Some(u) = g.unique.first() {
-        for n in &g.shared {
-            pre.push(format!("(!i j. i < r {} ==> j < r {} ==> ~(r {u} + i = r {n} + j))", u + 1, n + 1));
+    for (k, u) in g.unique.iter().enumerate() {
+        for n in g.shared.iter().chain(&g.unique[k + 1..]) {
+            pre.push(format!("(!i j. i < {} ==> j < {} ==> ~(r {u} + i = r {n} + j))", extent(&g, *u), extent(&g, *n)));
         }
     }
     let mut drops = String::new();
@@ -1464,11 +2248,14 @@ pub fn link(face: &[Item], label: &str, parts: &[&str]) -> Res<String> {
     let name = format!("pel_{}", f.name);
     let head = format!(
         "  have depth \"{depth} = {need}\" {{ simp }}\n  \
-         have last \"meets {code} p ({depth}) {wr} pel_{}_spec\" {{ assumption }}\n  \
+         have last \"meets2 (arm {code}) arm_std ({depth}) {wr} quiet (lift_z pel_{0}_spec) p\" {{ assumption }}\n  \
          unfold_at last [depth]; assumption\nqed\n\n\
-         theorem {label}_machine_code: !R W h p r z w.\n  \
+         theorem {label}_grows: !h p. {claimed}aligned p /\\ loaded {label}_machine h p /\\ p + {label}_size < WORD ==>\n  \
+         meets2_any (arm2 (\\x. Old ({code} x))) arm_std {need} {wr} quiet (lift_z pel_{0}_spec) p\nproof\n  \
+         intro; apply grow_any; apply to_any; apply {label}_contract >> assumption\nqed\n\n\
+         theorem {label}_machine_code: !R W h p r z w.\n  {claimed}\
          loaded {label}_machine h p /\\ aligned p /\\ p + {label}_size < WORD /\\ untouched W p (p + {label}_size) /\\\n  \
-         fine r h /\\ stack R W r {need} /\\\n  {} ==>\n  \
+         fine r h /\\ stack R W r {need} /\\\n  {1} ==>\n  \
          ?k z1 w1 h1. runs R W (Mach r z w p h) (Mach k z1 w1 (r 30) h1) /\\\n    ",
         f.name,
         pre.join(" /\\\n  ")
@@ -1480,7 +2267,7 @@ pub fn link(face: &[Item], label: &str, parts: &[&str]) -> Res<String> {
             out += &format!(
                 "({goal}) /\\\n    \
                  abi k r /\\ (!x. ~(r 31 <= x + {need} /\\ x < r 31) ==> h1 x = h x)\nproof\n  intro\n{reads}  \
-                 have \"meets {code} p {need} {wr} {name}_spec\" {{ apply {label}_contract >> assumption }}\n  \
+                 have \"meets {code} p {need} {wr} {name}_spec\" {{ apply low2; apply {label}_contract >> assumption }}\n  \
                  have \"{name}_spec (safe R r {need}) (safe W r {need}) r h (\\v h1. {})\"\n    \
                  {{ unfold [{name}_spec_def, {name}_call_def, contract_def]; exists {}\n      \
                  conjs >> assumption | intro >> conjs >> assumption }}\n  \
@@ -1491,21 +2278,48 @@ pub fn link(face: &[Item], label: &str, parts: &[&str]) -> Res<String> {
                 post(f, &actual, "v")?,
             );
         }
+        Some(_) if g.unique.len() > 2 => return no(f.line, "a main function with three &mut slices"),
+        Some((n, _)) if g.unique.len() == 2 => {
+            let (m, n2) = (n + 1, g.unique[1]);
+            let m2 = n2 + 1;
+            let goal = |v: &str| -> Res<String> {
+                Ok(format!(
+                    "(?u u2. (sq_len u = r {m} /\\ (!i. i < r {m} ==> h1 (r {n} + i) = sq_at u i)) /\\ (sq_len u2 = r {m2} /\\ (!i. i < r {m2} ==> h1 (r {n2} + i) = sq_at u2 i)) /\\ {})",
+                    post(f, &format!("{actual} u u2"), v)?
+                ))
+            };
+            out += &format!(
+                "{} /\\\n    \
+                 abi k r /\\ (!x. ~(r 31 <= x + {need} /\\ x < r 31) /\\ ~(r {n} <= x /\\ x < r {n} + r {m}) /\\ ~(r {n2} <= x /\\ x < r {n2} + r {m2}) ==> h1 x = h x)\nproof\n  intro\n{reads}  \
+                 have \"meets {code} p {need} {wr} {name}_spec\" {{ apply low2; apply {label}_contract >> assumption }}\n  \
+                 have \"{name}_spec (safe R r {need}) (safe W r {need}) r h (\\v h1. {})\"\n    \
+                 {{ unfold [{name}_spec_def, {name}_call_def, contract_sqn_def]; exists {}\n      \
+                 conjs >> assumption | {{ intro1; intro1; intro1; intro1; intro1; exists \"w 0\" \"w 1\"; conjs >> assumption }} }}\n  \
+                 have rg \"!x. {wr} r x ==> (r {n} <= x /\\ x < r {n} + r {m}) \\/ (r {n2} <= x /\\ x < r {n2} + r {m2})\"\n    \
+                 {{ intro1; intro1; apply {wr}_in; assumption }}\n  \
+                 note run meets_runs_in2 \"R\" \"W\" \"h\" \"p\" \"p + {label}_size\" \"{need}\" \"{wr}\" \"{name}_spec\" \"r\" \"z\" \"w\" \"\\v h1. {}\" \"r {n}\" \"r {n} + r {m}\" \"r {n2}\" \"r {n2} + r {m2}\"\n  \
+                 apply run >> assumption\nqed\n",
+                goal("(k 0)")?,
+                goal("v")?,
+                views.join(" "),
+                goal("v")?,
+            );
+        }
         Some((n, _)) => {
             let m = n + 1;
             let goal = |v: &str| -> Res<String> {
                 Ok(format!(
-                    "(?u. (!i. i < r {m} ==> h1 (r {n} + i) = u i) /\\ {})",
+                    "(?u. (sq_len u = r {m} /\\ (!i. i < r {m} ==> h1 (r {n} + i) = sq_at u i)) /\\ {})",
                     post(f, &format!("{actual} u"), v)?
                 ))
             };
             out += &format!(
                 "{} /\\\n    \
                  abi k r /\\ (!x. ~(r 31 <= x + {need} /\\ x < r 31) /\\ ~(r {n} <= x /\\ x < r {n} + r {m}) ==> h1 x = h x)\nproof\n  intro\n{reads}  \
-                 have \"meets {code} p {need} {wr} {name}_spec\" {{ apply {label}_contract >> assumption }}\n  \
+                 have \"meets {code} p {need} {wr} {name}_spec\" {{ apply low2; apply {label}_contract >> assumption }}\n  \
                  have \"{name}_spec (safe R r {need}) (safe W r {need}) r h (\\v h1. {})\"\n    \
-                 {{ unfold [{name}_spec_def, {name}_call_def, contract2_def]; exists {}\n      \
-                 conjs >> assumption | {{ intro1; intro1; intro1; intro1; intro1; exists \"w\"; split >> assumption }} }}\n  \
+                 {{ unfold [{name}_spec_def, {name}_call_def, contract_sq_def]; exists {}\n      \
+                 conjs >> assumption | {{ intro1; intro1; intro1; intro1; intro1; exists \"w\"; conjs >> assumption }} }}\n  \
                  have rg \"!x. {wr} r x ==> r {n} <= x /\\ x < r {n} + r {m}\"\n    \
                  {{ intro1; intro1; have o \"{wr} r x\" {{ assumption }}; unfold_at o [{wr}_def]\n      \
                  have o2 \"owned (UPDATE (\\y. Dead) {n} Unique) (lens r) r x\" {{ {drops}assumption }}\n      \
@@ -1521,5 +2335,137 @@ pub fn link(face: &[Item], label: &str, parts: &[&str]) -> Res<String> {
             );
         }
     }
+    Ok(out)
+}
+
+fn image_of(lay: &Layout, label: &str) -> (String, String, String, String, String) {
+    let image = lay.items.iter().rev().skip(1).fold(lay.items[lay.items.len() - 1].0.clone(), |rest, (b, _)| format!("(join {b} {rest})"));
+    let machine_defs: String = lay.modules.iter().map(|m| format!("{m}_machine_def, ")).collect();
+    let size_list: String = lay.modules.iter().map(|m| format!("{m}_size_def, ")).collect();
+    let sel_defs: String = (0..lay.sels).map(|k| format!("{label}_s{k}_def, ")).chain(lay.backs.iter().map(|b| format!("{b}_def, "))).collect();
+    let bytes: String = lay
+        .modules
+        .iter()
+        .map(|m| format!("{m}_bytes, "))
+        .chain((0..lay.sels).map(|k| format!("{label}_s{k}_bytes, ")))
+        .chain(lay.backs.iter().map(|b| format!("{b}_len, ")))
+        .collect();
+    let total: Vec<String> = lay
+        .items
+        .iter()
+        .map(|(b, _)| match b.as_str() {
+            "stub" => "4".to_string(),
+            b if lay.backs.iter().any(|x| x == b) => "4".to_string(),
+            b if b.ends_with("_machine") => format!("{}_size", b.trim_end_matches("_machine")),
+            _ => "12".to_string(),
+        })
+        .collect();
+    (image, machine_defs, size_list, sel_defs, format!("{bytes}\u{1}{}", total.join(" + ")))
+}
+
+fn link_ev(f: &FnDef, label: &str, root: &Node) -> Res<String> {
+    let code = "(within lo hi (fetch m0))".to_string();
+    let mut lay = Layout {
+        label: label.into(),
+        code: code.clone(),
+        items: vec![],
+        pos: "p".into(),
+        defs: String::new(),
+        proof: String::new(),
+        modules: vec![],
+        sels: 0,
+        backs: vec![],
+    };
+    let need = lay.need(root)?;
+    lay.lay_ev(root, need)?;
+    let (image, machine_defs, size_list, sel_defs, rest) = image_of(&lay, label);
+    let (bytes, total) = rest.split_once('\u{1}').unwrap_or_default();
+    let n = &f.name;
+    Ok(format!(
+        "{}define {label}_image = {image};\n\n\
+         evaluate {label}_machine {label}_made = {label}_image [{label}_image_def, {machine_defs}{sel_defs}stub_def, split_word_def];\n\n\
+         evaluate {label}_size {label}_sized = blen {label}_machine [{label}_machine_def];\n\n\
+         theorem {label}_contract: !m0 lo hi p. aligned p /\\ loaded {label}_machine m0 p /\\ lo <= p /\\ p + {label}_size <= hi /\\ hi < WORD ==>\n  \
+         meets2 tlog (sys_conv lo hi m0) {need} pel_{n}_writes pel_{n}_allowed pel_{n}_spec p\nproof\n  intro\n  \
+         have total \"{label}_size = {total}\" {{ simp [{label}_size_def, {size_list}] }}\n  \
+         have tame \"!x. tame ({code} x)\" {{ apply tame_within; intro; apply tame_fetch }}\n  \
+         have four \"size (Cons (Branch 4) Nil) = 4\" {{ simp }}\n  \
+         have all \"loaded {label}_image m0 p\" {{ rewrite [{label}_made]; assumption }}\n  \
+         unfold_at all [{label}_image_def, loaded_join, {bytes}stub_size]\n{}  assumption\nqed\n",
+        lay.defs, lay.proof
+    ))
+}
+
+pub fn shape(items: &[Item], face: &str) -> Res<String> {
+    if !items.iter().any(|i| matches!(i, Item::Fn(f) if !f.ghost)) {
+        return Ok(String::new());
+    }
+    let f = declared(items)?;
+    let g = checked(f)?;
+    let name = format!("pel_{}", f.name);
+    let (names, facts, _) = given(f, &g);
+    let mut slices: Vec<((usize, usize), String)> = vec![];
+    for (k, (x, _)) in f.params.iter().enumerate() {
+        let (n, mu) = match &g.before[x] {
+            Place::Slice(n, _) => (*n, false),
+            Place::Unique(n, _) => (*n, true),
+            _ => continue,
+        };
+        let tag = match (mu, g.wide.contains(&n)) {
+            (false, false) => "Ro",
+            (true, false) => "Mu",
+            (false, true) => "Wro",
+            (true, true) => "Wmu",
+        };
+        let rank = match g.unique.iter().position(|u| *u == n) {
+            Some(p) if mu => (0, p),
+            _ => (1, k),
+        };
+        slices.push((rank, format!("{tag} (r {n}) (r {}) s_{x}", n + 1)));
+    }
+    slices.sort_by_key(|s| s.0);
+    let pieces = slices.iter().rev().fold("Pend".to_string(), |p, (_, s)| format!("(Pcons ({s}) {p})"));
+    let start = face.find(&format!("define {name}_spec (U")).ok_or("no spec in the contract")?;
+    let tail = &face[start..];
+    let at = tail.find(&format!("\n    {name}_call ")).ok_or("no call in the spec")?;
+    let tail = &tail[at + 5..tail.find(";\n").ok_or("no end of the spec")?];
+    let nums: Vec<&String> = facts.iter().filter(|x| x.starts_with("r ")).collect();
+    let list = names.join(" ");
+    let binders: String = names.iter().map(|n| format!(" ({n}:seq)")).collect();
+    let mut out = format!(
+        "define {name}_pieces (r:num -> num){binders} = {pieces};\n\n\
+         define {name}_layout (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num){binders} =\n  holds (stars ({name}_pieces r {list}) U V) h;\n\n\
+         define {name}_spec2 (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (Q:num -> (num -> num) -> bool) =\n  \
+         ?{list}. {name}_layout U V r h {list} /\\ {} /\\\n    {tail};\n\n",
+        if nums.is_empty() { "T".to_string() } else { nums.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" /\\ ") }
+    );
+    out += &format!(
+        "theorem {name}_spec2_eq: !U V r h Q. {name}_spec U V r h Q <=> {name}_spec2 U V r h Q\nproof\n  \
+         intro; unfold [{name}_spec_def, {name}_spec2_def, {name}_layout_def, {name}_pieces_def, holds_stars, all_ok_def, spread_def, sunders_def, sunder_def, pok_def, mutable_def, pbase_def, plen_def, afar_def]\n  \
+         {}simp []\n  split >> {{ intro; conjs >> assumption }}\nqed\n\n",
+        "apply ex_iff; intro1; ".repeat(names.len())
+    );
+    let feet = format!("unfold [{name}_pieces_def, feet_d_def, foot_d_def, mutable_def, pbase_def, plen_def, cup_at, nob_def]\n  simp []");
+    let seqs: String = names.iter().map(|n| format!(" {n}")).collect();
+    let how = if face.contains(&format!("theorem {name}_reads_only:")) {
+        format!("have n \"~{name}_writes r p\" {{ apply {name}_reads_only }}\n  absurd")
+    } else if face.contains(&format!("theorem {name}_writes_in:")) {
+        let w = face.split(&format!("theorem {name}_writes_in: !r q. {name}_writes r q ==> ")).nth(1).and_then(|s| s.lines().next()).ok_or("no writes_in")?;
+        format!("have w \"{}\" {{ apply {name}_writes_in; assumption }}\n  {feet}\n  cases w >> {{ rewrite [rng_at]; auto }}", w.replace(" q", " p"))
+    } else if let Some(n) = g.unique.first().filter(|n| g.wide.contains(n)) {
+        format!("have w \"r {n} <= p /\\ p < r {n} + 8 * r {}\" {{ have t \"{name}_writes r p\" {{ assumption }}; unfold_at t [{name}_writes_def]; split >> assumption }}\n  {feet}\n  rewrite [rng_at]; split >> arith", n + 1)
+    } else {
+        let n = *g.unique.first().ok_or("no unique slice")?;
+        let only = g.shared.iter().fold("apply only_one".to_string(), |p, _| format!("apply only_keep; {p}"));
+        format!(
+            "have o \"{name}_writes r p\" {{ assumption }}\n  unfold_at o [{name}_writes_def, owned_def]\n  \
+             have xn \"x = {n}\" {{ have only \"!y. {} y = Unique ==> y = {n}\" {{ {only} }}; apply only; assumption }}\n  \
+             have il \"i < (r:num -> num) {m}\" {{ have t \"i < lens r x\" {{ assumption }}; simp_at t [lens_def, xn]; assumption }}\n  \
+             have qe \"p = (r:num -> num) x + i\" {{ assumption }}\n  {feet}\n  rewrite [rng_at, qe, xn]; split >> arith",
+            perms_of(&g),
+            m = n + 1
+        )
+    };
+    out += &format!("theorem {name}_writes_feet: !r p{seqs}. {name}_writes r p ==> feet_d ({name}_pieces r{seqs}) p\nproof\n  intro\n  {how}\nqed\n\n");
     Ok(out)
 }

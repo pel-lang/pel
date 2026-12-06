@@ -1,0 +1,8 @@
+enum Op { Add(u32), Neg, Stop }
+pub trust fn applyop(op: Op, x: u64) -> (r: u64)
+    requires x < 1000
+    ensures match op {
+        Add(k) => r == x + k,
+        Neg => r == 1000 - x,
+        Stop => r == x,
+    };

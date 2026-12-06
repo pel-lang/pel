@@ -226,6 +226,9 @@ fn has_redex(t: &Term) -> bool {
 }
 
 pub fn beta_rule(th: &Thm) -> Res<Thm> {
+    if !has_redex(th.concl()) {
+        return Ok(th.clone());
+    }
     Thm::eq_mp(&beta_norm(th.concl())?, th)
 }
 

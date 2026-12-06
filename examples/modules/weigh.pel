@@ -1,0 +1,23 @@
+enum Op { Add(u32), Neg, Stop }
+spec fn weight(op: Op) -> nat {
+    match op {
+        Add(k) => k,
+        Neg => 1,
+        Stop => 0,
+    }
+}
+pub fn weigh(op: Op) -> (r: u64)
+    ensures r == weight(op)
+{
+    match op {
+        Add(k) => {
+            return k as u64;
+        }
+        Neg => {
+            return 1;
+        }
+        Stop => {
+            return 0;
+        }
+    }
+}

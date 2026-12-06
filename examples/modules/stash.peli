@@ -1,0 +1,2 @@
+pub trust fn stash(s: &[u8], v: u32) -> (r: u32)
+    ensures r == v;

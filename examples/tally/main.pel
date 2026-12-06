@@ -1,0 +1,15 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires out.len() >= 1
+    ensures r == 1
+{
+    let mut items: [Item; 2];
+    items[0] = Item { key: 1, count: 30 };
+    items[1] = Item { key: 7, count: 33 };
+    let t = tally(items, items, 7);
+    if t < 256 {
+        out[0] = t as u8;
+    } else {
+        out[0] = 63;
+    }
+    return 1;
+}

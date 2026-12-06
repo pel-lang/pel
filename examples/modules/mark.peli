@@ -1,0 +1,7 @@
+pub trust fn mark(out: &mut [u8], s: &[u8], v: u32) -> (r: usize)
+    requires 6 <= out.len()
+    ensures
+        r == 4,
+        be32(out, 0) == v,
+        out[4] == 1,
+        out[5] == 2;

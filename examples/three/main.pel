@@ -1,0 +1,15 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires input.len() <= out.len()
+    ensures
+        r == input.len(),
+        input.len() <= 8 ==> forall j in 0..input.len(): out[j] == input[j]
+{
+    let n = input.len();
+    if n > 8 {
+        return n;
+    }
+    let mut a: [u8; 8];
+    let mut b: [u8; 8];
+    let x = copy3(input, a, b, out);
+    return n;
+}

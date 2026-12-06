@@ -1,0 +1,4 @@
+pub fn copy1q(s: &[u64], d: &mut [u64]) -> (r: u64) {
+    d[0] = s[0];
+    return s[0];
+}

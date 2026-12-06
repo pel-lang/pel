@@ -1,0 +1,101 @@
+pub fn encode(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires enc_len(input.len()) <= out.len(), input.len() < 4294967296
+    ensures
+        r == enc_len(input.len()),
+        forall p in 0..enc_len(input.len()): out[p] == enc(input, p)
+{
+    let mut k: usize = 0;
+    while 3 * k + 2 < input.len()
+        invariant
+            3 * k <= input.len(),
+            forall p in 0..4 * k: out[p] == enc(input, p)
+        decreases input.len() - 3 * k
+    {
+        enc_len(input.len());
+        assert 4 * k + 4 <= enc_len(input.len());
+        assert 4 * k + 4 <= out.len();
+        let g = (input[3 * k] as usize) * 65536 + (input[3 * k + 1] as usize) * 256 + (input[3 * k + 2] as usize);
+        assert g < 16777216;
+        full(input, k);
+        at0(input, k);
+        at1(input, k);
+        at2(input, k);
+        at3(input, k);
+        low(g / 262144);
+        low(g / 4096 % 64);
+        low(g / 64 % 64);
+        low(g % 64);
+        let a = symbol(g / 262144);
+        let b = symbol(g / 4096 % 64);
+        let c = symbol(g / 64 % 64);
+        let d = symbol(g % 64);
+        out[4 * k] = a as u8;
+        out[4 * k + 1] = b as u8;
+        out[4 * k + 2] = c as u8;
+        out[4 * k + 3] = d as u8;
+        assert out[4 * k] == enc(input, 4 * k);
+        assert out[4 * k + 1] == enc(input, 4 * k + 1);
+        assert out[4 * k + 2] == enc(input, 4 * k + 2);
+        assert out[4 * k + 3] == enc(input, 4 * k + 3);
+        k = k + 1;
+    }
+    if 3 * k + 2 == input.len() {
+        assert (input.len() + 2) / 3 == k + 1;
+        enc_len(input.len());
+        assert enc_len(input.len()) == 4 * k + 4;
+        assert 4 * k + 4 <= out.len();
+        let g = (input[3 * k] as usize) * 65536 + (input[3 * k + 1] as usize) * 256;
+        assert g < 16777216;
+        two(input, k);
+        at0(input, k);
+        at1(input, k);
+        at2(input, k);
+        at3(input, k);
+        low(g / 262144);
+        low(g / 4096 % 64);
+        low(g / 64 % 64);
+        let a = symbol(g / 262144);
+        let b = symbol(g / 4096 % 64);
+        let c = symbol(g / 64 % 64);
+        out[4 * k] = a as u8;
+        out[4 * k + 1] = b as u8;
+        out[4 * k + 2] = c as u8;
+        out[4 * k + 3] = 61;
+        assert out[4 * k] == enc(input, 4 * k);
+        assert out[4 * k + 1] == enc(input, 4 * k + 1);
+        assert out[4 * k + 2] == enc(input, 4 * k + 2);
+        assert out[4 * k + 3] == enc(input, 4 * k + 3);
+        return 4 * k + 4;
+    }
+    if 3 * k + 1 == input.len() {
+        assert (input.len() + 2) / 3 == k + 1;
+        enc_len(input.len());
+        assert enc_len(input.len()) == 4 * k + 4;
+        assert 4 * k + 4 <= out.len();
+        let g = (input[3 * k] as usize) * 65536;
+        assert g < 16777216;
+        one(input, k);
+        at0(input, k);
+        at1(input, k);
+        at2(input, k);
+        at3(input, k);
+        low(g / 262144);
+        low(g / 4096 % 64);
+        let a = symbol(g / 262144);
+        let b = symbol(g / 4096 % 64);
+        out[4 * k] = a as u8;
+        out[4 * k + 1] = b as u8;
+        out[4 * k + 2] = 61;
+        out[4 * k + 3] = 61;
+        assert out[4 * k] == enc(input, 4 * k);
+        assert out[4 * k + 1] == enc(input, 4 * k + 1);
+        assert out[4 * k + 2] == enc(input, 4 * k + 2);
+        assert out[4 * k + 3] == enc(input, 4 * k + 3);
+        return 4 * k + 4;
+    }
+    assert 3 * k == input.len();
+    assert (input.len() + 2) / 3 == k;
+    enc_len(input.len());
+    assert enc_len(input.len()) == 4 * k;
+    return 4 * k;
+}

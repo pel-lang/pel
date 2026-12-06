@@ -1,0 +1,3 @@
+pub trust fn sumto(n: u64) -> (r: u64)
+    requires n <= 20
+    ensures r == n;

@@ -71,18 +71,18 @@ fn asserts(com: &str) -> (Vec<String>, String) {
     (preds, out + rest)
 }
 
-pub(crate) type Marks = (Vec<(usize, String, u32)>, Vec<u32>, Vec<u32>);
+pub(crate) type Marks = (Vec<(usize, String, u32)>, Vec<u32>, Vec<u32>, Vec<u32>);
 
 pub(crate) fn marks(name: &str, kind: &str, text: &str, printed: &str) -> Res<(String, Marks)> {
     let lines = crate::lower::take_lines();
     let of = |k: char| -> Vec<u32> { lines.iter().filter(|l| l.0 == k).map(|l| l.1).collect() };
-    let (asserted, loops, calls) = (of('a'), of('l'), of('c'));
+    let (asserted, loops, calls, returns) = (of('a'), of('l'), of('c'), of('r'));
     let tag = format!("print {name}_marked");
     let main: String = printed.lines().filter(|l| !l.starts_with(&tag)).collect::<Vec<_>>().join("\n");
     let com = text.split("\n\n").find(|b| b.trim_start().starts_with(&format!("define {name}_{kind} "))).unwrap_or("");
     let (preds, _) = asserts(com);
     if preds.is_empty() {
-        return Ok((main, (vec![], loops, calls)));
+        return Ok((main, (vec![], loops, calls, returns)));
     }
     let known = asserted.len() == preds.len();
     let line = printed.lines().find(|l| l.starts_with(&tag)).ok_or("direct: the marked code is missing")?;
@@ -99,7 +99,7 @@ pub(crate) fn marks(name: &str, kind: &str, text: &str, printed: &str) -> Res<(S
     if list.len() != main.split("Cons ").count() - 1 + 2 * out.len() {
         return Err("direct: the marked code has an unexpected size".into());
     }
-    Ok((main, (out, loops, calls)))
+    Ok((main, (out, loops, calls, returns)))
 }
 
 fn nth(lines: &[(char, u32)], j: usize) -> u32 {
@@ -156,7 +156,12 @@ pub(crate) fn reads(text: &str) -> String {
             rest = after;
             continue;
         };
-        out += &format!("(h1 (r {digits} + {}))", reads(&body[..end]));
+        let index = reads(&body[..end]);
+        match digits.parse::<usize>().is_ok_and(crate::lower::is_wide) {
+            true if index.contains(' ') => out += &format!("(load 8 h1 (r {digits} + 8 * ({index})))"),
+            true => out += &format!("(load 8 h1 (r {digits} + 8 * {index}))"),
+            false => out += &format!("(h1 (r {digits} + {index}))"),
+        }
         rest = &body[end + 1..];
     }
     out + rest
@@ -187,20 +192,41 @@ fn layout(printed: &str) -> Res<Layout> {
     Ok(Layout { heads, size: 4 * instrs.len() })
 }
 
+#[derive(Clone, Copy)]
+pub enum Door<'a> {
+    Own,
+    Given(&'a str, Option<&'a str>),
+    Goal(Option<&'a str>),
+}
+
 pub fn proof(face: &[Item], items: &[Item], known: &[Item], printed: &str) -> Res<String> {
+    made(face, items, known, printed, Door::Own)
+}
+
+pub fn door(face: &[Item], items: &[Item], known: &[Item], printed: &str, door: Door) -> Res<String> {
+    made(face, items, known, printed, door)
+}
+
+fn made(face: &[Item], items: &[Item], known: &[Item], printed: &str, door: Door) -> Res<String> {
+    let own = matches!(door, Door::Own);
     let f = declared(face)?;
     let g = signature(f)?;
     let name = format!("pel_{}", f.name);
     let _ = take_loops();
     let _ = take_stops();
     let _ = crate::lower::take_lines();
+    let _ = crate::lower::take_heads();
+    let _ = crate::lower::take_points();
     let text = leaf(face, items, known)?;
     let loops = take_loops();
     let stops = take_stops();
+    let at_heads = crate::lower::take_heads();
+    let at_points = crate::lower::take_points();
+    let link = std::env::var("PEL_LINK").ok().and_then(|_| crate::oblige::link(&f.name));
     let (main, marks) = marks(&name, "com", &text, printed)?;
     let printed = main.as_str();
     let Layout { heads, size } = layout(printed)?;
-    if loops.len() != heads.len() {
+    if own && loops.len() != heads.len() {
         return Err(format!("direct: {} loops in the source and {} in the code", loops.len(), heads.len()));
     }
     let specs = unfolds(&[known, face, items]);
@@ -217,18 +243,29 @@ pub fn proof(face: &[Item], items: &[Item], known: &[Item], printed: &str) -> Re
     let mut slots = vec![];
     let mut shared = vec![];
     let mut unique = None;
+    let mut owned: Vec<usize> = vec![];
     for (x, _) in &f.params {
         match &g.before[x] {
             Place::Slice(n, _) | Place::Unique(n, _) => {
                 let m = n + 1;
-                vars += &format!(" (v_{x}:num -> num)");
-                hyp.push(format!("r {n} + r {m} < WORD"));
-                hyp.push(format!("(!i. i < r {m} ==> R (r {n} + i) /\\ h (r {n} + i) = v_{x} i)"));
+                vars += &format!(" (s_{x}:seq)");
+                if g.wide.contains(n) {
+                    hyp.push(format!("r {n} + 8 * r {m} < WORD"));
+                    hyp.push(format!("(!p. r {n} <= p /\\ p < r {n} + 8 * r {m} ==> R p)"));
+                    hyp.push(format!("(!i. i < r {m} ==> load 8 h (r {n} + 8 * i) = sq_at s_{x} i)"));
+                } else {
+                    hyp.push(format!("r {n} + r {m} < WORD"));
+                    hyp.push(format!("(!i. i < r {m} ==> R (r {n} + i) /\\ h (r {n} + i) = sq_at s_{x} i)"));
+                }
                 slots.push(format!("k {n} = r {n} /\\ k {m} = r {m}"));
                 match &g.before[x] {
                     Place::Unique(..) => {
-                        hyp.push(format!("(!i. i < r {m} ==> W (r {n} + i))"));
-                        unique = Some((*n, x.clone()));
+                        match g.wide.contains(n) {
+                            true => hyp.push(format!("(!p. r {n} <= p /\\ p < r {n} + 8 * r {m} ==> W p)")),
+                            false => hyp.push(format!("(!i. i < r {m} ==> W (r {n} + i))")),
+                        }
+                        owned.push(*n);
+                        unique = unique.or(Some((*n, x.clone())));
                     }
                     _ => shared.push((*n, x.clone())),
                 }
@@ -237,14 +274,28 @@ pub fn proof(face: &[Item], items: &[Item], known: &[Item], printed: &str) -> Re
             _ => {}
         }
     }
-    hyp.extend(spec_facts.iter().filter(|t| !t.starts_with("reads") && !t.contains(" V (")).cloned());
+    hyp.extend(spec_facts.iter().filter(|t| !t.starts_with("read") && !t.contains(" V (") && !t.contains(" V p)")).cloned());
     hyp.push(format!("{name}_requires {actual}"));
     let hyp = hyp.join(" /\\\n  ");
+    let many = owned.len() >= crate::modular::MANY;
+    let areas = owned.iter().rev().fold("Open".to_string(), |w, n| format!("(Span (r {n}) (r {}) {w})", n + 1));
     let frame = match &unique {
+        Some(_) if many => format!("kept {areas} h1 h"),
+        Some((n, _)) if g.wide.contains(n) => format!("(!p. ~(r {n} <= p /\\ p < r {n} + 8 * r {}) ==> h1 p = h p)", n + 1),
         Some((n, _)) => format!("(!p. ~(r {n} <= p /\\ p < r {n} + r {}) ==> h1 p = h p)", n + 1),
         None => "(!p. h1 p = h p)".to_string(),
     };
-    let written = unique.as_ref().map(|(n, _)| format!(" (\\i. h1 (r {n} + i))")).unwrap_or_default();
+    let written = unique
+        .as_ref()
+        .map(|(n, _)| match g.wide.contains(n) {
+            true => format!(" (sq_of (r {}) (\\i. load 8 h1 (r {n} + 8 * i)))", n + 1),
+            false => format!(" (sq_of (r {}) (\\i. h1 (r {n} + i)))", n + 1),
+        })
+        .unwrap_or_default();
+    let written = match many {
+        true => owned.iter().map(|n| format!(" (sq_of (r {}) (\\i. h1 (r {n} + i)))", n + 1)).collect(),
+        false => written,
+    };
     let ens = post(f, &format!("{actual}{written}"), "(k 0)")?;
     let mut rets: Vec<Option<String>> = vec![];
     for (_, _, r) in &loops {
@@ -268,43 +319,138 @@ pub fn proof(face: &[Item], items: &[Item], known: &[Item], printed: &str) -> Re
         .params
         .iter()
         .filter(|(x, _)| matches!(g.before[x], Place::Slice(..) | Place::Unique(..)))
-        .map(|(x, _)| format!(" \"v_{x}\""))
+        .map(|(x, _)| format!(" \"s_{x}\""))
         .collect();
     let given_all = format!("\"f\" \"R\" \"W\" \"q\" \"r\" \"z\" \"c\" \"h\"{names}");
     let binders = 6 + f.params.iter().filter(|(x, _)| matches!(g.before[x], Place::Slice(..) | Place::Unique(..))).count() + 1;
     let mut frame_reads = String::new();
     for (n, x) in &shared {
         let m = n + 1;
+        if g.wide.contains(n) {
+            let same = match &unique {
+                Some((u, _)) => {
+                    let eu = match g.wide.contains(u) {
+                        true => format!("8 * r {}", u + 1),
+                        false => format!("r {}", u + 1),
+                    };
+                    format!(
+                        "{{ {{ have ap \"~(r {u} <= j /\\ j < r {u} + {eu})\" {{ apply wide_apart \"r {u}\" \"{eu}\" \"r {n}\" \"8 * r {m}\" \"i\" \"j\" >> {{ assumption | arith }} }}; have fr \"!p. ~(r {u} <= p /\\ p < r {u} + {eu}) ==> h1 p = h p\" {{ assumption }}; apply fr; assumption }} | auto }}"
+                    )
+                }
+                None => "auto".to_string(),
+            };
+            frame_reads += &format!(
+                "  have rd_{x} \"!i. i < r {m} ==> load 8 h1 (r {n} + 8 * i) = sq_at s_{x} i\" {{ intro; \
+                 have e \"load 8 h1 (r {n} + 8 * i) = load 8 h (r {n} + 8 * i)\" {{ apply load_same; intro; {same} }}; rewrite [e]; auto }}\n"
+            );
+            continue;
+        }
         frame_reads += &match &unique {
+            Some(_) if many => {
+                let free = owned.iter().fold("apply free_open".to_string(), |p, _| {
+                    format!("apply free_span >> {{ assumption | {{ {p} }} | {{ intro; auto }} }}")
+                });
+                format!(
+                    "  have rd_{x} \"!i. i < r {m} ==> h1 (r {n} + i) = sq_at s_{x} i\"\n    \
+                     {{ apply kept_read \"{areas}\" \"h1\" \"h\" \"r {n}\" \"r {m}\" \"sq_at s_{x}\" >> {{ assumption | {{ {free} }} | {{ intro; auto }} | auto }} }}\n"
+                )
+            }
             Some((u, _)) => format!(
-                "  have rd_{x} \"!i. i < r {m} ==> h1 (r {n} + i) = v_{x} i\"\n    \
-                 {{ apply frame_read \"h1\" \"h\" \"r {u}\" \"r {}\" \"r {n}\" \"r {m}\" \"v_{x}\" >> {{ assumption | {{ intro; auto }} | auto }} }}\n",
+                "  have rd_{x} \"!i. i < r {m} ==> h1 (r {n} + i) = sq_at s_{x} i\"\n    \
+                 {{ apply frame_read \"h1\" \"h\" \"r {u}\" \"r {}\" \"r {n}\" \"r {m}\" \"sq_at s_{x}\" >> {{ assumption | {{ intro; auto }} | auto }} }}\n",
                 u + 1
             ),
-            None => format!("  have rd_{x} \"!i. i < r {m} ==> h1 (r {n} + i) = v_{x} i\" {{ intro; auto }}\n"),
+            None => format!("  have rd_{x} \"!i. i < r {m} ==> h1 (r {n} + i) = sq_at s_{x} i\" {{ intro; auto }}\n"),
         };
     }
-    let shows = format!("unfold [{specs}diff_cancel]; conjs >> {{ assumption | arith | {{ simp [diff_cancel, diff_cancel2]; assumption }} }}");
+    let shows = format!("unfold [{specs}diff_cancel]; conjs >> {{ assumption | arith | {{ simp [diff_cancel, diff_cancel2]; assumption }} | {{ intro; auto }} }}");
+    let sized: Vec<(String, usize)> = f
+        .params
+        .iter()
+        .filter_map(|(x, _)| match g.before.get(x) {
+            Some(Place::Slice(n, _) | Place::Unique(n, _)) => Some((x.clone(), *n)),
+            _ => None,
+        })
+        .collect();
+    let lens = format!(
+        "{{ antisym; simp_all [diff_cancel2]; {}unfold [{name}_ensures_def, {}]; {{ {{ focus [pre, inv, rd]; auto 300 {d0} }} | auto {d0} | {{ conjs >> {{ assumption | arith | {{ intro; auto }} | auto {d0} }} }} }} }}",
+        sized.iter().map(|(x, n)| format!("have sl{n} \"sq_len s_{x} = r {}\" {{ assumption }}; ", n + 1)).collect::<String>(),
+        sized.iter().map(|(_, n)| format!("sl{n}")).collect::<Vec<_>>().join(", "),
+        d0 = defs("")
+    );
     let ens_tac = format!(
-        "{{ {{ focus [pre, inv, rd]; auto 300 {e} }} | auto {} | {{ antisym; simp_all [diff_cancel2]; unfold [{name}_ensures_def]; \
+        "{{ {{ focus [pre, inv, rd]; auto 300 {e} }} | {{ focus [pre, inv, rd]; auto 300 {ew} }} | auto {} | {lens} | {{ antisym; simp_all [diff_cancel2]; unfold [{name}_ensures_def]; \
          conjs >> {{ assumption | arith | {{ intro; auto }} | {{ right; {shows} }} | {{ intro; {shows} }} | {{ left; conjs >> {{ assumption | arith | auto {} }} }} | {{ focus [pre, inv, rd]; auto 300 {} }} | auto {} }} }} }}",
         defs(&format!("{name}_ensures_def")),
         defs(""),
         defs(""),
         defs(""),
-        e = defs(&format!("{name}_ensures_def"))
+        e = defs(&format!("{name}_ensures_def")),
+        ew = defs(&format!("{name}_ensures_def, WORD_def"))
     );
     let mut out = String::new();
     let d = defs("");
-    let au = format!("{{ {{ focus [pre, inv, rd]; auto 300 {d} }} | auto 300 {d} }}");
+    let au = format!("{{ close | decide | {{ intro; close }} | {{ intro; decide }} | {{ focus [pre, inv, rd]; auto 300 {d} }} | auto 300 {d} }}");
+    let wq = match unique.as_ref().is_some_and(|(n, _)| g.wide.contains(n)) {
+        true => format!("{{ simp [storeq_read, storeq_k0, storeq_k1, storeq_k2, storeq_k3, storeq_k4, storeq_k5, storeq_k6, storeq_k7, storeq_k8, storeq_k9, storeq_k10, storeq_k11, storeq_k12, storeq_k13, storeq_k14, storeq_k15, storeq_at]; {au} }} | "),
+        false => String::new(),
+    };
+    let held = |deep: usize| -> String {
+        (0..owned.len())
+            .map(|i| format!("{{ {}apply held_here >> arith }}", "apply held_next; ".repeat(i)))
+            .collect::<Vec<_>>()
+            .join(" | ")
+            .repeat(deep.min(1))
+    };
+    let wq = match many {
+        true => {
+            let h = held(1);
+            format!(
+                "{{ apply kept_upd >> {{ {{ apply kept_upd >> {{ {{ apply kept_upd >> {{ assumption | {h} }} }} | assumption | {h} }} }} | assumption | {h} }} }} | {wq}"
+            )
+        }
+        false => wq,
+    };
     let alts = format!(
-        "{{ repeat {{ apply upd_low {{ arith }} }}; assumption }} | {{ apply upd_inside >> {{ assumption | arith }} }} | \
+        "{{ repeat {{ apply upd_low {{ arith }} }}; assumption }} | {{ apply upd_inside >> {{ {{ apply upd_inside >> {{ {{ apply upd_inside >> {{ assumption | arith }} }} | assumption | arith }} }} | assumption | arith }} }} | \
          {{ apply done_lt0; arith }} | {{ simp [update_at]; apply done_lt0; arith }} | \
          {{ apply done_lt1 >> {{ arith | {{ apply diff_down; arith }} }} }} | {{ simp [update_at]; apply done_lt1 >> {{ arith | {{ apply diff_down; arith }} }} }} | \
          {{ apply_pred upd_pred0 >> {{ assumption | {au} }} }} | {{ apply_upd upd_out >> {{ {{ intro; arith }} | assumption | {au} }} }} | \
          {{ apply_upd upd_any >> {au} }} | {{ apply diff_down; arith }} | arith | assumption | \
-         {{ apply all_next0 >> {{ assumption | {au} }} }} | {au}"
+         {{ apply all_next0 >> {{ assumption | {au} }} }} | {wq}{au}{sv}",
+        sv = match (crate::spectype::sliced(&[known, face, items]), crate::lower::frames(&[known, face, items])) {
+            (false, list) if list.is_empty() => String::new(),
+            (_, list) if list.is_empty() => format!(" | {{ simp [UPDATE_def]; auto 300 {} }}", defs("UPDATE_def")),
+            (_, list) => format!(" | {{ simp [{}, arith_le_refl]; {{ {au} | auto 300 {} }} }} | {{ simp [UPDATE_def]; auto 300 {} }}", list.join(", "), defs("UPDATE_def"), defs("UPDATE_def")),
+        }
     );
+    let alts = match many {
+        true => {
+            let mut pairs = vec![];
+            for (i, a) in owned.iter().enumerate() {
+                for b in &owned[i + 1..] {
+                    pairs.push(format!("{{ intro; cases presep{a}x{b} {{ arith }} {{ arith }} {{ arith }} {{ arith }} }}"));
+                }
+            }
+            let apart = pairs.join(" | ");
+            let mut prefix = String::new();
+            if many {
+                let mut peel = "assumption".to_string();
+                for _ in 0..owned.len() {
+                    peel = format!(
+                        "{{ apply_upd upd_far >> {{ {apart} | {peel} }} }} | \
+                         {{ apply_pred upd_pred0 >> {{ {peel} | {{ focus [pre, inv, rd]; auto 300 [UPDATE_def] }} }} }} | assumption"
+                    );
+                }
+                prefix = format!("{peel} | ");
+            }
+            format!(
+                "{prefix}{{ apply_upd upd_far >> {{ {apart} | {alts} }} }} | \
+                 {{ apply_pred upd_pred0 >> {{ {{ apply_upd upd_far >> {{ {apart} | assumption | {au} }} }} | {{ focus [pre, inv, rd]; auto 300 [UPDATE_def] }} | {au} }} }} | {alts}"
+            )
+        }
+        false => alts,
+    };
     let backs: Vec<String> = rets
         .iter()
         .map(|r| match r {
@@ -321,15 +467,56 @@ pub fn proof(face: &[Item], items: &[Item], known: &[Item], printed: &str) -> Re
         frame: ident_replace(&frame, "h1", "@H@"),
         written: ident_replace(&written, "h1", "@H@"),
         actual: actual.clone(),
+        heads: at_heads,
+        points: at_points,
+        link: link.clone(),
     };
-    let pro = crate::caller::leaf_run(f, &g, &name, printed, d.trim_start_matches('[').trim_end_matches(']'), leaf, &fin, &loops, &stops, marks)?;
+    let pro = match own {
+        true => crate::caller::leaf_run(f, &g, &name, printed, d.trim_start_matches('[').trim_end_matches(']'), leaf, &fin, &loops, &stops, marks)?,
+        false => String::new(),
+    };
     let preds0 = vec![fin.clone()];
-    out += &format!(
-        "theorem {name}_pro: !f R W q (r:num -> num) z c h{vars}.\n  {hyp} ==>\n  \
-         ?u. reaches f R W (Mach r z c q h) u /\\ ({})\nproof\n  {}\n  intro_role pre\n{opens}{pro}\nqed\n\n",
-        disj(&preds0, "u"),
-        vec!["intro1"; binders + 1].join("; ")
-    );
+    if link.is_some() {
+        out += &format!(
+            "theorem {name}_view: !(h:num -> num) b i v j. UPDATE h (b + i) v (b + j) = UPDATE (\\j. h (b + j)) i v j\nproof intro; unfold [UPDATE_def]; close qed\n\n"
+        );
+    }
+    let head = format!("!f R W q (r:num -> num) z c h{vars}.\n  {hyp} ==>\n  ");
+    let reach = format!("?u. reaches f R W (Mach r z c q h) u /\\ ({})", disj(&preds0, "u"));
+    let spent = |b: &str| format!("?u. spent 0 ({b}) f R W (Mach r z c q h) u /\\ ({})", disj(&preds0, "u"));
+    match door {
+        Door::Own => {
+            out += &format!(
+                "theorem {name}_pro: {head}{reach}\nproof\n  {}\n  intro_role pre\n{opens}{pro}\nqed\n\n",
+                vec!["intro1"; binders + 1].join("; ")
+            );
+        }
+        Door::Goal(b) => {
+            let mut regs = String::new();
+            for (x, _) in &f.params {
+                regs += &match &g.before[x] {
+                    Place::Slice(n, _) | Place::Unique(n, _) if g.wide.contains(n) => format!("--   {x}: address in r {n}, number of 8-byte words in r {}; the value is s_{x}\n", n + 1),
+                    Place::Slice(n, _) | Place::Unique(n, _) => format!("--   {x}: address in r {n}, length in r {}; the value is s_{x}\n", n + 1),
+                    Place::Param(n) => format!("--   {x}: r {n}\n"),
+                    _ => String::new(),
+                };
+            }
+            let thm = match b {
+                None => format!("theorem {name}_pro: {head}{reach}\nproof\n  ...\nqed\n"),
+                Some(b) => format!("theorem {name}_steps: {head}{}\nproof\n  ...\nqed\n", spent(b)),
+            };
+            return Ok(format!("{regs}\n{thm}"));
+        }
+        Door::Given(body, None) => out += &format!("theorem {name}_pro: {head}{reach}\nproof\n{}\nqed\n\n", body.trim_end()),
+        Door::Given(body, Some(b)) => {
+            out += &format!("theorem {name}_steps: {head}{}\nproof\n{}\nqed\n\n", spent(b), body.trim_end());
+            out += &format!(
+                "theorem {name}_pro: {head}{reach}\nproof\n  intro\n  \
+                 apply spent_plain \"f\" \"R\" \"W\" \"Mach r z c q h\" \"\\u. at u {fin}\" \"0\" \"{b}\"\n  \
+                 apply {name}_steps {given_all} >> {{ assumption | auto }}\nqed\n\n"
+            );
+        }
+    }
     let chain = |start: &str, preds: &[String], first: usize| -> String {
         let mut text = format!("{{ exists \"u\"; split >> assumption }}");
         let mut opened = String::new();
@@ -363,16 +550,61 @@ pub fn proof(face: &[Item], items: &[Item], known: &[Item], printed: &str) -> Re
     );
     let qt = "(Q:num -> (num -> num) -> bool)";
     let (cq, use_q, frame_proof) = match &unique {
+        Some(_) if many => {
+            let perms = perms_of(&g);
+            let ws: String = (0..owned.len()).map(|i| format!(" (w {i})")).collect();
+            let outs: Vec<String> =
+                owned.iter().enumerate().map(|(i, n)| format!("sq_len (w {i}) = r {m} /\\ (!i. i < r {m} ==> h1 (r {n} + i) = sq_at (w {i}) i)", m = n + 1)).collect();
+            let pick = owned
+                .iter()
+                .enumerate()
+                .rev()
+                .fold("SNil".to_string(), |e, (i, n)| format!("(if y = {i} then sq_of (r {}) (\\i. h1 (r {n} + i)) else {e})", n + 1));
+            let nws: String = owned
+                .iter()
+                .map(|n| {
+                    format!(
+                        "have nw{n} \"~(r {n} <= p /\\ p < r {n} + r {m})\"\n          \
+                         {{ intro\n            have ow \"{name}_writes r p\"\n              \
+                         {{ unfold [{name}_writes_def]; apply owned_take \"{perms}\" \"lens r\" \"r\" \"{n}\" \"p\" >> \
+                         {{ simp [UPDATE_def] | {{ simp [lens_def]; arith }} | arith }} }}\n            absurd }}\n        ",
+                        m = n + 1
+                    )
+                })
+                .collect();
+            (
+                format!("!w v. {} ==> (!h1. {} ==> {qt} v h1)", post(f, &format!("{actual}{ws}"), "v")?, outs.join(" /\\ ")),
+                format!("apply cq \"\\y. {pick}\" >> {{ {{ simp []; assumption }} | {{ conjs >> {{ {{ intro; simp [] }} | {{ simp [] }} }} }} | assumption | {{ intro; simp [] }} }}"),
+                format!(
+                    "{{ intro1; intro\n        {nws}have kf \"!p. ~held {areas} p ==> h1 p = h p\" {{ have k0 \"kept {areas} h1 h\" {{ assumption }}; unfold_at k0 [kept_def]; assumption }}\n        \
+                     apply kf; simp [held_def, nnf_not_or]; conjs >> assumption }}"
+                ),
+            )
+        }
+        Some((n, _)) if g.wide.contains(n) => {
+            let m = n + 1;
+            (
+                format!(
+                    "!w v. {} ==> (!h1. sq_len w = r {m} /\\ (!i. i < r {m} ==> load 8 h1 (r {n} + 8 * i) = sq_at w i) ==> {qt} v h1)",
+                    post(f, &format!("{actual} w"), "v")?
+                ),
+                format!("apply cq \"sq_of (r {m}) (\\i. load 8 h1 (r {n} + 8 * i))\" >> {{ assumption | {{ apply sq_len_of }} | {{ intro; simp [] }} }}"),
+                format!(
+                    "{{ intro1; intro\n        have nw \"~(r {n} <= p /\\ p < r {n} + 8 * r {m})\"\n          \
+                     {{ intro\n            have ow \"{name}_writes r p\" {{ unfold [{name}_writes_def]; arith }}\n            absurd }}\n        auto }}"
+                ),
+            )
+        }
         Some((n, x)) => {
             let m = n + 1;
             let perms = perms_of(&g);
             let _ = x;
             (
                 format!(
-                    "!w v. {} ==> (!h1. (!i. i < r {m} ==> h1 (r {n} + i) = w i) ==> {qt} v h1)",
+                    "!w v. {} ==> (!h1. sq_len w = r {m} /\\ (!i. i < r {m} ==> h1 (r {n} + i) = sq_at w i) ==> {qt} v h1)",
                     post(f, &format!("{actual} w"), "v")?
                 ),
-                format!("apply cq \"\\i. h1 (r {n} + i)\" >> {{ assumption | {{ intro; simp [] }} }}"),
+                format!("apply cq \"sq_of (r {m}) (\\i. h1 (r {n} + i))\" >> {{ assumption | {{ apply sq_len_of }} | {{ intro; simp [] }} }}"),
                 format!(
                     "{{ intro1; intro\n        have nw \"~(r {n} <= p /\\ p < r {n} + r {m})\"\n          \
                      {{ intro\n            have ow \"{name}_writes r p\"\n              \
@@ -387,15 +619,17 @@ pub fn proof(face: &[Item], items: &[Item], known: &[Item], printed: &str) -> Re
             "{ intro1; intro; auto }".to_string(),
         ),
     };
+    if own {
+        out += &format!("theorem {name}_bytes: blen {name}_machine = {name}_size\nproof simp [{name}_machine_def, {name}_size_def] qed\n\n");
+    }
     out += &format!(
-        "theorem {name}_bytes: blen {name}_machine = {name}_size\nproof simp [{name}_machine_def, {name}_size_def] qed\n\n\
-         theorem {name}_contract: !f q n. installed {name}_code f q /\\ q + {name}_size < WORD ==>\n  \
+        "theorem {name}_contract: !f q n. installed {name}_code f q /\\ q + {name}_size < WORD ==>\n  \
          meets f q n {name}_writes {name}_spec\nproof\n  intro\n  \
          have sz \"q + {size} < WORD\" {{ have a \"q + {name}_size < WORD\" {{ assumption }}; unfold_at a [{name}_size_def]; assumption }}\n  \
          unfold [meets_def]\n  intro\n  \
          have fn \"fine r h\" {{ assumption }}\n  unfold_at fn [fine_def]\n  \
          have sp \"{name}_spec (safe R r n) (safe W r n) r h Q\" {{ assumption }}\n  \
-         unfold_at sp [{name}_spec_def, {name}_call_def, contract_def, contract2_def, reads_def, safe_def]\n  \
+         unfold_at sp [{name}_spec_def, {name}_call_def, contract_def, contract_sq_def, contract_sqn_def, reads_def, readq_def, safe_def]\n  \
          have cq \"{cq}\" {{ assumption }}\n  \
          obtain \"?k z1 c1 p1 h1. reaches f R W (Mach r z c q h) (Mach k z1 c1 p1 h1) /\\ {fin_body}\"\n    \
          {{ apply {name}_runs {given_all} >> {{ assumption | auto }} }}\n  \
@@ -404,5 +638,105 @@ pub fn proof(face: &[Item], items: &[Item], known: &[Item], printed: &str) -> Re
          conjs >> {{ {{ have e \"r 30 = p1\" {{ rewrite [pe] }}; rewrite [e]; assumption }}\n    \
          | {{ {use_q} }}\n    | {{ unfold [abi_def]; intro1; intro; auto }}\n    | {frame_proof} }}\nqed\n"
     );
+    if let Door::Given(_, Some(b)) = door {
+        out += &format!(
+            "\ntheorem {name}_bound: !f q n. installed {name}_code f q /\\ q + {name}_size < WORD ==>\n  \
+             meets_in (\\r. {b}) f q n {name}_writes {name}_spec\nproof\n  intro\n  \
+             have sz \"q + {size} < WORD\" {{ have a \"q + {name}_size < WORD\" {{ assumption }}; unfold_at a [{name}_size_def]; assumption }}\n  \
+             unfold [meets_in_def]\n  intro\n  \
+             have fn \"fine r h\" {{ assumption }}\n  unfold_at fn [fine_def]\n  \
+             have sp \"{name}_spec (safe R r n) (safe W r n) r h Q\" {{ assumption }}\n  \
+             unfold_at sp [{name}_spec_def, {name}_call_def, contract_def, contract_sq_def, contract_sqn_def, reads_def, readq_def, safe_def]\n  \
+             have cq \"{cq}\" {{ assumption }}\n  \
+             obtain \"{}\"\n    {{ apply {name}_steps {given_all} >> {{ assumption | auto }} }}\n  \
+             obtain \"?k z1 c1 p1 h1 j. 0 + j <= ({b}) /\\ took j f R W (Mach r z c q h) (Mach k z1 c1 p1 h1) /\\ {fin_body}\"\n    \
+             {{ apply at_reach_in \"f\" \"R\" \"W\" \"Mach r z c q h\" \"u\" \"\\k z1 c1 p1 h1. {fin_body}\" \"0\" \"{b}\" >> assumption }}\n  \
+             exists \"k\" \"z1\" \"c1\" \"h1\" \"j\"\n  \
+             have pe \"p1 = r 30\" {{ assumption }}\n  \
+             conjs >> {{ arith | {{ have e \"r 30 = p1\" {{ rewrite [pe] }}; rewrite [e]; assumption }}\n    \
+             | {{ {use_q} }}\n    | {{ unfold [abi_def]; intro1; intro; auto }}\n    | {frame_proof} }}\nqed\n",
+            spent(b)
+        );
+    }
     Ok(out)
+}
+
+pub enum By {
+    Lift,
+    Conv,
+    Guard,
+    Given,
+}
+
+pub struct Stated<'a> {
+    pub name: &'a str,
+    pub module: Option<&'a str>,
+    pub ev: bool,
+    pub calls: &'a [(String, bool)],
+    pub framed: bool,
+    pub conv: Option<&'a str>,
+    pub kid_conv: Option<&'a str>,
+    pub area: usize,
+    pub by: By,
+}
+
+fn fold(list: &[String], op: &str) -> String {
+    match list {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first, rest @ ..] => format!("({op} {first} {})", fold(rest, op)),
+    }
+}
+
+pub fn statement(s: &Stated) -> String {
+    let n = format!("pel_{}", s.name);
+    let m = s.module.map_or(n.clone(), |m| m.to_string());
+    let writes: Vec<String> = s.calls.iter().map(|(c, _)| format!("pel_{c}_writes")).collect();
+    let frame = match (s.calls.is_empty() && !s.framed, s.area) {
+        (true, _) => "n".to_string(),
+        (false, 0) => "(n + 96)".to_string(),
+        (false, a) => format!("(n + 96 + {a})"),
+    };
+    if s.ev {
+        let specs: Vec<String> = s.calls.iter().map(|(c, e)| if *e { format!("pel_{c}_spec") } else { format!("(liftq pel_{c}_spec)") }).collect();
+        let premise = match s.calls.is_empty() {
+            true => String::new(),
+            false => format!(" /\\\n  meets2 tlog (sys_conv lo hi m0) n {} anyl {} (q + {m}_size)", fold(&writes, "pickm"), fold(&specs, "pick2")),
+        };
+        return format!(
+            "!m0 lo hi q n. aligned q /\\ loaded {m}_machine m0 q /\\ lo <= q /\\ q + {m}_size <= hi /\\ hi < WORD{premise} ==>\n  meets2 tlog (sys_conv lo hi m0) {frame} {n}_writes {n}_allowed {n}_spec q"
+        );
+    }
+    let specs: Vec<String> = s.calls.iter().map(|(c, _)| format!("pel_{c}_spec")).collect();
+    let tame = if s.calls.is_empty() && !s.framed { "" } else { "(!p. tame (f p)) /\\ " };
+    let premise = match s.calls.is_empty() {
+        true => String::new(),
+        false => format!(
+            " /\\\n  meets2 (arm f) {} n {} quiet (lift_z {}) (q + {m}_size)",
+            s.kid_conv.map_or("arm_std".to_string(), |c| format!("({c})")),
+            fold(&writes, "pickm"),
+            fold(&specs, "pick")
+        ),
+    };
+    format!(
+        "!f q n. {tame}installed {m}_code f q /\\ q + {m}_size < WORD{premise} ==>\n  meets2 (arm f) {} {frame} {n}_writes quiet (lift_z {n}_spec) q",
+        s.conv.map_or("arm_std".to_string(), |c| format!("({c})"))
+    )
+}
+
+pub fn accepted(s: &Stated) -> String {
+    let n = format!("pel_{}", s.name);
+    let m = s.module.map_or(n.clone(), |m| m.to_string());
+    let placed = format!("{{ apply {m}_placed >> assumption }}");
+    let proof = match s.by {
+        By::Lift => format!("intro; apply lift2; apply {m}_contract >> {{ assumption | {{ apply low2; assumption }} | {{ apply to_any; assumption }} | apply meets_none }}"),
+        By::Conv => format!("intro; apply any_meets2; apply {n}_contract >> assumption"),
+        By::Guard => format!(
+            "intro; apply guard_post >> {{ {{ apply {n}_contract >> {{ assumption | {{ apply installed_within {{ apply {n}_installed >> assumption }} {{ arith }} {{ rewrite [{n}_sized]; arith }} }} | arith }} }} | apply {n}_spec_more | apply {n}_allowed_back }}"
+        ),
+        By::Given => format!(
+            "intro; {{ {{ apply {n}_contract >> {{ assumption | {placed} }} }} | {{ apply any_meets2; apply {n}_contract >> {{ assumption | {placed} }} }} | {{ apply guard_post >> {{ {{ apply {n}_contract >> {{ assumption | {placed} }} }} | apply {n}_spec_more | apply {n}_allowed_back }} }} }}"
+        ),
+    };
+    format!("theorem {m}_accepted: {}\nproof\n  {proof}\nqed\n", statement(s))
 }

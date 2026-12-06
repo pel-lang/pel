@@ -1,0 +1,17 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires out.len() >= 4
+    ensures
+        r == 4,
+        input.len() == 2 ==> out[0] == input[0],
+        input.len() == 2 ==> out[1] == input[1],
+        input.len() == 2 ==> out[2] == input[0],
+        input.len() == 2 ==> out[3] == input[1]
+{
+    if input.len() != 2 {
+        return 4;
+    }
+    let mut a: [u8; 8];
+    let x = copy2(input, &mut a[4..6], &mut out[0..2]);
+    let y = copy(&a[4..6], &mut out[2..4]);
+    return 4;
+}

@@ -1,0 +1,7 @@
+struct Flag { on: bool, n: u32 }
+pub fn count(f: &Flag) -> (r: u32) {
+    if f.on {
+        return f.n;
+    }
+    return 0;
+}

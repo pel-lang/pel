@@ -1,0 +1,3 @@
+struct Flag { on: bool, n: u32 }
+pub trust fn count(f: &Flag) -> (r: u32)
+    ensures f.on ==> r == f.n, !f.on ==> r == 0;

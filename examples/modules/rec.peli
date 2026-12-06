@@ -1,0 +1,2 @@
+pub trust fn rec(v: u32, w: u32) -> (r: u32)
+    ensures r == v;

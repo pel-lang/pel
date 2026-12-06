@@ -1,0 +1,13 @@
+pub fn fillq(s: &mut [u64], v: u64) -> (r: usize) {
+    let mut i: usize = 0;
+    while i < s.len()
+        invariant
+            i <= s.len(),
+            forall j in 0..i: s[j] == v,
+        decreases s.len() - i
+    {
+        s[i] = v;
+        i = i + 1;
+    }
+    return i;
+}

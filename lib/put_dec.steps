@@ -1,0 +1,4 @@
+at 11 open tens(v, n) open tens(v, n - 1)
+at 38 open tens(v, k) open tens(v, k - 1) use invariant 11 17 (j) use invariant 38 9 (j) use invariant 38 10 (j) use invariant 38 11 (j)
+at 57 use invariant 38 9 (j)
+at 61 open shows(out, at, at + n, v) use invariant 38 10 (j) use invariant 38 11 (j) use invariant 11 17 (j)

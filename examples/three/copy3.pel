@@ -1,0 +1,27 @@
+pub fn copy3(src: &[u8], a: &mut [u8], b: &mut [u8], c: &mut [u8]) -> (r: usize)
+    requires
+        src.len() <= a.len(),
+        src.len() <= b.len(),
+        src.len() <= c.len()
+    ensures
+        r == src.len(),
+        forall j in 0..src.len(): a[j] == src[j],
+        forall j in 0..src.len(): b[j] == src[j],
+        forall j in 0..src.len(): c[j] == src[j]
+{
+    let mut i: usize = 0;
+    while i < src.len()
+        invariant
+            i <= src.len(),
+            forall j in 0..i: a[j] == src[j],
+            forall j in 0..i: b[j] == src[j],
+            forall j in 0..i: c[j] == src[j]
+        decreases src.len() - i
+    {
+        a[i] = src[i];
+        b[i] = src[i];
+        c[i] = src[i];
+        i = i + 1;
+    }
+    return src.len();
+}

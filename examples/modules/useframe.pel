@@ -1,0 +1,19 @@
+enum Frame { Complete(usize), Incomplete, TooLarge }
+pub fn useframe(n: usize) -> (r: usize)
+    ensures
+        n < 4 ==> r == 0,
+        n >= 4 && n <= 104 ==> r == n,
+        n > 104 ==> r == 1
+{
+    match frame(n, 100) {
+        Complete(end) => {
+            return end;
+        }
+        Incomplete => {
+            return 0;
+        }
+        TooLarge => {
+            return 1;
+        }
+    }
+}

@@ -1,0 +1,15 @@
+struct Span { at: usize, n: u64 }
+pub fn sumn(a: &[Span]) -> (r: u64) {
+    let mut i: usize = 0;
+    let mut s: u64 = 0;
+    while i < a.len()
+        invariant
+            i <= a.len(),
+            s <= 1000 * i,
+        decreases a.len() - i
+    {
+        s = s + a[i].n;
+        i = i + 1;
+    }
+    return s;
+}

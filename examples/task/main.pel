@@ -1,0 +1,11 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires input.len() <= out.len()
+    ensures
+        r == input.len(),
+        forall j in 0..input.len(): out[j] == input[j],
+{
+    let mut t = fresh(0);
+    plan(t, input.len());
+    let r = send(input, out, t);
+    return r;
+}

@@ -17,14 +17,14 @@ proof
   have inp "!i. i < n ==> h (r 0 + i) = (input:num -> num) i" { assumption }
   have rn "r 2 = n" { assumption }
   note run six_machine_code "R" "W" "h" "p" "r" "z" "w"
-  obtain "?k z1 w1 h1. runs R W (Mach r z w p h) (Mach k z1 w1 (r 30) h1) /\ (?u. (!i. i < r 1 ==> h1 (r 0 + i) = u i) /\ pel_upper_ensures (r 1) (view r h 0) (r 2) u (k 0)) /\ abi k r /\ (!x. ~(r 31 <= x + 0 /\ x < r 31) /\ ~(r 0 <= x /\ x < r 0 + r 1) ==> h1 x = h x)"
-    { apply run >> assumption | { unfold [pel_upper_requires_def]; rewrite [rn]; assumption } }
-  have hu "!i. i < r 1 ==> h1 (r 0 + i) = (u:num -> num) i" { assumption }
-  have en "pel_upper_ensures (r 1) (view r h 0) (r 2) u (k 0)" { assumption }
+  obtain "?k z1 w1 h1. runs R W (Mach r z w p h) (Mach k z1 w1 (r 30) h1) /\ (?u. (sq_len u = r 1 /\ (!i. i < r 1 ==> h1 (r 0 + i) = sq_at u i)) /\ pel_upper_ensures (sq_of (r 1) (view r h 0)) (r 2) u (k 0)) /\ abi k r /\ (!x. ~(r 31 <= x + 0 /\ x < r 31) /\ ~(r 0 <= x /\ x < r 0 + r 1) ==> h1 x = h x)"
+    { apply run >> assumption | { unfold [pel_upper_requires_def]; rewrite [rn]; assumption } | { unfold [pel_upper_requires_def]; simp [rn]; assumption } }
+  have hu "!i. i < r 1 ==> h1 (r 0 + i) = sq_at u i" { assumption }
+  have en "pel_upper_ensures (sq_of (r 1) (view r h 0)) (r 2) u (k 0)" { assumption }
   unfold_at en [pel_upper_ensures_def, rn]
   have k0 "k 0 = n" { assumption }
-  have up "!v_j. 0 <= v_j /\ v_j < n ==> spec_lower (view r h 0 v_j) ==> u v_j + 32 = view r h 0 v_j" { assumption }
-  have same "!v_j. 0 <= v_j /\ v_j < n ==> ~spec_lower (view r h 0 v_j) ==> u v_j = view r h 0 v_j" { assumption }
+  have up "!v_j. 0 <= v_j /\ v_j < n ==> spec_lower (sq_at (sq_of (r 1) (view r h 0)) v_j) ==> sq_at u v_j + 32 = sq_at (sq_of (r 1) (view r h 0)) v_j" { assumption }
+  have same "!v_j. 0 <= v_j /\ v_j < n ==> ~spec_lower (sq_at (sq_of (r 1) (view r h 0)) v_j) ==> sq_at u v_j = sq_at (sq_of (r 1) (view r h 0)) v_j" { assumption }
   have le "n <= r 1" { assumption }
   exists "k" "z1" "w1" "h1"; split
   { assumption }
@@ -36,14 +36,14 @@ proof
     { assumption }
     { intro1; intro1
       have jl "j < r 1" { arith }
-      have v "view r h 0 j = input j" { unfold [view_def]; apply inp; assumption }
-      have o "(output:num -> num) j = u j"
+      have v "sq_at (sq_of (r 1) (view r h 0)) j = input j" { have a "sq_at (sq_of (r 1) (view r h 0)) j = view r h 0 j" { apply sq_at_of; assumption }; rewrite [a]; unfold [view_def]; apply inp; assumption }
+      have o "(output:num -> num) j = sq_at u j"
         { have a1 "(output:num -> num) j = h1 (r 0 + j)" { apply out; assumption }
-          have a2 "h1 (r 0 + j) = (u:num -> num) j" { apply hu; assumption }
+          have a2 "h1 (r 0 + j) = sq_at u j" { apply hu; assumption }
           rewrite [a1, a2] }
       split
-      { intro; have t "u j + 32 = view r h 0 j" { apply up { arith } { assumption } { rewrite [v]; assumption } }
+      { intro; have t "sq_at u j + 32 = sq_at (sq_of (r 1) (view r h 0)) j" { apply up { arith } { assumption } { rewrite [v]; assumption } }
         unfold_at t [v]; rewrite [o]; assumption }
-      { intro; have t "u j = view r h 0 j" { apply same { arith } { assumption } { rewrite [v]; assumption } }
+      { intro; have t "sq_at u j = sq_at (sq_of (r 1) (view r h 0)) j" { apply same { arith } { assumption } { rewrite [v]; assumption } }
         rewrite [o, t, v] } } }
 qed

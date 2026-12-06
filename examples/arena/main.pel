@@ -1,0 +1,15 @@
+pub fn main(input: &[u8], out: &mut [u8], heap: &mut [u8]) -> (r: usize)
+    requires
+        input.len() < 1048576,
+        input.len() <= out.len()
+    ensures
+        input.len() + input.len() <= heap.len() ==> r == input.len(),
+        input.len() + input.len() <= heap.len() ==> forall j in 0..input.len(): out[j] == input[j]
+{
+    if input.len() + input.len() > heap.len() {
+        return 0;
+    }
+    let x = copy2(input, &mut heap[0..input.len()], &mut heap[input.len()..input.len() + input.len()]);
+    let y = copy(&heap[input.len()..input.len() + input.len()], &mut out[0..input.len()]);
+    return y;
+}

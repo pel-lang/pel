@@ -1,0 +1,3 @@
+const LIMIT: usize = 32;
+
+struct Job { n: usize, limit: usize }

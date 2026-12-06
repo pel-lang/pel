@@ -1,0 +1,5 @@
+at 13
+  use invariant 13 2 (j)
+  use invariant 13 3 (j)
+  open lower(input[j])
+  open lower(c)

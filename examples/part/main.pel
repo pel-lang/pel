@@ -1,0 +1,23 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires out.len() >= 1
+    ensures
+        r == 1,
+        input.len() >= 1 ==> out[0] == input[input.len() - 1]
+{
+    let n = input.len();
+    if n == 0 {
+        out[0] = 0;
+        return 1;
+    }
+    let mut i: usize = 0;
+    let mut c: u8 = 0;
+    while i < n
+        invariant i <= n, i > 0 ==> c == input[i - 1]
+        decreases n - i
+    {
+        c = first(&input[i..n]);
+        i = i + 1;
+    }
+    out[0] = c;
+    return 1;
+}

@@ -59,7 +59,6 @@ enum Op {
     Cond(u32, &'static str),
     Cbz(u32, &'static str),
     Jump(&'static str),
-    Call(&'static str),
 }
 
 fn movz(d: u32, imm: u32, hw: u32) -> Op {
@@ -78,22 +77,57 @@ fn cmp(n: u32, m: u32) -> Op {
     Op::Word(0xeb00001f | m << 16 | n << 5)
 }
 
+fn mul(d: u32, n: u32, m: u32) -> Op {
+    Op::Word(0x9b007c00 | m << 16 | n << 5 | d)
+}
+
+fn subi(d: u32, n: u32, imm: u32) -> Op {
+    Op::Word(0xd1000000 | imm << 10 | n << 5 | d)
+}
+
 fn mov(d: u32, m: u32) -> Op {
     Op::Word(0xaa0003e0 | m << 16 | d)
 }
 
 const SVC: Op = Op::Word(0xd4001001);
+const SVC0: Op = Op::Word(0xd4000001);
 
-fn start_ops(split: bool) -> Vec<(Option<&'static str>, Op)> {
-    let call = match split {
-        true => vec![
+#[derive(Clone, Copy, PartialEq)]
+pub enum Os {
+    Mac,
+    Linux,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Shape {
+    Whole,
+    Split,
+    Arena,
+}
+
+fn start_ops(shape: Shape, os: Os) -> Vec<(Option<&'static str>, Op)> {
+    let (reg, read, write, exit, svc, bad) = match os {
+        Os::Mac => (16, 3, 4, 1, SVC, vec![(None, Op::Cond(2, "fail"))]),
+        Os::Linux => (8, 63, 64, 93, SVC0, vec![(None, cmp(2, 0)), (None, Op::Cond(3, "fail"))]),
+    };
+    let call = match shape {
+        Shape::Split => vec![
             (Some("done"), mov(0, 19)),
             (None, mov(1, 20)),
             (None, add(24, 19, 21)),
             (None, mov(2, 24)),
             (None, mov(3, 21)),
         ],
-        false => vec![
+        Shape::Arena => vec![
+            (Some("done"), mov(0, 19)),
+            (None, mov(1, 20)),
+            (None, add(24, 19, 21)),
+            (None, mov(2, 24)),
+            (None, mov(3, 21)),
+            (None, add(4, 24, 21)),
+            (None, mov(5, 21)),
+        ],
+        Shape::Whole => vec![
             (Some("done"), mov(0, 19)),
             (None, mov(1, 21)),
             (None, mov(2, 20)),
@@ -102,47 +136,106 @@ fn start_ops(split: bool) -> Vec<(Option<&'static str>, Op)> {
     };
     let head = vec![
         (None, Op::Adr(19, "buffer")),
-        (None, movz(21, (CAPACITY >> 16) as u32, 1)),
+        (None, movz(21, 1024, 0)),
+        (None, mul(21, 21, 21)),
         (None, movz(20, 0, 0)),
         (Some("read"), movz(0, 0, 0)),
         (None, add(1, 19, 20)),
         (None, sub(2, 21, 20)),
-        (None, movz(16, 3, 0)),
-        (None, SVC),
-        (None, Op::Cond(2, "fail")),
+        (None, movz(reg, read, 0)),
+        (None, svc),
+    ];
+    let more = vec![
         (None, Op::Cbz(0, "done")),
         (None, add(20, 20, 0)),
         (None, cmp(20, 21)),
         (None, Op::Cond(3, "read")),
         (Some("fail"), movz(0, 2, 0)),
-        (None, movz(16, 1, 0)),
-        (None, SVC),
+        (None, movz(reg, exit, 0)),
+        (None, svc),
     ];
     let tail = vec![
-        (None, Op::Call("main")),
+        (None, Op::Adr(9, "main")),
+        (None, Op::Word(0xd63f0120)),
         (None, mov(22, 0)),
-        (None, cmp(22, 21)),
-        (None, Op::Cond(8, "fail")),
+        (None, cmp(21, 22)),
+        (None, Op::Cond(3, "fail")),
         (None, movz(23, 0, 0)),
         (Some("write"), cmp(23, 22)),
         (None, Op::Cond(2, "exit")),
         (None, movz(0, 1, 0)),
         (None, add(1, 24, 23)),
         (None, sub(2, 22, 23)),
-        (None, movz(16, 4, 0)),
-        (None, SVC),
-        (None, Op::Cond(2, "fail")),
+        (None, movz(reg, write, 0)),
+        (None, svc),
+    ];
+    let last = vec![
         (None, add(23, 23, 0)),
         (None, Op::Jump("write")),
         (Some("exit"), movz(0, 0, 0)),
-        (None, movz(16, 1, 0)),
-        (None, SVC),
+        (None, movz(reg, exit, 0)),
+        (None, svc),
     ];
-    [head, call, tail].concat()
+    [head, bad.clone(), more, call, tail, bad, last].concat()
 }
 
-pub fn start_code(buffer: i64, split: bool) -> Result<Vec<u8>, String> {
-    let ops = start_ops(split);
+fn serve_ops(shape: Shape) -> Vec<(Option<&'static str>, Op)> {
+    let kept = shape == Shape::Arena;
+    let mut ops = vec![
+        (None, Op::Adr(19, "buffer")),
+        (None, movz(21, 1024, 0)),
+        (None, mul(21, 21, 21)),
+        (None, add(24, 19, 21)),
+        (None, add(25, 24, 21)),
+        (Some("read"), movz(0, 0, 0)),
+        (None, mov(1, 19)),
+        (None, subi(2, 21, 1)),
+        (None, movz(8, 63, 0)),
+        (None, SVC0),
+        (None, cmp(2, 0)),
+        (None, Op::Cond(3, "fail")),
+        (None, Op::Cbz(0, "exit")),
+        (None, mov(20, 0)),
+        (None, mov(0, 19)),
+        (None, mov(1, 20)),
+        (None, mov(2, 24)),
+        (None, mov(3, 21)),
+        (None, mov(4, 25)),
+        (None, mov(5, 21)),
+        (None, Op::Adr(9, "main")),
+        (None, Op::Word(0xd63f0120)),
+        (None, mov(22, 0)),
+        (None, cmp(21, 22)),
+        (None, Op::Cond(3, "fail")),
+        (None, movz(23, 0, 0)),
+        (Some("write"), cmp(23, 22)),
+        (None, Op::Cond(2, "read")),
+        (None, movz(0, 1, 0)),
+        (None, add(1, 24, 23)),
+        (None, sub(2, 22, 23)),
+        (None, movz(8, 64, 0)),
+        (None, SVC0),
+        (None, cmp(2, 0)),
+        (None, Op::Cond(3, "fail")),
+        (None, add(23, 23, 0)),
+        (None, Op::Jump("write")),
+        (Some("fail"), movz(0, 2, 0)),
+        (None, movz(8, 93, 0)),
+        (None, SVC0),
+        (Some("exit"), movz(8, 93, 0)),
+        (None, SVC0),
+    ];
+    if !kept {
+        ops.retain(|(_, op)| !matches!(op, Op::Word(w) if [add(25, 24, 21), mov(4, 25), mov(5, 21)].iter().any(|o| matches!(o, Op::Word(v) if v == w))));
+    }
+    ops
+}
+
+pub fn start_code(buffer: i64, shape: Shape, os: Os) -> Result<Vec<u8>, String> {
+    assemble(start_ops(shape, os), buffer)
+}
+
+fn assemble(ops: Vec<(Option<&'static str>, Op)>, buffer: i64) -> Result<Vec<u8>, String> {
     let mut labels = std::collections::HashMap::new();
     for (i, (name, _)) in ops.iter().enumerate() {
         if let Some(n) = name {
@@ -167,15 +260,14 @@ pub fn start_code(buffer: i64, split: bool) -> Result<Vec<u8>, String> {
             Op::Cond(c, l) => 0x54000000 | (((to(l)? >> 2) & 0x7ffff) as u32) << 5 | c,
             Op::Cbz(t, l) => 0xb4000000 | (((to(l)? >> 2) & 0x7ffff) as u32) << 5 | t,
             Op::Jump(l) => 0x14000000 | ((to(l)? >> 2) & 0x3ffffff) as u32,
-            Op::Call(l) => 0x94000000 | ((to(l)? >> 2) & 0x3ffffff) as u32,
         };
         out.extend_from_slice(&word.to_le_bytes());
     }
     Ok(out)
 }
 
-pub fn start_len(split: bool) -> usize {
-    4 * start_ops(split).len()
+pub fn start_len(shape: Shape, os: Os) -> usize {
+    4 * start_ops(shape, os).len()
 }
 
 fn up(n: u64, to: u64) -> u64 {
@@ -265,14 +357,21 @@ fn signature(file: &[u8], exec_limit: u64) -> Vec<u8> {
     blob
 }
 
-pub fn executable(main: &[u8], split: bool) -> Result<Vec<u8>, String> {
-    let code_len = (start_len(split) + main.len()) as u64;
+pub fn executable(main: &[u8], shape: Shape) -> Result<Vec<u8>, String> {
+    let code_len = (start_len(shape, Os::Mac) + main.len()) as u64;
     let text_size = up(TEXT + code_len, PAGE);
     let data_addr = BASE + text_size;
-    let data_size = up(if split { 2 * CAPACITY } else { CAPACITY }, PAGE);
+    let data_size = up(
+        match shape {
+            Shape::Whole => CAPACITY,
+            Shape::Split => 2 * CAPACITY,
+            Shape::Arena => 3 * CAPACITY,
+        },
+        PAGE,
+    );
     let link_addr = data_addr + data_size;
     let link_off = text_size;
-    let mut code = start_code((data_addr - (BASE + TEXT)) as i64, split)?;
+    let mut code = start_code((data_addr - (BASE + TEXT)) as i64, shape, Os::Mac)?;
     code.extend_from_slice(main);
     let pages = (link_off as usize).div_ceil(4096);
     let sig_len = 20 + 88 + 4 + 32 * pages;
@@ -314,5 +413,81 @@ pub fn executable(main: &[u8], split: bool) -> Result<Vec<u8>, String> {
     }
     file.extend(sig);
     file.resize((link_off + link_size) as usize, 0);
+    Ok(file)
+}
+
+const AT: u64 = 0x400000;
+const HEAD: u64 = 0x100;
+const ALIGN: u64 = 0x10000;
+
+fn buffer_after(code_len: u64) -> u64 {
+    AT + up(HEAD + code_len, ALIGN) - (AT + HEAD)
+}
+
+pub fn linux_buffer(main: &[u8], shape: Shape) -> u64 {
+    buffer_after((start_len(shape, Os::Linux) + main.len()) as u64)
+}
+
+pub fn linux_code(main: &[u8], shape: Shape) -> Result<Vec<u8>, String> {
+    let mut code = start_code(linux_buffer(main, shape) as i64, shape, Os::Linux)?;
+    code.extend_from_slice(main);
+    Ok(code)
+}
+
+pub fn serve_buffer(main: &[u8], shape: Shape) -> u64 {
+    buffer_after((4 * serve_ops(shape).len() + main.len()) as u64)
+}
+
+pub fn serve_code(main: &[u8], shape: Shape) -> Result<Vec<u8>, String> {
+    let mut code = assemble(serve_ops(shape), serve_buffer(main, shape) as i64)?;
+    code.extend_from_slice(main);
+    Ok(code)
+}
+
+pub fn serve_elf(main: &[u8], shape: Shape) -> Result<Vec<u8>, String> {
+    let size = if shape == Shape::Arena { 3 } else { 2 } * CAPACITY;
+    image(serve_code(main, shape)?, size)
+}
+
+pub fn elf(main: &[u8], shape: Shape) -> Result<Vec<u8>, String> {
+    let data_size = match shape {
+        Shape::Whole => CAPACITY,
+        Shape::Split => 2 * CAPACITY,
+        Shape::Arena => 3 * CAPACITY,
+    };
+    image(linux_code(main, shape)?, data_size)
+}
+
+fn image(code: Vec<u8>, data_size: u64) -> Result<Vec<u8>, String> {
+    let text_size = HEAD + code.len() as u64;
+    let data_addr = AT + up(text_size, ALIGN);
+    let mut file = vec![0x7f, b'E', b'L', b'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    file.extend(2u16.to_le_bytes());
+    file.extend(183u16.to_le_bytes());
+    file.extend(1u32.to_le_bytes());
+    for v in [AT + HEAD, 64, 0] {
+        file.extend(v.to_le_bytes());
+    }
+    file.extend(0u32.to_le_bytes());
+    for v in [64u16, 56, 3, 64, 0, 0] {
+        file.extend(v.to_le_bytes());
+    }
+    let rows: [(u32, u32, [u64; 6]); 3] = [
+        (1, 5, [0, AT, AT, text_size, text_size, ALIGN]),
+        (1, 6, [0, data_addr, data_addr, 0, data_size, ALIGN]),
+        (0x6474e551, 6, [0, 0, 0, 0, 0, 16]),
+    ];
+    for (kind, flags, rest) in rows {
+        file.extend(kind.to_le_bytes());
+        file.extend(flags.to_le_bytes());
+        for v in rest {
+            file.extend(v.to_le_bytes());
+        }
+    }
+    if file.len() as u64 > HEAD {
+        return Err("the headers do not fit".into());
+    }
+    file.resize(HEAD as usize, 0);
+    file.extend(code);
     Ok(file)
 }

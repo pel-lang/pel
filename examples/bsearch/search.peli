@@ -1,0 +1,9 @@
+pub trust fn search(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires
+        1 <= input.len(), input.len() <= 256, 1 <= out.len(),
+        forall i in 1..input.len(): forall j in 1..input.len(): i <= j ==> input[i] <= input[j]
+    ensures
+        r == 1,
+        out[0] < input.len(),
+        out[0] != 0 ==> input[out[0]] == input[0],
+        out[0] == 0 ==> forall i in 1..input.len(): input[i] != input[0];

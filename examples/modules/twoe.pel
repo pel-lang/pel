@@ -1,0 +1,8 @@
+pub fn twoe(v: u64) -> (r: u64) {
+    let mut t: [u64; 2];
+    let mut u: [u64; 2];
+    t[0] = v;
+    let a = copy1q(t, u);
+    let y = atq(u, 0);
+    return y;
+}

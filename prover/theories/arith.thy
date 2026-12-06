@@ -336,6 +336,9 @@ proof
   split { rewrite [com]; arith } { assumption }
 qed
 
+theorem arith_div_mod: !v n. 0 < n ==> v = n * DIV v n + MOD v n /\ MOD v n < n
+proof intro; apply div_mod; assumption qed
+
 theorem zero_or_more: !x. x = 0 \/ 1 <= x
 proof intro; cases "1 <= x" { right; assumption } { left; arith } qed
 
@@ -606,4 +609,315 @@ theorem bxor_facts: !a b. BXOR a b < 18446744073709551616 /\
 proof
   intro; unfold [BXOR_def]
   apply bitw_caps; { intro; apply xor_bit2 >> assumption } { simp [xor_bit_def] }
+qed
+
+theorem arith_ne: !a b. ~(a = b) ==> a < b \/ b < a
+proof
+  intro
+  cases arith_lt_total "a" "b"
+    { left; assumption }
+    { cases arith_lt_total "b" "a"
+      { right; assumption }
+      { have e "a = b" { apply arith_antisym >> assumption }; absurd } }
+qed
+
+theorem arith_gcd: !g a b c. 0 < c ==> c < g ==> g * a = g * b + c ==> F
+proof
+  intro
+  cases "a <= b"
+    { have m "g * a <= g * b" { apply arith_le_mul; assumption }
+      arith }
+    { have s "b + 1 <= a" { arith }
+      have m "g * (b + 1) <= g * a" { apply arith_le_mul; assumption }
+      have d "g * (b + 1) = g * b + g" { simp [arith_mult_add]; have o "g * 1 = 1 * g" { apply arith_mult_comm }; rewrite [o]; arith }
+      arith }
+qed
+
+theorem arith_cond_t: !c (a:num) b. c ==> (if c then a else b) = a
+proof intro; have t "c <=> T" { split { intro; simp } { intro; assumption } }; rewrite [t, cond_true] qed
+
+theorem arith_cond_f: !c (a:num) b. ~c ==> (if c then a else b) = b
+proof intro; have t "c <=> F" { split { intro; absurd } { intro; absurd } }; rewrite [t, cond_false] qed
+
+theorem arith_diff_ge: !a b. b <= a ==> a = b + DIFF a b
+proof intro; apply diff_spec; assumption qed
+
+theorem mul_two: !q c. q * (2 * c) = 2 * (c * q)
+proof
+  intro
+  have a "q * (2 * c) = (q * 2) * c" { apply arith_mult_assoc }
+  have b "q * 2 = 2 * q" { apply arith_mult_comm }
+  have d "2 * (q * c) = (2 * q) * c" { apply arith_mult_assoc }
+  have e "c * q = q * c" { apply arith_mult_comm }
+  rewrite [a, b, e, d]
+qed
+
+theorem mod_double: !a c. 0 < c ==> MOD a (2 * c) = MOD a 2 + 2 * MOD (DIV a 2) c
+proof
+  intro
+  have two "0 < 2" { simp }
+  note d div_mod "a" "2"
+  note e div_mod "DIV a 2" "c"
+  note m mul_two "DIV (DIV a 2) c" "c"
+  apply arith_mod "a" "2 * c" "DIV (DIV a 2) c" "MOD a 2 + 2 * MOD (DIV a 2) c" { arith } { arith }
+qed
+
+theorem mod_one: !a. MOD a 1 = 0
+proof
+  intro
+  apply arith_mod "a" "1" "a" "0" { arith } { arith }
+qed
+
+theorem mask_half: !p. 0 < p ==> MOD (DIFF (2 * p) 1) 2 = 1 /\ DIV (DIFF (2 * p) 1) 2 = DIFF p 1
+proof
+  intro
+  have l "1 <= p" { arith }
+  have l2 "1 <= 2 * p" { arith }
+  note d diff_spec "p" "1"
+  note e diff_spec "2 * p" "1"
+  note m arith_mult_comm "DIFF p 1" "2"
+  split
+  { apply arith_mod "DIFF (2 * p) 1" "2" "DIFF p 1" "1" { arith } { arith } }
+  { apply arith_div "DIFF (2 * p) 1" "2" "DIFF p 1" "1" { arith } { arith } }
+qed
+
+theorem band_mask_n: !n k a. k <= n ==> bitw and_bit n a (DIFF (pow2 k) 1) = MOD a (pow2 k)
+proof
+  apply num_induct
+  { intro
+    have k0 "k = 0" { arith }
+    have z "DIFF 1 1 = 0" { simp }
+    rewrite [k0, pow2_zero, z, bitw_zero, mod_one] }
+  { intro
+    cases "k = 0"
+    { have k0 "k = 0" { assumption }
+      have z "DIFF 1 1 = 0" { simp }
+      have dz "DIV 0 2 = 0 /\ MOD 0 2 = 0" { simp }
+      have kk "0 <= n" { arith }
+      have ih "bitw and_bit n (DIV a 2) 0 = 0" { note t h1 "0" "DIV a 2"; unfold_at t [pow2_zero, z, mod_one]; assumption }
+      rewrite [k0, pow2_zero, z, bitw_suc, dz, mod_one, ih, and_bit_def, arith_mult_0r]; arith }
+    { have k1 "1 <= k" { arith }
+      note km diff_spec "k" "1"
+      obtain "?j. k = SUC j" { exists "DIFF k 1"; rewrite [arith_suc_add]; arith }
+      have kj "k = SUC j" { assumption }
+      have jn "j <= n" { arith }
+      have ih "bitw and_bit n (DIV a 2) (DIFF (pow2 j) 1) = MOD (DIV a 2) (pow2 j)" { apply h1; assumption }
+      note pp pow2_pos "j"
+      note mh mask_half "pow2 j"
+      note md mod_double "a" "pow2 j"
+      rewrite [kj, pow2_suc, bitw_suc, mh, ih, md, and_bit_def]; arith } }
+qed
+
+theorem band_mask: !k a. k <= 64 ==> BAND a (DIFF (pow2 k) 1) = MOD a (pow2 k)
+proof
+  intro; unfold [BAND_def]; apply band_mask_n; assumption
+qed
+
+theorem pow2_1: pow2 1 = 2
+proof simp [pow2_num] qed
+
+theorem pow2_2: pow2 2 = 4
+proof simp [pow2_num] qed
+
+theorem pow2_4: pow2 4 = 16
+proof simp [pow2_num] qed
+
+theorem pow2_6: pow2 6 = 64
+proof simp [pow2_num] qed
+
+theorem pow2_12: pow2 12 = 4096
+proof simp [pow2_num] qed
+
+theorem pow2_16: pow2 16 = 65536
+proof simp [pow2_num] qed
+
+theorem band_1: !a. BAND a 1 = MOD a 2
+proof
+  intro
+  have l "1 <= 64" { simp }
+  have d "DIFF 2 1 = 1" { simp }
+  note m band_mask "1" "a"
+  unfold_at m [pow2_1, d]; assumption
+qed
+
+theorem band_3: !a. BAND a 3 = MOD a 4
+proof
+  intro
+  have l "2 <= 64" { simp }
+  have d "DIFF 4 1 = 3" { simp }
+  note m band_mask "2" "a"
+  unfold_at m [pow2_2, d]; assumption
+qed
+
+theorem band_15: !a. BAND a 15 = MOD a 16
+proof
+  intro
+  have l "4 <= 64" { simp }
+  have d "DIFF 16 1 = 15" { simp }
+  note m band_mask "4" "a"
+  unfold_at m [pow2_4, d]; assumption
+qed
+
+theorem band_63: !a. BAND a 63 = MOD a 64
+proof
+  intro
+  have l "6 <= 64" { simp }
+  have d "DIFF 64 1 = 63" { simp }
+  note m band_mask "6" "a"
+  unfold_at m [pow2_6, d]; assumption
+qed
+
+theorem band_255: !a. BAND a 255 = MOD a 256
+proof
+  intro
+  have l "8 <= 64" { simp }
+  have d "DIFF 256 1 = 255" { simp }
+  note m band_mask "8" "a"
+  unfold_at m [pow2_8, d]; assumption
+qed
+
+theorem band_4095: !a. BAND a 4095 = MOD a 4096
+proof
+  intro
+  have l "12 <= 64" { simp }
+  have d "DIFF 4096 1 = 4095" { simp }
+  note m band_mask "12" "a"
+  unfold_at m [pow2_12, d]; assumption
+qed
+
+theorem band_65535: !a. BAND a 65535 = MOD a 65536
+proof
+  intro
+  have l "16 <= 64" { simp }
+  have d "DIFF 65536 1 = 65535" { simp }
+  note m band_mask "16" "a"
+  unfold_at m [pow2_16, d]; assumption
+qed
+
+theorem band_4294967295: !a. BAND a 4294967295 = MOD a 4294967296
+proof
+  intro
+  have l "32 <= 64" { simp }
+  have d "DIFF 4294967296 1 = 4294967295" { simp }
+  note m band_mask "32" "a"
+  unfold_at m [pow2_32, d]; assumption
+qed
+
+theorem band_comm: !a b. BAND a b = BAND b a
+proof
+  intro; unfold [BAND_def]
+  note cm bitw_comm "and_bit"
+  apply cm; intro; unfold [and_bit_def]; apply arith_mult_comm
+qed
+
+theorem bor_comm: !a b. BOR a b = BOR b a
+proof
+  intro; unfold [BOR_def]
+  note cm bitw_comm "or_bit"
+  apply cm; intro; unfold [or_bit_def]
+  have p "x + y = y + x" { arith }
+  have q "x * y = y * x" { apply arith_mult_comm }
+  rewrite [p, q]
+qed
+
+theorem bxor_comm: !a b. BXOR a b = BXOR b a
+proof
+  intro; unfold [BXOR_def]
+  note cm bitw_comm "xor_bit"
+  apply cm; intro; unfold [xor_bit_def]
+  have p "x + y = y + x" { arith }
+  rewrite [p]
+qed
+
+theorem shift_half: !b p. MOD (b * (2 * p)) 2 = 0 /\ DIV (b * (2 * p)) 2 = b * p
+proof
+  intro
+  note m mul_two "b" "p"
+  note c arith_mult_comm "b" "p"
+  note c2 arith_mult_comm "b * p" "2"
+  split
+  { apply arith_mod "b * (2 * p)" "2" "b * p" "0" { arith } { arith } }
+  { apply arith_div "b * (2 * p)" "2" "b * p" "0" { arith } { arith } }
+qed
+
+theorem or_bit_zero: !x. or_bit x 0 = x /\ or_bit 0 x = x
+proof
+  intro; unfold [or_bit_def]
+  have a "x * 0 = 0" { apply arith_mult_0r }
+  have b "0 * x = 0" { apply arith_mult_0l }
+  have z "0 <= x" { arith }
+  note d diff_spec "x" "0"
+  have e "x + 0 = x /\ 0 + x = x" { split { arith } { arith } }
+  rewrite [a, b, e]; arith
+qed
+
+theorem bor_disjoint_n: !n k a b. k <= n /\ a < pow2 k /\ b * pow2 k < pow2 n ==>
+  bitw or_bit n (b * pow2 k) a = b * pow2 k + a
+proof
+  apply num_induct
+  { intro
+    have k0 "k = 0" { arith }
+    rewrite [bitw_zero]
+    unfold_at h2 [k0, pow2_zero]; unfold_at h3 [k0, pow2_zero]
+    note m arith_mult_comm "b" "1"
+    rewrite [k0, pow2_zero]; arith }
+  { intro
+    have two "0 < 2" { simp }
+    cases "k = 0"
+    { have k0 "k = 0" { assumption }
+      have a0 "a = 0" { unfold_at h3 [k0, pow2_zero]; arith }
+      have dz "DIV 0 2 = 0 /\ MOD 0 2 = 0" { simp }
+      note m arith_mult_comm "b" "1"
+      note m2 arith_mult_comm "DIV b 2" "1"
+      have bb "b < 2 * pow2 n" { unfold_at h4 [k0, pow2_zero, pow2_suc]; arith }
+      note db div_mod "b" "2"
+      have e1 "b * 1 = b" { arith }
+      have e2 "DIV b 2 * 1 = DIV b 2" { arith }
+      have ih "bitw or_bit n (DIV b 2) 0 = DIV b 2"
+        { have g "bitw or_bit n (DIV b 2 * pow2 0) 0 = DIV b 2 * pow2 0 + 0" { apply h1; conjs >> { arith | apply pow2_pos | { rewrite [pow2_zero]; arith } } }
+          unfold_at g [pow2_zero, e2]; arith }
+      rewrite [k0, a0, pow2_zero, e1, bitw_suc, dz, or_bit_zero, ih]; arith }
+    { have k1 "1 <= k" { arith }
+      note km diff_spec "k" "1"
+      obtain "?j. k = SUC j" { exists "DIFF k 1"; rewrite [arith_suc_add]; arith }
+      have kj "k = SUC j" { assumption }
+      have jn "j <= n" { arith }
+      have pa "a < 2 * pow2 j" { unfold_at h3 [kj, pow2_suc]; assumption }
+      have qa "DIV a 2 < pow2 j" { apply half_below; assumption }
+      note mt mul_two "b" "pow2 j"
+      note mc arith_mult_comm "b" "pow2 j"
+      have pb "b * pow2 j < pow2 n" { unfold_at h4 [kj, pow2_suc]; arith }
+      have ih "bitw or_bit n (b * pow2 j) (DIV a 2) = b * pow2 j + DIV a 2" { apply h1; conjs { assumption } { assumption } { assumption } }
+      note sh shift_half "b" "pow2 j"
+      note da div_mod "a" "2"
+      rewrite [kj, pow2_suc, bitw_suc, sh, or_bit_zero, ih]; arith } }
+qed
+
+theorem bor_disjoint: !k a b. k <= 64 /\ a < pow2 k /\ b * pow2 k < pow2 64 ==> BOR (b * pow2 k) a = b * pow2 k + a
+proof
+  intro; unfold [BOR_def]; apply bor_disjoint_n; conjs { assumption } { assumption } { assumption }
+qed
+
+theorem bor_shift6: !a b. a < 64 /\ b * 64 < 18446744073709551616 ==> BOR (b * 64) a = b * 64 + a
+proof
+  intro
+  note m bor_disjoint "6" "a" "b"
+  unfold_at m [pow2_6, pow2_64]
+  apply h3; conjs >> { assumption | simp }
+qed
+
+theorem bor_shift8: !a b. a < 256 /\ b * 256 < 18446744073709551616 ==> BOR (b * 256) a = b * 256 + a
+proof
+  intro
+  note m bor_disjoint "8" "a" "b"
+  unfold_at m [pow2_8, pow2_64]
+  apply h3; conjs >> { assumption | simp }
+qed
+
+theorem bor_shift16: !a b. a < 65536 /\ b * 65536 < 18446744073709551616 ==> BOR (b * 65536) a = b * 65536 + a
+proof
+  intro
+  note m bor_disjoint "16" "a" "b"
+  unfold_at m [pow2_16, pow2_64]
+  apply h3; conjs >> { assumption | simp }
 qed

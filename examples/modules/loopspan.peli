@@ -1,0 +1,3 @@
+pub trust fn loopspan(n: u64) -> (r: u64)
+    requires n < 100
+    ensures r == n + 1;

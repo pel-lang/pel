@@ -1,0 +1,7 @@
+struct Span { at: usize, n: u64 }
+
+pub fn usemk(v: u64) -> (r: u64) {
+    let c = mkspan(4, v);
+    let b = peek(c);
+    return c.at + b;
+}

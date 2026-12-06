@@ -1,0 +1,7 @@
+pub trust fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires 1 <= out.len()
+    ensures
+        input.len() == 0 ==> r == 0,
+        0 < input.len() ==> r == 1,
+        0 < input.len() ==> forall i in 0..input.len(): input[i] <= out[0],
+        0 < input.len() ==> exists i in 0..input.len(): input[i] == out[0];

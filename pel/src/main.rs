@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use pel::{elab, emit, lower, modular, prove, syntax, Res};
+use pel::{elab, emit, modular, prove, syntax, Res};
 use pel_kernel::check::{Proof, Sequent};
 use pel_kernel::interface::{compat_goals, hash};
 use pel_kernel::logic::SpecFn;
@@ -104,39 +104,19 @@ fn write(out: &str, text: Res<String>) -> Res<()> {
 }
 
 fn interface(face: &str, out: &str, known: &[&str]) -> Res<()> {
-    let items = parsed(face)?;
     let mut old = vec![];
     for path in known {
         old.extend(parsed(path)?);
     }
+    let items = parsed(face)?;
     typed(&[&old, &items])?;
     write(out, modular::interface(&items, &old))
 }
 
-fn leaf(face: &str, source: &str, out: &str, known: &[&str]) -> Res<()> {
-    let (face, items) = (parsed(face)?, parsed(source)?);
-    let mut old = vec![];
-    for path in known {
-        old.extend(parsed(path)?);
-    }
-    typed(&[&old, &items, &face])?;
-    write(out, modular::leaf(&face, &items, &old))
-}
-
-fn caller(face: &str, source: &str, out: &str, theirs: &[&str]) -> Res<()> {
-    let (face, items) = (parsed(face)?, parsed(source)?);
-    let theirs: Res<Vec<_>> = theirs.iter().map(|t| parsed(t)).collect();
-    let theirs = theirs?;
-    let mut sets: Vec<&[syntax::Item]> = theirs.iter().map(|t| t.as_slice()).collect();
-    sets.extend([items.as_slice(), face.as_slice()]);
-    typed(&sets)?;
-    write(out, modular::caller(&face, &theirs, &items))
-}
-
 fn direct(kind: &str, face: &str, source: &str, printed: Option<&str>, out: &str, rest: &[&str]) -> Res<()> {
-    let (face, items) = (parsed(face)?, parsed(source)?);
     let theirs: Res<Vec<_>> = rest.iter().map(|t| parsed(t)).collect();
     let theirs = theirs?;
+    let (face, items) = (parsed(face)?, parsed(source)?);
     let known: Vec<syntax::Item> = theirs.iter().flatten().cloned().collect();
     let printed = match printed {
         Some(p) => Some(std::fs::read_to_string(p).map_err(|e| format!("{p}: {e}"))?),
@@ -150,17 +130,6 @@ fn direct(kind: &str, face: &str, source: &str, printed: Option<&str>, out: &str
         _ => return Err("the kind should be leaf or caller".into()),
     };
     write(out, Ok(text))
-}
-
-fn lowered(path: &str, out: &str, names: &[&str]) -> Res<()> {
-    let src = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-    let items = syntax::parse(&src)?;
-    let stem = Path::new(path).file_stem().and_then(|s| s.to_str()).ok_or("bad file name")?;
-    let text = lower::lower(&items, names)?;
-    elab::elaborate(stem, &items, &modules(&[]))?;
-    std::fs::write(out, &text).map_err(|e| format!("{out}: {e}"))?;
-    println!("wrote {out}");
-    Ok(())
 }
 
 fn build(path: &str, out: &str) -> Res<()> {
@@ -213,31 +182,49 @@ fn main() {
     let run = move || match &args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["build", path] if Path::new(path).is_dir() => pel::project::build(path),
         ["build", path] => build(path, "build"),
+        ["approve", path] => pel::project::approve(path, None),
+        ["approve", path, "--all"] => pel::project::approve(path, Some(true)),
+        ["approve", path, "--main"] => pel::project::approve(path, Some(false)),
+        ["door", path, name] => pel::project::door(path, name),
         ["build", path, out] => build(path, out),
-        ["lower", path, out, names @ ..] if !names.is_empty() => lowered(path, out, names),
         ["interface", face, out, known @ ..] => interface(face, out, known),
-        ["leaf", face, source, out, known @ ..] => leaf(face, source, out, known),
-        ["caller", face, source, out, theirs @ ..] => caller(face, source, out, theirs),
         ["direct-code", kind, face, source, out, rest @ ..] => direct(kind, face, source, None, out, rest),
         ["direct-proof", kind, face, source, printed, out, rest @ ..] => direct(kind, face, source, Some(printed), out, rest),
         ["link", face, out, label, parts @ ..] => {
-            parsed(face).and_then(|items| write(out, modular::link(&items, label, parts)))
+            parsed(face).and_then(|items| write(out, modular::link_modules(&items, label, parts)))
         }
         ["compat", old, new, out] => compat(old, new, out),
         ["exe", image, out, mode @ ..] => std::fs::read(image)
             .map_err(|e| format!("{image}: {e}"))
             .and_then(|main| match mode {
-                [] => pel::exe::executable(&main, false),
-                ["split"] => pel::exe::executable(&main, true),
-                _ => Err("the mode should be split or nothing".into()),
+                [] => pel::exe::executable(&main, pel::exe::Shape::Whole),
+                ["split"] => pel::exe::executable(&main, pel::exe::Shape::Split),
+                ["arena"] => pel::exe::executable(&main, pel::exe::Shape::Arena),
+                _ => Err("the mode should be split, arena or nothing".into()),
             })
             .and_then(|file| {
                 std::fs::write(out, file).map_err(|e| format!("{out}: {e}"))?;
                 use std::os::unix::fs::PermissionsExt;
                 std::fs::set_permissions(out, std::fs::Permissions::from_mode(0o755)).map_err(|e| format!("{out}: {e}"))
             }),
-        _ => Err("usage: pel build <file.pel> [out-dir]\n       pel lower <file.pel> <out.thy> <function>...\n       pel compat <old.pelc> <new.pelc> <out.compat>".into()),
+        _ => Err("usage: pel build <file.pel> [out-dir]\n       pel door <dir> <function>\n       pel approve <dir> [--all | --main]\n       pel lower <file.pel> <out.thy> <function>...\n       pel compat <old.pelc> <new.pelc> <out.compat>".into()),
     };
+    std::thread::spawn(|| loop {
+        let pid = std::process::id().to_string();
+        let kb = match std::fs::read_to_string("/proc/self/statm") {
+            Ok(t) => t.split_whitespace().nth(1).and_then(|n| n.parse::<u64>().ok()).map(|n| n * 4),
+            Err(_) => std::process::Command::new("/bin/ps")
+                .args(["-o", "rss=", "-p", &pid])
+                .output()
+                .ok()
+                .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().ok()),
+        };
+        if kb.is_some_and(|k| k > 3 << 20) {
+            eprintln!("error: pel itself went over 3GB of memory and stopped; this is a fault in pel, not in the program");
+            std::process::exit(102);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    });
     if let Err(e) = on_big_stack(run) {
         eprintln!("error: {e}");
         std::process::exit(1);

@@ -1,0 +1,39 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires 1 <= out.len()
+    ensures
+        r <= 1,
+        r == 1 ==> out[0] < input.len(),
+        r == 1 && out[0] != 0 ==> input[out[0]] == input[0],
+        r == 1 && out[0] == 0 ==> forall i in 1..input.len(): input[i] != input[0]
+{
+    if input.len() == 0 {
+        return 0;
+    }
+    if input.len() > 256 {
+        return 0;
+    }
+    let mut k: usize = 1;
+    let mut ok: usize = 1;
+    while k < input.len()
+        invariant
+            1 <= k, k <= input.len(), ok <= 1,
+            forall i in 1..k: forall j in 1..k: ok == 1 && i <= j ==> input[i] <= input[j]
+        decreases input.len() - k
+    {
+        if k >= 2 {
+            if input[k] < input[k - 1] {
+                ok = 0;
+            }
+        }
+        assert forall i in 1..k: ok == 1 ==> input[i] <= input[k];
+        k = k + 1;
+    }
+    if ok == 0 {
+        return 0;
+    }
+    assert ok == 1;
+    assert k == input.len();
+    assert forall i in 1..input.len(): forall j in 1..input.len(): i <= j ==> input[i] <= input[j];
+    let r = search(input, out);
+    return r;
+}

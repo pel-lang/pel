@@ -1,0 +1,10 @@
+spec fn be32(s: &[u8], at: nat) -> nat {
+    s[at] * 16777216 + s[at + 1] * 65536 + s[at + 2] * 256 + s[at + 3]
+}
+
+pub trust fn round(out: &mut [u8], at: usize, v: u32) -> (r: u32)
+    requires at + 4 <= out.len()
+    ensures
+        r == v,
+        be32(out, at) == v,
+        forall j in 0..out.len(): j < at || j >= at + 4 ==> out[j] == old(out)[j];

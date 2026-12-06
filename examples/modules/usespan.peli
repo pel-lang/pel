@@ -1,0 +1,2 @@
+pub trust fn usespan(v: u64) -> (r: u64)
+    ensures r == 18;

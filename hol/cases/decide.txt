@@ -1,0 +1,62 @@
+ok|!(f:num->num) x y. x = y ==> f x = f y
+ok|!(f:num->num) x y. x <= y ==> y <= x ==> f x = f y
+ok|!(f:num->num) x y. ~(f x = f y) ==> ~(x = y)
+ok|!(f:num->num) x y z. x = y ==> y = z ==> f x = f z
+ok|!(f:num->num) x. f (x + 1) = f (1 + x)
+ok|!(f:num->num) x y. x + 2 = y ==> f (x + 3) = f (y + 1)
+ok|!(f:num->num) (g:num->num) x y. x = y ==> f (g x) = f (g y)
+ok|!(f:num->num) x y a. f x = a ==> x = y ==> f y = a
+ok|!(f:num->num) x. x < 2 ==> f x <= f 0 + f 1
+ok|!(f:num->num) x. x < 3 ==> f 0 < 5 ==> f 1 < 5 ==> f 2 < 5 ==> f x < 5
+ok|!(f:num->num) x y. x < y ==> y < x + 2 ==> f y = f (x + 1)
+ok|!(f:num->num) x y. f x < f y ==> ~(x = y)
+ok|!(f:num->num) x y. f x + 1 = f y ==> x < y \/ y < x
+ok|!(f:num->num->num) a b x y. a = x ==> b = y ==> f a b = f x y
+ok|!(f:num->num->num) a b. f a b < f b a ==> ~(a = b)
+ok|!(f:num->num) k. f (4 * k + 3) = f (3 + 4 * k)
+ok|!(f:num->num) k n. 4 * k = n ==> f (DIV n 4) = f k
+ok|!(f:num->num) x. f (MOD (4 * x + 1) 4) = f 1
+ok|!(f:num->num) x y. f x < 64 ==> x = y ==> f y * 4096 < 262144
+ok|!(f:num->num) x y. 2 * x = 2 * y ==> f x = f y
+ok|!(f:num->num) x y. 2 * x <= 2 * y + 1 ==> 2 * y <= 2 * x + 1 ==> f x = f y
+ok|!x y. 2 * x = 2 * y + 1 ==> F
+ok|!x y. 3 * x + 5 * y = 7 ==> F
+ok|!x y. 4 * x + 6 * y = 9 ==> F
+ok|!x y. 2 * x < 2 * y ==> 2 * x + 2 <= 2 * y
+ok|!x y. 3 * x <= 3 * y + 2 ==> x <= y
+ok|!x. 3 * DIV x 3 + MOD x 3 = x
+ok|!x. DIV x 3 * 3 <= x
+ok|!x. x < DIV x 3 * 3 + 3
+ok|!x. MOD (MOD x 4) 2 = MOD x 2
+ok|!x. DIV (DIV x 4) 16 = DIV x 64
+ok|!x y. y <= x ==> DIFF x y <= x
+ok|!x y. x <= DIFF x y + y
+ok|!x y. y <= x ==> DIFF x y + y = x
+false|!x y. x < y ==> DIFF x y = 0
+ok|!x y z. y + z <= x ==> DIFF (DIFF x y) z = DIFF x (y + z)
+ok|!x y. x <= (if x < y then y else x)
+ok|!x y. y <= (if x < y then y else x)
+ok|!(f:num->num) x y. (if x = y then f x else f y) = f y
+ok|!x y. (x < y <=> ~(y <= x))
+ok|!(p:bool) (q:bool) x. (p ==> x < 3) ==> (q ==> x < 5) ==> p \/ q ==> x < 5
+ok|!x y z. x < y /\ y < z ==> x + 2 <= z
+ok|!x y. ~(x = y) ==> x < y \/ y < x
+ok|!x. x < 256 ==> DIV x 4 < 64 /\ MOD x 4 * 16 < 64
+false|!(f:num->num) x y. x < y ==> f x < f y
+false|!(f:num->num) x y. f x = f y ==> x = y
+false|!(f:num->num) x. f (x + 1) = f x + 1
+false|!x y. y < 2 * x ==> y < x
+false|!x y. DIFF x y + y = x
+false|!x. DIV x 3 * 3 = x
+false|!x y. x <= y ==> DIV x 3 < DIV y 3 + 0
+false|!(f:num->num) x. x < 3 ==> f 0 < 5 ==> f 1 < 5 ==> f x < 5
+false|!x y. 2 * x = 3 * y ==> x = y
+false|!x y z. x < y \/ y < z ==> x < z
+false|!x y. 3 * x + 5 * y = 8 ==> F
+false|!(f:num->num) x y. 2 * x <= 2 * y + 2 ==> 2 * y <= 2 * x + 1 ==> f x = f y
+outside|!x y. x * y = y * x
+outside|!x y. x < y ==> x * x < y * y
+false|!(f:num->num) x. (!y. 0 < f y) ==> 0 < f x
+outside|!x y. 0 < y ==> DIV x y <= x
+outside|!x. ?y. x < y
+ok|!(f:num->num) (g:num->num) x y. g (f (DIV (4 * x + 3) 4)) = y ==> g (f x) = y

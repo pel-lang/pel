@@ -1,0 +1,20 @@
+pub fn tally(items: &[Item], other: &[Item], key: u8) -> (r: u64)
+    ensures r <= 8589934590
+{
+    let mut i: usize = 0;
+    let mut a: u64 = 0;
+    let mut b: u64 = 0;
+    while i < items.len()
+        invariant i <= items.len(), a <= 4294967295, b <= 4294967295
+        decreases items.len() - i
+    {
+        if items[i].key == key {
+            a = items[i].count as u64;
+            if i < other.len() {
+                b = other[i].count as u64;
+            }
+        }
+        i = i + 1;
+    }
+    return a + b;
+}

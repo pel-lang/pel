@@ -1,0 +1,5 @@
+struct Span { at: usize, n: u64 }
+pub trust fn clearn(a: &mut [Span])
+    ensures
+        forall j in 0..a.len(): a[j].n == 0,
+        forall j in 0..a.len(): a[j].at == old(a)[j].at;

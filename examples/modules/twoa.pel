@@ -1,0 +1,6 @@
+pub fn twoa(s: &[u64], d: &mut [u8]) -> (r: u64) {
+    let x = atq(s, 0);
+    d[0] = 1;
+    let y = atq(s, 0);
+    return y;
+}

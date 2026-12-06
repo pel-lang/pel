@@ -1,0 +1,5 @@
+struct Span { at: usize, n: u64 }
+
+pub fn peek(c: &Span) -> (r: u64) {
+    return c.at + c.n;
+}

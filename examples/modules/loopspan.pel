@@ -1,0 +1,15 @@
+struct Span { at: usize, n: u64 }
+pub fn loopspan(n: u64) -> (r: u64) {
+    let mut c = Span { at: 1, n: 0 };
+    let mut i: u64 = 0;
+    while i < n
+        invariant
+            i <= n,
+            c.at == i + 1,
+        decreases n - i
+    {
+        let a = bump(c, 7);
+        i = i + 1;
+    }
+    return c.at;
+}

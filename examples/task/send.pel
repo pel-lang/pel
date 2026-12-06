@@ -1,0 +1,20 @@
+pub fn send(src: &[u8], dst: &mut [u8], t: &Task) -> (r: usize)
+    requires
+        t.n <= src.len(),
+        t.n <= dst.len(),
+    ensures
+        r == t.n,
+        forall j in 0..t.n: dst[j] == src[j],
+{
+    let mut i: usize = 0;
+    while i < t.n
+        invariant
+            i <= t.n,
+            forall j in 0..i: dst[j] == src[j],
+        decreases t.n - i
+    {
+        dst[i] = src[i];
+        i = i + 1;
+    }
+    return t.n;
+}

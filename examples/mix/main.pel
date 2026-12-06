@@ -1,0 +1,17 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires input.len() < 1048576
+    ensures
+        input.len() >= 1 && input.len() + input.len() <= out.len() ==> r == input.len() + input.len(),
+        input.len() >= 1 && input.len() + input.len() <= out.len() ==> out[0] == 55,
+        input.len() >= 1 && input.len() + input.len() <= out.len() ==> out[input.len()] == 57
+{
+    let n = input.len();
+    if n < 1 {
+        return 0;
+    }
+    if n + n > out.len() {
+        return 0;
+    }
+    let x = mix(input, &mut out[0..n], &mut out[n..n + n]);
+    return n + n;
+}

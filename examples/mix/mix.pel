@@ -1,0 +1,17 @@
+pub fn mix(src: &[u8], a: &mut [u8], b: &mut [u8]) -> (r: usize)
+    requires
+        src.len() >= 1,
+        src.len() <= a.len(),
+        src.len() <= b.len()
+    ensures
+        r == src.len(),
+        a[0] == 55,
+        b[0] == 57,
+        forall j in 1..src.len(): a[j] == src[j],
+        forall j in 1..src.len(): b[j] == src[j]
+{
+    let x = copy2(src, a, b);
+    a[0] = 55;
+    b[0] = 57;
+    return x;
+}

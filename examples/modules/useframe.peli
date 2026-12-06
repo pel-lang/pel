@@ -1,0 +1,5 @@
+pub trust fn useframe(n: usize) -> (r: usize)
+    ensures
+        n < 4 ==> r == 0,
+        n >= 4 && n <= 104 ==> r == n,
+        n > 104 ==> r == 1;

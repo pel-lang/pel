@@ -257,3 +257,39 @@ pub fn finish(out: &Path, results: &[(Name, Thm, bool)]) -> Res<u64> {
     let recorder = RECORDER.with(|r| r.borrow_mut().take()).ok_or("nothing was recorded")?;
     recorder.finish(out, results)
 }
+
+pub fn own(result: &Thm, below: &[Thm]) -> usize {
+    let mut seen: std::collections::HashSet<*const ()> = below.iter().map(|t| t.key()).collect();
+    let mut todo = vec![result.clone()];
+    let mut n = 0;
+    while let Some(t) = todo.pop() {
+        if !seen.insert(t.key()) {
+            continue;
+        }
+        n += 1;
+        match t.step() {
+            Step::Trans(a, b) | Step::Comb(a, b) | Step::EqMp(a, b) | Step::Deduct(a, b) => {
+                todo.push(a.clone());
+                todo.push(b.clone());
+            }
+            Step::Abs(_, a) | Step::InstType(_, a) | Step::Inst(_, a) => todo.push(a.clone()),
+            _ => {}
+        }
+    }
+    n
+}
+
+pub fn new_bytes(result: &Thm) -> usize {
+    thread_local! {
+        static SEEN: std::cell::RefCell<Writer> = std::cell::RefCell::new(Writer::default());
+    }
+    SEEN.with(|w| {
+        let mut w = w.borrow_mut();
+        let before = w.out.len();
+        w.thm(result);
+        if std::env::var("PEL_SHOW").is_ok_and(|v| v.parse() == Ok(before)) || std::env::var("PEL_SHOW").is_ok_and(|v| v.parse::<usize>().is_ok_and(|n| n > before && n <= w.out.len())) {
+            eprintln!("{}", &w.out[before..]);
+        }
+        w.out.len() - before
+    })
+}

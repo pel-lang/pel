@@ -1,0 +1,4 @@
+struct Pix { x: u32, y: u32, v: u8 }
+pub trust fn shade(p: &mut Pix, d: u8)
+    requires p.v + d < 256
+    ensures p.v == old(p.v) + d, p.x == old(p.x), p.y == old(p.y);

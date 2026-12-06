@@ -6,6 +6,9 @@ define safe R (r:num -> num) n = \q. R q /\ ~(r 31 <= q + n /\ q < r 31);
 define reads U (h:num -> num) b n (g:num -> num) =
   b + n < WORD /\ (!i. i < n ==> U (b + i) /\ h (b + i) = g i);
 
+define readq U (h:num -> num) b n (g:num -> num) =
+  b + 8 * n < WORD /\ (!p. b <= p /\ p < b + 8 * n ==> U p) /\ (!i. i < n ==> load 8 h (b + 8 * i) = g i);
+
 define meets f q n (M:(num -> num) -> num -> bool) Z = !R W r z c h (Q:num -> (num -> num) -> bool).
   fine r h /\ stack R W r n /\ Z (safe R r n) (safe W r n) r h Q ==>
   ?k z1 c1 h1. reaches f R W (Mach r z c q h) (Mach k z1 c1 (r 30) h1) /\ Q (k 0) h1 /\
@@ -13,89 +16,6 @@ define meets f q n (M:(num -> num) -> num -> bool) Z = !R W r z c h (Q:num -> (n
 
 define views U V (b:num -> num) (l:num -> num) (h:num -> num) E (a:num -> num -> num) =
   allowed U V E l b /\ matches E l a b h /\ apart E l b;
-
-theorem views_none: !U V b l h a. views U V b l h (\y. Dead) a
-proof intro; simp [views_def, allowed_def, matches_def, apart_def, readable_def] qed
-
-theorem views_add: !U V b l h E a n k g. views U V b l h E a ==> l n = k ==>
-  reads U h (b n) k g ==> (!y. ~(E y = Unique)) ==> views U V b l h (UPDATE E n Shared) (UPDATE a n g)
-proof
-  intro
-  have only "!y. ~(E y = Unique)" { assumption }
-  unfold_at h1 [views_def, allowed_def, matches_def]
-  unfold_at h3 [reads_def]
-  have len "(l:num -> num) n = k" { assumption }
-  unfold [views_def, allowed_def, matches_def, apart_def]; conjs
-  { intro1; cases "x = (n:num)" { have e "x = (n:num)" { assumption }; rewrite [e]; simp [UPDATE_def] } { simp [UPDATE_def] } }
-  { intro1; intro1; cases "x = (n:num)" { have e "x = (n:num)" { assumption }; rewrite [e]; simp [UPDATE_def, readable_def] } { simp [UPDATE_def, readable_def] } }
-  { intro1; intro1; cases "x = (n:num)" { have e "x = (n:num)" { assumption }; rewrite [e]; simp [UPDATE_def] } { simp [UPDATE_def] } }
-  { intro1; intro1; cases "x = (n:num)" { have e "x = (n:num)" { assumption }; rewrite [e]; simp [UPDATE_def, readable_def] } { simp [UPDATE_def, readable_def] } }
-  { intro1; intro1; intro1; intro1; intro
-    have u "UPDATE E n Shared x = Unique" { assumption }
-    cases "x = (n:num)"
-    { have e "x = (n:num)" { assumption }; simp_at u [e, update_at] }
-    { have ne "~(x = (n:num))" { assumption }; simp_at u [UPDATE_def, ne]; note no only "x"; absurd } }
-qed
-
-theorem views_unique: !U V b l h a n k g. l n = k ==> reads U h (b n) k g ==>
-  (!i. i < k ==> V (b n + i)) ==> views U V b l h (UPDATE (\y. Dead) n Unique) (UPDATE a n g)
-proof
-  intro
-  unfold_at h2 [reads_def]
-  have len "(l:num -> num) n = k" { assumption }
-  unfold [views_def, allowed_def, matches_def, apart_def]; conjs
-  { intro1; cases "x = (n:num)" { have e "x = (n:num)" { assumption }; rewrite [e]; simp [UPDATE_def] } { simp [UPDATE_def] } }
-  { intro1; intro1; cases "x = (n:num)" { have e "x = (n:num)" { assumption }; rewrite [e]; simp [UPDATE_def, readable_def] } { simp [UPDATE_def, readable_def] } }
-  { intro1; intro1; cases "x = (n:num)" { have e "x = (n:num)" { assumption }; rewrite [e]; simp [UPDATE_def] } { simp [UPDATE_def] } }
-  { intro1; intro1; cases "x = (n:num)" { have e "x = (n:num)" { assumption }; rewrite [e]; simp [UPDATE_def, readable_def] } { simp [UPDATE_def, readable_def] } }
-  { intro1; intro1; intro1; intro1; intro
-    have rd "readable (UPDATE (\y. Dead) n Unique) y" { assumption }
-    have ne "~(x = y)" { assumption }
-    have u "UPDATE (\y. Dead) n Unique x = Unique" { assumption }
-    have xn "x = (n:num)" { cases "x = (n:num)" { assumption } { simp_at u [UPDATE_def] } }
-    have yn "y = (n:num)" { cases "y = (n:num)" { assumption } { simp_at rd [readable_def, UPDATE_def] } }
-    have bad "x = (y:num)" { rewrite [xn, yn] }
-    absurd }
-qed
-
-theorem views_add_shared: !U V b l h E a n k g u. views U V b l h E a ==> (!y. E y = Unique ==> y = u) ==> l n = k ==>
-  reads U h (b n) k g ==> (!i j. i < l u ==> j < k ==> ~(b u + i = b n + j)) ==>
-  views U V b l h (UPDATE E n Shared) (UPDATE a n g)
-proof
-  intro
-  have only "!y. E y = Unique ==> y = u" { assumption }
-  have dis "!i j. i < l u ==> j < k ==> ~(b u + i = b n + j)" { assumption }
-  unfold_at h1 [views_def, allowed_def, matches_def, apart_def]
-  unfold_at h4 [reads_def]
-  have len "(l:num -> num) n = k" { assumption }
-  have ap "!x y i j. E x = Unique /\ readable E y /\ ~(x = y) /\ i < l x /\ j < l y ==> ~(b x + i = b y + j)" { assumption }
-  unfold [views_def, allowed_def, matches_def, apart_def]; conjs
-  { intro1; cases "x = (n:num)" { have e "x = (n:num)" { assumption }; rewrite [e]; simp [UPDATE_def] } { simp [UPDATE_def] } }
-  { intro1; intro1; cases "x = (n:num)" { have e "x = (n:num)" { assumption }; rewrite [e]; simp [UPDATE_def, readable_def] } { simp [UPDATE_def, readable_def] } }
-  { intro1; intro1; cases "x = (n:num)" { have e "x = (n:num)" { assumption }; rewrite [e]; simp [UPDATE_def] } { simp [UPDATE_def] } }
-  { intro1; intro1; cases "x = (n:num)" { have e "x = (n:num)" { assumption }; rewrite [e]; simp [UPDATE_def, readable_def] } { simp [UPDATE_def, readable_def] } }
-  { intro1; intro1; intro1; intro1; intro
-    have u1 "UPDATE E n Shared x = Unique" { assumption }
-    have xn "~(x = (n:num))" { intro; have e "x = (n:num)" { assumption }; simp_at u1 [e, update_at] }
-    have ux "E x = Unique" { have o "UPDATE E n Shared x = E x" { apply update_same; assumption }; simp_at u1 [o]; assumption }
-    have xu "x = (u:num)" { apply only; assumption }
-    have e2 "b x + i = b y + j" { assumption }
-    have ix "i < (l:num -> num) x" { assumption }
-    have jy "j < (l:num -> num) y" { assumption }
-    have yx "~(x = (y:num))" { assumption }
-    cases "y = (n:num)"
-    { have yn "y = (n:num)" { assumption }
-      have iu "i < (l:num -> num) u" { simp_at ix [xu]; assumption }
-      have jk "j < k" { simp_at jy [yn, len]; assumption }
-      note d dis "i" "j"
-      have ne "~(b u + i = b n + j)" { apply d >> assumption }
-      simp_at e2 [xu, yn]; absurd }
-    { have yn "~(y = (n:num))" { assumption }
-      have ry "readable E y" { have t "readable (UPDATE E n Shared) y" { assumption }; have o "UPDATE E n Shared y = E y" { apply update_same; assumption }; simp_at t [o, readable_def]; unfold [readable_def]; assumption }
-      note d ap "x" "y" "i" "j"
-      have ne "~(b x + i = b y + j)" { apply d; conjs >> assumption }
-      absurd } }
-qed
 
 theorem only_one: !u y. UPDATE (\y:num. Dead) u Unique y = Unique ==> y = u
 proof
@@ -113,156 +33,26 @@ proof
   { have ne "~(y = (n:num))" { assumption }; have o "UPDATE E n Shared y = E y" { apply update_same; assumption }; simp_at t [o]; apply only; assumption }
 qed
 
-theorem views_apart: !U V b l h E a x y. views U V b l h E a /\ E x = Unique /\ readable E y /\ ~(x = y) ==>
-  !i j. i < l x ==> j < l y ==> ~(b x + i = b y + j)
+theorem only_more: !(E:num -> perm) u (P:num -> bool). (!y. E y = Unique ==> P y) ==> !y. UPDATE E u Unique y = Unique ==> y = u \/ P y
 proof
-  intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1
-  unfold_at h1 [views_def, apart_def]
-  have ap "!x y i j. E x = Unique /\ readable E y /\ ~(x = y) /\ i < l x /\ j < l y ==> ~(b x + i = b y + j)" { assumption }
-  intro1; intro1; intro1; intro1; apply ap >> assumption
+  intro1; intro1; intro1; intro1; intro1; intro
+  cases "y = (u:num)"
+  { left; assumption }
+  { right; have ne "~(y = (u:num))" { assumption }
+    have o "UPDATE E u Unique y = E y" { apply update_same; assumption }
+    have t "UPDATE E u Unique y = Unique" { assumption }
+    simp_at t [o]; apply h1; assumption }
 qed
 
-theorem views_reads: !U V b l h E a x. views U V b l h E a /\ readable E x ==>
-  reads U h (b x) (l x) (a x)
+theorem only_keep: !(E:num -> perm) n (P:num -> bool). (!y. E y = Unique ==> P y) ==> !y. UPDATE E n Shared y = Unique ==> P y
 proof
-  intro; unfold_at h1 [views_def, allowed_def, matches_def]
-  have rooms "!x. ~(E x = Dead) ==> b x + l x < WORD" { assumption }
-  have rds "!x i. readable E x /\ i < l x ==> U (b x + i)" { assumption }
-  have mt "!x i. readable E x /\ i < l x ==> a x i = h (b x + i)" { assumption }
-  have rd "readable E x" { assumption }
-  note lv readable_live "E" "x"
-  unfold [reads_def]; split
-  { apply rooms; assumption }
-  { intro1; intro1; split
-    { apply rds >> assumption }
-    { have e "(a:num -> num -> num) x i = h (b x + i)" { apply mt >> assumption }
-      rewrite [e] } }
-qed
-
-theorem views_allowed: !U V R W b l h E a. views U V b l h E a /\ (!q. U q ==> R q) /\ (!q. V q ==> W q) ==>
-  allowed R W E l b
-proof
-  intro; unfold_at h1 [views_def, allowed_def]
-  have rooms "!x. ~(E x = Dead) ==> b x + l x < WORD" { assumption }
-  have rds "!x i. readable E x /\ i < l x ==> U (b x + i)" { assumption }
-  have wrs "!x i. E x = Unique /\ i < l x ==> V (b x + i)" { assumption }
-  unfold [allowed_def]; conjs >> intro1
-  { intro1; apply rooms; assumption }
-  { intro1; intro1; apply h2; apply rds >> assumption }
-  { intro1; intro1; apply h3; apply wrs >> assumption }
-qed
-
-theorem total_weak: !P c Q1 Q2. total P c Q1 /\ (!s l a. Q1 s l a ==> Q2 s l a) ==> total P c Q2
-proof
-  intro; unfold_at h1 [total_def]; unfold [total_def]; intro1; intro1; intro1; intro1
-  use h1 "s" "l" "a"
-  have all "!t k d. exec c s l a t k d ==> Q1 t k d" { assumption }
-  split
-  { exists "t" "k" "d"; assumption }
-  { intro1; intro1; intro1; intro1; apply h2; apply all; assumption }
-qed
-
-theorem run_com: !c s l a t k d f U V R W S E p r z w h b.
-  exec c s l a t k d /\ ccheck c E /\ cfits c S /\ agree S r s l b /\ views U V b l h E a /\
-  (!q. U q ==> R q) /\ (!q. V q ==> W q) /\ installed (ccomp c) f p /\ p + size (ccomp c) < WORD ==>
-  ?n z1 w1 b1 h1. reaches f R W (Mach r z w p h) (Mach n z1 w1 (p + size (ccomp c)) h1) /\
-    agree S n t k b1 /\ saved n r /\ kept E l b k b1 /\ matches E k d b1 h1 /\
-    (!q. ~owned E l b q ==> h1 q = h q)
-proof
-  intro
-  note al views_allowed "U" "V" "R" "W" "b" "l" "h" "E" "a"
-  have v "views U V b l h E a" { assumption }
-  unfold_at v [views_def]
-  note sound borrow_sound "c" "s" "l" "a" "t" "k" "d"
-  obtain "?b1 h1. mexec R W c s l b h t k b1 h1 /\ matches E k d b1 h1 /\ kept E l b k b1 /\ (!q. ~owned E l b q ==> h1 q = h q)"
-    { apply sound >> assumption }
-  note correct ccomp_correct "R" "W" "c" "s" "l" "b" "h" "t" "k" "b1" "h1"
-  obtain "?n z1 w1. reaches f R W (Mach r z w p h) (Mach n z1 w1 (p + size (ccomp c)) h1) /\ agree S n t k b1 /\ saved n r"
-    { apply correct "S" >> assumption | simp }
-  exists "n" "z1" "w1" "b1" "h1"; conjs >> assumption
-qed
-
-theorem matches_kept: !E k d b1 h l b. matches E k d b1 h /\ kept E l b k b1 ==> matches E l d b h
-proof
-  intro; unfold_at h1 [matches_def]; unfold_at h2 [kept_def]
-  have mt "!x i. readable E x /\ i < k x ==> (d:num -> num -> num) x i = h (b1 x + i)" { assumption }
-  have kp "!x. ~(E x = Dead) ==> k x = (l:num -> num) x /\ b1 x = (b:num -> num) x" { assumption }
-  unfold [matches_def]; intro1; intro1; intro1
-  have rd "readable E x" { assumption }
-  note lv readable_live "E" "x"
-  use kp "x"
-  have e1 "(k:num -> num) x = l x" { assumption }
-  have e2 "(b1:num -> num) x = b x" { assumption }
-  have i "i < (k:num -> num) x" { rewrite [e1]; assumption }
-  have m "(d:num -> num -> num) x i = h (b1 x + i)" { apply mt >> assumption }
-  rewrite [m, e2]
-qed
-
-theorem saved_abi: !k r. saved k r ==> abi k r
-proof
-  intro; unfold_at h1 [saved_def]; unfold [abi_def]; intro
-  apply h1; cases h2 >> arith
-qed
-
-theorem leaf_meets: !f q n code E S v Z.
-  layout S /\ scalar S v /\ installed code f q /\ q + size code < WORD /\
-  (!U V r h Q. fine r h /\ Z U V r h Q ==>
-    ?c P a. func c v = code /\ ccheck c E /\ cfits c S /\
-      total P c (\s l d. !h1. matches E (lens r) d r h1 /\ (!p. ~owned E (lens r) r p ==> h1 p = h p) ==> Q (s v) h1) /\
-      P r (lens r) a /\ views U V r (lens r) h E a) ==>
-  meets f q n (\r. owned E (lens r) r) Z
-proof
-  intro; unfold [meets_def]; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1
-  have give "!U V r h Q. fine r h /\ (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) U V r h Q ==> ?c P a. func c v = code /\ ccheck c E /\ cfits c S /\ total P c (\s l d. !h1. matches E (lens r) d r h1 /\ (!p. ~owned E (lens r) r p ==> h1 p = h p) ==> Q ((s:num -> num) v) h1) /\ P r (lens r) a /\ views U V r (lens r) h E a" { assumption }
-  have fn "fine r h" { assumption }
-  have zz "(Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) (safe R r n) (safe W r n) r h Q" { assumption }
-  obtain "?c P a. func c v = code /\ ccheck c E /\ cfits c S /\ total P c (\s l d. !h1. matches E (lens r) d r h1 /\ (!p. ~owned E (lens r) r p ==> h1 p = h p) ==> Q ((s:num -> num) v) h1) /\ P r (lens r) a /\ views (safe R r n) (safe W r n) r (lens r) h E a"
-    { apply give >> assumption }
-  have tot "total P c' (\s l d. !h1. matches E (lens r) d r h1 /\ (!p. ~owned E (lens r) r p ==> h1 p = h p) ==> Q ((s:num -> num) v) h1)" { assumption }
-  unfold_at tot [total_def]
-  have tt "!s l a. P s l a ==> (?t k d. exec c' s l a t k d) /\ (!t k d. exec c' s l a t k d ==> (!h1. matches E (lens r) d r h1 /\ (!p. ~owned E (lens r) r p ==> h1 p = h p) ==> Q ((t:num -> num) v) h1))" { assumption }
-  use tt "r" "lens r" "a"
-  have post "!t k d. exec c' r (lens r) a t k d ==> (!h1. matches E (lens r) d r h1 /\ (!p. ~owned E (lens r) r p ==> h1 p = h p) ==> Q ((t:num -> num) v) h1)" { assumption }
-  note qv post "t" "k" "d"
-  have ag "agree S r r (lens r) r" { apply agree_start; assumption }
-  have up "!q. safe R r n q ==> R q" { intro1; unfold [safe_def]; intro; assumption }
-  have uw "!q. safe W r n q ==> W q" { intro1; unfold [safe_def]; intro; assumption }
-  have fc "func c' v = code" { assumption }
-  have inst "installed (app (ccomp c') (Cons (Mov 0 v) (Cons Ret Nil))) f q"
-    { have i "installed (func c' v) f q" { rewrite [fc]; assumption }
-      unfold_at i [func_def]; assumption }
-  unfold_at inst [installed_app, installed_def]
-  have len "size code = size (ccomp c') + 8"
-    { have l "size (func c' v) = size (ccomp c') + 8" { unfold [func_def, size_app, size_def]; simp }
-      unfold_at l [fc]; assumption }
-  note body run_com "c'" "r" "lens r" "a" "t" "k" "d" "f" "safe R r n" "safe W r n" "R" "W" "S" "E" "q" "r" "z" "c" "h" "r"
-  obtain "?n z1 w1 b1 h1. reaches f R W (Mach r z c q h) (Mach n z1 w1 (q + size (ccomp c')) h1) /\ agree S n t k b1 /\ saved n r /\ kept E (lens r) r k b1 /\ matches E k d b1 h1 /\ (!q. ~owned E (lens r) r q ==> h1 q = h q)"
-    { apply body >> assumption | arith }
-  have mk "matches E (lens r) d r h1"
-    { apply matches_kept "E" "k" "d" "b1" "h1" "lens r" "r" >> assumption }
-  have qq "Q ((t:num -> num) v) h1" { apply qv >> assumption }
-  have i1 "f (q + size (ccomp c')) = Mov 0 v" { assumption }
-  have i2 "f (q + size (ccomp c') + 4) = Ret" { assumption }
-  have w1 "WADD (q + size (ccomp c')) 4 = q + size (ccomp c') + 4" { apply wadd_small { simp } { arith } }
-  note out agree_var "S" "n'" "t" "k" "b1" "v"
-  have sn "saved n' r" { assumption }
-  have low "0 < 10" { simp }
-  have up0 "saved (UPDATE n' 0 (t v)) n'" { apply saved_update; assumption }
-  have all "saved (UPDATE n' 0 (t v)) r" { apply saved_trans "UPDATE n' 0 (t v)" "n'" "r" >> assumption }
-  have link "UPDATE n' 0 (t v) 30 = r 30"
-    { have a2 "saved (UPDATE n' 0 (t v)) r" { assumption }
-      unfold_at a2 [saved_def]
-      have a3 "!y. 16 <= y ==> UPDATE n' 0 (t v) y = r y" { assumption }
-      apply a3; arith }
-  have frame "!q. ~owned E (lens r) r q ==> (h1:num -> num) q = h q" { assumption }
-  exists "UPDATE n' 0 (t v)" "z1" "w1" "h1"; conjs
-  { apply reaches_trans "f" "R" "W" "Mach r z c q h" "Mach n' z1 w1 (q + size (ccomp c')) h1" { assumption }
-    apply reaches_rule2; rewrite [step_def, i1, go_def, w1, out]
-    apply reaches_rule2; rewrite [step_def, i2, go_def, link]
-    apply reaches_rule1 }
-  { rewrite [update_at]; assumption }
-  { apply saved_abi; assumption }
-  { intro1; intro; apply frame; assumption }
+  intro1; intro1; intro1; intro1; intro1; intro
+  have t "UPDATE E n Shared y = Unique" { assumption }
+  cases "y = (n:num)"
+  { have e "y = (n:num)" { assumption }; simp_at t [e, update_at] }
+  { have ne "~(y = (n:num))" { assumption }
+    have o "UPDATE E n Shared y = E y" { apply update_same; assumption }
+    simp_at t [o]; apply h1; assumption }
 qed
 
 datatype moves = Stay | Move num num moves;
@@ -444,4 +234,15 @@ proof
     rewrite [e]; split
     { apply reaches_rule2; rewrite [step_def, i1, go_def, ok, cond_true, w]; simp }
     { simp } }
+qed
+
+define none_writes (r:num -> num) (p:num) = F;
+
+define none_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (Q:num -> (num -> num) -> bool) = F;
+
+theorem meets_none: !f q n. meets f q n none_writes none_spec
+proof
+  intro
+  unfold [meets_def, none_spec_def]
+  simp
 qed

@@ -1,0 +1,28 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires 1 <= out.len()
+    ensures
+        input.len() == 0 ==> r == 0,
+        0 < input.len() ==> r == 1,
+        0 < input.len() ==> forall i in 0..input.len(): input[i] <= out[0],
+        0 < input.len() ==> exists i in 0..input.len(): input[i] == out[0]
+{
+    if input.len() == 0 {
+        return 0;
+    }
+    let mut best: u8 = input[0];
+    let mut k: usize = 1;
+    while k < input.len()
+        invariant
+            1 <= k, k <= input.len(),
+            forall i in 0..k: input[i] <= best,
+            exists i in 0..k: input[i] == best
+        decreases input.len() - k
+    {
+        if best < input[k] {
+            best = input[k];
+        }
+        k = k + 1;
+    }
+    out[0] = best;
+    return 1;
+}

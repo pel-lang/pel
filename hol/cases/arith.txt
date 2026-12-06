@@ -1,0 +1,59 @@
+ok|!k n. 3 * k <= n ==> n <= 3 * k + 2 ==> ~(3 * k + 2 = n) ==> ~(3 * k + 1 = n) ==> 3 * k = n
+ok|!k. MOD (4 * k) 4 = 0
+ok|!k. DIV (4 * k) 4 = k
+ok|!k. MOD (4 * k + 3) 4 = 3
+ok|!k. DIV (4 * k + 3) 4 = k
+ok|!k n. 3 * k + 2 = n ==> 4 * DIV (n + 2) 3 = 4 * k + 4
+ok|!k n. 3 * k + 2 < n ==> 4 * k + 4 <= 4 * DIV (n + 2) 3
+ok|!k n. 3 * k = n ==> DIV (n + 2) 3 = k
+ok|!x. x < 256 ==> DIV (x * 65536) 262144 < 64
+ok|!x. MOD (DIV x 4096) 64 < 64
+ok|!x y. x < 256 ==> y < 256 ==> x * 65536 + y * 256 < 16777216
+ok|!x. DIV x 64 * 64 <= x
+ok|!x. x = DIV x 64 * 64 + MOD x 64
+ok|!a b. 2 * a = 2 * b + 1 ==> F
+ok|!a b. 3 * a <= 3 * b + 2 ==> 3 * b <= 3 * a + 2 ==> a = b
+ok|!a b c. a < b ==> b < c ==> a + 2 <= c
+ok|!x. 6 * x <= 21 ==> x <= 3
+ok|!a b. ~(a = b) ==> a < b \/ b < a
+ok|!x y. 2 * x + 2 * y = 7 ==> F
+ok|!x. MOD x 2 = 0 \/ MOD x 2 = 1
+ok|!x. x < 64 ==> x < 26 \/ (26 <= x /\ x < 52) \/ 52 <= x
+bad|!k n. 3 * k <= n ==> n <= 3 * k + 2 ==> 3 * k = n
+bad|!x. DIV x 4 * 4 = x
+bad|!x y. x <= y ==> x < y
+ok|!n k. 3 * k + 1 = n ==> 4 * DIV (n + 2) 3 = 4 * k + 4
+ok|!n k. 3 * k + 2 < n ==> 4 * k + 4 < 4 * DIV (n + 2) 3 + 1
+ok|!p. MOD p 4 = 0 \/ MOD p 4 = 1 \/ MOD p 4 = 2 \/ MOD p 4 = 3
+ok|!p k. p < 4 * k + 4 ==> 4 * k <= p ==> DIV p 4 = k
+ok|!p k. DIV p 4 = k ==> 4 * k <= p /\ p < 4 * k + 4
+ok|!x. x < 16777216 ==> DIV x 262144 < 64
+ok|!x. MOD (DIV x 64) 64 < 64 /\ MOD x 64 < 64
+ok|!a b c. a < 256 ==> b < 256 ==> c < 256 ==> DIV (a * 65536 + b * 256 + c) 262144 = DIV a 4
+ok|!a b c. a < 256 ==> b < 256 ==> c < 256 ==> MOD (a * 65536 + b * 256 + c) 64 = MOD c 64
+ok|!x. MOD (x + 8) 8 = MOD x 8
+ok|!x y. MOD x 2 = 1 ==> MOD y 2 = 1 ==> MOD (x + y) 2 = 0
+ok|!x. DIV (DIV x 4) 4 = DIV x 16
+ok|!i n. i < n ==> ~(n = 0)
+ok|!a b. a <= b ==> ~(b < a)
+ok|!a b. (a < b ==> a + 1 <= b) /\ (a + 1 <= b ==> a < b)
+ok|!x. 3 * x = 7 ==> F
+ok|!x y. 4 * x + 6 * y = 9 ==> F
+ok|!x y z. x + 2 * y = 5 ==> x + 2 * z = 8 ==> F
+ok|!x y. 3 * x + 5 * y = 7 ==> F
+bad|!p k. p < 4 * k + 5 ==> 4 * k <= p ==> DIV p 4 = k
+bad|!x. MOD (x + 7) 8 = MOD x 8
+bad|!a b. a * b = b * a + 1
+bad|!x. x < 16777217 ==> DIV x 262144 < 64
+ok|!x y. x < 4 ==> y < 4 ==> 4 * DIV (x + 4 * y) 4 = 4 * y
+ok|!s k. 3 * k + 2 < s ==> 3 * DIV (4 * k + 2) 4 + 2 < s
+ok|!p. 3 * DIV p 4 <= p
+bad|!x y. 64 * x = 64 * y + 128 ==> F
+bad|!p. DIV p 4 * 5 <= p
+ok|!k s. k = s ==> s < 256 ==> MOD k 256 = s
+ok|!k s w. k = s ==> s < 256 ==> k < w ==> MOD k 256 = s
+ok|!a b e. a <= 786432 ==> e = 4 * DIV (a + 2) 3 ==> b = 1048576 ==> e <= b
+ok|!a. a <= 786432 ==> 4 * DIV (a + 2) 3 <= 1048576
+bad|!a. a <= 786433 ==> 4 * DIV (a + 2) 3 <= 1048576
+ok|!a d. 3 * d <= a ==> a <= 100 ==> 5 * d <= 165
+bad|!a d. 3 * d <= a ==> a <= 100 ==> 5 * d <= 164

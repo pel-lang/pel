@@ -1,0 +1,3 @@
+pub trust fn usemsg(x: u64) -> (r: u64)
+    requires x < 1000
+    ensures r == x + 5;

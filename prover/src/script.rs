@@ -48,8 +48,13 @@ impl Script {
     pub fn load(&mut self, text: &str) -> Res<()> {
         let toks = lex(text)?;
         let mut p = Parser { toks: &toks, pos: 0 };
+        let goals = std::env::var("PEL_GOALS").is_ok();
         while p.peek().is_some() {
             let line = p.line();
+            if goals {
+                let before: Vec<&str> = text.lines().take(line.saturating_sub(1)).collect();
+                crate::tactic::BEFORE.with(|b| *b.borrow_mut() = before.join("\n"));
+            }
             self.item(&mut p).map_err(|e| match e.starts_with("line") {
                 true => e,
                 false => format!("line {line}: {e}"),

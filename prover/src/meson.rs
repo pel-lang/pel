@@ -176,6 +176,7 @@ impl Search<'_> {
             return Err("meson ran out of budget".into());
         }
         self.budget -= 1;
+        crate::auto::tick(10);
         let no = negate(goal)?;
         for a in ancestors {
             if self.same(a, goal) {
@@ -336,7 +337,7 @@ fn eliminate(
     }
 }
 
-pub fn refute(nnf: &Simp, facts: &[Thm], limit: usize) -> Res<Thm> {
+pub fn refute(nnf: &Simp, facts: &[Thm], limit: usize, mut budget: u64) -> Res<Thm> {
     let mut p = Problem { clauses: vec![], skolems: vec![] };
     for th in facts {
         p.add(nnf, th, &[])?;
@@ -354,7 +355,6 @@ pub fn refute(nnf: &Simp, facts: &[Thm], limit: usize) -> Res<Thm> {
     let starts: Vec<usize> = (0..p.clauses.len()).rev().filter(|i| {
         p.clauses[*i].lits.iter().all(|l| dest_unary("~", l).is_some())
     }).collect();
-    let mut budget = 400_000;
     for size in 0..=limit {
         for start in &starts {
             let mut s = Search {

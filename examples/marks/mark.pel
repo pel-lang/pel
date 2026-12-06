@@ -1,0 +1,10 @@
+pub fn mark(items: &mut [Item], key: u8)
+    requires items.len() >= 1
+    ensures
+        items[0].key == key,
+        items[0].count == 0,
+        forall j in 1..items.len(): items[j].key == old(items)[j].key,
+        forall j in 1..items.len(): items[j].count == old(items)[j].count,
+{
+    items[0] = Item { key: key, count: 0 };
+}

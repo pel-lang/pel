@@ -1,0 +1,2 @@
+pub trust fn twoe(v: u64) -> (r: u64)
+    ensures r == v;

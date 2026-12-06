@@ -1,0 +1,4 @@
+pub fn g(n: u64) -> (r: u64)
+    requires n <= 20
+    ensures r == n + 1
+= "g.thy" conv "arm_conv (\i. i + 10) 9 (\y. ~(y = 9))";

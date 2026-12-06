@@ -1,0 +1,3 @@
+struct Flag { on: bool, n: u32 }
+pub trust fn toggle(f: &mut Flag)
+    ensures f.on == !old(f.on), f.n == old(f.n);

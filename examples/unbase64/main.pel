@@ -1,0 +1,132 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires input.len() <= out.len()
+    ensures
+        well(input) ==> r == dec_len(input),
+        well(input) ==> forall p in 0..dec_len(input): out[p] == dec64(input, p),
+        !well(input) ==> r == 0
+{
+    let ok = valid(input);
+    if ok == 0 {
+        return 0;
+    }
+    let n = input.len();
+    dec_len(input);
+    if n == 0 {
+        pad_none(input);
+        return 0;
+    }
+    assert forall j in 0..n: val(input[j]) < 64 || (input[j] == 61 && n <= j + 2 && (j + 1 == n || input[n - 1] == 61));
+    let groups = n / 4;
+    assert 4 * groups == n;
+    let mut k: usize = 0;
+    while k + 1 < groups
+        invariant
+            k + 1 <= groups, n == input.len(), 4 * groups == n,
+            forall j in 0..n: val(input[j]) < 64 || (input[j] == 61 && n <= j + 2 && (j + 1 == n || input[n - 1] == 61)),
+            forall p in 0..3 * k: out[p] == dec64(input, p)
+        decreases groups - k
+    {
+        top(61);
+        assert val(input[4 * k]) < 64;
+        assert val(input[4 * k + 1]) < 64;
+        assert val(input[4 * k + 2]) < 64;
+        assert val(input[4 * k + 3]) < 64;
+        let a = value(input[4 * k] as usize);
+        let b = value(input[4 * k + 1] as usize);
+        let c = value(input[4 * k + 2] as usize);
+        let d = value(input[4 * k + 3] as usize);
+        plain(input[4 * k]);
+        plain(input[4 * k + 1]);
+        plain(input[4 * k + 2]);
+        plain(input[4 * k + 3]);
+        quad(input, k);
+        assert a < 64;
+        assert b < 64;
+        assert c < 64;
+        assert d < 64;
+        let q = a * 262144 + b * 4096 + c * 64 + d;
+        assert q == quad(input, k);
+        assert q < 16777216;
+        d0(input, k);
+        d1(input, k);
+        d2(input, k);
+        out[3 * k] = (q / 65536) as u8;
+        out[3 * k + 1] = (q / 256 % 256) as u8;
+        out[3 * k + 2] = (q % 256) as u8;
+        assert out[3 * k] == dec64(input, 3 * k);
+        assert out[3 * k + 1] == dec64(input, 3 * k + 1);
+        assert out[3 * k + 2] == dec64(input, 3 * k + 2);
+        k = k + 1;
+    }
+    assert k + 1 == groups;
+    assert 4 * k + 4 == n;
+    top(61);
+    dec_len(input);
+    let c2 = input[4 * k + 2];
+    let c3 = input[4 * k + 3];
+    assert c2 == input[4 * k + 2];
+    assert c3 == input[4 * k + 3];
+    assert val(input[4 * k]) < 64;
+    assert val(input[4 * k + 1]) < 64;
+    let a = value(input[4 * k] as usize);
+    let b = value(input[4 * k + 1] as usize);
+    assert a < 64;
+    assert b < 64;
+    plain(input[4 * k]);
+    plain(input[4 * k + 1]);
+    quad(input, k);
+    d0(input, k);
+    d1(input, k);
+    d2(input, k);
+    if c3 != 61 {
+        pad0(input);
+        let c = value(c2 as usize);
+        let d = value(c3 as usize);
+        plain(c2);
+        plain(c3);
+        assert a < 64;
+        assert b < 64;
+        assert c < 64;
+        assert d < 64;
+        let q = a * 262144 + b * 4096 + c * 64 + d;
+        assert q == quad(input, k);
+        assert q < 16777216;
+        out[3 * k] = (q / 65536) as u8;
+        out[3 * k + 1] = (q / 256 % 256) as u8;
+        out[3 * k + 2] = (q % 256) as u8;
+        assert out[3 * k] == dec64(input, 3 * k);
+        assert out[3 * k + 1] == dec64(input, 3 * k + 1);
+        assert out[3 * k + 2] == dec64(input, 3 * k + 2);
+        return 3 * k + 3;
+    }
+    zero(c3);
+    if c2 != 61 {
+        pad1(input);
+        let c = value(c2 as usize);
+        plain(c2);
+        assert a < 64;
+        assert b < 64;
+        assert c < 64;
+        let q = a * 262144 + b * 4096 + c * 64;
+        assert q == quad(input, k);
+        assert q < 16777216;
+        out[3 * k] = (q / 65536) as u8;
+        out[3 * k + 1] = (q / 256 % 256) as u8;
+        assert out[3 * k] == dec64(input, 3 * k);
+        assert out[3 * k + 1] == dec64(input, 3 * k + 1);
+        return 3 * k + 2;
+    }
+    zero(c2);
+    pad2(input);
+    assert a < 64;
+    assert b < 64;
+    let q = a * 262144 + b * 4096;
+    assert q == quad(input, k);
+    assert q < 16777216;
+    out[3 * k] = (q / 65536) as u8;
+    assert out[3 * k] == dec64(input, 3 * k);
+    assert forall p in 0..3 * k: out[p] == dec64(input, p);
+    assert dec_len(input) == 3 * k + 1;
+    upto1(input, out, k);
+    return 3 * k + 1;
+}

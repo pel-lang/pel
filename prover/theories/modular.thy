@@ -28,7 +28,11 @@ primrec tame:
   (!d n m. tame (Udiv d n m) <=> T) /\
   (!d n m. tame (Andx d n m) <=> T) /\
   (!d n m. tame (Orr d n m) <=> T) /\
-  (!d n m. tame (Eor d n m) <=> T);
+  (!d n m. tame (Eor d n m) <=> T) /\
+  (!d i. tame (Spadd d i) <=> T) /\
+  (!t n m. tame (Ldrq t n m) <=> T) /\
+  (!t n m. tame (Strq t n m) <=> T) /\
+  (!n. tame (Bhs n) <=> T);
 
 theorem tame_reg: !n i. tame i ==> tame (reg n i)
 proof intro; unfold [reg_def]; cases "n = 31" >> simp qed
@@ -41,6 +45,14 @@ proof
   intro
   have pos "0 < WORD" { arith [WORD_def] }
   note d div_mod "a" "WORD"
+  arith
+qed
+
+theorem mod_byte: !a. MOD a 256 < 256
+proof
+  intro
+  have pos "0 < 256" { arith }
+  note d div_mod "a" "256"
   arith
 qed
 
@@ -253,6 +265,19 @@ proof
   { intro; unfold [go_def, fines_def]; apply fine_update { assumption } { apply band_word } }
   { intro; unfold [go_def, fines_def]; apply fine_update { assumption } { apply bor_word } }
   { intro; unfold [go_def, fines_def]; apply fine_update { assumption } { apply bxor_word } }
+  { intro; unfold [go_def, fines_def, WADD_def]; apply fine_update { assumption } { apply mod_less } }
+  { intro; have b "!q. h q < 256" { unfold_at h2 [fine_def]; assumption }
+    unfold [go_def]
+    cases "r x1 + 8 * r x2 + 8 < WORD /\ (!j. j < 8 ==> (R:num -> bool) (r x1 + 8 * r x2 + j))"
+    { simp; apply fine_update { assumption }
+      { have rw "load 8 h (r x1 + 8 * r x2) < room 8" { apply load_less; assumption }
+        unfold_at rw [room_word]; assumption } }
+    { simp } }
+  { intro; unfold [go_def]
+    cases "r x1 + 8 * r x2 + 8 < WORD /\ (!j. j < 8 ==> (W:num -> bool) (r x1 + 8 * r x2 + j))"
+    { simp; apply fine_store; assumption }
+    { simp } }
+  { intro; unfold [go_def, fines_def]; assumption }
 qed
 
 theorem reaches_fine: !f R W s t. reaches f R W s t ==> (!p. tame (f p)) /\ fines s ==> fines t

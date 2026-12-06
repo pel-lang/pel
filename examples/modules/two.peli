@@ -1,0 +1,2 @@
+pub trust fn two(v: u32) -> (r: u32)
+    ensures r == v;

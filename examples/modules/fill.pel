@@ -1,0 +1,18 @@
+pub fn fill(v: u32) -> (r: u32) {
+    let mut buf: [u8; 16];
+    let mut i: usize = 0;
+    while i < 16
+        invariant
+            i <= 16,
+            forall j in 0..i: buf[j] == 0,
+        decreases 16 - i
+    {
+        buf[i] = 0;
+        i = i + 1;
+    }
+    assert buf[15] == 0;
+    let z: usize = 0;
+    put_u32(buf, z, v);
+    let r2 = get_u32(buf, z);
+    return r2;
+}

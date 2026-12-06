@@ -198,6 +198,10 @@ impl Simplex {
         Some(())
     }
 
+    pub fn point(&self) -> HashMap<usize, Rat> {
+        self.columns.iter().map(|(x, v)| (*x, self.value[*v])).collect()
+    }
+
     pub fn solve(&mut self) -> Answer {
         self.try_solve().unwrap_or(Answer::Unknown)
     }

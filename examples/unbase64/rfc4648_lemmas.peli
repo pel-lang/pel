@@ -1,0 +1,93 @@
+proof fn d0(s: &[u8], k: nat)
+    ensures dec64(s, 3 * k) == quad(s, k) / 65536
+{
+    dec64(s, 3 * k);
+}
+
+proof fn d1(s: &[u8], k: nat)
+    ensures dec64(s, 3 * k + 1) == quad(s, k) / 256 % 256
+{
+    dec64(s, 3 * k + 1);
+}
+
+proof fn d2(s: &[u8], k: nat)
+    ensures dec64(s, 3 * k + 2) == quad(s, k) % 256
+{
+    dec64(s, 3 * k + 2);
+}
+
+proof fn plain(c: nat)
+    ensures val(c) < 64 ==> bits(c) == val(c)
+{
+    bits(c);
+    val(c);
+}
+
+proof fn top(c: nat)
+    requires c == 61
+    ensures val(c) == 64
+{
+    val(c);
+}
+
+proof fn zero(c: nat)
+    requires c == 61
+    ensures bits(c) == 0
+{
+    bits(c);
+}
+
+proof fn pad_none(s: &[u8])
+    requires s.len() == 0
+    ensures pads(s) == 0
+{
+    pads(s);
+}
+
+proof fn pad0(s: &[u8])
+    requires 0 < s.len(), s[s.len() - 1] != 61
+    ensures pads(s) == 0
+{
+    pads(s);
+}
+
+proof fn pad1(s: &[u8])
+    requires 1 < s.len(), s[s.len() - 1] == 61, s[s.len() - 2] != 61
+    ensures pads(s) == 1
+{
+    pads(s);
+}
+
+proof fn pad2(s: &[u8])
+    requires 1 < s.len(), s[s.len() - 1] == 61, s[s.len() - 2] == 61
+    ensures pads(s) == 2
+{
+    pads(s);
+}
+
+proof fn ragged(s: &[u8])
+    requires s.len() % 4 != 0
+    ensures !well(s)
+{
+    well(s);
+}
+
+proof fn wrong(s: &[u8], i: nat)
+    requires
+        i < s.len(),
+        64 <= val(s[i]),
+        s[i] != 61 || i + 2 < s.len() || (i + 1 < s.len() && s[s.len() - 1] != 61)
+    ensures !well(s)
+{
+    well(s);
+}
+
+proof fn upto1(s: &[u8], o: &[u8], k: nat)
+    requires
+        before: forall p in 0..3 * k: o[p] == dec64(s, p),
+        o[3 * k] == dec64(s, 3 * k),
+        dec_len(s) == 3 * k + 1
+    ensures forall p in 0..dec_len(s): o[p] == dec64(s, p)
+{
+    before(p);
+}

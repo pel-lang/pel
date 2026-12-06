@@ -1,0 +1,8 @@
+pub fn both(out: &mut [u8], v: u32) -> (r: usize) {
+    let mut buf: [u8; 16];
+    let z: usize = 0;
+    put_u32(buf, z, v);
+    let w = get_u32(buf, z);
+    let a = put_u32(out, z, w);
+    return a;
+}

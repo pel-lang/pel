@@ -1,0 +1,3 @@
+pub trust fn twoc(s: &[u64], d: &mut [u64]) -> (r: u64)
+    requires 1 <= s.len(), 2 <= d.len()
+    ensures r == s[0], d[0] == s[0], d[1] == 5;

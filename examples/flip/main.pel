@@ -1,0 +1,20 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires input.len() <= out.len()
+    ensures
+        r == input.len(),
+        forall j in 0..input.len(): out[j] == input[input.len() - 1 - j]
+{
+    let n = input.len();
+    let mut i: usize = 0;
+    while i < n
+        invariant
+            i <= n,
+            forall j in 0..i: out[j] == input[j]
+        decreases n - i
+    {
+        out[i] = input[i];
+        i = i + 1;
+    }
+    let r = flip(out, n);
+    return r;
+}

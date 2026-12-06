@@ -1,0 +1,8 @@
+pub fn pokeq(s: &mut [u64], i: usize, v: u64) -> (r: u64) {
+    let mut t: [u64; 2];
+    t[0] = v;
+    s[i] = t[0];
+    setq(t, 1, 7);
+    let x = atq(s, i);
+    return x;
+}

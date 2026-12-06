@@ -1,0 +1,15 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires input.len() <= out.len()
+    ensures r == input.len() || r == 0
+{
+    let n = input.len();
+    if n > 32 {
+        return 0;
+    }
+    let mut a: [u8; 32];
+    let mut b: [u8; 32];
+    let x = copy_n(input, a, n);
+    let y = copy_n(a, b, x);
+    let z = copy_n(b, out, y);
+    return z;
+}

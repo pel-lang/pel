@@ -7,6 +7,7 @@ enum V {
     N(i128),
     B(bool),
     S(Vec<i128>),
+    D(String, Vec<V>),
 }
 
 struct Env<'a> {
@@ -21,6 +22,7 @@ fn num(v: V) -> Res<i128> {
         V::N(n) => Ok(n),
         V::B(b) => Ok(b as i128),
         V::S(_) => Err("a slice where a number was expected".into()),
+        V::D(..) => Err("a value of a spec type where a number was expected".into()),
     }
 }
 
@@ -60,6 +62,33 @@ impl Env<'_> {
                 true => self.eval(a)?,
                 false => self.eval(b)?,
             },
+            ExprKind::Make(t, v, args) if crate::spectype::find(t).is_some() => {
+                let mut list = vec![];
+                for a in args {
+                    list.push(self.eval(a)?);
+                }
+                V::D(format!("{t}::{v}"), list)
+            }
+            ExprKind::Match(s, arms) => {
+                let V::D(tag, values) = self.eval(s)? else {
+                    return Err(format!("line {}: a match on something that is not a value of a spec type", e.line));
+                };
+                let Some((p, body)) = arms.iter().find(|a| format!("{}::{}", a.0.of, a.0.variant) == tag) else {
+                    return Err(format!("line {}: this match has no arm for {tag}", e.line));
+                };
+                let mut saved = vec![];
+                for (b, v) in p.binds.iter().zip(values) {
+                    saved.push((b, self.vars.insert(b.clone(), v)));
+                }
+                let out = self.eval(body);
+                for (b, old) in saved.into_iter().rev() {
+                    match old {
+                        Some(v) => self.vars.insert(b.clone(), v),
+                        None => self.vars.remove(b),
+                    };
+                }
+                out?
+            }
             ExprKind::Quant(all, x, lo, hi, body) => {
                 let (lo, hi) = (num(self.eval(lo)?)?, num(self.eval(hi)?)?);
                 if hi - lo > 100_000 {
@@ -79,6 +108,41 @@ impl Env<'_> {
                     None => self.vars.remove(x),
                 };
                 V::B(out)
+            }
+            ExprKind::Call(f, args) if f.starts_with('#') => {
+                let mut list = vec![];
+                for a in args {
+                    list.push(self.eval(a)?);
+                }
+                let mut list = list.into_iter();
+                let mut slice = |line: u32| match list.next() {
+                    Some(V::S(v)) => Ok(v),
+                    _ => Err(format!("line {line}: a number where a slice was expected")),
+                };
+                match f.as_str() {
+                    "#nil" => V::S(vec![]),
+                    "#push" => {
+                        let mut v = slice(e.line)?;
+                        v.push(num(list.next().unwrap_or(V::N(0)))?);
+                        V::S(v)
+                    }
+                    "#cat" => {
+                        let mut v = slice(e.line)?;
+                        v.extend(slice(e.line)?);
+                        V::S(v)
+                    }
+                    _ => {
+                        let v = slice(e.line)?;
+                        let (lo, hi) = (num(list.next().unwrap_or(V::N(0)))?, num(list.next().unwrap_or(V::N(0)))?);
+                        if hi < lo {
+                            return Err(format!("line {}: this range ends before it starts, and the logic gives it no value", e.line));
+                        }
+                        if hi - lo > 100_000 {
+                            return Err(format!("line {}: a range too large to test", e.line));
+                        }
+                        V::S((lo..hi).map(|i| usize::try_from(i).ok().and_then(|i| v.get(i).copied()).unwrap_or(0)).collect())
+                    }
+                }
             }
             ExprKind::Call(f, args) => {
                 let Some(d) = self.specs.get(f).copied() else {
@@ -116,10 +180,12 @@ impl Env<'_> {
                             ">" => V::B(x > y),
                             ">=" => V::B(x >= y),
                             "+" => V::N(big(x.checked_add(y))?),
-                            "-" => V::N((x - y).max(0)),
+                            "-" if y > x => return Err(format!("line {}: this subtraction goes below zero, and the logic gives it no value", e.line)),
+                            "-" => V::N(x - y),
                             "*" => V::N(big(x.checked_mul(y))?),
-                            "/" => V::N(if y == 0 { 0 } else { x / y }),
-                            "%" => V::N(if y == 0 { x } else { x % y }),
+                            "/" | "%" if y == 0 => return Err(format!("line {}: this division is by zero, and the logic gives it no value", e.line)),
+                            "/" => V::N(x / y),
+                            "%" => V::N(x % y),
                             "&" => V::N(x & y),
                             "|" => V::N(x | y),
                             "^" => V::N(x ^ y),

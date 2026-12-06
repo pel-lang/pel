@@ -1,0 +1,6 @@
+pub trust fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires input.len() <= out.len()
+    ensures
+        well(input) ==> r == dec_len(input),
+        well(input) ==> forall p in 0..dec_len(input): out[p] == dec64(input, p),
+        !well(input) ==> r == 0;

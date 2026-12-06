@@ -1,0 +1,3 @@
+pub trust fn mixq(s: &mut [u8], i: usize, v: u64) -> (r: u64)
+    requires i < 4, 1 <= s.len()
+    ensures r == v, s[0] == 1;

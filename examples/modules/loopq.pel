@@ -1,0 +1,15 @@
+pub fn loopq(v: u64) -> (r: u64) {
+    let mut t: [u64; 4];
+    let mut i: usize = 0;
+    while i < 4
+        invariant
+            i <= 4,
+            forall j in 0..i: t[j] == v,
+        decreases 4 - i
+    {
+        t[i] = v;
+        i = i + 1;
+    }
+    let x = atq(t, 3);
+    return x;
+}

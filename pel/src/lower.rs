@@ -1,15 +1,16 @@
-pub const DECODE: &str = "apply load_word { apply dec_by { simp [word_def, encode_def, vencode_def] } { { apply trip_mov >> simp [sext_def] } | { apply trip_addi >> simp [sext_def] } | { apply trip_strx >> simp [sext_def] } | { apply trip_movz >> simp [sext_def] } | { apply trip_add >> simp [sext_def] } | { apply trip_sub >> simp [sext_def] } | { apply trip_udiv >> simp [sext_def] } | { apply trip_andx >> simp [sext_def] } | { apply trip_orr >> simp [sext_def] } | { apply trip_eor >> simp [sext_def] } | { apply trip_mul >> simp [sext_def] } | { apply trip_lsr8 >> simp [sext_def] } | { apply trip_cmp >> simp [sext_def] } | { apply trip_cseteq >> simp [sext_def] } | { apply trip_csetlo >> simp [sext_def] } | { apply trip_ldrb >> simp [sext_def] } | { apply trip_strb >> simp [sext_def] } | { apply trip_subi >> simp [sext_def] } | { apply trip_subsp >> simp [sext_def] } | { apply trip_addsp >> simp [sext_def] } | { apply trip_blr >> simp [sext_def] } | { apply trip_ret >> simp [sext_def] } | { apply trip_vceq >> simp [sext_def] } | { apply trip_vmin >> simp [sext_def] } | { apply trip_vminv >> simp [sext_def] } | { apply trip_vmov >> simp [sext_def] } | { apply trip_vldr1 >> simp [sext_def] } | { apply trip_vldr4 >> simp [sext_def] } | { apply trip_vldr8 >> simp [sext_def] } | { apply trip_vldr16 >> simp [sext_def] } | { apply trip_ldrx >> simp [sext_def] } | { apply trip_adr >> simp [sext_def] } | { apply trip_cbz >> simp [sext_def] } | { apply trip_branch >> simp [sext_def] } | { apply trip_bne >> simp [sext_def] } | { apply trip_blo >> simp [sext_def] } } }";
+pub const DECODE: &str = "apply load_word { apply dec_by { simp [word_def, encode_def, vencode_def] } { { apply trip_mov >> simp [sext_def] } | { apply trip_addi >> simp [sext_def] } | { apply trip_strx >> simp [sext_def] } | { apply trip_movz >> simp [sext_def] } | { apply trip_add >> simp [sext_def] } | { apply trip_sub >> simp [sext_def] } | { apply trip_udiv >> simp [sext_def] } | { apply trip_andx >> simp [sext_def] } | { apply trip_orr >> simp [sext_def] } | { apply trip_eor >> simp [sext_def] } | { apply trip_mul >> simp [sext_def] } | { apply trip_lsr8 >> simp [sext_def] } | { apply trip_cmp >> simp [sext_def] } | { apply trip_cseteq >> simp [sext_def] } | { apply trip_csetlo >> simp [sext_def] } | { apply trip_ldrb >> simp [sext_def] } | { apply trip_strb >> simp [sext_def] } | { apply trip_ldrq >> simp [sext_def] } | { apply trip_strq >> simp [sext_def] } | { apply trip_subi >> simp [sext_def] } | { apply trip_subsp >> simp [sext_def] } | { apply trip_addsp >> simp [sext_def] } | { apply trip_spadd >> simp [sext_def] } | { apply trip_blr >> simp [sext_def] } | { apply trip_ret >> simp [sext_def] } | { apply trip_vceq >> simp [sext_def] } | { apply trip_vmin >> simp [sext_def] } | { apply trip_vminv >> simp [sext_def] } | { apply trip_vmov >> simp [sext_def] } | { apply trip_vldr1 >> simp [sext_def] } | { apply trip_vldr4 >> simp [sext_def] } | { apply trip_vldr8 >> simp [sext_def] } | { apply trip_vldr16 >> simp [sext_def] } | { apply trip_ldrx >> simp [sext_def] } | { apply trip_adr >> simp [sext_def] } | { apply trip_cbz >> simp [sext_def] } | { apply trip_branch >> simp [sext_def] } | { apply trip_bne >> simp [sext_def] } | { apply trip_blo >> simp [sext_def] } | { apply trip_bhs >> simp [sext_def] } } }";
 
 use crate::syntax::{Expr, ExprKind, FnDef, Item, SpecDef, Stmt, StmtKind, Type};
 use crate::Res;
 use std::collections::HashMap;
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) enum Place {
     Slice(usize, String),
     Unique(usize, String),
     Param(usize),
     Local(usize),
+    Cell(usize, usize),
     Value(String),
     Truth(usize),
     Logic,
@@ -28,15 +29,91 @@ pub fn take_stops() -> Vec<Option<usize>> {
 }
 
 thread_local! {
+    static WIDE: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(vec![]) };
     static LINES: std::cell::RefCell<Vec<(char, u32)>> = const { std::cell::RefCell::new(vec![]) };
+}
+
+pub(crate) fn is_wide(n: usize) -> bool {
+    WIDE.with(|w| w.borrow().contains(&n))
+}
+
+pub(crate) fn set_wide(list: &[usize]) {
+    WIDE.with(|w| *w.borrow_mut() = list.to_vec());
 }
 
 pub(crate) fn note(kind: char, line: u32) {
     LINES.with(|l| l.borrow_mut().push((kind, line)));
 }
 
+thread_local! {
+    static ARRAY: std::cell::RefCell<Vec<(usize, usize, String, bool)>> = const { std::cell::RefCell::new(vec![]) };
+}
+
+thread_local! {
+    static LOOSE: std::cell::RefCell<Option<(usize, Vec<usize>)>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn set_loose(v: Option<(usize, Vec<usize>)>) {
+    LOOSE.with(|l| *l.borrow_mut() = v);
+}
+
+pub(crate) fn loose() -> Option<(usize, Vec<usize>)> {
+    LOOSE.with(|l| l.borrow().clone())
+}
+
+pub(crate) fn bytes(n: usize, wide: bool) -> usize {
+    (if wide { 8 * n } else { n }).div_ceil(16) * 16
+}
+
+pub(crate) fn array(base: usize, n: usize, name: &str, wide: bool) -> bool {
+    if wide {
+        WIDE.with(|w| w.borrow_mut().push(base));
+    }
+    ARRAY.with(|a| {
+        let mut a = a.borrow_mut();
+        a.push((base, n, name.to_string(), wide));
+        area(&a) <= 3072
+    })
+}
+
+pub(crate) fn area(arrays: &[(usize, usize, String, bool)]) -> usize {
+    arrays.iter().map(|a| bytes(a.1, a.3)).sum()
+}
+
+pub(crate) fn take_array() -> Vec<(usize, usize, String, bool)> {
+    ARRAY.with(|a| a.take())
+}
+
+pub(crate) fn peek_array() -> Vec<(usize, usize, String, bool)> {
+    ARRAY.with(|a| a.borrow().clone())
+}
+
 pub(crate) fn take_lines() -> Vec<(char, u32)> {
     LINES.with(|n| std::mem::take(&mut *n.borrow_mut()))
+}
+
+thread_local! {
+    static HEADS: std::cell::RefCell<Vec<(u32, Vec<(String, Place)>)>> = const { std::cell::RefCell::new(vec![]) };
+}
+
+thread_local! {
+    static POINTS: std::cell::RefCell<Vec<(u32, Vec<(String, Place)>)>> = const { std::cell::RefCell::new(vec![]) };
+}
+
+pub(crate) fn take_points() -> Vec<(u32, Vec<(String, Place)>)> {
+    POINTS.with(|h| std::mem::take(&mut *h.borrow_mut()))
+}
+
+pub(crate) fn point(line: u32, scope: &Scope) {
+    POINTS.with(|h| h.borrow_mut().push((line, scope.iter().map(|(k, v)| (k.clone(), v.clone())).collect())));
+}
+
+pub(crate) fn head(line: u32, scope: &Scope) {
+    HEADS.with(|h| h.borrow_mut().push((line, scope.iter().map(|(k, v)| (k.clone(), v.clone())).collect())));
+}
+
+pub(crate) fn take_heads() -> Vec<(u32, Vec<(String, Place)>)> {
+    HEADS.with(|h| std::mem::take(&mut *h.borrow_mut()))
 }
 
 pub(crate) fn record_loop(own: String, measure: String, ret: Option<(usize, usize)>) {
@@ -49,7 +126,11 @@ pub fn take_loops() -> Vec<(String, String, Option<(usize, usize)>)> {
 }
 
 pub(crate) fn named(reg: usize, name: &str) {
-    NAMES.with(|n| n.borrow_mut().push((reg, name.to_string())));
+    NAMES.with(|n| n.borrow_mut().push((reg, crate::flat::shown(name))));
+}
+
+pub(crate) fn top_name() -> Option<usize> {
+    NAMES.with(|n| n.borrow().iter().map(|p| p.0).max())
 }
 
 pub fn take_names() -> Vec<(usize, String)> {
@@ -84,18 +165,30 @@ pub(crate) fn spec(e: &Expr, scope: &Scope, measure: bool) -> Res<String> {
         ExprKind::Bool(b) => if *b { "T" } else { "F" }.into(),
         ExprKind::Var(x) => match scope.get(x) {
             Some(Place::Local(n)) => format!("(s {n})"),
+            Some(Place::Cell(b, k)) => format!("((a {b}) {k})"),
             Some(Place::Truth(n)) => format!("(s {n} = 1)"),
             Some(Place::Param(_) | Place::Logic) => format!("v_{x}"),
             Some(Place::Value(text)) => text.clone(),
+            Some(Place::Slice(..) | Place::Unique(..)) => {
+                let view = slice(e, scope)?;
+                whole(&sq_len(&view.name), &view.text)
+            }
             _ => return no(e.line, x),
         },
-        ExprKind::Len(x) => match slice(x, scope)? {
-            view => format!("len_{}", view.name),
+        ExprKind::Old(_) => {
+            let view = slice(e, scope)?;
+            whole(&sq_len(&view.name), &view.text)
+        }
+        ExprKind::Len(x) => match slice(x, scope) {
+            Ok(view) => sq_len(&view.name),
+            Err(_) => format!("(sq_len {})", go(x)?),
         },
-        ExprKind::Index(x, i) => match slice(x, scope)? {
-            view => format!("({} {})", view.text, go(i)?),
+        ExprKind::Index(x, i) => match slice(x, scope) {
+            Ok(view) => format!("({} {})", view.text, go(i)?),
+            Err(_) => format!("(sq_at {} {})", go(x)?, go(i)?),
         },
         ExprKind::Not(x) => format!("(~{})", go(x)?),
+        ExprKind::Cast(x, t) if t.ends_with('!') => go(x)?,
         ExprKind::If(c, x, y) => format!("(if {} then {} else {})", go(c)?, go(x)?, go(y)?),
         ExprKind::Bin("-", x, y) => format!("(DIFF {} {})", go(x)?, go(y)?),
         ExprKind::Bin(op, x, y) => {
@@ -119,7 +212,21 @@ pub(crate) fn spec(e: &Expr, scope: &Scope, measure: bool) -> Res<String> {
                 _ => return no(e.line, &format!("{op} in a specification")),
             }
         }
+        ExprKind::Call(f, args) if f.starts_with('#') => {
+            let list: Res<Vec<String>> = args.iter().map(go).collect();
+            let list = list?;
+            match (f.as_str(), list.as_slice()) {
+                ("#nil", []) => "SNil".into(),
+                ("#push", [s, x]) => format!("(sq_push {s} {x})"),
+                ("#cat", [a, b]) => format!("(sq_cat {a} {b})"),
+                ("#sub", [s, a, b]) => format!("(sq_sub {s} {a} {b})"),
+                _ => return no(e.line, "this slice expression"),
+            }
+        }
         ExprKind::Call(f, args) => {
+            if let Some(text) = opened(f, args, scope, measure)? {
+                return Ok(text);
+            }
             let mut out = format!("(spec_{f}");
             let mut rest = args.clone();
             if let Some(Place::Slice(at, g)) = scope.get(&format!("#{f}")) {
@@ -131,12 +238,17 @@ pub(crate) fn spec(e: &Expr, scope: &Scope, measure: bool) -> Res<String> {
             }
             for a in &rest {
                 match slice(a, scope) {
-                    Ok(view) => out += &format!(" len_{} {}", view.name, view.text),
+                    Ok(view) => out += &format!(" {}", whole(&sq_len(&view.name), &view.text)),
                     Err(_) => out += &format!(" {}", go(a)?),
                 }
             }
             out + ")"
         }
+        ExprKind::Make(t, v, args) if crate::spectype::find(t).is_some() => {
+            let list: Res<Vec<String>> = args.iter().map(go).collect();
+            crate::spectype::make(t, v, &list?)
+        }
+        ExprKind::Match(..) => crate::spectype::matching(e, scope, measure)?,
         ExprKind::Quant(all, x, lo, hi, body) => {
             if scope.contains_key(x) {
                 return no(e.line, "a quantified name that is already in use");
@@ -150,6 +262,218 @@ pub(crate) fn spec(e: &Expr, scope: &Scope, measure: bool) -> Res<String> {
         }
         _ => return no(e.line, "this specification expression"),
     })
+}
+
+thread_local! {
+    static OPEN: std::cell::RefCell<Vec<SpecDef>> = const { std::cell::RefCell::new(vec![]) };
+    static VOCAB: std::cell::RefCell<Vec<SpecDef>> = const { std::cell::RefCell::new(vec![]) };
+    static FRAMED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(vec![]) };
+}
+
+pub(crate) fn set_framed(sets: &[&[Item]]) {
+    let mut names: Vec<String> = vec![];
+    fn each(body: &[Stmt], see: &mut dyn FnMut(&Expr)) {
+        for s in body {
+            match &s.kind {
+                StmtKind::Assert(e) => see(e),
+                StmtKind::If(_, a, b) => {
+                    each(a, see);
+                    each(b, see);
+                }
+                StmtKind::While(_, invs, _, b) => {
+                    invs.iter().for_each(&mut *see);
+                    each(b, see);
+                }
+                _ => {}
+            }
+        }
+    }
+    for item in sets.iter().flat_map(|s| s.iter()) {
+        let Item::Fn(f) = item else { continue };
+        let written: Vec<&str> = f.params.iter().filter(|p| matches!(&p.1, Type::Slice(true, t, _) if t == "u8")).map(|p| p.0.as_str()).collect();
+        let found = std::cell::RefCell::new(vec![]);
+        let mut see = |e: &Expr| {
+            rebuild(e, &|x| {
+                if let ExprKind::Call(g, args) = &x.kind {
+                    if args.iter().any(|a| matches!(&a.kind, ExprKind::Var(v) if written.contains(&v.as_str()))) {
+                        found.borrow_mut().push(g.clone());
+                    }
+                }
+                None
+            });
+        };
+        each(f.body.as_deref().unwrap_or(&[]), &mut see);
+        for g in found.into_inner() {
+            if !names.contains(&g) {
+                names.push(g);
+            }
+        }
+    }
+    FRAMED.with(|f| *f.borrow_mut() = names);
+}
+
+fn framable(d: &SpecDef) -> Option<usize> {
+    if !FRAMED.with(|f| f.borrow().contains(&d.name)) {
+        return None;
+    }
+    let Some(Expr { kind: ExprKind::Var(n), .. }) = &d.measure else { return None };
+    let ExprKind::If(_, base, step) = &d.body.kind else { return None };
+    let slices: Vec<usize> = (0..d.params.len()).filter(|i| matches!(d.params[*i].1, Type::Slice(..))).collect();
+    let [at] = slices.as_slice() else { return None };
+    let s = &d.params[*at].0;
+    let down = |e: &Expr| matches!(&e.kind, ExprKind::Bin("-", x, y) if matches!(&x.kind, ExprKind::Var(v) if v == n) && matches!(y.kind, ExprKind::Num(1)));
+    let fine = std::cell::Cell::new(true);
+    let seen = |e: &Expr| -> Option<Expr> {
+        match &e.kind {
+            ExprKind::Index(x, i) if matches!(&x.kind, ExprKind::Var(v) if v == s) => {
+                fine.set(fine.get() && down(i));
+                Some(e.clone())
+            }
+            ExprKind::Call(g, args) if *g == d.name => {
+                let same = args.len() == d.params.len()
+                    && args.iter().zip(&d.params).all(|(a, (p, _))| if p == n { down(a) } else { matches!(&a.kind, ExprKind::Var(v) if v == p) });
+                fine.set(fine.get() && same);
+                Some(e.clone())
+            }
+            ExprKind::Var(v) | ExprKind::Old(v) if v == s => {
+                fine.set(false);
+                None
+            }
+            ExprKind::Quant(..) => {
+                fine.set(false);
+                None
+            }
+            _ => None,
+        }
+    };
+    rebuild(step, &seen);
+    rebuild(base, &|e| {
+        if matches!(&e.kind, ExprKind::Var(v) if v == s) {
+            fine.set(false);
+        }
+        None
+    });
+    fine.get().then_some(*at)
+}
+
+pub(crate) fn frames(sets: &[&[Item]]) -> Vec<String> {
+    let mut out = vec![];
+    for item in sets.iter().flat_map(|s| s.iter()) {
+        if let Item::Spec(d) = item {
+            let name = format!("spec_{}_upd", d.name);
+            if framable(d).is_some() && !out.contains(&name) {
+                out.push(name);
+            }
+        }
+    }
+    out
+}
+
+pub(crate) struct Opened;
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        OPEN.with(|o| o.borrow_mut().clear());
+    }
+}
+
+fn open_list(items: &[Item]) -> Vec<SpecDef> {
+    let list = items.iter().filter_map(|i| match i {
+        Item::Spec(d) if d.measure.is_none() && !d.opaque => Some(d.clone()),
+        _ => None,
+    });
+    list.collect()
+}
+
+pub(crate) fn set_vocab(items: &[Item]) {
+    VOCAB.with(|o| *o.borrow_mut() = open_list(items));
+}
+
+pub(crate) fn set_open(items: &[Item]) -> Opened {
+    let mut list = open_list(items);
+    VOCAB.with(|v| {
+        for d in v.borrow().iter() {
+            if !list.iter().any(|o| o.name == d.name) {
+                list.push(d.clone());
+            }
+        }
+    });
+    OPEN.with(|o| *o.borrow_mut() = list);
+    Opened
+}
+
+fn bound(e: &Expr) -> Vec<String> {
+    let out = std::cell::RefCell::new(vec![]);
+    rebuild(e, &|x| {
+        if let ExprKind::Quant(_, n, ..) = &x.kind {
+            out.borrow_mut().push(format!("v_{n}"));
+        }
+        None
+    });
+    out.into_inner()
+}
+
+fn opened(f: &str, args: &[Expr], scope: &Scope, measure: bool) -> Res<Option<String>> {
+    let Some(d) = OPEN.with(|o| o.borrow().iter().find(|d| d.name == f).cloned()) else { return Ok(None) };
+    if d.params.len() != args.len() {
+        return Ok(None);
+    }
+    let views: Vec<Option<View>> = args.iter().map(|a| slice(a, scope).ok()).collect();
+    let written = |a: &Expr| matches!(&a.kind, ExprKind::Var(x) if matches!(scope.get(x), Some(Place::Unique(..))));
+    if !args.iter().any(written) {
+        return Ok(None);
+    }
+    let taken = bound(&d.body);
+    let mut inner = Scope::new();
+    let mut lens = vec![];
+    for (((x, ty), a), view) in d.params.iter().zip(args).zip(&views) {
+        match (ty, view) {
+            (Type::Slice(..), Some(v)) => {
+                inner.insert(x.clone(), Place::Slice(v.slot, v.text.clone()));
+                lens.push((sq_len(x), format!("@L{}@", lens.len()), sq_len(&v.name)));
+            }
+            (Type::Slice(..), None) => return Ok(None),
+            _ => {
+                let text = spec(a, scope, measure)?;
+                if taken.iter().any(|q| crate::direct::ident_replace(&text, q, "") != text) {
+                    return Ok(None);
+                }
+                inner.insert(x.clone(), Place::Value(text));
+            }
+        }
+    }
+    let Ok(mut text) = spec(&d.body, &inner, measure) else { return Ok(None) };
+    for (from, mark, _) in &lens {
+        text = text.replace(from, mark);
+    }
+    for (_, mark, to) in &lens {
+        text = text.replace(mark, to);
+    }
+    Ok(Some(text))
+}
+
+pub(crate) fn sq_len(x: &str) -> String {
+    format!("(sq_len s_{x})")
+}
+
+pub(crate) fn sq_at(x: &str) -> String {
+    format!("(sq_at s_{x})")
+}
+
+pub(crate) fn whole(len: &str, text: &str) -> String {
+    match text.strip_prefix("(sq_at ").and_then(|t| t.strip_suffix(')')) {
+        Some(s) if s.chars().all(|c| c.is_alphanumeric() || c == '_') => s.to_string(),
+        _ => format!("(sq_of {len} {text})"),
+    }
+}
+
+pub(crate) fn rebind(text: &str, x: &str, len: &str, value: &str) -> String {
+    let t = text.replace(&sq_len(x), len);
+    if value == sq_at(x) {
+        return t;
+    }
+    let t = t.replace(&sq_at(x), value);
+    crate::direct::ident_replace(&t, &format!("s_{x}"), &whole(len, value))
 }
 
 pub(crate) struct View {
@@ -166,7 +490,7 @@ pub(crate) fn slice(e: &Expr, scope: &Scope) -> Res<View> {
     };
     match scope.get(x) {
         Some(Place::Slice(n, text) | Place::Unique(n, text)) => {
-            let text = if old { format!("v_{x}") } else { text.clone() };
+            let text = if old { sq_at(x) } else { text.clone() };
             Ok(View { name: x.clone(), slot: *n, text })
         }
         _ => no(e.line, "this slice"),
@@ -215,11 +539,16 @@ pub(crate) fn number(e: &Expr, scope: &Scope) -> Res<String> {
         ExprKind::Num(n) if *n >= 0 => literal(*n),
         ExprKind::Var(x) => match scope.get(x) {
             Some(Place::Param(n) | Place::Local(n)) => format!("(Var {n})"),
+            Some(Place::Cell(b, k)) => format!("(Readq {b} (Lit {k}))"),
             Some(Place::Value(text)) => text.clone(),
             _ => return no(e.line, x),
         },
         ExprKind::Len(x) => format!("(Len {})", current(x, scope)?),
-        ExprKind::Index(x, i) => format!("(Read {} {})", current(x, scope)?, number(i, scope)?),
+        ExprKind::Index(x, i) => {
+            let n = current(x, scope)?;
+            let read = if WIDE.with(|w| w.borrow().contains(&n)) { "Readq" } else { "Read" };
+            format!("({read} {n} {})", number(i, scope)?)
+        }
         ExprKind::Bin("+", x, y) => format!("(Plus {} {})", number(x, scope)?, number(y, scope)?),
         ExprKind::Bin("*", x, y) => format!("(Times {} {})", number(x, scope)?, number(y, scope)?),
         ExprKind::Bin("-", x, y) => format!("(Minus {} {})", number(x, scope)?, number(y, scope)?),
@@ -333,6 +662,7 @@ pub(crate) struct Lower<'a> {
     pub(crate) peak: usize,
     pub(crate) stops: Vec<usize>,
     pub(crate) nest: usize,
+    pub(crate) cells: Option<(usize, usize, usize)>,
 }
 
 pub(crate) fn may_break(s: &Stmt) -> bool {
@@ -388,6 +718,7 @@ impl Lower<'_> {
         for (i, s) in body.iter().enumerate() {
             match &s.kind {
                 StmtKind::Return(e) if i + 1 == body.len() => {
+                    POINTS.with(|h| h.borrow_mut().push((s.line, self.scope.iter().map(|(k, v)| (k.clone(), v.clone())).collect())));
                     let (more, out) = self.value(e)?;
                     code.extend(more);
                     self.leave(old);
@@ -395,6 +726,7 @@ impl Lower<'_> {
                 }
                 StmtKind::Assert(e) => {
                     note('a', s.line);
+                    POINTS.with(|h| h.borrow_mut().push((s.line, self.scope.iter().map(|(k, v)| (k.clone(), v.clone())).collect())));
                     code.push(assertion(e, &self.scope)?)
                 }
                 _ if may_return(s) => break,
@@ -407,6 +739,15 @@ impl Lower<'_> {
             }
         }
         no(e.line, &format!("the body of {name}"))
+    }
+
+    pub(crate) fn cell(&mut self) -> Option<(usize, usize)> {
+        let (base, used, cap) = self.cells?;
+        if (self.next < 7 && loose().is_none()) || used >= cap {
+            return None;
+        }
+        self.cells = Some((base, used + 1, cap));
+        Some((base, used))
     }
 
     pub(crate) fn fresh(&mut self, line: u32) -> Res<usize> {
@@ -474,6 +815,9 @@ impl Lower<'_> {
                 let (mut code, value) = self.value(e)?;
                 if !mutable && rest.iter().all(steady) {
                     self.scope.insert(x.clone(), Place::Value(value));
+                } else if let Some((b, k)) = self.cell() {
+                    self.scope.insert(x.clone(), Place::Cell(b, k));
+                    code.push(format!("(Writeq {b} (Lit {k}) {value})"));
                 } else {
                     let n = self.fresh(s.line)?;
                     named(n, x);
@@ -487,10 +831,12 @@ impl Lower<'_> {
             }
             StmtKind::Assign(x, e) => match self.scope.get(x) {
                 Some(Place::Local(n)) => format!("(Assign {n} {})", number(e, &self.scope)?),
+                Some(Place::Cell(b, k)) => format!("(Writeq {b} (Lit {k}) {})", number(e, &self.scope)?),
                 _ => return no(s.line, "this assignment"),
             },
             StmtKind::Assert(e) => {
                 note('a', s.line);
+                POINTS.with(|h| h.borrow_mut().push((s.line, self.scope.iter().map(|(k, v)| (k.clone(), v.clone())).collect())));
                 assertion(e, &self.scope)?
             }
             StmtKind::Break => match self.stops.last() {
@@ -550,6 +896,7 @@ impl Lower<'_> {
                 whole.extend(known.iter().cloned());
                 let ret = returns.map(|d| (d, self.result));
                 note('l', s.line);
+                HEADS.with(|h| h.borrow_mut().push((s.line, self.scope.iter().map(|(k, v)| (k.clone(), v.clone())).collect())));
                 LOOPS.with(|l| l.borrow_mut().push((join(&whole, "/\\", "T"), measure.clone(), ret)));
                 STOPS.with(|l| l.borrow_mut().push(after.as_ref().map(|a| a.0)));
                 if let Some(done) = done {
@@ -576,6 +923,8 @@ impl Lower<'_> {
                 }
             }
             StmtKind::Return(e) => {
+                note('r', s.line);
+                POINTS.with(|h| h.borrow_mut().push((s.line, self.scope.iter().map(|(k, v)| (k.clone(), v.clone())).collect())));
                 let value = match (self.truth, &e.kind) {
                     (true, ExprKind::Bool(b)) => format!("(Assign {result} (Lit {}))", u8::from(*b)),
                     (true, _) => format!(
@@ -599,6 +948,9 @@ impl Lower<'_> {
                 code
             }
             StmtKind::Store(x, i, e) => match self.scope.get(x) {
+                Some(Place::Unique(n, _)) if WIDE.with(|w| w.borrow().contains(n)) => {
+                    format!("(Writeq {n} {} {})", number(i, &self.scope)?, number(e, &self.scope)?)
+                }
                 Some(Place::Unique(n, _)) => {
                     format!("(Write {n} {} {})", number(i, &self.scope)?, number(byte(e), &self.scope)?)
                 }
@@ -611,14 +963,14 @@ impl Lower<'_> {
 
 pub(crate) fn limit(ty: &str) -> Option<&'static str> {
     match ty {
-        "usize" => Some("WORD"),
+        "usize" | "u64" => Some("WORD"),
         "u32" => Some("4294967296"),
         "u8" => Some("256"),
         _ => None,
     }
 }
 
-fn rebuild(e: &Expr, f: &dyn Fn(&Expr) -> Option<Expr>) -> Expr {
+pub(crate) fn rebuild(e: &Expr, f: &dyn Fn(&Expr) -> Option<Expr>) -> Expr {
     if let Some(done) = f(e) {
         return done;
     }
@@ -631,6 +983,8 @@ fn rebuild(e: &Expr, f: &dyn Fn(&Expr) -> Option<Expr>) -> Expr {
         ExprKind::Bin(op, x, y) => ExprKind::Bin(op, go(x), go(y)),
         ExprKind::Cast(x, t) => ExprKind::Cast(go(x), t.clone()),
         ExprKind::Call(g, args) => ExprKind::Call(g.clone(), args.iter().map(|a| rebuild(a, f)).collect()),
+        ExprKind::Make(t, v, args) => ExprKind::Make(t.clone(), v.clone(), args.iter().map(|a| rebuild(a, f)).collect()),
+        ExprKind::Match(s, arms) => ExprKind::Match(go(s), arms.iter().map(|(p, b)| (p.clone(), rebuild(b, f))).collect()),
         ExprKind::If(c, x, y) => ExprKind::If(go(c), go(x), go(y)),
         ExprKind::Quant(all, x, lo, hi, body) => ExprKind::Quant(*all, x.clone(), go(lo), go(hi), go(body)),
         other => other.clone(),
@@ -652,6 +1006,9 @@ fn less(e: &Expr, n: &str) -> Option<Expr> {
 
 fn recursive(d: &SpecDef, measure: &Expr) -> Res<String> {
     let ExprKind::Var(n) = &measure.kind else { return no(d.line, "a measure that is not a parameter") };
+    if let Some(t) = d.params.iter().find(|p| p.0 == *n).and_then(|p| crate::spectype::named(&p.1)).and_then(|t| crate::spectype::find(&t)) {
+        return crate::spectype::structural(d, n, &t);
+    }
     let ExprKind::If(c, base, step) = &d.body.kind else { return no(d.line, "a recursive spec fn without if n == 0") };
     let zero = matches!(&c.kind, ExprKind::Bin("==", x, y) if matches!(&x.kind, ExprKind::Var(v) if v == n) && matches!(y.kind, ExprKind::Num(0)));
     if !zero {
@@ -662,24 +1019,24 @@ fn recursive(d: &SpecDef, measure: &Expr) -> Res<String> {
     let mut at = None;
     for (i, (x, ty)) in d.params.iter().enumerate() {
         match ty {
-            Type::Slice(false, t, _) if t == "u8" => {
-                scope.insert(x.clone(), Place::Slice(0, format!("v_{x}")));
-                binders.push(format!("(len_{x}:num) (v_{x}:num -> num)"));
-                typed.extend(["num".to_string(), "(num -> num)".to_string()]);
-                args.push(format!("len_{x} v_{x}"));
+            Type::Slice(false, t, _) if t == "u8" || t == "u64" => {
+                scope.insert(x.clone(), Place::Slice(0, sq_at(x)));
+                binders.push(format!("(s_{x}:seq)"));
+                typed.push("seq".to_string());
+                args.push(format!("s_{x}"));
             }
             Type::Name(t, None) if t == "int" && x == n => at = Some(i),
-            Type::Name(t, None) if t == "int" => {
+            Type::Name(t, None) if t == "int" || crate::spectype::find(t).is_some() => {
                 scope.insert(x.clone(), Place::Logic);
-                binders.push(format!("(v_{x}:num)"));
-                typed.push("num".into());
+                binders.push(format!("(v_{x}:{})", crate::spectype::hol(t)));
+                typed.push(crate::spectype::hol(t));
                 args.push(format!("v_{x}"));
             }
             _ => return no(d.line, &format!("the type of {x}")),
         }
     }
     let Some(at) = at else { return no(d.line, "a measure that is not a nat parameter") };
-    let result = if d.result == "bool" { "bool" } else { "num" };
+    let result = &crate::spectype::hol(&d.result);
     let gty = format!("{} -> {result}", typed.join(" -> "));
     let shift = rebuild(step, &|e| match &e.kind {
         ExprKind::Bin("-", x, y) if matches!(y.kind, ExprKind::Num(1)) => less(x, n),
@@ -705,6 +1062,33 @@ fn recursive(d: &SpecDef, measure: &Expr) -> Res<String> {
     let (bs, list) = (binders.join(" "), args.join(" "));
     let names: Vec<String> = args.iter().flat_map(|a| a.split(' ').map(String::from)).collect();
     let names = names.join(" ");
+    let frame = match framable(d) {
+        Some(k) => {
+            let s = format!("s_{}", d.params[k].0);
+            let with = |v: &str, n: &str| {
+                let list: Vec<String> = args.iter().map(|a| if *a == s { v.to_string() } else { a.clone() }).collect();
+                let mut list = list;
+                list.insert(at.min(list.len()), n.to_string());
+                list.join(" ")
+            };
+            let rest: String = binders.iter().filter(|b| **b != format!("({s}:seq)")).map(|b| format!(" {b}")).collect();
+            format!(
+                "theorem {name}_same: !v_rec (s_a:seq) (s_b:seq){rest}. (!i. i < v_rec ==> sq_at s_a i = sq_at s_b i) ==> {name} {} = {name} {}\n\
+                 proof\n  apply num_induct\n  {{ intro; simp }}\n  {{ intro; unfold_at h2 [sq_suc_plus]; rewrite [sq_suc_plus]\n    \
+                 have e1 \"{name} {} = {name} {}\" {{ apply h1; intro; apply h2; arith }}\n    \
+                 have e2 \"sq_at s_a n = sq_at s_b n\" {{ apply h2; arith }}\n    simp [e1, e2] }}\nqed\n\n\
+                 theorem {name}_upd: !v_rec L (f:num -> num) b a v{rest}. v_rec <= a ==> {name} {} = {name} {}\n\
+                 proof\n  intro; apply {name}_same; intro\n  have ne \"~(i = a)\" {{ arith }}\n  simp [UPDATE_def, ne]\nqed\n\n",
+                with("s_a", "v_rec"),
+                with("s_b", "v_rec"),
+                with("s_a", "n"),
+                with("s_b", "n"),
+                with("(sq_of L (\\i. UPDATE f (b + a) v (b + i)))", "v_rec"),
+                with("(sq_of L (\\i. f (b + i)))", "v_rec"),
+            )
+        }
+        None => String::new(),
+    };
     Ok(format!(
         "theorem {name}_exists: ?g. (!{bs}. g 0 {list} = {a}) /\\\n  (!v_rec {names}. g (SUC v_rec) {list} = {raw})\n\
          proof\n  use num_rec \"\\{bs}. {a}\" \"\\(g:{gty}) (v_rec:num) {bs}. {}\"\n  \
@@ -716,7 +1100,7 @@ fn recursive(d: &SpecDef, measure: &Expr) -> Res<String> {
          theorem {name}_next [simp]: !{names} v_rec. {name} {} = {b}\n\
          proof intro; have e \"v_rec + 1 = SUC v_rec\" {{ apply plus_one_suc }}; unfold [{name}_def]; rewrite [e]; simp [{name}_raw_def, e] qed\n\n\
          theorem {name}_one [simp]: !{names}. {name} {} = {}\n\
-         proof intro; note t {name}_next {} \"0\"; simp_at t; simp; assumption qed\n\n",
+         proof intro; note t {name}_next {} \"0\"; simp_at t; simp; assumption qed\n\n{frame}",
         raw.replace("(g v_rec", "(g"),
         full.join(" "),
         all("0"),
@@ -727,6 +1111,332 @@ fn recursive(d: &SpecDef, measure: &Expr) -> Res<String> {
     ))
 }
 
+pub(crate) fn lemma(f: &FnDef, defs: &str, known: &[&[Item]]) -> Res<String> {
+    let (mut scope, mut binders) = (Scope::new(), vec![]);
+    let by = match &f.measure {
+        Some(m) => match &m.kind {
+            ExprKind::Var(n) => Some(n.clone()),
+            _ => return no(f.line, "a measure that is not a parameter"),
+        },
+        None => None,
+    };
+    for (x, ty) in &f.params {
+        match ty {
+            Type::Slice(false, t, _) if t == "u8" || t == "u64" => {
+                scope.insert(x.clone(), Place::Slice(0, sq_at(x)));
+                binders.push((x.clone(), format!("(s_{x}:seq)")));
+            }
+            Type::Name(t, None) => {
+                scope.insert(x.clone(), Place::Logic);
+                let ty = if crate::spectype::find(t).is_some() { crate::spectype::hol(t) } else { "num".into() };
+                binders.push((x.clone(), format!("(v_{x}:{ty})")));
+            }
+            _ => return no(f.line, &format!("the type of {x}")),
+        }
+    }
+    if scope.len() != f.params.len() || f.params.is_empty() || f.result.is_some() {
+        return no(f.line, "this proof fn (no parameters, or a result)");
+    }
+    if let Some(n) = &by {
+        if !matches!(scope.get(n), Some(Place::Logic)) {
+            return no(f.line, "a measure that is not a nat parameter");
+        }
+        binders.sort_by_key(|(x, _)| x != n);
+    }
+    let list = binders.iter().map(|(_, b)| b.as_str()).collect::<Vec<_>>().join(" ");
+    let all = |list: &[Expr]| -> Res<Vec<String>> { list.iter().map(|e| spec(e, &scope, false)).collect() };
+    let (requires, ensures) = (all(&f.requires)?, all(&f.ensures)?);
+    if ensures.is_empty() {
+        return no(f.line, "a proof fn without ensures");
+    }
+    let goal = match requires.is_empty() {
+        true => join(&ensures, "/\\", "T"),
+        false => format!("{} ==> {}", join(&requires, "/\\", "T"), join(&ensures, "/\\", "T")),
+    };
+    let named = std::cell::RefCell::new(Vec::<String>::new());
+    let see = |e: &Expr| {
+        rebuild(e, &|x| {
+            if let ExprKind::Call(g, _) = &x.kind {
+                named.borrow_mut().push(format!("spec_{g}_def"));
+            }
+            None
+        });
+    };
+    fn each(body: &[Stmt], see: &dyn Fn(&Expr)) {
+        for s in body {
+            match &s.kind {
+                StmtKind::Assert(e) => see(e),
+                StmtKind::If(c, a, b) => {
+                    see(c);
+                    each(a, see);
+                    each(b, see);
+                }
+                StmtKind::Call(_, args) => args.iter().for_each(see),
+                _ => {}
+            }
+        }
+    }
+    f.requires.iter().chain(&f.ensures).for_each(&see);
+    each(f.body.as_deref().unwrap_or(&[]), &see);
+    let named = named.into_inner();
+    let defs = defs.split(", ").filter(|d| named.iter().any(|n| n == d)).collect::<Vec<_>>().join(", ");
+    let close = format!("{{ close }} | {{ decide }} | {{ auto 300 [] }} | {{ simp [{defs}] }} | {{ auto 300 [{defs}] }}");
+    struct Ctx<'a> {
+        me: &'a FnDef,
+        by: Option<String>,
+        known: &'a [&'a [Item]],
+        scope: &'a Scope,
+        outer: &'a Scope,
+        close: String,
+    }
+    fn pass(c: &Ctx, line: u32, params: &[(String, Type)], args: &[Expr], first: Option<&str>) -> Res<(String, String)> {
+        if args.len() != params.len() {
+            return no(line, "a call with the wrong number of arguments");
+        }
+        let (mut head, mut rest) = (String::new(), String::new());
+        for ((x, ty), e) in params.iter().zip(args) {
+            let text = match (ty, &e.kind) {
+                (Type::Slice(..), ExprKind::Var(v)) if matches!(c.scope.get(v), Some(Place::Slice(..))) => format!(" \"s_{v}\""),
+                (Type::Slice(..), _) => return no(line, "a slice argument that is not a parameter"),
+                _ => format!(" \"{}\"", spec(e, c.scope, false)?),
+            };
+            match first == Some(x.as_str()) {
+                true => head = text,
+                false => rest += &text,
+            }
+        }
+        Ok((head, rest))
+    }
+    fn steps(c: &Ctx, body: &[Stmt], n: &mut usize) -> Res<String> {
+        let Some((first, rest)) = body.split_first() else { return Ok(c.close.clone()) };
+        *n += 1;
+        let i = *n;
+        match &first.kind {
+            StmtKind::Assert(e) => Ok(format!("have a{i} \"{}\" {{ {{ {} }} }}\n  {}", spec(e, c.scope, false)?, c.close, steps(c, rest, n)?)),
+            StmtKind::If(q, a, b) => {
+                let (mut yes, mut other) = (a.clone(), b.clone());
+                yes.extend(rest.iter().cloned());
+                other.extend(rest.iter().cloned());
+                Ok(format!("cases \"{}\"\n  {{ {} }}\n  {{ {} }}", spec(q, c.scope, false)?, steps(c, &yes, n)?, steps(c, &other, n)?))
+            }
+            StmtKind::Call(g, args) if *g == c.me.name => {
+                let Some(by) = &c.by else { return no(first.line, "a proof fn that calls itself without decreases") };
+                let at = c.me.params.iter().position(|(x, _)| x == by).unwrap();
+                let less = format!("{} < v_{by}", spec(&args[at.min(args.len() - 1)], c.scope, false)?);
+                let (head, list) = pass(c, first.line, &c.me.params, args, Some(by))?;
+                let more = if list.is_empty() { String::new() } else { format!("\n  note c{i} r{i}{list}") };
+                Ok(format!("have d{i} \"{less}\" {{ {{ arith }} | {} }}\n  note r{i} h1{head}{more}\n  {}", c.close, steps(c, rest, n)?))
+            }
+            StmtKind::Call(g, args) if c.me.names.iter().any(|n| n.0 == *g) => {
+                let at = c.me.names.iter().find(|n| n.0 == *g).map(|n| n.1).unwrap_or(0);
+                let fact = spec(&c.me.requires[at], c.outer, false)?;
+                let mut list = String::new();
+                for e in args {
+                    list += &format!(" \"{}\"", spec(e, c.scope, false)?);
+                }
+                Ok(format!("use_given \"{fact}\"{list}\n  {}", steps(c, rest, n)?))
+            }
+            StmtKind::Call(g, args) => {
+                let found = c.known.iter().flat_map(|s| s.iter()).find_map(|i| match i {
+                    Item::Fn(d) if d.ghost && d.name == *g => Some(d),
+                    _ => None,
+                });
+                let opened = c.known.iter().flat_map(|s| s.iter()).find_map(|i| match i {
+                    Item::Spec(d) if d.name == *g => Some(d),
+                    _ => None,
+                });
+                if let Some(d) = opened {
+                    let (_, list) = pass(c, first.line, &d.params, args, None)?;
+                    return Ok(format!("note u{i} spec_{g}_def{list}\n  {}", steps(c, rest, n)?));
+                }
+                let Some(d) = found else { return no(first.line, &format!("a call to {g}, which is not an earlier proof fn or spec fn")) };
+                let first_one = match &d.measure {
+                    Some(Expr { kind: ExprKind::Var(m), .. }) => Some(m.as_str()),
+                    _ => None,
+                };
+                let (head, list) = pass(c, first.line, &d.params, args, first_one)?;
+                Ok(format!("note c{i} lemma_{g}{head}{list}\n  {}", steps(c, rest, n)?))
+            }
+            _ => no(first.line, "this statement in a proof fn"),
+        }
+    }
+    let mut inner = scope.clone();
+    for e in &f.ensures {
+        if let ExprKind::Quant(true, x, ..) = &e.kind {
+            if !inner.contains_key(x) {
+                inner.insert(x.clone(), Place::Logic);
+            }
+        }
+    }
+    let c = Ctx { me: f, by: by.clone(), known, scope: &inner, outer: &scope, close };
+    let body = steps(&c, f.body.as_deref().unwrap_or(&[]), &mut 0)?;
+    let open = match &by {
+        Some(n) => format!("apply wf_induct\n  intro_as v_{n}; intro"),
+        None => "intro".to_string(),
+    };
+    Ok(format!("theorem lemma_{}: !{list}. {goal}\nproof\n  {open}\n  {body}\nqed\n\n", f.name))
+}
+
+pub(crate) fn opening(d: &SpecDef) -> FnDef {
+    let at = |kind| Expr { line: d.line, kind };
+    let args = d.params.iter().map(|(x, _)| at(ExprKind::Var(x.clone()))).collect();
+    let call = at(ExprKind::Call(d.name.clone(), args));
+    let op = if d.result == "bool" { "<==>" } else { "==" };
+    fn cases(e: &Expr, call: &Expr, op: &'static str, guards: &mut Vec<Expr>, out: &mut Vec<Expr>) {
+        let at = |kind| Expr { line: e.line, kind };
+        if let ExprKind::If(c, a, b) = &e.kind {
+            guards.push((**c).clone());
+            cases(a, call, op, guards, out);
+            guards.pop();
+            guards.push(at(ExprKind::Not(c.clone())));
+            cases(b, call, op, guards, out);
+            guards.pop();
+            return;
+        }
+        let leaf = at(ExprKind::Bin(op, Box::new(call.clone()), Box::new(e.clone())));
+        out.push(match guards.iter().cloned().reduce(|a, b| at(ExprKind::Bin("&&", Box::new(a), Box::new(b)))) {
+            Some(g) => at(ExprKind::Bin("==>", Box::new(g), Box::new(leaf))),
+            None => leaf,
+        });
+    }
+    let mut facts = vec![];
+    cases(&d.body, &call, op, &mut vec![], &mut facts);
+    FnDef {
+        line: d.line,
+        name: d.name.clone(),
+        public: false,
+        ghost: true,
+        trusted: true,
+        given: None,
+        door: None,
+        conv: None,
+        params: d.params.clone(),
+        result: None,
+        requires: vec![],
+        ensures: facts,
+        measure: None,
+        within: None,
+        reads: None,
+        uses: vec![],
+        stack: None,
+        body: None,
+        names: vec![],
+    }
+}
+
+fn instance(d: &FnDef, args: &[Expr], line: u32) -> Res<Expr> {
+    if args.len() != d.params.len() {
+        return no(line, "a call with the wrong number of arguments");
+    }
+    for ((_, ty), e) in d.params.iter().zip(args) {
+        if matches!(ty, Type::Slice(..)) && !matches!(e.kind, ExprKind::Var(_)) {
+            return no(line, "a slice argument that is not a name");
+        }
+    }
+    let clash = std::cell::Cell::new(false);
+    let put = |e: &Expr| -> Option<Expr> {
+        match &e.kind {
+            ExprKind::Var(x) => d.params.iter().position(|(p, _)| p == x).map(|i| args[i].clone()),
+            ExprKind::Quant(_, x, ..) => {
+                let hit = std::cell::Cell::new(d.params.iter().any(|(p, _)| p == x));
+                for a in args {
+                    rebuild(a, &|e: &Expr| {
+                        if matches!(&e.kind, ExprKind::Var(y) if y == x) {
+                            hit.set(true);
+                        }
+                        None
+                    });
+                }
+                if hit.get() {
+                    clash.set(true);
+                }
+                None
+            }
+            _ => None,
+        }
+    };
+    let all = |list: &[Expr]| -> Option<Expr> {
+        list.iter().map(|e| rebuild(e, &put)).reduce(|a, b| Expr { line, kind: ExprKind::Bin("&&", Box::new(a), Box::new(b)) })
+    };
+    let Some(then) = all(&d.ensures) else { return no(line, "a proof fn without ensures") };
+    let out = match all(&d.requires) {
+        Some(when) => Expr { line, kind: ExprKind::Bin("==>", Box::new(when), Box::new(then)) },
+        None => then,
+    };
+    match clash.get() {
+        true => no(line, "a call to a proof fn with forall or exists in its contract"),
+        false => Ok(out),
+    }
+}
+
+type Shape = Vec<Option<String>>;
+
+static CALLED: std::sync::Mutex<Vec<(String, u32, String, bool, Shape)>> = std::sync::Mutex::new(vec![]);
+
+pub(crate) fn called(name: &str, line: u32) -> Option<(String, bool, Shape)> {
+    let list = CALLED.lock().unwrap_or_else(|e| e.into_inner());
+    list.iter().find(|c| c.0 == name && c.1 == line).map(|c| (c.2.clone(), c.3, c.4.clone()))
+}
+
+pub(crate) fn lemma_calls(items: &mut [Item], lemmas: &[FnDef]) -> Res<()> {
+    fn go(body: &mut [Stmt], lemmas: &[FnDef], name: &str) -> Res<()> {
+        for s in body {
+            match &mut s.kind {
+                StmtKind::If(_, a, b) => {
+                    go(a, lemmas, name)?;
+                    go(b, lemmas, name)?;
+                }
+                StmtKind::While(_, _, _, b) => go(b, lemmas, name)?,
+                StmtKind::Match(_, arms) => {
+                    for (_, b) in arms {
+                        go(b, lemmas, name)?;
+                    }
+                }
+                StmtKind::Call(g, args) => {
+                    if let Some(d) = lemmas.iter().find(|d| d.name == *g) {
+                        let fact = instance(d, args, s.line)?;
+                        let mut shape = vec![];
+                        for ((_, ty), a) in d.params.iter().zip(args.iter()) {
+                            match (ty, &a.kind) {
+                                (Type::Slice(..), ExprKind::Var(x)) => shape.push(Some(format!("s_{x}"))),
+                                (Type::Slice(..), _) => shape.push(None),
+                                _ => shape.push(None),
+                            }
+                        }
+                        let mut fact = fact;
+                        let slices = d.params.iter().any(|(_, ty)| matches!(ty, Type::Slice(..)));
+                        let plain: Vec<&Expr> = d.params.iter().zip(args.iter()).filter(|((_, ty), _)| !matches!(ty, Type::Slice(..))).map(|(_, a)| a).collect();
+                        if slices && !d.trusted && !plain.is_empty() {
+                            let line = s.line;
+                            for a in plain.iter().rev() {
+                                let same = Expr { line, kind: ExprKind::Bin("==", Box::new((*a).clone()), Box::new((*a).clone())) };
+                                fact = Expr { line, kind: ExprKind::Bin("&&", Box::new(same), Box::new(fact)) };
+                            }
+                            shape.push(Some("+".to_string()));
+                        }
+                        let row = (name.to_string(), s.line, if d.trusted { format!("={}", d.name) } else { d.name.clone() }, !d.requires.is_empty(), shape);
+                        s.kind = StmtKind::Assert(fact);
+                        let mut list = CALLED.lock().unwrap_or_else(|e| e.into_inner());
+                        if !list.contains(&row) {
+                            list.push(row);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    for item in items {
+        if let Item::Fn(f) = item {
+            if let (false, Some(body)) = (f.ghost, &mut f.body) {
+                go(body, lemmas, &f.name)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn spec_fn(d: &SpecDef) -> Res<String> {
     if let Some(m) = &d.measure {
         return recursive(d, m);
@@ -734,13 +1444,13 @@ pub(crate) fn spec_fn(d: &SpecDef) -> Res<String> {
     let (mut scope, mut list) = (Scope::new(), String::new());
     for (x, ty) in &d.params {
         match ty {
-            Type::Slice(false, t, _) if t == "u8" => {
-                scope.insert(x.clone(), Place::Slice(0, format!("v_{x}")));
-                list += &format!(" (len_{x}:num) (v_{x}:num -> num)");
+            Type::Slice(false, t, _) if t == "u8" || t == "u64" => {
+                scope.insert(x.clone(), Place::Slice(0, sq_at(x)));
+                list += &format!(" (s_{x}:seq)");
             }
-            Type::Name(t, None) if t == "int" => {
+            Type::Name(t, None) if t == "int" || crate::spectype::find(t).is_some() => {
                 scope.insert(x.clone(), Place::Logic);
-                list += &format!(" (v_{x}:num)");
+                list += &format!(" (v_{x}:{})", crate::spectype::hol(t));
             }
             _ => return no(d.line, &format!("the type of {x}")),
         }
@@ -754,6 +1464,7 @@ pub(crate) fn spec_fn(d: &SpecDef) -> Res<String> {
 
 #[derive(Default)]
 pub(crate) struct Signature {
+    pub(crate) wide: Vec<usize>,
     pub(crate) args: Vec<String>,
     pub(crate) list: String,
     pub(crate) facts: Vec<String>,
@@ -780,29 +1491,34 @@ pub(crate) fn signature(f: &FnDef) -> Res<Signature> {
             return no(f.line, "parameter names that clash");
         }
         match ty {
-            Type::Slice(unique, t, _) if t == "u8" => {
+            Type::Slice(unique, t, _) if t == "u8" || t == "u64" => {
                 let m = n + 1;
-                let (v, len) = (format!("v_{x}"), format!("len_{x}"));
+                let wide = t == "u64";
+                if wide {
+                    g.wide.push(n);
+                }
+                let (bound, scale) = if wide { ("WORD", "8 * ") } else { ("256", "") };
+                let (v, len) = (sq_at(x), sq_len(x));
                 let place = |text: String| match unique {
                     true => Place::Unique(n, text),
                     false => Place::Slice(n, text),
                 };
                 g.before.insert(x.clone(), place(v.clone()));
                 let (now, then) = match unique {
-                    true => (format!("(a {n})"), format!("w_{x}")),
+                    true => (format!("(a {n})"), format!("(sq_at t_{x})")),
                     false => (v.clone(), v.clone()),
                 };
                 g.inside.insert(x.clone(), place(now));
                 g.after.insert(x.clone(), place(then));
-                g.list += &format!(" ({len}:num) ({v}:num -> num)");
-                g.facts.push(format!("{len} < WORD /\\ (!i. i < {len} ==> {v} i < 256)"));
+                g.list += &format!(" (s_{x}:seq)");
+                g.facts.push(format!("{len} < WORD /\\ (!i. i < {len} ==> {v} i < {bound})"));
                 g.frame.push(format!("l {n} = {len}"));
                 g.start.extend([format!("l {n} = {len}"), format!("a {n} = {v}")]);
                 g.entry_start.extend([format!("l {n} = r {m}"), format!("a {n} = view r h {n}")]);
-                g.entry.push(format!("r {n} + r {m} < WORD"));
+                g.entry.push(format!("r {n} + {scale}r {m} < WORD"));
                 g.memory.push(format!("(!i. i < r {m} ==> R (r {n} + i))"));
                 g.memory.push(format!("(!i. i < r {m} ==> h (r {n} + i) < 256)"));
-                g.actual.extend([format!("(r {m})"), format!("(view r h {n})")]);
+                g.actual.push(format!("(sq_of (r {m}) (view r h {n}))"));
                 match unique {
                     true => {
                         g.memory.push(format!("(!i. i < r {m} ==> W (r {n} + i))"));
@@ -813,7 +1529,7 @@ pub(crate) fn signature(f: &FnDef) -> Res<Signature> {
                         g.shared.push(n);
                     }
                 }
-                g.args.extend([len, v]);
+                g.args.push(format!("s_{x}"));
                 g.next += 2;
             }
             Type::Name(t, None) if limit(t).is_some() => {
@@ -835,16 +1551,17 @@ pub(crate) fn signature(f: &FnDef) -> Res<Signature> {
             _ => return no(f.line, &format!("the type of {x}")),
         }
     }
-    match (g.shared.len(), g.unique.len()) {
-        (0, 0) => no(f.line, "a function without a slice"),
-        (_, 0) | (_, 1) => Ok(g),
-        _ => no(f.line, "a second &mut slice"),
+    match (g.wide.is_empty(), g.unique.len()) {
+        (_, 0) | (_, 1) | (true, _) => Ok(g),
+        _ => no(f.line, "two &mut slices next to a [u64] slice"),
     }
 }
 
-pub(crate) fn function(items: &[Item], f: &FnDef, specs: &str, leaf: bool) -> Res<String> {
+pub(crate) fn function(items: &[Item], f: &FnDef, leaf: bool) -> Res<String> {
     let name = &format!("pel_{}", f.name);
     let g = signature(f)?;
+    let _opened = set_open(items);
+    set_wide(&g.wide);
     let body = f.body.as_ref().ok_or_else(|| format!("{} has no body", f.name))?;
     let mut after = g.after.clone();
     let result = match &f.result {
@@ -894,10 +1611,7 @@ pub(crate) fn function(items: &[Item], f: &FnDef, specs: &str, leaf: bool) -> Re
     };
     let finish = |args: &[String], len: &str| -> String {
         match g.unique.first() {
-            Some(n) => format!(
-                "(!g. (!i. i < {len} ==> g i = a {n} i) ==> {})",
-                holds(args, "g", &format!("(s {reg})"))
-            ),
+            Some(n) => holds(args, &format!("(sq_of {len} (a {n}))"), &format!("(s {reg})")),
             None => holds(args, "", &format!("(s {reg})")),
         }
     };
@@ -906,10 +1620,10 @@ pub(crate) fn function(items: &[Item], f: &FnDef, specs: &str, leaf: bool) -> Re
     }
     let unique_len = f.params.iter().find(|(_, t)| matches!(t, Type::Slice(true, ..)));
     let first_len = f.params.iter().find(|(_, t)| matches!(t, Type::Slice(..)));
-    let len_of = unique_len.or(first_len).map(|(x, _)| format!("len_{x}")).unwrap_or_default();
+    let len_of = unique_len.or(first_len).map(|(x, _)| sq_len(x)).unwrap_or_default();
     let post = finish(&g.args, &len_of);
     let quick = match g.unique.first() {
-        Some(n) => holds(&g.args, &format!("(a {n})"), &format!("(s {reg})")),
+        Some(n) => holds(&g.args, &format!("(sq_of {len_of} (a {n}))"), &format!("(s {reg})")),
         None => post.clone(),
     };
     let mut lower = Lower {
@@ -926,6 +1640,7 @@ pub(crate) fn function(items: &[Item], f: &FnDef, specs: &str, leaf: bool) -> Re
         peak: 0,
         stops: vec![],
         nest: 0,
+        cells: None,
     };
     lower.fresh(f.line)?;
     if early {
@@ -936,29 +1651,19 @@ pub(crate) fn function(items: &[Item], f: &FnDef, specs: &str, leaf: bool) -> Re
         code = format!("(Seq (Assign {done} (Lit 0))\n  {code})");
     }
     code = format!("(Seq (Assign {reg} (Lit 0))\n  {code})");
-    let scalars: Vec<String> = g
-        .numbers
-        .iter()
-        .copied()
-        .chain(reg..lower.peak.max(lower.next))
-        .map(|n| format!("scalar {name}_slices {n}"))
-        .collect();
     let slices: Vec<String> =
         g.shared.iter().chain(&g.unique).map(|n| format!("x = {n}")).collect();
     let mut perms = "(\\y. Dead)".to_string();
     for n in &g.unique {
         perms = format!("(UPDATE {perms} {n} Unique)");
     }
-    let mut steps = "apply sharing_none".to_string();
     for n in &g.shared {
         perms = format!("(UPDATE {perms} {n} Shared)");
-        let side = format!("{{ have e \"{n} + 1 = {0}\" {{ simp }}; rewrite [e]; assumption }}", n + 1);
-        steps = format!("apply sharing_add\n    {{ {steps} }}\n    {side}\n    {side}");
     }
     let mut result_binders = String::new();
     for (x, ty) in &f.params {
         if matches!(ty, Type::Slice(true, ..)) {
-            result_binders += &format!(" (w_{x}:num -> num)");
+            result_binders += &format!(" (t_{x}:seq)");
         }
     }
     if let Some((x, _)) = result {
@@ -975,15 +1680,8 @@ pub(crate) fn function(items: &[Item], f: &FnDef, specs: &str, leaf: bool) -> Re
         add(format!("define {name}_ensures{list}{result_binders} =\n  {ensures};"));
     }
     add(format!("define {name}_com{list} =\n  {code};"));
-    add(format!(
-        "theorem {name}_verified: !{args}.\n  {name}_requires {args} /\\ {} ==>\n  \
-         verified (\\s l a. {}) ({name}_com {args})\n    (\\s l a. {post})\nproof\n  \
-         auto [verified_def, {name}_com_def, {name}_requires_def, {name}_ensures_def, {specs}UPDATE_def, WORD_def, cond_bool]\nqed",
-        g.facts.join(" /\\ "),
-        g.start.join(" /\\ "),
-    ));
     add(format!("define {name}_perms = {perms};"));
-    add(format!("define {name}_slices x = ({});", slices.join(" \\/ ")));
+    add(format!("define {name}_slices x = ({});", if slices.is_empty() { "F".to_string() } else { slices.join(" \\/ ") }));
     add(format!(
         "evaluate {name}_code {name}_compiled = func ({name}_com {args}) {reg}\n  \
          [func_def, {name}_com_def, back_diff, WORD_def];"
@@ -999,102 +1697,5 @@ pub(crate) fn function(items: &[Item], f: &FnDef, specs: &str, leaf: bool) -> Re
          repeat {{\n    {decode}\n  }}\n  \
          intro; apply load_nil >> assumption\nqed"
     ));
-    add(format!(
-        "theorem {name}_scalars: {}\nproof auto [scalar_def, {name}_slices_def] qed",
-        scalars.join(" /\\ ")
-    ));
-    add(format!(
-        "theorem {name}_layout: layout {name}_slices\nproof auto [layout_def, {name}_slices_def] qed"
-    ));
-    add(format!(
-        "theorem {name}_fits: !{args}. cfits ({name}_com {args}) {name}_slices\n\
-         proof simp [{name}_com_def, {name}_scalars, {name}_slices_def] qed"
-    ));
-    add(format!(
-        "theorem {name}_checked: !{args}. ccheck ({name}_com {args}) {perms}\n\
-         proof simp [{name}_com_def, readable_def, UPDATE_def] qed"
-    ));
-    if leaf {
-        add(crate::modular::leaf_contract(f, &g, &perms, reg)?);
-        return Ok(out);
-    }
-    let com = format!("({name}_com {})", g.actual.join(" "));
-    let start = format!("(\\s l a. {})", g.entry_start.join(" /\\ "));
-    let call = format!("func {com} {reg}");
-    let pre = [g.entry.clone(), g.memory.clone(), vec![format!("{name}_requires {}", g.actual.join(" "))]];
-    let outside = match g.unique.first() {
-        Some(n) => format!("(!q. ~(r {n} <= q /\\ q < r {n} + r {}) ==> h1 q = h q)", n + 1),
-        None => "(!q. h1 q = h q)".into(),
-    };
-    let fresh = g.unique.first().map(|n| format!("(view r h1 {n})")).unwrap_or_default();
-    let bytes: String = g
-        .shared
-        .iter()
-        .chain(&g.unique)
-        .map(|n| {
-            format!("  have \"!i. i < r {} ==> view r h {n} i < 256\" {{ unfold [view_def]; assumption }}\n", n + 1)
-        })
-        .collect();
-    let actual_len = g.unique.first().map(|n| format!("r {}", n + 1)).unwrap_or_default();
-    let last = match g.unique.first() {
-        Some(n) => format!(
-            "  note main mut_link \"R\" \"W\" \"h\" \"p\" \"r\" \"z\" \"w\" \"{start}\" \"{com}\" \
-             \"\\g v. {}\" \"{name}_slices\" \"{n}\" \"{}\" \"{reg}\"\n",
-            holds(&g.actual, "g", "v"),
-            n + 1
-        ),
-        None => format!(
-            "  have share \"sharing R W r {perms}\"\n  {{ {steps} }}\n  \
-             note main shared_link \"R\" \"W\" \"h\" \"p\" \"r\" \"z\" \"w\" \"{start}\" \"{com}\" \
-             \"\\v. {}\" \"{name}_slices\" \"{perms}\" \"{reg}\"\n",
-            holds(&g.actual, "", "v")
-        ),
-    };
-    add(format!(
-        "theorem {name}_machine_code: !R W h p r z w.\n  \
-         loaded {name}_machine h p /\\ aligned p /\\ p + {name}_size < WORD /\\ untouched W p (p + {name}_size) /\\\n  \
-         {} ==>\n  \
-         ?k z1 w1 h1. runs R W (Mach r z w p h) (Mach k z1 w1 (r 30) h1) /\\\n    \
-         ({}) /\\\n    saved k r /\\ {outside}\nproof\n  intro\n{bytes}  \
-         have code \"{call} = {name}_code\" {{ apply {name}_compiled }}\n  \
-         have ver \"verified {start} {com} (\\s l a. {})\"\n    \
-         {{ apply {name}_verified >> assumption | arith }}\n  \
-         have chk \"ccheck {com} {perms}\" {{ apply {name}_checked }}\n  \
-         have fit \"cfits {com} {name}_slices\" {{ apply {name}_fits }}\n  \
-         have lay \"layout {name}_slices\" {{ apply {name}_layout }}\n  \
-         have sc \"scalar {name}_slices {reg}\" {{ simp [{name}_scalars] }}\n  \
-         have inst \"installed ({call}) (fetch h) p\" {{ rewrite [code]; apply {name}_installed >> assumption }}\n  \
-         have room \"p + size ({call}) < WORD\" {{ rewrite [code, {name}_sized]; assumption }}\n  \
-         have unt \"untouched W p (p + size ({call}))\" {{ rewrite [code, {name}_sized]; assumption }}\n\
-         {last}  apply main >> assumption | simp [lens_def]\nqed",
-        pre.concat().join(" /\\\n  "),
-        holds(&g.actual, &fresh, "(k 0)"),
-        finish(&g.actual, &actual_len),
-    ));
-    Ok(out)
-}
-
-pub fn lower(items: &[Item], names: &[&str]) -> Res<String> {
-    let (mut out, mut specs) = (String::new(), String::new());
-    for item in items {
-        match item {
-            Item::Spec(d) => {
-                out += &spec_fn(d)?;
-                if d.measure.is_none() {
-                    specs += &format!("spec_{}_def, ", d.name);
-                }
-            }
-            Item::Import(line, ..) => return no(*line, "an import"),
-            _ => {}
-        }
-    }
-    for name in names {
-        let found = items.iter().find_map(|item| match item {
-            Item::Fn(f) if f.name == *name => Some(f),
-            _ => None,
-        });
-        let f = found.ok_or_else(|| format!("there is no function named {name}"))?;
-        out += &function(items, f, &specs, false)?;
-    }
     Ok(out)
 }

@@ -1,0 +1,15 @@
+pub fn findq(s: &[u64], x: u64) -> (r: usize) {
+    let mut i: usize = 0;
+    while i < s.len()
+        invariant
+            i <= s.len(),
+            forall j in 0..i: s[j] != x,
+        decreases s.len() - i
+    {
+        if s[i] == x {
+            return i;
+        }
+        i = i + 1;
+    }
+    return i;
+}

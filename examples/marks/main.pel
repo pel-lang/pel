@@ -1,0 +1,13 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires out.len() >= 1
+    ensures
+        r == 1,
+        out[0] == 65,
+{
+    let mut items: [Item; 2];
+    items[0] = Item { key: 0, count: 0 };
+    items[1] = Item { key: 7, count: 0 };
+    mark(items, 65);
+    out[0] = items[0].key;
+    return 1;
+}

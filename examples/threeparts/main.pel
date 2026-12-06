@@ -1,0 +1,10 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires out.len() >= 1
+    ensures
+        r == 1,
+        out[0] == 3
+{
+    let mut a: [u8; 8];
+    let x = set3(&mut a[0..4], &mut a[4..8], out);
+    return 1;
+}

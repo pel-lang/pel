@@ -1,0 +1,5 @@
+pub fn twod(s: &[u64], d: &mut [u64]) -> (r: u64) {
+    let a = copy1q(s, d);
+    let y = atq(s, 0);
+    return y;
+}

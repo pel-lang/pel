@@ -1,0 +1,9 @@
+struct Span { at: usize, n: u64 }
+pub fn usearr(v: u64) -> (r: u64) {
+    let mut a: [Span; 2];
+    a[0] = Span { at: 1, n: 0 };
+    a[1] = Span { at: 2, n: 0 };
+    setn(a, 0, v);
+    let x = firstn(a);
+    return x + a[1].at;
+}

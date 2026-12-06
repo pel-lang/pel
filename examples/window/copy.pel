@@ -1,0 +1,18 @@
+pub fn copy(src: &[u8], dst: &mut [u8]) -> (r: usize)
+    requires src.len() <= dst.len()
+    ensures
+        r == src.len(),
+        forall j in 0..src.len(): dst[j] == src[j],
+{
+    let mut i: usize = 0;
+    while i < src.len()
+        invariant
+            i <= src.len(),
+            forall j in 0..i: dst[j] == src[j],
+        decreases src.len() - i
+    {
+        dst[i] = src[i];
+        i = i + 1;
+    }
+    return src.len();
+}

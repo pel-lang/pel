@@ -1,0 +1,3 @@
+pub fn atq(s: &[u64], i: usize) -> (r: u64) {
+    return s[i];
+}

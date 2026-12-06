@@ -1,0 +1,16 @@
+pub fn swap2(s: &mut [u8]) -> (r: usize)
+    requires s.len() >= 4
+    ensures
+        r == 0,
+        s[0] == old(s)[2],
+        s[2] == old(s)[0],
+        s[1] == old(s)[1],
+        s[3] == old(s)[3]
+{
+    let lo = &mut s[0..2];
+    let hi = &mut s[2..4];
+    let t = lo[0];
+    lo[0] = hi[0];
+    hi[0] = t;
+    return 0;
+}

@@ -54,6 +54,7 @@ pub fn put_dec(out: &mut [u8], at: usize, v: u32) -> (r: usize)
             t = t / 10;
             k = k + 1;
         }
+        assert forall j in at..at + n: out[j] == 48 + tens(v, at + n - 1 - j) % 10;
     } else {
         n = 0;
     }
