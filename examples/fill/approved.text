@@ -13,8 +13,8 @@ define pel_main_allowed (a:num -> num) (h:num -> num) (t:elog) (t1:elog) = pel_m
 main.layout.call b140c1ab97ede07271ca75ee260a447d8437ed5b906e8fe096dda7d4bb8958ff
 define pel_main_call (s_input:seq) (s_out:seq) (t:elog) (Q:num -> seq -> elog -> bool) = contract_ev (pel_main_requires s_input s_out) (1) ((sq_len s_out)) (\w v g. pel_main_ensures s_input s_out w v g) t Q;
 
-main.layout.spec 98879ecf3ed0546e3c832ae37a9fd48ed117170b36afabf67a1ba4a1c8248662
-define pel_main_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (t:elog) (Q:num -> (num -> num) -> elog -> bool) = (?t0. t = elog_of t0) /\ ?s_input s_out. sq_len s_input = r 1 /\ reads U h (r 0) (r 1) (sq_at s_input) /\ sq_len s_out = r 3 /\ reads U h (r 2) (r 3) (sq_at s_out) /\ (!i. i < r 3 ==> V (r 2 + i)) /\ (!i j. i < r 3 ==> j < r 1 ==> ~(r 2 + i = r 0 + j)) /\ pel_main_call s_input s_out t (\v w t1. !h1. sq_len w = r 3 /\ (!i. i < r 3 ==> h1 (r 2 + i) = sq_at w i) ==> Q v h1 t1);
+main.layout.spec 95b286a53e6ed8e343924a2786ed5c1ceb87eaf1ff299907decae1e502e89ffc
+define pel_main_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (t:elog) (Q:num -> (num -> num) -> elog -> bool) = (?t0. t = elog_of t0) /\ ?s_input s_out. sq_len s_input = r 1 /\ reads U h (r 0) (r 1) (sq_at s_input) /\ r 1 < 9223372036854775808 /\ sq_len s_out = r 3 /\ reads U h (r 2) (r 3) (sq_at s_out) /\ r 3 < 9223372036854775808 /\ (!i. i < r 3 ==> V (r 2 + i)) /\ (!i j. i < r 3 ==> j < r 1 ==> ~(r 2 + i = r 0 + j)) /\ pel_main_call s_input s_out t (\v w t1. !h1. sq_len w = r 3 /\ (!i. i < r 3 ==> h1 (r 2 + i) = sq_at w i) ==> Q v h1 t1);
 
 main.layout.writes 99216da2d8aacd023ea5cddebc55e47988633b7180422d0fbab44fdab236bd48
 define pel_main_writes = \r p. owned (UPDATE (UPDATE (\y. Dead) 2 Unique) 0 Shared) (lens r) r p;

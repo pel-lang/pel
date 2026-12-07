@@ -2,8 +2,6 @@ primrec join:
   (!y. join End y = y) /\
   (!b x y. join (Byte b x) y = Byte b (join x y));
 
-primrec blen: blen End = 0 /\ (!b x. blen (Byte b x) = blen x + 1);
-
 theorem loaded_join: !x y mem p.
   loaded (join x y) mem p <=> loaded x mem p /\ loaded y mem (p + blen x)
 proof

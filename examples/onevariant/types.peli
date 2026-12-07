@@ -1,0 +1,3 @@
+struct Pt { x: u16, y: u64 }
+enum One { Only(u8) }
+struct Holder { kind: One, at: Pt, n: usize }

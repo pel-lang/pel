@@ -5,16 +5,9 @@ version = 4
 [[package]]
 name = "pel"
 version = "0.1.0"
-dependencies = [
- "pel-kernel",
-]
 
 [[package]]
 name = "pel-hol"
-version = "0.1.0"
-
-[[package]]
-name = "pel-kernel"
 version = "0.1.0"
 
 [[package]]

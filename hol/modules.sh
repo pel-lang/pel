@@ -1,7 +1,6 @@
 #!/bin/sh
 set -e
 cd "$(dirname "$0")/.."
-export PEL_LABEL_SECS=${PEL_LABEL_SECS:-120}
 [ -n "$PEL_NOBUILD" ] || cargo build -q --release -p pel-prover -p pel
 [ -n "$PEL_NOBUILD" ] || go build -o target/release/pel-check hol/check.go
 here=$(pwd -P)
@@ -86,26 +85,36 @@ join() {
   [ $failed = 0 ] || exit 1
 }
 
-prove base "" $t/bool.thy $t/num.thy $t/tree.thy $t/arith.thy $t/pel.thy $t/borrow.thy $t/seq.thy
-model=base
-for name in arm machine decoding link modular calls program function image direct; do
-  prove $name "$model" $t/$name.thy
-  model="$model $name"
-done
-show=start_split_traces
-prove trace "$model" $t/trace.thy
+machine="arm machine decoding link modular calls program sep layout trace count ends conv meets2 grow events"
+compiler="function image direct links logic evtrace"
+core="base arm machine decoding link modular calls program function image direct"
+needs() {
+  got=base
+  for x in $machine $compiler; do
+    [ $x = $1 ] && break
+    case $1:$x in
+      sep:*|trace:*|count:*|function:*|image:*|direct:*) case " $core " in *" $x "*) got="$got $x" ;; esac ;;
+      events:*|evtrace:*) got="$got $x" ;;
+      *:trace|*:grow|*:events) ;;
+      *) got="$got $x" ;;
+    esac
+  done
+  echo $got
+}
+prove base "" $t/bool.thy $t/num.thy $t/tree.thy $t/arith.thy $t/pel.thy $t/borrow.thy $t/seq.thy $t/specs.thy
+show=hl_MULT_ASSOC
+prove hl "base" $t/hl.thy
+show=hl_alt_mult_assoc
+prove hl_use "base hl" $t/hl_use.thy
 show=""
-prove sep "$model" $t/sep.thy
-prove layout "$model sep" $t/layout.thy
-prove count "$model" $t/count.thy
+sh hol/import.sh
+for name in $machine $compiler; do
+  [ $name = trace ] && show=start_split_traces
+  prove $name "$(needs $name)" $t/$name.thy
+  show=""
+done
+model="$core"
 two="sep layout count ends conv meets2 links grow"
-prove ends "$model sep layout count" $t/ends.thy
-prove conv "$model sep layout count ends" $t/conv.thy
-prove meets2 "$model sep layout count ends conv" $t/meets2.thy
-prove links "$model sep layout count ends conv meets2" $t/links.thy
-prove grow "$model sep layout count ends conv meets2 links" $t/grow.thy
-prove events "$model trace $two" $t/events.thy
-prove evtrace "$model trace $two events" $t/evtrace.thy
 prove echo1 "$model trace $two events" examples/echo1/echo1.thy
 $pel interface $m/words.peli $out/words.thy
 prove words "$model" $out/words.thy
@@ -378,6 +387,7 @@ join
 echo "checking B without any A, then C without B"
 spawn check "$model same_face all_same_face all_same_b"
 spawn check "$model trace"
+spawn check "base $machine"
 spawn check "$model same_face all_same_face common_len_face common_len_c"
 join
 shasum -a 256 $out/all_same_b.* $out/common_len_c.* > $out/fixed.sha256

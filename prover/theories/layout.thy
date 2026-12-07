@@ -161,3 +161,50 @@ proof
   { intro; exists "x"; have e "(P:'a -> bool) x <=> Q x" { apply h1 }; simp_at e [h2]; assumption }
   { intro; exists "x"; have e "(P:'a -> bool) x <=> Q x" { apply h1 }; rewrite [e]; assumption }
 qed
+
+define stars_ok xs U V (h:num -> num) = (all_ok xs U V h /\ spread xs);
+
+define also (P:(num -> num) -> bool) (G:(num -> num) -> bool) x ys (h:num -> num) = (P h /\ G h /\ sunders ys x);
+
+theorem stars_feet: !xs U V D E h. stars xs U V D E h <=> D = feet_d xs /\ E = feet_e xs /\ stars_ok xs U V h
+proof intro; unfold [stars_iff, stars_ok_def]; split >> { intro; conjs >> assumption } qed
+
+theorem star_feet: !A x P B ys G. (!D E h. A D E h <=> D = foot_d x /\ E = foot_e x /\ P h) /\ (!D E h. B D E h <=> D = feet_d ys /\ E = feet_e ys /\ G h) ==>
+  (!D E h. star A B D E h <=> D = feet_d (Pcons x ys) /\ E = feet_e (Pcons x ys) /\ also P G x ys h)
+proof
+  intro1; intro1; intro1; intro1; intro1; intro1; intro
+  have fa "!D E h. A D E h <=> D = foot_d x /\ E = foot_e x /\ P h" { assumption }
+  have fb "!D E h. B D E h <=> D = feet_d ys /\ E = feet_e ys /\ G h" { assumption }
+  intro; unfold [star_def, fa, fb, also_def, feet_d_def, feet_e_def]; split
+  { intro
+    have e1 "D = cup D1 D2" { assumption }
+    have e2 "E = cup E1 E2" { assumption }
+    have f1 "D1 = foot_d x" { assumption }
+    have f2 "E1 = foot_e x" { assumption }
+    have g1 "D2 = feet_d ys" { assumption }
+    have g2 "E2 = feet_e ys" { assumption }
+    have sp "seps D1 E1 D2 E2" { assumption }
+    unfold_at sp [f1, f2, g1, g2, seps_list]
+    conjs >> { { rewrite [e1, f1, g1] } | { rewrite [e2, f2, g2] } | assumption } }
+  { intro
+    exists "foot_d x" "foot_e x" "feet_d ys" "feet_e ys"
+    conjs >> { assumption | { rewrite [seps_list]; assumption } | simp } }
+qed
+
+theorem holds_feet: !xs A P h. (!D E h. A D E h <=> D = feet_d xs /\ E = feet_e xs /\ P h) ==> (holds A h <=> P h)
+proof
+  intro1; intro1; intro1; intro1; intro
+  have fa "!D E h. A D E h <=> D = feet_d xs /\ E = feet_e xs /\ P h" { assumption }
+  unfold [holds_def, fa]; split
+  { intro; assumption }
+  { intro; exists "feet_d xs" "feet_e xs"; conjs >> { assumption | simp } }
+qed
+
+theorem holds_pure: !b A h. holds (star (pure b) A) h <=> b /\ holds A h
+proof intro; unfold [holds_def, star_pure]; split { intro; conjs { assumption } { exists "D" "E"; assumption } } { intro; exists "D" "E"; conjs >> assumption } qed
+
+theorem holds_right: !A B h. holds (star A B) h ==> holds B h
+proof intro; unfold_at h1 [holds_def]; have r "?D2 E2. B D2 E2 h" { apply star_right "A" "B" "D" "E" "h"; assumption }; unfold [holds_def]; assumption qed
+
+theorem holds_left: !A B h. holds (star A B) h ==> holds A h
+proof intro; unfold_at h1 [holds_def]; have r "?D1 E1. A D1 E1 h" { apply star_left "A" "B" "D" "E" "h"; assumption }; unfold [holds_def]; assumption qed

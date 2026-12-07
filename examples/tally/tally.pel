@@ -5,8 +5,8 @@ pub fn tally(items: &[Item], other: &[Item], key: u8) -> (r: u64)
     let mut a: u64 = 0;
     let mut b: u64 = 0;
     while i < items.len()
-        invariant i <= items.len(), a <= 4294967295, b <= 4294967295
-        decreases items.len() - i
+        invariant a <= 4294967295,
+            b <= 4294967295
     {
         if items[i].key == key {
             a = items[i].count as u64;

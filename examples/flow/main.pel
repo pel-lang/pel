@@ -1,0 +1,12 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires out.len() >= 3
+    ensures r == 3
+{
+    let a = first(input);
+    let b = skips(input);
+    let d = seek(input);
+    out[0] = (48 + a % 10) as u8;
+    out[1] = (48 + b % 10) as u8;
+    out[2] = (48 + d % 10) as u8;
+    return 3;
+}

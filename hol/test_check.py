@@ -119,6 +119,18 @@ ATTACKS = {
     ),
 }
 
+LOOP = FUN + "ta fun 1 0\nta fun 1 3\nv p 0\nb 0 0\nl 1 1\nc = 4\na 3 2\na 4 2\ndefine tt 5\nc tt 0\ndefine lp 6\nc lp 0\nREFL 7\n"
+
+ATTACKS.update({
+    "compute that does not stop": (LOOP + "COMPUTE 7 0 1 0 0\n", "too deep"),
+    "compute of a free variable": (LOOP + "COMPUTE 0 0 1 0 0\n", "free variable"),
+    "compute with an assumed equation": (LOOP + "c = 2\na 8 7\na 9 6\nASSUME 10\nCOMPUTE 7 0 1 1 0\n", "has hypotheses"),
+    "compute with a false characteristic theorem": (LOOP + "COMPUTE 7 1 0 0 0\n", "not a characteristic theorem"),
+    "compute with a constant that has no equation": (LOOP + "COMPUTE 7 0 0 0\n", "neither built in nor given"),
+    "compute with a missing count": (LOOP + "COMPUTE 7 0 1 0\n", "too few"),
+    "compute with extra words": (LOOP + "COMPUTE 7 0 1 0 0 5\n", "too many"),
+    "compute with an equation used as a constructor": (LOOP + "COMPUTE 7 0 1 0 1 7\n", "truth value"),
+})
 
 FACT = HEAD + "ta fun 0 0\nta fun 1 0\nta fun 1 2\nb 0 0\nl 1 0\nREFL 1\nc = 3\na 2 1\na 3 1\n"
 
@@ -170,7 +182,7 @@ def mutations(path, count):
     lines = open(path).read().split("\n")
     _, good = check("\n".join(lines))
     statements = good.split("\n")[2:]
-    rules = ("TRANS", "COMB", "EQMP", "DEDUCT", "INST", "BETA", "ABS", "a", "l", "b", "theorem", "seal", "SEALED")
+    rules = ("TRANS", "COMB", "EQMP", "DEDUCT", "INST", "BETA", "ABS", "COMPUTE", "a", "l", "b", "theorem", "seal", "SEALED")
     places = [i for i, l in enumerate(lines) if l.split(" ")[0] in rules]
     rand = random.Random(7)
     rejected = unchanged = 0

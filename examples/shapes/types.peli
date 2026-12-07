@@ -1,0 +1,5 @@
+struct Pt { x: u32, y: u32 }
+struct Rect { lo: Pt, hi: Pt }
+enum Shape { Box(Rect), Dot(Pt) }
+
+spec fn area(r: Rect) -> nat { (r.hi.x - r.lo.x) * (r.hi.y - r.lo.y) }

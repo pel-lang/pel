@@ -1,0 +1,1 @@
+struct Acc { bal: u32, ops: u32 }

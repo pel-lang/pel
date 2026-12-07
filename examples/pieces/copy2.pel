@@ -9,11 +9,8 @@ pub fn copy2(src: &[u8], a: &mut [u8], b: &mut [u8]) -> (r: usize)
 {
     let mut i: usize = 0;
     while i < src.len()
-        invariant
-            i <= src.len(),
-            forall j in 0..i: a[j] == src[j],
+        invariant forall j in 0..i: a[j] == src[j],
             forall j in 0..i: b[j] == src[j]
-        decreases src.len() - i
     {
         a[i] = src[i];
         b[i] = src[i];

@@ -38,6 +38,7 @@ impl Script {
             return Err(format!("{name} already exists"));
         }
         crate::arith::register(name, th);
+        crate::compute::register(name, th);
         if simp {
             self.ctx.simpset.insert(0, th.clone());
         }
@@ -176,6 +177,7 @@ impl Script {
                 let th = self.ctx.thms.get(&from).ok_or("unknown theorem")?.clone();
                 self.specify(&name, &constant, &th)
             }
+            "import" => crate::replay::import(self, p),
             other => crate::package::item(self, other, p),
         }
     }

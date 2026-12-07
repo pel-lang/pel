@@ -177,6 +177,9 @@ impl Search<'_> {
         }
         self.budget -= 1;
         crate::auto::tick(10);
+        if crate::auto::late() {
+            return Err("out of time".into());
+        }
         let no = negate(goal)?;
         for a in ancestors {
             if self.same(a, goal) {

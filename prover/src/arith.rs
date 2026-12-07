@@ -37,7 +37,7 @@ fn rule(name: &str) -> Option<Thm> {
     RULES.with(|r| r.borrow().get(name).cloned())
 }
 
-fn with(name: &str, args: &[&Term]) -> Res<Thm> {
+pub(crate) fn with(name: &str, args: &[&Term]) -> Res<Thm> {
     if let Some((vars, body)) = opened(name)? {
         if vars.len() == args.len() {
             let map: Vec<(Term, Term)> = vars.iter().cloned().zip(args.iter().map(|t| (*t).clone())).collect();
@@ -100,6 +100,9 @@ fn under(name: &str, th: &Thm) -> Res<Thm> {
 }
 
 fn suc(n: &Term) -> Res<Thm> {
+    if let Some(th) = crate::compute::numbers(&call("SUC", n)?) {
+        return Ok(th);
+    }
     match bits(n) {
         None => with("arith_suc_0", &[]),
         Some((0, x)) => with("arith_suc_b0", &[&x]),
@@ -108,6 +111,9 @@ fn suc(n: &Term) -> Res<Thm> {
 }
 
 fn add(m: &Term, n: &Term) -> Res<Thm> {
+    if let Some(th) = crate::compute::numbers(&op("+", m, n)?) {
+        return Ok(th);
+    }
     let (Some((i, x)), Some((j, y))) = (bits(m), bits(n)) else {
         return match bits(m) {
             None => with("arith_add_0l", &[n]),
@@ -160,6 +166,9 @@ fn shift(k: u32) -> Res<(Term, Thm)> {
 }
 
 fn mul(m: &Term, n: &Term) -> Res<Thm> {
+    if let Some(th) = crate::compute::numbers(&op("*", m, n)?) {
+        return Ok(th);
+    }
     if let (Some(x), Some(y)) = (dest_numeral(m), dest_numeral(n)) {
         let power = |v: u128| v > 1 && v.is_power_of_two();
         if power(x) && y > 0 {
@@ -271,6 +280,9 @@ fn slow(a: &Term, b: &Term, name: &str) -> Res<Thm> {
 fn compute(t: &Term) -> Res<Option<Thm>> {
     if rule("arith_b0_0").is_none() {
         return Ok(None);
+    }
+    if let Some(th) = crate::compute::closed(t) {
+        return Ok(Some(th));
     }
     if let Some(x) = dest_unary("SUC", t) {
         return dest_numeral(&x).map(|_| suc(&x)).transpose();
@@ -711,7 +723,26 @@ pub fn settle(goal: &Term, facts: &[Thm]) -> Res<Thm> {
     done
 }
 
+fn overflow(t: &Term, big: &Term) -> bool {
+    t == big
+        || match t.kind() {
+            Kind::Const(n) => matches!(n.as_ref(), "WORD" | "WADD" | "WMUL" | "WSUB"),
+            Kind::App(f, x) => overflow(f, big) || overflow(x, big),
+            Kind::Abs(_, b) => overflow(b, big),
+            _ => false,
+        }
+}
+
+fn lengths(goal: &Term, facts: &[Thm]) -> Res<Vec<Thm>> {
+    if overflow(goal, &mk_numeral(1 << 64)?) {
+        return Ok(facts.to_vec());
+    }
+    let bounds = [mk_numeral(1 << 63)?, mk_numeral(1 << 60)?];
+    Ok(facts.iter().filter(|th| !dest_binary("<", th.concl()).is_some_and(|(_, n)| bounds.contains(&n))).cloned().collect())
+}
+
 fn settled(goal: &Term, facts: &[Thm]) -> Res<Thm> {
+    let facts = &lengths(goal, facts)?[..];
     let (mut lits, mut rules) = (vec![], vec![]);
     for th in facts {
         let c = th.concl();
@@ -739,6 +770,7 @@ fn settled(goal: &Term, facts: &[Thm]) -> Res<Thm> {
     let mut used: Vec<Vec<Term>> = vec![vec![]; rules.len()];
     for _ in 0..16 {
         loop {
+            crate::auto::tick(1);
             let before = reach.len();
             for th in &lits {
                 let mut sides = vec![];

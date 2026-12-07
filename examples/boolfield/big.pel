@@ -1,0 +1,5 @@
+pub fn big(g: &G) -> (r: bool)
+    ensures r == (g.n > 3)
+{
+    return g.n > 3;
+}

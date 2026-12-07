@@ -1,0 +1,3 @@
+spec fn present(s: &[u8], n: nat) -> Set<nat> {
+    Set::of(|x| exists k in 0..n: s[k] == x)
+}

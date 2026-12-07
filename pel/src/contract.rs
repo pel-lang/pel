@@ -89,6 +89,9 @@ impl Env<'_> {
                 }
                 out?
             }
+            ExprKind::Quant(_, _, lo, _, _) if matches!(&lo.kind, ExprKind::Call(f, _) if f.starts_with("#ty:")) => {
+                return Err(format!("line {}: sets, maps, Seq values, lambdas and `forall x: T` cannot be tested yet", e.line));
+            }
             ExprKind::Quant(all, x, lo, hi, body) => {
                 let (lo, hi) = (num(self.eval(lo)?)?, num(self.eval(hi)?)?);
                 if hi - lo > 100_000 {
@@ -108,6 +111,9 @@ impl Env<'_> {
                     None => self.vars.remove(x),
                 };
                 V::B(out)
+            }
+            ExprKind::Call(f, _) if f.starts_with('#') && !["#nil", "#push", "#cat", "#sub"].contains(&f.as_str()) => {
+                return Err(format!("line {}: sets, maps, Seq values, lambdas and `forall x: T` cannot be tested yet", e.line));
             }
             ExprKind::Call(f, args) if f.starts_with('#') => {
                 let mut list = vec![];

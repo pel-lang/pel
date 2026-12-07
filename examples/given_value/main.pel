@@ -1,0 +1,14 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires out.len() >= 1
+    ensures r == 1
+{
+    let mut p = Pt { x: 0, y: 4 };
+    let mut b = Bag { tag: 1, p: Pt { x: 2, y: 3 } };
+    set(p, 7);
+    let k = grow(b, 3);
+    out[0] = 65;
+    if p.x == 7 {
+        out[0] = 66;
+    }
+    return 1;
+}

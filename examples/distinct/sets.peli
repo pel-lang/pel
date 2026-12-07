@@ -1,0 +1,3 @@
+spec fn elems(s: &[u8], n: nat) -> Set<nat> decreases n {
+    if n == 0 { Set::empty() } else { elems(s, n - 1).insert(s[n - 1]) }
+}

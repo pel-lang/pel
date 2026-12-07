@@ -1,0 +1,11 @@
+pub fn peek(c: &Cur) -> (r: u64)
+    requires c.pos <= c.data.len()
+    ensures
+        c.pos < c.data.len() ==> r == c.data[c.pos],
+        c.pos == c.data.len() ==> r == 256,
+{
+    if c.pos < c.data.len() {
+        return c.data[c.pos] as u64;
+    }
+    return 256;
+}

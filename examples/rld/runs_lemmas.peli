@@ -1,0 +1,25 @@
+proof fn rep_len(k: nat, b: nat)
+    ensures rep(k, b).len() == k
+{
+    if k == 0 {
+    } else {
+        rep_len(k - 1, b);
+    }
+}
+
+proof fn rep_at(k: nat, b: nat)
+    ensures forall q: nat: q < k ==> rep(k, b)[q] == b
+{
+    if k == 0 {
+    } else {
+        rep_at(k - 1, b);
+        rep_len(k - 1, b);
+    }
+}
+
+proof fn expand_step(s: &[u8], i: nat)
+    ensures expand(pairs(s, i + 1)) == expand(pairs(s, i)).concat(rep(s[2 * i], s[2 * i + 1]))
+{
+    chunk(Pair::P(s[2 * i], s[2 * i + 1]));
+}
+

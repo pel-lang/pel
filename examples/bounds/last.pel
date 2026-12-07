@@ -1,0 +1,11 @@
+pub fn last(w: &[u64]) -> (r: usize)
+    ensures r <= w.len()
+{
+    let mut i: usize = 0;
+    while i + 1 < w.len()
+        invariant i <= w.len()
+    {
+        i = i + 1;
+    }
+    return i;
+}

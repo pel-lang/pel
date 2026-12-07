@@ -2004,3 +2004,161 @@ qed
 
 theorem fore_and: !(P:(num -> num) -> bool) (X:(num -> num) -> bool) B. (!h1. P h1 ==> X h1) ==> B ==> !h1. P h1 ==> X h1 /\ B
 proof intro; split { apply h1; assumption } { assumption } qed
+
+theorem evg_reach_mono: !f R W s lo hi m0 G (P:mach -> elog -> bool) P1 x.
+  (?u. reaches f R W s u /\ evg lo hi m0 R W G P u x) ==> (!u y. P u y ==> P1 u y) ==> ?u. reaches f R W s u /\ evg lo hi m0 R W G P1 u x
+proof
+  intro
+  have im "!u y. (P:mach -> elog -> bool) u y ==> P1 u y" { assumption }
+  exists "u"; split { assumption }
+  apply evg_mono "lo" "hi" "m0" "R" "W" "G" "G" "P" >> { assumption | { intro; assumption } | { intro; apply im; assumption } }
+qed
+
+theorem evg_memok: !lo hi m0 R W G (P:mach -> elog -> bool) s x. untouched W lo hi ==> evg lo hi m0 R W G P s x ==>
+  evg lo hi m0 R W G (\u y. P u y /\ (!z. lo <= z /\ z < hi ==> memory u z = m0 z)) s x
+proof
+  intro
+  have ut "untouched W lo hi" { assumption }
+  have uu "!q. lo <= q /\ q < hi ==> ~W q" { unfold_at ut [untouched_def]; assumption }
+  unfold [evg_def]; intro
+  have e0 "(!x. lo <= x /\ x < hi ==> memory s x = m0 x) ==> evs (tlog R W) G (P:mach -> elog -> bool) s x" { have b "evg lo hi m0 R W G (P:mach -> elog -> bool) s x" { assumption }; unfold_at b [evg_def]; assumption }
+  have e "evs (tlog R W) G (P:mach -> elog -> bool) s x" { apply e0; assumption }
+  apply evs_keep "tlog R W" "G" "P" "\u. !z. lo <= z /\ z < hi ==> memory u z = m0 z" >> { assumption | {
+    intro_as "a1" "b1" "a2" "b2"; intro
+    have k "(!q. ~W q ==> memory a2 q = memory a1 q) /\ (fines a1 ==> fines a2)" { apply tlog_keeps "R" "W" "a1" "b1" "a2" "b2"; assumption }
+    have k1 "!q. ~W q ==> memory a2 q = memory a1 q" { cases k; assumption }
+    have m1 "!z. lo <= z /\ z < hi ==> memory a1 z = m0 z" { assumption }
+    have a "memory a2 z = memory a1 z" { apply k1; apply uu >> assumption }
+    rewrite [a]; apply m1 >> assumption } }
+qed
+
+theorem evloop: !lo hi m0 f R W (I:mach -> trace -> bool) (m:mach -> num) (P:mach -> elog -> bool).
+  code_is f lo hi m0 /\ untouched W lo hi /\
+  (!s t. I s t ==> ?u. reaches f R W s u /\ evg lo hi m0 R W evok (\u1 x1. P u1 x1 \/ (?t1. x1 = elog_of t1 /\ I u1 t1 /\ m u1 < m s)) u (elog_of t)) ==>
+  !s t. I s t ==> ?u. reaches f R W s u /\ evg lo hi m0 R W evok P u (elog_of t)
+proof
+  intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro
+  have fe "f = within lo hi (fetch m0)" { have a "code_is f lo hi m0" { assumption }; unfold_at a [code_is_def]; assumption }
+  have ut "untouched W lo hi" { assumption }
+  have st "!s t. (I:mach -> trace -> bool) s t ==> ?u. reaches f R W s u /\ evg lo hi m0 R W evok (\u1 x1. (P:mach -> elog -> bool) u1 x1 \/ (?t1. x1 = elog_of t1 /\ I u1 t1 /\ (m:mach -> num) u1 < m s)) u (elog_of t)" { assumption }
+  have all "!s t. (I:mach -> trace -> bool) s t ==> evg lo hi m0 R W evok (P:mach -> elog -> bool) s (elog_of t)"
+    { apply measure_induct "m"
+      intro1; intro1
+      have ih "!y. (m:mach -> num) y < m x ==> !t. (I:mach -> trace -> bool) y t ==> evg lo hi m0 R W evok (P:mach -> elog -> bool) y (elog_of t)" { assumption }
+      intro_as "t9"; intro
+      obtain "?u. reaches f R W x u /\ evg lo hi m0 R W evok (\u1 x1. (P:mach -> elog -> bool) u1 x1 \/ (?t1. x1 = elog_of t1 /\ (I:mach -> trace -> bool) u1 t1 /\ (m:mach -> num) u1 < m x)) u (elog_of t9)" { apply st; assumption }
+      have ev "evg lo hi m0 R W evok (\u1 x1. (P:mach -> elog -> bool) u1 x1 \/ (?t1. x1 = elog_of t1 /\ (I:mach -> trace -> bool) u1 t1 /\ (m:mach -> num) u1 < m x)) u (elog_of t9)" { assumption }
+      have ru "reaches (within lo hi (fetch m0)) R W x u" { have a "reaches f R W x u" { assumption }; simp_at a [fe]; assumption }
+      unfold [evg_def]; intro
+      apply seg_go2 "R" "W" "lo" "hi" "m0" "x" "evok" "P" "t9" >> { assumption | { unfold [evok_def] } | {
+        exists "u"; split { assumption }
+        have em "evg lo hi m0 R W evok (\u y. ((P:mach -> elog -> bool) u y \/ (?t1. y = elog_of t1 /\ (I:mach -> trace -> bool) u t1 /\ (m:mach -> num) u < m x)) /\ (!z. lo <= z /\ z < hi ==> memory u z = m0 z)) u (elog_of t9)" { apply evg_memok >> assumption }
+        unfold [evg_def]; intro
+        have es0 "(!z. lo <= z /\ z < hi ==> memory u z = m0 z) ==> evs (tlog R W) evok (\u y. ((P:mach -> elog -> bool) u y \/ (?t1. y = elog_of t1 /\ (I:mach -> trace -> bool) u t1 /\ (m:mach -> num) u < m x)) /\ (!z. lo <= z /\ z < hi ==> memory u z = m0 z)) u (elog_of t9)" { unfold_at em [evg_def]; assumption }
+        have es "evs (tlog R W) evok (\u y. ((P:mach -> elog -> bool) u y \/ (?t1. y = elog_of t1 /\ (I:mach -> trace -> bool) u t1 /\ (m:mach -> num) u < m x)) /\ (!z. lo <= z /\ z < hi ==> memory u z = m0 z)) u (elog_of t9)" { apply es0; assumption }
+        apply evs_seq "tlog R W" "evok" "\u y. ((P:mach -> elog -> bool) u y \/ (?t1. y = elog_of t1 /\ (I:mach -> trace -> bool) u t1 /\ (m:mach -> num) u < m x)) /\ (!z. lo <= z /\ z < hi ==> memory u z = m0 z)" >> { assumption | {
+          intro_as "s2" "y2"; intro
+          have c "(P:mach -> elog -> bool) s2 y2 \/ (?t1. y2 = elog_of t1 /\ (I:mach -> trace -> bool) s2 t1 /\ (m:mach -> num) s2 < m x)" { assumption }
+          have mk "!z. lo <= z /\ z < hi ==> memory s2 z = m0 z" { assumption }
+          cases c
+          { apply evs_rule1; assumption }
+          { have ye "y2 = elog_of t1" { assumption }
+            have g0 "(!z. lo <= z /\ z < hi ==> memory s2 z = m0 z) ==> evs (tlog R W) evok (P:mach -> elog -> bool) s2 (elog_of t1)" { have g "evg lo hi m0 R W evok (P:mach -> elog -> bool) s2 (elog_of t1)" { apply ih >> assumption }; unfold_at g [evg_def]; assumption }
+            rewrite [ye]; apply g0; assumption } } } } } }
+  intro; exists "s"; split { apply reaches_rule1 } { apply all; assumption }
+qed
+
+theorem log_eq: !a b (P:elog -> bool). P a ==> a = b ==> P b
+proof intro; have e "a = b" { assumption }; have p "(P:elog -> bool) a" { assumption }; simp_at p [e]; assumption qed
+
+theorem at_all2: !(P:mach -> trace -> bool) (A:(num -> num) -> bool -> bool -> num -> (num -> num) -> bool) (J:mach -> trace -> bool).
+  (!k z c p h t. A k z c p h ==> J (Mach k z c p h) t ==> P (Mach k z c p h) t) ==> !s t. at s A /\ J s t ==> P s t
+proof
+  intro1; intro1; intro1; intro1
+  apply mach_induct; simp [at_def]; intro; apply h1 >> assumption
+qed
+
+theorem ro_app_eq: !a b. reads_only (eapp a b) <=> reads_only a /\ reads_only b
+proof apply elog_induct { intro; simp [eapp_def, reads_only_def] } { intro; simp [eapp_def, reads_only_def, h1]; auto } qed
+
+theorem gat_pre: !a b i. i < elen b ==> gat (eapp a b) i = gat b i
+proof
+  apply elog_induct
+  { intro; simp [eapp_def] }
+  { intro_as "k" "n" "c" "d"; intro
+    have ih "!b i. i < elen b ==> gat (eapp d b) i = gat b i" { assumption }
+    have la "elen (eapp d b) = elen d + elen b" { apply elen_app }
+    have l2 "i < elen (eapp d b)" { arith }
+    have g "gat (eapp d b) i = gat b i" { apply ih; assumption }
+    have l3 "i < elen d + elen b" { arith }
+    simp [eapp_def, gat_def, l2, g, la, l3] }
+qed
+
+theorem gat_new: !a b i. i < elen a ==> gat (eapp a b) (elen b + i) = gat a i
+proof
+  apply elog_induct
+  { intro; have a "i < elen Enil" { assumption }; simp_at a [elen_def]; arith }
+  { intro_as "k" "n" "c" "d"; intro
+    have ih "!b i. i < elen d ==> gat (eapp d b) (elen b + i) = gat d i" { assumption }
+    have la "elen (eapp d b) = elen d + elen b" { apply elen_app }
+    cases "i < elen d"
+    { have il "i < elen d" { assumption }
+      have g "gat (eapp d b) (elen b + i) = gat d i" { apply ih; assumption }
+      have l1 "elen b + i < elen (eapp d b)" { arith }
+      have l3 "elen b + i < elen d + elen b" { arith }
+      simp [eapp_def, gat_def, l1, il, g, la, l3] }
+    { have il "~(i < elen d)" { assumption }
+      have l1 "~(elen b + i < elen (eapp d b))" { intro; arith }
+      have e2 "i = elen d + DIFF i (elen d)" { apply diff_spec; arith }
+      have e1 "elen b + i = elen (eapp d b) + DIFF i (elen d)" { rewrite [la]; arith }
+      have d0 "DIFF (elen b + i) (elen d + elen b) = DIFF i (elen d)" { have e3 "elen b + i = elen d + elen b + DIFF i (elen d)" { arith }; rewrite [e3]; apply diff_cancel }
+      have l3 "~(elen b + i < elen d + elen b)" { intro; arith }
+      have l4 "~(elen d + elen b + DIFF i (elen d) < elen d + elen b)" { intro; arith }
+      have d5 "DIFF (elen d + elen b + DIFF i (elen d)) (elen d + elen b) = DIFF i (elen d)" { apply diff_cancel }
+      simp [eapp_def, gat_def, l3, il, d0]
+      simp [l4, d5] } }
+qed
+
+theorem gread_pre: !a b i. i < elen b ==> sq_at (gread (eapp a b)) i = sq_at (gread b) i
+proof
+  intro
+  have la "elen (eapp a b) = elen a + elen b" { apply elen_app }
+  have l2 "i < elen (eapp a b)" { arith }
+  have g "gat (eapp a b) i = gat b i" { apply gat_pre; assumption }
+  have l3 "i < elen a + elen b" { arith }
+  unfold [gread_def]; simp [l2, g, h1, la, l3]
+qed
+
+theorem gread_new: !a b i. i < elen a ==> sq_at (gread (eapp a b)) (elen b + i) = sq_at (gread a) i
+proof
+  intro
+  have la "elen (eapp a b) = elen a + elen b" { apply elen_app }
+  have l2 "elen b + i < elen (eapp a b)" { arith }
+  have g "gat (eapp a b) (elen b + i) = gat a i" { apply gat_new; assumption }
+  have l3 "elen b + i < elen a + elen b" { arith }
+  unfold [gread_def]; simp [l2, g, h1, la, l3]
+qed
+
+theorem at_all3: !(P:mach -> trace -> bool) (A:trace -> (num -> num) -> bool -> bool -> num -> (num -> num) -> bool).
+  (!t k z c p h. A t k z c p h ==> P (Mach k z c p h) t) ==> !s t. at s (A t) ==> P s t
+proof
+  intro1; intro1; intro1; apply mach_induct; simp [at_def]; intro; apply h1 >> assumption
+qed
+
+
+theorem gread_split: !a b j. sq_at (gread (eapp a b)) j = (if j < elen b then sq_at (gread b) j else sq_at (gread a) (DIFF j (elen b)))
+proof
+  intro
+  cases "j < elen b"
+  { have l "j < elen b" { assumption }; simp [l]; apply gread_pre; assumption }
+  { have l "~(j < elen b)" { assumption }; simp [l]
+    have e0 "j = elen b + DIFF j (elen b)" { apply diff_spec; arith }
+    have e "elen b + DIFF j (elen b) = j" { arith }
+    cases "DIFF j (elen b) < elen a"
+    { have g "sq_at (gread (eapp a b)) (elen b + DIFF j (elen b)) = sq_at (gread a) (DIFF j (elen b))" { apply gread_new; assumption }
+      simp_at g [e]; assumption }
+    { have n1 "~(DIFF j (elen b) < elen a)" { assumption }
+      have la "elen (eapp a b) = elen a + elen b" { apply elen_app }
+      have n2 "~(j < elen a + elen b)" { intro; arith }
+      unfold [gread_def]; simp [sq_at_of_if, la, n1, n2] } }
+qed

@@ -17,6 +17,18 @@ pub fn item(s: &mut Script, word: &str, p: &mut Parser) -> Res<()> {
             primrec(s, &name, &t)
         }
         "datatype" => {
+            let mut params = vec![];
+            if p.eat("(") {
+                loop {
+                    params.push(p.id()?);
+                    if !p.eat(",") {
+                        break;
+                    }
+                }
+                p.need(")")?;
+            } else if matches!(p.peek(), Some(crate::syntax::Tok::Id(v)) if v.starts_with('\'')) {
+                params.push(p.id()?);
+            }
             let name = p.id()?;
             p.need("=")?;
             let mut cons = vec![];
@@ -41,7 +53,7 @@ pub fn item(s: &mut Script, word: &str, p: &mut Parser) -> Res<()> {
                 }
             }
             p.need(";")?;
-            datatype(s, &name, &cons)
+            datatype(s, &name, &params, &cons)
         }
         other => Err(format!("line {}: unknown command {other}", p.line())),
     }
@@ -203,7 +215,22 @@ struct Shape {
     slot: Vec<usize>,
 }
 
-pub fn datatype(s: &mut Script, t: &str, cons: &[Con]) -> Res<()> {
+pub fn datatype(s: &mut Script, t: &str, params: &[String], cons: &[Con]) -> Res<()> {
+    let mut used = std::collections::BTreeSet::new();
+    for ty in cons.iter().flat_map(|c| c.args.iter().flatten()) {
+        ty.vars(&mut used);
+    }
+    let named: Vec<&str> = used.iter().map(|v| &**v).collect();
+    let given: Vec<&str> = params.iter().map(String::as_str).collect();
+    if named != given || params.iter().any(|v| !v.starts_with('\'') || v == "'r") {
+        return Err(format!("datatype {t}: the type variables {} must be the ones its constructors use, in order, and not 'r", given.join(", ")));
+    }
+    let tt = match params.len() {
+        0 => t.to_string(),
+        1 => format!("{} {t}", params[0]),
+        _ => format!("({}) {t}", params.join(", ")),
+    };
+    let tt = tt.as_str();
     let mut slots: Vec<String> = vec![];
     let mut places: Vec<Vec<usize>> = vec![];
     for c in cons {
@@ -245,7 +272,7 @@ pub fn datatype(s: &mut Script, t: &str, cons: &[Con]) -> Res<()> {
                     sh.plain.push(x.clone());
                 }
                 None => {
-                    sh.all.push_str(&format!(" ({x}:{t})"));
+                    sh.all.push_str(&format!(" ({x}:{tt})"));
                     sh.recs.push(x.clone());
                 }
             }
@@ -265,7 +292,7 @@ pub fn datatype(s: &mut Script, t: &str, cons: &[Con]) -> Res<()> {
     }
     let mut rules = vec![];
     for (sh, node) in shapes.iter().zip(&raw) {
-        let mut head = sh.all.replace(&format!(":{t})"), &format!(":{tree})"));
+        let mut head = sh.all.replace(&format!(":{tt})"), &format!(":{tree})"));
         if !head.is_empty() {
             head = format!("!{head}. ");
         }
@@ -281,6 +308,9 @@ pub fn datatype(s: &mut Script, t: &str, cons: &[Con]) -> Res<()> {
         witness = spec(&any, &witness)?;
     }
     let (a, b) = pel_hol::thm::define_type(t, &abs, &rep, &witness)?;
+    if pel_hol::term::type_arity(t) != Some(params.len()) {
+        return Err(format!("datatype {t}: the type variables do not match"));
+    }
     s.save(&format!("{t}_abs_rep"), &gen_free(&a)?, false)?;
     s.save(&format!("{t}_rep_abs"), &gen_free(&b)?, false)?;
     prove_text(
@@ -373,7 +403,7 @@ pub fn datatype(s: &mut Script, t: &str, cons: &[Con]) -> Res<()> {
         prove_text(s, &format!("{t}_{}_inj", c.name), &goal, &script, true)?;
     }
     induction(s, t, cons, &shapes, &raw, &bind, &call)?;
-    recursion(s, t, cons, &shapes, slots.len(), &label_ty, &call)
+    recursion(s, (t, tt), cons, &shapes, slots.len(), &label_ty, &call)
 }
 
 type Text<'a> = &'a dyn Fn(&Con, &Shape) -> String;
@@ -436,7 +466,7 @@ fn induction(
 
 fn recursion(
     s: &mut Script,
-    t: &str,
+    (t, tt): (&str, &str),
     cons: &[Con],
     shapes: &[Shape],
     slots: usize,
@@ -449,7 +479,7 @@ fn recursion(
     for (i, (c, sh)) in cons.iter().zip(shapes).enumerate() {
         let mut ty = String::new();
         for a in &c.args {
-            let a = a.as_ref().map_or(t.to_string(), show_type);
+            let a = a.as_ref().map_or(tt.to_string(), show_type);
             ty.push_str(&format!("({a}) -> "));
         }
         ty.push_str(&"'r -> ".repeat(sh.recs.len()));
@@ -491,7 +521,7 @@ fn recursion(
     let script = format!(
         "intro; use tree_rec \"@x:'r. T\" \
          \"\\(l:{label_ty}) (k:num -> {label_ty} tree) (r:num -> 'r). {body}\"\n\
-         exists \"\\(t:{t}). g ({rep} t)\"\n\
+         exists \"\\(t:{tt}). g ({rep} t)\"\n\
          conjs >> simp [{}, {t}_abs_rep]",
         reps.join(", ")
     );
@@ -515,10 +545,18 @@ fn replace_sub(t: &Term, from: &Term, to: &Term) -> Res<Term> {
 pub fn primrec(s: &mut Script, name: &str, t: &Term) -> Res<()> {
     let f = relation(name, t)?;
     let (from, result) = f.ty().dest_fun().ok_or("primrec needs a function")?;
-    let data = show_type(from);
+    let Type::App(data, args) = from else { return Err(format!("{} is not a datatype", show_type(from))) };
+    let mut map = vec![("'r".into(), result.clone())];
+    if let Some(Type::App(_, vars)) = pel_hol::term::const_type(&format!("rep_{data}")).as_ref().and_then(|t| t.dest_fun()).map(|t| t.0.clone()) {
+        for (v, a) in vars.iter().zip(args.iter()) {
+            if let Type::Var(v) = v {
+                map.push((v.clone(), a.clone()));
+            }
+        }
+    }
     let mut rec = match s.ctx.thms.get(&format!("{data}_rec")) {
-        Some(th) => Thm::inst_type(&[("'r".into(), result.clone())], th)?,
-        None => return Err(format!("{data} is not a datatype")),
+        Some(th) => Thm::inst_type(&map, th)?,
+        None => return Err(format!("{} is not a datatype", show_type(from))),
     };
     for clause in conjs(t) {
         let (vars, eq) = strip_all(&clause)?;

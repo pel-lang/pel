@@ -1,0 +1,14 @@
+pub fn back(s: &[u8], c: u8) -> (r: usize)
+    ensures r <= s.len()
+{
+    let mut i: usize = s.len();
+    while i > 0
+        invariant i <= s.len()
+    {
+        if s[i - 1] == c {
+            return i - 1;
+        }
+        i = i - 1;
+    }
+    return s.len();
+}

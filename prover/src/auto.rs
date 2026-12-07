@@ -20,6 +20,9 @@ pub struct Auto<'a> {
     pub budget: Cell<usize>,
     pub uses: std::cell::RefCell<Vec<(Term, usize)>>,
     pub seq: Option<[Thm; 3]>,
+    pub ext: Vec<(Thm, String)>,
+    pub cases: Vec<Thm>,
+    pub choice: Option<Thm>,
 }
 
 #[derive(Clone, Default)]
@@ -35,6 +38,8 @@ struct Branch {
     tried: Vec<(Term, usize)>,
     checked: usize,
     rounds: usize,
+    late: usize,
+    nonlinear: bool,
 }
 
 fn is_num(ty: &Type) -> bool {
@@ -70,6 +75,85 @@ fn same_seqs(all: &[Thm]) -> Res<Vec<Thm>> {
     Ok(rules.into_iter().map(|r| r.2).collect())
 }
 
+pub fn constants(t: &Term, out: &mut Vec<String>, types: &mut Vec<String>) {
+    fn heads(ty: &Type, out: &mut Vec<String>) {
+        if let Type::App(n, args) = ty {
+            if !out.iter().any(|o| o == n.as_ref()) {
+                out.push(n.to_string());
+            }
+            args.iter().for_each(|a| heads(a, out));
+        }
+    }
+    walk(t, &mut |u| match u.kind() {
+        Kind::Const(n) => {
+            if !out.iter().any(|o| o == n.as_ref()) {
+                out.push(n.to_string());
+                heads(u.ty(), types);
+            }
+        }
+        Kind::Var(_) => heads(u.ty(), types),
+        _ => {}
+    });
+}
+
+fn at_types(rule: &Thm, x: &Term) -> Res<Option<Thm>> {
+    let Some((v, _)) = open_quant("!", rule.concl()) else { return Ok(None) };
+    let mut types = vec![];
+    if !v.ty().matches(x.ty(), &mut types) {
+        return Ok(None);
+    }
+    Ok(Some(match types.is_empty() {
+        true => rule.clone(),
+        false => Thm::inst_type(&types, rule)?,
+    }))
+}
+
+pub fn unfolded(s: &Simp, ext: &[(Thm, String)], terms: &[Term]) -> Res<Vec<Thm>> {
+    if ext.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut seen: Vec<Term> = vec![];
+    for t in terms {
+        walk(t, &mut |u| {
+            let (head, args) = strip_app(u);
+            let spec = matches!(head.kind(), Kind::Const(n) if n.starts_with("spec_"));
+            if spec && !args.is_empty() && u.is_closed() && ext.iter().any(|(r, _)| fits(r, u)) && !seen.contains(u) {
+                seen.push(u.clone());
+            }
+        });
+    }
+    let mut out = vec![];
+    for u in seen {
+        let eq = s.conv(&u)?;
+        if rhs(&eq)? != u {
+            out.push(eq);
+        }
+    }
+    Ok(out)
+}
+
+fn fits(rule: &Thm, x: &Term) -> bool {
+    open_quant("!", rule.concl()).is_some_and(|(v, _)| v.ty().matches(x.ty(), &mut vec![]))
+}
+
+fn exchanged(t: &Term, from: &Term, eq: &Thm) -> Res<Thm> {
+    if t == from {
+        return Ok(eq.clone());
+    }
+    if !inside(from, t) {
+        return Thm::refl(t);
+    }
+    match t.kind() {
+        Kind::App(f, a) => Thm::comb(&exchanged(f, from, eq)?, &exchanged(a, from, eq)?),
+        Kind::Abs(hint, _) => {
+            let arg = t.ty().dest_fun().ok_or("bad abstraction")?.0;
+            let v = fresh(hint, arg)?;
+            Thm::abs(&v, &exchanged(&t.open(&v)?, from, eq)?)
+        }
+        _ => Thm::refl(t),
+    }
+}
+
 fn walk(t: &Term, f: &mut dyn FnMut(&Term)) {
     f(t);
     match t.kind() {
@@ -90,10 +174,10 @@ fn read(t: &Term) -> Option<(Term, Term)> {
     (usable && is_num(i.ty()) && is_num(t.ty())).then(|| (f.clone(), i.clone()))
 }
 
-fn named(t: &Term) -> Option<(Term, Term)> {
+fn named(t: &Term, points: &[(Thm, String)]) -> Option<(Term, Term)> {
     let Kind::App(f, i) = t.kind() else { return None };
     let (head, _) = strip_app(f);
-    let spec = matches!(head.kind(), Kind::Const(n) if n.starts_with("spec_"));
+    let spec = matches!(head.kind(), Kind::Const(n) if n.starts_with("spec_") || is_num(t.ty()) && points.iter().any(|(_, p)| p == n.as_ref()));
     (spec && f.is_closed() && i.is_closed() && is_num(i.ty())).then(|| (f.clone(), i.clone()))
 }
 
@@ -169,27 +253,37 @@ pub fn label_steps() -> u64 {
     std::env::var("PEL_LABEL_STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(120_000_000)
 }
 
-pub fn label_secs() -> u64 {
-    std::env::var("PEL_LABEL_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(180)
+pub fn label_secs() -> Option<u64> {
+    std::env::var("PEL_LABEL_SECS").ok().and_then(|v| v.parse().ok())
 }
 
 pub struct Limit(Option<std::time::Instant>, Option<u64>);
 
 pub fn limit(part: u64) -> Limit {
     let (old, steps) = (deadline(None), step_limit(None));
-    let own = std::time::Instant::now() + std::time::Duration::from_secs((label_secs() / part).max(2));
+    let own = label_secs().map(|s| std::time::Instant::now() + std::time::Duration::from_secs((s / part).max(2)));
     let mine = work().saturating_add(label_steps() / part);
     match part {
         1 => {
-            deadline(old.or(Some(own)));
+            deadline(old.or(own));
             step_limit(steps.or(Some(mine)));
         }
         _ => {
-            deadline(Some(old.map_or(own, |o| o.min(own))));
+            deadline(match (old, own) {
+                (Some(o), Some(w)) => Some(o.min(w)),
+                (o, w) => o.or(w),
+            });
             step_limit(Some(steps.map_or(mine, |s| s.min(mine))));
         }
     }
     Limit(old, steps)
+}
+
+pub fn share(part: u64) -> Limit {
+    let mine = work().saturating_add(label_steps() / part);
+    let steps = step_limit(None);
+    step_limit(Some(steps.map_or(mine, |s| s.min(mine))));
+    Limit(DEADLINE.with(|d| d.get()), steps)
 }
 
 impl Limit {
@@ -198,9 +292,22 @@ impl Limit {
         step_limit(self.1);
     }
 
+    pub fn outside<R>(&self, f: impl FnOnce() -> R) -> R {
+        let inner = (deadline(self.0), step_limit(self.1), LATE.with(|l| l.replace(false)));
+        let got = f();
+        deadline(inner.0);
+        step_limit(inner.1);
+        LATE.with(|l| l.set(inner.2 || l.get()));
+        got
+    }
+
     pub fn outer_open(&self) -> bool {
         self.0.map_or(true, |o| std::time::Instant::now() <= o) && self.1.map_or(true, |s| work() <= s)
     }
+}
+
+pub fn bounded() -> bool {
+    DEADLINE.with(|d| d.get().is_some()) || STEPS.with(|d| d.get().is_some())
 }
 
 pub fn deadline(at: Option<std::time::Instant>) -> Option<std::time::Instant> {
@@ -366,29 +473,77 @@ impl Auto<'_> {
                 return self.split(b, i);
             }
         }
-        if b.rounds < 4 && self.instantiate(&mut b)? {
-            b.rounds += 1;
-            return self.refute(b);
+        if b.rounds < 4 {
+            let found = self.instantiate(&mut b, 0)?;
+            b.late = b.alls.len();
+            if found {
+                b.rounds += 1;
+                return self.refute(b);
+            }
+        } else if b.rounds < 6 && b.late < b.alls.len() {
+            let from = b.late;
+            b.late = b.alls.len();
+            if self.instantiate(&mut b, from)? {
+                b.rounds += 1;
+                return self.refute(b);
+            }
         }
         if let Some((i, _)) = self.pick(&b)? {
             return self.split(b, i);
+        }
+        if let Some(c) = self.substitute(&b)? {
+            return self.refute(c);
+        }
+        if self.case_split(&mut b)? {
+            return self.refute(b);
+        }
+        if !b.nonlinear {
+            b.nonlinear = true;
+            let terms: Vec<&Term> = b.lits.iter().chain(&b.ors).map(|t| t.concl()).collect();
+            if !crate::nonlinear::products(&terms).is_empty() {
+                let found = crate::nonlinear::instances(None, &b.lits)?;
+                if !found.is_empty() {
+                    for th in found {
+                        b.todo.push(Thm::eq_mp(&self.nnf.conv(th.concl())?, &th)?);
+                    }
+                    return self.refute(b);
+                }
+            }
         }
         let shown: Vec<String> = b.lits.iter().map(|t| crate::syntax::show(t.concl())).collect();
         Err(format!("auto is stuck with\n    {}", shown.join("\n    ")))
     }
 
     fn seqs(&self, th: &Thm) -> Res<Vec<Thm>> {
-        let Some([len, at, ext]) = &self.seq else { return Ok(vec![]) };
         let c = th.concl();
+        let mut out = vec![];
+        let (pos, eq) = match dest_unary("~", c) {
+            Some(t) => (false, t),
+            None => (true, c.clone()),
+        };
+        if let Some((l, r)) = eq.dest_eq().filter(|(l, r)| l != r && l.is_closed() && r.is_closed()) {
+            for (rule, _) in &self.ext {
+                let Some(rule) = at_types(rule, l)? else { continue };
+                let iff = spec(r, &spec(l, &rule)?)?;
+                match pos {
+                    true => out.push(Thm::eq_mp(&iff, th)?),
+                    false => {
+                        let p = rhs(&iff)?;
+                        let back = Thm::eq_mp(&sym(&iff)?, &Thm::assume(&p)?)?;
+                        out.push(not_intro(&disch(&p, &mp(&not_elim(th)?, &back)?)?)?);
+                    }
+                }
+                break;
+            }
+        }
         fn seq(t: &Term) -> Option<(Term, Term)> {
             t.dest_eq().filter(|(l, r)| is_seq(l.ty()) && l != r).map(|(l, r)| (l.clone(), r.clone()))
         }
-        let mut out = vec![];
-        if let Some((l, r)) = seq(c) {
+        if let (Some([len, at, _]), Some((l, r))) = (&self.seq, seq(c)) {
             for rule in [len, at] {
                 out.push(mp(&spec(&r, &spec(&l, rule)?)?, th)?);
             }
-        } else if let Some((l, r)) = dest_unary("~", c).and_then(|t| seq(&t)) {
+        } else if let (Some([_, _, ext]), Some((l, r))) = (&self.seq, dest_unary("~", c).and_then(|t| seq(&t))) {
             let imp = spec(&r, &spec(&l, ext)?)?;
             let (a, _) = dest_binary("==>", imp.concl()).ok_or("sq_ext is not an implication")?;
             let f = mp(&not_elim(th)?, &mp(&imp, &Thm::assume(&a)?)?)?;
@@ -402,12 +557,107 @@ impl Auto<'_> {
         Ok(done)
     }
 
+    fn ctor(&self, t: &Term) -> bool {
+        let (head, _) = strip_app(t);
+        let Kind::Const(n) = head.kind() else { return false };
+        self.cases.iter().any(|c| {
+            let Some((_, body)) = open_quant("!", c.concl()) else { return false };
+            let mut parts = vec![];
+            disjuncts(&body, &mut parts);
+            parts.iter().any(|p| {
+                let mut p = p.clone();
+                while let Some((_, q)) = open_quant("?", &p) {
+                    p = q;
+                }
+                p.dest_eq().is_some_and(|(_, r)| matches!(strip_app(r).0.kind(), Kind::Const(m) if m == n))
+            })
+        })
+    }
+
+    fn substitute(&self, b: &Branch) -> Res<Option<Branch>> {
+        for (k, th) in b.lits.iter().enumerate() {
+            let Some((l, r)) = th.concl().dest_eq() else { continue };
+            let fixed = |x: &Term, n: &Term| matches!(x.kind(), Kind::Var(_)) && is_num(x.ty()) && arith::dest_numeral(n).is_some();
+            let (from, eq) = match (self.ctor(l), self.ctor(r)) {
+                _ if fixed(l, r) => (l.clone(), th.clone()),
+                _ if fixed(r, l) => (r.clone(), sym(th)?),
+                (false, true) => (l.clone(), th.clone()),
+                (true, false) => (r.clone(), sym(th)?),
+                _ => continue,
+            };
+            let others = || b.lits.iter().enumerate().filter(move |(j, _)| *j != k).map(|p| p.1).chain(&b.ors).chain(&b.alls);
+            if !from.is_closed() || b.made.contains(th.concl()) || !others().any(|o| inside(&from, o.concl())) {
+                continue;
+            }
+            let mut c = Branch { rounds: b.rounds, late: b.late, made: b.made.clone(), ..Branch::default() };
+            c.made.push(th.concl().clone());
+            for o in others() {
+                let o = Thm::eq_mp(&exchanged(o.concl(), &from, &eq)?, o)?;
+                let o = Thm::eq_mp(&self.prep.conv(o.concl())?, &o)?;
+                c.todo.push(Thm::eq_mp(&self.nnf.conv(o.concl())?, &o)?);
+            }
+            c.todo.push(th.clone());
+            return Ok(Some(c));
+        }
+        Ok(None)
+    }
+
+    fn case_split(&self, b: &mut Branch) -> Res<bool> {
+        if self.cases.is_empty() {
+            return Ok(false);
+        }
+        let mut found: Vec<Term> = vec![];
+        let mut conds: Vec<Term> = vec![];
+        for th in b.lits.iter().chain(&b.ors) {
+            walk(th.concl(), &mut |t| {
+                let (head, args) = strip_app(t);
+                if is_const(&head, "COND") && args.len() == 3 && t.is_closed() && !is_num(t.ty()) && *t.ty() != Type::bool() {
+                    conds.push(t.clone());
+                }
+                if matches!(head.kind(), Kind::Const(n) if n.ends_with("_case")) {
+                    found.extend(args.first().cloned());
+                } else if let Some((l, r)) = t.dest_eq() {
+                    found.push(l.clone());
+                    found.push(r.clone());
+                }
+            });
+        }
+        if let Some(rule) = &self.choice {
+            for t in conds {
+                let (_, args) = strip_app(&t);
+                let Some(th) = at_types(&spec(&args[0], rule)?, &args[1])? else { continue };
+                let th = spec(&args[2], &spec(&args[1], &th)?)?;
+                if !b.made.contains(th.concl()) {
+                    b.made.push(th.concl().clone());
+                    b.todo.push(Thm::eq_mp(&self.nnf.conv(th.concl())?, &th)?);
+                    return Ok(true);
+                }
+            }
+        }
+        for t in found {
+            if !t.is_closed() || self.ctor(&t) {
+                continue;
+            }
+            for rule in &self.cases {
+                let Some(rule) = at_types(rule, &t)? else { continue };
+                let th = spec(&t, &rule)?;
+                if b.made.contains(th.concl()) {
+                    break;
+                }
+                b.made.push(th.concl().clone());
+                b.todo.push(Thm::eq_mp(&self.nnf.conv(th.concl())?, &th)?);
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn each(&self, b: &Branch, x: &Term, n: u128, below: &Thm) -> Res<Thm> {
         let k = arith::mk_numeral(n - 1)?;
         let low = binary("<", x, &k)?;
         let high = unary("~", &low)?;
         let given = arith::prove(&Term::eq(x, &k)?, &[below.clone(), Thm::assume(&high)?])?;
-        let mut c = Branch { rounds: b.rounds, ..Branch::default() };
+        let mut c = Branch { rounds: b.rounds, late: b.late, ..Branch::default() };
         for th in b.lits.iter().chain(&b.ors).chain(&b.alls) {
             let th = Thm::eq_mp(&replaced(th.concl(), x, &given)?, th)?;
             c.todo.push(Thm::eq_mp(&self.prep.conv(th.concl())?, &th)?);
@@ -455,7 +705,7 @@ impl Auto<'_> {
         let mut reads: Vec<(Term, Term)> = vec![];
         for th in &b.lits {
             walk(th.concl(), &mut |t| {
-                if let Some(r) = read(t).or_else(|| named(t)).filter(|r| !reads.contains(r)) {
+                if let Some(r) = read(t).or_else(|| named(t, &self.ext)).filter(|r| !reads.contains(r)) {
                     reads.push(r);
                 }
             });
@@ -470,7 +720,8 @@ impl Auto<'_> {
                     && matches!(head.kind(), Kind::Const(n) if n.starts_with("spec_"))
                     || *t.ty() == Type::bool() && matches!(head.kind(), Kind::Var(..));
                 let wanted = wanted || matches!(head.kind(), Kind::Var(..)) && *t.ty() == Type::bool();
-                if wanted && args.len() > 1 && t.is_closed() && (is_num(t.ty()) || spec_bool) && !calls.contains(t) {
+                let pointwise = matches!(head.kind(), Kind::Const(n) if n.starts_with("spec_")) && self.ext.iter().map(|r| &r.0).chain(&self.cases).any(|r| fits(r, t));
+                if wanted && (args.len() > 1 || pointwise && !args.is_empty()) && t.is_closed() && (is_num(t.ty()) || spec_bool || pointwise) && !calls.contains(t) {
                     calls.push(t.clone());
                 }
             });
@@ -498,6 +749,8 @@ impl Auto<'_> {
                         Some(Thm::refl(a)?)
                     } else if is_num(a.ty()) {
                         arith::prove(&Term::eq(a, c)?, &b.lits).ok()
+                    } else if let Some(l) = b.lits.iter().find(|l| l.concl().dest_eq().is_some_and(|(x, y)| (x == a && y == c) || (x == c && y == a))) {
+                        Some(if l.concl().dest_eq().is_some_and(|(x, _)| x == a) { l.clone() } else { sym(l)? })
                     } else {
                         None
                     };
@@ -673,7 +926,7 @@ impl Auto<'_> {
         disj_cases(&th, &side(&x)?, &side(&y)?)
     }
 
-    fn instantiate(&self, b: &mut Branch) -> Res<bool> {
+    fn instantiate(&self, b: &mut Branch, from: usize) -> Res<bool> {
         let mut reads: Vec<(Term, Term)> = vec![];
         for th in b.lits.iter().chain(&b.ors) {
             walk(th.concl(), &mut |t| {
@@ -686,7 +939,7 @@ impl Auto<'_> {
         for th in b.lits.iter().chain(&b.ors) {
             walk(th.concl(), &mut |t| {
                 let (head, args) = strip_app(t);
-                let spec = matches!(head.kind(), Kind::Const(n) if n.starts_with("spec_"));
+                let spec = matches!(head.kind(), Kind::Const(n) if n.starts_with("spec_") || self.ext.iter().any(|(_, p)| p == n.as_ref()));
                 let var = matches!(head.kind(), Kind::Var(_)) && *t.ty() == Type::bool();
                 if (var || spec) && !args.is_empty() && args.iter().all(|a| a.is_closed()) && !apps.contains(&(head.clone(), args.clone())) {
                     apps.push((head.clone(), args));
@@ -694,7 +947,7 @@ impl Auto<'_> {
             });
         }
         let mut found = false;
-        for th in &b.alls {
+        for th in &b.alls[from..] {
             let Some((x, body)) = open_quant("!", th.concl()) else { continue };
             let mut heads: Vec<Term> = vec![];
             let mut patterns: Vec<(Term, Term)> = vec![];
@@ -746,7 +999,7 @@ impl Auto<'_> {
             });
             walk(&body, &mut |t| {
                 let (head, args) = strip_app(t);
-                let spec = matches!(head.kind(), Kind::Const(n) if n.starts_with("spec_"));
+                let spec = matches!(head.kind(), Kind::Const(n) if n.starts_with("spec_") || self.ext.iter().any(|(_, p)| p == n.as_ref()));
                 if !spec && (!matches!(head.kind(), Kind::Var(_)) || *t.ty() != Type::bool()) {
                     return;
                 }

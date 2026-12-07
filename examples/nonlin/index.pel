@@ -1,0 +1,6 @@
+pub fn index(row: usize, col: usize, width: usize, height: usize) -> (r: usize)
+    requires row < height, col < width, width * height <= 1000000
+    ensures r < width * height, r == row * width + col
+{
+    return row * width + col;
+}

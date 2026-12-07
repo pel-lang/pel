@@ -52,14 +52,6 @@ qed
 theorem frame_link: has frame_regs 30
 proof simp [frame_regs_def, has_def] qed
 
-theorem wsub_small: !a b s. a = s + b ==> a < WORD ==> WSUB a b = s
-proof
-  intro; unfold [WSUB_def]
-  have le "b <= WORD" { arith [arith_zero_le] }
-  note d diff_spec "WORD" "b"
-  apply arith_mod "a + DIFF WORD b" "WORD" "1" "s" { arith } { arith }
-qed
-
 theorem align_down: !s. MOD (s + 96) 16 = 0 ==> MOD s 16 = 0
 proof
   intro

@@ -47,10 +47,13 @@ fn run(args: Vec<String>) -> Result<(), String> {
         pel_prover::tactic::ways_open();
     }
     let mut s = Script::new()?;
+    let loading = std::time::Instant::now();
     for (path, text) in &libraries {
         library::load(&mut s, text).map_err(|e| format!("{path}: {e}"))?;
     }
+    pel_prover::stats::add("load libraries", loading.elapsed());
     let saved = after("--save").first().map(|p| p.to_string());
+    let (began, mut wrote, made) = (std::time::Instant::now(), 0, pel_hol::thm::made());
     let mut args = args.iter();
     while let Some(path) = args.next() {
         if path == "--export" {
@@ -69,6 +72,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
             }
             let size = pel_hol::trace::finish(out.as_ref(), &results)?;
             println!("wrote {out} ({size} bytes)");
+            wrote += size;
             pel_prover::tactic::sizes();
             continue;
         }
@@ -98,6 +102,8 @@ fn run(args: Vec<String>) -> Result<(), String> {
     if ways {
         pel_prover::tactic::ways_close();
     }
+    let files: Vec<&str> = after("--save").iter().map(|s| s.as_str()).collect();
+    pel_prover::stats::dump(&files.join(","), began.elapsed().as_secs_f64(), wrote, made);
     Ok(())
 }
 

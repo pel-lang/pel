@@ -1,0 +1,12 @@
+pub fn pick(n: u32) -> (c: Cmd)
+    ensures match c {
+        Move(a, b) => n > 0 && a == n && b == 1,
+        Stop => n == 0,
+        Wait(k) => false,
+    }
+{
+    if n == 0 {
+        return Cmd::Stop;
+    }
+    return Cmd::Move(n, 1);
+}

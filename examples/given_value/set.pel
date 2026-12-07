@@ -1,0 +1,3 @@
+pub fn set(p: &mut Pt, v: u64)
+    ensures p.x == v, p.y == old(p.y)
+= "set.code" by "set.proof";

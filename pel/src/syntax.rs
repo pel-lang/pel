@@ -94,6 +94,7 @@ pub struct EnumDef {
 pub struct TypeDef {
     pub line: u32,
     pub name: String,
+    pub params: Vec<String>,
     pub variants: Vec<(String, Vec<String>)>,
 }
 
@@ -106,6 +107,7 @@ pub struct SpecDef {
     pub measure: Option<Expr>,
     pub body: Expr,
     pub opaque: bool,
+    pub tparams: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -189,6 +191,7 @@ fn lex(src: &str) -> Res<Vec<(Tok, u32)>> {
 }
 
 thread_local! {
+    static TPARAMS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(vec![]) };
     static OWNER: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static LABELS: std::cell::RefCell<std::collections::HashMap<(String, &'static str, u32, usize), String>> = std::cell::RefCell::new(Default::default());
 }
@@ -200,6 +203,28 @@ pub fn label(f: &str, kind: &'static str, line: u32, index: usize) -> Option<Str
 fn set_label(kind: &'static str, line: u32, index: usize, name: String) {
     let f = OWNER.with(|o| o.borrow().clone());
     LABELS.with(|l| l.borrow_mut().insert((f, kind, line, index), name));
+}
+
+thread_local! {
+    static NESTED: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(vec![]) };
+}
+
+fn nested(e: &Expr, names: &[(String, String)]) -> Expr {
+    if names.is_empty() {
+        return e.clone();
+    }
+    let swap = |v: &str| -> Option<String> {
+        names.iter().find_map(|(x, path)| match v.strip_prefix(x.as_str()) {
+            Some("") => Some(path.clone()),
+            Some(rest) if rest.starts_with('.') => Some(format!("{path}{rest}")),
+            _ => None,
+        })
+    };
+    crate::lower::rebuild(e, &|x| match &x.kind {
+        ExprKind::Var(v) => swap(v).map(|n| Expr { line: x.line, kind: ExprKind::Var(n) }),
+        ExprKind::Old(v) => swap(v).map(|n| Expr { line: x.line, kind: ExprKind::Old(n) }),
+        _ => None,
+    })
 }
 
 struct Parser {
@@ -364,7 +389,7 @@ fn steady(e: &Expr, moved: &[(String, Option<Expr>, bool)]) -> bool {
     }
 }
 
-fn bounds(cond: &Expr, body: &[Stmt]) -> Vec<Expr> {
+pub(crate) fn bounds(cond: &Expr, body: &[Stmt]) -> Vec<Expr> {
     let mut moved = vec![];
     changed(body, false, &mut moved);
     let mut out = vec![];
@@ -390,9 +415,49 @@ fn bounds(cond: &Expr, body: &[Stmt]) -> Vec<Expr> {
     out
 }
 
+fn stride(e: &Expr, body: &[Stmt], op: &str) -> Option<i128> {
+    let mut all = vec![];
+    crate::alias::names(e, &mut all);
+    let mut moved = vec![];
+    changed(body, false, &mut moved);
+    let mut total = 0;
+    for v in all.iter().filter(|v| moved.iter().any(|m| &m.0 == *v)) {
+        let once = moved.iter().filter(|m| &m.0 == v).count() == 1;
+        let step = body.iter().find_map(|s| match &s.kind {
+            StmtKind::Assign(x, Expr { kind: ExprKind::Bin(o, a, b), .. }) if x == v && *o == op => match (&a.kind, &b.kind) {
+                (ExprKind::Var(y), ExprKind::Num(c)) if y == v && *c > 0 => Some(*c),
+                _ => None,
+            },
+            _ => None,
+        });
+        total += step.filter(|_| once)?;
+    }
+    Some(total)
+}
+
+fn slack(m: Expr, cond: &Expr, body: &[Stmt]) -> Expr {
+    let (up, down) = match &cond.kind {
+        ExprKind::Bin("<" | "<=", a, b) => (a, b),
+        ExprKind::Bin(">" | ">=", a, b) => (b, a),
+        _ => return m,
+    };
+    let k = match (stride(up, body, "+"), stride(down, body, "-")) {
+        (Some(x), Some(y)) if x + y > 1 => x + y - 1,
+        _ => return m,
+    };
+    let ExprKind::Bin("-", hi, lo) = m.kind else { return m };
+    let line = cond.line;
+    let more = Expr { line, kind: ExprKind::Bin("+", hi, Box::new(Expr { line, kind: ExprKind::Num(k) })) };
+    Expr { line, kind: ExprKind::Bin("-", Box::new(more), lo) }
+}
+
 fn countdown(cond: &Expr) -> Option<Expr> {
     let line = cond.line;
-    let bin = |op: &'static str, a: &Expr, b: &Expr| Expr { line, kind: ExprKind::Bin(op, Box::new(a.clone()), Box::new(b.clone())) };
+    let bare = |e: &Expr| match &e.kind {
+        ExprKind::Cast(x, _) => (**x).clone(),
+        _ => e.clone(),
+    };
+    let bin = |op: &'static str, a: &Expr, b: &Expr| Expr { line, kind: ExprKind::Bin(op, Box::new(bare(a)), Box::new(bare(b))) };
     let one = Expr { line, kind: ExprKind::Num(1) };
     match &cond.kind {
         ExprKind::Bin("<", a, b) => Some(bin("-", b, a)),
@@ -428,7 +493,7 @@ fn fill(body: &mut [Stmt], hints: &[Hint], count: &mut usize, used: &mut Vec<usi
                 }
                 if missing(measure) {
                     match countdown(cond) {
-                        Some(m) => *measure = m,
+                        Some(m) => *measure = slack(m, cond, inner),
                         None => return Err(format!("line {}: loop {} needs decreases, in the code or in the hints", s.line, count)),
                     }
                 }
@@ -514,8 +579,14 @@ pub fn with_hints(items: &mut [Item], hints: &[Hint]) -> Res<()> {
                 if std::env::var("PEL_SAFE_ASSERTS").is_ok() && !f.ghost {
                     bounded(body);
                 }
+                if !f.ghost {
+                    crate::flow::hoisted(body);
+                }
                 fill(body, hints, &mut count, &mut used)?;
+                crate::flow::measures(body);
                 crate::carry::standing(body, &[]);
+                crate::carry::frame(body, &[], false, &mut vec![]);
+                crate::carry::ranges(body, &mut vec![]);
             }
         }
     }
@@ -532,15 +603,18 @@ thread_local! {
 
 pub fn share(src: &str) -> Res<()> {
     let mut p = Parser { toks: lex(src)?, pos: 0, imports: vec![], structs: vec![], consts: vec![] };
-    while *p.peek() != Tok::End {
-        if p.at("struct") {
-            p.record()?;
-        } else if p.at("const") {
-            p.constant()?;
-        } else {
-            p.item()?;
+    crate::poly::lenient(|| {
+        while *p.peek() != Tok::End {
+            if p.at("struct") {
+                p.record()?;
+            } else if p.at("const") {
+                p.constant()?;
+            } else {
+                p.item()?;
+            }
         }
-    }
+        Ok::<(), String>(())
+    })?;
     CONSTS.with(|s| {
         let mut all = s.borrow_mut();
         for d in &p.consts {
@@ -595,7 +669,10 @@ pub fn parse(src: &str) -> Res<Vec<Item>> {
             items.push(p.item()?);
         }
     }
-    crate::flat::flatten(crate::flat::unit(crate::tags::lower(crate::alias::lower(items)?)?), &p.structs)
+    crate::flow::desugar(&mut items)?;
+    let items = crate::alias::lower(items)?;
+    crate::value::keep(&items, &p.structs);
+    crate::flat::flatten(crate::flat::unit(crate::tags::lower(items)?), &p.structs)
 }
 
 impl Parser {
@@ -718,6 +795,7 @@ impl Parser {
         let line = self.line();
         self.need("struct")?;
         let name = self.name()?;
+        self.life_arg()?;
         self.need("{")?;
         let fields = self.list("}", Self::param)?;
         self.coded(line, fields.iter().map(|f| &f.1), &format!("a field of the struct {name}"))?;
@@ -780,8 +858,15 @@ impl Parser {
     }
 
     fn full_type(&mut self) -> Res<Type> {
+        if self.at("fn") {
+            return Ok(Type::Name(self.fn_type()?, None));
+        }
         if !self.eat("&") {
-            return Ok(Type::Name(self.scalar()?, self.life_arg()?));
+            let name = self.scalar()?;
+            if self.generic_next() || TPARAMS.with(|t| t.borrow().contains(&name)) {
+                return Ok(Type::Name(self.generic(name)?, None));
+            }
+            return Ok(Type::Name(name, self.life_arg()?));
         }
         let life = self.life();
         let unique = self.eat("mut");
@@ -791,6 +876,7 @@ impl Parser {
             if !self.structs.iter().any(|d| d.0 == name) {
                 return Err(format!("line {line}: a reference needs a slice or a struct, and {name} is not a struct"));
             }
+            self.life_arg()?;
             return Ok(Type::Slice(unique, format!("&{name}"), life));
         }
         self.need("[")?;
@@ -880,18 +966,28 @@ impl Parser {
                 if ["nat", "int", "u8", "u16", "u32", "u64", "usize"].contains(&name.as_str()) || self.structs.iter().any(|d| d.0 == name) {
                     return Err(format!("line {line}: the name {name} is already a type, so it cannot name a spec type"));
                 }
+                let params = self.type_params()?;
                 self.need("{")?;
                 let variants = self.list("}", |p| {
                     let name = p.name()?;
                     let fields = if p.eat("(") { p.list(")", Self::field)? } else { vec![] };
                     Ok((name, fields))
                 })?;
-                let def = TypeDef { line, name, variants };
+                TPARAMS.with(|t| t.borrow_mut().clear());
+                let params: Vec<String> = params.iter().map(|p| format!("'{p}")).collect();
+                let whole = format!("{name}<{}>", params.join(","));
+                let variants = variants
+                    .into_iter()
+                    .map(|(v, fields)| (v, fields.into_iter().map(|f| if f == whole && !params.is_empty() { name.clone() } else { f }).collect()))
+                    .collect();
+                let def = TypeDef { line, name, params, variants };
+                crate::poly::type_item(&def)?;
                 crate::spectype::declare(&def);
                 return Ok(Item::Type(def));
             }
             self.need("fn")?;
             let name = self.name()?;
+            let tparams = self.type_params()?;
             self.need("(")?;
             let params = self.list(")", Self::param)?;
             self.need("->")?;
@@ -901,7 +997,8 @@ impl Parser {
             self.need("{")?;
             let body = self.expr()?;
             self.need("}")?;
-            return Ok(Item::Spec(SpecDef { line, name, params, result, measure, body, opaque }));
+            TPARAMS.with(|t| t.borrow_mut().clear());
+            return Ok(Item::Spec(crate::poly::spec_item(SpecDef { line, name, params, result, measure, body, opaque, tparams })?));
         }
         let public = self.eat("pub");
         let trusted = self.eat("trust");
@@ -909,7 +1006,10 @@ impl Parser {
         self.need("fn")?;
         let name = self.name()?;
         OWNER.with(|o| *o.borrow_mut() = name.clone());
-        if self.eat("<") {
+        TPARAMS.with(|t| t.borrow_mut().clear());
+        if ghost && self.generic_next() {
+            self.type_params()?;
+        } else if self.eat("<") {
             self.list(">", |p| p.life().map_or_else(|| p.fail("a lifetime"), Ok))?;
         }
         self.need("(")?;
@@ -953,6 +1053,13 @@ impl Parser {
                 ensures.extend(more);
             } else if self.eat("decreases") {
                 measure = Some(self.expr()?);
+                self.eat(",");
+            } else if ghost && self.at("by") {
+                self.next();
+                self.need("induction")?;
+                self.need("(")?;
+                measure = Some(self.expr()?);
+                self.need(")")?;
                 self.eat(",");
             } else if self.at("reads") {
                 self.next();
@@ -1037,7 +1144,8 @@ impl Parser {
         } else {
             Some(self.block()?)
         };
-        Ok(Item::Fn(FnDef {
+        TPARAMS.with(|t| t.borrow_mut().clear());
+        crate::poly::fn_item(FnDef {
             line,
             name,
             public,
@@ -1057,7 +1165,8 @@ impl Parser {
             stack,
             body,
             names,
-        }))
+        })
+        .map(Item::Fn)
     }
 
     fn block(&mut self) -> Res<Vec<Stmt>> {
@@ -1076,13 +1185,65 @@ impl Parser {
         }
     }
 
+    fn generic_next(&self) -> bool {
+        self.at("<") && !matches!(self.toks.get(self.pos + 1).map(|t| &t.0), Some(Tok::Life(_)))
+    }
+
+    fn generic(&mut self, name: String) -> Res<String> {
+        if TPARAMS.with(|t| t.borrow().contains(&name)) {
+            return Ok(format!("'{name}"));
+        }
+        if !self.eat("<") {
+            return Ok(name);
+        }
+        let mut args = vec![];
+        loop {
+            args.push(self.field()?);
+            if self.eat(",") {
+                continue;
+            }
+            if self.at(">>") {
+                self.toks[self.pos].0 = Tok::Sym(">");
+                break;
+            }
+            self.need(">")?;
+            break;
+        }
+        Ok(format!("{name}<{}>", args.join(",")))
+    }
+
+    fn fn_type(&mut self) -> Res<String> {
+        self.need("fn")?;
+        self.need("(")?;
+        let args = self.list(")", Self::field)?;
+        self.need("->")?;
+        let result = self.field()?;
+        Ok(format!("fn({})->{result}", args.join(",")))
+    }
+
+    fn type_params(&mut self) -> Res<Vec<String>> {
+        let line = self.line();
+        let names = if self.eat("<") { self.list(">", Self::name)? } else { vec![] };
+        for (i, n) in names.iter().enumerate() {
+            if !n.starts_with(|c: char| c.is_ascii_uppercase()) || names[..i].contains(n) {
+                return Err(format!("line {line}: a type parameter is a name that starts with a capital letter, given once, and {n} is not"));
+            }
+        }
+        TPARAMS.with(|t| *t.borrow_mut() = names.clone());
+        Ok(names)
+    }
+
     fn field(&mut self) -> Res<String> {
         let line = self.line();
         if self.at("&") {
             return Err(format!("line {line}: a slice as a value is written [u8], without &"));
         }
+        if self.at("fn") {
+            return self.fn_type();
+        }
         if !self.eat("[") {
-            return self.scalar();
+            let name = self.scalar()?;
+            return self.generic(name);
         }
         let elem = self.scalar()?;
         self.need("]")?;
@@ -1099,7 +1260,29 @@ impl Parser {
             of = std::mem::replace(&mut variant, self.name()?);
         }
         let binds = if self.eat("(") {
-            self.list(")", |p| if p.eat("_") { Ok("_".into()) } else { p.name() })?
+            self.list(")", |p| {
+                if p.eat("_") {
+                    return Ok("_".into());
+                }
+                let name = p.name()?;
+                if !p.at("{") || !p.structs.iter().any(|d| d.0 == name) {
+                    return Ok(name);
+                }
+                p.next();
+                let fresh = format!("pel__s{}", NESTED.with(|n| n.borrow().len()) + p.pos);
+                let fields = p.list("}", |q| {
+                    if q.eat("..") {
+                        return Ok(None);
+                    }
+                    let f = q.name()?;
+                    let to = if q.eat(":") { q.name()? } else { f.clone() };
+                    Ok(Some((to, f)))
+                })?;
+                for (to, f) in fields.into_iter().flatten() {
+                    NESTED.with(|n| n.borrow_mut().push((to, format!("{fresh}.{f}"))));
+                }
+                Ok(fresh)
+            })?
         } else {
             vec![]
         };
@@ -1180,7 +1363,16 @@ impl Parser {
             self.need("{")?;
             let mut arms = vec![];
             while !self.eat("}") {
-                arms.push((self.pattern()?, self.block()?));
+                NESTED.with(|n| n.borrow_mut().clear());
+                let line = self.line();
+                let pat = self.pattern()?;
+                let names = NESTED.with(|n| std::mem::take(&mut *n.borrow_mut()));
+                let mut body: Vec<Stmt> = names
+                    .iter()
+                    .map(|(x, path)| Stmt { line, kind: StmtKind::Let(false, x.clone(), None, Expr { line, kind: ExprKind::Var(path.clone()) }) })
+                    .collect();
+                body.extend(self.block()?);
+                arms.push((pat, body));
                 self.eat(",");
             }
             return Ok(StmtKind::Match(e, arms));
@@ -1196,6 +1388,9 @@ impl Parser {
         if self.eat("break") {
             self.need(";")?;
             return Ok(StmtKind::Break);
+        }
+        if let Some(kind) = self.flow()? {
+            return Ok(kind);
         }
         if self.eat("assert") {
             let at = self.toks[self.pos - 1].1;
@@ -1235,6 +1430,14 @@ impl Parser {
         if universal || self.at("exists") {
             self.next();
             let x = self.name()?;
+            if self.eat(":") {
+                let ty = self.field()?;
+                self.need(":")?;
+                let body = self.expr()?;
+                let mark = Expr { line, kind: ExprKind::Call(format!("#ty:{ty}"), vec![]) };
+                let kind = ExprKind::Quant(universal, x, Box::new(mark), Box::new(Expr { line, kind: ExprKind::Num(0) }), Box::new(body));
+                return Ok(Expr { line, kind });
+            }
             self.need("in")?;
             let lo = self.binary(3)?;
             self.need("..")?;
@@ -1308,6 +1511,9 @@ impl Parser {
         if self.eat("-") {
             return Ok(Expr { line, kind: ExprKind::Neg(Box::new(self.unary()?)) });
         }
+        if self.eat("*") {
+            return self.unary();
+        }
         let mut e = self.primary()?;
         loop {
             if self.eat("[") {
@@ -1326,7 +1532,14 @@ impl Parser {
                 e = Expr { line, kind: ExprKind::Index(Box::new(e), Box::new(i)) };
             } else if self.eat(".") {
                 let made = [("push", "#push"), ("concat", "#cat")].into_iter().find(|m| self.method(m.0));
-                if self.eat("len") {
+                let named = crate::poly::METHODS.iter().find(|m| self.method(m));
+                if let Some(m) = named {
+                    self.next();
+                    self.need("(")?;
+                    let mut args = vec![e];
+                    args.extend(self.list(")", Self::expr)?);
+                    e = Expr { line, kind: ExprKind::Call(format!("#m.{m}"), args) };
+                } else if self.eat("len") {
                     self.need("(")?;
                     self.need(")")?;
                     e = Expr { line, kind: ExprKind::Len(Box::new(e)) };
@@ -1372,9 +1585,17 @@ impl Parser {
         } else if self.eat("[") {
             self.need("]")?;
             ExprKind::Call("#nil".into(), vec![])
+        } else if self.eat("|") {
+            let mut args = self.list("|", |p| Ok(Expr { line: p.line(), kind: ExprKind::Var(p.name()?) }))?;
+            args.push(self.expr()?);
+            ExprKind::Call("#lam".into(), args)
         } else if self.eat("&") {
-            self.eat("mut");
+            let unique = self.eat("mut");
             let x = self.dotted()?;
+            if !self.at("[") {
+                REFS.with(|r| r.borrow_mut().push((line, x.clone(), unique)));
+                return Ok(Expr { line, kind: ExprKind::Var(x) });
+            }
             self.need("[")?;
             let lo = self.binary(3)?;
             self.need("..")?;
@@ -1383,6 +1604,7 @@ impl Parser {
             ExprKind::Part(x, Box::new(lo), Box::new(hi))
         } else if self.eat("old") {
             self.need("(")?;
+            self.eat("*");
             let x = self.dotted()?;
             self.need(")")?;
             ExprKind::Old(x)
@@ -1404,7 +1626,13 @@ impl Parser {
         } else if self.eat("match") {
             let e = self.expr()?;
             self.need("{")?;
-            let arms = self.list("}", |p| Ok((p.pattern()?, p.expr()?)))?;
+            let arms = self.list("}", |p| {
+                NESTED.with(|n| n.borrow_mut().clear());
+                let pat = p.pattern()?;
+                let names = NESTED.with(|n| std::mem::take(&mut *n.borrow_mut()));
+                let body = p.expr()?;
+                Ok((pat, nested(&body, &names)))
+            })?;
             ExprKind::Match(Box::new(e), arms)
         } else {
             let name = self.path()?;
@@ -1441,4 +1669,63 @@ impl Parser {
         };
         Ok(Expr { line, kind })
     }
+}
+
+impl Parser {
+    fn flow(&mut self) -> Res<Option<StmtKind>> {
+        let after = self.toks.get(self.pos + 1).map(|t| t.0.clone());
+        let word = |t: &Option<Tok>, w: &str| matches!(t, Some(Tok::Id(s)) if s == w) || matches!(t, Some(Tok::Sym(s)) if *s == w);
+        if self.at("continue") && word(&after, ";") {
+            self.next();
+            self.next();
+            return Ok(Some(StmtKind::Call("#continue".into(), vec![])));
+        }
+        let looping = self.at("loop") && ["{", "invariant", "decreases"].iter().any(|w| word(&after, w));
+        let counting = self.at("for") && matches!(after, Some(Tok::Id(_))) && matches!(self.toks.get(self.pos + 2).map(|t| &t.0), Some(Tok::Id(s)) if s == "in");
+        if !looping && !counting {
+            return Ok(None);
+        }
+        let at = self.line();
+        self.next();
+        let mut range = None;
+        if counting {
+            let x = self.name()?;
+            self.need("in")?;
+            let lo = self.binary(3)?;
+            self.need("..")?;
+            let hi = self.binary(3)?;
+            range = Some((x, lo, hi));
+        }
+        let mut invs = vec![];
+        while self.eat("invariant") {
+            let more = self.named("invariant", at, invs.len())?;
+            invs.extend(more);
+        }
+        let line = self.line();
+        let m = match self.eat("decreases") {
+            true => {
+                let m = self.expr()?;
+                self.eat(",");
+                m
+            }
+            false => Expr { line, kind: ExprKind::Num(-1) },
+        };
+        let body = self.block()?;
+        let Some((x, lo, hi)) = range else {
+            return Ok(Some(StmtKind::While(Expr { line: at, kind: ExprKind::Bool(true) }, invs, m, body)));
+        };
+        let i = Expr { line: at, kind: ExprKind::Var(x.clone()) };
+        let cond = Expr { line: at, kind: ExprKind::Bin("<", Box::new(i.clone()), Box::new(hi.clone())) };
+        let inner = Stmt { line: at, kind: StmtKind::While(cond, invs, m, body) };
+        let mark = Expr { line: at, kind: ExprKind::Call("#for".into(), vec![i, lo, hi]) };
+        Ok(Some(StmtKind::If(mark, vec![inner], vec![])))
+    }
+}
+
+thread_local! {
+    static REFS: std::cell::RefCell<Vec<(u32, String, bool)>> = const { std::cell::RefCell::new(vec![]) };
+}
+
+pub(crate) fn written_ref(line: u32, x: &str) -> Option<bool> {
+    REFS.with(|r| r.borrow().iter().rev().find(|(l, y, _)| *l == line && y == x).map(|t| t.2))
 }

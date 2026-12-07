@@ -30,6 +30,8 @@ enum Found {
     Many(String, String, Option<usize>),
     Column(String, String, usize),
     Sub(String, String, usize, String, bool),
+    Packed(String, String, usize, String),
+    Bits(String, String, usize),
 }
 
 struct Flat<'a> {
@@ -40,6 +42,12 @@ struct Flat<'a> {
     returns: HashMap<String, String>,
     ret: std::cell::RefCell<Option<(String, String)>>,
     logic: std::cell::Cell<bool>,
+    alias: std::cell::RefCell<HashMap<String, String>>,
+    temps: std::cell::Cell<usize>,
+}
+
+fn is_seq(t: &Type) -> bool {
+    matches!(t, Type::Slice(_, e, _) if !e.starts_with('&') && !e.starts_with('['))
 }
 
 fn zero(line: u32) -> StmtKind {
@@ -85,7 +93,7 @@ pub fn flatten(items: Vec<Item>, structs: &Structs) -> Res<Vec<Item>> {
     if structs.is_empty() {
         return Ok(items);
     }
-    let mut flat = Flat { structs, shapes: HashMap::new(), muts: HashMap::new(), memory: Default::default(), returns: HashMap::new(), ret: Default::default(), logic: Default::default() };
+    let mut flat = Flat { structs, shapes: HashMap::new(), muts: HashMap::new(), memory: Default::default(), returns: HashMap::new(), ret: Default::default(), logic: Default::default(), alias: Default::default(), temps: Default::default() };
     for item in &items {
         let Item::Fn(f) = item else { continue };
         let Some((_, Type::Name(t, _))) = &f.result else { continue };
@@ -138,10 +146,158 @@ impl Flat<'_> {
     fn flat(&self, s: &str) -> Vec<(String, Type)> {
         let mut out = vec![];
         for (f, t) in self.fields(s) {
+            if is_seq(t) {
+                continue;
+            }
             match self.named(t).filter(|n| !n.starts_with('&') && !n.starts_with('[')) {
                 Some(inner) => out.extend(self.flat(&inner).into_iter().map(|(g, u)| (format!("{f}.{g}"), u))),
                 None => out.push((f.clone(), t.clone())),
             }
+        }
+        out
+    }
+
+    fn order(&self, s: &str) -> Vec<(String, bool)> {
+        let mut out = vec![];
+        for (f, t) in self.fields(s) {
+            match self.named(t).filter(|n| !n.starts_with('&') && !n.starts_with('[')) {
+                Some(inner) => out.extend(self.order(&inner).into_iter().map(|(g, b)| (format!("{f}.{g}"), b))),
+                None => out.push((f.clone(), is_seq(t))),
+            }
+        }
+        out
+    }
+
+    fn seqs(&self, s: &str) -> Vec<String> {
+        self.order(s).into_iter().filter(|o| o.1).map(|o| o.0).collect()
+    }
+
+    fn seq_type(&self, s: &str, path: &str) -> Option<Type> {
+        let (head, rest) = match path.split_once('.') {
+            Some((h, r)) => (h, Some(r)),
+            None => (path, None),
+        };
+        let (_, t) = self.fields(s).iter().find(|(g, _)| g == head)?;
+        match rest {
+            None => Some(t.clone()).filter(is_seq),
+            Some(r) => self.seq_type(&self.named(t)?, r),
+        }
+    }
+
+    fn seqname(&self, base: &str, path: &str) -> String {
+        let n = format!("{base}_{}", path.replace('.', "_"));
+        self.alias.borrow().get(&n).cloned().unwrap_or(n)
+    }
+
+    pub fn packed(&self, s: &str) -> Option<Vec<(u32, u32)>> {
+        if !self.seqs(s).is_empty() {
+            return None;
+        }
+        let mut out = vec![];
+        let mut at = 0u32;
+        for j in 0..self.flat(s).len() {
+            let bits = match self.small(s, j) {
+                Some((_, l)) => (128 - (l - 1).leading_zeros()).max(1),
+                None => 64,
+            };
+            out.push((at, bits));
+            at += bits;
+        }
+        (at <= 64 && !out.is_empty()).then_some(out)
+    }
+
+    fn unpack(&self, s: &str, t: Expr, j: usize) -> Expr {
+        let line = t.line;
+        let Some(bits) = self.packed(s) else { return t };
+        let (o, b) = bits[j];
+        let num = |n: i128| Box::new(Expr { line, kind: ExprKind::Num(n) });
+        let mut e = t;
+        if o > 0 {
+            e = Expr { line, kind: ExprKind::Bin("/", Box::new(e), num(1i128 << o)) };
+        }
+        if j + 1 < bits.len() {
+            e = Expr { line, kind: ExprKind::Bin("%", Box::new(e), num(1i128 << b)) };
+        }
+        self.read(s, j, e)
+    }
+
+    fn pack(&self, s: &str, list: Vec<Expr>, line: u32, out: &mut Vec<Stmt>) -> Expr {
+        let bits = self.packed(s).unwrap_or_default();
+        let num = |n: i128| Box::new(Expr { line, kind: ExprKind::Num(n) });
+        let mut acc: Option<Expr> = None;
+        for (j, value) in list.into_iter().enumerate() {
+            let value = match (self.small(s, j), value.kind) {
+                (Some((t, _)), ExprKind::Bool(b)) if t == "bool" => Expr { line, kind: ExprKind::Num(b as i128) },
+                (Some((t, _)), kind) if t == "bool" => {
+                    let k = self.temps.replace(self.temps.get() + 1);
+                    let name = format!("pel__b{k}");
+                    out.push(Stmt { line, kind: StmtKind::Let(true, name.clone(), Some("u64".into()), *num(0)) });
+                    let set = Stmt { line, kind: StmtKind::Assign(name.clone(), *num(1)) };
+                    out.push(Stmt { line, kind: StmtKind::If(Expr { line, kind }, vec![set], vec![]) });
+                    Expr { line, kind: ExprKind::Var(name) }
+                }
+                (_, kind) => self.write(s, j, Expr { line, kind }),
+            };
+            let (o, _) = bits[j];
+            let term = match o {
+                0 => value,
+                _ => Expr { line, kind: ExprKind::Bin("*", Box::new(value), num(1i128 << o)) },
+            };
+            acc = Some(match acc {
+                None => term,
+                Some(a) => Expr { line, kind: ExprKind::Bin("+", Box::new(a), Box::new(term)) },
+            });
+        }
+        acc.unwrap_or(*num(0))
+    }
+
+    fn aliased(&self, n: String) -> String {
+        self.alias.borrow().get(&n).cloned().unwrap_or(n)
+    }
+
+    fn bind(&self, name: String, value: &Expr, line: u32) -> Res<()> {
+        let ExprKind::Var(v) = &value.kind else {
+            return Err(format!("line {line}: the slice field {} needs the name of a slice", shown(&name)));
+        };
+        if v.contains('.') {
+            return Err(format!("line {line}: the slice field {} needs the name of a slice", shown(&name)));
+        }
+        self.alias.borrow_mut().insert(name, v.clone());
+        Ok(())
+    }
+
+    fn mixed(&self, s: &str, base: &str, prefix: &str, old: bool, read: &dyn Fn(usize) -> Expr, line: u32) -> Vec<Expr> {
+        let mut out = vec![];
+        let mut j = 0;
+        for (p, seq) in self.order(s) {
+            if seq {
+                let path = if prefix.is_empty() { p } else { format!("{prefix}.{p}") };
+                let n = self.seqname(base, &path);
+                out.push(Expr { line, kind: if old { ExprKind::Old(n) } else { ExprKind::Var(n) } });
+            } else {
+                out.push(read(j));
+                j += 1;
+            }
+        }
+        out
+    }
+
+    fn equal(&self, s: &str, a: Vec<Expr>, b: Vec<Expr>, line: u32) -> Expr {
+        let and = |x: Expr, y: Expr| Expr { line, kind: ExprKind::Bin("&&", Box::new(x), Box::new(y)) };
+        let eq = |x: &Expr, y: &Expr| Expr { line, kind: ExprKind::Bin("==", Box::new(x.clone()), Box::new(y.clone())) };
+        let pairs: Vec<Expr> = a.iter().zip(&b).map(|(x, y)| eq(x, y)).collect();
+        let Some(arity) = crate::tags::arities(s) else {
+            return pairs.into_iter().reduce(and).unwrap_or(Expr { line, kind: ExprKind::Bool(true) });
+        };
+        let slot = |p: &str| p.split('.').next().and_then(|h| h.strip_prefix("pel__p")).and_then(|n| n.parse::<usize>().ok());
+        let leaves: Vec<Option<usize>> = self.order(s).iter().map(|(p, _)| slot(p)).collect();
+        let tag = leaves.iter().position(|l| l.is_none()).unwrap_or(0);
+        let mut out = pairs[tag].clone();
+        for (v, k) in arity.iter().enumerate() {
+            let used: Vec<Expr> = leaves.iter().enumerate().filter(|(_, l)| l.is_some_and(|j| j < *k)).map(|(i, _)| pairs[i].clone()).collect();
+            let Some(same) = used.into_iter().reduce(and) else { continue };
+            let other = Expr { line, kind: ExprKind::Bin("!=", Box::new(a[tag].clone()), Box::new(Expr { line, kind: ExprKind::Num(v as i128) })) };
+            out = and(out, Expr { line, kind: ExprKind::Bin("||", Box::new(other), Box::new(same)) });
         }
         out
     }
@@ -157,6 +313,12 @@ impl Flat<'_> {
     }
 
     fn place(&self, base: &str, s: &str, path: &str, column: bool, line: u32) -> Res<Found> {
+        if self.seqs(s).iter().any(|g| g == path) {
+            if column {
+                return Err(format!("line {line}: {s} has a slice field, so a slice of {s} is not supported"));
+            }
+            return Ok(Found::Plain(self.seqname(base, path)));
+        }
         if let Some(i) = self.flat(s).iter().position(|(g, _)| g == path) {
             return Ok(match column {
                 true => Found::Column(base.to_string(), s.to_string(), i),
@@ -442,7 +604,13 @@ impl Flat<'_> {
             match self.named(&t) {
                 Some(s) if s.starts_with('&') => {
                     let Type::Slice(unique, _, life) = t else { continue };
-                    out.push((x.clone(), Type::Slice(unique, "u64".into(), life)));
+                    out.push((x.clone(), Type::Slice(unique, "u64".into(), life.clone())));
+                    for p in self.seqs(&s[1..]) {
+                        let Some(Type::Slice(fu, e, _)) = self.seq_type(&s[1..], &p) else { continue };
+                        let name = format!("{x}_{}", p.replace('.', "_"));
+                        SHOWN.with(|m| m.borrow_mut().insert(name.clone(), format!("{x}.{p}")));
+                        out.push((name, Type::Slice(unique && fu, e, life.clone())));
+                    }
                     env.insert(x, s);
                 }
                 Some(s) if s.starts_with('[') => {
@@ -462,6 +630,7 @@ impl Flat<'_> {
     }
 
     fn function(&self, f: FnDef) -> Res<FnDef> {
+        self.alias.borrow_mut().clear();
         let mut env = Env::new();
         let mut f = f;
         let mut ret = None;
@@ -470,11 +639,17 @@ impl Flat<'_> {
                 if s.starts_with('&') {
                     return Err(format!("line {}: a function cannot return a reference to a struct", f.line));
                 }
+                if !self.seqs(&s).is_empty() {
+                    return Err(format!("line {}: a struct with a slice field cannot be a result yet", f.line));
+                }
                 self.words(&s, f.line)?;
                 ret = Some((x.clone(), s.clone()));
             }
         }
-        if let Some((x, s)) = &ret {
+        let packed = ret.as_ref().filter(|(_, s)| self.packed(s).is_some()).cloned();
+        if let Some((x, _)) = &packed {
+            f.result = Some((x.clone(), Type::Name("u64".into(), None)));
+        } else if let Some((x, s)) = &ret {
             f.params.push((x.clone(), Type::Slice(true, format!("&{s}"), None)));
             f.result = Some(("pel__r".to_string(), Type::Name("u64".into(), None)));
         }
@@ -492,6 +667,9 @@ impl Flat<'_> {
         let mut sizes = vec![];
         for (x, t) in &f.params {
             if let Some(s) = self.named(t).filter(|s| s.starts_with('[')) {
+                if !self.seqs(s.trim_matches(['[', ']'])).is_empty() {
+                    return Err(format!("line {}: {} has a slice field, so a slice of it is not supported", f.line, s.trim_matches(['[', ']'])));
+                }
                 let k = self.words(s.trim_matches(['[', ']']), f.line)?;
                 let line = f.line;
                 let len = Expr { line, kind: ExprKind::Len(Box::new(Expr { line, kind: ExprKind::Var(x.clone()) })) };
@@ -516,6 +694,16 @@ impl Flat<'_> {
         }
         *self.memory.borrow_mut() = memory;
         let params = self.params(f.params, &mut env);
+        if let Some((x, s)) = &packed {
+            env.insert(x.clone(), format!("#{s}"));
+            let line = f.line;
+            for j in 0..self.flat(s).len() {
+                if let Some((_, l)) = self.small(s, j).filter(|(_, l)| l & (l - 1) != 0) {
+                    let e = self.inside(|| self.unpack(s, Expr { line, kind: ExprKind::Var(x.clone()) }, j));
+                    kept.push(Expr { line, kind: ExprKind::Bin("<", Box::new(e), Box::new(Expr { line, kind: ExprKind::Num(l) })) });
+                }
+            }
+        }
         let mut requires = sizes;
         requires.extend(given);
         for (x, _) in &params {
@@ -584,6 +772,20 @@ impl Flat<'_> {
             }
             return self.place(base, &inner, &path, false, line);
         }
+        if let Some(inner) = s.strip_prefix('#') {
+            let inner = inner.to_string();
+            let path = parts.collect::<Vec<_>>().join(".");
+            if path.is_empty() {
+                return Ok(Found::Packed(base.to_string(), inner.clone(), 0, inner));
+            }
+            if let Some(j) = self.flat(&inner).iter().position(|(g, _)| *g == path) {
+                return Ok(Found::Bits(base.to_string(), inner, j));
+            }
+            return match self.part(&inner, &path) {
+                Some((at, sub)) => Ok(Found::Packed(base.to_string(), inner, at, sub)),
+                None => Err(format!("line {line}: {inner} has no field {path}")),
+            };
+        }
         let mut at = base.to_string();
         let mut leaf = false;
         for f in parts {
@@ -599,14 +801,21 @@ impl Flat<'_> {
                 None => leaf = true,
             }
         }
-        Ok(if leaf { Found::Leaf(at) } else { Found::Whole(at, s) })
+        Ok(if leaf { Found::Leaf(self.aliased(at)) } else { Found::Whole(at, s) })
+    }
+
+    fn seq_path(&self, name: &str, env: &Env) -> bool {
+        let Some((base, path)) = name.split_once('.') else { return false };
+        let Some(s) = env.get(base) else { return false };
+        self.seq_type(s.trim_start_matches('&'), path).is_some()
     }
 
     fn scalar(&self, name: &str, env: &Env, line: u32) -> Res<String> {
         match self.find(name, env, line)? {
             Found::Plain(n) | Found::Leaf(n) => Ok(n),
             Found::Cell(..) => Err(format!("line {line}: the field {name} of a struct behind a reference cannot be used here")),
-            Found::Whole(..) | Found::Ref(..) | Found::Sub(..) => Err(format!("line {line}: the struct {name} is used where one value is needed")),
+            Found::Whole(..) | Found::Ref(..) | Found::Sub(..) | Found::Packed(..) => Err(format!("line {line}: the struct {name} is used where one value is needed")),
+            Found::Bits(..) => Err(format!("line {line}: the field {name} of a struct returned in a register cannot be used here")),
             Found::Many(..) | Found::Column(..) => Err(format!("line {line}: {name} is a slice of structs; use {name}[i].field")),
         }
     }
@@ -618,19 +827,25 @@ impl Flat<'_> {
                 let old = matches!(e.kind, ExprKind::Old(_));
                 let found = self.find(x, env, line)?;
                 if let Found::Ref(base, s) = found {
-                    let n = self.words(&s, line)?;
-                    let kind = if old { ExprKind::Old(base) } else { ExprKind::Var(base) };
-                    let list = (0..n).map(|i| self.read(&s, i, Self::cell(line, Expr { line, kind: kind.clone() }, i))).collect();
+                    self.words(&s, line)?;
+                    let kind = if old { ExprKind::Old(base.clone()) } else { ExprKind::Var(base.clone()) };
+                    let list = self.mixed(&s, &base, "", old, &|i| self.read(&s, i, Self::cell(line, Expr { line, kind: kind.clone() }, i)), line);
                     return Ok(Some((s, list)));
                 }
                 if let Found::Sub(base, outer, at, inner, false) = &found {
-                    let n = self.words(inner, line)?;
+                    self.words(inner, line)?;
                     let kind = if old { ExprKind::Old(base.clone()) } else { ExprKind::Var(base.clone()) };
-                    let list = (*at..at + n).map(|i| self.read(outer, i, Self::cell(line, Expr { line, kind: kind.clone() }, i))).collect();
+                    let prefix = x.split_once('.').map(|p| p.1).unwrap_or("");
+                    let list = self.mixed(inner, base, prefix, old, &|i| self.read(outer, at + i, Self::cell(line, Expr { line, kind: kind.clone() }, at + i)), line);
+                    return Ok(Some((inner.clone(), list)));
+                }
+                if let Found::Packed(base, outer, at, inner) = &found {
+                    let n = self.words(inner, line)?;
+                    let list = (*at..at + n).map(|j| self.unpack(outer, Expr { line, kind: ExprKind::Var(base.clone()) }, j)).collect();
                     return Ok(Some((inner.clone(), list)));
                 }
                 let Found::Whole(prefix, s) = found else { return Ok(None) };
-                let list = self.leaves(&prefix, &s);
+                let list: Vec<(String, Type)> = self.leaves(&prefix, &s).into_iter().map(|(n, t)| (self.aliased(n), t)).collect();
                 let kind = |n: String| if old { ExprKind::Old(n) } else { ExprKind::Var(n) };
                 Ok(Some((s, list.into_iter().map(|(n, _)| Expr { line, kind: kind(n) }).collect())))
             }
@@ -663,6 +878,9 @@ impl Flat<'_> {
                 for ((f, t), arg) in self.fields(s).iter().zip(args) {
                     match (self.named(t), self.whole(arg, env)?) {
                         (Some(want), Some((got, list))) if want == got => out.extend(list),
+                        (Some(want), None) if matches!(arg.kind, ExprKind::Num(0)) && !want.starts_with(['&', '[']) && self.seqs(&want).is_empty() => {
+                            out.extend(self.flat(&want).iter().map(|_| Expr { line, kind: ExprKind::Num(0) }))
+                        }
                         (None, None) => out.push(self.expr(arg, env)?),
                         _ => return Err(format!("line {line}: the field {f} of {s} has another type")),
                     }
@@ -682,6 +900,13 @@ impl Flat<'_> {
         }
         let mut out = vec![];
         for (i, arg) in args.iter().enumerate() {
+            if let (ExprKind::Var(x), Some(want)) = (&arg.kind, self.muts.get(f).and_then(|m| m.get(i))) {
+                match crate::syntax::written_ref(arg.line, x) {
+                    Some(false) if *want => return Err(format!("line {}: {f} takes argument {} as &mut; write &mut {x}", arg.line, i + 1)),
+                    Some(true) if !*want => return Err(format!("line {}: {f} takes argument {} as &, not &mut; write &{x}", arg.line, i + 1)),
+                    _ => {}
+                }
+            }
             if let Some(want) = shape.and_then(|s| s[i].as_ref()).filter(|w| w.starts_with('[')) {
                 let ExprKind::Var(x) = &arg.kind else {
                     return Err(format!("line {}: argument {} of {f} needs a slice or an array of structs", arg.line, i + 1));
@@ -700,7 +925,12 @@ impl Flat<'_> {
                     return Err(format!("line {}: argument {} of {f} needs a {want} that is a local or a parameter", arg.line, i + 1));
                 };
                 match self.find(x, env, arg.line)? {
-                    Found::Ref(base, s) if s == want => out.push(Expr { line: arg.line, kind: ExprKind::Var(base) }),
+                    Found::Ref(base, s) if s == want => {
+                        out.push(Expr { line: arg.line, kind: ExprKind::Var(base.clone()) });
+                        for p in self.seqs(&s) {
+                            out.push(Expr { line: arg.line, kind: ExprKind::Var(self.seqname(&base, &p)) });
+                        }
+                    }
                     _ => return Err(format!("line {}: argument {} of {f} has another type", arg.line, i + 1)),
                 }
                 continue;
@@ -724,6 +954,10 @@ impl Flat<'_> {
         let go = |x: &Expr| -> Res<Box<Expr>> { Ok(Box::new(self.expr(x, env)?)) };
         let kind = match &e.kind {
             ExprKind::Num(_) | ExprKind::Bool(_) => e.kind.clone(),
+            ExprKind::Var(x) | ExprKind::Old(x) if matches!(self.find(x, env, line)?, Found::Bits(..)) => {
+                let Found::Bits(base, s, j) = self.find(x, env, line)? else { return Err("flat: lost a field".into()) };
+                return Ok(self.unpack(&s, Expr { line, kind: ExprKind::Var(base) }, j));
+            }
             ExprKind::Var(x) | ExprKind::Old(x) if matches!(self.find(x, env, line)?, Found::Cell(..)) => {
                 let Found::Cell(base, i) = self.find(x, env, line)? else { return Err("flat: lost a field".into()) };
                 let s = env.get(&base).map(|s| s.trim_start_matches('&').to_string()).unwrap_or_default();
@@ -753,6 +987,19 @@ impl Flat<'_> {
             }
             ExprKind::Not(a) => ExprKind::Not(go(a)?),
             ExprKind::Neg(a) => ExprKind::Neg(go(a)?),
+            ExprKind::Bin(op, a, b) if *op == "==" || *op == "!=" => match (self.whole(a, env)?, self.whole(b, env)?) {
+                (Some((sa, la)), Some((sb, lb))) => {
+                    if sa != sb {
+                        return Err(format!("line {line}: this compares a {sa} with a {sb}"));
+                    }
+                    let e = self.equal(&sa, la, lb, line);
+                    return Ok(match *op {
+                        "!=" => Expr { line, kind: ExprKind::Not(Box::new(e)) },
+                        _ => e,
+                    });
+                }
+                _ => ExprKind::Bin(op, go(a)?, go(b)?),
+            },
             ExprKind::Bin(op, a, b) => ExprKind::Bin(op, go(a)?, go(b)?),
             ExprKind::Cast(a, t) => ExprKind::Cast(go(a)?, t.clone()),
             ExprKind::Part(x, lo, hi) => ExprKind::Part(self.scalar(x, env, line)?, go(lo)?, go(hi)?),
@@ -800,6 +1047,25 @@ impl Flat<'_> {
                 if ty.as_ref().is_some_and(|t| t != got) {
                     return Err(format!("line {line}: {x} has another type"));
                 }
+                if self.packed(got).is_some() {
+                    let call = Expr { line, kind: ExprKind::Call(f.clone(), self.args(f, args, env, line)?) };
+                    if !self.memory.borrow().contains(x) {
+                        push(StmtKind::Let(true, x.clone(), Some("u64".into()), call));
+                        env.insert(x.clone(), format!("#{got}"));
+                        return Ok(());
+                    }
+                    let k = self.temps.replace(self.temps.get() + 1);
+                    let tmp = format!("pel__k{k}");
+                    push(StmtKind::Let(false, tmp.clone(), Some("u64".into()), call));
+                    let n = self.words(got, line)?;
+                    push(StmtKind::Array(x.clone(), n, true));
+                    for j in 0..n {
+                        let value = self.unpack(got, Expr { line, kind: ExprKind::Var(tmp.clone()) }, j);
+                        push(self.put(got, j, x.clone(), Expr { line, kind: ExprKind::Num(j as i128) }, value));
+                    }
+                    env.insert(x.clone(), format!("&{got}"));
+                    return Ok(());
+                }
                 let n = self.words(got, line)?;
                 let mut list = self.args(f, args, env, line)?;
                 list.push(Expr { line, kind: ExprKind::Var(x.clone()) });
@@ -817,8 +1083,14 @@ impl Flat<'_> {
                     }
                     let n = self.words(&got, line)?;
                     push(StmtKind::Array(x.clone(), n, true));
-                    for (i, value) in list.into_iter().enumerate() {
+                    let mut i = 0;
+                    for ((p, seq), value) in self.order(&got).into_iter().zip(list) {
+                        if seq {
+                            self.bind(format!("{x}_{}", p.replace('.', "_")), &value, line)?;
+                            continue;
+                        }
                         push(self.put(&got, i, x.clone(), Expr { line, kind: ExprKind::Num(i as i128) }, value));
+                        i += 1;
                     }
                     env.insert(x.clone(), format!("&{got}"));
                 }
@@ -828,7 +1100,8 @@ impl Flat<'_> {
                     }
                     for ((name, t), value) in self.leaves(x, &got).into_iter().zip(list) {
                         let Type::Name(t, _) = t else {
-                            return Err(format!("line {line}: a local struct with a slice field is not supported yet"));
+                            self.bind(name, &value, line)?;
+                            continue;
                         };
                         push(StmtKind::Let(*m, name, Some(t), value));
                     }
@@ -844,6 +1117,26 @@ impl Flat<'_> {
                 }
             },
             StmtKind::Assign(x, e) => match self.find(x, env, line)? {
+                Found::Packed(base, outer, 0, inner) if outer == inner && !x.contains('.') => match &e.kind {
+                    ExprKind::Call(f, args) if self.returns.get(f) == Some(&inner) => {
+                        push(StmtKind::Assign(base, Expr { line, kind: ExprKind::Call(f.clone(), self.args(f, args, env, line)?) }))
+                    }
+                    _ => {
+                        let Some((got, list)) = self.whole(e, env)? else {
+                            return Err(format!("line {line}: {x} needs a {inner} value"));
+                        };
+                        if got != inner {
+                            return Err(format!("line {line}: {x} has another type"));
+                        }
+                        let mut pre = vec![];
+                        let value = self.pack(&inner, list, line, &mut pre);
+                        out.extend(pre);
+                        out.push(Stmt { line, kind: StmtKind::Assign(base, value) });
+                    }
+                },
+                Found::Packed(..) | Found::Bits(..) => {
+                    return Err(format!("line {line}: {x} holds a struct returned in a register; copy it with let to change a field"));
+                }
                 Found::Whole(prefix, want) => {
                     let Some((got, list)) = self.whole(e, env)? else {
                         return Err(format!("line {line}: {x} needs a struct value"));
@@ -851,7 +1144,20 @@ impl Flat<'_> {
                     if got != want {
                         return Err(format!("line {line}: {x} has another type"));
                     }
-                    let names: Vec<String> = self.leaves(&prefix, &want).into_iter().map(|l| l.0).collect();
+                    let all = self.leaves(&prefix, &want);
+                    let mut names: Vec<String> = vec![];
+                    let mut values = vec![];
+                    for ((n, t), value) in all.into_iter().zip(list) {
+                        if is_seq(&t) {
+                            if !matches!(&value.kind, ExprKind::Var(v) if *v == self.aliased(n.clone())) {
+                                return Err(format!("line {line}: the slice field {} cannot be changed", shown(&n)));
+                            }
+                            continue;
+                        }
+                        names.push(n);
+                        values.push(value);
+                    }
+                    let list = values;
                     for (i, value) in list.iter().enumerate() {
                         let text = format!("{value:?}");
                         if names.iter().enumerate().any(|(j, n)| j < i && text.contains(&format!("Var(\"{n}\")"))) {
@@ -869,6 +1175,9 @@ impl Flat<'_> {
                 Found::Ref(..) => {
                     return Err(format!("line {line}: assign the fields of {x} one at a time; it is a struct in memory"));
                 }
+                Found::Sub(_, _, _, inner, false) if !self.seqs(&inner).is_empty() => {
+                    return Err(format!("line {line}: assign the fields of {x} one at a time"));
+                }
                 Found::Sub(base, outer, at, inner, false) => {
                     let Some((got, list)) = self.whole(e, env)? else {
                         return Err(format!("line {line}: {x} needs a {inner} value"));
@@ -885,6 +1194,9 @@ impl Flat<'_> {
                 }
                 Found::Many(..) | Found::Column(..) => {
                     return Err(format!("line {line}: {x} is a slice of structs; assign to {x}[i].field"));
+                }
+                Found::Plain(_) | Found::Leaf(_) if x.contains('.') && self.seq_path(x, env) => {
+                    return Err(format!("line {line}: the slice field {x} cannot be assigned"));
                 }
                 Found::Plain(n) | Found::Leaf(n) => push(StmtKind::Assign(n, self.expr(e, env)?)),
             },
@@ -923,6 +1235,18 @@ impl Flat<'_> {
                 push(StmtKind::Match(self.expr(e, env)?, list));
             }
             StmtKind::Return(e) => match self.ret.borrow().clone() {
+                Some((_, want)) if self.packed(&want).is_some() => {
+                    let Some((got, list)) = self.whole(e, env)? else {
+                        return Err(format!("line {line}: this return needs a {want} value"));
+                    };
+                    if got != want {
+                        return Err(format!("line {line}: this return needs a {want} value"));
+                    }
+                    let mut pre = vec![];
+                    let value = self.pack(&want, list, line, &mut pre);
+                    out.extend(pre);
+                    out.push(Stmt { line, kind: StmtKind::Return(value) });
+                }
                 Some((x, want)) => {
                     let Some((got, list)) = self.whole(e, env)? else {
                         return Err(format!("line {line}: this return needs a {want} value"));

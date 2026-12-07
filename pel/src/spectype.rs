@@ -15,8 +15,24 @@ pub fn declare(d: &TypeDef) {
     });
 }
 
+pub fn prelude() -> &'static [TypeDef] {
+    static P: std::sync::OnceLock<Vec<TypeDef>> = std::sync::OnceLock::new();
+    P.get_or_init(|| {
+        let variants = vec![("None".to_string(), vec![]), ("Some".to_string(), vec!["'A".to_string()])];
+        vec![TypeDef { line: 0, name: "Option".into(), params: vec!["'A".into()], variants }]
+    })
+}
+
+pub fn forget(name: &str) {
+    TYPES.with(|all| all.borrow_mut().retain(|t| t.name != name));
+}
+
 pub fn find(name: &str) -> Option<TypeDef> {
-    TYPES.with(|all| all.borrow().iter().find(|t| t.name == name).cloned())
+    TYPES.with(|all| all.borrow().iter().find(|t| t.name == name).cloned()).or_else(|| prelude().iter().find(|t| t.name == name).cloned())
+}
+
+fn base(n: &str) -> &str {
+    n.split('<').next().unwrap_or(n)
 }
 
 pub fn holder(variant: &str) -> Option<String> {
@@ -25,7 +41,7 @@ pub fn holder(variant: &str) -> Option<String> {
 
 pub fn named(t: &Type) -> Option<String> {
     match t {
-        Type::Name(n, _) => find(n).map(|d| d.name),
+        Type::Name(n, _) => find(base(n)).map(|d| d.name),
         Type::Slice(_, n, _) => find(n.trim_start_matches(['&', '[']).trim_end_matches(']')).map(|d| d.name),
     }
 }
@@ -35,18 +51,41 @@ pub(crate) fn hol(t: &str) -> String {
         "int" => "num".into(),
         "bool" => "bool".into(),
         "[u8]" => "seq".into(),
+        t if crate::poly::generic(t) => crate::poly::hol(t),
         t => format!("spec_{t}"),
     }
 }
 
+pub(crate) fn value_type(t: &str) -> bool {
+    t == "int" || find(t).is_some() || crate::poly::generic(t)
+}
+
 pub(crate) fn theory(d: &TypeDef) -> String {
+    if prelude().contains(d) {
+        return String::new();
+    }
     let t = format!("spec_{}", d.name);
+    let letter = |n: &str| {
+        let at = d.params.iter().position(|p| p.trim_start_matches('\'') == n).unwrap_or(0);
+        format!("'{}", (b'a' + at as u8) as char)
+    };
+    let own = |f: &str| match (f == d.name, d.params.is_empty()) {
+        (true, false) => {
+            let list: Vec<String> = d.params.iter().map(|p| letter(p.trim_start_matches('\''))).collect();
+            match list.len() {
+                1 => format!("({} {t})", list[0]),
+                _ => format!("(({}) {t})", list.join(", ")),
+            }
+        }
+        _ if d.params.is_empty() => hol(f),
+        _ => crate::poly::hol_with(&crate::poly::parse(f), &letter),
+    };
     let mut cons = vec![];
     let mut hands = vec![];
     for (v, fields) in &d.variants {
-        let types: String = fields.iter().map(|f| format!(" {}", hol(f))).collect();
+        let types: String = fields.iter().map(|f| format!(" {}", if *f == d.name { t.clone() } else { own(f) })).collect();
         cons.push(format!("{t}_{v}{types}"));
-        let arrow: String = fields.iter().map(|f| format!("{} -> ", hol(f))).collect();
+        let arrow: String = fields.iter().map(|f| format!("{} -> ", own(f))).collect();
         hands.push(format!("(on_{v}:{arrow}'r)"));
     }
     let hands = hands.join(" ");
@@ -59,7 +98,12 @@ pub(crate) fn theory(d: &TypeDef) -> String {
         let gap = if front.is_empty() { "" } else { " " };
         rules.push(format!("(!{front}{gap}{hands}. {t}_case {whole}{names} = on_{v}{xs})"));
     }
-    format!("datatype {t} = {};\n\nprimrec {t}_case:\n  {};\n\n", cons.join(" | "), rules.join(" /\\\n  "))
+    let head = match d.params.len() {
+        0 => String::new(),
+        1 => format!("{} ", letter(d.params[0].trim_start_matches('\''))),
+        _ => format!("({}) ", d.params.iter().map(|p| letter(p.trim_start_matches('\''))).collect::<Vec<_>>().join(", ")),
+    };
+    format!("datatype {head}{t} = {};\n\nprimrec {t}_case:\n  {};\n\n", cons.join(" | "), rules.join(" /\\\n  "))
 }
 
 pub(crate) fn make(t: &str, v: &str, args: &[String]) -> String {
@@ -86,6 +130,11 @@ pub(crate) fn matching(e: &Expr, scope: &Scope, measure: bool) -> Res<String> {
                 return no(e.line, &format!("the name {b} in a pattern, which is already in use here,"));
             }
             names.push(format!("v_{b}"));
+            if let Some(t) = d.variants.iter().find(|x| x.0 == *v).and_then(|x| x.1.get(j)) {
+                for (k, w) in crate::value::fields(b, t) {
+                    inner.insert(k, Place::Value(w));
+                }
+            }
         }
         let body = spec(body, &inner, measure)?;
         out += &match names.is_empty() {
@@ -99,7 +148,7 @@ pub(crate) fn matching(e: &Expr, scope: &Scope, measure: bool) -> Res<String> {
 pub(crate) fn binder(x: &str, ty: &Type) -> Option<(String, String, String)> {
     match ty {
         Type::Slice(false, t, _) if t == "u8" || t == "u64" => Some((format!("(s_{x}:seq)"), format!("s_{x}"), "seq".into())),
-        Type::Name(t, None) if t == "int" || find(t).is_some() => Some((format!("(v_{x}:{})", hol(t)), format!("v_{x}"), hol(t))),
+        Type::Name(t, None) if value_type(t) => Some((format!("(v_{x}:{})", hol(t)), format!("v_{x}"), hol(t))),
         _ => None,
     }
 }
@@ -181,7 +230,8 @@ pub(crate) fn structural(d: &SpecDef, n: &str, t: &TypeDef) -> Res<String> {
         );
     }
     let mut full = binders.clone();
-    full.insert(at.min(full.len()), format!("(v_{n}:spec_{})", t.name));
+    let whole = binder(n, &d.params[at].1).map_or(format!("(v_{n}:spec_{})", t.name), |b| b.0);
+    full.insert(at.min(full.len()), whole);
     Ok(format!(
         "primrec {name}_raw:\n  {};\n\ndefine {name} {} = {name}_raw v_{n}{rest};\n\n{rules}",
         clauses.join(" /\\\n  "),
@@ -195,6 +245,7 @@ enum Ty {
     Bool,
     Slice,
     Data(String),
+    Open,
     Any,
 }
 
@@ -204,12 +255,14 @@ fn say(t: &Ty) -> String {
         Ty::Bool => "a bool".into(),
         Ty::Slice => "a slice".into(),
         Ty::Data(t) => format!("a {t}"),
+        Ty::Open => "a value of a generic spec type".into(),
         Ty::Any => "a value of code".into(),
     }
 }
 
 fn fits(got: &Ty, want: &Ty) -> bool {
     match (got, want) {
+        (Ty::Open, _) | (_, Ty::Open) => true,
         (Ty::Any, Ty::Data(_)) | (Ty::Data(_), Ty::Any) => false,
         (Ty::Any, _) | (_, Ty::Any) => true,
         _ => got == want,
@@ -286,12 +339,13 @@ fn wanted(item: &Item) -> bool {
         Item::Type(_) => true,
         Item::Spec(d) => {
             let names = names(&d.params);
-            d.result == "[u8]" || valued(&d.body, &names.iter().map(String::as_str).collect::<Vec<_>>())
+            let open = !d.tparams.is_empty() || crate::poly::generic(&d.result) || d.params.iter().any(|p| matches!(&p.1, Type::Name(n, _) if crate::poly::generic(n)));
+            open || d.result == "[u8]" || valued(&d.body, &names.iter().map(String::as_str).collect::<Vec<_>>())
         }
         Item::Fn(f) => {
             let names = names(&f.params);
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
-            let mut hit = false;
+            let mut hit = f.params.iter().any(|p| matches!(&p.1, Type::Name(n, _) if crate::poly::generic(n)));
             let mut see = |e: &Expr| hit |= valued(e, &names);
             f.requires.iter().chain(&f.ensures).chain(&f.measure).for_each(&mut see);
             each(f.body.as_deref().unwrap_or(&[]), &mut see);
@@ -328,6 +382,7 @@ pub fn check(known: &[Item], own: &[Item]) -> Res<Vec<Item>> {
         return Ok(own.to_vec());
     }
     let mut c = Check::default();
+    c.types.extend(prelude());
     for item in known {
         match item {
             Item::Type(d) if c.data(&d.name).is_none() => c.types.push(d),
@@ -364,6 +419,7 @@ impl<'a> Check<'a> {
             Type::Name(n, _) if n == "bool" => Ty::Bool,
             Type::Name(n, _) if n == "[u8]" => Ty::Slice,
             Type::Name(n, _) if self.data(n).is_some() => Ty::Data(n.clone()),
+            Type::Name(n, _) if crate::poly::generic(n) => Ty::Open,
             Type::Name(n, _) if ["int", "u8", "u16", "u32", "u64", "usize"].contains(&n.as_str()) => Ty::Nat,
             Type::Name(..) => Ty::Any,
         }
@@ -375,7 +431,7 @@ impl<'a> Check<'a> {
 
     fn plain(&self, t: &Type) -> Type {
         match t {
-            Type::Name(n, _) if self.data(n).is_some() => Type::Name("int".into(), None),
+            Type::Name(n, _) if self.data(n).is_some() || crate::poly::generic(n) => Type::Name("int".into(), None),
             other => other.clone(),
         }
     }
@@ -395,7 +451,7 @@ impl<'a> Check<'a> {
                 return Err(format!("line {line}: the variant {v} of {} appears twice", d.name));
             }
             for f in fields {
-                if f != "int" && f != "bool" && f != "[u8]" && *f != d.name && self.data(f).is_none() {
+                if f != "int" && f != "bool" && f != "[u8]" && *f != d.name && self.data(f).is_none() && !crate::poly::generic(f) {
                     return Err(format!("line {line}: a value of {}::{v} is a nat, a bool, a slice ([u8]), a {} or an earlier spec type, and {f} is none of these", d.name, d.name));
                 }
             }
@@ -411,7 +467,7 @@ impl<'a> Check<'a> {
     }
 
     fn touched(&self, d: &SpecDef) -> bool {
-        d.params.iter().any(|p| matches!(self.ty(&p.1), Ty::Data(_))) || matches!(self.result(&d.result), Ty::Data(_) | Ty::Slice)
+        d.params.iter().any(|p| matches!(self.ty(&p.1), Ty::Data(_) | Ty::Open)) || matches!(self.result(&d.result), Ty::Data(_) | Ty::Slice | Ty::Open)
     }
 
     fn mentions(&self, e: &Expr) -> bool {
@@ -452,7 +508,7 @@ impl<'a> Check<'a> {
         for (x, t) in &d.params {
             let fine = match t {
                 Type::Slice(false, ..) => true,
-                Type::Name(n, None) => n == "int" || self.data(n).is_some(),
+                Type::Name(n, None) => n == "int" || self.data(n).is_some() || crate::poly::generic(n),
                 _ => false,
             };
             if !fine {
@@ -463,7 +519,7 @@ impl<'a> Check<'a> {
             }
         }
         let want = self.result(&d.result);
-        if !matches!(want, Ty::Nat | Ty::Bool | Ty::Data(_) | Ty::Slice) || d.result.starts_with('u') {
+        if !matches!(want, Ty::Nat | Ty::Bool | Ty::Data(_) | Ty::Slice | Ty::Open) || d.result.starts_with('u') {
             return Err(format!("line {line}: the result of the spec fn {} must be nat, bool, a slice ([u8]) or a spec type, not {}", d.name, d.result));
         }
         if d.measure.is_none() && self.calls(&d.body, &d.name) {
@@ -514,7 +570,7 @@ impl<'a> Check<'a> {
             }
         }
         if let Some(m) = &f.measure {
-            if matches!(self.walk(m)?.0, Ty::Data(_)) {
+            if matches!(self.walk(m)?.0, Ty::Data(_) | Ty::Open) && !f.ghost {
                 return Err(format!("line {}: a fn can count down a number only, not a spec type, for now", m.line));
             }
             self.side.clear();
@@ -549,6 +605,7 @@ impl<'a> Check<'a> {
         let (t, x) = got?;
         match t {
             Ty::Data(t) => Err(format!("line {}: a {t} is a value of a spec type, and code cannot hold one", e.line)),
+            Ty::Open => Err(format!("line {}: this is a value of a generic spec type, and code cannot hold one", e.line)),
             _ => Ok(x),
         }
     }
@@ -562,7 +619,14 @@ impl<'a> Check<'a> {
                     if let Some(t) = ty.as_ref().filter(|t| self.data(t).is_some()) {
                         return Err(format!("line {line}: a spec type cannot be the type of a local of code ({x}: {t}); it lives only in specifications"));
                     }
-                    StmtKind::Let(*m, x.clone(), ty.clone(), self.value(e)?)
+                    if f.ghost {
+                        let (t, v) = self.walk(e)?;
+                        self.side.clear();
+                        self.vars.insert(x.clone(), (t, None));
+                        StmtKind::Let(*m, x.clone(), ty.clone(), v)
+                    } else {
+                        StmtKind::Let(*m, x.clone(), ty.clone(), self.value(e)?)
+                    }
                 }
                 StmtKind::Assign(x, e) => StmtKind::Assign(x.clone(), self.value(e)?),
                 StmtKind::Store(x, i, e) => StmtKind::Store(x.clone(), self.value(i)?, self.value(e)?),
@@ -596,12 +660,13 @@ impl<'a> Check<'a> {
                                 return Err(format!("line {}: {p} of {g} is {}, and this argument is {}", a.line, say(&want), say(&t)));
                             }
                         }
-                        list.push(if matches!(t, Ty::Data(_)) { at(a.line, ExprKind::Num(0)) } else { x });
+                        list.push(if matches!(t, Ty::Data(_) | Ty::Open) { at(a.line, ExprKind::Num(0)) } else { x });
                     }
                     self.side.clear();
                     StmtKind::Call(g.clone(), list)
                 }
                 StmtKind::Call(g, args) => StmtKind::Call(g.clone(), args.iter().map(|a| self.value(a)).collect::<Res<_>>()?),
+                StmtKind::Match(_, arms) if f.ghost && arms.iter().any(|a| self.data(&a.0.of).is_some()) => continue,
                 other => other.clone(),
             };
             out.push(Stmt { line, kind });
@@ -612,6 +677,7 @@ impl<'a> Check<'a> {
     fn join(&self, line: u32, a: Ty, b: Ty) -> Res<Ty> {
         match (a, b) {
             (a, b) if a == b => Ok(a),
+            (Ty::Open, _) | (_, Ty::Open) => Ok(Ty::Open),
             (Ty::Any, t) | (t, Ty::Any) if !matches!(t, Ty::Data(_)) => Ok(t),
             (a, b) => Err(format!("line {line}: one case gives {} and another gives {}", say(&a), say(&b))),
         }
@@ -711,7 +777,7 @@ impl<'a> Check<'a> {
                 let (ta, xa) = self.walk(a)?;
                 let (tb, xb) = self.walk(b)?;
                 let t = self.join(line, ta, tb)?;
-                if matches!(t, Ty::Data(_) | Ty::Slice) {
+                if matches!(t, Ty::Data(_) | Ty::Slice | Ty::Open) {
                     self.side.push(c);
                     match t {
                         Ty::Slice => (t, sum(line, vec![flat(xa), flat(xb)])),
@@ -720,6 +786,12 @@ impl<'a> Check<'a> {
                 } else {
                     (t, same(ExprKind::If(Box::new(c), Box::new(xa), Box::new(xb))))
                 }
+            }
+            ExprKind::Quant(_, _, lo, _, _) if matches!(&lo.kind, ExprKind::Call(f, _) if f.starts_with("#ty:")) => {
+                if self.code {
+                    return self.spec_only(line);
+                }
+                (Ty::Bool, same(ExprKind::Bool(true)))
             }
             ExprKind::Quant(all, x, lo, hi, body) => {
                 let lo = self.want(lo, &Ty::Nat, "a bound")?;
@@ -731,6 +803,16 @@ impl<'a> Check<'a> {
                     None => self.vars.remove(x),
                 };
                 (Ty::Bool, same(ExprKind::Quant(*all, x.clone(), Box::new(lo), Box::new(hi), Box::new(body?))))
+            }
+            ExprKind::Call(f, _) if f.starts_with('#') && !["#nil", "#push", "#cat", "#sub"].contains(&f.as_str()) => {
+                if self.code {
+                    return Err(format!("line {line}: sets, maps, Seq values and functions are for specifications only (requires, ensures, invariant, assert, spec fn), not code"));
+                }
+                match f.as_str() {
+                    "#set_in" | "#set_subset" | "#set_eq" | "#map_eq" | "#gs_eq" => (Ty::Bool, same(ExprKind::Bool(true))),
+                    "#gs_len" => (Ty::Nat, same(ExprKind::Num(0))),
+                    _ => (Ty::Open, same(ExprKind::Num(0))),
+                }
             }
             ExprKind::Call(f, args) if f.starts_with('#') => {
                 if self.code {

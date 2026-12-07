@@ -20,6 +20,5 @@ pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
         out[0] = a as u8;
         return 1;
     }
-    assert 3 * k == input.len();
     return 0;
 }

@@ -15,7 +15,6 @@ pub fn encode(input: &[u8], out: &mut [u8]) -> (r: usize)
         assert 4 * k + 4 <= enc_len(input.len());
         assert 4 * k + 4 <= out.len();
         let g = (input[3 * k] as usize) * 65536 + (input[3 * k + 1] as usize) * 256 + (input[3 * k + 2] as usize);
-        assert g < 16777216;
         full(input, k);
         at0(input, k);
         at1(input, k);
@@ -45,7 +44,6 @@ pub fn encode(input: &[u8], out: &mut [u8]) -> (r: usize)
         assert enc_len(input.len()) == 4 * k + 4;
         assert 4 * k + 4 <= out.len();
         let g = (input[3 * k] as usize) * 65536 + (input[3 * k + 1] as usize) * 256;
-        assert g < 16777216;
         two(input, k);
         at0(input, k);
         at1(input, k);
@@ -73,7 +71,6 @@ pub fn encode(input: &[u8], out: &mut [u8]) -> (r: usize)
         assert enc_len(input.len()) == 4 * k + 4;
         assert 4 * k + 4 <= out.len();
         let g = (input[3 * k] as usize) * 65536;
-        assert g < 16777216;
         one(input, k);
         at0(input, k);
         at1(input, k);

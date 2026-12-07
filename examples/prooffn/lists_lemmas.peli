@@ -1,0 +1,8 @@
+proof fn len_bytes(s: &[u8], n: nat)
+    ensures len(bytes(s, n)) == n
+{
+    if n == 0 {
+    } else {
+        len_bytes(s, n - 1);
+    }
+}

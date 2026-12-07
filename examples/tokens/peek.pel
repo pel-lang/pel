@@ -1,0 +1,12 @@
+pub fn peek(c: &Cur) -> (p: Peek)
+    requires c.pos <= c.data.len()
+    ensures match p {
+        Byte(b) => c.pos < c.data.len() && b == c.data[c.pos],
+        Eof => c.pos == c.data.len(),
+    }
+{
+    if c.pos < c.data.len() {
+        return Peek::Byte(c.data[c.pos]);
+    }
+    return Peek::Eof;
+}

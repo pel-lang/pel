@@ -1,0 +1,9 @@
+struct Cur<'a> { data: &'a [u8], pos: usize }
+enum Peek { Byte(u8), Eof }
+enum Tok { Num(u32), Sym(u32), End }
+
+spec fn isdig(b: nat) -> bool { 48 <= b && b <= 57 }
+
+spec fn val(s: &[u8], i: nat, n: nat) -> nat decreases n {
+    if n == 0 { 0 } else { val(s, i, n - 1) * 10 + (s[i + n - 1] - 48) }
+}

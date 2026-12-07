@@ -1,0 +1,14 @@
+pub fn first(input: &[u8]) -> (r: usize)
+    ensures r <= input.len(), r < input.len() ==> input[r] == 32
+{
+    let mut i: usize = 0;
+    while i < input.len()
+        invariant i <= input.len()
+    {
+        if input[i] == 32 {
+            break;
+        }
+        i = i + 1;
+    }
+    return i;
+}

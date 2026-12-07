@@ -1,0 +1,82 @@
+proof fn len_append<A>(a: List<A>, b: List<A>)
+    ensures len(append(a, b)) == len(a) + len(b)
+{
+    match a {
+        List::Nil => {}
+        List::Cons(x, xs) => { len_append(xs, b); }
+    }
+}
+
+proof fn len_rev<A>(l: List<A>)
+    ensures len(rev(l)) == len(l)
+{
+    match l {
+        List::Nil => {}
+        List::Cons(x, xs) => {
+            len_rev(xs);
+            len_append(rev(xs), List::Cons(x, List::Nil));
+        }
+    }
+}
+
+proof fn len_map<A, B>(f: fn(A) -> B, l: List<A>)
+    ensures len(map(f, l)) == len(l)
+    decreases l
+{
+}
+
+proof fn len_bytes(s: &[u8], n: nat)
+    ensures len(bytes(s, n)) == n
+{
+    if n == 0 {
+    } else {
+        len_bytes(s, n - 1);
+    }
+}
+
+proof fn swap_twice<A, B>(p: Pair<A, B>)
+    ensures swap(swap(p)) == p
+    decreases p
+{
+}
+
+proof fn cons_len(n: nat)
+    ensures forall l: List<nat>: len(List::Cons(n, l)) == len(l) + 1
+{
+}
+
+proof fn head_cons(x: nat, l: List<nat>)
+    ensures head(List::Cons(x, l)) == Option::Some(x)
+{
+}
+
+proof fn get_set(m: Map<nat, nat>, k: nat, v: nat, j: nat)
+    ensures
+        m.set(k, v).get(k) == Option::Some(v),
+        j != k ==> m.set(k, v).get(j) == m.get(j),
+        m.set(k, v).dom().contains(k),
+        m.remove(k).get(k) == Option::None,
+        table(k, v).get(k) == Option::Some(v)
+{
+}
+
+proof fn set_laws(s: Set<nat>, t: Set<nat>, x: nat)
+    ensures
+        s.insert(x).contains(x),
+        s.union(t).contains(x) <==> s.contains(x) || t.contains(x),
+        s.inter(t).subset(s),
+        !s.diff(t).contains(x) || !t.contains(x),
+        evens().contains(4),
+        s.insert(x).insert(x) == s.insert(x)
+{
+}
+
+proof fn seq_laws(s: Seq<nat>, t: Seq<nat>, x: nat, b: &[u8])
+    ensures
+        s.push(x).len() == s.len() + 1,
+        s.push(x)[s.len()] == x,
+        s.concat(t).len() == s.len() + t.len(),
+        b.to_seq().len() == b.len(),
+        s.concat(Seq::empty()) == s
+{
+}

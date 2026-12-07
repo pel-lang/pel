@@ -1,0 +1,1 @@
+Cons (Movz 10 2) (Cons (Ldrq 11 0 10) (Cons (Mov 4 2) (Cons (Cbz 4 16) (Cons (Addi 11 11 1) (Cons (Subi 4 4 1) (Cons (Branch 18446744073709551604) (Cons (Strq 11 0 10) (Cons (Mov 0 2) (Cons Ret Nil)))))))))

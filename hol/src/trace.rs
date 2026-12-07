@@ -105,6 +105,18 @@ impl Writer {
             Step::TypeRepAbs(n) => format!("REPABS {n}"),
             Step::Axiom(n) => format!("AXIOM {n}"),
             Step::Named(n) => format!("NAMED {n}"),
+            Step::Compute(code, t) => {
+                let mut text = format!("COMPUTE {}", self.term(t));
+                for list in [code.rules(), code.eqs()] {
+                    let ids: Vec<usize> = list.iter().map(|th| self.thm(th)).collect();
+                    let _ = write!(text, " {}", ids.len());
+                    ids.iter().for_each(|i| text += &format!(" {i}"));
+                }
+                let ids: Vec<usize> = code.ctors().iter().map(|c| self.term(c)).collect();
+                let _ = write!(text, " {}", ids.len());
+                ids.iter().for_each(|i| text += &format!(" {i}"));
+                text
+            }
             Step::Sealed(id) => {
                 self.uses.insert(*id);
                 format!("SEALED {id}")

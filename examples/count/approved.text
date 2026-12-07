@@ -7,8 +7,8 @@ define pel_main_ensures (s_input:seq) (s_out:seq) (s_state:seq) (t_out:seq) (t_s
 main.layout.call 601d43ccace0acc8fac83ae4341d7629b85dc9a684090864a72ab6648c5f4fef
 define pel_main_call (s_input:seq) (s_out:seq) (s_state:seq) (Q:num -> (num -> seq) -> bool) = contract_sqn (pel_main_requires s_input s_out s_state) (\w v. pel_main_ensures s_input s_out s_state (w 0) (w 1) v) Q;
 
-main.layout.spec 5ad4d757fb9be24284c48d6f9eb5cf0e183a787c05fa29156fd21c18c2cf55a1
-define pel_main_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (Q:num -> (num -> num) -> bool) = ?s_input s_out s_state. sq_len s_input = r 1 /\ reads U h (r 0) (r 1) (sq_at s_input) /\ sq_len s_out = r 3 /\ reads U h (r 2) (r 3) (sq_at s_out) /\ (!i. i < r 3 ==> V (r 2 + i)) /\ sq_len s_state = r 5 /\ reads U h (r 4) (r 5) (sq_at s_state) /\ (!i. i < r 5 ==> V (r 4 + i)) /\ (!i j. i < r 3 ==> j < r 1 ==> ~(r 2 + i = r 0 + j)) /\ (!i j. i < r 3 ==> j < r 5 ==> ~(r 2 + i = r 4 + j)) /\ (!i j. i < r 5 ==> j < r 1 ==> ~(r 4 + i = r 0 + j)) /\ pel_main_call s_input s_out s_state (\v w. !h1. sq_len (w 0) = r 3 /\ (!i. i < r 3 ==> h1 (r 2 + i) = sq_at (w 0) i) /\ sq_len (w 1) = r 5 /\ (!i. i < r 5 ==> h1 (r 4 + i) = sq_at (w 1) i) ==> Q v h1);
+main.layout.spec aac3476eea29d82689ca2b31d9f11633475eed92b87a97243e75efe2068260c6
+define pel_main_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (Q:num -> (num -> num) -> bool) = ?s_input s_out s_state. sq_len s_input = r 1 /\ reads U h (r 0) (r 1) (sq_at s_input) /\ r 1 < 9223372036854775808 /\ sq_len s_out = r 3 /\ reads U h (r 2) (r 3) (sq_at s_out) /\ r 3 < 9223372036854775808 /\ (!i. i < r 3 ==> V (r 2 + i)) /\ sq_len s_state = r 5 /\ reads U h (r 4) (r 5) (sq_at s_state) /\ r 5 < 9223372036854775808 /\ (!i. i < r 5 ==> V (r 4 + i)) /\ (!i j. i < r 3 ==> j < r 1 ==> ~(r 2 + i = r 0 + j)) /\ (!i j. i < r 3 ==> j < r 5 ==> ~(r 2 + i = r 4 + j)) /\ (!i j. i < r 5 ==> j < r 1 ==> ~(r 4 + i = r 0 + j)) /\ pel_main_call s_input s_out s_state (\v w. !h1. sq_len (w 0) = r 3 /\ (!i. i < r 3 ==> h1 (r 2 + i) = sq_at (w 0) i) /\ sq_len (w 1) = r 5 /\ (!i. i < r 5 ==> h1 (r 4 + i) = sq_at (w 1) i) ==> Q v h1);
 
 main.layout.writes 53081f8dc1e1c5d1b5ca0b7dcefde8cbe9d9ea8a957f03ce2017eb82420a3914
 define pel_main_writes = \r p. owned (UPDATE (UPDATE (UPDATE (\y. Dead) 2 Unique) 4 Unique) 0 Shared) (lens r) r p;
@@ -19,8 +19,8 @@ define pel_main_pieces (r:num -> num) (s_input:seq) (s_out:seq) (s_state:seq) = 
 main.layout.layout 2802387879e3075b8ec7762728e200718237f50bfabb2a538c2300b413acb6f8
 define pel_main_layout (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (s_input:seq) (s_out:seq) (s_state:seq) = holds (stars (pel_main_pieces r s_input s_out s_state) U V) h;
 
-main.layout.spec2 683a11aeb0e22711137fe6d85244c1302ac28b11ffe5a3838dcf0e0bbb345820
-define pel_main_spec2 (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (Q:num -> (num -> num) -> bool) = ?s_input s_out s_state. pel_main_layout U V r h s_input s_out s_state /\ T /\ pel_main_call s_input s_out s_state (\v w. !h1. sq_len (w 0) = r 3 /\ (!i. i < r 3 ==> h1 (r 2 + i) = sq_at (w 0) i) /\ sq_len (w 1) = r 5 /\ (!i. i < r 5 ==> h1 (r 4 + i) = sq_at (w 1) i) ==> Q v h1);
+main.layout.spec2 678cb4246e16dca3e0459d0e795b462c8843f2d57d35adedd255b3132bf40dee
+define pel_main_spec2 (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (Q:num -> (num -> num) -> bool) = ?s_input s_out s_state. pel_main_layout U V r h s_input s_out s_state /\ r 1 < 9223372036854775808 /\ r 3 < 9223372036854775808 /\ r 5 < 9223372036854775808 /\ pel_main_call s_input s_out s_state (\v w. !h1. sq_len (w 0) = r 3 /\ (!i. i < r 3 ==> h1 (r 2 + i) = sq_at (w 0) i) /\ sq_len (w 1) = r 5 /\ (!i. i < r 5 ==> h1 (r 4 + i) = sq_at (w 1) i) ==> Q v h1);
 
 base.num.IND_SUC 9809eed407a6d23a12fd74f9725e9ccbc1a8d980aff56cbbe5e100df3b9a210d
 specify ind_suc IND_SUC infinity;

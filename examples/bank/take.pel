@@ -1,0 +1,7 @@
+pub fn take(a: &mut Acc, n: u32)
+    requires n <= a.bal, a.ops < 1000
+    ensures a.bal == old(a).bal - n, a.ops == old(a).ops + 1
+{
+    a.bal = a.bal - n;
+    a.ops = a.ops + 1;
+}

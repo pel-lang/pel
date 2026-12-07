@@ -1,0 +1,6 @@
+pub fn width(r: Rect) -> (w: u32)
+    requires r.lo.x <= r.hi.x
+    ensures w == r.hi.x - r.lo.x
+{
+    return r.hi.x - r.lo.x;
+}

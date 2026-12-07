@@ -1,0 +1,35 @@
+# HOL Light names (global namespace) mapped to pel names.
+# "by logic": the bridge is our kernel's own definition of the constant.
+# "by NAME": the bridge is the theorem NAME, proved in prover/theories/hl.thy.
+# "= TERM": the constant is replaced by a closed term (its HOL Light definition).
+# A "use" theorem can discharge an assumption ("axiom") of an article.
+type "num" as num
+const "T" as T by logic
+const "/\\" as /\ by logic
+const "==>" as ==> by logic
+const "!" as ! by logic
+const "?" as ? by logic
+const "\\/" as \/ by logic
+const "F" as F by logic
+const "~" as ~ by logic
+const "ONE_ONE" as ONE_ONE by logic
+const "ONTO" as ONTO by logic
+const "COND" as COND by bridge_cond
+const "NUMERAL" = \(n:num). n
+const "_0" as 0
+const "SUC" as SUC
+const "BIT0" as BIT0
+const "BIT1" as BIT1
+const "+" as +
+const "*" as *
+const "<" as <
+const "<=" as <=
+use bridge_induction
+use suc_not_zero
+use suc_inj
+use bridge_bit0
+use bridge_bit1
+use add_simps
+use bridge_mult
+use bridge_le
+use bridge_lt

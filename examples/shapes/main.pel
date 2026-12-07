@@ -1,0 +1,18 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires out.len() >= 1
+    ensures r == 1
+{
+    let e = same(Pt { x: 1, y: 2 }, Pt { x: 1, y: 2 });
+    let s = Shape::Box(Rect { lo: Pt { x: 0, y: 0 }, hi: Pt { x: 3, y: 5 } });
+    let n = size(&s);
+    let k = pair(4);
+    let mut p = Rect { lo: Pt { x: 0, y: 0 }, hi: Pt { x: 1, y: 1 } };
+    let q = Rect { lo: Pt { x: 1, y: 2 }, hi: Pt { x: 2, y: 6 } };
+    let m = keep(&mut p, &q);
+    if e && n == 15 && k == 4 && m == 4 {
+        out[0] = 89;
+    } else {
+        out[0] = 63;
+    }
+    return 1;
+}

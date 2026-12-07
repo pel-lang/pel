@@ -8,30 +8,6 @@ proof
   { assumption }
 qed
 
-theorem fwd_step: !f R W s r z c p h t.
-  reaches f R W s (Mach r z c p h) ==> go (f p) R W r z c p h = t ==> reaches f R W s t
-proof
-  intro
-  have e "go (f p) R W r z c p h = t" { assumption }
-  apply reaches_trans "f" "R" "W" "s" "Mach r z c p h" { assumption }
-  apply reaches_rule2
-  simp [step_def, e]
-  apply reaches_rule1
-qed
-
-theorem reach_from: !f R W s t (P:mach -> bool).
-  reaches f R W s t ==> (?u. reaches f R W t u /\ P u) ==> ?u. reaches f R W s u /\ P u
-proof
-  intro
-  exists "u"
-  split
-  { apply reaches_trans "f" "R" "W" "s" "t" >> assumption }
-  { assumption }
-qed
-
-theorem reach_here: !f R W s (P:mach -> bool). P s ==> ?u. reaches f R W s u /\ P u
-proof intro; exists "s"; split { apply reaches_rule1 } { assumption } qed
-
 theorem mloop: !f R W (I:mach -> bool) (m:mach -> num) (P:mach -> bool).
   (!t. I t ==> ?u. reaches f R W t u /\ (P u \/ I u /\ m u < m t)) ==>
   !s. I s ==> ?u. reaches f R W s u /\ P u
@@ -49,11 +25,6 @@ proof
     { apply reaches_trans "f" "R" "W" "x" "u" >> assumption }
     { assumption } }
 qed
-
-primrec regs: (!r z c p h. regs (Mach r z c p h) = r);
-primrec mheap: (!r z c p h. mheap (Mach r z c p h) = h);
-
-primrec at: (!r z c p h (F:(num -> num) -> bool -> bool -> num -> (num -> num) -> bool). at (Mach r z c p h) F <=> F r z c p h);
 
 theorem mloop_at0: !(m:mach -> num) f R W (A:(num -> num) -> bool -> bool -> num -> (num -> num) -> bool) (B:(num -> num) -> bool -> bool -> num -> (num -> num) -> bool).
   (!t. at t A ==> ?u. reaches f R W t u /\ (at u B \/ at u A /\ m u < m t)) ==>
@@ -82,44 +53,13 @@ proof
   apply l; assumption
 qed
 
-theorem at_reach: !f R W s v (G:(num -> num) -> bool -> bool -> num -> (num -> num) -> bool). reaches f R W s v /\ at v G ==> ?k z1 c1 p1 h1. reaches f R W s (Mach k z1 c1 p1 h1) /\ G k z1 c1 p1 h1
-proof
-  intro1; intro1; intro1; intro1; intro1; intro1
-  have g "!v. reaches f R W s v /\ at v (G:(num -> num) -> bool -> bool -> num -> (num -> num) -> bool) ==> ?k z1 c1 p1 h1. reaches f R W s (Mach k z1 c1 p1 h1) /\ G k z1 c1 p1 h1"
-    { apply mach_induct; simp [at_def]; intro; exists "x0" "x1" "x2" "x3" "x4"; split >> assumption }
-  apply g
-qed
-
 theorem upd_low: !(k:num -> num) (r:num -> num) d v. d < 16 ==> (!y. 16 <= y ==> k y = r y) ==> !y. 16 <= y ==> UPDATE k d v y = r y
 proof intro; have ne "~(y = d)" { intro; arith }; simp [update_same]; apply h2; assumption qed
-
-theorem flag_not: !c. ((if c then 0 else 1) = 0) <=> c
-proof intro; cases "c" { auto } { auto } qed
-
-theorem flag_zero: !c. ((if c then 1 else 0) = 0) <=> ~c
-proof intro; cases "c" { auto } { auto } qed
-
-theorem flag_sum: !c d. (if c then 1 else 0) + (if d then 1 else 0) < WORD
-proof intro; unfold [WORD_def]; cases "c" { cases "d" { auto } { auto } } { cases "d" { auto } { auto } } qed
-
-theorem flag_and: !c d. ((if c then 1 else 0) + (if d then 1 else 0) = 2) <=> (c /\ d)
-proof intro; cases "c" { cases "d" { auto } { auto } } { cases "d" { auto } { auto } } qed
 
 theorem at_all: !(P:mach -> bool) (F:(num -> num) -> bool -> bool -> num -> (num -> num) -> bool).
   (!k z c p h. F k z c p h ==> P (Mach k z c p h)) ==> !t. at t F ==> P t
 proof intro1; intro1; intro1; apply mach_induct; simp [at_def]; assumption qed
 
-
-theorem wsub_diff: !a b. b <= a ==> a < WORD ==> WSUB a b = DIFF a b
-proof
-  intro
-  apply wsub_small
-  { have d "a = b + DIFF a b" { apply diff_spec; assumption }; arith }
-  { assumption }
-qed
-
-theorem wadd_plus: !a b. a + b < WORD ==> WADD a b = a + b
-proof intro; apply wadd_small >> { arith | assumption } qed
 
 theorem upd_prefix: !(F:num -> num) (h:num -> num) b n v.
   (!j. j < n ==> h (b + j) = F j) ==> v = F n ==> !j. j < n + 1 ==> UPDATE h (b + n) v (b + j) = F j
@@ -230,9 +170,6 @@ proof
   { have ne "~(b + j = b + a)" { intro; have x "j = a" { arith }; absurd }
     simp [update_same]; apply h2 >> assumption }
 qed
-
-theorem diff_cancel: !a b. DIFF (a + b) a = b
-proof intro; apply arith_diff; arith qed
 
 theorem diff_cancel2: !a b. DIFF (a + b) b = a
 proof intro; apply arith_diff; arith qed
@@ -683,41 +620,6 @@ proof
   arith
 qed
 
-theorem room_pos: !n. 0 < room n
-proof
-  apply num_induct
-  { rewrite [room_def]; arith }
-  { intro; rewrite [room_def]; arith }
-qed
-
-theorem load_store_mod: !n h a v. load n (store n h a v) a = MOD v (room n)
-proof
-  apply num_induct
-  { intro; rewrite [load_def, room_def]
-    have pos "0 < 1" { arith }
-    note d div_mod "v" "1"
-    arith }
-  { intro; rewrite [load_def, store_def, room_def]
-    have pos "0 < 256" { simp }
-    note d div_mod "v" "256"
-    have rp "0 < room n" { apply room_pos }
-    note d2 div_mod "DIV v 256" "room n"
-    note rest h1 "UPDATE h a (MOD v 256)" "a + 1" "DIV v 256"
-    have first "store n (UPDATE h a (MOD v 256)) (a + 1) (DIV v 256) a = MOD v 256"
-      { have o "store n (UPDATE h a (MOD v 256)) (a + 1) (DIV v 256) a = UPDATE h a (MOD v 256) a"
-          { apply store_outside; left; arith }
-        rewrite [o, update_at] }
-    rewrite [first, rest]
-    have c1 "DIV (DIV v 256) (room n) * (256 * room n) = (256 * room n) * DIV (DIV v 256) (room n)" { apply arith_mult_comm }
-    have c2 "256 * (room n * DIV (DIV v 256) (room n)) = (256 * room n) * DIV (DIV v 256) (room n)" { apply arith_mult_assoc }
-    have e "DIV (DIV v 256) (room n) * (256 * room n) = 256 * (room n * DIV (DIV v 256) (room n))" { rewrite [c1, c2] }
-    have m "MOD v (256 * room n) = MOD v 256 + 256 * MOD (DIV v 256) (room n)"
-      { apply arith_mod "v" "256 * room n" "DIV (DIV v 256) (room n)" "MOD v 256 + 256 * MOD (DIV v 256) (room n)"
-        { rewrite [e]; arith }
-        { arith } }
-    rewrite [m] }
-qed
-
 define word_fit v = MOD v WORD;
 
 define word_part (h:num -> num) a v p = store 8 h a v p;
@@ -778,11 +680,6 @@ proof
   unfold_at f [fine_def]
   have lb "load 8 h a < room 8" { apply load_less; assumption }
   simp_at lb [room_word]; assumption
-qed
-
-theorem storeq_hit: !h a v. v < WORD ==> load 8 (store 8 h a v) a = v
-proof
-  intro; rewrite [load_store_mod, room_word]; apply arith_mod "v" "WORD" "0" "v" { arith } { assumption }
 qed
 
 theorem storeq_k0: !h b v j. load 8 (store 8 h (b) v) (b + 8 * j) = (if j = 0 then word_fit v else load 8 h (b + 8 * j))
@@ -918,19 +815,6 @@ proof
   intro; rewrite [h1]; apply storeq_other; assumption
 qed
 
-theorem storeq_away: !h a v p. p + 8 <= a \/ a + 8 <= p ==> load 8 (store 8 h a v) p = load 8 h p
-proof
-  intro; apply load_same; intro; apply store_outside
-  cases h1 { left; arith } { right; arith }
-qed
-
-theorem loadq_skip: !(h:num -> num) a v p. ~(p <= a /\ a < p + 8) ==> load 8 (UPDATE h a v) p = load 8 h p
-proof
-  intro; apply load_same; intro; apply update_same; intro
-  have both "p <= a /\ a < p + 8" { split >> arith }
-  absurd
-qed
-
 theorem storeq_keep: !(P:num -> bool) (g:num -> num) (h:num -> num) a v.
   (!x. P x ==> h x = g x) /\ (!j. j < 8 ==> ~P (a + j)) ==> !x. P x ==> store 8 h a v x = g x
 proof
@@ -978,20 +862,6 @@ proof
                 have yes "lo <= b /\ b < hi" { split >> arith }
                 absurd } } } }
     { left; arith }
-qed
-
-theorem loadq_skip_fn: !(h:num -> num) a v p. ~(p <= a /\ a < p + 8) ==> load 8 (\y. if y = a then v else h y) p = load 8 h p
-proof
-  intro
-  have e "(\y. if y = a then v else h y) = UPDATE h a v" { unfold [UPDATE_def]; simp }
-  rewrite [e]; apply loadq_skip; assumption
-qed
-
-theorem byte_small: !r h a. fine r h ==> h a < 256
-proof
-  intro; unfold_at h1 [fine_def]
-  have b "!q. h q < 256" { assumption }
-  apply b
 qed
 
 theorem byte_word: !r h a. fine r h ==> h a < WORD

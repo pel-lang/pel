@@ -1,81 +1,7 @@
 #![forbid(unsafe_code)]
 
-use pel::{elab, emit, modular, prove, syntax, Res};
-use pel_kernel::check::{Proof, Sequent};
-use pel_kernel::interface::{compat_goals, hash};
-use pel_kernel::logic::SpecFn;
-use pel_kernel::package::{
-    encode_compat, ledger, modules, on_big_stack, verify_compat, verify_link, Package, FORMAT,
-};
-use pel_kernel::semantics::obligations;
+use pel::{elab, modular, syntax, Res};
 use std::path::Path;
-use std::time::Instant;
-
-fn prove_all(path: &str, goals: &[Sequent], specs: &[SpecFn]) -> Res<Vec<Proof>> {
-    let mut proofs = vec![];
-    for goal in goals {
-        match prove::prove(goal, specs) {
-            Ok(p) => proofs.push(p),
-            Err(f) => {
-                eprintln!("{path}:{}: not proved: {}", goal.line, goal.name);
-                if f.exhausted {
-                    eprintln!("    search budget ran out");
-                } else {
-                    for (name, value) in f.model {
-                        eprintln!("    candidate {name} = {value}");
-                    }
-                }
-            }
-        }
-    }
-    match goals.len() - proofs.len() {
-        0 => Ok(proofs),
-        failed => Err(format!("{failed} of {} obligations are not proved", goals.len())),
-    }
-}
-
-fn load(path: &str) -> Res<Package> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-    Package::decode(&text).map_err(|e| format!("{path}: {e}"))
-}
-
-fn closure(dir: &Path, name: &str, open: &mut Vec<String>, out: &mut Vec<Package>) -> Res<()> {
-    if out.iter().any(|p| p.module.name == name) {
-        return Ok(());
-    }
-    if open.iter().any(|n| n == name) {
-        return Err(format!("import cycle through {name}"));
-    }
-    let path = dir.join(name).with_extension("pelc");
-    let package = load(&path.to_string_lossy())?;
-    open.push(name.into());
-    for (dep, _) in &package.module.imports {
-        closure(dir, dep, open, out)?;
-    }
-    open.pop();
-    out.push(package);
-    Ok(())
-}
-
-fn load_all(path: &str) -> Res<Vec<Package>> {
-    let path = Path::new(path);
-    let name = path.file_stem().and_then(|s| s.to_str()).ok_or("bad file name")?;
-    let mut out = vec![];
-    closure(path.parent().unwrap_or(Path::new("")), name, &mut vec![], &mut out)?;
-    Ok(out)
-}
-
-fn compat(old: &str, new: &str, out: &str) -> Res<()> {
-    let (a, b) = (load_all(old)?, load_all(new)?);
-    let (specs, goals) =
-        compat_goals(&modules(&a), &modules(&b)).map_err(|e| format!("not compatible: {e}"))?;
-    let proofs = prove_all(new, &goals, &specs).map_err(|e| format!("not shown compatible: {e}"))?;
-    let text = encode_compat(&proofs);
-    let count = verify_compat(&a, &b, &text)?;
-    std::fs::write(out, text).map_err(|e| e.to_string())?;
-    println!("compatible: {count} obligations checked, wrote {out}");
-    Ok(())
-}
 
 fn parsed(path: &str) -> Res<Vec<syntax::Item>> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
@@ -94,7 +20,7 @@ fn typed(sets: &[&[syntax::Item]]) -> Res<()> {
             items.push(item.clone());
         }
     }
-    elab::elaborate("module", &items, &modules(&[])).map(|_| ())
+    elab::elaborate("module", &items)
 }
 
 fn write(out: &str, text: Res<String>) -> Res<()> {
@@ -132,68 +58,30 @@ fn direct(kind: &str, face: &str, source: &str, printed: Option<&str>, out: &str
     write(out, Ok(text))
 }
 
-fn build(path: &str, out: &str) -> Res<()> {
-    let src = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-    let items = syntax::parse(&src)?;
-    let stem = Path::new(path).file_stem().and_then(|s| s.to_str()).ok_or("bad file name")?;
-    let mut packages = vec![];
-    for item in &items {
-        if let syntax::Item::Import(line, name, _) = item {
-            closure(Path::new(out), name, &mut vec![stem.into()], &mut packages)
-                .map_err(|e| format!("line {line}: {e}"))?;
-        }
+fn on_big_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    let worker = std::thread::Builder::new().stack_size(1 << 30).spawn(f);
+    match worker.map(|w| w.join()) {
+        Ok(Ok(v)) => v,
+        _ => std::process::exit(101),
     }
-    let module = elab::elaborate(stem, &items, &modules(&packages))?;
-    let (specs, goals) = obligations(&module)?;
-    let start = Instant::now();
-    let proofs = prove_all(path, &goals, &specs)?;
-    let searched = start.elapsed();
-    let package = Package { format: FORMAT.into(), module, proofs };
-    let text = package.encode();
-    let start = Instant::now();
-    let package = Package::decode(&text)?;
-    let count = package.verify()?;
-    let checked = start.elapsed();
-    packages.push(package);
-    verify_link(&packages)?;
-    let package = &packages[packages.len() - 1];
-    let code = emit::rust(&package.module)?;
-    std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
-    let base = Path::new(out).join(stem);
-    for (ext, data) in [("pelc", &text), ("rs", &code)] {
-        std::fs::write(base.with_extension(ext), data).map_err(|e| e.to_string())?;
-    }
-    println!("{count} obligations proved in {searched:.1?}, checked in {checked:.1?}");
-    println!("wrote {0}.pelc ({1} bytes) and {0}.rs", base.display(), text.len());
-    println!("interface: {}", hash(&package.module)?);
-    println!("trusted:");
-    for line in ledger(&modules(&packages)) {
-        println!("  - {line}");
-    }
-    println!("  - pel front end, for reading the source specification");
-    println!("  - pel Rust emitter, rustc and LLVM, for the compiled program");
-    println!("  - Rust callers obey requires clauses and pass valid bool values (0 or 1)");
-    println!("  - linked Rust code does not break memory safety");
-    Ok(())
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let run = move || match &args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["build", path] if Path::new(path).is_dir() => pel::project::build(path),
-        ["build", path] => build(path, "build"),
         ["approve", path] => pel::project::approve(path, None),
         ["approve", path, "--all"] => pel::project::approve(path, Some(true)),
         ["approve", path, "--main"] => pel::project::approve(path, Some(false)),
         ["door", path, name] => pel::project::door(path, name),
-        ["build", path, out] => build(path, out),
+        ["goal", path, name, label] => pel::label::goal(path, name, label, None),
+        ["goal", path, name, label, proof] => pel::label::goal(path, name, label, Some(proof)),
         ["interface", face, out, known @ ..] => interface(face, out, known),
         ["direct-code", kind, face, source, out, rest @ ..] => direct(kind, face, source, None, out, rest),
         ["direct-proof", kind, face, source, printed, out, rest @ ..] => direct(kind, face, source, Some(printed), out, rest),
         ["link", face, out, label, parts @ ..] => {
             parsed(face).and_then(|items| write(out, modular::link_modules(&items, label, parts)))
         }
-        ["compat", old, new, out] => compat(old, new, out),
         ["exe", image, out, mode @ ..] => std::fs::read(image)
             .map_err(|e| format!("{image}: {e}"))
             .and_then(|main| match mode {
@@ -207,7 +95,7 @@ fn main() {
                 use std::os::unix::fs::PermissionsExt;
                 std::fs::set_permissions(out, std::fs::Permissions::from_mode(0o755)).map_err(|e| format!("{out}: {e}"))
             }),
-        _ => Err("usage: pel build <file.pel> [out-dir]\n       pel door <dir> <function>\n       pel approve <dir> [--all | --main]\n       pel lower <file.pel> <out.thy> <function>...\n       pel compat <old.pelc> <new.pelc> <out.compat>".into()),
+        _ => Err("usage: pel build <dir>\n       pel door <dir> <function>\n       pel goal <dir> <function> <label> [<proof>]\n       pel approve <dir> [--all | --main]".into()),
     };
     std::thread::spawn(|| loop {
         let pid = std::process::id().to_string();

@@ -93,9 +93,11 @@ proof
             { simp [sq_len_of] }
             { arith }
             { intro; split { have x "U (p + @OFF@ + i) /\ V (p + @OFF@ + i)" { apply uv; arith }; cases x; assumption } { simp [sq_at_of_if] } }
+            { arith | auto }
             { simp [sq_len_of] }
             { arith }
             { intro; split { have x "U (p + @OFF@ + 1048576 + i) /\ V (p + @OFF@ + 1048576 + i)" { have e "p + @OFF@ + 1048576 + i = p + @OFF@ + (1048576 + i)" { arith }; rewrite [e]; apply uv; arith }; cases x; assumption } { simp [sq_at_of_if] } }
+            { arith | auto }
             { intro; have x "U (p + @OFF@ + 1048576 + i) /\ V (p + @OFF@ + 1048576 + i)" { have e "p + @OFF@ + 1048576 + i = p + @OFF@ + (1048576 + i)" { arith }; rewrite [e]; apply uv; arith }; cases x; assumption }
             { intro; arith }
             { unfold [pel_main_requires_def]; { { arith } | { simp } | { auto 100 [] } } }

@@ -1,0 +1,3 @@
+struct Pt { x: u32, y: u32 }
+struct Rect { lo: Pt, hi: Pt }
+enum Cmd { Move(u32, u32), Stop, Wait(u32) }

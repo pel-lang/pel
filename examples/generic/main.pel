@@ -1,0 +1,16 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires input.len() < 1048576
+    ensures
+        r == len(rev(append(bytes(input, input.len()), bytes(input, input.len())))),
+        r == len(map(|x| x * 2, bytes(input, input.len()))) * 2
+{
+    len_bytes(input, input.len());
+    len_append(bytes(input, input.len()), bytes(input, input.len()));
+    len_rev(append(bytes(input, input.len()), bytes(input, input.len())));
+    len_map(|x| x * 2, bytes(input, input.len()));
+    if 0 < out.len() {
+        out[0] = 65;
+        return input.len() + input.len();
+    }
+    return input.len() + input.len();
+}

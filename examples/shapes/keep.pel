@@ -1,0 +1,6 @@
+pub fn keep(p: &mut Rect, q: &Rect) -> (r: u64)
+    requires q.lo.x <= q.hi.x, q.lo.y <= q.hi.y, q.hi.x < 1000, q.hi.y < 1000
+    ensures *p == old(*p), r == area(*q)
+{
+    return (q.hi.x as u64 - q.lo.x as u64) * (q.hi.y as u64 - q.lo.y as u64);
+}

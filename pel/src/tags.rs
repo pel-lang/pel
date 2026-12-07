@@ -6,6 +6,7 @@ struct Tagged {
     name: String,
     variants: Vec<(String, usize)>,
     slots: Vec<Type>,
+    maps: Vec<Vec<usize>>,
 }
 
 thread_local! {
@@ -18,37 +19,46 @@ pub fn declare(d: &EnumDef) -> Res<(String, Vec<(String, Type)>)> {
     if n == 0 || n > 255 {
         return Err(format!("line {}: the enum {} needs between 1 and 255 variants", d.line, d.name));
     }
-    let mut slots: Vec<Type> = vec![];
-    for (i, (v, fields)) in d.variants.iter().enumerate() {
+    for (i, (v, _)) in d.variants.iter().enumerate() {
         if d.variants[..i].iter().any(|(w, _)| w == v) {
             return Err(format!("line {}: the variant {v} appears twice", d.line));
         }
-        for (j, t) in fields.iter().enumerate() {
-            match slots.get(j) {
-                Some(s) if s == t => {}
-                Some(_) => {
-                    return Err(format!(
-                        "line {}: value {} of {v} has another type than in an earlier variant of {}; this is not supported yet",
-                        d.line,
-                        j + 1,
-                        d.name
-                    ))
-                }
-                None => slots.push(t.clone()),
-            }
-        }
     }
+    let (slots, maps) = layout(d);
     let mut fields = vec![(tag(n), Type::Name("u8".into(), None))];
     for (j, t) in slots.iter().enumerate() {
         fields.push((slot(j), t.clone()));
     }
-    let entry = Tagged { name: d.name.clone(), variants: d.variants.iter().map(|(v, f)| (v.clone(), f.len())).collect(), slots };
+    let entry = Tagged { name: d.name.clone(), variants: d.variants.iter().map(|(v, f)| (v.clone(), f.len())).collect(), slots, maps };
     ENUMS.with(|all| {
         let mut all = all.borrow_mut();
         all.retain(|e| e.name != entry.name);
         all.push(entry);
     });
     Ok((d.name.clone(), fields))
+}
+
+pub fn layout(d: &EnumDef) -> (Vec<Type>, Vec<Vec<usize>>) {
+    let mut slots: Vec<Type> = vec![];
+    let mut maps = vec![];
+    for (_, fields) in &d.variants {
+        let mut map: Vec<usize> = vec![];
+        for (j, t) in fields.iter().enumerate() {
+            let at = match slots.get(j) {
+                Some(s) if s == t && !map.contains(&j) => j,
+                _ => match (0..slots.len()).find(|k| slots[*k] == *t && !map.contains(k)) {
+                    Some(k) => k,
+                    None => {
+                        slots.push(t.clone());
+                        slots.len() - 1
+                    }
+                },
+            };
+            map.push(at);
+        }
+        maps.push(map);
+    }
+    (slots, maps)
 }
 
 pub fn limit(field: &str) -> Option<i128> {
@@ -61,6 +71,10 @@ fn tag(n: usize) -> String {
 
 fn slot(j: usize) -> String {
     format!("pel__p{j}")
+}
+
+pub fn arities(name: &str) -> Option<Vec<usize>> {
+    named(name).map(|t| t.variants.iter().map(|v| v.1).collect())
 }
 
 fn named(name: &str) -> Option<Tagged> {
@@ -95,7 +109,12 @@ pub fn lower(items: Vec<Item>) -> Res<Vec<Item>> {
     Ok(out)
 }
 
+thread_local! {
+    static GHOST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn function(f: FnDef) -> Res<FnDef> {
+    GHOST.with(|g| g.set(f.ghost));
     Ok(FnDef {
         requires: facts(&f.requires)?,
         ensures: facts(&f.ensures)?,
@@ -123,6 +142,10 @@ fn block(body: &[Stmt]) -> Res<Vec<Stmt>> {
             StmtKind::Store(x, i, v) => StmtKind::Store(x.clone(), expr(i)?, expr(v)?),
             StmtKind::If(c, a, b) => StmtKind::If(expr(c)?, block(a)?, block(b)?),
             StmtKind::While(c, invs, m, b) => StmtKind::While(expr(c)?, facts(invs)?, expr(m)?, block(b)?),
+            StmtKind::Match(e, arms) if GHOST.with(|g| g.get()) && arms.iter().any(|a| crate::spectype::find(&a.0.of).is_some()) => {
+                let arms = arms.iter().map(|(p, b)| Ok((p.clone(), block(b)?))).collect::<Res<Vec<_>>>()?;
+                StmtKind::Match(expr(e)?, arms)
+            }
             StmtKind::Match(_, arms) if arms.iter().any(|a| crate::spectype::find(&a.0.of).is_some()) => {
                 return Err(format!("line {line}: a match on a spec type gives a value in a specification; it cannot be a statement of code"));
             }
@@ -144,7 +167,7 @@ fn block(body: &[Stmt]) -> Res<Vec<Stmt>> {
                     let mut inner = vec![];
                     for (j, b) in p.binds.iter().enumerate() {
                         if b != "_" {
-                            let value = Expr { line, kind: field(&x, old, &slot(j)) };
+                            let value = Expr { line, kind: field(&x, old, &slot(info.maps[*i][j])) };
                             inner.push(Stmt { line, kind: StmtKind::Let(false, b.clone(), None, value) });
                         }
                     }
@@ -237,13 +260,15 @@ fn value(e: &Expr, truth: bool) -> Res<Expr> {
                     return Err(format!("line {line}: {variant} holds {} values", info.variants[i].1));
                 }
                 let mut list = vec![Expr { line, kind: ExprKind::Num(i as i128) }];
-                list.extend(all(args)?);
-                for t in &info.slots[args.len()..] {
+                for t in &info.slots {
                     let kind = match t {
                         Type::Name(n, _) if n == "bool" => ExprKind::Bool(false),
                         _ => ExprKind::Num(0),
                     };
                     list.push(Expr { line, kind });
+                }
+                for (j, a) in all(args)?.into_iter().enumerate() {
+                    list[1 + info.maps[i][j]] = a;
                 }
                 ExprKind::Make("{}".into(), name.clone(), list)
             }
@@ -265,7 +290,7 @@ fn value(e: &Expr, truth: bool) -> Res<Expr> {
                 let mut map = vec![];
                 for (j, b) in p.binds.iter().enumerate() {
                     if b != "_" {
-                        map.push((b.clone(), field(&x, old, &slot(j))));
+                        map.push((b.clone(), field(&x, old, &slot(info.maps[*i][j]))));
                     }
                 }
                 let body = put(&value(body, truth)?, &map);
@@ -296,7 +321,11 @@ fn put(e: &Expr, map: &[(String, ExprKind)]) -> Expr {
     let kind = match &e.kind {
         ExprKind::Var(x) => match map.iter().find(|m| m.0 == *x) {
             Some((_, to)) => to.clone(),
-            None => e.kind.clone(),
+            None => match map.iter().find_map(|m| x.strip_prefix(&format!("{}.", m.0)).map(|rest| (rest, &m.1))) {
+                Some((rest, ExprKind::Var(y))) => ExprKind::Var(format!("{y}.{rest}")),
+                Some((rest, ExprKind::Old(y))) => ExprKind::Old(format!("{y}.{rest}")),
+                _ => e.kind.clone(),
+            },
         },
         ExprKind::Num(_) | ExprKind::Bool(_) | ExprKind::Old(_) => e.kind.clone(),
         ExprKind::Len(a) => ExprKind::Len(go(a)),

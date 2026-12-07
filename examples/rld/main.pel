@@ -1,0 +1,35 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires 1048576 <= out.len()
+    ensures
+        input.len() <= 8192 ==> r == expand(pairs(input, input.len() / 2)).len(),
+        forall p in 0..r: out[p] == expand(pairs(input, input.len() / 2))[p]
+{
+    if 8192 < input.len() {
+        return 0;
+    }
+    let mut i: usize = 0;
+    let mut pos: usize = 0;
+    while i < input.len() / 2
+        invariant
+            i <= input.len() / 2,
+            pos <= 255 * i,
+            pos == expand(pairs(input, i)).len(),
+            forall p in 0..pos: out[p] == expand(pairs(input, i))[p]
+    {
+        let k = input[2 * i];
+        let b = input[2 * i + 1];
+        let mut t: usize = 0;
+        while t < k as usize
+            invariant forall p in pos..pos + t: out[p] == b
+        {
+            out[pos + t] = b;
+            t = t + 1;
+        }
+        expand_step(input, i);
+        rep_len(k, b);
+        rep_at(k, b);
+        pos = pos + k as usize;
+        i = i + 1;
+    }
+    return pos;
+}

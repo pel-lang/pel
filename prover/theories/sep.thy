@@ -396,40 +396,6 @@ proof
     apply update_same; assumption }
 qed
 
-theorem wmut_store: !U V a n s D E h k v. rep_wmut U V a n s D E h /\ k < n ==>
-  rep_wmut U V a n (sq_put s k (word_fit v)) D E (store 8 h (a + 8 * k) v)
-proof
-  intro
-  have m "rep_wmut U V a n s D E h" { assumption }
-  unfold_at m [rep_wmut_def, readq_def]
-  have r "!j. j < n ==> load 8 h (a + 8 * j) = sq_at s j" { assumption }
-  have ln "sq_len s = n" { assumption }
-  unfold [rep_wmut_def, readq_def]
-  conjs
-  { assumption } { assumption } { rewrite [sq_len_put]; assumption } { assumption } { assumption }
-  { intro_as "j"; take "jn"
-    have pj "sq_at (sq_put s k (word_fit v)) j = (if j = k then word_fit v else sq_at s j)" { apply sq_at_put; rewrite [ln]; assumption }
-    rewrite [pj, storeq_read]
-    cases "j = (k:num)"
-    { have e "j = (k:num)" { assumption }; simp [e] }
-    { have ne "~(j = (k:num))" { assumption }; simp [ne]; apply r; assumption } }
-  { assumption }
-qed
-
-theorem star_wstore: !U V a n s B D E h k v. onlyin B /\ star (rep_wmut U V a n s) B D E h /\ k < n ==>
-  star (rep_wmut U V a n (sq_put s k (word_fit v))) B D E (store 8 h (a + 8 * k) v)
-proof
-  intro
-  apply frame_mem "rep_wmut U V a n s" "rep_wmut U V a n (sq_put s k (word_fit v))" "B" "D" "E" "h" "store 8 h (a + 8 * k) v"
-  { assumption } { assumption }
-  { intro; apply wmut_store >> assumption }
-  { intro1; intro1; intro1; take "m"; take "np"
-    unfold_at m [rep_wmut_def]
-    have d "D1 = rng a (8 * n)" { assumption }
-    unfold_at np [d, rng_at]
-    apply storeq_frame "h" "a" "n" "k" "v" "p" >> assumption }
-qed
-
 theorem two_stores: !U V a n s b m t D E h i j x y. star (rep_mut U V a n s) (rep_mut U V b m t) D E h /\ i < n /\ j < m ==>
   star (rep_mut U V a n (sq_put s i x)) (rep_mut U V b m (sq_put t j y)) D E (UPDATE (UPDATE h (a + i) x) (b + j) y)
 proof
@@ -441,28 +407,6 @@ proof
   have s3 "star (rep_mut U V b m (sq_put t j y)) (rep_mut U V a n (sq_put s i x)) D E (UPDATE (UPDATE h (a + i) x) (b + j) y)"
     { apply star_store >> { assumption | apply mut_local } }
   apply star_comm; assumption
-qed
-
-theorem wstore_const: !U V a n s B D E h v. onlyin B /\ star (rep_wmut U V a n s) B D E h /\ 1 < n ==>
-  star (rep_wmut U V a n (sq_put s 1 (word_fit v))) B D E (store 8 h (a + 8) v)
-proof
-  intro
-  have t "star (rep_wmut U V a n (sq_put s 1 (word_fit v))) B D E (store 8 h (a + 8 * 1) v)" { apply star_wstore >> assumption }
-  simp_at t []; assumption
-qed
-
-theorem wstore_load: !U V a n s B D E h k v j. onlyin B /\ star (rep_wmut U V a n s) B D E h /\ k < n /\ j < n ==>
-  load 8 (store 8 h (a + 8 * k) v) (a + 8 * j) = (if j = k then word_fit v else sq_at s j)
-proof
-  intro
-  have t "star (rep_wmut U V a n (sq_put s k (word_fit v))) B D E (store 8 h (a + 8 * k) v)" { apply star_wstore >> assumption }
-  have q "readq U (store 8 h (a + 8 * k) v) a n (sq_at (sq_put s k (word_fit v)))" { apply star_wmut_readq "U" "V" "a" "n" "sq_put s k (word_fit v)" "B" "D" "E"; assumption }
-  have l "sq_len s = n" { have st "star (rep_wmut U V a n s) B D E h" { assumption }; unfold_at st [star_def, rep_wmut_def]; assumption }
-  unfold_at q [readq_def]
-  have r "!i. i < n ==> load 8 (store 8 h (a + 8 * k) v) (a + 8 * i) = sq_at (sq_put s k (word_fit v)) i" { assumption }
-  have e "sq_at (sq_put s k (word_fit v)) j = (if j = k then word_fit v else sq_at s j)" { apply sq_at_put; rewrite [l]; assumption }
-  have r2 "load 8 (store 8 h (a + 8 * k) v) (a + 8 * j) = sq_at (sq_put s k (word_fit v)) j" { apply r; assumption }
-  rewrite [r2, e]
 qed
 
 theorem copy_step: !U V a n s b m t D E h i. star (rep_ro U a n s) (rep_mut U V b m t) D E h /\ i < n /\ i < m ==>

@@ -11,11 +11,8 @@ pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
 {
     let mut i: usize = 0;
     while i < input.len()
-        invariant
-            i <= input.len(),
-            forall j in 0..i: lower(input[j]) ==> out[j] + 32 == input[j],
-            forall j in 0..i: !lower(input[j]) ==> out[j] == input[j],
-        decreases input.len() - i
+        invariant forall j in 0..i: lower(input[j]) ==> out[j] + 32 == input[j],
+            forall j in 0..i: !lower(input[j]) ==> out[j] == input[j]
     {
         let c = input[i];
         if 97 <= c && c <= 122 {

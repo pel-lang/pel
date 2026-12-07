@@ -1,0 +1,13 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires out.len() >= 1
+    ensures r == 1, out[0] == 74
+{
+    let mut q = Rect { lo: Pt { x: 1, y: 2 }, hi: Pt { x: 4, y: 7 } };
+    grow(q, 3);
+    let w = width(q);
+    let h = height(q);
+    let c = pick(2);
+    let s = step(c, 60);
+    out[0] = (w as u64 + h as u64 + s) as u8;
+    return 1;
+}

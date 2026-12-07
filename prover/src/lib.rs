@@ -2,13 +2,19 @@
 
 pub mod arith;
 pub mod auto;
+pub mod cert;
+pub mod compute;
 pub mod derive;
+pub mod labels;
 pub mod library;
 pub mod meson;
+pub mod nonlinear;
 pub mod package;
+pub mod replay;
 pub mod script;
 pub mod simp;
 pub mod simplex;
+pub mod stats;
 pub mod syntax;
 pub mod tactic;
 

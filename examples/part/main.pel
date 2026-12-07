@@ -12,8 +12,7 @@ pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
     let mut i: usize = 0;
     let mut c: u8 = 0;
     while i < n
-        invariant i <= n, i > 0 ==> c == input[i - 1]
-        decreases n - i
+        invariant i > 0 ==> c == input[i - 1]
     {
         c = first(&input[i..n]);
         i = i + 1;

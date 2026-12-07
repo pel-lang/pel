@@ -7,6 +7,11 @@ use pel_hol::term::{Kind, Term, Type};
 use pel_hol::thm::Thm;
 use std::collections::BTreeMap;
 
+#[path = "direct.rs"]
+mod direct;
+#[path = "sep.rs"]
+mod sep;
+
 #[derive(Clone)]
 pub struct Goal {
     pub asms: Vec<(String, Term)>,
@@ -64,6 +69,51 @@ pub fn written(cmds: &[Cmd]) -> String {
         }
     };
     cmds.iter().map(one).collect::<Vec<_>>().join("\n")
+}
+
+thread_local! {
+    static FAILED: std::cell::RefCell<std::collections::HashSet<(u64, u64)>> = std::cell::RefCell::new(Default::default());
+}
+
+fn goal_key(g: &Goal) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    g.concl.hash(&mut h);
+    g.asms.len().hash(&mut h);
+    for (n, _) in &g.asms {
+        n.hash(&mut h);
+    }
+    if let Some((_, t)) = g.asms.last() {
+        t.hash(&mut h);
+    }
+    h.finish()
+}
+
+fn labelled(c: &Cmd) -> bool {
+    match c {
+        Cmd::Tac(..) => false,
+        Cmd::Then(a, b) | Cmd::Or(a, b, _) => labelled(a) || labelled(b),
+        Cmd::Repeat(l) | Cmd::Once(l) | Cmd::Block(l) | Cmd::Brief(l) => l.iter().any(labelled),
+        Cmd::Label(..) => true,
+    }
+}
+
+fn straight(c: &Cmd) -> bool {
+    match c {
+        Cmd::Tac(..) => true,
+        Cmd::Then(a, b) => straight(a) && straight(b),
+        Cmd::Repeat(l) | Cmd::Once(l) | Cmd::Block(l) | Cmd::Brief(l) => l.iter().all(straight),
+        Cmd::Or(..) | Cmd::Label(..) => false,
+    }
+}
+
+fn heavy(c: &Cmd) -> bool {
+    match c {
+        Cmd::Tac(name, ..) => ["decide", "meson", "auto", "paths", "direct", "by"].contains(&name.as_str()),
+        Cmd::Then(a, b) | Cmd::Or(a, b, _) => heavy(a) || heavy(b),
+        Cmd::Repeat(l) | Cmd::Once(l) | Cmd::Block(l) | Cmd::Brief(l) => l.iter().any(heavy),
+        Cmd::Label(..) => false,
+    }
 }
 
 fn either(a: Cmd, b: Cmd) -> Cmd {
@@ -297,10 +347,31 @@ impl Context {
                 false => Err("admit: the proof ran to the end with admitted goals".into()),
             };
         }
-        let th = self.run(&Goal { asms: vec![], concl: t.clone() }, cmds)?;
+        let th = self.whole(&Goal { asms: vec![], concl: t.clone() }, cmds)?;
+        crate::labels::refused()?;
         match th.hyps().is_empty() && th.concl() == t {
             true => Ok(th),
             false => Err(format!("the proof gives a different theorem: {}", show(th.concl()))),
+        }
+    }
+
+    fn whole(&self, g: &Goal, cmds: &[Cmd]) -> Res<Thm> {
+        if !crate::cert::on() {
+            return self.run(g, cmds);
+        }
+        let key = crate::cert::key(&format!("top{}", crate::cert::key("", &show(&g.concl)).trim_start_matches(':')), &written(cmds));
+        let kept = crate::cert::find(&key).filter(|_| std::env::var("PEL_CERT_TOP").map_or(true, |v| v != "off"));
+        let replay = kept.is_some();
+        crate::cert::enter(kept);
+        let got = self.run(g, cmds);
+        let tape = crate::cert::leave();
+        match got {
+            Ok(th) => {
+                crate::cert::keep(&key, tape);
+                Ok(th)
+            }
+            Err(e) if replay => Err(format!("[certificate: rerun] {e}")),
+            Err(e) => Err(e),
         }
     }
 
@@ -366,8 +437,48 @@ impl Context {
         match cmd {
             Cmd::Then(a, b) => self.step(g, a, &mut |sub| self.step(sub, b, k)),
             Cmd::Or(a, b, id) => {
+                let m = crate::cert::mark();
+                match crate::cert::pick()? {
+                    Some(0) => return self.step(g, a, k).inspect_err(|_| crate::cert::reset(m)),
+                    Some(_) => return self.step(g, b, k).inspect_err(|_| crate::cert::reset(m)),
+                    None => crate::cert::took(0),
+                }
                 let start = std::time::Instant::now();
-                self.step(g, a, k).inspect(|_| took(*id, 0, a, b, g)).or_else(|ea| {
+                let big = heavy(a);
+                let seen = big.then(|| (*id, goal_key(g)));
+                let tried = seen.is_some_and(|s| FAILED.with(|f| f.borrow().contains(&s)));
+                let own = (!tried && big && straight(a) && crate::auto::bounded() && !crate::labels::giving()).then(|| (crate::auto::late(), crate::auto::share(3)));
+                let reached = std::cell::Cell::new(false);
+                let first = match tried {
+                    true => Err("tried before on this goal".to_string()),
+                    false => self.step(g, a, &mut |sub| {
+                        reached.set(true);
+                        match &own {
+                            Some((_, limit)) => limit.outside(|| k(sub)),
+                            None => k(sub),
+                        }
+                    }),
+                };
+                let first = match own {
+                    Some((was, limit)) => {
+                        limit.end();
+                        match first {
+                            Err(e) if e.contains("out of time") && !was && limit.outer_open() => {
+                                crate::auto::revive();
+                                Err(format!("its own budget ran out: {e}"))
+                            }
+                            other => other,
+                        }
+                    }
+                    None => first,
+                };
+                if first.as_ref().is_err_and(|e| !reached.get() && !e.contains("out of time") && !e.contains("budget")) && !tried && !labelled(a) {
+                    if let Some(seen) = seen {
+                        FAILED.with(|f| f.borrow_mut().insert(seen));
+                    }
+                }
+                first.inspect(|_| took(*id, 0, a, b, g)).or_else(|ea| {
+                    crate::cert::reset(m);
                     lost(*id, start.elapsed().as_secs_f64());
                     if let Ok(key) = std::env::var("PEL_ALT_DEBUG") {
                         let text = format!("{a:?}");
@@ -376,10 +487,11 @@ impl Context {
                             eprintln!("ALT {} | {} | {goal}", &text[at..(at + 40).min(text.len())], ea.lines().next().unwrap_or("").chars().take(200).collect::<String>());
                         }
                     }
-                    if ea.contains("out of time") {
+                    if (ea.contains("out of time") && !ea.starts_with("its own budget ran out")) || ea.contains("[given: ") || ea.contains("budget in a given proof") {
                         return Err(ea);
                     }
-                    self.step(g, b, k).inspect(|_| took(*id, 1, a, b, g)).map_err(|eb| match eb.split("\n  tried: ").next().unwrap_or("").contains("the address is not") {
+                    crate::cert::took(1);
+                    self.step(g, b, k).inspect(|_| took(*id, 1, a, b, g)).inspect_err(|_| crate::cert::reset(m)).map_err(|eb| match eb.split("\n  tried: ").next().unwrap_or("").contains("the address is not") {
                         true => ea,
                         false if std::env::var("PEL_TRIED").is_ok() && eb.matches("\n  tried: ").count() < 16 => {
                             let what: String = written(std::slice::from_ref(a)).replace('\n', " ").chars().take(70).collect();
@@ -392,6 +504,10 @@ impl Context {
                 })
             }
             Cmd::Block(b) => self.run(g, b).and_then(|t| pel_hol::trace::seal(&t)),
+            Cmd::Label(text, b) if crate::labels::on() && !crate::labels::pass() => crate::labels::visit(text, g, b, &self.thms, &mut |given| match given {
+                Some(cmds) => self.run(g, cmds),
+                None => self.step(g, cmd, k),
+            }),
             Cmd::Label(text, b) => {
                 if let Ok(dir) = std::env::var("PEL_GOALS") {
                     let mut vars = vec![];
@@ -532,21 +648,48 @@ impl Context {
                 }
             }
             Cmd::Once(b) => {
+                let m = crate::cert::mark();
+                match crate::cert::pick()? {
+                    Some(1) => return k(g).inspect_err(|_| crate::cert::reset(m)),
+                    Some(_) => return self.chain(g, b, k).inspect_err(|_| crate::cert::reset(m)),
+                    None => crate::cert::took(0),
+                }
                 let reached = std::cell::Cell::new(false);
                 let tried = self.chain(g, b, &mut |sub| {
                     reached.set(true);
                     k(sub)
                 });
                 match tried {
-                    Err(_) if !reached.get() => k(g),
+                    Err(_) if !reached.get() => {
+                        crate::cert::reset(m);
+                        crate::cert::took(1);
+                        k(g).inspect_err(|_| crate::cert::reset(m))
+                    }
+                    Err(e) => {
+                        crate::cert::reset(m);
+                        Err(e)
+                    }
                     other => other,
                 }
             }
             Cmd::Repeat(b) => {
+                let m = crate::cert::mark();
+                match crate::cert::pick()? {
+                    Some(1) => return k(g).inspect_err(|_| crate::cert::reset(m)),
+                    Some(_) => return self.chain(g, b, &mut |sub| self.step(sub, cmd, k)).inspect_err(|_| crate::cert::reset(m)),
+                    None => crate::cert::took(0),
+                }
                 let again = self.chain(g, b, &mut |sub| self.step(sub, cmd, k));
-                again.or_else(|_| k(g))
+                again.or_else(|_| {
+                    crate::cert::reset(m);
+                    crate::cert::took(1);
+                    k(g).inspect_err(|_| crate::cert::reset(m))
+                })
             }
             Cmd::Tac(name, args, line) => {
+                if crate::auto::late() {
+                    return Err(format!("line {line}: {name}: out of time"));
+                }
                 let mut inner = false;
                 if std::env::var("PEL_TRACE").is_ok() && ["auto", "paths", "run_to", "words", "meson"].contains(&name.as_str()) {
                     eprintln!("start: line {line} {name}");
@@ -567,7 +710,8 @@ impl Context {
                 let mut below: Vec<Thm> = vec![];
                 let mut wrapped = |sub: &Goal| {
                     let t = std::time::Instant::now();
-                    let r = k(sub);
+                    let m = crate::cert::mark();
+                    let r = k(sub).inspect_err(|_| crate::cert::reset(m));
                     later += t.elapsed();
                     inner |= r.is_err();
                     if let (true, Ok(t)) = (sizes, &r) {
@@ -575,7 +719,10 @@ impl Context {
                     }
                     r
                 };
-                let result = self.tactic(g, name, args, &mut wrapped);
+                let result = match crate::cert::SEARCH.contains(&name.as_str()) {
+                    true => self.searched(g, name, args, &mut wrapped),
+                    false => self.tactic(g, name, args, &mut wrapped),
+                };
                 if let (true, Ok(t)) = (sizes, &result) {
                     let n = match std::env::var("PEL_BYTES").is_ok() {
                         true => pel_hol::trace::new_bytes(t),
@@ -592,6 +739,7 @@ impl Context {
                     row.1 += n;
                 }
                 let own = start.elapsed().saturating_sub(later);
+                crate::stats::tac(name, args.first().and_then(|a| match a { Arg::Id(s) | Arg::Str(s) => Some(s.as_str()), _ => None }), own);
                 if std::env::var("PEL_TRACE").is_ok() {
                     trace(*line, name, own.as_secs_f64());
                     if own.as_secs_f64() > 1.0 && std::env::var("PEL_TRACE").is_ok_and(|v| v == "2") {
@@ -609,6 +757,45 @@ impl Context {
                     false => format!("line {line}: {name}: {e}\n{}", g.show()),
                 })
             }
+        }
+    }
+
+    fn searched(&self, g: &Goal, name: &str, args: &[Arg], k: Next) -> Res<Thm> {
+        if crate::labels::giving() && !crate::auto::late() {
+            let (secs, steps) = (crate::labels::given_secs(), crate::labels::given_steps());
+            let old = (crate::auto::deadline(secs.map(|s| std::time::Instant::now() + std::time::Duration::from_secs(s))), crate::auto::step_limit(Some(crate::auto::work().saturating_add(steps))));
+            let got = self.found(g, name, args, k);
+            let late = crate::auto::late();
+            crate::auto::deadline(old.0);
+            crate::auto::step_limit(old.1);
+            if late {
+                crate::auto::revive();
+                let secs = secs.map_or(String::new(), |s| format!(" or {s} s"));
+                return Err(format!("ran out of its budget in a given proof ({steps} units of work{secs}; PEL_GIVEN_STEPS, PEL_GIVEN_SECS): give {name} fewer facts with `only [...]`, or prove this step another way"));
+            }
+            return got;
+        }
+        self.found(g, name, args, k)
+    }
+
+    fn found(&self, g: &Goal, name: &str, args: &[Arg], k: Next) -> Res<Thm> {
+        let m = crate::cert::mark();
+        match crate::cert::used()? {
+            Some(keep) => {
+                let named: Vec<&String> = args.iter().flat_map(|a| if let Arg::List(l) = a { l.iter().collect() } else { vec![] }).collect();
+                let mut sub = g.clone();
+                sub.asms.retain(|(n, _)| keep.contains(n) || named.contains(&n));
+                let late = crate::auto::late();
+                self.tactic(&sub, name, args, k)
+                    .or_else(|_| {
+                        if !late && crate::auto::late() {
+                            crate::auto::revive();
+                        }
+                        self.tactic(g, name, args, k)
+                    })
+                    .inspect_err(|_| crate::cert::reset(m))
+            }
+            None => self.tactic(g, name, args, k).inspect(|th| crate::cert::found(g, th)),
         }
     }
 
@@ -677,8 +864,19 @@ impl Context {
             thms.push(self.lookup(g, n)?);
         }
         if asms {
+            fn occurs(x: &Term, t: &Term) -> bool {
+                t == x
+                    || match t.kind() {
+                        Kind::App(f, a) => occurs(x, f) || occurs(x, a),
+                        Kind::Abs(_, b) => occurs(x, b),
+                        _ => false,
+                    }
+            }
             for (_, t) in &g.asms {
-                thms.push(Thm::assume(t)?);
+                match t.dest_eq().is_some_and(|(l, r)| l != r && occurs(l, r)) {
+                    true => thms.push(sym(&Thm::assume(t)?)?),
+                    false => thms.push(Thm::assume(t)?),
+                }
             }
         }
         let s = match base {
@@ -767,7 +965,7 @@ impl Context {
                 false => format!("{defs}, WORD_def"),
             };
             let flags = match self.thms.contains_key("flag_sum") {
-                true => "{ apply flag_sum } | ",
+                true => "{ apply flag_sum } | { apply flag_sum_lo } | { apply flag_lo_sum } | { apply flag_lo_lo } | { apply flag_add_lo; arith } | { apply flag_add_hi; arith } | { apply flag_lo_add; arith } | { apply flag_hi_add; arith } | ",
                 false => "",
             };
             let fallback = format!("{{ arith | {{ unfold [WORD_def]; arith }} | {flags}auto [{all}] }}");
@@ -1237,7 +1435,52 @@ impl Context {
                         _ => {}
                     }
                 }
+                fn reaches(t: &Term) -> bool {
+                    match (dest_unary("!", t), dest_binary("==>", t), dest_binary("/\\", t)) {
+                        (Some(_), ..) => true,
+                        (_, Some((_, b)), _) => reaches(&b),
+                        (_, _, Some((a, b))) => reaches(&a) || reaches(&b),
+                        _ => false,
+                    }
+                }
+                fn instances(th: &Thm, x: &Term, depth: usize, out: &mut Vec<Thm>) -> Res<()> {
+                    let c = th.concl().clone();
+                    if let Some(f) = dest_unary("!", &c) {
+                        if f.ty().dest_fun().is_some_and(|d| d.0 == x.ty()) {
+                            out.push(beta_rule(&spec(x, th)?)?);
+                        }
+                        return Ok(());
+                    }
+                    if depth == 0 {
+                        return Ok(());
+                    }
+                    if dest_binary("/\\", &c).is_some() {
+                        instances(&conjunct1(th)?, x, depth - 1, out)?;
+                        instances(&conjunct2(th)?, x, depth - 1, out)?;
+                    } else if let Some((a, _)) = dest_binary("==>", &c) {
+                        let mut inner = vec![];
+                        instances(&mp(th, &Thm::assume(&a)?)?, x, depth - 1, &mut inner)?;
+                        for t in inner {
+                            out.push(disch(&a, &t)?);
+                        }
+                    }
+                    Ok(())
+                }
                 let opened = g.open("!", &g.concl)?;
+                if opened.is_none() {
+                    if let Some((a, b)) = dest_binary("==>", &g.concl).filter(|(_, b)| reaches(b)) {
+                        let got = self.add(&g.to(&b), None, &Thm::assume(&a)?, &mut |sub| self.tactic(sub, "each", names, k))?;
+                        return disch(&a, &got);
+                    }
+                    if let Some((a, b)) = dest_binary("/\\", &g.concl).filter(|(a, b)| reaches(a) || reaches(b)) {
+                        let mut one = |t: &Term| match reaches(t) {
+                            true => self.tactic(&g.to(t), "each", names, k),
+                            false => k(&g.to(t)),
+                        };
+                        let left = one(&a)?;
+                        return conj(&left, &one(&b)?);
+                    }
+                }
                 let mut at = vec![];
                 match &opened {
                     Some((x, _)) => at.push(x.clone()),
@@ -1246,13 +1489,19 @@ impl Context {
                 if at.is_empty() {
                     return Err("each: nothing to use the facts at".into());
                 }
-                let mut facts = vec![];
+                let mut facts: Vec<Thm> = vec![];
                 for (n, t) in &g.asms {
                     let named = names.iter().any(|a| matches!(a, Arg::Id(p) | Arg::Str(p) if n.starts_with(p.as_str())));
-                    let Some(f) = dest_unary("!", t).filter(|_| named) else { continue };
+                    if !named {
+                        continue;
+                    }
                     for x in &at {
-                        if f.ty().dest_fun().is_some_and(|d| d.0 == x.ty()) {
-                            facts.push(beta_rule(&spec(x, &Thm::assume(t)?)?)?);
+                        let mut got = vec![];
+                        instances(&Thm::assume(t)?, x, 3, &mut got)?;
+                        for th in got {
+                            if !facts.iter().any(|f| f.concl() == th.concl()) && !g.asms.iter().any(|(_, a)| a == th.concl()) {
+                                facts.push(th);
+                            }
                         }
                     }
                 }
@@ -1952,6 +2201,9 @@ impl Context {
                 });
                 k(&sub)
             }
+            ("direct", args) => self.direct(g, &list(args)),
+            ("symex", args) => self.symex(g, &list(args), k),
+            ("apply_some", [Arg::Id(n)]) => self.apply_some(g, n, k),
             ("only", args) => {
                 let keep = list(args);
                 let mut sub = g.clone();
@@ -1990,16 +2242,16 @@ impl Context {
                 }
                 Thm::eq_mp(&sym(&eq)?, &k(&g.to(&new))?)
             }
-            ("simp_at" | "unfold_at", [Arg::Id(n), rest @ ..]) => {
+            ("simp_at" | "unfold_at" | "simp_hyp", [Arg::Id(n), rest @ ..]) => {
                 let th = self.lookup(g, n)?;
                 let mut sub = g.clone();
                 sub.asms.retain(|(m, _)| m != n);
-                let base = name == "simp_at";
+                let base = name != "unfold_at";
                 let eq = self.simplifier(&sub, &list(rest), base, base)?.conv(th.concl())?;
                 let th = Thm::eq_mp(&eq, &th)?;
                 match is_const(th.concl(), "F") {
                     true => contr(&g.concl, &th),
-                    false => self.add(&sub, None, &th, k),
+                    false => self.add(&sub, (name == "simp_hyp").then_some(n.as_str()), &th, k),
                 }
             }
             ("unfold_last", rest) => {
@@ -2128,6 +2380,37 @@ impl Context {
                     true => contr(&g.concl, &th),
                     false => self.add(&sub, Some(n), &th, k),
                 }
+            }
+            ("seq_at", []) => {
+                fn found(t: &Term, out: &mut Vec<Term>) {
+                    let (head, args) = crate::syntax::strip_app(t);
+                    if is_const(&head, "sq_at") && args.len() == 2 && t.is_closed() && !out.contains(t) {
+                        let (inner, parts) = crate::syntax::strip_app(&args[0]);
+                        if is_const(&inner, "sq_of") && parts.len() == 2 {
+                            out.push(t.clone());
+                        }
+                    }
+                    match t.kind() {
+                        Kind::App(f, a) => {
+                            found(f, out);
+                            found(a, out);
+                        }
+                        Kind::Abs(_, b) => found(b, out),
+                        _ => {}
+                    }
+                }
+                let mut reads = vec![];
+                for t in g.asms.iter().map(|(_, t)| t).chain(std::iter::once(&g.concl)) {
+                    found(t, &mut reads);
+                }
+                let rule = self.lookup(g, "sq_at_of")?;
+                let mut facts = vec![];
+                for t in reads {
+                    let (_, args) = crate::syntax::strip_app(&t);
+                    let (_, parts) = crate::syntax::strip_app(&args[0]);
+                    facts.push(beta_rule(&spec(&args[1], &spec(&parts[1], &spec(&parts[0], &rule)?)?)?)?);
+                }
+                self.add_all(g, &facts, k)
             }
             ("diffs", []) => {
                 let mut found = vec![];
@@ -2265,6 +2548,10 @@ impl Context {
                     crate::arith::exact::Verdict::Unsettled => Err("close: not settled".into()),
                 }
             }
+            ("compute", [Arg::List(names)]) => {
+                let eqs = names.iter().map(|n| self.lookup(g, n)).collect::<Res<Vec<Thm>>>()?;
+                crate::compute::prove(&g.concl, names, &eqs)
+            }
             ("arith" | "decide", args) => {
                 let mut facts = vec![];
                 for n in list(args) {
@@ -2350,8 +2637,11 @@ impl Context {
                 }
             }
             ("auto", args) => {
-                let s = self.simplifier(g, &list(args), true, false)?;
-                let mut facts = vec![];
+                let mut s = self.simplifier(g, &list(args), true, false)?;
+                let mut facts = nonzero(g)?;
+                for th in &facts {
+                    s.add(th)?;
+                }
                 for (_, t) in &g.asms {
                     facts.push(Thm::eq_mp(&s.conv(t)?, &Thm::assume(t)?)?);
                 }
@@ -2366,7 +2656,23 @@ impl Context {
                         rules.push(t.clone());
                     }
                 }
+                let (mut names, mut types) = (vec![], vec![]);
+                crate::auto::constants(&rhs(&eq)?, &mut names, &mut types);
+                for th in &facts {
+                    crate::auto::constants(th.concl(), &mut names, &mut types);
+                }
+                let family = |p: &str| p.split_inclusive('_').next().is_some_and(|f| names.iter().any(|n| n.starts_with(f)));
+                let ext: Vec<(Thm, String)> = [("set_eq", "set_in"), ("map_eq", "map_get"), ("gs_eq", "gs_at")]
+                    .into_iter()
+                    .filter(|(_, p)| family(p))
+                    .filter_map(|(n, p)| self.thms.get(n).map(|t| (t.clone(), p.to_string())))
+                    .collect();
+                let before: Vec<Term> = g.asms.iter().map(|(_, t)| t.clone()).chain([g.concl.clone()]).collect();
+                facts.extend(crate::auto::unfolded(&s, &ext, &before)?);
                 let auto = crate::auto::Auto {
+                    ext,
+                    cases: types.iter().filter(|n| n.starts_with("spec_")).filter_map(|n| self.thms.get(&format!("{n}_cases")).cloned()).collect(),
+                    choice: self.thms.get("spec_cond_split").cloned(),
                     nnf: &Simp::new(&rules)?,
                     diff: self.thms.get("diff_spec").cloned(),
                     prep: &s,
@@ -2453,10 +2759,19 @@ impl Context {
             })
             .chain(std::iter::once(Arg::Id("300".into())))
             .collect();
-        if let Ok(th) = self.tactic(g, "auto", &first, &mut |_| Err("auto left a goal".into())) {
+        let m = crate::cert::mark();
+        match crate::cert::pick()? {
+            Some(0) => return self.searched(g, "auto", &first, &mut |_| Err("auto left a goal".into())).inspect_err(|_| crate::cert::reset(m)),
+            Some(_) => return self.searched(g, "auto", args, &mut |_| Err("auto left a goal".into())).inspect_err(|_| crate::cert::reset(m)),
+            None => crate::cert::took(0),
+        }
+        if let Ok(th) = self.searched(g, "auto", &first, &mut |_| Err("auto left a goal".into())) {
             return Ok(th);
         }
-        self.tactic(g, "auto", args, &mut |_| Err("auto left a goal".into()))
+        crate::cert::reset(m);
+        crate::cert::took(1);
+        self.searched(g, "auto", args, &mut |_| Err("auto left a goal".into()))
+            .inspect_err(|_| crate::cert::reset(m))
             .map_err(|e| format!("{e}\n  in the case\n{}", g.show()))
     }
 
@@ -2497,23 +2812,48 @@ impl Context {
 fn slice_permit(g: &Goal, c: &Term) -> Option<Thm> {
     let (p, at) = crate::syntax::strip_app(c);
     let [addr] = at.as_slice() else { return None };
-    let (base, index) = dest_binary("+", addr)?;
+    let (base, index, zero) = match dest_binary("+", addr) {
+        Some((b, i)) => (b, i, false),
+        None => (addr.clone(), crate::arith::mk_numeral(0).ok()?, true),
+    };
     for (_, t) in &g.asms {
         let Some((i, body)) = open_quant("!", t) else { continue };
         let Some((need, then)) = dest_binary("==>", &body) else { continue };
-        let (q, to) = crate::syntax::strip_app(&then);
-        let [to] = to.as_slice() else { continue };
-        let Some((b, j)) = dest_binary("+", to) else { continue };
-        if q != p || b != base || j != i || dest_binary("<", &need).is_none_or(|(l, _)| l != i) {
+        if dest_binary("<", &need).is_none_or(|(l, _)| l != i) {
             continue;
         }
+        let parts = flat_conj(&then);
+        let Some(pos) = parts.iter().position(|part| {
+            let (q, to) = crate::syntax::strip_app(part);
+            let [to] = to.as_slice() else { return false };
+            q == p && dest_binary("+", to).is_some_and(|(b, j)| b == base && j == i)
+        }) else {
+            continue;
+        };
         let th = spec(&index, &Thm::assume(t).ok()?).ok()?;
         let (need, _) = dest_binary("==>", th.concl())?;
         let facts: Vec<Thm> = g.asms.iter().filter_map(|(_, t)| Thm::assume(t).ok()).collect();
         let small = crate::arith::prove(&need, &facts).ok()?;
-        return mp(&th, &small).ok();
+        let got = conjuncts(&mp(&th, &small).ok()?).ok()?.into_iter().nth(pos)?;
+        if !zero {
+            return Some(got);
+        }
+        let (_, to) = crate::syntax::strip_app(got.concl());
+        let eq = crate::arith::prove(&Term::eq(to.first()?, &base).ok()?, &[]).ok()?;
+        return Thm::eq_mp(&ap_term(&p, &eq).ok()?, &got).ok();
     }
     None
+}
+
+fn flat_conj(t: &Term) -> Vec<Term> {
+    match dest_binary("/\\", t) {
+        Some((a, b)) => {
+            let mut out = flat_conj(&a);
+            out.extend(flat_conj(&b));
+            out
+        }
+        None => vec![t.clone()],
+    }
 }
 
 fn byte_read(g: &Goal, small: Option<&Thm>, permission: &Term, next: &Term) -> Res<Option<Thm>> {
@@ -2856,7 +3196,7 @@ fn inner_cond(t: &Term) -> Option<Term> {
     }
 }
 
-fn mach_state(t: &Term) -> Option<Term> {
+pub(crate) fn mach_state(t: &Term) -> Option<Term> {
     let (head, args) = crate::syntax::strip_app(t);
     if is_const(&head, "reaches") && args.len() == 5 {
         return Some(args[3].clone());
@@ -2898,7 +3238,11 @@ fn word_ops(t: &Term) -> Res<Vec<(Term, Term, String, Option<Term>)>> {
                 _ => num_op("*", a, b)?,
             };
             let eq = binary("=", &t, &value)?;
-            out.push((t.clone(), eq, "apply wmul_small { simp | arith } { { unfold [WORD_def]; arith } | ARITH }".to_string(), None));
+            let script = match crate::nonlinear::products(&[&value]).is_empty() {
+                true => "apply wmul_small { simp | arith } { { unfold [WORD_def]; arith } | ARITH }",
+                false => "apply wmul_small { simp | arith } { { unfold [WORD_def]; arith } | close | { unfold [WORD_def]; close } | ARITH }",
+            };
+            out.push((t.clone(), eq, script.to_string(), None));
         } else if let Some((eq, script)) = wadd_fact(&t)? {
             out.push((t.clone(), eq, script, None));
         } else {
@@ -2952,4 +3296,18 @@ fn replace_sub(t: &Term, from: &Term, to: &Term) -> Res<Term> {
         }
         _ => Ok(t.clone()),
     }
+}
+
+fn nonzero(g: &Goal) -> Res<Vec<Thm>> {
+    let mut out = vec![];
+    for (_, t) in &g.asms {
+        let x = match dest_unary("~", t).and_then(|n| n.dest_eq().map(|(a, b)| (a.clone(), b.clone()))) {
+            Some((x, b)) if crate::arith::dest_numeral(&b) == Some(0) && matches!(x.kind(), Kind::Var(_)) => x,
+            _ => continue,
+        };
+        if Term::eq(&x, &term("0")?).is_ok() {
+            out.push(Thm::assume(t)?);
+        }
+    }
+    Ok(out)
 }

@@ -40,9 +40,9 @@ proof
   have pl2 "placed pel_rd_code x4 q" { assumption }
   unfold_at pl2 [pel_rd_code_def, placed_def]
   have e8 "q + 4 + 4 = q + 8" { arith }
-  simp_at h25 [e8]
-  simp_at h24 []
-  simp_at h26 [e8]
+  simp_at h27 [e8]
+  simp_at h26 []
+  simp_at h28 [e8]
   have i0 "fetch x4 q = Mov 0 2" { assumption }
   have i1 "fetch x4 (q + 4) = Mov 1 3" { assumption }
   have i2 "fetch x4 (q + 8) = Branch 4" { assumption }
@@ -66,9 +66,10 @@ proof
     split { exists "t0"; simp } { exists "s_out"; rewrite [ra0, ra1]; conjs
       { assumption }
       { assumption }
-      { intro; have a "(R (x0 2 + i) /\ ~(x0 31 <= x0 2 + i + (n + 96 + 16) /\ x0 2 + i < x0 31)) /\ x4 (x0 2 + i) = sq_at s_out i" { apply h19; assumption }
+      { intro; have a "(R (x0 2 + i) /\ ~(x0 31 <= x0 2 + i + (n + 96 + 16) /\ x0 2 + i < x0 31)) /\ x4 (x0 2 + i) = sq_at s_out i" { apply h20; assumption }
         cases a; conjs >> { assumption | { intro; have c1 "x0 31 <= x0 2 + i + (n + 96 + 16) /\ x0 2 + i < x0 31" { split >> arith }; absurd } } }
-      { intro; have a "W (x0 2 + i) /\ ~(x0 31 <= x0 2 + i + (n + 96 + 16) /\ x0 2 + i < x0 31)" { apply h20; assumption }
+      { assumption }
+      { intro; have a "W (x0 2 + i) /\ ~(x0 31 <= x0 2 + i + (n + 96 + 16) /\ x0 2 + i < x0 31)" { apply h22; assumption }
         cases a; conjs >> { assumption | { intro; have c1 "x0 31 <= x0 2 + i + (n + 96 + 16) /\ x0 2 + i < x0 31" { split >> arith }; absurd } } }
       { have rq "pel_rd_requires s_input s_out" { assumption }; unfold_at rq [pel_rd_requires_def]; unfold [pel_fill_requires_def]; assumption }
       { intro
@@ -76,7 +77,7 @@ proof
         unfold_at fe [pel_fill_ensures_def]
         have tt "elog_of t0 = t" { rewrite [te] }
         rewrite [tt]
-        apply h23 "e" "w" "v" >> { assumption | { unfold [pel_rd_ensures_def]; conjs >> assumption } } } } }
+        apply h25 "e" "w" "v" >> { assumption | { unfold [pel_rd_ensures_def]; conjs >> assumption } } } } }
   have fa "evs (tlog R W) (anyl (c_args (sys_conv lo hi m0) (Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4)) (c_mem (sys_conv lo hi m0) (Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4)) (elog_of t0)) (\u t1. c_leave (sys_conv lo hi m0) (Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4) u /\ (Q:num -> (num -> num) -> elog -> bool) (c_result (sys_conv lo hi m0) u) (c_mem (sys_conv lo hi m0) u) t1 /\ (!p1. ~c_own (sys_conv lo hi m0) (Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4) n p1 /\ ~pel_fill_writes (c_args (sys_conv lo hi m0) (Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4)) p1 ==> c_mem (sys_conv lo hi m0) u p1 = c_mem (sys_conv lo hi m0) (Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4) p1)) (Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4) (elog_of t0)" { apply meets2_at "tlog" "sys_conv lo hi m0" "n" "pel_fill_writes" "anyl" "pel_fill_spec" "q + 12" "R" "W" "Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4" "elog_of t0" "Q" >> assumption }
   simp_at fa [sys_conv_parts, regs_def, memory_def, ra30, ra31]
   have f2 "evs (tlog R W) (anyl (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x4 (elog_of t0)) (\u t1. (mpc u = x0 30 /\ abi (regs u) (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3))) /\ (Q:num -> (num -> num) -> elog -> bool) (regs u 0) (memory u) t1 /\ (!p1. ~(x0 31 <= p1 + n /\ p1 < x0 31) /\ ~pel_fill_writes (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) p1 ==> memory u p1 = x4 p1)) (Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4) (elog_of t0)" { assumption }

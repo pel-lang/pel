@@ -83,8 +83,8 @@ fn defs(text: &str, thms: &mut HashMap<String, String>) -> Vec<Def> {
             "specify" => (vec![word(2)], format!("{} {}", flat(&c), thms.get(&word(3)).cloned().unwrap_or_default())),
             "typedef" => (vec![word(1), word(2), word(3)], format!("{} {}", flat(&c), thms.get(&word(4)).cloned().unwrap_or_default())),
             "datatype" => {
-                let mut names = vec![word(1)];
                 let at = t.iter().position(|w| *w == "=").unwrap_or(t.len());
+                let mut names = vec![word(at.saturating_sub(1))];
                 if let Some(first) = t.get(at + 1) {
                     names.push(first.to_string());
                 }
@@ -128,7 +128,7 @@ pub fn entries(texts: &[(String, String)], roots: &[Root]) -> Vec<Entry> {
                 }
             }
         }
-        let parts: [(&str, &str); 10] = [("requires", "requires"), ("ensures", "ensures"), ("may", "reads"), ("allowed", "layout.allowed"), ("call", "layout.call"), ("spec", "layout.spec"), ("writes", "layout.writes"), ("pieces", "layout.pieces"), ("layout", "layout.layout"), ("spec2", "layout.spec2")];
+        let parts: [(&str, &str); 13] = [("requires", "requires"), ("ensures", "ensures"), ("may", "reads"), ("allowed", "layout.allowed"), ("call", "layout.call"), ("spec", "layout.spec"), ("writes", "layout.writes"), ("pieces", "layout.pieces"), ("layout", "layout.layout"), ("spec2", "layout.spec2"), ("vrequires", "value.requires"), ("vensures", "value.ensures"), ("vspec", "value.spec")];
         let mut seen: Vec<(usize, usize)> = vec![];
         let mut todo: Vec<(usize, usize)> = vec![];
         for (suffix, part) in parts {
@@ -165,6 +165,7 @@ pub fn entries(texts: &[(String, String)], roots: &[Root]) -> Vec<Entry> {
         let (label, kind) = (&texts[ti].0, d.text.split_whitespace().next().unwrap_or(""));
         let key = match (label.strip_prefix("base:"), n.strip_prefix("spec_")) {
             (Some(th), _) => format!("base.{th}.{n}"),
+            (None, _) if label == "vocab:values" => format!("value.{n}"),
             (None, Some(rest)) if kind == "datatype" => format!("type.{rest}"),
             (None, Some(rest)) if kind == "primrec" && rest.ends_with("_case") => format!("type.{}.case", &rest[..rest.len() - 5]),
             (None, Some(rest)) if (kind == "specify" || kind == "primrec") && rest.ends_with("_raw") => format!("spec.{}.raw", &rest[..rest.len() - 4]),
@@ -189,6 +190,8 @@ pub fn describe(key: &str) -> String {
         [f, "ensures"] => format!("{f}: ensures (pel_{f}_ensures)"),
         [f, "reads"] => format!("{f}: reads (pel_{f}_may)"),
         [f, "layout", w] => format!("{f}: layout (pel_{f}_{w})"),
+        ["value", n] => format!("value or layout of a struct or enum ({n})"),
+        [f, "value", w] => format!("{f}: contract over values (pel_{f}_v{w})"),
         [f, "within"] => format!("{f}: within bound"),
         [f, "stack"] => format!("{f}: stack"),
         _ => key.to_string(),
@@ -197,7 +200,7 @@ pub fn describe(key: &str) -> String {
 
 fn whose(e: &Entry) -> String {
     match e.key.splitn(2, '.').next() {
-        Some("spec" | "type" | "def" | "base") => format!(", reached by the contract of {}", e.by.join(", ")),
+        Some("spec" | "type" | "def" | "base" | "value") => format!(", reached by the contract of {}", e.by.join(", ")),
         _ => match e.by.first().map(String::as_str) {
             Some("trust fn") => "; a trust fn, so its contract is an assumption of the final theorem".to_string(),
             Some("main") | None => String::new(),

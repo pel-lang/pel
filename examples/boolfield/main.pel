@@ -1,0 +1,16 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires out.len() >= 1
+    ensures r == 1
+{
+    let mut f = F { on: false, n: 3 };
+    let b = flip(f);
+    let g = G { a: 1, n: 5 };
+    let c = big(g);
+    out[0] = 65;
+    if b {
+        if c {
+            out[0] = 66;
+        }
+    }
+    return 1;
+}

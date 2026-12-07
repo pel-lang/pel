@@ -8,10 +8,7 @@ pub fn copy_n(src: &[u8], dst: &mut [u8], n: usize) -> (r: usize)
 {
     let mut i: usize = 0;
     while i < n
-        invariant
-            i <= n,
-            forall j in 0..i: dst[j] == src[j],
-        decreases n - i
+        invariant forall j in 0..i: dst[j] == src[j]
     {
         dst[i] = src[i];
         i = i + 1;

@@ -1,0 +1,43 @@
+spec type List<A> { Nil, Cons(A, List<A>) }
+
+spec type Pair<A, B> { P(A, B) }
+
+spec fn len<A>(l: List<A>) -> nat decreases l {
+    match l { List::Nil => 0, List::Cons(x, xs) => len(xs) + 1 }
+}
+
+spec fn append<A>(a: List<A>, b: List<A>) -> List<A> decreases a {
+    match a { List::Nil => b, List::Cons(x, xs) => List::Cons(x, append(xs, b)) }
+}
+
+spec fn rev<A>(l: List<A>) -> List<A> decreases l {
+    match l { List::Nil => List::Nil, List::Cons(x, xs) => append(rev(xs), List::Cons(x, List::Nil)) }
+}
+
+spec fn map<A, B>(f: fn(A) -> B, l: List<A>) -> List<B> decreases l {
+    match l { List::Nil => List::Nil, List::Cons(x, xs) => List::Cons(f(x), map(f, xs)) }
+}
+
+spec fn bytes(s: &[u8], n: nat) -> List<nat> decreases n {
+    if n == 0 { List::Nil } else { List::Cons(s[n - 1], bytes(s, n - 1)) }
+}
+
+spec fn swap<A, B>(p: Pair<A, B>) -> Pair<B, A> {
+    match p { Pair::P(a, b) => Pair::P(b, a) }
+}
+
+spec fn head<A>(l: List<A>) -> Option<A> {
+    match l { List::Nil => Option::None, List::Cons(x, xs) => Option::Some(x) }
+}
+
+spec fn has_len(n: nat) -> bool {
+    exists l: List<nat>: len(l) == n
+}
+
+spec fn table(k: nat, v: nat) -> Map<nat, nat> {
+    Map::empty().set(k, v)
+}
+
+spec fn evens() -> Set<nat> {
+    Set::of(|x| x % 2 == 0)
+}

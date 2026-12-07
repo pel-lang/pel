@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const MODEL: [(&str, &str); 28] = [
+const MODEL: [(&str, &str); 30] = [
     ("bool", include_str!("../../prover/theories/bool.thy")),
     ("num", include_str!("../../prover/theories/num.thy")),
     ("tree", include_str!("../../prover/theories/tree.thy")),
@@ -13,6 +13,7 @@ const MODEL: [(&str, &str); 28] = [
     ("pel", include_str!("../../prover/theories/pel.thy")),
     ("borrow", include_str!("../../prover/theories/borrow.thy")),
     ("seq", include_str!("../../prover/theories/seq.thy")),
+    ("specs", include_str!("../../prover/theories/specs.thy")),
     ("arm", include_str!("../../prover/theories/arm.thy")),
     ("machine", include_str!("../../prover/theories/machine.thy")),
     ("decoding", include_str!("../../prover/theories/decoding.thy")),
@@ -30,6 +31,7 @@ const MODEL: [(&str, &str); 28] = [
     ("ends", include_str!("../../prover/theories/ends.thy")),
     ("conv", include_str!("../../prover/theories/conv.thy")),
     ("meets2", include_str!("../../prover/theories/meets2.thy")),
+    ("logic", include_str!("../../prover/theories/logic.thy")),
     ("links", include_str!("../../prover/theories/links.thy")),
     ("grow", include_str!("../../prover/theories/grow.thy")),
     ("events", include_str!("../../prover/theories/events.thy")),
@@ -129,6 +131,8 @@ impl Prover {
             seed.extend(std::fs::read(u).map_err(|e| format!("{}: {e}", u.display()))?);
         }
         seed.extend(extra.join(" ").as_bytes());
+        let given = self.out.join(format!("{name}.given"));
+        seed.extend(std::fs::read(&given).unwrap_or_default());
         seed.extend(b"pel-proof-2");
         let key = hex(&crate::exe::sha256(&seed));
         let stamp = self.out.join(format!("{name}.key"));
@@ -144,7 +148,19 @@ impl Prover {
             return Err(format!("{what}: there is no kept proof of these statements, and PEL_NO_SEARCH is set"));
         }
         let _ = std::fs::remove_file(&stamp);
+        let record = self.out.join(name);
+        let _ = std::fs::remove_file(record.with_extension("labels.tsv"));
+        let _ = std::fs::remove_dir_all(record.with_extension("goals"));
+        let full: Vec<String> = uses.iter().map(|u| std::fs::canonicalize(u).unwrap_or(u.clone()).display().to_string()).collect();
+        let _ = std::fs::write(record.with_extension("uses"), full.join("\n") + "\n");
         let mut cmd = Command::new(&self.exe);
+        cmd.env("PEL_LABEL_RECORD", &record);
+        if let Some(unit) = name.strip_suffix("_body") {
+            cmd.env("PEL_LABEL_CERT", self.out.join(format!("{unit}.cert")));
+        }
+        if given.exists() {
+            cmd.env("PEL_LABEL_GIVEN", &given);
+        }
         for u in uses {
             cmd.arg("--use").arg(u);
         }
@@ -154,24 +170,34 @@ impl Prover {
             println!("  proving {what}");
         }
         let (out_path, err_path) = (self.out.join(format!("{name}.out")), self.out.join(format!("{name}.err")));
-        let out_file = std::fs::File::create(&out_path).map_err(|e| e.to_string())?;
-        let err_file = std::fs::File::create(&err_path).map_err(|e| e.to_string())?;
-        cmd.stdout(out_file).stderr(err_file);
-        let mut child = cmd.spawn().map_err(|e| format!("cannot run {}: {e}", self.exe.display()))?;
         let start = std::time::Instant::now();
-        let status = loop {
-            if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-                break status;
+        let mut again = true;
+        let (status, stdout, stderr) = loop {
+            let out_file = std::fs::File::create(&out_path).map_err(|e| e.to_string())?;
+            let err_file = std::fs::File::create(&err_path).map_err(|e| e.to_string())?;
+            cmd.stdout(out_file).stderr(err_file);
+            let mut child = cmd.spawn().map_err(|e| format!("cannot run {}: {e}", self.exe.display()))?;
+            let status = loop {
+                if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+                    break status;
+                }
+                if limit.is_some_and(|l| start.elapsed().as_secs() >= l) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("the proof took longer than {} seconds", limit.unwrap_or(0)));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            };
+            let stdout = std::fs::read(&out_path).unwrap_or_default();
+            let stderr = std::fs::read(&err_path).unwrap_or_default();
+            let rerun = [&stdout, &stderr].iter().any(|t| String::from_utf8_lossy(t).contains("[certificate: rerun]"));
+            if status.success() || !rerun || !std::mem::replace(&mut again, false) {
+                break (status, stdout, stderr);
             }
-            if limit.is_some_and(|l| start.elapsed().as_secs() >= l) {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("the proof took longer than {} seconds", limit.unwrap_or(0)));
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            let _ = std::fs::remove_file(record.with_extension("labels.tsv"));
+            let _ = std::fs::remove_dir_all(record.with_extension("goals"));
+            cmd.env("PEL_CERT_TOP", "off");
         };
-        let stdout = std::fs::read(&out_path).unwrap_or_default();
-        let stderr = std::fs::read(&err_path).unwrap_or_default();
         if !status.success() {
             let text = String::from_utf8_lossy(&stderr).to_string() + &String::from_utf8_lossy(&stdout);
             return Err(text);
@@ -180,6 +206,9 @@ impl Prover {
             let _ = std::fs::remove_file(&err_path);
         }
         std::fs::write(&stamp, key).map_err(|e| e.to_string())?;
+        if let (false, Some(s)) = (self.quiet, crate::label::summary(&self.out, name)) {
+            println!("  {what}: {s} ({:.0} s)", start.elapsed().as_secs_f64());
+        }
         Ok(lib)
     }
 }
@@ -218,6 +247,13 @@ fn unproved(text: &str, name: &str) -> Res<(String, String)> {
         }
     }
     Ok((kept, claim.ok_or("the contract of a trust fn could not be read (this is a bug in pel)")?))
+}
+
+fn values(u: &Unit) -> Res<String> {
+    match public(&u.face).first() {
+        Some(f) => Ok(crate::value::face(&u.name, f).map_err(|e| format!("{}: {e}", u.file))?.unwrap_or_default()),
+        None => Ok(String::new()),
+    }
 }
 
 fn public(items: &[Item]) -> Vec<&FnDef> {
@@ -336,7 +372,7 @@ fn typed(sets: &[&[Item]], file: &str) -> Res<()> {
         }
     }
     let items = crate::spectype::check(&[], &items).map_err(|e| format!("{file}: {e}"))?;
-    crate::elab::check("module", &items, &pel_kernel::package::modules(&[])).map_err(|e| format!("{file}: {e}"))
+    crate::elab::check("module", &items).map_err(|e| format!("{file}: {e}"))
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -351,18 +387,28 @@ fn cache_root() -> PathBuf {
     Path::new(&home).join(".cache").join("pel")
 }
 
-const NAMES: [&str; 22] = [
-    "base", "arm", "machine", "decoding", "link", "modular", "calls", "program", "function", "image", "direct", "sep", "layout", "trace", "count", "ends", "conv", "meets2", "links",
-    "grow", "events", "evtrace",
+const MACHINE: [&str; 17] = [
+    "base", "arm", "machine", "decoding", "link", "modular", "calls", "program", "sep", "layout", "trace", "count", "ends", "conv", "meets2", "grow", "events",
 ];
 
+const COMPILER: [&str; 6] = ["function", "image", "direct", "links", "logic", "evtrace"];
+
+fn names() -> Vec<&'static str> {
+    MACHINE.iter().chain(COMPILER.iter()).copied().collect()
+}
+
 fn needs(name: &str) -> Vec<&'static str> {
-    let upto = |last: &str| NAMES.iter().take_while(|n| **n != last).copied().collect::<Vec<_>>();
+    let upto: Vec<&str> = names().into_iter().take_while(|n| *n != name).collect();
+    let core = |n: &&str| MACHINE[..8].contains(n) || COMPILER[..3].contains(n);
     match name {
-        "trace" | "count" | "sep" => upto("sep"),
-        "events" | "evtrace" => upto(name),
-        _ => upto(name).into_iter().filter(|n| *n != "trace").collect(),
+        "sep" | "trace" | "count" | "function" | "image" | "direct" => upto.into_iter().filter(core).collect(),
+        "events" | "evtrace" => upto,
+        _ => upto.into_iter().filter(|n| !matches!(*n, "trace" | "grow" | "events")).collect(),
     }
+}
+
+fn quiet() -> Vec<&'static str> {
+    names().into_iter().filter(|n| MACHINE[..8].contains(n) || COMPILER[..3].contains(n)).collect()
 }
 
 struct Model(HashMap<&'static str, PathBuf>);
@@ -377,7 +423,7 @@ impl Model {
 }
 
 fn model(prover: &Prover) -> Res<Model> {
-    let names = NAMES;
+    let names = names();
     let done = |dir: &Path| Model(names.iter().map(|n| (*n, dir.join(format!("{n}.lib")))).collect());
     if let Ok(dir) = std::env::var("PEL_MODEL") {
         if names.iter().all(|n| Path::new(&dir).join(format!("{n}.lib")).exists()) {
@@ -398,7 +444,7 @@ fn model(prover: &Prover) -> Res<Model> {
         std::fs::write(dir.join(format!("{name}.thy")), text).map_err(|e| e.to_string())?;
     }
     let p = Prover { exe: prover.exe.clone(), out: dir.clone(), quiet: false };
-    let base: Vec<String> = ["bool", "num", "tree", "arith", "pel", "borrow", "seq"].iter().map(|n| format!("{n}.thy")).collect();
+    let base: Vec<String> = ["bool", "num", "tree", "arith", "pel", "borrow", "seq", "specs"].iter().map(|n| format!("{n}.thy")).collect();
     let mut cmd = Command::new(&p.exe);
     cmd.current_dir(&dir).arg("--save").arg("base.lib").args(&base).arg("--export").arg("base.holproof");
     println!("  proving the base logic");
@@ -651,21 +697,55 @@ fn explain(unit: &str, file: &str, step: &str, text: &str, names: &HashMap<usize
             let label = tail.split(']').next().unwrap_or("");
             let mut lines = vec![what, format!("  where: {label}")];
             if let Some((_, goal)) = tail.split_once("while proving ") {
-                lines.push(format!("  could not show: {}", machine(goal.lines().next().unwrap_or("").trim(), names)));
+                lines.push(format!("  could not show: {}", tidy(&machine(goal.lines().next().unwrap_or("").trim(), names))));
             } else if let Some(goal) = tail.lines().rev().find_map(|l| l.trim().strip_prefix("|- ")) {
-                lines.push(format!("  could not show: {}", machine(goal, names)));
+                lines.push(format!("  could not show: {}", tidy(&machine(goal, names))));
             }
             if let Some((_, eg)) = tail.split_once("\n  example: ") {
                 lines.push(format!("  for example when: {}", machine(eg.lines().next().unwrap_or("").trim(), names)));
             }
             if lines.iter().any(|l| ["WADD", "WSUB", "WMUL"].iter().any(|w| l.contains(w))) {
                 lines.push("  note: WADD, WSUB and WMUL are + - * on 64 bits; they wrap around when the result does not fit, and pel could not show that it fits here".into());
+                if lines.iter().any(|l| l.contains(".len()") || l.contains("sq_len")) {
+                    lines.push("  note: pel knows that a slice holds at most 2^63 - 1 bytes (Rust's rule), so a length plus a number below 2^63 fits in 64 bits, and twice a length fits, but three times a length or a length times a variable may not".into());
+                }
+            }
+            if lines.iter().any(|l| l.starts_with("  for example when") && product(l)) {
+                lines.push("  note: the example takes a product of two unknowns as one more unknown; pel knows only bounds of such products (from the bounds of their factors), so it may not be a real counterexample".into());
             }
             if label.ends_with("the loop invariant on entry") {
                 lines.push("  note: for a loop `while i < n` whose body steps `i = i + 1` once, pel adds the invariant i <= n by itself, and it must hold when the loop starts".into());
             }
+            let odd = unknowns(&lines.join(" "));
+            if !odd.is_empty() {
+                lines.push(match lines.iter().any(|l| l.starts_with("  for example when")) {
+                    true => format!("  note: the example gives numbers only and takes {} as unknown values, so it may not be a real counterexample", odd.join(", ")),
+                    false => format!("  note: no example is shown: the search for one works with numbers and cannot build a set, a map, a sequence or a spec type value ({})", odd.join(", ")),
+                });
+            }
             lines.push("  hint: add a requires clause or a loop invariant that states the missing fact, or an assert to find where the proof breaks".into());
             return lines.join("\n");
+        }
+    }
+    if step == "direct" {
+        if let Some((kind, rest)) = text.split_once("the next state needs R (").map(|p| ("reads", p.1)).or_else(|| text.split_once("the next state needs W (").map(|p| ("writes", p.1))) {
+            let place = machine(rest.lines().next().unwrap_or("").trim_end().strip_suffix(')').unwrap_or(""), names);
+            let place = match place.strip_prefix("WADD (").and_then(|p| p.split_once(".ptr) ")) {
+                Some((x, i)) if !x.contains(' ') => format!("{x}.ptr + {i}"),
+                _ => place,
+            };
+            let place = match place.split_once(".ptr") {
+                Some((x, "")) if !x.contains(' ') => format!("{x}[0]"),
+                Some((x, i)) if !x.contains(' ') && i.starts_with(" + ") => format!("{x}[{}]", &i[3..]),
+                _ => place,
+            };
+            return [
+                what,
+                format!("  reason: the code {kind} {place}, and the contract does not show that it lies inside the slice"),
+                "  this happens when an index may be outside its slice, for example when the slice may be empty or shorter than the code assumes".into(),
+                format!("  hint: add a requires clause on the length of the slice (for {place}: that the index is below .len()), or check the index before the access"),
+            ]
+            .join("\n");
         }
     }
     let mut lines = vec![what];
@@ -809,6 +889,14 @@ fn goal(dir: &str, out: &Path, u: &Unit, vocab: &[Item], thm: Option<&str>) -> R
     };
     let door = crate::direct::Door::Goal(limit.as_deref());
     let mut text = crate::direct::door(&u.face, &u.items, vocab, code.as_deref().unwrap_or(""), door).map_err(|e| format!("{}: {e}", u.file))?;
+    let shape = std::fs::read_to_string(out.join(format!("{}_shape.thy", u.name))).unwrap_or_default();
+    let vgoal = crate::value::vgoal(&u.name, &shape).filter(|_| limit.is_none());
+    if let Some((thm, _)) = &vgoal {
+        let regs = text.split_once("\n\n").map(|p| p.0.to_string()).unwrap_or_default();
+        let size = code.as_ref().map(|c| 4 * c.matches("Cons").count()).unwrap_or(0);
+        text = format!("{regs}\n\ntheorem pel_{}_vpro: {}\nproof\n  ...\nqed\n", u.name, thm.trim_start_matches(&format!("theorem pel_{}_vpro: ", u.name)));
+        let _ = size;
+    }
     let size = match &code {
         Some(c) => format!("{} bytes: 4 for each of the {} instructions in the code file", 4 * c.matches("Cons").count(), c.matches("Cons").count()),
         None => {
@@ -823,9 +911,10 @@ fn goal(dir: &str, out: &Path, u: &Unit, vocab: &[Item], thm: Option<&str>) -> R
         .take_while(|l| !l.trim_start().starts_with("?u."))
         .map(|l| l.trim().trim_end_matches("/\\").trim_end_matches("==>").trim())
         .collect();
-    let what = match &limit {
-        Some(_) => "pel_NAME_steps",
-        None => "pel_NAME_pro",
+    let what = match (&limit, &vgoal) {
+        (Some(_), _) => "pel_NAME_steps",
+        (None, Some(_)) => "pel_NAME_vpro (over values; pel_NAME_size is the size of the code)",
+        (None, None) => "pel_NAME_pro",
     }
     .replace("NAME", &u.name);
     let defs: Vec<String> = face
@@ -849,7 +938,9 @@ fn goal(dir: &str, out: &Path, u: &Unit, vocab: &[Item], thm: Option<&str>) -> R
     if let Some(b) = &limit {
         doc += &format!("-- The bound in steps: {b}\n");
     }
-    doc += &format!("-- The contract, from build/{}_face.thy:\n{}\n\n{thm}{accepted}", u.name, defs.join("\n"));
+    doc += &format!("-- The contract, from build/{}_face.thy:\n{}\n\n", u.name, defs.join("\n"));
+    doc += &crate::value::shown(&u.name, &std::fs::read_to_string(out.join(format!("{}_shape.thy", u.name))).unwrap_or_default(), &accepted);
+    doc += &format!("{thm}{accepted}");
     let path = Path::new(dir).join(format!("{}.goal.thy", u.name));
     std::fs::write(&path, doc).map_err(|e| format!("{}: {e}", path.display()))?;
     println!("wrote {}", path.display());
@@ -887,8 +978,9 @@ fn make(dir: &str) -> Res<()> {
         }
     }
     for (_, text) in sources.values() {
-        let _ = syntax::parse(text);
+        let _ = crate::poly::lenient(|| syntax::parse(text));
     }
+    crate::carry::know(contracts(&sources));
     let mut vocab_items: Vec<Item> = vec![];
     let mut vocab_files = vec![];
     let mut keys: Vec<&String> = sources.keys().collect();
@@ -898,11 +990,12 @@ fn make(dir: &str) -> Res<()> {
         if key.ends_with(".peli") && !sources.contains_key(&key[..key.len() - 1]) {
             let items = parse(path, text)?;
             if items.iter().all(|i| matches!(i, Item::Spec(_) | Item::Type(_)) || matches!(i, Item::Fn(f) if f.ghost)) {
-                vocab_files.push((key.trim_end_matches(".peli").to_string(), path.clone(), items.clone()));
-                vocab_items.extend(items);
+                vocab_files.push((key.trim_end_matches(".peli").to_string(), path.clone(), items));
             }
         }
     }
+    let vocab_files = crate::vocab::by_use(vocab_files, &sources)?;
+    vocab_items.extend(vocab_files.iter().flat_map(|f| f.2.iter().cloned()));
     crate::lower::set_vocab(&vocab_items);
     let spec_names: Vec<String> = vocab_items
         .iter()
@@ -996,7 +1089,7 @@ fn make(dir: &str) -> Res<()> {
                         return Err(format!("{}: {} is compiled and says it reads, but calls no function that reads; a compiled function reads only through a call, for now", u.file, u.name));
                     }
                     if let Some(c) = nested_event(f.body.as_deref().unwrap_or_default(), &ev) {
-                        return Err(format!("{}: {} calls {c}, which reads, inside a loop or a match; calls that read stand in straight-line code or in an if, for now", u.file, u.name));
+                        return Err(format!("{}: {} calls {c}, which reads, inside the condition of an if or a loop; call it before and test its result", u.file, u.name));
                     }
                 }
             }
@@ -1140,7 +1233,7 @@ fn make(dir: &str) -> Res<()> {
         }
         shape_texts.push(match !ev.is_empty() {
             true => String::new(),
-            false => modular::shape(&u.face, &text).map_err(|e| format!("{}: {e}", u.file))?,
+            false => modular::shape(&u.face, &text).map_err(|e| format!("{}: {e}", u.file))? + &values(u)?,
         });
         face_texts.push(text);
         belows.push(below);
@@ -1153,6 +1246,13 @@ fn make(dir: &str) -> Res<()> {
     let mut texts: Vec<(String, String)> = MODEL.iter().map(|(n, t)| (format!("base:{n}"), t.to_string())).collect();
     for ((name, _, _), t) in vocab_files.iter().zip(&vocab_texts) {
         texts.push((format!("vocab:{name}"), t.clone()));
+    }
+    let values_text = match ev.is_empty() {
+        true => crate::value::theory()?,
+        false => String::new(),
+    };
+    if !values_text.is_empty() {
+        texts.push(("vocab:values".to_string(), values_text.clone()));
     }
     let faced = texts.len();
     for ((u, t), sh) in units.iter().zip(&face_texts).zip(&shape_texts) {
@@ -1199,21 +1299,29 @@ fn make(dir: &str) -> Res<()> {
     }
     let lab = model(&prover)?;
     let uses = match ev.is_empty() {
-        true => lab.libs(&needs("sep")),
+        true => lab.libs(&quiet()),
         false => lab.libs(&needs("evtrace")).into_iter().chain([lab.one("evtrace")]).collect(),
     };
     let count = lab.one("count");
     let trace = lab.one("trace");
     println!("checking {} function(s): {}", units.len(), order.join(", "));
     let mut vocab_libs = vec![];
-    for ((name, path, _), text) in vocab_files.iter().zip(&vocab_texts) {
+    for ((name, path, items), text) in vocab_files.iter().zip(&vocab_texts) {
         let thy = out.join(format!("vocab_{name}.thy"));
         std::fs::write(&thy, text).map_err(|e| e.to_string())?;
         let all: Vec<PathBuf> = uses.iter().chain(&vocab_libs).cloned().collect();
-        let lib = prover.run(&format!("vocab_{name}"), &all, &thy, &[], &format!("the definitions in {path}"))?;
+        let lib = prover.run(&format!("vocab_{name}"), &all, &thy, &[], &format!("the definitions in {path}")).map_err(|e| vocab_blame(&e, path, items))?;
         vocab_libs.push(lib);
     }
+    let mut value_libs = vec![];
+    if !values_text.is_empty() {
+        let thy = out.join("values.thy");
+        std::fs::write(&thy, &values_text).map_err(|e| e.to_string())?;
+        let all: Vec<PathBuf> = uses.iter().chain(&vocab_libs).cloned().chain([lab.one("sep"), lab.one("layout")]).collect();
+        value_libs.push(prover.run("values", &all, &thy, &[], "the values and layouts of the structs and enums")?);
+    }
     let mut faces: HashMap<String, PathBuf> = HashMap::new();
+    let mut valued: HashMap<String, PathBuf> = HashMap::new();
     let mut bodies: HashMap<String, PathBuf> = HashMap::new();
     let mut codes: HashMap<String, PathBuf> = HashMap::new();
     let mut jobs = vec![];
@@ -1222,6 +1330,7 @@ fn make(dir: &str) -> Res<()> {
     let mut foreign: Vec<(String, String)> = vec![];
     let mut bounded: Vec<(String, String)> = vec![];
     let mut areas: HashMap<String, usize> = HashMap::new();
+    let mut framed_leaves: Vec<String> = vec![];
     let mut doors: HashMap<String, Vec<(String, usize, usize)>> = HashMap::new();
     let mut raw: HashMap<String, String> = HashMap::new();
     for (((u, text), below), sh) in units.iter().zip(&face_texts).zip(&belows).zip(&shape_texts) {
@@ -1245,9 +1354,13 @@ fn make(dir: &str) -> Res<()> {
             std::fs::write(&thy, sh).map_err(|e| e.to_string())?;
             let mut more = deps.clone();
             more.extend([lib.clone(), lab.one("sep"), lab.one("layout")]);
-            prover
+            more.extend(value_libs.iter().cloned());
+            let shaped = prover
                 .run(&format!("{}_shape", u.name), &more, &thy, &[], &format!("the contract of {} in product form", u.name))
                 .map_err(|e| explain(&u.name, &u.file, "shape", &e, &HashMap::new()))?;
+            if sh.contains(&format!("theorem pel_{}_vspec_same:", u.name)) {
+                valued.insert(u.name.clone(), shaped);
+            }
         }
         if std::env::var("PEL_UNIQUE").is_ok() {
             let result = public(&u.face).first().and_then(|f| f.result.as_ref().map(|r| format!("v_{}", r.0)));
@@ -1259,7 +1372,7 @@ fn make(dir: &str) -> Res<()> {
         }
     }
     let mut linked: HashMap<String, PathBuf> = HashMap::new();
-    let logic_log = std::env::var("PEL_LOGIC").ok().or_else(|| std::env::var("PEL_LINK").ok().map(|_| out.join("logic.tsv").display().to_string()));
+    let logic_log = std::env::var("PEL_LOGIC").ok().filter(|v| v != "sep").or_else(|| std::env::var("PEL_LINK").ok().map(|_| out.join("logic.tsv").display().to_string()));
     if let Some(path) = logic_log {
         let mut defs: Vec<String> = vec![];
         for i in vocab_items.iter().chain(units.iter().flat_map(|x| x.face.iter().chain(x.items.iter()))) {
@@ -1333,6 +1446,9 @@ fn make(dir: &str) -> Res<()> {
         deps2.push(lib);
         if ev.is_empty() {
             deps2.extend(lab.libs(&["sep", "layout", "count", "ends", "conv", "meets2", "links"]));
+            if crate::sepgen::chosen() {
+                deps2.extend(lab.libs(&["logic"]));
+            }
         }
         let _ = crate::lower::take_names();
         let flags: Vec<(String, bool)> = u.calls.iter().map(|c| (c.clone(), ev.contains(c))).collect();
@@ -1343,6 +1459,9 @@ fn make(dir: &str) -> Res<()> {
         let framed = lone
             && !crate::direct::supported(&u.face, &u.items, &vocab_items)
             && crate::caller::framed(&u.face, &[vocab_items.clone()], &u.items);
+        if framed {
+            framed_leaves.push(u.name.clone());
+        }
         let wanted = GOAL.lock().map_err(|e| e.to_string())?.clone();
         if wanted.as_deref() == Some(u.name.as_str()) || wanted.as_deref() == Some("--all") {
             let looped = u.again || !u.cycle.is_empty() || u.back.is_some();
@@ -1455,6 +1574,7 @@ fn make(dir: &str) -> Res<()> {
             if u.again || !crate::direct::supported(&u.face, &u.items, &vocab_items) {
                 return Err(format!("{}: a function with a given proof may not call itself, and returns a number, for now", u.file));
             }
+            let value = valued.get(&u.name).cloned();
             let area = match f.stack {
                 None => 0,
                 Some(s) if s >= 96 && s % 16 == 0 => s - 96,
@@ -1495,6 +1615,10 @@ fn make(dir: &str) -> Res<()> {
                 .map_err(|e| format!("{}: {e}", path.display()))?;
             deps2.push(lib.clone());
             codes.insert(u.name.clone(), lib);
+            if let Some(shaped) = &value {
+                deps2.extend(value_libs.iter().cloned());
+                deps2.push(shaped.clone());
+            }
             let from = match &f.door {
                 Some((p, Some(l))) => format!("{}, {}, {}", path.display(), here.join(p).display(), here.join(l).display()),
                 Some((p, None)) => format!("{}, {}", path.display(), here.join(p).display()),
@@ -1513,7 +1637,21 @@ fn make(dir: &str) -> Res<()> {
                     let body = read(&ppath)?;
                     closed(&body).map_err(|e| format!("{}: {e}", ppath.display()))?;
                     let door = crate::direct::Door::Given(&body, limit.as_deref());
-                    let stated = crate::direct::door(&u.face, &u.items, &vocab_items, &printed, door).map_err(|e| format!("{}: {e}", u.file))?;
+                    let shape = std::fs::read_to_string(out.join(format!("{}_shape.thy", u.name))).unwrap_or_default();
+                    let stated = match (&value, &limit) {
+                        (Some(_), None) => crate::value::vstated(&u.name, &shape, &body),
+                        _ => None,
+                    };
+                    let stated = match stated {
+                        Some(t) => t,
+                        None => {
+                            let mut stated = crate::direct::door(&u.face, &u.items, &vocab_items, &printed, door).map_err(|e| format!("{}: {e}", u.file))?;
+                            if value.is_some() {
+                                stated = crate::value::door(&u.name, &stated);
+                            }
+                            stated
+                        }
+                    };
                     let mut map = vec![];
                     let mut text = String::new();
                     if let Some(l) = lemmas {
@@ -1567,7 +1705,10 @@ fn make(dir: &str) -> Res<()> {
                 area,
                 by,
             };
-            let accepted = crate::direct::accepted(&stated);
+            let accepted = match value {
+                Some(_) => crate::value::accepted(&u.name, &crate::direct::accepted(&stated)),
+                None => crate::direct::accepted(&stated),
+            };
             if !u.calls.is_empty() && f.within.is_some() {
                 return Err(format!("{}: `within ... steps` is not yet for a function that calls another", u.file));
             }
@@ -1601,7 +1742,13 @@ fn make(dir: &str) -> Res<()> {
             if let Some(ob) = linked.get(&u.name) {
                 deps2.push(ob.clone());
             }
-            crate::direct::proof(&u.face, &u.items, &vocab_items, &printed)
+            match crate::sepgen::chosen() {
+                true => {
+                    deps2.push(out.join(format!("{}_shape.lib", u.name)));
+                    crate::sepgen::proof(&out, &u.name, &printed)
+                }
+                false => crate::direct::proof(&u.face, &u.items, &vocab_items, &printed),
+            }
         } else {
             let mut theirs: Vec<Vec<Item>> = vec![vocab_items.clone()];
             theirs.extend(callees.iter().map(|c| c.face.clone()));
@@ -1643,20 +1790,23 @@ fn make(dir: &str) -> Res<()> {
             if let Some(ob) = linked.get(&u.name) {
                 deps2.push(ob.clone());
             }
-            let made = crate::caller::proof(&u.face, &theirs, &u.items, &vocab_items, &printed);
-            match ev.contains(&u.name) {
-                false => made,
+            let reads = match ev.contains(&u.name) {
+                false => None,
                 true => {
                     let face = read(&out.join(format!("{}_face.thy", u.name)))?;
-                    let (_, k, n) = crate::evcall::may_of(&face, &u.name).ok_or("no may")?;
+                    let (_, k, n) = crate::caller::may_of(&face, &u.name).ok_or("no may")?;
                     let mut kids = vec![];
                     for c in &u.calls {
                         let theirs = read(&out.join(format!("{c}_face.thy")))?;
-                        kids.push(crate::evcall::Callee { name: c.clone(), event: ev.contains(c), may: crate::evcall::may_of(&theirs, c) });
+                        kids.push(crate::caller::Kid { name: c.clone(), event: ev.contains(c), may: crate::caller::may_of(&theirs, c) });
                     }
-                    made.and_then(|t| crate::evcall::convert(&t, &u.name, (&k, &n), &kids))
+                    Some(crate::caller::Reads { own: (k, n), kids })
                 }
-            }
+            };
+            crate::caller::set_reads(reads);
+            let made = crate::caller::proof(&u.face, &theirs, &u.items, &vocab_items, &printed).map(|t| crate::steer::scripts(&t));
+            crate::caller::set_reads(None);
+            made
         };
         let names = registers(f);
         let mut text = text.map_err(|e| format!("{}: {e}", u.file))?;
@@ -1682,6 +1832,8 @@ fn make(dir: &str) -> Res<()> {
         };
         let thy = out.join(format!("{}_body.thy", u.name));
         std::fs::write(&thy, text).map_err(|e| e.to_string())?;
+        crate::label::generated(&u.name);
+        crate::label::given(root, &out, &u.name)?;
         jobs.push((u.name.clone(), u.file.clone(), names, deps2, thy));
     }
     if GOAL.lock().map_err(|e| e.to_string())?.take().is_some() {
@@ -1708,18 +1860,29 @@ fn make(dir: &str) -> Res<()> {
         }
         out
     });
+    for ((name, file, _, _, _), got) in jobs.iter().zip(&results) {
+        crate::label::link(root, &out, name, file, got.is_ok())?;
+    }
     for ((name, file, names, _, _), got) in jobs.iter().zip(results) {
-        let lib = got.map_err(|e| match (doors.get(name), raw.get(name)) {
-            (Some(map), _) => blame(name, file, &e, map),
-            (None, Some(path)) => format!("{path}: {e}"),
-            (None, None) => explain(name, file, "direct", &e, names),
-        })?;
+        let direct = got.is_err() && doors.get(name).is_none() && raw.get(name).is_none() && !got.as_ref().err().is_some_and(|e| e.contains("[given: "));
+        let lib = got.map_err(|e| match (doors.get(name), raw.get(name), crate::label::failure(root, &out, name, file, &e)) {
+            (Some(map), _, _) => blame(name, file, &e, map),
+            (None, Some(path), _) => format!("{path}: {e}"),
+            (None, None, Some(m)) if e.contains("[given: ") => m,
+            (None, None, Some(m)) => format!("{}\n{m}", explain(name, file, "direct", &e, names)),
+            (None, None, None) => explain(name, file, "direct", &e, names),
+        });
+        let lib = match (lib, direct) {
+            (Err(e), true) => return Err(e + &diagnose(&prover, dir, &units, name, &order, &faces, &base, &vocab_items, &out)),
+            (lib, _) => lib?,
+        };
         bodies.insert(name.clone(), lib);
     }
-    fn tree(name: &str, units: &[Unit], ev: &[String]) -> Res<String> {
+    fn tree(name: &str, units: &[Unit], ev: &[String], framed: &[String]) -> Res<String> {
         let unit = units.iter().find(|u| u.name == name);
         let mut u = unit.map(|u| u.calls.clone()).unwrap_or_default();
         let mut area = match unit.map_or(0, |u| u.area) {
+            0 if framed.iter().any(|f| f == name) => "+0".to_string(),
             0 => String::new(),
             a => format!("+{a}"),
         };
@@ -1739,7 +1902,7 @@ fn make(dir: &str) -> Res<()> {
         }
         let mut kids = vec![];
         for c in &u {
-            kids.push(tree(c, units, ev)?);
+            kids.push(tree(c, units, ev, framed)?);
         }
         if let Some(c) = unit.and_then(|x| public(&x.items).first().and_then(|g| g.conv.clone())) {
             area += &format!("#{}", c.replace('(', "{").replace(')', "}").replace(',', ";"));
@@ -1753,7 +1916,7 @@ fn make(dir: &str) -> Res<()> {
         u.area = areas.get(&u.name).copied().unwrap_or(0);
     }
     let main = units.iter().find(|u| u.name == "main").ok_or("no main")?;
-    let shape = tree("main", &units, &ev)?;
+    let shape = tree("main", &units, &ev, &framed_leaves)?;
     let claims: Vec<(String, String)> = assumed.iter().map(|(n, _, c)| (format!("pel_{n}"), c.clone())).collect();
     let text = modular::link(&main.face, "program", &[shape.as_str()], &claims).map_err(|e| format!("main.pel: {e}"))?;
     let thy = out.join("program.thy");
@@ -1763,6 +1926,9 @@ fn make(dir: &str) -> Res<()> {
         if !all.contains(&lib) {
             all.push(lib);
         }
+    }
+    if crate::sepgen::chosen() {
+        all.extend(lab.libs(&["logic"]));
     }
     for name in &order {
         all.push(faces[name].clone());
@@ -1774,6 +1940,17 @@ fn make(dir: &str) -> Res<()> {
         if let Some(ob) = linked.get(name) {
             if !all.contains(ob) {
                 all.push(ob.clone());
+            }
+        }
+        let sep_shape = out.join(format!("{name}_shape.lib"));
+        if crate::sepgen::chosen() && sep_shape.exists() && !all.contains(&sep_shape) {
+            all.push(sep_shape);
+        }
+        if let (Some(shaped), true) = (valued.get(name), units.iter().any(|u| u.name == *name && u.given.is_some())) {
+            for lib in value_libs.iter().chain([shaped]) {
+                if !all.contains(lib) {
+                    all.push(lib.clone());
+                }
             }
         }
         all.push(bodies[name].clone());
@@ -1916,6 +2093,9 @@ fn logic(prover: &Prover, dir: &str, units: &[Unit], order: &[String], faces: &H
     let mut kept = String::new();
     let mut linked = HashMap::new();
     for u in units {
+        if ONLY.with(|o| o.borrow().as_ref().is_some_and(|n| *n != u.name)) {
+            continue;
+        }
         let mut mine = String::new();
         let mut own = public(&u.items)[0].clone();
         if let Some(face) = public(&u.face).into_iter().find(|d| d.name == own.name && d.params == own.params) {
@@ -1942,7 +2122,12 @@ fn logic(prover: &Prover, dir: &str, units: &[Unit], order: &[String], faces: &H
             let mut tries: Vec<(&str, String)> = vec![];
             match &o.lemma {
                 Some(l) if l.starts_with('=') => tries.push(("open", format!("intro; {{ simp [spec_{n}_def] }} | {{ unfold [spec_{n}_def]; close }}", n = &l[1..]))),
-                Some(l) => tries.push(("lemma", format!("intro; apply lemma_{l}{} >> {{ assumption | same | close }}", o.given))),
+                Some(l) => {
+                    tries.push(("lemma", format!("intro; apply lemma_{l}{} >> {{ assumption | same | close }}", o.given)));
+                    if !o.given.is_empty() && o.statement.contains("sq_of") {
+                        tries.push(("lemma", format!("intro; use lemma_{l}{}; seq_at; close", o.given)));
+                    }
+                }
                 None => {}
             }
             tries.push(("close", "intro; close".to_string()));
@@ -1954,6 +2139,12 @@ fn logic(prover: &Prover, dir: &str, units: &[Unit], order: &[String], faces: &H
             }
             let roles: String = (0..o.facts.max(1)).map(|i| format!("intro_role f{i}; ")).collect();
             tries.push(("each", format!("{ones}{roles}each f; intro; close")));
+            let library = crate::poly::library_terms(&o.statement);
+            if !library.is_empty() {
+                tries.push(("auto", "intro; { simp [UPDATE_def]; auto 300 [] } | { auto 300 [] }".to_string()));
+                let keep: String = (1..=real.matches("==>").count()).map(|i| format!("once {{ simp_keep h{i} [UPDATE_def] }}; ")).collect();
+                tries.push(("show", format!("intro; {keep}once {{ simp [UPDATE_def] }}; fail")));
+            }
             if !defs.is_empty() {
                 if std::env::var("PEL_LOGIC_OPEN").is_ok() {
                     tries.push(("open", format!("intro; unfold [{defs}]; close")));
@@ -1961,6 +2152,7 @@ fn logic(prover: &Prover, dir: &str, units: &[Unit], order: &[String], faces: &H
                 }
             }
             let (mut way, mut secs, mut said) = ("fails", 0.0, String::new());
+            let mut left = String::new();
             let mut closed = String::new();
             for (kind, proof) in &tries {
                 let thy = prover.out.join(format!("{}.thy", o.name));
@@ -2005,6 +2197,13 @@ fn logic(prover: &Prover, dir: &str, units: &[Unit], order: &[String], faces: &H
                     crate::oblige::proved(&own.name, &o.name);
                     break;
                 }
+                if *kind == "show" {
+                    let lines: Vec<&str> = err.lines().map(str::trim).collect();
+                    let goal = lines.iter().find_map(|l| l.strip_prefix("|- ")).unwrap_or("?");
+                    let hyps: Vec<&str> = lines.iter().filter(|l| l.starts_with('h') && l.contains(": ") && !crate::poly::library_terms(l).is_empty()).copied().take(6).collect();
+                    left = format!("{goal}{}", if hyps.is_empty() { String::new() } else { format!(" (from {})", hyps.join("; ")) });
+                    continue;
+                }
                 if ["steps", "lemma"].contains(kind) || (*kind == "close" && said.is_empty()) {
                     said = err.lines().next().unwrap_or("timeout").chars().take(300).collect();
                 }
@@ -2016,6 +2215,13 @@ fn logic(prover: &Prover, dir: &str, units: &[Unit], order: &[String], faces: &H
                 said.clear();
             } else if !o.skipped.is_empty() {
                 said += &format!(" | a step was left out: {}", o.skipped.join("; "));
+            }
+            let odd = unknowns(&o.statement);
+            if way == "fails" && library.is_empty() && !odd.is_empty() && said.contains("false when") {
+                said += &format!(" | the goal uses {}; close takes them as unknown values, so this \"false when\" may not be a real counterexample", odd.join(", "));
+            }
+            if way == "fails" && !library.is_empty() {
+                said += &format!(" | the goal uses {} from the library (prover/theories/specs.thy); close does not look inside them, so a \"false when\" may not be a real counterexample; auto with their [simp] rules, extensionality and case splits failed too; left after simp: {left}; state the missing step as an assert or a proof fn and call it", library.join(", "));
             }
             let _ = writeln!(log, "{project}\t{}\t{}\t{way}\t{secs:.2}\t{}\t{}\t{said}", u.name, o.line, o.facts, o.what);
             rows.push(row(&u.name, rows.len(), o, way, secs, &closed));
@@ -2401,8 +2607,9 @@ fn nested_event(body: &[Stmt], ev: &[String]) -> Option<String> {
                     return Some(c);
                 }
             }
-            StmtKind::While(..) | StmtKind::Match(..) => {
-                if let Some(c) = called(s, ev) {
+            StmtKind::While(c, _, _, b) => {
+                let test = Stmt { kind: StmtKind::Assert(c.clone()), line: s.line };
+                if let Some(c) = called(&test, ev).or_else(|| nested_event(b, ev)) {
                     return Some(c);
                 }
             }
@@ -2463,4 +2670,149 @@ fn events(prover: &Prover, root: &Path, out: &Path, mixed: &[String], mut all: V
     }
     println!("theorem: program_traces in {} (Linux arm64, from the first instruction; main's reads as its contract allows)", thy.display());
     Ok(())
+}
+
+fn contracts(sources: &HashMap<String, (String, String)>) -> Vec<FnDef> {
+    let mut out: Vec<FnDef> = vec![];
+    let mut keys: Vec<&String> = sources.keys().filter(|k| k.ends_with(".pel")).collect();
+    keys.sort();
+    for key in keys {
+        let face = sources.get(&format!("{key}i")).map(|f| &f.1);
+        let text = face.unwrap_or(&sources[key].1);
+        let Ok(items) = crate::poly::lenient(|| syntax::parse(text)) else { continue };
+        let name = key.trim_end_matches(".pel");
+        out.extend(public(&items).into_iter().filter(|f| f.name == name && !f.ghost).cloned());
+    }
+    out
+}
+
+fn unknowns(text: &str) -> Vec<String> {
+    let mut out = crate::poly::library_terms(text);
+    for w in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+        let typed = w.strip_prefix("spec_").is_some_and(|r| r.starts_with(|c: char| c.is_ascii_uppercase()));
+        if typed && !out.iter().any(|o| o == w) {
+            out.push(w.to_string());
+        }
+    }
+    out
+}
+
+fn vocab_blame(e: &str, path: &str, items: &[Item]) -> String {
+    let first = e.lines().next().unwrap_or("");
+    let found = items.iter().find_map(|i| match i {
+        Item::Fn(f) if f.ghost && first.contains(&format!(": lemma_{}: ", f.name)) => Some((format!("the proof fn {} could not be proved from its body; add an assert for the step that fails, or a call of a lemma", f.name), f.line)),
+        Item::Spec(d) if first.contains(&format!(": spec_{}_", d.name)) => Some((format!("the rules of spec fn {} could not be proved (this is a bug in pel)", d.name), d.line)),
+        _ => None,
+    });
+    match found {
+        Some((what, line)) => format!("{path}: line {line}: {what}\n  {}", e.trim_end().replace('\n', "\n  ")),
+        None => e.to_string(),
+    }
+}
+
+fn split_top<'a>(text: &'a str, op: &str) -> Vec<&'a str> {
+    let (mut out, mut depth, mut start) = (vec![], 0i32, 0);
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' => depth += 1,
+            b')' => depth -= 1,
+            _ if depth == 0 && text[i..].starts_with(op) => {
+                out.push(text[start..i].trim());
+                i += op.len();
+                start = i;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out.push(text[start..].trim());
+    out
+}
+
+fn product(line: &str) -> bool {
+    let c: Vec<char> = line.chars().collect();
+    (2..c.len().saturating_sub(2)).any(|i| c[i] == '*' && c[i - 1] == ' ' && c[i + 1] == ' ' && (c[i - 2].is_alphabetic() || c[i - 2] == ')') && (c[i + 2].is_alphabetic() || c[i + 2] == '('))
+}
+
+fn tidy(goal: &str) -> String {
+    let never = |p: &str| {
+        let parts = split_top(p, " < ");
+        parts.len() == 2 && parts[0] == parts[1]
+    };
+    let ways: Vec<&str> = split_top(goal, " \\/ ").into_iter().filter(|w| !split_top(w, " /\\ ").iter().any(|c| never(c) || c.starts_with("(r 30 = ") || c.starts_with("r 30 = "))).collect();
+    let [one] = ways.as_slice() else { return goal.to_string() };
+    let inner = one.strip_prefix('(').and_then(|o| o.strip_suffix(')')).filter(|o| balanced(o));
+    let one = inner.unwrap_or(one);
+    let kept: Vec<&str> = split_top(one, " /\\ ").into_iter().filter(|c| !c.starts_with("(!y. 16 <= y ==>") && !c.starts_with("(!p. ~(")).collect();
+    match kept.is_empty() {
+        true => goal.to_string(),
+        false => kept.join(" /\\ "),
+    }
+}
+
+fn balanced(t: &str) -> bool {
+    let mut depth = 0i32;
+    for c in t.chars() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        if depth < 0 {
+            return false;
+        }
+    }
+    depth == 0
+}
+
+thread_local! {
+    static ONLY: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+#[allow(clippy::too_many_arguments)]
+fn diagnose(prover: &Prover, dir: &str, units: &[Unit], name: &str, order: &[String], faces: &HashMap<String, PathBuf>, base: &[PathBuf], vocab: &[Item], out: &Path) -> String {
+    if std::env::var("PEL_LOGIC").is_ok_and(|v| v != "sep") || std::env::var("PEL_NO_DIAGNOSE").is_ok() {
+        return String::new();
+    }
+    let mut defs: Vec<String> = vec![];
+    for i in vocab.iter().chain(units.iter().flat_map(|x| x.face.iter().chain(x.items.iter()))) {
+        if let Item::Spec(d) = i {
+            if let Some(Expr { kind: ExprKind::Var(n), .. }) = &d.measure {
+                if let Some(at) = d.params.iter().position(|p| p.0 == *n && crate::spectype::named(&p.1).is_none()) {
+                    crate::oblige::recursive(&d.name, at);
+                }
+            }
+            let def = format!("spec_{}_def", d.name);
+            if d.measure.is_none() && !d.opaque && !defs.contains(&def) {
+                defs.push(def);
+            }
+        }
+    }
+    let path = out.join("diagnose.tsv");
+    let _ = std::fs::remove_file(&path);
+    let quiet = Prover { exe: prover.exe.clone(), out: prover.out.clone(), quiet: true };
+    ONLY.with(|o| *o.borrow_mut() = Some(name.to_string()));
+    let done = logic(&quiet, dir, units, order, faces, base, &defs.join(", "), &HashMap::new(), &path.display().to_string());
+    ONLY.with(|o| *o.borrow_mut() = None);
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let mut failed: Vec<(u32, String, String)> = text
+        .lines()
+        .filter_map(|l| {
+            let c: Vec<&str> = l.split('\t').collect();
+            (c.len() >= 8 && c[3] == "fails").then(|| (c[2].parse().unwrap_or(0), c[6].to_string(), c[7].to_string()))
+        })
+        .collect();
+    if done.is_err() || failed.is_empty() {
+        return String::new();
+    }
+    failed.sort_by_key(|f| f.0);
+    let mut lines = vec!["  the logic stage, which checks each step on its own, could not prove:".to_string()];
+    for (line, what, said) in failed.iter().take(4) {
+        let eg = said.split_once("false when ").map(|p| p.1.split(" | ").next().unwrap_or("").trim().to_string()).filter(|e| !e.is_empty()).map(|e| format!(" (false when {e})")).unwrap_or_default();
+        lines.push(format!("    line {line}: {what}{eg}"));
+    }
+    format!("\n{}", lines.join("\n"))
 }

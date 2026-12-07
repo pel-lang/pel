@@ -11,13 +11,12 @@ pub fn search(input: &[u8], out: &mut [u8]) -> (r: usize)
     let mut lo: usize = 1;
     let mut hi: usize = input.len();
     while lo < hi
-        invariant
-            1 <= lo, lo <= hi, hi <= input.len(),
+        invariant 1 <= lo,
+            hi <= input.len(),
             forall i in 1..lo: input[i] < input[0],
             forall i in hi..input.len(): input[0] <= input[i]
-        decreases hi - lo
     {
-        let mid = lo + (hi - lo) / 2;
+        let mid = (lo + hi) / 2;
         if input[mid] < input[0] {
             lo = mid + 1;
         } else {
@@ -26,15 +25,10 @@ pub fn search(input: &[u8], out: &mut [u8]) -> (r: usize)
     }
     if lo < input.len() {
         if input[lo] == input[0] {
-            assert lo < 256;
-            assert input[lo] == input[0];
             out[0] = lo as u8;
             return 1;
         }
     }
-    assert lo < input.len() ==> input[0] < input[lo];
-    assert forall i in lo..input.len(): input[0] < input[i];
-    assert forall i in 1..lo: input[i] < input[0];
     out[0] = 0;
     return 1;
 }

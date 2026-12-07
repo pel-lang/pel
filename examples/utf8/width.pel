@@ -9,7 +9,7 @@ pub fn width(s: &[u8], i: usize) -> (r: usize)
     if a < 194 {
         return 0;
     }
-    if s.len() - i < 2 {
+    if s.len() < i + 2 {
         return 0;
     }
     let b = s[i + 1];
@@ -19,7 +19,7 @@ pub fn width(s: &[u8], i: usize) -> (r: usize)
         }
         return 0;
     }
-    if s.len() - i < 3 {
+    if s.len() < i + 3 {
         return 0;
     }
     let c = s[i + 2];
@@ -47,7 +47,7 @@ pub fn width(s: &[u8], i: usize) -> (r: usize)
     if a > 244 {
         return 0;
     }
-    if s.len() - i < 4 {
+    if s.len() < i + 4 {
         return 0;
     }
     let d = s[i + 3];

@@ -1,0 +1,18 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires input.len() <= out.len()
+    ensures
+        r <= input.len(),
+        forall j in 0..r: out[j] == input[j],
+        r == input.len() ==> forall j in 0..r: input[j] != 10
+{
+    let k = find(input, 10);
+    let mut j: usize = 0;
+    while j < k
+        invariant forall i in 0..j: out[i] == input[i]
+    {
+        out[j] = input[j];
+        total_step(out, j);
+        j = j + 1;
+    }
+    return j;
+}

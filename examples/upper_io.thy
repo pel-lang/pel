@@ -4,7 +4,7 @@ define written (h:num -> num) b k m (output:num -> num) = m = k /\ (!i. i < k ==
 
 theorem upper_io: !R W h p r z w n input.
   loaded six_machine h p /\ aligned p /\ p + six_size < WORD /\ untouched W p (p + six_size) /\
-  fine r h /\ stack R W r 0 /\ r 0 + r 1 < WORD /\
+  fine r h /\ stack R W r 0 /\ r 0 + r 1 < WORD /\ r 1 < 9223372036854775808 /\
   (!i. i < r 1 ==> R (r 0 + i) /\ W (r 0 + i) /\ ~(r 31 <= r 0 + i + 0 /\ r 0 + i < r 31)) /\
   r 2 = n /\ n <= r 1 /\ read_done h (r 0) n input ==>
   ?k z1 w1 h1. runs R W (Mach r z w p h) (Mach k z1 w1 (r 30) h1) /\

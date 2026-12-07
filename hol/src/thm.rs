@@ -22,6 +22,7 @@ pub enum Step {
     Axiom(&'static str),
     Sealed(usize),
     Named(Name),
+    Compute(Rc<crate::compute::Code>, Term),
 }
 
 #[derive(Debug)]
@@ -210,6 +211,11 @@ impl Thm {
         map.iter().try_for_each(|(_, t)| t.check())?;
         let hyps = mapped(&a.0.hyps, |h| h.retype(map));
         Ok(thm(hyps, a.concl().retype(map), Step::InstType(map.to_vec(), a.clone())))
+    }
+
+    pub fn compute(code: &Rc<crate::compute::Code>, t: &Term) -> Res<Thm> {
+        let v = code.eval(t)?;
+        Ok(thm(none(), Term::eq(t, &v)?, Step::Compute(code.clone(), t.clone())))
     }
 
     pub fn inst(map: &[(Term, Term)], a: &Thm) -> Res<Thm> {

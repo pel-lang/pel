@@ -921,3 +921,24 @@ proof
   unfold_at m [pow2_16, pow2_64]
   apply h3; conjs >> { assumption | simp }
 qed
+
+theorem compute_eq_refl: !(n:num). (n = n) <=> T
+proof intro; simp qed
+
+theorem compute_and_t: !p. (T /\ p) <=> p
+proof intro; simp qed
+
+theorem compute_and_f: !p. (F /\ p) <=> F
+proof intro; simp qed
+
+theorem compute_or_t: !p. (T \/ p) <=> T
+proof intro; simp qed
+
+theorem compute_or_f: !p. (F \/ p) <=> p
+proof intro; simp qed
+
+theorem compute_not_t: ~T <=> F
+proof simp qed
+
+theorem compute_not_f: ~F <=> T
+proof simp qed

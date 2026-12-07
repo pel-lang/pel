@@ -8,10 +8,7 @@ pub fn send(src: &[u8], dst: &mut [u8], job: Job) -> (r: usize)
 {
     let mut i: usize = 0;
     while i < job.n
-        invariant
-            i <= job.n,
-            forall j in 0..i: dst[j] == src[j],
-        decreases job.n - i
+        invariant forall j in 0..i: dst[j] == src[j]
     {
         dst[i] = src[i];
         i = i + 1;

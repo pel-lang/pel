@@ -1,0 +1,23 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    ensures r <= out.len()
+{
+    let mut c = Cur { data: input, pos: 0 };
+    let mut k: usize = 0;
+    while k < out.len()
+        invariant c.pos <= c.data.len()
+    {
+        match next(&mut c) {
+            Num(v) => {
+                out[k] = 78;
+            }
+            Sym(b) => {
+                out[k] = b as u8;
+            }
+            End => {
+                break;
+            }
+        }
+        k = k + 1;
+    }
+    return k;
+}

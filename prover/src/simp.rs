@@ -215,6 +215,7 @@ fn smaller(a: &Term, b: &Term) -> bool {
 
 thread_local! {
     static PENDING: Cell<u32> = const { Cell::new(0) };
+    static CHAIN: std::cell::RefCell<std::collections::HashSet<Term>> = Default::default();
 }
 
 const SEAL_AFTER: u32 = 1000;
@@ -331,6 +332,16 @@ impl Simp {
     }
 
     fn fresh_norm(&self, t: &Term) -> Res<Option<Thm>> {
+        if !CHAIN.with(|c| c.borrow_mut().insert(t.clone())) {
+            let shown: String = crate::syntax::show(t).chars().take(200).collect();
+            return Err(format!("simp: the rewrite rules turn {shown} back into a term that holds it (a hypothesis or a [simp] rule rewrites in a circle)"));
+        }
+        let th = self.fresh_reduce(t);
+        CHAIN.with(|c| c.borrow_mut().remove(t));
+        th
+    }
+
+    fn fresh_reduce(&self, t: &Term) -> Res<Option<Thm>> {
         let start = PENDING.get();
         PENDING.set(start + 1);
         let th = self.reduce(t)?;
@@ -504,7 +515,7 @@ impl Simp {
             for w in &rule.wants {
                 let c = m.instantiate(w)?.concl().clone();
                 let inner = Simp { depth: self.depth - 1, ..self.child() };
-                let solved = inner.conv(&c)?;
+                let solved = aside(|| inner.conv(&c))?;
                 if !is_const(&rhs(&solved)?, "T") {
                     return Ok(None);
                 }
@@ -527,7 +538,7 @@ impl Simp {
             }
             let (c, _) = dest_binary("==>", th.concl()).ok_or("bad conditional rule")?;
             let inner = Simp { depth: self.depth - 1, ..self.child() };
-            let solved = inner.conv(&c)?;
+            let solved = aside(|| inner.conv(&c))?;
             if !is_const(&rhs(&solved)?, "T") {
                 return Ok(None);
             }
@@ -605,4 +616,11 @@ fn taut_with(s: &Simp, t: &Term) -> Res<Thm> {
         Thm::eq_mp(&sym(&whole)?, &proved)
     };
     disj_cases(&bool_cases(&p)?, &side("T")?, &side("F")?)
+}
+
+fn aside<T>(f: impl FnOnce() -> T) -> T {
+    let saved = CHAIN.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    let out = f();
+    CHAIN.with(|c| *c.borrow_mut() = saved);
+    out
 }

@@ -12,7 +12,6 @@ pub(crate) struct Obligation {
     pub(crate) lemma: Option<String>,
     pub(crate) given: String,
     pub(crate) script: Option<String>,
-    pub(crate) quantified: bool,
     pub(crate) vars: Vec<String>,
     pub(crate) live: Vec<(String, String)>,
     pub(crate) skipped: Vec<String>,
@@ -215,20 +214,7 @@ impl<'a> Walk<'a> {
         if let Some(line) = wrong.get() {
             return no(line, "a call inside an expression");
         }
-        let names = std::cell::RefCell::new(vec![]);
-        map(&e, &|x| {
-            if let ExprKind::Quant(_, n, ..) = &x.kind {
-                names.borrow_mut().push(n.clone());
-            }
-            None
-        });
-        let mut scope = st.scope.clone();
-        for n in names.into_inner() {
-            if matches!(scope.get(&n), Some(Place::Value(v)) if *v != format!("v_{n}")) {
-                scope.remove(&n);
-            }
-        }
-        let mut t = spec(&e, &scope, false)?;
+        let mut t = spec(&e, &st.scope, false)?;
         while let Some(at) = t.find('@') {
             let end = t[at..].find(|c: char| !(c.is_alphanumeric() || c == '@' || c == '_')).map_or(t.len(), |n| at + n);
             t.replace_range(at..end, "");
@@ -416,7 +402,6 @@ impl<'a> Walk<'a> {
             lemma,
             given,
             script,
-            quantified: matches!(goal.kind, ExprKind::Quant(true, ..)),
             vars: {
                 let mut vars = vec![];
                 let mut g = goal;
@@ -870,7 +855,7 @@ pub(crate) fn obligations(f: &FnDef, fns: &[&FnDef], steps: &[Steps]) -> Res<Vec
                 let place = if *mutable { Place::Unique(0, view.clone()) } else { Place::Slice(0, view.clone()) };
                 st.scope.insert(x.clone(), place);
                 st.facts.push(format!("(sq_len s_{x} = len_{x})"));
-                st.facts.push(format!("(len_{x} < {WORD})"));
+                st.facts.push(format!("(len_{x} < {})", crate::lower::fits(t == "u64")));
                 st.facts.push(format!("(!i. i < len_{x} ==> {view} i < {})", if t == "u8" { "256" } else { WORD }));
             }
             _ => match number(ty) {

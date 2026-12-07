@@ -1,0 +1,25 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires out.len() >= 2
+    ensures r == 2, out[0] + out[1] == 130
+{
+    let mut a = Acc { bal: 65, ops: 0 };
+    let mut b = Acc { bal: 65, ops: 0 };
+    let mut i: usize = 0;
+    while i < input.len()
+        invariant a.bal + b.bal == 130, a.ops <= i, b.ops <= i, i <= 500
+    {
+        if i == 500 {
+            break;
+        }
+        let d = input[i] as u32;
+        if d >= 48 && d <= 57 {
+            let ok = move(&mut a, &mut b, d - 48);
+        } else {
+            let ok = move(&mut b, &mut a, 1);
+        }
+        i = i + 1;
+    }
+    out[0] = a.bal as u8;
+    out[1] = b.bal as u8;
+    return 2;
+}

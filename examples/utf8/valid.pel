@@ -8,22 +8,16 @@ pub fn valid(s: &[u8]) -> (r: bool)
             c <= i,
             i <= s.len(),
             chars(s, 0, s.len()) == chars(s, i, s.len() - c)
-        decreases s.len() - i
     {
         let n = width(s, i);
         assert s.len() - c == s.len() - c - 1 + 1;
         assert chars(s, i, s.len() - c) == chars(s, i, s.len() - c - 1 + 1);
         if n == 0 {
-            assert chars(s, i, s.len() - c - 1 + 1) == 0;
-            assert chars(s, 0, s.len()) == 0;
             return false;
         }
         i = i + n;
         c = c + 1;
     }
-    assert i == s.len();
     ended(s, s.len() - c);
-    assert chars(s, i, s.len() - c) == 1;
-    assert chars(s, 0, s.len()) == 1;
     return true;
 }

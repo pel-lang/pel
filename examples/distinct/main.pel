@@ -1,0 +1,23 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires 256 <= out.len()
+    ensures
+        r == 256,
+        forall c in 0..256: out[c] == 1 <==> elems(input, input.len()).contains(c),
+{
+    let mut c: usize = 0;
+    while c < 256
+        invariant forall j in 0..c: out[j] == 0
+    {
+        out[c] = 0;
+        c = c + 1;
+    }
+    let mut i: usize = 0;
+    while i < input.len()
+        invariant forall j in 0..256: out[j] == 1 <==> elems(input, i).contains(j)
+    {
+        let b = input[i];
+        out[b as usize] = 1;
+        i = i + 1;
+    }
+    return 256;
+}

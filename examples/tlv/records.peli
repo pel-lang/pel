@@ -1,0 +1,22 @@
+spec type List<A> { Nil, Cons(A, List<A>) }
+
+spec type Pair<A, B> { P(A, B) }
+
+spec fn start(s: Seq<nat>, k: nat) -> nat decreases k {
+    if k == 0 { 0 } else { start(s, k - 1) + 1 + s[start(s, k - 1)] }
+}
+
+spec fn parse(s: Seq<nat>, k: nat) -> List<Pair<nat, nat>> decreases k {
+    if k == 0 { List::Nil } else { List::Cons(Pair::P(start(s, k - 1) + 1, s[start(s, k - 1)]), parse(s, k - 1)) }
+}
+
+spec fn top(s: Seq<nat>, a: nat, n: nat) -> nat decreases n {
+    if n == 0 { 0 } else { if s[a + n - 1] > top(s, a, n - 1) { s[a + n - 1] } else { top(s, a, n - 1) } }
+}
+
+spec fn tops(s: Seq<nat>, l: List<Pair<nat, nat>>) -> Seq<nat> decreases l {
+    match l {
+        List::Nil => Seq::empty(),
+        List::Cons(p, rest) => tops(s, rest).push(match p { Pair::P(a, n) => top(s, a, n) }),
+    }
+}

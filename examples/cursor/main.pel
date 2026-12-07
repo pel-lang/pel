@@ -1,0 +1,14 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires out.len() >= 1
+    ensures r <= 1
+{
+    let mut c = Cur { data: input, pos: 0 };
+    let k = rest(c);
+    let x = peek(&c);
+    if x < 256 {
+        advance(&mut c, 1);
+        out[0] = x as u8;
+        return 1;
+    }
+    return 0;
+}

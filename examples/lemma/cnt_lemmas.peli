@@ -1,12 +1,9 @@
 proof fn small(s: &[u8], n: nat)
     ensures zeros(s, n) <= n
-    decreases n
 {
     if n == 0 {
     } else {
         small(s, n - 1);
-        assert n == n - 1 + 1;
-        assert zeros(s, n) == zeros(s, n - 1 + 1);
         assert hit(s, n - 1) <= 1;
     }
 }

@@ -278,7 +278,8 @@ fn made(face: &[Item], items: &[Item], known: &[Item], printed: &str, door: Door
     hyp.push(format!("{name}_requires {actual}"));
     let hyp = hyp.join(" /\\\n  ");
     let many = owned.len() >= crate::modular::MANY;
-    let areas = owned.iter().rev().fold("Open".to_string(), |w, n| format!("(Span (r {n}) (r {}) {w})", n + 1));
+    let heldo: Vec<crate::owner::Owner> = owned.iter().map(|n| crate::owner::Owner::of(*n, g.wide.contains(n))).collect();
+    let areas = crate::owner::spans(&heldo, "r");
     let frame = match &unique {
         Some(_) if many => format!("kept {areas} h1 h"),
         Some((n, _)) if g.wide.contains(n) => format!("(!p. ~(r {n} <= p /\\ p < r {n} + 8 * r {}) ==> h1 p = h p)", n + 1),
@@ -293,7 +294,7 @@ fn made(face: &[Item], items: &[Item], known: &[Item], printed: &str, door: Door
         })
         .unwrap_or_default();
     let written = match many {
-        true => owned.iter().map(|n| format!(" (sq_of (r {}) (\\i. h1 (r {n} + i)))", n + 1)).collect(),
+        true => heldo.iter().map(|o| format!(" {}", o.view("h1"))).collect(),
         false => written,
     };
     let ens = post(f, &format!("{actual}{written}"), "(k 0)")?;
@@ -388,6 +389,24 @@ fn made(face: &[Item], items: &[Item], known: &[Item], printed: &str, door: Door
         e = defs(&format!("{name}_ensures_def")),
         ew = defs(&format!("{name}_ensures_def, WORD_def"))
     );
+    let apq = crate::caller::apart_names(f, &g);
+    let lone = g.unique.len() < crate::modular::MANY;
+    let ens_tac = match apq.is_empty() {
+        true => ens_tac,
+        false => {
+            let new = format!(
+                "{{ unfold [{name}_ensures_def]; simp [sq_at_of_if, {}, storeq_k0, storeq_k1, storeq_k2, storeq_k3]; conjs >> {{ assumption | arith | {{ intro; auto }} | {{ apply rdqm; {{ arith | {{ unfold [WORD_def]; arith }} }} }} | {{ focus [pre, rd, asm, rin, rdw, apq]; auto 300 {} }} | {{ focus [pre, rd, asm, rin, rdw, apq]; auto 300 {} }} | auto {} }} }}",
+                apq.join(", "),
+                defs(""),
+                defs("WORD_def"),
+                defs("")
+            );
+            match lone {
+                true => format!("{ens_tac} | {new}"),
+                false => format!("{new} | {ens_tac}"),
+            }
+        }
+    };
     let mut out = String::new();
     let d = defs("");
     let au = format!("{{ close | decide | {{ intro; close }} | {{ intro; decide }} | {{ focus [pre, inv, rd]; auto 300 {d} }} | auto 300 {d} }}");
@@ -401,6 +420,11 @@ fn made(face: &[Item], items: &[Item], known: &[Item], printed: &str, door: Door
             .collect::<Vec<_>>()
             .join(" | ")
             .repeat(deep.min(1))
+    };
+    let wq = match apq.is_empty() {
+        true => wq,
+        false if lone => format!("{wq}{{ simp [{}, storeq_read, storeq_k0, storeq_k1, storeq_k2, storeq_k3, storeq_at]; {au} }} | ", apq.join(", ")),
+        false => format!("{{ simp [{}, storeq_read, storeq_k0, storeq_k1, storeq_k2, storeq_k3, storeq_at]; {au} }} | {wq}", apq.join(", ")),
     };
     let wq = match many {
         true => {
@@ -554,22 +578,32 @@ fn made(face: &[Item], items: &[Item], known: &[Item], printed: &str, door: Door
             let perms = perms_of(&g);
             let ws: String = (0..owned.len()).map(|i| format!(" (w {i})")).collect();
             let outs: Vec<String> =
-                owned.iter().enumerate().map(|(i, n)| format!("sq_len (w {i}) = r {m} /\\ (!i. i < r {m} ==> h1 (r {n} + i) = sq_at (w {i}) i)", m = n + 1)).collect();
-            let pick = owned
+                heldo.iter().enumerate().map(|(i, o)| format!("sq_len (w {i}) = r {m} /\\ (!i. i < r {m} ==> {} = sq_at (w {i}) i)", o.at("r", "h1", "i"), m = o.n + 1)).collect();
+            let pick = heldo
                 .iter()
                 .enumerate()
                 .rev()
-                .fold("SNil".to_string(), |e, (i, n)| format!("(if y = {i} then sq_of (r {}) (\\i. h1 (r {n} + i)) else {e})", n + 1));
-            let nws: String = owned
+                .fold("SNil".to_string(), |e, (i, o)| format!("(if y = {i} then {} else {e})", o.view("h1").trim_start_matches('(').strip_suffix(')').unwrap_or_default()));
+            let nws: String = heldo
                 .iter()
-                .map(|n| {
-                    format!(
+                .enumerate()
+                .map(|(at, o)| match crate::owner::mixed(&heldo) {
+                    true => format!(
+                        "have nw{n} \"~{}\"\n          \
+                         {{ intro\n            have ow \"{name}_writes r p\" {{ unfold [{name}_writes_def]; {}{}arith }}\n            absurd }}\n        ",
+                        o.range("r", "p"),
+                        "right; ".repeat(at),
+                        if at + 1 < heldo.len() { "left; " } else { "" },
+                        n = o.n
+                    ),
+                    false => format!(
                         "have nw{n} \"~(r {n} <= p /\\ p < r {n} + r {m})\"\n          \
                          {{ intro\n            have ow \"{name}_writes r p\"\n              \
                          {{ unfold [{name}_writes_def]; apply owned_take \"{perms}\" \"lens r\" \"r\" \"{n}\" \"p\" >> \
                          {{ simp [UPDATE_def] | {{ simp [lens_def]; arith }} | arith }} }}\n            absurd }}\n        ",
-                        m = n + 1
-                    )
+                        n = o.n,
+                        m = o.n + 1
+                    ),
                 })
                 .collect();
             (

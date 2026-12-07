@@ -1,0 +1,5 @@
+proof fn total_step(s: &[u8], n: nat)
+    ensures total(s, n + 1) == total(s, n) + s[n]
+{
+    total(s, n + 1);
+}

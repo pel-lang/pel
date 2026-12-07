@@ -1,0 +1,46 @@
+at_pc "q + 2052"
+apply reach_here
+left
+unfold [at_def]
+have r1 "r 1 = 4 * load 8 h12 (sp + 96 + 24) + 4"
+{ only [cd1_12, asm181_0]; arith }
+have e1 "DIFF (4 * load 8 h12 (sp + 96 + 24) + 4) 1 = 4 * load 8 h12 (sp + 96 + 24) + 3"
+{ diffs; arith }
+have e2 "DIFF (4 * load 8 h12 (sp + 96 + 24) + 4) 2 = 4 * load 8 h12 (sp + 96 + 24) + 2"
+{ diffs; arith }
+have p1 "spec_pads s_input = 1"
+{ apply asm268; only [r1, e1, e2, h612, h615]; simp [e1, e2]; conjs >> { arith | assumption } }
+have dv "DIV (r 1) 4 = load 8 h12 (sp + 96 + 24) + 1"
+{ only [asm10_0, r1]; arith }
+have dl "spec_dec_len s_input = 3 * load 8 h12 (sp + 96 + 24) + 2"
+{ rewrite [asm183, p1, dv]; diffs; arith }
+have w "spec_well s_input"
+{ unfold [spec_well_def, h15]; split { { rewrite [r1]; close } | { only [r1, asm10_0]; close } | { rewrite [r1]; arith } } { assumption } }
+conjs >> { simp | arith | { simp [update_at, update_same]
+apply cq "(sq_of (r 3) (\i. hs279 (r 2 + i)))" >> { { unfold [pel_main_ensures_def]
+conjs >> { { intro; only [dl]; arith } | { only [w]; intro; close } | { intro
+intro
+have gd "v_p < r 3"
+{ arith }
+simp [gd]
+have k0 "v_p < 3 * load 8 h12 (sp + 96 + 24) \/ v_p = 3 * load 8 h12 (sp + 96 + 24) \/ v_p = 3 * load 8 h12 (sp + 96 + 24) + 1"
+{ arith }
+only [k0, gd, asm280_0, asm281_0, asw279_2, asw278_2, iv12_31]
+use asw279_2 "v_p"
+use asw278_2 "v_p"
+use iv12_31 "v_p"
+close } } }
+| assumption
+| { apply sq_len_of }
+| { intro
+simp [] } } }
+| { apply outs_trans "k269" >> { assumption
+| repeat { assumption
+| apply outs_refl
+| apply outs_upd
+| { apply outs_low
+simp } } } }
+| { intro
+apply memoS279 >> assumption }
+| { intro
+simp [] } }

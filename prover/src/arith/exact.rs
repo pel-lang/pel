@@ -553,6 +553,10 @@ fn solve(mut st: State, fuel: &Cell<usize>) -> Res<Out> {
             return Ok(Out::Unsettled);
         }
         fuel.set(fuel.get() - 1);
+        crate::auto::tick(1);
+        if crate::auto::late() {
+            return Err("out of time".into());
+        }
         st.sharpen(fuel)?;
         if st.done.is_some() {
             continue;
@@ -749,6 +753,13 @@ pub fn close(goal: &Term, facts: &[Thm]) -> Res<Verdict> {
         }
     }
     st.take(&no)?;
+    if st.strange.is_some() {
+        let mut all: Vec<Thm> = facts.iter().filter(|t| open_quant("!", t.concl()).is_none()).cloned().collect();
+        all.push(no.clone());
+        for th in crate::nonlinear::instances(None, &all)? {
+            st.take(&beta_rule(&th)?)?;
+        }
+    }
     RANK.with(|r| *r.borrow_mut() = ranks(&st.rows, no.concl()));
     let debug = std::env::var("PEL_CLOSE_STATS").is_ok();
     let t0 = std::time::Instant::now();

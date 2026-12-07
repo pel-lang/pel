@@ -208,6 +208,7 @@ impl Simplex {
 
     fn try_solve(&mut self) -> Option<Answer> {
         for _ in 0..20_000 {
+            crate::auto::tick(1);
             let mut broken = None;
             for b in self.rows.keys() {
                 if let Some(l) = self.lower[*b] {

@@ -1,0 +1,5 @@
+pub fn scale(a: u32, b: u32) -> (r: u64)
+    ensures r <= a
+{
+    return a as u64 * b as u64;
+}

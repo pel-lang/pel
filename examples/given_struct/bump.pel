@@ -1,0 +1,4 @@
+pub fn bump(a: &mut Acc) -> (r: usize)
+    requires a.at < 1000000
+    ensures r == old(a.at), a.at == old(a.at) + 1, a.sum == old(a.sum)
+= "bump.thy";

@@ -1,0 +1,24 @@
+pub fn nest(n: usize) -> (s: usize)
+    requires n <= 100
+    ensures s <= 15
+{
+    let mut s: usize = 0;
+    let mut a: usize = 0;
+    while a < 3
+        invariant s <= 5 * a
+    {
+        let mut b: usize = 0;
+        loop
+            invariant b <= 5
+            decreases 5 - b
+        {
+            if b == 5 {
+                break;
+            }
+            b = b + 1;
+        }
+        s = s + b;
+        a = a + 1;
+    }
+    return s;
+}

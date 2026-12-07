@@ -1,0 +1,8 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires out.len() == 1048576
+    ensures r <= 16
+    reads at most 17 times, at most 16 bytes
+{
+    let k = gather(&mut out[0..16]);
+    return k;
+}

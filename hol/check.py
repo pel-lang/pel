@@ -414,12 +414,312 @@ def step(rule, args, thms, type_ids, term_ids):
     if rule == "NAMED":
         need(args[0] in named, f"{args[0]} is not proved in an earlier file")
         return none, thaw(named[args[0]])[0]
+    if rule == "COMPUTE":
+        return compute(args, thms, term_ids)
     if rule == "SEALED":
         need(num(args[0]) in sealed, "unknown sealed theorem")
         concl, *hyps = thaw(sealed[num(args[0])])
         return frozenset(hyps), concl
     raise Bad(f"unknown rule {rule}")
 
+
+
+COMPUTE_RULES = [
+    ("suc_0", "(= (SUC 0) (BIT1 0))"),
+    ("suc_b0", "(= (SUC (BIT0 n)) (BIT1 n))"),
+    ("suc_b1", "(= (SUC (BIT1 n)) (BIT0 (SUC n)))"),
+    ("b0_0", "(= (BIT0 0) 0)"),
+    ("add_0l", "(= (+ 0 n) n)"),
+    ("add_0r", "(= (+ n 0) n)"),
+    ("add_00", "(= (+ (BIT0 m) (BIT0 n)) (BIT0 (+ m n)))"),
+    ("add_01", "(= (+ (BIT0 m) (BIT1 n)) (BIT1 (+ m n)))"),
+    ("add_10", "(= (+ (BIT1 m) (BIT0 n)) (BIT1 (+ m n)))"),
+    ("add_11", "(= (+ (BIT1 m) (BIT1 n)) (BIT0 (SUC (+ m n))))"),
+    ("mult_0l", "(= (* 0 n) 0)"),
+    ("mult_00", "(= (* (BIT0 m) n) (BIT0 (* m n)))"),
+    ("mult_11", "(= (* (BIT1 m) n) (+ n (BIT0 (* m n))))"),
+    ("lt_true", "(==> (= (+ a (SUC d)) b) (<=> (< a b) T))"),
+    ("lt_false", "(==> (= (+ b d) a) (<=> (< a b) F))"),
+    ("le_true", "(==> (= (+ a d) b) (<=> (<= a b) T))"),
+    ("le_false", "(==> (= (+ b (SUC d)) a) (<=> (<= a b) F))"),
+    ("eq_lt", "(==> (= (+ a (SUC d)) b) (<=> (= a b) F))"),
+    ("eq_gt", "(==> (= (+ b (SUC d)) a) (<=> (= a b) F))"),
+    ("eq_refl", "(<=> (= n n) T)"),
+    ("diff", "(==> (= (+ b d) a) (= (DIFF a b) d))"),
+    ("div", "(==> (= (+ (* q b) r) a) (==> (< r b) (= (DIV a b) q)))"),
+    ("mod", "(==> (= (+ (* q b) r) a) (==> (< r b) (= (MOD a b) r)))"),
+    ("cond_t", "(= (COND T a:a b:a) a:a)"),
+    ("cond_f", "(= (COND F a:a b:a) b:a)"),
+    ("and_t", "(<=> (/\\ T p:b) p:b)"),
+    ("and_f", "(<=> (/\\ F p:b) F)"),
+    ("or_t", "(<=> (\\/ T p:b) T)"),
+    ("or_f", "(<=> (\\/ F p:b) p:b)"),
+    ("not_t", "(<=> (~ T) F)"),
+    ("not_f", "(<=> (~ F) T)"),
+]
+
+COMPUTE_ARITY = {"SUC": 1, "+": 2, "*": 2, "DIFF": 2, "DIV": 2, "MOD": 2, "<": 2, "<=": 2, "=": 2, "COND": 3, "/\\": 2, "\\/": 2, "~": 1}
+SUC_RULES = ["suc_0", "suc_b0", "suc_b1"]
+ADD_RULES = SUC_RULES + ["add_0l", "add_0r", "add_00", "add_01", "add_10", "add_11"]
+MUL_RULES = ADD_RULES + ["b0_0", "mult_0l", "mult_00", "mult_11"]
+CMP_RULES = ["lt_true", "lt_false", "le_true", "le_false", "eq_lt", "eq_gt", "eq_refl"]
+COMPUTE_NEEDS = {
+    "SUC": SUC_RULES, "+": ADD_RULES, "*": MUL_RULES,
+    "<": ADD_RULES + CMP_RULES, "<=": ADD_RULES + CMP_RULES, "=": ADD_RULES + CMP_RULES,
+    "DIFF": ADD_RULES + ["diff"], "DIV": MUL_RULES + CMP_RULES + ["div"], "MOD": MUL_RULES + CMP_RULES + ["mod"],
+    "COND": ["cond_t", "cond_f"], "/\\": ["and_t", "and_f"], "\\/": ["or_t", "or_f"], "~": ["not_t", "not_f"],
+}
+LIMIT = 1 << 128
+
+
+def rule_term(text):
+    if "num" not in arity:
+        return None
+    n = ta("num")
+    toks = text.replace("(", " ( ").replace(")", " ) ").split()
+    at = [0]
+
+    def atom(tok, first):
+        types_of = {"0": n, "T": BOOL, "F": BOOL, "SUC": fun(n, n), "BIT0": fun(n, n), "BIT1": fun(n, n),
+                    "<": fun(n, n, BOOL), "<=": fun(n, n, BOOL), "~": fun(BOOL, BOOL), "COND": fun(BOOL, A, A, A)}
+        for o in ("+", "*", "DIFF", "DIV", "MOD"):
+            types_of[o] = fun(n, n, n)
+        for o in ("<=>", "/\\", "\\/", "==>"):
+            types_of[o] = fun(BOOL, BOOL, BOOL)
+        if tok == "=":
+            types_of["="] = fun(first, first, BOOL)
+        if tok not in types_of:
+            name, _, kind = tok.partition(":")
+            return var(name, {"b": BOOL, "a": A}.get(kind, n))
+        name = "=" if tok == "<=>" else tok
+        if name not in consts or not type_match(consts[name], types_of[tok], {}):
+            raise KeyError(name)
+        return const(name, types_of[tok])
+
+    def read():
+        tok = toks[at[0]]
+        at[0] += 1
+        if tok != "(":
+            return atom(tok, None)
+        head = toks[at[0]]
+        at[0] += 1
+        args = []
+        while toks[at[0]] != ")":
+            args.append(read())
+        at[0] += 1
+        return apply(atom(head, term_type[args[0]]), *args)
+
+    try:
+        return read()
+    except KeyError:
+        return None
+
+
+def strip_app(t):
+    args = []
+    while terms.items[t][0] == "a":
+        args.insert(0, terms.items[t][2])
+        t = terms.items[t][1]
+    return t, args
+
+
+def is_fun(ty):
+    item = types.items[ty]
+    return item[0] == "ta" and item[1] == "fun"
+
+
+def result_type(ty):
+    while is_fun(ty):
+        ty = types.items[ty][2][1]
+    return ty
+
+
+def type_arity(ty):
+    k = 0
+    while is_fun(ty):
+        ty = types.items[ty][2][1]
+        k += 1
+    return k
+
+
+def reserved(name):
+    return name in COMPUTE_ARITY or name in ("0", "BIT0", "BIT1", "T", "F")
+
+
+def cnum(t):
+    item = terms.items[t]
+    if item[:2] == ("c", "0"):
+        return 0
+    if item[0] == "a":
+        head = terms.items[item[1]]
+        if head[0] == "c" and head[1] in ("BIT0", "BIT1"):
+            v = numeral(t)
+            need(v is not None, "COMPUTE: the numeral is not normal")
+            need(v < LIMIT, "COMPUTE: the numeral is too large")
+            return v
+    return None
+
+
+class Code:
+    def __init__(self):
+        self.have, self.funs, self.ctors = set(), {}, {}
+        self.fuel, self.cells, self.num = 40000000, 4000000, ta("num") if "num" in arity else -1
+
+    def check(self, t, params):
+        if cnum(t) is not None:
+            return
+        head, args = strip_app(t)
+        item = terms.items[head]
+        if item[0] == "v":
+            need(head in params, f"COMPUTE: free variable {item[1]}")
+            need(not args, "COMPUTE: a variable is applied")
+            return
+        need(item[0] == "c", "COMPUTE: abstractions are not computed")
+        name = item[1]
+        if name in ("T", "F"):
+            need(not args, "COMPUTE: T or F applied")
+        elif name in COMPUTE_ARITY:
+            need(len(args) == COMPUTE_ARITY[name], f"COMPUTE: wrong number of arguments for {name}")
+            if name == "=":
+                need(term_type[args[0]] == self.num, "COMPUTE: equality is built in only on numbers")
+            need(all(r in self.have for r in COMPUTE_NEEDS[name]), f"COMPUTE: {name} needs more theorems")
+        elif name in self.funs:
+            ty, params2, _ = self.funs[name]
+            need(ty == item[2], f"COMPUTE: {name} is used at another type")
+            need(len(params2) == len(args), f"COMPUTE: {name} is not fully applied")
+        elif name in self.ctors:
+            need(self.ctors[name] == item[2], f"COMPUTE: {name} is used at another type")
+            need(type_arity(item[2]) == len(args), f"COMPUTE: {name} is not fully applied")
+        else:
+            raise Bad(f"COMPUTE: {name} is neither built in nor given")
+        for a in args:
+            self.check(a, params)
+
+    def eval(self, t, env, depth):
+        need(self.fuel > 0, "COMPUTE: out of fuel")
+        self.fuel -= 1
+        need(depth < 4000, "COMPUTE: too deep")
+        d = depth + 1
+        v = cnum(t)
+        if v is not None:
+            return ("n", v)
+        head, args = strip_app(t)
+        item = terms.items[head]
+        if item[0] == "v":
+            need(head in env, "COMPUTE: free variable")
+            return env[head]
+
+        def truth(x):
+            v = self.eval(x, env, d)
+            need(v[0] == "b", "COMPUTE: expected a truth value")
+            return v[1]
+
+        def number(x):
+            v = self.eval(x, env, d)
+            need(v[0] == "n", "COMPUTE: expected a number")
+            return v[1]
+
+        def small(x):
+            need(x < LIMIT, "COMPUTE: overflow")
+            return ("n", x)
+
+        name = item[1]
+        if name in ("T", "F"):
+            return ("b", name == "T")
+        if name == "COND":
+            return self.eval(args[1] if truth(args[0]) else args[2], env, d)
+        if name == "/\\":
+            return ("b", truth(args[0]) and truth(args[1]))
+        if name == "\\/":
+            return ("b", truth(args[0]) or truth(args[1]))
+        if name == "~":
+            return ("b", not truth(args[0]))
+        if name == "SUC":
+            return small(number(args[0]) + 1)
+        if name in ("+", "*", "DIFF", "DIV", "MOD", "<", "<=", "="):
+            a = number(args[0])
+            b = number(args[1])
+            if name == "+":
+                return small(a + b)
+            if name == "*":
+                return small(a * b)
+            if name == "DIFF":
+                need(a >= b, "COMPUTE: DIFF below zero is not known")
+                return small(a - b)
+            if name in ("DIV", "MOD"):
+                need(b > 0, "COMPUTE: division by zero is not known")
+                return small(a // b if name == "DIV" else a % b)
+            return ("b", {"<": a < b, "<=": a <= b, "=": a == b}[name])
+        vals = [self.eval(a, env, d) for a in args]
+        if name in self.funs:
+            _, params, body = self.funs[name]
+            return self.eval(body, dict(zip(params, vals)), d)
+        self.cells -= 1 + len(vals)
+        need(self.cells >= 0, "COMPUTE: out of memory")
+        return ("d", head, tuple(vals))
+
+    def term(self, v):
+        if v[0] == "n":
+            out = const("0", self.num)
+            for i in reversed(range(v[1].bit_length())):
+                out = app(const("BIT1" if v[1] >> i & 1 else "BIT0", fun(self.num, self.num)), out)
+            return out
+        if v[0] == "b":
+            return const("T" if v[1] else "F", BOOL)
+        return apply(v[1], *[self.term(a) for a in v[2]])
+
+
+def compute(args, thms, term_ids):
+    rest = [num(a) for a in args]
+    need(len(rest) >= 1, "COMPUTE: too few arguments")
+    t = closed(term_ids[rest.pop(0)])
+    code = Code()
+    expected = {}
+    for name, text in COMPUTE_RULES:
+        e = rule_term(text)
+        if e is not None:
+            expected[e] = name
+
+    def take():
+        need(rest, "COMPUTE: too few arguments")
+        return rest.pop(0)
+
+    for _ in range(take()):
+        hyps, concl = thms[take()]
+        need(not hyps, "COMPUTE: a characteristic theorem has hypotheses")
+        need(concl in expected, "COMPUTE: not a characteristic theorem")
+        code.have.add(expected[concl])
+    bodies = []
+    for _ in range(take()):
+        hyps, concl = thms[take()]
+        need(not hyps, "COMPUTE: a code equation has hypotheses")
+        l, r = dest_eq(concl)
+        need(not all_type_vars(l, set()) and not all_type_vars(r, set()), "COMPUTE: a code equation has type variables")
+        head, params = strip_app(l)
+        need(terms.items[head][0] == "c", "COMPUTE: a code equation must define a constant")
+        name = terms.items[head][1]
+        need(not reserved(name), f"COMPUTE: {name} is built in")
+        for j, x in enumerate(params):
+            need(terms.items[x][0] == "v", "COMPUTE: an argument is not a variable")
+            need(x not in params[:j], "COMPUTE: a variable is repeated")
+            need(not is_fun(term_type[x]), "COMPUTE: a function argument")
+        need(not is_fun(term_type[r]), f"COMPUTE: {name} gives a function")
+        need(name not in code.funs, f"COMPUTE: {name} is given twice")
+        code.funs[name] = (terms.items[head][2], params, r)
+        bodies.append((r, params))
+    for _ in range(take()):
+        c = term_ids[take()]
+        item = terms.items[c]
+        need(item[0] == "c" and not reserved(item[1]) and not all_type_vars(c, set()), "COMPUTE: bad constructor")
+        res = result_type(item[2])
+        need(res != code.num and res != BOOL, "COMPUTE: a constructor makes a number or a truth value")
+        need(item[1] not in code.funs and item[1] not in code.ctors, f"COMPUTE: {item[1]} is given twice")
+        code.ctors[item[1]] = item[2]
+    need(not rest, "COMPUTE: too many arguments")
+    for r, params in bodies:
+        code.check(r, params)
+    code.check(t, [])
+    return frozenset(), mk_eq(t, code.term(code.eval(t, {}, 0)))
 
 INFIX = {"=", "==>", "/\\", "\\/", "<", "<=", "+", "*", ","}
 SYMBOLS = INFIX | {"!", "?", "@", "~", "0"}

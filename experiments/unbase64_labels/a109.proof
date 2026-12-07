@@ -1,0 +1,5 @@
+rewrite [wv270_5]
+only [qe269, h615, cd1_12, asm181_0, asm8_0]
+unfold_at qe269 [pel_value_ensures_def]
+use asm8_0 "4 * load 8 h12 (sp + 96 + 24) + 2"
+close

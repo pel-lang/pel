@@ -1,0 +1,30 @@
+proof fn count_le(s: Seq<nat>, c: nat, n: nat)
+    ensures count(s, c, n) <= n
+{
+    if n == 0 {
+    } else {
+        count_le(s, c, n - 1);
+    }
+}
+
+proof fn count_left(a: Seq<nat>, b: Seq<nat>, c: nat, n: nat)
+    requires n <= a.len()
+    ensures count(a.concat(b), c, n) == count(a, c, n)
+{
+    if n == 0 {
+    } else {
+        count_left(a, b, c, n - 1);
+    }
+}
+
+proof fn count_cat(a: Seq<nat>, b: Seq<nat>, c: nat, k: nat)
+    requires k <= b.len()
+    ensures count(a.concat(b), c, a.len() + k) == count(a, c, a.len()) + count(b, c, k)
+{
+    if k == 0 {
+        count_left(a, b, c, a.len());
+    } else {
+        count_cat(a, b, c, k - 1);
+        assert count(a.concat(b), c, a.len() + k) == count(a.concat(b), c, a.len() + (k - 1) + 1);
+    }
+}

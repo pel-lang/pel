@@ -13,7 +13,7 @@ build() {
 build upcase || { cat build/projects/upcase.out; exit 1; }
 cat build/projects/upcase.out
 pids=""
-for name in add reverse copy sum relay job task marks tally frames depth walk twobuf pingpong threebuf round part split marks2 window pair twice stash both fan mix arena pieces named trusted given given_whole given_calls three threeparts bare plain last count utf8 lemma unequal base64 bsearch flip peak private fill reads ifread evmix; do
+for name in add reverse copy sum relay job task marks tally frames records given_struct given_value onevariant boolfield depth walk twobuf pingpong threebuf round part split marks2 window pair twice stash both fan mix arena pieces named trusted given given_whole given_calls three threeparts bare plain last count utf8 lemma unequal base64 unbase64 bsearch flip peak private fill reads ifread evmix gather generic distinct freq member rld prooffn tlv upto cursor tokens shapes strides branchcall flow bounds nonlin bank; do
   build $name &
   pids="$pids $!:$name"
 done
@@ -28,6 +28,74 @@ for pn in $pids; do
 done
 python3 -I hol/doors.py $(for pn in $pids; do echo build/projects/${pn##*:}; done)
 echo "doors: ok"
+python3 -I hol/values.py $(for pn in $pids; do echo build/projects/${pn##*:}; done)
+rm -rf build/projects/values_bad
+mkdir -p build/projects/values_bad/build
+cp build/projects/given_value/*.pel* build/projects/values_bad/
+cp build/projects/given_value/build/*_face.thy build/projects/values_bad/build/
+if python3 -I hol/values.py build/projects/values_bad > build/projects/values_bad.log 2>&1; then
+  echo "a function with a struct and no value form was let through"
+  exit 1
+fi
+grep -q "set has a struct or an enum in its signature and no pel_set_vspec_same" build/projects/values_bad.log
+python3 -I hol/links.py build/projects/upcase $(for pn in $pids; do echo build/projects/${pn##*:}; done)
+./target/release/pel goal build/projects/upcase main 13.after_body > build/projects/goal.log 2>&1
+sh -c "$(sed -n 's/^-- Check this file:  //p' build/projects/upcase/main.13.after_body.goal.thy)" >> build/projects/goal.log 2>&1 || { cat build/projects/goal.log; exit 1; }
+O=build/projects/onelabel
+rm -rf $O
+mkdir -p $O
+cp examples/onelabel/main.pel examples/onelabel/same.peli $O/
+if ./target/release/pel build $O > $O.log 2>&1; then
+  echo "onelabel passed without the proof of its label"
+  exit 1
+fi
+grep -q "pel goal $O main 13.assert" $O.log || { cat $O.log; exit 1; }
+python3 -I -c "import json,sys; l=[x for x in json.load(open(sys.argv[1]))['labels'] if x['label']=='11.lemma.one']; sys.exit(0 if l and l[0]['status']=='proved' else 1)" $O/build/main.link.json || { echo "the call of a lemma with a forall premise on a slice was not proved by the generator"; exit 1; }
+PEL_ADMIT=1 ./target/release/pel build $O > $O.admit.log 2>&1 || true
+grep -q '"status": "admitted"' $O/build/main.link.json
+./target/release/pel goal $O main 13.assert > $O.goal.log 2>&1 || { cat $O.goal.log; exit 1; }
+cp examples/onelabel/main.13.assert.proof $O/
+./target/release/pel goal $O main 13.assert main.13.assert.proof >> $O.goal.log 2>&1 || { cat $O.goal.log; exit 1; }
+grep -q "passes" $O.goal.log
+printf 'repeat { simp [update_at, update_same] }\nhave z "0 <= 1" { { arith } | { simp [] } }\napply lemma_cnt_id\n' > $O/slow.proof
+./target/release/pel goal $O main 13.assert slow.proof > $O.slow.log 2>&1 || { cat $O.slow.log; exit 1; }
+if PEL_GIVEN_STEPS=5 ./target/release/pel goal $O main 13.assert slow.proof > $O.slow.log 2>&1; then
+  echo "a given proof ran past the budget of its search steps"
+  exit 1
+fi
+grep -q "slow.proof line 2: arith: ran out of its budget in a given proof (5 units of work" $O.slow.log || { cat $O.slow.log; exit 1; }
+echo '13.assert = "main.13.assert.proof"' > $O/main.labels
+./target/release/pel build $O > $O.log 2>&1 || { cat $O.log; exit 1; }
+grep -q '"status": "given"' $O/build/main.link.json
+got=$(printf 'xyz' | $O/build/onelabel)
+test "$got" = "x"
+PEL_FRESH=0 ./target/release/pel build $O > $O.again.log 2>&1 || { cat $O.again.log; exit 1; }
+grep -q "main meets its contract (unchanged)" $O.again.log
+printf 'repeat { simp [update_at, update_same] }\nsimp []\narith\n' > $O/bad.proof
+echo '13.assert = "bad.proof" for "main.13.assert.goal.thy"' > $O/main.labels
+if ./target/release/pel build $O > $O.bad.log 2>&1; then
+  echo "a wrong proof of a label was accepted"
+  exit 1
+fi
+grep -q "the proof of label 13.assert of main does not pass" $O.bad.log || { cat $O.bad.log; exit 1; }
+grep -q "bad.proof line 3: arith" $O.bad.log || { cat $O.bad.log; exit 1; }
+printf '13.assert = "main.13.assert.proof"\n12.assert = "main.13.assert.proof" for "main.13.assert.goal.thy"\n' > $O/main.labels
+if ./target/release/pel build $O > $O.none.log 2>&1; then
+  echo "a proof of a label that does not exist was accepted"
+  exit 1
+fi
+grep -q "main has no label 12.assert" $O.none.log || { cat $O.none.log; exit 1; }
+echo '13.assert = "main.13.assert.proof"' > $O/main.labels
+sed 's/o\[k\] == s\[k\]/s[k] == o[k]/' examples/onelabel/same.peli > $O/same.peli
+grep -q "s\[k\] == o\[k\]" $O/same.peli
+if ./target/release/pel build $O > $O.stale.log 2>&1; then
+  echo "a stale proof of a label was accepted"
+  exit 1
+fi
+grep -q "the proof of label 13.assert of main is stale" $O.stale.log || { cat $O.stale.log; exit 1; }
+grep -q "^      + " $O.stale.log || { cat $O.stale.log; exit 1; }
+python3 -I hol/links.py $O
+echo "labels: ok"
 got=$(printf 'Hello, World 123' | build/projects/upcase/build/upcase)
 test "$got" = "HELLO, WORLD 123"
 got=$(printf '20 22\n' | build/projects/add/build/add)
@@ -58,6 +126,87 @@ got=$(printf 'z' | build/projects/frames/build/frames)
 test "$got" = "T"
 got=$(printf '\002ab' | build/projects/frames/build/frames)
 test "$got" = "C"
+got=$(printf 'hi' | build/projects/cursor/build/cursor)
+test "$got" = "h"
+got=$(printf '12+3*45' | build/projects/tokens/build/tokens)
+test "$got" = "N+N*N"
+got=$(printf '' | build/projects/tokens/build/tokens)
+test "$got" = ""
+got=$(printf 'a1234567890b' | build/projects/tokens/build/tokens)
+test "$got" = "aNNb"
+got=$(printf '' | build/projects/shapes/build/shapes)
+test "$got" = "Y"
+got=$(printf 'ab' | build/projects/branchcall/build/branchcall)
+test "$got" = "YA1"
+got=$(printf '' | build/projects/branchcall/build/branchcall)
+test "$got" = "NA1"
+got=$(printf 'ab cd!x' | build/projects/flow/build/flow)
+test "$got" = "212"
+got=$(printf 'a#b' | build/projects/flow/build/flow)
+test "$got" = "381"
+got=$(printf '' | build/projects/flow/build/flow)
+test "$got" = "050"
+for b in brk cont; do
+  rm -rf build/projects/flow_$b
+  mkdir -p build/projects/flow_$b
+  cp examples/flow_bad/$b.pel build/projects/flow_$b/main.pel
+  if ./target/release/pel build build/projects/flow_$b > build/projects/flow_$b.log 2>&1; then
+    echo "a wrong loop exit was accepted: $b"
+    exit 1
+  fi
+done
+grep -q "the ensures of main at this return" build/projects/flow_brk.log || { cat build/projects/flow_brk.log; exit 1; }
+grep -q "the loop invariant after the body, or the measure" build/projects/flow_cont.log || { cat build/projects/flow_cont.log; exit 1; }
+rm -rf build/projects/tokens_ref
+mkdir -p build/projects/tokens_ref
+cp examples/tokens/*.* build/projects/tokens_ref/
+sed 's/next(&mut c)/next(\&c)/' examples/tokens/main.pel > build/projects/tokens_ref/main.pel
+if ./target/release/pel build build/projects/tokens_ref > build/projects/tokens_ref.log 2>&1; then
+  echo "&c was accepted where the callee takes &mut"
+  exit 1
+fi
+grep -q "next takes argument 1 as &mut; write &mut c" build/projects/tokens_ref.log || { cat build/projects/tokens_ref.log; exit 1; }
+got=$(printf 'x' | build/projects/records/build/records)
+test "$got" = "J"
+for f in width height grow step pick; do grep -q "pel_${f}_vspec_same" build/projects/records/build/${f}_shape.thy; done
+got=$(printf 'abc' | build/projects/given_struct/build/given_struct)
+test "$got" = "B"
+grep -q "theorem pel_add_vaccepted:" build/projects/given_struct/build/add_body.thy
+grep -q "meets f q n pel_add_writes pel_add_vspec" build/projects/given_struct/build/add_body.thy
+grep -q "theorem pel_bump_vaccepted:" build/projects/given_struct/build/bump_body.thy
+PEL_FRESH=0 ./target/release/pel door build/projects/given_struct add > build/projects/given_struct.goal.log 2>&1
+grep -q "lift_z pel_add_vspec" build/projects/given_struct/add.goal.thy
+grep -q "rep_Acc U V (r 0) (r 1) v_a" build/projects/given_struct/add.goal.thy
+rm -rf build/projects/given_struct_bad
+mkdir -p build/projects/given_struct_bad
+cp examples/given_struct/*.* build/projects/given_struct_bad/
+sed 's/(Cons (Movz 10 1)/(Cons (Movz 10 0)/' examples/given_struct/add.code > build/projects/given_struct_bad/add.code
+grep -q "^Cons (Movz 4 0) (Cons (Movz 10 0)" build/projects/given_struct_bad/add.code
+if ./target/release/pel build build/projects/given_struct_bad > build/projects/given_struct_bad.log 2>&1; then
+  echo "a given proof was accepted for code that writes the wrong field"
+  exit 1
+fi
+grep -q "the given proof of add does not pass" build/projects/given_struct_bad.log
+got=$(printf 'x' | build/projects/given_value/build/given_value)
+test "$got" = "B"
+grep -q "theorem pel_set_vpro:" build/projects/given_value/build/set_body.thy
+grep -q "theorem pel_grow_vpro:" build/projects/given_value/build/grow_body.thy
+grep -q "meets f q n pel_grow_writes pel_grow_vspec" build/projects/given_value/build/grow_body.thy
+rm -rf build/projects/given_value_bad
+mkdir -p build/projects/given_value_bad
+cp examples/given_value/*.* build/projects/given_value_bad/
+sed 's/(Addi 11 11 1)/(Addi 11 11 2)/' examples/given_value/grow.code > build/projects/given_value_bad/grow.code
+grep -q "(Addi 11 11 2)" build/projects/given_value_bad/grow.code
+if ./target/release/pel build build/projects/given_value_bad > build/projects/given_value_bad.log 2>&1; then
+  echo "a given proof was accepted for a loop that adds the wrong amount"
+  exit 1
+fi
+grep -q "the given proof of grow does not pass" build/projects/given_value_bad.log
+got=$(printf 'x' | build/projects/boolfield/build/boolfield)
+test "$got" = "B"
+for f in flip big; do grep -q "theorem pel_${f}_vspec_same" build/projects/boolfield/build/${f}_shape.thy; done
+got=$(printf 'x' | build/projects/onevariant/build/onevariant)
+test "$got" = "A"
 got=$(printf 'abc' | build/projects/depth/build/depth)
 test "$got" = "D"
 got=$(printf '0a00b0' | build/projects/walk/build/walk)
@@ -129,7 +278,7 @@ grep -q "return 0;" build/projects/wrong/copy.pel
 grep -q "trusted, not proved: copy" build/projects/wrong.log
 sed 's/pub trust fn/pub fn/' build/projects/wrong/copy.pel > build/projects/wrong/copy.tmp
 mv build/projects/wrong/copy.tmp build/projects/wrong/copy.pel
-if PEL_LABEL_SECS=15 ./target/release/pel build build/projects/wrong > build/projects/wrong.log 2>&1; then
+if ./target/release/pel build build/projects/wrong > build/projects/wrong.log 2>&1; then
   echo "a wrong function was accepted without trust"
   exit 1
 fi
@@ -164,8 +313,41 @@ if ./target/release/pel build build/projects/private_bad > build/projects/privat
   echo "a given proof was accepted for another convention than the source states"
   exit 1
 fi
+rm -rf build/projects/moved
+mkdir -p build/projects/moved
+cp examples/records/*.* build/projects/moved/
+./target/release/pel approve build/projects/moved --all > build/projects/moved.log 2>&1
+grep -q "value.rep_Rect " build/projects/moved/approved.lock
+grep -q "width.value.spec " build/projects/moved/approved.lock
+sed 's/struct Pt { x: u32, y: u32 }/struct Pt { y: u32, x: u32 }/' examples/records/types.peli > build/projects/moved/types.peli
+grep -q "Pt { y: u32" build/projects/moved/types.peli
+if ./target/release/pel build build/projects/moved > build/projects/moved.log 2>&1; then
+  echo "a changed struct was built without approval"
+  exit 1
+fi
+grep -q "value or layout of a struct or enum (spec_Pt_x) changed" build/projects/moved.log
+if grep -q "proving" build/projects/moved.log; then
+  echo "a changed struct was refused only after proving"
+  exit 1
+fi
 grep -q "contracts: match build/projects/count/approved.lock" build/projects/count.out
 grep -q "contracts: not under approval" build/projects/upcase.out
+C=build/projects/certs
+rm -rf $C
+mkdir -p $C
+cp examples/count/*.* $C/
+./target/release/pel build $C > $C.log 2>&1 || { cat $C.log; exit 1; }
+grep -q "main meets its contract: searched: [1-9][0-9]* labels, replayed: 0" $C.log || { cat $C.log; exit 1; }
+test -s $C/build/main.cert
+PEL_FRESH=1 ./target/release/pel build $C > $C.again.log 2>&1 || { cat $C.again.log; exit 1; }
+grep -q "main meets its contract: searched: 0 labels, replayed: [1-9]" $C.again.log || { cat $C.again.log; exit 1; }
+sed 's/^\([^ ]*\) .*/\1 u:nofact 1 1 1/' $C/build/main.cert > $C/build/main.cert.bad
+mv $C/build/main.cert.bad $C/build/main.cert
+PEL_FRESH=1 ./target/release/pel build $C > $C.bad.log 2>&1 || { echo "a wrong certificate made the build fail"; cat $C.bad.log; exit 1; }
+grep -q "main meets its contract: searched: [1-9][0-9]* labels" $C.bad.log || { cat $C.bad.log; exit 1; }
+PEL_FRESH=1 ./target/release/pel build $C > $C.again.log 2>&1 || { cat $C.again.log; exit 1; }
+grep -q "main meets its contract: searched: 0 labels, replayed: [1-9]" $C.again.log || { cat $C.again.log; exit 1; }
+echo "certificates: ok"
 rm -rf build/projects/unapproved
 mkdir -p build/projects/unapproved
 cp examples/count/*.* build/projects/unapproved/
@@ -186,7 +368,7 @@ mkdir -p build/projects/forged
 cp examples/given_whole/main.pel examples/given_whole/copy.pel build/projects/forged/
 sed '1s/Addi 5 5 1/Addi 5 5 2/' examples/given_whole/copy.thy > build/projects/forged/copy.thy
 grep -q "Addi 5 5 2" build/projects/forged/copy.thy
-if PEL_LABEL_SECS=15 ./target/release/pel build build/projects/forged > build/projects/forged.log 2>&1; then
+if ./target/release/pel build build/projects/forged > build/projects/forged.log 2>&1; then
   echo "given code that its proof does not cover was accepted"
   exit 1
 fi
@@ -196,7 +378,7 @@ mkdir -p build/projects/forged2
 cp examples/given/main.pel examples/given/copy.pel examples/given/copy.proof examples/given/copy.lemmas build/projects/forged2/
 sed 's/Addi 5 5 1/Addi 5 5 2/' examples/given/copy.code > build/projects/forged2/copy.code
 grep -q "Addi 5 5 2" build/projects/forged2/copy.code
-if PEL_LABEL_SECS=15 ./target/release/pel build build/projects/forged2 > build/projects/forged2.log 2>&1; then
+if ./target/release/pel build build/projects/forged2 > build/projects/forged2.log 2>&1; then
   echo "given code that its proof does not cover was accepted through the second door"
   exit 1
 fi
@@ -210,7 +392,7 @@ mkdir -p build/projects/forged3
 cp examples/given_calls/*.pel build/projects/forged3/
 sed -e '1s/(Movz 4 1)/(Movz 4 0)/' -e '/^define pel_mid_inner/s/(Movz 4 1)/(Movz 4 0)/' examples/given_calls/mid.thy > build/projects/forged3/mid.thy
 grep -q "^define pel_mid_inner = .*Movz 4 0" build/projects/forged3/mid.thy
-if PEL_LABEL_SECS=15 ./target/release/pel build build/projects/forged3 > build/projects/forged3.log 2>&1; then
+if ./target/release/pel build build/projects/forged3 > build/projects/forged3.log 2>&1; then
   echo "given code that calls the wrong function was accepted"
   exit 1
 fi
@@ -223,7 +405,7 @@ if grep -q "stack" build/projects/forged4/mid.pel || ! grep -q "calls copy, mark
   echo "the stack test did not change mid.pel"
   exit 1
 fi
-if PEL_LABEL_SECS=15 ./target/release/pel build build/projects/forged4 > build/projects/forged4.log 2>&1; then
+if ./target/release/pel build build/projects/forged4 > build/projects/forged4.log 2>&1; then
   echo "a given function was accepted with less stack than its proof needs"
   exit 1
 fi
@@ -237,7 +419,7 @@ mkdir -p build/projects/reg31
 cp examples/given/main.pel examples/given/copy.pel examples/given/copy.proof examples/given/copy.lemmas build/projects/reg31/
 sed 's/^Cons (Movz 10 8)/Cons (Mov 12 31) (Cons (Movz 10 8)/; s/Nil)*$/&)/' examples/given/copy.code > build/projects/reg31/copy.code
 grep -q "^Cons (Mov 12 31)" build/projects/reg31/copy.code
-if PEL_LABEL_SECS=15 ./target/release/pel build build/projects/reg31 > build/projects/reg31.log 2>&1; then
+if ./target/release/pel build build/projects/reg31 > build/projects/reg31.log 2>&1; then
   echo "given code that names register 31 was accepted"
   exit 1
 fi
@@ -329,16 +511,80 @@ if grep -q "proving" build/projects/noclause.log; then
 fi
 rm -rf build/projects/loopread
 mkdir -p build/projects/loopread
-cp examples/reads/*.* build/projects/loopread/
-printf 'pub fn twice(a: &mut [u8], b: &mut [u8]) -> (r: usize)\n    requires a.len() <= 1048576, b.len() <= 1048576\n    ensures r <= a.len() + b.len()\n    reads at most a.len() + 1 times, at most a.len() + b.len() bytes\n{\n    let x = fill(b);\n    let mut i: usize = 0;\n    while i < a.len()\n        invariant i <= a.len()\n        decreases a.len() - i\n    {\n        let y = fill(&mut a[i..i + 1]);\n        i = i + 1;\n    }\n    return x;\n}\n' > build/projects/loopread/twice.pel
+cp examples/reads/*.pel examples/reads/*.thy build/projects/loopread/
+sed -i.bak 's/reads at most 3 times/reads at most 6 times/' build/projects/loopread/main.pel
+rm -f build/projects/loopread/main.pel.bak
+printf 'pub fn twice(a: &mut [u8], b: &mut [u8]) -> (r: usize)\n    requires a.len() <= 1048576, b.len() <= 1048576\n    ensures r <= a.len() + b.len()\n    reads at most a.len() + 1 times, at most a.len() + b.len() bytes\n{\n    let x = fill(b);\n    let mut i: usize = 0;\n    while i < a.len()\n        invariant i <= a.len(), x <= b.len(), read.len() <= x + i\n        decreases a.len() - i\n    {\n        let y = fill(&mut a[i..i + 1]);\n        i = i + 1;\n    }\n    return x;\n}\n' > build/projects/loopread/twice.pel
 grep -q "while i < a.len()" build/projects/loopread/twice.pel
-if ./target/release/pel build build/projects/loopread > build/projects/loopread.log 2>&1; then
-  echo "a call that reads inside a loop was accepted"
+grep -q "reads at most 6 times" build/projects/loopread/main.pel
+if ! ./target/release/pel build build/projects/loopread > build/projects/loopread.log 2>&1; then
+  cat build/projects/loopread.log
+  echo "a call that reads inside a loop was refused"
   exit 1
 fi
-grep -q "twice calls fill, which reads, inside a loop or a match; calls that read stand in straight-line code or in an if" build/projects/loopread.log
-if grep -q "proving" build/projects/loopread.log; then
-  echo "a call that reads inside a loop was refused only after proving"
+grep -q "compiled, with events: twice, main" build/projects/loopread.log
+grep -q "theorem: program_traces" build/projects/loopread.log
+grep -q "apply evloop" build/projects/loopread/build/twice_body.thy
+grep -q "compiled, with events: gather, main" build/projects/gather.out
+grep -q "theorem: program_traces" build/projects/gather.out
+grep -q "apply evloop" build/projects/gather/build/gather_body.thy
+rm -rf build/projects/earlyread
+mkdir -p build/projects/earlyread
+cp examples/reads/*.pel examples/reads/*.thy build/projects/earlyread/
+printf 'pub fn twice(a: &mut [u8], b: &mut [u8]) -> (r: usize)\n    requires a.len() <= 1048576, b.len() <= 1048576\n    ensures\n        r <= a.len() + b.len(),\n        r == read.len(),\n    reads at most 2 times, at most a.len() + b.len() bytes\n{\n    if a.len() == 0 {\n        return 0;\n    }\n    let x = fill(a);\n    if x == 0 {\n        return x;\n    }\n    let y = fill(b);\n    return x + y;\n}\n' > build/projects/earlyread/twice.pel
+grep -q "return 0;" build/projects/earlyread/twice.pel
+if ! ./target/release/pel build build/projects/earlyread > build/projects/earlyread.log 2>&1; then
+  cat build/projects/earlyread.log
+  echo "a reader that returns before it reads was refused"
+  exit 1
+fi
+grep -q "compiled, with events: twice, main" build/projects/earlyread.log
+rm -rf build/projects/matchread
+mkdir -p build/projects/matchread
+cp examples/reads/*.pel examples/reads/*.thy build/projects/matchread/
+printf 'enum Pick { A(usize), B }\n' > build/projects/matchread/types.peli
+printf 'pub fn twice(a: &mut [u8], b: &mut [u8]) -> (r: usize)\n    requires a.len() <= 1048576, b.len() <= 1048576\n    ensures r <= a.len() + b.len(), r == read.len()\n    reads at most 2 times, at most a.len() + b.len() bytes\n{\n    let p = Pick::A(1);\n    match p {\n        A(k) => {\n            let x = fill(a);\n            return x;\n        }\n        B => {\n            let y = fill(b);\n            return y;\n        }\n    }\n}\n' > build/projects/matchread/twice.pel
+grep -q "match p" build/projects/matchread/twice.pel
+if ! ./target/release/pel build build/projects/matchread > build/projects/matchread.log 2>&1; then
+  cat build/projects/matchread.log
+  echo "a call that reads inside a match was refused"
+  exit 1
+fi
+grep -q "compiled, with events: twice, main" build/projects/matchread.log
+grep -q "theorem: program_traces" build/projects/matchread.log
+rm -rf build/projects/condread
+mkdir -p build/projects/condread
+cp examples/reads/*.pel examples/reads/*.thy build/projects/condread/
+printf 'pub fn twice(a: &mut [u8], b: &mut [u8]) -> (r: usize)\n    requires a.len() <= 1048576, b.len() <= 1048576\n    ensures r <= a.len() + b.len(), r == read.len()\n    reads at most 2 times, at most a.len() + b.len() bytes\n{\n    let mut i: usize = 0;\n    while fill(a) > 0 && i < 1\n        invariant i <= 1\n        decreases 1 - i\n    {\n        i = i + 1;\n    }\n    return 0;\n}\n' > build/projects/condread/twice.pel
+grep -q "while fill(a)" build/projects/condread/twice.pel
+if ./target/release/pel build build/projects/condread > build/projects/condread.log 2>&1; then
+  echo "a call that reads inside a loop condition was accepted"
+  exit 1
+fi
+grep -q "twice calls fill, which reads, inside the condition of an if or a loop" build/projects/condread.log
+if grep -q "proving" build/projects/condread.log; then
+  echo "a call that reads inside a loop condition was refused only after proving"
+  exit 1
+fi
+rm -rf build/projects/readinv
+mkdir -p build/projects/readinv
+cp examples/copy/*.* build/projects/readinv/
+python3 -I - build/projects/readinv/copy.pel <<'PYEOF'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+i = s.index("invariant")
+s = s[:i] + "invariant read.len() == 0,\n            " + s[i + len("invariant"):]
+open(p, "w").write(s)
+PYEOF
+grep -q "read.len() == 0" build/projects/readinv/copy.pel
+if ./target/release/pel build build/projects/readinv > build/projects/readinv.log 2>&1; then
+  echo "read in the invariant of a function that does not read was accepted"
+  exit 1
+fi
+grep -q "read is not a slice" build/projects/readinv.log
+if grep -q "proving" build/projects/readinv.log; then
+  echo "read in the invariant of a function that does not read was refused only after proving"
   exit 1
 fi
 grep -q "compiled, with events: main" build/projects/ifread.out
@@ -432,6 +678,10 @@ if command -v docker > /dev/null 2>&1 && docker image inspect "$image" > /dev/nu
   test "$got" = "$(printf 'ab\ncd')"
   got=$( (sleep 2; printf 'q\n'; sleep 1; printf '\004'; sleep 1; printf 'xy\n'; sleep 2) | docker run --rm -i --network none -v "$(pwd)/build/projects/evmix/build:/w:ro" "$image" script -qec "stty -echo; /w/evmix.linux" /dev/null | tr -d '\r\000')
   test "$got" = "xy"
+  got=$( (sleep 2; printf 'q\n'; sleep 1; printf '\004'; sleep 1; printf 'ab\n'; sleep 1; printf 'cd\n'; sleep 1; printf 'ef\n'; sleep 1; printf '\004'; sleep 2) | docker run --rm -i --network none -v "$(pwd)/build/projects/gather/build:/w:ro" "$image" script -qec "stty -echo; /w/gather.linux" /dev/null | tr -d '\r\000')
+  test "$got" = "$(printf 'ab\ncd\nef')"
+  got=$( (sleep 2; printf 'q\n'; sleep 1; printf '\004'; sleep 1; printf 'abcdefghij\n'; sleep 1; printf 'klmnopqrst\n'; sleep 2) | docker run --rm -i --network none -v "$(pwd)/build/projects/gather/build:/w:ro" "$image" script -qec "stty -echo; /w/gather.linux" /dev/null | tr -d '\r\000')
+  test "$got" = "$(printf 'abcdefghij\nklmno')"
   echo "linux: ok"
 else
   echo "linux: skipped (no docker image $image)"
@@ -441,7 +691,7 @@ mkdir -p build/projects/longpart
 cp examples/named/copy.pel examples/named/main.pel build/projects/longpart/
 sed 's/s\[2\.\.4\]/s[2..9]/' examples/named/swap2.pel > build/projects/longpart/swap2.pel
 grep -q "s\[2..9\]" build/projects/longpart/swap2.pel
-if PEL_LABEL_SECS=15 ./target/release/pel build build/projects/longpart > build/projects/longpart.log 2>&1; then
+if ./target/release/pel build build/projects/longpart > build/projects/longpart.log 2>&1; then
   echo "a named part past the end of its slice was accepted"
   exit 1
 fi
@@ -451,7 +701,7 @@ mkdir -p build/projects/clash
 cp examples/pair/fill2.pel build/projects/clash/
 sed 's/out\[0..2\]/out[0..3]/' examples/pair/main.pel > build/projects/clash/main.pel
 grep -q "out\[0..3\]" build/projects/clash/main.pel
-if PEL_LABEL_SECS=15 ./target/release/pel build build/projects/clash > build/projects/clash.log 2>&1; then
+if ./target/release/pel build build/projects/clash > build/projects/clash.log 2>&1; then
   echo "two written parts that overlap were accepted"
   exit 1
 fi
@@ -461,7 +711,7 @@ mkdir -p build/projects/overlap
 cp examples/split/copy.pel build/projects/overlap/
 sed 's/out\[2..4\]/out[1..3]/' examples/split/main.pel > build/projects/overlap/main.pel
 grep -q "out\[1..3\]" build/projects/overlap/main.pel
-if PEL_LABEL_SECS=15 ./target/release/pel build build/projects/overlap > build/projects/overlap.log 2>&1; then
+if ./target/release/pel build build/projects/overlap > build/projects/overlap.log 2>&1; then
   echo "two parts that overlap were accepted"
   exit 1
 fi
@@ -471,7 +721,7 @@ mkdir -p build/projects/smallarray
 cp examples/relay/copy_n.pel build/projects/smallarray/
 sed 's/let mut tmp: \[u8; 32\];/let mut tmp: [u8; 16];/' examples/relay/main.pel > build/projects/smallarray/main.pel
 grep -q "u8; 16" build/projects/smallarray/main.pel
-if PEL_LABEL_SECS=15 ./target/release/pel build build/projects/smallarray > build/projects/smallarray.log 2>&1; then
+if ./target/release/pel build build/projects/smallarray > build/projects/smallarray.log 2>&1; then
   echo "a write past a stack array was accepted"
   exit 1
 fi
@@ -500,14 +750,14 @@ mkdir -p build/projects/badhint
 cp examples/reverse/main.pel build/projects/badhint/
 sed 's/out\[j\] == input\[n - 1 - j\]/out[j] == input[j]/' examples/reverse/main.hints > build/projects/badhint/main.hints
 grep -q "out\[j\] == input\[j\]" build/projects/badhint/main.hints
-if PEL_LABEL_SECS=15 ./target/release/pel build build/projects/badhint > build/projects/badhint.log 2>&1; then
+if ./target/release/pel build build/projects/badhint > build/projects/badhint.log 2>&1; then
   echo "a false hint was accepted"
   exit 1
 fi
 grep -q "could not prove" build/projects/badhint.log
 mkdir -p build/projects/bad
 sed 's/c <= 122 {/c <= 123 {/' examples/upcase/main.pel > build/projects/bad/main.pel
-if PEL_LABEL_SECS=15 ./target/release/pel build build/projects/bad > build/projects/bad.log 2>&1; then
+if ./target/release/pel build build/projects/bad > build/projects/bad.log 2>&1; then
   echo "a wrong program was accepted"
   exit 1
 fi
@@ -516,7 +766,7 @@ mkdir -p build/projects/badassert
 sed 's/i = i + 1;/assert out[i] == input[i];\
         i = i + 1;/' examples/upcase/main.pel > build/projects/badassert/main.pel
 grep -q "assert out" build/projects/badassert/main.pel
-if PEL_LABEL_SECS=15 ./target/release/pel build build/projects/badassert > build/projects/badassert.log 2>&1; then
+if ./target/release/pel build build/projects/badassert > build/projects/badassert.log 2>&1; then
   echo "a false assert was accepted"
   exit 1
 fi
@@ -533,6 +783,15 @@ got=$(printf 'hello!' | build/projects/flip/build/flip)
 test "$got" = "!olleh"
 got=$(printf 'ab' | build/projects/base64/build/base64)
 test "$got" = "YWI="
+for s in '' a ab abc hello 'any carnal pleasure.' 'h\303\251llo\000\377!'; do
+  enc=$(printf "$s" | build/projects/base64/build/base64)
+  got=$(printf "$enc" | build/projects/unbase64/build/unbase64 | od -An -tx1 | tr -d ' \n')
+  want=$(printf "$s" | od -An -tx1 | tr -d ' \n')
+  test "$got" = "$want" || { echo "unbase64 of base64 of $s gave $got"; exit 1; }
+done
+got=$(printf 'aGVsbG8' | build/projects/unbase64/build/unbase64 | od -An -tx1 | tr -d ' \n')
+test "$got" = ""
+echo "round trip: ok"
 got=$(printf 'h\303\251llo' | build/projects/utf8/build/utf8)
 test "$got" = "1"
 got=$(printf 'h\303llo' | build/projects/utf8/build/utf8)
@@ -550,4 +809,179 @@ grep -q "apply wf_induct" build/projects/lemma/build/vocab_cnt_lemmas.thy
 grep -q "note c1 lemma_small" build/projects/lemma/build/vocab_cnt_lemmas.thy
 grep -q "apply lemma_bound" build/projects/lemma/build/main_body.thy
 grep -q "apply lemma_ended" build/projects/utf8/build/valid_body.thy
+got=$(printf 'bab' | build/projects/distinct/build/distinct | od -An -tu1 -j97 -N3 | tr -d ' \n')
+test "$got" = "110"
+got=$(printf 'bab' | build/projects/distinct/build/distinct | wc -c | tr -d ' ')
+test "$got" = "256"
+got=$(printf 'abc' | build/projects/generic/build/generic | od -An -c | tr -d ' \n')
+test "$got" = 'A\0\0\0\0\0'
+grep -q "contracts: match build/projects/generic/approved.lock" build/projects/generic.out
+grep -q "contracts: match build/projects/distinct/approved.lock" build/projects/distinct.out
+grep -q "datatype 'a spec_List = spec_List_Nil" build/projects/generic/build/vocab_lists.thy
+grep -q "datatype ('a, 'b) spec_Pair" build/projects/generic/build/vocab_lists.thy
+grep -q "apply spec_List_induct" build/projects/generic/build/vocab_lists_lemmas.thy
+grep -q "set_insert" build/projects/distinct/build/vocab_sets.thy
+grep -q "^type.List " build/projects/generic/approved.lock
+grep -q "^base.specs.set_insert " build/projects/distinct/approved.lock
+got=$(printf 'abca' | build/projects/freq/build/freq | od -An -tu1 -j97 -N3 | tr -d ' \n')
+test "$got" = "211"
+got=$(printf 'ab\ncd' | build/projects/member/build/member | od -An -tu1 | tr -d ' \n')
+test "$got" = "1"
+got=$(printf 'abcd' | build/projects/member/build/member | od -An -tu1 | tr -d ' \n')
+test "$got" = "0"
+got=$(printf '\003a\001b\000c\002d' | build/projects/rld/build/rld)
+test "$got" = "aaabdd"
+got=$(printf '\002\005\011\001\007\003' | build/projects/tlv/build/tlv | od -An -tu1 | tr -s ' \n' ' ')
+test "$got" = " 9 7 "
+got=$(printf '\003abc\000\002zy' | build/projects/tlv/build/tlv | od -An -tu1 | tr -s ' \n' ' ')
+test "$got" = " 99 0 122 "
+got=$(printf '3' | build/projects/bank/build/bank)
+test "$got" = ">D"
+got=$(printf '3x9' | build/projects/bank/build/bank | od -An -tu1 | tr -s ' \n' ' ')
+test "$got" = " 54 76 "
+got=$(printf '99999999' | build/projects/bank/build/bank | od -An -tu1 | tr -s ' \n' ' ')
+test "$got" = " 2 128 "
+got=$(printf 'ab\ncd' | build/projects/upto/build/upto)
+test "$got" = "ab"
+got=$(printf 'abcd' | build/projects/upto/build/upto)
+test "$got" = "abcd"
+got=$(printf 'aabbx' | build/projects/strides/build/strides)
+test "$got" = "2540"
+got=$(printf 'abba' | build/projects/strides/build/strides)
+test "$got" = "0441"
+got=$(printf 'aabbx' | build/projects/bounds/build/bounds)
+test "$got" = "2202"
+got=$(printf '\003abcd' | build/projects/bounds/build/bounds)
+test "$got" = "0242"
+got=$(printf 'x' | build/projects/nonlin/build/nonlin)
+test "$got" = "2893"
+got=$(printf 'abc' | build/projects/prooffn/build/prooffn | wc -c | tr -d ' ')
+test "$got" = "6"
+grep -q "theorem lemma_two: ((1 + 1) = 2)" build/projects/prooffn/build/vocab_lists_more.thy
+grep -q "theorem lemma_app_len2: !(v_a:('A spec_List)) (v_b" build/projects/prooffn/build/vocab_lists_more.thy
+test "$(grep -c "apply spec_List_induct" build/projects/prooffn/build/vocab_lists_more.thy)" = "2"
+grep -q "apply lemma_len_bytes" build/projects/prooffn/build/main_body.thy
+lpids=""
+for name in distinct generic freq member rld prooffn tlv upto strides nonlin; do
+  rm -f build/projects/$name.logic.tsv
+  PEL_LOGIC=$(pwd)/build/projects/$name.logic.tsv PEL_LOGIC_ONLY=1 ./target/release/pel build build/projects/$name > build/projects/$name.logic.out 2>&1 &
+  lpids="$lpids $!:$name"
+done
+for pn in $lpids; do
+  wait ${pn%%:*} || { cat build/projects/${pn##*:}.logic.out; exit 1; }
+  name=${pn##*:}
+  test -s build/projects/$name.logic.tsv
+  if grep -q "	fails	\|	skipped	" build/projects/$name.logic.tsv; then
+    echo "the logic stage does not prove every obligation of $name"
+    grep "	fails	\|	skipped	" build/projects/$name.logic.tsv
+    exit 1
+  fi
+done
+rm -f build/projects/bounds.logic.tsv
+PEL_LOGIC=$(pwd)/build/projects/bounds.logic.tsv PEL_LOGIC_ONLY=1 ./target/release/pel build build/projects/bounds > build/projects/bounds.logic.out 2>&1 || { cat build/projects/bounds.logic.out; exit 1; }
+for f in pairs skip mid last; do
+  grep -q "^bounds	$f	.*	close" build/projects/bounds.logic.tsv
+  if grep "^bounds	$f	" build/projects/bounds.logic.tsv | grep -q "	fails	\|	skipped	"; then
+    echo "the logic stage does not prove every obligation of bounds $f"
+    exit 1
+  fi
+done
+echo "logic: ok"
+B=build/projects/bounds_bad
+rm -rf $B
+mkdir -p $B
+cp examples/bounds_bad/*.pel $B/
+if ./target/release/pel build $B > $B.log 2>&1; then
+  echo "three times the length of a slice was let through"
+  exit 1
+fi
+grep -q "WMUL (s.len()) 3" $B.log || { cat $B.log; exit 1; }
+grep -q "a slice holds at most 2^63 - 1 bytes" $B.log || { cat $B.log; exit 1; }
+grep -q "this result fits in 64 bits (false when len_s = " $B.log || { cat $B.log; exit 1; }
+B=build/projects/nonlin_bad
+rm -rf $B
+mkdir -p $B
+cp examples/nonlin_bad/*.pel $B/
+if ./target/release/pel build $B > $B.log 2>&1; then
+  echo "a false product bound was let through"
+  exit 1
+fi
+grep -q "could not show: a \* b <= a" $B.log || { cat $B.log; exit 1; }
+grep -q "note: the example takes a product of two unknowns as one more unknown" $B.log || { cat $B.log; exit 1; }
+rm -rf build/projects/generic_changed
+mkdir -p build/projects/generic_changed
+cp examples/generic/*.* build/projects/generic_changed/
+sed 's/List::Cons(x, xs) => len(xs) + 1/List::Cons(x, xs) => len(xs) + 2/' examples/generic/lists.peli > build/projects/generic_changed/lists.peli
+grep -q "len(xs) + 2" build/projects/generic_changed/lists.peli
+if ./target/release/pel build build/projects/generic_changed > build/projects/generic_changed.log 2>&1; then
+  echo "a changed generic spec fn was built without approval"
+  exit 1
+fi
+grep -q "spec fn len, its defining equations (spec_len_raw) changed" build/projects/generic_changed.log
+refuse() {
+  rm -rf build/projects/generic_$1
+  mkdir -p build/projects/generic_$1
+  cp examples/generic/lists.peli build/projects/generic_$1/
+  cp examples/generic_bad/$1.pel build/projects/generic_$1/main.pel
+  if ./target/release/pel build build/projects/generic_$1 > build/projects/generic_$1.log 2>&1; then
+    echo "a wrong generic program was accepted: $1"
+    exit 1
+  fi
+  grep -qF "$2" build/projects/generic_$1.log || { cat build/projects/generic_$1.log; exit 1; }
+}
+refuse instance "argument 1 of total is a List<nat>, where a List<List<nat>> is wanted"
+refuse structural "a call of spin to itself that does not pass a part of l named in the pattern"
+refuse positive "Bad::B holds fn(Bad) -> nat, which has Bad inside; a spec type may hold itself only directly"
+refuse param "the body of twist is a Pair<B, A>, where a Pair<A, B> is wanted"
+refuse unused "the type parameter A of Tag is used by no variant"
+refuse arith "a side of + is a A, where a nat is wanted"
+refuse code "sets, maps, Seq values and functions are for specifications only"
+sep() {
+  rm -rf build/projects/sep_$1
+  mkdir -p build/projects/sep_$1
+  cp examples/$1/*.* build/projects/sep_$1/
+  PEL_LOGIC=sep python3 -I hol/guard.py ./target/release/pel build build/projects/sep_$1 > build/projects/sep_$1.out 2>&1 || { cat build/projects/sep_$1.out; exit 1; }
+}
+sep count
+sep copy
+sep reverse
+grep -q "theorem: program_serves" build/projects/sep_count.out
+got=$(printf 'hello' | build/projects/sep_copy/build/sep_copy)
+test "$got" = "hello"
+got=$(printf 'abc123' | build/projects/sep_reverse/build/sep_reverse)
+test "$got" = "321cba"
+for p in count:main copy:copy reverse:main; do
+  n=${p%%:*}
+  f=${p##*:}
+  a=$(sed -n "/^theorem pel_${f}_contract:/,/^proof/p" build/projects/$n/build/${f}_body.thy)
+  b=$(sed -n "/^theorem pel_${f}_contract:/,/^proof/p" build/projects/sep_$n/build/${f}_body.thy)
+  test -n "$a" && test "$a" = "$b" || { echo "sep: the contract of $f in $n differs between the two paths"; exit 1; }
+  grep -q "^theorem pel_${f}_tri:" build/projects/sep_$n/build/${f}_body.thy || { echo "sep: $f in $n was not proved on the separation path"; exit 1; }
+  if grep -q "^theorem pel_${f}_tri:" build/projects/$n/build/${f}_body.thy; then echo "sep: the old path used the separation proof"; exit 1; fi
+done
+echo "sep: count, copy and reverse proved by symbolic execution, same contracts"
+O=build/projects/sep_bad
+rm -rf $O
+mkdir -p $O
+cp examples/sep_bad/*.pel $O/
+if PEL_LOGIC=sep ./target/release/pel build $O > $O.log 2>&1; then
+  echo "sep: a wrong loop invariant was let through"
+  exit 1
+fi
+grep -q "pel could not prove that copy meets its contract" $O.log || { cat $O.log; exit 1; }
+grep -q "sep: the postcondition does not follow at the return" $O.log || { cat $O.log; exit 1; }
+echo "sep: a wrong loop invariant is refused"
+both() {
+  rm -rf build/projects/$1_slow
+  mkdir -p build/projects/$1_slow
+  cp examples/$1/*.* build/projects/$1_slow/
+  PEL_COMPUTE=0 PEL_CACHE="$(pwd)/build/cache_slow" python3 -I hol/guard.py ./target/release/pel build build/projects/$1_slow > build/projects/$1_slow.out 2>&1 || { cat build/projects/$1_slow.out; exit 1; }
+  for f in build/projects/$1/build/*.lib; do cmp "$f" build/projects/$1_slow/build/$(basename "$f") || exit 1; done
+  echo "compute: $1 has the same statements with and without compute"
+}
+rm -rf build/cache_slow
+both copy
+both upcase
+for f in build/cache_slow/model-*/*.lib; do cmp "$f" build/cache/$(basename $(dirname "$f"))/$(basename "$f") || exit 1; done
+echo "compute: the model has the same statements with and without compute"
 echo "projects: ok"

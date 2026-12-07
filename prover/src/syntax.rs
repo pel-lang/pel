@@ -150,8 +150,21 @@ impl Parser<'_> {
     pub fn ty_atom(&mut self) -> Res<Type> {
         let mut t = if self.eat("(") {
             let t = self.ty()?;
-            self.need(")")?;
-            t
+            if self.at(",") {
+                let mut args = vec![t];
+                while self.eat(",") {
+                    args.push(self.ty()?);
+                }
+                self.need(")")?;
+                let n = self.id()?;
+                if type_arity(&n) != Some(args.len()) {
+                    return Err(format!("line {}: {n} does not take {} types", self.line(), args.len()));
+                }
+                Type::App(n.as_str().into(), args.into())
+            } else {
+                self.need(")")?;
+                t
+            }
         } else {
             let n = self.id()?;
             if n.starts_with('\'') {
@@ -470,7 +483,10 @@ pub fn show_type(t: &Type) -> String {
             (n, []) => n.to_string(),
             (n, args) => {
                 let list: Vec<String> = args.iter().map(show_type).collect();
-                format!("{} {n}", list.join(" "))
+                match list.len() {
+                    1 => format!("{} {n}", list[0]),
+                    _ => format!("({}) {n}", list.join(", ")),
+                }
             }
         },
     }

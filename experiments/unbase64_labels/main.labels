@@ -1,0 +1,6 @@
+130.lemma.upto1 = "upto1.proof"
+130.lemma.upto1.2 = "upto1.proof" for "main.130.lemma.upto1.3.goal.thy"
+109.assert = "a109.proof"
+117.return = "r117.proof"
+89.assert = "a89.proof"
+90.assert = "a90.proof"

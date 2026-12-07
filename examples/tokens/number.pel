@@ -1,0 +1,31 @@
+pub fn number(c: &mut Cur) -> (v: u64)
+    requires c.pos < c.data.len(), isdig(c.data[c.pos])
+    ensures
+        c.data == old(c).data,
+        old(c).pos < c.pos,
+        c.pos <= c.data.len(),
+        v == val(c.data, old(c).pos, c.pos - old(c).pos),
+        v < 1000000000,
+{
+    let start = c.pos;
+    let mut v: u64 = 0;
+    let mut k: usize = 0;
+    while start + k < c.data.len()
+        invariant
+            start + k <= c.data.len(),
+            v == val(c.data, start, k),
+            v < 1000000000,
+            k == 0 ==> v == 0,
+            c.pos == start,
+            start == old(c).pos,
+    {
+        let d = c.data[start + k];
+        if d < 48 || d > 57 || v >= 100000000 {
+            break;
+        }
+        v = v * 10 + (d as u64 - 48);
+        k = k + 1;
+    }
+    c.pos = start + k;
+    return v;
+}

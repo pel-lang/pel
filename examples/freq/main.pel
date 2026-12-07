@@ -1,0 +1,28 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires 256 <= out.len()
+    ensures
+        256 <= input.len() ==> r == 0,
+        input.len() < 256 ==> r == 256,
+        input.len() < 256 ==> forall c in 0..256: out[c] == count(input.to_seq(), c, input.len())
+{
+    if 256 <= input.len() {
+        return 0;
+    }
+    let mut c: usize = 0;
+    while c < 256
+        invariant forall j in 0..c: out[j] == 0
+    {
+        out[c] = 0;
+        c = c + 1;
+    }
+    let mut i: usize = 0;
+    while i < input.len()
+        invariant forall j in 0..256: out[j] == count(input.to_seq(), j, i),
+            forall j in 0..256: out[j] <= i
+    {
+        let b = input[i];
+        out[b as usize] = out[b as usize] + 1;
+        i = i + 1;
+    }
+    return 256;
+}

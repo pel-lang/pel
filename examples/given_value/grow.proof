@@ -1,0 +1,53 @@
+  intro
+  have ins "installed pel_grow_code f q" { assumption }
+  unfold_at ins [pel_grow_code_def, installed_def, add_assoc]
+  have hp "holds (star (rep_Bag U V (r 0) (r 1) v_b) (stars Pend U V)) h" { assumption }
+  unfold_at hp [holds_def]
+  have st "star (rep_Bag U V (r 0) (r 1) v_b) (stars Pend U V) D E h" { assumption }
+  have g2 "load 8 h (r 0 + 16) = spec_Pt_y (spec_Bag_p v_b)" { apply rep_Bag_get_p_y "U" "V" "r 0" "r 1" "v_b" "stars Pend U V" "D" "E" "h"; assumption }
+  obtain "?D1 E1. rep_Bag U V (r 0) (r 1) v_b D1 E1 h" { apply star_left "rep_Bag U V (r 0) (r 1) v_b" "stars Pend U V" "D" "E" "h"; assumption }
+  have ra "rep_Bag U V (r 0) (r 1) v_b D1 E1 h" { assumption }
+  unfold_at ra [rep_Bag_def, rep_Bag_ok_def]
+  have n3 "r 1 = 3" { assumption }
+  have uw "!p. U p ==> R p" { assumption }
+  have vw "!p. V p ==> W p" { assumption }
+  have arr0 "!p. r 0 <= p /\ p < r 0 + 24 ==> R p" { intro; apply uw; have u "!p. r 0 <= p /\ p < r 0 + 8 * r 1 ==> U p" { assumption }; apply u; arith }
+  have arw0 "!p. r 0 <= p /\ p < r 0 + 24 ==> W p" { intro; apply vw; have u "!p. r 0 <= p /\ p < r 0 + 8 * r 1 ==> V p" { assumption }; apply u; arith }
+  have top "r 0 + 24 < WORD" { arith }
+  have sz "q + 40 < WORD" { have a "q + pel_grow_size < WORD" { assumption }; unfold_at a [pel_grow_size_def]; assumption }
+  have b "onlyin (stars Pend U V)" { apply stars_onlyin }
+  have rq "pel_grow_vrequires v_b (r 2)" { assumption }
+  unfold_at rq [pel_grow_vrequires_def]
+  have yl "spec_Pt_y (spec_Bag_p v_b) < 1000000" { assumption }
+  have nl "r 2 < 1000000" { assumption }
+  have s1 "star (rep_Bag U V (r 0) (r 1) (spec_Bag_put_p v_b (spec_Pt_put_y (spec_Bag_p v_b) (spec_Pt_y (spec_Bag_p v_b) + r 2)))) (stars Pend U V) D E (store 8 h (r 0 + 16) (spec_Pt_y (spec_Bag_p v_b) + r 2))"
+    { apply rep_Bag_set_p_y >> { assumption | { unfold [WORD_def]; arith } } }
+  have lt "!t. at t (\k z1 c1 p1 h1. p1 = q + 12 /\ k 0 = r 0 /\ k 2 = r 2 /\ k 10 = 2 /\ (!y. 16 <= y ==> k y = r y) /\ h1 = h /\ k 4 <= r 2 /\ k 11 + k 4 = spec_Pt_y (spec_Bag_p v_b) + r 2) ==> ?u. reaches f R W t u /\ at u (\k z1 c1 p1 h1. p1 = r 30 /\ (!y. 16 <= y ==> k y = r y) /\ (!p. ~(r 0 <= p /\ p < r 0 + 24) ==> h1 p = h p) /\ (?w. holds (star (rep_Bag U V (r 0) 3 w) (stars Pend U V)) h1 /\ pel_grow_vensures v_b (r 2) w (k 0)))"
+    { apply mloop "f" "R" "W" "\u. at u (\k z1 c1 p1 h1. p1 = q + 12 /\ k 0 = r 0 /\ k 2 = r 2 /\ k 10 = 2 /\ (!y. 16 <= y ==> k y = r y) /\ h1 = h /\ k 4 <= r 2 /\ k 11 + k 4 = spec_Pt_y (spec_Bag_p v_b) + r 2)" "\u. (regs u) 4" "\u. at u (\k z1 c1 p1 h1. p1 = r 30 /\ (!y. 16 <= y ==> k y = r y) /\ (!p. ~(r 0 <= p /\ p < r 0 + 24) ==> h1 p = h p) /\ (?w. holds (star (rep_Bag U V (r 0) 3 w) (stars Pend U V)) h1 /\ pel_grow_vensures v_b (r 2) w (k 0)))"
+      apply at_all
+      intro_as "k2" "zz2" "cc2" "pp2" "h2"
+      intro_role inv
+      rewrite [inv_0]
+      repeat { unfold [regs_def] }
+      repeat { unfold [mheap_def] }
+      run_to "q + 12" "r 30" [] >> {
+        { at_pc "q + 12"; at_state { apply reach_here; right; simp [at_def, regs_def, mheap_def, update_same]
+          obtain "?j. k2 4 = j + 1" { exists "DIFF (k2 4) 1"; have s "1 <= k2 4" { arith }; note ds diff_spec "k2 4" "1"; have e "k2 4 = 1 + DIFF (k2 4) 1" { apply ds; assumption }; arith }
+          have kj "k2 4 = j + 1" { assumption }
+          have ws "WSUB (k2 4) 1 = j" { apply wsub_small >> { arith | { unfold [WORD_def]; arith } } }
+          have wa "WADD (k2 11) 1 = k2 11 + 1" { apply wadd_plus; unfold [WORD_def]; arith }
+          have dj "DIFF (j + 1) 1 = j" { note ds diff_spec "j + 1" "1"; have e "j + 1 = 1 + DIFF (j + 1) 1" { apply ds; arith }; arith }
+          simp [ws, wa]
+          conjs >> { { repeat { apply upd_low { arith } }; assumption } | arith } } }
+      | { at_pc "r 30"; at_state { apply reach_here; simp [at_def, regs_def, mheap_def, update_same]
+          have z "k2 4 = 0" { arith }
+          have e11 "k2 11 = spec_Pt_y (spec_Bag_p v_b) + r 2" { arith }
+          simp [e11]
+          conjs
+          { repeat { apply upd_low { arith } }; assumption }
+          { intro1; intro; apply store_outside; cases "p < r 0" { left; arith } { right; cases "p < r 0 + 24" { have both "r 0 <= p /\ p < r 0 + 24" { split >> arith }; absurd } { arith } } }
+          { exists "spec_Bag_put_p v_b (spec_Pt_put_y (spec_Bag_p v_b) (spec_Pt_y (spec_Bag_p v_b) + r 2))"
+            split
+            { unfold [holds_def]; exists "D" "E"; unfold_at s1 [n3]; assumption }
+            { unfold [pel_grow_vensures_def]; simp [UPDATE_def] } } } } } }
+  run_to "q + 12" [] >> { at_pc "q + 12"; at_state { apply lt; simp [at_def, UPDATE_def]; conjs >> { { intro; have a "~(y = 4) /\ ~(y = 10) /\ ~(y = 11)" { conjs >> arith }; simp [a] } | arith | { rewrite [g2]; arith } } } }

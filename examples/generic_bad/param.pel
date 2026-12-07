@@ -1,0 +1,9 @@
+spec fn twist<A, B>(p: Pair<A, B>) -> Pair<A, B> {
+    match p { Pair::P(a, b) => Pair::P(b, a) }
+}
+
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    ensures r == 0
+{
+    return 0;
+}

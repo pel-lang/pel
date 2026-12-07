@@ -793,6 +793,8 @@ func step(rule string, args []string, thms []thm, typeIds, termIds []int) thm {
 		d, ok := named[args[0]]
 		need(ok, args[0]+" is not proved in an earlier file")
 		return thm{nil, thaw(d)[0]}
+	case "COMPUTE":
+		return compute(args, thms, termIds)
 	case "SEALED":
 		d, ok := sealed[num(args[0])]
 		need(ok, "unknown sealed theorem")
@@ -1081,4 +1083,463 @@ func main() {
 		run(os.Args[1:])
 	}()
 	os.Exit(code)
+}
+
+var computeRules = [][2]string{
+	{"suc_0", "(= (SUC 0) (BIT1 0))"},
+	{"suc_b0", "(= (SUC (BIT0 n)) (BIT1 n))"},
+	{"suc_b1", "(= (SUC (BIT1 n)) (BIT0 (SUC n)))"},
+	{"b0_0", "(= (BIT0 0) 0)"},
+	{"add_0l", "(= (+ 0 n) n)"},
+	{"add_0r", "(= (+ n 0) n)"},
+	{"add_00", "(= (+ (BIT0 m) (BIT0 n)) (BIT0 (+ m n)))"},
+	{"add_01", "(= (+ (BIT0 m) (BIT1 n)) (BIT1 (+ m n)))"},
+	{"add_10", "(= (+ (BIT1 m) (BIT0 n)) (BIT1 (+ m n)))"},
+	{"add_11", "(= (+ (BIT1 m) (BIT1 n)) (BIT0 (SUC (+ m n))))"},
+	{"mult_0l", "(= (* 0 n) 0)"},
+	{"mult_00", "(= (* (BIT0 m) n) (BIT0 (* m n)))"},
+	{"mult_11", "(= (* (BIT1 m) n) (+ n (BIT0 (* m n))))"},
+	{"lt_true", "(==> (= (+ a (SUC d)) b) (<=> (< a b) T))"},
+	{"lt_false", "(==> (= (+ b d) a) (<=> (< a b) F))"},
+	{"le_true", "(==> (= (+ a d) b) (<=> (<= a b) T))"},
+	{"le_false", "(==> (= (+ b (SUC d)) a) (<=> (<= a b) F))"},
+	{"eq_lt", "(==> (= (+ a (SUC d)) b) (<=> (= a b) F))"},
+	{"eq_gt", "(==> (= (+ b (SUC d)) a) (<=> (= a b) F))"},
+	{"eq_refl", "(<=> (= n n) T)"},
+	{"diff", "(==> (= (+ b d) a) (= (DIFF a b) d))"},
+	{"div", "(==> (= (+ (* q b) r) a) (==> (< r b) (= (DIV a b) q)))"},
+	{"mod", "(==> (= (+ (* q b) r) a) (==> (< r b) (= (MOD a b) r)))"},
+	{"cond_t", "(= (COND T a:a b:a) a:a)"},
+	{"cond_f", "(= (COND F a:a b:a) b:a)"},
+	{"and_t", "(<=> (/\\ T p:b) p:b)"},
+	{"and_f", "(<=> (/\\ F p:b) F)"},
+	{"or_t", "(<=> (\\/ T p:b) T)"},
+	{"or_f", "(<=> (\\/ F p:b) p:b)"},
+	{"not_t", "(<=> (~ T) F)"},
+	{"not_f", "(<=> (~ F) T)"},
+}
+
+var computeArity = map[string]int{"SUC": 1, "+": 2, "*": 2, "DIFF": 2, "DIV": 2, "MOD": 2, "<": 2, "<=": 2, "=": 2, "COND": 3, "/\\": 2, "\\/": 2, "~": 1}
+
+func computeNeeds(op string) []string {
+	suc := []string{"suc_0", "suc_b0", "suc_b1"}
+	add := append(suc, "add_0l", "add_0r", "add_00", "add_01", "add_10", "add_11")
+	mul := append(append([]string{}, add...), "b0_0", "mult_0l", "mult_00", "mult_11")
+	cmp := []string{"lt_true", "lt_false", "le_true", "le_false", "eq_lt", "eq_gt", "eq_refl"}
+	switch op {
+	case "SUC":
+		return suc
+	case "+":
+		return add
+	case "*":
+		return mul
+	case "<", "<=", "=":
+		return append(append([]string{}, add...), cmp...)
+	case "DIFF":
+		return append(append([]string{}, add...), "diff")
+	case "DIV":
+		return append(append(append([]string{}, mul...), cmp...), "div")
+	case "MOD":
+		return append(append(append([]string{}, mul...), cmp...), "mod")
+	case "COND":
+		return []string{"cond_t", "cond_f"}
+	case "/\\":
+		return []string{"and_t", "and_f"}
+	case "\\/":
+		return []string{"or_t", "or_f"}
+	}
+	return []string{"not_t", "not_f"}
+}
+
+func ruleTerm(text string) (int, bool) {
+	toks := strings.Fields(strings.NewReplacer("(", " ( ", ")", " ) ").Replace(text))
+	at := 0
+	ok := true
+	NUM := 0
+	if _, has := arity["num"]; has {
+		NUM = ta("num")
+	} else {
+		return 0, false
+	}
+	var atom func(tok string, first int) int
+	atom = func(tok string, first int) int {
+		var ty int
+		switch tok {
+		case "0":
+			ty = NUM
+		case "T", "F":
+			ty = BOOL
+		case "SUC", "BIT0", "BIT1":
+			ty = fun(NUM, NUM)
+		case "+", "*", "DIFF", "DIV", "MOD":
+			ty = fun(NUM, NUM, NUM)
+		case "<", "<=":
+			ty = fun(NUM, NUM, BOOL)
+		case "=":
+			ty = fun(first, first, BOOL)
+		case "<=>", "/\\", "\\/", "==>":
+			ty = fun(BOOL, BOOL, BOOL)
+		case "~":
+			ty = fun(BOOL, BOOL)
+		case "COND":
+			ty = fun(BOOL, A, A, A)
+		default:
+			name, kind, _ := strings.Cut(tok, ":")
+			switch kind {
+			case "b":
+				return mkVar(name, BOOL)
+			case "a":
+				return mkVar(name, A)
+			}
+			return mkVar(name, NUM)
+		}
+		name := tok
+		if tok == "<=>" {
+			name = "="
+		}
+		general, has := consts[name]
+		if !has || !typeMatch(general, ty, map[string]int{}) {
+			ok = false
+			return mkVar("bad", ty)
+		}
+		return mkConst(name, ty)
+	}
+	var read func() int
+	read = func() int {
+		tok := toks[at]
+		at++
+		if tok != "(" {
+			return atom(tok, 0)
+		}
+		head := toks[at]
+		at++
+		var args []int
+		for toks[at] != ")" {
+			args = append(args, read())
+		}
+		at++
+		f := atom(head, termType[args[0]])
+		if !ok {
+			return f
+		}
+		return apply(f, args...)
+	}
+	t := read()
+	return t, ok
+}
+
+type cval struct {
+	kind byte
+	n    *big.Int
+	b    bool
+	c    int
+	args []cval
+}
+
+type computeCode struct {
+	have  map[string]bool
+	funs  map[string][3]int
+	pars  map[string][]int
+	ctors map[string]int
+	fuel  int
+	cells int
+	num   int
+}
+
+func monoTerm(t int) bool {
+	out := map[string]bool{}
+	allTypeVars(t, map[int]bool{}, out)
+	return len(out) == 0
+}
+
+func stripApp(t int) (int, []int) {
+	var args []int
+	for items[t].kind == 'a' {
+		args = append(args, items[t].b)
+		t = items[t].a
+	}
+	for i, j := 0, len(args)-1; i < j; i, j = i+1, j-1 {
+		args[i], args[j] = args[j], args[i]
+	}
+	return t, args
+}
+
+func resultType(ty int) int {
+	for {
+		item := tyItems[ty]
+		if item.isVar || item.name != "fun" {
+			return ty
+		}
+		ty = item.args[1]
+	}
+}
+
+func typeArity(ty int) int {
+	n := 0
+	for {
+		item := tyItems[ty]
+		if item.isVar || item.name != "fun" {
+			return n
+		}
+		ty = item.args[1]
+		n++
+	}
+}
+
+func isFun(ty int) bool {
+	item := tyItems[ty]
+	return !item.isVar && item.name == "fun"
+}
+
+func reservedName(name string) bool {
+	_, op := computeArity[name]
+	return op || name == "0" || name == "BIT0" || name == "BIT1" || name == "T" || name == "F"
+}
+
+func cnum(t int) (*big.Int, bool) {
+	if items[t].kind == 'c' && items[t].name == "0" {
+		return new(big.Int), true
+	}
+	if items[t].kind == 'a' {
+		h := items[items[t].a]
+		if h.kind == 'c' && (h.name == "BIT0" || h.name == "BIT1") {
+			v, ok := numeral(t)
+			need(ok, "COMPUTE: the numeral is not normal")
+			need(v.BitLen() <= 128, "COMPUTE: the numeral is too large")
+			return v, true
+		}
+	}
+	return nil, false
+}
+
+func (code *computeCode) check(t int, params []int) {
+	if _, ok := cnum(t); ok {
+		return
+	}
+	head, args := stripApp(t)
+	item := items[head]
+	switch item.kind {
+	case 'v':
+		found := false
+		for _, p := range params {
+			found = found || p == head
+		}
+		need(found, "COMPUTE: free variable "+item.name)
+		need(len(args) == 0, "COMPUTE: a variable is applied")
+		return
+	case 'c':
+	default:
+		panic(Bad{"COMPUTE: abstractions are not computed"})
+	}
+	name := item.name
+	switch {
+	case name == "T" || name == "F":
+		need(len(args) == 0, "COMPUTE: T or F applied")
+	case computeArity[name] > 0:
+		need(len(args) == computeArity[name], "COMPUTE: wrong number of arguments for "+name)
+		if name == "=" {
+			need(termType[args[0]] == code.num, "COMPUTE: equality is built in only on numbers")
+		}
+		for _, r := range computeNeeds(name) {
+			need(code.have[r], "COMPUTE: "+name+" needs the theorem "+r)
+		}
+	default:
+		if f, ok := code.funs[name]; ok {
+			need(f[0] == item.b, "COMPUTE: "+name+" is used at another type")
+			need(len(code.pars[name]) == len(args), "COMPUTE: "+name+" is not fully applied")
+		} else if ty, ok := code.ctors[name]; ok {
+			need(ty == item.b, "COMPUTE: "+name+" is used at another type")
+			need(typeArity(ty) == len(args), "COMPUTE: "+name+" is not fully applied")
+		} else {
+			panic(Bad{"COMPUTE: " + name + " is neither built in nor given"})
+		}
+	}
+	for _, a := range args {
+		code.check(a, params)
+	}
+}
+
+func (code *computeCode) eval(t int, env map[int]cval, depth int) cval {
+	need(code.fuel > 0, "COMPUTE: out of fuel")
+	code.fuel--
+	need(depth < 4000, "COMPUTE: too deep")
+	d := depth + 1
+	if v, ok := cnum(t); ok {
+		return cval{kind: 'n', n: v}
+	}
+	head, args := stripApp(t)
+	item := items[head]
+	if item.kind == 'v' {
+		v, ok := env[head]
+		need(ok, "COMPUTE: free variable")
+		return v
+	}
+	name := item.name
+	truth := func(t int) bool {
+		v := code.eval(t, env, d)
+		need(v.kind == 'b', "COMPUTE: expected a truth value")
+		return v.b
+	}
+	number := func(t int) *big.Int {
+		v := code.eval(t, env, d)
+		need(v.kind == 'n', "COMPUTE: expected a number")
+		return v.n
+	}
+	small := func(v *big.Int) cval {
+		need(v.BitLen() <= 128, "COMPUTE: overflow")
+		return cval{kind: 'n', n: v}
+	}
+	switch name {
+	case "T", "F":
+		return cval{kind: 'b', b: name == "T"}
+	case "COND":
+		if truth(args[0]) {
+			return code.eval(args[1], env, d)
+		}
+		return code.eval(args[2], env, d)
+	case "/\\":
+		return cval{kind: 'b', b: truth(args[0]) && truth(args[1])}
+	case "\\/":
+		return cval{kind: 'b', b: truth(args[0]) || truth(args[1])}
+	case "~":
+		return cval{kind: 'b', b: !truth(args[0])}
+	case "SUC":
+		return small(new(big.Int).Add(number(args[0]), big.NewInt(1)))
+	case "+", "*", "DIFF", "DIV", "MOD", "<", "<=", "=":
+		a := number(args[0])
+		b := number(args[1])
+		switch name {
+		case "+":
+			return small(new(big.Int).Add(a, b))
+		case "*":
+			return small(new(big.Int).Mul(a, b))
+		case "DIFF":
+			need(a.Cmp(b) >= 0, "COMPUTE: DIFF below zero is not known")
+			return small(new(big.Int).Sub(a, b))
+		case "DIV":
+			need(b.Sign() > 0, "COMPUTE: division by zero is not known")
+			return small(new(big.Int).Div(a, b))
+		case "MOD":
+			need(b.Sign() > 0, "COMPUTE: division by zero is not known")
+			return small(new(big.Int).Mod(a, b))
+		case "<":
+			return cval{kind: 'b', b: a.Cmp(b) < 0}
+		case "<=":
+			return cval{kind: 'b', b: a.Cmp(b) <= 0}
+		}
+		return cval{kind: 'b', b: a.Cmp(b) == 0}
+	}
+	vals := make([]cval, len(args))
+	for i, a := range args {
+		vals[i] = code.eval(a, env, d)
+	}
+	if f, ok := code.funs[name]; ok {
+		inner := map[int]cval{}
+		for i, p := range code.pars[name] {
+			inner[p] = vals[i]
+		}
+		return code.eval(f[1], inner, d)
+	}
+	code.cells -= 1 + len(vals)
+	need(code.cells >= 0, "COMPUTE: out of memory")
+	return cval{kind: 'd', c: head, args: vals}
+}
+
+func (code *computeCode) term(v cval) int {
+	switch v.kind {
+	case 'n':
+		out := mkConst("0", code.num)
+		for i := v.n.BitLen() - 1; i >= 0; i-- {
+			name := "BIT0"
+			if v.n.Bit(i) == 1 {
+				name = "BIT1"
+			}
+			out = app(mkConst(name, fun(code.num, code.num)), out)
+		}
+		return out
+	case 'b':
+		if v.b {
+			return mkConst("T", BOOL)
+		}
+		return mkConst("F", BOOL)
+	}
+	out := v.c
+	for _, a := range v.args {
+		out = app(out, code.term(a))
+	}
+	return out
+}
+
+func compute(args []string, thms []thm, termIds []int) thm {
+	at := 0
+	next := func() int {
+		need(at < len(args), "COMPUTE: too few arguments")
+		at++
+		return num(args[at-1])
+	}
+	t := closed(termIds[next()])
+	code := &computeCode{have: map[string]bool{}, funs: map[string][3]int{}, pars: map[string][]int{}, ctors: map[string]int{}, fuel: 40000000, cells: 4000000, num: -1}
+	if _, hasNum := arity["num"]; hasNum {
+		code.num = ta("num")
+	}
+	expected := map[int]string{}
+	for _, r := range computeRules {
+		if e, ok := ruleTerm(r[1]); ok {
+			expected[e] = r[0]
+		}
+	}
+	nr := next()
+	for i := 0; i < nr; i++ {
+		th := thms[next()]
+		need(len(th.hyps) == 0, "COMPUTE: a characteristic theorem has hypotheses")
+		name, ok := expected[th.concl]
+		need(ok, "COMPUTE: not a characteristic theorem")
+		code.have[name] = true
+	}
+	ne := next()
+	var bodies [][2]int
+	var parsList [][]int
+	for i := 0; i < ne; i++ {
+		th := thms[next()]
+		need(len(th.hyps) == 0, "COMPUTE: a code equation has hypotheses")
+		l, r := destEq(th.concl)
+		need(monoTerm(l) && monoTerm(r), "COMPUTE: a code equation has type variables")
+		head, params := stripApp(l)
+		need(items[head].kind == 'c', "COMPUTE: a code equation must define a constant")
+		name := items[head].name
+		need(!reservedName(name), "COMPUTE: "+name+" is built in")
+		for j, x := range params {
+			need(items[x].kind == 'v', "COMPUTE: an argument is not a variable")
+			for _, y := range params[:j] {
+				need(x != y, "COMPUTE: a variable is repeated")
+			}
+			need(!isFun(termType[x]), "COMPUTE: a function argument")
+		}
+		need(!isFun(termType[r]), "COMPUTE: "+name+" gives a function")
+		_, twice := code.funs[name]
+		need(!twice, "COMPUTE: "+name+" is given twice")
+		code.funs[name] = [3]int{items[head].b, r, 0}
+		code.pars[name] = params
+		bodies = append(bodies, [2]int{r, 0})
+		parsList = append(parsList, params)
+	}
+	nc := next()
+	for i := 0; i < nc; i++ {
+		c := termIds[next()]
+		item := items[c]
+		need(item.kind == 'c' && !reservedName(item.name) && monoTerm(c), "COMPUTE: bad constructor")
+		res := resultType(item.b)
+		need(res != code.num && res != BOOL, "COMPUTE: a constructor makes a number or a truth value")
+		_, a := code.funs[item.name]
+		_, b := code.ctors[item.name]
+		need(!a && !b, "COMPUTE: "+item.name+" is given twice")
+		code.ctors[item.name] = item.b
+	}
+	need(at == len(args), "COMPUTE: too many arguments")
+	for i, b := range bodies {
+		code.check(b[0], parsList[i])
+	}
+	code.check(t, nil)
+	v := code.eval(t, map[int]cval{}, 0)
+	return thm{nil, mkEq(t, code.term(v))}
 }

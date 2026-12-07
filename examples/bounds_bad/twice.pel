@@ -1,0 +1,5 @@
+pub fn twice(s: &[u8]) -> (r: usize)
+    ensures r == s.len() + s.len() + s.len()
+{
+    return s.len() * 3;
+}

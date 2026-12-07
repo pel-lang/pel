@@ -1,8 +1,7 @@
 use crate::syntax::{self as ast, ExprKind, FnDef, Item, Pattern, SpecDef, StmtKind, Type};
 use crate::Res;
-use pel_kernel::core::{self, Body, CallArg, Cond, Expr, Func, Module, Op, Rel, Slot, Ty, View, OLD};
-use pel_kernel::interface::{hash, visible};
-use pel_kernel::logic::*;
+use crate::ir::{self as core, Body, CallArg, Cond, Expr, Func, Module, Op, Rel, Slot, Ty, View, OLD};
+use crate::ir::*;
 use std::collections::HashMap;
 
 const BINDER: u32 = 1 << 24;
@@ -76,50 +75,20 @@ fn field_bind(slot: u32, ty: Slot) -> Bind {
     }
 }
 
-#[derive(Default)]
-struct Rename {
-    specs: HashMap<u32, u32>,
-    preds: HashMap<u32, u32>,
+pub fn elaborate(name: &str, items: &[Item]) -> Res<()> {
+    run(name, items, false)
 }
 
-impl Subst for Rename {
-    fn var(&self, v: u32) -> Res<Term> {
-        Ok(Term::Var(v))
-    }
-    fn arr(&self, a: u32) -> Res<u32> {
-        Ok(a)
-    }
-    fn spec(&self, f: u32) -> u32 {
-        self.specs.get(&f).copied().unwrap_or(u32::MAX)
-    }
-    fn pred(&self, p: u32) -> u32 {
-        self.preds.get(&p).copied().unwrap_or(u32::MAX)
-    }
+pub fn check(name: &str, items: &[Item]) -> Res<()> {
+    run(name, items, true)
 }
 
-pub fn elaborate(name: &str, items: &[Item], deps: &[&Module]) -> Res<Module> {
-    run(name, items, deps, false)
-}
-
-pub fn check(name: &str, items: &[Item], deps: &[&Module]) -> Res<()> {
-    run(name, items, deps, true).map(|_| ())
-}
-
-fn run(name: &str, items: &[Item], deps: &[&Module], typing: bool) -> Res<Module> {
+fn run(name: &str, items: &[Item], typing: bool) -> Res<()> {
     let mut el = Elab { typing, ..Elab::default() };
     el.module.name = name.into();
     for item in items {
         match item {
-            Item::Import(line, name, want) => {
-                let Some(dep) = deps.iter().find(|d| d.name == *name) else {
-                    return err(*line, format!("package {name} is not built yet"));
-                };
-                let found = hash(dep)?;
-                if found != *want {
-                    return err(*line, format!("{name} has interface hash {found}"));
-                }
-                el.import(*line, dep, found)?;
-            }
+            Item::Import(line, name, _) => return err(*line, format!("package {name} is not built yet")),
             Item::Enum(d) => {
                 let mut variants: Vec<(String, Vec<Slot>)> = vec![];
                 for (name, fields) in &d.variants {
@@ -141,7 +110,7 @@ fn run(name: &str, items: &[Item], deps: &[&Module], typing: bool) -> Res<Module
             Item::Fn(d) => el.function(d)?,
         }
     }
-    Ok(el.module)
+    Ok(())
 }
 
 impl Elab {
@@ -155,111 +124,6 @@ impl Elab {
             return err(line, format!("{name} is already defined"));
         }
         Ok(())
-    }
-
-    fn import(&mut self, line: u32, dep: &Module, found: String) -> Res<()> {
-        if self.module.imports.iter().any(|i| i.0 == dep.name) {
-            return err(line, format!("{} is imported twice", dep.name));
-        }
-        let index = self.module.imports.len() as u32;
-        self.module.imports.push((dep.name.clone(), core::Hash(found)));
-        let full = |name: &str| match name.contains('.') {
-            true => name.to_string(),
-            false => format!("{}.{name}", dep.name),
-        };
-        let seen = visible(dep)?;
-        let mut map = Rename::default();
-        let mut next_specs = self.module.specs.len() as u32;
-        let mut next_preds = self.module.preds.len() as u32;
-        for i in &seen.specs {
-            let name = full(&dep.specs[*i as usize].name);
-            let place = self.specs.get(&name).copied().unwrap_or(next_specs);
-            next_specs += (place == next_specs) as u32;
-            map.specs.insert(*i, place);
-        }
-        for i in &seen.preds {
-            let name = full(&dep.preds[*i as usize].name);
-            let place = self.preds.get(&name).copied().unwrap_or(next_preds);
-            next_preds += (place == next_preds) as u32;
-            map.preds.insert(*i, place);
-        }
-        for i in &seen.specs {
-            let s = &dep.specs[*i as usize];
-            let spec = SpecFn {
-                name: full(&s.name),
-                params: s.params.clone(),
-                measure: s.measure.as_ref().map(|m| m.subst(&map, 0)).transpose()?,
-                body: s.body.subst(&map)?,
-            };
-            match self.module.specs.get(map.specs[i] as usize) {
-                Some(old) if *old == spec => {}
-                Some(_) => return err(line, format!("{} has two definitions", spec.name)),
-                None => {
-                    self.specs.insert(spec.name.clone(), map.specs[i]);
-                    self.module.specs.push(spec);
-                }
-            }
-        }
-        for i in &seen.preds {
-            let p = &dep.preds[*i as usize];
-            let body = p.body.subst(&map, 0)?;
-            let pred = Pred { name: full(&p.name), params: p.params.clone(), body };
-            match self.module.preds.get(map.preds[i] as usize) {
-                Some(old) if *old == pred => {}
-                Some(_) => return err(line, format!("{} has two definitions", pred.name)),
-                None => {
-                    self.preds.insert(pred.name.clone(), map.preds[i]);
-                    self.module.preds.push(pred);
-                }
-            }
-        }
-        for f in seen.funcs.into_iter().filter(|f| f.public) {
-            let returns = match f.returns {
-                None => None,
-                Some(e) => Some(self.import_enum(line, &dep.enums[e as usize], &full)?),
-            };
-            let slots = f.slots[..(f.params + f.results) as usize].to_vec();
-            let result = match (returns, slots.get(f.params as usize)) {
-                (Some(e), _) => Some(VTy::Enum(self.module.enums[e as usize].name.clone())),
-                (None, Some((_, Slot::Int(t)))) => Some(VTy::Scalar(*t)),
-                (None, Some((_, Slot::Slice(t) | Slot::MutSlice(t)))) => Some(VTy::Slice(*t)),
-                (None, None) => None,
-            };
-            let go = |list: &[Formula]| list.iter().map(|g| g.subst(&map, 0)).collect::<Res<_>>();
-            let name = full(&f.name);
-            self.funcs.insert(name.clone(), self.module.funcs.len() as u32);
-            self.results.push(result);
-            self.quiet.push(false);
-            self.module.funcs.push(Func {
-                name,
-                line,
-                public: false,
-                ghost: f.ghost,
-                slots,
-                params: f.params,
-                results: f.results,
-                regions: f.regions.clone(),
-                returns,
-                requires: go(&f.requires)?,
-                ensures: go(&f.ensures)?,
-                measure: None,
-                body: Body::Import(index),
-            });
-        }
-        Ok(())
-    }
-
-    fn import_enum(&mut self, line: u32, e: &core::Enum, full: &dyn Fn(&str) -> String) -> Res<u32> {
-        let new = core::Enum { name: full(&e.name), variants: e.variants.clone() };
-        if let Some(i) = self.module.enums.iter().position(|old| old.name == new.name) {
-            if self.module.enums[i] != new {
-                return err(line, format!("{} has two definitions", new.name));
-            }
-            return Ok(i as u32);
-        }
-        self.enums.insert(new.name.clone(), new.variants.clone());
-        self.module.enums.push(new);
-        Ok(self.module.enums.len() as u32 - 1)
     }
 
     fn size(&self) -> Ty {
@@ -504,6 +368,7 @@ impl Elab {
                 }
                 Term::App(index, out)
             }
+            ExprKind::If(_, a, b) if self.typing => add(self.term(scope, a)?, self.term(scope, b)?),
             ExprKind::If(..) => return err(e.line, "numeric `if` is allowed only as a spec fn body"),
             _ => return err(e.line, "expected a number in this specification"),
         })
@@ -1010,9 +875,14 @@ impl Elab {
         let mut out = vec![];
         for s in body {
             let line = s.line;
-            let ok = matches!(s.kind, StmtKind::If(..) | StmtKind::Assert(_) | StmtKind::Call(..));
+            let ok = matches!(s.kind, StmtKind::If(..) | StmtKind::Assert(_) | StmtKind::Call(..) | StmtKind::Let(..));
             if self.ghost && !ok {
-                return err(line, "a proof fn allows only if, assert and lemma calls");
+                return err(line, "a proof fn allows only let, if, assert and lemma calls");
+            }
+            if let (true, StmtKind::Let(_, name, _, e)) = (self.ghost, &s.kind) {
+                let t = self.term(&scope, e)?;
+                scope.insert(name.clone(), Bind::Term(t));
+                continue;
             }
             let kind = match &s.kind {
                 StmtKind::Let(mutable, name, ty, e) => {

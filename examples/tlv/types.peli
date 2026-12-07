@@ -1,0 +1,1 @@
+struct Cur { at: usize, k: usize }

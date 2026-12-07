@@ -1,0 +1,19 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires 4 <= out.len()
+    ensures r == 4
+{
+    let mut w: [u64; 3];
+    let a = pairs(input);
+    let b = last(&w);
+    let mut c: usize = 0;
+    let mut d: usize = 0;
+    if 0 < input.len() {
+        c = skip(&input[0..input.len()], 0);
+        d = mid(input, 0, input.len());
+    }
+    out[0] = (48 + a % 10) as u8;
+    out[1] = (48 + b % 10) as u8;
+    out[2] = (48 + c % 10) as u8;
+    out[3] = (48 + d % 10) as u8;
+    return 4;
+}

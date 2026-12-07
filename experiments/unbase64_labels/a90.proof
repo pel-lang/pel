@@ -1,0 +1,10 @@
+rewrite [wv206_5]
+have r1 "r 1 = 4 * load 8 h12 (sp + 96 + 24) + 4"
+{ only [cd1_12, asm181_0]; arith }
+have e1 "DIFF (4 * load 8 h12 (sp + 96 + 24) + 4) 1 = 4 * load 8 h12 (sp + 96 + 24) + 3"
+{ diffs; arith }
+only [qe205, h612, r1, e1, asm8_0]
+unfold_at qe205 [pel_value_ensures_def]
+use asm8_0 "4 * load 8 h12 (sp + 96 + 24) + 3"
+simp_all [r1, e1]
+close

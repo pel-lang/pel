@@ -7,10 +7,7 @@ pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
     let n = input.len();
     let mut i: usize = 0;
     while i < n
-        invariant
-            i <= n,
-            forall j in 0..i: out[j] == 88
-        decreases n - i
+        invariant forall j in 0..i: out[j] == 88
     {
         let x = mark(&mut out[i..n]);
         i = i + 1;
