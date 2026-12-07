@@ -45,6 +45,30 @@ fn pieces(xs: &Term) -> Vec<Term> {
     }
 }
 
+fn lin(t: &Term, atoms: &mut Vec<String>, c: &mut i128) {
+    if let Some(n) = crate::arith::dest_numeral(t) {
+        *c += n as i128;
+        return;
+    }
+    if let Some((a, b)) = dest_binary("+", t) {
+        lin(&a, atoms, c);
+        lin(&b, atoms, c);
+        return;
+    }
+    atoms.push(show(t));
+}
+
+fn offset(x: &Term, base: &Term, extra: i128) -> Option<i128> {
+    let (mut a, mut b) = (vec![], vec![]);
+    let (mut ca, mut cb) = (0, 0);
+    lin(x, &mut a, &mut ca);
+    lin(base, &mut b, &mut cb);
+    a.sort();
+    b.sort();
+    let d = ca + extra - cb;
+    (a == b && d >= 0).then_some(d)
+}
+
 fn premises(t: &Term) -> (Vec<Term>, Term) {
     let mut out = vec![];
     let mut t = t.clone();
@@ -76,12 +100,16 @@ impl Context {
     pub(super) fn apply_some(&self, g: &Goal, name: &str, k: Next) -> Res<Thm> {
         let th = self.lookup(g, name)?;
         let (vars, body) = spec_all(&th)?;
-        let (prems, _) = premises(body.concl());
+        let (prems, c) = premises(body.concl());
         let mut need = vec![];
         prems.iter().for_each(|p| conj_parts(p, &mut need));
         let mut have = vec![];
         g.asms.iter().for_each(|(_, t)| conj_parts(t, &mut have));
         let mut m = Match::default();
+        let mut first = m.clone();
+        if match_term(&c, &g.concl, &vars, &mut vec![], &mut first) {
+            m = first;
+        }
         for n in need.iter().filter(|n| vars.iter().any(|v| n.has_free(v))) {
             for h in have.iter().rev() {
                 let mut more = m.clone();
@@ -104,13 +132,13 @@ impl Context {
         self.sx(g, defs, true, k)
     }
 
-    fn sx_simp(&self, g: &Goal, defs: &[String], t: &Term) -> Res<Thm> {
-        let mut names: Vec<String> = ["UPDATE_def", "pnth_def", "pset_def"].iter().map(|s| s.to_string()).collect();
+    pub(super) fn sx_simp(&self, g: &Goal, defs: &[String], t: &Term) -> Res<Thm> {
+        let mut names: Vec<String> = ["UPDATE_def", "pnth_def", "pset_def", "sq_at_put_if", "sq_len_put"].iter().map(|s| s.to_string()).collect();
         names.extend(defs.iter().cloned());
         self.simplifier(g, &names, true, false)?.conv(t)
     }
 
-    fn sx(&self, g: &Goal, defs: &[String], first: bool, k: Next) -> Res<Thm> {
+    pub(super) fn sx(&self, g: &Goal, defs: &[String], first: bool, k: Next) -> Res<Thm> {
         let Some((f, pc, mem)) = tri_parts(&g.concl) else { return k(g) };
         if !first {
             for (n, t) in &g.asms {
@@ -135,6 +163,9 @@ impl Context {
         };
         let (h, args) = strip_app(&ins);
         let Kind::Const(name) = h.kind() else { return Err("symex: bad instruction".into()) };
+        if name.as_ref() == "Blr" {
+            return k(g);
+        }
         let lemma = format!("cs_{}", name.to_lowercase());
         let th = self.thms.get(&lemma).cloned().ok_or_else(|| format!("symex: no rule {lemma} for {}", show(&ins)))?;
         let (vars, body) = spec_all(&th)?;
@@ -147,27 +178,62 @@ impl Context {
             return Err(format!("symex: {lemma} does not match {}", show(&ins)));
         }
         let inst = |m: &Match, t: &Term| -> Res<Term> { Ok(m.instantiate(&Thm::assume(t)?)?.concl().clone()) };
-        if name.as_ref() == "Ldrb" || name.as_ref() == "Strb" {
+        let kind = name.as_ref();
+        if ["Ldrb", "Strb", "Ldrq", "Strq", "Ldrx", "Strx"].contains(&kind) {
             let r = vars.iter().find(|v| base_name(v) == "r").and_then(|v| m.get(v)).cloned().ok_or("symex: no registers")?;
             let reg = |i: &Term| -> Res<Term> {
                 let v = rhs(&self.sx_simp(g, defs, &Term::app(&r, i)?)?)?;
                 let alias = g.asms.iter().find_map(|(_, t)| t.dest_eq().filter(|(l, _)| **l == v).map(|(_, r)| r.clone()));
                 Ok(alias.unwrap_or(v))
             };
-            let (base, idx) = (reg(&args[1])?, reg(&args[2])?);
+            let wide = kind.ends_with('q') || kind.ends_with('x');
+            let (base, idx) = match kind {
+                "Ldrx" | "Strx" => {
+                    let o = crate::arith::dest_numeral(&args[1]).ok_or("symex: stack offset")?;
+                    (reg(&crate::arith::mk_numeral(31)?)?, crate::arith::mk_numeral(o)?)
+                }
+                _ => (reg(&args[1])?, reg(&args[2])?),
+            };
             let (_, mv) = strip_app(&mem);
             let xs = mv.first().ok_or("symex: memory is not stars")?;
             let all = pieces(xs);
-            let found = all.iter().enumerate().find(|(_, p)| {
-                let (c, a) = strip_app(p);
-                (is_const(&c, "Mu") || name.as_ref() == "Ldrb" && is_const(&c, "Ro")) && a.len() == 3 && a[0] == base
-            });
-            let Some((at_k, piece)) = found else {
-                return Err(format!("symex: no byte piece at base {} for {} at {}", show(&base), show(&ins), show(&pc)));
+            let load = kind.starts_with("Ldr");
+            let mut found = None;
+            for (at_k, piece) in all.iter().enumerate() {
+                let (c, a) = strip_app(piece);
+                let ok = match wide {
+                    false => is_const(&c, "Mu") || load && is_const(&c, "Ro"),
+                    true => is_const(&c, "Wmu") || load && is_const(&c, "Wro"),
+                };
+                if !ok || a.len() != 3 {
+                    continue;
+                }
+                let i = match kind {
+                    "Ldrx" | "Strx" => {
+                        let o = crate::arith::dest_numeral(&idx).unwrap_or(0) as i128;
+                        offset(&base, &a[0], o).filter(|d| d % 8 == 0).map(|d| crate::arith::mk_numeral((d / 8) as u128))
+                    }
+                    _ if a[0] == base => Some(Ok(idx.clone())),
+                    _ => crate::arith::dest_numeral(&idx).and_then(|x| {
+                        let unit = if wide { 8 } else { 1 };
+                        offset(&base, &a[0], unit * x as i128).filter(|d| d % unit == 0).map(|d| crate::arith::mk_numeral((d / unit) as u128))
+                    }),
+                };
+                let Some(i) = i else { continue };
+                let i = i?;
+                if let (Some(iv), Some(nv)) = (crate::arith::dest_numeral(&i), crate::arith::dest_numeral(&a[1])) {
+                    if iv >= nv {
+                        continue;
+                    }
+                }
+                found = Some((at_k, a, i));
+                break;
+            }
+            let Some((at_k, pa, i)) = found else {
+                return Err(format!("symex: no piece at {} for {} at {}", show(&base), show(&ins), show(&pc)));
             };
-            let (_, pa) = strip_app(piece);
             let names = ["k", "a", "n", "s", "i"];
-            let vals = [crate::arith::mk_numeral(at_k as u128)?, pa[0].clone(), pa[1].clone(), pa[2].clone(), idx];
+            let vals = [crate::arith::mk_numeral(at_k as u128)?, pa[0].clone(), pa[1].clone(), pa[2].clone(), i];
             for (n, v) in names.iter().zip(vals) {
                 let x = vars.iter().find(|x| base_name(x) == *n).ok_or("symex: rule variables")?;
                 m.terms.push((x.clone(), v));
@@ -263,8 +329,9 @@ impl Context {
                     return Ok(eq);
                 }
             }
-            for text in ["apply wadd_small >> arith [WORD_def]", "apply wsub_diff >> { arith [WORD_def] | { diffs; arith [WORD_def] } }"] {
-                if let Ok(th) = self.script(g, a, &format!("simp [UPDATE_def]; {text}")) {
+            let more: String = defs.iter().map(|d| format!(", {d}")).collect();
+            for text in ["simp [UPDATE_def, sq_at_put_if, sq_len_put@]; apply wadd_small >> arith [WORD_def]", "simp [UPDATE_def, sq_at_put_if, sq_len_put@]; apply wadd_small >> { diffs; arith [WORD_def] }", "simp [UPDATE_def, sq_at_put_if, sq_len_put@]; apply wsub_diff >> { arith [WORD_def] | { diffs; arith [WORD_def] } }", "simp [UPDATE_def, sq_at_put_if, sq_len_put@]", "simp [UPDATE_def, sq_at_put_if, sq_len_put@]; arith", "simp [UPDATE_def, sq_at_put_if, sq_len_put@]; diffs; arith"] {
+                if let Ok(th) = self.script(g, a, &text.replace('@', &more)) {
                     return Ok(th);
                 }
             }

@@ -5,6 +5,32 @@ datatype vinstr =
   | Vminv num num
   | Vmov num num;
 
+datatype ainstr =
+    Movw num num num num num
+  | AddI num num num num num num
+  | LogI num num num num num num num
+  | Bfm num num num num num num
+  | Extr num num num num num
+  | Pcrel num num num
+  | LogR num num num num num num num num
+  | AddR num num num num num num num num
+  | AddX num num num num num num num num
+  | Adc num num num num num num
+  | Ccmp num num num num num num num
+  | Csel num num num num num num num
+  | Dp1 num num num num
+  | Dp2 num num num num num
+  | Dp3 num num num num num num num
+  | Bcond num num
+  | Bl num
+  | Breg num num
+  | Cbr num num num num
+  | Tbr num num num num
+  | Ldst num num num num num num
+  | Ldsr num num num num num num num
+  | Ldlit num num num num
+  | Ldp num num num num num num num;
+
 datatype instr =
     Movz num num
   | Mov num num
@@ -39,7 +65,8 @@ datatype instr =
   | Spadd num num
   | Ldrq num num num
   | Strq num num num
-  | Bhs num;
+  | Bhs num
+  | Ext ainstr;
 
 datatype mach = Mach (num -> num) bool bool num (num -> num);
 
@@ -114,6 +141,211 @@ primrec vgo:
     Mach (setv r d (\i. if i = 0 then MINV (lanes r n) else 0)) z c (WADD p 4) h) /\
   (!d n R r z c p h. vgo (Vmov d n) R r z c p h =
     Mach (UPDATE r d (lanes r n 0)) z c (WADD p 4) h);
+
+define alim sf = if sf = 0 then 4294967296 else WORD;
+
+define abits sf = if sf = 0 then 32 else 64;
+
+define aget sf (r:num -> num) n = MOD (if n = 31 then 0 else r n) (alim sf);
+
+define agetsp sf (r:num -> num) n = MOD (r n) (alim sf);
+
+define aput sf (r:num -> num) d v = if d = 31 then r else UPDATE r d (MOD v (alim sf));
+
+define aputsp sf (r:num -> num) d v = UPDATE r d (MOD v (alim sf));
+
+define anot sf x = DIFF (DIFF (alim sf) 1) (MOD x (alim sf));
+
+define afield x lo k = MOD (DIV x (pow2 lo)) (pow2 k);
+
+define ains x lo k v = DIFF x (afield x lo k * pow2 lo) + MOD v (pow2 k) * pow2 lo;
+
+define aneg sf x = DIV (alim sf) 2 <= x;
+
+define arot e x a = MOD (x * pow2 (DIFF e a)) (pow2 e) + DIV x (pow2 a);
+
+define aasr sf x a = if aneg sf x then DIFF (DIFF (alim sf) 1) (DIV (DIFF (DIFF (alim sf) 1) x) (pow2 a)) else DIV x (pow2 a);
+
+define ashift sf t x a =
+  if t = 0 then MOD (x * pow2 a) (alim sf) else if t = 1 then DIV x (pow2 a)
+  else if t = 2 then aasr sf x a else arot (abits sf) x a;
+
+define asum sf op x y ci = x + (if op = 0 then y else anot sf y) + (if ci then 1 else 0);
+
+define aadd sf op s sp d x y ci (r:num -> num) z c p (h:num -> num) =
+  if s = 0 then Mach (if sp then aputsp sf r d (asum sf op x y ci) else aput sf r d (asum sf op x y ci)) z c (WADD p 4) h
+  else Mach (aput sf r d (asum sf op x y ci)) (MOD (asum sf op x y ci) (alim sf) = 0)
+    (alim sf <= asum sf op x y ci) (WADD p 4) h;
+
+define alog opc x y = if opc = 1 then BOR x y else if opc = 2 then BXOR x y else BAND x y;
+
+define alogic sf opc sp d x y (r:num -> num) z c p (h:num -> num) =
+  if opc = 3 then Mach (aput sf r d (BAND x y)) (BAND x y = 0) F (WADD p 4) h
+  else Mach (if sp then aputsp sf r d (alog opc x y) else aput sf r d (alog opc x y)) z c (WADD p 4) h;
+
+define aesize nb s =
+  if nb = 1 then 64 else if s < 32 then 32 else if s < 48 then 16 else if s < 56 then 8 else if s < 60 then 4 else 2;
+
+define arep sf e x = x * DIV (DIFF (alim sf) 1) (DIFF (pow2 e) 1);
+
+define amask sf nb ir is =
+  arep sf (aesize nb is) (arot (aesize nb is) (DIFF (pow2 (MOD is (aesize nb is) + 1)) 1) (MOD ir (aesize nb is)));
+
+define abfk r s = if r <= s then DIFF (s + 1) r else s + 1;
+
+define abfpos sf r s = if r <= s then 0 else DIFF (abits sf) r;
+
+define abfsrc r s = if r <= s then r else 0;
+
+define abfm sf opc r s dst src =
+  if opc = 1 then ains dst (abfpos sf r s) (abfk r s) (afield src (abfsrc r s) (abfk r s))
+  else afield src (abfsrc r s) (abfk r s) * pow2 (abfpos sf r s) +
+    (if opc = 0 /\ afield src s 1 = 1 then DIFF (alim sf) (pow2 (abfpos sf r s + abfk r s)) else 0);
+
+define aextr sf hi lo a = MOD (hi * pow2 (DIFF (abits sf) a)) (alim sf) + DIV lo (pow2 a);
+
+define asx k v = if v < pow2 (DIFF k 1) then v else v + DIFF WORD (pow2 k);
+
+define aext opt v =
+  if opt < 4 then MOD v (pow2 (8 * pow2 opt))
+  else asx (8 * pow2 (DIFF opt 4)) (MOD v (pow2 (8 * pow2 (DIFF opt 4))));
+
+define aholds cnd z c =
+  if cnd = 0 then z else if cnd = 1 then ~z else if cnd = 2 then c else if cnd = 3 then ~c
+  else if cnd = 8 then c /\ ~z else if cnd = 9 then ~(c /\ ~z) else T;
+
+define acs sf op o2 y =
+  if op = 0 then (if o2 = 0 then y else y + 1) else if o2 = 0 then anot sf y else DIFF (alim sf) y;
+
+theorem arev_exists: ?g. (!(b:num) (x:num) (a:num). g 0 b x a = a) /\
+  (!k b x a. g (SUC k) b x a = g k b (DIV x b) (a * b + MOD x b))
+proof
+  use num_rec "\(b:num) (x:num) (a:num). a" "\(g:num -> num -> num -> num) (k:num) b x a. g b (DIV x b) (a * b + MOD x b)"
+  exists "g"; split >> intro >> simp
+qed
+
+specify arev_def arev arev_exists;
+
+theorem alen_exists: ?g. (!(x:num). g 0 x = 0) /\
+  (!k x. g (SUC k) x = if x = 0 then 0 else 1 + g k (DIV x 2))
+proof
+  use num_rec "\(x:num). 0" "\(g:num -> num) (k:num) x. if x = 0 then 0 else 1 + g (DIV x 2)"
+  exists "g"; split >> intro >> simp
+qed
+
+specify alen_def alen alen_exists;
+
+define aclz sf x = DIFF (abits sf) (alen (abits sf) x);
+
+define aone sf opc x =
+  if opc = 0 then arev (abits sf) 2 x 0
+  else if opc = 1 then arev (DIV (abits sf) 16) 65536 (arev (DIV (abits sf) 8) 256 x 0) 0
+  else if opc = 2 /\ sf = 1 then arev 2 4294967296 (arev 8 256 x 0) 0
+  else if opc = 2 \/ opc = 3 then arev (DIV (abits sf) 8) 256 x 0
+  else if opc = 4 then aclz sf x
+  else DIFF (aclz sf (if aneg sf x then anot sf x else x)) 1;
+
+define amag sf x = if aneg sf x then DIFF (alim sf) x else x;
+
+define asgn sf x y = ~(aneg sf x = aneg sf y);
+
+define asdiv sf x y =
+  if y = 0 then 0 else if asgn sf x y then DIFF (alim sf) (DIV (amag sf x) (amag sf y))
+  else DIV (amag sf x) (amag sf y);
+
+define atwo sf opc x y =
+  if opc = 2 then WDIV x y else if opc = 3 then asdiv sf x y else ashift sf (DIFF opc 8) x (MOD y (abits sf));
+
+define adp3 sf op o0 a x y =
+  if op = 0 then (if o0 = 0 then a + x * y else a + DIFF (alim sf) (MOD (x * y) (alim sf)))
+  else if op = 1 then
+    a + (if asgn 0 (MOD x 4294967296) (MOD y 4294967296) = (o0 = 0)
+         then DIFF WORD (amag 0 (MOD x 4294967296) * amag 0 (MOD y 4294967296))
+         else amag 0 (MOD x 4294967296) * amag 0 (MOD y 4294967296))
+  else if op = 5 then
+    a + (if o0 = 0 then MOD x 4294967296 * MOD y 4294967296 else DIFF WORD (MOD x 4294967296 * MOD y 4294967296))
+  else if op = 2 then
+    (if asgn 1 x y then DIFF WORD (DIV (amag 1 x * amag 1 y + DIFF WORD 1) WORD) else DIV (amag 1 x * amag 1 y) WORD)
+  else DIV (x * y) WORD;
+
+define aok (R:num -> bool) (r:num -> num) n a k =
+  (~(n = 31) \/ MOD (r 31) 16 = 0) /\ a + k <= WORD /\ (!j. j < k ==> R (a + j));
+
+define aldv kd k v = if kd = 2 then asx (8 * k) v else if kd = 3 then MOD (asx (8 * k) v) 4294967296 else v;
+
+define aaddr (r:num -> num) n am off = if am = 2 then r n else WADD (r n) off;
+
+define awb (r:num -> num) n am off = if am = 0 then r else UPDATE r n (WADD (r n) off);
+
+define amem k kd t n a (r:num -> num) (s:num -> num) R W z c p (h:num -> num) =
+  if kd = 0 then
+    (if aok W r n a k then Mach s z c (WADD p 4) (store k h a (aget 1 r t)) else Mach r z c p h)
+  else if aok R r n a k then Mach (aput 1 s t (aldv kd k (load k h a))) z c (WADD p 4) h
+  else Mach r z c p h;
+
+define apair k kd l t u n a (r:num -> num) (s:num -> num) R W z c p (h:num -> num) =
+  if l = 0 then
+    (if aok W r n a (2 * k)
+     then Mach s z c (WADD p 4) (store k (store k h a (aget 1 r t)) (a + k) (aget 1 r u))
+     else Mach r z c p h)
+  else if aok R r n a (2 * k)
+  then Mach (aput 1 (aput 1 s t (aldv kd k (load k h a))) u (aldv kd k (load k h (a + k)))) z c (WADD p 4) h
+  else Mach r z c p h;
+
+primrec ago:
+  (!sf opc d hw v R W (r:num -> num) z c p (h:num -> num). ago (Movw sf opc d hw v) R W r z c p h =
+    Mach (aput sf r d (if opc = 0 then anot sf (v * pow2 (16 * hw)) else if opc = 2 then v * pow2 (16 * hw)
+      else ains (aget sf r d) (16 * hw) 16 v)) z c (WADD p 4) h) /\
+  (!sf op s d n v R W (r:num -> num) z c p (h:num -> num). ago (AddI sf op s d n v) R W r z c p h =
+    aadd sf op s T d (agetsp sf r n) v (op = 1) r z c p h) /\
+  (!sf opc d n nb ir is R W (r:num -> num) z c p (h:num -> num). ago (LogI sf opc d n nb ir is) R W r z c p h =
+    alogic sf opc T d (aget sf r n) (amask sf nb ir is) r z c p h) /\
+  (!sf opc d n ir is R W (r:num -> num) z c p (h:num -> num). ago (Bfm sf opc d n ir is) R W r z c p h =
+    Mach (aput sf r d (abfm sf opc ir is (aget sf r d) (aget sf r n))) z c (WADD p 4) h) /\
+  (!sf d n m a R W (r:num -> num) z c p (h:num -> num). ago (Extr sf d n m a) R W r z c p h =
+    Mach (aput sf r d (aextr sf (aget sf r n) (aget sf r m) a)) z c (WADD p 4) h) /\
+  (!op d off R W (r:num -> num) z c p (h:num -> num). ago (Pcrel op d off) R W r z c p h =
+    Mach (aput 1 r d (if op = 0 then WADD p off else WADD (DIFF p (MOD p 4096)) off)) z c (WADD p 4) h) /\
+  (!sf opc ng t d n m a R W (r:num -> num) z c p (h:num -> num). ago (LogR sf opc ng t d n m a) R W r z c p h =
+    alogic sf opc F d (aget sf r n)
+      (if ng = 0 then ashift sf t (aget sf r m) a else anot sf (ashift sf t (aget sf r m) a)) r z c p h) /\
+  (!sf op s t d n m a R W (r:num -> num) z c p (h:num -> num). ago (AddR sf op s t d n m a) R W r z c p h =
+    aadd sf op s F d (aget sf r n) (ashift sf t (aget sf r m) a) (op = 1) r z c p h) /\
+  (!sf op s d n m opt a R W (r:num -> num) z c p (h:num -> num). ago (AddX sf op s d n m opt a) R W r z c p h =
+    aadd sf op s T d (agetsp sf r n) (MOD (aext opt (aget 1 r m) * pow2 a) (alim sf)) (op = 1) r z c p h) /\
+  (!sf op s d n m R W (r:num -> num) z c p (h:num -> num). ago (Adc sf op s d n m) R W r z c p h =
+    aadd sf op s F d (aget sf r n) (aget sf r m) c r z c p h) /\
+  (!sf op im n v cnd f R W (r:num -> num) z c p (h:num -> num). ago (Ccmp sf op im n v cnd f) R W r z c p h =
+    if aholds cnd z c
+    then Mach r (MOD (asum sf op (aget sf r n) (if im = 1 then v else aget sf r v) (op = 1)) (alim sf) = 0)
+      (alim sf <= asum sf op (aget sf r n) (if im = 1 then v else aget sf r v) (op = 1)) (WADD p 4) h
+    else Mach r (afield f 2 1 = 1) (afield f 1 1 = 1) (WADD p 4) h) /\
+  (!sf op o2 d n m cnd R W (r:num -> num) z c p (h:num -> num). ago (Csel sf op o2 d n m cnd) R W r z c p h =
+    Mach (aput sf r d (if aholds cnd z c then aget sf r n else acs sf op o2 (aget sf r m))) z c (WADD p 4) h) /\
+  (!sf opc d n R W (r:num -> num) z c p (h:num -> num). ago (Dp1 sf opc d n) R W r z c p h =
+    Mach (aput sf r d (aone sf opc (aget sf r n))) z c (WADD p 4) h) /\
+  (!sf opc d n m R W (r:num -> num) z c p (h:num -> num). ago (Dp2 sf opc d n m) R W r z c p h =
+    Mach (aput sf r d (atwo sf opc (aget sf r n) (aget sf r m))) z c (WADD p 4) h) /\
+  (!sf op o0 d n m a R W (r:num -> num) z c p (h:num -> num). ago (Dp3 sf op o0 d n m a) R W r z c p h =
+    Mach (aput sf r d (adp3 sf op o0 (aget sf r a) (aget sf r n) (aget sf r m))) z c (WADD p 4) h) /\
+  (!cnd off R W (r:num -> num) z c p (h:num -> num). ago (Bcond cnd off) R W r z c p h =
+    Mach r z c (if aholds cnd z c then WADD p off else WADD p 4) h) /\
+  (!off R W (r:num -> num) z c p (h:num -> num). ago (Bl off) R W r z c p h =
+    Mach (UPDATE r 30 (WADD p 4)) z c (WADD p off) h) /\
+  (!op n R W (r:num -> num) z c p (h:num -> num). ago (Breg op n) R W r z c p h =
+    Mach (if op = 1 then UPDATE r 30 (WADD p 4) else r) z c (aget 1 r n) h) /\
+  (!sf op t off R W (r:num -> num) z c p (h:num -> num). ago (Cbr sf op t off) R W r z c p h =
+    Mach r z c (if (aget sf r t = 0) = (op = 0) then WADD p off else WADD p 4) h) /\
+  (!op t b off R W (r:num -> num) z c p (h:num -> num). ago (Tbr op t b off) R W r z c p h =
+    Mach r z c (if (afield (aget 1 r t) b 1 = 0) = (op = 0) then WADD p off else WADD p 4) h) /\
+  (!sz kd t n am off R W (r:num -> num) z c p (h:num -> num). ago (Ldst sz kd t n am off) R W r z c p h =
+    amem (pow2 sz) kd t n (aaddr r n am off) r (awb r n am off) R W z c p h) /\
+  (!sz kd t n m opt sh R W (r:num -> num) z c p (h:num -> num). ago (Ldsr sz kd t n m opt sh) R W r z c p h =
+    amem (pow2 sz) kd t n (WADD (r n) (MOD (aext opt (aget 1 r m) * pow2 (sh * sz)) WORD)) r r R W z c p h) /\
+  (!sz kd t off R W (r:num -> num) z c p (h:num -> num). ago (Ldlit sz kd t off) R W r z c p h =
+    amem (pow2 sz) kd t 0 (WADD p off) r r R W z c p h) /\
+  (!opc l t u n am off R W (r:num -> num) z c p (h:num -> num). ago (Ldp opc l t u n am off) R W r z c p h =
+    apair (if opc = 2 then 8 else 4) (if opc = 1 then 2 else 1) l t u n (aaddr r n am off) r (awb r n am off) R W z c p h);
 
 primrec go:
   (!d n R W (r:num -> num) z c p (h:num -> num). go (Movz d n) R W r z c p h = 
@@ -190,7 +422,8 @@ primrec go:
     then Mach r z c (WADD p 4) (store 8 h (r n + 8 * r m) (r t))
     else Mach r z c p h) /\
   (!off R W r z c p h. go (Bhs off) R W r z c p h =
-    Mach r z c (if c then WADD p off else WADD p 4) h);
+    Mach r z c (if c then WADD p off else WADD p 4) h) /\
+  (!x R W (r:num -> num) z c p (h:num -> num). go (Ext x) R W r z c p h = ago x R W r z c p h);
 
 primrec step:
   (!r z c p h (f:num -> instr) R W. step (Mach r z c p h) f R W = go (f p) R W r z c p h);

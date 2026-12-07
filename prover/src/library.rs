@@ -176,7 +176,7 @@ pub fn load(s: &mut Script, text: &str) -> Res<()> {
             "l" => nodes.push(Node::Abs(words[1].into(), ty(&types, 2)?, num(3)?)),
             "define" => {
                 if const_type(words[1]).is_none() {
-                    define(words[1], &build(&nodes, num(2)?, &mut vec![], &mut memo)?)?;
+                    crate::replay::remember(&define(words[1], &build(&nodes, num(2)?, &mut vec![], &mut memo)?)?);
                 }
             }
             "deftype" => {

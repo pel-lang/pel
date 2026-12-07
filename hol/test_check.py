@@ -3,25 +3,70 @@ import random
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
-def check(*texts):
+def checker():
+    if os.environ.get("PEL_CHECKER"):
+        return [os.environ["PEL_CHECKER"]]
+    return [sys.executable, "-I", os.path.join(HERE, "check.py")]
+
+
+def run(paths, graph, deps=None):
+    if not graph:
+        r = subprocess.run(checker() + paths, capture_output=True, text=True)
+        return r.returncode, r.stdout + r.stderr
+    with tempfile.NamedTemporaryFile("w", suffix=".list", delete=False) as f:
+        for i, p in enumerate(paths):
+            used = paths[:i] if deps is None else [paths[j] for j in deps[i]]
+            f.write(" ".join([p] + used) + "\n")
+    try:
+        r = subprocess.run(checker() + ["--graph", f.name], capture_output=True, text=True)
+        return r.returncode, r.stdout + r.stderr
+    finally:
+        os.unlink(f.name)
+
+
+def check(*texts, graph=False, deps=None):
     paths = []
     try:
         for text in texts:
             with tempfile.NamedTemporaryFile("w", suffix=".holproof", delete=False) as f:
                 f.write(text)
             paths.append(f.name)
-        command = [sys.executable, "-I", os.path.join(HERE, "check.py"), *paths]
-        if os.environ.get("PEL_CHECKER"):
-            command = [os.environ["PEL_CHECKER"], *paths]
-        r = subprocess.run(command, capture_output=True, text=True)
-        return r.returncode, r.stdout + r.stderr
+        return run(paths, graph, deps)
     finally:
         for path in paths:
             os.unlink(path)
+
+
+def changing(first, second, graph=False):
+    folder = tempfile.mkdtemp()
+    fifo = os.path.join(folder, "t.holproof")
+    os.mkfifo(fifo)
+
+    def serve():
+        for text in (first, second):
+            try:
+                with open(fifo, "w") as f:
+                    f.write(text)
+            except BrokenPipeError:
+                pass
+            time.sleep(0.5)
+
+    writer = threading.Thread(target=serve, daemon=True)
+    writer.start()
+    try:
+        return run([fifo], graph)
+    finally:
+        while writer.is_alive():
+            os.close(os.open(fifo, os.O_RDONLY | os.O_NONBLOCK))
+            writer.join(0.1)
+        os.unlink(fifo)
+        os.rmdir(folder)
 
 
 HEAD = "pel-hol-3\nta bool\n"
@@ -166,16 +211,117 @@ MODULES = {
 }
 
 
+SEALS = "v p 0\nREFL 0\nseal 1 0\nbegin\nta bool\n"
+
+STREAM = {
+    "seal id used again after its last use": (HEAD + SEALS + "v p 0\nSEALED 1\nREFL 0\nseal 1 1\n", "already sealed"),
+    "seal id used again before its last use": (HEAD + SEALS + "v p 0\nREFL 0\nseal 1 0\nbegin\nSEALED 1\n", "already sealed"),
+    "last line cut": (FACT + "theorem a 0 4", "the last line has no newline"),
+    "last line cut in a number": (FACT + "theorem a 0 4\nbegin\nta bo", "the last line has no newline"),
+    "file cut inside a block": (FACT + "theorem a 0 4\nbegin\nta bool\nv p 0\n", "ends inside a block"),
+    "sealed theorem with another statement": (
+        HEAD + SEALS + "ta fun 0 0\nta fun 0 1\nv q 0\nc = 2\na 1 0\na 2 0\nSEALED 1\ntheorem bad 0 2\n",
+        "the statement differs",
+    ),
+    "sealed theorem from a dropped block": (HEAD + SEALS + "SEALED 2\n", "unknown sealed theorem"),
+}
+
+CHANGED = {
+    "a use after the last use the first pass saw": (
+        HEAD + SEALS + "SEALED 1\nseal 2 0\nbegin\nta bool\nv p 0\nREFL 0\nseal 3 0\n",
+        HEAD + SEALS + "SEALED 1\nseal 2 0\nbegin\nta bool\nv p 0\nSEALED 1\nseal 3 0\n",
+        "used after the last use the first pass saw",
+    ),
+    "a file that changes between the two passes": (
+        HEAD + SEALS + "SEALED 1\nseal 2 0\n",
+        HEAD + SEALS + "SEALED 1\nseal 3 0\n",
+        "the file changed while it was read",
+    ),
+}
+
+GRAPH = {
+    "lemma of a file that is not a dependency": (
+        [FACT + "lemma a 0 4\n", FACT + "lemma b 0 4\n", HEAD + "NAMED a\n"],
+        [[], [], [1]],
+        "not proved in an earlier file",
+    ),
+    "the same constant in two dependencies": (
+        [FACT + "define c 1\n", FACT + "define c 1\n", HEAD + "REFL 0\n"],
+        [[], [], [0, 1]],
+        "c is defined in two files",
+    ),
+    "the same lemma in two dependencies": (
+        [FACT + "lemma a 0 4\n", FACT + "lemma a 0 4\n", HEAD],
+        [[], [], [0, 1]],
+        "a is proved in two files",
+    ),
+    "a file that uses itself": ([HEAD], [[0]], "use each other"),
+    "a file after a rejected dependency": (
+        [HEAD + "AXIOM false\n", FACT + "lemma a 0 4\n"],
+        [[], [0]],
+        "which was rejected",
+    ),
+}
+
+BIG = (
+    "ta bool\nta ind\nta fun 1 0\nta fun 1 2\nta fun 2 1\n"
+    + "b 0 1\nc = 3\na 1 0\na 2 0\nl 2 3\nc @ 4\na 5 4\ndefine k 6\nc k 1\ndefine f 7\n"
+    + "a 2 7\nl 2 8\na 5 9\ndefine h 10\n"
+    + "begin\nta bool\nta ind\nc f 1\nc k 1\nDEF f\nCOMPUTE 0 0 1 0 1 1\nseal 1 1\n"
+)
+
+
+def big(blocks, result):
+    parts = ["pel-hol-3\n", BIG]
+    for j in range(2, blocks + 2):
+        parts.append(f"begin\nta bool\nv p 0\nREFL 0\n" + (f"SEALED {j - 1}\n" if j > 2 else "") + f"seal {j} 0\n")
+    parts.append(f"begin\nta bool\nta ind\nta fun 1 0\nta fun 1 2\nc f 1\nc {result} 1\nc = 3\na 2 0\na 3 1\nSEALED 1\ntheorem t 0 4\n")
+    return "".join(parts)
+
+
+def expect(code, out, why, name):
+    assert code == 1 and why in out, f"{name}: {code} {out[-2000:]}"
+
+
 def attacks():
-    for name, (text, why) in ATTACKS.items():
-        code, out = check(text)
-        assert code == 1 and why in out, f"{name}: {code} {out}"
-    for name, (texts, why) in MODULES.items():
-        code, out = check(*texts)
-        assert code == 1 and why in out, f"{name}: {code} {out}"
-    code, out = check(FACT + "lemma a 0 4\n", FACT + "NAMED a\ntheorem good 1 4\n")
-    assert code == 1 and "fake" not in out and "T is not the standard definition" in out, out
-    print(f"{len(ATTACKS) + len(MODULES)} attacks rejected")
+    count = 0
+    for graph in (False, True):
+        for name, (text, why) in {**ATTACKS, **STREAM}.items():
+            code, out = check(text, graph=graph)
+            if graph and why == "proves nothing":
+                why = "ends inside a block"
+            expect(code, out, why, name)
+            count += 1
+        for name, (texts, why) in MODULES.items():
+            if graph:
+                ends = [t.rstrip("\n").split("\n")[-1].split(" ")[0] for t in texts]
+                texts = [t if e in ("seal", "define", "lemma", "theorem") or i == len(texts) - 1 else t + "seal 99 0\n" for i, (t, e) in enumerate(zip(texts, ends))]
+            code, out = check(*texts, graph=graph)
+            expect(code, out, why, name)
+            count += 1
+        for name, (first, second, why) in CHANGED.items():
+            code, out = changing(first, second, graph=graph)
+            expect(code, out, why, name)
+            count += 1
+        code, out = check(FACT + "lemma a 0 4\n", FACT + "NAMED a\ntheorem good 1 4\n", graph=graph)
+        if graph:
+            assert code == 0 and " good: ((\\x0. x0) = (\\x0. x0))" in out, out
+        else:
+            assert code == 1 and "fake" not in out and "T is not the standard definition" in out, out
+    for name, (texts, deps, why) in GRAPH.items():
+        code, out = check(*texts, graph=True, deps=deps)
+        expect(code, out, why, name)
+        count += 1
+    code, out = check(FACT + "lemma a 0 4\n", FACT + "lemma b 0 4\n", HEAD + "NAMED b\n", graph=True, deps=[[], [], [1]])
+    assert code == 1 and "ends inside a block" in out and "not proved" not in out, out
+    code, out = check(big(50000, "k"), graph=True)
+    kept = int(out.split(" sealed kept at most")[0].split(" ")[-1])
+    assert code == 0 and kept <= 3 and " t: (f = k)" in out, out
+    forged = big(50000, "h")
+    code, out = check(forged)
+    expect(code, out, f"line {forged.count(chr(10))}: theorem: the statement differs", "forged compute result")
+    count += 1
+    print(f"{count} attacks rejected")
 
 
 def mutations(path, count):

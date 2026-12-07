@@ -1,0 +1,167 @@
+import argparse
+import os
+import re
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def deps_of(path):
+    stem = path[: -len(".holproof")]
+    uses = stem + ".uses"
+    folder, base = os.path.split(stem)
+    if not os.path.exists(uses) and "." in base:
+        uses = os.path.join(folder, base.split(".")[0] + "_body.uses")
+    if not os.path.exists(uses):
+        return []
+    out = []
+    for word in open(uses).read().split():
+        if word == "--use":
+            continue
+        if not word.endswith(".lib"):
+            raise SystemExit(f"checkall: {uses}: {word} is not a library")
+        out.append(os.path.abspath(word[:-4] + ".holproof"))
+    return out
+
+
+def facts(path):
+    lib = path[: -len(".holproof")] + ".lib"
+    if not os.path.exists(lib):
+        return None
+    names = set()
+    with open(lib, "rb") as f:
+        for line in f:
+            if line.startswith(b"fact "):
+                names.add(line.split()[1].decode())
+    return names
+
+
+def groups_of(targets, closure, size, jobs):
+    groups = [{"targets": [], "files": set(), "cost": 0} for _ in range(jobs)]
+    for t in sorted(targets, key=lambda p: -size[p]):
+        need = closure[t] | {t}
+        best = min(groups, key=lambda g: (g["cost"] + sum(size[f] for f in need - g["files"]), sum(size[f] for f in need - g["files"])))
+        best["files"] |= need
+        best["cost"] = sum(size[f] for f in best["files"])
+        best["targets"].append(t)
+    return [g for g in groups if g["targets"]]
+
+
+def launch(name, command, group, deps, log):
+    listing = os.path.join(log, f"{name}.list")
+    with open(listing, "w") as f:
+        for p in sorted(group["files"]):
+            f.write(" ".join([p] + deps[p]) + "\n")
+    out = open(os.path.join(log, f"{name}.log"), "w")
+    guard = [sys.executable, "-I", os.path.join(HERE, "guard.py")]
+    return subprocess.Popen(guard + command + ["--graph", listing], stdout=out, stderr=subprocess.STDOUT)
+
+
+FILE = re.compile(r"^file (\S+): (\d+) steps, .*?, (\d+) bytes, (\d+) sealed kept at most")
+
+
+def collect(path):
+    done, names, rejected, peak = {}, {}, [], 0
+    with open(path) as f:
+        for line in f:
+            m = FILE.match(line)
+            if m:
+                done[m.group(1)] = (int(m.group(2)), int(m.group(3)))
+            elif line.startswith("names "):
+                head, _, rest = line.partition(": ")
+                names[head[len("names ") :]] = set(rest.split())
+            elif line.startswith("rejected: ") or line.startswith("guard: stopped") or line.startswith("skipped "):
+                rejected.append(line.strip())
+            elif line.startswith("guard: peak "):
+                peak = int(line.split()[2])
+    return done, names, rejected, peak
+
+
+def run(label, command, targets, closure, deps, size, jobs, log):
+    start = time.time()
+    groups = groups_of(targets, closure, size, jobs)
+    procs = [launch(f"{label}{i}", command, g, deps, log) for i, g in enumerate(groups)]
+    codes = [p.wait() for p in procs]
+    done, names, problems, peak, work = {}, {}, [], 0, 0
+    for i, code in enumerate(codes):
+        got, seen, rejected, top = collect(os.path.join(log, f"{label}{i}.log"))
+        peak = max(peak, top)
+        work += sum(v[1] for v in got.values())
+        problems += [f"{label}: {r}" for r in rejected]
+        if code != 0 and not rejected:
+            problems.append(f"{label}: exit {code} (log {log}/{label}{i}.log)")
+        done.update(got)
+        names.update(seen)
+    for p, got in names.items():
+        wanted = facts(p)
+        missing = sorted(wanted - got) if wanted is not None else []
+        if missing:
+            problems.append(f"{label}: {p}: the library has facts the trace does not prove: {' '.join(missing[:5])}")
+            done.pop(p, None)
+    print(f"checkall: {label}: {len(groups)} processes, {time.time() - start:.1f} s, peak {peak} MB, {work} bytes read in all")
+    return done, problems
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("dirs", nargs="+")
+    ap.add_argument("--go", required=True)
+    ap.add_argument("--py", default="")
+    ap.add_argument("--jobs", type=int, default=4)
+    ap.add_argument("--since")
+    ap.add_argument("--log", default="build/checkall")
+    a = ap.parse_args()
+    os.makedirs(a.log, exist_ok=True)
+    since = os.path.getmtime(a.since) if a.since else 0
+    found = []
+    for d in a.dirs:
+        for root, _, files in os.walk(d):
+            found += [os.path.abspath(os.path.join(root, f)) for f in files if f.endswith(".holproof")]
+    targets = sorted(p for p in found if os.path.getmtime(p) >= since)
+    old = len(found) - len(targets)
+    deps, todo = {}, list(targets)
+    while todo:
+        p = todo.pop()
+        if p not in deps:
+            deps[p] = deps_of(p)
+            todo += deps[p]
+    missing = sorted(p for p in deps if not os.path.exists(p))
+    for p in missing:
+        users = [q for q in deps if p in deps[q]]
+        print(f"checkall: {users[0]} uses a library without a proof file: {p}")
+    closure = {}
+
+    def close(p):
+        if p not in closure:
+            closure[p] = set()
+            for d in deps[p]:
+                closure[p] |= {d} | close(d)
+        return closure[p]
+
+    good = [p for p in targets if not (close(p) | {p}) & set(missing)]
+    size = {p: os.path.getsize(p) for p in deps if os.path.exists(p)}
+    command = [os.path.abspath(a.go)]
+    done, problems = run("go", command, good, closure, deps, size, a.jobs, a.log)
+    picks = [s for s in a.py.split(",") if s]
+    pytargets = [p for p in good if "all" in picks or any(p.endswith(f"/{s}.holproof") or f"/{s}/" in p for s in picks)]
+    pydone, pywanted = {}, set()
+    if pytargets:
+        pywanted = set().union(*[closure[p] | {p} for p in pytargets])
+        pydone, more = run("py", [sys.executable, "-I", os.path.join(HERE, "check.py")], pytargets, closure, deps, size, a.jobs, a.log)
+        problems += more
+    unchecked = sorted((set(deps) - set(done)) | (pywanted - set(pydone)))
+    for p in problems:
+        print(f"checkall: {p}")
+    for p in unchecked:
+        print(f"checkall: unchecked: {p}")
+    if old:
+        print(f"checkall: {old} older traces in {' '.join(a.dirs)} are not from this run and were not swept")
+    go_steps, go_bytes = sum(v[0] for v in done.values()), sum(v[1] for v in done.values())
+    py_steps, py_bytes = sum(v[0] for v in pydone.values()), sum(v[1] for v in pydone.values())
+    print(f"checked: {len(done)} traces, {go_steps} inferences, {go_bytes} bytes by check.go; {len(pydone)} traces, {py_steps} inferences, {py_bytes} bytes by check.py; unchecked: {len(unchecked)}")
+    sys.exit(1 if problems or unchecked or missing else 0)
+
+
+main()

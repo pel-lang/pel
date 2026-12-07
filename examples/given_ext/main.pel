@@ -1,0 +1,8 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires out.len() >= 1
+    ensures r == 1, out[0] == 45
+{
+    let x = madd(6, 7, 3);
+    out[0] = (x % 256) as u8;
+    return 1;
+}

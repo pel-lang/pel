@@ -32,7 +32,8 @@ primrec tame:
   (!d i. tame (Spadd d i) <=> T) /\
   (!t n m. tame (Ldrq t n m) <=> T) /\
   (!t n m. tame (Strq t n m) <=> T) /\
-  (!n. tame (Bhs n) <=> T);
+  (!n. tame (Bhs n) <=> T) /\
+  (!x. tame (Ext x) <=> T);
 
 theorem tame_reg: !n i. tame i ==> tame (reg n i)
 proof intro; unfold [reg_def]; cases "n = 31" >> simp qed
@@ -209,6 +210,106 @@ proof
     { unfold [lanes_def, slice_def]; apply b } }
 qed
 
+theorem alim_mod: !v sf. MOD v (alim sf) < WORD
+proof
+  intro
+  have pos "0 < alim sf" { unfold [alim_def]; cases "sf = 0" >> simp >> arith [WORD_def] }
+  have le "alim sf <= WORD" { unfold [alim_def]; cases "sf = 0" >> simp >> arith [WORD_def] }
+  note d div_mod "v" "alim sf"
+  arith
+qed
+
+theorem fine_aput: !sf r h d v. fine r h ==> fine (aput sf r d v) h
+proof
+  intro; unfold [aput_def]; cases "d = 31"
+  { simp; assumption }
+  { simp; apply fine_update { assumption } { apply alim_mod } }
+qed
+
+theorem fine_aputsp: !sf r h d v. fine r h ==> fine (aputsp sf r d v) h
+proof intro; unfold [aputsp_def]; apply fine_update { assumption } { apply alim_mod } qed
+
+theorem fine_link: !r h p. fine r h ==> fine (UPDATE r 30 (WADD p 4)) h
+proof intro; unfold [WADD_def]; apply fine_update { assumption } { apply mod_less } qed
+
+theorem fine_awb: !r h n am off. fine r h ==> fine (awb r n am off) h
+proof
+  intro; unfold [awb_def]; cases "am = 0"
+  { simp; assumption }
+  { simp; unfold [WADD_def]; apply fine_update { assumption } { apply mod_less } }
+qed
+
+theorem aadd_fine: !sf op s sp d x y ci r z c p h. fine r h ==> fines (aadd sf op s sp d x y ci r z c p h)
+proof
+  intro; unfold [aadd_def]; cases "s = 0"
+  { simp; cases "sp:bool"
+    { simp; apply fine_aputsp; assumption }
+    { simp; apply fine_aput; assumption } }
+  { simp; apply fine_aput; assumption }
+qed
+
+theorem alogic_fine: !sf opc sp d x y r z c p h. fine r h ==> fines (alogic sf opc sp d x y r z c p h)
+proof
+  intro; unfold [alogic_def]; cases "opc = 3"
+  { simp; apply fine_aput; assumption }
+  { simp; cases "sp:bool"
+    { simp; apply fine_aputsp; assumption }
+    { simp; apply fine_aput; assumption } }
+qed
+
+theorem amem_fine: !k kd t n a r s R W z c p h. fine r h /\ fine s h ==> fines (amem k kd t n a r s R W z c p h)
+proof
+  intro; unfold [amem_def]; cases "kd = 0"
+  { simp; cases "aok W r n a k"
+    { simp; apply fine_store; assumption }
+    { simp; assumption } }
+  { simp; cases "aok R r n a k"
+    { simp; apply fine_aput; assumption }
+    { simp; assumption } }
+qed
+
+theorem apair_fine: !k kd l t u n a r s R W z c p h. fine r h /\ fine s h ==> fines (apair k kd l t u n a r s R W z c p h)
+proof
+  intro; unfold [apair_def]; cases "l = 0"
+  { simp; cases "aok W r n a (2 * k)"
+    { simp; apply fine_store; apply fine_store; assumption }
+    { simp; assumption } }
+  { simp; cases "aok R r n a (2 * k)"
+    { simp; apply fine_aput; apply fine_aput; assumption }
+    { simp; assumption } }
+qed
+
+theorem ago_fine: !x R W r z c p h. fine r h ==> fines (ago x R W r z c p h)
+proof
+  apply ainstr_induct
+  { intro; unfold [ago_def, fines_def]; apply fine_aput; assumption }
+  { intro; unfold [ago_def]; apply aadd_fine; assumption }
+  { intro; unfold [ago_def]; apply alogic_fine; assumption }
+  { intro; unfold [ago_def, fines_def]; apply fine_aput; assumption }
+  { intro; unfold [ago_def, fines_def]; apply fine_aput; assumption }
+  { intro; unfold [ago_def, fines_def]; apply fine_aput; assumption }
+  { intro; unfold [ago_def]; apply alogic_fine; assumption }
+  { intro; unfold [ago_def]; apply aadd_fine; assumption }
+  { intro; unfold [ago_def]; apply aadd_fine; assumption }
+  { intro; unfold [ago_def]; apply aadd_fine; assumption }
+  { intro; unfold [ago_def]; cases "aholds x5 z c" >> simp >> unfold [fines_def] >> assumption }
+  { intro; unfold [ago_def, fines_def]; apply fine_aput; assumption }
+  { intro; unfold [ago_def, fines_def]; apply fine_aput; assumption }
+  { intro; unfold [ago_def, fines_def]; apply fine_aput; assumption }
+  { intro; unfold [ago_def, fines_def]; apply fine_aput; assumption }
+  { intro; unfold [ago_def, fines_def]; assumption }
+  { intro; unfold [ago_def, fines_def]; apply fine_link; assumption }
+  { intro; unfold [ago_def, fines_def]; cases "x0 = 1"
+    { simp; apply fine_link; assumption }
+    { simp; assumption } }
+  { intro; unfold [ago_def, fines_def]; assumption }
+  { intro; unfold [ago_def, fines_def]; assumption }
+  { intro; unfold [ago_def]; apply amem_fine { assumption } { apply fine_awb; assumption } }
+  { intro; unfold [ago_def]; apply amem_fine >> assumption }
+  { intro; unfold [ago_def]; apply amem_fine >> assumption }
+  { intro; unfold [ago_def]; apply apair_fine { assumption } { apply fine_awb; assumption } }
+qed
+
 theorem go_fine: !i R W r z c p h. tame i /\ fine r h ==> fines (go i R W r z c p h)
 proof
   have w1 "1 < WORD" { arith [WORD_def] }
@@ -277,7 +378,7 @@ proof
     cases "r x1 + 8 * r x2 + 8 < WORD /\ (!j. j < 8 ==> (W:num -> bool) (r x1 + 8 * r x2 + j))"
     { simp; apply fine_store; assumption }
     { simp } }
-  { intro; unfold [go_def, fines_def]; assumption }
+  { intro; unfold [go_def, fines_def]; assumption }  { intro; unfold [go_def]; apply ago_fine; assumption }
 qed
 
 theorem reaches_fine: !f R W s t. reaches f R W s t ==> (!p. tame (f p)) /\ fines s ==> fines t

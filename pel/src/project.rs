@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const MODEL: [(&str, &str); 30] = [
+const MODEL: [(&str, &str); 31] = [
     ("bool", include_str!("../../prover/theories/bool.thy")),
     ("num", include_str!("../../prover/theories/num.thy")),
     ("tree", include_str!("../../prover/theories/tree.thy")),
@@ -32,6 +32,7 @@ const MODEL: [(&str, &str); 30] = [
     ("conv", include_str!("../../prover/theories/conv.thy")),
     ("meets2", include_str!("../../prover/theories/meets2.thy")),
     ("logic", include_str!("../../prover/theories/logic.thy")),
+    ("reflect", include_str!("../../prover/theories/reflect.thy")),
     ("links", include_str!("../../prover/theories/links.thy")),
     ("grow", include_str!("../../prover/theories/grow.thy")),
     ("events", include_str!("../../prover/theories/events.thy")),
@@ -391,7 +392,7 @@ const MACHINE: [&str; 17] = [
     "base", "arm", "machine", "decoding", "link", "modular", "calls", "program", "sep", "layout", "trace", "count", "ends", "conv", "meets2", "grow", "events",
 ];
 
-const COMPILER: [&str; 6] = ["function", "image", "direct", "links", "logic", "evtrace"];
+const COMPILER: [&str; 7] = ["function", "image", "direct", "links", "logic", "reflect", "evtrace"];
 
 fn names() -> Vec<&'static str> {
     MACHINE.iter().chain(COMPILER.iter()).copied().collect()
@@ -1280,12 +1281,28 @@ fn make(dir: &str) -> Res<()> {
         if let Some(n) = f.stack {
             extra.push(("stack".to_string(), format!("stack {n}")));
         }
+        if let Some(c) = crate::freedom::clause(f) {
+            extra.push(("free".to_string(), c));
+        }
         roots.push((order.iter().position(|n| *n == u.name).map(|p| (u.name != "main", !u.trusted, p)), crate::approve::Root { name: u.name.clone(), kind, scope, extra }));
     }
     roots.sort_by_key(|(k, _)| *k);
     let roots: Vec<crate::approve::Root> = roots.into_iter().map(|(_, r)| r).collect();
-    let now = crate::approve::entries(&texts, &roots);
+    let mut now = crate::approve::entries(&texts, &roots);
     if approving.is_some() {
+        let old = crate::approve::pinned(root)?.unwrap_or_default();
+        for (u, t) in units.iter().zip(&face_texts) {
+            match crate::freedom::saved(&out, &u.name, t) {
+                Some(facts) => now.extend(facts.iter().map(|(k, t)| crate::approve::fact(k, t))),
+                None => {
+                    let kept: Vec<_> = old.iter().filter(|o| o.0.starts_with(&format!("{}.", u.name))).filter_map(|o| o.2.as_ref().map(|t| crate::approve::fact(&o.0, t))).collect();
+                    if kept.is_empty() {
+                        println!("note: no facts of {} from a build of this contract; build, then approve again to pin them", u.name);
+                    }
+                    now.extend(kept);
+                }
+            }
+        }
         return crate::approve::write(root, &now, all);
     }
     if GOAL.lock().map_err(|e| e.to_string())?.is_none() {
@@ -1448,6 +1465,9 @@ fn make(dir: &str) -> Res<()> {
             deps2.extend(lab.libs(&["sep", "layout", "count", "ends", "conv", "meets2", "links"]));
             if crate::sepgen::chosen() {
                 deps2.extend(lab.libs(&["logic"]));
+                if crate::reflectgen::on() {
+                    deps2.extend(lab.libs(&["reflect"]));
+                }
             }
         }
         let _ = crate::lower::take_names();
@@ -1501,6 +1521,7 @@ fn make(dir: &str) -> Res<()> {
             *GOAL.lock().map_err(|e| e.to_string())? = None;
             return goal(dir, &out, u, &vocab_items, thm.as_deref());
         }
+        let mut alt: Option<String> = None;
         let text = if let (Some(file), true) = (&u.given, ev.contains(&u.name)) {
             let here = Path::new(&u.file).parent().unwrap_or(Path::new("."));
             let path = here.join(file);
@@ -1744,8 +1765,23 @@ fn make(dir: &str) -> Res<()> {
             }
             match crate::sepgen::chosen() {
                 true => {
-                    deps2.push(out.join(format!("{}_shape.lib", u.name)));
-                    crate::sepgen::proof(&out, &u.name, &printed)
+                    let old = crate::direct::proof(&u.face, &u.items, &vocab_items, &printed);
+                    match crate::sepgen::proof(&out, &u.name, &printed) {
+                        Ok(t) => {
+                            for lib in value_libs.iter() {
+                                if !deps2.contains(lib) {
+                                    deps2.push(lib.clone());
+                                }
+                            }
+                            deps2.push(out.join(format!("{}_shape.lib", u.name)));
+                            alt = old.ok();
+                            Ok(t)
+                        }
+                        Err(e) => {
+                            println!("  {}: old path ({})", u.name, e.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim());
+                            old
+                        }
+                    }
                 }
                 false => crate::direct::proof(&u.face, &u.items, &vocab_items, &printed),
             }
@@ -1803,10 +1839,41 @@ fn make(dir: &str) -> Res<()> {
                     Some(crate::caller::Reads { own: (k, n), kids })
                 }
             };
+            let plain = reads.is_none() && !u.again && u.cycle.is_empty() && u.back.is_none() && u.given.is_none();
             crate::caller::set_reads(reads);
             let made = crate::caller::proof(&u.face, &theirs, &u.items, &vocab_items, &printed).map(|t| crate::steer::scripts(&t));
             crate::caller::set_reads(None);
-            made
+            match (made, crate::sepgen::chosen()) {
+                (Ok(t), true) => {
+                    let mut more = value_libs.clone();
+                    more.push(out.join(format!("{}_shape.lib", u.name)));
+                    more.extend(u.calls.iter().map(|c| out.join(format!("{c}_shape.lib"))));
+                    let made = match plain {
+                        true => crate::sepgen::caller(&out, &u.name, &printed, &t),
+                        false => Err("sep: loops or recursion".to_string()),
+                    };
+                    match made {
+                        Ok(text) if more.iter().all(|l| l.exists()) => {
+                            for lib in more {
+                                if !deps2.contains(&lib) {
+                                    deps2.push(lib);
+                                }
+                            }
+                            alt = Some(t);
+                            Ok(text)
+                        }
+                        Ok(_) => {
+                            println!("  {}: old path (sep: a shape library is missing)", u.name);
+                            Ok(t)
+                        }
+                        Err(e) => {
+                            println!("  {}: old path ({})", u.name, e.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim());
+                            Ok(t)
+                        }
+                    }
+                }
+                (made, _) => made,
+            }
         };
         let names = registers(f);
         let mut text = text.map_err(|e| format!("{}: {e}", u.file))?;
@@ -1818,6 +1885,10 @@ fn make(dir: &str) -> Res<()> {
             let area = areas.get(&u.name).copied().unwrap_or(0);
             let stated = crate::direct::Stated { name: &u.name, module: None, ev: ev.contains(&u.name), calls: &flags, framed, conv: None, kid_conv: None, area, by };
             text = format!("{}\n\n{}", text.trim_end(), crate::direct::accepted(&stated));
+            alt = alt.map(|a| format!("{}\n\n{}", a.trim_end(), crate::direct::accepted(&stated)));
+        }
+        if u.trusted {
+            alt = None;
         }
         let text = match u.trusted {
             true if u.again || !u.cycle.is_empty() || u.back.is_some() => {
@@ -1834,7 +1905,7 @@ fn make(dir: &str) -> Res<()> {
         std::fs::write(&thy, text).map_err(|e| e.to_string())?;
         crate::label::generated(&u.name);
         crate::label::given(root, &out, &u.name)?;
-        jobs.push((u.name.clone(), u.file.clone(), names, deps2, thy));
+        jobs.push((u.name.clone(), u.file.clone(), names, deps2, thy, alt));
     }
     if GOAL.lock().map_err(|e| e.to_string())?.take().is_some() {
         println!("wrote the accepted theorem of each function to {}", out.join("NAME.door.thy").display());
@@ -1845,13 +1916,32 @@ fn make(dir: &str) -> Res<()> {
         for chunk in jobs.chunks(4) {
             let handles: Vec<_> = chunk
                 .iter()
-                .map(|(name, _, _, deps, thy)| {
+                .map(|(name, _, _, deps, thy, alt)| {
                     let prover = &prover;
                     let label = match assumed.iter().any(|a| &a.0 == name) {
                         true => format!("the size of the code of {name} (trusted: the contract is assumed)"),
                         false => format!("{name} meets its contract"),
                     };
-                    scope.spawn(move || prover.run(&format!("{name}_body"), deps, thy, &[], &label))
+                    scope.spawn(move || {
+                        let got = match alt {
+                            Some(_) => prover.run_limited(&format!("{name}_body"), deps, thy, &[], &label, Some(120)),
+                            None => prover.run(&format!("{name}_body"), deps, thy, &[], &label),
+                        };
+                        match (got, alt) {
+                            (Err(e), Some(a)) => {
+                                println!("  {name}: old path (sep: {})", e.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim());
+                                let _ = std::fs::copy(thy, thy.with_file_name(format!("{name}_body_sep.thy")));
+                                std::fs::write(thy, a).map_err(|e| e.to_string())?;
+                                prover.run(&format!("{name}_body"), deps, thy, &[], &label)
+                            }
+                            (Ok(l), Some(_)) => {
+                                println!("  {name}: separation logic");
+                                crate::reflectgen::report(name, thy);
+                                Ok(l)
+                            }
+                            (got, None) => got,
+                        }
+                    })
                 })
                 .collect();
             for h in handles {
@@ -1860,10 +1950,10 @@ fn make(dir: &str) -> Res<()> {
         }
         out
     });
-    for ((name, file, _, _, _), got) in jobs.iter().zip(&results) {
+    for ((name, file, _, _, _, _), got) in jobs.iter().zip(&results) {
         crate::label::link(root, &out, name, file, got.is_ok())?;
     }
-    for ((name, file, names, _, _), got) in jobs.iter().zip(results) {
+    for ((name, file, names, _, _, _), got) in jobs.iter().zip(results) {
         let direct = got.is_err() && doors.get(name).is_none() && raw.get(name).is_none() && !got.as_ref().err().is_some_and(|e| e.contains("[given: "));
         let lib = got.map_err(|e| match (doors.get(name), raw.get(name), crate::label::failure(root, &out, name, file, &e)) {
             (Some(map), _, _) => blame(name, file, &e, map),
@@ -1878,6 +1968,7 @@ fn make(dir: &str) -> Res<()> {
         };
         bodies.insert(name.clone(), lib);
     }
+    freedom(root, &prover, &units, &jobs, &bodies)?;
     fn tree(name: &str, units: &[Unit], ev: &[String], framed: &[String]) -> Res<String> {
         let unit = units.iter().find(|u| u.name == name);
         let mut u = unit.map(|u| u.calls.clone()).unwrap_or_default();
@@ -1927,8 +2018,11 @@ fn make(dir: &str) -> Res<()> {
             all.push(lib);
         }
     }
-    if crate::sepgen::chosen() {
+    if crate::sepgen::chosen() && ev.is_empty() {
         all.extend(lab.libs(&["logic"]));
+        if crate::reflectgen::on() {
+            all.extend(lab.libs(&["reflect"]));
+        }
     }
     for name in &order {
         all.push(faces[name].clone());
@@ -1943,7 +2037,12 @@ fn make(dir: &str) -> Res<()> {
             }
         }
         let sep_shape = out.join(format!("{name}_shape.lib"));
-        if crate::sepgen::chosen() && sep_shape.exists() && !all.contains(&sep_shape) {
+        if crate::sepgen::chosen() && ev.is_empty() && sep_shape.exists() && !all.contains(&sep_shape) {
+            for lib in value_libs.iter() {
+                if !all.contains(lib) {
+                    all.push(lib.clone());
+                }
+            }
             all.push(sep_shape);
         }
         if let (Some(shaped), true) = (valued.get(name), units.iter().any(|u| u.name == *name && u.given.is_some())) {
@@ -2252,7 +2351,63 @@ fn logic(prover: &Prover, dir: &str, units: &[Unit], order: &[String], faces: &H
     Ok(linked)
 }
 
-fn arguments(text: &str, name: &str) -> Option<Vec<(String, String)>> {
+fn freedom(root: &Path, prover: &Prover, units: &[Unit], jobs: &[(String, String, HashMap<usize, String>, Vec<PathBuf>, PathBuf, Option<String>)], bodies: &HashMap<String, PathBuf>) -> Res<()> {
+    let mut list = vec![];
+    let mut uses: HashMap<String, Vec<PathBuf>> = HashMap::new();
+    for (name, _, _, deps, thy, _) in jobs {
+        let Some(u) = units.iter().find(|u| u.name == *name) else { continue };
+        let shaped = prover.out.join(format!("{name}_shape.lib"));
+        let mut all: Vec<PathBuf> = vec![];
+        if shaped.exists() {
+            all.extend(std::fs::read_to_string(prover.out.join(format!("{name}_shape.uses"))).unwrap_or_default().lines().filter(|l| !l.is_empty()).map(PathBuf::from));
+            all.push(shaped);
+        }
+        all.extend(deps.iter().cloned());
+        all.extend(bodies.get(name).cloned());
+        let mut deps: Vec<PathBuf> = vec![];
+        let mut seen: Vec<PathBuf> = vec![];
+        for d in all {
+            let c = std::fs::canonicalize(&d).unwrap_or(d.clone());
+            if !seen.contains(&c) {
+                seen.push(c);
+                deps.push(d);
+            }
+        }
+        uses.insert(name.clone(), deps.clone());
+        list.push(crate::freedom::Job {
+            name: name.clone(),
+            kind: match (u.trusted, u.given.is_some()) {
+                (true, _) => "trust fn",
+                (_, true) => "given fn",
+                _ => "compiled fn",
+            },
+            f: public(&u.items)[0].clone(),
+            face: read(&prover.out.join(format!("{name}_face.thy")))?,
+            shape: std::fs::read_to_string(prover.out.join(format!("{name}_shape.thy"))).unwrap_or_default(),
+            body: read(thy)?,
+            calls: u.calls.clone(),
+            looped: u.again || !u.cycle.is_empty() || u.back.is_some(),
+            deps,
+        });
+    }
+    let start = std::time::Instant::now();
+    let reports = crate::freedom::run(&prover.exe, &prover.out, &list)?;
+    print!("{}", crate::freedom::table(&reports));
+    println!("  freedom: {} function(s), {:.1} s, build/NAME.freedom.json", reports.len(), start.elapsed().as_secs_f64());
+    for n in crate::freedom::pin(root, &prover.exe, &prover.out, &reports, &uses)? {
+        println!("  {n}");
+    }
+    if crate::freedom::exact_mode(root) {
+        let missing: Vec<&String> = reports.iter().flat_map(|r| r.missing.iter()).collect();
+        if !missing.is_empty() {
+            return Err(format!("exact mode: the contracts leave these open:\n  {}", missing.iter().map(|m| m.as_str()).collect::<Vec<_>>().join("\n  ")));
+        }
+        println!("  exact mode: every result and every written byte is fixed or marked free");
+    }
+    Ok(())
+}
+
+pub(crate) fn arguments(text: &str, name: &str) -> Option<Vec<(String, String)>> {
     let line = text.lines().find(|l| l.starts_with(&format!("define {name} ")))?;
     let rest = line.strip_prefix(&format!("define {name} "))?.trim_end().strip_suffix('=')?;
     let mut out = vec![];
@@ -2460,7 +2615,7 @@ fn bound(face: &str, name: &str, e: &Expr) -> Res<String> {
     lower(e, &place)
 }
 
-fn quoted(s: &str) -> String {
+pub(crate) fn quoted(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
         match c {

@@ -155,6 +155,7 @@ impl Script {
                 }
                 self.save(&th, &gen_free(&Thm::trans(&eq, &sym(&def)?)?)?, false)
             }
+            "vectors" => crate::vectors::command(&self.ctx, p),
             "print" => {
                 let name = p.id()?;
                 p.need(";")?;
@@ -185,6 +186,7 @@ impl Script {
     pub fn define(&mut self, name: &str, t: &Term, args: usize) -> Res<()> {
         let def = define(name, t)
             .map_err(|e| format!("{e} (type {})", show_type(t.ty())))?;
+        crate::replay::remember(&def);
         let (mut th, mut vars) = (def, vec![]);
         for _ in 0..args {
             let r = rhs(&th)?;
@@ -209,6 +211,7 @@ impl Script {
         let x = fresh("x", f.ty().dest_fun().ok_or("specify")?.0)?;
         let pick = select(&x, &f.open(&x)?)?;
         let def = define(constant, &pick)?;
+        crate::replay::remember(&def);
         let got = select_rule(th)?;
         let c = def.concl().dest_eq().ok_or("specify")?.0.clone();
         let moved = ap_term(&f, &sym(&def)?)?;

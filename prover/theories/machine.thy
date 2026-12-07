@@ -43,6 +43,31 @@ define decode w =
   if DIV w 16777216 = 180 then reg (MOD w 32) (Cbz (MOD w 32) (sext 262144 18446744073707454464 (MOD (DIV w 32) 524288))) else
   if DIV w 67108864 = 5 then Branch (sext 33554432 18446744073441116160 (MOD w 67108864)) else
   if w = 3596551104 then Ret else
+  if MOD (DIV w 8388608) 64 = 37 /\ ~(MOD (DIV w 536870912) 4 = 1) /\ (DIV w 2147483648 = 1 \/ MOD (DIV w 4194304) 2 = 0) then Ext (Movw (DIV w 2147483648) (MOD (DIV w 536870912) 4) (MOD w 32) (MOD (DIV w 2097152) 4) (MOD (DIV w 32) 65536)) else
+  if MOD (DIV w 8388608) 64 = 34 then Ext (AddI (DIV w 2147483648) (MOD (DIV w 1073741824) 2) (MOD (DIV w 536870912) 2) (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 1024) 4096 * (1 + 4095 * MOD (DIV w 4194304) 2))) else
+  if MOD (DIV w 8388608) 64 = 36 /\ (DIV w 2147483648 = 1 \/ MOD (DIV w 4194304) 2 = 0) /\ ~(MOD (DIV w 1024) 64 = 63) /\ (MOD (DIV w 4194304) 2 = 1 \/ ~(MOD (DIV w 1024) 64 = 31 \/ MOD (DIV w 1024) 64 = 47 \/ MOD (DIV w 1024) 64 = 55 \/ MOD (DIV w 1024) 64 = 59 \/ MOD (DIV w 1024) 64 = 61 \/ MOD (DIV w 1024) 64 = 62)) then Ext (LogI (DIV w 2147483648) (MOD (DIV w 536870912) 4) (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 4194304) 2) (MOD (DIV w 65536) 64) (MOD (DIV w 1024) 64)) else
+  if MOD (DIV w 8388608) 64 = 38 /\ ~(MOD (DIV w 536870912) 4 = 3) /\ MOD (DIV w 4194304) 2 = DIV w 2147483648 /\ (DIV w 2147483648 = 1 \/ (MOD (DIV w 65536) 64 < 32 /\ MOD (DIV w 1024) 64 < 32)) then Ext (Bfm (DIV w 2147483648) (MOD (DIV w 536870912) 4) (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 64) (MOD (DIV w 1024) 64)) else
+  if MOD (DIV w 8388608) 64 = 39 /\ MOD (DIV w 536870912) 4 = 0 /\ MOD (DIV w 2097152) 2 = 0 /\ MOD (DIV w 4194304) 2 = DIV w 2147483648 /\ (DIV w 2147483648 = 1 \/ MOD (DIV w 1024) 64 < 32) then Ext (Extr (DIV w 2147483648) (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) (MOD (DIV w 1024) 64)) else
+  if MOD (DIV w 16777216) 32 = 16 then Ext (Pcrel (DIV w 2147483648) (MOD w 32) (if DIV w 2147483648 = 0 then (if (4 * MOD (DIV w 32) 524288 + MOD (DIV w 536870912) 4) < 1048576 then (4 * MOD (DIV w 32) 524288 + MOD (DIV w 536870912) 4) else (4 * MOD (DIV w 32) 524288 + MOD (DIV w 536870912) 4) + 18446744073707454464) else if (4 * MOD (DIV w 32) 524288 + MOD (DIV w 536870912) 4) < 1048576 then (4 * MOD (DIV w 32) 524288 + MOD (DIV w 536870912) 4) * 4096 else (4 * MOD (DIV w 32) 524288 + MOD (DIV w 536870912) 4) * 4096 + 18446744065119617024)) else
+  if MOD (DIV w 16777216) 32 = 10 /\ (DIV w 2147483648 = 1 \/ MOD (DIV w 1024) 64 < 32) then Ext (LogR (DIV w 2147483648) (MOD (DIV w 536870912) 4) (MOD (DIV w 2097152) 2) (MOD (DIV w 4194304) 4) (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) (MOD (DIV w 1024) 64)) else
+  if MOD (DIV w 16777216) 32 = 11 /\ MOD (DIV w 2097152) 2 = 0 /\ ~(MOD (DIV w 4194304) 4 = 3) /\ (DIV w 2147483648 = 1 \/ MOD (DIV w 1024) 64 < 32) then Ext (AddR (DIV w 2147483648) (MOD (DIV w 1073741824) 2) (MOD (DIV w 536870912) 2) (MOD (DIV w 4194304) 4) (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) (MOD (DIV w 1024) 64)) else
+  if MOD (DIV w 16777216) 32 = 11 /\ MOD (DIV w 2097152) 8 = 1 /\ MOD (DIV w 1024) 8 <= 4 then Ext (AddX (DIV w 2147483648) (MOD (DIV w 1073741824) 2) (MOD (DIV w 536870912) 2) (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) (MOD (DIV w 8192) 8) (MOD (DIV w 1024) 8)) else
+  if MOD (DIV w 2097152) 256 = 208 /\ MOD (DIV w 1024) 64 = 0 then Ext (Adc (DIV w 2147483648) (MOD (DIV w 1073741824) 2) (MOD (DIV w 536870912) 2) (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)) else
+  if MOD (DIV w 2097152) 512 = 466 /\ MOD (DIV w 1024) 2 = 0 /\ MOD (DIV w 16) 2 = 0 /\ (MOD (DIV w 4096) 16 = 0 \/ MOD (DIV w 4096) 16 = 1 \/ MOD (DIV w 4096) 16 = 2 \/ MOD (DIV w 4096) 16 = 3 \/ MOD (DIV w 4096) 16 = 8 \/ MOD (DIV w 4096) 16 = 9 \/ MOD (DIV w 4096) 16 = 14 \/ MOD (DIV w 4096) 16 = 15) then Ext (Ccmp (DIV w 2147483648) (MOD (DIV w 1073741824) 2) (MOD (DIV w 2048) 2) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) (MOD (DIV w 4096) 16) (MOD w 16)) else
+  if MOD (DIV w 2097152) 512 = 212 /\ MOD (DIV w 2048) 2 = 0 /\ (MOD (DIV w 4096) 16 = 0 \/ MOD (DIV w 4096) 16 = 1 \/ MOD (DIV w 4096) 16 = 2 \/ MOD (DIV w 4096) 16 = 3 \/ MOD (DIV w 4096) 16 = 8 \/ MOD (DIV w 4096) 16 = 9 \/ MOD (DIV w 4096) 16 = 14 \/ MOD (DIV w 4096) 16 = 15) then Ext (Csel (DIV w 2147483648) (MOD (DIV w 1073741824) 2) (MOD (DIV w 1024) 2) (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) (MOD (DIV w 4096) 16)) else
+  if MOD (DIV w 2097152) 1024 = 726 /\ MOD (DIV w 65536) 32 = 0 /\ MOD (DIV w 1024) 64 <= 5 /\ (DIV w 2147483648 = 1 \/ ~(MOD (DIV w 1024) 64 = 3)) then Ext (Dp1 (DIV w 2147483648) (MOD (DIV w 1024) 64) (MOD w 32) (MOD (DIV w 32) 32)) else
+  if MOD (DIV w 2097152) 1024 = 214 /\ (MOD (DIV w 1024) 64 = 2 \/ MOD (DIV w 1024) 64 = 3 \/ (8 <= MOD (DIV w 1024) 64 /\ MOD (DIV w 1024) 64 <= 11)) then Ext (Dp2 (DIV w 2147483648) (MOD (DIV w 1024) 64) (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)) else
+  if MOD (DIV w 16777216) 128 = 27 /\ (MOD (DIV w 2097152) 8 = 0 \/ (DIV w 2147483648 = 1 /\ (MOD (DIV w 2097152) 8 = 1 \/ MOD (DIV w 2097152) 8 = 5 \/ ((MOD (DIV w 2097152) 8 = 2 \/ MOD (DIV w 2097152) 8 = 6) /\ MOD (DIV w 32768) 2 = 0 /\ MOD (DIV w 1024) 32 = 31)))) then Ext (Dp3 (DIV w 2147483648) (MOD (DIV w 2097152) 8) (MOD (DIV w 32768) 2) (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) (MOD (DIV w 1024) 32)) else
+  if DIV w 16777216 = 84 /\ MOD (DIV w 16) 2 = 0 /\ (MOD w 16 = 0 \/ MOD w 16 = 1 \/ MOD w 16 = 2 \/ MOD w 16 = 3 \/ MOD w 16 = 8 \/ MOD w 16 = 9 \/ MOD w 16 = 14 \/ MOD w 16 = 15) then Ext (Bcond (MOD w 16) (sext 262144 18446744073707454464 (MOD (DIV w 32) 524288))) else
+  if DIV w 67108864 = 37 then Ext (Bl (sext 33554432 18446744073441116160 (MOD w 67108864))) else
+  if (DIV w 1024 = 3508160 \/ DIV w 1024 = 3510208 \/ DIV w 1024 = 3512256) /\ MOD w 32 = 0 then Ext (Breg (MOD (DIV w 2097152) 4) (MOD (DIV w 32) 32)) else
+  if MOD (DIV w 33554432) 64 = 26 then Ext (Cbr (DIV w 2147483648) (MOD (DIV w 16777216) 2) (MOD w 32) (sext 262144 18446744073707454464 (MOD (DIV w 32) 524288))) else
+  if MOD (DIV w 33554432) 64 = 27 then Ext (Tbr (MOD (DIV w 16777216) 2) (MOD w 32) (32 * DIV w 2147483648 + MOD (DIV w 524288) 32) (sext 8192 18446744073709486080 (MOD (DIV w 32) 16384))) else
+  if MOD (DIV w 16777216) 64 = 57 /\ (MOD (DIV w 4194304) 4 <= 1 \/ (MOD (DIV w 4194304) 4 = 2 /\ DIV w 1073741824 <= 2) \/ (MOD (DIV w 4194304) 4 = 3 /\ DIV w 1073741824 <= 1)) then Ext (Ldst (DIV w 1073741824) (MOD (DIV w 4194304) 4) (MOD w 32) (MOD (DIV w 32) 32) 0 (MOD (DIV w 1024) 4096 * (if DIV w 1073741824 = 0 then 1 else if DIV w 1073741824 = 1 then 2 else if DIV w 1073741824 = 2 then 4 else 8))) else
+  if MOD (DIV w 16777216) 64 = 56 /\ MOD (DIV w 2097152) 2 = 0 /\ ~(MOD (DIV w 1024) 4 = 2) /\ (MOD (DIV w 4194304) 4 <= 1 \/ (MOD (DIV w 4194304) 4 = 2 /\ DIV w 1073741824 <= 2) \/ (MOD (DIV w 4194304) 4 = 3 /\ DIV w 1073741824 <= 1)) /\ (MOD (DIV w 1024) 4 = 0 \/ ~(MOD (DIV w 32) 32 = MOD w 32) \/ MOD (DIV w 32) 32 = 31) then Ext (Ldst (DIV w 1073741824) (MOD (DIV w 4194304) 4) (MOD w 32) (MOD (DIV w 32) 32) (if MOD (DIV w 1024) 4 = 0 then 0 else if MOD (DIV w 1024) 4 = 1 then 2 else 1) (if MOD (DIV w 4096) 512 < 256 then MOD (DIV w 4096) 512 else MOD (DIV w 4096) 512 + 18446744073709551104)) else
+  if MOD (DIV w 16777216) 64 = 56 /\ MOD (DIV w 2097152) 2 = 1 /\ MOD (DIV w 1024) 4 = 2 /\ MOD (DIV w 16384) 2 = 1 /\ (MOD (DIV w 4194304) 4 <= 1 \/ (MOD (DIV w 4194304) 4 = 2 /\ DIV w 1073741824 <= 2) \/ (MOD (DIV w 4194304) 4 = 3 /\ DIV w 1073741824 <= 1)) then Ext (Ldsr (DIV w 1073741824) (MOD (DIV w 4194304) 4) (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) (MOD (DIV w 8192) 8) (MOD (DIV w 4096) 2)) else
+  if MOD (DIV w 16777216) 64 = 24 /\ DIV w 1073741824 <= 2 then Ext (Ldlit (if DIV w 1073741824 = 1 then 3 else 2) (if DIV w 1073741824 = 2 then 2 else 1) (MOD w 32) (sext 262144 18446744073707454464 (MOD (DIV w 32) 524288))) else
+  if MOD (DIV w 67108864) 16 = 10 /\ 1 <= MOD (DIV w 8388608) 8 /\ MOD (DIV w 8388608) 8 <= 3 /\ (DIV w 1073741824 = 0 \/ DIV w 1073741824 = 2 \/ (DIV w 1073741824 = 1 /\ MOD (DIV w 4194304) 2 = 1)) /\ ~(MOD (DIV w 4194304) 2 = 1 /\ MOD w 32 = MOD (DIV w 1024) 32) /\ (MOD (DIV w 8388608) 8 = 2 \/ (~(MOD w 32 = MOD (DIV w 32) 32) /\ ~(MOD (DIV w 1024) 32 = MOD (DIV w 32) 32)) \/ MOD (DIV w 32) 32 = 31) then Ext (Ldp (DIV w 1073741824) (MOD (DIV w 4194304) 2) (MOD w 32) (MOD (DIV w 1024) 32) (MOD (DIV w 32) 32) (if MOD (DIV w 8388608) 8 = 2 then 0 else if MOD (DIV w 8388608) 8 = 3 then 1 else 2) (if DIV w 1073741824 = 2 then (if MOD (DIV w 32768) 128 < 64 then MOD (DIV w 32768) 128 * 8 else MOD (DIV w 32768) 128 * 8 + 18446744073709550592) else if MOD (DIV w 32768) 128 < 64 then MOD (DIV w 32768) 128 * 4 else MOD (DIV w 32768) 128 * 4 + 18446744073709551104)) else
   Undefined;
 
 define word a b c d = a + 256 * b + 65536 * c + 16777216 * d;
@@ -67,6 +92,58 @@ primrec vencode:
   (!d n m. vencode (Vmin d n m) = 1847618560 + 65536 * m + 32 * n + d) /\
   (!d n. vencode (Vminv d n) = 1848748032 + 32 * n + d) /\
   (!d n. vencode (Vmov d n) = 234961920 + 32 * n + d);
+
+primrec aencode:
+  (!sf opc d hw v. aencode (Movw sf opc d hw v) = 310378496 + 2147483648 * sf + 536870912 * opc + 2097152 * hw + 32 * v + d) /\
+  (!sf op s d n v. aencode (AddI sf op s d n v) = 285212672 + 2147483648 * sf + 1073741824 * op + 536870912 * s + 4194304 * ((if v < 4096 then 0 else 1)) + 1024 * ((if v < 4096 then v else DIV v 4096)) + 32 * n + d) /\
+  (!sf opc d n nb ir is. aencode (LogI sf opc d n nb ir is) = 301989888 + 2147483648 * sf + 536870912 * opc + 4194304 * nb + 65536 * ir + 1024 * is + 32 * n + d) /\
+  (!sf opc d n ir is. aencode (Bfm sf opc d n ir is) = 318767104 + 2147483648 * sf + 536870912 * opc + 4194304 * sf + 65536 * ir + 1024 * is + 32 * n + d) /\
+  (!sf d n m a. aencode (Extr sf d n m a) = 327155712 + 2147483648 * sf + 4194304 * sf + 65536 * m + 1024 * a + 32 * n + d) /\
+  (!op d off. aencode (Pcrel op d off) = 268435456 + 2147483648 * op + 536870912 * (MOD (if op = 0 then MOD off 2097152 else MOD (DIV off 4096) 2097152) 4) + 32 * (DIV (if op = 0 then MOD off 2097152 else MOD (DIV off 4096) 2097152) 4) + d) /\
+  (!sf opc ng t d n m a. aencode (LogR sf opc ng t d n m a) = 167772160 + 2147483648 * sf + 536870912 * opc + 4194304 * t + 2097152 * ng + 65536 * m + 1024 * a + 32 * n + d) /\
+  (!sf op s t d n m a. aencode (AddR sf op s t d n m a) = 184549376 + 2147483648 * sf + 1073741824 * op + 536870912 * s + 4194304 * t + 65536 * m + 1024 * a + 32 * n + d) /\
+  (!sf op s d n m opt a. aencode (AddX sf op s d n m opt a) = 186646528 + 2147483648 * sf + 1073741824 * op + 536870912 * s + 65536 * m + 8192 * opt + 1024 * a + 32 * n + d) /\
+  (!sf op s d n m. aencode (Adc sf op s d n m) = 436207616 + 2147483648 * sf + 1073741824 * op + 536870912 * s + 65536 * m + 32 * n + d) /\
+  (!sf op im n v cnd f. aencode (Ccmp sf op im n v cnd f) = 977272832 + 2147483648 * sf + 1073741824 * op + 65536 * v + 4096 * cnd + 2048 * im + 32 * n + f) /\
+  (!sf op o2 d n m cnd. aencode (Csel sf op o2 d n m cnd) = 444596224 + 2147483648 * sf + 1073741824 * op + 65536 * m + 4096 * cnd + 1024 * o2 + 32 * n + d) /\
+  (!sf opc d n. aencode (Dp1 sf opc d n) = 1522532352 + 2147483648 * sf + 1024 * opc + 32 * n + d) /\
+  (!sf opc d n m. aencode (Dp2 sf opc d n m) = 448790528 + 2147483648 * sf + 65536 * m + 1024 * opc + 32 * n + d) /\
+  (!sf op o0 d n m a. aencode (Dp3 sf op o0 d n m a) = 452984832 + 2147483648 * sf + 2097152 * op + 65536 * m + 32768 * o0 + 1024 * a + 32 * n + d) /\
+  (!cnd off. aencode (Bcond cnd off) = 1409286144 + 32 * (MOD (DIV off 4) 524288) + cnd) /\
+  (!off. aencode (Bl off) = 2483027968 + (MOD (DIV off 4) 67108864)) /\
+  (!op n. aencode (Breg op n) = 3592355840 + 2097152 * op + 32 * n) /\
+  (!sf op t off. aencode (Cbr sf op t off) = 872415232 + 2147483648 * sf + 16777216 * op + 32 * (MOD (DIV off 4) 524288) + t) /\
+  (!op t b off. aencode (Tbr op t b off) = 905969664 + 2147483648 * (DIV b 32) + 16777216 * op + 524288 * (MOD b 32) + 32 * (MOD (DIV off 4) 16384) + t) /\
+  (!sz kd t n am off. aencode (Ldst sz kd t n am off) = if am = 0 /\ MOD off (if sz = 0 then 1 else if sz = 1 then 2 else if sz = 2 then 4 else 8) = 0 /\ DIV off (if sz = 0 then 1 else if sz = 1 then 2 else if sz = 2 then 4 else 8) < 4096 /\ ~(sz = 3 /\ kd <= 1 /\ n = 31) then 956301312 + 1073741824 * sz + 4194304 * kd + 1024 * (DIV off (if sz = 0 then 1 else if sz = 1 then 2 else if sz = 2 then 4 else 8)) + 32 * n + t else 939524096 + 1073741824 * sz + 4194304 * kd + 4096 * (MOD off 512) + 1024 * ((if am = 0 then 0 else if am = 1 then 3 else 1)) + 32 * n + t) /\
+  (!sz kd t n m opt sh. aencode (Ldsr sz kd t n m opt sh) = 941623296 + 1073741824 * sz + 4194304 * kd + 65536 * m + 8192 * opt + 4096 * sh + 32 * n + t) /\
+  (!sz kd t off. aencode (Ldlit sz kd t off) = 402653184 + 1073741824 * ((if kd = 2 then 2 else if sz = 3 then 1 else 0)) + 32 * (MOD (DIV off 4) 524288) + t) /\
+  (!opc l t u n am off. aencode (Ldp opc l t u n am off) = 671088640 + 1073741824 * opc + 8388608 * ((if am = 0 then 2 else if am = 1 then 3 else 1)) + 4194304 * l + 32768 * (MOD (DIV off (if opc = 2 then 8 else 4)) 128) + 1024 * u + 32 * n + t);
+
+primrec awf:
+  (!sf opc d hw v. awf (Movw sf opc d hw v) <=> sf < 2 /\ opc < 4 /\ hw < 4 /\ v < 65536 /\ d < 32 /\ (~(opc = 1)) /\ (sf = 1 \/ hw < 2) /\ (~(sf = 1 /\ opc = 2 /\ hw = 0))) /\
+  (!sf op s d n v. awf (AddI sf op s d n v) <=> sf < 2 /\ op < 2 /\ s < 2 /\ ((if v < 4096 then 0 else 1)) < 2 /\ ((if v < 4096 then v else DIV v 4096)) < 4096 /\ n < 32 /\ d < 32 /\ (~(sf = 1 /\ s = 0 /\ ((if v < 4096 then 0 else 1)) = 0)) /\ ((if v < 4096 then v else DIV v 4096)) * (1 + 4095 * ((if v < 4096 then 0 else 1))) = v) /\
+  (!sf opc d n nb ir is. awf (LogI sf opc d n nb ir is) <=> sf < 2 /\ opc < 4 /\ nb < 2 /\ ir < 64 /\ is < 64 /\ n < 32 /\ d < 32 /\ (sf = 1 \/ nb = 0) /\ (~(is = 63)) /\ (nb = 1 \/ ~(is = 31 \/ is = 47 \/ is = 55 \/ is = 59 \/ is = 61 \/ is = 62))) /\
+  (!sf opc d n ir is. awf (Bfm sf opc d n ir is) <=> sf < 2 /\ opc < 4 /\ sf < 2 /\ ir < 64 /\ is < 64 /\ n < 32 /\ d < 32 /\ (~(opc = 3)) /\ (sf = 1 \/ ir < 32 /\ is < 32) /\ (~(sf = 1 /\ opc = 2 /\ 64 * ir + is = 575))) /\
+  (!sf d n m a. awf (Extr sf d n m a) <=> sf < 2 /\ sf < 2 /\ m < 32 /\ a < 64 /\ n < 32 /\ d < 32 /\ (sf = 1 \/ a < 32)) /\
+  (!op d off. awf (Pcrel op d off) <=> op < 2 /\ (MOD (if op = 0 then MOD off 2097152 else MOD (DIV off 4096) 2097152) 4) < 4 /\ (DIV (if op = 0 then MOD off 2097152 else MOD (DIV off 4096) 2097152) 4) < 524288 /\ d < 32 /\ (~(op = 0 /\ (MOD (if op = 0 then MOD off 2097152 else MOD (DIV off 4096) 2097152) 4) = 0)) /\ (if op = 0 then (if (4 * (DIV (if op = 0 then MOD off 2097152 else MOD (DIV off 4096) 2097152) 4) + (MOD (if op = 0 then MOD off 2097152 else MOD (DIV off 4096) 2097152) 4)) < 1048576 then (4 * (DIV (if op = 0 then MOD off 2097152 else MOD (DIV off 4096) 2097152) 4) + (MOD (if op = 0 then MOD off 2097152 else MOD (DIV off 4096) 2097152) 4)) else (4 * (DIV (if op = 0 then MOD off 2097152 else MOD (DIV off 4096) 2097152) 4) + (MOD (if op = 0 then MOD off 2097152 else MOD (DIV off 4096) 2097152) 4)) + 18446744073707454464) else (if 4 * (DIV (if op = 0 then MOD off 2097152 else MOD (DIV off 4096) 2097152) 4) + (MOD (if op = 0 then MOD off 2097152 else MOD (DIV off 4096) 2097152) 4) < 1048576 then (4 * (DIV (if op = 0 then MOD off 2097152 else MOD (DIV off 4096) 2097152) 4) + (MOD (if op = 0 then MOD off 2097152 else MOD (DIV off 4096) 2097152) 4)) * 4096 else (4 * (DIV (if op = 0 then MOD off 2097152 else MOD (DIV off 4096) 2097152) 4) + (MOD (if op = 0 then MOD off 2097152 else MOD (DIV off 4096) 2097152) 4)) * 4096 + 18446744065119617024)) = off) /\
+  (!sf opc ng t d n m a. awf (LogR sf opc ng t d n m a) <=> sf < 2 /\ opc < 4 /\ t < 4 /\ ng < 2 /\ m < 32 /\ a < 64 /\ n < 32 /\ d < 32 /\ (sf = 1 \/ a < 32) /\ (~(sf = 1 /\ t = 0 /\ ng = 0 /\ a = 0 /\ ~(opc = 3)))) /\
+  (!sf op s t d n m a. awf (AddR sf op s t d n m a) <=> sf < 2 /\ op < 2 /\ s < 2 /\ t < 4 /\ m < 32 /\ a < 64 /\ n < 32 /\ d < 32 /\ (~(t = 3)) /\ (sf = 1 \/ a < 32) /\ (~(sf = 1 /\ t = 0 /\ a = 0 /\ s = 0)) /\ (~(sf = 1 /\ t = 0 /\ a = 0 /\ op = 1 /\ s = 1 /\ d = 31))) /\
+  (!sf op s d n m opt a. awf (AddX sf op s d n m opt a) <=> sf < 2 /\ op < 2 /\ s < 2 /\ m < 32 /\ opt < 8 /\ a < 8 /\ n < 32 /\ d < 32 /\ (a <= 4)) /\
+  (!sf op s d n m. awf (Adc sf op s d n m) <=> sf < 2 /\ op < 2 /\ s < 2 /\ m < 32 /\ n < 32 /\ d < 32) /\
+  (!sf op im n v cnd f. awf (Ccmp sf op im n v cnd f) <=> sf < 2 /\ op < 2 /\ v < 32 /\ cnd < 16 /\ im < 2 /\ n < 32 /\ f < 16 /\ (cnd = 0 \/ cnd = 1 \/ cnd = 2 \/ cnd = 3 \/ cnd = 8 \/ cnd = 9 \/ cnd = 14 \/ cnd = 15)) /\
+  (!sf op o2 d n m cnd. awf (Csel sf op o2 d n m cnd) <=> sf < 2 /\ op < 2 /\ m < 32 /\ cnd < 16 /\ o2 < 2 /\ n < 32 /\ d < 32 /\ (cnd = 0 \/ cnd = 1 \/ cnd = 2 \/ cnd = 3 \/ cnd = 8 \/ cnd = 9 \/ cnd = 14 \/ cnd = 15) /\ (~(sf = 1 /\ op = 0 /\ o2 = 1 /\ n + 128 * cnd + 2048 * m = 63647)) /\ (~(sf = 1 /\ op = 0 /\ o2 = 1 /\ n + 128 * cnd + 2048 * m = 63775))) /\
+  (!sf opc d n. awf (Dp1 sf opc d n) <=> sf < 2 /\ opc < 64 /\ n < 32 /\ d < 32 /\ (opc <= 5) /\ (sf = 1 \/ ~(opc = 3))) /\
+  (!sf opc d n m. awf (Dp2 sf opc d n m) <=> sf < 2 /\ m < 32 /\ opc < 64 /\ n < 32 /\ d < 32 /\ (opc = 2 \/ opc = 3 \/ 8 <= opc /\ opc <= 11) /\ (~(sf = 1 /\ opc = 2))) /\
+  (!sf op o0 d n m a. awf (Dp3 sf op o0 d n m a) <=> sf < 2 /\ op < 8 /\ m < 32 /\ o0 < 2 /\ a < 32 /\ n < 32 /\ d < 32 /\ (op = 0 \/ sf = 1 /\ (op = 1 \/ op = 5 \/ (op = 2 \/ op = 6) /\ o0 = 0 /\ a = 31)) /\ (~(sf = 1 /\ op = 0 /\ o0 = 0 /\ a = 31))) /\
+  (!cnd off. awf (Bcond cnd off) <=> (MOD (DIV off 4) 524288) < 524288 /\ cnd < 16 /\ (cnd = 0 \/ cnd = 8 \/ cnd = 9 \/ cnd = 14 \/ cnd = 15) /\ sext 262144 18446744073707454464 (MOD (DIV off 4) 524288) = off) /\
+  (!off. awf (Bl off) <=> (MOD (DIV off 4) 67108864) < 67108864 /\ sext 33554432 18446744073441116160 (MOD (DIV off 4) 67108864) = off) /\
+  (!op n. awf (Breg op n) <=> op < 4 /\ n < 32 /\ (op = 0 \/ op = 2 /\ ~(n = 30))) /\
+  (!sf op t off. awf (Cbr sf op t off) <=> sf < 2 /\ op < 2 /\ (MOD (DIV off 4) 524288) < 524288 /\ t < 32 /\ (~(sf = 1 /\ op = 0)) /\ sext 262144 18446744073707454464 (MOD (DIV off 4) 524288) = off) /\
+  (!op t b off. awf (Tbr op t b off) <=> (DIV b 32) < 2 /\ op < 2 /\ (MOD b 32) < 32 /\ (MOD (DIV off 4) 16384) < 16384 /\ t < 32 /\ 32 * (DIV b 32) + (MOD b 32) = b /\ sext 8192 18446744073709486080 (MOD (DIV off 4) 16384) = off) /\
+  (!sz kd t n am off. awf (Ldst sz kd t n am off) <=> if am = 0 /\ MOD off (if sz = 0 then 1 else if sz = 1 then 2 else if sz = 2 then 4 else 8) = 0 /\ DIV off (if sz = 0 then 1 else if sz = 1 then 2 else if sz = 2 then 4 else 8) < 4096 /\ ~(sz = 3 /\ kd <= 1 /\ n = 31) then sz < 4 /\ kd < 4 /\ (DIV off (if sz = 0 then 1 else if sz = 1 then 2 else if sz = 2 then 4 else 8)) < 4096 /\ n < 32 /\ t < 32 /\ (kd <= 1 \/ kd = 2 /\ sz <= 2 \/ kd = 3 /\ sz <= 1) /\ (~(sz = 3 /\ kd <= 1 /\ n = 31)) /\ 0 = am /\ (DIV off (if sz = 0 then 1 else if sz = 1 then 2 else if sz = 2 then 4 else 8)) * (if sz = 0 then 1 else if sz = 1 then 2 else if sz = 2 then 4 else 8) = off else sz < 4 /\ kd < 4 /\ (MOD off 512) < 512 /\ ((if am = 0 then 0 else if am = 1 then 3 else 1)) < 4 /\ n < 32 /\ t < 32 /\ (~(((if am = 0 then 0 else if am = 1 then 3 else 1)) = 2)) /\ (kd <= 1 \/ kd = 2 /\ sz <= 2 \/ kd = 3 /\ sz <= 1) /\ (((if am = 0 then 0 else if am = 1 then 3 else 1)) = 0 \/ ~(n = t) \/ n = 31) /\ (if ((if am = 0 then 0 else if am = 1 then 3 else 1)) = 0 then 0 else if ((if am = 0 then 0 else if am = 1 then 3 else 1)) = 1 then 2 else 1) = am /\ (if (MOD off 512) < 256 then (MOD off 512) else (MOD off 512) + 18446744073709551104) = off) /\
+  (!sz kd t n m opt sh. awf (Ldsr sz kd t n m opt sh) <=> sz < 4 /\ kd < 4 /\ m < 32 /\ opt < 8 /\ sh < 2 /\ n < 32 /\ t < 32 /\ (opt = 2 \/ opt = 3 \/ opt = 6 \/ opt = 7) /\ (kd <= 1 \/ kd = 2 /\ sz <= 2 \/ kd = 3 /\ sz <= 1) /\ (~(sz = 0 /\ kd <= 1 /\ opt = 3 /\ sh = 0)) /\ (~(sz = 3 /\ kd <= 1 /\ opt = 3 /\ sh = 1))) /\
+  (!sz kd t off. awf (Ldlit sz kd t off) <=> ((if kd = 2 then 2 else if sz = 3 then 1 else 0)) < 4 /\ (MOD (DIV off 4) 524288) < 524288 /\ t < 32 /\ (((if kd = 2 then 2 else if sz = 3 then 1 else 0)) <= 2) /\ (if ((if kd = 2 then 2 else if sz = 3 then 1 else 0)) = 1 then 3 else 2) = sz /\ (if ((if kd = 2 then 2 else if sz = 3 then 1 else 0)) = 2 then 2 else 1) = kd /\ sext 262144 18446744073707454464 (MOD (DIV off 4) 524288) = off) /\
+  (!opc l t u n am off. awf (Ldp opc l t u n am off) <=> opc < 4 /\ ((if am = 0 then 2 else if am = 1 then 3 else 1)) < 8 /\ l < 2 /\ (MOD (DIV off (if opc = 2 then 8 else 4)) 128) < 128 /\ u < 32 /\ n < 32 /\ t < 32 /\ (1 <= ((if am = 0 then 2 else if am = 1 then 3 else 1)) /\ ((if am = 0 then 2 else if am = 1 then 3 else 1)) <= 3) /\ (opc = 0 \/ opc = 2 \/ opc = 1 /\ l = 1) /\ (~(l = 1 /\ t = u)) /\ (((if am = 0 then 2 else if am = 1 then 3 else 1)) = 2 \/ ~(t = n) /\ ~(u = n) \/ n = 31) /\ (if ((if am = 0 then 2 else if am = 1 then 3 else 1)) = 2 then 0 else if ((if am = 0 then 2 else if am = 1 then 3 else 1)) = 3 then 1 else 2) = am /\ (if opc = 2 then (if (MOD (DIV off (if opc = 2 then 8 else 4)) 128) < 64 then (MOD (DIV off (if opc = 2 then 8 else 4)) 128) * 8 else (MOD (DIV off (if opc = 2 then 8 else 4)) 128) * 8 + 18446744073709550592) else if (MOD (DIV off (if opc = 2 then 8 else 4)) 128) < 64 then (MOD (DIV off (if opc = 2 then 8 else 4)) 128) * 4 else (MOD (DIV off (if opc = 2 then 8 else 4)) 128) * 4 + 18446744073709551104) = off);
 
 primrec encode:
   (!d n. encode (Movz d n) = 3531603968 + 32 * n + d) /\
@@ -102,7 +179,8 @@ primrec encode:
   (!d i. encode (Spadd d i) = 2432697312 + 1024 * i + d) /\
   (!t n m. encode (Ldrq t n m) = 4167071744 + 65536 * m + 32 * n + t) /\
   (!t n m. encode (Strq t n m) = 4162877440 + 65536 * m + 32 * n + t) /\
-  (!off. encode (Bhs off) = 1409286146 + 32 * MOD (DIV off 4) 524288);
+  (!off. encode (Bhs off) = 1409286146 + 32 * MOD (DIV off 4) 524288) /\
+  (!x. encode (Ext x) = aencode x);
 
 define split_word w rest =
   Byte (MOD w 256) (Byte (MOD (DIV w 256) 256)
@@ -171,6 +249,86 @@ proof
   { intro; simp }
   { intro; simp }
   { intro; simp }
+qed
+
+theorem store_w: !k h a v (W:num -> bool) q. (!j. j < k ==> W (a + j)) ==> ~W q ==> store k h a v q = h q
+proof
+  intro; apply store_outside
+  cases "q < a"
+  { left; assumption }
+  { right; cases "a + k <= q"
+    { assumption }
+    { have le "a <= q" { arith }
+      note d diff_spec "q" "a"
+      have e "a + DIFF q a = q" { arith }
+      have yes "(W:num -> bool) (a + DIFF q a)" { apply h1; arith }
+      unfold_at yes [e]; absurd } }
+qed
+
+theorem memory_cond: !b x y q. memory (if b then x else y) q = if b then memory x q else memory y q
+proof intro; cases "b:bool" >> simp qed
+
+theorem aadd_memory: !sf op s sp d x y ci r z c p h q. memory (aadd sf op s sp d x y ci r z c p h) q = h q
+proof intro; unfold [aadd_def]; simp [memory_cond] qed
+
+theorem alogic_memory: !sf opc sp d x y r z c p h q. memory (alogic sf opc sp d x y r z c p h) q = h q
+proof intro; unfold [alogic_def]; simp [memory_cond] qed
+
+theorem amem_memory: !k kd t n a r s R W z c p h q. ~W q ==> memory (amem k kd t n a r s R W z c p h) q = h q
+proof
+  intro; unfold [amem_def]
+  cases "kd = 0"
+  { cases "aok W r n a k"
+    { have w "!j. j < k ==> (W:num -> bool) (a + j)" { unfold_at h3 [aok_def]; assumption }
+      note s store_w "k" "h" "a" "aget 1 r t" "W" "q"
+      simp }
+    { simp } }
+  { cases "aok R r n a k" >> simp }
+qed
+
+theorem apair_memory: !k kd l t u n a r s R W z c p h q. ~W q ==> memory (apair k kd l t u n a r s R W z c p h) q = h q
+proof
+  intro; unfold [apair_def]
+  cases "l = 0"
+  { cases "aok W r n a (2 * k)"
+    { have w "!j. j < 2 * k ==> (W:num -> bool) (a + j)" { unfold_at h3 [aok_def]; assumption }
+      have w1 "!j. j < k ==> (W:num -> bool) (a + j)" { intro; apply w; arith }
+      have w2 "!j. j < k ==> (W:num -> bool) (a + k + j)"
+        { intro; have e "a + k + j = a + (k + j)" { arith }; rewrite [e]; apply w; arith }
+      note s1 store_w "k" "store k h a (aget 1 r t)" "a + k" "aget 1 r u" "W" "q"
+      note s2 store_w "k" "h" "a" "aget 1 r t" "W" "q"
+      simp }
+    { simp } }
+  { cases "aok R r n a (2 * k)" >> simp }
+qed
+
+theorem ago_memory: !x R W r z c p h q. ~W q ==> memory (ago x R W r z c p h) q = h q
+proof
+  apply ainstr_induct
+  { intro; simp }
+  { intro; simp [aadd_memory] }
+  { intro; simp [alogic_memory] }
+  { intro; simp }
+  { intro; simp }
+  { intro; simp }
+  { intro; simp [alogic_memory] }
+  { intro; simp [aadd_memory] }
+  { intro; simp [aadd_memory] }
+  { intro; simp [aadd_memory] }
+  { intro; simp [memory_cond] }
+  { intro; simp }
+  { intro; simp }
+  { intro; simp }
+  { intro; simp }
+  { intro; simp }
+  { intro; simp }
+  { intro; simp }
+  { intro; simp }
+  { intro; simp }
+  { intro; rewrite [ago_def]; apply amem_memory; assumption }
+  { intro; rewrite [ago_def]; apply amem_memory; assumption }
+  { intro; rewrite [ago_def]; apply amem_memory; assumption }
+  { intro; rewrite [ago_def]; apply apair_memory; assumption }
 qed
 
 theorem go_memory: !i R W r z c p h q. ~W q ==> memory (go i R W r z c p h) q = h q
@@ -244,7 +402,7 @@ proof
       note s store_outside "8" "h" "r x1 + 8 * r x2" "r x0" "q"
       simp }
     { simp } }
-  { intro; simp }
+  { intro; simp }  { intro; rewrite [go_def]; apply ago_memory; assumption }
 qed
 
 theorem reaches_runs: !f R W s t. reaches f R W s t ==> !h0.

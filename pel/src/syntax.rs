@@ -131,6 +131,7 @@ pub struct FnDef {
     pub stack: Option<usize>,
     pub body: Option<Vec<Stmt>>,
     pub names: Vec<(String, usize)>,
+    pub free: Vec<(String, Option<Expr>)>,
 }
 
 #[derive(Clone, Debug)]
@@ -907,7 +908,7 @@ impl Parser {
             }
             out.push(self.expr()?);
             let more = self.eat(",");
-            let done = ["{", ";", "=", "requires", "ensures", "invariant", "decreases", "loop", "within", "reads"];
+            let done = ["{", ";", "=", "requires", "ensures", "invariant", "decreases", "loop", "within", "reads", "free"];
             if !more || done.iter().any(|d| self.at(d)) {
                 return Ok(out);
             }
@@ -919,7 +920,7 @@ impl Parser {
         loop {
             out.push(self.expr()?);
             let more = self.eat(",");
-            let done = ["{", ";", "=", "requires", "ensures", "invariant", "decreases", "loop", "within", "reads"];
+            let done = ["{", ";", "=", "requires", "ensures", "invariant", "decreases", "loop", "within", "reads", "free"];
             if !more || done.iter().any(|d| self.at(d)) {
                 return Ok(out);
             }
@@ -1026,6 +1027,7 @@ impl Parser {
         let mut names = vec![];
         let mut within = None;
         let mut reads = None;
+        let mut free = vec![];
         loop {
             if self.eat("requires") {
                 loop {
@@ -1043,7 +1045,7 @@ impl Parser {
                     }
                     requires.push(self.expr()?);
                     let more = self.eat(",");
-                    let done = ["{", ";", "=", "requires", "ensures", "invariant", "decreases", "loop", "within", "reads"];
+                    let done = ["{", ";", "=", "requires", "ensures", "invariant", "decreases", "loop", "within", "reads", "free"];
                     if !more || done.iter().any(|d| self.at(d)) {
                         break;
                     }
@@ -1076,6 +1078,24 @@ impl Parser {
                 self.need("bytes")?;
                 self.eat(",");
                 reads = Some((times, bytes));
+            } else if self.at("free") && matches!(self.toks.get(self.pos + 1).map(|t| &t.0), Some(Tok::Id(_))) {
+                self.next();
+                loop {
+                    let name = self.name()?;
+                    let from = match self.eat("[") {
+                        true => {
+                            let e = self.expr()?;
+                            self.need("..")?;
+                            self.need("]")?;
+                            Some(e)
+                        }
+                        false => None,
+                    };
+                    free.push((name, from));
+                    if !self.eat(",") || !matches!(self.peek(), Tok::Id(n) if !["requires", "ensures", "within", "reads", "free", "decreases"].contains(&n.as_str())) {
+                        break;
+                    }
+                }
             } else if self.at("within") {
                 self.next();
                 within = Some(self.expr()?);
@@ -1165,6 +1185,7 @@ impl Parser {
             stack,
             body,
             names,
+            free,
         })
         .map(Item::Fn)
     }

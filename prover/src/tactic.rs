@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 
 #[path = "direct.rs"]
 mod direct;
+#[path = "reflect.rs"]
+mod reflect;
 #[path = "sep.rs"]
 mod sep;
 
@@ -2203,6 +2205,7 @@ impl Context {
             }
             ("direct", args) => self.direct(g, &list(args)),
             ("symex", args) => self.symex(g, &list(args), k),
+            ("reflect", args) => self.reflect(g, &list(args), k),
             ("apply_some", [Arg::Id(n)]) => self.apply_some(g, n, k),
             ("only", args) => {
                 let keep = list(args);

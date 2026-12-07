@@ -4,6 +4,8 @@ cd "$(dirname "$0")/.."
 [ -n "$PEL_NOBUILD" ] || cargo build -q --release -p pel -p pel-prover
 export PEL_CACHE="$(pwd)/build/cache"
 mkdir -p build/projects
+mkdir -p build/checkall
+touch build/checkall/projects.start
 build() {
   mkdir -p build/projects/$1
   rm -f build/projects/$1/*.pel build/projects/$1/*.peli build/projects/$1/*.hints build/projects/$1/*.tests
@@ -13,7 +15,7 @@ build() {
 build upcase || { cat build/projects/upcase.out; exit 1; }
 cat build/projects/upcase.out
 pids=""
-for name in add reverse copy sum relay job task marks tally frames records given_struct given_value onevariant boolfield depth walk twobuf pingpong threebuf round part split marks2 window pair twice stash both fan mix arena pieces named trusted given given_whole given_calls three threeparts bare plain last count utf8 lemma unequal base64 unbase64 bsearch flip peak private fill reads ifread evmix gather generic distinct freq member rld prooffn tlv upto cursor tokens shapes strides branchcall flow bounds nonlin bank; do
+for name in add reverse copy sum relay job task marks tally frames records given_struct given_value onevariant boolfield depth walk twobuf pingpong threebuf round part split marks2 window pair twice stash both fan mix arena pieces named trusted given given_whole given_calls three threeparts bare plain last count utf8 lemma unequal base64 unbase64 bsearch flip peak private fill reads ifread evmix gather generic distinct freq member rld prooffn tlv upto cursor tokens shapes strides branchcall flow bounds nonlin bank steps exact_copy exact_loose exact_count exact_upcase given_ext; do
   build $name &
   pids="$pids $!:$name"
 done
@@ -187,6 +189,19 @@ if ./target/release/pel build build/projects/given_struct_bad > build/projects/g
   exit 1
 fi
 grep -q "the given proof of add does not pass" build/projects/given_struct_bad.log
+got=$(printf 'abc' | build/projects/given_ext/build/given_ext)
+test "$got" = "-"
+grep -q "Ext (Dp3 1 0 0 0 0 1 2)" build/projects/given_ext/build/madd_code.thy
+rm -rf build/projects/given_ext_bad
+mkdir -p build/projects/given_ext_bad
+cp examples/given_ext/*.* build/projects/given_ext_bad/
+sed 's/Dp3 1 0 0 0 0 1 2/Dp3 1 0 1 0 0 1 2/' examples/given_ext/madd.code > build/projects/given_ext_bad/madd.code
+grep -q "Dp3 1 0 1 0 0 1 2" build/projects/given_ext_bad/madd.code
+if ./target/release/pel build build/projects/given_ext_bad > build/projects/given_ext_bad.log 2>&1; then
+  echo "a given proof was accepted for msub in place of madd"
+  exit 1
+fi
+grep -q "the given proof of madd does not pass" build/projects/given_ext_bad.log
 got=$(printf 'x' | build/projects/given_value/build/given_value)
 test "$got" = "B"
 grep -q "theorem pel_set_vpro:" build/projects/given_value/build/set_body.thy
@@ -971,6 +986,119 @@ fi
 grep -q "pel could not prove that copy meets its contract" $O.log || { cat $O.log; exit 1; }
 grep -q "sep: the postcondition does not follow at the return" $O.log || { cat $O.log; exit 1; }
 echo "sep: a wrong loop invariant is refused"
+rf() {
+  rm -rf build/projects/rf_$1
+  mkdir -p build/projects/rf_$1
+  cp examples/$2/*.* build/projects/rf_$1/
+  env PEL_LOGIC=sep PEL_REFLECT=1 $3 python3 -I hol/guard.py ./target/release/pel build build/projects/rf_$1 > build/projects/rf_$1.out 2>&1 || { cat build/projects/rf_$1.out; exit 1; }
+}
+rf count count
+rf copy copy
+rf reverse reverse
+grep -q "theorem: program_serves" build/projects/rf_count.out
+got=$(printf 'hello' | build/projects/rf_copy/build/rf_copy)
+test "$got" = "hello"
+got=$(printf 'abc123' | build/projects/rf_reverse/build/rf_reverse)
+test "$got" = "321cba"
+for p in count:main copy:copy reverse:main; do
+  n=${p%%:*}
+  f=${p##*:}
+  a=$(sed -n "/^theorem pel_${f}_contract:/,/^proof/p" build/projects/$n/build/${f}_body.thy)
+  b=$(sed -n "/^theorem pel_${f}_contract:/,/^proof/p" build/projects/rf_$n/build/${f}_body.thy)
+  test -n "$a" && test "$a" = "$b" || { echo "reflect: the contract of $f in $n differs between the two paths"; exit 1; }
+  grep -q "reflect \[pel_${f}\]" build/projects/rf_$n/build/${f}_body.thy || { echo "reflect: $f in $n was not proved by reflection"; exit 1; }
+  if grep -q "falls back" build/projects/rf_$n.out; then cat build/projects/rf_$n.out; exit 1; fi
+done
+echo "reflect: count, copy and reverse proved by the verified executor, same contracts"
+rf split count PEL_REFLECT_FUEL=3
+grep -q "main: separation logic" build/projects/rf_split.out || { cat build/projects/rf_split.out; exit 1; }
+if grep -q "falls back" build/projects/rf_split.out; then cat build/projects/rf_split.out; exit 1; fi
+rf fall count PEL_REFLECT_FUEL=0
+grep -q "main: reflect: falls back to symex at q: no step is taken at q + 0" build/projects/rf_fall.out || { cat build/projects/rf_fall.out; exit 1; }
+grep -q "main: separation logic" build/projects/rf_fall.out || { cat build/projects/rf_fall.out; exit 1; }
+echo "reflect: a block split in runs of 3 steps, and a fallback with its reason"
+O=build/projects/rf_bad
+rm -rf $O
+mkdir -p $O
+cp examples/sep_bad/*.pel $O/
+if PEL_LOGIC=sep PEL_REFLECT=1 ./target/release/pel build $O > $O.log 2>&1; then
+  echo "reflect: a wrong loop invariant was let through"
+  exit 1
+fi
+grep -q "reflect \[pel_copy\]" $O/build/copy_body_sep.thy || { echo "reflect: sep_bad was not tried by reflection"; exit 1; }
+grep -q "sep: the postcondition does not follow at the return" $O.log || { cat $O.log; exit 1; }
+echo "reflect: a wrong loop invariant is refused"
+pin() {
+  rm -rf build/projects/$1
+  mkdir -p build/projects/$1
+  cp examples/$2/*.* build/projects/$1/
+  ./target/release/pel build build/projects/$1 > build/projects/$1.log 2>&1 || { cat build/projects/$1.log; exit 1; }
+  ./target/release/pel approve build/projects/$1 > build/projects/$1.approve.log 2>&1 || { cat build/projects/$1.approve.log; exit 1; }
+}
+worse() {
+  if ./target/release/pel build build/projects/$1 > build/projects/$1.worse.log 2>&1; then
+    echo "pinned facts: $2 was built without approval"
+    exit 1
+  fi
+  grep -qF "$3" build/projects/$1.worse.log || { cat build/projects/$1.worse.log; exit 1; }
+  grep -q "run .pel approve" build/projects/$1.worse.log
+}
+P=build/projects/pin_frame
+pin pin_frame relay
+grep -q "^main.proved.stack " $P/approved.lock
+sed 's/\[u8; 32\]/[u8; 48]/' examples/relay/main.pel > $P/main.pel
+grep -q "u8; 48" $P/main.pel
+worse pin_frame "a bigger frame" "main.proved.stack got worse: stack <= 144 (approved: stack <= 128)"
+./target/release/pel approve $P > $P.approve.log 2>&1
+cp examples/relay/main.pel $P/main.pel
+./target/release/pel build $P > $P.better.log 2>&1 || { cat $P.better.log; exit 1; }
+grep -q "better: main.proved.stack: stack <= 128 (was stack <= 144)" $P.better.log
+grep -A1 "^main.proved.stack " $P/approved.text | grep -q "^stack <= 128 (pel_main_stack: "
+./target/release/pel build $P > $P.same.log 2>&1 || { cat $P.same.log; exit 1; }
+if grep -q "better:\|pinned:" $P.same.log; then echo "pinned facts: an unchanged build changed the lock"; exit 1; fi
+P=build/projects/pin_steps
+pin pin_steps steps
+grep -q "steps <= ((6 \* (r 1)) + 8) (pel_copy_steps_at_most: " $P/approved.text
+sed 's/within 6 \* src.len() + 8 steps/within 7 * src.len() + 8 steps/' examples/steps/copy.pel > $P/copy.pel
+grep -q "within 7" $P/copy.pel
+worse pin_steps "a larger step bound" "copy.proved.steps got worse: steps <= ((7 * (r 1)) + 8) (approved: steps <= ((6 * (r 1)) + 8))"
+P=build/projects/pin_given
+pin pin_given given_calls
+sed -e 's/96 + 16/96 + 32/g' -e 's/Subsp 112/Subsp 128/' -e 's/Addsp 112/Addsp 128/' -e 's/ 4 16)/ 4 32)/g' -e 's/"pel_mid_spec" "16"/"pel_mid_spec" "32"/' examples/given_calls/mid.thy > $P/mid.thy
+sed 's/stack 112/stack 128/' examples/given_calls/mid.pel > $P/mid.pel
+grep -q "Subsp 128" $P/mid.thy
+worse pin_given "given code with a larger frame" "mid.proved.footprint got worse: writes dst; stack <= 128 (approved: writes dst; stack <= 112)"
+grep -q "mid.proved.stack got worse: stack <= 128 (approved: stack <= 112)" $P.worse.log
+P=build/projects/pin_exact
+rm -rf $P
+mkdir -p $P
+cp examples/exact_copy/copy.pel examples/copy/main.pel $P/
+./target/release/pel build $P > $P.log 2>&1 || { cat $P.log; exit 1; }
+./target/release/pel approve $P > $P.approve.log 2>&1 || { cat $P.approve.log; exit 1; }
+grep -A1 "^copy.exact.dst " $P/approved.text | grep -q "^all (pel_copy_unique_dst: "
+grep -v "src.len()..dst.len()" examples/exact_copy/copy.pel > $P/copy.pel
+worse pin_exact "a contract that is not exact any more" "copy.exact.dst got worse: below the result (approved: all)"
+for name in exact_copy exact_loose exact_count exact_upcase; do
+  grep -q "exact mode: every result and every written byte is fixed or marked free" build/projects/$name.out || { cat build/projects/$name.out; exit 1; }
+done
+grep -q '"fixed": "below the free mark"' build/projects/exact_loose/build/copy.freedom.json
+L=build/projects/loose_bad
+rm -rf $L
+mkdir -p $L
+cp examples/exact_loose/*.* $L/
+grep -v "free dst" examples/exact_loose/copy.pel > $L/copy.pel
+if ./target/release/pel build $L > $L.log 2>&1; then
+  echo "exact mode: a contract that leaves bytes open was accepted without a free mark"
+  exit 1
+fi
+grep -qF "copy: dst[i] may hold any value when i >= r (only dst[0..r] is fixed" $L.log || { cat $L.log; exit 1; }
+rm $L/pel.toml
+./target/release/pel build $L > $L.off.log 2>&1 || { cat $L.off.log; exit 1; }
+PEL_EXACT=1 ./target/release/pel build $L > $L.env.log 2>&1 && { echo "PEL_EXACT=1 did not turn exact mode on"; exit 1; }
+grep -q "exact mode: the contracts leave these open" $L.env.log
+python3 -I hol/freedom.py $(for pn in $pids; do echo build/projects/${pn##*:}; done) > build/projects/freedom.md
+tail -n 1 build/projects/freedom.md
+echo "pinned facts: ok"
 both() {
   rm -rf build/projects/$1_slow
   mkdir -p build/projects/$1_slow
@@ -984,4 +1112,5 @@ both copy
 both upcase
 for f in build/cache_slow/model-*/*.lib; do cmp "$f" build/cache/$(basename $(dirname "$f"))/$(basename "$f") || exit 1; done
 echo "compute: the model has the same statements with and without compute"
+python3 -I hol/checkall.py --go ./target/release/pel-check --py upcase,add --since build/checkall/projects.start --log build/checkall/projects build/projects build/cache build/cache_slow
 echo "projects: ok"

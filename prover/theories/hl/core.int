@@ -1,0 +1,45 @@
+type "num" as num by num_abs_rep num_rep_abs
+type "prod" as prod by prod_abs_rep prod_rep_abs bridge_is_pair
+const "T" as T by logic
+const "/\\" as /\ by logic
+const "==>" as ==> by logic
+const "!" as ! by logic
+const "?" as ? by logic
+const "\\/" as \/ by logic
+const "F" as F by logic
+const "~" as ~ by logic
+const "ONE_ONE" as ONE_ONE by logic
+const "ONTO" as ONTO by logic
+const "COND" as COND by def
+const "mk_pair" as MK_PAIR by def
+const "ABS_prod" as abs_prod
+const "REP_prod" as rep_prod
+const "," as , by def
+const "FST" as FST by def
+const "SND" as SND by def
+const "IND_SUC" as IND_SUC by def bridge_ind_suc
+const "IND_0" as IND_0 by def bridge_ind_0
+const "NUM_REP" as NUM_REP by bridge_num_rep
+const "mk_num" as mk_num
+const "dest_num" as dest_num
+const "_0" as 0 by def
+const "SUC" as SUC by def
+const "NUMERAL" = \(n:num). n
+const "BIT0" as BIT0 by bridge_bit0_def
+const "BIT1" as BIT1 by bridge_bit1_def
+const "+" as + by bridge_add
+const "*" as * by bridge_mult_def
+const "<=" as <= by bridge_le_def
+const "<" as < by bridge_lt_def
+const "-" new hl_sub
+const ">=" new hl_ge
+const ">" new hl_gt
+const "IN" as set_in by def
+const "EMPTY" as set_empty by def
+const "GSPEC" as hl_gspec by def
+const "SETSPEC" as hl_setspec by def
+const "UNION" as set_union by bridge_union
+const "INTER" as set_inter by bridge_inter
+const "DIFF" as set_diff by bridge_diff
+const "DELETE" as set_remove by bridge_delete
+const "SUBSET" as set_subset by bridge_subset

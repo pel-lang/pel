@@ -1,4 +1,4 @@
-use crate::derive::{fresh, gen, prove_hyp, sym};
+use crate::derive::{gen_free, choose, conj, conjunct1, conjunct2, disch, disj1, disj2, disj_cases, exists, fresh, gen, mp, open_quant, prove_hyp, spec, sym, truth};
 use crate::script::Script;
 use crate::syntax::{Parser, Tok};
 use crate::Res;
@@ -6,6 +6,7 @@ use pel_hol::term::{const_type, type_arity, Kind, Name, Term, Type};
 use pel_hol::thm::{define, define_type, eta_axiom, infinity_axiom, logic, select_axiom, Thm};
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
+use std::io::BufRead;
 use std::rc::Rc;
 
 #[derive(Clone)]
@@ -30,12 +31,21 @@ enum Obj {
 #[derive(Default)]
 struct Map {
     types: HashMap<String, Name>,
+    typedefs: HashMap<String, Vec<String>>,
     consts: HashMap<String, (Con, Option<String>)>,
+    news: HashMap<String, String>,
     uses: Vec<String>,
 }
 
 thread_local! {
     static DEFS: RefCell<Vec<Thm>> = const { RefCell::new(vec![]) };
+    static OURS: RefCell<HashMap<Name, Thm>> = RefCell::new(HashMap::new());
+}
+
+pub fn remember(def: &Thm) {
+    if let Some(Kind::Const(c)) = def.concl().dest_eq().map(|(l, _)| l.kind()) {
+        OURS.with(|o| o.borrow_mut().insert(c.clone(), def.clone()));
+    }
 }
 
 fn unescape(raw: &str) -> String {
@@ -76,7 +86,11 @@ fn read_map(text: &str) -> Res<Map> {
                 let rest: Vec<&str> = rest.split_whitespace().collect();
                 match rest[..] {
                     ["as", ours] => map.types.insert(raw, ours.into()),
-                    _ => return Err(fail("expected type \"name\" as name".into())),
+                    ["as", ours, "by", ref thms @ ..] if thms.len() == 2 || thms.len() == 3 => {
+                        map.typedefs.insert(raw.clone(), thms.iter().map(|t| t.to_string()).collect());
+                        map.types.insert(raw, ours.into())
+                    }
+                    _ => return Err(fail("expected type \"name\" as name [by abs_rep rep_abs [predicate]]".into())),
                 };
             }
             "const" => {
@@ -88,9 +102,14 @@ fn read_map(text: &str) -> Res<Map> {
                     continue;
                 }
                 let rest: Vec<&str> = rest.split_whitespace().collect();
+                if let ["new", ours] = rest[..] {
+                    map.news.insert(raw, ours.to_string());
+                    continue;
+                }
                 let entry = match rest[..] {
                     ["as", ours] => (Con::Ours(ours.into()), None),
                     ["as", ours, "by", bridge] => (Con::Ours(ours.into()), Some(bridge.to_string())),
+                    ["as", ours, "by", "def", bridge] => (Con::Ours(ours.into()), Some(format!("def {bridge}"))),
                     _ => return Err(fail("expected const \"name\" as name [by theorem]".into())),
                 };
                 map.consts.insert(raw, entry);
@@ -144,7 +163,14 @@ struct Replay<'a> {
     dict: Vec<Option<Obj>>,
     pending: Option<String>,
     images: Vec<Term>,
-    candidates: Vec<Thm>,
+    candidates: Vec<(String, Thm)>,
+    assumed: BTreeSet<String>,
+    bridged: BTreeSet<String>,
+    known: HashMap<Term, Thm>,
+    typedefs: HashMap<String, (Term, Thm, Thm)>,
+    defined: HashMap<String, (Term, Con, Thm)>,
+    refused: Vec<String>,
+    closed: usize,
     steps: u64,
     saved: usize,
 }
@@ -221,7 +247,7 @@ impl Replay<'_> {
             return Ok(ours.clone());
         }
         let ours = match raw {
-            "bool" | "ind" => raw.to_string(),
+            "bool" | "ind" | "fun" => raw.to_string(),
             "->" => "fun".into(),
             _ => format!("hl_{}", unescape(raw)),
         };
@@ -237,8 +263,11 @@ impl Replay<'_> {
         }
         let ours = match raw {
             "=" => "=".to_string(),
-            "select" => "@".into(),
-            _ => format!("hl_{}", unescape(raw)),
+            "select" | "@" => "@".into(),
+            _ => match self.map.news.get(raw) {
+                Some(n) => n.clone(),
+                None => format!("hl_{}", unescape(raw)),
+            },
         };
         match const_type(&ours) {
             Some(_) => Ok(Con::Ours(ours.into())),
@@ -297,10 +326,7 @@ impl Replay<'_> {
     }
 
     fn bridge(&self, ours: &str, name: &str) -> Res<Thm> {
-        match name {
-            "logic" => logic(ours),
-            _ => self.s.ctx.thms.get(name).cloned().ok_or_else(|| format!("unknown bridge theorem {name}")),
-        }
+        find_bridge(self.s, ours, name)
     }
 
     fn define_const(&mut self, raw: &str, t: &Term) -> Res<(Con, Thm)> {
@@ -309,10 +335,12 @@ impl Replay<'_> {
             Some((Con::Ours(c), bridge)) => {
                 let bridge = bridge.ok_or_else(|| format!("{shown} is mapped to {c} but no bridge theorem is given"))?;
                 let b = self.bridge(&c, &bridge)?;
+                self.bridged.insert(format!("{shown} as {c} by {bridge}"));
                 let (tn, e) = self.norm(t)?;
                 let target = Term::eq(&Term::constant(&c, t.ty().clone())?, &tn)?;
-                let b = instantiate(&b, &target)?
-                    .ok_or_else(|| format!("the bridge {bridge} does not state the HOL Light definition of {shown}"))?;
+                let b = instantiate(&b, &target)?.ok_or_else(|| {
+                    format!("the bridge {bridge} does not state the HOL Light definition of {shown}: {}", crate::syntax::show(&target))
+                })?;
                 let th = match e { Some(e) => Thm::trans(&b, &sym(&e)?)?, None => b };
                 Ok((Con::Ours(c), th))
             }
@@ -327,7 +355,7 @@ impl Replay<'_> {
                 Ok((Con::Image(i), th))
             }
             None => {
-                let name = format!("hl_{shown}");
+                let name = self.map.news.get(raw).cloned().unwrap_or_else(|| format!("hl_{shown}"));
                 let th = define(&name, t)?;
                 DEFS.with(|d| d.borrow_mut().push(th.clone()));
                 Ok((Con::Ours(name.into()), th))
@@ -337,10 +365,14 @@ impl Replay<'_> {
 
     fn axiom(&mut self, phi: &Term) -> Res<Thm> {
         let (target, e) = self.norm(phi)?;
-        let mut found = None;
-        for c in &self.candidates {
+        let mut found = self.known.get(&target).cloned();
+        if found.is_some() {
+            self.assumed.insert("a theorem of this import".into());
+        }
+        for (name, c) in self.candidates.iter().take_while(|_| found.is_none()) {
             if let Some(th) = instantiate(c, &target)? {
                 found = Some(th);
+                self.assumed.insert(name.clone());
                 break;
             }
         }
@@ -358,18 +390,86 @@ impl Replay<'_> {
         if th.hyps().iter().any(|h| !hyps.contains(h)) {
             return Err("the theorem has an undeclared hypothesis".into());
         }
-        self.saved += 1;
-        let name = format!("hl_{}", self.pending.take().unwrap_or_else(|| format!("thm{}", self.saved)));
+        let name = format!("hl_{}", self.pending.take().unwrap_or_else(|| format!("thm{}", self.saved + 1)));
         let th = match self.norm(phi)?.1 {
             Some(e) => Thm::eq_mp(&e, th)?,
             None => th.clone(),
         };
+        if !th.hyps().is_empty() {
+            self.refused.push(format!("{name}: hypotheses"));
+            return Ok(());
+        }
         let mut free = vec![];
         th.concl().free_vars(&mut free);
-        if !th.hyps().is_empty() || !free.is_empty() {
-            return Err(format!("{name} has hypotheses or free variables and cannot be a library fact"));
+        let th = if free.is_empty() { th } else { self.closed += 1; gen_free(&th)? };
+        if self.s.ctx.thms.contains_key(&name) {
+            self.refused.push(format!("{name}: the name is taken"));
+            return Ok(());
         }
+        self.saved += 1;
+        self.known.insert(phi.clone(), th.clone());
         self.s.save(&name, &th, false)
+    }
+
+    fn type_def(&mut self, n: &str, abs: &str, rep: &str, th: &Thm) -> Res<(Term, Thm, Thm)> {
+        let Kind::App(pred, _) = th.concl().kind() else { return Err("bad witness".into()) };
+        let pred = pred.clone();
+        let Some(by) = self.map.typedefs.get(n).cloned() else {
+            if self.map.types.contains_key(n) {
+                return Err(format!("type {} is mapped without its type definition theorems", unescape(n)));
+            }
+            let (name, absn, repn) = (format!("hl_{}", unescape(n)), format!("hl_{}", unescape(abs)), format!("hl_{}", unescape(rep)));
+            let mut free = vec![];
+            th.concl().free_vars(&mut free);
+            let mut map = vec![];
+            for v in free {
+                let x = fresh("x", v.ty())?;
+                map.push((v, crate::derive::select(&x, &Term::constant("T", Type::bool())?)?));
+            }
+            let witness = if map.is_empty() { th.clone() } else { Thm::inst(&map, th)? };
+            let (a, b) = define_type(&name, &absn, &repn, &witness)?;
+            DEFS.with(|d| d.borrow_mut().extend([a.clone(), b.clone()]));
+            return Ok((pred, a, b));
+        };
+        self.bridged.insert(format!("type {} as {} by {}", unescape(n), self.map.types.get(n).map(|t| t.to_string()).unwrap_or_default(), by.join(" ")));
+        let get = |s: &Script, name: &str| s.ctx.thms.get(name).cloned().ok_or_else(|| format!("unknown theorem {name}"));
+        let (a, b) = (get(self.s, &by[0])?, get(self.s, &by[1])?);
+        let mut theirs = BTreeSet::new();
+        pred.type_vars(&mut theirs);
+        let mut ours = BTreeSet::new();
+        a.concl().type_vars(&mut ours);
+        if ours.len() != theirs.len() {
+            return Err(format!("type {} has another number of parameters", unescape(n)));
+        }
+        let tymap: Vec<(Name, Type)> = ours.into_iter().zip(theirs.iter().map(|t| Type::Var(t.clone()))).collect();
+        let (a, b) = (Thm::inst_type(&tymap, &a)?, Thm::inst_type(&tymap, &b)?);
+        let at = |th: &Thm, x: &str| -> Res<Thm> {
+            let (v, _) = open_quant("!", th.concl()).ok_or("expected a universal type definition theorem")?;
+            spec(&Term::var(x, v.ty().clone())?, th)
+        };
+        let (a, mut b) = (at(&a, "a")?, at(&b, "r")?);
+        if let Some(bridge) = by.get(2) {
+            let (l, _) = b.concl().dest_eq().ok_or("typedef")?;
+            let Kind::App(q, r) = l.kind() else { return Err("typedef".into()) };
+            let target = Term::eq(q, &pred)?;
+            let br = get(self.s, bridge)?;
+            let br = instantiate(&br, &target)?.ok_or_else(|| format!("the bridge {bridge} does not state {}", crate::syntax::show(&target)))?;
+            b = Thm::trans(&sym(&crate::derive::ap_thm(&br, r)?)?, &b)?;
+        }
+        let (absc, repc) = (self.constant(abs)?, self.constant(rep)?);
+        let (Con::Ours(absc), Con::Ours(repc)) = (absc, repc) else { return Err("bad type definition constants".into()) };
+        let named = |t: &Term, c: &str| matches!(t.kind(), Kind::Const(x) if **x == *c);
+        let shape = match a.concl().dest_eq().map(|(l, _)| l.kind()) {
+            Some(Kind::App(f, x)) => named(f, &absc) && matches!(x.kind(), Kind::App(g, _) if named(g, &repc)),
+            _ => false,
+        };
+        if !shape {
+            return Err(format!("the type definition theorems of {} do not use {absc} and {repc}", unescape(n)));
+        }
+        match b.concl().dest_eq() {
+            Some((l, _)) if matches!(l.kind(), Kind::App(p, _) if *p == pred) => Ok((pred, a, b)),
+            _ => Err(format!("the type definition of {} has another predicate: {}", unescape(n), crate::syntax::show(&pred))),
+        }
     }
 
     fn define_type_op(&mut self) -> Res<()> {
@@ -480,6 +580,79 @@ impl Replay<'_> {
                 };
                 self.stack.push(Obj::Term(t));
             }
+            "truth" => self.push_thm(truth()?),
+            "conj" => {
+                let (b, a) = (self.thm()?, self.thm()?);
+                self.push_thm(conj(&a, &b)?);
+            }
+            "conjunct1" => {
+                let a = self.thm()?;
+                self.push_thm(conjunct1(&a)?);
+            }
+            "conjunct2" => {
+                let a = self.thm()?;
+                self.push_thm(conjunct2(&a)?);
+            }
+            "mp" => {
+                let (b, a) = (self.thm()?, self.thm()?);
+                self.push_thm(mp(&a, &b)?);
+            }
+            "disch" => {
+                let (a, t) = (self.thm()?, self.term()?);
+                self.push_thm(disch(&t, &a)?);
+            }
+            "spec" => {
+                let (a, t) = (self.thm()?, self.term()?);
+                let f = crate::derive::dest_unary("!", a.concl()).ok_or("spec: expected a universal statement")?;
+                let th = spec(&t, &a)?;
+                let th = match f.kind() {
+                    Kind::Abs(..) => Thm::eq_mp(&sym(&Thm::beta(&Term::app(&f, &t)?)?)?, &th)?,
+                    _ => th,
+                };
+                self.push_thm(th);
+            }
+            "gen" => {
+                let (a, x) = (self.thm()?, self.var()?);
+                self.push_thm(gen(&x, &a)?);
+            }
+            "exists" => {
+                let (a, t, p) = (self.thm()?, self.term()?, self.term()?);
+                let goal = Term::app(&Term::constant("?", Type::fun(p.ty().clone(), Type::bool()))?, &p)?;
+                self.push_thm(exists(&goal, &t, &a)?);
+            }
+            "choose" => {
+                let (b, a, v) = (self.thm()?, self.thm()?, self.var()?);
+                self.push_thm(choose(&v, &a, &b)?);
+            }
+            "disj1" => {
+                let (a, t) = (self.thm()?, self.term()?);
+                self.push_thm(disj1(&a, &t)?);
+            }
+            "disj2" => {
+                let (a, t) = (self.thm()?, self.term()?);
+                self.push_thm(disj2(&t, &a)?);
+            }
+            "disjCases" => {
+                let (c, b, a) = (self.thm()?, self.thm()?, self.thm()?);
+                self.push_thm(disj_cases(&a, &b, &c)?);
+            }
+            "typeDef" => {
+                let which = self.num()?;
+                let th = self.thm()?;
+                let (rep, abs, n) = (self.name()?, self.name()?, self.name()?);
+                let (pred, a, b) = match self.typedefs.get(&*n) {
+                    Some(d) => d.clone(),
+                    None => {
+                        let d = self.type_def(&n, &abs, &rep, &th)?;
+                        self.typedefs.insert(n.to_string(), d.clone());
+                        d
+                    }
+                };
+                if !matches!(th.concl().kind(), Kind::App(p, _) if *p == pred) {
+                    return Err("another witness for a defined type".into());
+                }
+                self.push_thm(if which == 0 { a } else { b });
+            }
             "deductAntisym" => {
                 let (b, a) = (self.thm()?, self.thm()?);
                 self.push_thm(Thm::deduct(&a, &b)?);
@@ -498,7 +671,15 @@ impl Replay<'_> {
             }
             "defineConst" => {
                 let (t, n) = (self.term()?, self.name()?);
-                let (c, th) = self.define_const(&n, &t)?;
+                let (c, th) = match self.defined.get(&*n) {
+                    Some((d, c, th)) if *d == t => (c.clone(), th.clone()),
+                    Some(_) => return Err(format!("{} is defined again with another term", unescape(&n))),
+                    None => {
+                        let (c, th) = self.define_const(&n, &t)?;
+                        self.defined.insert(n.to_string(), (t, c.clone(), th.clone()));
+                        (c, th)
+                    }
+                };
                 self.stack.push(Obj::Const(c));
                 self.push_thm(th);
             }
@@ -614,7 +795,23 @@ impl Replay<'_> {
     }
 }
 
-fn candidates(s: &Script, map: &Map) -> Res<Vec<Thm>> {
+fn find_bridge(s: &Script, ours: &str, name: &str) -> Res<Thm> {
+    let get = |name: &str| s.ctx.thms.get(name).cloned().ok_or_else(|| format!("unknown bridge theorem {name}"));
+    match name {
+        "logic" => logic(ours),
+        "def" => OURS.with(|o| o.borrow().get(ours).cloned()).ok_or_else(|| format!("the definition of {ours} is not known")),
+        _ => match name.strip_prefix("def ") {
+            Some(b) => {
+                let def = OURS.with(|o| o.borrow().get(ours).cloned()).ok_or_else(|| format!("the definition of {ours} is not known"))?;
+                let (c, _) = def.concl().dest_eq().ok_or("bad definition")?;
+                mp(&spec(c, &get(b)?)?, &def)
+            }
+            None => get(name),
+        },
+    }
+}
+
+fn candidates(s: &Script, map: &Map) -> Res<Vec<(String, Thm)>> {
     let eta = eta_axiom()?;
     let f = eta.concl().dest_eq().ok_or("eta")?.1.clone();
     let select = select_axiom()?;
@@ -622,23 +819,24 @@ fn candidates(s: &Script, map: &Map) -> Res<Vec<Thm>> {
     select.concl().free_vars(&mut fv);
     let (p, x): (Vec<Term>, Vec<Term>) = fv.into_iter().partition(|v| v.ty().dest_fun().is_some());
     let (Some(p), Some(x)) = (p.first(), x.first()) else { return Err("select".into()) };
-    let mut out = vec![gen(&f, &eta)?, gen(p, &gen(x, &select)?)?, infinity_axiom()?];
+    let mut out = vec![
+        ("axiom eta".to_string(), gen(&f, &eta)?),
+        ("axiom select".to_string(), gen(p, &gen(x, &select)?)?),
+        ("axiom infinity".to_string(), infinity_axiom()?),
+    ];
     for (raw, (c, bridge)) in &map.consts {
         if let (Con::Ours(c), Some(b)) = (c, bridge) {
-            let th = match b.as_str() {
-                "logic" => logic(c)?,
-                _ => s.ctx.thms.get(b).cloned().ok_or_else(|| format!("unknown bridge {b} for {raw}"))?,
-            };
-            out.push(th);
+            let th = find_bridge(s, c, b).map_err(|e| format!("{raw}: {e}"))?;
+            out.push((format!("bridge {b}"), th));
         }
     }
     for name in &map.uses {
-        out.push(s.ctx.thms.get(name).cloned().ok_or_else(|| format!("unknown theorem {name}"))?);
+        out.push((format!("theorem {name}"), s.ctx.thms.get(name).cloned().ok_or_else(|| format!("unknown theorem {name}"))?));
     }
     let mut imported: Vec<(&String, &Thm)> = s.ctx.thms.iter().filter(|(n, _)| n.starts_with("hl_")).collect();
     imported.sort_by(|a, b| a.0.cmp(b.0));
-    out.extend(imported.into_iter().map(|(_, th)| th.clone()));
-    DEFS.with(|d| out.extend(d.borrow().iter().cloned()));
+    out.extend(imported.into_iter().map(|(n, th)| (format!("theorem {n}"), th.clone())));
+    DEFS.with(|d| out.extend(d.borrow().iter().map(|th| ("an earlier imported definition".to_string(), th.clone()))));
     Ok(out)
 }
 
@@ -653,38 +851,108 @@ fn string(p: &mut Parser) -> Res<String> {
     }
 }
 
+fn line(r: &mut Replay, line: &str) -> Res<()> {
+    if line.is_empty() || line.starts_with('#') {
+        Ok(())
+    } else if let Some(body) = line.strip_prefix('"') {
+        match body.strip_suffix('"') {
+            Some(raw) => {
+                r.stack.push(Obj::Name(raw.into()));
+                Ok(())
+            }
+            None => Err("bad name".into()),
+        }
+    } else if line.as_bytes()[0] == b'-' || line.as_bytes()[0].is_ascii_digit() {
+        line.parse().map(|k| r.stack.push(Obj::Num(k))).map_err(|_| "bad number".to_string())
+    } else {
+        r.command(line)
+    }
+}
+
+fn articles(art: &str) -> Res<Vec<(String, String)>> {
+    if !art.ends_with(".list") {
+        return Ok(vec![(art.to_string(), art.to_string())]);
+    }
+    let text = std::fs::read_to_string(art).map_err(|e| format!("{art}: {e}"))?;
+    let dir = std::path::Path::new(art).parent().unwrap_or(std::path::Path::new("."));
+    let mut out = vec![];
+    for l in text.lines().filter(|l| !l.trim().is_empty()) {
+        let mut words = l.split_whitespace();
+        let file = words.next().unwrap_or_default();
+        let label = words.next().unwrap_or(file);
+        out.push((dir.join(file).to_string_lossy().to_string(), label.to_string()));
+    }
+    Ok(out)
+}
+
 pub fn import(s: &mut Script, p: &mut Parser) -> Res<()> {
     let art = string(p)?;
     p.need("with")?;
     let mapping = string(p)?;
     p.need(";")?;
-    let read = |path: &str| std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"));
-    let map = read_map(&read(&mapping)?).map_err(|e| format!("{mapping}: {e}"))?;
-    let text = read(&art)?;
+    let map = std::fs::read_to_string(&mapping).map_err(|e| format!("{mapping}: {e}"))?;
+    let map = read_map(&map).map_err(|e| format!("{mapping}: {e}"))?;
     let start = std::time::Instant::now();
     let images = map.consts.values().filter_map(|(c, _)| match c { Con::Image(t) => Some(t.clone()), _ => None }).collect();
     let candidates = candidates(s, &map)?;
-    let mut r = Replay { s, map, stack: vec![], dict: vec![], pending: None, images, candidates, steps: 0, saved: 0 };
-    for (n, line) in text.lines().enumerate() {
-        let line = line.trim_end();
-        let done = if line.is_empty() || line.starts_with('#') {
-            Ok(())
-        } else if let Some(body) = line.strip_prefix('"') {
-            match body.strip_suffix('"') {
-                Some(raw) => {
-                    r.stack.push(Obj::Name(raw.into()));
-                    Ok(())
-                }
-                None => Err("bad name".into()),
+    let mut r = Replay {
+        s,
+        map,
+        stack: vec![],
+        dict: vec![],
+        pending: None,
+        images,
+        candidates,
+        assumed: BTreeSet::new(),
+        bridged: BTreeSet::new(),
+        known: HashMap::new(),
+        typedefs: HashMap::new(),
+        defined: HashMap::new(),
+        refused: vec![],
+        closed: 0,
+        steps: 0,
+        saved: 0,
+    };
+    let files = articles(&art)?;
+    let many = files.len() > 1;
+    let mut all = BTreeSet::new();
+    for (path, label) in &files {
+        let (t0, s0, n0, f0) = (std::time::Instant::now(), r.steps, r.saved, r.refused.len());
+        let file = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
+        let mut input = std::io::BufReader::with_capacity(1 << 20, file);
+        let mut buf = String::new();
+        let mut n = 0usize;
+        loop {
+            buf.clear();
+            if input.read_line(&mut buf).map_err(|e| format!("{path}: {e}"))? == 0 {
+                break;
             }
-        } else if line.as_bytes()[0] == b'-' || line.as_bytes()[0].is_ascii_digit() {
-            line.parse().map(|k| r.stack.push(Obj::Num(k))).map_err(|_| "bad number".to_string())
-        } else {
-            r.command(line)
-        };
-        done.map_err(|e| format!("{art}: line {}: {line}: {e}", n + 1))?;
+            n += 1;
+            let l = buf.trim_end();
+            line(&mut r, l).map_err(|e| format!("{path}: line {n}: {l}: {e}"))?;
+        }
+        let assumed = std::mem::take(&mut r.assumed);
+        if many {
+            let secs = t0.elapsed().as_secs_f64();
+            let shown = match assumed.is_empty() { true => "none".to_string(), false => assumed.iter().cloned().collect::<Vec<_>>().join(", ") };
+            println!("import {label}: {} inferences, {} theorems, {} refused, {secs:.2} s, assumes: {shown}", r.steps - s0, r.saved - n0, r.refused.len() - f0);
+            if let Some(bad) = assumed.iter().find(|a| !a.starts_with("axiom ")) {
+                return Err(format!("{path}: an assumption that is not one of the three axioms: {bad}"));
+            }
+        }
+        all.extend(assumed);
+    }
+    for why in &r.refused {
+        println!("refused {why}");
     }
     let secs = start.elapsed().as_secs_f64();
+    println!("import {art}: assumes {}", all.iter().cloned().collect::<Vec<_>>().join(", "));
+    for b in &r.bridged {
+        println!("import {art}: bridged {b}");
+    }
+    if r.closed > 0 {
+        println!("import {art}: {} theorems with free variables were closed by their universal closure", r.closed);
+    }
     println!("import {art}: {} inferences, {} theorems, {:.3} s, {:.0} inferences per second", r.steps, r.saved, secs, r.steps as f64 / secs.max(1e-9));
     Ok(())
 }

@@ -194,11 +194,62 @@ pub fn describe(key: &str) -> String {
         [f, "value", w] => format!("{f}: contract over values (pel_{f}_v{w})"),
         [f, "within"] => format!("{f}: within bound"),
         [f, "stack"] => format!("{f}: stack"),
+        [f, "free"] => format!("{f}: the parts marked free"),
+        [f, "exact", x] => format!("{f}: proved fact, is {x} fixed by the contract"),
+        [f, "proved", x] => format!("{f}: proved fact, {x}"),
         _ => key.to_string(),
     }
 }
 
+pub fn is_fact(key: &str) -> bool {
+    let parts: Vec<&str> = key.split('.').collect();
+    parts.len() == 3 && (parts[1] == "exact" || parts[1] == "proved") && !["spec", "type", "def", "base", "value"].contains(&parts[0])
+}
+
+pub fn pinned(dir: &Path) -> Res<Option<Vec<(String, String, Option<String>)>>> {
+    let Some((_, old)) = read_lock(dir)? else { return Ok(None) };
+    let texts = read_text(dir);
+    Ok(Some(
+        old.into_iter()
+            .filter(|(k, _)| is_fact(k))
+            .map(|(k, h)| {
+                let t = texts.get(&k).filter(|(h2, t)| *h2 == h && hash(t) == h).map(|(_, t)| t.clone());
+                (k, h, t)
+            })
+            .collect(),
+    ))
+}
+
+pub fn fact(key: &str, text: &str) -> Entry {
+    Entry { key: key.to_string(), hash: hash(text), text: text.to_string(), by: vec!["proved fact".to_string()] }
+}
+
+pub fn set(dir: &Path, facts: &[(String, String)]) -> Res<()> {
+    let lock = std::fs::read_to_string(dir.join(LOCK)).map_err(|e| format!("{LOCK}: {e}"))?;
+    let text = std::fs::read_to_string(dir.join(TEXT)).unwrap_or_default();
+    let mut lines: Vec<String> = lock.lines().map(|l| l.to_string()).collect();
+    let mut blocks: Vec<String> = text.split("\n\n").filter(|b| !b.trim().is_empty()).map(|b| b.to_string()).collect();
+    for (k, t) in facts {
+        let line = format!("{k} {}", hash(t));
+        match lines.iter().position(|l| l.split_whitespace().next() == Some(k.as_str())) {
+            Some(i) => lines[i] = line.clone(),
+            None => lines.push(line.clone()),
+        }
+        let block = format!("{line}\n{t}");
+        match blocks.iter().position(|b| b.split_whitespace().next() == Some(k.as_str())) {
+            Some(i) => blocks[i] = block,
+            None => blocks.push(block),
+        }
+    }
+    std::fs::write(dir.join(LOCK), lines.join("\n") + "\n").map_err(|e| format!("{LOCK}: {e}"))?;
+    std::fs::write(dir.join(TEXT), blocks.iter().map(|b| format!("{}\n\n", b.trim_end())).collect::<String>()).map_err(|e| format!("{TEXT}: {e}"))?;
+    Ok(())
+}
+
 fn whose(e: &Entry) -> String {
+    if is_fact(&e.key) {
+        return String::new();
+    }
     match e.key.splitn(2, '.').next() {
         Some("spec" | "type" | "def" | "base" | "value") => format!(", reached by the contract of {}", e.by.join(", ")),
         _ => match e.by.first().map(String::as_str) {
@@ -249,6 +300,7 @@ pub fn mode(dir: &Path) -> Res<Option<bool>> {
 
 pub fn check(dir: &Path, now: &[Entry]) -> Res<Option<usize>> {
     let Some((_, old)) = read_lock(dir)? else { return Ok(None) };
+    let old: Vec<(String, String)> = old.into_iter().filter(|(k, _)| !is_fact(k)).collect();
     let mut problems = vec![];
     for (k, h) in &old {
         match now.iter().find(|e| e.key == *k) {
@@ -257,11 +309,11 @@ pub fn check(dir: &Path, now: &[Entry]) -> Res<Option<usize>> {
             Some(_) => {}
         }
     }
-    for e in now.iter().filter(|e| !old.iter().any(|(k, _)| *k == e.key)) {
+    for e in now.iter().filter(|e| !is_fact(&e.key) && !old.iter().any(|(k, _)| *k == e.key)) {
         problems.push(format!("{} is new, not in {LOCK}{}", describe(&e.key), whose(e)));
     }
     for (k, (h, text)) in read_text(dir) {
-        if old.iter().any(|(k2, h2)| *k2 == k && *h2 == h) && hash(text.as_str()) != h {
+        if !is_fact(&k) && old.iter().any(|(k2, h2)| *k2 == k && *h2 == h) && hash(text.as_str()) != h {
             problems.push(format!("{TEXT} does not agree with {LOCK} for {}", describe(&k)));
         }
     }

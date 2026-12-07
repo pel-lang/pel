@@ -6,6 +6,8 @@ cd "$(dirname "$0")/.."
 here=$(pwd -P)
 out=build/modules
 mkdir -p $out
+mkdir -p build/checkall
+touch build/checkall/modules.start
 t=prover/theories
 m=examples/modules
 pel=./target/release/pel
@@ -28,6 +30,7 @@ prove() {
     flags="$flags --use $out/$lib.lib"
   done
   libs=$(echo "$flags" | sed 's/--use//g')
+  printf '%s\n' $libs > $out/$name.uses
   bin=./target/release/pel-prover
   [ -z "$PEL_KEEP" ] || bin=""
   key=$( { shasum -a 256 $bin "$@" $libs; echo "$PEL_LABEL_SECS $show"; } | shasum -a 256 | cut -d' ' -f1)
@@ -86,7 +89,7 @@ join() {
 }
 
 machine="arm machine decoding link modular calls program sep layout trace count ends conv meets2 grow events"
-compiler="function image direct links logic evtrace"
+compiler="function image direct links logic reflect evtrace"
 core="base arm machine decoding link modular calls program function image direct"
 needs() {
   got=base
@@ -106,6 +109,8 @@ show=hl_MULT_ASSOC
 prove hl "base" $t/hl.thy
 show=hl_alt_mult_assoc
 prove hl_use "base hl" $t/hl_use.thy
+show=bridge_add
+prove hl_bridge "base" $t/hl_bridge.thy
 show=""
 sh hol/import.sh
 for name in $machine $compiler; do
@@ -383,6 +388,20 @@ neon_chain() {
   prove x86 "$model" $t/x86.thy
 }
 spawn neon_chain
+enc_chain() {
+  show=qrun_go
+  prove exec "base arm machine" $t/exec.thy
+  show=""
+  prove exec_cases "base arm machine exec" $t/exec_cases.thy
+  prove enc_a "base arm machine decoding" $t/enc_a.thy
+  prove enc_b "base arm machine decoding" $t/enc_b.thy
+  prove enc_c "base arm machine decoding" $t/enc_c.thy
+  show=trip_ext
+  prove enc "base arm machine decoding enc_a enc_b enc_c" $t/enc.thy
+  show=""
+  check "base arm machine decoding enc_a enc_b enc_c enc exec exec_cases"
+}
+spawn enc_chain
 join
 echo "checking B without any A, then C without B"
 spawn check "$model same_face all_same_face all_same_b"
@@ -449,3 +468,6 @@ join
 $pel exe $out/six.bin $out/upper
 $pel exe $out/seven.bin $out/shout split
 $pel exe $out/add.bin $out/add split
+python3 -I hol/test_check.py
+PEL_CHECKER=./target/release/pel-check python3 -I hol/test_check.py
+python3 -I hol/checkall.py --go ./target/release/pel-check --py "$(echo base $machine $compiler | tr ' ' ',')" --since build/checkall/modules.start --log build/checkall/modules $out

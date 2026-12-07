@@ -34,4 +34,20 @@ for log in check pycheck; do
   grep -q "^hl_alt_mult_assoc: " $dir/$log.log
 done
 grep "^ok: \|^hl_" $dir/check.log
+art=build/hl/art
+if [ ! -f $art/upto_arith.list ] && [ "$(basename "$(pwd -P)")" = snap ] && [ -f ../../$art/upto_arith.list ]; then
+  ln -sfn "$(cd ../../build/hl && pwd -P)" build/hl
+fi
+if [ -f $art/upto_arith.list ]; then
+  python3 -I hol/guard.py $bin --use $out/base.lib --use $out/hl_bridge.lib prover/theories/hl_arith.thy --export $dir/hl_arith.holproof hl_ADD_SYM > $dir/hl_arith.log 2>&1 || { cat $dir/hl_arith.log; exit 1; }
+  printf '%s\n' $out/base.lib $out/hl_bridge.lib > $dir/hl_arith.uses
+  grep "^import $art/upto_arith.list" $dir/hl_arith.log
+  python3 -I hol/guard.py ./target/release/pel-check $out/base.holproof $out/hl_bridge.holproof $dir/hl_arith.holproof > $dir/hl_check.log
+  grep -q "^axioms: eta, infinity, select$" $dir/hl_check.log
+  grep -q "^hl_ADD_SYM: " $dir/hl_check.log
+  grep "^ok: \|^hl_ADD_SYM" $dir/hl_check.log
+  echo "import: HOL Light up to arith.ml replayed and checked"
+else
+  echo "import: no HOL Light exports in build/hl: the real replay is skipped"
+fi
 echo "import: ok"

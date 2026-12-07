@@ -118,3 +118,63 @@ define contract_ev P K N (E:seq -> num -> seq -> bool) (t:elog) (Q:num -> seq ->
 base.evtrace.evlog 141d5a91b13758fe9f7599da3048e8407162dfef9402537cdcc14cc0be4dda35
 define evlog (t:elog) = ?t0. t = elog_of t0;
 
+fill.exact.result f3fc2eb7fa938bbbeaaef84821b8d5f3c29cf9ca68e6056f8f70e05579a05336
+exact (pel_fill_unique: !(s_buf:seq) (s_read:seq) (t_buf_a:seq) (v_r_a:num) (t_buf_b:seq) (v_r_b:num). pel_fill_requires s_buf ==> pel_fill_ensures s_buf t_buf_a v_r_a s_read ==> pel_fill_ensures s_buf t_buf_b v_r_b s_read ==> v_r_a = v_r_b)
+
+fill.exact.buf fbb7f55d2daf57a54b0fd857739ea34c11aa29809ab88151ee57b320b903bbc1
+below the result (pel_fill_unique_buf_below: !(s_buf:seq) (s_read:seq) (t_buf_a:seq) (v_r_a:num) (t_buf_b:seq) (v_r_b:num). pel_fill_requires s_buf ==> pel_fill_ensures s_buf t_buf_a v_r_a s_read ==> pel_fill_ensures s_buf t_buf_b v_r_b s_read ==> (!i. i < v_r_a ==> sq_at t_buf_a i = sq_at t_buf_b i))
+
+fill.proved.stack 1cec78e1f3bb1dba136a6f035ceaf69dc8a05b5a6026f4b2747c45951300dbd1
+stack <= 0 (pel_fill_stack: !m0 lo hi q. aligned q /\ loaded pel_fill_machine m0 q /\ lo <= q /\ q + pel_fill_size <= hi /\ hi < WORD ==> meets2 tlog (sys_conv lo hi m0) 0 pel_fill_writes pel_fill_allowed pel_fill_spec q)
+
+fill.proved.footprint ca6d7789bf3beab3748b26023d931540d887e2269c83aab41dd31ffcb25f1e14
+writes buf; stack <= 0
+
+fill.proved.steps 93915b6d4573bc8a6fb4b25002209af160af51fe21e2939b07d48273ac154c07
+unbounded (given without a `within` clause: the producer proved no bound)
+
+half.exact.result 0bedd95628dd9d158dbf1ad2603e825f10ed9f66849e9f19382d209565a8ac1a
+not shown
+
+half.proved.stack 471ff0c247d010de3bba436366e4ba154e01b8e6240795ae539dc2e2999b76ee
+stack <= 0 (pel_half_stack: !f q. installed pel_half_code f q /\ q + pel_half_size < WORD ==> meets2 (arm f) arm_std 0 pel_half_writes quiet (lift_z pel_half_spec) q)
+
+half.proved.footprint cbd5827288503d96d9e60dad83d47cc61b868a9ab0772fbbf7625d0a93c6e051
+writes nothing; stack <= 0
+
+half.proved.steps d044d4fc43f754e285f7c359def40a1ec57964e29679317a2e17e670ae79e815
+unbounded (compiled: the generator writes no counted proof (`within` is for given functions only))
+
+twice.exact.result 335dc32402a7207f1e9bee4ea03af056d02e508a0dd42c3943f8090448f618fa
+exact (pel_twice_unique: !(s_a:seq) (s_b:seq) (s_read:seq) (t_a_a:seq) (t_b_a:seq) (v_r_a:num) (t_a_b:seq) (t_b_b:seq) (v_r_b:num). pel_twice_requires s_a s_b ==> pel_twice_ensures s_a s_b t_a_a t_b_a v_r_a s_read ==> pel_twice_ensures s_a s_b t_a_b t_b_b v_r_b s_read ==> v_r_a = v_r_b)
+
+twice.exact.a 0bedd95628dd9d158dbf1ad2603e825f10ed9f66849e9f19382d209565a8ac1a
+not shown
+
+twice.exact.b 0bedd95628dd9d158dbf1ad2603e825f10ed9f66849e9f19382d209565a8ac1a
+not shown
+
+twice.proved.stack b75abcbe5e75ee97cc56889fe81b9d9b785adcd3e5970c1ee252fde869b2f149
+stack <= 96 (pel_twice_stack: !m0 lo hi q. aligned q /\ loaded pel_twice_machine m0 q /\ lo <= q /\ q + pel_twice_size <= hi /\ hi < WORD /\ meets2 tlog (sys_conv lo hi m0) 0 pel_fill_writes anyl pel_fill_spec (q + pel_twice_size) ==> meets2 tlog (sys_conv lo hi m0) 96 pel_twice_writes pel_twice_allowed pel_twice_spec q)
+
+twice.proved.footprint 0998449719f12d3d7a16d6f94fae2991dee9692600d60d834062fc0a455e8973
+writes a, b; stack <= 96
+
+twice.proved.steps d044d4fc43f754e285f7c359def40a1ec57964e29679317a2e17e670ae79e815
+unbounded (compiled: the generator writes no counted proof (`within` is for given functions only))
+
+main.exact.result 0bedd95628dd9d158dbf1ad2603e825f10ed9f66849e9f19382d209565a8ac1a
+not shown
+
+main.exact.out 0bedd95628dd9d158dbf1ad2603e825f10ed9f66849e9f19382d209565a8ac1a
+not shown
+
+main.proved.stack db8d4347fd5e416c1753906846cd8af38a16c0337227feda15b267b82dea2aaf
+stack <= 192 (pel_main_stack: !m0 lo hi q. aligned q /\ loaded pel_main_machine m0 q /\ lo <= q /\ q + pel_main_size <= hi /\ hi < WORD /\ meets2 tlog (sys_conv lo hi m0) 96 (pickm pel_fill_writes (pickm pel_half_writes pel_twice_writes)) anyl (pick2 pel_fill_spec (pick2 (liftq pel_half_spec) pel_twice_spec)) (q + pel_main_size) ==> meets2 tlog (sys_conv lo hi m0) 192 pel_main_writes pel_main_allowed pel_main_spec q)
+
+main.proved.footprint 14aa52e46672817d659abbb4c36b9c88a3524b0749fa0efad75428f5cd1ee42f
+writes out; stack <= 192
+
+main.proved.steps d044d4fc43f754e285f7c359def40a1ec57964e29679317a2e17e670ae79e815
+unbounded (compiled: the generator writes no counted proof (`within` is for given functions only))
+

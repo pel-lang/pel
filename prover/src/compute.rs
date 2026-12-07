@@ -207,6 +207,14 @@ fn code_for(names: &[String], eqs: &[Thm], goal: &Term) -> Res<Rc<Code>> {
     Ok(code)
 }
 
+pub fn code(t: &Term, names: &[String], eqs: &[Thm]) -> Res<Rc<Code>> {
+    code_for(names, eqs, t)
+}
+
+pub fn eval(code: &Rc<Code>, t: &Term) -> Res<Thm> {
+    run(code, t)
+}
+
 pub fn prove(goal: &Term, names: &[String], eqs: &[Thm]) -> Res<Thm> {
     if !on() {
         return Err("compute: off".into());

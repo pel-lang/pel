@@ -1,0 +1,10 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires input.len() <= out.len()
+    ensures
+        r == input.len(),
+        forall j in 0..input.len(): out[j] == input[j],
+    free out[r..]
+{
+    let r = copy(input, out);
+    return r;
+}

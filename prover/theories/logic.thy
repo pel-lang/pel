@@ -4,7 +4,7 @@ primrec cf: (!r z c p h. cf (Mach r z c p h) <=> c);
 
 define fkey = 4096;
 
-define perm (R:num -> bool) (W:num -> bool) (D:num -> bool) (E:num -> bool) = ((!p. D p ==> R p /\ W p) /\ (!p. E p ==> R p));
+define rwperm (R:num -> bool) (W:num -> bool) (D:num -> bool) (E:num -> bool) = ((!p. D p ==> R p /\ W p) /\ (!p. E p ==> R p));
 
 define inside (K1:num -> bool) (D1:num -> bool) (E1:num -> bool) (K:num -> bool) (D:num -> bool) (E:num -> bool) =
   ((!i. K1 i ==> K i) /\ (!p. D1 p ==> D p) /\ (!p. E1 p ==> D p \/ E p));
@@ -13,7 +13,7 @@ define keeps (K:num -> bool) (D:num -> bool) s u =
   ((!i. ~K i ==> regs u i = regs s i) /\ (~K fkey ==> zf u = zf s /\ cf u = cf s) /\ (!p. ~D p ==> memory u p = memory s p));
 
 define tri (f:num -> instr) (P:mach -> (num -> bool) -> (num -> bool) -> (num -> bool) -> bool) (Q:mach -> (num -> bool) -> (num -> bool) -> (num -> bool) -> bool) =
-  !R W s (t:elog) K D E. fines s /\ P s K D E /\ perm R W D E ==>
+  !R W s (t:elog) K D E. fines s /\ P s K D E /\ rwperm R W D E ==>
     evs (arm f R W) (\x. x = t) (\u x. x = t /\ fines u /\ (?K1 D1 E1. Q u K1 D1 E1 /\ inside K1 D1 E1 K D E /\ keeps K D s u)) s t;
 
 define sstar (P:mach -> (num -> bool) -> (num -> bool) -> (num -> bool) -> bool) (Q:mach -> (num -> bool) -> (num -> bool) -> (num -> bool) -> bool) s K D E =
@@ -40,9 +40,9 @@ define mc (A:(num -> bool) -> (num -> bool) -> (num -> num) -> bool) s (K:num ->
 
 define blank b n (D:num -> bool) (E:num -> bool) (h:num -> num) = (D = rng b n /\ E = nob);
 
-theorem perm_inside: !R W D E K1 D1 E1 K. perm R W D E ==> inside K1 D1 E1 K D E ==> perm R W D1 E1
+theorem perm_inside: !R W D E K1 D1 E1 K. rwperm R W D E ==> inside K1 D1 E1 K D E ==> rwperm R W D1 E1
 proof
-  intro; unfold_at h1 [perm_def]; unfold_at h2 [inside_def]; unfold [perm_def]
+  intro; unfold_at h1 [rwperm_def]; unfold_at h2 [inside_def]; unfold [rwperm_def]
   have a "!p. D p ==> R p /\ W p" { assumption }
   have b "!p. E p ==> R p" { assumption }
   have c "!p. D1 p ==> D p" { assumption }
@@ -101,7 +101,7 @@ proof
     rewrite [e1, e2] }
 qed
 
-theorem tri_step: !f P Q. (!R W s K D E. fines s /\ P s K D E /\ perm R W D E ==>
+theorem tri_step: !f P Q. (!R W s K D E. fines s /\ P s K D E /\ rwperm R W D E ==>
     fines (step s f R W) /\ (?K1 D1 E1. Q (step s f R W) K1 D1 E1 /\ inside K1 D1 E1 K D E /\ keeps K D s (step s f R W))) ==> tri f P Q
 proof
   intro; unfold [tri_def]; intro
@@ -118,7 +118,7 @@ proof
   intro; unfold [tri_def]; intro; apply evs_rule1 >> { assumption | simp | { exists "K" "D" "E"; conjs >> { assumption | apply inside_refl | apply keeps_refl } } }
 qed
 
-theorem tri_at: !f P Q R W s (t:elog) K D E. tri f P Q ==> fines s ==> P s K D E ==> perm R W D E ==>
+theorem tri_at: !f P Q R W s (t:elog) K D E. tri f P Q ==> fines s ==> P s K D E ==> rwperm R W D E ==>
   evs (arm f R W) (\x. x = t) (\u x. x = t /\ fines u /\ (?K1 D1 E1. Q u K1 D1 E1 /\ inside K1 D1 E1 K D E /\ keeps K D s u)) s t
 proof
   intro; unfold_at h1 [tri_def]; apply h1; conjs >> assumption
@@ -159,7 +159,7 @@ proof
   { apply tri_at "f" "P" >> assumption }
   { intro
     have tt "t1 = (t:elog)" { assumption }
-    have pm "perm R W D1 E1" { apply perm_inside "R" "W" "D" "E" "K1" "D1" "E1" "K" >> assumption }
+    have pm "rwperm R W D1 E1" { apply perm_inside "R" "W" "D" "E" "K1" "D1" "E1" "K" >> assumption }
     have ins "inside K1 D1 E1 K D E" { assumption }
     have kp "keeps K D s s1" { assumption }
     have e "evs (arm f R W) (\x. x = t1) (\u x. x = t1 /\ fines u /\ (?K2 D2 E2. S u K2 D2 E2 /\ inside K2 D2 E2 K1 D1 E1 /\ keeps K1 D1 s1 u)) s1 t1"
@@ -251,7 +251,7 @@ proof
     | { intro; apply m1; intro; cases h13 { use a1 "p"; have x "D1 p /\ D2 p" { split >> assumption }; absurd } { use a2 "p"; have x "D1 p /\ E2 p" { split >> assumption }; absurd } } }
 qed
 
-theorem perm_left: !R W D1 E1 D2 E2. perm R W (cup D1 D2) (cup E1 E2) ==> perm R W D1 E1
+theorem perm_left: !R W D1 E1 D2 E2. rwperm R W (cup D1 D2) (cup E1 E2) ==> rwperm R W D1 E1
 proof
   intro; apply perm_inside "R" "W" "cup D1 D2" "cup E1 E2" "K" "D1" "E1" "cup K K" >> { assumption | { unfold [inside_def, cup_at]; conjs >> { intro; simp } } }
 qed
@@ -267,7 +267,7 @@ proof
   have dk "!i. ~(K1 i /\ K2 i)" { assumption }
   have sp "seps D1 E1 D2 E2" { assumption }
   have fs "G s K2 D2 E2" { assumption }
-  have pm "perm R W D1 E1" { apply perm_left "R" "W" "D1" "E1" "D2" "E2"; have x "perm R W D E" { assumption }; unfold_at x [ed, ee]; assumption }
+  have pm "rwperm R W D1 E1" { apply perm_left "R" "W" "D1" "E1" "D2" "E2"; have x "rwperm R W D E" { assumption }; unfold_at x [ed, ee]; assumption }
   have e "evs (arm f R W) (\x. x = t) (\u x. x = t /\ fines u /\ (?Ka Da Ea. Q u Ka Da Ea /\ inside Ka Da Ea K1 D1 E1 /\ keeps K1 D1 s u)) s t"
     { apply tri_at "f" "P" >> assumption }
   rewrite [ek, ed, ee]
@@ -505,7 +505,7 @@ theorem fines_fine: !r z c p h. fines (Mach r z c p h) ==> fine r h
 proof intro; unfold_at h1 [fines_def]; assumption qed
 
 theorem tri_go: !f p i P Q. f p = i ==> (!s K D E. P s K D E ==> mpc s = p) ==>
-  (!R W ra za ca ha K D E. fine ra ha /\ P (Mach ra za ca p ha) K D E /\ perm R W D E ==>
+  (!R W ra za ca ha K D E. fine ra ha /\ P (Mach ra za ca p ha) K D E /\ rwperm R W D E ==>
     fines (go i R W ra za ca p ha) /\ (?K1 D1 E1. Q (go i R W ra za ca p ha) K1 D1 E1 /\ inside K1 D1 E1 K D E /\ keeps K D (Mach ra za ca p ha) (go i R W ra za ca p ha))) ==>
   tri f P Q
 proof
@@ -804,12 +804,12 @@ proof
 qed
 
 theorem tri_load: !f p i d x K0 r A. f p = i ==> tame i ==> K0 d ==>
-  (!R W ra za ca ha D E. (!j. K0 j ==> ra j = r j) ==> A D E ha ==> perm R W D E ==> go i R W ra za ca p ha = Mach (UPDATE ra d x) za ca (WADD p 4) ha) ==>
+  (!R W ra za ca ha D E. (!j. K0 j ==> ra j = r j) ==> A D E ha ==> rwperm R W D E ==> go i R W ra za ca p ha = Mach (UPDATE ra d x) za ca (WADD p 4) ha) ==>
   tri f (sstar (pc_is p) (sstar (rgs K0 r) (mc A))) (sstar (pc_is (WADD p 4)) (sstar (rgs K0 (UPDATE r d x)) (mc A)))
 proof
   intro
   have kd "K0 d" { assumption }
-  have gg "!R W ra za ca ha D E. (!j. K0 j ==> ra j = r j) ==> A D E ha ==> perm R W D E ==> go i R W ra za ca p ha = Mach (UPDATE ra d x) za ca (WADD p 4) ha" { assumption }
+  have gg "!R W ra za ca ha D E. (!j. K0 j ==> ra j = r j) ==> A D E ha ==> rwperm R W D E ==> go i R W ra za ca p ha = Mach (UPDATE ra d x) za ca (WADD p 4) ha" { assumption }
   apply tri_go "f" "p" "i" >> { assumption | { intro; have a "sstar (pc_is p) (sstar (rgs K0 r) (mc A)) s K D E" { assumption }; unfold_at a [sstar_pc]; assumption } | {
     intro
     have a "sstar (pc_is p) (sstar (rgs K0 r) (mc A)) (Mach ra za ca p ha) K D E" { assumption }; unfold_at a [sstar_pc, rgs_mc, regs_def, memory_def]
@@ -834,12 +834,12 @@ proof
 qed
 
 theorem tri_store: !f p i K0 r A A2. f p = i ==> tame i ==>
-  (!R W ra za ca ha D E. (!j. K0 j ==> ra j = r j) ==> A D E ha ==> perm R W D E ==>
+  (!R W ra za ca ha D E. (!j. K0 j ==> ra j = r j) ==> A D E ha ==> rwperm R W D E ==>
     ?h1. go i R W ra za ca p ha = Mach ra za ca (WADD p 4) h1 /\ A2 D E h1 /\ (!q. ~D q ==> h1 q = ha q)) ==>
   tri f (sstar (pc_is p) (sstar (rgs K0 r) (mc A))) (sstar (pc_is (WADD p 4)) (sstar (rgs K0 r) (mc A2)))
 proof
   intro
-  have gg "!R W ra za ca ha D E. (!j. K0 j ==> ra j = r j) ==> A D E ha ==> perm R W D E ==> ?h1. go i R W ra za ca p ha = Mach ra za ca (WADD p 4) h1 /\ A2 D E h1 /\ (!q. ~D q ==> h1 q = ha q)" { assumption }
+  have gg "!R W ra za ca ha D E. (!j. K0 j ==> ra j = r j) ==> A D E ha ==> rwperm R W D E ==> ?h1. go i R W ra za ca p ha = Mach ra za ca (WADD p 4) h1 /\ A2 D E h1 /\ (!q. ~D q ==> h1 q = ha q)" { assumption }
   apply tri_go "f" "p" "i" >> { assumption | { intro; have a "sstar (pc_is p) (sstar (rgs K0 r) (mc A)) s K D E" { assumption }; unfold_at a [sstar_pc]; assumption } | {
     intro
     have a "sstar (pc_is p) (sstar (rgs K0 r) (mc A)) (Mach ra za ca p ha) K D E" { assumption }; unfold_at a [sstar_pc, rgs_mc, regs_def, memory_def]
@@ -857,17 +857,17 @@ proof
       { unfold [keeps_def, regs_def, zf_def, cf_def, memory_def]; conjs >> { { intro; simp } | { intro; apply out; assumption } } } } } }
 qed
 
-theorem perm_read: !R W D E a. perm R W D E ==> D a \/ E a ==> R a
+theorem perm_read: !R W D E a. rwperm R W D E ==> D a \/ E a ==> R a
 proof
-  intro; unfold_at h1 [perm_def]
+  intro; unfold_at h1 [rwperm_def]
   have a1 "!p. D p ==> R p /\ W p" { assumption }
   have a2 "!p. E p ==> R p" { assumption }
   cases h2 { have x "R a /\ W a" { apply a1; assumption }; cases x; assumption } { apply a2; assumption }
 qed
 
-theorem perm_write: !R W D E a. perm R W D E ==> D a ==> W a
+theorem perm_write: !R W D E a. rwperm R W D E ==> D a ==> W a
 proof
-  intro; unfold_at h1 [perm_def]
+  intro; unfold_at h1 [rwperm_def]
   have a1 "!p. D p ==> R p /\ W p" { assumption }
   have x "R a /\ W a" { apply a1; assumption }; cases x; assumption
 qed
@@ -1080,7 +1080,7 @@ proof
   have al "MOD (r 31) 16 = 0" { assumption }
   have ch "!ra D E h. (!j. K0 j ==> ra j = UPDATE r 30 (WADD p 4) j) ==> A D E h ==> (!q. M ra q ==> D q) /\ (!U V. (!q. D q ==> U q /\ V q) ==> (!q. E q ==> U q) ==> Z U V ra h (\v. (B:num -> (num -> bool) -> (num -> bool) -> (num -> num) -> bool) v D E))" { assumption }
   unfold [tri_def]; intro
-  have pm "perm R W D E" { assumption }
+  have pm "rwperm R W D E" { assumption }
   have pre "sstar (pc_is p) (sstar (rgs K0 r) (mc (star (blank b n) A))) s K D E" { assumption }
   unfold_at pre [sstar_pc, rgs_mc]
   have ek "K = K0" { assumption }
@@ -1116,8 +1116,8 @@ proof
   have r31 "UPDATE x0 30 (WADD p 4) 31 = b + n"
     { have u "UPDATE x0 30 (WADD p 4) 31 = x0 31" { apply update_same; arith }; have v "x0 31 = r 31" { apply ag; assumption }; rewrite [u, v, rb] }
  have r31b "UPDATE r 30 (WADD p 4) 31 = b + n" { have u "UPDATE r 30 (WADD p 4) 31 = r 31" { apply update_same; arith }; rewrite [u, rb] }
-  have pd "!q. D q ==> R q /\ W q" { unfold_at pm [perm_def]; assumption }
-  have pe "!q. E q ==> R q" { have pm2 "perm R W D E" { assumption }; unfold_at pm2 [perm_def]; assumption }
+  have pd "!q. D q ==> R q /\ W q" { unfold_at pm [rwperm_def]; assumption }
+  have pe "!q. E q ==> R q" { have pm2 "rwperm R W D E" { assumption }; unfold_at pm2 [rwperm_def]; assumption }
   have spd "!q. ~(D1 q /\ D2 q)" { have sp2 "seps D1 E1 D2 E2" { assumption }; unfold_at sp2 [seps_def]; assumption }
   have spe "!q. ~(D1 q /\ E2 q)" { have sp2 "seps D1 E1 D2 E2" { assumption }; unfold_at sp2 [seps_def]; assumption }
   have run "evs (arm f R W) (quiet (c_args arm_std (Mach (UPDATE x0 30 (WADD p 4)) x1 x2 qc x4)) (c_mem arm_std (Mach (UPDATE x0 30 (WADD p 4)) x1 x2 qc x4)) t) (\u t1. c_leave arm_std (Mach (UPDATE x0 30 (WADD p 4)) x1 x2 qc x4) u /\ (\v h1 (t2:elog). (B:num -> (num -> bool) -> (num -> bool) -> (num -> num) -> bool) v D2 E2 h1) (c_result arm_std u) (c_mem arm_std u) t1 /\ (!q. ~c_own arm_std (Mach (UPDATE x0 30 (WADD p 4)) x1 x2 qc x4) n q /\ ~M (c_args arm_std (Mach (UPDATE x0 30 (WADD p 4)) x1 x2 qc x4)) q ==> c_mem arm_std u q = c_mem arm_std (Mach (UPDATE x0 30 (WADD p 4)) x1 x2 qc x4) q)) (Mach (UPDATE x0 30 (WADD p 4)) x1 x2 qc x4) t"
@@ -1179,16 +1179,16 @@ theorem tri_meets2: !f q n M Z (P:mach -> (num -> (num -> num) -> bool) -> mach 
   (!s0 G. tri f (P s0 G) (Q s0 G)) ==>
   (!R W s G. mpc s = q /\ fine (regs s) (memory s) /\ stack R W (regs s) n /\
      Z (\p. R p /\ ~(regs s 31 <= p + n /\ p < regs s 31)) (\p. W p /\ ~(regs s 31 <= p + n /\ p < regs s 31)) (regs s) (memory s) G ==>
-     ?K D E. P s G s K D E /\ perm R W D E /\ (!p. D p ==> (regs s 31 <= p + n /\ p < regs s 31) \/ M (regs s) p)) ==>
+     ?K D E. P s G s K D E /\ rwperm R W D E /\ (!p. D p ==> (regs s 31 <= p + n /\ p < regs s 31) \/ M (regs s) p)) ==>
   (!s G u K D E. Q s G u K D E ==> mpc u = regs s 30 /\ abi (regs u) (regs s) /\ G (regs u 0) (memory u)) ==>
   meets2 (arm f) arm_std n M quiet (lift_z Z) q
 proof
   intro
   have tr "!s0 G. tri f ((P:mach -> (num -> (num -> num) -> bool) -> mach -> (num -> bool) -> (num -> bool) -> (num -> bool) -> bool) s0 G) (Q s0 G)" { assumption }
-  have en "!R W s G. mpc s = q /\ fine (regs s) (memory s) /\ stack R W (regs s) n /\ Z (\p. R p /\ ~(regs s 31 <= p + n /\ p < regs s 31)) (\p. W p /\ ~(regs s 31 <= p + n /\ p < regs s 31)) (regs s) (memory s) G ==> ?K D E. (P:mach -> (num -> (num -> num) -> bool) -> mach -> (num -> bool) -> (num -> bool) -> (num -> bool) -> bool) s G s K D E /\ perm R W D E /\ (!p. D p ==> (regs s 31 <= p + n /\ p < regs s 31) \/ M (regs s) p)" { assumption }
+  have en "!R W s G. mpc s = q /\ fine (regs s) (memory s) /\ stack R W (regs s) n /\ Z (\p. R p /\ ~(regs s 31 <= p + n /\ p < regs s 31)) (\p. W p /\ ~(regs s 31 <= p + n /\ p < regs s 31)) (regs s) (memory s) G ==> ?K D E. (P:mach -> (num -> (num -> num) -> bool) -> mach -> (num -> bool) -> (num -> bool) -> (num -> bool) -> bool) s G s K D E /\ rwperm R W D E /\ (!p. D p ==> (regs s 31 <= p + n /\ p < regs s 31) \/ M (regs s) p)" { assumption }
   have ex "!s G u K D E. (Q:mach -> (num -> (num -> num) -> bool) -> mach -> (num -> bool) -> (num -> bool) -> (num -> bool) -> bool) s G u K D E ==> mpc u = regs s 30 /\ abi (regs u) (regs s) /\ G (regs u 0) (memory u)" { assumption }
   unfold [meets2_def, arm_std_parts, lift_z_def]; intro
-  obtain "?K D E. (P:mach -> (num -> (num -> num) -> bool) -> mach -> (num -> bool) -> (num -> bool) -> (num -> bool) -> bool) s (\v h1. Q' v h1 t) s K D E /\ perm R W D E /\ (!p. D p ==> (regs s 31 <= p + n /\ p < regs s 31) \/ M (regs s) p)"
+  obtain "?K D E. (P:mach -> (num -> (num -> num) -> bool) -> mach -> (num -> bool) -> (num -> bool) -> (num -> bool) -> bool) s (\v h1. Q' v h1 t) s K D E /\ rwperm R W D E /\ (!p. D p ==> (regs s 31 <= p + n /\ p < regs s 31) \/ M (regs s) p)"
     { apply en; conjs >> assumption }
   have dm "!p. D p ==> (regs s 31 <= p + n /\ p < regs s 31) \/ M (regs s) p" { assumption }
   have fs "fines s" { use mach_cases "s"; have se "s = Mach x0 x1 x2 x3 x4" { assumption }; have a "fine (regs s) (memory s)" { assumption }; unfold_at a [se, regs_def, memory_def]; rewrite [se, fines_def]; assumption }
@@ -1212,12 +1212,12 @@ theorem keeps_all: !D s u. (!p. ~D p ==> memory u p = memory s p) ==> keeps (\i.
 proof intro; unfold [keeps_def]; simp []; assumption qed
 
 theorem cst_go: !f p i r z c A p1 r1 z1 c1 A1 Q. f p = i ==> tame i ==>
-  ((!y. r y < WORD) ==> !R W D E h. (!q. h q < 256) ==> A D E h ==> perm R W D E ==>
+  ((!y. r y < WORD) ==> !R W D E h. (!q. h q < 256) ==> A D E h ==> rwperm R W D E ==>
     ?h1. go i R W r z c p h = Mach r1 z1 c1 p1 h1 /\ A1 D E h1 /\ (!q. ~D q ==> h1 q = h q)) ==>
   tri f (cst p1 r1 z1 c1 A1) Q ==> tri f (cst p r z c A) Q
 proof
   intro
-  have gg "(!y. r y < WORD) ==> !R W D E h. (!q. h q < 256) ==> A D E h ==> perm R W D E ==> ?h1. go i R W r z c p h = Mach r1 z1 c1 p1 h1 /\ A1 D E h1 /\ (!q. ~D q ==> h1 q = h q)" { assumption }
+  have gg "(!y. r y < WORD) ==> !R W D E h. (!q. h q < 256) ==> A D E h ==> rwperm R W D E ==> ?h1. go i R W r z c p h = Mach r1 z1 c1 p1 h1 /\ A1 D E h1 /\ (!q. ~D q ==> h1 q = h q)" { assumption }
   apply tri_seq "f" "cst p r z c A" "cst p1 r1 z1 c1 A1" "Q" >> { assumption | {
   apply tri_go "f" "p" "i" >> { assumption | { intro; have a "cst p r z c A s K D E" { assumption }; unfold_at a [cst_def]; assumption } | {
     intro
@@ -1731,9 +1731,9 @@ qed
 
 define fpost (r0:num -> num) (G:num -> (num -> num) -> bool) (u:mach) (K:num -> bool) (D:num -> bool) (E:num -> bool) = (mpc u = r0 30 /\ abi (regs u) r0 /\ G (regs u 0) (memory u));
 
-theorem perm_of: !U V R W D E. (!p. D p ==> U p /\ V p) /\ (!p. E p ==> U p) ==> (!p. U p ==> R p) ==> (!p. V p ==> W p) ==> perm R W D E
+theorem perm_of: !U V R W D E. (!p. D p ==> U p /\ V p) /\ (!p. E p ==> U p) ==> (!p. U p ==> R p) ==> (!p. V p ==> W p) ==> rwperm R W D E
 proof
-  intro; unfold [perm_def]
+  intro; unfold [rwperm_def]
   have a "!p. D p ==> U p /\ V p" { assumption }
   have b "!p. E p ==> U p" { assumption }
   have c "!p. U p ==> R p" { assumption }
@@ -1743,11 +1743,11 @@ proof
   { intro; apply c; apply b; assumption }
 qed
 
-theorem stars_rw: !xs R W (X:num -> bool) (Y:num -> bool) D E h. stars xs (\p. R p /\ X p) (\p. W p /\ Y p) D E h ==> perm R W D E
+theorem stars_rw: !xs R W (X:num -> bool) (Y:num -> bool) D E h. stars xs (\p. R p /\ X p) (\p. W p /\ Y p) D E h ==> rwperm R W D E
 proof
   intro
   have pm "(!p. D p ==> (\p. R p /\ X p) p /\ (\p. W p /\ Y p) p) /\ (!p. E p ==> (\p. R p /\ X p) p)" { apply stars_perm "xs" "\p. R p /\ X p" "\p. W p /\ Y p" "D" "E" "h"; assumption }
-  unfold [perm_def]
+  unfold [rwperm_def]
   cases pm
   simp_at h2 []; simp_at h3 []
   have a "!p. D p ==> (R p /\ X p) /\ W p /\ Y p" { assumption }
@@ -1798,3 +1798,670 @@ proof
   have ne "~(y = d)" { intro; have e "y = d" { assumption }; cases h3 >> arith }
   have u "UPDATE k d v y = k y" { apply update_same; assumption }; rewrite [u]; apply h2; assumption
 qed
+
+theorem one_rdq: !x a n s i U V D E h. rep_one x U V D E h ==> (x = Wmu a n s \/ x = Wro a n s) ==> i < n ==>
+  a + 8 * n < WORD /\ (!j. j < 8 ==> D (a + 8 * i + j) \/ E (a + 8 * i + j)) /\ load 8 h (a + 8 * i) = sq_at s i
+proof
+  intro
+  cases h2
+  { have e "x = Wmu a n s" { assumption }
+    have r "rep_one x U V D E h" { assumption }
+    unfold_at r [e, rep_one_def, rep_wmut_def, readq_def, rng_def]
+    have dd "D = (\p. a <= p /\ p < a + 8 * n)" { assumption }
+    have rr "!i. i < n ==> load 8 h (a + 8 * i) = sq_at s i" { assumption }
+    conjs { assumption } { intro; left; rewrite [dd]; split >> arith } { apply rr; assumption } }
+  { have e "x = Wro a n s" { assumption }
+    have r "rep_one x U V D E h" { assumption }
+    unfold_at r [e, rep_one_def, rep_wro_def, readq_def, rng_def]
+    have dd "E = (\p. a <= p /\ p < a + 8 * n)" { assumption }
+    have rr "!i. i < n ==> load 8 h (a + 8 * i) = sq_at s i" { assumption }
+    conjs { assumption } { intro; right; rewrite [dd]; split >> arith } { apply rr; assumption } }
+qed
+
+theorem stars_rdq: !xs k a n s i U V D E h. stars xs U V D E h ==> (pnth xs k = Wmu a n s \/ pnth xs k = Wro a n s) ==> i < n ==>
+  a + 8 * n < WORD /\ (!j. j < 8 ==> D (a + 8 * i + j) \/ E (a + 8 * i + j)) /\ load 8 h (a + 8 * i) = sq_at s i
+proof
+  apply pieces_induct
+  { intro; have e "pnth Pend k = Wmu a n s \/ pnth Pend k = Wro a n s" { assumption }; unfold_at e [pnth_def]; simp_at h4 [] }
+  { intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1
+    take "st"; take "pn"; take "il"
+    obtain "?D1 E1 D2 E2. D = cup D1 D2 /\ E = cup E1 E2 /\ seps D1 E1 D2 E2 /\ rep_one x0 U V D1 E1 h /\ stars x1 U V D2 E2 h" { have s "stars (Pcons x0 x1) U V D E h" { assumption }; unfold_at s [stars_def, star_def]; exists "D1" "E1" "D2" "E2"; conjs >> assumption }
+    have ed "D = cup D1 D2" { assumption }
+    have ee "E = cup E1 E2" { assumption }
+    cases "k = 0"
+    { have k0 "k = 0" { assumption }
+      have pk "x0 = Wmu a n s \/ x0 = Wro a n s" { have q "pnth (Pcons x0 x1) k = Wmu a n s \/ pnth (Pcons x0 x1) k = Wro a n s" { assumption }; simp_at q [pnth_def, k0]; assumption }
+      have o "a + 8 * n < WORD /\ (!j. j < 8 ==> D1 (a + 8 * i + j) \/ E1 (a + 8 * i + j)) /\ load 8 h (a + 8 * i) = sq_at s i" { apply one_rdq "x0" "a" "n" "s" "i" "U" "V" "D1" "E1" "h" >> assumption }
+      have o2 "!j. j < 8 ==> D1 (a + 8 * i + j) \/ E1 (a + 8 * i + j)" { cases o; assumption }
+      rewrite [ed, ee, cup_def]; simp []; cases o; conjs >> { assumption | { intro; have y "D1 (a + 8 * i + j) \/ E1 (a + 8 * i + j)" { apply o2; assumption }; auto } } }
+    { have k0 "~(k = 0)" { assumption }
+      have pk "pnth x1 (DIFF k 1) = Wmu a n s \/ pnth x1 (DIFF k 1) = Wro a n s" { have q "pnth (Pcons x0 x1) k = Wmu a n s \/ pnth (Pcons x0 x1) k = Wro a n s" { assumption }; simp_at q [pnth_def, k0]; assumption }
+      have o "a + 8 * n < WORD /\ (!j. j < 8 ==> D2 (a + 8 * i + j) \/ E2 (a + 8 * i + j)) /\ load 8 h (a + 8 * i) = sq_at s i" { apply h1 "DIFF k 1" "a" "n" "s" "i" "U" "V" "D2" "E2" "h" >> assumption }
+      have o2 "!j. j < 8 ==> D2 (a + 8 * i + j) \/ E2 (a + 8 * i + j)" { cases o; assumption }
+      rewrite [ed, ee, cup_def]; simp []; cases o; conjs >> { assumption | { intro; have y "D2 (a + 8 * i + j) \/ E2 (a + 8 * i + j)" { apply o2; assumption }; auto } } } }
+qed
+
+theorem wmut_store: !U V a n s D E h i v. rep_wmut U V a n s D E h ==> i < n ==> v < WORD ==>
+  rep_wmut U V a n (sq_put s i v) D E (store 8 h (a + 8 * i) v)
+proof
+  intro
+  have m "rep_wmut U V a n s D E h" { assumption }
+  unfold_at m [rep_wmut_def, readq_def]
+  have r "!j. j < n ==> load 8 h (a + 8 * j) = sq_at s j" { assumption }
+  have ln "sq_len s = n" { assumption }
+  have vw "v < WORD" { assumption }
+  unfold [rep_wmut_def, readq_def]
+  conjs
+  { assumption } { assumption } { rewrite [sq_len_put]; assumption } { assumption } { assumption }
+  { intro_as "j"; take "jn"
+    have pj "sq_at (sq_put s i v) j = (if j = i then v else sq_at s j)" { apply sq_at_put; rewrite [ln]; assumption }
+    have lq "load 8 (store 8 h (a + 8 * i) v) (a + 8 * j) = (if j = i then word_fit v else load 8 h (a + 8 * j))" { apply storeq_read }
+    have wf "word_fit v = v" { apply word_fit_small; assumption }
+    rewrite [pj, lq, wf]
+    cases "j = (i:num)"
+    { have e "j = (i:num)" { assumption }; simp [e] }
+    { have ne "~(j = (i:num))" { assumption }; simp [ne]; apply r; assumption } }
+  { assumption }
+qed
+
+theorem one_wmu: !a n s U V. rep_one (Wmu a n s) U V = rep_wmut U V a n s
+proof intro; ext; ext; ext; rewrite [rep_one_def] qed
+
+theorem star_storeq: !U V a n s B D E h i v. onlyin B ==> star (rep_wmut U V a n s) B D E h ==> i < n ==> v < WORD ==>
+  star (rep_wmut U V a n (sq_put s i v)) B D E (store 8 h (a + 8 * i) v)
+proof
+  intro
+  apply frame_mem "rep_wmut U V a n s" "rep_wmut U V a n (sq_put s i v)" "B" "D" "E" "h" "store 8 h (a + 8 * i) v"
+  { assumption } { assumption }
+  { intro; apply wmut_store >> assumption }
+  { intro1; intro1; intro1; take "m"; take "np"
+    unfold_at m [rep_wmut_def]
+    have d "D1 = rng a (8 * n)" { assumption }
+    unfold_at np [d, rng_at]
+    apply storeq_frame "h" "a" "n" "i" "v" "p" >> { assumption | { split >> assumption } } }
+qed
+
+theorem stars_wrq: !xs k a n s i v U V D E h. stars xs U V D E h ==> pnth xs k = Wmu a n s ==> i < n ==> v < WORD ==>
+  (!j. j < 8 ==> D (a + 8 * i + j)) /\ stars (pset xs k (Wmu a n (sq_put s i v))) U V D E (store 8 h (a + 8 * i) v)
+proof
+  apply pieces_induct
+  { intro; have e "pnth Pend k = Wmu a n s" { assumption }; unfold_at e [pnth_def]; simp_at h5 [] }
+  { intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1
+    take "st"; take "pn"; take "il"; take "vw"
+    have sc "star (rep_one x0 U V) (stars x1 U V) D E h" { have q "stars (Pcons x0 x1) U V D E h" { assumption }; unfold_at q [stars_def]; assumption }
+    cases "k = 0"
+    { have k0 "k = 0" { assumption }
+      have pk "x0 = Wmu a n s" { have q "pnth (Pcons x0 x1) k = Wmu a n s" { assumption }; simp_at q [pnth_def, k0]; assumption }
+      have s2 "star (rep_wmut U V a n s) (stars x1 U V) D E h" { have q "star (rep_one x0 U V) (stars x1 U V) D E h" { assumption }; unfold_at q [pk, one_wmu]; assumption }
+      conjs
+      { intro; apply star_d1 "rep_wmut U V a n s" "stars x1 U V" "D" "E" "h" >> { assumption | { intro1; intro1; take "rm"; unfold_at rm [rep_wmut_def, rng_def]; have dd "D1 = (\p. a <= p /\ p < a + 8 * n)" { assumption }; rewrite [dd]; split >> arith } } }
+      { rewrite [pset_def, k0, stars_cons]; simp []; rewrite [one_wmu]; apply star_storeq >> { assumption | apply stars_onlyin } } }
+    { have k0 "~(k = 0)" { assumption }
+      have pk "pnth x1 (DIFF k 1) = Wmu a n s" { have q "pnth (Pcons x0 x1) k = Wmu a n s" { assumption }; simp_at q [pnth_def, k0]; assumption }
+      have c "star (stars x1 U V) (rep_one x0 U V) D E h" { apply star_comm; assumption }
+      have ih "!D1 E1. stars x1 U V D1 E1 h ==> (!j. j < 8 ==> D1 (a + 8 * i + j)) /\ stars (pset x1 (DIFF k 1) (Wmu a n (sq_put s i v))) U V D1 E1 (store 8 h (a + 8 * i) v)" { intro; apply h1 >> assumption }
+      conjs
+      { intro; apply star_d1 "stars x1 U V" "rep_one x0 U V" "D" "E" "h" >> { assumption | { intro; have y "(!j. j < 8 ==> D1 (a + 8 * i + j)) /\ stars (pset x1 (DIFF k 1) (Wmu a n (sq_put s i v))) U V D1 E1 (store 8 h (a + 8 * i) v)" { apply ih; assumption }; cases y; apply h5; assumption } } }
+      { rewrite [pset_def, k0, stars_cons]; simp [k0]; apply star_comm
+        apply frame_mem "stars x1 U V" "stars (pset x1 (DIFF k 1) (Wmu a n (sq_put s i v))) U V" "rep_one x0 U V" "D" "E" "h" "store 8 h (a + 8 * i) v" >> { assumption | apply one_onlyin | {
+          intro; have y "(!j. j < 8 ==> D1 (a + 8 * i + j)) /\ stars (pset x1 (DIFF k 1) (Wmu a n (sq_put s i v))) U V D1 E1 (store 8 h (a + 8 * i) v)" { apply ih; assumption }; cases y; assumption } | {
+          intro; have y "(!j. j < 8 ==> D1 (a + 8 * i + j)) /\ stars (pset x1 (DIFF k 1) (Wmu a n (sq_put s i v))) U V D1 E1 (store 8 h (a + 8 * i) v)" { apply ih; assumption }
+          have dj "!j. j < 8 ==> D1 (a + 8 * i + j)" { cases y; assumption }
+          apply store_keep "D1" >> assumption } } } } }
+qed
+
+theorem cs_ldrq0: !k a n s i p1 f p t b x r z c xs U V Q. f p = Ldrq t b x ==> WADD p 4 = p1 ==>
+  (pnth xs k = Wmu a n s \/ pnth xs k = Wro a n s) ==> r b + 8 * r x = a + 8 * i ==> i < n ==>
+  tri f (cst p1 (UPDATE r t (sq_at s i)) z c (stars xs U V)) Q ==> tri f (cst p r z c (stars xs U V)) Q
+proof
+  intro
+  apply cst_go "f" "p" "Ldrq t b x" "r" "z" "c" "stars xs U V" "p1" "UPDATE r t (sq_at s i)" "z" "c" "stars xs U V" >> { assumption | { simp [tame_def] } | {
+    intro
+    have rd "a + 8 * n < WORD /\ (!j. j < 8 ==> D (a + 8 * i + j) \/ E (a + 8 * i + j)) /\ load 8 h (a + 8 * i) = sq_at s i" { apply stars_rdq "xs" "k" "a" "n" "s" "i" "U" "V" "D" "E" "h" >> assumption }
+    have dj "!j. j < 8 ==> D (a + 8 * i + j) \/ E (a + 8 * i + j)" { cases rd; assumption }
+    have ea "r b + 8 * r x = a + 8 * i" { assumption }
+    have ok "a + 8 * i + 8 < WORD /\ (!j. j < 8 ==> R (a + 8 * i + j))" { split { cases rd; arith } { intro; apply perm_read "R" "W" "D" "E" >> { assumption | { apply dj; assumption } } } }
+    have ld "load 8 h (a + 8 * i) = sq_at s i" { cases rd; assumption }
+    exists "h"; rewrite [go_def, h2, ea]; simp [ok, ld] } }
+qed
+
+theorem cs_ldrq: !k a n s i p1 f p t b x r z c xs U V Q. f p = Ldrq t b x ==> WADD p 4 = p1 ==>
+  (pnth xs k = Wmu a n s \/ pnth xs k = Wro a n s) ==> r b + 8 * r x = a + 8 * i ==> i < n ==>
+  (sq_at s i < WORD ==> tri f (cst p1 (UPDATE r t (sq_at s i)) z c (stars xs U V)) Q) ==> tri f (cst p r z c (stars xs U V)) Q
+proof
+  intro
+  have nx "sq_at s i < WORD ==> tri f (cst p1 (UPDATE r t (sq_at s i)) z c (stars xs U V)) Q" { assumption }
+  apply cs_know "f" "p" "r" "z" "c" "stars xs U V" "Q" "sq_at s i < WORD"
+  { intro
+    have rd "a + 8 * n < WORD /\ (!j. j < 8 ==> D (a + 8 * i + j) \/ E (a + 8 * i + j)) /\ load 8 h (a + 8 * i) = sq_at s i" { apply stars_rdq "xs" "k" "a" "n" "s" "i" "U" "V" "D" "E" "h" >> assumption }
+    have lw "load 8 h (a + 8 * i) < room 8" { apply load_less; assumption }
+    have e "load 8 h (a + 8 * i) = sq_at s i" { cases rd; assumption }
+    unfold_at lw [e, room_word]; assumption }
+  { intro; apply cs_ldrq0 "k" "a" "n" "s" "i" "p1" "f" "p" "t" "b" "x" >> { assumption | { apply nx; assumption } } }
+qed
+
+theorem cs_strq: !k a n s i ys p1 f p t b x r z c xs U V Q. f p = Strq t b x ==> WADD p 4 = p1 ==>
+  pnth xs k = Wmu a n s ==> r b + 8 * r x = a + 8 * i ==> i < n ==> pset xs k (Wmu a n (sq_put s i (r t))) = ys ==>
+  tri f (cst p1 r z c (stars ys U V)) Q ==> tri f (cst p r z c (stars xs U V)) Q
+proof
+  intro
+  have ey "pset xs k (Wmu a n (sq_put s i (r t))) = ys" { assumption }
+  have ea "r b + 8 * r x = a + 8 * i" { assumption }
+  apply cst_go "f" "p" "Strq t b x" "r" "z" "c" "stars xs U V" "p1" "r" "z" "c" "stars ys U V" >> { assumption | { simp [tame_def] } | {
+    intro
+    have rw "!y. r y < WORD" { assumption }
+    have tw "r t < WORD" { apply rw }
+    have rd "a + 8 * n < WORD /\ (!j. j < 8 ==> D (a + 8 * i + j) \/ E (a + 8 * i + j)) /\ load 8 h (a + 8 * i) = sq_at s i" { apply stars_rdq "xs" "k" "a" "n" "s" "i" "U" "V" "D" "E" "h" >> { assumption | { left; assumption } } }
+    have wr "(!j. j < 8 ==> D (a + 8 * i + j)) /\ stars (pset xs k (Wmu a n (sq_put s i (r t)))) U V D E (store 8 h (a + 8 * i) (r t))" { apply stars_wrq >> assumption }
+    have dj "!j. j < 8 ==> D (a + 8 * i + j)" { cases wr; assumption }
+    have wy "stars ys U V D E (store 8 h (a + 8 * i) (r t))" { have w0 "stars (pset xs k (Wmu a n (sq_put s i (r t)))) U V D E (store 8 h (a + 8 * i) (r t))" { cases wr; assumption }; unfold_at w0 [ey]; assumption }
+    have ok "a + 8 * i + 8 < WORD /\ (!j. j < 8 ==> W (a + 8 * i + j))" { split { cases rd; arith } { intro; apply perm_write "R" "W" "D" "E" >> { assumption | { apply dj; assumption } } } }
+    exists "store 8 h (a + 8 * i) (r t)"; conjs
+    { rewrite [go_def, h2, ea]; simp [ok] }
+    { assumption }
+    { intro; apply store_keep "D" >> assumption } } }
+qed
+
+theorem cs_ldrx0: !k a n s i p1 f p t o r z c xs U V Q. f p = Ldrx t o ==> WADD p 4 = p1 ==> MOD (r 31) 16 = 0 ==>
+  (pnth xs k = Wmu a n s \/ pnth xs k = Wro a n s) ==> r 31 + o = a + 8 * i ==> i < n ==>
+  tri f (cst p1 (UPDATE r t (sq_at s i)) z c (stars xs U V)) Q ==> tri f (cst p r z c (stars xs U V)) Q
+proof
+  intro
+  apply cst_go "f" "p" "Ldrx t o" "r" "z" "c" "stars xs U V" "p1" "UPDATE r t (sq_at s i)" "z" "c" "stars xs U V" >> { assumption | { simp [tame_def] } | {
+    intro
+    have rd "a + 8 * n < WORD /\ (!j. j < 8 ==> D (a + 8 * i + j) \/ E (a + 8 * i + j)) /\ load 8 h (a + 8 * i) = sq_at s i" { apply stars_rdq "xs" "k" "a" "n" "s" "i" "U" "V" "D" "E" "h" >> assumption }
+    have dj "!j. j < 8 ==> D (a + 8 * i + j) \/ E (a + 8 * i + j)" { cases rd; assumption }
+    have ea "r 31 + o = a + 8 * i" { assumption }
+    have ok "MOD (r 31) 16 = 0 /\ a + 8 * i + 8 < WORD /\ (!j. j < 8 ==> R (a + 8 * i + j))" { conjs { assumption } { cases rd; arith } { intro; apply perm_read "R" "W" "D" "E" >> { assumption | { apply dj; assumption } } } }
+    have ld "load 8 h (a + 8 * i) = sq_at s i" { cases rd; assumption }
+    exists "h"; rewrite [go_def, h2, ea]; simp [ok, ld] } }
+qed
+
+theorem cs_ldrx: !k a n s i p1 f p t o r z c xs U V Q. f p = Ldrx t o ==> WADD p 4 = p1 ==> MOD (r 31) 16 = 0 ==>
+  (pnth xs k = Wmu a n s \/ pnth xs k = Wro a n s) ==> r 31 + o = a + 8 * i ==> i < n ==>
+  (sq_at s i < WORD ==> tri f (cst p1 (UPDATE r t (sq_at s i)) z c (stars xs U V)) Q) ==> tri f (cst p r z c (stars xs U V)) Q
+proof
+  intro
+  have nx "sq_at s i < WORD ==> tri f (cst p1 (UPDATE r t (sq_at s i)) z c (stars xs U V)) Q" { assumption }
+  apply cs_know "f" "p" "r" "z" "c" "stars xs U V" "Q" "sq_at s i < WORD"
+  { intro
+    have rd "a + 8 * n < WORD /\ (!j. j < 8 ==> D (a + 8 * i + j) \/ E (a + 8 * i + j)) /\ load 8 h (a + 8 * i) = sq_at s i" { apply stars_rdq "xs" "k" "a" "n" "s" "i" "U" "V" "D" "E" "h" >> assumption }
+    have lw "load 8 h (a + 8 * i) < room 8" { apply load_less; assumption }
+    have e "load 8 h (a + 8 * i) = sq_at s i" { cases rd; assumption }
+    unfold_at lw [e, room_word]; assumption }
+  { intro; apply cs_ldrx0 "k" "a" "n" "s" "i" "p1" "f" "p" "t" "o" >> { assumption | { apply nx; assumption } } }
+qed
+
+theorem cs_strx: !k a n s i ys p1 f p t o r z c xs U V Q. f p = Strx t o ==> WADD p 4 = p1 ==> MOD (r 31) 16 = 0 ==>
+  pnth xs k = Wmu a n s ==> r 31 + o = a + 8 * i ==> i < n ==> pset xs k (Wmu a n (sq_put s i (r t))) = ys ==>
+  tri f (cst p1 r z c (stars ys U V)) Q ==> tri f (cst p r z c (stars xs U V)) Q
+proof
+  intro
+  have ey "pset xs k (Wmu a n (sq_put s i (r t))) = ys" { assumption }
+  have ea "r 31 + o = a + 8 * i" { assumption }
+  apply cst_go "f" "p" "Strx t o" "r" "z" "c" "stars xs U V" "p1" "r" "z" "c" "stars ys U V" >> { assumption | { simp [tame_def] } | {
+    intro
+    have rw "!y. r y < WORD" { assumption }
+    have tw "r t < WORD" { apply rw }
+    have rd "a + 8 * n < WORD /\ (!j. j < 8 ==> D (a + 8 * i + j) \/ E (a + 8 * i + j)) /\ load 8 h (a + 8 * i) = sq_at s i" { apply stars_rdq "xs" "k" "a" "n" "s" "i" "U" "V" "D" "E" "h" >> { assumption | { left; assumption } } }
+    have wr "(!j. j < 8 ==> D (a + 8 * i + j)) /\ stars (pset xs k (Wmu a n (sq_put s i (r t)))) U V D E (store 8 h (a + 8 * i) (r t))" { apply stars_wrq >> assumption }
+    have dj "!j. j < 8 ==> D (a + 8 * i + j)" { cases wr; assumption }
+    have wy "stars ys U V D E (store 8 h (a + 8 * i) (r t))" { have w0 "stars (pset xs k (Wmu a n (sq_put s i (r t)))) U V D E (store 8 h (a + 8 * i) (r t))" { cases wr; assumption }; unfold_at w0 [ey]; assumption }
+    have ok "MOD (r 31) 16 = 0 /\ a + 8 * i + 8 < WORD /\ (!j. j < 8 ==> W (a + 8 * i + j))" { conjs { assumption } { cases rd; arith } { intro; apply perm_write "R" "W" "D" "E" >> { assumption | { apply dj; assumption } } } }
+    exists "store 8 h (a + 8 * i) (r t)"; conjs
+    { rewrite [go_def, h2, ea]; simp [ok] }
+    { assumption }
+    { intro; apply store_keep "D" >> assumption } } }
+qed
+
+primrec pcat: (!ys. pcat Pend ys = ys) /\ (!x xs ys. pcat (Pcons x xs) ys = Pcons x (pcat xs ys));
+
+theorem stars_pcat: !xs ys U V D E h. stars (pcat xs ys) U V D E h <=> star (stars xs U V) (stars ys U V) D E h
+proof
+  apply pieces_induct
+  { intro; rewrite [pcat_def, stars_nil]; split
+    { intro; apply star_comm; rewrite [star_emp]; assumption }
+    { intro; have a "star emp (stars ys U V) D E h" { assumption }; have b "star (stars ys U V) emp D E h" { apply star_comm; assumption }; unfold_at b [star_emp]; assumption } }
+  { intro
+    have e "stars (pcat x1 ys) U V = star (stars x1 U V) (stars ys U V)" { ext; ext; ext; apply h1 }
+    rewrite [pcat_def, stars_cons, e, star_assoc] }
+qed
+
+theorem feet_pcat: !xs ys. feet_d (pcat xs ys) = cup (feet_d xs) (feet_d ys) /\ feet_e (pcat xs ys) = cup (feet_e xs) (feet_e ys)
+proof
+  apply pieces_induct
+  { intro; rewrite [pcat_def, feet_d_def, feet_e_def, nob_cup]; simp }
+  { intro; have e "feet_d (pcat x1 ys) = cup (feet_d x1) (feet_d ys) /\ feet_e (pcat x1 ys) = cup (feet_e x1) (feet_e ys)" { apply h1 }
+    have e1 "feet_d (pcat x1 ys) = cup (feet_d x1) (feet_d ys)" { cases e; assumption }
+    have e2 "feet_e (pcat x1 ys) = cup (feet_e x1) (feet_e ys)" { cases e; assumption }
+    rewrite [pcat_def, feet_d_def, feet_e_def, e1, e2, cup_assoc]; simp }
+qed
+
+theorem stars_feet_e: !xs U V D E h. stars xs U V D E h ==> E = feet_e xs
+proof intro; have a "stars xs U V D E h" { assumption }; unfold_at a [stars_iff]; assumption qed
+
+define kregs (r:num -> num) (k:num -> num) = \y. if clob y then k y else r y;
+
+theorem kregs_abi: !r k. abi k r ==> kregs r k = k
+proof
+  intro; unfold [kregs_def]; ext
+  cases "clob x"
+  { have c "clob x" { assumption }; simp [c] }
+  { have c "~clob x" { assumption }; unfold_at c [not_clob]
+    have a "abi k r" { assumption }; unfold_at a [abi_def]
+    have e "k x = r x" { apply h4; assumption }
+    have c2 "~clob x" { unfold [not_clob]; assumption }
+    simp [c2, e] }
+qed
+
+theorem frame_mem_only: !G D E h g. onlyin G ==> G D E h ==> (!p. D p \/ E p ==> g p = h p) ==> G D E g
+proof intro; have o "onlyin G" { assumption }; unfold_at o [onlyin_def]; apply h4 "D" "E" "h" "g" >> { assumption | { split >> assumption } } qed
+
+define cmid p (r1:num -> num) b n ws U V (Post:num -> pieces -> bool) s (K:num -> bool) (D:num -> bool) (E:num -> bool) =
+  ?k z1 c1 zs s1. Post (k 0) zs /\ sq_len s1 = n /\ cst p (kregs r1 k) z1 c1 (stars (Pcons (Mu b n s1) (pcat zs ws)) U V) s K D E;
+
+theorem tri_callmid: !f p x qc n M Z r z c b s0 ys ws U V (Post:num -> pieces -> bool).
+  meets f qc n M Z ==> (!q. tame (f q)) ==> f p = Blr x ==> r x = qc ==>
+  MOD (r 31) 16 = 0 ==> b + n = r 31 ==>
+  (!q. M (UPDATE r 30 (WADD p 4)) q ==> feet_d ys q) ==>
+  (!h. holds (stars (pcat ys ws) U V) h ==> !U1 V1. (!q. feet_d (pcat ys ws) q ==> U1 q /\ V1 q) ==> (!q. feet_e (pcat ys ws) q ==> U1 q) ==>
+      Z U1 V1 (UPDATE r 30 (WADD p 4)) h (\v h1. ?zs. Post v zs /\ stars zs U V (feet_d ys) (feet_e ys) h1)) ==>
+  tri f (cst p r z c (stars (Pcons (Mu b n s0) (pcat ys ws)) U V)) (cmid (WADD p 4) (UPDATE r 30 (WADD p 4)) b n ws U V Post)
+proof
+  intro
+  have mt0 "meets f qc n M Z" { assumption }
+  have mt "meets2 (arm f) arm_std n M quiet (lift_z Z) qc" { apply lift2; assumption }
+  have tm "!q. tame (f q)" { assumption }
+  have fp "f p = Blr x" { assumption }
+  have rx "r x = qc" { assumption }
+  have al "MOD (r 31) 16 = 0" { assumption }
+  have rb "b + n = r 31" { assumption }
+  have mw "!q. M (UPDATE r 30 (WADD p 4)) q ==> feet_d ys q" { assumption }
+  have ch "!h. holds (stars (pcat ys ws) U V) h ==> !U1 V1. (!q. feet_d (pcat ys ws) q ==> U1 q /\ V1 q) ==> (!q. feet_e (pcat ys ws) q ==> U1 q) ==> Z U1 V1 (UPDATE r 30 (WADD p 4)) h (\v h1. ?zs. (Post:num -> pieces -> bool) v zs /\ stars zs U V (feet_d ys) (feet_e ys) h1)" { assumption }
+  unfold [tri_def]; intro
+  have pm "rwperm R W D E" { assumption }
+  have pre "cst p r z c (stars (Pcons (Mu b n s0) (pcat ys ws)) U V) s K D E" { assumption }
+  unfold_at pre [cst_def]
+  have ek "K = (\i. T)" { assumption }
+  have ps "mpc s = p" { assumption }
+  have rg "regs s = r" { assumption }
+  have st "stars (Pcons (Mu b n s0) (pcat ys ws)) U V D E (memory s)" { assumption }
+  unfold_at st [stars_def, star_def, one_mu]
+  have ed "D = cup D1 D2" { assumption }
+  have ee "E = cup E1 E2" { assumption }
+  have sp "seps D1 E1 D2 E2" { assumption }
+  have rm "rep_mut U V b n s0 D1 E1 (memory s)" { assumption }
+  have sw "stars (pcat ys ws) U V D2 E2 (memory s)" { assumption }
+  have rm2 "rep_mut U V b n s0 D1 E1 (memory s)" { assumption }
+  unfold_at rm2 [rep_mut_def, reads_def]
+  have d1 "D1 = rng b n" { assumption }
+  have e1 "E1 = nob" { assumption }
+  have bw "b + n < WORD" { assumption }
+  have ub "!i. i < n ==> U (b + i) /\ memory s (b + i) = sq_at s0 i" { assumption }
+  have vb "!i. i < n ==> V (b + i)" { assumption }
+  have fd2 "D2 = feet_d (pcat ys ws)" { apply stars_foot "pcat ys ws" "U" "V" "D2" "E2" "memory s"; assumption }
+  have fe2 "E2 = feet_e (pcat ys ws)" { apply stars_feet_e "pcat ys ws" "U" "V" "D2" "E2" "memory s"; assumption }
+  have sw2 "star (stars ys U V) (stars ws U V) D2 E2 (memory s)" { unfold_at sw [stars_pcat]; assumption }
+  unfold_at sw2 [star_def]
+  have ed2 "D2 = cup D1' D2'" { assumption }
+  have ee2 "E2 = cup E1' E2'" { assumption }
+  have sp2 "seps D1' E1' D2' E2'" { assumption }
+  have sy "stars ys U V D1' E1' (memory s)" { assumption }
+  have sws "stars ws U V D2' E2' (memory s)" { assumption }
+  have fdy "D1' = feet_d ys" { apply stars_foot "ys" "U" "V" "D1'" "E1'" "memory s"; assumption }
+  have fey "E1' = feet_e ys" { apply stars_feet_e "ys" "U" "V" "D1'" "E1'" "memory s"; assumption }
+  use mach_cases "s"
+  have se "s = Mach x0 x1 x2 x3 x4" { assumption }
+  have xp "x3 = p" { unfold_at ps [se, mpc_def]; assumption }
+  have x0r "x0 = r" { unfold_at rg [se, regs_def]; assumption }
+  have hx "memory s = x4" { rewrite [se, memory_def] }
+  have stp "step s f R W = Mach (UPDATE r 30 (WADD p 4)) x1 x2 qc x4" { rewrite [se, step_def, xp, fp, go_def, x0r, rx] }
+  have fs1 "fines (Mach (UPDATE r 30 (WADD p 4)) x1 x2 qc x4)"
+    { have a "fines (step s f R W)" { rewrite [se, step_def]; apply go_fine >> { apply tm | { apply fines_fine "x0" "x1" "x2" "x3" "x4"; have b "fines s" { assumption }; unfold_at b [se]; assumption } } }
+      unfold_at a [stp]; assumption }
+  have r31 "UPDATE r 30 (WADD p 4) 31 = b + n" { have u "UPDATE r 30 (WADD p 4) 31 = r 31" { apply update_same; arith }; rewrite [u, rb] }
+  have pd "!q. D q ==> R q /\ W q" { unfold_at pm [rwperm_def]; assumption }
+  have pe "!q. E q ==> R q" { have pm2 "rwperm R W D E" { assumption }; unfold_at pm2 [rwperm_def]; assumption }
+  have sp3 "seps D1 E1 D2 E2" { assumption }
+  unfold_at sp3 [seps_def]
+  have spd "!q. ~(D1 q /\ D2 q)" { assumption }
+  have spe "!q. ~(D1 q /\ E2 q)" { assumption }
+  have sp4 "seps D1' E1' D2' E2'" { assumption }
+  unfold_at sp4 [seps_def]
+  have spd2 "!q. ~(D1' q /\ D2' q)" { assumption }
+  have spe2 "!q. ~(D1' q /\ E2' q)" { assumption }
+  have hs "holds (stars (pcat ys ws) U V) x4" { unfold [holds_def]; exists "D2" "E2"; unfold_at sw [hx]; assumption }
+  have zz "Z (\p. R p /\ ~(b + n <= p + n /\ p < b + n)) (\p. W p /\ ~(b + n <= p + n /\ p < b + n)) (UPDATE r 30 (WADD p 4)) x4 (\v h1. ?zs. (Post:num -> pieces -> bool) v zs /\ stars zs U V (feet_d ys) (feet_e ys) h1)"
+    { apply ch >> { assumption
+      | { intro; have dq "feet_d (pcat ys ws) q" { assumption }
+          have d2q "D2 q" { rewrite [fd2]; assumption }
+          have dd "D q" { rewrite [ed, cup_at]; right; assumption }
+          have x "R q /\ W q" { apply pd; assumption }
+          have no "~(b + n <= q + n /\ q < b + n)" { intro; have y "D1 q" { rewrite [d1, rng_at]; arith }; use spd "q"; have z "D1 q /\ D2 q" { split >> assumption }; absurd }
+          cases x; conjs >> assumption }
+      | { intro; have eq "feet_e (pcat ys ws) q" { assumption }
+          have e2q "E2 q" { rewrite [fe2]; assumption }
+          have dd "E q" { rewrite [ee, cup_at]; right; assumption }
+          have x "R q" { apply pe; assumption }
+          have no "~(b + n <= q + n /\ q < b + n)" { intro; have y "D1 q" { rewrite [d1, rng_at]; arith }; use spe "q"; have z "D1 q /\ E2 q" { split >> assumption }; absurd }
+          split >> assumption } } }
+  have run "evs (arm f R W) (quiet (c_args arm_std (Mach (UPDATE r 30 (WADD p 4)) x1 x2 qc x4)) (c_mem arm_std (Mach (UPDATE r 30 (WADD p 4)) x1 x2 qc x4)) t) (\u t1. c_leave arm_std (Mach (UPDATE r 30 (WADD p 4)) x1 x2 qc x4) u /\ (\v h1 (t2:elog). ?zs. (Post:num -> pieces -> bool) v zs /\ stars zs U V (feet_d ys) (feet_e ys) h1) (c_result arm_std u) (c_mem arm_std u) t1 /\ (!q. ~c_own arm_std (Mach (UPDATE r 30 (WADD p 4)) x1 x2 qc x4) n q /\ ~M (c_args arm_std (Mach (UPDATE r 30 (WADD p 4)) x1 x2 qc x4)) q ==> c_mem arm_std u q = c_mem arm_std (Mach (UPDATE r 30 (WADD p 4)) x1 x2 qc x4) q)) (Mach (UPDATE r 30 (WADD p 4)) x1 x2 qc x4) t"
+    { apply meets2_at "arm f" "arm_std" "n" "M" "quiet" "lift_z Z" "qc" "R" "W" "Mach (UPDATE r 30 (WADD p 4)) x1 x2 qc x4" "t" "\v h1 (t2:elog). ?zs. (Post:num -> pieces -> bool) v zs /\ stars zs U V (feet_d ys) (feet_e ys) h1" >> { assumption
+      | { rewrite [arm_std_parts, mpc_def, regs_def, memory_def]; simp []; apply fines_fine "UPDATE r 30 (WADD p 4)" "x1" "x2" "qc" "x4"; assumption }
+      | { rewrite [arm_std_parts, regs_def]; unfold [stack_def]; rewrite [r31]; conjs
+          { rewrite [rb]; assumption }
+          { arith }
+          { intro; apply pd; rewrite [ed, cup_at, d1, rng_at]; left; arith } }
+      | { rewrite [arm_std_parts, regs_def, memory_def, lift_z_def, r31]; apply zz } } }
+  simp_at run [arm_std_parts, regs_def, memory_def, r31]
+  have run2 "evs (arm f R W) (quiet (UPDATE r 30 (WADD p 4)) x4 t) (\u t1. (((mpc u = WADD p 4 /\ abi (regs u) (UPDATE r 30 (WADD p 4))) /\ (?zs. (Post:num -> pieces -> bool) (regs u 0) zs /\ stars zs U V (feet_d ys) (feet_e ys) (memory u)) /\ (!q. ~(r 31 <= q + n /\ q < r 31) /\ ~M (UPDATE r 30 (WADD p 4)) q ==> memory u q = x4 q)) /\ t1 = t) /\ fines u) (Mach (UPDATE r 30 (WADD p 4)) x1 x2 qc x4) t"
+    { apply evs_arm_fines >> { assumption | { apply evs_arm_log; assumption } } }
+  apply evs_rule2; conjs >> { { unfold [canstep_def, arm_def]; exists "step s f R W" "t"; simp } | {
+    intro; have a "arm f R W s (t:elog) s1 t1" { assumption }; unfold_at a [arm_def]
+    have es1 "s1 = step s f R W" { assumption }
+    have et1 "t1 = (t:elog)" { assumption }
+    rewrite [es1, et1, stp]
+    apply evs_weak "arm f R W" "quiet (UPDATE r 30 (WADD p 4)) x4 t" "\x. x = t" "\u t1. (((mpc u = WADD p 4 /\ abi (regs u) (UPDATE r 30 (WADD p 4))) /\ (?zs. (Post:num -> pieces -> bool) (regs u 0) zs /\ stars zs U V (feet_d ys) (feet_e ys) (memory u)) /\ (!q. ~(r 31 <= q + n /\ q < r 31) /\ ~M (UPDATE r 30 (WADD p 4)) q ==> memory u q = x4 q)) /\ t1 = t) /\ fines u" >> { { intro1; take "qq"; unfold_at qq [quiet_def]; assumption } | assumption | {
+      intro
+      have ab "abi (regs s') (UPDATE r 30 (WADD p 4))" { assumption }
+      have un "!q. ~(r 31 <= q + n /\ q < r 31) /\ ~M (UPDATE r 30 (WADD p 4)) q ==> memory s' q = x4 q" { assumption }
+      have szs "stars zs U V (feet_d ys) (feet_e ys) (memory s')" { assumption }
+      have ky "kregs (UPDATE r 30 (WADD p 4)) (regs s') = regs s'" { apply kregs_abi; assumption }
+      have out "!q. ~D q ==> memory s' q = x4 q"
+        { intro; apply un
+          { intro; have y "D q" { rewrite [ed, cup_at, d1, rng_at]; left; arith }; absurd }
+          { intro; have y "D q" { rewrite [ed, cup_at, ed2, cup_at, fdy]; right; left; apply mw; assumption }; absurd } }
+      conjs >> { assumption | {
+        exists "K" "D" "E"
+        conjs
+        { unfold [cmid_def]; exists "regs s'" "zf s'" "cf s'" "zs" "sq_of n (\i. memory s' (b + i))"
+          conjs
+          { assumption }
+          { simp [] }
+          { unfold [cst_def]; rewrite [ky]; conjs
+            { assumption } { assumption } { simp } { simp } { simp }
+            { rewrite [stars_cons, one_mu]; unfold [star_def]; exists "D1" "E1" "D2" "E2"
+              conjs
+              { assumption } { assumption } { assumption }
+              { unfold [rep_mut_def, reads_def]; conjs
+                { assumption } { assumption } { simp [] } { assumption }
+                { intro; split { have y "U (b + i) /\ memory s (b + i) = sq_at s0 i" { apply ub; assumption }; cases y; assumption } { rewrite [sq_at_of_if]; simp [h6] } }
+                { assumption } }
+              { rewrite [stars_pcat]; unfold [star_def]; exists "D1'" "E1'" "D2'" "E2'"
+                conjs
+                { assumption } { assumption } { assumption }
+                { rewrite [fdy, fey]; assumption }
+                { apply frame_mem_only "stars ws U V" "D2'" "E2'" "x4" "memory s'" >> { apply stars_onlyin | { unfold_at sws [hx]; assumption } | {
+                    intro1; intro
+                    have ww "D2' p' \/ E2' p'" { assumption }
+                    apply un
+                    { intro
+                      have x "D1 p'" { rewrite [d1, rng_at]; arith }
+                      cases ww
+                      { have y "D2 p'" { rewrite [ed2, cup_at]; right; assumption }; use spd "p'"; have z "D1 p' /\ D2 p'" { split >> assumption }; absurd }
+                      { have y "E2 p'" { rewrite [ee2, cup_at]; right; assumption }; use spe "p'"; have z "D1 p' /\ E2 p'" { split >> assumption }; absurd } }
+                    { intro
+                      have x "D1' p'" { rewrite [fdy]; apply mw; assumption }
+                      cases ww
+                      { use spd2 "p'"; have z "D1' p' /\ D2' p'" { split >> assumption }; absurd }
+                      { use spe2 "p'"; have z "D1' p' /\ E2' p'" { split >> assumption }; absurd } } } } } } } } }
+        { apply inside_refl }
+        { rewrite [ek]; apply keeps_all; rewrite [hx]; assumption } } } } } } }
+qed
+
+theorem cs_call: !p1 f p x qc n M Z r z c b s0 ys ws U V Q (Post:num -> pieces -> bool).
+  f p = Blr x ==> WADD p 4 = p1 ==> meets f qc n M Z ==> (!q. tame (f q)) ==> r x = qc ==>
+  MOD (r 31) 16 = 0 ==> b + n = r 31 ==>
+  (!q. M (UPDATE r 30 p1) q ==> feet_d ys q) ==>
+  (!h. holds (stars (pcat ys ws) U V) h ==> !U1 V1. (!q. feet_d (pcat ys ws) q ==> U1 q /\ V1 q) ==> (!q. feet_e (pcat ys ws) q ==> U1 q) ==>
+      Z U1 V1 (UPDATE r 30 p1) h (\v h1. ?zs. Post v zs /\ stars zs U V (feet_d ys) (feet_e ys) h1)) ==>
+  (!k z1 c1 zs s1. Post (k 0) zs ==> sq_len s1 = n ==> tri f (cst p1 (kregs (UPDATE r 30 p1) k) z1 c1 (stars (Pcons (Mu b n s1) (pcat zs ws)) U V)) Q) ==>
+  tri f (cst p r z c (stars (Pcons (Mu b n s0) (pcat ys ws)) U V)) Q
+proof
+  intro
+  have e1 "WADD p 4 = p1" { assumption }
+  have kk "!k z1 c1 zs s1. (Post:num -> pieces -> bool) (k 0) zs ==> sq_len s1 = n ==> tri f (cst p1 (kregs (UPDATE r 30 p1) k) z1 c1 (stars (Pcons (Mu b n s1) (pcat zs ws)) U V)) Q" { assumption }
+  apply tri_seq "f" "cst p r z c (stars (Pcons (Mu b n s0) (pcat ys ws)) U V)" "cmid (WADD p 4) (UPDATE r 30 (WADD p 4)) b n ws U V Post" "Q"
+  { apply tri_callmid "f" "p" "x" "qc" "n" "M" "Z" >> { assumption | { rewrite [e1]; assumption } } }
+  { unfold [tri_def]; intro
+    have m "cmid (WADD p 4) (UPDATE r 30 (WADD p 4)) b n ws U V Post s K D E" { assumption }
+    unfold_at m [cmid_def, e1]
+    have t "tri f (cst p1 (kregs (UPDATE r 30 p1) k) z1 c1 (stars (Pcons (Mu b n s1) (pcat zs ws)) U V)) Q" { apply kk >> assumption }
+    apply tri_at "f" "cst p1 (kregs (UPDATE r 30 p1) k) z1 c1 (stars (Pcons (Mu b n s1) (pcat zs ws)) U V)" >> assumption }
+qed
+
+theorem pok_grow: !x U V U2 V2 h. pok x U V h ==> (!p. U p ==> U2 p) ==> (!p. V p ==> V2 p) ==> pok x U2 V2 h
+proof
+  apply piece_induct
+  { intro; unfold_at h1 [pok_def]; unfold [pok_def]; conjs { assumption } { apply reads_grow "U" >> assumption } }
+  { intro; unfold_at h1 [pok_def]; unfold [pok_def]; conjs { assumption } { apply reads_grow "U" >> assumption } { intro; apply h3; apply h5 >> { assumption | { split >> assumption } } } }
+  { intro; unfold_at h1 [pok_def]; unfold [pok_def]; conjs { assumption } { apply readq_grow "U" >> assumption } }
+  { intro; unfold_at h1 [pok_def]; unfold [pok_def]; conjs { assumption } { apply readq_grow "U" >> assumption } { intro; apply h3; apply h5 >> { assumption | { split >> assumption } } } }
+qed
+
+theorem all_ok_grow: !xs U V U2 V2 h. all_ok xs U V h ==> (!p. U p ==> U2 p) ==> (!p. V p ==> V2 p) ==> all_ok xs U2 V2 h
+proof
+  apply pieces_induct
+  { intro; rewrite [all_ok_def] }
+  { intro; unfold_at h2 [all_ok_def]; rewrite [all_ok_def]; split { apply pok_grow "x0" "U" "V" >> assumption } { apply h1 "U" "V" >> assumption } }
+qed
+
+theorem stars_grow: !xs U V U2 V2 D E h. stars xs U V D E h ==> (!p. U p ==> U2 p) ==> (!p. V p ==> V2 p) ==> stars xs U2 V2 D E h
+proof
+  intro; unfold_at h1 [stars_iff]; rewrite [stars_iff]; conjs >> { assumption | { apply all_ok_grow "xs" "U" "V" >> assumption } }
+qed
+
+theorem sunders_out: !ys x (X:num -> bool). (!p. feet_d ys p \/ feet_e ys p ==> ~X p) ==> mutable x ==> (!p. rng (pbase x) (plen x) p ==> X p) ==> sunders ys x
+proof
+  apply pieces_induct
+  { intro; rewrite [sunders_def] }
+  { intro
+    have o "!p. feet_d (Pcons x0 x1) p \/ feet_e (Pcons x0 x1) p ==> ~X p" { assumption }
+    have mx "mutable x" { assumption }
+    have ix "!p. rng (pbase x) (plen x) p ==> X p" { assumption }
+    rewrite [sunders_def]; split
+    { unfold [sunder_def]; simp [mx]
+      have nf "!p. ~(rng (pbase x) (plen x) p /\ rng (pbase x0) (plen x0) p)"
+        { intro1; intro
+          have a "rng (pbase x) (plen x) p" { assumption }
+          have b "rng (pbase x0) (plen x0) p" { assumption }
+          have xp "X p" { apply ix; assumption }
+          have f "feet_d (Pcons x0 x1) p \/ feet_e (Pcons x0 x1) p" { rewrite [feet_d_def, feet_e_def, cup_at, foot_d_def, foot_e_def]; cases "mutable x0" { have m "mutable x0" { assumption }; simp [m]; left; left; assumption } { have m "~mutable x0" { assumption }; simp [m]; right; left; assumption } }
+          have nx "~X p" { apply o; assumption }
+          absurd }
+      unfold_at nf [rng_far]; assumption }
+    { apply h1 "x" "X" >> { assumption | { intro; have y "feet_d x1 p \/ feet_e x1 p" { assumption }; have z "~X p" { apply o; rewrite [feet_d_def, feet_e_def, cup_at]; cases y { left; right; assumption } { right; right; assumption } }; absurd } } } }
+qed
+
+theorem fn_feet: !b n cs N fr xs p. feet_d (Pcons (Mu b n cs) (Pcons (Wmu (b + n) N fr) xs)) p ==> (b <= p /\ p < b + n + 8 * N) \/ feet_d xs p
+proof
+  intro; unfold_at h1 [feet_d_def, foot_d_def, mutable_def, pbase_def, plen_def, cup_at, rng_at]
+  cases "feet_d xs p" { right; assumption } { left; have nf "~feet_d xs p" { assumption }; simp_at h1 [nf, rng_at]; cases h1 { split >> arith } { split >> arith } }
+qed
+
+theorem tri_fn: !f q n N M Z (L:(num -> num) -> 'a -> pieces) (B:(num -> num) -> 'a -> (num -> (num -> num) -> bool) -> bool).
+  (!r z c x U V G b cs fr. B r x G ==> r 31 = b + n + 8 * N ==> MOD (r 31) 16 = 0 ==> r 31 < WORD ==> sq_len cs = n ==> sq_len fr = N ==>
+     tri f (cst q r z c (stars (Pcons (Mu b n cs) (Pcons (Wmu (b + n) N fr) (L r x))) U V)) (fpost r G)) ==>
+  (!U V r h G. Z U V r h G ==> ?x. holds (stars (L r x) U V) h /\ B r x G) ==>
+  (!r x p. feet_d (L r x) p ==> M r p) ==>
+  meets f q (n + 8 * N) M Z
+proof
+  intro
+  have t1 "!r z c x U V G b cs fr. (B:(num -> num) -> 'a -> (num -> (num -> num) -> bool) -> bool) r x G ==> r 31 = b + n + 8 * N ==> MOD (r 31) 16 = 0 ==> r 31 < WORD ==> sq_len cs = n ==> sq_len fr = N ==> tri f (cst q r z c (stars (Pcons (Mu b n cs) (Pcons (Wmu (b + n) N fr) ((L:(num -> num) -> 'a -> pieces) r x))) U V)) (fpost r G)" { assumption }
+  have t2 "!U V r h G. Z U V r h G ==> ?x. holds (stars ((L:(num -> num) -> 'a -> pieces) r x) U V) h /\ (B:(num -> num) -> 'a -> (num -> (num -> num) -> bool) -> bool) r x G" { assumption }
+  have t3 "!r x p. feet_d ((L:(num -> num) -> 'a -> pieces) r x) p ==> M r p" { assumption }
+  apply any_meets
+  have m "meets2 (arm f) arm_std (n + 8 * N) M quiet (lift_z Z) q" {
+    apply tri_meets2 "f" "q" "n + 8 * N" "M" "Z" "\s0 G s K D E. ?x U V b cs fr. (B:(num -> num) -> 'a -> (num -> (num -> num) -> bool) -> bool) (regs s0) x G /\ regs s0 31 = b + n + 8 * N /\ MOD (regs s0 31) 16 = 0 /\ regs s0 31 < WORD /\ sq_len cs = n /\ sq_len fr = N /\ cst q (regs s0) (zf s0) (cf s0) (stars (Pcons (Mu b n cs) (Pcons (Wmu (b + n) N fr) ((L:(num -> num) -> 'a -> pieces) (regs s0) x))) U V) s K D E" "\s0 G. fpost (regs s0) G"
+    { intro1; intro1; unfold [tri_def]; intro
+      apply tri_at "f" "cst q (regs s0) (zf s0) (cf s0) (stars (Pcons (Mu b n cs) (Pcons (Wmu (b + n) N fr) ((L:(num -> num) -> 'a -> pieces) (regs s0) x))) U V)" "fpost (regs s0) G" >> { { apply t1 >> assumption } | assumption } }
+    { intro
+      have zz "Z (\p. R p /\ ~(regs s 31 <= p + (n + 8 * N) /\ p < regs s 31)) (\p. W p /\ ~(regs s 31 <= p + (n + 8 * N) /\ p < regs s 31)) (regs s) (memory s) G" { assumption }
+      have fn "fine (regs s) (memory s)" { assumption }
+      unfold_at fn [fine_def]
+      have rw "!y. regs s y < WORD" { assumption }
+      have hb "!q. memory s q < 256" { assumption }
+      have sk "stack R W (regs s) (n + 8 * N)" { assumption }
+      unfold_at sk [stack_def]
+      have al "MOD (regs s 31) 16 = 0" { assumption }
+      have le "n + 8 * N <= regs s 31" { assumption }
+      have rs "!q. regs s 31 <= q + (n + 8 * N) /\ q < regs s 31 ==> R q /\ W q" { assumption }
+      have tw "regs s 31 < WORD" { apply rw }
+      have rr "!a. regs s 31 <= a + (n + 8 * N) /\ a < regs s 31 ==> R a" { intro; have y "R a /\ W a" { apply rs >> assumption }; cases y; assumption }
+      have ww "!a. regs s 31 <= a + (n + 8 * N) /\ a < regs s 31 ==> W a" { intro; have y "R a /\ W a" { apply rs >> assumption }; cases y; assumption }
+      obtain "?x. holds (stars ((L:(num -> num) -> 'a -> pieces) (regs s) x) (\p. R p /\ ~(regs s 31 <= p + (n + 8 * N) /\ p < regs s 31)) (\p. W p /\ ~(regs s 31 <= p + (n + 8 * N) /\ p < regs s 31))) (memory s) /\ (B:(num -> num) -> 'a -> (num -> (num -> num) -> bool) -> bool) (regs s) x G" { apply t2; assumption }
+      have hh "holds (stars ((L:(num -> num) -> 'a -> pieces) (regs s) x) (\p. R p /\ ~(regs s 31 <= p + (n + 8 * N) /\ p < regs s 31)) (\p. W p /\ ~(regs s 31 <= p + (n + 8 * N) /\ p < regs s 31))) (memory s)" { assumption }
+      unfold_at hh [holds_def]
+      have st "stars ((L:(num -> num) -> 'a -> pieces) (regs s) x) (\p. R p /\ ~(regs s 31 <= p + (n + 8 * N) /\ p < regs s 31)) (\p. W p /\ ~(regs s 31 <= p + (n + 8 * N) /\ p < regs s 31)) D E (memory s)" { assumption }
+      have pm "(!p. D p ==> (\p. R p /\ ~(regs s 31 <= p + (n + 8 * N) /\ p < regs s 31)) p /\ (\p. W p /\ ~(regs s 31 <= p + (n + 8 * N) /\ p < regs s 31)) p) /\ (!p. E p ==> (\p. R p /\ ~(regs s 31 <= p + (n + 8 * N) /\ p < regs s 31)) p)" { apply stars_perm "L (regs s) x" "\p. R p /\ ~(regs s 31 <= p + (n + 8 * N) /\ p < regs s 31)" "\p. W p /\ ~(regs s 31 <= p + (n + 8 * N) /\ p < regs s 31)" "D" "E" "memory s"; assumption }
+      simp_at pm []
+      have pd "!p. D p ==> (R p /\ ~(regs s 31 <= p + (n + 8 * N) /\ p < regs s 31)) /\ W p /\ ~(regs s 31 <= p + (n + 8 * N) /\ p < regs s 31)" { assumption }
+      have pe "!p. E p ==> R p /\ ~(regs s 31 <= p + (n + 8 * N) /\ p < regs s 31)" { assumption }
+      have pdn "!p. D p ==> ~(regs s 31 <= p + (n + 8 * N) /\ p < regs s 31)" { intro1; intro; have y "(R p /\ ~(regs s 31 <= p + (n + 8 * N) /\ p < regs s 31)) /\ W p /\ ~(regs s 31 <= p + (n + 8 * N) /\ p < regs s 31)" { apply pd; assumption }; cases y; have z "regs s 31 <= p + (n + 8 * N) /\ p < regs s 31" { split >> assumption }; absurd }
+      have pen "!p. E p ==> ~(regs s 31 <= p + (n + 8 * N) /\ p < regs s 31)" { intro1; intro; have y "R p /\ ~(regs s 31 <= p + (n + 8 * N) /\ p < regs s 31)" { apply pe; assumption }; cases y; have z "regs s 31 <= p + (n + 8 * N) /\ p < regs s 31" { split >> assumption }; absurd }
+      have fd "D = feet_d ((L:(num -> num) -> 'a -> pieces) (regs s) x)" { apply stars_foot "L (regs s) x" "\p. R p /\ ~(regs s 31 <= p + (n + 8 * N) /\ p < regs s 31)" "\p. W p /\ ~(regs s 31 <= p + (n + 8 * N) /\ p < regs s 31)" "D" "E" "memory s"; assumption }
+      have fe "E = feet_e ((L:(num -> num) -> 'a -> pieces) (regs s) x)" { apply stars_feet_e "L (regs s) x" "\p. R p /\ ~(regs s 31 <= p + (n + 8 * N) /\ p < regs s 31)" "\p. W p /\ ~(regs s 31 <= p + (n + 8 * N) /\ p < regs s 31)" "D" "E" "memory s"; assumption }
+      have sg "stars ((L:(num -> num) -> 'a -> pieces) (regs s) x) R W D E (memory s)" { apply stars_grow "L (regs s) x" "\p. R p /\ ~(regs s 31 <= p + (n + 8 * N) /\ p < regs s 31)" "\p. W p /\ ~(regs s 31 <= p + (n + 8 * N) /\ p < regs s 31)" >> { assumption | { simp [] } | { intro; simp [] } } }
+      have sgi "D = feet_d ((L:(num -> num) -> 'a -> pieces) (regs s) x) /\ E = feet_e ((L:(num -> num) -> 'a -> pieces) (regs s) x) /\ all_ok ((L:(num -> num) -> 'a -> pieces) (regs s) x) R W (memory s) /\ spread ((L:(num -> num) -> 'a -> pieces) (regs s) x)" { unfold_at sg [stars_iff]; conjs >> assumption }
+      have bb "regs s 31 = DIFF (regs s 31) (n + 8 * N) + n + 8 * N" { have d "regs s 31 = (n + 8 * N) + DIFF (regs s 31) (n + 8 * N)" { apply diff_spec; assumption }; arith }
+      exists "\i:num. T" "feet_d (Pcons (Mu (DIFF (regs s 31) (n + 8 * N)) n (sq_of n (\i. memory s (DIFF (regs s 31) (n + 8 * N) + i)))) (Pcons (Wmu (DIFF (regs s 31) (n + 8 * N) + n) N (sq_of N (\i. load 8 (memory s) (DIFF (regs s 31) (n + 8 * N) + n + 8 * i)))) ((L:(num -> num) -> 'a -> pieces) (regs s) x)))" "feet_e (Pcons (Mu (DIFF (regs s 31) (n + 8 * N)) n (sq_of n (\i. memory s (DIFF (regs s 31) (n + 8 * N) + i)))) (Pcons (Wmu (DIFF (regs s 31) (n + 8 * N) + n) N (sq_of N (\i. load 8 (memory s) (DIFF (regs s 31) (n + 8 * N) + n + 8 * i)))) ((L:(num -> num) -> 'a -> pieces) (regs s) x)))"
+      have big "stars (Pcons (Mu (DIFF (regs s 31) (n + 8 * N)) n (sq_of n (\i. memory s (DIFF (regs s 31) (n + 8 * N) + i)))) (Pcons (Wmu (DIFF (regs s 31) (n + 8 * N) + n) N (sq_of N (\i. load 8 (memory s) (DIFF (regs s 31) (n + 8 * N) + n + 8 * i)))) ((L:(num -> num) -> 'a -> pieces) (regs s) x))) R W (feet_d (Pcons (Mu (DIFF (regs s 31) (n + 8 * N)) n (sq_of n (\i. memory s (DIFF (regs s 31) (n + 8 * N) + i)))) (Pcons (Wmu (DIFF (regs s 31) (n + 8 * N) + n) N (sq_of N (\i. load 8 (memory s) (DIFF (regs s 31) (n + 8 * N) + n + 8 * i)))) ((L:(num -> num) -> 'a -> pieces) (regs s) x)))) (feet_e (Pcons (Mu (DIFF (regs s 31) (n + 8 * N)) n (sq_of n (\i. memory s (DIFF (regs s 31) (n + 8 * N) + i)))) (Pcons (Wmu (DIFF (regs s 31) (n + 8 * N) + n) N (sq_of N (\i. load 8 (memory s) (DIFF (regs s 31) (n + 8 * N) + n + 8 * i)))) ((L:(num -> num) -> 'a -> pieces) (regs s) x)))) (memory s)"
+        { rewrite [stars_iff]; conjs
+          { simp }
+          { simp }
+          { rewrite [all_ok_def, pok_def]; conjs
+            { simp [] }
+            { unfold [reads_def]; conjs { arith } { intro; split { apply rr >> arith } { rewrite [sq_at_of_if]; simp [h1] } } }
+            { intro; apply ww >> arith }
+            { simp [] }
+            { unfold [readq_def]; conjs { arith } { intro; apply rr >> arith } { intro; rewrite [sq_at_of_if]; simp [h1] } }
+            { intro; apply ww >> arith }
+            { cases sgi; assumption } }
+          { rewrite [spread_def, sunders_def]; conjs
+            { unfold [sunder_def, mutable_def, pbase_def, plen_def, afar_def]; simp []; intro; arith }
+            { apply sunders_out "L (regs s) x" "Mu (DIFF (regs s 31) (n + 8 * N)) n (sq_of n (\i. memory s (DIFF (regs s 31) (n + 8 * N) + i)))" "\p. regs s 31 <= p + (n + 8 * N) /\ p < regs s 31" >> { { intro; have o "feet_d ((L:(num -> num) -> 'a -> pieces) (regs s) x) p \/ feet_e ((L:(num -> num) -> 'a -> pieces) (regs s) x) p" { assumption }; have z "regs s 31 <= p + (n + 8 * N) /\ p < regs s 31" { split >> assumption }; cases o { have dp "D p" { rewrite [fd]; assumption }; have n0 "~(regs s 31 <= p + (n + 8 * N) /\ p < regs s 31)" { apply pdn; assumption }; absurd } { have ep "E p" { rewrite [fe]; assumption }; have n0 "~(regs s 31 <= p + (n + 8 * N) /\ p < regs s 31)" { apply pen; assumption }; absurd } } | { simp [mutable_def] } | { unfold [rng_at, pbase_def, plen_def]; intro; split >> arith } } }
+            { apply sunders_out "L (regs s) x" "Wmu (DIFF (regs s 31) (n + 8 * N) + n) N (sq_of N (\i. load 8 (memory s) (DIFF (regs s 31) (n + 8 * N) + n + 8 * i)))" "\p. regs s 31 <= p + (n + 8 * N) /\ p < regs s 31" >> { { intro; have o "feet_d ((L:(num -> num) -> 'a -> pieces) (regs s) x) p \/ feet_e ((L:(num -> num) -> 'a -> pieces) (regs s) x) p" { assumption }; have z "regs s 31 <= p + (n + 8 * N) /\ p < regs s 31" { split >> assumption }; cases o { have dp "D p" { rewrite [fd]; assumption }; have n0 "~(regs s 31 <= p + (n + 8 * N) /\ p < regs s 31)" { apply pdn; assumption }; absurd } { have ep "E p" { rewrite [fe]; assumption }; have n0 "~(regs s 31 <= p + (n + 8 * N) /\ p < regs s 31)" { apply pen; assumption }; absurd } } | { simp [mutable_def] } | { unfold [rng_at, pbase_def, plen_def]; intro; split >> arith } } }
+            { cases sgi; assumption } } }
+      conjs
+      { exists "x" "R" "W" "DIFF (regs s 31) (n + 8 * N)" "sq_of n (\i. memory s (DIFF (regs s 31) (n + 8 * N) + i))" "sq_of N (\i. load 8 (memory s) (DIFF (regs s 31) (n + 8 * N) + n + 8 * i))"
+        conjs >> { assumption | { simp [] } | { unfold [cst_def]; conjs >> { assumption | simp } } } }
+      { have sp "(!p. feet_d (Pcons (Mu (DIFF (regs s 31) (n + 8 * N)) n (sq_of n (\i. memory s (DIFF (regs s 31) (n + 8 * N) + i)))) (Pcons (Wmu (DIFF (regs s 31) (n + 8 * N) + n) N (sq_of N (\i. load 8 (memory s) (DIFF (regs s 31) (n + 8 * N) + n + 8 * i)))) ((L:(num -> num) -> 'a -> pieces) (regs s) x))) p ==> R p /\ W p) /\ (!p. feet_e (Pcons (Mu (DIFF (regs s 31) (n + 8 * N)) n (sq_of n (\i. memory s (DIFF (regs s 31) (n + 8 * N) + i)))) (Pcons (Wmu (DIFF (regs s 31) (n + 8 * N) + n) N (sq_of N (\i. load 8 (memory s) (DIFF (regs s 31) (n + 8 * N) + n + 8 * i)))) ((L:(num -> num) -> 'a -> pieces) (regs s) x))) p ==> R p)" { apply_some stars_perm >> assumption }
+        unfold [rwperm_def]; assumption }
+      { intro; have dp "feet_d (Pcons (Mu (DIFF (regs s 31) (n + 8 * N)) n (sq_of n (\i. memory s (DIFF (regs s 31) (n + 8 * N) + i)))) (Pcons (Wmu (DIFF (regs s 31) (n + 8 * N) + n) N (sq_of N (\i. load 8 (memory s) (DIFF (regs s 31) (n + 8 * N) + n + 8 * i)))) ((L:(num -> num) -> 'a -> pieces) (regs s) x))) p" { assumption }
+        have d2 "(DIFF (regs s 31) (n + 8 * N) <= p /\ p < DIFF (regs s 31) (n + 8 * N) + n + 8 * N) \/ feet_d ((L:(num -> num) -> 'a -> pieces) (regs s) x) p" { apply fn_feet "DIFF (regs s 31) (n + 8 * N)" "n" "sq_of n (\i. memory s (DIFF (regs s 31) (n + 8 * N) + i))" "N" "sq_of N (\i. load 8 (memory s) (DIFF (regs s 31) (n + 8 * N) + n + 8 * i))"; assumption }
+        cases d2 { left; split >> arith } { right; apply t3 "regs s" "x"; assumption } } }
+    { intro; have y "fpost (regs s) G u K D E" { assumption }; unfold_at y [fpost_def]; conjs >> assumption } }
+  unfold_at m [arm_any]; assumption
+qed
+
+theorem sq_at_put_if: !s i v j. sq_at (sq_put s i v) j = (if j = i /\ j < sq_len s then v else sq_at s j)
+proof
+  intro; unfold [sq_put_def]; rewrite [sq_at_of_if]
+  cases "j < sq_len s"
+  { have l "j < sq_len s" { assumption }; simp [l] }
+  { have l "~(j < sq_len s)" { assumption }
+    have e "sq_at s j = sq_at (sq_of (sq_len s) (sq_at s)) j" { rewrite [sq_of_at] }
+    have z "sq_at (sq_of (sq_len s) (sq_at s)) j = 0" { rewrite [sq_at_of_if]; simp [l] }
+    simp [l]; rewrite [e, z] }
+qed
+
+theorem pok_sub: !x U V U1 V1 h. pok x U V h ==> (!q. foot_d x q ==> U1 q /\ V1 q) ==> (!q. foot_e x q ==> U1 q) ==> pok x U1 V1 h
+proof
+  apply piece_induct
+  { intro; unfold_at h1 [pok_def, reads_def]; unfold [pok_def, reads_def]; conjs >> { assumption | { intro; have e "U (x0 + i) /\ h (x0 + i) = sq_at x2 i" { apply h5; assumption }; split { apply h3; simp [foot_e_def, mutable_def, pbase_def, plen_def, rng_def]; arith } auto } } }
+  { intro; unfold_at h1 [pok_def, reads_def]; unfold [pok_def, reads_def]; conjs >> { assumption | { intro; have u "U1 (x0 + i) /\ V1 (x0 + i)" { apply h2; simp [foot_d_def, mutable_def, pbase_def, plen_def, rng_def]; arith }; have e "U (x0 + i) /\ h (x0 + i) = sq_at x2 i" { apply h5; assumption }; auto } } }
+  { intro; unfold_at h1 [pok_def, readq_def]; unfold [pok_def, readq_def]; conjs >> { assumption | { intro; apply h3; simp [foot_e_def, mutable_def, pbase_def, plen_def, rng_def]; conjs >> assumption } } }
+  { intro; unfold_at h1 [pok_def, readq_def]; unfold [pok_def, readq_def]; conjs >> { assumption | { intro; have u "U1 p /\ V1 p" { apply h2; simp [foot_d_def, mutable_def, pbase_def, plen_def, rng_def]; conjs >> assumption }; auto } } }
+qed
+
+theorem all_ok_sub: !xs U V U1 V1 h. all_ok xs U V h ==> (!q. feet_d xs q ==> U1 q /\ V1 q) ==> (!q. feet_e xs q ==> U1 q) ==> all_ok xs U1 V1 h
+proof
+  apply pieces_induct
+  { intro; rewrite [all_ok_def] }
+  { intro; unfold_at h2 [all_ok_def]; rewrite [all_ok_def]; split
+    { apply pok_sub "x0" "U" "V" >> { assumption | { intro; apply h3; unfold [feet_d_def, cup_def]; left; assumption } | { intro; apply h4; unfold [feet_e_def, cup_def]; left; assumption } } }
+    { apply h1 "U" "V" >> { assumption | { intro; apply h3; unfold [feet_d_def, cup_def]; right; assumption } | { intro; apply h4; unfold [feet_e_def, cup_def]; right; assumption } } } }
+qed
+
+theorem stars_swap: !x y zs U V. stars (Pcons x (Pcons y zs)) U V = stars (Pcons y (Pcons x zs)) U V
+proof
+  intro; ext; ext; ext; rewrite [stars_cons]; split
+  { intro; apply star_assoc1; apply star_mono "star (rep_one x U V) (rep_one y U V)" >> { { intro; apply star_comm; assumption } | { rewrite [star_assoc]; assumption } } }
+  { intro; apply star_assoc1; apply star_mono "star (rep_one y U V) (rep_one x U V)" >> { { intro; apply star_comm; assumption } | { rewrite [star_assoc]; assumption } } }
+qed
+
+primrec pdel: (!k. pdel Pend k = Pend) /\ (!x xs k. pdel (Pcons x xs) k = (if k = 0 then xs else Pcons x (pdel xs (DIFF k 1))));
+
+primrec pcount: (pcount Pend = 0) /\ (!x xs. pcount (Pcons x xs) = pcount xs + 1);
+
+theorem stars_pull: !xs k U V. k < pcount xs ==> stars xs U V = stars (Pcons (pnth xs k) (pdel xs k)) U V
+proof
+  apply pieces_induct
+  { intro; unfold_at h1 [pcount_def]; arith }
+  { intro; unfold [pnth_def, pdel_def]; cases "k = 0"
+    { simp [] }
+    { simp []
+      have e "stars x1 U V = stars (Pcons (pnth x1 (DIFF k 1)) (pdel x1 (DIFF k 1))) U V" { apply h1; unfold_at h2 [pcount_def]; diffs; arith }
+      have s2 "stars (Pcons (pnth x1 (DIFF k 1)) (Pcons x0 (pdel x1 (DIFF k 1)))) U V = stars (Pcons x0 (Pcons (pnth x1 (DIFF k 1)) (pdel x1 (DIFF k 1)))) U V" { apply stars_swap }
+      rewrite [s2]; ext; ext; ext; rewrite [stars_cons, e] } }
+qed
+
+theorem cs_pull: !k y ys xs m f p r z c U V Q. k < pcount xs ==> pnth xs k = y ==> pdel xs k = ys ==> tri f (cst p r z c (stars (Pcons m (Pcons y ys)) U V)) Q ==> tri f (cst p r z c (stars (Pcons m xs) U V)) Q
+proof
+  intro
+  have e "stars (Pcons m xs) U V = stars (Pcons m (Pcons y ys)) U V" { ext; ext; ext; rewrite [stars_cons]; have e1 "stars xs U V = stars (Pcons (pnth xs k) (pdel xs k)) U V" { apply stars_pull; assumption }; rewrite [e1, stars_cons, h2, h3] }
+  rewrite [e]; assumption
+qed
+theorem holds_lhs: !ys ws U V h. holds (stars (pcat ys ws) U V) h ==> holds (stars ys U V) h
+proof
+  intro; have a "holds (stars (pcat ys ws) U V) h" { assumption }
+  unfold_at a [holds_def, stars_pcat]
+  have l "?D1 E1. stars ys U V D1 E1 h" { apply star_left "stars ys U V" "stars ws U V" "D" "E"; assumption }
+  unfold [holds_def]; assumption
+qed
+
+theorem holds_sub: !ys ws U V U1 V1 h. holds (stars (pcat ys ws) U V) h ==> (!q. feet_d (pcat ys ws) q ==> U1 q /\ V1 q) ==> (!q. feet_e (pcat ys ws) q ==> U1 q) ==> holds (stars ys U1 V1) h
+proof
+  intro
+  have a "holds (stars ys U V) h" { apply holds_lhs "ys" "ws"; assumption }
+  unfold_at a [holds_stars]; rewrite [holds_stars]; split
+  { apply all_ok_sub "ys" "U" "V" >> { assumption | { intro; apply h2; rewrite [feet_pcat, cup_def]; left; assumption } | { intro; apply h3; rewrite [feet_pcat, cup_def]; left; assumption } } }
+  { assumption }
+qed
+
+theorem cs_callp: !ys ws (Post:num -> pieces -> bool) qc n M Z p1 x xs f p r z c b s0 U V Q.
+  pcat ys ws = xs ==> f p = Blr x ==> WADD p 4 = p1 ==> meets f qc n M Z ==> (!q. tame (f q)) ==> r x = qc ==>
+  MOD (r 31) 16 = 0 ==> b + n = r 31 ==>
+  (!q. M (UPDATE r 30 p1) q ==> feet_d ys q) ==>
+  (!h. holds (stars (pcat ys ws) U V) h ==> !U1 V1. (!q. feet_d (pcat ys ws) q ==> U1 q /\ V1 q) ==> (!q. feet_e (pcat ys ws) q ==> U1 q) ==>
+      Z U1 V1 (UPDATE r 30 p1) h (\v h1. ?zs. Post v zs /\ stars zs U V (feet_d ys) (feet_e ys) h1)) ==>
+  (!k z1 c1 zs s1. Post (k 0) zs ==> sq_len s1 = n ==> tri f (cst p1 (kregs (UPDATE r 30 p1) k) z1 c1 (stars (Pcons (Mu b n s1) (pcat zs ws)) U V)) Q) ==>
+  tri f (cst p r z c (stars (Pcons (Mu b n s0) xs) U V)) Q
+proof
+  intro
+  have e "xs = pcat ys ws" { simp [] }
+  rewrite [e]
+  apply cs_call "p1" "f" "p" "x" "qc" "n" "M" "Z" "r" "z" "c" "b" "s0" "ys" "ws" "U" "V" "Q" "Post" >> assumption
+qed
+
+define abi_on (S:num -> bool) (k:num -> num) r = !y. (16 <= y /\ y < 64 \/ 192 <= y) /\ ~S y ==> k y = r y;
+
+theorem abi_start: !k r. abi_on (\y. F) k r ==> abi k r
+proof intro; unfold_at h1 [abi_on_def]; unfold [abi_def]; intro; apply h1; simp []; assumption qed
+
+theorem abi_on_put: !S k r d v. (S d \/ v = r d \/ clob d) ==> abi_on (\y. S y \/ y = d) k r ==> abi_on S (UPDATE k d v) r
+proof
+  intro; unfold_at h2 [abi_on_def]; unfold [abi_on_def]; intro
+  cases "y = d"
+  { have c "S d \/ v = r d \/ clob d" { assumption }; simp [UPDATE_def]; cases c { have e "y = d" { assumption }; have m "~(S:num -> bool) y" { assumption }; simp_at m [e]; contradiction } { simp [] } { have e "y = d" { assumption }; have m "clob d" { assumption }; unfold_at m [clob_def]; have t "16 <= y /\ y < 64 \/ 192 <= y" { assumption }; simp_at t [e]; auto } }
+  { simp [UPDATE_def]; apply h2; simp []; auto }
+qed
+
+theorem abi_on_kregs: !S r1 k r. abi_on S r1 r ==> abi_on S (kregs r1 k) r
+proof intro; unfold_at h1 [abi_on_def]; unfold [abi_on_def, kregs_def, clob_def]; intro; simp []; apply h1; auto qed
+
+theorem abi_on_end: !S r. abi_on S r r
+proof intro; unfold [abi_on_def]; intro; simp [] qed
+
+theorem meets_eq: !f q a b M Z. meets f q a M Z ==> a = b ==> meets f q b M Z
+proof intro; have e "a = b" { assumption }; have m "meets f q a M Z" { assumption }; simp_at m [e]; assumption qed

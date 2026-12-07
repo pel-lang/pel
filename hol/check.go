@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"fmt"
 	"math/big"
@@ -103,6 +104,77 @@ var defs = map[string]frozen{}
 var typedefs = map[string]frozen{}
 var sealed = map[int]frozen{}
 var named = map[string]frozen{}
+
+type delta struct {
+	consts, arity         map[string]int
+	defs, typedefs, named map[string]frozen
+}
+
+var cur *delta
+
+func newDelta() *delta {
+	return &delta{map[string]int{}, map[string]int{}, map[string]frozen{}, map[string]frozen{}, map[string]frozen{}}
+}
+
+func enter(parts []*delta) {
+	consts = map[string]int{"=": fun(A, A, BOOL), "@": fun(fun(A, BOOL), A)}
+	arity = map[string]int{"bool": 0, "ind": 0, "fun": 2}
+	defs, typedefs, named = map[string]frozen{}, map[string]frozen{}, map[string]frozen{}
+	for _, d := range parts {
+		for k, v := range d.arity {
+			_, ok := arity[k]
+			need(!ok, "type "+k+" is defined in two files")
+			arity[k] = v
+		}
+		for k, v := range d.consts {
+			_, ok := consts[k]
+			need(!ok, k+" is defined in two files")
+			consts[k] = v
+		}
+		for k, v := range d.defs {
+			defs[k] = v
+		}
+		for k, v := range d.typedefs {
+			typedefs[k] = v
+		}
+		for k, v := range d.named {
+			_, ok := named[k]
+			need(!ok, k+" is proved in two files")
+			named[k] = v
+		}
+	}
+}
+
+type idTable struct {
+	dense  []int32
+	sparse map[int]int32
+}
+
+func (t *idTable) get(id int) int32 {
+	if id < len(t.dense) {
+		return t.dense[id]
+	}
+	return t.sparse[id]
+}
+
+func (t *idTable) set(id int, v int32) {
+	if id < 1<<24 {
+		if id >= len(t.dense) {
+			n := min(max(id+1, 2*len(t.dense)), 1<<24)
+			t.dense = append(t.dense, make([]int32, n-len(t.dense))...)
+		}
+		t.dense[id] = v
+		return
+	}
+	if t.sparse == nil {
+		t.sparse = map[int]int32{}
+	}
+	t.sparse[id] = v
+}
+
+var lastUse, everSealed idTable
+var block int32
+var dropAfter []int
 
 func addVars(t int, out map[string]bool) {
 	item := tyItems[t]
@@ -576,6 +648,9 @@ func define(name string, t int) int {
 	need(sameNames(all, own), name+" hides a type variable")
 	consts[name] = termType[t]
 	defs[name] = freeze(t)
+	if cur != nil {
+		cur.consts[name], cur.defs[name] = consts[name], defs[name]
+	}
 	return mkEq(mkConst(name, termType[t]), t)
 }
 
@@ -614,6 +689,10 @@ func defineType(name, absName, repName string, th thm) {
 	first := mkEq(app(ab, app(rep, a)), a)
 	second := mkEq(app(item.a, r), mkEq(app(rep, app(ab, r)), r))
 	typedefs[name] = freeze(first, second)
+	if cur != nil {
+		cur.arity[name], cur.typedefs[name] = arity[name], typedefs[name]
+		cur.consts[absName], cur.consts[repName] = consts[absName], consts[repName]
+	}
 }
 
 func op(name string, args ...int) int {
@@ -796,8 +875,13 @@ func step(rule string, args []string, thms []thm, typeIds, termIds []int) thm {
 	case "COMPUTE":
 		return compute(args, thms, termIds)
 	case "SEALED":
-		d, ok := sealed[num(args[0])]
+		id := num(args[0])
+		d, ok := sealed[id]
+		need(ok || everSealed.get(id) == 0, "sealed theorem "+args[0]+" is used after the last use the first pass saw (the file changed while it was read)")
 		need(ok, "unknown sealed theorem")
+		if lastUse.get(id) == block+1 {
+			dropAfter = append(dropAfter, id)
+		}
 		all := thaw(d)
 		var hyps []int
 		for _, h := range all[1:] {
@@ -921,11 +1005,21 @@ func line(path string, number int, kind string, args []string, st *state) {
 		need(len(args) == 0, "unexpected argument")
 		st.typeIds, st.termIds, st.thms = st.typeIds[:0], st.termIds[:0], st.thms[:0]
 		clearTerms()
+		for _, id := range dropAfter {
+			delete(sealed, id)
+		}
+		dropAfter = dropAfter[:0]
+		need(block < 1<<31-2, "too many blocks")
+		block++
 	case "seal":
-		_, exists := sealed[num(args[0])]
-		need(!exists, "the theorem is already sealed")
+		id := num(args[0])
+		need(everSealed.get(id) == 0, "the theorem is already sealed")
 		t := st.thms[num(args[1])]
-		sealed[num(args[0])] = freeze(append([]int{t.concl}, t.hyps...)...)
+		everSealed.set(id, 1)
+		if lastUse.get(id) >= block+1 {
+			sealed[id] = freeze(append([]int{t.concl}, t.hyps...)...)
+			st.live = max(st.live, len(sealed))
+		}
 	case "tv":
 		st.typeIds = append(st.typeIds, tv(args[0]))
 	case "ta":
@@ -977,14 +1071,75 @@ type state struct {
 	proved           []labelled
 	axioms           map[string]bool
 	steps            int
+	live             int
+	open             []string
 }
+
+func readLine(in *bufio.Reader, keep []byte) ([]byte, error) {
+	text, err := in.ReadSlice('\n')
+	if err != bufio.ErrBufferFull {
+		return text, err
+	}
+	keep = append(keep[:0], text...)
+	for err == bufio.ErrBufferFull {
+		text, err = in.ReadSlice('\n')
+		keep = append(keep, text...)
+	}
+	return keep, err
+}
+
+func plainNum(b []byte) (int, bool) {
+	if len(b) == 0 {
+		return 0, false
+	}
+	for _, c := range b {
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.Atoi(string(b))
+	return n, err == nil
+}
+
+func scan(path string) string {
+	f, err := os.Open(path)
+	need(err == nil, "cannot open "+path)
+	defer f.Close()
+	hash := sha256.New()
+	in := bufio.NewReaderSize(f, 1<<20)
+	var keep []byte
+	var b int32
+	for {
+		text, err := readLine(in, keep)
+		hash.Write(text)
+		if i := bytes.IndexFunc(text, func(r rune) bool { return r > ' ' }); i >= 0 && (text[i] == 'b' || text[i] == 'S') {
+			parts := bytes.Fields(text)
+			if len(parts) == 1 && string(parts[0]) == "begin" && b < 1<<31-2 {
+				b++
+			}
+			if len(parts) >= 2 && string(parts[0]) == "SEALED" {
+				if id, ok := plainNum(parts[1]); ok {
+					lastUse.set(id, b+1)
+				}
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	return fmt.Sprintf("%x", hash.Sum(nil))
+}
+
+var closing = map[string]bool{"seal": true, "define": true, "deftype": true, "theorem": true, "lemma": true}
 
 func read(path string, st *state) (int, int, string) {
 	st.typeIds, st.termIds, st.thms = nil, nil, nil
 	st.fresh = map[string]frozen{}
-	st.steps = 0
+	st.steps, st.live = 0, 0
 	sealed = map[int]frozen{}
+	lastUse, everSealed, block, dropAfter = idTable{}, idTable{}, 0, nil
 	clearTerms()
+	before := scan(path)
 	f, err := os.Open(path)
 	need(err == nil, "cannot open "+path)
 	defer f.Close()
@@ -994,6 +1149,7 @@ func read(path string, st *state) (int, int, string) {
 	need(err == nil && first == "pel-hol-3\n", "unknown format")
 	hash.Write([]byte(first))
 	number := 1
+	last := ""
 	for {
 		text, err := in.ReadString('\n')
 		if text == "" && err != nil {
@@ -1001,20 +1157,166 @@ func read(path string, st *state) (int, int, string) {
 		}
 		hash.Write([]byte(text))
 		number++
+		need(strings.HasSuffix(text, "\n"), fmt.Sprintf("%s: line %d: the last line has no newline (the file was cut short)", path, number))
 		parts := strings.Fields(text)
 		need(len(parts) > 0, fmt.Sprintf("%s: line %d: an empty line", path, number))
 		line(path, number, parts[0], parts[1:], st)
+		last = parts[0]
 		if err != nil {
 			break
 		}
 	}
+	digest := fmt.Sprintf("%x", hash.Sum(nil))
+	need(digest == before, path+": the file changed while it was read")
+	if last != "" && !closing[last] {
+		st.open = append(st.open, path)
+	}
+	sealed, lastUse, everSealed, dropAfter = map[int]frozen{}, idTable{}, idTable{}, nil
 	for k, v := range st.fresh {
 		named[k] = v
 	}
-	return st.steps, len(st.fresh), fmt.Sprintf("%x", hash.Sum(nil))
+	return st.steps, len(st.fresh), digest
+}
+
+func closure(p string, deps map[string][]string, out map[string]bool, order *[]string) {
+	for _, d := range deps[p] {
+		if !out[d] {
+			out[d] = true
+			closure(d, deps, out, order)
+			*order = append(*order, d)
+		}
+	}
+}
+
+func graph(list string) {
+	data, err := os.ReadFile(list)
+	need(err == nil, "cannot read "+list)
+	deps := map[string][]string{}
+	var listed []string
+	for _, l := range strings.Split(string(data), "\n") {
+		parts := strings.Fields(l)
+		if len(parts) == 0 {
+			continue
+		}
+		for _, p := range parts {
+			need(strings.HasSuffix(p, ".holproof"), p+" is not a proof file")
+		}
+		_, twice := deps[parts[0]]
+		need(!twice, parts[0]+" is listed twice")
+		deps[parts[0]] = parts[1:]
+		listed = append(listed, parts[0])
+	}
+	need(len(listed) > 0, "the list is empty")
+	mark := map[string]int{}
+	var topo []string
+	var visit func(p string)
+	visit = func(p string) {
+		_, ok := deps[p]
+		need(ok, p+" is used but not listed")
+		need(mark[p] != 1, "the files use each other: "+p)
+		if mark[p] == 2 {
+			return
+		}
+		mark[p] = 1
+		for _, d := range deps[p] {
+			visit(d)
+		}
+		mark[p] = 2
+		topo = append(topo, p)
+	}
+	for _, p := range listed {
+		visit(p)
+	}
+	out := bufio.NewWriter(os.Stdout)
+	defer out.Flush()
+	done := map[string]*delta{}
+	axioms := map[string]bool{}
+	steps, size, failed := 0, int64(0), 0
+	for _, p := range topo {
+		var order []string
+		closure(p, deps, map[string]bool{}, &order)
+		parts := make([]*delta, len(order))
+		skip := ""
+		for i, d := range order {
+			parts[i] = done[d]
+			if parts[i] == nil && skip == "" {
+				skip = d
+			}
+		}
+		if skip != "" {
+			fmt.Fprintf(out, "skipped %s: it uses %s, which was rejected\n", p, skip)
+			failed++
+			continue
+		}
+		func() {
+			defer func() {
+				if e := recover(); e != nil {
+					why := fmt.Sprint(e)
+					if b, ok := e.(Bad); ok {
+						why = b.why
+					}
+					if !strings.HasPrefix(why, p+": ") {
+						why = p + ": " + why
+					}
+					fmt.Fprintf(out, "rejected: %s\n", why)
+					out.Flush()
+					cur = nil
+					failed++
+				}
+			}()
+			enter(parts)
+			cur = newDelta()
+			start := time.Now()
+			st := &state{axioms: axioms}
+			count, lemmas, digest := read(p, st)
+			need(len(st.open) == 0, "the file ends inside a block (it was cut short)")
+			steps += count
+			info, err := os.Stat(p)
+			need(err == nil, "cannot read "+p)
+			size += info.Size()
+			var names []string
+			for k, v := range st.fresh {
+				cur.named[k] = v
+				names = append(names, k)
+			}
+			clearTerms()
+			shown := make([]string, len(st.proved))
+			for i, q := range st.proved {
+				shown[i] = show(thaw(q.concl)[0], nil)
+				names = append(names, q.label)
+			}
+			for _, name := range logicNames {
+				if _, ok := defs[name]; ok {
+					checkLogic()
+					break
+				}
+			}
+			sort.Strings(names)
+			fmt.Fprintf(out, "file %s: %d steps, %d lemmas, %d theorems, %d bytes, %d sealed kept at most, %.1f s, sha256 %s\n", p, count, lemmas, len(st.proved), info.Size(), st.live, time.Since(start).Seconds(), digest)
+			fmt.Fprintf(out, "names %s:%s\n", p, " "+strings.Join(names, " "))
+			for i, q := range st.proved {
+				fmt.Fprintf(out, "theorem %s %s: %s\n", p, q.label, shown[i])
+			}
+			out.Flush()
+			done[p] = cur
+			cur = nil
+		}()
+	}
+	var names []string
+	for a := range axioms {
+		names = append(names, a)
+	}
+	sort.Strings(names)
+	need(failed == 0, fmt.Sprintf("%d of %d files were not accepted", failed, len(topo)))
+	fmt.Fprintf(out, "ok: %d files, %d inference steps, %d bytes\n", len(topo), steps, size)
+	fmt.Fprintf(out, "axioms: %s\n", strings.Join(names, ", "))
 }
 
 func run(args []string) {
+	if len(args) == 2 && args[0] == "--graph" {
+		graph(args[1])
+		return
+	}
 	var paths []string
 	for _, a := range args {
 		if strings.HasSuffix(a, ".holproof") {
@@ -1037,11 +1339,12 @@ func run(args []string) {
 		count, lemmas, digest := read(path, st)
 		steps += count
 		if len(paths) > 1 {
-			fmt.Fprintf(out, "file %s: %d steps, %d lemmas, %.1f s, sha256 %s\n", path, count, lemmas, time.Since(start).Seconds(), digest)
+			fmt.Fprintf(out, "file %s: %d steps, %d lemmas, %.1f s, sha256 %s, %d sealed kept at most\n", path, count, lemmas, time.Since(start).Seconds(), digest, st.live)
 			out.Flush()
 		}
 	}
 	need(len(st.proved) > 0, "the file proves nothing")
+	need(len(st.open) == 0, strings.Join(st.open, ", ")+": the file ends inside a block (it was cut short)")
 	clearTerms()
 	shown := make([]string, len(st.proved))
 	for i, p := range st.proved {
@@ -1068,6 +1371,7 @@ func run(args []string) {
 func main() {
 	debug.SetMaxStack(4 << 30)
 	debug.SetGCPercent(400)
+	debug.SetMemoryLimit(1 << 30)
 	code := 0
 	func() {
 		defer func() {

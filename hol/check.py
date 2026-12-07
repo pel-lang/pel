@@ -1,8 +1,10 @@
 import hashlib
+import os
 import re
 import sys
 import threading
 import time
+from array import array
 
 
 class Bad(Exception):
@@ -67,6 +69,54 @@ def dest_fun(t):
 
 consts["="] = fun(A, A, BOOL)
 consts["@"] = fun(fun(A, BOOL), A)
+START_CONSTS, START_ARITY = dict(consts), dict(arity)
+
+
+class Delta:
+    def __init__(self):
+        self.consts, self.arity, self.defs, self.typedefs, self.named = {}, {}, {}, {}, {}
+
+
+class Ids:
+    def __init__(self):
+        self.dense, self.sparse = array("i"), {}
+
+    def get(self, i):
+        return self.dense[i] if i < len(self.dense) else self.sparse.get(i, 0)
+
+    def set(self, i, v):
+        if i < 1 << 24:
+            if i >= len(self.dense):
+                self.dense.frombytes(bytes(4 * (min(max(i + 1, 2 * len(self.dense)), 1 << 24) - len(self.dense))))
+            self.dense[i] = v
+        else:
+            self.sparse[i] = v
+
+
+class Stream:
+    cur = None
+    last, ever, block, drop = Ids(), Ids(), 0, []
+
+
+def enter(parts):
+    consts.clear()
+    consts.update(START_CONSTS)
+    arity.clear()
+    arity.update(START_ARITY)
+    for table in (defs, typedefs, named):
+        table.clear()
+    for d in parts:
+        for k, v in d.arity.items():
+            need(k not in arity, f"type {k} is defined in two files")
+            arity[k] = v
+        for k, v in d.consts.items():
+            need(k not in consts, f"{k} is defined in two files")
+            consts[k] = v
+        defs.update(d.defs)
+        typedefs.update(d.typedefs)
+        for k, v in d.named.items():
+            need(k not in named, f"{k} is proved in two files")
+            named[k] = v
 
 
 def type_vars(t):
@@ -268,6 +318,8 @@ def define(name, t):
     need(all_type_vars(t, set()) == type_vars(term_type[t]), f"{name} hides a type variable")
     consts[name] = term_type[t]
     defs[name] = freeze(t)
+    if Stream.cur:
+        Stream.cur.consts[name], Stream.cur.defs[name] = consts[name], defs[name]
     return mk_eq(const(name, term_type[t]), t)
 
 
@@ -289,6 +341,9 @@ def define_type(name, abs_name, rep_name, th):
     first = mk_eq(app(ab, app(rep, a)), a)
     second = mk_eq(app(item[1], r), mk_eq(app(rep, app(ab, r)), r))
     typedefs[name] = freeze(first, second)
+    if Stream.cur:
+        Stream.cur.arity[name], Stream.cur.typedefs[name] = arity[name], typedefs[name]
+        Stream.cur.consts[abs_name], Stream.cur.consts[rep_name] = consts[abs_name], consts[rep_name]
 
 
 def op(name, *args):
@@ -417,8 +472,12 @@ def step(rule, args, thms, type_ids, term_ids):
     if rule == "COMPUTE":
         return compute(args, thms, term_ids)
     if rule == "SEALED":
-        need(num(args[0]) in sealed, "unknown sealed theorem")
-        concl, *hyps = thaw(sealed[num(args[0])])
+        n = num(args[0])
+        need(n in sealed or not Stream.ever.get(n), f"sealed theorem {n} is used after the last use the first pass saw (the file changed while it was read)")
+        need(n in sealed, "unknown sealed theorem")
+        if Stream.last.get(n) == Stream.block + 1:
+            Stream.drop.append(n)
+        concl, *hyps = thaw(sealed[n])
         return frozenset(hyps), concl
     raise Bad(f"unknown rule {rule}")
 
@@ -784,25 +843,59 @@ def byte_list(name):
     return bytes(out)
 
 
-def read(path, proved, axioms):
+CLOSING = {"seal", "define", "deftype", "theorem", "lemma"}
+
+
+def scan(path):
+    digest, last, block = hashlib.sha256(), Ids(), 0
+    with open(path, "rb") as f:
+        for line in f:
+            digest.update(line)
+            first = line.lstrip()[:1]
+            if first == b"b" or first == b"S":
+                parts = line.split()
+                if parts == [b"begin"]:
+                    block += 1
+                elif len(parts) >= 2 and parts[0] == b"SEALED" and parts[1].isascii() and parts[1].isdigit():
+                    last.set(int(parts[1]), block + 1)
+    return digest.hexdigest(), last
+
+
+def read(path, proved, axioms, info):
     type_ids, term_ids, thms, fresh = [], [], [], {}
-    steps = 0
+    steps = live = 0
     sealed.clear()
     clear_terms()
-    with open(path) as f:
-        need(f.readline() == "pel-hol-3\n", "unknown format")
-        for number, line in enumerate(f, 2):
-            kind, *args = line.split()
+    before, Stream.last = scan(path)
+    Stream.ever, Stream.block, Stream.drop = Ids(), 0, []
+    digest, kind = hashlib.sha256(), ""
+    with open(path, "rb") as f:
+        first = f.readline()
+        digest.update(first)
+        need(first == b"pel-hol-3\n", "unknown format")
+        for number, raw in enumerate(f, 2):
+            digest.update(raw)
             try:
+                need(raw.endswith(b"\n"), "the last line has no newline (the file was cut short)")
+                kind = "?"
+                kind, *args = raw.decode().split()
                 if kind == "begin":
                     need(not args, "unexpected argument")
                     for ids in (type_ids, term_ids, thms):
                         ids.clear()
                     clear_terms()
+                    for n in Stream.drop:
+                        sealed.pop(n, None)
+                    Stream.drop.clear()
+                    Stream.block += 1
                 elif kind == "seal":
-                    need(num(args[0]) not in sealed, "the theorem is already sealed")
+                    n = num(args[0])
+                    need(not Stream.ever.get(n), "the theorem is already sealed")
                     hyps, concl = thms[num(args[1])]
-                    sealed[num(args[0])] = freeze(concl, *hyps)
+                    Stream.ever.set(n, 1)
+                    if Stream.last.get(n) >= Stream.block + 1:
+                        sealed[n] = freeze(concl, *hyps)
+                        live = max(live, len(sealed))
                 elif kind == "tv":
                     type_ids.append(tv(args[0]))
                 elif kind == "ta":
@@ -838,25 +931,108 @@ def read(path, proved, axioms):
                         axioms.add(args[0])
             except (Bad, IndexError, ValueError, KeyError) as e:
                 raise Bad(f"{path}: line {number}: {kind}: {e}")
+    need(digest.hexdigest() == before, f"{path}: the file changed while it was read")
+    sealed.clear()
+    Stream.last, Stream.ever, Stream.drop = Ids(), Ids(), []
     named.update(fresh)
+    info.update(digest=before, live=live, closed=kind in CLOSING or not kind, fresh=fresh)
     return steps, len(fresh)
 
 
+def graph(listing):
+    deps, listed = {}, []
+    with open(listing) as f:
+        for line in f:
+            parts = line.split()
+            if not parts:
+                continue
+            for p in parts:
+                need(p.endswith(".holproof"), f"{p} is not a proof file")
+            need(parts[0] not in deps, f"{parts[0]} is listed twice")
+            deps[parts[0]] = parts[1:]
+            listed.append(parts[0])
+    need(listed, "the list is empty")
+    mark, topo = {}, []
+
+    def visit(p):
+        need(p in deps, f"{p} is used but not listed")
+        need(mark.get(p) != 1, f"the files use each other: {p}")
+        if mark.get(p) == 2:
+            return
+        mark[p] = 1
+        for d in deps[p]:
+            visit(d)
+        mark[p] = 2
+        topo.append(p)
+
+    for p in listed:
+        visit(p)
+
+    def closure(p, seen, order):
+        for d in deps[p]:
+            if d not in seen:
+                seen.add(d)
+                closure(d, seen, order)
+                order.append(d)
+        return order
+
+    done, axioms, steps, size, failed = {}, set(), 0, 0, 0
+    for p in topo:
+        skip = [d for d in closure(p, set(), []) if d not in done]
+        if skip:
+            print(f"skipped {p}: it uses {skip[0]}, which was rejected")
+            failed += 1
+            continue
+        try:
+            enter([done[d] for d in closure(p, set(), [])])
+            Stream.cur = Delta()
+            start, proved, info = time.time(), [], {}
+            count, lemmas = read(p, proved, axioms, info)
+            need(info["closed"], "the file ends inside a block (it was cut short)")
+            steps += count
+            size += os.path.getsize(p)
+            Stream.cur.named.update(info["fresh"])
+            clear_terms()
+            shown = [(label, show(thaw(concl)[0])) for label, concl in proved]
+            if any(name in defs for name, _ in standard_logic()):
+                check_logic()
+            names = sorted(list(info["fresh"]) + [label for label, _ in proved])
+        except (Bad, RecursionError) as e:
+            print(f"rejected: {e}" if str(e).startswith(p + ": ") else f"rejected: {p}: {e}")
+            sys.stdout.flush()
+            Stream.cur = None
+            failed += 1
+            continue
+        print(f"file {p}: {count} steps, {lemmas} lemmas, {len(proved)} theorems, {os.path.getsize(p)} bytes, {info['live']} sealed kept at most, {time.time() - start:.1f} s, sha256 {info['digest']}")
+        print(f"names {p}: {' '.join(names)}")
+        for label, text in shown:
+            print(f"theorem {p} {label}: {text}")
+        sys.stdout.flush()
+        done[p], Stream.cur = Stream.cur, None
+    need(not failed, f"{failed} of {len(topo)} files were not accepted")
+    print(f"ok: {len(topo)} files, {steps} inference steps, {size} bytes")
+    print(f"axioms: {', '.join(sorted(axioms))}")
+
+
 def run(*args):
+    if len(args) == 2 and args[0] == "--graph":
+        return graph(args[1])
     paths = [a for a in args if a.endswith(".holproof")]
     outputs = args[len(paths) :]
     need(paths and list(args[: len(paths)]) == paths, "proof files must come first")
     need(len(outputs) % 2 == 0, "each output needs a constant and a file")
-    proved, axioms, steps = [], set(), 0
+    proved, axioms, steps, cut = [], set(), 0, []
     for path in paths:
-        start = time.time()
-        count, lemmas = read(path, proved, axioms)
+        start, info = time.time(), {}
+        count, lemmas = read(path, proved, axioms, info)
         steps += count
+        if not info["closed"]:
+            cut.append(path)
         if len(paths) > 1:
-            with open(path, "rb") as f:
-                digest = hashlib.sha256(f.read()).hexdigest()
-            print(f"file {path}: {count} steps, {lemmas} lemmas, {time.time() - start:.1f} s, sha256 {digest}")
+            print(f"file {path}: {count} steps, {lemmas} lemmas, {time.time() - start:.1f} s, sha256 {info['digest']}, {info['live']} sealed kept at most")
+            sys.stdout.flush()
     need(proved, "the file proves nothing")
+    need(not cut, f"{', '.join(cut)}: the file ends inside a block (it was cut short)")
     clear_terms()
     shown = [(label, show(thaw(concl)[0])) for label, concl in proved]
     check_logic()
