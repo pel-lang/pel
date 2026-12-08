@@ -24,11 +24,11 @@ def chunks_typed():
 
 
 def state():
-    return '%s zk zt ck ct %s kn' % (regs(), chunks())
+    return '%s zk zt ck ct ngk ngt ovk ovt %s kn' % (regs(), chunks())
 
 
 def state_typed():
-    return '%s (zk:num) (zt:sx) (ck:num) (ct:sx) %s (kn:sx)' % (regs_typed(), chunks_typed())
+    return '%s (zk:num) (zt:sx) (ck:num) (ct:sx) (ngk:num) (ngt:sx) (ovk:num) (ovt:sx) %s (kn:sx)' % (regs_typed(), chunks_typed())
 
 
 def xvars():

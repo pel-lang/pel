@@ -4,6 +4,7 @@ pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
         r <= input.len(),
         forall j in 0..r: out[j] == input[j],
         r == input.len() ==> forall j in 0..r: input[j] != 10
+    free r, out
 {
     let k = find(input, 10);
     let mut j: usize = 0;

@@ -43,9 +43,9 @@ pub(crate) fn marked(name: &str, kind: &str, blocks: &[&str]) -> String {
     format!("\n{}\n\n{}\n\nprint {name}_marked;\n", rename(&text), rename(eval))
 }
 
-const MARK: usize = 64000;
+pub(crate) const MARK: usize = 64000;
 
-fn asserts(com: &str) -> (Vec<String>, String) {
+pub(crate) fn asserts(com: &str) -> (Vec<String>, String) {
     let open = "(Assert (\\s l a. ";
     let (mut preds, mut out, mut rest) = (vec![], String::new(), com);
     while let Some(i) = rest.find(open) {
@@ -322,8 +322,8 @@ fn made(face: &[Item], items: &[Item], known: &[Item], printed: &str, door: Door
         .filter(|(x, _)| matches!(g.before[x], Place::Slice(..) | Place::Unique(..)))
         .map(|(x, _)| format!(" \"s_{x}\""))
         .collect();
-    let given_all = format!("\"f\" \"R\" \"W\" \"q\" \"r\" \"z\" \"c\" \"h\"{names}");
-    let binders = 6 + f.params.iter().filter(|(x, _)| matches!(g.before[x], Place::Slice(..) | Place::Unique(..))).count() + 1;
+    let given_all = format!("\"f\" \"R\" \"W\" \"q\" \"r\" \"z\" \"c\" \"h\" \"nf\" \"vf\"{names}");
+    let binders = 8 + f.params.iter().filter(|(x, _)| matches!(g.before[x], Place::Slice(..) | Place::Unique(..))).count() + 1;
     let mut frame_reads = String::new();
     for (n, x) in &shared {
         let m = n + 1;
@@ -505,9 +505,9 @@ fn made(face: &[Item], items: &[Item], known: &[Item], printed: &str, door: Door
             "theorem {name}_view: !(h:num -> num) b i v j. UPDATE h (b + i) v (b + j) = UPDATE (\\j. h (b + j)) i v j\nproof intro; unfold [UPDATE_def]; close qed\n\n"
         );
     }
-    let head = format!("!f R W q (r:num -> num) z c h{vars}.\n  {hyp} ==>\n  ");
-    let reach = format!("?u. reaches f R W (Mach r z c q h) u /\\ ({})", disj(&preds0, "u"));
-    let spent = |b: &str| format!("?u. spent 0 ({b}) f R W (Mach r z c q h) u /\\ ({})", disj(&preds0, "u"));
+    let head = format!("!f R W q (r:num -> num) z c h nf vf{vars}.\n  {hyp} ==>\n  ");
+    let reach = format!("?u. reaches f R W (Mach r z c q h nf vf) u /\\ ({})", disj(&preds0, "u"));
+    let spent = |b: &str| format!("?u. spent 0 ({b}) f R W (Mach r z c q h nf vf) u /\\ ({})", disj(&preds0, "u"));
     match door {
         Door::Own => {
             out += &format!(
@@ -536,7 +536,7 @@ fn made(face: &[Item], items: &[Item], known: &[Item], printed: &str, door: Door
             out += &format!("theorem {name}_steps: {head}{}\nproof\n{}\nqed\n\n", spent(b), body.trim_end());
             out += &format!(
                 "theorem {name}_pro: {head}{reach}\nproof\n  intro\n  \
-                 apply spent_plain \"f\" \"R\" \"W\" \"Mach r z c q h\" \"\\u. at u {fin}\" \"0\" \"{b}\"\n  \
+                 apply spent_plain \"f\" \"R\" \"W\" \"Mach r z c q h nf vf\" \"\\u. at u {fin}\" \"0\" \"{b}\"\n  \
                  apply {name}_steps {given_all} >> {{ assumption | auto }}\nqed\n\n"
             );
         }
@@ -562,15 +562,15 @@ fn made(face: &[Item], items: &[Item], known: &[Item], printed: &str, door: Door
     };
     let runs = String::new();
     out += &format!(
-        "theorem {name}_runs: !f R W q (r:num -> num) z c h{vars}.\n  {hyp} ==>\n  \
-         ?k z1 c1 p1 h1. reaches f R W (Mach r z c q h) (Mach k z1 c1 p1 h1) /\\ {fin_body}\n\
+        "theorem {name}_runs: !f R W q (r:num -> num) z c h nf vf{vars}.\n  {hyp} ==>\n  \
+         ?k z1 c1 p1 h1 nf1 vf1. reaches f R W (Mach r z c q h nf vf) (Mach k z1 c1 p1 h1 nf1 vf1) /\\ {fin_body}\n\
          proof\n  intro\n{runs}  \
-         obtain \"?u. reaches f R W (Mach r z c q h) u /\\ ({})\" {{ apply {name}_pro {given_all} >> assumption }}\n  \
-         have all \"?w. reaches f R W (Mach r z c q h) w /\\ at w {fin}\"\n    {{ {} }}\n  \
-         obtain \"?w. reaches f R W (Mach r z c q h) w /\\ at w {fin}\" {{ assumption }}\n  \
-         apply at_reach \"f\" \"R\" \"W\" \"Mach r z c q h\" \"w\" >> assumption\nqed\n\n",
+         obtain \"?u. reaches f R W (Mach r z c q h nf vf) u /\\ ({})\" {{ apply {name}_pro {given_all} >> assumption }}\n  \
+         have all \"?w. reaches f R W (Mach r z c q h nf vf) w /\\ at w {fin}\"\n    {{ {} }}\n  \
+         obtain \"?w. reaches f R W (Mach r z c q h nf vf) w /\\ at w {fin}\" {{ assumption }}\n  \
+         apply at_reach \"f\" \"R\" \"W\" \"Mach r z c q h nf vf\" \"w\" >> assumption\nqed\n\n",
         disj(&preds0, "u"),
-        chain("Mach r z c q h", &preds0, 0)
+        chain("Mach r z c q h nf vf", &preds0, 0)
     );
     let qt = "(Q:num -> (num -> num) -> bool)";
     let (cq, use_q, frame_proof) = match &unique {
@@ -665,9 +665,9 @@ fn made(face: &[Item], items: &[Item], known: &[Item], printed: &str, door: Door
          have sp \"{name}_spec (safe R r n) (safe W r n) r h Q\" {{ assumption }}\n  \
          unfold_at sp [{name}_spec_def, {name}_call_def, contract_def, contract_sq_def, contract_sqn_def, reads_def, readq_def, safe_def]\n  \
          have cq \"{cq}\" {{ assumption }}\n  \
-         obtain \"?k z1 c1 p1 h1. reaches f R W (Mach r z c q h) (Mach k z1 c1 p1 h1) /\\ {fin_body}\"\n    \
+         obtain \"?k z1 c1 p1 h1 nf1 vf1. reaches f R W (Mach r z c q h nf vf) (Mach k z1 c1 p1 h1 nf1 vf1) /\\ {fin_body}\"\n    \
          {{ apply {name}_runs {given_all} >> {{ assumption | auto }} }}\n  \
-         exists \"k\" \"z1\" \"c1\" \"h1\"\n  \
+         exists \"k\" \"z1\" \"c1\" \"h1\" \"nf1\" \"vf1\"\n  \
          have pe \"p1 = r 30\" {{ assumption }}\n  \
          conjs >> {{ {{ have e \"r 30 = p1\" {{ rewrite [pe] }}; rewrite [e]; assumption }}\n    \
          | {{ {use_q} }}\n    | {{ unfold [abi_def]; intro1; intro; auto }}\n    | {frame_proof} }}\nqed\n"
@@ -683,9 +683,9 @@ fn made(face: &[Item], items: &[Item], known: &[Item], printed: &str, door: Door
              unfold_at sp [{name}_spec_def, {name}_call_def, contract_def, contract_sq_def, contract_sqn_def, reads_def, readq_def, safe_def]\n  \
              have cq \"{cq}\" {{ assumption }}\n  \
              obtain \"{}\"\n    {{ apply {name}_steps {given_all} >> {{ assumption | auto }} }}\n  \
-             obtain \"?k z1 c1 p1 h1 j. 0 + j <= ({b}) /\\ took j f R W (Mach r z c q h) (Mach k z1 c1 p1 h1) /\\ {fin_body}\"\n    \
-             {{ apply at_reach_in \"f\" \"R\" \"W\" \"Mach r z c q h\" \"u\" \"\\k z1 c1 p1 h1. {fin_body}\" \"0\" \"{b}\" >> assumption }}\n  \
-             exists \"k\" \"z1\" \"c1\" \"h1\" \"j\"\n  \
+             obtain \"?k z1 c1 p1 h1 j nf1 vf1. 0 + j <= ({b}) /\\ took j f R W (Mach r z c q h nf vf) (Mach k z1 c1 p1 h1 nf1 vf1) /\\ {fin_body}\"\n    \
+             {{ apply at_reach_in \"f\" \"R\" \"W\" \"Mach r z c q h nf vf\" \"u\" \"\\k z1 c1 p1 h1. {fin_body}\" \"0\" \"{b}\" >> assumption }}\n  \
+             exists \"k\" \"z1\" \"c1\" \"h1\" \"j\" \"nf1\" \"vf1\"\n  \
              have pe \"p1 = r 30\" {{ assumption }}\n  \
              conjs >> {{ arith | {{ have e \"r 30 = p1\" {{ rewrite [pe] }}; rewrite [e]; assumption }}\n    \
              | {{ {use_q} }}\n    | {{ unfold [abi_def]; intro1; intro; auto }}\n    | {frame_proof} }}\nqed\n",

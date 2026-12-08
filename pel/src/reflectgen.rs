@@ -1,7 +1,11 @@
 use crate::Res;
 
 pub fn on() -> bool {
-    std::env::var("PEL_REFLECT").is_ok_and(|v| v == "1")
+    std::env::var("PEL_REFLECT").is_ok_and(|v| v == "1") || (crate::sepgen::old_off() && !std::env::var("PEL_REFLECT").is_ok_and(|v| v == "0"))
+}
+
+pub fn min() -> usize {
+    std::env::var("PEL_REFLECT_MIN").ok().and_then(|v| v.parse().ok()).unwrap_or(64)
 }
 
 pub fn report(name: &str, thy: &std::path::Path) {
@@ -74,7 +78,7 @@ fn tree(v: &[(usize, u128)]) -> String {
     }
 }
 
-fn cases(n: &str, v: &[(usize, u128, String)]) -> String {
+fn cases(n: &str, v: &[(usize, u128, String)], path: &[String]) -> String {
     match v.len() {
         1 => {
             let (k, w, ins) = &v[0];
@@ -88,13 +92,22 @@ fn cases(n: &str, v: &[(usize, u128, String)]) -> String {
                 0 => format!("have d \"DIV (pel_{n}_cd {k}) 2 = 0\" {{ compute [pel_{n}_cd_def] }}; rewrite [d]; {yes}"),
                 _ => yes,
             };
+            let ps: String = path.iter().map(|p| format!("{p}, ")).collect();
             format!(
-                "cases \"k = {k}\" {{ have e \"k = {k}\" {{ assumption }}; rewrite [e]; {yes} }} {{ intro; have z \"DIV (pel_{n}_cd k) 2 = 0\" {{ unfold [pel_{n}_cd_def]; simp [] }}; absurd }}"
+                "cases \"k = {k}\" {{ have e \"k = {k}\" {{ assumption }}; rewrite [e]; {yes} }} {{ have ne \"~(k = {k})\" {{ assumption }}; have nz \"~(DIV (pel_{n}_cd k) 2 = 0)\" {{ assumption }}; simp_keep nz [pel_{n}_cd_def, {ps}ne] }}"
             )
         }
         len => {
             let m = len / 2;
-            format!("cases \"k < {}\"\n  {{ {} }}\n  {{ {} }}", v[m].0, cases(n, &v[..m]), cases(n, &v[m..]))
+            let p = format!("p{}", path.len());
+            let mut more = path.to_vec();
+            more.push(p.clone());
+            format!(
+                "cases \"k < {b}\"\n  {{ have {p} \"k < {b}\" {{ assumption }}; {} }}\n  {{ have {p} \"~(k < {b})\" {{ assumption }}; {} }}",
+                cases(n, &v[..m], &more),
+                cases(n, &v[m..], &more),
+                b = v[m].0
+            )
         }
     }
 }
@@ -114,10 +127,10 @@ pub fn defs(n: &str, code: &[(String, Vec<u64>)], stops: &[usize]) -> Res<String
     }
     let vals: Vec<(usize, u128)> = v.iter().map(|x| (x.0, x.1)).collect();
     let typed: String = (0..16).map(|i| format!(" (x{i}:num) (t{i}:sx)")).collect::<String>()
-        + " (zk:num) (zt:sx) (ck:num) (ct:sx)"
+        + " (zk:num) (zt:sx) (ck:num) (ct:sx) (ngk:num) (ngt:sx) (ovk:num) (ovt:sx)"
         + &(0..4).map(|j| format!(" (c{j}:num) (b{j}:sx) (l{j}:sx) (q{j}:sx)")).collect::<String>()
         + " (kn:sx)";
-    let plain: String = (0..16).map(|i| format!(" x{i} t{i}")).collect::<String>() + " zk zt ck ct" + &(0..4).map(|j| format!(" c{j} b{j} l{j} q{j}")).collect::<String>() + " kn";
+    let plain: String = (0..16).map(|i| format!(" x{i} t{i}")).collect::<String>() + " zk zt ck ct ngk ngt ovk ovt" + &(0..4).map(|j| format!(" c{j} b{j} l{j} q{j}")).collect::<String>() + " kn";
     Ok(format!(
         "define pel_{n}_cd k = {};\n\n\
          define pel_{n}_run n w k{typed} = srun n pel_{n}_cd w k{plain};\n\n\
@@ -132,6 +145,6 @@ pub fn defs(n: &str, code: &[(String, Vec<u64>)], stops: &[usize]) -> Res<String
          {}\n\
          qed\n\n",
         tree(&vals),
-        cases(n, &v)
+        cases(n, &v, &[])
     ))
 }

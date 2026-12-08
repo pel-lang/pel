@@ -4,5 +4,6 @@ pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
         r <= out.len(),
         r == read.len(),
         forall j in 0..r: out[j] == read[j],
+    free out[r..]
     reads at most 1 time, at most out.len() bytes
 = "main.thy" calls fill;

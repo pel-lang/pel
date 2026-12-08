@@ -1,0 +1,14 @@
+pub fn alloc(h: &mut [u64], n: u64) -> (p: u64)
+    requires heap_ok(h), n < 4294967296
+    ensures
+        p == 0 ==> old(h)[0] + n > h.len() && h[0] == old(h)[0] && h == old(h),
+        p != 0 ==> p == old(h)[0] && p + n <= h.len() && h[0] == p + n,
+        forall j in 1..h.len(): h[j] == old(h)[j]
+{
+    let t = h[0];
+    if t + n > h.len() {
+        return 0;
+    }
+    h[0] = t + n;
+    return t;
+}

@@ -1,0 +1,18 @@
+pub fn ty_is(h: &[u8], t: u32, kn: u32, a: u32, b: u32) -> (r: u32)
+    ensures r <= 1
+    free r
+{
+    let x = rd(h, TYB + 4 * (t as usize));
+    if x != kn {
+        return 0;
+    }
+    let y = rd(h, TYB + 4 * (t as usize) + 1);
+    if y != a {
+        return 0;
+    }
+    let z = rd(h, TYB + 4 * (t as usize) + 2);
+    if z != b {
+        return 0;
+    }
+    return 1;
+}

@@ -53,12 +53,12 @@ define decode w =
   if MOD (DIV w 16777216) 32 = 11 /\ MOD (DIV w 2097152) 2 = 0 /\ ~(MOD (DIV w 4194304) 4 = 3) /\ (DIV w 2147483648 = 1 \/ MOD (DIV w 1024) 64 < 32) then Ext (AddR (DIV w 2147483648) (MOD (DIV w 1073741824) 2) (MOD (DIV w 536870912) 2) (MOD (DIV w 4194304) 4) (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) (MOD (DIV w 1024) 64)) else
   if MOD (DIV w 16777216) 32 = 11 /\ MOD (DIV w 2097152) 8 = 1 /\ MOD (DIV w 1024) 8 <= 4 then Ext (AddX (DIV w 2147483648) (MOD (DIV w 1073741824) 2) (MOD (DIV w 536870912) 2) (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) (MOD (DIV w 8192) 8) (MOD (DIV w 1024) 8)) else
   if MOD (DIV w 2097152) 256 = 208 /\ MOD (DIV w 1024) 64 = 0 then Ext (Adc (DIV w 2147483648) (MOD (DIV w 1073741824) 2) (MOD (DIV w 536870912) 2) (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)) else
-  if MOD (DIV w 2097152) 512 = 466 /\ MOD (DIV w 1024) 2 = 0 /\ MOD (DIV w 16) 2 = 0 /\ (MOD (DIV w 4096) 16 = 0 \/ MOD (DIV w 4096) 16 = 1 \/ MOD (DIV w 4096) 16 = 2 \/ MOD (DIV w 4096) 16 = 3 \/ MOD (DIV w 4096) 16 = 8 \/ MOD (DIV w 4096) 16 = 9 \/ MOD (DIV w 4096) 16 = 14 \/ MOD (DIV w 4096) 16 = 15) then Ext (Ccmp (DIV w 2147483648) (MOD (DIV w 1073741824) 2) (MOD (DIV w 2048) 2) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) (MOD (DIV w 4096) 16) (MOD w 16)) else
-  if MOD (DIV w 2097152) 512 = 212 /\ MOD (DIV w 2048) 2 = 0 /\ (MOD (DIV w 4096) 16 = 0 \/ MOD (DIV w 4096) 16 = 1 \/ MOD (DIV w 4096) 16 = 2 \/ MOD (DIV w 4096) 16 = 3 \/ MOD (DIV w 4096) 16 = 8 \/ MOD (DIV w 4096) 16 = 9 \/ MOD (DIV w 4096) 16 = 14 \/ MOD (DIV w 4096) 16 = 15) then Ext (Csel (DIV w 2147483648) (MOD (DIV w 1073741824) 2) (MOD (DIV w 1024) 2) (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) (MOD (DIV w 4096) 16)) else
+  if MOD (DIV w 2097152) 512 = 466 /\ MOD (DIV w 1024) 2 = 0 /\ MOD (DIV w 16) 2 = 0 then Ext (Ccmp (DIV w 2147483648) (MOD (DIV w 1073741824) 2) (MOD (DIV w 2048) 2) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) (MOD (DIV w 4096) 16) (MOD w 16)) else
+  if MOD (DIV w 2097152) 512 = 212 /\ MOD (DIV w 2048) 2 = 0 then Ext (Csel (DIV w 2147483648) (MOD (DIV w 1073741824) 2) (MOD (DIV w 1024) 2) (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) (MOD (DIV w 4096) 16)) else
   if MOD (DIV w 2097152) 1024 = 726 /\ MOD (DIV w 65536) 32 = 0 /\ MOD (DIV w 1024) 64 <= 5 /\ (DIV w 2147483648 = 1 \/ ~(MOD (DIV w 1024) 64 = 3)) then Ext (Dp1 (DIV w 2147483648) (MOD (DIV w 1024) 64) (MOD w 32) (MOD (DIV w 32) 32)) else
   if MOD (DIV w 2097152) 1024 = 214 /\ (MOD (DIV w 1024) 64 = 2 \/ MOD (DIV w 1024) 64 = 3 \/ (8 <= MOD (DIV w 1024) 64 /\ MOD (DIV w 1024) 64 <= 11)) then Ext (Dp2 (DIV w 2147483648) (MOD (DIV w 1024) 64) (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)) else
   if MOD (DIV w 16777216) 128 = 27 /\ (MOD (DIV w 2097152) 8 = 0 \/ (DIV w 2147483648 = 1 /\ (MOD (DIV w 2097152) 8 = 1 \/ MOD (DIV w 2097152) 8 = 5 \/ ((MOD (DIV w 2097152) 8 = 2 \/ MOD (DIV w 2097152) 8 = 6) /\ MOD (DIV w 32768) 2 = 0 /\ MOD (DIV w 1024) 32 = 31)))) then Ext (Dp3 (DIV w 2147483648) (MOD (DIV w 2097152) 8) (MOD (DIV w 32768) 2) (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) (MOD (DIV w 1024) 32)) else
-  if DIV w 16777216 = 84 /\ MOD (DIV w 16) 2 = 0 /\ (MOD w 16 = 0 \/ MOD w 16 = 1 \/ MOD w 16 = 2 \/ MOD w 16 = 3 \/ MOD w 16 = 8 \/ MOD w 16 = 9 \/ MOD w 16 = 14 \/ MOD w 16 = 15) then Ext (Bcond (MOD w 16) (sext 262144 18446744073707454464 (MOD (DIV w 32) 524288))) else
+  if DIV w 16777216 = 84 /\ MOD (DIV w 16) 2 = 0 then Ext (Bcond (MOD w 16) (sext 262144 18446744073707454464 (MOD (DIV w 32) 524288))) else
   if DIV w 67108864 = 37 then Ext (Bl (sext 33554432 18446744073441116160 (MOD w 67108864))) else
   if (DIV w 1024 = 3508160 \/ DIV w 1024 = 3510208 \/ DIV w 1024 = 3512256) /\ MOD w 32 = 0 then Ext (Breg (MOD (DIV w 2097152) 4) (MOD (DIV w 32) 32)) else
   if MOD (DIV w 33554432) 64 = 26 then Ext (Cbr (DIV w 2147483648) (MOD (DIV w 16777216) 2) (MOD w 32) (sext 262144 18446744073707454464 (MOD (DIV w 32) 524288))) else
@@ -130,12 +130,12 @@ primrec awf:
   (!sf op s t d n m a. awf (AddR sf op s t d n m a) <=> sf < 2 /\ op < 2 /\ s < 2 /\ t < 4 /\ m < 32 /\ a < 64 /\ n < 32 /\ d < 32 /\ (~(t = 3)) /\ (sf = 1 \/ a < 32) /\ (~(sf = 1 /\ t = 0 /\ a = 0 /\ s = 0)) /\ (~(sf = 1 /\ t = 0 /\ a = 0 /\ op = 1 /\ s = 1 /\ d = 31))) /\
   (!sf op s d n m opt a. awf (AddX sf op s d n m opt a) <=> sf < 2 /\ op < 2 /\ s < 2 /\ m < 32 /\ opt < 8 /\ a < 8 /\ n < 32 /\ d < 32 /\ (a <= 4)) /\
   (!sf op s d n m. awf (Adc sf op s d n m) <=> sf < 2 /\ op < 2 /\ s < 2 /\ m < 32 /\ n < 32 /\ d < 32) /\
-  (!sf op im n v cnd f. awf (Ccmp sf op im n v cnd f) <=> sf < 2 /\ op < 2 /\ v < 32 /\ cnd < 16 /\ im < 2 /\ n < 32 /\ f < 16 /\ (cnd = 0 \/ cnd = 1 \/ cnd = 2 \/ cnd = 3 \/ cnd = 8 \/ cnd = 9 \/ cnd = 14 \/ cnd = 15)) /\
-  (!sf op o2 d n m cnd. awf (Csel sf op o2 d n m cnd) <=> sf < 2 /\ op < 2 /\ m < 32 /\ cnd < 16 /\ o2 < 2 /\ n < 32 /\ d < 32 /\ (cnd = 0 \/ cnd = 1 \/ cnd = 2 \/ cnd = 3 \/ cnd = 8 \/ cnd = 9 \/ cnd = 14 \/ cnd = 15) /\ (~(sf = 1 /\ op = 0 /\ o2 = 1 /\ n + 128 * cnd + 2048 * m = 63647)) /\ (~(sf = 1 /\ op = 0 /\ o2 = 1 /\ n + 128 * cnd + 2048 * m = 63775))) /\
+  (!sf op im n v cnd f. awf (Ccmp sf op im n v cnd f) <=> sf < 2 /\ op < 2 /\ v < 32 /\ cnd < 16 /\ im < 2 /\ n < 32 /\ f < 16) /\
+  (!sf op o2 d n m cnd. awf (Csel sf op o2 d n m cnd) <=> sf < 2 /\ op < 2 /\ m < 32 /\ cnd < 16 /\ o2 < 2 /\ n < 32 /\ d < 32 /\ (~(sf = 1 /\ op = 0 /\ o2 = 1 /\ n + 128 * cnd + 2048 * m = 63647)) /\ (~(sf = 1 /\ op = 0 /\ o2 = 1 /\ n + 128 * cnd + 2048 * m = 63775))) /\
   (!sf opc d n. awf (Dp1 sf opc d n) <=> sf < 2 /\ opc < 64 /\ n < 32 /\ d < 32 /\ (opc <= 5) /\ (sf = 1 \/ ~(opc = 3))) /\
   (!sf opc d n m. awf (Dp2 sf opc d n m) <=> sf < 2 /\ m < 32 /\ opc < 64 /\ n < 32 /\ d < 32 /\ (opc = 2 \/ opc = 3 \/ 8 <= opc /\ opc <= 11) /\ (~(sf = 1 /\ opc = 2))) /\
   (!sf op o0 d n m a. awf (Dp3 sf op o0 d n m a) <=> sf < 2 /\ op < 8 /\ m < 32 /\ o0 < 2 /\ a < 32 /\ n < 32 /\ d < 32 /\ (op = 0 \/ sf = 1 /\ (op = 1 \/ op = 5 \/ (op = 2 \/ op = 6) /\ o0 = 0 /\ a = 31)) /\ (~(sf = 1 /\ op = 0 /\ o0 = 0 /\ a = 31))) /\
-  (!cnd off. awf (Bcond cnd off) <=> (MOD (DIV off 4) 524288) < 524288 /\ cnd < 16 /\ (cnd = 0 \/ cnd = 8 \/ cnd = 9 \/ cnd = 14 \/ cnd = 15) /\ sext 262144 18446744073707454464 (MOD (DIV off 4) 524288) = off) /\
+  (!cnd off. awf (Bcond cnd off) <=> (MOD (DIV off 4) 524288) < 524288 /\ cnd < 16 /\ (cnd = 0 \/ cnd = 4 \/ cnd = 5 \/ cnd = 6 \/ cnd = 7 \/ cnd = 8 \/ cnd = 9 \/ cnd = 10 \/ cnd = 11 \/ cnd = 12 \/ cnd = 13 \/ cnd = 14 \/ cnd = 15) /\ sext 262144 18446744073707454464 (MOD (DIV off 4) 524288) = off) /\
   (!off. awf (Bl off) <=> (MOD (DIV off 4) 67108864) < 67108864 /\ sext 33554432 18446744073441116160 (MOD (DIV off 4) 67108864) = off) /\
   (!op n. awf (Breg op n) <=> op < 4 /\ n < 32 /\ (op = 0 \/ op = 2 /\ ~(n = 30))) /\
   (!sf op t off. awf (Cbr sf op t off) <=> sf < 2 /\ op < 2 /\ (MOD (DIV off 4) 524288) < 524288 /\ t < 32 /\ (~(sf = 1 /\ op = 0)) /\ sext 262144 18446744073707454464 (MOD (DIV off 4) 524288) = off) /\
@@ -217,10 +217,10 @@ proof
   { apply h2 { apply aligned_next; assumption } { have e "p + 4 = p + 1 + 1 + 1 + 1" { arith }; rewrite [e]; assumption } }
 qed
 
-primrec memory: (!r z c p h. memory (Mach r z c p h) = h);
+primrec memory: (!r z c p h nf vf. memory (Mach r z c p h nf vf) = h);
 
 primrec dstep:
-  (!r z c p h R W. dstep (Mach r z c p h) R W = go (fetch h p) R W r z c p h);
+  (!r z c p h R W nf vf. dstep (Mach r z c p h nf vf) R W = go (fetch h p) R W r z c p h nf vf);
 
 inductive runs:
   (!(R:num -> bool) (W:num -> bool) (s:mach). runs R W s s) /\
@@ -240,7 +240,7 @@ proof
     { apply h1 { assumption } { arith } { arith } } }
 qed
 
-theorem vgo_memory: !v R r z c p h q. memory (vgo v R r z c p h) q = h q
+theorem vgo_memory: !v R r z c p h q nf vf. memory (vgo v R r z c p h nf vf) q = h q
 proof
   apply vinstr_induct
   { intro; unfold [vgo_def]
@@ -268,13 +268,13 @@ qed
 theorem memory_cond: !b x y q. memory (if b then x else y) q = if b then memory x q else memory y q
 proof intro; cases "b:bool" >> simp qed
 
-theorem aadd_memory: !sf op s sp d x y ci r z c p h q. memory (aadd sf op s sp d x y ci r z c p h) q = h q
+theorem aadd_memory: !sf op s sp d x y ci r z c p h q nf vf. memory (aadd sf op s sp d x y ci r z c p h nf vf) q = h q
 proof intro; unfold [aadd_def]; simp [memory_cond] qed
 
-theorem alogic_memory: !sf opc sp d x y r z c p h q. memory (alogic sf opc sp d x y r z c p h) q = h q
+theorem alogic_memory: !sf opc sp d x y r z c p h q nf vf. memory (alogic sf opc sp d x y r z c p h nf vf) q = h q
 proof intro; unfold [alogic_def]; simp [memory_cond] qed
 
-theorem amem_memory: !k kd t n a r s R W z c p h q. ~W q ==> memory (amem k kd t n a r s R W z c p h) q = h q
+theorem amem_memory: !k kd t n a r s R W z c p h q nf vf. ~W q ==> memory (amem k kd t n a r s R W z c p h nf vf) q = h q
 proof
   intro; unfold [amem_def]
   cases "kd = 0"
@@ -286,7 +286,7 @@ proof
   { cases "aok R r n a k" >> simp }
 qed
 
-theorem apair_memory: !k kd l t u n a r s R W z c p h q. ~W q ==> memory (apair k kd l t u n a r s R W z c p h) q = h q
+theorem apair_memory: !k kd l t u n a r s R W z c p h q nf vf. ~W q ==> memory (apair k kd l t u n a r s R W z c p h nf vf) q = h q
 proof
   intro; unfold [apair_def]
   cases "l = 0"
@@ -302,7 +302,7 @@ proof
   { cases "aok R r n a (2 * k)" >> simp }
 qed
 
-theorem ago_memory: !x R W r z c p h q. ~W q ==> memory (ago x R W r z c p h) q = h q
+theorem ago_memory: !x R W r z c p h q nf vf. ~W q ==> memory (ago x R W r z c p h nf vf) q = h q
 proof
   apply ainstr_induct
   { intro; simp }
@@ -331,7 +331,7 @@ proof
   { intro; rewrite [ago_def]; apply apair_memory; assumption }
 qed
 
-theorem go_memory: !i R W r z c p h q. ~W q ==> memory (go i R W r z c p h) q = h q
+theorem go_memory: !i R W r z c p h q nf vf. ~W q ==> memory (go i R W r z c p h nf vf) q = h q
 proof
   apply instr_induct
   { intro; simp }
@@ -419,7 +419,7 @@ proof
     have rest "runs R W (step s f R W) t"
       { apply h1 "h0"
         { intro1; intro1
-          note a go_memory "f x3" "R" "W" "x0" "x1" "x2" "x3" "x4" "q"
+          note a go_memory "f x3" "R" "W" "x0" "x1" "x2" "x3" "x4" "q" "x5" "x6"
           note b h5 "q"
           rewrite [h4, step_def, a, b] }
         { assumption } }

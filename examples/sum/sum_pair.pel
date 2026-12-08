@@ -4,7 +4,7 @@ pub fn sum_pair(input: &[u8]) -> (v: usize)
         forall a in 1..input.len(): forall b in 1..input.len():
             run(input, 0, a) && input[a] == 32 && run(input, a + 1, b) &&
             dec(input, 0, a) + dec(input, a + 1, b) < 4294967296
-            ==> v == dec(input, 0, a) + dec(input, a + 1, b),
+            ==> v == dec(input, 0, a) + dec(input, a + 1, b) free v
 {
     let mut p: usize = 0;
     let mut a = span_digits(input, p);

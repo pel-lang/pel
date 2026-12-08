@@ -112,7 +112,7 @@ impl Env<'_> {
                 };
                 V::B(out)
             }
-            ExprKind::Call(f, _) if f.starts_with('#') && !["#nil", "#push", "#cat", "#sub"].contains(&f.as_str()) => {
+            ExprKind::Call(f, _) if f.starts_with('#') && !["#nil", "#push", "#cat", "#sub", "#put"].contains(&f.as_str()) => {
                 return Err(format!("line {}: sets, maps, Seq values, lambdas and `forall x: T` cannot be tested yet", e.line));
             }
             ExprKind::Call(f, args) if f.starts_with('#') => {
@@ -135,6 +135,14 @@ impl Env<'_> {
                     "#cat" => {
                         let mut v = slice(e.line)?;
                         v.extend(slice(e.line)?);
+                        V::S(v)
+                    }
+                    "#put" => {
+                        let mut v = slice(e.line)?;
+                        let (i, x) = (num(list.next().unwrap_or(V::N(0)))?, num(list.next().unwrap_or(V::N(0)))?);
+                        if let Some(c) = usize::try_from(i).ok().and_then(|i| v.get_mut(i)) {
+                            *c = x;
+                        }
                         V::S(v)
                     }
                     _ => {

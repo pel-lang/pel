@@ -1,5 +1,5 @@
 pub fn half(n: usize) -> (r: usize)
-    ensures r <= n
+    ensures r <= n, r == n / 2
 {
     return n / 2;
 }

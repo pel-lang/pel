@@ -41,7 +41,7 @@ proof
   apply any_meets
   unfold [meets2_any_def, arm_std_parts]; intro
   use mach_cases "s"
-  have se "s = Mach x0 x1 x2 x3 x4" { assumption }
+  have se "s = Mach x0 x1 x2 x3 x4 x5 x6" { assumption }
   have pq "x3 = q" { have b "mpc s = q" { assumption }; unfold_at b [se, mpc_def]; assumption }
   have fn "fine x0 x4" { have b "fine (regs s) (memory s)" { assumption }; unfold_at b [se, regs_def, memory_def]; assumption }
   have wd "!y. (x0:num -> num) y < WORD" { unfold_at fn [fine_def]; assumption }
@@ -50,10 +50,10 @@ proof
   have lo "x0 0 <= 20" { unfold_at zz [se, regs_def, lift_z_def, pel_f_spec_def, pel_f_call_def, contract_def, pel_f_requires_def]; assumption }
   have qf "!v. v = x0 0 + 1 /\ v < WORD ==> !h1. Q v h1 t" { unfold_at zz [se, regs_def, memory_def, lift_z_def, pel_f_spec_def, pel_f_call_def, contract_def, pel_f_ensures_def]; assumption }
   have u15 "UPDATE x0 15 (x0 30) 0 = x0 0" { apply update_same; arith }
-  have s1 "step (Mach x0 x1 x2 q x4) f R W = Mach (UPDATE x0 15 (x0 30)) x1 x2 (q + 4) x4" { rewrite [step_def, i0, go_def, w1] }
-  have s2 "step (Mach (UPDATE x0 15 (x0 30)) x1 x2 (q + 4) x4) f R W = Mach (UPDATE (UPDATE x0 15 (x0 30)) 10 (x0 0)) x1 x2 (q + 8) x4" { rewrite [step_def, i1, go_def, w2, u15] }
-  have s3 "step (Mach (UPDATE (UPDATE x0 15 (x0 30)) 10 (x0 0)) x1 x2 (q + 8) x4) f R W = Mach (UPDATE (UPDATE (UPDATE x0 15 (x0 30)) 10 (x0 0)) 14 (q + 28)) x1 x2 (q + 12) x4" { rewrite [step_def, j2, go_def, w3, w3a] }
-  have s4 "step (Mach (UPDATE (UPDATE (UPDATE x0 15 (x0 30)) 10 (x0 0)) 14 (q + 28)) x1 x2 (q + 12) x4) f R W = Mach (UPDATE (UPDATE (UPDATE (UPDATE x0 15 (x0 30)) 10 (x0 0)) 14 (q + 28)) 30 (q + 16)) x1 x2 (q + 28) x4" { rewrite [step_def, j3, go_def, w4, update_at] }
+  have s1 "step (Mach x0 x1 x2 q x4 x5 x6) f R W = Mach (UPDATE x0 15 (x0 30)) x1 x2 (q + 4) x4 x5 x6" { rewrite [step_def, i0, go_def, w1] }
+  have s2 "step (Mach (UPDATE x0 15 (x0 30)) x1 x2 (q + 4) x4 x5 x6) f R W = Mach (UPDATE (UPDATE x0 15 (x0 30)) 10 (x0 0)) x1 x2 (q + 8) x4 x5 x6" { rewrite [step_def, i1, go_def, w2, u15] }
+  have s3 "step (Mach (UPDATE (UPDATE x0 15 (x0 30)) 10 (x0 0)) x1 x2 (q + 8) x4 x5 x6) f R W = Mach (UPDATE (UPDATE (UPDATE x0 15 (x0 30)) 10 (x0 0)) 14 (q + 28)) x1 x2 (q + 12) x4 x5 x6" { rewrite [step_def, j2, go_def, w3, w3a] }
+  have s4 "step (Mach (UPDATE (UPDATE (UPDATE x0 15 (x0 30)) 10 (x0 0)) 14 (q + 28)) x1 x2 (q + 12) x4 x5 x6) f R W = Mach (UPDATE (UPDATE (UPDATE (UPDATE x0 15 (x0 30)) 10 (x0 0)) 14 (q + 28)) 30 (q + 16)) x1 x2 (q + 28) x4 x5 x6" { rewrite [step_def, j3, go_def, w4, update_at] }
   obtain "?ra. ra = UPDATE (UPDATE (UPDATE (UPDATE x0 15 (x0 30)) 10 (x0 0)) 14 (q + 28)) 30 (q + 16)" { exists "UPDATE (UPDATE (UPDATE (UPDATE x0 15 (x0 30)) 10 (x0 0)) 14 (q + 28)) 30 (q + 16)"; simp }
   have rae "ra = UPDATE (UPDATE (UPDATE (UPDATE x0 15 (x0 30)) 10 (x0 0)) 14 (q + 28)) 30 (q + 16)" { assumption }
   have ra_keep "!y. ~(y = 15) /\ ~(y = 10) /\ ~(y = 14) /\ ~(y = 30) ==> ra y = x0 y" { intro; rewrite [rae]; simp [UPDATE_def]; simp [h1] }
@@ -66,29 +66,29 @@ proof
   have sq2 "n + 96 <= x0 31" { have b "stack R W x0 (n + 96)" { assumption }; unfold_at b [stack_def]; assumption }
   have sq3 "!x. x0 31 <= x + (n + 96) /\ x < x0 31 ==> R x /\ W x" { have b "stack R W x0 (n + 96)" { assumption }; unfold_at b [stack_def]; assumption }
   have rast "stack R W ra n" { unfold [stack_def]; rewrite [ra31]; conjs >> { assumption | arith | { intro; apply sq3 >> arith } } }
-  obtain "?kg. ends (arm f R W) (quiet (\i. ra (i + 10)) x4 t) kg (\u t1. (mpc u = ra 30 /\ (!y. ~(y = 9) ==> regs u y = ra y)) /\ (regs u 9 = x0 0 + 1 /\ t1 = t) /\ (!p. ~(ra 31 <= p + n /\ p < ra 31) /\ ~pel_g_writes (\i. ra (i + 10)) p ==> memory u p = x4 p)) (Mach ra x1 x2 (q + 28) x4) t"
-    { have a "?k. ends (arm f R W) (quiet (c_args (arm_conv (\i. i + 10) 9 (\y. ~(y = 9))) (Mach ra x1 x2 (q + 28) x4)) (c_mem (arm_conv (\i. i + 10) 9 (\y. ~(y = 9))) (Mach ra x1 x2 (q + 28) x4)) t) k (\v t1. c_leave (arm_conv (\i. i + 10) 9 (\y. ~(y = 9))) (Mach ra x1 x2 (q + 28) x4) v /\ (c_result (arm_conv (\i. i + 10) 9 (\y. ~(y = 9))) v = x0 0 + 1 /\ t1 = t) /\ (!p. ~c_own (arm_conv (\i. i + 10) 9 (\y. ~(y = 9))) (Mach ra x1 x2 (q + 28) x4) n p /\ ~pel_g_writes (c_args (arm_conv (\i. i + 10) 9 (\y. ~(y = 9))) (Mach ra x1 x2 (q + 28) x4)) p ==> c_mem (arm_conv (\i. i + 10) 9 (\y. ~(y = 9))) v p = c_mem (arm_conv (\i. i + 10) 9 (\y. ~(y = 9))) (Mach ra x1 x2 (q + 28) x4) p)) (Mach ra x1 x2 (q + 28) x4) t"
-        { apply meets2_any_at "arm f" "arm_conv (\i. i + 10) 9 (\y. ~(y = 9))" "n" "pel_g_writes" "quiet" "lift_z pel_g_spec" "q + 28" "R" "W" "Mach ra x1 x2 (q + 28) x4" "t" "\v h1 t1. v = x0 0 + 1 /\ t1 = t" >> { assumption | {
+  obtain "?kg. ends (arm f R W) (quiet (\i. ra (i + 10)) x4 t) kg (\u t1. (mpc u = ra 30 /\ (!y. ~(y = 9) ==> regs u y = ra y)) /\ (regs u 9 = x0 0 + 1 /\ t1 = t) /\ (!p. ~(ra 31 <= p + n /\ p < ra 31) /\ ~pel_g_writes (\i. ra (i + 10)) p ==> memory u p = x4 p)) (Mach ra x1 x2 (q + 28) x4 x5 x6) t"
+    { have a "?k. ends (arm f R W) (quiet (c_args (arm_conv (\i. i + 10) 9 (\y. ~(y = 9))) (Mach ra x1 x2 (q + 28) x4 x5 x6)) (c_mem (arm_conv (\i. i + 10) 9 (\y. ~(y = 9))) (Mach ra x1 x2 (q + 28) x4 x5 x6)) t) k (\v t1. c_leave (arm_conv (\i. i + 10) 9 (\y. ~(y = 9))) (Mach ra x1 x2 (q + 28) x4 x5 x6) v /\ (c_result (arm_conv (\i. i + 10) 9 (\y. ~(y = 9))) v = x0 0 + 1 /\ t1 = t) /\ (!p. ~c_own (arm_conv (\i. i + 10) 9 (\y. ~(y = 9))) (Mach ra x1 x2 (q + 28) x4 x5 x6) n p /\ ~pel_g_writes (c_args (arm_conv (\i. i + 10) 9 (\y. ~(y = 9))) (Mach ra x1 x2 (q + 28) x4 x5 x6)) p ==> c_mem (arm_conv (\i. i + 10) 9 (\y. ~(y = 9))) v p = c_mem (arm_conv (\i. i + 10) 9 (\y. ~(y = 9))) (Mach ra x1 x2 (q + 28) x4 x5 x6) p)) (Mach ra x1 x2 (q + 28) x4 x5 x6) t"
+        { apply meets2_any_at "arm f" "arm_conv (\i. i + 10) 9 (\y. ~(y = 9))" "n" "pel_g_writes" "quiet" "lift_z pel_g_spec" "q + 28" "R" "W" "Mach ra x1 x2 (q + 28) x4 x5 x6" "t" "\v h1 t1. v = x0 0 + 1 /\ t1 = t" >> { assumption | {
             unfold [arm_conv_parts, mpc_def, regs_def, memory_def, lift_z_def, pel_g_spec_def, pel_g_call_def, contract_def, pel_g_requires_def, pel_g_ensures_def, ra10]
             conjs >> { assumption | arith | { intro; intro; split >> { simp | arith } } | simp } } } }
       unfold_at a [arm_conv_parts, regs_def, memory_def]; exists "k"; assumption }
   rewrite [se, regs_def, memory_def, pq]
   exists "4 + (kg + 3)"
-  apply ends_sum "arm f R W" "quiet x0 x4 t" "4" "kg + 3" "4 + (kg + 3)" "\s1 t1. s1 = Mach ra x1 x2 (q + 28) x4 /\ t1 = t"
+  apply ends_sum "arm f R W" "quiet x0 x4 t" "4" "kg + 3" "4 + (kg + 3)" "\s1 t1. s1 = Mach ra x1 x2 (q + 28) x4 x5 x6 /\ t1 = t"
   { apply ends_le "3 + 1" >> { arith | { apply arm_step >> { { unfold [quiet_def] } | { rewrite [s1]
     apply ends_le "2 + 1" >> { arith | { apply arm_step >> { { unfold [quiet_def] } | { rewrite [s2]
     apply ends_le "1 + 1" >> { arith | { apply arm_step >> { { unfold [quiet_def] } | { rewrite [s3]
     apply ends_le "0 + 1" >> { arith | { apply arm_step >> { { unfold [quiet_def] } | { rewrite [s4]
     apply ends_rule1; rewrite [rae]; simp } } } } } } } } } } } } } } } } }
   { intro_as "s1" "t1"; intro
-    have ss "s1 = Mach ra x1 x2 (q + 28) x4" { assumption }
+    have ss "s1 = Mach ra x1 x2 (q + 28) x4 x5 x6" { assumption }
     have tt "t1 = t" { assumption }
     rewrite [ss, tt]
     apply ends_sum "arm f R W" "quiet x0 x4 t" "kg" "3" "kg + 3" "\u t1. (mpc u = ra 30 /\ (!y. ~(y = 9) ==> regs u y = ra y)) /\ (regs u 9 = x0 0 + 1 /\ t1 = t) /\ (!p. ~(ra 31 <= p + n /\ p < ra 31) /\ ~pel_g_writes (\i. ra (i + 10)) p ==> memory u p = x4 p)"
     { apply ends_weak "arm f R W" "quiet (\i. ra (i + 10)) x4 t" "quiet x0 x4 t" "\u t1. (mpc u = ra 30 /\ (!y. ~(y = 9) ==> regs u y = ra y)) /\ (regs u 9 = x0 0 + 1 /\ t1 = t) /\ (!p. ~(ra 31 <= p + n /\ p < ra 31) /\ ~pel_g_writes (\i. ra (i + 10)) p ==> memory u p = x4 p)" >> { { unfold [quiet_def]; intro; assumption } | { intro1; intro1; intro; conjs >> assumption } | assumption } }
     { intro_as "u" "t2"; intro
       use mach_cases "u"
-      have ue "u = Mach x0' x1' x2' x3' x4'" { assumption }
+      have ue "u = Mach x0' x1' x2' x3' x4' x5' x6'" { assumption }
       have pu "x3' = q + 16" { have b "mpc u = ra 30" { assumption }; unfold_at b [ue, mpc_def, ra30]; assumption }
       have keep "!y. ~(y = 9) ==> x0' y = ra y" { have b "!y. ~(y = 9) ==> regs u y = ra y" { assumption }; unfold_at b [ue, regs_def]; assumption }
       have r9 "x0' 9 = x0 0 + 1" { have b "regs u 9 = x0 0 + 1" { assumption }; unfold_at b [ue, regs_def]; assumption }
@@ -96,9 +96,9 @@ proof
       have fr "!p. ~(ra 31 <= p + n /\ p < ra 31) /\ ~pel_g_writes (\i. ra (i + 10)) p ==> x4' p = x4 p" { have b "!p. ~(ra 31 <= p + n /\ p < ra 31) /\ ~pel_g_writes (\i. ra (i + 10)) p ==> memory u p = x4 p" { assumption }; unfold_at b [ue, memory_def]; assumption }
       have x1'5 "x0' 15 = x0 30" { have b "x0' 15 = ra 15" { apply keep; arith }; rewrite [b, ra15] }
       have v15 "UPDATE x0' 0 (x0' 9) 15 = x0 30" { have b "UPDATE x0' 0 (x0' 9) 15 = x0' 15" { apply update_same; arith }; rewrite [b, x1'5] }
-      have t5 "step (Mach x0' x1' x2' (q + 16) x4') f R W = Mach (UPDATE x0' 0 (x0' 9)) x1' x2' (q + 20) x4'" { rewrite [step_def, j4, go_def, w5] }
-      have t6 "step (Mach (UPDATE x0' 0 (x0' 9)) x1' x2' (q + 20) x4') f R W = Mach (UPDATE (UPDATE x0' 0 (x0' 9)) 30 (x0 30)) x1' x2' (q + 24) x4'" { rewrite [step_def, j5, go_def, w6, v15] }
-      have t7 "step (Mach (UPDATE (UPDATE x0' 0 (x0' 9)) 30 (x0 30)) x1' x2' (q + 24) x4') f R W = Mach (UPDATE (UPDATE x0' 0 (x0' 9)) 30 (x0 30)) x1' x2' (x0 30) x4'" { rewrite [step_def, j6, go_def, update_at] }
+      have t5 "step (Mach x0' x1' x2' (q + 16) x4' x5' x6') f R W = Mach (UPDATE x0' 0 (x0' 9)) x1' x2' (q + 20) x4' x5' x6'" { rewrite [step_def, j4, go_def, w5] }
+      have t6 "step (Mach (UPDATE x0' 0 (x0' 9)) x1' x2' (q + 20) x4' x5' x6') f R W = Mach (UPDATE (UPDATE x0' 0 (x0' 9)) 30 (x0 30)) x1' x2' (q + 24) x4' x5' x6'" { rewrite [step_def, j5, go_def, w6, v15] }
+      have t7 "step (Mach (UPDATE (UPDATE x0' 0 (x0' 9)) 30 (x0 30)) x1' x2' (q + 24) x4' x5' x6') f R W = Mach (UPDATE (UPDATE x0' 0 (x0' 9)) 30 (x0 30)) x1' x2' (x0 30) x4' x5' x6'" { rewrite [step_def, j6, go_def, update_at] }
       rewrite [ue, pu, t2e]
       apply ends_le "2 + 1" >> { arith | { apply arm_step >> { { unfold [quiet_def] } | { rewrite [t5]
       apply ends_le "1 + 1" >> { arith | { apply arm_step >> { { unfold [quiet_def] } | { rewrite [t6]

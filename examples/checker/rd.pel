@@ -1,0 +1,6 @@
+pub fn rd(h: &[u8], i: usize) -> (r: u32)
+    free r
+{
+    let x = get(h, i);
+    return x;
+}

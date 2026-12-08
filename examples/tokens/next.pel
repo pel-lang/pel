@@ -9,6 +9,7 @@ pub fn next(c: &mut Cur) -> (t: Tok)
             Sym(b) => c.pos == old(c).pos + 1 && b == c.data[old(c).pos] && !isdig(b),
             End => c.pos == c.data.len() && old(c).pos == c.data.len(),
         }
+    free t, c
 {
     match peek(c) {
         Eof => {

@@ -1,0 +1,12 @@
+pub fn free(h: &mut [u64], p: u64, n: u64)
+    requires heap_ok(h), 1 <= p, p < 4294967296, n < 4294967296
+    ensures
+        p + n == old(h)[0] ==> h[0] == p,
+        p + n != old(h)[0] ==> h[0] == old(h)[0],
+        1 <= h[0], h[0] <= old(h)[0],
+        forall j in 1..h.len(): h[j] == old(h)[j]
+{
+    if p + n == h[0] {
+        h[0] = p;
+    }
+}

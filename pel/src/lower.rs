@@ -237,7 +237,7 @@ pub(crate) fn spec(e: &Expr, scope: &Scope, measure: bool) -> Res<String> {
             Err(_) => format!("(sq_at {} {})", go(x)?, go(i)?),
         },
         ExprKind::Not(x) => format!("(~{})", go(x)?),
-        ExprKind::Cast(x, t) if t.ends_with('!') => go(x)?,
+        ExprKind::Cast(x, t) if t.ends_with('!') || t != "u8" => go(x)?,
         ExprKind::If(c, x, y) => format!("(if {} then {} else {})", go(c)?, go(x)?, go(y)?),
         ExprKind::Bin("-", x, y) => format!("(DIFF {} {})", go(x)?, go(y)?),
         ExprKind::Bin(op, x, y) => {
@@ -299,6 +299,7 @@ pub(crate) fn spec(e: &Expr, scope: &Scope, measure: bool) -> Res<String> {
                 ("#push", [s, x]) => format!("(sq_push {s} {x})"),
                 ("#cat", [a, b]) => format!("(sq_cat {a} {b})"),
                 ("#sub", [s, a, b]) => format!("(sq_sub {s} {a} {b})"),
+                ("#put", [s, i, x]) => format!("(sq_of (sq_len {s}) (\\pel_j. if pel_j = {i} then {x} else sq_at {s} pel_j))"),
                 _ => return no(e.line, "this slice expression"),
             }
         }
@@ -1536,7 +1537,7 @@ fn instance(d: &FnDef, args: &[Expr], line: u32) -> Res<Expr> {
         return no(line, "a call with the wrong number of arguments");
     }
     for ((_, ty), e) in d.params.iter().zip(args) {
-        if matches!(ty, Type::Slice(..)) && !matches!(e.kind, ExprKind::Var(_)) {
+        if matches!(ty, Type::Slice(..)) && !matches!(e.kind, ExprKind::Var(_) | ExprKind::Old(_)) {
             return no(line, "a slice argument that is not a name");
         }
     }
@@ -1585,6 +1586,13 @@ pub(crate) fn called(name: &str, line: u32) -> Option<(String, bool, Shape)> {
     list.iter().find(|c| c.0 == name && c.1 == line).map(|c| (c.2.clone(), c.3, c.4.clone()))
 }
 
+pub(crate) fn lemmas_called(name: &str) -> Vec<String> {
+    let list = CALLED.lock().unwrap_or_else(|e| e.into_inner());
+    let mut out: Vec<String> = list.iter().filter(|c| c.0 == name).map(|c| c.2.clone()).collect();
+    out.dedup();
+    out
+}
+
 pub(crate) fn lemma_calls(items: &mut [Item], lemmas: &[FnDef]) -> Res<()> {
     fn go(body: &mut [Stmt], lemmas: &[FnDef], name: &str) -> Res<()> {
         for s in body {
@@ -1612,6 +1620,7 @@ pub(crate) fn lemma_calls(items: &mut [Item], lemmas: &[FnDef]) -> Res<()> {
                         for ((_, ty), a) in params.iter().zip(args.iter()) {
                             match (ty, &a.kind) {
                                 (Type::Slice(..), ExprKind::Var(x)) => shape.push(Some(format!("s_{x}"))),
+                                (Type::Slice(..), ExprKind::Old(x)) => shape.push(Some(format!("=s_{x}"))),
                                 (Type::Slice(..), _) => shape.push(None),
                                 _ => shape.push(None),
                             }

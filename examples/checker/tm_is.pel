@@ -1,0 +1,25 @@
+pub fn tm_is(h: &[u8], t: u32) -> (r: u32)
+    free r
+{
+    let c = rd(h, TMB + 4 * (t as usize));
+    let kc = rd(h, 4);
+    if c != kc {
+        return 0;
+    }
+    let a = rd(h, TMB + 4 * (t as usize) + 1);
+    let ka = rd(h, 5);
+    if a != ka {
+        return 0;
+    }
+    let b = rd(h, TMB + 4 * (t as usize) + 2);
+    let kb = rd(h, 6);
+    if b != kb {
+        return 0;
+    }
+    let ty = rd(h, TMB + 4 * (t as usize) + 3);
+    let kt = rd(h, 7);
+    if ty != kt {
+        return 0;
+    }
+    return 1;
+}

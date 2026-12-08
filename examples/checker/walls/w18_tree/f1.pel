@@ -1,0 +1,11 @@
+pub fn f1(h: &mut [u8], x: u32, y: u32) -> (r: u32)
+    free r, h
+{
+    let a = g6(h, x, y, 3, 4);
+    let b = g6(h, a, y, x, 4);
+    if a == b {
+        let c = g6(h, b, a, y, x);
+        return c;
+    }
+    return a;
+}

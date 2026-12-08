@@ -1,5 +1,6 @@
 pub fn skips(input: &[u8]) -> (k: usize)
     ensures k < 25
+    free k
 {
     let mut n: usize = 0;
     for j in 0..input.len()

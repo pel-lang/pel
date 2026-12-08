@@ -32,28 +32,28 @@ def semantics():
     out.append('''theorem fines_regs: !s. fines s ==> !y. regs s y < WORD
 proof
   intro1; intro
-  use mach_cases "s"; have se "s = Mach x0 x1 x2 x3 x4" { assumption }
+  use mach_cases "s"; have se "s = Mach x0 x1 x2 x3 x4 x5 x6" { assumption }
   have a "fines s" { assumption }
   unfold_at a [se, fines_def, fine_def]
   rewrite [se, regs_def]; apply h3
 qed''')
-    out.append('''theorem cs_regs: !f p r z c A Q. ((!y. r y < WORD) ==> tri f (cst p r z c A) Q) ==> tri f (cst p r z c A) Q
+    out.append('''theorem cn_regs: !f p r z c nf vf A Q. ((!y. r y < WORD) ==> tri f (cstn p r z c nf vf A) Q) ==> tri f (cstn p r z c nf vf A) Q
 proof
   intro
-  have t "(!y. r y < WORD) ==> tri f (cst p r z c A) Q" { assumption }
+  have t "(!y. r y < WORD) ==> tri f (cstn p r z c nf vf A) Q" { assumption }
   unfold [tri_def]; intro
-  have a "cst p r z c A s K D E" { assumption }
-  unfold_at a [cst_def]
+  have a "cstn p r z c nf vf A s K D E" { assumption }
+  unfold_at a [cstn_def, cst_def]
   have er "regs s = r" { assumption }
   have fr "!y. regs s y < WORD" { apply fines_regs; assumption }
   have x "!y. r y < WORD" { unfold_at fr [er]; assumption }
-  have tt "tri f (cst p r z c A) Q" { apply t; assumption }
-  apply tri_at "f" "cst p r z c A" "Q" >> { assumption | { unfold [cst_def]; conjs >> assumption } }
+  have tt "tri f (cstn p r z c nf vf A) Q" { apply t; assumption }
+  apply tri_at "f" "cstn p r z c nf vf A" "Q" >> { assumption | { unfold [cstn_def, cst_def]; conjs >> assumption } }
 qed''')
     out.append('define ewf e = !i. erb e i < WORD;')
     out.append('define wfc e %s = (cwf %s /\\ %s);' % (xs(lambda j: '(c%d:num) (b%d:sx)' % (j, j), NC), xs(lambda j: 'c%d' % j, NC), ' /\\ '.join('ckok e c%d b%d' % (j, j) for j in range(NC))))
-    out.append('define dsem %s k r z c xs kn = (xbool e kn ==> tri f (cst (q + k) r z c (stars xs U V)) Q);' % PT)
-    out.append('define den %s k %s = dsem %s k (rden e %s) (fden e zk zt (ezf e)) (fden e ck ct (ecf e)) (cden e %s) kn;' % (PT, state_typed(), PARS, RG(), CH()))
+    out.append('define dsem %s k r z c nf vf xs kn = (xbool e kn ==> tri f (cstn (q + k) r z c nf vf (stars xs U V)) Q);' % PT)
+    out.append('define den %s k %s = dsem %s k (rden e %s) (fden e zk zt (ezf e)) (fden e ck ct (ecf e)) (fden e ngk ngt (enf e)) (fden e ovk ovt (evf e)) (cden e %s) kn;' % (PT, state_typed(), PARS, RG(), CH()))
     out.append('primrec rapp: (!e r. rapp RNil e r = r) /\\ (!y s l e r. rapp (RCons y s l) e r = UPDATE (rapp l e r) y (xval e s));')
     out.append('''theorem rapp_rc_at: !y x t l e r j. rapp (rc y x t l) e r j = (if j = y /\\ ~(x = 1 + 4 * y) then xval e (sxof x t) else rapp l e r j)
 proof intro; unfold [rc_def]; cases "x = 1 + 4 * y" { have h "x = 1 + 4 * y" { assumption }; simp [h] } { have h "~(x = 1 + 4 * y)" { assumption }; simp [h, rapp_def, UPDATE_def] } qed''')
@@ -70,18 +70,18 @@ proof
     cases c %s }
   { have yl "~(x < %d)" { assumption }; %s; simp [yl, rapp_rc_at, rapp_def, %s] }
 qed''' % (regs(), regs(), rl, NR, NR, ' \\/ '.join('x = %d' % j for j in range(NR)), NR, ' '.join(cs), NR, nes, ', '.join('n%d' % j for j in range(NR))))
-    for n, v in [('fzk', 'a'), ('fzt', 'b'), ('fck', 'c'), ('fct', 'd')]:
-        out.append('primrec %s: (!a b c d. %s (FL a b c d) = %s);' % (n, n, v))
+    for n, v in [('fzk', 'a'), ('fzt', 'b'), ('fck', 'c'), ('fct', 'd'), ('fnk', 'm'), ('fnt', 'n'), ('fvk', 'o'), ('fvt', 'w')]:
+        out.append('primrec %s: (!a b c d m n o w. %s (FL a b c d m n o w) = %s);' % (n, n, v))
     out.append('primrec chp: (!a b c d j. chp (CS a b c d) j = %s);' % chain('j', [(0, 'a'), (1, 'b'), (2, 'c')], 'd'))
     for n, v in [('chc', 'a'), ('chb', 'b'), ('chl', 'c'), ('chq', 'd')]:
         out.append('primrec %s: (!a b c d. %s (CH a b c d) = %s);' % (n, n, v))
-    sel = '(rapp g e (erb e)) (fden e (fzk fl) (fzt fl) (ezf e)) (fden e (fck fl) (fct fl) (ecf e)) (cden e %s)' % ' '.join('(chc (chp cs %d)) (chb (chp cs %d)) (chl (chp cs %d)) (chq (chp cs %d))' % (j, j, j, j) for j in range(NC))
+    sel = '(rapp g e (erb e)) (fden e (fzk fl) (fzt fl) (ezf e)) (fden e (fck fl) (fct fl) (ecf e)) (fden e (fnk fl) (fnt fl) (enf e)) (fden e (fvk fl) (fvt fl) (evf e)) (cden e %s)' % ' '.join('(chc (chp cs %d)) (chb (chp cs %d)) (chl (chp cs %d)) (chq (chp cs %d))' % (j, j, j, j) for j in range(NC))
     out.append('''primrec oks:
   (!r k g fl cs kn e %s q U V %s. oks (Stop r k g fl cs kn) e f q U V Q <=> dsem %s k %s kn) /\\
   (!a b t e %s q U V %s. oks (Need a b t) e f q U V Q <=> (xbool e a ==> xbool e b) /\\ oks t e f q U V Q) /\\
   (!s t e %s q U V %s. oks (Fork s t) e f q U V Q <=> oks s e f q U V Q /\\ oks t e f q U V Q);''' % (FT, QT, PARS, sel, FT, QT, FT, QT))
     out.append('''theorem oks_stp: !r k %s %s. oks (stp r k %s) %s <=> %s
-proof intro; unfold [stp_def, oks_def, fzk_def, fzt_def, fck_def, fct_def, chp_def, chc_def, chb_def, chl_def, chq_def, den_def, rden_rl]; simp [] qed''' % (state(), PT.replace('e ', 'e ', 1), state(), PARS, den_s('k', state())))
+proof intro; unfold [stp_def, oks_def, fzk_def, fzt_def, fck_def, fct_def, fnk_def, fnt_def, fvk_def, fvt_def, chp_def, chc_def, chb_def, chl_def, chq_def, den_def, rden_rl]; simp [] qed''' % (state(), PT.replace('e ', 'e ', 1), state(), PARS, den_s('k', state())))
     return '\n\n'.join(out)
 
 
@@ -108,8 +108,8 @@ qed''' % (regs(), NR, Su, regs(), NR, NR, NR, Xn, X, Tn, T, NR))
     nxt = exe.next_state(i)
     nregs = xs(lambda j: '(if %d = dst i then rx i %s else x%d) (if %d = dst i then rt i %s else t%d)' % (j, state(), j, j, state(), j), NR)
     nch = xs(lambda j: 'c%d b%d l%d (nq %d i %s)' % (j, j, j, j, state()), NC)
-    rhs = 'dsem %s k (if dst i < %d then UPDATE (rden e %s) (dst i) (vden e (rx i %s) (rt i %s)) else rden e %s) (fden e (nzk i %s) (nzt i %s) (ezf e)) (fden e (nck i %s) (nct i %s) (ecf e)) (cden e %s) (nkn i %s)' % (
-        PARS, NR, regs(), state(), state(), regs(), state(), state(), state(), state(), nch, state())
+    rhs = 'dsem %s k (if dst i < %d then UPDATE (rden e %s) (dst i) (vden e (rx i %s) (rt i %s)) else rden e %s) (fden e (nzk i %s) (nzt i %s) (ezf e)) (fden e (nck i %s) (nct i %s) (ecf e)) (fden e (nngk i %s) (nngt i %s) (enf e)) (fden e (novk i %s) (novt i %s) (evf e)) (cden e %s) (nkn i %s)' % (
+        PARS, NR, regs(), state(), state(), regs(), state(), state(), state(), state(), state(), state(), state(), state(), nch, state())
     out.append('''theorem den_next: !%s k i %s. %s <=> %s
 proof
   intro; unfold [den_def]
@@ -145,7 +145,7 @@ def facts(tag, ins, nk, d, flags, regv=None, keepq=True):
     if nk:
         out.append('have nk "snk i k %s = %s" { simp [snk_def, tg] }' % (S, nk))
         names.append('nk')
-    for n, v in zip(['nzk', 'nzt', 'nck', 'nct'], flags):
+    for n, v in zip(['nzk', 'nzt', 'nck', 'nct', 'nngk', 'nngt', 'novk', 'novt'], flags):
         out.append('have %s "%s i %s = %s" { simp [%s_def, tg] }' % (n, n, S, v, n))
         names.append(n)
     if keepq:
@@ -195,7 +195,7 @@ CLOSE = '{ { apply nx; assumption } | assumption | { apply wadd_small >> arith }
 
 def regop(tag, ins, rule, rxv, rtv, val, rproof, args):
     S = state()
-    pre, names = facts(tag, ins, 'k + 4', 'if1 i', ['zk', 'zt', 'ck', 'ct'], (rxv, rtv, val, rproof))
+    pre, names = facts(tag, ins, 'k + 4', 'if1 i', ['zk', 'zt', 'ck', 'ct', 'ngk', 'ngt', 'ovk', 'ovt'], (rxv, rtv, val, rproof))
     pre.append('have dl "if1 i < %d <=> T" { have w "if1 i < %d" { assumption }; simp [w] }' % (NR, NR))
     body = pre + finish(names, ['dl'], 'apply %s "%s" "q + (k + 4)" "f" "q + k" %s >> %s' % (rule, val, args, CLOSE))
     return 'theorem step_%d: %s\nproof\n  %s\nqed' % (tag, step_head(tag), '\n  '.join(body))
@@ -211,17 +211,17 @@ proof
   apply arith_mod "q + k + o" "WORD" "DIV (k + o) WORD" "q + MOD (k + o) WORD" >> { { cases d; have m "DIV (k + o) WORD * WORD = WORD * DIV (k + o) WORD" { apply arith_mult_comm }; rewrite [m]; arith } | assumption }
 qed''')
     g2, g3 = rget('if2 i'), rget('if3 i')
-    out.append(regop(1, 'Movz (if1 i) (if3 i)', 'cs_movz', 'sm 0 0 (if3 i)', 'Sl 0', 'if3 i', 'apply vden_lit', '"if1 i" "if3 i"'))
-    out.append(regop(2, 'Mov (if1 i) (if2 i)', 'cs_mov', G('if2 i'), Tt('if2 i'), R('if2 i'), '%s; rewrite [%s]' % (g2, gname('if2 i')), '"if1 i" "if2 i"'))
+    out.append(regop(1, 'Movz (if1 i) (if3 i)', 'cn_movz', 'sm 0 0 (if3 i)', 'Sl 0', 'if3 i', 'apply vden_lit', '"if1 i" "if3 i"'))
+    out.append(regop(2, 'Mov (if1 i) (if2 i)', 'cn_mov', G('if2 i'), Tt('if2 i'), R('if2 i'), '%s; rewrite [%s]' % (g2, gname('if2 i')), '"if1 i" "if2 i"'))
     vs = lambda op: 'vaddx' if op == 'WADD' else 'vsubx'
     vt = lambda op: 'vaddt' if op == 'WADD' else 'vsubt'
     okl = lambda op: 'vadd_ok' if op == 'WADD' else 'vsub_ok'
-    for tag, nm, op, rule in [(3, 'Add', 'WADD', 'cs_add'), (5, 'Sub', 'WSUB', 'cs_sub')]:
+    for tag, nm, op, rule in [(3, 'Add', 'WADD', 'cn_add'), (5, 'Sub', 'WSUB', 'cn_sub')]:
         out.append(regop(tag, '%s (if1 i) (if2 i) (if3 i)' % nm, rule, '%s %s %s' % (vs(op), G('if2 i'), G('if3 i')),
                          '%s %s %s %s %s' % (vt(op), G('if2 i'), Tt('if2 i'), G('if3 i'), Tt('if3 i')),
                          '%s (%s) (%s)' % (op, R('if2 i'), R('if3 i')),
                          '%s; %s; rewrite [%s, %s]; apply %s; assumption' % (g2, g3, gname('if2 i'), gname('if3 i'), okl(op)), '"if1 i" "if2 i" "if3 i"'))
-    for tag, nm, op, rule in [(4, 'Addi', 'WADD', 'cs_addi'), (6, 'Subi', 'WSUB', 'cs_subi')]:
+    for tag, nm, op, rule in [(4, 'Addi', 'WADD', 'cn_addi'), (6, 'Subi', 'WSUB', 'cn_subi')]:
         out.append(regop(tag, '%s (if1 i) (if2 i) (if3 i)' % nm, rule, '%s %s (sm 0 0 (if3 i))' % (vs(op), G('if2 i')),
                          '%s %s %s (sm 0 0 (if3 i)) (Sl 0)' % (vt(op), G('if2 i'), Tt('if2 i')),
                          '%s (%s) (if3 i)' % (op, R('if2 i')),
@@ -236,34 +236,36 @@ def cmpstep():
     S = state()
     G1, G2, T1, T2 = G('if1 i'), G('if2 i'), Tt('if1 i'), Tt('if2 i')
     zk, zt, ck, ct = 'czk %s %s' % (G1, G2), 'czt %s %s %s %s' % (G1, T1, G2, T2), 'cck %s %s' % (G1, G2), 'cct %s %s %s %s' % (G1, T1, G2, T2)
-    pre, names = facts(7, 'Cmp (if1 i) (if2 i)', 'k + 4', '64', [zk, zt, ck, ct])
+    pre, names = facts(7, 'Cmp (if1 i) (if2 i)', 'k + 4', '64', [zk, zt, ck, ct, '2', 'Cng (sxof %s %s) (sxof %s %s)' % (G1, T1, G2, T2), '2', 'Cov (sxof %s %s) (sxof %s %s)' % (G1, T1, G2, T2)])
     pre += [rget('if1 i'), rget('if2 i')]
     z1 = 'fden e (%s) (%s) (ezf e)' % (zk, zt)
     c1 = 'fden e (%s) (%s) (ecf e)' % (ck, ct)
-    body = pre + finish(names, [], 'apply cs_cmp "%s" "%s" "q + (k + 4)" "f" "q + k" "if1 i" "if2 i" >> { { apply nx; assumption } | assumption | { apply wadd_small >> arith } | { rewrite [czk_ok, cck_ok, %s, %s] } }' % (z1, c1, gname('if1 i'), gname('if2 i')))
+    n1 = 'fden e 2 (Cng (sxof %s %s) (sxof %s %s)) (enf e)' % (G1, T1, G2, T2)
+    v1 = 'fden e 2 (Cov (sxof %s %s) (sxof %s %s)) (evf e)' % (G1, T1, G2, T2)
+    body = pre + finish(names, [], 'apply cn_cmp "%s" "%s" "%s" "%s" "q + (k + 4)" "f" "q + k" "if1 i" "if2 i" >> { { apply nx; assumption } | assumption | { apply wadd_small >> arith } | { rewrite [czk_ok, cck_ok, %s, %s] } | { rewrite [fden_op, xbool_rules, sxof_ok, %s, %s] } }' % (z1, c1, n1, v1, gname('if1 i'), gname('if2 i'), gname('if1 i'), gname('if2 i')))
     return 'theorem step_7: %s\nproof\n  %s\nqed' % (step_head(7), '\n  '.join(body))
 
 
 def gostep():
     S = state()
-    pre, names = facts(12, 'Branch (if3 i)', 'stg i k', '64', ['zk', 'zt', 'ck', 'ct'])
+    pre, names = facts(12, 'Branch (if3 i)', 'stg i k', '64', ['zk', 'zt', 'ck', 'ct', 'ngk', 'ngt', 'ovk', 'ovt'])
     pre.append('have pt "q + MOD (k + if3 i) WORD < WORD" { have w "q + snk i k %s < WORD" { assumption }; unfold_at w [nk, stg_def]; assumption }' % S)
-    body = pre + finish(names, [], 'apply cs_branch "q + stg i k" "f" "q + k" "if3 i" >> { { apply nx; assumption } | assumption | { unfold [stg_def]; apply wtgt; assumption } }')
+    body = pre + finish(names, [], 'apply cn_branch "q + stg i k" "f" "q + k" "if3 i" >> { { apply nx; assumption } | assumption | { unfold [stg_def]; apply wtgt; assumption } }')
     return 'theorem step_12: %s\nproof\n  %s\nqed' % (step_head(12), '\n  '.join(body))
 
 
 BR = {
-    8: ('Bne (if3 i)', 'cs_bne', 'zk', 'fden e zk zt (ezf e)', 'p1'),
-    9: ('Blo (if3 i)', 'cs_blo', 'ck', 'fden e ck ct (ecf e)', 'p1'),
-    10: ('Bhs (if3 i)', 'cs_bhs', 'ck', 'fden e ck ct (ecf e)', 'pt'),
-    11: ('Cbz (if1 i) (if3 i)', 'cs_cbz', None, None, 'pt'),
+    8: ('Bne (if3 i)', 'cn_bne', 'zk', 'fden e zk zt (ezf e)', 'p1'),
+    9: ('Blo (if3 i)', 'cn_blo', 'ck', 'fden e ck ct (ecf e)', 'p1'),
+    10: ('Bhs (if3 i)', 'cn_bhs', 'ck', 'fden e ck ct (ecf e)', 'pt'),
+    11: ('Cbz (if1 i) (if3 i)', 'cn_cbz', None, None, 'pt'),
 }
 
 
 def brstep(tag):
     S = state()
     ins, rule, fv, P, adest = BR[tag]
-    pre, names = facts(tag, ins, None, '64', ['zk', 'zt', 'ck', 'ct'])
+    pre, names = facts(tag, ins, None, '64', ['zk', 'zt', 'ck', 'ct', 'ngk', 'ngt', 'ovk', 'ovt'])
     pre.append('have sf "~sfk i %s" { assumption }; simp_at sf [sfk_def, tg]' % S)
     G1, T1 = G('if1 i'), Tt('if1 i')
     if tag == 11:
@@ -320,10 +322,10 @@ def fork_head(tag):
 
 
 FK = {
-    8: ('Bne (if3 i)', 'cs_bne', '~fden e zk zt (ezf e)', 'Cnot (if zk = 2 then zt else Cz)', 'zk'),
-    9: ('Blo (if3 i)', 'cs_blo', '~fden e ck ct (ecf e)', 'Cnot (if ck = 2 then ct else Cc)', 'ck'),
-    10: ('Bhs (if3 i)', 'cs_bhs', 'fden e ck ct (ecf e)', 'if ck = 2 then ct else Cc', 'ck'),
-    11: ('Cbz (if1 i) (if3 i)', 'cs_cbz', None, None, None),
+    8: ('Bne (if3 i)', 'cn_bne', '~fden e zk zt (ezf e)', 'Cnot (if zk = 2 then zt else Cz)', 'zk'),
+    9: ('Blo (if3 i)', 'cn_blo', '~fden e ck ct (ecf e)', 'Cnot (if ck = 2 then ct else Cc)', 'ck'),
+    10: ('Bhs (if3 i)', 'cn_bhs', 'fden e ck ct (ecf e)', 'if ck = 2 then ct else Cc', 'ck'),
+    11: ('Cbz (if1 i) (if3 i)', 'cn_cbz', None, None, None),
 }
 
 
@@ -358,8 +360,8 @@ def forkstep(tag):
 
 
 def forks():
-    out = ['''theorem dsem_add: !b e kn f q U V Q k r z c xs. dsem e f q U V Q k r z c xs (Cand kn b) ==> xbool e kn ==> xbool e b ==> tri f (cst (q + k) r z c (stars xs U V)) Q
-proof intro; have d "dsem e f q U V Q k r z c xs (Cand kn b)" { assumption }; unfold_last [dsem_def, xbool_rules]; apply d; conjs >> assumption qed''']
+    out = ['''theorem dsem_add: !b e kn f q U V Q k r z c nf vf xs. dsem e f q U V Q k r z c nf vf xs (Cand kn b) ==> xbool e kn ==> xbool e b ==> tri f (cstn (q + k) r z c nf vf (stars xs U V)) Q
+proof intro; have d "dsem e f q U V Q k r z c nf vf xs (Cand kn b)" { assumption }; unfold_last [dsem_def, xbool_rules]; apply d; conjs >> assumption qed''']
     out += [forkstep(t) for t in (8, 9, 10, 11)]
     return '\n\n'.join(out)
 
@@ -368,31 +370,31 @@ def memlemmas():
     out = []
     vo = '''have vv "vo a o = a + o" { unfold [vo_def]; cases "o = 0" { have h "o = 0" { assumption }; simp [h] } { have h "~(o = 0)" { assumption }; simp [h]; apply wadd_small >> arith } }
     have ad "r b + r x = a + (o + v)" { have rr "r b = vo a o /\\ r x = v \\/ r x = vo a o /\\ r b = v" { assumption }; cases rr { arith } { arith } }'''
-    out.append('''theorem rs_ldrb: !k a n s o v p1 f p t b x r z c xs U V Q. f p = Ldrb t b x ==> WADD p 4 = p1 ==>
+    out.append('''theorem rs_ldrb: !k a n s o v p1 f p t b x r z c nf vf xs U V Q. f p = Ldrb t b x ==> WADD p 4 = p1 ==>
   (pnth xs k = Mu a n s \\/ pnth xs k = Ro a n s) ==> (r b = vo a o /\\ r x = v \\/ r x = vo a o /\\ r b = v) ==> o + v < n ==>
-  (sq_at s (o + v) < 256 ==> tri f (cst p1 (UPDATE r t (sq_at s (o + v))) z c (stars xs U V)) Q) ==> tri f (cst p r z c (stars xs U V)) Q
+  (sq_at s (o + v) < 256 ==> tri f (cstn p1 (UPDATE r t (sq_at s (o + v))) z c nf vf (stars xs U V)) Q) ==> tri f (cstn p r z c nf vf (stars xs U V)) Q
 proof
   intro
   have pk "pnth xs k = Mu a n s \\/ pnth xs k = Ro a n s" { assumption }
   have lt "o + v < n" { assumption }
-  apply cs_know "f" "p" "r" "z" "c" "stars xs U V" "Q" "a + n < WORD"
+  apply cn_know "f" "p" "r" "z" "c" "nf" "vf" "stars xs U V" "Q" "a + n < WORD"
   { intro; have rd "a + n < WORD /\\ (D (a + 0) \\/ E (a + 0)) /\\ h (a + 0) = sq_at s 0" { apply stars_rd "xs" "k" "a" "n" "s" "0" "U" "V" "D" "E" "h" >> { assumption | arith } }; cases rd; assumption }
   { intro
     %s
-    apply cs_ldrb "k" "a" "n" "s" "o + v" "p1" "f" "p" "t" "b" "x" >> assumption }
+    apply cn_ldrb "k" "a" "n" "s" "o + v" "p1" "f" "p" "t" "b" "x" >> assumption }
 qed''' % vo)
-    out.append('''theorem rs_strb: !k a n s o v ys p1 f p t b x r z c xs U V Q. f p = Strb t b x ==> WADD p 4 = p1 ==>
+    out.append('''theorem rs_strb: !k a n s o v ys p1 f p t b x r z c nf vf xs U V Q. f p = Strb t b x ==> WADD p 4 = p1 ==>
   pnth xs k = Mu a n s ==> (r b = vo a o /\\ r x = v \\/ r x = vo a o /\\ r b = v) ==> o + v < n ==> pset xs k (Mu a n (sq_put s (o + v) (MOD (r t) 256))) = ys ==>
-  tri f (cst p1 r z c (stars ys U V)) Q ==> tri f (cst p r z c (stars xs U V)) Q
+  tri f (cstn p1 r z c nf vf (stars ys U V)) Q ==> tri f (cstn p r z c nf vf (stars xs U V)) Q
 proof
   intro
   have pk "pnth xs k = Mu a n s" { assumption }
   have lt "o + v < n" { assumption }
-  apply cs_know "f" "p" "r" "z" "c" "stars xs U V" "Q" "a + n < WORD"
+  apply cn_know "f" "p" "r" "z" "c" "nf" "vf" "stars xs U V" "Q" "a + n < WORD"
   { intro; have rd "a + n < WORD /\\ (D (a + 0) \\/ E (a + 0)) /\\ h (a + 0) = sq_at s 0" { apply stars_rd "xs" "k" "a" "n" "s" "0" "U" "V" "D" "E" "h" >> { assumption | arith | { left; assumption } } }; cases rd; assumption }
   { intro
     %s
-    apply cs_strb "k" "a" "n" "s" "o + v" "ys" "p1" "f" "p" "t" "b" "x" >> assumption }
+    apply cn_strb "k" "a" "n" "s" "o + v" "ys" "p1" "f" "p" "t" "b" "x" >> assumption }
 qed''' % vo)
     C = xs(lambda j: 'c%d' % j, NC)
     for side, reg in [(0, 'if2 i'), (1, 'if3 i')]:
@@ -420,7 +422,7 @@ def memstep(tag):
     Ls = xs(lambda j: 'l%d' % j, NC)
     Qs = xs(lambda j: 'q%d' % j, NC)
     Cs = xs(lambda j: 'c%d' % j, NC)
-    pre, names = facts(tag, ins, 'k + 4', 'if1 i' if ld else '64', ['zk', 'zt', 'ck', 'ct'], keepq=ld)
+    pre, names = facts(tag, ins, 'k + 4', 'if1 i' if ld else '64', ['zk', 'zt', 'ck', 'ct', 'ngk', 'ngt', 'ovk', 'ovt'], keepq=ld)
     if ld:
         names.remove('kn')
         pre = [p for p in pre if not p.startswith('have kn ')]
@@ -609,27 +611,29 @@ qed''' % d)
 
 def init_state():
     regs0 = xs(lambda y: '%d (Sl 0)' % (1 + 4 * y), NR)
-    return '%s 3 Ctrue 3 Ctrue %s Ctrue' % (regs0, chunks())
+    return '%s 3 Ctrue 3 Ctrue 3 Ctrue 3 Ctrue %s Ctrue' % (regs0, chunks())
 
 
 def entry():
     S0 = init_state()
-    E = '(Env r va sq z c)'
+    E = '(Env r va sq z c nf vf)'
     regs0 = xs(lambda y: '%d (Sl 0)' % (1 + 4 * y), NR)
-    return '''theorem srun_tri: !n cd r va sq z c %s q (U:num -> bool) (V:num -> bool) %s k p xs %s.
+    return '''theorem srun_tri: !n cd r va sq z c nf vf %s q (U:num -> bool) (V:num -> bool) %s k p xs %s.
   cok f q cd ==> q + k = p ==> wfc %s %s ==> cden %s %s = xs ==>
-  oks (srun n cd (cd k) k %s) %s f q U V Q ==> tri f (cst p r z c (stars xs U V)) Q
+  oks (srun n cd (cd k) k %s) %s f q U V Q ==> tri f (cstn p r z c nf vf (stars xs U V)) Q
 proof
   intro
-  apply cs_regs; take "rw"
+  apply cn_regs; take "rw"
   have ew "ewf %s" { unfold [ewf_def, erb_def]; assumption }
   have so "!n k %s. wfc %s %s ==> oks (srun n cd (cd k) k %s) %s f q U V Q ==> den %s f q U V Q k %s" { apply srun_ok >> assumption }
   have d "den %s f q U V Q k %s" { apply so "n" >> assumption }
   have r0 "rden %s %s = r" { have x "rden %s %s = erb %s" { apply rden_init; unfold [erb_def]; assumption }; rewrite [x, erb_def] }
   have z0 "fden %s 3 Ctrue (ezf %s) <=> z" { simp [fden_def, ezf_def] }
   have c0 "fden %s 3 Ctrue (ecf %s) <=> c" { simp [fden_def, ecf_def] }
+  have n0 "fden %s 3 Ctrue (enf %s) <=> nf" { simp [fden_def, enf_def] }
+  have v0 "fden %s 3 Ctrue (evf %s) <=> vf" { simp [fden_def, evf_def] }
   have cx "cden %s %s = xs" { assumption }
   have pq "q + k = p" { assumption }
-  revert d; unfold [den_def, dsem_def, r0, z0, c0, cx, pq, xbool_rules]; take "d"; apply d; simp []
+  revert d; unfold [den_def, dsem_def, r0, z0, c0, n0, v0, cx, pq, xbool_rules]; take "d"; apply d; simp []
 qed''' % (FT, QT, chunks_typed(), E, kcb(), E, chunks(), S0, E, E, state(), E, kcb(), state(), E, E, state(), E, S0,
-          E, regs0, E, regs0, E, E, E, E, E, E, chunks())
+          E, regs0, E, regs0, E, E, E, E, E, E, E, E, E, E, chunks())

@@ -3,7 +3,7 @@ pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
     ensures
         r == 1,
         utf8(input) ==> out[0] == 49,
-        !utf8(input) ==> out[0] == 48
+        !utf8(input) ==> out[0] == 48, forall j in 1..out.len(): out[j] == old(out)[j]
 {
     let ok = valid(input);
     if ok {

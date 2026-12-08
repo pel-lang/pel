@@ -1,4 +1,4 @@
-pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize) {
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize) free r, out {
     let mut p: usize = 0;
     let mut a = span_digits(input, p);
     if a == 0 {

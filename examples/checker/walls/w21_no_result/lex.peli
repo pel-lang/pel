@@ -1,0 +1,51 @@
+spec fn istext(c: nat) -> bool { 32 <= c && c <= 126 }
+
+spec fn isdig(c: nat) -> bool { 48 <= c && c <= 57 }
+
+spec fn val(s: &[u8], a: nat, n: nat) -> nat decreases n {
+    if n == 0 { 0 } else { val(s, a, n - 1) * 10 + (s[a + n - 1] - 48) }
+}
+
+spec fn hdr(s: &[u8]) -> bool {
+    s.len() >= 10 && s[0] == 112 && s[1] == 101 && s[2] == 108 && s[3] == 45 && s[4] == 104 && s[5] == 111 && s[6] == 108 && s[7] == 45 && s[8] == 51 && s[9] == 10
+}
+
+spec fn named(kind: nat, i: nat) -> bool {
+    (kind == 11 && i < 3) || (kind == 22 && i % 2 == 1) || (i == 0 && (kind == 3 || kind == 4 || kind == 5 || kind == 6 || kind == 10 || kind == 12 || kind == 13 || kind == 24 || kind == 25 || kind == 26 || kind == 27))
+}
+
+spec fn kc1(s: &[u8], a: nat) -> nat {
+    if s[a] == 118 { 5 } else if s[a] == 99 { 6 } else if s[a] == 98 { 7 } else if s[a] == 97 { 8 } else if s[a] == 108 { 9 } else { 0 }
+}
+
+spec fn kc2(s: &[u8], a: nat) -> nat {
+    if s[a] == 116 && s[a + 1] == 118 { 3 } else if s[a] == 116 && s[a + 1] == 97 { 4 } else { 0 }
+}
+
+spec fn kc3(s: &[u8], a: nat) -> nat {
+    if s[a] == 65 && s[a + 1] == 66 && s[a + 2] == 83 { 17 } else if s[a] == 68 && s[a + 1] == 69 && s[a + 2] == 70 { 24 } else { 0 }
+}
+
+spec fn kc4(s: &[u8], a: nat) -> nat {
+    if s[a] == 115 && s[a + 1] == 101 && s[a + 2] == 97 && s[a + 3] == 108 { 2 } else if s[a] == 82 && s[a + 1] == 69 && s[a + 2] == 70 && s[a + 3] == 76 { 14 } else if s[a] == 67 && s[a + 1] == 79 && s[a + 2] == 77 && s[a + 3] == 66 { 16 } else if s[a] == 66 && s[a + 1] == 69 && s[a + 2] == 84 && s[a + 3] == 65 { 18 } else if s[a] == 69 && s[a + 1] == 81 && s[a + 2] == 77 && s[a + 3] == 80 { 20 } else if s[a] == 73 && s[a + 1] == 78 && s[a + 2] == 83 && s[a + 3] == 84 { 23 } else { 0 }
+}
+
+spec fn kc5(s: &[u8], a: nat) -> nat {
+    if s[a] == 98 && s[a + 1] == 101 && s[a + 2] == 103 && s[a + 3] == 105 && s[a + 4] == 110 { 1 } else if s[a] == 108 && s[a + 1] == 101 && s[a + 2] == 109 && s[a + 3] == 109 && s[a + 4] == 97 { 13 } else if s[a] == 84 && s[a + 1] == 82 && s[a + 2] == 65 && s[a + 3] == 78 && s[a + 4] == 83 { 15 } else if s[a] == 65 && s[a + 1] == 88 && s[a + 2] == 73 && s[a + 3] == 79 && s[a + 4] == 77 { 27 } else { 0 }
+}
+
+spec fn kc6(s: &[u8], a: nat) -> nat {
+    if s[a] == 100 && s[a + 1] == 101 && s[a + 2] == 102 && s[a + 3] == 105 && s[a + 4] == 110 && s[a + 5] == 101 { 10 } else if s[a] == 65 && s[a + 1] == 83 && s[a + 2] == 83 && s[a + 3] == 85 && s[a + 4] == 77 && s[a + 5] == 69 { 19 } else if s[a] == 68 && s[a + 1] == 69 && s[a + 2] == 68 && s[a + 3] == 85 && s[a + 4] == 67 && s[a + 5] == 84 { 21 } else if s[a] == 65 && s[a + 1] == 66 && s[a + 2] == 83 && s[a + 3] == 82 && s[a + 4] == 69 && s[a + 5] == 80 { 25 } else if s[a] == 82 && s[a + 1] == 69 && s[a + 2] == 80 && s[a + 3] == 65 && s[a + 4] == 66 && s[a + 5] == 83 { 26 } else if s[a] == 83 && s[a + 1] == 69 && s[a + 2] == 65 && s[a + 3] == 76 && s[a + 4] == 69 && s[a + 5] == 68 { 28 } else { 0 }
+}
+
+spec fn kc7(s: &[u8], a: nat) -> nat {
+    if s[a] == 100 && s[a + 1] == 101 && s[a + 2] == 102 && s[a + 3] == 116 && s[a + 4] == 121 && s[a + 5] == 112 && s[a + 6] == 101 { 11 } else if s[a] == 116 && s[a + 1] == 104 && s[a + 2] == 101 && s[a + 3] == 111 && s[a + 4] == 114 && s[a + 5] == 101 && s[a + 6] == 109 { 12 } else { 0 }
+}
+
+spec fn kc8(s: &[u8], a: nat) -> nat {
+    if s[a] == 73 && s[a + 1] == 78 && s[a + 2] == 83 && s[a + 3] == 84 && s[a + 4] == 84 && s[a + 5] == 89 && s[a + 6] == 80 && s[a + 7] == 69 { 22 } else { 0 }
+}
+
+spec fn kwcode(s: &[u8], a: nat, n: nat) -> nat {
+    if n == 1 { kc1(s, a) } else if n == 2 { kc2(s, a) } else if n == 3 { kc3(s, a) } else if n == 4 { kc4(s, a) } else if n == 5 { kc5(s, a) } else if n == 6 { kc6(s, a) } else if n == 7 { kc7(s, a) } else if n == 8 { kc8(s, a) } else { 0 }
+}

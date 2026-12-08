@@ -1,0 +1,30 @@
+pub fn nm_eq(input: &[u8], o: &[u8], k: u32) -> (r: u32)
+    free r
+{
+    let s = rd(o, 14) as usize;
+    let e = rd(o, 15) as usize;
+    if s > e {
+        return 0;
+    }
+    if e > input.len() {
+        return 0;
+    }
+    let off = rd(o, NMB + 8 * (k as usize)) as usize;
+    let n = rd(o, NMB + 8 * (k as usize) + 1) as usize;
+    if e - s != n {
+        return 0;
+    }
+    if NPB + off + n > o.len() {
+        return 0;
+    }
+    let mut i: usize = 0;
+    while i < n
+        invariant NPB + off + n <= o.len(), s + n <= input.len()
+    {
+        if input[s + i] != o[NPB + off + i] {
+            return 0;
+        }
+        i = i + 1;
+    }
+    return 1;
+}

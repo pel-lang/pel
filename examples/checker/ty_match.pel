@@ -1,0 +1,46 @@
+pub fn ty_match(h: &mut [u8], p: u32, t: u32, fuel: u32) -> (r: u32)
+    requires fuel <= FUEL
+    free r, h
+    decreases fuel
+{
+    if fuel == 0 {
+        return 0;
+    }
+    let kind = ty_kind(h, p);
+    let name = ty_name(h, p);
+    if kind == 1 {
+        let x = env_find(h, name);
+        if x == NONE {
+            let s = env_add(h, name, t);
+            return s;
+        }
+        if x == t {
+            return 1;
+        }
+        return 0;
+    }
+    let k2 = ty_kind(h, t);
+    if k2 != kind {
+        return 0;
+    }
+    let n2 = ty_name(h, t);
+    if n2 != name {
+        return 0;
+    }
+    if kind == 2 {
+        return 1;
+    }
+    let pa = ty_a(h, p);
+    let ta = ty_a(h, t);
+    let x = ty_match(h, pa, ta, fuel - 1);
+    if x == 0 {
+        return 0;
+    }
+    if kind == 3 {
+        return 1;
+    }
+    let pb = ty_b(h, p);
+    let tb = ty_b(h, t);
+    let y = ty_match(h, pb, tb, fuel - 1);
+    return y;
+}

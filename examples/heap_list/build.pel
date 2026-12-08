@@ -1,0 +1,28 @@
+pub fn build(input: &[u8], heap: &mut [u64]) -> (head: u64)
+    requires heap.len() >= 16, heap.len() < 4294967296
+    ensures
+        1 <= heap[0], heap[0] <= heap.len(),
+        room(input.len(), heap.len()) == (heap[0] - 1) / 2,
+        wfb(heap, head, (heap[0] - 1) / 2, heap[0]) == 1,
+        apart(adr(heap, head, (heap[0] - 1) / 2), L::Nil) == 1,
+        lst(heap, head, (heap[0] - 1) / 2) == rof(input, (heap[0] - 1) / 2)
+    free heap, head
+{
+    heap[0] = 1;
+    let mut head: u64 = 0;
+    let mut n: u64 = 0;
+    while n < input.len() && heap[0] + 2 <= heap.len()
+        invariant
+            n <= input.len(), heap[0] == 1 + 2 * n, heap[0] <= heap.len(),
+            wfb(heap, head, n, heap[0]) == 1,
+            apart(adr(heap, head, n), L::Nil) == 1,
+            lst(heap, head, n) == rof(input, n)
+        decreases input.len() - n
+    {
+        head = push_front(heap, head, n, input[n] as u64);
+        n = n + 1;
+    }
+    assert (heap[0] - 1) / 2 == n;
+    assert room(input.len(), heap.len()) == n;
+    return head;
+}

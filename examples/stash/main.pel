@@ -5,7 +5,9 @@ pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
         input.len() == 2 ==> out[0] == input[0],
         input.len() == 2 ==> out[1] == input[1],
         input.len() == 2 ==> out[2] == input[0],
-        input.len() == 2 ==> out[3] == input[1]
+        input.len() == 2 ==> out[3] == input[1],
+        forall j in 0..out.len(): input.len() != 2 ==> out[j] == old(out)[j],
+        forall j in 4..out.len(): out[j] == old(out)[j]
 {
     if input.len() != 2 {
         return 4;

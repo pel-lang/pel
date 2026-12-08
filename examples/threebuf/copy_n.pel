@@ -5,10 +5,13 @@ pub fn copy_n(src: &[u8], dst: &mut [u8], n: usize) -> (r: usize)
     ensures
         r == n,
         forall j in 0..n: dst[j] == src[j],
+        forall j in n..dst.len(): dst[j] == old(dst)[j],
 {
     let mut i: usize = 0;
     while i < n
-        invariant forall j in 0..i: dst[j] == src[j]
+        invariant
+            forall j in 0..i: dst[j] == src[j],
+            forall j in n..dst.len(): dst[j] == old(dst)[j],
     {
         dst[i] = src[i];
         i = i + 1;

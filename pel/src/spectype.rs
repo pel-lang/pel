@@ -804,7 +804,7 @@ impl<'a> Check<'a> {
                 };
                 (Ty::Bool, same(ExprKind::Quant(*all, x.clone(), Box::new(lo), Box::new(hi), Box::new(body?))))
             }
-            ExprKind::Call(f, _) if f.starts_with('#') && !["#nil", "#push", "#cat", "#sub"].contains(&f.as_str()) => {
+            ExprKind::Call(f, _) if f.starts_with('#') && !["#nil", "#push", "#cat", "#sub", "#put"].contains(&f.as_str()) => {
                 if self.code {
                     return Err(format!("line {line}: sets, maps, Seq values and functions are for specifications only (requires, ensures, invariant, assert, spec fn), not code"));
                 }
@@ -822,6 +822,7 @@ impl<'a> Check<'a> {
                     "#nil" => ("[]", &[]),
                     "#push" => (".push(x)", &[Ty::Slice, Ty::Nat]),
                     "#cat" => (".concat(t)", &[Ty::Slice, Ty::Slice]),
+                    "#put" => (".put(i, x)", &[Ty::Slice, Ty::Nat, Ty::Nat]),
                     _ => ("[a..b]", &[Ty::Slice, Ty::Nat, Ty::Nat]),
                 };
                 let mut terms = vec![];

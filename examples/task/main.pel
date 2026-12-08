@@ -3,6 +3,7 @@ pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
     ensures
         r == input.len(),
         forall j in 0..input.len(): out[j] == input[j],
+        forall j in input.len()..out.len(): out[j] == old(out)[j],
 {
     let mut t = fresh(0);
     plan(t, input.len());

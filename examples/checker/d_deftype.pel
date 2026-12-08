@@ -1,0 +1,37 @@
+pub fn d_deftype(o: &mut [u8], h: &mut [u8]) -> (r: u32)
+    free r, o, h
+{
+    let ok = dt_ok(o);
+    if ok == 0 {
+        return 0;
+    }
+    let i = arg(o, 3);
+    let c = th_c(o, i);
+    let kind = tm_kind(h, c);
+    if kind != 4 {
+        return 0;
+    }
+    let p = tm_a(h, c);
+    let fr = tm_free(h, p);
+    if fr != 0 {
+        return 0;
+    }
+    let vd1 = wr(h, 3, 0);
+    let g = mm_new(h);
+    if g == 0 {
+        return 0;
+    }
+    let col = tm_col(h, p, FUEL);
+    if col == 0 {
+        return 0;
+    }
+    let name = arg(o, 0);
+    let new = dt_new(o, h, name);
+    if new == NONE {
+        return 0;
+    }
+    let vd2 = wr(h, 9, c);
+    let vd3 = wr(h, 10, new);
+    let s = dt_set(o, h);
+    return s;
+}

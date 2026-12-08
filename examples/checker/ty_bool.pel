@@ -1,0 +1,6 @@
+pub fn ty_bool(h: &mut [u8]) -> (r: u32)
+    free r, h
+{
+    let t = ty_mk(h, 2, 0, 0);
+    return t;
+}

@@ -1,0 +1,6 @@
+pub fn nf_get(o: &[u8], k: u32, f: u32) -> (r: u32)
+    free r
+{
+    let x = get(o, NMB + 8 * (k as usize) + f as usize);
+    return x;
+}

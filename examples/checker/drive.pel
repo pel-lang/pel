@@ -1,0 +1,35 @@
+pub fn drive(input: &[u8], o: &mut [u8], h: &mut [u8]) -> (r: usize)
+    ensures r <= o.len()
+    free r, o, h
+{
+    let vd1 = init_o(o);
+    let vd2 = init_h(o, h);
+    let hd = header(input);
+    if hd == 0 {
+        let a = say(o, 0);
+        return a;
+    }
+    let mut left: usize = input.len();
+    let mut st: u32 = 1;
+    while left > 0 && st == 1
+        decreases left
+    {
+        let s = line(input, o);
+        if s == 1 {
+            let t = step(o, h);
+            if t == 0 {
+                st = 0;
+            }
+        } else {
+            st = s;
+        }
+        left = left - 1;
+    }
+    if st == 2 {
+        let f = finish(o, h);
+        let a = say(o, f);
+        return a;
+    }
+    let b = say(o, 0);
+    return b;
+}

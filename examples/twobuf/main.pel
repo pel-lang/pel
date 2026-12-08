@@ -1,6 +1,12 @@
 pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
     requires input.len() <= out.len()
-    ensures r == input.len() || r == 0
+    ensures
+        r == input.len() || r == 0,
+        input.len() > 32 ==> r == 0,
+        input.len() <= 32 ==> r == input.len(),
+        input.len() <= 32 ==> forall j in 0..input.len(): out[j] == input[j],
+        forall j in 0..out.len(): input.len() > 32 ==> out[j] == old(out)[j],
+        forall j in input.len()..out.len(): out[j] == old(out)[j]
 {
     let n = input.len();
     if n > 32 {

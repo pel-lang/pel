@@ -3,14 +3,17 @@ pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
     ensures
         256 <= input.len() ==> r == 0,
         input.len() < 256 ==> r == 256,
-        input.len() < 256 ==> forall c in 0..256: out[c] == count(input.to_seq(), c, input.len())
+        input.len() < 256 ==> forall c in 0..256: out[c] == count(input.to_seq(), c, input.len()),
+        forall j in 0..out.len(): 256 <= input.len() ==> out[j] == old(out)[j],
+        forall j in 256..out.len(): out[j] == old(out)[j]
 {
     if 256 <= input.len() {
         return 0;
     }
     let mut c: usize = 0;
     while c < 256
-        invariant forall j in 0..c: out[j] == 0
+        invariant forall j in 0..c: out[j] == 0,
+            forall j in 256..out.len(): out[j] == old(out)[j]
     {
         out[c] = 0;
         c = c + 1;
@@ -18,7 +21,8 @@ pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
     let mut i: usize = 0;
     while i < input.len()
         invariant forall j in 0..256: out[j] == count(input.to_seq(), j, i),
-            forall j in 0..256: out[j] <= i
+            forall j in 0..256: out[j] <= i,
+            forall j in 256..out.len(): out[j] == old(out)[j]
     {
         let b = input[i];
         out[b as usize] = out[b as usize] + 1;

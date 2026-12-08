@@ -1,0 +1,42 @@
+pub fn num(s: &[u8], a: usize, b: usize) -> (r: u32)
+    requires a <= b, b <= s.len()
+    ensures
+        r != NONE ==> a < b && b <= a + 9,
+        r != NONE ==> forall j in 0..b - a: isdig(s[a + j]),
+        r != NONE ==> r == val(s, a, b - a),
+        a == b ==> r == NONE,
+    free r
+{
+    let n = b - a;
+    if n == 0 {
+        return NONE;
+    }
+    if n > 9 {
+        return NONE;
+    }
+    let mut v: u32 = 0;
+    let mut k: usize = 0;
+    while k < n
+        invariant
+            k <= n,
+            n == b - a,
+            a < b,
+            n <= 9,
+            a + n <= s.len(),
+            forall j in 0..k: isdig(s[a + j]),
+            v == val(s, a, k),
+            v <= 999999999,
+        decreases n - k
+    {
+        let c = s[a + k];
+        if v > 99999999 {
+            return NONE;
+        }
+        if c < 48 || c > 57 {
+            return NONE;
+        }
+        v = v * 10 + (c as u32 - 48);
+        k = k + 1;
+    }
+    return v;
+}

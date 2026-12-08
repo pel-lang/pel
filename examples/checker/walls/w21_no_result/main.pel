@@ -1,0 +1,6 @@
+pub fn main(input: &[u8], out: &mut [u8], heap: &mut [u8]) -> (r: usize)
+    free r, out, heap
+{
+    let x = mid(out, heap);
+    return 0;
+}

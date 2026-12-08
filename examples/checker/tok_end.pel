@@ -1,0 +1,24 @@
+pub fn tok_end(s: &[u8], p: usize, e: usize) -> (r: usize)
+    requires p <= e, e <= s.len()
+    ensures
+        p <= r,
+        r <= e,
+        forall j in p..r: s[j] != 32,
+        r < e ==> s[r] == 32,
+{
+    let mut i: usize = p;
+    while i < e
+        invariant
+            p <= i,
+            i <= e,
+            e <= s.len(),
+            forall j in p..i: s[j] != 32,
+        decreases e - i
+    {
+        if s[i] == 32 {
+            return i;
+        }
+        i = i + 1;
+    }
+    return i;
+}

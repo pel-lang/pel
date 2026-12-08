@@ -10,7 +10,7 @@ proof
   have sz "q + 8 < WORD" { have b "q + pel_g_size < WORD" { assumption }; unfold_at b [pel_g_size_def]; assumption }
   unfold [meets2_any_def, arm_conv_parts]; intro
   use mach_cases "s"
-  have se "s = Mach x0 x1 x2 x3 x4" { assumption }
+  have se "s = Mach x0 x1 x2 x3 x4 x5 x6" { assumption }
   have pq "x3 = q" { have b "mpc s = q" { assumption }; unfold_at b [se, mpc_def]; assumption }
   have fn "fine x0 x4" { have b "fine (regs s) (memory s)" { assumption }; unfold_at b [se, regs_def, memory_def]; assumption }
   have wd "!y. (x0:num -> num) y < WORD" { unfold_at fn [fine_def]; assumption }

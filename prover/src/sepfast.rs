@@ -1,0 +1,542 @@
+use super::*;
+use crate::syntax::strip_app;
+
+fn has_const(t: &Term, name: &str) -> bool {
+    match t.kind() {
+        Kind::Const(n) => n.as_ref() == name,
+        Kind::App(f, a) => has_const(f, name) || has_const(a, name),
+        Kind::Abs(_, b) => has_const(b, name),
+        _ => false,
+    }
+}
+
+impl Context {
+    pub(super) fn sx_regs(&self, g: &Goal, k: Next) -> Res<Thm> {
+        let (h, a) = strip_app(&g.concl);
+        if !is_const(&h, "tri") || a.len() != 3 {
+            return k(g);
+        }
+        let (c, b) = strip_app(&a[1]);
+        if !is_const(&c, "cst") || b.len() != 5 || !has_const(&b[1], "kregs") || !self.thms.contains_key("kregs_keep") {
+            return k(g);
+        }
+        let names: Vec<String> = ["kregs_kregs", "kregs_clob", "kregs_keep", "clob_def"].iter().map(|s| s.to_string()).collect();
+        let eq = self.simplifier(g, &names, true, false)?.conv(&b[1])?;
+        if rhs(&eq)? == b[1] {
+            return k(g);
+        }
+        let whole = Simp::new(&[eq])?.conv(&g.concl)?;
+        let goal = rhs(&whole)?;
+        Thm::eq_mp(&sym(&whole)?, &k(&g.to(&goal))?)
+    }
+}
+
+fn conds(t: &Term, out: &mut Vec<Term>) {
+    let (h, a) = strip_app(t);
+    if is_const(&h, "COND") && a.len() == 3 && a[0].is_closed() && !is_const(&a[0], "T") && !is_const(&a[0], "F") && !out.contains(&a[0]) {
+        out.push(a[0].clone());
+    }
+    match t.kind() {
+        Kind::App(f, x) => {
+            conds(f, out);
+            conds(x, out);
+        }
+        Kind::Abs(_, b) => conds(b, out),
+        _ => {}
+    }
+}
+
+impl Context {
+    pub(super) fn ifs(&self, g: &Goal, k: Next) -> Res<Thm> {
+        let mut total = Thm::refl(&g.concl)?;
+        let mut now = g.concl.clone();
+        let mut tried: Vec<Term> = vec![];
+        for _ in 0..8 {
+            let mut cs = vec![];
+            conds(&now, &mut cs);
+            let mut known = vec![];
+            cs.retain(|c| !tried.contains(c));
+            cs.truncate(64);
+            for c in cs {
+                tried.push(c.clone());
+                let neg = unary("~", &c)?;
+                let got = ["arith", "diffs; arith"].iter().find_map(|s| self.script(g, &c, s).ok()).or_else(|| ["arith", "diffs; arith"].iter().find_map(|s| self.script(g, &neg, s).ok()));
+                if let Some(th) = got {
+                    known.push(th);
+                }
+            }
+            if known.is_empty() {
+                break;
+            }
+            let eq = Simp::over(&known, &self.base_rules()?)?.conv(&now)?;
+            let next = rhs(&eq)?;
+            if next == now {
+                break;
+            }
+            total = Thm::trans(&total, &eq)?;
+            now = next;
+        }
+        if now == g.concl {
+            return Err("ifs: no condition decided".into());
+        }
+        Thm::eq_mp(&sym(&total)?, &k(&g.to(&now))?)
+    }
+}
+
+fn all_parts(th: Thm, out: &mut std::collections::HashMap<Term, Thm>) {
+    match dest_binary("/\\", th.concl()) {
+        Some(_) => {
+            if let (Ok(a), Ok(b)) = (conjunct1(&th), conjunct2(&th)) {
+                all_parts(a, out);
+                all_parts(b, out);
+            }
+        }
+        None => {
+            out.entry(th.concl().clone()).or_insert(th);
+        }
+    }
+}
+
+fn build(t: &Term, have: &std::collections::HashMap<Term, Thm>) -> Option<Thm> {
+    if let Some(th) = have.get(t) {
+        return Some(th.clone());
+    }
+    let (a, b) = dest_binary("/\\", t)?;
+    conj(&build(&a, have)?, &build(&b, have)?).ok()
+}
+
+impl Context {
+    pub(super) fn parts(&self, g: &Goal) -> Res<Thm> {
+        let mut have = std::collections::HashMap::new();
+        for (_, t) in &g.asms {
+            all_parts(Thm::assume(t)?, &mut have);
+        }
+        build(&g.concl, &have).ok_or_else(|| "parts: a conjunct is not among the facts".to_string())
+    }
+}
+
+impl Context {
+    pub(super) fn simp_on(&self, g: &Goal, var: &str, rules: &[String], k: Next) -> Res<Thm> {
+        let x = self.parse(g, var, None)?;
+        let s = self.simplifier(g, rules, true, false)?;
+        let mut sub = g.clone();
+        let mut done = vec![];
+        for (n, t) in sub.asms.iter_mut() {
+            if rules.contains(n) || !t.has_free(&x) {
+                continue;
+            }
+            let eq = s.conv(t)?;
+            let new = rhs(&eq)?;
+            if new == *t {
+                continue;
+            }
+            done.push(Thm::eq_mp(&eq, &Thm::assume(t)?)?);
+            *t = new;
+        }
+        if done.is_empty() {
+            return Err("simp_on: nothing to simplify".into());
+        }
+        let mut th = k(&sub)?;
+        for d in &done {
+            th = prove_hyp(d, &th)?;
+        }
+        Ok(th)
+    }
+}
+
+fn shadowed(r: &Term) -> usize {
+    let mut seen: Vec<Term> = vec![];
+    let mut depth = 0;
+    let mut t = r.clone();
+    loop {
+        let (h, a) = strip_app(&t);
+        if !is_const(&h, "UPDATE") || a.len() != 3 {
+            break;
+        }
+        depth += 1;
+        if !seen.contains(&a[1]) {
+            seen.push(a[1].clone());
+        }
+        t = a[0].clone();
+    }
+    depth - seen.len()
+}
+
+impl Context {
+    pub(super) fn sx_short(&self, g: &Goal) -> Res<Option<(Thm, Goal)>> {
+        let (h, a) = strip_app(&g.concl);
+        if !is_const(&h, "tri") || a.len() != 3 {
+            return Ok(None);
+        }
+        let (c, b) = strip_app(&a[1]);
+        if !is_const(&c, "cst") || b.len() != 5 || shadowed(&b[1]) < 8 || !self.thms.contains_key("upd_swap") {
+            return Ok(None);
+        }
+        let names: Vec<String> = ["kregs_kregs", "kregs_clob", "kregs_keep", "clob_def", "upd_same", "upd_swap"].iter().map(|s| s.to_string()).collect();
+        let eq = self.simplifier(g, &names, true, false)?.conv(&b[1])?;
+        if rhs(&eq)? == b[1] {
+            return Ok(None);
+        }
+        let whole = Simp::new(&[eq])?.conv(&g.concl)?;
+        let goal = rhs(&whole)?;
+        Ok(Some((whole, g.to(&goal))))
+    }
+}
+
+pub(super) fn reads(thms: &std::collections::BTreeMap<String, Thm>, text: &str) -> String {
+    match thms.contains_key("upd_read") {
+        true => text.replace("UPDATE_def", "upd_read"),
+        false => text.to_string(),
+    }
+}
+
+fn ats(t: &Term, out: &mut Vec<Term>) {
+    let (h, a) = strip_app(t);
+    if is_const(&h, "sq_at") && a.len() == 2 && t.is_closed() && !out.contains(t) {
+        out.push(t.clone());
+    }
+    match t.kind() {
+        Kind::App(f, x) => {
+            ats(f, out);
+            ats(x, out);
+        }
+        Kind::Abs(_, b) => ats(b, out),
+        _ => {}
+    }
+}
+
+impl Context {
+    fn diff_index(&self, g: &Goal, i: &Term) -> Option<Thm> {
+        let (h, a) = strip_app(i);
+        if !is_const(&h, "DIFF") || a.len() != 2 {
+            return None;
+        }
+        let (x, y) = dest_binary("+", &a[0])?;
+        let cand = if x == a[1] { y } else if y == a[1] { x } else { return None };
+        ["arith", "diffs; arith"].iter().find_map(|s| self.script(g, &Term::eq(i, &cand).ok()?, s).ok())
+    }
+
+    fn at_fact(&self, g: &Goal, t: &Term, at: &Term) -> Option<Thm> {
+        let (_, a) = strip_app(at);
+        open_quant("!", t)?;
+        let th = spec(&a[1], &Thm::assume(t).ok()?).ok()?;
+        let (c, e) = match dest_binary("==>", th.concl()) {
+            Some((c, e)) => (Some(c), e),
+            None => (None, th.concl().clone()),
+        };
+        if e.dest_eq()?.0 != at {
+            return None;
+        }
+        match c {
+            None => Some(th),
+            Some(c) => {
+                let p = ["arith", "conjs >> arith", "diffs; arith", "diffs; conjs >> arith", "conjs >> { arith | { diffs; arith } }"].iter().find_map(|s| self.script(g, &c, s).ok())?;
+                mp(&th, &p).ok()
+            }
+        }
+    }
+
+    pub(super) fn seqs(&self, g: &Goal, k: Next) -> Res<Thm> {
+        let mut total = Thm::refl(&g.concl)?;
+        let mut now = g.concl.clone();
+        let mut tried: Vec<Term> = vec![];
+        let base = Simp::over(&[], &self.base_rules()?)?;
+        for _ in 0..12 {
+            let mut eqs = vec![];
+            let eq = base.conv(&now)?;
+            if rhs(&eq)? != now {
+                eqs.push(eq);
+            }
+            let next = match eqs.last() { Some(e) => rhs(e)?, None => now.clone() };
+            let mut cs = vec![];
+            conds(&next, &mut cs);
+            cs.retain(|c| !tried.contains(c));
+            let mut known = vec![];
+            for c in cs.into_iter().take(64) {
+                tried.push(c.clone());
+                let neg = unary("~", &c)?;
+                if let Some(th) = ["arith", "diffs; arith"].iter().find_map(|s| self.script(g, &c, s).ok()).or_else(|| ["arith", "diffs; arith"].iter().find_map(|s| self.script(g, &neg, s).ok())) {
+                    known.push(th);
+                }
+            }
+            let mut at = vec![];
+            ats(&next, &mut at);
+            for a in &at {
+                if let Some(th) = g.asms.iter().find_map(|(_, t)| self.at_fact(g, t, a)) {
+                    known.push(th);
+                }
+            }
+            for a in &at {
+                let (_, xs) = strip_app(a);
+                if let Some(th) = self.diff_index(g, &xs[1]) {
+                    known.push(th);
+                }
+            }
+            if !known.is_empty() {
+                let e = Simp::over(&known, &self.base_rules()?)?.conv(&next)?;
+                if rhs(&e)? != next {
+                    eqs.push(e);
+                }
+            }
+            if eqs.is_empty() {
+                break;
+            }
+            for e in eqs {
+                total = Thm::trans(&total, &e)?;
+            }
+            now = rhs(&total)?;
+        }
+        if now == g.concl {
+            return Err("seqs: nothing to rewrite".into());
+        }
+        if let Some((l, r)) = now.dest_eq() {
+            let ((hl, al), (hr, ar)) = (strip_app(l), strip_app(r));
+            if is_const(&hl, "sq_at") && is_const(&hr, "sq_at") && al.len() == 2 && ar.len() == 2 && al[0] == ar[0] {
+                if let Some(ij) = ["arith", "diffs; arith"].iter().find_map(|s| self.script(g, &Term::eq(&al[1], &ar[1]).ok()?, s).ok()) {
+                    let th = ap_term(&Term::app(&hl, &al[0])?, &ij)?;
+                    return Thm::eq_mp(&sym(&total)?, &th);
+                }
+            }
+        }
+        Thm::eq_mp(&sym(&total)?, &k(&g.to(&now))?)
+    }
+}
+
+impl Context {
+    pub(super) fn exreads(&self, g: &Goal) -> Res<Thm> {
+        let f = dest_unary("?", &g.concl).ok_or("exreads: the goal is not ?x. ...")?;
+        let ty = f.ty().dest_fun().ok_or("exreads")?.0.clone();
+        let mut at = vec![];
+        for (_, t) in &g.asms {
+            ats(t, &mut at);
+        }
+        let mut cands: Vec<Term> = vec![];
+        for a in &at {
+            let (_, xs) = strip_app(a);
+            if *xs[1].ty() == ty && !cands.contains(&xs[1]) {
+                cands.push(xs[1].clone());
+            }
+        }
+        for t in cands.iter().take(24) {
+            let body = match f.kind() {
+                Kind::Abs(..) => f.open(t)?,
+                _ => Term::app(&f, t)?,
+            };
+            let beta = beta_norm(&body)?;
+            let flat = rhs(&beta)?;
+            if let Ok(th) = self.script(g, &flat, "conjs >> { assumption | arith | { diffs; arith } }") {
+                return exists(&g.concl, t, &Thm::eq_mp(&sym(&beta)?, &th)?);
+            }
+        }
+        Err("exreads: no read index is a witness".into())
+    }
+}
+
+impl Context {
+    pub(super) fn prune(&self, g: &Goal, k: Next) -> Res<Thm> {
+        let pick = |t: &Term| dest_binary("\\/", t).is_some() || dest_unary("~", t).is_some_and(|a| dest_binary("/\\", &a).is_some());
+        let mut got = vec![];
+        for (n, t) in &g.asms {
+            if !pick(t) || mentions_code(t) {
+                continue;
+            }
+            let mut sub = g.clone();
+            sub.asms.retain(|(m, _)| m != n);
+            let eq = self.simplifier(&sub, &[], true, true)?.conv(t)?;
+            let new = rhs(&eq)?;
+            if new == *t || is_const(&new, "T") {
+                continue;
+            }
+            let th = Thm::eq_mp(&eq, &Thm::assume(t)?)?;
+            if is_const(&new, "F") {
+                return contr(&g.concl, &th);
+            }
+            got.extend(conjuncts(&th)?);
+        }
+        got.retain(|th| !g.asms.iter().any(|(_, t)| t == th.concl()));
+        if got.is_empty() {
+            return Err("prune: nothing new".into());
+        }
+        let mut sub = g.clone();
+        for th in &got {
+            sub.asms.push((sub.new_name(), th.concl().clone()));
+        }
+        let mut th = k(&sub)?;
+        for d in &got {
+            th = prove_hyp(d, &th)?;
+        }
+        Ok(th)
+    }
+}
+
+fn subterms(t: &Term, out: &mut Vec<Term>) {
+    if t.is_closed() && !out.contains(t) {
+        out.push(t.clone());
+    }
+    match t.kind() {
+        Kind::App(f, x) => {
+            subterms(f, out);
+            subterms(x, out);
+        }
+        Kind::Abs(_, b) => subterms(b, out),
+        _ => {}
+    }
+}
+
+impl Context {
+    fn decide(&self, g: &Goal, c: &Term) -> Option<Thm> {
+        ["arith", "diffs; arith", "conjs >> arith", "conjs >> { arith | { diffs; arith } }"].iter().find_map(|s| self.script(g, c, s).ok())
+    }
+
+    pub(super) fn opens(&self, g: &Goal, names: &[String], k: Next) -> Res<Thm> {
+        let mut laws = vec![];
+        let mut names: Vec<String> = names.to_vec();
+        if names.iter().any(|n| n == "spec_pos") {
+            names.extend(self.thms.keys().filter(|k| k.starts_with("spec_") && k.ends_with("_pos")).cloned());
+        }
+        for n in &names {
+            if let Ok(th) = self.lookup(g, n) {
+                let (vars, th) = spec_all(&th)?;
+                laws.push((vars, th, n.ends_with("_def")));
+            }
+        }
+        let mut total = Thm::refl(&g.concl)?;
+        let mut now = g.concl.clone();
+        let mut tried: Vec<Term> = vec![];
+        for _ in 0..12 {
+            let mut facts = vec![];
+            for (_, t) in &g.asms {
+                if let Some((l, _)) = t.dest_eq() {
+                    let (h, _) = strip_app(l);
+                    if matches!(h.kind(), Kind::Const(n) if n.starts_with("spec_") || n.as_ref() == "sq_len") && l.is_closed() {
+                        facts.push(Thm::assume(t)?);
+                    }
+                }
+            }
+            if !facts.is_empty() {
+                let eq = Simp::over(&facts, &self.base_rules()?)?.conv(&now)?;
+                let next = rhs(&eq)?;
+                if next != now {
+                    total = Thm::trans(&total, &eq)?;
+                    now = next;
+                    continue;
+                }
+            }
+            let mut known = vec![];
+            let mut cs = vec![];
+            conds(&now, &mut cs);
+            cs.retain(|c| !tried.contains(c));
+            for c in cs.into_iter().take(64) {
+                tried.push(c.clone());
+                if let Some(th) = self.decide(g, &c).or_else(|| self.decide(g, &unary("~", &c).ok()?)) {
+                    known.push(th);
+                }
+            }
+            let mut subs = vec![];
+            subterms(&now, &mut subs);
+            for (vars, th, def) in &laws {
+                let def = *def;
+                let (c, e) = match dest_binary("==>", th.concl()) {
+                    Some((c, e)) => (Some(c), e),
+                    None => (None, th.concl().clone()),
+                };
+                let Some((l, _)) = e.dest_eq() else { continue };
+                for s in &subs {
+                    let Some((m, pre)) = self.match_mod(g, l, vars, s) else { continue };
+                    let Ok(one) = m.instantiate(th) else { continue };
+                    let res = match &c {
+                        None if l.ty() == &Type::bool() || !def => one,
+                        None => continue,
+                        Some(_) => {
+                            let Some((ci, _)) = dest_binary("==>", one.concl()) else { continue };
+                            let Some(p) = self.decide(g, &ci) else { continue };
+                            let Ok(r) = mp(&one, &p) else { continue };
+                            r
+                        }
+                    };
+                    let fin = match pre {
+                        Some(p) => Thm::trans(&p, &res),
+                        None => Ok(res),
+                    };
+                    if let Ok(f) = fin {
+                        known.push(f);
+                    }
+                }
+            }
+            if known.is_empty() {
+                break;
+            }
+            let eq = Simp::over(&known, &self.base_rules()?)?.conv(&now)?;
+            let next = rhs(&eq)?;
+            if next == now {
+                break;
+            }
+            total = Thm::trans(&total, &eq)?;
+            now = next;
+        }
+        if now == g.concl {
+            return Err("opens: nothing to open".into());
+        }
+        if let Some(th) = self.same_args(g, &now) {
+            return Thm::eq_mp(&sym(&total)?, &th);
+        }
+        Thm::eq_mp(&sym(&total)?, &k(&g.to(&now))?)
+    }
+
+    fn match_mod(&self, g: &Goal, l: &Term, vars: &[Term], s: &Term) -> Option<(crate::simp::Match, Option<Thm>)> {
+        let mut m = crate::simp::Match::default();
+        if crate::simp::match_term(l, s, vars, &mut vec![], &mut m) {
+            return Some((m, None));
+        }
+        let ((hl, al), (hs, xs)) = (strip_app(l), strip_app(s));
+        if hl != hs || al.len() != xs.len() || al.is_empty() || !matches!(hl.kind(), Kind::Const(_)) {
+            return None;
+        }
+        let mut m = crate::simp::Match::default();
+        let mut pending = vec![];
+        for (i, (a, x)) in al.iter().zip(xs.iter()).enumerate() {
+            let mut m2 = m.clone();
+            if crate::simp::match_term(a, x, vars, &mut vec![], &mut m2) {
+                m = m2;
+            } else {
+                pending.push(i);
+            }
+        }
+        if pending.is_empty() || pending.len() > 2 {
+            return None;
+        }
+        let mut th = Thm::refl(&hs).ok()?;
+        for (i, x) in xs.iter().enumerate() {
+            let e = match pending.contains(&i) {
+                false => Thm::refl(x).ok()?,
+                true => {
+                    let p = m.instantiate(&Thm::refl(&al[i]).ok()?).ok()?;
+                    let pt = p.concl().dest_eq()?.0.clone();
+                    if vars.iter().any(|v| pt.has_free(v)) || !x.ty().eq(pt.ty()) {
+                        return None;
+                    }
+                    self.decide(g, &Term::eq(x, &pt).ok()?)?
+                }
+            };
+            th = Thm::comb(&th, &e).ok()?;
+        }
+        Some((m, Some(th)))
+    }
+
+    fn same_args(&self, g: &Goal, t: &Term) -> Option<Thm> {
+        let (l, r) = t.dest_eq()?;
+        let ((hl, al), (hr, ar)) = (strip_app(l), strip_app(r));
+        if hl != hr || al.len() != ar.len() || al.is_empty() {
+            return None;
+        }
+        let mut th = Thm::refl(&hl).ok()?;
+        for (a, b) in al.iter().zip(ar.iter()) {
+            let e = match a == b {
+                true => Thm::refl(a).ok()?,
+                false => self.decide(g, &Term::eq(a, b).ok()?)?,
+            };
+            th = Thm::comb(&th, &e).ok()?;
+        }
+        Some(th)
+    }
+}

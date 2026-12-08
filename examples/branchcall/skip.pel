@@ -1,6 +1,7 @@
 pub fn skip(c: &mut Cur, n: usize) -> (r: u64)
     requires c.pos <= c.data.len()
     ensures c.data == old(c).data, c.pos <= c.data.len(), c.pos == old(c).pos + r, r <= 2
+    free r, c
 {
     let mut r: u64 = 0;
     if c.pos < c.data.len() {

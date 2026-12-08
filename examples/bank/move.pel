@@ -5,6 +5,7 @@ pub fn move(a: &mut Acc, b: &mut Acc, n: u32) -> (ok: bool)
         !ok ==> a.bal == old(a).bal,
         a.ops <= old(a).ops + 1,
         b.ops <= old(b).ops + 1
+    free ok, a, b
 {
     if n > a.bal {
         return false;

@@ -91,6 +91,10 @@ def executor():
     out.append('define nzt i %s = if itg i = 7 then czt %s %s %s %s else zt;' % (ST(), rg(f1), rt(f1), rg(f2), rt(f2)))
     out.append('define nck i %s = if itg i = 7 then cck %s %s else ck;' % (ST(), rg(f1), rg(f2)))
     out.append('define nct i %s = if itg i = 7 then cct %s %s %s %s else ct;' % (ST(), rg(f1), rt(f1), rg(f2), rt(f2)))
+    out.append('define nngk i %s = if itg i = 7 then 2 else ngk;' % ST())
+    out.append('define nngt i %s = if itg i = 7 then Cng (sxof %s %s) (sxof %s %s) else ngt;' % (ST(), rg(f1), rt(f1), rg(f2), rt(f2)))
+    out.append('define novk i %s = if itg i = 7 then 2 else ovk;' % ST())
+    out.append('define novt i %s = if itg i = 7 then Cov (sxof %s %s) (sxof %s %s) else ovt;' % (ST(), rg(f1), rt(f1), rg(f2), rt(f2)))
     out.append('define nq j i %s = if itg i = 14 /\\ j = lsel 1 i %s then Sput (gq j %s) (lidx 1 i %s) (Smod (sxof %s %s) (Sl 256)) else gq j %s;' % (ST(), S(), Q(), S(), rg(f1), rt(f1), Q()))
     out.append('define nkn i %s = if itg i = 13 then Cand kn (Clt (Sat (gq (lsel 0 i %s) %s) (lidx 0 i %s)) (Sl 256)) else kn;' % (ST(), S(), Q(), S()))
     out.append('define stg i k = MOD (k + if3 i) WORD;')
@@ -109,24 +113,24 @@ def executor():
 
 def next_state(i):
     regs = xs(lambda j: '(if %d = dst %s then rx %s %s else x%d) (if %d = dst %s then rt %s %s else t%d)' % (j, i, i, S(), j, j, i, i, S(), j), NR)
-    fl = '(nzk %s %s) (nzt %s %s) (nck %s %s) (nct %s %s)' % (i, S(), i, S(), i, S(), i, S())
+    fl = ' '.join('(%s %s %s)' % (n, i, S()) for n in ['nzk', 'nzt', 'nck', 'nct', 'nngk', 'nngt', 'novk', 'novt'])
     ch = xs(lambda j: 'c%d b%d l%d (nq %d %s %s)' % (j, j, j, j, i, S()), NC)
     return '%s %s %s (nkn %s %s)' % (regs, fl, ch, i, S())
 
 
 def with_kn(kn):
-    return '%s zk zt ck ct %s %s' % (regs(), chunks(), kn)
+    return '%s zk zt ck ct ngk ngt ovk ovt %s %s' % (regs(), chunks(), kn)
 
 
 def stree():
     out = []
     out.append('datatype rl = RNil | RCons num sx rl;')
-    out.append('datatype fl = FL num sx num sx;')
+    out.append('datatype fl = FL num sx num sx num sx num sx;')
     out.append('datatype ch = CH num sx sx sx;')
     out.append('datatype cs = CS %s;' % ' '.join(['ch'] * NC))
     out.append('datatype stree = Stop num num rl fl cs sx | Need sx sx stree | Fork stree stree;')
     out.append('define rc y x t l = if x = 1 + 4 * y then l else RCons y (sxof x t) l;')
-    out.append('define stp r k %s = Stop r k (%s) (FL zk zt ck ct) (%s) kn;' % (state_typed(), rlist(), 'CS %s' % ' '.join('(CH c%d b%d l%d q%d)' % (j, j, j, j) for j in range(NC))))
+    out.append('define stp r k %s = Stop r k (%s) (FL zk zt ck ct ngk ngt ovk ovt) (%s) kn;' % (state_typed(), rlist(), 'CS %s' % ' '.join('(CH c%d b%d l%d q%d)' % (j, j, j, j) for j in range(NC))))
     return '\n\n'.join(out)
 
 
@@ -157,7 +161,7 @@ def srun():
                 'else if DIV (cd (%s)) 2 = 0 then stp 1 k %s else if sob %s then Need kn (sobt %s %s) %s else %s) else stp 1 k %s') % (
             i, S(), i, S(), tk, S(), cont(g, tk, s_t), cont(g, 'k + 4', s_n), nk, S(), i, i, S(), c, c, S())
     lam_args = 'cd w k ' + S()
-    gty = '(num -> num) -> num -> num -> ' + ' -> '.join(['num -> sx'] * NR) + ' -> num -> sx -> num -> sx -> ' + ' -> '.join(['num -> sx -> sx -> sx'] * NC) + ' -> sx -> stree'
+    gty = '(num -> num) -> num -> num -> ' + ' -> '.join(['num -> sx'] * NR) + ' -> num -> sx -> num -> sx -> num -> sx -> num -> sx -> ' + ' -> '.join(['num -> sx -> sx -> sx'] * NC) + ' -> sx -> stree'
     typed = '(cd:num -> num) (w:num) (k:num) ' + ST()
     out = []
     out.append('''theorem srun_exists: ?g. (!%s. g 0 cd w k %s = stp 0 k %s) /\\

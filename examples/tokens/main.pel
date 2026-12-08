@@ -1,5 +1,6 @@
 pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
     ensures r <= out.len()
+    free r, out
 {
     let mut c = Cur { data: input, pos: 0 };
     let mut k: usize = 0;

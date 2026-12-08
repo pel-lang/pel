@@ -1,0 +1,16 @@
+pub fn map_ty(o: &mut [u8], h: &mut [u8], hy: u32) -> (r: u32)
+    free r, o, h
+{
+    let n = hy_len(o, hy);
+    let mut out: u32 = HPB;
+    let mut k: u32 = 0;
+    while k < n
+        invariant n < 4294967296
+    {
+        let x = hy_at(o, hy, k);
+        let t = rb_ty(h, x, FUEL);
+        out = hy_ins(o, out, t);
+        k = k + 1;
+    }
+    return out;
+}

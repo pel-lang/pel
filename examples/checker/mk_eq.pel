@@ -1,0 +1,18 @@
+pub fn mk_eq(h: &mut [u8], a: u32, b: u32) -> (r: u32)
+    free r, h
+{
+    if a == NONE {
+        return NONE;
+    }
+    if b == NONE {
+        return NONE;
+    }
+    let ty = tm_ty(h, a);
+    let bo = ty_bool(h);
+    let t1 = ty_fun(h, ty, bo);
+    let t2 = ty_fun(h, ty, t1);
+    let c = mk_const(h, 2, t2);
+    let l = mk_app(h, c, a);
+    let e = mk_app(h, l, b);
+    return e;
+}

@@ -1,8 +1,8 @@
 main.requires ab71e138c6623a4a66747dda7dd99abb56de8b388336fb22de5dcfcc0a808b29
 define pel_main_requires (s_input:seq) (s_out:seq) = ((sq_len s_out) = 1048576);
 
-main.ensures b22f0bfa4dca3e1de61c4ca895d725989445a8b544ef9882da70504e752b3de5
-define pel_main_ensures (s_input:seq) (s_out:seq) (t_out:seq) (v_r:num) (s_read:seq) = (v_r <= (sq_len s_out));
+main.ensures 4432f2c631ab3c9e46357e07fe6f997c9560e4461fe575bb46f770f39192a464
+define pel_main_ensures (s_input:seq) (s_out:seq) (t_out:seq) (v_r:num) (s_read:seq) = (v_r <= (sq_len s_out)) /\ (!v_j. (12 <= v_j /\ v_j < (sq_len s_out)) ==> (((sq_at t_out) v_j) = ((sq_at s_out) v_j)));
 
 main.reads 4e877a2dd72726707993ba77bfc0f7b94b551a15a8d262be8dd328febd738a81
 define pel_main_may (s_input:seq) (s_out:seq) (t:elog) (t1:elog) = rd_ok (3) ((sq_len s_out)) t t1;
@@ -18,6 +18,9 @@ define pel_main_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> nu
 
 main.layout.writes 99216da2d8aacd023ea5cddebc55e47988633b7180422d0fbab44fdab236bd48
 define pel_main_writes = \r p. owned (UPDATE (UPDATE (\y. Dead) 2 Unique) 0 Shared) (lens r) r p;
+
+main.free 51e8e7f9d359249c10f3082a3da6f6491ea081e060f5647d3bc2ebd81f6e0916
+free r, out
 
 base.num.IND_SUC 9809eed407a6d23a12fd74f9725e9ccbc1a8d980aff56cbbe5e100df3b9a210d
 specify ind_suc IND_SUC infinity;
@@ -121,8 +124,8 @@ define evlog (t:elog) = ?t0. t = elog_of t0;
 fill.exact.result f3fc2eb7fa938bbbeaaef84821b8d5f3c29cf9ca68e6056f8f70e05579a05336
 exact (pel_fill_unique: !(s_buf:seq) (s_read:seq) (t_buf_a:seq) (v_r_a:num) (t_buf_b:seq) (v_r_b:num). pel_fill_requires s_buf ==> pel_fill_ensures s_buf t_buf_a v_r_a s_read ==> pel_fill_ensures s_buf t_buf_b v_r_b s_read ==> v_r_a = v_r_b)
 
-fill.exact.buf fbb7f55d2daf57a54b0fd857739ea34c11aa29809ab88151ee57b320b903bbc1
-below the result (pel_fill_unique_buf_below: !(s_buf:seq) (s_read:seq) (t_buf_a:seq) (v_r_a:num) (t_buf_b:seq) (v_r_b:num). pel_fill_requires s_buf ==> pel_fill_ensures s_buf t_buf_a v_r_a s_read ==> pel_fill_ensures s_buf t_buf_b v_r_b s_read ==> (!i. i < v_r_a ==> sq_at t_buf_a i = sq_at t_buf_b i))
+fill.exact.buf fdb6915a4f9d47951d2a2b508b8e68fe39b801e836742f8ca225159217891922
+below the free mark (pel_fill_unique_buf_kept: !(s_buf:seq) (s_read:seq) (t_buf_a:seq) (v_r_a:num) (t_buf_b:seq) (v_r_b:num). pel_fill_requires s_buf ==> pel_fill_ensures s_buf t_buf_a v_r_a s_read ==> pel_fill_ensures s_buf t_buf_b v_r_b s_read ==> (!i. i < v_r_a ==> sq_at t_buf_a i = sq_at t_buf_b i))
 
 fill.proved.stack 1cec78e1f3bb1dba136a6f035ceaf69dc8a05b5a6026f4b2747c45951300dbd1
 stack <= 0 (pel_fill_stack: !m0 lo hi q. aligned q /\ loaded pel_fill_machine m0 q /\ lo <= q /\ q + pel_fill_size <= hi /\ hi < WORD ==> meets2 tlog (sys_conv lo hi m0) 0 pel_fill_writes pel_fill_allowed pel_fill_spec q)
@@ -130,11 +133,14 @@ stack <= 0 (pel_fill_stack: !m0 lo hi q. aligned q /\ loaded pel_fill_machine m0
 fill.proved.footprint ca6d7789bf3beab3748b26023d931540d887e2269c83aab41dd31ffcb25f1e14
 writes buf; stack <= 0
 
+fill.proved.writes_buf 0ff9fd845fdf57f490de8757c143b0e061973c653f41d892931c8a75e4228a3f
+all of buf (no theorem narrows it)
+
 fill.proved.steps 93915b6d4573bc8a6fb4b25002209af160af51fe21e2939b07d48273ac154c07
 unbounded (given without a `within` clause: the producer proved no bound)
 
-half.exact.result 0bedd95628dd9d158dbf1ad2603e825f10ed9f66849e9f19382d209565a8ac1a
-not shown
+half.exact.result 7a2a4d0018d3ffa01e805a9c3026539bdbaa686e6b5f1f2d4b27423afc2595b2
+exact (pel_half_unique: !(v_n:num) (v_r_a:num) (v_r_b:num). pel_half_requires v_n ==> pel_half_ensures v_n v_r_a ==> pel_half_ensures v_n v_r_b ==> v_r_a = v_r_b)
 
 half.proved.stack 471ff0c247d010de3bba436366e4ba154e01b8e6240795ae539dc2e2999b76ee
 stack <= 0 (pel_half_stack: !f q. installed pel_half_code f q /\ q + pel_half_size < WORD ==> meets2 (arm f) arm_std 0 pel_half_writes quiet (lift_z pel_half_spec) q)
@@ -142,8 +148,8 @@ stack <= 0 (pel_half_stack: !f q. installed pel_half_code f q /\ q + pel_half_si
 half.proved.footprint cbd5827288503d96d9e60dad83d47cc61b868a9ab0772fbbf7625d0a93c6e051
 writes nothing; stack <= 0
 
-half.proved.steps d044d4fc43f754e285f7c359def40a1ec57964e29679317a2e17e670ae79e815
-unbounded (compiled: the generator writes no counted proof (`within` is for given functions only))
+half.proved.steps 9ce4a578d5c0d40f432fff3b7a21e057d5795aa46c149772ca719ef51d2ff248
+steps <= 5 (pel_half_steps: !f q n. installed pel_half_code f q /\ q + pel_half_size < WORD ==> meets_in (\r. 5) f q n pel_half_writes pel_half_spec)
 
 twice.exact.result 335dc32402a7207f1e9bee4ea03af056d02e508a0dd42c3943f8090448f618fa
 exact (pel_twice_unique: !(s_a:seq) (s_b:seq) (s_read:seq) (t_a_a:seq) (t_b_a:seq) (v_r_a:num) (t_a_b:seq) (t_b_b:seq) (v_r_b:num). pel_twice_requires s_a s_b ==> pel_twice_ensures s_a s_b t_a_a t_b_a v_r_a s_read ==> pel_twice_ensures s_a s_b t_a_b t_b_b v_r_b s_read ==> v_r_a = v_r_b)
@@ -160,8 +166,14 @@ stack <= 96 (pel_twice_stack: !m0 lo hi q. aligned q /\ loaded pel_twice_machine
 twice.proved.footprint 0998449719f12d3d7a16d6f94fae2991dee9692600d60d834062fc0a455e8973
 writes a, b; stack <= 96
 
-twice.proved.steps d044d4fc43f754e285f7c359def40a1ec57964e29679317a2e17e670ae79e815
-unbounded (compiled: the generator writes no counted proof (`within` is for given functions only))
+twice.proved.writes_a a33f00123e53bd5c24ea3d7d7a093aed60d6ed0d153480f54770a22aaac9d2f7
+all of a (no theorem narrows it)
+
+twice.proved.writes_b dd5042f532807e2978a171b0b842b1c7799fafbc82a2b32d5b22732c5c2d62cb
+all of b (no theorem narrows it)
+
+twice.proved.steps 3c7b3c91ec1d72f5356f4208766d6217698347ec4330d6853d2ec9870124d45d
+unbounded (compiled: it calls another function: there is no counted rule for a call yet)
 
 main.exact.result 0bedd95628dd9d158dbf1ad2603e825f10ed9f66849e9f19382d209565a8ac1a
 not shown
@@ -175,6 +187,9 @@ stack <= 192 (pel_main_stack: !m0 lo hi q. aligned q /\ loaded pel_main_machine 
 main.proved.footprint 14aa52e46672817d659abbb4c36b9c88a3524b0749fa0efad75428f5cd1ee42f
 writes out; stack <= 192
 
-main.proved.steps d044d4fc43f754e285f7c359def40a1ec57964e29679317a2e17e670ae79e815
-unbounded (compiled: the generator writes no counted proof (`within` is for given functions only))
+main.proved.writes_out 213e91d0eeeaf77a8c5c01d74444fc4e125e43f67c703b4a7820e8b003811352
+only out[0..12] (pel_main_keeps_out_0: !(s_input:seq) (s_out:seq) (s_read:seq) (t_out_a:seq) (v_r_a:num). pel_main_requires s_input s_out ==> pel_main_ensures s_input s_out t_out_a v_r_a s_read ==> (!i. 12 <= i /\ i < sq_len s_out ==> sq_at t_out_a i = sq_at s_out i))
+
+main.proved.steps 3c7b3c91ec1d72f5356f4208766d6217698347ec4330d6853d2ec9870124d45d
+unbounded (compiled: it calls another function: there is no counted rule for a call yet)
 

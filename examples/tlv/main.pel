@@ -4,6 +4,7 @@ pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
         r <= input.len(),
         start(input.to_seq(), r) <= input.len(),
         forall j in 0..r: out[j] == tops(input.to_seq(), parse(input.to_seq(), r))[j]
+    free r, out
 {
     let mut c = Cur { at: 0, k: 0 };
     while c.at < input.len()

@@ -48,20 +48,20 @@ proof
   { assumption }
 qed
 
-theorem meets_runs: !R W h p e n M Z r z w Q.
+theorem meets_runs: !R W h p e n M Z r z w Q nf vf.
   meets (within p e (fetch h)) p n M Z /\ untouched W p e /\ fine r h /\ stack R W r n /\
   Z (safe R r n) (safe W r n) r h Q ==>
-  ?k z1 w1 h1. runs R W (Mach r z w p h) (Mach k z1 w1 (r 30) h1) /\ Q (k 0) h1 /\ abi k r /\
+  ?k z1 w1 h1 nf1 vf1. runs R W (Mach r z w p h nf vf) (Mach k z1 w1 (r 30) h1 nf1 vf1) /\ Q (k 0) h1 /\ abi k r /\
     (!x. ~(r 31 <= x + n /\ x < r 31) /\ ~M r x ==> h1 x = h x)
 proof
   intro
   have mt "meets (within p e (fetch h)) p n M Z" { assumption }
   unfold_at mt [meets_def]
-  have call "!R W r z c g (Q:num -> (num -> num) -> bool). fine r g /\ stack R W r n /\ (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) (safe R r n) (safe W r n) r g Q ==> (?k z1 c1 h1. reaches (within p e (fetch h)) R W (Mach r z c p g) (Mach k z1 c1 (r 30) h1) /\ Q (k 0) h1 /\ abi k r /\ (!p. ~(r 31 <= p + n /\ p < r 31) /\ ~(M:(num -> num) -> num -> bool) r p ==> h1 p = g p))" { assumption }
-  obtain "?k z1 c1 h1. reaches (within p e (fetch h)) R W (Mach r z w p h) (Mach k z1 c1 (r 30) h1) /\ Q (k 0) h1 /\ abi k r /\ (!p. ~(r 31 <= p + n /\ p < r 31) /\ ~(M:(num -> num) -> num -> bool) r p ==> h1 p = h p)"
+  have call "!R W r z c g (Q:num -> (num -> num) -> bool) nf vf. fine r g /\ stack R W r n /\ (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) (safe R r n) (safe W r n) r g Q ==> (?k z1 c1 h1 nf1 vf1. reaches (within p e (fetch h)) R W (Mach r z c p g nf vf) (Mach k z1 c1 (r 30) h1 nf1 vf1) /\ Q (k 0) h1 /\ abi k r /\ (!p. ~(r 31 <= p + n /\ p < r 31) /\ ~(M:(num -> num) -> num -> bool) r p ==> h1 p = g p))" { assumption }
+  obtain "?k z1 c1 h1 nf1 vf1. reaches (within p e (fetch h)) R W (Mach r z w p h nf vf) (Mach k z1 c1 (r 30) h1 nf1 vf1) /\ Q (k 0) h1 /\ abi k r /\ (!p. ~(r 31 <= p + n /\ p < r 31) /\ ~(M:(num -> num) -> num -> bool) r p ==> h1 p = h p)"
     { apply call >> assumption }
-  exists "k" "z1" "c1" "h1"; conjs
-  { note dyn reaches_runs "within p e (fetch h)" "R" "W" "Mach r z w p h" "Mach k z1 c1 (r 30) h1"
+  exists "k" "z1" "c1" "h1" "nf1" "vf1"; conjs
+  { note dyn reaches_runs "within p e (fetch h)" "R" "W" "Mach r z w p h nf vf" "Mach k z1 c1 (r 30) h1 nf1 vf1"
     apply dyn "h"
     { intro; simp }
     { intro1; intro1; intro1; apply fetch_fixed "W" >> assumption } }
@@ -95,8 +95,8 @@ proof
   have my "meets f (q + 12 + s) n B Y" { assumption }
   unfold_at mz [meets_def]
   unfold_at my [meets_def]
-  have cz "!R W r z c h (Q:num -> (num -> num) -> bool). fine r h /\ stack R W r n /\ (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) (safe R r n) (safe W r n) r h Q ==> (?k z1 c1 h1. reaches f R W (Mach r z c (q + 12) h) (Mach k z1 c1 (r 30) h1) /\ Q (k 0) h1 /\ abi k r /\ (!p. ~(r 31 <= p + n /\ p < r 31) /\ ~(A:(num -> num) -> num -> bool) r p ==> h1 p = h p))" { assumption }
-  have cy "!R W r z c h (Q:num -> (num -> num) -> bool). fine r h /\ stack R W r n /\ (Y:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) (safe R r n) (safe W r n) r h Q ==> (?k z1 c1 h1. reaches f R W (Mach r z c (q + 12 + s) h) (Mach k z1 c1 (r 30) h1) /\ Q (k 0) h1 /\ abi k r /\ (!p. ~(r 31 <= p + n /\ p < r 31) /\ ~(B:(num -> num) -> num -> bool) r p ==> h1 p = h p))" { assumption }
+  have cz "!R W r z c h (Q:num -> (num -> num) -> bool) nf vf. fine r h /\ stack R W r n /\ (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) (safe R r n) (safe W r n) r h Q ==> (?k z1 c1 h1 nf1 vf1. reaches f R W (Mach r z c (q + 12) h nf vf) (Mach k z1 c1 (r 30) h1 nf1 vf1) /\ Q (k 0) h1 /\ abi k r /\ (!p. ~(r 31 <= p + n /\ p < r 31) /\ ~(A:(num -> num) -> num -> bool) r p ==> h1 p = h p))" { assumption }
+  have cy "!R W r z c h (Q:num -> (num -> num) -> bool) nf vf. fine r h /\ stack R W r n /\ (Y:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) (safe R r n) (safe W r n) r h Q ==> (?k z1 c1 h1 nf1 vf1. reaches f R W (Mach r z c (q + 12 + s) h nf vf) (Mach k z1 c1 (r 30) h1 nf1 vf1) /\ Q (k 0) h1 /\ abi k r /\ (!p. ~(r 31 <= p + n /\ p < r 31) /\ ~(B:(num -> num) -> num -> bool) r p ==> h1 p = h p))" { assumption }
   clear mz my
   unfold [meets_def]; intro
   have fn "fine r h" { assumption }
@@ -109,17 +109,17 @@ proof
   cases "r 7 = 0"
   { have zero "r 7 = 0" { assumption }
     have zz "Z (safe R r n) (safe W r n) r h Q" { cases either { assumption } { absurd } }
-    obtain "?k z1 c1 h1. reaches f R W (Mach r z c (q + 12) h) (Mach k z1 c1 (r 30) h1) /\ Q (k 0) h1 /\ abi k r /\ (!p. ~(r 31 <= p + n /\ p < r 31) /\ ~(A:(num -> num) -> num -> bool) r p ==> h1 p = h p)"
+    obtain "?k z1 c1 h1 nf1 vf1. reaches f R W (Mach r z c (q + 12) h nf vf) (Mach k z1 c1 (r 30) h1 nf1 vf1) /\ Q (k 0) h1 /\ abi k r /\ (!p. ~(r 31 <= p + n /\ p < r 31) /\ ~(A:(num -> num) -> num -> bool) r p ==> h1 p = h p)"
       { apply cz >> assumption }
     have w "WADD q 12 = q + 12" { apply wadd_small { simp } { arith } }
     have mem "!p. ~(r 31 <= p + n /\ p < r 31) /\ ~(A:(num -> num) -> num -> bool) r p ==> h1 p = h p" { assumption }
-    exists "k" "z1" "c1" "h1"; conjs
+    exists "k" "z1" "c1" "h1" "nf1" "vf1"; conjs
     { apply reaches_rule2; rewrite [step_def, i1, go_def, zero, w]; simp; assumption }
     { assumption } { assumption }
     { intro1; intro1; apply mem
       { assumption }
       { intro; have no "~pickm A B r p" { assumption }; simp_at no [pickm_def, zero] } } }
-  { have nz "~(r 7 = 0)" { assumption }
+  { have nf "~(r 7 = 0)" { assumption }
     have yy "Y (safe R r n) (safe W r n) (UPDATE r 7 (DIFF (r 7) 1)) h Q" { cases either { absurd } { assumption } }
     have one "1 <= r 7" { note zo zero_or_more "r 7"; cases zo { absurd } { assumption } }
     note dd diff_spec "r 7" "1"
@@ -141,18 +141,18 @@ proof
     have sf "safe R u n = safe R r n" { unfold [safe_def, u31]; simp }
     have sw "safe W u n = safe W r n" { unfold [safe_def, u31]; simp }
     have yu "Y (safe R u n) (safe W u n) u h Q" { rewrite [sf, sw]; assumption }
-    obtain "?k z1 c1 h1. reaches f R W (Mach u z c (q + 12 + s) h) (Mach k z1 c1 (u 30) h1) /\ Q (k 0) h1 /\ abi k u /\ (!p. ~(u 31 <= p + n /\ p < u 31) /\ ~(B:(num -> num) -> num -> bool) u p ==> h1 p = h p)"
+    obtain "?k z1 c1 h1 nf1 vf1. reaches f R W (Mach u z c (q + 12 + s) h nf vf) (Mach k z1 c1 (u 30) h1 nf1 vf1) /\ Q (k 0) h1 /\ abi k u /\ (!p. ~(u 31 <= p + n /\ p < u 31) /\ ~(B:(num -> num) -> num -> bool) u p ==> h1 p = h p)"
       { apply cy >> assumption }
     have w1 "WADD q 4 = q + 4" { apply wadd_small { simp } { arith } }
     have w2 "WADD (q + 4) 4 = q + 8" { apply wadd_small { arith } { arith } }
     have w3 "WADD (q + 8) (4 + s) = q + 12 + s" { apply wadd_small { arith } { assumption } }
-    have run0 "reaches f R W (Mach u z c (q + 12 + s) h) (Mach k z1 c1 (u 30) h1)" { assumption }
+    have run0 "reaches f R W (Mach u z c (q + 12 + s) h nf vf) (Mach k z1 c1 (u 30) h1 nf1 vf1)" { assumption }
     unfold_at run0 [u30]
     have ab "abi k u" { assumption }
     have mem "!p. ~(u 31 <= p + n /\ p < u 31) /\ ~(B:(num -> num) -> num -> bool) u p ==> h1 p = h p" { assumption }
     unfold_at mem [u31]
     have mem2 "!p. ~(r 31 <= p + n /\ p < r 31) /\ ~(B:(num -> num) -> num -> bool) u p ==> h1 p = h p" { assumption }
-    exists "k" "z1" "c1" "h1"; conjs
+    exists "k" "z1" "c1" "h1" "nf1" "vf1"; conjs
     { apply reaches_rule2; rewrite [step_def, i1, go_def, cond_false, w1]
       have no "r 7 = 0 <=> F" { split { intro; absurd } { intro; absurd } }
       rewrite [no, cond_false]
@@ -172,55 +172,55 @@ proof
       { intro; have no "~pickm A B r p" { assumption }; have yes "pickm A B r p" { unfold [pickm_def]; right; split { assumption } { rewrite [back]; assumption } }; absurd } } }
 qed
 
-theorem meets_runs_ro: !R W h p e n M Z r z w Q.
+theorem meets_runs_ro: !R W h p e n M Z r z w Q nf vf.
   meets (within p e (fetch h)) p n M Z /\ untouched W p e /\ fine r h /\ stack R W r n /\
   Z (safe R r n) (safe W r n) r h Q /\ (!r x. ~M r x) ==>
-  ?k z1 w1 h1. runs R W (Mach r z w p h) (Mach k z1 w1 (r 30) h1) /\ Q (k 0) h1 /\ abi k r /\
+  ?k z1 w1 h1 nf1 vf1. runs R W (Mach r z w p h nf vf) (Mach k z1 w1 (r 30) h1 nf1 vf1) /\ Q (k 0) h1 /\ abi k r /\
     (!x. ~(r 31 <= x + n /\ x < r 31) ==> h1 x = h x)
 proof
   intro
   have no "!r x. ~(M:(num -> num) -> num -> bool) r x" { assumption }
-  note run meets_runs "R" "W" "h" "p" "e" "n" "M" "Z" "r" "z" "w" "Q"
-  obtain "?k z1 w1 h1. runs R W (Mach r z w p h) (Mach k z1 w1 (r 30) h1) /\ Q (k 0) h1 /\ abi k r /\ (!x. ~(r 31 <= x + n /\ x < r 31) /\ ~(M:(num -> num) -> num -> bool) r x ==> h1 x = h x)"
+  note run meets_runs "R" "W" "h" "p" "e" "n" "M" "Z" "r" "z" "w" "Q" "nf" "vf"
+  obtain "?k z1 w1 h1 nf1 vf1. runs R W (Mach r z w p h nf vf) (Mach k z1 w1 (r 30) h1 nf1 vf1) /\ Q (k 0) h1 /\ abi k r /\ (!x. ~(r 31 <= x + n /\ x < r 31) /\ ~(M:(num -> num) -> num -> bool) r x ==> h1 x = h x)"
     { apply run >> assumption }
   have fr "!x. ~(r 31 <= x + n /\ x < r 31) /\ ~(M:(num -> num) -> num -> bool) r x ==> h1 x = h x" { assumption }
-  exists "k" "z1" "w1" "h1"; conjs
+  exists "k" "z1" "w1" "h1" "nf1" "vf1"; conjs
   { assumption } { assumption } { assumption }
   { intro1; intro1; apply fr { assumption } { apply no } }
 qed
 
-theorem meets_runs_in: !R W h p e n M Z r z w Q lo hi.
+theorem meets_runs_in: !R W h p e n M Z r z w Q lo hi nf vf.
   meets (within p e (fetch h)) p n M Z /\ untouched W p e /\ fine r h /\ stack R W r n /\
   Z (safe R r n) (safe W r n) r h Q /\ (!x. M r x ==> lo <= x /\ x < hi) ==>
-  ?k z1 w1 h1. runs R W (Mach r z w p h) (Mach k z1 w1 (r 30) h1) /\ Q (k 0) h1 /\ abi k r /\
+  ?k z1 w1 h1 nf1 vf1. runs R W (Mach r z w p h nf vf) (Mach k z1 w1 (r 30) h1 nf1 vf1) /\ Q (k 0) h1 /\ abi k r /\
     (!x. ~(r 31 <= x + n /\ x < r 31) /\ ~(lo <= x /\ x < hi) ==> h1 x = h x)
 proof
   intro
   have rg "!x. (M:(num -> num) -> num -> bool) r x ==> lo <= x /\ x < hi" { assumption }
-  note run meets_runs "R" "W" "h" "p" "e" "n" "M" "Z" "r" "z" "w" "Q"
-  obtain "?k z1 w1 h1. runs R W (Mach r z w p h) (Mach k z1 w1 (r 30) h1) /\ Q (k 0) h1 /\ abi k r /\ (!x. ~(r 31 <= x + n /\ x < r 31) /\ ~(M:(num -> num) -> num -> bool) r x ==> h1 x = h x)"
+  note run meets_runs "R" "W" "h" "p" "e" "n" "M" "Z" "r" "z" "w" "Q" "nf" "vf"
+  obtain "?k z1 w1 h1 nf1 vf1. runs R W (Mach r z w p h nf vf) (Mach k z1 w1 (r 30) h1 nf1 vf1) /\ Q (k 0) h1 /\ abi k r /\ (!x. ~(r 31 <= x + n /\ x < r 31) /\ ~(M:(num -> num) -> num -> bool) r x ==> h1 x = h x)"
     { apply run >> assumption }
   have fr "!x. ~(r 31 <= x + n /\ x < r 31) /\ ~(M:(num -> num) -> num -> bool) r x ==> h1 x = h x" { assumption }
-  exists "k" "z1" "w1" "h1"; conjs
+  exists "k" "z1" "w1" "h1" "nf1" "vf1"; conjs
   { assumption } { assumption } { assumption }
   { intro1; intro1; apply fr
     { assumption }
     { intro; have in "lo <= x /\ x < hi" { apply rg; assumption }; absurd } }
 qed
 
-theorem meets_runs_in2: !R W h p e n M Z r z w Q lo hi lo2 hi2.
+theorem meets_runs_in2: !R W h p e n M Z r z w Q lo hi lo2 hi2 nf vf.
   meets (within p e (fetch h)) p n M Z /\ untouched W p e /\ fine r h /\ stack R W r n /\
   Z (safe R r n) (safe W r n) r h Q /\ (!x. M r x ==> (lo <= x /\ x < hi) \/ (lo2 <= x /\ x < hi2)) ==>
-  ?k z1 w1 h1. runs R W (Mach r z w p h) (Mach k z1 w1 (r 30) h1) /\ Q (k 0) h1 /\ abi k r /\
+  ?k z1 w1 h1 nf1 vf1. runs R W (Mach r z w p h nf vf) (Mach k z1 w1 (r 30) h1 nf1 vf1) /\ Q (k 0) h1 /\ abi k r /\
     (!x. ~(r 31 <= x + n /\ x < r 31) /\ ~(lo <= x /\ x < hi) /\ ~(lo2 <= x /\ x < hi2) ==> h1 x = h x)
 proof
   intro
   have rg "!x. (M:(num -> num) -> num -> bool) r x ==> (lo <= x /\ x < hi) \/ (lo2 <= x /\ x < hi2)" { assumption }
-  note run meets_runs "R" "W" "h" "p" "e" "n" "M" "Z" "r" "z" "w" "Q"
-  obtain "?k z1 w1 h1. runs R W (Mach r z w p h) (Mach k z1 w1 (r 30) h1) /\ Q (k 0) h1 /\ abi k r /\ (!x. ~(r 31 <= x + n /\ x < r 31) /\ ~(M:(num -> num) -> num -> bool) r x ==> h1 x = h x)"
+  note run meets_runs "R" "W" "h" "p" "e" "n" "M" "Z" "r" "z" "w" "Q" "nf" "vf"
+  obtain "?k z1 w1 h1 nf1 vf1. runs R W (Mach r z w p h nf vf) (Mach k z1 w1 (r 30) h1 nf1 vf1) /\ Q (k 0) h1 /\ abi k r /\ (!x. ~(r 31 <= x + n /\ x < r 31) /\ ~(M:(num -> num) -> num -> bool) r x ==> h1 x = h x)"
     { apply run >> assumption }
   have fr "!x. ~(r 31 <= x + n /\ x < r 31) /\ ~(M:(num -> num) -> num -> bool) r x ==> h1 x = h x" { assumption }
-  exists "k" "z1" "w1" "h1"; conjs
+  exists "k" "z1" "w1" "h1" "nf1" "vf1"; conjs
   { assumption } { assumption } { assumption }
   { intro1; intro1; apply fr
     { assumption }
@@ -296,7 +296,7 @@ proof
   have nm "n <= m" { assumption }
   have gw "!U V U1 V1 r h (Q:num -> (num -> num) -> bool). Z U V r h Q /\ (!q. U q ==> U1 q) /\ (!q. V q ==> V1 q) ==> Z U1 V1 r h Q"
     { have t "grows Z" { assumption }; unfold_at t [grows_def]; assumption }
-  have mw "!R W r z c h (Q:num -> (num -> num) -> bool). fine r h /\ stack R W r n /\ Z (safe R r n) (safe W r n) r h Q ==> ?k z1 c1 h1. reaches f R W (Mach r z c q h) (Mach k z1 c1 (r 30) h1) /\ Q (k 0) h1 /\ abi k r /\ (!p. ~(r 31 <= p + n /\ p < r 31) /\ ~(M:(num -> num) -> num -> bool) r p ==> h1 p = h p)"
+  have mw "!R W r z c h (Q:num -> (num -> num) -> bool) nf vf. fine r h /\ stack R W r n /\ Z (safe R r n) (safe W r n) r h Q ==> ?k z1 c1 h1 nf1 vf1. reaches f R W (Mach r z c q h nf vf) (Mach k z1 c1 (r 30) h1 nf1 vf1) /\ Q (k 0) h1 /\ abi k r /\ (!p. ~(r 31 <= p + n /\ p < r 31) /\ ~(M:(num -> num) -> num -> bool) r p ==> h1 p = h p)"
     { have t "meets f q n (M:(num -> num) -> num -> bool) Z" { assumption }; unfold_at t [meets_def]; assumption }
   unfold [meets_def]
   intro
@@ -305,9 +305,9 @@ proof
   have sn "stack R W r n" { unfold [stack_def]; auto }
   have zn "Z (safe R r n) (safe W r n) r h (Q:num -> (num -> num) -> bool)"
     { apply gw "safe R r m" "safe W r m" >> { assumption | auto [safe_def] } }
-  obtain "?k z1 c1 h1. reaches f R W (Mach r z c q h) (Mach k z1 c1 (r 30) h1) /\ (Q:num -> (num -> num) -> bool) (k 0) h1 /\ abi k r /\ (!p. ~(r 31 <= p + n /\ p < r 31) /\ ~M r p ==> h1 p = h p)"
+  obtain "?k z1 c1 h1 nf1 vf1. reaches f R W (Mach r z c q h nf vf) (Mach k z1 c1 (r 30) h1 nf1 vf1) /\ (Q:num -> (num -> num) -> bool) (k 0) h1 /\ abi k r /\ (!p. ~(r 31 <= p + n /\ p < r 31) /\ ~M r p ==> h1 p = h p)"
     { apply mw >> assumption }
-  exists "k" "z1" "c1" "h1"
+  exists "k" "z1" "c1" "h1" "nf1" "vf1"
   conjs >> assumption | { intro1; intro; have fr "!p. ~(r 31 <= p + n /\ p < r 31) /\ ~M r p ==> h1 p = h p" { assumption }; apply fr; auto }
 qed
 
@@ -325,7 +325,7 @@ theorem meets_never: !f q n (M:(num -> num) -> num -> bool) Z. (!U V r h (Q:num 
 proof
   intro; unfold [meets_def]; intro
   have z "Z (safe R r n) (safe W r n) r h (Q:num -> (num -> num) -> bool)" { assumption }
-  have nz "~Z (safe R r n) (safe W r n) r h (Q:num -> (num -> num) -> bool)" { apply h1 }
+  have nf "~Z (safe R r n) (safe W r n) r h (Q:num -> (num -> num) -> bool)" { apply h1 }
   absurd
 qed
 

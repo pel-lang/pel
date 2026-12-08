@@ -1,0 +1,11 @@
+pub fn count(h: &[u64], head: u64, n: u64) -> (r: u64)
+    requires heap_ok(h), wfb(h, head, n, h[0]) == 1
+    ensures r == len(lst(h, head, n))
+{
+    if n <= 4000 {
+        let a = length_rec(h, head, n);
+        return a;
+    }
+    let b = length(h, head, n);
+    return b;
+}

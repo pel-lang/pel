@@ -4,7 +4,15 @@ pub fn main(input: &[u8], out: &mut [u8], heap: &mut [u8]) -> (r: usize)
         input.len() <= out.len()
     ensures
         input.len() + input.len() <= heap.len() ==> r == input.len(),
-        input.len() + input.len() <= heap.len() ==> forall j in 0..input.len(): out[j] == input[j]
+        input.len() + input.len() <= heap.len() ==> forall j in 0..input.len(): out[j] == input[j],
+        input.len() + input.len() > heap.len() ==> r == 0,
+        forall j in 0..out.len(): input.len() + input.len() > heap.len() ==> out[j] == old(out)[j],
+        forall j in input.len()..out.len(): out[j] == old(out)[j],
+        input.len() + input.len() <= heap.len() ==> forall j in 0..input.len(): heap[j] == input[j],
+        input.len() + input.len() <= heap.len() ==> forall j in 0..input.len(): heap[input.len() + j] == input[j],
+        input.len() + input.len() <= heap.len() ==> forall j in input.len()..input.len() + input.len(): heap[j] == input[j - input.len()],
+        forall j in 0..heap.len(): input.len() + input.len() > heap.len() ==> heap[j] == old(heap)[j],
+        forall j in input.len() + input.len()..heap.len(): heap[j] == old(heap)[j]
 {
     if input.len() + input.len() > heap.len() {
         return 0;

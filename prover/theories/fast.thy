@@ -379,11 +379,11 @@ qed
 theorem fast_size: size fast_code = 604
 proof simp [fast_code_def] qed
 
-theorem fast_machine_code: !R W h p r z w.
+theorem fast_machine_code: !R W h p r z w nf vf.
   loaded fast_machine h p /\ aligned p /\ p + 604 < WORD /\ untouched W p (p + 604) /\
   r 0 + r 1 < WORD /\ r 2 + r 3 < WORD /\
   (!i. i < r 1 ==> R (r 0 + i)) /\ (!i. i < r 3 ==> R (r 2 + i)) ==>
-  ?k z1 w1 h1. runs R W (Mach r z w p h) (Mach k z1 w1 (r 30) h1) /\
+  ?k z1 w1 h1 nf1 vf1. runs R W (Mach r z w p h nf vf) (Mach k z1 w1 (r 30) h1 nf1 vf1) /\
     k 0 = (if r 1 = r 3 /\ (!j. j < r 3 ==> h (r 0 + j) = h (r 2 + j)) then 1 else 0) /\
     abi k r /\ (!q. h1 q = h q)
 proof
@@ -403,15 +403,15 @@ proof
       { have rb "!i. i < r 3 ==> R (r 2 + i)" { assumption }
         unfold_at rb [eq]; assumption } }
   have small "(r:num -> num) 1 < WORD" { arith [arith_zero_le] }
-  obtain "?m z1 c1. reaches (within p (p + 604) (fetch h)) R W (Mach r z w p h) (Mach m z1 c1 (r 30) h) /\ abi m r /\ m 0 = (if r 1 = r 3 /\ eqmem h (r 0) (r 2) (r 1) then 1 else 0)"
+  obtain "?m z1 c1 nf1 vf1. reaches (within p (p + 604) (fetch h)) R W (Mach r z w p h nf vf) (Mach m z1 c1 (r 30) h nf1 vf1) /\ abi m r /\ m 0 = (if r 1 = r 3 /\ eqmem h (r 0) (r 2) (r 1) then 1 else 0)"
     { apply same_neon_run >> assumption | simp }
   have res "m 0 = (if r 1 = r 3 /\ eqmem h (r 0) (r 2) (r 1) then 1 else 0)" { assumption }
   have same "(r 1 = r 3 /\ eqmem h (r 0) (r 2) (r 1)) <=> r 1 = r 3 /\ (!j. j < r 3 ==> h (r 0 + j) = h (r 2 + j))"
     { unfold [eqmem_def]; split
       { intro; split { assumption } { intro; apply h13; arith } }
       { intro; split { assumption } { intro; apply h13; arith } } }
-  exists "m" "z1" "c1" "h"; conjs
-  { note dyn reaches_runs "within p (p + 604) (fetch h)" "R" "W" "Mach r z w p h" "Mach m z1 c1 (r 30) h"
+  exists "m" "z1" "c1" "h" "nf1" "vf1"; conjs
+  { note dyn reaches_runs "within p (p + 604) (fetch h)" "R" "W" "Mach r z w p h nf vf" "Mach m z1 c1 (r 30) h nf1 vf1"
     apply dyn "h"
     { intro; simp }
     { intro1; intro1; intro1; apply fetch_fixed "W" >> assumption } }

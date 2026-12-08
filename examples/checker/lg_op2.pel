@@ -1,0 +1,19 @@
+pub fn lg_op2(h: &mut [u8], name: u32, a: u32, b: u32) -> (r: u32)
+    free r, h
+{
+    if a == NONE {
+        return NONE;
+    }
+    if b == NONE {
+        return NONE;
+    }
+    let bo = ty_bool(h);
+    let tb = tm_ty(h, b);
+    let t1 = ty_fun(h, tb, bo);
+    let ta = tm_ty(h, a);
+    let t2 = ty_fun(h, ta, t1);
+    let c = mk_const(h, name, t2);
+    let l = mk_app(h, c, a);
+    let e = mk_app(h, l, b);
+    return e;
+}

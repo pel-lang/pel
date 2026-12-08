@@ -113,7 +113,7 @@ def leaf_call(term, M):
         ps.append('(RG %s %s)' % (env.get(e, e), XS))
     for vp, e in vreads:
         ps.append('(VG %s %s)' % (env.get(e, e), WS))
-    ps += ['z', 'c', 'p']
+    ps += ['z', 'c', 'p', 'nf', 'vf']
     if mem:
         ps += RL.split() + WL.split()
     ps.append(S)
@@ -126,7 +126,7 @@ def qrun_def():
     for c, l in decode_lines():
         lines.append('if %s then %s else' % (c, leaf_call(l, M)))
     lines.append(leaf_call('Undefined', M))
-    return 'define qrun w z c p %s %s %s =\n  %s;' % (RL, WL, S, '\n  '.join(lines))
+    return 'define qrun w z c p %s %s %s nf vf =\n  %s;' % (RL, WL, S, '\n  '.join(lines))
 
 
 def leaf_tac(term, M):
@@ -151,13 +151,13 @@ def qrun_thm():
     L = []
     L.append('''theorem m32: !a. MOD a 32 < 32
 proof intro; have p "0 < 32" { arith }; note t div_mod "a" "32"; cases t; assumption qed''')
-    L.append('''theorem qgo_if: !b x y i j R W (r:num -> num) z c p (h:num -> num) mb. (b ==> qagree x (go i R W r z c p h) mb r h) ==> (~b ==> qagree y (go j R W r z c p h) mb r h) ==> qagree (if b then x else y) (go (if b then i else j) R W r z c p h) mb r h
+    L.append('''theorem qgo_if: !b x y i j R W (r:num -> num) z c p (h:num -> num) nf vf mb. (b ==> qagree x (go i R W r z c p h nf vf) mb r h) ==> (~b ==> qagree y (go j R W r z c p h nf vf) mb r h) ==> qagree (if b then x else y) (go (if b then i else j) R W r z c p h nf vf) mb r h
 proof intro; cases "b" { simp [h3]; apply h1; assumption } { simp [h3]; apply h2; assumption } qed''')
     L.append(qrun_def())
     tac = leaf_tac('Undefined', M)
     for c, l in reversed(decode_lines()):
         tac = 'apply qgo_if { intro; %s } { intro; %s }' % (leaf_tac(l, M), tac)
-    L.append('''theorem qrun_go: !w z c p %s %s %s r h. qin %s r h ==> qagree (qrun w z c p %s %s %s) (go (decode w) (qR %s) (qR %s) r z c p h) mb r h
+    L.append('''theorem qrun_go: !w z c p %s %s %s r h nf vf. qin %s r h ==> qagree (qrun w z c p %s %s %s nf vf) (go (decode w) (qR %s) (qR %s) r z c p h nf vf) mb r h
 proof
   intro
   unfold [qrun_def, decode_def, reg_def]

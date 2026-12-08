@@ -6,7 +6,7 @@ pub fn search(input: &[u8], out: &mut [u8]) -> (r: usize)
         r == 1,
         out[0] < input.len(),
         out[0] != 0 ==> input[out[0]] == input[0],
-        out[0] == 0 ==> forall i in 1..input.len(): input[i] != input[0]
+        out[0] == 0 ==> forall i in 1..input.len(): input[i] != input[0] free out
 {
     let mut lo: usize = 1;
     let mut hi: usize = input.len();

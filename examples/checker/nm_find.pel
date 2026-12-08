@@ -1,0 +1,16 @@
+pub fn nm_find(input: &[u8], o: &[u8]) -> (r: u32)
+    free r
+{
+    let n = rd(o, 0);
+    let mut k: u32 = 0;
+    while k < n
+        invariant n < 4294967296
+    {
+        let s = nm_eq(input, o, k);
+        if s == 1 {
+            return k;
+        }
+        k = k + 1;
+    }
+    return NONE;
+}

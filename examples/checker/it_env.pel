@@ -1,0 +1,29 @@
+pub fn it_env(o: &[u8], h: &mut [u8], n: u32) -> (r: u32)
+    free r, h
+{
+    if n > MAXARG {
+        return 0;
+    }
+    let vd1 = wr(h, 3, 0);
+    let mut k: u32 = 1;
+    while k + 1 < n
+        invariant n <= MAXARG
+        decreases n - k
+    {
+        let name = arg(o, k);
+        let ia = arg(o, k + 1);
+        let ty = tid(o, ia);
+        if ty == NONE {
+            return 0;
+        }
+        let f = env_find(h, name);
+        if f == NONE {
+            let s = env_add(h, name, ty);
+            if s == 0 {
+                return 0;
+            }
+        }
+        k = k + 2;
+    }
+    return 1;
+}

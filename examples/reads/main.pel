@@ -1,6 +1,8 @@
 pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
     requires out.len() == 1048576
-    ensures r <= out.len()
+    ensures r <= out.len(),
+        forall j in 12..out.len(): out[j] == old(out)[j]
+    free r, out
     reads at most 3 times, at most out.len() bytes
 {
     let n = twice(&mut out[0..4], &mut out[4..8]);

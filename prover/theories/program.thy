@@ -120,12 +120,12 @@ define moves_on n (D:num -> bool) (r:num -> num) (h:num -> num) (k:num -> num) (
 theorem outer_sp: outer 31 /\ outer 29
 proof simp [outer_def] qed
 
-theorem call_run: !f R W n M Z A d r z c p h (Q:(num -> num) -> num -> (num -> num) -> bool).
+theorem call_run: !f R W n M Z A d r z c p h (Q:(num -> num) -> num -> (num -> num) -> bool) nf vf.
   installed (call_code A d) f p /\ p + 124 < WORD /\ d < 10 /\
   (!p. tame (f p)) /\ fine r h /\ stack R W r n /\ meets f (r 29) n M Z /\
   (!j. j < 8 ==> A j < 10) /\
   (!g. (!j. j < 8 ==> g j = r (A j)) ==> Z (safe R r n) (safe W r n) g h (Q g)) ==>
-  ?k z1 c1 h1 g. reaches f R W (Mach r z c p h) (Mach k z1 c1 (p + 124) h1) /\
+  ?k z1 c1 h1 g nf1 vf1. reaches f R W (Mach r z c p h nf vf) (Mach k z1 c1 (p + 124) h1 nf1 vf1) /\
     Q g (k d) h1 /\ (!y. y < 10 /\ ~(y = d) ==> k y = r y) /\ (!j. j < 8 ==> g j = r (A j)) /\
     moves_on n (M g) r h k h1
 proof
@@ -135,11 +135,11 @@ proof
   have l1 "mlen save_regs = 40" { simp [save_regs_def, mlen_def] }
   have l2 "mlen (arg_regs A) = 32" { simp [arg_regs_def, mlen_def] }
   have l3 "mlen (back_regs d) = 48" { simp [back_regs_def, mlen_def] }
-  have s1 "reaches f R W (Mach r z c p h) (Mach (moved save_regs r) z c (p + mlen save_regs) h) /\ installed (mcode (arg_regs A) (Cons (Blr 29) (mcode (back_regs d) Nil))) f (p + mlen save_regs)"
+  have s1 "reaches f R W (Mach r z c p h nf vf) (Mach (moved save_regs r) z c (p + mlen save_regs) h nf vf) /\ installed (mcode (arg_regs A) (Cons (Blr 29) (mcode (back_regs d) Nil))) f (p + mlen save_regs)"
     { apply moves_run { assumption } { rewrite [l1]; arith } }
   unfold_at s1 [l1]
   have c2 "installed (mcode (arg_regs A) (Cons (Blr 29) (mcode (back_regs d) Nil))) f (p + 40)" { assumption }
-  have s2 "reaches f R W (Mach (moved save_regs r) z c (p + 40) h) (Mach (moved (arg_regs A) (moved save_regs r)) z c (p + 40 + mlen (arg_regs A)) h) /\ installed (Cons (Blr 29) (mcode (back_regs d) Nil)) f (p + 40 + mlen (arg_regs A))"
+  have s2 "reaches f R W (Mach (moved save_regs r) z c (p + 40) h nf vf) (Mach (moved (arg_regs A) (moved save_regs r)) z c (p + 40 + mlen (arg_regs A)) h nf vf) /\ installed (Cons (Blr 29) (mcode (back_regs d) Nil)) f (p + 40 + mlen (arg_regs A))"
     { apply moves_run { assumption } { rewrite [l2]; arith } }
   unfold_at s2 [l2, installed_def]
   have i1 "f (p + 40 + 32) = Blr 29" { assumption }
@@ -151,9 +151,9 @@ proof
       have x1 "moved (arg_regs A) (moved save_regs r) 29 = moved save_regs r 29" { apply args_other; simp }
       have y1 "moved save_regs r 29 = r 29" { apply save_other; right; simp }
       rewrite [x1, y1] }
-  have enter "reaches f R W (Mach r z c p h) (Mach (UPDATE (moved (arg_regs A) (moved save_regs r)) 30 (p + 40 + 32 + 4)) z c (r 29) h)"
-    { apply reaches_trans "f" "R" "W" "Mach r z c p h" "Mach (moved save_regs r) z c (p + 40) h" { assumption }
-      apply reaches_trans "f" "R" "W" "Mach (moved save_regs r) z c (p + 40) h" "Mach (moved (arg_regs A) (moved save_regs r)) z c (p + 40 + 32) h" { assumption }
+  have enter "reaches f R W (Mach r z c p h nf vf) (Mach (UPDATE (moved (arg_regs A) (moved save_regs r)) 30 (p + 40 + 32 + 4)) z c (r 29) h nf vf)"
+    { apply reaches_trans "f" "R" "W" "Mach r z c p h nf vf" "Mach (moved save_regs r) z c (p + 40) h nf vf" { assumption }
+      apply reaches_trans "f" "R" "W" "Mach (moved save_regs r) z c (p + 40) h nf vf" "Mach (moved (arg_regs A) (moved save_regs r)) z c (p + 40 + 32) h nf vf" { assumption }
       apply reaches_rule2; rewrite [step_def, i1, go_def, w1, b29]; apply reaches_rule1 }
   obtain "?u. u = UPDATE (moved (arg_regs A) (moved save_regs r)) 30 (p + 40 + 32 + 4)"
     { exists "UPDATE (moved (arg_regs A) (moved save_regs r)) 30 (p + 40 + 32 + 4)"; simp }
@@ -179,8 +179,8 @@ proof
       have y1 "moved save_regs r 31 = r 31" { apply save_other; right; simp }
       rewrite [x1, y1] }
   have fu "fine u h"
-    { have t "fines (Mach u z c (r 29) h)"
-        { apply reaches_fine "f" "R" "W" "Mach r z c p h" { assumption } { assumption } { rewrite [fines_def]; assumption } }
+    { have t "fines (Mach u z c (r 29) h nf vf)"
+        { apply reaches_fine "f" "R" "W" "Mach r z c p h nf vf" { assumption } { assumption } { rewrite [fines_def]; assumption } }
       unfold_at t [fines_def]; assumption }
   have su "stack R W u n"
     { have t "stack R W r n" { assumption }
@@ -193,23 +193,23 @@ proof
       apply t; assumption }
   have mt "meets f (r 29) n M Z" { assumption }
   unfold_at mt [meets_def]
-  have call "!R W r' z c h (Q:num -> (num -> num) -> bool). fine r' h /\ stack R W r' n /\ (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) (safe R r' n) (safe W r' n) r' h Q ==> (?k z1 c1 h1. reaches f R W (Mach r' z c (r 29) h) (Mach k z1 c1 (r' 30) h1) /\ Q (k 0) h1 /\ abi k r' /\ (!p. ~(r' 31 <= p + n /\ p < r' 31) /\ ~(M:(num -> num) -> num -> bool) r' p ==> h1 p = h p))" { assumption }
-  obtain "?k z1 c1 h1. reaches f R W (Mach u z c (r 29) h) (Mach k z1 c1 (u 30) h1) /\ Q u (k 0) h1 /\ abi k u /\ (!p. ~(u 31 <= p + n /\ p < u 31) /\ ~(M:(num -> num) -> num -> bool) u p ==> h1 p = h p)"
+  have call "!R W r' z c h (Q:num -> (num -> num) -> bool) nf vf. fine r' h /\ stack R W r' n /\ (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) (safe R r' n) (safe W r' n) r' h Q ==> (?k z1 c1 h1 nf1 vf1. reaches f R W (Mach r' z c (r 29) h nf vf) (Mach k z1 c1 (r' 30) h1 nf1 vf1) /\ Q (k 0) h1 /\ abi k r' /\ (!p. ~(r' 31 <= p + n /\ p < r' 31) /\ ~(M:(num -> num) -> num -> bool) r' p ==> h1 p = h p))" { assumption }
+  obtain "?k z1 c1 h1 nf1 vf1. reaches f R W (Mach u z c (r 29) h nf vf) (Mach k z1 c1 (u 30) h1 nf1 vf1) /\ Q u (k 0) h1 /\ abi k u /\ (!p. ~(u 31 <= p + n /\ p < u 31) /\ ~(M:(num -> num) -> num -> bool) u p ==> h1 p = h p)"
     { apply call >> assumption }
   have ab "abi k u" { assumption }
   unfold_at ab [abi_def]
   have keep "!y. 16 <= y /\ y < 64 \/ 192 <= y ==> k y = (u:num -> num) y" { assumption }
   have mem "!p. ~(u 31 <= p + n /\ p < u 31) /\ ~(M:(num -> num) -> num -> bool) u p ==> (h1:num -> num) p = h p" { assumption }
   unfold_at mem [u31]
-  have s3 "reaches f R W (Mach k z1 c1 (p + 40 + 32 + 4) h1) (Mach (moved (back_regs d) k) z1 c1 (p + 40 + 32 + 4 + mlen (back_regs d)) h1) /\ installed Nil f (p + 40 + 32 + 4 + mlen (back_regs d))"
+  have s3 "reaches f R W (Mach k z1 c1 (p + 40 + 32 + 4) h1 nf1 vf1) (Mach (moved (back_regs d) k) z1 c1 (p + 40 + 32 + 4 + mlen (back_regs d)) h1 nf1 vf1) /\ installed Nil f (p + 40 + 32 + 4 + mlen (back_regs d))"
     { apply moves_run { assumption } { rewrite [l3]; arith } }
   have pe "p + 40 + 32 + 4 + mlen (back_regs d) = p + 124" { rewrite [l3]; arith }
   unfold_at s3 [pe]
-  have ret "reaches f R W (Mach u z c (r 29) h) (Mach k z1 c1 (u 30) h1)" { assumption }
+  have ret "reaches f R W (Mach u z c (r 29) h nf vf) (Mach k z1 c1 (u 30) h1 nf1 vf1)" { assumption }
   unfold_at ret [u30]
-  exists "moved (back_regs d) k" "z1" "c1" "h1" "u"; conjs
-  { apply reaches_trans "f" "R" "W" "Mach r z c p h" "Mach u z c (r 29) h" { assumption }
-    apply reaches_trans "f" "R" "W" "Mach u z c (r 29) h" "Mach k z1 c1 (p + 40 + 32 + 4) h1" >> assumption }
+  exists "moved (back_regs d) k" "z1" "c1" "h1" "u" "nf1" "vf1"; conjs
+  { apply reaches_trans "f" "R" "W" "Mach r z c p h nf vf" "Mach u z c (r 29) h nf vf" { assumption }
+    apply reaches_trans "f" "R" "W" "Mach u z c (r 29) h nf vf" "Mach k z1 c1 (p + 40 + 32 + 4) h1 nf1 vf1" >> assumption }
   { rewrite [back_result]; assumption }
   { intro1; intro
     note e1 back_at "d" "k" "y"
@@ -249,12 +249,12 @@ primrec pcomp:
     app (bcomp b 10) (Cons (Cbz 10 (8 + size (pcomp x)))
       (app (pcomp x) (Cons (Branch (BACK (size (bcomp b 10) + 4 + size (pcomp x)))) Nil))));
 
-theorem reach_fine: !f R W r z c p h k z1 c1 q h1.
-  reaches f R W (Mach r z c p h) (Mach k z1 c1 q h1) /\ (!p. tame (f p)) /\ fine r h ==> fine k h1
+theorem reach_fine: !f R W r z c p h k z1 c1 q h1 nf vf nf1 vf1.
+  reaches f R W (Mach r z c p h nf vf) (Mach k z1 c1 q h1 nf1 vf1) /\ (!p. tame (f p)) /\ fine r h ==> fine k h1
 proof
   intro
-  have t "fines (Mach k z1 c1 q h1)"
-    { apply reaches_fine "f" "R" "W" "Mach r z c p h" { assumption } { assumption } { rewrite [fines_def]; assumption } }
+  have t "fines (Mach k z1 c1 q h1 nf1 vf1)"
+    { apply reaches_fine "f" "R" "W" "Mach r z c p h nf vf" { assumption } { assumption } { rewrite [fines_def]; assumption } }
   unfold_at t [fines_def]; assumption
 qed
 

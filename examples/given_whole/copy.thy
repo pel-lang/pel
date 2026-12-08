@@ -33,7 +33,7 @@ proof
     { simp [UPDATE_def]; apply h2 } }
 qed
 
-theorem pel_copy_pro: !f R W q (r:num -> num) z c h (s_src:seq) (s_dst:seq).
+theorem pel_copy_pro: !f R W q (r:num -> num) z c h (s_src:seq) (s_dst:seq) nf vf.
   installed pel_copy_code f q /\
   q + 72 < WORD /\
   (!y. r y < WORD) /\
@@ -47,9 +47,9 @@ theorem pel_copy_pro: !f R W q (r:num -> num) z c h (s_src:seq) (s_dst:seq).
   sq_len s_dst = r 3 /\
   (!i j. i < r 3 ==> j < r 1 ==> ~(r 2 + i = r 0 + j)) /\
   pel_copy_requires s_src s_dst ==>
-  ?u. reaches f R W (Mach r z c q h) u /\ (at u (\k z1 c1 p1 h1. p1 = r 30 /\ (!y. 16 <= y ==> k y = r y) /\ (!p. ~(r 2 <= p /\ p < r 2 + r 3) ==> h1 p = h p) /\ pel_copy_ensures s_src s_dst (sq_of (r 3) (\i. h1 (r 2 + i))) (k 0)))
+  ?u. reaches f R W (Mach r z c q h nf vf) u /\ (at u (\k z1 c1 p1 h1. p1 = r 30 /\ (!y. 16 <= y ==> k y = r y) /\ (!p. ~(r 2 <= p /\ p < r 2 + r 3) ==> h1 p = h p) /\ pel_copy_ensures s_src s_dst (sq_of (r 3) (\i. h1 (r 2 + i))) (k 0)))
 proof
-  intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1
+  intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1
   intro_role pre
   have t "installed pel_copy_code f q" { assumption }
   unfold_at t [pel_copy_code_def, installed_def, add_assoc]
@@ -64,7 +64,7 @@ proof
   have lt2 "!t. at t (\k z1 c1 p1 h1. p1 = q + 40 /\ k 0 = r 0 /\ k 1 = r 1 /\ k 2 = r 2 /\ k 30 = r 30 /\ (!y. 16 <= y ==> k y = r y) /\ (!p. ~(r 2 <= p /\ p < r 2 + r 3) ==> h1 p = h p) /\ k 5 <= r 1 /\ (!x. x < k 5 ==> h1 (r 2 + x) = sq_at s_src x)) ==> ?u. reaches f R W t u /\ (($G) u)"
     { apply mloop "f" "R" "W" "\u. at u (\k z1 c1 p1 h1. p1 = q + 40 /\ k 0 = r 0 /\ k 1 = r 1 /\ k 2 = r 2 /\ k 30 = r 30 /\ (!y. 16 <= y ==> k y = r y) /\ (!p. ~(r 2 <= p /\ p < r 2 + r 3) ==> h1 p = h p) /\ k 5 <= r 1 /\ (!x. x < k 5 ==> h1 (r 2 + x) = sq_at s_src x))" "\u. DIFF (r 1) ((regs u) 5)" "$G"
       apply at_all
-      intro_as "k2" "zz2" "cc2" "pp2" "h2"
+      intro_as "k2" "zz2" "cc2" "pp2" "h2" "nf2" "vf2"
       intro_role inv2x
       rewrite [inv2x_0]
       repeat { unfold [regs_def] }
@@ -95,7 +95,7 @@ proof
   have lt1 "!t. at t (\k z1 c1 p1 h1. p1 = q + 12 /\ k 0 = r 0 /\ k 1 = r 1 /\ k 2 = r 2 /\ k 6 = DIV (r 1) 8 /\ k 10 = 8 /\ k 30 = r 30 /\ (!y. 16 <= y ==> k y = r y) /\ (!p. ~(r 2 <= p /\ p < r 2 + r 3) ==> h1 p = h p) /\ (!p. h1 p < 256) /\ k 4 <= DIV (r 1) 8 /\ (!x. x < 8 * k 4 ==> h1 (r 2 + x) = sq_at s_src x)) ==> ?u. reaches f R W t u /\ at u (\k z1 c1 p1 h1. p1 = q + 40 /\ k 0 = r 0 /\ k 1 = r 1 /\ k 2 = r 2 /\ k 30 = r 30 /\ (!y. 16 <= y ==> k y = r y) /\ (!p. ~(r 2 <= p /\ p < r 2 + r 3) ==> h1 p = h p) /\ k 5 <= r 1 /\ (!x. x < k 5 ==> h1 (r 2 + x) = sq_at s_src x))"
     { apply mloop "f" "R" "W" "\u. at u (\k z1 c1 p1 h1. p1 = q + 12 /\ k 0 = r 0 /\ k 1 = r 1 /\ k 2 = r 2 /\ k 6 = DIV (r 1) 8 /\ k 10 = 8 /\ k 30 = r 30 /\ (!y. 16 <= y ==> k y = r y) /\ (!p. ~(r 2 <= p /\ p < r 2 + r 3) ==> h1 p = h p) /\ (!p. h1 p < 256) /\ k 4 <= DIV (r 1) 8 /\ (!x. x < 8 * k 4 ==> h1 (r 2 + x) = sq_at s_src x))" "\u. DIFF (DIV (r 1) 8) ((regs u) 4)" "\u. at u (\k z1 c1 p1 h1. p1 = q + 40 /\ k 0 = r 0 /\ k 1 = r 1 /\ k 2 = r 2 /\ k 30 = r 30 /\ (!y. 16 <= y ==> k y = r y) /\ (!p. ~(r 2 <= p /\ p < r 2 + r 3) ==> h1 p = h p) /\ k 5 <= r 1 /\ (!x. x < k 5 ==> h1 (r 2 + x) = sq_at s_src x))"
       apply at_all
-      intro_as "k2" "zz2" "cc2" "pp2" "h2"
+      intro_as "k2" "zz2" "cc2" "pp2" "h2" "nf2" "vf2"
       intro_role inv1x
       rewrite [inv1x_0]
       repeat { unfold [regs_def] }
@@ -131,16 +131,16 @@ proof
           | arith
           | { intro; have e "k2 4 = DIV (r 1) 8" { arith }; apply inv1x_11; arith } } } } } } } }
   run_to "q + 12" [] >> { at_pc "q + 12"; at_state { words []
-    obtain "?w. reaches f R W (Mach $R $Z $C $P $H) w /\ at w (\k z1 c1 p1 h1. p1 = q + 40 /\ k 0 = r 0 /\ k 1 = r 1 /\ k 2 = r 2 /\ k 30 = r 30 /\ (!y. 16 <= y ==> k y = r y) /\ (!p. ~(r 2 <= p /\ p < r 2 + r 3) ==> h1 p = h p) /\ k 5 <= r 1 /\ (!x. x < k 5 ==> h1 (r 2 + x) = sq_at s_src x))" { apply lt1; simp [at_def, UPDATE_def, WDIV_def]
+    obtain "?w. reaches f R W (Mach $R $Z $C $P $H $N $V) w /\ at w (\k z1 c1 p1 h1. p1 = q + 40 /\ k 0 = r 0 /\ k 1 = r 1 /\ k 2 = r 2 /\ k 30 = r 30 /\ (!y. 16 <= y ==> k y = r y) /\ (!p. ~(r 2 <= p /\ p < r 2 + r 3) ==> h1 p = h p) /\ k 5 <= r 1 /\ (!x. x < k 5 ==> h1 (r 2 + x) = sq_at s_src x))" { apply lt1; simp [at_def, UPDATE_def, WDIV_def]
       conjs >> { assumption | arith | { intro; arith } | { intro; apply pre_3 } | auto } }
     have g2 "at w (\k z1 c1 p1 h1. p1 = q + 40 /\ k 0 = r 0 /\ k 1 = r 1 /\ k 2 = r 2 /\ k 30 = r 30 /\ (!y. 16 <= y ==> k y = r y) /\ (!p. ~(r 2 <= p /\ p < r 2 + r 3) ==> h1 p = h p) /\ k 5 <= r 1 /\ (!x. x < k 5 ==> h1 (r 2 + x) = sq_at s_src x))" { assumption }
     obtain "?w2. reaches f R W w w2 /\ at w2 (\k z1 c1 p1 h1. p1 = r 30 /\ (!y. 16 <= y ==> k y = r y) /\ (!p. ~(r 2 <= p /\ p < r 2 + r 3) ==> h1 p = h p) /\ pel_copy_ensures s_src s_dst (sq_of (r 3) (\i. h1 (r 2 + i))) (k 0))" { apply lt2; assumption }
-    have tr "reaches f R W (Mach $R $Z $C $P $H) w2" { apply reaches_trans "f" "R" "W" "Mach $R $Z $C $P $H" "w" { assumption } { assumption } }
+    have tr "reaches f R W (Mach $R $Z $C $P $H $N $V) w2" { apply reaches_trans "f" "R" "W" "Mach $R $Z $C $P $H $N $V" "w" { assumption } { assumption } }
     exists "w2"; split { assumption } { assumption } } }
   }
 qed
 
-theorem pel_copy_runs: !f R W q (r:num -> num) z c h (s_src:seq) (s_dst:seq).
+theorem pel_copy_runs: !f R W q (r:num -> num) z c h (s_src:seq) (s_dst:seq) nf vf.
   installed pel_copy_code f q /\
   q + 72 < WORD /\
   (!y. r y < WORD) /\
@@ -154,16 +154,16 @@ theorem pel_copy_runs: !f R W q (r:num -> num) z c h (s_src:seq) (s_dst:seq).
   sq_len s_dst = r 3 /\
   (!i j. i < r 3 ==> j < r 1 ==> ~(r 2 + i = r 0 + j)) /\
   pel_copy_requires s_src s_dst ==>
-  ?k z1 c1 p1 h1. reaches f R W (Mach r z c q h) (Mach k z1 c1 p1 h1) /\ p1 = r 30 /\ (!y. 16 <= y ==> k y = r y) /\ (!p. ~(r 2 <= p /\ p < r 2 + r 3) ==> h1 p = h p) /\ pel_copy_ensures s_src s_dst (sq_of (r 3) (\i. h1 (r 2 + i))) (k 0)
+  ?k z1 c1 p1 h1 nf1 vf1. reaches f R W (Mach r z c q h nf vf) (Mach k z1 c1 p1 h1 nf1 vf1) /\ p1 = r 30 /\ (!y. 16 <= y ==> k y = r y) /\ (!p. ~(r 2 <= p /\ p < r 2 + r 3) ==> h1 p = h p) /\ pel_copy_ensures s_src s_dst (sq_of (r 3) (\i. h1 (r 2 + i))) (k 0)
 proof
   intro
-  obtain "?u. reaches f R W (Mach r z c q h) u /\ (at u (\k z1 c1 p1 h1. p1 = r 30 /\ (!y. 16 <= y ==> k y = r y) /\ (!p. ~(r 2 <= p /\ p < r 2 + r 3) ==> h1 p = h p) /\ pel_copy_ensures s_src s_dst (sq_of (r 3) (\i. h1 (r 2 + i))) (k 0)))" { apply pel_copy_pro "f" "R" "W" "q" "r" "z" "c" "h" "s_src" "s_dst" >> assumption }
-  have all "?w. reaches f R W (Mach r z c q h) w /\ at w (\k z1 c1 p1 h1. p1 = r 30 /\ (!y. 16 <= y ==> k y = r y) /\ (!p. ~(r 2 <= p /\ p < r 2 + r 3) ==> h1 p = h p) /\ pel_copy_ensures s_src s_dst (sq_of (r 3) (\i. h1 (r 2 + i))) (k 0))"
+  obtain "?u. reaches f R W (Mach r z c q h nf vf) u /\ (at u (\k z1 c1 p1 h1. p1 = r 30 /\ (!y. 16 <= y ==> k y = r y) /\ (!p. ~(r 2 <= p /\ p < r 2 + r 3) ==> h1 p = h p) /\ pel_copy_ensures s_src s_dst (sq_of (r 3) (\i. h1 (r 2 + i))) (k 0)))" { apply pel_copy_pro "f" "R" "W" "q" "r" "z" "c" "h" "s_src" "s_dst" "nf" "vf" >> assumption }
+  have all "?w. reaches f R W (Mach r z c q h nf vf) w /\ at w (\k z1 c1 p1 h1. p1 = r 30 /\ (!y. 16 <= y ==> k y = r y) /\ (!p. ~(r 2 <= p /\ p < r 2 + r 3) ==> h1 p = h p) /\ pel_copy_ensures s_src s_dst (sq_of (r 3) (\i. h1 (r 2 + i))) (k 0))"
     { cases "at u (\k z1 c1 p1 h1. p1 = r 30 /\ (!y. 16 <= y ==> k y = r y) /\ (!p. ~(r 2 <= p /\ p < r 2 + r 3) ==> h1 p = h p) /\ pel_copy_ensures s_src s_dst (sq_of (r 3) (\i. h1 (r 2 + i))) (k 0))"
       { exists "u"; split >> assumption }
       { meson } }
-  obtain "?w. reaches f R W (Mach r z c q h) w /\ at w (\k z1 c1 p1 h1. p1 = r 30 /\ (!y. 16 <= y ==> k y = r y) /\ (!p. ~(r 2 <= p /\ p < r 2 + r 3) ==> h1 p = h p) /\ pel_copy_ensures s_src s_dst (sq_of (r 3) (\i. h1 (r 2 + i))) (k 0))" { assumption }
-  apply at_reach "f" "R" "W" "Mach r z c q h" "w" >> assumption
+  obtain "?w. reaches f R W (Mach r z c q h nf vf) w /\ at w (\k z1 c1 p1 h1. p1 = r 30 /\ (!y. 16 <= y ==> k y = r y) /\ (!p. ~(r 2 <= p /\ p < r 2 + r 3) ==> h1 p = h p) /\ pel_copy_ensures s_src s_dst (sq_of (r 3) (\i. h1 (r 2 + i))) (k 0))" { assumption }
+  apply at_reach "f" "R" "W" "Mach r z c q h nf vf" "w" >> assumption
 qed
 
 theorem pel_copy_contract: !f q n. installed pel_copy_code f q /\ q + pel_copy_size < WORD ==>
@@ -178,9 +178,9 @@ proof
   have sp "pel_copy_spec (safe R r n) (safe W r n) r h Q" { assumption }
   unfold_at sp [pel_copy_spec_def, pel_copy_call_def, contract_def, contract_sq_def, contract_sqn_def, reads_def, readq_def, safe_def]
   have cq "!w v. pel_copy_ensures s_src s_dst w v ==> (!h1. sq_len w = r 3 /\ (!i. i < r 3 ==> h1 (r 2 + i) = sq_at w i) ==> (Q:num -> (num -> num) -> bool) v h1)" { assumption }
-  obtain "?k z1 c1 p1 h1. reaches f R W (Mach r z c q h) (Mach k z1 c1 p1 h1) /\ p1 = r 30 /\ (!y. 16 <= y ==> k y = r y) /\ (!p. ~(r 2 <= p /\ p < r 2 + r 3) ==> h1 p = h p) /\ pel_copy_ensures s_src s_dst (sq_of (r 3) (\i. h1 (r 2 + i))) (k 0)"
-    { apply pel_copy_runs "f" "R" "W" "q" "r" "z" "c" "h" "s_src" "s_dst" >> { assumption | auto } }
-  exists "k" "z1" "c1" "h1"
+  obtain "?k z1 c1 p1 h1 nf1 vf1. reaches f R W (Mach r z c q h nf vf) (Mach k z1 c1 p1 h1 nf1 vf1) /\ p1 = r 30 /\ (!y. 16 <= y ==> k y = r y) /\ (!p. ~(r 2 <= p /\ p < r 2 + r 3) ==> h1 p = h p) /\ pel_copy_ensures s_src s_dst (sq_of (r 3) (\i. h1 (r 2 + i))) (k 0)"
+    { apply pel_copy_runs "f" "R" "W" "q" "r" "z" "c" "h" "s_src" "s_dst" "nf" "vf" >> { assumption | auto } }
+  exists "k" "z1" "c1" "h1" "nf1" "vf1"
   have pe "p1 = r 30" { assumption }
   conjs >> { { have e "r 30 = p1" { rewrite [pe] }; rewrite [e]; assumption }
     | { apply cq "sq_of (r 3) (\i. h1 (r 2 + i))" >> { assumption | { apply sq_len_of } | { intro; simp [] } } }

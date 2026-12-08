@@ -1,0 +1,30 @@
+pub fn line(input: &[u8], o: &mut [u8]) -> (r: u32)
+    free r, o
+{
+    if input.len() >= 4000000000 {
+        return 0;
+    }
+    let p = rd(o, 13) as usize;
+    if p >= input.len() {
+        return 2;
+    }
+    let ln = rd(o, 12);
+    if ln < 4000000000 {
+        let vd1 = wr(o, 12, ln + 1);
+    }
+    let e = line_end(input, p);
+    if e >= input.len() {
+        return 0;
+    }
+    let c = clean(input, p, e);
+    if c == 0 {
+        return 0;
+    }
+    let vd2 = wr(o, 16, e as u32);
+    let s = args(input, o);
+    if s == 0 {
+        return 0;
+    }
+    let vd3 = wr(o, 13, e as u32 + 1);
+    return 1;
+}

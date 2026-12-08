@@ -1,0 +1,12 @@
+pub fn ty_fun(h: &mut [u8], a: u32, b: u32) -> (r: u32)
+    free r, h
+{
+    if a == NONE {
+        return NONE;
+    }
+    if b == NONE {
+        return NONE;
+    }
+    let t = ty_mk(h, 12, a, b);
+    return t;
+}

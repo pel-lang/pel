@@ -1,2 +1,4 @@
 loop 1
-    invariant forall j in 0..i: out[j] == input[n - 1 - j]
+    invariant
+        forall j in 0..i: out[j] == input[n - 1 - j],
+        forall j in n..out.len(): out[j] == old(out)[j]

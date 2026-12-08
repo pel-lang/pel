@@ -1,0 +1,6 @@
+pub fn hy_len(o: &[u8], p: u32) -> (r: u32)
+    free r
+{
+    let x = get(o, p as usize);
+    return x;
+}

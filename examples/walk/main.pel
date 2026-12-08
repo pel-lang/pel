@@ -1,6 +1,9 @@
 pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
     requires out.len() >= 1
-    ensures r == 1
+    ensures
+        r == 1,
+        input.len() > 64 ==> out[0] == 63,
+        forall j in 1..out.len(): out[j] == old(out)[j] free out
 {
     if input.len() > 64 {
         out[0] = 63;

@@ -1,0 +1,15 @@
+pub fn dt_second(h: &mut [u8]) -> (r: u32)
+    free r, h
+{
+    let cab = rd(h, 11);
+    let crp = rd(h, 12);
+    let p = rd(h, 13);
+    let prev = rd(h, 14);
+    let v = mk_var(h, 19, prev);
+    let av = mk_app(h, cab, v);
+    let rav = mk_app(h, crp, av);
+    let inner = mk_eq(h, rav, v);
+    let pv = mk_app(h, p, v);
+    let e = mk_eq(h, pv, inner);
+    return e;
+}

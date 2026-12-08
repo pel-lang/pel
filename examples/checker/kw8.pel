@@ -1,0 +1,9 @@
+pub fn kw8(s: &[u8], a: usize) -> (r: u32)
+    requires a + 8 <= s.len()
+    ensures r == kc8(s, a), r <= 28
+{
+    if s[a] == 73 && s[a + 1] == 78 && s[a + 2] == 83 && s[a + 3] == 84 && s[a + 4] == 84 && s[a + 5] == 89 && s[a + 6] == 80 && s[a + 7] == 69 {
+        return 22;
+    }
+    return 0;
+}

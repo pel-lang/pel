@@ -1,6 +1,7 @@
 pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
     requires out.len() >= 1
-    ensures r == 1, out[0] == 65
+    ensures r == 1, out[0] == 65,
+        forall j in 1..out.len(): out[j] == old(out)[j]
 {
     let h = Holder { kind: One::Only(3), at: Pt { x: 1, y: 65 }, n: 0 };
     let y = look(h);

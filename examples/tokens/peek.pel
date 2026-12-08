@@ -4,6 +4,7 @@ pub fn peek(c: &Cur) -> (p: Peek)
         Byte(b) => c.pos < c.data.len() && b == c.data[c.pos],
         Eof => c.pos == c.data.len(),
     }
+    free p
 {
     if c.pos < c.data.len() {
         return Peek::Byte(c.data[c.pos]);

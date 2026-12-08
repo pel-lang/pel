@@ -58,7 +58,7 @@ proof
   have my "meets2_any (arm f) arm_std n M2 A2 Y (q + 12 + s)" { assumption }
   unfold [meets2_any_def, arm_std_parts]; intro
   use mach_cases "s'"
-  have se "s' = Mach x0 x1 x2 x3 x4" { assumption }
+  have se "s' = Mach x0 x1 x2 x3 x4 x5 x6" { assumption }
   have pq "x3 = q" { have a "mpc s' = q" { assumption }; unfold_at a [se, mpc_def]; assumption }
   have fn "fine x0 x4" { have a "fine (regs s') (memory s')" { assumption }; unfold_at a [se, regs_def, memory_def]; assumption }
   have st "stack R W x0 n" { have a "stack R W (regs s') n" { assumption }; unfold_at a [se, regs_def]; assumption }
@@ -73,9 +73,9 @@ proof
   { have zero "x0 7 = 0" { assumption }
     have zz "Z (\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31)) (\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31)) x0 x4 t Q" { cases either { assumption } { absurd } }
     have w "WADD q 12 = q + 12" { apply wadd_small { simp } { arith } }
-    have s1 "step (Mach x0 x1 x2 q x4) f R W = Mach x0 x1 x2 (q + 12) x4" { rewrite [step_def, i1, go_def, zero, w]; simp }
-    obtain "?k. ends (arm f R W) (A1 x0 x4 t) k (\u t1. (mpc u = x0 30 /\ abi (regs u) x0) /\ Q (regs u 0) (memory u) t1 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~M1 x0 p ==> memory u p = x4 p)) (Mach x0 x1 x2 (q + 12) x4) t"
-      { have a "?k. ends (arm f R W) (A1 (c_args arm_std (Mach x0 x1 x2 (q + 12) x4)) (c_mem arm_std (Mach x0 x1 x2 (q + 12) x4)) t) k (\v t1. c_leave arm_std (Mach x0 x1 x2 (q + 12) x4) v /\ Q (c_result arm_std v) (c_mem arm_std v) t1 /\ (!p. ~c_own arm_std (Mach x0 x1 x2 (q + 12) x4) n p /\ ~M1 (c_args arm_std (Mach x0 x1 x2 (q + 12) x4)) p ==> c_mem arm_std v p = c_mem arm_std (Mach x0 x1 x2 (q + 12) x4) p)) (Mach x0 x1 x2 (q + 12) x4) t"
+    have s1 "step (Mach x0 x1 x2 q x4 x5 x6) f R W = Mach x0 x1 x2 (q + 12) x4 x5 x6" { rewrite [step_def, i1, go_def, zero, w]; simp }
+    obtain "?k. ends (arm f R W) (A1 x0 x4 t) k (\u t1. (mpc u = x0 30 /\ abi (regs u) x0) /\ Q (regs u 0) (memory u) t1 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~M1 x0 p ==> memory u p = x4 p)) (Mach x0 x1 x2 (q + 12) x4 x5 x6) t"
+      { have a "?k. ends (arm f R W) (A1 (c_args arm_std (Mach x0 x1 x2 (q + 12) x4 x5 x6)) (c_mem arm_std (Mach x0 x1 x2 (q + 12) x4 x5 x6)) t) k (\v t1. c_leave arm_std (Mach x0 x1 x2 (q + 12) x4 x5 x6) v /\ Q (c_result arm_std v) (c_mem arm_std v) t1 /\ (!p. ~c_own arm_std (Mach x0 x1 x2 (q + 12) x4 x5 x6) n p /\ ~M1 (c_args arm_std (Mach x0 x1 x2 (q + 12) x4 x5 x6)) p ==> c_mem arm_std v p = c_mem arm_std (Mach x0 x1 x2 (q + 12) x4 x5 x6) p)) (Mach x0 x1 x2 (q + 12) x4 x5 x6) t"
           { apply meets2_any_at "arm f" "arm_std" "n" "M1" "A1" "Z" "q + 12" >> { assumption | { simp [arm_std_parts, mpc_def, regs_def, memory_def]; conjs >> assumption } } }
         simp_at a [arm_std_parts, regs_def, memory_def]; exists "k"; assumption }
     exists "k + 1"
@@ -88,7 +88,7 @@ proof
                conjs >> { assumption | { intro1; intro; apply fr { assumption } { intro; have no "~pickm M1 M2 x0 p" { assumption }; simp_at no [pickm_def, zero] } } } }
            { assumption } } }
   }
-  { have nz "~(x0 7 = 0)" { assumption }
+  { have nf "~(x0 7 = 0)" { assumption }
     have yy "Y (\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31)) (\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31)) (UPDATE x0 7 (DIFF (x0 7) 1)) x4 t Q" { cases either { absurd } { assumption } }
     have one "1 <= x0 7" { note zo zero_or_more "x0 7"; cases zo { absurd } { assumption } }
     note dd diff_spec "x0 7" "1"
@@ -116,11 +116,11 @@ proof
     have w2 "WADD (q + 4) 4 = q + 8" { apply wadd_small { arith } { arith } }
     have w3 "WADD (q + 8) (4 + s) = q + 12 + s" { apply wadd_small { arith } { assumption } }
     have no "x0 7 = 0 <=> F" { split { intro; absurd } { intro; absurd } }
-    have s1 "step (Mach x0 x1 x2 q x4) f R W = Mach x0 x1 x2 (q + 4) x4" { rewrite [step_def, i1, go_def, no, cond_false, w1] }
-    have s2 "step (Mach x0 x1 x2 (q + 4) x4) f R W = Mach u x1 x2 (q + 8) x4" { rewrite [step_def, i2, go_def, sub, back, w2] }
-    have s3 "step (Mach u x1 x2 (q + 8) x4) f R W = Mach u x1 x2 (q + 12 + s) x4" { rewrite [step_def, i3, go_def, w3] }
-    obtain "?k. ends (arm f R W) (A2 u x4 t) k (\v t1. (mpc v = u 30 /\ abi (regs v) u) /\ Q (regs v 0) (memory v) t1 /\ (!p. ~(u 31 <= p + n /\ p < u 31) /\ ~M2 u p ==> memory v p = x4 p)) (Mach u x1 x2 (q + 12 + s) x4) t"
-      { have a "?k. ends (arm f R W) (A2 (c_args arm_std (Mach u x1 x2 (q + 12 + s) x4)) (c_mem arm_std (Mach u x1 x2 (q + 12 + s) x4)) t) k (\v t1. c_leave arm_std (Mach u x1 x2 (q + 12 + s) x4) v /\ Q (c_result arm_std v) (c_mem arm_std v) t1 /\ (!p. ~c_own arm_std (Mach u x1 x2 (q + 12 + s) x4) n p /\ ~M2 (c_args arm_std (Mach u x1 x2 (q + 12 + s) x4)) p ==> c_mem arm_std v p = c_mem arm_std (Mach u x1 x2 (q + 12 + s) x4) p)) (Mach u x1 x2 (q + 12 + s) x4) t"
+    have s1 "step (Mach x0 x1 x2 q x4 x5 x6) f R W = Mach x0 x1 x2 (q + 4) x4 x5 x6" { rewrite [step_def, i1, go_def, no, cond_false, w1] }
+    have s2 "step (Mach x0 x1 x2 (q + 4) x4 x5 x6) f R W = Mach u x1 x2 (q + 8) x4 x5 x6" { rewrite [step_def, i2, go_def, sub, back, w2] }
+    have s3 "step (Mach u x1 x2 (q + 8) x4 x5 x6) f R W = Mach u x1 x2 (q + 12 + s) x4 x5 x6" { rewrite [step_def, i3, go_def, w3] }
+    obtain "?k. ends (arm f R W) (A2 u x4 t) k (\v t1. (mpc v = u 30 /\ abi (regs v) u) /\ Q (regs v 0) (memory v) t1 /\ (!p. ~(u 31 <= p + n /\ p < u 31) /\ ~M2 u p ==> memory v p = x4 p)) (Mach u x1 x2 (q + 12 + s) x4 x5 x6) t"
+      { have a "?k. ends (arm f R W) (A2 (c_args arm_std (Mach u x1 x2 (q + 12 + s) x4 x5 x6)) (c_mem arm_std (Mach u x1 x2 (q + 12 + s) x4 x5 x6)) t) k (\v t1. c_leave arm_std (Mach u x1 x2 (q + 12 + s) x4 x5 x6) v /\ Q (c_result arm_std v) (c_mem arm_std v) t1 /\ (!p. ~c_own arm_std (Mach u x1 x2 (q + 12 + s) x4 x5 x6) n p /\ ~M2 (c_args arm_std (Mach u x1 x2 (q + 12 + s) x4 x5 x6)) p ==> c_mem arm_std v p = c_mem arm_std (Mach u x1 x2 (q + 12 + s) x4 x5 x6) p)) (Mach u x1 x2 (q + 12 + s) x4 x5 x6) t"
           { apply meets2_any_at "arm f" "arm_std" "n" "M2" "A2" "Y" "q + 12 + s" >> { assumption | { rewrite [arm_std_parts, mpc_def, regs_def, memory_def, u31]; conjs >> { assumption | arith } } } }
         unfold_at a [arm_std_parts, regs_def, memory_def]; exists "k"; assumption }
     have gt "pickA A1 A2 x0 x4 t t" { unfold [pickA_def]; right; split { assumption } { rewrite [back]; apply r2 } }
@@ -186,7 +186,7 @@ proof
       unfold_at a [ea, em, eo, el]; exists "k"; assumption }
   exists "k + 1"
   apply ends_det "arm f R W" "\s. step s f R W" >> { apply arm_det | apply r1 | {
-    have st "step s f R W = setpc s (q + 4)" { use mach_cases "s"; have se "s = Mach x0 x1 x2 x3 x4" { assumption }; have e "x3 = q" { have a "mpc s = q" { assumption }; unfold_at a [se, mpc_def]; assumption }; rewrite [se, step_def, setpc_def, e, h6, go_def, w] }
+    have st "step s f R W = setpc s (q + 4)" { use mach_cases "s"; have se "s = Mach x0 x1 x2 x3 x4 x5 x6" { assumption }; have e "x3 = q" { have a "mpc s = q" { assumption }; unfold_at a [se, mpc_def]; assumption }; rewrite [se, step_def, setpc_def, e, h6, go_def, w] }
     simp [st]; assumption } }
 qed
 

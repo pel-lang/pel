@@ -1,0 +1,26 @@
+pub fn nm_reg(o: &mut [u8], n: u32) -> (r: u32)
+    free r, o
+{
+    let k = rd(o, 0);
+    let top = rd(o, 1);
+    if k >= MAXNM {
+        return NONE;
+    }
+    if top > NPN {
+        return NONE;
+    }
+    if n > NPN {
+        return NONE;
+    }
+    let vd1 = wr(o, NMB + 8 * (k as usize), top);
+    let vd2 = wr(o, NMB + 8 * (k as usize) + 1, n);
+    let vd3 = wr(o, NMB + 8 * (k as usize) + 2, 0);
+    let vd4 = wr(o, NMB + 8 * (k as usize) + 3, 0);
+    let vd5 = wr(o, NMB + 8 * (k as usize) + 4, 0);
+    let vd6 = wr(o, NMB + 8 * (k as usize) + 5, 0);
+    let vd7 = wr(o, NMB + 8 * (k as usize) + 6, 0);
+    let vd8 = wr(o, NMB + 8 * (k as usize) + 7, 0);
+    let vd9 = wr(o, 1, top + n);
+    let vd10 = wr(o, 0, k + 1);
+    return k;
+}

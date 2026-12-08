@@ -1,0 +1,12 @@
+pub fn mk_bound(h: &mut [u8], i: u32, ty: u32) -> (r: u32)
+    free r, h
+{
+    if ty == NONE {
+        return NONE;
+    }
+    if i >= 1000000 {
+        return NONE;
+    }
+    let t = tm_put(h, 3 + 16 * (i + 1), i, 0, ty);
+    return t;
+}

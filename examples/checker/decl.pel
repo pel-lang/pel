@@ -1,0 +1,50 @@
+pub fn decl(o: &mut [u8], h: &mut [u8], kind: u32) -> (r: u32)
+    free r, o, h
+{
+    if kind == 1 {
+        let s = d_begin(o);
+        return s;
+    }
+    if kind == 2 {
+        let s = d_seal(o);
+        return s;
+    }
+    if kind == 3 {
+        let s = d_tv(o, h);
+        return s;
+    }
+    if kind == 4 {
+        let s = d_ta(o, h);
+        return s;
+    }
+    if kind == 5 {
+        let s = d_v(o, h);
+        return s;
+    }
+    if kind == 6 {
+        let s = d_c(o, h);
+        return s;
+    }
+    if kind == 7 {
+        let s = d_b(o, h);
+        return s;
+    }
+    if kind == 8 {
+        let s = d_a(o, h);
+        return s;
+    }
+    if kind == 9 {
+        let s = d_l(o, h);
+        return s;
+    }
+    if kind == 10 {
+        let s = d_define(o, h);
+        return s;
+    }
+    if kind == 11 {
+        let s = d_deftype(o, h);
+        return s;
+    }
+    let z = d_thm(o, h);
+    return z;
+}

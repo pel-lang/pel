@@ -1,0 +1,30 @@
+pub fn r_insttype(o: &mut [u8], h: &mut [u8]) -> (r: u32)
+    free r, o, h
+{
+    let n = rd(o, 9);
+    if n < 1 {
+        return 0;
+    }
+    if n % 2 != 1 {
+        return 0;
+    }
+    let i = arg(o, 0);
+    let ok = th_ok(o, i);
+    if ok == 0 {
+        return 0;
+    }
+    let ev = it_env(o, h, n);
+    if ev == 0 {
+        return 0;
+    }
+    let g = mm_new(h);
+    if g == 0 {
+        return 0;
+    }
+    let hy = th_h(o, i);
+    let m = map_ty(o, h, hy);
+    let c = th_c(o, i);
+    let e = rb_ty(h, c, FUEL);
+    let s = th_add(o, m, e);
+    return s;
+}

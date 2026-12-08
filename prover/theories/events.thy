@@ -38,26 +38,26 @@ qed
 
 define fixed_at (f:num -> instr) s = (fetch (memory s) (mpc s) = f (mpc s) /\ ~svc (memory s) (mpc s));
 
-theorem tnext_nosvc: !r z c p h R W t s1 t1. ~svc h p ==> (tnext (Mach r z c p h) R W t s1 t1 <=> s1 = go (fetch h p) R W r z c p h /\ t1 = t)
+theorem tnext_nosvc: !r z c p h R W t s1 t1 nf vf. ~svc h p ==> (tnext (Mach r z c p h nf vf) R W t s1 t1 <=> s1 = go (fetch h p) R W r z c p h nf vf /\ t1 = t)
 proof intro; rewrite [tnext_def]; simp [h1] qed
 
 theorem tlog_fixed: !f R W s t s1 e1. fixed_at f s ==> (tlog R W s (elog_of t) s1 e1 <=> s1 = step s f R W /\ e1 = elog_of t)
 proof
   intro; use mach_cases "s"
-  have se "s = Mach x0 x1 x2 x3 x4" { assumption }
+  have se "s = Mach x0 x1 x2 x3 x4 x5 x6" { assumption }
   have pl "fixed_at f s" { assumption }; unfold_at pl [fixed_at_def, se, memory_def, mpc_def]
   have fe "fetch x4 x3 = f x3" { assumption }
   have ns "~svc x4 x3" { assumption }
   split
   { intro; obtain "?t1. e1 = elog_of t1 /\ tnext s R W t s1 t1" { apply tlog_back; assumption }
-    have tn "tnext (Mach x0 x1 x2 x3 x4) R W t s1 t1" { have a "tnext s R W t s1 t1" { assumption }; unfold_at a [se]; assumption }
-    have q "s1 = go (fetch x4 x3) R W x0 x1 x2 x3 x4 /\ t1 = t" { have e "tnext (Mach x0 x1 x2 x3 x4) R W t s1 t1 <=> s1 = go (fetch x4 x3) R W x0 x1 x2 x3 x4 /\ t1 = t" { apply tnext_nosvc; assumption }; unfold_at tn [e]; split >> assumption }
-    have q1 "s1 = go (fetch x4 x3) R W x0 x1 x2 x3 x4" { cases q; assumption }
+    have tn "tnext (Mach x0 x1 x2 x3 x4 x5 x6) R W t s1 t1" { have a "tnext s R W t s1 t1" { assumption }; unfold_at a [se]; assumption }
+    have q "s1 = go (fetch x4 x3) R W x0 x1 x2 x3 x4 x5 x6 /\ t1 = t" { have e "tnext (Mach x0 x1 x2 x3 x4 x5 x6) R W t s1 t1 <=> s1 = go (fetch x4 x3) R W x0 x1 x2 x3 x4 x5 x6 /\ t1 = t" { apply tnext_nosvc; assumption }; unfold_at tn [e]; split >> assumption }
+    have q1 "s1 = go (fetch x4 x3) R W x0 x1 x2 x3 x4 x5 x6" { cases q; assumption }
     have q2 "t1 = t" { cases q; assumption }
     split { rewrite [q1, se, step_def, fe] } { have e "e1 = elog_of t1" { assumption }; rewrite [e, q2] } }
   { intro; unfold [tlog_def]; exists "t" "t"; conjs
     { simp } { assumption }
-    { have e "tnext (Mach x0 x1 x2 x3 x4) R W t s1 t <=> s1 = go (fetch x4 x3) R W x0 x1 x2 x3 x4 /\ t = t" { apply tnext_nosvc; assumption }
+    { have e "tnext (Mach x0 x1 x2 x3 x4 x5 x6) R W t s1 t <=> s1 = go (fetch x4 x3) R W x0 x1 x2 x3 x4 x5 x6 /\ t = t" { apply tnext_nosvc; assumption }
       rewrite [se, e]; split { rewrite [h5, se, step_def, fe] } { simp } } }
 qed
 

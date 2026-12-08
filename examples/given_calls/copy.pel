@@ -3,10 +3,13 @@ pub fn copy(src: &[u8], dst: &mut [u8]) -> (r: usize)
     ensures
         r == src.len(),
         forall j in 0..src.len(): dst[j] == src[j],
+        forall j in src.len()..dst.len(): dst[j] == old(dst)[j],
 {
     let mut i: usize = 0;
     while i < src.len()
-        invariant forall j in 0..i: dst[j] == src[j]
+        invariant
+            forall j in 0..i: dst[j] == src[j],
+            forall j in src.len()..dst.len(): dst[j] == old(dst)[j],
     {
         dst[i] = src[i];
         i = i + 1;

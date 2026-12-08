@@ -1,0 +1,29 @@
+pub fn ty_sub(h: &[u8], t: u32, big: u32, fuel: u32) -> (r: u32)
+    requires fuel <= FUEL
+    free r
+    decreases fuel
+{
+    if fuel == 0 {
+        return 0;
+    }
+    let kind = ty_kind(h, t);
+    if kind == 1 {
+        let name = ty_name(h, t);
+        let x = ty_has(h, big, name, FUEL);
+        return x;
+    }
+    if kind == 2 {
+        return 1;
+    }
+    let ta = ty_a(h, t);
+    let a = ty_sub(h, ta, big, fuel - 1);
+    if a == 0 {
+        return 0;
+    }
+    if kind == 3 {
+        return 1;
+    }
+    let tb = ty_b(h, t);
+    let b = ty_sub(h, tb, big, fuel - 1);
+    return b;
+}

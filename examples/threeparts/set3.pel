@@ -7,7 +7,10 @@ pub fn set3(a: &mut [u8], b: &mut [u8], c: &mut [u8]) -> (r: usize)
         r == 0,
         a[0] == 1,
         b[0] == 2,
-        c[0] == 3
+        c[0] == 3,
+        forall j in 1..a.len(): a[j] == old(a)[j],
+        forall j in 1..b.len(): b[j] == old(b)[j],
+        forall j in 1..c.len(): c[j] == old(c)[j]
 {
     a[0] = 1;
     b[0] = 2;

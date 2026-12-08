@@ -1,5 +1,6 @@
 pub fn pairs(s: &[u8]) -> (r: usize)
     ensures r <= s.len()
+    free r
 {
     let mut i: usize = 0;
     let mut k: usize = 0;

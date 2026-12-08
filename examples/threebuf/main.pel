@@ -1,6 +1,6 @@
 pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
     requires input.len() <= out.len()
-    ensures r == input.len() || r == 0
+    ensures r == input.len() || r == 0 free r, out
 {
     let n = input.len();
     if n > 16 {

@@ -1,0 +1,12 @@
+pub fn d_begin(o: &mut [u8]) -> (r: u32)
+    free r, o
+{
+    let n = rd(o, 9);
+    if n != 0 {
+        return 0;
+    }
+    let vd1 = wr(o, 2, 0);
+    let vd2 = wr(o, 3, 0);
+    let vd3 = wr(o, 4, 0);
+    return 1;
+}

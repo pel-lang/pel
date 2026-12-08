@@ -1,0 +1,23 @@
+pub fn step(o: &mut [u8], h: &mut [u8]) -> (r: u32)
+    free r, o, h
+{
+    let kind = rd(o, 10);
+    if kind == 0 {
+        return 0;
+    }
+    if kind > 28 {
+        return 0;
+    }
+    let c = closing(kind);
+    let vd1 = wr(o, 7, c);
+    if kind >= 14 {
+        let n = rd(o, 8);
+        if n < 4000000000 {
+            let vd2 = wr(o, 8, n + 1);
+        }
+        let s = rule(o, h, kind);
+        return s;
+    }
+    let d = decl(o, h, kind);
+    return d;
+}

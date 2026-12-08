@@ -2,5 +2,5 @@ pub fn mid(src: &[u8], dst: &mut [u8]) -> (r: usize)
     requires src.len() <= dst.len()
     ensures
         r == src.len(),
-        forall j in 0..src.len(): dst[j] == src[j],
+        forall j in 0..src.len(): dst[j] == src[j] free dst[r..]
 = "mid.thy" calls copy, mark stack 112;

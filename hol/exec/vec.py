@@ -136,13 +136,13 @@ def vleaves():
     SM = 'go_def, vgo_def, qmach_def, qwr_f, qvw_f, store_zero'
     def ln(v):
         return 'have l%s "!i. i < 16 ==> lanes r %s i = vbyte (VG %s %s) i" { apply qlanes %s "r" "h" "%s" { assumption } { assumption } }' % (v, v, v, WS, QSG, v)
-    L.append('define qvmov (d:num) (n:num) vn z c p %s = qfin F T d (vbyte vn 0) F 0 0 F 0 0 F 0 0 z c (WADD p 4) 0 0 0 0 0 0 %s;' % (S, S))
-    L.append('define qvceq (d:num) (n:num) (m:num) vn vm z c p %s = qfin F F 0 0 F 0 0 F 0 0 T d (qceq 16 vn vm) z c (WADD p 4) 0 0 0 0 0 0 %s;' % (S, S))
-    L.append('define qvmn (d:num) (n:num) (m:num) vn vm z c p %s = qfin F F 0 0 F 0 0 F 0 0 T d (qvmin 16 vn vm) z c (WADD p 4) 0 0 0 0 0 0 %s;' % (S, S))
-    L.append('define qvminv (d:num) (n:num) vn z c p %s = qfin F F 0 0 F 0 0 F 0 0 T d (qminv vn) z c (WADD p 4) 0 0 0 0 0 0 %s;' % (S, S))
-    L.append('define qvldr w t (n:num) (m:num) rn rm z c p rl1 rh1 rl2 rh2 (wl1:num) (wh1:num) (wl2:num) (wh2:num) %s = if qrw w (WADD rn rm) rl1 rh1 rl2 rh2 then qfin (~qwinw w (WADD rn rm) mb) F 0 0 F 0 0 F 0 0 T t (qvl 16 0 w (WADD rn rm) mb %s) z c (WADD p 4) 0 0 0 0 0 0 %s else qfin F F 0 0 F 0 0 F 0 0 F 0 0 z c p 0 0 0 0 0 0 %s;' % (S, MS, S, S))
-    B = 'z c p R W %s r h' % S
-    L.append("""theorem qvmov_ok: !d n %s. qin %s r h ==> n < 32 ==> qagree (qvmov d n %s z c p %s) (go (Vector (Vmov d n)) R W r z c p h) mb r h
+    L.append('define qvmov (d:num) (n:num) vn z c p nf vf %s = qfin F T d (vbyte vn 0) F 0 0 F 0 0 F 0 0 z c (WADD p 4) nf vf 0 0 0 0 0 0 %s;' % (S, S))
+    L.append('define qvceq (d:num) (n:num) (m:num) vn vm z c p nf vf %s = qfin F F 0 0 F 0 0 F 0 0 T d (qceq 16 vn vm) z c (WADD p 4) nf vf 0 0 0 0 0 0 %s;' % (S, S))
+    L.append('define qvmn (d:num) (n:num) (m:num) vn vm z c p nf vf %s = qfin F F 0 0 F 0 0 F 0 0 T d (qvmin 16 vn vm) z c (WADD p 4) nf vf 0 0 0 0 0 0 %s;' % (S, S))
+    L.append('define qvminv (d:num) (n:num) vn z c p nf vf %s = qfin F F 0 0 F 0 0 F 0 0 T d (qminv vn) z c (WADD p 4) nf vf 0 0 0 0 0 0 %s;' % (S, S))
+    L.append('define qvldr w t (n:num) (m:num) rn rm z c p nf vf rl1 rh1 rl2 rh2 (wl1:num) (wh1:num) (wl2:num) (wh2:num) %s = if qrw w (WADD rn rm) rl1 rh1 rl2 rh2 then qfin (~qwinw w (WADD rn rm) mb) F 0 0 F 0 0 F 0 0 T t (qvl 16 0 w (WADD rn rm) mb %s) z c (WADD p 4) nf vf 0 0 0 0 0 0 %s else qfin F F 0 0 F 0 0 F 0 0 F 0 0 z c p nf vf 0 0 0 0 0 0 %s;' % (S, MS, S, S))
+    B = 'z c p nf vf R W %s r h' % S
+    L.append("""theorem qvmov_ok: !d n %s. qin %s r h ==> n < 32 ==> qagree (qvmov d n %s z c p nf vf %s) (go (Vector (Vmov d n)) R W r z c p h nf vf) mb r h
 proof
   intro; %s
   have a "lanes r n 0 = vbyte %s 0" { apply ln; arith }
@@ -150,7 +150,7 @@ proof
   apply qfin_ok { assumption } { intro; simp [%s, qwr_def, a] }
 qed""" % (B, S, VN, S, ln('n'), VN, SM))
     for nm, ctor, lane, lem in [('qvceq', 'Vceq', 'if lanes r n i = lanes r m i then 255 else 0', 'qceq'), ('qvmn', 'Vmin', 'MIN (lanes r n i) (lanes r m i)', 'qvmin')]:
-        L.append("""theorem %s_ok: !d n m %s. qin %s r h ==> n < 32 ==> m < 32 ==> qagree (%s d n m %s %s z c p %s) (go (Vector (%s d n m)) R W r z c p h) mb r h
+        L.append("""theorem %s_ok: !d n m %s. qin %s r h ==> n < 32 ==> m < 32 ==> qagree (%s d n m %s %s z c p nf vf %s) (go (Vector (%s d n m)) R W r z c p h nf vf) mb r h
 proof
   intro; %s; %s
   have e "setv r d (\\i. %s) = setv r d (\\i. vbyte (%s 16 %s %s) i)"
@@ -164,7 +164,7 @@ proof
 qed""" % (nm, B, S, nm, VN, VM, S, ctor, ln('n'), ln('m'), lane, lem, VN, VM, VN, VM, lem, VN, VM,
           lane.replace('lanes r n i', 'vbyte %s i' % VN).replace('lanes r m i', 'vbyte %s i' % VM), lem, nm, SM))
     mv = 'MINV (lanes r n)'
-    L.append("""theorem qvminv_ok: !d n %s. qin %s r h ==> n < 32 ==> qagree (qvminv d n %s z c p %s) (go (Vector (Vminv d n)) R W r z c p h) mb r h
+    L.append("""theorem qvminv_ok: !d n %s. qin %s r h ==> n < 32 ==> qagree (qvminv d n %s z c p nf vf %s) (go (Vector (Vminv d n)) R W r z c p h nf vf) mb r h
 proof
   intro; %s
   have mv "MINV (lanes r n) = qminv %s" { unfold [MINV_def, qminv_def]; %s; simp [%s] }
@@ -176,7 +176,7 @@ qed""" % (B, S, VN, S, ln('n'), VN, '; '.join('have b%d "lanes r n %d = vbyte %s
     A = '(WADD (r n) (r m))'
     RLs = 'rl1 rh1 rl2 rh2'
     WLs = 'wl1 wh1 wl2 wh2'
-    T = """theorem qvldr_ok: !w t n m z c p @RL @WL @S r h. qin @S r h ==> n < 32 ==> m < 32 ==> qagree (qvldr w t n m (RG n @XS) (RG m @XS) z c p @RL @WL @S) (go (Vector (Vldr w t n m)) (qR @RL) (qR @WL) r z c p h) mb r h
+    T = """theorem qvldr_ok: !w t n m z c p nf vf @RL @WL @S r h. qin @S r h ==> n < 32 ==> m < 32 ==> qagree (qvldr w t n m (RG n @XS) (RG m @XS) z c p nf vf @RL @WL @S) (go (Vector (Vldr w t n m)) (qR @RL) (qR @WL) r z c p h nf vf) mb r h
 proof
   intro
   note en qrg @Q "r" "h" "n"

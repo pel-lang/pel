@@ -6,6 +6,8 @@ use crate::syntax::{Expr, ExprKind, FnDef, Item, Stmt, StmtKind, Type};
 use crate::Res;
 use std::collections::HashMap;
 
+mod share;
+
 fn kind(f: &FnDef) -> Res<&str> {
     match &f.result {
         Some((_, Type::Name(t, None))) if t == "bool" || limit(t).is_some() => Ok(t),
@@ -1671,6 +1673,9 @@ struct Layout {
 
 impl Layout {
     fn size(node: &Node) -> String {
+        if share::is(node) {
+            return "pel_far".into();
+        }
         let mut parts = vec![format!("{}_size", node.module)];
         if node.deep > 0 || node.cyc {
             for k in &node.kids {
@@ -1713,10 +1718,13 @@ impl Layout {
              compute {label}_s{k} = assemble {label}_c{k} [{label}_c{k}_def, {}split_word_def];\n\n\
              theorem {label}_s{k}_bytes: blen {label}_s{k} = 12\nproof simp [{label}_s{k}_def] qed\n\n\
              theorem {label}_s{k}_installed: !mem p. aligned p /\\ loaded {label}_s{k} mem p ==> \
-             installed {label}_c{k} (fetch mem) p\nproof\n  unfold [{label}_s{k}_def, {label}_c{k}_def, {}]\n  \
+             installed {label}_c{k} (fetch mem) p\nproof\n  unfold [{label}_s{k}_def, {label}_c{k}_def{}]\n  \
              repeat {{\n    {}\n  }}\n  intro; apply load_nil >> assumption\nqed\n\n",
             size_defs(kid),
-            size_defs(kid).trim_end_matches(", "),
+            match size_defs(kid).trim_end_matches(", ") {
+                "" => String::new(),
+                d => format!(", {d}"),
+            },
             crate::lower::DECODE
         );
         let at = self.put(format!("{label}_s{k}"), "12");
@@ -1860,8 +1868,12 @@ impl Layout {
     }
 
     fn lay(&mut self, node: &Node) -> Res<(String, usize)> {
+        if share::is(node) {
+            return share::lay(self, node);
+        }
         let at = self.pos.clone();
         let got = self.lay_meets(node)?;
+        share::laid(node, &at, &got);
         if node.deep > 0 {
             self.proof += &format!(
                 "  have \"meets2 (arm {c}) arm_std ({d}) pel_{s}_writes quiet (lift_z pel_{s}_spec) ({at})\" {{ apply lift2; assumption }}\n",
@@ -2216,6 +2228,9 @@ impl Layout {
 }
 
 fn size_defs(node: &Node) -> String {
+    if share::is(node) {
+        return "pel_far_def, ".into();
+    }
     let mut out = format!("{}_size_def, ", node.module);
     for k in &node.kids {
         out += &size_defs(k);
@@ -2262,6 +2277,7 @@ pub fn link(face: &[Item], label: &str, parts: &[&str], claims: &[(String, Strin
     if root.ev {
         return link_ev(f, label, &root);
     }
+    let root = share::dedup(root);
     let code = format!("(within p (p + {label}_size) (fetch h))");
     let mut lay = Layout {
         label: label.into(),
@@ -2277,11 +2293,11 @@ pub fn link(face: &[Item], label: &str, parts: &[&str], claims: &[(String, Strin
     let (depth, need) = lay.lay(&root)?;
     let (image, machine_defs, size_list, sel_defs, rest) = image_of(&lay, label);
     let (bytes, total) = rest.split_once('\u{1}').unwrap_or_default();
-    let mut out = lay.defs.clone();
+    let mut out = share::defs().to_string() + &lay.defs;
     let wr = format!("pel_{}_writes", f.name);
     let claimed: String = claims.iter().map(|(_, c)| format!("({c}) /\\\n  ")).collect();
     let claim_facts: String =
-        claims.iter().map(|(n, c)| format!("  have {n}_accepted \"{c}\" {{ assumption }}\n")).collect();
+        claims.iter().map(|(n, c)| format!("  have {n}_accepted \"{c}\" {{ assumption }}\n")).chain([share::fact().to_string()]).collect();
     out += &format!(
         "define {label}_image = {image};\n\n\
          evaluate {label}_machine {label}_made = {label}_image [{label}_image_def, {machine_defs}{sel_defs}stub_def, split_word_def];\n\n\
@@ -2305,6 +2321,30 @@ pub fn link(face: &[Item], label: &str, parts: &[&str], claims: &[(String, Strin
             (Place::Slice(n, _) | Place::Unique(n, _), _) => {
                 let m = n + 1;
                 let mine = matches!(g.before[x], Place::Unique(..));
+                if g.wide.contains(n) {
+                    let w = if mine { " /\\ W x" } else { "" };
+                    let sq = format!("sq_of (r {m}) (\\i. load 8 h (r {n} + 8 * i))");
+                    let each = format!("!x. r {n} <= x /\\ x < r {n} + 8 * r {m} ==> R x{w} /\\ ~(r 31 <= x + {need} /\\ x < r 31)");
+                    pre.push(format!("r {n} + 8 * r {m} < WORD"));
+                    pre.push(format!("r {m} < {}", crate::lower::fits(true)));
+                    pre.push(format!("({each})"));
+                    views.push(format!("\"{sq}\""));
+                    reads += &format!(
+                        "  have each{n} \"{each}\" {{ assumption }}\n  \
+                         have e{n}r \"!x. r {n} <= x /\\ x < r {n} + 8 * r {m} ==> R x /\\ ~(r 31 <= x + {need} /\\ x < r 31)\" {{ intro1; intro1; use each{n} \"x\"; split >> assumption }}\n  \
+                         have \"sq_len ({sq}) = r {m}\" {{ apply sq_len_of }}\n  \
+                         have \"readq (safe R r {need}) h (r {n}) (r {m}) (sq_at ({sq}))\"\n    \
+                         {{ unfold [readq_def, safe_def]; split {{ assumption }}\n      \
+                         {{ split {{ intro1; intro1; apply e{n}r >> assumption }} {{ intro1; intro1; {{ simp [] }} | {{ simp [sq_at_of] }} | {{ auto [sq_at_of] }} }} }} }}\n"
+                    );
+                    if mine {
+                        reads += &format!(
+                            "  have \"!x. r {n} <= x /\\ x < r {n} + 8 * r {m} ==> safe W r {need} x\"\n    \
+                             {{ unfold [safe_def]; intro1; intro1; use each{n} \"x\"; split >> assumption }}\n"
+                        );
+                    }
+                    continue;
+                }
                 let w = if mine { format!(" /\\ W (r {n} + i)") } else { String::new() };
                 pre.push(format!("r {n} + r {m} < WORD"));
                 pre.push(format!("r {m} < {}", crate::lower::fits(g.wide.contains(n))));
@@ -2347,7 +2387,10 @@ pub fn link(face: &[Item], label: &str, parts: &[&str], claims: &[(String, Strin
             inner = format!("(UPDATE {inner} {n} Shared)");
         }
     }
-    let actual = g.actual.join(" ");
+    let mut actual = g.actual.join(" ");
+    for n in &g.wide {
+        actual = actual.replace(&format!("(view r h {n})"), &format!("(\\i. load 8 h (r {n} + 8 * i))"));
+    }
     pre.push(format!("pel_{}_requires {actual}", f.name));
     let name = format!("pel_{}", f.name);
     let head = format!(
@@ -2357,10 +2400,10 @@ pub fn link(face: &[Item], label: &str, parts: &[&str], claims: &[(String, Strin
          theorem {label}_grows: !h p. {claimed}aligned p /\\ loaded {label}_machine h p /\\ p + {label}_size < WORD ==>\n  \
          meets2_any (arm2 (\\x. Old ({code} x))) arm_std {need} {wr} quiet (lift_z pel_{0}_spec) p\nproof\n  \
          intro; apply grow_any; apply to_any; apply {label}_contract >> assumption\nqed\n\n\
-         theorem {label}_machine_code: !R W h p r z w.\n  {claimed}\
+         theorem {label}_machine_code: !R W h p r z w nf vf.\n  {claimed}\
          loaded {label}_machine h p /\\ aligned p /\\ p + {label}_size < WORD /\\ untouched W p (p + {label}_size) /\\\n  \
          fine r h /\\ stack R W r {need} /\\\n  {1} ==>\n  \
-         ?k z1 w1 h1. runs R W (Mach r z w p h) (Mach k z1 w1 (r 30) h1) /\\\n    ",
+         ?k z1 w1 h1 nf1 vf1. runs R W (Mach r z w p h nf vf) (Mach k z1 w1 (r 30) h1 nf1 vf1) /\\\n    ",
         f.name,
         pre.join(" /\\\n  ")
     );
@@ -2386,22 +2429,26 @@ pub fn link(face: &[Item], label: &str, parts: &[&str], claims: &[(String, Strin
         Some((n, _)) if g.unique.len() == 2 => {
             let (m, n2) = (n + 1, g.unique[1]);
             let m2 = n2 + 1;
+            let (at2, hi2) = match g.wide.contains(&n2) {
+                true => (format!("load 8 h1 (r {n2} + 8 * i)"), format!("r {n2} + 8 * r {m2}")),
+                false => (format!("h1 (r {n2} + i)"), format!("r {n2} + r {m2}")),
+            };
             let goal = |v: &str| -> Res<String> {
                 Ok(format!(
-                    "(?u u2. (sq_len u = r {m} /\\ (!i. i < r {m} ==> h1 (r {n} + i) = sq_at u i)) /\\ (sq_len u2 = r {m2} /\\ (!i. i < r {m2} ==> h1 (r {n2} + i) = sq_at u2 i)) /\\ {})",
+                    "(?u u2. (sq_len u = r {m} /\\ (!i. i < r {m} ==> h1 (r {n} + i) = sq_at u i)) /\\ (sq_len u2 = r {m2} /\\ (!i. i < r {m2} ==> {at2} = sq_at u2 i)) /\\ {})",
                     post(f, &format!("{actual} u u2"), v)?
                 ))
             };
             out += &format!(
                 "{} /\\\n    \
-                 abi k r /\\ (!x. ~(r 31 <= x + {need} /\\ x < r 31) /\\ ~(r {n} <= x /\\ x < r {n} + r {m}) /\\ ~(r {n2} <= x /\\ x < r {n2} + r {m2}) ==> h1 x = h x)\nproof\n  intro\n{reads}  \
+                 abi k r /\\ (!x. ~(r 31 <= x + {need} /\\ x < r 31) /\\ ~(r {n} <= x /\\ x < r {n} + r {m}) /\\ ~(r {n2} <= x /\\ x < {hi2}) ==> h1 x = h x)\nproof\n  intro\n{reads}  \
                  have \"meets {code} p {need} {wr} {name}_spec\" {{ apply low2; apply {label}_contract >> assumption }}\n  \
                  have \"{name}_spec (safe R r {need}) (safe W r {need}) r h (\\v h1. {})\"\n    \
                  {{ unfold [{name}_spec_def, {name}_call_def, contract_sqn_def]; exists {}\n      \
                  conjs >> assumption | {{ intro1; intro1; intro1; intro1; intro1; exists \"w 0\" \"w 1\"; conjs >> assumption }} }}\n  \
-                 have rg \"!x. {wr} r x ==> (r {n} <= x /\\ x < r {n} + r {m}) \\/ (r {n2} <= x /\\ x < r {n2} + r {m2})\"\n    \
+                 have rg \"!x. {wr} r x ==> (r {n} <= x /\\ x < r {n} + r {m}) \\/ (r {n2} <= x /\\ x < {hi2})\"\n    \
                  {{ intro1; intro1; apply {wr}_in; assumption }}\n  \
-                 note run meets_runs_in2 \"R\" \"W\" \"h\" \"p\" \"p + {label}_size\" \"{need}\" \"{wr}\" \"{name}_spec\" \"r\" \"z\" \"w\" \"\\v h1. {}\" \"r {n}\" \"r {n} + r {m}\" \"r {n2}\" \"r {n2} + r {m2}\"\n  \
+                 note run meets_runs_in2 \"R\" \"W\" \"h\" \"p\" \"p + {label}_size\" \"{need}\" \"{wr}\" \"{name}_spec\" \"r\" \"z\" \"w\" \"\\v h1. {}\" \"r {n}\" \"r {n} + r {m}\" \"r {n2}\" \"{hi2}\"\n  \
                  apply run >> assumption\nqed\n",
                 goal("(k 0)")?,
                 goal("v")?,

@@ -1,0 +1,18 @@
+pub fn lg_onto(o: &[u8], h: &mut [u8]) -> (r: u32)
+    free r, h
+{
+    let a = ty_var(h, 5);
+    let b = ty_var(h, 6);
+    let gt = ty_fun(h, a, b);
+    let g = mk_var(h, 20, gt);
+    let x = mk_var(h, 22, a);
+    let z = mk_var(h, 23, b);
+    let gx = mk_app(h, g, x);
+    let e = mk_eq(h, z, gx);
+    let ab = t_abs(h, x, e);
+    let ex = lg_op1(h, 11, ab);
+    let allz = lg_all(h, z, ex);
+    let ag = t_abs(h, g, allz);
+    let s = lg_same(o, 16, ag);
+    return s;
+}

@@ -5,4 +5,6 @@ pub trust fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
         forall a in 1..input.len(): forall b in 1..input.len():
             run(input, 0, a) && input[a] == 32 && run(input, a + 1, b) &&
             dec(input, 0, a) + dec(input, a + 1, b) < 4294967296
-            ==> shows(out, 0, r, dec(input, 0, a) + dec(input, a + 1, b));
+            ==> shows(out, 0, r, dec(input, 0, a) + dec(input, a + 1, b)),
+        forall j in r..out.len(): out[j] == old(out)[j]
+    free r, out;

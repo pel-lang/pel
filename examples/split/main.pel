@@ -4,7 +4,9 @@ pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
         r == 4,
         out[0] == 65,
         out[2] == 65,
-        out[3] == 66
+        out[3] == 66,
+        out[1] == 66,
+        forall j in 4..out.len(): out[j] == old(out)[j]
 {
     out[0] = 65;
     out[1] = 66;

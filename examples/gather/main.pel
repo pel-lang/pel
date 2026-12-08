@@ -1,6 +1,8 @@
 pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
     requires out.len() == 1048576
-    ensures r <= 16
+    ensures r <= 16, r == read.len(), forall j in 0..r: out[j] == read[j],
+        forall j in 16..out.len(): out[j] == old(out)[j]
+    free out[r..]
     reads at most 17 times, at most 16 bytes
 {
     let k = gather(&mut out[0..16]);

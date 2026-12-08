@@ -1,0 +1,18 @@
+pub fn ty_con(h: &mut [u8], name: u32, n: u32, a: u32, b: u32) -> (r: u32)
+    free r, h
+{
+    if name >= MAXNM {
+        return NONE;
+    }
+    if n > 2 {
+        return NONE;
+    }
+    if a == NONE {
+        return NONE;
+    }
+    if b == NONE {
+        return NONE;
+    }
+    let t = ty_mk(h, 2 + n + 8 * name, a, b);
+    return t;
+}

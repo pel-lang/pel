@@ -1,0 +1,23 @@
+pub fn clean(s: &[u8], p: usize, e: usize) -> (r: u32)
+    requires p <= e, e <= s.len()
+    ensures
+        r <= 1,
+        r == 1 ==> forall j in p..e: istext(s[j]),
+        r == 0 ==> exists j in p..e: !istext(s[j]),
+{
+    let mut i: usize = p;
+    while i < e
+        invariant
+            p <= i,
+            i <= e,
+            e <= s.len(),
+            forall j in p..i: istext(s[j]),
+        decreases e - i
+    {
+        if s[i] < 32 || s[i] > 126 {
+            return 0;
+        }
+        i = i + 1;
+    }
+    return 1;
+}

@@ -54,7 +54,12 @@ direct() {
   prove ${d_name}_code "$d_uses" $out/${d_name}_code.thy > $out/${d_name}_code.out
   run $pel direct-proof $d_kind $d_face $d_source $out/${d_name}_code.out $out/$d_name.thy "$@"
   show=$d_show
-  prove $d_name "$d_uses ${d_name}_code" $out/$d_name.thy
+  if [ -f $out/${d_name}_shape.thy ]; then
+    prove ${d_name}_shape "$d_uses sep layout" $out/${d_name}_shape.thy > $out/${d_name}_shape.out
+    ( export PEL_LABEL_STEPS=${PEL_LABEL_STEPS:-${PEL_SEP_STEPS:-360000000}}; prove $d_name "$d_uses ${d_name}_code sep layout count ends conv meets2 links logic pieces reflect closing ${d_name}_shape" $out/$d_name.thy ) 2> $out/$d_name.err || { cat $out/$d_name.err; echo "PEL_OLD=0: $d_name: no proof on the new path ($(grep -v '^guard\|^cached' $out/$d_name.err | head -1 | cut -c1-300))"; return 1; }
+  else
+    prove $d_name "$d_uses ${d_name}_code" $out/$d_name.thy
+  fi
 }
 
 check() {
@@ -89,7 +94,7 @@ join() {
 }
 
 machine="arm machine decoding link modular calls program sep layout trace count ends conv meets2 grow events"
-compiler="function image direct links logic reflect evtrace"
+compiler="function image direct links logic pieces reflect closing evtrace"
 core="base arm machine decoding link modular calls program function image direct"
 needs() {
   got=base
@@ -118,6 +123,8 @@ for name in $machine $compiler; do
   prove $name "$(needs $name)" $t/$name.thy
   show=""
 done
+prove shape "$(needs meets2) meets2" $t/shape.thy
+prove shape_tri "$(needs logic) logic shape" $t/shape_tri.thy
 model="$core"
 two="sep layout count ends conv meets2 links grow"
 prove echo1 "$model trace $two events" examples/echo1/echo1.thy

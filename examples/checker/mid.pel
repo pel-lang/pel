@@ -1,0 +1,10 @@
+pub fn mid(o: &[u8], i: u32) -> (r: u32)
+    free r
+{
+    let n = rd(o, 3);
+    if i < n {
+        let x = rd(o, MIB + i as usize);
+        return x;
+    }
+    return NONE;
+}

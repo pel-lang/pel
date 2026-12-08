@@ -1,0 +1,19 @@
+pub fn hy_del(o: &mut [u8], p: u32, t: u32) -> (r: u32)
+    free r, o
+{
+    if p == NONE {
+        return NONE;
+    }
+    let has = hy_has(o, p, t);
+    if has == 0 {
+        return p;
+    }
+    let n = hy_len(o, p);
+    if n == 1 {
+        return HPB;
+    }
+    let top = rd(o, 5);
+    let k = hy_copy(o, p, t, top);
+    let s = hy_close(o, top, k);
+    return s;
+}

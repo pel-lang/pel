@@ -2,7 +2,7 @@ pub fn encode(input: &[u8], out: &mut [u8]) -> (r: usize)
     requires enc_len(input.len()) <= out.len(), input.len() < 4294967296
     ensures
         r == enc_len(input.len()),
-        forall p in 0..enc_len(input.len()): out[p] == enc(input, p)
+        forall p in 0..enc_len(input.len()): out[p] == enc(input, p) free out[r..]
 {
     let mut k: usize = 0;
     while 3 * k + 2 < input.len()

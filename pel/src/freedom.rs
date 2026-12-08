@@ -6,6 +6,7 @@ use std::process::Command;
 
 pub struct Job {
     pub name: String,
+    pub file: String,
     pub kind: &'static str,
     pub f: FnDef,
     pub face: String,
@@ -14,6 +15,7 @@ pub struct Job {
     pub calls: Vec<String>,
     pub looped: bool,
     pub deps: Vec<PathBuf>,
+    pub code: String,
 }
 
 pub struct Report {
@@ -101,6 +103,34 @@ fn terms(s: &str) -> Vec<String> {
     out
 }
 
+fn group(s: &str) -> Option<&str> {
+    let mut depth = 0;
+    for (i, c) in s.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return Some(&s[..i + 1]);
+        }
+    }
+    None
+}
+
+fn parts(body: &str, t: &str) -> Vec<(String, String)> {
+    let mut out = vec![];
+    let key = format!("(sq_sub {t} ");
+    let mut rest = body;
+    while let Some(k) = rest.find(&key) {
+        let tail = &rest[k..];
+        let found = group(tail).and_then(|g| tail[g.len()..].strip_prefix(" = ").and_then(|r| r.starts_with('(').then_some(r)).and_then(group).map(|e| (g.to_string(), e.to_string())));
+        out.extend(found);
+        rest = &rest[k + key.len()..];
+    }
+    out
+}
+
 fn subst(s: &str, var: &str, val: &str) -> String {
     let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '\'';
     let (mut out, mut cur) = (String::new(), String::new());
@@ -133,9 +163,6 @@ fn stack(j: &Job, totals: &HashMap<String, Result<u64, String>>) -> Result<(u64,
     if j.kind == "trust fn" {
         return Err("a trust fn: its contract is assumed, nothing about its code is proved".into());
     }
-    if j.looped {
-        return Err("part of a recursion: no theorem bounds the depth of the calls".into());
-    }
     let n = &j.name;
     let stmt = statement(&j.body, &format!("pel_{n}_accepted")).ok_or(format!("no pel_{n}_accepted"))?;
     let dot = stmt.find('.').ok_or("no binder")?;
@@ -149,6 +176,10 @@ fn stack(j: &Job, totals: &HashMap<String, Result<u64, String>>) -> Result<(u64,
         return Err("the accepted theorem has an unexpected form".into());
     }
     let own = sum(&t[2]).ok_or(format!("the stack term {} is not n plus numbers", t[2]))?;
+    if j.looped {
+        let with: Vec<&str> = j.calls.iter().map(|c| c.as_str()).collect();
+        return Err(format!("part of a recursion (calls {}): one call takes at most {own} bytes of its own, but the depth of the calls is not bounded by any theorem: meets2 has no rule that counts nested calls by a decreasing measure", with.join(", ")));
+    }
     let mut below = 0;
     for c in &j.calls {
         match totals.get(c) {
@@ -171,10 +202,20 @@ fn stack(j: &Job, totals: &HashMap<String, Result<u64, String>>) -> Result<(u64,
     Ok((own, total, Claim { name: format!("pel_{n}_stack"), stmt: claim_stmt, proof }))
 }
 
+fn result_name(j: &Job) -> Option<String> {
+    let r = j.f.result.as_ref().map(|r| r.0.clone());
+    if r.as_deref() != Some("pel__r") {
+        return r;
+    }
+    let ens = crate::project::arguments(&j.shape, &format!("pel_{}_vensures", j.name)).unwrap_or_default();
+    ens.iter().filter_map(|a| a.0.strip_prefix("w_")).find(|x| !ens.iter().any(|b| b.0 == format!("v_{x}"))).map(|x| x.to_string()).or(r)
+}
+
 struct Unique {
     owner: Option<String>,
     level: &'static str,
     claim: Claim,
+    shown: String,
 }
 
 fn uniques(j: &Job) -> Res<Vec<Unique>> {
@@ -186,7 +227,7 @@ fn uniques(j: &Job) -> Res<Vec<Unique>> {
     let src = if v.is_empty() { &j.face } else { &j.shape };
     let Some(ens) = crate::project::arguments(src, &format!("pel_{name}_{v}ensures")) else { return Ok(vec![]) };
     let req = crate::project::arguments(src, &format!("pel_{name}_{v}requires"));
-    let rname = j.f.result.as_ref().map(|r| r.0.clone());
+    let rname = result_name(j);
     let result = match ens.iter().any(|a| Some(a.0.clone()) == rname.as_ref().map(|r| format!("w_{r}"))) {
         true => rname.as_ref().map(|r| format!("w_{r}")),
         false => rname.as_ref().map(|r| format!("v_{r}")).filter(|r| ens.iter().any(|a| a.0 == *r)),
@@ -218,8 +259,35 @@ fn uniques(j: &Job) -> Res<Vec<Unique>> {
     hyps.push(call("b"));
     let ones = "intro1; ".repeat(binders.len());
     let roles: String = (0..hyps.len()).map(|i| format!("intro_role f{i}; ")).collect();
-    let proof = format!("  {{ {{ unfold [{d}]; {ones}{roles}each f; intro; close }} | {{ unfold [{d}]; intro; close }} }}", d = defs.join(", "));
-    let make = |thm: String, goal: String| Claim { name: thm, stmt: format!("!{}.\n  {} ==>\n  {goal}", binders.join(" "), hyps.join(" ==>\n  ")), proof: proof.clone() };
+    let split = format!(" | {{ unfold [{}]; intro; auto }}", defs.join(", "));
+    let typed = ens.iter().any(|a| a.1.starts_with("spec_"));
+    let proof = |deep: bool| format!("  {{ {{ unfold [{d}]; {ones}{roles}each f; intro; close }}{} | {{ unfold [{d}]; intro; close }} }}", if deep || typed { split.as_str() } else { "" }, d = defs.join(", "));
+    let make = |thm: String, goal: String| Claim { name: thm, stmt: format!("!{}.\n  {} ==>\n  {goal}", binders.join(" "), hyps.join(" ==>\n  ")), proof: proof(!goal.contains("sq_at")) };
+    let body = src.split(&format!("define pel_{name}_{v}ensures ")).nth(1).and_then(|r| r.split("\n\n").next()).unwrap_or("");
+    let alt = |x: &str| -> Option<String> {
+        let side = |t: &str, k: &str| outs.iter().fold(t.to_string(), |acc, o| subst(&acc, &o.0, &format!("{}_{k}", o.0)));
+        let mut haves = vec![];
+        let mut ats = vec![];
+        for (k, (part, e)) in parts(body, &format!("t_{x}")).into_iter().enumerate() {
+            if side(&e, "a") != e {
+                return None;
+            }
+            let (pa, pb) = (side(&part, "a"), side(&part, "b"));
+            haves.push(format!("have pa{k} \"!v_i. sq_at {pa} v_i = sq_at {pb} v_i\" {{ have ea \"{pa} = {e}\" {{ conjs >> assumption }}; have eb \"{pb} = {e}\" {{ conjs >> assumption }}; rewrite [ea, eb]; intro; simp [] }}; "));
+            ats.push(format!("have pi{k} \"sq_at {pa} i = sq_at {pb} i\" {{ apply pa{k} }}; "));
+        }
+        match haves.is_empty() {
+            true => None,
+            false => Some(format!(" | {{ unfold [{}]; {ones}{roles}{}each f; intro; {}simp_all [sq_at_sub]; close }}", defs.join(", "), haves.concat(), ats.concat())),
+        }
+    };
+    let make_x = |thm: String, goal: String, x: &str| {
+        let mut c = make(thm, goal);
+        if let Some(a) = alt(x) {
+            c.proof = format!("  {{ {}{a} }}", c.proof.trim());
+        }
+        c
+    };
     let mut out = vec![];
     for o in &outs {
         if o.0 == "v_pel__r" {
@@ -235,7 +303,7 @@ fn uniques(j: &Job) -> Res<Vec<Unique>> {
                 None => format!("pel_{name}_unique"),
                 Some(x) => format!("pel_{name}_unique_{x}"),
             };
-            out.push(Unique { owner, level: "all", claim: make(thm, goal) });
+            out.push(Unique { owner, level: "all", claim: make(thm, goal), shown: String::new() });
             continue;
         }
         let x = o.0.trim_start_matches("t_").to_string();
@@ -243,9 +311,18 @@ fn uniques(j: &Job) -> Res<Vec<Unique>> {
             continue;
         }
         let below = |bound: &str| format!("(!i. i < {bound} ==> sq_at {n}_a i = sq_at {n}_b i)", n = o.0);
-        out.push(Unique { owner: Some(x.clone()), level: "all", claim: make(format!("pel_{name}_unique_{x}"), below(&format!("sq_len s_{x}"))) });
+        let words = j.face.split(&format!("(sq_len s_{x}) = (")).nth(1).and_then(|r| r.split(&format!(" * v_{x}__n)")).next()).filter(|_| ins.iter().any(|a| a.0 == format!("v_{x}__n")));
+        let all = match words.and_then(|k| k.parse::<usize>().ok()) {
+            Some(k) => format!("(!j. j < v_{x}__n ==> {})", (0..k).map(|m| format!("sq_at {n}_a ({k} * j + {m}) = sq_at {n}_b ({k} * j + {m})", n = o.0)).collect::<Vec<_>>().join(" /\\ ")),
+            None => below(&format!("sq_len s_{x}")),
+        };
+        let all_claim = match words.is_some() {
+            true => make(format!("pel_{name}_unique_{x}"), all),
+            false => make_x(format!("pel_{name}_unique_{x}"), all, &x),
+        };
+        out.push(Unique { owner: Some(x.clone()), level: "all", claim: all_claim, shown: String::new() });
         if let Some(r) = result.as_ref().filter(|r| r.starts_with("v_") && outs.iter().any(|o| o.0 == **r && o.1 != "seq")) {
-            out.push(Unique { owner: Some(x.clone()), level: "result", claim: make(format!("pel_{name}_unique_{x}_below"), below(&format!("{r}_a"))) });
+            out.push(Unique { owner: Some(x.clone()), level: "result", claim: make_x(format!("pel_{name}_unique_{x}_below"), below(&format!("{r}_a")), &x), shown: String::new() });
         }
         for (fx, e) in &j.f.free {
             if *fx != x {
@@ -253,8 +330,34 @@ fn uniques(j: &Job) -> Res<Vec<Unique>> {
             }
             if let Some(e) = e {
                 let bound = lower(e, rname.as_deref(), &ins).ok_or(format!("`free {x}[..]`: the start may use numbers, number parameters, lengths and the result only"))?;
-                out.push(Unique { owner: Some(x.clone()), level: "free", claim: make(format!("pel_{name}_unique_{x}_kept"), below(&bound)) });
+                out.push(Unique { owner: Some(x.clone()), level: "free", claim: make_x(format!("pel_{name}_unique_{x}_kept"), below(&bound), &x), shown: String::new() });
             }
+        }
+    }
+    let mut one: Vec<String> = ins.iter().map(|(n, t)| format!("({n}:{t})")).collect();
+    one.extend(outs.iter().map(|(n, t)| format!("({n}_a:{t})")));
+    let hyps1 = hyps[..hyps.len() - 1].to_vec();
+    let ones1 = "intro1; ".repeat(one.len());
+    let roles1: String = (0..hyps1.len()).map(|i| format!("intro_role f{i}; ")).collect();
+    let proof1 = format!("  {{ {{ unfold [{d}]; {ones1}{roles1}each f; intro; close }} | {{ unfold [{d}]; intro; close }} }}", d = defs.join(", "));
+    for o in outs.iter().filter(|o| o.1 == "seq") {
+        let x = o.0.trim_start_matches("t_").to_string();
+        if !ins.iter().any(|a| a.0 == format!("s_{x}")) || ins.iter().any(|a| a.0 == format!("v_{x}__n")) {
+            continue;
+        }
+        let mut starts: Vec<&Expr> = vec![];
+        for e in &j.f.ensures {
+            if let ExprKind::Quant(true, _, lo, hi, _) = &e.kind {
+                if matches!(&hi.kind, ExprKind::Len(v) if matches!(&v.kind, ExprKind::Var(y) if *y == x)) {
+                    starts.push(lo);
+                }
+            }
+        }
+        for (k, lo) in starts.iter().enumerate() {
+            let (Some(b), Some(shown)) = (lower(lo, rname.as_deref(), &ins), show(lo)) else { continue };
+            let goal = format!("(!i. {b} <= i /\\ i < sq_len s_{x} ==> sq_at t_{x}_a i = sq_at s_{x} i)");
+            let claim = Claim { name: format!("pel_{name}_keeps_{x}_{k}"), stmt: format!("!{}.\n  {} ==>\n  {goal}", one.join(" "), hyps1.join(" ==>\n  ")), proof: proof1.clone() };
+            out.push(Unique { owner: Some(x.clone()), level: "keep", claim, shown });
         }
     }
     Ok(out)
@@ -265,12 +368,17 @@ fn prove(exe: &Path, out: &Path, name: &str, deps: &[PathBuf], mut claims: Vec<C
     let thy = out.join(format!("{name}_facts.thy"));
     let lib = out.join(format!("{name}_facts.lib"));
     let proof = out.join(format!("{name}_facts.holproof"));
+    let uses = out.join(format!("{name}_facts.uses"));
+    let deps = &crate::trimuse::trim(deps, &claims.iter().map(|c| format!("{}\n{}", c.stmt, c.proof)).collect::<Vec<_>>().join("\n"));
+    let full: Vec<String> = deps.iter().map(|u| std::fs::canonicalize(u).unwrap_or(u.clone()).display().to_string()).collect();
+    let _ = std::fs::write(&uses, full.join("\n") + "\n");
     let mut alone = false;
     loop {
         if claims.is_empty() {
             let _ = std::fs::remove_file(&thy);
             let _ = std::fs::remove_file(&lib);
             let _ = std::fs::remove_file(&proof);
+            let _ = std::fs::remove_file(&uses);
             return (vec![], failed);
         }
         let take = if alone { 1 } else { claims.len() };
@@ -290,31 +398,9 @@ fn prove(exe: &Path, out: &Path, name: &str, deps: &[PathBuf], mut claims: Vec<C
         cmd.arg("--save").arg(&lib).arg(&thy).arg("--export").arg(&proof);
         cmd.env("PEL_GIVEN_CHECK", "1");
         cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
-        let Ok(mut child) = cmd.spawn() else { return (vec![], failed) };
-        let mut err = String::new();
-        let mut pipe = child.stderr.take();
-        let reader = std::thread::spawn(move || {
-            let mut s = String::new();
-            if let Some(p) = pipe.as_mut() {
-                use std::io::Read;
-                let _ = p.read_to_string(&mut s);
-            }
-            s
-        });
-        let start = std::time::Instant::now();
-        let done = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break Some(status),
-                Ok(None) if start.elapsed().as_secs() >= 120 => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break None;
-                }
-                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
-                Err(_) => break None,
-            }
-        };
-        err += &reader.join().unwrap_or_default();
+        let Ok(got) = cmd.output() else { return (vec![], failed) };
+        let err = String::from_utf8_lossy(&got.stderr).to_string();
+        let done = Some(got.status);
         match done {
             Some(s) if s.success() && take == claims.len() => return (claims.iter().map(|c| c.name.clone()).collect(), failed),
             Some(s) if s.success() => {
@@ -323,15 +409,7 @@ fn prove(exe: &Path, out: &Path, name: &str, deps: &[PathBuf], mut claims: Vec<C
                 claims.push(c);
                 continue;
             }
-            None if take > 1 => {
-                alone = true;
-                continue;
-            }
-            None => {
-                let c = claims.remove(0);
-                failed.insert(c.name, "out of time (120 s)".into());
-                continue;
-            }
+            None => return (vec![], failed),
             Some(_) => {}
         }
         let line: usize = err.split(": line ").nth(1).and_then(|r| r.split(':').next()).and_then(|n| n.trim().parse().ok()).unwrap_or(1);
@@ -353,6 +431,29 @@ fn prove(exe: &Path, out: &Path, name: &str, deps: &[PathBuf], mut claims: Vec<C
         let c = claims.remove(at);
         failed.insert(c.name, why.chars().take(300).collect());
     }
+}
+
+fn once(exe: &Path, out: &Path, stem: &str, deps: &[PathBuf], text: &str) -> Result<(), String> {
+    let thy = out.join(format!("{stem}.thy"));
+    std::fs::write(&thy, text).map_err(|e| e.to_string())?;
+    let mut cmd = Command::new(exe);
+    for d in deps {
+        cmd.arg("--use").arg(d);
+    }
+    cmd.arg("--save").arg(out.join(format!("{stem}.lib"))).arg(&thy).arg("--export").arg(out.join(format!("{stem}.holproof")));
+    cmd.env("PEL_GIVEN_CHECK", "1").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+    let got = cmd.output().map_err(|e| e.to_string())?;
+    let uses = out.join(format!("{stem}.uses"));
+    if got.status.success() {
+        let full: Vec<String> = deps.iter().map(|u| std::fs::canonicalize(u).unwrap_or(u.clone()).display().to_string()).collect();
+        let _ = std::fs::write(&uses, full.join("\n") + "\n");
+        return Ok(());
+    }
+    let _ = std::fs::remove_file(&uses);
+    let _ = std::fs::remove_file(out.join(format!("{stem}.holproof")));
+    let err = String::from_utf8_lossy(&got.stderr).replace(&format!("{}/", out.display()), "");
+    let _ = std::fs::remove_file(out.join(format!("{stem}.lib")));
+    Err(format!("the counted proof did not pass: {}", err.lines().next().unwrap_or("failed").chars().take(300).collect::<String>()))
 }
 
 fn json_list(items: &[String]) -> String {
@@ -377,6 +478,14 @@ pub fn run(exe: &Path, out: &Path, jobs: &[Job]) -> Res<Vec<Report>> {
             claims.push(Claim { name: c.name.clone(), stmt: c.stmt.clone(), proof: c.proof.clone() });
         }
         let within = statement(&j.body, &format!("pel_{n}_within"));
+        let mut count_why = None;
+        let mut counted = None;
+        if j.kind == "compiled fn" && within.is_none() {
+            match crate::counted::theory(n, &j.body, &j.code).and_then(|c| once(exe, out, &format!("{n}_steps"), &j.deps, &c.text).map(|_| c)) {
+                Ok(c) => counted = statement(&c.text, &format!("pel_{n}_steps")).map(|st| (c, st)),
+                Err(e) => count_why = Some(e),
+            }
+        }
         if let Some(s) = &within {
             claims.push(Claim { name: format!("pel_{n}_steps_at_most"), stmt: s.clone(), proof: format!("  intro; apply pel_{n}_within >> assumption") });
         }
@@ -394,7 +503,7 @@ pub fn run(exe: &Path, out: &Path, jobs: &[Job]) -> Res<Vec<Report>> {
         let mut missing = vec![];
         let mut fields = vec![format!("\"function\": {}", crate::project::quoted(n)), format!("\"kind\": {}", crate::project::quoted(j.kind))];
         fields.push(format!("\"face\": {}", crate::project::quoted(&hash(&j.face))));
-        let rname = j.f.result.as_ref().map(|r| r.0.clone());
+        let rname = result_name(j);
         let freed = |x: &str| j.f.free.iter().any(|(f, e)| f == x && e.is_none());
         let mut result_fixed = None;
         if j.kind != "trust fn" {
@@ -417,12 +526,12 @@ pub fn run(exe: &Path, out: &Path, jobs: &[Job]) -> Res<Vec<Report>> {
                     },
                 ));
                 if !fixed && !rname.as_deref().is_some_and(freed) {
-                    missing.push(format!(
-                        "{n}: the result {} is not fixed by the contract ({}); say in ensures what it is, or mark it: free {}",
-                        rname.clone().unwrap_or_default(),
-                        why,
-                        rname.clone().unwrap_or_default()
-                    ));
+                    let r = rname.clone().unwrap_or_default();
+                    let fix = match guard(&j.f, &r) {
+                        Some(c) => format!("{c} ==> {r} == <what {n} returns then>"),
+                        None => format!("{r} == <what {n} returns, in terms of the inputs>"),
+                    };
+                    missing.push(place(j, &format!("the result {r} is not fixed by the contract"), &why, &fix, &r));
                 }
             }
         }
@@ -468,9 +577,17 @@ pub fn run(exe: &Path, out: &Path, jobs: &[Job]) -> Res<Vec<Report>> {
             bytes_fixed = Some(bytes_fixed.unwrap_or(true) && all);
             if !fine {
                 let r = rname.clone().unwrap_or_default();
-                missing.push(match below {
-                    true => format!("{n}: {x}[i] may hold any value when i >= {r} (only {x}[0..{r}] is fixed; {why}); add `forall j in {r}..{x}.len(): {x}[j] == old({x})[j]` or mark it: free {x}[{r}..]"),
-                    false => format!("{n}: no byte of {x} is shown fixed by the contract ({why}); say what {x} holds, or mark it: free {x}"),
+                let keep = |lo: &str| format!("forall j in {lo}..{x}.len(): {x}[j] == old({x})[j]");
+                let kept = us.iter().find(|u| u.owner.as_deref() == Some(x.as_str()) && u.level == "keep" && ok(&u.claim.name)).map(|u| u.shown.clone());
+                missing.push(match (below, guard(&j.f, x), written_to(&j.f, x).and_then(|e| text(e).map(|t| (t, show(e).is_some())))) {
+                    (false, None, _) if kept.is_some() => {
+                        let lo = kept.unwrap_or_default();
+                        place(j, &format!("{x}[0..{lo}] is not fixed: the ensures keep {x}[{lo}..] as it was, but the bytes before it are not shown fixed"), &why, &format!("forall j in 0..{lo}: {x}[j] == <what {n} writes there>"), x)
+                    }
+                    (true, _, _) => place(j, &format!("{x}[{r}..] is not fixed: the ensures say what {x}[0..{r}] holds, but not the bytes after it"), &why, &keep(&r), &format!("{x}[{r}..]")),
+                    (false, Some(c), _) => place(j, &format!("{x} is not fixed when {c}"), &why, &format!("{c} ==> {} (if {n} leaves {x} as it was then)", keep("0")), x),
+                    (false, None, Some((hi, ok))) => place(j, &format!("{x}[{hi}..] is not fixed: the ensures speak of {x}[0..{hi}] only"), &why, &keep(&hi), &if ok { format!("{x}[{hi}..]") } else { x.clone() }),
+                    (false, None, None) => place(j, &format!("{x} is not fixed by the contract: the ensures do not say what its bytes hold"), &why, &format!("{} (if {n} does not write {x}), or say what each byte holds", keep("0")), x),
                 });
             }
         }
@@ -507,9 +624,34 @@ pub fn run(exe: &Path, out: &Path, jobs: &[Job]) -> Res<Vec<Report>> {
             stack_n.map(|t| t.to_string()).unwrap_or("null".into())
         ));
         pinned.push((format!("{n}.proved.footprint"), foot));
-        let steps_ok = within.is_some() && ok(&format!("pel_{n}_steps_at_most"));
-        let steps_text = match (&within, steps_ok) {
-            (Some(s), true) => {
+        let mut ranges = vec![];
+        for x in &owners {
+            let keep = us.iter().find(|u| u.owner.as_deref() == Some(x.as_str()) && u.level == "keep" && ok(&u.claim.name));
+            match keep {
+                Some(u) => {
+                    let r = format!("{x}[0..{}]", u.shown);
+                    ranges.push(format!("{{\"owner\": {}, \"writes\": {}, \"theorem\": {}}}", crate::project::quoted(x), crate::project::quoted(&r), crate::project::quoted(&u.claim.name)));
+                    pinned.push((format!("{n}.proved.writes_{x}"), format!("only {r} ({}: {})", u.claim.name, stmts[&u.claim.name])));
+                }
+                None => {
+                    ranges.push(format!("{{\"owner\": {}, \"writes\": null, \"reason\": \"no ensures keeps a tail of {x} unchanged\"}}", crate::project::quoted(x)));
+                    pinned.push((format!("{n}.proved.writes_{x}"), format!("all of {x} (no theorem narrows it)")));
+                }
+            }
+        }
+        fields.push(format!("\"ranges\": {}", json_list(&ranges)));
+        let steps_ok = (within.is_some() && ok(&format!("pel_{n}_steps_at_most"))) || counted.is_some();
+        let steps_text = match (&within, &counted, steps_ok) {
+            (_, Some((c, st)), _) => {
+                fields.push(format!(
+                    "\"steps\": {{\"bound\": {}, \"shown\": {}, \"loops\": {}, \"theorem\": \"pel_{n}_steps\"}}",
+                    crate::project::quoted(&c.bound),
+                    crate::project::quoted(&c.shown),
+                    c.loops
+                ));
+                format!("steps <= {} (pel_{n}_steps: {st})", c.bound)
+            }
+            (Some(s), None, true) => {
                 let b = s.split("meets_in (\\r. ").nth(1).map(|r| {
                     let mut depth = 1i32;
                     r.chars().take_while(|c| {
@@ -532,10 +674,18 @@ pub fn run(exe: &Path, out: &Path, jobs: &[Job]) -> Res<Vec<Report>> {
                     (_, Some(_), _) => format!("the steps theorem did not pass: {}", failed.get(&format!("pel_{n}_steps_at_most")).cloned().unwrap_or_default()),
                     ("given fn", None, true) => "given without a `within` clause: the producer proved no bound".to_string(),
                     ("given fn", None, false) => "given and calls others: `within` is not yet for a function that calls".to_string(),
-                    _ => "compiled: the generator writes no counted proof (`within` is for given functions only)".to_string(),
+                    _ => format!("compiled: {}", count_why.clone().unwrap_or_default()),
+                };
+                let sep = j.kind == "compiled fn" && j.calls.is_empty() && j.body.contains(&format!("theorem pel_{n}_tri:"));
+                let why = match sep {
+                    true => "compiled on the separation path: pel_F_tri has no counted form, so the steps are not checked on this path".to_string(),
+                    false => why,
                 };
                 fields.push(format!("\"steps\": {{\"bound\": null, \"reason\": {}}}", crate::project::quoted(&why)));
-                format!("unbounded ({why})")
+                match sep {
+                    true => format!("unchecked ({why})"),
+                    false => format!("unbounded ({why})"),
+                }
             }
         };
         pinned.push((format!("{n}.proved.steps"), steps_text));
@@ -672,9 +822,20 @@ fn compare(key: &str, old: &str, new: &str, leq: &dyn Fn(&str, &str) -> bool) ->
                 true => by(number(old, "stack <= "), number(new, "stack <= ")),
             }
         }
+        p if p.starts_with("proved.writes_") => {
+            let range = |t: &str| t.strip_prefix("only ").map(|r| r.split(" (pel_").next().unwrap_or("").to_string());
+            match (range(old), range(new)) {
+                (Some(a), Some(b)) if a == b => Change::Better,
+                (None, Some(_)) => Change::Better,
+                (None, None) => Change::Same,
+                _ => Change::Worse,
+            }
+        }
         "proved.steps" => {
             let bound = |t: &str| t.strip_prefix("steps <= ").map(|r| r.split(" (pel_").next().unwrap_or("").to_string());
             match (bound(old), bound(new)) {
+                _ if new.starts_with("unchecked") => Change::Same,
+                (None, None) => Change::Same,
                 (_, None) => Change::Worse,
                 (None, Some(_)) => Change::Better,
                 (Some(a), Some(b)) if leq(&b, &a) => Change::Better,
@@ -692,8 +853,9 @@ fn compare(key: &str, old: &str, new: &str, leq: &dyn Fn(&str, &str) -> bool) ->
 
 fn good(key: &str, t: &str) -> bool {
     match key.splitn(2, '.').nth(1).unwrap_or("") {
-        "proved.stack" | "proved.steps" => !t.starts_with("unbounded"),
+        "proved.stack" | "proved.steps" => !t.starts_with("unbounded") && !t.starts_with("unchecked"),
         "proved.footprint" => !t.ends_with("unbounded"),
+        p if p.starts_with("proved.writes_") => t.starts_with("only "),
         _ => level(t) > 0,
     }
 }
@@ -760,14 +922,144 @@ fn short(t: &str) -> String {
     t.split(" (pel_").next().unwrap_or(t).to_string()
 }
 
-pub fn exact_mode(root: &Path) -> bool {
-    if std::env::var("PEL_EXACT").is_ok_and(|v| v == "1") {
-        return true;
+pub fn exact_mode(root: &Path) -> Res<Option<String>> {
+    if let Ok(v) = std::env::var("PEL_EXACT") {
+        return match v.as_str() {
+            "1" => Ok(None),
+            "0" => Ok(Some("PEL_EXACT=0".into())),
+            _ => Err(format!("PEL_EXACT={v}: write PEL_EXACT=1 for exact mode or PEL_EXACT=0 for loose mode")),
+        };
     }
-    std::fs::read_to_string(root.join("pel.toml")).is_ok_and(|t| {
-        t.lines().any(|l| {
-            let w: Vec<&str> = l.split('=').map(|s| s.trim()).collect();
-            w.len() == 2 && w[0] == "exact" && w[1] == "true"
-        })
+    let path = root.join("pel.toml");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let mut got: Option<Option<String>> = None;
+    for (i, l) in text.lines().enumerate() {
+        let Some((k, v)) = l.split('#').next().unwrap_or("").split_once('=') else { continue };
+        if k.trim() != "exact" {
+            continue;
+        }
+        if got.is_some() {
+            return Err(format!("{}:{}: exact is set twice", path.display(), i + 1));
+        }
+        got = Some(match v.trim() {
+            "true" => None,
+            "false" => Some("pel.toml: exact = false".into()),
+            v => return Err(format!("{}:{}: exact = {v}: write exact = true or exact = false (exact mode is the default)", path.display(), i + 1)),
+        });
+    }
+    Ok(got.flatten())
+}
+
+fn text(e: &Expr) -> Option<String> {
+    Some(match &e.kind {
+        ExprKind::Num(n) => n.to_string(),
+        ExprKind::Bool(b) => b.to_string(),
+        ExprKind::Var(x) => x.clone(),
+        ExprKind::Old(x) => format!("old({x})"),
+        ExprKind::Len(s) => format!("{}.len()", text(s)?),
+        ExprKind::Index(a, i) => format!("{}[{}]", text(a)?, text(i)?),
+        ExprKind::Not(a) => format!("!({})", text(a)?),
+        ExprKind::Bin(op, a, b) => format!("{} {op} {}", wrap(a)?, wrap(b)?),
+        ExprKind::Call(f, args) => format!("{f}({})", args.iter().map(text).collect::<Option<Vec<_>>>()?.join(", ")),
+        _ => return None,
     })
+}
+
+fn wrap(e: &Expr) -> Option<String> {
+    match &e.kind {
+        ExprKind::Bin(..) => Some(format!("({})", text(e)?)),
+        _ => text(e),
+    }
+}
+
+fn mentions(e: &Expr, x: &str) -> bool {
+    match &e.kind {
+        ExprKind::Var(y) | ExprKind::Old(y) => y == x,
+        ExprKind::Part(y, a, b) => y == x || mentions(a, x) || mentions(b, x),
+        ExprKind::Len(a) | ExprKind::Not(a) | ExprKind::Neg(a) | ExprKind::Cast(a, _) => mentions(a, x),
+        ExprKind::Index(a, b) | ExprKind::Bin(_, a, b) => mentions(a, x) || mentions(b, x),
+        ExprKind::Call(_, v) | ExprKind::Make(_, _, v) => v.iter().any(|a| mentions(a, x)),
+        ExprKind::If(a, b, c) | ExprKind::Quant(_, _, a, b, c) => mentions(a, x) || mentions(b, x) || mentions(c, x),
+        ExprKind::Match(a, arms) => mentions(a, x) || arms.iter().any(|(_, b)| mentions(b, x)),
+        _ => false,
+    }
+}
+
+fn guard(f: &FnDef, x: &str) -> Option<String> {
+    f.ensures.iter().find_map(|e| match &e.kind {
+        ExprKind::Bin("==>", c, b) if mentions(b, x) => match &c.kind {
+            ExprKind::Bin(op @ ("<" | "<=" | ">" | ">=" | "==" | "!="), l, r) => {
+                let flip = [("<", ">="), ("<=", ">"), (">", "<="), (">=", "<"), ("==", "!="), ("!=", "==")];
+                Some(format!("{} {} {}", wrap(l)?, flip.iter().find(|f| f.0 == *op)?.1, wrap(r)?))
+            }
+            ExprKind::Not(a) => text(a),
+            _ => Some(format!("!({})", text(c)?)),
+        },
+        _ => None,
+    })
+}
+
+fn written_to<'a>(f: &'a FnDef, x: &str) -> Option<&'a Expr> {
+    f.ensures.iter().find_map(|e| match &e.kind {
+        ExprKind::Quant(true, _, _, hi, b) if mentions(b, x) && !matches!(&hi.kind, ExprKind::Len(v) if matches!(&v.kind, ExprKind::Var(y) if y == x)) => Some(&**hi),
+        _ => None,
+    })
+}
+
+fn example(why: &str, result: Option<&str>) -> String {
+    let Some(m) = why.strip_prefix("close: false when ") else {
+        return match why.contains("found no values") {
+            true => "nothing in the ensures fixes it (the prover found no single example)".into(),
+            false => format!("the proof that it is fixed did not pass: {why}"),
+        };
+    };
+    let (mut idx, mut a, mut b, mut at, mut ctx) = (None, None, None, String::new(), vec![]);
+    for part in m.split(", ") {
+        let Some((l, v)) = part.rsplit_once(" = ") else { return format!("two runs that meet the contract can differ (false when {m})") };
+        let side = |s: &str| s.strip_suffix("_a").map(|n| (n.to_string(), true)).or(s.strip_suffix("_b").map(|n| (n.to_string(), false)));
+        let cell = l.strip_prefix("sq_at t_").and_then(|r| r.strip_suffix(" i")).and_then(side);
+        let res = l.strip_prefix("v_").and_then(side).filter(|(n, _)| Some(n.as_str()) == result);
+        match (l, cell.or(res)) {
+            ("i", _) => idx = Some(v.to_string()),
+            (_, Some((n, first))) => {
+                at = n;
+                if first {
+                    a = Some(v.to_string());
+                } else {
+                    b = Some(v.to_string());
+                }
+            }
+            _ => ctx.push(match (l.strip_prefix("sq_len s_"), l.strip_prefix("v_")) {
+                (Some(n), _) => format!("{n}.len() = {v}"),
+                (_, Some(n)) => format!("{n} = {v}"),
+                _ => format!("{l} = {v}"),
+            }),
+        }
+    }
+    let (Some(a), Some(b)) = (a, b) else { return format!("two runs that meet the contract can differ (false when {m})") };
+    let what = match idx {
+        Some(i) => format!("{at}[{i}]"),
+        None => at,
+    };
+    let when = match ctx.is_empty() {
+        true => String::new(),
+        false => format!(" ({})", ctx.join(", ")),
+    };
+    format!("for the same inputs{when}, the contract allows both {what} = {a} and {what} = {b}")
+}
+
+fn place(j: &Job, title: &str, why: &str, fix: &str, free: &str) -> String {
+    let sig = std::fs::read_to_string(&j.file).ok().and_then(|t| t.lines().nth(j.f.line.saturating_sub(1) as usize).map(|l| l.trim().to_string())).unwrap_or_default();
+    format!(
+        "{}:{}: {}: {title}\n      {sig}\n    {}\n    fix it: add to the ensures of {}\n        {fix}\n    or, if it is open on purpose, mark it after the ensures\n        free {free}",
+        j.file,
+        j.f.line,
+        j.name,
+        example(why, result_name(j).as_deref()),
+        j.name
+    )
 }

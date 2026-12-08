@@ -1,0 +1,21 @@
+pub fn kw1(s: &[u8], a: usize) -> (r: u32)
+    requires a + 1 <= s.len()
+    ensures r == kc1(s, a), r <= 28
+{
+    if s[a] == 118 {
+        return 5;
+    }
+    if s[a] == 99 {
+        return 6;
+    }
+    if s[a] == 98 {
+        return 7;
+    }
+    if s[a] == 97 {
+        return 8;
+    }
+    if s[a] == 108 {
+        return 9;
+    }
+    return 0;
+}

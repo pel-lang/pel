@@ -39,6 +39,17 @@ proof intro; rewrite [%s_def, %s_bitw] qed''' % (B, B, nm, B, nm))
 proof intro; unfold [qbeq_def]; cases "a" { simp [h1] } { simp [h1] } qed''')
     L.append('''theorem asgn_code: !sf x y. asgn sf x y <=> ~qbeq (aneg sf x) (aneg sf y)
 proof intro; rewrite [asgn_def, qbeq_eq] qed''')
+    L.append('''theorem aov_code: !sf op x y ci. aov sf op x y ci <=>
+  qbeq (aneg sf (MOD x (alim sf))) (aneg sf (MOD (if op = 0 then y else anot sf y) (alim sf))) /\\
+  ~qbeq (aneg sf (MOD (asum sf op x y ci) (alim sf))) (aneg sf (MOD x (alim sf)))
+proof intro; rewrite [aov_def, qbeq_eq] qed''')
+    L.append('''theorem aholds_code: !cnd z c nf vf. aholds cnd z c nf vf <=>
+  if cnd = 0 then z else if cnd = 1 then ~z else if cnd = 2 then c else if cnd = 3 then ~c
+  else if cnd = 4 then nf else if cnd = 5 then ~nf else if cnd = 6 then vf else if cnd = 7 then ~vf
+  else if cnd = 8 then c /\\ ~z else if cnd = 9 then ~(c /\\ ~z)
+  else if cnd = 10 then qbeq nf vf else if cnd = 11 then ~qbeq nf vf
+  else if cnd = 12 then ~z /\\ qbeq nf vf else if cnd = 13 then ~(~z /\\ qbeq nf vf) else T
+proof intro; rewrite [aholds_def, qbeq_eq] qed''')
     L.append('''theorem adp3_code: !sf op o0 a x y. adp3 sf op o0 a x y =
   if op = 0 then (if o0 = 0 then a + x * y else a + DIFF (alim sf) (MOD (x * y) (alim sf)))
   else if op = 1 then

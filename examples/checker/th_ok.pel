@@ -1,0 +1,9 @@
+pub fn th_ok(o: &[u8], i: u32) -> (r: u32)
+    free r
+{
+    let n = rd(o, 4);
+    if i < n {
+        return 1;
+    }
+    return 0;
+}

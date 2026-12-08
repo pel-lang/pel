@@ -3,7 +3,9 @@ pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
     ensures
         r == 1,
         out[0] == 0 ==> forall j in 0..input.len(): input[j] != 10,
-        out[0] == 1 <==> present(input, input.len()).contains(10)
+        out[0] == 1 <==> present(input, input.len()).contains(10),
+        out[0] <= 1
+    free out[1..]
 {
     let mut i: usize = 0;
     while i < input.len()

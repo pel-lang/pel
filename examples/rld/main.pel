@@ -2,7 +2,9 @@ pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
     requires 1048576 <= out.len()
     ensures
         input.len() <= 8192 ==> r == expand(pairs(input, input.len() / 2)).len(),
-        forall p in 0..r: out[p] == expand(pairs(input, input.len() / 2))[p]
+        forall p in 0..r: out[p] == expand(pairs(input, input.len() / 2))[p],
+        8192 < input.len() ==> r == 0
+    free out[r..]
 {
     if 8192 < input.len() {
         return 0;

@@ -1,0 +1,14 @@
+pub fn ax_inf(h: &mut [u8]) -> (r: u32)
+    free r, h
+{
+    let ind = ty_con(h, 4, 0, 0, 0);
+    let ft = ty_fun(h, ind, ind);
+    let f = mk_var(h, 20, ft);
+    let oo = lg_op1(h, 15, f);
+    let onto = lg_op1(h, 16, f);
+    let nonto = lg_op1(h, 14, onto);
+    let body = lg_op2(h, 8, oo, nonto);
+    let l = t_abs(h, f, body);
+    let e = lg_op1(h, 11, l);
+    return e;
+}

@@ -25,7 +25,7 @@
   have lt "!t. at t (\k z1 c1 p1 h1. p1 = q + 12 /\ k 0 = r 0 /\ k 2 = r 2 /\ k 10 = 2 /\ (!y. 16 <= y ==> k y = r y) /\ h1 = h /\ k 4 <= r 2 /\ k 11 + k 4 = spec_Pt_y (spec_Bag_p v_b) + r 2) ==> ?u. reaches f R W t u /\ at u (\k z1 c1 p1 h1. p1 = r 30 /\ (!y. 16 <= y ==> k y = r y) /\ (!p. ~(r 0 <= p /\ p < r 0 + 24) ==> h1 p = h p) /\ (?w. holds (star (rep_Bag U V (r 0) 3 w) (stars Pend U V)) h1 /\ pel_grow_vensures v_b (r 2) w (k 0)))"
     { apply mloop "f" "R" "W" "\u. at u (\k z1 c1 p1 h1. p1 = q + 12 /\ k 0 = r 0 /\ k 2 = r 2 /\ k 10 = 2 /\ (!y. 16 <= y ==> k y = r y) /\ h1 = h /\ k 4 <= r 2 /\ k 11 + k 4 = spec_Pt_y (spec_Bag_p v_b) + r 2)" "\u. (regs u) 4" "\u. at u (\k z1 c1 p1 h1. p1 = r 30 /\ (!y. 16 <= y ==> k y = r y) /\ (!p. ~(r 0 <= p /\ p < r 0 + 24) ==> h1 p = h p) /\ (?w. holds (star (rep_Bag U V (r 0) 3 w) (stars Pend U V)) h1 /\ pel_grow_vensures v_b (r 2) w (k 0)))"
       apply at_all
-      intro_as "k2" "zz2" "cc2" "pp2" "h2"
+      intro_as "k2" "zz2" "cc2" "pp2" "h2" "nf2" "vf2"
       intro_role inv
       rewrite [inv_0]
       repeat { unfold [regs_def] }

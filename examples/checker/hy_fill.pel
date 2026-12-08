@@ -1,0 +1,32 @@
+pub fn hy_fill(o: &mut [u8], p: u32, t: u32, top: u32) -> (r: u32)
+    free r, o
+{
+    let n = hy_len(o, p);
+    let mut i: u32 = 0;
+    let mut k: u32 = 0;
+    let mut done: u32 = 0;
+    while i < n
+        invariant n < 4294967296
+        decreases 2 * (n - i) + (1 - done)
+    {
+        if k == NONE {
+            return NONE;
+        }
+        let x = hy_at(o, p, i);
+        if done == 0 && t < x {
+            k = hy_push(o, top, k, t);
+            done = 1;
+        } else {
+            k = hy_push(o, top, k, x);
+            i = i + 1;
+        }
+    }
+    if k == NONE {
+        return NONE;
+    }
+    if done == 0 {
+        let e = hy_push(o, top, k, t);
+        return e;
+    }
+    return k;
+}

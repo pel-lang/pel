@@ -1,0 +1,19 @@
+pub fn r_sealed(o: &mut [u8]) -> (r: u32)
+    free r, o
+{
+    let n = rd(o, 9);
+    if n != 1 {
+        return 0;
+    }
+    let k = arg(o, 0);
+    if k >= MAXSL {
+        return 0;
+    }
+    let hy = rd(o, SLB + 2 * (k as usize));
+    if hy == 0 {
+        return 0;
+    }
+    let c = rd(o, SLB + 2 * (k as usize) + 1);
+    let s = th_add(o, hy - 1, c);
+    return s;
+}

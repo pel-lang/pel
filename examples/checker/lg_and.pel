@@ -1,0 +1,22 @@
+pub fn lg_and(o: &[u8], h: &mut [u8]) -> (r: u32)
+    free r, h
+{
+    let bo = ty_bool(h);
+    let p = mk_var(h, 17, bo);
+    let q = mk_var(h, 18, bo);
+    let t1 = ty_fun(h, bo, bo);
+    let t2 = ty_fun(h, bo, t1);
+    let f = mk_var(h, 20, t2);
+    let fp = mk_app(h, f, p);
+    let fpq = mk_app(h, fp, q);
+    let l = t_abs(h, f, fpq);
+    let tt = lg_true(h);
+    let ft = mk_app(h, f, tt);
+    let ftt = mk_app(h, ft, tt);
+    let rr = t_abs(h, f, ftt);
+    let e = mk_eq(h, l, rr);
+    let aq = t_abs(h, q, e);
+    let ap = t_abs(h, p, aq);
+    let s = lg_same(o, 8, ap);
+    return s;
+}

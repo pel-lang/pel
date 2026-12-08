@@ -4,7 +4,7 @@ pub fn put_dec(out: &mut [u8], at: usize, v: u32) -> (r: usize)
         r == at || shows(out, at, r, v),
         at + 10 <= out.len() ==> shows(out, at, r, v),
         at <= r, r <= out.len(),
-        forall j in 0..out.len(): j < at || j >= r ==> out[j] == old(out)[j],
+        forall j in 0..out.len(): j < at || j >= r ==> out[j] == old(out)[j] free r, out[at..]
 {
     let mut t = v / 10;
     let mut n: usize = 1;

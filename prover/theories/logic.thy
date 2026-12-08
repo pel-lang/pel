@@ -1,6 +1,10 @@
-primrec zf: (!r z c p h. zf (Mach r z c p h) <=> z);
+primrec zf: (!r z c p h nf vf. zf (Mach r z c p h nf vf) <=> z);
 
-primrec cf: (!r z c p h. cf (Mach r z c p h) <=> c);
+primrec cf: (!r z c p h nf vf. cf (Mach r z c p h nf vf) <=> c);
+
+primrec nfl: (!r z c p h nf vf. nfl (Mach r z c p h nf vf) <=> nf);
+
+primrec vfl: (!r z c p h nf vf. vfl (Mach r z c p h nf vf) <=> vf);
 
 define fkey = 4096;
 
@@ -10,7 +14,7 @@ define inside (K1:num -> bool) (D1:num -> bool) (E1:num -> bool) (K:num -> bool)
   ((!i. K1 i ==> K i) /\ (!p. D1 p ==> D p) /\ (!p. E1 p ==> D p \/ E p));
 
 define keeps (K:num -> bool) (D:num -> bool) s u =
-  ((!i. ~K i ==> regs u i = regs s i) /\ (~K fkey ==> zf u = zf s /\ cf u = cf s) /\ (!p. ~D p ==> memory u p = memory s p));
+  ((!i. ~K i ==> regs u i = regs s i) /\ (~K fkey ==> zf u = zf s /\ cf u = cf s /\ nfl u = nfl s /\ vfl u = vfl s) /\ (!p. ~D p ==> memory u p = memory s p));
 
 define tri (f:num -> instr) (P:mach -> (num -> bool) -> (num -> bool) -> (num -> bool) -> bool) (Q:mach -> (num -> bool) -> (num -> bool) -> (num -> bool) -> bool) =
   !R W s (t:elog) K D E. fines s /\ P s K D E /\ rwperm R W D E ==>
@@ -20,7 +24,7 @@ define sstar (P:mach -> (num -> bool) -> (num -> bool) -> (num -> bool) -> bool)
   ?K1 D1 E1 K2 D2 E2. K = cup K1 K2 /\ D = cup D1 D2 /\ E = cup E1 E2 /\ (!i. ~(K1 i /\ K2 i)) /\ seps D1 E1 D2 E2 /\ P s K1 D1 E1 /\ Q s K2 D2 E2;
 
 define slocal (P:mach -> (num -> bool) -> (num -> bool) -> (num -> bool) -> bool) =
-  !s u K D E. P s K D E /\ (!i. K i ==> regs u i = regs s i) /\ (K fkey ==> zf u = zf s /\ cf u = cf s) /\
+  !s u K D E. P s K D E /\ (!i. K i ==> regs u i = regs s i) /\ (K fkey ==> zf u = zf s /\ cf u = cf s /\ nfl u = nfl s /\ vfl u = vfl s) /\
     (!p. D p \/ E p ==> memory u p = memory s p) ==> P u K D E;
 
 define sor (P:mach -> (num -> bool) -> (num -> bool) -> (num -> bool) -> bool) (Q:mach -> (num -> bool) -> (num -> bool) -> (num -> bool) -> bool) s K D E =
@@ -35,6 +39,8 @@ define pur b (s:mach) (K:num -> bool) (D:num -> bool) (E:num -> bool) = (b /\ K 
 define rgs K0 (r:num -> num) s (K:num -> bool) (D:num -> bool) (E:num -> bool) = (K = K0 /\ D = nob /\ E = nob /\ (!i. K0 i ==> regs s i = r i));
 
 define flg z c s (K:num -> bool) (D:num -> bool) (E:num -> bool) = (K = (\i. i = fkey) /\ D = nob /\ E = nob /\ (zf s <=> z) /\ (cf s <=> c));
+
+define flgs z c nf vf s (K:num -> bool) (D:num -> bool) (E:num -> bool) = (flg z c s K D E /\ (nfl s <=> nf) /\ (vfl s <=> vf));
 
 define mc (A:(num -> bool) -> (num -> bool) -> (num -> num) -> bool) s (K:num -> bool) D E = (K = nob /\ A D E (memory s));
 
@@ -81,10 +87,10 @@ proof
   have k1 "!i. K1 i ==> K i" { assumption }
   have d1 "!p. D1 p ==> D p" { assumption }
   have r1 "!i. ~K i ==> regs u i = regs s i" { assumption }
-  have f1 "~K fkey ==> zf u = zf s /\ cf u = cf s" { assumption }
+  have f1 "~K fkey ==> zf u = zf s /\ cf u = cf s /\ nfl u = nfl s /\ vfl u = vfl s" { assumption }
   have m1 "!p. ~D p ==> memory u p = memory s p" { assumption }
   have r2 "!i. ~K1 i ==> regs v i = regs u i" { assumption }
-  have f2 "~K1 fkey ==> zf v = zf u /\ cf v = cf u" { assumption }
+  have f2 "~K1 fkey ==> zf v = zf u /\ cf v = cf u /\ nfl v = nfl u /\ vfl v = vfl u" { assumption }
   have m2 "!p. ~D1 p ==> memory v p = memory u p" { assumption }
   conjs
   { intro; have n1 "~K1 i" { intro; have x "K i" { apply k1; assumption }; absurd }
@@ -92,9 +98,9 @@ proof
     have e2 "regs u i = regs s i" { apply r1; assumption }
     rewrite [e1, e2] }
   { intro; have n1 "~K1 fkey" { intro; have x "K fkey" { apply k1; assumption }; absurd }
-    have e1 "zf v = zf u /\ cf v = cf u" { apply f2; assumption }
-    have e2 "zf u = zf s /\ cf u = cf s" { apply f1; assumption }
-    cases e1; cases e2; split >> simp }
+    have e1 "zf v = zf u /\ cf v = cf u /\ nfl v = nfl u /\ vfl v = vfl u" { apply f2; assumption }
+    have e2 "zf u = zf s /\ cf u = cf s /\ nfl u = nfl s /\ vfl u = vfl s" { apply f1; assumption }
+    cases e1; cases e2; conjs >> simp }
   { intro; have n1 "~D1 p" { intro; have x "D p" { apply d1; assumption }; absurd }
     have e1 "memory v p = memory u p" { apply m2; assumption }
     have e2 "memory u p = memory s p" { apply m1; assumption }
@@ -239,7 +245,7 @@ proof
   intro; have l "slocal G" { assumption }; unfold_at l [slocal_def]
   have kp "keeps K1 D1 s u" { assumption }; unfold_at kp [keeps_def]
   have r1 "!i. ~K1 i ==> regs u i = regs s i" { assumption }
-  have f1 "~K1 fkey ==> zf u = zf s /\ cf u = cf s" { assumption }
+  have f1 "~K1 fkey ==> zf u = zf s /\ cf u = cf s /\ nfl u = nfl s /\ vfl u = vfl s" { assumption }
   have m1 "!p. ~D1 p ==> memory u p = memory s p" { assumption }
   have dk "!i. ~(K1 i /\ K2 i)" { assumption }
   have sp "seps D1 E1 D2 E2" { assumption }; unfold_at sp [seps_def]
@@ -415,7 +421,7 @@ proof
   conjs >> { assumption | { apply h1; assumption } | { apply h2; assumption } }
 qed
 
-theorem slocal_at: !A s u K D E. slocal A ==> A s K D E ==> (!i. K i ==> regs u i = regs s i) ==> (K fkey ==> zf u = zf s /\ cf u = cf s) ==>
+theorem slocal_at: !A s u K D E. slocal A ==> A s K D E ==> (!i. K i ==> regs u i = regs s i) ==> (K fkey ==> zf u = zf s /\ cf u = cf s /\ nfl u = nfl s /\ vfl u = vfl s) ==>
   (!p. D p \/ E p ==> memory u p = memory s p) ==> A u K D E
 proof intro; unfold_at h1 [slocal_def]; apply h1 "s" >> assumption qed
 
@@ -428,7 +434,7 @@ proof
   have e1 "D = cup D1 D2" { assumption }
   have e2 "E = cup E1 E2" { assumption }
   have rr "!i. K i ==> regs u i = regs s i" { assumption }
-  have ff "K fkey ==> zf u = zf s /\ cf u = cf s" { assumption }
+  have ff "K fkey ==> zf u = zf s /\ cf u = cf s /\ nfl u = nfl s /\ vfl u = vfl s" { assumption }
   have mm "!p. D p \/ E p ==> memory u p = memory s p" { assumption }
   unfold [sstar_def]; exists "K1" "D1" "E1" "K2" "D2" "E2"
   conjs
@@ -464,7 +470,16 @@ proof
   intro; unfold [slocal_def, flg_def]; intro
   have e "K = (\i. i = fkey)" { assumption }
   have k "K fkey" { rewrite [e] }
-  have a "zf u = zf s /\ cf u = cf s" { apply h7; assumption }
+  have a "zf u = zf s /\ cf u = cf s /\ nfl u = nfl s /\ vfl u = vfl s" { apply h7; assumption }
+  cases a; conjs >> { assumption | simp }
+qed
+
+theorem slocal_flgs: !z c nf vf. slocal (flgs z c nf vf)
+proof
+  intro; unfold [slocal_def, flgs_def, flg_def]; intro
+  have e "K = (\i. i = fkey)" { assumption }
+  have k "K fkey" { rewrite [e] }
+  have a "zf u = zf s /\ cf u = cf s /\ nfl u = nfl s /\ vfl u = vfl s" { apply h9; assumption }
   cases a; conjs >> { assumption | simp }
 qed
 
@@ -501,21 +516,21 @@ proof
     conjs >> { { rewrite [cup_nob]; assumption } | rewrite [nob_cup] | apply seps_nob | assumption | { unfold [nob_def]; simp } | simp } }
 qed
 
-theorem fines_fine: !r z c p h. fines (Mach r z c p h) ==> fine r h
+theorem fines_fine: !r z c p h nf vf. fines (Mach r z c p h nf vf) ==> fine r h
 proof intro; unfold_at h1 [fines_def]; assumption qed
 
 theorem tri_go: !f p i P Q. f p = i ==> (!s K D E. P s K D E ==> mpc s = p) ==>
-  (!R W ra za ca ha K D E. fine ra ha /\ P (Mach ra za ca p ha) K D E /\ rwperm R W D E ==>
-    fines (go i R W ra za ca p ha) /\ (?K1 D1 E1. Q (go i R W ra za ca p ha) K1 D1 E1 /\ inside K1 D1 E1 K D E /\ keeps K D (Mach ra za ca p ha) (go i R W ra za ca p ha))) ==>
+  (!R W ra za ca ha K D E nfa vfa. fine ra ha /\ P (Mach ra za ca p ha nfa vfa) K D E /\ rwperm R W D E ==>
+    fines (go i R W ra za ca p ha nfa vfa) /\ (?K1 D1 E1. Q (go i R W ra za ca p ha nfa vfa) K1 D1 E1 /\ inside K1 D1 E1 K D E /\ keeps K D (Mach ra za ca p ha nfa vfa) (go i R W ra za ca p ha nfa vfa))) ==>
   tri f P Q
 proof
   intro; apply tri_step; intro
   use mach_cases "s"
-  have se "s = Mach x0 x1 x2 x3 x4" { assumption }
+  have se "s = Mach x0 x1 x2 x3 x4 x5 x6" { assumption }
   have pp "mpc s = p" { apply h2 "s" "K" "D" "E"; assumption }
   have xp "x3 = p" { unfold_at pp [se, mpc_def]; assumption }
-  have st "step s f R W = go i R W x0 x1 x2 p x4" { rewrite [se, step_def, xp, h1] }
-  have fn "fine x0 x4" { apply fines_fine "x0" "x1" "x2" "x3" "x4"; have a "fines s" { assumption }; unfold_at a [se]; assumption }
+  have st "step s f R W = go i R W x0 x1 x2 p x4 x5 x6" { rewrite [se, step_def, xp, h1] }
+  have fn "fine x0 x4" { apply fines_fine "x0" "x1" "x2" "x3" "x4" "x5" "x6"; have a "fines s" { assumption }; unfold_at a [se]; assumption }
   rewrite [st]; rewrite [se]; rewrite [xp]
   apply h3 >> { assumption | { have a "P s K D E" { assumption }; unfold_at a [se, xp]; assumption } }
 qed
@@ -524,7 +539,7 @@ theorem pc_rgs: !p K0 r s K D E. sstar (pc_is p) (rgs K0 r) s K D E <=> mpc s = 
 proof intro; rewrite [sstar_pc, rgs_def] qed
 
 theorem tri_set: !f p i d (v:(num -> num) -> num) K0 r. f p = i ==> tame i ==> K0 d ==>
-  (!R W ra za ca ha. go i R W ra za ca p ha = Mach (UPDATE ra d (v ra)) za ca (WADD p 4) ha) ==>
+  (!R W ra za ca ha nfa vfa. go i R W ra za ca p ha nfa vfa = Mach (UPDATE ra d (v ra)) za ca (WADD p 4) ha nfa vfa) ==>
   (!ra. (!j. K0 j ==> ra j = r j) ==> v ra = v r) ==>
   tri f (sstar (pc_is p) (rgs K0 r)) (sstar (pc_is (WADD p 4)) (rgs K0 (UPDATE r d (v r))))
 proof
@@ -532,15 +547,15 @@ proof
   have kd "K0 d" { assumption }
   have vv "!ra. (!j. K0 j ==> ra j = r j) ==> (v:(num -> num) -> num) ra = v r" { assumption }
   have tm "tame i" { assumption }
-  have gg "!R W ra za ca ha. go i R W ra za ca p ha = Mach (UPDATE ra d ((v:(num -> num) -> num) ra)) za ca (WADD p 4) ha" { assumption }
+  have gg "!R W ra za ca ha nfa vfa. go i R W ra za ca p ha nfa vfa = Mach (UPDATE ra d ((v:(num -> num) -> num) ra)) za ca (WADD p 4) ha nfa vfa" { assumption }
   apply tri_go "f" "p" "i" >> { assumption | { intro; have a "sstar (pc_is p) (rgs K0 r) s K D E" { assumption }; unfold_at a [pc_rgs]; assumption } | {
     intro
-    have a "sstar (pc_is p) (rgs K0 r) (Mach ra za ca p ha) K D E" { assumption }; unfold_at a [pc_rgs, regs_def]
+    have a "sstar (pc_is p) (rgs K0 r) (Mach ra za ca p ha nfa vfa) K D E" { assumption }; unfold_at a [pc_rgs, regs_def]
     have ek "K = K0" { assumption }
     have ed "D = nob" { assumption }
     have ee "E = nob" { assumption }
     have ag "!j. K0 j ==> ra j = r j" { assumption }
-    have g "go i R W ra za ca p ha = Mach (UPDATE ra d ((v:(num -> num) -> num) ra)) za ca (WADD p 4) ha" { apply gg }
+    have g "go i R W ra za ca p ha nfa vfa = Mach (UPDATE ra d ((v:(num -> num) -> num) ra)) za ca (WADD p 4) ha nfa vfa" { apply gg }
     have fv "(v:(num -> num) -> num) ra = v r" { apply vv; assumption }
     conjs
     { apply go_fine >> assumption }
@@ -552,7 +567,7 @@ proof
           have u2 "UPDATE r d ((v:(num -> num) -> num) r) i' = r i'" { apply update_same; assumption }
           rewrite [u1, u2]; apply ag; assumption } } } }
       { rewrite [ek, ed, ee]; apply inside_refl }
-      { unfold [keeps_def, regs_def, zf_def, cf_def, memory_def]; conjs
+      { unfold [keeps_def, regs_def, zf_def, cf_def, nfl_def, vfl_def, memory_def]; conjs
         { intro1; rewrite [ek]; intro; have ne "~(i' = (d:num))" { intro; have e "i' = (d:num)" { assumption }; have x "K0 i'" { rewrite [e]; assumption }; absurd }
           apply update_same; assumption }
         { intro; simp }
@@ -679,15 +694,23 @@ proof
       | { intro1; cases "i = fkey" { have e "i = fkey" { assumption }; rewrite [e]; intro; have x "K0 fkey" { cases h10; assumption }; absurd } { intro; have x "i = fkey" { cases h10; assumption }; absurd } } } }
 qed
 
+theorem rgs_flgs: !K0 r z c nf vf s K D E. sstar (rgs K0 r) (flgs z c nf vf) s K D E <=>
+  sstar (rgs K0 r) (flg z c) s K D E /\ (nfl s <=> nf) /\ (vfl s <=> vf)
+proof
+  intro; unfold [sstar_def, flgs_def]; split
+  { intro; conjs >> { { exists "K1" "D1" "E1" "K2" "D2" "E2"; conjs >> assumption } | assumption } }
+  { intro; exists "K1" "D1" "E1" "K2" "D2" "E2"; conjs >> assumption }
+qed
+
 theorem tri_cmp: !f p n m K0 r z c. f p = Cmp n m ==> K0 n ==> K0 m ==>
-  tri f (sstar (pc_is p) (sstar (rgs K0 r) (flg z c))) (sstar (pc_is (WADD p 4)) (sstar (rgs K0 r) (flg (r n = r m) (r m <= r n))))
+  tri f (sstar (pc_is p) (sstar (rgs K0 r) (flg z c))) (sstar (pc_is (WADD p 4)) (sstar (rgs K0 r) (flgs (r n = r m) (r m <= r n) (aneg 1 (MOD (asum 1 1 (r n) (r m) T) (alim 1))) (aov 1 1 (r n) (r m) T))))
 proof
   intro
   have kn "K0 n" { assumption }
   have km "K0 m" { assumption }
   apply tri_go "f" "p" "Cmp n m" >> { assumption | { intro; have a "sstar (pc_is p) (sstar (rgs K0 r) (flg z c)) s K D E" { assumption }; unfold_at a [sstar_pc]; assumption } | {
     intro
-    have a "sstar (pc_is p) (sstar (rgs K0 r) (flg z c)) (Mach ra za ca p ha) K D E" { assumption }; unfold_at a [sstar_pc, rgs_flg, regs_def]
+    have a "sstar (pc_is p) (sstar (rgs K0 r) (flg z c)) (Mach ra za ca p ha nfa vfa) K D E" { assumption }; unfold_at a [sstar_pc, rgs_flg, regs_def]
     have ek "K = cup K0 (\i. i = fkey)" { assumption }
     have ed "D = nob" { assumption }
     have ee "E = nob" { assumption }
@@ -698,37 +721,37 @@ proof
     { apply go_fine >> { simp [tame_def] | assumption } }
     { rewrite [go_def]; exists "K" "D" "E"
       conjs
-      { rewrite [sstar_pc, rgs_flg, mpc_def, regs_def, zf_def, cf_def, an, am]; conjs >> { simp | assumption } }
+      { rewrite [sstar_pc, rgs_flgs, rgs_flg, mpc_def, regs_def, zf_def, cf_def, nfl_def, vfl_def, an, am]; conjs >> { simp | assumption } }
       { apply inside_refl }
-      { unfold [keeps_def, regs_def, zf_def, cf_def, memory_def]; conjs >> { { intro; simp } | { intro; have x "K fkey" { rewrite [ek, cup_at]; right; simp }; absurd } } } } } }
+      { unfold [keeps_def, regs_def, zf_def, cf_def, nfl_def, vfl_def, memory_def]; conjs >> { { intro; simp } | { intro; have x "K fkey" { rewrite [ek, cup_at]; right; simp }; absurd } } } } } }
 qed
 
 theorem tri_fset: !f p i d (v:bool -> bool -> num) K0 r z c. f p = i ==> tame i ==> K0 d ==>
-  (!R W ra za ca ha. go i R W ra za ca p ha = Mach (UPDATE ra d (v za ca)) za ca (WADD p 4) ha) ==>
+  (!R W ra za ca ha nfa vfa. go i R W ra za ca p ha nfa vfa = Mach (UPDATE ra d (v za ca)) za ca (WADD p 4) ha nfa vfa) ==>
   tri f (sstar (pc_is p) (sstar (rgs K0 r) (flg z c))) (sstar (pc_is (WADD p 4)) (sstar (rgs K0 (UPDATE r d (v z c))) (flg z c)))
 proof
   intro
   have kd "K0 d" { assumption }
-  have gg "!R W ra za ca ha. go i R W ra za ca p ha = Mach (UPDATE ra d ((v:bool -> bool -> num) za ca)) za ca (WADD p 4) ha" { assumption }
+  have gg "!R W ra za ca ha nfa vfa. go i R W ra za ca p ha nfa vfa = Mach (UPDATE ra d ((v:bool -> bool -> num) za ca)) za ca (WADD p 4) ha nfa vfa" { assumption }
   apply tri_go "f" "p" "i" >> { assumption | { intro; have a "sstar (pc_is p) (sstar (rgs K0 r) (flg z c)) s K D E" { assumption }; unfold_at a [sstar_pc]; assumption } | {
     intro
-    have a "sstar (pc_is p) (sstar (rgs K0 r) (flg z c)) (Mach ra za ca p ha) K D E" { assumption }; unfold_at a [sstar_pc, rgs_flg, regs_def, zf_def, cf_def]
+    have a "sstar (pc_is p) (sstar (rgs K0 r) (flg z c)) (Mach ra za ca p ha nfa vfa) K D E" { assumption }; unfold_at a [sstar_pc, rgs_flg, regs_def, zf_def, cf_def, nfl_def, vfl_def]
     have ek "K = cup K0 (\i. i = fkey)" { assumption }
     have ag "!i. K0 i ==> ra i = r i" { assumption }
     have ez "za <=> z" { assumption }
     have ec "ca <=> c" { assumption }
-    have g "go i R W ra za ca p ha = Mach (UPDATE ra d ((v:bool -> bool -> num) za ca)) za ca (WADD p 4) ha" { apply gg }
+    have g "go i R W ra za ca p ha nfa vfa = Mach (UPDATE ra d ((v:bool -> bool -> num) za ca)) za ca (WADD p 4) ha nfa vfa" { apply gg }
     conjs
     { apply go_fine >> assumption }
     { rewrite [g]; exists "K" "D" "E"
       conjs
-      { rewrite [sstar_pc, rgs_flg, mpc_def, regs_def, zf_def, cf_def]; conjs >> { simp | assumption | { intro; cases "i' = (d:num)"
+      { rewrite [sstar_pc, rgs_flg, mpc_def, regs_def, zf_def, cf_def, nfl_def, vfl_def]; conjs >> { simp | assumption | { intro; cases "i' = (d:num)"
         { have e "i' = (d:num)" { assumption }; rewrite [e, update_at, ez, ec] }
         { have u1 "UPDATE ra d ((v:bool -> bool -> num) za ca) i' = ra i'" { apply update_same; assumption }
           have u2 "UPDATE r d ((v:bool -> bool -> num) z c) i' = r i'" { apply update_same; assumption }
           rewrite [u1, u2]; apply ag; assumption } } } }
       { apply inside_refl }
-      { unfold [keeps_def, regs_def, zf_def, cf_def, memory_def]; conjs
+      { unfold [keeps_def, regs_def, zf_def, cf_def, nfl_def, vfl_def, memory_def]; conjs
         { intro1; rewrite [ek, cup_at]; intro; have ne "~(i' = (d:num))" { intro; have e "i' = (d:num)" { assumption }; have x "K0 i'" { rewrite [e]; assumption }; have y "K0 i' \/ i' = fkey" { left; assumption }; absurd }
           apply update_same; assumption }
         { intro; simp }
@@ -748,21 +771,21 @@ proof
 qed
 
 theorem tri_jump: !f p i (g:(num -> num) -> num) K0 r. f p = i ==> tame i ==>
-  (!R W ra za ca ha. go i R W ra za ca p ha = Mach ra za ca (g ra) ha) ==>
+  (!R W ra za ca ha nfa vfa. go i R W ra za ca p ha nfa vfa = Mach ra za ca (g ra) ha nfa vfa) ==>
   (!ra. (!j. K0 j ==> ra j = r j) ==> g ra = g r) ==>
   tri f (sstar (pc_is p) (rgs K0 r)) (sstar (pc_is (g r)) (rgs K0 r))
 proof
   intro
   have vv "!ra. (!j. K0 j ==> ra j = r j) ==> (g:(num -> num) -> num) ra = g r" { assumption }
-  have gg "!R W ra za ca ha. go i R W ra za ca p ha = Mach ra za ca ((g:(num -> num) -> num) ra) ha" { assumption }
+  have gg "!R W ra za ca ha nfa vfa. go i R W ra za ca p ha nfa vfa = Mach ra za ca ((g:(num -> num) -> num) ra) ha nfa vfa" { assumption }
   apply tri_go "f" "p" "i" >> { assumption | { intro; have a "sstar (pc_is p) (rgs K0 r) s K D E" { assumption }; unfold_at a [pc_rgs]; assumption } | {
     intro
-    have a "sstar (pc_is p) (rgs K0 r) (Mach ra za ca p ha) K D E" { assumption }; unfold_at a [pc_rgs, regs_def]
+    have a "sstar (pc_is p) (rgs K0 r) (Mach ra za ca p ha nfa vfa) K D E" { assumption }; unfold_at a [pc_rgs, regs_def]
     have ek "K = K0" { assumption }
     have ed "D = nob" { assumption }
     have ee "E = nob" { assumption }
     have ag "!j. K0 j ==> ra j = r j" { assumption }
-    have g1 "go i R W ra za ca p ha = Mach ra za ca ((g:(num -> num) -> num) ra) ha" { apply gg }
+    have g1 "go i R W ra za ca p ha nfa vfa = Mach ra za ca ((g:(num -> num) -> num) ra) ha nfa vfa" { apply gg }
     have fv "(g:(num -> num) -> num) ra = g r" { apply vv; assumption }
     conjs
     { apply go_fine >> assumption }
@@ -770,7 +793,7 @@ proof
       conjs
       { rewrite [pc_rgs, mpc_def, regs_def, fv]; conjs >> { simp | { intro; apply ag; assumption } } }
       { rewrite [ek, ed, ee]; apply inside_refl }
-      { unfold [keeps_def, regs_def, zf_def, cf_def, memory_def]; conjs >> { intro; simp } } } } }
+      { unfold [keeps_def, regs_def, zf_def, cf_def, nfl_def, vfl_def, memory_def]; conjs >> { intro; simp } } } } }
 qed
 
 theorem tri_branch: !f p k K0 r. f p = Branch k ==> tri f (sstar (pc_is p) (rgs K0 r)) (sstar (pc_is (WADD p k)) (rgs K0 r))
@@ -804,18 +827,18 @@ proof
 qed
 
 theorem tri_load: !f p i d x K0 r A. f p = i ==> tame i ==> K0 d ==>
-  (!R W ra za ca ha D E. (!j. K0 j ==> ra j = r j) ==> A D E ha ==> rwperm R W D E ==> go i R W ra za ca p ha = Mach (UPDATE ra d x) za ca (WADD p 4) ha) ==>
+  (!R W ra za ca ha D E nfa vfa. (!j. K0 j ==> ra j = r j) ==> A D E ha ==> rwperm R W D E ==> go i R W ra za ca p ha nfa vfa = Mach (UPDATE ra d x) za ca (WADD p 4) ha nfa vfa) ==>
   tri f (sstar (pc_is p) (sstar (rgs K0 r) (mc A))) (sstar (pc_is (WADD p 4)) (sstar (rgs K0 (UPDATE r d x)) (mc A)))
 proof
   intro
   have kd "K0 d" { assumption }
-  have gg "!R W ra za ca ha D E. (!j. K0 j ==> ra j = r j) ==> A D E ha ==> rwperm R W D E ==> go i R W ra za ca p ha = Mach (UPDATE ra d x) za ca (WADD p 4) ha" { assumption }
+  have gg "!R W ra za ca ha D E nfa vfa. (!j. K0 j ==> ra j = r j) ==> A D E ha ==> rwperm R W D E ==> go i R W ra za ca p ha nfa vfa = Mach (UPDATE ra d x) za ca (WADD p 4) ha nfa vfa" { assumption }
   apply tri_go "f" "p" "i" >> { assumption | { intro; have a "sstar (pc_is p) (sstar (rgs K0 r) (mc A)) s K D E" { assumption }; unfold_at a [sstar_pc]; assumption } | {
     intro
-    have a "sstar (pc_is p) (sstar (rgs K0 r) (mc A)) (Mach ra za ca p ha) K D E" { assumption }; unfold_at a [sstar_pc, rgs_mc, regs_def, memory_def]
+    have a "sstar (pc_is p) (sstar (rgs K0 r) (mc A)) (Mach ra za ca p ha nfa vfa) K D E" { assumption }; unfold_at a [sstar_pc, rgs_mc, regs_def, memory_def]
     have ek "K = K0" { assumption }
     have ag "!j. K0 j ==> ra j = r j" { assumption }
-    have g "go i R W ra za ca p ha = Mach (UPDATE ra d x) za ca (WADD p 4) ha" { apply gg "R" "W" "ra" "za" "ca" "ha" "D" "E" >> assumption }
+    have g "go i R W ra za ca p ha nfa vfa = Mach (UPDATE ra d x) za ca (WADD p 4) ha nfa vfa" { apply gg "R" "W" "ra" "za" "ca" "ha" "D" "E" >> assumption }
     conjs
     { apply go_fine >> assumption }
     { rewrite [g]; exists "K" "D" "E"
@@ -826,7 +849,7 @@ proof
           have u2 "UPDATE r d x i' = r i'" { apply update_same; assumption }
           rewrite [u1, u2]; apply ag; assumption } } } }
       { apply inside_refl }
-      { unfold [keeps_def, regs_def, zf_def, cf_def, memory_def]; conjs
+      { unfold [keeps_def, regs_def, zf_def, cf_def, nfl_def, vfl_def, memory_def]; conjs
         { intro1; rewrite [ek]; intro; have ne "~(i' = (d:num))" { intro; have e "i' = (d:num)" { assumption }; have y "K0 i'" { rewrite [e]; assumption }; absurd }
           apply update_same; assumption }
         { intro; simp }
@@ -834,27 +857,27 @@ proof
 qed
 
 theorem tri_store: !f p i K0 r A A2. f p = i ==> tame i ==>
-  (!R W ra za ca ha D E. (!j. K0 j ==> ra j = r j) ==> A D E ha ==> rwperm R W D E ==>
-    ?h1. go i R W ra za ca p ha = Mach ra za ca (WADD p 4) h1 /\ A2 D E h1 /\ (!q. ~D q ==> h1 q = ha q)) ==>
+  (!R W ra za ca ha D E nfa vfa. (!j. K0 j ==> ra j = r j) ==> A D E ha ==> rwperm R W D E ==>
+    ?h1. go i R W ra za ca p ha nfa vfa = Mach ra za ca (WADD p 4) h1 nfa vfa /\ A2 D E h1 /\ (!q. ~D q ==> h1 q = ha q)) ==>
   tri f (sstar (pc_is p) (sstar (rgs K0 r) (mc A))) (sstar (pc_is (WADD p 4)) (sstar (rgs K0 r) (mc A2)))
 proof
   intro
-  have gg "!R W ra za ca ha D E. (!j. K0 j ==> ra j = r j) ==> A D E ha ==> rwperm R W D E ==> ?h1. go i R W ra za ca p ha = Mach ra za ca (WADD p 4) h1 /\ A2 D E h1 /\ (!q. ~D q ==> h1 q = ha q)" { assumption }
+  have gg "!R W ra za ca ha D E nfa vfa. (!j. K0 j ==> ra j = r j) ==> A D E ha ==> rwperm R W D E ==> ?h1. go i R W ra za ca p ha nfa vfa = Mach ra za ca (WADD p 4) h1 nfa vfa /\ A2 D E h1 /\ (!q. ~D q ==> h1 q = ha q)" { assumption }
   apply tri_go "f" "p" "i" >> { assumption | { intro; have a "sstar (pc_is p) (sstar (rgs K0 r) (mc A)) s K D E" { assumption }; unfold_at a [sstar_pc]; assumption } | {
     intro
-    have a "sstar (pc_is p) (sstar (rgs K0 r) (mc A)) (Mach ra za ca p ha) K D E" { assumption }; unfold_at a [sstar_pc, rgs_mc, regs_def, memory_def]
+    have a "sstar (pc_is p) (sstar (rgs K0 r) (mc A)) (Mach ra za ca p ha nfa vfa) K D E" { assumption }; unfold_at a [sstar_pc, rgs_mc, regs_def, memory_def]
     have ag "!j. K0 j ==> ra j = r j" { assumption }
-    obtain "?h1. go i R W ra za ca p ha = Mach ra za ca (WADD p 4) h1 /\ A2 D E h1 /\ (!q. ~D q ==> h1 q = ha q)" { apply gg "R" "W" "ra" "za" "ca" "ha" "D" "E" >> assumption }
-    have g "go i R W ra za ca p ha = Mach ra za ca (WADD p 4) h1" { assumption }
+    obtain "?h1. go i R W ra za ca p ha nfa vfa = Mach ra za ca (WADD p 4) h1 nfa vfa /\ A2 D E h1 /\ (!q. ~D q ==> h1 q = ha q)" { apply gg "R" "W" "ra" "za" "ca" "ha" "D" "E" >> assumption }
+    have g "go i R W ra za ca p ha nfa vfa = Mach ra za ca (WADD p 4) h1 nfa vfa" { assumption }
     have out "!q. ~D q ==> h1 q = ha q" { assumption }
-    have fs "fines (go i R W ra za ca p ha)" { apply go_fine >> assumption }
+    have fs "fines (go i R W ra za ca p ha nfa vfa)" { apply go_fine >> assumption }
     conjs
     { assumption }
     { rewrite [g]; exists "K" "D" "E"
       conjs
       { rewrite [sstar_pc, rgs_mc, mpc_def, regs_def, memory_def]; conjs >> { simp | assumption } }
       { apply inside_refl }
-      { unfold [keeps_def, regs_def, zf_def, cf_def, memory_def]; conjs >> { { intro; simp } | { intro; apply out; assumption } } } } } }
+      { unfold [keeps_def, regs_def, zf_def, cf_def, nfl_def, vfl_def, memory_def]; conjs >> { { intro; simp } | { intro; apply out; assumption } } } } } }
 qed
 
 theorem perm_read: !R W D E a. rwperm R W D E ==> D a \/ E a ==> R a
@@ -1031,9 +1054,9 @@ proof
     intro; have a "arm f R W s' t' s1 (t1:elog)" { assumption }; unfold_at a [arm_def]
     have e "s1 = step s' f R W" { assumption }
     use mach_cases "s'"
-    have se "s' = Mach x0 x1 x2 x3 x4" { assumption }
+    have se "s' = Mach x0 x1 x2 x3 x4 x5 x6" { assumption }
     have fs "fines s'" { assumption }
-    rewrite [e, se, step_def]; apply go_fine >> { apply h1 | { apply fines_fine "x0" "x1" "x2" "x3" "x4"; unfold_at fs [se]; assumption } } } }
+    rewrite [e, se, step_def]; apply go_fine >> { apply h1 | { apply fines_fine "x0" "x1" "x2" "x3" "x4" "x5" "x6"; unfold_at fs [se]; assumption } } } }
 qed
 
 theorem mc_star: !A1 A2 s K D E. sstar (mc A1) (mc A2) s K D E <=> mc (star A1 A2) s K D E
@@ -1095,14 +1118,14 @@ proof
   have e1 "E1 = nob" { assumption }
   have a2 "A D2 E2 (memory s)" { assumption }
   use mach_cases "s"
-  have se "s = Mach x0 x1 x2 x3 x4" { assumption }
+  have se "s = Mach x0 x1 x2 x3 x4 x5 x6" { assumption }
   have xp "x3 = p" { unfold_at ps [se, mpc_def]; assumption }
   have ag "!i. K0 i ==> x0 i = r i" { intro; have a "regs s i = r i" { apply ag0; assumption }; unfold_at a [se, regs_def]; assumption }
   have hx "memory s = x4" { rewrite [se, memory_def] }
   have xq "x0 x = qc" { have a "x0 x = r x" { apply ag; assumption }; rewrite [a, rx] }
-  have stp "step s f R W = Mach (UPDATE x0 30 (WADD p 4)) x1 x2 qc x4" { rewrite [se, step_def, xp, fp, go_def, xq] }
-  have fs1 "fines (Mach (UPDATE x0 30 (WADD p 4)) x1 x2 qc x4)"
-    { have a "fines (step s f R W)" { rewrite [se, step_def]; apply go_fine >> { apply tm | { apply fines_fine "x0" "x1" "x2" "x3" "x4"; have b "fines s" { assumption }; unfold_at b [se]; assumption } } }
+  have stp "step s f R W = Mach (UPDATE x0 30 (WADD p 4)) x1 x2 qc x4 x5 x6" { rewrite [se, step_def, xp, fp, go_def, xq] }
+  have fs1 "fines (Mach (UPDATE x0 30 (WADD p 4)) x1 x2 qc x4 x5 x6)"
+    { have a "fines (step s f R W)" { rewrite [se, step_def]; apply go_fine >> { apply tm | { apply fines_fine "x0" "x1" "x2" "x3" "x4" "x5" "x6"; have b "fines s" { assumption }; unfold_at b [se]; assumption } } }
       unfold_at a [stp]; assumption }
   have rag "!j. K0 j ==> UPDATE x0 30 (WADD p 4) j = UPDATE r 30 (WADD p 4) j"
     { intro; cases "j = 30" { have e "j = 30" { assumption }; rewrite [e, update_at] }
@@ -1120,9 +1143,9 @@ proof
   have pe "!q. E q ==> R q" { have pm2 "rwperm R W D E" { assumption }; unfold_at pm2 [rwperm_def]; assumption }
   have spd "!q. ~(D1 q /\ D2 q)" { have sp2 "seps D1 E1 D2 E2" { assumption }; unfold_at sp2 [seps_def]; assumption }
   have spe "!q. ~(D1 q /\ E2 q)" { have sp2 "seps D1 E1 D2 E2" { assumption }; unfold_at sp2 [seps_def]; assumption }
-  have run "evs (arm f R W) (quiet (c_args arm_std (Mach (UPDATE x0 30 (WADD p 4)) x1 x2 qc x4)) (c_mem arm_std (Mach (UPDATE x0 30 (WADD p 4)) x1 x2 qc x4)) t) (\u t1. c_leave arm_std (Mach (UPDATE x0 30 (WADD p 4)) x1 x2 qc x4) u /\ (\v h1 (t2:elog). (B:num -> (num -> bool) -> (num -> bool) -> (num -> num) -> bool) v D2 E2 h1) (c_result arm_std u) (c_mem arm_std u) t1 /\ (!q. ~c_own arm_std (Mach (UPDATE x0 30 (WADD p 4)) x1 x2 qc x4) n q /\ ~M (c_args arm_std (Mach (UPDATE x0 30 (WADD p 4)) x1 x2 qc x4)) q ==> c_mem arm_std u q = c_mem arm_std (Mach (UPDATE x0 30 (WADD p 4)) x1 x2 qc x4) q)) (Mach (UPDATE x0 30 (WADD p 4)) x1 x2 qc x4) t"
-    { apply meets2_at "arm f" "arm_std" "n" "M" "quiet" "lift_z Z" "qc" "R" "W" "Mach (UPDATE x0 30 (WADD p 4)) x1 x2 qc x4" "t" "\v h1 (t2:elog). (B:num -> (num -> bool) -> (num -> bool) -> (num -> num) -> bool) v D2 E2 h1" >> { assumption
-      | { rewrite [arm_std_parts, mpc_def, regs_def, memory_def]; simp []; apply fines_fine "UPDATE x0 30 (WADD p 4)" "x1" "x2" "qc" "x4"; assumption }
+  have run "evs (arm f R W) (quiet (c_args arm_std (Mach (UPDATE x0 30 (WADD p 4)) x1 x2 qc x4 x5 x6)) (c_mem arm_std (Mach (UPDATE x0 30 (WADD p 4)) x1 x2 qc x4 x5 x6)) t) (\u t1. c_leave arm_std (Mach (UPDATE x0 30 (WADD p 4)) x1 x2 qc x4 x5 x6) u /\ (\v h1 (t2:elog). (B:num -> (num -> bool) -> (num -> bool) -> (num -> num) -> bool) v D2 E2 h1) (c_result arm_std u) (c_mem arm_std u) t1 /\ (!q. ~c_own arm_std (Mach (UPDATE x0 30 (WADD p 4)) x1 x2 qc x4 x5 x6) n q /\ ~M (c_args arm_std (Mach (UPDATE x0 30 (WADD p 4)) x1 x2 qc x4 x5 x6)) q ==> c_mem arm_std u q = c_mem arm_std (Mach (UPDATE x0 30 (WADD p 4)) x1 x2 qc x4 x5 x6) q)) (Mach (UPDATE x0 30 (WADD p 4)) x1 x2 qc x4 x5 x6) t"
+    { apply meets2_at "arm f" "arm_std" "n" "M" "quiet" "lift_z Z" "qc" "R" "W" "Mach (UPDATE x0 30 (WADD p 4)) x1 x2 qc x4 x5 x6" "t" "\v h1 (t2:elog). (B:num -> (num -> bool) -> (num -> bool) -> (num -> num) -> bool) v D2 E2 h1" >> { assumption
+      | { rewrite [arm_std_parts, mpc_def, regs_def, memory_def]; simp []; apply fines_fine "UPDATE x0 30 (WADD p 4)" "x1" "x2" "qc" "x4" "x5" "x6"; assumption }
       | { rewrite [arm_std_parts, regs_def]; unfold [stack_def]; rewrite [r31]; conjs
           { have a "MOD (r 31) 16 = 0" { assumption }; unfold_at a [rb]; assumption }
           { arith }
@@ -1139,7 +1162,7 @@ proof
             have no "~(b + n <= q + n /\ q < b + n)" { intro; have y "D1 q" { rewrite [d1, rng_at]; arith }; use spe "q"; have z "D1 q /\ E2 q" { split >> assumption }; absurd }
             split >> assumption } } } }
   simp_at run [arm_std_parts, regs_def, memory_def, r31]
-  have run2 "evs (arm f R W) (quiet (UPDATE x0 30 (WADD p 4)) x4 t) (\u t1. (((mpc u = WADD p 4 /\ abi (regs u) (UPDATE x0 30 (WADD p 4))) /\ (B:num -> (num -> bool) -> (num -> bool) -> (num -> num) -> bool) (regs u 0) D2 E2 (memory u) /\ (!q. ~(b + n <= q + n /\ q < b + n) /\ ~M (UPDATE x0 30 (WADD p 4)) q ==> memory u q = x4 q)) /\ t1 = t) /\ fines u) (Mach (UPDATE x0 30 (WADD p 4)) x1 x2 qc x4) t"
+  have run2 "evs (arm f R W) (quiet (UPDATE x0 30 (WADD p 4)) x4 t) (\u t1. (((mpc u = WADD p 4 /\ abi (regs u) (UPDATE x0 30 (WADD p 4))) /\ (B:num -> (num -> bool) -> (num -> bool) -> (num -> num) -> bool) (regs u 0) D2 E2 (memory u) /\ (!q. ~(b + n <= q + n /\ q < b + n) /\ ~M (UPDATE x0 30 (WADD p 4)) q ==> memory u q = x4 q)) /\ t1 = t) /\ fines u) (Mach (UPDATE x0 30 (WADD p 4)) x1 x2 qc x4 x5 x6) t"
     { apply evs_arm_fines >> { assumption | { apply evs_arm_log; assumption } } }
   apply evs_rule2; conjs >> { { unfold [canstep_def, arm_def]; exists "step s f R W" "t"; simp } | {
     intro; have a "arm f R W s (t:elog) s1 t1" { assumption }; unfold_at a [arm_def]
@@ -1191,7 +1214,7 @@ proof
   obtain "?K D E. (P:mach -> (num -> (num -> num) -> bool) -> mach -> (num -> bool) -> (num -> bool) -> (num -> bool) -> bool) s (\v h1. Q' v h1 t) s K D E /\ rwperm R W D E /\ (!p. D p ==> (regs s 31 <= p + n /\ p < regs s 31) \/ M (regs s) p)"
     { apply en; conjs >> assumption }
   have dm "!p. D p ==> (regs s 31 <= p + n /\ p < regs s 31) \/ M (regs s) p" { assumption }
-  have fs "fines s" { use mach_cases "s"; have se "s = Mach x0 x1 x2 x3 x4" { assumption }; have a "fine (regs s) (memory s)" { assumption }; unfold_at a [se, regs_def, memory_def]; rewrite [se, fines_def]; assumption }
+  have fs "fines s" { use mach_cases "s"; have se "s = Mach x0 x1 x2 x3 x4 x5 x6" { assumption }; have a "fine (regs s) (memory s)" { assumption }; unfold_at a [se, regs_def, memory_def]; rewrite [se, fines_def]; assumption }
   have e "evs (arm f R W) (\x. x = t) (\u x. x = t /\ fines u /\ (?K1 D1 E1. (Q:mach -> (num -> (num -> num) -> bool) -> mach -> (num -> bool) -> (num -> bool) -> (num -> bool) -> bool) s (\v h1. Q' v h1 t) u K1 D1 E1 /\ inside K1 D1 E1 K D E /\ keeps K D s u)) s t"
     { apply tri_at "f" "P s (\v h1. Q' v h1 t)" >> { apply tr | assumption } }
   apply evs_weak "arm f R W" "\x. x = t" "quiet (regs s) (memory s) t" "\u x. x = t /\ fines u /\ (?K1 D1 E1. (Q:mach -> (num -> (num -> num) -> bool) -> mach -> (num -> bool) -> (num -> bool) -> (num -> bool) -> bool) s (\v h1. Q' v h1 t) u K1 D1 E1 /\ inside K1 D1 E1 K D E /\ keeps K D s u)" >> { assumption | { intro; unfold [quiet_def]; assumption } | {
@@ -1212,32 +1235,32 @@ theorem keeps_all: !D s u. (!p. ~D p ==> memory u p = memory s p) ==> keeps (\i.
 proof intro; unfold [keeps_def]; simp []; assumption qed
 
 theorem cst_go: !f p i r z c A p1 r1 z1 c1 A1 Q. f p = i ==> tame i ==>
-  ((!y. r y < WORD) ==> !R W D E h. (!q. h q < 256) ==> A D E h ==> rwperm R W D E ==>
-    ?h1. go i R W r z c p h = Mach r1 z1 c1 p1 h1 /\ A1 D E h1 /\ (!q. ~D q ==> h1 q = h q)) ==>
+  ((!y. r y < WORD) ==> !R W D E h nf vf. (!q. h q < 256) ==> A D E h ==> rwperm R W D E ==>
+    ?h1 nf1 vf1. go i R W r z c p h nf vf = Mach r1 z1 c1 p1 h1 nf1 vf1 /\ A1 D E h1 /\ (!q. ~D q ==> h1 q = h q)) ==>
   tri f (cst p1 r1 z1 c1 A1) Q ==> tri f (cst p r z c A) Q
 proof
   intro
-  have gg "(!y. r y < WORD) ==> !R W D E h. (!q. h q < 256) ==> A D E h ==> rwperm R W D E ==> ?h1. go i R W r z c p h = Mach r1 z1 c1 p1 h1 /\ A1 D E h1 /\ (!q. ~D q ==> h1 q = h q)" { assumption }
+  have gg "(!y. r y < WORD) ==> !R W D E h nf vf. (!q. h q < 256) ==> A D E h ==> rwperm R W D E ==> ?h1 nf1 vf1. go i R W r z c p h nf vf = Mach r1 z1 c1 p1 h1 nf1 vf1 /\ A1 D E h1 /\ (!q. ~D q ==> h1 q = h q)" { assumption }
   apply tri_seq "f" "cst p r z c A" "cst p1 r1 z1 c1 A1" "Q" >> { assumption | {
   apply tri_go "f" "p" "i" >> { assumption | { intro; have a "cst p r z c A s K D E" { assumption }; unfold_at a [cst_def]; assumption } | {
     intro
-    have a "cst p r z c A (Mach ra za ca p ha) K D E" { assumption }; unfold_at a [cst_def, regs_def, memory_def, zf_def, cf_def]
+    have a "cst p r z c A (Mach ra za ca p ha nfa vfa) K D E" { assumption }; unfold_at a [cst_def, regs_def, memory_def, zf_def, cf_def, nfl_def, vfl_def]
     have fn "fine ra ha" { assumption }
     have er "ra = r" { assumption }
     have ez "za = z" { assumption }
     have ec "ca = c" { assumption }
     have ek "K = (\i. T)" { assumption }
     unfold_at fn [fine_def, er]
-    obtain "?h1. go i R W r z c p ha = Mach r1 z1 c1 p1 h1 /\ A1 D E h1 /\ (!q. ~D q ==> h1 q = ha q)" { apply gg >> assumption }
-    have g "go i R W r z c p ha = Mach r1 z1 c1 p1 h1" { assumption }
+    obtain "?h1 nf1 vf1. go i R W r z c p ha nfa vfa = Mach r1 z1 c1 p1 h1 nf1 vf1 /\ A1 D E h1 /\ (!q. ~D q ==> h1 q = ha q)" { apply gg >> assumption }
+    have g "go i R W r z c p ha nfa vfa = Mach r1 z1 c1 p1 h1 nf1 vf1" { assumption }
     have out "!q. ~D q ==> h1 q = ha q" { assumption }
-    have fs "fines (go i R W r z c p ha)" { apply go_fine; conjs >> { assumption | { unfold [fine_def]; conjs >> assumption } } }
+    have fs "fines (go i R W r z c p ha nfa vfa)" { apply go_fine; conjs >> { assumption | { unfold [fine_def]; conjs >> assumption } } }
     rewrite [er, ez, ec]
     conjs
     { assumption }
     { rewrite [g]; exists "K" "D" "E"
       conjs
-      { unfold [cst_def, mpc_def, regs_def, memory_def, zf_def, cf_def]; conjs >> { simp | assumption } }
+      { unfold [cst_def, mpc_def, regs_def, memory_def, zf_def, cf_def, nfl_def, vfl_def]; conjs >> { simp | assumption } }
       { apply inside_refl }
       { rewrite [ek]; apply keeps_all; unfold [memory_def]; intro; apply out; assumption } } } } } }
 qed
@@ -1352,7 +1375,7 @@ theorem cs_movz: !v p1 f p d n r z c A Q. f p = Movz d n ==> n < WORD ==> WADD p
 proof
   intro
   apply cst_go "f" "p" "Movz d n" "r" "z" "c" "A" "p1" "UPDATE r d v" "z" "c" "A" >> { assumption | { unfold [tame_def]; assumption } | {
-    intro; exists "h"; rewrite [go_def]; simp [h2, h3, h4] } }
+    intro; exists "h" "nf" "vf"; rewrite [go_def]; simp [h2, h3, h4] } }
 qed
 
 theorem cs_mov: !v p1 f p d n r z c A Q. f p = Mov d n ==> WADD p 4 = p1 ==> (r n) = v ==>
@@ -1360,7 +1383,7 @@ theorem cs_mov: !v p1 f p d n r z c A Q. f p = Mov d n ==> WADD p 4 = p1 ==> (r 
 proof
   intro
   apply cst_go "f" "p" "Mov d n" "r" "z" "c" "A" "p1" "UPDATE r d v" "z" "c" "A" >> { assumption | { simp [tame_def] } | {
-    intro; exists "h"; rewrite [go_def]; simp [h2, h3, h4] } }
+    intro; exists "h" "nf" "vf"; rewrite [go_def]; simp [h2, h3, h4] } }
 qed
 
 theorem cs_add: !v p1 f p d n m r z c A Q. f p = Add d n m ==> WADD p 4 = p1 ==> (WADD (r n) (r m)) = v ==>
@@ -1368,7 +1391,7 @@ theorem cs_add: !v p1 f p d n m r z c A Q. f p = Add d n m ==> WADD p 4 = p1 ==>
 proof
   intro
   apply cst_go "f" "p" "Add d n m" "r" "z" "c" "A" "p1" "UPDATE r d v" "z" "c" "A" >> { assumption | { simp [tame_def] } | {
-    intro; exists "h"; rewrite [go_def]; simp [h2, h3, h4] } }
+    intro; exists "h" "nf" "vf"; rewrite [go_def]; simp [h2, h3, h4] } }
 qed
 
 theorem cs_sub: !v p1 f p d n m r z c A Q. f p = Sub d n m ==> WADD p 4 = p1 ==> (WSUB (r n) (r m)) = v ==>
@@ -1376,7 +1399,7 @@ theorem cs_sub: !v p1 f p d n m r z c A Q. f p = Sub d n m ==> WADD p 4 = p1 ==>
 proof
   intro
   apply cst_go "f" "p" "Sub d n m" "r" "z" "c" "A" "p1" "UPDATE r d v" "z" "c" "A" >> { assumption | { simp [tame_def] } | {
-    intro; exists "h"; rewrite [go_def]; simp [h2, h3, h4] } }
+    intro; exists "h" "nf" "vf"; rewrite [go_def]; simp [h2, h3, h4] } }
 qed
 
 theorem cs_mul: !v p1 f p d n m r z c A Q. f p = Mul d n m ==> WADD p 4 = p1 ==> (WMUL (r n) (r m)) = v ==>
@@ -1384,7 +1407,7 @@ theorem cs_mul: !v p1 f p d n m r z c A Q. f p = Mul d n m ==> WADD p 4 = p1 ==>
 proof
   intro
   apply cst_go "f" "p" "Mul d n m" "r" "z" "c" "A" "p1" "UPDATE r d v" "z" "c" "A" >> { assumption | { simp [tame_def] } | {
-    intro; exists "h"; rewrite [go_def]; simp [h2, h3, h4] } }
+    intro; exists "h" "nf" "vf"; rewrite [go_def]; simp [h2, h3, h4] } }
 qed
 
 theorem cs_udiv: !v p1 f p d n m r z c A Q. f p = Udiv d n m ==> WADD p 4 = p1 ==> (WDIV (r n) (r m)) = v ==>
@@ -1392,7 +1415,7 @@ theorem cs_udiv: !v p1 f p d n m r z c A Q. f p = Udiv d n m ==> WADD p 4 = p1 =
 proof
   intro
   apply cst_go "f" "p" "Udiv d n m" "r" "z" "c" "A" "p1" "UPDATE r d v" "z" "c" "A" >> { assumption | { simp [tame_def] } | {
-    intro; exists "h"; rewrite [go_def]; simp [h2, h3, h4] } }
+    intro; exists "h" "nf" "vf"; rewrite [go_def]; simp [h2, h3, h4] } }
 qed
 
 theorem cs_andx: !v p1 f p d n m r z c A Q. f p = Andx d n m ==> WADD p 4 = p1 ==> (BAND (r n) (r m)) = v ==>
@@ -1400,7 +1423,7 @@ theorem cs_andx: !v p1 f p d n m r z c A Q. f p = Andx d n m ==> WADD p 4 = p1 =
 proof
   intro
   apply cst_go "f" "p" "Andx d n m" "r" "z" "c" "A" "p1" "UPDATE r d v" "z" "c" "A" >> { assumption | { simp [tame_def] } | {
-    intro; exists "h"; rewrite [go_def]; simp [h2, h3, h4] } }
+    intro; exists "h" "nf" "vf"; rewrite [go_def]; simp [h2, h3, h4] } }
 qed
 
 theorem cs_orr: !v p1 f p d n m r z c A Q. f p = Orr d n m ==> WADD p 4 = p1 ==> (BOR (r n) (r m)) = v ==>
@@ -1408,7 +1431,7 @@ theorem cs_orr: !v p1 f p d n m r z c A Q. f p = Orr d n m ==> WADD p 4 = p1 ==>
 proof
   intro
   apply cst_go "f" "p" "Orr d n m" "r" "z" "c" "A" "p1" "UPDATE r d v" "z" "c" "A" >> { assumption | { simp [tame_def] } | {
-    intro; exists "h"; rewrite [go_def]; simp [h2, h3, h4] } }
+    intro; exists "h" "nf" "vf"; rewrite [go_def]; simp [h2, h3, h4] } }
 qed
 
 theorem cs_eor: !v p1 f p d n m r z c A Q. f p = Eor d n m ==> WADD p 4 = p1 ==> (BXOR (r n) (r m)) = v ==>
@@ -1416,7 +1439,7 @@ theorem cs_eor: !v p1 f p d n m r z c A Q. f p = Eor d n m ==> WADD p 4 = p1 ==>
 proof
   intro
   apply cst_go "f" "p" "Eor d n m" "r" "z" "c" "A" "p1" "UPDATE r d v" "z" "c" "A" >> { assumption | { simp [tame_def] } | {
-    intro; exists "h"; rewrite [go_def]; simp [h2, h3, h4] } }
+    intro; exists "h" "nf" "vf"; rewrite [go_def]; simp [h2, h3, h4] } }
 qed
 
 theorem cs_lsr8: !v p1 f p d n r z c A Q. f p = Lsr8 d n ==> WADD p 4 = p1 ==> (DIV (r n) 256) = v ==>
@@ -1424,7 +1447,7 @@ theorem cs_lsr8: !v p1 f p d n r z c A Q. f p = Lsr8 d n ==> WADD p 4 = p1 ==> (
 proof
   intro
   apply cst_go "f" "p" "Lsr8 d n" "r" "z" "c" "A" "p1" "UPDATE r d v" "z" "c" "A" >> { assumption | { simp [tame_def] } | {
-    intro; exists "h"; rewrite [go_def]; simp [h2, h3, h4] } }
+    intro; exists "h" "nf" "vf"; rewrite [go_def]; simp [h2, h3, h4] } }
 qed
 
 theorem cs_addi: !v p1 f p d n k r z c A Q. f p = Addi d n k ==> WADD p 4 = p1 ==> (WADD (r n) k) = v ==>
@@ -1432,7 +1455,7 @@ theorem cs_addi: !v p1 f p d n k r z c A Q. f p = Addi d n k ==> WADD p 4 = p1 =
 proof
   intro
   apply cst_go "f" "p" "Addi d n k" "r" "z" "c" "A" "p1" "UPDATE r d v" "z" "c" "A" >> { assumption | { simp [tame_def] } | {
-    intro; exists "h"; rewrite [go_def]; simp [h2, h3, h4] } }
+    intro; exists "h" "nf" "vf"; rewrite [go_def]; simp [h2, h3, h4] } }
 qed
 
 theorem cs_subi: !v p1 f p d n k r z c A Q. f p = Subi d n k ==> WADD p 4 = p1 ==> (WSUB (r n) k) = v ==>
@@ -1440,7 +1463,7 @@ theorem cs_subi: !v p1 f p d n k r z c A Q. f p = Subi d n k ==> WADD p 4 = p1 =
 proof
   intro
   apply cst_go "f" "p" "Subi d n k" "r" "z" "c" "A" "p1" "UPDATE r d v" "z" "c" "A" >> { assumption | { simp [tame_def] } | {
-    intro; exists "h"; rewrite [go_def]; simp [h2, h3, h4] } }
+    intro; exists "h" "nf" "vf"; rewrite [go_def]; simp [h2, h3, h4] } }
 qed
 
 theorem cs_spadd: !v p1 f p d k r z c A Q. f p = Spadd d k ==> WADD p 4 = p1 ==> (WADD (r 31) k) = v ==>
@@ -1448,7 +1471,7 @@ theorem cs_spadd: !v p1 f p d k r z c A Q. f p = Spadd d k ==> WADD p 4 = p1 ==>
 proof
   intro
   apply cst_go "f" "p" "Spadd d k" "r" "z" "c" "A" "p1" "UPDATE r d v" "z" "c" "A" >> { assumption | { simp [tame_def] } | {
-    intro; exists "h"; rewrite [go_def]; simp [h2, h3, h4] } }
+    intro; exists "h" "nf" "vf"; rewrite [go_def]; simp [h2, h3, h4] } }
 qed
 
 theorem cs_adr: !v p1 f p d k r z c A Q. f p = Adr d k ==> WADD p 4 = p1 ==> (WADD p k) = v ==>
@@ -1456,7 +1479,7 @@ theorem cs_adr: !v p1 f p d k r z c A Q. f p = Adr d k ==> WADD p 4 = p1 ==> (WA
 proof
   intro
   apply cst_go "f" "p" "Adr d k" "r" "z" "c" "A" "p1" "UPDATE r d v" "z" "c" "A" >> { assumption | { simp [tame_def] } | {
-    intro; exists "h"; rewrite [go_def]; simp [h2, h3, h4] } }
+    intro; exists "h" "nf" "vf"; rewrite [go_def]; simp [h2, h3, h4] } }
 qed
 
 theorem cs_subsp: !v p1 f p k r z c A Q. f p = Subsp k ==> WADD p 4 = p1 ==> (WSUB (r 31) k) = v ==>
@@ -1464,7 +1487,7 @@ theorem cs_subsp: !v p1 f p k r z c A Q. f p = Subsp k ==> WADD p 4 = p1 ==> (WS
 proof
   intro
   apply cst_go "f" "p" "Subsp k" "r" "z" "c" "A" "p1" "UPDATE r 31 v" "z" "c" "A" >> { assumption | { simp [tame_def] } | {
-    intro; exists "h"; rewrite [go_def]; simp [h2, h3, h4] } }
+    intro; exists "h" "nf" "vf"; rewrite [go_def]; simp [h2, h3, h4] } }
 qed
 
 theorem cs_addsp: !v p1 f p k r z c A Q. f p = Addsp k ==> WADD p 4 = p1 ==> (WADD (r 31) k) = v ==>
@@ -1472,7 +1495,7 @@ theorem cs_addsp: !v p1 f p k r z c A Q. f p = Addsp k ==> WADD p 4 = p1 ==> (WA
 proof
   intro
   apply cst_go "f" "p" "Addsp k" "r" "z" "c" "A" "p1" "UPDATE r 31 v" "z" "c" "A" >> { assumption | { simp [tame_def] } | {
-    intro; exists "h"; rewrite [go_def]; simp [h2, h3, h4] } }
+    intro; exists "h" "nf" "vf"; rewrite [go_def]; simp [h2, h3, h4] } }
 qed
 
 theorem cs_cseteq: !v p1 f p d r z c A Q. f p = CsetEq d ==> WADD p 4 = p1 ==> (if z then 1 else 0) = v ==>
@@ -1480,7 +1503,7 @@ theorem cs_cseteq: !v p1 f p d r z c A Q. f p = CsetEq d ==> WADD p 4 = p1 ==> (
 proof
   intro
   apply cst_go "f" "p" "CsetEq d" "r" "z" "c" "A" "p1" "UPDATE r d v" "z" "c" "A" >> { assumption | { simp [tame_def] } | {
-    intro; exists "h"; rewrite [go_def]; simp [h2, h3, h4] } }
+    intro; exists "h" "nf" "vf"; rewrite [go_def]; simp [h2, h3, h4] } }
 qed
 
 theorem cs_csetlo: !v p1 f p d r z c A Q. f p = CsetLo d ==> WADD p 4 = p1 ==> (if c then 0 else 1) = v ==>
@@ -1488,7 +1511,7 @@ theorem cs_csetlo: !v p1 f p d r z c A Q. f p = CsetLo d ==> WADD p 4 = p1 ==> (
 proof
   intro
   apply cst_go "f" "p" "CsetLo d" "r" "z" "c" "A" "p1" "UPDATE r d v" "z" "c" "A" >> { assumption | { simp [tame_def] } | {
-    intro; exists "h"; rewrite [go_def]; simp [h2, h3, h4] } }
+    intro; exists "h" "nf" "vf"; rewrite [go_def]; simp [h2, h3, h4] } }
 qed
 
 theorem cs_cmp: !z1 c1 p1 f p n m r z c A Q. f p = Cmp n m ==> WADD p 4 = p1 ==> ((r n = r m) <=> z1) ==> ((r m <= r n) <=> c1) ==>
@@ -1504,7 +1527,7 @@ theorem cs_branch: !pt f p k r z c A Q. f p = Branch k ==> WADD p k = pt ==>
 proof
   intro
   apply cst_go "f" "p" "Branch k" "r" "z" "c" "A" "pt" "r" "z" "c" "A" >> { assumption | { simp [tame_def] } | {
-    intro; exists "h"; rewrite [go_def, h2]; simp [] } }
+    intro; exists "h" "nf" "vf"; rewrite [go_def, h2]; simp [] } }
 qed
 
 theorem cs_bne: !p1 pt f p k r z c A Q. f p = Bne k ==> WADD p 4 = p1 ==> WADD p k = pt ==>
@@ -1514,10 +1537,10 @@ proof
   cases "z:bool"
   { have zz "z:bool" { assumption }
     apply cst_go "f" "p" "Bne k" "r" "z" "c" "A" "p1" "r" "z" "c" "A" >> { assumption | { simp [tame_def] } | {
-      intro; exists "h"; rewrite [go_def, h2]; simp [zz] } | { apply h4; assumption } } }
+      intro; exists "h" "nf" "vf"; rewrite [go_def, h2]; simp [zz] } | { apply h4; assumption } } }
   { have zz "~(z:bool)" { assumption }
     apply cst_go "f" "p" "Bne k" "r" "z" "c" "A" "pt" "r" "z" "c" "A" >> { assumption | { simp [tame_def] } | {
-      intro; exists "h"; rewrite [go_def, h3]; simp [zz] } | { apply h5; assumption } } }
+      intro; exists "h" "nf" "vf"; rewrite [go_def, h3]; simp [zz] } | { apply h5; assumption } } }
 qed
 
 theorem cs_blo: !p1 pt f p k r z c A Q. f p = Blo k ==> WADD p 4 = p1 ==> WADD p k = pt ==>
@@ -1527,10 +1550,10 @@ proof
   cases "c:bool"
   { have zz "c:bool" { assumption }
     apply cst_go "f" "p" "Blo k" "r" "z" "c" "A" "p1" "r" "z" "c" "A" >> { assumption | { simp [tame_def] } | {
-      intro; exists "h"; rewrite [go_def, h2]; simp [zz] } | { apply h4; assumption } } }
+      intro; exists "h" "nf" "vf"; rewrite [go_def, h2]; simp [zz] } | { apply h4; assumption } } }
   { have zz "~(c:bool)" { assumption }
     apply cst_go "f" "p" "Blo k" "r" "z" "c" "A" "pt" "r" "z" "c" "A" >> { assumption | { simp [tame_def] } | {
-      intro; exists "h"; rewrite [go_def, h3]; simp [zz] } | { apply h5; assumption } } }
+      intro; exists "h" "nf" "vf"; rewrite [go_def, h3]; simp [zz] } | { apply h5; assumption } } }
 qed
 
 theorem cs_bhs: !p1 pt f p k r z c A Q. f p = Bhs k ==> WADD p 4 = p1 ==> WADD p k = pt ==>
@@ -1540,10 +1563,10 @@ proof
   cases "c:bool"
   { have zz "c:bool" { assumption }
     apply cst_go "f" "p" "Bhs k" "r" "z" "c" "A" "pt" "r" "z" "c" "A" >> { assumption | { simp [tame_def] } | {
-      intro; exists "h"; rewrite [go_def, h3]; simp [zz] } | { apply h4; assumption } } }
+      intro; exists "h" "nf" "vf"; rewrite [go_def, h3]; simp [zz] } | { apply h4; assumption } } }
   { have zz "~(c:bool)" { assumption }
     apply cst_go "f" "p" "Bhs k" "r" "z" "c" "A" "p1" "r" "z" "c" "A" >> { assumption | { simp [tame_def] } | {
-      intro; exists "h"; rewrite [go_def, h2]; simp [zz] } | { apply h5; assumption } } }
+      intro; exists "h" "nf" "vf"; rewrite [go_def, h2]; simp [zz] } | { apply h5; assumption } } }
 qed
 
 theorem cs_cbz: !p1 pt f p n k r z c A Q. f p = Cbz n k ==> WADD p 4 = p1 ==> WADD p k = pt ==>
@@ -1553,27 +1576,27 @@ proof
   cases "r n = 0"
   { have zz "r n = 0" { assumption }
     apply cst_go "f" "p" "Cbz n k" "r" "z" "c" "A" "pt" "r" "z" "c" "A" >> { assumption | { simp [tame_def] } | {
-      intro; exists "h"; rewrite [go_def, h3]; simp [zz] } | { apply h4; assumption } } }
+      intro; exists "h" "nf" "vf"; rewrite [go_def, h3]; simp [zz] } | { apply h4; assumption } } }
   { have zz "~(r n = 0)" { assumption }
     apply cst_go "f" "p" "Cbz n k" "r" "z" "c" "A" "p1" "r" "z" "c" "A" >> { assumption | { simp [tame_def] } | {
-      intro; exists "h"; rewrite [go_def, h2]; simp [zz] } | { apply h5; assumption } } }
+      intro; exists "h" "nf" "vf"; rewrite [go_def, h2]; simp [zz] } | { apply h5; assumption } } }
 qed
 
-theorem cs_ret: !f p r z c A Q. f p = Ret ==> (!D E h. (!q. h q < 256) ==> (!y. r y < WORD) ==> A D E h ==> Q (Mach r z c (r 30) h) (\i. T) D E) ==>
+theorem cs_ret: !f p r z c A Q. f p = Ret ==> (!D E h nf vf. (!q. h q < 256) ==> (!y. r y < WORD) ==> A D E h ==> Q (Mach r z c (r 30) h nf vf) (\i. T) D E) ==>
   tri f (cst p r z c A) Q
 proof
   intro
-  have qq "!D E h. (!q. h q < 256) ==> (!y. r y < WORD) ==> A D E h ==> Q (Mach r z c (r 30) h) (\i. T) D E" { assumption }
+  have qq "!D E h nf vf. (!q. h q < 256) ==> (!y. r y < WORD) ==> A D E h ==> Q (Mach r z c (r 30) h nf vf) (\i. T) D E" { assumption }
   apply tri_go "f" "p" "Ret" >> { assumption | { intro; have a "cst p r z c A s K D E" { assumption }; unfold_at a [cst_def]; assumption } | {
     intro
-    have a "cst p r z c A (Mach ra za ca p ha) K D E" { assumption }; unfold_at a [cst_def, regs_def, memory_def, zf_def, cf_def]
+    have a "cst p r z c A (Mach ra za ca p ha nfa vfa) K D E" { assumption }; unfold_at a [cst_def, regs_def, memory_def, zf_def, cf_def, nfl_def, vfl_def]
     have fn "fine ra ha" { assumption }
     have er "ra = r" { assumption }
     have ez "za = z" { assumption }
     have ec "ca = c" { assumption }
     have ek "K = (\i. T)" { assumption }
     unfold_at fn [fine_def, er]
-    have fs "fines (go Ret R W r z c p ha)" { apply go_fine; conjs >> { simp [tame_def] | { unfold [fine_def]; conjs >> assumption } } }
+    have fs "fines (go Ret R W r z c p ha nfa vfa)" { apply go_fine; conjs >> { simp [tame_def] | { unfold [fine_def]; conjs >> assumption } } }
     rewrite [er, ez, ec]
     conjs
     { assumption }
@@ -1594,13 +1617,13 @@ proof
     have rd "a + n < WORD /\ (D (a + i) \/ E (a + i)) /\ h (a + i) = sq_at s i" { apply stars_rd "xs" "k" "a" "n" "s" "i" "U" "V" "D" "E" "h" >> assumption }
     have ad "WADD (r b) (r x) = a + i" { apply wadd_small >> { assumption | arith } }
     have rr "R (a + i)" { apply perm_read "R" "W" "D" "E" >> { assumption | { cases rd; assumption } } }
-    exists "h"; rewrite [go_def, ad, h2]; simp [rr]; cases rd; conjs >> { assumption | { intro; simp } } } }
+    exists "h" "nf" "vf"; rewrite [go_def, ad, h2]; simp [rr]; cases rd; conjs >> { assumption | { intro; simp } } } }
 qed
 
 theorem fines_mem: !s. fines s ==> !q. memory s q < 256
 proof
   intro1; intro
-  use mach_cases "s"; have se "s = Mach x0 x1 x2 x3 x4" { assumption }
+  use mach_cases "s"; have se "s = Mach x0 x1 x2 x3 x4 x5 x6" { assumption }
   have a "fines s" { assumption }
   unfold_at a [se, fines_def, fine_def]
   rewrite [se, memory_def]; apply h4
@@ -1648,7 +1671,7 @@ proof
     have wy "stars ys U V D E (UPDATE h (a + i) (MOD (r t) 256))" { have w0 "stars (pset xs k (Mu a n (sq_put s i (MOD (r t) 256)))) U V D E (UPDATE h (a + i) (MOD (r t) 256))" { cases wr; assumption }; unfold_at w0 [ey]; assumption }
     have ad "WADD (r b) (r x) = a + i" { apply wadd_small >> { assumption | { cases rd; arith } } }
     have ww "W (a + i)" { apply perm_write "R" "W" "D" "E" >> { assumption | { cases wr; assumption } } }
-    exists "UPDATE h (a + i) (MOD (r t) 256)"; rewrite [go_def, ad, h2]; simp [ww]; cases wr; conjs >> { assumption | { intro; apply update_same; intro; have e "q = a + i" { assumption }; have dq "D q" { rewrite [e]; assumption }; absurd } } } }
+    exists "UPDATE h (a + i) (MOD (r t) 256)" "nf" "vf"; rewrite [go_def, ad, h2]; simp [ww]; cases wr; conjs >> { assumption | { intro; apply update_same; intro; have e "q = a + i" { assumption }; have dq "D q" { rewrite [e]; assumption }; absurd } } } }
 qed
 
 theorem dead: !a b. ~a ==> a ==> b
@@ -1922,7 +1945,7 @@ proof
     have ea "r b + 8 * r x = a + 8 * i" { assumption }
     have ok "a + 8 * i + 8 < WORD /\ (!j. j < 8 ==> R (a + 8 * i + j))" { split { cases rd; arith } { intro; apply perm_read "R" "W" "D" "E" >> { assumption | { apply dj; assumption } } } }
     have ld "load 8 h (a + 8 * i) = sq_at s i" { cases rd; assumption }
-    exists "h"; rewrite [go_def, h2, ea]; simp [ok, ld] } }
+    exists "h" "nf" "vf"; rewrite [go_def, h2, ea]; simp [ok, ld] } }
 qed
 
 theorem cs_ldrq: !k a n s i p1 f p t b x r z c xs U V Q. f p = Ldrq t b x ==> WADD p 4 = p1 ==>
@@ -1956,7 +1979,7 @@ proof
     have dj "!j. j < 8 ==> D (a + 8 * i + j)" { cases wr; assumption }
     have wy "stars ys U V D E (store 8 h (a + 8 * i) (r t))" { have w0 "stars (pset xs k (Wmu a n (sq_put s i (r t)))) U V D E (store 8 h (a + 8 * i) (r t))" { cases wr; assumption }; unfold_at w0 [ey]; assumption }
     have ok "a + 8 * i + 8 < WORD /\ (!j. j < 8 ==> W (a + 8 * i + j))" { split { cases rd; arith } { intro; apply perm_write "R" "W" "D" "E" >> { assumption | { apply dj; assumption } } } }
-    exists "store 8 h (a + 8 * i) (r t)"; conjs
+    exists "store 8 h (a + 8 * i) (r t)" "nf" "vf"; conjs
     { rewrite [go_def, h2, ea]; simp [ok] }
     { assumption }
     { intro; apply store_keep "D" >> assumption } } }
@@ -1974,7 +1997,7 @@ proof
     have ea "r 31 + o = a + 8 * i" { assumption }
     have ok "MOD (r 31) 16 = 0 /\ a + 8 * i + 8 < WORD /\ (!j. j < 8 ==> R (a + 8 * i + j))" { conjs { assumption } { cases rd; arith } { intro; apply perm_read "R" "W" "D" "E" >> { assumption | { apply dj; assumption } } } }
     have ld "load 8 h (a + 8 * i) = sq_at s i" { cases rd; assumption }
-    exists "h"; rewrite [go_def, h2, ea]; simp [ok, ld] } }
+    exists "h" "nf" "vf"; rewrite [go_def, h2, ea]; simp [ok, ld] } }
 qed
 
 theorem cs_ldrx: !k a n s i p1 f p t o r z c xs U V Q. f p = Ldrx t o ==> WADD p 4 = p1 ==> MOD (r 31) 16 = 0 ==>
@@ -2008,7 +2031,7 @@ proof
     have dj "!j. j < 8 ==> D (a + 8 * i + j)" { cases wr; assumption }
     have wy "stars ys U V D E (store 8 h (a + 8 * i) (r t))" { have w0 "stars (pset xs k (Wmu a n (sq_put s i (r t)))) U V D E (store 8 h (a + 8 * i) (r t))" { cases wr; assumption }; unfold_at w0 [ey]; assumption }
     have ok "MOD (r 31) 16 = 0 /\ a + 8 * i + 8 < WORD /\ (!j. j < 8 ==> W (a + 8 * i + j))" { conjs { assumption } { cases rd; arith } { intro; apply perm_write "R" "W" "D" "E" >> { assumption | { apply dj; assumption } } } }
-    exists "store 8 h (a + 8 * i) (r t)"; conjs
+    exists "store 8 h (a + 8 * i) (r t)" "nf" "vf"; conjs
     { rewrite [go_def, h2, ea]; simp [ok] }
     { assumption }
     { intro; apply store_keep "D" >> assumption } } }
@@ -2052,6 +2075,57 @@ proof
     have e "k x = r x" { apply h4; assumption }
     have c2 "~clob x" { unfold [not_clob]; assumption }
     simp [c2, e] }
+qed
+
+theorem kregs_kregs: !r k1 k2. kregs (kregs r k1) k2 = kregs r k2
+proof
+  intro; unfold [kregs_def]; ext
+  cases "clob x"
+  { have c "clob x" { assumption }; simp [c] }
+  { have c "~clob x" { assumption }; simp [c] }
+qed
+
+theorem kregs_clob: !r d v k. clob d ==> kregs (UPDATE r d v) k = kregs r k
+proof
+  intro; unfold [kregs_def, UPDATE_def]; ext
+  cases "clob x"
+  { have c "clob x" { assumption }; simp [c] }
+  { have c "~clob x" { assumption }; have cd "clob d" { assumption }; have ne "~(x = d)" { intro; have e "x = d" { assumption }; have c2 "~clob x" { assumption }; unfold_at c2 [e]; absurd }; simp [c, ne] }
+qed
+
+theorem kregs_keep: !r d v k. ~clob d ==> kregs (UPDATE r d v) k = UPDATE (kregs r k) d v
+proof
+  intro; unfold [kregs_def, UPDATE_def]; ext
+  cases "x = d"
+  { have e "x = d" { assumption }; have cd "~clob d" { assumption }; simp [e, cd] }
+  { have e "~(x = d)" { assumption }; simp [e] }
+qed
+
+theorem upd_read: !(r:num -> num) d (v:num) y. UPDATE r d v y = (if y = d then v else r y)
+proof intro; unfold [UPDATE_def] qed
+
+theorem upd_same: !(r:num -> num) d (a:num) b. UPDATE (UPDATE r d a) d b = UPDATE r d b
+proof
+  intro; unfold [UPDATE_def]; ext
+  cases "x = d"
+  { have e "x = d" { assumption }; simp [e] }
+  { have e "~(x = d)" { assumption }; simp [e] }
+qed
+
+theorem upd_swap: !(r:num -> num) d e (a:num) b. d < e ==> UPDATE (UPDATE r e a) d b = UPDATE (UPDATE r d b) e (a + 0)
+proof
+  intro; unfold [UPDATE_def]; simp []; ext
+  cases "x = d"
+  { have xd "x = d" { assumption }; have ne "~(d = e)" { arith }; simp [xd, ne] }
+  { have xd "~(x = d)" { assumption }; simp [xd] }
+qed
+
+theorem flag_one: !a. (WADD (if a then 1 else 0) 1 = 2) <=> a
+proof
+  intro
+  have e1 "WADD 0 1 = 1" { apply wadd_small >> arith [WORD_def] }
+  have e3 "WADD 1 1 = 2" { apply wadd_small >> arith [WORD_def] }
+  cases "a" { simp [e1, e3] } { simp [e1, e3] }
 qed
 
 theorem frame_mem_only: !G D E h g. onlyin G ==> G D E h ==> (!p. D p \/ E p ==> g p = h p) ==> G D E g
@@ -2111,13 +2185,13 @@ proof
   have fdy "D1' = feet_d ys" { apply stars_foot "ys" "U" "V" "D1'" "E1'" "memory s"; assumption }
   have fey "E1' = feet_e ys" { apply stars_feet_e "ys" "U" "V" "D1'" "E1'" "memory s"; assumption }
   use mach_cases "s"
-  have se "s = Mach x0 x1 x2 x3 x4" { assumption }
+  have se "s = Mach x0 x1 x2 x3 x4 x5 x6" { assumption }
   have xp "x3 = p" { unfold_at ps [se, mpc_def]; assumption }
   have x0r "x0 = r" { unfold_at rg [se, regs_def]; assumption }
   have hx "memory s = x4" { rewrite [se, memory_def] }
-  have stp "step s f R W = Mach (UPDATE r 30 (WADD p 4)) x1 x2 qc x4" { rewrite [se, step_def, xp, fp, go_def, x0r, rx] }
-  have fs1 "fines (Mach (UPDATE r 30 (WADD p 4)) x1 x2 qc x4)"
-    { have a "fines (step s f R W)" { rewrite [se, step_def]; apply go_fine >> { apply tm | { apply fines_fine "x0" "x1" "x2" "x3" "x4"; have b "fines s" { assumption }; unfold_at b [se]; assumption } } }
+  have stp "step s f R W = Mach (UPDATE r 30 (WADD p 4)) x1 x2 qc x4 x5 x6" { rewrite [se, step_def, xp, fp, go_def, x0r, rx] }
+  have fs1 "fines (Mach (UPDATE r 30 (WADD p 4)) x1 x2 qc x4 x5 x6)"
+    { have a "fines (step s f R W)" { rewrite [se, step_def]; apply go_fine >> { apply tm | { apply fines_fine "x0" "x1" "x2" "x3" "x4" "x5" "x6"; have b "fines s" { assumption }; unfold_at b [se]; assumption } } }
       unfold_at a [stp]; assumption }
   have r31 "UPDATE r 30 (WADD p 4) 31 = b + n" { have u "UPDATE r 30 (WADD p 4) 31 = r 31" { apply update_same; arith }; rewrite [u, rb] }
   have pd "!q. D q ==> R q /\ W q" { unfold_at pm [rwperm_def]; assumption }
@@ -2145,16 +2219,16 @@ proof
           have x "R q" { apply pe; assumption }
           have no "~(b + n <= q + n /\ q < b + n)" { intro; have y "D1 q" { rewrite [d1, rng_at]; arith }; use spe "q"; have z "D1 q /\ E2 q" { split >> assumption }; absurd }
           split >> assumption } } }
-  have run "evs (arm f R W) (quiet (c_args arm_std (Mach (UPDATE r 30 (WADD p 4)) x1 x2 qc x4)) (c_mem arm_std (Mach (UPDATE r 30 (WADD p 4)) x1 x2 qc x4)) t) (\u t1. c_leave arm_std (Mach (UPDATE r 30 (WADD p 4)) x1 x2 qc x4) u /\ (\v h1 (t2:elog). ?zs. (Post:num -> pieces -> bool) v zs /\ stars zs U V (feet_d ys) (feet_e ys) h1) (c_result arm_std u) (c_mem arm_std u) t1 /\ (!q. ~c_own arm_std (Mach (UPDATE r 30 (WADD p 4)) x1 x2 qc x4) n q /\ ~M (c_args arm_std (Mach (UPDATE r 30 (WADD p 4)) x1 x2 qc x4)) q ==> c_mem arm_std u q = c_mem arm_std (Mach (UPDATE r 30 (WADD p 4)) x1 x2 qc x4) q)) (Mach (UPDATE r 30 (WADD p 4)) x1 x2 qc x4) t"
-    { apply meets2_at "arm f" "arm_std" "n" "M" "quiet" "lift_z Z" "qc" "R" "W" "Mach (UPDATE r 30 (WADD p 4)) x1 x2 qc x4" "t" "\v h1 (t2:elog). ?zs. (Post:num -> pieces -> bool) v zs /\ stars zs U V (feet_d ys) (feet_e ys) h1" >> { assumption
-      | { rewrite [arm_std_parts, mpc_def, regs_def, memory_def]; simp []; apply fines_fine "UPDATE r 30 (WADD p 4)" "x1" "x2" "qc" "x4"; assumption }
+  have run "evs (arm f R W) (quiet (c_args arm_std (Mach (UPDATE r 30 (WADD p 4)) x1 x2 qc x4 x5 x6)) (c_mem arm_std (Mach (UPDATE r 30 (WADD p 4)) x1 x2 qc x4 x5 x6)) t) (\u t1. c_leave arm_std (Mach (UPDATE r 30 (WADD p 4)) x1 x2 qc x4 x5 x6) u /\ (\v h1 (t2:elog). ?zs. (Post:num -> pieces -> bool) v zs /\ stars zs U V (feet_d ys) (feet_e ys) h1) (c_result arm_std u) (c_mem arm_std u) t1 /\ (!q. ~c_own arm_std (Mach (UPDATE r 30 (WADD p 4)) x1 x2 qc x4 x5 x6) n q /\ ~M (c_args arm_std (Mach (UPDATE r 30 (WADD p 4)) x1 x2 qc x4 x5 x6)) q ==> c_mem arm_std u q = c_mem arm_std (Mach (UPDATE r 30 (WADD p 4)) x1 x2 qc x4 x5 x6) q)) (Mach (UPDATE r 30 (WADD p 4)) x1 x2 qc x4 x5 x6) t"
+    { apply meets2_at "arm f" "arm_std" "n" "M" "quiet" "lift_z Z" "qc" "R" "W" "Mach (UPDATE r 30 (WADD p 4)) x1 x2 qc x4 x5 x6" "t" "\v h1 (t2:elog). ?zs. (Post:num -> pieces -> bool) v zs /\ stars zs U V (feet_d ys) (feet_e ys) h1" >> { assumption
+      | { rewrite [arm_std_parts, mpc_def, regs_def, memory_def]; simp []; apply fines_fine "UPDATE r 30 (WADD p 4)" "x1" "x2" "qc" "x4" "x5" "x6"; assumption }
       | { rewrite [arm_std_parts, regs_def]; unfold [stack_def]; rewrite [r31]; conjs
           { rewrite [rb]; assumption }
           { arith }
           { intro; apply pd; rewrite [ed, cup_at, d1, rng_at]; left; arith } }
       | { rewrite [arm_std_parts, regs_def, memory_def, lift_z_def, r31]; apply zz } } }
   simp_at run [arm_std_parts, regs_def, memory_def, r31]
-  have run2 "evs (arm f R W) (quiet (UPDATE r 30 (WADD p 4)) x4 t) (\u t1. (((mpc u = WADD p 4 /\ abi (regs u) (UPDATE r 30 (WADD p 4))) /\ (?zs. (Post:num -> pieces -> bool) (regs u 0) zs /\ stars zs U V (feet_d ys) (feet_e ys) (memory u)) /\ (!q. ~(r 31 <= q + n /\ q < r 31) /\ ~M (UPDATE r 30 (WADD p 4)) q ==> memory u q = x4 q)) /\ t1 = t) /\ fines u) (Mach (UPDATE r 30 (WADD p 4)) x1 x2 qc x4) t"
+  have run2 "evs (arm f R W) (quiet (UPDATE r 30 (WADD p 4)) x4 t) (\u t1. (((mpc u = WADD p 4 /\ abi (regs u) (UPDATE r 30 (WADD p 4))) /\ (?zs. (Post:num -> pieces -> bool) (regs u 0) zs /\ stars zs U V (feet_d ys) (feet_e ys) (memory u)) /\ (!q. ~(r 31 <= q + n /\ q < r 31) /\ ~M (UPDATE r 30 (WADD p 4)) q ==> memory u q = x4 q)) /\ t1 = t) /\ fines u) (Mach (UPDATE r 30 (WADD p 4)) x1 x2 qc x4 x5 x6) t"
     { apply evs_arm_fines >> { assumption | { apply evs_arm_log; assumption } } }
   apply evs_rule2; conjs >> { { unfold [canstep_def, arm_def]; exists "step s f R W" "t"; simp } | {
     intro; have a "arm f R W s (t:elog) s1 t1" { assumption }; unfold_at a [arm_def]
@@ -2462,6 +2536,9 @@ proof intro; unfold_at h1 [abi_on_def]; unfold [abi_on_def, kregs_def, clob_def]
 
 theorem abi_on_end: !S r. abi_on S r r
 proof intro; unfold [abi_on_def]; intro; simp [] qed
+
+theorem abi_on_mono: !T S k r. abi_on T k r ==> (!y. T y ==> S y) ==> abi_on S k r
+proof intro; unfold_at h1 [abi_on_def]; unfold [abi_on_def]; intro; apply h1; auto qed
 
 theorem meets_eq: !f q a b M Z. meets f q a M Z ==> a = b ==> meets f q b M Z
 proof intro; have e "a = b" { assumption }; have m "meets f q a M Z" { assumption }; simp_at m [e]; assumption qed

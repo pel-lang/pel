@@ -1,6 +1,7 @@
 pub fn nest(n: usize) -> (s: usize)
     requires n <= 100
     ensures s <= 15
+    free s
 {
     let mut s: usize = 0;
     let mut a: usize = 0;

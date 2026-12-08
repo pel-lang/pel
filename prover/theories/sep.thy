@@ -554,12 +554,12 @@ proof
   unfold_at lg [onlyin_def]
   have lg2 "!D E h g. G D E h /\ (!p. D p \/ E p ==> (g:num -> num) p = h p) ==> G D E g" { assumption }
   unfold_at mt [meets_def]
-  have mt2 "!R W r z c h (Q:num -> (num -> num) -> bool). fine r h /\ stack R W r n /\ Z (safe R r n) (safe W r n) r h Q ==> ?k z1 c1 h1. reaches f R W (Mach r z c q h) (Mach k z1 c1 (r 30) h1) /\ Q (k 0) h1 /\ abi k r /\ (!p. ~(r 31 <= p + n /\ p < r 31) /\ ~M r p ==> h1 p = h p)" { assumption }
+  have mt2 "!R W r z c h (Q:num -> (num -> num) -> bool) nf vf. fine r h /\ stack R W r n /\ Z (safe R r n) (safe W r n) r h Q ==> ?k z1 c1 h1 nf1 vf1. reaches f R W (Mach r z c q h nf vf) (Mach k z1 c1 (r 30) h1 nf1 vf1) /\ Q (k 0) h1 /\ abi k r /\ (!p. ~(r 31 <= p + n /\ p < r 31) /\ ~M r p ==> h1 p = h p)" { assumption }
   unfold [meets_def]; intro
   have wf "withf n M Z G (safe R r n) (safe W r n) r h Q" { assumption }; unfold_at wf [withf_def]
   have gh "G D E h" { assumption }
   have ds "!p. D p \/ E p ==> ~M r p /\ ~(r 31 <= p + n /\ p < r 31)" { assumption }
-  have ex "?k z1 c1 h1. reaches f R W (Mach r z c q h) (Mach k z1 c1 (r 30) h1) /\ (G D E h1 ==> Q (k 0) h1) /\ abi k r /\ (!p. ~(r 31 <= p + n /\ p < r 31) /\ ~M r p ==> h1 p = h p)"
+  have ex "?k z1 c1 h1 nf1 vf1. reaches f R W (Mach r z c q h nf vf) (Mach k z1 c1 (r 30) h1 nf1 vf1) /\ (G D E h1 ==> Q (k 0) h1) /\ abi k r /\ (!p. ~(r 31 <= p + n /\ p < r 31) /\ ~M r p ==> h1 p = h p)"
     { apply mt2 "R" "W" "r" "z" "c" "h" "\v h1. G D E h1 ==> Q v h1" >> assumption }
   unfold_at ex []
   have fr "!p. ~(r 31 <= p + n /\ p < r 31) /\ ~M r p ==> h1 p = h p" { assumption }
@@ -568,7 +568,7 @@ proof
     { apply lg2 "D" "E" "h" "h1" { assumption }
       { intro1; take "w"; have x "~M r p /\ ~(r 31 <= p + n /\ p < r 31)" { apply ds; assumption }
         unfold_at x []; apply fr >> assumption } }
-  exists "k" "z1" "c1" "h1"
+  exists "k" "z1" "c1" "h1" "nf1" "vf1"
   conjs >> { assumption | { apply post; assumption } }
 qed
 
@@ -590,7 +590,7 @@ proof
   have mt "meets f q n M Z" { assumption }
   have w "!U V r h (Q:num -> (num -> num) -> bool). Z2 U V r h Q ==> Z U V r h Q" { assumption }
   unfold_at mt [meets_def]
-  have mt2 "!R W r z c h (Q:num -> (num -> num) -> bool). fine r h /\ stack R W r n /\ Z (safe R r n) (safe W r n) r h Q ==> ?k z1 c1 h1. reaches f R W (Mach r z c q h) (Mach k z1 c1 (r 30) h1) /\ Q (k 0) h1 /\ abi k r /\ (!p. ~(r 31 <= p + n /\ p < r 31) /\ ~M r p ==> h1 p = h p)" { assumption }
+  have mt2 "!R W r z c h (Q:num -> (num -> num) -> bool) nf vf. fine r h /\ stack R W r n /\ Z (safe R r n) (safe W r n) r h Q ==> ?k z1 c1 h1 nf1 vf1. reaches f R W (Mach r z c q h nf vf) (Mach k z1 c1 (r 30) h1 nf1 vf1) /\ Q (k 0) h1 /\ abi k r /\ (!p. ~(r 31 <= p + n /\ p < r 31) /\ ~M r p ==> h1 p = h p)" { assumption }
   unfold [meets_def]; intro
   apply mt2 >> { assumption | { apply w; assumption } }
 qed

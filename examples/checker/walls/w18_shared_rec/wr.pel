@@ -1,0 +1,5 @@
+pub fn wr(h: &mut [u8], i: usize, v: u32)
+    free h
+{
+    put(h, i, v);
+}

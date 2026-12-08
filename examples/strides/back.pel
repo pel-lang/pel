@@ -1,5 +1,6 @@
 pub fn back(s: &[u8], c: u8) -> (r: usize)
     ensures r <= s.len()
+    free r
 {
     let mut i: usize = s.len();
     while i > 0

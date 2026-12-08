@@ -1,0 +1,38 @@
+pub fn kw(s: &[u8], a: usize, b: usize) -> (r: u32)
+    requires a <= b, b <= s.len()
+    ensures r == kwcode(s, a, b - a), r <= 28
+{
+    if b - a == 1 {
+        let k = kw1(s, a);
+        return k;
+    }
+    if b - a == 2 {
+        let k = kw2(s, a);
+        return k;
+    }
+    if b - a == 3 {
+        let k = kw3(s, a);
+        return k;
+    }
+    if b - a == 4 {
+        let k = kw4(s, a);
+        return k;
+    }
+    if b - a == 5 {
+        let k = kw5(s, a);
+        return k;
+    }
+    if b - a == 6 {
+        let k = kw6(s, a);
+        return k;
+    }
+    if b - a == 7 {
+        let k = kw7(s, a);
+        return k;
+    }
+    if b - a == 8 {
+        let k = kw8(s, a);
+        return k;
+    }
+    return 0;
+}

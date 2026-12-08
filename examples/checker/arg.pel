@@ -1,0 +1,6 @@
+pub fn arg(o: &[u8], i: u32) -> (r: u32)
+    free r
+{
+    let x = get(o, ARGB + i as usize);
+    return x;
+}

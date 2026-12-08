@@ -1,6 +1,8 @@
 pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
     requires out.len() >= 1
-    ensures r == 1
+    ensures r == 1,
+        forall j in 1..out.len(): out[j] == old(out)[j]
+    free out
 {
     let e = same(Pt { x: 1, y: 2 }, Pt { x: 1, y: 2 });
     let s = Shape::Box(Rect { lo: Pt { x: 0, y: 0 }, hi: Pt { x: 3, y: 5 } });

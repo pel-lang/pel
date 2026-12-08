@@ -1,0 +1,15 @@
+pub fn init_h(o: &mut [u8], h: &mut [u8]) -> (r: u32)
+    free r, o, h
+{
+    let vd1 = zero(h, 0, 16);
+    let vd2 = zero(h, HSB, HSB + HSN);
+    let vd3 = zero(h, MMB, MMB + 4 * MMN);
+    let bo = ty_bool(h);
+    let a = ty_var(h, 5);
+    let t1 = ty_fun(h, a, bo);
+    let t2 = ty_fun(h, a, t1);
+    let vd4 = nf_set(o, 2, 2, t2);
+    let t3 = ty_fun(h, t1, a);
+    let vd5 = nf_set(o, 3, 2, t3);
+    return 0;
+}

@@ -1,0 +1,24 @@
+pub fn t_abs(h: &mut [u8], x: u32, body: u32) -> (r: u32)
+    free r, h
+{
+    if x == NONE {
+        return NONE;
+    }
+    if body == NONE {
+        return NONE;
+    }
+    let g = mm_new(h);
+    if g == 0 {
+        return NONE;
+    }
+    let vd1 = wr(h, 8, x);
+    let b = rb_abs(h, body, 0, FUEL);
+    if b == NONE {
+        return NONE;
+    }
+    let xt = tm_ty(h, x);
+    let bt = tm_ty(h, body);
+    let ft = ty_fun(h, xt, bt);
+    let l = mk_lam(h, ft, b);
+    return l;
+}

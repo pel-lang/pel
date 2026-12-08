@@ -1,0 +1,12 @@
+pub fn env_add(h: &mut [u8], key: u32, val: u32) -> (r: u32)
+    free r, h
+{
+    let n = rd(h, 3);
+    if n >= MAXEN {
+        return 0;
+    }
+    let vd1 = wr(h, ENB + 2 * (n as usize), key);
+    let vd2 = wr(h, ENB + 2 * (n as usize) + 1, val);
+    let vd3 = wr(h, 3, n + 1);
+    return 1;
+}

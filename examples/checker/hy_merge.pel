@@ -1,0 +1,42 @@
+pub fn hy_merge(o: &mut [u8], p: u32, q: u32, top: u32) -> (r: u32)
+    free r, o
+{
+    let n = hy_len(o, p);
+    let m = hy_len(o, q);
+    let mut i: u32 = 0;
+    let mut j: u32 = 0;
+    let mut k: u32 = 0;
+    while i < n || j < m
+        invariant n < 4294967296, m < 4294967296, i <= n, j <= m
+        decreases (n - i) + (m - j)
+    {
+        if k == NONE {
+            return NONE;
+        }
+        if j >= m {
+            let x = hy_at(o, p, i);
+            k = hy_push(o, top, k, x);
+            i = i + 1;
+        } else {
+            if i >= n {
+                let y = hy_at(o, q, j);
+                k = hy_push(o, top, k, y);
+                j = j + 1;
+            } else {
+                let x = hy_at(o, p, i);
+                let y = hy_at(o, q, j);
+                if x < y {
+                    k = hy_push(o, top, k, x);
+                    i = i + 1;
+                } else {
+                    k = hy_push(o, top, k, y);
+                    j = j + 1;
+                    if x == y {
+                        i = i + 1;
+                    }
+                }
+            }
+        }
+    }
+    return k;
+}

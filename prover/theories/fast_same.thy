@@ -38,10 +38,10 @@ proof
       { intro1; intro1; use rc "j"
         have t "safe R r n (r 2 + j)" { assumption }
         unfold_at t [safe_def]; assumption } }
-  obtain "?m z1 c1. reaches f R W (Mach r z c q h) (Mach m z1 c1 (r 30) h) /\ abi m r /\ m 0 = (if r 1 = r 3 /\ eqmem h (r 0) (r 2) (r 1) then 1 else 0)"
+  obtain "?m z1 c1 nf1 vf1. reaches f R W (Mach r z c q h nf vf) (Mach m z1 c1 (r 30) h nf1 vf1) /\ abi m r /\ m 0 = (if r 1 = r 3 /\ eqmem h (r 0) (r 2) (r 1) then 1 else 0)"
     { apply same_neon_run { assumption } { assumption } { simp } { simp } { simp } { assumption } { assumption } }
   have res "m 0 = (if r 1 = r 3 /\ eqmem h (r 0) (r 2) (r 1) then 1 else 0)" { assumption }
-  exists "m" "z1" "c1" "h"; conjs
+  exists "m" "z1" "c1" "h" "nf1" "vf1"; conjs
   { assumption }
   { note pv post "m 0"
     have pm "!h1. (Q:num -> (num -> num) -> bool) (m 0) h1"

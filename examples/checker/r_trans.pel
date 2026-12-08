@@ -1,0 +1,31 @@
+pub fn r_trans(o: &mut [u8], h: &mut [u8]) -> (r: u32)
+    free r, o, h
+{
+    let ok = two(o);
+    if ok == 0 {
+        return 0;
+    }
+    let i = arg(o, 0);
+    let j = arg(o, 1);
+    let c1 = th_c(o, i);
+    let c2 = th_c(o, j);
+    let a = eq_l(h, c1);
+    if a == NONE {
+        return 0;
+    }
+    let c = eq_l(h, c2);
+    if c == NONE {
+        return 0;
+    }
+    let b = tm_b(h, c1);
+    if b != c {
+        return 0;
+    }
+    let d = tm_b(h, c2);
+    let e = mk_eq(h, a, d);
+    let h1 = th_h(o, i);
+    let h2 = th_h(o, j);
+    let u = hy_union(o, h1, h2);
+    let s = th_add(o, u, e);
+    return s;
+}

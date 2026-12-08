@@ -2005,7 +2005,7 @@ fn vdoor(
     hyps.push(format!("{n}_vrequires {acts}"));
     let fin_body = format!("p1 = r 30 /\\ (!y. 16 <= y ==> k y = r y) /\\ {frame} /\\ {ends}");
     let head = format!(
-        "!f R W U V q (r:num -> num) z c h{typed}.\n  {} ==>\n  ?u. reaches f R W (Mach r z c q h) u /\\ at u (\\k z1 c1 p1 h1. {fin_body})",
+        "!f R W U V q (r:num -> num) z c h nf vf{typed}.\n  {} ==>\n  ?u. reaches f R W (Mach r z c q h nf vf) u /\\ at u (\\k z1 c1 p1 h1. {fin_body})",
         hyps.join(" /\\\n  ")
     );
     let su = "(safe R r n)";
@@ -2039,11 +2039,11 @@ fn vdoor(
          have sp \"{n}_vspec (safe R r n) (safe W r n) r h Q\" {{ assumption }}\n  \
          unfold_at sp [{n}_vspec_def, {n}_vcall_def]\n  \
          have cq \"{vktext}\" {{ assumption }}\n  \
-         obtain \"?u. reaches f R W (Mach r z c q h) u /\\ at u (\\k z1 c1 p1 h1. {})\"\n    \
-         {{ apply {n}_vpro \"f\" \"R\" \"W\" \"{su}\" \"{sv}\" \"q\" \"r\" \"z\" \"c\" \"h\"{insts} >> {{ assumption | {{ intro1; take \"s\"; unfold_at s [safe_def]; assumption }} }} }}\n  \
-         obtain \"?k z1 c1 p1 h1. reaches f R W (Mach r z c q h) (Mach k z1 c1 p1 h1) /\\ {}\"\n    \
-         {{ apply at_reach \"f\" \"R\" \"W\" \"Mach r z c q h\" \"u\" >> assumption }}\n  \
-         exists \"k\" \"z1\" \"c1\" \"h1\"\n  \
+         obtain \"?u. reaches f R W (Mach r z c q h nf vf) u /\\ at u (\\k z1 c1 p1 h1. {})\"\n    \
+         {{ apply {n}_vpro \"f\" \"R\" \"W\" \"{su}\" \"{sv}\" \"q\" \"r\" \"z\" \"c\" \"h\" \"nf\" \"vf\"{insts} >> {{ assumption | {{ intro1; take \"s\"; unfold_at s [safe_def]; assumption }} }} }}\n  \
+         obtain \"?k z1 c1 p1 h1 nf1 vf1. reaches f R W (Mach r z c q h nf vf) (Mach k z1 c1 p1 h1 nf1 vf1) /\\ {}\"\n    \
+         {{ apply at_reach \"f\" \"R\" \"W\" \"Mach r z c q h nf vf\" \"u\" >> assumption }}\n  \
+         exists \"k\" \"z1\" \"c1\" \"h1\" \"nf1\" \"vf1\"\n  \
          have pe \"p1 = r 30\" {{ assumption }}\n  \
          conjs >> {{ {{ have e \"r 30 = p1\" {{ rewrite [pe] }}; rewrite [e]; assumption }}\n    \
          | {{ {q_proof} }}\n    | {{ unfold [abi_def]; intro1; intro; auto }}\n    | {frame_proof} }}\nqed\n",

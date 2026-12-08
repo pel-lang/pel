@@ -166,7 +166,7 @@ suc_not_zero suc_inj num_induct add_def lt_def le_def mult_def BIT0_def
  instr_Andx_Ext instr_Orr_Ext instr_Eor_Ext instr_Spadd_Ext instr_Ldrq_Ext
  instr_Strq_Ext instr_Bhs_Ext instr_Ext_inj alim_def abits_def aget_def
  agetsp_def aput_def aputsp_def anot_def afield_def ains_def aneg_def arot_def
- aasr_def ashift_def asum_def aadd_def alog_def alogic_def aesize_def arep_def
+ aasr_def ashift_def asum_def aov_def aadd_def alog_def alogic_def aesize_def arep_def
  amask_def abfk_def abfpos_def abfsrc_def abfm_def aextr_def asx_def aext_def
  aholds_def acs_def arev_def alen_def aclz_def aone_def amag_def asgn_def
  asdiv_def atwo_def adp3_def aok_def aldv_def aaddr_def awb_def amem_def

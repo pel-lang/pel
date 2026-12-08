@@ -1,0 +1,14 @@
+pub fn zero(h: &mut [u8], a: usize, b: usize) -> (r: u32)
+    requires a <= b
+    free r, h
+{
+    let mut i: usize = a;
+    while i < b
+        invariant a <= i, i <= b
+        decreases b - i
+    {
+        let vd1 = wr(h, i, 0);
+        i = i + 1;
+    }
+    return 0;
+}

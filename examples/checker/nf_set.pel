@@ -1,0 +1,8 @@
+pub fn nf_set(o: &mut [u8], k: u32, f: u32, v: u32) -> (r: u32)
+    free r, o
+{
+    if v < NONE {
+        let vd1 = nf_put(o, k, f, v + 1);
+    }
+    return 0;
+}

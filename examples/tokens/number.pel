@@ -6,6 +6,7 @@ pub fn number(c: &mut Cur) -> (v: u64)
         c.pos <= c.data.len(),
         v == val(c.data, old(c).pos, c.pos - old(c).pos),
         v < 1000000000,
+    free v, c
 {
     let start = c.pos;
     let mut v: u64 = 0;

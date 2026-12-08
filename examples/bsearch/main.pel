@@ -4,7 +4,7 @@ pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
         r <= 1,
         r == 1 ==> out[0] < input.len(),
         r == 1 && out[0] != 0 ==> input[out[0]] == input[0],
-        r == 1 && out[0] == 0 ==> forall i in 1..input.len(): input[i] != input[0]
+        r == 1 && out[0] == 0 ==> forall i in 1..input.len(): input[i] != input[0] free r, out
 {
     if input.len() == 0 {
         return 0;

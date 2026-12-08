@@ -1,0 +1,14 @@
+pub fn ti_add(o: &mut [u8], t: u32) -> (r: u32)
+    free r, o
+{
+    if t == NONE {
+        return 0;
+    }
+    let n = rd(o, 2);
+    if n >= MAXTI {
+        return 0;
+    }
+    let vd1 = wr(o, TIB + n as usize, t);
+    let vd2 = wr(o, 2, n + 1);
+    return 1;
+}

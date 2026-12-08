@@ -60,7 +60,7 @@ proof
   { simp } { simp } { simp } { simp }
 qed
 
-primrec setpc: (!r z c p h p1. setpc (Mach r z c p h) p1 = Mach r z c p1 h);
+primrec setpc: (!r z c p h p1 nf vf. setpc (Mach r z c p h nf vf) p1 = Mach r z c p1 h nf vf);
 
 define pcmove (C:(mach -> num -> bool) # (mach -> mach -> bool) # (mach -> num -> num) # (mach -> num) # (mach -> num -> num) # ((num -> bool) -> (num -> bool) -> mach -> num -> bool) # (mach -> num -> num -> bool)) =
   (!s q. c_enter C s q ==> mpc s = q) /\ !s q p. c_enter C s q /\ p < WORD ==> c_enter C (setpc s p) p /\ c_args C (setpc s p) = c_args C s /\

@@ -99,11 +99,11 @@ proof
   rewrite [s, MINV_def, min_zero, nnf_not_or]
 qed
 
-theorem vldr_step: !f R W w t n m r z c p h.
+theorem vldr_step: !f R W w t n m r z c p h nf vf.
   f p = Vector (Vldr w t n m) /\ p + 4 < WORD /\ r n + r m + w < WORD /\
   (!j. j < w ==> R (r n + r m + j)) ==>
-  reaches f R W (Mach r z c p h)
-    (Mach (setv r t (\j. if j < w then h (r n + r m + j) else 0)) z c (p + 4) h)
+  reaches f R W (Mach r z c p h nf vf)
+    (Mach (setv r t (\j. if j < w then h (r n + r m + j) else 0)) z c (p + 4) h nf vf)
 proof
   intro
   have i1 "f p = Vector (Vldr w t n m)" { assumption }
@@ -129,10 +129,10 @@ define vpair w t n m i =
   Cons (Vector (Vldr w t n i)) (Cons (Vector (Vldr w (t + 1) m i))
     (Cons (Vector (Vceq t t (t + 1))) Nil));
 
-theorem vload: !f R W w t n m r z c p h.
+theorem vload: !f R W w t n m r z c p h nf vf.
   f p = Vector (Vldr w t n m) /\ p + 4 < WORD /\ r n + r m + w < WORD /\
   (!j. j < w ==> R (r n + r m + j)) ==>
-  ?k. reaches f R W (Mach r z c p h) (Mach k z c (p + 4) h) /\ only t k r /\
+  ?k. reaches f R W (Mach r z c p h nf vf) (Mach k z c (p + 4) h nf vf) /\ only t k r /\
     vec k t (\j. if j < w then h (r n + r m + j) else 0)
 proof
   intro
@@ -142,14 +142,14 @@ proof
   { apply setv_vec }
 qed
 
-theorem vop: !f R W v d g r z c p h.
+theorem vop: !f R W v d g r z c p h nf vf.
   f p = Vector v /\ p + 4 < WORD /\
-  vgo v R r z c p h = Mach (setv r d g) z c (WADD p 4) h ==>
-  ?k. reaches f R W (Mach r z c p h) (Mach k z c (p + 4) h) /\ only d k r /\ vec k d g
+  vgo v R r z c p h nf vf = Mach (setv r d g) z c (WADD p 4) h nf vf ==>
+  ?k. reaches f R W (Mach r z c p h nf vf) (Mach k z c (p + 4) h nf vf) /\ only d k r /\ vec k d g
 proof
   intro
   have i1 "f p = Vector v" { assumption }
-  have go "vgo v R r z c p h = Mach (setv r d g) z c (WADD p 4) h" { assumption }
+  have go "vgo v R r z c p h nf vf = Mach (setv r d g) z c (WADD p 4) h nf vf" { assumption }
   have pc "WADD p 4 = p + 4" { apply wadd_small { simp } { assumption } }
   exists "setv r d g"; conjs
   { apply reaches_rule2; rewrite [step_def, i1, go_def, go, pc]
@@ -185,12 +185,12 @@ qed
 define both (k:num -> num) t r =
   !y. ~(64 + 16 * t <= y /\ y < 64 + 16 * t + 32) ==> k y = r y;
 
-theorem vpair_correct: !w t n m i f R W r z c p h.
+theorem vpair_correct: !w t n m i f R W r z c p h nf vf.
   installed (vpair w t n m i) f p /\ p + 12 < WORD /\ w <= 16 /\
   n < 64 /\ m < 64 /\ i < 64 /\
   r n + r i + w < WORD /\ (!j. j < w ==> R (r n + r i + j)) /\
   r m + r i + w < WORD /\ (!j. j < w ==> R (r m + r i + j)) ==>
-  ?k. reaches f R W (Mach r z c p h) (Mach k z c (p + 12) h) /\ both k t r /\
+  ?k. reaches f R W (Mach r z c p h nf vf) (Mach k z c (p + 12) h nf vf) /\ both k t r /\
     (allset k t <=> eqmem h (r n + r i) (r m + r i) w)
 proof
   intro
@@ -198,14 +198,14 @@ proof
   have i1 "f p = Vector (Vldr w t n i)" { assumption }
   have i2 "f (p + 4) = Vector (Vldr w (t + 1) m i)" { assumption }
   have i3 "f (p + 4 + 4) = Vector (Vceq t t (t + 1))" { assumption }
-  obtain "?u. reaches f R W (Mach r z c p h) (Mach u z c (p + 4) h) /\ only t u r /\ vec u t (\j. if j < w then h (r n + r i + j) else 0)"
+  obtain "?u. reaches f R W (Mach r z c p h nf vf) (Mach u z c (p + 4) h nf vf) /\ only t u r /\ vec u t (\j. if j < w then h (r n + r i + j) else 0)"
     { apply vload >> assumption | arith }
   note um only_low "t" "u" "r" "m"
   note ui only_low "t" "u" "r" "i"
-  obtain "?v. reaches f R W (Mach u z c (p + 4) h) (Mach v z c (p + 4 + 4) h) /\ only (t + 1) v u /\ vec v (t + 1) (\j. if j < w then h (u m + u i + j) else 0)"
+  obtain "?v. reaches f R W (Mach u z c (p + 4) h nf vf) (Mach v z c (p + 4 + 4) h nf vf) /\ only (t + 1) v u /\ vec v (t + 1) (\j. if j < w then h (u m + u i + j) else 0)"
     { apply vload
       { assumption } { arith } { rewrite [um, ui]; assumption } { rewrite [um, ui]; assumption } }
-  obtain "?k. reaches f R W (Mach v z c (p + 4 + 4) h) (Mach k z c (p + 4 + 4 + 4) h) /\ only t k v /\ vec k t (\j. if lanes v t j = lanes v (t + 1) j then 255 else 0)"
+  obtain "?k. reaches f R W (Mach v z c (p + 4 + 4) h nf vf) (Mach k z c (p + 4 + 4 + 4) h nf vf) /\ only t k v /\ vec k t (\j. if lanes v t j = lanes v (t + 1) j then 255 else 0)"
     { apply vop "f" "R" "W" "Vceq t t (t + 1)" { assumption } { arith } { rewrite [vgo_def] } }
   have pc "p + 4 + 4 + 4 = p + 12" { arith }
   have va "!j. j < 16 ==> v (64 + 16 * t + j) = (if j < w then h (r n + r i + j) else 0)"
@@ -225,9 +225,9 @@ proof
       unfold_at g [vec_def, lanes_at]; assumption }
   have big "~(255 = 0)" { simp }
   exists "k"; conjs
-  { apply reaches_trans "f" "R" "W" "Mach r z c p h" "Mach u z c (p + 4) h" { assumption }
-    apply reaches_trans "f" "R" "W" "Mach u z c (p + 4) h" "Mach v z c (p + 4 + 4) h" { assumption }
-    have last "reaches f R W (Mach v z c (p + 4 + 4) h) (Mach k z c (p + 4 + 4 + 4) h)" { assumption }
+  { apply reaches_trans "f" "R" "W" "Mach r z c p h nf vf" "Mach u z c (p + 4) h nf vf" { assumption }
+    apply reaches_trans "f" "R" "W" "Mach u z c (p + 4) h nf vf" "Mach v z c (p + 4 + 4) h nf vf" { assumption }
+    have last "reaches f R W (Mach v z c (p + 4 + 4) h nf vf) (Mach k z c (p + 4 + 4 + 4) h nf vf)" { assumption }
     unfold_at last [pc]; assumption }
   { unfold [both_def]; intro1; intro1
     have out "~(64 + 16 * t <= y /\ y < 64 + 16 * t + 32)" { assumption }
@@ -244,7 +244,7 @@ proof
       have all "!j. j < 16 ==> ~(k (64 + 16 * t + j) = 0)" { assumption }
       have lt "j < 16" { arith }
       have jw "j < w" { assumption }
-      note a va "j"; note b vb "j"; note g kk "j"; note nz all "j"
+      note a va "j"; note b vb "j"; note g kk "j"; note nf all "j"
       have c "j < w <=> T" { simp }
       have g2 "k (64 + 16 * t + j) = (if h (r n + r i + j) = h (r m + r i + j) then 255 else 0)"
         { rewrite [g, a, b, c, cond_true] }
@@ -306,19 +306,19 @@ proof intro; simp [vpair_def] qed
 theorem more_size: !t n m i. size (more t n m i) = 16
 proof intro; simp [more_def, vpair_size] qed
 
-theorem more_correct: !t n m i f R W r z c p h.
+theorem more_correct: !t n m i f R W r z c p h nf vf.
   installed (more t n m i) f p /\ p + 16 < WORD /\ 1 <= t /\ t <= 6 /\
   n < 64 /\ m < 64 /\ i < 64 /\
   r n + r i + 16 < WORD /\ (!j. j < 16 ==> R (r n + r i + j)) /\
   r m + r i + 16 < WORD /\ (!j. j < 16 ==> R (r m + r i + j)) ==>
-  ?k. reaches f R W (Mach r z c p h) (Mach k z c (p + 16) h) /\ vkeep k r /\
+  ?k. reaches f R W (Mach r z c p h nf vf) (Mach k z c (p + 16) h nf vf) /\ vkeep k r /\
     (allset k 0 <=> allset r 0 /\ eqmem h (r n + r i) (r m + r i) 16)
 proof
   intro
   unfold_at h1 [more_def, installed_app, vpair_size, installed_def]
-  obtain "?u. reaches f R W (Mach r z c p h) (Mach u z c (p + 12) h) /\ both u t r /\ (allset u t <=> eqmem h (r n + r i) (r m + r i) 16)"
+  obtain "?u. reaches f R W (Mach r z c p h nf vf) (Mach u z c (p + 12) h nf vf) /\ both u t r /\ (allset u t <=> eqmem h (r n + r i) (r m + r i) 16)"
     { apply vpair_correct >> assumption | arith }
-  obtain "?k. reaches f R W (Mach u z c (p + 12) h) (Mach k z c (p + 12 + 4) h) /\ only 0 k u /\ vec k 0 (\j. MIN (lanes u 0 j) (lanes u t j))"
+  obtain "?k. reaches f R W (Mach u z c (p + 12) h nf vf) (Mach k z c (p + 12 + 4) h nf vf) /\ only 0 k u /\ vec k 0 (\j. MIN (lanes u 0 j) (lanes u t j))"
     { apply vop "f" "R" "W" "Vmin 0 0 t" { assumption } { arith } { rewrite [vgo_def] } }
   have pc "p + 12 + 4 = p + 16" { arith }
   have mask "allset u t <=> eqmem h (r n + r i) (r m + r i) 16" { assumption }
@@ -333,8 +333,8 @@ proof
   have pm "!j. j < 16 ==> (~(k (64 + j) = 0) <=> ~(r (64 + j) = 0) /\ ~(u (64 + 16 * t + j) = 0))"
     { intro; note a kk "j"; note b old "j"; rewrite [a, b, min_zero, nnf_not_or] }
   exists "k"; conjs
-  { apply reaches_trans "f" "R" "W" "Mach r z c p h" "Mach u z c (p + 12) h" { assumption }
-    have last "reaches f R W (Mach u z c (p + 12) h) (Mach k z c (p + 12 + 4) h)" { assumption }
+  { apply reaches_trans "f" "R" "W" "Mach r z c p h nf vf" "Mach u z c (p + 12) h nf vf" { assumption }
+    have last "reaches f R W (Mach u z c (p + 12) h nf vf) (Mach k z c (p + 12 + 4) h nf vf)" { assumption }
     unfold_at last [pc]; assumption }
   { apply vkeep_trans "k" "u" "r"
     { apply only_vkeep "0" { assumption } { simp } }
@@ -352,14 +352,14 @@ qed
 
 define finish = Cons (Vector (Vminv 0 0)) (Cons (Vector (Vmov 8 0)) Nil);
 
-theorem finish_correct: !f R W r z c p h.
+theorem finish_correct: !f R W r z c p h nf vf.
   installed finish f p /\ p + 8 < WORD ==>
-  ?k. reaches f R W (Mach r z c p h) (Mach k z c (p + 8) h) /\
+  ?k. reaches f R W (Mach r z c p h nf vf) (Mach k z c (p + 8) h nf vf) /\
     (k 8 = 0 <=> ~allset r 0) /\ keep k r
 proof
   intro
   unfold_at h1 [finish_def, installed_def]
-  obtain "?u. reaches f R W (Mach r z c p h) (Mach u z c (p + 4) h) /\ only 0 u r /\ vec u 0 (\j. if j = 0 then MINV (lanes r 0) else 0)"
+  obtain "?u. reaches f R W (Mach r z c p h nf vf) (Mach u z c (p + 4) h nf vf) /\ only 0 u r /\ vec u 0 (\j. if j = 0 then MINV (lanes r 0) else 0)"
     { apply vop "f" "R" "W" "Vminv 0 0" { assumption } { arith } { rewrite [vgo_def] } }
   have i2 "f (p + 4) = Vector (Vmov 8 0)" { assumption }
   have pc "WADD (p + 4) 4 = p + 8" { apply wadd_small { arith } { assumption } }
@@ -372,7 +372,7 @@ proof
       simp_at e
       unfold [lanes_at]; simp }
   exists "UPDATE u 8 (MINV (lanes r 0))"; conjs
-  { apply reaches_trans "f" "R" "W" "Mach r z c p h" "Mach u z c (p + 4) h" { assumption }
+  { apply reaches_trans "f" "R" "W" "Mach r z c p h nf vf" "Mach u z c (p + 4) h nf vf" { assumption }
     apply reaches_rule2; rewrite [step_def, i2, go_def, vgo_def, first, pc]
     apply reaches_rule1 }
   { rewrite [update_at]
@@ -398,9 +398,9 @@ define canread R (a:num) b n =
   a + n < WORD /\ b + n < WORD /\ (!j. j < n ==> R (a + j)) /\ (!j. j < n ==> R (b + j));
 
 define tests blk K P f R W h a b n =
-  !i r z c p. (i = 4 \/ i = 5) /\ installed (blk i) f p /\ p + size (blk i) < WORD /\
+  !i r z c p nf vf. (i = 4 \/ i = 5) /\ installed (blk i) f p /\ p + size (blk i) < WORD /\
     P r /\ r i + K <= n ==>
-    ?k. reaches f R W (Mach r z c p h) (Mach k z c (p + size (blk i)) h) /\
+    ?k. reaches f R W (Mach r z c p h nf vf) (Mach k z c (p + size (blk i)) h nf vf) /\
       (k 8 = 0 <=> ~eqmem h (a + r i) (b + r i) K) /\ keep k r;
 
 theorem small_size: !w i. size (small w i) = 20
@@ -442,18 +442,18 @@ proof
   have r0 "(r:num -> num) 0 = a" { assumption }
   have r2 "(r:num -> num) 2 = b" { assumption }
   note rd read_at "R" "a" "b" "n" "(r:num -> num) i" "w"
-  obtain "?u. reaches f R W (Mach r z c p h) (Mach u z c (p + 12) h) /\ both u 0 r /\ (allset u 0 <=> eqmem h (r 0 + r i) (r 2 + r i) w)"
+  obtain "?u. reaches f R W (Mach r z c p h nf vf) (Mach u z c (p + 12) h nf vf) /\ both u 0 r /\ (allset u 0 <=> eqmem h (r 0 + r i) (r 2 + r i) w)"
     { apply vpair_correct "w" "0" "0" "2" "i"
       { assumption } { arith } { assumption } { simp } { simp } { assumption }
       { rewrite [r0]; simp } { rewrite [r0]; simp } { rewrite [r2]; simp } { rewrite [r2]; simp } }
-  obtain "?k. reaches f R W (Mach u z c (p + 12) h) (Mach k z c (p + 12 + 8) h) /\ (k 8 = 0 <=> ~allset u 0) /\ keep k u"
+  obtain "?k. reaches f R W (Mach u z c (p + 12) h nf vf) (Mach k z c (p + 12 + 8) h nf vf) /\ (k 8 = 0 <=> ~allset u 0) /\ keep k u"
     { apply finish_correct >> assumption | arith }
   have mask "allset u 0 <=> eqmem h (r 0 + r i) (r 2 + r i) w" { assumption }
   have fin "k 8 = 0 <=> ~allset u 0" { assumption }
   have pc "p + 12 + 8 = p + 20" { arith }
   exists "k"; conjs
-  { apply reaches_trans "f" "R" "W" "Mach r z c p h" "Mach u z c (p + 12) h" { assumption }
-    have last "reaches f R W (Mach u z c (p + 12) h) (Mach k z c (p + 12 + 8) h)" { assumption }
+  { apply reaches_trans "f" "R" "W" "Mach r z c p h nf vf" "Mach u z c (p + 12) h nf vf" { assumption }
+    have last "reaches f R W (Mach u z c (p + 12) h nf vf) (Mach k z c (p + 12 + 8) h nf vf)" { assumption }
     unfold_at last [pc]; assumption }
   { rewrite [fin, mask, r0, r2] }
   { apply keep_vkeep "k" "u" "r" { assumption } { apply both_vkeep "u" "0" { assumption } { simp } } }
@@ -502,18 +502,18 @@ proof
   simp
 qed
 
-theorem more_chunk: !R a b n o t v m i f W r z c p h.
+theorem more_chunk: !R a b n o t v m i f W r z c p h nf vf.
   canread R a b n /\ o + 16 <= n /\ r v + r i = a + o /\ r m + r i = b + o /\
   installed (more t v m i) f p /\ p + 16 < WORD /\ 1 <= t /\ t <= 6 /\
   v < 64 /\ m < 64 /\ i < 64 ==>
-  ?k. reaches f R W (Mach r z c p h) (Mach k z c (p + 16) h) /\ vkeep k r /\
+  ?k. reaches f R W (Mach r z c p h nf vf) (Mach k z c (p + 16) h nf vf) /\ vkeep k r /\
     (allset k 0 <=> allset r 0 /\ eqmem h (a + o) (b + o) 16)
 proof
   intro
   have ea "r v + r i = a + o" { assumption }
   have eb "r m + r i = b + o" { assumption }
   note rd read_chunk "R" "a" "b" "n" "o" "a + o" "b + o" "16"
-  note go more_correct "t" "v" "m" "i" "f" "R" "W" "r" "z" "c" "p" "h"
+  note go more_correct "t" "v" "m" "i" "f" "R" "W" "r" "z" "c" "p" "h" "nf" "vf"
   unfold_at go [ea, eb]
   apply h12 >> assumption | simp
 qed
@@ -532,7 +532,7 @@ proof
   have f0 "r i + 16 <= (n:num)" { arith }
   note rd read_at "R" "a" "b" "n" "(r:num -> num) i" "16"
   have ptrs "!k. vkeep k r ==> pointers a b k" { intro; apply pointers_vkeep "a" "b" "k" "r" >> assumption }
-  obtain "?u. reaches f R W (Mach r z c p h) (Mach u z c (p + 12) h) /\ both u 0 r /\ (allset u 0 <=> eqmem h (r 0 + r i) (r 2 + r i) 16)"
+  obtain "?u. reaches f R W (Mach r z c p h nf vf) (Mach u z c (p + 12) h nf vf) /\ both u 0 r /\ (allset u 0 <=> eqmem h (r 0 + r i) (r 2 + r i) 16)"
     { apply vpair_correct "16" "0" "0" "2" "i"
       { assumption } { arith } { simp } { simp } { simp } { assumption }
       { rewrite [r0]; simp } { rewrite [r0]; simp } { rewrite [r2]; simp } { rewrite [r2]; simp } }
@@ -541,7 +541,7 @@ proof
   note low_u vkeep_low "u" "r" "i"
   have pa_u "u 11 = a + 16" { have t "pointers a b u" { assumption }; unfold_at t [pointers_def]; assumption }
   have pb_u "u 14 = b + 16" { have t "pointers a b u" { assumption }; unfold_at t [pointers_def]; assumption }
-  obtain "?v. reaches f R W (Mach u z c (p + 12) h) (Mach v z c (p + 12 + 16) h) /\ vkeep v u /\ (allset v 0 <=> allset u 0 /\ eqmem h (a + (r i + 16)) (b + (r i + 16)) 16)"
+  obtain "?v. reaches f R W (Mach u z c (p + 12) h nf vf) (Mach v z c (p + 12 + 16) h nf vf) /\ vkeep v u /\ (allset v 0 <=> allset u 0 /\ eqmem h (a + (r i + 16)) (b + (r i + 16)) 16)"
     { apply more_chunk "R" "a" "b" "n" "(r:num -> num) i + 16" "2" "11" "14" "i"
       { assumption } { arith } { arith } { arith } { assumption } { arith }
       { simp } { simp } { simp } { simp } { assumption } }
@@ -551,7 +551,7 @@ proof
   note low_v vkeep_low "v" "r" "i"
   have pa_v "v 12 = a + 32" { have t "pointers a b v" { assumption }; unfold_at t [pointers_def]; assumption }
   have pb_v "v 15 = b + 32" { have t "pointers a b v" { assumption }; unfold_at t [pointers_def]; assumption }
-  obtain "?x. reaches f R W (Mach v z c (p + 12 + 16) h) (Mach x z c (p + 12 + 16 + 16) h) /\ vkeep x v /\ (allset x 0 <=> allset v 0 /\ eqmem h (a + (r i + 32)) (b + (r i + 32)) 16)"
+  obtain "?x. reaches f R W (Mach v z c (p + 12 + 16) h nf vf) (Mach x z c (p + 12 + 16 + 16) h nf vf) /\ vkeep x v /\ (allset x 0 <=> allset v 0 /\ eqmem h (a + (r i + 32)) (b + (r i + 32)) 16)"
     { apply more_chunk "R" "a" "b" "n" "(r:num -> num) i + 32" "4" "12" "15" "i"
       { assumption } { arith } { arith } { arith } { assumption } { arith }
       { simp } { simp } { simp } { simp } { assumption } }
@@ -561,14 +561,14 @@ proof
   note low_x vkeep_low "x" "r" "i"
   have pa_x "x 13 = a + 48" { have t "pointers a b x" { assumption }; unfold_at t [pointers_def]; assumption }
   have pb_x "x 7 = b + 48" { have t "pointers a b x" { assumption }; unfold_at t [pointers_def]; assumption }
-  obtain "?y. reaches f R W (Mach x z c (p + 12 + 16 + 16) h) (Mach y z c (p + 12 + 16 + 16 + 16) h) /\ vkeep y x /\ (allset y 0 <=> allset x 0 /\ eqmem h (a + (r i + 48)) (b + (r i + 48)) 16)"
+  obtain "?y. reaches f R W (Mach x z c (p + 12 + 16 + 16) h nf vf) (Mach y z c (p + 12 + 16 + 16 + 16) h nf vf) /\ vkeep y x /\ (allset y 0 <=> allset x 0 /\ eqmem h (a + (r i + 48)) (b + (r i + 48)) 16)"
     { apply more_chunk "R" "a" "b" "n" "(r:num -> num) i + 48" "6" "13" "7" "i"
       { assumption } { arith } { arith } { arith } { assumption } { arith }
       { simp } { simp } { simp } { simp } { assumption } }
   have ky "vkeep y r" { apply vkeep_trans "y" "x" "r" >> assumption }
   have my "allset y 0 <=> allset x 0 /\ eqmem h (a + (r i + 48)) (b + (r i + 48)) 16" { assumption }
   have mu "allset u 0 <=> eqmem h (r 0 + r i) (r 2 + r i) 16" { assumption }
-  obtain "?k. reaches f R W (Mach y z c (p + 12 + 16 + 16 + 16) h) (Mach k z c (p + 12 + 16 + 16 + 16 + 8) h) /\ (k 8 = 0 <=> ~allset y 0) /\ keep k y"
+  obtain "?k. reaches f R W (Mach y z c (p + 12 + 16 + 16 + 16) h nf vf) (Mach k z c (p + 12 + 16 + 16 + 16 + 8) h nf vf) /\ (k 8 = 0 <=> ~allset y 0) /\ keep k y"
     { apply finish_correct >> assumption | arith }
   have fin "k 8 = 0 <=> ~allset y 0" { assumption }
   have pc "p + 12 + 16 + 16 + 16 + 8 = p + 68" { arith }
@@ -582,11 +582,11 @@ proof
     { have e "16 + 16 = 32" { simp }
       note t eqmem_add "h" "a + r (i:num)" "b + r (i:num)" "16" "16"; unfold_at t [e, add_assoc]; assumption }
   exists "k"; conjs
-  { apply reaches_trans "f" "R" "W" "Mach r z c p h" "Mach u z c (p + 12) h" { assumption }
-    apply reaches_trans "f" "R" "W" "Mach u z c (p + 12) h" "Mach v z c (p + 12 + 16) h" { assumption }
-    apply reaches_trans "f" "R" "W" "Mach v z c (p + 12 + 16) h" "Mach x z c (p + 12 + 16 + 16) h" { assumption }
-    apply reaches_trans "f" "R" "W" "Mach x z c (p + 12 + 16 + 16) h" "Mach y z c (p + 12 + 16 + 16 + 16) h" { assumption }
-    have last "reaches f R W (Mach y z c (p + 12 + 16 + 16 + 16) h) (Mach k z c (p + 12 + 16 + 16 + 16 + 8) h)" { assumption }
+  { apply reaches_trans "f" "R" "W" "Mach r z c p h nf vf" "Mach u z c (p + 12) h nf vf" { assumption }
+    apply reaches_trans "f" "R" "W" "Mach u z c (p + 12) h nf vf" "Mach v z c (p + 12 + 16) h nf vf" { assumption }
+    apply reaches_trans "f" "R" "W" "Mach v z c (p + 12 + 16) h nf vf" "Mach x z c (p + 12 + 16 + 16) h nf vf" { assumption }
+    apply reaches_trans "f" "R" "W" "Mach x z c (p + 12 + 16 + 16) h nf vf" "Mach y z c (p + 12 + 16 + 16 + 16) h nf vf" { assumption }
+    have last "reaches f R W (Mach y z c (p + 12 + 16 + 16 + 16) h nf vf) (Mach k z c (p + 12 + 16 + 16 + 16 + 8) h nf vf)" { assumption }
     unfold_at last [pc]; assumption }
   { rewrite [fin, my, mx, mv, mu, r0, r2, s1, s2, s3] }
   { apply keep_vkeep "k" "y" "r" >> assumption }
@@ -659,10 +659,10 @@ define loop_code blk d1 d2 f L s e =
   f (L + s + 16 + s) = Cbz 8 d2 /\ WADD (L + s + 16 + s) d2 = e /\
   L + s + 16 + s + 4 < WORD;
 
-theorem run_block: !blk K P f R W h a b n i r z c p q s.
+theorem run_block: !blk K P f R W h a b n i r z c p q s nf vf.
   tests blk K P f R W h a b n /\ (i = 4 \/ i = 5) /\ installed (blk i) f p /\
   size (blk i) = s /\ q = p + s /\ q < WORD /\ P r /\ r i + K <= n ==>
-  ?k. reaches f R W (Mach r z c p h) (Mach k z c q h) /\
+  ?k. reaches f R W (Mach r z c p h nf vf) (Mach k z c q h nf vf) /\
     (k 8 = 0 <=> ~eqmem h (a + r i) (b + r i) K) /\ keep k r
 proof
   intro
@@ -680,9 +680,9 @@ qed
 theorem loop_correct: !blk K P f R W h a b n d1 d2 L s e.
   tests blk K P f R W h a b n /\ stable P /\ loop_code blk d1 d2 f L s e /\
   1 <= K /\ K <= n /\ n < WORD ==>
-  !g r z c. g = DIFF n (r 4) ==>
+  !g r z c nf vf. g = DIFF n (r 4) ==>
     P r /\ r 4 <= n /\ r 5 + K = n /\ r 10 = K /\ eqmem h a b (r 4) ==>
-    ?k z1 c1 q. reaches f R W (Mach r z c (L + s + 8) h) (Mach k z1 c1 q h) /\ abi k r /\
+    ?k z1 c1 q nf1 vf1. reaches f R W (Mach r z c (L + s + 8) h nf vf) (Mach k z1 c1 q h nf1 vf1) /\ abi k r /\
       (if eqmem h a b n then q = L + s + 16 + s + 4 else q = e)
 proof
   intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1
@@ -714,54 +714,54 @@ proof
   have w4 "WADD (L + s + 12) (BACK (s + 12)) = L" { apply wadd_back >> arith }
   have w5 "WADD (L + s + 16 + s) 4 = L + s + 16 + s + 4" { apply wadd_small { arith } { arith } }
   have te "tests blk K P f R W h a b n" { assumption }
-  have enter "!t. reaches f R W (Mach r (r 4 = r 5) (r 5 <= r 4) (L + s + 12) h) t ==> reaches f R W (Mach r z c (L + s + 8) h) t"
+  have enter "!t. reaches f R W (Mach r (r 4 = r 5) (r 5 <= r 4) (L + s + 12) h (aneg 1 (MOD (asum 1 1 (r 4) (r 5) T) (alim 1))) (aov 1 1 (r 4) (r 5) T)) t ==> reaches f R W (Mach r z c (L + s + 8) h nf vf) t"
     { intro; apply reaches_rule2; rewrite [step_def, i3, go_def, w2]; assumption }
   cases "r 5 <= (r:num -> num) 4"
   { have done "r 5 <= r 4 <=> T" { simp }
-    obtain "?k. reaches f R W (Mach r (r 4 = r 5) T (L + s + 16) h) (Mach k (r 4 = r 5) T (L + s + 16 + s) h) /\ (k 8 = 0 <=> ~eqmem h (a + r 5) (b + r 5) K) /\ keep k r"
-      { apply run_block "blk" "K" "P" "f" "R" "W" "h" "a" "b" "n" "5" "r" "r 4 = r 5" "T" "L + s + 16" "L + s + 16 + s" "s" >> assumption | arith | simp }
+    obtain "?k. reaches f R W (Mach r (r 4 = r 5) T (L + s + 16) h (aneg 1 (MOD (asum 1 1 (r 4) (r 5) T) (alim 1))) (aov 1 1 (r 4) (r 5) T)) (Mach k (r 4 = r 5) T (L + s + 16 + s) h (aneg 1 (MOD (asum 1 1 (r 4) (r 5) T) (alim 1))) (aov 1 1 (r 4) (r 5) T)) /\ (k 8 = 0 <=> ~eqmem h (a + r 5) (b + r 5) K) /\ keep k r"
+      { apply run_block "blk" "K" "P" "f" "R" "W" "h" "a" "b" "n" "5" "r" "r 4 = r 5" "T" "L + s + 16" "L + s + 16 + s" "s" "aneg 1 (MOD (asum 1 1 (r 4) (r 5) T) (alim 1))" "aov 1 1 (r 4) (r 5) T" >> assumption | arith | simp }
     have ka "abi k r" { apply keep_abi; assumption }
     have flag "k 8 = 0 <=> ~eqmem h (a + r 5) (b + r 5) K" { assumption }
-    have there "reaches f R W (Mach r z c (L + s + 8) h) (Mach k (r 4 = r 5) T (L + s + 16 + s) h)"
+    have there "reaches f R W (Mach r z c (L + s + 8) h nf vf) (Mach k (r 4 = r 5) T (L + s + 16 + s) h (aneg 1 (MOD (asum 1 1 (r 4) (r 5) T) (alim 1))) (aov 1 1 (r 4) (r 5) T))"
       { apply enter
         apply reaches_rule2; rewrite [step_def, i4, go_def, done, cond_true, w3]
         assumption }
     cases "eqmem h (a + r 5) (b + r 5) K"
-    { have nz "k 8 = 0 <=> F" { rewrite [flag]; simp }
+    { have nf "k 8 = 0 <=> F" { rewrite [flag]; simp }
       have all "eqmem h a b n" { apply eqmem_cover "h" "a" "b" "(r:num -> num) 4" "(r:num -> num) 5" "K" >> assumption }
       have yes "eqmem h a b n <=> T" { simp }
-      exists "k" "(r:num -> num) 4 = r 5" "T" "L + s + 16 + s + 4"; conjs
-      { apply reaches_trans "f" "R" "W" "Mach r z c (L + s + 8) h" "Mach k (r 4 = r 5) T (L + s + 16 + s) h" { assumption }
-        apply reaches_rule2; rewrite [step_def, i5, go_def, nz, cond_false, w5]
+      exists "k" "(r:num -> num) 4 = r 5" "T" "L + s + 16 + s + 4" "aneg 1 (MOD (asum 1 1 (r 4) (r 5) T) (alim 1))" "aov 1 1 (r 4) (r 5) T"; conjs
+      { apply reaches_trans "f" "R" "W" "Mach r z c (L + s + 8) h nf vf" "Mach k (r 4 = r 5) T (L + s + 16 + s) h (aneg 1 (MOD (asum 1 1 (r 4) (r 5) T) (alim 1))) (aov 1 1 (r 4) (r 5) T)" { assumption }
+        apply reaches_rule2; rewrite [step_def, i5, go_def, nf, cond_false, w5]
         apply reaches_rule1 }
       { assumption }
       { rewrite [yes, cond_true, same_num] } }
-    { have nz "k 8 = 0 <=> T" { rewrite [flag]; simp }
+    { have nf "k 8 = 0 <=> T" { rewrite [flag]; simp }
       have no "~eqmem h a b n"
         { intro; note d eqmem_drop "h" "a" "b" "(r:num -> num) 5" "K" "n"
           have l "r 5 + K <= n" { arith }
           note d2 eqmem_drop "h" "a" "b" "(r:num -> num) 5" "K" "n"
           absurd }
       have nn "eqmem h a b n <=> F" { simp }
-      exists "k" "(r:num -> num) 4 = r 5" "T" "e"; conjs
-      { apply reaches_trans "f" "R" "W" "Mach r z c (L + s + 8) h" "Mach k (r 4 = r 5) T (L + s + 16 + s) h" { assumption }
-        apply reaches_rule2; rewrite [step_def, i5, go_def, nz, cond_true, e2]
+      exists "k" "(r:num -> num) 4 = r 5" "T" "e" "aneg 1 (MOD (asum 1 1 (r 4) (r 5) T) (alim 1))" "aov 1 1 (r 4) (r 5) T"; conjs
+      { apply reaches_trans "f" "R" "W" "Mach r z c (L + s + 8) h nf vf" "Mach k (r 4 = r 5) T (L + s + 16 + s) h (aneg 1 (MOD (asum 1 1 (r 4) (r 5) T) (alim 1))) (aov 1 1 (r 4) (r 5) T)" { assumption }
+        apply reaches_rule2; rewrite [step_def, i5, go_def, nf, cond_true, e2]
         apply reaches_rule1 }
       { assumption }
       { rewrite [nn, cond_false, same_num] } } }
   { have more_ "r 5 <= r 4 <=> F" { simp }
     have lt "r 4 < r 5" { arith }
-    obtain "?k. reaches f R W (Mach r (r 4 = r 5) F L h) (Mach k (r 4 = r 5) F (L + s) h) /\ (k 8 = 0 <=> ~eqmem h (a + r 4) (b + r 4) K) /\ keep k r"
-      { apply run_block "blk" "K" "P" "f" "R" "W" "h" "a" "b" "n" "4" "r" "r 4 = r 5" "F" "L" "L + s" "s" >> assumption | arith | simp }
+    obtain "?k. reaches f R W (Mach r (r 4 = r 5) F L h (aneg 1 (MOD (asum 1 1 (r 4) (r 5) T) (alim 1))) (aov 1 1 (r 4) (r 5) T)) (Mach k (r 4 = r 5) F (L + s) h (aneg 1 (MOD (asum 1 1 (r 4) (r 5) T) (alim 1))) (aov 1 1 (r 4) (r 5) T)) /\ (k 8 = 0 <=> ~eqmem h (a + r 4) (b + r 4) K) /\ keep k r"
+      { apply run_block "blk" "K" "P" "f" "R" "W" "h" "a" "b" "n" "4" "r" "r 4 = r 5" "F" "L" "L + s" "s" "aneg 1 (MOD (asum 1 1 (r 4) (r 5) T) (alim 1))" "aov 1 1 (r 4) (r 5) T" >> assumption | arith | simp }
     have ka "abi k r" { apply keep_abi; assumption }
     have kp "keep k r" { assumption }
     have flag "k 8 = 0 <=> ~eqmem h (a + r 4) (b + r 4) K" { assumption }
-    have there "reaches f R W (Mach r z c (L + s + 8) h) (Mach k (r 4 = r 5) F (L + s) h)"
+    have there "reaches f R W (Mach r z c (L + s + 8) h nf vf) (Mach k (r 4 = r 5) F (L + s) h (aneg 1 (MOD (asum 1 1 (r 4) (r 5) T) (alim 1))) (aov 1 1 (r 4) (r 5) T))"
       { apply enter
         apply reaches_rule2; rewrite [step_def, i4, go_def, more_, cond_false, w4]
         assumption }
     cases "eqmem h (a + r 4) (b + r 4) K"
-    { have nz "k 8 = 0 <=> F" { rewrite [flag]; simp }
+    { have nf "k 8 = 0 <=> F" { rewrite [flag]; simp }
       have k4 "(k:num -> num) 4 = r 4" { apply keep_low >> assumption | simp }
       have k5 "(k:num -> num) 5 = r 5" { apply keep_low >> assumption | simp }
       have k10 "(k:num -> num) 10 = r 10" { apply keep_low >> assumption | simp }
@@ -782,7 +782,7 @@ proof
       note d0 diff_spec "n" "(r:num -> num) 4"
       have l1 "r 4 + K <= n" { arith }
       note d1 diff_spec "n" "(r:num -> num) 4 + K"
-      obtain "?m z1 c1 q. reaches f R W (Mach (UPDATE k 4 (r 4 + K)) (r 4 = r 5) F (L + s + 8) h) (Mach m z1 c1 q h) /\ abi m (UPDATE k 4 (r 4 + K)) /\ (if eqmem h a b n then q = L + s + 16 + s + 4 else q = e)"
+      obtain "?m z1 c1 q nf1 vf1. reaches f R W (Mach (UPDATE k 4 (r 4 + K)) (r 4 = r 5) F (L + s + 8) h (aneg 1 (MOD (asum 1 1 (r 4) (r 5) T) (alim 1))) (aov 1 1 (r 4) (r 5) T)) (Mach m z1 c1 q h nf1 vf1) /\ abi m (UPDATE k 4 (r 4 + K)) /\ (if eqmem h a b n then q = L + s + 16 + s + 4 else q = e)"
         { apply h7 "DIFF n (r 4 + K)"
           { arith }
           { rewrite [at4] }
@@ -791,23 +791,23 @@ proof
           { rewrite [at5, k5]; assumption }
           { rewrite [at10, k10]; assumption }
           { rewrite [at4]; assumption } }
-      exists "m" "z1" "c1" "q"; conjs
-      { apply reaches_trans "f" "R" "W" "Mach r z c (L + s + 8) h" "Mach k (r 4 = r 5) F (L + s) h" { assumption }
-        apply reaches_rule2; rewrite [step_def, i1, go_def, nz, cond_false, w0]
+      exists "m" "z1" "c1" "q" "nf1" "vf1"; conjs
+      { apply reaches_trans "f" "R" "W" "Mach r z c (L + s + 8) h nf vf" "Mach k (r 4 = r 5) F (L + s) h (aneg 1 (MOD (asum 1 1 (r 4) (r 5) T) (alim 1))) (aov 1 1 (r 4) (r 5) T)" { assumption }
+        apply reaches_rule2; rewrite [step_def, i1, go_def, nf, cond_false, w0]
         apply reaches_rule2; rewrite [step_def, i2, go_def, sum, w1]
         assumption }
       { apply abi_trans "m" "UPDATE k 4 (r 4 + K)" "r" { assumption }
         { apply abi_trans "UPDATE k 4 (r 4 + K)" "k" "r" { apply abi_update; simp } { assumption } } }
       { assumption } }
-    { have nz "k 8 = 0 <=> T" { rewrite [flag]; simp }
+    { have nf "k 8 = 0 <=> T" { rewrite [flag]; simp }
       have l "r 4 + K <= n" { arith }
       have no "~eqmem h a b n"
         { intro; note d2 eqmem_drop "h" "a" "b" "(r:num -> num) 4" "K" "n"
           absurd }
       have nn "eqmem h a b n <=> F" { simp }
-      exists "k" "(r:num -> num) 4 = r 5" "F" "e"; conjs
-      { apply reaches_trans "f" "R" "W" "Mach r z c (L + s + 8) h" "Mach k (r 4 = r 5) F (L + s) h" { assumption }
-        apply reaches_rule2; rewrite [step_def, i1, go_def, nz, cond_true, e1]
+      exists "k" "(r:num -> num) 4 = r 5" "F" "e" "aneg 1 (MOD (asum 1 1 (r 4) (r 5) T) (alim 1))" "aov 1 1 (r 4) (r 5) T"; conjs
+      { apply reaches_trans "f" "R" "W" "Mach r z c (L + s + 8) h nf vf" "Mach k (r 4 = r 5) F (L + s) h (aneg 1 (MOD (asum 1 1 (r 4) (r 5) T) (alim 1))) (aov 1 1 (r 4) (r 5) T)" { assumption }
+        apply reaches_rule2; rewrite [step_def, i1, go_def, nf, cond_true, e1]
         apply reaches_rule1 }
       { assumption }
       { rewrite [nn, cond_false, same_num] } } }
@@ -821,8 +821,8 @@ define scan blk K setup s v d1 d2 =
   (app (blk 5) (Cons (Cbz 8 d2) (Cons (Movz 0 1) (Cons Ret Nil)))))))))))))));
 
 define sets setup v P f R W (h:num -> num) (a:num) (b:num) =
-  !r z c p. installed setup f p /\ p + v < WORD /\ r 0 = a /\ r 2 = b ==>
-    ?k. reaches f R W (Mach r z c p h) (Mach k z c (p + v) h) /\ P k /\ abi k r /\
+  !r z c p nf vf. installed setup f p /\ p + v < WORD /\ r 0 = a /\ r 2 = b ==>
+    ?k. reaches f R W (Mach r z c p h nf vf) (Mach k z c (p + v) h nf vf) /\ P k /\ abi k r /\
       k 4 = r 4 /\ k 5 = r 5 /\ k 10 = r 10;
 
 theorem wsub_spec: !n k. k <= n /\ n < WORD ==> WSUB n k + k = n
@@ -843,10 +843,10 @@ proof
   intro; unfold [scan_def, size_app, size_def]; rewrite [h1, h2, h3]; arith
 qed
 
-theorem scan_skip: !blk K setup s v d1 d2 f R W h p q r z c n.
+theorem scan_skip: !blk K setup s v d1 d2 f R W h p q r z c n nf vf.
   installed (scan blk K setup s v d1 d2) f p /\ q = p + 52 + v + 2 * s /\ q < WORD /\
   r 1 = n /\ n < K ==>
-  ?k z1 c1. reaches f R W (Mach r z c p h) (Mach k z1 c1 q h) /\ abi k r /\
+  ?k z1 c1 nf1 vf1. reaches f R W (Mach r z c p h nf vf) (Mach k z1 c1 q h nf1 vf1) /\ abi k r /\
     k 0 = r 0 /\ k 1 = r 1 /\ k 2 = r 2
 proof
   intro
@@ -859,7 +859,7 @@ proof
   have w3 "WADD (p + 4 + 4) (44 + v + 2 * s) = q" { apply wadd_small { arith } { assumption } }
   have u1 "UPDATE r 10 K 1 = r 1" { apply update_same; simp }
   have flag "K <= r 1 <=> F" { have e "r 1 = (n:num)" { assumption }; rewrite [e]; have nk "~(K <= n)" { unfold [arith_not_le]; assumption }; simp }
-  exists "UPDATE r 10 K" "r 1 = (K:num)" "F"; conjs
+  exists "UPDATE r 10 K" "r 1 = (K:num)" "F" "aneg 1 (MOD (asum 1 1 (r 1) K T) (alim 1))" "aov 1 1 (r 1) K T"; conjs
   { apply reaches_rule2; rewrite [step_def, i1, go_def, w1]
     apply reaches_rule2; rewrite [step_def, i2, go_def, w2, u1, update_at]
     apply reaches_rule2; rewrite [step_def, i3, go_def, flag, cond_false, w3]
@@ -870,7 +870,7 @@ proof
   { apply update_same; simp }
 qed
 
-theorem scan_run: !blk K P setup s v d1 d2 f R W h a b n p e r z c.
+theorem scan_run: !blk K P setup s v d1 d2 f R W h a b n p e r z c nf vf.
   installed (scan blk K setup s v d1 d2) f p /\
   size setup = v /\ size (blk 4) = s /\ size (blk 5) = s /\
   tests blk K P f R W h a b n /\ stable P /\ sets setup v P f R W h a b /\
@@ -878,7 +878,7 @@ theorem scan_run: !blk K P setup s v d1 d2 f R W h a b n p e r z c.
   f e = Movz 0 0 /\ f (e + 4) = Ret /\ e + 4 < WORD /\
   p + 52 + v + 2 * s < WORD /\ 1 <= K /\ K <= n /\ n < WORD /\
   r 0 = a /\ r 1 = n /\ r 2 = b ==>
-  ?k z1 c1. reaches f R W (Mach r z c p h) (Mach k z1 c1 (r 30) h) /\ abi k r /\
+  ?k z1 c1 nf1 vf1. reaches f R W (Mach r z c p h nf vf) (Mach k z1 c1 (r 30) h nf1 vf1) /\ abi k r /\
     k 0 = (if eqmem h a b n then 1 else 0)
 proof
   intro
@@ -934,14 +934,14 @@ proof
     { apply abi_trans "UPDATE (UPDATE (UPDATE r 10 K) 5 (WSUB n K)) 4 0" "UPDATE (UPDATE r 10 K) 5 (WSUB n K)" "r" { apply abi_update; simp }
       { apply abi_trans "UPDATE (UPDATE r 10 K) 5 (WSUB n K)" "UPDATE r 10 K" "r" { apply abi_update; simp }
         { apply abi_update; simp } } }
-  have pre "reaches f R W (Mach r z c p h) (Mach (UPDATE (UPDATE (UPDATE r 10 K) 5 (WSUB n K)) 4 0) (n = K) T (p + 4 + 4 + 4 + 4 + 4) h)"
+  have pre "reaches f R W (Mach r z c p h nf vf) (Mach (UPDATE (UPDATE (UPDATE r 10 K) 5 (WSUB n K)) 4 0) (n = K) T (p + 4 + 4 + 4 + 4 + 4) h (aneg 1 (MOD (asum 1 1 n K T) (alim 1))) (aov 1 1 n K T))"
     { apply reaches_rule2; rewrite [step_def, i1, go_def, w1]
       apply reaches_rule2; rewrite [step_def, i2, go_def, w2, u1, update_at]
       apply reaches_rule2; rewrite [step_def, i3, go_def, ge, cond_true, w3]
       apply reaches_rule2; rewrite [step_def, i4, go_def, u1, w4]
       apply reaches_rule2; rewrite [step_def, i5, go_def, w5]
       apply reaches_rule1 }
-  obtain "?k. reaches f R W (Mach (UPDATE (UPDATE (UPDATE r 10 K) 5 (WSUB n K)) 4 0) (n = K) T (p + 4 + 4 + 4 + 4 + 4) h) (Mach k (n = K) T (p + 4 + 4 + 4 + 4 + 4 + v) h) /\ P k /\ abi k (UPDATE (UPDATE (UPDATE r 10 K) 5 (WSUB n K)) 4 0) /\ k 4 = (UPDATE (UPDATE (UPDATE r 10 K) 5 (WSUB n K)) 4 0) 4 /\ k 5 = (UPDATE (UPDATE (UPDATE r 10 K) 5 (WSUB n K)) 4 0) 5 /\ k 10 = (UPDATE (UPDATE (UPDATE r 10 K) 5 (WSUB n K)) 4 0) 10"
+  obtain "?k. reaches f R W (Mach (UPDATE (UPDATE (UPDATE r 10 K) 5 (WSUB n K)) 4 0) (n = K) T (p + 4 + 4 + 4 + 4 + 4) h (aneg 1 (MOD (asum 1 1 n K T) (alim 1))) (aov 1 1 n K T)) (Mach k (n = K) T (p + 4 + 4 + 4 + 4 + 4 + v) h (aneg 1 (MOD (asum 1 1 n K T) (alim 1))) (aov 1 1 n K T)) /\ P k /\ abi k (UPDATE (UPDATE (UPDATE r 10 K) 5 (WSUB n K)) 4 0) /\ k 4 = (UPDATE (UPDATE (UPDATE r 10 K) 5 (WSUB n K)) 4 0) 4 /\ k 5 = (UPDATE (UPDATE (UPDATE r 10 K) 5 (WSUB n K)) 4 0) 5 /\ k 10 = (UPDATE (UPDATE (UPDATE r 10 K) 5 (WSUB n K)) 4 0) 10"
     { have t "sets setup v P f R W h a b" { assumption }
       unfold_at t [sets_def]
       apply h35 >> assumption | arith }
@@ -951,7 +951,7 @@ proof
   have k10 "k 10 = K" { have x "k 10 = (UPDATE (UPDATE (UPDATE r 10 K) 5 (WSUB n K)) 4 0) 10" { assumption }; rewrite [x, s10] }
   note ws wsub_spec "n" "K"
   note loop loop_correct "blk" "K" "P" "f" "R" "W" "h" "a" "b" "n" "d1" "d2" "p + 4 + 4 + 4 + 4 + 4 + v + 4" "s" "e"
-  obtain "?m z1 c1 q. reaches f R W (Mach k (n = K) T (p + 4 + 4 + 4 + 4 + 4 + v + 4 + s + 8) h) (Mach m z1 c1 q h) /\ abi m k /\ (if eqmem h a b n then q = p + 4 + 4 + 4 + 4 + 4 + v + 4 + s + 16 + s + 4 else q = e)"
+  obtain "?m z1 c1 q nf1 vf1. reaches f R W (Mach k (n = K) T (p + 4 + 4 + 4 + 4 + 4 + v + 4 + s + 8) h (aneg 1 (MOD (asum 1 1 n K T) (alim 1))) (aov 1 1 n K T)) (Mach m z1 c1 q h nf1 vf1) /\ abi m k /\ (if eqmem h a b n then q = p + 4 + 4 + 4 + 4 + 4 + v + 4 + s + 16 + s + 4 else q = e)"
     { apply loop "DIFF n (k 4)"
       { simp }
       { assumption }
@@ -965,9 +965,9 @@ proof
   have link "m 30 = r 30" { apply mb; left; split >> simp }
   have l1 "UPDATE m 0 1 30 = r 30" { have x "UPDATE m 0 1 30 = m 30" { apply update_same; simp }; rewrite [x, link] }
   have l0 "UPDATE m 0 0 30 = r 30" { have x "UPDATE m 0 0 30 = m 30" { apply update_same; simp }; rewrite [x, link] }
-  have there "reaches f R W (Mach r z c p h) (Mach m z1 c1 q h)"
-    { apply reaches_trans "f" "R" "W" "Mach r z c p h" "Mach (UPDATE (UPDATE (UPDATE r 10 K) 5 (WSUB n K)) 4 0) (n = K) T (p + 4 + 4 + 4 + 4 + 4) h" { assumption }
-      apply reaches_trans "f" "R" "W" "Mach (UPDATE (UPDATE (UPDATE r 10 K) 5 (WSUB n K)) 4 0) (n = K) T (p + 4 + 4 + 4 + 4 + 4) h" "Mach k (n = K) T (p + 4 + 4 + 4 + 4 + 4 + v) h" { assumption }
+  have there "reaches f R W (Mach r z c p h nf vf) (Mach m z1 c1 q h nf1 vf1)"
+    { apply reaches_trans "f" "R" "W" "Mach r z c p h nf vf" "Mach (UPDATE (UPDATE (UPDATE r 10 K) 5 (WSUB n K)) 4 0) (n = K) T (p + 4 + 4 + 4 + 4 + 4) h (aneg 1 (MOD (asum 1 1 n K T) (alim 1))) (aov 1 1 n K T)" { assumption }
+      apply reaches_trans "f" "R" "W" "Mach (UPDATE (UPDATE (UPDATE r 10 K) 5 (WSUB n K)) 4 0) (n = K) T (p + 4 + 4 + 4 + 4 + 4) h (aneg 1 (MOD (asum 1 1 n K T) (alim 1))) (aov 1 1 n K T)" "Mach k (n = K) T (p + 4 + 4 + 4 + 4 + 4 + v) h (aneg 1 (MOD (asum 1 1 n K T) (alim 1))) (aov 1 1 n K T)" { assumption }
       apply reaches_rule2; rewrite [step_def, i6, go_def, w6]
       assumption }
   have which "if eqmem h a b n then q = p + 4 + 4 + 4 + 4 + 4 + v + 4 + s + 16 + s + 4 else q = e" { assumption }
@@ -975,8 +975,8 @@ proof
   { have yes "eqmem h a b n <=> T" { simp }
     have q1 "q = p + 4 + 4 + 4 + 4 + 4 + v + 4 + s + 4 + 4 + 4 + 4 + s + 4"
       { unfold_at which [yes, cond_true]; arith }
-    exists "UPDATE m 0 1" "z1" "c1"; conjs
-    { apply reaches_trans "f" "R" "W" "Mach r z c p h" "Mach m z1 c1 q h" { assumption }
+    exists "UPDATE m 0 1" "z1" "c1" "nf1" "vf1"; conjs
+    { apply reaches_trans "f" "R" "W" "Mach r z c p h nf vf" "Mach m z1 c1 q h nf1 vf1" { assumption }
       rewrite [q1]
       apply reaches_rule2; rewrite [step_def, i7, go_def, w7]
       apply reaches_rule2; rewrite [step_def, i8, go_def, l1]
@@ -985,8 +985,8 @@ proof
     { rewrite [yes, cond_true, update_at] } }
   { have no "eqmem h a b n <=> F" { simp }
     have q1 "q = e" { unfold_at which [no, cond_false]; assumption }
-    exists "UPDATE m 0 0" "z1" "c1"; conjs
-    { apply reaches_trans "f" "R" "W" "Mach r z c p h" "Mach m z1 c1 q h" { assumption }
+    exists "UPDATE m 0 0" "z1" "c1" "nf1" "vf1"; conjs
+    { apply reaches_trans "f" "R" "W" "Mach r z c p h nf vf" "Mach m z1 c1 q h nf1 vf1" { assumption }
       rewrite [q1]
       apply reaches_rule2; rewrite [step_def, i9, go_def, w8]
       apply reaches_rule2; rewrite [step_def, i10, go_def, l0]
@@ -1096,7 +1096,7 @@ proof
   { simp [UPDATE_def] }
 qed
 
-theorem chain: !blk K P setup s v d1 d2 f R W h a b n p q e r z c res t.
+theorem chain: !blk K P setup s v d1 d2 f R W h a b n p q e r z c res t nf vf.
   installed (scan blk K setup s v d1 d2) f p /\
   size setup = v /\ size (blk 4) = s /\ size (blk 5) = s /\
   (K <= n ==> tests blk K P f R W h a b n /\ sets setup v P f R W h a b) /\ stable P /\
@@ -1105,9 +1105,9 @@ theorem chain: !blk K P setup s v d1 d2 f R W h a b n p q e r z c res t.
   q = p + 52 + v + 2 * s /\ q < WORD /\ 1 <= K /\ n < WORD /\
   r 0 = a /\ r 1 = n /\ r 2 = b /\ res = (if eqmem h a b n then 1 else 0) /\
   abi r t /\
-  (!k z1 c1. n < K /\ abi k t /\ k 0 = a /\ k 1 = n /\ k 2 = b ==>
-    ?m z2 c2. reaches f R W (Mach k z1 c1 q h) (Mach m z2 c2 (t 30) h) /\ abi m t /\ m 0 = res) ==>
-  ?m z2 c2. reaches f R W (Mach r z c p h) (Mach m z2 c2 (t 30) h) /\ abi m t /\ m 0 = res
+  (!k z1 c1 nf1 vf1. n < K /\ abi k t /\ k 0 = a /\ k 1 = n /\ k 2 = b ==>
+    ?m z2 c2 nf2 vf2. reaches f R W (Mach k z1 c1 q h nf1 vf1) (Mach m z2 c2 (t 30) h nf2 vf2) /\ abi m t /\ m 0 = res) ==>
+  ?m z2 c2 nf2 vf2. reaches f R W (Mach r z c p h nf vf) (Mach m z2 c2 (t 30) h nf2 vf2) /\ abi m t /\ m 0 = res
 proof
   intro
   have qq "q = p + 52 + v + 2 * s" { assumption }
@@ -1117,40 +1117,40 @@ proof
   have r2 "(r:num -> num) 2 = b" { assumption }
   note o arith_lt_total "n" "K"
   cases o
-  { obtain "?k z1 c1. reaches f R W (Mach r z c p h) (Mach k z1 c1 q h) /\ abi k r /\ k 0 = r 0 /\ k 1 = r 1 /\ k 2 = r 2"
-      { apply scan_skip "blk" "K" "setup" "s" "v" "d1" "d2" "f" "R" "W" "h" "p" "q" "r" "z" "c" "n" >> assumption }
+  { obtain "?k z1 c1 nf1 vf1. reaches f R W (Mach r z c p h nf vf) (Mach k z1 c1 q h nf1 vf1) /\ abi k r /\ k 0 = r 0 /\ k 1 = r 1 /\ k 2 = r 2"
+      { apply scan_skip "blk" "K" "setup" "s" "v" "d1" "d2" "f" "R" "W" "h" "p" "q" "r" "z" "c" "n" "nf" "vf" >> assumption }
     have k0 "(k:num -> num) 0 = a" { have x "(k:num -> num) 0 = r 0" { assumption }; rewrite [x, r0] }
     have k1 "(k:num -> num) 1 = n" { have x "(k:num -> num) 1 = r 1" { assumption }; rewrite [x, r1] }
     have k2 "(k:num -> num) 2 = b" { have x "(k:num -> num) 2 = r 2" { assumption }; rewrite [x, r2] }
-    have rest "!k z1 c1. n < K /\ abi k t /\ k 0 = a /\ k 1 = n /\ k 2 = b ==> ?m z2 c2. reaches f R W (Mach k z1 c1 q h) (Mach m z2 c2 (t 30) h) /\ abi m t /\ m 0 = res"
+    have rest "!k z1 c1 nf1 vf1. n < K /\ abi k t /\ k 0 = a /\ k 1 = n /\ k 2 = b ==> ?m z2 c2 nf2 vf2. reaches f R W (Mach k z1 c1 q h nf1 vf1) (Mach m z2 c2 (t 30) h nf2 vf2) /\ abi m t /\ m 0 = res"
       { assumption }
-    obtain "?m z2 c2. reaches f R W (Mach k z1 c1 q h) (Mach m z2 c2 (t 30) h) /\ abi m t /\ m 0 = res"
+    obtain "?m z2 c2 nf2 vf2. reaches f R W (Mach k z1 c1 q h nf1 vf1) (Mach m z2 c2 (t 30) h nf2 vf2) /\ abi m t /\ m 0 = res"
       { have kt "abi k t" { apply abi_trans "k" "r" "t" >> assumption }
         apply rest >> assumption }
-    exists "m" "z2" "c2"; conjs
-    { apply reaches_trans "f" "R" "W" "Mach r z c p h" "Mach k z1 c1 q h" >> assumption }
+    exists "m" "z2" "c2" "nf2" "vf2"; conjs
+    { apply reaches_trans "f" "R" "W" "Mach r z c p h nf vf" "Mach k z1 c1 q h nf1 vf1" >> assumption }
     { assumption }
     { assumption } }
   { have both_ok "K <= n ==> tests blk K P f R W h a b n /\ sets setup v P f R W h a b" { assumption }
     use both_ok
     have room "p + 52 + v + 2 * s < WORD" { arith }
-    obtain "?m z2 c2. reaches f R W (Mach r z c p h) (Mach m z2 c2 (r 30) h) /\ abi m r /\ m 0 = (if eqmem h a b n then 1 else 0)"
-      { apply scan_run "blk" "K" "P" "setup" "s" "v" "d1" "d2" "f" "R" "W" "h" "a" "b" "n" "p" "e" "r" "z" "c" >> assumption }
+    obtain "?m z2 c2 nf2 vf2. reaches f R W (Mach r z c p h nf vf) (Mach m z2 c2 (r 30) h nf2 vf2) /\ abi m r /\ m 0 = (if eqmem h a b n then 1 else 0)"
+      { apply scan_run "blk" "K" "P" "setup" "s" "v" "d1" "d2" "f" "R" "W" "h" "a" "b" "n" "p" "e" "r" "z" "c" "nf" "vf" >> assumption }
     have l30 "(r:num -> num) 30 = t 30"
       { have x "abi r t" { assumption }
         have y "!y. 16 <= y /\ y < 64 \/ 192 <= y ==> r y = t y" { unfold_at x [abi_def]; assumption }
         apply y; left; split >> simp }
-    exists "m" "z2" "c2"; conjs
-    { have x "reaches f R W (Mach r z c p h) (Mach m z2 c2 (r 30) h)" { assumption }
+    exists "m" "z2" "c2" "nf2" "vf2"; conjs
+    { have x "reaches f R W (Mach r z c p h nf vf) (Mach m z2 c2 (r 30) h nf2 vf2)" { assumption }
       unfold_at x [l30]; assumption }
     { apply abi_trans "m" "r" "t" >> assumption }
     { rewrite [rr]; assumption } }
 qed
 
-theorem same_neon_run: !f R W h p r z c a b n.
+theorem same_neon_run: !f R W h p r z c a b n nf vf.
   installed same_neon f p /\ p + 604 < WORD /\ r 0 = a /\ r 1 = n /\ r 2 = b /\
   (r 3 = n ==> canread R a b n) /\ n < WORD ==>
-  ?m z1 c1. reaches f R W (Mach r z c p h) (Mach m z1 c1 (r 30) h) /\ abi m r /\
+  ?m z1 c1 nf1 vf1. reaches f R W (Mach r z c p h nf vf) (Mach m z1 c1 (r 30) h nf1 vf1) /\ abi m r /\
     m 0 = (if r 1 = r 3 /\ eqmem h a b n then 1 else 0)
 proof
   intro
@@ -1187,7 +1187,7 @@ proof
     rewrite [good]
     have low "n < WORD" { assumption }
     have rd "a + n < WORD /\ b + n < WORD" { have t "canread R a b n" { assumption }; unfold_at t [canread_def]; split >> assumption }
-    have s5 "!k z1 c1. n < 1 /\ abi k r /\ k 0 = a /\ k 1 = n /\ k 2 = b ==> ?m z2 c2. reaches f R W (Mach k z1 c1 (p + 4 + 4 + 212 + 92 + 92 + 92 + 92) h) (Mach m z2 c2 (r 30) h) /\ abi m r /\ m 0 = (if eqmem h a b n then 1 else 0)"
+    have s5 "!k z1 c1 nf1 vf1. n < 1 /\ abi k r /\ k 0 = a /\ k 1 = n /\ k 2 = b ==> ?m z2 c2 nf2 vf2. reaches f R W (Mach k z1 c1 (p + 4 + 4 + 212 + 92 + 92 + 92 + 92) h nf1 vf1) (Mach m z2 c2 (r 30) h nf2 vf2) /\ abi m r /\ m 0 = (if eqmem h a b n then 1 else 0)"
       { intro
         have kr "abi k r" { assumption }
         have kb "!y. 16 <= y /\ y < 64 \/ 192 <= y ==> k y = r y" { have x "abi k r" { assumption }; unfold_at x [abi_def]; assumption }
@@ -1197,15 +1197,15 @@ proof
           { split >> intro
             { simp }
             { unfold [eqmem_def]; intro; have bad "1 <= 0" { arith [arith_zero_le] }; simp_at bad } }
-        exists "UPDATE k 0 1" "z1" "c1"; conjs
+        exists "UPDATE k 0 1" "z1" "c1" "nf1" "vf1"; conjs
         { apply reaches_rule2; rewrite [step_def, i5, go_def, w5]
           apply reaches_rule2; rewrite [step_def, i6, go_def, l]
           apply reaches_rule1 }
         { apply abi_trans "UPDATE k 0 1" "k" "r" { apply abi_update; simp } { assumption } }
         { rewrite [empty, cond_true, update_at] } }
-    have s4 "!k z1 c1. n < 4 /\ abi k r /\ k 0 = a /\ k 1 = n /\ k 2 = b ==> ?m z2 c2. reaches f R W (Mach k z1 c1 (p + 4 + 4 + 212 + 92 + 92 + 92) h) (Mach m z2 c2 (r 30) h) /\ abi m r /\ m 0 = (if eqmem h a b n then 1 else 0)"
+    have s4 "!k z1 c1 nf1 vf1. n < 4 /\ abi k r /\ k 0 = a /\ k 1 = n /\ k 2 = b ==> ?m z2 c2 nf2 vf2. reaches f R W (Mach k z1 c1 (p + 4 + 4 + 212 + 92 + 92 + 92) h nf1 vf1) (Mach m z2 c2 (r 30) h nf2 vf2) /\ abi m r /\ m 0 = (if eqmem h a b n then 1 else 0)"
       { intro
-        apply chain "(small 1)" "1" "\r. r 0 = a /\ r 2 = b" "Nil" "20" "0" "56" "20" "f" "R" "W" "h" "a" "b" "n" "p + 4 + 4 + 212 + 92 + 92 + 92" "p + 4 + 4 + 212 + 92 + 92 + 92 + 92" "p + 4 + 4 + 212 + 92 + 92 + 92 + 92 + 4 + 4" "k" "z1" "c1" "(if eqmem h a b n then 1 else 0)" "r"
+        apply chain "(small 1)" "1" "\r. r 0 = a /\ r 2 = b" "Nil" "20" "0" "56" "20" "f" "R" "W" "h" "a" "b" "n" "p + 4 + 4 + 212 + 92 + 92 + 92" "p + 4 + 4 + 212 + 92 + 92 + 92 + 92" "p + 4 + 4 + 212 + 92 + 92 + 92 + 92 + 4 + 4" "k" "z1" "c1" "(if eqmem h a b n then 1 else 0)" "r" "nf1" "vf1"
           { assumption } { simp } { apply small_size } { apply small_size }
           { intro; split { apply small_tests { simp } { assumption } } { apply none_sets } }
           { apply low_stable }
@@ -1215,9 +1215,9 @@ proof
           { arith } { arith } { simp } { assumption }
           { assumption } { assumption } { assumption } { simp }
           { assumption } { apply s5 } }
-    have s3 "!k z1 c1. n < 8 /\ abi k r /\ k 0 = a /\ k 1 = n /\ k 2 = b ==> ?m z2 c2. reaches f R W (Mach k z1 c1 (p + 4 + 4 + 212 + 92 + 92) h) (Mach m z2 c2 (r 30) h) /\ abi m r /\ m 0 = (if eqmem h a b n then 1 else 0)"
+    have s3 "!k z1 c1 nf1 vf1. n < 8 /\ abi k r /\ k 0 = a /\ k 1 = n /\ k 2 = b ==> ?m z2 c2 nf2 vf2. reaches f R W (Mach k z1 c1 (p + 4 + 4 + 212 + 92 + 92) h nf1 vf1) (Mach m z2 c2 (r 30) h nf2 vf2) /\ abi m r /\ m 0 = (if eqmem h a b n then 1 else 0)"
       { intro
-        apply chain "(small 4)" "4" "\r. r 0 = a /\ r 2 = b" "Nil" "20" "0" "148" "112" "f" "R" "W" "h" "a" "b" "n" "p + 4 + 4 + 212 + 92 + 92" "p + 4 + 4 + 212 + 92 + 92 + 92" "p + 4 + 4 + 212 + 92 + 92 + 92 + 92 + 4 + 4" "k" "z1" "c1" "(if eqmem h a b n then 1 else 0)" "r"
+        apply chain "(small 4)" "4" "\r. r 0 = a /\ r 2 = b" "Nil" "20" "0" "148" "112" "f" "R" "W" "h" "a" "b" "n" "p + 4 + 4 + 212 + 92 + 92" "p + 4 + 4 + 212 + 92 + 92 + 92" "p + 4 + 4 + 212 + 92 + 92 + 92 + 92 + 4 + 4" "k" "z1" "c1" "(if eqmem h a b n then 1 else 0)" "r" "nf1" "vf1"
           { assumption } { simp } { apply small_size } { apply small_size }
           { intro; split { apply small_tests { simp } { assumption } } { apply none_sets } }
           { apply low_stable }
@@ -1227,9 +1227,9 @@ proof
           { arith } { arith } { simp } { assumption }
           { assumption } { assumption } { assumption } { simp }
           { assumption } { apply s4 } }
-    have s2 "!k z1 c1. n < 16 /\ abi k r /\ k 0 = a /\ k 1 = n /\ k 2 = b ==> ?m z2 c2. reaches f R W (Mach k z1 c1 (p + 4 + 4 + 212 + 92) h) (Mach m z2 c2 (r 30) h) /\ abi m r /\ m 0 = (if eqmem h a b n then 1 else 0)"
+    have s2 "!k z1 c1 nf1 vf1. n < 16 /\ abi k r /\ k 0 = a /\ k 1 = n /\ k 2 = b ==> ?m z2 c2 nf2 vf2. reaches f R W (Mach k z1 c1 (p + 4 + 4 + 212 + 92) h nf1 vf1) (Mach m z2 c2 (r 30) h nf2 vf2) /\ abi m r /\ m 0 = (if eqmem h a b n then 1 else 0)"
       { intro
-        apply chain "(small 8)" "8" "\r. r 0 = a /\ r 2 = b" "Nil" "20" "0" "240" "204" "f" "R" "W" "h" "a" "b" "n" "p + 4 + 4 + 212 + 92" "p + 4 + 4 + 212 + 92 + 92" "p + 4 + 4 + 212 + 92 + 92 + 92 + 92 + 4 + 4" "k" "z1" "c1" "(if eqmem h a b n then 1 else 0)" "r"
+        apply chain "(small 8)" "8" "\r. r 0 = a /\ r 2 = b" "Nil" "20" "0" "240" "204" "f" "R" "W" "h" "a" "b" "n" "p + 4 + 4 + 212 + 92" "p + 4 + 4 + 212 + 92 + 92" "p + 4 + 4 + 212 + 92 + 92 + 92 + 92 + 4 + 4" "k" "z1" "c1" "(if eqmem h a b n then 1 else 0)" "r" "nf1" "vf1"
           { assumption } { simp } { apply small_size } { apply small_size }
           { intro; split { apply small_tests { simp } { assumption } } { apply none_sets } }
           { apply low_stable }
@@ -1239,9 +1239,9 @@ proof
           { arith } { arith } { simp } { assumption }
           { assumption } { assumption } { assumption } { simp }
           { assumption } { apply s3 } }
-    have s1 "!k z1 c1. n < 64 /\ abi k r /\ k 0 = a /\ k 1 = n /\ k 2 = b ==> ?m z2 c2. reaches f R W (Mach k z1 c1 (p + 4 + 4 + 212) h) (Mach m z2 c2 (r 30) h) /\ abi m r /\ m 0 = (if eqmem h a b n then 1 else 0)"
+    have s1 "!k z1 c1 nf1 vf1. n < 64 /\ abi k r /\ k 0 = a /\ k 1 = n /\ k 2 = b ==> ?m z2 c2 nf2 vf2. reaches f R W (Mach k z1 c1 (p + 4 + 4 + 212) h nf1 vf1) (Mach m z2 c2 (r 30) h nf2 vf2) /\ abi m r /\ m 0 = (if eqmem h a b n then 1 else 0)"
       { intro
-        apply chain "(small 16)" "16" "\r. r 0 = a /\ r 2 = b" "Nil" "20" "0" "332" "296" "f" "R" "W" "h" "a" "b" "n" "p + 4 + 4 + 212" "p + 4 + 4 + 212 + 92" "p + 4 + 4 + 212 + 92 + 92 + 92 + 92 + 4 + 4" "k" "z1" "c1" "(if eqmem h a b n then 1 else 0)" "r"
+        apply chain "(small 16)" "16" "\r. r 0 = a /\ r 2 = b" "Nil" "20" "0" "332" "296" "f" "R" "W" "h" "a" "b" "n" "p + 4 + 4 + 212" "p + 4 + 4 + 212 + 92" "p + 4 + 4 + 212 + 92 + 92 + 92 + 92 + 4 + 4" "k" "z1" "c1" "(if eqmem h a b n then 1 else 0)" "r" "nf1" "vf1"
           { assumption } { simp } { apply small_size } { apply small_size }
           { intro; split { apply small_tests { simp } { assumption } } { apply none_sets } }
           { apply low_stable }
@@ -1251,9 +1251,9 @@ proof
           { arith } { arith } { simp } { assumption }
           { assumption } { assumption } { assumption } { simp }
           { assumption } { apply s2 } }
-    have s0 "!k z1 c1. abi k r /\ k 0 = a /\ k 1 = n /\ k 2 = b ==> ?m z2 c2. reaches f R W (Mach k z1 c1 (p + 4 + 4) h) (Mach m z2 c2 (r 30) h) /\ abi m r /\ m 0 = (if eqmem h a b n then 1 else 0)"
+    have s0 "!k z1 c1 nf1 vf1. abi k r /\ k 0 = a /\ k 1 = n /\ k 2 = b ==> ?m z2 c2 nf2 vf2. reaches f R W (Mach k z1 c1 (p + 4 + 4) h nf1 vf1) (Mach m z2 c2 (r 30) h nf2 vf2) /\ abi m r /\ m 0 = (if eqmem h a b n then 1 else 0)"
       { intro
-        apply chain "big" "64" "pointers a b" "aim" "68" "24" "472" "388" "f" "R" "W" "h" "a" "b" "n" "p + 4 + 4" "p + 4 + 4 + 212" "p + 4 + 4 + 212 + 92 + 92 + 92 + 92 + 4 + 4" "k" "z1" "c1" "(if eqmem h a b n then 1 else 0)" "r"
+        apply chain "big" "64" "pointers a b" "aim" "68" "24" "472" "388" "f" "R" "W" "h" "a" "b" "n" "p + 4 + 4" "p + 4 + 4 + 212" "p + 4 + 4 + 212 + 92 + 92 + 92 + 92 + 4 + 4" "k" "z1" "c1" "(if eqmem h a b n then 1 else 0)" "r" "nf1" "vf1"
           { assumption } { apply aim_size } { apply big_size } { apply big_size }
           { intro; split { apply big_tests; assumption } { apply aim_sets >> arith } }
           { apply pointers_stable }
@@ -1263,9 +1263,9 @@ proof
           { arith } { arith } { simp } { assumption }
           { assumption } { assumption } { assumption } { simp }
           { assumption } { apply s1 } }
-    obtain "?m z2 c2. reaches f R W (Mach r T (r 3 <= r 1) (p + 4 + 4) h) (Mach m z2 c2 (r 30) h) /\ abi m r /\ m 0 = (if eqmem h a b n then 1 else 0)"
+    obtain "?m z2 c2 nf2 vf2. reaches f R W (Mach r T (r 3 <= r 1) (p + 4 + 4) h (aneg 1 (MOD (asum 1 1 (r 1) (r 3) T) (alim 1))) (aov 1 1 (r 1) (r 3) T)) (Mach m z2 c2 (r 30) h nf2 vf2) /\ abi m r /\ m 0 = (if eqmem h a b n then 1 else 0)"
       { apply s0 { apply abi_refl } { assumption } { assumption } { assumption } }
-    exists "m" "z2" "c2"; conjs
+    exists "m" "z2" "c2" "nf2" "vf2"; conjs
     { apply reaches_rule2; rewrite [step_def, i1, go_def, w1, eq]
       apply reaches_rule2; rewrite [step_def, i2, go_def, cond_true, w2]
       assumption }
@@ -1273,7 +1273,7 @@ proof
     { assumption } }
   { have eq "r 1 = r 3 <=> F" { split { intro; absurd } { intro; absurd } }
     have good "(r 1 = r 3 /\ eqmem h a b n) <=> F" { rewrite [eq]; simp }
-    exists "UPDATE r 0 0" "F" "r 3 <= (r:num -> num) 1"; conjs
+    exists "UPDATE r 0 0" "F" "r 3 <= (r:num -> num) 1" "aneg 1 (MOD (asum 1 1 (r 1) (r 3) T) (alim 1))" "aov 1 1 (r 1) (r 3) T"; conjs
     { apply reaches_rule2; rewrite [step_def, i1, go_def, w1, eq]
       apply reaches_rule2; rewrite [step_def, i2, go_def, cond_false, w3]
       apply reaches_rule2; rewrite [step_def, i3, go_def, w4]

@@ -1,8 +1,8 @@
 main.requires 9d72bda4f0ffdc98ec4db199de1a38a8ae9b199f08cea964683596ce26f40e5a
 define pel_main_requires (s_input:seq) (s_out:seq) = (256 <= (sq_len s_out));
 
-main.ensures 994800d7b2a43c3db7ced7d5b8f86df3052ce06fa3f4b92d3407361ca50f3450
-define pel_main_ensures (s_input:seq) (s_out:seq) (t_out:seq) (v_r:num) = (v_r = 256) /\ (!v_c. (0 <= v_c /\ v_c < 256) ==> ((((sq_at t_out) v_c) = 1) <=> (set_in v_c (spec_elems s_input (sq_len s_input)))));
+main.ensures b31a00a81eacf55a557f589975e808c8a7711e4fdc37c1fae1bb7bb8dfb8b850
+define pel_main_ensures (s_input:seq) (s_out:seq) (t_out:seq) (v_r:num) = (v_r = 256) /\ (!v_c. (0 <= v_c /\ v_c < 256) ==> ((((sq_at t_out) v_c) = 1) <=> (set_in v_c (spec_elems s_input (sq_len s_input))))) /\ (!v_c. (0 <= v_c /\ v_c < 256) ==> (((sq_at t_out) v_c) <= 1)) /\ (!v_j. (256 <= v_j /\ v_j < (sq_len s_out)) ==> (((sq_at t_out) v_j) = ((sq_at s_out) v_j)));
 
 main.layout.call 3d4ba6e1df09db93a55ffbf95452bb5a69e4982f19ca081255fe885453827b26
 define pel_main_call (s_input:seq) (s_out:seq) (Q:num -> seq -> bool) = contract_sq (pel_main_requires s_input s_out) (\w v. pel_main_ensures s_input s_out w v) Q;
@@ -154,8 +154,8 @@ define spec_elems (s_s:seq) (v_rec:num) = spec_elems_raw v_rec s_s;
 main.exact.result 8584111c485b38348bab8ac83eb455a62abb2c2a6f0b6500715b5d3233cb85f3
 exact (pel_main_unique: !(s_input:seq) (s_out:seq) (t_out_a:seq) (v_r_a:num) (t_out_b:seq) (v_r_b:num). pel_main_requires s_input s_out ==> pel_main_ensures s_input s_out t_out_a v_r_a ==> pel_main_ensures s_input s_out t_out_b v_r_b ==> v_r_a = v_r_b)
 
-main.exact.out 0bedd95628dd9d158dbf1ad2603e825f10ed9f66849e9f19382d209565a8ac1a
-not shown
+main.exact.out 3fc32095a1eab3dcc88b5d998a6e27de36a9cd37ae65e92f4aebf067bbf2c413
+all (pel_main_unique_out: !(s_input:seq) (s_out:seq) (t_out_a:seq) (v_r_a:num) (t_out_b:seq) (v_r_b:num). pel_main_requires s_input s_out ==> pel_main_ensures s_input s_out t_out_a v_r_a ==> pel_main_ensures s_input s_out t_out_b v_r_b ==> (!i. i < sq_len s_out ==> sq_at t_out_a i = sq_at t_out_b i))
 
 main.proved.stack 5aa34f47f40f7918f1b2f93ce133f59d6fa2019dcc6e534d8a58780cb12c11a9
 stack <= 0 (pel_main_stack: !f q. installed pel_main_code f q /\ q + pel_main_size < WORD ==> meets2 (arm f) arm_std 0 pel_main_writes quiet (lift_z pel_main_spec) q)
@@ -163,6 +163,9 @@ stack <= 0 (pel_main_stack: !f q. installed pel_main_code f q /\ q + pel_main_si
 main.proved.footprint 77aa7245d9bccebb14d2e19888cb8da4e0ae5df8498ac7da0ff380fb8b34e1d8
 writes out; stack <= 0
 
-main.proved.steps d044d4fc43f754e285f7c359def40a1ec57964e29679317a2e17e670ae79e815
-unbounded (compiled: the generator writes no counted proof (`within` is for given functions only))
+main.proved.writes_out 7c8c3b11481aeb0954fbd7dbcccc098c1990a6a357f127ee1674e8d6b717aa2d
+only out[0..256] (pel_main_keeps_out_0: !(s_input:seq) (s_out:seq) (t_out_a:seq) (v_r_a:num). pel_main_requires s_input s_out ==> pel_main_ensures s_input s_out t_out_a v_r_a ==> (!i. 256 <= i /\ i < sq_len s_out ==> sq_at t_out_a i = sq_at s_out i))
+
+main.proved.steps e76c1a92c5ffb234a1519a0fe6965b23e64a1954cf88c81d6c29219a6287588f
+unbounded (compiled: 2 loops: only one loop is counted for now)
 

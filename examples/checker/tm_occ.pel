@@ -1,0 +1,39 @@
+pub fn tm_occ(h: &mut [u8], t: u32, fuel: u32) -> (r: u32)
+    requires fuel <= FUEL
+    free r, h
+    decreases fuel
+{
+    if fuel == 0 {
+        return 1;
+    }
+    let fr = tm_free(h, t);
+    if fr == 0 {
+        return 0;
+    }
+    let x = rd(h, 8);
+    if t == x {
+        return 1;
+    }
+    let m = mm_get(h, t, 0);
+    if m == 0 {
+        return 0;
+    }
+    let kind = tm_kind(h, t);
+    if kind == 1 {
+        return 0;
+    }
+    if kind == 4 {
+        let ta = tm_a(h, t);
+        let a = tm_occ(h, ta, fuel - 1);
+        if a != 0 {
+            return 1;
+        }
+    }
+    let tb = tm_b(h, t);
+    let b = tm_occ(h, tb, fuel - 1);
+    if b != 0 {
+        return 1;
+    }
+    let vd1 = mm_no(h, t);
+    return 0;
+}

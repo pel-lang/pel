@@ -2,7 +2,9 @@ pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
     requires out.len() >= 1
     ensures
         r == 1,
-        input.len() >= 1 ==> out[0] == input[input.len() - 1]
+        input.len() >= 1 ==> out[0] == input[input.len() - 1],
+        input.len() == 0 ==> out[0] == 0
+    free out[1..]
 {
     let n = input.len();
     if n == 0 {

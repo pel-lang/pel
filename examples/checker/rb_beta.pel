@@ -1,0 +1,52 @@
+pub fn rb_beta(h: &mut [u8], t: u32, d: u32, fuel: u32) -> (r: u32)
+    requires fuel <= FUEL
+    free r, h
+    decreases fuel
+{
+    if fuel == 0 {
+        return NONE;
+    }
+    let lo = tm_loose(h, t);
+    if lo <= d {
+        return t;
+    }
+    let m = mm_get(h, t, d);
+    if m != NONE {
+        return m;
+    }
+    let kind = tm_kind(h, t);
+    if kind == 3 {
+        let i = tm_a(h, t);
+        if i == d {
+            let x = rd(h, 8);
+            return x;
+        }
+        return t;
+    }
+    let tb = tm_b(h, t);
+    if kind == 4 {
+        let ta = tm_a(h, t);
+        let f = rb_beta(h, ta, d, fuel - 1);
+        if f == NONE {
+            return NONE;
+        }
+        let y = rb_beta(h, tb, d, fuel - 1);
+        let e = mk_app(h, f, y);
+        if e == NONE {
+            return NONE;
+        }
+        let vd1 = mm_put(h, t, d, e);
+        return e;
+    }
+    if d >= 1000000 {
+        return NONE;
+    }
+    let z = rb_beta(h, tb, d + 1, fuel - 1);
+    let ty = tm_ty(h, t);
+    let l = mk_lam(h, ty, z);
+    if l == NONE {
+        return NONE;
+    }
+    let vd2 = mm_put(h, t, d, l);
+    return l;
+}

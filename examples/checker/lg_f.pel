@@ -1,0 +1,9 @@
+pub fn lg_f(o: &[u8], h: &mut [u8]) -> (r: u32)
+    free r, h
+{
+    let bo = ty_bool(h);
+    let p = mk_var(h, 17, bo);
+    let e = lg_all(h, p, p);
+    let s = lg_same(o, 13, e);
+    return s;
+}

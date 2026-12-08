@@ -1,0 +1,6 @@
+pub fn ty_a(h: &[u8], t: u32) -> (r: u32)
+    free r
+{
+    let x = get(h, TYB + 4 * (t as usize) + 1);
+    return x;
+}

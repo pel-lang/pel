@@ -1,0 +1,25 @@
+pub fn hy_union(o: &mut [u8], p: u32, q: u32) -> (r: u32)
+    free r, o
+{
+    if p == NONE {
+        return NONE;
+    }
+    if q == NONE {
+        return NONE;
+    }
+    if p == q {
+        return q;
+    }
+    let n = hy_len(o, p);
+    if n == 0 {
+        return q;
+    }
+    let m = hy_len(o, q);
+    if m == 0 {
+        return p;
+    }
+    let top = rd(o, 5);
+    let k = hy_merge(o, p, q, top);
+    let s = hy_close(o, top, k);
+    return s;
+}

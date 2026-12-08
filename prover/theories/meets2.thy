@@ -34,7 +34,7 @@ proof
   intro; have m "meets_in B f q n M Z" { assumption }; unfold_at m [meets_in_def]
   unfold [meets2_in_def, arm_std_parts]; intro
   use mach_cases "s"
-  have se "s = Mach x0 x1 x2 x3 x4" { assumption }
+  have se "s = Mach x0 x1 x2 x3 x4 x5 x6" { assumption }
   have pq "x3 = q" { have a "mpc s = q" { assumption }; have b "mpc s = x3" { rewrite [se, mpc_def] }; arith }
   have fn "fine x0 x4" { have a "fine (regs s) (memory s)" { assumption }; simp_at a [se, regs_def, memory_def]; assumption }
   have st "stack R W x0 n" { have a "stack R W (regs s) n" { assumption }; simp_at a [se, regs_def]; assumption }
@@ -44,15 +44,15 @@ proof
       have e1 "safe R x0 n = (\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31))" { unfold [safe_def] }
       have e2 "safe W x0 n = (\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31))" { unfold [safe_def] }
       rewrite [e1, e2]; assumption }
-  obtain "?k z1 c1 m1 j. j <= B x0 /\ took j f R W (Mach x0 x1 x2 q x4) (Mach k z1 c1 (x0 30) m1) /\ (Q:num -> (num -> num) -> elog -> bool) (k 0) m1 t /\ abi k x0 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~M x0 p ==> m1 p = x4 p)"
-    { use h2 "R" "W" "x0" "x1" "x2" "x4" "\v m1. (Q:num -> (num -> num) -> elog -> bool) v m1 t"; exists "k" "z1" "c1" "h1" "j"; conjs >> assumption }
+  obtain "?k z1 c1 m1 j nf1 vf1. j <= B x0 /\ took j f R W (Mach x0 x1 x2 q x4 x5 x6) (Mach k z1 c1 (x0 30) m1 nf1 vf1) /\ (Q:num -> (num -> num) -> elog -> bool) (k 0) m1 t /\ abi k x0 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~M x0 p ==> m1 p = x4 p)"
+    { use h2 "R" "W" "x0" "x1" "x2" "x4" "\v m1. (Q:num -> (num -> num) -> elog -> bool) v m1 t" "x5" "x6"; exists "k" "z1" "c1" "h1" "j" "nf1" "vf1"; conjs >> assumption }
   have qq "(Q:num -> (num -> num) -> elog -> bool) (k 0) m1 t" { assumption }
   have ab "abi k x0" { assumption }
   have fr "!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~M x0 p ==> m1 p = x4 p" { assumption }
-  have lf "ends (arm f R W) (quiet x0 x4 t) j (\s1 t1. s1 = Mach k z1 c1 (x0 30) m1 /\ t1 = (t:elog)) (Mach x0 x1 x2 q x4) t"
+  have lf "ends (arm f R W) (quiet x0 x4 t) j (\s1 t1. s1 = Mach k z1 c1 (x0 30) m1 nf1 vf1 /\ t1 = (t:elog)) (Mach x0 x1 x2 q x4 x5 x6) t"
     { apply lift >> { assumption | { unfold [quiet_def] } } }
   rewrite [se, regs_def, memory_def, pq]
-  apply ends_le "j" >> { arith | { apply ends_weak "arm f R W" "quiet x0 x4 t" "quiet x0 x4 t" "\s1 t1. s1 = Mach k z1 c1 (x0 30) m1 /\ t1 = (t:elog)" >> { assumption | { intro; assumption } | { intro; simp [mpc_def, regs_def, memory_def]; conjs >> { assumption | { intro; apply fr >> assumption } } } | { intro; simp [mpc_def, regs_def, memory_def] } } } }
+  apply ends_le "j" >> { arith | { apply ends_weak "arm f R W" "quiet x0 x4 t" "quiet x0 x4 t" "\s1 t1. s1 = Mach k z1 c1 (x0 30) m1 nf1 vf1 /\ t1 = (t:elog)" >> { assumption | { intro; assumption } | { intro; simp [mpc_def, regs_def, memory_def]; conjs >> { assumption | { intro; apply fr >> assumption } } } | { intro; simp [mpc_def, regs_def, memory_def] } } } }
 qed
 
 theorem reaches_counted: !f R W s t. reaches f R W s t ==> ?k. reaches_in f R W s t k
@@ -67,7 +67,7 @@ proof
   intro; have m "meets f q n M Z" { assumption }; unfold_at m [meets_def]
   unfold [meets2_any_def, arm_std_parts]; intro
   use mach_cases "s"
-  have se "s = Mach x0 x1 x2 x3 x4" { assumption }
+  have se "s = Mach x0 x1 x2 x3 x4 x5 x6" { assumption }
   have pq "x3 = q" { have a "mpc s = q" { assumption }; have b "mpc s = x3" { rewrite [se, mpc_def] }; arith }
   have fn "fine x0 x4" { have a "fine (regs s) (memory s)" { assumption }; simp_at a [se, regs_def, memory_def]; assumption }
   have st "stack R W x0 n" { have a "stack R W (regs s) n" { assumption }; simp_at a [se, regs_def]; assumption }
@@ -77,17 +77,17 @@ proof
       have e1 "safe R x0 n = (\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31))" { unfold [safe_def] }
       have e2 "safe W x0 n = (\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31))" { unfold [safe_def] }
       rewrite [e1, e2]; assumption }
-  obtain "?k z1 c1 m1. reaches f R W (Mach x0 x1 x2 q x4) (Mach k z1 c1 (x0 30) m1) /\ (Q:num -> (num -> num) -> elog -> bool) (k 0) m1 t /\ abi k x0 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~M x0 p ==> m1 p = x4 p)"
-    { use h2 "R" "W" "x0" "x1" "x2" "x4" "\v m1. (Q:num -> (num -> num) -> elog -> bool) v m1 t"; exists "k" "z1" "c1" "h1"; conjs >> assumption }
+  obtain "?k z1 c1 m1 nf1 vf1. reaches f R W (Mach x0 x1 x2 q x4 x5 x6) (Mach k z1 c1 (x0 30) m1 nf1 vf1) /\ (Q:num -> (num -> num) -> elog -> bool) (k 0) m1 t /\ abi k x0 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~M x0 p ==> m1 p = x4 p)"
+    { use h2 "R" "W" "x0" "x1" "x2" "x4" "\v m1. (Q:num -> (num -> num) -> elog -> bool) v m1 t" "x5" "x6"; exists "k" "z1" "c1" "h1" "nf1" "vf1"; conjs >> assumption }
   have qq "(Q:num -> (num -> num) -> elog -> bool) (k 0) m1 t" { assumption }
   have ab "abi k x0" { assumption }
   have fr "!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~M x0 p ==> m1 p = x4 p" { assumption }
-  obtain "?j. reaches_in f R W (Mach x0 x1 x2 q x4) (Mach k z1 c1 (x0 30) m1) j" { apply reaches_counted; assumption }
-  have lf "ends (arm f R W) (quiet x0 x4 t) j (\s1 t1. s1 = Mach k z1 c1 (x0 30) m1 /\ t1 = (t:elog)) (Mach x0 x1 x2 q x4) t"
+  obtain "?j. reaches_in f R W (Mach x0 x1 x2 q x4 x5 x6) (Mach k z1 c1 (x0 30) m1 nf1 vf1) j" { apply reaches_counted; assumption }
+  have lf "ends (arm f R W) (quiet x0 x4 t) j (\s1 t1. s1 = Mach k z1 c1 (x0 30) m1 nf1 vf1 /\ t1 = (t:elog)) (Mach x0 x1 x2 q x4 x5 x6) t"
     { apply lift >> { { unfold [took_def]; assumption } | { unfold [quiet_def] } } }
   rewrite [se, regs_def, memory_def, pq]
   exists "j"
-  { apply ends_weak "arm f R W" "quiet x0 x4 t" "quiet x0 x4 t" "\s1 t1. s1 = Mach k z1 c1 (x0 30) m1 /\ t1 = (t:elog)" >> { assumption | { intro; assumption } | { intro; simp [mpc_def, regs_def, memory_def]; conjs >> { assumption | { intro; apply fr >> assumption } } } | { intro; simp [mpc_def, regs_def, memory_def] } } }
+  { apply ends_weak "arm f R W" "quiet x0 x4 t" "quiet x0 x4 t" "\s1 t1. s1 = Mach k z1 c1 (x0 30) m1 nf1 vf1 /\ t1 = (t:elog)" >> { assumption | { intro; assumption } | { intro; simp [mpc_def, regs_def, memory_def]; conjs >> { assumption | { intro; apply fr >> assumption } } } | { intro; simp [mpc_def, regs_def, memory_def] } } }
 qed
 
 theorem meets2_any_weak: !N C n M M1 (A:(num -> num) -> (num -> num) -> 't -> 't -> bool) Z Z1 q.
@@ -152,21 +152,21 @@ proof
   have sr "safe R r n = (\p. R p /\ ~(r 31 <= p + n /\ p < r 31))" { unfold [safe_def] }
   have sw "safe W r n = (\p. W p /\ ~(r 31 <= p + n /\ p < r 31))" { unfold [safe_def] }
   unfold_at zz [sr, sw]
-  obtain "?k. ends (arm f R W) (quiet r h Enil) k (\u t1. (mpc u = r 30 /\ abi (regs u) r) /\ Q (regs u 0) (memory u) /\ (!p. ~(r 31 <= p + n /\ p < r 31) /\ ~M r p ==> memory u p = h p)) (Mach r z c q h) Enil"
-    { have x "?k. ends (arm f R W) (quiet (regs (Mach r z c q h)) (memory (Mach r z c q h)) Enil) k (\u t1. (mpc u = regs (Mach r z c q h) 30 /\ abi (regs u) (regs (Mach r z c q h))) /\ (\v h1 (t1:elog). Q v h1) (regs u 0) (memory u) t1 /\ (!p. ~(regs (Mach r z c q h) 31 <= p + n /\ p < regs (Mach r z c q h) 31) /\ ~M (regs (Mach r z c q h)) p ==> memory u p = memory (Mach r z c q h) p)) (Mach r z c q h) Enil"
-        { apply h2 "R" "W" "Mach r z c q h" "Enil" "\v h1 (t1:elog). Q v h1"; simp [mpc_def, regs_def, memory_def, lift_z_def]; conjs >> assumption }
+  obtain "?k. ends (arm f R W) (quiet r h Enil) k (\u t1. (mpc u = r 30 /\ abi (regs u) r) /\ Q (regs u 0) (memory u) /\ (!p. ~(r 31 <= p + n /\ p < r 31) /\ ~M r p ==> memory u p = h p)) (Mach r z c q h nf vf) Enil"
+    { have x "?k. ends (arm f R W) (quiet (regs (Mach r z c q h nf vf)) (memory (Mach r z c q h nf vf)) Enil) k (\u t1. (mpc u = regs (Mach r z c q h nf vf) 30 /\ abi (regs u) (regs (Mach r z c q h nf vf))) /\ (\v h1 (t1:elog). Q v h1) (regs u 0) (memory u) t1 /\ (!p. ~(regs (Mach r z c q h nf vf) 31 <= p + n /\ p < regs (Mach r z c q h nf vf) 31) /\ ~M (regs (Mach r z c q h nf vf)) p ==> memory u p = memory (Mach r z c q h nf vf) p)) (Mach r z c q h nf vf) Enil"
+        { apply h2 "R" "W" "Mach r z c q h nf vf" "Enil" "\v h1 (t1:elog). Q v h1"; simp [mpc_def, regs_def, memory_def, lift_z_def]; conjs >> assumption }
       simp_at x [regs_def, memory_def]; exists "k"; assumption }
-  obtain "?u j. reaches_in f R W (Mach r z c q h) u j /\ j <= k /\ (mpc u = r 30 /\ abi (regs u) r) /\ Q (regs u 0) (memory u) /\ (!p. ~(r 31 <= p + n /\ p < r 31) /\ ~M r p ==> memory u p = h p)"
-    { have er "!f1 R1 W1. (arm f R W:mach -> elog -> mach -> elog -> bool) = arm f1 R1 W1 ==> ?u j. reaches_in f1 R1 W1 (Mach r z c q h) u j /\ j <= k /\ (mpc u = r 30 /\ abi (regs u) r) /\ Q (regs u 0) (memory u) /\ (!p. ~(r 31 <= p + n /\ p < r 31) /\ ~M r p ==> memory u p = h p)"
-        { use ends_reach "arm f R W" "quiet r h Enil" "\u (t1:elog). (mpc u = r 30 /\ abi (regs u) r) /\ Q (regs u 0) (memory u) /\ (!p. ~(r 31 <= p + n /\ p < r 31) /\ ~M r p ==> memory u p = h p)" "k" "Mach r z c q h" "Enil"; simp_at h8 []; assumption }
+  obtain "?u j. reaches_in f R W (Mach r z c q h nf vf) u j /\ j <= k /\ (mpc u = r 30 /\ abi (regs u) r) /\ Q (regs u 0) (memory u) /\ (!p. ~(r 31 <= p + n /\ p < r 31) /\ ~M r p ==> memory u p = h p)"
+    { have er "!f1 R1 W1. (arm f R W:mach -> elog -> mach -> elog -> bool) = arm f1 R1 W1 ==> ?u j. reaches_in f1 R1 W1 (Mach r z c q h nf vf) u j /\ j <= k /\ (mpc u = r 30 /\ abi (regs u) r) /\ Q (regs u 0) (memory u) /\ (!p. ~(r 31 <= p + n /\ p < r 31) /\ ~M r p ==> memory u p = h p)"
+        { use ends_reach "arm f R W" "quiet r h Enil" "\u (t1:elog). (mpc u = r 30 /\ abi (regs u) r) /\ Q (regs u 0) (memory u) /\ (!p. ~(r 31 <= p + n /\ p < r 31) /\ ~M r p ==> memory u p = h p)" "k" "Mach r z c q h nf vf" "Enil"; simp_at h8 []; assumption }
       apply er; simp }
   use mach_cases "u"
-  have ue "u = Mach x0 x1 x2 x3 x4" { assumption }
-  have ri "reaches_in f R W (Mach r z c q h) u j" { assumption }
+  have ue "u = Mach x0 x1 x2 x3 x4 x5 x6" { assumption }
+  have ri "reaches_in f R W (Mach r z c q h nf vf) u j" { assumption }
   have pc "x3 = r 30" { have a "mpc u = r 30" { assumption }; unfold_at a [ue, mpc_def]; assumption }
-  have rr "reaches f R W (Mach r z c q h) (Mach x0 x1 x2 x3 x4)" { have a "reaches f R W (Mach r z c q h) u" { apply reaches_in_plain "f" "R" "W" "Mach r z c q h" "u" "j"; assumption }; unfold_at a [ue]; assumption }
+  have rr "reaches f R W (Mach r z c q h nf vf) (Mach x0 x1 x2 x3 x4 x5 x6)" { have a "reaches f R W (Mach r z c q h nf vf) u" { apply reaches_in_plain "f" "R" "W" "Mach r z c q h nf vf" "u" "j"; assumption }; unfold_at a [ue]; assumption }
   unfold_at rr [pc]
-  exists "x0" "x1" "x2" "x4"
+  exists "x0" "x1" "x2" "x4" "x5" "x6"
   conjs
   { assumption }
   { have a "Q (regs u 0) (memory u)" { assumption }; unfold_at a [ue, regs_def, memory_def]; assumption }

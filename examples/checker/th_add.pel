@@ -1,0 +1,18 @@
+pub fn th_add(o: &mut [u8], hy: u32, c: u32) -> (r: u32)
+    free r, o
+{
+    if hy == NONE {
+        return 0;
+    }
+    if c == NONE {
+        return 0;
+    }
+    let n = rd(o, 4);
+    if n >= MAXTH {
+        return 0;
+    }
+    let vd1 = wr(o, THB + 2 * (n as usize), hy);
+    let vd2 = wr(o, THB + 2 * (n as usize) + 1, c);
+    let vd3 = wr(o, 4, n + 1);
+    return 1;
+}

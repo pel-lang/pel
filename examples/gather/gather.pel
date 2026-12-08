@@ -4,6 +4,7 @@ pub fn gather(buf: &mut [u8]) -> (r: usize)
         r <= buf.len(),
         r == read.len(),
         forall j in 0..r: buf[j] == read[j],
+    free buf[r..]
     reads at most buf.len() + 1 times, at most buf.len() bytes
 {
     let mut i: usize = 0;

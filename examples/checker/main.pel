@@ -1,0 +1,7 @@
+pub fn main(input: &[u8], out: &mut [u8], heap: &mut [u8]) -> (r: usize)
+    ensures r <= out.len()
+    free r, out, heap
+{
+    let n = drive(input, out, heap);
+    return n;
+}

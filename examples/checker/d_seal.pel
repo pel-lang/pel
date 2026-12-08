@@ -1,0 +1,29 @@
+pub fn d_seal(o: &mut [u8]) -> (r: u32)
+    free r, o
+{
+    let n = rd(o, 9);
+    if n != 2 {
+        return 0;
+    }
+    let k = arg(o, 0);
+    let i = arg(o, 1);
+    if k >= MAXSL {
+        return 0;
+    }
+    let ok = th_ok(o, i);
+    if ok == 0 {
+        return 0;
+    }
+    let prev = rd(o, SLB + 2 * (k as usize));
+    if prev != 0 {
+        return 0;
+    }
+    let hy = th_h(o, i);
+    if hy >= NONE {
+        return 0;
+    }
+    let c = th_c(o, i);
+    let vd1 = wr(o, SLB + 2 * (k as usize), hy + 1);
+    let vd2 = wr(o, SLB + 2 * (k as usize) + 1, c);
+    return 1;
+}

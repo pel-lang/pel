@@ -17,14 +17,14 @@ evaluate served_machine served_made = join keep_machine program_machine [keep_ma
 evaluate served_size served_sized = blen served_machine [served_machine_def];
 
 theorem program_again: !R W h0 p. loaded program_machine h0 (p + 168) /\ aligned p /\ p + 168 + program_size < WORD /\ untouched W p (p + 168 + program_size) ==>
-  !h r z w. (!q. ~W q ==> h q = (h0:num -> num) q) /\ fine r h /\ stack R W r @NEED@ /\
+  !h r z w nf vf. (!q. ~W q ==> h q = (h0:num -> num) q) /\ fine r h /\ stack R W r @NEED@ /\
      r 0 + r 1 < WORD /\ (!i. i < r 1 ==> R (r 0 + i) /\ ~(r 31 <= r 0 + i + @NEED@ /\ r 0 + i < r 31)) /\
      r 2 + r 3 < WORD /\ (!i. i < r 3 ==> R (r 2 + i) /\ W (r 2 + i) /\ ~(r 31 <= r 2 + i + @NEED@ /\ r 2 + i < r 31)) /\
      r 4 + r 5 < WORD /\ (!i. i < r 5 ==> R (r 4 + i) /\ W (r 4 + i) /\ ~(r 31 <= r 4 + i + @NEED@ /\ r 4 + i < r 31)) /\
      (!i j. i < r 3 ==> j < r 1 ==> ~(r 2 + i = r 0 + j)) /\ (!i j. i < r 3 ==> j < r 5 ==> ~(r 2 + i = r 4 + j)) /\
      (!i j. i < r 5 ==> j < r 1 ==> ~(r 4 + i = r 0 + j)) /\ r 1 < 1048576 /\ r 3 = 1048576 /\ r 5 = 1048576 /\
      program_requires (r 1) (view r h 0) (r 3) (view r h 2) (r 5) (view r h 4) ==>
-     ?k z1 w1 g1. runs R W (Mach r z w (p + 168) h) (Mach k z1 w1 (r 30) g1) /\
+     ?k z1 w1 g1 nf1 vf1. runs R W (Mach r z w (p + 168) h nf vf) (Mach k z1 w1 (r 30) g1 nf1 vf1) /\
        (?u u2. (!i. i < r 3 ==> g1 (r 2 + i) = u i) /\ (!i. i < r 5 ==> g1 (r 4 + i) = u2 i) /\ program_ensures (r 1) (view r h 0) (r 3) (view r h 2) (r 5) (view r h 4) u u2 (k 0)) /\ abi k r /\
        (!x. ~(r 31 <= x + @NEED@ /\ x < r 31) /\ ~(r 2 <= x /\ x < r 2 + r 3) /\ ~(r 4 <= x /\ x < r 4 + r 5) ==> g1 x = h x)
 proof
@@ -38,18 +38,18 @@ proof
   have ut "untouched W (p + 168) (p + 168 + program_size)" { unfold [untouched_def]; intro; have nw "~W q" { apply un >> arith }; absurd }
   have rq "program_requires (r 1) (view r h 0) (r 3) (view r h 2) (r 5) (view r h 4)" { assumption }
   unfold_at rq [program_requires_def]
-  obtain "?k z1 w1 g1. runs R W (Mach r z w (p + 168) h) (Mach k z1 w1 (r 30) g1) /\ (?u u2. (sq_len u = r 3 /\ (!i. i < r 3 ==> g1 (r 2 + i) = sq_at u i)) /\ (sq_len u2 = r 5 /\ (!i. i < r 5 ==> g1 (r 4 + i) = sq_at u2 i)) /\ pel_main_ensures (sq_of (r 1) (view r h 0)) (sq_of (r 3) (view r h 2)) (sq_of (r 5) (view r h 4)) u u2 (k 0)) /\ abi k r /\ (!x. ~(r 31 <= x + @NEED@ /\ x < r 31) /\ ~(r 2 <= x /\ x < r 2 + r 3) /\ ~(r 4 <= x /\ x < r 4 + r 5) ==> g1 x = h x)"
+  obtain "?k z1 w1 g1 nf1 vf1. runs R W (Mach r z w (p + 168) h nf vf) (Mach k z1 w1 (r 30) g1 nf1 vf1) /\ (?u u2. (sq_len u = r 3 /\ (!i. i < r 3 ==> g1 (r 2 + i) = sq_at u i)) /\ (sq_len u2 = r 5 /\ (!i. i < r 5 ==> g1 (r 4 + i) = sq_at u2 i)) /\ pel_main_ensures (sq_of (r 1) (view r h 0)) (sq_of (r 3) (view r h 2)) (sq_of (r 5) (view r h 4)) u u2 (k 0)) /\ abi k r /\ (!x. ~(r 31 <= x + @NEED@ /\ x < r 31) /\ ~(r 2 <= x /\ x < r 2 + r 3) /\ ~(r 4 <= x /\ x < r 4 + r 5) ==> g1 x = h x)"
     { apply program_machine_code "R" "W" "h" "p + 168" "r" "z" "w" >> { assumption | arith } }
-  exists "k" "z1" "w1" "g1"; conjs >> { assumption |
+  exists "k" "z1" "w1" "g1" "nf1" "vf1"; conjs >> { assumption |
     { exists "sq_at u" "sq_at u2"; conjs >> { assumption | { unfold [program_ensures_def]; exists "u" "u2"; conjs >> { assumption | { intro; simp [] } } } } } }
 qed
 
-theorem program_serves: !R W h0 p r z c.
+theorem program_serves: !R W h0 p r z c nf vf.
   loaded served_machine h0 p /\ aligned p /\ p + served_size < WORD /\ untouched W p (p + served_size) /\
   fine r h0 /\ stack R W r @NEED@ /\ p + @SOFF@ + 3145728 < WORD /\
   (!i. i < 3145728 ==> R (p + @SOFF@ + i) /\ W (p + @SOFF@ + i) /\ ~(r 31 <= p + @SOFF@ + i + @NEED@ /\ p + @SOFF@ + i < r 31)) /\
   (!i. i < 1048576 ==> h0 (p + @SOFF@ + 2097152 + i) = 0) ==>
-  !s2 t2. treaches R W (Mach r z c p h0) Quiet s2 t2 ==>
+  !s2 t2. treaches R W (Mach r z c p h0 nf vf) Quiet s2 t2 ==>
     kept_state (\a b s k y s2. ?o s0 u u2. (!i. i < 1048576 ==> (s:num -> num) i = s0 i) /\ (!i. i < 1048576 ==> (y:num -> num) i = u i) /\ (!i. i < 1048576 ==> (s2:num -> num) i = u2 i) /\ program_ensures a b 1048576 o 1048576 s0 u u2 k)
       (\s. !i. i < 1048576 ==> (s:num -> num) i = 0) t2
 proof
@@ -97,7 +97,7 @@ proof
         { apply program_next } |
         { intro; apply program_next "a" "b" "o" "s" "u" "u2" "k" >> assumption } |
         { apply program_again "R" "W" "h0" "p" >> { assumption | arith } } } }
-  have k "!s2 t2. treaches R W (Mach r z c p h0) Quiet s2 t2 ==> kept_state (\a b s k y s2. ?o s0 u u2. (!i. i < 1048576 ==> (s:num -> num) i = s0 i) /\ (!i. i < 1048576 ==> (y:num -> num) i = u i) /\ (!i. i < 1048576 ==> (s2:num -> num) i = u2 i) /\ program_ensures a b 1048576 o 1048576 s0 u u2 k) (\s. !i. i < 1048576 ==> (s:num -> num) i = 0) t2"
+  have k "!s2 t2. treaches R W (Mach r z c p h0 nf vf) Quiet s2 t2 ==> kept_state (\a b s k y s2. ?o s0 u u2. (!i. i < 1048576 ==> (s:num -> num) i = s0 i) /\ (!i. i < 1048576 ==> (y:num -> num) i = u i) /\ (!i. i < 1048576 ==> (s2:num -> num) i = u2 i) /\ program_ensures a b 1048576 o 1048576 s0 u u2 k) (\s. !i. i < 1048576 ==> (s:num -> num) i = 0) t2"
     { apply keep_traces "R" "W" "p" "p + served_size" "@SOFF@" "p + @SOFF@" "r 31" "\a b s k y s2. ?o s0 u u2. (!i. i < 1048576 ==> (s:num -> num) i = s0 i) /\ (!i. i < 1048576 ==> (y:num -> num) i = u i) /\ (!i. i < 1048576 ==> (s2:num -> num) i = u2 i) /\ program_ensures a b 1048576 o 1048576 s0 u u2 k" "\s. !i. i < 1048576 ==> (s:num -> num) i = 0" "\s. !a b o. a < 1048576 ==> program_requires a b 1048576 o 1048576 (s:num -> num)" "h0" "r" "z" "c" >> { assumption | { intro; apply zero; assumption } | { intro; apply program_first >> { assumption | { intro; apply zero; assumption } } } | { simp []; intro; apply zero; assumption } | simp } }
   apply k "s2" "t2"; assumption
 qed

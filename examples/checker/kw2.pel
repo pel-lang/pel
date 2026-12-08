@@ -1,0 +1,12 @@
+pub fn kw2(s: &[u8], a: usize) -> (r: u32)
+    requires a + 2 <= s.len()
+    ensures r == kc2(s, a), r <= 28
+{
+    if s[a] == 116 && s[a + 1] == 118 {
+        return 3;
+    }
+    if s[a] == 116 && s[a + 1] == 97 {
+        return 4;
+    }
+    return 0;
+}

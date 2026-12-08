@@ -51,15 +51,15 @@ define spent a B (f:num -> instr) (R:num -> bool) (W:num -> bool) (s:mach) (u:ma
 theorem took_start: !f R W s. took 0 f R W s s
 proof intro; unfold [took_def]; apply reaches_in_rule1 qed
 
-theorem fwd_step_in: !f R W s r z c p h t k k2.
-  took k f R W s (Mach r z c p h) ==> go (f p) R W r z c p h = t ==> k + 1 = k2 ==> took k2 f R W s t
+theorem fwd_step_in: !f R W s r z c p h nf vf t k k2.
+  took k f R W s (Mach r z c p h nf vf) ==> go (f p) R W r z c p h nf vf = t ==> k + 1 = k2 ==> took k2 f R W s t
 proof
   intro; unfold [took_def]
-  have a "took k f R W s (Mach r z c p h)" { assumption }
+  have a "took k f R W s (Mach r z c p h nf vf)" { assumption }
   unfold_at a [took_def]
-  have e "go (f p) R W r z c p h = t" { assumption }
-  have one "reaches_in f R W (Mach r z c p h) t 1" { apply reaches_in_one; simp [step_def, e] }
-  apply reaches_in_sum "f" "R" "W" "s" "Mach r z c p h" "k" "t" "1" >> assumption
+  have e "go (f p) R W r z c p h nf vf = t" { assumption }
+  have one "reaches_in f R W (Mach r z c p h nf vf) t 1" { apply reaches_in_one; simp [step_def, e] }
+  apply reaches_in_sum "f" "R" "W" "s" "Mach r z c p h nf vf" "k" "t" "1" >> assumption
 qed
 
 theorem reach_from_in: !f R W s t a. took a f R W s t ==> !(P:mach -> bool) c B.
@@ -127,17 +127,17 @@ proof
     { assumption } }
 qed
 
-theorem at_reach_in: !f R W s v (G:(num -> num) -> bool -> bool -> num -> (num -> num) -> bool) c B. spent c B f R W s v /\ at v G ==> ?k z1 c1 p1 h1 j. c + j <= B /\ took j f R W s (Mach k z1 c1 p1 h1) /\ G k z1 c1 p1 h1
+theorem at_reach_in: !f R W s v (G:(num -> num) -> bool -> bool -> num -> (num -> num) -> bool) c B. spent c B f R W s v /\ at v G ==> ?k z1 c1 p1 h1 j nf1 vf1. c + j <= B /\ took j f R W s (Mach k z1 c1 p1 h1 nf1 vf1) /\ G k z1 c1 p1 h1
 proof
   intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1
-  have g "!v. spent c B f R W s v /\ at v (G:(num -> num) -> bool -> bool -> num -> (num -> num) -> bool) ==> ?k z1 c1 p1 h1 j. c + j <= B /\ took j f R W s (Mach k z1 c1 p1 h1) /\ G k z1 c1 p1 h1"
-    { apply mach_induct; simp [at_def, spent_def]; intro; exists "x0" "x1" "x2" "x3" "x4" "k"; conjs >> assumption }
+  have g "!v. spent c B f R W s v /\ at v (G:(num -> num) -> bool -> bool -> num -> (num -> num) -> bool) ==> ?k z1 c1 p1 h1 j nf1 vf1. c + j <= B /\ took j f R W s (Mach k z1 c1 p1 h1 nf1 vf1) /\ G k z1 c1 p1 h1"
+    { apply mach_induct; simp [at_def, spent_def]; intro; exists "x0" "x1" "x2" "x3" "x4" "k"; split { assumption } { exists "x5" "x6"; split >> assumption } }
   apply g
 qed
 
-define meets_in (B:(num -> num) -> num) f q n (M:(num -> num) -> num -> bool) Z = !R W r z c h (Q:num -> (num -> num) -> bool).
+define meets_in (B:(num -> num) -> num) f q n (M:(num -> num) -> num -> bool) Z = !R W r z c h (Q:num -> (num -> num) -> bool) nf vf.
   fine r h /\ stack R W r n /\ Z (safe R r n) (safe W r n) r h Q ==>
-  ?k z1 c1 h1 j. j <= B r /\ took j f R W (Mach r z c q h) (Mach k z1 c1 (r 30) h1) /\ Q (k 0) h1 /\
+  ?k z1 c1 h1 j nf1 vf1. j <= B r /\ took j f R W (Mach r z c q h nf vf) (Mach k z1 c1 (r 30) h1 nf1 vf1) /\ Q (k 0) h1 /\
     abi k r /\ (!p. ~(r 31 <= p + n /\ p < r 31) /\ ~M r p ==> h1 p = h p);
 
 theorem meets_in_plain: !B f q n M Z. meets_in B f q n M Z ==> meets f q n M Z
@@ -145,12 +145,12 @@ proof
   intro; unfold [meets_def]; intro
   have m "meets_in B f q n M Z" { assumption }
   unfold_at m [meets_in_def]
-  obtain "?k z1 c1 h1 j. j <= B r /\ took j f R W (Mach r z c q h) (Mach k z1 c1 (r 30) h1) /\ (Q:num -> (num -> num) -> bool) (k 0) h1 /\ abi k r /\ (!p. ~(r 31 <= p + n /\ p < r 31) /\ ~(M:(num -> num) -> num -> bool) r p ==> h1 p = h p)"
+  obtain "?k z1 c1 h1 j nf1 vf1. j <= B r /\ took j f R W (Mach r z c q h nf vf) (Mach k z1 c1 (r 30) h1 nf1 vf1) /\ (Q:num -> (num -> num) -> bool) (k 0) h1 /\ abi k r /\ (!p. ~(r 31 <= p + n /\ p < r 31) /\ ~(M:(num -> num) -> num -> bool) r p ==> h1 p = h p)"
     { apply h5 >> assumption }
-  have t "took j f R W (Mach r z c q h) (Mach k z1 c1 (r 30) h1)" { assumption }
+  have t "took j f R W (Mach r z c q h nf vf) (Mach k z1 c1 (r 30) h1 nf1 vf1)" { assumption }
   unfold_at t [took_def]
-  exists "k" "z1" "c1" "h1"
-  conjs >> { { apply reaches_in_plain "f" "R" "W" "Mach r z c q h" "Mach k z1 c1 (r 30) h1" "j"; assumption } | assumption }
+  exists "k" "z1" "c1" "h1" "nf1" "vf1"
+  conjs >> { { apply reaches_in_plain "f" "R" "W" "Mach r z c q h nf vf" "Mach k z1 c1 (r 30) h1 nf1 vf1" "j"; assumption } | assumption }
 qed
 
 theorem mloop_spent: !f R W (I:mach -> bool) (m:mach -> num) (pot:mach -> num) (P:mach -> bool).
@@ -176,4 +176,4 @@ proof
     { assumption } }
 qed
 
-primrec mpc: (!r z c p h. mpc (Mach r z c p h) = p);
+primrec mpc: (!r z c p h nf vf. mpc (Mach r z c p h nf vf) = p);

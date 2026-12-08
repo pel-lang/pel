@@ -3,17 +3,22 @@ pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
     ensures
         r == 256,
         forall c in 0..256: out[c] == 1 <==> elems(input, input.len()).contains(c),
+        forall c in 0..256: out[c] <= 1,
+        forall j in 256..out.len(): out[j] == old(out)[j],
 {
     let mut c: usize = 0;
     while c < 256
-        invariant forall j in 0..c: out[j] == 0
+        invariant forall j in 0..c: out[j] == 0,
+            forall j in 256..out.len(): out[j] == old(out)[j]
     {
         out[c] = 0;
         c = c + 1;
     }
     let mut i: usize = 0;
     while i < input.len()
-        invariant forall j in 0..256: out[j] == 1 <==> elems(input, i).contains(j)
+        invariant forall j in 0..256: out[j] == 1 <==> elems(input, i).contains(j),
+            forall j in 0..256: out[j] <= 1,
+            forall j in 256..out.len(): out[j] == old(out)[j]
     {
         let b = input[i];
         out[b as usize] = 1;

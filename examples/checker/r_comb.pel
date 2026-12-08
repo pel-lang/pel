@@ -1,0 +1,30 @@
+pub fn r_comb(o: &mut [u8], h: &mut [u8]) -> (r: u32)
+    free r, o, h
+{
+    let ok = two(o);
+    if ok == 0 {
+        return 0;
+    }
+    let i = arg(o, 0);
+    let j = arg(o, 1);
+    let c1 = th_c(o, i);
+    let c2 = th_c(o, j);
+    let f = eq_l(h, c1);
+    if f == NONE {
+        return 0;
+    }
+    let x = eq_l(h, c2);
+    if x == NONE {
+        return 0;
+    }
+    let g = tm_b(h, c1);
+    let y = tm_b(h, c2);
+    let l = mk_app(h, f, x);
+    let rr = mk_app(h, g, y);
+    let e = mk_eq(h, l, rr);
+    let h1 = th_h(o, i);
+    let h2 = th_h(o, j);
+    let u = hy_union(o, h1, h2);
+    let s = th_add(o, u, e);
+    return s;
+}

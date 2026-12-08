@@ -1,0 +1,16 @@
+pub fn tm_new(h: &mut [u8], at: usize) -> (r: u32)
+    free r, h
+{
+    let n = rd(h, 0);
+    if n >= MAXTM {
+        return NONE;
+    }
+    let base = TMB + 4 * (n as usize);
+    let c0 = rd(h, 4);
+    wr(h, base, c0);
+    let a = rd(h, 5);
+    wr(h, base + 1, a);
+    wr(h, 0, n + 1);
+    wr(h, at, n + 1);
+    return n;
+}

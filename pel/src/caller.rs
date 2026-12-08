@@ -567,24 +567,24 @@ proof
     have sk "stack R W @K0@ n" { assumption }
     have ox "!x. x < sp \/ sp + 96 <= x ==> @H0@ x = h x" { assumption }
     have cq "@CQ@" { assumption }
-@SLICES@    obtain "?u. reaches f R W (Mach @K0@ z c (q + 4 + @FC@ + 4) @H0@) u /\ @GOAL0@"
+@SLICES@    obtain "?u. reaches f R W (Mach @K0@ z c (q + 4 + @FC@ + 4) @H0@ nf vf) u /\ @GOAL0@"
       { have pc0 "q + 4 + @FC@ + 4 = q + @BASE@" { arith }
         rewrite [pc0]
 @REST@ }
 @TAIL@qed
 "#;
 
-const QTAIL: &str = r#"    obtain "?k z1 c1 p1 h1. reaches f R W (Mach @K0@ z c (q + 4 + @FC@ + 4) @H0@) (Mach k z1 c1 p1 h1) /\ @GB@"
-      { apply at_reach "f" "R" "W" "Mach @K0@ z c (q + 4 + @FC@ + 4) @H0@" "u" >> assumption }
+const QTAIL: &str = r#"    obtain "?k z1 c1 p1 h1 nf1 vf1. reaches f R W (Mach @K0@ z c (q + 4 + @FC@ + 4) @H0@ nf vf) (Mach k z1 c1 p1 h1 nf1 vf1) /\ @GB@"
+      { apply at_reach "f" "R" "W" "Mach @K0@ z c (q + 4 + @FC@ + 4) @H0@ nf vf" "u" >> assumption }
     have pe "p1 = q + @END@" { assumption }
     have ep3 "q + 4 + @FC@ + 4 + @SIZE@ = p1" { rewrite [pe]; arith }
-    exists "k" "z1" "c1" "h1"; conjs >> { { rewrite [@NAME@_inner_size, ep3]; assumption } | assumption@TALT@ } }
+    exists "k" "z1" "c1" "h1" "nf1" "vf1"; conjs >> { { rewrite [@NAME@_inner_size, ep3]; assumption } | assumption@TALT@ } }
 "#;
 
-const LTAIL: &str = r#"    apply evg_reach_mono "f" "R" "W" "Mach @K0@ z c (q + 4 + @FC@ + 4) @H0@" "lo" "hi" "m0" "evok" "\u1 lg. at u1 @G@" >> { { exists "u"; split >> assumption } | {
+const LTAIL: &str = r#"    apply evg_reach_mono "f" "R" "W" "Mach @K0@ z c (q + 4 + @FC@ + 4) @H0@ nf vf" "lo" "hi" "m0" "evok" "\u1 lg. at u1 @G@" >> { { exists "u"; split >> assumption } | {
       intro_as "u2" "lg"; intro
       use mach_cases "u2"
-      have ue "u2 = Mach x0 x1 x2 x3 x4" { assumption }
+      have ue "u2 = Mach x0 x1 x2 x3 x4 x5 x6" { assumption }
       rewrite [ue, at_def]
       have a1 "at u2 @G@" { assumption }
       unfold_at a1 [ue, at_def]
@@ -1342,7 +1342,7 @@ impl Ctx<'_> {
             let left = "left; ".repeat(path.inside.len());
             return Ok(format!(
                 "at_state {{\n            words [{a}]\n            \
-                 obtain \"?w. reaches f R W (Mach $R $Z $C $P $H) w /\\ at w {fin}\" {{ apply lt{l}\n            {arrive} }}\n            \
+                 obtain \"?w. reaches f R W (Mach $R $Z $C $P $H $N $V) w /\\ at w {fin}\" {{ apply lt{l}\n            {arrive} }}\n            \
                  have gw{c} \"at w {fin}\" {{ assumption }}\n            \
                  exists \"w\"; split {{ assumption }} {{ {{ {left}assumption }} | {{ {left}simp_at gw{c} []; assumption }} }} }}",
                 a = self.adefs,
@@ -1473,7 +1473,7 @@ impl Ctx<'_> {
         let theorem = format!(
             "have {name} \"!t. at t {inv} ==> ?u. reaches f R W t u /\\ (($G) u)\"\n            \
              {{ apply mloop \"f\" \"R\" \"W\" \"\\u. at u {inv}\" \"\\u. {mu}\" \"$G\"\n          \
-             apply at_all\n          intro_as \"k{n}\" \"zz{n}\" \"cc{n}\" \"pp{n}\" \"h{n}\"\n          intro_role inv{n}x\n          \
+             apply at_all\n          intro_as \"k{n}\" \"zz{n}\" \"cc{n}\" \"pp{n}\" \"h{n}\" \"nf{n}\" \"vf{n}\"\n          intro_role inv{n}x\n          \
              rewrite [inv{n}x_0]\n          repeat {{ unfold [regs_def] }}\n          repeat {{ unfold [mheap_def] }}\n          forget_since mk0\n{names}{body} }}\n"
         );
         if mode == 1 {
@@ -1681,7 +1681,7 @@ impl Ctx<'_> {
                  have lo{n} \"!s9 {lz}. at s9 {inv_z} ==> ?u. reaches f R W s9 u /\\ evg lo hi m0 R W evok {pp} u (elog_of {lz})\"\n            \
                  {{ apply evloop \"lo\" \"hi\" \"m0\" \"f\" \"R\" \"W\" \"\\s9 {lz}. at s9 {inv_z}\" \"\\u. {mu}\" \"{pp}\" >> {{ assumption | assumption | {{\n          \
                  apply at_all3 \"\\s9 {lz}. ?u. reaches f R W s9 u /\\ evg lo hi m0 R W evok {st} u (elog_of {lz})\" \"\\{lz}. {inv_z}\"\n          \
-                 intro_as \"lt{n}\" \"k{n}\" \"zz{n}\" \"cc{n}\" \"pp{n}\" \"h{n}\"\n          intro_role iv{n}\n          \
+                 intro_as \"lt{n}\" \"k{n}\" \"zz{n}\" \"cc{n}\" \"pp{n}\" \"h{n}\" \"nf{n}\" \"vf{n}\"\n          intro_role iv{n}\n          \
                  rewrite [iv{n}_0]\n          repeat {{ unfold [regs_def] }}\n          repeat {{ unfold [mheap_def] }}\n          \
                  choose iv{n}_1 \"ev{l}\"\n          split_role iv{n}_1_at gv{n}\n          have lv{n} \"eapp ev{l} (elog_of {log0}) = elog_of lt{n}\" {{ assumption }}\n{names}{body} }} }} }}\n\
                  {holds}            apply lo{n}; unfold [at_def]\n            \
@@ -1696,7 +1696,7 @@ impl Ctx<'_> {
             "at_state {{\n            words [{a}]\n            {freeze}\
              have lo{n} \"!t. at t {inv} ==> ?u. reaches f R W t u /\\ ({goal})\"\n            \
              {{ apply mloop \"f\" \"R\" \"W\" \"\\u. at u {inv}\" \"\\u. {mu}\" \"\\u. {goal}\"\n          \
-             apply at_all\n          intro_as \"k{n}\" \"zz{n}\" \"cc{n}\" \"pp{n}\" \"h{n}\"\n          intro_role iv{n}\n          \
+             apply at_all\n          intro_as \"k{n}\" \"zz{n}\" \"cc{n}\" \"pp{n}\" \"h{n}\" \"nf{n}\" \"vf{n}\"\n          intro_role iv{n}\n          \
              rewrite [iv{n}_0]\n          repeat {{ unfold [regs_def] }}\n          repeat {{ unfold [mheap_def] }}\n{names}{body} }}\n\
              {holds}            apply lo{n} | {{ simp_hyp lo{n} []; apply lo{n}; unfold [at_def]; conjs >> {{ assumption | {logic} | simp }} }}; unfold [at_def]\n            \
              conjs >> {{ assumption | {logic} | simp }} }}",
@@ -3724,6 +3724,7 @@ pub fn proof(face: &[Item], theirs: &[Vec<Item>], items: &[Item], known: &[Item]
     let (at_heads, at_points) = (crate::lower::take_heads(), crate::lower::take_points());
     let link = std::env::var("PEL_LINK").ok().and_then(|_| crate::oblige::link(&f.name));
     let arrays = crate::lower::take_array();
+    crate::separgs::set_arrays(&arrays);
     let loose = crate::lower::loose();
     let spot = |at: usize| at.to_string();
     let area = crate::lower::area(&arrays);
@@ -3738,6 +3739,7 @@ pub fn proof(face: &[Item], theirs: &[Vec<Item>], items: &[Item], known: &[Item]
             wide.push(*b);
         }
     }
+    crate::sepsub::set_arrays(arrays.iter().zip(&arr).map(|(a, b)| (a.0, b.3, crate::lower::bytes(a.1, a.3))).collect());
     let (main, marks) = crate::direct::marks(&name, "prog", &text, printed)?;
     let printed = main.as_str();
     let loops = take_loops();
@@ -3852,6 +3854,7 @@ pub fn proof(face: &[Item], theirs: &[Vec<Item>], items: &[Item], known: &[Item]
         kr.push(total);
     }
     let ghosts: Vec<String> = (0..body.heads.len()).map(|l| ghosts.get(l).cloned().unwrap_or_else(|| "T".into())).collect();
+    crate::sepgen::sepev::loops(&ghosts, &kr);
     if let Some(l) = (0..body.heads.len()).find(|l| !evloop[*l] && ghosts[*l] != "T" && ghosts[*l] != "") {
         return Err(format!("{}: the loop at line {} names read in its invariant but calls no function that reads", f.name, marks.1.get(l).copied().unwrap_or(0)));
     }

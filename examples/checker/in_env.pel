@@ -1,0 +1,46 @@
+pub fn in_env(o: &[u8], h: &mut [u8], n: u32) -> (r: u32)
+    free r, h
+{
+    if n > MAXARG {
+        return 0;
+    }
+    let vd1 = wr(h, 3, 0);
+    let mut k: u32 = 1;
+    while k + 1 < n
+        invariant n <= MAXARG
+        decreases n - k
+    {
+        let ix = arg(o, k);
+        let it = arg(o, k + 1);
+        let x = mid(o, ix);
+        let t = mid(o, it);
+        if x == NONE {
+            return 0;
+        }
+        if t == NONE {
+            return 0;
+        }
+        let kx = tm_kind(h, x);
+        if kx != 1 {
+            return 0;
+        }
+        let lo = tm_loose(h, t);
+        if lo != 0 {
+            return 0;
+        }
+        let tx = tm_ty(h, x);
+        let tt = tm_ty(h, t);
+        if tx != tt {
+            return 0;
+        }
+        let f = env_find(h, x);
+        if f == NONE {
+            let s = env_add(h, x, t);
+            if s == 0 {
+                return 0;
+            }
+        }
+        k = k + 2;
+    }
+    return 1;
+}

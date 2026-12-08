@@ -1,5 +1,5 @@
-theorem reach_go: !f R W r z c p h (P:mach -> bool).
-  (?u. reaches f R W (go (f p) R W r z c p h) u /\ P u) ==> ?u. reaches f R W (Mach r z c p h) u /\ P u
+theorem reach_go: !f R W r z c p h (P:mach -> bool) nf vf.
+  (?u. reaches f R W (go (f p) R W r z c p h nf vf) u /\ P u) ==> ?u. reaches f R W (Mach r z c p h nf vf) u /\ P u
 proof
   intro
   exists "u"
@@ -57,7 +57,7 @@ theorem upd_low: !(k:num -> num) (r:num -> num) d v. d < 16 ==> (!y. 16 <= y ==>
 proof intro; have ne "~(y = d)" { intro; arith }; simp [update_same]; apply h2; assumption qed
 
 theorem at_all: !(P:mach -> bool) (F:(num -> num) -> bool -> bool -> num -> (num -> num) -> bool).
-  (!k z c p h. F k z c p h ==> P (Mach k z c p h)) ==> !t. at t F ==> P t
+  (!k z c p h nf vf. F k z c p h ==> P (Mach k z c p h nf vf)) ==> !t. at t F ==> P t
 proof intro1; intro1; intro1; apply mach_induct; simp [at_def]; assumption qed
 
 
@@ -210,14 +210,14 @@ qed
 theorem func_frame: !f q n m body E v Z a.
   m = n + 96 + a /\ MOD a 16 = 0 /\ (!p. tame (f p)) /\ installed (afunc body v a) f q /\ q + size (afunc body v a) < WORD /\
   (!U V r h Q. fine r h /\ Z U V r h Q ==> !q. owned E (lens r) r q ==> V q) /\
-  (!R W r z c h (Q:num -> (num -> num) -> bool) sp. fine r h /\ stack R W r m /\ Z (safe R r m) (safe W r m) r h Q /\ r 31 = sp + 96 + a /\ (!x. sp + 96 <= x /\ x < sp + 96 + a ==> R x /\ W x) /\ fine (UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v a))) (pushed frame_regs 0 (UPDATE r 31 sp) h) /\ stack R W (UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v a))) n /\ (!x. x < sp \/ sp + 96 <= x ==> (pushed frame_regs 0 (UPDATE r 31 sp) h) x = h x) /\ installed body f (q + 4 + 48 + 4) /\ q + 4 + 48 + 4 + size body < WORD ==>
-    ?k z1 w1 h1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v a))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 (UPDATE r 31 sp) h))
-        (Mach k z1 w1 (q + 4 + 48 + 4 + size body) h1) /\ Q (k v) h1 /\
+  (!R W r z c h (Q:num -> (num -> num) -> bool) sp nf vf. fine r h /\ stack R W r m /\ Z (safe R r m) (safe W r m) r h Q /\ r 31 = sp + 96 + a /\ (!x. sp + 96 <= x /\ x < sp + 96 + a ==> R x /\ W x) /\ fine (UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v a))) (pushed frame_regs 0 (UPDATE r 31 sp) h) /\ stack R W (UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v a))) n /\ (!x. x < sp \/ sp + 96 <= x ==> (pushed frame_regs 0 (UPDATE r 31 sp) h) x = h x) /\ installed body f (q + 4 + 48 + 4) /\ q + 4 + 48 + 4 + size body < WORD ==>
+    ?k z1 w1 h1 nf1 vf1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v a))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 (UPDATE r 31 sp) h) nf vf)
+        (Mach k z1 w1 (q + 4 + 48 + 4 + size body) h1 nf1 vf1) /\ Q (k v) h1 /\
       (!y. outer y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v a)) y) /\
       (!q. ~(sp <= q + n /\ q < sp) /\ ~owned E (lens r) r q /\ ~(sp + 96 <= q /\ q < sp + 96 + a) ==> h1 q = pushed frame_regs 0 (UPDATE r 31 sp) h q)) ==>
   meets f q m (\r. owned E (lens r) r) Z
 proof
-  intro; unfold [meets_def]; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1
+  intro; unfold [meets_def]; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1
   have own0 "!U V r h Q. fine r h /\ (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) U V r h Q ==> !q. owned E (lens r) r q ==> V q" { assumption }
   have zz "(Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) (safe R r m) (safe W r m) r h Q" { assumption }
   have fn "fine r h" { assumption }
@@ -256,7 +256,7 @@ proof
   have cl "clen frame_regs = 48" { simp [frame_lens] }
   have sl "slen frame_regs = 96" { simp [frame_lens] }
   have n31 "~has frame_regs 31" { simp [frame_lens] }
-  have s1 "reaches f R W (Mach u z c (q + 4) h) (Mach u z c (q + 4 + clen frame_regs) (pushed frame_regs 0 u h)) /\ installed (Cons (Adr 29 (64 + size body)) (app body (Cons (Mov 0 v) (lcode frame_regs 0 (Cons (Addsp (96 + a)) (Cons Ret Nil)))))) f (q + 4 + clen frame_regs)"
+  have s1 "reaches f R W (Mach u z c (q + 4) h nf vf) (Mach u z c (q + 4 + clen frame_regs) (pushed frame_regs 0 u h) nf vf) /\ installed (Cons (Adr 29 (64 + size body)) (app body (Cons (Mov 0 v) (lcode frame_regs 0 (Cons (Addsp (96 + a)) (Cons Ret Nil)))))) f (q + 4 + clen frame_regs)"
     { apply spill_run
       { assumption }
       { rewrite [cl]; arith }
@@ -273,9 +273,9 @@ proof
   have c3 "installed (lcode frame_regs 0 (Cons (Addsp (96 + a)) (Cons Ret Nil))) f (q + 4 + 48 + 4 + size body + 4)" { assumption }
   have w2 "WADD (q + 4 + 48) 4 = q + 4 + 48 + 4" { apply wadd_small { simp } { arith } }
   have w3 "WADD (q + 4 + 48) (64 + size body) = q + size (afunc body v a)" { apply wadd_small { arith } { assumption } }
-  have enter "reaches f R W (Mach r z c q h) (Mach (UPDATE u 29 (q + size (afunc body v a))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 u h))"
+  have enter "reaches f R W (Mach r z c q h nf vf) (Mach (UPDATE u 29 (q + size (afunc body v a))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 u h) nf vf)"
     { apply reaches_rule2; rewrite [step_def, i1, go_def, w1, sub, back]
-      apply reaches_trans "f" "R" "W" "Mach u z c (q + 4) h" "Mach u z c (q + 4 + 48) (pushed frame_regs 0 u h)" { assumption }
+      apply reaches_trans "f" "R" "W" "Mach u z c (q + 4) h nf vf" "Mach u z c (q + 4 + 48) (pushed frame_regs 0 u h) nf vf" { assumption }
       apply reaches_rule2; rewrite [step_def, i2, go_def, w2, w3]
       apply reaches_rule1 }
   have r31 "UPDATE u 29 (q + size (afunc body v a)) 31 = sp"
@@ -293,7 +293,7 @@ proof
       apply pushed_outside; rewrite [u31, sl]
       cases side { left; arith } { right; arith } }
   have fk "fine (UPDATE u 29 (q + size (afunc body v a))) (pushed frame_regs 0 u h)"
-    { apply reach_fine "f" "R" "W" "r" "z" "c" "q" "h" "UPDATE u 29 (q + size (afunc body v a))" "z" "c" "q + 4 + 48 + 4" "pushed frame_regs 0 u h" >> assumption }
+    { apply reach_fine "f" "R" "W" "r" "z" "c" "q" "h" "UPDATE u 29 (q + size (afunc body v a))" "z" "c" "q + 4 + 48 + 4" "pushed frame_regs 0 u h" "nf" "vf" "nf" "vf" >> assumption }
   have sk "stack R W (UPDATE u 29 (q + size (afunc body v a))) n"
     { unfold [stack_def, r31]; conjs
       { assumption }
@@ -311,11 +311,11 @@ proof
       have x1 "r 31 <= x + m" { arith }
       have x2 "x < r 31" { arith }
       use area "x"; split >> assumption }
-  have ob "!R W r z c h (Q:num -> (num -> num) -> bool) sp. fine r h /\ stack R W r m /\ (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) (safe R r m) (safe W r m) r h Q /\ r 31 = sp + 96 + a /\ (!x. sp + 96 <= x /\ x < sp + 96 + a ==> R x /\ W x) /\ fine (UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v a))) (pushed frame_regs 0 (UPDATE r 31 sp) h) /\ stack R W (UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v a))) n /\ (!x. x < sp \/ sp + 96 <= x ==> (pushed frame_regs 0 (UPDATE r 31 sp) h) x = h x) /\ installed body f (q + 4 + 48 + 4) /\ q + 4 + 48 + 4 + size body < WORD ==> ?k z1 w1 h1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v a))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 (UPDATE r 31 sp) h)) (Mach k z1 w1 (q + 4 + 48 + 4 + size body) h1) /\ Q (k v) h1 /\ (!y. outer y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v a)) y) /\ (!q. ~(sp <= q + n /\ q < sp) /\ ~owned E (lens r) r q /\ ~(sp + 96 <= q /\ q < sp + 96 + a) ==> h1 q = pushed frame_regs 0 (UPDATE r 31 sp) h q)" { assumption }
-  obtain "?k z1 w1 h1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v a))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 (UPDATE r 31 sp) h)) (Mach k z1 w1 (q + 4 + 48 + 4 + size body) h1) /\ Q (k v) h1 /\ (!y. outer y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v a)) y) /\ (!q. ~(sp <= q + n /\ q < sp) /\ ~owned E (lens r) r q /\ ~(sp + 96 <= q /\ q < sp + 96 + a) ==> h1 q = pushed frame_regs 0 (UPDATE r 31 sp) h q)"
+  have ob "!R W r z c h (Q:num -> (num -> num) -> bool) sp nf vf. fine r h /\ stack R W r m /\ (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) (safe R r m) (safe W r m) r h Q /\ r 31 = sp + 96 + a /\ (!x. sp + 96 <= x /\ x < sp + 96 + a ==> R x /\ W x) /\ fine (UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v a))) (pushed frame_regs 0 (UPDATE r 31 sp) h) /\ stack R W (UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v a))) n /\ (!x. x < sp \/ sp + 96 <= x ==> (pushed frame_regs 0 (UPDATE r 31 sp) h) x = h x) /\ installed body f (q + 4 + 48 + 4) /\ q + 4 + 48 + 4 + size body < WORD ==> ?k z1 w1 h1 nf1 vf1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v a))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 (UPDATE r 31 sp) h) nf vf) (Mach k z1 w1 (q + 4 + 48 + 4 + size body) h1 nf1 vf1) /\ Q (k v) h1 /\ (!y. outer y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v a)) y) /\ (!q. ~(sp <= q + n /\ q < sp) /\ ~owned E (lens r) r q /\ ~(sp + 96 <= q /\ q < sp + 96 + a) ==> h1 q = pushed frame_regs 0 (UPDATE r 31 sp) h q)" { assumption }
+  obtain "?k z1 w1 h1 nf1 vf1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v a))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 (UPDATE r 31 sp) h) nf vf) (Mach k z1 w1 (q + 4 + 48 + 4 + size body) h1 nf1 vf1) /\ Q (k v) h1 /\ (!y. outer y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v a)) y) /\ (!q. ~(sp <= q + n /\ q < sp) /\ ~owned E (lens r) r q /\ ~(sp + 96 <= q /\ q < sp + 96 + a) ==> h1 q = pushed frame_regs 0 (UPDATE r 31 sp) h q)"
     { apply h7 "R" "W" "r" "z" "c" "h" "Q" "sp" >> assumption }
   have qq "Q (k v) h1" { assumption }
-  have rb "reaches f R W (Mach (UPDATE u 29 (q + size (afunc body v a))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 u h)) (Mach k z1 w1 (q + 4 + 48 + 4 + size body) h1)" { rewrite [ud]; assumption }
+  have rb "reaches f R W (Mach (UPDATE u 29 (q + size (afunc body v a))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 u h) nf vf) (Mach k z1 w1 (q + 4 + 48 + 4 + size body) h1 nf1 vf1)" { rewrite [ud]; assumption }
   have ko "!y. outer y ==> k y = UPDATE u 29 (q + size (afunc body v a)) y" { rewrite [ud]; assumption }
   have mem "!q. ~(sp <= q + n /\ q < sp) /\ ~owned E (lens r) r q /\ ~(sp + 96 <= q /\ q < sp + 96 + a) ==> h1 q = pushed frame_regs 0 u h q" { rewrite [ud]; assumption }
   have k31 "k 31 = sp"
@@ -333,7 +333,7 @@ proof
     { have e "UPDATE k 0 (k v) 31 = k 31" { apply update_same; simp }
       rewrite [e, k31] }
   have w4 "WADD (q + 4 + 48 + 4 + size body) 4 = q + 4 + 48 + 4 + size body + 4" { apply wadd_small { simp } { arith } }
-  have s3 "reaches f R W (Mach (UPDATE k 0 (k v)) z1 w1 (q + 4 + 48 + 4 + size body + 4) h1) (Mach (popped frame_regs 0 (UPDATE k 0 (k v)) h1) z1 w1 (q + 4 + 48 + 4 + size body + 4 + clen frame_regs) h1) /\ installed (Cons (Addsp (96 + a)) (Cons Ret Nil)) f (q + 4 + 48 + 4 + size body + 4 + clen frame_regs)"
+  have s3 "reaches f R W (Mach (UPDATE k 0 (k v)) z1 w1 (q + 4 + 48 + 4 + size body + 4) h1 nf1 vf1) (Mach (popped frame_regs 0 (UPDATE k 0 (k v)) h1) z1 w1 (q + 4 + 48 + 4 + size body + 4 + clen frame_regs) h1 nf1 vf1) /\ installed (Cons (Addsp (96 + a)) (Cons Ret Nil)) f (q + 4 + 48 + 4 + size body + 4 + clen frame_regs)"
     { apply reload_run
       { assumption }
       { rewrite [cl]; arith }
@@ -360,11 +360,11 @@ proof
   have f30 "UPDATE (popped frame_regs 0 (UPDATE k 0 (k v)) h1) 31 (r 31) 30 = r 30"
     { have e "UPDATE (popped frame_regs 0 (UPDATE k 0 (k v)) h1) 31 (r 31) 30 = popped frame_regs 0 (UPDATE k 0 (k v)) h1 30" { apply update_same; simp }
       rewrite [e, p30] }
-  exists "UPDATE (popped frame_regs 0 (UPDATE k 0 (k v)) h1) 31 (r 31)" "z1" "w1" "h1"; conjs
-  { apply reaches_trans "f" "R" "W" "Mach r z c q h" "Mach (UPDATE u 29 (q + size (afunc body v a))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 u h)" { assumption }
-    apply reaches_trans "f" "R" "W" "Mach (UPDATE u 29 (q + size (afunc body v a))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 u h)" "Mach k z1 w1 (q + 4 + 48 + 4 + size body) h1" { assumption }
+  exists "UPDATE (popped frame_regs 0 (UPDATE k 0 (k v)) h1) 31 (r 31)" "z1" "w1" "h1" "nf1" "vf1"; conjs
+  { apply reaches_trans "f" "R" "W" "Mach r z c q h nf vf" "Mach (UPDATE u 29 (q + size (afunc body v a))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 u h) nf vf" { assumption }
+    apply reaches_trans "f" "R" "W" "Mach (UPDATE u 29 (q + size (afunc body v a))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 u h) nf vf" "Mach k z1 w1 (q + 4 + 48 + 4 + size body) h1 nf1 vf1" { assumption }
     apply reaches_rule2; rewrite [step_def, i3, go_def, w4]
-    apply reaches_trans "f" "R" "W" "Mach (UPDATE k 0 (k v)) z1 w1 (q + 4 + 48 + 4 + size body + 4) h1" "Mach (popped frame_regs 0 (UPDATE k 0 (k v)) h1) z1 w1 (q + 4 + 48 + 4 + size body + 4 + 48) h1" { assumption }
+    apply reaches_trans "f" "R" "W" "Mach (UPDATE k 0 (k v)) z1 w1 (q + 4 + 48 + 4 + size body + 4) h1 nf1 vf1" "Mach (popped frame_regs 0 (UPDATE k 0 (k v)) h1) z1 w1 (q + 4 + 48 + 4 + size body + 4 + 48) h1 nf1 vf1" { assumption }
     apply reaches_rule2; rewrite [step_def, i4, go_def, w5, p31, w6]
     apply reaches_rule2; rewrite [step_def, i5, go_def, f30]
     apply reaches_rule1 }
@@ -387,7 +387,7 @@ proof
           { intro; have e "y = 29" { assumption }
             have hh "has frame_regs y" { apply frame_has >> arith }
             absurd }
-        have nz "~(y = 0)" { intro; cases range >> arith }
+        have nf "~(y = 0)" { intro; cases range >> arith }
         note e2 update_same "k" "0" "k v" "y"
         note e4 ro "y"
         have oo "outer y"
@@ -436,15 +436,15 @@ qed
 theorem func_direct: !f q n m body E v Z.
   m = n + 96 /\ (!p. tame (f p)) /\ installed (dfunc body v) f q /\ q + size (dfunc body v) < WORD /\
   (!U V r h Q. fine r h /\ Z U V r h Q ==> !q. owned E (lens r) r q ==> V q) /\
-  (!R W r z c h (Q:num -> (num -> num) -> bool) sp. fine r h /\ stack R W r m /\ Z (safe R r m) (safe W r m) r h Q /\ r 31 = sp + 96 /\ fine (UPDATE (UPDATE r 31 sp) 29 (q + size (dfunc body v))) (pushed frame_regs 0 (UPDATE r 31 sp) h) /\ stack R W (UPDATE (UPDATE r 31 sp) 29 (q + size (dfunc body v))) n /\ (!x. x < sp \/ sp + 96 <= x ==> (pushed frame_regs 0 (UPDATE r 31 sp) h) x = h x) /\ installed body f (q + 4 + 48 + 4) /\ q + 4 + 48 + 4 + size body < WORD ==>
-    ?k z1 w1 h1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (dfunc body v))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 (UPDATE r 31 sp) h))
-        (Mach k z1 w1 (q + 4 + 48 + 4 + size body) h1) /\ Q (k v) h1 /\
+  (!R W r z c h (Q:num -> (num -> num) -> bool) sp nf vf. fine r h /\ stack R W r m /\ Z (safe R r m) (safe W r m) r h Q /\ r 31 = sp + 96 /\ fine (UPDATE (UPDATE r 31 sp) 29 (q + size (dfunc body v))) (pushed frame_regs 0 (UPDATE r 31 sp) h) /\ stack R W (UPDATE (UPDATE r 31 sp) 29 (q + size (dfunc body v))) n /\ (!x. x < sp \/ sp + 96 <= x ==> (pushed frame_regs 0 (UPDATE r 31 sp) h) x = h x) /\ installed body f (q + 4 + 48 + 4) /\ q + 4 + 48 + 4 + size body < WORD ==>
+    ?k z1 w1 h1 nf1 vf1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (dfunc body v))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 (UPDATE r 31 sp) h) nf vf)
+        (Mach k z1 w1 (q + 4 + 48 + 4 + size body) h1 nf1 vf1) /\ Q (k v) h1 /\
       (!y. outer y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (dfunc body v)) y) /\
       (!q. ~(sp <= q + n /\ q < sp) /\ ~owned E (lens r) r q ==> h1 q = pushed frame_regs 0 (UPDATE r 31 sp) h q)) ==>
   meets f q m (\r. owned E (lens r) r) Z
 proof
   intro
-  have ob "!R W r z c h (Q:num -> (num -> num) -> bool) sp. fine r h /\ stack R W r m /\ (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) (safe R r m) (safe W r m) r h Q /\ r 31 = sp + 96 /\ fine (UPDATE (UPDATE r 31 sp) 29 (q + size (dfunc body v))) (pushed frame_regs 0 (UPDATE r 31 sp) h) /\ stack R W (UPDATE (UPDATE r 31 sp) 29 (q + size (dfunc body v))) n /\ (!x. x < sp \/ sp + 96 <= x ==> (pushed frame_regs 0 (UPDATE r 31 sp) h) x = h x) /\ installed body f (q + 4 + 48 + 4) /\ q + 4 + 48 + 4 + size body < WORD ==> ?k z1 w1 h1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (dfunc body v))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 (UPDATE r 31 sp) h)) (Mach k z1 w1 (q + 4 + 48 + 4 + size body) h1) /\ Q (k v) h1 /\ (!y. outer y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (dfunc body v)) y) /\ (!q. ~(sp <= q + n /\ q < sp) /\ ~owned E (lens r) r q ==> h1 q = pushed frame_regs 0 (UPDATE r 31 sp) h q)" { assumption }
+  have ob "!R W r z c h (Q:num -> (num -> num) -> bool) sp nf vf. fine r h /\ stack R W r m /\ (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) (safe R r m) (safe W r m) r h Q /\ r 31 = sp + 96 /\ fine (UPDATE (UPDATE r 31 sp) 29 (q + size (dfunc body v))) (pushed frame_regs 0 (UPDATE r 31 sp) h) /\ stack R W (UPDATE (UPDATE r 31 sp) 29 (q + size (dfunc body v))) n /\ (!x. x < sp \/ sp + 96 <= x ==> (pushed frame_regs 0 (UPDATE r 31 sp) h) x = h x) /\ installed body f (q + 4 + 48 + 4) /\ q + 4 + 48 + 4 + size body < WORD ==> ?k z1 w1 h1 nf1 vf1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (dfunc body v))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 (UPDATE r 31 sp) h) nf vf) (Mach k z1 w1 (q + 4 + 48 + 4 + size body) h1 nf1 vf1) /\ Q (k v) h1 /\ (!y. outer y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (dfunc body v)) y) /\ (!q. ~(sp <= q + n /\ q < sp) /\ ~owned E (lens r) r q ==> h1 q = pushed frame_regs 0 (UPDATE r 31 sp) h q)" { assumption }
   have ins "installed (dfunc body v) f q" { assumption }
   have sz "q + size (dfunc body v) < WORD" { assumption }
   unfold_at ob [dfunc_same]; unfold_at ins [dfunc_same]; unfold_at sz [dfunc_same]
@@ -457,9 +457,9 @@ proof
   { assumption }
   { intro
     have s0 "r 31 = sp + 96" { arith }
-    obtain "?k z1 w1 h1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v 0))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 (UPDATE r 31 sp) h)) (Mach k z1 w1 (q + 4 + 48 + 4 + size body) h1) /\ Q (k v) h1 /\ (!y. outer y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v 0)) y) /\ (!q. ~(sp <= q + n /\ q < sp) /\ ~owned E (lens r) r q ==> h1 q = pushed frame_regs 0 (UPDATE r 31 sp) h q)"
+    obtain "?k z1 w1 h1 nf1 vf1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v 0))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 (UPDATE r 31 sp) h) nf vf) (Mach k z1 w1 (q + 4 + 48 + 4 + size body) h1 nf1 vf1) /\ Q (k v) h1 /\ (!y. outer y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v 0)) y) /\ (!q. ~(sp <= q + n /\ q < sp) /\ ~owned E (lens r) r q ==> h1 q = pushed frame_regs 0 (UPDATE r 31 sp) h q)"
       { apply h7 "R" "W" "r" "z" "c" "h" "Q" "sp" >> assumption }
-    exists "k" "z1" "w1" "h1"; conjs
+    exists "k" "z1" "w1" "h1" "nf1" "vf1"; conjs
     { assumption }
     { assumption }
     { assumption }
@@ -467,29 +467,29 @@ proof
       apply mm >> assumption } }
 qed
 
-theorem call_through: !f R W n M Z A d r z c p h (Q:(num -> num) -> num -> (num -> num) -> bool) (P:mach -> bool).
+theorem call_through: !f R W n M Z A d r z c p h (Q:(num -> num) -> num -> (num -> num) -> bool) (P:mach -> bool) nf vf.
   installed (call_code A d) f p /\ p + 124 < WORD /\ d < 10 /\
   (!p. tame (f p)) /\ fine r h /\ stack R W r n /\ meets f (r 29) n M Z /\
   (!j. j < 8 ==> A j < 10) /\
   (!g. (!j. j < 8 ==> g j = r (A j)) ==> Z (safe R r n) (safe W r n) g h (Q g)) /\
-  (!k z1 c1 h1 g. Q g (k d) h1 /\ (!y. y < 10 /\ ~(y = d) ==> k y = r y) /\ (!j. j < 8 ==> g j = r (A j)) /\ moves_on n (M g) r h k h1 /\ fine k h1 /\ stack R W k n /\ k 29 = r 29 /\ k 31 = r 31 ==>
-     ?u. reaches f R W (Mach k z1 c1 (p + 124) h1) u /\ P u) ==>
-  ?u. reaches f R W (Mach r z c p h) u /\ P u
+  (!k z1 c1 h1 g nf1 vf1. Q g (k d) h1 /\ (!y. y < 10 /\ ~(y = d) ==> k y = r y) /\ (!j. j < 8 ==> g j = r (A j)) /\ moves_on n (M g) r h k h1 /\ fine k h1 /\ stack R W k n /\ k 29 = r 29 /\ k 31 = r 31 ==>
+     ?u. reaches f R W (Mach k z1 c1 (p + 124) h1 nf1 vf1) u /\ P u) ==>
+  ?u. reaches f R W (Mach r z c p h nf vf) u /\ P u
 proof
   intro
-  have nx "!k z1 c1 h1 g. Q g (k d) h1 /\ (!y. y < 10 /\ ~(y = d) ==> k y = r y) /\ (!j. j < 8 ==> g j = r (A j)) /\ moves_on n (M g) r h k h1 /\ fine k h1 /\ stack R W k n /\ k 29 = r 29 /\ k 31 = r 31 ==> ?u. reaches f R W (Mach k z1 c1 (p + 124) h1) u /\ (P:mach -> bool) u" { assumption }
-  obtain "?k z1 c1 h1 g. reaches f R W (Mach r z c p h) (Mach k z1 c1 (p + 124) h1) /\ Q g (k d) h1 /\ (!y. y < 10 /\ ~(y = d) ==> k y = r y) /\ (!j. j < 8 ==> g j = r (A j)) /\ moves_on n (M g) r h k h1"
-    { apply call_run "f" "R" "W" "n" "M" "Z" "A" "d" "r" "z" "c" "p" "h" "Q" >> assumption }
+  have nx "!k z1 c1 h1 g nf1 vf1. Q g (k d) h1 /\ (!y. y < 10 /\ ~(y = d) ==> k y = r y) /\ (!j. j < 8 ==> g j = r (A j)) /\ moves_on n (M g) r h k h1 /\ fine k h1 /\ stack R W k n /\ k 29 = r 29 /\ k 31 = r 31 ==> ?u. reaches f R W (Mach k z1 c1 (p + 124) h1 nf1 vf1) u /\ (P:mach -> bool) u" { assumption }
+  obtain "?k z1 c1 h1 g nf1 vf1. reaches f R W (Mach r z c p h nf vf) (Mach k z1 c1 (p + 124) h1 nf1 vf1) /\ Q g (k d) h1 /\ (!y. y < 10 /\ ~(y = d) ==> k y = r y) /\ (!j. j < 8 ==> g j = r (A j)) /\ moves_on n (M g) r h k h1"
+    { apply call_run "f" "R" "W" "n" "M" "Z" "A" "d" "r" "z" "c" "p" "h" "Q" "nf" "vf" >> assumption }
   have mo "moves_on n (M g) r h k h1" { assumption }
   unfold_at mo [moves_on_def]
   have ko "!y. outer y ==> k y = r y" { assumption }
   have k29 "k 29 = r 29" { apply ko; simp [outer_sp] }
   have k31 "k 31 = r 31" { apply ko; simp [outer_sp] }
-  have fk "fine k h1" { apply reach_fine "f" "R" "W" "r" "z" "c" "p" "h" "k" "z1" "c1" "p + 124" "h1" >> assumption }
+  have fk "fine k h1" { apply reach_fine "f" "R" "W" "r" "z" "c" "p" "h" "k" "z1" "c1" "p + 124" "h1" "nf" "vf" "nf1" "vf1" >> assumption }
   have sk "stack R W k n" { have st "stack R W r n" { assumption }; unfold_at st [stack_def]; unfold [stack_def, k31]; conjs >> assumption }
   have mo2 "moves_on n (M g) r h k h1" { unfold [moves_on_def]; split >> assumption }
-  obtain "?u. reaches f R W (Mach k z1 c1 (p + 124) h1) u /\ (P:mach -> bool) u" { apply nx "k" "z1" "c1" "h1" "g" >> assumption }
-  exists "u"; split { apply reaches_trans "f" "R" "W" "Mach r z c p h" "Mach k z1 c1 (p + 124) h1" >> assumption } { assumption }
+  obtain "?u. reaches f R W (Mach k z1 c1 (p + 124) h1 nf1 vf1) u /\ (P:mach -> bool) u" { apply nx "k" "z1" "c1" "h1" "g" >> assumption }
+  exists "u"; split { apply reaches_trans "f" "R" "W" "Mach r z c p h nf vf" "Mach k z1 c1 (p + 124) h1 nf1 vf1" >> assumption } { assumption }
 qed
 
 theorem owned_only: !E (l:num -> num) (b:num -> num) q u. owned E l b q /\ (!y. E y = Unique ==> y = u) ==> ?i. i < l u /\ q = b u + i
@@ -916,14 +916,14 @@ qed
 theorem func_frame_any: !f q n m body (M:(num -> num) -> num -> bool) v Z a.
   m = n + 96 + a /\ MOD a 16 = 0 /\ (!p. tame (f p)) /\ installed (afunc body v a) f q /\ q + size (afunc body v a) < WORD /\
   (!U V r h Q. fine r h /\ Z U V r h Q ==> !q. M r q ==> V q) /\
-  (!R W r z c h (Q:num -> (num -> num) -> bool) sp. fine r h /\ stack R W r m /\ Z (safe R r m) (safe W r m) r h Q /\ r 31 = sp + 96 + a /\ (!x. sp + 96 <= x /\ x < sp + 96 + a ==> R x /\ W x) /\ fine (UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v a))) (pushed frame_regs 0 (UPDATE r 31 sp) h) /\ stack R W (UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v a))) n /\ (!x. x < sp \/ sp + 96 <= x ==> (pushed frame_regs 0 (UPDATE r 31 sp) h) x = h x) /\ installed body f (q + 4 + 48 + 4) /\ q + 4 + 48 + 4 + size body < WORD ==>
-    ?k z1 w1 h1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v a))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 (UPDATE r 31 sp) h))
-        (Mach k z1 w1 (q + 4 + 48 + 4 + size body) h1) /\ Q (k v) h1 /\
+  (!R W r z c h (Q:num -> (num -> num) -> bool) sp nf vf. fine r h /\ stack R W r m /\ Z (safe R r m) (safe W r m) r h Q /\ r 31 = sp + 96 + a /\ (!x. sp + 96 <= x /\ x < sp + 96 + a ==> R x /\ W x) /\ fine (UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v a))) (pushed frame_regs 0 (UPDATE r 31 sp) h) /\ stack R W (UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v a))) n /\ (!x. x < sp \/ sp + 96 <= x ==> (pushed frame_regs 0 (UPDATE r 31 sp) h) x = h x) /\ installed body f (q + 4 + 48 + 4) /\ q + 4 + 48 + 4 + size body < WORD ==>
+    ?k z1 w1 h1 nf1 vf1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v a))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 (UPDATE r 31 sp) h) nf vf)
+        (Mach k z1 w1 (q + 4 + 48 + 4 + size body) h1 nf1 vf1) /\ Q (k v) h1 /\
       (!y. outer y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v a)) y) /\
       (!q. ~(sp <= q + n /\ q < sp) /\ ~M r q /\ ~(sp + 96 <= q /\ q < sp + 96 + a) ==> h1 q = pushed frame_regs 0 (UPDATE r 31 sp) h q)) ==>
   meets f q m M Z
 proof
-  intro; unfold [meets_def]; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1
+  intro; unfold [meets_def]; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1
   have own0 "!U V r h Q. fine r h /\ (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) U V r h Q ==> !q. M r q ==> V q" { assumption }
   have zz "(Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) (safe R r m) (safe W r m) r h Q" { assumption }
   have fn "fine r h" { assumption }
@@ -962,7 +962,7 @@ proof
   have cl "clen frame_regs = 48" { simp [frame_lens] }
   have sl "slen frame_regs = 96" { simp [frame_lens] }
   have n31 "~has frame_regs 31" { simp [frame_lens] }
-  have s1 "reaches f R W (Mach u z c (q + 4) h) (Mach u z c (q + 4 + clen frame_regs) (pushed frame_regs 0 u h)) /\ installed (Cons (Adr 29 (64 + size body)) (app body (Cons (Mov 0 v) (lcode frame_regs 0 (Cons (Addsp (96 + a)) (Cons Ret Nil)))))) f (q + 4 + clen frame_regs)"
+  have s1 "reaches f R W (Mach u z c (q + 4) h nf vf) (Mach u z c (q + 4 + clen frame_regs) (pushed frame_regs 0 u h) nf vf) /\ installed (Cons (Adr 29 (64 + size body)) (app body (Cons (Mov 0 v) (lcode frame_regs 0 (Cons (Addsp (96 + a)) (Cons Ret Nil)))))) f (q + 4 + clen frame_regs)"
     { apply spill_run
       { assumption }
       { rewrite [cl]; arith }
@@ -979,9 +979,9 @@ proof
   have c3 "installed (lcode frame_regs 0 (Cons (Addsp (96 + a)) (Cons Ret Nil))) f (q + 4 + 48 + 4 + size body + 4)" { assumption }
   have w2 "WADD (q + 4 + 48) 4 = q + 4 + 48 + 4" { apply wadd_small { simp } { arith } }
   have w3 "WADD (q + 4 + 48) (64 + size body) = q + size (afunc body v a)" { apply wadd_small { arith } { assumption } }
-  have enter "reaches f R W (Mach r z c q h) (Mach (UPDATE u 29 (q + size (afunc body v a))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 u h))"
+  have enter "reaches f R W (Mach r z c q h nf vf) (Mach (UPDATE u 29 (q + size (afunc body v a))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 u h) nf vf)"
     { apply reaches_rule2; rewrite [step_def, i1, go_def, w1, sub, back]
-      apply reaches_trans "f" "R" "W" "Mach u z c (q + 4) h" "Mach u z c (q + 4 + 48) (pushed frame_regs 0 u h)" { assumption }
+      apply reaches_trans "f" "R" "W" "Mach u z c (q + 4) h nf vf" "Mach u z c (q + 4 + 48) (pushed frame_regs 0 u h) nf vf" { assumption }
       apply reaches_rule2; rewrite [step_def, i2, go_def, w2, w3]
       apply reaches_rule1 }
   have r31 "UPDATE u 29 (q + size (afunc body v a)) 31 = sp"
@@ -999,7 +999,7 @@ proof
       apply pushed_outside; rewrite [u31, sl]
       cases side { left; arith } { right; arith } }
   have fk "fine (UPDATE u 29 (q + size (afunc body v a))) (pushed frame_regs 0 u h)"
-    { apply reach_fine "f" "R" "W" "r" "z" "c" "q" "h" "UPDATE u 29 (q + size (afunc body v a))" "z" "c" "q + 4 + 48 + 4" "pushed frame_regs 0 u h" >> assumption }
+    { apply reach_fine "f" "R" "W" "r" "z" "c" "q" "h" "UPDATE u 29 (q + size (afunc body v a))" "z" "c" "q + 4 + 48 + 4" "pushed frame_regs 0 u h" "nf" "vf" "nf" "vf" >> assumption }
   have sk "stack R W (UPDATE u 29 (q + size (afunc body v a))) n"
     { unfold [stack_def, r31]; conjs
       { assumption }
@@ -1017,11 +1017,11 @@ proof
       have x1 "r 31 <= x + m" { arith }
       have x2 "x < r 31" { arith }
       use area "x"; split >> assumption }
-  have ob "!R W r z c h (Q:num -> (num -> num) -> bool) sp. fine r h /\ stack R W r m /\ (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) (safe R r m) (safe W r m) r h Q /\ r 31 = sp + 96 + a /\ (!x. sp + 96 <= x /\ x < sp + 96 + a ==> R x /\ W x) /\ fine (UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v a))) (pushed frame_regs 0 (UPDATE r 31 sp) h) /\ stack R W (UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v a))) n /\ (!x. x < sp \/ sp + 96 <= x ==> (pushed frame_regs 0 (UPDATE r 31 sp) h) x = h x) /\ installed body f (q + 4 + 48 + 4) /\ q + 4 + 48 + 4 + size body < WORD ==> ?k z1 w1 h1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v a))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 (UPDATE r 31 sp) h)) (Mach k z1 w1 (q + 4 + 48 + 4 + size body) h1) /\ Q (k v) h1 /\ (!y. outer y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v a)) y) /\ (!q. ~(sp <= q + n /\ q < sp) /\ ~M r q /\ ~(sp + 96 <= q /\ q < sp + 96 + a) ==> h1 q = pushed frame_regs 0 (UPDATE r 31 sp) h q)" { assumption }
-  obtain "?k z1 w1 h1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v a))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 (UPDATE r 31 sp) h)) (Mach k z1 w1 (q + 4 + 48 + 4 + size body) h1) /\ Q (k v) h1 /\ (!y. outer y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v a)) y) /\ (!q. ~(sp <= q + n /\ q < sp) /\ ~M r q /\ ~(sp + 96 <= q /\ q < sp + 96 + a) ==> h1 q = pushed frame_regs 0 (UPDATE r 31 sp) h q)"
+  have ob "!R W r z c h (Q:num -> (num -> num) -> bool) sp nf vf. fine r h /\ stack R W r m /\ (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) (safe R r m) (safe W r m) r h Q /\ r 31 = sp + 96 + a /\ (!x. sp + 96 <= x /\ x < sp + 96 + a ==> R x /\ W x) /\ fine (UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v a))) (pushed frame_regs 0 (UPDATE r 31 sp) h) /\ stack R W (UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v a))) n /\ (!x. x < sp \/ sp + 96 <= x ==> (pushed frame_regs 0 (UPDATE r 31 sp) h) x = h x) /\ installed body f (q + 4 + 48 + 4) /\ q + 4 + 48 + 4 + size body < WORD ==> ?k z1 w1 h1 nf1 vf1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v a))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 (UPDATE r 31 sp) h) nf vf) (Mach k z1 w1 (q + 4 + 48 + 4 + size body) h1 nf1 vf1) /\ Q (k v) h1 /\ (!y. outer y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v a)) y) /\ (!q. ~(sp <= q + n /\ q < sp) /\ ~M r q /\ ~(sp + 96 <= q /\ q < sp + 96 + a) ==> h1 q = pushed frame_regs 0 (UPDATE r 31 sp) h q)" { assumption }
+  obtain "?k z1 w1 h1 nf1 vf1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v a))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 (UPDATE r 31 sp) h) nf vf) (Mach k z1 w1 (q + 4 + 48 + 4 + size body) h1 nf1 vf1) /\ Q (k v) h1 /\ (!y. outer y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v a)) y) /\ (!q. ~(sp <= q + n /\ q < sp) /\ ~M r q /\ ~(sp + 96 <= q /\ q < sp + 96 + a) ==> h1 q = pushed frame_regs 0 (UPDATE r 31 sp) h q)"
     { apply h7 "R" "W" "r" "z" "c" "h" "Q" "sp" >> assumption }
   have qq "Q (k v) h1" { assumption }
-  have rb "reaches f R W (Mach (UPDATE u 29 (q + size (afunc body v a))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 u h)) (Mach k z1 w1 (q + 4 + 48 + 4 + size body) h1)" { rewrite [ud]; assumption }
+  have rb "reaches f R W (Mach (UPDATE u 29 (q + size (afunc body v a))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 u h) nf vf) (Mach k z1 w1 (q + 4 + 48 + 4 + size body) h1 nf1 vf1)" { rewrite [ud]; assumption }
   have ko "!y. outer y ==> k y = UPDATE u 29 (q + size (afunc body v a)) y" { rewrite [ud]; assumption }
   have mem "!q. ~(sp <= q + n /\ q < sp) /\ ~M r q /\ ~(sp + 96 <= q /\ q < sp + 96 + a) ==> h1 q = pushed frame_regs 0 u h q" { rewrite [ud]; assumption }
   have k31 "k 31 = sp"
@@ -1039,7 +1039,7 @@ proof
     { have e "UPDATE k 0 (k v) 31 = k 31" { apply update_same; simp }
       rewrite [e, k31] }
   have w4 "WADD (q + 4 + 48 + 4 + size body) 4 = q + 4 + 48 + 4 + size body + 4" { apply wadd_small { simp } { arith } }
-  have s3 "reaches f R W (Mach (UPDATE k 0 (k v)) z1 w1 (q + 4 + 48 + 4 + size body + 4) h1) (Mach (popped frame_regs 0 (UPDATE k 0 (k v)) h1) z1 w1 (q + 4 + 48 + 4 + size body + 4 + clen frame_regs) h1) /\ installed (Cons (Addsp (96 + a)) (Cons Ret Nil)) f (q + 4 + 48 + 4 + size body + 4 + clen frame_regs)"
+  have s3 "reaches f R W (Mach (UPDATE k 0 (k v)) z1 w1 (q + 4 + 48 + 4 + size body + 4) h1 nf1 vf1) (Mach (popped frame_regs 0 (UPDATE k 0 (k v)) h1) z1 w1 (q + 4 + 48 + 4 + size body + 4 + clen frame_regs) h1 nf1 vf1) /\ installed (Cons (Addsp (96 + a)) (Cons Ret Nil)) f (q + 4 + 48 + 4 + size body + 4 + clen frame_regs)"
     { apply reload_run
       { assumption }
       { rewrite [cl]; arith }
@@ -1066,11 +1066,11 @@ proof
   have f30 "UPDATE (popped frame_regs 0 (UPDATE k 0 (k v)) h1) 31 (r 31) 30 = r 30"
     { have e "UPDATE (popped frame_regs 0 (UPDATE k 0 (k v)) h1) 31 (r 31) 30 = popped frame_regs 0 (UPDATE k 0 (k v)) h1 30" { apply update_same; simp }
       rewrite [e, p30] }
-  exists "UPDATE (popped frame_regs 0 (UPDATE k 0 (k v)) h1) 31 (r 31)" "z1" "w1" "h1"; conjs
-  { apply reaches_trans "f" "R" "W" "Mach r z c q h" "Mach (UPDATE u 29 (q + size (afunc body v a))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 u h)" { assumption }
-    apply reaches_trans "f" "R" "W" "Mach (UPDATE u 29 (q + size (afunc body v a))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 u h)" "Mach k z1 w1 (q + 4 + 48 + 4 + size body) h1" { assumption }
+  exists "UPDATE (popped frame_regs 0 (UPDATE k 0 (k v)) h1) 31 (r 31)" "z1" "w1" "h1" "nf1" "vf1"; conjs
+  { apply reaches_trans "f" "R" "W" "Mach r z c q h nf vf" "Mach (UPDATE u 29 (q + size (afunc body v a))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 u h) nf vf" { assumption }
+    apply reaches_trans "f" "R" "W" "Mach (UPDATE u 29 (q + size (afunc body v a))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 u h) nf vf" "Mach k z1 w1 (q + 4 + 48 + 4 + size body) h1 nf1 vf1" { assumption }
     apply reaches_rule2; rewrite [step_def, i3, go_def, w4]
-    apply reaches_trans "f" "R" "W" "Mach (UPDATE k 0 (k v)) z1 w1 (q + 4 + 48 + 4 + size body + 4) h1" "Mach (popped frame_regs 0 (UPDATE k 0 (k v)) h1) z1 w1 (q + 4 + 48 + 4 + size body + 4 + 48) h1" { assumption }
+    apply reaches_trans "f" "R" "W" "Mach (UPDATE k 0 (k v)) z1 w1 (q + 4 + 48 + 4 + size body + 4) h1 nf1 vf1" "Mach (popped frame_regs 0 (UPDATE k 0 (k v)) h1) z1 w1 (q + 4 + 48 + 4 + size body + 4 + 48) h1 nf1 vf1" { assumption }
     apply reaches_rule2; rewrite [step_def, i4, go_def, w5, p31, w6]
     apply reaches_rule2; rewrite [step_def, i5, go_def, f30]
     apply reaches_rule1 }
@@ -1093,7 +1093,7 @@ proof
           { intro; have e "y = 29" { assumption }
             have hh "has frame_regs y" { apply frame_has >> arith }
             absurd }
-        have nz "~(y = 0)" { intro; cases range >> arith }
+        have nf "~(y = 0)" { intro; cases range >> arith }
         note e2 update_same "k" "0" "k v" "y"
         note e4 ro "y"
         have oo "outer y"
@@ -1135,15 +1135,15 @@ qed
 theorem func_direct_any: !f q n m body (M:(num -> num) -> num -> bool) v Z.
   m = n + 96 /\ (!p. tame (f p)) /\ installed (dfunc body v) f q /\ q + size (dfunc body v) < WORD /\
   (!U V r h Q. fine r h /\ Z U V r h Q ==> !q. M r q ==> V q) /\
-  (!R W r z c h (Q:num -> (num -> num) -> bool) sp. fine r h /\ stack R W r m /\ Z (safe R r m) (safe W r m) r h Q /\ r 31 = sp + 96 /\ fine (UPDATE (UPDATE r 31 sp) 29 (q + size (dfunc body v))) (pushed frame_regs 0 (UPDATE r 31 sp) h) /\ stack R W (UPDATE (UPDATE r 31 sp) 29 (q + size (dfunc body v))) n /\ (!x. x < sp \/ sp + 96 <= x ==> (pushed frame_regs 0 (UPDATE r 31 sp) h) x = h x) /\ installed body f (q + 4 + 48 + 4) /\ q + 4 + 48 + 4 + size body < WORD ==>
-    ?k z1 w1 h1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (dfunc body v))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 (UPDATE r 31 sp) h))
-        (Mach k z1 w1 (q + 4 + 48 + 4 + size body) h1) /\ Q (k v) h1 /\
+  (!R W r z c h (Q:num -> (num -> num) -> bool) sp nf vf. fine r h /\ stack R W r m /\ Z (safe R r m) (safe W r m) r h Q /\ r 31 = sp + 96 /\ fine (UPDATE (UPDATE r 31 sp) 29 (q + size (dfunc body v))) (pushed frame_regs 0 (UPDATE r 31 sp) h) /\ stack R W (UPDATE (UPDATE r 31 sp) 29 (q + size (dfunc body v))) n /\ (!x. x < sp \/ sp + 96 <= x ==> (pushed frame_regs 0 (UPDATE r 31 sp) h) x = h x) /\ installed body f (q + 4 + 48 + 4) /\ q + 4 + 48 + 4 + size body < WORD ==>
+    ?k z1 w1 h1 nf1 vf1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (dfunc body v))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 (UPDATE r 31 sp) h) nf vf)
+        (Mach k z1 w1 (q + 4 + 48 + 4 + size body) h1 nf1 vf1) /\ Q (k v) h1 /\
       (!y. outer y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (dfunc body v)) y) /\
       (!q. ~(sp <= q + n /\ q < sp) /\ ~M r q ==> h1 q = pushed frame_regs 0 (UPDATE r 31 sp) h q)) ==>
   meets f q m M Z
 proof
   intro
-  have ob "!R W r z c h (Q:num -> (num -> num) -> bool) sp. fine r h /\ stack R W r m /\ (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) (safe R r m) (safe W r m) r h Q /\ r 31 = sp + 96 /\ fine (UPDATE (UPDATE r 31 sp) 29 (q + size (dfunc body v))) (pushed frame_regs 0 (UPDATE r 31 sp) h) /\ stack R W (UPDATE (UPDATE r 31 sp) 29 (q + size (dfunc body v))) n /\ (!x. x < sp \/ sp + 96 <= x ==> (pushed frame_regs 0 (UPDATE r 31 sp) h) x = h x) /\ installed body f (q + 4 + 48 + 4) /\ q + 4 + 48 + 4 + size body < WORD ==> ?k z1 w1 h1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (dfunc body v))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 (UPDATE r 31 sp) h)) (Mach k z1 w1 (q + 4 + 48 + 4 + size body) h1) /\ Q (k v) h1 /\ (!y. outer y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (dfunc body v)) y) /\ (!q. ~(sp <= q + n /\ q < sp) /\ ~M r q ==> h1 q = pushed frame_regs 0 (UPDATE r 31 sp) h q)" { assumption }
+  have ob "!R W r z c h (Q:num -> (num -> num) -> bool) sp nf vf. fine r h /\ stack R W r m /\ (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) (safe R r m) (safe W r m) r h Q /\ r 31 = sp + 96 /\ fine (UPDATE (UPDATE r 31 sp) 29 (q + size (dfunc body v))) (pushed frame_regs 0 (UPDATE r 31 sp) h) /\ stack R W (UPDATE (UPDATE r 31 sp) 29 (q + size (dfunc body v))) n /\ (!x. x < sp \/ sp + 96 <= x ==> (pushed frame_regs 0 (UPDATE r 31 sp) h) x = h x) /\ installed body f (q + 4 + 48 + 4) /\ q + 4 + 48 + 4 + size body < WORD ==> ?k z1 w1 h1 nf1 vf1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (dfunc body v))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 (UPDATE r 31 sp) h) nf vf) (Mach k z1 w1 (q + 4 + 48 + 4 + size body) h1 nf1 vf1) /\ Q (k v) h1 /\ (!y. outer y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (dfunc body v)) y) /\ (!q. ~(sp <= q + n /\ q < sp) /\ ~M r q ==> h1 q = pushed frame_regs 0 (UPDATE r 31 sp) h q)" { assumption }
   have ins "installed (dfunc body v) f q" { assumption }
   have sz "q + size (dfunc body v) < WORD" { assumption }
   unfold_at ob [dfunc_same]; unfold_at ins [dfunc_same]; unfold_at sz [dfunc_same]
@@ -1156,9 +1156,9 @@ proof
   { assumption }
   { intro
     have s0 "r 31 = sp + 96" { arith }
-    obtain "?k z1 w1 h1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v 0))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 (UPDATE r 31 sp) h)) (Mach k z1 w1 (q + 4 + 48 + 4 + size body) h1) /\ Q (k v) h1 /\ (!y. outer y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v 0)) y) /\ (!q. ~(sp <= q + n /\ q < sp) /\ ~M r q ==> h1 q = pushed frame_regs 0 (UPDATE r 31 sp) h q)"
+    obtain "?k z1 w1 h1 nf1 vf1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v 0))) z c (q + 4 + 48 + 4) (pushed frame_regs 0 (UPDATE r 31 sp) h) nf vf) (Mach k z1 w1 (q + 4 + 48 + 4 + size body) h1 nf1 vf1) /\ Q (k v) h1 /\ (!y. outer y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (afunc body v 0)) y) /\ (!q. ~(sp <= q + n /\ q < sp) /\ ~M r q ==> h1 q = pushed frame_regs 0 (UPDATE r 31 sp) h q)"
       { apply h7 "R" "W" "r" "z" "c" "h" "Q" "sp" >> assumption }
-    exists "k" "z1" "w1" "h1"; conjs
+    exists "k" "z1" "w1" "h1" "nf1" "vf1"; conjs
     { assumption }
     { assumption }
     { assumption }
@@ -1201,7 +1201,7 @@ qed
 define moves_out sv n (D:num -> bool) (r:num -> num) (h:num -> num) (k:num -> num) (h1:num -> num) =
   (!y. outs sv y ==> k y = r y) /\ (!q. ~(r 31 <= q + n /\ q < r 31) /\ ~D q ==> h1 q = h q);
 
-theorem call_into: !sv f R W n M Z pre post A (S:num -> bool) d r z c p h (Q:(num -> num) -> num -> (num -> num) -> bool) (P:mach -> bool).
+theorem call_into: !sv f R W n M Z pre post A (S:num -> bool) d r z c p h (Q:(num -> num) -> num -> (num -> num) -> bool) (P:mach -> bool) nf vf.
   installed (mcode pre (Cons (Blr 29) (mcode post Nil))) f p /\ p + mlen pre + 4 + mlen post < WORD /\
   (!p. tame (f p)) /\ fine r h /\ stack R W r n /\ meets f (r 29) n M Z /\
   tucked pre sv /\ tucked post sv /\
@@ -1209,16 +1209,16 @@ theorem call_into: !sv f R W n M Z pre post A (S:num -> bool) d r z c p h (Q:(nu
   (!x k. k 19 = moved pre x 19 /\ k 20 = moved pre x 20 /\ k 21 = moved pre x 21 /\ k 22 = moved pre x 22 /\ k 23 = moved pre x 23 /\ k 24 = moved pre x 24 /\ k 25 = moved pre x 25 /\ k 26 = moved pre x 26 /\ k 27 = moved pre x 27 /\ k 28 = moved pre x 28 ==>
      moved post k d = k 0 /\ (!y. y < 10 ==> ~(y = d) /\ S y ==> moved post k y = x y)) /\
   (!g. (!j. j < 8 ==> g j = r (A j)) ==> Z (safe R r n) (safe W r n) g h (Q g)) /\
-  (!k z1 c1 h1 g. Q g (k d) h1 /\ (!y. y < 10 /\ ~(y = d) /\ S y ==> k y = r y) /\ (!j. j < 8 ==> g j = r (A j)) /\ moves_out sv n (M g) r h k h1 /\ fine k h1 /\ stack R W k n /\ k 29 = r 29 /\ k 31 = r 31 ==>
-     ?u. reaches f R W (Mach k z1 c1 (p + mlen pre + 4 + mlen post) h1) u /\ P u) ==>
-  ?u. reaches f R W (Mach r z c p h) u /\ P u
+  (!k z1 c1 h1 g nf1 vf1. Q g (k d) h1 /\ (!y. y < 10 /\ ~(y = d) /\ S y ==> k y = r y) /\ (!j. j < 8 ==> g j = r (A j)) /\ moves_out sv n (M g) r h k h1 /\ fine k h1 /\ stack R W k n /\ k 29 = r 29 /\ k 31 = r 31 ==>
+     ?u. reaches f R W (Mach k z1 c1 (p + mlen pre + 4 + mlen post) h1 nf1 vf1) u /\ P u) ==>
+  ?u. reaches f R W (Mach r z c p h nf vf) u /\ P u
 proof
   intro
   have code "installed (mcode pre (Cons (Blr 29) (mcode post Nil))) f p" { assumption }
   have av "!y. outs sv y ==> avoids pre y" { intro; apply tucked_avoids "pre" "sv" "y" >> assumption }
   have aw "!y. outs sv y ==> avoids post y" { intro; apply tucked_avoids "post" "sv" "y" >> assumption }
   have pa "!x j. j < 8 ==> moved pre x j = (x:num -> num) ((A:num -> num) j)" { assumption }
-  have s1 "reaches f R W (Mach r z c p h) (Mach (moved pre r) z c (p + mlen pre) h) /\ installed (Cons (Blr 29) (mcode post Nil)) f (p + mlen pre)"
+  have s1 "reaches f R W (Mach r z c p h nf vf) (Mach (moved pre r) z c (p + mlen pre) h nf vf) /\ installed (Cons (Blr 29) (mcode post Nil)) f (p + mlen pre)"
     { apply moves_run { assumption } { arith } }
   unfold_at s1 [installed_def]
   have i1 "f (p + mlen pre) = Blr 29" { assumption }
@@ -1230,8 +1230,8 @@ proof
   have posto "!k y. outs sv y ==> moved post k y = (k:num -> num) y" { intro; apply moved_other; apply aw; assumption }
   have b29 "moved pre r 29 = r 29" { apply preo; assumption }
   have b31 "moved pre r 31 = r 31" { apply preo; assumption }
-  have enter "reaches f R W (Mach r z c p h) (Mach (UPDATE (moved pre r) 30 (p + mlen pre + 4)) z c (r 29) h)"
-    { apply reaches_trans "f" "R" "W" "Mach r z c p h" "Mach (moved pre r) z c (p + mlen pre) h" { assumption }
+  have enter "reaches f R W (Mach r z c p h nf vf) (Mach (UPDATE (moved pre r) 30 (p + mlen pre + 4)) z c (r 29) h nf vf)"
+    { apply reaches_trans "f" "R" "W" "Mach r z c p h nf vf" "Mach (moved pre r) z c (p + mlen pre) h nf vf" { assumption }
       apply reaches_rule2; rewrite [step_def, i1, go_def, w1, b29]; apply reaches_rule1 }
   obtain "?u. u = UPDATE (moved pre r) 30 (p + mlen pre + 4)"
     { exists "UPDATE (moved pre r) 30 (p + mlen pre + 4)"; simp }
@@ -1253,8 +1253,8 @@ proof
     { have x1 "u 31 = moved pre r 31" { apply uo; simp }
       rewrite [x1, b31] }
   have fu "fine u h"
-    { have t "fines (Mach u z c (r 29) h)"
-        { apply reaches_fine "f" "R" "W" "Mach r z c p h" { assumption } { assumption } { rewrite [fines_def]; assumption } }
+    { have t "fines (Mach u z c (r 29) h nf vf)"
+        { apply reaches_fine "f" "R" "W" "Mach r z c p h nf vf" { assumption } { assumption } { rewrite [fines_def]; assumption } }
       unfold_at t [fines_def]; assumption }
   have su "stack R W u n"
     { have t "stack R W r n" { assumption }
@@ -1267,18 +1267,18 @@ proof
       apply t; assumption }
   have mt "meets f (r 29) n M Z" { assumption }
   unfold_at mt [meets_def]
-  have call "!R W r' z c h (Q:num -> (num -> num) -> bool). fine r' h /\ stack R W r' n /\ (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) (safe R r' n) (safe W r' n) r' h Q ==> (?k z1 c1 h1. reaches f R W (Mach r' z c (r 29) h) (Mach k z1 c1 (r' 30) h1) /\ Q (k 0) h1 /\ abi k r' /\ (!p. ~(r' 31 <= p + n /\ p < r' 31) /\ ~(M:(num -> num) -> num -> bool) r' p ==> h1 p = h p))" { assumption }
-  obtain "?k z1 c1 h1. reaches f R W (Mach u z c (r 29) h) (Mach k z1 c1 (u 30) h1) /\ Q u (k 0) h1 /\ abi k u /\ (!p. ~(u 31 <= p + n /\ p < u 31) /\ ~(M:(num -> num) -> num -> bool) u p ==> h1 p = h p)"
+  have call "!R W r' z c h (Q:num -> (num -> num) -> bool) nf vf. fine r' h /\ stack R W r' n /\ (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) (safe R r' n) (safe W r' n) r' h Q ==> (?k z1 c1 h1 nf1 vf1. reaches f R W (Mach r' z c (r 29) h nf vf) (Mach k z1 c1 (r' 30) h1 nf1 vf1) /\ Q (k 0) h1 /\ abi k r' /\ (!p. ~(r' 31 <= p + n /\ p < r' 31) /\ ~(M:(num -> num) -> num -> bool) r' p ==> h1 p = h p))" { assumption }
+  obtain "?k z1 c1 h1 nf1 vf1. reaches f R W (Mach u z c (r 29) h nf vf) (Mach k z1 c1 (u 30) h1 nf1 vf1) /\ Q u (k 0) h1 /\ abi k u /\ (!p. ~(u 31 <= p + n /\ p < u 31) /\ ~(M:(num -> num) -> num -> bool) u p ==> h1 p = h p)"
     { apply call >> assumption }
   have ab "abi k u" { assumption }
   unfold_at ab [abi_def]
   have keep "!y. 16 <= y /\ y < 64 \/ 192 <= y ==> k y = (u:num -> num) y" { assumption }
   have mem "!p. ~(u 31 <= p + n /\ p < u 31) /\ ~(M:(num -> num) -> num -> bool) u p ==> (h1:num -> num) p = h p" { assumption }
   unfold_at mem [u31]
-  have s3 "reaches f R W (Mach k z1 c1 (p + mlen pre + 4) h1) (Mach (moved post k) z1 c1 (p + mlen pre + 4 + mlen post) h1) /\ installed Nil f (p + mlen pre + 4 + mlen post)"
+  have s3 "reaches f R W (Mach k z1 c1 (p + mlen pre + 4) h1 nf1 vf1) (Mach (moved post k) z1 c1 (p + mlen pre + 4 + mlen post) h1 nf1 vf1) /\ installed Nil f (p + mlen pre + 4 + mlen post)"
     { apply moves_run { assumption } { arith } }
   unfold_at s3 [installed_def]
-  have ret "reaches f R W (Mach u z c (r 29) h) (Mach k z1 c1 (u 30) h1)" { assumption }
+  have ret "reaches f R W (Mach u z c (r 29) h nf vf) (Mach k z1 c1 (u 30) h1 nf1 vf1)" { assumption }
   unfold_at ret [u30]
   have kk "!y. 19 <= y /\ y < 29 ==> k y = moved pre r y"
     { intro
@@ -1288,9 +1288,9 @@ proof
   have pf "!x k. k 19 = moved pre x 19 /\ k 20 = moved pre x 20 /\ k 21 = moved pre x 21 /\ k 22 = moved pre x 22 /\ k 23 = moved pre x 23 /\ k 24 = moved pre x 24 /\ k 25 = moved pre x 25 /\ k 26 = moved pre x 26 /\ k 27 = moved pre x 27 /\ k 28 = moved pre x 28 ==> moved post k d = k 0 /\ (!y. y < 10 ==> ~(y = d) /\ (S:num -> bool) y ==> moved post k y = x y)" { assumption }
   obtain "?e. e = 0 /\ moved post k d = k 0 /\ (!y. y < 10 ==> ~(y = d) /\ (S:num -> bool) y ==> moved post k y = r y)"
     { exists "0"; split { simp } { apply pf; conjs >> { apply kk; simp } } }
-  have total "reaches f R W (Mach r z c p h) (Mach (moved post k) z1 c1 (p + mlen pre + 4 + mlen post) h1)"
-    { apply reaches_trans "f" "R" "W" "Mach r z c p h" "Mach u z c (r 29) h" { assumption }
-      apply reaches_trans "f" "R" "W" "Mach u z c (r 29) h" "Mach k z1 c1 (p + mlen pre + 4) h1" >> assumption }
+  have total "reaches f R W (Mach r z c p h nf vf) (Mach (moved post k) z1 c1 (p + mlen pre + 4 + mlen post) h1 nf1 vf1)"
+    { apply reaches_trans "f" "R" "W" "Mach r z c p h nf vf" "Mach u z c (r 29) h nf vf" { assumption }
+      apply reaches_trans "f" "R" "W" "Mach u z c (r 29) h nf vf" "Mach k z1 c1 (p + mlen pre + 4) h1 nf1 vf1" >> assumption }
   have ko "!y. outs sv y ==> moved post k y = r y"
     { intro
       have o "outs sv y" { assumption }
@@ -1303,15 +1303,15 @@ proof
       rewrite [e1, e2, e3, e4] }
   have f29 "moved post k 29 = r 29" { apply ko; assumption }
   have f31 "moved post k 31 = r 31" { apply ko; assumption }
-  have fk "fine (moved post k) h1" { apply reach_fine "f" "R" "W" "r" "z" "c" "p" "h" "moved post k" "z1" "c1" "p + mlen pre + 4 + mlen post" "h1" >> assumption }
+  have fk "fine (moved post k) h1" { apply reach_fine "f" "R" "W" "r" "z" "c" "p" "h" "moved post k" "z1" "c1" "p + mlen pre + 4 + mlen post" "h1" "nf" "vf" "nf1" "vf1" >> assumption }
   have sk "stack R W (moved post k) n" { have st "stack R W r n" { assumption }; unfold_at st [stack_def]; unfold [stack_def, f31]; conjs >> assumption }
-  have nx "!k z1 c1 h1 g. Q g (k d) h1 /\ (!y. y < 10 /\ ~(y = d) /\ (S:num -> bool) y ==> k y = r y) /\ (!j. j < 8 ==> g j = r ((A:num -> num) j)) /\ moves_out sv n (M g) r h k h1 /\ fine k h1 /\ stack R W k n /\ k 29 = r 29 /\ k 31 = r 31 ==> ?u. reaches f R W (Mach k z1 c1 (p + mlen pre + 4 + mlen post) h1) u /\ (P:mach -> bool) u" { assumption }
-  obtain "?v. reaches f R W (Mach (moved post k) z1 c1 (p + mlen pre + 4 + mlen post) h1) v /\ (P:mach -> bool) v"
+  have nx "!k z1 c1 h1 g nf1 vf1. Q g (k d) h1 /\ (!y. y < 10 /\ ~(y = d) /\ (S:num -> bool) y ==> k y = r y) /\ (!j. j < 8 ==> g j = r ((A:num -> num) j)) /\ moves_out sv n (M g) r h k h1 /\ fine k h1 /\ stack R W k n /\ k 29 = r 29 /\ k 31 = r 31 ==> ?u. reaches f R W (Mach k z1 c1 (p + mlen pre + 4 + mlen post) h1 nf1 vf1) u /\ (P:mach -> bool) u" { assumption }
+  obtain "?v. reaches f R W (Mach (moved post k) z1 c1 (p + mlen pre + 4 + mlen post) h1 nf1 vf1) v /\ (P:mach -> bool) v"
     { apply nx "moved post k" "z1" "c1" "h1" "u" >> { assumption
       | { have e "moved post k d = k 0" { assumption }; rewrite [e]; assumption }
       | { intro; have t "!y. y < 10 ==> ~(y = d) /\ (S:num -> bool) y ==> moved post k y = r y" { assumption }; apply t >> assumption }
       | { unfold [moves_out_def]; split { assumption } { assumption } } } }
-  exists "v"; split { apply reaches_trans "f" "R" "W" "Mach r z c p h" "Mach (moved post k) z1 c1 (p + mlen pre + 4 + mlen post) h1" >> assumption } { assumption }
+  exists "v"; split { apply reaches_trans "f" "R" "W" "Mach r z c p h nf vf" "Mach (moved post k) z1 c1 (p + mlen pre + 4 + mlen post) h1 nf1 vf1" >> assumption } { assumption }
 qed
 
 define gfunc sv body v a =
@@ -1340,14 +1340,14 @@ theorem func_frame_g: !sv C f q n m body E v Z a.
   clen sv = C /\ slen sv <= 96 /\ has sv 29 /\ has sv 30 /\ ~has sv 31 /\ ~has sv 0 /\
   m = n + 96 + a /\ MOD a 16 = 0 /\ (!p. tame (f p)) /\ installed (gfunc sv body v a) f q /\ q + size (gfunc sv body v a) < WORD /\
   (!U V r h Q. fine r h /\ Z U V r h Q ==> !q. owned E (lens r) r q ==> V q) /\
-  (!R W r z c h (Q:num -> (num -> num) -> bool) sp. fine r h /\ stack R W r m /\ Z (safe R r m) (safe W r m) r h Q /\ r 31 = sp + 96 + a /\ (!x. sp + 96 <= x /\ x < sp + 96 + a ==> R x /\ W x) /\ fine (UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v a))) (pushed sv 0 (UPDATE r 31 sp) h) /\ stack R W (UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v a))) n /\ (!x. x < sp \/ sp + 96 <= x ==> (pushed sv 0 (UPDATE r 31 sp) h) x = h x) /\ installed body f (q + 4 + C + 4) /\ q + 4 + C + 4 + size body < WORD ==>
-    ?k z1 w1 h1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v a))) z c (q + 4 + C + 4) (pushed sv 0 (UPDATE r 31 sp) h))
-        (Mach k z1 w1 (q + 4 + C + 4 + size body) h1) /\ Q (k v) h1 /\
+  (!R W r z c h (Q:num -> (num -> num) -> bool) sp nf vf. fine r h /\ stack R W r m /\ Z (safe R r m) (safe W r m) r h Q /\ r 31 = sp + 96 + a /\ (!x. sp + 96 <= x /\ x < sp + 96 + a ==> R x /\ W x) /\ fine (UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v a))) (pushed sv 0 (UPDATE r 31 sp) h) /\ stack R W (UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v a))) n /\ (!x. x < sp \/ sp + 96 <= x ==> (pushed sv 0 (UPDATE r 31 sp) h) x = h x) /\ installed body f (q + 4 + C + 4) /\ q + 4 + C + 4 + size body < WORD ==>
+    ?k z1 w1 h1 nf1 vf1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v a))) z c (q + 4 + C + 4) (pushed sv 0 (UPDATE r 31 sp) h) nf vf)
+        (Mach k z1 w1 (q + 4 + C + 4 + size body) h1 nf1 vf1) /\ Q (k v) h1 /\
       (!y. outs sv y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v a)) y) /\
       (!q. ~(sp <= q + n /\ q < sp) /\ ~owned E (lens r) r q /\ ~(sp + 96 <= q /\ q < sp + 96 + a) ==> h1 q = pushed sv 0 (UPDATE r 31 sp) h q)) ==>
   meets f q m (\r. owned E (lens r) r) Z
 proof
-  intro; unfold [meets_def]; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1
+  intro; unfold [meets_def]; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1
   have own0 "!U V r h Q. fine r h /\ (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) U V r h Q ==> !q. owned E (lens r) r q ==> V q" { assumption }
   have zz "(Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) (safe R r m) (safe W r m) r h Q" { assumption }
   have fn "fine r h" { assumption }
@@ -1385,7 +1385,7 @@ proof
   have uo "!y. ~(y = 31) ==> u y = (r:num -> num) y" { intro; rewrite [ud]; apply update_same; assumption }
   have uw "!y. (u:num -> num) y < WORD"
     { intro; cases "y = 31" { have e "y = 31" { assumption }; rewrite [e, u31]; arith } { note e uo "y"; rewrite [e]; apply words } }
-  have s1 "reaches f R W (Mach u z c (q + 4) h) (Mach u z c (q + 4 + clen sv) (pushed sv 0 u h)) /\ installed (Cons (Adr 29 (16 + C + size body)) (app body (Cons (Mov 0 v) (lcode sv 0 (Cons (Addsp (96 + a)) (Cons Ret Nil)))))) f (q + 4 + clen sv)"
+  have s1 "reaches f R W (Mach u z c (q + 4) h nf vf) (Mach u z c (q + 4 + clen sv) (pushed sv 0 u h) nf vf) /\ installed (Cons (Adr 29 (16 + C + size body)) (app body (Cons (Mov 0 v) (lcode sv 0 (Cons (Addsp (96 + a)) (Cons Ret Nil)))))) f (q + 4 + clen sv)"
     { apply spill_run
       { assumption }
       { rewrite [cl]; arith }
@@ -1402,9 +1402,9 @@ proof
   have c3 "installed (lcode sv 0 (Cons (Addsp (96 + a)) (Cons Ret Nil))) f (q + 4 + C + 4 + size body + 4)" { assumption }
   have w2 "WADD (q + 4 + C) 4 = q + 4 + C + 4" { apply wadd_small { simp } { arith } }
   have w3 "WADD (q + 4 + C) (16 + C + size body) = q + size (gfunc sv body v a)" { apply wadd_small { arith } { assumption } }
-  have enter "reaches f R W (Mach r z c q h) (Mach (UPDATE u 29 (q + size (gfunc sv body v a))) z c (q + 4 + C + 4) (pushed sv 0 u h))"
+  have enter "reaches f R W (Mach r z c q h nf vf) (Mach (UPDATE u 29 (q + size (gfunc sv body v a))) z c (q + 4 + C + 4) (pushed sv 0 u h) nf vf)"
     { apply reaches_rule2; rewrite [step_def, i1, go_def, w1, sub, back]
-      apply reaches_trans "f" "R" "W" "Mach u z c (q + 4) h" "Mach u z c (q + 4 + C) (pushed sv 0 u h)" { assumption }
+      apply reaches_trans "f" "R" "W" "Mach u z c (q + 4) h nf vf" "Mach u z c (q + 4 + C) (pushed sv 0 u h) nf vf" { assumption }
       apply reaches_rule2; rewrite [step_def, i2, go_def, w2, w3]
       apply reaches_rule1 }
   have r31 "UPDATE u 29 (q + size (gfunc sv body v a)) 31 = sp"
@@ -1422,7 +1422,7 @@ proof
       apply pushed_outside; rewrite [u31]
       cases side { left; arith } { right; arith } }
   have fk "fine (UPDATE u 29 (q + size (gfunc sv body v a))) (pushed sv 0 u h)"
-    { apply reach_fine "f" "R" "W" "r" "z" "c" "q" "h" "UPDATE u 29 (q + size (gfunc sv body v a))" "z" "c" "q + 4 + C + 4" "pushed sv 0 u h" >> assumption }
+    { apply reach_fine "f" "R" "W" "r" "z" "c" "q" "h" "UPDATE u 29 (q + size (gfunc sv body v a))" "z" "c" "q + 4 + C + 4" "pushed sv 0 u h" "nf" "vf" "nf" "vf" >> assumption }
   have sk "stack R W (UPDATE u 29 (q + size (gfunc sv body v a))) n"
     { unfold [stack_def, r31]; conjs
       { assumption }
@@ -1440,11 +1440,11 @@ proof
       have x1 "r 31 <= x + m" { arith }
       have x2 "x < r 31" { arith }
       use area "x"; split >> assumption }
-  have ob "!R W r z c h (Q:num -> (num -> num) -> bool) sp. fine r h /\ stack R W r m /\ (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) (safe R r m) (safe W r m) r h Q /\ r 31 = sp + 96 + a /\ (!x. sp + 96 <= x /\ x < sp + 96 + a ==> R x /\ W x) /\ fine (UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v a))) (pushed sv 0 (UPDATE r 31 sp) h) /\ stack R W (UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v a))) n /\ (!x. x < sp \/ sp + 96 <= x ==> (pushed sv 0 (UPDATE r 31 sp) h) x = h x) /\ installed body f (q + 4 + C + 4) /\ q + 4 + C + 4 + size body < WORD ==> ?k z1 w1 h1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v a))) z c (q + 4 + C + 4) (pushed sv 0 (UPDATE r 31 sp) h)) (Mach k z1 w1 (q + 4 + C + 4 + size body) h1) /\ Q (k v) h1 /\ (!y. outs sv y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v a)) y) /\ (!q. ~(sp <= q + n /\ q < sp) /\ ~owned E (lens r) r q /\ ~(sp + 96 <= q /\ q < sp + 96 + a) ==> h1 q = pushed sv 0 (UPDATE r 31 sp) h q)" { assumption }
-  obtain "?k z1 w1 h1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v a))) z c (q + 4 + C + 4) (pushed sv 0 (UPDATE r 31 sp) h)) (Mach k z1 w1 (q + 4 + C + 4 + size body) h1) /\ Q (k v) h1 /\ (!y. outs sv y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v a)) y) /\ (!q. ~(sp <= q + n /\ q < sp) /\ ~owned E (lens r) r q /\ ~(sp + 96 <= q /\ q < sp + 96 + a) ==> h1 q = pushed sv 0 (UPDATE r 31 sp) h q)"
+  have ob "!R W r z c h (Q:num -> (num -> num) -> bool) sp nf vf. fine r h /\ stack R W r m /\ (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) (safe R r m) (safe W r m) r h Q /\ r 31 = sp + 96 + a /\ (!x. sp + 96 <= x /\ x < sp + 96 + a ==> R x /\ W x) /\ fine (UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v a))) (pushed sv 0 (UPDATE r 31 sp) h) /\ stack R W (UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v a))) n /\ (!x. x < sp \/ sp + 96 <= x ==> (pushed sv 0 (UPDATE r 31 sp) h) x = h x) /\ installed body f (q + 4 + C + 4) /\ q + 4 + C + 4 + size body < WORD ==> ?k z1 w1 h1 nf1 vf1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v a))) z c (q + 4 + C + 4) (pushed sv 0 (UPDATE r 31 sp) h) nf vf) (Mach k z1 w1 (q + 4 + C + 4 + size body) h1 nf1 vf1) /\ Q (k v) h1 /\ (!y. outs sv y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v a)) y) /\ (!q. ~(sp <= q + n /\ q < sp) /\ ~owned E (lens r) r q /\ ~(sp + 96 <= q /\ q < sp + 96 + a) ==> h1 q = pushed sv 0 (UPDATE r 31 sp) h q)" { assumption }
+  obtain "?k z1 w1 h1 nf1 vf1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v a))) z c (q + 4 + C + 4) (pushed sv 0 (UPDATE r 31 sp) h) nf vf) (Mach k z1 w1 (q + 4 + C + 4 + size body) h1 nf1 vf1) /\ Q (k v) h1 /\ (!y. outs sv y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v a)) y) /\ (!q. ~(sp <= q + n /\ q < sp) /\ ~owned E (lens r) r q /\ ~(sp + 96 <= q /\ q < sp + 96 + a) ==> h1 q = pushed sv 0 (UPDATE r 31 sp) h q)"
     { apply h13 "R" "W" "r" "z" "c" "h" "Q" "sp" >> assumption }
   have qq "Q (k v) h1" { assumption }
-  have rb "reaches f R W (Mach (UPDATE u 29 (q + size (gfunc sv body v a))) z c (q + 4 + C + 4) (pushed sv 0 u h)) (Mach k z1 w1 (q + 4 + C + 4 + size body) h1)" { rewrite [ud]; assumption }
+  have rb "reaches f R W (Mach (UPDATE u 29 (q + size (gfunc sv body v a))) z c (q + 4 + C + 4) (pushed sv 0 u h) nf vf) (Mach k z1 w1 (q + 4 + C + 4 + size body) h1 nf1 vf1)" { rewrite [ud]; assumption }
   have ko "!y. outs sv y ==> k y = UPDATE u 29 (q + size (gfunc sv body v a)) y" { rewrite [ud]; assumption }
   have mem "!q. ~(sp <= q + n /\ q < sp) /\ ~owned E (lens r) r q /\ ~(sp + 96 <= q /\ q < sp + 96 + a) ==> h1 q = pushed sv 0 u h q" { rewrite [ud]; assumption }
   have k31 "k 31 = sp"
@@ -1462,7 +1462,7 @@ proof
     { have e "UPDATE k 0 (k v) 31 = k 31" { apply update_same; simp }
       rewrite [e, k31] }
   have w4 "WADD (q + 4 + C + 4 + size body) 4 = q + 4 + C + 4 + size body + 4" { apply wadd_small { simp } { arith } }
-  have s3 "reaches f R W (Mach (UPDATE k 0 (k v)) z1 w1 (q + 4 + C + 4 + size body + 4) h1) (Mach (popped sv 0 (UPDATE k 0 (k v)) h1) z1 w1 (q + 4 + C + 4 + size body + 4 + clen sv) h1) /\ installed (Cons (Addsp (96 + a)) (Cons Ret Nil)) f (q + 4 + C + 4 + size body + 4 + clen sv)"
+  have s3 "reaches f R W (Mach (UPDATE k 0 (k v)) z1 w1 (q + 4 + C + 4 + size body + 4) h1 nf1 vf1) (Mach (popped sv 0 (UPDATE k 0 (k v)) h1) z1 w1 (q + 4 + C + 4 + size body + 4 + clen sv) h1 nf1 vf1) /\ installed (Cons (Addsp (96 + a)) (Cons Ret Nil)) f (q + 4 + C + 4 + size body + 4 + clen sv)"
     { apply reload_run
       { assumption }
       { rewrite [cl]; arith }
@@ -1489,11 +1489,11 @@ proof
   have f30 "UPDATE (popped sv 0 (UPDATE k 0 (k v)) h1) 31 (r 31) 30 = r 30"
     { have e "UPDATE (popped sv 0 (UPDATE k 0 (k v)) h1) 31 (r 31) 30 = popped sv 0 (UPDATE k 0 (k v)) h1 30" { apply update_same; simp }
       rewrite [e, p30] }
-  exists "UPDATE (popped sv 0 (UPDATE k 0 (k v)) h1) 31 (r 31)" "z1" "w1" "h1"; conjs
-  { apply reaches_trans "f" "R" "W" "Mach r z c q h" "Mach (UPDATE u 29 (q + size (gfunc sv body v a))) z c (q + 4 + C + 4) (pushed sv 0 u h)" { assumption }
-    apply reaches_trans "f" "R" "W" "Mach (UPDATE u 29 (q + size (gfunc sv body v a))) z c (q + 4 + C + 4) (pushed sv 0 u h)" "Mach k z1 w1 (q + 4 + C + 4 + size body) h1" { assumption }
+  exists "UPDATE (popped sv 0 (UPDATE k 0 (k v)) h1) 31 (r 31)" "z1" "w1" "h1" "nf1" "vf1"; conjs
+  { apply reaches_trans "f" "R" "W" "Mach r z c q h nf vf" "Mach (UPDATE u 29 (q + size (gfunc sv body v a))) z c (q + 4 + C + 4) (pushed sv 0 u h) nf vf" { assumption }
+    apply reaches_trans "f" "R" "W" "Mach (UPDATE u 29 (q + size (gfunc sv body v a))) z c (q + 4 + C + 4) (pushed sv 0 u h) nf vf" "Mach k z1 w1 (q + 4 + C + 4 + size body) h1 nf1 vf1" { assumption }
     apply reaches_rule2; rewrite [step_def, i3, go_def, w4]
-    apply reaches_trans "f" "R" "W" "Mach (UPDATE k 0 (k v)) z1 w1 (q + 4 + C + 4 + size body + 4) h1" "Mach (popped sv 0 (UPDATE k 0 (k v)) h1) z1 w1 (q + 4 + C + 4 + size body + 4 + C) h1" { assumption }
+    apply reaches_trans "f" "R" "W" "Mach (UPDATE k 0 (k v)) z1 w1 (q + 4 + C + 4 + size body + 4) h1 nf1 vf1" "Mach (popped sv 0 (UPDATE k 0 (k v)) h1) z1 w1 (q + 4 + C + 4 + size body + 4 + C) h1 nf1 vf1" { assumption }
     apply reaches_rule2; rewrite [step_def, i4, go_def, w5, p31, w6]
     apply reaches_rule2; rewrite [step_def, i5, go_def, f30]
     apply reaches_rule1 }
@@ -1516,7 +1516,7 @@ proof
           { intro; have e "y = 29" { assumption }
             have hh "has sv y" { rewrite [e]; assumption }
             absurd }
-        have nz "~(y = 0)" { intro; cases range >> arith }
+        have nf "~(y = 0)" { intro; cases range >> arith }
         note e2 update_same "k" "0" "k v" "y"
         note e4 ro "y"
         have oo "outs sv y"
@@ -1561,15 +1561,15 @@ theorem func_direct_g: !sv C f q n m body E v Z.
   clen sv = C /\ slen sv <= 96 /\ has sv 29 /\ has sv 30 /\ ~has sv 31 /\ ~has sv 0 /\
   m = n + 96 /\ (!p. tame (f p)) /\ installed (hfunc sv body v) f q /\ q + size (hfunc sv body v) < WORD /\
   (!U V r h Q. fine r h /\ Z U V r h Q ==> !q. owned E (lens r) r q ==> V q) /\
-  (!R W r z c h (Q:num -> (num -> num) -> bool) sp. fine r h /\ stack R W r m /\ Z (safe R r m) (safe W r m) r h Q /\ r 31 = sp + 96 /\ fine (UPDATE (UPDATE r 31 sp) 29 (q + size (hfunc sv body v))) (pushed sv 0 (UPDATE r 31 sp) h) /\ stack R W (UPDATE (UPDATE r 31 sp) 29 (q + size (hfunc sv body v))) n /\ (!x. x < sp \/ sp + 96 <= x ==> (pushed sv 0 (UPDATE r 31 sp) h) x = h x) /\ installed body f (q + 4 + C + 4) /\ q + 4 + C + 4 + size body < WORD ==>
-    ?k z1 w1 h1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (hfunc sv body v))) z c (q + 4 + C + 4) (pushed sv 0 (UPDATE r 31 sp) h))
-        (Mach k z1 w1 (q + 4 + C + 4 + size body) h1) /\ Q (k v) h1 /\
+  (!R W r z c h (Q:num -> (num -> num) -> bool) sp nf vf. fine r h /\ stack R W r m /\ Z (safe R r m) (safe W r m) r h Q /\ r 31 = sp + 96 /\ fine (UPDATE (UPDATE r 31 sp) 29 (q + size (hfunc sv body v))) (pushed sv 0 (UPDATE r 31 sp) h) /\ stack R W (UPDATE (UPDATE r 31 sp) 29 (q + size (hfunc sv body v))) n /\ (!x. x < sp \/ sp + 96 <= x ==> (pushed sv 0 (UPDATE r 31 sp) h) x = h x) /\ installed body f (q + 4 + C + 4) /\ q + 4 + C + 4 + size body < WORD ==>
+    ?k z1 w1 h1 nf1 vf1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (hfunc sv body v))) z c (q + 4 + C + 4) (pushed sv 0 (UPDATE r 31 sp) h) nf vf)
+        (Mach k z1 w1 (q + 4 + C + 4 + size body) h1 nf1 vf1) /\ Q (k v) h1 /\
       (!y. outs sv y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (hfunc sv body v)) y) /\
       (!q. ~(sp <= q + n /\ q < sp) /\ ~owned E (lens r) r q ==> h1 q = pushed sv 0 (UPDATE r 31 sp) h q)) ==>
   meets f q m (\r. owned E (lens r) r) Z
 proof
   intro
-  have ob "!R W r z c h (Q:num -> (num -> num) -> bool) sp. fine r h /\ stack R W r m /\ (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) (safe R r m) (safe W r m) r h Q /\ r 31 = sp + 96 /\ fine (UPDATE (UPDATE r 31 sp) 29 (q + size (hfunc sv body v))) (pushed sv 0 (UPDATE r 31 sp) h) /\ stack R W (UPDATE (UPDATE r 31 sp) 29 (q + size (hfunc sv body v))) n /\ (!x. x < sp \/ sp + 96 <= x ==> (pushed sv 0 (UPDATE r 31 sp) h) x = h x) /\ installed body f (q + 4 + C + 4) /\ q + 4 + C + 4 + size body < WORD ==> ?k z1 w1 h1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (hfunc sv body v))) z c (q + 4 + C + 4) (pushed sv 0 (UPDATE r 31 sp) h)) (Mach k z1 w1 (q + 4 + C + 4 + size body) h1) /\ Q (k v) h1 /\ (!y. outs sv y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (hfunc sv body v)) y) /\ (!q. ~(sp <= q + n /\ q < sp) /\ ~owned E (lens r) r q ==> h1 q = pushed sv 0 (UPDATE r 31 sp) h q)" { assumption }
+  have ob "!R W r z c h (Q:num -> (num -> num) -> bool) sp nf vf. fine r h /\ stack R W r m /\ (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) (safe R r m) (safe W r m) r h Q /\ r 31 = sp + 96 /\ fine (UPDATE (UPDATE r 31 sp) 29 (q + size (hfunc sv body v))) (pushed sv 0 (UPDATE r 31 sp) h) /\ stack R W (UPDATE (UPDATE r 31 sp) 29 (q + size (hfunc sv body v))) n /\ (!x. x < sp \/ sp + 96 <= x ==> (pushed sv 0 (UPDATE r 31 sp) h) x = h x) /\ installed body f (q + 4 + C + 4) /\ q + 4 + C + 4 + size body < WORD ==> ?k z1 w1 h1 nf1 vf1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (hfunc sv body v))) z c (q + 4 + C + 4) (pushed sv 0 (UPDATE r 31 sp) h) nf vf) (Mach k z1 w1 (q + 4 + C + 4 + size body) h1 nf1 vf1) /\ Q (k v) h1 /\ (!y. outs sv y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (hfunc sv body v)) y) /\ (!q. ~(sp <= q + n /\ q < sp) /\ ~owned E (lens r) r q ==> h1 q = pushed sv 0 (UPDATE r 31 sp) h q)" { assumption }
   have ins "installed (hfunc sv body v) f q" { assumption }
   have sz "q + size (hfunc sv body v) < WORD" { assumption }
   unfold_at ob [hfunc_same]; unfold_at ins [hfunc_same]; unfold_at sz [hfunc_same]
@@ -1588,9 +1588,9 @@ proof
   { assumption }
   { intro
     have s0 "r 31 = sp + 96" { arith }
-    obtain "?k z1 w1 h1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v 0))) z c (q + 4 + C + 4) (pushed sv 0 (UPDATE r 31 sp) h)) (Mach k z1 w1 (q + 4 + C + 4 + size body) h1) /\ Q (k v) h1 /\ (!y. outs sv y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v 0)) y) /\ (!q. ~(sp <= q + n /\ q < sp) /\ ~owned E (lens r) r q ==> h1 q = pushed sv 0 (UPDATE r 31 sp) h q)"
+    obtain "?k z1 w1 h1 nf1 vf1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v 0))) z c (q + 4 + C + 4) (pushed sv 0 (UPDATE r 31 sp) h) nf vf) (Mach k z1 w1 (q + 4 + C + 4 + size body) h1 nf1 vf1) /\ Q (k v) h1 /\ (!y. outs sv y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v 0)) y) /\ (!q. ~(sp <= q + n /\ q < sp) /\ ~owned E (lens r) r q ==> h1 q = pushed sv 0 (UPDATE r 31 sp) h q)"
       { apply h13 "R" "W" "r" "z" "c" "h" "Q" "sp" >> assumption }
-    exists "k" "z1" "w1" "h1"; conjs
+    exists "k" "z1" "w1" "h1" "nf1" "vf1"; conjs
     { assumption }
     { assumption }
     { assumption }
@@ -1602,14 +1602,14 @@ theorem func_frame_any_g: !sv C f q n m body (M:(num -> num) -> num -> bool) v Z
   clen sv = C /\ slen sv <= 96 /\ has sv 29 /\ has sv 30 /\ ~has sv 31 /\ ~has sv 0 /\
   m = n + 96 + a /\ MOD a 16 = 0 /\ (!p. tame (f p)) /\ installed (gfunc sv body v a) f q /\ q + size (gfunc sv body v a) < WORD /\
   (!U V r h Q. fine r h /\ Z U V r h Q ==> !q. M r q ==> V q) /\
-  (!R W r z c h (Q:num -> (num -> num) -> bool) sp. fine r h /\ stack R W r m /\ Z (safe R r m) (safe W r m) r h Q /\ r 31 = sp + 96 + a /\ (!x. sp + 96 <= x /\ x < sp + 96 + a ==> R x /\ W x) /\ fine (UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v a))) (pushed sv 0 (UPDATE r 31 sp) h) /\ stack R W (UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v a))) n /\ (!x. x < sp \/ sp + 96 <= x ==> (pushed sv 0 (UPDATE r 31 sp) h) x = h x) /\ installed body f (q + 4 + C + 4) /\ q + 4 + C + 4 + size body < WORD ==>
-    ?k z1 w1 h1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v a))) z c (q + 4 + C + 4) (pushed sv 0 (UPDATE r 31 sp) h))
-        (Mach k z1 w1 (q + 4 + C + 4 + size body) h1) /\ Q (k v) h1 /\
+  (!R W r z c h (Q:num -> (num -> num) -> bool) sp nf vf. fine r h /\ stack R W r m /\ Z (safe R r m) (safe W r m) r h Q /\ r 31 = sp + 96 + a /\ (!x. sp + 96 <= x /\ x < sp + 96 + a ==> R x /\ W x) /\ fine (UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v a))) (pushed sv 0 (UPDATE r 31 sp) h) /\ stack R W (UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v a))) n /\ (!x. x < sp \/ sp + 96 <= x ==> (pushed sv 0 (UPDATE r 31 sp) h) x = h x) /\ installed body f (q + 4 + C + 4) /\ q + 4 + C + 4 + size body < WORD ==>
+    ?k z1 w1 h1 nf1 vf1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v a))) z c (q + 4 + C + 4) (pushed sv 0 (UPDATE r 31 sp) h) nf vf)
+        (Mach k z1 w1 (q + 4 + C + 4 + size body) h1 nf1 vf1) /\ Q (k v) h1 /\
       (!y. outs sv y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v a)) y) /\
       (!q. ~(sp <= q + n /\ q < sp) /\ ~M r q /\ ~(sp + 96 <= q /\ q < sp + 96 + a) ==> h1 q = pushed sv 0 (UPDATE r 31 sp) h q)) ==>
   meets f q m M Z
 proof
-  intro; unfold [meets_def]; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1
+  intro; unfold [meets_def]; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1
   have own0 "!U V r h Q. fine r h /\ (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) U V r h Q ==> !q. M r q ==> V q" { assumption }
   have zz "(Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) (safe R r m) (safe W r m) r h Q" { assumption }
   have fn "fine r h" { assumption }
@@ -1647,7 +1647,7 @@ proof
   have uo "!y. ~(y = 31) ==> u y = (r:num -> num) y" { intro; rewrite [ud]; apply update_same; assumption }
   have uw "!y. (u:num -> num) y < WORD"
     { intro; cases "y = 31" { have e "y = 31" { assumption }; rewrite [e, u31]; arith } { note e uo "y"; rewrite [e]; apply words } }
-  have s1 "reaches f R W (Mach u z c (q + 4) h) (Mach u z c (q + 4 + clen sv) (pushed sv 0 u h)) /\ installed (Cons (Adr 29 (16 + C + size body)) (app body (Cons (Mov 0 v) (lcode sv 0 (Cons (Addsp (96 + a)) (Cons Ret Nil)))))) f (q + 4 + clen sv)"
+  have s1 "reaches f R W (Mach u z c (q + 4) h nf vf) (Mach u z c (q + 4 + clen sv) (pushed sv 0 u h) nf vf) /\ installed (Cons (Adr 29 (16 + C + size body)) (app body (Cons (Mov 0 v) (lcode sv 0 (Cons (Addsp (96 + a)) (Cons Ret Nil)))))) f (q + 4 + clen sv)"
     { apply spill_run
       { assumption }
       { rewrite [cl]; arith }
@@ -1664,9 +1664,9 @@ proof
   have c3 "installed (lcode sv 0 (Cons (Addsp (96 + a)) (Cons Ret Nil))) f (q + 4 + C + 4 + size body + 4)" { assumption }
   have w2 "WADD (q + 4 + C) 4 = q + 4 + C + 4" { apply wadd_small { simp } { arith } }
   have w3 "WADD (q + 4 + C) (16 + C + size body) = q + size (gfunc sv body v a)" { apply wadd_small { arith } { assumption } }
-  have enter "reaches f R W (Mach r z c q h) (Mach (UPDATE u 29 (q + size (gfunc sv body v a))) z c (q + 4 + C + 4) (pushed sv 0 u h))"
+  have enter "reaches f R W (Mach r z c q h nf vf) (Mach (UPDATE u 29 (q + size (gfunc sv body v a))) z c (q + 4 + C + 4) (pushed sv 0 u h) nf vf)"
     { apply reaches_rule2; rewrite [step_def, i1, go_def, w1, sub, back]
-      apply reaches_trans "f" "R" "W" "Mach u z c (q + 4) h" "Mach u z c (q + 4 + C) (pushed sv 0 u h)" { assumption }
+      apply reaches_trans "f" "R" "W" "Mach u z c (q + 4) h nf vf" "Mach u z c (q + 4 + C) (pushed sv 0 u h) nf vf" { assumption }
       apply reaches_rule2; rewrite [step_def, i2, go_def, w2, w3]
       apply reaches_rule1 }
   have r31 "UPDATE u 29 (q + size (gfunc sv body v a)) 31 = sp"
@@ -1684,7 +1684,7 @@ proof
       apply pushed_outside; rewrite [u31]
       cases side { left; arith } { right; arith } }
   have fk "fine (UPDATE u 29 (q + size (gfunc sv body v a))) (pushed sv 0 u h)"
-    { apply reach_fine "f" "R" "W" "r" "z" "c" "q" "h" "UPDATE u 29 (q + size (gfunc sv body v a))" "z" "c" "q + 4 + C + 4" "pushed sv 0 u h" >> assumption }
+    { apply reach_fine "f" "R" "W" "r" "z" "c" "q" "h" "UPDATE u 29 (q + size (gfunc sv body v a))" "z" "c" "q + 4 + C + 4" "pushed sv 0 u h" "nf" "vf" "nf" "vf" >> assumption }
   have sk "stack R W (UPDATE u 29 (q + size (gfunc sv body v a))) n"
     { unfold [stack_def, r31]; conjs
       { assumption }
@@ -1702,11 +1702,11 @@ proof
       have x1 "r 31 <= x + m" { arith }
       have x2 "x < r 31" { arith }
       use area "x"; split >> assumption }
-  have ob "!R W r z c h (Q:num -> (num -> num) -> bool) sp. fine r h /\ stack R W r m /\ (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) (safe R r m) (safe W r m) r h Q /\ r 31 = sp + 96 + a /\ (!x. sp + 96 <= x /\ x < sp + 96 + a ==> R x /\ W x) /\ fine (UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v a))) (pushed sv 0 (UPDATE r 31 sp) h) /\ stack R W (UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v a))) n /\ (!x. x < sp \/ sp + 96 <= x ==> (pushed sv 0 (UPDATE r 31 sp) h) x = h x) /\ installed body f (q + 4 + C + 4) /\ q + 4 + C + 4 + size body < WORD ==> ?k z1 w1 h1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v a))) z c (q + 4 + C + 4) (pushed sv 0 (UPDATE r 31 sp) h)) (Mach k z1 w1 (q + 4 + C + 4 + size body) h1) /\ Q (k v) h1 /\ (!y. outs sv y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v a)) y) /\ (!q. ~(sp <= q + n /\ q < sp) /\ ~M r q /\ ~(sp + 96 <= q /\ q < sp + 96 + a) ==> h1 q = pushed sv 0 (UPDATE r 31 sp) h q)" { assumption }
-  obtain "?k z1 w1 h1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v a))) z c (q + 4 + C + 4) (pushed sv 0 (UPDATE r 31 sp) h)) (Mach k z1 w1 (q + 4 + C + 4 + size body) h1) /\ Q (k v) h1 /\ (!y. outs sv y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v a)) y) /\ (!q. ~(sp <= q + n /\ q < sp) /\ ~M r q /\ ~(sp + 96 <= q /\ q < sp + 96 + a) ==> h1 q = pushed sv 0 (UPDATE r 31 sp) h q)"
+  have ob "!R W r z c h (Q:num -> (num -> num) -> bool) sp nf vf. fine r h /\ stack R W r m /\ (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) (safe R r m) (safe W r m) r h Q /\ r 31 = sp + 96 + a /\ (!x. sp + 96 <= x /\ x < sp + 96 + a ==> R x /\ W x) /\ fine (UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v a))) (pushed sv 0 (UPDATE r 31 sp) h) /\ stack R W (UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v a))) n /\ (!x. x < sp \/ sp + 96 <= x ==> (pushed sv 0 (UPDATE r 31 sp) h) x = h x) /\ installed body f (q + 4 + C + 4) /\ q + 4 + C + 4 + size body < WORD ==> ?k z1 w1 h1 nf1 vf1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v a))) z c (q + 4 + C + 4) (pushed sv 0 (UPDATE r 31 sp) h) nf vf) (Mach k z1 w1 (q + 4 + C + 4 + size body) h1 nf1 vf1) /\ Q (k v) h1 /\ (!y. outs sv y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v a)) y) /\ (!q. ~(sp <= q + n /\ q < sp) /\ ~M r q /\ ~(sp + 96 <= q /\ q < sp + 96 + a) ==> h1 q = pushed sv 0 (UPDATE r 31 sp) h q)" { assumption }
+  obtain "?k z1 w1 h1 nf1 vf1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v a))) z c (q + 4 + C + 4) (pushed sv 0 (UPDATE r 31 sp) h) nf vf) (Mach k z1 w1 (q + 4 + C + 4 + size body) h1 nf1 vf1) /\ Q (k v) h1 /\ (!y. outs sv y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v a)) y) /\ (!q. ~(sp <= q + n /\ q < sp) /\ ~M r q /\ ~(sp + 96 <= q /\ q < sp + 96 + a) ==> h1 q = pushed sv 0 (UPDATE r 31 sp) h q)"
     { apply h13 "R" "W" "r" "z" "c" "h" "Q" "sp" >> assumption }
   have qq "Q (k v) h1" { assumption }
-  have rb "reaches f R W (Mach (UPDATE u 29 (q + size (gfunc sv body v a))) z c (q + 4 + C + 4) (pushed sv 0 u h)) (Mach k z1 w1 (q + 4 + C + 4 + size body) h1)" { rewrite [ud]; assumption }
+  have rb "reaches f R W (Mach (UPDATE u 29 (q + size (gfunc sv body v a))) z c (q + 4 + C + 4) (pushed sv 0 u h) nf vf) (Mach k z1 w1 (q + 4 + C + 4 + size body) h1 nf1 vf1)" { rewrite [ud]; assumption }
   have ko "!y. outs sv y ==> k y = UPDATE u 29 (q + size (gfunc sv body v a)) y" { rewrite [ud]; assumption }
   have mem "!q. ~(sp <= q + n /\ q < sp) /\ ~M r q /\ ~(sp + 96 <= q /\ q < sp + 96 + a) ==> h1 q = pushed sv 0 u h q" { rewrite [ud]; assumption }
   have k31 "k 31 = sp"
@@ -1724,7 +1724,7 @@ proof
     { have e "UPDATE k 0 (k v) 31 = k 31" { apply update_same; simp }
       rewrite [e, k31] }
   have w4 "WADD (q + 4 + C + 4 + size body) 4 = q + 4 + C + 4 + size body + 4" { apply wadd_small { simp } { arith } }
-  have s3 "reaches f R W (Mach (UPDATE k 0 (k v)) z1 w1 (q + 4 + C + 4 + size body + 4) h1) (Mach (popped sv 0 (UPDATE k 0 (k v)) h1) z1 w1 (q + 4 + C + 4 + size body + 4 + clen sv) h1) /\ installed (Cons (Addsp (96 + a)) (Cons Ret Nil)) f (q + 4 + C + 4 + size body + 4 + clen sv)"
+  have s3 "reaches f R W (Mach (UPDATE k 0 (k v)) z1 w1 (q + 4 + C + 4 + size body + 4) h1 nf1 vf1) (Mach (popped sv 0 (UPDATE k 0 (k v)) h1) z1 w1 (q + 4 + C + 4 + size body + 4 + clen sv) h1 nf1 vf1) /\ installed (Cons (Addsp (96 + a)) (Cons Ret Nil)) f (q + 4 + C + 4 + size body + 4 + clen sv)"
     { apply reload_run
       { assumption }
       { rewrite [cl]; arith }
@@ -1751,11 +1751,11 @@ proof
   have f30 "UPDATE (popped sv 0 (UPDATE k 0 (k v)) h1) 31 (r 31) 30 = r 30"
     { have e "UPDATE (popped sv 0 (UPDATE k 0 (k v)) h1) 31 (r 31) 30 = popped sv 0 (UPDATE k 0 (k v)) h1 30" { apply update_same; simp }
       rewrite [e, p30] }
-  exists "UPDATE (popped sv 0 (UPDATE k 0 (k v)) h1) 31 (r 31)" "z1" "w1" "h1"; conjs
-  { apply reaches_trans "f" "R" "W" "Mach r z c q h" "Mach (UPDATE u 29 (q + size (gfunc sv body v a))) z c (q + 4 + C + 4) (pushed sv 0 u h)" { assumption }
-    apply reaches_trans "f" "R" "W" "Mach (UPDATE u 29 (q + size (gfunc sv body v a))) z c (q + 4 + C + 4) (pushed sv 0 u h)" "Mach k z1 w1 (q + 4 + C + 4 + size body) h1" { assumption }
+  exists "UPDATE (popped sv 0 (UPDATE k 0 (k v)) h1) 31 (r 31)" "z1" "w1" "h1" "nf1" "vf1"; conjs
+  { apply reaches_trans "f" "R" "W" "Mach r z c q h nf vf" "Mach (UPDATE u 29 (q + size (gfunc sv body v a))) z c (q + 4 + C + 4) (pushed sv 0 u h) nf vf" { assumption }
+    apply reaches_trans "f" "R" "W" "Mach (UPDATE u 29 (q + size (gfunc sv body v a))) z c (q + 4 + C + 4) (pushed sv 0 u h) nf vf" "Mach k z1 w1 (q + 4 + C + 4 + size body) h1 nf1 vf1" { assumption }
     apply reaches_rule2; rewrite [step_def, i3, go_def, w4]
-    apply reaches_trans "f" "R" "W" "Mach (UPDATE k 0 (k v)) z1 w1 (q + 4 + C + 4 + size body + 4) h1" "Mach (popped sv 0 (UPDATE k 0 (k v)) h1) z1 w1 (q + 4 + C + 4 + size body + 4 + C) h1" { assumption }
+    apply reaches_trans "f" "R" "W" "Mach (UPDATE k 0 (k v)) z1 w1 (q + 4 + C + 4 + size body + 4) h1 nf1 vf1" "Mach (popped sv 0 (UPDATE k 0 (k v)) h1) z1 w1 (q + 4 + C + 4 + size body + 4 + C) h1 nf1 vf1" { assumption }
     apply reaches_rule2; rewrite [step_def, i4, go_def, w5, p31, w6]
     apply reaches_rule2; rewrite [step_def, i5, go_def, f30]
     apply reaches_rule1 }
@@ -1778,7 +1778,7 @@ proof
           { intro; have e "y = 29" { assumption }
             have hh "has sv y" { rewrite [e]; assumption }
             absurd }
-        have nz "~(y = 0)" { intro; cases range >> arith }
+        have nf "~(y = 0)" { intro; cases range >> arith }
         note e2 update_same "k" "0" "k v" "y"
         note e4 ro "y"
         have oo "outs sv y"
@@ -1823,15 +1823,15 @@ theorem func_direct_any_g: !sv C f q n m body (M:(num -> num) -> num -> bool) v 
   clen sv = C /\ slen sv <= 96 /\ has sv 29 /\ has sv 30 /\ ~has sv 31 /\ ~has sv 0 /\
   m = n + 96 /\ (!p. tame (f p)) /\ installed (hfunc sv body v) f q /\ q + size (hfunc sv body v) < WORD /\
   (!U V r h Q. fine r h /\ Z U V r h Q ==> !q. M r q ==> V q) /\
-  (!R W r z c h (Q:num -> (num -> num) -> bool) sp. fine r h /\ stack R W r m /\ Z (safe R r m) (safe W r m) r h Q /\ r 31 = sp + 96 /\ fine (UPDATE (UPDATE r 31 sp) 29 (q + size (hfunc sv body v))) (pushed sv 0 (UPDATE r 31 sp) h) /\ stack R W (UPDATE (UPDATE r 31 sp) 29 (q + size (hfunc sv body v))) n /\ (!x. x < sp \/ sp + 96 <= x ==> (pushed sv 0 (UPDATE r 31 sp) h) x = h x) /\ installed body f (q + 4 + C + 4) /\ q + 4 + C + 4 + size body < WORD ==>
-    ?k z1 w1 h1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (hfunc sv body v))) z c (q + 4 + C + 4) (pushed sv 0 (UPDATE r 31 sp) h))
-        (Mach k z1 w1 (q + 4 + C + 4 + size body) h1) /\ Q (k v) h1 /\
+  (!R W r z c h (Q:num -> (num -> num) -> bool) sp nf vf. fine r h /\ stack R W r m /\ Z (safe R r m) (safe W r m) r h Q /\ r 31 = sp + 96 /\ fine (UPDATE (UPDATE r 31 sp) 29 (q + size (hfunc sv body v))) (pushed sv 0 (UPDATE r 31 sp) h) /\ stack R W (UPDATE (UPDATE r 31 sp) 29 (q + size (hfunc sv body v))) n /\ (!x. x < sp \/ sp + 96 <= x ==> (pushed sv 0 (UPDATE r 31 sp) h) x = h x) /\ installed body f (q + 4 + C + 4) /\ q + 4 + C + 4 + size body < WORD ==>
+    ?k z1 w1 h1 nf1 vf1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (hfunc sv body v))) z c (q + 4 + C + 4) (pushed sv 0 (UPDATE r 31 sp) h) nf vf)
+        (Mach k z1 w1 (q + 4 + C + 4 + size body) h1 nf1 vf1) /\ Q (k v) h1 /\
       (!y. outs sv y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (hfunc sv body v)) y) /\
       (!q. ~(sp <= q + n /\ q < sp) /\ ~M r q ==> h1 q = pushed sv 0 (UPDATE r 31 sp) h q)) ==>
   meets f q m M Z
 proof
   intro
-  have ob "!R W r z c h (Q:num -> (num -> num) -> bool) sp. fine r h /\ stack R W r m /\ (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) (safe R r m) (safe W r m) r h Q /\ r 31 = sp + 96 /\ fine (UPDATE (UPDATE r 31 sp) 29 (q + size (hfunc sv body v))) (pushed sv 0 (UPDATE r 31 sp) h) /\ stack R W (UPDATE (UPDATE r 31 sp) 29 (q + size (hfunc sv body v))) n /\ (!x. x < sp \/ sp + 96 <= x ==> (pushed sv 0 (UPDATE r 31 sp) h) x = h x) /\ installed body f (q + 4 + C + 4) /\ q + 4 + C + 4 + size body < WORD ==> ?k z1 w1 h1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (hfunc sv body v))) z c (q + 4 + C + 4) (pushed sv 0 (UPDATE r 31 sp) h)) (Mach k z1 w1 (q + 4 + C + 4 + size body) h1) /\ Q (k v) h1 /\ (!y. outs sv y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (hfunc sv body v)) y) /\ (!q. ~(sp <= q + n /\ q < sp) /\ ~M r q ==> h1 q = pushed sv 0 (UPDATE r 31 sp) h q)" { assumption }
+  have ob "!R W r z c h (Q:num -> (num -> num) -> bool) sp nf vf. fine r h /\ stack R W r m /\ (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) (safe R r m) (safe W r m) r h Q /\ r 31 = sp + 96 /\ fine (UPDATE (UPDATE r 31 sp) 29 (q + size (hfunc sv body v))) (pushed sv 0 (UPDATE r 31 sp) h) /\ stack R W (UPDATE (UPDATE r 31 sp) 29 (q + size (hfunc sv body v))) n /\ (!x. x < sp \/ sp + 96 <= x ==> (pushed sv 0 (UPDATE r 31 sp) h) x = h x) /\ installed body f (q + 4 + C + 4) /\ q + 4 + C + 4 + size body < WORD ==> ?k z1 w1 h1 nf1 vf1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (hfunc sv body v))) z c (q + 4 + C + 4) (pushed sv 0 (UPDATE r 31 sp) h) nf vf) (Mach k z1 w1 (q + 4 + C + 4 + size body) h1 nf1 vf1) /\ Q (k v) h1 /\ (!y. outs sv y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (hfunc sv body v)) y) /\ (!q. ~(sp <= q + n /\ q < sp) /\ ~M r q ==> h1 q = pushed sv 0 (UPDATE r 31 sp) h q)" { assumption }
   have ins "installed (hfunc sv body v) f q" { assumption }
   have sz "q + size (hfunc sv body v) < WORD" { assumption }
   unfold_at ob [hfunc_same]; unfold_at ins [hfunc_same]; unfold_at sz [hfunc_same]
@@ -1850,9 +1850,9 @@ proof
   { assumption }
   { intro
     have s0 "r 31 = sp + 96" { arith }
-    obtain "?k z1 w1 h1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v 0))) z c (q + 4 + C + 4) (pushed sv 0 (UPDATE r 31 sp) h)) (Mach k z1 w1 (q + 4 + C + 4 + size body) h1) /\ Q (k v) h1 /\ (!y. outs sv y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v 0)) y) /\ (!q. ~(sp <= q + n /\ q < sp) /\ ~M r q ==> h1 q = pushed sv 0 (UPDATE r 31 sp) h q)"
+    obtain "?k z1 w1 h1 nf1 vf1. reaches f R W (Mach (UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v 0))) z c (q + 4 + C + 4) (pushed sv 0 (UPDATE r 31 sp) h) nf vf) (Mach k z1 w1 (q + 4 + C + 4 + size body) h1 nf1 vf1) /\ Q (k v) h1 /\ (!y. outs sv y ==> k y = UPDATE (UPDATE r 31 sp) 29 (q + size (gfunc sv body v 0)) y) /\ (!q. ~(sp <= q + n /\ q < sp) /\ ~M r q ==> h1 q = pushed sv 0 (UPDATE r 31 sp) h q)"
       { apply h13 "R" "W" "r" "z" "c" "h" "Q" "sp" >> assumption }
-    exists "k" "z1" "w1" "h1"; conjs
+    exists "k" "z1" "w1" "h1" "nf1" "vf1"; conjs
     { assumption }
     { assumption }
     { assumption }

@@ -1,6 +1,6 @@
 pub fn span_digits(s: &[u8], at: usize) -> (n: usize)
     requires at <= s.len()
-    ensures run(s, at, n),
+    ensures run(s, at, n) free n
 {
     let mut k: usize = 0;
     let mut left: usize = 0;

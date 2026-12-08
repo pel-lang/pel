@@ -1,0 +1,17 @@
+pub fn wr(h: &mut [u8], i: usize, v: u32) -> (r: usize)
+    requires 4 * i + 3 < h.len()
+    ensures
+        r == 0,
+        h[4 * i] == v % 256,
+        h[4 * i + 1] == v / 256 % 256,
+        h[4 * i + 2] == v / 65536 % 256,
+        h[4 * i + 3] == v / 16777216,
+        forall j in 0..h.len(): (j < 4 * i || j >= 4 * i + 4) ==> h[j] == old(h)[j],
+{
+    let p = 4 * i;
+    h[p] = (v % 256) as u8;
+    h[p + 1] = (v / 256 % 256) as u8;
+    h[p + 2] = (v / 65536 % 256) as u8;
+    h[p + 3] = (v / 16777216) as u8;
+    return 0;
+}

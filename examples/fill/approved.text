@@ -19,6 +19,9 @@ define pel_main_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> nu
 main.layout.writes 99216da2d8aacd023ea5cddebc55e47988633b7180422d0fbab44fdab236bd48
 define pel_main_writes = \r p. owned (UPDATE (UPDATE (\y. Dead) 2 Unique) 0 Shared) (lens r) r p;
 
+main.free 30258d51376043053ee4ec789e851c88711129fa6443eaacf442a4dd9d9ff51d
+free out[r..]
+
 base.num.IND_SUC 9809eed407a6d23a12fd74f9725e9ccbc1a8d980aff56cbbe5e100df3b9a210d
 specify ind_suc IND_SUC infinity;
 
@@ -118,8 +121,8 @@ define contract_ev P K N (E:seq -> num -> seq -> bool) (t:elog) (Q:num -> seq ->
 fill.exact.result f3fc2eb7fa938bbbeaaef84821b8d5f3c29cf9ca68e6056f8f70e05579a05336
 exact (pel_fill_unique: !(s_buf:seq) (s_read:seq) (t_buf_a:seq) (v_r_a:num) (t_buf_b:seq) (v_r_b:num). pel_fill_requires s_buf ==> pel_fill_ensures s_buf t_buf_a v_r_a s_read ==> pel_fill_ensures s_buf t_buf_b v_r_b s_read ==> v_r_a = v_r_b)
 
-fill.exact.buf fbb7f55d2daf57a54b0fd857739ea34c11aa29809ab88151ee57b320b903bbc1
-below the result (pel_fill_unique_buf_below: !(s_buf:seq) (s_read:seq) (t_buf_a:seq) (v_r_a:num) (t_buf_b:seq) (v_r_b:num). pel_fill_requires s_buf ==> pel_fill_ensures s_buf t_buf_a v_r_a s_read ==> pel_fill_ensures s_buf t_buf_b v_r_b s_read ==> (!i. i < v_r_a ==> sq_at t_buf_a i = sq_at t_buf_b i))
+fill.exact.buf fdb6915a4f9d47951d2a2b508b8e68fe39b801e836742f8ca225159217891922
+below the free mark (pel_fill_unique_buf_kept: !(s_buf:seq) (s_read:seq) (t_buf_a:seq) (v_r_a:num) (t_buf_b:seq) (v_r_b:num). pel_fill_requires s_buf ==> pel_fill_ensures s_buf t_buf_a v_r_a s_read ==> pel_fill_ensures s_buf t_buf_b v_r_b s_read ==> (!i. i < v_r_a ==> sq_at t_buf_a i = sq_at t_buf_b i))
 
 fill.proved.stack 1cec78e1f3bb1dba136a6f035ceaf69dc8a05b5a6026f4b2747c45951300dbd1
 stack <= 0 (pel_fill_stack: !m0 lo hi q. aligned q /\ loaded pel_fill_machine m0 q /\ lo <= q /\ q + pel_fill_size <= hi /\ hi < WORD ==> meets2 tlog (sys_conv lo hi m0) 0 pel_fill_writes pel_fill_allowed pel_fill_spec q)
@@ -127,20 +130,26 @@ stack <= 0 (pel_fill_stack: !m0 lo hi q. aligned q /\ loaded pel_fill_machine m0
 fill.proved.footprint ca6d7789bf3beab3748b26023d931540d887e2269c83aab41dd31ffcb25f1e14
 writes buf; stack <= 0
 
+fill.proved.writes_buf 0ff9fd845fdf57f490de8757c143b0e061973c653f41d892931c8a75e4228a3f
+all of buf (no theorem narrows it)
+
 fill.proved.steps 93915b6d4573bc8a6fb4b25002209af160af51fe21e2939b07d48273ac154c07
 unbounded (given without a `within` clause: the producer proved no bound)
 
 main.exact.result fb0b7510c668631a4e27260d15da0de12addb070092592e2a208cd07bd8e24de
 exact (pel_main_unique: !(s_input:seq) (s_out:seq) (s_read:seq) (t_out_a:seq) (v_r_a:num) (t_out_b:seq) (v_r_b:num). pel_main_requires s_input s_out ==> pel_main_ensures s_input s_out t_out_a v_r_a s_read ==> pel_main_ensures s_input s_out t_out_b v_r_b s_read ==> v_r_a = v_r_b)
 
-main.exact.out 95743dda231319b7f788e3aa4f367b2cba52cf14b5b4e96d4737582ff472152b
-below the result (pel_main_unique_out_below: !(s_input:seq) (s_out:seq) (s_read:seq) (t_out_a:seq) (v_r_a:num) (t_out_b:seq) (v_r_b:num). pel_main_requires s_input s_out ==> pel_main_ensures s_input s_out t_out_a v_r_a s_read ==> pel_main_ensures s_input s_out t_out_b v_r_b s_read ==> (!i. i < v_r_a ==> sq_at t_out_a i = sq_at t_out_b i))
+main.exact.out 729c10d607457606aed0d607be5632c4edfa4e428b0841efd1928793456e6390
+below the free mark (pel_main_unique_out_kept: !(s_input:seq) (s_out:seq) (s_read:seq) (t_out_a:seq) (v_r_a:num) (t_out_b:seq) (v_r_b:num). pel_main_requires s_input s_out ==> pel_main_ensures s_input s_out t_out_a v_r_a s_read ==> pel_main_ensures s_input s_out t_out_b v_r_b s_read ==> (!i. i < v_r_a ==> sq_at t_out_a i = sq_at t_out_b i))
 
 main.proved.stack 64d416c222bb0bc3ea94cb3b175d60c3994704feab6026707d7fbd959a1c31b1
 stack <= 96 (pel_main_stack: !m0 lo hi q. aligned q /\ loaded pel_main_machine m0 q /\ lo <= q /\ q + pel_main_size <= hi /\ hi < WORD /\ meets2 tlog (sys_conv lo hi m0) 0 pel_fill_writes anyl pel_fill_spec (q + pel_main_size) ==> meets2 tlog (sys_conv lo hi m0) 96 pel_main_writes pel_main_allowed pel_main_spec q)
 
 main.proved.footprint 9392a6a83cc42d0f6e95563b1bbc64a0a21966502c4294272d91e76bcf2cbee3
 writes out; stack <= 96
+
+main.proved.writes_out 3a9db31dba521bbdcc12a8723e036e81ca7ffd03053e944d0f917fb92840d13e
+all of out (no theorem narrows it)
 
 main.proved.steps c05b1379df98da17f6181a1e9b6d83587138744f07e8dc5d9884428b019c1a87
 unbounded (given and calls others: `within` is not yet for a function that calls)

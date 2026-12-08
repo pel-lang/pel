@@ -1,0 +1,23 @@
+pub fn ty_mk(h: &mut [u8], kn: u32, a: u32, b: u32) -> (r: u32)
+    free r, h
+{
+    let n = rd(h, 1);
+    let mut k: u32 = 0;
+    while k < n
+        invariant n < 4294967296
+    {
+        let s = ty_is(h, k, kn, a, b);
+        if s == 1 {
+            return k;
+        }
+        k = k + 1;
+    }
+    if n >= MAXTY {
+        return NONE;
+    }
+    let vd1 = wr(h, TYB + 4 * (n as usize), kn);
+    let vd2 = wr(h, TYB + 4 * (n as usize) + 1, a);
+    let vd3 = wr(h, TYB + 4 * (n as usize) + 2, b);
+    let vd4 = wr(h, 1, n + 1);
+    return n;
+}

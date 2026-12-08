@@ -1,0 +1,29 @@
+pub fn nm_add(input: &[u8], o: &mut [u8]) -> (r: u32)
+    free r, o
+{
+    let s = rd(o, 14) as usize;
+    let e = rd(o, 15) as usize;
+    if s > e {
+        return NONE;
+    }
+    if e > input.len() {
+        return NONE;
+    }
+    let top = rd(o, 1) as usize;
+    let n = e - s;
+    if top + n > NPN {
+        return NONE;
+    }
+    if NPB + NPN > o.len() {
+        return NONE;
+    }
+    let mut i: usize = 0;
+    while i < n
+        invariant top + n <= NPN, NPB + NPN <= o.len(), s + n <= input.len()
+    {
+        o[NPB + top + i] = input[s + i];
+        i = i + 1;
+    }
+    let k = nm_reg(o, n as u32);
+    return k;
+}

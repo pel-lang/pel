@@ -1,6 +1,8 @@
 pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
     requires out.len() >= 3
-    ensures r == 3
+    ensures r == 3,
+        forall j in 3..out.len(): out[j] == old(out)[j]
+    free out
 {
     let a = first(input);
     let b = skips(input);

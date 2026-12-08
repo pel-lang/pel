@@ -1,0 +1,11 @@
+pub fn lg_not(o: &[u8], h: &mut [u8]) -> (r: u32)
+    free r, h
+{
+    let bo = ty_bool(h);
+    let p = mk_var(h, 17, bo);
+    let cf = mk_const(h, 13, bo);
+    let imp = lg_op2(h, 9, p, cf);
+    let ap = t_abs(h, p, imp);
+    let s = lg_same(o, 14, ap);
+    return s;
+}

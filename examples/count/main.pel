@@ -6,9 +6,14 @@ pub fn main(input: &[u8], out: &mut [u8], state: &mut [u8]) -> (r: usize)
     ensures
         state[0] < 10,
         0 < input.len() ==> r == 1,
+        input.len() == 0 ==> r == 0,
         0 < input.len() ==> out[0] == old(state)[0] + 48,
+        input.len() == 0 ==> out[0] == old(out)[0],
+        forall j in 1..out.len(): out[j] == old(out)[j],
+        input.len() == 0 ==> state[0] == old(state)[0],
         0 < input.len() && old(state)[0] < 9 ==> state[0] == old(state)[0] + 1,
-        0 < input.len() && old(state)[0] == 9 ==> state[0] == 0
+        0 < input.len() && old(state)[0] == 9 ==> state[0] == 0,
+        forall j in 1..state.len(): state[j] == old(state)[j],
 {
     if input.len() == 0 {
         return 0;

@@ -44,14 +44,17 @@ fn direct(kind: &str, face: &str, source: &str, printed: Option<&str>, out: &str
     let theirs = theirs?;
     let (face, items) = (parsed(face)?, parsed(source)?);
     let known: Vec<syntax::Item> = theirs.iter().flatten().cloned().collect();
+    let at = printed.unwrap_or_default();
     let printed = match printed {
         Some(p) => Some(std::fs::read_to_string(p).map_err(|e| format!("{p}: {e}"))?),
         None => None,
     };
     let text = match (kind, printed) {
+        ("leaf", Some(p)) if let Some(t) = pel::sepmod::leaf(&face, &items, &known, at, &p, out)? => t,
         ("leaf", None) => pel::direct::code(&face, &items, &known)?,
         ("leaf", Some(p)) => pel::direct::proof(&face, &items, &known, &p)?,
         ("caller", None) => pel::caller::code(&face, &theirs, &items)?,
+        ("caller", Some(p)) if let Some(t) = pel::sepmod::caller(&face, &theirs, &items, &known, at, &p, out)? => t,
         ("caller", Some(p)) => pel::caller::proof(&face, &theirs, &items, &known, &p)?,
         _ => return Err("the kind should be leaf or caller".into()),
     };
@@ -88,6 +91,7 @@ fn main() {
                 [] => pel::exe::executable(&main, pel::exe::Shape::Whole),
                 ["split"] => pel::exe::executable(&main, pel::exe::Shape::Split),
                 ["arena"] => pel::exe::executable(&main, pel::exe::Shape::Arena),
+                ["words"] => pel::exe::executable(&main, pel::exe::Shape::Words),
                 _ => Err("the mode should be split, arena or nothing".into()),
             })
             .and_then(|file| {

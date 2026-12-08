@@ -1,0 +1,15 @@
+pub fn d_a(o: &mut [u8], h: &mut [u8]) -> (r: u32)
+    free r, o, h
+{
+    let n = rd(o, 9);
+    if n != 2 {
+        return 0;
+    }
+    let i = arg(o, 0);
+    let j = arg(o, 1);
+    let f = mid(o, i);
+    let x = mid(o, j);
+    let t = mk_app(h, f, x);
+    let s = mi_add(o, t);
+    return s;
+}

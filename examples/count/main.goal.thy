@@ -33,7 +33,7 @@
 --   define pel_main_ensures (s_input:seq) (s_out:seq) (s_state:seq) (t_out:seq) (t_state:seq) (v_r:num) =
 --     (((sq_at t_state) 0) < 10) /\ ((0 < (sq_len s_input)) ==> (v_r = 1)) /\ ((0 < (sq_len s_input)) ==> (((sq_at t_out) 0) = (((sq_at s_state) 0) + 48))) /\ (((0 < (sq_len s_input)) /\ (((sq_at s_state) 0) < 9)) ==> (((sq_at t_state) 0) = (((sq_at s_state) 0) + 1))) /\ (((0 < (sq_len s_input)) /\ (((sq_at s_state) 0) = 9)) ==> (((sq_at t_state) 0) = 0));
 
-theorem pel_main_pro: !f R W q (r:num -> num) z c h (s_input:seq) (s_out:seq) (s_state:seq).
+theorem pel_main_pro: !f R W q (r:num -> num) z c h nf vf (s_input:seq) (s_out:seq) (s_state:seq).
   installed pel_main_code f q /\
   q + SIZE < WORD /\
   (!y. r y < WORD) /\
@@ -53,7 +53,7 @@ theorem pel_main_pro: !f R W q (r:num -> num) z c h (s_input:seq) (s_out:seq) (s
   (!i j. i < r 3 ==> j < r 5 ==> ~(r 2 + i = r 4 + j)) /\
   (!i j. i < r 5 ==> j < r 1 ==> ~(r 4 + i = r 0 + j)) /\
   pel_main_requires s_input s_out s_state ==>
-  ?u. reaches f R W (Mach r z c q h) u /\ (at u (\k z1 c1 p1 h1. p1 = r 30 /\ (!y. 16 <= y ==> k y = r y) /\ kept (Span (r 2) (r 3) (Span (r 4) (r 5) Open)) h1 h /\ pel_main_ensures s_input s_out s_state (sq_of (r 3) (\i. h1 (r 2 + i))) (sq_of (r 5) (\i. h1 (r 4 + i))) (k 0)))
+  ?u. reaches f R W (Mach r z c q h nf vf) u /\ (at u (\k z1 c1 p1 h1. p1 = r 30 /\ (!y. 16 <= y ==> k y = r y) /\ kept (Span (r 2) (r 3) (Span (r 4) (r 5) Open)) h1 h /\ pel_main_ensures s_input s_out s_state (sq_of (r 3) (\i. h1 (r 2 + i))) (sq_of (r 5) (\i. h1 (r 4 + i))) (k 0)))
 proof
   ...
 qed

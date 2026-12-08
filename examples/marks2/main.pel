@@ -3,6 +3,7 @@ pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
     ensures
         r == input.len(),
         forall j in 0..input.len(): out[j] == 88
+    free out[r..]
 {
     let n = input.len();
     let mut i: usize = 0;

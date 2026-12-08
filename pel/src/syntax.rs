@@ -1564,6 +1564,14 @@ impl Parser {
                     self.need("(")?;
                     self.need(")")?;
                     e = Expr { line, kind: ExprKind::Len(Box::new(e)) };
+                } else if self.method("put") {
+                    self.next();
+                    self.need("(")?;
+                    let i = self.expr()?;
+                    self.need(",")?;
+                    let x = self.expr()?;
+                    self.need(")")?;
+                    e = Expr { line, kind: ExprKind::Call("#put".into(), vec![e, i, x]) };
                 } else if let Some((_, name)) = made {
                     self.next();
                     self.need("(")?;

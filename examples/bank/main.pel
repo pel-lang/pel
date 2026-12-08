@@ -1,6 +1,6 @@
 pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
     requires out.len() >= 2
-    ensures r == 2, out[0] + out[1] == 130
+    ensures r == 2, out[0] + out[1] == 130 free out
 {
     let mut a = Acc { bal: 65, ops: 0 };
     let mut b = Acc { bal: 65, ops: 0 };

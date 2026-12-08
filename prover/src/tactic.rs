@@ -9,10 +9,14 @@ use std::collections::BTreeMap;
 
 #[path = "direct.rs"]
 mod direct;
+#[path = "sepmark.rs"]
+mod sepmark;
 #[path = "reflect.rs"]
 mod reflect;
 #[path = "sep.rs"]
 mod sep;
+#[path = "sepfast.rs"]
+mod sepfast;
 
 #[derive(Clone)]
 pub struct Goal {
@@ -321,8 +325,8 @@ impl Goal {
     }
 
     fn new_name(&self) -> String {
-        let used = |n: &usize| !self.asms.iter().any(|(m, _)| *m == format!("h{n}"));
-        format!("h{}", (1..).find(used).unwrap_or(0))
+        let taken: std::collections::HashSet<&str> = self.asms.iter().map(|(m, _)| m.as_str()).collect();
+        format!("h{}", (1..).find(|n: &usize| !taken.contains(format!("h{n}").as_str())).unwrap_or(0))
     }
 }
 
@@ -387,10 +391,10 @@ impl Context {
             if name == "at_state" && args.is_empty() {
                 let st = mach_state(&g.concl).ok_or_else(|| format!("at_state: the goal has no reaches:\n{}", g.show()))?;
                 let (head, parts) = crate::syntax::strip_app(&st);
-                if !is_const(&head, "Mach") || parts.len() != 5 {
-                    return Err("at_state: the state is not Mach r z c p h".into());
+                if !is_const(&head, "Mach") || parts.len() != 7 {
+                    return Err("at_state: the state is not Mach r z c p h n v".into());
                 }
-                let names = ["$R", "$Z", "$C", "$P", "$H"];
+                let names = ["$R", "$Z", "$C", "$P", "$H", "$N", "$V"];
                 let mut subs: Vec<(&str, String)> = vec![];
                 let (up, wrote) = crate::syntax::strip_app(&parts[4]);
                 if is_const(&up, "UPDATE") && wrote.len() == 3 {
@@ -644,6 +648,14 @@ impl Context {
                 match got {
                     Err(e) if e.contains("out of time") && !was && limit.outer_open() => {
                         crate::auto::revive();
+                        if let Ok(path) = std::env::var("PEL_BRIEF_LOG") {
+                            use std::io::Write;
+                            let at = e.split("line ").nth(1).and_then(|r| r.split(':').next()).unwrap_or("?").to_string();
+                            let what: String = written(b).replace('\n', " ").chars().take(160).collect();
+                            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                                let _ = writeln!(f, "line {at}, {} facts: {what}", g.asms.len());
+                            }
+                        }
                         Err("brief: gave up".into())
                     }
                     other => other,
@@ -1106,7 +1118,7 @@ impl Context {
                 facts.extend(byte_read(g, self.thms.get("byte_small"), &state[0], &state[1])?);
                 return self.add_all(g, &facts, &mut |sub| self.again(sub, targets, n, run, &chain, &now, count, true, k));
             }
-            if !is_const(&head, "Mach") || state.len() != 5 {
+            if !is_const(&head, "Mach") || state.len() != 7 {
                 break "the state is not a machine state".to_string();
             }
             let pc = &state[3];
@@ -1133,7 +1145,7 @@ impl Context {
                 break format!("no instruction is known at {}", show(pc));
             }
             let mut map: Vec<(Term, Term)> = run.vars[..4].iter().cloned().zip(run.parts[..4].iter().cloned()).collect();
-            map.extend(run.vars[4..9].iter().cloned().zip(state.iter().cloned()));
+            map.extend(run.vars[4..11].iter().cloned().zip(state.iter().cloned()));
             let term = Thm::inst(&map, &Thm::refl(&run.pattern)?)?;
             let Some((term, _)) = term.concl().dest_eq() else { break "bad step lemma".to_string() };
             let next = num_op("WADD", pc, &crate::arith::mk_numeral(4)?)?;
@@ -1146,10 +1158,10 @@ impl Context {
             };
             let after = rhs(&eq)?;
             let (head, state) = crate::syntax::strip_app(&after);
-            if !(is_const(&head, "Mach") && state.len() == 5 || is_const(&head, "COND") && state.len() == 3) {
+            if !(is_const(&head, "Mach") && state.len() == 7 || is_const(&head, "COND") && state.len() == 3) {
                 break format!("the instruction at {} does not give a state: {}", show(pc), show(&after));
             }
-            map.push((run.vars[9].clone(), after.clone()));
+            map.push((run.vars[11].clone(), after.clone()));
             self.probe("run_to: step equation", &eq, &[]);
             let before = chain.clone();
             let mut sum = None;
@@ -1157,8 +1169,8 @@ impl Context {
                 let (_, args) = crate::syntax::strip_app(chain.concl());
                 let Some(took) = args.first().cloned() else { break "bad chain".to_string() };
                 let Some(th) = crate::arith::eval(&num_op("+", &took, &crate::arith::mk_numeral(1)?)?)? else { break "the count is not a number".to_string() };
-                map.push((run.vars[10].clone(), took));
-                map.push((run.vars[11].clone(), rhs(&th)?));
+                map.push((run.vars[12].clone(), took));
+                map.push((run.vars[13].clone(), rhs(&th)?));
                 sum = Some(th);
             }
             chain = prove_hyp(&eq, &prove_hyp(&chain, &Thm::inst(&map, &run.open)?)?)?;
@@ -1410,11 +1422,39 @@ impl Context {
     }
 
     fn tactic(&self, g: &Goal, name: &str, args: &[Arg], k: Next) -> Res<Thm> {
+        let Ok(want) = std::env::var("PEL_TAC_TRACE") else { return self.tactic_do(g, name, args, k) };
+        if !want.split(',').any(|w| w == name || w == "all") {
+            return self.tactic_do(g, name, args, k);
+        }
+        let reached = std::cell::Cell::new(false);
+        let r = self.tactic_do(g, name, args, &mut |sub| {
+            reached.set(true);
+            k(sub)
+        });
+        if let (Err(e), false) = (&r, reached.get()) {
+            eprintln!("tac {name} FAIL {} :: {}", crate::syntax::show(&g.concl).chars().take(500).collect::<String>(), e.lines().next().unwrap_or_default().chars().take(160).collect::<String>());
+            if want.split(',').any(|w| w.strip_prefix('=').is_some_and(|p| crate::syntax::show(&g.concl).starts_with(p))) {
+                for (n, t) in &g.asms {
+                    let text = crate::syntax::show(t);
+                    if !text.starts_with("f (q") && !text.starts_with("f q") {
+                        eprintln!("tach   {n}: {}", text.chars().take(400).collect::<String>());
+                    }
+                }
+            }
+        }
+        r
+    }
+
+    fn tactic_do(&self, g: &Goal, name: &str, args: &[Arg], k: Next) -> Res<Thm> {
         let list = |args: &[Arg]| -> Vec<String> {
             args.iter().flat_map(|a| if let Arg::List(l) = a { l.clone() } else { vec![] }).collect()
         };
         match (name, args) {
             ("intro", []) => self.intro(g, usize::MAX, k),
+            ("cross", rest) => self.cross(g, &list(rest), k),
+            ("unhold", []) => self.unhold(g, k),
+            ("subst_at", [Arg::Id(n)]) => self.subst_at(g, n, k),
+            ("fit", []) => self.fit(g),
             ("each", names) if !names.is_empty() => {
                 fn loose(t: &Term, depth: u32) -> bool {
                     match t.kind() {
@@ -1794,6 +1834,45 @@ impl Context {
                     true => k(&sub),
                     false => Thm::inst(&back, &k(&sub)?),
                 }
+            }
+            ("wordsr", args) => {
+                let defs = list(args);
+                let all = match defs.is_empty() {
+                    true => "WORD_def".to_string(),
+                    false => format!("{}, WORD_def", defs.join(", ")),
+                };
+                let flags = match self.thms.contains_key("flag_sum") {
+                    true => "{ apply flag_sum } | ",
+                    false => "",
+                };
+                let fallback = format!("{{ arith | {{ unfold [WORD_def]; arith }} | {flags}auto [{all}] }}");
+                let mut cur = g.clone();
+                let mut eqs: Vec<Thm> = vec![];
+                for _ in 0..4 {
+                    let mut facts: Vec<Thm> = vec![];
+                    for (_, eq, script, _) in word_ops(&cur.concl)? {
+                        let script = script.replace("ARITH", &fallback);
+                        let toks = crate::syntax::lex(&format!("{script}\nqed"))?;
+                        let cmds = parse_cmds(&mut Parser { toks: &toks, pos: 0 }, "qed")?;
+                        if let Ok(th) = self.run(&Goal { asms: g.asms.clone(), concl: eq }, &cmds) {
+                            facts.push(th);
+                        }
+                    }
+                    if facts.is_empty() {
+                        break;
+                    }
+                    let Ok(eq) = Simp::over(&facts, &[]).and_then(|s| s.conv(&cur.concl)) else { break };
+                    cur = cur.to(&rhs(&eq)?);
+                    eqs.push(eq);
+                }
+                if eqs.is_empty() {
+                    return Err("wordsr: no word operation to rewrite".into());
+                }
+                let mut th = k(&cur)?;
+                for eq in eqs.iter().rev() {
+                    th = Thm::eq_mp(&sym(eq)?, &th)?;
+                }
+                Ok(th)
             }
             ("words", args) => {
                 let defs = list(args);
@@ -2205,6 +2284,13 @@ impl Context {
             }
             ("direct", args) => self.direct(g, &list(args)),
             ("symex", args) => self.symex(g, &list(args), k),
+            ("ifs", []) => self.ifs(g, k),
+            ("parts", []) => self.parts(g),
+            ("exreads", []) => self.exreads(g),
+            ("prune", []) => self.prune(g, k),
+            ("seqs", []) => self.seqs(g, k),
+            ("opens", args) => self.opens(g, &list(args), k),
+            ("simp_on", [Arg::Str(v), rest @ ..]) => self.simp_on(g, v, &list(rest), k),
             ("reflect", args) => self.reflect(g, &list(args), k),
             ("apply_some", [Arg::Id(n)]) => self.apply_some(g, n, k),
             ("only", args) => {
@@ -2421,6 +2507,172 @@ impl Context {
                     collect_diffs(t, &mut found);
                 }
                 self.diffs_step(g, &found, 0, k)
+            }
+            ("substs", []) => {
+                let mut thms = vec![];
+                for (_, t) in &g.asms {
+                    let Some((l, r)) = t.dest_eq() else { continue };
+                    if matches!(l.kind(), Kind::Var(..)) && !r.has_free(l) && !matches!(r.kind(), Kind::Var(..)) {
+                        thms.push(Thm::assume(t)?);
+                    }
+                }
+                if thms.is_empty() {
+                    return Err("substs: no equation names a value".into());
+                }
+                let s = Simp::new(&thms)?;
+                self.rewrite_all(g, &s, 0, &mut |sub| match s.conv(&sub.concl) {
+                    Ok(c) if rhs(&c)? != sub.concl => {
+                        let new = rhs(&c)?;
+                        Thm::eq_mp(&sym(&c)?, &k(&sub.to(&new))?)
+                    }
+                    _ => k(sub),
+                })
+            }
+            ("hfrw", []) => {
+                if matches!(crate::syntax::strip_app(&g.concl).0.kind(), Kind::Const(c) if ["tri", "!", "?", "==>", "/\\", "holds", "meets"].contains(&c.as_ref())) {
+                    return Err("hfrw: the goal is not a plain fact".into());
+                }
+                let mut thms = vec![];
+                for (n, t) in &g.asms {
+                    let Some((l, r)) = t.dest_eq() else { continue };
+                    let spec = matches!(crate::syntax::strip_app(l).0.kind(), Kind::Const(c) if c.starts_with("spec_"));
+                    let named = n.starts_with("hf") && crate::arith::dest_numeral(l).is_none();
+                    let var = matches!(l.kind(), Kind::Var(..)) && !matches!(r.kind(), Kind::Var(..));
+                    if (spec || named || var) && l != r && !part_of(l, r) {
+                        thms.push(Thm::assume(t)?);
+                    }
+                }
+                let mut lens = vec![];
+                for (_, t) in &g.asms {
+                    let Some((l, r)) = t.dest_eq() else { continue };
+                    let len = |x: &Term| matches!(crate::syntax::strip_app(x).0.kind(), Kind::Const(c) if c.as_ref() == "sq_len");
+                    if len(l) && !len(r) && !part_of(l, r) {
+                        lens.push(Thm::assume(t)?);
+                    }
+                }
+                if !lens.is_empty() {
+                    let ls = Simp::new(&lens)?;
+                    for t in thms.iter_mut() {
+                        if let Ok(u) = ls.conv(t.concl()).and_then(|cv| Thm::eq_mp(&cv, t)) {
+                            if u.concl().dest_eq().is_some_and(|(l, r)| l != r) {
+                                *t = u;
+                            }
+                        }
+                    }
+                    thms.extend(lens);
+                }
+                if thms.is_empty() {
+                    return Err("hfrw: no fact of a lemma is an equation".into());
+                }
+                fn regs(t: &Term, out: &mut Vec<Term>) {
+                    let (h, a) = crate::syntax::strip_app(t);
+                    let put = a.len() == 2 && matches!(h.kind(), Kind::Const(c) if c.as_ref() == "sq_at") && matches!(crate::syntax::strip_app(&a[0]).0.kind(), Kind::Const(c) if c.as_ref() == "sq_put");
+                    let hit = put || matches!(h.kind(), Kind::Const(c) if (c.as_ref() == "UPDATE" && a.len() == 4) || (c.as_ref() == "kregs" && a.len() == 3));
+                    if hit {
+                        if !out.contains(t) {
+                            out.push(t.clone());
+                        }
+                        return;
+                    }
+                    match t.kind() {
+                        Kind::App(f, x) => {
+                            regs(f, out);
+                            regs(x, out);
+                        }
+                        Kind::Abs(_, b) => regs(b, out),
+                        _ => {}
+                    }
+                }
+                let names: Vec<String> = ["UPDATE_def", "kregs_def", "clob_def", "sq_at_put_if", "sq_len_put"].iter().filter(|n| self.thms.contains_key(**n)).map(|n| n.to_string()).collect();
+                let mut subs = vec![];
+                regs(&g.concl, &mut subs);
+                let mut own = vec![];
+                if !subs.is_empty() {
+                    let lens: Vec<(String, Term)> = g.asms.iter().filter(|(_, x)| x.dest_eq().is_some_and(|(l, r)| crate::arith::dest_numeral(r).is_some() && is_const(&crate::syntax::strip_app(l).0, "sq_len"))).cloned().collect();
+                    let sp = self.simplifier(&Goal { asms: lens, concl: g.concl.clone() }, &names, true, true)?;
+                    for t in &subs {
+                        match sp.conv(t) {
+                            Ok(cv) => {
+                                if rhs(&cv)? != *t {
+                                    own.push(cv);
+                                }
+                            }
+                            Err(e) => {
+                                if std::env::var("PEL_TAC_TRACE").is_ok_and(|v| v.contains("hfrw")) {
+                                    eprintln!("hfrw reg {} :: {}", crate::syntax::show(t).chars().take(200).collect::<String>(), e.chars().take(200).collect::<String>());
+                                }
+                            }
+                        }
+                    }
+                }
+                let zero = match own.is_empty() {
+                    true => None,
+                    false => Simp::new(&own)?.conv(&g.concl).ok().filter(|c| rhs(c).is_ok_and(|r| r != g.concl)),
+                };
+                let start = match &zero {
+                    Some(c) => rhs(c)?,
+                    None => g.concl.clone(),
+                };
+                fn has_spec(t: &Term) -> bool {
+                    match t.kind() {
+                        Kind::Const(c) => c.starts_with("spec_"),
+                        Kind::App(f, x) => has_spec(f) || has_spec(x),
+                        Kind::Abs(_, b) => has_spec(b),
+                        _ => false,
+                    }
+                }
+                let small: Vec<Thm> = thms.iter().filter(|t| t.concl().dest_eq().is_some_and(|(_, r)| !has_spec(r))).cloned().collect();
+                let first = match small.is_empty() {
+                    true => None,
+                    false => Simp::new(&small)?.conv(&start).ok().filter(|c| rhs(c).is_ok_and(|r| r != start)),
+                };
+                let mid = match &first {
+                    Some(c) => rhs(c)?,
+                    None => start.clone(),
+                };
+                let c = match (Simp::new(&thms)?.conv(&mid), &first) {
+                    (Ok(c2), Some(c1)) => Thm::trans(c1, &c2)?,
+                    (Ok(c2), None) => c2,
+                    (Err(_), Some(c1)) => c1.clone(),
+                    (Err(e), None) => match &zero {
+                        Some(_) => Thm::refl(&start)?,
+                        None => return Err(e),
+                    },
+                };
+                let c = match &zero {
+                    Some(z) => Thm::trans(z, &c)?,
+                    None => c,
+                };
+                let start = g.concl.clone();
+                let new = rhs(&c)?;
+                if new == start {
+                    return Err("hfrw: nothing to rewrite".into());
+                }
+                if let Some((l, r)) = new.dest_eq() {
+                    if l == r {
+                        return Thm::eq_mp(&sym(&c)?, &Thm::refl(l)?);
+                    }
+                }
+                if let Some(th) = g.asms.iter().find(|(_, t)| *t == new).map(|(_, t)| Thm::assume(t)) {
+                    return Thm::eq_mp(&sym(&c)?, &th?);
+                }
+                if let Ok(c2) = self.simplifier(g, &[], true, false).and_then(|sp| sp.conv(&new)) {
+                    if is_const(&rhs(&c2)?, "T") {
+                        return Thm::eq_mp(&sym(&Thm::trans(&c, &c2)?)?, &truth()?);
+                    }
+                }
+                if std::env::var("PEL_TAC_TRACE").is_ok_and(|v| v.contains("hfrw")) {
+                    let text = crate::syntax::show(&new);
+                    let n = text.chars().count();
+                    eprintln!("hfrw to {} ... {}", text.chars().take(200).collect::<String>(), text.chars().skip(n.saturating_sub(700).max(200)).collect::<String>());
+                }
+                if new.dest_eq().is_some() {
+                    let bare = Goal { asms: vec![], concl: new.clone() };
+                    if let Ok(th) = self.tactic_do(&bare, "arith", &[], &mut |_| Err("hfrw: open".into())) {
+                        return Thm::eq_mp(&sym(&c)?, &th);
+                    }
+                }
+                Thm::eq_mp(&sym(&c)?, &k(&g.to(&new))?)
             }
             ("simp_all", args) => {
                 let mut thms = vec![];
@@ -2862,7 +3114,7 @@ fn flat_conj(t: &Term) -> Vec<Term> {
 fn byte_read(g: &Goal, small: Option<&Thm>, permission: &Term, next: &Term) -> Res<Option<Thm>> {
     let (head, at) = crate::syntax::strip_app(permission);
     let (mach, parts) = crate::syntax::strip_app(next);
-    if show(&head) != "R" || at.len() != 1 || !is_const(&mach, "Mach") || parts.len() != 5 {
+    if show(&head) != "R" || at.len() != 1 || !is_const(&mach, "Mach") || parts.len() != 7 {
         return Ok(None);
     }
     for (_, t) in &g.asms {
@@ -3072,7 +3324,7 @@ fn reach_parts(t: &Term) -> Option<Vec<Term>> {
 
 fn mach_pc(t: &Term) -> Option<Term> {
     let (head, args) = crate::syntax::strip_app(t);
-    if is_const(&head, "Mach") && args.len() == 5 {
+    if is_const(&head, "Mach") && args.len() == 7 {
         return Some(args[3].clone());
     }
     match t.kind() {
@@ -3132,6 +3384,15 @@ fn mentions_code(t: &Term) -> bool {
         Some((l, _)) => matches!(l.kind(), Kind::App(f, _) if matches!(f.kind(), Kind::Var(_)) && show(f) == "f"),
         None => false,
     }
+}
+
+fn part_of(x: &Term, t: &Term) -> bool {
+    x == t
+        || match t.kind() {
+            Kind::App(f, a) => part_of(x, f) || part_of(x, a),
+            Kind::Abs(_, b) => part_of(x, b),
+            _ => false,
+        }
 }
 
 fn has_const(t: &Term, name: &str) -> bool {

@@ -3,19 +3,23 @@ from base import *
 
 def syntax():
     return r'''
-datatype sx = Sl num | Sr num | Sv num | Sq num | Swadd sx sx | Swsub sx sx | Swmul sx sx | Splus sx sx | Sdiv sx sx | Smod sx sx | Sat sx sx | Sput sx sx sx | Site sx sx sx | Ceq sx sx | Cle sx sx | Clt sx sx | Cnot sx | Cand sx sx | Ctrue | Cz | Cc;
+datatype sx = Sl num | Sr num | Sv num | Sq num | Swadd sx sx | Swsub sx sx | Swmul sx sx | Splus sx sx | Sdiv sx sx | Smod sx sx | Sat sx sx | Sput sx sx sx | Site sx sx sx | Ceq sx sx | Cle sx sx | Clt sx sx | Cnot sx | Cand sx sx | Ctrue | Cz | Cc | Cnf | Cvf | Cng sx sx | Cov sx sx;
 
-datatype env = Env (num -> num) (num -> num) (num -> seq) bool bool;
+datatype env = Env (num -> num) (num -> num) (num -> seq) bool bool bool bool;
 
-primrec erb: (!r v s z c. erb (Env r v s z c) = r);
+primrec erb: (!r v s z c n w. erb (Env r v s z c n w) = r);
 
-primrec eva: (!r v s z c. eva (Env r v s z c) = v);
+primrec eva: (!r v s z c n w. eva (Env r v s z c n w) = v);
 
-primrec eqv: (!r v s z c. eqv (Env r v s z c) = s);
+primrec eqv: (!r v s z c n w. eqv (Env r v s z c n w) = s);
 
-primrec ezf: (!r v s z c. ezf (Env r v s z c) <=> z);
+primrec ezf: (!r v s z c n w. ezf (Env r v s z c n w) <=> z);
 
-primrec ecf: (!r v s z c. ecf (Env r v s z c) <=> c);
+primrec ecf: (!r v s z c n w. ecf (Env r v s z c n w) <=> c);
+
+primrec enf: (!r v s z c n w. enf (Env r v s z c n w) <=> n);
+
+primrec evf: (!r v s z c n w. evf (Env r v s z c n w) <=> w);
 
 define sone n = SCons n SNil;
 
@@ -44,7 +48,11 @@ primrec sem:
   (!a b e. sem (Cand a b) e = sone (sbit (~(snv (sem a e) = 0) /\ ~(snv (sem b e) = 0)))) /\
   (!e. sem Ctrue e = sone 1) /\
   (!e. sem Cz e = sone (sbit (ezf e))) /\
-  (!e. sem Cc e = sone (sbit (ecf e)));
+  (!e. sem Cc e = sone (sbit (ecf e))) /\
+  (!e. sem Cnf e = sone (sbit (enf e))) /\
+  (!e. sem Cvf e = sone (sbit (evf e))) /\
+  (!a b e. sem (Cng a b) e = sone (sbit (aneg 1 (MOD (asum 1 1 (snv (sem a e)) (snv (sem b e)) T) (alim 1))))) /\
+  (!a b e. sem (Cov a b) e = sone (sbit (aov 1 1 (snv (sem a e)) (snv (sem b e)) T)));
 
 define xval e x = snv (sem x e);
 
@@ -69,7 +77,8 @@ qed
 
 theorem xbool_rules: (!e a b. xbool e (Ceq a b) <=> xval e a = xval e b) /\ (!e a b. xbool e (Cle a b) <=> xval e a <= xval e b) /\
   (!e a b. xbool e (Clt a b) <=> xval e a < xval e b) /\ (!e a. xbool e (Cnot a) <=> ~xbool e a) /\
-  (!e a b. xbool e (Cand a b) <=> xbool e a /\ xbool e b) /\ (!e. xbool e Ctrue <=> T) /\ (!e. xbool e Cz <=> ezf e) /\ (!e. xbool e Cc <=> ecf e)
+  (!e a b. xbool e (Cand a b) <=> xbool e a /\ xbool e b) /\ (!e. xbool e Ctrue <=> T) /\ (!e. xbool e Cz <=> ezf e) /\ (!e. xbool e Cc <=> ecf e) /\
+  (!e. xbool e Cnf <=> enf e) /\ (!e. xbool e Cvf <=> evf e) /\ (!e a b. xbool e (Cng a b) <=> aneg 1 (MOD (asum 1 1 (xval e a) (xval e b) T) (alim 1))) /\ (!e a b. xbool e (Cov a b) <=> aov 1 1 (xval e a) (xval e b) T)
 proof
   conjs >> { intro; unfold [xval_def, xbool_def, sem_def, snv_one, sbit_nz]; simp [] }
 qed

@@ -1,0 +1,10 @@
+pub fn f3(input: &[u8], o: &mut [u8], h: &mut [u8], x: u32) -> (r: u32)
+    free r, h, o
+{
+    let a = g2(o, h, x, 3);
+    let b = g2(o, h, a, x);
+    if input.len() > 2 {
+        return input[1] as u32;
+    }
+    return b;
+}

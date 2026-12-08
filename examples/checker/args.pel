@@ -1,0 +1,53 @@
+pub fn args(input: &[u8], o: &mut [u8]) -> (r: u32)
+    free r, o
+{
+    let p = rd(o, 13) as usize;
+    let e = rd(o, 16) as usize;
+    if p > e {
+        return 0;
+    }
+    if e > input.len() {
+        return 0;
+    }
+    if e >= 4294967296 {
+        return 0;
+    }
+    let a = skip_sp(input, p, e);
+    let b = tok_end(input, a, e);
+    let kind = kw(input, a, b);
+    let vd1 = wr(o, 10, kind);
+    let mut n: u32 = 0;
+    let mut q: usize = b;
+    while q < e
+        invariant q <= e, e <= input.len(), e < 4294967296, n <= MAXARG
+        decreases e - q
+    {
+        let s = skip_sp(input, q, e);
+        if s >= e {
+            let vd2 = wr(o, 9, n);
+            return 1;
+        }
+        let t = tok_end(input, s, e);
+        if t <= s {
+            let vd3 = wr(o, 9, NONE);
+            return 0;
+        }
+        if n >= MAXARG {
+            let vd4 = wr(o, 9, NONE);
+            return 0;
+        }
+        let vd5 = wr(o, 9, n);
+        let vd6 = wr(o, 14, s as u32);
+        let vd7 = wr(o, 15, t as u32);
+        let v = arg1(input, o);
+        if v == NONE {
+            let vd8 = wr(o, 9, NONE);
+            return 0;
+        }
+        let vd9 = wr(o, ARGB + n as usize, v);
+        n = n + 1;
+        q = t;
+    }
+    let vd10 = wr(o, 9, n);
+    return 1;
+}

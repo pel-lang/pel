@@ -30,7 +30,7 @@ def finok():
     for k in range(32):
         B = 64 + 16 * k
         P.append('    { intro; have u "%s (%d + i) = %s (%d + i)" { apply f3; arith }; rewrite [u]; cases "ve /\\ vd = %d" { simp [qvw_at%d, g32_def, g8_def, h1] } { simp [qvw_at%d, g32_def, g8_def, h1] } }' % (R3, B, X, B, k, k, k))
-    P.append('    { simp } { simp } { simp }')
+    P.append('    { simp } { simp } { simp } { simp } { simp }')
     for j in range(32):
         P.append('    { simp [store_pt, qnb_def, g32_def, g8_def, h1] }')
     P.append('    { intro; have u "%s i = %s i" { apply f3; cases h131 { arith } { arith } }; rewrite [u]; cases h131 { apply qvw_lo; arith } { apply qvw_far { assumption } { assumption } } }' % (R3, X))

@@ -1,0 +1,14 @@
+pub fn mi_add(o: &mut [u8], t: u32) -> (r: u32)
+    free r, o
+{
+    if t == NONE {
+        return 0;
+    }
+    let n = rd(o, 3);
+    if n >= MAXMI {
+        return 0;
+    }
+    let vd1 = wr(o, MIB + n as usize, t);
+    let vd2 = wr(o, 3, n + 1);
+    return 1;
+}

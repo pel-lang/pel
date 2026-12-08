@@ -1,0 +1,15 @@
+pub fn hy_push(o: &mut [u8], top: u32, k: u32, v: u32) -> (r: u32)
+    free r, o
+{
+    if k >= HPE {
+        return NONE;
+    }
+    if top >= HPE {
+        return NONE;
+    }
+    if top + 1 + k >= HPE {
+        return NONE;
+    }
+    let vd1 = wr(o, top as usize + 1 + k as usize, v);
+    return k + 1;
+}

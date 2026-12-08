@@ -1,0 +1,43 @@
+pub fn r_abs(o: &mut [u8], h: &mut [u8]) -> (r: u32)
+    free r, o, h
+{
+    let n = rd(o, 9);
+    if n != 2 {
+        return 0;
+    }
+    let ix = arg(o, 0);
+    let x = mid(o, ix);
+    if x == NONE {
+        return 0;
+    }
+    let i = arg(o, 1);
+    let ok = th_ok(o, i);
+    if ok == 0 {
+        return 0;
+    }
+    let kx = tm_kind(h, x);
+    if kx != 1 {
+        return 0;
+    }
+    let hy = th_h(o, i);
+    let c = th_c(o, i);
+    let g = mm_new(h);
+    if g == 0 {
+        return 0;
+    }
+    let vd1 = wr(h, 8, x);
+    let occ = hy_occ(o, h, hy);
+    if occ != 0 {
+        return 0;
+    }
+    let a = eq_l(h, c);
+    if a == NONE {
+        return 0;
+    }
+    let b = tm_b(h, c);
+    let l = t_abs(h, x, a);
+    let rr = t_abs(h, x, b);
+    let e = mk_eq(h, l, rr);
+    let s = th_add(o, hy, e);
+    return s;
+}

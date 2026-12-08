@@ -1,0 +1,9 @@
+pub fn ty_var(h: &mut [u8], name: u32) -> (r: u32)
+    free r, h
+{
+    if name >= MAXNM {
+        return NONE;
+    }
+    let t = ty_mk(h, 1 + 8 * name, 0, 0);
+    return t;
+}

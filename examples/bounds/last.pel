@@ -1,5 +1,6 @@
 pub fn last(w: &[u64]) -> (r: usize)
     ensures r <= w.len()
+    free r
 {
     let mut i: usize = 0;
     while i + 1 < w.len()

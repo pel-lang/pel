@@ -1,0 +1,15 @@
+pub fn drive(input: &[u8], heap: &mut [u64]) -> (w: u64)
+    requires heap.len() >= 16, heap.len() < 4294967296
+    ensures
+        input.len() == 0 ==> w == 0,
+        input.len() != 0 ==> w == packed(input, room(input.len(), heap.len()))
+    free heap
+{
+    let head = build(input, heap);
+    if heap[0] < 3 {
+        return 0;
+    }
+    first_rev(input, (heap[0] - 1) / 2, L::Nil);
+    let w = finish(heap, head);
+    return w;
+}

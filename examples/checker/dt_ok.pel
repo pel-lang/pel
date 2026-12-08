@@ -1,0 +1,37 @@
+pub fn dt_ok(o: &[u8]) -> (r: u32)
+    free r
+{
+    let n = rd(o, 9);
+    if n != 4 {
+        return 0;
+    }
+    let i = arg(o, 3);
+    let ok = th_ok(o, i);
+    if ok == 0 {
+        return 0;
+    }
+    let hy = th_h(o, i);
+    let hn = hy_len(o, hy);
+    if hn != 0 {
+        return 0;
+    }
+    let name = arg(o, 0);
+    let ar = nf_get(o, name, 4);
+    if ar != 0 {
+        return 0;
+    }
+    let ab = arg(o, 1);
+    let rp = arg(o, 2);
+    if ab == rp {
+        return 0;
+    }
+    let ca = nf_get(o, ab, 2);
+    if ca != 0 {
+        return 0;
+    }
+    let cr = nf_get(o, rp, 2);
+    if cr != 0 {
+        return 0;
+    }
+    return 1;
+}

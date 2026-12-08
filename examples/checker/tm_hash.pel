@@ -1,0 +1,14 @@
+pub fn tm_hash(c0: u32, a: u32, b: u32, ty: u32) -> (r: u32)
+    ensures
+        r == ((a * 1000003 + b) % 4294967296 * 1000003 + ty * 8 + c0 % 8) % 4294967296 % 65521,
+        r < 65521,
+{
+    let aa = a as usize;
+    let bb = b as usize;
+    let x = (aa * 1000003 + bb) % 4294967296;
+    let tt = ty as usize;
+    let cc = c0 as usize;
+    let y = (x * 1000003 + tt * 8 + cc % 8) % 4294967296;
+    let z = y % 65521;
+    return z as u32;
+}

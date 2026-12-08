@@ -1,0 +1,18 @@
+pub fn hy_ins(o: &mut [u8], p: u32, t: u32) -> (r: u32)
+    free r, o
+{
+    if p == NONE {
+        return NONE;
+    }
+    if t == NONE {
+        return NONE;
+    }
+    let has = hy_has(o, p, t);
+    if has == 1 {
+        return p;
+    }
+    let top = rd(o, 5);
+    let k = hy_fill(o, p, t, top);
+    let s = hy_close(o, top, k);
+    return s;
+}

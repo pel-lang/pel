@@ -5,10 +5,13 @@ pub fn send(src: &[u8], dst: &mut [u8], job: Job) -> (r: usize)
     ensures
         r == job.n,
         forall j in 0..job.n: dst[j] == src[j],
+        forall j in job.n..dst.len(): dst[j] == old(dst)[j],
 {
     let mut i: usize = 0;
     while i < job.n
-        invariant forall j in 0..i: dst[j] == src[j]
+        invariant
+            forall j in 0..i: dst[j] == src[j],
+            forall j in job.n..dst.len(): dst[j] == old(dst)[j],
     {
         dst[i] = src[i];
         i = i + 1;

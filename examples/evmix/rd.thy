@@ -26,7 +26,7 @@ proof
   have fm "meets2 tlog (sys_conv lo hi m0) n pel_fill_writes anyl pel_fill_spec (q + 12)" { have a "meets2 tlog (sys_conv lo hi m0) n pel_fill_writes anyl pel_fill_spec (q + pel_rd_size)" { assumption }; unfold_at a [pel_rd_size_def]; assumption }
   unfold [meets2_def, sys_conv_parts]; intro
   use mach_cases "s"
-  have se "s = Mach x0 x1 x2 x3 x4" { assumption }
+  have se "s = Mach x0 x1 x2 x3 x4 x5 x6" { assumption }
   have pq "x3 = q" { have b "mpc s = q" { assumption }; unfold_at b [se, mpc_def]; assumption }
   have mm "!x. lo <= x /\ x < hi ==> x4 x = m0 x" { have b "!x. lo <= x /\ x < hi ==> memory s x = m0 x" { assumption }; unfold_at b [se, memory_def]; assumption }
   have fn "fine x0 x4" { have b "fine (regs s) (memory s)" { assumption }; unfold_at b [se, regs_def, memory_def]; assumption }
@@ -54,14 +54,14 @@ proof
   have rak "!y. ~(y = 0) /\ ~(y = 1) ==> (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) y = x0 y" { intro; simp [UPDATE_def]; simp [h1, h2] }
   have ra31 "(UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) 31 = x0 31" { apply rak >> arith }
   have ra30 "(UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) 30 = x0 30" { apply rak >> arith }
-  have s1 "go (fetch x4 q) R W x0 x1 x2 q x4 = Mach (UPDATE x0 0 (x0 2)) x1 x2 (q + 4) x4" { rewrite [i0, go_def, w1] }
-  have s2 "go (fetch x4 (q + 4)) R W (UPDATE x0 0 (x0 2)) x1 x2 (q + 4) x4 = Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 8) x4" { rewrite [i1, go_def, w2] }
-  have s3 "go (fetch x4 (q + 8)) R W (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 8) x4 = Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4" { rewrite [i2, go_def, w3] }
-  have en "c_enter (sys_conv lo hi m0) (Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4) (q + 12)" { simp [sys_conv_parts, mpc_def, regs_def, memory_def]; conjs >> { assumption |
+  have s1 "go (fetch x4 q) R W x0 x1 x2 q x4 x5 x6 = Mach (UPDATE x0 0 (x0 2)) x1 x2 (q + 4) x4 x5 x6" { rewrite [i0, go_def, w1] }
+  have s2 "go (fetch x4 (q + 4)) R W (UPDATE x0 0 (x0 2)) x1 x2 (q + 4) x4 x5 x6 = Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 8) x4 x5 x6" { rewrite [i1, go_def, w2] }
+  have s3 "go (fetch x4 (q + 8)) R W (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 8) x4 x5 x6 = Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4 x5 x6" { rewrite [i2, go_def, w3] }
+  have en "c_enter (sys_conv lo hi m0) (Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4 x5 x6) (q + 12)" { simp [sys_conv_parts, mpc_def, regs_def, memory_def]; conjs >> { assumption |
       { apply fine_update >> { { simp [UPDATE_def]; apply wd } | { apply fine_update >> { apply wd | assumption } } } } } }
   have sn "stack R W (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) n" { apply stack_same "x0" >> { { apply stack_less "R" "W" "x0" "n"; assumption } | assumption } }
-  have rm "c_room (sys_conv lo hi m0) R W (Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4) n" { simp [sys_conv_parts, regs_def] }
-  have zf "pel_fill_spec (\p. R p /\ ~c_own (sys_conv lo hi m0) (Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4) n p) (\p. W p /\ ~c_own (sys_conv lo hi m0) (Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4) n p) (c_args (sys_conv lo hi m0) (Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4)) (c_mem (sys_conv lo hi m0) (Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4)) (elog_of t0) (Q:num -> (num -> num) -> elog -> bool)" { simp [sys_conv_parts, regs_def, memory_def]
+  have rm "c_room (sys_conv lo hi m0) R W (Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4 x5 x6) n" { simp [sys_conv_parts, regs_def] }
+  have zf "pel_fill_spec (\p. R p /\ ~c_own (sys_conv lo hi m0) (Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4 x5 x6) n p) (\p. W p /\ ~c_own (sys_conv lo hi m0) (Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4 x5 x6) n p) (c_args (sys_conv lo hi m0) (Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4 x5 x6)) (c_mem (sys_conv lo hi m0) (Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4 x5 x6)) (elog_of t0) (Q:num -> (num -> num) -> elog -> bool)" { simp [sys_conv_parts, regs_def, memory_def]
     unfold [pel_fill_spec_def, pel_fill_call_def, contract_ev_def, reads_def]
     split { exists "t0"; simp } { exists "s_out"; rewrite [ra0, ra1]; conjs
       { assumption }
@@ -78,19 +78,19 @@ proof
         have tt "elog_of t0 = t" { rewrite [te] }
         rewrite [tt]
         apply h25 "e" "w" "v" >> { assumption | { unfold [pel_rd_ensures_def]; conjs >> assumption } } } } }
-  have fa "evs (tlog R W) (anyl (c_args (sys_conv lo hi m0) (Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4)) (c_mem (sys_conv lo hi m0) (Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4)) (elog_of t0)) (\u t1. c_leave (sys_conv lo hi m0) (Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4) u /\ (Q:num -> (num -> num) -> elog -> bool) (c_result (sys_conv lo hi m0) u) (c_mem (sys_conv lo hi m0) u) t1 /\ (!p1. ~c_own (sys_conv lo hi m0) (Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4) n p1 /\ ~pel_fill_writes (c_args (sys_conv lo hi m0) (Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4)) p1 ==> c_mem (sys_conv lo hi m0) u p1 = c_mem (sys_conv lo hi m0) (Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4) p1)) (Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4) (elog_of t0)" { apply meets2_at "tlog" "sys_conv lo hi m0" "n" "pel_fill_writes" "anyl" "pel_fill_spec" "q + 12" "R" "W" "Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4" "elog_of t0" "Q" >> assumption }
+  have fa "evs (tlog R W) (anyl (c_args (sys_conv lo hi m0) (Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4 x5 x6)) (c_mem (sys_conv lo hi m0) (Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4 x5 x6)) (elog_of t0)) (\u t1. c_leave (sys_conv lo hi m0) (Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4 x5 x6) u /\ (Q:num -> (num -> num) -> elog -> bool) (c_result (sys_conv lo hi m0) u) (c_mem (sys_conv lo hi m0) u) t1 /\ (!p1. ~c_own (sys_conv lo hi m0) (Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4 x5 x6) n p1 /\ ~pel_fill_writes (c_args (sys_conv lo hi m0) (Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4 x5 x6)) p1 ==> c_mem (sys_conv lo hi m0) u p1 = c_mem (sys_conv lo hi m0) (Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4 x5 x6) p1)) (Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4 x5 x6) (elog_of t0)" { apply meets2_at "tlog" "sys_conv lo hi m0" "n" "pel_fill_writes" "anyl" "pel_fill_spec" "q + 12" "R" "W" "Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4 x5 x6" "elog_of t0" "Q" >> assumption }
   simp_at fa [sys_conv_parts, regs_def, memory_def, ra30, ra31]
-  have f2 "evs (tlog R W) (anyl (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x4 (elog_of t0)) (\u t1. (mpc u = x0 30 /\ abi (regs u) (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3))) /\ (Q:num -> (num -> num) -> elog -> bool) (regs u 0) (memory u) t1 /\ (!p1. ~(x0 31 <= p1 + n /\ p1 < x0 31) /\ ~pel_fill_writes (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) p1 ==> memory u p1 = x4 p1)) (Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4) (elog_of t0)" { assumption }
+  have f2 "evs (tlog R W) (anyl (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x4 (elog_of t0)) (\u t1. (mpc u = x0 30 /\ abi (regs u) (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3))) /\ (Q:num -> (num -> num) -> elog -> bool) (regs u 0) (memory u) t1 /\ (!p1. ~(x0 31 <= p1 + n /\ p1 < x0 31) /\ ~pel_fill_writes (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) p1 ==> memory u p1 = x4 p1)) (Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4 x5 x6) (elog_of t0)" { assumption }
   have g0 "anyl x0 x4 (elog_of t0) (elog_of t0)" { simp [anyl_def] }
   rewrite [se, regs_def, memory_def, pq, te]
-  apply evs_seq "tlog R W" "anyl x0 x4 (elog_of t0)" "\s1 t1. s1 = Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4 /\ t1 = elog_of t0"
-  { apply ends_evs "tlog R W" "anyl x0 x4 (elog_of t0)" "\s1 t1. s1 = Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4 /\ t1 = elog_of t0" "3"
+  apply evs_seq "tlog R W" "anyl x0 x4 (elog_of t0)" "\s1 t1. s1 = Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4 x5 x6 /\ t1 = elog_of t0"
+  { apply ends_evs "tlog R W" "anyl x0 x4 (elog_of t0)" "\s1 t1. s1 = Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4 x5 x6 /\ t1 = elog_of t0" "3"
     apply ends_le "2 + 1" >> { arith | { apply tstep >> { assumption | { rewrite [s1]
     apply ends_le "1 + 1" >> { arith | { apply tstep >> { assumption | { rewrite [s2]
     apply ends_le "0 + 1" >> { arith | { apply tstep >> { assumption | { rewrite [s3]
     apply ends_rule1; simp } } } } } } } } } } } } }
   { intro_as "s1" "t1"; intro
-    have ss "s1 = Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4" { assumption }
+    have ss "s1 = Mach (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x1 x2 (q + 12) x4 x5 x6" { assumption }
     have tt "t1 = elog_of t0" { assumption }
     rewrite [ss, tt]
     apply evs_weak "tlog R W" "anyl (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) x4 (elog_of t0)" "anyl x0 x4 (elog_of t0)" "\u t1. (mpc u = x0 30 /\ abi (regs u) (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3))) /\ (Q:num -> (num -> num) -> elog -> bool) (regs u 0) (memory u) t1 /\ (!p1. ~(x0 31 <= p1 + n /\ p1 < x0 31) /\ ~pel_fill_writes (UPDATE (UPDATE x0 0 (x0 2)) 1 (UPDATE x0 0 (x0 2) 3)) p1 ==> memory u p1 = x4 p1)" "\u t1. (mpc u = x0 30 /\ abi (regs u) x0) /\ (Q:num -> (num -> num) -> elog -> bool) (regs u 0) (memory u) t1 /\ (!p. ~(x0 31 <= p + (n + 96 + 16) /\ p < x0 31) /\ ~pel_rd_writes x0 p ==> memory u p = x4 p)"

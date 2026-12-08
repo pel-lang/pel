@@ -1,0 +1,20 @@
+pub fn r_deduct(o: &mut [u8], h: &mut [u8]) -> (r: u32)
+    free r, o, h
+{
+    let ok = two(o);
+    if ok == 0 {
+        return 0;
+    }
+    let i = arg(o, 0);
+    let j = arg(o, 1);
+    let c1 = th_c(o, i);
+    let c2 = th_c(o, j);
+    let h1 = th_h(o, i);
+    let h2 = th_h(o, j);
+    let d1 = hy_del(o, h1, c2);
+    let d2 = hy_del(o, h2, c1);
+    let u = hy_union(o, d1, d2);
+    let e = mk_eq(h, c1, c2);
+    let s = th_add(o, u, e);
+    return s;
+}

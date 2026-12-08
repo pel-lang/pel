@@ -228,8 +228,8 @@ def leafthm(l):
     prem = ''.join('%s < 32 ==> ' % b for b in bounds)
     R = '(qR %s)' % RL if l['mem'] else 'R'
     Wp = '(qR %s)' % WL if l['mem'] else 'W'
-    binders = ' '.join(fs + ['z', 'c', 'p'] + (RL.split() + WL.split() if l['mem'] else ['R', 'W']) + S.split() + ['r', 'h'])
-    stmt = '!%s. qin %s r h ==> %sqagree (%s %s %s) (go (%s) %s %s r z c p h) mb r h' % (binders, S, prem, l['name'], ' '.join(args), S, l['ctor'], R, Wp)
+    binders = ' '.join(fs + ['z', 'c', 'p', 'nf', 'vf'] + (RL.split() + WL.split() if l['mem'] else ['R', 'W']) + S.split() + ['r', 'h'])
+    stmt = '!%s. qin %s r h ==> %sqagree (%s %s %s) (go (%s) %s %s r z c p h nf vf) mb r h' % (binders, S, prem, l['name'], ' '.join(args), S, l['ctor'], R, Wp)
     pre = []
     seen = set()
     for rp, e in reads:

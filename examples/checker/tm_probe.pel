@@ -1,0 +1,26 @@
+pub fn tm_probe(h: &mut [u8]) -> (r: u32)
+    free r, h
+{
+    let c0 = rd(h, 4);
+    let a = rd(h, 5);
+    let b = rd(h, 6);
+    let ty = rd(h, 7);
+    let slot = tm_hash(c0, a, b, ty);
+    let mut k: u32 = 0;
+    while k < HSN
+        invariant slot < 65521
+    {
+        let at = HSB + (slot as usize + k as usize) % HSN;
+        let s = rd(h, at);
+        if s == 0 {
+            let n = tm_new(h, at);
+            return n;
+        }
+        let m = tm_is(h, s - 1);
+        if m == 1 {
+            return s - 1;
+        }
+        k = k + 1;
+    }
+    return NONE;
+}

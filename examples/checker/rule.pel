@@ -1,0 +1,62 @@
+pub fn rule(o: &mut [u8], h: &mut [u8], kind: u32) -> (r: u32)
+    free r, o, h
+{
+    if kind == 14 {
+        let s = r_refl(o, h);
+        return s;
+    }
+    if kind == 15 {
+        let s = r_trans(o, h);
+        return s;
+    }
+    if kind == 16 {
+        let s = r_comb(o, h);
+        return s;
+    }
+    if kind == 17 {
+        let s = r_abs(o, h);
+        return s;
+    }
+    if kind == 18 {
+        let s = r_beta(o, h);
+        return s;
+    }
+    if kind == 19 {
+        let s = r_assume(o, h);
+        return s;
+    }
+    if kind == 20 {
+        let s = r_eqmp(o, h);
+        return s;
+    }
+    if kind == 21 {
+        let s = r_deduct(o, h);
+        return s;
+    }
+    if kind == 22 {
+        let s = r_insttype(o, h);
+        return s;
+    }
+    if kind == 23 {
+        let s = r_inst(o, h);
+        return s;
+    }
+    if kind == 24 {
+        let s = r_def(o, h);
+        return s;
+    }
+    if kind == 25 {
+        let s = r_absrep(o, 5);
+        return s;
+    }
+    if kind == 26 {
+        let s = r_absrep(o, 6);
+        return s;
+    }
+    if kind == 27 {
+        let s = r_axiom(o, h);
+        return s;
+    }
+    let z = r_sealed(o);
+    return z;
+}

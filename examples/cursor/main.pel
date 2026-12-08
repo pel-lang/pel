@@ -1,6 +1,11 @@
 pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
     requires out.len() >= 1
-    ensures r <= 1
+    ensures r <= 1,
+        0 < input.len() ==> r == 1,
+        input.len() == 0 ==> r == 0,
+        0 < input.len() ==> out[0] == input[0],
+        input.len() == 0 ==> out[0] == old(out)[0],
+        forall j in 1..out.len(): out[j] == old(out)[j]
 {
     let mut c = Cur { data: input, pos: 0 };
     let k = rest(c);

@@ -1,0 +1,26 @@
+pub fn t_beta(h: &mut [u8], t: u32) -> (r: u32)
+    free r, h
+{
+    let lo = tm_loose(h, t);
+    if lo != 0 {
+        return NONE;
+    }
+    let k = tm_kind(h, t);
+    if k != 4 {
+        return NONE;
+    }
+    let f = tm_a(h, t);
+    let kf = tm_kind(h, f);
+    if kf != 5 {
+        return NONE;
+    }
+    let g = mm_new(h);
+    if g == 0 {
+        return NONE;
+    }
+    let x = tm_b(h, t);
+    let vd1 = wr(h, 8, x);
+    let body = tm_b(h, f);
+    let b = rb_beta(h, body, 0, FUEL);
+    return b;
+}

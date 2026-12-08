@@ -1,0 +1,42 @@
+pub fn d_define(o: &mut [u8], h: &mut [u8]) -> (r: u32)
+    free r, o, h
+{
+    let n = rd(o, 9);
+    if n != 2 {
+        return 0;
+    }
+    let name = arg(o, 0);
+    let i = arg(o, 1);
+    let t = mid(o, i);
+    if t == NONE {
+        return 0;
+    }
+    let prev = nf_get(o, name, 2);
+    if prev != 0 {
+        return 0;
+    }
+    let fr = tm_free(h, t);
+    if fr != 0 {
+        return 0;
+    }
+    let lo = tm_loose(h, t);
+    if lo != 0 {
+        return 0;
+    }
+    let g = mm_new(h);
+    if g == 0 {
+        return 0;
+    }
+    let ty = tm_ty(h, t);
+    let vd1 = wr(h, 8, ty);
+    let ok = tm_tvs(h, t, FUEL);
+    if ok == 0 {
+        return 0;
+    }
+    if ty >= NONE {
+        return 0;
+    }
+    let vd2 = nf_put(o, name, 2, ty + 1);
+    let vd3 = nf_put(o, name, 3, t + 1);
+    return 1;
+}

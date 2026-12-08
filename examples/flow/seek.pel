@@ -1,5 +1,6 @@
 pub fn seek(s: &[u8]) -> (r: usize)
     ensures r <= s.len()
+    free r
 {
     let f = first(s);
     let mut i: usize = 0;

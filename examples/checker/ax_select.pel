@@ -1,0 +1,16 @@
+pub fn ax_select(h: &mut [u8]) -> (r: u32)
+    free r, h
+{
+    let a = ty_var(h, 5);
+    let bo = ty_bool(h);
+    let pt = ty_fun(h, a, bo);
+    let p = mk_var(h, 21, pt);
+    let x = mk_var(h, 22, a);
+    let st = ty_fun(h, pt, a);
+    let sel = mk_const(h, 3, st);
+    let px = mk_app(h, p, x);
+    let sp = mk_app(h, sel, p);
+    let psp = mk_app(h, p, sp);
+    let e = lg_op2(h, 9, px, psp);
+    return e;
+}

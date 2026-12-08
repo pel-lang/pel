@@ -7,8 +7,8 @@ use std::io::{BufRead, Write};
 use std::rc::Rc;
 use pel_hol::compute::Code;
 
-const INPUTS: usize = 109;
-const OUTPUTS: usize = 99;
+const INPUTS: usize = 111;
+const OUTPUTS: usize = 101;
 
 fn flat(t: &Term, out: &mut Vec<u128>) -> Res<()> {
     if let Some(n) = pel_hol::compute::numeral(t)? {
@@ -34,7 +34,7 @@ fn goal(head: &Term, v: &[u128]) -> Res<Term> {
     let mut g = head.clone();
     for (i, x) in v.iter().enumerate() {
         let a = match i {
-            1 | 2 => if *x == 0 { f.clone() } else { t.clone() },
+            1 | 2 | 109 | 110 => if *x == 0 { f.clone() } else { t.clone() },
             _ => crate::arith::mk_numeral(*x)?,
         };
         g = Term::app(&g, &a)?;
@@ -60,7 +60,7 @@ fn value(head: &Term, v: &[u128], code: &mut Option<Rc<Code>>, names: &[String],
 fn base(v: &[u128]) -> Vec<u128> {
     let mut o: Vec<u128> = v[12..76].to_vec();
     o.extend_from_slice(&[v[1], v[2], v[3]]);
-    o.extend_from_slice(&v[77..109]);
+    o.extend_from_slice(&v[77..111]);
     o
 }
 

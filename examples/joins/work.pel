@@ -1,0 +1,19 @@
+pub fn work(input: &[u8], out: &mut [u8], n: usize) -> (r: usize)
+    requires out.len() >= 1, n < 1000
+    ensures r == n
+    free out
+{
+    if input.len() > 0 {
+        let y0 = step(out, n);
+    }
+    if input.len() > 1 {
+        let y1 = step(out, n);
+    }
+    if input.len() > 2 {
+        let y2 = step(out, n);
+    }
+    if input.len() > 3 {
+        let y3 = step(out, n);
+    }
+    return n;
+}

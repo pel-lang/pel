@@ -7,4 +7,5 @@ pub trust fn shout(input: &[u8], out: &mut [u8]) -> (r: usize)
     ensures
         r == input.len(),
         forall j in 0..input.len(): lower(input[j]) ==> out[j] + 32 == input[j],
-        forall j in 0..input.len(): !lower(input[j]) ==> out[j] == input[j];
+        forall j in 0..input.len(): !lower(input[j]) ==> out[j] == input[j],
+        forall j in input.len()..out.len(): out[j] == old(out)[j];

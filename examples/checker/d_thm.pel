@@ -1,0 +1,43 @@
+pub fn d_thm(o: &mut [u8], h: &mut [u8]) -> (r: u32)
+    free r, o, h
+{
+    let n = rd(o, 9);
+    if n != 3 {
+        return 0;
+    }
+    let name = arg(o, 0);
+    let i = arg(o, 1);
+    let j = arg(o, 2);
+    let t = mid(o, j);
+    if t == NONE {
+        return 0;
+    }
+    let ok = th_ok(o, i);
+    if ok == 0 {
+        return 0;
+    }
+    let hy = th_h(o, i);
+    let hn = hy_len(o, hy);
+    if hn != 0 {
+        return 0;
+    }
+    let c = th_c(o, i);
+    if c != t {
+        return 0;
+    }
+    let fr = tm_free(h, t);
+    if fr != 0 {
+        return 0;
+    }
+    let kind = rd(o, 10);
+    if kind == 12 {
+        let vd1 = wr(o, 6, 1);
+        return 1;
+    }
+    let seen = nf_get(o, name, 7);
+    if seen != 0 {
+        return 0;
+    }
+    let vd2 = nf_put(o, name, 7, 1);
+    return 1;
+}

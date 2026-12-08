@@ -9,9 +9,9 @@ define reads U (h:num -> num) b n (g:num -> num) =
 define readq U (h:num -> num) b n (g:num -> num) =
   b + 8 * n < WORD /\ (!p. b <= p /\ p < b + 8 * n ==> U p) /\ (!i. i < n ==> load 8 h (b + 8 * i) = g i);
 
-define meets f q n (M:(num -> num) -> num -> bool) Z = !R W r z c h (Q:num -> (num -> num) -> bool).
+define meets f q n (M:(num -> num) -> num -> bool) Z = !R W r z c h (Q:num -> (num -> num) -> bool) nf vf.
   fine r h /\ stack R W r n /\ Z (safe R r n) (safe W r n) r h Q ==>
-  ?k z1 c1 h1. reaches f R W (Mach r z c q h) (Mach k z1 c1 (r 30) h1) /\ Q (k 0) h1 /\
+  ?k z1 c1 h1 nf1 vf1. reaches f R W (Mach r z c q h nf vf) (Mach k z1 c1 (r 30) h1 nf1 vf1) /\ Q (k 0) h1 /\
     abi k r /\ (!p. ~(r 31 <= p + n /\ p < r 31) /\ ~M r p ==> h1 p = h p);
 
 define views U V (b:num -> num) (l:num -> num) (h:num -> num) E (a:num -> num -> num) =
@@ -67,9 +67,9 @@ primrec moved:
   (!(r:num -> num). moved Stay r = r) /\
   (!d n m r. moved (Move d n m) r = moved m (UPDATE r d (r n)));
 
-theorem moves_run: !m f R W rest p r z c h.
+theorem moves_run: !m f R W rest p r z c h nf vf.
   installed (mcode m rest) f p /\ p + mlen m < WORD ==>
-  reaches f R W (Mach r z c p h) (Mach (moved m r) z c (p + mlen m) h) /\
+  reaches f R W (Mach r z c p h nf vf) (Mach (moved m r) z c (p + mlen m) h nf vf) /\
     installed rest f (p + mlen m)
 proof
   apply moves_induct
@@ -82,7 +82,7 @@ proof
     have w "WADD p 4 = p + 4" { apply wadd_small { simp } { arith } }
     have e "p + (mlen x2 + 4) = p + 4 + mlen x2" { arith }
     note t h1 "f" "R" "W" "rest" "p + 4" "UPDATE r x0 (r x1)" "z" "c" "h"
-    have both "reaches f R W (Mach (UPDATE r x0 (r x1)) z c (p + 4) h) (Mach (moved x2 (UPDATE r x0 (r x1))) z c (p + 4 + mlen x2) h) /\ installed rest f (p + 4 + mlen x2)"
+    have both "reaches f R W (Mach (UPDATE r x0 (r x1)) z c (p + 4) h nf vf) (Mach (moved x2 (UPDATE r x0 (r x1))) z c (p + 4 + mlen x2) h nf vf) /\ installed rest f (p + 4 + mlen x2)"
       { apply h1 >> assumption | arith }
     rewrite [e]; split
     { apply reaches_rule2; rewrite [step_def, i1, go_def, w]; simp }
@@ -174,10 +174,10 @@ proof
     { cases "y = (x0:num)" { have q "y = (x0:num)" { assumption }; rewrite [q]; simp } { simp } } }
 qed
 
-theorem spill_run: !m i f R W rest p r z c h.
+theorem spill_run: !m i f R W rest p r z c h nf vf.
   installed (scode m i rest) f p /\ p + clen m < WORD /\ MOD (r 31) 16 = 0 /\
   r 31 + i + slen m < WORD /\ (!q. r 31 <= q /\ q < r 31 + i + slen m ==> W q) ==>
-  reaches f R W (Mach r z c p h) (Mach r z c (p + clen m) (pushed m i r h)) /\
+  reaches f R W (Mach r z c p h nf vf) (Mach r z c (p + clen m) (pushed m i r h) nf vf) /\
     installed rest f (p + clen m)
 proof
   apply spills_induct
@@ -195,17 +195,17 @@ proof
       { have t "MOD (r 31) 16 = 0 /\ r 31 + i + 8 < WORD /\ (!j. j < 8 ==> (W:num -> bool) (r 31 + i + j))"
           { conjs { assumption } { arith } { intro1; intro1; apply wr >> arith } }
         split { intro; simp } { intro; assumption } }
-    have both "reaches f R W (Mach r z c (p + 4) (store 8 h (r 31 + i) (r x0))) (Mach r z c (p + 4 + clen x1) (pushed x1 (i + 8) r (store 8 h (r 31 + i) (r x0)))) /\ installed rest f (p + 4 + clen x1)"
+    have both "reaches f R W (Mach r z c (p + 4) (store 8 h (r 31 + i) (r x0)) nf vf) (Mach r z c (p + 4 + clen x1) (pushed x1 (i + 8) r (store 8 h (r 31 + i) (r x0))) nf vf) /\ installed rest f (p + 4 + clen x1)"
       { apply h1 { assumption } { arith } { assumption } { arith } { intro1; intro1; apply wr { assumption } { arith } } }
     rewrite [e]; split
     { apply reaches_rule2; rewrite [step_def, i1, go_def, ok, cond_true, w]; simp }
     { simp } }
 qed
 
-theorem reload_run: !m i f R W rest p r z c h.
+theorem reload_run: !m i f R W rest p r z c h nf vf.
   installed (lcode m i rest) f p /\ p + clen m < WORD /\ MOD (r 31) 16 = 0 /\ ~has m 31 /\
   r 31 + i + slen m < WORD /\ (!q. r 31 <= q /\ q < r 31 + i + slen m ==> R q) ==>
-  reaches f R W (Mach r z c p h) (Mach (popped m i r h) z c (p + clen m) h) /\
+  reaches f R W (Mach r z c p h nf vf) (Mach (popped m i r h) z c (p + clen m) h nf vf) /\
     installed rest f (p + clen m)
 proof
   apply spills_induct
@@ -226,7 +226,7 @@ proof
       { have t "MOD (r 31) 16 = 0 /\ r 31 + i + 8 < WORD /\ (!j. j < 8 ==> (R:num -> bool) (r 31 + i + j))"
           { conjs { assumption } { arith } { intro1; intro1; apply rd >> arith } }
         split { intro; simp } { intro; assumption } }
-    have both "reaches f R W (Mach (UPDATE r x0 (load 8 h (r 31 + i))) z c (p + 4) h) (Mach (popped x1 (i + 8) (UPDATE r x0 (load 8 h (r 31 + i))) h) z c (p + 4 + clen x1) h) /\ installed rest f (p + 4 + clen x1)"
+    have both "reaches f R W (Mach (UPDATE r x0 (load 8 h (r 31 + i))) z c (p + 4) h nf vf) (Mach (popped x1 (i + 8) (UPDATE r x0 (load 8 h (r 31 + i))) h) z c (p + 4 + clen x1) h nf vf) /\ installed rest f (p + 4 + clen x1)"
       { apply h1
         { assumption } { arith } { rewrite [sp]; assumption } { assumption }
         { rewrite [sp]; arith }

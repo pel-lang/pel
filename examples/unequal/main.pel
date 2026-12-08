@@ -1,6 +1,6 @@
 pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
     requires 4 <= out.len(), input.len() < 4294967296
-    ensures r <= 4
+    ensures r <= 4 free r, out
 {
     let mut k: usize = 0;
     while 3 * k + 2 < input.len()

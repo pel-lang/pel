@@ -1,0 +1,24 @@
+pub fn eq_l(h: &[u8], t: u32) -> (r: u32)
+    free r
+{
+    let k = tm_kind(h, t);
+    if k != 4 {
+        return NONE;
+    }
+    let f = tm_a(h, t);
+    let kf = tm_kind(h, f);
+    if kf != 4 {
+        return NONE;
+    }
+    let hd = tm_a(h, f);
+    let kh = tm_kind(h, hd);
+    if kh != 2 {
+        return NONE;
+    }
+    let nm = tm_a(h, hd);
+    if nm != 2 {
+        return NONE;
+    }
+    let l = tm_b(h, f);
+    return l;
+}

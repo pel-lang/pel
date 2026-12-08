@@ -71,9 +71,9 @@ proof
   have mt "meets f t n M Z" { assumption }
   unfold_at mt [meets_def]
   unfold [meets_def]; intro
-  obtain "?k z1 c1 h1. reaches f R W (Mach r z c t h) (Mach k z1 c1 (r 30) h1) /\ Q (k 0) h1 /\ abi k r /\ (!p. ~(r 31 <= p + n /\ p < r 31) /\ ~(M:(num -> num) -> num -> bool) r p ==> h1 p = h p)"
+  obtain "?k z1 c1 h1 nf1 vf1. reaches f R W (Mach r z c t h nf vf) (Mach k z1 c1 (r 30) h1 nf1 vf1) /\ Q (k 0) h1 /\ abi k r /\ (!p. ~(r 31 <= p + n /\ p < r 31) /\ ~(M:(num -> num) -> num -> bool) r p ==> h1 p = h p)"
     { apply h4 >> assumption }
-  exists "k" "z1" "c1" "h1"; conjs
+  exists "k" "z1" "c1" "h1" "nf1" "vf1"; conjs
   { apply reaches_rule2; rewrite [step_def, i1, go_def, w]; assumption }
   { assumption }
   { assumption }

@@ -1,0 +1,9 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires out.len() >= 1
+    ensures r == 1
+    free out
+{
+    let c = probe(out);
+    out[0] = (48 + c % 10) as u8;
+    return 1;
+}

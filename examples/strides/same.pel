@@ -1,5 +1,6 @@
 pub fn same(s: &[u8]) -> (r: usize)
     ensures r <= 1
+    free r
 {
     let mut i: usize = 0;
     let mut j: usize = s.len();

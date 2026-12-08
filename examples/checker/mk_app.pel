@@ -1,0 +1,44 @@
+pub fn mk_app(h: &mut [u8], f: u32, x: u32) -> (r: u32)
+    free r, h
+{
+    if f == NONE {
+        return NONE;
+    }
+    if x == NONE {
+        return NONE;
+    }
+    let ft = tm_ty(h, f);
+    let isf = ty_isfun(h, ft);
+    if isf == 0 {
+        return NONE;
+    }
+    let fa = ty_a(h, ft);
+    let xt = tm_ty(h, x);
+    if fa != xt {
+        return NONE;
+    }
+    let lf = tm_loose(h, f);
+    let lx = tm_loose(h, x);
+    if lf >= 1000000 {
+        return NONE;
+    }
+    if lx >= 1000000 {
+        return NONE;
+    }
+    let ff = tm_free(h, f);
+    let fx = tm_free(h, x);
+    if ff > 1 {
+        return NONE;
+    }
+    if fx > 1 {
+        return NONE;
+    }
+    let rt = ty_b(h, ft);
+    let fr = (ff + fx + 1) / 2;
+    if lx > lf {
+        let t = tm_put(h, 4 + 8 * fr + 16 * lx, f, x, rt);
+        return t;
+    }
+    let u = tm_put(h, 4 + 8 * fr + 16 * lf, f, x, rt);
+    return u;
+}

@@ -1,0 +1,24 @@
+pub fn kw4(s: &[u8], a: usize) -> (r: u32)
+    requires a + 4 <= s.len()
+    ensures r == kc4(s, a), r <= 28
+{
+    if s[a] == 115 && s[a + 1] == 101 && s[a + 2] == 97 && s[a + 3] == 108 {
+        return 2;
+    }
+    if s[a] == 82 && s[a + 1] == 69 && s[a + 2] == 70 && s[a + 3] == 76 {
+        return 14;
+    }
+    if s[a] == 67 && s[a + 1] == 79 && s[a + 2] == 77 && s[a + 3] == 66 {
+        return 16;
+    }
+    if s[a] == 66 && s[a + 1] == 69 && s[a + 2] == 84 && s[a + 3] == 65 {
+        return 18;
+    }
+    if s[a] == 69 && s[a + 1] == 81 && s[a + 2] == 77 && s[a + 3] == 80 {
+        return 20;
+    }
+    if s[a] == 73 && s[a + 1] == 78 && s[a + 2] == 83 && s[a + 3] == 84 {
+        return 23;
+    }
+    return 0;
+}

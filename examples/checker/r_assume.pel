@@ -1,0 +1,25 @@
+pub fn r_assume(o: &mut [u8], h: &mut [u8]) -> (r: u32)
+    free r, o, h
+{
+    let n = rd(o, 9);
+    if n != 1 {
+        return 0;
+    }
+    let i = arg(o, 0);
+    let t = mid(o, i);
+    if t == NONE {
+        return 0;
+    }
+    let lo = tm_loose(h, t);
+    if lo != 0 {
+        return 0;
+    }
+    let ty = tm_ty(h, t);
+    let bo = ty_bool(h);
+    if ty != bo {
+        return 0;
+    }
+    let hy = hy_one(o, t);
+    let s = th_add(o, hy, t);
+    return s;
+}

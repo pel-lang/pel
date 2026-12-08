@@ -3,7 +3,7 @@ pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
     ensures
         well(input) ==> r == dec_len(input),
         well(input) ==> forall p in 0..dec_len(input): out[p] == dec64(input, p),
-        !well(input) ==> r == 0
+        !well(input) ==> r == 0 free out[r..]
 {
     let ok = valid(input);
     if ok == 0 {

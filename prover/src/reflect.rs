@@ -2,26 +2,32 @@ use super::*;
 use crate::arith::{dest_numeral, mk_numeral};
 use crate::syntax::strip_app;
 
-const EXEC: [&str; 56] = [
+const EXEC: [&str; 60] = [
     "stp_def", "rc_def", "itg_def", "if1_def", "if2_def", "if3_def", "cfit_def", "fch_def", "lside_def", "lbase_def", "lindx_def", "lsel_def", "lidx_def", "sok_def",
-    "dst_def", "rx_def", "rt_def", "nzk_def", "nzt_def", "nck_def", "nct_def", "nq_def", "nkn_def", "stg_def", "snk_def", "sfk_def", "sfc_def", "sob_def",
+    "dst_def", "rx_def", "rt_def", "nzk_def", "nzt_def", "nck_def", "nct_def", "nngk_def", "nngt_def", "novk_def", "novt_def", "nq_def", "nkn_def", "stg_def", "snk_def", "sfk_def", "sfc_def", "sob_def",
     "sobt_def", "gx_def", "gt_def", "gc_def", "gb_def", "gl_def", "gq_def", "sk_def", "sa_def", "so_def", "sm_def", "vaddx_def", "vaddt_def", "vaddop_def",
     "vsubx_def", "vsubt_def", "vsubop_def", "sxof_def", "ixt_def", "czk_def", "czt_def", "cck_def", "cct_def", "cpair_def", "sbit_def", "WADD_def", "WSUB_def",
     "WORD_def",
 ];
 
-const LEAF: [&str; 23] = [
+const LEAF: [&str; 29] = [
     "dsem_def", "rapp_def", "fden_def", "cden_def", "cp_def", "mkp_def", "xval_rules", "xbool_rules", "xseq_rules", "erb_def", "eva_def", "eqv_def", "ezf_def",
-    "ecf_def", "fzk_def", "fzt_def", "fck_def", "fct_def", "chp_def", "chc_def", "chb_def", "chl_def", "chq_def",
+    "ecf_def", "enf_def", "evf_def", "fnk_def", "fnt_def", "fvk_def", "fvt_def", "fzk_def", "fzt_def", "fck_def", "fct_def", "chp_def", "chc_def", "chb_def", "chl_def", "chq_def",
 ];
 
 const NR: u128 = 16;
+
+thread_local! {
+    static RF_N: std::cell::RefCell<u64> = const { std::cell::RefCell::new(0) };
+}
 const NC: usize = 4;
 
 struct Setup {
     th: Thm,
     eq: Thm,
     tree: Term,
+    nv: Vec<Term>,
+    back: Thm,
 }
 
 fn split_pc(p: &Term) -> (Term, u128) {
@@ -144,7 +150,7 @@ impl Context {
         }
         let regs: Vec<String> = (0..NR).map(|y| format!("{} (Sl 0)", 1 + 4 * y)).collect();
         let chs: Vec<String> = ch.iter().map(|x| format!("({x})")).collect();
-        let init = format!("{} 3 Ctrue 3 Ctrue {} Ctrue", regs.join(" "), chs.join(" "));
+        let init = format!("{} 3 Ctrue 3 Ctrue 3 Ctrue 3 Ctrue {} Ctrue", regs.join(" "), chs.join(" "));
         let cdn = show(&cd);
         let mut eqs = vec![self.rf_run_eq(g, name, &cd)?, self.lookup(g, &format!("{cdn}_def"))?];
         let mut names = vec![format!("{name}_run_eq"), format!("{cdn}_def")];
@@ -175,10 +181,16 @@ impl Context {
         }
         let unf = Simp::new(&[self.lookup(g, &format!("{name}_run_def"))?])?.conv(&run)?;
         let eq = Thm::trans(&sym(&unf)?, &comp)?;
-        let env = self.parse(g, &format!("Env ({}) (\\i. {va}) (\\i. {sq}) ({}) ({})", show(&r), show(&z), show(&c)), None)?;
+        let fresh = RF_N.with(|n| {
+            let mut n = n.borrow_mut();
+            *n += 1;
+            *n
+        });
+        let nv = vec![self.parse(g, &format!("(rf_nf{fresh}:bool)"), None)?, self.parse(g, &format!("(rf_vf{fresh}:bool)"), None)?];
+        let env = self.parse(g, &format!("Env ({}) (\\i. {va}) (\\i. {sq}) ({}) ({}) ({}) ({})", show(&r), show(&z), show(&c), show(&nv[0]), show(&nv[1])), None)?;
         let (_, ea) = strip_app(&env);
         let mut th = self.lookup(g, "srun_tri")?;
-        let mut inst = vec![mk_numeral(n)?, cd.clone(), r.clone(), ea[1].clone(), ea[2].clone(), z.clone(), c.clone(), f.clone(), q.clone(), u.clone(), v.clone(), qq.clone(), mk_numeral(k0)?, p.clone(), xs.clone()];
+        let mut inst = vec![mk_numeral(n)?, cd.clone(), r.clone(), ea[1].clone(), ea[2].clone(), z.clone(), c.clone(), nv[0].clone(), nv[1].clone(), f.clone(), q.clone(), u.clone(), v.clone(), qq.clone(), mk_numeral(k0)?, p.clone(), xs.clone()];
         for x in &ch {
             inst.push(self.parse(g, x, None)?);
         }
@@ -193,7 +205,11 @@ impl Context {
             let got = self.script(g, &a, s).map_err(|e| format!("the premise {} is not shown: {e}", show(&a)))?;
             th = mp(&th, &got)?;
         }
-        Ok(Setup { th, eq, tree })
+        let mut back = self.lookup(g, "cstn_all")?;
+        for x in [&f, &p, &r, &z, &c, &mem, &qq] {
+            back = spec(x, &back)?;
+        }
+        Ok(Setup { th, eq, tree, nv, back })
     }
 
     fn rf_run_eq(&self, g: &Goal, name: &str, cd: &Term) -> Res<Thm> {
@@ -228,7 +244,8 @@ impl Context {
         for x in &tail {
             cong = ap_thm(&cong, x)?;
         }
-        mp(&s.th, &Thm::eq_mp(&sym(&cong)?, &got)?)
+        let th = mp(&s.th, &Thm::eq_mp(&sym(&cong)?, &got)?)?;
+        mp(&s.back, &gen_all(&s.nv, &th)?)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -329,6 +346,20 @@ impl Context {
     }
 
     fn rf_go(&self, g: &Goal, args: &[String], defs: &[String], fuel: bool, k: Next) -> Res<Thm> {
+        let (h, a) = strip_app(&g.concl);
+        if is_const(&h, "tri") && a.len() == 3 {
+            let (c0, b) = strip_app(&a[1]);
+            if is_const(&c0, "cstn") && b.len() == 7 {
+                let pre = self.parse(g, &format!("cst ({}) ({}) ({}) ({}) ({})", show(&b[0]), show(&b[1]), show(&b[2]), show(&b[3]), show(&b[6])), None)?;
+                let goal = Term::app(&Term::app(&Term::app(&h, &a[0])?, &pre)?, &a[2])?;
+                let got = self.rf_go(&g.to(&goal), args, defs, fuel, k)?;
+                let mut w = self.lookup(g, "cstn_weak")?;
+                for x in [&a[0], &b[0], &b[1], &b[2], &b[3], &b[4], &b[5], &b[6], &a[2]] {
+                    w = spec(x, &w)?;
+                }
+                return mp(&w, &got);
+            }
+        }
         match fuel {
             true => match self.rf_setup(g, &args[0]) {
                 Ok(s) => self.rf_finish(g, args, defs, s, k),

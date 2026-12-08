@@ -319,7 +319,7 @@ pub fn visit(text: &str, g: &Goal, b: &[Cmd], thms: &std::collections::BTreeMap<
         let _ = std::fs::write(format!("{dir}/{name}.script"), written(b) + "\n");
     }
     let (r, h) = match crate::tactic::mach_state(&g.concl).map(|t| crate::syntax::strip_app(&t)) {
-        Some((_, parts)) if parts.len() == 5 => (show(&parts[0]), show(&parts[4])),
+        Some((_, parts)) if parts.len() == 7 => (show(&parts[0]), show(&parts[4])),
         _ => (String::new(), String::new()),
     };
     let hyps: Vec<String> = g.asms.iter().map(|(n, t)| format!("{n}\u{1f}{}", cut(&show(t), 400))).collect();

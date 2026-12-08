@@ -12,8 +12,8 @@ def S3(t):
     return '%s %s %s' % t if t else '0 0 0'
 
 
-def fin(bad='F', w1=None, w2=None, w3=None, vw=None, z='z', c='c', p='(WADD p 4)', s1=None, s2=None):
-    return ('fin', 'qfin %s %s %s %s %s %s %s %s %s %s %s' % (bad, W3(w1), W3(w2), W3(w3), W3(vw), z, c, p, S3(s1), S3(s2), S))
+def fin(bad='F', w1=None, w2=None, w3=None, vw=None, z='z', c='c', p='(WADD p 4)', s1=None, s2=None, n='nf', v='vf'):
+    return ('fin', 'qfin %s %s %s %s %s %s %s %s %s %s %s %s %s' % (bad, W3(w1), W3(w2), W3(w3), W3(vw), z, c, p, n, v, S3(s1), S3(s2), S))
 
 
 STUCK = None
@@ -43,13 +43,13 @@ def aadd(sf, op, s, sp, d, x, y, ci):
     pu = put(sf, d, A)
     psp = ('T', d, '(MOD %s %s)' % (A, L))
     first = fin(w1=psp) if sp == 'T' else fin(w1=pu)
-    return If('%s = 0' % s, first, fin(w1=pu, z='(MOD %s %s = 0)' % (A, L), c='(%s <= %s)' % (L, A)))
+    return If('%s = 0' % s, first, fin(w1=pu, z='(MOD %s %s = 0)' % (A, L), c='(%s <= %s)' % (L, A), n='(aneg %s (MOD %s %s))' % (sf, A, L), v='(aov %s %s %s %s %s)' % (sf, op, x, y, ci)))
 
 
 def alogic(sf, opc, sp, d, x, y):
     L = '(alim %s)' % sf
     other = ('T', d, '(MOD (alog %s %s %s) %s)' % (opc, x, y, L)) if sp == 'T' else put(sf, d, '(alog %s %s %s)' % (opc, x, y))
-    return If('%s = 3' % opc, fin(w1=put(sf, d, '(BAND %s %s)' % (x, y)), z='(BAND %s %s = 0)' % (x, y), c='F'), fin(w1=other))
+    return If('%s = 3' % opc, fin(w1=put(sf, d, '(BAND %s %s)' % (x, y)), z='(BAND %s %s = 0)' % (x, y), c='F', n='(aneg %s (BAND %s %s))' % (sf, x, y), v='F'), fin(w1=other))
 
 
 def qaok(n, a, k, L):
@@ -86,7 +86,7 @@ def leaves():
     T.append(L('qmov', 'Mov d n', [('rn', 'n')], fin(w1=w('d', 'rn'))))
     T.append(L('qadd', 'Add d n m', [('rn', 'n'), ('rm', 'm')], fin(w1=w('d', '(WADD rn rm)'))))
     T.append(L('qlsr8', 'Lsr8 d n', [('rn', 'n')], fin(w1=w('d', '(DIV rn 256)'))))
-    T.append(L('qcmp', 'Cmp n m', [('rn', 'n'), ('rm', 'm')], fin(z='(rn = rm)', c='(rm <= rn)')))
+    T.append(L('qcmp', 'Cmp n m', [('rn', 'n'), ('rm', 'm')], fin(z='(rn = rm)', c='(rm <= rn)', n='(aneg 1 (MOD (asum 1 1 rn rm T) (alim 1)))', v='(aov 1 1 rn rm T)')))
     T.append(L('qcseteq', 'CsetEq d', [], fin(w1=w('d', '(if z then 1 else 0)'))))
     T.append(L('qcsetlo', 'CsetLo d', [], fin(w1=w('d', '(if c then 0 else 1)'))))
     T.append(L('qldrb', 'Ldrb t n m', [('rn', 'n'), ('rm', 'm')],
@@ -138,15 +138,16 @@ def leaves():
                aadd('sf', 'op', 's', 'T', 'd', '(MOD rn (alim sf))', '(MOD (aext opt %s * pow2 a) (alim sf))' % g('1', 'm', 'rm'), '(op = 1)')))
     T.append(L('qadc', 'Ext (Adc sf op s d n m)', [('rn', 'n'), ('rm', 'm')], aadd('sf', 'op', 's', 'F', 'd', g('sf', 'n', 'rn'), g('sf', 'm', 'rm'), 'c')))
     A = '(asum sf op %s (if im = 1 then v else %s) (op = 1))' % (g('sf', 'n', 'rn'), g('sf', 'v', 'rv'))
+    AV = '(aov sf op %s (if im = 1 then v else %s) (op = 1))' % (g('sf', 'n', 'rn'), g('sf', 'v', 'rv'))
     T.append(L('qccmp', 'Ext (Ccmp sf op im n v cnd f)', [('rn', 'n'), ('rv', 'v')],
-               If('aholds cnd z c', fin(z='(MOD %s (alim sf) = 0)' % A, c='(alim sf <= %s)' % A), fin(z='(afield f 2 1 = 1)', c='(afield f 1 1 = 1)'))))
+               If('aholds cnd z c nf vf', fin(z='(MOD %s (alim sf) = 0)' % A, c='(alim sf <= %s)' % A, n='(aneg sf (MOD %s (alim sf)))' % A, v=AV), fin(z='(afield f 2 1 = 1)', c='(afield f 1 1 = 1)', n='(afield f 3 1 = 1)', v='(afield f 0 1 = 1)'))))
     T.append(L('qcsel', 'Ext (Csel sf op o2 d n m cnd)', [('rn', 'n'), ('rm', 'm')],
-               fin(w1=put('sf', 'd', '(if aholds cnd z c then %s else acs sf op o2 %s)' % (g('sf', 'n', 'rn'), g('sf', 'm', 'rm'))))))
+               fin(w1=put('sf', 'd', '(if aholds cnd z c nf vf then %s else acs sf op o2 %s)' % (g('sf', 'n', 'rn'), g('sf', 'm', 'rm'))))))
     T.append(L('qdp1', 'Ext (Dp1 sf opc d n)', [('rn', 'n')], fin(w1=put('sf', 'd', '(aone sf opc %s)' % g('sf', 'n', 'rn')))))
     T.append(L('qdp2', 'Ext (Dp2 sf opc d n m)', [('rn', 'n'), ('rm', 'm')], fin(w1=put('sf', 'd', '(atwo sf opc %s %s)' % (g('sf', 'n', 'rn'), g('sf', 'm', 'rm'))))))
     T.append(L('qdp3', 'Ext (Dp3 sf op o0 d n m a)', [('ra', 'a'), ('rn', 'n'), ('rm', 'm')],
                fin(w1=put('sf', 'd', '(adp3 sf op o0 %s %s %s)' % (g('sf', 'a', 'ra'), g('sf', 'n', 'rn'), g('sf', 'm', 'rm'))))))
-    T.append(L('qbcond', 'Ext (Bcond cnd off)', [], fin(p='(if aholds cnd z c then WADD p off else WADD p 4)')))
+    T.append(L('qbcond', 'Ext (Bcond cnd off)', [], fin(p='(if aholds cnd z c nf vf then WADD p off else WADD p 4)')))
     T.append(L('qbl', 'Ext (Bl off)', [], fin(w1=w('30', '(WADD p 4)'), p='(WADD p off)')))
     T.append(L('qbreg', 'Ext (Breg op n)', [('rn', 'n')], If('op = 1', fin(w1=w('30', '(WADD p 4)'), p=g('1', 'n', 'rn')), fin(p=g('1', 'n', 'rn')))))
     T.append(L('qcbr', 'Ext (Cbr sf op t off)', [('rt', 't')], fin(p='(if qbeq (%s = 0) (op = 0) then WADD p off else WADD p 4)' % g('sf', 't', 'rt'))))
@@ -168,7 +169,7 @@ def fields(l):
 
 
 def params(l):
-    ps = fields(l) + [r for r, _ in l['reads']] + [v for v, _ in l['vreads']] + ['z', 'c', 'p']
+    ps = fields(l) + [r for r, _ in l['reads']] + [v for v, _ in l['vreads']] + ['z', 'c', 'p', 'nf', 'vf']
     if l['mem']:
         ps += RL.split() + WL.split()
     return ps
@@ -176,5 +177,5 @@ def params(l):
 
 def definition(l):
     fs = fields(l)
-    ps = ['(%s:num)' % p if p not in ('z', 'c') else '(%s:bool)' % p for p in params(l)]
+    ps = ['(%s:num)' % p if p not in ('z', 'c', 'nf', 'vf') else '(%s:bool)' % p for p in params(l)]
     return 'define %s %s %s =\n  %s;' % (l['name'], ' '.join(ps), S, text(l['body']))

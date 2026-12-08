@@ -8,6 +8,7 @@ pub fn upper(buf: &mut [u8], n: usize) -> (r: usize)
         r == n,
         forall j in 0..n: lower(old(buf)[j]) ==> buf[j] + 32 == old(buf)[j],
         forall j in 0..n: !lower(old(buf)[j]) ==> buf[j] == old(buf)[j],
+        forall j in n..buf.len(): buf[j] == old(buf)[j],
 {
     let mut i: usize = 0;
     while i < n

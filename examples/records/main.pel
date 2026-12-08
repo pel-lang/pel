@@ -1,6 +1,7 @@
 pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
     requires out.len() >= 1
-    ensures r == 1, out[0] == 74
+    ensures r == 1, out[0] == 74,
+        forall j in 1..out.len(): out[j] == old(out)[j]
 {
     let mut q = Rect { lo: Pt { x: 1, y: 2 }, hi: Pt { x: 4, y: 7 } };
     grow(q, 3);

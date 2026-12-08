@@ -1,6 +1,9 @@
 pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
     requires out.len() >= 1
-    ensures r == 1
+    ensures
+        r == 1,
+        out[0] == 66,
+        forall j in 1..out.len(): out[j] == old(out)[j]
 {
     let mut f = F { on: false, n: 3 };
     let b = flip(f);

@@ -1,10 +1,10 @@
 datatype instr2 = Old instr | Nop2;
 
 primrec go2:
-  (!i R W (r:num -> num) z c p (h:num -> num). go2 (Old i) R W r z c p h = go i R W r z c p h) /\
-  (!R W (r:num -> num) z c p (h:num -> num). go2 Nop2 R W r z c p h = Mach r z c (WADD p 4) h);
+  (!i R W (r:num -> num) z c p (h:num -> num) nf vf. go2 (Old i) R W r z c p h nf vf = go i R W r z c p h nf vf) /\
+  (!R W (r:num -> num) z c p (h:num -> num) nf vf. go2 Nop2 R W r z c p h nf vf = Mach r z c (WADD p 4) h nf vf);
 
-primrec step2: (!r z c p h (f:num -> instr2) R W. step2 (Mach r z c p h) f R W = go2 (f p) R W r z c p h);
+primrec step2: (!r z c p h (f:num -> instr2) R W nf vf. step2 (Mach r z c p h nf vf) f R W = go2 (f p) R W r z c p h nf vf);
 
 define arm2 (f:num -> instr2) (R:num -> bool) (W:num -> bool) (s:mach) (t:'t) (s1:mach) (t1:'t) = (s1 = step2 s f R W /\ t1 = t);
 

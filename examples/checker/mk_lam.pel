@@ -1,0 +1,24 @@
+pub fn mk_lam(h: &mut [u8], ty: u32, body: u32) -> (r: u32)
+    free r, h
+{
+    if ty == NONE {
+        return NONE;
+    }
+    if body == NONE {
+        return NONE;
+    }
+    let lb = tm_loose(h, body);
+    if lb >= 1000000 {
+        return NONE;
+    }
+    let fb = tm_free(h, body);
+    if fb > 1 {
+        return NONE;
+    }
+    if lb > 0 {
+        let t = tm_put(h, 5 + 8 * fb + 16 * (lb - 1), 0, body, ty);
+        return t;
+    }
+    let u = tm_put(h, 5 + 8 * fb, 0, body, ty);
+    return u;
+}

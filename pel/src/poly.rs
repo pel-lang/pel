@@ -610,7 +610,7 @@ impl Inf {
                 self.new = true;
                 (t, call(line, "#lam", list))
             }
-            ExprKind::Call(f, args) if f == "#push" || f == "#cat" || f == "#sub" => {
+            ExprKind::Call(f, args) if f == "#push" || f == "#cat" || f == "#sub" || f == "#put" => {
                 let (ts, s) = self.expr(&args[0])?;
                 match self.resolve(&ts) {
                     Sty::App(n, el) if n == "Seq" => {

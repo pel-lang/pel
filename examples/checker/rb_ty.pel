@@ -1,0 +1,46 @@
+pub fn rb_ty(h: &mut [u8], t: u32, fuel: u32) -> (r: u32)
+    requires fuel <= FUEL
+    free r, h
+    decreases fuel
+{
+    if fuel == 0 {
+        return NONE;
+    }
+    let m = mm_get(h, t, 0);
+    if m != NONE {
+        return m;
+    }
+    let kind = tm_kind(h, t);
+    if kind < 4 {
+        let x = rb_leaf(h, t, kind);
+        if x == NONE {
+            return NONE;
+        }
+        let vd1 = mm_set(h, t, x);
+        return x;
+    }
+    let tb = tm_b(h, t);
+    if kind == 4 {
+        let ta = tm_a(h, t);
+        let f = rb_ty(h, ta, fuel - 1);
+        if f == NONE {
+            return NONE;
+        }
+        let y = rb_ty(h, tb, fuel - 1);
+        let e = mk_app(h, f, y);
+        if e == NONE {
+            return NONE;
+        }
+        let vd2 = mm_set(h, t, e);
+        return e;
+    }
+    let z = rb_ty(h, tb, fuel - 1);
+    let prev = tm_ty(h, t);
+    let ty = ty_subst(h, prev, FUEL);
+    let l = mk_lam(h, ty, z);
+    if l == NONE {
+        return NONE;
+    }
+    let vd3 = mm_set(h, t, l);
+    return l;
+}

@@ -13,35 +13,35 @@ datatype xinstr =
   | XAddi num num;
 
 primrec xgo:
-  (!d s R W (r:num -> num) z c p (h:num -> num). xgo (XMov d s) R W r z c p h =
-    Mach (UPDATE r d (r s)) z c (WADD p 3) h) /\
-  (!d s R W (r:num -> num) z c p (h:num -> num). xgo (XAdd d s) R W r z c p h =
-    Mach (UPDATE r d (WADD (r d) (r s))) (WADD (r d) (r s) = 0) (WORD <= r d + r s) (WADD p 3) h) /\
-  (!R W (r:num -> num) z c p (h:num -> num). xgo XRet R W r z c p h =
+  (!d s R W (r:num -> num) z c p (h:num -> num) nf vf. xgo (XMov d s) R W r z c p h nf vf =
+    Mach (UPDATE r d (r s)) z c (WADD p 3) h nf vf) /\
+  (!d s R W (r:num -> num) z c p (h:num -> num) nf vf. xgo (XAdd d s) R W r z c p h nf vf =
+    Mach (UPDATE r d (WADD (r d) (r s))) (WADD (r d) (r s) = 0) (WORD <= r d + r s) (WADD p 3) h nf vf) /\
+  (!R W (r:num -> num) z c p (h:num -> num) nf vf. xgo XRet R W r z c p h nf vf =
     if r 4 + 8 < WORD /\ (!j. j < 8 ==> (R:num -> bool) (r 4 + j))
-    then Mach (UPDATE r 4 (r 4 + 8)) z c (load 8 h (r 4)) h
-    else Mach r z c p h) /\
-  (!R W (r:num -> num) z c p (h:num -> num). xgo XBad R W r z c p h = Mach r z c p h) /\
-  (!d n R W (r:num -> num) z c p (h:num -> num). xgo (XMovi d n) R W r z c p h =
-    Mach (UPDATE r d n) z c (WADD p 5) h) /\
-  (!a b R W (r:num -> num) z c p (h:num -> num). xgo (XCmp a b) R W r z c p h =
-    Mach r (r a = r b) (r a < r b) (WADD p 3) h) /\
-  (!k R W (r:num -> num) z c p (h:num -> num). xgo (XJae k) R W r z c p h =
-    Mach r z c (if c then WADD p 2 else WADD p k) h) /\
-  (!k R W (r:num -> num) z c p (h:num -> num). xgo (XJne k) R W r z c p h =
-    Mach r z c (if z then WADD p 2 else WADD p k) h) /\
-  (!k R W (r:num -> num) z c p (h:num -> num). xgo (XJmp k) R W r z c p h =
-    Mach r z c (WADD p k) h) /\
-  (!d b i R W (r:num -> num) z c p (h:num -> num). xgo (XLoadb d b i) R W r z c p h =
+    then Mach (UPDATE r 4 (r 4 + 8)) z c (load 8 h (r 4)) h nf vf
+    else Mach r z c p h nf vf) /\
+  (!R W (r:num -> num) z c p (h:num -> num) nf vf. xgo XBad R W r z c p h nf vf = Mach r z c p h nf vf) /\
+  (!d n R W (r:num -> num) z c p (h:num -> num) nf vf. xgo (XMovi d n) R W r z c p h nf vf =
+    Mach (UPDATE r d n) z c (WADD p 5) h nf vf) /\
+  (!a b R W (r:num -> num) z c p (h:num -> num) nf vf. xgo (XCmp a b) R W r z c p h nf vf =
+    Mach r (r a = r b) (r a < r b) (WADD p 3) h nf vf) /\
+  (!k R W (r:num -> num) z c p (h:num -> num) nf vf. xgo (XJae k) R W r z c p h nf vf =
+    Mach r z c (if c then WADD p 2 else WADD p k) h nf vf) /\
+  (!k R W (r:num -> num) z c p (h:num -> num) nf vf. xgo (XJne k) R W r z c p h nf vf =
+    Mach r z c (if z then WADD p 2 else WADD p k) h nf vf) /\
+  (!k R W (r:num -> num) z c p (h:num -> num) nf vf. xgo (XJmp k) R W r z c p h nf vf =
+    Mach r z c (WADD p k) h nf vf) /\
+  (!d b i R W (r:num -> num) z c p (h:num -> num) nf vf. xgo (XLoadb d b i) R W r z c p h nf vf =
     if (R:num -> bool) (WADD (r b) (r i))
-    then Mach (UPDATE r d (h (WADD (r b) (r i)))) z c (WADD p 5) h
-    else Mach r z c p h) /\
-  (!s b i R W (r:num -> num) z c p (h:num -> num). xgo (XStoreb s b i) R W r z c p h =
+    then Mach (UPDATE r d (h (WADD (r b) (r i)))) z c (WADD p 5) h nf vf
+    else Mach r z c p h nf vf) /\
+  (!s b i R W (r:num -> num) z c p (h:num -> num) nf vf. xgo (XStoreb s b i) R W r z c p h nf vf =
     if (W:num -> bool) (WADD (r b) (r i))
-    then Mach r z c (WADD p 4) (UPDATE h (WADD (r b) (r i)) (MOD (r s) 256))
-    else Mach r z c p h) /\
-  (!d n R W (r:num -> num) z c p (h:num -> num). xgo (XAddi d n) R W r z c p h =
-    Mach (UPDATE r d (WADD (r d) n)) (WADD (r d) n = 0) (WORD <= r d + n) (WADD p 4) h);
+    then Mach r z c (WADD p 4) (UPDATE h (WADD (r b) (r i)) (MOD (r s) 256)) nf vf
+    else Mach r z c p h nf vf) /\
+  (!d n R W (r:num -> num) z c p (h:num -> num) nf vf. xgo (XAddi d n) R W r z c p h nf vf =
+    Mach (UPDATE r d (WADD (r d) n)) (WADD (r d) n = 0) (WORD <= r d + n) (WADD p 4) h nf vf);
 
 define xrel b = if b < 128 then b + 2 else 18446744073709551362 + b;
 
@@ -69,14 +69,14 @@ define xdecode b0 b1 b2 b3 b4 =
 define xfetch (mem:num -> num) p = xdecode (mem p) (mem (p + 1)) (mem (p + 2)) (mem (p + 3)) (mem (p + 4));
 
 primrec xstep:
-  (!r z c p h R W. xstep (Mach r z c p h) R W = xgo (xfetch h p) R W r z c p h);
+  (!r z c p h R W nf vf. xstep (Mach r z c p h nf vf) R W = xgo (xfetch h p) R W r z c p h nf vf);
 
 inductive xreaches:
   (!(R:num -> bool) (W:num -> bool) (s:mach). xreaches R W s s) /\
   (!R W s t. xreaches R W (xstep s R W) t ==> xreaches R W s t);
 
-theorem xreach_go: !R W r z c p h (P:mach -> bool).
-  (?u. xreaches R W (xgo (xfetch h p) R W r z c p h) u /\ P u) ==> ?u. xreaches R W (Mach r z c p h) u /\ P u
+theorem xreach_go: !R W r z c p h (P:mach -> bool) nf vf.
+  (?u. xreaches R W (xgo (xfetch h p) R W r z c p h nf vf) u /\ P u) ==> ?u. xreaches R W (Mach r z c p h nf vf) u /\ P u
 proof
   intro
   exists "u"
@@ -90,10 +90,10 @@ proof intro; exists "s"; split { apply xreaches_rule1 } { assumption } qed
 
 define xadd_bytes = Byte 72 (Byte 137 (Byte 248 (Byte 72 (Byte 1 (Byte 240 (Byte 195 End))))));
 
-theorem xadd_code: !R W r z c p h.
+theorem xadd_code: !R W r z c p h nf vf.
   loaded xadd_bytes h p /\ p + 7 < WORD /\ r 4 + 8 < WORD /\ (!j. j < 8 ==> R (r 4 + j)) /\ r 7 + r 6 < WORD ==>
-  ?u. xreaches R W (Mach r z c p h) u /\
-      (?k z1 c1. u = Mach k z1 c1 (load 8 h (r 4)) h /\ k 0 = r 7 + r 6 /\ k 4 = r 4 + 8)
+  ?u. xreaches R W (Mach r z c p h nf vf) u /\
+      (?k z1 c1 nf1 vf1. u = Mach k z1 c1 (load 8 h (r 4)) h nf1 vf1 /\ k 0 = r 7 + r 6 /\ k 4 = r 4 + 8)
 proof
   intro
   have ld "loaded xadd_bytes h p" { assumption }
@@ -147,7 +147,7 @@ qed
 
 define xcopy_bytes = Byte 184 (Byte 0 (Byte 0 (Byte 0 (Byte 0 (Byte 72 (Byte 57 (Byte 240 (Byte 115 (Byte 15 (Byte 68 (Byte 15 (Byte 182 (Byte 4 (Byte 7 (Byte 68 (Byte 136 (Byte 4 (Byte 2 (Byte 72 (Byte 131 (Byte 192 (Byte 1 (Byte 235 (Byte 236 (Byte 195 (End))))))))))))))))))))))))));
 
-theorem xcopy_code: !R W r z c p h.
+theorem xcopy_code: !R W r z c p h nf vf.
   loaded xcopy_bytes h p /\ p + 26 < WORD /\
   r 7 + r 6 < WORD /\ r 2 + r 6 < WORD /\ r 4 + 8 < WORD /\
   (!q. h q < 256) /\
@@ -157,7 +157,7 @@ theorem xcopy_code: !R W r z c p h.
   (!q. p <= q /\ q < p + 26 ==> ~(r 2 <= q /\ q < r 2 + r 6)) /\
   (!q. r 4 <= q /\ q < r 4 + 8 ==> ~(r 2 <= q /\ q < r 2 + r 6)) /\
   (!q. r 7 <= q /\ q < r 7 + r 6 ==> ~(r 2 <= q /\ q < r 2 + r 6)) ==>
-  ?u. xreaches R W (Mach r z c p h) u /\
+  ?u. xreaches R W (Mach r z c p h nf vf) u /\
       at u (\k z1 c1 pc g. pc = load 8 h (r 4) /\ k 0 = r 6 /\ k 4 = r 4 + 8 /\
         (!i. i < r 6 ==> g (r 2 + i) = h (r 7 + i)) /\
         (!q. ~(r 2 <= q /\ q < r 2 + r 6) ==> g q = h q))

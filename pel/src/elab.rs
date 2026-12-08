@@ -334,7 +334,7 @@ impl Elab {
                 Term::Sel(a, Box::new(self.term(scope, i)?))
             }
             ExprKind::Neg(a) => mul(lit(-1), self.term(scope, a)?),
-            ExprKind::Cast(a, ty) if ty == "int" => self.term(scope, a)?,
+            ExprKind::Cast(a, ty) if ty == "int" || (self.typing && ty != "u8") => self.term(scope, a)?,
             ExprKind::Cast(..) => return err(e.line, "only `as nat` is allowed in specifications"),
             ExprKind::Bin(op, a, b) => {
                 let a = self.term(scope, a)?;

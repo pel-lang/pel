@@ -1,0 +1,23 @@
+pub fn line_end(s: &[u8], p: usize) -> (r: usize)
+    requires p <= s.len()
+    ensures
+        p <= r,
+        r <= s.len(),
+        forall j in p..r: s[j] != 10,
+        r < s.len() ==> s[r] == 10,
+{
+    let mut i: usize = p;
+    while i < s.len()
+        invariant
+            p <= i,
+            i <= s.len(),
+            forall j in p..i: s[j] != 10,
+        decreases s.len() - i
+    {
+        if s[i] == 10 {
+            return i;
+        }
+        i = i + 1;
+    }
+    return i;
+}

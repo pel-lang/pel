@@ -8,21 +8,21 @@ proof
   unfold [fetch_def]; rewrite [e0, e1, e2, e3]
 qed
 
-theorem tstep: !R W G k P r z c p h e. ~svc h p ==> G (elog_of e) ==> ends (tlog R W) G k P (go (fetch h p) R W r z c p h) (elog_of e) ==> ends (tlog R W) G (k + 1) P (Mach r z c p h) (elog_of e)
+theorem tstep: !R W G k P r z c p h e nf vf. ~svc h p ==> G (elog_of e) ==> ends (tlog R W) G k P (go (fetch h p) R W r z c p h nf vf) (elog_of e) ==> ends (tlog R W) G (k + 1) P (Mach r z c p h nf vf) (elog_of e)
 proof
   intro
-  have fx "fixed_at (fetch h) (Mach r z c p h)" { unfold [fixed_at_def, memory_def, mpc_def]; split { simp } { assumption } }
-  have q "!s1 e1. tlog R W (Mach r z c p h) (elog_of e) s1 e1 <=> s1 = step (Mach r z c p h) (fetch h) R W /\ e1 = elog_of e" { intro; apply tlog_fixed; assumption }
-  have st "step (Mach r z c p h) (fetch h) R W = go (fetch h p) R W r z c p h" { rewrite [step_def] }
+  have fx "fixed_at (fetch h) (Mach r z c p h nf vf)" { unfold [fixed_at_def, memory_def, mpc_def]; split { simp } { assumption } }
+  have q "!s1 e1. tlog R W (Mach r z c p h nf vf) (elog_of e) s1 e1 <=> s1 = step (Mach r z c p h nf vf) (fetch h) R W /\ e1 = elog_of e" { intro; apply tlog_fixed; assumption }
+  have st "step (Mach r z c p h nf vf) (fetch h) R W = go (fetch h p) R W r z c p h nf vf" { rewrite [step_def] }
   apply ends_rule2 >> { assumption
-    | { unfold [canstep_def]; exists "go (fetch h p) R W r z c p h" "elog_of e"; rewrite [q, st]; simp }
-    | { intro; have tn "tlog R W (Mach r z c p h) (elog_of e) s1 t1" { assumption }; unfold_at tn [q, st]
-        have q1 "s1 = go (fetch h p) R W r z c p h" { assumption }
+    | { unfold [canstep_def]; exists "go (fetch h p) R W r z c p h nf vf" "elog_of e"; rewrite [q, st]; simp }
+    | { intro; have tn "tlog R W (Mach r z c p h nf vf) (elog_of e) s1 t1" { assumption }; unfold_at tn [q, st]
+        have q1 "s1 = go (fetch h p) R W r z c p h nf vf" { assumption }
         have q2 "t1 = elog_of e" { assumption }
         rewrite [q1, q2]; assumption } }
 qed
 
-theorem tstep_one: !R W G P r z c p h e. ~svc h p ==> G (elog_of e) ==> ends (tlog R W) G 0 P (go (fetch h p) R W r z c p h) (elog_of e) ==> ends (tlog R W) G 1 P (Mach r z c p h) (elog_of e)
+theorem tstep_one: !R W G P r z c p h e nf vf. ~svc h p ==> G (elog_of e) ==> ends (tlog R W) G 0 P (go (fetch h p) R W r z c p h nf vf) (elog_of e) ==> ends (tlog R W) G 1 P (Mach r z c p h nf vf) (elog_of e)
 proof
   intro; apply ends_le "0 + 1" >> { arith | { apply tstep >> assumption } }
 qed
@@ -43,13 +43,13 @@ define echo1_spec (U:num -> bool) (V:num -> bool) (a:num -> num) (h:num -> num) 
   ((?t0. t = elog_of t0) /\ (!i. i < a 1 ==> V (a 0 + i)) /\
    (!v h1 t1. (v <= a 1 /\ (?b. t1 = Ev 0 v b t /\ (!i. i < v ==> h1 (a 0 + i) = b i))) \/ (t1 = t /\ WORD <= v + 4095 /\ v < WORD) ==> Q v h1 t1));
 
-theorem echo1_tail: !R W k r z c q h t0 Q lo hi U V.
+theorem echo1_tail: !R W k r z c q h t0 Q lo hi U V nf vf.
   k 8 = 63 /\ k 0 = 0 /\ k 1 = r 0 /\ k 2 = r 1 /\ (!y. ~(y = 0) /\ ~(y = 1) /\ ~(y = 2) /\ ~(y = 8) ==> k y = r y) /\ k 30 = r 30 /\
   svc h (q + 16) /\ fetch h (q + 20) = Ret /\ ~svc h (q + 20) /\ q + 24 < WORD /\
   untouched W lo hi /\ lo <= q /\ q + 24 <= hi /\ echo1_spec U V r h (elog_of t0) Q ==>
   ends (tlog R W) (echo1_allowed r h (elog_of t0)) (0 + 1 + 1)
     (\u t1. (mpc u = r 30 /\ (!y. ~(y = 0) /\ ~(y = 1) /\ ~(y = 2) /\ ~(y = 8) ==> regs u y = r y)) /\ Q (regs u 0) (memory u) t1 /\ (!p. ~echo1_writes r p ==> memory u p = h p))
-    (Mach k z c (q + 16) h) (elog_of t0)
+    (Mach k z c (q + 16) h nf vf) (elog_of t0)
 proof
   intro
   have k8 "k 8 = 63" { assumption }
@@ -69,18 +69,18 @@ proof
   have q20 "q + 16 + 4 = q + 20" { arith }
   apply ends_rule2
   { unfold [echo1_allowed_def]; left; simp }
-  { unfold [canstep_def]; exists "Mach (UPDATE k 0 0) z c (q + 16 + 4) (\x. if k 1 <= x /\ x < k 1 + 0 then (\i. 0) (DIFF x (k 1)) else h x)" "elog_of (Got 0 (\i. 0) t0)"
+  { unfold [canstep_def]; exists "Mach (UPDATE k 0 0) z c (q + 16 + 4) (\x. if k 1 <= x /\ x < k 1 + 0 then (\i. 0) (DIFF x (k 1)) else h x) nf vf" "elog_of (Got 0 (\i. 0) t0)"
     apply tlog_tnext; rewrite [tnext_def]; right; left
     conjs >> { assumption | { exists "0" "\i:num. 0"; conjs >> { arith | simp } } } }
   { intro
-    have tn "tlog R W (Mach k z c (q + 16) h) (elog_of t0) s1 t1" { assumption }
-    obtain "?u1. t1 = elog_of u1 /\ tnext (Mach k z c (q + 16) h) R W t0 s1 u1" { apply tlog_back; assumption }
+    have tn "tlog R W (Mach k z c (q + 16) h nf vf) (elog_of t0) s1 t1" { assumption }
+    obtain "?u1. t1 = elog_of u1 /\ tnext (Mach k z c (q + 16) h nf vf) R W t0 s1 u1" { apply tlog_back; assumption }
     have te "t1 = elog_of u1" { assumption }
-    have tx "tnext (Mach k z c (q + 16) h) R W t0 s1 u1" { assumption }
-    have dj "(~svc h (q + 16) /\ s1 = go (fetch h (q + 16)) R W k z c (q + 16) h /\ u1 = t0) \/ (svc h (q + 16) /\ k 8 = 63 /\ k 0 = 0 /\ (?n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (q + 16 + 4) (\x. if k 1 <= x /\ x < k 1 + n then b (DIFF x (k 1)) else h x) /\ u1 = Got n b t0)) \/ (svc h (q + 16) /\ k 8 = 64 /\ k 0 = 1 /\ (?n. n <= k 2 /\ (!i. i < n ==> R (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (q + 16 + 4) h /\ u1 = Put n (\i. h (k 1 + i)) t0)) \/ (svc h (q + 16) /\ (k 8 = 63 \/ k 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (q + 16 + 4) h /\ u1 = t0)) \/ (svc h (q + 16) /\ k 8 = 93 /\ ~closed t0 /\ s1 = Mach k z c (q + 16) h /\ u1 = Exit (k 0) t0)" { unfold_at tx [tnext_def]; assumption }
+    have tx "tnext (Mach k z c (q + 16) h nf vf) R W t0 s1 u1" { assumption }
+    have dj "(~svc h (q + 16) /\ s1 = go (fetch h (q + 16)) R W k z c (q + 16) h nf vf /\ u1 = t0) \/ (svc h (q + 16) /\ k 8 = 63 /\ k 0 = 0 /\ (?n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (q + 16 + 4) (\x. if k 1 <= x /\ x < k 1 + n then b (DIFF x (k 1)) else h x) nf vf /\ u1 = Got n b t0)) \/ (svc h (q + 16) /\ k 8 = 64 /\ k 0 = 1 /\ (?n. n <= k 2 /\ (!i. i < n ==> R (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (q + 16 + 4) h nf vf /\ u1 = Put n (\i. h (k 1 + i)) t0)) \/ (svc h (q + 16) /\ (k 8 = 63 \/ k 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (q + 16 + 4) h nf vf /\ u1 = t0)) \/ (svc h (q + 16) /\ k 8 = 93 /\ ~closed t0 /\ s1 = Mach k z c (q + 16) h nf vf /\ u1 = Exit (k 0) t0)" { unfold_at tx [tnext_def]; assumption }
     cases dj
     { have no "~svc h (q + 16)" { assumption }; absurd }
-    { have se "s1 = Mach (UPDATE k 0 n) z c (q + 16 + 4) (\x. if k 1 <= x /\ x < k 1 + n then b (DIFF x (k 1)) else h x)" { assumption }
+    { have se "s1 = Mach (UPDATE k 0 n) z c (q + 16 + 4) (\x. if k 1 <= x /\ x < k 1 + n then b (DIFF x (k 1)) else h x) nf vf" { assumption }
       have ue "u1 = Got n b t0" { assumption }
       have nl "n <= r 1" { have a "n <= k 2" { assumption }; unfold_at a [k2]; assumption }
       have wn "!i. i < n ==> W (k 1 + i)" { assumption }
@@ -106,7 +106,7 @@ proof
           { have a "r 0 <= p /\ p < r 0 + n" { split >> assumption }; have b0 "r 0 <= p /\ p < r 0 + r 1" { split >> arith }; absurd }
           { have a "~(r 0 <= p /\ p < r 0 + n)" { assumption }; rewrite [a, cond_false] } } } } } }
     { have no "k 8 = 64" { assumption }; unfold_at no [k8]; arith }
-    { have se "s1 = Mach (UPDATE k 0 v) z c (q + 16 + 4) h" { assumption }
+    { have se "s1 = Mach (UPDATE k 0 v) z c (q + 16 + 4) h nf vf" { assumption }
       have ue "u1 = t0" { assumption }
       rewrite [se, te, ue, q20]
       apply tstep_one >> { assumption | { unfold [echo1_allowed_def]; left; simp } | {
@@ -141,10 +141,10 @@ proof
   conjs >> assumption
 qed
 
-theorem echo1_run: !R W r z c q h t0 Q lo hi U V. echo1_at h q /\ q + 24 < WORD /\ untouched W lo hi /\ lo <= q /\ q + 24 <= hi /\ echo1_spec U V r h (elog_of t0) Q ==>
+theorem echo1_run: !R W r z c q h t0 Q lo hi U V nf vf. echo1_at h q /\ q + 24 < WORD /\ untouched W lo hi /\ lo <= q /\ q + 24 <= hi /\ echo1_spec U V r h (elog_of t0) Q ==>
   ends (tlog R W) (echo1_allowed r h (elog_of t0)) (0 + 1 + 1 + 1 + 1 + 1 + 1)
     (\u t1. (mpc u = r 30 /\ (!y. ~(y = 0) /\ ~(y = 1) /\ ~(y = 2) /\ ~(y = 8) ==> regs u y = r y)) /\ Q (regs u 0) (memory u) t1 /\ (!p. ~echo1_writes r p ==> memory u p = h p))
-    (Mach r z c q h) (elog_of t0)
+    (Mach r z c q h nf vf) (elog_of t0)
 proof
   intro
   have a "echo1_at h q" { assumption }
@@ -172,7 +172,7 @@ proof
   rewrite [f2, go_def, w3]
   apply ends_le "2 + 1" >> { arith | { apply tstep >> { assumption | {
   rewrite [f3, go_def, w4]
-  apply ends_le "0 + 1 + 1" >> { arith | { apply echo1_tail "R" "W" "UPDATE (UPDATE (UPDATE (UPDATE r 2 (r 1)) 1 (UPDATE r 2 (r 1) 0)) 0 0) 8 63" "r" "z" "c" "q" "h" "t0" "Q" "lo" "hi" "U" "V"
+  apply ends_le "0 + 1 + 1" >> { arith | { apply echo1_tail "R" "W" "UPDATE (UPDATE (UPDATE (UPDATE r 2 (r 1)) 1 (UPDATE r 2 (r 1) 0)) 0 0) 8 63" "r" "z" "c" "q" "h" "t0" "Q" "lo" "hi" "U" "V" "nf" "vf"
     >> { assumption | { simp [UPDATE_def] } | { intro; simp [UPDATE_def]; simp [h1, h2, h3, h4] } } } } } } } } } } } } } } } } } } } }
 qed
 
@@ -182,7 +182,7 @@ proof
   intro
   unfold [meets2_any_def, sys_conv_parts]; intro
   use mach_cases "s"
-  have se "s = Mach x0 x1 x2 x3 x4" { assumption }
+  have se "s = Mach x0 x1 x2 x3 x4 x5 x6" { assumption }
   have pq "x3 = q" { have b "mpc s = q" { assumption }; unfold_at b [se, mpc_def]; assumption }
   have mm "!x. lo <= x /\ x < hi ==> x4 x = m0 x" { have b "!x. lo <= x /\ x < hi ==> memory s x = m0 x" { assumption }; unfold_at b [se, memory_def]; assumption }
   have ut "untouched W lo hi" { assumption }
@@ -200,7 +200,7 @@ proof
        | { intro_as "v" "t1"; intro; have fr "!p. ~echo1_writes x0 p ==> memory v p = x4 p" { assumption }
            have kp "!y. ~(y = 0) /\ ~(y = 1) /\ ~(y = 2) /\ ~(y = 8) ==> regs v y = x0 y" { assumption }
            conjs >> { assumption | { intro; apply fr; assumption } | { unfold [abi_def]; intro1; intro; have big "8 < y" { cases "192 <= y" { arith } { have d "16 <= y /\ y < 64 \/ 192 <= y" { assumption }; cases d { arith } { absurd } } }; apply kp; conjs >> arith } } }
-       | { apply echo1_run "R" "W" "x0" "x1" "x2" "q" "x4" "t0" "Q" "lo" "hi" "\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31)" "\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31)" >> { assumption | arith | { unfold_at zc [te]; assumption } } } }
+       | { apply echo1_run "R" "W" "x0" "x1" "x2" "q" "x4" "t0" "Q" "lo" "hi" "\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31)" "\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31)" "x5" "x6" >> { assumption | arith | { unfold_at zc [te]; assumption } } } }
 qed
 
 define echo_conv lo hi (m0:num -> num) = conv
@@ -228,7 +228,7 @@ proof
   intro
   unfold [meets2_any_def, echo_conv_parts]; intro
   use mach_cases "s"
-  have se "s = Mach x0 x1 x2 x3 x4" { assumption }
+  have se "s = Mach x0 x1 x2 x3 x4 x5 x6" { assumption }
   have pq "x3 = q" { have b "mpc s = q" { assumption }; unfold_at b [se, mpc_def]; assumption }
   have mm "!x. lo <= x /\ x < hi ==> x4 x = m0 x" { have b "!x. lo <= x /\ x < hi ==> memory s x = m0 x" { assumption }; unfold_at b [se, memory_def]; assumption }
   have ut "untouched W lo hi" { assumption }
@@ -246,7 +246,7 @@ proof
        | { intro_as "v" "t1"; intro; have fr "!p. ~echo1_writes x0 p ==> memory v p = x4 p" { assumption }
            have kp "!y. ~(y = 0) /\ ~(y = 1) /\ ~(y = 2) /\ ~(y = 8) ==> regs v y = x0 y" { assumption }
            conjs >> { assumption | { intro; apply fr; assumption } } }
-       | { apply echo1_run "R" "W" "x0" "x1" "x2" "q" "x4" "t0" "Q" "lo" "hi" "\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31)" "\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31)" >> { assumption | arith | { unfold_at zc [te]; assumption } } } }
+       | { apply echo1_run "R" "W" "x0" "x1" "x2" "q" "x4" "t0" "Q" "lo" "hi" "\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31)" "\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31)" "x5" "x6" >> { assumption | arith | { unfold_at zc [te]; assumption } } } }
 qed
 
 define main1_at (h:num -> num) q =
@@ -291,7 +291,7 @@ proof
     { apply echo1_keeps >> { { have a "main1_at m0 q" { assumption }; unfold_at a [main1_at_def]; assumption } | arith } }
   unfold [meets2_any_def, sys_conv_parts]; intro
   use mach_cases "s"
-  have se "s = Mach x0 x1 x2 x3 x4" { assumption }
+  have se "s = Mach x0 x1 x2 x3 x4 x5 x6" { assumption }
   have pq "x3 = q" { have b "mpc s = q" { assumption }; unfold_at b [se, mpc_def]; assumption }
   have fn "fine x0 x4" { have b "fine (regs s) (memory s)" { assumption }; unfold_at b [se, regs_def, memory_def]; assumption }
   have wd "!y. (x0:num -> num) y < WORD" { unfold_at fn [fine_def]; assumption }
@@ -333,26 +333,26 @@ proof
   have rafine "fine ra x4" { rewrite [rae]; apply fine_update >> { arith | assumption | apply wd | { apply fine_update >> { arith | assumption | apply wd | { apply fine_update >> { assumption | apply wd } } } } } }
   have rast "stack R W ra n" { apply stack_same "x0" >> assumption }
   have gs "!e. echo1_allowed ra x4 (elog_of t0) e <=> echo1_allowed x0 x4 (elog_of t0) e" { intro; unfold [echo1_allowed_def]; rewrite [ra1] }
-  have s1 "go (fetch x4 q) R W x0 x1 x2 q x4 = Mach (UPDATE x0 15 (x0 30)) x1 x2 (q + 4) x4" { rewrite [i0, go_def, w1] }
-  have s2 "go (fetch x4 (q + 4)) R W (UPDATE x0 15 (x0 30)) x1 x2 (q + 4) x4 = Mach (UPDATE (UPDATE x0 15 (x0 30)) 14 (q + 20)) x1 x2 (q + 8) x4" { rewrite [i1, go_def, w2, w2a] }
-  have s3 "go (fetch x4 (q + 8)) R W (UPDATE (UPDATE x0 15 (x0 30)) 14 (q + 20)) x1 x2 (q + 8) x4 = Mach ra x1 x2 (q + 20) x4" { rewrite [i2, go_def, w3, update_at, rae] }
+  have s1 "go (fetch x4 q) R W x0 x1 x2 q x4 x5 x6 = Mach (UPDATE x0 15 (x0 30)) x1 x2 (q + 4) x4 x5 x6" { rewrite [i0, go_def, w1] }
+  have s2 "go (fetch x4 (q + 4)) R W (UPDATE x0 15 (x0 30)) x1 x2 (q + 4) x4 x5 x6 = Mach (UPDATE (UPDATE x0 15 (x0 30)) 14 (q + 20)) x1 x2 (q + 8) x4 x5 x6" { rewrite [i1, go_def, w2, w2a] }
+  have s3 "go (fetch x4 (q + 8)) R W (UPDATE (UPDATE x0 15 (x0 30)) 14 (q + 20)) x1 x2 (q + 8) x4 x5 x6 = Mach ra x1 x2 (q + 20) x4 x5 x6" { rewrite [i2, go_def, w3, update_at, rae] }
   have g0 "echo1_allowed x0 x4 (elog_of t0) (elog_of t0)" { unfold [echo1_allowed_def]; left; simp }
-  obtain "?kg. ends (tlog R W) (echo1_allowed ra x4 (elog_of t0)) kg (\u t1. (mpc u = ra 30 /\ (!y. ~(y = 0) /\ ~(y = 1) /\ ~(y = 2) /\ ~(y = 8) ==> regs u y = ra y)) /\ (Q (regs u 0) (memory u) t1 /\ echo1_allowed x0 x4 (elog_of t0) t1) /\ (!p. ~(ra 31 <= p + n /\ p < ra 31) /\ ~echo1_writes ra p ==> memory u p = x4 p)) (Mach ra x1 x2 (q + 20) x4) (elog_of t0)"
-    { have a "?k. ends (tlog R W) (echo1_allowed (c_args (echo_conv lo hi m0) (Mach ra x1 x2 (q + 20) x4)) (c_mem (echo_conv lo hi m0) (Mach ra x1 x2 (q + 20) x4)) (elog_of t0)) k (\v t1. c_leave (echo_conv lo hi m0) (Mach ra x1 x2 (q + 20) x4) v /\ (Q (c_result (echo_conv lo hi m0) v) (c_mem (echo_conv lo hi m0) v) t1 /\ echo1_allowed x0 x4 (elog_of t0) t1) /\ (!p. ~c_own (echo_conv lo hi m0) (Mach ra x1 x2 (q + 20) x4) n p /\ ~echo1_writes (c_args (echo_conv lo hi m0) (Mach ra x1 x2 (q + 20) x4)) p ==> c_mem (echo_conv lo hi m0) v p = c_mem (echo_conv lo hi m0) (Mach ra x1 x2 (q + 20) x4) p)) (Mach ra x1 x2 (q + 20) x4) (elog_of t0)"
-        { apply meets2_any_at "tlog" "echo_conv lo hi m0" "n" "echo1_writes" "echo1_allowed" "echo1_spec" "q + 20" "R" "W" "Mach ra x1 x2 (q + 20) x4" "elog_of t0" "\v h1 t1. Q v h1 t1 /\ echo1_allowed x0 x4 (elog_of t0) t1" >> { assumption | {
+  obtain "?kg. ends (tlog R W) (echo1_allowed ra x4 (elog_of t0)) kg (\u t1. (mpc u = ra 30 /\ (!y. ~(y = 0) /\ ~(y = 1) /\ ~(y = 2) /\ ~(y = 8) ==> regs u y = ra y)) /\ (Q (regs u 0) (memory u) t1 /\ echo1_allowed x0 x4 (elog_of t0) t1) /\ (!p. ~(ra 31 <= p + n /\ p < ra 31) /\ ~echo1_writes ra p ==> memory u p = x4 p)) (Mach ra x1 x2 (q + 20) x4 x5 x6) (elog_of t0)"
+    { have a "?k. ends (tlog R W) (echo1_allowed (c_args (echo_conv lo hi m0) (Mach ra x1 x2 (q + 20) x4 x5 x6)) (c_mem (echo_conv lo hi m0) (Mach ra x1 x2 (q + 20) x4 x5 x6)) (elog_of t0)) k (\v t1. c_leave (echo_conv lo hi m0) (Mach ra x1 x2 (q + 20) x4 x5 x6) v /\ (Q (c_result (echo_conv lo hi m0) v) (c_mem (echo_conv lo hi m0) v) t1 /\ echo1_allowed x0 x4 (elog_of t0) t1) /\ (!p. ~c_own (echo_conv lo hi m0) (Mach ra x1 x2 (q + 20) x4 x5 x6) n p /\ ~echo1_writes (c_args (echo_conv lo hi m0) (Mach ra x1 x2 (q + 20) x4 x5 x6)) p ==> c_mem (echo_conv lo hi m0) v p = c_mem (echo_conv lo hi m0) (Mach ra x1 x2 (q + 20) x4 x5 x6) p)) (Mach ra x1 x2 (q + 20) x4 x5 x6) (elog_of t0)"
+        { apply meets2_any_at "tlog" "echo_conv lo hi m0" "n" "echo1_writes" "echo1_allowed" "echo1_spec" "q + 20" "R" "W" "Mach ra x1 x2 (q + 20) x4 x5 x6" "elog_of t0" "\v h1 t1. Q v h1 t1 /\ echo1_allowed x0 x4 (elog_of t0) t1" >> { assumption | {
             unfold [echo_conv_parts, mpc_def, regs_def, memory_def, echo1_spec_def, ra0, ra1, ra31]
             conjs >> { assumption | simp | { exists "t0"; simp } | { intro; have b "!i. i < x0 1 ==> W (x0 0 + i) /\ ~(x0 31 <= x0 0 + i + n /\ x0 0 + i < x0 31)" { assumption }; apply b; assumption }
               | { intro1; intro1; intro1; intro; have hd "(v <= x0 1 /\ (?b. t1 = Ev 0 v b (elog_of t0) /\ (!i. i < v ==> h1 (x0 0 + i) = b i))) \/ (t1 = elog_of t0 /\ WORD <= v + 4095 /\ v < WORD)" { assumption }; split { apply qa; assumption } { unfold [echo1_allowed_def]; cases hd { right; exists "v" "b"; split >> assumption } { left; assumption } } } } } } }
       unfold_at a [echo_conv_parts, regs_def, memory_def]; exists "k"; assumption }
   rewrite [se, regs_def, memory_def, pq, te]
   exists "3 + (kg + 2)"
-  apply ends_sum "tlog R W" "echo1_allowed x0 x4 (elog_of t0)" "3" "kg + 2" "3 + (kg + 2)" "\s1 t1. s1 = Mach ra x1 x2 (q + 20) x4 /\ t1 = elog_of t0"
+  apply ends_sum "tlog R W" "echo1_allowed x0 x4 (elog_of t0)" "3" "kg + 2" "3 + (kg + 2)" "\s1 t1. s1 = Mach ra x1 x2 (q + 20) x4 x5 x6 /\ t1 = elog_of t0"
   { apply ends_le "2 + 1" >> { arith | { apply tstep >> { assumption | { rewrite [s1]
     apply ends_le "1 + 1" >> { arith | { apply tstep >> { assumption | { rewrite [s2]
     apply ends_le "0 + 1" >> { arith | { apply tstep >> { assumption | { rewrite [s3]
     apply ends_rule1; simp } } } } } } } } } } } } }
   { intro_as "s1" "t1"; intro
-    have ss "s1 = Mach ra x1 x2 (q + 20) x4" { assumption }
+    have ss "s1 = Mach ra x1 x2 (q + 20) x4 x5 x6" { assumption }
     have tt "t1 = elog_of t0" { assumption }
     rewrite [ss, tt]
     apply ends_sum "tlog R W" "echo1_allowed x0 x4 (elog_of t0)" "kg" "2" "kg + 2" "\u t1. (mpc u = ra 30 /\ (!y. ~(y = 0) /\ ~(y = 1) /\ ~(y = 2) /\ ~(y = 8) ==> regs u y = ra y)) /\ (Q (regs u 0) (memory u) t1 /\ echo1_allowed x0 x4 (elog_of t0) t1) /\ (!p. ~(ra 31 <= p + n /\ p < ra 31) /\ ~echo1_writes ra p ==> memory u p = x4 p)"
@@ -360,7 +360,7 @@ proof
         >> { { rewrite [gs]; intro; assumption } | { intro1; intro1; intro; conjs >> assumption } | assumption } }
     { intro_as "u" "t2"; intro
       use mach_cases "u"
-      have ue "u = Mach x0' x1' x2' x3' x4'" { assumption }
+      have ue "u = Mach x0' x1' x2' x3' x4' x5' x6'" { assumption }
       have pu "x3' = q + 12" { have b "mpc u = ra 30" { assumption }; unfold_at b [ue, mpc_def, ra30]; assumption }
       have keep "!y. ~(y = 0) /\ ~(y = 1) /\ ~(y = 2) /\ ~(y = 8) ==> x0' y = ra y" { have b "!y. ~(y = 0) /\ ~(y = 1) /\ ~(y = 2) /\ ~(y = 8) ==> regs u y = ra y" { assumption }; unfold_at b [ue, regs_def]; assumption }
       have qu "Q (x0' 0) x4' t2" { have b "Q (regs u 0) (memory u) t2" { assumption }; unfold_at b [ue, regs_def, memory_def]; assumption }
@@ -384,8 +384,8 @@ proof
       have i4 "fetch x4' (q + 16) = Ret" { unfold_at at2 [main1_at_def]; assumption }
       have n4 "~svc x4' (q + 16)" { unfold_at at2 [main1_at_def]; assumption }
       have y15 "x0' 15 = x0 30" { have b "x0' 15 = ra 15" { apply keep; conjs >> arith }; rewrite [b, ra15] }
-      have t4 "go (fetch x4' (q + 12)) R W x0' x1' x2' (q + 12) x4' = Mach (UPDATE x0' 30 (x0 30)) x1' x2' (q + 16) x4'" { rewrite [i3, go_def, w4, y15] }
-      have t5 "go (fetch x4' (q + 16)) R W (UPDATE x0' 30 (x0 30)) x1' x2' (q + 16) x4' = Mach (UPDATE x0' 30 (x0 30)) x1' x2' (x0 30) x4'" { rewrite [i4, go_def, update_at] }
+      have t4 "go (fetch x4' (q + 12)) R W x0' x1' x2' (q + 12) x4' x5' x6' = Mach (UPDATE x0' 30 (x0 30)) x1' x2' (q + 16) x4' x5' x6'" { rewrite [i3, go_def, w4, y15] }
+      have t5 "go (fetch x4' (q + 16)) R W (UPDATE x0' 30 (x0 30)) x1' x2' (q + 16) x4' x5' x6' = Mach (UPDATE x0' 30 (x0 30)) x1' x2' (x0 30) x4' x5' x6'" { rewrite [i4, go_def, update_at] }
       have ge "echo1_allowed x0 x4 (elog_of t0) (elog_of e)" { have b "echo1_allowed x0 x4 (elog_of t0) t2" { assumption }; unfold_at b [t2e]; assumption }
       have qe "Q (x0' 0) x4' (elog_of e)" { have b "Q (x0' 0) x4' t2" { assumption }; unfold_at b [t2e]; assumption }
       rewrite [ue, pu, t2e]

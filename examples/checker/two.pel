@@ -1,0 +1,19 @@
+pub fn two(o: &[u8]) -> (r: u32)
+    free r
+{
+    let n = rd(o, 9);
+    if n != 2 {
+        return 0;
+    }
+    let i = arg(o, 0);
+    let a = th_ok(o, i);
+    if a == 0 {
+        return 0;
+    }
+    let j = arg(o, 1);
+    let b = th_ok(o, j);
+    if b == 0 {
+        return 0;
+    }
+    return 1;
+}

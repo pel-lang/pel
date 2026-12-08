@@ -7,13 +7,19 @@ pub fn copy3(src: &[u8], a: &mut [u8], b: &mut [u8], c: &mut [u8]) -> (r: usize)
         r == src.len(),
         forall j in 0..src.len(): a[j] == src[j],
         forall j in 0..src.len(): b[j] == src[j],
-        forall j in 0..src.len(): c[j] == src[j]
+        forall j in 0..src.len(): c[j] == src[j],
+        forall j in src.len()..a.len(): a[j] == old(a)[j],
+        forall j in src.len()..b.len(): b[j] == old(b)[j],
+        forall j in src.len()..c.len(): c[j] == old(c)[j]
 {
     let mut i: usize = 0;
     while i < src.len()
         invariant forall j in 0..i: a[j] == src[j],
             forall j in 0..i: b[j] == src[j],
-            forall j in 0..i: c[j] == src[j]
+            forall j in 0..i: c[j] == src[j],
+            forall j in src.len()..a.len(): a[j] == old(a)[j],
+            forall j in src.len()..b.len(): b[j] == old(b)[j],
+            forall j in src.len()..c.len(): c[j] == old(c)[j]
     {
         a[i] = src[i];
         b[i] = src[i];

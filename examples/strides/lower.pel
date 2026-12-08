@@ -1,5 +1,6 @@
 pub fn lower(s: &[u8], c: u8) -> (r: usize)
     ensures r <= s.len()
+    free r
 {
     let mut lo: usize = 0;
     let mut hi: usize = s.len();

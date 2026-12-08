@@ -1,6 +1,7 @@
 pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
     requires out.len() >= 3
     ensures r == 3
+    free out
 {
     let mut c = Cur { data: input, pos: 0 };
     let a = skip(&mut c, 5);

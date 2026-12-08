@@ -1,6 +1,6 @@
 pub fn mid(s: &[u8], lo: usize, hi: usize) -> (m: usize)
     requires lo < hi, hi <= s.len()
-    ensures lo <= m, m < hi
+    ensures lo <= m, m < hi, m == (lo + hi) / 2
 {
     let m = (lo + hi) / 2;
     return m;

@@ -1,0 +1,21 @@
+pub fn arg1(input: &[u8], o: &mut [u8]) -> (r: u32)
+    free r, o
+{
+    let kind = rd(o, 10);
+    let n = rd(o, 9);
+    let isn = is_name(kind, n);
+    if isn == 1 {
+        let v = nm_intern(input, o);
+        return v;
+    }
+    let a = rd(o, 14) as usize;
+    let b = rd(o, 15) as usize;
+    if a > b {
+        return NONE;
+    }
+    if b > input.len() {
+        return NONE;
+    }
+    let x = num(input, a, b);
+    return x;
+}

@@ -1,0 +1,48 @@
+pub fn rb_sub(h: &mut [u8], t: u32, fuel: u32) -> (r: u32)
+    requires fuel <= FUEL
+    free r, h
+    decreases fuel
+{
+    if fuel == 0 {
+        return NONE;
+    }
+    let fr = tm_free(h, t);
+    if fr == 0 {
+        return t;
+    }
+    let m = mm_get(h, t, 0);
+    if m != NONE {
+        return m;
+    }
+    let kind = tm_kind(h, t);
+    if kind == 1 {
+        let x = env_find(h, t);
+        if x == NONE {
+            return t;
+        }
+        return x;
+    }
+    let tb = tm_b(h, t);
+    if kind == 4 {
+        let ta = tm_a(h, t);
+        let f = rb_sub(h, ta, fuel - 1);
+        if f == NONE {
+            return NONE;
+        }
+        let y = rb_sub(h, tb, fuel - 1);
+        let e = mk_app(h, f, y);
+        if e == NONE {
+            return NONE;
+        }
+        let vd1 = mm_set(h, t, e);
+        return e;
+    }
+    let z = rb_sub(h, tb, fuel - 1);
+    let ty = tm_ty(h, t);
+    let l = mk_lam(h, ty, z);
+    if l == NONE {
+        return NONE;
+    }
+    let vd2 = mm_set(h, t, l);
+    return l;
+}

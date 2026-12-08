@@ -15,7 +15,7 @@ build() {
 build upcase || { cat build/projects/upcase.out; exit 1; }
 cat build/projects/upcase.out
 pids=""
-for name in add reverse copy sum relay job task marks tally frames records given_struct given_value onevariant boolfield depth walk twobuf pingpong threebuf round part split marks2 window pair twice stash both fan mix arena pieces named trusted given given_whole given_calls three threeparts bare plain last count utf8 lemma unequal base64 unbase64 bsearch flip peak private fill reads ifread evmix gather generic distinct freq member rld prooffn tlv upto cursor tokens shapes strides branchcall flow bounds nonlin bank steps exact_copy exact_loose exact_count exact_upcase given_ext; do
+for name in add reverse copy sum relay job task marks tally frames records given_struct given_value onevariant boolfield depth walk twobuf pingpong threebuf round part split marks2 window pair twice stash both fan mix arena pieces named trusted given given_whole given_calls three threeparts bare plain last count utf8 lemma unequal base64 unbase64 bsearch flip peak private fill reads ifread evmix gather generic distinct freq member rld prooffn tlv upto cursor tokens shapes strides branchcall flow bounds nonlin bank steps exact_copy exact_loose exact_count exact_upcase given_ext given_signed; do
   build $name &
   pids="$pids $!:$name"
 done
@@ -202,6 +202,19 @@ if ./target/release/pel build build/projects/given_ext_bad > build/projects/give
   exit 1
 fi
 grep -q "the given proof of madd does not pass" build/projects/given_ext_bad.log
+got=$(printf 'x' | build/projects/given_signed/build/given_signed)
+test "$got" = "AB"
+grep -q "Ext (Csel 1 0 0 0 0 1 10)" build/projects/given_signed/build/smax_code.thy
+rm -rf build/projects/given_signed_bad
+mkdir -p build/projects/given_signed_bad
+cp examples/given_signed/*.* build/projects/given_signed_bad/
+sed 's/Csel 1 0 0 0 0 1 10/Csel 1 0 0 0 0 1 11/' examples/given_signed/smax.code > build/projects/given_signed_bad/smax.code
+grep -q "Csel 1 0 0 0 0 1 11" build/projects/given_signed_bad/smax.code
+if ./target/release/pel build build/projects/given_signed_bad > build/projects/given_signed_bad.log 2>&1; then
+  echo "a given proof was accepted for csel lt in place of csel ge"
+  exit 1
+fi
+grep -q "the given proof of smax does not pass" build/projects/given_signed_bad.log
 got=$(printf 'x' | build/projects/given_value/build/given_value)
 test "$got" = "B"
 grep -q "theorem pel_set_vpro:" build/projects/given_value/build/set_body.thy
@@ -529,7 +542,7 @@ mkdir -p build/projects/loopread
 cp examples/reads/*.pel examples/reads/*.thy build/projects/loopread/
 sed -i.bak 's/reads at most 3 times/reads at most 6 times/' build/projects/loopread/main.pel
 rm -f build/projects/loopread/main.pel.bak
-printf 'pub fn twice(a: &mut [u8], b: &mut [u8]) -> (r: usize)\n    requires a.len() <= 1048576, b.len() <= 1048576\n    ensures r <= a.len() + b.len()\n    reads at most a.len() + 1 times, at most a.len() + b.len() bytes\n{\n    let x = fill(b);\n    let mut i: usize = 0;\n    while i < a.len()\n        invariant i <= a.len(), x <= b.len(), read.len() <= x + i\n        decreases a.len() - i\n    {\n        let y = fill(&mut a[i..i + 1]);\n        i = i + 1;\n    }\n    return x;\n}\n' > build/projects/loopread/twice.pel
+printf 'pub fn twice(a: &mut [u8], b: &mut [u8]) -> (r: usize)\n    requires a.len() <= 1048576, b.len() <= 1048576\n    ensures r <= a.len() + b.len()\n    free r, a, b\n    reads at most a.len() + 1 times, at most a.len() + b.len() bytes\n{\n    let x = fill(b);\n    let mut i: usize = 0;\n    while i < a.len()\n        invariant i <= a.len(), x <= b.len(), read.len() <= x + i\n        decreases a.len() - i\n    {\n        let y = fill(&mut a[i..i + 1]);\n        i = i + 1;\n    }\n    return x;\n}\n' > build/projects/loopread/twice.pel
 grep -q "while i < a.len()" build/projects/loopread/twice.pel
 grep -q "reads at most 6 times" build/projects/loopread/main.pel
 if ! ./target/release/pel build build/projects/loopread > build/projects/loopread.log 2>&1; then
@@ -546,7 +559,7 @@ grep -q "apply evloop" build/projects/gather/build/gather_body.thy
 rm -rf build/projects/earlyread
 mkdir -p build/projects/earlyread
 cp examples/reads/*.pel examples/reads/*.thy build/projects/earlyread/
-printf 'pub fn twice(a: &mut [u8], b: &mut [u8]) -> (r: usize)\n    requires a.len() <= 1048576, b.len() <= 1048576\n    ensures\n        r <= a.len() + b.len(),\n        r == read.len(),\n    reads at most 2 times, at most a.len() + b.len() bytes\n{\n    if a.len() == 0 {\n        return 0;\n    }\n    let x = fill(a);\n    if x == 0 {\n        return x;\n    }\n    let y = fill(b);\n    return x + y;\n}\n' > build/projects/earlyread/twice.pel
+printf 'pub fn twice(a: &mut [u8], b: &mut [u8]) -> (r: usize)\n    requires a.len() <= 1048576, b.len() <= 1048576\n    ensures\n        r <= a.len() + b.len(),\n        r == read.len(),\n    free a, b\n    reads at most 2 times, at most a.len() + b.len() bytes\n{\n    if a.len() == 0 {\n        return 0;\n    }\n    let x = fill(a);\n    if x == 0 {\n        return x;\n    }\n    let y = fill(b);\n    return x + y;\n}\n' > build/projects/earlyread/twice.pel
 grep -q "return 0;" build/projects/earlyread/twice.pel
 if ! ./target/release/pel build build/projects/earlyread > build/projects/earlyread.log 2>&1; then
   cat build/projects/earlyread.log
@@ -558,7 +571,7 @@ rm -rf build/projects/matchread
 mkdir -p build/projects/matchread
 cp examples/reads/*.pel examples/reads/*.thy build/projects/matchread/
 printf 'enum Pick { A(usize), B }\n' > build/projects/matchread/types.peli
-printf 'pub fn twice(a: &mut [u8], b: &mut [u8]) -> (r: usize)\n    requires a.len() <= 1048576, b.len() <= 1048576\n    ensures r <= a.len() + b.len(), r == read.len()\n    reads at most 2 times, at most a.len() + b.len() bytes\n{\n    let p = Pick::A(1);\n    match p {\n        A(k) => {\n            let x = fill(a);\n            return x;\n        }\n        B => {\n            let y = fill(b);\n            return y;\n        }\n    }\n}\n' > build/projects/matchread/twice.pel
+printf 'pub fn twice(a: &mut [u8], b: &mut [u8]) -> (r: usize)\n    requires a.len() <= 1048576, b.len() <= 1048576\n    ensures r <= a.len() + b.len(), r == read.len()\n    free a, b\n    reads at most 2 times, at most a.len() + b.len() bytes\n{\n    let p = Pick::A(1);\n    match p {\n        A(k) => {\n            let x = fill(a);\n            return x;\n        }\n        B => {\n            let y = fill(b);\n            return y;\n        }\n    }\n}\n' > build/projects/matchread/twice.pel
 grep -q "match p" build/projects/matchread/twice.pel
 if ! ./target/release/pel build build/projects/matchread > build/projects/matchread.log 2>&1; then
   cat build/projects/matchread.log
@@ -620,7 +633,7 @@ grep -q "only a function given with its proof may call g" build/projects/evconv.
 rm -rf build/projects/evrec
 mkdir -p build/projects/evrec
 cp examples/depth/sumto.pel examples/reads/fill.pel examples/reads/fill.thy build/projects/evrec/
-printf 'pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)\n    requires out.len() == 1048576\n    ensures r <= 4\n    reads at most 1 time, at most 4 bytes\n{\n    let k = fill(&mut out[0..4]);\n    let n: u64 = 3;\n    let s = sumto(n);\n    return k;\n}\n' > build/projects/evrec/main.pel
+printf 'pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)\n    requires out.len() == 1048576\n    ensures r <= 4, r == read.len(), forall j in 4..out.len(): out[j] == old(out)[j]\n    free out\n    reads at most 1 time, at most 4 bytes\n{\n    let k = fill(&mut out[0..4]);\n    let n: u64 = 3;\n    let s = sumto(n);\n    return k;\n}\n' > build/projects/evrec/main.pel
 ./target/release/pel build build/projects/evrec > build/projects/evrec.log 2>&1 || { cat build/projects/evrec.log; exit 1; }
 grep -q "theorem: program_traces" build/projects/evrec.log
 rm -rf build/projects/mainreads
@@ -990,7 +1003,7 @@ rf() {
   rm -rf build/projects/rf_$1
   mkdir -p build/projects/rf_$1
   cp examples/$2/*.* build/projects/rf_$1/
-  env PEL_LOGIC=sep PEL_REFLECT=1 $3 python3 -I hol/guard.py ./target/release/pel build build/projects/rf_$1 > build/projects/rf_$1.out 2>&1 || { cat build/projects/rf_$1.out; exit 1; }
+  env PEL_LOGIC=sep PEL_REFLECT=1 PEL_REFLECT_MIN=0 $3 python3 -I hol/guard.py ./target/release/pel build build/projects/rf_$1 > build/projects/rf_$1.out 2>&1 || { cat build/projects/rf_$1.out; exit 1; }
 }
 rf count count
 rf copy copy
@@ -1017,17 +1030,75 @@ rf fall count PEL_REFLECT_FUEL=0
 grep -q "main: reflect: falls back to symex at q: no step is taken at q + 0" build/projects/rf_fall.out || { cat build/projects/rf_fall.out; exit 1; }
 grep -q "main: separation logic" build/projects/rf_fall.out || { cat build/projects/rf_fall.out; exit 1; }
 echo "reflect: a block split in runs of 3 steps, and a fallback with its reason"
+rm -rf build/projects/rf_short
+mkdir -p build/projects/rf_short
+cp examples/count/*.* build/projects/rf_short/
+PEL_LOGIC=sep PEL_REFLECT=1 python3 -I hol/guard.py ./target/release/pel build build/projects/rf_short > build/projects/rf_short.out 2>&1 || { cat build/projects/rf_short.out; exit 1; }
+grep -q "main: separation logic" build/projects/rf_short.out || { cat build/projects/rf_short.out; exit 1; }
+if grep -q "reflect \[pel_main\]" build/projects/rf_short/build/main_body.thy; then echo "reflect: a function below PEL_REFLECT_MIN was reflected"; exit 1; fi
+echo "reflect: a short function stays on symex"
 O=build/projects/rf_bad
 rm -rf $O
 mkdir -p $O
 cp examples/sep_bad/*.pel $O/
-if PEL_LOGIC=sep PEL_REFLECT=1 ./target/release/pel build $O > $O.log 2>&1; then
+if PEL_LOGIC=sep PEL_REFLECT=1 PEL_REFLECT_MIN=0 ./target/release/pel build $O > $O.log 2>&1; then
   echo "reflect: a wrong loop invariant was let through"
   exit 1
 fi
 grep -q "reflect \[pel_copy\]" $O/build/copy_body_sep.thy || { echo "reflect: sep_bad was not tried by reflection"; exit 1; }
 grep -q "sep: the postcondition does not follow at the return" $O.log || { cat $O.log; exit 1; }
 echo "reflect: a wrong loop invariant is refused"
+newpath() {
+  rm -rf build/projects/new_$1
+  mkdir -p build/projects/new_$1
+  cp examples/$1/*.* build/projects/new_$1/
+  PEL_OLD=0 python3 -I hol/guard.py ./target/release/pel build build/projects/new_$1 > build/projects/new_$1.out 2>&1 || { cat build/projects/new_$1.out; exit 1; }
+  if grep -q "no proof on the new path" build/projects/new_$1.out; then cat build/projects/new_$1.out; exit 1; fi
+}
+for p in copy reverse job given_calls fill joins; do newpath $p; done
+grep -q "have cutj" build/projects/new_joins/build/work_body.thy || { echo "joins: work was proved without a cut"; exit 1; }
+grep -q "work: separation logic" build/projects/new_joins.out || { cat build/projects/new_joins.out; exit 1; }
+echo "PEL_OLD=0: copy, reverse, job, given_calls, fill and joins proved on the new path only"
+newpath unequal; grep -q "have lp" build/projects/new_unequal/build/main_body.thy || { echo "unequal: main was proved without a loop cut"; exit 1; }
+newpath bare; grep -q "have cutl" build/projects/new_bare/build/main_body.thy || { echo "bare: main was proved without a loop cut"; exit 1; }
+echo "PEL_OLD=0: unequal (a loop in a caller) and bare (two loops in a row) proved on the new path only"
+for p in lemma peak generic distinct freq prooffn exact_upcase given_ext upcase; do newpath $p; done
+echo "PEL_OLD=0: lemma, peak, generic, distinct, freq, prooffn, exact_upcase, given_ext and upcase proved on the new path only"
+newpath relay
+newpath marks
+newpath frames
+newpath given_struct
+newpath given_value
+newpath onevariant
+newpath boolfield
+newpath twobuf
+newpath split
+newpath window
+newpath pair
+newpath twice
+newpath stash
+newpath both
+newpath fan
+newpath mix
+newpath arena
+newpath pieces
+newpath named
+newpath three
+newpath threeparts
+newpath private
+newpath given_ext
+echo "PEL_OLD=0: sub-slices, stack locals and call results proved on the new path only"
+O=build/projects/new_bsearch
+rm -rf $O
+mkdir -p $O
+cp examples/bsearch/*.* $O/
+if PEL_OLD=0 ./target/release/pel build $O > $O.log 2>&1; then
+  echo "PEL_OLD=0: bsearch has no new-path proof but was built"
+  exit 1
+fi
+grep -q "main: error: no proof on the new path (sep: " $O.log || { cat $O.log; exit 1; }
+grep -q "PEL_OLD=0: 1 function(s) have no proof on the new path" $O.log || { cat $O.log; exit 1; }
+echo "PEL_OLD=0: a function without a new-path proof is an error with its reason"
 pin() {
   rm -rf build/projects/$1
   mkdir -p build/projects/$1
@@ -1072,30 +1143,73 @@ grep -q "mid.proved.stack got worse: stack <= 128 (approved: stack <= 112)" $P.w
 P=build/projects/pin_exact
 rm -rf $P
 mkdir -p $P
-cp examples/exact_copy/copy.pel examples/copy/main.pel $P/
+cp examples/exact_copy/copy.pel $P/
+sed 's/^        forall j in input.len()..out.len(): out\[j\] == old(out)\[j\],/    free out[r..]/' examples/copy/main.pel > $P/main.pel
+grep -q "free out\[r..\]" $P/main.pel
 ./target/release/pel build $P > $P.log 2>&1 || { cat $P.log; exit 1; }
 ./target/release/pel approve $P > $P.approve.log 2>&1 || { cat $P.approve.log; exit 1; }
 grep -A1 "^copy.exact.dst " $P/approved.text | grep -q "^all (pel_copy_unique_dst: "
 grep -v "src.len()..dst.len()" examples/exact_copy/copy.pel > $P/copy.pel
 worse pin_exact "a contract that is not exact any more" "copy.exact.dst got worse: below the result (approved: all)"
-for name in exact_copy exact_loose exact_count exact_upcase; do
-  grep -q "exact mode: every result and every written byte is fixed or marked free" build/projects/$name.out || { cat build/projects/$name.out; exit 1; }
+P=build/projects/pin_writes
+rm -rf $P
+mkdir -p $P
+cp examples/exact_copy/copy.pel $P/
+sed 's/^        forall j in input.len()..out.len(): out\[j\] == old(out)\[j\],/    free out[r..]/' examples/copy/main.pel > $P/main.pel
+grep -q "free out\[r..\]" $P/main.pel
+./target/release/pel build $P > $P.log 2>&1 || { cat $P.log; exit 1; }
+./target/release/pel approve $P > $P.approve.log 2>&1 || { cat $P.approve.log; exit 1; }
+grep -A1 "^copy.proved.writes_dst " $P/approved.text | grep -q "^only dst\[0..src.len()\] (pel_copy_keeps_dst_0: "
+grep -A1 "^main.proved.writes_out " $P/approved.text | grep -q "^all of out (no theorem narrows it)"
+grep -A1 "^copy.proved.steps " $P/approved.text | grep -q "^steps <= ((2 + 6) + (6 \* (r 1))) (pel_copy_steps: "
+sed -e 's/forall j in src.len()..dst.len()/forall j in src.len() + 1..dst.len()/' -e 's/^    return src.len();/    if src.len() < dst.len() { dst[src.len()] = 0; } return src.len();/' examples/exact_copy/copy.pel > $P/copy.pel
+grep -q "dst\[src.len()\] = 0" $P/copy.pel
+worse pin_writes "code that writes beyond the pinned range" "copy.proved.writes_dst got worse: only dst[0..(src.len() + 1)] (approved: only dst[0..src.len()])"
+sed 's/^        dst\[i\] = src\[i\];/        dst[i] = src[i]; dst[i] = src[i];/' examples/exact_copy/copy.pel > $P/copy.pel
+grep -q "dst\[i\] = src\[i\]; dst" $P/copy.pel
+worse pin_writes "compiled code with a longer loop" "copy.proved.steps got worse: steps <= ((2 + 8) + (8 * (r 1))) (approved: steps <= ((2 + 6) + (6 * (r 1))))"
+if grep -q "copy.proved.writes_dst got worse" $P.worse.log; then echo "pinned facts: the same range was reported worse"; exit 1; fi
+for pn in $pids; do
+  case ${pn##*:} in bare|plain) continue;; esac
+  grep -q "exact mode: every result and every written byte is fixed or marked free" build/projects/${pn##*:}.out || { echo "${pn##*:} was not built in exact mode"; cat build/projects/${pn##*:}.out; exit 1; }
 done
+grep -qF "loose mode: 2 place(s) left open by the contracts (pel.toml: exact = false)" build/projects/bare.out || { cat build/projects/bare.out; exit 1; }
+grep -qF "loose mode: 1 place(s) left open by the contracts (pel.toml: exact = false)" build/projects/plain.out || { cat build/projects/plain.out; exit 1; }
 grep -q '"fixed": "below the free mark"' build/projects/exact_loose/build/copy.freedom.json
 L=build/projects/loose_bad
 rm -rf $L
 mkdir -p $L
 cp examples/exact_loose/*.* $L/
 grep -v "free dst" examples/exact_loose/copy.pel > $L/copy.pel
+test ! -f $L/pel.toml
 if ./target/release/pel build $L > $L.log 2>&1; then
-  echo "exact mode: a contract that leaves bytes open was accepted without a free mark"
+  echo "exact mode (the default): a contract that leaves bytes open was accepted without a free mark"
   exit 1
 fi
-grep -qF "copy: dst[i] may hold any value when i >= r (only dst[0..r] is fixed" $L.log || { cat $L.log; exit 1; }
-rm $L/pel.toml
+grep -qF "exact mode: the contracts leave 1 place(s) open" $L.log || { cat $L.log; exit 1; }
+grep -qF "copy.pel:1: copy: dst[r..] is not fixed" $L.log || { cat $L.log; exit 1; }
+grep -qF "pub fn copy(src: &[u8], dst: &mut [u8]) -> (r: usize)" $L.log
+grep -qF "forall j in r..dst.len(): dst[j] == old(dst)[j]" $L.log
+grep -qF "free dst[r..]" $L.log
+grep -qF "exact = false in pel.toml" $L.log
+printf 'exact = false\n' > $L/pel.toml
 ./target/release/pel build $L > $L.off.log 2>&1 || { cat $L.off.log; exit 1; }
+grep -qF "loose mode: 1 place(s) left open by the contracts (pel.toml: exact = false)" $L.off.log || { cat $L.off.log; exit 1; }
 PEL_EXACT=1 ./target/release/pel build $L > $L.env.log 2>&1 && { echo "PEL_EXACT=1 did not turn exact mode on"; exit 1; }
-grep -q "exact mode: the contracts leave these open" $L.env.log
+grep -qF "exact mode: the contracts leave 1 place(s) open" $L.env.log
+printf 'exact = true\n' > $L/pel.toml
+PEL_EXACT=0 ./target/release/pel build $L > $L.env0.log 2>&1 || { cat $L.env0.log; exit 1; }
+grep -qF "loose mode: 1 place(s) left open by the contracts (PEL_EXACT=0)" $L.env0.log
+printf 'exact = maybe\n' > $L/pel.toml
+if ./target/release/pel build $L > $L.odd.log 2>&1; then
+  echo "an odd exact value in pel.toml was taken"
+  exit 1
+fi
+grep -qF "pel.toml:1: exact = maybe: write exact = true or exact = false" $L.odd.log || { cat $L.odd.log; exit 1; }
+if grep -q "proving" $L.odd.log; then
+  echo "an odd exact value was refused only after proving"
+  exit 1
+fi
 python3 -I hol/freedom.py $(for pn in $pids; do echo build/projects/${pn##*:}; done) > build/projects/freedom.md
 tail -n 1 build/projects/freedom.md
 echo "pinned facts: ok"
@@ -1112,5 +1226,6 @@ both copy
 both upcase
 for f in build/cache_slow/model-*/*.lib; do cmp "$f" build/cache/$(basename $(dirname "$f"))/$(basename "$f") || exit 1; done
 echo "compute: the model has the same statements with and without compute"
+PEL_NOBUILD=1 sh hol/heap.sh
 python3 -I hol/checkall.py --go ./target/release/pel-check --py upcase,add --since build/checkall/projects.start --log build/checkall/projects build/projects build/cache build/cache_slow
 echo "projects: ok"

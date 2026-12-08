@@ -4,5 +4,6 @@ pub fn fill(buf: &mut [u8]) -> (r: usize)
         r <= buf.len(),
         r == read.len(),
         forall j in 0..r: buf[j] == read[j],
+    free buf[r..]
     reads at most 1 time, at most buf.len() bytes
 = "fill.thy";

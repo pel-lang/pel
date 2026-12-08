@@ -45,5 +45,5 @@ print()
 print(f"exact mode: {sum(1 for _, m in exact if not m)} of {len(exact)} examples pass as they are")
 for p, m in exact:
     for line in m:
-        print(f"  {p}: {line}")
+        print(f"  {p}: " + line.replace("\n", "\n      "))
 print(f"freedom: {len(rows)} functions in {len(exact)} examples, {sum(r[6] for r in rows):.1f} s")

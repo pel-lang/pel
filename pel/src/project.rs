@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const MODEL: [(&str, &str); 31] = [
+const MODEL: [(&str, &str); 34] = [
     ("bool", include_str!("../../prover/theories/bool.thy")),
     ("num", include_str!("../../prover/theories/num.thy")),
     ("tree", include_str!("../../prover/theories/tree.thy")),
@@ -32,11 +32,14 @@ const MODEL: [(&str, &str); 31] = [
     ("conv", include_str!("../../prover/theories/conv.thy")),
     ("meets2", include_str!("../../prover/theories/meets2.thy")),
     ("logic", include_str!("../../prover/theories/logic.thy")),
+    ("pieces", include_str!("../../prover/theories/pieces.thy")),
     ("reflect", include_str!("../../prover/theories/reflect.thy")),
+    ("closing", include_str!("../../prover/theories/closing.thy")),
     ("links", include_str!("../../prover/theories/links.thy")),
     ("grow", include_str!("../../prover/theories/grow.thy")),
     ("events", include_str!("../../prover/theories/events.thy")),
     ("evtrace", include_str!("../../prover/theories/evtrace.thy")),
+    ("evlogic", include_str!("../../prover/theories/evlogic.thy")),
 ];
 
 const STD: [(&str, &str); 10] = [
@@ -124,6 +127,7 @@ impl Prover {
     fn run_limited(&self, name: &str, uses: &[PathBuf], thy: &Path, extra: &[String], what: &str, limit: Option<u64>) -> Res<PathBuf> {
         let lib = self.out.join(format!("{name}.lib"));
         let text = std::fs::read_to_string(thy).map_err(|e| format!("{}: {e}", thy.display()))?;
+        let uses = &crate::trimuse::trim(uses, &text);
         let mut seed = match std::env::var("PEL_KEY_PROOFS").is_ok() {
             true => text.into_bytes(),
             false => statements(&text).into_bytes(),
@@ -149,6 +153,7 @@ impl Prover {
             return Err(format!("{what}: there is no kept proof of these statements, and PEL_NO_SEARCH is set"));
         }
         let _ = std::fs::remove_file(&stamp);
+        forget_users(&self.out, name);
         let record = self.out.join(name);
         let _ = std::fs::remove_file(record.with_extension("labels.tsv"));
         let _ = std::fs::remove_dir_all(record.with_extension("goals"));
@@ -156,6 +161,14 @@ impl Prover {
         let _ = std::fs::write(record.with_extension("uses"), full.join("\n") + "\n");
         let mut cmd = Command::new(&self.exe);
         cmd.env("PEL_LABEL_RECORD", &record);
+        let brief = self.out.join(format!("{name}.brief"));
+        let _ = std::fs::remove_file(&brief);
+        if limit.is_some() {
+            cmd.env("PEL_BRIEF_LOG", &brief);
+            if std::env::var("PEL_LABEL_STEPS").is_err() {
+                cmd.env("PEL_LABEL_STEPS", crate::sepgen::flowgen::steps());
+            }
+        }
         if let Some(unit) = name.strip_suffix("_body") {
             cmd.env("PEL_LABEL_CERT", self.out.join(format!("{unit}.cert")));
         }
@@ -185,6 +198,7 @@ impl Prover {
                 if limit.is_some_and(|l| start.elapsed().as_secs() >= l) {
                     let _ = child.kill();
                     let _ = child.wait();
+                    crate::sepgen::flowgen::ran_out(name, &brief);
                     return Err(format!("the proof took longer than {} seconds", limit.unwrap_or(0)));
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
@@ -200,6 +214,7 @@ impl Prover {
             cmd.env("PEL_CERT_TOP", "off");
         };
         if !status.success() {
+            crate::sepgen::flowgen::ran_out(name, &brief);
             let text = String::from_utf8_lossy(&stderr).to_string() + &String::from_utf8_lossy(&stdout);
             return Err(text);
         }
@@ -211,6 +226,26 @@ impl Prover {
             println!("  {what}: {s} ({:.0} s)", start.elapsed().as_secs_f64());
         }
         Ok(lib)
+    }
+}
+
+fn forget_users(out: &Path, name: &str) {
+    let Ok(dir) = std::fs::canonicalize(out) else { return };
+    let mut todo = vec![dir.join(format!("{name}.lib")).display().to_string()];
+    while let Some(lib) = todo.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { return };
+        for e in entries.flatten() {
+            let path = e.path();
+            if path.extension().is_none_or(|x| x != "uses") || !std::fs::read_to_string(&path).is_ok_and(|t| t.lines().any(|l| l == lib)) {
+                continue;
+            }
+            let Some(user) = path.file_stem().map(|s| s.to_string_lossy().to_string()) else { continue };
+            for ext in ["holproof", "key", "lib", "uses", "labels.tsv"] {
+                let _ = std::fs::remove_file(dir.join(format!("{user}.{ext}")));
+            }
+            let _ = std::fs::remove_dir_all(dir.join(format!("{user}.goals")));
+            todo.push(dir.join(format!("{user}.lib")).display().to_string());
+        }
     }
 }
 
@@ -392,7 +427,7 @@ const MACHINE: [&str; 17] = [
     "base", "arm", "machine", "decoding", "link", "modular", "calls", "program", "sep", "layout", "trace", "count", "ends", "conv", "meets2", "grow", "events",
 ];
 
-const COMPILER: [&str; 7] = ["function", "image", "direct", "links", "logic", "reflect", "evtrace"];
+const COMPILER: [&str; 10] = ["function", "image", "direct", "links", "logic", "pieces", "reflect", "closing", "evtrace", "evlogic"];
 
 fn names() -> Vec<&'static str> {
     MACHINE.iter().chain(COMPILER.iter()).copied().collect()
@@ -403,7 +438,8 @@ fn needs(name: &str) -> Vec<&'static str> {
     let core = |n: &&str| MACHINE[..8].contains(n) || COMPILER[..3].contains(n);
     match name {
         "sep" | "trace" | "count" | "function" | "image" | "direct" => upto.into_iter().filter(core).collect(),
-        "events" | "evtrace" => upto,
+        "events" | "evtrace" | "evlogic" => upto.into_iter().filter(|n| *n != "reflect").collect(),
+        "closing" => upto.into_iter().filter(|n| !matches!(*n, "trace" | "grow" | "events" | "reflect")).collect(),
         _ => upto.into_iter().filter(|n| !matches!(*n, "trace" | "grow" | "events")).collect(),
     }
 }
@@ -847,6 +883,10 @@ pub fn approve(dir: &str, all: Option<bool>) -> Res<()> {
     make(dir)
 }
 
+fn sep_secs() -> u64 {
+    std::env::var("PEL_SEP_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(120)
+}
+
 pub fn build(dir: &str) -> Res<()> {
     make(dir)?;
     if let Some(line) = SIGNED.lock().map_err(|e| e.to_string())?.take() {
@@ -950,6 +990,7 @@ fn goal(dir: &str, out: &Path, u: &Unit, vocab: &[Item], thm: Option<&str>) -> R
 
 fn make(dir: &str) -> Res<()> {
     let root = Path::new(dir);
+    crate::freedom::exact_mode(root)?;
     let out = root.join("build");
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -1232,7 +1273,8 @@ fn make(dir: &str) -> Res<()> {
         if u.again || !u.cycle.is_empty() {
             text += &crate::caller::deep_defs(&u.face, &u.items, &known).map_err(|e| format!("{}: {e}", u.file))?;
         }
-        shape_texts.push(match !ev.is_empty() {
+        shape_texts.push(match ev.contains(&u.name) {
+            true if crate::sepgen::chosen() => crate::sepgen::sepev::shape(&u.face, &text).map_err(|e| format!("{}: {e}", u.file))?,
             true => String::new(),
             false => modular::shape(&u.face, &text).map_err(|e| format!("{}: {e}", u.file))? + &values(u)?,
         });
@@ -1257,7 +1299,7 @@ fn make(dir: &str) -> Res<()> {
     }
     let faced = texts.len();
     for ((u, t), sh) in units.iter().zip(&face_texts).zip(&shape_texts) {
-        texts.push((format!("face:{}", u.name), format!("{t}{sh}")));
+        texts.push((format!("face:{}", u.name), format!("{t}{}", if ev.contains(&u.name) { "" } else { sh.as_str() })));
     }
     let mut roots = vec![];
     for (i, u) in units.iter().enumerate() {
@@ -1317,7 +1359,7 @@ fn make(dir: &str) -> Res<()> {
     let lab = model(&prover)?;
     let uses = match ev.is_empty() {
         true => lab.libs(&quiet()),
-        false => lab.libs(&needs("evtrace")).into_iter().chain([lab.one("evtrace")]).collect(),
+        false => lab.libs(&needs("evlogic")).into_iter().chain([lab.one("evlogic")]).collect(),
     };
     let count = lab.one("count");
     let trace = lab.one("trace");
@@ -1334,7 +1376,7 @@ fn make(dir: &str) -> Res<()> {
     if !values_text.is_empty() {
         let thy = out.join("values.thy");
         std::fs::write(&thy, &values_text).map_err(|e| e.to_string())?;
-        let all: Vec<PathBuf> = uses.iter().chain(&vocab_libs).cloned().chain([lab.one("sep"), lab.one("layout")]).collect();
+        let all: Vec<PathBuf> = uses.iter().chain(&vocab_libs).cloned().chain([lab.one("sep"), lab.one("layout")].into_iter().filter(|l| !uses.contains(l))).collect();
         value_libs.push(prover.run("values", &all, &thy, &[], "the values and layouts of the structs and enums")?);
     }
     let mut faces: HashMap<String, PathBuf> = HashMap::new();
@@ -1370,7 +1412,8 @@ fn make(dir: &str) -> Res<()> {
             let thy = out.join(format!("{}_shape.thy", u.name));
             std::fs::write(&thy, sh).map_err(|e| e.to_string())?;
             let mut more = deps.clone();
-            more.extend([lib.clone(), lab.one("sep"), lab.one("layout")]);
+            more.push(lib.clone());
+            more.extend([lab.one("sep"), lab.one("layout")].into_iter().filter(|l| !deps.contains(l)));
             more.extend(value_libs.iter().cloned());
             let shaped = prover
                 .run(&format!("{}_shape", u.name), &more, &thy, &[], &format!("the contract of {} in product form", u.name))
@@ -1464,10 +1507,11 @@ fn make(dir: &str) -> Res<()> {
         if ev.is_empty() {
             deps2.extend(lab.libs(&["sep", "layout", "count", "ends", "conv", "meets2", "links"]));
             if crate::sepgen::chosen() {
-                deps2.extend(lab.libs(&["logic"]));
+                deps2.extend(lab.libs(&["logic", "pieces"]));
                 if crate::reflectgen::on() {
                     deps2.extend(lab.libs(&["reflect"]));
                 }
+                deps2.extend(lab.libs(&["closing"]));
             }
         }
         let _ = crate::lower::take_names();
@@ -1766,6 +1810,7 @@ fn make(dir: &str) -> Res<()> {
             match crate::sepgen::chosen() {
                 true => {
                     let old = crate::direct::proof(&u.face, &u.items, &vocab_items, &printed);
+                    crate::sepgen::set_specs(crate::modular::unfolds(&[&vocab_items, &u.face, &u.items]));
                     match crate::sepgen::proof(&out, &u.name, &printed) {
                         Ok(t) => {
                             for lib in value_libs.iter() {
@@ -1778,7 +1823,7 @@ fn make(dir: &str) -> Res<()> {
                             Ok(t)
                         }
                         Err(e) => {
-                            println!("  {}: old path ({})", u.name, e.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim());
+                            crate::sepgen::refuse(&u.name, e.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim());
                             old
                         }
                     }
@@ -1839,17 +1884,25 @@ fn make(dir: &str) -> Res<()> {
                     Some(crate::caller::Reads { own: (k, n), kids })
                 }
             };
-            let plain = reads.is_none() && !u.again && u.cycle.is_empty() && u.back.is_none() && u.given.is_none();
+            let evs = reads.as_ref().map(|r| crate::sepgen::sepev::Ev { head: String::new(), own: r.own.clone(), kids: r.kids.iter().map(|k| (k.name.clone(), k.may.clone())).collect(), path: vec![], name: String::new() });
+            let plain = !u.again && u.cycle.is_empty() && u.back.is_none() && u.given.is_none();
             crate::caller::set_reads(reads);
             let made = crate::caller::proof(&u.face, &theirs, &u.items, &vocab_items, &printed).map(|t| crate::steer::scripts(&t));
             crate::caller::set_reads(None);
+            crate::sepgen::set_specs(crate::modular::unfolds(&[&vocab_items, &u.face, &u.items]));
             match (made, crate::sepgen::chosen()) {
                 (Ok(t), true) => {
                     let mut more = value_libs.clone();
                     more.push(out.join(format!("{}_shape.lib", u.name)));
                     more.extend(u.calls.iter().map(|c| out.join(format!("{c}_shape.lib"))));
                     let made = match plain {
-                        true => crate::sepgen::caller(&out, &u.name, &printed, &t),
+                        true => {
+                            crate::sepgen::sepev::set(evs);
+                            let r = crate::sepgen::caller(&out, &u.name, &printed, &t);
+                            crate::sepgen::sepev::set(None);
+                            r
+                        }
+                        false if !ev.contains(&u.name) && u.given.is_none() => crate::seprec::caller(&out, &u.name, &printed, &t),
                         false => Err("sep: loops or recursion".to_string()),
                     };
                     match made {
@@ -1863,11 +1916,11 @@ fn make(dir: &str) -> Res<()> {
                             Ok(text)
                         }
                         Ok(_) => {
-                            println!("  {}: old path (sep: a shape library is missing)", u.name);
+                            crate::sepgen::refuse(&u.name, "sep: a shape library is missing");
                             Ok(t)
                         }
                         Err(e) => {
-                            println!("  {}: old path ({})", u.name, e.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim());
+                            crate::sepgen::refuse(&u.name, e.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim());
                             Ok(t)
                         }
                     }
@@ -1886,6 +1939,7 @@ fn make(dir: &str) -> Res<()> {
             let stated = crate::direct::Stated { name: &u.name, module: None, ev: ev.contains(&u.name), calls: &flags, framed, conv: None, kid_conv: None, area, by };
             text = format!("{}\n\n{}", text.trim_end(), crate::direct::accepted(&stated));
             alt = alt.map(|a| format!("{}\n\n{}", a.trim_end(), crate::direct::accepted(&stated)));
+            crate::sepgen::retry_tail(&u.name, &crate::direct::accepted(&stated));
         }
         if u.trusted {
             alt = None;
@@ -1924,13 +1978,28 @@ fn make(dir: &str) -> Res<()> {
                     };
                     scope.spawn(move || {
                         let got = match alt {
-                            Some(_) => prover.run_limited(&format!("{name}_body"), deps, thy, &[], &label, Some(120)),
+                            Some(_) => prover.run_limited(&format!("{name}_body"), deps, thy, &[], &label, Some(sep_secs())),
                             None => prover.run(&format!("{name}_body"), deps, thy, &[], &label),
+                        };
+                        let got = match (got, alt, crate::sepgen::retry(name)) {
+                            (Err(e), Some(_), Some(t)) => {
+                                let _ = std::fs::copy(thy, thy.with_file_name(format!("{name}_body_join.thy")));
+                                std::fs::write(thy, t).map_err(|e| e.to_string())?;
+                                let again = prover.run_limited(&format!("{name}_body"), deps, thy, &[], &label, Some(sep_secs()));
+                                if again.is_ok() {
+                                    println!("  {name}: joins dropped ({})", e.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim());
+                                }
+                                again
+                            }
+                            (got, _, _) => got,
                         };
                         match (got, alt) {
                             (Err(e), Some(a)) => {
-                                println!("  {name}: old path (sep: {})", e.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim());
+                                crate::sepgen::refuse(name, &format!("sep: {}", e.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim()));
                                 let _ = std::fs::copy(thy, thy.with_file_name(format!("{name}_body_sep.thy")));
+                                if std::env::var("PEL_NEW_ONLY").is_ok() {
+                                    return Err(format!("{name}: no proof on the new path"));
+                                }
                                 std::fs::write(thy, a).map_err(|e| e.to_string())?;
                                 prover.run(&format!("{name}_body"), deps, thy, &[], &label)
                             }
@@ -1967,6 +2036,10 @@ fn make(dir: &str) -> Res<()> {
             (lib, _) => lib?,
         };
         bodies.insert(name.clone(), lib);
+    }
+    let refused = crate::sepgen::refused();
+    if !refused.is_empty() {
+        return Err(format!("PEL_OLD=0: {} function(s) have no proof on the new path:\n  {}", refused.len(), refused.join("\n  ")));
     }
     freedom(root, &prover, &units, &jobs, &bodies)?;
     fn tree(name: &str, units: &[Unit], ev: &[String], framed: &[String]) -> Res<String> {
@@ -2018,10 +2091,14 @@ fn make(dir: &str) -> Res<()> {
             all.push(lib);
         }
     }
-    if crate::sepgen::chosen() && ev.is_empty() {
-        all.extend(lab.libs(&["logic"]));
+    if crate::sepgen::chosen() {
+        all.extend(lab.libs(&["logic", "pieces"]));
         if crate::reflectgen::on() {
             all.extend(lab.libs(&["reflect"]));
+        }
+        all.extend(lab.libs(&["closing"]));
+        if !ev.is_empty() {
+            all.extend(lab.libs(&needs("evlogic")).into_iter().chain([lab.one("evlogic")]).filter(|l| !all.contains(l)).collect::<Vec<_>>());
         }
     }
     for name in &order {
@@ -2037,13 +2114,20 @@ fn make(dir: &str) -> Res<()> {
             }
         }
         let sep_shape = out.join(format!("{name}_shape.lib"));
-        if crate::sepgen::chosen() && ev.is_empty() && sep_shape.exists() && !all.contains(&sep_shape) {
+        if crate::sepgen::chosen() && sep_shape.exists() && !all.contains(&sep_shape) {
             for lib in value_libs.iter() {
                 if !all.contains(lib) {
                     all.push(lib.clone());
                 }
             }
             all.push(sep_shape);
+        }
+        for kid in units.iter().filter(|u| u.name == *name && (u.again || !u.cycle.is_empty())).flat_map(|u| u.calls.iter()) {
+            let l = out.join(format!("{kid}_shape.lib"));
+            if crate::sepgen::chosen() && l.exists() && !all.contains(&l) {
+                all.extend(value_libs.iter().filter(|v| !all.contains(v)).cloned().collect::<Vec<_>>());
+                all.push(l);
+            }
         }
         if let (Some(shaped), true) = (valued.get(name), units.iter().any(|u| u.name == *name && u.given.is_some())) {
             for lib in value_libs.iter().chain([shaped]) {
@@ -2054,6 +2138,8 @@ fn make(dir: &str) -> Res<()> {
         }
         all.push(bodies[name].clone());
     }
+    let mut seen = std::collections::HashSet::new();
+    all.retain(|l| seen.insert(l.clone()));
     if !ev.is_empty() {
         let mixed: Vec<String> = order.iter().filter(|n| ev.contains(n) && units.iter().any(|u| u.name == **n && u.given.is_none())).cloned().collect();
         return events(&prover, root, &out, &mixed, all, &text, &foreign);
@@ -2062,6 +2148,10 @@ fn make(dir: &str) -> Res<()> {
         [(_, Type::Slice(false, ..)), (_, Type::Slice(true, ..))] => {
             ("r 1 < 1048576 /\\ r 3 = 1048576", "input.len() < 1048576 and out.len() == 1048576")
         }
+        [(_, Type::Slice(false, ..)), (_, Type::Slice(true, ..)), (x, Type::Slice(true, e, _))] if e == "u64" => (
+            "r 1 < 1048576 /\\ r 3 = 1048576 /\\ r 5 = 131072",
+            &*format!("input.len() < 1048576, out.len() == 1048576 and {x}.len() == 131072"),
+        ),
         [(_, Type::Slice(false, ..)), (_, Type::Slice(true, ..)), (x, Type::Slice(true, ..))] => (
             "r 1 < 1048576 /\\ r 3 = 1048576 /\\ r 5 = 1048576 /\\ (!i. i < 1048576 ==> view r h 4 i = 0)",
             &*format!("input.len() < 1048576, out.len() == 1048576, {x}.len() == 1048576 and {x} all zero"),
@@ -2088,6 +2178,7 @@ fn make(dir: &str) -> Res<()> {
     let f = public(&main.items)[0];
     let split = match f.params.as_slice() {
         [(_, Type::Slice(false, ..)), (_, Type::Slice(true, ..))] => crate::exe::Shape::Split,
+        [(_, Type::Slice(false, ..)), (_, Type::Slice(true, ..)), (_, Type::Slice(true, e, _))] if e == "u64" => crate::exe::Shape::Words,
         [(_, Type::Slice(false, ..)), (_, Type::Slice(true, ..)), (_, Type::Slice(true, ..))] => crate::exe::Shape::Arena,
         [(_, Type::Slice(true, ..)), (_, Type::Name(..))] => crate::exe::Shape::Whole,
         _ => {
@@ -2376,6 +2467,7 @@ fn freedom(root: &Path, prover: &Prover, units: &[Unit], jobs: &[(String, String
         uses.insert(name.clone(), deps.clone());
         list.push(crate::freedom::Job {
             name: name.clone(),
+            file: u.file.clone(),
             kind: match (u.trusted, u.given.is_some()) {
                 (true, _) => "trust fn",
                 (_, true) => "given fn",
@@ -2388,6 +2480,7 @@ fn freedom(root: &Path, prover: &Prover, units: &[Unit], jobs: &[(String, String
             calls: u.calls.clone(),
             looped: u.again || !u.cycle.is_empty() || u.back.is_some(),
             deps,
+            code: std::fs::read_to_string(prover.out.join(format!("{name}_code.thy"))).unwrap_or_default(),
         });
     }
     let start = std::time::Instant::now();
@@ -2397,12 +2490,17 @@ fn freedom(root: &Path, prover: &Prover, units: &[Unit], jobs: &[(String, String
     for n in crate::freedom::pin(root, &prover.exe, &prover.out, &reports, &uses)? {
         println!("  {n}");
     }
-    if crate::freedom::exact_mode(root) {
-        let missing: Vec<&String> = reports.iter().flat_map(|r| r.missing.iter()).collect();
-        if !missing.is_empty() {
-            return Err(format!("exact mode: the contracts leave these open:\n  {}", missing.iter().map(|m| m.as_str()).collect::<Vec<_>>().join("\n  ")));
+    let missing: Vec<&String> = reports.iter().flat_map(|r| r.missing.iter()).collect();
+    match crate::freedom::exact_mode(root)? {
+        Some(why) => println!("  loose mode: {} place(s) left open by the contracts ({why})", missing.len()),
+        None if !missing.is_empty() => {
+            return Err(format!(
+                "exact mode: the contracts leave {} place(s) open; each needs an ensures that fixes it or a `free` mark\n  {}\nexact mode is the default; a project that means to leave places open says so with exact = false in pel.toml",
+                missing.len(),
+                missing.iter().map(|m| m.as_str()).collect::<Vec<_>>().join("\n  ")
+            ))
         }
-        println!("  exact mode: every result and every written byte is fixed or marked free");
+        None => println!("  exact mode: every result and every written byte is fixed or marked free"),
     }
     Ok(())
 }

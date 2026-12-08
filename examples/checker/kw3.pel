@@ -1,0 +1,12 @@
+pub fn kw3(s: &[u8], a: usize) -> (r: u32)
+    requires a + 3 <= s.len()
+    ensures r == kc3(s, a), r <= 28
+{
+    if s[a] == 65 && s[a + 1] == 66 && s[a + 2] == 83 {
+        return 17;
+    }
+    if s[a] == 68 && s[a + 1] == 69 && s[a + 2] == 70 {
+        return 24;
+    }
+    return 0;
+}

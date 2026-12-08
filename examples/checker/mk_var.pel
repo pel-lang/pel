@@ -1,0 +1,9 @@
+pub fn mk_var(h: &mut [u8], name: u32, ty: u32) -> (r: u32)
+    free r, h
+{
+    if ty == NONE {
+        return NONE;
+    }
+    let t = tm_put(h, 9, name, 0, ty);
+    return t;
+}

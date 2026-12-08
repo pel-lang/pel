@@ -1,5 +1,5 @@
 pub fn tally(items: &[Item], other: &[Item], key: u8) -> (r: u64)
-    ensures r <= 8589934590
+    ensures r <= 8589934590 free r
 {
     let mut i: usize = 0;
     let mut a: u64 = 0;

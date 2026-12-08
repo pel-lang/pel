@@ -103,6 +103,7 @@ pub enum Shape {
     Whole,
     Split,
     Arena,
+    Words,
 }
 
 fn start_ops(shape: Shape, os: Os) -> Vec<(Option<&'static str>, Op)> {
@@ -126,6 +127,15 @@ fn start_ops(shape: Shape, os: Os) -> Vec<(Option<&'static str>, Op)> {
             (None, mov(3, 21)),
             (None, add(4, 24, 21)),
             (None, mov(5, 21)),
+        ],
+        Shape::Words => vec![
+            (Some("done"), mov(0, 19)),
+            (None, mov(1, 20)),
+            (None, add(24, 19, 21)),
+            (None, mov(2, 24)),
+            (None, mov(3, 21)),
+            (None, add(4, 24, 21)),
+            (None, movz(5, 2, 1)),
         ],
         Shape::Whole => vec![
             (Some("done"), mov(0, 19)),
@@ -365,7 +375,7 @@ pub fn executable(main: &[u8], shape: Shape) -> Result<Vec<u8>, String> {
         match shape {
             Shape::Whole => CAPACITY,
             Shape::Split => 2 * CAPACITY,
-            Shape::Arena => 3 * CAPACITY,
+            Shape::Arena | Shape::Words => 3 * CAPACITY,
         },
         PAGE,
     );
@@ -453,7 +463,7 @@ pub fn elf(main: &[u8], shape: Shape) -> Result<Vec<u8>, String> {
     let data_size = match shape {
         Shape::Whole => CAPACITY,
         Shape::Split => 2 * CAPACITY,
-        Shape::Arena => 3 * CAPACITY,
+        Shape::Arena | Shape::Words => 3 * CAPACITY,
     };
     image(linux_code(main, shape)?, data_size)
 }

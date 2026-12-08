@@ -1,0 +1,15 @@
+pub fn lg_forall(o: &[u8], h: &mut [u8]) -> (r: u32)
+    free r, h
+{
+    let a = ty_var(h, 5);
+    let bo = ty_bool(h);
+    let pt = ty_fun(h, a, bo);
+    let pr = mk_var(h, 21, pt);
+    let x = mk_var(h, 22, a);
+    let tt = lg_true(h);
+    let ax = t_abs(h, x, tt);
+    let e = mk_eq(h, pr, ax);
+    let ap = t_abs(h, pr, e);
+    let s = lg_same(o, 10, ap);
+    return s;
+}

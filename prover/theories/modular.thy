@@ -84,7 +84,7 @@ qed
 
 define fine (r:num -> num) (h:num -> num) = (!y. r y < WORD) /\ (!q. h q < 256);
 
-primrec fines: (!r z c p h. fines (Mach r z c p h) <=> fine r h);
+primrec fines: (!r z c p h nf vf. fines (Mach r z c p h nf vf) <=> fine r h);
 
 theorem fine_update: !r h d v. fine r h /\ v < WORD ==> fine (UPDATE r d v) h
 proof
@@ -178,7 +178,7 @@ proof
   { simp; arith }
 qed
 
-theorem vgo_fine: !v R r z c p h. fine r h ==> fines (vgo v R r z c p h)
+theorem vgo_fine: !v R r z c p h nf vf. fine r h ==> fines (vgo v R r z c p h nf vf)
 proof
   have w255 "255 < WORD" { arith [WORD_def] }
   have w0 "0 < WORD" { arith [WORD_def] }
@@ -239,7 +239,7 @@ proof
   { simp; unfold [WADD_def]; apply fine_update { assumption } { apply mod_less } }
 qed
 
-theorem aadd_fine: !sf op s sp d x y ci r z c p h. fine r h ==> fines (aadd sf op s sp d x y ci r z c p h)
+theorem aadd_fine: !sf op s sp d x y ci r z c p h nf vf. fine r h ==> fines (aadd sf op s sp d x y ci r z c p h nf vf)
 proof
   intro; unfold [aadd_def]; cases "s = 0"
   { simp; cases "sp:bool"
@@ -248,7 +248,7 @@ proof
   { simp; apply fine_aput; assumption }
 qed
 
-theorem alogic_fine: !sf opc sp d x y r z c p h. fine r h ==> fines (alogic sf opc sp d x y r z c p h)
+theorem alogic_fine: !sf opc sp d x y r z c p h nf vf. fine r h ==> fines (alogic sf opc sp d x y r z c p h nf vf)
 proof
   intro; unfold [alogic_def]; cases "opc = 3"
   { simp; apply fine_aput; assumption }
@@ -257,7 +257,7 @@ proof
     { simp; apply fine_aput; assumption } }
 qed
 
-theorem amem_fine: !k kd t n a r s R W z c p h. fine r h /\ fine s h ==> fines (amem k kd t n a r s R W z c p h)
+theorem amem_fine: !k kd t n a r s R W z c p h nf vf. fine r h /\ fine s h ==> fines (amem k kd t n a r s R W z c p h nf vf)
 proof
   intro; unfold [amem_def]; cases "kd = 0"
   { simp; cases "aok W r n a k"
@@ -268,7 +268,7 @@ proof
     { simp; assumption } }
 qed
 
-theorem apair_fine: !k kd l t u n a r s R W z c p h. fine r h /\ fine s h ==> fines (apair k kd l t u n a r s R W z c p h)
+theorem apair_fine: !k kd l t u n a r s R W z c p h nf vf. fine r h /\ fine s h ==> fines (apair k kd l t u n a r s R W z c p h nf vf)
 proof
   intro; unfold [apair_def]; cases "l = 0"
   { simp; cases "aok W r n a (2 * k)"
@@ -279,7 +279,7 @@ proof
     { simp; assumption } }
 qed
 
-theorem ago_fine: !x R W r z c p h. fine r h ==> fines (ago x R W r z c p h)
+theorem ago_fine: !x R W r z c p h nf vf. fine r h ==> fines (ago x R W r z c p h nf vf)
 proof
   apply ainstr_induct
   { intro; unfold [ago_def, fines_def]; apply fine_aput; assumption }
@@ -292,7 +292,7 @@ proof
   { intro; unfold [ago_def]; apply aadd_fine; assumption }
   { intro; unfold [ago_def]; apply aadd_fine; assumption }
   { intro; unfold [ago_def]; apply aadd_fine; assumption }
-  { intro; unfold [ago_def]; cases "aholds x5 z c" >> simp >> unfold [fines_def] >> assumption }
+  { intro; unfold [ago_def]; cases "aholds x5 z c nf vf" >> simp >> unfold [fines_def] >> assumption }
   { intro; unfold [ago_def, fines_def]; apply fine_aput; assumption }
   { intro; unfold [ago_def, fines_def]; apply fine_aput; assumption }
   { intro; unfold [ago_def, fines_def]; apply fine_aput; assumption }
@@ -310,7 +310,7 @@ proof
   { intro; unfold [ago_def]; apply apair_fine { assumption } { apply fine_awb; assumption } }
 qed
 
-theorem go_fine: !i R W r z c p h. tame i /\ fine r h ==> fines (go i R W r z c p h)
+theorem go_fine: !i R W r z c p h nf vf. tame i /\ fine r h ==> fines (go i R W r z c p h nf vf)
 proof
   have w1 "1 < WORD" { arith [WORD_def] }
   have w0 "0 < WORD" { arith [WORD_def] }
@@ -397,29 +397,29 @@ primrec blen: blen End = 0 /\ (!b x. blen (Byte b x) = blen x + 1);
 theorem reach_here: !f R W s (P:mach -> bool). P s ==> ?u. reaches f R W s u /\ P u
 proof intro; exists "s"; split { apply reaches_rule1 } { assumption } qed
 
-primrec regs: (!r z c p h. regs (Mach r z c p h) = r);
+primrec regs: (!r z c p h nf vf. regs (Mach r z c p h nf vf) = r);
 
-primrec mheap: (!r z c p h. mheap (Mach r z c p h) = h);
+primrec mheap: (!r z c p h nf vf. mheap (Mach r z c p h nf vf) = h);
 
-primrec at: (!r z c p h (F:(num -> num) -> bool -> bool -> num -> (num -> num) -> bool). at (Mach r z c p h) F <=> F r z c p h);
+primrec at: (!r z c p h (F:(num -> num) -> bool -> bool -> num -> (num -> num) -> bool) nf vf. at (Mach r z c p h nf vf) F <=> F r z c p h);
 
-theorem at_reach: !f R W s v (G:(num -> num) -> bool -> bool -> num -> (num -> num) -> bool). reaches f R W s v /\ at v G ==> ?k z1 c1 p1 h1. reaches f R W s (Mach k z1 c1 p1 h1) /\ G k z1 c1 p1 h1
+theorem at_reach: !f R W s v (G:(num -> num) -> bool -> bool -> num -> (num -> num) -> bool). reaches f R W s v /\ at v G ==> ?k z1 c1 p1 h1 nf1 vf1. reaches f R W s (Mach k z1 c1 p1 h1 nf1 vf1) /\ G k z1 c1 p1 h1
 proof
   intro1; intro1; intro1; intro1; intro1; intro1
-  have g "!v. reaches f R W s v /\ at v (G:(num -> num) -> bool -> bool -> num -> (num -> num) -> bool) ==> ?k z1 c1 p1 h1. reaches f R W s (Mach k z1 c1 p1 h1) /\ G k z1 c1 p1 h1"
-    { apply mach_induct; simp [at_def]; intro; exists "x0" "x1" "x2" "x3" "x4"; split >> assumption }
+  have g "!v. reaches f R W s v /\ at v (G:(num -> num) -> bool -> bool -> num -> (num -> num) -> bool) ==> ?k z1 c1 p1 h1 nf1 vf1. reaches f R W s (Mach k z1 c1 p1 h1 nf1 vf1) /\ G k z1 c1 p1 h1"
+    { apply mach_induct; simp [at_def]; intro; exists "x0" "x1" "x2" "x3" "x4" "x5" "x6"; split >> assumption }
   apply g
 qed
 
 theorem diff_cancel: !a b. DIFF (a + b) a = b
 proof intro; apply arith_diff; arith qed
 
-theorem fwd_step: !f R W s r z c p h t.
-  reaches f R W s (Mach r z c p h) ==> go (f p) R W r z c p h = t ==> reaches f R W s t
+theorem fwd_step: !f R W s r z c p h nf vf t.
+  reaches f R W s (Mach r z c p h nf vf) ==> go (f p) R W r z c p h nf vf = t ==> reaches f R W s t
 proof
   intro
-  have e "go (f p) R W r z c p h = t" { assumption }
-  apply reaches_trans "f" "R" "W" "s" "Mach r z c p h" { assumption }
+  have e "go (f p) R W r z c p h nf vf = t" { assumption }
+  apply reaches_trans "f" "R" "W" "s" "Mach r z c p h nf vf" { assumption }
   apply reaches_rule2
   simp [step_def, e]
   apply reaches_rule1

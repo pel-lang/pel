@@ -1,0 +1,25 @@
+pub fn lam_chk(h: &mut [u8], ty: u32, body: u32) -> (r: u32)
+    free r, h
+{
+    let isf = ty_isfun(h, ty);
+    if isf == 0 {
+        return NONE;
+    }
+    let rt = ty_b(h, ty);
+    let bt = tm_ty(h, body);
+    if rt != bt {
+        return NONE;
+    }
+    let g = mm_new(h);
+    if g == 0 {
+        return NONE;
+    }
+    let a = ty_a(h, ty);
+    let vd1 = wr(h, 8, a);
+    let ok = chk_bound(h, body, 0, FUEL);
+    if ok == 0 {
+        return NONE;
+    }
+    let l = mk_lam(h, ty, body);
+    return l;
+}
