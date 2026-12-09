@@ -1,4 +1,4 @@
-pub fn say(o: &mut [u8], ok: u32) -> (r: usize)
+pub fn say(o: &mut [u8], ok: u32, steps: u32, ln: u32) -> (r: usize)
     ensures r <= o.len()
     free r, o
 {
@@ -8,8 +8,6 @@ pub fn say(o: &mut [u8], ok: u32) -> (r: usize)
     if o.len() >= 4294967296 {
         return 0;
     }
-    let steps = rd(o, 8);
-    let ln = rd(o, 12);
     if ok == 1 {
         o[0] = 97;
         o[1] = 99;

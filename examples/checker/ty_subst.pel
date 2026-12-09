@@ -1,4 +1,4 @@
-pub fn ty_subst(h: &mut [u8], t: u32, fuel: u32) -> (r: u32)
+pub fn ty_subst(h: &mut [u64], t: u32, fuel: u32) -> (r: u32)
     requires fuel <= FUEL
     free r, h
     decreases fuel
@@ -24,14 +24,12 @@ pub fn ty_subst(h: &mut [u8], t: u32, fuel: u32) -> (r: u32)
         return NONE;
     }
     if kind == 3 {
-        let u = ty_con(h, name, 1, a, 0);
-        return u;
+        return ty_con(h, name, 1, a, 0);
     }
     let tb = ty_b(h, t);
     let b = ty_subst(h, tb, fuel - 1);
     if b == NONE {
         return NONE;
     }
-    let v = ty_con(h, name, 2, a, b);
-    return v;
+    return ty_con(h, name, 2, a, b);
 }

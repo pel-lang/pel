@@ -15,6 +15,8 @@ mod sepmark;
 mod reflect;
 #[path = "sep.rs"]
 mod sep;
+#[path = "sepdrive.rs"]
+mod sepdrive;
 #[path = "sepfast.rs"]
 mod sepfast;
 
@@ -79,6 +81,11 @@ pub fn written(cmds: &[Cmd]) -> String {
 
 thread_local! {
     static FAILED: std::cell::RefCell<std::collections::HashSet<(u64, u64)>> = std::cell::RefCell::new(Default::default());
+    static BRIEF: std::cell::Cell<u64> = const { std::cell::Cell::new(12) };
+}
+
+pub(crate) fn brief_part(n: u64) -> u64 {
+    BRIEF.with(|b| b.replace(n))
 }
 
 fn goal_key(g: &Goal) -> u64 {
@@ -283,9 +290,9 @@ impl Goal {
     pub fn show(&self) -> String {
         let mut out = String::new();
         for (n, t) in &self.asms {
-            out.push_str(&format!("    {n}: {}\n", show(t)));
+            out.push_str(&format!("    {n}: {}\n", crate::syntax::show_short(t, 4000)));
         }
-        out + &format!("    |- {}", show(&self.concl))
+        out + &format!("    |- {}", crate::syntax::show_short(&self.concl, 20000))
     }
 
     fn to(&self, concl: &Term) -> Goal {
@@ -642,7 +649,7 @@ impl Context {
             }
             Cmd::Brief(b) => {
                 let was = crate::auto::late();
-                let limit = crate::auto::limit(12);
+                let limit = crate::auto::limit(BRIEF.with(|b| b.get()));
                 let got = self.run(g, b);
                 limit.end();
                 match got {
@@ -870,6 +877,35 @@ impl Context {
             *cell = (self.simpset.len(), std::rc::Rc::new(Simp::rules(&self.simpset)?));
         }
         Ok(cell.1.clone())
+    }
+
+    fn spec_open(&self, g: &Goal, defs: &[String]) -> (Goal, Vec<Thm>) {
+        let mut sub = g.clone();
+        let mut facts = vec![];
+        if defs.is_empty() {
+            return (sub, facts);
+        }
+        let Ok(sp) = self.simplifier(&Goal { asms: vec![], concl: g.concl.clone() }, defs, false, false) else { return (sub, facts) };
+        for (_, t) in &g.asms {
+            let Some((l, r)) = t.dest_eq() else { continue };
+            if *l.ty() != crate::arith::num() || facts.len() >= 24 {
+                continue;
+            }
+            let spec = |x: &Term| matches!(crate::syntax::strip_app(x).0.kind(), Kind::Const(c) if c.starts_with("spec_"));
+            if !spec(l) && !spec(r) || crate::syntax::show_short(t, 80).contains("..") {
+                continue;
+            }
+            let Ok(cv) = sp.conv(t) else { continue };
+            let Ok(now) = rhs(&cv) else { continue };
+            if now == *t {
+                continue;
+            }
+            if let Ok(th) = Thm::assume(t).and_then(|a| Thm::eq_mp(&cv, &a)) {
+                sub.asms.push((sub.new_name(), th.concl().clone()));
+                facts.push(th);
+            }
+        }
+        (sub, facts)
     }
 
     pub fn simplifier(&self, g: &Goal, list: &[String], base: bool, asms: bool) -> Res<Simp> {
@@ -1422,6 +1458,9 @@ impl Context {
     }
 
     fn tactic(&self, g: &Goal, name: &str, args: &[Arg], k: Next) -> Res<Thm> {
+        if std::env::var("PEL_TAC_START").is_ok() {
+            eprintln!("tac> {name} {} |- {}", args.iter().take(1).map(|a| format!("{a:?}").chars().take(60).collect::<String>()).collect::<String>(), crate::syntax::show_short(&g.concl, 400).chars().take(std::env::var("PEL_TAC_START").ok().and_then(|v| v.parse::<usize>().ok()).filter(|n| *n > 1).unwrap_or(160)).collect::<String>());
+        }
         let Ok(want) = std::env::var("PEL_TAC_TRACE") else { return self.tactic_do(g, name, args, k) };
         if !want.split(',').any(|w| w == name || w == "all") {
             return self.tactic_do(g, name, args, k);
@@ -2284,7 +2323,213 @@ impl Context {
             }
             ("direct", args) => self.direct(g, &list(args)),
             ("symex", args) => self.symex(g, &list(args), k),
+            ("drive", args) => self.drive(g, args, k),
+            ("insts", []) => self.insts(g),
+            ("norms", []) => self.norms(g, 0, k),
+            ("cells", []) => self.norms(g, 1, k),
+            ("normsq", []) => self.norms(g, 2, k),
+            ("regs", []) => self.regs(g, k),
+            ("clash", []) => self.clash(g),
+            ("casearith", []) => self.casearith(g),
+            ("fwd", []) => self.fwd(g, k),
+            ("imp", []) => match dest_binary("==>", &g.concl).is_some() || open_quant("!", &g.concl).is_some() {
+                true => k(g),
+                false => Err("imp: the goal is not an implication".into()),
+            },
             ("ifs", []) => self.ifs(g, k),
+            ("bound", []) => self.bound(g),
+            ("alike_num", open) => {
+                let defs = list(open).join(", ");
+                let how = match defs.is_empty() {
+                    true => "arith".to_string(),
+                    false => "arith".to_string(),
+                };
+                fn diff(a: &Term, b: &Term, out: &mut Vec<(Term, Term)>) -> bool {
+                    if a == b {
+                        return true;
+                    }
+                    let whole = |t: &Term| {
+                        crate::syntax::show_type(t.ty()) == "seq" && matches!(crate::syntax::strip_app(t).0.kind(), Kind::Const(c) if ["sq_sub", "sq_of", "sq_put", "sq_push"].contains(&c.as_ref()))
+                    };
+                    let atom = |t: &Term| matches!(crate::syntax::strip_app(t).0.kind(), Kind::Const(c) if ["DIV"].contains(&c.as_ref()));
+                    if let (Kind::App(f, x), Kind::App(h, y), false) = (a.kind(), b.kind(), atom(a) || atom(b)) {
+                        let before = out.len();
+                        if diff(f, h, out) && diff(x, y, out) {
+                            let odd = out[before..].iter().any(|(p, _)| crate::syntax::show_type(p.ty()) == "seq");
+                            if !(odd && whole(a) && whole(b) && a.is_closed() && b.is_closed()) {
+                                return true;
+                            }
+                        }
+                        out.truncate(before);
+                    }
+                    let built = matches!(a.kind(), Kind::App(..)) || matches!(b.kind(), Kind::App(..));
+                    let flat = |t: &Term| *t.ty() == crate::arith::num() || built && crate::syntax::show_type(t.ty()) == "seq";
+                    if a.ty() == b.ty() && flat(a) && a.is_closed() && b.is_closed() {
+                        if !out.contains(&(a.clone(), b.clone())) {
+                            out.push((a.clone(), b.clone()));
+                        }
+                        return true;
+                    }
+                    false
+                }
+                fn cong(a: &Term, b: &Term, pairs: &[(Term, Term)], eqs: &[Thm]) -> Res<Thm> {
+                    if a == b {
+                        return Thm::refl(a);
+                    }
+                    if let Some(k) = pairs.iter().position(|(x, y)| x == a && y == b) {
+                        return Ok(eqs[k].clone());
+                    }
+                    match (a.kind(), b.kind()) {
+                        (Kind::App(f, x), Kind::App(h, y)) => Thm::comb(&cong(f, h, pairs, eqs)?, &cong(x, y, pairs, eqs)?),
+                        _ => Err("same: no congruence".into()),
+                    }
+                }
+                let (l, r) = g.concl.dest_eq().ok_or("same: expected an equation")?;
+                let mut pairs = vec![];
+                if !diff(l, r, &mut pairs) || pairs.is_empty() || pairs.len() > 4 || pairs.iter().any(|(a, b)| a == l && b == r) {
+                    return Err("same: the sides differ in more than numbers".into());
+                }
+                let mut eqs = vec![];
+                for (a, b) in &pairs {
+                    let mut sub = g.clone();
+                    let mut facts = vec![];
+                    for x in [a, b] {
+                        let (h, args) = crate::syntax::strip_app(x);
+                        if args.len() == 2 && matches!(h.kind(), Kind::Const(c) if c.as_ref() == "sq_at") {
+                            for th in self.read_facts(g, &args[0], &args[1]) {
+                                sub.asms.push((sub.new_name(), th.concl().clone()));
+                                facts.push(th);
+                            }
+                        }
+                    }
+                    let (wide, more) = self.spec_open(&sub, &list(open));
+                    let seqs = format!("{{ assumption | {{ apply al_sub_sub >> arith }} | near [{defs}] | {{ fwd; {{ near [{defs}] | {{ apply al_of_back; near [{defs}] }} }} }} }}");
+                    let how = match *a.ty() == crate::arith::num() {
+                        true => how.clone(),
+                        false => seqs,
+                    };
+                    let mut th = self.script(&wide, &Term::eq(a, b)?, &how)?;
+                    for f in more.iter().rev() {
+                        th = prove_hyp(f, &th)?;
+                    }
+                    for f in facts.iter().rev() {
+                        th = prove_hyp(f, &th)?;
+                    }
+                    eqs.push(th);
+                }
+                cong(l, r, &pairs, &eqs)
+            }
+            ("near", open) => {
+                let defs = list(open).join(", ");
+                let how = match defs.is_empty() {
+                    true => "arith".to_string(),
+                    false => "arith".to_string(),
+                };
+                fn diff(a: &Term, b: &Term, out: &mut Vec<(Term, Term)>) -> bool {
+                    if a == b {
+                        return true;
+                    }
+                    let whole = |t: &Term| {
+                        crate::syntax::show_type(t.ty()) == "seq" && matches!(crate::syntax::strip_app(t).0.kind(), Kind::Const(c) if ["sq_sub", "sq_of", "sq_put", "sq_push"].contains(&c.as_ref()))
+                    };
+                    let atom = |t: &Term| matches!(crate::syntax::strip_app(t).0.kind(), Kind::Const(c) if ["DIV"].contains(&c.as_ref()));
+                    if let (Kind::App(f, x), Kind::App(h, y), false) = (a.kind(), b.kind(), atom(a) || atom(b)) {
+                        let before = out.len();
+                        if diff(f, h, out) && diff(x, y, out) {
+                            let odd = out[before..].iter().any(|(p, _)| crate::syntax::show_type(p.ty()) == "seq");
+                            if !(odd && whole(a) && whole(b) && a.is_closed() && b.is_closed()) {
+                                return true;
+                            }
+                        }
+                        out.truncate(before);
+                    }
+                    let built = matches!(a.kind(), Kind::App(..)) || matches!(b.kind(), Kind::App(..));
+                    let flat = |t: &Term| *t.ty() == crate::arith::num() || built && crate::syntax::show_type(t.ty()) == "seq";
+                    if a.ty() == b.ty() && flat(a) && a.is_closed() && b.is_closed() {
+                        if !out.contains(&(a.clone(), b.clone())) {
+                            out.push((a.clone(), b.clone()));
+                        }
+                        return true;
+                    }
+                    false
+                }
+                let head = |t: &Term| crate::syntax::strip_app(t).0.clone();
+                let want = head(&g.concl);
+                for (_, t) in &g.asms {
+                    if head(t) != want || *t == g.concl {
+                        continue;
+                    }
+                    let mut pairs = vec![];
+                    if !diff(t, &g.concl, &mut pairs) || pairs.is_empty() || pairs.len() > 4 || pairs.iter().any(|(a, _)| *a.ty() != crate::arith::num()) {
+                        continue;
+                    }
+                    let mut eqs = vec![];
+                    for (a, b) in &pairs {
+                        let how = match *a.ty() == crate::arith::num() {
+                            true => how.clone(),
+                            false => "assumption".to_string(),
+                        };
+                        let got = self.script(g, &Term::eq(a, b)?, &how).or_else(|e| {
+                            let (sub, facts) = self.spec_open(g, &list(open));
+                            if facts.is_empty() {
+                                return Err(e);
+                            }
+                            let (wide, more) = self.spec_open(&sub, &list(open));
+                    let seqs = format!("{{ assumption | {{ apply al_sub_sub >> arith }} | near [{defs}] | {{ fwd; {{ near [{defs}] | {{ apply al_of_back; near [{defs}] }} }} }} }}");
+                    let how = match *a.ty() == crate::arith::num() {
+                        true => how.clone(),
+                        false => seqs,
+                    };
+                    let mut th = self.script(&wide, &Term::eq(a, b)?, &how)?;
+                    for f in more.iter().rev() {
+                        th = prove_hyp(f, &th)?;
+                    }
+                            for f in facts.iter().rev() {
+                                th = prove_hyp(f, &th)?;
+                            }
+                            Ok(th)
+                        });
+                        match got {
+                            Ok(th) => eqs.push(th),
+                            Err(_) => break,
+                        }
+                    }
+                    if eqs.len() != pairs.len() {
+                        continue;
+                    }
+                    fn cong(a: &Term, b: &Term, pairs: &[(Term, Term)], eqs: &[Thm]) -> Res<Thm> {
+                        if a == b {
+                            return Thm::refl(a);
+                        }
+                        if let Some(k) = pairs.iter().position(|(x, y)| x == a && y == b) {
+                            return Ok(eqs[k].clone());
+                        }
+                        match (a.kind(), b.kind()) {
+                            (Kind::App(f, x), Kind::App(h, y)) => Thm::comb(&cong(f, h, pairs, eqs)?, &cong(x, y, pairs, eqs)?),
+                            _ => Err("near: no congruence".into()),
+                        }
+                    }
+                    if let Ok(cv) = cong(t, &g.concl, &pairs, &eqs) {
+                        return Thm::eq_mp(&cv, &Thm::assume(t)?);
+                    }
+                }
+                Err("near: no fact is the goal up to arithmetic".into())
+            }
+            ("openhead", []) => {
+                let (l, r) = g.concl.dest_eq().ok_or("openhead: expected an equation")?;
+                let (h, args) = crate::syntax::strip_app(r);
+                let Kind::Const(name) = h.kind() else { return Err("openhead: no definition at the head".into()) };
+                if !name.starts_with("spec_") {
+                    return Err("openhead: the head is not a spec fn".into());
+                }
+                let mut th = self.thms.get(&format!("{name}_def")).cloned().ok_or("openhead: no definition")?;
+                for a in &args {
+                    th = spec(a, &th)?;
+                }
+                let body = rhs(&th)?;
+                let sub = k(&g.to(&Term::eq(l, &body)?))?;
+                Thm::trans(&sub, &sym(&th)?)
+            }
             ("parts", []) => self.parts(g),
             ("exreads", []) => self.exreads(g),
             ("prune", []) => self.prune(g, k),

@@ -1,7 +1,7 @@
-pub fn r_absrep(o: &mut [u8], f: u32) -> (r: u32)
+pub fn r_absrep(o: &mut [u64], f: u32) -> (r: u32)
     free r, o
 {
-    let n = rd(o, 9);
+    let n = get(o, 9);
     if n != 1 {
         return 0;
     }
@@ -10,6 +10,5 @@ pub fn r_absrep(o: &mut [u8], f: u32) -> (r: u32)
     if d == 0 {
         return 0;
     }
-    let s = th_add(o, HPB, d - 1);
-    return s;
+    return th_add(o, HPB, d - 1);
 }

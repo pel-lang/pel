@@ -16,7 +16,8 @@ fn shape(op: &str) -> Option<(&'static [usize], &'static [usize], bool)> {
         "Movz" => (&[0], &[], false),
         "Mov" | "Lsr8" => (&[0], &[1], false),
         "Add" | "Sub" | "Mul" | "Udiv" | "Andx" | "Orr" | "Eor" => (&[0], &[1, 2], false),
-        "Addi" | "Subi" => (&[0], &[1], false),
+        "Addi" | "Subi" | "Lsli" | "Lsri" | "Low" => (&[0], &[1], false),
+        "Addw" => (&[0], &[1, 2], false),
         "Cmp" => (&[], &[0, 1], false),
         "CsetEq" | "CsetLo" => (&[0], &[], false),
         "Ldrb" | "Ldrq" => (&[0], &[1, 2], false),
@@ -37,6 +38,9 @@ impl Ins {
         if self.fixed && self.op == "Blr" {
             return (10..16).collect();
         }
+        if self.fixed && !self.mark && ["Ldrx", "Spadd", "Adr"].contains(&self.op.as_str()) {
+            return vec![self.a[0]];
+        }
         if self.fixed && (self.mark || self.op != "Mov") {
             return vec![];
         }
@@ -46,6 +50,12 @@ impl Ins {
     fn uses(&self) -> Vec<u128> {
         if self.fixed && self.op == "Blr" {
             return vec![];
+        }
+        if self.fixed && !self.mark && ["Subsp", "Addsp", "Ldrx", "Spadd", "Adr"].contains(&self.op.as_str()) {
+            return vec![];
+        }
+        if self.fixed && !self.mark && self.op == "Strx" {
+            return vec![self.a[0]];
         }
         if self.fixed && (self.mark || self.op != "Mov") {
             return (10..16).collect();
@@ -97,7 +107,7 @@ fn read(list: &[String]) -> Option<Vec<Ins>> {
             continue;
         }
         let (defs, uses, jump) = shape(&op)?;
-        let want = defs.len().max(uses.iter().map(|u| u + 1).max().unwrap_or(0)) + usize::from(jump) + usize::from(["Movz", "Addi", "Subi"].contains(&op.as_str()));
+        let want = defs.len().max(uses.iter().map(|u| u + 1).max().unwrap_or(0)) + usize::from(jump) + usize::from(["Movz", "Addi", "Subi", "Lsli", "Lsri", "Low"].contains(&op.as_str()));
         if a.len() != want {
             return None;
         }
@@ -243,8 +253,12 @@ fn round(code: &mut Vec<Ins>) -> bool {
             }
         }
     }
+    squeeze(code, &gone) || changed
+}
+
+fn squeeze(code: &mut Vec<Ins>, gone: &[bool]) -> bool {
     if !gone.contains(&true) {
-        return changed;
+        return false;
     }
     let mut place = vec![0usize; code.len() + 1];
     for i in 0..code.len() {
@@ -258,6 +272,113 @@ fn round(code: &mut Vec<Ins>) -> bool {
     }
     *code = out;
     true
+}
+
+fn wide() -> bool {
+    crate::sepgen::chosen() && std::env::var("PEL_ISEL").as_deref() == Ok("1")
+}
+
+fn power(v: u128) -> Option<u128> {
+    (v.is_power_of_two() && v > 1 && v < TOP).then(|| v.trailing_zeros() as u128)
+}
+
+fn shift(ins: &Ins) -> Option<(u128, u128, u128)> {
+    match ins.op.as_str() {
+        "Lsr8" => Some((ins.a[0], ins.a[1], 8)),
+        "Lsri" => Some((ins.a[0], ins.a[1], ins.a[2])),
+        _ => None,
+    }
+}
+
+fn right(like: &Ins, d: u128, n: u128, k: u128) -> Ins {
+    match k {
+        8 => Ins { op: "Lsr8".into(), a: vec![d, n], ..like.clone() },
+        _ => Ins { op: "Lsri".into(), a: vec![d, n, k], ..like.clone() },
+    }
+}
+
+fn select(code: &mut Vec<Ins>) -> bool {
+    let lead = leaders(code);
+    let mut changed = false;
+    let mut known: Vec<Option<u128>> = vec![None; 32];
+    for i in 0..code.len() {
+        if lead[i] {
+            known.iter_mut().for_each(|k| *k = None);
+        }
+        let ins = code[i].clone();
+        if ins.fixed || ins.jumps() {
+            known.iter_mut().for_each(|k| *k = None);
+            continue;
+        }
+        let at = |r: u128| known.get(r as usize).copied().flatten();
+        let mut value = None;
+        match ins.op.as_str() {
+            "Movz" => value = Some(ins.a[1]),
+            "Mov" => value = at(ins.a[1]),
+            "Mul" => match (at(ins.a[1]), at(ins.a[2])) {
+                (Some(x), Some(y)) => value = x.checked_mul(y).filter(|v| *v < TOP),
+                (None, Some(c)) | (Some(c), None) => {
+                    if let Some(k) = power(c) {
+                        let x = if at(ins.a[1]).is_none() { ins.a[1] } else { ins.a[2] };
+                        code[i] = Ins { op: "Lsli".into(), a: vec![ins.a[0], x, k], ..ins.clone() };
+                        changed = true;
+                    }
+                }
+                _ => {}
+            },
+            "Udiv" => {
+                if let (None, Some(k)) = (at(ins.a[1]), at(ins.a[2]).and_then(power)) {
+                    code[i] = right(&ins, ins.a[0], ins.a[1], k);
+                    changed = true;
+                }
+            }
+            _ => {}
+        }
+        for d in ins.defs() {
+            if let Some(k) = known.get_mut(d as usize) {
+                *k = None;
+            }
+        }
+        if let (Some(v), Some(k)) = (value, known.get_mut(ins.a[0] as usize)) {
+            *k = Some(v);
+        }
+    }
+    let alive = live(code);
+    let mut gone = vec![false; code.len()];
+    for i in 0..code.len() {
+        if gone[i] || code[i].fixed {
+            continue;
+        }
+        let free = |j: usize| j < code.len() && !lead[j] && !code[j].fixed;
+        if let (Some((q, x, k)), true, true) = (shift(&code[i]), free(i + 1), free(i + 2)) {
+          if code[i + 1].op == "Lsli" && code[i + 2].op == "Sub" {
+            let (m, s) = (code[i + 1].clone(), code[i + 2].clone());
+            if temp(q) && q != x && m.a == vec![q, q, k] && s.a[1] == x && s.a[2] == q && (s.a[0] == q || dead(alive[i + 2], q)) {
+                code[i + 2] = Ins { op: "Low".into(), a: vec![s.a[0], x, k], ..s };
+                gone[i] = true;
+                gone[i + 1] = true;
+                continue;
+            }
+          }
+        }
+        if let (Some((d, x, k)), true) = (shift(&code[i]), free(i + 1)) {
+            if let Some((d2, x2, k2)) = shift(&code[i + 1]) {
+                if x2 == d && k + k2 < 64 && (d2 == d || temp(d) && dead(alive[i + 1], d)) {
+                    code[i + 1] = right(&code[i + 1].clone(), d2, x, k + k2);
+                    gone[i] = true;
+                    continue;
+                }
+            }
+        }
+        if code[i].op == "Add" && free(i + 1) && code[i + 1].op == "Low" {
+            let (t, n) = (code[i].a[0], code[i + 1].clone());
+            if n.a[1] == t && n.a[2] == 32 && temp(t) && (n.a[0] == t || dead(alive[i + 1], t)) {
+                code[i + 1] = Ins { op: "Addw".into(), a: vec![n.a[0], code[i].a[1], code[i].a[2]], ..n };
+                gone[i] = true;
+            }
+        }
+    }
+    squeeze(code, &gone) || changed
 }
 
 fn render(code: &[Ins], marks: bool) -> Vec<String> {
@@ -318,10 +439,15 @@ fn calls(code: &mut Vec<Ins>, hints: &Hints) -> bool {
     let mut shapes = vec![];
     for (c, s) in starts.iter().enumerate() {
         inside[*s..s + 31].iter_mut().for_each(|x| *x = true);
-        let a: Vec<u128> = (0..8).map(|j| code[s + 10 + j].a[1] - 19).collect();
+        let a: Vec<u128> = (0..8)
+            .map(|j| match code[s + 10 + j].a[1] {
+                from @ 19.. => from - 19,
+                from => from,
+            })
+            .collect();
         let d = code[s + 30].a[0];
         let used: Vec<usize> = (0..8).filter(|j| hints.args[c] & (1 << j) != 0).collect();
-        uses[*s] = used.iter().fold(0, |m, j| m | 1 << a[*j]);
+        uses[*s] = low(&used.iter().map(|j| a[*j]).collect::<Vec<_>>());
         defs[*s] = 1 << d;
         shapes.push((a, d, used));
     }
@@ -497,7 +623,8 @@ pub fn tidy(list: &[String], hints: &Hints) -> Option<(Vec<String>, Vec<String>)
     let mut any = calls(&mut code, hints);
     any |= frame(&mut code);
     for _ in 0..50 {
-        if !round(&mut code) {
+        let picked = wide() && select(&mut code);
+        if !round(&mut code) && !picked {
             break;
         }
         any = true;

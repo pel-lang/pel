@@ -1,15 +1,13 @@
-pub fn env_find(h: &[u8], key: u32) -> (r: u32)
+pub fn env_find(h: &[u64], key: u32) -> (r: u32)
     free r
 {
-    let n = rd(h, 3);
+    let n = get(h, 3);
     let mut k: u32 = 0;
     while k < n
-        invariant n < 4294967296
     {
-        let x = rd(h, ENB + 2 * (k as usize));
+        let x = get(h, ENB + 2 * (k as usize));
         if x == key {
-            let v = rd(h, ENB + 2 * (k as usize) + 1);
-            return v;
+            return get(h, ENB + 2 * (k as usize) + 1);
         }
         k = k + 1;
     }

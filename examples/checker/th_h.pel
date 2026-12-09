@@ -1,6 +1,5 @@
-pub fn th_h(o: &[u8], i: u32) -> (r: u32)
+pub fn th_h(o: &[u64], i: u32) -> (r: u32)
     free r
 {
-    let x = get(o, THB + 2 * (i as usize));
-    return x;
+    return get(o, THB + 2 * (i as usize));
 }

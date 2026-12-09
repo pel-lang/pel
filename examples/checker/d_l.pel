@@ -1,7 +1,7 @@
-pub fn d_l(o: &mut [u8], h: &mut [u8]) -> (r: u32)
+pub fn d_l(o: &mut [u64], h: &mut [u64]) -> (r: u32)
     free r, o, h
 {
-    let n = rd(o, 9);
+    let n = get(o, 9);
     if n != 2 {
         return 0;
     }
@@ -16,6 +16,5 @@ pub fn d_l(o: &mut [u8], h: &mut [u8]) -> (r: u32)
         return 0;
     }
     let t = lam_chk(h, ty, body);
-    let s = mi_add(o, t);
-    return s;
+    return mi_add(o, t);
 }

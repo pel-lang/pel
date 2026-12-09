@@ -670,6 +670,7 @@ pub fn parse(src: &str) -> Res<Vec<Item>> {
             items.push(p.item()?);
         }
     }
+    crate::hoist::run(&mut items);
     crate::flow::desugar(&mut items)?;
     let items = crate::alias::lower(items)?;
     crate::value::keep(&items, &p.structs);

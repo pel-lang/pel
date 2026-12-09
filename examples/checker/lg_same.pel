@@ -1,4 +1,4 @@
-pub fn lg_same(o: &[u8], name: u32, t: u32) -> (r: u32)
+pub fn lg_same(o: &[u64], name: u32, t: u32) -> (r: u32)
     free r
 {
     if t >= NONE {

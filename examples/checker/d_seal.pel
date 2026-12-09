@@ -1,7 +1,7 @@
-pub fn d_seal(o: &mut [u8]) -> (r: u32)
+pub fn d_seal(o: &mut [u64]) -> (r: u32)
     free r, o
 {
-    let n = rd(o, 9);
+    let n = get(o, 9);
     if n != 2 {
         return 0;
     }
@@ -14,7 +14,7 @@ pub fn d_seal(o: &mut [u8]) -> (r: u32)
     if ok == 0 {
         return 0;
     }
-    let prev = rd(o, SLB + 2 * (k as usize));
+    let prev = get(o, SLB + 2 * (k as usize));
     if prev != 0 {
         return 0;
     }
@@ -23,7 +23,7 @@ pub fn d_seal(o: &mut [u8]) -> (r: u32)
         return 0;
     }
     let c = th_c(o, i);
-    let vd1 = wr(o, SLB + 2 * (k as usize), hy + 1);
-    let vd2 = wr(o, SLB + 2 * (k as usize) + 1, c);
+    put(o, SLB + 2 * (k as usize), hy + 1);
+    put(o, SLB + 2 * (k as usize) + 1, c);
     return 1;
 }

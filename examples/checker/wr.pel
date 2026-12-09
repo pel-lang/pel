@@ -1,6 +1,0 @@
-pub fn wr(h: &mut [u8], i: usize, v: u32) -> (r: u32)
-    free r, h
-{
-    put(h, i, v);
-    return 0;
-}

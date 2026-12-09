@@ -422,6 +422,10 @@ fn loop_text(cs: &[Cut], close: &str, ends: &[usize]) -> String {
 }
 
 pub fn proof(out: &Path, name: &str, printed: &str) -> Res<String> {
+    if let (Ok(code), Ok(hs)) = (instrs(printed, name), heads(printed)) {
+        let marks: Vec<usize> = sepfacts::marks(out, name, printed).map(|m| m.iter().map(|x| x.1).collect()).unwrap_or_default();
+        note_places(name, &code, &hs, &marks);
+    }
     build(out, name, printed, None).map(|t| flowgen::budget(&sepfacts::leaf(out, name, printed, &t)))
 }
 
@@ -434,6 +438,7 @@ struct Fr {
     alts: String,
     cuts: String,
     carve: Vec<String>,
+    tac: Option<String>,
 }
 
 fn build(out: &Path, name: &str, printed: &str, fr: Option<Fr>) -> Res<String> {
@@ -463,6 +468,7 @@ fn build(out: &Path, name: &str, printed: &str, fr: Option<Fr>) -> Res<String> {
     let close = closer(n, &s);
     let rf = crate::reflectgen::on() && fr.is_none() && instrs(printed, n)?.len() >= crate::reflectgen::min();
     let (rdefs, ck, tac) = match rf {
+        _ if fr.as_ref().is_some_and(|f| f.tac.is_some()) => (String::new(), String::new(), fr.as_ref().and_then(|f| f.tac.clone()).unwrap_or_default()),
         true => (
             crate::reflectgen::defs(n, &instrs(printed, n)?, &cs.iter().map(|c| c.pc).collect::<Vec<_>>())?,
             format!("have ck \"cok f q pel_{n}_cd\" {{ apply pel_{n}_cok >> assumption }}\n  "),
@@ -477,6 +483,10 @@ fn build(out: &Path, name: &str, printed: &str, fr: Option<Fr>) -> Res<String> {
     let act = actual_of(&s, &s.params);
     let act_x = actual_of(&s, &xs);
     let rd = s.reqdefs.clone();
+    let rqf = match fr.as_ref().is_some_and(|f| f.tac.is_some()) && !rd.is_empty() {
+        true => format!("have rqf \"pel_{name}_requires {act}\" {{ assumption }}\n  unfold_at rqf [pel_{name}_requires_def]\n  "),
+        false => String::new(),
+    };
     let (fvars, fprem, state, fhave, alts) = match &fr {
         None => (String::new(), String::new(), format!("stars (pel_{name}_pieces r {params}) U V"), String::new(), close.clone()),
         Some(f) => (
@@ -504,7 +514,7 @@ fn build(out: &Path, name: &str, printed: &str, fr: Option<Fr>) -> Res<String> {
          unfold_at t [pel_{n}_code_def, installed_def, add_assoc]\n  \
          have sz \"q + pel_{n}_size < WORD\" {{ assumption }}\n  \
          unfold_at sz [pel_{n}_size_def]\n  \
-         {ck}have rq \"pel_{n}_requires {act}\" {{ assumption }}\n  \
+         {ck}{rqf}have rq \"pel_{n}_requires {act}\" {{ assumption }}\n  \
          unfold_at rq [pel_{n}_requires_def{rd}]\n  \
          have cq \"{post_p}\" {{ assumption }}\n  \
          {fhave}{wd}rewrite [pel_{n}_pieces_def]\n  \
@@ -582,6 +592,9 @@ fn build(out: &Path, name: &str, printed: &str, fr: Option<Fr>) -> Res<String> {
 fn closer(n: &str, s: &Shape) -> String {
     let _ = s;
     let sp = specs();
+    let fin = "assumption | arith | { ifs; arith } | { ifs >> { arith | simp } }";
+    let plain = format!("assumption | hfrw | {{ hfrw; assumption }} | arith | {{ hfrw; arith }} | {{ intro; absurd }} | {{ intro; clash }} | {{ intro; arith }} | {{ hfrw; simp [sq_at_put_if, sq_len_put]; {{ {fin} }} }} | {{ simp [sq_at_put_if, sq_len_put]; {{ {fin} }} }} | insts");
+    let folded = format!("{{ once {{ unfold [pel_{n}_ensures_def] }}; regs; conjs >> {{ {plain} | {{ intro; conjs >> {{ {plain} }} }} }} }}");
     format!(
         "{{ intro1; intro1; intro1; intro1; intro1; take \"hb\"; take \"rb\"; take \"st\"\n    \
          unfold_at st [emp_def, stars_iff, all_ok_def, pok_def, reads_def, readq_def, spread_def, sunders_def, sunder_def, mutable_def, pbase_def, plen_def, feet_d_def, feet_e_def, foot_d_def, foot_e_def]\n    \
@@ -589,11 +602,12 @@ fn closer(n: &str, s: &Shape) -> String {
          conjs\n    \
          {{ simp [UPDATE_def] }}\n    \
          {{ repeat {{ apply abi_low {{ arith }} }}; {{ apply abi_same | assumption }} }}\n    \
-         {{ apply_some cq >> {{ assumption | {{ apply rb }} | {{ intro; simp [] }} | {} | {{ intro; auto }} }} }} }} | \
+         {{ apply_some cq >> {{ assumption | {{ apply rb }} | {{ intro; simp [] }} | {} | {FOLDED} | {{ intro; auto }} }} }} }} | \
          {{ repeat {{ apply abi_low {{ arith }} }}; {{ apply abi_same | assumption }} }} | arith | {{ diffs; arith }} | {} | {{ simp [UPDATE_def, sq_put_def]; {{ assumption | arith | {{ diffs; arith }} | auto }} }} | {} | {{ have ab0 \"1 <= 0\" {{ arith }}; have ab1 \"~(1 <= 0)\" {{ arith }}; absurd }}",
         crate::sepclose::ens(n, &sp, "UPDATE_def"),
         crate::sepclose::cond(n, &sp, "UPDATE_def"),
-        crate::sepclose::post(n, &sp)
+        crate::sepclose::post(n, &sp),
+        FOLDED = folded
     )
 }
 
@@ -716,7 +730,7 @@ fn subst_r(text: &str, f: &dyn Fn(usize) -> Option<String>) -> String {
     out
 }
 
-const DEST: [&str; 19] = ["Movz", "Mov", "Add", "Sub", "Mul", "Udiv", "Andx", "Orr", "Eor", "Lsr8", "Addi", "Subi", "Spadd", "Adr", "CsetEq", "CsetLo", "Ldrb", "Ldrq", "Ldrx"];
+const DEST: [&str; 23] = ["Movz", "Mov", "Add", "Sub", "Mul", "Udiv", "Andx", "Orr", "Eor", "Lsr8", "Addi", "Subi", "Spadd", "Adr", "CsetEq", "CsetLo", "Ldrb", "Ldrq", "Ldrx", "Lsli", "Lsri", "Low", "Addw"];
 
 struct Ctx<'a> {
     n: &'a str,
@@ -911,6 +925,67 @@ fn join_cut(cx: &Ctx, pc: usize, ins: &[(Vec<Val>, Vec<Pt>)], saved: &str) -> Re
         vars.iter().map(|v| format!(" {v}")).collect::<String>(),
         prem.join(" ==> ")
     ))
+}
+
+fn join_doms(code: &[(String, Vec<u64>)], heads: &[usize]) -> Vec<(usize, usize)> {
+    if std::env::var("PEL_JOIN").is_ok_and(|v| v == "0") {
+        return vec![];
+    }
+    let n = code.len();
+    let mut preds: Vec<Vec<usize>> = vec![vec![]; n + 1];
+    for (i, (op, a)) in code.iter().enumerate() {
+        let k = a.last().copied().unwrap_or(0) as usize;
+        let mut to = vec![];
+        match op.as_str() {
+            "Ret" => {}
+            "Branch" if k < 1 << 40 => to.push(i + k / 4),
+            "Branch" => {}
+            "Bne" | "Beq" | "Blo" | "Bhs" | "Bhi" | "Bls" | "Cbz" | "Cbnz" => {
+                to.push(i + 1);
+                if k < 1 << 40 {
+                    to.push(i + k / 4);
+                }
+            }
+            _ => to.push(i + 1),
+        }
+        for t in to.into_iter().filter(|t| *t <= n) {
+            preds[t].push(i);
+        }
+    }
+    let mut idom: Vec<Option<usize>> = vec![None; n + 1];
+    let mut depth: Vec<usize> = vec![0; n + 1];
+    let mut out = vec![];
+    for i in 1..=n {
+        let mut ps = preds[i].iter().copied().filter(|p| *p == 0 || idom[*p].is_some());
+        let Some(mut d) = ps.next() else { continue };
+        for mut p in ps {
+            while d != p {
+                match depth[d] >= depth[p] {
+                    true => d = idom[d].unwrap_or(0),
+                    false => p = idom[p].unwrap_or(0),
+                }
+            }
+        }
+        idom[i] = Some(d);
+        depth[i] = depth[d] + 1;
+        let mut at = i;
+        let mut plain = true;
+        while let Some((op, a)) = code.get(at) {
+            match op.as_str() {
+                "Ret" => break,
+                "Branch" if (a.last().copied().unwrap_or(0) as usize) < 1 << 40 => at += a.last().copied().unwrap_or(4) as usize / 4,
+                "Branch" | "Blr" | "Bne" | "Beq" | "Blo" | "Bhs" | "Bhi" | "Bls" | "Cbz" | "Cbnz" => {
+                    plain = false;
+                    break;
+                }
+                _ => at += 1,
+            }
+        }
+        if preds[i].len() >= 2 && i < n && !plain && !heads.contains(&(4 * i)) {
+            out.push((4 * i, 4 * d));
+        }
+    }
+    out
 }
 
 fn join_points(code: &[(String, Vec<u64>)]) -> Vec<usize> {
@@ -1250,11 +1325,99 @@ fn ccloser_walks(n: &str, abi: &[String]) -> String {
 }
 
 static RETRY: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(vec![]);
+static DRIVEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
 
 pub fn retry(name: &str) -> Option<String> {
     let mut r = RETRY.lock().ok()?;
     let k = r.iter().position(|(n, _)| n == name)?;
     Some(r.remove(k).1)
+}
+
+pub fn driven(name: &str) -> bool {
+    DRIVEN.lock().map(|mut d| d.iter().position(|n| n == name).map(|k| d.remove(k)).is_some()).unwrap_or(false)
+}
+
+type Places = Vec<(usize, char, u32)>;
+static PLACES: std::sync::Mutex<Vec<(String, Places)>> = std::sync::Mutex::new(vec![]);
+
+fn note_places(name: &str, code: &[(String, Vec<u64>)], heads: &[usize], marks: &[usize]) {
+    let lines = crate::lower::seen_lines();
+    let of = |k: char| -> Vec<u32> { lines.iter().filter(|l| l.0 == k).map(|l| l.1).collect() };
+    let mut out: Places = vec![];
+    let calls: Vec<usize> = code.iter().enumerate().filter(|(_, (o, _))| o == "Blr").map(|(i, _)| 4 * i).collect();
+    for (kind, pcs) in [('c', &calls[..]), ('l', heads), ('a', marks)] {
+        let ls = of(kind);
+        if ls.len() == pcs.len() {
+            out.extend(pcs.iter().zip(ls).map(|(p, l)| (*p, kind, l)));
+        }
+    }
+    let rets = of('r');
+    let sites = return_sites(code);
+    match sites.len() == rets.len() {
+        true => out.extend(sites.iter().zip(&rets).map(|(p, l)| (*p, 'r', *l))),
+        false => out.extend(rets.iter().map(|l| (usize::MAX, 'r', *l))),
+    }
+    out.sort();
+    if let Ok(mut p) = PLACES.lock() {
+        p.retain(|x| x.0 != name);
+        p.push((name.to_string(), out));
+    }
+}
+
+fn return_sites(code: &[(String, Vec<u64>)]) -> Vec<usize> {
+    let mut e = code.len();
+    while e > 0 && ["Ret", "Addsp", "Ldrx"].contains(&code[e - 1].0.as_str()) {
+        e -= 1;
+    }
+    if e == 0 || e == code.len() || code[e - 1].0 != "Mov" || code[e - 1].1.first() != Some(&0) {
+        return vec![];
+    }
+    let end = e - 1;
+    let mut out = vec![];
+    for (i, (op, a)) in code.iter().enumerate().take(end) {
+        if op == "Branch" && a.first().is_some_and(|off| *off < 1 << 63 && i + (*off / 4) as usize == end) {
+            out.push(4 * i);
+        }
+    }
+    if end > 0 && code[end - 1].0 != "Branch" {
+        out.push(4 * (end - 1));
+    }
+    out
+}
+
+pub fn line_at(name: &str, pc: usize) -> Option<(u32, bool)> {
+    let p = PLACES.lock().ok()?;
+    let places = &p.iter().find(|x| x.0 == name)?.1;
+    if let Some(x) = places.iter().find(|x| x.0 == pc) {
+        return Some((x.2, true));
+    }
+    places.iter().filter(|x| x.0 < pc).last().map(|x| (x.2, false))
+}
+
+pub fn return_pcs(name: &str) -> Vec<usize> {
+    let Ok(p) = PLACES.lock() else { return vec![] };
+    match p.iter().find(|x| x.0 == name) {
+        Some(x) => x.1.iter().filter(|x| x.1 == 'r' && x.0 != usize::MAX).map(|x| x.0).collect(),
+        None => vec![],
+    }
+}
+
+pub fn refused_why(name: &str) -> Option<String> {
+    let r = REFUSED.lock().ok()?;
+    r.iter().find_map(|x| x.strip_prefix(&format!("{name}: ")).map(String::from))
+}
+
+pub fn return_line(name: &str) -> Option<u32> {
+    let p = PLACES.lock().ok()?;
+    let rs: Vec<u32> = p.iter().find(|x| x.0 == name)?.1.iter().filter(|x| x.1 == 'r').map(|x| x.2).collect();
+    match rs.as_slice() {
+        [one] => Some(*one),
+        _ => None,
+    }
+}
+
+pub fn drive_on() -> bool {
+    std::env::var("PEL_DRIVE").as_deref() != Ok("0")
 }
 
 pub fn retry_tail(name: &str, tail: &str) {
@@ -1276,6 +1439,33 @@ pub fn retry_map(name: &str, f: &dyn Fn(&str) -> String) {
 }
 
 pub fn caller(out: &Path, name: &str, printed: &str, old: &str) -> Res<String> {
+    if drive_on() {
+        match caller_drive(out, name, printed, old) {
+            Ok(text) => {
+                if let Ok(mut r) = RETRY.lock() {
+                    if let Some((a, rest)) = text.split_once(" \"join=") {
+                        if let Some((j, b)) = rest.split_once('"').filter(|(j, _)| !j.is_empty()) {
+                            let _ = j;
+                            r.push((name.to_string(), format!("{a} \"join=\"{b}")));
+                        }
+                    }
+                    if let Ok(t) = caller_with(out, name, printed, old, true) {
+                        let joined = t.contains("have cutj");
+                        r.push((name.to_string(), t));
+                        if let (true, Ok(plain)) = (joined, caller_with(out, name, printed, old, false)) {
+                            r.push((name.to_string(), plain));
+                        }
+                    }
+                }
+                if let Ok(mut d) = DRIVEN.lock() {
+                    d.push(name.to_string());
+                }
+                return Ok(text);
+            }
+            Err(e) if std::env::var("PEL_DRIVE").as_deref() == Ok("only") => return Err(e),
+            Err(_) => {}
+        }
+    }
     let text = match caller_with(out, name, printed, old, true) {
         Ok(t) => t,
         Err(e) => return caller_with(out, name, printed, old, false).map_err(|_| e),
@@ -1426,10 +1616,170 @@ fn caller_with(out: &Path, name: &str, printed: &str, old: &str, join: bool) -> 
     cuts.reverse();
     let cuts = cuts.concat();
     let uses = cx.uses.borrow().clone();
-    let fr = Fr { words, bytes, head, m: m.clone(), z: z.clone(), alts, cuts, carve };
+    let fr = Fr { words, bytes, head, m: m.clone(), z: z.clone(), alts, cuts, carve, tac: None };
     let body = match sepev::on() {
         true => sepev::build(out, name, fr)?,
         false => build(out, name, printed, Some(fr))?,
     };
     Ok(flowgen::budget(&sepfacts::wire(out, name, printed, &format!("{uses}{body}"), &s, Some(&cx))))
+}
+
+fn caller_drive(out: &Path, name: &str, printed: &str, old: &str) -> Res<String> {
+    let code = instrs(printed, name)?;
+    let Some(("Subsp", [bytes])) = code.first().map(|(o, a)| (o.as_str(), a.as_slice())) else { return Err("sep: no frame".into()) };
+    let bytes = *bytes as usize;
+    if bytes % 16 != 0 {
+        return Err("sep: frame size".into());
+    }
+    let words = bytes / 8;
+    let mut k = 1;
+    let mut kept = vec![];
+    while let Some(("Strx", [t, _])) = code.get(k).map(|(o, a)| (o.as_str(), a.as_slice())) {
+        kept.push(format!("y = {t}"));
+        k += 1;
+    }
+    if code.iter().skip(k).any(|(o, _)| o == "Subsp") {
+        return Err("sep: a second frame".into());
+    }
+    if sepev::on() {
+        return Err("drive: events".into());
+    }
+    let ht = format!("theorem pel_{name}_contract: ");
+    let at = old.find(&ht).ok_or("sep: no contract")?;
+    let head = old[at..].split("\nproof").next().unwrap_or_default().to_string();
+    let key = format!("meets f (q + pel_{name}_size) n ");
+    let mz = head.split_once(&key).ok_or("sep: no callee contract")?.1;
+    let mz = mz.split(" ==> meets f q ").next().unwrap_or_default();
+    let mut toks = vec![];
+    let (mut depth, mut cur) = (0, String::new());
+    for ch in mz.chars() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        if ch == ' ' && depth == 0 {
+            if !cur.is_empty() {
+                toks.push(std::mem::take(&mut cur));
+            }
+        } else {
+            cur.push(ch);
+        }
+    }
+    if !cur.is_empty() {
+        toks.push(cur);
+    }
+    let [m, z] = toks.as_slice() else { return Err("sep: callee contract".into()) };
+    let callees: Vec<String> = z.split("pel_").skip(1).filter_map(|t| t.strip_suffix("_spec").or_else(|| t.split("_spec").next())).map(|t| t.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '_').to_string()).collect();
+    let s = shape(out, name)?;
+    let mut list: Vec<Pt> = std::iter::once(Pt { kind: "Wmu".into(), base: "b + n".into(), len: words.to_string(), seq: "fr".into(), regs: None })
+        .chain(s.pieces.iter().map(|p| Pt {
+            kind: match (p.wide, p.mutable) {
+                (true, true) => "Wmu",
+                (true, false) => "Wro",
+                (false, true) => "Mu",
+                (false, false) => "Ro",
+            }
+            .into(),
+            base: format!("r {}", p.base),
+            len: format!("r {}", p.len),
+            seq: p.seq.clone(),
+            regs: Some((p.base, p.len)),
+        }))
+        .collect();
+    let uses = |regs: &[Val]| -> Vec<(Val, Val, bool)> {
+        let idx = match (callees.len(), &regs[7]) {
+            (1, _) => 0,
+            (_, Val::Num(k)) => *k as usize,
+            _ => return vec![],
+        };
+        match callees.get(idx).map(|c| shape(out, c)) {
+            Some(Ok(cs)) => cs.pieces.iter().map(|p| (regs[p.base].clone(), regs[p.len].clone(), p.wide)).collect(),
+            _ => vec![],
+        }
+    };
+    let locs = crate::sepsub::locals(&code, bytes, 8 * (k - 1), &uses)?;
+    let mut carve = crate::sepsub::bounds(&list);
+    crate::sepsub::carve(&mut list, &locs, bytes, &mut carve);
+    let fl = flowgen::flow(out, name, printed, &code)?;
+    let lam = "\\(s:num -> num) (l:num -> num) (a:num -> num -> num).";
+    let mut cuts = String::new();
+    for (h, (inv, mes)) in fl.heads.iter().zip(&fl.loops) {
+        let tr = |t: &str| s.scalars.iter().fold(t.to_string(), |t, (n, a)| rename(&t, n, &format!("({a})")));
+        let (i, m) = (tr(inv), tr(mes));
+        cuts += &format!("have li{h} \"({lam} {i}) = ({lam} {i})\" {{ simp [] }}\n  have lm{h} \"({lam} {m}) = ({lam} {m})\" {{ simp [] }}\n  ");
+    }
+    let jd = join_doms(&code, &fl.heads);
+    let saved = match fl.heads.is_empty() && jd.is_empty() || kept.is_empty() {
+        true => String::new(),
+        false => format!("\\y. {} \\/ y = 31", kept.join(" \\/ ")),
+    };
+    if !saved.is_empty() {
+        cuts += &format!("have sv \"({saved}) = ({saved})\" {{ simp [] }}\n  ");
+    }
+    let all_marks = sepfacts::marks(out, name, printed)?;
+    let ends = sepfacts::arm_ends(printed, name, all_marks.len());
+    for (j, (p, pc)) in all_marks.iter().enumerate() {
+        let t = s.scalars.iter().fold(p.split_whitespace().collect::<Vec<_>>().join(" "), |t, (n, a)| rename(&t, n, &format!("({a})")));
+        let e = if ends.get(j).copied().unwrap_or(false) { "e" } else { "" };
+        cuts += &format!("have dm{pc}_{j}{e} \"({lam} {t}) = ({lam} {t})\" {{ simp [] }}\n  ");
+    }
+    let mark_pcs: Vec<usize> = sepfacts::marks(out, name, printed)?.iter().map(|m| m.1).collect();
+    note_places(name, &code, &fl.heads, &mark_pcs);
+    let lems = crate::lower::lemmas_marked(name).join(",");
+    let arrs: Vec<String> = crate::sepsub::arrays().iter().map(|a| format!("{}:{}:{}", a.0, a.1, a.2)).collect();
+    let mut uses_text = String::new();
+    let mut seen: Vec<&String> = vec![];
+    for c in &callees {
+        if seen.contains(&c) {
+            continue;
+        }
+        seen.push(c);
+        let cs = shape(out, c)?;
+        if cs.outs.len() != cs.pieces.iter().filter(|p| p.mutable).count() {
+            return Err(format!("sep: the outputs of {c} are not its mutable pieces"));
+        }
+        let order: Vec<usize> = (0..cs.pieces.len()).filter(|j| cs.pieces[*j].mutable).chain((0..cs.pieces.len()).filter(|j| !cs.pieces[*j].mutable)).collect();
+        let ro: Vec<usize> = (0..cs.pieces.len()).filter(|j| !cs.pieces[*j].mutable).collect();
+        let masks = if ro.len() <= 3 { 1usize << ro.len() } else { 1 };
+        for mask in 0..masks {
+            let mine: Vec<Pt> = cs
+                .pieces
+                .iter()
+                .enumerate()
+                .map(|(j, p)| {
+                    let own = ro.iter().position(|x| *x == j).is_some_and(|b| mask >> b & 1 == 1);
+                    Pt {
+                        kind: match (p.wide, p.mutable || own) {
+                            (true, true) => "Wmu",
+                            (true, false) => "Wro",
+                            (false, true) => "Mu",
+                            (false, false) => "Ro",
+                        }
+                        .into(),
+                        base: format!("b{j}"),
+                        len: format!("n{j}"),
+                        seq: format!("q{j}"),
+                        regs: None,
+                    }
+                })
+                .collect();
+            let tag: String = (0..ro.len()).map(|b| if mask >> b & 1 == 1 { 'm' } else { 'r' }).collect();
+            let lemma = match mask {
+                0 => format!("pel_{name}_use_{c}"),
+                _ => format!("pel_{name}_use_{c}_{tag}"),
+            };
+            uses_text += &use_lemma(out, &lemma, c, &cs, &mine, &order)?;
+        }
+    }
+    let ncalls = code.iter().filter(|(o, _)| o == "Blr").count();
+    let sp = specs();
+    let list_sp: String = sp.split(',').map(|d| d.trim()).filter(|d| !d.is_empty()).map(|d| format!(", {d}")).collect();
+    let each = "conjs >> { assumption | hfrw | arith | { hfrw; arith } }";
+    let ens = format!("rewrite [pel_{name}_ensures_def]; conjs >> {{ assumption | hfrw | arith | {{ hfrw; arith }} | {{ {each} }} }}");
+    let close = ccloser(name, ncalls, &saved).replace("conjs >> { assumption | arith | ", "conjs >> { assumption | hfrw | { hfrw; arith } | arith | ").replace("apply_some cq >> { ", &format!("apply_some cq >> {{ {{ {ens} }} | "));
+    let alts = format!("{close} | arith | {{ diffs; arith }} | {{ simp [UPDATE_def, kregs_def, clob_def, sq_at_put_if, sq_len_put]; {{ assumption | arith | {{ diffs; arith }} }} }}");
+    let fr = Fr { words, bytes, head, m: m.clone(), z: z.clone(), alts, cuts, carve, tac: Some(format!("drive [pel_{name}{list_sp}] \"arr={}\" \"lem={lems}\" \"ret={}\" \"join={}\"", arrs.join(","), return_pcs(name).iter().map(|p| p.to_string()).collect::<Vec<_>>().join(","), jd.iter().map(|(j, b)| format!("{j}@{b}")).collect::<Vec<_>>().join(","))) };
+    let body = build(out, name, printed, Some(fr))?;
+    Ok(flowgen::budget(&sepfacts::unwrapped(&format!("{uses_text}{body}"))))
 }

@@ -1,4 +1,4 @@
-pub fn mk_lam(h: &mut [u8], ty: u32, body: u32) -> (r: u32)
+pub fn mk_lam(h: &mut [u64], ty: u32, body: u32) -> (r: u32)
     free r, h
 {
     if ty == NONE {
@@ -16,9 +16,7 @@ pub fn mk_lam(h: &mut [u8], ty: u32, body: u32) -> (r: u32)
         return NONE;
     }
     if lb > 0 {
-        let t = tm_put(h, 5 + 8 * fb + 16 * (lb - 1), 0, body, ty);
-        return t;
+        return tm_put(h, 5 + 8 * fb + 16 * (lb - 1), 0, body, ty);
     }
-    let u = tm_put(h, 5 + 8 * fb, 0, body, ty);
-    return u;
+    return tm_put(h, 5 + 8 * fb, 0, body, ty);
 }

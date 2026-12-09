@@ -13,6 +13,7 @@ pub mod exe;
 pub mod flat;
 pub mod freedom;
 mod flow;
+mod hoist;
 mod ir;
 pub mod label;
 pub mod lower;

@@ -8,6 +8,8 @@ mod cpu {
     const RET: u32 = 0xD65F03C0;
     const Z: u64 = 1 << 30;
     const C: u64 = 1 << 29;
+    const N: u64 = 1 << 31;
+    const V: u64 = 1 << 28;
     const KINDS: u64 = 21;
     const VECTOR_KINDS: u64 = 8;
     const PAGE: usize = 1 << 14;
@@ -163,7 +165,7 @@ mod cpu {
         code.write(middle + 1, &pads[..SIZE / 4 - middle - 1]);
         let base = code.0 as u64 + middle as u64 * 4;
         let mut r = Rng(0x9E3779B97F4A7C15);
-        let mut out = "primrec after:\n  (!r z c p h (Q:(num -> num) -> bool -> bool -> num -> (num -> num) -> bool).\n    after (Mach r z c p h) Q <=> Q r z c p h);\n\n".to_string();
+        let mut out = "primrec after:\n  (!r z c p h nf vf (Q:(num -> num) -> bool -> bool -> num -> (num -> num) -> bool -> bool -> bool).\n    after (Mach r z c p h nf vf) Q <=> Q r z c p h nf vf);\n\n".to_string();
         let bit = |b: bool| if b { "T" } else { "F" };
         for i in 0..KINDS * each {
             let kind = i % KINDS;
@@ -204,11 +206,15 @@ mod cpu {
                 .chain((0..8).map(|k| format!("g {} = {}", start + k as u64, data[k])))
                 .collect();
             out += &format!(
-                "theorem cpu_{i}: after (go (decode {word}) (\\q. T) (\\q. T)\n  {regs}\n  {} {} {base}\n  {heap})\n  (\\m z c p g. (z <=> {}) /\\ (c <=> {}) /\\ p = {} /\\\n  {})\nproof simp [decode_def, reg_def, sext_def, UPDATE_def, WADD_def, WSUB_def, WMUL_def, WDIV_def, WORD_def, BAND_def, BOR_def, BXOR_def, bitw_num, and_bit_def, or_bit_def, xor_bit_def] qed\n\n",
+                "theorem cpu_{i}: after (go (decode {word}) (\\q. T) (\\q. T)\n  {regs}\n  {} {} {base}\n  {heap} {} {})\n  (\\m z c p g nf vf. (z <=> {}) /\\ (c <=> {}) /\\ (nf <=> {}) /\\ (vf <=> {}) /\\ p = {} /\\\n  {})\nproof simp [decode_def, reg_def, sext_def, UPDATE_def, WADD_def, WSUB_def, WMUL_def, WDIV_def, WORD_def, BAND_def, BOR_def, BXOR_def, bitw_num, and_bit_def, or_bit_def, xor_bit_def, aneg_def, asum_def, aov_def, anot_def, alim_def] qed\n\n",
                 bit(before.flags & Z != 0),
                 bit(before.flags & C != 0),
+                bit(before.flags & N != 0),
+                bit(before.flags & V != 0),
                 bit(s.flags & Z != 0),
                 bit(s.flags & C != 0),
+                bit(s.flags & N != 0),
+                bit(s.flags & V != 0),
                 s.pc,
                 after.join(" /\\ "),
             );
@@ -288,7 +294,7 @@ mod cpu {
             return Err(format!("{word:#x} changed another register"));
         }
         Ok(format!(
-            "theorem cpu_v{i}: after (go (decode {word}) (\\q. T) (\\q. T)\n  {regs} F F {base} {heap})\n  (\\m z c p g. p = {} /\\ {})\nproof simp [decode_def, reg_def, sext_def, setv_def, lanes_def, splice_def, slice_def, MINV_def, MIN_def, UPDATE_def, WADD_def, WORD_def] qed\n\n",
+            "theorem cpu_v{i}: after (go (decode {word}) (\\q. T) (\\q. T)\n  {regs} F F {base} {heap} F F)\n  (\\m z c p g nf vf. p = {} /\\ {})\nproof simp [decode_def, reg_def, sext_def, setv_def, lanes_def, splice_def, slice_def, MINV_def, MIN_def, UPDATE_def, WADD_def, WORD_def] qed\n\n",
             s.pc,
             goals.join(" /\\ "),
         ))
@@ -372,7 +378,7 @@ mod cpu {
             .collect();
         let lemmas: String = (1..9).map(|k| format!("store_{k}, load_{k}, ")).collect();
         Ok(format!(
-            "theorem cpu_s{i}: after (go (decode {word}) (\\q. T) (\\q. T)\n  {regs} F F {base}\n  {heap})\n  (\\m z c p g. p = {} /\\ {})\nproof simp [decode_def, reg_def, sext_def, {lemmas}store_def, load_def, UPDATE_def, WADD_def, WSUB_def, WORD_def] qed\n\n",
+            "theorem cpu_s{i}: after (go (decode {word}) (\\q. T) (\\q. T)\n  {regs} F F {base}\n  {heap} F F)\n  (\\m z c p g nf vf. p = {} /\\ {})\nproof simp [decode_def, reg_def, sext_def, {lemmas}store_def, load_def, UPDATE_def, WADD_def, WSUB_def, WORD_def] qed\n\n",
             data[10],
             goals.join(" /\\ "),
         ))

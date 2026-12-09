@@ -1,16 +1,16 @@
-pub fn init_o(o: &mut [u8]) -> (r: u32)
+pub fn init_o(o: &mut [u64]) -> (r: u32)
     free r, o
 {
-    let vd1 = zero(o, 0, 32);
-    let vd2 = zero(o, SLB, SLB + 2 * MAXSL);
-    let vd3 = wr(o, 5, HPB + 1);
-    let vd4 = wr(o, HPB, 0);
-    let vd5 = wr(o, 7, 1);
-    let vd6 = wr(o, 12, 1);
-    let vd7 = wr(o, 13, 10);
-    let vd8 = init_names(o);
-    let vd9 = nf_put(o, 0, 4, 1);
-    let vd10 = nf_put(o, 4, 4, 1);
-    let vd11 = nf_put(o, 1, 4, 3);
+    zero(o, 0, 32);
+    zero(o, SLB, SLB + 2 * MAXSL);
+    put(o, 5, HPB + 1);
+    put(o, HPB, 0);
+    put(o, 7, 1);
+    put(o, 12, 1);
+    put(o, 13, 10);
+    init_names(o);
+    nf_put(o, 0, 4, 1);
+    nf_put(o, 4, 4, 1);
+    nf_put(o, 1, 4, 3);
     return 0;
 }

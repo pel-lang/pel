@@ -1,12 +1,11 @@
-pub fn dt_first(h: &mut [u8]) -> (r: u32)
+pub fn dt_first(h: &mut [u64]) -> (r: u32)
     free r, h
 {
-    let cab = rd(h, 11);
-    let crp = rd(h, 12);
-    let new = rd(h, 10);
+    let cab = get(h, 11);
+    let crp = get(h, 12);
+    let new = get(h, 10);
     let a = mk_var(h, 24, new);
     let ra = mk_app(h, crp, a);
     let ara = mk_app(h, cab, ra);
-    let e = mk_eq(h, ara, a);
-    return e;
+    return mk_eq(h, ara, a);
 }

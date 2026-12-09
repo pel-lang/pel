@@ -105,6 +105,14 @@ pub fn match_term(
     }
 }
 
+thread_local! {
+    static FUEL: Cell<u32> = const { Cell::new(16_000_000) };
+}
+
+pub fn fuel(n: u32) -> u32 {
+    FUEL.with(|f| f.replace(n))
+}
+
 pub struct Rule {
     vars: Vec<Term>,
     conds: usize,
@@ -279,7 +287,7 @@ impl Simp {
     pub fn over(thms: &[Thm], rest: &[Rc<Rule>]) -> Res<Simp> {
         let mut all = Simp::rules(thms)?;
         all.extend(rest.iter().cloned());
-        Ok(Simp { base: Rc::new(RuleSet::new(all)), rules: vec![], cong: None, depth: 3, fuel: Rc::new(Cell::new(16_000_000)), memo: Default::default() })
+        Ok(Simp { base: Rc::new(RuleSet::new(all)), rules: vec![], cong: None, depth: 3, fuel: Rc::new(Cell::new(FUEL.with(|f| f.get()))), memo: Default::default() })
     }
 
     pub fn with_cong(mut self, cong: Thm) -> Simp {

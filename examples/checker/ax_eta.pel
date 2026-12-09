@@ -1,4 +1,4 @@
-pub fn ax_eta(h: &mut [u8]) -> (r: u32)
+pub fn ax_eta(h: &mut [u64]) -> (r: u32)
     free r, h
 {
     let a = ty_var(h, 5);
@@ -8,6 +8,5 @@ pub fn ax_eta(h: &mut [u8]) -> (r: u32)
     let x = mk_var(h, 22, a);
     let fx = mk_app(h, f, x);
     let l = t_abs(h, x, fx);
-    let e = mk_eq(h, l, f);
-    return e;
+    return mk_eq(h, l, f);
 }

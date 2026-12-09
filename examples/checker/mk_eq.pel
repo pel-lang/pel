@@ -1,4 +1,4 @@
-pub fn mk_eq(h: &mut [u8], a: u32, b: u32) -> (r: u32)
+pub fn mk_eq(h: &mut [u64], a: u32, b: u32) -> (r: u32)
     free r, h
 {
     if a == NONE {
@@ -13,6 +13,5 @@ pub fn mk_eq(h: &mut [u8], a: u32, b: u32) -> (r: u32)
     let t2 = ty_fun(h, ty, t1);
     let c = mk_const(h, 2, t2);
     let l = mk_app(h, c, a);
-    let e = mk_app(h, l, b);
-    return e;
+    return mk_app(h, l, b);
 }

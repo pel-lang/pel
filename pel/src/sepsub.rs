@@ -181,6 +181,10 @@ pub(crate) fn fold(op: &str, a: &[u64], regs: &[Val]) -> Val {
         "Addi" => num(1).map(|x| (x + a[2] as u128) % W),
         "Subi" => num(1).map(|x| (x + W - a[2] as u128 % W) % W),
         "Lsr8" => num(1).map(|x| x / 256),
+        "Lsri" => num(1).map(|x| x >> a[2]),
+        "Lsli" => num(1).map(|x| (x << a[2]) % W),
+        "Low" => num(1).map(|x| x % (1u128 << a[2])),
+        "Addw" => num(1).zip(num(2)).map(|(x, y)| (x + y) % (1 << 32)),
         _ => None,
     };
     if let Some(x) = v {
@@ -200,6 +204,7 @@ pub(crate) fn fold(op: &str, a: &[u64], regs: &[Val]) -> Val {
             },
             _ => None,
         },
+        "Lsli" => lin(1).map(|x| x.scale(1 << a[2])),
         "Spadd" => regs.get(31).and_then(lin_of).map(|x| x.add(&Lin::num(a[1] as i128), 1)),
         _ => None,
     };
@@ -420,6 +425,15 @@ fn lens(list: &[Pt], k: usize, pre: &mut Vec<String>) {
 pub(crate) fn bounds(list: &[Pt]) -> Vec<String> {
     let mut out = vec![];
     for (k, p) in list.iter().enumerate() {
+        if p.regs.is_some() && p.kind.starts_with('W') {
+            out.push(format!(
+                "{{ apply cs_wbound \"{}\" \"{}\" \"{}\" \"{}\" >> {{ {{ left; simp [pnth_def] }} | {{ right; simp [pnth_def] }} | {{ intro; %I% }} }} }}",
+                k + 1,
+                p.base,
+                p.len,
+                p.seq
+            ));
+        }
         if p.regs.is_some() && (p.kind == "Mu" || p.kind == "Ro") {
             for lem in ["cs_bound", "cs_bytes"] {
                 out.push(format!(
@@ -526,7 +540,7 @@ pub(crate) fn locals(code: &[(String, Vec<u64>)], bytes: usize, kept: usize, use
             }
             _ => {}
         }
-        if ["Movz", "Mov", "Add", "Sub", "Mul", "Addi", "Subi", "Spadd"].contains(&op.as_str()) {
+        if ["Movz", "Mov", "Add", "Sub", "Mul", "Addi", "Subi", "Spadd", "Lsli"].contains(&op.as_str()) {
             let d = a[0] as usize;
             let v = match op.as_str() {
                 "Movz" => Val::Num(a[1]),
@@ -534,7 +548,7 @@ pub(crate) fn locals(code: &[(String, Vec<u64>)], bytes: usize, kept: usize, use
                 _ => fold(op, a, &regs),
             };
             regs[d] = v;
-        } else if ["Udiv", "Andx", "Orr", "Eor", "Lsr8", "Adr", "CsetEq", "CsetLo", "Ldrb", "Ldrq", "Ldrx"].contains(&op.as_str()) {
+        } else if ["Udiv", "Andx", "Orr", "Eor", "Lsr8", "Adr", "CsetEq", "CsetLo", "Ldrb", "Ldrq", "Ldrx", "Lsri", "Low", "Addw"].contains(&op.as_str()) {
             regs[a[0] as usize] = Val::Unk;
         }
     }
@@ -688,6 +702,10 @@ pub(crate) fn name_args(regs: &mut [Val], ks: &[usize], site: usize) -> Vec<Stri
 
 thread_local! {
     static ARRAYS: std::cell::RefCell<Vec<(usize, usize, usize)>> = const { std::cell::RefCell::new(vec![]) };
+}
+
+pub(crate) fn arrays() -> Vec<(usize, usize, usize)> {
+    ARRAYS.with(|a| a.borrow().clone())
 }
 
 pub(crate) fn set_arrays(v: Vec<(usize, usize, usize)>) {

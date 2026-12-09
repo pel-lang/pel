@@ -1,4 +1,4 @@
-pub fn ty_col(h: &mut [u8], t: u32, fuel: u32) -> (r: u32)
+pub fn ty_col(h: &mut [u64], t: u32, fuel: u32) -> (r: u32)
     requires fuel <= FUEL
     free r, h
     decreases fuel
@@ -11,8 +11,7 @@ pub fn ty_col(h: &mut [u8], t: u32, fuel: u32) -> (r: u32)
         let name = ty_name(h, t);
         let x = env_find(h, name);
         if x == NONE {
-            let s = env_add(h, name, 0);
-            return s;
+            return env_add(h, name, 0);
         }
         return 1;
     }
@@ -28,6 +27,5 @@ pub fn ty_col(h: &mut [u8], t: u32, fuel: u32) -> (r: u32)
         return 1;
     }
     let tb = ty_b(h, t);
-    let b = ty_col(h, tb, fuel - 1);
-    return b;
+    return ty_col(h, tb, fuel - 1);
 }

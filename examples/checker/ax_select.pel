@@ -1,4 +1,4 @@
-pub fn ax_select(h: &mut [u8]) -> (r: u32)
+pub fn ax_select(h: &mut [u64]) -> (r: u32)
     free r, h
 {
     let a = ty_var(h, 5);
@@ -11,6 +11,5 @@ pub fn ax_select(h: &mut [u8]) -> (r: u32)
     let px = mk_app(h, p, x);
     let sp = mk_app(h, sel, p);
     let psp = mk_app(h, p, sp);
-    let e = lg_op2(h, 9, px, psp);
-    return e;
+    return lg_op2(h, 9, px, psp);
 }

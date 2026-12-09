@@ -8,7 +8,7 @@ thread_local! {
 }
 
 pub(super) fn is(node: &Node) -> bool {
-    node.module.starts_with('^')
+    node.module.starts_with(['^', '>'])
 }
 
 fn plain(node: &Node) -> bool {
@@ -62,6 +62,9 @@ pub(super) fn laid(node: &Node, at: &str, got: &(String, usize)) {
 }
 
 pub(super) fn lay(lay: &mut Layout, node: &Node) -> Res<(String, usize)> {
+    if node.module.starts_with('>') {
+        return super::flat::far(lay, node);
+    }
     let name = node.module.trim_start_matches('^').to_string();
     let (_, target, d, need) = LAID
         .with(|l| l.borrow().iter().find(|x| x.0 == name).cloned())

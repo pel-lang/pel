@@ -1,9 +1,15 @@
-pub fn ty_var(h: &mut [u8], name: u32) -> (r: u32)
+pub fn ty_var(h: &mut [u64], name: u32) -> (r: u32)
+    ensures
+        8192 <= h.len() && ty_inv(old(h)) ==>
+            ty_inv(h) && old(h)[1] <= h[1] && ty_same(old(h), h) &&
+            (r != NONE ==> r < h[1] && tyv(h, r) == Ty::Var(name))
     free r, h
 {
     if name >= MAXNM {
         return NONE;
     }
-    let t = ty_mk(h, 1 + 8 * name, 0, 0);
-    return t;
+    ty_top(h);
+    let r = ty_mk(h, 1, name, 0, 0);
+    ty_v1(h, r, name);
+    return r;
 }

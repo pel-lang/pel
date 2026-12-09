@@ -1,10 +1,10 @@
-pub fn nm_lt(o: &[u8], a: u32, b: u32) -> (r: u32)
+pub fn nm_lt(o: &[u64], a: u32, b: u32) -> (r: u32)
     free r
 {
-    let oa = rd(o, NMB + 8 * (a as usize)) as usize;
-    let na = rd(o, NMB + 8 * (a as usize) + 1) as usize;
-    let ob = rd(o, NMB + 8 * (b as usize)) as usize;
-    let nb = rd(o, NMB + 8 * (b as usize) + 1) as usize;
+    let oa = get(o, NMB + 8 * (a as usize)) as usize;
+    let na = get(o, NMB + 8 * (a as usize) + 1) as usize;
+    let ob = get(o, NMB + 8 * (b as usize)) as usize;
+    let nb = get(o, NMB + 8 * (b as usize) + 1) as usize;
     if NPB + oa + na > o.len() {
         return 0;
     }

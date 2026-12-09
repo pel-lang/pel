@@ -6,7 +6,9 @@ use crate::syntax::{Expr, ExprKind, FnDef, Item, Stmt, StmtKind, Type};
 use crate::Res;
 use std::collections::HashMap;
 
+mod flat;
 mod share;
+pub(crate) use flat::measure;
 
 fn kind(f: &FnDef) -> Res<&str> {
     match &f.result {
@@ -705,6 +707,19 @@ impl Outer<'_> {
         if args.len() != import.params.len() {
             return no(e.line, "this call");
         }
+        if self.lower.deep {
+            let mut h = 2;
+            for arg in args {
+                h = h.max(match &arg.kind {
+                    ExprKind::Part(_, lo, hi) => {
+                        let (lo, hi) = (number(lo, &self.lower.scope)?, number(hi, &self.lower.scope)?);
+                        3 + crate::lower::height(&lo).max(crate::lower::height(&hi))
+                    }
+                    _ => number(arg, &self.lower.scope).map(|t| crate::lower::height(&t)).unwrap_or(1),
+                });
+            }
+            self.lower.wide = Some(10 + h);
+        }
         let mut spare = (!many && duo && theirs.wide.iter().any(|j| theirs.unique.contains(j))).then_some(self.lower.result);
         for ((x, ty), arg) in import.params.iter().zip(args) {
             let x0 = x;
@@ -714,7 +729,7 @@ impl Outer<'_> {
                     let whole = Expr { line: arg.line, kind: ExprKind::Var(x.clone()) };
                     let from = slice(&whole, &self.lower.scope)?.slot;
                     let wide = theirs.wide.contains(j) || crate::lower::is_wide(from);
-                    if wide && (theirs.wide.contains(j) != crate::lower::is_wide(from) || !matches!(lo.kind, ExprKind::Num(0))) {
+                    if wide && theirs.wide.contains(j) != crate::lower::is_wide(from) {
                         return no(arg.line, "a part of this slice as an argument");
                     }
                     let mut base = format!("(Var {from})");
@@ -756,8 +771,11 @@ impl Outer<'_> {
                         (true, _) => from,
                         (false, Some(fb)) if wide => fb,
                         _ => {
-                            let pr = self.lower.fresh(arg.line)?;
-                            before.push(format!("(Assign {pr} (Plus {base} {lo_c}))"));
+                            let pr = self.lower.arg_temp(arg.line)?;
+                            match wide {
+                                true => before.push(format!("(Assign {pr} (Plus {base} (Times (Lit 8) {lo_c})))")),
+                                false => before.push(format!("(Assign {pr} (Plus {base} {lo_c}))")),
+                            }
                             pr
                         }
                     };
@@ -777,12 +795,12 @@ impl Outer<'_> {
                         (_, Some(reg)) => reg,
                         _ if same.is_some() => same.unwrap_or_default(),
                         _ if wide && low && hi_c.starts_with("(Lit ") => {
-                            let lr = self.lower.fresh(arg.line)?;
+                            let lr = self.lower.arg_temp(arg.line)?;
                             before.push(format!("(Assign {lr} {hi_c})"));
                             lr
                         }
                         _ => {
-                            let lr = self.lower.fresh(arg.line)?;
+                            let lr = self.lower.arg_temp(arg.line)?;
                             before.push(format!("(Assign {lr} (Minus {hi_c} {lo_c}))"));
                             lr
                         }
@@ -835,7 +853,7 @@ impl Outer<'_> {
                         pr = match (off, spare.take()) {
                             (0, _) => fb,
                             (_, Some(reg)) => reg,
-                            _ => self.lower.fresh(arg.line)?,
+                            _ => self.lower.arg_temp(arg.line)?,
                         };
                         if off > 0 {
                             before.push(format!("(Assign {pr} (Plus (Var {fb}) (Lit {off})))"));
@@ -847,7 +865,7 @@ impl Outer<'_> {
                         }) {
                             Some(tmp) => tmp,
                             None => {
-                                let tmp = self.lower.fresh(arg.line)?;
+                                let tmp = self.lower.arg_temp(arg.line)?;
                                 before.push(format!("(Assign {tmp} {text})"));
                                 tmp
                             }
@@ -867,7 +885,7 @@ impl Outer<'_> {
                         }) {
                             Some(tmp) => tmp,
                             None => {
-                                let tmp = self.lower.fresh(arg.line)?;
+                                let tmp = self.lower.arg_temp(arg.line)?;
                                 before.push(format!("(Assign {tmp} {text})"));
                                 tmp
                             }
@@ -929,6 +947,7 @@ impl Outer<'_> {
             text = format!("(Then (Run {code})\n  {text})");
         }
         self.lower.next = free;
+        self.lower.wide = None;
         if many {
             text = format!("(Then (Run (Assign {} (Lit {k})))\n  {text})", self.lower.result);
         }
@@ -961,8 +980,12 @@ impl Outer<'_> {
         if self.fb.is_none() {
             return self.lower.fresh(line);
         }
-        let to = self.lower.fresh(line)?;
-        self.lower.next = to;
+        let free = self.lower.next;
+        let to = match self.lower.fresh(line) {
+            Err(_) if self.lower.deep => self.lower.result,
+            other => other?,
+        };
+        self.lower.next = free;
         Ok(to)
     }
 
@@ -1199,6 +1222,18 @@ pub fn caller(face: &[Item], theirs: &[Vec<Item>], items: &[Item]) -> Res<String
                     loop {
                         reset();
                         match lowered(face, theirs, items, 2, temps) {
+                            Err(e) if e.starts_with("pel: temps ") => match e[11..].parse::<usize>() {
+                                Ok(n) if n > temps => temps = n,
+                                _ => return Err(e),
+                            },
+                            Err(e) if short(&e) => break,
+                            other => return other,
+                        }
+                    }
+                    let mut temps = 0;
+                    loop {
+                        reset();
+                        match lowered(face, theirs, items, 3, temps) {
                             Err(e) if e.starts_with("pel: temps ") => match e[11..].parse::<usize>() {
                                 Ok(n) if n > temps => temps = n,
                                 _ => return Err(e),
@@ -1445,7 +1480,7 @@ fn lets(body: &[Stmt]) -> usize {
 }
 
 fn lowered(face: &[Item], theirs: &[Vec<Item>], items: &[Item], mode: u8, temps: usize) -> Res<String> {
-    let (spill, loose) = (mode >= 1, mode == 2);
+    let (spill, loose, deep) = (mode >= 1, mode >= 2, mode == 3);
     crate::lower::set_loose(None);
     let _ = (crate::lower::take_heads(), crate::lower::take_points());
     let _ = crate::lower::take_array();
@@ -1479,27 +1514,52 @@ fn lowered(face: &[Item], theirs: &[Vec<Item>], items: &[Item], mode: u8, temps:
         stops: vec![],
         nest: 0,
         cells: None,
+        pool: None,
+        wide: None,
+        deep,
     };
-    let exit = match mutable(f, &g) {
-        Some((n, x)) => post(f, &format!("{} (sq_of {} (a {n}))", g.args.join(" "), crate::lower::sq_len(&x)), &format!("(s {reg})"))?,
-        None => post(f, &g.args.join(" "), &format!("(s {reg})"))?,
-    };
+    let outs: String = mutables(f, &g).iter().map(|(n, x)| format!(" (sq_of {} (a {n}))", crate::lower::sq_len(x))).collect();
+    let exit = post(f, &format!("{}{outs}", g.args.join(" ")), &format!("(s {reg})"))?;
     let mut outer = Outer { lower, imports, sites: vec![], exit, fb: None };
     outer.lower.fresh(f.line)?;
-    if loop_returns(&body) {
+    if loop_returns(&body) && !deep {
         outer.lower.done = Some(outer.lower.fresh(f.line)?);
     }
     let mut room = None;
     let mut spare = vec![];
+    let mut entry: Vec<String> = vec![];
     if loose {
         outer.fb = Some(outer.lower.fresh(f.line)?);
         crate::lower::set_loose(Some((outer.fb.unwrap_or(0), vec![])));
         spare = (0..temps).map(|i| 9 - i).collect();
-        let cap = lets(&body).clamp(1, 380);
+        let held: Vec<(String, usize)> = match deep {
+            true => f.params.iter().filter_map(|(x, _)| match g.inside.get(x) {
+                Some(Place::Param(n)) => Some((x.clone(), *n)),
+                _ => None,
+            }).collect(),
+            false => vec![],
+        };
+        let cap = (lets(&body) + held.len()).clamp(1, 380);
         if !crate::lower::array(40, cap, "pel__cells", true) {
             return no(f.line, "more than 3072 bytes of stack arrays");
         }
-        outer.lower.cells = Some((40, 0, cap));
+        outer.lower.cells = Some((40, held.len(), cap));
+        for (k, (x, n)) in held.iter().enumerate() {
+            outer.lower.scope.insert(x.clone(), Place::Cell(40, k));
+            let old = format!("s {n} = v_{x}");
+            for fact in outer.lower.frame.iter_mut() {
+                if *fact == old {
+                    *fact = format!("((a 40) {k}) = v_{x}");
+                }
+            }
+            entry.push(format!("(Writeq 40 (Lit {k}) (Var {n}))"));
+        }
+        if deep {
+            outer.lower.pool = Some((outer.lower.next, held.iter().map(|h| h.1).collect()));
+            if loop_returns(&body) {
+                outer.lower.done = Some(outer.lower.fresh(f.line)?);
+            }
+        }
     } else if spill {
         let base = outer.lower.fresh(f.line)?;
         let len = outer.lower.fresh(f.line)?;
@@ -1517,6 +1577,9 @@ fn lowered(face: &[Item], theirs: &[Vec<Item>], items: &[Item], mode: u8, temps:
     if let Some(done) = outer.lower.done {
         code = format!("(Then (Run (Assign {done} (Lit 0)))\n  {code})");
     }
+    for w in entry.iter().rev() {
+        code = format!("(Then (Run {w})\n  {code})");
+    }
     if let Some(fb) = outer.fb {
         code = loosen(&code, fb, &spare)?;
         let top = crate::lower::top_name().unwrap_or(fb).max(fb);
@@ -1532,6 +1595,10 @@ fn lowered(face: &[Item], theirs: &[Vec<Item>], items: &[Item], mode: u8, temps:
         out += &text;
         out += "\n\n";
     };
+    let mut code = code;
+    for (_, n, x, _) in crate::lower::peek_array() {
+        code = code.replace(&crate::lower::sq_len(&x), &n.to_string());
+    }
     add(format!("define {name}_prog{list} =\n  {code};"));
     add(format!("define {name}_perms = {perms};"));
     add(format!("define {name}_slices x = ({});", if slices.is_empty() { "F".to_string() } else { slices.join(" \\/ ") }));
@@ -1554,11 +1621,11 @@ fn lowered(face: &[Item], theirs: &[Vec<Item>], items: &[Item], mode: u8, temps:
     };
     add(format!(
         "evaluate {name}_code {name}_compiled = {whole}\n  \
-         [pfunc_def, afunc_def, {name}_prog_def, call_code_def, save_regs_def, arg_regs_def, back_regs_def, \
+         [pfunc_def, afunc_def, {name}_prog_def, call_code_def, save_regs_def, arg_regs_def, asrc_def, back_regs_def, \
          frame_regs_def, UPDATE_def, back_diff, WORD_def];"
     ));
     add(format!(
-        "compute {name}_machine = assemble {name}_code [{name}_code_def, split_word_def];"
+        "compute {name}_machine = assemble {name}_code [{name}_code_def, Low_def, Lsri_def, Lsli_def, Addw_def, split_word_def];"
     ));
     add(format!("evaluate {name}_size {name}_sized = size {name}_code [{name}_code_def];"));
     let decode = crate::lower::DECODE;
@@ -1715,7 +1782,7 @@ impl Layout {
         let sz = Layout::size(kid);
         self.defs += &format!(
             "define {label}_c{k} = Cons (Cbz 7 12) (Cons (Subi 7 7 1) (Cons (Branch (4 + ({sz}))) Nil));\n\n\
-             compute {label}_s{k} = assemble {label}_c{k} [{label}_c{k}_def, {}split_word_def];\n\n\
+             compute {label}_s{k} = assemble {label}_c{k} [{label}_c{k}_def, Low_def, Lsri_def, Lsli_def, Addw_def, {}split_word_def];\n\n\
              theorem {label}_s{k}_bytes: blen {label}_s{k} = 12\nproof simp [{label}_s{k}_def] qed\n\n\
              theorem {label}_s{k}_installed: !mem p. aligned p /\\ loaded {label}_s{k} mem p ==> \
              installed {label}_c{k} (fetch mem) p\nproof\n  unfold [{label}_s{k}_def, {label}_c{k}_def{}]\n  \
@@ -2277,6 +2344,7 @@ pub fn link(face: &[Item], label: &str, parts: &[&str], claims: &[(String, Strin
     if root.ev {
         return link_ev(f, label, &root);
     }
+    let flat = flat::link(&root, label, claims.is_empty())?;
     let root = share::dedup(root);
     let code = format!("(within p (p + {label}_size) (fetch h))");
     let mut lay = Layout {
@@ -2290,7 +2358,13 @@ pub fn link(face: &[Item], label: &str, parts: &[&str], claims: &[(String, Strin
         sels: 0,
         backs: vec![],
     };
-    let (depth, need) = lay.lay(&root)?;
+    let (depth, need) = match &flat {
+        Some(fl) => (fl.depth.clone(), fl.need),
+        None => lay.lay(&root)?,
+    };
+    if flat.is_some() {
+        lay.items.push((String::new(), String::new()));
+    }
     let (image, machine_defs, size_list, sel_defs, rest) = image_of(&lay, label);
     let (bytes, total) = rest.split_once('\u{1}').unwrap_or_default();
     let mut out = share::defs().to_string() + &lay.defs;
@@ -2313,6 +2387,13 @@ pub fn link(face: &[Item], label: &str, parts: &[&str], claims: &[(String, Strin
         total,
         lay.proof,
     );
+    if let Some(fl) = &flat {
+        out = format!(
+            "{}theorem {label}_contract: !h p. aligned p /\\ loaded {label}_machine h p /\\ p + {label}_size < WORD ==>\n  \
+             meets2 (arm {code}) arm_std {need} {wr} quiet (lift_z pel_{}_spec) p\nproof\n  intro\n{}",
+            fl.text, f.name, fl.proof
+        );
+    }
     let mut pre = vec![];
     let (mut views, mut reads) = (vec![], String::new());
     let unique = mutable(f, &g);

@@ -217,11 +217,43 @@ pub fn beta_norm(t: &Term) -> Res<Thm> {
     }
 }
 
+thread_local! {
+    static PLAIN: std::cell::RefCell<std::collections::HashSet<Term>> = std::cell::RefCell::new(Default::default());
+}
+
 fn has_redex(t: &Term) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    let mut count = 0usize;
+    redex_size(t, &mut seen, &mut count).is_none()
+}
+
+fn redex_size(t: &Term, seen: &mut std::collections::HashSet<Term>, count: &mut usize) -> Option<usize> {
     match t.kind() {
-        Kind::App(f, x) => matches!(f.kind(), Kind::Abs(..)) || has_redex(f) || has_redex(x),
-        Kind::Abs(_, b) => has_redex(b),
-        _ => false,
+        Kind::App(f, x) => {
+            if matches!(f.kind(), Kind::Abs(..)) {
+                return None;
+            }
+            *count += 1;
+            if *count > 256 && !seen.insert(t.clone()) {
+                return Some(1);
+            }
+            if PLAIN.with(|p| p.borrow().contains(t)) {
+                return Some(4096);
+            }
+            let n = redex_size(f, seen, count)? + redex_size(x, seen, count)? + 1;
+            if n >= 4096 {
+                PLAIN.with(|p| {
+                    let mut p = p.borrow_mut();
+                    if p.len() > 20_000 {
+                        p.clear();
+                    }
+                    p.insert(t.clone());
+                });
+            }
+            Some(n.min(1 << 40))
+        }
+        Kind::Abs(_, b) => redex_size(b, seen, count),
+        _ => Some(1),
     }
 }
 

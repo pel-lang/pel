@@ -1,4 +1,4 @@
-pub fn rb_beta(h: &mut [u8], t: u32, d: u32, fuel: u32) -> (r: u32)
+pub fn rb_beta(h: &mut [u64], t: u32, d: u32, fuel: u32) -> (r: u32)
     requires fuel <= FUEL
     free r, h
     decreases fuel
@@ -18,8 +18,7 @@ pub fn rb_beta(h: &mut [u8], t: u32, d: u32, fuel: u32) -> (r: u32)
     if kind == 3 {
         let i = tm_a(h, t);
         if i == d {
-            let x = rd(h, 8);
-            return x;
+            return get(h, 8);
         }
         return t;
     }
@@ -35,7 +34,7 @@ pub fn rb_beta(h: &mut [u8], t: u32, d: u32, fuel: u32) -> (r: u32)
         if e == NONE {
             return NONE;
         }
-        let vd1 = mm_put(h, t, d, e);
+        mm_put(h, t, d, e);
         return e;
     }
     if d >= 1000000 {
@@ -47,6 +46,6 @@ pub fn rb_beta(h: &mut [u8], t: u32, d: u32, fuel: u32) -> (r: u32)
     if l == NONE {
         return NONE;
     }
-    let vd2 = mm_put(h, t, d, l);
+    mm_put(h, t, d, l);
     return l;
 }

@@ -1,4 +1,4 @@
-pub fn rb_sub(h: &mut [u8], t: u32, fuel: u32) -> (r: u32)
+pub fn rb_sub(h: &mut [u64], t: u32, fuel: u32) -> (r: u32)
     requires fuel <= FUEL
     free r, h
     decreases fuel
@@ -34,7 +34,7 @@ pub fn rb_sub(h: &mut [u8], t: u32, fuel: u32) -> (r: u32)
         if e == NONE {
             return NONE;
         }
-        let vd1 = mm_set(h, t, e);
+        mm_set(h, t, e);
         return e;
     }
     let z = rb_sub(h, tb, fuel - 1);
@@ -43,6 +43,6 @@ pub fn rb_sub(h: &mut [u8], t: u32, fuel: u32) -> (r: u32)
     if l == NONE {
         return NONE;
     }
-    let vd2 = mm_set(h, t, l);
+    mm_set(h, t, l);
     return l;
 }

@@ -1,14 +1,13 @@
-pub fn finish(o: &[u8], h: &mut [u8]) -> (r: u32)
+pub fn finish(o: &[u64], h: &mut [u64]) -> (r: u32)
     free r, h
 {
-    let c = rd(o, 7);
+    let c = get(o, 7);
     if c == 0 {
         return 0;
     }
-    let p = rd(o, 6);
+    let p = get(o, 6);
     if p == 0 {
         return 0;
     }
-    let s = lg_check(o, h);
-    return s;
+    return lg_check(o, h);
 }

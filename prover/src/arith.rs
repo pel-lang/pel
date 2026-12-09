@@ -48,7 +48,7 @@ pub(crate) fn with(name: &str, args: &[&Term]) -> Res<Thm> {
     args.iter().try_fold(th, |th, t| spec(t, &th))
 }
 
-fn num() -> Type {
+pub fn num() -> Type {
     Type::App("num".into(), [].into())
 }
 

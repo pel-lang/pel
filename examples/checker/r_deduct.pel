@@ -1,4 +1,4 @@
-pub fn r_deduct(o: &mut [u8], h: &mut [u8]) -> (r: u32)
+pub fn r_deduct(o: &mut [u64], h: &mut [u64]) -> (r: u32)
     free r, o, h
 {
     let ok = two(o);
@@ -15,6 +15,5 @@ pub fn r_deduct(o: &mut [u8], h: &mut [u8]) -> (r: u32)
     let d2 = hy_del(o, h2, c1);
     let u = hy_union(o, d1, d2);
     let e = mk_eq(h, c1, c2);
-    let s = th_add(o, u, e);
-    return s;
+    return th_add(o, u, e);
 }

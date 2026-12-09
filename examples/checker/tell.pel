@@ -1,0 +1,8 @@
+pub fn tell(out: &mut [u8], h: &[u64], ok: u32) -> (r: usize)
+    ensures r <= out.len()
+    free r, out
+{
+    let steps = get(h, 8);
+    let ln = get(h, 12);
+    return say(out, ok, steps, ln);
+}

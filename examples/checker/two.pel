@@ -1,7 +1,7 @@
-pub fn two(o: &[u8]) -> (r: u32)
+pub fn two(o: &[u64]) -> (r: u32)
     free r
 {
-    let n = rd(o, 9);
+    let n = get(o, 9);
     if n != 2 {
         return 0;
     }

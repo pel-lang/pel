@@ -1,0 +1,18 @@
+pub fn vadd(h: &mut [u64], head: u64, n: u64, v: u64, x: u64) -> (ok: u64)
+    requires heap_ok(h), vok(h, v), wfb(h, head, n, h[0]) == 1, clear(adr(h, head, n), v, v + 2 + h[v]) == 1
+    ensures
+        ok == 0 ==> old(h)[v + 1] == old(h)[v] && h == old(h),
+        ok != 0 ==> heap_ok(h) && h[0] == old(h)[0] && vok(h, v) && h[v] == old(h)[v] && h[v + 1] == old(h)[v + 1] + 1,
+        ok != 0 ==> vl(h, v + 2, old(h)[v + 1] + 1) == L::Cons(x, vl(old(h), v + 2, old(h)[v + 1])),
+        ok != 0 ==> wfb(h, head, n, h[0]) == 1 && lst(h, head, n) == lst(old(h), head, n),
+        ok != 0 ==> clear(adr(h, head, n), v, v + 2 + h[v]) == 1
+    free ok, h
+{
+    let ok = vec_push(h, v, x);
+    if ok == 0 {
+        return 0;
+    }
+    assert same_out(old(h), h, old(h)[0], v, v + 2 + old(h)[v]);
+    frame_out(old(h), h, head, n, old(h)[0], v, v + 2 + old(h)[v]);
+    return 1;
+}

@@ -1,4 +1,4 @@
-pub fn lg_imp(o: &[u8], h: &mut [u8]) -> (r: u32)
+pub fn lg_imp(o: &[u64], h: &mut [u64]) -> (r: u32)
     free r, h
 {
     let bo = ty_bool(h);
@@ -8,6 +8,5 @@ pub fn lg_imp(o: &[u8], h: &mut [u8]) -> (r: u32)
     let e = mk_eq(h, cj, p);
     let aq = t_abs(h, q, e);
     let ap = t_abs(h, p, aq);
-    let s = lg_same(o, 9, ap);
-    return s;
+    return lg_same(o, 9, ap);
 }

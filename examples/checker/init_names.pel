@@ -1,7 +1,7 @@
-pub fn init_names(o: &mut [u8]) -> (r: u32)
+pub fn init_names(o: &mut [u64]) -> (r: u32)
     free r, o
 {
-    let vd1 = init_pool(o);
+    init_pool(o);
     let k0 = nm_reg(o, 4);
     let k1 = nm_reg(o, 3);
     let k2 = nm_reg(o, 1);

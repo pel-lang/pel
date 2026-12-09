@@ -1,4 +1,4 @@
-pub fn lg_oo(o: &[u8], h: &mut [u8]) -> (r: u32)
+pub fn lg_oo(o: &[u64], h: &mut [u64]) -> (r: u32)
     free r, h
 {
     let a = ty_var(h, 5);
@@ -15,6 +15,5 @@ pub fn lg_oo(o: &[u8], h: &mut [u8]) -> (r: u32)
     let ally = lg_all(h, y, body);
     let allx = lg_all(h, x, ally);
     let ag = t_abs(h, g, allx);
-    let s = lg_same(o, 15, ag);
-    return s;
+    return lg_same(o, 15, ag);
 }

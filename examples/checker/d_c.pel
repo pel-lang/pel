@@ -1,7 +1,7 @@
-pub fn d_c(o: &mut [u8], h: &mut [u8]) -> (r: u32)
+pub fn d_c(o: &mut [u64], h: &mut [u64]) -> (r: u32)
     free r, o, h
 {
-    let n = rd(o, 9);
+    let n = get(o, 9);
     if n != 2 {
         return 0;
     }
@@ -9,6 +9,5 @@ pub fn d_c(o: &mut [u8], h: &mut [u8]) -> (r: u32)
     let i = arg(o, 1);
     let ty = tid(o, i);
     let t = c_chk(o, h, name, ty);
-    let s = mi_add(o, t);
-    return s;
+    return mi_add(o, t);
 }

@@ -1,4 +1,4 @@
-pub fn lg_onto(o: &[u8], h: &mut [u8]) -> (r: u32)
+pub fn lg_onto(o: &[u64], h: &mut [u64]) -> (r: u32)
     free r, h
 {
     let a = ty_var(h, 5);
@@ -13,6 +13,5 @@ pub fn lg_onto(o: &[u8], h: &mut [u8]) -> (r: u32)
     let ex = lg_op1(h, 11, ab);
     let allz = lg_all(h, z, ex);
     let ag = t_abs(h, g, allz);
-    let s = lg_same(o, 16, ag);
-    return s;
+    return lg_same(o, 16, ag);
 }

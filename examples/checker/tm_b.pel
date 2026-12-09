@@ -1,6 +1,5 @@
-pub fn tm_b(h: &[u8], t: u32) -> (r: u32)
+pub fn tm_b(h: &[u64], t: u32) -> (r: u32)
     free r
 {
-    let x = get(h, TMB + 4 * (t as usize) + 2);
-    return x;
+    return get(h, TMB + 4 * (t as usize) + 2);
 }

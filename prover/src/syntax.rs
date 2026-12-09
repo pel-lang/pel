@@ -512,7 +512,29 @@ pub fn show(t: &Term) -> String {
     go(t, 0, &mut vec![])
 }
 
+thread_local! {
+    static LEFT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn show_short(t: &Term, nodes: usize) -> String {
+    let before = LEFT.with(|l| l.replace(Some(nodes)));
+    let out = go(t, 0, &mut vec![]);
+    LEFT.with(|l| l.set(before));
+    out
+}
+
 fn go(t: &Term, min: u32, names: &mut Vec<String>) -> String {
+    let spent = LEFT.with(|l| match l.get() {
+        Some(0) => true,
+        Some(n) => {
+            l.set(Some(n - 1));
+            false
+        }
+        None => false,
+    });
+    if spent {
+        return "..".into();
+    }
     let wrap = |need: bool, s: String| if need { format!("({s})") } else { s };
     if let Some(n) = crate::arith::dest_numeral(t) {
         return n.to_string();

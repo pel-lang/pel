@@ -1,6 +1,11 @@
-pub fn ty_bool(h: &mut [u8]) -> (r: u32)
+pub fn ty_bool(h: &mut [u64]) -> (r: u32)
+    ensures
+        8192 <= h.len() && ty_inv(old(h)) ==>
+            ty_inv(h) && old(h)[1] <= h[1] && ty_same(old(h), h) &&
+            (r != NONE ==> r < h[1] && tyv(h, r) == Ty::C0(0))
     free r, h
 {
-    let t = ty_mk(h, 2, 0, 0);
-    return t;
+    let r = ty_mk(h, 2, 0, 0, 0);
+    ty_v2(h, r, 0);
+    return r;
 }

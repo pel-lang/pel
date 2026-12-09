@@ -1,17 +1,21 @@
-pub fn ty_is(h: &[u8], t: u32, kn: u32, a: u32, b: u32) -> (r: u32)
-    ensures r <= 1
+pub fn ty_is(h: &[u64], t: u32, kind: u32, name: u32, a: u32, b: u32) -> (r: u32)
+    ensures
+        r <= 1,
+        8192 <= h.len() && ty_inv(h) && t < h[1] && r == 1 ==> ty_row(h, t, kind, name, a, b),
+        8192 <= h.len() && ty_inv(h) && t < h[1] && r == 0 ==> !ty_row(h, t, kind, name, a, b)
     free r
 {
-    let x = rd(h, TYB + 4 * (t as usize));
-    if x != kn {
+    ty_cell(h, t);
+    if get(h, TYB + 4 * (t as usize)) != kind {
         return 0;
     }
-    let y = rd(h, TYB + 4 * (t as usize) + 1);
-    if y != a {
+    if get(h, TYB + 4 * (t as usize) + 1) != name {
         return 0;
     }
-    let z = rd(h, TYB + 4 * (t as usize) + 2);
-    if z != b {
+    if get(h, TYB + 4 * (t as usize) + 2) != a {
+        return 0;
+    }
+    if get(h, TYB + 4 * (t as usize) + 3) != b {
         return 0;
     }
     return 1;

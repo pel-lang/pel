@@ -1,4 +1,4 @@
-pub fn mm_mark(h: &mut [u8], t: u32) -> (r: u32)
+pub fn mm_mark(h: &mut [u64], t: u32) -> (r: u32)
     free r, h
 {
     let x = mm_put(h, t, 0, 1);

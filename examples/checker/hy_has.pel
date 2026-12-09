@@ -1,10 +1,9 @@
-pub fn hy_has(o: &[u8], p: u32, t: u32) -> (r: u32)
+pub fn hy_has(o: &[u64], p: u32, t: u32) -> (r: u32)
     free r
 {
     let n = hy_len(o, p);
     let mut i: u32 = 0;
     while i < n
-        invariant n < 4294967296
     {
         let x = hy_at(o, p, i);
         if x == t {

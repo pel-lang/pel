@@ -1,4 +1,4 @@
-pub fn t_beta(h: &mut [u8], t: u32) -> (r: u32)
+pub fn t_beta(h: &mut [u64], t: u32) -> (r: u32)
     free r, h
 {
     let lo = tm_loose(h, t);
@@ -19,8 +19,7 @@ pub fn t_beta(h: &mut [u8], t: u32) -> (r: u32)
         return NONE;
     }
     let x = tm_b(h, t);
-    let vd1 = wr(h, 8, x);
+    put(h, 8, x);
     let body = tm_b(h, f);
-    let b = rb_beta(h, body, 0, FUEL);
-    return b;
+    return rb_beta(h, body, 0, FUEL);
 }

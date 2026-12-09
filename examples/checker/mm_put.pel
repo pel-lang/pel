@@ -1,11 +1,11 @@
-pub fn mm_put(h: &mut [u8], t: u32, d: u32, v: u32) -> (r: u32)
+pub fn mm_put(h: &mut [u64], t: u32, d: u32, v: u32) -> (r: u32)
     free r, h
 {
     let s = mm_slot(t, d);
-    let cur = rd(h, 2);
-    let vd1 = wr(h, s, cur);
-    let vd2 = wr(h, s + 1, t);
-    let vd3 = wr(h, s + 2, d);
-    let vd4 = wr(h, s + 3, v);
+    let cur = get(h, 2);
+    put(h, s, cur);
+    put(h, s + 1, t);
+    put(h, s + 2, d);
+    put(h, s + 3, v);
     return 0;
 }

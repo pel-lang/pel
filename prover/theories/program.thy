@@ -58,7 +58,9 @@ qed
 
 define save_regs = (Move 19 0 (Move 20 1 (Move 21 2 (Move 22 3 (Move 23 4 (Move 24 5 (Move 25 6 (Move 26 7 (Move 27 8 (Move 28 9 Stay))))))))));
 
-define arg_regs A = (Move 0 (19 + A 0) (Move 1 (19 + A 1) (Move 2 (19 + A 2) (Move 3 (19 + A 3) (Move 4 (19 + A 4) (Move 5 (19 + A 5) (Move 6 (19 + A 6) (Move 7 (19 + A 7) Stay))))))));
+define asrc (a:num) = (if a < 10 then 19 + a else a);
+
+define arg_regs A = (Move 0 (asrc (A 0)) (Move 1 (asrc (A 1)) (Move 2 (asrc (A 2)) (Move 3 (asrc (A 3)) (Move 4 (asrc (A 4)) (Move 5 (asrc (A 5)) (Move 6 (asrc (A 6)) (Move 7 (asrc (A 7)) Stay))))))));
 
 define back_regs d = Move 10 0 (Move 0 19 (Move 1 20 (Move 2 21 (Move 3 22 (Move 4 23 (Move 5 24 (Move 6 25 (Move 7 26 (Move 8 27 (Move 9 28 (Move d 10 Stay)))))))))));
 
@@ -79,9 +81,21 @@ proof
   cases h1 >> conjs >> intro >> arith | simp
 qed
 
-theorem args_at: !A r y. y < 8 ==> moved (arg_regs A) r y = r (19 + A y)
+theorem asrc_low: !a. a < 10 ==> asrc a = 19 + a
+proof intro; unfold [asrc_def]; simp [h1] qed
+
+theorem args_at: !A r. (!j. j < 8 ==> A j < 10) ==> (!y. y < 8 ==> moved (arg_regs A) r y = r (19 + A y))
 proof
-  intro1; intro1; apply below_eight
+  intro1; intro1; intro1
+  have s0 "asrc ((A:num -> num) 0) = 19 + A 0" { apply asrc_low; apply h1; simp }
+  have s1 "asrc ((A:num -> num) 1) = 19 + A 1" { apply asrc_low; apply h1; simp }
+  have s2 "asrc ((A:num -> num) 2) = 19 + A 2" { apply asrc_low; apply h1; simp }
+  have s3 "asrc ((A:num -> num) 3) = 19 + A 3" { apply asrc_low; apply h1; simp }
+  have s4 "asrc ((A:num -> num) 4) = 19 + A 4" { apply asrc_low; apply h1; simp }
+  have s5 "asrc ((A:num -> num) 5) = 19 + A 5" { apply asrc_low; apply h1; simp }
+  have s6 "asrc ((A:num -> num) 6) = 19 + A 6" { apply asrc_low; apply h1; simp }
+  have s7 "asrc ((A:num -> num) 7) = 19 + A 7" { apply asrc_low; apply h1; simp }
+  apply below_eight
   have n0 "!j. 19 + (A:num -> num) j = 0 <=> F" { intro; split { intro; arith [arith_zero_le] } { simp } }
   have n1 "!j. 19 + (A:num -> num) j = 1 <=> F" { intro; split { intro; arith [arith_zero_le] } { simp } }
   have n2 "!j. 19 + (A:num -> num) j = 2 <=> F" { intro; split { intro; arith [arith_zero_le] } { simp } }
@@ -90,7 +104,7 @@ proof
   have n5 "!j. 19 + (A:num -> num) j = 5 <=> F" { intro; split { intro; arith [arith_zero_le] } { simp } }
   have n6 "!j. 19 + (A:num -> num) j = 6 <=> F" { intro; split { intro; arith [arith_zero_le] } { simp } }
   have n7 "!j. 19 + (A:num -> num) j = 7 <=> F" { intro; split { intro; arith [arith_zero_le] } { simp } }
-  conjs >> simp [arg_regs_def, moved_def, UPDATE_def, n0, n1, n2, n3, n4, n5, n6, n7]
+  conjs >> simp [arg_regs_def, s0, s1, s2, s3, s4, s5, s6, s7, moved_def, UPDATE_def, n0, n1, n2, n3, n4, n5, n6, n7]
 qed
 
 theorem args_other: !A r y. 8 <= y ==> moved (arg_regs A) r y = r y
@@ -170,8 +184,9 @@ proof
     { intro; rewrite [ud]
       have ne "~(j = 30)" { intro; arith }
       note a update_same "moved (arg_regs A) (moved save_regs r)" "30" "p + 40 + 32 + 4" "j"
-      note b args_at "A" "moved save_regs r" "j"
-      have small "(A:num -> num) j < 10" { have t "!j. j < 8 ==> (A:num -> num) j < 10" { assumption }; apply t; assumption }
+      have t "!j. j < 8 ==> (A:num -> num) j < 10" { assumption }
+      have b "moved (arg_regs A) (moved save_regs r) j = moved save_regs r (19 + A j)" { apply args_at { assumption } { assumption } }
+      have small "(A:num -> num) j < 10" { apply t; assumption }
       note e save_at "r" "(A:num -> num) j"
       rewrite [a, b, e] }
   have u31 "u 31 = r 31"
@@ -322,3 +337,11 @@ define contract_sqn P (E:(num -> seq) -> num -> bool) (Q:num -> (num -> seq) -> 
 
 theorem le_or_next: !a b. a <= b \/ b + 1 <= a
 proof intro; cases "a <= b" { left; assumption } { right; arith } qed
+
+define Low d n k = Ext (Bfm 1 2 d n 0 (DIFF k 1));
+
+define Lsri d n k = Ext (Bfm 1 2 d n k 63);
+
+define Lsli d n k = Ext (Bfm 1 2 d n (DIFF 64 k) (DIFF 63 k));
+
+define Addw d n m = Ext (AddR 0 0 0 0 d n m 0);

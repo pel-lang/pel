@@ -1,4 +1,4 @@
-pub fn c_chk(o: &[u8], h: &mut [u8], name: u32, ty: u32) -> (r: u32)
+pub fn c_chk(o: &[u64], h: &mut [u64], name: u32, ty: u32) -> (r: u32)
     free r, h
 {
     if ty == NONE {
@@ -8,11 +8,10 @@ pub fn c_chk(o: &[u8], h: &mut [u8], name: u32, ty: u32) -> (r: u32)
     if g == 0 {
         return NONE;
     }
-    let vd1 = wr(h, 3, 0);
+    put(h, 3, 0);
     let m = ty_match(h, g - 1, ty, FUEL);
     if m == 0 {
         return NONE;
     }
-    let c = mk_const(h, name, ty);
-    return c;
+    return mk_const(h, name, ty);
 }

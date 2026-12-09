@@ -10,23 +10,415 @@ const MMB: usize = 233728;
 const MMN: usize = 4096;
 const ARGB: usize = 32;
 const MAXARG: usize = 64;
-const NPB: usize = 512;
+const NPB: usize = 128;
 const NPN: usize = 32768;
-const NMB: usize = 8320;
+const NMB: usize = 32896;
 const MAXNM: usize = 2048;
-const TIB: usize = 24704;
+const TIB: usize = 49280;
 const MAXTI: usize = 4096;
-const MIB: usize = 28800;
+const MIB: usize = 53376;
 const MAXMI: usize = 16384;
-const THB: usize = 45184;
+const THB: usize = 69760;
 const MAXTH: usize = 16384;
-const SLB: usize = 77952;
+const SLB: usize = 102528;
 const MAXSL: usize = 4096;
 const ENB: usize = 250112;
 const MAXEN: usize = 256;
-const HPB: usize = 86656;
-const HPE: usize = 262144;
+const HPB: usize = 111232;
+const HPE: usize = 286720;
 
-spec fn cell(h: &[u8], i: nat) -> nat {
-    h[4 * i] + 256 * h[4 * i + 1] + 65536 * h[4 * i + 2] + 16777216 * h[4 * i + 3]
+spec type Ty { Bad, Var(nat), C0(nat), C1(nat, Ty), C2(nat, Ty, Ty) }
+
+spec fn ty_ok(h: &[u64], t: nat) -> bool {
+    h[16 + 4 * t] < 4294967296 && h[17 + 4 * t] < 4294967296 && h[18 + 4 * t] < 4294967296 && h[19 + 4 * t] < 4294967296 &&
+    1 <= h[16 + 4 * t] && h[16 + 4 * t] <= 4 &&
+    (h[16 + 4 * t] >= 3 ==> h[18 + 4 * t] < t) && (h[16 + 4 * t] == 4 ==> h[19 + 4 * t] < t)
+}
+
+spec fn ty_all(h: &[u64], n: nat) -> nat decreases n {
+    if n == 0 { 1 } else { if ty_ok(h, n - 1) { ty_all(h, n - 1) } else { 0 } }
+}
+
+spec fn ty_inv(h: &[u64]) -> bool {
+    h[1] <= MAXTY && ty_all(h, h[1]) == 1
+}
+
+spec fn ty_row(h: &[u64], t: nat, kind: nat, name: nat, a: nat, b: nat) -> bool {
+    h[16 + 4 * t] == kind && h[17 + 4 * t] == name && h[18 + 4 * t] == a && h[19 + 4 * t] == b
+}
+
+spec fn ty_same(h: &[u64], g: &[u64]) -> bool {
+    forall j in 0..h.len(): j != 1 && (j < 16 + 4 * h[1] || j >= 20 + 4 * h[1]) ==> g[j] == h[j]
+}
+
+spec fn ty_of(h: &[u64], t: nat, f: nat) -> Ty decreases f {
+    if f == 0 { Ty::Bad } else {
+        if h[16 + 4 * t] == 1 { Ty::Var(h[17 + 4 * t]) } else {
+            if h[16 + 4 * t] == 2 { Ty::C0(h[17 + 4 * t]) } else {
+                if h[16 + 4 * t] == 3 { Ty::C1(h[17 + 4 * t], ty_of(h, h[18 + 4 * t], f - 1)) } else {
+                    Ty::C2(h[17 + 4 * t], ty_of(h, h[18 + 4 * t], f - 1), ty_of(h, h[19 + 4 * t], f - 1))
+                }
+            }
+        }
+    }
+}
+
+proof fn ty_at(h: &[u64], n: nat, t: nat)
+    requires ty_all(h, n) == 1, t < n
+    ensures ty_ok(h, t)
+{
+    if n == 0 {
+    } else {
+        if t == n - 1 {
+        } else {
+            ty_at(h, n - 1, t);
+        }
+    }
+}
+
+proof fn ty_cell(h: &[u64], t: nat)
+    ensures
+        8192 <= h.len() && ty_inv(h) && t < h[1] ==>
+            19 + 4 * t < h.len() &&
+            h[16 + 4 * t] < 4294967296 && h[17 + 4 * t] < 4294967296 && h[18 + 4 * t] < 4294967296 && h[19 + 4 * t] < 4294967296
+{
+    ty_inv(h);
+    if 8192 <= h.len() && ty_inv(h) && t < h[1] {
+        ty_at(h, h[1], t);
+        ty_ok(h, t);
+    } else {
+    }
+}
+
+proof fn ty_top(h: &[u64])
+    ensures
+        8192 <= h.len() && ty_inv(h) ==> 1 < h.len() && h[1] % 4294967296 == h[1] && h[1] <= 2040 && 19 + 4 * h[1] < h.len() && ty_same(h, h)
+{
+    ty_inv(h);
+    ty_same(h, h);
+}
+
+proof fn ty_all_same(h: &[u64], g: &[u64], n: nat)
+    requires ty_all(h, n) == 1, n <= h[1], ty_same(h, g), 16 + 4 * h[1] <= h.len()
+    ensures ty_all(g, n) == 1
+{
+    if n == 0 {
+    } else {
+        ty_same(h, g);
+        ty_ok(h, n - 1);
+        ty_ok(g, n - 1);
+        assert g[16 + 4 * (n - 1)] == h[16 + 4 * (n - 1)];
+        assert g[17 + 4 * (n - 1)] == h[17 + 4 * (n - 1)];
+        assert g[18 + 4 * (n - 1)] == h[18 + 4 * (n - 1)];
+        assert g[19 + 4 * (n - 1)] == h[19 + 4 * (n - 1)];
+        assert ty_ok(g, n - 1);
+        ty_all_same(h, g, n - 1);
+    }
+}
+
+proof fn ty_grow(h: &[u64], g: &[u64], kind: nat, name: nat, a: nat, b: nat)
+    ensures
+        8192 <= h.len() && ty_inv(h) && h[1] < MAXTY && g[1] == h[1] + 1 && ty_same(h, g) &&
+        ty_row(g, h[1], kind, name, a, b) &&
+        1 <= kind && kind <= 4 && name < 4294967296 && a < 4294967296 && b < 4294967296 &&
+        (kind >= 3 ==> a < h[1]) && (kind == 4 ==> b < h[1]) ==> ty_inv(g)
+{
+    ty_inv(h);
+    if 8192 <= h.len() && ty_inv(h) && h[1] < MAXTY && g[1] == h[1] + 1 && ty_same(h, g) &&
+        ty_row(g, h[1], kind, name, a, b) &&
+        1 <= kind && kind <= 4 && name < 4294967296 && a < 4294967296 && b < 4294967296 &&
+        (kind >= 3 ==> a < h[1]) && (kind == 4 ==> b < h[1]) {
+        ty_all_same(h, g, h[1]);
+        ty_row(g, h[1], kind, name, a, b);
+        ty_ok(g, h[1]);
+        assert ty_ok(g, h[1]);
+        assert ty_all(g, h[1] + 1) == 1;
+        ty_inv(g);
+    } else {
+    }
+}
+
+spec fn tyv(h: &[u64], t: nat) -> Ty { ty_of(h, t, t + 1) }
+
+proof fn ty_fuel(h: &[u64], t: nat, f1: nat, f2: nat)
+    requires ty_all(h, h[1]) == 1, t < h[1], t < f1, t < f2
+    ensures ty_of(h, t, f1) == ty_of(h, t, f2)
+    decreases f1
+{
+    if f1 == 0 {
+    } else {
+        if f2 == 0 {
+        } else {
+            ty_at(h, h[1], t);
+            ty_ok(h, t);
+            if h[16 + 4 * t] == 1 {
+            } else {
+                if h[16 + 4 * t] == 2 {
+                } else {
+                    if h[16 + 4 * t] == 3 {
+                        ty_fuel(h, h[18 + 4 * t], f1 - 1, f2 - 1);
+                        assert ty_of(h, h[18 + 4 * t], f1 - 1) == ty_of(h, h[18 + 4 * t], f2 - 1);
+                    } else {
+                        ty_fuel(h, h[18 + 4 * t], f1 - 1, f2 - 1);
+                        ty_fuel(h, h[19 + 4 * t], f1 - 1, f2 - 1);
+                        assert ty_of(h, h[18 + 4 * t], f1 - 1) == ty_of(h, h[18 + 4 * t], f2 - 1);
+                        assert ty_of(h, h[19 + 4 * t], f1 - 1) == ty_of(h, h[19 + 4 * t], f2 - 1);
+                    }
+                }
+            }
+        }
+    }
+}
+
+proof fn ty_keep(h: &[u64], g: &[u64], t: nat, f: nat)
+    requires ty_all(h, h[1]) == 1, t < h[1], ty_same(h, g), 19 + 4 * h[1] < h.len()
+    ensures ty_of(g, t, f) == ty_of(h, t, f)
+    decreases f
+{
+    if f == 0 {
+    } else {
+        ty_at(h, h[1], t);
+        ty_ok(h, t);
+        ty_same(h, g);
+        assert g[16 + 4 * t] == h[16 + 4 * t];
+        assert g[17 + 4 * t] == h[17 + 4 * t];
+        assert g[18 + 4 * t] == h[18 + 4 * t];
+        assert g[19 + 4 * t] == h[19 + 4 * t];
+        if h[16 + 4 * t] == 1 {
+        } else {
+            if h[16 + 4 * t] == 2 {
+            } else {
+                if h[16 + 4 * t] == 3 {
+                    assert h[18 + 4 * t] < h[1];
+                    ty_keep(h, g, h[18 + 4 * t], f - 1);
+                    assert ty_of(g, h[18 + 4 * t], f - 1) == ty_of(h, h[18 + 4 * t], f - 1);
+                    assert ty_of(g, g[18 + 4 * t], f - 1) == ty_of(h, h[18 + 4 * t], f - 1);
+                } else {
+                    assert h[16 + 4 * t] == 4;
+                    assert h[18 + 4 * t] < h[1];
+                    assert h[19 + 4 * t] < h[1];
+                    ty_keep(h, g, h[18 + 4 * t], f - 1);
+                    ty_keep(h, g, h[19 + 4 * t], f - 1);
+                    assert ty_of(g, h[18 + 4 * t], f - 1) == ty_of(h, h[18 + 4 * t], f - 1);
+                    assert ty_of(g, h[19 + 4 * t], f - 1) == ty_of(h, h[19 + 4 * t], f - 1);
+                    assert ty_of(g, g[18 + 4 * t], f - 1) == ty_of(h, h[18 + 4 * t], f - 1);
+                    assert ty_of(g, g[19 + 4 * t], f - 1) == ty_of(h, h[19 + 4 * t], f - 1);
+                }
+            }
+        }
+    }
+}
+
+proof fn ty_frame(h: &[u64], g: &[u64], t: nat)
+    ensures 8192 <= h.len() && ty_inv(h) && ty_same(h, g) && t < h[1] ==> tyv(g, t) == tyv(h, t)
+{
+    ty_inv(h);
+    tyv(g, t);
+    tyv(h, t);
+    if 8192 <= h.len() && ty_inv(h) && ty_same(h, g) && t < h[1] {
+        ty_keep(h, g, t, t + 1);
+    } else {
+    }
+}
+
+proof fn ty_v1(h: &[u64], t: nat, name: nat)
+    ensures 8192 <= h.len() && ty_inv(h) && t < h[1] && ty_row(h, t, 1, name, 0, 0) ==> tyv(h, t) == Ty::Var(name)
+{
+    tyv(h, t);
+    ty_row(h, t, 1, name, 0, 0);
+}
+
+proof fn ty_v2(h: &[u64], t: nat, name: nat)
+    ensures 8192 <= h.len() && ty_inv(h) && t < h[1] && ty_row(h, t, 2, name, 0, 0) ==> tyv(h, t) == Ty::C0(name)
+{
+    tyv(h, t);
+    ty_row(h, t, 2, name, 0, 0);
+}
+
+proof fn ty_up(h: &[u64], a: nat, f: nat)
+    requires ty_all(h, h[1]) == 1, a < h[1], a < f
+    ensures ty_of(h, a, f) == tyv(h, a)
+{
+    tyv(h, a);
+    ty_fuel(h, a, f, a + 1);
+}
+
+proof fn ty_v3(h: &[u64], t: nat, name: nat, a: nat)
+    ensures
+        8192 <= h.len() && ty_inv(h) && t < h[1] && ty_row(h, t, 3, name, a, 0) ==>
+            a < t && tyv(h, t) == Ty::C1(name, tyv(h, a))
+{
+    tyv(h, t);
+    ty_inv(h);
+    ty_row(h, t, 3, name, a, 0);
+    if 8192 <= h.len() && ty_inv(h) && t < h[1] && ty_row(h, t, 3, name, a, 0) {
+        ty_at(h, h[1], t);
+        ty_ok(h, t);
+        assert a < t;
+        assert ty_of(h, t, t + 1) == Ty::C1(name, ty_of(h, a, t));
+        ty_up(h, a, t);
+    } else {
+    }
+}
+
+proof fn ty_v4(h: &[u64], t: nat, name: nat, a: nat, b: nat)
+    ensures
+        8192 <= h.len() && ty_inv(h) && t < h[1] && ty_row(h, t, 4, name, a, b) ==>
+            a < t && b < t && tyv(h, t) == Ty::C2(name, tyv(h, a), tyv(h, b))
+{
+    tyv(h, t);
+    ty_inv(h);
+    ty_row(h, t, 4, name, a, b);
+    if 8192 <= h.len() && ty_inv(h) && t < h[1] && ty_row(h, t, 4, name, a, b) {
+        ty_at(h, h[1], t);
+        ty_ok(h, t);
+        assert a < t;
+        assert b < t;
+        assert ty_of(h, t, t + 1) == Ty::C2(name, ty_of(h, a, t), ty_of(h, b, t));
+        ty_up(h, a, t);
+        ty_up(h, b, t);
+    } else {
+    }
+}
+
+spec fn ty_hasv(x: Ty, name: nat) -> nat decreases x {
+    match x {
+        Ty::Bad => 0,
+        Ty::Var(n) => if n == name { 1 } else { 0 },
+        Ty::C0(n) => 0,
+        Ty::C1(n, a) => ty_hasv(a, name),
+        Ty::C2(n, a, b) => if ty_hasv(a, name) == 1 { 1 } else { ty_hasv(b, name) }
+    }
+}
+
+proof fn ty_k(h: &[u64], t: nat)
+    ensures 8192 <= h.len() && ty_inv(h) && t < h[1] ==> 1 <= h[16 + 4 * t] && h[16 + 4 * t] <= 4
+{
+    ty_inv(h);
+    if 8192 <= h.len() && ty_inv(h) && t < h[1] {
+        ty_at(h, h[1], t);
+        ty_ok(h, t);
+    } else {
+    }
+}
+
+proof fn ty_c1(h: &[u64], t: nat)
+    ensures 8192 <= h.len() && ty_inv(h) && t < h[1] && h[16 + 4 * t] == 1 ==> tyv(h, t) == Ty::Var(h[17 + 4 * t])
+{
+    tyv(h, t);
+}
+
+proof fn ty_c2(h: &[u64], t: nat)
+    ensures 8192 <= h.len() && ty_inv(h) && t < h[1] && h[16 + 4 * t] == 2 ==> tyv(h, t) == Ty::C0(h[17 + 4 * t])
+{
+    tyv(h, t);
+}
+
+proof fn ty_c3(h: &[u64], t: nat)
+    ensures
+        8192 <= h.len() && ty_inv(h) && t < h[1] && h[16 + 4 * t] == 3 ==>
+            h[18 + 4 * t] < t && tyv(h, t) == Ty::C1(h[17 + 4 * t], tyv(h, h[18 + 4 * t]))
+{
+    tyv(h, t);
+    ty_inv(h);
+    if 8192 <= h.len() && ty_inv(h) && t < h[1] && h[16 + 4 * t] == 3 {
+        ty_at(h, h[1], t);
+        ty_ok(h, t);
+        assert h[18 + 4 * t] < t;
+        assert ty_of(h, t, t + 1) == Ty::C1(h[17 + 4 * t], ty_of(h, h[18 + 4 * t], t));
+        ty_up(h, h[18 + 4 * t], t);
+    } else {
+    }
+}
+
+proof fn ty_c4(h: &[u64], t: nat)
+    ensures
+        8192 <= h.len() && ty_inv(h) && t < h[1] && h[16 + 4 * t] == 4 ==>
+            h[18 + 4 * t] < t && h[19 + 4 * t] < t &&
+            tyv(h, t) == Ty::C2(h[17 + 4 * t], tyv(h, h[18 + 4 * t]), tyv(h, h[19 + 4 * t]))
+{
+    tyv(h, t);
+    ty_inv(h);
+    if 8192 <= h.len() && ty_inv(h) && t < h[1] && h[16 + 4 * t] == 4 {
+        ty_at(h, h[1], t);
+        ty_ok(h, t);
+        assert h[18 + 4 * t] < t;
+        assert h[19 + 4 * t] < t;
+        assert ty_of(h, t, t + 1) == Ty::C2(h[17 + 4 * t], ty_of(h, h[18 + 4 * t], t), ty_of(h, h[19 + 4 * t], t));
+        ty_up(h, h[18 + 4 * t], t);
+        ty_up(h, h[19 + 4 * t], t);
+    } else {
+    }
+}
+
+proof fn has1(h: &[u64], t: nat, name: nat)
+    ensures
+        8192 <= h.len() && ty_inv(h) && t < h[1] && h[16 + 4 * t] == 1 ==>
+            ty_hasv(tyv(h, t), name) == if h[17 + 4 * t] == name { 1 } else { 0 }
+{
+    ty_c1(h, t);
+}
+
+proof fn has2(h: &[u64], t: nat, name: nat)
+    ensures 8192 <= h.len() && ty_inv(h) && t < h[1] && h[16 + 4 * t] == 2 ==> ty_hasv(tyv(h, t), name) == 0
+{
+    ty_c2(h, t);
+}
+
+proof fn has3(h: &[u64], t: nat, name: nat)
+    ensures
+        8192 <= h.len() && ty_inv(h) && t < h[1] && h[16 + 4 * t] == 3 ==>
+            h[18 + 4 * t] < t && ty_hasv(tyv(h, t), name) == ty_hasv(tyv(h, h[18 + 4 * t]), name)
+{
+    ty_c3(h, t);
+}
+
+proof fn has4(h: &[u64], t: nat, name: nat)
+    ensures
+        8192 <= h.len() && ty_inv(h) && t < h[1] && h[16 + 4 * t] == 4 ==>
+            h[18 + 4 * t] < t && h[19 + 4 * t] < t &&
+            ty_hasv(tyv(h, t), name) == if ty_hasv(tyv(h, h[18 + 4 * t]), name) == 1 { 1 } else { ty_hasv(tyv(h, h[19 + 4 * t]), name) }
+{
+    ty_c4(h, t);
+}
+
+spec fn ty_subv(x: Ty, y: Ty) -> nat decreases x {
+    match x {
+        Ty::Bad => 0,
+        Ty::Var(n) => ty_hasv(y, n),
+        Ty::C0(n) => 1,
+        Ty::C1(n, a) => ty_subv(a, y),
+        Ty::C2(n, a, b) => if ty_subv(a, y) == 0 { 0 } else { ty_subv(b, y) }
+    }
+}
+
+proof fn sub1(h: &[u64], t: nat, y: Ty)
+    ensures
+        8192 <= h.len() && ty_inv(h) && t < h[1] && h[16 + 4 * t] == 1 ==>
+            ty_subv(tyv(h, t), y) == ty_hasv(y, h[17 + 4 * t])
+{
+    ty_c1(h, t);
+}
+
+proof fn sub2(h: &[u64], t: nat, y: Ty)
+    ensures 8192 <= h.len() && ty_inv(h) && t < h[1] && h[16 + 4 * t] == 2 ==> ty_subv(tyv(h, t), y) == 1
+{
+    ty_c2(h, t);
+}
+
+proof fn sub3(h: &[u64], t: nat, y: Ty)
+    ensures
+        8192 <= h.len() && ty_inv(h) && t < h[1] && h[16 + 4 * t] == 3 ==>
+            h[18 + 4 * t] < t && ty_subv(tyv(h, t), y) == ty_subv(tyv(h, h[18 + 4 * t]), y)
+{
+    ty_c3(h, t);
+}
+
+proof fn sub4(h: &[u64], t: nat, y: Ty)
+    ensures
+        8192 <= h.len() && ty_inv(h) && t < h[1] && h[16 + 4 * t] == 4 ==>
+            h[18 + 4 * t] < t && h[19 + 4 * t] < t &&
+            ty_subv(tyv(h, t), y) == if ty_subv(tyv(h, h[18 + 4 * t]), y) == 0 { 0 } else { ty_subv(tyv(h, h[19 + 4 * t]), y) }
+{
+    ty_c4(h, t);
 }

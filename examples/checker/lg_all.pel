@@ -1,7 +1,6 @@
-pub fn lg_all(h: &mut [u8], x: u32, body: u32) -> (r: u32)
+pub fn lg_all(h: &mut [u64], x: u32, body: u32) -> (r: u32)
     free r, h
 {
     let l = t_abs(h, x, body);
-    let e = lg_op1(h, 10, l);
-    return e;
+    return lg_op1(h, 10, l);
 }

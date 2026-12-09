@@ -1,4 +1,4 @@
-pub fn tm_col(h: &mut [u8], t: u32, fuel: u32) -> (r: u32)
+pub fn tm_col(h: &mut [u64], t: u32, fuel: u32) -> (r: u32)
     requires fuel <= FUEL
     free r, h
     decreases fuel
@@ -30,6 +30,6 @@ pub fn tm_col(h: &mut [u8], t: u32, fuel: u32) -> (r: u32)
             return 0;
         }
     }
-    let vd1 = mm_mark(h, t);
+    mm_mark(h, t);
     return 1;
 }

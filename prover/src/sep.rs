@@ -8,11 +8,8 @@ fn head_is(t: &Term, name: &str) -> bool {
     is_const(&strip_app(t).0, name)
 }
 
-fn tri_parts(t: &Term) -> Option<(Term, Term, Term)> {
-    let (h, a) = strip_app(t);
-    if !is_const(&h, "tri") || a.len() != 3 {
-        return None;
-    }
+pub(super) fn tri_parts(t: &Term) -> Option<(Term, Term, Term)> {
+    let (_, a) = tri_args(t)?;
     let (c, b) = strip_app(&a[1]);
     if !is_const(&c, "cst") || b.len() != 5 {
         return None;
@@ -20,7 +17,18 @@ fn tri_parts(t: &Term) -> Option<(Term, Term, Term)> {
     Some((a[0].clone(), b[0].clone(), b[4].clone()))
 }
 
-fn split_pc(p: &Term) -> (Term, u128) {
+pub(super) fn tri_args(t: &Term) -> Option<(Option<(Term, Term)>, Vec<Term>)> {
+    let (h, a) = strip_app(t);
+    if is_const(&h, "tri") && a.len() == 3 {
+        return Some((None, a));
+    }
+    if is_const(&h, "tro") && a.len() == 5 {
+        return Some((Some((a[1].clone(), a[2].clone())), vec![a[0].clone(), a[3].clone(), a[4].clone()]));
+    }
+    None
+}
+
+pub(super) fn split_pc(p: &Term) -> (Term, u128) {
     if let Some((q, k)) = dest_binary("+", p) {
         if let Some(n) = crate::arith::dest_numeral(&k) {
             return (q, n);
@@ -33,7 +41,7 @@ fn add_num(q: &Term, n: u128) -> Res<Term> {
     num_op("+", q, &crate::arith::mk_numeral(n)?)
 }
 
-fn pieces(xs: &Term) -> Vec<Term> {
+pub(super) fn pieces(xs: &Term) -> Vec<Term> {
     let mut out = vec![];
     let mut t = xs.clone();
     loop {
@@ -78,7 +86,7 @@ fn alias_sum(g: &Goal, t: &Term) -> Res<Term> {
     Ok(g.asms.iter().find_map(|(_, h)| h.dest_eq().filter(|(l, _)| reg && **l == *t).map(|(_, r)| r.clone())).unwrap_or_else(|| t.clone()))
 }
 
-fn premises(t: &Term) -> (Vec<Term>, Term) {
+pub(super) fn premises(t: &Term) -> (Vec<Term>, Term) {
     let mut out = vec![];
     let mut t = t.clone();
     while let Some((a, b)) = dest_binary("==>", &t) {
@@ -95,7 +103,7 @@ fn base_name(v: &Term) -> String {
     }
 }
 
-fn conj_parts(t: &Term, out: &mut Vec<Term>) {
+pub(super) fn conj_parts(t: &Term, out: &mut Vec<Term>) {
     match dest_binary("/\\", t) {
         Some((a, b)) => {
             conj_parts(&a, out);
@@ -171,8 +179,30 @@ impl Context {
         let upd = if self.thms.contains_key("upd_read") { "upd_read" } else { "UPDATE_def" };
         let mut names: Vec<String> = [upd, "pnth_def", "pset_def", "sq_at_put_if", "sq_len_put"].iter().map(|s| s.to_string()).collect();
         names.extend(defs.iter().cloned());
-        let lens: Vec<(String, Term)> = g.asms.iter().filter(|(_, x)| x.dest_eq().is_some_and(|(l, r)| crate::arith::dest_numeral(r).is_some() && is_const(&strip_app(l).0, "sq_len"))).cloned().collect();
-        self.simplifier(&Goal { asms: lens, concl: g.concl.clone() }, &names, true, true)?.conv(t)
+        if self.thms.contains_key("cs_low") {
+            names.extend((1..64).map(|k| format!("pw_{k}")));
+        }
+        let loopy = |l: &Term| {
+            let (h, a) = strip_app(l);
+            let var = |t: &Term, p: &str| matches!(t.kind(), Kind::Var(n) if n.starts_with(p));
+            a.last().is_some_and(|x| crate::arith::dest_numeral(x).is_some()) && (a.len() == 1 && var(&h, "rg") || a.len() == 2 && is_const(&h, "sq_at") && var(&a[0], "tl"))
+        };
+        let lens: Vec<(String, Term)> = g.asms.iter().filter(|(_, x)| x.dest_eq().is_some_and(|(l, r)| crate::arith::dest_numeral(r).is_some() && is_const(&strip_app(l).0, "sq_len") || super::sepdrive::driving() && loopy(l))).cloned().collect();
+        let eq = self.simplifier(&Goal { asms: lens, concl: g.concl.clone() }, &names, true, true)?.conv(t)?;
+        if !super::sepdrive::driving() || !self.thms.contains_key("cs_low") {
+            return Ok(eq);
+        }
+        let puts = |c: &Term| dest_binary("/\\", c).is_some_and(|(l, r)| l.dest_eq().is_some() && dest_binary("<", &r).is_some()) || dest_binary("<", c).is_some_and(|(l, r)| crate::arith::dest_numeral(&r).is_some() && show(&l).starts_with("r ")) || c.dest_eq().is_some_and(|(l, r)| show(l).starts_with("r ") && show(r).starts_with("r "));
+        let now = rhs(&eq)?;
+        let mut cs = vec![];
+        super::sepfast::conds(&now, &mut cs);
+        if !cs.iter().any(|c| puts(c)) {
+            return Ok(eq);
+        }
+        match self.ifs_conv(g, &now, &puts) {
+            Ok(more) => Thm::trans(&eq, &more),
+            Err(_) => Ok(eq),
+        }
     }
 
     pub(super) fn sx(&self, g: &Goal, defs: &[String], first: bool, k: Next) -> Res<Thm> {
@@ -180,10 +210,22 @@ impl Context {
             eprintln!("sx {}", tri_parts(&g.concl).map(|(_, p, _)| show(&p)).unwrap_or_else(|| show(&g.concl).chars().take(300).collect()));
         }
         let Some((f, pc, mem)) = tri_parts(&g.concl) else { return k(g) };
+        if let Some((Some((o, _)), _)) = tri_args(&g.concl) {
+            if let Some(e) = self.obs_conv(g, defs, &o)? {
+                let whole = Simp::new(&[e])?.conv(&g.concl)?;
+                let goal = rhs(&whole)?;
+                return Thm::eq_mp(&sym(&whole)?, &self.sx(&g.to(&goal), defs, first, k)?);
+            }
+        }
         if let Some((whole, sub)) = self.sx_short(g)? {
             return Thm::eq_mp(&sym(&whole)?, &self.sx(&sub, defs, first, k)?);
         }
-        if !first {
+        if super::sepdrive::driving() {
+            if let Some(th) = self.dr_head(g, defs, k)? {
+                return Ok(th);
+            }
+        }
+        if !first && !super::sepdrive::driving() {
             for (n, t) in &g.asms {
                 if !n.starts_with("cut") {
                     continue;
@@ -210,9 +252,12 @@ impl Context {
         let (h, args) = strip_app(&ins);
         let Kind::Const(name) = h.kind() else { return Err("symex: bad instruction".into()) };
         if name.as_ref() == "Blr" {
-            return k(g);
+            return match super::sepdrive::driving() {
+                true => self.dr_call(g, defs, k),
+                false => k(g),
+            };
         }
-        let lemma = format!("cs_{}", name.to_lowercase());
+        let lemma = super::sepdrive::on(&format!("cs_{}", name.to_lowercase()));
         let th = self.thms.get(&lemma).cloned().ok_or_else(|| format!("symex: no rule {lemma} for {}", show(&ins)))?;
         let (vars, body) = spec_all(&th)?;
         let (prems, concl) = premises(body.concl());
@@ -322,6 +367,8 @@ impl Context {
             }
         }
         let v = rhs(&self.sx_simp(g, defs, l)?)?;
+        let (wider, _) = self.reads_goal(g, &v);
+        let g = &wider;
         let (h, a) = strip_app(&v);
         if a.len() == 2 && ["WADD", "WSUB", "WMUL", "WDIV"].iter().any(|n| is_const(&h, n)) {
             if let (Some(x), Some(y)) = (crate::arith::dest_numeral(&a[0]), crate::arith::dest_numeral(&a[1])) {
@@ -371,7 +418,137 @@ impl Context {
         Ok(v)
     }
 
+    pub(super) fn obs_conv(&self, g: &Goal, defs: &[String], t: &Term) -> Res<Option<Thm>> {
+        let (h, a) = strip_app(t);
+        if !is_const(&h, "lk") && !is_const(&h, "SCons") && a.len() >= 2 && a.iter().any(|o| head_is(o, "lk")) {
+            return self.obs_called(g, defs, t).map(Some);
+        }
+        if !is_const(&h, "lk") || a.len() != 4 {
+            return Ok(None);
+        }
+        let names: Vec<String> = ["lk_def", "la_def", "ala_def", "vla_def", "Low_def", "Lsri_def", "Lsli_def", "Addw_def"].iter().filter(|n| self.thms.contains_key(**n)).map(|s| s.to_string()).collect();
+        let rv = Term::var("obs%r", a[1].ty().clone())?;
+        let pv = Term::var("obs%p", a[2].ty().clone())?;
+        let ov = Term::var("obs%o", a[3].ty().clone())?;
+        let gen = Term::app(&Term::app(&Term::app(&Term::app(&h, &a[0])?, &rv)?, &pv)?, &ov)?;
+        let e = self.simplifier(&Goal { asms: vec![], concl: g.concl.clone() }, &names, true, false)?.conv(&gen)?;
+        let e = Thm::inst(&[(rv, a[1].clone()), (pv, a[2].clone()), (ov, a[3].clone())], &e)?;
+        let more = self.obs_addrs(g, defs, &rhs(&e)?, &a[3], true)?;
+        Ok(Some(Thm::trans(&e, &more)?))
+    }
+
+    fn obs_called(&self, g: &Goal, defs: &[String], t: &Term) -> Res<Thm> {
+        let (h0, a0) = strip_app(t);
+        let at = a0.iter().position(|o| head_is(o, "lk")).ok_or("sep: the observation after a call")?;
+        let inner = self.obs_conv(g, defs, &a0[at])?.ok_or("sep: the observation at a call")?;
+        let mut th = Thm::refl(&h0)?;
+        for (i, x) in a0.iter().enumerate() {
+            th = Thm::comb(&th, &if i == at { inner.clone() } else { Thm::refl(x)? })?;
+        }
+        for _ in 0..64 {
+            let cur = rhs(&th)?;
+            let (h, a) = strip_app(&cur);
+            if is_const(&h, "pickl") && a.len() == 4 {
+                let seven = self.sx_simp(g, defs, &Term::app(&a[2], &crate::arith::mk_numeral(7)?)?)?;
+                let more = match crate::arith::dest_numeral(&rhs(&seven)?) {
+                    Some(0) => {
+                        let mut rule = self.lookup(g, "pickl_zero")?;
+                        for x in &a {
+                            rule = spec(x, &rule)?;
+                        }
+                        mp(&rule, &seven)?
+                    }
+                    Some(n) => {
+                        let k = crate::arith::mk_numeral(n - 1)?;
+                        let sum = num_op("+", &k, &crate::arith::mk_numeral(1)?)?;
+                        let split = self.lscript(g, &Term::eq(&rhs(&seven)?, &sum)?, "arith")?;
+                        let mut rule = self.lookup(g, "pickl_next")?;
+                        for x in a.iter().chain([&k]) {
+                            rule = spec(x, &rule)?;
+                        }
+                        mp(&rule, &Thm::trans(&seven, &split)?)?
+                    }
+                    None => return Err(format!("sep: cannot tell which function is called: {}", show(&rhs(&seven)?).chars().take(200).collect::<String>())),
+                };
+                th = Thm::trans(&th, &more)?;
+                continue;
+            }
+            if matches!(h.kind(), Kind::Abs(..)) {
+                let mut redex = h.clone();
+                let mut step = Thm::refl(&h)?;
+                for x in &a {
+                    redex = Term::app(&redex, x)?;
+                    step = ap_thm(&step, x)?;
+                    if let Ok(b) = Thm::beta(&redex) {
+                        step = Thm::trans(&step, &b)?;
+                        redex = rhs(&step)?;
+                    }
+                }
+                if rhs(&step)? == cur {
+                    break;
+                }
+                th = Thm::trans(&th, &step)?;
+                continue;
+            }
+            break;
+        }
+        let cur = rhs(&th)?;
+        let (h, a) = strip_app(&cur);
+        let mut args = Thm::refl(&h)?;
+        for x in a.iter() {
+            let e = match x.ty() == cur.ty() {
+                false => self.sx_simp(g, defs, x)?,
+                true => Thm::refl(x)?,
+            };
+            args = Thm::comb(&args, &e)?;
+        }
+        Thm::trans(&th, &args)
+    }
+
+    fn obs_addrs(&self, g: &Goal, defs: &[String], t: &Term, stop: &Term, first: bool) -> Res<Thm> {
+        let (h, a) = strip_app(t);
+        if t == stop || !is_const(&h, "SCons") || a.len() != 2 {
+            return Thm::refl(t);
+        }
+        let head = match first {
+            true => Thm::refl(&a[0])?,
+            false => self.sx_simp(g, defs, &a[0])?,
+        };
+        let tail = self.obs_addrs(g, defs, &a[1], stop, false)?;
+        Thm::comb(&ap_term(&h, &head)?, &tail)
+    }
+
+    fn obs_leaf(&self, g: &Goal, defs: &[String], l: &Term, r: &Term) -> Res<Thm> {
+        if super::sepdrive::dry() {
+            return super::sepdrive::fake(&Term::eq(l, r)?);
+        }
+        let e = self.obs_conv(g, defs, l)?.ok_or("sep: the observation at the return")?;
+        let now = rhs(&e)?;
+        if super::sepdrive::leak_out().is_some() {
+            self.leak_put(g, "exit", &now)?;
+            let any = self.lookup(g, "anyobs")?;
+            return Thm::trans(&e, &spec(r, &spec(&now, &any)?)?);
+        }
+        let mut names: Vec<String> = vec![];
+        if let Kind::Const(c) = strip_app(r).0.kind() {
+            names.extend(Some(format!("{c}_def")).filter(|d| self.thms.contains_key(d)));
+        }
+        let none = Goal { asms: vec![], concl: g.concl.clone() };
+        let el = self.obs_close(g, &now)?;
+        let er = self.simplifier(&none, &names, false, false)?.conv(r)?;
+        let er = Thm::trans(&er, &beta_norm(&rhs(&er)?)?)?;
+        let er = Thm::trans(&er, &self.obs_pick(g, &rhs(&er)?)?)?;
+        if rhs(&el)? != rhs(&er)? {
+            let cut = |t: &Term| show(t).chars().take(600).collect::<String>();
+            return Err(format!("sep: what the code lets be observed up to the return is not what the contract states\n  code: {}\n  stated: {}", cut(&rhs(&el)?), cut(&rhs(&er)?)));
+        }
+        Thm::trans(&Thm::trans(&e, &el)?, &sym(&er)?)
+    }
+
     fn sx_prem(&self, g: &Goal, defs: &[String], pc: &Term, a: &Term, k: Next) -> Res<Thm> {
+        if let Some((l, r)) = a.dest_eq().filter(|(l, _)| super::sepdrive::obs() && head_is(l, "lk")) {
+            return self.obs_leaf(g, defs, l, r);
+        }
         if tri_parts(a).is_some() {
             return self.sx(&g.to(a), defs, false, k);
         }
@@ -448,6 +625,11 @@ impl Context {
                 }
                 got.extend(self.cond_facts(&sub));
                 got.extend(self.or_facts(&sub, &got));
+                if super::sepdrive::driving() && !super::sepdrive::dry() {
+                    let mut with = sub.clone();
+                    with.asms.extend(got.iter().map(|th| (String::new(), th.concl().clone())));
+                    got.extend(self.dr_chain(&with));
+                }
                 got.retain(|th| !sub.asms.iter().any(|(_, t)| t == th.concl()));
                 for th in &got {
                     sub.asms.push((sub.new_name(), th.concl().clone()));
@@ -458,7 +640,10 @@ impl Context {
                 for th in &bytes {
                     sub.asms.push((sub.new_name(), th.concl().clone()));
                 }
-                let mut th = self.sx(&sub, defs, false, k)?;
+                let pushed = self.path_push(g, defs, &c)?;
+                let th = self.sx(&sub, defs, false, k);
+                super::sepdrive::path_pop(pushed);
+                let mut th = th?;
                 for fact in bytes.iter().rev() {
                     th = prove_hyp(fact, &th)?;
                 }
@@ -491,7 +676,10 @@ impl Context {
                 }
                 seen = Some(rhs(&eq)?);
             }
-            let more: String = defs.iter().map(|d| format!(", {d}")).collect();
+            let mut more: String = defs.iter().map(|d| format!(", {d}")).collect();
+            if self.thms.contains_key("cs_low") && show(l).contains("pow2") {
+                more += &(1..64).map(|k| format!(", pw_{k}")).collect::<String>();
+            }
             let s = "simp [UPDATE_def, sq_at_put_if, sq_len_put@]";
             let (wadd, wsub, diff) = match &seen {
                 Some(v) => (head_is(v, "WADD"), head_is(v, "WSUB"), show(v).contains("DIFF")),
@@ -519,8 +707,15 @@ impl Context {
                     texts.push(t.to_string());
                 }
             }
+            let (wider, facts) = match &seen {
+                Some(v) => self.reads_goal(g, v),
+                None => (g.clone(), vec![]),
+            };
             for text in &texts {
-                if let Ok(th) = self.script(g, a, &sepfast_reads(&self.thms, &text.replace('@', &more))) {
+                if let Ok(mut th) = self.script(&wider, a, &sepfast_reads(&self.thms, &text.replace('@', &more))) {
+                    for fact in facts.iter().rev() {
+                        th = prove_hyp(fact, &th)?;
+                    }
                     return Ok(th);
                 }
             }
@@ -528,14 +723,20 @@ impl Context {
         if let Some(th) = g.asms.iter().find(|(_, t)| t == a).map(|(_, t)| Thm::assume(t)) {
             return th;
         }
+        let plain = !head_is(a, "!") && !head_is(a, "?");
         if let Ok(cv) = self.sx_simp(g, defs, a) {
-            if is_const(&rhs(&cv)?, "T") {
+            let now = rhs(&cv)?;
+            if is_const(&now, "T") {
                 return Thm::eq_mp(&sym(&cv)?, &truth()?);
             }
+            if plain && super::sepdrive::driving() && now != *a {
+                if let Ok(th) = self.script(g, &now, "{ arith | { diffs; arith } | { apply wsub_diff >> { assumption | arith | { norms; arith } } } | { norms; { arith | { diffs; arith } | { apply wsub_diff >> { assumption | arith } } } } }") {
+                    return Thm::eq_mp(&sym(&cv)?, &th);
+                }
+            }
         }
-        let plain = !head_is(a, "!") && !head_is(a, "?");
         if plain {
-            for text in ["arith", "diffs; arith", "arith [WORD_def]"] {
+            for text in ["arith", "diffs; arith", "arith [WORD_def]", "norms; { arith | { diffs; arith } }"] {
                 if let Ok(th) = self.script(g, a, text) {
                     return Ok(th);
                 }
@@ -559,7 +760,35 @@ impl Context {
         })
     }
 
-    fn read_facts(&self, g: &Goal, sq: &Term, i: &Term) -> Vec<Thm> {
+    fn reads_goal(&self, g: &Goal, t: &Term) -> (Goal, Vec<Thm>) {
+        let mut ats = vec![];
+        sq_ats(t, &mut ats);
+        let mut wider = g.clone();
+        let mut facts: Vec<Thm> = vec![];
+        for (sq, i) in &ats {
+            for th in self.read_facts(g, sq, i) {
+                if !wider.asms.iter().any(|(_, x)| x == th.concl()) {
+                    wider.asms.push((wider.new_name(), th.concl().clone()));
+                    facts.push(th);
+                }
+            }
+        }
+        let mut bits = vec![];
+        bit_terms(t, &mut bits);
+        for (name, x, y) in &bits {
+            let Some(th) = self.thms.get(*name) else { continue };
+            let Ok(th) = spec(x, th).and_then(|th| spec(y, &th)) else { continue };
+            for c in conjuncts(&th).unwrap_or_default() {
+                if !wider.asms.iter().any(|(_, x)| x == c.concl()) {
+                    wider.asms.push((wider.new_name(), c.concl().clone()));
+                    facts.push(c);
+                }
+            }
+        }
+        (wider, facts)
+    }
+
+    pub(super) fn read_facts(&self, g: &Goal, sq: &Term, i: &Term) -> Vec<Thm> {
         let mut out = vec![];
         for (_, t) in &g.asms {
             let Some((v, body)) = open_quant("!", t) else { continue };
@@ -768,6 +997,20 @@ fn wadds(t: &Term, out: &mut Vec<Term>) {
         }
         Kind::Abs(_, b) => wadds(b, out),
         _ => {}
+    }
+}
+
+fn bit_terms(t: &Term, out: &mut Vec<(&'static str, Term, Term)>) {
+    let (h, a) = strip_app(t);
+    for x in &a {
+        bit_terms(x, out);
+    }
+    if a.len() == 2 {
+        for (c, n) in [("BAND", "band_facts"), ("BOR", "bor_facts"), ("BXOR", "bxor_facts")] {
+            if is_const(&h, c) && !out.iter().any(|(_, x, y)| *x == a[0] && *y == a[1]) {
+                out.push((n, a[0].clone(), a[1].clone()));
+            }
+        }
     }
 }
 

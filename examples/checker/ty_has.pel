@@ -1,12 +1,19 @@
-pub fn ty_has(h: &[u8], t: u32, name: u32, fuel: u32) -> (r: u32)
+pub fn ty_has(h: &[u64], t: u32, name: u32, fuel: u32) -> (r: u32)
     requires fuel <= FUEL
-    ensures r <= 1
+    ensures
+        r <= 1,
+        8192 <= h.len() && ty_inv(h) && t < h[1] && t < fuel ==> r == ty_hasv(tyv(h, t), name)
     free r
     decreases fuel
 {
     if fuel == 0 {
         return 0;
     }
+    ty_k(h, t);
+    has1(h, t, name);
+    has2(h, t, name);
+    has3(h, t, name);
+    has4(h, t, name);
     let kind = ty_kind(h, t);
     if kind == 1 {
         if ty_name(h, t) == name {
@@ -26,6 +33,5 @@ pub fn ty_has(h: &[u8], t: u32, name: u32, fuel: u32) -> (r: u32)
         return 0;
     }
     let b = ty_b(h, t);
-    let y = ty_has(h, b, name, fuel - 1);
-    return y;
+    return ty_has(h, b, name, fuel - 1);
 }

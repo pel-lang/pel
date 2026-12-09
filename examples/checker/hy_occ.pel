@@ -1,10 +1,9 @@
-pub fn hy_occ(o: &[u8], h: &mut [u8], hy: u32) -> (r: u32)
+pub fn hy_occ(o: &[u64], h: &mut [u64], hy: u32) -> (r: u32)
     free r, h
 {
     let n = hy_len(o, hy);
     let mut k: u32 = 0;
     while k < n
-        invariant n < 4294967296
     {
         let t = hy_at(o, hy, k);
         let s = tm_occ(h, t, FUEL);

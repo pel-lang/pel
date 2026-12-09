@@ -7,10 +7,7 @@ thread_local! {
 
 impl Context {
     pub(super) fn sx_mark(&self, g: &Goal, defs: &[String], first: bool, k: Next) -> Res<Option<Thm>> {
-        let (h, a) = strip_app(&g.concl);
-        if !is_const(&h, "tri") || a.len() != 3 {
-            return Ok(None);
-        }
+        let Some((_, a)) = super::sep::tri_args(&g.concl) else { return Ok(None) };
         let (c, b) = strip_app(&a[1]);
         if !is_const(&c, "cst") || b.len() != 5 {
             return Ok(None);
@@ -91,6 +88,17 @@ impl Context {
             let name = (0..).map(|i| format!("hf{n}x{i}")).find(|x| !g.asms.iter().any(|(y, _)| y == x)).unwrap_or_default();
             let mut more = vec![fold(th.clone())];
             sub.asms.push((name.clone(), more[0].concl().clone()));
+            let parts = conjuncts(&th)?;
+            if parts.len() > 1 && parts.last().is_some_and(|l| dest_binary("==>", l.concl()).is_none()) && parts[0].concl().dest_eq().is_some_and(|(a, b)| a == b) {
+                for (i, c) in parts.into_iter().enumerate() {
+                    if c.concl().dest_eq().is_some_and(|(a, b)| a == b) {
+                        continue;
+                    }
+                    let c = fold(c);
+                    sub.asms.push((format!("{name}e{i}"), c.concl().clone()));
+                    more.push(c);
+                }
+            }
             if let Some(last) = conjuncts(&th)?.pop() {
                 if let Some((pre, _)) = dest_binary("==>", last.concl()) {
                     let none = Goal { asms: vec![], concl: g.concl.clone() };
@@ -415,7 +423,7 @@ fn indices(t: &Term, out: &mut Vec<(Term, Term)>) {
     }
 }
 fn head_is_tri(t: &Term) -> bool {
-    is_const(&strip_app(t).0, "tri")
+    is_const(&strip_app(t).0, "tri") || is_const(&strip_app(t).0, "tro")
 }
 
 fn reg_terms(t: &Term, r: &Term, out: &mut Vec<Term>) {

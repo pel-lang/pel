@@ -1,0 +1,17 @@
+pub fn six(h: &[u64], a: u32, b: u32, c: u32, d: u32, e: u32) -> (r: u32)
+    ensures
+        r <= 3
+    free r
+{
+    let mut n: u32 = 0;
+    if get(h, 1) == a && get(h, 2) == b {
+        n = n + 1;
+    }
+    if get(h, 3) == c && get(h, 4) == d {
+        n = n + 1;
+    }
+    if get(h, 5) == e && get(h, 6) == a + b {
+        n = n + 1;
+    }
+    return n;
+}

@@ -261,7 +261,8 @@ fn uniques(j: &Job) -> Res<Vec<Unique>> {
     let roles: String = (0..hyps.len()).map(|i| format!("intro_role f{i}; ")).collect();
     let split = format!(" | {{ unfold [{}]; intro; auto }}", defs.join(", "));
     let typed = ens.iter().any(|a| a.1.starts_with("spec_"));
-    let proof = |deep: bool| format!("  {{ {{ unfold [{d}]; {ones}{roles}each f; intro; close }}{} | {{ unfold [{d}]; intro; close }} }}", if deep || typed { split.as_str() } else { "" }, d = defs.join(", "));
+    let whole = src.split(&format!("define pel_{name}_{v}ensures ")).nth(1).and_then(|r| r.split("\n\n").next()).is_some_and(|b| b.contains("= (sq_of ") || b.contains("= s_"));
+    let proof = |deep: bool| format!("  {{ {{ unfold [{d}]; {ones}{roles}each f; intro; close }}{} | {{ unfold [{d}]; intro; close }} }}", if deep || typed || whole { split.as_str() } else { "" }, d = defs.join(", "));
     let make = |thm: String, goal: String| Claim { name: thm, stmt: format!("!{}.\n  {} ==>\n  {goal}", binders.join(" "), hyps.join(" ==>\n  ")), proof: proof(!goal.contains("sq_at")) };
     let body = src.split(&format!("define pel_{name}_{v}ensures ")).nth(1).and_then(|r| r.split("\n\n").next()).unwrap_or("");
     let alt = |x: &str| -> Option<String> {

@@ -1001,9 +1001,6 @@ impl Elab {
                     let callee = &self.module.funcs[index as usize];
                     if !callee.ghost {
                         let (index, args) = self.call(&scope, line, f, args)?;
-                        if self.results[index as usize].is_some() && !self.quiet[index as usize] {
-                            return err(line, format!("the result of {f} is unused"));
-                        }
                         core::StmtKind::Call(vec![], index, args)
                     } else {
                         let slots = callee.slots[..callee.params as usize].to_vec();

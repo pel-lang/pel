@@ -1,15 +1,11 @@
-pub fn get(h: &[u8], i: usize) -> (r: u32)
+pub fn get(h: &[u64], i: usize) -> (r: u32)
     ensures
-        i < h.len() / 4 ==> r == cell(h, i),
-        i >= h.len() / 4 ==> r == 0,
+        i < h.len() ==> r == h[i] % 4294967296,
+        i >= h.len() ==> r == 0
 {
-    if i >= h.len() / 4 {
+    if i >= h.len() {
         return 0;
     }
-    let p = 4 * i;
-    let a = h[p] as u32;
-    let b = h[p + 1] as u32;
-    let c = h[p + 2] as u32;
-    let d = h[p + 3] as u32;
-    return a + 256 * b + 65536 * c + 16777216 * d;
+    let x = h[i] % 4294967296;
+    return x as u32;
 }

@@ -1,19 +1,12 @@
-pub fn tm_new(h: &mut [u8], at: usize) -> (r: u32)
+pub fn tm_new(h: &mut [u64], at: usize, c0: u32, a: u32, b: u32, ty: u32) -> (r: u32)
     free r, h
 {
-    let n = rd(h, 0);
+    let n = get(h, 0);
     if n >= MAXTM {
         return NONE;
     }
-    let c0 = rd(h, 4);
-    let vd1 = wr(h, TMB + 4 * (n as usize), c0);
-    let a = rd(h, 5);
-    let vd2 = wr(h, TMB + 4 * (n as usize) + 1, a);
-    let b = rd(h, 6);
-    let vd3 = wr(h, TMB + 4 * (n as usize) + 2, b);
-    let ty = rd(h, 7);
-    let vd4 = wr(h, TMB + 4 * (n as usize) + 3, ty);
-    let vd5 = wr(h, 0, n + 1);
-    let vd6 = wr(h, at, n + 1);
+    row4(h, TMB + 4 * (n as usize), c0, a, b, ty);
+    put(h, 0, n + 1);
+    put(h, at, n + 1);
     return n;
 }

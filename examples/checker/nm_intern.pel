@@ -1,10 +1,9 @@
-pub fn nm_intern(input: &[u8], o: &mut [u8]) -> (r: u32)
+pub fn nm_intern(tok: &[u8], o: &mut [u64]) -> (r: u32)
     free r, o
 {
-    let k = nm_find(input, o);
+    let k = nm_find(tok, o);
     if k != NONE {
         return k;
     }
-    let j = nm_add(input, o);
-    return j;
+    return nm_add(tok, o);
 }

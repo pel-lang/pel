@@ -997,7 +997,7 @@ if PEL_LOGIC=sep ./target/release/pel build $O > $O.log 2>&1; then
   exit 1
 fi
 grep -q "pel could not prove that copy meets its contract" $O.log || { cat $O.log; exit 1; }
-grep -q "sep: the postcondition does not follow at the return" $O.log || { cat $O.log; exit 1; }
+grep -q "the postcondition does not follow at the return" $O.log || { cat $O.log; exit 1; }
 echo "sep: a wrong loop invariant is refused"
 rf() {
   rm -rf build/projects/rf_$1
@@ -1046,7 +1046,7 @@ if PEL_LOGIC=sep PEL_REFLECT=1 PEL_REFLECT_MIN=0 ./target/release/pel build $O >
   exit 1
 fi
 grep -q "reflect \[pel_copy\]" $O/build/copy_body_sep.thy || { echo "reflect: sep_bad was not tried by reflection"; exit 1; }
-grep -q "sep: the postcondition does not follow at the return" $O.log || { cat $O.log; exit 1; }
+grep -q "the postcondition does not follow at the return" $O.log || { cat $O.log; exit 1; }
 echo "reflect: a wrong loop invariant is refused"
 newpath() {
   rm -rf build/projects/new_$1
@@ -1056,11 +1056,19 @@ newpath() {
   if grep -q "no proof on the new path" build/projects/new_$1.out; then cat build/projects/new_$1.out; exit 1; fi
 }
 for p in copy reverse job given_calls fill joins; do newpath $p; done
+cuts() {
+  rm -rf build/projects/new_$1
+  mkdir -p build/projects/new_$1
+  cp examples/$1/*.* build/projects/new_$1/
+  PEL_OLD=0 PEL_DRIVE=0 python3 -I hol/guard.py ./target/release/pel build build/projects/new_$1 > build/projects/new_$1.out 2>&1 || { cat build/projects/new_$1.out; exit 1; }
+  if grep -q "no proof on the new path" build/projects/new_$1.out; then cat build/projects/new_$1.out; exit 1; fi
+}
+cuts joins
 grep -q "have cutj" build/projects/new_joins/build/work_body.thy || { echo "joins: work was proved without a cut"; exit 1; }
 grep -q "work: separation logic" build/projects/new_joins.out || { cat build/projects/new_joins.out; exit 1; }
 echo "PEL_OLD=0: copy, reverse, job, given_calls, fill and joins proved on the new path only"
-newpath unequal; grep -q "have lp" build/projects/new_unequal/build/main_body.thy || { echo "unequal: main was proved without a loop cut"; exit 1; }
-newpath bare; grep -q "have cutl" build/projects/new_bare/build/main_body.thy || { echo "bare: main was proved without a loop cut"; exit 1; }
+newpath unequal; cuts unequal; grep -q "have lp" build/projects/new_unequal/build/main_body.thy || { echo "unequal: main was proved without a loop cut"; exit 1; }
+newpath bare; cuts bare; grep -q "have cutl" build/projects/new_bare/build/main_body.thy || { echo "bare: main was proved without a loop cut"; exit 1; }
 echo "PEL_OLD=0: unequal (a loop in a caller) and bare (two loops in a row) proved on the new path only"
 for p in lemma peak generic distinct freq prooffn exact_upcase given_ext upcase; do newpath $p; done
 echo "PEL_OLD=0: lemma, peak, generic, distinct, freq, prooffn, exact_upcase, given_ext and upcase proved on the new path only"

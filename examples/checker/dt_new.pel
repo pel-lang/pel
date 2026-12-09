@@ -1,12 +1,12 @@
-pub fn dt_new(o: &[u8], h: &mut [u8], name: u32) -> (r: u32)
+pub fn dt_new(o: &[u64], h: &mut [u64], name: u32) -> (r: u32)
     free r, h
 {
-    let n = rd(h, 3);
+    let n = get(h, 3);
     if n == 0 {
         let t = ty_con(h, name, 0, 0, 0);
         return t;
     }
-    let x = rd(h, ENB);
+    let x = get(h, ENB);
     if n == 1 {
         let a = ty_var(h, x);
         let t = ty_con(h, name, 1, a, 0);
@@ -15,7 +15,7 @@ pub fn dt_new(o: &[u8], h: &mut [u8], name: u32) -> (r: u32)
     if n > 2 {
         return NONE;
     }
-    let y = rd(h, ENB + 2);
+    let y = get(h, ENB + 2);
     let lt = nm_lt(o, y, x);
     if lt == 1 {
         let a = ty_var(h, y);

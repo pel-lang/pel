@@ -52,6 +52,28 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
 
 pub const CAPACITY: u64 = 1 << 20;
 
+static WORDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(131072);
+
+pub fn heap_words() -> u64 {
+    WORDS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_heap(root: &std::path::Path) -> Result<(), String> {
+    let Ok(text) = std::fs::read_to_string(root.join("pel.toml")) else { return Ok(()) };
+    for l in text.lines() {
+        let Some((k, v)) = l.split('#').next().unwrap_or("").split_once('=') else { continue };
+        if k.trim() != "heap_words" {
+            continue;
+        }
+        let n: u64 = v.trim().parse().map_err(|_| format!("pel.toml: heap_words = {}: write a number", v.trim()))?;
+        if n == 0 || n % 65536 != 0 || n / 65536 >= 65536 {
+            return Err("pel.toml: heap_words must be a multiple of 65536 below 4294967296".into());
+        }
+        WORDS.store(n, std::sync::atomic::Ordering::Relaxed);
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy)]
 enum Op {
     Word(u32),
@@ -135,7 +157,7 @@ fn start_ops(shape: Shape, os: Os) -> Vec<(Option<&'static str>, Op)> {
             (None, mov(2, 24)),
             (None, mov(3, 21)),
             (None, add(4, 24, 21)),
-            (None, movz(5, 2, 1)),
+            (None, movz(5, (heap_words() / 65536) as u32, 1)),
         ],
         Shape::Whole => vec![
             (Some("done"), mov(0, 19)),
@@ -375,7 +397,8 @@ pub fn executable(main: &[u8], shape: Shape) -> Result<Vec<u8>, String> {
         match shape {
             Shape::Whole => CAPACITY,
             Shape::Split => 2 * CAPACITY,
-            Shape::Arena | Shape::Words => 3 * CAPACITY,
+            Shape::Arena => 3 * CAPACITY,
+            Shape::Words => 2 * CAPACITY + 8 * heap_words(),
         },
         PAGE,
     );
@@ -463,7 +486,8 @@ pub fn elf(main: &[u8], shape: Shape) -> Result<Vec<u8>, String> {
     let data_size = match shape {
         Shape::Whole => CAPACITY,
         Shape::Split => 2 * CAPACITY,
-        Shape::Arena | Shape::Words => 3 * CAPACITY,
+        Shape::Arena => 3 * CAPACITY,
+            Shape::Words => 2 * CAPACITY + 8 * heap_words(),
     };
     image(linux_code(main, shape)?, data_size)
 }

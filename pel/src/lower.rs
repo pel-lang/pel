@@ -1,4 +1,4 @@
-pub const DECODE: &str = "apply load_word { { compute [decode_def, reg_def, sext_def, word_def] } | { apply dec_by { simp [word_def, encode_def, vencode_def, aencode_def] } { { apply trip_mov >> simp [sext_def] } | { apply trip_addi >> simp [sext_def] } | { apply trip_strx >> simp [sext_def] } | { apply trip_movz >> simp [sext_def] } | { apply trip_add >> simp [sext_def] } | { apply trip_sub >> simp [sext_def] } | { apply trip_udiv >> simp [sext_def] } | { apply trip_andx >> simp [sext_def] } | { apply trip_orr >> simp [sext_def] } | { apply trip_eor >> simp [sext_def] } | { apply trip_mul >> simp [sext_def] } | { apply trip_lsr8 >> simp [sext_def] } | { apply trip_cmp >> simp [sext_def] } | { apply trip_cseteq >> simp [sext_def] } | { apply trip_csetlo >> simp [sext_def] } | { apply trip_ldrb >> simp [sext_def] } | { apply trip_strb >> simp [sext_def] } | { apply trip_ldrq >> simp [sext_def] } | { apply trip_strq >> simp [sext_def] } | { apply trip_subi >> simp [sext_def] } | { apply trip_subsp >> simp [sext_def] } | { apply trip_addsp >> simp [sext_def] } | { apply trip_spadd >> simp [sext_def] } | { apply trip_blr >> simp [sext_def] } | { apply trip_ret >> simp [sext_def] } | { apply trip_vceq >> simp [sext_def] } | { apply trip_vmin >> simp [sext_def] } | { apply trip_vminv >> simp [sext_def] } | { apply trip_vmov >> simp [sext_def] } | { apply trip_vldr1 >> simp [sext_def] } | { apply trip_vldr4 >> simp [sext_def] } | { apply trip_vldr8 >> simp [sext_def] } | { apply trip_vldr16 >> simp [sext_def] } | { apply trip_ldrx >> simp [sext_def] } | { apply trip_adr >> simp [sext_def] } | { apply trip_cbz >> simp [sext_def] } | { apply trip_branch >> simp [sext_def] } | { apply trip_bne >> simp [sext_def] } | { apply trip_blo >> simp [sext_def] } | { apply trip_bhs >> simp [sext_def] } | { apply trip_ext >> simp [awf_def, sext_def] } } } }";
+pub const DECODE: &str = "apply load_word { { compute [decode_def, reg_def, sext_def, word_def] } | { compute [decode_def, reg_def, sext_def, word_def, Low_def, Lsri_def, Lsli_def, Addw_def] } | { apply dec_by { simp [word_def, encode_def, vencode_def, aencode_def] } { { apply trip_mov >> simp [sext_def] } | { apply trip_addi >> simp [sext_def] } | { apply trip_strx >> simp [sext_def] } | { apply trip_movz >> simp [sext_def] } | { apply trip_add >> simp [sext_def] } | { apply trip_sub >> simp [sext_def] } | { apply trip_udiv >> simp [sext_def] } | { apply trip_andx >> simp [sext_def] } | { apply trip_orr >> simp [sext_def] } | { apply trip_eor >> simp [sext_def] } | { apply trip_mul >> simp [sext_def] } | { apply trip_lsr8 >> simp [sext_def] } | { apply trip_cmp >> simp [sext_def] } | { apply trip_cseteq >> simp [sext_def] } | { apply trip_csetlo >> simp [sext_def] } | { apply trip_ldrb >> simp [sext_def] } | { apply trip_strb >> simp [sext_def] } | { apply trip_ldrq >> simp [sext_def] } | { apply trip_strq >> simp [sext_def] } | { apply trip_subi >> simp [sext_def] } | { apply trip_subsp >> simp [sext_def] } | { apply trip_addsp >> simp [sext_def] } | { apply trip_spadd >> simp [sext_def] } | { apply trip_blr >> simp [sext_def] } | { apply trip_ret >> simp [sext_def] } | { apply trip_vceq >> simp [sext_def] } | { apply trip_vmin >> simp [sext_def] } | { apply trip_vminv >> simp [sext_def] } | { apply trip_vmov >> simp [sext_def] } | { apply trip_vldr1 >> simp [sext_def] } | { apply trip_vldr4 >> simp [sext_def] } | { apply trip_vldr8 >> simp [sext_def] } | { apply trip_vldr16 >> simp [sext_def] } | { apply trip_ldrx >> simp [sext_def] } | { apply trip_adr >> simp [sext_def] } | { apply trip_cbz >> simp [sext_def] } | { apply trip_branch >> simp [sext_def] } | { apply trip_bne >> simp [sext_def] } | { apply trip_blo >> simp [sext_def] } | { apply trip_bhs >> simp [sext_def] } | { apply trip_ext >> simp [awf_def, sext_def] } } } }";
 
 use crate::syntax::{Expr, ExprKind, FnDef, Item, SpecDef, Stmt, StmtKind, Type};
 use crate::Res;
@@ -97,8 +97,24 @@ pub(crate) fn peek_array() -> Vec<(usize, usize, String, bool)> {
     ARRAY.with(|a| a.borrow().clone())
 }
 
+thread_local! {
+    static KEPT: std::cell::RefCell<Vec<(char, u32)>> = const { std::cell::RefCell::new(vec![]) };
+}
+
+pub(crate) fn seen_lines() -> Vec<(char, u32)> {
+    let now = LINES.with(|n| n.borrow().clone());
+    match now.is_empty() {
+        true => KEPT.with(|k| k.borrow().clone()),
+        false => now,
+    }
+}
+
 pub(crate) fn take_lines() -> Vec<(char, u32)> {
-    LINES.with(|n| std::mem::take(&mut *n.borrow_mut()))
+    let v = LINES.with(|n| std::mem::take(&mut *n.borrow_mut()));
+    if !v.is_empty() {
+        KEPT.with(|k| *k.borrow_mut() = v.clone());
+    }
+    v
 }
 
 thread_local! {
@@ -164,6 +180,37 @@ pub(crate) fn top_name() -> Option<usize> {
 
 pub fn take_names() -> Vec<(usize, String)> {
     NAMES.with(|n| std::mem::take(&mut *n.borrow_mut()))
+}
+
+pub(crate) fn height(t: &str) -> usize {
+    let t = t.trim();
+    let Some(inner) = t.strip_prefix('(').and_then(|x| x.strip_suffix(')')) else { return 1 };
+    let mut parts: Vec<&str> = vec![];
+    let (mut depth, mut from) = (0usize, 0usize);
+    for (i, c) in inner.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            ' ' | '\n' if depth == 0 => {
+                if from < i {
+                    parts.push(&inner[from..i]);
+                }
+                from = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if from < inner.len() {
+        parts.push(&inner[from..]);
+    }
+    match (parts.first().copied().unwrap_or(""), parts.len()) {
+        ("Lit" | "Var" | "Len", _) => 1,
+        ("Read" | "Readq", 3) => height(parts[2]),
+        ("Shr8", 2) => height(parts[1]),
+        ("Rem", 3) => height(parts[1]).max(1 + height(parts[2])).max(3),
+        ("Plus" | "Minus" | "Times" | "Quot" | "Band" | "Bor" | "Bxor", 3) => height(parts[1]).max(1 + height(parts[2])),
+        _ => 9,
+    }
 }
 
 pub(crate) fn no<T>(line: u32, what: &str) -> Res<T> {
@@ -741,6 +788,9 @@ pub(crate) struct Lower<'a> {
     pub(crate) stops: Vec<usize>,
     pub(crate) nest: usize,
     pub(crate) cells: Option<(usize, usize, usize)>,
+    pub(crate) pool: Option<(usize, Vec<usize>)>,
+    pub(crate) wide: Option<usize>,
+    pub(crate) deep: bool,
 }
 
 pub(crate) fn may_break(s: &Stmt) -> bool {
@@ -831,9 +881,27 @@ impl Lower<'_> {
     pub(crate) fn fresh(&mut self, line: u32) -> Res<usize> {
         self.next += 1;
         self.peak = self.peak.max(self.next);
-        match self.next {
-            11.. => Err(format!("line {line}: there are not enough registers")),
-            n => Ok(n - 1),
+        let n = self.next - 1;
+        let name = match &self.pool {
+            Some((base, names)) if n >= *base => match names.get(n - base) {
+                Some(name) => *name,
+                None => n - names.len(),
+            },
+            _ => n,
+        };
+        match name {
+            10.. => Err(format!("line {line}: there are not enough registers")),
+            name => Ok(name),
+        }
+    }
+
+    pub(crate) fn arg_temp(&mut self, line: u32) -> Res<usize> {
+        match self.wide {
+            Some(w) if w < 16 => {
+                self.wide = Some(w + 1);
+                Ok(w)
+            }
+            _ => self.fresh(line),
         }
     }
 
@@ -1593,6 +1661,20 @@ pub(crate) fn lemmas_called(name: &str) -> Vec<String> {
     out
 }
 
+pub(crate) fn lemmas_marked(name: &str) -> Vec<String> {
+    let list = CALLED.lock().unwrap_or_else(|e| e.into_inner());
+    let mut out: Vec<String> = list
+        .iter()
+        .filter(|c| c.0 == name)
+        .map(|c| match c.3 || c.2.starts_with('=') {
+            true => c.2.clone(),
+            false => format!("{}~", c.2),
+        })
+        .collect();
+    out.dedup();
+    out
+}
+
 pub(crate) fn lemma_calls(items: &mut [Item], lemmas: &[FnDef]) -> Res<()> {
     fn go(body: &mut [Stmt], lemmas: &[FnDef], name: &str) -> Res<()> {
         for s in body {
@@ -1837,8 +1919,17 @@ pub(crate) fn function(items: &[Item], f: &FnDef, leaf: bool) -> Res<String> {
             }
         }
     };
+    let every: Vec<String> = f
+        .params
+        .iter()
+        .filter_map(|(x, _)| match g.before.get(x) {
+            Some(Place::Unique(n, _)) => Some(format!("(sq_of {} (a {n}))", sq_len(x))),
+            _ => None,
+        })
+        .collect();
     let finish = |args: &[String], len: &str| -> String {
         match g.unique.first() {
+            Some(_) if every.len() >= 2 => holds(args, &every.join(" "), &format!("(s {reg})")),
             Some(n) => holds(args, &format!("(sq_of {len} (a {n}))"), &format!("(s {reg})")),
             None => holds(args, "", &format!("(s {reg})")),
         }
@@ -1851,6 +1942,7 @@ pub(crate) fn function(items: &[Item], f: &FnDef, leaf: bool) -> Res<String> {
     let len_of = unique_len.or(first_len).map(|(x, _)| sq_len(x)).unwrap_or_default();
     let post = finish(&g.args, &len_of);
     let quick = match g.unique.first() {
+        Some(_) if every.len() >= 2 => post.clone(),
         Some(n) => holds(&g.args, &format!("(sq_of {len_of} (a {n}))"), &format!("(s {reg})")),
         None => post.clone(),
     };
@@ -1869,6 +1961,9 @@ pub(crate) fn function(items: &[Item], f: &FnDef, leaf: bool) -> Res<String> {
         stops: vec![],
         nest: 0,
         cells: None,
+        pool: None,
+        wide: None,
+        deep: false,
     };
     lower.fresh(f.line)?;
     if early {
@@ -1915,7 +2010,7 @@ pub(crate) fn function(items: &[Item], f: &FnDef, leaf: bool) -> Res<String> {
          [func_def, {name}_com_def, back_diff, WORD_def];"
     ));
     add(format!(
-        "compute {name}_machine = assemble {name}_code [{name}_code_def, split_word_def];"
+        "compute {name}_machine = assemble {name}_code [{name}_code_def, Low_def, Lsri_def, Lsli_def, Addw_def, split_word_def];"
     ));
     add(format!("evaluate {name}_size {name}_sized = size {name}_code [{name}_code_def];"));
     let decode = DECODE;

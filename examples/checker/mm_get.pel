@@ -1,20 +1,19 @@
-pub fn mm_get(h: &[u8], t: u32, d: u32) -> (r: u32)
+pub fn mm_get(h: &[u64], t: u32, d: u32) -> (r: u32)
     free r
 {
     let s = mm_slot(t, d);
-    let g = rd(h, s);
-    let cur = rd(h, 2);
+    let g = get(h, s);
+    let cur = get(h, 2);
     if g != cur {
         return NONE;
     }
-    let kt = rd(h, s + 1);
+    let kt = get(h, s + 1);
     if kt != t {
         return NONE;
     }
-    let kd = rd(h, s + 2);
+    let kd = get(h, s + 2);
     if kd != d {
         return NONE;
     }
-    let v = rd(h, s + 3);
-    return v;
+    return get(h, s + 3);
 }

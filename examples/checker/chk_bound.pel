@@ -1,4 +1,4 @@
-pub fn chk_bound(h: &mut [u8], t: u32, d: u32, fuel: u32) -> (r: u32)
+pub fn chk_bound(h: &mut [u64], t: u32, d: u32, fuel: u32) -> (r: u32)
     requires fuel <= FUEL
     free r, h
     decreases fuel
@@ -19,7 +19,7 @@ pub fn chk_bound(h: &mut [u8], t: u32, d: u32, fuel: u32) -> (r: u32)
         let i = tm_a(h, t);
         if i == d {
             let ty = tm_ty(h, t);
-            let a = rd(h, 8);
+            let a = get(h, 8);
             if ty != a {
                 return 0;
             }
@@ -37,7 +37,7 @@ pub fn chk_bound(h: &mut [u8], t: u32, d: u32, fuel: u32) -> (r: u32)
         if y == 0 {
             return 0;
         }
-        let vd1 = mm_put(h, t, d, 1);
+        mm_put(h, t, d, 1);
         return 1;
     }
     if d >= 1000000 {
@@ -47,6 +47,6 @@ pub fn chk_bound(h: &mut [u8], t: u32, d: u32, fuel: u32) -> (r: u32)
     if z == 0 {
         return 0;
     }
-    let vd2 = mm_put(h, t, d, 1);
+    mm_put(h, t, d, 1);
     return 1;
 }

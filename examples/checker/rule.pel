@@ -1,4 +1,4 @@
-pub fn rule(o: &mut [u8], h: &mut [u8], kind: u32) -> (r: u32)
+pub fn rule(o: &mut [u64], h: &mut [u64], kind: u32) -> (r: u32)
     free r, o, h
 {
     if kind == 14 {
@@ -57,6 +57,5 @@ pub fn rule(o: &mut [u8], h: &mut [u8], kind: u32) -> (r: u32)
         let s = r_axiom(o, h);
         return s;
     }
-    let z = r_sealed(o);
-    return z;
+    return r_sealed(o);
 }

@@ -12,10 +12,7 @@ fn has_const(t: &Term, name: &str) -> bool {
 
 impl Context {
     pub(super) fn sx_regs(&self, g: &Goal, k: Next) -> Res<Thm> {
-        let (h, a) = strip_app(&g.concl);
-        if !is_const(&h, "tri") || a.len() != 3 {
-            return k(g);
-        }
+        let Some((_, a)) = super::sep::tri_args(&g.concl) else { return k(g) };
         let (c, b) = strip_app(&a[1]);
         if !is_const(&c, "cst") || b.len() != 5 || !has_const(&b[1], "kregs") || !self.thms.contains_key("kregs_keep") {
             return k(g);
@@ -31,31 +28,112 @@ impl Context {
     }
 }
 
-fn conds(t: &Term, out: &mut Vec<Term>) {
-    let (h, a) = strip_app(t);
-    if is_const(&h, "COND") && a.len() == 3 && a[0].is_closed() && !is_const(&a[0], "T") && !is_const(&a[0], "F") && !out.contains(&a[0]) {
-        out.push(a[0].clone());
+pub(super) fn conds(t: &Term, out: &mut Vec<Term>) {
+    let mut seen = std::collections::HashSet::new();
+    conds_in(t, out, &mut seen);
+}
+
+fn conds_in(t: &Term, out: &mut Vec<Term>, seen: &mut std::collections::HashSet<*const Kind>) {
+    if !seen.insert(t.kind() as *const Kind) {
+        return;
+    }
+    if let Kind::App(f, c) = t.kind() {
+        if let Kind::App(g, _) = f.kind() {
+            if let Kind::App(h, c0) = g.kind() {
+                let _ = c;
+                if is_const(h, "COND") && c0.is_closed() && !is_const(c0, "T") && !is_const(c0, "F") && !out.contains(c0) {
+                    out.push(c0.clone());
+                }
+            }
+        }
     }
     match t.kind() {
         Kind::App(f, x) => {
-            conds(f, out);
-            conds(x, out);
+            conds_in(f, out, seen);
+            conds_in(x, out, seen);
         }
-        Kind::Abs(_, b) => conds(b, out),
+        Kind::Abs(_, b) => conds_in(b, out, seen),
         _ => {}
     }
 }
 
 impl Context {
+    pub(super) fn bound(&self, g: &Goal) -> Res<Thm> {
+        let (t, k) = dest_binary("<", &g.concl).ok_or("bound: expected t < k")?;
+        let (h, a) = strip_app(&t);
+        if is_const(&h, "COND") && a.len() == 3 {
+            let rule = self.thms.get("al_if_lt").ok_or("bound: no rule al_if_lt")?;
+            let mut th = rule.clone();
+            for x in [&a[0], &a[1], &a[2], &k] {
+                th = spec(x, &th)?;
+            }
+            let not_c = unary("~", &a[0])?;
+            for (c, v) in [(&a[0], &a[1]), (&not_c, &a[2])] {
+                let (lt, _) = strip_app(&g.concl);
+                let mut sub = g.to(&Term::app(&Term::app(&lt, v)?, &k)?);
+                sub.asms.push((sub.new_name(), c.clone()));
+                let got = self.bound(&sub)?;
+                th = mp(&th, &disch(c, &got)?)?;
+            }
+            return Ok(th);
+        }
+        if is_const(&h, "sq_at") && a.len() == 2 {
+            let (p, b) = strip_app(&a[0]);
+            if is_const(&p, "sq_put") && b.len() == 3 {
+                let rule = self.thms.get("al_put_bd").ok_or("bound: no rule al_put_bd")?;
+                let mut th = rule.clone();
+                for x in [&b[0], &b[1], &b[2], &a[1], &k] {
+                    th = spec(x, &th)?;
+                }
+                let lt = |x: &Term| -> Res<Term> {
+                    let (c, _) = strip_app(&g.concl);
+                    Term::app(&Term::app(&c, x)?, &k)
+                };
+                let v = self.bound(&g.to(&lt(&b[2])?))?;
+                let inner = self.bound(&g.to(&lt(&Term::app(&Term::app(&h, &b[0])?, &a[1])?)?))?;
+                return mp(&mp(&th, &v)?, &inner);
+            }
+        }
+        if is_const(&h, "sq_at") && a.len() == 2 {
+            let facts = self.read_facts(g, &a[0], &a[1]);
+            if let Some(th) = facts.iter().find(|th| *th.concl() == g.concl) {
+                return Ok(th.clone());
+            }
+            let mut sub = g.clone();
+            sub.asms.retain(|(_, t)| !t.has_free(&a[0]) || dest_binary("<", t).is_some());
+            for th in &facts {
+                sub.asms.push((sub.new_name(), th.concl().clone()));
+            }
+            let mut got = self.script(&sub, &g.concl, "{ assumption | arith }")?;
+            for th in facts.iter().rev() {
+                got = prove_hyp(th, &got)?;
+            }
+            return Ok(got);
+        }
+        if is_const(&h, "MOD") && a.len() == 2 && a[1] == k {
+            return self.script(g, &g.concl, "apply al_mod_bd; arith");
+        }
+        self.script(g, &g.concl, "{ assumption | arith | { focus [h]; brief { auto [] } } }")
+    }
+
     pub(super) fn ifs(&self, g: &Goal, k: Next) -> Res<Thm> {
-        let mut total = Thm::refl(&g.concl)?;
-        let mut now = g.concl.clone();
+        let total = self.ifs_conv(g, &g.concl, &|_| true)?;
+        let now = rhs(&total)?;
+        if now == g.concl {
+            return Err("ifs: no condition decided".into());
+        }
+        Thm::eq_mp(&sym(&total)?, &k(&g.to(&now))?)
+    }
+
+    pub(super) fn ifs_conv(&self, g: &Goal, t: &Term, only: &dyn Fn(&Term) -> bool) -> Res<Thm> {
+        let mut total = Thm::refl(t)?;
+        let mut now = t.clone();
         let mut tried: Vec<Term> = vec![];
         for _ in 0..8 {
             let mut cs = vec![];
             conds(&now, &mut cs);
             let mut known = vec![];
-            cs.retain(|c| !tried.contains(c));
+            cs.retain(|c| !tried.contains(c) && only(c));
             cs.truncate(64);
             for c in cs {
                 tried.push(c.clone());
@@ -76,10 +154,7 @@ impl Context {
             total = Thm::trans(&total, &eq)?;
             now = next;
         }
-        if now == g.concl {
-            return Err("ifs: no condition decided".into());
-        }
-        Thm::eq_mp(&sym(&total)?, &k(&g.to(&now))?)
+        Ok(total)
     }
 }
 
@@ -164,10 +239,7 @@ fn shadowed(r: &Term) -> usize {
 
 impl Context {
     pub(super) fn sx_short(&self, g: &Goal) -> Res<Option<(Thm, Goal)>> {
-        let (h, a) = strip_app(&g.concl);
-        if !is_const(&h, "tri") || a.len() != 3 {
-            return Ok(None);
-        }
+        let Some((_, a)) = super::sep::tri_args(&g.concl) else { return Ok(None) };
         let (c, b) = strip_app(&a[1]);
         if !is_const(&c, "cst") || b.len() != 5 || shadowed(&b[1]) < 8 || !self.thms.contains_key("upd_swap") {
             return Ok(None);

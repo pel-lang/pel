@@ -1,7 +1,7 @@
-pub fn r_abs(o: &mut [u8], h: &mut [u8]) -> (r: u32)
+pub fn r_abs(o: &mut [u64], h: &mut [u64]) -> (r: u32)
     free r, o, h
 {
-    let n = rd(o, 9);
+    let n = get(o, 9);
     if n != 2 {
         return 0;
     }
@@ -25,7 +25,7 @@ pub fn r_abs(o: &mut [u8], h: &mut [u8]) -> (r: u32)
     if g == 0 {
         return 0;
     }
-    let vd1 = wr(h, 8, x);
+    put(h, 8, x);
     let occ = hy_occ(o, h, hy);
     if occ != 0 {
         return 0;
@@ -38,6 +38,5 @@ pub fn r_abs(o: &mut [u8], h: &mut [u8]) -> (r: u32)
     let l = t_abs(h, x, a);
     let rr = t_abs(h, x, b);
     let e = mk_eq(h, l, rr);
-    let s = th_add(o, hy, e);
-    return s;
+    return th_add(o, hy, e);
 }

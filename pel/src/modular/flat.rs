@@ -1,0 +1,325 @@
+use super::{image_of, Layout, Node};
+use crate::Res;
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+struct Kid {
+    name: String,
+    var: String,
+    need: usize,
+    span: usize,
+}
+
+thread_local! {
+    static SIZES: RefCell<HashMap<String, usize>> = RefCell::new(HashMap::new());
+    static KIDS: RefCell<Vec<Kid>> = const { RefCell::new(vec![]) };
+    static FARS: RefCell<(String, Vec<usize>)> = const { RefCell::new((String::new(), vec![])) };
+}
+
+pub(crate) fn measure(out: &std::path::Path, names: &[String]) {
+    let mut map = HashMap::new();
+    for n in names {
+        let Ok(text) = std::fs::read_to_string(out.join(format!("{n}_code.thy"))) else { continue };
+        if !text.contains(&format!("compute pel_{n}_machine = assemble pel_{n}_code ")) {
+            continue;
+        }
+        let head = format!("define pel_{n}_code = ");
+        let Some(line) = text.lines().find(|l| l.starts_with(&head)) else { continue };
+        map.insert(format!("pel_{n}"), 4 * line.matches("Cons ").count());
+    }
+    SIZES.with(|s| *s.borrow_mut() = map);
+}
+
+fn size_of(module: &str) -> Option<usize> {
+    SIZES.with(|s| s.borrow().get(module).copied())
+}
+
+fn fits(node: &Node) -> bool {
+    !node.cyc && !node.ev && node.conv.is_none() && size_of(&node.module).is_some() && node.kids.iter().all(fits)
+}
+
+fn offset(pos: &str) -> Res<usize> {
+    let mut n = 0;
+    for t in pos.split(" + ").skip(1) {
+        n += match t.trim_matches(['(', ')']) {
+            "pel_far" => 4,
+            t => match t.strip_suffix("_size") {
+                Some(m) => size_of(m).ok_or_else(|| format!("link: the size of {m} is not known"))?,
+                None => t.parse::<usize>().map_err(|_| format!("link: {t} in a position"))?,
+            },
+        };
+    }
+    Ok(n)
+}
+
+pub(super) fn far(lay: &mut Layout, node: &Node) -> Res<(String, usize)> {
+    let name = node.module.trim_start_matches('>').to_string();
+    let here = offset(&lay.pos)?;
+    let (var, d, need, span) = KIDS
+        .with(|k| k.borrow().iter().find(|x| x.name == name).map(|x| (x.var.clone(), x.need.to_string(), x.need, x.span)))
+        .ok_or_else(|| format!("link: {name} has no place"))?;
+    let k = span.checked_sub(here).ok_or_else(|| format!("link: {name} lies before its caller"))?;
+    let (root, fresh) = FARS.with(|f| {
+        let mut f = f.borrow_mut();
+        let fresh = !f.1.contains(&k);
+        if fresh {
+            f.1.push(k);
+        }
+        (f.0.clone(), fresh)
+    });
+    let stub = format!("{root}_far{k}");
+    lay.backs.push(stub.clone());
+    if fresh {
+        lay.defs += &format!(
+        "define {stub}_code = Cons (Branch {k}) Nil;\n\n\
+         compute {stub} = assemble {stub}_code [{stub}_code_def, split_word_def];\n\n\
+         theorem {stub}_len: blen {stub} = 4\nproof simp [{stub}_def] qed\n\n\
+         theorem {stub}_installed: !mem p. aligned p /\\ loaded {stub} mem p ==> \
+         installed (Cons (Branch {k}) Nil) (fetch mem) p\nproof\n  \
+         unfold [{stub}_def, {stub}_code_def]\n  repeat {{\n    {}\n  }}\n  intro; apply load_nil >> assumption\nqed\n\n",
+            crate::lower::DECODE
+        );
+    }
+    let code = lay.code.clone();
+    let at = lay.put(stub.clone(), "4");
+    let s = &node.spec;
+    lay.proof += &format!(
+        "  have \"installed (Cons (Branch {k}) Nil) {code} ({at})\"\n    \
+         {{ apply installed_within {{ apply {stub}_installed >> assumption }} {{ arith }} {{ simp; arith }} }}\n  \
+         have \"aligned ({at} + 4)\" {{ apply aligned_next; assumption }}\n  \
+         have \"meets2 (arm {code}) arm_std ({d}) pel_{s}_writes quiet (lift_z pel_{s}_spec) ({at})\"\n    \
+         {{ apply pel_far2 \"{code}\" \"{at}\" \"{k}\" >> {{ assumption | arith | {{ have e \"{var} = {at} + {k}\" {{ arith }}; have t \"meets2 (arm {code}) arm_std ({d}) pel_{s}_writes quiet (lift_z pel_{s}_spec) {var}\" {{ assumption }}; unfold_at t [e]; assumption }} }} }}\n"
+    );
+    Ok((d, need))
+}
+
+struct Block {
+    name: String,
+    spec: String,
+    kids: Vec<String>,
+    size: usize,
+    pos: usize,
+    need: usize,
+}
+
+fn collect<'a>(node: &'a Node, seen: &mut Vec<&'a Node>, order: &mut Vec<&'a Node>) {
+    if seen.iter().any(|n| n.module == node.module) {
+        return;
+    }
+    seen.push(node);
+    for k in &node.kids {
+        collect(k, seen, order);
+    }
+    order.push(node);
+}
+
+const HELP: &str = "define pel_far = 4;\n\n\
+theorem pel_blen_join: !x y. blen (join x y) = blen x + blen y\nproof\n  apply bytes_induct\n  \
+{ intro; simp [join_def, blen_def] }\n  { intro; rewrite [join_def, blen_def, h1]; arith }\nqed\n\n\
+theorem pel_far2: !f q k n M Z. installed (Cons (Branch k) Nil) f q /\\ q + k < WORD /\\\n  \
+meets2 (arm f) arm_std n M quiet (lift_z Z) (q + k) ==> meets2 (arm f) arm_std n M quiet (lift_z Z) q\nproof\n  \
+intro; unfold_at h1 [installed_def]\n  apply lift2; apply stub_meets \"f\" \"q\" \"k\" \"q + k\"\n  \
+{ assumption }\n  { apply wadd_small { simp } { assumption } }\n  { apply low2; assumption }\nqed\n\n\
+theorem pel_al4: !p n q. aligned p /\\ p + 4 * n = q ==> aligned q\nproof\n  \
+intro; unfold_at h1 [aligned_def]\n  unfold [aligned_def]; exists \"k + n\"; arith\nqed\n\n";
+
+pub(super) struct Flat {
+    pub text: String,
+    pub proof: String,
+    pub depth: String,
+    pub need: usize,
+}
+
+pub(super) fn link(root: &Node, label: &str, plain: bool) -> Res<Option<Flat>> {
+    if !plain || std::env::var("PEL_FLAT").as_deref() == Ok("0") || !fits(root) {
+        return Ok(None);
+    }
+    let (mut seen, mut post) = (vec![], vec![]);
+    collect(root, &mut seen, &mut post);
+    let mut blocks: Vec<Block> = vec![];
+    for node in post.iter().rev() {
+        let (m, n) = (size_of(&node.module).unwrap_or(0), node.kids.len());
+        let size = match (node.deep > 0, n) {
+            (true, _) => m + 16 * n + 4,
+            (false, 0) => m,
+            (false, 1) => m + 8,
+            (false, _) => m + 16 * (n - 1) + 4,
+        };
+        let pos = blocks.last().map_or(0, |b| b.pos + b.size);
+        blocks.push(Block {
+            name: node.module.clone(),
+            spec: node.spec.clone(),
+            kids: node.kids.iter().map(|k| k.module.clone()).collect(),
+            size,
+            pos,
+            need: 0,
+        });
+    }
+    let total = blocks.last().map_or(0, |b| b.pos + b.size);
+    let code = "(within lo hi (fetch h))";
+    let mut text = HELP.to_string();
+    let (mut machines, mut pieces, mut lens) = (String::new(), String::new(), String::new());
+    let mut sel_done = false;
+    FARS.with(|f| *f.borrow_mut() = (label.to_string(), vec![]));
+    for node in &post {
+        let at = blocks.iter().position(|b| b.name == node.module).ok_or("link: a function has no block")?;
+        let mut kids = vec![];
+        for (i, k) in blocks[at].kids.iter().enumerate() {
+            let kid = blocks.iter().find(|b| b.name == *k).ok_or("link: a callee has no block")?;
+            let span = kid.pos.checked_sub(blocks[at].pos).ok_or("link: a callee lies before its caller")?;
+            kids.push(Kid { name: k.clone(), var: format!("t{i}"), need: kid.need, span });
+        }
+        let hyps: String = kids
+            .iter()
+            .zip(&node.kids)
+            .map(|(k, n)| {
+                format!(
+                    " /\\\n  a + {} = {v} /\\ {v} <= hi /\\ meets2 (arm {code}) arm_std ({}) pel_{s}_writes quiet (lift_z pel_{s}_spec) {v}",
+                    k.span,
+                    k.need,
+                    v = k.var,
+                    s = n.spec
+                )
+            })
+            .collect();
+        let vars: String = kids.iter().map(|k| format!(" {}", k.var)).collect();
+        KIDS.with(|x| *x.borrow_mut() = kids);
+        let mut shell = (*node).clone();
+        for k in shell.kids.iter_mut() {
+            k.module = format!(">{}", k.module);
+            k.kids.clear();
+            k.deep = 0;
+        }
+        let bl = format!("{label}_g{at}");
+        let mut lay = Layout {
+            label: bl.clone(),
+            code: code.into(),
+            items: vec![],
+            pos: "a".into(),
+            defs: String::new(),
+            proof: String::new(),
+            modules: vec![],
+            sels: 0,
+            backs: vec![],
+        };
+        let (depth, need) = lay.lay(&shell)?;
+        if offset(&lay.pos)? != blocks[at].size {
+            return Err(format!("link: the block of {} has an unexpected size", node.spec));
+        }
+        let sel = format!("{label}_sel");
+        let mut defs = String::new();
+        for item in lay.defs.split("\n\n").filter(|i| !i.trim().is_empty()) {
+            let own = [format!("define {bl}_c"), format!("compute {bl}_s"), format!("theorem {bl}_s")].iter().any(|h| item.starts_with(h.as_str()));
+            if own && (lay.sels == 0 || sel_done || !(item.contains(&format!("{bl}_c0")) || item.contains(&format!("{bl}_s0")))) {
+                continue;
+            }
+            defs += item;
+            defs += "\n\n";
+        }
+        if lay.sels > 0 {
+            sel_done = true;
+        }
+        let rename = |t: &str| -> String {
+            let mut out = String::new();
+            let mut rest = t;
+            let key = format!("{bl}_");
+            while let Some(i) = rest.find(&key) {
+                out += &rest[..i];
+                let tail = &rest[i + key.len()..];
+                let digits = tail[1.min(tail.len())..].chars().take_while(|c| c.is_ascii_digit()).count();
+                match tail.chars().next() {
+                    Some(c @ ('c' | 's')) if digits > 0 => {
+                        out += &format!("{sel}{c}");
+                        rest = &tail[1 + digits..];
+                    }
+                    _ => {
+                        out += &key;
+                        rest = tail;
+                    }
+                }
+            }
+            out + rest
+        };
+        lay.defs = rename(&defs);
+        lay.proof = rename(&lay.proof);
+        for item in lay.items.iter_mut() {
+            item.0 = rename(&item.0);
+        }
+        let (image, machine_defs, size_list, sel_defs, rest) = image_of(&lay, &bl);
+        let (sel_defs, rest) = (rename(&sel_defs), rename(&rest));
+        let (bytes, sum) = rest.split_once('\u{1}').unwrap_or_default();
+        let m = &node.module;
+        let s = &node.spec;
+        text += &lay.defs;
+        text += &format!(
+            "define {bl}_image = {image};\n\ndefine {bl}_n = {size};\n\n\
+             theorem {bl}_len: blen {bl}_image = {bl}_n\nproof\n  \
+             simp [{bl}_image_def, {bl}_n_def, pel_blen_join, {bytes}stub_size, {size_list}pel_far_def]\nqed\n\n\
+             theorem {bl}_link: !h lo hi a{vars}. aligned a /\\ loaded {bl}_image h a /\\ lo <= a /\\ a + {bl}_n <= hi /\\ hi < WORD{hyps} ==>\n  \
+             meets2 (arm {code}) arm_std ({need}) pel_{s}_writes quiet (lift_z pel_{s}_spec) a\nproof\n  intro\n  \
+             have total \"{bl}_n = {sum}\" {{ simp [{bl}_n_def, {size_list}pel_far_def] }}\n  \
+             have far \"pel_far = 4\" {{ simp [pel_far_def] }}\n  \
+             have sz \"{m}_size = {msize}\" {{ simp [{m}_size_def] }}\n  \
+             have tame \"!x. tame ({code} x)\" {{ apply tame_within; intro; apply tame_fetch }}\n  \
+             have four \"size (Cons (Branch 4) Nil) = 4\" {{ simp }}\n  \
+             have all \"loaded {bl}_image h a\" {{ assumption }}\n  \
+             unfold_at all [{bl}_image_def, loaded_join, {bytes}stub_size]\n{}  \
+             have last \"meets2 (arm {code}) arm_std ({depth}) pel_{s}_writes quiet (lift_z pel_{s}_spec) (a)\" {{ assumption }}\n  \
+             {{ assumption | {{ have dd \"{depth} = {need}\" {{ simp }}; unfold_at last [dd]; assumption }} }}\nqed\n\n",
+            lay.proof,
+            size = blocks[at].size,
+            msize = size_of(m).unwrap_or(0),
+        );
+        machines += &machine_defs;
+        pieces += &format!("{bl}_image_def, {sel_defs}");
+        lens += &format!("{bl}_len, ");
+        blocks[at].need = need;
+    }
+    let names: Vec<String> = (0..blocks.len()).map(|i| format!("{label}_g{i}")).collect();
+    let image = names.iter().rev().skip(1).fold(format!("{}_image", names[names.len() - 1]), |rest, b| format!("(join {b}_image {rest})"));
+    let whole = format!("(within p (p + {label}_size) (fetch h))");
+    let place = |pos: usize| match pos {
+        0 => "p".to_string(),
+        n => format!("p + {n}"),
+    };
+    text += &format!(
+        "define {label}_image = {image};\n\n\
+         evaluate {label}_machine {label}_made = {label}_image [{label}_image_def, {pieces}{machines}stub_def, split_word_def];\n\n\
+         evaluate {label}_size {label}_sized = blen {label}_machine [{label}_machine_def];\n\n"
+    );
+    let mut proof = format!(
+        "  have total \"{label}_size = {total}\" {{ simp [{label}_size_def] }}\n  \
+         have all \"loaded {label}_image h p\" {{ rewrite [{label}_made]; assumption }}\n  \
+         unfold_at all [{label}_image_def, loaded_join, {lens}]\n"
+    );
+    for (i, b) in blocks.iter().enumerate().skip(1) {
+        let sum: Vec<String> = names[..i].iter().map(|n| format!("{n}_n")).collect();
+        let defs: Vec<String> = names[..i].iter().map(|n| format!("{n}_n_def")).collect();
+        proof += &format!(
+            "  have \"loaded {}_image h (p + {pos})\" {{ have e \"p + {pos} = p + {}\" {{ unfold [{}]; arith }}; rewrite [e]; assumption }}\n  \
+             have \"aligned (p + {pos})\" {{ apply pel_al4 \"p\" \"{}\" >> {{ assumption | arith }} }}\n",
+            names[i],
+            sum.join(" + "),
+            defs.join(", "),
+            b.pos / 4,
+            pos = b.pos,
+        );
+    }
+    for (i, b) in blocks.iter().enumerate().rev() {
+        let args: String = b
+            .kids
+            .iter()
+            .map(|k| format!(" \"{}\"", place(blocks.iter().find(|x| x.name == *k).map_or(0, |x| x.pos))))
+            .collect();
+        proof += &format!(
+            "  have \"meets2 (arm {whole}) arm_std ({}) pel_{s}_writes quiet (lift_z pel_{s}_spec) ({})\"\n    \
+             {{ apply {n}_link \"h\" \"p\" \"p + {label}_size\" \"{}\"{args} >> {{ assumption | arith | {{ unfold [{n}_n_def]; arith }} }} }}\n",
+            b.need,
+            place(b.pos),
+            place(b.pos),
+            s = b.spec,
+            n = names[i],
+        );
+    }
+    Ok(Some(Flat { text, proof, depth: blocks[0].need.to_string(), need: blocks[0].need }))
+}

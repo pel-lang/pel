@@ -1,6 +1,5 @@
-pub fn hy_len(o: &[u8], p: u32) -> (r: u32)
+pub fn hy_len(o: &[u64], p: u32) -> (r: u32)
     free r
 {
-    let x = get(o, p as usize);
-    return x;
+    return get(o, p as usize);
 }

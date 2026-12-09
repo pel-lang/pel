@@ -1,4 +1,4 @@
-pub fn lg_op1(h: &mut [u8], name: u32, a: u32) -> (r: u32)
+pub fn lg_op1(h: &mut [u64], name: u32, a: u32) -> (r: u32)
     free r, h
 {
     if a == NONE {
@@ -8,6 +8,5 @@ pub fn lg_op1(h: &mut [u8], name: u32, a: u32) -> (r: u32)
     let ta = tm_ty(h, a);
     let t1 = ty_fun(h, ta, bo);
     let c = mk_const(h, name, t1);
-    let e = mk_app(h, c, a);
-    return e;
+    return mk_app(h, c, a);
 }

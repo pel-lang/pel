@@ -1,11 +1,10 @@
-pub fn hy_copy(o: &mut [u8], p: u32, t: u32, top: u32) -> (r: u32)
+pub fn hy_copy(o: &mut [u64], p: u32, t: u32, top: u32) -> (r: u32)
     free r, o
 {
     let n = hy_len(o, p);
     let mut i: u32 = 0;
     let mut k: u32 = 0;
     while i < n
-        invariant n < 4294967296
     {
         if k == NONE {
             return NONE;

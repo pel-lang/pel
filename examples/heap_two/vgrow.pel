@@ -1,0 +1,20 @@
+pub fn vgrow(h: &mut [u64], head: u64, n: u64, v: u64) -> (w: u64)
+    requires heap_ok(h), vok(h, v), h[v] < 400000, wfb(h, head, n, h[0]) == 1
+    ensures
+        w == 0 ==> old(h)[0] + 2 * old(h)[v] + 3 > h.len() && h == old(h),
+        w != 0 ==> heap_ok(h) && vok(h, w) && h[0] == old(h)[0] + 2 * old(h)[v] + 3,
+        w != 0 ==> h[w] == 2 * old(h)[v] + 1 && h[w + 1] == old(h)[v + 1],
+        w != 0 ==> vl(h, w + 2, old(h)[v + 1]) == vl(old(h), v + 2, old(h)[v + 1]),
+        w != 0 ==> wfb(h, head, n, h[0]) == 1 && lst(h, head, n) == lst(old(h), head, n),
+        w != 0 ==> clear(adr(h, head, n), w, w + 2 + h[w]) == 1
+    free w, h
+{
+    let w = vec_grow(h, v);
+    if w == 0 {
+        return 0;
+    }
+    frame(old(h), h, head, n, old(h)[0]);
+    clear_top(h, head, n, old(h)[0], w, w + 2 + h[w]);
+    grow(h, head, n, old(h)[0], h[0]);
+    return w;
+}

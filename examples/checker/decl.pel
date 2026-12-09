@@ -1,4 +1,4 @@
-pub fn decl(o: &mut [u8], h: &mut [u8], kind: u32) -> (r: u32)
+pub fn decl(o: &mut [u64], h: &mut [u64], kind: u32) -> (r: u32)
     free r, o, h
 {
     if kind == 1 {
@@ -45,6 +45,5 @@ pub fn decl(o: &mut [u8], h: &mut [u8], kind: u32) -> (r: u32)
         let s = d_deftype(o, h);
         return s;
     }
-    let z = d_thm(o, h);
-    return z;
+    return d_thm(o, h);
 }

@@ -556,10 +556,20 @@ fn machine(text: &str, names: &HashMap<usize, String>) -> String {
     while i < words.len() {
         let w = words[i];
         let (open, core) = w.split_at(w.len() - w.trim_start_matches(['(', '~']).len());
-        let reg = core == "r" || core.strip_prefix('k').is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()));
+        let cut = core.strip_prefix("rg").is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()));
+        let reg = core == "r" || cut || core.strip_prefix('k').is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()));
         if reg && i + 1 < words.len() {
             let n = words[i + 1];
             let k = n.trim_end_matches(')');
+            if let (Some(call), Ok(x)) = (core.strip_prefix('k'), k.parse::<usize>()) {
+                let what = match x {
+                    0 => format!("result{call}"),
+                    x => format!("scratch{call}_{x}"),
+                };
+                out.push(format!("{open}{what}{}", &n[k.len()..]));
+                i += 2;
+                continue;
+            }
             if let Some(name) = k.parse::<usize>().ok().and_then(|k| names.get(&k)) {
                 out.push(format!("{open}{name}{}", &n[k.len()..]));
                 i += 2;
@@ -737,6 +747,32 @@ fn explain(unit: &str, file: &str, step: &str, text: &str, names: &HashMap<usize
                 lines.push(format!("  could not show: {}", tidy(&machine(goal.lines().next().unwrap_or("").trim(), names))));
             } else if let Some(goal) = tail.lines().rev().find_map(|l| l.trim().strip_prefix("|- ")) {
                 lines.push(format!("  could not show: {}", tidy(&machine(goal, names))));
+            }
+            if let Some(why) = crate::sepgen::refused_why(unit).filter(|_| crate::sepgen::old_off()) {
+                let first = why.lines().next().unwrap_or("").trim();
+                let shown = why.lines().find_map(|l| l.trim().strip_prefix("could not show: ").map(String::from));
+                let placed = first.starts_with("line ") || first.starts_with("after line ");
+                if placed {
+                    let mut text = first.to_string();
+                    for key in [": at q + ", ": at the loop head q + "] {
+                        if let Some(k) = text.find(key) {
+                            if let Some(m) = text[k + 2..].find(": ") {
+                                text = format!("{}{}", &text[..k + 2], &text[k + 2 + m + 2..]);
+                            }
+                        }
+                    }
+                    lines[1] = format!("  where: {text}");
+                }
+                let raw = |c: &str| c.contains("fpost ") || c.contains("UPDATE (") || c.contains("kregs ");
+                match shown {
+                    Some(c) if !raw(&c) => {
+                        lines.retain(|l| !l.starts_with("  could not show: "));
+                        lines.insert(2, format!("  could not show: {c}"));
+                        lines.retain(|l| !l.starts_with("  for example when: "));
+                    }
+                    _ if placed => lines.retain(|l| !(l.starts_with("  could not show: ") && raw(l))),
+                    _ => {}
+                }
             }
             if let Some((_, eg)) = tail.split_once("\n  example: ") {
                 lines.push(format!("  for example when: {}", machine(eg.lines().next().unwrap_or("").trim(), names)));
@@ -991,6 +1027,7 @@ fn goal(dir: &str, out: &Path, u: &Unit, vocab: &[Item], thm: Option<&str>) -> R
 fn make(dir: &str) -> Res<()> {
     let root = Path::new(dir);
     crate::freedom::exact_mode(root)?;
+    crate::exe::set_heap(root)?;
     let out = root.join("build");
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -1521,7 +1558,7 @@ fn make(dir: &str) -> Res<()> {
         let cannot = || format!("{}: the machine-level proof cannot handle {} yet", u.file, u.name);
         let lone = u.calls.is_empty() && !u.again;
         let framed = lone
-            && !crate::direct::supported(&u.face, &u.items, &vocab_items)
+            && (std::env::var("PEL_LEAF").as_deref() == Ok("drive") || !crate::direct::supported(&u.face, &u.items, &vocab_items))
             && crate::caller::framed(&u.face, &[vocab_items.clone()], &u.items);
         if framed {
             framed_leaves.push(u.name.clone());
@@ -1609,7 +1646,7 @@ fn make(dir: &str) -> Res<()> {
                 })
                 .collect();
             let code = format!(
-                "{list}\n\ncompute pel_{n}_machine = lay pel_{n}_code [pel_{n}_code_def, split_word_def];\n\nevaluate pel_{n}_size pel_{n}_sized = size pel_{n}_code [pel_{n}_code_def];\n\ntheorem pel_{n}_placed: !mem p.\n  aligned p /\\ loaded pel_{n}_machine mem p ==> placed pel_{n}_code mem p\nproof\n  unfold [pel_{n}_machine_def, pel_{n}_code_def]\n{}\n  intro; apply place_nil >> assumption\nqed\n",
+                "{list}\n\ncompute pel_{n}_machine = lay pel_{n}_code [pel_{n}_code_def, Low_def, Lsri_def, Lsli_def, Addw_def, split_word_def];\n\nevaluate pel_{n}_size pel_{n}_sized = size pel_{n}_code [pel_{n}_code_def];\n\ntheorem pel_{n}_placed: !mem p.\n  aligned p /\\ loaded pel_{n}_machine mem p ==> placed pel_{n}_code mem p\nproof\n  unfold [pel_{n}_machine_def, pel_{n}_code_def]\n{}\n  intro; apply place_nil >> assumption\nqed\n",
                 steps.join("\n")
             );
             let thy = out.join(format!("{n}_code.thy"));
@@ -1970,7 +2007,7 @@ fn make(dir: &str) -> Res<()> {
         for chunk in jobs.chunks(4) {
             let handles: Vec<_> = chunk
                 .iter()
-                .map(|(name, _, _, deps, thy, alt)| {
+                .map(|(name, _, names, deps, thy, alt)| {
                     let prover = &prover;
                     let label = match assumed.iter().any(|a| &a.0 == name) {
                         true => format!("the size of the code of {name} (trusted: the contract is assumed)"),
@@ -1981,21 +2018,42 @@ fn make(dir: &str) -> Res<()> {
                             Some(_) => prover.run_limited(&format!("{name}_body"), deps, thy, &[], &label, Some(sep_secs())),
                             None => prover.run(&format!("{name}_body"), deps, thy, &[], &label),
                         };
-                        let got = match (got, alt, crate::sepgen::retry(name)) {
-                            (Err(e), Some(_), Some(t)) => {
-                                let _ = std::fs::copy(thy, thy.with_file_name(format!("{name}_body_join.thy")));
-                                std::fs::write(thy, t).map_err(|e| e.to_string())?;
-                                let again = prover.run_limited(&format!("{name}_body"), deps, thy, &[], &label, Some(sep_secs()));
-                                if again.is_ok() {
-                                    println!("  {name}: joins dropped ({})", e.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim());
-                                }
-                                again
+                        let mut got = got;
+                        let driven = crate::sepgen::driven(name);
+                        let mut round = 0;
+                        let mut first_err: Option<String> = None;
+                        let mut fell = false;
+                        while let (Err(e), Some(_), Some(t)) = (&got, alt, got.as_ref().err().and_then(|_| crate::sepgen::retry(name))) {
+                            let first = e.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim().to_string();
+                            let plain = t.contains("drive [") && t.contains("\"join=\"");
+                            let old = driven && !plain && !fell;
+                            let keep = if plain { "drivej" } else if old { "drive" } else { "join" };
+                            if driven && round == 0 {
+                                first_err = Some(e.clone());
                             }
-                            (got, _, _) => got,
-                        };
+                            let _ = std::fs::copy(thy, thy.with_file_name(format!("{name}_body_{keep}.thy")));
+                            std::fs::write(thy, t).map_err(|e| e.to_string())?;
+                            let again = prover.run_limited(&format!("{name}_body"), deps, thy, &[], &label, Some(sep_secs()));
+                            match (plain, old, again.is_ok()) {
+                                (true, _, true) => println!("  {name}: driver, paths not joined ({first})"),
+                                (true, _, false) => {}
+                                (_, true, _) => {
+                                    fell = true;
+                                    println!("  {name}: old script ({first})")
+                                }
+                                (_, false, true) => println!("  {name}: joins dropped ({first})"),
+                                _ => {}
+                            }
+                            got = again;
+                            round += 1;
+                        }
+                        if driven && round == 0 && got.is_ok() {
+                            println!("  {name}: driver");
+                        }
                         match (got, alt) {
                             (Err(e), Some(a)) => {
-                                crate::sepgen::refuse(name, &format!("sep: {}", e.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim()));
+                                let e = first_err.take().unwrap_or(e);
+                                crate::sepgen::refuse(name, &sep_why(name, &e, names));
                                 let _ = std::fs::copy(thy, thy.with_file_name(format!("{name}_body_sep.thy")));
                                 if std::env::var("PEL_NEW_ONLY").is_ok() {
                                     return Err(format!("{name}: no proof on the new path"));
@@ -2032,7 +2090,22 @@ fn make(dir: &str) -> Res<()> {
             (None, None, None) => explain(name, file, "direct", &e, names),
         });
         let lib = match (lib, direct) {
-            (Err(e), true) => return Err(e + &diagnose(&prover, dir, &units, name, &order, &faces, &base, &vocab_items, &out)),
+            (Err(e), true) => {
+                let said = diagnose(&prover, dir, &units, name, &order, &faces, &base, &vocab_items, &out);
+                let first = said.lines().find_map(|l| l.strip_prefix("    line ").map(|r| format!("line {r}")));
+                let e = match first {
+                    Some(f) => e
+                        .lines()
+                        .map(|l| match l.starts_with("  where: ") && !l.contains("line ") {
+                            true => format!("  where: {}", f.split(" (false when").next().unwrap_or(&f)),
+                            false => l.to_string(),
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    None => e,
+                };
+                return Err(e + &said);
+            }
             (lib, _) => lib?,
         };
         bodies.insert(name.clone(), lib);
@@ -2082,6 +2155,7 @@ fn make(dir: &str) -> Res<()> {
     let main = units.iter().find(|u| u.name == "main").ok_or("no main")?;
     let shape = tree("main", &units, &ev, &framed_leaves)?;
     let claims: Vec<(String, String)> = assumed.iter().map(|(n, _, c)| (format!("pel_{n}"), c.clone())).collect();
+    modular::measure(&out, &units.iter().filter(|u| u.given.is_none() && !u.trusted).map(|u| u.name.clone()).collect::<Vec<_>>());
     let text = modular::link(&main.face, "program", &[shape.as_str()], &claims).map_err(|e| format!("main.pel: {e}"))?;
     let thy = out.join("program.thy");
     std::fs::write(&thy, &text).map_err(|e| e.to_string())?;
@@ -2149,8 +2223,8 @@ fn make(dir: &str) -> Res<()> {
             ("r 1 < 1048576 /\\ r 3 = 1048576", "input.len() < 1048576 and out.len() == 1048576")
         }
         [(_, Type::Slice(false, ..)), (_, Type::Slice(true, ..)), (x, Type::Slice(true, e, _))] if e == "u64" => (
-            "r 1 < 1048576 /\\ r 3 = 1048576 /\\ r 5 = 131072",
-            &*format!("input.len() < 1048576, out.len() == 1048576 and {x}.len() == 131072"),
+            &*format!("r 1 < 1048576 /\\ r 3 = 1048576 /\\ r 5 = {}", crate::exe::heap_words()),
+            &*format!("input.len() < 1048576, out.len() == 1048576 and {x}.len() == {}", crate::exe::heap_words()),
         ),
         [(_, Type::Slice(false, ..)), (_, Type::Slice(true, ..)), (x, Type::Slice(true, ..))] => (
             "r 1 < 1048576 /\\ r 3 = 1048576 /\\ r 5 = 1048576 /\\ (!i. i < 1048576 ==> view r h 4 i = 0)",
@@ -2988,6 +3062,30 @@ fn split_top<'a>(text: &'a str, op: &str) -> Vec<&'a str> {
 fn product(line: &str) -> bool {
     let c: Vec<char> = line.chars().collect();
     (2..c.len().saturating_sub(2)).any(|i| c[i] == '*' && c[i - 1] == ' ' && c[i + 1] == ' ' && (c[i - 2].is_alphabetic() || c[i - 2] == ')') && (c[i + 2].is_alphabetic() || c[i + 2] == '('))
+}
+
+fn sep_why(name: &str, e: &str, names: &HashMap<usize, String>) -> String {
+    let first = e.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim();
+    let Some(at) = first.find("sep: ") else { return format!("sep: {first}") };
+    let msg = &first[at + 5..];
+    let pc = msg.find("q + ").and_then(|k| msg[k + 4..].chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse::<usize>().ok());
+    let place = match pc.and_then(|pc| crate::sepgen::line_at(name, pc)) {
+        Some((line, true)) => format!("line {line}: "),
+        Some((line, false)) => format!("after line {line}: "),
+        None => match msg.contains("at the return").then(|| crate::sepgen::return_line(name)).flatten() {
+            Some(line) => format!("line {line}: "),
+            None => String::new(),
+        },
+    };
+    let cond = e.lines().find_map(|l| l.trim_start().strip_prefix("condition: "));
+    if msg.contains("the loop invariant is not shown again after the body") && cond.is_some_and(|c| c.contains(&format!("pel_{name}_ensures "))) {
+        return format!("{place}a return inside this loop does not establish the ensures of {name}");
+    }
+    let mut out = format!("{place}{msg}");
+    if let Some(c) = cond {
+        out += &format!("\n      could not show: {}", tidy(&machine(c.trim(), names)));
+    }
+    out
 }
 
 fn tidy(goal: &str) -> String {

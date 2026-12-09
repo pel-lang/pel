@@ -1,4 +1,4 @@
-pub fn r_eqmp(o: &mut [u8], h: &mut [u8]) -> (r: u32)
+pub fn r_eqmp(o: &mut [u64], h: &mut [u64]) -> (r: u32)
     free r, o, h
 {
     let ok = two(o);
@@ -20,6 +20,5 @@ pub fn r_eqmp(o: &mut [u8], h: &mut [u8]) -> (r: u32)
     let h1 = th_h(o, i);
     let h2 = th_h(o, j);
     let u = hy_union(o, h1, h2);
-    let s = th_add(o, u, b);
-    return s;
+    return th_add(o, u, b);
 }

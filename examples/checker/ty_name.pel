@@ -1,6 +1,7 @@
-pub fn ty_name(h: &[u8], t: u32) -> (r: u32)
+pub fn ty_name(h: &[u64], t: u32) -> (r: u32)
+    ensures 8192 <= h.len() && ty_inv(h) && t < h[1] ==> r == h[17 + 4 * t]
     free r
 {
-    let x = get(h, TYB + 4 * (t as usize));
-    return x / 8;
+    ty_cell(h, t);
+    return get(h, TYB + 4 * (t as usize) + 1);
 }

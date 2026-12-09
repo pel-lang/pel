@@ -1,0 +1,6 @@
+pub fn vec_get(h: &[u64], v: u64, i: u64) -> (r: u64)
+    requires heap_ok(h), vok(h, v), i < h[v + 1]
+    ensures r == h[v + 2 + i]
+{
+    return h[v + 2 + i];
+}

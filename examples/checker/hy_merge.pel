@@ -1,4 +1,4 @@
-pub fn hy_merge(o: &mut [u8], p: u32, q: u32, top: u32) -> (r: u32)
+pub fn hy_merge(o: &mut [u64], p: u32, q: u32, top: u32) -> (r: u32)
     free r, o
 {
     let n = hy_len(o, p);

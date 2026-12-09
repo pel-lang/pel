@@ -677,3 +677,34 @@ proof
   intro
   apply cs_know "f" "p" "r" "z" "c" "stars xs U V" "Q" "sq_len s = n" >> { { intro; apply h2; assumption } | assumption | { intro; apply stars_wlen "xs" "k" "a" "n" "s" "U" "V" "D" "E" "h" >> assumption } }
 qed
+
+theorem one_wbound: !x a n s U V D E h. rep_one x U V D E h ==> (x = Wmu a n s \/ x = Wro a n s) ==> a + 8 * n < WORD
+proof
+  intro
+  cases h2
+  { have e "x = Wmu a n s" { assumption }; have r "rep_one x U V D E h" { assumption }; unfold_at r [e, rep_one_def, rep_wmut_def, readq_def]; assumption }
+  { have e "x = Wro a n s" { assumption }; have r "rep_one x U V D E h" { assumption }; unfold_at r [e, rep_one_def, rep_wro_def, readq_def]; assumption }
+qed
+
+theorem stars_wbound: !xs k a n s U V D E h. stars xs U V D E h ==> (pnth xs k = Wmu a n s \/ pnth xs k = Wro a n s) ==> a + 8 * n < WORD
+proof
+  apply pieces_induct
+  { intro; have e "pnth Pend k = Wmu a n s \/ pnth Pend k = Wro a n s" { assumption }; unfold_at e [pnth_def]
+    cases h3 { have q "Ro 0 0 (sq_of 0 (\i. 0)) = Wmu a n s" { assumption }; have nq "~(Ro 0 0 (sq_of 0 (\i. 0)) = Wmu a n s)" { apply piece_Ro_Wmu }; absurd } { have q "Ro 0 0 (sq_of 0 (\i. 0)) = Wro a n s" { assumption }; have nq "~(Ro 0 0 (sq_of 0 (\i. 0)) = Wro a n s)" { apply piece_Ro_Wro }; absurd } }
+  { intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1
+    take "st"; take "pn"
+    obtain "?D1 E1 D2 E2. D = cup D1 D2 /\ E = cup E1 E2 /\ seps D1 E1 D2 E2 /\ rep_one x0 U V D1 E1 h /\ stars x1 U V D2 E2 h" { have s "stars (Pcons x0 x1) U V D E h" { assumption }; unfold_at s [stars_def, star_def]; exists "D1" "E1" "D2" "E2"; conjs >> assumption }
+    cases "k = 0"
+    { have k0 "k = 0" { assumption }
+      have pk "x0 = Wmu a n s \/ x0 = Wro a n s" { have q "pnth (Pcons x0 x1) k = Wmu a n s \/ pnth (Pcons x0 x1) k = Wro a n s" { assumption }; simp_at q [pnth_def, k0]; assumption }
+      apply one_wbound "x0" "a" "n" "s" "U" "V" "D1" "E1" "h" >> assumption }
+    { have k0 "~(k = 0)" { assumption }
+      have pk "pnth x1 (DIFF k 1) = Wmu a n s \/ pnth x1 (DIFF k 1) = Wro a n s" { have q "pnth (Pcons x0 x1) k = Wmu a n s \/ pnth (Pcons x0 x1) k = Wro a n s" { assumption }; simp_at q [pnth_def, k0]; assumption }
+      apply h1 "DIFF k 1" "a" "n" "s" "U" "V" "D2" "E2" "h" >> assumption } }
+qed
+
+theorem cs_wbound: !k a n s xs f p r z c U V Q. (pnth xs k = Wmu a n s \/ pnth xs k = Wro a n s) ==> (a + 8 * n < WORD ==> tri f (cst p r z c (stars xs U V)) Q) ==> tri f (cst p r z c (stars xs U V)) Q
+proof
+  intro
+  apply cs_know "f" "p" "r" "z" "c" "stars xs U V" "Q" "a + 8 * n < WORD" >> { { intro; apply h2; assumption } | assumption | { intro; apply stars_wbound "xs" "k" "a" "n" "s" "U" "V" "D" "E" "h" >> assumption } }
+qed

@@ -1,4 +1,4 @@
-pub fn lg_or(o: &[u8], h: &mut [u8]) -> (r: u32)
+pub fn lg_or(o: &[u64], h: &mut [u64]) -> (r: u32)
     free r, h
 {
     let bo = ty_bool(h);
@@ -12,6 +12,5 @@ pub fn lg_or(o: &[u8], h: &mut [u8]) -> (r: u32)
     let allr = lg_all(h, v, b);
     let aq = t_abs(h, q, allr);
     let ap = t_abs(h, p, aq);
-    let s = lg_same(o, 12, ap);
-    return s;
+    return lg_same(o, 12, ap);
 }

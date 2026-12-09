@@ -309,7 +309,7 @@ fn call_at(instrs: &[String], blr: usize, targets: &[usize]) -> Res<(usize, usiz
     let mut low_save = 29;
     while start > 0 && !targets.contains(&start) {
         let Some((d, s)) = mov(&instrs[start - 1]) else { break };
-        if !saving && d < low && (s < 10 || (19..29).contains(&s)) {
+        if !saving && d < low && (s < 10 || (19..29).contains(&s) || (12..16).contains(&s)) {
             low = d;
         } else if (19..29).contains(&d) && s + 19 == d && d < low_save {
             saving = true;
@@ -349,7 +349,7 @@ fn call_at(instrs: &[String], blr: usize, targets: &[usize]) -> Res<(usize, usiz
     for (to, from) in &pre {
         regs[*to] = regs[*from];
     }
-    let a: Vec<usize> = (0..8).map(|j| regs[j].filter(|v| *v < 10).ok_or_else(bad)).collect::<Res<_>>()?;
+    let a: Vec<usize> = (0..8).map(|j| regs[j].filter(|v| *v < 10 || (12..16).contains(v)).ok_or_else(bad)).collect::<Res<_>>()?;
     let mut after: Vec<Option<usize>> = (0..32).map(|y| if (19..29).contains(&y) { regs[y] } else { None }).collect();
     after[0] = Some(100);
     for (to, from) in &post {

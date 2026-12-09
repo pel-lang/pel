@@ -1,0 +1,13 @@
+pub fn setup(key: &[u8], nonce: &[u8], ctr: u32, s: &mut [u64])
+    requires key.len() == 32, nonce.len() == 12, s.len() == 16
+    ensures s == initn(key, nonce, ctr, 16), forall j in 0..16: s[j] < 4294967296
+{
+    let mut i: usize = 0;
+    while i < 16
+        invariant i <= 16, s[0..i] == initn(key, nonce, ctr, i), forall j in 0..i: s[j] < 4294967296
+        decreases 16 - i
+    {
+        s[i] = word(key, nonce, ctr, i) as u64;
+        i = i + 1;
+    }
+}

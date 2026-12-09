@@ -1,7 +1,7 @@
 use crate::sepgen::Val;
 use std::collections::BTreeSet;
 
-const KEEP: [&str; 19] = ["Movz", "Mov", "Add", "Sub", "Mul", "Udiv", "Andx", "Orr", "Eor", "Lsr8", "Addi", "Subi", "Spadd", "Adr", "CsetEq", "CsetLo", "Ldrb", "Ldrq", "Ldrx"];
+const KEEP: [&str; 23] = ["Movz", "Mov", "Add", "Sub", "Mul", "Udiv", "Andx", "Orr", "Eor", "Lsr8", "Addi", "Subi", "Spadd", "Adr", "CsetEq", "CsetLo", "Ldrb", "Ldrq", "Ldrx", "Lsli", "Lsri", "Low", "Addw"];
 
 fn plain(v: &Val) -> Option<String> {
     match v {
@@ -93,7 +93,7 @@ pub(crate) fn guards(code: &[(String, Vec<u64>)], head: usize, heads: &[usize]) 
                         let v = match op {
                             "Movz" => Val::Num(a[1]),
                             "Mov" => regs.get(a[1] as usize).cloned().unwrap_or(Val::Unk),
-                            "Addi" | "Subi" | "Add" | "Sub" | "Mul" | "Andx" | "Orr" | "Eor" | "Lsr8" => match crate::sepsub::fold(op, a, &regs) {
+                            "Addi" | "Subi" | "Add" | "Sub" | "Mul" | "Andx" | "Orr" | "Eor" | "Lsr8" | "Lsli" | "Lsri" | "Low" | "Addw" => match crate::sepsub::fold(op, a, &regs) {
                                 Val::Num(n) => Val::Num(n),
                                 _ => Val::Unk,
                             },

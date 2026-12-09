@@ -1,6 +1,6 @@
-pub fn nf_put(o: &mut [u8], k: u32, f: u32, v: u32) -> (r: u32)
+pub fn nf_put(o: &mut [u64], k: u32, f: u32, v: u32) -> (r: u32)
     free r, o
 {
-    let vd1 = wr(o, NMB + 8 * (k as usize) + f as usize, v);
+    put(o, NMB + 8 * (k as usize) + f as usize, v);
     return 0;
 }

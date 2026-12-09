@@ -2542,3 +2542,489 @@ proof intro; unfold_at h1 [abi_on_def]; unfold [abi_on_def]; intro; apply h1; au
 
 theorem meets_eq: !f q a b M Z. meets f q a M Z ==> a = b ==> meets f q b M Z
 proof intro; have e "a = b" { assumption }; have m "meets f q a M Z" { assumption }; simp_at m [e]; assumption qed
+
+theorem al_mod_le: !a n. 0 < n ==> MOD a n <= a
+proof
+  intro; note d div_mod "a" "n"
+  have e "a = n * DIV a n + MOD a n /\ MOD a n < n" { apply d; assumption }
+  arith
+qed
+
+theorem al_mod_lt: !a n. a < n ==> MOD a n = a
+proof intro; apply arith_mod "a" "n" "0" "a" >> arith qed
+
+theorem al_pow2_add: !a b. pow2 (a + b) = pow2 a * pow2 b
+proof
+  apply num_induct
+  { intro; simp; arith }
+  { intro; have e "SUC n + b = SUC (n + b)" { arith }; rewrite [e, pow2_suc, h1]; simp [arith_mult_assoc] }
+qed
+
+theorem al_split: !k. k <= 64 ==> pow2 (DIFF 64 k) * pow2 k = WORD
+proof
+  intro
+  have e "DIFF 64 k + k = 64" { diffs; arith }
+  note a al_pow2_add "DIFF 64 k" "k"
+  have b "pow2 (DIFF 64 k) * pow2 k = pow2 (DIFF 64 k + k)" { rewrite [a] }
+  rewrite [b, e, pow2_64, WORD_def]
+qed
+
+theorem al_low: !x k. x < WORD ==> MOD (MOD x (pow2 k)) WORD = MOD x (pow2 k)
+proof
+  intro; apply al_mod_lt
+  have p "0 < pow2 k" { apply pow2_pos }
+  have l "MOD x (pow2 k) <= x" { apply al_mod_le; assumption }
+  arith
+qed
+
+theorem al_cancel: !c a b. 0 < c ==> a * c < b * c ==> a < b
+proof
+  intro
+  cases "a < b"
+  { assumption }
+  { have le "b <= a" { arith }
+    note m arith_le_mul "c" "b" "a"
+    have t "c * b <= c * a" { apply m; assumption }
+    have c1 "c * b = b * c" { apply arith_mult_comm }
+    have c2 "c * a = a * c" { apply arith_mult_comm }
+    arith }
+qed
+
+theorem al_div1: !a. DIV a 1 = a
+proof intro; apply arith_div "a" "1" "a" "0" >> arith qed
+
+theorem al_low_val: !r d n k. (!y. r y < WORD) ==> 0 < k /\ k <= 64 /\ d < 31 /\ n < 31 ==>
+  aput 1 r d (abfm 1 2 0 (DIFF k 1) (aget 1 r d) (aget 1 r n)) = UPDATE r d (MOD (r n) (pow2 k))
+proof
+  intro
+  have dn "~(d = 31)" { arith }
+  have nn "~(n = 31)" { arith }
+  have kk "DIFF (DIFF k 1 + 1) 0 = k" { diffs; arith }
+  have rn "r n < WORD" { apply h1 }
+  have m "MOD (r n) WORD = r n" { apply al_mod_lt; assumption }
+  have l "MOD (MOD (r n) (pow2 k)) WORD = MOD (r n) (pow2 k)" { apply al_low; assumption }
+  have z0 "0 <= DIFF k 1" { arith }
+  have t1 "MOD (r n) (pow2 k) * 1 = MOD (r n) (pow2 k)" { arith }
+  simp [t1, aput_def, aget_def, abfm_def, abfk_def, abfpos_def, abfsrc_def, afield_def, alim_def, dn, nn, kk, m, z0, al_div1, l]
+qed
+
+theorem al_lsri_val: !r d n k. (!y. r y < WORD) ==> 0 < k /\ k < 64 /\ d < 31 /\ n < 31 ==>
+  aput 1 r d (abfm 1 2 k 63 (aget 1 r d) (aget 1 r n)) = UPDATE r d (DIV (r n) (pow2 k))
+proof
+  intro
+  have dn "~(d = 31)" { arith }
+  have nn "~(n = 31)" { arith }
+  have kk "DIFF (63 + 1) k = DIFF 64 k" { diffs; arith }
+  have k6 "k <= 63" { arith }
+  have rn "r n < WORD" { apply h1 }
+  have m "MOD (r n) WORD = r n" { apply al_mod_lt; assumption }
+  have pk "0 < pow2 k" { apply pow2_pos }
+  have sp "pow2 (DIFF 64 k) * pow2 k = WORD" { apply al_split; arith }
+  have dl "DIV (r n) (pow2 k) * pow2 k <= r n" { apply div_mul_le; assumption }
+  have lt "DIV (r n) (pow2 k) < pow2 (DIFF 64 k)" { apply al_cancel "pow2 k" >> { assumption | arith } }
+  have dw "DIV (r n) (pow2 k) <= r n" { apply div_le; assumption }
+  have e1 "MOD (DIV (r n) (pow2 k)) (pow2 (DIFF 64 k)) = DIV (r n) (pow2 k)" { apply al_mod_lt; assumption }
+  have e2 "MOD (DIV (r n) (pow2 k)) WORD = DIV (r n) (pow2 k)" { apply al_mod_lt; arith }
+  have t1 "DIV (r n) (pow2 k) * 1 = DIV (r n) (pow2 k)" { arith }
+  simp [aput_def, aget_def, abfm_def, abfk_def, abfpos_def, abfsrc_def, afield_def, alim_def, dn, nn, kk, k6, m, e1, t1, e2]
+qed
+
+theorem al_dist: !b c x q s. x = c * q + s ==> b * x = q * (b * c) + b * s
+proof
+  intro; rewrite [h1]
+  note t arith_mult_add "b" "c * q" "s"
+  note u arith_mult_assoc "b" "c" "q"
+  note v arith_mult_comm "b * c" "q"
+  rewrite [t, u, v]
+qed
+
+theorem al_shl: !x k. k <= 64 ==> MOD x (pow2 (DIFF 64 k)) * pow2 k = MOD (x * pow2 k) WORD
+proof
+  intro
+  have pa "0 < pow2 (DIFF 64 k)" { apply pow2_pos }
+  have pk "0 < pow2 k" { apply pow2_pos }
+  have sp "pow2 (DIFF 64 k) * pow2 k = WORD" { apply al_split; assumption }
+  note cm arith_mult_comm "pow2 k" "pow2 (DIFF 64 k)"
+  have sq "pow2 k * pow2 (DIFF 64 k) = WORD" { rewrite [cm, sp] }
+  note d div_mod "x" "pow2 (DIFF 64 k)"
+  have e "x = pow2 (DIFF 64 k) * DIV x (pow2 (DIFF 64 k)) + MOD x (pow2 (DIFF 64 k)) /\ MOD x (pow2 (DIFF 64 k)) < pow2 (DIFF 64 k)" { apply d; assumption }
+  cases e
+  have lt0 "pow2 k * MOD x (pow2 (DIFF 64 k)) < pow2 k * pow2 (DIFF 64 k)" { close }
+  have lt "pow2 k * MOD x (pow2 (DIFF 64 k)) < WORD" { arith }
+  have w "pow2 k * x = DIV x (pow2 (DIFF 64 k)) * (pow2 k * pow2 (DIFF 64 k)) + pow2 k * MOD x (pow2 (DIFF 64 k))" { apply al_dist; assumption }
+  have g "MOD (pow2 k * x) WORD = pow2 k * MOD x (pow2 (DIFF 64 k))" {
+    apply arith_mod "pow2 k * x" "WORD" "DIV x (pow2 (DIFF 64 k))" "pow2 k * MOD x (pow2 (DIFF 64 k))" >> { { rewrite [w, sq] } | { assumption } } }
+  note c1 arith_mult_comm "x" "pow2 k"
+  note c2 arith_mult_comm "MOD x (pow2 (DIFF 64 k))" "pow2 k"
+  rewrite [c1, c2, g]
+qed
+
+theorem al_lsli_val: !r d n k. (!y. r y < WORD) ==> 0 < k /\ k < 64 /\ d < 31 /\ n < 31 ==>
+  aput 1 r d (abfm 1 2 (DIFF 64 k) (DIFF 63 k) (aget 1 r d) (aget 1 r n)) = UPDATE r d (WMUL (r n) (pow2 k))
+proof
+  intro
+  have dn "~(d = 31)" { arith }
+  have nn "~(n = 31)" { arith }
+  have ns "~(DIFF 64 k <= DIFF 63 k)" { diffs; arith }
+  have k1 "DIFF 63 k + 1 = DIFF 64 k" { diffs; arith }
+  have k2 "DIFF 64 (DIFF 64 k) = k" { diffs; arith }
+  have rn "r n < WORD" { apply h1 }
+  have m "MOD (r n) WORD = r n" { apply al_mod_lt; assumption }
+  have s "MOD (r n) (pow2 (DIFF 64 k)) * pow2 k = MOD (r n * pow2 k) WORD" { apply al_shl; arith }
+  have i "MOD (MOD (r n * pow2 k) WORD) WORD = MOD (r n * pow2 k) WORD" { apply al_mod_lt; apply mod_less }
+  simp [aput_def, aget_def, abfm_def, abfk_def, abfpos_def, abfsrc_def, afield_def, alim_def, abits_def, WMUL_def, dn, nn, ns, k1, k2, m, al_div1, s, i]
+qed
+
+theorem al_mod_addl: !a b n. 0 < n ==> MOD (MOD a n + b) n = MOD (a + b) n
+proof
+  intro
+  have d1 "a = n * DIV a n + MOD a n /\ MOD a n < n" { apply div_mod; assumption }
+  have d2 "MOD a n + b = n * DIV (MOD a n + b) n + MOD (MOD a n + b) n /\ MOD (MOD a n + b) n < n" { apply div_mod; assumption }
+  have x "MOD (a + b) n = MOD (MOD a n + b) n" {
+    apply arith_mod "a + b" "n" "DIV a n + DIV (MOD a n + b) n" "MOD (MOD a n + b) n" >> {
+      { cases d1; cases d2; rewrite [mult_add]
+        have m1 "DIV a n * n = n * DIV a n" { apply arith_mult_comm }
+        have m2 "DIV (MOD a n + b) n * n = n * DIV (MOD a n + b) n" { apply arith_mult_comm }
+        rewrite [m1, m2]; arith } | { cases d2; assumption } } }
+  rewrite [x]
+qed
+
+theorem al_mod_add: !a b n. 0 < n ==> MOD (MOD a n + MOD b n) n = MOD (a + b) n
+proof
+  intro
+  have x "MOD (MOD a n + MOD b n) n = MOD (a + MOD b n) n" { apply al_mod_addl; assumption }
+  have c "a + MOD b n = MOD b n + a" { arith }
+  have y "MOD (MOD b n + a) n = MOD (b + a) n" { apply al_mod_addl; assumption }
+  have e "b + a = a + b" { arith }
+  rewrite [x, c, y, e]
+qed
+
+theorem al_addw_val: !r d n m. d < 31 /\ n < 31 /\ m < 31 ==>
+  aput 0 r d (asum 0 0 (aget 0 r n) (ashift 0 0 (aget 0 r m) 0) F) = UPDATE r d (MOD (r n + r m) 4294967296)
+proof
+  intro
+  have dn "~(d = 31)" { arith }
+  have nn "~(n = 31)" { arith }
+  have mn "~(m = 31)" { arith }
+  have t1 "MOD (r m) 4294967296 * 1 = MOD (r m) 4294967296" { arith }
+  have i "MOD (MOD (r m) 4294967296) 4294967296 = MOD (r m) 4294967296" { apply al_mod_lt; note q div_mod "r m" "4294967296"; have e "r m = 4294967296 * DIV (r m) 4294967296 + MOD (r m) 4294967296 /\ MOD (r m) 4294967296 < 4294967296" { apply q; arith }; arith }
+  have a "MOD (MOD (r n) 4294967296 + MOD (r m) 4294967296) 4294967296 = MOD (r n + r m) 4294967296" { apply al_mod_add; arith }
+  simp [aput_def, aget_def, asum_def, ashift_def, alim_def, dn, nn, mn, t1, i, a]
+qed
+
+theorem cs_low: !v p1 f p d n k r z c A Q. f p = Low d n k ==> WADD p 4 = p1 ==> 0 < k /\ k <= 64 /\ d < 31 /\ n < 31 ==>
+  (MOD (r n) (pow2 k)) = v ==>
+  tri f (cst p1 (UPDATE r d v) z c A) Q ==> tri f (cst p r z c A) Q
+proof
+  intro
+  apply cst_go "f" "p" "Low d n k" "r" "z" "c" "A" "p1" "UPDATE r d v" "z" "c" "A" >> { assumption | { simp [Low_def, tame_def] } | {
+    intro; exists "h" "nf" "vf"
+    have e "aput 1 r d (abfm 1 2 0 (DIFF k 1) (aget 1 r d) (aget 1 r n)) = UPDATE r d (MOD (r n) (pow2 k))" { apply al_low_val >> { assumption | arith } }
+    rewrite [Low_def, go_def, ago_def, e]; simp [h2, h7] } }
+qed
+
+theorem cs_lsri: !v p1 f p d n k r z c A Q. f p = Lsri d n k ==> WADD p 4 = p1 ==> 0 < k /\ k < 64 /\ d < 31 /\ n < 31 ==>
+  (DIV (r n) (pow2 k)) = v ==>
+  tri f (cst p1 (UPDATE r d v) z c A) Q ==> tri f (cst p r z c A) Q
+proof
+  intro
+  apply cst_go "f" "p" "Lsri d n k" "r" "z" "c" "A" "p1" "UPDATE r d v" "z" "c" "A" >> { assumption | { simp [Lsri_def, tame_def] } | {
+    intro; exists "h" "nf" "vf"
+    have e "aput 1 r d (abfm 1 2 k 63 (aget 1 r d) (aget 1 r n)) = UPDATE r d (DIV (r n) (pow2 k))" { apply al_lsri_val >> { assumption | arith } }
+    rewrite [Lsri_def, go_def, ago_def, e]; simp [h2, h7] } }
+qed
+
+theorem cs_lsli: !v p1 f p d n k r z c A Q. f p = Lsli d n k ==> WADD p 4 = p1 ==> 0 < k /\ k < 64 /\ d < 31 /\ n < 31 ==>
+  (WMUL (r n) (pow2 k)) = v ==>
+  tri f (cst p1 (UPDATE r d v) z c A) Q ==> tri f (cst p r z c A) Q
+proof
+  intro
+  apply cst_go "f" "p" "Lsli d n k" "r" "z" "c" "A" "p1" "UPDATE r d v" "z" "c" "A" >> { assumption | { simp [Lsli_def, tame_def] } | {
+    intro; exists "h" "nf" "vf"
+    have e "aput 1 r d (abfm 1 2 (DIFF 64 k) (DIFF 63 k) (aget 1 r d) (aget 1 r n)) = UPDATE r d (WMUL (r n) (pow2 k))" { apply al_lsli_val >> { assumption | arith } }
+    rewrite [Lsli_def, go_def, ago_def, e]; simp [h2, h7] } }
+qed
+
+theorem cs_addw: !v p1 f p d n m r z c A Q. f p = Addw d n m ==> WADD p 4 = p1 ==> d < 31 /\ n < 31 /\ m < 31 ==>
+  (MOD (r n + r m) 4294967296) = v ==>
+  tri f (cst p1 (UPDATE r d v) z c A) Q ==> tri f (cst p r z c A) Q
+proof
+  intro
+  apply cst_go "f" "p" "Addw d n m" "r" "z" "c" "A" "p1" "UPDATE r d v" "z" "c" "A" >> { assumption | { simp [Addw_def, tame_def] } | {
+    intro; exists "h" "nf" "vf"
+    have e "aput 0 r d (asum 0 0 (aget 0 r n) (ashift 0 0 (aget 0 r m) 0) F) = UPDATE r d (MOD (r n + r m) 4294967296)" { apply al_addw_val >> { assumption | arith } }
+    rewrite [Addw_def, go_def, ago_def, aadd_def]; simp [e, h2, h6] } }
+qed
+
+theorem pw_1: pow2 1 = 2
+proof simp [pow2_num] qed
+
+theorem pw_2: pow2 2 = 4
+proof simp [pow2_num] qed
+
+theorem pw_3: pow2 3 = 8
+proof simp [pow2_num] qed
+
+theorem pw_4: pow2 4 = 16
+proof simp [pow2_num] qed
+
+theorem pw_5: pow2 5 = 32
+proof simp [pow2_num] qed
+
+theorem pw_6: pow2 6 = 64
+proof simp [pow2_num] qed
+
+theorem pw_7: pow2 7 = 128
+proof simp [pow2_num] qed
+
+theorem pw_8: pow2 8 = 256
+proof simp [pow2_num] qed
+
+theorem pw_9: pow2 9 = 512
+proof simp [pow2_num] qed
+
+theorem pw_10: pow2 10 = 1024
+proof simp [pow2_num] qed
+
+theorem pw_11: pow2 11 = 2048
+proof simp [pow2_num] qed
+
+theorem pw_12: pow2 12 = 4096
+proof simp [pow2_num] qed
+
+theorem pw_13: pow2 13 = 8192
+proof simp [pow2_num] qed
+
+theorem pw_14: pow2 14 = 16384
+proof simp [pow2_num] qed
+
+theorem pw_15: pow2 15 = 32768
+proof simp [pow2_num] qed
+
+theorem pw_16: pow2 16 = 65536
+proof simp [pow2_num] qed
+
+theorem pw_17: pow2 17 = 131072
+proof simp [pow2_num] qed
+
+theorem pw_18: pow2 18 = 262144
+proof simp [pow2_num] qed
+
+theorem pw_19: pow2 19 = 524288
+proof simp [pow2_num] qed
+
+theorem pw_20: pow2 20 = 1048576
+proof simp [pow2_num] qed
+
+theorem pw_21: pow2 21 = 2097152
+proof simp [pow2_num] qed
+
+theorem pw_22: pow2 22 = 4194304
+proof simp [pow2_num] qed
+
+theorem pw_23: pow2 23 = 8388608
+proof simp [pow2_num] qed
+
+theorem pw_24: pow2 24 = 16777216
+proof simp [pow2_num] qed
+
+theorem pw_25: pow2 25 = 33554432
+proof simp [pow2_num] qed
+
+theorem pw_26: pow2 26 = 67108864
+proof simp [pow2_num] qed
+
+theorem pw_27: pow2 27 = 134217728
+proof simp [pow2_num] qed
+
+theorem pw_28: pow2 28 = 268435456
+proof simp [pow2_num] qed
+
+theorem pw_29: pow2 29 = 536870912
+proof simp [pow2_num] qed
+
+theorem pw_30: pow2 30 = 1073741824
+proof simp [pow2_num] qed
+
+theorem pw_31: pow2 31 = 2147483648
+proof simp [pow2_num] qed
+
+theorem pw_32: pow2 32 = 4294967296
+proof simp [pow2_num] qed
+
+theorem pw_33: pow2 33 = 8589934592
+proof simp [pow2_num] qed
+
+theorem pw_34: pow2 34 = 17179869184
+proof simp [pow2_num] qed
+
+theorem pw_35: pow2 35 = 34359738368
+proof simp [pow2_num] qed
+
+theorem pw_36: pow2 36 = 68719476736
+proof simp [pow2_num] qed
+
+theorem pw_37: pow2 37 = 137438953472
+proof simp [pow2_num] qed
+
+theorem pw_38: pow2 38 = 274877906944
+proof simp [pow2_num] qed
+
+theorem pw_39: pow2 39 = 549755813888
+proof simp [pow2_num] qed
+
+theorem pw_40: pow2 40 = 1099511627776
+proof simp [pow2_num] qed
+
+theorem pw_41: pow2 41 = 2199023255552
+proof simp [pow2_num] qed
+
+theorem pw_42: pow2 42 = 4398046511104
+proof simp [pow2_num] qed
+
+theorem pw_43: pow2 43 = 8796093022208
+proof simp [pow2_num] qed
+
+theorem pw_44: pow2 44 = 17592186044416
+proof simp [pow2_num] qed
+
+theorem pw_45: pow2 45 = 35184372088832
+proof simp [pow2_num] qed
+
+theorem pw_46: pow2 46 = 70368744177664
+proof simp [pow2_num] qed
+
+theorem pw_47: pow2 47 = 140737488355328
+proof simp [pow2_num] qed
+
+theorem pw_48: pow2 48 = 281474976710656
+proof simp [pow2_num] qed
+
+theorem pw_49: pow2 49 = 562949953421312
+proof simp [pow2_num] qed
+
+theorem pw_50: pow2 50 = 1125899906842624
+proof simp [pow2_num] qed
+
+theorem pw_51: pow2 51 = 2251799813685248
+proof simp [pow2_num] qed
+
+theorem pw_52: pow2 52 = 4503599627370496
+proof simp [pow2_num] qed
+
+theorem pw_53: pow2 53 = 9007199254740992
+proof simp [pow2_num] qed
+
+theorem pw_54: pow2 54 = 18014398509481984
+proof simp [pow2_num] qed
+
+theorem pw_55: pow2 55 = 36028797018963968
+proof simp [pow2_num] qed
+
+theorem pw_56: pow2 56 = 72057594037927936
+proof simp [pow2_num] qed
+
+theorem pw_57: pow2 57 = 144115188075855872
+proof simp [pow2_num] qed
+
+theorem pw_58: pow2 58 = 288230376151711744
+proof simp [pow2_num] qed
+
+theorem pw_59: pow2 59 = 576460752303423488
+proof simp [pow2_num] qed
+
+theorem pw_60: pow2 60 = 1152921504606846976
+proof simp [pow2_num] qed
+
+theorem pw_61: pow2 61 = 2305843009213693952
+proof simp [pow2_num] qed
+
+theorem pw_62: pow2 62 = 4611686018427387904
+proof simp [pow2_num] qed
+
+theorem pw_63: pow2 63 = 9223372036854775808
+proof simp [pow2_num] qed
+
+theorem al_if_lt: !c (a:num) b k. (c ==> a < k) ==> (~c ==> b < k) ==> (if c then a else b) < k
+proof
+  intro; cases "c"
+  { simp [h3]; apply h1; assumption }
+  { simp [h3]; apply h2; assumption }
+qed
+
+theorem al_mod_bd: !x k. 0 < k ==> MOD x k < k
+proof
+  intro; note d div_mod "x" "k"
+  have e "x = k * DIV x k + MOD x k /\ MOD x k < k" { apply d; assumption }
+  cases e; assumption
+qed
+
+theorem al_put_bd: !s i v j k. v < k ==> sq_at s j < k ==> sq_at (sq_put s i v) j < k
+proof
+  intro; rewrite [sq_at_put_if]; apply al_if_lt >> { { intro; assumption } | { intro; assumption } }
+qed
+
+theorem al_snoc: !t i v x w. i < sq_len t ==> sq_sub t 0 i = x ==> v = w ==> sq_sub (sq_put t i v) 0 (i + 1) = sq_push x w
+proof
+  intro
+  have s "sq_sub (sq_put t i v) 0 (i + 1) = sq_push (sq_sub (sq_put t i v) 0 i) (sq_at (sq_put t i v) i)" { apply sq_sub_snoc; arith }
+  have a "sq_at (sq_put t i v) i = v" { simp [sq_at_put_if, h1] }
+  have c "sq_sub (sq_put t i v) 0 i = sq_sub t 0 i" { apply sq_sub_cong >> { arith | { intro; have ne "~(i' = i)" { arith }; simp [sq_at_put_if, ne] } } }
+  rewrite [s]; rewrite [a, c]; rewrite [h2, h3]
+qed
+
+theorem al_whole: !t n x. sq_len t = n ==> sq_sub t 0 n = x ==> t = x
+proof
+  intro
+  have e "sq_sub t 0 (sq_len t) = t" { apply sq_sub_all }
+  have f "sq_sub t 0 n = t" { have g "n = sq_len t" { rewrite [h1] }; rewrite [g, e] }
+  simp_at h2 [f]; assumption
+qed
+
+theorem al_all: !t x. sq_sub t 0 (sq_len t) = x ==> t = x
+proof
+  intro; apply al_whole "t" "sq_len t" "x" >> { simp [] | assumption }
+qed
+
+theorem al_byte_eq: !a b c. a < 256 ==> b < 256 ==> BXOR a b = c ==> MOD (BXOR a b) 256 = c
+proof
+  intro
+  note f bxor_facts "a" "b"
+  have l "BXOR a b < 256" { cases f; cases h5; apply h5; conjs >> assumption }
+  have m "MOD (BXOR a b) 256 = BXOR a b" { apply al_mod_lt; assumption }
+  have e "MOD (BXOR a b) 256 = c" { rewrite [m]; assumption }
+  assumption
+qed
+
+theorem al_sub_sub0: !s a b n. a + n <= b ==> sq_sub (sq_sub s a b) 0 n = sq_sub s a (a + n)
+proof
+  intro
+  have d "DIFF (a + n) a = n" { diffs; arith }
+  have z "DIFF n 0 = n" { diffs; arith }
+  apply sq_ext >> { { simp [sq_len_sub, d, z] } | {
+    intro; simp_at h2 [sq_len_sub, z]
+    have i "i < DIFF b a" { diffs; arith }
+    simp [sq_at_sub, d, z, i, h2] } }
+qed
+
+theorem al_sub_sub: !s a b n c. a + n <= b ==> a + n = c ==> sq_sub (sq_sub s a b) 0 n = sq_sub s a c
+proof
+  intro
+  have e "sq_sub (sq_sub s a b) 0 n = sq_sub s a (a + n)" { apply al_sub_sub0; assumption }
+  rewrite [e, h2]
+qed
+
+theorem al_of_eq: !s n x. sq_len s = n ==> s = x ==> sq_of n (sq_at s) = x
+proof
+  intro
+  have e "sq_of (sq_len s) (sq_at s) = s" { apply sq_of_at }
+  have f "sq_of n (sq_at s) = s" { have g "n = sq_len s" { rewrite [h1] }; rewrite [g, e] }
+  simp_at h2 []; rewrite [f]; assumption
+qed
+
+theorem al_of_back: !s x. sq_of (sq_len s) (sq_at s) = x ==> s = x
+proof
+  intro
+  have e "sq_of (sq_len s) (sq_at s) = s" { apply sq_of_at }
+  simp_at h1 [e]; assumption
+qed

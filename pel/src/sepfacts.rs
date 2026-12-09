@@ -27,6 +27,44 @@ fn pcs(printed: &str, name: &str, count: usize) -> Option<Vec<usize>> {
     Some(out)
 }
 
+pub(super) fn arm_ends(printed: &str, name: &str, count: usize) -> Vec<bool> {
+    let Some(line) = printed.lines().find(|l| l.starts_with(&format!("print pel_{name}_marked"))) else { return vec![false; count] };
+    let list: Vec<&str> = line.split("Cons ").skip(1).collect();
+    let mut targets = vec![];
+    for (i, t) in list.iter().enumerate() {
+        let t = t.trim().trim_start_matches('(');
+        let inner = t.split(')').next().unwrap_or_default();
+        let mut words = inner.split_whitespace();
+        let op = words.next().unwrap_or_default();
+        if !["Branch", "Bne", "Beq", "Blo", "Bhs", "Bhi", "Bls", "Cbz", "Cbnz"].contains(&op) {
+            continue;
+        }
+        if let Some(k) = words.last().and_then(|w| w.parse::<usize>().ok()).filter(|k| *k < 1 << 40) {
+            targets.push(i + k / 4);
+        }
+    }
+    (0..count)
+        .map(|j| {
+            let key = format!("(Movz 10 {})", crate::direct::MARK + j);
+            list.iter().position(|i| i.trim().starts_with(&key)).is_some_and(|at| targets.contains(&(at + 2)))
+        })
+        .collect()
+}
+
+pub(super) fn marks(out: &Path, name: &str, printed: &str) -> Result<Vec<(String, usize)>, String> {
+    let Some(com) = com(out, name) else { return Ok(vec![]) };
+    let preds = crate::direct::asserts(&com).0;
+    if preds.is_empty() {
+        return Ok(vec![]);
+    }
+    let at = pcs(printed, name, preds.len()).ok_or("drive: the places of the asserts are not known")?;
+    Ok(preds.into_iter().zip(at).collect())
+}
+
+pub(super) fn unwrapped(text: &str) -> String {
+    unwrap(text)
+}
+
 fn tries(name: &str) -> String {
     let defs = specs();
     let defs = defs.trim_end().trim_end_matches(',').trim();
@@ -315,6 +353,14 @@ pub(super) fn path_facts(code: &[(String, Vec<u64>)], head: usize, heads: &[usiz
                         "Mov" => reg(1),
                         "Udiv" => match (reg(1), reg(2)) {
                             (Sv::R(j), Sv::N(c)) if c > 0 => Sv::Div(j, c),
+                            _ => Sv::U,
+                        },
+                        "Lsri" => match reg(1) {
+                            Sv::R(j) => Sv::Div(j, 1 << a[2]),
+                            _ => Sv::U,
+                        },
+                        "Low" => match reg(1) {
+                            Sv::R(j) => Sv::Mod(j, 1 << a[2]),
                             _ => Sv::U,
                         },
                         "Mul" => match (reg(1), reg(2)) {

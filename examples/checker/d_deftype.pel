@@ -1,4 +1,4 @@
-pub fn d_deftype(o: &mut [u8], h: &mut [u8]) -> (r: u32)
+pub fn d_deftype(o: &mut [u64], h: &mut [u64]) -> (r: u32)
     free r, o, h
 {
     let ok = dt_ok(o);
@@ -16,7 +16,7 @@ pub fn d_deftype(o: &mut [u8], h: &mut [u8]) -> (r: u32)
     if fr != 0 {
         return 0;
     }
-    let vd1 = wr(h, 3, 0);
+    put(h, 3, 0);
     let g = mm_new(h);
     if g == 0 {
         return 0;
@@ -30,8 +30,7 @@ pub fn d_deftype(o: &mut [u8], h: &mut [u8]) -> (r: u32)
     if new == NONE {
         return 0;
     }
-    let vd2 = wr(h, 9, c);
-    let vd3 = wr(h, 10, new);
-    let s = dt_set(o, h);
-    return s;
+    put(h, 9, c);
+    put(h, 10, new);
+    return dt_set(o, h);
 }

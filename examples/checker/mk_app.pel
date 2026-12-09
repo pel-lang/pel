@@ -1,4 +1,4 @@
-pub fn mk_app(h: &mut [u8], f: u32, x: u32) -> (r: u32)
+pub fn mk_app(h: &mut [u64], f: u32, x: u32) -> (r: u32)
     free r, h
 {
     if f == NONE {
@@ -36,9 +36,7 @@ pub fn mk_app(h: &mut [u8], f: u32, x: u32) -> (r: u32)
     let rt = ty_b(h, ft);
     let fr = (ff + fx + 1) / 2;
     if lx > lf {
-        let t = tm_put(h, 4 + 8 * fr + 16 * lx, f, x, rt);
-        return t;
+        return tm_put(h, 4 + 8 * fr + 16 * lx, f, x, rt);
     }
-    let u = tm_put(h, 4 + 8 * fr + 16 * lf, f, x, rt);
-    return u;
+    return tm_put(h, 4 + 8 * fr + 16 * lf, f, x, rt);
 }

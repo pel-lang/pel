@@ -1,4 +1,8 @@
-pub fn ty_fun(h: &mut [u8], a: u32, b: u32) -> (r: u32)
+pub fn ty_fun(h: &mut [u64], a: u32, b: u32) -> (r: u32)
+    ensures
+        8192 <= h.len() && ty_inv(old(h)) && a < old(h)[1] && b < old(h)[1] ==>
+            ty_inv(h) && old(h)[1] <= h[1] && ty_same(old(h), h) &&
+            (r != NONE ==> r < h[1] && tyv(h, r) == Ty::C2(1, tyv(old(h), a), tyv(old(h), b)))
     free r, h
 {
     if a == NONE {
@@ -7,6 +11,9 @@ pub fn ty_fun(h: &mut [u8], a: u32, b: u32) -> (r: u32)
     if b == NONE {
         return NONE;
     }
-    let t = ty_mk(h, 12, a, b);
-    return t;
+    let r = ty_mk(h, 4, 1, a, b);
+    ty_v4(h, r, 1, a, b);
+    ty_frame(old(h), h, a);
+    ty_frame(old(h), h, b);
+    return r;
 }
