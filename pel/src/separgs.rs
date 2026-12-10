@@ -1,7 +1,7 @@
 use crate::sepgen::Val;
 use std::collections::BTreeSet;
 
-const KEEP: [&str; 23] = ["Movz", "Mov", "Add", "Sub", "Mul", "Udiv", "Andx", "Orr", "Eor", "Lsr8", "Addi", "Subi", "Spadd", "Adr", "CsetEq", "CsetLo", "Ldrb", "Ldrq", "Ldrx", "Lsli", "Lsri", "Low", "Addw"];
+const KEEP: [&str; 24] = ["Fmx", "Movz", "Mov", "Add", "Sub", "Mul", "Udiv", "Andx", "Orr", "Eor", "Lsr8", "Addi", "Subi", "Spadd", "Adr", "CsetEq", "CsetLo", "Ldrb", "Ldrq", "Ldrx", "Lsli", "Lsri", "Low", "Addw"];
 
 fn plain(v: &Val) -> Option<String> {
     match v {

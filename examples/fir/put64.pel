@@ -1,0 +1,16 @@
+pub fn put64(b: &mut [u8], i: usize, v: u64)
+    requires i + 8 <= b.len()
+    ensures
+        bits64(b, i) == v,
+        forall j in 0..b.len(): j < i || i + 8 <= j ==> b[j] == old(b)[j],
+        forall q in 0..b.len(): q + 8 <= i || i + 8 <= q ==> bits64(b, q) == bits64(old(b), q)
+{
+    b[i] = (v % 256) as u8;
+    b[i + 1] = ((v >> 8) % 256) as u8;
+    b[i + 2] = ((v >> 16) % 256) as u8;
+    b[i + 3] = ((v >> 24) % 256) as u8;
+    b[i + 4] = ((v >> 32) % 256) as u8;
+    b[i + 5] = ((v >> 40) % 256) as u8;
+    b[i + 6] = ((v >> 48) % 256) as u8;
+    b[i + 7] = ((v >> 56) % 256) as u8;
+}

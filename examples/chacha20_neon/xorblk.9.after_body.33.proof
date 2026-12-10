@@ -1,0 +1,4 @@
+have l4 "UPDATE (UPDATE (UPDATE (UPDATE (UPDATE (UPDATE (UPDATE (UPDATE (UPDATE (UPDATE (UPDATE (UPDATE (UPDATE rg20 10 (r 4 + rg20 8 * 4 + 3)) 11 (sq_at s_input (51 + r 4 + rg20 8 * 4))) 12 (rg20 8 * 4)) 13 256) 14 (DIV (DIV (sq_at s_ks (rg20 8)) 65536) 256 * 256)) 12 (sq_at s_ks (rg20 8))) 12 (DIV (sq_at s_ks (rg20 8)) 16777216)) 13 256) 14 (DIV (DIV (sq_at s_ks (rg20 8)) 16777216) 256)) 14 (DIV (DIV (sq_at s_ks (rg20 8)) 16777216) 256 * 256)) 12 (MOD (DIV (sq_at s_ks (rg20 8)) 16777216) 256)) 11 (BXOR (sq_at s_input (51 + r 4 + rg20 8 * 4)) (MOD (DIV (sq_at s_ks (rg20 8)) 16777216) 256))) 8 (rg20 8 + 1) 8 = rg20 8 + 1" { simp [UPDATE_def] }
+have e "r 4 + (rg20 8 + 1) * 4 = r 4 + rg20 8 * 4 + 4" { arith }
+rewrite [l4, e]
+assumption

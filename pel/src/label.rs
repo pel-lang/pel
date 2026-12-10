@@ -388,7 +388,7 @@ pub fn goal(dir: &str, unit: &str, label: &str, proof: Option<&str>) -> Res<()> 
     let exe = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("pel-prover");
     let file = root.join(format!("{unit}.{}.goal.thy", r.name));
     let record = out.join(format!("{unit}.{}.holproof", r.name));
-    let command = format!("{} {} {} --export {}", exe.display(), uses.split_whitespace().map(|u| format!("--use {u}")).collect::<Vec<_>>().join(" "), file.display(), record.display());
+    let command = format!("{} {} {} --export {}", exe.display(), uses.split_whitespace().map(|u| format!("--use {}", crate::project::here(&out, u).display())).collect::<Vec<_>>().join(" "), file.display(), record.display());
     let head = format!(
         "-- The goal at label {} of {unit}: {}\n-- hash: {}\n-- Status in the last build: {} ({} ms)\n-- The assumptions carry the names of the generated proof (after --).\n-- Below `proof`, after the lines that name the assumptions, stands the generator's own script.\n-- Put yours in a file and add to {unit}.labels:  {} = \"{unit}.{}.proof\"\n-- Check a proof alone:  pel goal {dir} {unit} {} {unit}.{}.proof\n-- Check this file:  {command}\n",
         r.name, r.text, r.hash, r.status, r.ms, r.name, r.name, r.name, r.name

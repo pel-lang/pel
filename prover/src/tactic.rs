@@ -19,6 +19,8 @@ mod sep;
 mod sepdrive;
 #[path = "sepfast.rs"]
 mod sepfast;
+#[path = "sepgoal.rs"]
+mod sepgoal;
 
 #[derive(Clone)]
 pub struct Goal {
@@ -48,39 +50,78 @@ pub enum Cmd {
 type Next<'a> = &'a mut dyn FnMut(&Goal) -> Res<Thm>;
 
 pub fn written(cmds: &[Cmd]) -> String {
-    let one = |c: &Cmd| -> String {
-        match c {
-            Cmd::Tac(name, args, _) => {
-                let mut out = name.clone();
-                for a in args {
-                    out += &match a {
-                        Arg::Id(s) => format!(" {s}"),
-                        Arg::Str(s) => format!(" \"{s}\""),
-                        Arg::List(l) => format!(" [{}]", l.join(", ")),
-                    };
-                }
-                out
-            }
-            Cmd::Then(a, b) => format!("{} >> {}", written(std::slice::from_ref(a)), written(std::slice::from_ref(b))),
-            Cmd::Or(a, b, _) => {
-                let left = match **a {
-                    Cmd::Tac(..) | Cmd::Block(_) => written(std::slice::from_ref(a)),
-                    _ => format!("{{ {} }}", written(std::slice::from_ref(a))),
-                };
-                format!("{left}\n| {}", written(std::slice::from_ref(b)))
-            }
-            Cmd::Repeat(b) => format!("repeat {{ {} }}", written(b)),
-            Cmd::Once(b) => format!("once {{ {} }}", written(b)),
-            Cmd::Block(b) => format!("{{ {} }}", written(b)),
-            Cmd::Label(t, b) => format!("label \"{t}\" {{ {} }}", written(b)),
-            Cmd::Brief(b) => format!("brief {{ {} }}", written(b)),
+    let mut out = String::new();
+    write_all(cmds, &mut out);
+    out
+}
+
+fn write_all(cmds: &[Cmd], out: &mut String) {
+    for (i, c) in cmds.iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
         }
+        write_one(c, out);
+    }
+}
+
+fn write_one(c: &Cmd, out: &mut String) {
+    let mut block = |head: &str, b: &[Cmd]| {
+        out.push_str(head);
+        out.push_str("{ ");
+        write_all(b, out);
+        out.push_str(" }");
     };
-    cmds.iter().map(one).collect::<Vec<_>>().join("\n")
+    match c {
+        Cmd::Repeat(b) => block("repeat ", b),
+        Cmd::Once(b) => block("once ", b),
+        Cmd::Block(b) => block("", b),
+        Cmd::Label(t, b) => block(&format!("label \"{t}\" "), b),
+        Cmd::Brief(b) => block("brief ", b),
+        Cmd::Or(a, b, _) => {
+            match **a {
+                Cmd::Tac(..) | Cmd::Block(_) => write_one(a, out),
+                _ => block("", std::slice::from_ref(a)),
+            }
+            out.push_str("\n| ");
+            write_one(b, out);
+        }
+        Cmd::Then(a, b) => {
+            write_one(a, out);
+            out.push_str(" >> ");
+            write_one(b, out);
+        }
+        Cmd::Tac(name, args, _) => {
+            out.push_str(name);
+            for a in args {
+                match a {
+                    Arg::Id(s) => {
+                        out.push(' ');
+                        out.push_str(s);
+                    }
+                    Arg::Str(s) => {
+                        out.push_str(" \"");
+                        out.push_str(s);
+                        out.push('"');
+                    }
+                    Arg::List(l) => {
+                        out.push_str(" [");
+                        for (i, x) in l.iter().enumerate() {
+                            if i > 0 {
+                                out.push_str(", ");
+                            }
+                            out.push_str(x);
+                        }
+                        out.push(']');
+                    }
+                }
+            }
+        }
+    }
 }
 
 thread_local! {
     static FAILED: std::cell::RefCell<std::collections::HashSet<(u64, u64)>> = std::cell::RefCell::new(Default::default());
+    static BARE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static BRIEF: std::cell::Cell<u64> = const { std::cell::Cell::new(12) };
 }
 
@@ -111,6 +152,14 @@ fn labelled(c: &Cmd) -> bool {
     }
 }
 
+fn drives(c: &Cmd) -> bool {
+    match c {
+        Cmd::Tac(name, ..) => name == "drive",
+        Cmd::Then(a, b) | Cmd::Or(a, b, _) => drives(a) || drives(b),
+        Cmd::Repeat(l) | Cmd::Once(l) | Cmd::Block(l) | Cmd::Label(_, l) | Cmd::Brief(l) => l.iter().any(drives),
+    }
+}
+
 fn straight(c: &Cmd) -> bool {
     match c {
         Cmd::Tac(..) => true,
@@ -129,10 +178,70 @@ fn heavy(c: &Cmd) -> bool {
     }
 }
 
+pub(crate) fn parsed(text: &str) -> Res<std::rc::Rc<Vec<Cmd>>> {
+    thread_local! {
+        static PARSED: std::cell::RefCell<std::collections::HashMap<String, std::rc::Rc<Vec<Cmd>>>> = Default::default();
+    }
+    if let Some(c) = PARSED.with(|p| p.borrow().get(text).cloned()) {
+        return Ok(c);
+    }
+    let toks = crate::syntax::lex(&format!("{text}\nqed"))?;
+    let cmds = std::rc::Rc::new(parse_cmds(&mut Parser { toks: &toks, pos: 0 }, "qed")?);
+    PARSED.with(|p| {
+        let mut p = p.borrow_mut();
+        if p.len() > 500 {
+            p.clear();
+        }
+        p.insert(text.to_string(), cmds.clone());
+    });
+    Ok(cmds)
+}
+
+fn mix(c: &Cmd, h: &mut std::collections::hash_map::DefaultHasher) {
+    use std::hash::Hash;
+    match c {
+        Cmd::Tac(name, args, line) => {
+            (0u8, name, line, args.len()).hash(h);
+            for a in args {
+                match a {
+                    Arg::Id(s) => (0u8, s).hash(h),
+                    Arg::Str(s) => (1u8, s).hash(h),
+                    Arg::List(l) => (2u8, l).hash(h),
+                }
+            }
+        }
+        Cmd::Then(a, b) => {
+            1u8.hash(h);
+            mix(a, h);
+            mix(b, h);
+        }
+        Cmd::Or(_, _, id) => (2u8, id).hash(h),
+        Cmd::Repeat(l) | Cmd::Once(l) | Cmd::Block(l) | Cmd::Brief(l) => {
+            let tag: u8 = match c {
+                Cmd::Repeat(_) => 3,
+                Cmd::Once(_) => 4,
+                Cmd::Block(_) => 5,
+                _ => 6,
+            };
+            (tag, l.len()).hash(h);
+            for x in l {
+                mix(x, h);
+            }
+        }
+        Cmd::Label(t, l) => {
+            (7u8, t, l.len()).hash(h);
+            for x in l {
+                mix(x, h);
+            }
+        }
+    }
+}
+
 fn either(a: Cmd, b: Cmd) -> Cmd {
-    use std::hash::{Hash, Hasher};
+    use std::hash::Hasher;
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    format!("{a:?}|{b:?}").hash(&mut h);
+    mix(&a, &mut h);
+    mix(&b, &mut h);
     Cmd::Or(Box::new(a), Box::new(b), h.finish())
 }
 
@@ -286,8 +395,28 @@ fn parse_cmd(p: &mut Parser, close: &str) -> Res<Cmd> {
     }
 }
 
+thread_local! {
+    static SHOWN: std::cell::RefCell<std::collections::HashMap<(Vec<(String, Term)>, Term), String, pel_hol::term::FxBuild>> = std::cell::RefCell::new(Default::default());
+}
+
 impl Goal {
     pub fn show(&self) -> String {
+        let key = (self.asms.clone(), self.concl.clone());
+        if let Some(s) = SHOWN.with(|c| c.borrow().get(&key).cloned()) {
+            return s;
+        }
+        let out = self.show_do();
+        SHOWN.with(|c| {
+            let mut c = c.borrow_mut();
+            if c.len() > 200 {
+                c.clear();
+            }
+            c.insert(key, out.clone());
+        });
+        out
+    }
+
+    fn show_do(&self) -> String {
         let mut out = String::new();
         for (n, t) in &self.asms {
             out.push_str(&format!("    {n}: {}\n", crate::syntax::show_short(t, 4000)));
@@ -372,18 +501,23 @@ impl Context {
         if !crate::cert::on() {
             return self.run(g, cmds);
         }
-        let key = crate::cert::key(&format!("top{}", crate::cert::key("", &show(&g.concl)).trim_start_matches(':')), &written(cmds));
-        let kept = crate::cert::find(&key).filter(|_| std::env::var("PEL_CERT_TOP").map_or(true, |v| v != "off"));
+        let key = crate::cert::key(&format!("top{}{}", crate::cert::setting(), crate::cert::key("", &show(&g.concl)).trim_start_matches(':')), &written(cmds));
+        let driver = cmds.iter().any(drives);
+        let kept = crate::cert::find(&key).filter(|_| !driver && std::env::var("PEL_CERT_TOP").map_or(true, |v| v != "off"));
         let replay = kept.is_some();
         crate::cert::enter(kept);
+        crate::cert::driver(driver);
         let got = self.run(g, cmds);
+        crate::cert::driver(false);
         let tape = crate::cert::leave();
         match got {
             Ok(th) => {
-                crate::cert::keep(&key, tape);
+                if !driver {
+                    crate::cert::keep(&key, tape);
+                }
                 Ok(th)
             }
-            Err(e) if replay => Err(format!("[certificate: rerun] {e}")),
+            Err(e) if replay || crate::cert::skipped() => Err(format!("[certificate: rerun] {e}")),
             Err(e) => Err(e),
         }
     }
@@ -447,6 +581,9 @@ impl Context {
     }
 
     fn step(&self, g: &Goal, cmd: &Cmd, k: Next) -> Res<Thm> {
+        if let Some(e) = crate::quick::stopped() {
+            return Err(e);
+        }
         match cmd {
             Cmd::Then(a, b) => self.step(g, a, &mut |sub| self.step(sub, b, k)),
             Cmd::Or(a, b, id) => {
@@ -462,6 +599,8 @@ impl Context {
                 let tried = seen.is_some_and(|s| FAILED.with(|f| f.borrow().contains(&s)));
                 let own = (!tried && big && straight(a) && crate::auto::bounded() && !crate::labels::giving()).then(|| (crate::auto::late(), crate::auto::share(3)));
                 let reached = std::cell::Cell::new(false);
+                let brief = !tried && matches!(**a, Cmd::Tac(..));
+                BARE.with(|b| b.set(brief));
                 let first = match tried {
                     true => Err("tried before on this goal".to_string()),
                     false => self.step(g, a, &mut |sub| {
@@ -490,6 +629,11 @@ impl Context {
                         FAILED.with(|f| f.borrow_mut().insert(seen));
                     }
                 }
+                BARE.with(|b| b.set(false));
+                let full = |e: String| match brief && !reached.get() {
+                    true => format!("{e}\n{}", g.show()),
+                    false => e,
+                };
                 first.inspect(|_| took(*id, 0, a, b, g)).or_else(|ea| {
                     crate::cert::reset(m);
                     lost(*id, start.elapsed().as_secs_f64());
@@ -501,11 +645,16 @@ impl Context {
                         }
                     }
                     if (ea.contains("out of time") && !ea.starts_with("its own budget ran out")) || ea.contains("[given: ") || ea.contains("budget in a given proof") {
+                        return Err(full(ea));
+                    }
+                    if crate::quick::fast() && crate::quick::fatal(&ea) {
+                        let ea = full(ea);
+                        crate::quick::stop(&ea);
                         return Err(ea);
                     }
                     crate::cert::took(1);
                     self.step(g, b, k).inspect(|_| took(*id, 1, a, b, g)).inspect_err(|_| crate::cert::reset(m)).map_err(|eb| match eb.split("\n  tried: ").next().unwrap_or("").contains("the address is not") {
-                        true => ea,
+                        true => full(ea),
                         false if std::env::var("PEL_TRIED").is_ok() && eb.matches("\n  tried: ").count() < 16 => {
                             let what: String = written(std::slice::from_ref(a)).replace('\n', " ").chars().take(70).collect();
                             let why: String = ea.lines().next().unwrap_or("").chars().take(220).collect();
@@ -700,7 +849,9 @@ impl Context {
                     Some(_) => return self.chain(g, b, &mut |sub| self.step(sub, cmd, k)).inspect_err(|_| crate::cert::reset(m)),
                     None => crate::cert::took(0),
                 }
+                BARE.with(|x| x.set(matches!(b.first(), Some(Cmd::Tac(..)))));
                 let again = self.chain(g, b, &mut |sub| self.step(sub, cmd, k));
+                BARE.with(|x| x.set(false));
                 again.or_else(|_| {
                     crate::cert::reset(m);
                     crate::cert::took(1);
@@ -708,6 +859,7 @@ impl Context {
                 })
             }
             Cmd::Tac(name, args, line) => {
+                let bare = BARE.with(|b| b.replace(false));
                 if crate::auto::late() {
                     return Err(format!("line {line}: {name}: out of time"));
                 }
@@ -775,6 +927,7 @@ impl Context {
                 }
                 result.map_err(|e| match inner {
                     true => e,
+                    false if bare => format!("line {line}: {name}: {e}"),
                     false => format!("line {line}: {name}: {e}\n{}", g.show()),
                 })
             }
@@ -805,7 +958,7 @@ impl Context {
             Some(keep) => {
                 let named: Vec<&String> = args.iter().flat_map(|a| if let Arg::List(l) = a { l.iter().collect() } else { vec![] }).collect();
                 let mut sub = g.clone();
-                sub.asms.retain(|(n, _)| keep.contains(n) || named.contains(&n));
+                sub.asms.retain(|(n, t)| crate::cert::keeps(&keep, n, t) || named.contains(&n));
                 let late = crate::auto::late();
                 self.tactic(&sub, name, args, k)
                     .or_else(|_| {
@@ -913,6 +1066,11 @@ impl Context {
         for n in list {
             thms.push(self.lookup(g, n)?);
         }
+        if base && list.iter().any(|n| n == "UPDATE_def" || n == "upd_read") && !list.iter().any(|n| n == "fclob_low") {
+            if let Some(th) = self.thms.get("fclob_low") {
+                thms.push(th.clone());
+            }
+        }
         if asms {
             fn occurs(x: &Term, t: &Term) -> bool {
                 t == x
@@ -996,9 +1154,9 @@ impl Context {
     }
 
     fn script(&self, g: &Goal, concl: &Term, text: &str) -> Res<Thm> {
-        let toks = crate::syntax::lex(&format!("{text}\nqed"))?;
-        let cmds = parse_cmds(&mut Parser { toks: &toks, pos: 0 }, "qed")?;
-        self.run(&Goal { asms: g.asms.clone(), concl: concl.clone() }, &cmds)
+        let cmds = parsed(text)?;
+        let goal = Goal { asms: g.asms.clone(), concl: concl.clone() };
+        crate::cert::aside(&goal, text, &mut || self.run(&goal, &cmds))
     }
 
     fn word_fact(&self, g: &Goal, state: &Term) -> Res<Option<Vec<Thm>>> {
@@ -2005,6 +2163,69 @@ impl Context {
                 };
                 exists(&g.concl, &t, &Thm::eq_mp(&sym(&beta)?, &got)?)
             }
+            ("pick", [Arg::Id(n)]) => {
+                let ex = self.lookup(g, n)?;
+                let th = beta_rule(&select_rule(&ex)?)?;
+                self.add(g, Some(&format!("{n}_at")), &th, k)
+            }
+            ("exhibit", []) => {
+                let (mut vars, mut body) = (vec![], g.concl.clone());
+                while let Some(f) = dest_unary("?", &body) {
+                    let Kind::Abs(..) = f.kind() else { break };
+                    let x = Term::var(&format!("ex%{}", vars.len()), f.ty().dest_fun().ok_or("exhibit")?.0.clone())?;
+                    body = f.open(&x)?;
+                    vars.push(x);
+                }
+                if vars.is_empty() {
+                    return Err("exhibit: expected an existential goal".into());
+                }
+                fn parts(t: &Term, out: &mut Vec<Term>) {
+                    match dest_binary("/\\", t) {
+                        Some((a, b)) => {
+                            parts(&a, out);
+                            parts(&b, out);
+                        }
+                        None => out.push(t.clone()),
+                    }
+                }
+                let (mut wants, mut facts) = (vec![], vec![]);
+                parts(&body, &mut wants);
+                for (_, a) in &g.asms {
+                    parts(a, &mut facts);
+                }
+                fn search(wants: &[Term], facts: &[Term], vars: &[Term], m: &Match) -> Option<Match> {
+                    if vars.iter().all(|v| m.get(v).is_some()) {
+                        return Some(m.clone());
+                    }
+                    let (first, rest) = wants.split_first()?;
+                    for a in facts {
+                        let mut next = m.clone();
+                        if match_term(first, a, vars, &mut vec![], &mut next) {
+                            if let Some(done) = search(rest, facts, vars, &next) {
+                                return Some(done);
+                            }
+                        }
+                    }
+                    search(rest, facts, vars, m)
+                }
+                let Some(m) = search(&wants, &facts, &vars, &Match::default()) else {
+                    return Err("exhibit: no facts here give every bound name of the goal a value; assert the instance first".into());
+                };
+                let mut layers = vec![];
+                let mut cur = g.concl.clone();
+                for v in &vars {
+                    let f = dest_unary("?", &cur).ok_or("exhibit")?;
+                    let t = m.get(v).ok_or("exhibit")?.clone();
+                    let next = f.open(&t)?;
+                    layers.push((cur, t));
+                    cur = next;
+                }
+                let mut th = k(&g.to(&cur))?;
+                for (goal, t) in layers.iter().rev() {
+                    th = exists(goal, t, &th)?;
+                }
+                Ok(th)
+            }
             ("witness", list) if !list.is_empty() => {
                 let Some(f) = dest_unary("?", &g.concl) else { return k(g) };
                 let ty = f.ty().dest_fun().ok_or("witness")?.0.clone();
@@ -2325,6 +2546,7 @@ impl Context {
             ("symex", args) => self.symex(g, &list(args), k),
             ("drive", args) => self.drive(g, args, k),
             ("insts", []) => self.insts(g),
+            ("frames", []) => self.frames(g),
             ("norms", []) => self.norms(g, 0, k),
             ("cells", []) => self.norms(g, 1, k),
             ("normsq", []) => self.norms(g, 2, k),
@@ -2338,23 +2560,67 @@ impl Context {
             },
             ("ifs", []) => self.ifs(g, k),
             ("bound", []) => self.bound(g),
+            ("bytes8", []) => {
+                let lem = self.thms.get("al_bytes8").cloned().ok_or("bytes8: no lemma")?;
+                fn find(t: &Term, out: &mut Vec<Term>) {
+                    if let Some((d, m)) = dest_binary("MOD", t) {
+                        if crate::arith::dest_numeral(&m).is_some_and(|n| n == 256u32.into()) {
+                            if let Some((v, k)) = dest_binary("DIV", &d) {
+                                if crate::arith::dest_numeral(&k).is_some_and(|n| n == 72057594037927936u64.into()) && v.is_closed() && !out.contains(&v) {
+                                    out.push(v);
+                                }
+                            }
+                        }
+                    }
+                    if let Kind::App(f, x) = t.kind() {
+                        find(f, out);
+                        find(x, out);
+                    }
+                    if let Kind::Abs(_, b) = t.kind() {
+                        find(b, out);
+                    }
+                }
+                let mut vs = vec![];
+                find(&g.concl, &mut vs);
+                if vs.is_empty() || vs.len() > 4 {
+                    return Err("bytes8: no eight byte value in the goal".into());
+                }
+                let mut sub = g.clone();
+                let mut facts = vec![];
+                for v in &vs {
+                    let inst = spec(v, &lem)?;
+                    let (pre, _) = dest_binary("==>", inst.concl()).ok_or("bytes8: lemma shape")?;
+                    let Ok(small) = self.script(g, &pre, "assumption | arith | { unfold [WORD_def]; arith } | { apply rw }") else { continue };
+                    let fact = mp(&inst, &small)?;
+                    sub.asms.push((sub.new_name(), fact.concl().clone()));
+                    facts.push(fact);
+                }
+                if facts.is_empty() {
+                    return Err("bytes8: the value is not known to be a word".into());
+                }
+                let mut th = k(&sub)?;
+                for f in facts.iter().rev() {
+                    th = prove_hyp(f, &th)?;
+                }
+                Ok(th)
+            }
             ("alike_num", open) => {
                 let defs = list(open).join(", ");
                 let how = match defs.is_empty() {
                     true => "arith".to_string(),
                     false => "arith".to_string(),
                 };
-                fn diff(a: &Term, b: &Term, out: &mut Vec<(Term, Term)>) -> bool {
+                fn diff(a: &Term, b: &Term, out: &mut Vec<(Term, Term)>, flat_ops: &[&str]) -> bool {
                     if a == b {
                         return true;
                     }
                     let whole = |t: &Term| {
                         crate::syntax::show_type(t.ty()) == "seq" && matches!(crate::syntax::strip_app(t).0.kind(), Kind::Const(c) if ["sq_sub", "sq_of", "sq_put", "sq_push"].contains(&c.as_ref()))
                     };
-                    let atom = |t: &Term| matches!(crate::syntax::strip_app(t).0.kind(), Kind::Const(c) if ["DIV"].contains(&c.as_ref()));
+                    let atom = |t: &Term| matches!(crate::syntax::strip_app(t).0.kind(), Kind::Const(c) if flat_ops.contains(&c.as_ref()));
                     if let (Kind::App(f, x), Kind::App(h, y), false) = (a.kind(), b.kind(), atom(a) || atom(b)) {
                         let before = out.len();
-                        if diff(f, h, out) && diff(x, y, out) {
+                        if diff(f, h, out, flat_ops) && diff(x, y, out, flat_ops) {
                             let odd = out[before..].iter().any(|(p, _)| crate::syntax::show_type(p.ty()) == "seq");
                             if !(odd && whole(a) && whole(b) && a.is_closed() && b.is_closed()) {
                                 return true;
@@ -2385,11 +2651,14 @@ impl Context {
                     }
                 }
                 let (l, r) = g.concl.dest_eq().ok_or("same: expected an equation")?;
+                let mut last: Res<Thm> = Err("same: the sides differ in more than numbers".into());
+                for flat_ops in [&["DIV"][..], &["DIV", "+", "*", "DIFF", "MOD"][..]] {
                 let mut pairs = vec![];
-                if !diff(l, r, &mut pairs) || pairs.is_empty() || pairs.len() > 4 || pairs.iter().any(|(a, b)| a == l && b == r) {
-                    return Err("same: the sides differ in more than numbers".into());
+                if !diff(l, r, &mut pairs, flat_ops) || pairs.is_empty() || pairs.len() > 4 || pairs.iter().any(|(a, b)| a == l && b == r) {
+                    continue;
                 }
                 let mut eqs = vec![];
+                let mut bad = None;
                 for (a, b) in &pairs {
                     let mut sub = g.clone();
                     let mut facts = vec![];
@@ -2408,7 +2677,13 @@ impl Context {
                         true => how.clone(),
                         false => seqs,
                     };
-                    let mut th = self.script(&wide, &Term::eq(a, b)?, &how)?;
+                    let mut th = match self.script(&wide, &Term::eq(a, b)?, &how) {
+                        Ok(th) => th,
+                        Err(e) => {
+                            bad = Some(e);
+                            break;
+                        }
+                    };
                     for f in more.iter().rev() {
                         th = prove_hyp(f, &th)?;
                     }
@@ -2417,7 +2692,15 @@ impl Context {
                     }
                     eqs.push(th);
                 }
-                cong(l, r, &pairs, &eqs)
+                last = match bad {
+                    Some(e) => Err(e),
+                    None => cong(l, r, &pairs, &eqs),
+                };
+                if last.is_ok() {
+                    break;
+                }
+                }
+                last
             }
             ("near", open) => {
                 let defs = list(open).join(", ");
@@ -2522,6 +2805,15 @@ impl Context {
                 if !name.starts_with("spec_") {
                     return Err("openhead: the head is not a spec fn".into());
                 }
+                if let Some(next) = self.thms.get(&format!("{name}_next")) {
+                    if let Ok(c) = Simp::new(&[next.clone()])?.conv(r) {
+                        let body = rhs(&c)?;
+                        if body != *r {
+                            let sub = k(&g.to(&Term::eq(l, &body)?))?;
+                            return Thm::trans(&sub, &sym(&c)?);
+                        }
+                    }
+                }
                 let mut th = self.thms.get(&format!("{name}_def")).cloned().ok_or("openhead: no definition")?;
                 for a in &args {
                     th = spec(a, &th)?;
@@ -2561,9 +2853,11 @@ impl Context {
                 ext(&x, &Thm::eq_mp(&sym(&beta)?, &got)?)
             }
             ("simp" | "unfold" | "rewrite", args) => {
-                let s = self.simplifier(g, &list(args), name == "simp", name == "simp")?;
-                let eq = s.conv(&g.concl)?;
-                drop(s);
+                let names = list(args);
+                let eq = match name == "simp" {
+                    true => crate::cert::rewrote(g, &mut |g| self.simplifier(g, &names, true, true)?.conv(&g.concl), &names)?,
+                    false => self.simplifier(g, &names, false, false)?.conv(&g.concl)?,
+                };
                 let new = rhs(&eq)?;
                 if is_const(&new, "T") {
                     return eqt_elim(&eq);
@@ -2581,7 +2875,11 @@ impl Context {
                 let mut sub = g.clone();
                 sub.asms.retain(|(m, _)| m != n);
                 let base = name != "unfold_at";
-                let eq = self.simplifier(&sub, &list(rest), base, base)?.conv(th.concl())?;
+                let names = list(rest);
+                let eq = match base {
+                    true => crate::cert::rewrote(&sub, &mut |g| self.simplifier(g, &names, true, true)?.conv(th.concl()), &names)?,
+                    false => self.simplifier(&sub, &names, false, false)?.conv(th.concl())?,
+                };
                 let th = Thm::eq_mp(&eq, &th)?;
                 match is_const(th.concl(), "F") {
                     true => contr(&g.concl, &th),
@@ -2783,7 +3081,8 @@ impl Context {
                     let spec = matches!(crate::syntax::strip_app(l).0.kind(), Kind::Const(c) if c.starts_with("spec_"));
                     let named = n.starts_with("hf") && crate::arith::dest_numeral(l).is_none();
                     let var = matches!(l.kind(), Kind::Var(..)) && !matches!(r.kind(), Kind::Var(..));
-                    if (spec || named || var) && l != r && !part_of(l, r) {
+                    let res = matches!(l.kind(), Kind::App(f, x) if matches!(f.kind(), Kind::Var(..)) && crate::arith::dest_numeral(x).is_some());
+                    if (spec || named || var || res) && l != r && !part_of(l, r) {
                         thms.push(Thm::assume(t)?);
                     }
                 }
@@ -2808,6 +3107,20 @@ impl Context {
                 }
                 if thms.is_empty() {
                     return Err("hfrw: no fact of a lemma is an equation".into());
+                }
+                let headed = |t: &Thm| t.concl().dest_eq().is_some_and(|(l, _)| matches!(crate::syntax::strip_app(l).0.kind(), Kind::Const(c) if c.starts_with("spec_")));
+                let plain: Vec<Thm> = thms.iter().filter(|t| !headed(t)).cloned().collect();
+                if !plain.is_empty() && plain.len() < thms.len() {
+                    let ps = Simp::new(&plain)?;
+                    for t in thms.iter_mut().filter(|t| headed(t)) {
+                        let Some((l, r)) = t.concl().dest_eq() else { continue };
+                        let (cl, cr) = (ps.conv(l).or_else(|_| Thm::refl(l)), ps.conv(r).or_else(|_| Thm::refl(r)));
+                        let (Ok(cl), Ok(cr)) = (cl, cr) else { continue };
+                        let Ok(u) = sym(&cl).and_then(|x| Thm::trans(&x, t)).and_then(|x| Thm::trans(&x, &cr)) else { continue };
+                        if u.concl().dest_eq().is_some_and(|(l, r)| l != r && !part_of(l, r)) && headed(&u) {
+                            *t = u;
+                        }
+                    }
                 }
                 fn regs(t: &Term, out: &mut Vec<Term>) {
                     let (h, a) = crate::syntax::strip_app(t);
@@ -2879,10 +3192,7 @@ impl Context {
                     (Ok(c2), Some(c1)) => Thm::trans(c1, &c2)?,
                     (Ok(c2), None) => c2,
                     (Err(_), Some(c1)) => c1.clone(),
-                    (Err(e), None) => match &zero {
-                        Some(_) => Thm::refl(&start)?,
-                        None => return Err(e),
-                    },
+                    (Err(_), None) => Thm::refl(&start)?,
                 };
                 let c = match &zero {
                     Some(z) => Thm::trans(z, &c)?,
@@ -2890,9 +3200,6 @@ impl Context {
                 };
                 let start = g.concl.clone();
                 let new = rhs(&c)?;
-                if new == start {
-                    return Err("hfrw: nothing to rewrite".into());
-                }
                 if let Some((l, r)) = new.dest_eq() {
                     if l == r {
                         return Thm::eq_mp(&sym(&c)?, &Thm::refl(l)?);
@@ -2900,6 +3207,60 @@ impl Context {
                 }
                 if let Some(th) = g.asms.iter().find(|(_, t)| *t == new).map(|(_, t)| Thm::assume(t)) {
                     return Thm::eq_mp(&sym(&c)?, &th?);
+                }
+                if has_spec(&new) && new.dest_eq().is_none() {
+                    fn head(t: &Term) -> Option<String> {
+                        let (h, a) = crate::syntax::strip_app(t);
+                        match h.kind() {
+                            Kind::Const(c) if c.as_ref() == "~" && a.len() == 1 => head(&a[0]).map(|x| format!("~{x}")),
+                            Kind::Const(c) => Some(c.to_string()),
+                            _ => None,
+                        }
+                    }
+                    let want = head(&new);
+                    let all = Simp::new(&thms)?;
+                    for (_, t) in &g.asms {
+                        if want.is_none() || head(t) != want {
+                            continue;
+                        }
+                        let Ok(ca) = all.conv(t) else { continue };
+                        if rhs(&ca)? == new {
+                            let th = Thm::eq_mp(&ca, &Thm::assume(t)?)?;
+                            return Thm::eq_mp(&sym(&c)?, &th);
+                        }
+                    }
+                }
+                if has_spec(&new) && thms.len() <= 80 {
+                    let mut tight = thms.clone();
+                    for i in 0..tight.len() {
+                        if !headed(&thms[i]) {
+                            continue;
+                        }
+                        let others: Vec<Thm> = thms.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, t)| t.clone()).collect();
+                        let os = Simp::new(&others)?;
+                        let Some((l, r)) = thms[i].concl().dest_eq() else { continue };
+                        let (cl, cr) = (os.conv(l).or_else(|_| Thm::refl(l)), os.conv(r).or_else(|_| Thm::refl(r)));
+                        let (Ok(cl), Ok(cr)) = (cl, cr) else { continue };
+                        let Ok(u) = sym(&cl).and_then(|x| Thm::trans(&x, &thms[i])).and_then(|x| Thm::trans(&x, &cr)) else { continue };
+                        if u.concl().dest_eq().is_some_and(|(l, r)| l != r && !part_of(l, r)) && headed(&u) {
+                            tight[i] = u;
+                        }
+                    }
+                    if let Ok(c2) = Simp::new(&tight)?.conv(&new) {
+                        let far = rhs(&c2)?;
+                        let whole = Thm::trans(&c, &c2)?;
+                        if let Some((l, r)) = far.dest_eq() {
+                            if l == r {
+                                return Thm::eq_mp(&sym(&whole)?, &Thm::refl(l)?);
+                            }
+                        }
+                        if let Some(th) = g.asms.iter().find(|(_, t)| *t == far).map(|(_, t)| Thm::assume(t)) {
+                            return Thm::eq_mp(&sym(&whole)?, &th?);
+                        }
+                    }
+                }
+                if new == start {
+                    return Err("hfrw: nothing to rewrite".into());
                 }
                 if let Ok(c2) = self.simplifier(g, &[], true, false).and_then(|sp| sp.conv(&new)) {
                     if is_const(&rhs(&c2)?, "T") {

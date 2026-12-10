@@ -1,0 +1,55 @@
+pub fn step(h: &mut [u64], st: u64, op: u64, a: u64, b: u64, c: u64) -> (r: u64)
+    requires hp(h), okst(h, st)
+    ensures hp(h), h.len() == old(h).len(), okst(h, r)
+    free h
+{
+    okst_open(h, st);
+    let fl = car(h, st);
+    let tl = cdr(h, st);
+    if op == 1 {
+        let f = f_var(h, fl, a);
+        inst(old(h), h, st);
+        inst(old(h), h, fl);
+        inst(old(h), h, tl);
+        okst_keep(old(h), h, st);
+        let r = pack(h, st, f, tl);
+        return r;
+    }
+    if op == 2 {
+        let f = f_imp(h, fl, a, b);
+        inst(old(h), h, st);
+        inst(old(h), h, fl);
+        inst(old(h), h, tl);
+        okst_keep(old(h), h, st);
+        let r = pack(h, st, f, tl);
+        return r;
+    }
+    if op == 3 {
+        let t = do_k(h, fl, tl, a, b);
+        inst(old(h), h, st);
+        inst(old(h), h, fl);
+        inst(old(h), h, tl);
+        okst_keep(old(h), h, st);
+        let r = pack(h, st, fl, t);
+        return r;
+    }
+    if op == 4 {
+        let t = do_s(h, fl, tl, a, b, c);
+        inst(old(h), h, st);
+        inst(old(h), h, fl);
+        inst(old(h), h, tl);
+        okst_keep(old(h), h, st);
+        let r = pack(h, st, fl, t);
+        return r;
+    }
+    if op == 5 {
+        let t = do_mp(h, tl, a, b);
+        inst(old(h), h, st);
+        inst(old(h), h, fl);
+        inst(old(h), h, tl);
+        okst_keep(old(h), h, st);
+        let r = pack(h, st, fl, t);
+        return r;
+    }
+    return st;
+}

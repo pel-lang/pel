@@ -1,0 +1,16 @@
+pub fn pairup(h: &mut [u64], x: u64, y: u64, z: u64) -> (v: u64)
+    requires hp(h), good(h, x), good(h, y), good(h, z)
+    ensures hp(h), h.len() == old(h).len(), forall q: nat: good(old(h), q) ==> good(h, q) && value(h, q) == value(old(h), q),
+        v != 0 ==> good(h, v) && value(h, v) == V::Pair(V::Pair(value(old(h), x), value(old(h), y)), V::Pair(value(old(h), x), value(old(h), z)))
+    free h
+{
+    let ab = cons(h, x, y);
+    if ab == 0 {
+        return 0;
+    }
+    pair_is(value(h, ab), value(old(h), x), value(old(h), y));
+    inst(old(h), h, x);
+    inst(old(h), h, z);
+    let v = join(h, ab, x, z);
+    return v;
+}

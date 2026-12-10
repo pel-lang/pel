@@ -1,0 +1,23 @@
+pub fn main(input: &[u8], out: &mut [u8], heap: &mut [u64]) -> (n: usize)
+    requires out.len() >= 1, heap.len() >= 2, heap.len() < 4294967296
+    ensures n == 1, shown(out)
+    free heap, out
+{
+    start(heap);
+    let mut p: usize = 0;
+    while p + 3 <= input.len()
+        invariant p <= input.len(), tab(heap)
+        decreases input.len() - p
+    {
+        let ok = step(heap, input[p] as u64, input[p + 1] as u64, input[p + 2] as u64);
+        p = p + 3;
+    }
+    tab_open(heap);
+    let c = heap[0];
+    let i = c - 1;
+    all_at(heap, c, i);
+    let v = heap[1 + i];
+    out[0] = (v % 256) as u8;
+    shown_in(out, v);
+    return 1;
+}

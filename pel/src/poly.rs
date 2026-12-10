@@ -572,6 +572,7 @@ impl Inf {
                     ExprKind::Call(f, _) => f.strip_prefix("#ty:").map(String::from),
                     _ => None,
                 };
+                let typed_one = typed.is_some();
                 let (lo, hi, t) = match typed {
                     Some(ty) => {
                         let t = parse(&ty);
@@ -583,10 +584,12 @@ impl Inf {
                     }
                     None => (self.want(lo, &Sty::Nat, "a bound")?, self.want(hi, &Sty::Nat, "a bound")?, Sty::Nat),
                 };
+                let picked = matches!((&hi.kind, typed_one), (ExprKind::Num(1), true));
+                let out = if picked { t.clone() } else { Sty::Bool };
                 self.vars.push((x.clone(), t));
                 let body = self.want(body, &Sty::Bool, "the body of a quantifier");
                 self.vars.pop();
-                (Sty::Bool, mk(ExprKind::Quant(*all, x.clone(), Box::new(lo), Box::new(hi), Box::new(body?))))
+                (out, mk(ExprKind::Quant(*all, x.clone(), Box::new(lo), Box::new(hi), Box::new(body?))))
             }
             ExprKind::Call(f, args) if f == "#lam" => {
                 let Some((body, names)) = args.split_last() else { return Err(format!("line {line}: a lambda without a body")) };

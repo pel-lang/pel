@@ -24,7 +24,17 @@ for name, p in picked:
     rest = rest[:m.end() - 1] + ' ox oy' + rest[m.end() - 1:]
     body = rest + pr
     step = re.search(r'\bf p = ([^=]*?) ==>', rest)
-    if step:
+    four = re.search(r'\bf \(WADD p 8\) = (Fad|Fml) 0 0 1 ==>', rest)
+    if four:
+        def obs(x, y):
+            r1 = 'setv r 0 (dput %s)' % x
+            r2 = 'setv (%s) 1 (dput %s)' % (r1, y)
+            r3 = 'setv (%s) 0 (dput v)' % r2
+            return 'lk (Fmx d 0) (%s) (WADD p 12) (lk (%s 0 0 1) (%s) (WADD p 8) (lk (Fmd 1 m) (%s) (WADD p 4) (lk (Fmd 0 n) r p ox)))' % (r3, four.group(1), r2, r1)
+        body = re.sub(r'\btri f \(cst p r ', 'tro f ox oy (cst p r ', body)
+        body = re.sub(r'\btri f \((?=cst p4 \(UPDATE \(fclob r a b v\))', 'tro f (%s) oy (' % obs('a', 'b'), body)
+        body = re.sub(r'\btri f \(', 'tro f (%s) oy (' % obs('(r n)', '(r m)'), body)
+    elif step:
         ins = step.group(1).strip()
         body = re.sub(r'\btri f \(cst p r ', 'tro f ox oy (cst p r ', body)
         body = re.sub(r'\btri f \(', 'tro f (lk (%s) r p ox) oy (' % ins.replace('\\', '\\\\'), body)

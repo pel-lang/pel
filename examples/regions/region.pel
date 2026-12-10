@@ -1,0 +1,7 @@
+pub fn region(h: &mut [u64])
+    requires 1 <= h.len(), h.len() < 4294967296
+    ensures heap_ok(h), h[0] == 1
+    free h
+{
+    h[0] = 1;
+}

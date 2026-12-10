@@ -82,7 +82,18 @@ VL = {
     'Vceq': ('qvceq', ['d', 'n', 'm'], [], [('vn', 'n'), ('vm', 'm')], False),
     'Vmin': ('qvmn', ['d', 'n', 'm'], [], [('vn', 'n'), ('vm', 'm')], False),
     'Vminv': ('qvminv', ['d', 'n'], [], [('vn', 'n')], False),
+    'Vfadd': ('qvfadd', ['d', 'n', 'm'], [], [('vn', 'n'), ('vm', 'm')], False),
+    'Vfmul': ('qvfmul', ['d', 'n', 'm'], [], [('vn', 'n'), ('vm', 'm')], False),
+    'Vfmovd': ('qvfmovd', ['d', 'n'], [('rn', 'n')], [], False),
+    'Vfmovx': ('qvfmovx', ['d', 'n'], [], [('vn', 'n')], False),
     'Vldr': ('qvldr', ['w', 't', 'n', 'm'], [('rn', 'n'), ('rm', 'm')], [], True),
+    'Vadd4': ('qvadd4', ['d', 'n', 'm'], [], [('vn', 'n'), ('vm', 'm')], False),
+    'Veor': ('qveor', ['d', 'n', 'm'], [], [('vn', 'n'), ('vm', 'm')], False),
+    'Vshl4': ('qvshl4', ['d', 'n', 'k'], [], [('vn', 'n')], False),
+    'Vsri4': ('qvsri4', ['n', 'm', 'k'], [], [('va', 'n'), ('vb', 'm')], False),
+    'Vext': ('qvext', ['d', 'n', 'm', 'k'], [], [('vn', 'n'), ('vm', 'm')], False),
+    'Vinsh': ('qvinsh', ['n', 'm'], [('rm', 'm')], [('va', 'n')], False),
+    'Vmovh': ('qvmovh', ['d', 'n'], [], [('vn', 'n')], False),
 }
 
 

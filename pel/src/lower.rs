@@ -1,4 +1,4 @@
-pub const DECODE: &str = "apply load_word { { compute [decode_def, reg_def, sext_def, word_def] } | { compute [decode_def, reg_def, sext_def, word_def, Low_def, Lsri_def, Lsli_def, Addw_def] } | { apply dec_by { simp [word_def, encode_def, vencode_def, aencode_def] } { { apply trip_mov >> simp [sext_def] } | { apply trip_addi >> simp [sext_def] } | { apply trip_strx >> simp [sext_def] } | { apply trip_movz >> simp [sext_def] } | { apply trip_add >> simp [sext_def] } | { apply trip_sub >> simp [sext_def] } | { apply trip_udiv >> simp [sext_def] } | { apply trip_andx >> simp [sext_def] } | { apply trip_orr >> simp [sext_def] } | { apply trip_eor >> simp [sext_def] } | { apply trip_mul >> simp [sext_def] } | { apply trip_lsr8 >> simp [sext_def] } | { apply trip_cmp >> simp [sext_def] } | { apply trip_cseteq >> simp [sext_def] } | { apply trip_csetlo >> simp [sext_def] } | { apply trip_ldrb >> simp [sext_def] } | { apply trip_strb >> simp [sext_def] } | { apply trip_ldrq >> simp [sext_def] } | { apply trip_strq >> simp [sext_def] } | { apply trip_subi >> simp [sext_def] } | { apply trip_subsp >> simp [sext_def] } | { apply trip_addsp >> simp [sext_def] } | { apply trip_spadd >> simp [sext_def] } | { apply trip_blr >> simp [sext_def] } | { apply trip_ret >> simp [sext_def] } | { apply trip_vceq >> simp [sext_def] } | { apply trip_vmin >> simp [sext_def] } | { apply trip_vminv >> simp [sext_def] } | { apply trip_vmov >> simp [sext_def] } | { apply trip_vldr1 >> simp [sext_def] } | { apply trip_vldr4 >> simp [sext_def] } | { apply trip_vldr8 >> simp [sext_def] } | { apply trip_vldr16 >> simp [sext_def] } | { apply trip_ldrx >> simp [sext_def] } | { apply trip_adr >> simp [sext_def] } | { apply trip_cbz >> simp [sext_def] } | { apply trip_branch >> simp [sext_def] } | { apply trip_bne >> simp [sext_def] } | { apply trip_blo >> simp [sext_def] } | { apply trip_bhs >> simp [sext_def] } | { apply trip_ext >> simp [awf_def, sext_def] } } } }";
+pub const DECODE: &str = "apply load_word { { compute [decode_def, reg_def, sext_def, word_def] } | { compute [decode_def, reg_def, sext_def, word_def, Low_def, Lsri_def, Lsli_def, Addw_def, Fmd_def, Fmx_def, Fad_def, Fml_def] } | { apply dec_by { simp [word_def, encode_def, vencode_def, aencode_def] } { { apply trip_mov >> simp [sext_def] } | { apply trip_addi >> simp [sext_def] } | { apply trip_strx >> simp [sext_def] } | { apply trip_movz >> simp [sext_def] } | { apply trip_add >> simp [sext_def] } | { apply trip_sub >> simp [sext_def] } | { apply trip_udiv >> simp [sext_def] } | { apply trip_andx >> simp [sext_def] } | { apply trip_orr >> simp [sext_def] } | { apply trip_eor >> simp [sext_def] } | { apply trip_mul >> simp [sext_def] } | { apply trip_lsr8 >> simp [sext_def] } | { apply trip_cmp >> simp [sext_def] } | { apply trip_cseteq >> simp [sext_def] } | { apply trip_csetlo >> simp [sext_def] } | { apply trip_ldrb >> simp [sext_def] } | { apply trip_strb >> simp [sext_def] } | { apply trip_ldrq >> simp [sext_def] } | { apply trip_strq >> simp [sext_def] } | { apply trip_subi >> simp [sext_def] } | { apply trip_subsp >> simp [sext_def] } | { apply trip_addsp >> simp [sext_def] } | { apply trip_spadd >> simp [sext_def] } | { apply trip_blr >> simp [sext_def] } | { apply trip_ret >> simp [sext_def] } | { apply trip_vceq >> simp [sext_def] } | { apply trip_vmin >> simp [sext_def] } | { apply trip_vminv >> simp [sext_def] } | { apply trip_vmov >> simp [sext_def] } | { apply trip_vldr1 >> simp [sext_def] } | { apply trip_vldr4 >> simp [sext_def] } | { apply trip_vldr8 >> simp [sext_def] } | { apply trip_vldr16 >> simp [sext_def] } | { apply trip_ldrx >> simp [sext_def] } | { apply trip_adr >> simp [sext_def] } | { apply trip_cbz >> simp [sext_def] } | { apply trip_branch >> simp [sext_def] } | { apply trip_bne >> simp [sext_def] } | { apply trip_blo >> simp [sext_def] } | { apply trip_bhs >> simp [sext_def] } | { apply trip_ext >> simp [awf_def, sext_def] } } } }";
 
 use crate::syntax::{Expr, ExprKind, FnDef, Item, SpecDef, Stmt, StmtKind, Type};
 use crate::Res;
@@ -28,6 +28,8 @@ thread_local! {
 pub fn take_ghosts() -> Vec<String> {
     GHOSTS.with(|n| std::mem::take(&mut *n.borrow_mut()))
 }
+
+pub const FLOATS: [(&str, &str); 2] = [("f64_add", "fadd"), ("f64_mul", "fmul")];
 
 fn ghostly(e: &Expr) -> bool {
     format!("{e:?}").contains("Var(\"read\")")
@@ -324,7 +326,11 @@ pub(crate) fn spec(e: &Expr, scope: &Scope, measure: bool) -> Res<String> {
             let (v, place) = binder(x, scope);
             let mut inner = scope.clone();
             inner.insert(x.clone(), place);
-            let q = if *all { "!" } else { "?" };
+            let q = match (*all, &e.kind) {
+                (true, _) => "!",
+                (false, ExprKind::Quant(_, _, _, hi, _)) if matches!(hi.kind, ExprKind::Num(1)) => "@",
+                _ => "?",
+            };
             format!("({q}({v}:{}). {})", crate::spectype::hol(&f[4..]), spec(body, &inner, measure)?)
         }
         ExprKind::Call(f, args) if f.starts_with('#') => {
@@ -349,6 +355,9 @@ pub(crate) fn spec(e: &Expr, scope: &Scope, measure: bool) -> Res<String> {
                 ("#put", [s, i, x]) => format!("(sq_of (sq_len {s}) (\\pel_j. if pel_j = {i} then {x} else sq_at {s} pel_j))"),
                 _ => return no(e.line, "this slice expression"),
             }
+        }
+        ExprKind::Call(f, args) if args.len() == 2 && FLOATS.iter().any(|n| n.0 == f) => {
+            format!("({} {} {})", FLOATS.iter().find(|n| n.0 == f).map(|n| n.1).unwrap_or_default(), go(&args[0])?, go(&args[1])?)
         }
         ExprKind::Call(f, args) => {
             if let Some(text) = opened(f, args, scope, measure)? {
@@ -673,6 +682,9 @@ pub(crate) fn number(e: &Expr, scope: &Scope) -> Res<String> {
             let n = current(x, scope)?;
             let read = if WIDE.with(|w| w.borrow().contains(&n)) { "Readq" } else { "Read" };
             format!("({read} {n} {})", number(i, scope)?)
+        }
+        ExprKind::Call(f, args) if args.len() == 2 && (f == "f64_add" || f == "f64_mul") => {
+            format!("({} {} {})", if f == "f64_add" { "Fplus" } else { "Ftimes" }, number(&args[0], scope)?, number(&args[1], scope)?)
         }
         ExprKind::Bin("+", x, y) => format!("(Plus {} {})", number(x, scope)?, number(y, scope)?),
         ExprKind::Bin("*", x, y) => format!("(Times {} {})", number(x, scope)?, number(y, scope)?),
@@ -1289,13 +1301,23 @@ fn counted(f: &FnDef, body: &[Stmt]) -> Option<String> {
     })
 }
 
+fn picked(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Quant(false, _, lo, hi, _) if matches!(hi.kind, ExprKind::Num(1)) && matches!(&lo.kind, ExprKind::Call(f, _) if f.starts_with("#ty:")))
+}
+
 fn bind_lets(body: &[Stmt]) -> Vec<Stmt> {
     let Some((first, rest)) = body.split_first() else { return vec![] };
     let StmtKind::Let(_, x, _, e) = &first.kind else {
-        let mut out = vec![first.clone()];
+        let kind = match &first.kind {
+            StmtKind::If(c, a, b) => StmtKind::If(c.clone(), bind_lets(a), bind_lets(b)),
+            StmtKind::Match(v, arms) => StmtKind::Match(v.clone(), arms.iter().map(|(p, b)| (p.clone(), bind_lets(b))).collect()),
+            other => other.clone(),
+        };
+        let mut out = vec![Stmt { line: first.line, kind }];
         out.extend(bind_lets(rest));
         return out;
     };
+
     let put = |t: &Expr| match &t.kind {
         ExprKind::Var(y) if y == x => Some(e.clone()),
         _ => None,
@@ -1312,7 +1334,9 @@ fn bind_lets(body: &[Stmt]) -> Vec<Stmt> {
             other => other.clone(),
         }
     }
-    bind_lets(&each(rest))
+    let mut out = if picked(e) { vec![first.clone()] } else { vec![] };
+    out.extend(bind_lets(&each(rest)));
+    out
 }
 
 pub(crate) fn lemma(f: &FnDef, defs: &str, known: &[&[Item]]) -> Res<String> {
@@ -1387,7 +1411,7 @@ pub(crate) fn lemma(f: &FnDef, defs: &str, known: &[&[Item]]) -> Res<String> {
     each(f.body.as_deref().unwrap_or(&[]), &see);
     let named = named.into_inner();
     let defs = defs.split(", ").filter(|d| named.iter().any(|n| n == d)).collect::<Vec<_>>().join(", ");
-    let close = format!("{{ close }} | {{ decide }} | {{ auto 300 [] }} | {{ simp [{defs}] }} | {{ auto 300 [{defs}] }}");
+    let close = format!("{{ close }} | {{ decide }} | {{ exhibit >> {{ {{ close }} | {{ decide }} | {{ auto 300 [] }} }} }} | {{ auto 300 [] }} | {{ simp [{defs}] }} | {{ meson 20000 }} | {{ auto 300 [{defs}] }}");
     struct Ctx<'a> {
         me: &'a FnDef,
         by: Option<String>,
@@ -1421,6 +1445,11 @@ pub(crate) fn lemma(f: &FnDef, defs: &str, known: &[&[Item]]) -> Res<String> {
         let i = *n;
         match &first.kind {
             StmtKind::Assert(e) => Ok(format!("have a{i} \"{}\" {{ {{ {} }} }}\n  {}", spec(e, c.scope, false)?, c.close, steps(c, rest, n)?)),
+            StmtKind::Let(_, x, _, e) if picked(e) => {
+                let ExprKind::Quant(_, _, lo, _, body) = &e.kind else { return no(first.line, "this choose") };
+                let some = Expr { line: e.line, kind: ExprKind::Quant(false, x.clone(), lo.clone(), Box::new(Expr { line: e.line, kind: ExprKind::Num(0) }), body.clone()) };
+                Ok(format!("have e{i} \"{}\" {{ {{ {} }} }}\n  pick e{i}\n  {}", spec(&some, c.scope, false)?, c.close, steps(c, rest, n)?))
+            }
             StmtKind::If(q, a, b) => {
                 let (mut yes, mut other) = (a.clone(), b.clone());
                 yes.extend(rest.iter().cloned());
@@ -1473,7 +1502,10 @@ pub(crate) fn lemma(f: &FnDef, defs: &str, known: &[&[Item]]) -> Res<String> {
                 }
                 let Some(d) = found else { return no(first.line, &format!("a call to {g}, which is not an earlier proof fn or spec fn")) };
                 let first_one = induction_on(d);
-                let (head, list) = pass(c, first.line, &d.params, args, first_one.as_deref())?;
+                let some = args.len().min(d.params.len());
+                let whole = some == d.params.len() || first_one.as_ref().is_some_and(|x| !d.params[..some].iter().any(|p| p.0 == *x));
+                let given = if whole { &d.params[..] } else { &d.params[..some] };
+                let (head, list) = pass(c, first.line, given, args, first_one.as_deref())?;
                 Ok(format!("note c{i} lemma_{g}{head}{list}\n  {}", steps(c, rest, n)?))
             }
             StmtKind::Match(e, _) => {
@@ -1529,7 +1561,13 @@ pub(crate) fn lemma(f: &FnDef, defs: &str, known: &[&[Item]]) -> Res<String> {
                         parts.push(b.clone());
                     }
                 }
-                let c = Ctx { me: f, by: by.clone(), known, scope: &here, outer: &scope, close: close.clone(), parts: Some(parts) };
+                let own = format!("{todo:?}").contains(&format!("\"{}\"", f.name));
+                let bare = match parts.len() {
+                    0 => close.clone(),
+                    _ if !own => close.clone(),
+                    k => format!("clear {} >> {{ {close} }}", (1..=k).map(|j| format!("h{j}")).collect::<Vec<_>>().join(" ")),
+                };
+                let c = Ctx { me: f, by: by.clone(), known, scope: &here, outer: &scope, close: bare, parts: Some(parts) };
                 let intro = match names.is_empty() {
                     true => "intro".to_string(),
                     false => format!("intro_as {}; intro", names.join(" ")),
@@ -1539,6 +1577,11 @@ pub(crate) fn lemma(f: &FnDef, defs: &str, known: &[&[Item]]) -> Res<String> {
             (format!("apply spec_{}_induct", d.name), cases)
         }
         _ => {
+            let own = format!("{:?}", f.body).contains(&format!("\"{}\"", f.name));
+            let close = match &by {
+                Some(_) if own => format!("clear h1 >> {{ {close} }}"),
+                _ => close,
+            };
             let c = Ctx { me: f, by: by.clone(), known, scope: &inner, outer: &scope, close, parts: None };
             let body = steps(&c, f.body.as_deref().unwrap_or(&[]), &mut 0)?;
             let open = match &by {
@@ -2010,7 +2053,7 @@ pub(crate) fn function(items: &[Item], f: &FnDef, leaf: bool) -> Res<String> {
          [func_def, {name}_com_def, back_diff, WORD_def];"
     ));
     add(format!(
-        "compute {name}_machine = assemble {name}_code [{name}_code_def, Low_def, Lsri_def, Lsli_def, Addw_def, split_word_def];"
+        "compute {name}_machine = assemble {name}_code [{name}_code_def, Low_def, Lsri_def, Lsli_def, Addw_def, Fmd_def, Fmx_def, Fad_def, Fml_def, split_word_def];"
     ));
     add(format!("evaluate {name}_size {name}_sized = size {name}_code [{name}_code_def];"));
     let decode = DECODE;

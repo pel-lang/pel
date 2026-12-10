@@ -1,0 +1,51 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    ensures
+        input.len() < 48 ==> r == 0,
+        input.len() >= 48 && input.len() - 48 <= out.len() ==> r == input.len() - 48,
+        input.len() >= 48 ==> out[0..r] == enc(input[0..32], input[32..44], le(input, 44), input[48..input.len()], r)
+    free out
+{
+    if input.len() < 48 {
+        return 0;
+    }
+    let m = input.len() - 48;
+    let ctr = le32(input, 44) as usize;
+    if m > out.len() {
+        return 0;
+    }
+    let mut ks: [u64; 16];
+    let mut ini: [u64; 16];
+    setup(&input[0..32], &input[32..44], ctr as u32, &mut ini);
+    let mut cc: usize = ctr;
+    let mut i: usize = 0;
+    while i + 64 <= m
+        invariant
+            i <= m, i % 64 == 0, ctr == le(input, 44), m == input.len() - 48, m <= out.len(),
+            ini == initn(input[0..32], input[32..44], cc, 16), forall j in 0..16: ini[j] < 4294967296,
+            out[0..i] == enc(input[0..32], input[32..44], ctr, input[48..input.len()], i)
+        decreases m - i
+    {
+        cc = (ctr + i / 64) % 4294967296;
+        ini[12] = cc as u64;
+        assert ini == initn(input[0..32], input[32..44], cc, 16);
+        corew(&ini, &mut ks);
+        assert ks == blockw(input[0..32], input[32..44], (ctr + i / 64) % 4294967296);
+        xorblk(input, out, i, &ks);
+        i = i + 64;
+    }
+    while i < m
+        invariant
+            i <= m, ctr == le(input, 44), m == input.len() - 48, m <= out.len(),
+            out[0..i] == enc(input[0..32], input[32..44], ctr, input[48..input.len()], i),
+            i % 64 != 0 ==> ks == blockw(input[0..32], input[32..44], (ctr + i / 64) % 4294967296)
+        decreases m - i
+    {
+        if i % 64 == 0 {
+            block(&input[0..32], &input[32..44], ((ctr + i / 64) % 4294967296) as u32, &mut ks);
+        }
+        let kb = keybyte(&ks, i % 64);
+        out[i] = (input[48 + i] as usize ^ kb) as u8;
+        i = i + 1;
+    }
+    return m;
+}

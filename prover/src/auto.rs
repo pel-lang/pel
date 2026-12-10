@@ -721,7 +721,7 @@ impl Auto<'_> {
                     || *t.ty() == Type::bool() && matches!(head.kind(), Kind::Var(..));
                 let wanted = wanted || matches!(head.kind(), Kind::Var(..)) && *t.ty() == Type::bool();
                 let pointwise = matches!(head.kind(), Kind::Const(n) if n.starts_with("spec_")) && self.ext.iter().map(|r| &r.0).chain(&self.cases).any(|r| fits(r, t));
-                if wanted && (args.len() > 1 || pointwise && !args.is_empty()) && t.is_closed() && (is_num(t.ty()) || spec_bool || pointwise) && !calls.contains(t) {
+                if wanted && (args.len() > 1 || (pointwise || spec_bool) && !args.is_empty()) && t.is_closed() && (is_num(t.ty()) || spec_bool || pointwise) && !calls.contains(t) {
                     calls.push(t.clone());
                 }
             });

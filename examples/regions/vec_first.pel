@@ -1,0 +1,7 @@
+pub fn vec_first(h: &[u64], v: u64) -> (r: u64)
+    requires heap_ok(h), vok(h, v), h[v + 1] != 0
+    ensures r == lastd(vl(h, v + 2, h[v + 1]), 0), r == h[v + 2]
+{
+    last_vl(h, v + 2, h[v + 1], 0);
+    return h[v + 2];
+}

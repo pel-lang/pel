@@ -3,7 +3,18 @@ primrec vla:
   (!d n m (r:num -> num) o. vla (Vceq d n m) r o = o) /\
   (!d n m (r:num -> num) o. vla (Vmin d n m) r o = o) /\
   (!d n (r:num -> num) o. vla (Vminv d n) r o = o) /\
-  (!d n (r:num -> num) o. vla (Vmov d n) r o = o);
+  (!d n (r:num -> num) o. vla (Vmov d n) r o = o) /\
+  (!d n m (r:num -> num) o. vla (Vfadd d n m) r o = SCons (dget r n) (SCons (dget r m) o)) /\
+  (!d n m (r:num -> num) o. vla (Vfmul d n m) r o = SCons (dget r n) (SCons (dget r m) o)) /\
+  (!d n (r:num -> num) o. vla (Vfmovd d n) r o = o) /\
+  (!d n (r:num -> num) o. vla (Vfmovx d n) r o = o) /\
+  (!d n m (r:num -> num) o. vla (Vadd4 d n m) r o = o) /\
+  (!d n m (r:num -> num) o. vla (Veor d n m) r o = o) /\
+  (!d n k (r:num -> num) o. vla (Vshl4 d n k) r o = o) /\
+  (!d n k (r:num -> num) o. vla (Vsri4 d n k) r o = o) /\
+  (!d n m k (r:num -> num) o. vla (Vext d n m k) r o = o) /\
+  (!d n (r:num -> num) o. vla (Vinsh d n) r o = o) /\
+  (!d n (r:num -> num) o. vla (Vmovh d n) r o = o);
 
 primrec ala:
   (!a b c d e (r:num -> num) (p:num) o. ala (Movw a b c d e) r p o = o) /\

@@ -1,0 +1,8 @@
+pub fn block(key: &[u8], nonce: &[u8], ctr: u32, ks: &mut [u64])
+    requires key.len() == 32, nonce.len() == 12, ks.len() == 16
+    ensures ks == blockw(key, nonce, ctr), forall j in 0..16: ks[j] < 4294967296
+{
+    let mut ini: [u64; 16];
+    setup(key, nonce, ctr, &mut ini);
+    core(&ini, ks);
+}

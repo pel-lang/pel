@@ -86,6 +86,10 @@ pub fn check(name: &str, items: &[Item]) -> Res<()> {
 fn run(name: &str, items: &[Item], typing: bool) -> Res<()> {
     let mut el = Elab { typing, ..Elab::default() };
     el.module.name = name.into();
+    for name in crate::lower::FLOATS {
+        el.specs.insert(name.0.to_string(), el.module.specs.len() as u32);
+        el.module.specs.push(SpecFn { name: name.0.to_string(), params: vec![Kind::Int, Kind::Int], measure: None, body: Tree::Leaf(lit(0)) });
+    }
     for item in items {
         match item {
             Item::Import(line, name, _) => return err(*line, format!("package {name} is not built yet")),
@@ -650,6 +654,11 @@ impl Elab {
                 }
                 (Expr::Bin(ty, op, Box::new(a), Box::new(b)), ty)
             }
+            ExprKind::Call(f, args) if args.len() == 2 && crate::lower::FLOATS.iter().any(|n| n.0 == f) => {
+                self.expr(scope, &args[0], Some(Ty::U64))?;
+                self.expr(scope, &args[1], Some(Ty::U64))?;
+                (Expr::Lit(0), Ty::U64)
+            }
             ExprKind::Call(..) => return err(e.line, "bind the call result with `let` first"),
             _ => return err(e.line, "this expression is not allowed in executable code"),
         })
@@ -775,7 +784,7 @@ impl Elab {
                 }
                 Ok((parts, ty))
             }
-            ExprKind::Call(f, args) => {
+            ExprKind::Call(f, args) if !crate::lower::FLOATS.iter().any(|n| n.0 == f) => {
                 let (index, args) = self.call(scope, line, f, args)?;
                 let Some(ty) = self.results[index as usize].clone() else {
                     return err(line, format!("{f} returns nothing"));
@@ -1004,7 +1013,7 @@ impl Elab {
                         core::StmtKind::Call(vec![], index, args)
                     } else {
                         let slots = callee.slots[..callee.params as usize].to_vec();
-                        if slots.len() != args.len() {
+                        if slots.len() < args.len() || (slots.len() != args.len() && !self.ghost) {
                             return err(line, format!("{f} takes {} arguments", slots.len()));
                         }
                         let mut out = vec![];

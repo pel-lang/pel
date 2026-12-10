@@ -113,6 +113,32 @@ proof
       have ih "vbyte (qvl n (j + 1) w a mb %s) (DIFF i 1) = if j + i < w then MB (DIFF (WADD a (j + i)) mb) %s else 0" { unfold_at ih0 [ej]; assumption }
       simp [h4, ih] } }
 qed""" % ((MS,) * 2 + (MS,) * 2 + (MS,) * 1 + (MS,) * 2 + (MS,) * 4 + (MS,) * 4))
+    L.append('define qd8 (v:num) = 0;')
+    for k in range(7, -1, -1):
+        L.append('define qd%d v = dput v %d + 256 * qd%d v;' % (k, k, k + 1))
+    L.append("""theorem qd8_lane: !v j. vbyte (qd8 v) j = dput v (8 + j)
+proof intro; unfold [qd8_def, dput_def]; rewrite [vbyte_nil]; have n "~(8 + j < 8)" { arith }; simp [n] qed""")
+    for k in range(7, -1, -1):
+        L.append("""theorem qd%d_lane: !v j. vbyte (qd%d v) j = dput v (%d + j)
+proof
+  intro; unfold [qd%d_def]
+  have xl "dput v %d < 256" { apply dput_small }
+  note vp vpack "dput v %d" "qd%d v" "j"
+  have v2 "vbyte (dput v %d + 256 * qd%d v) j = if j = 0 then dput v %d else vbyte (qd%d v) (DIFF j 1)" { apply vp; assumption }
+  rewrite [v2]
+  cases "j = 0"
+  { rewrite [h1]; simp }
+  { have ej "%d + DIFF j 1 = %d + j" { note d diff_spec "j" "1"; have u "j = 1 + DIFF j 1" { apply d; arith }; arith }
+    have ih0 "vbyte (qd%d v) (DIFF j 1) = dput v (%d + DIFF j 1)" { apply qd%d_lane }
+    have ih "vbyte (qd%d v) (DIFF j 1) = dput v (%d + j)" { unfold_at ih0 [ej]; assumption }
+    simp [h1, ih] }
+qed""" % (k, k, k, k, k, k, k + 1, k, k + 1, k, k + 1, k + 1, k, k + 1, k + 1, k + 1, k + 1, k))
+    L.append("""theorem qd_lane: !v i. dput v i = vbyte (qd0 v) i
+proof intro; note t qd0_lane "v" "i"; have z "0 + i = i" { arith }; unfold_at t [z]; have u "vbyte (qd0 v) i = dput v i" { assumption }; rewrite [u] qed""")
+    dg = 'MOD (vbyte a 7) 256'
+    for i in range(6, -1, -1):
+        dg = 'MOD (vbyte a %d) 256 + 256 * (%s)' % (i, dg)
+    L.append('define qdg a = %s;' % dg)
     mins = 'vbyte a 15'
     for i in range(14, -1, -1):
         mins = 'MIN (vbyte a %d) (%s)' % (i, mins)
@@ -125,6 +151,124 @@ proof
   have v2 "vbyte (qminv a) i = if i = 0 then qminv a else vbyte 0 (DIFF i 1)" { simp_at vp; assumption }
   rewrite [v2, vbyte_nil]
 qed""" % mins[len('MIN (vbyte a 0) ('):-1])
+    L.append('''theorem m16: !a. MOD a 16 < 16
+proof intro; have p "0 < 16" { arith }; note t div_mod "a" "16"; cases t; assumption qed''')
+    L.append('''theorem div4_lt: !i. i < 16 ==> DIV i 4 < 4
+proof intro; have p "0 < 4" { arith }; note t div_mod "i" "4"; cases t; arith qed''')
+    L.append('''theorem vw4_agree: !(f:num -> num) g j. (!i. i < 16 ==> f i = g i) ==> j < 4 ==> vw4 f j = vw4 g j
+proof
+  intro; unfold [vw4_def]
+  have a0 "f (4 * j) = g (4 * j)" { apply h1; arith }
+  have a1 "f (4 * j + 1) = g (4 * j + 1)" { apply h1; arith }
+  have a2 "f (4 * j + 2) = g (4 * j + 2)" { apply h1; arith }
+  have a3 "f (4 * j + 3) = g (4 * j + 3)" { apply h1; arith }
+  rewrite [a0, a1, a2, a3]
+qed''')
+    L.append('''theorem bxor_byte: !a b. BXOR (MOD a 256) (MOD b 256) < 256
+proof
+  intro
+  note u1 mod256 "a"; note u2 mod256 "b"
+  note t bxor_facts "MOD a 256" "MOD b 256"
+  cases t; cases h2; apply h2; conjs >> assumption
+qed''')
+    L.append('define qpk16 (f:num -> num) = 0;')
+    for k in range(15, -1, -1):
+        L.append('define qpk%d (f:num -> num) = f %d + 256 * qpk%d f;' % (k, k, k + 1))
+    L.append('''theorem qpk16_lane: !(f:num -> num) j. (!i. i < 16 ==> f i < 256) ==> 16 + j < 16 ==> vbyte (qpk16 f) j = f (16 + j)
+proof intro; arith qed''')
+    for k in range(15, -1, -1):
+        L.append('''theorem qpk%d_lane: !(f:num -> num) j. (!i. i < 16 ==> f i < 256) ==> %d + j < 16 ==> vbyte (qpk%d f) j = f (%d + j)
+proof
+  intro; unfold [qpk%d_def]
+  have xl "f %d < 256" { apply h1; arith }
+  note vp vpack "f %d" "qpk%d f" "j"
+  have v2 "vbyte (f %d + 256 * qpk%d f) j = if j = 0 then f %d else vbyte (qpk%d f) (DIFF j 1)" { apply vp; assumption }
+  rewrite [v2]
+  cases "j = 0"
+  { rewrite [h3]; simp }
+  { have ej "%d + DIFF j 1 = %d + j" { note d diff_spec "j" "1"; have u "j = 1 + DIFF j 1" { apply d; arith }; arith }
+    have lt "%d + DIFF j 1 < 16" { arith }
+    have ih0 "vbyte (qpk%d f) (DIFF j 1) = f (%d + DIFF j 1)" { apply qpk%d_lane { assumption } { assumption } }
+    have ih "vbyte (qpk%d f) (DIFF j 1) = f (%d + j)" { unfold_at ih0 [ej]; assumption }
+    simp [h3, ih] }
+qed''' % (k, k, k, k, k, k, k, k + 1, k, k + 1, k, k + 1, k + 1, k, k + 1, k + 1, k + 1, k + 1, k + 1, k))
+    L.append('''theorem qv_lane: !(f:num -> num) i. (!i. i < 16 ==> f i < 256) ==> i < 16 ==> vbyte (qpk0 f) i = f i
+proof
+  intro
+  have z "0 + i = i" { arith }
+  have lt "0 + i < 16" { arith }
+  have t "vbyte (qpk0 f) i = f (0 + i)" { apply qpk0_lane { assumption } { assumption } }
+  unfold_at t [z]; assumption
+qed''')
+    L.append('define qadd4l a b i = vb4 (MOD (vw4 (vbyte a) (DIV i 4) + vw4 (vbyte b) (DIV i 4)) 4294967296) i;')
+    L.append('define qeorl a b i = vb4 (BXOR (vw4 (vbyte a) (DIV i 4)) (vw4 (vbyte b) (DIV i 4))) i;')
+    L.append('define qshl4l a k i = vb4 (MOD (vw4 (vbyte a) (DIV i 4) * pow2 k) 4294967296) i;')
+    L.append('define qsri4l a b k i = vb4 (pow2 k * DIV (vw4 (vbyte a) (DIV i 4)) (pow2 k) + DIV (vw4 (vbyte b) (DIV i 4)) (pow2 (DIFF 32 k))) i;')
+    L.append('define qextl a b k i = if i + k < 16 then MOD (vbyte a (i + k)) 256 else MOD (vbyte b (MOD (i + k) 16)) 256;')
+    L.append('define qinshl a x i = if i < 8 then vbyte a i else MOD (DIV x (pow2 (8 * DIFF i 8))) 256;')
+    hg = 'MOD (vbyte a 15) 256'
+    for i in range(14, 7, -1):
+        hg = 'MOD (vbyte a %d) 256 + 256 * (%s)' % (i, hg)
+    L.append('define qhg a = %s;' % hg)
+    return L
+
+
+def neon_leaves(S, WS, XS, QSG, SM, ln):
+    L = []
+    B = 'z c p nf vf R W %s r h' % S
+    V = lambda v: '(VG %s %s)' % (v, WS)
+    FIN = 'qfin F F 0 0 F 0 0 F 0 0 T d (qpk0 (%s)) z c (WADD p 4) nf vf 0 0 0 0 0 0 %s'
+    W4EQ = lambda nm, v: 'have %s "vw4 (lanes r %s) (DIV i 4) = vw4 (vbyte %s) (DIV i 4)" { apply vw4_agree "lanes r %s" "vbyte %s" "DIV i 4" { assumption } { assumption } }' % (nm, v, V(v), v, V(v))
+    def thm(name, ctor, vars, hyps, call, model, ql, bound, prep, facts, pre=''):
+        return '''theorem %s_ok: !%s %s. qin %s r h ==> %s ==> qagree (%s %s z c p nf vf %s) (go (Vector (%s)) R W r z c p h nf vf) mb r h
+proof
+  intro; %s
+  have bd "!i. i < 16 ==> %s i < 256" { intro; unfold [%s_def]; %s }
+  have e "setv r d (\\i. %s) = setv r d (\\i. vbyte (qpk0 (%s)) i)"
+  { apply setv_eq; intro
+    %s
+    have q "vbyte (qpk0 (%s)) i = %s i" { apply qv_lane { assumption } { assumption } }
+    simp [%s, q, %s_def] }
+  unfold [%s_def]
+  apply qfin_ok { assumption } { intro; simp [%s, qvw_def, e] }
+qed''' % (name, vars, B, S, ' ==> '.join(hyps), name, call, S, ctor, pre, ql, ql.split()[0], bound, model, ql, prep, ql, ql, facts, ql.split()[0], name, SM)
+    L.append('define qvadd4 (d:num) (n:num) (m:num) vn vm z c p nf vf %s = %s;' % (S, FIN % ('qadd4l vn vm', S)))
+    L.append(thm('qvadd4', 'Vadd4 d n m', 'd n m', ['n < 32', 'm < 32'], 'd n m %s %s' % (V('n'), V('m')),
+                 'vb4 (MOD (vw4 (lanes r n) (DIV i 4) + vw4 (lanes r m) (DIV i 4)) 4294967296) i', 'qadd4l %s %s' % (V('n'), V('m')), 'apply vb4_small',
+                 'have dl "DIV i 4 < 4" { apply div4_lt; assumption }\n    %s\n    %s' % (W4EQ('a1', 'n'), W4EQ('a2', 'm')), 'a1, a2', ln('n') + '; ' + ln('m')))
+    L.append('define qveor (d:num) (n:num) (m:num) vn vm z c p nf vf %s = %s;' % (S, FIN % ('qeorl vn vm', S)))
+    L.append(thm('qveor', 'Veor d n m', 'd n m', ['n < 32', 'm < 32'], 'd n m %s %s' % (V('n'), V('m')),
+                 'vb4 (BXOR (vw4 (lanes r n) (DIV i 4)) (vw4 (lanes r m) (DIV i 4))) i', 'qeorl %s %s' % (V('n'), V('m')), 'apply vb4_small',
+                 'have dl "DIV i 4 < 4" { apply div4_lt; assumption }\n    %s\n    %s' % (W4EQ('a1', 'n'), W4EQ('a2', 'm')), 'a1, a2', ln('n') + '; ' + ln('m')))
+    L.append('define qvshl4 (d:num) (n:num) (k:num) vn z c p nf vf %s = %s;' % (S, FIN % ('qshl4l vn k', S)))
+    L.append(thm('qvshl4', 'Vshl4 d n k', 'd n k', ['n < 32'], 'd n k %s' % V('n'),
+                 'vb4 (MOD (vw4 (lanes r n) (DIV i 4) * pow2 k) 4294967296) i', 'qshl4l %s k' % V('n'), 'apply vb4_small',
+                 'have dl "DIV i 4 < 4" { apply div4_lt; assumption }\n    %s' % W4EQ('a1', 'n'), 'a1', ln('n')))
+    L.append('define qvsri4 (d:num) (n:num) (k:num) va vb z c p nf vf %s = %s;' % (S, FIN % ('qsri4l va vb k', S)))
+    L.append(thm('qvsri4', 'Vsri4 d n k', 'd n k', ['d < 32', 'n < 32'], 'd n k %s %s' % (V('d'), V('n')),
+                 'vb4 (pow2 k * DIV (vw4 (lanes r d) (DIV i 4)) (pow2 k) + DIV (vw4 (lanes r n) (DIV i 4)) (pow2 (DIFF 32 k))) i', 'qsri4l %s %s k' % (V('d'), V('n')), 'apply vb4_small',
+                 'have dl "DIV i 4 < 4" { apply div4_lt; assumption }\n    %s\n    %s' % (W4EQ('a1', 'd'), W4EQ('a2', 'n')), 'a1, a2', ln('d') + '; ' + ln('n')))
+    L.append('define qvext (d:num) (n:num) (m:num) (k:num) vn vm z c p nf vf %s = %s;' % (S, FIN % ('qextl vn vm k', S)))
+    L.append(thm('qvext', 'Vext d n m k', 'd n m k', ['n < 32', 'm < 32'], 'd n m k %s %s' % (V('n'), V('m')),
+                 'if i + k < 16 then MOD (lanes r n (i + k)) 256 else MOD (lanes r m (MOD (i + k) 16)) 256', 'qextl %s %s k' % (V('n'), V('m')),
+                 'cases "i + k < 16" { have cc "i + k < 16" { assumption }; simp [cc]; apply mod256 } { have cc "~(i + k < 16)" { assumption }; simp [cc]; apply mod256 }',
+                 'have a1 "(if i + k < 16 then MOD (lanes r n (i + k)) 256 else MOD (lanes r m (MOD (i + k) 16)) 256) = (if i + k < 16 then MOD (vbyte %s (i + k)) 256 else MOD (vbyte %s (MOD (i + k) 16)) 256)" { cases "i + k < 16" { have cc "i + k < 16" { assumption }; have x "lanes r n (i + k) = vbyte %s (i + k)" { apply ln; assumption }; simp [cc, x] } { have cc "~(i + k < 16)" { assumption }; have ml "MOD (i + k) 16 < 16" { apply m16 }; have x "lanes r m (MOD (i + k) 16) = vbyte %s (MOD (i + k) 16)" { apply lm; assumption }; simp [cc, x] } }' % (V('n'), V('m'), V('n'), V('m')),
+                 'a1', ln('n') + '; ' + ln('m')))
+    L.append('define qvinsh (d:num) (n:num) rn va z c p nf vf %s = %s;' % (S, FIN % ('qinshl va rn', S)))
+    T = thm('qvinsh', 'Vinsh d n', 'd n', ['d < 32', 'n < 32'], 'd n (RG n %s) %s' % (XS, V('d')),
+            'if i < 8 then lanes r d i else MOD (DIV (r n) (pow2 (8 * DIFF i 8))) 256', 'qinshl %s (r n)' % V('d'),
+            'cases "i < 8" { have cc "i < 8" { assumption }; simp [cc]; apply vbyte_lt } { have cc "~(i < 8)" { assumption }; simp [cc]; apply mod256 }',
+            'have a1 "lanes r d i = vbyte %s i" { apply ld; assumption }' % V('d'), 'a1',
+            'note en qrg %s "r" "h" "n"; rewrite [en]; %s' % (QSG, ln('d')))
+    L.append(T)
+    L.append('define qvmovh (d:num) (n:num) vn z c p nf vf %s = qfin F T d (qhg vn) F 0 0 F 0 0 F 0 0 z c (WADD p 4) nf vf 0 0 0 0 0 0 %s;' % (S, S))
+    L.append('''theorem qvmovh_ok: !d n %s. qin %s r h ==> n < 32 ==> qagree (qvmovh d n %s z c p nf vf %s) (go (Vector (Vmovh d n)) R W r z c p h nf vf) mb r h
+proof
+  intro; %s
+  have a "hget r n = qhg %s" { unfold [hget_def, qhg_def]; %s; simp [%s] }
+  unfold [qvmovh_def]
+  apply qfin_ok { assumption } { intro; simp [%s, qwr_def, a] }
+qed''' % (B, S, V('n'), S, ln('n'), V('n'), '; '.join('have bn%d "lanes r n %d = vbyte %s %d" { apply ln; arith }' % (i, i, V('n'), i) for i in range(8, 16)), ', '.join('bn%d' % i for i in range(8, 16)), SM))
     return L
 
 
@@ -173,6 +317,38 @@ proof
   unfold [qvminv_def]
   apply qfin_ok { assumption } { intro; simp [%s, qvw_def, e] }
 qed""" % (B, S, VN, S, ln('n'), VN, '; '.join('have b%d "lanes r n %d = vbyte %s %d" { apply ln; arith }' % (i, i, VN, i) for i in range(16)), ', '.join('b%d' % i for i in range(16)), VN, VN, SM))
+    dgs = lambda v: '; '.join('have b%s%d "lanes r %s %d = vbyte (VG %s %s) %d" { apply l%s; arith }' % (v, i, v, i, v, WS, i, v) for i in range(8))
+    dgl = lambda v: ', '.join('b%s%d' % (v, i) for i in range(8))
+    L.append('define qvfmovx (d:num) (n:num) vn z c p nf vf %s = qfin F T d (qdg vn) F 0 0 F 0 0 F 0 0 z c (WADD p 4) nf vf 0 0 0 0 0 0 %s;' % (S, S))
+    L.append('define qvfmovd (d:num) (n:num) rn z c p nf vf %s = qfin F F 0 0 F 0 0 F 0 0 T d (qd0 rn) z c (WADD p 4) nf vf 0 0 0 0 0 0 %s;' % (S, S))
+    L.append('define qvfadd (d:num) (n:num) (m:num) vn vm z c p nf vf %s = qfin F F 0 0 F 0 0 F 0 0 T d (qd0 (fadd (qdg vn) (qdg vm))) z c (WADD p 4) nf vf 0 0 0 0 0 0 %s;' % (S, S))
+    L.append('define qvfmul (d:num) (n:num) (m:num) vn vm z c p nf vf %s = qfin F F 0 0 F 0 0 F 0 0 T d (qd0 (fmul (qdg vn) (qdg vm))) z c (WADD p 4) nf vf 0 0 0 0 0 0 %s;' % (S, S))
+    L.append("""theorem qvfmovx_ok: !d n %s. qin %s r h ==> n < 32 ==> qagree (qvfmovx d n %s z c p nf vf %s) (go (Vector (Vfmovx d n)) R W r z c p h nf vf) mb r h
+proof
+  intro; %s
+  have a "dget r n = qdg %s" { unfold [dget_def, qdg_def]; %s; simp [%s] }
+  unfold [qvfmovx_def]
+  apply qfin_ok { assumption } { intro; simp [%s, qwr_def, a] }
+qed""" % (B, S, VN, S, ln('n'), VN, dgs('n'), dgl('n'), SM))
+    L.append("""theorem qvfmovd_ok: !d n %s. qin %s r h ==> n < 32 ==> qagree (qvfmovd d n (RG n %s) z c p nf vf %s) (go (Vector (Vfmovd d n)) R W r z c p h nf vf) mb r h
+proof
+  intro
+  note en qrg %s "r" "h" "n"
+  rewrite [en]
+  have e "setv r d (dput (r n)) = setv r d (\\i. vbyte (qd0 (r n)) i)" { apply setv_eq; intro; apply qd_lane }
+  unfold [qvfmovd_def]
+  apply qfin_ok { assumption } { intro; simp [%s, qvw_def, e] }
+qed""" % (B, S, XS, S, QSG, SM))
+    for nm, ctor, op in [('qvfadd', 'Vfadd', 'fadd'), ('qvfmul', 'Vfmul', 'fmul')]:
+        L.append("""theorem %s_ok: !d n m %s. qin %s r h ==> n < 32 ==> m < 32 ==> qagree (%s d n m %s %s z c p nf vf %s) (go (Vector (%s d n m)) R W r z c p h nf vf) mb r h
+proof
+  intro; %s; %s
+  have a "dget r n = qdg %s" { unfold [dget_def, qdg_def]; %s; simp [%s] }
+  have b "dget r m = qdg %s" { unfold [dget_def, qdg_def]; %s; simp [%s] }
+  have e "setv r d (dput (%s (qdg %s) (qdg %s))) = setv r d (\\i. vbyte (qd0 (%s (qdg %s) (qdg %s))) i)" { apply setv_eq; intro; apply qd_lane }
+  unfold [%s_def]
+  apply qfin_ok { assumption } { intro; simp [%s, qvw_def, a, b, e] }
+qed""" % (nm, B, S, nm, VN, VM, S, ctor, ln('n'), ln('m'), VN, dgs('n'), dgl('n'), VM, dgs('m'), dgl('m'), op, VN, VM, op, VN, VM, nm, SM))
     A = '(WADD (r n) (r m))'
     RLs = 'rl1 rh1 rl2 rh2'
     WLs = 'wl1 wh1 wl2 wh2'
@@ -211,4 +387,5 @@ qed"""
     for k, v in [('@RL', RLs), ('@WL', WLs), ('@XS', XS), ('@MS', MS), ('@SM', SM), ('@Q', QSG), ('@A', A), ('@S', S)]:
         T = T.replace(k, v)
     L.append(T)
+    L += neon_leaves(S, WS, XS, QSG, SM, ln)
     return L

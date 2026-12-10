@@ -1,0 +1,29 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    ensures
+        input.len() < 64 ==> r == 0,
+        input.len() >= 64 && 8 * ((input.len() - 32) / 8 - 3) <= out.len() ==>
+            r == 8 * ((input.len() - 32) / 8 - 3)
+            && forall q in 0..(input.len() - 32) / 8 - 3:
+                bits64(out, 8 * q) == dots(input[0..32], input[32..input.len()], q, 4)
+    free out
+{
+    if input.len() < 64 {
+        return 0;
+    }
+    let m = (input.len() - 32) / 8 - 3;
+    if 8 * m > out.len() {
+        return 0;
+    }
+    let mut k: usize = 0;
+    while k < m
+        invariant
+            k <= m, m == (input.len() - 32) / 8 - 3, 8 * m <= out.len(), input.len() >= 64,
+            forall q in 0..k: bits64(out, 8 * q) == dots(input[0..32], input[32..input.len()], q, 4)
+        decreases m - k
+    {
+        let y = dot(&input[0..32], &input[32..input.len()], k, 4);
+        put64(out, 8 * k, f64_bits(y));
+        k = k + 1;
+    }
+    return 8 * m;
+}

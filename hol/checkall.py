@@ -1,4 +1,5 @@
 import argparse
+import concurrent.futures
 import os
 import re
 import subprocess
@@ -110,6 +111,7 @@ def main():
     ap.add_argument("--go", required=True)
     ap.add_argument("--py", default="")
     ap.add_argument("--jobs", type=int, default=4)
+    ap.add_argument("--pyjobs", type=int, default=1)
     ap.add_argument("--since")
     ap.add_argument("--log", default="build/checkall")
     a = ap.parse_args()
@@ -143,14 +145,16 @@ def main():
     good = [p for p in targets if not (close(p) | {p}) & set(missing)]
     size = {p: os.path.getsize(p) for p in deps if os.path.exists(p)}
     command = [os.path.abspath(a.go)]
-    done, problems = run("go", command, good, closure, deps, size, a.jobs, a.log)
     picks = [s for s in a.py.split(",") if s]
     pytargets = [p for p in good if "all" in picks or any(p.endswith(f"/{s}.holproof") or f"/{s}/" in p for s in picks)]
-    pydone, pywanted = {}, set()
-    if pytargets:
-        pywanted = set().union(*[closure[p] | {p} for p in pytargets])
-        pydone, more = run("py", [sys.executable, "-I", os.path.join(HERE, "check.py")], pytargets, closure, deps, size, a.jobs, a.log)
-        problems += more
+    pydone, pywanted, more = {}, set(), []
+    with concurrent.futures.ThreadPoolExecutor(2) as ex:
+        gofut = ex.submit(run, "go", command, good, closure, deps, size, a.jobs, a.log)
+        if pytargets:
+            pywanted = set().union(*[closure[p] | {p} for p in pytargets])
+            pydone, more = run("py", [sys.executable, "-I", os.path.join(HERE, "check.py")], pytargets, closure, deps, size, a.pyjobs, a.log)
+        done, problems = gofut.result()
+    problems += more
     unchecked = sorted((set(deps) - set(done)) | (pywanted - set(pydone)))
     for p in problems:
         print(f"checkall: {p}")

@@ -8,6 +8,13 @@ pub struct Rat {
 
 pub fn gcd(a: i128, b: i128) -> i128 {
     let (mut a, mut b) = (a.unsigned_abs(), b.unsigned_abs());
+    if a <= u64::MAX as u128 && b <= u64::MAX as u128 {
+        let (mut x, mut y) = (a as u64, b as u64);
+        while y != 0 {
+            (x, y) = (y, x % y);
+        }
+        return i128::try_from(x).unwrap_or(1);
+    }
     while b != 0 {
         (a, b) = (b, a % b);
     }
@@ -26,12 +33,18 @@ impl Rat {
         if d == 0 {
             return None;
         }
+        if d == 1 {
+            return Some(Rat { n, d: 1 });
+        }
         let g = gcd(n, d).max(1);
         let s = if d < 0 { -1 } else { 1 };
         Some(Rat { n: (n / g).checked_mul(s)?, d: (d / g).checked_mul(s)? })
     }
 
     pub fn add(self, o: Rat) -> Option<Rat> {
+        if self.d == 1 && o.d == 1 {
+            return Some(Rat { n: self.n.checked_add(o.n)?, d: 1 });
+        }
         let g = gcd(self.d, o.d);
         let left = self.n.checked_mul(o.d / g)?;
         let right = o.n.checked_mul(self.d / g)?;
@@ -47,6 +60,9 @@ impl Rat {
     }
 
     pub fn mul(self, o: Rat) -> Option<Rat> {
+        if self.d == 1 && o.d == 1 {
+            return Some(Rat { n: self.n.checked_mul(o.n)?, d: 1 });
+        }
         let a = Rat::new(self.n, o.d)?;
         let b = Rat::new(o.n, self.d)?;
         Some(Rat { n: a.n.checked_mul(b.n)?, d: a.d.checked_mul(b.d)? })
@@ -57,6 +73,9 @@ impl Rat {
     }
 
     pub fn less(self, o: Rat) -> Option<bool> {
+        if self.d == 1 && o.d == 1 {
+            return Some(self.n.checked_add(o.n.checked_neg()?)? < 0);
+        }
         Some(self.sub(o)?.n < 0)
     }
 }

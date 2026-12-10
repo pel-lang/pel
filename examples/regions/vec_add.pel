@@ -1,0 +1,25 @@
+pub fn vec_add(h: &mut [u64], v: u64, x: u64) -> (w: u64)
+    requires heap_ok(h), vok(h, v), h[v] < 400000
+    ensures
+        w == 0 ==> old(h)[0] + 2 * old(h)[v] + 3 > h.len(),
+        w != 0 ==> heap_ok(h) && vok(h, w) && h[w + 1] == old(h)[v + 1] + 1,
+        w != 0 ==> vl(h, w + 2, old(h)[v + 1] + 1) == L::Cons(x, vl(old(h), v + 2, old(h)[v + 1])),
+        w != 0 ==> h[w] == if old(h)[v + 1] == old(h)[v] { 2 * old(h)[v] + 1 } else { old(h)[v] },
+        w != 0 ==> h[0] == if old(h)[v + 1] == old(h)[v] { old(h)[0] + 2 * old(h)[v] + 3 } else { old(h)[0] }
+    free w, h
+{
+    let ok = vec_push(h, v, x);
+    if ok != 0 {
+        return v;
+    }
+    let w = vec_grow(h, v);
+    if w == 0 {
+        return 0;
+    }
+    assert h[w + 1] == old(h)[v + 1];
+    assert vl(h, w + 2, old(h)[v + 1]) == vl(old(h), v + 2, old(h)[v + 1]);
+    let again = vec_push(h, w, x);
+    assert again != 0;
+    assert vl(h, w + 2, old(h)[v + 1]) == vl(old(h), v + 2, old(h)[v + 1]);
+    return w;
+}

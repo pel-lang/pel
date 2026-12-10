@@ -24,7 +24,9 @@ fn shape(op: &str) -> Option<(&'static [usize], &'static [usize], bool)> {
         "Strb" | "Strq" => (&[], &[0, 1, 2], false),
         "Cbz" => (&[], &[0], true),
         "Branch" | "Bne" | "Blo" | "Bhs" => (&[], &[], true),
-        "Ret" => (&[], &[], false),
+        "Ret" | "Fad" | "Fml" => (&[], &[], false),
+        "Fmd" => (&[], &[1], false),
+        "Fmx" => (&[0], &[], false),
         _ => return None,
     })
 }
@@ -107,7 +109,7 @@ fn read(list: &[String]) -> Option<Vec<Ins>> {
             continue;
         }
         let (defs, uses, jump) = shape(&op)?;
-        let want = defs.len().max(uses.iter().map(|u| u + 1).max().unwrap_or(0)) + usize::from(jump) + usize::from(["Movz", "Addi", "Subi", "Lsli", "Lsri", "Low"].contains(&op.as_str()));
+        let want = defs.len().max(uses.iter().map(|u| u + 1).max().unwrap_or(0)) + usize::from(jump) + usize::from(["Movz", "Addi", "Subi", "Lsli", "Lsri", "Low", "Fmx"].contains(&op.as_str())) + 3 * usize::from(op == "Fad" || op == "Fml");
         if a.len() != want {
             return None;
         }

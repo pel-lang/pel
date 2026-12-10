@@ -1,0 +1,10 @@
+spec fn bits64(b: &[u8], i: nat) -> nat {
+    b[i] + 256 * b[i + 1] + 65536 * b[i + 2] + 16777216 * b[i + 3] + 4294967296 * b[i + 4]
+        + 1099511627776 * b[i + 5] + 281474976710656 * b[i + 6] + 72057594037927936 * b[i + 7]
+}
+
+spec fn dots(h: &[u8], x: &[u8], k: nat, n: nat) -> nat decreases n {
+    if n == 0 { 0 } else {
+        f64_add(dots(h, x, k, n - 1), f64_mul(bits64(h, 8 * (n - 1)), bits64(x, 8 * (k + n - 1))))
+    }
+}

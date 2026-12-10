@@ -1,0 +1,5 @@
+19.assert = "xorblk.19.assert.proof"
+23.assert = "xorblk.23.assert.proof"
+27.assert = "xorblk.27.assert.proof"
+31.assert = "xorblk.31.assert.proof"
+9.after_body.33 = "xorblk.9.after_body.33.proof"

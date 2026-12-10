@@ -1,0 +1,18 @@
+pub fn qr(s: &mut [u64], a: usize, b: usize, c: usize, d: usize)
+    requires s.len() == 16, a < 16, b < 16, c < 16, d < 16, (forall j in 0..16: s[j] < 4294967296),
+        a != b, a != c, a != d, b != c, b != d, c != d
+    ensures s == qrs(old(s), a, b, c, d), forall j in 0..16: s[j] < 4294967296
+{
+    s[a] = (s[a] + s[b]) % 4294967296;
+    let x = s[d] ^ s[a];
+    s[d] = ((x << 16) | (x >> 16)) % 4294967296;
+    s[c] = (s[c] + s[d]) % 4294967296;
+    let y = s[b] ^ s[c];
+    s[b] = ((y << 12) | (y >> 20)) % 4294967296;
+    s[a] = (s[a] + s[b]) % 4294967296;
+    let z = s[d] ^ s[a];
+    s[d] = ((z << 8) | (z >> 24)) % 4294967296;
+    s[c] = (s[c] + s[d]) % 4294967296;
+    let w = s[b] ^ s[c];
+    s[b] = ((w << 7) | (w >> 25)) % 4294967296;
+}

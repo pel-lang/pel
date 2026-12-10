@@ -1,0 +1,17 @@
+pub fn mk_k(h: &mut [u64], x: u64, y: u64) -> (v: u64)
+    requires hp(h), good(h, x), good(h, y)
+    ensures hp(h), h.len() == old(h).len(), forall q: nat: good(old(h), q) ==> good(h, q) && value(h, q) == value(old(h), q),
+        v != 0 ==> good(h, v) && der(value(h, v))
+    free h
+{
+    let u = cons(h, y, x);
+    if u == 0 {
+        return 0;
+    }
+    let v = cons(h, x, u);
+    if v == 0 {
+        return 0;
+    }
+    der_k3(value(h, v));
+    return v;
+}

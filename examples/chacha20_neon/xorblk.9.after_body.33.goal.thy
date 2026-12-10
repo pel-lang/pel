@@ -1,0 +1,2 @@
+-- The goal at label 9.after_body.33 of xorblk: line 9: the loop invariant after the body
+-- hash: 0fbd2193f7264803

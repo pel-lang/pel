@@ -15,10 +15,10 @@ const SYMBOLS: [&str; 37] = [
     "[", "]", "<", ">", "+", "-", "*", "/", "%", "!", "=", ",", ";", ":", "&", ".", "|", "_",
 ];
 
-const KEYWORDS: [&str; 28] = [
+const KEYWORDS: [&str; 29] = [
     "import", "pub", "fn", "spec", "proof", "trust", "enum", "let", "mut", "if", "else", "while", "invariant",
     "decreases", "requires", "ensures", "return", "assert", "match", "forall", "exists", "in",
-    "as", "true", "false", "old", "bool", "break",
+    "as", "true", "false", "old", "bool", "break", "choose",
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -157,6 +157,25 @@ fn lex(src: &str) -> Res<Vec<(Tok, u32)>> {
             let end = rest.find(|c| !word(c)).unwrap_or(rest.len());
             if end > 0 && rest[..end] != *"_" {
                 let text = &rest[..end];
+                let digits = |t: &str| t.len() - t.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+                let after = &rest[end..];
+                if text.bytes().all(|c| c.is_ascii_digit()) && after.starts_with('.') && digits(&after[1..]) > 0 {
+                    let mut len = end + 1 + digits(&after[1..]);
+                    let tail = &rest[len..];
+                    if tail.starts_with('e') {
+                        let sign = usize::from(tail[1..].starts_with('-'));
+                        let more = digits(&tail[1 + sign..]);
+                        if more > 0 {
+                            len += 1 + sign + more;
+                        }
+                    }
+                    let value: f64 = rest[..len].parse().map_err(|_| format!("line {line}: bad number {}", &rest[..len]))?;
+                    out.push((Tok::Num(value.to_bits() as i128), line));
+                    out.push((Tok::Id("as".into()), line));
+                    out.push((Tok::Id("f64".into()), line));
+                    rest = &rest[len..];
+                    continue;
+                }
                 out.push(if text.starts_with(|c: char| c.is_ascii_digit()) {
                     let clean = text.replace('_', "");
                     let value = match clean.strip_prefix("0x") {
@@ -605,15 +624,17 @@ thread_local! {
 pub fn share(src: &str) -> Res<()> {
     let mut p = Parser { toks: lex(src)?, pos: 0, imports: vec![], structs: vec![], consts: vec![] };
     crate::poly::lenient(|| {
+        let mut seen = vec![];
         while *p.peek() != Tok::End {
             if p.at("struct") {
                 p.record()?;
             } else if p.at("const") {
                 p.constant()?;
             } else {
-                p.item()?;
+                seen.push(p.item()?);
             }
         }
+        crate::floats::note(&seen);
         Ok::<(), String>(())
     })?;
     CONSTS.with(|s| {
@@ -670,6 +691,7 @@ pub fn parse(src: &str) -> Res<Vec<Item>> {
             items.push(p.item()?);
         }
     }
+    let mut items = crate::floats::erase(items)?;
     crate::hoist::run(&mut items);
     crate::flow::desugar(&mut items)?;
     let items = crate::alias::lower(items)?;
@@ -1414,6 +1436,14 @@ impl Parser {
         if let Some(kind) = self.flow()? {
             return Ok(kind);
         }
+        if self.at("choose") {
+            let line = self.line();
+            let e = self.expr()?;
+            self.need(";")?;
+            let ExprKind::Quant(_, x, mark, _, _) = &e.kind else { return Err(format!("line {line}: expected choose x: T: fact")) };
+            let ExprKind::Call(ty, _) = &mark.kind else { return Err(format!("line {line}: expected choose x: T: fact")) };
+            return Ok(StmtKind::Let(false, x.clone(), Some(ty[4..].to_string()), e.clone()));
+        }
         if self.eat("assert") {
             let at = self.toks[self.pos - 1].1;
             if let Some(n) = self.tag() {
@@ -1449,15 +1479,19 @@ impl Parser {
     pub fn expr(&mut self) -> Res<Expr> {
         let line = self.line();
         let universal = self.at("forall");
-        if universal || self.at("exists") {
+        let pick = self.at("choose");
+        if universal || pick || self.at("exists") {
             self.next();
             let x = self.name()?;
-            if self.eat(":") {
+            if pick || self.eat(":") {
+                if pick {
+                    self.need(":")?;
+                }
                 let ty = self.field()?;
                 self.need(":")?;
                 let body = self.expr()?;
                 let mark = Expr { line, kind: ExprKind::Call(format!("#ty:{ty}"), vec![]) };
-                let kind = ExprKind::Quant(universal, x, Box::new(mark), Box::new(Expr { line, kind: ExprKind::Num(0) }), Box::new(body));
+                let kind = ExprKind::Quant(universal, x, Box::new(mark), Box::new(Expr { line, kind: ExprKind::Num(pick as i128) }), Box::new(body));
                 return Ok(Expr { line, kind });
             }
             self.need("in")?;

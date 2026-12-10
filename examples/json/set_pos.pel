@@ -1,0 +1,12 @@
+pub fn set_pos(h: &mut [u64], v: u64)
+    requires hp(h)
+    ensures
+        hp(h), forall q: nat: good(old(h), q) ==> good(h, q) && value(h, q) == value(old(h), q), h.len() == old(h).len(),
+        h[1] == v
+    free h
+{
+    hp_open(h);
+    h[1] = v;
+    made_pos(old(h), h);
+    ext_of(old(h), h);
+}

@@ -10,8 +10,8 @@ mod cpu {
     const C: u64 = 1 << 29;
     const N: u64 = 1 << 31;
     const V: u64 = 1 << 28;
-    const KINDS: u64 = 21;
-    const VECTOR_KINDS: u64 = 8;
+    const KINDS: u64 = 25;
+    const VECTOR_KINDS: u64 = 19;
     const PAGE: usize = 1 << 14;
 
     unsafe extern "C" {
@@ -153,6 +153,13 @@ mod cpu {
             17 => 0x8A000000 | m << 16 | n << 5 | d,
             18 => 0xAA000000 | m << 16 | n << 5 | d,
             19 => 0xCA000000 | m << 16 | n << 5 | d,
+            20 => 0xD3400000 | (r.below(63) as u32) << 10 | n << 5 | d,
+            21 => 0xD340FC00 | (r.below(63) as u32 + 1) << 16 | n << 5 | d,
+            22 => {
+                let k = r.below(63) as u32 + 1;
+                0xD3400000 | (64 - k) << 16 | (63 - k) << 10 | n << 5 | d
+            }
+            23 => 0x0B000000 | m << 16 | n << 5 | d,
             _ => 0x14000000 | ((r.offset(1 << 17) / 4) as u32 & 0x3FFFFFF),
         }
     }
@@ -206,7 +213,7 @@ mod cpu {
                 .chain((0..8).map(|k| format!("g {} = {}", start + k as u64, data[k])))
                 .collect();
             out += &format!(
-                "theorem cpu_{i}: after (go (decode {word}) (\\q. T) (\\q. T)\n  {regs}\n  {} {} {base}\n  {heap} {} {})\n  (\\m z c p g nf vf. (z <=> {}) /\\ (c <=> {}) /\\ (nf <=> {}) /\\ (vf <=> {}) /\\ p = {} /\\\n  {})\nproof simp [decode_def, reg_def, sext_def, UPDATE_def, WADD_def, WSUB_def, WMUL_def, WDIV_def, WORD_def, BAND_def, BOR_def, BXOR_def, bitw_num, and_bit_def, or_bit_def, xor_bit_def, aneg_def, asum_def, aov_def, anot_def, alim_def] qed\n\n",
+                "theorem cpu_{i}: after (go (decode {word}) (\\q. T) (\\q. T)\n  {regs}\n  {} {} {base}\n  {heap} {} {})\n  (\\m z c p g nf vf. (z <=> {}) /\\ (c <=> {}) /\\ (nf <=> {}) /\\ (vf <=> {}) /\\ p = {} /\\\n  {})\nproof simp [decode_def, reg_def, sext_def, UPDATE_def, WADD_def, WSUB_def, WMUL_def, WDIV_def, WORD_def, BAND_def, BOR_def, BXOR_def, bitw_num, and_bit_def, or_bit_def, xor_bit_def, aneg_def, asum_def, aov_def, anot_def, alim_def, ago_def, abfm_def, abfk_def, abfpos_def, abfsrc_def, afield_def, ains_def, abits_def, aget_def, aput_def, aadd_def, ashift_def, pow2_num] qed\n\n",
                 bit(before.flags & Z != 0),
                 bit(before.flags & C != 0),
                 bit(before.flags & N != 0),
@@ -229,6 +236,21 @@ mod cpu {
         Ok(out)
     }
 
+    fn double(r: &mut Rng) -> u64 {
+        const INF: u64 = 2047 << 52;
+        let sign = r.below(2) << 63;
+        let frac = r.next() >> 12;
+        match r.below(10) {
+            0 => [0, 1 << 63, INF, INF | 1 << 63, INF | 1 << 51, INF + 1, INF + 5 | 1 << 63, INF | 1 << 51 | 7, 1, 1 << 52, (1 << 52) - 1, INF - 1][r.below(12) as usize],
+            1 => sign | r.below(3) << 52 | frac,
+            2 => sign | (1020 + r.below(10)) << 52 | frac,
+            3 => sign | (2040 + r.below(8)) << 52 | frac,
+            4 => sign | (1020 + r.below(10)) << 52 | r.below(256) << r.below(45),
+            5 => sign | (480 + r.below(80)) << 52 | frac,
+            _ => r.next(),
+        }
+    }
+
     fn vector_sample(
         code: &Code,
         at: usize,
@@ -247,7 +269,18 @@ mod cpu {
             4 => (0x6E208C00 | fields, 0),
             5 => (0x6E206C00 | fields, 0),
             6 => (0x6E31A800 | fields & 0xFFFF, 0),
-            _ => (0x0E013C00 | fields & 0xFFFF, 0),
+            7 => (0x0E013C00 | fields & 0xFFFF, 0),
+            8 => (0x1E602800 | fields, 0),
+            9 => (0x1E600800 | fields, 0),
+            10 => (0x9E670000 | fields & 0xFFFF, 0),
+            11 => (0x9E660000 | fields & 0xFFFF, 0),
+            12 => (0x4EA08400 | fields, 0),
+            13 => (0x6E201C00 | fields, 0),
+            14 => (0x4F205400 | (r.below(32) as u32) << 16 | fields & 0xFFFF, 0),
+            15 => (0x6F204400 | (r.below(32) as u32) << 16 | fields & 0xFFFF, 0),
+            16 => (0x6E000000 | (r.below(16) as u32) << 11 | fields, 0),
+            17 => (0x4E181C00 | fields & 0xFFFF, 0),
+            _ => (0x4E183C00 | fields & 0xFFFF, 0),
         };
         if width > 0 && n == m {
             return vector_sample(code, at, base, i, r);
@@ -260,6 +293,28 @@ mod cpu {
             let byte = r.next() as u8;
             *lane = if few { byte & 1 } else { byte.max(floor) };
         }
+        if kind == 8 || kind == 9 {
+            let a = double(r);
+            let mut b = double(r);
+            if r.below(4) == 0 {
+                b = a ^ (r.below(2) << 63) ^ (r.below(8) << r.below(52));
+            }
+            if r.below(4) == 0 {
+                let e = ((a >> 52 & 2047) as i64 + r.below(129) as i64 - 64).clamp(0, 2047) as u64;
+                b = b & !(2047 << 52) | e << 52;
+            }
+            s.vectors[n][..8].copy_from_slice(&a.to_le_bytes());
+            if n != m {
+                s.vectors[m][..8].copy_from_slice(&b.to_le_bytes());
+            }
+        }
+        if kind == 10 {
+            s.regs[n] = double(r);
+        }
+        if kind == 11 {
+            let a = double(r);
+            s.vectors[n][..8].copy_from_slice(&a.to_le_bytes());
+        }
         let mut data = [0u8; 48];
         data.iter_mut().for_each(|b| *b = r.next() as u8);
         let data = std::hint::black_box(data);
@@ -268,8 +323,23 @@ mod cpu {
         if width > 0 {
             s.regs[n] = start.wrapping_sub(s.regs[m]);
             regs = format!("(UPDATE (UPDATE {regs} {n} {}) {m} {})", s.regs[n], s.regs[m]);
+        } else if kind == 10 {
+            regs = format!("(UPDATE {regs} {n} {})", s.regs[n]);
         } else {
-            for v in if kind < 6 && n != m { vec![n, m] } else { vec![n] } {
+            if kind == 17 {
+                regs = format!("(UPDATE {regs} {n} {})", s.regs[n]);
+            }
+            let two = kind < 6 || kind == 8 || kind == 9 || kind == 12 || kind == 13 || kind == 16;
+            let read = if kind == 17 {
+                vec![d]
+            } else if kind == 15 && n != d {
+                vec![n, d]
+            } else if two && n != m {
+                vec![n, m]
+            } else {
+                vec![n]
+            };
+            for v in read {
                 for (k, x) in s.vectors[v].iter().enumerate() {
                     regs = format!("(UPDATE {regs} {} {x})", 64 + 16 * v + k);
                 }
@@ -283,7 +353,7 @@ mod cpu {
         code.write(at, &[word]);
         code.call(at, &mut s);
         let mut rest = s.clone();
-        let goals: Vec<String> = if kind == 7 {
+        let goals: Vec<String> = if kind == 7 || kind == 11 || kind == 18 {
             rest.regs[d] = before.regs[d];
             vec![format!("m {d} = {}", s.regs[d])]
         } else {
@@ -294,7 +364,7 @@ mod cpu {
             return Err(format!("{word:#x} changed another register"));
         }
         Ok(format!(
-            "theorem cpu_v{i}: after (go (decode {word}) (\\q. T) (\\q. T)\n  {regs} F F {base} {heap} F F)\n  (\\m z c p g nf vf. p = {} /\\ {})\nproof simp [decode_def, reg_def, sext_def, setv_def, lanes_def, splice_def, slice_def, MINV_def, MIN_def, UPDATE_def, WADD_def, WORD_def] qed\n\n",
+            "theorem cpu_v{i}: after (go (decode {word}) (\\q. T) (\\q. T)\n  {regs} F F {base} {heap} F F)\n  (\\m z c p g nf vf. p = {} /\\ {})\nproof simp [decode_def, reg_def, sext_def, setv_def, lanes_def, splice_def, slice_def, MINV_def, MIN_def, UPDATE_def, WADD_def, WORD_def, dget_def, dput_def, fadd_def, fmul_def, fnan_def, fsnan_def, fquiet_def, fnans_def, fexp_def, ffrac_def, fsign_def, fmag_def, fman_def, fpos_def, fpk_def, fpex_def, fpq_def, frne_def, fhi_def, flo_def, fbig_def, fsmall_def, fbits_num, fbits_zero, pow2_num, vw4_def, vb4_def, hget_def, BXOR_def, bitw_num, xor_bit_def] qed\n\n",
             s.pc,
             goals.join(" /\\ "),
         ))

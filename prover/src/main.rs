@@ -2,6 +2,29 @@ use pel_hol::term::{Kind, Term};
 use pel_prover::library;
 use pel_prover::script::Script;
 
+struct Counted;
+
+unsafe impl std::alloc::GlobalAlloc for Counted {
+    unsafe fn alloc(&self, l: std::alloc::Layout) -> *mut u8 {
+        pel_prover::memo::took(l.size());
+        unsafe { std::alloc::System.alloc(l) }
+    }
+
+    unsafe fn dealloc(&self, p: *mut u8, l: std::alloc::Layout) {
+        pel_prover::memo::gave(l.size());
+        unsafe { std::alloc::System.dealloc(p, l) }
+    }
+
+    unsafe fn realloc(&self, p: *mut u8, l: std::alloc::Layout, n: usize) -> *mut u8 {
+        pel_prover::memo::took(n);
+        pel_prover::memo::gave(l.size());
+        unsafe { std::alloc::System.realloc(p, l, n) }
+    }
+}
+
+#[global_allocator]
+static COUNTED: Counted = Counted;
+
 fn byte_list(t: &Term) -> Result<Vec<u8>, String> {
     let mut out = vec![];
     let mut t = t.clone();
@@ -46,12 +69,14 @@ fn run(args: Vec<String>) -> Result<(), String> {
     if ways {
         pel_prover::tactic::ways_open();
     }
+    pel_prover::cert::set(&libraries);
     let mut s = Script::new()?;
     let loading = std::time::Instant::now();
     for (path, text) in &libraries {
         library::load(&mut s, text).map_err(|e| format!("{path}: {e}"))?;
     }
     pel_prover::stats::add("load libraries", loading.elapsed());
+    pel_prover::stats::loaded(loading.elapsed());
     let saved = after("--save").first().map(|p| p.to_string());
     let (began, mut wrote, made) = (std::time::Instant::now(), 0, pel_hol::thm::made());
     let mut args = args.iter();
@@ -59,6 +84,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
         if path == "--export" {
             let out = args.next().ok_or("--export needs a file and theorem names")?;
             let mut results = vec![];
+            pel_prover::memo::empty();
             if let Some(path) = &saved {
                 let text = library::save(&s, &kinds, &libraries);
                 std::fs::write(path, text).map_err(|e| format!("{path}: {e}"))?;
@@ -110,7 +136,12 @@ fn run(args: Vec<String>) -> Result<(), String> {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let worker = std::thread::Builder::new().stack_size(4 << 30).spawn(move || {
-        let code = match run(args) {
+        let begun = std::time::SystemTime::now();
+        let what = args.windows(2).find(|w| w[0] == "--save").map(|w| w[1].clone()).or_else(|| args.iter().find(|a| a.ends_with(".thy")).cloned()).unwrap_or_default();
+        let got = run(args);
+        pel_prover::cert::flush();
+        pel_prover::stats::profile(&what, begun, got.is_ok());
+        let code = match got {
             Ok(()) => 0,
             Err(e) => {
                 eprintln!("{e}");

@@ -178,6 +178,9 @@ impl Context {
     pub(super) fn sx_simp(&self, g: &Goal, defs: &[String], t: &Term) -> Res<Thm> {
         let upd = if self.thms.contains_key("upd_read") { "upd_read" } else { "UPDATE_def" };
         let mut names: Vec<String> = [upd, "pnth_def", "pset_def", "sq_at_put_if", "sq_len_put"].iter().map(|s| s.to_string()).collect();
+        if self.thms.contains_key("fclob_low") {
+            names.push("fclob_low".into());
+        }
         names.extend(defs.iter().cloned());
         if self.thms.contains_key("cs_low") {
             names.extend((1..64).map(|k| format!("pw_{k}")));
@@ -257,7 +260,26 @@ impl Context {
                 false => k(g),
             };
         }
-        let lemma = super::sepdrive::on(&format!("cs_{}", name.to_lowercase()));
+        let inst = |m: &Match, t: &Term| -> Res<Term> { Ok(m.instantiate(&Thm::assume(t)?)?.concl().clone()) };
+        let mut lemma = super::sepdrive::on(&format!("cs_{}", name.to_lowercase()));
+        if name.as_ref() == "Fmd" {
+            let th = self.thms.get("cs_fad").cloned().ok_or("symex: no rule cs_fad")?;
+            let (vars, body) = spec_all(&th)?;
+            let (prems, concl) = premises(body.concl());
+            let mut m = Match::default();
+            if prems.len() < 3 || !match_term(&concl, &g.concl, &vars, &mut vec![], &mut m) || !match_term(&prems[0], &Term::eq(&at, &ins)?, &vars, &mut vec![], &mut m) {
+                return Err(format!("symex: a floating point move that does not start an operation at {}", show(&pc)));
+            }
+            let third = inst(&m, &prems[2])?;
+            let (_, la) = strip_app(third.dest_eq().ok_or("symex: premise")?.0);
+            let v = self.sx_value(g, defs, &pc, la.last().ok_or("symex: premise")?)?;
+            let want = Term::app(&f, &v)?;
+            let op = g.asms.iter().find_map(|(_, t)| t.dest_eq().filter(|(l, _)| **l == want).map(|(_, r)| r.clone())).ok_or_else(|| format!("symex: no instruction at {}", show(&v)))?;
+            lemma = match strip_app(&op).0.kind() {
+                Kind::Const(n) if n.as_ref() == "Fml" => "cs_fml".into(),
+                _ => "cs_fad".into(),
+            };
+        }
         let th = self.thms.get(&lemma).cloned().ok_or_else(|| format!("symex: no rule {lemma} for {}", show(&ins)))?;
         let (vars, body) = spec_all(&th)?;
         let (prems, concl) = premises(body.concl());
@@ -268,7 +290,6 @@ impl Context {
         if !match_term(&prems[0], &Term::eq(&at, &ins)?, &vars, &mut vec![], &mut m) {
             return Err(format!("symex: {lemma} does not match {}", show(&ins)));
         }
-        let inst = |m: &Match, t: &Term| -> Res<Term> { Ok(m.instantiate(&Thm::assume(t)?)?.concl().clone()) };
         let kind = name.as_ref();
         if ["Ldrb", "Strb", "Ldrq", "Strq", "Ldrx", "Strx"].contains(&kind) {
             let r = vars.iter().find(|v| base_name(v) == "r").and_then(|v| m.get(v)).cloned().ok_or("symex: no registers")?;
@@ -339,9 +360,28 @@ impl Context {
                 m.terms.push((x.clone(), v));
             }
         }
+        let mut ready: Vec<Thm> = vec![];
         for p in prems.iter().skip(1) {
             let Some((l, x)) = p.dest_eq() else { continue };
-            if !vars.contains(x) || m.get(x).is_some() || l.has_free(x) {
+            if !vars.contains(x) {
+                let (lh, la) = strip_app(l);
+                if la.len() == 1 && m.get(&lh) == Some(&f) {
+                    let whole = inst(&m, p)?;
+                    let (_, wa) = strip_app(whole.dest_eq().ok_or("symex: premise")?.0);
+                    let from = wa.last().ok_or("symex: premise")?.clone();
+                    let v = self.sx_value(g, defs, &pc, &from)?;
+                    let want = Term::app(&f, &v)?;
+                    let found = g.asms.iter().find_map(|(_, t)| t.dest_eq().filter(|(l, _)| **l == want).map(|(_, r)| r.clone()));
+                    let Some(i) = found.filter(|i| match_term(x, i, &vars, &mut vec![], &mut m)) else {
+                        return Err(format!("symex: {lemma} does not match the code after {}", show(&pc)));
+                    };
+                    let step = self.sx_prem(g, defs, &pc, &Term::eq(&from, &v)?, k)?;
+                    let here = Thm::assume(&Term::eq(&want, &i)?)?;
+                    ready.push(Thm::trans(&ap_term(&f, &step)?, &here)?);
+                }
+                continue;
+            }
+            if m.get(x).is_some() || l.has_free(x) {
                 continue;
             }
             let pi = inst(&m, p)?;
@@ -351,7 +391,10 @@ impl Context {
         }
         let mut th = beta_rule(&m.instantiate(&body)?)?;
         while let Some((a, _)) = dest_binary("==>", th.concl()) {
-            let got = self.sx_prem(g, defs, &pc, &a, k)?;
+            let got = match ready.iter().find(|r| *r.concl() == a) {
+                Some(r) => r.clone(),
+                None => self.sx_prem(g, defs, &pc, &a, k)?,
+            };
             th = mp(&th, &got)?;
         }
         Ok(th)
@@ -426,7 +469,7 @@ impl Context {
         if !is_const(&h, "lk") || a.len() != 4 {
             return Ok(None);
         }
-        let names: Vec<String> = ["lk_def", "la_def", "ala_def", "vla_def", "Low_def", "Lsri_def", "Lsli_def", "Addw_def"].iter().filter(|n| self.thms.contains_key(**n)).map(|s| s.to_string()).collect();
+        let names: Vec<String> = ["lk_def", "la_def", "ala_def", "vla_def", "Low_def", "Lsri_def", "Lsli_def", "Addw_def", "Fmd_def", "Fmx_def", "Fad_def", "Fml_def"].iter().filter(|n| self.thms.contains_key(**n)).map(|s| s.to_string()).collect();
         let rv = Term::var("obs%r", a[1].ty().clone())?;
         let pv = Term::var("obs%p", a[2].ty().clone())?;
         let ov = Term::var("obs%o", a[3].ty().clone())?;

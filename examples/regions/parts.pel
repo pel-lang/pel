@@ -1,0 +1,9 @@
+pub fn parts(input: &[u8], heap: &mut [u64]) -> (w: u64)
+    requires heap.len() >= 8192, heap.len() < 4294967296
+    ensures
+        input.len() == 0 ==> w == 0,
+        input.len() != 0 ==> w == packed(input, upto(input.len(), 200), occ(input, upto(input.len(), 200), input[0]))
+    free heap
+{
+    return drive(input, &mut heap[0..1024], &mut heap[2048..heap.len()], &mut heap[1024..2048]);
+}

@@ -1,0 +1,16 @@
+pub fn f_var(h: &mut [u64], fl: u64, n: u64) -> (r: u64)
+    requires hp(h), good(h, fl)
+    ensures hp(h), h.len() == old(h).len(), forall q: nat: good(old(h), q) ==> good(h, q) && value(h, q) == value(old(h), q),
+        good(h, r)
+    free h
+{
+    let p = atom(h, n);
+    if p == 0 {
+        return fl;
+    }
+    let r = cons(h, p, fl);
+    if r == 0 {
+        return fl;
+    }
+    return r;
+}

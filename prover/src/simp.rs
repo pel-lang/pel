@@ -41,6 +41,26 @@ impl Match {
     }
 }
 
+thread_local! {
+    static MONO: Cell<bool> = const { Cell::new(false) };
+}
+
+fn term_tyvars(t: &Term) -> bool {
+    match t.kind() {
+        Kind::Const(_) => tyvars(t.ty()),
+        Kind::App(f, x) => term_tyvars(f) || term_tyvars(x),
+        Kind::Abs(_, b) => term_tyvars(b),
+        _ => false,
+    }
+}
+
+fn tyvars(t: &Type) -> bool {
+    match t {
+        Type::Var(_) => true,
+        Type::App(_, args) => args.iter().any(tyvars),
+    }
+}
+
 pub fn match_term(
     pat: &Term,
     t: &Term,
@@ -83,7 +103,10 @@ pub fn match_term(
         }
     }
     match (pat.kind(), t.kind()) {
-        (Kind::Const(a), Kind::Const(b)) => a == b && pat.ty().matches(t.ty(), &mut m.types),
+        (Kind::Const(a), Kind::Const(b)) => match MONO.with(|c| c.get()) || !tyvars(pat.ty()) {
+            true => pat == t,
+            false => a == b && pat.ty().matches(t.ty(), &mut m.types),
+        },
         (Kind::App(f, x), Kind::App(g, y)) => {
             match_term(f, g, vars, locals, m) && match_term(x, y, vars, locals, m)
         }
@@ -122,6 +145,92 @@ pub struct Rule {
     open: Thm,
     wants: Vec<Thm>,
     ordered: bool,
+    mono: bool,
+    ground: bool,
+    args: Vec<Arg>,
+    still: bool,
+}
+
+enum Arg {
+    Any,
+    Same(Term),
+    Head(Name, usize),
+}
+
+impl Arg {
+    fn of(t: &Term, vars: &[Term]) -> Arg {
+        if plain(t, vars) {
+            return Arg::Same(t.clone());
+        }
+        match shape(t) {
+            (h, arity) => match h.kind() {
+                Kind::Const(n) => Arg::Head(n.clone(), arity),
+                _ => Arg::Any,
+            },
+        }
+    }
+
+    fn fits(&self, t: &Term) -> bool {
+        match self {
+            Arg::Any => true,
+            Arg::Same(p) => p == t,
+            Arg::Head(n, k) => match shape(t) {
+                (h, arity) => arity == *k && matches!(h.kind(), Kind::Const(m) if m == n),
+            },
+        }
+    }
+}
+
+fn settled(t: &Term, vars: &[Term]) -> bool {
+    match t.kind() {
+        Kind::App(f, x) => {
+            let applied = match shape(f).0 {
+                h if matches!(h.kind(), Kind::Abs(..)) => false,
+                h => !vars.contains(h),
+            };
+            applied && settled(f, vars) && settled(x, vars)
+        }
+        Kind::Abs(_, b) => settled(b, vars),
+        _ => true,
+    }
+}
+
+fn plain(t: &Term, vars: &[Term]) -> bool {
+    match t.kind() {
+        Kind::Var(_) => !vars.contains(t),
+        Kind::Const(_) => !tyvars(t.ty()),
+        Kind::App(f, x) => plain(f, vars) && plain(x, vars),
+        _ => false,
+    }
+}
+
+impl Rule {
+    fn made(&self, m: &Match, th: &Thm) -> Res<Thm> {
+        let th = m.instantiate(th)?;
+        match self.still {
+            true => Ok(th),
+            false => beta_rule(&th),
+        }
+    }
+
+    fn fits(&self, t: &Term) -> bool {
+        let mut t = t;
+        self.args.iter().all(|a| match t.kind() {
+            Kind::App(f, x) => {
+                t = f;
+                a.fits(x)
+            }
+            _ => true,
+        })
+    }
+}
+
+fn abs_tyvars(t: &Term) -> bool {
+    match t.kind() {
+        Kind::App(f, x) => abs_tyvars(f) || abs_tyvars(x),
+        Kind::Abs(_, b) => tyvars(t.ty()) || abs_tyvars(b),
+        _ => false,
+    }
 }
 
 fn rules_into(th: &Thm, vars: Vec<Term>, conds: Vec<Term>, out: &mut Vec<Rc<Rule>>) -> Res<()> {
@@ -186,7 +295,18 @@ fn push_rule(eq: &Thm, vars: &[Term], conds: &[Term], ordered: bool, out: &mut V
         },
     };
     let wants = conds.iter().map(Thm::assume).collect::<Res<Vec<Thm>>>()?;
-    out.push(Rc::new(Rule { vars: vars.to_vec(), conds: conds.len(), lhs, head, thm, open: eq.clone(), wants, ordered }));
+    let mono = !term_tyvars(&lhs);
+    let ground = vars.is_empty() && mono && !abs_tyvars(&lhs);
+    let still = settled(thm.concl(), vars);
+    let mut args = vec![];
+    if head.is_some() {
+        let mut at = &lhs;
+        while let Kind::App(f, x) = at.kind() {
+            args.push(Arg::of(x, vars));
+            at = f;
+        }
+    }
+    out.push(Rc::new(Rule { vars: vars.to_vec(), conds: conds.len(), lhs, head, thm, open: eq.clone(), wants, ordered, mono, ground, args, still }));
     Ok(())
 }
 
@@ -223,29 +343,47 @@ fn smaller(a: &Term, b: &Term) -> bool {
 
 thread_local! {
     static PENDING: Cell<u32> = const { Cell::new(0) };
-    static CHAIN: std::cell::RefCell<std::collections::HashSet<Term>> = Default::default();
+    static CHAIN: std::cell::RefCell<std::collections::HashSet<Term, pel_hol::term::FxBuild>> = Default::default();
 }
 
 const SEAL_AFTER: u32 = 1000;
 
 struct RuleSet {
     all: Vec<Rc<Rule>>,
-    by: std::collections::HashMap<(Name, usize), Vec<usize>>,
+    by: std::collections::HashMap<(Name, usize), Vec<usize>, pel_hol::term::FxBuild>,
     free: Vec<usize>,
+    ground: std::collections::HashMap<Term, Vec<usize>, pel_hol::term::FxBuild>,
 }
 
 impl RuleSet {
     fn new(all: Vec<Rc<Rule>>) -> RuleSet {
-        let mut by: std::collections::HashMap<(Name, usize), Vec<usize>> = Default::default();
+        let mut by: std::collections::HashMap<(Name, usize), Vec<usize>, pel_hol::term::FxBuild> = Default::default();
         let mut free = vec![];
+        let mut ground: std::collections::HashMap<Term, Vec<usize>, pel_hol::term::FxBuild> = Default::default();
         for (i, rule) in all.iter().enumerate() {
+            if rule.ground {
+                ground.entry(rule.lhs.clone()).or_default().push(i);
+                continue;
+            }
             match &rule.head {
                 Some(key) => by.entry(key.clone()).or_default().push(i),
                 None => free.push(i),
             }
         }
-        RuleSet { all, by, free }
+        RuleSet { all, by, free, ground }
     }
+}
+
+type Known<K> = std::cell::RefCell<std::collections::HashMap<K, Vec<Rc<Rule>>, pel_hol::term::FxBuild>>;
+
+thread_local! {
+    static MADE: Known<Term> = Default::default();
+    static HELD: Known<(Term, Vec<Term>)> = Default::default();
+}
+
+pub fn forget() {
+    MADE.with(|m| *m.borrow_mut() = Default::default());
+    HELD.with(|m| *m.borrow_mut() = Default::default());
 }
 
 pub struct Simp {
@@ -254,7 +392,7 @@ pub struct Simp {
     cong: Option<Rc<Thm>>,
     depth: u32,
     fuel: Rc<Cell<u32>>,
-    memo: std::cell::RefCell<std::collections::HashMap<Term, Option<Thm>>>,
+    memo: std::cell::RefCell<std::collections::HashMap<Term, Option<Thm>, pel_hol::term::FxBuild>>,
 }
 
 impl Simp {
@@ -263,13 +401,24 @@ impl Simp {
     }
 
     pub fn rules(thms: &[Thm]) -> Res<Vec<Rc<Rule>>> {
-        thread_local! {
-            static MADE: std::cell::RefCell<std::collections::HashMap<Term, Vec<Rc<Rule>>>> = Default::default();
-        }
         let mut all = vec![];
         for t in thms {
             if !t.hyps().is_empty() {
-                rules_into(&beta_rule(t)?, vec![], vec![], &mut all)?;
+                let key = (t.concl().clone(), t.hyps().to_vec());
+                if let Some(known) = HELD.with(|m| m.borrow().get(&key).cloned()) {
+                    all.extend(known);
+                    continue;
+                }
+                let mut own = vec![];
+                rules_into(&beta_rule(t)?, vec![], vec![], &mut own)?;
+                HELD.with(|m| {
+                    let mut m = m.borrow_mut();
+                    if m.len() > 20_000 {
+                        m.clear();
+                    }
+                    m.insert(key, own.clone());
+                });
+                all.extend(own);
                 continue;
             }
             if let Some(known) = MADE.with(|m| m.borrow().get(t.concl()).cloned()) {
@@ -479,14 +628,14 @@ impl Simp {
             Some(n) => self.base.by.get(&(n.clone(), arity)).map_or(&[], |v| v.as_slice()),
             None => &[],
         };
-        let (mut i, mut j) = (0, 0);
-        while i < keyed.len() || j < self.base.free.len() {
-            let k = match (keyed.get(i), self.base.free.get(j)) {
-                (Some(&a), Some(&b)) if a < b => { i += 1; a }
-                (Some(&a), None) => { i += 1; a }
-                (_, Some(&b)) => { j += 1; b }
-                (None, None) => break,
-            };
+        let exact: &[usize] = match self.base.ground.is_empty() {
+            true => &[],
+            false => self.base.ground.get(t).map_or(&[], |v| v.as_slice()),
+        };
+        let mut lists = [keyed, &self.base.free, exact];
+        while let Some(l) = lists.iter_mut().filter(|l| !l.is_empty()).min_by_key(|l| l[0]) {
+            let k = l[0];
+            *l = &l[1..];
             if let Some(th) = self.rewrite(&self.base.all[k], t)? {
                 return Ok(Some(th));
             }
@@ -503,8 +652,14 @@ impl Simp {
     }
 
     fn rewrite(&self, rule: &Rule, t: &Term) -> Res<Option<Thm>> {
+        if rule.ground && rule.lhs != *t || !rule.fits(t) {
+            return Ok(None);
+        }
         let mut m = Match::default();
-        if !match_term(&rule.lhs, t, &rule.vars, &mut vec![], &mut m) {
+        let was = MONO.with(|c| c.replace(rule.mono));
+        let hit = match_term(&rule.lhs, t, &rule.vars, &mut vec![], &mut m);
+        MONO.with(|c| c.set(was));
+        if !hit {
             return Ok(None);
         }
         let poly = m.types.iter().any(|(n, t)| *t != Type::Var(n.clone()));
@@ -515,7 +670,7 @@ impl Simp {
             if self.depth == 0 {
                 return Ok(None);
             }
-            let mut th = beta_rule(&m.instantiate(&rule.open)?)?;
+            let mut th = rule.made(&m, &rule.open)?;
             match th.concl().dest_eq() {
                 Some((l, r)) if l == t && l != r && (!rule.ordered || smaller(r, l)) => {}
                 _ => return Ok(None),
@@ -531,7 +686,7 @@ impl Simp {
             }
             return Ok(Some(th));
         }
-        let mut th = beta_rule(&m.instantiate(&rule.thm)?)?;
+        let mut th = rule.made(&m, &rule.thm)?;
         let mut eq = th.concl().clone();
         for _ in 0..rule.conds {
             eq = dest_binary("==>", &eq).ok_or("bad conditional rule")?.1;

@@ -1,0 +1,18 @@
+pub fn join(h: &mut [u64], ab: u64, x: u64, z: u64) -> (v: u64)
+    requires hp(h), good(h, ab), good(h, x), good(h, z)
+    ensures hp(h), h.len() == old(h).len(), forall q: nat: good(old(h), q) ==> good(h, q) && value(h, q) == value(old(h), q),
+        v != 0 ==> good(h, v) && value(h, v) == V::Pair(value(old(h), ab), V::Pair(value(old(h), x), value(old(h), z)))
+    free h
+{
+    let ac = cons(h, x, z);
+    if ac == 0 {
+        return 0;
+    }
+    pair_is(value(h, ac), value(old(h), x), value(old(h), z));
+    let v = cons(h, ab, ac);
+    if v == 0 {
+        return 0;
+    }
+    pair_is(value(h, v), value(old(h), ab), V::Pair(value(old(h), x), value(old(h), z)));
+    return v;
+}

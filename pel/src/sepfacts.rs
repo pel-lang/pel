@@ -383,7 +383,7 @@ pub(super) fn path_facts(code: &[(String, Vec<u64>)], head: usize, heads: &[usiz
                         }
                         _ => Sv::U,
                     };
-                    if d < regs.len() && !matches!(op, "Strb" | "Strq" | "Strx" | "Subsp" | "Addsp") {
+                    if d < regs.len() && !matches!(op, "Strb" | "Strq" | "Strx" | "Subsp" | "Addsp" | "Fmd" | "Fad" | "Fml") {
                         regs[d] = v;
                     }
                     pc += 4;

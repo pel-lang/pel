@@ -364,7 +364,116 @@ fn uniques(j: &Job) -> Res<Vec<Unique>> {
     Ok(out)
 }
 
-fn prove(exe: &Path, out: &Path, name: &str, deps: &[PathBuf], mut claims: Vec<Claim>) -> (Vec<String>, HashMap<String, String>) {
+fn memo_key(text: &str, deps: &[PathBuf]) -> Option<String> {
+    let mut seed = text.as_bytes().to_vec();
+    for d in deps {
+        seed.extend(crate::pool::digest(d).ok()?);
+    }
+    seed.extend(b"pel-freedom-1");
+    Some(hash_bytes(&seed))
+}
+
+fn hash_bytes(b: &[u8]) -> String {
+    crate::exe::sha256(b).iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn stamp(out: &Path, stem: &str) -> Option<String> {
+    let lib = std::fs::read(out.join(format!("{stem}.lib"))).ok()?;
+    let proof = std::fs::read(out.join(format!("{stem}.holproof"))).ok()?;
+    Some(format!("{} {}", hash_bytes(&lib), hash_bytes(&proof)))
+}
+
+fn holds(out: &Path, stem: &str, names: &[String]) -> bool {
+    let lib = std::fs::read_to_string(out.join(format!("{stem}.lib"))).unwrap_or_default();
+    names.iter().all(|n| lib.lines().any(|l| l.strip_prefix("fact ").and_then(|r| r.split(' ').next()) == Some(n.as_str())))
+}
+
+fn recall(out: &Path, stem: &str, key: &Option<String>) -> Option<Vec<String>> {
+    let key = key.as_ref().filter(|_| std::env::var("PEL_FRESH").map_or(true, |v| v != "1"))?;
+    let text = std::fs::read_to_string(out.join(format!("{stem}.memo"))).ok()?;
+    let mut lines = text.lines();
+    if lines.next()? != key {
+        return None;
+    }
+    let rest: Vec<String> = lines.map(String::from).collect();
+    match rest.iter().find_map(|l| l.strip_prefix("lib\t")) {
+        Some(h) if stamp(out, stem).as_deref() != Some(h) => None,
+        _ => Some(rest),
+    }
+}
+
+fn settled(why: &str) -> bool {
+    std::env::var("PEL_GIVEN_SECS").is_err() && !why.contains(".lib: ") && !why.contains("No such file") && !why.contains("cannot run")
+}
+
+fn remember(out: &Path, stem: &str, key: &Option<String>, rest: &[String]) {
+    let path = out.join(format!("{stem}.memo"));
+    let key = match rest.iter().all(|l| settled(l)) {
+        true => key,
+        false => &None,
+    };
+    match key {
+        Some(k) => {
+            let _ = std::fs::write(path, format!("{k}\n{}", rest.iter().map(|l| format!("{l}\n")).collect::<String>()));
+        }
+        None => {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn prove(exe: &Path, out: &Path, name: &str, deps: &[PathBuf], claims: Vec<Claim>) -> (Vec<String>, HashMap<String, String>) {
+    let stem = format!("{name}_facts");
+    let trimmed = crate::trimuse::trim(deps, &claims.iter().map(|c| format!("{}\n{}", c.stmt, c.proof)).collect::<Vec<_>>().join("\n"));
+    let key = memo_key(&claims.iter().map(|c| format!("theorem {}: {}\nproof\n{}\nqed\n", c.name, c.stmt, c.proof)).collect::<String>(), &trimmed);
+    if let Some(rest) = recall(out, &stem, &key) {
+        let proved: Vec<String> = rest.iter().filter_map(|l| l.strip_prefix("ok\t").map(String::from)).collect();
+        let failed = rest.iter().filter_map(|l| l.strip_prefix("no\t").and_then(|r| r.split_once('\t')).map(|(a, b)| (a.to_string(), b.to_string()))).collect();
+        if holds(out, &stem, &proved) {
+            return (proved, failed);
+        }
+    }
+    let (proved, failed) = prove_now(exe, out, name, deps, claims);
+    let mut rest: Vec<String> = proved.iter().map(|p| format!("ok\t{p}")).collect();
+    let mut no: Vec<String> = failed.iter().map(|(a, b)| format!("no\t{a}\t{}", b.replace(['\t', '\n'], " "))).collect();
+    no.sort();
+    rest.extend(no);
+    match (proved.is_empty(), stamp(out, &stem)) {
+        (true, _) => remember(out, &stem, &key, &rest),
+        (false, Some(h)) => {
+            rest.push(format!("lib\t{h}"));
+            remember(out, &stem, &key, &rest)
+        }
+        (false, None) => remember(out, &stem, &None, &rest),
+    }
+    (proved, failed)
+}
+
+fn said(c: &Claim) -> String {
+    format!("theorem {}: {}\nproof\n{}\nqed\n\n", c.name, c.stmt, c.proof)
+}
+
+fn reason(err: &str, starts: &[usize], claims: &[Claim]) -> (usize, String) {
+    let line: usize = err.split(": line ").nth(1).and_then(|r| r.split(':').next()).and_then(|n| n.trim().parse().ok()).unwrap_or(1);
+    let at = starts.iter().rposition(|s| *s <= line).unwrap_or(0);
+    let why = err.lines().next().unwrap_or("failed").to_string();
+    let why = match why.find(&format!("{}: ", claims[at].name)) {
+        Some(i) => why[i + claims[at].name.len() + 2..].to_string(),
+        None => why,
+    };
+    let why = match why.strip_prefix("line ").and_then(|r| r.split_once(": ")) {
+        Some((n, r)) if n.chars().all(|c| c.is_ascii_digit()) => r.to_string(),
+        _ => why,
+    };
+    let why = why.replace("close: close: ", "close: ");
+    let why = match why.trim_end().ends_with("false when") {
+        true => format!("{}: close found no values; the goal is outside what it decides", why.trim_end().trim_end_matches("false when").trim_end().trim_end_matches(':')),
+        false => why,
+    };
+    (at, why)
+}
+
+fn prove_now(exe: &Path, out: &Path, name: &str, deps: &[PathBuf], mut claims: Vec<Claim>) -> (Vec<String>, HashMap<String, String>) {
     let mut failed: HashMap<String, String> = HashMap::new();
     let thy = out.join(format!("{name}_facts.thy"));
     let lib = out.join(format!("{name}_facts.lib"));
@@ -387,7 +496,7 @@ fn prove(exe: &Path, out: &Path, name: &str, deps: &[PathBuf], mut claims: Vec<C
         let mut starts = vec![];
         for c in &claims[..take] {
             starts.push(text.matches('\n').count() + 1);
-            text += &format!("theorem {}: {}\nproof\n{}\nqed\n\n", c.name, c.stmt, c.proof);
+            text += &said(c);
         }
         if std::fs::write(&thy, &text).is_err() {
             return (vec![], failed);
@@ -397,13 +506,24 @@ fn prove(exe: &Path, out: &Path, name: &str, deps: &[PathBuf], mut claims: Vec<C
             cmd.arg("--use").arg(d);
         }
         cmd.arg("--save").arg(&lib).arg(&thy).arg("--export").arg(&proof);
-        cmd.env("PEL_GIVEN_CHECK", "1");
+        cmd.env("PEL_GIVEN_CHECK", "1").env("PEL_SKIP_FAILED", "1");
         cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
         let Ok(got) = cmd.output() else { return (vec![], failed) };
         let err = String::from_utf8_lossy(&got.stderr).to_string();
         let done = Some(got.status);
         match done {
-            Some(s) if s.success() && take == claims.len() => return (claims.iter().map(|c| c.name.clone()).collect(), failed),
+            Some(s) if s.success() && take == claims.len() => {
+                let skipped: Vec<(usize, String)> = err.lines().filter_map(|l| l.strip_prefix("[skipped] ")).map(|l| reason(&format!("{}: {l}", thy.display()), &starts, &claims)).collect();
+                for (i, (at, why)) in skipped.into_iter().enumerate() {
+                    let c = claims.remove(at - i);
+                    failed.insert(c.name, why.chars().take(300).collect());
+                }
+                if claims.is_empty() {
+                    continue;
+                }
+                let _ = std::fs::write(&thy, claims.iter().map(said).collect::<String>());
+                return (claims.iter().map(|c| c.name.clone()).collect(), failed);
+            }
             Some(s) if s.success() => {
                 alone = true;
                 let c = claims.remove(0);
@@ -413,28 +533,30 @@ fn prove(exe: &Path, out: &Path, name: &str, deps: &[PathBuf], mut claims: Vec<C
             None => return (vec![], failed),
             Some(_) => {}
         }
-        let line: usize = err.split(": line ").nth(1).and_then(|r| r.split(':').next()).and_then(|n| n.trim().parse().ok()).unwrap_or(1);
-        let at = starts.iter().rposition(|s| *s <= line).unwrap_or(0);
-        let why = err.lines().next().unwrap_or("failed").to_string();
-        let why = match why.find(&format!("{}: ", claims[at].name)) {
-            Some(i) => why[i + claims[at].name.len() + 2..].to_string(),
-            None => why,
-        };
-        let why = match why.strip_prefix("line ").and_then(|r| r.split_once(": ")) {
-            Some((n, r)) if n.chars().all(|c| c.is_ascii_digit()) => r.to_string(),
-            _ => why,
-        };
-        let why = why.replace("close: close: ", "close: ");
-        let why = match why.trim_end().ends_with("false when") {
-            true => format!("{}: close found no values; the goal is outside what it decides", why.trim_end().trim_end_matches("false when").trim_end().trim_end_matches(':')),
-            false => why,
-        };
+        let (at, why) = reason(&err, &starts, &claims);
         let c = claims.remove(at);
         failed.insert(c.name, why.chars().take(300).collect());
     }
 }
 
 fn once(exe: &Path, out: &Path, stem: &str, deps: &[PathBuf], text: &str) -> Result<(), String> {
+    let key = memo_key(text, deps);
+    if let Some(rest) = recall(out, stem, &key) {
+        return match rest.iter().find_map(|l| l.strip_prefix("err\t")) {
+            Some(e) => Err(e.to_string()),
+            None => Ok(()),
+        };
+    }
+    let got = once_now(exe, out, stem, deps, text);
+    match (&got, stamp(out, stem)) {
+        (Ok(()), Some(h)) => remember(out, stem, &key, &[format!("lib\t{h}")]),
+        (Ok(()), None) => remember(out, stem, &None, &[]),
+        (Err(e), _) => remember(out, stem, &key, &[format!("err\t{}", e.replace(['\t', '\n'], " "))]),
+    }
+    got
+}
+
+fn once_now(exe: &Path, out: &Path, stem: &str, deps: &[PathBuf], text: &str) -> Result<(), String> {
     let thy = out.join(format!("{stem}.thy"));
     std::fs::write(&thy, text).map_err(|e| e.to_string())?;
     let mut cmd = Command::new(exe);
@@ -470,247 +592,281 @@ pub fn run(exe: &Path, out: &Path, jobs: &[Job]) -> Res<Vec<Report>> {
         let at = pending.iter().position(|j| j.calls.iter().all(|c| sorted.iter().any(|s| s.name == *c) || !jobs.iter().any(|x| x.name == *c) || *c == j.name)).unwrap_or(0);
         sorted.push(pending.remove(at));
     }
+    let mut level: HashMap<String, usize> = HashMap::new();
+    for j in &sorted {
+        let l = j.calls.iter().filter(|c| **c != j.name).filter_map(|c| level.get(c)).max().map_or(0, |l| l + 1);
+        level.insert(j.name.clone(), l);
+    }
+    let mut done: HashMap<String, Report> = HashMap::new();
+    for l in 0..=level.values().copied().max().unwrap_or(0) {
+        let wave: Vec<&Job> = sorted.iter().filter(|j| level[&j.name] == l).copied().collect();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let got: Vec<Res<(Report, Result<u64, String>)>> = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..wave.len().min(crate::pool::jobs())).map(|_| scope.spawn(|| {
+                let mut mine = vec![];
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(j) = wave.get(i) else { break };
+                    mine.push((i, one(exe, out, j, &totals)));
+                }
+                mine
+            })).collect();
+            let mut all: Vec<(usize, Res<(Report, Result<u64, String>)>)> = workers.into_iter().flat_map(|w| w.join().unwrap_or_default()).collect();
+            all.sort_by_key(|x| x.0);
+            all.into_iter().map(|x| x.1).collect()
+        });
+        for g in got {
+            let (r, t) = g?;
+            totals.insert(r.name.clone(), t);
+            done.insert(r.name.clone(), r);
+        }
+    }
     for j in sorted {
-        let start = std::time::Instant::now();
-        let n = &j.name;
-        let mut claims = vec![];
-        let st = stack(j, &totals);
-        if let Ok((_, _, c)) = &st {
-            claims.push(Claim { name: c.name.clone(), stmt: c.stmt.clone(), proof: c.proof.clone() });
+        reports.extend(done.remove(&j.name));
+    }
+    Ok(reports)
+}
+
+fn one(exe: &Path, out: &Path, j: &Job, totals: &HashMap<String, Result<u64, String>>) -> Res<(Report, Result<u64, String>)> {
+    let start = std::time::Instant::now();
+    let mut total_out: Result<u64, String> = Err(String::new());
+    let n = &j.name;
+    let mut claims = vec![];
+    let st = stack(j, &totals);
+    if let Ok((_, _, c)) = &st {
+        claims.push(Claim { name: c.name.clone(), stmt: c.stmt.clone(), proof: c.proof.clone() });
+    }
+    let within = statement(&j.body, &format!("pel_{n}_within"));
+    let mut count_why = None;
+    let mut counted = None;
+    if j.kind == "compiled fn" && within.is_none() {
+        match crate::counted::theory(n, &j.body, &j.code).and_then(|c| once(exe, out, &format!("{n}_steps"), &j.deps, &c.text).map(|_| c)) {
+            Ok(c) => counted = statement(&c.text, &format!("pel_{n}_steps")).map(|st| (c, st)),
+            Err(e) => count_why = Some(e),
         }
-        let within = statement(&j.body, &format!("pel_{n}_within"));
-        let mut count_why = None;
-        let mut counted = None;
-        if j.kind == "compiled fn" && within.is_none() {
-            match crate::counted::theory(n, &j.body, &j.code).and_then(|c| once(exe, out, &format!("{n}_steps"), &j.deps, &c.text).map(|_| c)) {
-                Ok(c) => counted = statement(&c.text, &format!("pel_{n}_steps")).map(|st| (c, st)),
-                Err(e) => count_why = Some(e),
-            }
-        }
-        if let Some(s) = &within {
-            claims.push(Claim { name: format!("pel_{n}_steps_at_most"), stmt: s.clone(), proof: format!("  intro; apply pel_{n}_within >> assumption") });
-        }
-        let us = match j.kind {
-            "trust fn" => vec![],
-            _ => uniques(j).map_err(|e| format!("{}: {e}", j.f.name))?,
-        };
-        for u in &us {
-            claims.push(Claim { name: u.claim.name.clone(), stmt: u.claim.stmt.clone(), proof: u.claim.proof.clone() });
-        }
-        let stmts: HashMap<String, String> = claims.iter().map(|c| (c.name.clone(), c.stmt.split_whitespace().collect::<Vec<_>>().join(" "))).collect();
-        let (proved, failed) = prove(exe, out, n, &j.deps, claims);
-        let ok = |t: &str| proved.iter().any(|p| p == t);
-        let mut pinned: Vec<(String, String)> = vec![];
-        let mut missing = vec![];
-        let mut fields = vec![format!("\"function\": {}", crate::project::quoted(n)), format!("\"kind\": {}", crate::project::quoted(j.kind))];
-        fields.push(format!("\"face\": {}", crate::project::quoted(&hash(&j.face))));
-        let rname = result_name(j);
-        let freed = |x: &str| j.f.free.iter().any(|(f, e)| f == x && e.is_none());
-        let mut result_fixed = None;
-        if j.kind != "trust fn" {
-            if let Some(u) = us.iter().find(|u| u.owner.is_none()) {
-                let fixed = ok(&u.claim.name);
-                result_fixed = Some(fixed);
-                let why = failed.get(&u.claim.name).cloned().unwrap_or_default();
-                fields.push(format!(
-                    "\"result\": {{\"name\": {}, \"fixed\": {fixed}, \"theorem\": {}, \"free\": {}, \"reason\": {}}}",
-                    crate::project::quoted(rname.as_deref().unwrap_or("")),
-                    if fixed { crate::project::quoted(&u.claim.name) } else { "null".into() },
-                    rname.as_deref().is_some_and(freed),
-                    crate::project::quoted(&why)
-                ));
-                pinned.push((
-                    format!("{n}.exact.result"),
-                    match fixed {
-                        true => format!("exact ({}: {})", u.claim.name, stmts[&u.claim.name]),
-                        false => "not shown".into(),
-                    },
-                ));
-                if !fixed && !rname.as_deref().is_some_and(freed) {
-                    let r = rname.clone().unwrap_or_default();
-                    let fix = match guard(&j.f, &r) {
-                        Some(c) => format!("{c} ==> {r} == <what {n} returns then>"),
-                        None => format!("{r} == <what {n} returns, in terms of the inputs>"),
-                    };
-                    missing.push(place(j, &format!("the result {r} is not fixed by the contract"), &why, &fix, &r));
-                }
-            }
-        }
-        let mut owners: Vec<String> = vec![];
-        for u in &us {
-            if let Some(x) = &u.owner {
-                if !owners.contains(x) {
-                    owners.push(x.clone());
-                }
-            }
-        }
-        let mut bytes = vec![];
-        let mut bytes_fixed = None;
-        for x in &owners {
-            let get = |lv: &str| us.iter().find(|u| u.owner.as_deref() == Some(x.as_str()) && u.level == lv);
-            let all = get("all").is_some_and(|u| ok(&u.claim.name));
-            let below = get("result").is_some_and(|u| ok(&u.claim.name));
-            let kept = get("free").is_some_and(|u| ok(&u.claim.name));
-            let mark = j.f.free.iter().find(|(f, _)| f == x).map(|(_, e)| e.as_ref().and_then(show).map(|s| format!("{x}[{s}..]")).unwrap_or_else(|| x.clone()));
-            let why = get("all").and_then(|u| failed.get(&u.claim.name)).cloned().unwrap_or_default();
-            let (level, thm) = match (all, kept, below) {
-                (true, _, _) => ("all", get("all").map(|u| u.claim.name.clone())),
-                (_, true, _) => ("below the free mark", get("free").map(|u| u.claim.name.clone())),
-                (_, _, true) => ("below the result", get("result").map(|u| u.claim.name.clone())),
-                _ => ("none shown", None),
-            };
-            bytes.push(format!(
-                "{{\"owner\": {}, \"fixed\": {}, \"theorem\": {}, \"free\": {}, \"reason\": {}}}",
-                crate::project::quoted(x),
-                crate::project::quoted(level),
-                thm.as_deref().map(crate::project::quoted).unwrap_or("null".into()),
-                mark.as_deref().map(crate::project::quoted).unwrap_or("null".into()),
+    }
+    if let Some(s) = &within {
+        claims.push(Claim { name: format!("pel_{n}_steps_at_most"), stmt: s.clone(), proof: format!("  intro; apply pel_{n}_within >> assumption") });
+    }
+    let us = match j.kind {
+        "trust fn" => vec![],
+        _ => uniques(j).map_err(|e| format!("{}: {e}", j.f.name))?,
+    };
+    for u in &us {
+        claims.push(Claim { name: u.claim.name.clone(), stmt: u.claim.stmt.clone(), proof: u.claim.proof.clone() });
+    }
+    let stmts: HashMap<String, String> = claims.iter().map(|c| (c.name.clone(), c.stmt.split_whitespace().collect::<Vec<_>>().join(" "))).collect();
+    let (proved, failed) = prove(exe, out, n, &j.deps, claims);
+    let ok = |t: &str| proved.iter().any(|p| p == t);
+    let mut pinned: Vec<(String, String)> = vec![];
+    let mut missing = vec![];
+    let mut fields = vec![format!("\"function\": {}", crate::project::quoted(n)), format!("\"kind\": {}", crate::project::quoted(j.kind))];
+    fields.push(format!("\"face\": {}", crate::project::quoted(&hash(&j.face))));
+    let rname = result_name(j);
+    let freed = |x: &str| j.f.free.iter().any(|(f, e)| f == x && e.is_none());
+    let mut result_fixed = None;
+    if j.kind != "trust fn" {
+        if let Some(u) = us.iter().find(|u| u.owner.is_none()) {
+            let fixed = ok(&u.claim.name);
+            result_fixed = Some(fixed);
+            let why = failed.get(&u.claim.name).cloned().unwrap_or_default();
+            fields.push(format!(
+                "\"result\": {{\"name\": {}, \"fixed\": {fixed}, \"theorem\": {}, \"free\": {}, \"reason\": {}}}",
+                crate::project::quoted(rname.as_deref().unwrap_or("")),
+                if fixed { crate::project::quoted(&u.claim.name) } else { "null".into() },
+                rname.as_deref().is_some_and(freed),
                 crate::project::quoted(&why)
             ));
             pinned.push((
-                format!("{n}.exact.{x}"),
-                match &thm {
-                    Some(t) => format!("{level} ({t}: {})", stmts[t]),
-                    None => "not shown".into(),
+                format!("{n}.exact.result"),
+                match fixed {
+                    true => format!("exact ({}: {})", u.claim.name, stmts[&u.claim.name]),
+                    false => "not shown".into(),
                 },
             ));
-            let fine = all || freed(x) || kept;
-            bytes_fixed = Some(bytes_fixed.unwrap_or(true) && all);
-            if !fine {
+            if !fixed && !rname.as_deref().is_some_and(freed) {
                 let r = rname.clone().unwrap_or_default();
-                let keep = |lo: &str| format!("forall j in {lo}..{x}.len(): {x}[j] == old({x})[j]");
-                let kept = us.iter().find(|u| u.owner.as_deref() == Some(x.as_str()) && u.level == "keep" && ok(&u.claim.name)).map(|u| u.shown.clone());
-                missing.push(match (below, guard(&j.f, x), written_to(&j.f, x).and_then(|e| text(e).map(|t| (t, show(e).is_some())))) {
-                    (false, None, _) if kept.is_some() => {
-                        let lo = kept.unwrap_or_default();
-                        place(j, &format!("{x}[0..{lo}] is not fixed: the ensures keep {x}[{lo}..] as it was, but the bytes before it are not shown fixed"), &why, &format!("forall j in 0..{lo}: {x}[j] == <what {n} writes there>"), x)
-                    }
-                    (true, _, _) => place(j, &format!("{x}[{r}..] is not fixed: the ensures say what {x}[0..{r}] holds, but not the bytes after it"), &why, &keep(&r), &format!("{x}[{r}..]")),
-                    (false, Some(c), _) => place(j, &format!("{x} is not fixed when {c}"), &why, &format!("{c} ==> {} (if {n} leaves {x} as it was then)", keep("0")), x),
-                    (false, None, Some((hi, ok))) => place(j, &format!("{x}[{hi}..] is not fixed: the ensures speak of {x}[0..{hi}] only"), &why, &keep(&hi), &if ok { format!("{x}[{hi}..]") } else { x.clone() }),
-                    (false, None, None) => place(j, &format!("{x} is not fixed by the contract: the ensures do not say what its bytes hold"), &why, &format!("{} (if {n} does not write {x}), or say what each byte holds", keep("0")), x),
-                });
+                let fix = match guard(&j.f, &r) {
+                    Some(c) => format!("{c} ==> {r} == <what {n} returns then>"),
+                    None => format!("{r} == <what {n} returns, in terms of the inputs>"),
+                };
+                missing.push(place(j, &format!("the result {r} is not fixed by the contract"), &why, &fix, &r));
             }
         }
-        fields.push(format!("\"bytes\": {}", json_list(&bytes)));
-        let (stack_text, stack_n) = match &st {
-            Ok((own, total, c)) if ok(&c.name) => {
-                fields.push(format!("\"stack\": {{\"own\": {own}, \"total\": {total}, \"theorem\": {}}}", crate::project::quoted(&c.name)));
-                totals.insert(n.clone(), Ok(*total));
-                (format!("stack <= {total} ({}: {})", c.name, stmts[&c.name]), Some(*total))
-            }
-            other => {
-                let why = match other {
-                    Ok((_, _, c)) => format!("the stack theorem did not pass: {}", failed.get(&c.name).cloned().unwrap_or_default()),
-                    Err(e) => e.clone(),
-                };
-                fields.push(format!("\"stack\": {{\"total\": null, \"reason\": {}}}", crate::project::quoted(&why)));
-                totals.insert(n.clone(), Err(why.clone()));
-                (format!("unbounded ({why})"), None)
-            }
-        };
-        pinned.push((format!("{n}.proved.stack"), stack_text));
-        let writes = match owners.is_empty() {
-            true => "nothing".to_string(),
-            false => owners.join(", "),
-        };
-        let foot = match stack_n {
-            Some(t) => format!("writes {writes}; stack <= {t}"),
-            None => format!("writes {writes}; stack unbounded"),
-        };
-        fields.push(format!(
-            "\"footprint\": {{\"allowed\": {}, \"code\": {}, \"stack\": {}, \"note\": \"the code's writes are proved inside the owners the contract allows; no theorem narrows them further, so the footprint inside an owner is pinned only through the bytes the contract fixes\"}}",
-            json_list(&owners.iter().map(|o| crate::project::quoted(o)).collect::<Vec<_>>()),
-            json_list(&owners.iter().map(|o| crate::project::quoted(o)).collect::<Vec<_>>()),
-            stack_n.map(|t| t.to_string()).unwrap_or("null".into())
-        ));
-        pinned.push((format!("{n}.proved.footprint"), foot));
-        let mut ranges = vec![];
-        for x in &owners {
-            let keep = us.iter().find(|u| u.owner.as_deref() == Some(x.as_str()) && u.level == "keep" && ok(&u.claim.name));
-            match keep {
-                Some(u) => {
-                    let r = format!("{x}[0..{}]", u.shown);
-                    ranges.push(format!("{{\"owner\": {}, \"writes\": {}, \"theorem\": {}}}", crate::project::quoted(x), crate::project::quoted(&r), crate::project::quoted(&u.claim.name)));
-                    pinned.push((format!("{n}.proved.writes_{x}"), format!("only {r} ({}: {})", u.claim.name, stmts[&u.claim.name])));
-                }
-                None => {
-                    ranges.push(format!("{{\"owner\": {}, \"writes\": null, \"reason\": \"no ensures keeps a tail of {x} unchanged\"}}", crate::project::quoted(x)));
-                    pinned.push((format!("{n}.proved.writes_{x}"), format!("all of {x} (no theorem narrows it)")));
-                }
-            }
-        }
-        fields.push(format!("\"ranges\": {}", json_list(&ranges)));
-        let steps_ok = (within.is_some() && ok(&format!("pel_{n}_steps_at_most"))) || counted.is_some();
-        let steps_text = match (&within, &counted, steps_ok) {
-            (_, Some((c, st)), _) => {
-                fields.push(format!(
-                    "\"steps\": {{\"bound\": {}, \"shown\": {}, \"loops\": {}, \"theorem\": \"pel_{n}_steps\"}}",
-                    crate::project::quoted(&c.bound),
-                    crate::project::quoted(&c.shown),
-                    c.loops
-                ));
-                format!("steps <= {} (pel_{n}_steps: {st})", c.bound)
-            }
-            (Some(s), None, true) => {
-                let b = s.split("meets_in (\\r. ").nth(1).map(|r| {
-                    let mut depth = 1i32;
-                    r.chars().take_while(|c| {
-                        match c {
-                            '(' => depth += 1,
-                            ')' => depth -= 1,
-                            _ => {}
-                        }
-                        depth > 0
-                    })
-                    .collect::<String>()
-                });
-                let b = b.unwrap_or_default();
-                fields.push(format!("\"steps\": {{\"bound\": {}, \"theorem\": \"pel_{n}_steps_at_most\"}}", crate::project::quoted(&b)));
-                format!("steps <= {b} (pel_{n}_steps_at_most: {})", stmts[&format!("pel_{n}_steps_at_most")])
-            }
-            _ => {
-                let why = match (j.kind, &within, j.calls.is_empty()) {
-                    ("trust fn", _, _) => "a trust fn: nothing about its code is proved".to_string(),
-                    (_, Some(_), _) => format!("the steps theorem did not pass: {}", failed.get(&format!("pel_{n}_steps_at_most")).cloned().unwrap_or_default()),
-                    ("given fn", None, true) => "given without a `within` clause: the producer proved no bound".to_string(),
-                    ("given fn", None, false) => "given and calls others: `within` is not yet for a function that calls".to_string(),
-                    _ => format!("compiled: {}", count_why.clone().unwrap_or_default()),
-                };
-                let sep = j.kind == "compiled fn" && j.calls.is_empty() && j.body.contains(&format!("theorem pel_{n}_tri:"));
-                let why = match sep {
-                    true => "compiled on the separation path: pel_F_tri has no counted form, so the steps are not checked on this path".to_string(),
-                    false => why,
-                };
-                fields.push(format!("\"steps\": {{\"bound\": null, \"reason\": {}}}", crate::project::quoted(&why)));
-                match sep {
-                    true => format!("unchecked ({why})"),
-                    false => format!("unbounded ({why})"),
-                }
-            }
-        };
-        pinned.push((format!("{n}.proved.steps"), steps_text));
-        let events = match &j.f.reads {
-            Some((k, b)) => format!(
-                "{{\"clause\": {}, \"exact\": false, \"note\": \"the clause bounds the reads from above only; it has no exact form\"}}",
-                crate::project::quoted(&format!("reads at most {} times, at most {} bytes", show(k).unwrap_or_default(), show(b).unwrap_or_default()))
-            ),
-            None => "{\"clause\": null, \"exact\": true, \"note\": \"reads nothing\"}".to_string(),
-        };
-        fields.push(format!("\"events\": {events}"));
-        if let Some(c) = clause(&j.f) {
-            fields.push(format!("\"marked\": {}", crate::project::quoted(&c)));
-        }
-        fields.push(format!("\"exact_mode\": {}", json_list(&missing.iter().map(|m| crate::project::quoted(m)).collect::<Vec<_>>())));
-        fields.push(format!("\"pinned\": {}", json_list(&pinned.iter().map(|(k, t)| format!("{{\"key\": {}, \"text\": {}}}", crate::project::quoted(k), crate::project::quoted(t))).collect::<Vec<_>>())));
-        let secs = start.elapsed().as_secs_f64();
-        fields.push(format!("\"seconds\": {secs:.2}"));
-        let path = out.join(format!("{n}.freedom.json"));
-        std::fs::write(&path, format!("{{\n  {}\n}}\n", fields.join(",\n  "))).map_err(|e| format!("{}: {e}", path.display()))?;
-        let row = [result_fixed, bytes_fixed, Some(stack_n.is_some()), Some(stack_n.is_some()), Some(steps_ok), j.f.reads.as_ref().map(|_| false)];
-        reports.push(Report { name: n.clone(), pinned, missing, row, secs });
     }
-    Ok(reports)
+    let mut owners: Vec<String> = vec![];
+    for u in &us {
+        if let Some(x) = &u.owner {
+            if !owners.contains(x) {
+                owners.push(x.clone());
+            }
+        }
+    }
+    let mut bytes = vec![];
+    let mut bytes_fixed = None;
+    for x in &owners {
+        let get = |lv: &str| us.iter().find(|u| u.owner.as_deref() == Some(x.as_str()) && u.level == lv);
+        let all = get("all").is_some_and(|u| ok(&u.claim.name));
+        let below = get("result").is_some_and(|u| ok(&u.claim.name));
+        let kept = get("free").is_some_and(|u| ok(&u.claim.name));
+        let mark = j.f.free.iter().find(|(f, _)| f == x).map(|(_, e)| e.as_ref().and_then(show).map(|s| format!("{x}[{s}..]")).unwrap_or_else(|| x.clone()));
+        let why = get("all").and_then(|u| failed.get(&u.claim.name)).cloned().unwrap_or_default();
+        let (level, thm) = match (all, kept, below) {
+            (true, _, _) => ("all", get("all").map(|u| u.claim.name.clone())),
+            (_, true, _) => ("below the free mark", get("free").map(|u| u.claim.name.clone())),
+            (_, _, true) => ("below the result", get("result").map(|u| u.claim.name.clone())),
+            _ => ("none shown", None),
+        };
+        bytes.push(format!(
+            "{{\"owner\": {}, \"fixed\": {}, \"theorem\": {}, \"free\": {}, \"reason\": {}}}",
+            crate::project::quoted(x),
+            crate::project::quoted(level),
+            thm.as_deref().map(crate::project::quoted).unwrap_or("null".into()),
+            mark.as_deref().map(crate::project::quoted).unwrap_or("null".into()),
+            crate::project::quoted(&why)
+        ));
+        pinned.push((
+            format!("{n}.exact.{x}"),
+            match &thm {
+                Some(t) => format!("{level} ({t}: {})", stmts[t]),
+                None => "not shown".into(),
+            },
+        ));
+        let fine = all || freed(x) || kept;
+        bytes_fixed = Some(bytes_fixed.unwrap_or(true) && all);
+        if !fine {
+            let r = rname.clone().unwrap_or_default();
+            let keep = |lo: &str| format!("forall j in {lo}..{x}.len(): {x}[j] == old({x})[j]");
+            let kept = us.iter().find(|u| u.owner.as_deref() == Some(x.as_str()) && u.level == "keep" && ok(&u.claim.name)).map(|u| u.shown.clone());
+            missing.push(match (below, guard(&j.f, x), written_to(&j.f, x).and_then(|e| text(e).map(|t| (t, show(e).is_some())))) {
+                (false, None, _) if kept.is_some() => {
+                    let lo = kept.unwrap_or_default();
+                    place(j, &format!("{x}[0..{lo}] is not fixed: the ensures keep {x}[{lo}..] as it was, but the bytes before it are not shown fixed"), &why, &format!("forall j in 0..{lo}: {x}[j] == <what {n} writes there>"), x)
+                }
+                (true, _, _) => place(j, &format!("{x}[{r}..] is not fixed: the ensures say what {x}[0..{r}] holds, but not the bytes after it"), &why, &keep(&r), &format!("{x}[{r}..]")),
+                (false, Some(c), _) => place(j, &format!("{x} is not fixed when {c}"), &why, &format!("{c} ==> {} (if {n} leaves {x} as it was then)", keep("0")), x),
+                (false, None, Some((hi, ok))) => place(j, &format!("{x}[{hi}..] is not fixed: the ensures speak of {x}[0..{hi}] only"), &why, &keep(&hi), &if ok { format!("{x}[{hi}..]") } else { x.clone() }),
+                (false, None, None) => place(j, &format!("{x} is not fixed by the contract: the ensures do not say what its bytes hold"), &why, &format!("{} (if {n} does not write {x}), or say what each byte holds", keep("0")), x),
+            });
+        }
+    }
+    fields.push(format!("\"bytes\": {}", json_list(&bytes)));
+    let (stack_text, stack_n) = match &st {
+        Ok((own, total, c)) if ok(&c.name) => {
+            fields.push(format!("\"stack\": {{\"own\": {own}, \"total\": {total}, \"theorem\": {}}}", crate::project::quoted(&c.name)));
+            total_out = Ok(*total);
+            (format!("stack <= {total} ({}: {})", c.name, stmts[&c.name]), Some(*total))
+        }
+        other => {
+            let why = match other {
+                Ok((_, _, c)) => format!("the stack theorem did not pass: {}", failed.get(&c.name).cloned().unwrap_or_default()),
+                Err(e) => e.clone(),
+            };
+            fields.push(format!("\"stack\": {{\"total\": null, \"reason\": {}}}", crate::project::quoted(&why)));
+            total_out = Err(why.clone());
+            (format!("unbounded ({why})"), None)
+        }
+    };
+    pinned.push((format!("{n}.proved.stack"), stack_text));
+    let writes = match owners.is_empty() {
+        true => "nothing".to_string(),
+        false => owners.join(", "),
+    };
+    let foot = match stack_n {
+        Some(t) => format!("writes {writes}; stack <= {t}"),
+        None => format!("writes {writes}; stack unbounded"),
+    };
+    fields.push(format!(
+        "\"footprint\": {{\"allowed\": {}, \"code\": {}, \"stack\": {}, \"note\": \"the code's writes are proved inside the owners the contract allows; no theorem narrows them further, so the footprint inside an owner is pinned only through the bytes the contract fixes\"}}",
+        json_list(&owners.iter().map(|o| crate::project::quoted(o)).collect::<Vec<_>>()),
+        json_list(&owners.iter().map(|o| crate::project::quoted(o)).collect::<Vec<_>>()),
+        stack_n.map(|t| t.to_string()).unwrap_or("null".into())
+    ));
+    pinned.push((format!("{n}.proved.footprint"), foot));
+    let mut ranges = vec![];
+    for x in &owners {
+        let keep = us.iter().find(|u| u.owner.as_deref() == Some(x.as_str()) && u.level == "keep" && ok(&u.claim.name));
+        match keep {
+            Some(u) => {
+                let r = format!("{x}[0..{}]", u.shown);
+                ranges.push(format!("{{\"owner\": {}, \"writes\": {}, \"theorem\": {}}}", crate::project::quoted(x), crate::project::quoted(&r), crate::project::quoted(&u.claim.name)));
+                pinned.push((format!("{n}.proved.writes_{x}"), format!("only {r} ({}: {})", u.claim.name, stmts[&u.claim.name])));
+            }
+            None => {
+                ranges.push(format!("{{\"owner\": {}, \"writes\": null, \"reason\": \"no ensures keeps a tail of {x} unchanged\"}}", crate::project::quoted(x)));
+                pinned.push((format!("{n}.proved.writes_{x}"), format!("all of {x} (no theorem narrows it)")));
+            }
+        }
+    }
+    fields.push(format!("\"ranges\": {}", json_list(&ranges)));
+    let steps_ok = (within.is_some() && ok(&format!("pel_{n}_steps_at_most"))) || counted.is_some();
+    let steps_text = match (&within, &counted, steps_ok) {
+        (_, Some((c, st)), _) => {
+            fields.push(format!(
+                "\"steps\": {{\"bound\": {}, \"shown\": {}, \"loops\": {}, \"theorem\": \"pel_{n}_steps\"}}",
+                crate::project::quoted(&c.bound),
+                crate::project::quoted(&c.shown),
+                c.loops
+            ));
+            format!("steps <= {} (pel_{n}_steps: {st})", c.bound)
+        }
+        (Some(s), None, true) => {
+            let b = s.split("meets_in (\\r. ").nth(1).map(|r| {
+                let mut depth = 1i32;
+                r.chars().take_while(|c| {
+                    match c {
+                        '(' => depth += 1,
+                        ')' => depth -= 1,
+                        _ => {}
+                    }
+                    depth > 0
+                })
+                .collect::<String>()
+            });
+            let b = b.unwrap_or_default();
+            fields.push(format!("\"steps\": {{\"bound\": {}, \"theorem\": \"pel_{n}_steps_at_most\"}}", crate::project::quoted(&b)));
+            format!("steps <= {b} (pel_{n}_steps_at_most: {})", stmts[&format!("pel_{n}_steps_at_most")])
+        }
+        _ => {
+            let why = match (j.kind, &within, j.calls.is_empty()) {
+                ("trust fn", _, _) => "a trust fn: nothing about its code is proved".to_string(),
+                (_, Some(_), _) => format!("the steps theorem did not pass: {}", failed.get(&format!("pel_{n}_steps_at_most")).cloned().unwrap_or_default()),
+                ("given fn", None, true) => "given without a `within` clause: the producer proved no bound".to_string(),
+                ("given fn", None, false) => "given and calls others: `within` is not yet for a function that calls".to_string(),
+                _ => format!("compiled: {}", count_why.clone().unwrap_or_default()),
+            };
+            let sep = j.kind == "compiled fn" && j.calls.is_empty() && j.body.contains(&format!("theorem pel_{n}_tri:"));
+            let why = match sep {
+                true => "compiled on the separation path: pel_F_tri has no counted form, so the steps are not checked on this path".to_string(),
+                false => why,
+            };
+            fields.push(format!("\"steps\": {{\"bound\": null, \"reason\": {}}}", crate::project::quoted(&why)));
+            match sep {
+                true => format!("unchecked ({why})"),
+                false => format!("unbounded ({why})"),
+            }
+        }
+    };
+    pinned.push((format!("{n}.proved.steps"), steps_text));
+    let events = match &j.f.reads {
+        Some((k, b)) => format!(
+            "{{\"clause\": {}, \"exact\": false, \"note\": \"the clause bounds the reads from above only; it has no exact form\"}}",
+            crate::project::quoted(&format!("reads at most {} times, at most {} bytes", show(k).unwrap_or_default(), show(b).unwrap_or_default()))
+        ),
+        None => "{\"clause\": null, \"exact\": true, \"note\": \"reads nothing\"}".to_string(),
+    };
+    fields.push(format!("\"events\": {events}"));
+    if let Some(c) = clause(&j.f) {
+        fields.push(format!("\"marked\": {}", crate::project::quoted(&c)));
+    }
+    fields.push(format!("\"exact_mode\": {}", json_list(&missing.iter().map(|m| crate::project::quoted(m)).collect::<Vec<_>>())));
+    fields.push(format!("\"pinned\": {}", json_list(&pinned.iter().map(|(k, t)| format!("{{\"key\": {}, \"text\": {}}}", crate::project::quoted(k), crate::project::quoted(t))).collect::<Vec<_>>())));
+    let secs = start.elapsed().as_secs_f64();
+    fields.push(format!("\"seconds\": {secs:.2}"));
+    let path = out.join(format!("{n}.freedom.json"));
+    std::fs::write(&path, format!("{{\n  {}\n}}\n", fields.join(",\n  "))).map_err(|e| format!("{}: {e}", path.display()))?;
+    let row = [result_fixed, bytes_fixed, Some(stack_n.is_some()), Some(stack_n.is_some()), Some(steps_ok), j.f.reads.as_ref().map(|_| false)];
+    Ok((Report { name: n.clone(), pinned, missing, row, secs }, total_out))
 }
 
 fn hash(text: &str) -> String {

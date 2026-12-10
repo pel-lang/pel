@@ -77,6 +77,7 @@ fn main() {
         ["approve", path, "--all"] => pel::project::approve(path, Some(true)),
         ["approve", path, "--main"] => pel::project::approve(path, Some(false)),
         ["door", path, name] => pel::project::door(path, name),
+        ["focus", path, name, label] => pel::project::focus(path, name, label),
         ["goal", path, name, label] => pel::label::goal(path, name, label, None),
         ["goal", path, name, label, proof] => pel::label::goal(path, name, label, Some(proof)),
         ["interface", face, out, known @ ..] => interface(face, out, known),

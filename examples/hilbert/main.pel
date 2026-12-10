@@ -1,0 +1,54 @@
+pub fn main(input: &[u8], out: &mut [u8], heap: &mut [u64]) -> (n: usize)
+    requires out.len() >= 1, heap.len() >= 64, heap.len() < 4294967296
+    ensures n == 1, out[0] == 1 ==> claimed(input)
+    free heap, out
+{
+    heap[0] = 1;
+    hp_in(heap);
+    out[0] = 0;
+    if input.len() >= 4294967296 {
+        return 1;
+    }
+    if input.len() < 32 {
+        return 1;
+    }
+    let nil = atom(heap, 0);
+    if nil == 0 {
+        return 1;
+    }
+    alld_nil(value(heap, nil));
+    let s0 = cons(heap, nil, nil);
+    if s0 == 0 {
+        return 1;
+    }
+    okst_in(heap, s0);
+    let mut st = s0;
+    let mut p: usize = 32;
+    while p + 4 <= input.len()
+        invariant p <= input.len(), hp(heap), okst(heap, st), out[0] == 0, input.len() < 4294967296
+        decreases input.len() - p
+    {
+        st = step(heap, st, input[p] as u64, input[p + 1] as u64, input[p + 2] as u64, input[p + 3] as u64);
+        p = p + 4;
+    }
+    okst_open(heap, st);
+    let tl = cdr(heap, st);
+    assert alld(value(heap, tl));
+    let k = kind(heap, tl);
+    if k != 1 {
+        return 1;
+    }
+    alld_step(value(heap, tl));
+    let th = car(heap, tl);
+    assert der(value(heap, th));
+    if th > 4000 {
+        return 1;
+    }
+    let m = matches(heap, th, input, 0);
+    if m == 0 {
+        return 1;
+    }
+    claim_in(input, value(heap, th));
+    out[0] = 1;
+    return 1;
+}

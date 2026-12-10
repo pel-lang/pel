@@ -1,0 +1,10 @@
+pub fn atom_val(h: &[u64], p: u64) -> (r: u64)
+    requires hp(h), good(h, p), !is_pair(value(h, p))
+    ensures r == num(value(h, p))
+{
+    hp_open(h);
+    good_open(h, p);
+    let r = h[p + 1];
+    num_at(h, p);
+    return r;
+}

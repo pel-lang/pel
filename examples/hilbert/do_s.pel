@@ -1,0 +1,25 @@
+pub fn do_s(h: &mut [u64], fl: u64, tl: u64, a: u64, b: u64, c: u64) -> (r: u64)
+    requires hp(h), good(h, fl), good(h, tl), alld(value(h, tl))
+    ensures hp(h), h.len() == old(h).len(), forall q: nat: good(old(h), q) ==> good(h, q) && value(h, q) == value(old(h), q),
+        good(h, r), alld(value(h, r))
+    free h
+{
+    let x = nth(h, fl, a);
+    if x == 0 {
+        return tl;
+    }
+    let y = nth(h, fl, b);
+    if y == 0 {
+        return tl;
+    }
+    let z = nth(h, fl, c);
+    if z == 0 {
+        return tl;
+    }
+    let v = mk_s(h, x, y, z);
+    if v == 0 {
+        return tl;
+    }
+    let r = push(h, v, tl);
+    return r;
+}

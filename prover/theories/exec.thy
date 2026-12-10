@@ -1138,6 +1138,152 @@ proof
       simp [h4, ih] } }
 qed
 
+define qd8 (v:num) = 0;
+
+define qd7 v = dput v 7 + 256 * qd8 v;
+
+define qd6 v = dput v 6 + 256 * qd7 v;
+
+define qd5 v = dput v 5 + 256 * qd6 v;
+
+define qd4 v = dput v 4 + 256 * qd5 v;
+
+define qd3 v = dput v 3 + 256 * qd4 v;
+
+define qd2 v = dput v 2 + 256 * qd3 v;
+
+define qd1 v = dput v 1 + 256 * qd2 v;
+
+define qd0 v = dput v 0 + 256 * qd1 v;
+
+theorem qd8_lane: !v j. vbyte (qd8 v) j = dput v (8 + j)
+proof intro; unfold [qd8_def, dput_def]; rewrite [vbyte_nil]; have n "~(8 + j < 8)" { arith }; simp [n] qed
+
+theorem qd7_lane: !v j. vbyte (qd7 v) j = dput v (7 + j)
+proof
+  intro; unfold [qd7_def]
+  have xl "dput v 7 < 256" { apply dput_small }
+  note vp vpack "dput v 7" "qd8 v" "j"
+  have v2 "vbyte (dput v 7 + 256 * qd8 v) j = if j = 0 then dput v 7 else vbyte (qd8 v) (DIFF j 1)" { apply vp; assumption }
+  rewrite [v2]
+  cases "j = 0"
+  { rewrite [h1]; simp }
+  { have ej "8 + DIFF j 1 = 7 + j" { note d diff_spec "j" "1"; have u "j = 1 + DIFF j 1" { apply d; arith }; arith }
+    have ih0 "vbyte (qd8 v) (DIFF j 1) = dput v (8 + DIFF j 1)" { apply qd8_lane }
+    have ih "vbyte (qd8 v) (DIFF j 1) = dput v (7 + j)" { unfold_at ih0 [ej]; assumption }
+    simp [h1, ih] }
+qed
+
+theorem qd6_lane: !v j. vbyte (qd6 v) j = dput v (6 + j)
+proof
+  intro; unfold [qd6_def]
+  have xl "dput v 6 < 256" { apply dput_small }
+  note vp vpack "dput v 6" "qd7 v" "j"
+  have v2 "vbyte (dput v 6 + 256 * qd7 v) j = if j = 0 then dput v 6 else vbyte (qd7 v) (DIFF j 1)" { apply vp; assumption }
+  rewrite [v2]
+  cases "j = 0"
+  { rewrite [h1]; simp }
+  { have ej "7 + DIFF j 1 = 6 + j" { note d diff_spec "j" "1"; have u "j = 1 + DIFF j 1" { apply d; arith }; arith }
+    have ih0 "vbyte (qd7 v) (DIFF j 1) = dput v (7 + DIFF j 1)" { apply qd7_lane }
+    have ih "vbyte (qd7 v) (DIFF j 1) = dput v (6 + j)" { unfold_at ih0 [ej]; assumption }
+    simp [h1, ih] }
+qed
+
+theorem qd5_lane: !v j. vbyte (qd5 v) j = dput v (5 + j)
+proof
+  intro; unfold [qd5_def]
+  have xl "dput v 5 < 256" { apply dput_small }
+  note vp vpack "dput v 5" "qd6 v" "j"
+  have v2 "vbyte (dput v 5 + 256 * qd6 v) j = if j = 0 then dput v 5 else vbyte (qd6 v) (DIFF j 1)" { apply vp; assumption }
+  rewrite [v2]
+  cases "j = 0"
+  { rewrite [h1]; simp }
+  { have ej "6 + DIFF j 1 = 5 + j" { note d diff_spec "j" "1"; have u "j = 1 + DIFF j 1" { apply d; arith }; arith }
+    have ih0 "vbyte (qd6 v) (DIFF j 1) = dput v (6 + DIFF j 1)" { apply qd6_lane }
+    have ih "vbyte (qd6 v) (DIFF j 1) = dput v (5 + j)" { unfold_at ih0 [ej]; assumption }
+    simp [h1, ih] }
+qed
+
+theorem qd4_lane: !v j. vbyte (qd4 v) j = dput v (4 + j)
+proof
+  intro; unfold [qd4_def]
+  have xl "dput v 4 < 256" { apply dput_small }
+  note vp vpack "dput v 4" "qd5 v" "j"
+  have v2 "vbyte (dput v 4 + 256 * qd5 v) j = if j = 0 then dput v 4 else vbyte (qd5 v) (DIFF j 1)" { apply vp; assumption }
+  rewrite [v2]
+  cases "j = 0"
+  { rewrite [h1]; simp }
+  { have ej "5 + DIFF j 1 = 4 + j" { note d diff_spec "j" "1"; have u "j = 1 + DIFF j 1" { apply d; arith }; arith }
+    have ih0 "vbyte (qd5 v) (DIFF j 1) = dput v (5 + DIFF j 1)" { apply qd5_lane }
+    have ih "vbyte (qd5 v) (DIFF j 1) = dput v (4 + j)" { unfold_at ih0 [ej]; assumption }
+    simp [h1, ih] }
+qed
+
+theorem qd3_lane: !v j. vbyte (qd3 v) j = dput v (3 + j)
+proof
+  intro; unfold [qd3_def]
+  have xl "dput v 3 < 256" { apply dput_small }
+  note vp vpack "dput v 3" "qd4 v" "j"
+  have v2 "vbyte (dput v 3 + 256 * qd4 v) j = if j = 0 then dput v 3 else vbyte (qd4 v) (DIFF j 1)" { apply vp; assumption }
+  rewrite [v2]
+  cases "j = 0"
+  { rewrite [h1]; simp }
+  { have ej "4 + DIFF j 1 = 3 + j" { note d diff_spec "j" "1"; have u "j = 1 + DIFF j 1" { apply d; arith }; arith }
+    have ih0 "vbyte (qd4 v) (DIFF j 1) = dput v (4 + DIFF j 1)" { apply qd4_lane }
+    have ih "vbyte (qd4 v) (DIFF j 1) = dput v (3 + j)" { unfold_at ih0 [ej]; assumption }
+    simp [h1, ih] }
+qed
+
+theorem qd2_lane: !v j. vbyte (qd2 v) j = dput v (2 + j)
+proof
+  intro; unfold [qd2_def]
+  have xl "dput v 2 < 256" { apply dput_small }
+  note vp vpack "dput v 2" "qd3 v" "j"
+  have v2 "vbyte (dput v 2 + 256 * qd3 v) j = if j = 0 then dput v 2 else vbyte (qd3 v) (DIFF j 1)" { apply vp; assumption }
+  rewrite [v2]
+  cases "j = 0"
+  { rewrite [h1]; simp }
+  { have ej "3 + DIFF j 1 = 2 + j" { note d diff_spec "j" "1"; have u "j = 1 + DIFF j 1" { apply d; arith }; arith }
+    have ih0 "vbyte (qd3 v) (DIFF j 1) = dput v (3 + DIFF j 1)" { apply qd3_lane }
+    have ih "vbyte (qd3 v) (DIFF j 1) = dput v (2 + j)" { unfold_at ih0 [ej]; assumption }
+    simp [h1, ih] }
+qed
+
+theorem qd1_lane: !v j. vbyte (qd1 v) j = dput v (1 + j)
+proof
+  intro; unfold [qd1_def]
+  have xl "dput v 1 < 256" { apply dput_small }
+  note vp vpack "dput v 1" "qd2 v" "j"
+  have v2 "vbyte (dput v 1 + 256 * qd2 v) j = if j = 0 then dput v 1 else vbyte (qd2 v) (DIFF j 1)" { apply vp; assumption }
+  rewrite [v2]
+  cases "j = 0"
+  { rewrite [h1]; simp }
+  { have ej "2 + DIFF j 1 = 1 + j" { note d diff_spec "j" "1"; have u "j = 1 + DIFF j 1" { apply d; arith }; arith }
+    have ih0 "vbyte (qd2 v) (DIFF j 1) = dput v (2 + DIFF j 1)" { apply qd2_lane }
+    have ih "vbyte (qd2 v) (DIFF j 1) = dput v (1 + j)" { unfold_at ih0 [ej]; assumption }
+    simp [h1, ih] }
+qed
+
+theorem qd0_lane: !v j. vbyte (qd0 v) j = dput v (0 + j)
+proof
+  intro; unfold [qd0_def]
+  have xl "dput v 0 < 256" { apply dput_small }
+  note vp vpack "dput v 0" "qd1 v" "j"
+  have v2 "vbyte (dput v 0 + 256 * qd1 v) j = if j = 0 then dput v 0 else vbyte (qd1 v) (DIFF j 1)" { apply vp; assumption }
+  rewrite [v2]
+  cases "j = 0"
+  { rewrite [h1]; simp }
+  { have ej "1 + DIFF j 1 = 0 + j" { note d diff_spec "j" "1"; have u "j = 1 + DIFF j 1" { apply d; arith }; arith }
+    have ih0 "vbyte (qd1 v) (DIFF j 1) = dput v (1 + DIFF j 1)" { apply qd1_lane }
+    have ih "vbyte (qd1 v) (DIFF j 1) = dput v (0 + j)" { unfold_at ih0 [ej]; assumption }
+    simp [h1, ih] }
+qed
+
+theorem qd_lane: !v i. dput v i = vbyte (qd0 v) i
+proof intro; note t qd0_lane "v" "i"; have z "0 + i = i" { arith }; unfold_at t [z]; have u "vbyte (qd0 v) i = dput v i" { assumption }; rewrite [u] qed
+
+define qdg a = MOD (vbyte a 0) 256 + 256 * (MOD (vbyte a 1) 256 + 256 * (MOD (vbyte a 2) 256 + 256 * (MOD (vbyte a 3) 256 + 256 * (MOD (vbyte a 4) 256 + 256 * (MOD (vbyte a 5) 256 + 256 * (MOD (vbyte a 6) 256 + 256 * (MOD (vbyte a 7) 256)))))));
+
 define qminv a = MIN (vbyte a 0) (MIN (vbyte a 1) (MIN (vbyte a 2) (MIN (vbyte a 3) (MIN (vbyte a 4) (MIN (vbyte a 5) (MIN (vbyte a 6) (MIN (vbyte a 7) (MIN (vbyte a 8) (MIN (vbyte a 9) (MIN (vbyte a 10) (MIN (vbyte a 11) (MIN (vbyte a 12) (MIN (vbyte a 13) (MIN (vbyte a 14) (vbyte a 15)))))))))))))));
 
 theorem qminv_lane: !a i. vbyte (qminv a) i = if i = 0 then qminv a else 0
@@ -1148,6 +1294,346 @@ proof
   have v2 "vbyte (qminv a) i = if i = 0 then qminv a else vbyte 0 (DIFF i 1)" { simp_at vp; assumption }
   rewrite [v2, vbyte_nil]
 qed
+
+theorem m16: !a. MOD a 16 < 16
+proof intro; have p "0 < 16" { arith }; note t div_mod "a" "16"; cases t; assumption qed
+
+theorem div4_lt: !i. i < 16 ==> DIV i 4 < 4
+proof intro; have p "0 < 4" { arith }; note t div_mod "i" "4"; cases t; arith qed
+
+theorem vw4_agree: !(f:num -> num) g j. (!i. i < 16 ==> f i = g i) ==> j < 4 ==> vw4 f j = vw4 g j
+proof
+  intro; unfold [vw4_def]
+  have a0 "f (4 * j) = g (4 * j)" { apply h1; arith }
+  have a1 "f (4 * j + 1) = g (4 * j + 1)" { apply h1; arith }
+  have a2 "f (4 * j + 2) = g (4 * j + 2)" { apply h1; arith }
+  have a3 "f (4 * j + 3) = g (4 * j + 3)" { apply h1; arith }
+  rewrite [a0, a1, a2, a3]
+qed
+
+theorem bxor_byte: !a b. BXOR (MOD a 256) (MOD b 256) < 256
+proof
+  intro
+  note u1 mod256 "a"; note u2 mod256 "b"
+  note t bxor_facts "MOD a 256" "MOD b 256"
+  cases t; cases h2; apply h2; conjs >> assumption
+qed
+
+define qpk16 (f:num -> num) = 0;
+
+define qpk15 (f:num -> num) = f 15 + 256 * qpk16 f;
+
+define qpk14 (f:num -> num) = f 14 + 256 * qpk15 f;
+
+define qpk13 (f:num -> num) = f 13 + 256 * qpk14 f;
+
+define qpk12 (f:num -> num) = f 12 + 256 * qpk13 f;
+
+define qpk11 (f:num -> num) = f 11 + 256 * qpk12 f;
+
+define qpk10 (f:num -> num) = f 10 + 256 * qpk11 f;
+
+define qpk9 (f:num -> num) = f 9 + 256 * qpk10 f;
+
+define qpk8 (f:num -> num) = f 8 + 256 * qpk9 f;
+
+define qpk7 (f:num -> num) = f 7 + 256 * qpk8 f;
+
+define qpk6 (f:num -> num) = f 6 + 256 * qpk7 f;
+
+define qpk5 (f:num -> num) = f 5 + 256 * qpk6 f;
+
+define qpk4 (f:num -> num) = f 4 + 256 * qpk5 f;
+
+define qpk3 (f:num -> num) = f 3 + 256 * qpk4 f;
+
+define qpk2 (f:num -> num) = f 2 + 256 * qpk3 f;
+
+define qpk1 (f:num -> num) = f 1 + 256 * qpk2 f;
+
+define qpk0 (f:num -> num) = f 0 + 256 * qpk1 f;
+
+theorem qpk16_lane: !(f:num -> num) j. (!i. i < 16 ==> f i < 256) ==> 16 + j < 16 ==> vbyte (qpk16 f) j = f (16 + j)
+proof intro; arith qed
+
+theorem qpk15_lane: !(f:num -> num) j. (!i. i < 16 ==> f i < 256) ==> 15 + j < 16 ==> vbyte (qpk15 f) j = f (15 + j)
+proof
+  intro; unfold [qpk15_def]
+  have xl "f 15 < 256" { apply h1; arith }
+  note vp vpack "f 15" "qpk16 f" "j"
+  have v2 "vbyte (f 15 + 256 * qpk16 f) j = if j = 0 then f 15 else vbyte (qpk16 f) (DIFF j 1)" { apply vp; assumption }
+  rewrite [v2]
+  cases "j = 0"
+  { rewrite [h3]; simp }
+  { have ej "16 + DIFF j 1 = 15 + j" { note d diff_spec "j" "1"; have u "j = 1 + DIFF j 1" { apply d; arith }; arith }
+    have lt "16 + DIFF j 1 < 16" { arith }
+    have ih0 "vbyte (qpk16 f) (DIFF j 1) = f (16 + DIFF j 1)" { apply qpk16_lane { assumption } { assumption } }
+    have ih "vbyte (qpk16 f) (DIFF j 1) = f (15 + j)" { unfold_at ih0 [ej]; assumption }
+    simp [h3, ih] }
+qed
+
+theorem qpk14_lane: !(f:num -> num) j. (!i. i < 16 ==> f i < 256) ==> 14 + j < 16 ==> vbyte (qpk14 f) j = f (14 + j)
+proof
+  intro; unfold [qpk14_def]
+  have xl "f 14 < 256" { apply h1; arith }
+  note vp vpack "f 14" "qpk15 f" "j"
+  have v2 "vbyte (f 14 + 256 * qpk15 f) j = if j = 0 then f 14 else vbyte (qpk15 f) (DIFF j 1)" { apply vp; assumption }
+  rewrite [v2]
+  cases "j = 0"
+  { rewrite [h3]; simp }
+  { have ej "15 + DIFF j 1 = 14 + j" { note d diff_spec "j" "1"; have u "j = 1 + DIFF j 1" { apply d; arith }; arith }
+    have lt "15 + DIFF j 1 < 16" { arith }
+    have ih0 "vbyte (qpk15 f) (DIFF j 1) = f (15 + DIFF j 1)" { apply qpk15_lane { assumption } { assumption } }
+    have ih "vbyte (qpk15 f) (DIFF j 1) = f (14 + j)" { unfold_at ih0 [ej]; assumption }
+    simp [h3, ih] }
+qed
+
+theorem qpk13_lane: !(f:num -> num) j. (!i. i < 16 ==> f i < 256) ==> 13 + j < 16 ==> vbyte (qpk13 f) j = f (13 + j)
+proof
+  intro; unfold [qpk13_def]
+  have xl "f 13 < 256" { apply h1; arith }
+  note vp vpack "f 13" "qpk14 f" "j"
+  have v2 "vbyte (f 13 + 256 * qpk14 f) j = if j = 0 then f 13 else vbyte (qpk14 f) (DIFF j 1)" { apply vp; assumption }
+  rewrite [v2]
+  cases "j = 0"
+  { rewrite [h3]; simp }
+  { have ej "14 + DIFF j 1 = 13 + j" { note d diff_spec "j" "1"; have u "j = 1 + DIFF j 1" { apply d; arith }; arith }
+    have lt "14 + DIFF j 1 < 16" { arith }
+    have ih0 "vbyte (qpk14 f) (DIFF j 1) = f (14 + DIFF j 1)" { apply qpk14_lane { assumption } { assumption } }
+    have ih "vbyte (qpk14 f) (DIFF j 1) = f (13 + j)" { unfold_at ih0 [ej]; assumption }
+    simp [h3, ih] }
+qed
+
+theorem qpk12_lane: !(f:num -> num) j. (!i. i < 16 ==> f i < 256) ==> 12 + j < 16 ==> vbyte (qpk12 f) j = f (12 + j)
+proof
+  intro; unfold [qpk12_def]
+  have xl "f 12 < 256" { apply h1; arith }
+  note vp vpack "f 12" "qpk13 f" "j"
+  have v2 "vbyte (f 12 + 256 * qpk13 f) j = if j = 0 then f 12 else vbyte (qpk13 f) (DIFF j 1)" { apply vp; assumption }
+  rewrite [v2]
+  cases "j = 0"
+  { rewrite [h3]; simp }
+  { have ej "13 + DIFF j 1 = 12 + j" { note d diff_spec "j" "1"; have u "j = 1 + DIFF j 1" { apply d; arith }; arith }
+    have lt "13 + DIFF j 1 < 16" { arith }
+    have ih0 "vbyte (qpk13 f) (DIFF j 1) = f (13 + DIFF j 1)" { apply qpk13_lane { assumption } { assumption } }
+    have ih "vbyte (qpk13 f) (DIFF j 1) = f (12 + j)" { unfold_at ih0 [ej]; assumption }
+    simp [h3, ih] }
+qed
+
+theorem qpk11_lane: !(f:num -> num) j. (!i. i < 16 ==> f i < 256) ==> 11 + j < 16 ==> vbyte (qpk11 f) j = f (11 + j)
+proof
+  intro; unfold [qpk11_def]
+  have xl "f 11 < 256" { apply h1; arith }
+  note vp vpack "f 11" "qpk12 f" "j"
+  have v2 "vbyte (f 11 + 256 * qpk12 f) j = if j = 0 then f 11 else vbyte (qpk12 f) (DIFF j 1)" { apply vp; assumption }
+  rewrite [v2]
+  cases "j = 0"
+  { rewrite [h3]; simp }
+  { have ej "12 + DIFF j 1 = 11 + j" { note d diff_spec "j" "1"; have u "j = 1 + DIFF j 1" { apply d; arith }; arith }
+    have lt "12 + DIFF j 1 < 16" { arith }
+    have ih0 "vbyte (qpk12 f) (DIFF j 1) = f (12 + DIFF j 1)" { apply qpk12_lane { assumption } { assumption } }
+    have ih "vbyte (qpk12 f) (DIFF j 1) = f (11 + j)" { unfold_at ih0 [ej]; assumption }
+    simp [h3, ih] }
+qed
+
+theorem qpk10_lane: !(f:num -> num) j. (!i. i < 16 ==> f i < 256) ==> 10 + j < 16 ==> vbyte (qpk10 f) j = f (10 + j)
+proof
+  intro; unfold [qpk10_def]
+  have xl "f 10 < 256" { apply h1; arith }
+  note vp vpack "f 10" "qpk11 f" "j"
+  have v2 "vbyte (f 10 + 256 * qpk11 f) j = if j = 0 then f 10 else vbyte (qpk11 f) (DIFF j 1)" { apply vp; assumption }
+  rewrite [v2]
+  cases "j = 0"
+  { rewrite [h3]; simp }
+  { have ej "11 + DIFF j 1 = 10 + j" { note d diff_spec "j" "1"; have u "j = 1 + DIFF j 1" { apply d; arith }; arith }
+    have lt "11 + DIFF j 1 < 16" { arith }
+    have ih0 "vbyte (qpk11 f) (DIFF j 1) = f (11 + DIFF j 1)" { apply qpk11_lane { assumption } { assumption } }
+    have ih "vbyte (qpk11 f) (DIFF j 1) = f (10 + j)" { unfold_at ih0 [ej]; assumption }
+    simp [h3, ih] }
+qed
+
+theorem qpk9_lane: !(f:num -> num) j. (!i. i < 16 ==> f i < 256) ==> 9 + j < 16 ==> vbyte (qpk9 f) j = f (9 + j)
+proof
+  intro; unfold [qpk9_def]
+  have xl "f 9 < 256" { apply h1; arith }
+  note vp vpack "f 9" "qpk10 f" "j"
+  have v2 "vbyte (f 9 + 256 * qpk10 f) j = if j = 0 then f 9 else vbyte (qpk10 f) (DIFF j 1)" { apply vp; assumption }
+  rewrite [v2]
+  cases "j = 0"
+  { rewrite [h3]; simp }
+  { have ej "10 + DIFF j 1 = 9 + j" { note d diff_spec "j" "1"; have u "j = 1 + DIFF j 1" { apply d; arith }; arith }
+    have lt "10 + DIFF j 1 < 16" { arith }
+    have ih0 "vbyte (qpk10 f) (DIFF j 1) = f (10 + DIFF j 1)" { apply qpk10_lane { assumption } { assumption } }
+    have ih "vbyte (qpk10 f) (DIFF j 1) = f (9 + j)" { unfold_at ih0 [ej]; assumption }
+    simp [h3, ih] }
+qed
+
+theorem qpk8_lane: !(f:num -> num) j. (!i. i < 16 ==> f i < 256) ==> 8 + j < 16 ==> vbyte (qpk8 f) j = f (8 + j)
+proof
+  intro; unfold [qpk8_def]
+  have xl "f 8 < 256" { apply h1; arith }
+  note vp vpack "f 8" "qpk9 f" "j"
+  have v2 "vbyte (f 8 + 256 * qpk9 f) j = if j = 0 then f 8 else vbyte (qpk9 f) (DIFF j 1)" { apply vp; assumption }
+  rewrite [v2]
+  cases "j = 0"
+  { rewrite [h3]; simp }
+  { have ej "9 + DIFF j 1 = 8 + j" { note d diff_spec "j" "1"; have u "j = 1 + DIFF j 1" { apply d; arith }; arith }
+    have lt "9 + DIFF j 1 < 16" { arith }
+    have ih0 "vbyte (qpk9 f) (DIFF j 1) = f (9 + DIFF j 1)" { apply qpk9_lane { assumption } { assumption } }
+    have ih "vbyte (qpk9 f) (DIFF j 1) = f (8 + j)" { unfold_at ih0 [ej]; assumption }
+    simp [h3, ih] }
+qed
+
+theorem qpk7_lane: !(f:num -> num) j. (!i. i < 16 ==> f i < 256) ==> 7 + j < 16 ==> vbyte (qpk7 f) j = f (7 + j)
+proof
+  intro; unfold [qpk7_def]
+  have xl "f 7 < 256" { apply h1; arith }
+  note vp vpack "f 7" "qpk8 f" "j"
+  have v2 "vbyte (f 7 + 256 * qpk8 f) j = if j = 0 then f 7 else vbyte (qpk8 f) (DIFF j 1)" { apply vp; assumption }
+  rewrite [v2]
+  cases "j = 0"
+  { rewrite [h3]; simp }
+  { have ej "8 + DIFF j 1 = 7 + j" { note d diff_spec "j" "1"; have u "j = 1 + DIFF j 1" { apply d; arith }; arith }
+    have lt "8 + DIFF j 1 < 16" { arith }
+    have ih0 "vbyte (qpk8 f) (DIFF j 1) = f (8 + DIFF j 1)" { apply qpk8_lane { assumption } { assumption } }
+    have ih "vbyte (qpk8 f) (DIFF j 1) = f (7 + j)" { unfold_at ih0 [ej]; assumption }
+    simp [h3, ih] }
+qed
+
+theorem qpk6_lane: !(f:num -> num) j. (!i. i < 16 ==> f i < 256) ==> 6 + j < 16 ==> vbyte (qpk6 f) j = f (6 + j)
+proof
+  intro; unfold [qpk6_def]
+  have xl "f 6 < 256" { apply h1; arith }
+  note vp vpack "f 6" "qpk7 f" "j"
+  have v2 "vbyte (f 6 + 256 * qpk7 f) j = if j = 0 then f 6 else vbyte (qpk7 f) (DIFF j 1)" { apply vp; assumption }
+  rewrite [v2]
+  cases "j = 0"
+  { rewrite [h3]; simp }
+  { have ej "7 + DIFF j 1 = 6 + j" { note d diff_spec "j" "1"; have u "j = 1 + DIFF j 1" { apply d; arith }; arith }
+    have lt "7 + DIFF j 1 < 16" { arith }
+    have ih0 "vbyte (qpk7 f) (DIFF j 1) = f (7 + DIFF j 1)" { apply qpk7_lane { assumption } { assumption } }
+    have ih "vbyte (qpk7 f) (DIFF j 1) = f (6 + j)" { unfold_at ih0 [ej]; assumption }
+    simp [h3, ih] }
+qed
+
+theorem qpk5_lane: !(f:num -> num) j. (!i. i < 16 ==> f i < 256) ==> 5 + j < 16 ==> vbyte (qpk5 f) j = f (5 + j)
+proof
+  intro; unfold [qpk5_def]
+  have xl "f 5 < 256" { apply h1; arith }
+  note vp vpack "f 5" "qpk6 f" "j"
+  have v2 "vbyte (f 5 + 256 * qpk6 f) j = if j = 0 then f 5 else vbyte (qpk6 f) (DIFF j 1)" { apply vp; assumption }
+  rewrite [v2]
+  cases "j = 0"
+  { rewrite [h3]; simp }
+  { have ej "6 + DIFF j 1 = 5 + j" { note d diff_spec "j" "1"; have u "j = 1 + DIFF j 1" { apply d; arith }; arith }
+    have lt "6 + DIFF j 1 < 16" { arith }
+    have ih0 "vbyte (qpk6 f) (DIFF j 1) = f (6 + DIFF j 1)" { apply qpk6_lane { assumption } { assumption } }
+    have ih "vbyte (qpk6 f) (DIFF j 1) = f (5 + j)" { unfold_at ih0 [ej]; assumption }
+    simp [h3, ih] }
+qed
+
+theorem qpk4_lane: !(f:num -> num) j. (!i. i < 16 ==> f i < 256) ==> 4 + j < 16 ==> vbyte (qpk4 f) j = f (4 + j)
+proof
+  intro; unfold [qpk4_def]
+  have xl "f 4 < 256" { apply h1; arith }
+  note vp vpack "f 4" "qpk5 f" "j"
+  have v2 "vbyte (f 4 + 256 * qpk5 f) j = if j = 0 then f 4 else vbyte (qpk5 f) (DIFF j 1)" { apply vp; assumption }
+  rewrite [v2]
+  cases "j = 0"
+  { rewrite [h3]; simp }
+  { have ej "5 + DIFF j 1 = 4 + j" { note d diff_spec "j" "1"; have u "j = 1 + DIFF j 1" { apply d; arith }; arith }
+    have lt "5 + DIFF j 1 < 16" { arith }
+    have ih0 "vbyte (qpk5 f) (DIFF j 1) = f (5 + DIFF j 1)" { apply qpk5_lane { assumption } { assumption } }
+    have ih "vbyte (qpk5 f) (DIFF j 1) = f (4 + j)" { unfold_at ih0 [ej]; assumption }
+    simp [h3, ih] }
+qed
+
+theorem qpk3_lane: !(f:num -> num) j. (!i. i < 16 ==> f i < 256) ==> 3 + j < 16 ==> vbyte (qpk3 f) j = f (3 + j)
+proof
+  intro; unfold [qpk3_def]
+  have xl "f 3 < 256" { apply h1; arith }
+  note vp vpack "f 3" "qpk4 f" "j"
+  have v2 "vbyte (f 3 + 256 * qpk4 f) j = if j = 0 then f 3 else vbyte (qpk4 f) (DIFF j 1)" { apply vp; assumption }
+  rewrite [v2]
+  cases "j = 0"
+  { rewrite [h3]; simp }
+  { have ej "4 + DIFF j 1 = 3 + j" { note d diff_spec "j" "1"; have u "j = 1 + DIFF j 1" { apply d; arith }; arith }
+    have lt "4 + DIFF j 1 < 16" { arith }
+    have ih0 "vbyte (qpk4 f) (DIFF j 1) = f (4 + DIFF j 1)" { apply qpk4_lane { assumption } { assumption } }
+    have ih "vbyte (qpk4 f) (DIFF j 1) = f (3 + j)" { unfold_at ih0 [ej]; assumption }
+    simp [h3, ih] }
+qed
+
+theorem qpk2_lane: !(f:num -> num) j. (!i. i < 16 ==> f i < 256) ==> 2 + j < 16 ==> vbyte (qpk2 f) j = f (2 + j)
+proof
+  intro; unfold [qpk2_def]
+  have xl "f 2 < 256" { apply h1; arith }
+  note vp vpack "f 2" "qpk3 f" "j"
+  have v2 "vbyte (f 2 + 256 * qpk3 f) j = if j = 0 then f 2 else vbyte (qpk3 f) (DIFF j 1)" { apply vp; assumption }
+  rewrite [v2]
+  cases "j = 0"
+  { rewrite [h3]; simp }
+  { have ej "3 + DIFF j 1 = 2 + j" { note d diff_spec "j" "1"; have u "j = 1 + DIFF j 1" { apply d; arith }; arith }
+    have lt "3 + DIFF j 1 < 16" { arith }
+    have ih0 "vbyte (qpk3 f) (DIFF j 1) = f (3 + DIFF j 1)" { apply qpk3_lane { assumption } { assumption } }
+    have ih "vbyte (qpk3 f) (DIFF j 1) = f (2 + j)" { unfold_at ih0 [ej]; assumption }
+    simp [h3, ih] }
+qed
+
+theorem qpk1_lane: !(f:num -> num) j. (!i. i < 16 ==> f i < 256) ==> 1 + j < 16 ==> vbyte (qpk1 f) j = f (1 + j)
+proof
+  intro; unfold [qpk1_def]
+  have xl "f 1 < 256" { apply h1; arith }
+  note vp vpack "f 1" "qpk2 f" "j"
+  have v2 "vbyte (f 1 + 256 * qpk2 f) j = if j = 0 then f 1 else vbyte (qpk2 f) (DIFF j 1)" { apply vp; assumption }
+  rewrite [v2]
+  cases "j = 0"
+  { rewrite [h3]; simp }
+  { have ej "2 + DIFF j 1 = 1 + j" { note d diff_spec "j" "1"; have u "j = 1 + DIFF j 1" { apply d; arith }; arith }
+    have lt "2 + DIFF j 1 < 16" { arith }
+    have ih0 "vbyte (qpk2 f) (DIFF j 1) = f (2 + DIFF j 1)" { apply qpk2_lane { assumption } { assumption } }
+    have ih "vbyte (qpk2 f) (DIFF j 1) = f (1 + j)" { unfold_at ih0 [ej]; assumption }
+    simp [h3, ih] }
+qed
+
+theorem qpk0_lane: !(f:num -> num) j. (!i. i < 16 ==> f i < 256) ==> 0 + j < 16 ==> vbyte (qpk0 f) j = f (0 + j)
+proof
+  intro; unfold [qpk0_def]
+  have xl "f 0 < 256" { apply h1; arith }
+  note vp vpack "f 0" "qpk1 f" "j"
+  have v2 "vbyte (f 0 + 256 * qpk1 f) j = if j = 0 then f 0 else vbyte (qpk1 f) (DIFF j 1)" { apply vp; assumption }
+  rewrite [v2]
+  cases "j = 0"
+  { rewrite [h3]; simp }
+  { have ej "1 + DIFF j 1 = 0 + j" { note d diff_spec "j" "1"; have u "j = 1 + DIFF j 1" { apply d; arith }; arith }
+    have lt "1 + DIFF j 1 < 16" { arith }
+    have ih0 "vbyte (qpk1 f) (DIFF j 1) = f (1 + DIFF j 1)" { apply qpk1_lane { assumption } { assumption } }
+    have ih "vbyte (qpk1 f) (DIFF j 1) = f (0 + j)" { unfold_at ih0 [ej]; assumption }
+    simp [h3, ih] }
+qed
+
+theorem qv_lane: !(f:num -> num) i. (!i. i < 16 ==> f i < 256) ==> i < 16 ==> vbyte (qpk0 f) i = f i
+proof
+  intro
+  have z "0 + i = i" { arith }
+  have lt "0 + i < 16" { arith }
+  have t "vbyte (qpk0 f) i = f (0 + i)" { apply qpk0_lane { assumption } { assumption } }
+  unfold_at t [z]; assumption
+qed
+
+define qadd4l a b i = vb4 (MOD (vw4 (vbyte a) (DIV i 4) + vw4 (vbyte b) (DIV i 4)) 4294967296) i;
+
+define qeorl a b i = vb4 (BXOR (vw4 (vbyte a) (DIV i 4)) (vw4 (vbyte b) (DIV i 4))) i;
+
+define qshl4l a k i = vb4 (MOD (vw4 (vbyte a) (DIV i 4) * pow2 k) 4294967296) i;
+
+define qsri4l a b k i = vb4 (pow2 k * DIV (vw4 (vbyte a) (DIV i 4)) (pow2 k) + DIV (vw4 (vbyte b) (DIV i 4)) (pow2 (DIFF 32 k))) i;
+
+define qextl a b k i = if i + k < 16 then MOD (vbyte a (i + k)) 256 else MOD (vbyte b (MOD (i + k) 16)) 256;
+
+define qinshl a x i = if i < 8 then vbyte a i else MOD (DIV x (pow2 (8 * DIFF i 8))) 256;
+
+define qhg a = MOD (vbyte a 8) 256 + 256 * (MOD (vbyte a 9) 256 + 256 * (MOD (vbyte a 10) 256 + 256 * (MOD (vbyte a 11) 256 + 256 * (MOD (vbyte a 12) 256 + 256 * (MOD (vbyte a 13) 256 + 256 * (MOD (vbyte a 14) 256 + 256 * (MOD (vbyte a 15) 256)))))));
 
 define qvmov (d:num) (n:num) vn z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 = qfin F T d (vbyte vn 0) F 0 0 F 0 0 F 0 0 z c (WADD p 4) nf vf 0 0 0 0 0 0 x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31;
 
@@ -1203,6 +1689,52 @@ proof
   apply qfin_ok { assumption } { intro; simp [go_def, vgo_def, qmach_def, qwr_f, qvw_f, store_zero, qvw_def, e] }
 qed
 
+define qvfmovx (d:num) (n:num) vn z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 = qfin F T d (qdg vn) F 0 0 F 0 0 F 0 0 z c (WADD p 4) nf vf 0 0 0 0 0 0 x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31;
+
+define qvfmovd (d:num) (n:num) rn z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 = qfin F F 0 0 F 0 0 F 0 0 T d (qd0 rn) z c (WADD p 4) nf vf 0 0 0 0 0 0 x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31;
+
+define qvfadd (d:num) (n:num) (m:num) vn vm z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 = qfin F F 0 0 F 0 0 F 0 0 T d (qd0 (fadd (qdg vn) (qdg vm))) z c (WADD p 4) nf vf 0 0 0 0 0 0 x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31;
+
+define qvfmul (d:num) (n:num) (m:num) vn vm z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 = qfin F F 0 0 F 0 0 F 0 0 T d (qd0 (fmul (qdg vn) (qdg vm))) z c (WADD p 4) nf vf 0 0 0 0 0 0 x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31;
+
+theorem qvfmovx_ok: !d n z c p nf vf R W x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 r h. qin x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 r h ==> n < 32 ==> qagree (qvfmovx d n (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31) (go (Vector (Vfmovx d n)) R W r z c p h nf vf) mb r h
+proof
+  intro; have ln "!i. i < 16 ==> lanes r n i = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) i" { apply qlanes "x0" "x1" "x2" "x3" "x4" "x5" "x6" "x7" "x8" "x9" "x10" "x11" "x12" "x13" "x14" "x15" "x16" "x17" "x18" "x19" "x20" "x21" "x22" "x23" "x24" "x25" "x26" "x27" "x28" "x29" "x30" "x31" "w0" "w1" "w2" "w3" "w4" "w5" "w6" "w7" "w8" "w9" "w10" "w11" "w12" "w13" "w14" "w15" "w16" "w17" "w18" "w19" "w20" "w21" "w22" "w23" "w24" "w25" "w26" "w27" "w28" "w29" "w30" "w31" "mb" "m0" "m1" "m2" "m3" "m4" "m5" "m6" "m7" "m8" "m9" "m10" "m11" "m12" "m13" "m14" "m15" "m16" "m17" "m18" "m19" "m20" "m21" "m22" "m23" "m24" "m25" "m26" "m27" "m28" "m29" "m30" "m31" "r" "h" "n" { assumption } { assumption } }
+  have a "dget r n = qdg (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31)" { unfold [dget_def, qdg_def]; have bn0 "lanes r n 0 = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 0" { apply ln; arith }; have bn1 "lanes r n 1 = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 1" { apply ln; arith }; have bn2 "lanes r n 2 = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 2" { apply ln; arith }; have bn3 "lanes r n 3 = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 3" { apply ln; arith }; have bn4 "lanes r n 4 = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 4" { apply ln; arith }; have bn5 "lanes r n 5 = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 5" { apply ln; arith }; have bn6 "lanes r n 6 = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 6" { apply ln; arith }; have bn7 "lanes r n 7 = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 7" { apply ln; arith }; simp [bn0, bn1, bn2, bn3, bn4, bn5, bn6, bn7] }
+  unfold [qvfmovx_def]
+  apply qfin_ok { assumption } { intro; simp [go_def, vgo_def, qmach_def, qwr_f, qvw_f, store_zero, qwr_def, a] }
+qed
+
+theorem qvfmovd_ok: !d n z c p nf vf R W x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 r h. qin x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 r h ==> n < 32 ==> qagree (qvfmovd d n (RG n x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31) z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31) (go (Vector (Vfmovd d n)) R W r z c p h nf vf) mb r h
+proof
+  intro
+  note en qrg "x0" "x1" "x2" "x3" "x4" "x5" "x6" "x7" "x8" "x9" "x10" "x11" "x12" "x13" "x14" "x15" "x16" "x17" "x18" "x19" "x20" "x21" "x22" "x23" "x24" "x25" "x26" "x27" "x28" "x29" "x30" "x31" "w0" "w1" "w2" "w3" "w4" "w5" "w6" "w7" "w8" "w9" "w10" "w11" "w12" "w13" "w14" "w15" "w16" "w17" "w18" "w19" "w20" "w21" "w22" "w23" "w24" "w25" "w26" "w27" "w28" "w29" "w30" "w31" "mb" "m0" "m1" "m2" "m3" "m4" "m5" "m6" "m7" "m8" "m9" "m10" "m11" "m12" "m13" "m14" "m15" "m16" "m17" "m18" "m19" "m20" "m21" "m22" "m23" "m24" "m25" "m26" "m27" "m28" "m29" "m30" "m31" "r" "h" "n"
+  rewrite [en]
+  have e "setv r d (dput (r n)) = setv r d (\i. vbyte (qd0 (r n)) i)" { apply setv_eq; intro; apply qd_lane }
+  unfold [qvfmovd_def]
+  apply qfin_ok { assumption } { intro; simp [go_def, vgo_def, qmach_def, qwr_f, qvw_f, store_zero, qvw_def, e] }
+qed
+
+theorem qvfadd_ok: !d n m z c p nf vf R W x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 r h. qin x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 r h ==> n < 32 ==> m < 32 ==> qagree (qvfadd d n m (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31) (go (Vector (Vfadd d n m)) R W r z c p h nf vf) mb r h
+proof
+  intro; have ln "!i. i < 16 ==> lanes r n i = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) i" { apply qlanes "x0" "x1" "x2" "x3" "x4" "x5" "x6" "x7" "x8" "x9" "x10" "x11" "x12" "x13" "x14" "x15" "x16" "x17" "x18" "x19" "x20" "x21" "x22" "x23" "x24" "x25" "x26" "x27" "x28" "x29" "x30" "x31" "w0" "w1" "w2" "w3" "w4" "w5" "w6" "w7" "w8" "w9" "w10" "w11" "w12" "w13" "w14" "w15" "w16" "w17" "w18" "w19" "w20" "w21" "w22" "w23" "w24" "w25" "w26" "w27" "w28" "w29" "w30" "w31" "mb" "m0" "m1" "m2" "m3" "m4" "m5" "m6" "m7" "m8" "m9" "m10" "m11" "m12" "m13" "m14" "m15" "m16" "m17" "m18" "m19" "m20" "m21" "m22" "m23" "m24" "m25" "m26" "m27" "m28" "m29" "m30" "m31" "r" "h" "n" { assumption } { assumption } }; have lm "!i. i < 16 ==> lanes r m i = vbyte (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) i" { apply qlanes "x0" "x1" "x2" "x3" "x4" "x5" "x6" "x7" "x8" "x9" "x10" "x11" "x12" "x13" "x14" "x15" "x16" "x17" "x18" "x19" "x20" "x21" "x22" "x23" "x24" "x25" "x26" "x27" "x28" "x29" "x30" "x31" "w0" "w1" "w2" "w3" "w4" "w5" "w6" "w7" "w8" "w9" "w10" "w11" "w12" "w13" "w14" "w15" "w16" "w17" "w18" "w19" "w20" "w21" "w22" "w23" "w24" "w25" "w26" "w27" "w28" "w29" "w30" "w31" "mb" "m0" "m1" "m2" "m3" "m4" "m5" "m6" "m7" "m8" "m9" "m10" "m11" "m12" "m13" "m14" "m15" "m16" "m17" "m18" "m19" "m20" "m21" "m22" "m23" "m24" "m25" "m26" "m27" "m28" "m29" "m30" "m31" "r" "h" "m" { assumption } { assumption } }
+  have a "dget r n = qdg (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31)" { unfold [dget_def, qdg_def]; have bn0 "lanes r n 0 = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 0" { apply ln; arith }; have bn1 "lanes r n 1 = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 1" { apply ln; arith }; have bn2 "lanes r n 2 = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 2" { apply ln; arith }; have bn3 "lanes r n 3 = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 3" { apply ln; arith }; have bn4 "lanes r n 4 = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 4" { apply ln; arith }; have bn5 "lanes r n 5 = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 5" { apply ln; arith }; have bn6 "lanes r n 6 = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 6" { apply ln; arith }; have bn7 "lanes r n 7 = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 7" { apply ln; arith }; simp [bn0, bn1, bn2, bn3, bn4, bn5, bn6, bn7] }
+  have b "dget r m = qdg (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31)" { unfold [dget_def, qdg_def]; have bm0 "lanes r m 0 = vbyte (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 0" { apply lm; arith }; have bm1 "lanes r m 1 = vbyte (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 1" { apply lm; arith }; have bm2 "lanes r m 2 = vbyte (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 2" { apply lm; arith }; have bm3 "lanes r m 3 = vbyte (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 3" { apply lm; arith }; have bm4 "lanes r m 4 = vbyte (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 4" { apply lm; arith }; have bm5 "lanes r m 5 = vbyte (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 5" { apply lm; arith }; have bm6 "lanes r m 6 = vbyte (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 6" { apply lm; arith }; have bm7 "lanes r m 7 = vbyte (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 7" { apply lm; arith }; simp [bm0, bm1, bm2, bm3, bm4, bm5, bm6, bm7] }
+  have e "setv r d (dput (fadd (qdg (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31)) (qdg (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31)))) = setv r d (\i. vbyte (qd0 (fadd (qdg (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31)) (qdg (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31)))) i)" { apply setv_eq; intro; apply qd_lane }
+  unfold [qvfadd_def]
+  apply qfin_ok { assumption } { intro; simp [go_def, vgo_def, qmach_def, qwr_f, qvw_f, store_zero, qvw_def, a, b, e] }
+qed
+
+theorem qvfmul_ok: !d n m z c p nf vf R W x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 r h. qin x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 r h ==> n < 32 ==> m < 32 ==> qagree (qvfmul d n m (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31) (go (Vector (Vfmul d n m)) R W r z c p h nf vf) mb r h
+proof
+  intro; have ln "!i. i < 16 ==> lanes r n i = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) i" { apply qlanes "x0" "x1" "x2" "x3" "x4" "x5" "x6" "x7" "x8" "x9" "x10" "x11" "x12" "x13" "x14" "x15" "x16" "x17" "x18" "x19" "x20" "x21" "x22" "x23" "x24" "x25" "x26" "x27" "x28" "x29" "x30" "x31" "w0" "w1" "w2" "w3" "w4" "w5" "w6" "w7" "w8" "w9" "w10" "w11" "w12" "w13" "w14" "w15" "w16" "w17" "w18" "w19" "w20" "w21" "w22" "w23" "w24" "w25" "w26" "w27" "w28" "w29" "w30" "w31" "mb" "m0" "m1" "m2" "m3" "m4" "m5" "m6" "m7" "m8" "m9" "m10" "m11" "m12" "m13" "m14" "m15" "m16" "m17" "m18" "m19" "m20" "m21" "m22" "m23" "m24" "m25" "m26" "m27" "m28" "m29" "m30" "m31" "r" "h" "n" { assumption } { assumption } }; have lm "!i. i < 16 ==> lanes r m i = vbyte (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) i" { apply qlanes "x0" "x1" "x2" "x3" "x4" "x5" "x6" "x7" "x8" "x9" "x10" "x11" "x12" "x13" "x14" "x15" "x16" "x17" "x18" "x19" "x20" "x21" "x22" "x23" "x24" "x25" "x26" "x27" "x28" "x29" "x30" "x31" "w0" "w1" "w2" "w3" "w4" "w5" "w6" "w7" "w8" "w9" "w10" "w11" "w12" "w13" "w14" "w15" "w16" "w17" "w18" "w19" "w20" "w21" "w22" "w23" "w24" "w25" "w26" "w27" "w28" "w29" "w30" "w31" "mb" "m0" "m1" "m2" "m3" "m4" "m5" "m6" "m7" "m8" "m9" "m10" "m11" "m12" "m13" "m14" "m15" "m16" "m17" "m18" "m19" "m20" "m21" "m22" "m23" "m24" "m25" "m26" "m27" "m28" "m29" "m30" "m31" "r" "h" "m" { assumption } { assumption } }
+  have a "dget r n = qdg (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31)" { unfold [dget_def, qdg_def]; have bn0 "lanes r n 0 = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 0" { apply ln; arith }; have bn1 "lanes r n 1 = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 1" { apply ln; arith }; have bn2 "lanes r n 2 = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 2" { apply ln; arith }; have bn3 "lanes r n 3 = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 3" { apply ln; arith }; have bn4 "lanes r n 4 = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 4" { apply ln; arith }; have bn5 "lanes r n 5 = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 5" { apply ln; arith }; have bn6 "lanes r n 6 = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 6" { apply ln; arith }; have bn7 "lanes r n 7 = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 7" { apply ln; arith }; simp [bn0, bn1, bn2, bn3, bn4, bn5, bn6, bn7] }
+  have b "dget r m = qdg (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31)" { unfold [dget_def, qdg_def]; have bm0 "lanes r m 0 = vbyte (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 0" { apply lm; arith }; have bm1 "lanes r m 1 = vbyte (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 1" { apply lm; arith }; have bm2 "lanes r m 2 = vbyte (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 2" { apply lm; arith }; have bm3 "lanes r m 3 = vbyte (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 3" { apply lm; arith }; have bm4 "lanes r m 4 = vbyte (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 4" { apply lm; arith }; have bm5 "lanes r m 5 = vbyte (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 5" { apply lm; arith }; have bm6 "lanes r m 6 = vbyte (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 6" { apply lm; arith }; have bm7 "lanes r m 7 = vbyte (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 7" { apply lm; arith }; simp [bm0, bm1, bm2, bm3, bm4, bm5, bm6, bm7] }
+  have e "setv r d (dput (fmul (qdg (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31)) (qdg (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31)))) = setv r d (\i. vbyte (qd0 (fmul (qdg (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31)) (qdg (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31)))) i)" { apply setv_eq; intro; apply qd_lane }
+  unfold [qvfmul_def]
+  apply qfin_ok { assumption } { intro; simp [go_def, vgo_def, qmach_def, qwr_f, qvw_f, store_zero, qvw_def, a, b, e] }
+qed
+
 theorem qvldr_ok: !w t n m z c p nf vf rl1 rh1 rl2 rh2 wl1 wh1 wl2 wh2 x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 r h. qin x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 r h ==> n < 32 ==> m < 32 ==> qagree (qvldr w t n m (RG n x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31) (RG m x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31) z c p nf vf rl1 rh1 rl2 rh2 wl1 wh1 wl2 wh2 x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31) (go (Vector (Vldr w t n m)) (qR rl1 rh1 rl2 rh2) (qR wl1 wh1 wl2 wh2) r z c p h nf vf) mb r h
 proof
   intro
@@ -1234,6 +1766,113 @@ proof
         { have il "~(i < w)" { assumption }; simp [il] } }
       simp [go_def, vgo_def, qmach_def, qwr_f, qvw_f, store_zero, qvw_def, cr, e] } }
   { intro; apply qfin_ok { assumption } { intro; have nc "~(!j. j < w ==> qR rl1 rh1 rl2 rh2 (WADD (WADD (r n) (r m)) j))" { rewrite [qrw_back]; assumption }; simp [go_def, vgo_def, qmach_def, qwr_f, qvw_f, store_zero, nc] } }
+qed
+
+define qvadd4 (d:num) (n:num) (m:num) vn vm z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 = qfin F F 0 0 F 0 0 F 0 0 T d (qpk0 (qadd4l vn vm)) z c (WADD p 4) nf vf 0 0 0 0 0 0 x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31;
+
+theorem qvadd4_ok: !d n m z c p nf vf R W x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 r h. qin x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 r h ==> n < 32 ==> m < 32 ==> qagree (qvadd4 d n m (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31) (go (Vector (Vadd4 d n m)) R W r z c p h nf vf) mb r h
+proof
+  intro; have ln "!i. i < 16 ==> lanes r n i = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) i" { apply qlanes "x0" "x1" "x2" "x3" "x4" "x5" "x6" "x7" "x8" "x9" "x10" "x11" "x12" "x13" "x14" "x15" "x16" "x17" "x18" "x19" "x20" "x21" "x22" "x23" "x24" "x25" "x26" "x27" "x28" "x29" "x30" "x31" "w0" "w1" "w2" "w3" "w4" "w5" "w6" "w7" "w8" "w9" "w10" "w11" "w12" "w13" "w14" "w15" "w16" "w17" "w18" "w19" "w20" "w21" "w22" "w23" "w24" "w25" "w26" "w27" "w28" "w29" "w30" "w31" "mb" "m0" "m1" "m2" "m3" "m4" "m5" "m6" "m7" "m8" "m9" "m10" "m11" "m12" "m13" "m14" "m15" "m16" "m17" "m18" "m19" "m20" "m21" "m22" "m23" "m24" "m25" "m26" "m27" "m28" "m29" "m30" "m31" "r" "h" "n" { assumption } { assumption } }; have lm "!i. i < 16 ==> lanes r m i = vbyte (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) i" { apply qlanes "x0" "x1" "x2" "x3" "x4" "x5" "x6" "x7" "x8" "x9" "x10" "x11" "x12" "x13" "x14" "x15" "x16" "x17" "x18" "x19" "x20" "x21" "x22" "x23" "x24" "x25" "x26" "x27" "x28" "x29" "x30" "x31" "w0" "w1" "w2" "w3" "w4" "w5" "w6" "w7" "w8" "w9" "w10" "w11" "w12" "w13" "w14" "w15" "w16" "w17" "w18" "w19" "w20" "w21" "w22" "w23" "w24" "w25" "w26" "w27" "w28" "w29" "w30" "w31" "mb" "m0" "m1" "m2" "m3" "m4" "m5" "m6" "m7" "m8" "m9" "m10" "m11" "m12" "m13" "m14" "m15" "m16" "m17" "m18" "m19" "m20" "m21" "m22" "m23" "m24" "m25" "m26" "m27" "m28" "m29" "m30" "m31" "r" "h" "m" { assumption } { assumption } }
+  have bd "!i. i < 16 ==> qadd4l (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) i < 256" { intro; unfold [qadd4l_def]; apply vb4_small }
+  have e "setv r d (\i. vb4 (MOD (vw4 (lanes r n) (DIV i 4) + vw4 (lanes r m) (DIV i 4)) 4294967296) i) = setv r d (\i. vbyte (qpk0 (qadd4l (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31))) i)"
+  { apply setv_eq; intro
+    have dl "DIV i 4 < 4" { apply div4_lt; assumption }
+    have a1 "vw4 (lanes r n) (DIV i 4) = vw4 (vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31)) (DIV i 4)" { apply vw4_agree "lanes r n" "vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31)" "DIV i 4" { assumption } { assumption } }
+    have a2 "vw4 (lanes r m) (DIV i 4) = vw4 (vbyte (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31)) (DIV i 4)" { apply vw4_agree "lanes r m" "vbyte (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31)" "DIV i 4" { assumption } { assumption } }
+    have q "vbyte (qpk0 (qadd4l (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31))) i = qadd4l (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) i" { apply qv_lane { assumption } { assumption } }
+    simp [a1, a2, q, qadd4l_def] }
+  unfold [qvadd4_def]
+  apply qfin_ok { assumption } { intro; simp [go_def, vgo_def, qmach_def, qwr_f, qvw_f, store_zero, qvw_def, e] }
+qed
+
+define qveor (d:num) (n:num) (m:num) vn vm z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 = qfin F F 0 0 F 0 0 F 0 0 T d (qpk0 (qeorl vn vm)) z c (WADD p 4) nf vf 0 0 0 0 0 0 x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31;
+
+theorem qveor_ok: !d n m z c p nf vf R W x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 r h. qin x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 r h ==> n < 32 ==> m < 32 ==> qagree (qveor d n m (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31) (go (Vector (Veor d n m)) R W r z c p h nf vf) mb r h
+proof
+  intro; have ln "!i. i < 16 ==> lanes r n i = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) i" { apply qlanes "x0" "x1" "x2" "x3" "x4" "x5" "x6" "x7" "x8" "x9" "x10" "x11" "x12" "x13" "x14" "x15" "x16" "x17" "x18" "x19" "x20" "x21" "x22" "x23" "x24" "x25" "x26" "x27" "x28" "x29" "x30" "x31" "w0" "w1" "w2" "w3" "w4" "w5" "w6" "w7" "w8" "w9" "w10" "w11" "w12" "w13" "w14" "w15" "w16" "w17" "w18" "w19" "w20" "w21" "w22" "w23" "w24" "w25" "w26" "w27" "w28" "w29" "w30" "w31" "mb" "m0" "m1" "m2" "m3" "m4" "m5" "m6" "m7" "m8" "m9" "m10" "m11" "m12" "m13" "m14" "m15" "m16" "m17" "m18" "m19" "m20" "m21" "m22" "m23" "m24" "m25" "m26" "m27" "m28" "m29" "m30" "m31" "r" "h" "n" { assumption } { assumption } }; have lm "!i. i < 16 ==> lanes r m i = vbyte (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) i" { apply qlanes "x0" "x1" "x2" "x3" "x4" "x5" "x6" "x7" "x8" "x9" "x10" "x11" "x12" "x13" "x14" "x15" "x16" "x17" "x18" "x19" "x20" "x21" "x22" "x23" "x24" "x25" "x26" "x27" "x28" "x29" "x30" "x31" "w0" "w1" "w2" "w3" "w4" "w5" "w6" "w7" "w8" "w9" "w10" "w11" "w12" "w13" "w14" "w15" "w16" "w17" "w18" "w19" "w20" "w21" "w22" "w23" "w24" "w25" "w26" "w27" "w28" "w29" "w30" "w31" "mb" "m0" "m1" "m2" "m3" "m4" "m5" "m6" "m7" "m8" "m9" "m10" "m11" "m12" "m13" "m14" "m15" "m16" "m17" "m18" "m19" "m20" "m21" "m22" "m23" "m24" "m25" "m26" "m27" "m28" "m29" "m30" "m31" "r" "h" "m" { assumption } { assumption } }
+  have bd "!i. i < 16 ==> qeorl (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) i < 256" { intro; unfold [qeorl_def]; apply vb4_small }
+  have e "setv r d (\i. vb4 (BXOR (vw4 (lanes r n) (DIV i 4)) (vw4 (lanes r m) (DIV i 4))) i) = setv r d (\i. vbyte (qpk0 (qeorl (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31))) i)"
+  { apply setv_eq; intro
+    have dl "DIV i 4 < 4" { apply div4_lt; assumption }
+    have a1 "vw4 (lanes r n) (DIV i 4) = vw4 (vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31)) (DIV i 4)" { apply vw4_agree "lanes r n" "vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31)" "DIV i 4" { assumption } { assumption } }
+    have a2 "vw4 (lanes r m) (DIV i 4) = vw4 (vbyte (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31)) (DIV i 4)" { apply vw4_agree "lanes r m" "vbyte (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31)" "DIV i 4" { assumption } { assumption } }
+    have q "vbyte (qpk0 (qeorl (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31))) i = qeorl (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) i" { apply qv_lane { assumption } { assumption } }
+    simp [a1, a2, q, qeorl_def] }
+  unfold [qveor_def]
+  apply qfin_ok { assumption } { intro; simp [go_def, vgo_def, qmach_def, qwr_f, qvw_f, store_zero, qvw_def, e] }
+qed
+
+define qvshl4 (d:num) (n:num) (k:num) vn z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 = qfin F F 0 0 F 0 0 F 0 0 T d (qpk0 (qshl4l vn k)) z c (WADD p 4) nf vf 0 0 0 0 0 0 x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31;
+
+theorem qvshl4_ok: !d n k z c p nf vf R W x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 r h. qin x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 r h ==> n < 32 ==> qagree (qvshl4 d n k (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31) (go (Vector (Vshl4 d n k)) R W r z c p h nf vf) mb r h
+proof
+  intro; have ln "!i. i < 16 ==> lanes r n i = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) i" { apply qlanes "x0" "x1" "x2" "x3" "x4" "x5" "x6" "x7" "x8" "x9" "x10" "x11" "x12" "x13" "x14" "x15" "x16" "x17" "x18" "x19" "x20" "x21" "x22" "x23" "x24" "x25" "x26" "x27" "x28" "x29" "x30" "x31" "w0" "w1" "w2" "w3" "w4" "w5" "w6" "w7" "w8" "w9" "w10" "w11" "w12" "w13" "w14" "w15" "w16" "w17" "w18" "w19" "w20" "w21" "w22" "w23" "w24" "w25" "w26" "w27" "w28" "w29" "w30" "w31" "mb" "m0" "m1" "m2" "m3" "m4" "m5" "m6" "m7" "m8" "m9" "m10" "m11" "m12" "m13" "m14" "m15" "m16" "m17" "m18" "m19" "m20" "m21" "m22" "m23" "m24" "m25" "m26" "m27" "m28" "m29" "m30" "m31" "r" "h" "n" { assumption } { assumption } }
+  have bd "!i. i < 16 ==> qshl4l (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) k i < 256" { intro; unfold [qshl4l_def]; apply vb4_small }
+  have e "setv r d (\i. vb4 (MOD (vw4 (lanes r n) (DIV i 4) * pow2 k) 4294967296) i) = setv r d (\i. vbyte (qpk0 (qshl4l (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) k)) i)"
+  { apply setv_eq; intro
+    have dl "DIV i 4 < 4" { apply div4_lt; assumption }
+    have a1 "vw4 (lanes r n) (DIV i 4) = vw4 (vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31)) (DIV i 4)" { apply vw4_agree "lanes r n" "vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31)" "DIV i 4" { assumption } { assumption } }
+    have q "vbyte (qpk0 (qshl4l (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) k)) i = qshl4l (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) k i" { apply qv_lane { assumption } { assumption } }
+    simp [a1, q, qshl4l_def] }
+  unfold [qvshl4_def]
+  apply qfin_ok { assumption } { intro; simp [go_def, vgo_def, qmach_def, qwr_f, qvw_f, store_zero, qvw_def, e] }
+qed
+
+define qvsri4 (d:num) (n:num) (k:num) va vb z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 = qfin F F 0 0 F 0 0 F 0 0 T d (qpk0 (qsri4l va vb k)) z c (WADD p 4) nf vf 0 0 0 0 0 0 x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31;
+
+theorem qvsri4_ok: !d n k z c p nf vf R W x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 r h. qin x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 r h ==> d < 32 ==> n < 32 ==> qagree (qvsri4 d n k (VG d w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31) (go (Vector (Vsri4 d n k)) R W r z c p h nf vf) mb r h
+proof
+  intro; have ld "!i. i < 16 ==> lanes r d i = vbyte (VG d w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) i" { apply qlanes "x0" "x1" "x2" "x3" "x4" "x5" "x6" "x7" "x8" "x9" "x10" "x11" "x12" "x13" "x14" "x15" "x16" "x17" "x18" "x19" "x20" "x21" "x22" "x23" "x24" "x25" "x26" "x27" "x28" "x29" "x30" "x31" "w0" "w1" "w2" "w3" "w4" "w5" "w6" "w7" "w8" "w9" "w10" "w11" "w12" "w13" "w14" "w15" "w16" "w17" "w18" "w19" "w20" "w21" "w22" "w23" "w24" "w25" "w26" "w27" "w28" "w29" "w30" "w31" "mb" "m0" "m1" "m2" "m3" "m4" "m5" "m6" "m7" "m8" "m9" "m10" "m11" "m12" "m13" "m14" "m15" "m16" "m17" "m18" "m19" "m20" "m21" "m22" "m23" "m24" "m25" "m26" "m27" "m28" "m29" "m30" "m31" "r" "h" "d" { assumption } { assumption } }; have ln "!i. i < 16 ==> lanes r n i = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) i" { apply qlanes "x0" "x1" "x2" "x3" "x4" "x5" "x6" "x7" "x8" "x9" "x10" "x11" "x12" "x13" "x14" "x15" "x16" "x17" "x18" "x19" "x20" "x21" "x22" "x23" "x24" "x25" "x26" "x27" "x28" "x29" "x30" "x31" "w0" "w1" "w2" "w3" "w4" "w5" "w6" "w7" "w8" "w9" "w10" "w11" "w12" "w13" "w14" "w15" "w16" "w17" "w18" "w19" "w20" "w21" "w22" "w23" "w24" "w25" "w26" "w27" "w28" "w29" "w30" "w31" "mb" "m0" "m1" "m2" "m3" "m4" "m5" "m6" "m7" "m8" "m9" "m10" "m11" "m12" "m13" "m14" "m15" "m16" "m17" "m18" "m19" "m20" "m21" "m22" "m23" "m24" "m25" "m26" "m27" "m28" "m29" "m30" "m31" "r" "h" "n" { assumption } { assumption } }
+  have bd "!i. i < 16 ==> qsri4l (VG d w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) k i < 256" { intro; unfold [qsri4l_def]; apply vb4_small }
+  have e "setv r d (\i. vb4 (pow2 k * DIV (vw4 (lanes r d) (DIV i 4)) (pow2 k) + DIV (vw4 (lanes r n) (DIV i 4)) (pow2 (DIFF 32 k))) i) = setv r d (\i. vbyte (qpk0 (qsri4l (VG d w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) k)) i)"
+  { apply setv_eq; intro
+    have dl "DIV i 4 < 4" { apply div4_lt; assumption }
+    have a1 "vw4 (lanes r d) (DIV i 4) = vw4 (vbyte (VG d w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31)) (DIV i 4)" { apply vw4_agree "lanes r d" "vbyte (VG d w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31)" "DIV i 4" { assumption } { assumption } }
+    have a2 "vw4 (lanes r n) (DIV i 4) = vw4 (vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31)) (DIV i 4)" { apply vw4_agree "lanes r n" "vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31)" "DIV i 4" { assumption } { assumption } }
+    have q "vbyte (qpk0 (qsri4l (VG d w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) k)) i = qsri4l (VG d w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) k i" { apply qv_lane { assumption } { assumption } }
+    simp [a1, a2, q, qsri4l_def] }
+  unfold [qvsri4_def]
+  apply qfin_ok { assumption } { intro; simp [go_def, vgo_def, qmach_def, qwr_f, qvw_f, store_zero, qvw_def, e] }
+qed
+
+define qvext (d:num) (n:num) (m:num) (k:num) vn vm z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 = qfin F F 0 0 F 0 0 F 0 0 T d (qpk0 (qextl vn vm k)) z c (WADD p 4) nf vf 0 0 0 0 0 0 x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31;
+
+theorem qvext_ok: !d n m k z c p nf vf R W x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 r h. qin x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 r h ==> n < 32 ==> m < 32 ==> qagree (qvext d n m k (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31) (go (Vector (Vext d n m k)) R W r z c p h nf vf) mb r h
+proof
+  intro; have ln "!i. i < 16 ==> lanes r n i = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) i" { apply qlanes "x0" "x1" "x2" "x3" "x4" "x5" "x6" "x7" "x8" "x9" "x10" "x11" "x12" "x13" "x14" "x15" "x16" "x17" "x18" "x19" "x20" "x21" "x22" "x23" "x24" "x25" "x26" "x27" "x28" "x29" "x30" "x31" "w0" "w1" "w2" "w3" "w4" "w5" "w6" "w7" "w8" "w9" "w10" "w11" "w12" "w13" "w14" "w15" "w16" "w17" "w18" "w19" "w20" "w21" "w22" "w23" "w24" "w25" "w26" "w27" "w28" "w29" "w30" "w31" "mb" "m0" "m1" "m2" "m3" "m4" "m5" "m6" "m7" "m8" "m9" "m10" "m11" "m12" "m13" "m14" "m15" "m16" "m17" "m18" "m19" "m20" "m21" "m22" "m23" "m24" "m25" "m26" "m27" "m28" "m29" "m30" "m31" "r" "h" "n" { assumption } { assumption } }; have lm "!i. i < 16 ==> lanes r m i = vbyte (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) i" { apply qlanes "x0" "x1" "x2" "x3" "x4" "x5" "x6" "x7" "x8" "x9" "x10" "x11" "x12" "x13" "x14" "x15" "x16" "x17" "x18" "x19" "x20" "x21" "x22" "x23" "x24" "x25" "x26" "x27" "x28" "x29" "x30" "x31" "w0" "w1" "w2" "w3" "w4" "w5" "w6" "w7" "w8" "w9" "w10" "w11" "w12" "w13" "w14" "w15" "w16" "w17" "w18" "w19" "w20" "w21" "w22" "w23" "w24" "w25" "w26" "w27" "w28" "w29" "w30" "w31" "mb" "m0" "m1" "m2" "m3" "m4" "m5" "m6" "m7" "m8" "m9" "m10" "m11" "m12" "m13" "m14" "m15" "m16" "m17" "m18" "m19" "m20" "m21" "m22" "m23" "m24" "m25" "m26" "m27" "m28" "m29" "m30" "m31" "r" "h" "m" { assumption } { assumption } }
+  have bd "!i. i < 16 ==> qextl (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) k i < 256" { intro; unfold [qextl_def]; cases "i + k < 16" { have cc "i + k < 16" { assumption }; simp [cc]; apply mod256 } { have cc "~(i + k < 16)" { assumption }; simp [cc]; apply mod256 } }
+  have e "setv r d (\i. if i + k < 16 then MOD (lanes r n (i + k)) 256 else MOD (lanes r m (MOD (i + k) 16)) 256) = setv r d (\i. vbyte (qpk0 (qextl (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) k)) i)"
+  { apply setv_eq; intro
+    have a1 "(if i + k < 16 then MOD (lanes r n (i + k)) 256 else MOD (lanes r m (MOD (i + k) 16)) 256) = (if i + k < 16 then MOD (vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) (i + k)) 256 else MOD (vbyte (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) (MOD (i + k) 16)) 256)" { cases "i + k < 16" { have cc "i + k < 16" { assumption }; have x "lanes r n (i + k) = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) (i + k)" { apply ln; assumption }; simp [cc, x] } { have cc "~(i + k < 16)" { assumption }; have ml "MOD (i + k) 16 < 16" { apply m16 }; have x "lanes r m (MOD (i + k) 16) = vbyte (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) (MOD (i + k) 16)" { apply lm; assumption }; simp [cc, x] } }
+    have q "vbyte (qpk0 (qextl (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) k)) i = qextl (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) (VG m w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) k i" { apply qv_lane { assumption } { assumption } }
+    simp [a1, q, qextl_def] }
+  unfold [qvext_def]
+  apply qfin_ok { assumption } { intro; simp [go_def, vgo_def, qmach_def, qwr_f, qvw_f, store_zero, qvw_def, e] }
+qed
+
+define qvinsh (d:num) (n:num) rn va z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 = qfin F F 0 0 F 0 0 F 0 0 T d (qpk0 (qinshl va rn)) z c (WADD p 4) nf vf 0 0 0 0 0 0 x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31;
+
+theorem qvinsh_ok: !d n z c p nf vf R W x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 r h. qin x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 r h ==> d < 32 ==> n < 32 ==> qagree (qvinsh d n (RG n x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31) (VG d w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31) (go (Vector (Vinsh d n)) R W r z c p h nf vf) mb r h
+proof
+  intro; note en qrg "x0" "x1" "x2" "x3" "x4" "x5" "x6" "x7" "x8" "x9" "x10" "x11" "x12" "x13" "x14" "x15" "x16" "x17" "x18" "x19" "x20" "x21" "x22" "x23" "x24" "x25" "x26" "x27" "x28" "x29" "x30" "x31" "w0" "w1" "w2" "w3" "w4" "w5" "w6" "w7" "w8" "w9" "w10" "w11" "w12" "w13" "w14" "w15" "w16" "w17" "w18" "w19" "w20" "w21" "w22" "w23" "w24" "w25" "w26" "w27" "w28" "w29" "w30" "w31" "mb" "m0" "m1" "m2" "m3" "m4" "m5" "m6" "m7" "m8" "m9" "m10" "m11" "m12" "m13" "m14" "m15" "m16" "m17" "m18" "m19" "m20" "m21" "m22" "m23" "m24" "m25" "m26" "m27" "m28" "m29" "m30" "m31" "r" "h" "n"; rewrite [en]; have ld "!i. i < 16 ==> lanes r d i = vbyte (VG d w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) i" { apply qlanes "x0" "x1" "x2" "x3" "x4" "x5" "x6" "x7" "x8" "x9" "x10" "x11" "x12" "x13" "x14" "x15" "x16" "x17" "x18" "x19" "x20" "x21" "x22" "x23" "x24" "x25" "x26" "x27" "x28" "x29" "x30" "x31" "w0" "w1" "w2" "w3" "w4" "w5" "w6" "w7" "w8" "w9" "w10" "w11" "w12" "w13" "w14" "w15" "w16" "w17" "w18" "w19" "w20" "w21" "w22" "w23" "w24" "w25" "w26" "w27" "w28" "w29" "w30" "w31" "mb" "m0" "m1" "m2" "m3" "m4" "m5" "m6" "m7" "m8" "m9" "m10" "m11" "m12" "m13" "m14" "m15" "m16" "m17" "m18" "m19" "m20" "m21" "m22" "m23" "m24" "m25" "m26" "m27" "m28" "m29" "m30" "m31" "r" "h" "d" { assumption } { assumption } }
+  have bd "!i. i < 16 ==> qinshl (VG d w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) (r n) i < 256" { intro; unfold [qinshl_def]; cases "i < 8" { have cc "i < 8" { assumption }; simp [cc]; apply vbyte_lt } { have cc "~(i < 8)" { assumption }; simp [cc]; apply mod256 } }
+  have e "setv r d (\i. if i < 8 then lanes r d i else MOD (DIV (r n) (pow2 (8 * DIFF i 8))) 256) = setv r d (\i. vbyte (qpk0 (qinshl (VG d w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) (r n))) i)"
+  { apply setv_eq; intro
+    have a1 "lanes r d i = vbyte (VG d w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) i" { apply ld; assumption }
+    have q "vbyte (qpk0 (qinshl (VG d w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) (r n))) i = qinshl (VG d w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) (r n) i" { apply qv_lane { assumption } { assumption } }
+    simp [a1, q, qinshl_def] }
+  unfold [qvinsh_def]
+  apply qfin_ok { assumption } { intro; simp [go_def, vgo_def, qmach_def, qwr_f, qvw_f, store_zero, qvw_def, e] }
+qed
+
+define qvmovh (d:num) (n:num) vn z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 = qfin F T d (qhg vn) F 0 0 F 0 0 F 0 0 z c (WADD p 4) nf vf 0 0 0 0 0 0 x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31;
+
+theorem qvmovh_ok: !d n z c p nf vf R W x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 r h. qin x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 r h ==> n < 32 ==> qagree (qvmovh d n (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31) (go (Vector (Vmovh d n)) R W r z c p h nf vf) mb r h
+proof
+  intro; have ln "!i. i < 16 ==> lanes r n i = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) i" { apply qlanes "x0" "x1" "x2" "x3" "x4" "x5" "x6" "x7" "x8" "x9" "x10" "x11" "x12" "x13" "x14" "x15" "x16" "x17" "x18" "x19" "x20" "x21" "x22" "x23" "x24" "x25" "x26" "x27" "x28" "x29" "x30" "x31" "w0" "w1" "w2" "w3" "w4" "w5" "w6" "w7" "w8" "w9" "w10" "w11" "w12" "w13" "w14" "w15" "w16" "w17" "w18" "w19" "w20" "w21" "w22" "w23" "w24" "w25" "w26" "w27" "w28" "w29" "w30" "w31" "mb" "m0" "m1" "m2" "m3" "m4" "m5" "m6" "m7" "m8" "m9" "m10" "m11" "m12" "m13" "m14" "m15" "m16" "m17" "m18" "m19" "m20" "m21" "m22" "m23" "m24" "m25" "m26" "m27" "m28" "m29" "m30" "m31" "r" "h" "n" { assumption } { assumption } }
+  have a "hget r n = qhg (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31)" { unfold [hget_def, qhg_def]; have bn8 "lanes r n 8 = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 8" { apply ln; arith }; have bn9 "lanes r n 9 = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 9" { apply ln; arith }; have bn10 "lanes r n 10 = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 10" { apply ln; arith }; have bn11 "lanes r n 11 = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 11" { apply ln; arith }; have bn12 "lanes r n 12 = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 12" { apply ln; arith }; have bn13 "lanes r n 13 = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 13" { apply ln; arith }; have bn14 "lanes r n 14 = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 14" { apply ln; arith }; have bn15 "lanes r n 15 = vbyte (VG n w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) 15" { apply ln; arith }; simp [bn8, bn9, bn10, bn11, bn12, bn13, bn14, bn15] }
+  unfold [qvmovh_def]
+  apply qfin_ok { assumption } { intro; simp [go_def, vgo_def, qmach_def, qwr_f, qvw_f, store_zero, qwr_def, a] }
 qed
 
 define qmovz (d:num) (n:num) (z:bool) (c:bool) (p:num) (nf:bool) (vf:bool) x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 =
@@ -1973,8 +2612,19 @@ define qrun w z c p rl1 rh1 rl2 rh2 wl1 wh1 wl2 wh2 x0 x1 x2 x3 x4 x5 x6 x7 x8 x
   if DIV w 2097152 = 487 /\ MOD (DIV w 1024) 64 = 26 then (if (MOD (DIV w 32) 32) = 31 then (qund z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31) else (if (MOD (DIV w 65536) 32) = 31 then (qund z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31) else (qvldr 16 (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) (RG (MOD (DIV w 32) 32) x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31) (RG (MOD (DIV w 65536) 32) x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31) z c p nf vf rl1 rh1 rl2 rh2 wl1 wh1 wl2 wh2 x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31))) else
   if DIV w 2097152 = 881 /\ MOD (DIV w 1024) 64 = 35 then (qvceq (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) (VG (MOD (DIV w 32) 32) w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) (VG (MOD (DIV w 65536) 32) w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31) else
   if DIV w 2097152 = 881 /\ MOD (DIV w 1024) 64 = 27 then (qvmn (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) (VG (MOD (DIV w 32) 32) w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) (VG (MOD (DIV w 65536) 32) w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31) else
+  if DIV w 2097152 = 629 /\ MOD (DIV w 1024) 64 = 33 then (qvadd4 (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) (VG (MOD (DIV w 32) 32) w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) (VG (MOD (DIV w 65536) 32) w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31) else
+  if DIV w 2097152 = 881 /\ MOD (DIV w 1024) 64 = 7 then (qveor (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) (VG (MOD (DIV w 32) 32) w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) (VG (MOD (DIV w 65536) 32) w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31) else
+  if DIV w 2097152 = 633 /\ MOD (DIV w 1024) 64 = 21 then (qvshl4 (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) (VG (MOD (DIV w 32) 32) w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31) else
+  if DIV w 2097152 = 889 /\ MOD (DIV w 1024) 64 = 17 then (qvsri4 (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) (VG (MOD w 32) w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) (VG (MOD (DIV w 32) 32) w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31) else
+  if DIV w 2097152 = 880 /\ MOD (DIV w 32768) 2 = 0 /\ MOD (DIV w 1024) 2 = 0 then (qvext (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) (MOD (DIV w 2048) 16) (VG (MOD (DIV w 32) 32) w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) (VG (MOD (DIV w 65536) 32) w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31) else
   if DIV w 1024 = 1805418 then (qvminv (MOD w 32) (MOD (DIV w 32) 32) (VG (MOD (DIV w 32) 32) w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31) else
   if DIV w 1024 = 229455 then (if (MOD w 32) = 31 then (qund z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31) else (qvmov (MOD w 32) (MOD (DIV w 32) 32) (VG (MOD (DIV w 32) 32) w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31)) else
+  if DIV w 2097152 = 243 /\ MOD (DIV w 1024) 64 = 10 then (qvfadd (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) (VG (MOD (DIV w 32) 32) w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) (VG (MOD (DIV w 65536) 32) w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31) else
+  if DIV w 2097152 = 243 /\ MOD (DIV w 1024) 64 = 2 then (qvfmul (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) (VG (MOD (DIV w 32) 32) w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) (VG (MOD (DIV w 65536) 32) w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31) else
+  if DIV w 1024 = 2595264 then (if (MOD (DIV w 32) 32) = 31 then (qund z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31) else (qvfmovd (MOD w 32) (MOD (DIV w 32) 32) (RG (MOD (DIV w 32) 32) x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31) z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31)) else
+  if DIV w 1024 = 2595200 then (if (MOD w 32) = 31 then (qund z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31) else (qvfmovx (MOD w 32) (MOD (DIV w 32) 32) (VG (MOD (DIV w 32) 32) w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31)) else
+  if DIV w 1024 = 1279495 then (if (MOD (DIV w 32) 32) = 31 then (qund z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31) else (qvinsh (MOD w 32) (MOD (DIV w 32) 32) (RG (MOD (DIV w 32) 32) x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31) (VG (MOD w 32) w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31)) else
+  if DIV w 1024 = 1279503 then (if (MOD w 32) = 31 then (qund z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31) else (qvmovh (MOD w 32) (MOD (DIV w 32) 32) (VG (MOD (DIV w 32) 32) w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31) z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31)) else
   if DIV w 16777216 = 180 then (if (MOD w 32) = 31 then (qund z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31) else (qcbz (MOD w 32) (sext 262144 18446744073707454464 (MOD (DIV w 32) 524288)) (RG (MOD w 32) x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31) z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31)) else
   if DIV w 67108864 = 5 then (qbranch (sext 33554432 18446744073441116160 (MOD w 67108864)) z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31) else
   if w = 3596551104 then (qret (RG 30 x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31) z c p nf vf x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 mb m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31) else
@@ -2009,5 +2659,5 @@ theorem qrun_go: !w z c p rl1 rh1 rl2 rh2 wl1 wh1 wl2 wh2 x0 x1 x2 x3 x4 x5 x6 x
 proof
   intro
   unfold [qrun_def, decode_def, reg_def]
-  apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qmovz_ok { assumption } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qmov_ok { assumption } { apply m32 } } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qudiv_ok { assumption } { apply m32 } { apply m32 } } } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qandx_ok { assumption } { apply m32 } { apply m32 } } } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qorr_ok { assumption } { apply m32 } { apply m32 } } } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qeor_ok { assumption } { apply m32 } { apply m32 } } } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qsub_ok { assumption } { apply m32 } { apply m32 } } } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qadd_ok { assumption } { apply m32 } { apply m32 } } } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qmul_ok { assumption } { apply m32 } { apply m32 } } } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qcmp_ok { assumption } { apply m32 } { apply m32 } } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qcseteq_ok { assumption } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qcsetlo_ok { assumption } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qlsr8_ok { assumption } { apply m32 } } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qldrb_ok { assumption } { apply m32 } { apply m32 } } } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qstrb_ok { assumption } { apply m32 } { apply m32 } { apply m32 } } } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qldrq_ok { assumption } { apply m32 } { apply m32 } } } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qstrq_ok { assumption } { apply m32 } { apply m32 } { apply m32 } } } } } { intro; apply qgo_if { intro; apply qsubsp_ok { assumption } } { intro; apply qgo_if { intro; apply qaddsp_ok { assumption } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qspadd_ok { assumption } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qstrx_ok { assumption } { apply m32 } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qldrx_ok { assumption } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qadr_ok { assumption } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qblr_ok { assumption } { apply m32 } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qaddi_ok { assumption } { apply m32 } } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qsubi_ok { assumption } { apply m32 } } } } { intro; apply qgo_if { intro; apply qbne_ok { assumption } } { intro; apply qgo_if { intro; apply qblo_ok { assumption } } { intro; apply qgo_if { intro; apply qbhs_ok { assumption } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qvldr_ok { assumption } { apply m32 } { apply m32 } } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qvldr_ok { assumption } { apply m32 } { apply m32 } } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qvldr_ok { assumption } { apply m32 } { apply m32 } } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qvldr_ok { assumption } { apply m32 } { apply m32 } } } } { intro; apply qgo_if { intro; apply qvceq_ok { assumption } { apply m32 } { apply m32 } } { intro; apply qgo_if { intro; apply qvmn_ok { assumption } { apply m32 } { apply m32 } } { intro; apply qgo_if { intro; apply qvminv_ok { assumption } { apply m32 } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qvmov_ok { assumption } { apply m32 } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qcbz_ok { assumption } { apply m32 } } } { intro; apply qgo_if { intro; apply qbranch_ok { assumption } } { intro; apply qgo_if { intro; apply qret_ok { assumption } } { intro; apply qgo_if { intro; apply qmovw_ok { assumption } { apply m32 } } { intro; apply qgo_if { intro; apply qaddimm_ok { assumption } { apply m32 } } { intro; apply qgo_if { intro; apply qlogi_ok { assumption } { apply m32 } } { intro; apply qgo_if { intro; apply qbfm_ok { assumption } { apply m32 } { apply m32 } } { intro; apply qgo_if { intro; apply qextr_ok { assumption } { apply m32 } { apply m32 } } { intro; apply qgo_if { intro; apply qpcrel_ok { assumption } } { intro; apply qgo_if { intro; apply qlogr_ok { assumption } { apply m32 } { apply m32 } } { intro; apply qgo_if { intro; apply qaddr_ok { assumption } { apply m32 } { apply m32 } } { intro; apply qgo_if { intro; apply qaddx_ok { assumption } { apply m32 } { apply m32 } } { intro; apply qgo_if { intro; apply qadc_ok { assumption } { apply m32 } { apply m32 } } { intro; apply qgo_if { intro; apply qccmp_ok { assumption } { apply m32 } { apply m32 } } { intro; apply qgo_if { intro; apply qcsel_ok { assumption } { apply m32 } { apply m32 } } { intro; apply qgo_if { intro; apply qdp1_ok { assumption } { apply m32 } } { intro; apply qgo_if { intro; apply qdp2_ok { assumption } { apply m32 } { apply m32 } } { intro; apply qgo_if { intro; apply qdp3_ok { assumption } { apply m32 } { apply m32 } { apply m32 } } { intro; apply qgo_if { intro; apply qbcond_ok { assumption } } { intro; apply qgo_if { intro; apply qbl_ok { assumption } } { intro; apply qgo_if { intro; apply qbreg_ok { assumption } { apply m32 } } { intro; apply qgo_if { intro; apply qcbr_ok { assumption } { apply m32 } } { intro; apply qgo_if { intro; apply qtbr_ok { assumption } { apply m32 } } { intro; apply qgo_if { intro; apply qldst_ok { assumption } { apply m32 } { apply m32 } } { intro; apply qgo_if { intro; apply qldst_ok { assumption } { apply m32 } { apply m32 } } { intro; apply qgo_if { intro; apply qldsr_ok { assumption } { apply m32 } { apply m32 } { apply m32 } } { intro; apply qgo_if { intro; apply qldlit_ok { assumption } { apply m32 } } { intro; apply qgo_if { intro; apply qldp_ok { assumption } { apply m32 } { apply m32 } { apply m32 } } { intro; apply qund_ok { assumption } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } }
+  apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qmovz_ok { assumption } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qmov_ok { assumption } { apply m32 } } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qudiv_ok { assumption } { apply m32 } { apply m32 } } } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qandx_ok { assumption } { apply m32 } { apply m32 } } } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qorr_ok { assumption } { apply m32 } { apply m32 } } } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qeor_ok { assumption } { apply m32 } { apply m32 } } } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qsub_ok { assumption } { apply m32 } { apply m32 } } } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qadd_ok { assumption } { apply m32 } { apply m32 } } } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qmul_ok { assumption } { apply m32 } { apply m32 } } } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qcmp_ok { assumption } { apply m32 } { apply m32 } } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qcseteq_ok { assumption } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qcsetlo_ok { assumption } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qlsr8_ok { assumption } { apply m32 } } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qldrb_ok { assumption } { apply m32 } { apply m32 } } } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qstrb_ok { assumption } { apply m32 } { apply m32 } { apply m32 } } } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qldrq_ok { assumption } { apply m32 } { apply m32 } } } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qstrq_ok { assumption } { apply m32 } { apply m32 } { apply m32 } } } } } { intro; apply qgo_if { intro; apply qsubsp_ok { assumption } } { intro; apply qgo_if { intro; apply qaddsp_ok { assumption } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qspadd_ok { assumption } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qstrx_ok { assumption } { apply m32 } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qldrx_ok { assumption } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qadr_ok { assumption } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qblr_ok { assumption } { apply m32 } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qaddi_ok { assumption } { apply m32 } } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qsubi_ok { assumption } { apply m32 } } } } { intro; apply qgo_if { intro; apply qbne_ok { assumption } } { intro; apply qgo_if { intro; apply qblo_ok { assumption } } { intro; apply qgo_if { intro; apply qbhs_ok { assumption } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qvldr_ok { assumption } { apply m32 } { apply m32 } } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qvldr_ok { assumption } { apply m32 } { apply m32 } } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qvldr_ok { assumption } { apply m32 } { apply m32 } } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qvldr_ok { assumption } { apply m32 } { apply m32 } } } } { intro; apply qgo_if { intro; apply qvceq_ok { assumption } { apply m32 } { apply m32 } } { intro; apply qgo_if { intro; apply qvmn_ok { assumption } { apply m32 } { apply m32 } } { intro; apply qgo_if { intro; apply qvadd4_ok { assumption } { apply m32 } { apply m32 } } { intro; apply qgo_if { intro; apply qveor_ok { assumption } { apply m32 } { apply m32 } } { intro; apply qgo_if { intro; apply qvshl4_ok { assumption } { apply m32 } } { intro; apply qgo_if { intro; apply qvsri4_ok { assumption } { apply m32 } { apply m32 } } { intro; apply qgo_if { intro; apply qvext_ok { assumption } { apply m32 } { apply m32 } } { intro; apply qgo_if { intro; apply qvminv_ok { assumption } { apply m32 } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qvmov_ok { assumption } { apply m32 } } } { intro; apply qgo_if { intro; apply qvfadd_ok { assumption } { apply m32 } { apply m32 } } { intro; apply qgo_if { intro; apply qvfmul_ok { assumption } { apply m32 } { apply m32 } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qvfmovd_ok { assumption } { apply m32 } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qvfmovx_ok { assumption } { apply m32 } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qvinsh_ok { assumption } { apply m32 } { apply m32 } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qvmovh_ok { assumption } { apply m32 } } } { intro; apply qgo_if { intro; apply qgo_if { intro; apply qund_ok { assumption } } { intro; apply qcbz_ok { assumption } { apply m32 } } } { intro; apply qgo_if { intro; apply qbranch_ok { assumption } } { intro; apply qgo_if { intro; apply qret_ok { assumption } } { intro; apply qgo_if { intro; apply qmovw_ok { assumption } { apply m32 } } { intro; apply qgo_if { intro; apply qaddimm_ok { assumption } { apply m32 } } { intro; apply qgo_if { intro; apply qlogi_ok { assumption } { apply m32 } } { intro; apply qgo_if { intro; apply qbfm_ok { assumption } { apply m32 } { apply m32 } } { intro; apply qgo_if { intro; apply qextr_ok { assumption } { apply m32 } { apply m32 } } { intro; apply qgo_if { intro; apply qpcrel_ok { assumption } } { intro; apply qgo_if { intro; apply qlogr_ok { assumption } { apply m32 } { apply m32 } } { intro; apply qgo_if { intro; apply qaddr_ok { assumption } { apply m32 } { apply m32 } } { intro; apply qgo_if { intro; apply qaddx_ok { assumption } { apply m32 } { apply m32 } } { intro; apply qgo_if { intro; apply qadc_ok { assumption } { apply m32 } { apply m32 } } { intro; apply qgo_if { intro; apply qccmp_ok { assumption } { apply m32 } { apply m32 } } { intro; apply qgo_if { intro; apply qcsel_ok { assumption } { apply m32 } { apply m32 } } { intro; apply qgo_if { intro; apply qdp1_ok { assumption } { apply m32 } } { intro; apply qgo_if { intro; apply qdp2_ok { assumption } { apply m32 } { apply m32 } } { intro; apply qgo_if { intro; apply qdp3_ok { assumption } { apply m32 } { apply m32 } { apply m32 } } { intro; apply qgo_if { intro; apply qbcond_ok { assumption } } { intro; apply qgo_if { intro; apply qbl_ok { assumption } } { intro; apply qgo_if { intro; apply qbreg_ok { assumption } { apply m32 } } { intro; apply qgo_if { intro; apply qcbr_ok { assumption } { apply m32 } } { intro; apply qgo_if { intro; apply qtbr_ok { assumption } { apply m32 } } { intro; apply qgo_if { intro; apply qldst_ok { assumption } { apply m32 } { apply m32 } } { intro; apply qgo_if { intro; apply qldst_ok { assumption } { apply m32 } { apply m32 } } { intro; apply qgo_if { intro; apply qldsr_ok { assumption } { apply m32 } { apply m32 } { apply m32 } } { intro; apply qgo_if { intro; apply qldlit_ok { assumption } { apply m32 } } { intro; apply qgo_if { intro; apply qldp_ok { assumption } { apply m32 } { apply m32 } { apply m32 } } { intro; apply qund_ok { assumption } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } }
 qed

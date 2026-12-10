@@ -10,7 +10,8 @@ datatype xinstr =
   | XJmp num
   | XLoadb num num num
   | XStoreb num num num
-  | XAddi num num;
+  | XAddi num num
+  | XLoadq num num num;
 
 primrec xgo:
   (!d s R W (r:num -> num) z c p (h:num -> num) nf vf. xgo (XMov d s) R W r z c p h nf vf =
@@ -41,7 +42,11 @@ primrec xgo:
     then Mach r z c (WADD p 4) (UPDATE h (WADD (r b) (r i)) (MOD (r s) 256)) nf vf
     else Mach r z c p h nf vf) /\
   (!d n R W (r:num -> num) z c p (h:num -> num) nf vf. xgo (XAddi d n) R W r z c p h nf vf =
-    Mach (UPDATE r d (WADD (r d) n)) (WADD (r d) n = 0) (WORD <= r d + n) (WADD p 4) h nf vf);
+    Mach (UPDATE r d (WADD (r d) n)) (WADD (r d) n = 0) (WORD <= r d + n) (WADD p 4) h nf vf) /\
+  (!d b i R W (r:num -> num) z c p (h:num -> num) nf vf. xgo (XLoadq d b i) R W r z c p h nf vf =
+    if WADD (r b) (r i) + 8 < WORD /\ (!j. j < 8 ==> (R:num -> bool) (WADD (r b) (r i) + j))
+    then Mach (UPDATE r d (load 8 h (WADD (r b) (r i)))) z c (WADD p 4) h nf vf
+    else Mach r z c p h nf vf);
 
 define xrel b = if b < 128 then b + 2 else 18446744073709551362 + b;
 
@@ -58,6 +63,9 @@ define xdecode b0 b1 b2 b3 b4 =
      if b1 = 57 then XCmp (8 * MOD b0 2 + MOD b2 8) (8 * MOD (DIV b0 4) 2 + MOD (DIV b2 8) 8) else
      if b1 = 131 /\ MOD (DIV b0 4) 2 = 0 /\ MOD (DIV b2 8) 8 = 0 /\ b3 < 128 then XAddi (8 * MOD b0 2 + MOD b2 8) b3 else
      XBad) else
+  if 72 <= b0 /\ b0 < 80 /\ b1 = 139 /\ b2 < 64 /\ MOD b2 8 = 4 /\ b3 < 64 /\
+     ~(MOD b3 8 = 5) /\ ~(8 * MOD (DIV b0 2) 2 + MOD (DIV b3 8) 8 = 4) then
+    XLoadq (8 * MOD (DIV b0 4) 2 + DIV b2 8) (8 * MOD b0 2 + MOD b3 8) (8 * MOD (DIV b0 2) 2 + MOD (DIV b3 8) 8) else
   if 64 <= b0 /\ b0 < 72 /\ b1 = 15 /\ b2 = 182 /\ b3 < 64 /\ MOD b3 8 = 4 /\ b4 < 64 /\
      ~(MOD b4 8 = 5) /\ ~(8 * MOD (DIV b0 2) 2 + MOD (DIV b4 8) 8 = 4) then
     XLoadb (8 * MOD (DIV b0 4) 2 + DIV b3 8) (8 * MOD b0 2 + MOD b4 8) (8 * MOD (DIV b0 2) 2 + MOD (DIV b4 8) 8) else

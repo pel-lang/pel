@@ -1,0 +1,25 @@
+pub fn atom(h: &mut [u64], n: u64) -> (p: u64)
+    requires hp(h)
+    ensures
+        hp(h), kept(old(h), h), forall q: nat: good(old(h), q) ==> good(h, q) && value(h, q) == value(old(h), q), h.len() == old(h).len(),
+        p == 0 ==> old(h)[0] + 3 > h.len() && h == old(h),
+        old(h)[0] + 3 > old(h).len() ==> p == 0,
+        old(h)[0] + 3 <= old(h).len() ==> p == old(h)[0],
+        p != 0 ==> p == old(h)[0] && good(h, p) && !is_pair(value(h, p)) && num(value(h, p)) == n
+    free h
+{
+    hp_open(h);
+    let t = h[0];
+    if t + 3 > h.len() {
+        kept_refl(h);
+        ext_of(old(h), h);
+        return 0;
+    }
+    h[t] = 0;
+    h[t + 1] = n;
+    h[0] = t + 3;
+    made_atom(old(h), h, n);
+    atom_parts(n);
+    ext_of(old(h), h);
+    return t;
+}

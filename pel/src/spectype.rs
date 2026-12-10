@@ -200,21 +200,26 @@ pub(crate) fn structural(d: &SpecDef, n: &str, t: &TypeDef) -> Res<String> {
         let shape = make(&t.name, v, &names);
         inner.insert(n.to_string(), Place::Value(shape.clone()));
         let bad = std::cell::Cell::new(None);
-        let raw = crate::lower::rebuild(body, &|e| {
-            let ExprKind::Call(f, list) = &e.kind else { return None };
-            if *f != d.name {
-                return None;
-            }
-            let part = list.get(at).filter(|a| matches!(&a.kind, ExprKind::Var(x) if parts.contains(x)));
-            let Some(part) = part.filter(|_| list.len() == d.params.len()) else {
-                bad.set(Some(e.line));
-                return None;
-            };
-            let mut list = list.clone();
-            list.remove(at);
-            list.insert(0, part.clone());
-            Some(Expr { line: e.line, kind: ExprKind::Call(format!("{}_raw", d.name), list) })
-        });
+        let again = std::cell::Cell::new(true);
+        let mut raw = body.clone();
+        while again.replace(false) {
+            raw = crate::lower::rebuild(&raw, &|e| {
+                let ExprKind::Call(f, list) = &e.kind else { return None };
+                if *f != d.name {
+                    return None;
+                }
+                let part = list.get(at).filter(|a| matches!(&a.kind, ExprKind::Var(x) if parts.contains(x)));
+                let Some(part) = part.filter(|_| list.len() == d.params.len()) else {
+                    bad.set(Some(e.line));
+                    return None;
+                };
+                let mut list = list.clone();
+                list.remove(at);
+                list.insert(0, part.clone());
+                again.set(true);
+                Some(Expr { line: e.line, kind: ExprKind::Call(format!("{}_raw", d.name), list) })
+            });
+        }
         if let Some(line) = bad.get() {
             return no(line, &format!("a call of {} to itself that does not pass a part of {n} named in the pattern (structural recursion)", d.name));
         }
@@ -616,7 +621,7 @@ impl<'a> Check<'a> {
             let line = s.line;
             let kind = match &s.kind {
                 StmtKind::Let(m, x, ty, e) => {
-                    if let Some(t) = ty.as_ref().filter(|t| self.data(t).is_some()) {
+                    if let Some(t) = ty.as_ref().filter(|t| !f.ghost && self.data(t).is_some()) {
                         return Err(format!("line {line}: a spec type cannot be the type of a local of code ({x}: {t}); it lives only in specifications"));
                     }
                     if f.ghost {
@@ -787,11 +792,14 @@ impl<'a> Check<'a> {
                     (t, same(ExprKind::If(Box::new(c), Box::new(xa), Box::new(xb))))
                 }
             }
-            ExprKind::Quant(_, _, lo, _, _) if matches!(&lo.kind, ExprKind::Call(f, _) if f.starts_with("#ty:")) => {
+            ExprKind::Quant(_, _, lo, hi, _) if matches!(&lo.kind, ExprKind::Call(f, _) if f.starts_with("#ty:")) => {
                 if self.code {
                     return self.spec_only(line);
                 }
-                (Ty::Bool, same(ExprKind::Bool(true)))
+                match (&lo.kind, &hi.kind) {
+                    (ExprKind::Call(f, _), ExprKind::Num(1)) => (self.result(&f[4..]), same(ExprKind::Num(0))),
+                    _ => (Ty::Bool, same(ExprKind::Bool(true))),
+                }
             }
             ExprKind::Quant(all, x, lo, hi, body) => {
                 let lo = self.want(lo, &Ty::Nat, "a bound")?;

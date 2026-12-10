@@ -5,6 +5,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "warm.rs"]
+mod warm;
+
 const MODEL: [(&str, &str); 34] = [
     ("bool", include_str!("../../prover/theories/bool.thy")),
     ("num", include_str!("../../prover/theories/num.thy")),
@@ -125,6 +128,7 @@ impl Prover {
     }
 
     fn run_limited(&self, name: &str, uses: &[PathBuf], thy: &Path, extra: &[String], what: &str, limit: Option<u64>) -> Res<PathBuf> {
+        let begun = std::time::Instant::now();
         let lib = self.out.join(format!("{name}.lib"));
         let text = std::fs::read_to_string(thy).map_err(|e| format!("{}: {e}", thy.display()))?;
         let uses = &crate::trimuse::trim(uses, &text);
@@ -133,20 +137,25 @@ impl Prover {
             false => statements(&text).into_bytes(),
         };
         for u in uses {
-            seed.extend(std::fs::read(u).map_err(|e| format!("{}: {e}", u.display()))?);
+            seed.extend(crate::pool::digest(u).map_err(|e| format!("{}: {e}", u.display()))?);
         }
         seed.extend(extra.join(" ").as_bytes());
         let given = self.out.join(format!("{name}.given"));
         seed.extend(std::fs::read(&given).unwrap_or_default());
-        seed.extend(b"pel-proof-2");
+        seed.extend(b"pel-proof-3");
         let key = hex(&crate::exe::sha256(&seed));
         let stamp = self.out.join(format!("{name}.key"));
         let outputs_exist = extra.windows(3).all(|w| w[0] != "--bytes" || Path::new(&w[2]).exists());
+        if outputs_exist && lib.exists() && crate::pool::made(&lib, &key) {
+            return Ok(lib);
+        }
         let fresh = std::env::var("PEL_FRESH").is_ok_and(|v| v == "1");
         if !fresh && lib.exists() && outputs_exist && std::fs::read_to_string(&stamp).is_ok_and(|k| k == key) {
             if !self.quiet {
                 println!("  {what} (unchanged)");
             }
+            crate::profile::run(name, begun, "unchanged");
+            crate::pool::make(&lib, &key);
             return Ok(lib);
         }
         if std::env::var("PEL_NO_SEARCH").is_ok() {
@@ -160,7 +169,7 @@ impl Prover {
         let full: Vec<String> = uses.iter().map(|u| std::fs::canonicalize(u).unwrap_or(u.clone()).display().to_string()).collect();
         let _ = std::fs::write(record.with_extension("uses"), full.join("\n") + "\n");
         let mut cmd = Command::new(&self.exe);
-        cmd.env("PEL_LABEL_RECORD", &record);
+        cmd.env("PEL_LABEL_RECORD", &record).env_remove("PEL_FOCUS");
         let brief = self.out.join(format!("{name}.brief"));
         let _ = std::fs::remove_file(&brief);
         if limit.is_some() {
@@ -171,6 +180,9 @@ impl Prover {
         }
         if let Some(unit) = name.strip_suffix("_body") {
             cmd.env("PEL_LABEL_CERT", self.out.join(format!("{unit}.cert")));
+            let places = self.out.join(format!("{unit}.places"));
+            let _ = std::fs::write(&places, crate::sepgen::place_list(unit));
+            cmd.env("PEL_PLACES", &places);
         }
         if given.exists() {
             cmd.env("PEL_LABEL_GIVEN", &given);
@@ -195,6 +207,11 @@ impl Prover {
                 if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
                     break status;
                 }
+                if limit.is_some() && FAILED.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("stopped: another function failed first (PEL_FAST=1)".to_string());
+                }
                 if limit.is_some_and(|l| start.elapsed().as_secs() >= l) {
                     let _ = child.kill();
                     let _ = child.wait();
@@ -213,6 +230,7 @@ impl Prover {
             let _ = std::fs::remove_dir_all(record.with_extension("goals"));
             cmd.env("PEL_CERT_TOP", "off");
         };
+        crate::profile::run(name, begun, if status.success() { "proved" } else { "failed" });
         if !status.success() {
             crate::sepgen::flowgen::ran_out(name, &brief);
             let text = String::from_utf8_lossy(&stderr).to_string() + &String::from_utf8_lossy(&stdout);
@@ -221,6 +239,7 @@ impl Prover {
         if std::env::var("PEL_TRACE").is_err() {
             let _ = std::fs::remove_file(&err_path);
         }
+        crate::pool::make(&lib, &key);
         std::fs::write(&stamp, key).map_err(|e| e.to_string())?;
         if let (false, Some(s)) = (self.quiet, crate::label::summary(&self.out, name)) {
             println!("  {what}: {s} ({:.0} s)", start.elapsed().as_secs_f64());
@@ -373,7 +392,7 @@ fn unit(
     };
     let mut calls = vec![];
     walk_body(f.body.as_deref().unwrap_or_default(), &mut calls);
-    calls.retain(|c| !specs.contains(c));
+    calls.retain(|c| !specs.contains(c) && !crate::lower::FLOATS.iter().any(|n| n.0 == c));
     calls.extend(f.uses.iter().cloned());
     calls.sort();
     calls.dedup();
@@ -911,6 +930,21 @@ fn registers(f: &FnDef) -> HashMap<usize, String> {
 }
 
 static GOAL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static FOCUS: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
+static FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn fast() -> bool {
+    std::env::var("PEL_FAST").is_ok_and(|v| v == "1")
+}
+
+pub fn focus(dir: &str, name: &str, label: &str) -> Res<()> {
+    *FOCUS.lock().map_err(|e| e.to_string())? = Some((name.to_string(), label.to_string()));
+    make(dir)?;
+    match FOCUS.lock().map_err(|e| e.to_string())?.take() {
+        Some(_) => Err(format!("{dir}: {name} has no body proof to focus on (a leaf on the old path, trusted, or given)")),
+        None => Ok(()),
+    }
+}
 static APPROVE: std::sync::Mutex<Option<Option<bool>>> = std::sync::Mutex::new(None);
 static SIGNED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
@@ -924,7 +958,10 @@ fn sep_secs() -> u64 {
 }
 
 pub fn build(dir: &str) -> Res<()> {
-    make(dir)?;
+    crate::profile::mark("start");
+    let made = make(dir);
+    crate::profile::mark("end");
+    made?;
     if let Some(line) = SIGNED.lock().map_err(|e| e.to_string())?.take() {
         println!("{line}");
     }
@@ -1393,7 +1430,9 @@ fn make(dir: &str) -> Res<()> {
             None => println!("contracts: not under approval (no {}); `pel approve {dir}` starts it", crate::approve::LOCK),
         }
     }
+    crate::profile::mark("front");
     let lab = model(&prover)?;
+    crate::profile::mark("model");
     let uses = match ev.is_empty() {
         true => lab.libs(&quiet()),
         false => lab.libs(&needs("evlogic")).into_iter().chain([lab.one("evlogic")]).collect(),
@@ -1416,6 +1455,7 @@ fn make(dir: &str) -> Res<()> {
         let all: Vec<PathBuf> = uses.iter().chain(&vocab_libs).cloned().chain([lab.one("sep"), lab.one("layout")].into_iter().filter(|l| !uses.contains(l))).collect();
         value_libs.push(prover.run("values", &all, &thy, &[], "the values and layouts of the structs and enums")?);
     }
+    crate::profile::mark("vocab");
     let mut faces: HashMap<String, PathBuf> = HashMap::new();
     let mut valued: HashMap<String, PathBuf> = HashMap::new();
     let mut bodies: HashMap<String, PathBuf> = HashMap::new();
@@ -1429,6 +1469,7 @@ fn make(dir: &str) -> Res<()> {
     let mut framed_leaves: Vec<String> = vec![];
     let mut doors: HashMap<String, Vec<(String, usize, usize)>> = HashMap::new();
     let mut raw: HashMap<String, String> = HashMap::new();
+    warm::faces(&prover, &warm::Faces { units: &units, order: &order, belows: &belows, texts: &face_texts, shapes: &shape_texts, base: &base, sep: &[lab.one("sep"), lab.one("layout")], values: &value_libs });
     for (((u, text), below), sh) in units.iter().zip(&face_texts).zip(&belows).zip(&shape_texts) {
         let mut deps = base.clone();
         for name in order.iter().filter(|n| below.contains(n)) {
@@ -1437,9 +1478,7 @@ fn make(dir: &str) -> Res<()> {
             }
         }
         let thy = out.join(format!("{}_face.thy", u.name));
-        if std::fs::read_to_string(&thy).is_ok_and(|old| old != *text) {
-            println!("note: the contract of {} changed since the last build; read {} again before you trust it", u.name, u.contract);
-        }
+        warm::changed(u, &thy, text);
         std::fs::write(&thy, &text).map_err(|e| e.to_string())?;
         let lib = prover
             .run(&format!("{}_face", u.name), &deps, &thy, &[], &format!("the contract of {}", u.name))
@@ -1468,6 +1507,7 @@ fn make(dir: &str) -> Res<()> {
             }
         }
     }
+    crate::profile::mark("faces");
     let mut linked: HashMap<String, PathBuf> = HashMap::new();
     let logic_log = std::env::var("PEL_LOGIC").ok().filter(|v| v != "sep").or_else(|| std::env::var("PEL_LINK").ok().map(|_| out.join("logic.tsv").display().to_string()));
     if let Some(path) = logic_log {
@@ -1496,10 +1536,52 @@ fn make(dir: &str) -> Res<()> {
             return Ok(());
         }
     }
+    crate::profile::mark("logic");
     let work: Vec<Unit> = units
         .iter()
         .map(|u| Unit { face: strip_events(&u.face), items: strip_events(&u.items), ..u.clone() })
         .collect();
+    let mut tools: Vec<PathBuf> = vec![];
+    if ev.is_empty() {
+        tools.extend(lab.libs(&["sep", "layout", "count", "ends", "conv", "meets2", "links"]));
+        if crate::sepgen::chosen() {
+            tools.extend(lab.libs(&["logic", "pieces"]));
+            if crate::reflectgen::on() {
+                tools.extend(lab.libs(&["reflect"]));
+            }
+            tools.extend(lab.libs(&["closing"]));
+        }
+    }
+    if ev.is_empty() && GOAL.lock().map_err(|e| e.to_string())?.is_none() {
+        let mut list = vec![];
+        for (u, below) in work.iter().zip(&belows).filter(|(u, _)| u.given.is_none()) {
+            crate::caller::set_cycle(if u.again || !u.cycle.is_empty() { Some(u.cycle.clone()) } else { None });
+            let _ = crate::lower::take_names();
+            let mut theirs: Vec<Vec<Item>> = vec![vocab_items.clone()];
+            theirs.extend(u.calls.iter().filter_map(|c| work.iter().find(|x| x.name == *c)).map(|x| x.face.clone()));
+            let lone = u.calls.is_empty() && !u.again;
+            let plain = crate::direct::supported(&u.face, &u.items, &vocab_items);
+            let framed = lone && (std::env::var("PEL_LEAF").as_deref() == Ok("drive") || !plain) && crate::caller::framed(&u.face, &[vocab_items.clone()], &u.items);
+            if u.again {
+                theirs.push(u.face.clone());
+            }
+            let made = match lone && !framed {
+                true if !plain => continue,
+                true => crate::direct::code(&u.face, &u.items, &vocab_items).map(|c| (c, Default::default())),
+                false if !framed && !crate::caller::supported(&u.face, &theirs, &u.items) => continue,
+                false => crate::caller::code(&u.face, &theirs, &u.items).and_then(|c| crate::caller::hints(&u.face, &theirs, &u.items).map(|h| (c, h))),
+            };
+            let Ok((text, hints)) = made else { continue };
+            let mut deps = base.clone();
+            deps.extend(order.iter().filter(|n| below.contains(n) && **n != u.name).map(|n| faces[n].clone()));
+            deps.push(faces[&u.name].clone());
+            deps.extend(tools.iter().cloned());
+            list.push(warm::Code { name: u.name.clone(), deps, text, hints });
+        }
+        crate::caller::set_cycle(None);
+        let _ = crate::lower::take_names();
+        warm::codes(&prover, &list);
+    }
     for u in &work {
         let mut known = vocab_items.clone();
         let mut deps = base.clone();
@@ -1541,16 +1623,7 @@ fn make(dir: &str) -> Res<()> {
         }
         let mut deps2 = deps.clone();
         deps2.push(lib);
-        if ev.is_empty() {
-            deps2.extend(lab.libs(&["sep", "layout", "count", "ends", "conv", "meets2", "links"]));
-            if crate::sepgen::chosen() {
-                deps2.extend(lab.libs(&["logic", "pieces"]));
-                if crate::reflectgen::on() {
-                    deps2.extend(lab.libs(&["reflect"]));
-                }
-                deps2.extend(lab.libs(&["closing"]));
-            }
-        }
+        deps2.extend(tools.iter().cloned());
         let _ = crate::lower::take_names();
         let flags: Vec<(String, bool)> = u.calls.iter().map(|c| (c.clone(), ev.contains(c))).collect();
         let conv_of = |c: &String| units.iter().find(|x| x.name == *c).and_then(|x| public(&x.items).first().and_then(|g| g.conv.clone()));
@@ -1646,7 +1719,7 @@ fn make(dir: &str) -> Res<()> {
                 })
                 .collect();
             let code = format!(
-                "{list}\n\ncompute pel_{n}_machine = lay pel_{n}_code [pel_{n}_code_def, Low_def, Lsri_def, Lsli_def, Addw_def, split_word_def];\n\nevaluate pel_{n}_size pel_{n}_sized = size pel_{n}_code [pel_{n}_code_def];\n\ntheorem pel_{n}_placed: !mem p.\n  aligned p /\\ loaded pel_{n}_machine mem p ==> placed pel_{n}_code mem p\nproof\n  unfold [pel_{n}_machine_def, pel_{n}_code_def]\n{}\n  intro; apply place_nil >> assumption\nqed\n",
+                "{list}\n\ncompute pel_{n}_machine = lay pel_{n}_code [pel_{n}_code_def, Low_def, Lsri_def, Lsli_def, Addw_def, Fmd_def, Fmx_def, Fad_def, Fml_def, split_word_def];\n\nevaluate pel_{n}_size pel_{n}_sized = size pel_{n}_code [pel_{n}_code_def];\n\ntheorem pel_{n}_placed: !mem p.\n  aligned p /\\ loaded pel_{n}_machine mem p ==> placed pel_{n}_code mem p\nproof\n  unfold [pel_{n}_machine_def, pel_{n}_code_def]\n{}\n  intro; apply place_nil >> assumption\nqed\n",
                 steps.join("\n")
             );
             let thy = out.join(format!("{n}_code.thy"));
@@ -1998,22 +2071,33 @@ fn make(dir: &str) -> Res<()> {
         crate::label::given(root, &out, &u.name)?;
         jobs.push((u.name.clone(), u.file.clone(), names, deps2, thy, alt));
     }
+    crate::profile::mark("code");
     if GOAL.lock().map_err(|e| e.to_string())?.take().is_some() {
         println!("wrote the accepted theorem of each function to {}", out.join("NAME.door.thy").display());
         return Ok(());
     }
+    let focused = FOCUS.lock().map_err(|e| e.to_string())?.clone();
+    if let Some((f, label)) = focused {
+        let Some((name, _, _, deps, thy, _)) = jobs.iter().find(|j| j.0 == f) else { return Ok(()) };
+        FOCUS.lock().map_err(|e| e.to_string())?.take();
+        return crate::focus::run(&prover.exe, &out, name, deps, thy, &label);
+    }
+    let slots = crate::pool::Slots::new(&jobs.iter().map(|j| std::fs::metadata(&j.4).map_or(0, |m| m.len())).collect::<Vec<_>>());
     let results: Vec<Res<PathBuf>> = std::thread::scope(|scope| {
         let mut out = vec![];
-        for chunk in jobs.chunks(4) {
+        for chunk in jobs.chunks(jobs.len().max(1)) {
             let handles: Vec<_> = chunk
                 .iter()
-                .map(|(name, _, names, deps, thy, alt)| {
+                .enumerate()
+                .map(|(i, (name, _, names, deps, thy, alt))| {
+                    let slots = &slots;
                     let prover = &prover;
                     let label = match assumed.iter().any(|a| &a.0 == name) {
                         true => format!("the size of the code of {name} (trusted: the contract is assumed)"),
                         false => format!("{name} meets its contract"),
                     };
                     scope.spawn(move || {
+                        let _slot = slots.take(i);
                         let got = match alt {
                             Some(_) => prover.run_limited(&format!("{name}_body"), deps, thy, &[], &label, Some(sep_secs())),
                             None => prover.run(&format!("{name}_body"), deps, thy, &[], &label),
@@ -2023,7 +2107,7 @@ fn make(dir: &str) -> Res<()> {
                         let mut round = 0;
                         let mut first_err: Option<String> = None;
                         let mut fell = false;
-                        while let (Err(e), Some(_), Some(t)) = (&got, alt, got.as_ref().err().and_then(|_| crate::sepgen::retry(name))) {
+                        while let (Err(e), Some(_), Some(t)) = (&got, alt, got.as_ref().err().filter(|_| !fast()).and_then(|_| crate::sepgen::retry(name))) {
                             let first = e.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim().to_string();
                             let plain = t.contains("drive [") && t.contains("\"join=\"");
                             let old = driven && !plain && !fell;
@@ -2051,6 +2135,17 @@ fn make(dir: &str) -> Res<()> {
                             println!("  {name}: driver");
                         }
                         match (got, alt) {
+                            (Err(e), Some(_)) if fast() && e.contains("another function failed first") => Err(e),
+                            (Err(e), Some(_)) if fast() => {
+                                let why = sep_why(name, &e, names);
+                                if !FAILED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                                    println!("  {name}: no proof on the new path, stopped at the first goal that failed (PEL_FAST=1):\n    {}", why.replace('\n', "\n    "));
+                                    if let Some(hint) = crate::label::failure(root, &prover.out, name, &format!("{name}.pel"), &e) {
+                                        println!("    {}", hint.trim());
+                                    }
+                                }
+                                Err(format!("{name}: no proof on the new path"))
+                            }
                             (Err(e), Some(a)) => {
                                 let e = first_err.take().unwrap_or(e);
                                 crate::sepgen::refuse(name, &sep_why(name, &e, names));
@@ -2077,8 +2172,16 @@ fn make(dir: &str) -> Res<()> {
         }
         out
     });
+    crate::profile::mark("bodies");
     for ((name, file, _, _, _, _), got) in jobs.iter().zip(&results) {
         crate::label::link(root, &out, name, file, got.is_ok())?;
+    }
+    if fast() {
+        let first = jobs.iter().zip(&results).find_map(|(j, r)| r.as_ref().err().filter(|e| !e.contains("another function failed first")).map(|e| (j.0.clone(), e.clone())));
+        if let Some((name, e)) = first {
+            let said = diagnose(&prover, dir, &units, &name, &order, &faces, &base, &vocab_items, &out);
+            return Err(format!("{e} (PEL_FAST=1: the first goal that failed is above; no retries, no old path){said}"));
+        }
     }
     for ((name, file, names, _, _, _), got) in jobs.iter().zip(results) {
         let direct = got.is_err() && doors.get(name).is_none() && raw.get(name).is_none() && !got.as_ref().err().is_some_and(|e| e.contains("[given: "));
@@ -2114,7 +2217,10 @@ fn make(dir: &str) -> Res<()> {
     if !refused.is_empty() {
         return Err(format!("PEL_OLD=0: {} function(s) have no proof on the new path:\n  {}", refused.len(), refused.join("\n  ")));
     }
-    freedom(root, &prover, &units, &jobs, &bodies)?;
+    if !ev.is_empty() {
+        freedom(root, &prover, &units, &jobs, &bodies)?;
+    }
+    crate::profile::mark("freedom");
     fn tree(name: &str, units: &[Unit], ev: &[String], framed: &[String]) -> Res<String> {
         let unit = units.iter().find(|u| u.name == name);
         let mut u = unit.map(|u| u.calls.clone()).unwrap_or_default();
@@ -2232,6 +2338,12 @@ fn make(dir: &str) -> Res<()> {
         ),
         _ => ("r 1 = 1048576 /\\ r 2 < 1048576", "input.len() < 1048576 and out.len() == 1048576"),
     };
+    let bin = out.join("program.bin");
+    let extra = vec!["--bytes".to_string(), "program_machine".to_string(), bin.display().to_string()];
+    std::thread::scope(|scope| {
+        scope.spawn(|| prover.run("program", &all, &thy, &extra, "the linked machine code"));
+        freedom(root, &prover, &units, &jobs, &bodies)
+    })?;
     let mut started = None;
     if let Some(needs) = text.lines().find_map(|l| l.trim().strip_prefix("pel_main_requires ").and_then(|t| t.strip_suffix(" ==>"))) {
         let start = format!(
@@ -2244,11 +2356,10 @@ fn make(dir: &str) -> Res<()> {
         })?;
         started = Some(lib);
     }
-    let bin = out.join("program.bin");
-    let extra = vec!["--bytes".to_string(), "program_machine".to_string(), bin.display().to_string()];
     let program = prover
         .run("program", &all, &thy, &extra, "the linked machine code")
         .map_err(|e| explain("main", "main.pel", "link", &e, &HashMap::new()))?;
+    crate::profile::mark("link");
     let f = public(&main.items)[0];
     let split = match f.params.as_slice() {
         [(_, Type::Slice(false, ..)), (_, Type::Slice(true, ..))] => crate::exe::Shape::Split,
@@ -2344,6 +2455,112 @@ fn make(dir: &str) -> Res<()> {
     Ok(())
 }
 
+struct Tried {
+    way: &'static str,
+    secs: f64,
+    said: String,
+    left: String,
+    closed: String,
+    shown: Option<String>,
+}
+
+fn logic_one(exe: &Path, out: &Path, uses: &[PathBuf], defs: &str, o: &crate::oblige::Obligation, slot: usize) -> Res<Tried> {
+    let head = o.statement.split_once(".\n").map_or("", |p| p.0);
+    let ones = "intro1; ".repeat(head.matches(':').count());
+    let mut tries: Vec<(&'static str, String)> = vec![];
+    match &o.lemma {
+        Some(l) if l.starts_with('=') => tries.push(("open", format!("intro; {{ simp [spec_{n}_def] }} | {{ unfold [spec_{n}_def]; close }}", n = &l[1..]))),
+        Some(l) => {
+            tries.push(("lemma", format!("intro; apply lemma_{l}{} >> {{ assumption | same | close }}", o.given)));
+            if !o.given.is_empty() && o.statement.contains("sq_of") {
+                tries.push(("lemma", format!("intro; use lemma_{l}{}; seq_at; close", o.given)));
+            }
+        }
+        None => {}
+    }
+    tries.push(("close", "intro; close".to_string()));
+    let real = o.statement.clone();
+    let empty = real.rsplit_once("\n  ==> ").map(|p| format!("{}\n  ==> F", p.0)).unwrap_or_default();
+    tries.insert(0, ("vacuous", "intro; close".to_string()));
+    if let Some(script) = &o.script {
+        tries.insert(1, ("steps", format!("{ones}{script}")));
+    }
+    let roles: String = (0..o.facts.max(1)).map(|i| format!("intro_role f{i}; ")).collect();
+    tries.push(("each", format!("{ones}{roles}each f; intro; close")));
+    let library = crate::poly::library_terms(&o.statement);
+    if !library.is_empty() {
+        tries.push(("auto", "intro; { simp [UPDATE_def]; auto 300 [] } | { auto 300 [] }".to_string()));
+        let keep: String = (1..=real.matches("==>").count()).map(|i| format!("once {{ simp_keep h{i} [UPDATE_def] }}; ")).collect();
+        tries.push(("show", format!("intro; {keep}once {{ simp [UPDATE_def] }}; fail")));
+    }
+    if !defs.is_empty() {
+        if std::env::var("PEL_LOGIC_OPEN").is_ok() {
+            tries.push(("open", format!("intro; unfold [{defs}]; close")));
+            tries.push(("open-each", format!("{ones}{roles}unfold [{defs}]; each f; intro; close")));
+        }
+    }
+    let (mut way, mut secs, mut said) = ("fails", 0.0, String::new());
+    let mut left = String::new();
+    let mut closed = String::new();
+    let mut shown = None;
+    for (kind, proof) in &tries {
+        let thy = out.join(format!("{}.thy", o.name));
+        let claim = if *kind == "vacuous" { &empty } else { &real };
+        std::fs::write(&thy, format!("theorem {}: {claim}\nproof {proof} qed\n", o.name)).map_err(|e| e.to_string())?;
+        let mut cmd = Command::new(exe);
+        for x in uses {
+            cmd.arg("--use").arg(x);
+        }
+        cmd.arg("--save").arg(out.join(format!("ob{slot}.lib"))).arg(&thy).arg("--export").arg(out.join(format!("ob{slot}.holproof")));
+        cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+        let start = std::time::Instant::now();
+        let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+        let status = loop {
+            if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+                break Some(status);
+            }
+            let rss = Command::new("ps")
+                .args(["-o", "rss=", "-p", &child.id().to_string()])
+                .output()
+                .ok()
+                .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().ok())
+                .unwrap_or(0);
+            if start.elapsed().as_secs() >= 20 || rss > 1_500_000.min(3_600_000 / crate::pool::jobs() as u64) {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        let mut err = String::new();
+        if let Some(mut pipe) = child.stderr.take() {
+            use std::io::Read;
+            let _ = pipe.read_to_string(&mut err);
+        }
+        secs += start.elapsed().as_secs_f64();
+        if status.is_some_and(|s| s.success()) {
+            way = kind;
+            let proof = if *kind == "vacuous" { "intro; close" } else { proof.as_str() };
+            shown = Some(format!("theorem {}: {real}\nproof {proof} qed\n\n", o.name));
+            break;
+        }
+        if *kind == "show" {
+            let lines: Vec<&str> = err.lines().map(str::trim).collect();
+            let goal = lines.iter().find_map(|l| l.strip_prefix("|- ")).unwrap_or("?");
+            let hyps: Vec<&str> = lines.iter().filter(|l| l.starts_with('h') && l.contains(": ") && !crate::poly::library_terms(l).is_empty()).copied().take(6).collect();
+            left = format!("{goal}{}", if hyps.is_empty() { String::new() } else { format!(" (from {})", hyps.join("; ")) });
+            continue;
+        }
+        if ["steps", "lemma"].contains(kind) || (*kind == "close" && said.is_empty()) {
+            said = err.lines().next().unwrap_or("timeout").chars().take(300).collect();
+        }
+        if *kind != "vacuous" && (closed.is_empty() || *kind == "close") {
+            closed = err.lines().next().unwrap_or("timeout").to_string();
+        }
+    }
+    Ok(Tried { way, secs, said, left, closed, shown })
+}
+
 fn logic(prover: &Prover, dir: &str, units: &[Unit], order: &[String], faces: &HashMap<String, PathBuf>, base: &[PathBuf], defs: &str, written: &HashMap<String, Vec<syntax::Steps>>, path: &str) -> Res<HashMap<String, PathBuf>> {
     use std::io::Write;
     let mut log = std::fs::OpenOptions::new().create(true).append(true).open(path).map_err(|e| format!("{path}: {e}"))?;
@@ -2380,101 +2597,20 @@ fn logic(prover: &Prover, dir: &str, units: &[Unit], order: &[String], faces: &H
             }
         };
         let mut rows: Vec<String> = vec![];
-        for o in &list {
-            let head = o.statement.split_once(".\n").map_or("", |p| p.0);
-            let ones = "intro1; ".repeat(head.matches(':').count());
-            let mut tries: Vec<(&str, String)> = vec![];
-            match &o.lemma {
-                Some(l) if l.starts_with('=') => tries.push(("open", format!("intro; {{ simp [spec_{n}_def] }} | {{ unfold [spec_{n}_def]; close }}", n = &l[1..]))),
-                Some(l) => {
-                    tries.push(("lemma", format!("intro; apply lemma_{l}{} >> {{ assumption | same | close }}", o.given)));
-                    if !o.given.is_empty() && o.statement.contains("sq_of") {
-                        tries.push(("lemma", format!("intro; use lemma_{l}{}; seq_at; close", o.given)));
-                    }
-                }
-                None => {}
+        let tried = crate::pool::each(list.len(), |i, slot| logic_one(&prover.exe, &prover.out, &uses, defs, &list[i], slot));
+        for slot in 0..crate::pool::jobs() {
+            for kind in ["lib", "holproof", "holproof.part"] {
+                let _ = std::fs::remove_file(prover.out.join(format!("ob{slot}.{kind}")));
             }
-            tries.push(("close", "intro; close".to_string()));
-            let real = o.statement.clone();
-            let empty = real.rsplit_once("\n  ==> ").map(|p| format!("{}\n  ==> F", p.0)).unwrap_or_default();
-            tries.insert(0, ("vacuous", "intro; close".to_string()));
-            if let Some(script) = &o.script {
-                tries.insert(1, ("steps", format!("{ones}{script}")));
+        }
+        for (o, t) in list.iter().zip(tried) {
+            let Tried { way, secs, mut said, left, closed, shown } = t?;
+            if let Some(text) = shown {
+                kept += &text;
+                mine += &text;
+                crate::oblige::proved(&own.name, &o.name);
             }
-            let roles: String = (0..o.facts.max(1)).map(|i| format!("intro_role f{i}; ")).collect();
-            tries.push(("each", format!("{ones}{roles}each f; intro; close")));
             let library = crate::poly::library_terms(&o.statement);
-            if !library.is_empty() {
-                tries.push(("auto", "intro; { simp [UPDATE_def]; auto 300 [] } | { auto 300 [] }".to_string()));
-                let keep: String = (1..=real.matches("==>").count()).map(|i| format!("once {{ simp_keep h{i} [UPDATE_def] }}; ")).collect();
-                tries.push(("show", format!("intro; {keep}once {{ simp [UPDATE_def] }}; fail")));
-            }
-            if !defs.is_empty() {
-                if std::env::var("PEL_LOGIC_OPEN").is_ok() {
-                    tries.push(("open", format!("intro; unfold [{defs}]; close")));
-                    tries.push(("open-each", format!("{ones}{roles}unfold [{defs}]; each f; intro; close")));
-                }
-            }
-            let (mut way, mut secs, mut said) = ("fails", 0.0, String::new());
-            let mut left = String::new();
-            let mut closed = String::new();
-            for (kind, proof) in &tries {
-                let thy = prover.out.join(format!("{}.thy", o.name));
-                let claim = if *kind == "vacuous" { &empty } else { &real };
-                std::fs::write(&thy, format!("theorem {}: {claim}\nproof {proof} qed\n", o.name)).map_err(|e| e.to_string())?;
-                let mut cmd = Command::new(&prover.exe);
-                for x in &uses {
-                    cmd.arg("--use").arg(x);
-                }
-                cmd.arg("--save").arg(prover.out.join("ob.lib")).arg(&thy).arg("--export").arg(prover.out.join("ob.holproof"));
-                cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
-                let start = std::time::Instant::now();
-                let mut child = cmd.spawn().map_err(|e| e.to_string())?;
-                let status = loop {
-                    if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-                        break Some(status);
-                    }
-                    let rss = Command::new("ps")
-                        .args(["-o", "rss=", "-p", &child.id().to_string()])
-                        .output()
-                        .ok()
-                        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().ok())
-                        .unwrap_or(0);
-                    if start.elapsed().as_secs() >= 20 || rss > 1_500_000 {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        break None;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                };
-                let mut err = String::new();
-                if let Some(mut pipe) = child.stderr.take() {
-                    use std::io::Read;
-                    let _ = pipe.read_to_string(&mut err);
-                }
-                secs += start.elapsed().as_secs_f64();
-                if status.is_some_and(|s| s.success()) {
-                    way = kind;
-                    let proof = if *kind == "vacuous" { "intro; close" } else { proof.as_str() };
-                    kept += &format!("theorem {}: {real}\nproof {proof} qed\n\n", o.name);
-                    mine += &format!("theorem {}: {real}\nproof {proof} qed\n\n", o.name);
-                    crate::oblige::proved(&own.name, &o.name);
-                    break;
-                }
-                if *kind == "show" {
-                    let lines: Vec<&str> = err.lines().map(str::trim).collect();
-                    let goal = lines.iter().find_map(|l| l.strip_prefix("|- ")).unwrap_or("?");
-                    let hyps: Vec<&str> = lines.iter().filter(|l| l.starts_with('h') && l.contains(": ") && !crate::poly::library_terms(l).is_empty()).copied().take(6).collect();
-                    left = format!("{goal}{}", if hyps.is_empty() { String::new() } else { format!(" (from {})", hyps.join("; ")) });
-                    continue;
-                }
-                if ["steps", "lemma"].contains(kind) || (*kind == "close" && said.is_empty()) {
-                    said = err.lines().next().unwrap_or("timeout").chars().take(300).collect();
-                }
-                if *kind != "vacuous" && (closed.is_empty() || *kind == "close") {
-                    closed = err.lines().next().unwrap_or("timeout").to_string();
-                }
-            }
             if way != "fails" {
                 said.clear();
             } else if !o.skipped.is_empty() {
@@ -2516,6 +2652,15 @@ fn logic(prover: &Prover, dir: &str, units: &[Unit], order: &[String], faces: &H
     Ok(linked)
 }
 
+pub(crate) fn here(out: &Path, line: &str) -> PathBuf {
+    let p = PathBuf::from(line);
+    let built = p.parent().and_then(|d| d.file_name()).is_some_and(|n| n == "build");
+    match p.file_name().map(|n| out.join(n)) {
+        Some(q) if built && q.exists() => q,
+        _ => p,
+    }
+}
+
 fn freedom(root: &Path, prover: &Prover, units: &[Unit], jobs: &[(String, String, HashMap<usize, String>, Vec<PathBuf>, PathBuf, Option<String>)], bodies: &HashMap<String, PathBuf>) -> Res<()> {
     let mut list = vec![];
     let mut uses: HashMap<String, Vec<PathBuf>> = HashMap::new();
@@ -2524,7 +2669,7 @@ fn freedom(root: &Path, prover: &Prover, units: &[Unit], jobs: &[(String, String
         let shaped = prover.out.join(format!("{name}_shape.lib"));
         let mut all: Vec<PathBuf> = vec![];
         if shaped.exists() {
-            all.extend(std::fs::read_to_string(prover.out.join(format!("{name}_shape.uses"))).unwrap_or_default().lines().filter(|l| !l.is_empty()).map(PathBuf::from));
+            all.extend(std::fs::read_to_string(prover.out.join(format!("{name}_shape.uses"))).unwrap_or_default().lines().filter(|l| !l.is_empty()).map(|l| here(&prover.out, l)));
             all.push(shaped);
         }
         all.extend(deps.iter().cloned());

@@ -1,0 +1,37 @@
+pub fn matches(h: &[u64], p: u64, s: &[u8], i: usize) -> (r: usize)
+    requires hp(h), good(h, p), p <= 4000, s.len() < 4294967296
+    ensures r != 0 ==> rd(s, i, value(h, p)) == r
+    decreases p
+{
+    if i >= s.len() {
+        return 0;
+    }
+    let k = kind(h, p);
+    let c = s[i] as u64;
+    if k != 1 {
+        let n = atom_val(h, p);
+        if n == 62 {
+            return 0;
+        }
+        if c != n {
+            return 0;
+        }
+        rd_atom(s, i, value(h, p));
+        return i + 2;
+    }
+    if c != 62 {
+        return 0;
+    }
+    let a = car(h, p);
+    let e = matches(h, a, s, i + 1);
+    if e == 0 {
+        return 0;
+    }
+    let b = cdr(h, p);
+    let r = matches(h, b, s, e - 1);
+    if r == 0 {
+        return 0;
+    }
+    rd_pair(s, i, value(h, p), e, r);
+    return r;
+}

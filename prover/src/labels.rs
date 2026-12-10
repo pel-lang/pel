@@ -91,6 +91,33 @@ fn consts(t: &pel_hol::term::Term, out: &mut Vec<String>) {
     }
 }
 
+thread_local! {
+    static SHOWN: RefCell<pel_hol::term::FxMap<pel_hol::term::Term, String>> = RefCell::new(Default::default());
+}
+
+pub fn forget() {
+    SHOWN.with(|m| *m.borrow_mut() = Default::default());
+}
+
+fn shown(t: &pel_hol::term::Term) -> String {
+    if let Some(s) = SHOWN.with(|m| m.borrow().get(t).cloned()) {
+        return s;
+    }
+    let s = show(t);
+    SHOWN.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.len() > 20_000 {
+            m.clear();
+        }
+        m.insert(t.clone(), s.clone());
+    });
+    s
+}
+
+pub fn fnv(s: &str) -> u64 {
+    s.bytes().fold(0xcbf29ce484222325, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3))
+}
+
 pub fn defs(g: &Goal, thms: &std::collections::BTreeMap<String, Thm>) -> Vec<String> {
     let mut names = vec![];
     for t in g.asms.iter().map(|a| &a.1).chain([&g.concl]) {
@@ -100,7 +127,7 @@ pub fn defs(g: &Goal, thms: &std::collections::BTreeMap<String, Thm>) -> Vec<Str
     let mut i = 0;
     while i < names.len() {
         if let Some(th) = thms.get(&format!("{}_def", names[i])) {
-            out.push(format!("-- def {}_def: {}", names[i], show(th.concl())));
+            out.push(format!("-- def {}_def: {}", names[i], shown(th.concl())));
             consts(th.concl(), &mut names);
         }
         i += 1;
@@ -110,9 +137,14 @@ pub fn defs(g: &Goal, thms: &std::collections::BTreeMap<String, Thm>) -> Vec<Str
 }
 
 pub fn hash(g: &Goal, defs: &[String]) -> String {
-    let mut lines: Vec<String> = g.asms.iter().map(|(n, t)| format!("{n}: {}", show(t))).collect();
+    let texts: Vec<String> = g.asms.iter().map(|(_, t)| shown(t)).collect();
+    hash_of(g, &texts, &show(&g.concl), defs)
+}
+
+fn hash_of(g: &Goal, shown: &[String], concl: &str, defs: &[String]) -> String {
+    let mut lines: Vec<String> = g.asms.iter().zip(shown).map(|((n, _), t)| format!("{n}: {t}")).collect();
     lines.sort();
-    lines.push(show(&g.concl));
+    lines.push(concl.to_string());
     lines.extend(defs.iter().cloned());
     let mut h: u64 = 0xcbf29ce484222325;
     for b in lines.join("\n").bytes() {
@@ -123,6 +155,11 @@ pub fn hash(g: &Goal, defs: &[String]) -> String {
 }
 
 pub fn statement(g: &Goal, defs: &[String]) -> String {
+    let shown: Vec<String> = g.asms.iter().map(|(_, t)| show(t)).collect();
+    statement_of(g, &shown, &show(&g.concl), defs)
+}
+
+fn statement_of(g: &Goal, shown: &[String], concl: &str, defs: &[String]) -> String {
     let mut vars = vec![];
     g.concl.free_vars(&mut vars);
     for (_, t) in &g.asms {
@@ -148,11 +185,11 @@ pub fn statement(g: &Goal, defs: &[String]) -> String {
         script += "\n";
     }
     out += "\n";
-    for (name, t) in &g.asms {
-        out += &format!("  ({}) ==>   -- {name}\n", show(t));
+    for ((name, _), t) in g.asms.iter().zip(shown) {
+        out += &format!("  ({t}) ==>   -- {name}\n");
         script += &format!("take \"{name}\"\n");
     }
-    out + &format!("  ({})\n{script}", show(&g.concl))
+    out + &format!("  ({concl})\n{script}")
 }
 
 fn esc(s: &str) -> String {
@@ -309,20 +346,25 @@ pub fn visit(text: &str, g: &Goal, b: &[Cmd], thms: &std::collections::BTreeMap<
     let shown = Goal { asms: g.asms.iter().filter(|a| a.0 != "admit%all").cloned().collect(), concl: g.concl.clone() };
     let g = &shown;
     let uses = defs(g, thms);
-    let key = hash(g, &uses);
+    let shown: Vec<String> = g.asms.iter().map(|(_, t)| self::shown(t)).collect();
+    let concl = show(&g.concl);
+    let key = hash_of(g, &shown, &concl, &uses);
     let (line, what) = kind(text);
-    let statement = statement(g, &uses);
+    let script = written(b);
     if let Some(prefix) = record() {
         let dir = format!("{prefix}.goals");
         let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::write(format!("{dir}/{name}.thy"), &statement);
-        let _ = std::fs::write(format!("{dir}/{name}.script"), written(b) + "\n");
+        let _ = std::fs::write(format!("{dir}/{name}.thy"), statement_of(g, &shown, &concl, &uses));
+        let _ = std::fs::write(format!("{dir}/{name}.script"), format!("{script}\n"));
     }
     let (r, h) = match crate::tactic::mach_state(&g.concl).map(|t| crate::syntax::strip_app(&t)) {
         Some((_, parts)) if parts.len() == 7 => (show(&parts[0]), show(&parts[4])),
         _ => (String::new(), String::new()),
     };
-    let hyps: Vec<String> = g.asms.iter().map(|(n, t)| format!("{n}\u{1f}{}", cut(&show(t), 400))).collect();
+    let hyps: Vec<String> = match record() {
+        Some(_) => g.asms.iter().zip(&shown).map(|((n, _), t)| format!("{n}\u{1f}{}", cut(t, 400))).collect(),
+        None => vec![],
+    };
     let base = |status: &str, ms: u128, msg: &str, file: &str| {
         vec![
             seq.to_string(),
@@ -338,10 +380,15 @@ pub fn visit(text: &str, g: &Goal, b: &[Cmd], thms: &std::collections::BTreeMap<
             file.to_string(),
             r.clone(),
             h.clone(),
-            cut(&show(&g.concl), 600),
+            cut(&concl, 600),
             hyps.join("\u{1e}"),
         ]
     };
+    if crate::quick::focus().is_some_and(|f| f != name) {
+        STATE.with(|s| s.borrow_mut().stack.pop());
+        row(&base("admitted", 0, "", ""));
+        return crate::quick::admit(&g.concl);
+    }
     row(&base("running", 0, "", ""));
     let given = STATE.with(|s| {
         let s = s.borrow();
@@ -386,8 +433,8 @@ pub fn visit(text: &str, g: &Goal, b: &[Cmd], thms: &std::collections::BTreeMap<
             }
         }
         None => {
-            let cert = crate::cert::key(&hash(g, &[]), &written(b));
-            let kept = crate::cert::find(&cert).and_then(|tape| {
+            let (cert, shape) = crate::cert::label_key(g, &script);
+            let kept = crate::cert::find(&cert).or_else(|| crate::cert::near(&cert, &shape).inspect(|_| crate::stats::count("cert near"))).and_then(|tape| {
                 STATE.with(|s| s.borrow_mut().pass = true);
                 crate::cert::enter(Some(tape.clone()));
                 let got = run(None);
@@ -402,7 +449,7 @@ pub fn visit(text: &str, g: &Goal, b: &[Cmd], thms: &std::collections::BTreeMap<
             });
             match kept {
                 Some((th, tape)) => {
-                    crate::cert::keep(&cert, tape);
+                    crate::cert::keep_shaped(&cert, tape, Some(&shape));
                     (Ok(th), "replayed", String::new())
                 }
                 None => {
@@ -417,7 +464,7 @@ pub fn visit(text: &str, g: &Goal, b: &[Cmd], thms: &std::collections::BTreeMap<
                         Err(_) => "failed",
                     };
                     if status == "proved" {
-                        crate::cert::keep(&cert, tape);
+                        crate::cert::keep_shaped(&cert, tape, Some(&shape));
                     }
                     (got, status, String::new())
                 }
@@ -435,5 +482,24 @@ pub fn visit(text: &str, g: &Goal, b: &[Cmd], thms: &std::collections::BTreeMap<
         }
     }
     STATE.with(|s| s.borrow_mut().stack.pop());
+    if crate::quick::focus().is_some() {
+        let ms = start.elapsed().as_millis();
+        let said = match &got {
+            Ok(_) => format!("[focus] label {name} ({text}): {status} in {ms} ms"),
+            Err(e) => format!("[focus] label {name} ({text}): {status} in {ms} ms\n{e}"),
+        };
+        crate::quick::stop(&said);
+        return Err(said);
+    }
     got
+}
+
+pub fn line_of(pc: u128, kind: char) -> Option<u32> {
+    thread_local! {
+        static PLACES: Vec<(u128, u32, char)> = std::env::var("PEL_PLACES").ok().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| t.lines().filter_map(|l| {
+            let mut w = l.split(' ');
+            Some((w.next()?.parse().ok()?, w.next()?.parse().ok()?, w.next().and_then(|k| k.chars().next()).unwrap_or(' ')))
+        }).collect()).unwrap_or_default();
+    }
+    PLACES.with(|p| p.iter().find(|x| x.0 == pc && x.2 == kind).or_else(|| p.iter().find(|x| x.0 == pc)).map(|x| x.1))
 }

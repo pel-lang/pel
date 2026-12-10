@@ -1,0 +1,12 @@
+pub fn pack(h: &mut [u64], st: u64, f: u64, t: u64) -> (r: u64)
+    requires hp(h), okst(h, st), good(h, f), good(h, t), alld(value(h, t))
+    ensures hp(h), h.len() == old(h).len(), okst(h, r)
+    free h
+{
+    let r = cons(h, f, t);
+    if r == 0 {
+        return st;
+    }
+    okst_in(h, r);
+    return r;
+}

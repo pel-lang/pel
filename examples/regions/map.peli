@@ -1,0 +1,178 @@
+spec fn mwf(h: &[u64], p: nat, n: nat, t: nat) -> nat decreases n {
+    if n == 0 { 1 } else { if 33 <= p && p + 2 < t { mwf(h, h[p + 2], n - 1, t) } else { 0 } }
+}
+
+spec fn look(h: &[u64], p: nat, n: nat, k: nat) -> nat decreases n {
+    if n == 0 { 0 } else { if h[p] == k { h[p + 1] } else { look(h, h[p + 2], n - 1, k) } }
+}
+
+spec fn mval(h: &[u64], k: nat) -> nat { look(h, h[1 + k % 16], h[17 + k % 16], k) }
+
+spec fn bwf(h: &[u64], t: nat, m: nat) -> bool { forall c in 0..m: mwf(h, h[1 + c], h[17 + c], t) == 1 }
+
+spec fn bkept(g: &[u64], u: nat, b: nat, m: nat) -> bool { forall c in 0..m: c != b ==> mwf(g, g[1 + c], g[17 + c], u) == 1 }
+
+spec fn bcnt(g: &[u64], u: nat, m: nat) -> bool { forall c in 0..m: g[17 + c] <= u }
+
+spec fn mok(h: &[u64]) -> bool { 33 <= h[0] && h[0] <= h.len() && h.len() < 4294967296 && bkept(h, h[0], 16, 16) && bcnt(h, h[0], 16) }
+
+proof fn cat(g: &[u64], u: nat, b: nat)
+    requires bcnt(g, u, 16), b < 16
+    ensures g[17 + b] <= u
+{
+}
+
+spec fn msame(h: &[u64], g: &[u64], t: nat) -> bool { forall j in 33..t: g[j] == h[j] }
+
+spec fn bsame(h: &[u64], g: &[u64], b: nat, m: nat) -> bool { forall c in 0..m: c != b ==> g[1 + c] == h[1 + c] && g[17 + c] == h[17 + c] }
+
+proof fn bjoin(h: &[u64], g: &[u64], t: nat, u: nat, b: nat)
+    requires
+        bkept(g, u, b, 16), mwf(g, g[1 + b], g[17 + b], u) == 1, g[0] == u, 33 <= u, u <= g.len(), g.len() < 4294967296,
+        bcnt(h, t, 16), t < u, b < 16, g[17 + b] == h[17 + b] + 1, bsame(h, g, b, 16)
+    ensures mok(g), g[17 + b] == h[17 + b] + 1, t < u
+{
+    bcnt(h, t, 16);
+    bsame(h, g, b, 16);
+    assert bcnt(g, u, 16);
+}
+
+proof fn bat(g: &[u64], u: nat, b: nat)
+    requires bkept(g, u, 16, 16), b < 16
+    ensures mwf(g, g[1 + b], g[17 + b], u) == 1
+{
+}
+
+proof fn bwfs(g: &[u64], u: nat)
+    requires bkept(g, u, 16, 16)
+    ensures bwf(g, u, 16)
+{
+}
+
+proof fn look0(h: &[u64], p: nat, k: nat)
+    ensures look(h, p, 0, k) == 0
+{
+}
+
+proof fn lstep(h: &[u64], p: nat, n: nat, k: nat)
+    requires n != 0
+    ensures look(h, p, n, k) == if h[p] == k { h[p + 1] } else { look(h, h[p + 2], n - 1, k) }
+{
+    if n == 0 {
+    } else {
+    }
+}
+
+proof fn mopen(h: &[u64], p: nat, n: nat, t: nat)
+    requires mwf(h, p, n, t) == 1, n != 0
+    ensures 33 <= p, p + 2 < t, mwf(h, h[p + 2], n - 1, t) == 1
+{
+    if n == 0 {
+    } else {
+    }
+}
+
+proof fn mframe(h: &[u64], g: &[u64], p: nat, n: nat, t: nat, u: nat)
+    requires mwf(h, p, n, t) == 1, t <= u, msame(h, g, t)
+    ensures mwf(g, p, n, u) == 1, forall q: nat: look(g, p, n, q) == look(h, p, n, q)
+{
+    if n == 0 {
+    } else {
+        msame(h, g, t);
+        assert 33 <= p && p + 2 < t;
+        assert g[p] == h[p];
+        assert g[p + 1] == h[p + 1];
+        assert g[p + 2] == h[p + 2];
+        assert mwf(h, h[p + 2], n - 1, t) == 1;
+        mframe(h, g, h[p + 2], n - 1, t, u);
+        assert mwf(g, h[p + 2], n - 1, u) == 1;
+        assert forall q: nat: look(g, h[p + 2], n - 1, q) == look(h, h[p + 2], n - 1, q);
+    }
+}
+
+spec fn blook(h: &[u64], g: &[u64], b: nat, m: nat) -> bool {
+    forall c in 0..m: forall q: nat: c != b ==> look(g, g[1 + c], g[17 + c], q) == look(h, h[1 + c], h[17 + c], q)
+}
+
+proof fn keep(h: &[u64], g: &[u64], t: nat, u: nat, b: nat, m: nat)
+    requires t <= u, msame(h, g, t), bwf(h, t, m), bsame(h, g, b, m)
+    ensures bkept(g, u, b, m), blook(h, g, b, m)
+{
+    if m == 0 {
+    } else {
+        bwf(h, t, m);
+        bsame(h, g, b, m);
+        assert bwf(h, t, m - 1);
+        assert bsame(h, g, b, m - 1);
+        keep(h, g, t, u, b, m - 1);
+        bkept(g, u, b, m - 1);
+        blook(h, g, b, m - 1);
+        if m - 1 != b {
+            assert mwf(h, h[1 + (m - 1)], h[17 + (m - 1)], t) == 1;
+            assert g[1 + (m - 1)] == h[1 + (m - 1)];
+            assert g[17 + (m - 1)] == h[17 + (m - 1)];
+            mframe(h, g, h[1 + (m - 1)], h[17 + (m - 1)], t, u);
+        }
+    }
+}
+
+proof fn mput_same(h: &[u64], g: &[u64], t: nat, n: nat, b: nat, k: nat, v: nat)
+    requires k % 16 == b, g[1 + b] == t, g[17 + b] == n + 1, g[t] == k, g[t + 1] == v
+    ensures mval(g, k) == v
+{
+    lstep(g, t, n + 1, k);
+}
+
+spec fn others(h: &[u64], g: &[u64], k: nat) -> bool { forall q: nat: q != k ==> mval(g, q) == mval(h, q) }
+
+proof fn mput_other(h: &[u64], g: &[u64], t: nat, n: nat, b: nat, k: nat)
+    requires
+        k % 16 == b, g[1 + b] == t, g[17 + b] == n + 1, h[17 + b] == n, g[t] == k, g[t + 2] == h[1 + b],
+        forall q: nat: look(g, h[1 + b], n, q) == look(h, h[1 + b], n, q),
+        blook(h, g, b, 16)
+    ensures others(h, g, k)
+{
+    assert forall q: nat: q != k ==> look(g, t, n + 1, q) == look(g, h[1 + b], n, q);
+    assert forall q: nat: q % 16 == b ==> mval(g, q) == look(g, t, n + 1, q);
+    assert forall q: nat: q % 16 == b ==> mval(h, q) == look(h, h[1 + b], n, q);
+    assert forall q: nat: q % 16 == b && q != k ==> mval(g, q) == mval(h, q);
+    blook(h, g, b, 16);
+    assert forall q: nat: q % 16 != b ==> mval(g, q) == mval(h, q);
+}
+
+spec fn occ(s: &[u8], n: nat, q: nat) -> nat decreases n {
+    if n == 0 { 0 } else { occ(s, n - 1, q) + if s[n - 1] == q { 1 } else { 0 } }
+}
+
+spec fn agrees(h: &[u64], s: &[u8], n: nat) -> bool { forall q: nat: mval(h, q) == occ(s, n, q) }
+
+proof fn occ_le(s: &[u8], n: nat, q: nat)
+    ensures occ(s, n, q) <= n
+{
+    if n == 0 {
+    } else {
+        occ_le(s, n - 1, q);
+    }
+}
+
+proof fn agrees_at(h: &[u64], s: &[u8], n: nat, q: nat)
+    requires agrees(h, s, n)
+    ensures mval(h, q) == occ(s, n, q)
+{
+    agrees(h, s, n);
+}
+
+proof fn agrees0(h: &[u64], s: &[u8])
+    requires forall q: nat: mval(h, q) == 0
+    ensures agrees(h, s, 0)
+{
+}
+
+proof fn occ_step(h: &[u64], g: &[u64], s: &[u8], n: nat, x: nat)
+    requires agrees(h, s, n), x == s[n], mval(g, x) == mval(h, x) + 1, others(h, g, x)
+    ensures agrees(g, s, n + 1)
+{
+    agrees(h, s, n);
+    others(h, g, x);
+    assert forall q: nat: occ(s, n + 1, q) == occ(s, n, q) + if s[n] == q { 1 } else { 0 };
+}

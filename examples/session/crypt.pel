@@ -1,0 +1,26 @@
+pub fn crypt(input: &[u8], out: &mut [u8], state: &[u8]) -> (r: usize)
+    requires 1 <= input.len(), input.len() - 1 <= out.len(), 48 <= state.len()
+    ensures
+        r == input.len() - 1,
+        out[0..r] == enc(state[0..32], state[32..44], le(state, 44), input[1..input.len()], r)
+    free out
+{
+    let mut ks: [u64; 16];
+    let mut i: usize = 0;
+    while i < input.len() - 1
+        invariant
+            1 <= input.len(), i <= input.len() - 1, input.len() - 1 <= out.len(),
+            out[0..i] == enc(state[0..32], state[32..44], le(state, 44), input[1..input.len()], i),
+            i % 64 != 0 ==> ks == blockw(state[0..32], state[32..44], (le(state, 44) + i / 64) % 4294967296)
+        decreases input.len() - 1 - i
+    {
+        if i % 64 == 0 {
+            blockat(state, i / 64, &mut ks);
+        }
+        assert i < input.len() - 1;
+        let kb = keybyte(&ks, i % 64);
+        out[i] = (input[1 + i] as usize ^ kb) as u8;
+        i = i + 1;
+    }
+    return i;
+}

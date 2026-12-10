@@ -739,6 +739,7 @@ thread_local! {
 }
 
 pub fn close(goal: &Term, facts: &[Thm]) -> Res<Verdict> {
+    crate::memo::room();
     let no = beta_rule(&Thm::assume(&unary("~", goal)?)?)?;
     if bound(no.concl()) {
         return Ok(Verdict::Outside("a quantifier in the goal".into()));

@@ -49,7 +49,7 @@ fn has(body: &[Stmt], what: &dyn Fn(&Stmt) -> bool) -> bool {
 
 fn calling(e: &Expr) -> bool {
     match &e.kind {
-        ExprKind::Call(f, _) if !f.starts_with('#') => true,
+        ExprKind::Call(f, _) if !f.starts_with('#') && !crate::lower::FLOATS.iter().any(|n| n.0 == f) => true,
         ExprKind::Call(_, a) | ExprKind::Make(_, _, a) => a.iter().any(calling),
         ExprKind::Len(a) | ExprKind::Not(a) | ExprKind::Neg(a) | ExprKind::Cast(a, _) => calling(a),
         ExprKind::Index(a, b) | ExprKind::Bin(_, a, b) | ExprKind::Part(_, a, b) => calling(a) || calling(b),

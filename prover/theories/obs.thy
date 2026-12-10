@@ -3,7 +3,18 @@ primrec vla:
   (!d n m (r:num -> num) o. vla (Vceq d n m) r o = o) /\
   (!d n m (r:num -> num) o. vla (Vmin d n m) r o = o) /\
   (!d n (r:num -> num) o. vla (Vminv d n) r o = o) /\
-  (!d n (r:num -> num) o. vla (Vmov d n) r o = o);
+  (!d n (r:num -> num) o. vla (Vmov d n) r o = o) /\
+  (!d n m (r:num -> num) o. vla (Vfadd d n m) r o = SCons (dget r n) (SCons (dget r m) o)) /\
+  (!d n m (r:num -> num) o. vla (Vfmul d n m) r o = SCons (dget r n) (SCons (dget r m) o)) /\
+  (!d n (r:num -> num) o. vla (Vfmovd d n) r o = o) /\
+  (!d n (r:num -> num) o. vla (Vfmovx d n) r o = o) /\
+  (!d n m (r:num -> num) o. vla (Vadd4 d n m) r o = o) /\
+  (!d n m (r:num -> num) o. vla (Veor d n m) r o = o) /\
+  (!d n k (r:num -> num) o. vla (Vshl4 d n k) r o = o) /\
+  (!d n k (r:num -> num) o. vla (Vsri4 d n k) r o = o) /\
+  (!d n m k (r:num -> num) o. vla (Vext d n m k) r o = o) /\
+  (!d n (r:num -> num) o. vla (Vinsh d n) r o = o) /\
+  (!d n (r:num -> num) o. vla (Vmovh d n) r o = o);
 
 primrec ala:
   (!a b c d e (r:num -> num) (p:num) o. ala (Movw a b c d e) r p o = o) /\
@@ -692,6 +703,162 @@ proof
     intro; exists "h" "nf" "vf"
     have e "aput 0 r d (asum 0 0 (aget 0 r n) (ashift 0 0 (aget 0 r m) 0) F) = UPDATE r d (MOD (r n + r m) 4294967296)" { apply al_addw_val >> { assumption | arith } }
     rewrite [Addw_def, go_def, ago_def, aadd_def]; simp [e, h2, h6] } }
+qed
+
+theorem cs_fmd1_o: !p1 f p d n r z c A Q ox oy. f p = Fmd d n ==> WADD p 4 = p1 ==>
+  tro f (lk (Fmd d n) r p ox) oy (cst p1 (setv r d (dput (r n))) z c A) Q ==> tro f ox oy (cst p r z c A) Q
+proof
+  intro
+  apply cst_go_o "f" "p" "Fmd d n" "r" "z" "c" "A" "p1" "setv r d (dput (r n))" "z" "c" "A" >> { assumption | { simp [Fmd_def, tame_def] } | {
+    intro; exists "h" "nf" "vf"; rewrite [Fmd_def, go_def, vgo_def]; simp [h2] } }
+qed
+
+theorem cs_fmx1_o: !v p1 f p d n r z c A Q ox oy. f p = Fmx d n ==> WADD p 4 = p1 ==> ((!y. r y < WORD) ==> dget r n = v) ==>
+  tro f (lk (Fmx d n) r p ox) oy (cst p1 (UPDATE r d v) z c A) Q ==> tro f ox oy (cst p r z c A) Q
+proof
+  intro
+  apply cst_go_o "f" "p" "Fmx d n" "r" "z" "c" "A" "p1" "UPDATE r d v" "z" "c" "A" >> { assumption | { simp [Fmx_def, tame_def] } | {
+    intro; exists "h" "nf" "vf"
+    have e "dget r n = v" { apply h3; assumption }
+    rewrite [Fmx_def, go_def, vgo_def]; simp [h2, e] } }
+qed
+
+theorem cs_fad1_o: !v p1 f p d n m r z c A Q ox oy. f p = Fad d n m ==> WADD p 4 = p1 ==> ((!y. r y < WORD) ==> fadd (dget r n) (dget r m) = v) ==>
+  tro f (lk (Fad d n m) r p ox) oy (cst p1 (setv r d (dput v)) z c A) Q ==> tro f ox oy (cst p r z c A) Q
+proof
+  intro
+  apply cst_go_o "f" "p" "Fad d n m" "r" "z" "c" "A" "p1" "setv r d (dput v)" "z" "c" "A" >> { assumption | { simp [Fad_def, tame_def] } | {
+    intro; exists "h" "nf" "vf"
+    have e "fadd (dget r n) (dget r m) = v" { apply h3; assumption }
+    rewrite [Fad_def, go_def, vgo_def]; simp [h2, e] } }
+qed
+
+theorem cs_fad0_o: !v p4 m d f p n r z c A Q ox oy. f p = Fmd 0 n ==> f (WADD p 4) = Fmd 1 m ==> f (WADD p 8) = Fad 0 0 1 ==>
+  f (WADD p 12) = Fmx d 0 ==> WADD p 16 = p4 ==> n < 64 /\ m < 64 ==> fadd (r n) (r m) = v ==>
+  tro f (lk (Fmx d 0) (setv (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 0 (dput v)) (WADD p 12) (lk (Fad 0 0 1) (setv (setv r 0 (dput (r n))) 1 (dput (r m))) (WADD p 8) (lk (Fmd 1 m) (setv r 0 (dput (r n))) (WADD p 4) (lk (Fmd 0 n) r p ox)))) oy (cst p4 (UPDATE (fclob r (r n) (r m) v) d v) z c A) Q ==> tro f ox oy (cst p r z c A) Q
+proof
+  intro
+  have w8 "WADD (WADD p 4) 4 = WADD p 8" { have x "WADD (WADD p 4) 4 = WADD p (4 + 4)" { apply wadd_twice }; have y "4 + 4 = 8" { arith }; unfold_at x [y]; assumption }
+  have w12 "WADD (WADD p 8) 4 = WADD p 12" { have x "WADD (WADD p 8) 4 = WADD p (8 + 4)" { apply wadd_twice }; have y "8 + 4 = 12" { arith }; unfold_at x [y]; assumption }
+  have w16 "WADD (WADD p 12) 4 = WADD p 16" { have x "WADD (WADD p 12) 4 = WADD p (12 + 4)" { apply wadd_twice }; have y "12 + 4 = 16" { arith }; unfold_at x [y]; assumption }
+  have e1 "setv r 0 (dput (r n)) m = r m" { apply setv_other; left; arith }
+  have k1 "setv (setv r 0 (dput (r n))) 1 (dput (r m)) n = r n" {
+    have a "setv (setv r 0 (dput (r n))) 1 (dput (r m)) n = setv r 0 (dput (r n)) n" { apply setv_other; left; arith }
+    have b "setv r 0 (dput (r n)) n = r n" { apply setv_other; left; arith }
+    rewrite [a, b] }
+  have k2 "setv (setv r 0 (dput (r n))) 1 (dput (r m)) m = r m" {
+    have a "setv (setv r 0 (dput (r n))) 1 (dput (r m)) m = setv r 0 (dput (r n)) m" { apply setv_other; left; arith }
+    rewrite [a, e1] }
+  have kn "setv (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 0 (dput v) n = r n" { have q "fclob r (r n) (r m) v n = r n" { apply fclob_keep; left; arith }; unfold_at q [fclob_def]; assumption }
+  have km "setv (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 0 (dput v) m = r m" { have q "fclob r (r n) (r m) v m = r m" { apply fclob_keep; left; arith }; unfold_at q [fclob_def]; assumption }
+  have o1 "(!y. setv (setv r 0 (dput (r n))) 1 (dput (r m)) y < WORD) ==> fadd (dget (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 0) (dget (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 1) = v" {
+    intro
+    have fin "!y. setv (setv r 0 (dput (r n))) 1 (dput (r m)) y < WORD" { assumption }
+    have wn "r n < WORD" { have q "setv (setv r 0 (dput (r n))) 1 (dput (r m)) n < WORD" { apply fin }; arith }
+    have wm "r m < WORD" { have q "setv (setv r 0 (dput (r n))) 1 (dput (r m)) m < WORD" { apply fin }; arith }
+    have g0 "dget (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 0 = r n" {
+      have a "dget (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 0 = dget (setv r 0 (dput (r n))) 0" { apply dget_other; arith }
+      have b "dget (setv r 0 (dput (r n))) 0 = r n" { apply dget_dput; assumption }
+      rewrite [a, b] }
+    have g1 "dget (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 1 = r m" { apply dget_dput; assumption }
+    rewrite [g0, g1]; assumption }
+  have o2 "(!y. setv (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 0 (dput v) y < WORD) ==> dget (setv (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 0 (dput v)) 0 = v" {
+    intro
+    have fin "!y. setv (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 0 (dput v) y < WORD" { assumption }
+    have wn "r n < WORD" { have q "setv (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 0 (dput v) n < WORD" { apply fin }; arith }
+    have wm "r m < WORD" { have q "setv (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 0 (dput v) m < WORD" { apply fin }; arith }
+    have sm "fadd (r n) (r m) < WORD" { apply fadd_small >> assumption }
+    have vs "v < WORD" { arith }
+    apply dget_dput; assumption }
+  have t "tro f (lk (Fmx d 0) (setv (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 0 (dput v)) (WADD p 12) (lk (Fad 0 0 1) (setv (setv r 0 (dput (r n))) 1 (dput (r m))) (WADD p 8) (lk (Fmd 1 m) (setv r 0 (dput (r n))) (WADD p 4) (lk (Fmd 0 n) r p ox)))) oy (cst p4 (UPDATE (fclob r (r n) (r m) v) d v) z c A) Q" { assumption }
+  unfold_at t [fclob_def]
+  apply cs_fmd1_o "WADD p 4" "f" "p" "0" "n" >> { assumption | { simp [] } | {
+  apply cs_fmd1_o "WADD p 8" "f" "WADD p 4" "1" "m" >> { assumption | { simp [] } | {
+  rewrite [e1]
+  apply cs_fad1_o "v" "WADD p 12" "f" "WADD p 8" "0" "0" "1" >> { assumption | { simp [] } | {
+  apply cs_fmx1_o "v" "p4" "f" "WADD p 12" "d" "0" >> { assumption | { rewrite [w16]; assumption } } } } } } } }
+qed
+
+theorem cs_fml1_o: !v p1 f p d n m r z c A Q ox oy. f p = Fml d n m ==> WADD p 4 = p1 ==> ((!y. r y < WORD) ==> fmul (dget r n) (dget r m) = v) ==>
+  tro f (lk (Fml d n m) r p ox) oy (cst p1 (setv r d (dput v)) z c A) Q ==> tro f ox oy (cst p r z c A) Q
+proof
+  intro
+  apply cst_go_o "f" "p" "Fml d n m" "r" "z" "c" "A" "p1" "setv r d (dput v)" "z" "c" "A" >> { assumption | { simp [Fml_def, tame_def] } | {
+    intro; exists "h" "nf" "vf"
+    have e "fmul (dget r n) (dget r m) = v" { apply h3; assumption }
+    rewrite [Fml_def, go_def, vgo_def]; simp [h2, e] } }
+qed
+
+theorem cs_fml0_o: !v p4 m d f p n r z c A Q ox oy. f p = Fmd 0 n ==> f (WADD p 4) = Fmd 1 m ==> f (WADD p 8) = Fml 0 0 1 ==>
+  f (WADD p 12) = Fmx d 0 ==> WADD p 16 = p4 ==> n < 64 /\ m < 64 ==> fmul (r n) (r m) = v ==>
+  tro f (lk (Fmx d 0) (setv (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 0 (dput v)) (WADD p 12) (lk (Fml 0 0 1) (setv (setv r 0 (dput (r n))) 1 (dput (r m))) (WADD p 8) (lk (Fmd 1 m) (setv r 0 (dput (r n))) (WADD p 4) (lk (Fmd 0 n) r p ox)))) oy (cst p4 (UPDATE (fclob r (r n) (r m) v) d v) z c A) Q ==> tro f ox oy (cst p r z c A) Q
+proof
+  intro
+  have w8 "WADD (WADD p 4) 4 = WADD p 8" { have x "WADD (WADD p 4) 4 = WADD p (4 + 4)" { apply wadd_twice }; have y "4 + 4 = 8" { arith }; unfold_at x [y]; assumption }
+  have w12 "WADD (WADD p 8) 4 = WADD p 12" { have x "WADD (WADD p 8) 4 = WADD p (8 + 4)" { apply wadd_twice }; have y "8 + 4 = 12" { arith }; unfold_at x [y]; assumption }
+  have w16 "WADD (WADD p 12) 4 = WADD p 16" { have x "WADD (WADD p 12) 4 = WADD p (12 + 4)" { apply wadd_twice }; have y "12 + 4 = 16" { arith }; unfold_at x [y]; assumption }
+  have e1 "setv r 0 (dput (r n)) m = r m" { apply setv_other; left; arith }
+  have k1 "setv (setv r 0 (dput (r n))) 1 (dput (r m)) n = r n" {
+    have a "setv (setv r 0 (dput (r n))) 1 (dput (r m)) n = setv r 0 (dput (r n)) n" { apply setv_other; left; arith }
+    have b "setv r 0 (dput (r n)) n = r n" { apply setv_other; left; arith }
+    rewrite [a, b] }
+  have k2 "setv (setv r 0 (dput (r n))) 1 (dput (r m)) m = r m" {
+    have a "setv (setv r 0 (dput (r n))) 1 (dput (r m)) m = setv r 0 (dput (r n)) m" { apply setv_other; left; arith }
+    rewrite [a, e1] }
+  have kn "setv (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 0 (dput v) n = r n" { have q "fclob r (r n) (r m) v n = r n" { apply fclob_keep; left; arith }; unfold_at q [fclob_def]; assumption }
+  have km "setv (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 0 (dput v) m = r m" { have q "fclob r (r n) (r m) v m = r m" { apply fclob_keep; left; arith }; unfold_at q [fclob_def]; assumption }
+  have o1 "(!y. setv (setv r 0 (dput (r n))) 1 (dput (r m)) y < WORD) ==> fmul (dget (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 0) (dget (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 1) = v" {
+    intro
+    have fin "!y. setv (setv r 0 (dput (r n))) 1 (dput (r m)) y < WORD" { assumption }
+    have wn "r n < WORD" { have q "setv (setv r 0 (dput (r n))) 1 (dput (r m)) n < WORD" { apply fin }; arith }
+    have wm "r m < WORD" { have q "setv (setv r 0 (dput (r n))) 1 (dput (r m)) m < WORD" { apply fin }; arith }
+    have g0 "dget (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 0 = r n" {
+      have a "dget (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 0 = dget (setv r 0 (dput (r n))) 0" { apply dget_other; arith }
+      have b "dget (setv r 0 (dput (r n))) 0 = r n" { apply dget_dput; assumption }
+      rewrite [a, b] }
+    have g1 "dget (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 1 = r m" { apply dget_dput; assumption }
+    rewrite [g0, g1]; assumption }
+  have o2 "(!y. setv (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 0 (dput v) y < WORD) ==> dget (setv (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 0 (dput v)) 0 = v" {
+    intro
+    have fin "!y. setv (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 0 (dput v) y < WORD" { assumption }
+    have wn "r n < WORD" { have q "setv (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 0 (dput v) n < WORD" { apply fin }; arith }
+    have wm "r m < WORD" { have q "setv (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 0 (dput v) m < WORD" { apply fin }; arith }
+    have sm "fmul (r n) (r m) < WORD" { apply fmul_small >> assumption }
+    have vs "v < WORD" { arith }
+    apply dget_dput; assumption }
+  have t "tro f (lk (Fmx d 0) (setv (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 0 (dput v)) (WADD p 12) (lk (Fml 0 0 1) (setv (setv r 0 (dput (r n))) 1 (dput (r m))) (WADD p 8) (lk (Fmd 1 m) (setv r 0 (dput (r n))) (WADD p 4) (lk (Fmd 0 n) r p ox)))) oy (cst p4 (UPDATE (fclob r (r n) (r m) v) d v) z c A) Q" { assumption }
+  unfold_at t [fclob_def]
+  apply cs_fmd1_o "WADD p 4" "f" "p" "0" "n" >> { assumption | { simp [] } | {
+  apply cs_fmd1_o "WADD p 8" "f" "WADD p 4" "1" "m" >> { assumption | { simp [] } | {
+  rewrite [e1]
+  apply cs_fml1_o "v" "WADD p 12" "f" "WADD p 8" "0" "0" "1" >> { assumption | { simp [] } | {
+  apply cs_fmx1_o "v" "p4" "f" "WADD p 12" "d" "0" >> { assumption | { rewrite [w16]; assumption } } } } } } } }
+qed
+
+theorem cs_fad_o: !v p4 m d a b f p n r z c A Q ox oy. f p = Fmd 0 n ==> f (WADD p 4) = Fmd 1 m ==> f (WADD p 8) = Fad 0 0 1 ==>
+  f (WADD p 12) = Fmx d 0 ==> WADD p 16 = p4 ==> n < 64 /\ m < 64 ==> r n = a ==> r m = b ==> fadd a b = v ==>
+  tro f (lk (Fmx d 0) (setv (setv (setv r 0 (dput a)) 1 (dput b)) 0 (dput v)) (WADD p 12) (lk (Fad 0 0 1) (setv (setv r 0 (dput a)) 1 (dput b)) (WADD p 8) (lk (Fmd 1 m) (setv r 0 (dput a)) (WADD p 4) (lk (Fmd 0 n) r p ox)))) oy (cst p4 (UPDATE (fclob r a b v) d v) z c A) Q ==> tro f ox oy (cst p r z c A) Q
+proof
+  intro
+  have ea "a = r n" { rewrite [h8] }
+  have eb "b = r m" { rewrite [h9] }
+  have fv "fadd (r n) (r m) = v" { rewrite [h8, h9]; assumption }
+  have t "tro f (lk (Fmx d 0) (setv (setv (setv r 0 (dput a)) 1 (dput b)) 0 (dput v)) (WADD p 12) (lk (Fad 0 0 1) (setv (setv r 0 (dput a)) 1 (dput b)) (WADD p 8) (lk (Fmd 1 m) (setv r 0 (dput a)) (WADD p 4) (lk (Fmd 0 n) r p ox)))) oy (cst p4 (UPDATE (fclob r a b v) d v) z c A) Q" { assumption }
+  have t2 "tro f (lk (Fmx d 0) (setv (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 0 (dput v)) (WADD p 12) (lk (Fad 0 0 1) (setv (setv r 0 (dput (r n))) 1 (dput (r m))) (WADD p 8) (lk (Fmd 1 m) (setv r 0 (dput (r n))) (WADD p 4) (lk (Fmd 0 n) r p ox)))) oy (cst p4 (UPDATE (fclob r (r n) (r m) v) d v) z c A) Q" { rewrite [h8, h9]; assumption }
+  apply cs_fad0_o "v" "p4" "m" "d" "f" "p" "n" >> assumption
+qed
+
+theorem cs_fml_o: !v p4 m d a b f p n r z c A Q ox oy. f p = Fmd 0 n ==> f (WADD p 4) = Fmd 1 m ==> f (WADD p 8) = Fml 0 0 1 ==>
+  f (WADD p 12) = Fmx d 0 ==> WADD p 16 = p4 ==> n < 64 /\ m < 64 ==> r n = a ==> r m = b ==> fmul a b = v ==>
+  tro f (lk (Fmx d 0) (setv (setv (setv r 0 (dput a)) 1 (dput b)) 0 (dput v)) (WADD p 12) (lk (Fml 0 0 1) (setv (setv r 0 (dput a)) 1 (dput b)) (WADD p 8) (lk (Fmd 1 m) (setv r 0 (dput a)) (WADD p 4) (lk (Fmd 0 n) r p ox)))) oy (cst p4 (UPDATE (fclob r a b v) d v) z c A) Q ==> tro f ox oy (cst p r z c A) Q
+proof
+  intro
+  have ea "a = r n" { rewrite [h8] }
+  have eb "b = r m" { rewrite [h9] }
+  have fv "fmul (r n) (r m) = v" { rewrite [h8, h9]; assumption }
+  have t "tro f (lk (Fmx d 0) (setv (setv (setv r 0 (dput a)) 1 (dput b)) 0 (dput v)) (WADD p 12) (lk (Fml 0 0 1) (setv (setv r 0 (dput a)) 1 (dput b)) (WADD p 8) (lk (Fmd 1 m) (setv r 0 (dput a)) (WADD p 4) (lk (Fmd 0 n) r p ox)))) oy (cst p4 (UPDATE (fclob r a b v) d v) z c A) Q" { assumption }
+  have t2 "tro f (lk (Fmx d 0) (setv (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 0 (dput v)) (WADD p 12) (lk (Fml 0 0 1) (setv (setv r 0 (dput (r n))) 1 (dput (r m))) (WADD p 8) (lk (Fmd 1 m) (setv r 0 (dput (r n))) (WADD p 4) (lk (Fmd 0 n) r p ox)))) oy (cst p4 (UPDATE (fclob r (r n) (r m) v) d v) z c A) Q" { rewrite [h8, h9]; assumption }
+  apply cs_fml0_o "v" "p4" "m" "d" "f" "p" "n" >> assumption
 qed
 
 theorem cs_mem_o: !f p r z c A B Q ox oy. (!D E h. A D E h ==> B D E h) ==> tro f ox oy (cst p r z c B) Q ==> tro f ox oy (cst p r z c A) Q

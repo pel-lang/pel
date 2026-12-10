@@ -730,7 +730,7 @@ fn subst_r(text: &str, f: &dyn Fn(usize) -> Option<String>) -> String {
     out
 }
 
-const DEST: [&str; 23] = ["Movz", "Mov", "Add", "Sub", "Mul", "Udiv", "Andx", "Orr", "Eor", "Lsr8", "Addi", "Subi", "Spadd", "Adr", "CsetEq", "CsetLo", "Ldrb", "Ldrq", "Ldrx", "Lsli", "Lsri", "Low", "Addw"];
+const DEST: [&str; 24] = ["Fmx", "Movz", "Mov", "Add", "Sub", "Mul", "Udiv", "Andx", "Orr", "Eor", "Lsr8", "Addi", "Subi", "Spadd", "Adr", "CsetEq", "CsetLo", "Ldrb", "Ldrq", "Ldrx", "Lsli", "Lsri", "Low", "Addw"];
 
 struct Ctx<'a> {
     n: &'a str,
@@ -1297,7 +1297,7 @@ fn use_lemma(_out: &Path, lemma: &str, c: &str, cs: &Shape, mine: &[Pt], order: 
 }
 
 fn walks(k: usize, saved: &str, start: &str) -> Vec<String> {
-    let put = "repeat { apply abi_on_put { { simp [clob_def, sq_at_put_if, sq_len_put] } | { right; left; diffs; arith } } }";
+    let put = "repeat { repeat { apply abi_on_put { { simp [clob_def, sq_at_put_if, sq_len_put] } | { right; left; diffs; arith } } }; apply abi_on_fclob }; repeat { apply abi_on_put { { simp [clob_def, sq_at_put_if, sq_len_put] } | { right; left; diffs; arith } } }";
     let mut out: Vec<String> = (0..=k.min(1)).map(|j| format!("{{ {start}{put}; {}apply abi_on_end }}", format!("apply abi_on_kregs; {put}; ").repeat(j))).collect();
     if !saved.is_empty() {
         out.extend((0..=k.min(1)).map(|j| format!("{{ {start}{put}; {}apply abi_on_mono \"{saved}\" >> {{ assumption | {{ alone; intro; simp []; auto }} | {{ intro; simp []; auto }} }} }}", format!("apply abi_on_kregs; {put}; ").repeat(j))));
@@ -1392,6 +1392,11 @@ pub fn line_at(name: &str, pc: usize) -> Option<(u32, bool)> {
         return Some((x.2, true));
     }
     places.iter().filter(|x| x.0 < pc).last().map(|x| (x.2, false))
+}
+
+pub fn place_list(name: &str) -> String {
+    let Ok(p) = PLACES.lock() else { return String::new() };
+    p.iter().find(|x| x.0 == name).map(|x| x.1.iter().filter(|y| y.0 != usize::MAX).map(|y| format!("{} {} {}\n", y.0, y.2, y.1)).collect()).unwrap_or_default()
 }
 
 pub fn return_pcs(name: &str) -> Vec<usize> {

@@ -39,13 +39,44 @@ pub fn tac(name: &str, first: Option<&str>, took: Duration) {
 
 pub fn dump(what: &str, secs: f64, trace: u64, before: u64) {
     let Ok(path) = std::env::var("PEL_STATS") else { return };
-    let mut line = format!("{what} secs={secs:.2} made={} trace={trace}", pel_hol::thm::made() - before);
+    let mut line = format!("{what} secs={secs:.2} cpu={:.2} made={} trace={trace}", cpu(), pel_hol::thm::made() - before);
     ROWS.with(|r| {
         for (k, (n, d)) in r.borrow().iter() {
             line += &format!(" [{k}] x{n} {:.3}s", d.as_secs_f64());
         }
     });
     line.push('\n');
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = f.write_all(line.as_bytes());
+    }
+}
+
+pub fn cpu() -> f64 {
+    let out = std::process::Command::new("ps").args(["-o", "time=", "-p", &std::process::id().to_string()]).output();
+    let text = out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    text.split(':').fold(0.0, |acc, part| acc * 60.0 + part.trim().parse::<f64>().unwrap_or(0.0))
+}
+
+pub fn count(key: &str) {
+    if on() {
+        add(key, Duration::ZERO);
+    }
+}
+
+thread_local! {
+    static LOADED: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+}
+
+pub fn loaded(took: Duration) {
+    LOADED.with(|l| l.set(took.as_secs_f64()));
+}
+
+pub fn profile(what: &str, begun: std::time::SystemTime, ok: bool) {
+    let Ok(path) = std::env::var("PEL_PROFILE") else { return };
+    let at = begun.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    let wall = begun.elapsed().map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    let line = format!("prover\t{what}\t{at:.3}\t{wall:.3}\t{:.3}\t{:.2}\t{}\n", LOADED.with(|l| l.get()), cpu(), if ok { "ok" } else { "failed" });
     use std::io::Write;
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
         let _ = f.write_all(line.as_bytes());

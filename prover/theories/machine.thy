@@ -38,8 +38,19 @@ define decode w =
   if DIV w 2097152 = 487 /\ MOD (DIV w 1024) 64 = 26 then reg (MOD (DIV w 32) 32) (reg (MOD (DIV w 65536) 32) (Vector (Vldr 16 (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)))) else
   if DIV w 2097152 = 881 /\ MOD (DIV w 1024) 64 = 35 then Vector (Vceq (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)) else
   if DIV w 2097152 = 881 /\ MOD (DIV w 1024) 64 = 27 then Vector (Vmin (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)) else
+  if DIV w 2097152 = 629 /\ MOD (DIV w 1024) 64 = 33 then Vector (Vadd4 (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)) else
+  if DIV w 2097152 = 881 /\ MOD (DIV w 1024) 64 = 7 then Vector (Veor (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)) else
+  if DIV w 2097152 = 633 /\ MOD (DIV w 1024) 64 = 21 then Vector (Vshl4 (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)) else
+  if DIV w 2097152 = 889 /\ MOD (DIV w 1024) 64 = 17 then Vector (Vsri4 (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)) else
+  if DIV w 2097152 = 880 /\ MOD (DIV w 32768) 2 = 0 /\ MOD (DIV w 1024) 2 = 0 then Vector (Vext (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) (MOD (DIV w 2048) 16)) else
   if DIV w 1024 = 1805418 then Vector (Vminv (MOD w 32) (MOD (DIV w 32) 32)) else
   if DIV w 1024 = 229455 then reg (MOD w 32) (Vector (Vmov (MOD w 32) (MOD (DIV w 32) 32))) else
+  if DIV w 2097152 = 243 /\ MOD (DIV w 1024) 64 = 10 then Vector (Vfadd (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)) else
+  if DIV w 2097152 = 243 /\ MOD (DIV w 1024) 64 = 2 then Vector (Vfmul (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)) else
+  if DIV w 1024 = 2595264 then reg (MOD (DIV w 32) 32) (Vector (Vfmovd (MOD w 32) (MOD (DIV w 32) 32))) else
+  if DIV w 1024 = 2595200 then reg (MOD w 32) (Vector (Vfmovx (MOD w 32) (MOD (DIV w 32) 32))) else
+  if DIV w 1024 = 1279495 then reg (MOD (DIV w 32) 32) (Vector (Vinsh (MOD w 32) (MOD (DIV w 32) 32))) else
+  if DIV w 1024 = 1279503 then reg (MOD w 32) (Vector (Vmovh (MOD w 32) (MOD (DIV w 32) 32))) else
   if DIV w 16777216 = 180 then reg (MOD w 32) (Cbz (MOD w 32) (sext 262144 18446744073707454464 (MOD (DIV w 32) 524288))) else
   if DIV w 67108864 = 5 then Branch (sext 33554432 18446744073441116160 (MOD w 67108864)) else
   if w = 3596551104 then Ret else
@@ -91,7 +102,18 @@ primrec vencode:
   (!d n m. vencode (Vceq d n m) = 1847626752 + 65536 * m + 32 * n + d) /\
   (!d n m. vencode (Vmin d n m) = 1847618560 + 65536 * m + 32 * n + d) /\
   (!d n. vencode (Vminv d n) = 1848748032 + 32 * n + d) /\
-  (!d n. vencode (Vmov d n) = 234961920 + 32 * n + d);
+  (!d n. vencode (Vmov d n) = 234961920 + 32 * n + d) /\
+  (!d n m. vencode (Vfadd d n m) = 509618176 + 65536 * m + 32 * n + d) /\
+  (!d n m. vencode (Vfmul d n m) = 509609984 + 65536 * m + 32 * n + d) /\
+  (!d n. vencode (Vfmovd d n) = 2657550336 + 32 * n + d) /\
+  (!d n. vencode (Vfmovx d n) = 2657484800 + 32 * n + d) /\
+  (!d n m. vencode (Vadd4 d n m) = 1319142400 + 65536 * m + 32 * n + d) /\
+  (!d n m. vencode (Veor d n m) = 1847598080 + 65536 * m + 32 * n + d) /\
+  (!d n k. vencode (Vshl4 d n k) = 1327518720 + 65536 * k + 32 * n + d) /\
+  (!d n k. vencode (Vsri4 d n k) = 1864385536 + 65536 * k + 32 * n + d) /\
+  (!d n m k. vencode (Vext d n m k) = 1845493760 + 65536 * m + 2048 * k + 32 * n + d) /\
+  (!d n. vencode (Vinsh d n) = 1310202880 + 32 * n + d) /\
+  (!d n. vencode (Vmovh d n) = 1310211072 + 32 * n + d);
 
 primrec aencode:
   (!sf opc d hw v. aencode (Movw sf opc d hw v) = 310378496 + 2147483648 * sf + 536870912 * opc + 2097152 * hw + 32 * v + d) /\
@@ -245,6 +267,17 @@ proof
   apply vinstr_induct
   { intro; unfold [vgo_def]
     cases "!i. i < x0 ==> (R:num -> bool) (WADD (WADD (r x2) (r x3)) i)" >> simp }
+  { intro; simp }
+  { intro; simp }
+  { intro; simp }
+  { intro; simp }
+  { intro; simp }
+  { intro; simp }
+  { intro; simp }
+  { intro; simp }
+  { intro; simp }
+  { intro; simp }
+  { intro; simp }
   { intro; simp }
   { intro; simp }
   { intro; simp }

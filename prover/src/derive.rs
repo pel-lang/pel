@@ -218,16 +218,16 @@ pub fn beta_norm(t: &Term) -> Res<Thm> {
 }
 
 thread_local! {
-    static PLAIN: std::cell::RefCell<std::collections::HashSet<Term>> = std::cell::RefCell::new(Default::default());
+    static PLAIN: std::cell::RefCell<std::collections::HashSet<Term, pel_hol::term::FxBuild>> = std::cell::RefCell::new(Default::default());
 }
 
 fn has_redex(t: &Term) -> bool {
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = std::collections::HashSet::default();
     let mut count = 0usize;
     redex_size(t, &mut seen, &mut count).is_none()
 }
 
-fn redex_size(t: &Term, seen: &mut std::collections::HashSet<Term>, count: &mut usize) -> Option<usize> {
+fn redex_size(t: &Term, seen: &mut std::collections::HashSet<Term, pel_hol::term::FxBuild>, count: &mut usize) -> Option<usize> {
     match t.kind() {
         Kind::App(f, x) => {
             if matches!(f.kind(), Kind::Abs(..)) {

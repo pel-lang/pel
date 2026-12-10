@@ -482,7 +482,7 @@ fn result(cx: &Ctx, p: usize, x: usize) -> Option<Vec<String>> {
 }
 
 fn walk(j: usize, saved: &str, start: &str) -> Vec<String> {
-    let put = "repeat { apply abi_on_put { { simp [clob_def, sq_at_put_if, sq_len_put] } | { right; left; diffs; arith } } }";
+    let put = "repeat { repeat { apply abi_on_put { { simp [clob_def, sq_at_put_if, sq_len_put] } | { right; left; diffs; arith } } }; apply abi_on_fclob }; repeat { apply abi_on_put { { simp [clob_def, sq_at_put_if, sq_len_put] } | { right; left; diffs; arith } } }";
     let mid = format!("apply abi_on_kregs; {put}; ").repeat(j.min(1));
     let mut out = vec![format!("{{ {start}{put}; {mid}apply abi_on_end }}")];
     if !saved.is_empty() {

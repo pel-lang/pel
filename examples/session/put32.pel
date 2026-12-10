@@ -1,0 +1,12 @@
+pub fn put32(b: &mut [u8], i: usize, v: u32)
+    requires i + 4 <= b.len()
+    ensures
+        le(b, i) == v,
+        forall j in 0..b.len(): j < i || i + 4 <= j ==> b[j] == old(b)[j]
+{
+    let x = v as usize;
+    b[i] = (x % 256) as u8;
+    b[i + 1] = ((x >> 8) % 256) as u8;
+    b[i + 2] = ((x >> 16) % 256) as u8;
+    b[i + 3] = ((x >> 24) % 256) as u8;
+}

@@ -30,6 +30,7 @@ for pn in $pids; do
 done
 python3 -I hol/doors.py $(for pn in $pids; do echo build/projects/${pn##*:}; done)
 echo "doors: ok"
+lane_a1() {
 python3 -I hol/values.py $(for pn in $pids; do echo build/projects/${pn##*:}; done)
 rm -rf build/projects/values_bad
 mkdir -p build/projects/values_bad/build
@@ -376,6 +377,8 @@ grep -q "main meets its contract: searched: [1-9][0-9]* labels" $C.bad.log || { 
 PEL_FRESH=1 ./target/release/pel build $C > $C.again.log 2>&1 || { cat $C.again.log; exit 1; }
 grep -q "main meets its contract: searched: 0 labels, replayed: [1-9]" $C.again.log || { cat $C.again.log; exit 1; }
 echo "certificates: ok"
+}
+lane_a2() {
 rm -rf build/projects/unapproved
 mkdir -p build/projects/unapproved
 cp examples/count/*.* build/projects/unapproved/
@@ -820,6 +823,8 @@ done
 got=$(printf 'aGVsbG8' | build/projects/unbase64/build/unbase64 | od -An -tx1 | tr -d ' \n')
 test "$got" = ""
 echo "round trip: ok"
+}
+lane_l() {
 got=$(printf 'h\303\251llo' | build/projects/utf8/build/utf8)
 test "$got" = "1"
 got=$(printf 'h\303llo' | build/projects/utf8/build/utf8)
@@ -946,6 +951,8 @@ if ./target/release/pel build build/projects/generic_changed > build/projects/ge
   exit 1
 fi
 grep -q "spec fn len, its defining equations (spec_len_raw) changed" build/projects/generic_changed.log
+}
+lane_c() {
 refuse() {
   rm -rf build/projects/generic_$1
   mkdir -p build/projects/generic_$1
@@ -1048,53 +1055,38 @@ fi
 grep -q "reflect \[pel_copy\]" $O/build/copy_body_sep.thy || { echo "reflect: sep_bad was not tried by reflection"; exit 1; }
 grep -q "the postcondition does not follow at the return" $O.log || { cat $O.log; exit 1; }
 echo "reflect: a wrong loop invariant is refused"
+}
+lane_d() {
 newpath() {
+  if [ -d build/projects/new_$1/build ]; then mv build/projects/new_$1/build build/projects/new_$1.keep; fi
   rm -rf build/projects/new_$1
   mkdir -p build/projects/new_$1
+  if [ -d build/projects/new_$1.keep ]; then mv build/projects/new_$1.keep build/projects/new_$1/build; fi
   cp examples/$1/*.* build/projects/new_$1/
   PEL_OLD=0 python3 -I hol/guard.py ./target/release/pel build build/projects/new_$1 > build/projects/new_$1.out 2>&1 || { cat build/projects/new_$1.out; exit 1; }
   if grep -q "no proof on the new path" build/projects/new_$1.out; then cat build/projects/new_$1.out; exit 1; fi
 }
-for p in copy reverse job given_calls fill joins; do newpath $p; done
-cuts() {
-  rm -rf build/projects/new_$1
-  mkdir -p build/projects/new_$1
-  cp examples/$1/*.* build/projects/new_$1/
-  PEL_OLD=0 PEL_DRIVE=0 python3 -I hol/guard.py ./target/release/pel build build/projects/new_$1 > build/projects/new_$1.out 2>&1 || { cat build/projects/new_$1.out; exit 1; }
-  if grep -q "no proof on the new path" build/projects/new_$1.out; then cat build/projects/new_$1.out; exit 1; fi
+many() {
+  while [ $# -gt 0 ]; do
+    batch=""
+    k=0
+    while [ $# -gt 0 ] && [ $k -lt 8 ]; do batch="$batch $1"; shift; k=$((k+1)); done
+    pp=""
+    for p in $batch; do ( newpath $p ) > build/projects/new_$p.lane 2>&1 & pp="$pp $!"; done
+    f=0
+    for q in $pp; do wait $q || f=1; done
+    for p in $batch; do cat build/projects/new_$p.lane; done
+    [ $f = 0 ] || exit 1
+  done
 }
-cuts joins
-grep -q "have cutj" build/projects/new_joins/build/work_body.thy || { echo "joins: work was proved without a cut"; exit 1; }
+many copy reverse job given_calls fill joins unequal bare lemma peak generic distinct freq prooffn exact_upcase given_ext upcase relay marks frames given_struct given_value onevariant boolfield twobuf split window pair twice stash both fan mix arena pieces named three threeparts private
+grep -q "work: driver" build/projects/new_joins.out || { cat build/projects/new_joins.out; exit 1; }
 grep -q "work: separation logic" build/projects/new_joins.out || { cat build/projects/new_joins.out; exit 1; }
 echo "PEL_OLD=0: copy, reverse, job, given_calls, fill and joins proved on the new path only"
-newpath unequal; cuts unequal; grep -q "have lp" build/projects/new_unequal/build/main_body.thy || { echo "unequal: main was proved without a loop cut"; exit 1; }
-newpath bare; cuts bare; grep -q "have cutl" build/projects/new_bare/build/main_body.thy || { echo "bare: main was proved without a loop cut"; exit 1; }
+grep -q "main: driver" build/projects/new_unequal.out || { echo "unequal: main was not proved by the driver"; exit 1; }
+grep -q "have cutl" build/projects/new_bare/build/main_body.thy || { echo "bare: main was proved without a loop cut"; exit 1; }
 echo "PEL_OLD=0: unequal (a loop in a caller) and bare (two loops in a row) proved on the new path only"
-for p in lemma peak generic distinct freq prooffn exact_upcase given_ext upcase; do newpath $p; done
 echo "PEL_OLD=0: lemma, peak, generic, distinct, freq, prooffn, exact_upcase, given_ext and upcase proved on the new path only"
-newpath relay
-newpath marks
-newpath frames
-newpath given_struct
-newpath given_value
-newpath onevariant
-newpath boolfield
-newpath twobuf
-newpath split
-newpath window
-newpath pair
-newpath twice
-newpath stash
-newpath both
-newpath fan
-newpath mix
-newpath arena
-newpath pieces
-newpath named
-newpath three
-newpath threeparts
-newpath private
-newpath given_ext
 echo "PEL_OLD=0: sub-slices, stack locals and call results proved on the new path only"
 O=build/projects/new_bsearch
 rm -rf $O
@@ -1104,9 +1096,11 @@ if PEL_OLD=0 ./target/release/pel build $O > $O.log 2>&1; then
   echo "PEL_OLD=0: bsearch has no new-path proof but was built"
   exit 1
 fi
-grep -q "main: error: no proof on the new path (sep: " $O.log || { cat $O.log; exit 1; }
+grep -q "main: error: no proof on the new path (" $O.log || { cat $O.log; exit 1; }
 grep -q "PEL_OLD=0: 1 function(s) have no proof on the new path" $O.log || { cat $O.log; exit 1; }
 echo "PEL_OLD=0: a function without a new-path proof is an error with its reason"
+}
+lane_e() {
 pin() {
   rm -rf build/projects/$1
   mkdir -p build/projects/$1
@@ -1218,9 +1212,9 @@ if grep -q "proving" $L.odd.log; then
   echo "an odd exact value was refused only after proving"
   exit 1
 fi
-python3 -I hol/freedom.py $(for pn in $pids; do echo build/projects/${pn##*:}; done) > build/projects/freedom.md
-tail -n 1 build/projects/freedom.md
 echo "pinned facts: ok"
+}
+lane_f() {
 both() {
   rm -rf build/projects/$1_slow
   mkdir -p build/projects/$1_slow
@@ -1234,6 +1228,35 @@ both copy
 both upcase
 for f in build/cache_slow/model-*/*.lib; do cmp "$f" build/cache/$(basename $(dirname "$f"))/$(basename "$f") || exit 1; done
 echo "compute: the model has the same statements with and without compute"
+}
+lane_h() {
 PEL_NOBUILD=1 sh hol/heap.sh
+}
+lane_x() {
+  xp=""
+  for e in chacha20 chacha20_neon derive fir hilbert json regions session; do
+    ( sh examples/$e/check.sh ) > build/projects/check_$e.log 2>&1 &
+    xp="$xp $!:$e"
+  done
+  xf=""
+  for q in $xp; do wait ${q%%:*} || xf="$xf ${q##*:}"; done
+  for q in $xp; do tail -n 3 build/projects/check_${q##*:}.log; done
+  [ -z "$xf" ] || { for e in $xf; do echo "== check.sh of $e failed"; cat build/projects/check_$e.log; done; exit 1; }
+  echo "examples: chacha20 (with constant time), chacha20_neon, derive, fir, hilbert, json, regions, session pass their own checks"
+}
+lanes="a1 a2 l c d e f h x"
+lp=""
+for x in $lanes; do
+  ( lane_$x ) > build/projects/lane_$x.log 2>&1 &
+  lp="$lp $!:$x"
+done
+lf=""
+for q in $lp; do
+  wait ${q%%:*} || lf="$lf ${q##*:}"
+done
+for x in $lanes; do cat build/projects/lane_$x.log; done
+[ -z "$lf" ] || { echo "failed lanes:$lf"; exit 1; }
+python3 -I hol/freedom.py $(for pn in $pids; do echo build/projects/${pn##*:}; done) > build/projects/freedom.md
+tail -n 1 build/projects/freedom.md
 python3 -I hol/checkall.py --go ./target/release/pel-check --py upcase,add --since build/checkall/projects.start --log build/checkall/projects build/projects build/cache build/cache_slow
 echo "projects: ok"

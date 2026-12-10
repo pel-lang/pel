@@ -244,6 +244,17 @@ KINDS += [
     plain("Vmin", 1847618560, R3(), head="Vector (Vmin d n m)", label="vmin", wtac="simp [vencode_def]; "),
     plain("Vminv", 1848748032, [("d", 1, 5), ("n", 32, 5)], head="Vector (Vminv d n)", label="vminv", wtac="simp [vencode_def]; "),
     plain("Vmov", 234961920, [("d", 1, 5), ("n", 32, 5)], "d", head="Vector (Vmov d n)", label="vmov", wtac="simp [vencode_def]; "),
+    plain("Vfadd", 509618176, R3(), head="Vector (Vfadd d n m)", label="vfadd", wtac="simp [vencode_def]; "),
+    plain("Vfmul", 509609984, R3(), head="Vector (Vfmul d n m)", label="vfmul", wtac="simp [vencode_def]; "),
+    plain("Vfmovd", 2657550336, [("d", 1, 5), ("n", 32, 5)], "n", head="Vector (Vfmovd d n)", label="vfmovd", wtac="simp [vencode_def]; "),
+    plain("Vfmovx", 2657484800, [("d", 1, 5), ("n", 32, 5)], "d", head="Vector (Vfmovx d n)", label="vfmovx", wtac="simp [vencode_def]; "),
+    plain("Vadd4", 1319142400, R3(), head="Vector (Vadd4 d n m)", label="vadd4", wtac="simp [vencode_def]; "),
+    plain("Veor", 1847598080, R3(), head="Vector (Veor d n m)", label="veor", wtac="simp [vencode_def]; "),
+    plain("Vshl4", 1327518720, [("d", 1, 5), ("n", 32, 5), ("k", 65536, 5)], head="Vector (Vshl4 d n k)", label="vshl4", wtac="simp [vencode_def]; "),
+    plain("Vsri4", 1864385536, [("d", 1, 5), ("n", 32, 5), ("k", 65536, 5)], head="Vector (Vsri4 d n k)", label="vsri4", wtac="simp [vencode_def]; "),
+    plain("Vext", 1845493760, [("d", 1, 5), ("n", 32, 5), ("m", 65536, 5), ("k", 2048, 4)], head="Vector (Vext d n m k)", label="vext", wtac="simp [vencode_def]; "),
+    plain("Vinsh", 1310202880, [("d", 1, 5), ("n", 32, 5)], "n", head="Vector (Vinsh d n)", label="vinsh", wtac="simp [vencode_def]; "),
+    plain("Vmovh", 1310211072, [("d", 1, 5), ("n", 32, 5)], "d", head="Vector (Vmovh d n)", label="vmovh", wtac="simp [vencode_def]; "),
 ] + [
     plain("Vldr", VL[w], [("t", 1, 5), ("n", 32, 5), ("m", 65536, 5)], "nm", head=f"Vector (Vldr {w} t n m)",
           find=rf"Vldr {w} ", label=f"vldr{w}", wtac="simp [vencode_def]; ")

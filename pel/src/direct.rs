@@ -305,7 +305,8 @@ fn made(face: &[Item], items: &[Item], known: &[Item], printed: &str, door: Door
             None => None,
         });
     }
-    let fin_body = format!("p1 = r 30 /\\ (!y. 16 <= y ==> k y = r y) /\\ {frame} /\\ {ens}");
+    let kept = if printed.contains("(Vector (") { "16 <= y /\\ y < 64 \\/ 192 <= y" } else { "16 <= y" };
+    let fin_body = format!("p1 = r 30 /\\ (!y. {kept} ==> k y = r y) /\\ {frame} /\\ {ens}");
     let fin = format!("(\\k z1 c1 p1 h1. {fin_body})");
     let disj = |preds: &[String], u: &str| -> String {
         preds.iter().map(|p| format!("at {u} {p}")).collect::<Vec<_>>().join(" \\/ ")

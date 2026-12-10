@@ -548,7 +548,7 @@ pub(crate) fn locals(code: &[(String, Vec<u64>)], bytes: usize, kept: usize, use
                 _ => fold(op, a, &regs),
             };
             regs[d] = v;
-        } else if ["Udiv", "Andx", "Orr", "Eor", "Lsr8", "Adr", "CsetEq", "CsetLo", "Ldrb", "Ldrq", "Ldrx", "Lsri", "Low", "Addw"].contains(&op.as_str()) {
+        } else if ["Udiv", "Andx", "Orr", "Eor", "Lsr8", "Adr", "CsetEq", "CsetLo", "Ldrb", "Ldrq", "Ldrx", "Lsri", "Low", "Addw", "Fmx"].contains(&op.as_str()) {
             regs[a[0] as usize] = Val::Unk;
         }
     }

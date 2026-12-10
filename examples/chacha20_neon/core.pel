@@ -1,0 +1,4 @@
+pub fn core(ini: &[u64], ks: &mut [u64])
+    requires ini.len() == 16, ks.len() == 16, forall j in 0..16: ini[j] < 4294967296
+    ensures ks == addn(rounds(ini, 10), ini, 16), forall j in 0..16: ks[j] < 4294967296
+= "core.code" by "core.proof" with "core.lemmas";

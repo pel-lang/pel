@@ -1,7 +1,12 @@
 use crate::syntax::{Expr, ExprKind, Item, Stmt, StmtKind};
 
+fn float(f: &str) -> bool {
+    crate::lower::FLOATS.iter().any(|n| n.0 == f)
+}
+
 fn has_call(e: &Expr) -> bool {
     match &e.kind {
+        ExprKind::Call(f, args) if float(f) => args.iter().any(has_call),
         ExprKind::Call(..) => true,
         ExprKind::Len(a) | ExprKind::Not(a) | ExprKind::Neg(a) | ExprKind::Cast(a, _) => has_call(a),
         ExprKind::Index(a, b) | ExprKind::Bin(_, a, b) => has_call(a) || has_call(b),
@@ -12,6 +17,11 @@ fn has_call(e: &Expr) -> bool {
 
 fn lift(e: &mut Expr, top: bool, n: &mut usize, out: &mut Vec<Stmt>) {
     match &mut e.kind {
+        ExprKind::Call(f, args) if float(f) => {
+            for a in args.iter_mut() {
+                lift(a, false, n, out);
+            }
+        }
         ExprKind::Call(_, args) => {
             for a in args.iter_mut() {
                 lift(a, false, n, out);

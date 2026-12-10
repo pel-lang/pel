@@ -1,0 +1,23 @@
+pub fn main(input: &[u8], out: &mut [u8], heap: &mut [u64]) -> (r: usize)
+    requires out.len() >= 4, heap.len() >= 8192, heap.len() < 4294967296
+    ensures
+        input.len() == 0 ==> r == 0,
+        input.len() != 0 ==> r == 4,
+        input.len() != 0 ==> out[0] == input[0],
+        input.len() != 0 ==> out[1] == input[upto(input.len(), 200) - 1],
+        input.len() != 0 ==> out[2] == upto(input.len(), 200),
+        input.len() != 0 ==> out[3] == occ(input, upto(input.len(), 200), input[0]) % 256,
+        forall j in 0..out.len(): input.len() == 0 ==> out[j] == old(out)[j],
+        forall j in 4..out.len(): out[j] == old(out)[j]
+    free heap
+{
+    let w = parts(input, heap);
+    if w == 0 {
+        return 0;
+    }
+    out[0] = (w % 256) as u8;
+    out[1] = (w / 256 % 256) as u8;
+    out[2] = (w / 65536 % 256) as u8;
+    out[3] = (w / 16777216 % 256) as u8;
+    return 4;
+}

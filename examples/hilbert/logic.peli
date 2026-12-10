@@ -1,0 +1,203 @@
+spec fn imp(a: V, b: V) -> V { V::Pair(a, b) }
+
+spec type P { K(V, V), S(V, V, V), MP(P, P) }
+
+spec fn concl(p: P) -> V decreases p {
+    match p {
+        P::K(a, b) => imp(a, imp(b, a)),
+        P::S(a, b, c) => imp(imp(a, imp(b, c)), imp(imp(a, b), imp(a, c))),
+        P::MP(x, y) => snd(concl(x))
+    }
+}
+
+spec fn wf(p: P) -> bool decreases p {
+    match p {
+        P::K(a, b) => true,
+        P::S(a, b, c) => true,
+        P::MP(x, y) => wf(x) && wf(y) && is_pair(concl(x)) && fst(concl(x)) == concl(y)
+    }
+}
+
+spec fn der(v: V) -> bool { exists p: P: wf(p) && concl(p) == v }
+
+spec fn alld(l: V) -> bool decreases l {
+    match l { V::Atom(n) => true, V::Pair(a, b) => der(a) && alld(b) }
+}
+
+spec fn rd(s: &[u8], i: nat, v: V) -> nat decreases v {
+    match v {
+        V::Atom(n) => if i < s.len() && s[i] == n && n != 62 { i + 2 } else { 0 },
+        V::Pair(a, b) => if i < s.len() && s[i] == 62 && rd(s, i + 1, a) != 0 { rd(s, rd(s, i + 1, a) - 1, b) } else { 0 }
+    }
+}
+
+spec fn claimed(s: &[u8]) -> bool { exists v: V: der(v) && rd(s, 0, v) != 0 }
+
+proof fn der_in(p: P, v: V)
+    requires wf(p), concl(p) == v
+    ensures der(v)
+{
+    der(v);
+    assert wf(p) && concl(p) == v;
+    assert exists p: P: wf(p) && concl(p) == v;
+}
+
+proof fn der_k(a: V, b: V)
+    ensures der(V::Pair(a, V::Pair(b, a)))
+{
+    assert wf(P::K(a, b));
+    imp(b, a);
+    imp(a, imp(b, a));
+    assert concl(P::K(a, b)) == V::Pair(a, V::Pair(b, a));
+    der_in(P::K(a, b), V::Pair(a, V::Pair(b, a)));
+}
+
+proof fn der_s(a: V, b: V, c: V)
+    ensures der(V::Pair(V::Pair(a, V::Pair(b, c)), V::Pair(V::Pair(a, b), V::Pair(a, c))))
+{
+    assert wf(P::S(a, b, c));
+    imp(b, c);
+    imp(a, imp(b, c));
+    imp(a, b);
+    imp(a, c);
+    imp(imp(a, b), imp(a, c));
+    imp(imp(a, imp(b, c)), imp(imp(a, b), imp(a, c)));
+    assert concl(P::S(a, b, c)) == V::Pair(V::Pair(a, V::Pair(b, c)), V::Pair(V::Pair(a, b), V::Pair(a, c)));
+    der_in(P::S(a, b, c), V::Pair(V::Pair(a, V::Pair(b, c)), V::Pair(V::Pair(a, b), V::Pair(a, c))));
+}
+
+proof fn der_mp(x: V, y: V)
+    requires der(x), der(y), is_pair(x), fst(x) == y
+    ensures der(snd(x))
+{
+    der(x);
+    der(y);
+    choose p: P: wf(p) && concl(p) == x;
+    choose q: P: wf(q) && concl(q) == y;
+    assert wf(P::MP(p, q));
+    assert concl(P::MP(p, q)) == snd(x);
+    der_in(P::MP(p, q), snd(x));
+}
+
+proof fn alld_nil(v: V)
+    requires !is_pair(v)
+    ensures alld(v)
+{
+    match v { V::Atom(n) => {}, V::Pair(a, b) => {} }
+}
+
+proof fn alld_cons(x: V, l: V)
+    requires der(x), alld(l)
+    ensures alld(V::Pair(x, l))
+{
+}
+
+proof fn alld_open(l: V)
+    requires alld(l), is_pair(l)
+    ensures der(fst(l)), alld(snd(l))
+{
+    match l { V::Atom(n) => {}, V::Pair(a, b) => {} }
+}
+
+proof fn rd_atom(s: &[u8], i: nat, v: V)
+    requires !is_pair(v), i < s.len(), s[i] == num(v), num(v) != 62
+    ensures rd(s, i, v) == i + 2
+{
+    match v { V::Atom(n) => {}, V::Pair(a, b) => {} }
+}
+
+proof fn rd_pair(s: &[u8], i: nat, v: V, e: nat, r: nat)
+    requires is_pair(v), i < s.len(), s[i] == 62, rd(s, i + 1, fst(v)) == e, e != 0, rd(s, e - 1, snd(v)) == r
+    ensures rd(s, i, v) == r
+{
+    match v { V::Atom(n) => {}, V::Pair(a, b) => {} }
+}
+
+proof fn same_atom(v: V, w: V)
+    requires !is_pair(v), !is_pair(w), num(v) == num(w)
+    ensures v == w
+{
+    atom_eta(v);
+    atom_eta(w);
+}
+
+proof fn same_pair(v: V, w: V)
+    requires is_pair(v), is_pair(w), fst(v) == fst(w), snd(v) == snd(w)
+    ensures v == w
+{
+    pair_eta(v);
+    pair_eta(w);
+}
+
+proof fn claim_in(s: &[u8], v: V)
+    requires der(v), rd(s, 0, v) != 0
+    ensures claimed(s), der(v)
+{
+    claimed(s);
+    assert der(v) && rd(s, 0, v) != 0;
+    assert exists v: V: der(v) && rd(s, 0, v) != 0;
+}
+
+proof fn alld_step(l: V)
+    requires is_pair(l)
+    ensures alld(l) ==> der(fst(l)) && alld(snd(l))
+{
+    if alld(l) {
+        alld_open(l);
+    }
+}
+
+proof fn alld_in(l: V)
+    requires is_pair(l), der(fst(l)), alld(snd(l))
+    ensures alld(l)
+{
+    pair_eta(l);
+    alld_cons(fst(l), snd(l));
+}
+
+proof fn pair_is(v: V, a: V, b: V)
+    requires is_pair(v), fst(v) == a, snd(v) == b
+    ensures v == V::Pair(a, b)
+{
+    pair_eta(v);
+}
+
+proof fn der_k3(v: V)
+    requires is_pair(v), is_pair(snd(v)), snd(snd(v)) == fst(v)
+    ensures der(v)
+{
+    pair_is(snd(v), fst(snd(v)), fst(v));
+    pair_is(v, fst(v), V::Pair(fst(snd(v)), fst(v)));
+    der_k(fst(v), fst(snd(v)));
+    assert der(V::Pair(fst(v), V::Pair(fst(snd(v)), fst(v))));
+}
+
+spec fn okst(h: &[u64], st: nat) -> bool { good(h, st) && is_pair(value(h, st)) && alld(snd(value(h, st))) }
+
+proof fn okst_open(h: &[u64], st: nat)
+    requires okst(h, st)
+    ensures good(h, st), is_pair(value(h, st)), alld(snd(value(h, st)))
+{
+    okst(h, st);
+}
+
+proof fn okst_in(h: &[u64], st: nat)
+    requires good(h, st), is_pair(value(h, st)), alld(snd(value(h, st)))
+    ensures okst(h, st)
+{
+    okst(h, st);
+}
+
+proof fn okst_keep(h: &[u64], g: &[u64], st: nat)
+    requires okst(h, st), good(g, st), value(g, st) == value(h, st)
+    ensures okst(g, st)
+{
+    okst(h, st);
+    okst(g, st);
+}
+
+proof fn inst(h: &[u64], g: &[u64], q: nat)
+    requires forall w: nat: good(h, w) ==> good(g, w) && value(g, w) == value(h, w), good(h, q)
+    ensures good(g, q), value(g, q) == value(h, q)
+{
+}

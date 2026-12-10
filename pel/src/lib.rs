@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod alias;
+pub mod floats;
 pub mod approve;
 pub mod carry;
 pub mod opt;
@@ -11,6 +12,7 @@ pub mod direct;
 pub mod elab;
 pub mod exe;
 pub mod flat;
+pub mod focus;
 pub mod freedom;
 mod flow;
 mod hoist;
@@ -20,6 +22,7 @@ pub mod lower;
 pub mod modular;
 pub mod oblige;
 mod owner;
+pub mod profile;
 pub mod project;
 pub mod reflectgen;
 pub mod sepgen;
@@ -27,6 +30,7 @@ mod sepsub;
 mod separgs;
 mod seprec;
 pub mod poly;
+pub mod pool;
 pub mod spectype;
 pub mod sepclose;
 pub mod sepmod;

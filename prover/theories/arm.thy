@@ -3,7 +3,18 @@ datatype vinstr =
   | Vceq num num num
   | Vmin num num num
   | Vminv num num
-  | Vmov num num;
+  | Vmov num num
+  | Vfadd num num num
+  | Vfmul num num num
+  | Vfmovd num num
+  | Vfmovx num num
+  | Vadd4 num num num
+  | Veor num num num
+  | Vshl4 num num num
+  | Vsri4 num num num
+  | Vext num num num num
+  | Vinsh num num
+  | Vmovh num num;
 
 datatype ainstr =
     Movw num num num num num
@@ -117,8 +128,6 @@ define WSUB a b = MOD (a + DIFF WORD b) WORD;
 
 define WDIV a b = if b = 0 then 0 else DIV a b;
 
-define MIN a b = if a <= b then a else b;
-
 define MINV (f:num -> num) =
   MIN (f 0) (MIN (f 1) (MIN (f 2) (MIN (f 3) (MIN (f 4) (MIN (f 5) (MIN (f 6) (MIN (f 7)
   (MIN (f 8) (MIN (f 9) (MIN (f 10) (MIN (f 11) (MIN (f 12) (MIN (f 13) (MIN (f 14)
@@ -127,6 +136,21 @@ define MINV (f:num -> num) =
 define lanes (r:num -> num) n = slice r (64 + 16 * n);
 
 define setv r d f = splice r (64 + 16 * d) 16 f;
+
+define dget (r:num -> num) n =
+  MOD (lanes r n 0) 256 + 256 * (MOD (lanes r n 1) 256 + 256 * (MOD (lanes r n 2) 256 + 256 * (MOD (lanes r n 3) 256 +
+  256 * (MOD (lanes r n 4) 256 + 256 * (MOD (lanes r n 5) 256 + 256 * (MOD (lanes r n 6) 256 + 256 * MOD (lanes r n 7) 256))))));
+
+define dput v i = if i < 8 then MOD (DIV v (pow2 (8 * i))) 256 else 0;
+
+define vw4 (f:num -> num) j =
+  MOD (f (4 * j)) 256 + 256 * (MOD (f (4 * j + 1)) 256 + 256 * (MOD (f (4 * j + 2)) 256 + 256 * MOD (f (4 * j + 3)) 256));
+
+define vb4 v i = MOD (DIV v (pow2 (8 * MOD i 4))) 256;
+
+define hget (r:num -> num) n =
+  MOD (lanes r n 8) 256 + 256 * (MOD (lanes r n 9) 256 + 256 * (MOD (lanes r n 10) 256 + 256 * (MOD (lanes r n 11) 256 +
+  256 * (MOD (lanes r n 12) 256 + 256 * (MOD (lanes r n 13) 256 + 256 * (MOD (lanes r n 14) 256 + 256 * MOD (lanes r n 15) 256))))));
 
 primrec vgo:
   (!w t n m R (r:num -> num) z c p (h:num -> num) nf vf. vgo (Vldr w t n m) R r z c p h nf vf =
@@ -140,7 +164,247 @@ primrec vgo:
   (!d n R r z c p h nf vf. vgo (Vminv d n) R r z c p h nf vf =
     Mach (setv r d (\i. if i = 0 then MINV (lanes r n) else 0)) z c (WADD p 4) h nf vf) /\
   (!d n R r z c p h nf vf. vgo (Vmov d n) R r z c p h nf vf =
-    Mach (UPDATE r d (lanes r n 0)) z c (WADD p 4) h nf vf);
+    Mach (UPDATE r d (lanes r n 0)) z c (WADD p 4) h nf vf) /\
+  (!d n m R r z c p h nf vf. vgo (Vfadd d n m) R r z c p h nf vf =
+    Mach (setv r d (dput (fadd (dget r n) (dget r m)))) z c (WADD p 4) h nf vf) /\
+  (!d n m R r z c p h nf vf. vgo (Vfmul d n m) R r z c p h nf vf =
+    Mach (setv r d (dput (fmul (dget r n) (dget r m)))) z c (WADD p 4) h nf vf) /\
+  (!d n R r z c p h nf vf. vgo (Vfmovd d n) R r z c p h nf vf =
+    Mach (setv r d (dput (r n))) z c (WADD p 4) h nf vf) /\
+  (!d n R r z c p h nf vf. vgo (Vfmovx d n) R r z c p h nf vf =
+    Mach (UPDATE r d (dget r n)) z c (WADD p 4) h nf vf) /\
+  (!d n m R r z c p h nf vf. vgo (Vadd4 d n m) R r z c p h nf vf =
+    Mach (setv r d (\i. vb4 (MOD (vw4 (lanes r n) (DIV i 4) + vw4 (lanes r m) (DIV i 4)) 4294967296) i)) z c (WADD p 4) h nf vf) /\
+  (!d n m R r z c p h nf vf. vgo (Veor d n m) R r z c p h nf vf =
+    Mach (setv r d (\i. vb4 (BXOR (vw4 (lanes r n) (DIV i 4)) (vw4 (lanes r m) (DIV i 4))) i)) z c (WADD p 4) h nf vf) /\
+  (!d n k R r z c p h nf vf. vgo (Vshl4 d n k) R r z c p h nf vf =
+    Mach (setv r d (\i. vb4 (MOD (vw4 (lanes r n) (DIV i 4) * pow2 k) 4294967296) i)) z c (WADD p 4) h nf vf) /\
+  (!d n k R r z c p h nf vf. vgo (Vsri4 d n k) R r z c p h nf vf =
+    Mach (setv r d (\i. vb4 (pow2 k * DIV (vw4 (lanes r d) (DIV i 4)) (pow2 k) + DIV (vw4 (lanes r n) (DIV i 4)) (pow2 (DIFF 32 k))) i)) z c (WADD p 4) h nf vf) /\
+  (!d n m k R r z c p h nf vf. vgo (Vext d n m k) R r z c p h nf vf =
+    Mach (setv r d (\i. if i + k < 16 then MOD (lanes r n (i + k)) 256 else MOD (lanes r m (MOD (i + k) 16)) 256)) z c (WADD p 4) h nf vf) /\
+  (!d n R r z c p h nf vf. vgo (Vinsh d n) R r z c p h nf vf =
+    Mach (setv r d (\i. if i < 8 then lanes r d i else MOD (DIV (r n) (pow2 (8 * DIFF i 8))) 256)) z c (WADD p 4) h nf vf) /\
+  (!d n R r z c p h nf vf. vgo (Vmovh d n) R r z c p h nf vf =
+    Mach (UPDATE r d (hget r n)) z c (WADD p 4) h nf vf);
+
+theorem pow2_same: !a b. a = b ==> pow2 a = pow2 b
+proof intro; rewrite [h1] qed
+
+theorem pow2_grow: !d a. pow2 a <= pow2 (a + d)
+proof
+  apply num_induct
+  { intro; simp []; arith }
+  { intro; have s "a + SUC n = SUC (a + n)" { arith }; rewrite [s, pow2_suc]; have i "pow2 a <= pow2 (a + n)" { apply h1 }; arith }
+qed
+
+theorem pow2_mono: !a b. a <= b ==> pow2 a <= pow2 b
+proof
+  intro
+  have e "?d. b = a + d" { exists "DIFF b a"; diffs; arith }
+  cases e
+  rewrite [h2]; apply pow2_grow
+qed
+
+theorem fbits_spec: !n. n < pow2 (fbits n) /\ (fbits n = 0 \/ pow2 (DIFF (fbits n) 1) <= n)
+proof
+  intro
+  have ex "?k. n < pow2 k /\ (k = 0 \/ pow2 (DIFF k 1) <= n)" {
+    have g "!n. ?k. n < pow2 k /\ (k = 0 \/ pow2 (DIFF k 1) <= n)" {
+      apply num_induct
+      { exists "0"; simp [] }
+      { intro; cases h1
+        have c "SUC n < pow2 k \/ SUC n = pow2 k" { arith }
+        cases c
+        { exists "k"; split { assumption } { cases h2 { left; assumption } { right; arith } } }
+        { exists "SUC k"; split { rewrite [pow2_suc]; note pp pow2_pos "k"; arith } { right; have d "DIFF (SUC k) 1 = k" { diffs; arith }; rewrite [d]; arith } } } }
+    apply g }
+  cases ex
+  unfold [fbits_def]
+  use select_ax "\k. n < pow2 k /\ (k = 0 \/ pow2 (DIFF k 1) <= n)" "k"
+  have e "n < pow2 k /\ (k = 0 \/ pow2 (DIFF k 1) <= n)" { split >> assumption }
+  use h3
+  split >> assumption
+qed
+
+theorem fbits_uniq: !n k. n < pow2 k /\ (k = 0 \/ pow2 (DIFF k 1) <= n) ==> fbits n = k
+proof
+  intro
+  note s fbits_spec "n"
+  cases s
+  have a "~(fbits n < k)" {
+    intro
+    have kp "~(k = 0)" { arith }
+    have le "fbits n <= DIFF k 1" { diffs; arith }
+    have m "pow2 (fbits n) <= pow2 (DIFF k 1)" { apply pow2_mono; assumption }
+    cases h2 { absurd } { arith } }
+  have b "~(k < fbits n)" {
+    intro
+    have kp "~(fbits n = 0)" { arith }
+    have le "k <= DIFF (fbits n) 1" { diffs; arith }
+    have m "pow2 k <= pow2 (DIFF (fbits n) 1)" { apply pow2_mono; assumption }
+    cases h4 { absurd } { arith } }
+  arith
+qed
+
+theorem fbits_zero: fbits 0 = 0
+proof apply fbits_uniq; simp [] qed
+
+theorem fbits_num: !n. 0 < n ==> fbits n = SUC (fbits (DIV n 2))
+proof
+  intro
+  note s fbits_spec "DIV n 2"
+  cases s
+  have dm "n = 2 * DIV n 2 + MOD n 2 /\ MOD n 2 < 2" { arith }
+  cases dm
+  have e "fbits n = SUC (fbits (DIV n 2))" {
+    apply fbits_uniq
+    { rewrite [pow2_suc]; arith }
+    { right
+      have d "DIFF (SUC (fbits (DIV n 2))) 1 = fbits (DIV n 2)" { diffs; arith }
+      rewrite [d]
+      have c "fbits (DIV n 2) = 0 \/ ~(fbits (DIV n 2) = 0)" { arith }
+      cases c
+      { rewrite [h6]; simp_at h2 [h6]; simp []; arith }
+      { have big "pow2 (DIFF (fbits (DIV n 2)) 1) <= DIV n 2" { cases h3 { absurd } { assumption } }
+        have su "fbits (DIV n 2) = SUC (DIFF (fbits (DIV n 2)) 1)" { diffs; arith }
+        have pe "pow2 (SUC (DIFF (fbits (DIV n 2)) 1)) = 2 * pow2 (DIFF (fbits (DIV n 2)) 1)" { apply pow2_suc }
+        have pf "pow2 (fbits (DIV n 2)) = pow2 (SUC (DIFF (fbits (DIV n 2)) 1))" { apply pow2_same; assumption }
+        arith } } }
+  assumption
+qed
+
+theorem dput_small: !v i. dput v i < 256
+proof
+  intro; unfold [dput_def]; cases "i < 8" { simp; arith } { simp }
+qed
+
+theorem dget_small: !r n. dget r n < WORD
+proof
+  intro; unfold [dget_def, WORD_def]; arith
+qed
+
+theorem hget_small: !r n. hget r n < WORD
+proof
+  intro; unfold [hget_def, WORD_def]; arith
+qed
+
+theorem vb4_small: !v i. vb4 v i < 256
+proof
+  intro; unfold [vb4_def]; arith
+qed
+
+theorem setv_other: !r d f y. y < 64 + 16 * d \/ 64 + 16 * d + 16 <= y ==> setv r d f y = r y
+proof
+  intro; unfold [setv_def, splice_def]
+  have n "~(64 + 16 * d <= y /\ y < 64 + 16 * d + 16)" { cases h1 >> arith }
+  simp [n]
+qed
+
+theorem setv_lane: !r d f i. i < 16 ==> lanes (setv r d f) d i = f i
+proof
+  intro; unfold [lanes_def, slice_def, setv_def, splice_def]
+  have n "64 + 16 * d <= 64 + 16 * d + i /\ 64 + 16 * d + i < 64 + 16 * d + 16" { arith }
+  have e "DIFF (64 + 16 * d + i) (64 + 16 * d) = i" { diffs; arith }
+  simp [n, e]
+qed
+
+theorem dget_other: !r d f n. ~(n = d) ==> dget (setv r d f) n = dget r n
+proof
+  intro; unfold [dget_def, lanes_def, slice_def]
+  have a "!i. i < 16 ==> setv r d f (64 + 16 * n + i) = r (64 + 16 * n + i)" { intro; apply setv_other; have c "n < d \/ d < n" { arith }; cases c { left; arith } { right; arith } }
+  have a0 "setv r d f (64 + 16 * n + 0) = r (64 + 16 * n + 0)" { apply a; arith }
+  have a1 "setv r d f (64 + 16 * n + 1) = r (64 + 16 * n + 1)" { apply a; arith }
+  have a2 "setv r d f (64 + 16 * n + 2) = r (64 + 16 * n + 2)" { apply a; arith }
+  have a3 "setv r d f (64 + 16 * n + 3) = r (64 + 16 * n + 3)" { apply a; arith }
+  have a4 "setv r d f (64 + 16 * n + 4) = r (64 + 16 * n + 4)" { apply a; arith }
+  have a5 "setv r d f (64 + 16 * n + 5) = r (64 + 16 * n + 5)" { apply a; arith }
+  have a6 "setv r d f (64 + 16 * n + 6) = r (64 + 16 * n + 6)" { apply a; arith }
+  have a7 "setv r d f (64 + 16 * n + 7) = r (64 + 16 * n + 7)" { apply a; arith }
+  rewrite [a0, a1, a2, a3, a4, a5, a6, a7]
+qed
+
+theorem dget_dput: !r d v. v < WORD ==> dget (setv r d (dput v)) d = v
+proof
+  intro; unfold [dget_def]
+  have l0 "lanes (setv r d (dput v)) d 0 = dput v 0" { apply setv_lane; arith }
+  have l1 "lanes (setv r d (dput v)) d 1 = dput v 1" { apply setv_lane; arith }
+  have l2 "lanes (setv r d (dput v)) d 2 = dput v 2" { apply setv_lane; arith }
+  have l3 "lanes (setv r d (dput v)) d 3 = dput v 3" { apply setv_lane; arith }
+  have l4 "lanes (setv r d (dput v)) d 4 = dput v 4" { apply setv_lane; arith }
+  have l5 "lanes (setv r d (dput v)) d 5 = dput v 5" { apply setv_lane; arith }
+  have l6 "lanes (setv r d (dput v)) d 6 = dput v 6" { apply setv_lane; arith }
+  have l7 "lanes (setv r d (dput v)) d 7 = dput v 7" { apply setv_lane; arith }
+  rewrite [l0, l1, l2, l3, l4, l5, l6, l7]
+  simp [dput_def, pow2_num]
+  unfold_at h1 [WORD_def]
+  have e0 "DIV v 1 = v" { apply arith_div "v" "1" "v" "0" >> arith }
+  have e2 "DIV v 65536 = DIV (DIV v 256) 256" { apply arith_div "v" "65536" "DIV (DIV v 256) 256" "256 * MOD (DIV v 256) 256 + MOD v 256" >> arith }
+  have e3 "DIV v 16777216 = DIV (DIV v 65536) 256" { apply arith_div "v" "16777216" "DIV (DIV v 65536) 256" "65536 * MOD (DIV v 65536) 256 + MOD v 65536" >> arith }
+  have e4 "DIV v 4294967296 = DIV (DIV v 16777216) 256" { apply arith_div "v" "4294967296" "DIV (DIV v 16777216) 256" "16777216 * MOD (DIV v 16777216) 256 + MOD v 16777216" >> arith }
+  have e5 "DIV v 1099511627776 = DIV (DIV v 4294967296) 256" { apply arith_div "v" "1099511627776" "DIV (DIV v 4294967296) 256" "4294967296 * MOD (DIV v 4294967296) 256 + MOD v 4294967296" >> arith }
+  have e6 "DIV v 281474976710656 = DIV (DIV v 1099511627776) 256" { apply arith_div "v" "281474976710656" "DIV (DIV v 1099511627776) 256" "1099511627776 * MOD (DIV v 1099511627776) 256 + MOD v 1099511627776" >> arith }
+  have e7 "DIV v 72057594037927936 = DIV (DIV v 281474976710656) 256" { apply arith_div "v" "72057594037927936" "DIV (DIV v 281474976710656) 256" "281474976710656 * MOD (DIV v 281474976710656) 256 + MOD v 281474976710656" >> arith }
+  have top "DIV (DIV v 72057594037927936) 256 = 0" { apply arith_div "DIV v 72057594037927936" "256" "0" "DIV v 72057594037927936" >> arith }
+  rewrite [e0]
+  arith
+qed
+theorem fpk_le: !n p g. fpk n p g <= 9218868437227405312
+proof
+  intro; unfold [fpk_def, MIN_def]
+  cases "n = 0" { simp }
+  { simp; cases "fpex n p g * 4503599627370496 + fpq n p g (fpex n p g) <= 9218868437227405312" { simp; assumption } { simp } }
+qed
+
+theorem fquiet_small: !a. a < WORD ==> fquiet a < WORD
+proof
+  intro; unfold [fquiet_def]; unfold_at h1 [WORD_def]; unfold [WORD_def]
+  cases "MOD (DIV a 2251799813685248) 2 = 1" { simp; assumption } { simp; arith }
+qed
+
+theorem fnans_small: !a b. a < WORD /\ b < WORD ==> fnans a b < WORD
+proof
+  intro; unfold [fnans_def]
+  cases "fsnan a" { simp; apply fquiet_small; assumption }
+  { simp; cases "fsnan b" { simp; apply fquiet_small; assumption } { simp; cases "fnan a" { simp; assumption } { simp; assumption } } }
+qed
+
+theorem fsign_small: !a. a < WORD ==> fsign a <= 1
+proof intro; unfold [fsign_def]; unfold_at h1 [WORD_def]; arith qed
+
+theorem fadd_small: !a b. a < WORD /\ b < WORD ==> fadd a b < WORD
+proof
+  intro; unfold [fadd_def]
+  have w "9221120237041090560 < WORD /\ 0 < WORD" { simp [WORD_def] }
+  have nn "fnans a b < WORD" { apply fnans_small >> assumption }
+  cases "fnan a" { simp; assumption }
+  { cases "fnan b" { simp; assumption }
+  { simp; cases "fexp a = 2047"
+    { simp; cases "fexp b = 2047" { simp; cases "fsign a = fsign b" { simp; assumption } { simp; arith } } { simp; assumption } }
+    { simp; cases "fexp b = 2047" { simp; assumption }
+      { simp; cases "fsign a = fsign b"
+        { simp; note s fsign_small "b"; note k fpk_le "fhi a b + flo a b" "fpos (fbig a b)" "60"; have s1 "fsign b <= 1" { apply s; assumption }; unfold [WORD_def]; arith }
+        { simp; cases "fhi a b = flo a b" { simp; arith }
+          { simp; note k fpk_le "DIFF (fhi a b) (flo a b)" "fpos (fbig a b)" "60"
+            have s1 "fsign (fbig a b) <= 1" { unfold [fbig_def]; cases "fmag b <= fmag a" { simp; apply fsign_small; assumption } { simp; apply fsign_small; assumption } }
+            unfold [WORD_def]; arith } } } } } }
+qed
+
+theorem fmul_small: !a b. a < WORD /\ b < WORD ==> fmul a b < WORD
+proof
+  intro; unfold [fmul_def]
+  have w "9221120237041090560 < WORD" { simp [WORD_def] }
+  have nn "fnans a b < WORD" { apply fnans_small >> assumption }
+  have k "fpk (fman a * fman b) (fpos a + fpos b) 1074 <= 9218868437227405312" { apply fpk_le }
+  have m "MOD (fsign a + fsign b) 2 < 2" { arith }
+  cases "fnan a" { simp; assumption }
+  { cases "fnan b" { simp; assumption }
+  { simp; cases "fexp a = 2047"
+    { simp; cases "fmag a = 0" { simp; assumption } { simp; cases "fmag b = 0" { simp; assumption } { simp; unfold [WORD_def]; arith } } }
+    { simp; cases "fexp b = 2047"
+      { simp; cases "fmag a = 0" { simp; assumption } { simp; cases "fmag b = 0" { simp; assumption } { simp; unfold [WORD_def]; arith } } }
+      { simp; unfold [WORD_def]; arith } } } }
+qed
 
 define alim sf = if sf = 0 then 4294967296 else WORD;
 
@@ -533,6 +797,14 @@ proof
   { have z "b = 0" { arith }; simp [z]; arith [WORD_def] }
 qed
 
+define Fmd d n = Vector (Vfmovd d n);
+
+define Fmx d n = Vector (Vfmovx d n);
+
+define Fad d n m = Vector (Vfadd d n m);
+
+define Fml d n m = Vector (Vfmul d n m);
+
 primrec acomp:
   (!n k. acomp (Lit n) k = Cons (Movz k n) Nil) /\
   (!x k. acomp (Var x) k = Cons (Mov k x) Nil) /\
@@ -556,7 +828,11 @@ primrec acomp:
     app (acomp a k) (app (acomp b (k + 1)) (Cons (Orr k k (k + 1)) Nil))) /\
   (!a b k. acomp (Bxor a b) k =
     app (acomp a k) (app (acomp b (k + 1)) (Cons (Eor k k (k + 1)) Nil))) /\
-  (!x a k. acomp (Readq x a) k = app (acomp a k) (Cons (Ldrq k x k) Nil));
+  (!x a k. acomp (Readq x a) k = app (acomp a k) (Cons (Ldrq k x k) Nil)) /\
+  (!a b k. acomp (Fplus a b) k =
+    app (acomp a k) (app (acomp b (k + 1)) (Cons (Fmd 0 k) (Cons (Fmd 1 (k + 1)) (Cons (Fad 0 0 1) (Cons (Fmx k 0) Nil)))))) /\
+  (!a b k. acomp (Ftimes a b) k =
+    app (acomp a k) (app (acomp b (k + 1)) (Cons (Fmd 0 k) (Cons (Fmd 1 (k + 1)) (Cons (Fml 0 0 1) (Cons (Fmx k 0) Nil))))));
 
 define same k (r:num -> num) s = !y. y < k \/ 16 <= y ==> r y = s y;
 
@@ -623,3 +899,229 @@ define abi (k:num -> num) r = !y. 16 <= y /\ y < 64 \/ 192 <= y ==> k y = r y;
 define lens (r:num -> num) = \x. r (x + 1);
 
 define layout (S:num -> bool) = !x. S x ==> x + 1 < 10 /\ ~S (x + 1);
+
+define vquad a b c e = \i. vb4 (if i < 4 then a else if i < 8 then b else if i < 12 then c else e) i;
+
+theorem vb4_word: !v. MOD (vb4 v 0) 256 + 256 * (MOD (vb4 v 1) 256 + 256 * (MOD (vb4 v 2) 256 + 256 * MOD (vb4 v 3) 256)) = MOD v 4294967296
+proof
+  intro; simp [vb4_def, pow2_num]; arith
+qed
+
+theorem vquad_word: !a b c e. vw4 (vquad a b c e) 0 = MOD a 4294967296 /\ vw4 (vquad a b c e) 1 = MOD b 4294967296 /\ vw4 (vquad a b c e) 2 = MOD c 4294967296 /\ vw4 (vquad a b c e) 3 = MOD e 4294967296
+proof
+  intro; simp [vw4_def, vquad_def, vb4_def, pow2_num]; conjs >> arith
+qed
+
+theorem setv_same: !(r:num -> num) d f g. (!i. i < 16 ==> f i = g i) ==> setv r d f = setv r d g
+proof
+  intro; unfold [setv_def, splice_def]; apply ext_eq; intro
+  cases "64 + 16 * d <= x /\ x < 64 + 16 * d + 16"
+  { have e "f (DIFF x (64 + 16 * d)) = g (DIFF x (64 + 16 * d))" { apply h1; note t diff_spec "x" "64 + 16 * d"; have u "x = 64 + 16 * d + DIFF x (64 + 16 * d)" { apply t; cases h2; assumption }; cases h2; arith }
+    simp [e] }
+  { simp [h2] }
+qed
+
+theorem vquad_lift: !(r:num -> num) d (F:num -> num). setv r d (\i. vb4 (F (DIV i 4)) i) = setv r d (vquad (F 0) (F 1) (F 2) (F 3))
+proof
+  intro; apply setv_same; intro; unfold [vquad_def]
+  cases "i < 4" { have e "DIV i 4 = 0" { arith }; simp [h2, e] }
+  { cases "i < 8" { have e "DIV i 4 = 1" { arith }; simp [h2, h3, e] }
+    { cases "i < 12" { have e "DIV i 4 = 2" { arith }; simp [h2, h3, h4, e] }
+      { have e "DIV i 4 = 3" { arith }; simp [h2, h3, h4, e] } } }
+qed
+
+theorem vadd_q: !(r:num -> num) d (f:num -> num) g. setv r d (\i. vb4 (MOD (vw4 f (DIV i 4) + vw4 g (DIV i 4)) 4294967296) i) =
+  setv r d (vquad (MOD (vw4 f 0 + vw4 g 0) 4294967296) (MOD (vw4 f 1 + vw4 g 1) 4294967296) (MOD (vw4 f 2 + vw4 g 2) 4294967296) (MOD (vw4 f 3 + vw4 g 3) 4294967296))
+proof
+  intro; note t vquad_lift "r" "d" "\j. MOD (vw4 f j + vw4 g j) 4294967296"; simp_at t; assumption
+qed
+
+theorem veor_q: !(r:num -> num) d (f:num -> num) g. setv r d (\i. vb4 (BXOR (vw4 f (DIV i 4)) (vw4 g (DIV i 4))) i) =
+  setv r d (vquad (BXOR (vw4 f 0) (vw4 g 0)) (BXOR (vw4 f 1) (vw4 g 1)) (BXOR (vw4 f 2) (vw4 g 2)) (BXOR (vw4 f 3) (vw4 g 3)))
+proof
+  intro; note t vquad_lift "r" "d" "\j. BXOR (vw4 f j) (vw4 g j)"; simp_at t; assumption
+qed
+
+theorem vshl_q: !(r:num -> num) d (f:num -> num) k. setv r d (\i. vb4 (MOD (vw4 f (DIV i 4) * pow2 k) 4294967296) i) =
+  setv r d (vquad (MOD (vw4 f 0 * pow2 k) 4294967296) (MOD (vw4 f 1 * pow2 k) 4294967296) (MOD (vw4 f 2 * pow2 k) 4294967296) (MOD (vw4 f 3 * pow2 k) 4294967296))
+proof
+  intro; note t vquad_lift "r" "d" "\j. MOD (vw4 f j * pow2 k) 4294967296"; simp_at t; assumption
+qed
+
+theorem vsri_q: !(r:num -> num) d (f:num -> num) g k. setv r d (\i. vb4 (pow2 k * DIV (vw4 f (DIV i 4)) (pow2 k) + DIV (vw4 g (DIV i 4)) (pow2 (DIFF 32 k))) i) =
+  setv r d (vquad (pow2 k * DIV (vw4 f 0) (pow2 k) + DIV (vw4 g 0) (pow2 (DIFF 32 k))) (pow2 k * DIV (vw4 f 1) (pow2 k) + DIV (vw4 g 1) (pow2 (DIFF 32 k))) (pow2 k * DIV (vw4 f 2) (pow2 k) + DIV (vw4 g 2) (pow2 (DIFF 32 k))) (pow2 k * DIV (vw4 f 3) (pow2 k) + DIV (vw4 g 3) (pow2 (DIFF 32 k))))
+proof
+  intro; note t vquad_lift "r" "d" "\j. pow2 k * DIV (vw4 f j) (pow2 k) + DIV (vw4 g j) (pow2 (DIFF 32 k))"; simp_at t; assumption
+qed
+
+theorem vext4_q: !(r:num -> num) d (f:num -> num). setv r d (\i. if i + 4 < 16 then MOD (f (i + 4)) 256 else MOD (f (MOD (i + 4) 16)) 256) =
+  setv r d (vquad (vw4 f 1) (vw4 f 2) (vw4 f 3) (vw4 f 0))
+proof
+  intro; apply setv_same; intro
+  cases "i < 8" { cases "i < 4" { cases "i < 2" { cases "i < 1" { have e "i = 0" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } { have e "i = 1" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } } { cases "i < 3" { have e "i = 2" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } { have e "i = 3" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } } } { cases "i < 6" { cases "i < 5" { have e "i = 4" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } { have e "i = 5" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } } { cases "i < 7" { have e "i = 6" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } { have e "i = 7" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } } } } { cases "i < 12" { cases "i < 10" { cases "i < 9" { have e "i = 8" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } { have e "i = 9" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } } { cases "i < 11" { have e "i = 10" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } { have e "i = 11" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } } } { cases "i < 14" { cases "i < 13" { have e "i = 12" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } { have e "i = 13" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } } { cases "i < 15" { have e "i = 14" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } { have e "i = 15" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } } } }
+qed
+
+theorem vext8_q: !(r:num -> num) d (f:num -> num). setv r d (\i. if i + 8 < 16 then MOD (f (i + 8)) 256 else MOD (f (MOD (i + 8) 16)) 256) =
+  setv r d (vquad (vw4 f 2) (vw4 f 3) (vw4 f 0) (vw4 f 1))
+proof
+  intro; apply setv_same; intro
+  cases "i < 8" { cases "i < 4" { cases "i < 2" { cases "i < 1" { have e "i = 0" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } { have e "i = 1" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } } { cases "i < 3" { have e "i = 2" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } { have e "i = 3" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } } } { cases "i < 6" { cases "i < 5" { have e "i = 4" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } { have e "i = 5" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } } { cases "i < 7" { have e "i = 6" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } { have e "i = 7" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } } } } { cases "i < 12" { cases "i < 10" { cases "i < 9" { have e "i = 8" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } { have e "i = 9" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } } { cases "i < 11" { have e "i = 10" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } { have e "i = 11" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } } } { cases "i < 14" { cases "i < 13" { have e "i = 12" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } { have e "i = 13" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } } { cases "i < 15" { have e "i = 14" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } { have e "i = 15" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } } } }
+qed
+
+theorem vext12_q: !(r:num -> num) d (f:num -> num). setv r d (\i. if i + 12 < 16 then MOD (f (i + 12)) 256 else MOD (f (MOD (i + 12) 16)) 256) =
+  setv r d (vquad (vw4 f 3) (vw4 f 0) (vw4 f 1) (vw4 f 2))
+proof
+  intro; apply setv_same; intro
+  cases "i < 8" { cases "i < 4" { cases "i < 2" { cases "i < 1" { have e "i = 0" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } { have e "i = 1" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } } { cases "i < 3" { have e "i = 2" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } { have e "i = 3" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } } } { cases "i < 6" { cases "i < 5" { have e "i = 4" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } { have e "i = 5" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } } { cases "i < 7" { have e "i = 6" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } { have e "i = 7" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } } } } { cases "i < 12" { cases "i < 10" { cases "i < 9" { have e "i = 8" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } { have e "i = 9" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } } { cases "i < 11" { have e "i = 10" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } { have e "i = 11" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } } } { cases "i < 14" { cases "i < 13" { have e "i = 12" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } { have e "i = 13" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } } { cases "i < 15" { have e "i = 14" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } { have e "i = 15" { arith }; rewrite [e]; simp [vquad_def, vb4_def, vw4_def, pow2_num]; arith } } } }
+qed
+
+theorem vw4_same: !(r:num -> num) d a b c e. vw4 (lanes (setv r d (vquad a b c e)) d) 0 = MOD a 4294967296 /\ vw4 (lanes (setv r d (vquad a b c e)) d) 1 = MOD b 4294967296 /\ vw4 (lanes (setv r d (vquad a b c e)) d) 2 = MOD c 4294967296 /\ vw4 (lanes (setv r d (vquad a b c e)) d) 3 = MOD e 4294967296
+proof
+  intro
+  have l "!i. i < 16 ==> lanes (setv r d (vquad a b c e)) d i = vquad a b c e i" { intro; apply setv_lane; assumption }
+  note t vquad_word "a" "b" "c" "e"
+  unfold_at t [vw4_def]; unfold [vw4_def]
+  have l0 "lanes (setv r d (vquad a b c e)) d 0 = vquad a b c e 0" { apply l; arith }
+  have l1 "lanes (setv r d (vquad a b c e)) d 1 = vquad a b c e 1" { apply l; arith }
+  have l2 "lanes (setv r d (vquad a b c e)) d 2 = vquad a b c e 2" { apply l; arith }
+  have l3 "lanes (setv r d (vquad a b c e)) d 3 = vquad a b c e 3" { apply l; arith }
+  have l4 "lanes (setv r d (vquad a b c e)) d 4 = vquad a b c e 4" { apply l; arith }
+  have l5 "lanes (setv r d (vquad a b c e)) d 5 = vquad a b c e 5" { apply l; arith }
+  have l6 "lanes (setv r d (vquad a b c e)) d 6 = vquad a b c e 6" { apply l; arith }
+  have l7 "lanes (setv r d (vquad a b c e)) d 7 = vquad a b c e 7" { apply l; arith }
+  have l8 "lanes (setv r d (vquad a b c e)) d 8 = vquad a b c e 8" { apply l; arith }
+  have l9 "lanes (setv r d (vquad a b c e)) d 9 = vquad a b c e 9" { apply l; arith }
+  have l10 "lanes (setv r d (vquad a b c e)) d 10 = vquad a b c e 10" { apply l; arith }
+  have l11 "lanes (setv r d (vquad a b c e)) d 11 = vquad a b c e 11" { apply l; arith }
+  have l12 "lanes (setv r d (vquad a b c e)) d 12 = vquad a b c e 12" { apply l; arith }
+  have l13 "lanes (setv r d (vquad a b c e)) d 13 = vquad a b c e 13" { apply l; arith }
+  have l14 "lanes (setv r d (vquad a b c e)) d 14 = vquad a b c e 14" { apply l; arith }
+  have l15 "lanes (setv r d (vquad a b c e)) d 15 = vquad a b c e 15" { apply l; arith }
+  simp [l0, l1, l2, l3, l4, l5, l6, l7, l8, l9, l10, l11, l12, l13, l14, l15]; assumption
+qed
+
+theorem vw4_other: !(r:num -> num) d f n j. ~(n = d) ==> j < 4 ==> vw4 (lanes (setv r d f) n) j = vw4 (lanes r n) j
+proof
+  intro; unfold [vw4_def, lanes_def, slice_def]
+  have a "!i. i < 16 ==> setv r d f (64 + 16 * n + i) = r (64 + 16 * n + i)" { intro; apply setv_other; have c "n < d \/ d < n" { arith }; cases c { left; arith } { right; arith } }
+  have a0 "setv r d f (64 + 16 * n + 4 * j) = r (64 + 16 * n + 4 * j)" { apply a; arith }
+  have a1 "setv r d f (64 + 16 * n + (4 * j + 1)) = r (64 + 16 * n + (4 * j + 1))" { apply a; arith }
+  have a2 "setv r d f (64 + 16 * n + (4 * j + 2)) = r (64 + 16 * n + (4 * j + 2))" { apply a; arith }
+  have a3 "setv r d f (64 + 16 * n + (4 * j + 3)) = r (64 + 16 * n + (4 * j + 3))" { apply a; arith }
+  rewrite [a0, a1, a2, a3]
+qed
+
+theorem vw4_upd: !(r:num -> num) x v n j. x < 64 ==> vw4 (lanes (UPDATE r x v) n) j = vw4 (lanes r n) j
+proof
+  intro; unfold [vw4_def, lanes_def, slice_def, UPDATE_def]
+  have a0 "~(64 + 16 * n + 4 * j = x)" { arith }
+  have a1 "~(64 + 16 * n + (4 * j + 1) = x)" { arith }
+  have a2 "~(64 + 16 * n + (4 * j + 2) = x)" { arith }
+  have a3 "~(64 + 16 * n + (4 * j + 3) = x)" { arith }
+  simp [a0, a1, a2, a3]
+qed
+
+theorem mod_mod32: !x. MOD (MOD x 4294967296) 4294967296 = MOD x 4294967296
+proof intro; arith qed
+
+theorem setv_low: !(r:num -> num) d f y. y < 64 ==> setv r d f y = r y
+proof intro; apply setv_other; left; arith qed
+
+theorem setv_setv: !(r:num -> num) d f g. setv (setv r d f) d g = setv r d g
+proof
+  intro; unfold [setv_def, splice_def]; apply ext_eq; intro
+  cases "64 + 16 * d <= x /\ x < 64 + 16 * d + 16" { simp [h1] } { simp [h1] }
+qed
+
+theorem vins_q: !(r:num -> num) d x y. setv (setv r d (dput x)) d (\i. if i < 8 then lanes (setv r d (dput x)) d i else MOD (DIV y (pow2 (8 * DIFF i 8))) 256) = setv r d (vquad x (DIV x 4294967296) y (DIV y 4294967296))
+proof
+  intro; rewrite [setv_setv]; apply setv_same; intro
+  have l "!j. j < 16 ==> lanes (setv r d (dput x)) d j = dput x j" { intro; apply setv_lane; assumption }
+  have li "lanes (setv r d (dput x)) d i = dput x i" { apply l; assumption }
+  rewrite [li]
+  cases "i < 8" { cases "i < 4" { cases "i < 2" { cases "i < 1" { have e "i = 0" { arith }; rewrite [e]; simp [dput_def, vquad_def, vb4_def, pow2_num]; diffs; arith } { have e "i = 1" { arith }; rewrite [e]; simp [dput_def, vquad_def, vb4_def, pow2_num]; diffs; arith } } { cases "i < 3" { have e "i = 2" { arith }; rewrite [e]; simp [dput_def, vquad_def, vb4_def, pow2_num]; diffs; arith } { have e "i = 3" { arith }; rewrite [e]; simp [dput_def, vquad_def, vb4_def, pow2_num]; diffs; arith } } } { cases "i < 6" { cases "i < 5" { have e "i = 4" { arith }; rewrite [e]; simp [dput_def, vquad_def, vb4_def, pow2_num]; diffs; arith } { have e "i = 5" { arith }; rewrite [e]; simp [dput_def, vquad_def, vb4_def, pow2_num]; diffs; arith } } { cases "i < 7" { have e "i = 6" { arith }; rewrite [e]; simp [dput_def, vquad_def, vb4_def, pow2_num]; diffs; arith } { have e "i = 7" { arith }; rewrite [e]; simp [dput_def, vquad_def, vb4_def, pow2_num]; diffs; arith } } } } { cases "i < 12" { cases "i < 10" { cases "i < 9" { have e "i = 8" { arith }; rewrite [e]; simp [dput_def, vquad_def, vb4_def, pow2_num]; diffs; arith } { have e "i = 9" { arith }; rewrite [e]; simp [dput_def, vquad_def, vb4_def, pow2_num]; diffs; arith } } { cases "i < 11" { have e "i = 10" { arith }; rewrite [e]; simp [dput_def, vquad_def, vb4_def, pow2_num]; diffs; arith } { have e "i = 11" { arith }; rewrite [e]; simp [dput_def, vquad_def, vb4_def, pow2_num]; diffs; arith } } } { cases "i < 14" { cases "i < 13" { have e "i = 12" { arith }; rewrite [e]; simp [dput_def, vquad_def, vb4_def, pow2_num]; diffs; arith } { have e "i = 13" { arith }; rewrite [e]; simp [dput_def, vquad_def, vb4_def, pow2_num]; diffs; arith } } { cases "i < 15" { have e "i = 14" { arith }; rewrite [e]; simp [dput_def, vquad_def, vb4_def, pow2_num]; diffs; arith } { have e "i = 15" { arith }; rewrite [e]; simp [dput_def, vquad_def, vb4_def, pow2_num]; diffs; arith } } } }
+qed
+
+theorem bytes4: !v. MOD (MOD (DIV v 1) 256) 256 + 256 * (MOD (MOD (DIV v 256) 256) 256 + 256 * (MOD (MOD (DIV v 65536) 256) 256 + 256 * MOD (MOD (DIV v 16777216) 256) 256)) = MOD v 4294967296
+proof intro; arith qed
+
+theorem dget_q: !(r:num -> num) d a b c e. dget (setv r d (vquad a b c e)) d = MOD a 4294967296 + 4294967296 * MOD b 4294967296
+proof
+  intro
+  have l "!i. i < 16 ==> lanes (setv r d (vquad a b c e)) d i = vquad a b c e i" { intro; apply setv_lane; assumption }
+  unfold [dget_def]
+  have l0 "lanes (setv r d (vquad a b c e)) d 0 = vquad a b c e 0" { apply l; arith }
+  have l1 "lanes (setv r d (vquad a b c e)) d 1 = vquad a b c e 1" { apply l; arith }
+  have l2 "lanes (setv r d (vquad a b c e)) d 2 = vquad a b c e 2" { apply l; arith }
+  have l3 "lanes (setv r d (vquad a b c e)) d 3 = vquad a b c e 3" { apply l; arith }
+  have l4 "lanes (setv r d (vquad a b c e)) d 4 = vquad a b c e 4" { apply l; arith }
+  have l5 "lanes (setv r d (vquad a b c e)) d 5 = vquad a b c e 5" { apply l; arith }
+  have l6 "lanes (setv r d (vquad a b c e)) d 6 = vquad a b c e 6" { apply l; arith }
+  have l7 "lanes (setv r d (vquad a b c e)) d 7 = vquad a b c e 7" { apply l; arith }
+  rewrite [l0, l1, l2, l3, l4, l5, l6, l7]; simp [vquad_def, vb4_def, pow2_num]
+  note ha bytes4 "a"
+  note hb bytes4 "b"
+  arith
+qed
+
+theorem hget_q: !(r:num -> num) d a b c e. hget (setv r d (vquad a b c e)) d = MOD c 4294967296 + 4294967296 * MOD e 4294967296
+proof
+  intro
+  have l "!i. i < 16 ==> lanes (setv r d (vquad a b c e)) d i = vquad a b c e i" { intro; apply setv_lane; assumption }
+  unfold [hget_def]
+  have l8 "lanes (setv r d (vquad a b c e)) d 8 = vquad a b c e 8" { apply l; arith }
+  have l9 "lanes (setv r d (vquad a b c e)) d 9 = vquad a b c e 9" { apply l; arith }
+  have l10 "lanes (setv r d (vquad a b c e)) d 10 = vquad a b c e 10" { apply l; arith }
+  have l11 "lanes (setv r d (vquad a b c e)) d 11 = vquad a b c e 11" { apply l; arith }
+  have l12 "lanes (setv r d (vquad a b c e)) d 12 = vquad a b c e 12" { apply l; arith }
+  have l13 "lanes (setv r d (vquad a b c e)) d 13 = vquad a b c e 13" { apply l; arith }
+  have l14 "lanes (setv r d (vquad a b c e)) d 14 = vquad a b c e 14" { apply l; arith }
+  have l15 "lanes (setv r d (vquad a b c e)) d 15 = vquad a b c e 15" { apply l; arith }
+  rewrite [l8, l9, l10, l11, l12, l13, l14, l15]; simp [vquad_def, vb4_def, pow2_num]
+  note ha bytes4 "c"
+  note hb bytes4 "e"
+  arith
+qed
+
+theorem hget_other: !(r:num -> num) d f n. ~(n = d) ==> hget (setv r d f) n = hget r n
+proof
+  intro; unfold [hget_def, lanes_def, slice_def]
+  have a "!i. i < 16 ==> setv r d f (64 + 16 * n + i) = r (64 + 16 * n + i)" { intro; apply setv_other; have c "n < d \/ d < n" { arith }; cases c { left; arith } { right; arith } }
+  have a8 "setv r d f (64 + 16 * n + 8) = r (64 + 16 * n + 8)" { apply a; arith }
+  have a9 "setv r d f (64 + 16 * n + 9) = r (64 + 16 * n + 9)" { apply a; arith }
+  have a10 "setv r d f (64 + 16 * n + 10) = r (64 + 16 * n + 10)" { apply a; arith }
+  have a11 "setv r d f (64 + 16 * n + 11) = r (64 + 16 * n + 11)" { apply a; arith }
+  have a12 "setv r d f (64 + 16 * n + 12) = r (64 + 16 * n + 12)" { apply a; arith }
+  have a13 "setv r d f (64 + 16 * n + 13) = r (64 + 16 * n + 13)" { apply a; arith }
+  have a14 "setv r d f (64 + 16 * n + 14) = r (64 + 16 * n + 14)" { apply a; arith }
+  have a15 "setv r d f (64 + 16 * n + 15) = r (64 + 16 * n + 15)" { apply a; arith }
+  rewrite [a8, a9, a10, a11, a12, a13, a14, a15]
+qed
+
+theorem dget_upd: !(r:num -> num) x v n. x < 64 ==> dget (UPDATE r x v) n = dget r n
+proof
+  intro; unfold [dget_def, lanes_def, slice_def, UPDATE_def]
+  have a0 "~(64 + 16 * n = x)" { arith }
+  have a1 "~(64 + 16 * n + 1 = x)" { arith }
+  have a2 "~(64 + 16 * n + 2 = x)" { arith }
+  have a3 "~(64 + 16 * n + 3 = x)" { arith }
+  have a4 "~(64 + 16 * n + 4 = x)" { arith }
+  have a5 "~(64 + 16 * n + 5 = x)" { arith }
+  have a6 "~(64 + 16 * n + 6 = x)" { arith }
+  have a7 "~(64 + 16 * n + 7 = x)" { arith }
+  simp [a0, a1, a2, a3, a4, a5, a6, a7]
+qed
+
+theorem hget_upd: !(r:num -> num) x v n. x < 64 ==> hget (UPDATE r x v) n = hget r n
+proof
+  intro; unfold [hget_def, lanes_def, slice_def, UPDATE_def]
+  have a8 "~(64 + 16 * n + 8 = x)" { arith }
+  have a9 "~(64 + 16 * n + 9 = x)" { arith }
+  have a10 "~(64 + 16 * n + 10 = x)" { arith }
+  have a11 "~(64 + 16 * n + 11 = x)" { arith }
+  have a12 "~(64 + 16 * n + 12 = x)" { arith }
+  have a13 "~(64 + 16 * n + 13 = x)" { arith }
+  have a14 "~(64 + 16 * n + 14 = x)" { arith }
+  have a15 "~(64 + 16 * n + 15 = x)" { arith }
+  simp [a8, a9, a10, a11, a12, a13, a14, a15]
+qed

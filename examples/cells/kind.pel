@@ -1,0 +1,10 @@
+pub fn kind(h: &[u64], p: u64) -> (r: u64)
+    requires hp(h), good(h, p)
+    ensures r == h[p], r == 1 ==> is_pair(value(h, p)), r != 1 ==> !is_pair(value(h, p))
+{
+    hp_open(h);
+    good_open(h, p);
+    let r = h[p];
+    kind_at(h, p);
+    return r;
+}

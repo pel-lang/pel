@@ -10,11 +10,12 @@ pub struct Script {
     pub ctx: Context,
     pub statements: Vec<(String, Thm, bool)>,
     pub verbose: bool,
+    unproved: bool,
 }
 
 impl Script {
     pub fn new() -> Res<Script> {
-        let mut s = Script { ctx: Context::new()?, statements: vec![], verbose: false };
+        let mut s = Script { ctx: Context::new()?, statements: vec![], verbose: false, unproved: false };
         for (name, op) in [("ONE_ONE_def", "ONE_ONE"), ("ONTO_def", "ONTO")] {
             s.ctx.thms.insert(name.into(), logic(op)?);
         }
@@ -50,16 +51,26 @@ impl Script {
         let toks = lex(text)?;
         let mut p = Parser { toks: &toks, pos: 0 };
         let goals = std::env::var("PEL_GOALS").is_ok();
+        let skips = std::env::var("PEL_SKIP_FAILED").is_ok();
         while p.peek().is_some() {
             let line = p.line();
             if goals {
                 let before: Vec<&str> = text.lines().take(line.saturating_sub(1)).collect();
                 crate::tactic::BEFORE.with(|b| *b.borrow_mut() = before.join("\n"));
             }
-            self.item(&mut p).map_err(|e| match e.starts_with("line") {
+            let theorem = skips && matches!(p.peek(), Some(Tok::Id(w)) if w == "theorem");
+            self.unproved = false;
+            let got = self.item(&mut p).map_err(|e| match e.starts_with("line") {
                 true => e,
                 false => format!("line {line}: {e}"),
-            })?;
+            });
+            match got {
+                Err(e) if theorem && self.unproved => {
+                    eprintln!("[skipped] {}", e.lines().next().unwrap_or_default());
+                    crate::auto::revive();
+                }
+                got => got?,
+            }
         }
         Ok(())
     }
@@ -84,7 +95,7 @@ impl Script {
                 }
                 p.need("proof")?;
                 let cmds = parse_cmds(p, "qed")?;
-                let th = self.ctx.prove(&t, &cmds).map_err(|e| format!("{name}: {e}"))?;
+                let th = self.ctx.prove(&t, &cmds).map_err(|e| format!("{name}: {e}")).inspect_err(|_| self.unproved = true)?;
                 self.save(&name, &th, simp)
             }
             "define" => {

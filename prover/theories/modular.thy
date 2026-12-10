@@ -208,6 +208,32 @@ proof
     have b "!y. r y < WORD" { unfold_at h1 [fine_def]; assumption }
     unfold [vgo_def, fines_def]; apply fine_update { assumption }
     { unfold [lanes_def, slice_def]; apply b } }
+  { intro; unfold [vgo_def, fines_def]; apply fine_setv { assumption }
+    { intro; note t dput_small "fadd (dget r x1) (dget r x2)" "i"; arith [WORD_def] } }
+  { intro; unfold [vgo_def, fines_def]; apply fine_setv { assumption }
+    { intro; note t dput_small "fmul (dget r x1) (dget r x2)" "i"; arith [WORD_def] } }
+  { intro; unfold [vgo_def, fines_def]; apply fine_setv { assumption }
+    { intro; note t dput_small "r x1" "i"; arith [WORD_def] } }
+  { intro; unfold [vgo_def, fines_def]; apply fine_update { assumption }
+    { apply dget_small } }
+  { intro; unfold [vgo_def, fines_def]; apply fine_setv { assumption }
+    { intro; note t vb4_small "MOD (vw4 (lanes r x1) (DIV i 4) + vw4 (lanes r x2) (DIV i 4)) 4294967296" "i"; arith [WORD_def] } }
+  { intro; unfold [vgo_def, fines_def]; apply fine_setv { assumption }
+    { intro; note t vb4_small "BXOR (vw4 (lanes r x1) (DIV i 4)) (vw4 (lanes r x2) (DIV i 4))" "i"; arith [WORD_def] } }
+  { intro; unfold [vgo_def, fines_def]; apply fine_setv { assumption }
+    { intro; note t vb4_small "MOD (vw4 (lanes r x1) (DIV i 4) * pow2 x2) 4294967296" "i"; arith [WORD_def] } }
+  { intro; unfold [vgo_def, fines_def]; apply fine_setv { assumption }
+    { intro; note t vb4_small "pow2 x2 * DIV (vw4 (lanes r x0) (DIV i 4)) (pow2 x2) + DIV (vw4 (lanes r x1) (DIV i 4)) (pow2 (DIFF 32 x2))" "i"; arith [WORD_def] } }
+  { intro
+    have b "!y. r y < WORD" { unfold_at h1 [fine_def]; assumption }
+    unfold [vgo_def, fines_def]; apply fine_setv { assumption }
+    { intro; cases "i + x3 < 16" { simp; arith [WORD_def] } { simp; arith [WORD_def] } } }
+  { intro
+    have b "!y. r y < WORD" { unfold_at h1 [fine_def]; assumption }
+    unfold [vgo_def, fines_def]; apply fine_setv { assumption }
+    { intro; cases "i < 8" { simp; unfold [lanes_def, slice_def]; apply b } { simp; arith [WORD_def] } } }
+  { intro; unfold [vgo_def, fines_def]; apply fine_update { assumption }
+    { apply hget_small } }
 qed
 
 theorem alim_mod: !v sf. MOD v (alim sf) < WORD

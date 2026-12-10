@@ -60,13 +60,45 @@ pub fn ready() -> bool {
     rule("arith_b0_0").is_some()
 }
 
+fn named(n: &str, w: &[u8; 4]) -> bool {
+    n.len() == 4 && n.as_bytes() == w
+}
+
 pub fn dest_numeral(t: &Term) -> Option<u128> {
+    let mut bits: Vec<bool> = vec![];
+    let mut t = t;
+    loop {
+        match t.kind() {
+            Kind::Const(n) if &**n == "0" => break,
+            Kind::App(f, x) => {
+                match f.kind() {
+                    Kind::Const(n) if named(n, b"BIT0") => bits.push(false),
+                    Kind::Const(n) if named(n, b"BIT1") => bits.push(true),
+                    _ => return None,
+                }
+                t = x;
+            }
+            _ => return None,
+        }
+    }
+    let mut v: u128 = 0;
+    for b in bits.iter().rev() {
+        v = match b {
+            false if v == 0 => return None,
+            false => v.checked_mul(2)?,
+            true => v.checked_mul(2)?.checked_add(1)?,
+        };
+    }
+    Some(v)
+}
+
+pub fn dest_numeral_slow(t: &Term) -> Option<u128> {
     match t.kind() {
         Kind::Const(n) if &**n == "0" => Some(0),
         Kind::App(f, x) => {
             let n = match f.kind() {
-                Kind::Const(n) if &**n == "BIT0" => dest_numeral(x).filter(|n| *n > 0)?.checked_mul(2)?,
-                Kind::Const(n) if &**n == "BIT1" => dest_numeral(x)?.checked_mul(2)?.checked_add(1)?,
+                Kind::Const(n) if &**n == "BIT0" => dest_numeral_slow(x).filter(|n| *n > 0)?.checked_mul(2)?,
+                Kind::Const(n) if &**n == "BIT1" => dest_numeral_slow(x)?.checked_mul(2)?.checked_add(1)?,
                 _ => return None,
             };
             Some(n)
@@ -335,8 +367,10 @@ fn compute(t: &Term) -> Res<Option<Thm>> {
 }
 
 thread_local! {
-    static IDS: RefCell<HashMap<Term, usize>> = RefCell::new(HashMap::new());
-    static NORMS: RefCell<HashMap<Term, Thm>> = RefCell::new(HashMap::new());
+    static IDS: RefCell<pel_hol::term::FxMap<Term, usize>> = RefCell::new(Default::default());
+    static NORMS: RefCell<pel_hol::term::FxMap<Term, Thm>> = RefCell::new(Default::default());
+    static READS: RefCell<pel_hol::term::FxMap<Term, std::rc::Rc<(Vec<(Term, i128)>, i128)>>> = RefCell::new(Default::default());
+    static COLLECTED: RefCell<Memo<(), Vec<Thm>>> = RefCell::new(Default::default());
 }
 
 pub fn cached() -> (usize, usize) {
@@ -347,6 +381,45 @@ pub fn held() -> (usize, usize, usize) {
     (VALUES.with(|m| m.borrow().len()), RULES.with(|m| m.borrow().len()), OPEN.with(|m| m.borrow().len()))
 }
 
+pub fn forget() {
+    IDS.with(|m| *m.borrow_mut() = Default::default());
+    NORMS.with(|m| *m.borrow_mut() = Default::default());
+    READS.with(|m| *m.borrow_mut() = Default::default());
+    COLLECTED.with(|m| *m.borrow_mut() = Default::default());
+    NAMES.with(|m| *m.borrow_mut() = Default::default());
+    SIDES.with(|m| *m.borrow_mut() = Default::default());
+    RATIONAL.with(|m| *m.borrow_mut() = Default::default());
+    PREFIX.with(|m| *m.borrow_mut() = Default::default());
+    LINEAR.with(|m| *m.borrow_mut() = Default::default());
+    VALUES.with(|m| *m.borrow_mut() = Default::default());
+}
+
+thread_local! {
+    static NAMES: RefCell<pel_hol::term::FxMap<Term, std::rc::Rc<str>>> = RefCell::new(Default::default());
+}
+
+fn shown(t: &Term) -> std::rc::Rc<str> {
+    if let Some(s) = NAMES.with(|m| m.borrow().get(t).cloned()) {
+        return s;
+    }
+    let s: std::rc::Rc<str> = crate::syntax::show(t).into();
+    NAMES.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.len() > cap(15_000) {
+            m.clear();
+        }
+        m.insert(t.clone(), s.clone());
+    });
+    s
+}
+
+fn cap(n: usize) -> usize {
+    thread_local! {
+        static SCALE: usize = std::env::var("PEL_ARITH_MEMO").ok().and_then(|v| v.parse().ok()).unwrap_or(100);
+    }
+    SCALE.with(|s| n * *s / 100)
+}
+
 fn id_of(t: &Term) -> usize {
     IDS.with(|m| {
         let mut m = m.borrow_mut();
@@ -355,7 +428,7 @@ fn id_of(t: &Term) -> usize {
     })
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Linear {
     atoms: Vec<Term>,
     local: HashMap<usize, usize>,
@@ -396,7 +469,7 @@ impl Linear {
         let th = self.normal(t)?;
         NORMS.with(|m| {
             let mut m = m.borrow_mut();
-            if m.len() > 200_000 {
+            if m.len() > cap(15_000) {
                 m.clear();
             }
             m.insert(t.clone(), th.clone());
@@ -469,23 +542,158 @@ impl Linear {
         Thm::trans(&th, &self.both("+", &head, &self.scale(k, &rest)?)?)
     }
 
-    fn read(&mut self, t: &Term, sign: i128, row: &mut HashMap<usize, i128>) -> Res<i128> {
+    fn parts(&self, t: &Term) -> Res<std::rc::Rc<Parts>> {
         let value = |t: &Term| -> Res<i128> {
             let n = dest_numeral(t).ok_or("bad linear form")?;
             i128::try_from(n).map_err(|_| "number is too large".to_string())
         };
-        match self.split(t) {
-            Some((c, x, rest, _)) => {
-                let i = self.index(&x);
-                *row.entry(i).or_insert(0) += sign * value(&c)?;
-                self.read(&rest, sign, row)
+        Ok(match READS.with(|r| r.borrow().get(t).cloned()) {
+            Some(p) => p,
+            None => {
+                let mut items = vec![];
+                let mut cur = t.clone();
+                let k = loop {
+                    match self.split(&cur) {
+                        Some((c, x, rest, _)) => {
+                            items.push((x, value(&c)?));
+                            cur = rest;
+                        }
+                        None => break value(&cur)?,
+                    }
+                };
+                let p = std::rc::Rc::new((items, k));
+                READS.with(|r| {
+                    let mut r = r.borrow_mut();
+                    if r.len() > cap(15_000) {
+                        r.clear();
+                    }
+                    r.insert(t.clone(), p.clone());
+                });
+                p
             }
-            None => Ok(sign * value(t)?),
+        })
+    }
+
+    fn put(&mut self, parts: &Parts, sign: i128, row: &mut HashMap<usize, i128>) -> i128 {
+        for (x, v) in &parts.0 {
+            let i = self.index(x);
+            *row.entry(i).or_insert(0) += sign * v;
         }
+        sign * parts.1
+    }
+
+    fn sides(&mut self, a: &Term, b: &Term) -> Res<std::rc::Rc<(std::rc::Rc<Parts>, std::rc::Rc<Parts>)>> {
+        let key = (a.clone(), b.clone());
+        if let Some(p) = SIDES.with(|m| m.borrow().get(&key).cloned()) {
+            return Ok(p);
+        }
+        let (fa, fb) = (rhs(&self.norm(a)?)?, rhs(&self.norm(b)?)?);
+        let pb = self.parts(&fb)?;
+        let p = std::rc::Rc::new((self.parts(&fa)?, pb));
+        SIDES.with(|m| {
+            let mut m = m.borrow_mut();
+            if m.len() > cap(15_000) {
+                m.clear();
+            }
+            m.insert(key, p.clone());
+        });
+        Ok(p)
+    }
+
+    fn row(&mut self, a: &Term, b: &Term, row: &mut HashMap<usize, i128>) -> Res<i128> {
+        let p = self.sides(a, b)?;
+        Ok(self.put(&p.1, 1, row) + self.put(&p.0, -1, row))
+    }
+}
+
+type Parts = (Vec<(Term, i128)>, i128);
+
+thread_local! {
+    static SIDES: RefCell<HashMap<(Term, Term), std::rc::Rc<(std::rc::Rc<Parts>, std::rc::Rc<Parts>)>, pel_hol::term::FxBuild>> = RefCell::new(Default::default());
+}
+
+struct Key {
+    terms: Vec<Term>,
+    lens: Vec<u32>,
+}
+
+impl Key {
+    fn of(facts: &[Thm]) -> Key {
+        let mut terms = vec![];
+        let mut lens = vec![];
+        for th in facts {
+            terms.push(th.concl().clone());
+            terms.extend(th.hyps().iter().cloned());
+            lens.push(th.hyps().len() as u32);
+        }
+        Key { terms, lens }
+    }
+
+    fn is(&self, facts: &[Thm]) -> bool {
+        if self.lens.len() != facts.len() {
+            return false;
+        }
+        let mut at = 0;
+        for (th, n) in facts.iter().zip(&self.lens) {
+            let n = *n as usize;
+            if th.hyps().len() != n || self.terms[at] != *th.concl() || self.terms[at + 1..at + 1 + n] != *th.hyps() {
+                return false;
+            }
+            at += 1 + n;
+        }
+        true
+    }
+}
+
+fn hash_facts(seed: u64, facts: &[Thm]) -> u64 {
+    use std::hash::BuildHasher;
+    let b = pel_hol::term::FxBuild::default();
+    facts.iter().fold(seed, |h, th| b.hash_one((h, th.concl(), th.hyps())))
+}
+
+struct Memo<X, V> {
+    map: HashMap<u64, Vec<(Key, X, V)>, pel_hol::term::FxBuild>,
+    count: usize,
+}
+
+impl<X: PartialEq, V: Clone> Default for Memo<X, V> {
+    fn default() -> Self {
+        Memo { map: Default::default(), count: 0 }
+    }
+}
+
+impl<X: PartialEq, V: Clone> Memo<X, V> {
+    fn get(&self, h: u64, facts: &[Thm], x: &X) -> Option<V> {
+        self.map.get(&h)?.iter().find(|(k, y, _)| y == x && k.is(facts)).map(|e| e.2.clone())
+    }
+
+    fn put(&mut self, h: u64, facts: &[Thm], x: X, v: V, most: usize) {
+        if self.count > most {
+            self.map.clear();
+            self.count = 0;
+        }
+        self.count += 1;
+        self.map.entry(h).or_default().push((Key::of(facts), x, v));
     }
 }
 
 fn collect(th: &Thm, out: &mut Vec<Thm>) -> Res<()> {
+    let one = std::slice::from_ref(th);
+    let h = hash_facts(0, one);
+    if let Some(found) = COLLECTED.with(|m| m.borrow().get(h, one, &())) {
+        crate::stats::count("arith collect hit");
+        out.extend(found);
+        return Ok(());
+    }
+    crate::stats::count("arith collect miss");
+    let mut mine = vec![];
+    collect_do(th, &mut mine)?;
+    COLLECTED.with(|m| m.borrow_mut().put(h, one, (), mine.clone(), cap(6_000)));
+    out.extend(mine);
+    Ok(())
+}
+
+fn collect_do(th: &Thm, out: &mut Vec<Thm>) -> Res<()> {
     let c = th.concl();
     if dest_binary("/\\", c).is_some() {
         collect(&conjunct1(th)?, out)?;
@@ -518,71 +726,191 @@ fn refute(facts: &[Thm]) -> Res<Thm> {
 
 type Point = Vec<(Term, crate::simplex::Rat)>;
 
-fn rational(facts: &[Thm]) -> Res<Result<Thm, Point>> {
-    let (mut lin, mut lp) = (Linear::default(), Simplex::default());
-    let (mut rows, mut facts) = (vec![], facts.to_vec());
-    for th in &facts {
-        let (a, b) = dest_binary("<=", th.concl()).ok_or("bad fact")?;
-        let (fa, fb) = (rhs(&lin.norm(&a)?)?, rhs(&lin.norm(&b)?)?);
-        let mut row = HashMap::new();
-        let k = lin.read(&fb, 1, &mut row)? + lin.read(&fa, -1, &mut row)?;
-        rows.push((row, k));
+type Rational = Res<Result<Thm, Point>>;
+
+thread_local! {
+    static RATIONAL: RefCell<Memo<(), Rational>> = RefCell::new(Default::default());
+}
+
+fn rational(facts: &[Thm]) -> Rational {
+    let hs = prefix_hashes(facts);
+    let h = hs[facts.len()];
+    if let Some(r) = RATIONAL.with(|m| m.borrow().get(h, facts, &())) {
+        crate::stats::count("arith rational hit");
+        return r;
     }
-    for (i, x) in lin.atoms.iter().enumerate() {
-        facts.push(with("arith_zero_le", &[x])?);
-        rows.push((HashMap::from([(i, 1)]), 0));
-    }
-    let mut answer = Answer::Open;
-    for (n, (row, k)) in rows.iter().enumerate() {
-        let mut row: Vec<(usize, i128)> = row.iter().map(|(i, c)| (*i, *c)).collect();
-        row.sort();
-        answer = lp.assert(&row, *k, n);
-        if !matches!(answer, Answer::Open) {
-            break;
+    crate::stats::count("arith rational miss");
+    let r = rational_do(facts, &hs);
+    RATIONAL.with(|m| m.borrow_mut().put(h, facts, (), r.clone(), cap(1_200)));
+    r
+}
+
+#[derive(Clone, Default)]
+struct Lp {
+    lin: Linear,
+    lp: Simplex,
+    all: Vec<Thm>,
+    inputs: Vec<Thm>,
+}
+
+enum Grown {
+    Open,
+    Shut(Vec<(usize, i128)>),
+    Unknown,
+}
+
+impl Lp {
+    fn grow(&mut self, facts: &[Thm]) -> Res<Grown> {
+        let atoms = self.lin.atoms.len();
+        let mut rows = vec![];
+        for th in facts {
+            let (a, b) = dest_binary("<=", th.concl()).ok_or("bad fact")?;
+            let mut row = HashMap::new();
+            let k = self.lin.row(&a, &b, &mut row)?;
+            rows.push((row, k));
+            self.inputs.push(th.clone());
         }
-    }
-    if let Answer::Open = answer {
-        answer = lp.solve();
-    }
-    let parts = match answer {
-        Answer::Conflict(parts) => parts,
-        Answer::Open => {
-            let at = lp.point();
-            let zero = crate::simplex::Rat::ZERO;
-            return Ok(Err(lin.atoms.iter().enumerate().map(|(i, t)| (t.clone(), at.get(&i).copied().unwrap_or(zero))).collect()));
+        let base = self.all.len();
+        self.all.extend(facts.iter().cloned());
+        for i in atoms..self.lin.atoms.len() {
+            let x = self.lin.atoms[i].clone();
+            self.all.push(with("arith_zero_le", &[&x])?);
+            rows.push((HashMap::from([(i, 1)]), 0));
         }
-        Answer::Unknown => return Err("arith cannot prove this".into()),
+        let mut answer = Answer::Open;
+        for (n, (row, k)) in rows.iter().enumerate() {
+            let mut row: Vec<(usize, i128)> = row.iter().map(|(i, c)| (*i, *c)).collect();
+            row.sort();
+            answer = self.lp.assert(&row, *k, base + n);
+            if !matches!(answer, Answer::Open) {
+                break;
+            }
+        }
+        if let Answer::Open = answer {
+            answer = self.lp.solve();
+        }
+        Ok(match answer {
+            Answer::Open => Grown::Open,
+            Answer::Conflict(parts) => Grown::Shut(parts),
+            Answer::Unknown => Grown::Unknown,
+        })
+    }
+
+    fn point(&self) -> Point {
+        let at = self.lp.point();
+        let zero = crate::simplex::Rat::ZERO;
+        self.lin.atoms.iter().enumerate().map(|(i, t)| (t.clone(), at.get(&i).copied().unwrap_or(zero))).collect()
+    }
+
+    fn conclude(&mut self, parts: Vec<(usize, i128)>) -> Res<Thm> {
+        let mut sum: Option<Thm> = None;
+        for (n, k) in parts.into_iter().filter(|p| p.1 != 0) {
+            let (a, b) = dest_binary("<=", self.all[n].concl()).ok_or("bad fact")?;
+            let k = mk_numeral(u128::try_from(k).map_err(|_| "bad coefficient")?)?;
+            let part = mp(&with("arith_le_mul", &[&k, &a, &b])?, &self.all[n])?;
+            sum = Some(match sum {
+                None => part,
+                Some(old) => {
+                    let (c, d) = dest_binary("<=", old.concl()).ok_or("bad sum")?;
+                    let (a, b) = dest_binary("<=", part.concl()).ok_or("bad sum")?;
+                    mp(&mp(&with("arith_le_add", &[&c, &d, &a, &b])?, &old)?, &part)?
+                }
+            });
+        }
+        let sum = sum.ok_or("empty combination")?;
+        let lin = &mut self.lin;
+        let (a, b) = dest_binary("<=", sum.concl()).ok_or("bad sum")?;
+        let le = Term::constant("<=", Type::fun(num(), Type::fun(num(), Type::bool())))?;
+        let mut th = Thm::comb(&ap_term(&le, &lin.norm(&a)?)?, &lin.norm(&b)?)?;
+        loop {
+            let (l, r) = dest_binary("<=", &rhs(&th)?).ok_or("bad sum")?;
+            match (lin.split(&l), lin.split(&r)) {
+                (Some((c, x, m, i)), Some((d, _, n, j))) if i == j && c == d => {
+                    th = Thm::trans(&th, &with("arith_le_cancel", &[&op("*", &c, &x)?, &m, &n])?)?;
+                }
+                (None, None) => break,
+                _ => return Err("the combination does not cancel".into()),
+            }
+        }
+        let last = eval(&rhs(&th)?)?.ok_or("bad constants")?;
+        Thm::eq_mp(&Thm::trans(&th, &last)?, &sum)
+    }
+}
+
+thread_local! {
+    static PREFIX: RefCell<HashMap<u64, Vec<std::rc::Rc<Lp>>, pel_hol::term::FxBuild>> = RefCell::new(Default::default());
+}
+
+fn prefix_hashes(facts: &[Thm]) -> Vec<u64> {
+    use std::hash::BuildHasher;
+    let b = pel_hol::term::FxBuild::default();
+    let mut out = vec![0u64];
+    for th in facts {
+        let last = *out.last().unwrap_or(&0);
+        out.push(b.hash_one((last, th.concl(), th.hyps())));
+    }
+    out
+}
+
+fn prefix_get(h: u64, facts: &[Thm]) -> Option<std::rc::Rc<Lp>> {
+    PREFIX.with(|p| {
+        p.borrow().get(&h)?.iter().find(|s| s.inputs.len() == facts.len() && s.inputs.iter().zip(facts).all(|(a, b)| a.concl() == b.concl() && a.hyps() == b.hyps())).cloned()
+    })
+}
+
+fn prefix_put(h: u64, st: Lp) {
+    PREFIX.with(|p| {
+        let mut p = p.borrow_mut();
+        if p.len() > cap(90) {
+            p.clear();
+        }
+        p.entry(h).or_default().push(std::rc::Rc::new(st));
+    });
+}
+
+fn rational_do(facts: &[Thm], hs: &[u64]) -> Rational {
+    let n = facts.len();
+    let found = (1..n).rev().find_map(|m| prefix_get(hs[m], &facts[..m]).map(|s| (m, s)));
+    let (m, mut st) = match found {
+        Some((m, s)) => {
+            crate::stats::count("arith prefix hit");
+            (m, (*s).clone())
+        }
+        None if n >= 2 => {
+            crate::stats::count("arith prefix miss");
+            let mut st = Lp::default();
+            match st.grow(&facts[..n - 1])? {
+                Grown::Open => {
+                    prefix_put(hs[n - 1], st.clone());
+                    (n - 1, st)
+                }
+                Grown::Shut(parts) => return Ok(Ok(st.conclude(parts)?)),
+                Grown::Unknown => (0, Lp::default()),
+            }
+        }
+        None => (0, Lp::default()),
     };
-    let mut sum: Option<Thm> = None;
-    for (n, k) in parts.into_iter().filter(|p| p.1 != 0) {
-        let (a, b) = dest_binary("<=", facts[n].concl()).ok_or("bad fact")?;
-        let k = mk_numeral(u128::try_from(k).map_err(|_| "bad coefficient")?)?;
-        let part = mp(&with("arith_le_mul", &[&k, &a, &b])?, &facts[n])?;
-        sum = Some(match sum {
-            None => part,
-            Some(old) => {
-                let (c, d) = dest_binary("<=", old.concl()).ok_or("bad sum")?;
-                let (a, b) = dest_binary("<=", part.concl()).ok_or("bad sum")?;
-                mp(&mp(&with("arith_le_add", &[&c, &d, &a, &b])?, &old)?, &part)?
-            }
-        });
+    let mut grown = st.grow(&facts[m..])?;
+    if matches!(grown, Grown::Unknown) && m > 0 {
+        crate::stats::count("arith rational fresh");
+        st = Lp::default();
+        grown = st.grow(facts)?;
     }
-    let sum = sum.ok_or("empty combination")?;
-    let (a, b) = dest_binary("<=", sum.concl()).ok_or("bad sum")?;
-    let le = Term::constant("<=", Type::fun(num(), Type::fun(num(), Type::bool())))?;
-    let mut th = Thm::comb(&ap_term(&le, &lin.norm(&a)?)?, &lin.norm(&b)?)?;
-    loop {
-        let (l, r) = dest_binary("<=", &rhs(&th)?).ok_or("bad sum")?;
-        match (lin.split(&l), lin.split(&r)) {
-            (Some((c, x, m, i)), Some((d, _, n, j))) if i == j && c == d => {
-                th = Thm::trans(&th, &with("arith_le_cancel", &[&op("*", &c, &x)?, &m, &n])?)?;
-            }
-            (None, None) => break,
-            _ => return Err("the combination does not cancel".into()),
+    let r = match grown {
+        Grown::Open => {
+            let point = st.point();
+            prefix_put(hs[n], st);
+            Ok(Err(point))
         }
-    }
-    let last = eval(&rhs(&th)?)?.ok_or("bad constants")?;
-    Ok(Ok(Thm::eq_mp(&Thm::trans(&th, &last)?, &sum)?))
+        Grown::Shut(parts) => st.conclude(parts).map(Ok),
+        Grown::Unknown => Err("arith cannot prove this".into()),
+    };
+    crate::stats::count(match &r {
+        Ok(Ok(_)) => "arith rational shut",
+        Ok(Err(_)) => "arith rational open",
+        Err(_) => "arith rational error",
+    });
+    r
 }
 
 fn equalities(th: &Thm, out: &mut Vec<Thm>) -> Res<()> {
@@ -657,9 +985,8 @@ fn single(eqs: &[Thm]) -> Res<Thm> {
     for th in eqs {
         let Some((a, b)) = th.concl().dest_eq() else { continue };
         let mut lin = Linear::default();
-        let (fa, fb) = (rhs(&lin.norm(a)?)?, rhs(&lin.norm(b)?)?);
         let mut row = HashMap::new();
-        let k = lin.read(&fb, 1, &mut row)? + lin.read(&fa, -1, &mut row)?;
+        let k = lin.row(a, b, &mut row)?;
         let g = row.values().fold(0, |g, c| gcd(g, *c));
         if g < 2 || k % g == 0 {
             continue;
@@ -692,10 +1019,12 @@ fn single(eqs: &[Thm]) -> Res<Thm> {
 }
 
 pub fn prove(goal: &Term, facts: &[Thm]) -> Res<Thm> {
+    crate::memo::room();
     linear(goal, facts, 1)
 }
 
 pub fn decide(goal: &Term, facts: &[Thm]) -> Res<Thm> {
+    crate::memo::room();
     linear(goal, facts, 2)
 }
 
@@ -716,6 +1045,7 @@ fn spend(cost: usize) -> Res<()> {
 const STEPS: usize = 200_000;
 
 pub fn settle(goal: &Term, facts: &[Thm]) -> Res<Thm> {
+    crate::memo::room();
     WORK.with(|w| w.set(STEPS));
     MARK.with(|m| *m.borrow_mut() = unary("~", goal).ok());
     let done = settled(goal, facts);
@@ -1552,9 +1882,8 @@ fn divided(goal: &Term, k: &mut Known) -> Res<()> {
 type Row = (HashMap<usize, i128>, i128);
 
 fn row_of(lin: &mut Linear, a: &Term, b: &Term) -> Res<Row> {
-    let (fa, fb) = (rhs(&lin.norm(a)?)?, rhs(&lin.norm(b)?)?);
     let mut row = HashMap::new();
-    let k = lin.read(&fb, 1, &mut row)? + lin.read(&fa, -1, &mut row)?;
+    let k = lin.row(a, b, &mut row)?;
     row.retain(|_, c| *c != 0);
     Ok((row, k))
 }
@@ -1908,7 +2237,27 @@ fn near(goal: &Term, facts: &[Thm], hops: usize) -> Option<Vec<Thm>> {
     Some(facts.iter().zip(&keep).filter(|p| *p.1).map(|p| p.0.clone()).collect())
 }
 
+
+thread_local! {
+    static LINEAR: RefCell<Memo<(Term, u8, Option<Term>), Res<Thm>>> = RefCell::new(Default::default());
+}
+
 fn linear(goal: &Term, facts: &[Thm], deep: u8) -> Res<Thm> {
+    use std::hash::BuildHasher;
+    let mark = MARK.with(|m| m.borrow().clone());
+    let x = (goal.clone(), deep, mark);
+    let h = hash_facts(pel_hol::term::FxBuild::default().hash_one(&x), facts);
+    if let Some(r) = LINEAR.with(|m| m.borrow().get(h, facts, &x)) {
+        crate::stats::count("arith linear hit");
+        return r;
+    }
+    crate::stats::count("arith linear miss");
+    let r = linear_do(goal, facts, deep);
+    LINEAR.with(|m| m.borrow_mut().put(h, facts, x, r.clone(), cap(1_500)));
+    r
+}
+
+fn linear_do(goal: &Term, facts: &[Thm], deep: u8) -> Res<Thm> {
     if facts.len() > 24 && deep == 2 {
         let narrow = MARK.with(|m| m.borrow().is_some());
         let mut last = 0;
@@ -1947,7 +2296,7 @@ fn whole(goal: &Term, facts: &[Thm], deep: u8) -> Res<Thm> {
         for th in facts {
             unequal(th, &mut k.nes)?;
         }
-        k.nes.sort_by(|x, y| crate::syntax::show(&x.0).cmp(&crate::syntax::show(&y.0)).then(x.1.cmp(&y.1)));
+        k.nes.sort_by_cached_key(|x| (shown(&x.0), x.1));
         k.nes.dedup_by(|x, y| x.0 == y.0 && x.1 == y.1);
         if let Some(mark) = MARK.with(|m| m.borrow().clone()) {
             k.nes.sort_by_key(|x| !x.2.hyps().contains(&mark));
@@ -2113,9 +2462,8 @@ pub fn example(goal: &Term, facts: &[Thm]) -> Option<String> {
         let mut rows = vec![];
         for th in &these {
             let (a, b) = dest_binary("<=", th.concl())?;
-            let (fa, fb) = (rhs(&lin.norm(&a).ok()?).ok()?, rhs(&lin.norm(&b).ok()?).ok()?);
             let mut row = HashMap::new();
-            let k = lin.read(&fb, 1, &mut row).ok()? + lin.read(&fa, -1, &mut row).ok()?;
+            let k = lin.row(&a, &b, &mut row).ok()?;
             let mut row: Vec<(usize, i128)> = row.into_iter().filter(|p| p.1 != 0).collect();
             row.sort();
             rows.push((row, k));

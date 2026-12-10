@@ -1625,7 +1625,7 @@ fn lowered(face: &[Item], theirs: &[Vec<Item>], items: &[Item], mode: u8, temps:
          frame_regs_def, UPDATE_def, back_diff, WORD_def];"
     ));
     add(format!(
-        "compute {name}_machine = assemble {name}_code [{name}_code_def, Low_def, Lsri_def, Lsli_def, Addw_def, split_word_def];"
+        "compute {name}_machine = assemble {name}_code [{name}_code_def, Low_def, Lsri_def, Lsli_def, Addw_def, Fmd_def, Fmx_def, Fad_def, Fml_def, split_word_def];"
     ));
     add(format!("evaluate {name}_size {name}_sized = size {name}_code [{name}_code_def];"));
     let decode = crate::lower::DECODE;
@@ -1782,7 +1782,7 @@ impl Layout {
         let sz = Layout::size(kid);
         self.defs += &format!(
             "define {label}_c{k} = Cons (Cbz 7 12) (Cons (Subi 7 7 1) (Cons (Branch (4 + ({sz}))) Nil));\n\n\
-             compute {label}_s{k} = assemble {label}_c{k} [{label}_c{k}_def, Low_def, Lsri_def, Lsli_def, Addw_def, {}split_word_def];\n\n\
+             compute {label}_s{k} = assemble {label}_c{k} [{label}_c{k}_def, Low_def, Lsri_def, Lsli_def, Addw_def, Fmd_def, Fmx_def, Fad_def, Fml_def, {}split_word_def];\n\n\
              theorem {label}_s{k}_bytes: blen {label}_s{k} = 12\nproof simp [{label}_s{k}_def] qed\n\n\
              theorem {label}_s{k}_installed: !mem p. aligned p /\\ loaded {label}_s{k} mem p ==> \
              installed {label}_c{k} (fetch mem) p\nproof\n  unfold [{label}_s{k}_def, {label}_c{k}_def{}]\n  \

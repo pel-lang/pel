@@ -1,0 +1,47 @@
+pub fn drive(input: &[u8], ls: &mut [u64], vs: &mut [u64], ms: &mut [u64]) -> (w: u64)
+    requires ls.len() == 1024, ms.len() == 1024, vs.len() >= 3072, vs.len() < 4294967296
+    ensures
+        input.len() == 0 ==> w == 0,
+        input.len() != 0 ==> w == packed(input, upto(input.len(), 200), occ(input, upto(input.len(), 200), input[0]))
+    free ls, vs, ms
+{
+    region(ls);
+    region(vs);
+    map_new(ms);
+    agrees0(ms, input);
+    let mut v = vec_new(vs, 4);
+    assert v != 0;
+    let mut head: u64 = 0;
+    let mut n: u64 = 0;
+    while n < input.len() && n < 200
+        invariant
+            n <= input.len(), n <= 200, heap_ok(ls), heap_ok(vs), mok(ms),
+            wfb(ls, head, n, ls[0]) == 1, lst(ls, head, n) == rof(input, n), ls[0] == 2 * n + 1,
+            vok(vs, v), vs[v + 1] == n, vl(vs, v + 2, n) == rof(input, n),
+            vs[v] <= 2 * n + 4, vs[0] <= 2 * n + 3 * vs[v] + 16,
+            agrees(ms, input, n), ms[0] == 33 + 3 * n
+        decreases input.len() - n
+    {
+        let x = input[n] as u64;
+        head = push_front(ls, head, n, x);
+        assert head != 0;
+        v = vec_add(vs, v, x);
+        assert v != 0;
+        let ok = bump(ms, input, n);
+        assert ok != 0;
+        rof_snoc(input, n);
+        n = n + 1;
+    }
+    if n == 0 {
+        return 0;
+    }
+    let a = vec_first(vs, v);
+    let b = list_head(ls, head, n);
+    head_is(ls, head, n, input);
+    first_is(vs, v + 2, n, input);
+    let k = input[0] as u64;
+    let d = map_get(ms, k);
+    agrees_at(ms, input, n, k);
+    assert n == upto(input.len(), 200);
+    return 4294967296 + a % 256 + 256 * (b % 256) + 65536 * (n % 256) + 16777216 * (d % 256);
+}

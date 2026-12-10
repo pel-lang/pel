@@ -1,0 +1,23 @@
+pub fn map_get(h: &[u64], k: u64) -> (r: u64)
+    requires mok(h)
+    ensures r == mval(h, k)
+{
+    let b = k % 16;
+    bat(h, h[0], b);
+    let mut p = h[1 + b];
+    let mut m = h[17 + b];
+    while m != 0
+        invariant mwf(h, p, m, h[0]) == 1, look(h, p, m, k) == mval(h, k)
+        decreases m
+    {
+        mopen(h, p, m, h[0]);
+        lstep(h, p, m, k);
+        if h[p] == k {
+            return h[p + 1];
+        }
+        p = h[p + 2];
+        m = m - 1;
+    }
+    look0(h, p, k);
+    return 0;
+}
