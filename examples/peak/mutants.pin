@@ -1,0 +1,1 @@
+main `out[0]` is the maximum by the two clauses (an upper bound and a witness), and both variants compute it; the mark is there because exact mode does not derive one value from a bound and a witness.

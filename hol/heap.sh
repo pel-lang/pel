@@ -7,7 +7,8 @@ O=build/projects/heap_list
 rm -rf $O
 mkdir -p $O
 cp examples/heap_list/*.* $O/
-PEL_OLD=0 PEL_SEP_SECS=${PEL_SEP_SECS:-600} python3 -I hol/guard.py ./target/release/pel build $O > $O.out 2>&1 || { cat $O.out; exit 1; }
+python3 -I hol/guard.py ./target/release/pel build $O > $O.out 2>&1 || { cat $O.out; exit 1; }
+python3 -I hol/roundtrip.py --quiet examples/heap_list $O/build
 for f in alloc free push_front length length_rec count reverse free_all build finish drive main; do
   grep -q "  $f: separation logic" $O.out || { echo "heap_list: $f is not proved on the new path"; cat $O.out; exit 1; }
 done

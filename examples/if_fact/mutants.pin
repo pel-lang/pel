@@ -1,0 +1,2 @@
+main is the caller of the example. Its result and output are free: the example is about the proof of two on the driver path.
+two has a free result. Its contract says one thing, the implication that has to cross the join of the if (r >= 100 ==> h[0] < 10).

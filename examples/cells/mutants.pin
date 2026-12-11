@@ -1,0 +1,1 @@
+main the contract allows the answer 0 (no room in the heap) for every input: it does not state that the 64 words it requires are enough. So taking the no-room branch is allowed, and the return inside it is on a path the code never takes.

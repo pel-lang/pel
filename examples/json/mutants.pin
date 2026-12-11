@@ -1,0 +1,4 @@
+chars/R2 0 is the answer "no value": the contract promises a value only when `p != 0` (the heap may be full), so a refusal is always allowed; the result is marked `free p`.
+parse/R2 0 is the answer "no value": the contract promises a value only when `p != 0` (the heap may be full), so a refusal is always allowed; the result is marked `free p`.
+main/R2 0 is the answer "not printed": the contract speaks of the output only when `n != 0`, so a refusal is always allowed; the result is marked `free n`.
+main/B1 the variant refuses an input of exactly 1300 bytes. The contract speaks of the output only when `n != 0` and does not say which inputs are accepted (the heap may be full for a short input too), so a refusal is always allowed; the result is marked `free n`.

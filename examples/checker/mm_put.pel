@@ -1,11 +1,12 @@
 pub fn mm_put(h: &mut [u64], t: u32, d: u32, v: u32) -> (r: u32)
+    ensures
+        h.len() == old(h).len(),
+        hp(old(h)) ==> hp(h) && hp_le(old(h), h) && h[0] == old(h)[0] && h[1] == old(h)[1]
     free r, h
 {
     let s = mm_slot(t, d);
     let cur = get(h, 2);
-    put(h, s, cur);
-    put(h, s + 1, t);
-    put(h, s + 2, d);
-    put(h, s + 3, v);
+    hrow4(h, s, cur, t, d, v);
+    side_hp(old(h), h);
     return 0;
 }

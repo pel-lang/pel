@@ -3,8 +3,9 @@ pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
     ensures
         r <= input.len(),
         forall j in 0..r: out[j] == input[j],
-        r == input.len() ==> forall j in 0..r: input[j] != 10
-    free r, out
+        forall j in 0..r: input[j] != 10,
+        r < input.len() ==> input[r] == 10
+    free out
 {
     let k = find(input, 10);
     let mut j: usize = 0;

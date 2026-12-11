@@ -1,1 +1,3 @@
 heap_words = 589824
+path = "new"
+body_seconds = 900

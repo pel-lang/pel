@@ -1652,40 +1652,55 @@ fn instance(d: &FnDef, args: &[Expr], line: u32) -> Res<Expr> {
             return no(line, "a slice argument that is not a name");
         }
     }
-    let clash = std::cell::Cell::new(false);
+    let names = std::cell::RefCell::new(d.params.iter().map(|(p, _)| p.clone()).collect::<Vec<String>>());
+    let note = |e: &Expr| -> Option<Expr> {
+        if let ExprKind::Var(y) = &e.kind {
+            names.borrow_mut().push(y.clone());
+        }
+        None
+    };
+    for a in args {
+        rebuild(a, &note);
+    }
+    let held = names.borrow().len();
+    for a in d.requires.iter().chain(&d.ensures) {
+        rebuild(a, &note);
+    }
     let put = |e: &Expr| -> Option<Expr> {
         match &e.kind {
             ExprKind::Var(x) => d.params.iter().position(|(p, _)| p == x).map(|i| args[i].clone()),
-            ExprKind::Quant(_, x, ..) => {
-                let hit = std::cell::Cell::new(d.params.iter().any(|(p, _)| p == x));
-                for a in args {
-                    rebuild(a, &|e: &Expr| {
-                        if matches!(&e.kind, ExprKind::Var(y) if y == x) {
-                            hit.set(true);
-                        }
-                        None
-                    });
-                }
-                if hit.get() {
-                    clash.set(true);
-                }
-                None
-            }
             _ => None,
         }
     };
     let all = |list: &[Expr]| -> Option<Expr> {
-        list.iter().map(|e| rebuild(e, &put)).rev().reduce(|b, a| Expr { line, kind: ExprKind::Bin("&&", Box::new(a), Box::new(b)) })
+        list.iter().map(|e| rebuild(&apart(e, &names, held), &put)).rev().reduce(|b, a| Expr { line, kind: ExprKind::Bin("&&", Box::new(a), Box::new(b)) })
     };
     let Some(then) = all(&d.ensures) else { return no(line, "a proof fn without ensures") };
-    let out = match all(&d.requires) {
+    Ok(match all(&d.requires) {
         Some(when) => Expr { line, kind: ExprKind::Bin("==>", Box::new(when), Box::new(then)) },
         None => then,
-    };
-    match clash.get() {
-        true => no(line, "a call to a proof fn with forall or exists in its contract"),
-        false => Ok(out),
-    }
+    })
+}
+
+fn apart(e: &Expr, names: &std::cell::RefCell<Vec<String>>, held: usize) -> Expr {
+    rebuild(e, &|e: &Expr| {
+        let ExprKind::Quant(all, x, lo, hi, body) = &e.kind else { return None };
+        if !names.borrow()[..held].contains(x) {
+            return None;
+        }
+        let (lo, hi, body) = (apart(lo, names, held), apart(hi, names, held), apart(body, names, held));
+        let mut k = 1;
+        while names.borrow().contains(&format!("{x}_{k}")) {
+            k += 1;
+        }
+        let y = format!("{x}_{k}");
+        names.borrow_mut().push(y.clone());
+        let body = rebuild(&body, &|e: &Expr| match &e.kind {
+            ExprKind::Var(v) if v == x => Some(Expr { line: e.line, kind: ExprKind::Var(y.clone()) }),
+            _ => None,
+        });
+        Some(Expr { line: e.line, kind: ExprKind::Quant(*all, y, Box::new(lo), Box::new(hi), Box::new(body)) })
+    })
 }
 
 type Shape = Vec<Option<String>>;

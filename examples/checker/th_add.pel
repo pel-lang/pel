@@ -1,6 +1,12 @@
 pub fn th_add(o: &mut [u64], hy: u32, c: u32) -> (r: u32)
+    ensures
+        o.len() == old(o).len(),
+        r <= 1,
+        r == 0 ==> o == old(o),
+        ob(old(o)) ==> (r == 1 ==> hy != NONE && c != NONE && th_put(old(o), o, hy, c))
     free r, o
 {
+    ob(o);
     if hy == NONE {
         return 0;
     }
@@ -8,11 +14,9 @@ pub fn th_add(o: &mut [u64], hy: u32, c: u32) -> (r: u32)
         return 0;
     }
     let n = get(o, 4);
+    assert n == o[4];
     if n >= MAXTH {
         return 0;
     }
-    put(o, THB + 2 * (n as usize), hy);
-    put(o, THB + 2 * (n as usize) + 1, c);
-    put(o, 4, n + 1);
-    return 1;
+    return th_set(o, n, hy, c);
 }

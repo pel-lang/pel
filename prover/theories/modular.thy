@@ -234,6 +234,8 @@ proof
     { intro; cases "i < 8" { simp; unfold [lanes_def, slice_def]; apply b } { simp; arith [WORD_def] } } }
   { intro; unfold [vgo_def, fines_def]; apply fine_update { assumption }
     { apply hget_small } }
+  { intro; unfold [vgo_def, fines_def]; apply fine_setv { assumption }
+    { intro; note t vb4_small "BAND (vw4 (lanes r x1) (DIV i 4)) (vw4 (lanes r x2) (DIV i 4))" "i"; arith [WORD_def] } }
 qed
 
 theorem alim_mod: !v sf. MOD v (alim sf) < WORD

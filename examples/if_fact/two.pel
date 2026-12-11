@@ -1,0 +1,16 @@
+pub fn two(h: &[u64]) -> (r: u64)
+    requires h.len() >= 2
+    ensures r >= 100 ==> h[0] < 10
+    free r
+{
+    let v = rd(h, 0);
+    let mut ok: u64 = 0;
+    if v < 10 {
+        ok = 1;
+    }
+    let w = rd(h, 1);
+    if ok == 1 {
+        return 100 + w % 8;
+    }
+    return w % 8;
+}

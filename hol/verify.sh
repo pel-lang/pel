@@ -16,5 +16,7 @@ for name in one two; do
 done
 ./target/release/pel-cpu sample 20 build/cpu.thy
 mlib="--use build/modules/base.lib --use build/modules/arm.lib --use build/modules/machine.lib --use build/modules/decoding.lib"
-$guard ./target/release/pel-prover $mlib build/cpu.thy --export build/cpu.holproof
+for piece in $(python3 -I hol/pieces.py build/cpu.thy 40); do
+  $guard ./target/release/pel-prover $mlib $piece --export ${piece%.thy}.holproof
+done
 PEL_MODEL="$(pwd)/build/modules" sh hol/projects.sh

@@ -1,0 +1,19 @@
+pub fn hy_set1(o: &mut [u64], p: u32, t: u32) -> (r: u32)
+    requires 111232 < p, p + 2 <= 286720
+    ensures
+        o.len() == old(o).len(),
+        r == NONE ==> o == old(o),
+        r != NONE ==> r == p,
+        r != NONE && p == old(o)[5] ==> hy_ext(old(o), o) && one_at(o, p, t)
+    free r, o
+{
+    let i = p as usize;
+    if i + 1 < o.len() {
+        o[i] = 1;
+        o[i + 1] = t as u64;
+        o[5] = (p + 2) as u64;
+        one_w(old(o), o, p, t);
+        return p;
+    }
+    return NONE;
+}

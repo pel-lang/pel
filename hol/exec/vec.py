@@ -269,6 +269,11 @@ proof
   unfold [qvmovh_def]
   apply qfin_ok { assumption } { intro; simp [%s, qwr_def, a] }
 qed''' % (B, S, V('n'), S, ln('n'), V('n'), '; '.join('have bn%d "lanes r n %d = vbyte %s %d" { apply ln; arith }' % (i, i, V('n'), i) for i in range(8, 16)), ', '.join('bn%d' % i for i in range(8, 16)), SM))
+    L.append('define qandl a b i = vb4 (BAND (vw4 (vbyte a) (DIV i 4)) (vw4 (vbyte b) (DIV i 4))) i;')
+    L.append('define qvand (d:num) (n:num) (m:num) vn vm z c p nf vf %s = %s;' % (S, FIN % ('qandl vn vm', S)))
+    L.append(thm('qvand', 'Vand d n m', 'd n m', ['n < 32', 'm < 32'], 'd n m %s %s' % (V('n'), V('m')),
+                 'vb4 (BAND (vw4 (lanes r n) (DIV i 4)) (vw4 (lanes r m) (DIV i 4))) i', 'qandl %s %s' % (V('n'), V('m')), 'apply vb4_small',
+                 'have dl "DIV i 4 < 4" { apply div4_lt; assumption }\n    %s\n    %s' % (W4EQ('a1', 'n'), W4EQ('a2', 'm')), 'a1, a2', ln('n') + '; ' + ln('m')))
     return L
 
 

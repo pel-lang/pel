@@ -1,12 +1,18 @@
 pub fn env_add(h: &mut [u64], key: u32, val: u32) -> (r: u32)
+    ensures
+        h.len() == old(h).len(),
+        hp(old(h)) ==> hp(h) && hp_le(old(h), h) && h[0] == old(h)[0] && h[1] == old(h)[1]
     free r, h
 {
+    hp_refl(h);
     let n = get(h, 3);
     if n >= MAXEN {
         return 0;
     }
-    put(h, ENB + 2 * (n as usize), key);
-    put(h, ENB + 2 * (n as usize) + 1, val);
-    put(h, 3, n + 1);
+    hrow2(h, ENB + 2 * (n as usize), key, val);
+    side_hp(old(h), h);
+    hset(h, 3, n + 1);
+    side_chain(old(h), h);
+    assert hp(h) && hp_le(old(h), h);
     return 1;
 }

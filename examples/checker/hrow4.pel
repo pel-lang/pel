@@ -1,0 +1,16 @@
+pub fn hrow4(h: &mut [u64], i: usize, a: u32, b: u32, c: u32, d: u32)
+    requires i < 4294967296
+    ensures
+        h.len() == old(h).len(),
+        i + 3 < h.len() ==> h == old(h).put(i, a).put(i + 1, b).put(i + 2, c).put(i + 3, d),
+        i + 3 >= h.len() ==> h == old(h),
+        233728 <= i ==> hp_side(old(h), h)
+{
+    if i + 3 < h.len() {
+        h[i] = a as u64;
+        h[i + 1] = b as u64;
+        h[i + 2] = c as u64;
+        h[i + 3] = d as u64;
+    }
+    side_w4(old(h), h, i, a, b, c, d);
+}

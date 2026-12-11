@@ -1,0 +1,217 @@
+spec type Tm { Bad, Var(nat, Ty), Con(nat, Ty), Bnd(nat, Ty), App(Tm, Tm), Lam(Ty, Tm) }
+
+spec fn tm_ok(h: &[u64], t: nat) -> bool {
+    1 <= h[8192 + 4 * t] % 8 && h[8192 + 4 * t] % 8 <= 5 && h[8195 + 4 * t] < h[1] &&
+    (h[8192 + 4 * t] % 8 == 4 ==> h[8193 + 4 * t] < t) && (h[8192 + 4 * t] % 8 >= 4 ==> h[8194 + 4 * t] < t)
+}
+
+spec fn tm_wf(h: &[u64]) -> bool { forall t in 0..h[0]: tm_ok(h, t) }
+
+spec fn tm_of(h: &[u64], t: nat, f: nat) -> Tm decreases f {
+    if f == 0 { Tm::Bad } else {
+        if h[8192 + 4 * t] % 8 == 1 { Tm::Var(h[8193 + 4 * t], tyv(h, h[8195 + 4 * t])) } else {
+            if h[8192 + 4 * t] % 8 == 2 { Tm::Con(h[8193 + 4 * t], tyv(h, h[8195 + 4 * t])) } else {
+                if h[8192 + 4 * t] % 8 == 3 { Tm::Bnd(h[8193 + 4 * t], tyv(h, h[8195 + 4 * t])) } else {
+                    if h[8192 + 4 * t] % 8 == 4 { Tm::App(tm_of(h, h[8193 + 4 * t], f - 1), tm_of(h, h[8194 + 4 * t], f - 1)) } else {
+                        Tm::Lam(tyv(h, h[8195 + 4 * t]), tm_of(h, h[8194 + 4 * t], f - 1))
+                    }
+                }
+            }
+        }
+    }
+}
+
+spec fn tmv(h: &[u64], t: nat) -> Tm { tm_of(h, t, t + 1) }
+
+proof fn tm_at(h: &[u64], t: nat)
+    requires tm_wf(h), t < h[0]
+    ensures tm_ok(h, t)
+{
+    tm_wf(h);
+}
+
+proof fn tm_fuel(h: &[u64], t: nat, f1: nat, f2: nat)
+    requires tm_wf(h), t < h[0], t < f1, t < f2
+    ensures tm_of(h, t, f1) == tm_of(h, t, f2)
+    decreases f1
+{
+    if f1 == 0 {
+    } else {
+        if f2 == 0 {
+        } else {
+            tm_at(h, t);
+            tm_ok(h, t);
+            if h[8192 + 4 * t] % 8 == 1 {
+            } else { if h[8192 + 4 * t] % 8 == 2 {
+            } else { if h[8192 + 4 * t] % 8 == 3 {
+            } else {
+            if h[8192 + 4 * t] % 8 == 4 {
+                tm_fuel(h, h[8193 + 4 * t], f1 - 1, f2 - 1);
+                tm_fuel(h, h[8194 + 4 * t], f1 - 1, f2 - 1);
+                assert tm_of(h, h[8193 + 4 * t], f1 - 1) == tm_of(h, h[8193 + 4 * t], f2 - 1);
+                assert tm_of(h, h[8194 + 4 * t], f1 - 1) == tm_of(h, h[8194 + 4 * t], f2 - 1);
+            } else {
+                if h[8192 + 4 * t] % 8 == 5 {
+                    tm_fuel(h, h[8194 + 4 * t], f1 - 1, f2 - 1);
+                    assert tm_of(h, h[8194 + 4 * t], f1 - 1) == tm_of(h, h[8194 + 4 * t], f2 - 1);
+                } else {
+                }
+            }
+            } } }
+        }
+    }
+}
+
+proof fn tm_up(h: &[u64], a: nat, f: nat)
+    requires tm_wf(h), a < h[0], a < f
+    ensures tm_of(h, a, f) == tmv(h, a)
+{
+    tmv(h, a);
+    tm_fuel(h, a, f, a + 1);
+}
+
+spec fn ty_keeps(h: &[u64], g: &[u64]) -> bool { h[1] <= g[1] && forall x in 0..h[1]: tyv(g, x) == tyv(h, x) }
+
+proof fn ty_kept_at(h: &[u64], g: &[u64], x: nat)
+    requires ty_keeps(h, g), x < h[1]
+    ensures tyv(g, x) == tyv(h, x)
+{
+    ty_keeps(h, g);
+}
+
+proof fn tm_keep(h: &[u64], g: &[u64], t: nat, f: nat)
+    requires tm_wf(h), t < h[0], tm_kept(h, g), ty_keeps(h, g)
+    ensures tm_of(g, t, f) == tm_of(h, t, f)
+    decreases f
+{
+    if f == 0 {
+    } else {
+        tm_at(h, t);
+        tm_ok(h, t);
+        tm_kept(h, g);
+        assert g[8192 + 4 * t] == h[8192 + 4 * t];
+        assert g[8193 + 4 * t] == h[8193 + 4 * t];
+        assert g[8194 + 4 * t] == h[8194 + 4 * t];
+        assert g[8195 + 4 * t] == h[8195 + 4 * t];
+        ty_kept_at(h, g, h[8195 + 4 * t]);
+        assert tyv(g, h[8195 + 4 * t]) == tyv(h, h[8195 + 4 * t]);
+        assert tyv(g, g[8195 + 4 * t]) == tyv(h, h[8195 + 4 * t]);
+        if h[8192 + 4 * t] % 8 == 1 {
+            assert tm_of(h, t, f) == Tm::Var(h[8193 + 4 * t], tyv(h, h[8195 + 4 * t]));
+            assert tm_of(g, t, f) == Tm::Var(g[8193 + 4 * t], tyv(g, g[8195 + 4 * t]));
+        } else { if h[8192 + 4 * t] % 8 == 2 {
+            assert tm_of(h, t, f) == Tm::Con(h[8193 + 4 * t], tyv(h, h[8195 + 4 * t]));
+            assert tm_of(g, t, f) == Tm::Con(g[8193 + 4 * t], tyv(g, g[8195 + 4 * t]));
+        } else { if h[8192 + 4 * t] % 8 == 3 {
+            assert tm_of(h, t, f) == Tm::Bnd(h[8193 + 4 * t], tyv(h, h[8195 + 4 * t]));
+            assert tm_of(g, t, f) == Tm::Bnd(g[8193 + 4 * t], tyv(g, g[8195 + 4 * t]));
+        } else { if h[8192 + 4 * t] % 8 == 4 {
+            assert h[8193 + 4 * t] < h[0];
+            assert h[8194 + 4 * t] < h[0];
+            tm_keep(h, g, h[8193 + 4 * t], f - 1);
+            tm_keep(h, g, h[8194 + 4 * t], f - 1);
+            assert tm_of(g, h[8193 + 4 * t], f - 1) == tm_of(h, h[8193 + 4 * t], f - 1);
+            assert tm_of(g, h[8194 + 4 * t], f - 1) == tm_of(h, h[8194 + 4 * t], f - 1);
+            assert tm_of(g, g[8193 + 4 * t], f - 1) == tm_of(h, h[8193 + 4 * t], f - 1);
+            assert tm_of(g, g[8194 + 4 * t], f - 1) == tm_of(h, h[8194 + 4 * t], f - 1);
+            assert tm_of(h, t, f) == Tm::App(tm_of(h, h[8193 + 4 * t], f - 1), tm_of(h, h[8194 + 4 * t], f - 1));
+            assert tm_of(g, t, f) == Tm::App(tm_of(g, g[8193 + 4 * t], f - 1), tm_of(g, g[8194 + 4 * t], f - 1));
+        } else {
+            assert h[8192 + 4 * t] % 8 == 5;
+            assert h[8194 + 4 * t] < h[0];
+            tm_keep(h, g, h[8194 + 4 * t], f - 1);
+            assert tm_of(g, h[8194 + 4 * t], f - 1) == tm_of(h, h[8194 + 4 * t], f - 1);
+            assert tm_of(g, g[8194 + 4 * t], f - 1) == tm_of(h, h[8194 + 4 * t], f - 1);
+            assert tm_of(h, t, f) == Tm::Lam(tyv(h, h[8195 + 4 * t]), tm_of(h, h[8194 + 4 * t], f - 1));
+            assert tm_of(g, t, f) == Tm::Lam(tyv(g, g[8195 + 4 * t]), tm_of(g, g[8194 + 4 * t], f - 1));
+        } } } }
+    }
+}
+
+proof fn tm_frame(h: &[u64], g: &[u64], t: nat)
+    requires tm_wf(h), t < h[0], tm_kept(h, g), ty_keeps(h, g)
+    ensures tmv(g, t) == tmv(h, t)
+{
+    tmv(g, t);
+    tmv(h, t);
+    tm_keep(h, g, t, t + 1);
+}
+
+proof fn tm_c1(h: &[u64], t: nat)
+    requires h[8192 + 4 * t] % 8 == 1
+    ensures tmv(h, t) == Tm::Var(h[8193 + 4 * t], tyv(h, h[8195 + 4 * t]))
+{
+    tmv(h, t);
+}
+
+proof fn tm_c2(h: &[u64], t: nat)
+    requires h[8192 + 4 * t] % 8 == 2
+    ensures tmv(h, t) == Tm::Con(h[8193 + 4 * t], tyv(h, h[8195 + 4 * t]))
+{
+    tmv(h, t);
+}
+
+proof fn tm_c3(h: &[u64], t: nat)
+    requires h[8192 + 4 * t] % 8 == 3
+    ensures tmv(h, t) == Tm::Bnd(h[8193 + 4 * t], tyv(h, h[8195 + 4 * t]))
+{
+    tmv(h, t);
+}
+
+proof fn tm_c4(h: &[u64], t: nat)
+    requires tm_wf(h), t < h[0], h[8192 + 4 * t] % 8 == 4
+    ensures
+        h[8193 + 4 * t] < t, h[8194 + 4 * t] < t,
+        tmv(h, t) == Tm::App(tmv(h, h[8193 + 4 * t]), tmv(h, h[8194 + 4 * t]))
+{
+    tmv(h, t);
+    tm_at(h, t);
+    tm_ok(h, t);
+    assert tm_of(h, t, t + 1) == Tm::App(tm_of(h, h[8193 + 4 * t], t), tm_of(h, h[8194 + 4 * t], t));
+    tm_up(h, h[8193 + 4 * t], t);
+    tm_up(h, h[8194 + 4 * t], t);
+}
+
+proof fn tm_c5(h: &[u64], t: nat)
+    requires tm_wf(h), t < h[0], h[8192 + 4 * t] % 8 == 5
+    ensures h[8194 + 4 * t] < t, tmv(h, t) == Tm::Lam(tyv(h, h[8195 + 4 * t]), tmv(h, h[8194 + 4 * t]))
+{
+    tmv(h, t);
+    tm_at(h, t);
+    tm_ok(h, t);
+    assert tm_of(h, t, t + 1) == Tm::Lam(tyv(h, h[8195 + 4 * t]), tm_of(h, h[8194 + 4 * t], t));
+    tm_up(h, h[8194 + 4 * t], t);
+}
+
+spec fn row_fits(h: &[u64], c0: nat, a: nat, b: nat, ty: nat) -> bool {
+    1 <= c0 % 8 && c0 % 8 <= 5 && ty < h[1] && (c0 % 8 == 4 ==> a < h[0]) && (c0 % 8 >= 4 ==> b < h[0])
+}
+
+proof fn wf_grow1(h: &[u64], g: &[u64], c0: nat, a: nat, b: nat, ty: nat, t: nat)
+    requires tm_wf(h), tm_kept(h, g), tm_added(h, g, c0, a, b, ty), g[1] == h[1], row_fits(h, c0, a, b, ty), t < g[0]
+    ensures tm_ok(g, t)
+{
+    tm_kept(h, g);
+    tm_added(h, g, c0, a, b, ty);
+    row_fits(h, c0, a, b, ty);
+    tm_ok(g, t);
+    if t < h[0] {
+        tm_at(h, t);
+        tm_ok(h, t);
+        assert g[8192 + 4 * t] == h[8192 + 4 * t];
+        assert g[8193 + 4 * t] == h[8193 + 4 * t];
+        assert g[8194 + 4 * t] == h[8194 + 4 * t];
+        assert g[8195 + 4 * t] == h[8195 + 4 * t];
+    } else {
+        assert is_row(g, t, c0, a, b, ty);
+        is_row(g, t, c0, a, b, ty);
+    }
+}
+
+proof fn wf_grow(h: &[u64], g: &[u64], c0: nat, a: nat, b: nat, ty: nat)
+    requires tm_wf(h), tm_kept(h, g), tm_added(h, g, c0, a, b, ty), g[1] == h[1], row_fits(h, c0, a, b, ty)
+    ensures tm_wf(g)
+{
+    wf_grow1(h, g, c0, a, b, ty);
+    tm_wf(g);
+}

@@ -130,20 +130,26 @@ impl Prover {
     fn run_limited(&self, name: &str, uses: &[PathBuf], thy: &Path, extra: &[String], what: &str, limit: Option<u64>) -> Res<PathBuf> {
         let begun = std::time::Instant::now();
         let lib = self.out.join(format!("{name}.lib"));
+        let _ = std::fs::remove_file(self.out.join(format!("{name}.stale")));
         let text = std::fs::read_to_string(thy).map_err(|e| format!("{}: {e}", thy.display()))?;
         let uses = &crate::trimuse::trim(uses, &text);
         let mut seed = match std::env::var("PEL_KEY_PROOFS").is_ok() {
             true => text.into_bytes(),
             false => statements(&text).into_bytes(),
         };
+        let mut alone = seed.clone();
         for u in uses {
             seed.extend(crate::pool::digest(u).map_err(|e| format!("{}: {e}", u.display()))?);
         }
-        seed.extend(extra.join(" ").as_bytes());
         let given = self.out.join(format!("{name}.given"));
-        seed.extend(std::fs::read(&given).unwrap_or_default());
-        seed.extend(b"pel-proof-3");
+        for part in [&mut seed, &mut alone] {
+            part.extend(extra.join(" ").as_bytes());
+            part.extend(std::fs::read(&given).unwrap_or_default());
+            part.extend(b"pel-proof-3");
+        }
         let key = hex(&crate::exe::sha256(&seed));
+        let own = hex(&crate::exe::sha256(&alone));
+        let own_stamp = self.out.join(format!("{name}.own"));
         let stamp = self.out.join(format!("{name}.key"));
         let outputs_exist = extra.windows(3).all(|w| w[0] != "--bytes" || Path::new(&w[2]).exists());
         if outputs_exist && lib.exists() && crate::pool::made(&lib, &key) {
@@ -157,6 +163,24 @@ impl Prover {
             crate::profile::run(name, begun, "unchanged");
             crate::pool::make(&lib, &key);
             return Ok(lib);
+        }
+        if still() && !fresh && lib.exists() && outputs_exist && std::fs::read_to_string(&own_stamp).is_ok_and(|k| k == own) {
+            let mut cmd = Command::new(&self.exe);
+            for u in uses {
+                cmd.arg("--use").arg(u);
+            }
+            cmd.arg("--still").arg(&lib);
+            if cmd.output().is_ok_and(|o| o.status.success()) {
+                if !self.quiet {
+                    println!("  {what} (kept: what it reads is unchanged)");
+                }
+                crate::profile::run(name, begun, "kept");
+                let full: Vec<String> = uses.iter().map(|u| std::fs::canonicalize(u).unwrap_or(u.clone()).display().to_string()).collect();
+                let _ = std::fs::write(self.out.join(format!("{name}.uses")), full.join("\n") + "\n");
+                crate::pool::make(&lib, &key);
+                std::fs::write(&stamp, &key).map_err(|e| e.to_string())?;
+                return Ok(lib);
+            }
         }
         if std::env::var("PEL_NO_SEARCH").is_ok() {
             return Err(format!("{what}: there is no kept proof of these statements, and PEL_NO_SEARCH is set"));
@@ -241,10 +265,34 @@ impl Prover {
         }
         crate::pool::make(&lib, &key);
         std::fs::write(&stamp, key).map_err(|e| e.to_string())?;
+        std::fs::write(&own_stamp, own).map_err(|e| e.to_string())?;
         if let (false, Some(s)) = (self.quiet, crate::label::summary(&self.out, name)) {
             println!("  {what}: {s} ({:.0} s)", start.elapsed().as_secs_f64());
         }
         Ok(lib)
+    }
+}
+
+fn still() -> bool {
+    !std::env::var("PEL_STILL").is_ok_and(|v| v == "0")
+}
+
+fn forget(dir: &Path, user: &str) {
+    for ext in ["holproof", "key", "lib", "uses", "labels.tsv", "own", "stale"] {
+        let _ = std::fs::remove_file(dir.join(format!("{user}.{ext}")));
+    }
+    let _ = std::fs::remove_dir_all(dir.join(format!("{user}.goals")));
+}
+
+fn sweep(out: &Path) {
+    let Ok(entries) = std::fs::read_dir(out) else { return };
+    for e in entries.flatten() {
+        let path = e.path();
+        if path.extension().is_some_and(|x| x == "stale") {
+            if let Some(user) = path.file_stem().map(|s| s.to_string_lossy().to_string()) {
+                forget(out, &user);
+            }
+        }
     }
 }
 
@@ -259,11 +307,17 @@ fn forget_users(out: &Path, name: &str) {
                 continue;
             }
             let Some(user) = path.file_stem().map(|s| s.to_string_lossy().to_string()) else { continue };
-            for ext in ["holproof", "key", "lib", "uses", "labels.tsv"] {
-                let _ = std::fs::remove_file(dir.join(format!("{user}.{ext}")));
+            let next = dir.join(format!("{user}.lib"));
+            if dir.join(format!("{user}.stale")).exists() {
+                continue;
             }
-            let _ = std::fs::remove_dir_all(dir.join(format!("{user}.goals")));
-            todo.push(dir.join(format!("{user}.lib")).display().to_string());
+            if still() && std::fs::read_to_string(&next).is_ok_and(|t| t.lines().any(|l| l.starts_with("reads "))) {
+                let _ = std::fs::remove_file(dir.join(format!("{user}.key")));
+                let _ = std::fs::write(dir.join(format!("{user}.stale")), "");
+            } else {
+                forget(&dir, &user);
+            }
+            todo.push(next.display().to_string());
         }
     }
 }
@@ -490,6 +544,7 @@ fn model(prover: &Prover) -> Res<Model> {
     for (_, text) in MODEL {
         all += text;
     }
+    all += "library format 2";
     let dir = cache_root().join(format!("model-{}", &hex(&crate::exe::sha256(all.as_bytes()))[..16]));
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     if names.iter().all(|n| dir.join(format!("{n}.lib")).exists()) {
@@ -500,15 +555,44 @@ fn model(prover: &Prover) -> Res<Model> {
         std::fs::write(dir.join(format!("{name}.thy")), text).map_err(|e| e.to_string())?;
     }
     let p = Prover { exe: prover.exe.clone(), out: dir.clone(), quiet: false };
-    let base: Vec<String> = ["bool", "num", "tree", "arith", "pel", "borrow", "seq", "specs"].iter().map(|n| format!("{n}.thy")).collect();
-    let mut cmd = Command::new(&p.exe);
-    cmd.current_dir(&dir).arg("--save").arg("base.lib").args(&base).arg("--export").arg("base.holproof");
-    println!("  proving the base logic");
-    let got = cmd.output().map_err(|e| e.to_string())?;
-    if !got.status.success() {
-        return Err(String::from_utf8_lossy(&got.stderr).to_string());
+    let first = ["bool", "num", "tree", "arith", "pel", "borrow", "seq", "specs"];
+    let base: Vec<String> = first.iter().map(|n| format!("{n}.thy")).collect();
+    let mut older: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(cache_root())
+        .map(|d| d.flatten().map(|e| e.path()).collect::<Vec<_>>())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|d| *d != dir && d.file_name().is_some_and(|n| n.to_string_lossy().starts_with("model-")))
+        .filter_map(|d| std::fs::metadata(d.join("base.lib")).and_then(|m| m.modified()).ok().map(|t| (t, d)))
+        .collect();
+    older.sort();
+    older.reverse();
+    if !still() {
+        older.clear();
+    }
+    let same = |d: &Path, n: &str| std::fs::read(d.join(format!("{n}.thy"))).ok() == std::fs::read(dir.join(format!("{n}.thy"))).ok();
+    match older.iter().find(|(_, d)| first.iter().all(|n| same(d, n))) {
+        Some((_, d)) => {
+            for f in ["base.lib", "base.holproof"] {
+                std::fs::copy(d.join(f), dir.join(f)).map_err(|e| format!("{}: {e}", d.join(f).display()))?;
+            }
+            println!("  the base logic (kept: its theories are unchanged)");
+        }
+        None => {
+            let mut cmd = Command::new(&p.exe);
+            cmd.current_dir(&dir).arg("--save").arg("base.lib").args(&base).arg("--export").arg("base.holproof");
+            println!("  proving the base logic");
+            let got = cmd.output().map_err(|e| e.to_string())?;
+            if !got.status.success() {
+                return Err(String::from_utf8_lossy(&got.stderr).to_string());
+            }
+        }
     }
     for name in &names[1..] {
+        if let Some((_, d)) = older.iter().find(|(_, d)| same(d, name) && d.join(format!("{name}.own")).exists() && d.join(format!("{name}.lib")).exists()) {
+            for ext in ["lib", "holproof", "own"] {
+                let _ = std::fs::copy(d.join(format!("{name}.{ext}")), dir.join(format!("{name}.{ext}")));
+            }
+        }
         let before: Vec<PathBuf> = needs(name).iter().map(|n| dir.join(format!("{n}.lib"))).collect();
         p.run(name, &before, &dir.join(format!("{name}.thy")), &[], &format!("the {name} theory"))?;
     }
@@ -961,6 +1045,7 @@ pub fn build(dir: &str) -> Res<()> {
     crate::profile::mark("start");
     let made = make(dir);
     crate::profile::mark("end");
+    sweep(&Path::new(dir).join("build"));
     made?;
     if let Some(line) = SIGNED.lock().map_err(|e| e.to_string())?.take() {
         println!("{line}");

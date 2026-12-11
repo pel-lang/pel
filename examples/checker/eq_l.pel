@@ -1,16 +1,23 @@
 pub fn eq_l(h: &[u64], t: u32) -> (r: u32)
+    ensures hp(h) && t < h[0] ==> (r != NONE ==> eqn_row(h, t) && r == h[8194 + 4 * h[8193 + 4 * t]])
     free r
 {
+    hp_parts(h);
+    eqn_row(h, t);
     let k = tm_kind(h, t);
     if k != 4 {
         return NONE;
     }
+    tm_c4(h, t);
     let f = tm_a(h, t);
+    assert f < h[0];
     let kf = tm_kind(h, f);
     if kf != 4 {
         return NONE;
     }
+    tm_c4(h, f);
     let hd = tm_a(h, f);
+    assert hd < h[0];
     let kh = tm_kind(h, hd);
     if kh != 2 {
         return NONE;

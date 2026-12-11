@@ -1,4 +1,5 @@
 pub fn hy_len(o: &[u64], p: u32) -> (r: u32)
+    ensures p < o.len() ==> r == o[p] % 4294967296
     free r
 {
     return get(o, p as usize);

@@ -1,0 +1,4 @@
+main a fixture for early returns, `break` and `continue`: the contract is `r == 3` and the frame; the three digits shown are not stated.
+nest the contract is the bound `s <= 15` only (nested loops with a break); the sum is not stated.
+seek the contract is the bound `r <= s.len()` only (a return inside a loop); which index is returned is open.
+skips the contract is the bound `k < 25` only (a loop with `continue`); the count is not stated.

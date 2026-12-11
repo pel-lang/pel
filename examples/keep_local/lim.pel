@@ -1,0 +1,6 @@
+pub fn lim(h: &[u64]) -> (r: u32)
+    free r
+{
+    let x = rd(h, 1);
+    return (x % 100) as u32;
+}

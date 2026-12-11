@@ -8,7 +8,7 @@ pub fn c_chk(o: &[u64], h: &mut [u64], name: u32, ty: u32) -> (r: u32)
     if g == 0 {
         return NONE;
     }
-    put(h, 3, 0);
+    hset(h, 3, 0);
     let m = ty_match(h, g - 1, ty, FUEL);
     if m == 0 {
         return NONE;

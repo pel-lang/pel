@@ -7,7 +7,8 @@ O=build/projects/regions
 python3 -I -c "import shutil,sys; shutil.rmtree(sys.argv[1], ignore_errors=True)" $O
 mkdir -p $O
 cp examples/regions/*.pel examples/regions/*.peli examples/regions/pel.toml $O/
-PEL_OLD=0 PEL_LEAF=drive PEL_SEP_SECS=${PEL_SEP_SECS:-600} python3 -I hol/guard.py ${PEL:-./target/release/pel} build $O > $O.out 2>&1 || { cat $O.out; exit 1; }
+python3 -I hol/guard.py ${PEL:-./target/release/pel} build $O > $O.out 2>&1 || { cat $O.out; exit 1; }
+python3 -I hol/roundtrip.py --quiet examples/regions $O/build
 if grep -q "old script" $O.out; then echo "regions: a function fell back to the old script"; cat $O.out; exit 1; fi
 if grep -l -E "frame_out|clear|vl_frame|same_out" examples/regions/*.pel examples/regions/*.peli; then echo "regions: a cross-structure fact is back"; exit 1; fi
 [ "$(printf 'hello' | $O/build/regions | od -An -tx1 | tr -d ' \n')" = "686f0501" ] || { echo "regions: wrong output for hello"; exit 1; }

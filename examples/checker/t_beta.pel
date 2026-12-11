@@ -19,7 +19,7 @@ pub fn t_beta(h: &mut [u64], t: u32) -> (r: u32)
         return NONE;
     }
     let x = tm_b(h, t);
-    put(h, 8, x);
+    hset(h, 8, x);
     let body = tm_b(h, f);
     return rb_beta(h, body, 0, FUEL);
 }

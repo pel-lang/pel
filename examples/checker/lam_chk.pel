@@ -15,7 +15,7 @@ pub fn lam_chk(h: &mut [u64], ty: u32, body: u32) -> (r: u32)
         return NONE;
     }
     let a = ty_a(h, ty);
-    put(h, 8, a);
+    hset(h, 8, a);
     let ok = chk_bound(h, body, 0, FUEL);
     if ok == 0 {
         return NONE;

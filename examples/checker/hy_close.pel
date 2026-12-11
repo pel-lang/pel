@@ -1,4 +1,8 @@
 pub fn hy_close(o: &mut [u64], top: u32, k: u32) -> (r: u32)
+    ensures
+        o.len() == old(o).len(),
+        r == NONE ==> o == old(o),
+        r != NONE ==> r == top && k != NONE && closed(old(o), o, top, k)
     free r, o
 {
     if k >= HPE {
@@ -10,7 +14,15 @@ pub fn hy_close(o: &mut [u64], top: u32, k: u32) -> (r: u32)
     if top + 1 + k >= HPE {
         return NONE;
     }
-    put(o, top as usize, k);
-    put(o, 5, top + 1 + k);
+    if top <= 5 {
+        return NONE;
+    }
+    let i = top as usize;
+    if i >= o.len() {
+        return NONE;
+    }
+    o[i] = k as u64;
+    o[5] = (top + 1 + k) as u64;
+    close_w(old(o), o, top, k);
     return top;
 }

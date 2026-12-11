@@ -1,0 +1,7 @@
+pub fn set(h: &mut [u64], i: usize, x: u64) -> (r: usize)
+    requires 1 + i < h.len()
+    ensures h.len() == old(h).len(), r == i, h[1 + i] == x, forall j in 0..h.len(): j != 1 + i ==> h[j] == old(h)[j]
+{
+    h[1 + i] = x;
+    return i;
+}

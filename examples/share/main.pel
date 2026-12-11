@@ -1,0 +1,20 @@
+pub fn main(input: &[u8], out: &mut [u8], heap: &mut [u64]) -> (r: usize)
+    requires out.len() >= 1, heap.len() >= 233728, heap.len() < 4294967296
+    ensures r == 1, out[0] == 1
+    free heap, out[r..]
+{
+    out[0] = 1;
+    tm_init(heap);
+    let x = tm_put(heap, 1, 2, 3, 4);
+    let y = tm_put(heap, 1, 2, 3, 4);
+    if x == NONE {
+        return 1;
+    }
+    if y == NONE {
+        return 1;
+    }
+    if x != y {
+        out[0] = 0;
+    }
+    return 1;
+}

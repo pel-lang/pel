@@ -1,0 +1,1 @@
+main a fixture whose contract is `r == input.len()` only (`exact = false`): the bytes written are not stated.

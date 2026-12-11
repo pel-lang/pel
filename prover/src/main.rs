@@ -62,6 +62,13 @@ fn run(args: Vec<String>) -> Result<(), String> {
         libraries.push((path, text));
     }
     library::matching(&libraries)?;
+    if let Some(lib) = after("--still").first() {
+        let text = read(lib)?;
+        let kept = library::still(&text, &libraries).map_err(|e| format!("{lib}: {e}"))?;
+        std::fs::write(lib, kept).map_err(|e| format!("{lib}: {e}"))?;
+        println!("{lib}: what it reads is unchanged");
+        return Ok(());
+    }
     if let Some(out) = after("--export").first() {
         pel_hol::trace::record(format!("{out}.part").as_ref(), known.clone())?;
     }
@@ -97,6 +104,11 @@ fn run(args: Vec<String>) -> Result<(), String> {
                 results.push((name.as_str().into(), th.clone(), true));
             }
             let size = pel_hol::trace::finish(out.as_ref(), &results)?;
+            if let Some(path) = &saved {
+                let names = library::cert_names(out.as_ref())?;
+                let text = library::with_reads(&read(path)?, &names, &libraries);
+                std::fs::write(path, text).map_err(|e| format!("{path}: {e}"))?;
+            }
             println!("wrote {out} ({size} bytes)");
             wrote += size;
             pel_prover::tactic::sizes();

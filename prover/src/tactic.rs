@@ -1132,7 +1132,7 @@ impl Context {
         let counted = parts.len() == 7;
         let found = match counted {
             false => (self.opened("fwd_step", 2)?, self.thms.get("reach_from"), self.thms.get("reaches_rule1")),
-            true => (self.opened("fwd_step_in", 3)?, self.thms.get("reach_from_in"), self.thms.get("took_start")),
+            true => (self.opened("fwd_step_in", 3)?, self.thms.get(if exact_run(&g.concl) { "reach_from_x" } else { "reach_from_in" }), self.thms.get("took_start")),
         };
         let (Some((vars, plain, open)), Some(land), Some(start)) = found else {
             return Ok(None);
@@ -3918,13 +3918,25 @@ fn reach_parts(t: &Term) -> Option<Vec<Term>> {
     if is_const(&head, "reaches") && args.len() == 5 {
         return Some(args);
     }
-    if is_const(&head, "spent") && args.len() == 7 {
+    if (is_const(&head, "spent") || is_const(&head, "spentx")) && args.len() == 7 {
         return Some(args[2..].iter().cloned().chain(args[..2].iter().cloned()).collect());
     }
     match t.kind() {
         Kind::App(a, b) => reach_parts(a).or_else(|| reach_parts(b)),
         Kind::Abs(_, b) => reach_parts(b),
         _ => None,
+    }
+}
+
+fn exact_run(t: &Term) -> bool {
+    let (head, args) = crate::syntax::strip_app(t);
+    if is_const(&head, "spentx") && args.len() == 7 {
+        return true;
+    }
+    match t.kind() {
+        Kind::App(a, b) => exact_run(a) || exact_run(b),
+        Kind::Abs(_, b) => exact_run(b),
+        _ => false,
     }
 }
 
@@ -4071,7 +4083,7 @@ pub(crate) fn mach_state(t: &Term) -> Option<Term> {
     if is_const(&head, "reaches") && args.len() == 5 {
         return Some(args[3].clone());
     }
-    if is_const(&head, "spent") && args.len() == 7 {
+    if (is_const(&head, "spent") || is_const(&head, "spentx")) && args.len() == 7 {
         return Some(args[5].clone());
     }
     match t.kind() {

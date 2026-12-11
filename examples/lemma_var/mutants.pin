@@ -1,0 +1,2 @@
+main is the caller of the example. Its result and output are free: the example is about the proof of lem on the driver path.
+lem has a free result when small(h, 8) does not hold; the example is about the lemma call whose argument has the name of the lemma's bound variable.

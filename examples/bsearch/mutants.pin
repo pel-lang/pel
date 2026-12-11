@@ -1,0 +1,1 @@
+main the contract says what an answer means (`r == 1`), not when one is given: `r == 0` is allowed for every input (it is what unsorted and long input gets).

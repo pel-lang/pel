@@ -1,10 +1,14 @@
 pub fn ty_fun(h: &mut [u64], a: u32, b: u32) -> (r: u32)
     ensures
-        8192 <= h.len() && ty_inv(old(h)) && a < old(h)[1] && b < old(h)[1] ==>
+        h.len() == old(h).len(),
+        8192 <= h.len() && ty_inv(old(h)) && (a < old(h)[1] || a == NONE) && (b < old(h)[1] || b == NONE) ==>
             ty_inv(h) && old(h)[1] <= h[1] && ty_same(old(h), h) &&
-            (r != NONE ==> r < h[1] && tyv(h, r) == Ty::C2(1, tyv(old(h), a), tyv(old(h), b)))
+            (r != NONE ==> a != NONE && b != NONE && r < h[1] && tyv(h, r) == Ty::C2(1, tyv(old(h), a), tyv(old(h), b))) &&
+            (hp(old(h)) ==> hp(h) && hp_le(old(h), h) && h[0] == old(h)[0])
     free r, h
 {
+    ty_top(h);
+    hp_refl(h);
     if a == NONE {
         return NONE;
     }
@@ -15,5 +19,6 @@ pub fn ty_fun(h: &mut [u64], a: u32, b: u32) -> (r: u32)
     ty_v4(h, r, 1, a, b);
     ty_frame(old(h), h, a);
     ty_frame(old(h), h, b);
+    hp_ty_imp(old(h), h);
     return r;
 }

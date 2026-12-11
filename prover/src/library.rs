@@ -55,7 +55,8 @@ impl Writer {
 
 fn print(text: &str) -> String {
     let mut h = DefaultHasher::new();
-    text.hash(&mut h);
+    let kept: String = text.split_inclusive('\n').filter(|l| !l.starts_with("reads ") && !l.starts_with("read ")).collect();
+    kept.hash(&mut h);
     format!("{:016x}", h.finish())
 }
 
@@ -69,6 +70,197 @@ pub fn matching(used: &[(&String, String)]) -> Res<()> {
         }
     }
     Ok(())
+}
+
+struct Index<'a> {
+    types: Vec<&'a str>,
+    nodes: Vec<&'a str>,
+    items: HashMap<(char, &'a str), &'a str>,
+    type_hash: HashMap<usize, u64>,
+    node_hash: HashMap<usize, u64>,
+}
+
+fn mix(parts: &[&str], subs: &[u64]) -> u64 {
+    let mut h = DefaultHasher::new();
+    parts.hash(&mut h);
+    subs.hash(&mut h);
+    h.finish()
+}
+
+impl<'a> Index<'a> {
+    fn new(text: &'a str) -> Index<'a> {
+        let mut x = Index { types: vec![], nodes: vec![], items: HashMap::new(), type_hash: HashMap::new(), node_hash: HashMap::new() };
+        for line in text.lines() {
+            let (head, rest) = line.split_once(' ').unwrap_or((line, ""));
+            match head {
+                "tv" | "ta" => x.types.push(line),
+                "v" | "c" | "b" | "a" | "l" => x.nodes.push(line),
+                "define" => {
+                    x.items.insert(('d', rest.split(' ').next().unwrap_or("")), rest);
+                }
+                "deftype" => {
+                    x.items.insert(('t', rest.split(' ').next().unwrap_or("")), rest);
+                }
+                "fact" => {
+                    x.items.insert(('f', rest.split(' ').next().unwrap_or("")), rest);
+                }
+                _ => {}
+            }
+        }
+        x
+    }
+
+    fn ty(&mut self, n: usize) -> u64 {
+        if let Some(h) = self.type_hash.get(&n) {
+            return *h;
+        }
+        let words: Vec<&str> = self.types.get(n).copied().unwrap_or("").split(' ').collect();
+        let subs: Vec<u64> = match words.first() {
+            Some(&"ta") => words.iter().skip(2).map(|w| self.ty(w.parse().unwrap_or(usize::MAX))).collect(),
+            _ => vec![],
+        };
+        let h = mix(&words[..words.len().min(2)], &subs);
+        self.type_hash.insert(n, h);
+        h
+    }
+
+    fn node(&mut self, n: usize) -> u64 {
+        let mut todo = vec![n];
+        while let Some(&k) = todo.last() {
+            if self.node_hash.contains_key(&k) {
+                todo.pop();
+                continue;
+            }
+            let words: Vec<&str> = self.nodes.get(k).copied().unwrap_or("").split(' ').collect();
+            let at = |i: usize| words.get(i).and_then(|w| w.parse::<usize>().ok()).unwrap_or(usize::MAX);
+            let below: Vec<usize> = match words.first() {
+                Some(&"a") => vec![at(1), at(2)],
+                Some(&"l") => vec![at(3)],
+                _ => vec![],
+            };
+            let missing: Vec<usize> = below.iter().copied().filter(|b| !self.node_hash.contains_key(b) && *b < self.nodes.len()).collect();
+            if !missing.is_empty() {
+                todo.extend(missing);
+                continue;
+            }
+            let subs: Vec<u64> = below.iter().map(|b| self.node_hash.get(b).copied().unwrap_or(0)).collect();
+            let h = match words.first() {
+                Some(&"v") | Some(&"c") => {
+                    let t = self.ty(at(2));
+                    mix(&words[..2], &[t])
+                }
+                Some(&"b") => mix(&words, &[]),
+                Some(&"a") => mix(&["a"], &subs),
+                Some(&"l") => {
+                    let t = self.ty(at(2));
+                    mix(&["l"], &[t, subs[0]])
+                }
+                _ => 0,
+            };
+            self.node_hash.insert(k, h);
+            todo.pop();
+        }
+        self.node_hash.get(&n).copied().unwrap_or(0)
+    }
+
+    fn item(&mut self, kind: char, name: &str) -> Option<u64> {
+        let rest = *self.items.get(&(kind, name))?;
+        let words: Vec<&str> = rest.split(' ').collect();
+        let at = |i: usize| words.get(i).and_then(|w| w.parse::<usize>().ok()).unwrap_or(usize::MAX);
+        Some(match kind {
+            'd' => self.node(at(1)),
+            't' => {
+                let w = self.node(at(3));
+                mix(&words[1..3.min(words.len())], &[w])
+            }
+            _ => self.node(at(2)),
+        })
+    }
+}
+
+fn found(indexes: &mut [Index], kind: char, name: &str) -> Option<u64> {
+    indexes.iter_mut().rev().find_map(|x| x.item(kind, name))
+}
+
+pub fn cert_names(path: &std::path::Path) -> Res<BTreeSet<(char, String)>> {
+    use std::io::BufRead;
+    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut out = BTreeSet::new();
+    for line in std::io::BufReader::new(file).split(b'\n') {
+        let line = line.map_err(|e| e.to_string())?;
+        let kind = match line.first() {
+            Some(b'N') if line.starts_with(b"NAMED ") => ('f', 6),
+            Some(b'D') if line.starts_with(b"DEF ") => ('d', 4),
+            Some(b'A') if line.starts_with(b"ABSREP ") => ('t', 7),
+            Some(b'R') if line.starts_with(b"REPABS ") => ('t', 7),
+            _ => continue,
+        };
+        out.insert((kind.0, String::from_utf8_lossy(&line[kind.1..]).to_string()));
+    }
+    Ok(out)
+}
+
+pub fn with_reads(text: &str, names: &BTreeSet<(char, String)>, used: &[(&String, String)]) -> String {
+    let mut indexes: Vec<Index> = used.iter().map(|(_, t)| Index::new(t)).collect();
+    let mut lines = vec![];
+    for (kind, name) in names {
+        match (found(&mut indexes, *kind, name), kind) {
+            (Some(h), _) => lines.push(format!("read {kind} {name} {h:016x}")),
+            (None, 'f') => lines.push(format!("read ? {name} 0")),
+            _ => {}
+        }
+    }
+    let mut out = String::new();
+    let mut placed = false;
+    for line in text.lines() {
+        if !placed && !line.starts_with("needs ") {
+            let _ = writeln!(out, "reads {}", lines.len());
+            for l in &lines {
+                let _ = writeln!(out, "{l}");
+            }
+            placed = true;
+        }
+        if !line.starts_with("read ") && !line.starts_with("reads ") {
+            let _ = writeln!(out, "{line}");
+        }
+    }
+    out
+}
+
+pub fn still(text: &str, used: &[(&String, String)]) -> Res<String> {
+    if !text.lines().any(|l| l.starts_with("reads ")) {
+        return Err("the library has no record of what it reads".into());
+    }
+    let mut indexes: Vec<Index> = used.iter().map(|(_, t)| Index::new(t)).collect();
+    let mut changed = vec![];
+    for line in text.lines().filter(|l| l.starts_with("read ")) {
+        let words: Vec<&str> = line.split(' ').collect();
+        let (kind, name, want) = (words[1].chars().next().unwrap_or('?'), words.get(2).copied().unwrap_or(""), words.get(3).copied().unwrap_or(""));
+        let what = match kind {
+            'f' => "the fact",
+            'd' => "the definition of",
+            't' => "the type",
+            _ => "the outside fact",
+        };
+        match found(&mut indexes, kind, name) {
+            Some(h) if format!("{h:016x}") == want => {}
+            Some(_) => changed.push(format!("{what} {name} changed")),
+            None => changed.push(format!("{what} {name} is not there")),
+        }
+    }
+    if !changed.is_empty() {
+        let more = if changed.len() > 6 { format!(" and {} more", changed.len() - 6) } else { String::new() };
+        changed.truncate(6);
+        return Err(format!("{}{more}", changed.join("; ")));
+    }
+    let mut out = String::new();
+    for (_, t) in used {
+        let _ = writeln!(out, "needs {}", print(t));
+    }
+    for line in text.lines().filter(|l| !l.starts_with("needs ")) {
+        let _ = writeln!(out, "{line}");
+    }
+    Ok(out)
 }
 
 pub fn save(s: &Script, known: &(BTreeSet<Name>, BTreeSet<Name>), used: &[(&String, String)]) -> String {
@@ -163,7 +355,7 @@ pub fn load(s: &mut Script, text: &str) -> Res<()> {
             types.get(num(i)?).cloned().ok_or_else(|| format!("bad line: {line}"))
         };
         match words[0] {
-            "needs" => {}
+            "needs" | "reads" | "read" => {}
             "tv" => types.push(Type::Var(words[1].into())),
             "ta" => {
                 let args: Res<Vec<Type>> = (2..words.len()).map(|i| ty(&types, i)).collect();

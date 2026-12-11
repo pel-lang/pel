@@ -1,0 +1,1 @@
+main the contract says the first r records are shown as parsed; it does not say that every record is taken, so stopping early (r == 0) is allowed.

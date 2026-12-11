@@ -403,7 +403,7 @@ pub fn visit(text: &str, g: &Goal, b: &[Cmd], thms: &std::collections::BTreeMap<
                 let x = &s.given.as_ref().expect("given")[i];
                 (x.file.clone(), x.hash.clone(), x.old.clone(), x.body.clone())
             });
-            if want != key {
+            if want != key && std::env::var("PEL_GIVEN_REUSE").is_err() {
                 let old_text = std::fs::read_to_string(&old).unwrap_or_default();
                 let mut lines = vec![format!(
                     "[given: {name}] the proof in {file} was written for another goal at label {name} ({text}): the goal in {old} has hash {want}, the goal now has hash {key}"

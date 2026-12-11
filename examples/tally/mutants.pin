@@ -1,0 +1,2 @@
+main a fixture for arrays of structs on the stack: the contract is `r == 1` and the frame; the byte shown is not stated.
+tally the contract is the bound only; the sum of the two counts is not stated.

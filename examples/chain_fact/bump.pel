@@ -1,0 +1,13 @@
+pub fn bump(h: &mut [u64])
+    ensures
+        h.len() == old(h).len(),
+        1 <= h.len() && old(h)[0] < 1000 ==> le(old(h), h) && h[0] <= old(h)[0] + 1
+    free h
+{
+    if h.len() >= 1 {
+        if h[0] < 1000 {
+            h[0] = h[0] + 1;
+            le_up(old(h), h);
+        }
+    }
+}

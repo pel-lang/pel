@@ -1,0 +1,2 @@
+main is the caller of the example. Its result and output are free: the example is about the proof of nest on the driver path.
+nest has a free result: the example is about calls nested in expressions and in a return (W6, W8).

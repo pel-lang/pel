@@ -58,6 +58,72 @@ pub fn heap_words() -> u64 {
     WORDS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+pub fn settings(root: &std::path::Path) -> Result<(), String> {
+    let Ok(text) = std::fs::read_to_string(root.join("pel.toml")) else { return Ok(()) };
+    let put = |k: &str, v: &str| {
+        if std::env::var(k).is_err() {
+            std::env::set_var(k, v);
+        }
+    };
+    for (i, l) in text.lines().enumerate() {
+        let Some((k, v)) = l.split('#').next().unwrap_or("").split_once('=') else { continue };
+        match (k.trim(), v.trim()) {
+            ("path", "\"driver\"") => {
+                put("PEL_OLD", "0");
+                put("PEL_LEAF", "drive");
+                put("PEL_ISEL", "1");
+            }
+            ("path", "\"new\"") => put("PEL_OLD", "0"),
+            ("path", "\"old\"") => {}
+            ("path", v) => return Err(format!("pel.toml:{}: path = {v}: write path = \"driver\", path = \"new\" or path = \"old\"", i + 1)),
+            ("body_seconds", v) => match v.parse::<u64>() {
+                Ok(n) if n > 0 => put("PEL_SEP_SECS", &n.to_string()),
+                _ => return Err(format!("pel.toml:{}: body_seconds = {v}: write a number of seconds", i + 1)),
+            },
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+pub fn constant_time(root: &std::path::Path) -> Result<(), String> {
+    let Ok(text) = std::fs::read_to_string(root.join("pel.toml")) else { return Ok(()) };
+    let mut wanted = false;
+    for (i, l) in text.lines().enumerate() {
+        let Some((k, v)) = l.split('#').next().unwrap_or("").split_once('=') else { continue };
+        match (k.trim(), v.trim()) {
+            ("constant_time", "true") => wanted = true,
+            ("constant_time", "false") => wanted = false,
+            ("constant_time", v) => return Err(format!("pel.toml:{}: constant_time = {v}: write constant_time = true", i + 1)),
+            _ => {}
+        }
+    }
+    if !wanted {
+        return Ok(());
+    }
+    let script = match std::env::var("PEL_CT") {
+        Ok(p) => std::path::PathBuf::from(p),
+        Err(_) => {
+            let me = std::env::current_exe().map_err(|e| e.to_string())?;
+            let top = me.ancestors().nth(3).ok_or("pel.toml: constant_time = true: hol/ct.py is not found; set PEL_CT")?;
+            top.join("hol").join("ct.py")
+        }
+    };
+    if !script.exists() {
+        return Err(format!("pel.toml: constant_time = true: {} is not found; set PEL_CT", script.display()));
+    }
+    let status = std::process::Command::new("python3")
+        .arg("-I")
+        .arg(&script)
+        .arg(root.join("build"))
+        .status()
+        .map_err(|e| format!("python3 {}: {e}", script.display()))?;
+    if !status.success() {
+        return Err("pel.toml says constant_time = true and program_ct is not proved".into());
+    }
+    Ok(())
+}
+
 pub fn set_heap(root: &std::path::Path) -> Result<(), String> {
     let Ok(text) = std::fs::read_to_string(root.join("pel.toml")) else { return Ok(()) };
     for l in text.lines() {

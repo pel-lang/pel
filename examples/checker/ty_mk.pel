@@ -1,5 +1,6 @@
 pub fn ty_mk(h: &mut [u64], kind: u32, name: u32, a: u32, b: u32) -> (r: u32)
     ensures
+        h.len() == old(h).len(),
         8192 <= h.len() && ty_inv(old(h)) && 1 <= kind && kind <= 4 && (kind >= 3 ==> a < old(h)[1]) && (kind == 4 ==> b < old(h)[1]) ==>
             ty_inv(h) && old(h)[1] <= h[1] && ty_same(old(h), h) &&
             (r != NONE ==> r < h[1] && ty_row(h, r, kind, name, a, b))

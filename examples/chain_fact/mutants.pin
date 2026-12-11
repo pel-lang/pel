@@ -1,0 +1,2 @@
+bump raises the first word or leaves it. The contract says only that it does not fall and grows by at most one (`free h`): the example is about the two calls in `twice`, which need no more.
+main writes a fixed byte. Its contract is `free out`: the example has no output of its own.

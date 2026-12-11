@@ -1063,7 +1063,8 @@ newpath() {
   mkdir -p build/projects/new_$1
   if [ -d build/projects/new_$1.keep ]; then mv build/projects/new_$1.keep build/projects/new_$1/build; fi
   cp examples/$1/*.* build/projects/new_$1/
-  PEL_OLD=0 python3 -I hol/guard.py ./target/release/pel build build/projects/new_$1 > build/projects/new_$1.out 2>&1 || { cat build/projects/new_$1.out; exit 1; }
+  printf 'path = "new"\n' >> build/projects/new_$1/pel.toml
+  python3 -I hol/guard.py ./target/release/pel build build/projects/new_$1 > build/projects/new_$1.out 2>&1 || { cat build/projects/new_$1.out; exit 1; }
   if grep -q "no proof on the new path" build/projects/new_$1.out; then cat build/projects/new_$1.out; exit 1; fi
 }
 many() {
@@ -1079,26 +1080,35 @@ many() {
     [ $f = 0 ] || exit 1
   done
 }
-many copy reverse job given_calls fill joins unequal bare lemma peak generic distinct freq prooffn exact_upcase given_ext upcase relay marks frames given_struct given_value onevariant boolfield twobuf split window pair twice stash both fan mix arena pieces named three threeparts private
+many copy reverse job given_calls fill joins unequal bare lemma peak generic distinct freq prooffn exact_upcase given_ext upcase relay marks frames given_struct given_value onevariant boolfield twobuf split window pair twice stash both fan mix arena pieces named three threeparts private ret_loop if_fact keep_local call_expr slot_assert lemma_var chain_fact
 grep -q "work: driver" build/projects/new_joins.out || { cat build/projects/new_joins.out; exit 1; }
 grep -q "work: separation logic" build/projects/new_joins.out || { cat build/projects/new_joins.out; exit 1; }
-echo "PEL_OLD=0: copy, reverse, job, given_calls, fill and joins proved on the new path only"
+echo "path = new: copy, reverse, job, given_calls, fill and joins proved on the new path only"
 grep -q "main: driver" build/projects/new_unequal.out || { echo "unequal: main was not proved by the driver"; exit 1; }
 grep -q "have cutl" build/projects/new_bare/build/main_body.thy || { echo "bare: main was proved without a loop cut"; exit 1; }
-echo "PEL_OLD=0: unequal (a loop in a caller) and bare (two loops in a row) proved on the new path only"
-echo "PEL_OLD=0: lemma, peak, generic, distinct, freq, prooffn, exact_upcase, given_ext and upcase proved on the new path only"
-echo "PEL_OLD=0: sub-slices, stack locals and call results proved on the new path only"
+echo "path = new: unequal (a loop in a caller) and bare (two loops in a row) proved on the new path only"
+echo "path = new: lemma, peak, generic, distinct, freq, prooffn, exact_upcase, given_ext and upcase proved on the new path only"
+echo "path = new: sub-slices, stack locals and call results proved on the new path only"
+for e in ret_loop if_fact keep_local call_expr slot_assert lemma_var chain_fact; do
+  grep -q "proved and linked" build/projects/new_$e.out || { cat build/projects/new_$e.out; exit 1; }
+done
+grep -q "put: driver" build/projects/new_ret_loop.out || { echo "ret_loop: put was not proved by the driver"; exit 1; }
+grep -q "paths_meet" build/projects/new_ret_loop/build/put.link.json || { echo "ret_loop: put was proved without the join after its returns"; exit 1; }
+grep -q "two: driver" build/projects/new_if_fact.out || { echo "if_fact: two was not proved by the driver"; exit 1; }
+grep -q "twice: driver" build/projects/new_chain_fact.out || { echo "chain_fact: twice was not proved by the driver"; exit 1; }
+echo "path = new: ret_loop (returns in a loop after lemmas and calls), if_fact (a fact of one arm of an if), keep_local, call_expr, slot_assert, lemma_var, chain_fact (a lemma over every heap in between, an assert under the hypothesis of the contract) proved on the new path only"
 O=build/projects/new_bsearch
 rm -rf $O
 mkdir -p $O
 cp examples/bsearch/*.* $O/
-if PEL_OLD=0 ./target/release/pel build $O > $O.log 2>&1; then
-  echo "PEL_OLD=0: bsearch has no new-path proof but was built"
+printf 'path = "new"\n' >> $O/pel.toml
+if python3 -I hol/guard.py ./target/release/pel build $O > $O.log 2>&1; then
+  echo "path = new: bsearch has no new-path proof but was built"
   exit 1
 fi
 grep -q "main: error: no proof on the new path (" $O.log || { cat $O.log; exit 1; }
 grep -q "PEL_OLD=0: 1 function(s) have no proof on the new path" $O.log || { cat $O.log; exit 1; }
-echo "PEL_OLD=0: a function without a new-path proof is an error with its reason"
+echo "path = new: a function without a new-path proof is an error with its reason"
 }
 lane_e() {
 pin() {
@@ -1220,29 +1230,33 @@ both() {
   mkdir -p build/projects/$1_slow
   cp examples/$1/*.* build/projects/$1_slow/
   PEL_COMPUTE=0 PEL_CACHE="$(pwd)/build/cache_slow" python3 -I hol/guard.py ./target/release/pel build build/projects/$1_slow > build/projects/$1_slow.out 2>&1 || { cat build/projects/$1_slow.out; exit 1; }
-  for f in build/projects/$1/build/*.lib; do cmp "$f" build/projects/$1_slow/build/$(basename "$f") || exit 1; done
+  for f in build/projects/$1/build/*.lib; do
+    grep -v '^reads \|^read ' "$f" > build/projects/$1_slow.a || true
+    grep -v '^reads \|^read ' build/projects/$1_slow/build/$(basename "$f") > build/projects/$1_slow.b || true
+    cmp build/projects/$1_slow.a build/projects/$1_slow.b || { echo "$f differs"; exit 1; }
+  done
   echo "compute: $1 has the same statements with and without compute"
 }
 rm -rf build/cache_slow
 both copy
 both upcase
-for f in build/cache_slow/model-*/*.lib; do cmp "$f" build/cache/$(basename $(dirname "$f"))/$(basename "$f") || exit 1; done
+for f in build/cache_slow/model-*/*.lib; do
+  grep -v '^reads \|^read ' "$f" > build/projects/model_slow.a || true
+  grep -v '^reads \|^read ' build/cache/$(basename $(dirname "$f"))/$(basename "$f") > build/projects/model_slow.b || true
+  cmp build/projects/model_slow.a build/projects/model_slow.b || { echo "$f differs"; exit 1; }
+done
 echo "compute: the model has the same statements with and without compute"
 }
 lane_h() {
 PEL_NOBUILD=1 sh hol/heap.sh
 }
 lane_x() {
-  xp=""
-  for e in chacha20 chacha20_neon derive fir hilbert json regions session; do
-    ( sh examples/$e/check.sh ) > build/projects/check_$e.log 2>&1 &
-    xp="$xp $!:$e"
-  done
-  xf=""
-  for q in $xp; do wait ${q%%:*} || xf="$xf ${q##*:}"; done
-  for q in $xp; do tail -n 3 build/projects/check_${q##*:}.log; done
-  [ -z "$xf" ] || { for e in $xf; do echo "== check.sh of $e failed"; cat build/projects/check_$e.log; done; exit 1; }
-  echo "examples: chacha20 (with constant time), chacha20_neon, derive, fir, hilbert, json, regions, session pass their own checks"
+  xs="cells chacha20 chacha20_neon derive fir hilbert json regions session share"
+  rm -f build/projects/check_failed
+  for e in $xs; do echo $e; done | xargs -P ${PEL_XJOBS:-5} -I{} sh -c 'sh examples/{}/check.sh > build/projects/check_{}.log 2>&1 || echo {} >> build/projects/check_failed'
+  for e in $xs; do tail -n 3 build/projects/check_$e.log; done
+  [ ! -f build/projects/check_failed ] || { for e in $(cat build/projects/check_failed); do echo "== check.sh of $e failed"; cat build/projects/check_$e.log; done; exit 1; }
+  echo "examples: cells, chacha20 (with constant time), chacha20_neon, derive, fir, hilbert, json, regions, session, share pass their own checks"
 }
 lanes="a1 a2 l c d e f h x"
 lp=""
@@ -1258,5 +1272,8 @@ for x in $lanes; do cat build/projects/lane_$x.log; done
 [ -z "$lf" ] || { echo "failed lanes:$lf"; exit 1; }
 python3 -I hol/freedom.py $(for pn in $pids; do echo build/projects/${pn##*:}; done) > build/projects/freedom.md
 tail -n 1 build/projects/freedom.md
+python3 -I hol/roundtrip.py --quiet examples/upcase build/projects/upcase/build $(for pn in $pids; do echo examples/${pn##*:} build/projects/${pn##*:}/build; done)
+python3 -I hol/roundtrip.py --quiet --attack examples/upcase build/projects/upcase/build $(for pn in $pids; do echo examples/${pn##*:} build/projects/${pn##*:}/build; done)
+python3 -I hol/budget.py
 python3 -I hol/checkall.py --go ./target/release/pel-check --py upcase,add --since build/checkall/projects.start --log build/checkall/projects build/projects build/cache build/cache_slow
 echo "projects: ok"

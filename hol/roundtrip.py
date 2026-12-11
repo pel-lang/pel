@@ -1,0 +1,1590 @@
+import os
+import re
+import sys
+
+SYMS = ['<==>', '==>', '=>', '==', '!=', '<=', '>=', '<<', '>>', '&&', '||', '..', '::', '->']
+ENDS = ['{', ';', '=', 'requires', 'ensures', 'invariant', 'decreases', 'loop', 'within', 'reads', 'free']
+LEVELS = [['||'], ['&&'], ['==', '!=', '<=', '>=', '<', '>'], ['|'], ['^'], ['&'], ['<<', '>>'], ['+', '-'], ['*', '/', '%']]
+WORDS = {'DIFF': '-', 'DIV': '/', 'MOD': '%', 'BAND': '&', 'BOR': '|', 'BXOR': '^'}
+INFIX = {'/\\': '&&', '\\/': '||', '==>': '==>', '<=>': '<==>', '=': '==', '<': '<', '<=': '<=', '+': '+', '*': '*'}
+METHODS = {'push': '#sq_push', 'concat': '#sq_cat', 'put': '#put'}
+NAMES = {'Set_empty': '#set_empty', 'Set_of': '#set_of', 'Map_empty': '#map_empty', 'Seq_empty': '#nil', 'f64_add': '#fadd', 'f64_mul': '#fmul'}
+SAME = {'gs_push': 'sq_push', 'gs_cat': 'sq_cat', 'gs_sub': 'sq_sub', 'GNil': 'nil'}
+BACK = {'set_in': ('contains', 2), 'set_insert': ('insert', 2), 'set_remove': ('remove', 2), 'map_remove': ('remove', 2), 'set_union': ('union', 2), 'set_inter': ('inter', 2), 'set_diff': ('diff', 2), 'set_subset': ('subset', 2), 'map_get': ('get', 2), 'map_set': ('set', 3), 'map_dom': ('dom', 1), 'sq_gseq': ('to_seq', 1)}
+
+
+class No(Exception):
+    pass
+
+
+def lex(src):
+    out = []
+    i, n = 0, len(src)
+    while i < n:
+        c = src[i]
+        if c.isspace():
+            i += 1
+        elif src.startswith('//', i):
+            while i < n and src[i] != '\n':
+                i += 1
+        elif c.isdigit():
+            j = i
+            while j < n and (src[j].isalnum() or src[j] == '_'):
+                j += 1
+            text = src[i:j].replace('_', '')
+            out.append(('num', int(text, 16) if text.startswith('0x') else int(re.match(r'\d+', text).group(0))))
+            i = j
+        elif c.isalpha() or c == '_':
+            j = i
+            while j < n and (src[j].isalnum() or src[j] == '_'):
+                j += 1
+            out.append(('id', src[i:j]))
+            i = j
+        elif c == '"':
+            j = i + 1
+            while j < n and src[j] != '"':
+                j += 2 if src[j] == '\\' else 1
+            out.append(('str', src[i + 1:j]))
+            i = j + 1
+        elif c == "'":
+            j = i + 1
+            while j < n and (src[j].isalnum() or src[j] == '_'):
+                j += 1
+            if j < n and src[j] == "'":
+                out.append(('num', ord(src[i + 1])))
+                i = j + 1
+            else:
+                out.append(('life', src[i:j]))
+                i = j
+        else:
+            for s in SYMS:
+                if src.startswith(s, i):
+                    out.append(('sym', s))
+                    i += len(s)
+                    break
+            else:
+                out.append(('sym', c))
+                i += 1
+    return out
+
+
+class Source:
+    def __init__(self, toks, consts, structs):
+        self.t = toks
+        self.p = 0
+        self.consts = consts
+        self.structs = structs
+
+    def peek(self, k=0):
+        return self.t[self.p + k] if self.p + k < len(self.t) else ('end', '')
+
+    def at(self, text):
+        k, v = self.peek()
+        return k in ('id', 'sym') and v == text
+
+    def eat(self, text):
+        if self.at(text):
+            self.p += 1
+            return True
+        return False
+
+    def need(self, text):
+        if not self.eat(text):
+            raise No('expected %s at %s' % (text, self.peek()[1]))
+
+    def name(self):
+        k, v = self.peek()
+        if k != 'id':
+            raise No('expected a name at %s' % (v,))
+        self.p += 1
+        return v
+
+    def dotted(self):
+        x = self.name()
+        while self.at('.') and self.peek(1)[0] == 'id' and self.peek(1)[1] != 'len':
+            self.p += 1
+            x += '.' + self.name()
+        return x
+
+    def list(self, close, item):
+        out = []
+        while not self.eat(close):
+            out.append(item())
+            if not self.eat(','):
+                self.need(close)
+                break
+        return out
+
+    def type(self):
+        depth, out = 0, []
+        while True:
+            k, v = self.peek()
+            if k == 'end':
+                break
+            if depth == 0 and k == 'sym' and v in (',', ')', '{', ';', '='):
+                break
+            if depth == 0 and k == 'id' and v in ENDS:
+                break
+            if k == 'sym' and v in ('(', '[', '<'):
+                depth += 1
+            if k == 'sym' and v in (')', ']', '>'):
+                depth -= 1
+            if k == 'sym' and v == '>>':
+                depth -= 2
+            out.append(str(v))
+            self.p += 1
+        return ' '.join(out)
+
+    def expr(self):
+        for word in ('forall', 'exists', 'choose'):
+            if self.at(word):
+                self.p += 1
+                x = self.name()
+                if word == 'choose' or self.at(':'):
+                    self.need(':')
+                    ty = self.type_until_colon()
+                    self.need(':')
+                    return ('tquant', word, x, ty, self.expr())
+                self.need('in')
+                lo = self.binary(3)
+                self.need('..')
+                hi = self.binary(3)
+                self.need(':')
+                return ('quant', word == 'forall', x, lo, hi, self.expr())
+        left = self.binary(0)
+        for op in ('<==>', '==>'):
+            if self.eat(op):
+                return ('bin', op, left, self.expr())
+        return left
+
+    def type_until_colon(self):
+        depth, out = 0, []
+        while not (depth == 0 and self.at(':')):
+            k, v = self.peek()
+            if k == 'end':
+                raise No('a type')
+            depth += v in ('(', '[', '<')
+            depth -= v in (')', ']', '>')
+            depth -= 2 * (v == '>>')
+            out.append(str(v))
+            self.p += 1
+        return ''.join(out)
+
+    def binary(self, level):
+        if level == len(LEVELS):
+            return self.cast()
+        left = self.binary(level + 1)
+        while True:
+            op = next((o for o in LEVELS[level] if self.at(o)), None)
+            if op is None:
+                return left
+            self.p += 1
+            quantified = level < 2 and (self.at('forall') or self.at('exists'))
+            right = self.expr() if quantified else self.binary(level + 1)
+            left = ('bin', op, left, right)
+            if level == 2:
+                return left
+
+    def cast(self):
+        e = self.unary()
+        while self.eat('as'):
+            ty = self.name()
+            if self.eat('!'):
+                ty += '!'
+            e = ('cast', e, ty)
+        return e
+
+    def unary(self):
+        if self.eat('!'):
+            return ('not', self.unary())
+        if self.eat('-'):
+            return ('neg', self.unary())
+        if self.eat('*'):
+            return self.unary()
+        e = self.primary()
+        while True:
+            if self.eat('['):
+                start = self.p
+                try:
+                    lo = self.binary(3)
+                    if self.eat('..'):
+                        hi = self.binary(3)
+                        self.need(']')
+                        e = ('call', '#sq_sub', [e, lo, hi])
+                        continue
+                except No:
+                    pass
+                self.p = start
+                i = self.expr()
+                self.need(']')
+                e = ('idx', e, i)
+            elif self.eat('.'):
+                m = self.name()
+                if m == 'len' and self.at('('):
+                    self.need('(')
+                    self.need(')')
+                    e = ('len', e)
+                elif self.at('('):
+                    self.need('(')
+                    args = [e] + self.list(')', self.expr)
+                    e = ('call', METHODS.get(m, '#m.' + m), args)
+                elif e[0] in ('var', 'old'):
+                    e = (e[0], e[1] + '.' + m)
+                elif e[0] == 'idx' and e[1][0] in ('var', 'old'):
+                    e = ('idx', (e[1][0], e[1][1] + '.' + m), e[2])
+                else:
+                    raise No('a field of something that is not a name')
+            else:
+                return e
+
+    def primary(self):
+        k, v = self.peek()
+        if k == 'num':
+            self.p += 1
+            return ('num', v)
+        if self.eat('true'):
+            return ('bool', True)
+        if self.eat('false'):
+            return ('bool', False)
+        if self.eat('('):
+            e = self.expr()
+            self.need(')')
+            return e
+        if self.eat('['):
+            self.need(']')
+            return ('call', '#nil', [])
+        if self.eat('|'):
+            names = self.list('|', self.name)
+            return ('lam', names, self.expr())
+        if self.eat('&'):
+            self.eat('mut')
+            return ('var', self.dotted())
+        if self.eat('old'):
+            self.need('(')
+            self.eat('*')
+            x = self.dotted()
+            self.need(')')
+            return ('old', x)
+        if self.eat('if'):
+            c = self.expr()
+            self.need('{')
+            a = self.expr()
+            self.need('}')
+            self.need('else')
+            if self.at('if'):
+                b = self.primary()
+            else:
+                self.need('{')
+                b = self.expr()
+                self.need('}')
+            return ('if', c, a, b)
+        if self.eat('match'):
+            scrut = self.expr()
+            self.need('{')
+
+            def bind():
+                x = self.name()
+                if not (self.at('{') and x in self.structs):
+                    return x
+                self.need('{')
+                fields = {}
+                while not self.eat('}'):
+                    if not self.eat('..'):
+                        f = self.name()
+                        to = self.name() if self.eat(':') else f
+                        fields[to] = f
+                    self.eat(',')
+                return fields
+
+            def arm():
+                v = self.name()
+                while self.eat('::'):
+                    v = self.name()
+                names = []
+                if self.eat('('):
+                    names = self.list(')', bind)
+                self.need('=>')
+                return (v, names, self.expr())
+            return ('match', scrut, self.list('}', arm))
+        name = self.name()
+        while self.at('::') and self.peek(1)[0] == 'id' and self.peek(2) == ('sym', '::'):
+            self.p += 1
+            name += '::' + self.name()
+        if self.eat('::'):
+            variant = self.name()
+            args = self.list(')', self.expr) if self.eat('(') else []
+            return ('call', name + '_' + variant, args)
+        if self.eat('('):
+            return ('call', name, self.list(')', self.expr))
+        if self.at('{') and name in self.structs:
+            raise No('a struct value')
+        if name in self.consts:
+            return ('num', self.consts[name])
+        return ('var', name)
+
+
+def fold(e):
+    if e[0] == 'num':
+        return e[1]
+    if e[0] == 'bin':
+        a, b = fold(e[2]), fold(e[3])
+        if a is None or b is None:
+            return None
+        op = e[1]
+        if op == '+':
+            return a + b
+        if op == '-' and a >= b:
+            return a - b
+        if op == '*':
+            return a * b
+        if op == '/' and b:
+            return a // b
+        if op == '%' and b:
+            return a % b
+        if op == '<<':
+            return a << b
+        if op == '>>':
+            return a >> b
+        if op == '&':
+            return a & b
+        if op == '|':
+            return a | b
+        if op == '^':
+            return a ^ b
+    return None
+
+
+def shapes(toks, structs, enums):
+    i = 0
+    while i + 2 < len(toks):
+        if toks[i][0] == 'id' and toks[i][1] in ('struct', 'enum', 'type') and toks[i + 1][0] == 'id' and toks[i + 2][1] in ('{', '<'):
+            kind, name = toks[i][1], toks[i + 1][1]
+            j = i + 2
+            while toks[j] != ('sym', '{'):
+                j += 1
+            j, depth, parts, cur = j + 1, 0, [], []
+            while j < len(toks) and not (depth == 0 and toks[j] == ('sym', '}')):
+                v = toks[j][1]
+                if depth == 0 and toks[j] == ('sym', ','):
+                    parts.append(cur)
+                    cur = []
+                else:
+                    depth += v in ('(', '[', '<', '{')
+                    depth -= v in (')', ']', '>', '}')
+                    cur.append(toks[j])
+                j += 1
+            if cur:
+                parts.append(cur)
+            if kind == 'struct':
+                structs[name] = [(p[0][1], ''.join(str(t[1]) for t in p[2:])) for p in parts if len(p) > 2]
+            else:
+                enums[name] = [(p[0][1], payload(p[2:-1])) for p in parts]
+            i = j
+        i += 1
+
+
+def payload(toks):
+    out, cur, depth = [], [], 0
+    for t in toks:
+        if depth == 0 and t == ('sym', ','):
+            out.append(''.join(str(x[1]) for x in cur))
+            cur = []
+        else:
+            depth += t[1] in ('(', '[', '<')
+            depth -= t[1] in (')', ']', '>')
+            cur.append(t)
+    if cur:
+        out.append(''.join(str(x[1]) for x in cur))
+    return out
+
+
+def named(ty):
+    words = [w for w in re.findall(r"'?[A-Za-z_][A-Za-z_0-9]*", ty or '') if not w.startswith("'") and w != 'mut']
+    return words[0] if words else ''
+
+
+def leaves(name, structs):
+    out = []
+    for f, ty in structs.get(name, []):
+        if '[' in ty:
+            continue
+        if named(ty) in structs:
+            out += [(f + '.' + g, t) for g, t in leaves(named(ty), structs)]
+        else:
+            out.append((f, ty))
+    return out
+
+
+def type_of(path, ctx):
+    parts = path.split('.')
+    ty = ctx['types'].get(parts[0])
+    for f in parts[1:]:
+        ty = dict(ctx['structs'].get(named(ty), [])).get(f)
+        if ty is None:
+            return None
+    return ty
+
+
+LIMITS = {'bool': 2, 'u8': 1 << 8, 'u16': 1 << 16, 'u32': 1 << 32}
+
+
+def rename(e, names):
+    if isinstance(e, list):
+        return [rename(x, names) for x in e]
+    if not isinstance(e, tuple):
+        return e
+    if e and e[0] in ('var', 'old') and isinstance(e[1], str):
+        head, _, rest = e[1].partition('.')
+        if head in names:
+            return (e[0], names[head] + ('.' + rest if rest else ''))
+        return e
+    return tuple(rename(x, names) for x in e)
+
+
+SPECS = {}
+
+
+def read_source(texts):
+    consts, structs, enums, fns = {}, {}, {}, {}
+    for text in texts:
+        shapes(lex(text), structs, enums)
+    for _ in range(2):
+        for text in texts:
+            toks = lex(text)
+            for i in range(len(toks) - 3):
+                if toks[i] == ('id', 'const') and toks[i + 1][0] == 'id' and toks[i + 2] == ('sym', ':'):
+                    s = Source(toks, consts, structs)
+                    s.p = i + 1
+                    try:
+                        name = s.name()
+                        s.need(':')
+                        s.type()
+                        if s.eat('='):
+                            v = fold(s.expr())
+                            if v is not None:
+                                consts[name] = v
+                    except No:
+                        pass
+    for text in texts:
+        toks = lex(text)
+        s = Source(toks, consts, structs)
+        while s.p < len(toks):
+            if s.at('const') and s.peek(1)[0] == 'id' and s.peek(2) == ('sym', ':'):
+                s.p += 1
+                name = s.name()
+                s.need(':')
+                s.type()
+                if s.eat('='):
+                    try:
+                        v = fold(s.expr())
+                        if v is not None:
+                            consts[name] = v
+                    except No:
+                        pass
+                continue
+            if s.at('fn') and s.peek(1)[0] == 'id' and s.peek(2)[1] in ('(', '<'):
+                kinds = []
+                k = s.p - 1
+                while k >= 0 and toks[k][0] == 'id' and toks[k][1] in ('pub', 'trust', 'spec', 'proof', 'ghost', 'open', 'opaque', 'extern'):
+                    kinds.append(toks[k][1])
+                    k -= 1
+                s.p += 1
+                name = s.name()
+                start = s.p
+                if 'spec' in kinds:
+                    try:
+                        f = header(s)
+                        s.need('{')
+                        f['body'] = s.expr()
+                        s.need('}')
+                    except No as e:
+                        f = {'error': str(e)}
+                        s.p = start
+                    SPECS.setdefault(id(fns), {})[name] = f
+                    continue
+                try:
+                    f = header(s)
+                    f['kinds'] = kinds
+                    if 'spec' not in kinds and 'proof' not in kinds:
+                        stated = lambda g: 'error' in g or g['requires'] or g['ensures']
+                        if name not in fns or (stated(f) and not ('trust' in kinds and stated(fns[name]))):
+                            fns[name] = f
+                except No as e:
+                    if 'spec' not in kinds and 'proof' not in kinds:
+                        fns.setdefault(name, {'error': str(e), 'kinds': kinds})
+                    s.p = start
+                continue
+            s.p += 1
+    return fns, structs, enums
+
+
+def header(s):
+    if s.eat('<'):
+        depth = 1
+        while depth:
+            depth += s.at('<')
+            depth -= s.at('>')
+            depth -= 2 * s.at('>>')
+            s.p += 1
+    s.need('(')
+
+    def param():
+        s.eat('mut')
+        x = s.name()
+        s.need(':')
+        return (x, s.type())
+    params = s.list(')', param)
+    result = None
+    if s.eat('->'):
+        if s.eat('('):
+            x = s.name()
+            s.need(':')
+            ty = s.type()
+            s.need(')')
+            result = (x, ty)
+        else:
+            result = ('', s.type())
+    requires, ensures, extra, measure = [], [], [], None
+    while True:
+        if s.at('requires') or s.at('ensures'):
+            into = requires if s.at('requires') else ensures
+            s.p += 1
+            while True:
+                if s.peek()[0] == 'id' and s.peek(1) == ('sym', ':'):
+                    s.p += 2
+                into.append(s.expr())
+                more = s.eat(',')
+                if not more or any(s.at(d) for d in ENDS):
+                    break
+        elif s.eat('decreases'):
+            measure = s.expr()
+            s.eat(',')
+        elif s.at('reads'):
+            s.p += 1
+            s.need('at')
+            s.need('most')
+            times = s.expr()
+            if not s.eat('time'):
+                s.need('times')
+            s.need(',')
+            s.need('at')
+            s.need('most')
+            size = s.expr()
+            s.need('bytes')
+            s.eat(',')
+            extra.append(('reads', times, size))
+        elif s.at('free') and s.peek(1)[0] == 'id':
+            s.p += 1
+            while True:
+                s.name()
+                if s.eat('['):
+                    s.expr()
+                    s.need('..')
+                    s.need(']')
+                if not s.eat(',') or s.peek()[0] != 'id' or s.peek()[1] in ENDS:
+                    break
+        elif s.at('within'):
+            s.p += 1
+            extra.append(('within', s.expr()))
+            s.need('steps')
+            s.eat(',')
+        else:
+            break
+    return {'params': params, 'result': result, 'requires': requires, 'ensures': ensures, 'extra': extra, 'measure': measure}
+
+
+def hlex(text):
+    out = []
+    for m in re.finditer(r"\s+|(\d+)|([A-Za-z_][A-Za-z_0-9']*)|(/\\|\\/|==>|<=>|<=|->|[()!?@~=<+*\\.:,#\[\]-])", text):
+        if m.group(1):
+            out.append(('num', int(m.group(1))))
+        elif m.group(2):
+            out.append(('id', m.group(2)))
+        elif m.group(3):
+            out.append(('sym', m.group(3)))
+    return out
+
+
+class Hol:
+    def __init__(self, toks):
+        self.t = toks
+        self.p = 0
+
+    def peek(self):
+        return self.t[self.p] if self.p < len(self.t) else ('end', '')
+
+    def eat(self, v):
+        if self.peek()[1] == v and self.peek()[0] != 'num':
+            self.p += 1
+            return True
+        return False
+
+    def need(self, v):
+        if not self.eat(v):
+            raise No('logic: expected %s at %s' % (v, self.peek()[1]))
+
+    def term(self):
+        left = self.imp()
+        while self.eat('<=>'):
+            left = ('op', '<=>', left, self.imp())
+        return left
+
+    def imp(self):
+        left = self.disj()
+        if self.eat('==>'):
+            return ('op', '==>', left, self.imp())
+        return left
+
+    def disj(self):
+        left = self.conj()
+        if self.eat('\\/'):
+            return ('op', '\\/', left, self.disj())
+        return left
+
+    def conj(self):
+        left = self.neg()
+        if self.eat('/\\'):
+            return ('op', '/\\', left, self.conj())
+        return left
+
+    def neg(self):
+        if self.eat('~'):
+            return ('not', self.neg())
+        return self.cmp()
+
+    def cmp(self):
+        left = self.add()
+        for op in ('=', '<=', '<'):
+            if self.eat(op):
+                return ('op', op, left, self.add())
+        return left
+
+    def add(self):
+        left = self.mul()
+        while self.eat('+'):
+            left = ('op', '+', left, self.mul())
+        return left
+
+    def mul(self):
+        left = self.app()
+        while self.eat('*'):
+            left = ('op', '*', left, self.app())
+        return left
+
+    def starts(self):
+        k, v = self.peek()
+        if k == 'num':
+            return True
+        if k == 'id':
+            return v not in ('then', 'else')
+        return v in ('(', '!', '?', '@', '\\')
+
+    def app(self):
+        head = self.atom()
+        args = []
+        while self.starts():
+            args.append(self.atom())
+        return ('app', head, args) if args else head
+
+    def atom(self):
+        k, v = self.peek()
+        if k == 'num':
+            self.p += 1
+            return ('num', v)
+        if k == 'id' and v == 'if':
+            self.p += 1
+            c = self.term()
+            self.need('then')
+            a = self.term()
+            self.need('else')
+            return ('if', c, a, self.term())
+        if k == 'id':
+            self.p += 1
+            return ('id', v)
+        if v == '(':
+            self.p += 1
+            e = self.term()
+            if self.eat(':'):
+                self.type()
+            self.need(')')
+            return e
+        if v in ('!', '?', '@', '\\'):
+            self.p += 1
+            names = []
+            while not self.eat('.'):
+                if self.eat('('):
+                    x = self.peek()[1]
+                    self.p += 1
+                    self.need(':')
+                    names.append((x, self.type()))
+                    self.need(')')
+                else:
+                    names.append((self.peek()[1], ''))
+                    self.p += 1
+            return ('bind', v, names, self.term())
+        raise No('logic: unexpected %s' % (v,))
+
+    def type(self):
+        depth, out = 0, []
+        while True:
+            k, v = self.peek()
+            if k == 'end' or (depth == 0 and v == ')'):
+                return ' '.join(out)
+            depth += v == '('
+            depth -= v == ')'
+            out.append(str(v))
+            self.p += 1
+
+
+def conjuncts(t):
+    if t[0] == 'op' and t[1] == '/\\':
+        return [t[2]] + conjuncts(t[3])
+    return [t]
+
+
+def top_clauses(text):
+    parts, depth, start = [], 0, 0
+    i = 0
+    while i < len(text):
+        c = text[i]
+        if c == '(':
+            depth += 1
+        elif c == ')':
+            depth -= 1
+        elif depth == 0 and text.startswith('/\\', i):
+            parts.append(text[start:i])
+            start = i + 2
+            i += 1
+        i += 1
+    parts.append(text[start:])
+    return [p.strip() for p in parts]
+
+
+def bare(x):
+    return x.rstrip("'")
+
+
+def back(t, ctx):
+    go = lambda u: back(u, ctx)
+    kind = t[0]
+    if kind == 'num':
+        return t
+    if kind == 'id':
+        v = bare(t[1])
+        if v == 'T':
+            return ('bool', True)
+        if v == 'F':
+            return ('bool', False)
+        if v == 'SNil':
+            return ('call', '#nil', [])
+        if v.startswith('v_'):
+            x = v[2:]
+            return ('old', x) if ctx['after'] and x in ctx['mut'] else ('var', x)
+        if v.startswith('w_'):
+            return ('var', v[2:])
+        if v.startswith('s_'):
+            x = v[2:]
+            return ('old', x) if ctx['after'] and x in ctx['mut'] else ('var', x)
+        if v.startswith('t_'):
+            return ('var', v[2:])
+        if v.startswith('spec_'):
+            return ('call', v[5:], [])
+        return ('call', '#' + SAME.get(v, v), [])
+    if kind == 'not':
+        inner = go(t[1])
+        if inner[0] == 'bin' and inner[1] == '==' and inner[2][0] in ('var', 'old') and inner[3] == ('num', 0) and type_of(inner[2][1], ctx) == 'bool':
+            return ('not', ('not', inner[2]))
+        return ('not', inner)
+    if kind == 'if':
+        return ('if', go(t[1]), go(t[2]), go(t[3]))
+    if kind == 'op':
+        return ('bin', INFIX[t[1]], go(t[2]), go(t[3]))
+    if kind == 'bind':
+        q, names, body = t[1], t[2], t[3]
+        if q == '\\':
+            return ('lam', [bare(n)[2:] if n.startswith('v_') else n for n, _ in names], go(body))
+        if len(names) != 1:
+            raise No('logic: a binder of %d names' % len(names))
+        x, ty = names[0]
+        if x == 'pel_q' and q == '!':
+            return extensional(body, ctx)
+        name = bare(x)[2:] if x.startswith('v_') else x
+        if ty:
+            return ('tquant', {'!': 'forall', '?': 'exists', '@': 'choose'}[q], name, kind_of(ty), go(body))
+        want = '==>' if q == '!' else '/\\'
+        if body[0] == 'op' and body[1] == want and body[2][0] == 'op' and body[2][1] == '/\\':
+            lo, hi = body[2][2], body[2][3]
+            if lo[0] == 'op' and lo[1] == '<=' and lo[3] == ('id', x) and hi[0] == 'op' and hi[1] == '<' and hi[2] == ('id', x):
+                return ('quant', q == '!', name, go(lo[2]), go(hi[3]), go(body[3]))
+        raise No('logic: a quantifier that is not a range')
+    if kind == 'app':
+        head, args = t[1], t[2]
+        if head[0] == 'id':
+            h = head[1]
+            if h in WORDS and len(args) == 2:
+                return ('bin', WORDS[h], go(args[0]), go(args[1]))
+            if h == 'sq_at' and len(args) == 2:
+                return ('idx', go(args[0]), go(args[1]))
+            if h in ('sq_len', 'gs_len') and len(args) == 1:
+                return ('len', go(args[0]))
+            if h == 'gs_at' and len(args) == 2:
+                return ('idx', go(args[0]), go(args[1]))
+            if h == 'sq_of' and len(args) == 2:
+                put = putting(args[0], args[1], ctx)
+                if put:
+                    return put
+            if h.startswith('spec_') and h.endswith('_case') and h[5:-5] in ctx['enums'] and len(args) == 1 + len(ctx['enums'][h[5:-5]]):
+                arms = []
+                scrut = go(args[0])
+                ctx['depth'] += 1
+                for (variant, kinds), arm in zip(ctx['enums'][h[5:-5]], args[1:]):
+                    names, fresh = {}, []
+                    if kinds:
+                        if arm[0] != 'bind' or arm[1] != '\\' or len(arm[2]) != len(kinds):
+                            raise No('logic: an arm of %s without its %d names' % (variant, len(kinds)))
+                        for k, (n, _) in enumerate(arm[2]):
+                            fresh.append('_%d_%d' % (ctx['depth'], k))
+                            names[bare(n)[2:] if n.startswith('v_') else n] = fresh[-1]
+                            ctx['types'][fresh[-1]] = kinds[k]
+                        arm = arm[3]
+                    arms.append((variant, fresh, rename(go(arm), names)))
+                ctx['depth'] -= 1
+                return ('match', scrut, arms)
+            if h.startswith('dec_') and h[4:] in ctx['enums'] and args:
+                given = [go(a) for a in args]
+                for x, ty in ctx['types'].items():
+                    if named(ty) == h[4:] and given == packed(x, h[4:], ctx):
+                        return ('var', x)
+            if h.startswith('spec_') and len(args) == 1:
+                for name, fields in ctx['structs'].items():
+                    for f, _ in fields:
+                        if h == 'spec_%s_%s' % (name, f):
+                            inner = go(args[0])
+                            if inner[0] in ('var', 'old'):
+                                return (inner[0], inner[1] + '.' + f)
+            if h.startswith('spec_'):
+                return ('call', h[5:], [go(a) for a in args])
+            if h in BACK and len(args) == BACK[h][1]:
+                given = [go(a) for a in args]
+                return ('call', '#m.' + BACK[h][0], given[::-1] if h == 'set_in' else given)
+            if h.startswith('v_'):
+                return ('call', '#app', [('var', bare(h)[2:])] + [go(a) for a in args])
+            return ('call', '#' + SAME.get(h, h), [go(a) for a in args])
+        if head[0] == 'app' and head[1] == ('id', 'sq_at') and len(head[2]) == 1 and len(args) == 1:
+            return ('idx', go(head[2][0]), go(args[0]))
+        raise No('logic: an application of something that is not a name')
+    raise No('logic: %s' % kind)
+
+
+def kind_of(ty):
+    words = re.findall(r'[A-Za-z_][A-Za-z_0-9]*|\[u8\]', ty)
+    out = []
+    for w in words:
+        if w in ('nat', 'int', 'num'):
+            out.append('nat')
+        elif w == '[u8]':
+            out.append('seq')
+        else:
+            out.append(w[5:] if w.startswith('spec_') else w)
+    return ' '.join(sorted(out))
+
+
+def putting(length, fun, ctx):
+    if fun[0] != 'bind' or fun[1] != '\\' or fun[2] != [('pel_j', '')]:
+        return None
+    body = fun[3]
+    if body[0] != 'if' or body[1][0] != 'op' or body[1][1] != '=' or body[1][2] != ('id', 'pel_j'):
+        return None
+    rest = body[3]
+    if rest[0] != 'app' or rest[1] != ('id', 'sq_at') or len(rest[2]) != 2 or rest[2][1] != ('id', 'pel_j'):
+        return None
+    if length != ('app', ('id', 'sq_len'), [rest[2][0]]):
+        return None
+    return ('call', '#put', [back(rest[2][0], ctx), back(body[1][3], ctx), back(body[2], ctx)])
+
+
+def extensional(body, ctx):
+    q = ('id', 'pel_q')
+    if body[0] == 'op' and body[1] == '<=>':
+        a, b = body[2], body[3]
+        if a[0] == 'app' and a[1] == ('id', 'set_in') and b[0] == 'app' and b[1] == ('id', 'set_in') and a[2][0] == q and b[2][0] == q:
+            return ('call', '#set_eq', [back(a[2][1], ctx), back(b[2][1], ctx)])
+    if body[0] == 'op' and body[1] == '=':
+        a, b = body[2], body[3]
+        if a[0] == 'app' and a[1] == ('id', 'map_get') and b[0] == 'app' and b[1] == ('id', 'map_get') and a[2][1] == q and b[2][1] == q:
+            return ('call', '#map_eq', [back(a[2][0], ctx), back(b[2][0], ctx)])
+    raise No('logic: a quantifier over pel_q')
+
+
+def norm(e, ctx):
+    go = lambda u: norm(u, ctx)
+    kind = e[0]
+    if kind in ('num', 'bool'):
+        return e
+    if kind in ('var', 'old'):
+        x = e[1]
+        base = x.split('.')[0]
+        at = 'old' if kind == 'old' and ctx['after'] and base in ctx['mut'] else 'var'
+        if ctx['flat'] and '.' in x and named(ctx['types'].get(base)) in ctx['structs']:
+            ty = ctx['types'][base]
+            flat = leaves(named(ty), ctx['structs'])
+            rest = x.split('.', 1)[1]
+            if ty.strip().startswith('&') and '[' not in ty and rest in dict(flat):
+                cell = ('idx', (at, base), ('num', [f for f, _ in flat].index(rest)))
+                return ('not', ('bin', '==', cell, ('num', 0))) if dict(flat)[rest] == 'bool' else cell
+            return (at, x.replace('.', '_'))
+        if not ctx['flat'] and type_of(x, ctx) == 'bool' and '.' in x:
+            return ('not', ('not', (at, x)))
+        return (at, x)
+    if kind == 'match':
+        scrut = go(e[1])
+        order = None
+        for name, variants in ctx['enums'].items():
+            if all(any(v == a[0] for v, _ in variants) for a in e[2]):
+                order = [v for v, _ in variants]
+                break
+        if order is None or sorted(a[0] for a in e[2]) != sorted(order):
+            raise No('source: a match that does not name each variant once')
+        arms = sorted(e[2], key=lambda a: order.index(a[0]))
+        kinds = dict(ctx['enums'][name])
+        ctx['depth'] += 1
+        out = []
+        for variant, binds, body in arms:
+            if len(binds) != len(kinds[variant]):
+                raise No('source: an arm of %s with %d names' % (variant, len(binds)))
+            names, fresh = {}, []
+            for k, b in enumerate(binds):
+                fresh.append('_%d_%d' % (ctx['depth'], k))
+                ctx['types'][fresh[-1]] = kinds[variant][k]
+                if isinstance(b, dict):
+                    for to, f in b.items():
+                        names[to] = fresh[-1] + '.' + f
+                else:
+                    names[b] = fresh[-1]
+            out.append((variant, fresh, go(rename(body, names))))
+        ctx['depth'] -= 1
+        return ('match', scrut, out)
+    if kind == 'len':
+        if ctx['flat'] and e[1][0] in ('var', 'old') and rows(e[1][1], ctx):
+            return ('var', e[1][1] + '__n')
+        inner = go(e[1])
+        if inner[0] == 'old' and '.' not in inner[1]:
+            inner = ('var', inner[1])
+        return ('len', inner)
+    if kind == 'idx':
+        if ctx['flat'] and e[1][0] in ('var', 'old') and '.' in e[1][1] and rows(e[1][1].split('.')[0], ctx):
+            base, rest = e[1][1].split('.', 1)
+            flat = leaves(rows(base, ctx), ctx['structs'])
+            if rest not in dict(flat):
+                raise No('source: the field %s of a row' % rest)
+            at = 'old' if e[1][0] == 'old' and ctx['after'] and base in ctx['mut'] else 'var'
+            cell = ('idx', (at, base), scaled(len(flat), go(e[2]), [f for f, _ in flat].index(rest)))
+            return ('not', ('bin', '==', cell, ('num', 0))) if dict(flat)[rest] == 'bool' else cell
+        return ('idx', go(e[1]), go(e[2]))
+    if kind == 'not':
+        return ('not', go(e[1]))
+    if kind == 'cast':
+        return go(e[1])
+    if kind == 'if':
+        return ('if', go(e[1]), go(e[2]), go(e[3]))
+    if kind == 'bin':
+        op, x, y = e[1], go(e[2]), go(e[3])
+        if op == '>':
+            return ('bin', '<', y, x)
+        if op == '>=':
+            return ('bin', '<=', y, x)
+        if op == '!=':
+            return ('not', ('bin', '==', x, y))
+        if op in ('<<', '>>'):
+            if y[0] != 'num' or y[1] >= 64:
+                raise No('a shift by something that is not a literal')
+            return ('bin', '*' if op == '<<' else '/', x, ('num', 1 << y[1]))
+        return ('bin', op, x, y)
+    if kind == 'call':
+        if e[1] == 'f64_bits' and len(e[2]) == 1 and e[2][0][0] in ('var', 'old') and type_of(e[2][0][1], ctx) == 'f64':
+            return go(e[2][0])
+        args = []
+        for a in e[2]:
+            a = go(a)
+            if not e[1].startswith('#') and a[0] in ('var', 'old') and named(type_of(a[1], ctx)) in ctx['structs'] and '[' not in (type_of(a[1], ctx) or ''):
+                for f, ty in leaves(named(type_of(a[1], ctx)), ctx['structs']):
+                    args.append(go((a[0], a[1] + '.' + f)))
+            else:
+                args.append(a)
+        return ('call', NAMES.get(e[1], e[1]), args)
+    if kind == 'quant':
+        return ('quant', e[1], e[2], go(e[3]), go(e[4]), go(e[5]))
+    if kind == 'tquant':
+        return ('tquant', e[1], e[2], kind_of(e[3]), go(e[4]))
+    if kind == 'lam':
+        return ('lam', e[1], go(e[2]))
+    raise No('source: %s' % kind)
+
+
+def rows(x, ctx):
+    ty = ctx['types'].get(x) or ''
+    return named(ty) if '[' in ty and named(ty) in ctx['structs'] else None
+
+
+def scaled(k, i, j):
+    if i[0] == 'num':
+        return ('num', k * i[1] + j)
+    base = i if k == 1 else ('bin', '*', ('num', k), i)
+    return base if j == 0 else ('bin', '+', base, ('num', j))
+
+
+def unnot(e):
+    if isinstance(e, list):
+        return [unnot(x) for x in e]
+    if not isinstance(e, tuple):
+        return e
+    while e and e[0] == 'not' and e[1][0] == 'not' and e[1][1][0] == 'not':
+        e = e[1][1]
+    return tuple(unnot(x) for x in e)
+
+
+def implied(part, ctx):
+    out = []
+    lens, limits = [], []
+    for x, ty in ctx['params']:
+        name = named(ty)
+        if name not in ctx['structs'] or not ty.strip().startswith('&'):
+            continue
+        flat = leaves(name, ctx['structs'])
+        k = len(flat)
+        if part == 'ensures' and x not in ctx['mut']:
+            continue
+        if '[' in ty:
+            n = ('var', x + '__n')
+            lens.append(('bin', '==', ('len', ('var', x)), n if k == 1 else ('bin', '*', ('num', k), n)))
+            for j, (f, t) in enumerate(flat):
+                if t in LIMITS:
+                    cell = ('idx', ('var', x), scaled(k, ('var', 'pel__j'), j))
+                    limits.append(('quant', True, 'pel__j', ('num', 0), n, ('bin', '<', cell, ('num', LIMITS[t]))))
+        else:
+            lens.append(('bin', '==', ('len', ('var', x)), ('num', k)))
+            for j, (f, t) in enumerate(flat):
+                if t in LIMITS:
+                    limits.append(('bin', '<', ('idx', ('var', x), ('num', j)), ('num', LIMITS[t])))
+    return (lens if part == 'requires' else []) + limits
+
+
+def places(name, ctx):
+    variants = ctx['enums'][name]
+    bits = [max(1, (len(variants) - 1).bit_length())]
+    k = 0
+    while True:
+        found = None
+        for _, kinds in variants:
+            flat = []
+            for ty in kinds:
+                flat += [t for _, t in leaves(named(ty), ctx['structs'])] if named(ty) in ctx['structs'] else [ty]
+            if k < len(flat):
+                found = flat[k]
+                break
+        if found is None:
+            return bits
+        bits.append((LIMITS[found] - 1).bit_length() if found in LIMITS else 64)
+        k += 1
+
+
+def packed(x, name, ctx):
+    bits = places(name, ctx)
+    if sum(bits) > 64:
+        return None
+    out, at = [], 0
+    for j, b in enumerate(bits):
+        e = ('var', x)
+        if at:
+            e = ('bin', '/', e, ('num', 1 << at))
+        if j + 1 < len(bits):
+            e = ('bin', '%', e, ('num', 1 << b))
+        out.append(e)
+        at += b
+    return out
+
+
+def tag_limits(ctx):
+    out = []
+    if not ctx['result'] or named(ctx['result'][1]) not in ctx['enums']:
+        return out
+    x, name = ctx['result'][0], named(ctx['result'][1])
+    cells = packed(x, name, ctx)
+    n = len(ctx['enums'][name])
+    if cells and n < (1 << places(name, ctx)[0]):
+        out.append(('bin', '<', cells[0], ('num', n)))
+    return out
+
+
+def lenless(e):
+    if e[0] == 'len' and e[1][0] == 'old' and '.' not in e[1][1]:
+        return ('len', ('var', e[1][1]))
+    if e[0] in ('num', 'bool', 'var', 'old'):
+        return e
+    return tuple(lenless(x) if isinstance(x, tuple) else [lenless(y) if isinstance(y, tuple) else y for y in x] if isinstance(x, list) else x for x in e)
+
+
+PREC = {'<==>': 0, '==>': 0, '||': 1, '&&': 2, '==': 3, '<': 3, '<=': 3, '|': 4, '^': 5, '&': 6, '+': 8, '-': 8, '*': 9, '/': 9, '%': 9}
+
+
+def show(e, level=0):
+    kind = e[0]
+    if kind == 'num':
+        return str(e[1])
+    if kind == 'bool':
+        return 'true' if e[1] else 'false'
+    if kind == 'var':
+        return e[1]
+    if kind == 'old':
+        return 'old(%s)' % e[1]
+    if kind == 'len':
+        return show(e[1], 11) + '.len()'
+    if kind == 'idx':
+        return '%s[%s]' % (show(e[1], 11), show(e[2]))
+    if kind == 'not':
+        return '!' + show(e[1], 10)
+    if kind == 'if':
+        return 'if %s { %s } else { %s }' % (show(e[1]), show(e[2]), show(e[3]))
+    if kind == 'bin':
+        p = PREC[e[1]]
+        if p == 0:
+            text = '%s %s %s' % (show(e[2], 1), e[1], show(e[3], 0))
+        elif p == 3:
+            text = '%s %s %s' % (show(e[2], 4), e[1], show(e[3], 4))
+        else:
+            text = '%s %s %s' % (show(e[2], p), e[1], show(e[3], p + 1))
+        return '(%s)' % text if p < level or (p == 0 and level > 0) else text
+    if kind == 'call':
+        f = e[1]
+        if f == '#nil':
+            return '[]'
+        if f == '#put':
+            return '%s.put(%s, %s)' % (show(e[2][0], 11), show(e[2][1]), show(e[2][2]))
+        if f == '#sq_sub':
+            return '%s[%s..%s]' % (show(e[2][0], 11), show(e[2][1], 4), show(e[2][2], 4))
+        if f == '#app':
+            return '%s(%s)' % (show(e[2][0], 11), ', '.join(show(a) for a in e[2][1:]))
+        if f.startswith('#m.') and e[2]:
+            return '%s.%s(%s)' % (show(e[2][0], 11), f[3:], ', '.join(show(a) for a in e[2][1:]))
+        return '%s(%s)' % (f.lstrip('#'), ', '.join(show(a) for a in e[2]))
+    if kind == 'quant':
+        text = '%s %s in %s..%s: %s' % ('forall' if e[1] else 'exists', e[2], show(e[3], 4), show(e[4], 4), show(e[5]))
+        return '(%s)' % text if level > 0 else text
+    if kind == 'tquant':
+        text = '%s %s: %s: %s' % (e[1], e[2], e[3], show(e[4]))
+        return '(%s)' % text if level > 0 else text
+    if kind == 'lam':
+        return '|%s| %s' % (', '.join(e[1]), show(e[2]))
+    if kind == 'match':
+        arms = ', '.join('%s%s => %s' % (v, '(%s)' % ', '.join(n) if n else '', show(b)) for v, n, b in e[2])
+        return 'match %s { %s }' % (show(e[1]), arms)
+    return '<%s>' % kind
+
+
+def faces(build):
+    out = {}
+    for name in sorted(os.listdir(build)):
+        if not name.endswith('_face.thy') and not name.endswith('_shape.thy'):
+            continue
+        text = open(os.path.join(build, name)).read()
+        for m in re.finditer(r'define pel_(\w+?)_(requires|ensures|vrequires|vensures)((?: \([^()]*\))*) =\s*(.*?);\n', text, re.S):
+            binders = re.findall(r'\((\w+\'*):([^()]*)\)', m.group(3))
+            out.setdefault(m.group(1), {})[m.group(2)] = (binders, m.group(4))
+    return out
+
+
+def one(name, f, face, structs, enums):
+    lines, bad = [], 0
+    if 'error' in f:
+        return ['  %s: the source contract is not read: %s' % (name, f['error'])], 1, 0, 0
+    value = 'vrequires' in face and 'vensures' in face
+    mut = set()
+    for key, (binders, _) in face.items():
+        if key.startswith('v') != value:
+            continue
+        for b, _ in binders:
+            if b.startswith('t_') or b.startswith('w_'):
+                mut.add(b[2:])
+    same = ruled = 0
+    for part in ('requires', 'ensures'):
+        key = 'v' + part if value else part
+        if key not in face:
+            lines.append('  %s: no %s in the interface' % (name, part))
+            bad += 1
+            continue
+        types = dict(f['params'])
+        if f['result']:
+            types[f['result'][0]] = f['result'][1]
+        ctx = {'after': part == 'ensures', 'mut': mut, 'structs': structs, 'enums': enums, 'types': types, 'depth': 0, 'flat': not value, 'params': f['params'], 'result': f['result']}
+        written = f[part]
+        texts = top_clauses(face[key][1])
+        if texts == ['T']:
+            texts = []
+        extra = [lenless(x) for x in implied(part, ctx)] if not value else tag_limits(ctx) if part == 'ensures' else []
+        if extra:
+            kept = []
+            for t in texts:
+                try:
+                    got = lenless(unnot(back(Hol(hlex(t)).term(), ctx)))
+                except No:
+                    kept.append(t)
+                    continue
+                if got in extra:
+                    extra.remove(got)
+                    ruled += 1
+                else:
+                    kept.append(t)
+            texts = kept
+            for x in extra:
+                lines.append('  %s: %s: the clause the rules for structs add is not in the logic: %s' % (name, part, show(x)))
+                bad += 1
+        if len(texts) != len(written):
+            lines.append('  %s: %s: %d written, %d in the logic' % (name, part, len(written), len(texts)))
+            for t in texts:
+                try:
+                    lines.append('      logic reads: %s' % show(back(Hol(hlex(t)).term(), ctx)))
+                except No as e:
+                    lines.append('      logic: %s (%s)' % (t, e))
+            bad += 1
+            continue
+        for k, (w, t) in enumerate(zip(written, texts)):
+            try:
+                a = lenless(unnot(norm(w, ctx)))
+            except No as e:
+                lines.append('  %s: %s %d: %s' % (name, part, k + 1, e))
+                bad += 1
+                continue
+            try:
+                h = Hol(hlex(t))
+                tree = h.term()
+                if h.p != len(h.t):
+                    raise No('logic: text left over at %s' % (h.peek()[1],))
+                b = lenless(unnot(back(tree, ctx)))
+            except No as e:
+                lines.append('  %s: %s %d: %s' % (name, part, k + 1, e))
+                lines.append('      written:     %s' % show(a))
+                lines.append('      logic:       %s' % t)
+                bad += 1
+                continue
+            if a == b:
+                same += 1
+            else:
+                lines.append('  %s: %s %d differs' % (name, part, k + 1))
+                lines.append('      written:     %s' % show(a))
+                lines.append('      logic reads: %s' % show(b))
+                bad += 1
+    return lines, bad, same, ruled
+
+
+def lin(e):
+    if isinstance(e, list):
+        return [lin(x) for x in e]
+    if not isinstance(e, tuple):
+        return e
+    if e and e[0] == 'bin' and e[1] in ('+', '-'):
+        got = chain(e)
+        if got is not None:
+            terms, k = got
+            out = None
+            for t in terms:
+                out = t if out is None else ('bin', '+', out, t)
+            if out is None:
+                return ('num', k)
+            return ('bin', '+', out, ('num', k)) if k else out
+    return tuple(lin(x) for x in e)
+
+
+def chain(e):
+    if e[0] == 'num':
+        return [], e[1]
+    if e[0] == 'bin' and e[1] == '+':
+        a, b = chain(e[2]), chain(e[3])
+        return a[0] + b[0], a[1] + b[1]
+    if e[0] == 'bin' and e[1] == '-' and e[3][0] == 'num':
+        a = chain(e[2])
+        if a[1] >= e[3][1]:
+            return a[0], a[1] - e[3][1]
+    return [tuple(lin(x) for x in e)], 0
+
+
+def vocab(build):
+    plain, rules = {}, {}
+    for name in sorted(os.listdir(build)):
+        if not name.endswith('.thy') or not (name.startswith('vocab') or name.endswith('_face.thy')):
+            continue
+        text = open(os.path.join(build, name)).read()
+        for m in re.finditer(r'define spec_(\w+)((?: \([^()]*\))*) =\s*(.*?);\n', text, re.S):
+            if m.group(1).endswith('_raw'):
+                continue
+            binders = re.findall(r"\((\w+'*):([^()]*)\)", m.group(2))
+            plain[m.group(1)] = (binders, m.group(3), m.group(3).strip().startswith('spec_%s_raw' % m.group(1)))
+        for m in re.finditer(r'theorem spec_(\w+) \[simp\]: (.*?)\nproof', text, re.S):
+            rules[m.group(1)] = m.group(2)
+    return plain, rules
+
+
+def spec_one(name, f, plain, rules, structs, enums):
+    if 'error' in f:
+        return ['  spec fn %s: the source is not read: %s' % (name, f['error'])], 1, 0
+    binders, text, raw = plain[name]
+    types = dict(f['params'])
+    ctx = {'after': False, 'mut': set(), 'structs': structs, 'enums': enums, 'types': types, 'depth': 0, 'flat': True, 'params': f['params'], 'result': None}
+    wide = []
+    for x, ty in f['params']:
+        if named(ty) in structs and '[' not in ty:
+            wide += [(x + '_' + g.replace('.', '_'), t) for g, t in leaves(named(ty), structs)]
+        else:
+            wide.append((x, ty))
+    lines, bad, same = [], 0, 0
+
+    def differ(what, a, b):
+        lines.append('  spec fn %s: %s differs' % (name, what))
+        lines.append('      written:     %s' % show(a))
+        lines.append('      logic reads: %s' % show(b))
+
+    def logic(t):
+        h = Hol(hlex(t))
+        tree = h.term()
+        if h.p != len(h.t):
+            raise No('logic: text left over at %s' % (h.peek()[1],))
+        return tree
+    try:
+        if [bare(b)[2:] for b, _ in binders] != [x if not (f['measure'] and raw and f['measure'] == ('var', x)) else bare(b)[2:] for (x, _), (b, _) in zip(wide, binders)] or len(binders) != len(wide):
+            raise No('the parameters are %s in the logic' % ' '.join(b for b, _ in binders))
+        if not raw:
+            a = lenless(unnot(norm(f['body'], ctx)))
+            b = lenless(unnot(back(logic(text), ctx)))
+            if a == b:
+                return [], 0, 1
+            differ('the body', a, b)
+            return lines, 1, 0
+        measure = f['measure']
+        if not measure or measure[0] != 'var' or measure[1] not in types:
+            raise No('a recursion that does not count down a parameter')
+        n = measure[1]
+        at = [x for x, _ in f['params']].index(n)
+        body = f['body']
+        if named(types[n]) in enums:
+            if body[0] != 'match' or body[1] != ('var', n):
+                raise No('a recursion on %s that is not one match on it' % n)
+            whole = norm(body, ctx)
+            for (variant, kinds), (_, fresh, arm) in zip(enums[named(types[n])], whole[2]):
+                rule = rules.get('%s_%s' % (name, variant))
+                if rule is None:
+                    raise No('no rule for %s in the logic' % variant)
+                tree = logic(rule)
+                while tree[0] == 'bind' and tree[1] == '!':
+                    tree = tree[3]
+                if tree[0] != 'op' or tree[1] not in ('=', '<=>'):
+                    raise No('logic: the rule for %s is not an equation' % variant)
+                left = tree[2]
+                args = left[2] if left[0] == 'app' else []
+                pat = args[at] if at < len(args) else None
+                names = {}
+                given = pat[2] if pat and pat[0] == 'app' else []
+                if len(given) != len(kinds):
+                    raise No('logic: the rule for %s binds %d names' % (variant, len(given)))
+                for k, g in enumerate(given):
+                    names[bare(g[1])[2:]] = fresh[k]
+                    ctx['types'][fresh[k]] = kinds[k]
+                b = lenless(unnot(rename(back(tree[3], ctx), names)))
+                a = lenless(unnot(arm))
+                if a == b:
+                    same += 1
+                else:
+                    differ('the case %s' % variant, a, b)
+                    bad += 1
+            return lines, bad, same
+        if body[0] != 'if' or body[1] != ('bin', '==', ('var', n), ('num', 0)):
+            raise No('a recursion on %s that does not start with if %s == 0' % (n, n))
+        for rule, part, value in (('zero', body[2], ('num', 0)), ('next', body[3], ('bin', '+', ('var', 'rec'), ('num', 1)))):
+            stated = rules.get('%s_%s' % (name, rule))
+            if stated is None:
+                raise No('no rule %s in the logic' % rule)
+            tree = logic(stated)
+            while tree[0] == 'bind' and tree[1] == '!':
+                tree = tree[3]
+            if tree[0] != 'op' or tree[1] not in ('=', '<=>'):
+                raise No('logic: the rule %s is not an equation' % rule)
+            a = lin(lenless(unnot(substitute(norm(part, ctx), n, value))))
+            b = lin(lenless(unnot(back(tree[3], ctx))))
+            if a == b:
+                same += 1
+            else:
+                differ('the case %s' % rule, a, b)
+                bad += 1
+        return lines, bad, same
+    except No as e:
+        return ['  spec fn %s: %s' % (name, e)], 1, 0
+
+
+def substitute(e, n, value):
+    if isinstance(e, list):
+        return [substitute(x, n, value) for x in e]
+    if not isinstance(e, tuple):
+        return e
+    if e == ('var', n):
+        return value
+    return tuple(substitute(x, n, value) for x in e)
+
+
+def variants(text, binders):
+    out = []
+    swaps = {'<=': '<', '<': '<=', '/\\': '\\/', '\\/': '/\\', '==>': '/\\', '+': '*', '*': '+', 'DIFF': '+', 'DIV': 'MOD', 'MOD': 'DIV'}
+    names = [b for b, _ in binders]
+    for m in re.finditer(r"\d+|[A-Za-z_][A-Za-z_0-9']*|/\\|\\/|==>|<=>|<=|[<+*=]", text):
+        w = m.group(0)
+        new = []
+        if w.isdigit():
+            new.append(str(int(w) + 1))
+        elif w in swaps:
+            new.append(swaps[w])
+        elif w in names and text[max(0, m.start() - 7):m.start()] == 'sq_len ' and w[:2] in ('s_', 't_'):
+            new += [n for n in names if n != w and n[2:] != w[2:] and dict(binders)[n] == 'seq'][:2]
+        elif w in names:
+            kind = dict(binders)[w]
+            new += [n for n in names if n != w and dict(binders)[n] == kind][:2]
+        elif w == 'T':
+            new.append('F')
+        for n in new:
+            out.append((m.start(), w, n, text[:m.start()] + n + text[m.end():]))
+    parts = top_clauses(text)
+    if len(parts) > 1:
+        out.append((0, 'a clause', 'nothing', ' /\\ '.join(parts[1:])))
+        out.append((0, 'a clause', 'nothing', ' /\\ '.join(parts[:-1])))
+    out.append((0, 'nothing', 'a clause', text + ' /\\ (0 < 1)'))
+    return out
+
+
+def attack(name, f, face, structs, enums):
+    tried, missed = 0, []
+    if 'error' in f or one(name, f, face, structs, enums)[1]:
+        return 0, []
+    value = 'vrequires' in face and 'vensures' in face
+    for part in ('requires', 'ensures'):
+        key = 'v' + part if value else part
+        binders, text = face[key]
+        for at, old, new, changed in variants(text, binders):
+            other = dict(face)
+            other[key] = (binders, changed)
+            tried += 1
+            try:
+                caught = one(name, f, other, structs, enums)[1] > 0
+            except Exception:
+                caught = True
+            if not caught:
+                missed.append('  %s: %s: %s became %s at %d and the round trip still passes: %s' % (name, part, old, new, at, changed))
+    return tried, missed
+
+
+def project(src, build):
+    texts = []
+    for n in sorted(os.listdir(src)):
+        if n.endswith('.pel') or n.endswith('.peli'):
+            texts.append(open(os.path.join(src, n)).read())
+    lib = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'lib')
+    fns, structs, enums = read_source(texts)
+    specs = SPECS.pop(id(fns), {})
+    more = [open(os.path.join(lib, n)).read() for n in sorted(os.listdir(lib)) if n.endswith('.pel') or n.endswith('.peli')]
+    shared, structs2, enums2 = read_source(more)
+    for k, v in SPECS.pop(id(shared), {}).items():
+        specs.setdefault(k, v)
+    for k, v in shared.items():
+        fns.setdefault(k, v)
+    for k, v in structs2.items():
+        structs.setdefault(k, v)
+    for k, v in enums2.items():
+        enums.setdefault(k, v)
+    found = faces(build)
+    lines, bad, same, count, ruled = [], 0, 0, 0, 0
+    plain, rules = vocab(build)
+    for name in sorted(plain):
+        if ATTACK:
+            if name not in specs or spec_one(name, specs[name], plain, rules, structs, enums)[1]:
+                continue
+            binders, text, raw = plain[name]
+            trials = []
+            if raw:
+                used = ['zero', 'next'] + [v for variants_ in enums.values() for v, _ in variants_]
+                for key in sorted(rules):
+                    if key in [name + '_' + u for u in used] and '=' in rules[key]:
+                        head, _, tail = rules[key].partition(' = ')
+                        for at, old, new, changed in variants(tail, binders):
+                            if old != 'a clause' and new != 'a clause':
+                                trials.append((old, new, plain, dict(rules, **{key: head + ' = ' + changed})))
+            else:
+                for at, old, new, changed in variants(text, binders):
+                    if old != 'a clause' and new != 'a clause':
+                        trials.append((old, new, dict(plain, **{name: (binders, changed, raw)}), rules))
+            for old, new, p2, r2 in trials:
+                same += 1
+                try:
+                    caught = spec_one(name, specs[name], p2, r2, structs, enums)[1] > 0
+                except Exception:
+                    caught = True
+                if not caught:
+                    lines.append('  spec fn %s: %s became %s and the round trip still passes' % (name, old, new))
+                    bad += 1
+            continue
+        if name not in specs:
+            lines.append('  spec fn %s: in the logic and not in the source' % name)
+            bad += 1
+            continue
+        more, b, s = spec_one(name, specs[name], plain, rules, structs, enums)
+        lines += more
+        bad += b
+        same += s
+        WORDS_SEEN[0] += 1
+    for name in sorted(found):
+        if name not in fns:
+            lines.append('  %s: no such function in the source' % name)
+            bad += 1
+            continue
+        count += 1
+        if ATTACK:
+            tried, missed = attack(name, fns[name], found[name], structs, enums)
+            lines += missed
+            bad += len(missed)
+            same += tried
+            continue
+        more, b, s, r = one(name, fns[name], found[name], structs, enums)
+        lines += more
+        bad += b
+        same += s
+        ruled += r
+    return lines, bad, same, count, ruled
+
+
+ATTACK = False
+WORDS_SEEN = [0]
+
+
+def main():
+    global ATTACK
+    args = sys.argv[1:]
+    quiet = '--quiet' in args
+    ATTACK = '--attack' in args
+    args = [a for a in args if a not in ('--quiet', '--attack')]
+    total_bad = total_same = total_count = 0
+    for k in range(0, len(args), 2):
+        src, build = args[k], args[k + 1]
+        lines, bad, same, count, ruled = project(src, build)
+        total_bad += bad
+        total_same += same
+        total_count += count
+        if bad or not quiet:
+            if ATTACK:
+                print('%s: %d wrong translations tried, %d not caught' % (src, same, bad))
+            else:
+                print('%s: %d functions, %d clauses read back the same, %d added by the rules for structs, %d differences' % (src, count, same, ruled, bad))
+        for line in lines:
+            print(line)
+    if ATTACK:
+        print('round trip under attack: %d wrong translations of the contracts of %d projects, %d not caught' % (total_same, len(args) // 2, total_bad))
+    else:
+        print('round trip: %d functions and %d spec fns of %d projects, %d clauses and cases read back from the logic as written, %d differences' % (total_count, WORDS_SEEN[0], len(args) // 2, total_same, total_bad))
+    sys.exit(1 if total_bad else 0)
+
+
+if __name__ == '__main__':
+    main()

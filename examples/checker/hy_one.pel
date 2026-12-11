@@ -1,7 +1,18 @@
 pub fn hy_one(o: &mut [u64], t: u32) -> (r: u32)
+    ensures
+        o.len() == old(o).len(),
+        ob(old(o)) ==> hy_ext(old(o), o) && (r != NONE ==> one_at(o, r, t))
     free r, o
 {
+    ob(o);
+    ext_refl(o);
     let top = get(o, 5);
-    let k = hy_push(o, top, 0, t);
-    return hy_close(o, top, k);
+    assert top == o[5];
+    if top + 2 >= HPE {
+        return NONE;
+    }
+    if top <= HPB {
+        return NONE;
+    }
+    return hy_set1(o, top, t);
 }

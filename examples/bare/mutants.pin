@@ -1,0 +1,1 @@
+main a fixture with no `ensures` at all (two loops in a row, proved memory safe and nothing else; `exact = false`). Every change that stays in bounds is allowed.

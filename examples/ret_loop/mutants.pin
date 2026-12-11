@@ -1,0 +1,2 @@
+main is the caller of the example. Its result and output are free: the example is about the proof of put on the driver path.
+put may give up (r == 60) at any time by its contract; the example is about returns inside a loop after lemma calls, and says what holds when r < 60.

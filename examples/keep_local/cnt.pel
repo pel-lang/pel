@@ -1,0 +1,16 @@
+pub fn cnt(h: &[u64]) -> (r: u64)
+    free r
+{
+    let n = lim(h);
+    let mut k: u32 = 0;
+    let mut s: u64 = 0;
+    while k < n
+        invariant s <= 255
+        decreases n - k
+    {
+        let v = rd(h, k as usize);
+        s = (s + v) % 256;
+        k = k + 1;
+    }
+    return s;
+}

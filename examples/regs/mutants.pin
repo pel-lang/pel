@@ -1,0 +1,3 @@
+main a fixture for register allocation across calls: the contract is `r == 4` only; the four bytes written are open (`free out`).
+scan a fixture for a loop that keeps six values in registers: the contract is `r <= hi` only; which index is returned is open (`free r`).
+six a fixture for a call with six arguments: the contract is `r <= 3` only; which of the three tests count is open (`free r`).

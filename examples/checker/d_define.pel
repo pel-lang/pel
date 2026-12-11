@@ -28,7 +28,7 @@ pub fn d_define(o: &mut [u64], h: &mut [u64]) -> (r: u32)
         return 0;
     }
     let ty = tm_ty(h, t);
-    put(h, 8, ty);
+    hset(h, 8, ty);
     let ok = tm_tvs(h, t, FUEL);
     if ok == 0 {
         return 0;

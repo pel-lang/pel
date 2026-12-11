@@ -1,0 +1,12 @@
+pub fn main(input: &[u8], out: &mut [u8], heap: &mut [u64]) -> (r: usize)
+    requires out.len() >= 1, heap.len() >= 64
+    ensures r == 1
+    free out, heap
+{
+    let a = rd(heap, 4);
+    let b = rd(heap, 5);
+    let c = rd(heap, 6);
+    assert a == heap[4];
+    out[0] = ((b + c) % 256) as u8;
+    return 1;
+}

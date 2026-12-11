@@ -71,8 +71,16 @@ fn on_big_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T 
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [c, path, ..] = &args[..] {
+        if ["build", "approve", "door", "focus", "goal"].contains(&c.as_str()) {
+            if let Err(e) = pel::exe::settings(Path::new(path)) {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+    }
     let run = move || match &args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        ["build", path] if Path::new(path).is_dir() => pel::project::build(path),
+        ["build", path] if Path::new(path).is_dir() => pel::project::build(path).and_then(|_| pel::exe::constant_time(Path::new(path))),
         ["approve", path] => pel::project::approve(path, None),
         ["approve", path, "--all"] => pel::project::approve(path, Some(true)),
         ["approve", path, "--main"] => pel::project::approve(path, Some(false)),

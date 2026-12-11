@@ -9,6 +9,12 @@ mkdir -p $out
 mkdir -p build/checkall
 touch build/checkall/modules.start
 t=prover/theories
+python3 -I -B hol/mkdecode.py | cmp - $t/decoding.thy
+python3 -I -B hol/mkexec.py $out/exec.gen.thy
+cmp $out/exec.gen.thy $t/exec.thy
+mkdir -p $out/encgen
+python3 -I -B hol/mkenc.py $out/encgen
+for f in enc enc_a enc_b enc_c; do cmp $out/encgen/$f.thy $t/$f.thy; done
 m=examples/modules
 pel=./target/release/pel
 hidden=""

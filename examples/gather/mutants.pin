@@ -1,0 +1,1 @@
+gather the contract says the bytes read are in `buf[0..r]` in order; it does not say that reading goes on until the buffer is full, so stopping one byte early is allowed.

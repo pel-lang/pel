@@ -1,0 +1,2 @@
+main a fixture for recursion over a slice: the contract fixes `out[0]` only for input longer than 64 bytes; for shorter input the digit shown is open.
+count the contract is the bound `r <= s.len() - i` only; the weighted count is not stated.

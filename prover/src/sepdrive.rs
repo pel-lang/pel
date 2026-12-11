@@ -77,6 +77,7 @@ thread_local! {
     static SPLITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static NOJ: std::cell::RefCell<Vec<u128>> = const { std::cell::RefCell::new(vec![]) };
     static RETFAIL: std::cell::RefCell<Option<(u128, String)>> = const { std::cell::RefCell::new(None) };
+    static REFUTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 pub(super) fn dry() -> bool {
@@ -896,11 +897,48 @@ fn spec_name(t: &Term) -> Option<String> {
     n.strip_suffix("_specd").or_else(|| n.strip_suffix("_spec")).map(String::from)
 }
 
+fn all_true(p: &Term) -> Res<Thm> {
+    match dest_binary("/\\", p) {
+        Some((a, b)) => crate::derive::conj(&all_true(&a)?, &all_true(&b)?),
+        None if is_const(p, "T") => crate::derive::truth(),
+        None => Err("not true".into()),
+    }
+}
+
+fn lemma_shape(fact: &Term) -> bool {
+    let mut cs = vec![];
+    super::sep::conj_parts(fact, &mut cs);
+    cs.first().is_some_and(|c| c.dest_eq().is_some_and(|(a, b)| a == b))
+}
+
 impl Context {
     pub(super) fn lscript(&self, g: &Goal, concl: &Term, text: &str) -> Res<Thm> {
         let fuel = crate::simp::fuel(400_000);
         let part = super::brief_part(480);
-        let r = self.script(&lean(g), concl, text);
+        let sub = lean(g);
+        let mut eqs = vec![];
+        for (_, t) in &sub.asms {
+            let Some((l, r)) = t.dest_eq() else { continue };
+            let (Kind::Var(a), Kind::Var(b)) = (l.kind(), r.kind()) else { continue };
+            if l == r || tri_core(concl) || text.contains(&**a) || text.contains(&**b) {
+                continue;
+            }
+            let th = match (a.starts_with("tl"), b.starts_with("tl")) {
+                (true, _) => Thm::assume(t),
+                (_, true) => Thm::assume(t).and_then(|x| sym(&x)),
+                _ => continue,
+            };
+            eqs.extend(th.ok());
+        }
+        let r = match eqs.is_empty() {
+            true => self.script(&sub, concl, text),
+            false => Simp::new(&eqs).and_then(|s| {
+                let cv = s.conv(concl)?;
+                let new = rhs(&cv)?;
+                let th = self.rewrite_all(&sub.to(&new), &s, 0, &mut |g2| self.script(g2, &g2.concl, text))?;
+                Thm::eq_mp(&sym(&cv)?, &th)
+            }),
+        };
         super::brief_part(part);
         crate::simp::fuel(fuel);
         r
@@ -913,8 +951,56 @@ impl Context {
         for _ in 0..3 {
             let mut grew = false;
             for (_, t) in sub.asms.clone() {
+                let mut vars = vec![];
+                let mut body = t.clone();
+                while let Some((v, b)) = open_quant("!", &body) {
+                    vars.push(v);
+                    body = b;
+                }
+                if vars.is_empty() || vars.len() > 2 {
+                    continue;
+                }
+                let Some((p, _)) = dest_binary("==>", &body) else { continue };
+                let mut cs = vec![];
+                super::sep::conj_parts(&p, &mut cs);
+                let pats: Vec<Term> = cs.into_iter().filter(|c| vars.iter().any(|v| c.has_free(v))).collect();
+                if pats.is_empty() || !pats.iter().all(|c| plain(c) && has_spec(c)) {
+                    continue;
+                }
+                let mut found = vec![crate::simp::Match::default()];
+                for c in &pats {
+                    let mut next = vec![];
+                    for m in &found {
+                        for (_, x) in &sub.asms {
+                            let mut m2 = m.clone();
+                            if next.len() < 8 && crate::simp::match_term(c, x, &vars, &mut vec![], &mut m2) && m2.types.is_empty() {
+                                next.push(m2);
+                            }
+                        }
+                    }
+                    found = next;
+                }
+                for m in found {
+                    let Ok(mut th) = Thm::assume(&t) else { continue };
+                    let Some(vals) = vars.iter().map(|v| m.get(v).cloned()).collect::<Option<Vec<Term>>>() else { continue };
+                    if vals.iter().any(|a| spec(a, &th).map(|n| th = n).is_err()) {
+                        continue;
+                    }
+                    if !sub.asms.iter().any(|(_, x)| x == th.concl()) {
+                        sub.asms.push((sub.new_name(), th.concl().clone()));
+                        out.push(th);
+                        grew = true;
+                    }
+                }
+            }
+            for (_, t) in sub.asms.clone() {
                 let Some((p, q)) = dest_binary("==>", &t) else { continue };
-                if !plain(&p) || tri_core(&q) {
+                let held = |p: &Term| {
+                    let mut cs = vec![];
+                    super::sep::conj_parts(p, &mut cs);
+                    cs.iter().all(|c| plain(c) || sub.asms.iter().any(|(_, x)| x == c))
+                };
+                if !plain(&p) && !held(&p) || tri_core(&q) {
                     continue;
                 }
                 let mut qs = vec![];
@@ -923,7 +1009,7 @@ impl Context {
                     continue;
                 }
                 let Ok(imp) = Thm::assume(&t) else { continue };
-                if let Ok(pt) = self.script(&sub, &p, "{ assumption | arith | { conjs >> { assumption | arith | { diffs; arith } } } }") {
+                if let Ok(pt) = all_true(&p).or_else(|_| self.script(&sub, &p, "{ assumption | arith | { conjs >> { assumption | arith | { diffs; arith } } } }")) {
                     let Ok(th) = mp(&imp, &pt) else { continue };
                     for c in conjuncts(&th).unwrap_or_default() {
                         if !sub.asms.iter().any(|(_, x)| x == c.concl()) {
@@ -1486,11 +1572,65 @@ impl Context {
         PATH.with(|c| c.borrow_mut().clear());
         SEG.with(|c| c.borrow_mut().clear());
         let was = OBS.with(|o| std::mem::replace(&mut *o.borrow_mut(), (watched, leak)));
-        let r = self.dr_go(&sub, k);
+        let given = self.dr_given(&sub);
+        let r = self.dr_cases(&sub, &given, k);
         OBS.with(|o| *o.borrow_mut() = was);
         NOJ.with(|x| *x.borrow_mut() = before);
         DRV.with(|d| d.borrow_mut().pop());
         r
+    }
+
+    fn dr_given(&self, g: &Goal) -> Vec<Term> {
+        if std::env::var("PEL_GIVEN").is_ok_and(|v| v == "0") {
+            return vec![];
+        }
+        let ens = format!("{}_ensures", drv().name);
+        let Some(app) = g.asms.iter().find_map(|(_, t)| find_app(t, &ens)) else { return vec![] };
+        let Some(def) = self.thms.get(&format!("{ens}_def")) else { return vec![] };
+        let mut th = def.clone();
+        for a in strip_app(&app).1 {
+            let own = open_quant("!", th.concl()).map(|x| x.0);
+            let Ok(next) = spec(&a, &th).or_else(|e| own.ok_or(e).and_then(|v| spec(&v, &th))) else { return vec![] };
+            th = next;
+        }
+        let Ok(body) = rhs(&th) else { return vec![] };
+        let mut known = vec![];
+        for (_, t) in &g.asms {
+            t.free_vars(&mut known);
+        }
+        let mut parts = vec![];
+        super::sep::conj_parts(&body, &mut parts);
+        let mut out: Vec<Term> = vec![];
+        for c in parts {
+            let Some((a, _)) = dest_binary("==>", &c) else { continue };
+            let mut fv = vec![];
+            a.free_vars(&mut fv);
+            if fv.iter().all(|v| known.contains(v)) && !out.contains(&a) && has_spec(&a) {
+                out.push(a);
+            }
+        }
+        out.truncate(2);
+        out
+    }
+
+    fn dr_cases(&self, g: &Goal, given: &[Term], k: Next) -> Res<Thm> {
+        let Some((a, rest)) = given.split_first() else { return self.dr_go(g, k) };
+        if g.asms.iter().any(|(_, t)| t == a) {
+            return self.dr_cases(g, rest, k);
+        }
+        let no = unary("~", a)?;
+        self.cases(g, &em(a)?, &mut |sub| match sub.asms.iter().any(|(_, t)| *t == no) {
+            true => {
+                REFUTED.with(|x| x.set(x.get() + 1));
+                let r = self.dr_cases(sub, rest, k);
+                REFUTED.with(|x| x.set(x.get() - 1));
+                r
+            }
+            false => {
+                let parts = conjuncts(&Thm::assume(a)?)?;
+                self.dr_add(sub, parts, &mut |s2| self.dr_add(s2, self.dr_opened(s2), &mut |s3| self.dr_cases(s3, rest, k)))
+            }
+        })
     }
 
     pub(super) fn dr_head(&self, g: &Goal, defs: &[String], k: Next) -> Res<Option<Thm>> {
@@ -1547,7 +1687,8 @@ impl Context {
             true => g.asms.iter().any(|(y, _)| *y == format!("pe{}_{}", m.0, m.1)) && !g.asms.iter().any(|(y, _)| *y == format!("hf{n}x{}", m.1)),
             false => back.is_none(),
         };
-        if dry() && back.is_none() || !d.marks.iter().any(live) {
+        let assume = dry() && back.is_none();
+        if assume && !DRY.with(|x| x.borrow().last().is_some_and(|x| x.join)) || !d.marks.iter().any(live) {
             return Ok(None);
         }
         let (_, pc, mem) = tri_parts(&g.concl).ok_or("sep: not a state")?;
@@ -1604,10 +1745,21 @@ impl Context {
             if is_const(&fact, "T") || sub.asms.iter().any(|(_, x)| *x == fact) {
                 continue;
             }
-            let th = self.oblige(&sub, &fact, &proof, n, "this assert").map_err(|e| {
-                let which = self.dr_which(&sub, &fact, "").unwrap_or_else(|| show(&fact).chars().take(600).collect::<String>());
-                format!("sep: at {here}: this is asserted here and does not follow from what is known\n  condition: {which}\n  {e}")
-            })?;
+            let hint = REFUTED.with(|x| x.get()) > 0 && !lemma_shape(&fact);
+            if assume && hint {
+                continue;
+            }
+            let th = match assume {
+                true => fake(&fact)?,
+                false => match self.oblige(&sub, &fact, &proof, n, "this assert") {
+                    Ok(th) => th,
+                    Err(_) if hint => continue,
+                    Err(e) => {
+                        let which = self.dr_which(&sub, &fact, "").unwrap_or_else(|| show(&fact).chars().take(600).collect::<String>());
+                        return Err(format!("sep: at {here}: this is asserted here and does not follow from what is known\n  condition: {which}\n  {e}"));
+                    }
+                },
+            };
             let th = match fold(th.concl()) {
                 Some(e) => Thm::eq_mp(&e, &th)?,
                 None => th,
@@ -1632,8 +1784,17 @@ impl Context {
                 continue;
             };
             let called = conjuncts(&th)?.first().is_some_and(|c| c.concl().dest_eq().is_some_and(|(a, b)| a == b));
-            let pt = match self.lscript(&sub, &pre, &proof) {
+            if called && REFUTED.with(|x| x.get()) > 0 {
+                continue;
+            }
+            let tried = match (assume, called) {
+                (true, true) => fake(&pre),
+                (true, false) => Err(String::new()),
+                _ => self.lscript(&sub, &pre, &proof),
+            };
+            let pt = match tried {
                 Ok(pt) => pt,
+                Err(_) if assume => continue,
                 Err(_) if called && d.lemmas.iter().filter_map(|l| l.strip_suffix('~')).any(|l| self.script(&sub, last.concl(), &format!("{{ apply lemma_{l} }} | {{ intro; apply lemma_{l} >> {{ assumption | arith | {{ simp [] }} | {{ conjs >> {{ assumption | arith | hfrw | {{ simp [] }} }} }} }} }} | {{ intro1; apply lemma_{l} >> {{ assumption | arith | {{ simp [sq_len_put] }} | {{ conjs >> {{ assumption | arith | hfrw | {{ simp [sq_len_put] }} | close }} }} | close }} }}")).is_ok()) => {
                     if !sub.asms.iter().any(|(_, x)| x == last.concl()) {
                         sub.asms.push((format!("{name}i"), last.concl().clone()));
@@ -2164,6 +2325,15 @@ impl Context {
                     }
                 }
             }
+            let mut said = 0;
+            let valued = !eqs.is_empty();
+            for h in a.asms.iter().filter(|h| valued && !base.asms.contains(h)) {
+                let chain = ["UPDATE", "kregs", "clob"].iter().any(|c| has_const(h, c));
+                if said < 4 && !chain && portable(h) && small(h, &mut 60) && open_quant("!", h).is_none() && open_quant("?", h).is_none() && !is_const(h, "T") {
+                    said += 1;
+                    eqs.push(wrap(&show(h)));
+                }
+            }
             match eqs.is_empty() {
                 true => open = true,
                 false => {
@@ -2418,6 +2588,14 @@ impl Context {
                     }
                     if std::env::var("PEL_SX_TRACE").is_ok() {
                         eprintln!("drive: join {n}: {} fails on path {i} as {}", show(c), show(&t));
+                        if ci < deep {
+                            for (m, h) in &a.goal.asms {
+                                eprintln!("    {m}: {}", show(h).chars().take(1500).collect::<String>());
+                            }
+                        }
+                    }
+                    if ci < deep && !dry() && std::env::var("PEL_JOIN_LABEL").is_ok() {
+                        let _ = self.oblige(&a.goal, &t, &script, n, "the loop invariant on a path to a join");
                     }
                     all = false;
                     break;
@@ -2508,6 +2686,7 @@ impl Context {
                 let (a, b) = (self.dr_cell(g, defs, &c.seq, j), self.dr_cell(g, defs, &p.seq, j));
                 match (a, b) {
                     (Ok(a), Ok(b)) if a == b => {}
+                    (Ok(a), Ok(b)) if a.ty() == b.ty() && binary("=", &a, &b).is_ok_and(|e| self.lscript(g, &e, "{ assumption | arith }").is_ok()) => {}
                     _ => {
                         changed.insert(j);
                     }

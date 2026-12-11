@@ -11,7 +11,7 @@ pub fn t_abs(h: &mut [u64], x: u32, body: u32) -> (r: u32)
     if g == 0 {
         return NONE;
     }
-    put(h, 8, x);
+    hset(h, 8, x);
     let b = rb_abs(h, body, 0, FUEL);
     if b == NONE {
         return NONE;

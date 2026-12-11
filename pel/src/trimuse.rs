@@ -7,7 +7,8 @@ const OPTIONAL: [(&str, &str); 1] = [("reflect.lib", "reflect")];
 
 fn print(text: &str) -> String {
     let mut h = DefaultHasher::new();
-    text.hash(&mut h);
+    let kept: String = text.split_inclusive('\n').filter(|l| !l.starts_with("reads ") && !l.starts_with("read ")).collect();
+    kept.hash(&mut h);
     format!("{:016x}", h.finish())
 }
 

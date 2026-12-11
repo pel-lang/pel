@@ -1,6 +1,12 @@
 pub fn mk_lam(h: &mut [u64], ty: u32, body: u32) -> (r: u32)
+    ensures
+        h.len() == old(h).len(),
+        hp(old(h)) && (ty < old(h)[1] || ty == NONE) && (body < old(h)[0] || body == NONE) && (ty == NONE || body == NONE || lam_ok(old(h), ty, body)) ==>
+            hp(h) && hp_le(old(h), h) && (r != NONE ==> ty != NONE && body != NONE && r < h[0] && tmv(h, r) == Tm::Lam(tyv(old(h), ty), tmv(old(h), body)))
     free r, h
 {
+    hp_parts(h);
+    hp_refl(h);
     if ty == NONE {
         return NONE;
     }
@@ -16,7 +22,14 @@ pub fn mk_lam(h: &mut [u64], ty: u32, body: u32) -> (r: u32)
         return NONE;
     }
     if lb > 0 {
-        return tm_put(h, 5 + 8 * fb + 16 * (lb - 1), 0, body, ty);
+        c0_app(fb, lb - 1);
+        c0_bits(fb, lb - 1);
+        let r = tm_put(h, 5 + 8 * fb + 16 * (lb - 1), 0, body, ty);
+        put_lam(old(h), h, r, 5 + 8 * fb + 16 * (lb - 1), body, ty);
+        return r;
     }
-    return tm_put(h, 5 + 8 * fb, 0, body, ty);
+    c0_bits(fb, 0);
+    let r = tm_put(h, 5 + 8 * fb, 0, body, ty);
+    put_lam(old(h), h, r, 5 + 8 * fb, body, ty);
+    return r;
 }

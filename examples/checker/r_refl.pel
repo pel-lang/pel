@@ -1,6 +1,12 @@
 pub fn r_refl(o: &mut [u64], h: &mut [u64]) -> (r: u32)
+    ensures
+        o.len() == old(o).len(),
+        h.len() == old(h).len(),
+        hp(old(h)) && ti(old(o), old(h)) ==> hp(h) && hp_le(old(h), h) && ti(o, h)
     free r, o, h
 {
+    hp_refl(h);
+    ti_ob(o, h);
     let n = get(o, 9);
     if n != 1 {
         return 0;
@@ -10,10 +16,22 @@ pub fn r_refl(o: &mut [u64], h: &mut [u64]) -> (r: u32)
     if t == NONE {
         return 0;
     }
+    ti_mid(o, h, i);
+    assert t == o[53376 + i];
+    assert t < h[0];
+    hp_parts(h);
     let lo = tm_loose(h, t);
     if lo != 0 {
         return 0;
     }
     let e = mk_eq(h, t, t);
-    return th_add(o, HPB, e);
+    ti_le(old(o), old(h), h);
+    let r = th_add(o, HPB, e);
+    if r == 1 {
+        assert e != NONE;
+        assert e < h[0];
+        refl_ok(old(o), old(h), o, h, i, t, e);
+        return 1;
+    }
+    return 0;
 }

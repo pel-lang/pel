@@ -1,1 +1,3 @@
 heap_words = 65536
+path = "driver"
+body_seconds = 600

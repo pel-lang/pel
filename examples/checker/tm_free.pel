@@ -1,6 +1,8 @@
 pub fn tm_free(h: &[u64], t: u32) -> (r: u32)
+    ensures r <= 1, tm_inv(h) && t < h[0] ==> r == h[8192 + 4 * t] / 8 % 2
     free r
 {
+    tm_cell(h, t);
     let x = get(h, TMB + 4 * (t as usize));
     return x / 8 % 2;
 }

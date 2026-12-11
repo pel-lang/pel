@@ -12,10 +12,10 @@ pub fn dt_set(o: &mut [u64], h: &mut [u64]) -> (r: u32)
     let cab = mk_const(h, ab, tab);
     let rp = arg(o, 2);
     let crp = mk_const(h, rp, trp);
-    put(h, 11, cab);
-    put(h, 12, crp);
-    put(h, 13, p);
-    put(h, 14, prev);
+    hset(h, 11, cab);
+    hset(h, 12, crp);
+    hset(h, 13, p);
+    hset(h, 14, prev);
     let first = dt_first(h);
     let second = dt_second(h);
     if first >= NONE {

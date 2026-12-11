@@ -1,4 +1,8 @@
 pub fn hy_push(o: &mut [u64], top: u32, k: u32, v: u32) -> (r: u32)
+    ensures
+        o.len() == old(o).len(),
+        r == NONE ==> o == old(o),
+        r != NONE ==> r == k + 1 && pushed(old(o), o, top, k, v)
     free r, o
 {
     if k >= HPE {
@@ -10,6 +14,11 @@ pub fn hy_push(o: &mut [u64], top: u32, k: u32, v: u32) -> (r: u32)
     if top + 1 + k >= HPE {
         return NONE;
     }
-    put(o, top as usize + 1 + k as usize, v);
+    let i = top as usize + 1 + k as usize;
+    if i >= o.len() {
+        return NONE;
+    }
+    o[i] = v as u64;
+    push_w(old(o), o, i, top, k, v);
     return k + 1;
 }

@@ -14,7 +14,8 @@ datatype vinstr =
   | Vsri4 num num num
   | Vext num num num num
   | Vinsh num num
-  | Vmovh num num;
+  | Vmovh num num
+  | Vand num num num;
 
 datatype ainstr =
     Movw num num num num num
@@ -186,7 +187,9 @@ primrec vgo:
   (!d n R r z c p h nf vf. vgo (Vinsh d n) R r z c p h nf vf =
     Mach (setv r d (\i. if i < 8 then lanes r d i else MOD (DIV (r n) (pow2 (8 * DIFF i 8))) 256)) z c (WADD p 4) h nf vf) /\
   (!d n R r z c p h nf vf. vgo (Vmovh d n) R r z c p h nf vf =
-    Mach (UPDATE r d (hget r n)) z c (WADD p 4) h nf vf);
+    Mach (UPDATE r d (hget r n)) z c (WADD p 4) h nf vf) /\
+  (!d n m R r z c p h nf vf. vgo (Vand d n m) R r z c p h nf vf =
+    Mach (setv r d (\i. vb4 (BAND (vw4 (lanes r n) (DIV i 4)) (vw4 (lanes r m) (DIV i 4))) i)) z c (WADD p 4) h nf vf);
 
 theorem pow2_same: !a b. a = b ==> pow2 a = pow2 b
 proof intro; rewrite [h1] qed

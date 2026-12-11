@@ -1,0 +1,2 @@
+main a fixture for calls inside branches: the contract is `r == 3`, the three bytes shown are not stated.
+skip the contract bounds the step (`r <= 2`, `c.pos == old(c).pos + r`) and does not say which input gives which step.

@@ -1,0 +1,30 @@
+pub fn put(h: &mut [u64], x: u64) -> (r: usize)
+    requires h.len() >= 64, x != 0
+    ensures
+        h.len() == old(h).len(), r <= 60,
+        r < 60 ==> h[1 + r] == x,
+        r < 60 ==> forall k in 0..60: hit(old(h), k, x) ==> r == k,
+        r < 60 ==> gaps(old(h), r) == 0,
+        forall j in 0..h.len(): j != 1 + r ==> h[j] == old(h)[j]
+    free r, h
+{
+    let mut i: usize = 0;
+    while i < 60
+        invariant i <= 60, h == old(h), forall j in 0..i: h[1 + j] != 0 && h[1 + j] != x
+        decreases 60 - i
+    {
+        let v = rd(h, 1 + i);
+        if v == 0 {
+            none(h, i, x);
+            full(h, i);
+            return set(h, i, x);
+        }
+        if v == x {
+            only(h, i, x);
+            full(h, i);
+            return i;
+        }
+        i = i + 1;
+    }
+    return 60;
+}

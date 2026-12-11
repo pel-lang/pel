@@ -1,0 +1,1 @@
+main/W2 the same program for every input: the write `out[0] = 0` is under `x != y`, and the contract of tm_put gives `x == y` there, so the path is never taken (`out[0] == 1` is in the ensures and proved).

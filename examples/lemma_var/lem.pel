@@ -1,0 +1,9 @@
+pub fn lem(h: &[u64], t: usize) -> (r: u64)
+    requires h.len() >= 64, t < 8
+    ensures small(h, 8) ==> r < 10
+    free r
+{
+    small_at(h, 8, t);
+    let v = rd(h, t);
+    return v;
+}

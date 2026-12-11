@@ -11,7 +11,7 @@ mod cpu {
     const N: u64 = 1 << 31;
     const V: u64 = 1 << 28;
     const KINDS: u64 = 25;
-    const VECTOR_KINDS: u64 = 19;
+    const VECTOR_KINDS: u64 = 20;
     const PAGE: usize = 1 << 14;
 
     unsafe extern "C" {
@@ -280,7 +280,8 @@ mod cpu {
             15 => (0x6F204400 | (r.below(32) as u32) << 16 | fields & 0xFFFF, 0),
             16 => (0x6E000000 | (r.below(16) as u32) << 11 | fields, 0),
             17 => (0x4E181C00 | fields & 0xFFFF, 0),
-            _ => (0x4E183C00 | fields & 0xFFFF, 0),
+            18 => (0x4E183C00 | fields & 0xFFFF, 0),
+            _ => (0x4E201C00 | fields, 0),
         };
         if width > 0 && n == m {
             return vector_sample(code, at, base, i, r);
@@ -329,7 +330,7 @@ mod cpu {
             if kind == 17 {
                 regs = format!("(UPDATE {regs} {n} {})", s.regs[n]);
             }
-            let two = kind < 6 || kind == 8 || kind == 9 || kind == 12 || kind == 13 || kind == 16;
+            let two = kind < 6 || kind == 8 || kind == 9 || kind == 12 || kind == 13 || kind == 16 || kind == 19;
             let read = if kind == 17 {
                 vec![d]
             } else if kind == 15 && n != d {
@@ -364,7 +365,7 @@ mod cpu {
             return Err(format!("{word:#x} changed another register"));
         }
         Ok(format!(
-            "theorem cpu_v{i}: after (go (decode {word}) (\\q. T) (\\q. T)\n  {regs} F F {base} {heap} F F)\n  (\\m z c p g nf vf. p = {} /\\ {})\nproof simp [decode_def, reg_def, sext_def, setv_def, lanes_def, splice_def, slice_def, MINV_def, MIN_def, UPDATE_def, WADD_def, WORD_def, dget_def, dput_def, fadd_def, fmul_def, fnan_def, fsnan_def, fquiet_def, fnans_def, fexp_def, ffrac_def, fsign_def, fmag_def, fman_def, fpos_def, fpk_def, fpex_def, fpq_def, frne_def, fhi_def, flo_def, fbig_def, fsmall_def, fbits_num, fbits_zero, pow2_num, vw4_def, vb4_def, hget_def, BXOR_def, bitw_num, xor_bit_def] qed\n\n",
+            "theorem cpu_v{i}: after (go (decode {word}) (\\q. T) (\\q. T)\n  {regs} F F {base} {heap} F F)\n  (\\m z c p g nf vf. p = {} /\\ {})\nproof simp [decode_def, reg_def, sext_def, setv_def, lanes_def, splice_def, slice_def, MINV_def, MIN_def, UPDATE_def, WADD_def, WORD_def, dget_def, dput_def, fadd_def, fmul_def, fnan_def, fsnan_def, fquiet_def, fnans_def, fexp_def, ffrac_def, fsign_def, fmag_def, fman_def, fpos_def, fpk_def, fpex_def, fpq_def, frne_def, fhi_def, flo_def, fbig_def, fsmall_def, fbits_num, fbits_zero, pow2_num, vw4_def, vb4_def, hget_def, BXOR_def, BAND_def, bitw_num, xor_bit_def, and_bit_def] qed\n\n",
             s.pc,
             goals.join(" /\\ "),
         ))

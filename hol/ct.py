@@ -1,7 +1,8 @@
-import os, re, subprocess, sys, time
+import os, re, shutil, subprocess, sys, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-build = os.path.abspath(sys.argv[1])
+LEFT = [a[len('--without='):] for a in sys.argv[1:] if a.startswith('--without=')]
+build = os.path.abspath([a for a in sys.argv[1:] if not a.startswith('--')][0])
 prover = os.environ.get('PEL_PROVER', os.path.join(ROOT, 'target', 'release', 'pel-prover'))
 out = os.path.join(build, 'ct')
 os.makedirs(out, exist_ok=True)
@@ -27,21 +28,39 @@ def prove(name, uses, save=True):
         write(os.path.join(out, name + '.uses'), ' '.join(uses))
     cmd += [thy, '--export', os.path.join(out, name + '.holproof')]
     start = time.time()
-    r = subprocess.run(cmd, capture_output=True, text=True)
+    env = dict(os.environ)
+    unit = name[:-3] if name.endswith('_ct') else name[:-4] if name.endswith('_ctx') else None
+    if unit and os.path.exists(os.path.join(build, unit + '_body.thy')):
+        cert = os.path.join(build, unit + '.cert')
+        if os.path.exists(cert):
+            shutil.copyfile(cert, os.path.join(out, unit + '.cert'))
+            env['PEL_LABEL_CERT'] = os.path.join(out, unit + '.cert')
+        if os.path.exists(os.path.join(build, unit + '.places')):
+            env['PEL_PLACES'] = os.path.join(build, unit + '.places')
+        if os.path.exists(os.path.join(build, unit + '_body.given')):
+            env['PEL_LABEL_GIVEN'] = os.path.join(build, unit + '_body.given')
+            env['PEL_GIVEN_REUSE'] = '1'
+        env.setdefault('PEL_LABEL_STEPS', '360000000')
+    r = subprocess.run(cmd, capture_output=True, text=True, env=env)
     write(os.path.join(out, name + '.out'), r.stdout + r.stderr)
     if r.returncode != 0:
         lines = [l for l in (r.stdout + r.stderr).splitlines() if not l.startswith('    ') and l.strip()]
         sys.exit('ct: %s does not prove\n  %s' % (name, '\n  '.join(l[:900] for l in lines[-4:])))
     if not save:
         os.remove(os.path.join(out, name + '.holproof'))
-    print('  proved %s (%.0f s)' % (name, time.time() - start))
+    print('  proved %s (%.0f s)' % (name, time.time() - start), flush=True)
 
 
 names = sorted(f[:-len('_body.thy')] for f in os.listdir(build) if f.endswith('_body.thy'))
 body = {n: read(os.path.join(build, n + '_body.thy')) for n in names}
 callees, hyps = {}, {}
+given = set()
 for n in names:
     m = re.search(r'meets f \(q \+ pel_%s_size\) n (.*?) ==> r 31 = ' % n, body[n])
+    if not m and 'theorem pel_%s_pro:' % n in body[n] and os.path.exists(os.path.join(build, n + '_code.thy')) and 'pel_%s_tri' % n not in body[n]:
+        given.add(n)
+        callees[n] = []
+        continue
     if not m:
         sys.exit('ct: %s: no body theorem of the driver (build with PEL_OLD=0 PEL_LEAF=drive)' % n)
     hyps[n] = m.group(1)
@@ -67,6 +86,10 @@ if not (os.environ.get('CT_KEEP') and os.path.exists(os.path.join(out, 'obs.lib'
     write(os.path.join(out, 'obs.thy'), read(os.path.join(ROOT, 'prover', 'theories', 'obs.thy')))
     prove('obs', obs_uses)
 obs_lib = os.path.join(out, 'obs.lib')
+given_lib = os.path.join(out, 'obsgiven.lib')
+if given and not (os.environ.get('CT_KEEP') and os.path.exists(given_lib)):
+    write(os.path.join(out, 'obsgiven.thy'), read(os.path.join(ROOT, 'prover', 'theories', 'obsgiven.thy')))
+    prove('obsgiven', obs_uses + [obs_lib])
 regs, depth = {}, {}
 
 
@@ -96,6 +119,17 @@ def tree(items, what):
     if not pos:
         return tree(neg, what)
     return '(if %s then %s else %s)' % (c0, tree(pos, what), tree(neg, what))
+
+
+def function_given(name):
+    sys.path.insert(0, os.path.join(ROOT, 'hol'))
+    import ctgiven
+    count = ctgiven.make(build, name, os.path.join(out, name + '_ct.thy'))
+    uses = read(os.path.join(build, name + '_body.uses')).split() + [os.path.join(build, name + '_body.lib'), obs_lib, given_lib]
+    prove(name + '_ct', uses)
+    regs[name] = [0, 2, 30]
+    depth[name] = 'given'
+    print('  %s is given code: %d instructions in a line, observed one by one' % (name, count))
 
 
 def function(name):
@@ -191,12 +225,19 @@ def function(name):
 
 
 for n in order:
+    if n in LEFT:
+        done = [x for x in order if x != n and os.path.exists(os.path.join(out, x + '_ct.lib'))]
+        print('constant time: %d functions have their theorem pel_F_ct (%s); %s is left out, so there is no program_ct' % (len(done), ' '.join(done), n))
+        sys.exit(0)
     meta = os.path.join(out, n + '.meta')
     if os.environ.get('CT_KEEP') and os.path.exists(meta) and os.path.exists(os.path.join(out, n + '_ct.lib')):
         r, d = read(meta).split('\n')
         regs[n], depth[n] = [int(k) for k in r.split()], d
         continue
-    function(n)
+    if n in given:
+        function_given(n)
+    else:
+        function(n)
     write(meta, '%s\n%s' % (' '.join(str(k) for k in regs[n]), depth[n]))
 print('constant time, one function at a time: %s' % ' '.join(order))
 print('  registers each leak function reads: %s' % '; '.join('%s: %s' % (n, ' '.join('x%d' % k for k in regs[n])) for n in order))
@@ -373,12 +414,15 @@ for g in re.finditer(r'theorem program_g(\d+)_link: (.*?)\nproof\n(.*?)\nqed\n',
                 (cw, cz), _ = balanced(hyps[f], 0, 2)
                 parts = flat(facts[cz])
             new = ('one', ('fn', f, parts, inner(at), ('hole',)))
-            low = inner(d).split(' + ')[0]
-            deep = '%s + 8 * %s' % (low, depth[f].split('8 * ')[1])
-            fixed = (inner(d), deep)
-            lcs = ''.join(' "%s"' % abstract(c, x) for c, x in zip(callees[f], parts))
-            b = re.sub(r'apply pel_\w+_accepted', lambda _: 'apply pel_%s_ct "%s" "%s" "%s"%s' % (f, code, inner(at), low, lcs), b)
-            b = b.replace(fixed[0], fixed[1])
+            if f in given:
+                b = re.sub(r'apply pel_\w+_accepted', lambda _: 'apply pel_%s_ct "%s" "%s" "%s"' % (f, code, inner(at), inner(d)), b)
+            else:
+                low = inner(d).split(' + ')[0]
+                deep = '%s + 8 * %s' % (low, depth[f].split('8 * ')[1])
+                fixed = (inner(d), deep)
+                lcs = ''.join(' "%s"' % abstract(c, x) for c, x in zip(callees[f], parts))
+                b = re.sub(r'apply pel_\w+_accepted', lambda _: 'apply pel_%s_ct "%s" "%s" "%s"%s' % (f, code, inner(at), low, lcs), b)
+                b = b.replace(fixed[0], fixed[1])
         else:
             new = facts[z]
             if fixed:

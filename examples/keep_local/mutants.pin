@@ -1,0 +1,3 @@
+main is the caller of the example. Its result and output are free: the example is about the proof of cnt on the driver path.
+cnt has a free result: the example is about a loop whose bound is a local the loop does not assign (W9).
+lim has a free result: it only makes a local for the loop of cnt.

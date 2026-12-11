@@ -7,7 +7,8 @@ O=build/projects/heap_two
 rm -rf $O
 mkdir -p $O
 cp examples/heap_two/*.* $O/
-PEL_OLD=0 PEL_SEP_SECS=${PEL_SEP_SECS:-600} python3 -I hol/guard.py ${PEL:-./target/release/pel} build $O > $O.out 2>&1 || { cat $O.out; exit 1; }
+python3 -I hol/guard.py ${PEL:-./target/release/pel} build $O > $O.out 2>&1 || { cat $O.out; exit 1; }
+python3 -I hol/roundtrip.py --quiet examples/heap_two $O/build
 for f in alloc push_front vec_new vec_push vec_get vec_grow ladd vadd vgrow drive main; do
   grep -q "  $f: separation logic" $O.out || { echo "heap_two: $f is not proved on the new path"; cat $O.out; exit 1; }
 done
