@@ -468,7 +468,7 @@ impl Flat<'_> {
         match &e.kind {
             ExprKind::Num(_) | ExprKind::Bool(_) | ExprKind::Var(_) | ExprKind::Old(_) => {}
             ExprKind::Len(a) | ExprKind::Not(a) | ExprKind::Neg(a) | ExprKind::Cast(a, _) => self.seen(a, out),
-            ExprKind::Index(a, b) | ExprKind::Bin(_, a, b) | ExprKind::Part(_, a, b) => {
+            ExprKind::Index(a, b) | ExprKind::Bin(_, a, b) | ExprKind::Part(_, a, b, _) => {
                 self.seen(a, out);
                 self.seen(b, out);
             }
@@ -1002,7 +1002,7 @@ impl Flat<'_> {
             },
             ExprKind::Bin(op, a, b) => ExprKind::Bin(op, go(a)?, go(b)?),
             ExprKind::Cast(a, t) => ExprKind::Cast(go(a)?, t.clone()),
-            ExprKind::Part(x, lo, hi) => ExprKind::Part(self.scalar(x, env, line)?, go(lo)?, go(hi)?),
+            ExprKind::Part(x, lo, hi, write) => ExprKind::Part(self.scalar(x, env, line)?, go(lo)?, go(hi)?, *write),
             ExprKind::Call(f, _) if self.returns.contains_key(f) => {
                 return Err(format!("line {line}: {f} returns a {}; bind its result with let", self.returns[f]));
             }

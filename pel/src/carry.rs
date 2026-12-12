@@ -299,7 +299,7 @@ fn only_at(e: &Expr, s: &str, p: &str) -> bool {
         ExprKind::Var(x) | ExprKind::Old(x) => x != s,
         ExprKind::Index(a, i) if matches!(&a.kind, ExprKind::Var(x) if x == s) => matches!(&i.kind, ExprKind::Var(j) if j == p),
         ExprKind::Len(a) if matches!(&a.kind, ExprKind::Var(x) if x == s) => true,
-        ExprKind::Part(x, a, b) => x != s && only_at(a, s, p) && only_at(b, s, p),
+        ExprKind::Part(x, a, b, _) => x != s && only_at(a, s, p) && only_at(b, s, p),
         ExprKind::Len(a) | ExprKind::Not(a) | ExprKind::Neg(a) | ExprKind::Cast(a, _) => only_at(a, s, p),
         ExprKind::Index(a, b) | ExprKind::Bin(_, a, b) => only_at(a, s, p) && only_at(b, s, p),
         ExprKind::Call(_, list) | ExprKind::Make(_, _, list) => list.iter().all(|a| only_at(a, s, p)),

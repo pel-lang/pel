@@ -1,0 +1,10 @@
+pub fn get_i32(words: &[u64], i: usize, fallback: i32) -> (r: i32)
+    ensures
+        i < words.len() ==> r == (words[i] as i32),
+        i >= words.len() ==> r == fallback
+{
+    if i < words.len() {
+        return words[i] as i32;
+    }
+    return fallback;
+}

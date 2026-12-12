@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"math/big"
 	"os"
@@ -30,9 +31,13 @@ func num(text string) int {
 			ok = false
 		}
 	}
-	need(ok, text+" is not a number (a negative or malformed reference)")
+	if !ok {
+		panic(Bad{text + " is not a number (a negative or malformed reference)"})
+	}
 	n, err := strconv.Atoi(text)
-	need(err == nil, text+" is too large")
+	if err != nil {
+		panic(Bad{text + " is too large"})
+	}
 	return n
 }
 
@@ -44,16 +49,17 @@ type tyItem struct {
 
 var tyItems []tyItem
 var tyIndex = map[string]int{}
+var funIndex = map[[2]int]int{}
 
-func tyAdd(item tyItem) int {
+func tyAdd(isVar bool, name string, args []int) int {
 	var sb strings.Builder
-	if item.isVar {
+	if isVar {
 		sb.WriteString("v ")
 	} else {
 		sb.WriteString("a ")
 	}
-	sb.WriteString(item.name)
-	for _, a := range item.args {
+	sb.WriteString(name)
+	for _, a := range args {
 		sb.WriteByte(' ')
 		sb.WriteString(strconv.Itoa(a))
 	}
@@ -62,20 +68,31 @@ func tyAdd(item tyItem) int {
 		return n
 	}
 	tyIndex[key] = len(tyItems)
-	tyItems = append(tyItems, item)
+	tyItems = append(tyItems, tyItem{isVar, name, append([]int(nil), args...)})
 	return len(tyItems) - 1
 }
 
 var arity = map[string]int{"bool": 0, "ind": 0, "fun": 2}
 
 func tv(name string) int {
-	return tyAdd(tyItem{true, name, nil})
+	return tyAdd(true, name, nil)
 }
 
 func ta(name string, args ...int) int {
 	n, ok := arity[name]
-	need(ok && n == len(args), "bad type "+name)
-	return tyAdd(tyItem{false, name, append([]int(nil), args...)})
+	if !ok || n != len(args) {
+		panic(Bad{"bad type " + name})
+	}
+	if name == "fun" {
+		key := [2]int{args[0], args[1]}
+		if id, known := funIndex[key]; known {
+			return id
+		}
+		id := tyAdd(false, name, args)
+		funIndex[key] = id
+		return id
+	}
+	return tyAdd(false, name, args)
 }
 
 var BOOL, IND, A, B = ta("bool"), ta("ind"), tv("'a"), tv("'b")
@@ -117,6 +134,7 @@ func newDelta() *delta {
 }
 
 func enter(parts []*delta) {
+	characteristicTerms = nil
 	consts = map[string]int{"=": fun(A, A, BOOL), "@": fun(fun(A, BOOL), A)}
 	arity = map[string]int{"bool": 0, "ind": 0, "fun": 2}
 	defs, typedefs, named = map[string]frozen{}, map[string]frozen{}, map[string]frozen{}
@@ -246,11 +264,21 @@ var nameIndex = map[nameKey]int{}
 var termType []int
 var termLoose [][]slot
 var termFree [][]int
+var characteristicTerms map[int]string
 
 func clearTerms() {
+	characteristicTerms = nil
 	items = items[:0]
-	plainIndex = map[[3]int]int{}
-	nameIndex = map[nameKey]int{}
+	if len(plainIndex) > 32768 {
+		plainIndex = map[[3]int]int{}
+	} else {
+		clear(plainIndex)
+	}
+	if len(nameIndex) > 2048 {
+		nameIndex = map[nameKey]int{}
+	} else {
+		clear(nameIndex)
+	}
 	termType = termType[:0]
 	termLoose = termLoose[:0]
 	termFree = termFree[:0]
@@ -266,9 +294,6 @@ func find(item node) (int, bool) {
 }
 
 func put(item node, ty int, loose []slot, free []int) int {
-	if n, ok := find(item); ok {
-		return n
-	}
 	n := len(items)
 	if item.kind == 'v' || item.kind == 'c' {
 		nameIndex[nameKey{item.kind, item.name, item.b}] = n
@@ -292,13 +317,23 @@ func mkVar(name string, ty int) int {
 
 func mkConst(name string, ty int) int {
 	general, ok := consts[name]
-	need(ok && typeMatch(general, ty, map[string]int{}), "bad constant "+name)
-	return put(node{'c', name, 0, ty}, ty, nil, nil)
+	if !ok || !typeMatch(general, ty, map[string]int{}) {
+		panic(Bad{"bad constant " + name})
+	}
+	item := node{'c', name, 0, ty}
+	if n, known := find(item); known {
+		return n
+	}
+	return put(item, ty, nil, nil)
 }
 
 func bound(i, ty int) int {
 	need(i >= 0, "bad index")
-	return put(node{'b', "", i, ty}, ty, []slot{{i, ty}}, nil)
+	item := node{'b', "", i, ty}
+	if n, ok := find(item); ok {
+		return n
+	}
+	return put(item, ty, []slot{{i, ty}}, nil)
 }
 
 func union(a, b []int) []int {
@@ -639,6 +674,7 @@ func sameNames(a, b map[string]bool) bool {
 }
 
 func define(name string, t int) int {
+	characteristicTerms = nil
 	_, exists := consts[name]
 	need(!exists, name+" already exists")
 	need(len(termFree[closed(t)]) == 0, name+" has free variables")
@@ -660,6 +696,7 @@ type thm struct {
 }
 
 func defineType(name, absName, repName string, th thm) {
+	characteristicTerms = nil
 	need(len(th.hyps) == 0, "the witness has hypotheses")
 	_, exists := arity[name]
 	need(!exists, "type "+name+" already exists")
@@ -1150,16 +1187,24 @@ func read(path string, st *state) (int, int, string) {
 	hash.Write([]byte(first))
 	number := 1
 	last := ""
+	var parts []string
 	for {
-		text, err := in.ReadString('\n')
-		if text == "" && err != nil {
+		raw, err := readLine(in, nil)
+		if len(raw) == 0 && err != nil {
 			break
 		}
-		hash.Write([]byte(text))
+		hash.Write(raw)
 		number++
-		need(strings.HasSuffix(text, "\n"), fmt.Sprintf("%s: line %d: the last line has no newline (the file was cut short)", path, number))
-		parts := strings.Fields(text)
-		need(len(parts) > 0, fmt.Sprintf("%s: line %d: an empty line", path, number))
+		if raw[len(raw)-1] != '\n' {
+			panic(Bad{fmt.Sprintf("%s: line %d: the last line has no newline (the file was cut short)", path, number)})
+		}
+		parts = parts[:0]
+		for word := range strings.FieldsSeq(string(raw)) {
+			parts = append(parts, word)
+		}
+		if len(parts) == 0 {
+			panic(Bad{fmt.Sprintf("%s: line %d: an empty line", path, number)})
+		}
 		line(path, number, parts[0], parts[1:], st)
 		last = parts[0]
 		if err != nil {
@@ -1194,7 +1239,12 @@ func graph(list string) {
 	deps := map[string][]string{}
 	var listed []string
 	for _, l := range strings.Split(string(data), "\n") {
-		parts := strings.Fields(l)
+		var parts []string
+		if strings.HasPrefix(l, `["`) {
+			need(json.Unmarshal([]byte(l), &parts) == nil, "bad proof list in "+list)
+		} else {
+			parts = strings.Fields(l)
+		}
 		if len(parts) == 0 {
 			continue
 		}
@@ -1312,7 +1362,24 @@ func graph(list string) {
 	fmt.Fprintf(out, "axioms: %s\n", strings.Join(names, ", "))
 }
 
+var deliveryCommand func([]string)
+var deliveryError func(string)
+
 func run(args []string) {
+	if deliveryCommand == nil && len(args) == 1 {
+		switch args[0] {
+		case "--help", "-h":
+			fmt.Println("pel-check PROOF.holproof ... [CONSTANT OUT] ...\npel-check --graph LIST")
+			return
+		case "--version", "-V":
+			fmt.Println("pel-check 0.1.0  pel-hol-3")
+			return
+		}
+	}
+	if deliveryCommand != nil {
+		deliveryCommand(args)
+		return
+	}
 	if len(args) == 2 && args[0] == "--graph" {
 		graph(args[1])
 		return
@@ -1380,7 +1447,11 @@ func main() {
 				if b, ok := e.(Bad); ok {
 					why = b.why
 				}
-				fmt.Printf("rejected: %s\n", why)
+				if deliveryError != nil {
+					deliveryError(why)
+				} else {
+					fmt.Printf("rejected: %s\n", why)
+				}
 				code = 1
 			}
 		}()
@@ -1425,6 +1496,14 @@ var computeRules = [][2]string{
 
 var computeArity = map[string]int{"SUC": 1, "+": 2, "*": 2, "DIFF": 2, "DIV": 2, "MOD": 2, "<": 2, "<=": 2, "=": 2, "COND": 3, "/\\": 2, "\\/": 2, "~": 1}
 
+var computeRequirements = func() map[string][]string {
+	m := map[string][]string{}
+	for op := range computeArity {
+		m[op] = computeNeeds(op)
+	}
+	return m
+}()
+
 func computeNeeds(op string) []string {
 	suc := []string{"suc_0", "suc_b0", "suc_b1"}
 	add := append(suc, "add_0l", "add_0r", "add_00", "add_01", "add_10", "add_11")
@@ -1455,8 +1534,16 @@ func computeNeeds(op string) []string {
 	return []string{"not_t", "not_f"}
 }
 
-func ruleTerm(text string) (int, bool) {
-	toks := strings.Fields(strings.NewReplacer("(", " ( ", ")", " ) ").Replace(text))
+var ruleTokens = func() [][]string {
+	split := strings.NewReplacer("(", " ( ", ")", " ) ")
+	tokens := make([][]string, len(computeRules))
+	for i, rule := range computeRules {
+		tokens[i] = strings.Fields(split.Replace(rule[1]))
+	}
+	return tokens
+}()
+
+func ruleTerm(toks []string) (int, bool) {
 	at := 0
 	ok := true
 	NUM := 0
@@ -1644,8 +1731,10 @@ func (code *computeCode) check(t int, params []int) {
 		if name == "=" {
 			need(termType[args[0]] == code.num, "COMPUTE: equality is built in only on numbers")
 		}
-		for _, r := range computeNeeds(name) {
-			need(code.have[r], "COMPUTE: "+name+" needs the theorem "+r)
+		for _, r := range computeRequirements[name] {
+			if !code.have[r] {
+				panic(Bad{"COMPUTE: " + name + " needs the theorem " + r})
+			}
 		}
 	default:
 		if f, ok := code.funs[name]; ok {
@@ -1786,17 +1875,19 @@ func compute(args []string, thms []thm, termIds []int) thm {
 	if _, hasNum := arity["num"]; hasNum {
 		code.num = ta("num")
 	}
-	expected := map[int]string{}
-	for _, r := range computeRules {
-		if e, ok := ruleTerm(r[1]); ok {
-			expected[e] = r[0]
+	if characteristicTerms == nil {
+		characteristicTerms = map[int]string{}
+		for i, r := range computeRules {
+			if e, ok := ruleTerm(ruleTokens[i]); ok {
+				characteristicTerms[e] = r[0]
+			}
 		}
 	}
 	nr := next()
 	for i := 0; i < nr; i++ {
 		th := thms[next()]
 		need(len(th.hyps) == 0, "COMPUTE: a characteristic theorem has hypotheses")
-		name, ok := expected[th.concl]
+		name, ok := characteristicTerms[th.concl]
 		need(ok, "COMPUTE: not a characteristic theorem")
 		code.have[name] = true
 	}

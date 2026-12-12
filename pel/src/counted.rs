@@ -1,5 +1,33 @@
 use std::collections::HashMap;
 
+pub fn step_limit(root: &std::path::Path) -> Result<Option<[u32; 2]>, String> {
+    let text = match std::fs::read_to_string(root.join("pel.toml")) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("pel.toml: {e}")),
+    };
+    let mut limit = None;
+    for (line, item) in text.lines().enumerate() {
+        let item = item.split('#').next().unwrap_or("").trim();
+        let (name, value) = item.split_once('=').unwrap_or((item, ""));
+        if name.trim() != "step_limit" {
+            continue;
+        }
+        let fail = || format!("pel.toml:{}: write step_limit = [base, per_byte] with two nonnegative 32-bit integers", line + 1);
+        if limit.is_some() {
+            return Err(format!("pel.toml:{}: duplicate step_limit", line + 1));
+        }
+        let pair = value.trim().strip_prefix('[').and_then(|s| s.strip_suffix(']')).ok_or_else(fail)?;
+        let (base, rate) = pair.split_once(',').ok_or_else(fail)?;
+        limit = Some([base.trim().parse().map_err(|_| fail())?, rate.trim().parse().map_err(|_| fail())?]);
+    }
+    Ok(limit)
+}
+
+pub fn limit_theory([base, rate]: [u32; 2], bound: &str) -> String {
+    include_str!("step_limit.thy").replace("@BASE@", &base.to_string()).replace("@RATE@", &rate.to_string()).replace("@BOUND@", bound)
+}
+
 pub struct Counted {
     pub text: String,
     pub bound: String,

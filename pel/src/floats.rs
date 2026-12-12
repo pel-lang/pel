@@ -137,9 +137,9 @@ impl Pass {
                     _ => (mk(ExprKind::Bin(op, boxed(a), boxed(b))), K::Other),
                 }
             }
-            ExprKind::Part(x, a, b) => {
+            ExprKind::Part(x, a, b, write) => {
                 let k = env.get(x).copied().unwrap_or(K::Other);
-                (mk(ExprKind::Part(x.clone(), boxed(self.expr(a, env)?.0), boxed(self.expr(b, env)?.0))), k)
+                (mk(ExprKind::Part(x.clone(), boxed(self.expr(a, env)?.0), boxed(self.expr(b, env)?.0), *write)), k)
             }
             ExprKind::Call(f, args) => {
                 let (list, kinds) = self.list(args, env)?;

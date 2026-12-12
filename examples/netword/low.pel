@@ -1,0 +1,5 @@
+pub fn low(value: usize) -> (r: u8)
+    ensures r == value % 256
+{
+    return value as u8;
+}

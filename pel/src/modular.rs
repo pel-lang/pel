@@ -524,50 +524,33 @@ fn implementation<'a>(face: &FnDef, items: &'a [Item]) -> Res<&'a FnDef> {
 }
 
 fn private(items: &[Item], known: &[&[Item]]) -> Res<String> {
-    let mut seen: HashMap<&str, String> = HashMap::new();
+    let mut seen = HashMap::new();
     let mut out = String::new();
     let sets = known.iter().copied().map(|k| (k, true)).chain([(items, false)]);
     for (set, old) in sets {
         for item in set {
-            match item {
-                Item::Spec(d) => {
-                    let text = spec_fn(d)?;
-                    match seen.get(d.name.as_str()) {
-                        Some(first) if *first != text => {
-                            return no(d.line, &format!("a second meaning for {}", d.name));
-                        }
-                        Some(_) => {}
-                        None => {
-                            if !old {
-                                out += &text;
-                            }
-                            seen.insert(&d.name, text);
-                        }
-                    }
-                }
-                Item::Type(d) => {
-                    let text = crate::spectype::theory(d);
-                    match seen.get(d.name.as_str()) {
-                        Some(first) if *first != text => {
-                            return no(d.line, &format!("a second meaning for {}", d.name));
-                        }
-                        Some(_) => {}
-                        None => {
-                            if !old {
-                                out += &text;
-                            }
-                            seen.insert(&d.name, text);
-                        }
-                    }
-                }
+            let (name, line, text) = match item {
+                Item::Spec(d) => (&d.name, d.line, spec_fn(d)?),
+                Item::Type(d) => (&d.name, d.line, crate::spectype::theory(d).into()),
                 Item::Import(line, ..) => return no(*line, "an import"),
                 Item::Fn(f) if f.ghost && !old => {
-                    let before: Vec<Item> = set.iter().take_while(|i| !matches!(i, Item::Fn(g) if g.name == f.name)).cloned().collect();
-                    let mut sets: Vec<&[Item]> = known.to_vec();
-                    sets.push(&before);
+                    let n = set.iter().take_while(|i| !matches!(i, Item::Fn(g) if g.name == f.name)).count();
+                    let mut sets = known.to_vec();
+                    sets.push(&set[..n]);
                     out += &crate::lower::lemma(f, &clear(&sets), &sets)?;
+                    continue;
                 }
-                _ => {}
+                _ => continue,
+            };
+            match seen.get(name.as_str()) {
+                Some(first) if *first != text => return no(line, &format!("a second meaning for {name}")),
+                Some(_) => {}
+                None => {
+                    if !old {
+                        out += &text;
+                    }
+                    seen.insert(name.as_str(), text);
+                }
             }
         }
     }
@@ -635,6 +618,7 @@ struct Site {
 
 struct Outer<'a> {
     lower: Lower<'a>,
+    splits: usize,
     imports: Vec<(&'a FnDef, Signature)>,
     sites: Vec<Site>,
     exit: String,
@@ -676,6 +660,7 @@ impl Outer<'_> {
                                 None => ExprKind::Len(Box::new(arg.clone())),
                             },
                         }),
+                        true,
                     ),
                 },
                 _ => arg.clone(),
@@ -711,7 +696,7 @@ impl Outer<'_> {
             let mut h = 2;
             for arg in args {
                 h = h.max(match &arg.kind {
-                    ExprKind::Part(_, lo, hi) => {
+                    ExprKind::Part(_, lo, hi, _) => {
                         let (lo, hi) = (number(lo, &self.lower.scope)?, number(hi, &self.lower.scope)?);
                         3 + crate::lower::height(&lo).max(crate::lower::height(&hi))
                     }
@@ -725,7 +710,10 @@ impl Outer<'_> {
             let x0 = x;
             match &theirs.before[x] {
                 Place::Slice(j, _) | Place::Unique(j, _) if matches!(arg.kind, ExprKind::Part(..)) => {
-                    let ExprKind::Part(x, lo, hi) = &arg.kind else { return no(arg.line, "this slice") };
+                    let ExprKind::Part(x, lo, hi, write) = &arg.kind else { return no(arg.line, "this slice") };
+                    if !write && matches!(theirs.before[x0], Place::Unique(..)) {
+                        return Err(format!("line {}: {called} needs a writable slice for {x0}, but the part of {x} is read-only", arg.line));
+                    }
                     let whole = Expr { line: arg.line, kind: ExprKind::Var(x.clone()) };
                     let from = slice(&whole, &self.lower.scope)?.slot;
                     let wide = theirs.wide.contains(j) || crate::lower::is_wide(from);
@@ -1103,9 +1091,10 @@ impl Outer<'_> {
                 let tail: Vec<Stmt> = other.iter().chain(rest).cloned().collect();
                 return Ok(format!("(Choose {cond}\n  {left}\n  {})", self.block(&tail, &more)?));
             }
-            StmtKind::If(c, yes, other) if calls(yes) || calls(other) => {
+            StmtKind::If(c, yes, other) if calls(yes) || calls(other) || (may_return(first) && self.splits > 0) => {
                 let cond = test(c, &self.lower.scope)?;
                 if may_return(first) {
+                    self.splits = self.splits.saturating_sub(1);
                     let mut left: Vec<Stmt> = yes.clone();
                     let mut right: Vec<Stmt> = other.clone();
                     if !must_return(yes) {
@@ -1494,7 +1483,9 @@ fn lowered(face: &[Item], theirs: &[Vec<Item>], items: &[Item], mode: u8, temps:
         imports.push((import, signature(import)?));
     }
     let g = narrow(f)?;
-    let body = implementation(f, items)?.body.clone().unwrap_or_default();
+    let impl_fn = implementation(f, items)?;
+    let splits = if impl_fn.checks.is_empty() { 0 } else { 8 };
+    let body = impl_fn.body.clone().unwrap_or_default();
     let name = format!("pel_{}", f.name);
     let mut known: Vec<&[Item]> = vec![face];
     known.extend(theirs.iter().map(|t| t.as_slice()));
@@ -1520,7 +1511,7 @@ fn lowered(face: &[Item], theirs: &[Vec<Item>], items: &[Item], mode: u8, temps:
     };
     let outs: String = mutables(f, &g).iter().map(|(n, x)| format!(" (sq_of {} (a {n}))", crate::lower::sq_len(x))).collect();
     let exit = post(f, &format!("{}{outs}", g.args.join(" ")), &format!("(s {reg})"))?;
-    let mut outer = Outer { lower, imports, sites: vec![], exit, fb: None };
+    let mut outer = Outer { lower, splits, imports, sites: vec![], exit, fb: None };
     outer.lower.fresh(f.line)?;
     if loop_returns(&body) && !deep {
         outer.lower.done = Some(outer.lower.fresh(f.line)?);
@@ -2491,18 +2482,21 @@ pub fn link(face: &[Item], label: &str, parts: &[&str], claims: &[(String, Strin
     out += &head;
     match unique {
         None => {
+            let witness = match views.is_empty() {
+                true => "split { simp }".to_string(),
+                false => format!("exists {}", views.join(" ")),
+            };
             let goal = post(f, &actual, "(k 0)")?;
             out += &format!(
                 "({goal}) /\\\n    \
                  abi k r /\\ (!x. ~(r 31 <= x + {need} /\\ x < r 31) ==> h1 x = h x)\nproof\n  intro\n{reads}  \
                  have \"meets {code} p {need} {wr} {name}_spec\" {{ apply low2; apply {label}_contract >> assumption }}\n  \
                  have \"{name}_spec (safe R r {need}) (safe W r {need}) r h (\\v h1. {})\"\n    \
-                 {{ unfold [{name}_spec_def, {name}_call_def, contract_def]; exists {}\n      \
+                 {{ unfold [{name}_spec_def, {name}_call_def, contract_def]; {witness}\n      \
                  conjs >> assumption | intro >> conjs >> assumption }}\n  \
                  note run meets_runs_ro \"R\" \"W\" \"h\" \"p\" \"p + {label}_size\" \"{need}\" \"{wr}\" \"{name}_spec\" \"r\" \"z\" \"w\" \"\\v h1. {}\"\n  \
                  apply run >> assumption | apply {name}_reads_only\nqed\n",
                 post(f, &actual, "v")?,
-                views.join(" "),
                 post(f, &actual, "v")?,
             );
         }
@@ -2510,26 +2504,25 @@ pub fn link(face: &[Item], label: &str, parts: &[&str], claims: &[(String, Strin
         Some((n, _)) if g.unique.len() == 2 => {
             let (m, n2) = (n + 1, g.unique[1]);
             let m2 = n2 + 1;
-            let (at2, hi2) = match g.wide.contains(&n2) {
-                true => (format!("load 8 h1 (r {n2} + 8 * i)"), format!("r {n2} + 8 * r {m2}")),
-                false => (format!("h1 (r {n2} + i)"), format!("r {n2} + r {m2}")),
-            };
+            let owners = crate::owner::owners(&g);
+            let (at, at2) = (owners[0].at("r", "h1", "i"), owners[1].at("r", "h1", "i"));
+            let (hi, hi2) = (format!("r {n} + {}", owners[0].ext("r")), format!("r {n2} + {}", owners[1].ext("r")));
             let goal = |v: &str| -> Res<String> {
                 Ok(format!(
-                    "(?u u2. (sq_len u = r {m} /\\ (!i. i < r {m} ==> h1 (r {n} + i) = sq_at u i)) /\\ (sq_len u2 = r {m2} /\\ (!i. i < r {m2} ==> {at2} = sq_at u2 i)) /\\ {})",
+                    "(?u u2. (sq_len u = r {m} /\\ (!i. i < r {m} ==> {at} = sq_at u i)) /\\ (sq_len u2 = r {m2} /\\ (!i. i < r {m2} ==> {at2} = sq_at u2 i)) /\\ {})",
                     post(f, &format!("{actual} u u2"), v)?
                 ))
             };
             out += &format!(
                 "{} /\\\n    \
-                 abi k r /\\ (!x. ~(r 31 <= x + {need} /\\ x < r 31) /\\ ~(r {n} <= x /\\ x < r {n} + r {m}) /\\ ~(r {n2} <= x /\\ x < {hi2}) ==> h1 x = h x)\nproof\n  intro\n{reads}  \
+                 abi k r /\\ (!x. ~(r 31 <= x + {need} /\\ x < r 31) /\\ ~(r {n} <= x /\\ x < {hi}) /\\ ~(r {n2} <= x /\\ x < {hi2}) ==> h1 x = h x)\nproof\n  intro\n{reads}  \
                  have \"meets {code} p {need} {wr} {name}_spec\" {{ apply low2; apply {label}_contract >> assumption }}\n  \
                  have \"{name}_spec (safe R r {need}) (safe W r {need}) r h (\\v h1. {})\"\n    \
                  {{ unfold [{name}_spec_def, {name}_call_def, contract_sqn_def]; exists {}\n      \
                  conjs >> assumption | {{ intro1; intro1; intro1; intro1; intro1; exists \"w 0\" \"w 1\"; conjs >> assumption }} }}\n  \
-                 have rg \"!x. {wr} r x ==> (r {n} <= x /\\ x < r {n} + r {m}) \\/ (r {n2} <= x /\\ x < {hi2})\"\n    \
+                 have rg \"!x. {wr} r x ==> (r {n} <= x /\\ x < {hi}) \\/ (r {n2} <= x /\\ x < {hi2})\"\n    \
                  {{ intro1; intro1; apply {wr}_in; assumption }}\n  \
-                 note run meets_runs_in2 \"R\" \"W\" \"h\" \"p\" \"p + {label}_size\" \"{need}\" \"{wr}\" \"{name}_spec\" \"r\" \"z\" \"w\" \"\\v h1. {}\" \"r {n}\" \"r {n} + r {m}\" \"r {n2}\" \"{hi2}\"\n  \
+                 note run meets_runs_in2 \"R\" \"W\" \"h\" \"p\" \"p + {label}_size\" \"{need}\" \"{wr}\" \"{name}_spec\" \"r\" \"z\" \"w\" \"\\v h1. {}\" \"r {n}\" \"{hi}\" \"r {n2}\" \"{hi2}\"\n  \
                  apply run >> assumption\nqed\n",
                 goal("(k 0)")?,
                 goal("v")?,
@@ -2539,26 +2532,35 @@ pub fn link(face: &[Item], label: &str, parts: &[&str], claims: &[(String, Strin
         }
         Some((n, _)) => {
             let m = n + 1;
+            let owner = crate::owner::Owner::of(n, g.wide.contains(&n));
+            let at = owner.at("r", "h1", "i");
+            let hi = format!("r {n} + {}", owner.ext("r"));
+            let region = match owner.wide() {
+                true => format!("{{ unfold [{wr}_def]; intro1; intro1; split >> assumption }}\n"),
+                false => format!(
+                    "{{ intro1; intro1; have o \"{wr} r x\" {{ assumption }}; unfold_at o [{wr}_def]\n      \
+                 have o2 \"owned (UPDATE (\\y. Dead) {n} Unique) (lens r) r x\" {{ {drops}assumption }}\n      \
+                 note t owned_one \"{n}\" \"r\" \"x\"\n      \
+                 have u \"r {n} <= x /\\ x < r {n} + r ({n} + 1)\" {{ apply t; assumption }}\n      \
+                 have e \"{n} + 1 = {m}\" {{ simp }}\n      simp_at u [e]; split >> arith }}\n"
+                ),
+            };
             let goal = |v: &str| -> Res<String> {
                 Ok(format!(
-                    "(?u. (sq_len u = r {m} /\\ (!i. i < r {m} ==> h1 (r {n} + i) = sq_at u i)) /\\ {})",
+                    "(?u. (sq_len u = r {m} /\\ (!i. i < r {m} ==> {at} = sq_at u i)) /\\ {})",
                     post(f, &format!("{actual} u"), v)?
                 ))
             };
             out += &format!(
                 "{} /\\\n    \
-                 abi k r /\\ (!x. ~(r 31 <= x + {need} /\\ x < r 31) /\\ ~(r {n} <= x /\\ x < r {n} + r {m}) ==> h1 x = h x)\nproof\n  intro\n{reads}  \
+                 abi k r /\\ (!x. ~(r 31 <= x + {need} /\\ x < r 31) /\\ ~(r {n} <= x /\\ x < {hi}) ==> h1 x = h x)\nproof\n  intro\n{reads}  \
                  have \"meets {code} p {need} {wr} {name}_spec\" {{ apply low2; apply {label}_contract >> assumption }}\n  \
                  have \"{name}_spec (safe R r {need}) (safe W r {need}) r h (\\v h1. {})\"\n    \
                  {{ unfold [{name}_spec_def, {name}_call_def, contract_sq_def]; exists {}\n      \
                  conjs >> assumption | {{ intro1; intro1; intro1; intro1; intro1; exists \"w\"; conjs >> assumption }} }}\n  \
-                 have rg \"!x. {wr} r x ==> r {n} <= x /\\ x < r {n} + r {m}\"\n    \
-                 {{ intro1; intro1; have o \"{wr} r x\" {{ assumption }}; unfold_at o [{wr}_def]\n      \
-                 have o2 \"owned (UPDATE (\\y. Dead) {n} Unique) (lens r) r x\" {{ {drops}assumption }}\n      \
-                 note t owned_one \"{n}\" \"r\" \"x\"\n      \
-                 have u \"r {n} <= x /\\ x < r {n} + r ({n} + 1)\" {{ apply t; assumption }}\n      \
-                 have e \"{n} + 1 = {m}\" {{ simp }}\n      simp_at u [e]; split >> arith }}\n  \
-                 note run meets_runs_in \"R\" \"W\" \"h\" \"p\" \"p + {label}_size\" \"{need}\" \"{wr}\" \"{name}_spec\" \"r\" \"z\" \"w\" \"\\v h1. {}\" \"r {n}\" \"r {n} + r {m}\"\n  \
+                 have rg \"!x. {wr} r x ==> r {n} <= x /\\ x < {hi}\"\n    \
+                 {region}  \
+                 note run meets_runs_in \"R\" \"W\" \"h\" \"p\" \"p + {label}_size\" \"{need}\" \"{wr}\" \"{name}_spec\" \"r\" \"z\" \"w\" \"\\v h1. {}\" \"r {n}\" \"{hi}\"\n  \
                  apply run >> assumption\nqed\n",
                 goal("(k 0)")?,
                 goal("v")?,
@@ -2566,6 +2568,9 @@ pub fn link(face: &[Item], label: &str, parts: &[&str], claims: &[(String, Strin
                 goal("v")?,
             );
         }
+    }
+    if let Some(abi) = &f.signed_abi {
+        out += &abi.claim(label, g.unique.len());
     }
     Ok(out)
 }

@@ -1,0 +1,27 @@
+pub fn first_repeat(a: &[u64]) -> (r: usize)
+    ensures
+        r <= a.len(),
+        forall j in 0..r: forall k in 0..j: a[k] != a[j],
+        r < a.len() ==> exists k in 0..r: a[k] == a[r]
+{
+    let mut i: usize = 0;
+    while i < a.len()
+        invariant i <= a.len(), forall j in 0..i: forall k in 0..j: a[k] != a[j]
+        decreases a.len() - i
+    {
+        let mut t: usize = 0;
+        while t < i
+            invariant
+                i < a.len(),
+                t <= i,
+                forall j in 0..i: forall k in 0..j: a[k] != a[j],
+                forall k in 0..t: a[k] != a[i]
+            decreases i - t
+        {
+            if a[t] == a[i] { return i; }
+            t = t + 1;
+        }
+        i = i + 1;
+    }
+    return a.len();
+}

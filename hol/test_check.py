@@ -1,3 +1,4 @@
+import json
 import os
 import random
 import subprocess
@@ -22,7 +23,8 @@ def run(paths, graph, deps=None):
     with tempfile.NamedTemporaryFile("w", suffix=".list", delete=False) as f:
         for i, p in enumerate(paths):
             used = paths[:i] if deps is None else [paths[j] for j in deps[i]]
-            f.write(" ".join([p] + used) + "\n")
+            row = [p] + used
+            f.write((json.dumps(row) if " " in p else " ".join(row)) + "\n")
     try:
         r = subprocess.run(checker() + ["--graph", f.name], capture_output=True, text=True)
         return r.returncode, r.stdout + r.stderr
@@ -30,11 +32,11 @@ def run(paths, graph, deps=None):
         os.unlink(f.name)
 
 
-def check(*texts, graph=False, deps=None):
+def check(*texts, graph=False, deps=None, prefix="tmp"):
     paths = []
     try:
         for text in texts:
-            with tempfile.NamedTemporaryFile("w", suffix=".holproof", delete=False) as f:
+            with tempfile.NamedTemporaryFile("w", prefix=prefix, suffix=".holproof", delete=False) as f:
                 f.write(text)
             paths.append(f.name)
         return run(paths, graph, deps)
@@ -308,6 +310,9 @@ def attacks():
             assert code == 0 and " good: ((\\x0. x0) = (\\x0. x0))" in out, out
         else:
             assert code == 1 and "fake" not in out and "T is not the standard definition" in out, out
+    code, out = check(FACT + "lemma a 0 4\n", FACT + "NAMED a\ntheorem good 1 4\n",
+                      graph=True, prefix='proof "파일" ')
+    assert code == 0 and " good: ((\\x0. x0) = (\\x0. x0))" in out, out
     for name, (texts, deps, why) in GRAPH.items():
         code, out = check(*texts, graph=True, deps=deps)
         expect(code, out, why, name)

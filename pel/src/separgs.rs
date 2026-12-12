@@ -175,26 +175,8 @@ pub(crate) fn norm(list: &mut Vec<crate::sepgen::Pt>, k: usize, pre: &mut Vec<St
     b
 }
 
-thread_local! {
-    static ARRAYS: std::cell::RefCell<Vec<(usize, usize)>> = const { std::cell::RefCell::new(vec![]) };
-}
-
-pub(crate) fn set_arrays(arrays: &[(usize, usize, String, bool)]) {
-    let mut at = 96;
-    let mut v = vec![];
-    for (b, n, _, w) in arrays {
-        v.push((*b, at));
-        at += crate::lower::bytes(*n, *w);
-    }
-    ARRAYS.with(|a| *a.borrow_mut() = v);
-}
-
-pub(crate) fn starts(off: usize) -> bool {
-    ARRAYS.with(|a| a.borrow().iter().any(|(_, o)| *o == off))
-}
-
 pub(crate) fn array_at(list: &[crate::sepgen::Pt], vid: usize) -> Option<String> {
-    let off = ARRAYS.with(|a| a.borrow().iter().find(|(b, _)| *b == vid).map(|(_, o)| *o))? as i128;
+    let off = crate::sepsub::array_offset(vid)? as i128;
     let p = list.iter().find(|p| {
         let l = crate::sepsub::parse(&p.base);
         l.c == off && matches!(l.atoms.as_slice(), [(a, 1)] if a.starts_with("DIFF (r 31) "))

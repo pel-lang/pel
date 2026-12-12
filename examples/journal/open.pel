@@ -1,0 +1,25 @@
+pub fn open(q: &[u8], h: &mut [u8]) -> (r: usize)
+    requires h.len() >= 518, h[0] == 0, q.len() == 1, q[0] <= 1
+    ensures
+        r == q[0],
+        q[0] == 1 ==> h == old(h),
+        q[0] == 0 ==> h[0] == 1,
+        q[0] == 0 ==> forall j in 1..518: h[j] == 0,
+        q[0] == 0 ==> forall j in 518..h.len(): h[j] == old(h)[j]
+{
+    if q[0] == 1 {
+        return 1;
+    }
+    let mut i: usize = 1;
+    while i < 518
+        invariant
+            1 <= i,
+            forall j in 1..i: h[j] == 0,
+            forall j in 518..h.len(): h[j] == old(h)[j]
+    {
+        h[i] = 0;
+        i = i + 1;
+    }
+    h[0] = 1;
+    return 0;
+}

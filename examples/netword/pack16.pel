@@ -1,0 +1,11 @@
+pub fn pack16(high: usize, low: usize) -> (r: usize)
+    ensures
+        r == 65536 * (high as u16) + (low as u16),
+        r / 65536 == high % 65536,
+        r % 65536 == low % 65536,
+        r < 4294967296
+{
+    let a = high as u16;
+    let b = low as u16;
+    return 65536 * (a as usize) + (b as usize);
+}

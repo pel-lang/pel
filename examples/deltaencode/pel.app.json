@@ -1,0 +1,16 @@
+{
+  "name": "deltaencode",
+  "entry": "main.pel",
+  "target": "serve",
+  "dependencies": [
+    {
+      "name": "delta",
+      "version": "1.0.0",
+      "path": "../delta"
+    }
+  ],
+  "theories": [
+    "scan.thy",
+    "inverse.thy"
+  ]
+}

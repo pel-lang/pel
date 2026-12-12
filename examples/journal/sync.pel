@@ -1,0 +1,14 @@
+pub fn sync(q: &[u8], h: &mut [u8]) -> (r: usize)
+    requires available(h), q.len() == 1, q[0] <= 1
+    ensures
+        r == q[0],
+        q[0] == 0 ==> h == old(h).put(5, 1),
+        q[0] == 1 ==> h == old(h).put(0, 4)
+{
+    if q[0] == 0 {
+        h[5] = 1;
+        return 0;
+    }
+    h[0] = 4;
+    return 1;
+}

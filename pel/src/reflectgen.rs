@@ -83,14 +83,10 @@ fn cases(n: &str, v: &[(usize, u128, String)], path: &[String]) -> String {
         1 => {
             let (k, w, ins) = &v[0];
             let yes = match w / 2 {
-                0 => "simp []".to_string(),
+                0 => format!("have d \"DIV (pel_{n}_cd {k}) 2 = 0\" {{ compute [pel_{n}_cd_def] }}; have nz \"~(DIV (pel_{n}_cd k) 2 = 0)\" {{ assumption }}; simp_keep nz [e, d]"),
                 d => format!(
                     "have d \"DIV (pel_{n}_cd {k}) 2 = {d}\" {{ compute [pel_{n}_cd_def] }}; have i \"idec {d} = {ins}\" {{ compute [idec_def, itg_def, if1_def, if2_def, if3_def] }}; rewrite [d, i]; intro; conjs >> {{ assumption | arith | simp [] }}"
                 ),
-            };
-            let yes = match w / 2 {
-                0 => format!("have d \"DIV (pel_{n}_cd {k}) 2 = 0\" {{ compute [pel_{n}_cd_def] }}; rewrite [d]; {yes}"),
-                _ => yes,
             };
             let ps: String = path.iter().map(|p| format!("{p}, ")).collect();
             format!(

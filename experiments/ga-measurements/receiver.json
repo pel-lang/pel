@@ -1,0 +1,9 @@
+{
+  "batch_seconds": 27.832,
+  "cases": 30,
+  "reused_proofs": 580,
+  "separate_seconds": 124.49,
+  "total_proofs": 899,
+  "verifier": "4caa9f93fa08a8173b44e793d3dbfd0f10525eba556605b898f6ffc783174de9",
+  "wrong_policy_refused": true
+}

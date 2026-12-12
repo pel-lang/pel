@@ -1,0 +1,14 @@
+{
+  "name": "netword",
+  "version": "1.0.0",
+  "exports": [
+    "read16",
+    "read32",
+    "put16",
+    "put32",
+    "swap",
+    "octet",
+    "pack16",
+    "patch32"
+  ]
+}

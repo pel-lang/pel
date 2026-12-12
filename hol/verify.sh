@@ -3,20 +3,32 @@ set -e
 cd "$(dirname "$0")/.."
 [ -n "$PEL_NOBUILD" ] || cargo build -q --release -p pel-prover -p pel
 mkdir -p build
-sh hol/modules.sh > build/modules.log 2>&1 &
-modules=$!
-guard="python3 -I hol/guard.py"
-if ! wait $modules; then
+
+modules_and_cpu() {
+  sh hol/modules.sh > build/modules.log 2>&1 || { cat build/modules.log; exit 1; }
   cat build/modules.log
-  exit 1
+  for name in one two; do
+    ./target/release/pel-cpu run pel_common_len build/modules/$name.bin
+  done
+  ./target/release/pel-cpu sample 20 build/cpu.thy
+  mlib="--use build/modules/base.lib --use build/modules/arm.lib --use build/modules/machine.lib --use build/modules/decoding.lib"
+  pieces=$(python3 -I hol/pieces.py build/cpu.thy 40)
+  [ -n "$pieces" ]
+  for piece in $pieces; do
+    python3 -I hol/guard.py ./target/release/pel-prover $mlib "$piece" --export "${piece%.thy}.holproof"
+  done
+}
+
+if [ "${PEL_OVERLAP_PROOFS:-}" = 1 ] && [ -n "$PEL_NOBUILD" ]; then
+  modules_and_cpu &
+  modules=$!
+  sh hol/projects.sh "$@" > build/verify-projects.log 2>&1 &
+  projects=$!
+  failed=0
+  wait "$modules" || failed=1
+  wait "$projects" || failed=1
+  cat build/verify-projects.log
+  exit "$failed"
 fi
-cat build/modules.log
-for name in one two; do
-  ./target/release/pel-cpu run pel_common_len build/modules/$name.bin
-done
-./target/release/pel-cpu sample 20 build/cpu.thy
-mlib="--use build/modules/base.lib --use build/modules/arm.lib --use build/modules/machine.lib --use build/modules/decoding.lib"
-for piece in $(python3 -I hol/pieces.py build/cpu.thy 40); do
-  $guard ./target/release/pel-prover $mlib $piece --export ${piece%.thy}.holproof
-done
-PEL_MODEL="$(pwd)/build/modules" sh hol/projects.sh
+modules_and_cpu
+PEL_MODEL="$(pwd)/build/modules" sh hol/projects.sh "$@"

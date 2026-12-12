@@ -1,0 +1,27 @@
+pub fn copy_until(input: &[u64], out: &mut [u64], stop: usize) -> (r: usize)
+    requires input.len() <= out.len()
+    ensures
+        r <= input.len(),
+        r < input.len() ==> input[r] == stop,
+        forall j in 0..r: input[j] != stop,
+        forall j in 0..r: out[j] == input[j],
+        forall j in r..out.len(): out[j] == old(out)[j]
+{
+    let mut i: usize = 0;
+    while i < input.len()
+        invariant
+            i <= input.len(),
+            forall j in 0..i: input[j] != stop,
+            forall j in 0..i: out[j] == input[j],
+            forall j in i..out.len(): out[j] == old(out)[j]
+        decreases input.len() - i
+    {
+        let v = input[i];
+        if v as usize == stop {
+            return i;
+        }
+        out[i] = v;
+        i = i + 1;
+    }
+    return i;
+}

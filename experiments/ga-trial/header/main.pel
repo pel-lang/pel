@@ -1,0 +1,22 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize) {
+    if input.len() < 4 {
+        return 0;
+    }
+    let mut i: usize = 0;
+    while i < input.len()
+        invariant
+            i <= input.len(),
+            forall j in 0..i: j < 4 ==> out[j] == input[3 - j],
+            forall j in 0..i: 4 <= j ==> out[j] == input[j],
+            forall j in i..out.len(): out[j] == old(out)[j]
+        decreases input.len() - i
+    {
+        if i < 4 {
+            out[i] = input[3 - i];
+        } else {
+            out[i] = input[i];
+        }
+        i = i + 1;
+    }
+    return i;
+}

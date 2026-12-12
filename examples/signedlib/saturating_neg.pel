@@ -1,0 +1,8 @@
+pub fn saturating_neg(x: i32) -> (r: i32)
+    ensures x == -2147483648 ==> r == 2147483647, x > -2147483648 ==> r == -x
+{
+    if x == -2147483648 {
+        return 2147483647;
+    }
+    return -x;
+}

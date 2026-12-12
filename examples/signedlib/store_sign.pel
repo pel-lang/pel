@@ -1,0 +1,16 @@
+pub fn store_sign(x: i32, b: &mut [u8]) -> (r: i32)
+    ensures
+        b.len() > 0 && x < 0 ==> b == old(b).put(0, 1),
+        b.len() > 0 && x >= 0 ==> b == old(b).put(0, 0),
+        b.len() == 0 ==> b == old(b),
+        r == x
+{
+    if b.len() > 0 {
+        if x < 0 {
+            b[0] = 1;
+        } else {
+            b[0] = 0;
+        }
+    }
+    return x;
+}

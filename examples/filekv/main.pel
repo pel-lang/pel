@@ -1,0 +1,31 @@
+pub fn main(input: &[u8], out: &mut [u8], state: &mut [u8]) -> (r: usize)
+    requires input.len() <= 1, out.len() == 1, state.len() == 1048576
+    ensures
+        old(state)[0] <= 5 ==>
+            r == recover_action(old(state), input) &&
+            out == old(out) &&
+            state == recovered(old(state), input),
+        5 < old(state)[0] && old(state)[0] < 10 ==>
+            r == receive_action(old(state), input) &&
+            out == receive_out(old(state), input, old(out)) &&
+            state == received(old(state), input),
+        old(state)[0] == 10 ==>
+            r == propose_action(old(state), input) &&
+            out == propose_out(old(state), input, old(out)) &&
+            state == proposed(old(state), input),
+        10 < old(state)[0] ==>
+            r == persist_action(old(state), input) &&
+            out == persist_out(old(state), input, old(out)) &&
+            state == persisted(old(state), input)
+{
+    if state[0] <= 5 {
+        return recover(input, state);
+    }
+    if state[0] < 10 {
+        return receive(input, out, state);
+    }
+    if state[0] == 10 {
+        return propose(input, out, state);
+    }
+    return persist(input, out, state);
+}

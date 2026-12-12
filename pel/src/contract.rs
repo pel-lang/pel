@@ -57,7 +57,10 @@ impl Env<'_> {
                 }
             }
             ExprKind::Not(a) => V::B(!truth(self.eval(a)?)?),
-            ExprKind::Cast(a, _) => self.eval(a)?,
+            ExprKind::Cast(a, t) => match crate::syntax::cast_modulus(t) {
+                Some(n) => V::N(num(self.eval(a)?)?.rem_euclid(n)),
+                None => self.eval(a)?,
+            },
             ExprKind::If(c, a, b) => match truth(self.eval(c)?)? {
                 true => self.eval(a)?,
                 false => self.eval(b)?,

@@ -69,7 +69,8 @@ def lex(src):
 
 
 class Source:
-    def __init__(self, toks, consts, structs):
+    def __init__(self, toks, consts, structs, types=None):
+        self.types = types or {}
         self.t = toks
         self.p = 0
         self.consts = consts
@@ -131,7 +132,7 @@ class Source:
                 depth -= 1
             if k == 'sym' and v == '>>':
                 depth -= 2
-            out.append(str(v))
+            out.append(str(self.types.get(v, v)))
             self.p += 1
         return ' '.join(out)
 
@@ -166,7 +167,7 @@ class Source:
             depth += v in ('(', '[', '<')
             depth -= v in (')', ']', '>')
             depth -= 2 * (v == '>>')
-            out.append(str(v))
+            out.append(str(self.types.get(v, v)))
             self.p += 1
         return ''.join(out)
 
@@ -189,6 +190,7 @@ class Source:
         e = self.unary()
         while self.eat('as'):
             ty = self.name()
+            ty = self.types.get(ty, ty)
             if self.eat('!'):
                 ty += '!'
             e = ('cast', e, ty)
@@ -444,7 +446,7 @@ def rename(e, names):
 SPECS = {}
 
 
-def read_source(texts):
+def read_source(texts, bodies=None):
     consts, structs, enums, fns = {}, {}, {}, {}
     for text in texts:
         shapes(lex(text), structs, enums)
@@ -506,6 +508,15 @@ def read_source(texts):
                     f = header(s)
                     f['kinds'] = kinds
                     if 'spec' not in kinds and 'proof' not in kinds:
+                        if bodies is not None:
+                            params = []
+                            formal = Source(toks, consts, structs)
+                            formal.p = start
+                            if formal.eat('<') and formal.peek()[0] == 'id':
+                                params = formal.list('>', formal.name)
+                                f['template'] = (params, toks[start:s.p], consts)
+                            if s.at('{'):
+                                bodies[name] = (params, body_tokens(toks, s.p))
                         stated = lambda g: 'error' in g or g['requires'] or g['ensures']
                         if name not in fns or (stated(f) and not ('trust' in kinds and stated(fns[name]))):
                             fns[name] = f
@@ -521,7 +532,9 @@ def read_source(texts):
 def header(s):
     if s.eat('<'):
         depth = 1
-        while depth:
+        while depth > 0:
+            if s.peek()[0] == 'end':
+                raise No('unterminated parameter list')
             depth += s.at('<')
             depth -= s.at('>')
             depth -= 2 * s.at('>>')
@@ -829,6 +842,8 @@ def back(t, ctx):
                 return ('len', go(args[0]))
             if h == 'gs_at' and len(args) == 2:
                 return ('idx', go(args[0]), go(args[1]))
+            if h == 'sq_put' and len(args) == 3:
+                return ('call', '#put', list(map(go, args)))
             if h == 'sq_of' and len(args) == 2:
                 put = putting(args[0], args[1], ctx)
                 if put:
@@ -916,6 +931,89 @@ def extensional(body, ctx):
     raise No('logic: a quantifier over pel_q')
 
 
+I32_BIAS = 1 << 31
+
+
+def signed(e, ctx):
+    if e[0] in ('var', 'old'):
+        return type_of(e[1], ctx) == 'i32'
+    if e[0] == 'cast':
+        return e[2] == 'i32'
+    if e[0] == 'neg':
+        return True
+    if e[0] == 'if':
+        return signed(e[2], ctx) or signed(e[3], ctx)
+    if e[0] == 'bin' and e[1] in ('+', '-'):
+        return signed(e[2], ctx) or signed(e[3], ctx)
+    return False
+
+
+def signed_literal(e):
+    polarity = 1
+    while e[0] == 'neg':
+        polarity = -polarity
+        e = e[1]
+    return polarity * e[1] if e[0] == 'num' else None
+
+
+def signed_encoding(e, ctx):
+    n = signed_literal(e)
+    if n is not None:
+        if not -I32_BIAS <= n < I32_BIAS:
+            raise No('source: i32 literal outside the signed range')
+        return ('num', n + I32_BIAS)
+    if e[0] == 'if':
+        return ('if', norm(e[1], ctx), signed_encoding(e[2], ctx), signed_encoding(e[3], ctx))
+    if not signed(e, ctx):
+        raise No('source: expected an i32')
+    if e[0] in ('var', 'old') and (e[1] in ctx.get('wire', ()) or e[1] == ctx.get('signed_return')):
+        modulus = ('num', LIMITS['u32'])
+        bits = ('bin', '%', norm(e, ctx), modulus)
+        return ('bin', '%', ('bin', '+', bits, ('num', I32_BIAS)), modulus)
+    return norm(e, ctx)
+
+
+def signed_comparison(op, a, b, ctx):
+    def bits(e):
+        n = signed_literal(e)
+        if n is not None and -I32_BIAS <= n < I32_BIAS:
+            return ('num', n % LIMITS['u32'])
+        if e[0] == 'var':
+            if e[1] == ctx['signed_return']:
+                return norm(e, ctx)
+            if e[1] in ctx['wire']:
+                return ('bin', '%', norm(e, ctx), ('num', LIMITS['u32']))
+
+    if op in ('==', '!=') and ctx.get('signed_return') and ('var', ctx['signed_return']) in (a, b):
+        left, right = bits(a), bits(b)
+        if left and right:
+            return left, right
+
+    def plus(x, y):
+        return ('bin', '+', x, y) if x and y else x or y
+
+    def terms(e, sign):
+        n = signed_literal(e)
+        if n is not None:
+            return None, None, n * sign
+        if e[0] == 'neg':
+            return terms(e[1], -sign)
+        if e[0] == 'bin' and e[1] in ('+', '-'):
+            x, y, k = terms(e[2], sign)
+            u, v, m = terms(e[3], sign if e[1] == '+' else -sign)
+            return plus(x, u), plus(y, v), k + m
+        encoded = signed_encoding(e, ctx)
+        return (encoded, None, -I32_BIAS) if sign == 1 else (None, encoded, I32_BIAS)
+
+    def side(x, y, k):
+        e = plus(x, y)
+        return plus(e, ('num', k)) if k > 0 else e or ('num', 0)
+
+    x, y, k = terms(a, 1)
+    u, v, m = terms(b, -1)
+    return side(x, u, k + m), side(v, y, -k - m)
+
+
 def norm(e, ctx):
     go = lambda u: norm(u, ctx)
     kind = e[0]
@@ -984,11 +1082,23 @@ def norm(e, ctx):
     if kind == 'not':
         return ('not', go(e[1]))
     if kind == 'cast':
+        if e[2] == 'i32' or (e[2] == 'u32' and signed(e[1], ctx)):
+            if e[2] == 'i32' and signed(e[1], ctx):
+                return signed_encoding(e[1], ctx)
+            modulus = ('num', LIMITS['u32'])
+            bits = ('bin', '%', go(e[1]), modulus) if e[2] == 'i32' else signed_encoding(e[1], ctx)
+            return ('bin', '%', ('bin', '+', bits, ('num', I32_BIAS)), modulus)
+        if e[2] in ('u8', 'u16', 'u32'):
+            return ('bin', '%', go(e[1]), ('num', LIMITS[e[2]]))
         return go(e[1])
     if kind == 'if':
         return ('if', go(e[1]), go(e[2]), go(e[3]))
     if kind == 'bin':
-        op, x, y = e[1], go(e[2]), go(e[3])
+        op = e[1]
+        if op in ('==', '!=', '<', '>', '<=', '>=') and (signed(e[2], ctx) or signed(e[3], ctx)):
+            x, y = signed_comparison(op, e[2], e[3], ctx)
+        else:
+            x, y = go(e[2]), go(e[3])
         if op == '>':
             return ('bin', '<', y, x)
         if op == '>=':
@@ -1004,8 +1114,9 @@ def norm(e, ctx):
         if e[1] == 'f64_bits' and len(e[2]) == 1 and e[2][0][0] in ('var', 'old') and type_of(e[2][0][1], ctx) == 'f64':
             return go(e[2][0])
         args = []
-        for a in e[2]:
-            a = go(a)
+        signed_args = ctx.get('signed_params', {}).get(e[1], ())
+        for i, a in enumerate(e[2]):
+            a = signed_encoding(a, ctx) if i in signed_args else go(a)
             if not e[1].startswith('#') and a[0] in ('var', 'old') and named(type_of(a[1], ctx)) in ctx['structs'] and '[' not in (type_of(a[1], ctx) or ''):
                 for f, ty in leaves(named(type_of(a[1], ctx)), ctx['structs']):
                     args.append(go((a[0], a[1] + '.' + f)))
@@ -1215,12 +1326,17 @@ def one(name, f, face, structs, enums):
         types = dict(f['params'])
         if f['result']:
             types[f['result'][0]] = f['result'][1]
-        ctx = {'after': part == 'ensures', 'mut': mut, 'structs': structs, 'enums': enums, 'types': types, 'depth': 0, 'flat': not value, 'params': f['params'], 'result': f['result']}
+        ctx = {'after': part == 'ensures', 'mut': mut, 'structs': structs, 'enums': enums, 'types': types, 'depth': 0, 'flat': not value, 'params': f['params'], 'result': f['result'], 'signed_params': f.get('signed_params', {})}
+        ctx['wire'] = {x for x, ty in f['params'] if name == 'main' and ty == 'i32'}
+        if name == 'main' and part == 'ensures' and f['result'] and f['result'][1] == 'i32':
+            ctx['signed_return'] = f['result'][0]
         written = f[part]
         texts = top_clauses(face[key][1])
         if texts == ['T']:
             texts = []
         extra = [lenless(x) for x in implied(part, ctx)] if not value else tag_limits(ctx) if part == 'ensures' else []
+        if ctx.get('signed_return'):
+            extra.append(('bin', '<', ('var', ctx['signed_return']), ('num', LIMITS['u32'])))
         if extra:
             kept = []
             for t in texts:
@@ -1236,7 +1352,7 @@ def one(name, f, face, structs, enums):
                     kept.append(t)
             texts = kept
             for x in extra:
-                lines.append('  %s: %s: the clause the rules for structs add is not in the logic: %s' % (name, part, show(x)))
+                lines.append('  %s: %s: the implicit clause is not in the logic: %s' % (name, part, show(x)))
                 bad += 1
         if len(texts) != len(written):
             lines.append('  %s: %s: %d written, %d in the logic' % (name, part, len(written), len(texts)))
@@ -1328,7 +1444,7 @@ def spec_one(name, f, plain, rules, structs, enums):
         return ['  spec fn %s: the source is not read: %s' % (name, f['error'])], 1, 0
     binders, text, raw = plain[name]
     types = dict(f['params'])
-    ctx = {'after': False, 'mut': set(), 'structs': structs, 'enums': enums, 'types': types, 'depth': 0, 'flat': True, 'params': f['params'], 'result': None}
+    ctx = {'after': False, 'mut': set(), 'structs': structs, 'enums': enums, 'types': types, 'depth': 0, 'flat': True, 'params': f['params'], 'result': None, 'signed_params': f.get('signed_params', {})}
     wide = []
     for x, ty in f['params']:
         if named(ty) in structs and '[' not in ty:
@@ -1477,13 +1593,102 @@ def attack(name, f, face, structs, enums):
     return tried, missed
 
 
+def body_tokens(toks, start):
+    depth = 0
+    for i in range(start, len(toks)):
+        depth += toks[i] == ('sym', '{')
+        depth -= toks[i] == ('sym', '}')
+        if depth == 0:
+            return toks[start + 1:i]
+    raise No('unterminated executable function')
+
+
+def instances(bodies, fns, structs):
+    reached, requests = set(), [('main', ())]
+    generated = set()
+    while requests:
+        name, args = requests.pop()
+        if (name, args) in reached or name not in bodies:
+            continue
+        reached.add((name, args))
+        formal, body = bodies[name]
+        if len(args) != len(formal):
+            raise No('wrong number of type arguments for ' + name)
+        types = dict(zip(formal, args))
+        if args:
+            if any(ty not in ('u8', 'u16', 'u32', 'u64', 'usize') for ty in args):
+                raise No('invalid type arguments for ' + name)
+            spec = fns[name].get('template')
+            if not spec or len(spec[0]) != len(args):
+                raise No('cannot read the generic contract of ' + name)
+            params, toks, consts = spec
+            key = name + '__pel_' + '_'.join(args)
+            fns[key] = header(Source(toks, consts, structs, dict(zip(params, args))))
+            generated.add(key)
+        calls = Source(body, {}, {})
+        for i, (kind, fn) in enumerate(body):
+            if kind != 'id' or fn not in bodies:
+                continue
+            calls.p = i + 1
+            bound = []
+            if calls.eat('::'):
+                if not calls.eat('<'):
+                    continue
+                bound = calls.list('>', calls.name)
+            if calls.at('('):
+                requests.append((fn, tuple(types.get(x, x) for x in bound)))
+    return generated
+
+
+def instance_layout(build, name, f):
+    expected = []
+    slot = 0
+    for x, ty in f['params']:
+        match = re.fullmatch(r'&(mut)?\[(u8|u64)\]', ty.replace(' ', ''))
+        if match:
+            mode, width = match.groups()
+            kind = ('Wmu' if mode else 'Wro') if width == 'u64' else ('Mu' if mode else 'Ro')
+            expected.append((kind, str(slot), str(slot + 1), x))
+            slot += 2
+        else:
+            slot += 1
+    shape = os.path.join(build, name + '_shape.thy')
+    if not os.path.isfile(shape):
+        raise No('missing layout for ' + name)
+    source = open(shape).read()
+    pieces = re.search(r'define pel_' + re.escape(name) + r'_pieces [^;]*? = ([^;]*);', source, re.S)
+    actual = re.findall(r'\((Wmu|Wro|Mu|Ro) \(r (\d+)\) \(r (\d+)\) s_(\w+)\)', pieces[1]) if pieces else None
+    if actual != expected:
+        raise No(f'{name} slice layout differs from its concrete types: {actual} vs {expected}')
+
+
+def check_instances(build, fns, structs, bodies, found):
+    suffix = r'\w+__pel_(?:usize|u8|u16|u32|u64)(?:_(?:usize|u8|u16|u32|u64))*'
+    compiled = {name for name in found if re.fullmatch(suffix, name)}
+    if not compiled and not any(params for params, _ in bodies.values()):
+        return
+    required = instances(bodies, fns, structs)
+    program = os.path.join(build, 'program.thy')
+    if os.path.isfile(program):
+        linked = set(re.findall(r'\bpel_(' + suffix + r')_machine\b', open(program).read()))
+        if required != linked:
+            raise No('linked type instances differ from calls: ' + ', '.join(sorted(required ^ linked)))
+        for name in compiled - linked:
+            del found[name]
+    if not required <= compiled:
+        raise No('missing concrete contracts: ' + ', '.join(sorted(required - compiled)))
+    for name in sorted(required):
+        instance_layout(build, name, fns[name])
+
+
 def project(src, build):
     texts = []
     for n in sorted(os.listdir(src)):
         if n.endswith('.pel') or n.endswith('.peli'):
             texts.append(open(os.path.join(src, n)).read())
     lib = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'lib')
-    fns, structs, enums = read_source(texts)
+    bodies = {}
+    fns, structs, enums = read_source(texts, bodies)
     specs = SPECS.pop(id(fns), {})
     more = [open(os.path.join(lib, n)).read() for n in sorted(os.listdir(lib)) if n.endswith('.pel') or n.endswith('.peli')]
     shared, structs2, enums2 = read_source(more)
@@ -1496,6 +1701,14 @@ def project(src, build):
     for k, v in enums2.items():
         enums.setdefault(k, v)
     found = faces(build)
+    try:
+        check_instances(build, fns, structs, bodies, found)
+    except No as e:
+        return ['  executable generics: ' + str(e)], 1, 0, 0, 0
+    signed_params = {name: {i for i, (_, ty) in enumerate(f.get('params', [])) if ty == 'i32'}
+                     for name, f in specs.items()}
+    for f in [*fns.values(), *specs.values()]:
+        f['signed_params'] = signed_params
     lines, bad, same, count, ruled = [], 0, 0, 0, 0
     plain, rules = vocab(build)
     for name in sorted(plain):
@@ -1576,7 +1789,7 @@ def main():
             if ATTACK:
                 print('%s: %d wrong translations tried, %d not caught' % (src, same, bad))
             else:
-                print('%s: %d functions, %d clauses read back the same, %d added by the rules for structs, %d differences' % (src, count, same, ruled, bad))
+                print('%s: %d functions, %d clauses read back the same, %d implicit clauses, %d differences' % (src, count, same, ruled, bad))
         for line in lines:
             print(line)
     if ATTACK:

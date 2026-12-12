@@ -1,0 +1,23 @@
+pub fn clear_until(out: &mut [u8], stop: usize) -> (r: usize)
+    ensures
+        r <= out.len(),
+        r < out.len() ==> old(out)[r] == stop,
+        forall j in 0..r: old(out)[j] != stop,
+        forall j in 0..r: out[j] == 0,
+        forall j in r..out.len(): out[j] == old(out)[j]
+{
+    let mut i: usize = 0;
+    while i < out.len()
+        invariant
+            i <= out.len(),
+            forall j in 0..i: old(out)[j] != stop,
+            forall j in 0..i: out[j] == 0,
+            forall j in i..out.len(): out[j] == old(out)[j]
+        decreases out.len() - i
+    {
+        if out[i] as usize == stop { return i; }
+        out[i] = 0;
+        i = i + 1;
+    }
+    return i;
+}

@@ -1,0 +1,12 @@
+spec fn ascii4(n: nat) -> nat {
+    if n < 10 { 48 + n } else { 87 + n }
+}
+
+pub trust fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires input.len() <= out.len()
+    ensures
+        2 * input.len() <= out.len() ==> r == 2 * input.len(),
+        out.len() < 2 * input.len() ==> r == 0,
+        forall j in 0..r: j % 2 == 0 ==> out[j] == ascii4(input[j / 2] / 16),
+        forall j in 0..r: j % 2 != 0 ==> out[j] == ascii4(input[j / 2] % 16),
+        forall j in r..out.len(): out[j] == old(out)[j];

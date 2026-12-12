@@ -1,0 +1,22 @@
+pub fn receive(q: &[u8], h: &mut [u8]) -> (r: usize)
+    requires q.len() == 0, queue(h)
+    ensures
+        old(h)[6] != 0 ==> r == 0 && h == old(h),
+        old(h)[6] == 0 && old(h)[0] == 0 ==> r == old(h)[3] * 2 && h == old(h),
+        old(h)[6] == 0 && old(h)[0] != 0 ==> r == 1 &&
+            h == old(h).put(7, old(h)[8 + old(h)[1]]).put(6, 1)
+                .put(1, (old(h)[1] + 1) % 256).put(0, old(h)[0] - 1)
+{
+    if h[6] != 0 {
+        return 0;
+    }
+    if h[0] == 0 {
+        return h[3] as usize * 2;
+    }
+    let i = h[1] as usize;
+    h[7] = h[8 + i];
+    h[6] = 1;
+    h[1] = ((i + 1) % 256) as u8;
+    h[0] = h[0] - 1;
+    return 1;
+}

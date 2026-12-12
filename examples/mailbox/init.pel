@@ -1,0 +1,14 @@
+pub fn init(q: &[u8], h: &mut [u8]) -> (r: usize)
+    requires q.len() == 1, q[0] > 0, h.len() >= 264
+    ensures
+        r == 1,
+        h == old(h).put(0, 0).put(1, 0).put(2, q[0]).put(3, 0).put(4, 0).put(6, 0)
+{
+    h[0] = 0;
+    h[1] = 0;
+    h[2] = q[0];
+    h[3] = 0;
+    h[4] = 0;
+    h[6] = 0;
+    return 1;
+}

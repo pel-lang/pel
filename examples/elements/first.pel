@@ -1,0 +1,7 @@
+pub fn first<T>(s: &[T]) -> (r: usize)
+    requires s.len() > 0
+    ensures r == s[0]
+{
+    let v = get::<T>(s, 0);
+    return v;
+}

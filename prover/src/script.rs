@@ -157,7 +157,13 @@ impl Script {
                 }
                 p.need(";")?;
                 let g = Goal { asms: vec![], concl: t.clone() };
-                let eq = self.ctx.simplifier(&g, &list, true, false)?.conv(&t)?;
+                let s = self.ctx.simplifier(&g, &list, true, false)?;
+                let s = if keep && list.iter().any(|x| x.ends_with("_image_def")) {
+                    s.for_image()
+                } else {
+                    s
+                };
+                let eq = s.conv(&t)?;
                 let value = rhs(&eq)?;
                 let def = define(&name, &value)?;
                 self.save(&format!("{name}_def"), &def, false)?;

@@ -324,7 +324,64 @@ fn located(e: &str, file: &str) -> String {
     out + rest
 }
 
-pub fn visit(text: &str, g: &Goal, b: &[Cmd], thms: &std::collections::BTreeMap<String, Thm>, run: &mut dyn FnMut(Option<&[Cmd]>) -> Res<Thm>) -> Res<Thm> {
+pub(crate) struct SavedScript {
+    hash: u64,
+    file: Option<std::path::PathBuf>,
+}
+
+type ScriptCell = std::cell::OnceCell<SavedScript>;
+
+fn save_script(b: &[Cmd], cache: Option<&ScriptCell>, path: Option<std::path::PathBuf>) -> u64 {
+    use std::io::Write;
+    let saved = cache.and_then(ScriptCell::get);
+    if let Some(dest) = &path {
+        let _ = std::fs::remove_file(dest);
+        if let Some(s) = saved {
+            if let Some(src) = &s.file {
+                if src.parent() == dest.parent() && std::fs::hard_link(src, dest).is_ok() {
+                    return s.hash;
+                }
+            }
+        }
+    } else if let Some(s) = saved {
+        return s.hash;
+    }
+    let mut script = written(b);
+    let hash = crate::cert::script_hash(&script);
+    script.push('\n');
+    let file = path.filter(|p| std::fs::File::create_new(p).and_then(|mut f| f.write_all(script.as_bytes())).is_ok());
+    if let Some(cell) = cache {
+        let _ = cell.set(SavedScript { hash, file });
+    }
+    hash
+}
+
+#[test]
+fn saved_goals_are_replaced_individually() {
+    use std::fs;
+    let dir = std::env::temp_dir().join(format!("pel-goals-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    fs::create_dir(&dir).unwrap();
+    let a = dir.join("a.script");
+    let b = dir.join("b.script");
+    let c = dir.join("c.script");
+    let cmds = [Cmd::Tac("assumption".into(), vec![], 1)];
+    let cache = ScriptCell::new();
+    let hash = crate::cert::script_hash("assumption");
+    for path in [&a, &b] {
+        assert_eq!(save_script(&cmds, Some(&cache), Some(path.clone())), hash);
+        assert_eq!(fs::read_to_string(path).unwrap(), "assumption\n");
+    }
+    assert_eq!(save_script(&cmds, Some(&cache), None), hash);
+    save_script(&[], None, Some(b.clone()));
+    assert_eq!(fs::read_to_string(&b).unwrap(), "\n");
+    assert_eq!(fs::read_to_string(&a).unwrap(), "assumption\n");
+    fs::remove_file(a).unwrap();
+    assert_eq!(save_script(&cmds, Some(&cache), Some(c.clone())), hash);
+    assert_eq!(fs::read_to_string(c).unwrap(), "assumption\n");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+pub(crate) fn visit(text: &str, g: &Goal, b: &[Cmd], cache: Option<&ScriptCell>, thms: &std::collections::BTreeMap<String, Thm>, run: &mut dyn FnMut(Option<&[Cmd]>) -> Res<Thm>) -> Res<Thm> {
     let (name, parent, seq) = STATE.with(|s| {
         let mut s = s.borrow_mut();
         let base = slug(text);
@@ -350,13 +407,13 @@ pub fn visit(text: &str, g: &Goal, b: &[Cmd], thms: &std::collections::BTreeMap<
     let concl = show(&g.concl);
     let key = hash_of(g, &shown, &concl, &uses);
     let (line, what) = kind(text);
-    let script = written(b);
-    if let Some(prefix) = record() {
+    let path = record().map(|prefix| {
         let dir = format!("{prefix}.goals");
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::write(format!("{dir}/{name}.thy"), statement_of(g, &shown, &concl, &uses));
-        let _ = std::fs::write(format!("{dir}/{name}.script"), format!("{script}\n"));
-    }
+        std::path::PathBuf::from(format!("{dir}/{name}.script"))
+    });
+    let script = save_script(b, cache, path);
     let (r, h) = match crate::tactic::mach_state(&g.concl).map(|t| crate::syntax::strip_app(&t)) {
         Some((_, parts)) if parts.len() == 7 => (show(&parts[0]), show(&parts[4])),
         _ => (String::new(), String::new()),
@@ -433,7 +490,7 @@ pub fn visit(text: &str, g: &Goal, b: &[Cmd], thms: &std::collections::BTreeMap<
             }
         }
         None => {
-            let (cert, shape) = crate::cert::label_key(g, &script);
+            let (cert, shape) = crate::cert::label_key(g, script);
             let kept = crate::cert::find(&cert).or_else(|| crate::cert::near(&cert, &shape).inspect(|_| crate::stats::count("cert near"))).and_then(|tape| {
                 STATE.with(|s| s.borrow_mut().pass = true);
                 crate::cert::enter(Some(tape.clone()));
@@ -494,12 +551,12 @@ pub fn visit(text: &str, g: &Goal, b: &[Cmd], thms: &std::collections::BTreeMap<
     got
 }
 
-pub fn line_of(pc: u128, kind: char) -> Option<u32> {
+pub fn line_of(pc: u128, kind: char, occurrence: usize) -> Option<u32> {
     thread_local! {
         static PLACES: Vec<(u128, u32, char)> = std::env::var("PEL_PLACES").ok().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| t.lines().filter_map(|l| {
             let mut w = l.split(' ');
             Some((w.next()?.parse().ok()?, w.next()?.parse().ok()?, w.next().and_then(|k| k.chars().next()).unwrap_or(' ')))
         }).collect()).unwrap_or_default();
     }
-    PLACES.with(|p| p.iter().find(|x| x.0 == pc && x.2 == kind).or_else(|| p.iter().find(|x| x.0 == pc)).map(|x| x.1))
+    PLACES.with(|p| p.iter().filter(|x| x.0 == pc && x.2 == kind).nth(occurrence).or_else(|| p.iter().find(|x| x.0 == pc)).map(|x| x.1))
 }

@@ -1,0 +1,25 @@
+pub fn common_prefix(a: &[u8], b: &[u8]) -> (r: usize)
+    ensures
+        r <= a.len(),
+        r <= b.len(),
+        r < a.len() && r < b.len() ==> a[r] != b[r],
+        forall j in 0..r: a[j] == b[j]
+{
+    let mut i: usize = 0;
+    while i < a.len()
+        invariant
+            i <= a.len(),
+            i <= b.len(),
+            forall j in 0..i: a[j] == b[j]
+        decreases a.len() - i
+    {
+        if i >= b.len() {
+            return i;
+        }
+        if a[i] != b[i] {
+            return i;
+        }
+        i = i + 1;
+    }
+    return i;
+}

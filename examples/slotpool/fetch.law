@@ -1,0 +1,13 @@
+theorem pel_public_law: !q h.
+  public_pool h /\ public_request q 3 ==>
+  pel_main_requires q h /\
+  (!t r. pel_main_ensures q h t r ==>
+    t = h /\ public_pool t /\
+    (public_handle h (spec_owner q) (sq_at q 2) ==> r = public_value h (spec_owner q)) /\
+    (~public_handle h (spec_owner q) (sq_at q 2) ==> r = 256))
+proof
+  intro; split
+  { unfold [pel_main_requires_def]; apply pool_request >> assumption }
+  { unfold [pel_main_ensures_def, public_value_def, public_slot_def]; rewrite [pool_valid, pool_dir]
+    intro; conjs >> { assumption | { rewrite [h3]; assumption } } }
+qed

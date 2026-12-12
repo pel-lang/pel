@@ -272,7 +272,7 @@ pub(super) fn link(root: &Node, label: &str, plain: bool) -> Res<Option<Flat>> {
         );
         machines += &machine_defs;
         pieces += &format!("{bl}_image_def, {sel_defs}");
-        lens += &format!("{bl}_len, ");
+        lens += &format!("{bl}_len, {bl}_n_def, ");
         blocks[at].need = need;
     }
     let names: Vec<String> = (0..blocks.len()).map(|i| format!("{label}_g{i}")).collect();
@@ -285,22 +285,19 @@ pub(super) fn link(root: &Node, label: &str, plain: bool) -> Res<Option<Flat>> {
     text += &format!(
         "define {label}_image = {image};\n\n\
          evaluate {label}_machine {label}_made = {label}_image [{label}_image_def, {pieces}{machines}stub_def, split_word_def];\n\n\
-         evaluate {label}_size {label}_sized = blen {label}_machine [{label}_machine_def];\n\n"
+         define {label}_size = {total};\n\n\
+         theorem {label}_sized: blen {label}_machine = {label}_size\nproof\n  \
+         have image \"{label}_machine = {label}_image\" {{ rewrite [{label}_made]; simp }}\n  \
+         simp [image, {label}_image_def, pel_blen_join, {lens}{label}_size_def]\nqed\n\n"
     );
     let mut proof = format!(
         "  have total \"{label}_size = {total}\" {{ simp [{label}_size_def] }}\n  \
          have all \"loaded {label}_image h p\" {{ rewrite [{label}_made]; assumption }}\n  \
-         unfold_at all [{label}_image_def, loaded_join, {lens}]\n"
+         simp_at all [{label}_image_def, loaded_join, {lens}arith_assoc]\n"
     );
-    for (i, b) in blocks.iter().enumerate().skip(1) {
-        let sum: Vec<String> = names[..i].iter().map(|n| format!("{n}_n")).collect();
-        let defs: Vec<String> = names[..i].iter().map(|n| format!("{n}_n_def")).collect();
+    for b in blocks.iter().skip(1) {
         proof += &format!(
-            "  have \"loaded {}_image h (p + {pos})\" {{ have e \"p + {pos} = p + {}\" {{ unfold [{}]; arith }}; rewrite [e]; assumption }}\n  \
-             have \"aligned (p + {pos})\" {{ apply pel_al4 \"p\" \"{}\" >> {{ assumption | arith }} }}\n",
-            names[i],
-            sum.join(" + "),
-            defs.join(", "),
+            "  have \"aligned (p + {pos})\" {{ apply pel_al4 \"p\" \"{}\" >> {{ assumption | arith }} }}\n",
             b.pos / 4,
             pos = b.pos,
         );

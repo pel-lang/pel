@@ -27,9 +27,27 @@ def footprint_mb(pid, rss_kb):
     return rss_kb // 1024
 
 
+def process_table():
+    if sys.platform == "linux" and os.path.isdir("/proc/self"):
+        page_kib = os.sysconf("SC_PAGE_SIZE") // 1024
+        rows = []
+        with os.scandir("/proc") as processes:
+            for process in processes:
+                if not process.name.isdigit():
+                    continue
+                try:
+                    with open(process.path + "/stat", "rb") as stat:
+                        fields = stat.read().rsplit(b")", 1)[1].split()
+                    rows.append((int(process.name), int(fields[1]), int(fields[2]), int(fields[21]) * page_kib))
+                except (FileNotFoundError, ProcessLookupError, PermissionError):
+                    continue
+        return rows
+    r = subprocess.run(["ps", "-axo", "pid=,ppid=,pgid=,rss="], capture_output=True, text=True, check=True)
+    return [tuple(map(int, line.split())) for line in r.stdout.splitlines() if len(line.split()) == 4]
+
+
 def family_mb(pid):
-    r = subprocess.run(["ps", "-axo", "pid=,ppid=,pgid=,rss="], capture_output=True, text=True)
-    rows = [tuple(map(int, line.split())) for line in r.stdout.splitlines() if len(line.split()) == 4]
+    rows = process_table()
     family, grew = {pid}, True
     while grew:
         more = {p for p, parent, group, _ in rows if parent in family or group == pid}
@@ -68,4 +86,5 @@ def main():
     sys.exit(child.returncode)
 
 
-main()
+if __name__ == "__main__":
+    main()

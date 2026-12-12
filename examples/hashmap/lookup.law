@@ -1,0 +1,15 @@
+define public_contract = ledger_lookup;
+
+theorem pel_public_law: public_contract private_rep pel_main_requires pel_main_ensures
+proof
+  unfold [public_contract_def, ledger_lookup_def]; split { apply private_sound }
+  intro
+  use private_ok "h" "v" "g"; use private_read "q" "h" "v" "g"
+  split
+  { unfold [pel_main_requires_def]; conjs >> { assumption | { apply bucket_small; assumption } } }
+  { unfold [pel_main_ensures_def]; rewrite [h6, h7]; intro; conjs
+    { assumption }
+    { assumption }
+    { assumption }
+    { intro; use h9; use h14; arith } }
+qed

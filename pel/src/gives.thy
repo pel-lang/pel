@@ -1,7 +1,7 @@
 define program_requires n (a:num -> num) m (b:num -> num) l (s:num -> num) = pel_main_requires (sq_of n a) (sq_of m b) (sq_of l s);
 
 define program_ensures n (a:num -> num) m (b:num -> num) l (s:num -> num) (u:num -> num) (u2:num -> num) k =
-  (?t t2. sq_len t = m /\ (!i. i < m ==> u i = sq_at t i) /\ sq_len t2 = l /\ (!i. i < l ==> u2 i = sq_at t2 i) /\ pel_main_ensures (sq_of n a) (sq_of m b) (sq_of l s) t t2 k);
+  (?t t2. sq_len t = m /\ (!i. i < m ==> u i = sq_at t i) /\ sq_len t2 = l /\ (!i. i < l ==> u2 i = sq_at t2 i) /\ n < 1048576 /\ pel_main_ensures (sq_of n a) (sq_of m b) (sq_of l s) t t2 k);
 
 theorem program_first: !a (b:num -> num) (o:num -> num) (s:num -> num).
   a < 1048576 /\ (!i. i < 1048576 ==> s i = 0) ==> program_requires a b 1048576 o 1048576 s

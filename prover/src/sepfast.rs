@@ -125,6 +125,23 @@ impl Context {
         Thm::eq_mp(&sym(&total)?, &k(&g.to(&now))?)
     }
 
+    fn disj_guard(&self, g: &Goal, c: &Term) -> Option<Thm> {
+        let (a, b) = dest_binary("\\/", c)?;
+        let rule = spec(&b, &spec(&a, self.thms.get("nnf_not_or")?).ok()?).ok()?;
+        let both = rhs(&rule).ok()?;
+        if known(g, &both) {
+            let th = self.script(g, &both, "{ assumption | { split >> assumption } }").ok()?;
+            return Thm::eq_mp(&sym(&rule).ok()?, &th).ok();
+        }
+        let guard = unary("~", &both).ok()?;
+        if !known(g, &guard) {
+            return None;
+        }
+        let no = Thm::assume(&unary("~", c).ok()?).ok()?;
+        let contrary = not_elim(&Thm::assume(&guard).ok()?).ok()?;
+        ccontr(c, &mp(&contrary, &Thm::eq_mp(&rule, &no).ok()?).ok()?).ok()
+    }
+
     pub(super) fn ifs_conv(&self, g: &Goal, t: &Term, only: &dyn Fn(&Term) -> bool) -> Res<Thm> {
         let mut total = Thm::refl(t)?;
         let mut now = t.clone();
@@ -138,7 +155,9 @@ impl Context {
             for c in cs {
                 tried.push(c.clone());
                 let neg = unary("~", &c)?;
-                let got = ["arith", "diffs; arith"].iter().find_map(|s| self.script(g, &c, s).ok()).or_else(|| ["arith", "diffs; arith"].iter().find_map(|s| self.script(g, &neg, s).ok()));
+                let got = self.disj_guard(g, &c)
+                    .or_else(|| ["arith", "diffs; arith"].iter().find_map(|s| self.script(g, &c, s).ok()))
+                    .or_else(|| ["arith", "diffs; arith"].iter().find_map(|s| self.script(g, &neg, s).ok()));
                 if let Some(th) = got {
                     known.push(th);
                 }

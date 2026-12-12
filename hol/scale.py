@@ -1,0 +1,236 @@
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = ROOT / "examples/checker"
+PY = (sys.executable, "-I", "-B")
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def sha(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def scripts(build):
+    sizes = {}
+    count = total = 0
+    for f in build.glob("*.goals/*.script"):
+        st = f.stat()
+        total += st.st_size
+        sizes[st.st_dev, st.st_ino] = st.st_size
+        count += 1
+    return dict(files=count, distinct_files=len(sizes), apparent_bytes=total, stored_bytes=sum(sizes.values()))
+
+
+def profile(path, log):
+    rows = [line.split("\t") for line in path.read_text().splitlines()]
+    stages = [(r[1], float(r[2])) for r in rows if r[0] == "stage"]
+    runs = [(r[1], float(r[3]), r[4]) for r in rows if r[0] == "run"]
+    peak = re.search(r"guard: peak (\d+) MB", log)
+    require(stages and stages[0][0] == "start" and stages[-1][0] == "end" and peak,
+            f"incomplete build profile in {path}")
+    bodies = [(name[:-5], status) for name, _, status in runs if name.endswith("_body")]
+    return dict(peak_mb=int(peak[1]),
+                seconds={end: round(b - a, 3) for (_, a), (end, b) in zip(stages, stages[1:])},
+                slowest=sorted(runs, key=lambda r: -r[1])[:10],
+                proved_bodies=sorted(n for n, s in bodies if s == "proved"),
+                reused_bodies=sorted(n for n, s in bodies if s in ("unchanged", "kept")),
+                timeouts=[n for n, s in bodies if s == "timeout"],
+                failed_attempts=[n for n, s in bodies if s in ("failed", "timeout")])
+
+
+def replay_summary(text, crosscheck):
+    line = text.strip().splitlines()[-1]
+    match = re.fullmatch(r"checked: (\d+) traces, (\d+) inferences, \d+ bytes by check.go; "
+                         r"(\d+) traces, (\d+) inferences, \d+ bytes by check.py; unchecked: 0", line)
+    require(match and min(int(x) for x in match.groups()[:4 if crosscheck else 2]) > 0,
+            "incomplete independent replay")
+    return line
+
+
+def agreement(text):
+    require(text.count("differences 0") == 2 and text.count("mutations 300") == 2 and
+            len(re.findall(r"^b\w+ .* accepted \d+, pel-check \d+ steps$", text, re.M)) >= 5,
+            "missing checker comparisons")
+    return text.splitlines()
+
+
+def check(work, tools, jobs, result):
+    project = work / "checker"
+    project.mkdir()
+    for path in sorted(SOURCE.iterdir()):
+        if path.suffix in (".pel", ".peli") or path.name == "pel.toml":
+            shutil.copyfile(path, project / path.name)
+    result["sources"] = {p.name: sha(p) for p in sorted(project.iterdir())}
+    result["tools"] = {p: sha(tools / p) for p in ("pel", "pel-prover", "pel-check")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PEL_")}
+    env.update(PEL_CACHE=str(work / "cache"), PEL_JOBS=str(jobs))
+
+    def run(name, *cmd, reject=None, **settings):
+        log = work / (name + ".log")
+        print(f"Running {name}", flush=True)
+        start = time.monotonic()
+        with log.open("wb") as output:
+            status = subprocess.run(cmd, cwd=ROOT, env=env | settings, stdin=subprocess.DEVNULL,
+                                    stdout=output, stderr=subprocess.STDOUT).returncode
+        elapsed = round(time.monotonic() - start, 3)
+        result["seconds"][name] = elapsed
+        text = log.read_text()
+        if reject is None:
+            require(status == 0, f"{name} failed with status {status}, see {log}")
+        else:
+            require(status == 1 and reject in text, f"{name} did not reject the changed source, see {log}")
+        print(f"Passed {name} in {elapsed} s", flush=True)
+        return text
+
+    build = project / "build"
+    command = (*PY, "hol/guard.py", tools / "pel", "build", project)
+    profiles = result["profiles"] = {}
+
+    def compile_project(name, **settings):
+        path = work / f"{name}.tsv"
+        log = run(name, *command, PEL_PROFILE=str(path), **settings)
+        profiles[name] = profile(path, log)
+        return log
+
+    cold = compile_project("cold", PEL_FAST="1", PEL_NO_DIAGNOSE="1")
+    report = json.loads((build / "report.json").read_text())
+    require(report["contract_theorem"] == "program_machine_code" and not report["assumptions"] and
+            not report["given"], "unexpected contract, assumptions or supplied proofs")
+    exe = build / project.name
+    files = [exe, build / (project.name + ".linux"), build / "program.holproof"]
+    original = {p.name: sha(p) for p in files}
+    result["original"] = original
+    result["program_sha256"] = original[exe.name]
+
+    def measure_link(prefix, report):
+        code = report["linked_bytes"]
+        proof = (build / "program.holproof").stat().st_size
+        result[prefix + "linked_bytes"] = code
+        result[prefix + "link_proof_bytes"] = proof
+        require(0 < proof <= 2048 * code, "checker link proof exceeded 2048 bytes per byte of code")
+
+    measure_link("", report)
+    bodies = {p.name: sha(p) for p in build.glob("*_body.holproof")}
+    result["functions"] = len(bodies)
+    counted = re.search(r"checking (\d+) function", cold)
+    require(counted and int(counted[1]) == len(bodies) >= 205, "missing function proofs")
+    paths = re.findall(r"^  (\w+): separation logic$", cold, re.M)
+    require(set(paths) == {p.removesuffix("_body.holproof") for p in bodies},
+            "expected separation logic for every body proof")
+    require(profiles["cold"]["proved_bodies"] == sorted(paths) and not profiles["cold"]["failed_attempts"],
+            "each checker function must prove on its first attempt")
+    result["alternate_scripts"] = re.findall(r"^  (\w+): old script \(", cold, re.M)
+    result["paths_not_joined"] = re.findall(r"^  (\w+): driver, paths not joined \(", cold, re.M)
+    result["loop_join_retries"] = re.findall(r"^  (\w+): driver, paths joined before loop head \(", cold, re.M)
+    loops = result["loop_obligations"] = {}
+    for name in ("args", "hy_copy", "hy_fill", "hy_merge", "in_env", "it_env"):
+        with (build / f"{name}_body.labels.tsv").open() as labels:
+            loops[name] = sum(line.split("\t", 8)[7] == "running" for line in labels)
+        require(loops[name] > 0 and name in profiles["cold"]["proved_bodies"] and
+                name not in profiles["cold"]["failed_attempts"], f"{name} did not prove on the first attempt")
+    require(loops["hy_merge"] <= 1000, "hy_merge exceeded 1000 recorded obligations")
+    result["scripts"] = scripts(build)
+    require(result["scripts"]["stored_bytes"] < result["scripts"]["apparent_bytes"] // 2,
+            "expected repeated scripts to share storage on a filesystem with hard links")
+    names = sorted(p.removesuffix("_body.holproof") for p in bodies)
+    warm = compile_project("warm", PEL_NO_SEARCH="1")
+    require(profiles["warm"]["reused_bodies"] == names and not profiles["warm"]["proved_bodies"] and
+            all(sha(p) == original[p.name] for p in files) and all(sha(build / p) == digest for p, digest in bodies.items()),
+            "the executable or a proof changed on a warm build")
+    result["reused"] = warm.count("meets its contract (unchanged)")
+    require(result["reused"] >= len(bodies), "a body proof was not reused")
+    folder = build / "in_env_body.goals"
+    script = max(folder.glob("*.script"), key=lambda p: p.stat().st_size)
+    run("goal", tools / "pel", "goal", project, "in_env", script.stem)
+    goal = (project / f"in_env.{script.stem}.goal.thy").read_bytes()
+    require(goal.endswith(script.with_suffix(".thy").read_bytes() + script.read_bytes() + b"qed\n"),
+            "the extracted goal does not contain the stored statement and tactics")
+    result["goal"] = dict(label=script.stem, bytes=len(goal))
+    for label, flags in (("roundtrip", ()), ("translations", ("--attack",))):
+        result[label] = run(label, *PY, "hol/roundtrip.py", "--quiet", *flags, project, build).strip()
+    result["agreement"] = agreement(run("agreement", "sh", "examples/checker/traces.sh", exe, work / "traces", tools))
+    replay = (*PY, "hol/checkall.py", "--go", tools / "pel-check", "--jobs", str(min(2, jobs)))
+    result["replay"] = replay_summary(run("replay", *replay, "--py", "in_env_body", "--log", work / "replay", build), True)
+    source = project / "get.pel"
+    text = source.read_text()
+    before = """    if i >= h.len() {
+        return 0;
+    }
+    let x = h[i] % 4294967296;
+    return x as u32;"""
+    after = """    if i < h.len() {
+        let x = h[i] % 4294967296;
+        return x as u32;
+    }
+    return 0;"""
+    require(text.count(before) == 1, "the single-function edit does not apply")
+    edited = text.replace(before, after)
+    source.write_text(edited)
+    compile_project("edit")
+    measure_link("edited_", json.loads((build / "report.json").read_text()))
+    edit = profiles["edit"]
+    require(edit["proved_bodies"] == ["get"] and
+            edit["reused_bodies"] == [n for n in names if n != "get"] and not edit["failed_attempts"],
+            "the implementation edit should reprove just get")
+    changed = sorted(p for p, digest in bodies.items() if sha(build / p) != digest)
+    require(changed == ["get_body.holproof"], "unexpected body proof changes")
+    result["edited"] = {p.name: sha(p) for p in files}
+    require(all(original[k] != v for k, v in result["edited"].items()), "the edit should change the linked outputs")
+    result["edit_agreement"] = agreement(run("edit_agreement", "sh", "examples/checker/traces.sh", exe,
+                                             work / "edited-traces", tools))
+    result["edit_replay"] = replay_summary(run("edit_replay", *replay, "--log", work / "edit_replay", build), False)
+    source.write_text(edited.replace("return 0;", "return 1;"))
+    rejection = compile_project("invalid", reject="postcondition does not follow", PEL_FAST="1", PEL_NO_DIAGNOSE="1")
+    require("get: no proof" in rejection and "get" in profiles["invalid"]["failed_attempts"] and
+            not any((build / p).exists() for p in ("report.json", "report.txt", "report.sha256", "get_body.holproof")),
+            "a failed edit must invalidate its body proof and the build receipt")
+    source.write_text(text)
+    compile_project("restore")
+    result["restored"] = {p.name: sha(p) for p in files}
+    require(result["restored"] == original and all(sha(build / p) == digest for p, digest in bodies.items()),
+            "restoring the implementation did not recover the original outputs and proofs")
+    require(sha(source) == result["sources"][source.name], "source not restored")
+    run("receipt", tools / "pel", "report", project, "--json")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--bin", type=Path, default=ROOT / "target/release")
+    parser.add_argument("--jobs", type=int, default=4)
+    args = parser.parse_args()
+    work = args.output.resolve()
+    if args.jobs < 1 or work.exists():
+        parser.error("choose a new output directory and a positive number of jobs")
+    work.mkdir(parents=True)
+    result = dict(passed=False, seconds={}, jobs=args.jobs)
+    try:
+        check(work, args.bin.resolve(), args.jobs, result)
+        result["passed"] = True
+    except (OSError, ValueError) as exc:
+        result["error"] = str(exc)
+        sys.exit(str(exc))
+    finally:
+        (work / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+    print(f"Passed scale checks in {work}")
+
+
+if __name__ == "__main__":
+    main()

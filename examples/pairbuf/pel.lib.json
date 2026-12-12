@@ -1,0 +1,14 @@
+{
+  "name": "paired",
+  "version": "1.0.0",
+  "exports": [
+    "put",
+    "erase",
+    "swap_at",
+    "swap_all",
+    "mirror",
+    "split",
+    "unzip",
+    "byte_planes"
+  ]
+}

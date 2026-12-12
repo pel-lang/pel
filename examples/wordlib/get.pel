@@ -1,0 +1,10 @@
+pub fn get(values: &[u64], i: usize, fallback: usize) -> (r: usize)
+    ensures
+        i < values.len() ==> r == values[i],
+        i >= values.len() ==> r == fallback
+{
+    if i < values.len() {
+        return values[i] as usize;
+    }
+    return fallback;
+}

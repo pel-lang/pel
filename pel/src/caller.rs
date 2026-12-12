@@ -3724,7 +3724,6 @@ pub fn proof(face: &[Item], theirs: &[Vec<Item>], items: &[Item], known: &[Item]
     let (at_heads, at_points) = (crate::lower::take_heads(), crate::lower::take_points());
     let link = std::env::var("PEL_LINK").ok().and_then(|_| crate::oblige::link(&f.name));
     let arrays = crate::lower::take_array();
-    crate::separgs::set_arrays(&arrays);
     let loose = crate::lower::loose();
     let spot = |at: usize| at.to_string();
     let area = crate::lower::area(&arrays);

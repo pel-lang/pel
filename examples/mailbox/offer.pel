@@ -1,0 +1,13 @@
+pub fn offer(q: &[u8], h: &mut [u8]) -> (r: usize)
+    requires q.len() == 1, queue(h)
+    ensures
+        old(h)[3] + old(h)[4] != 0 ==> r == 0 && h == old(h),
+        old(h)[3] + old(h)[4] == 0 ==> r == 1 && h == old(h).put(5, q[0]).put(4, 1)
+{
+    if h[3] != 0 || h[4] != 0 {
+        return 0;
+    }
+    h[5] = q[0];
+    h[4] = 1;
+    return 1;
+}

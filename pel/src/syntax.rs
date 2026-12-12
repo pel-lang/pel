@@ -27,13 +27,13 @@ pub enum Type {
     Slice(bool, String, Option<String>),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Expr {
     pub line: u32,
     pub kind: ExprKind,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ExprKind {
     Num(i128),
     Bool(bool),
@@ -45,7 +45,7 @@ pub enum ExprKind {
     Neg(Box<Expr>),
     Bin(&'static str, Box<Expr>, Box<Expr>),
     Cast(Box<Expr>, String),
-    Part(String, Box<Expr>, Box<Expr>),
+    Part(String, Box<Expr>, Box<Expr>, bool),
     Call(String, Vec<Expr>),
     Make(String, String, Vec<Expr>),
     If(Box<Expr>, Box<Expr>, Box<Expr>),
@@ -53,7 +53,7 @@ pub enum ExprKind {
     Quant(bool, String, Box<Expr>, Box<Expr>, Box<Expr>),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Pattern {
     pub of: String,
     pub variant: String,
@@ -98,7 +98,7 @@ pub struct TypeDef {
     pub variants: Vec<(String, Vec<String>)>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SpecDef {
     pub line: u32,
     pub name: String,
@@ -108,6 +108,13 @@ pub struct SpecDef {
     pub body: Expr,
     pub opaque: bool,
     pub tparams: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Check {
+    Signed(&'static str),
+    Bounds(String),
+    Separate(String, String),
 }
 
 #[derive(Clone, Debug)]
@@ -131,6 +138,8 @@ pub struct FnDef {
     pub stack: Option<usize>,
     pub body: Option<Vec<Stmt>>,
     pub names: Vec<(String, usize)>,
+    pub checks: Vec<(u32, Check)>,
+    pub(crate) signed_abi: Option<crate::signed::Signature>,
     pub free: Vec<(String, Option<Expr>)>,
 }
 
@@ -141,6 +150,18 @@ pub enum Item {
     Type(TypeDef),
     Spec(SpecDef),
     Fn(FnDef),
+}
+
+pub(crate) fn given_files(src: &str) -> Vec<String> {
+    let Ok(tokens) = lex(src) else { return vec![] };
+    tokens.windows(2).filter_map(|pair| {
+        let Tok::Str(path) = &pair[1].0 else { return None };
+        match &pair[0].0 {
+            Tok::Sym("=") => Some(path.clone()),
+            Tok::Id(s) if s == "by" || s == "with" => Some(path.clone()),
+            _ => None,
+        }
+    }).collect()
 }
 
 fn lex(src: &str) -> Res<Vec<(Tok, u32)>> {
@@ -247,7 +268,14 @@ fn nested(e: &Expr, names: &[(String, String)]) -> Expr {
     })
 }
 
+#[path = "arena.rs"]
+mod arena;
+#[path = "instance.rs"]
+pub(crate) mod instance;
+
 struct Parser {
+    instance: instance::Instance,
+    cursors: Vec<(String, String)>,
     toks: Vec<(Tok, u32)>,
     pos: usize,
     imports: Vec<String>,
@@ -279,7 +307,7 @@ pub struct Steps {
 }
 
 pub fn steps(src: &str) -> Res<Vec<Steps>> {
-    let mut p = Parser { toks: lex(src)?, pos: 0, imports: vec![], structs: vec![], consts: vec![] };
+    let mut p = Parser::new(src)?;
     let mut out = vec![];
     while *p.peek() != Tok::End {
         let line = p.line();
@@ -360,7 +388,7 @@ pub fn missing(e: &Expr) -> bool {
 }
 
 pub fn hints(src: &str) -> Res<Vec<Hint>> {
-    let mut p = Parser { toks: lex(src)?, pos: 0, imports: vec![], structs: vec![], consts: vec![] };
+    let mut p = Parser::new(src)?;
     let mut out = vec![];
     while *p.peek() != Tok::End {
         let line = p.line();
@@ -471,10 +499,19 @@ fn slack(m: Expr, cond: &Expr, body: &[Stmt]) -> Expr {
     Expr { line, kind: ExprKind::Bin("-", Box::new(more), lo) }
 }
 
+pub(crate) fn cast_modulus(ty: &str) -> Option<i128> {
+    match ty {
+        "u8" => Some(1 << 8),
+        "u16" => Some(1 << 16),
+        "u32" => Some(1 << 32),
+        _ => None,
+    }
+}
+
 fn countdown(cond: &Expr) -> Option<Expr> {
     let line = cond.line;
     let bare = |e: &Expr| match &e.kind {
-        ExprKind::Cast(x, _) => (**x).clone(),
+        ExprKind::Cast(x, t) if cast_modulus(t).is_none() => (**x).clone(),
         _ => e.clone(),
     };
     let bin = |op: &'static str, a: &Expr, b: &Expr| Expr { line, kind: ExprKind::Bin(op, Box::new(bare(a)), Box::new(bare(b))) };
@@ -622,7 +659,7 @@ thread_local! {
 }
 
 pub fn share(src: &str) -> Res<()> {
-    let mut p = Parser { toks: lex(src)?, pos: 0, imports: vec![], structs: vec![], consts: vec![] };
+    let mut p = Parser::new(src)?;
     crate::poly::lenient(|| {
         let mut seen = vec![];
         while *p.peek() != Tok::End {
@@ -635,6 +672,7 @@ pub fn share(src: &str) -> Res<()> {
             }
         }
         crate::floats::note(&seen);
+        crate::signed::note(&seen)?;
         Ok::<(), String>(())
     })?;
     CONSTS.with(|s| {
@@ -678,21 +716,40 @@ fn fold(e: &Expr) -> Option<i128> {
 }
 
 pub fn parse(src: &str) -> Res<Vec<Item>> {
+    parse_as(src, "")
+}
+
+pub(crate) fn parse_as(src: &str, name: &str) -> Res<Vec<Item>> {
+    REFS.with(|r| r.borrow_mut().clear());
     let shared = SHARED.with(|s| s.borrow().clone());
     let consts = CONSTS.with(|c| c.borrow().clone());
-    let mut p = Parser { toks: lex(src)?, pos: 0, imports: vec![], structs: shared, consts };
+    let mut p = Parser::new(src)?;
+    p.structs = shared;
+    p.consts = consts;
+    p.instance = instance::Instance::new(name);
     let mut items = vec![];
+    let mut spans = vec![];
     while *p.peek() != Tok::End {
         if p.at("struct") {
             p.record()?;
         } else if p.at("const") {
             p.constant()?;
         } else {
+            let start = p.pos;
             items.push(p.item()?);
+            spans.push(start..p.pos);
         }
     }
     let mut items = crate::floats::erase(items)?;
     crate::hoist::run(&mut items);
+    crate::signed::lower(&mut items, |i, is_signed| {
+        let toks = &p.toks[spans[i].clone()];
+        toks.iter().enumerate().any(|(j, (tok, _))| match tok {
+            Tok::Id(t) if t == "i32" => true,
+            Tok::Id(t) if matches!(toks.get(j + 1), Some((Tok::Sym("("), _))) => is_signed(t),
+            _ => false,
+        })
+    })?;
     crate::flow::desugar(&mut items)?;
     let items = crate::alias::lower(items)?;
     crate::value::keep(&items, &p.structs);
@@ -700,6 +757,13 @@ pub fn parse(src: &str) -> Res<Vec<Item>> {
 }
 
 impl Parser {
+    fn new(src: &str) -> Res<Self> {
+        Ok(Self {
+            instance: Default::default(), cursors: vec![], toks: lex(src)?, pos: 0,
+            imports: vec![], structs: vec![], consts: vec![],
+        })
+    }
+
     fn peek(&self) -> &Tok {
         &self.toks[self.pos].0
     }
@@ -783,7 +847,7 @@ impl Parser {
         match self.path()?.as_str() {
             "nat" => Ok("int".into()),
             "int" => Err(format!("line {line}: spec numbers are natural numbers (0, 1, 2, ...); write nat, not int")),
-            name => Ok(name.into()),
+            name => Ok(self.instance.resolve(name).unwrap_or_else(|| name.into())),
         }
     }
 
@@ -822,6 +886,9 @@ impl Parser {
         self.life_arg()?;
         self.need("{")?;
         let fields = self.list("}", Self::param)?;
+        if fields.iter().any(|(_, t)| matches!(t, Type::Name(n, _) if n == "i32")) {
+            return Err(format!("line {line}: i32 fields are not supported yet"));
+        }
         self.coded(line, fields.iter().map(|f| &f.1), &format!("a field of the struct {name}"))?;
         if self.structs.iter().any(|d| d.0 == name && d.1 == fields) {
             return Ok(());
@@ -843,7 +910,9 @@ impl Parser {
         self.need("const")?;
         let name = self.name()?;
         self.need(":")?;
-        self.scalar()?;
+        if self.scalar()? == "i32" {
+            return Err(format!("line {line}: use a typed let binding for an i32 constant"));
+        }
         self.need("=")?;
         let e = self.expr()?;
         self.need(";")?;
@@ -905,6 +974,9 @@ impl Parser {
         }
         self.need("[")?;
         let elem = self.scalar()?;
+        if elem == "i32" {
+            return self.fail("a supported slice element type (i32 is scalar only)");
+        }
         self.need("]")?;
         if self.structs.iter().any(|d| d.0 == elem) {
             return Ok(Type::Slice(unique, format!("[{elem}]"), life));
@@ -970,6 +1042,9 @@ impl Parser {
                 let fields = if p.eat("(") { p.list(")", Self::full_type)? } else { vec![] };
                 Ok((name, fields))
             })?;
+            if variants.iter().flat_map(|v| &v.1).any(|t| matches!(t, Type::Name(n, _) if n == "i32")) {
+                return Err(format!("line {line}: i32 fields are not supported yet"));
+            }
             self.coded(line, variants.iter().flat_map(|v| v.1.iter()), &format!("a value of the enum {name}"))?;
             let def = EnumDef { line, name, life, variants };
             let made = crate::tags::declare(&def)?;
@@ -987,7 +1062,7 @@ impl Parser {
         if self.eat("spec") {
             if !opaque && self.eat("type") {
                 let name = self.name()?;
-                if ["nat", "int", "u8", "u16", "u32", "u64", "usize"].contains(&name.as_str()) || self.structs.iter().any(|d| d.0 == name) {
+                if ["nat", "int", "u8", "u16", "u32", "u64", "usize", "i32"].contains(&name.as_str()) || self.structs.iter().any(|d| d.0 == name) {
                     return Err(format!("line {line}: the name {name} is already a type, so it cannot name a spec type"));
                 }
                 let params = self.type_params()?;
@@ -1029,13 +1104,14 @@ impl Parser {
         let ghost = self.eat("proof");
         self.need("fn")?;
         let name = self.name()?;
-        OWNER.with(|o| *o.borrow_mut() = name.clone());
         TPARAMS.with(|t| t.borrow_mut().clear());
-        if ghost && self.generic_next() {
+        let name = if ghost && self.generic_next() {
             self.type_params()?;
-        } else if self.eat("<") {
-            self.list(">", |p| p.life().map_or_else(|| p.fail("a lifetime"), Ok))?;
-        }
+            name
+        } else {
+            self.executable(line, name)?
+        };
+        OWNER.with(|o| *o.borrow_mut() = name.clone());
         self.need("(")?;
         let params = self.list(")", Self::param)?;
         let mut result = None;
@@ -1188,6 +1264,7 @@ impl Parser {
             Some(self.block()?)
         };
         TPARAMS.with(|t| t.borrow_mut().clear());
+        self.instance.leave();
         crate::poly::fn_item(FnDef {
             line,
             name,
@@ -1208,6 +1285,8 @@ impl Parser {
             stack,
             body,
             names,
+            checks: vec![],
+            signed_abi: None,
             free,
         })
         .map(Item::Fn)
@@ -1217,7 +1296,11 @@ impl Parser {
         self.need("{")?;
         let mut out = vec![];
         while !self.eat("}") {
-            out.push(self.stmt()?);
+            if self.at("with") && matches!(self.toks.get(self.pos + 1), Some((Tok::Id(_), _))) {
+                self.allocation(&mut out)?;
+            } else {
+                out.push(self.stmt()?);
+            }
         }
         Ok(out)
     }
@@ -1265,7 +1348,7 @@ impl Parser {
         Ok(format!("fn({})->{result}", args.join(",")))
     }
 
-    fn type_params(&mut self) -> Res<Vec<String>> {
+    fn type_names(&mut self) -> Res<Vec<String>> {
         let line = self.line();
         let names = if self.eat("<") { self.list(">", Self::name)? } else { vec![] };
         for (i, n) in names.iter().enumerate() {
@@ -1273,6 +1356,11 @@ impl Parser {
                 return Err(format!("line {line}: a type parameter is a name that starts with a capital letter, given once, and {n} is not"));
             }
         }
+        Ok(names)
+    }
+
+    fn type_params(&mut self) -> Res<Vec<String>> {
+        let names = self.type_names()?;
         TPARAMS.with(|t| *t.borrow_mut() = names.clone());
         Ok(names)
     }
@@ -1665,7 +1753,7 @@ impl Parser {
             self.need("..")?;
             let hi = self.binary(3)?;
             self.need("]")?;
-            ExprKind::Part(x, Box::new(lo), Box::new(hi))
+            ExprKind::Part(x, Box::new(lo), Box::new(hi), unique)
         } else if self.eat("old") {
             self.need("(")?;
             self.eat("*");
@@ -1700,12 +1788,12 @@ impl Parser {
             ExprKind::Match(Box::new(e), arms)
         } else {
             let name = self.path()?;
-            if self.eat("::") {
+            if self.is_call() {
+                self.invocation(line, name)?
+            } else if self.eat("::") {
                 let variant = self.name()?;
                 let args = if self.eat("(") { self.list(")", Self::expr)? } else { vec![] };
                 ExprKind::Make(name, variant, args)
-            } else if self.eat("(") {
-                ExprKind::Call(name, self.list(")", Self::expr)?)
             } else if self.at("{") && self.structs.iter().any(|d| d.0 == name) {
                 self.next();
                 let given = self.list("}", |p| {

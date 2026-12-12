@@ -1,4 +1,7 @@
-import random, subprocess, sys
+import random
+import re
+import subprocess
+import sys
 src = open(sys.argv[1], "rb").read().split(b"\n")
 random.seed(int(sys.argv[2]))
 N = int(sys.argv[3])
@@ -29,11 +32,18 @@ for it in range(N):
     data = b"\n".join(lines)
     open(sys.argv[5], "wb").write(data)
     r = subprocess.run([sys.argv[6], sys.argv[5]], capture_output=True, text=True)
-    go = r.stdout.startswith("ok")
-    mine = subprocess.run([exe], input=data, capture_output=True).stdout
-    ok = mine.startswith(b"accepted")
+    go = re.match(r"ok: (\d+) inference steps,", r.stdout)
+    if (r.returncode, bool(go), r.stdout.startswith("rejected: ")) not in ((0, True, False), (1, False, True)):
+        sys.exit(f"pel-check failed on mutation {it} with status {r.returncode}: {r.stderr[:200]}")
+    mine = subprocess.run([exe], input=data, capture_output=True, check=True).stdout
+    if not re.fullmatch(rb"(accepted|rejected) \d+\n", mine):
+        sys.exit(f"unexpected checker output on mutation {it}: {mine[:200]!r}")
+    ok = mine.startswith(b"accepted ")
+    go_steps = int(go[1]) if go else None
+    go = bool(go)
     acc += go
-    if ok != go:
+    if ok != go or ok and int(mine.split()[1]) != go_steps:
         diff += 1
         print("DIFF", it, i, m, "go", go, r.stdout[:120].strip(), "mine", mine, src[i], lines[i] if i < len(lines) else b"")
 print("mutations", N, "pel-check accepted", acc, "differences", diff)
+sys.exit(int(diff != 0))

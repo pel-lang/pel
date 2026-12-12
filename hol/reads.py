@@ -3,7 +3,7 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-START = re.compile(r'^\s*(?:pub\s+)?(spec fn|spec type|struct|enum|const)\s+(\w+)')
+START = re.compile(r'^\s*(?:pub\s+)?(?:opaque\s+)?(spec fn|spec type|struct|enum|const)\s+(\w+)')
 WORD = re.compile(r'[A-Za-z_]\w*')
 
 

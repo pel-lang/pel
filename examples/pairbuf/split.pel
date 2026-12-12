@@ -1,0 +1,29 @@
+pub fn split(src: &[u8], a: &mut [u8], b: &mut [u8]) -> (r: usize)
+    requires src.len() == a.len() + b.len()
+    ensures r == src.len(),
+        forall k in 0..a.len(): a[k] == src[k],
+        forall k in 0..b.len(): b[k] == src[a.len() + k]
+{
+    let mut i: usize = 0;
+    while i < a.len()
+        invariant
+            i <= a.len(),
+            forall k in 0..i: a[k] == src[k]
+        decreases a.len() - i
+    {
+        a[i] = src[i];
+        i = i + 1;
+    }
+    let mut j: usize = 0;
+    while j < b.len()
+        invariant
+            j <= b.len(),
+            forall k in 0..a.len(): a[k] == src[k],
+            forall k in 0..j: b[k] == src[a.len() + k]
+        decreases b.len() - j
+    {
+        b[j] = src[a.len() + j];
+        j = j + 1;
+    }
+    return src.len();
+}

@@ -1,0 +1,33 @@
+pub fn feed(q: &[u8], h: &mut [u8]) -> (r: usize)
+    requires q.len() > 0, reading(h)
+    ensures
+        r <= q.len(), old(h)[2] + r <= old(h)[4],
+        r == q.len() || old(h)[2] + r == old(h)[4],
+        h[0] == old(h)[0],
+        old(h)[2] + r == old(h)[4] ==> h[1] == 2,
+        old(h)[2] + r < old(h)[4] ==> h[1] == 1,
+        h[2] == old(h)[2] + r,
+        forall j in 3..5 + old(h)[2]: h[j] == old(h)[j],
+        forall j in 5 + old(h)[2]..5 + old(h)[2] + r: h[j] == q[j - (5 + old(h)[2])],
+        forall j in 5 + old(h)[2] + r..h.len(): h[j] == old(h)[j]
+{
+    let used = h[2] as usize;
+    let end = h[4] as usize;
+    let mut i: usize = 0;
+    while i < q.len() && used + i < end
+        invariant
+            i <= q.len(), used + i <= end,
+            forall j in 0..5 + used: h[j] == old(h)[j],
+            forall j in 5 + used..5 + used + i: h[j] == q[j - (5 + used)],
+            forall j in 5 + used + i..h.len(): h[j] == old(h)[j]
+        decreases q.len() - i
+    {
+        h[5 + used + i] = q[i];
+        i = i + 1;
+    }
+    h[2] = (used + i) as u8;
+    if used + i == end {
+        h[1] = 2;
+    }
+    return i;
+}

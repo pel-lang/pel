@@ -8,6 +8,7 @@ thread_local! {
 }
 
 pub fn declare(d: &TypeDef) {
+    crate::lower::clear_specs();
     TYPES.with(|all| {
         let mut all = all.borrow_mut();
         all.retain(|t| t.name != d.name);
@@ -24,6 +25,7 @@ pub fn prelude() -> &'static [TypeDef] {
 }
 
 pub fn forget(name: &str) {
+    crate::lower::clear_specs();
     TYPES.with(|all| all.borrow_mut().retain(|t| t.name != name));
 }
 
@@ -336,7 +338,7 @@ fn valued(e: &Expr, slices: &[&str]) -> bool {
     found.get()
 }
 
-fn wanted(item: &Item) -> bool {
+pub(crate) fn wanted(item: &Item) -> bool {
     let names = |params: &'_ [(String, Type)]| -> Vec<String> {
         params.iter().filter(|p| matches!(&p.1, Type::Slice(_, t, _) if t == "u8" || t == "u64")).map(|p| p.0.clone()).collect()
     };
@@ -386,6 +388,10 @@ pub fn check(known: &[Item], own: &[Item]) -> Res<Vec<Item>> {
     if !known.iter().chain(own).any(wanted) {
         return Ok(own.to_vec());
     }
+    normalize(known, own)
+}
+
+pub(crate) fn normalize(known: &[Item], own: &[Item]) -> Res<Vec<Item>> {
     let mut c = Check::default();
     c.types.extend(prelude());
     for item in known {
@@ -482,7 +488,7 @@ impl<'a> Check<'a> {
             ExprKind::Match(s, arms) => arms.iter().any(|a| self.data(&a.0.of).is_some() || self.mentions(&a.1)) || self.mentions(s),
             ExprKind::Call(f, args) => f.starts_with('#') || self.specs.get(f.as_str()).is_some_and(|d| self.touched(d)) || args.iter().any(|a| self.mentions(a)),
             ExprKind::Len(a) | ExprKind::Not(a) | ExprKind::Neg(a) | ExprKind::Cast(a, _) => self.mentions(a),
-            ExprKind::Index(a, b) | ExprKind::Bin(_, a, b) | ExprKind::Part(_, a, b) => any(&[a, b]),
+            ExprKind::Index(a, b) | ExprKind::Bin(_, a, b) | ExprKind::Part(_, a, b, _) => any(&[a, b]),
             ExprKind::If(a, b, c) | ExprKind::Quant(_, _, a, b, c) => any(&[a, b, c]),
             ExprKind::Num(_) | ExprKind::Bool(_) | ExprKind::Var(_) | ExprKind::Old(_) => false,
         }
@@ -749,10 +755,10 @@ impl<'a> Check<'a> {
                 let a = self.want(a, &Ty::Nat, "what is cast")?;
                 (Ty::Nat, same(ExprKind::Cast(Box::new(a), t.clone())))
             }
-            ExprKind::Part(x, a, b) => {
+            ExprKind::Part(x, a, b, write) => {
                 let a = self.want(a, &Ty::Nat, "a bound")?;
                 let b = self.want(b, &Ty::Nat, "a bound")?;
-                (Ty::Slice, same(ExprKind::Part(x.clone(), Box::new(a), Box::new(b))))
+                (Ty::Slice, same(ExprKind::Part(x.clone(), Box::new(a), Box::new(b), *write)))
             }
             ExprKind::Bin(op, a, b) if ["==", "!="].contains(op) => {
                 let (ta, xa) = self.walk(a)?;

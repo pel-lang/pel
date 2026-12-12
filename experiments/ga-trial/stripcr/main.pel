@@ -1,0 +1,25 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize) {
+    if input.len() == 0 {
+        return 0;
+    }
+    let mut n = input.len();
+    if input[n - 1] == 13 {
+        n = n - 1;
+    }
+    let mut i: usize = 0;
+    while i < n
+        invariant
+            0 < input.len(),
+            n <= input.len(),
+            input[input.len() - 1] == 13 ==> n + 1 == input.len(),
+            input[input.len() - 1] != 13 ==> n == input.len(),
+            i <= n,
+            forall j in 0..i: out[j] == input[j],
+            forall j in i..out.len(): out[j] == old(out)[j]
+        decreases n - i
+    {
+        out[i] = input[i];
+        i = i + 1;
+    }
+    return i;
+}

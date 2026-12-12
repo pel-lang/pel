@@ -1,0 +1,18 @@
+define public_contract = ledger_lookup;
+
+theorem pel_public_law: public_contract private_rep pel_main_requires pel_main_ensures
+proof
+  unfold [public_contract_def, ledger_lookup_def]; split { apply private_sound }
+  intro
+  use private_ok "h" "v" "g"; use private_read "q" "h" "v" "g"
+  split
+  { unfold [pel_main_requires_def]; conjs >> { assumption | { intro
+    have d "ledger_live v (sq_at q 0)" { have eq "spec_present q h <=> ledger_live v (sq_at q 0)" { assumption }; have a "spec_present q h" { assumption }; unfold_at a [eq]; assumption }
+    have p "sq_at h (sq_at q 0) = ledger_rank (sq_at q 0) v" { apply ordered_pos "h" "v" "g" "sq_at q 0" >> { assumption | arith } }
+    unfold [spec_position_def]; rewrite [p]; apply ordered_bounded "v" "g" "sq_at q 0" >> assumption } } }
+  { unfold [pel_main_ensures_def]; rewrite [h6, h7]; intro; conjs
+    { assumption }
+    { assumption }
+    { assumption }
+    { intro; use h9; use h14; arith } }
+qed

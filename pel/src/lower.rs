@@ -3,6 +3,9 @@ pub const DECODE: &str = "apply load_word { { compute [decode_def, reg_def, sext
 use crate::syntax::{Expr, ExprKind, FnDef, Item, SpecDef, Stmt, StmtKind, Type};
 use crate::Res;
 use std::collections::HashMap;
+use std::rc::Rc;
+
+pub(crate) static COMPACT_UPDATES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[derive(Clone, Debug)]
 pub(crate) enum Place {
@@ -286,7 +289,10 @@ pub(crate) fn spec(e: &Expr, scope: &Scope, measure: bool) -> Res<String> {
             Err(_) => format!("(sq_at {} {})", go(x)?, go(i)?),
         },
         ExprKind::Not(x) => format!("(~{})", go(x)?),
-        ExprKind::Cast(x, t) if t.ends_with('!') || t != "u8" => go(x)?,
+        ExprKind::Cast(x, t) => match crate::syntax::cast_modulus(t) {
+            Some(n) => format!("(MOD {} {n})", go(x)?),
+            None => go(x)?,
+        },
         ExprKind::If(c, x, y) => format!("(if {} then {} else {})", go(c)?, go(x)?, go(y)?),
         ExprKind::Bin("-", x, y) => format!("(DIFF {} {})", go(x)?, go(y)?),
         ExprKind::Bin(op, x, y) => {
@@ -352,6 +358,7 @@ pub(crate) fn spec(e: &Expr, scope: &Scope, measure: bool) -> Res<String> {
                 ("#push", [s, x]) => format!("(sq_push {s} {x})"),
                 ("#cat", [a, b]) => format!("(sq_cat {a} {b})"),
                 ("#sub", [s, a, b]) => format!("(sq_sub {s} {a} {b})"),
+                ("#put", [s, i, x]) if COMPACT_UPDATES.load(std::sync::atomic::Ordering::Relaxed) => format!("(sq_put {s} {i} {x})"),
                 ("#put", [s, i, x]) => format!("(sq_of (sq_len {s}) (\\pel_j. if pel_j = {i} then {x} else sq_at {s} pel_j))"),
                 _ => return no(e.line, "this slice expression"),
             }
@@ -405,6 +412,7 @@ thread_local! {
 }
 
 pub(crate) fn set_framed(sets: &[&[Item]]) {
+    clear_specs();
     let mut names: Vec<String> = vec![];
     fn each(body: &[Stmt], see: &mut dyn FnMut(&Expr)) {
         for s in body {
@@ -660,9 +668,9 @@ fn power_of_256(mut k: i128) -> bool {
     k == 1
 }
 
-fn byte<'a>(e: &'a Expr) -> &'a Expr {
+pub(crate) fn byte(e: &Expr) -> &Expr {
     match &e.kind {
-        ExprKind::Cast(x, ty) if ty == "u8" => byte(x),
+        ExprKind::Cast(x, ty) if crate::syntax::cast_modulus(ty).is_some() => byte(x),
         ExprKind::Bin("%", x, y) if matches!(y.kind, ExprKind::Num(256)) => byte(x),
         _ => e,
     }
@@ -713,7 +721,24 @@ pub(crate) fn number(e: &Expr, scope: &Scope) -> Res<String> {
             let kind = if *op == "<<" { "*" } else { "/" };
             number(&Expr { line: e.line, kind: ExprKind::Bin(kind, x.clone(), Box::new(by)) }, scope)?
         }
-        ExprKind::Cast(x, ty) if ty != "u8" => number(x, scope)?,
+        ExprKind::Cast(x, ty) => match crate::syntax::cast_modulus(ty) {
+            Some(256) => format!("(Rem {} (Lit 256))", number(byte(x), scope)?),
+            Some(n) => {
+                let value = number(x, scope)?;
+                let fits = match &x.kind {
+                    ExprKind::Num(k) => *k < n,
+                    ExprKind::Index(s, _) => {
+                        let key = current(s, scope)?;
+                        !WIDE.with(|w| w.borrow().contains(&key))
+                    }
+                    ExprKind::Cast(_, t) => crate::syntax::cast_modulus(t).is_some_and(|k| k <= n),
+                    ExprKind::Bin("%", _, k) => matches!(k.kind, ExprKind::Num(d) if d <= n),
+                    _ => false,
+                };
+                if fits { value } else { format!("(Rem {value} {})", literal(n)) }
+            }
+            None => number(x, scope)?,
+        },
         _ => return no(e.line, "this expression"),
     })
 }
@@ -971,7 +996,7 @@ impl Lower<'_> {
                     return no(s.line, "a name that is already in use");
                 }
                 let (mut code, value) = self.value(e)?;
-                if !mutable && rest.iter().all(steady) {
+                if !mutable && rest.iter().all(steady) && !crate::signed::checked(e) {
                     self.scope.insert(x.clone(), Place::Value(value));
                 } else if let Some((b, k)) = self.cell() {
                     self.scope.insert(x.clone(), Place::Cell(b, k));
@@ -1123,6 +1148,7 @@ pub(crate) fn limit(ty: &str) -> Option<&'static str> {
     match ty {
         "usize" | "u64" => Some("WORD"),
         "u32" => Some("4294967296"),
+        "u16" => Some("65536"),
         "u8" => Some("256"),
         _ => None,
     }
@@ -1639,6 +1665,8 @@ pub(crate) fn opening(d: &SpecDef) -> FnDef {
         stack: None,
         body: None,
         names: vec![],
+        checks: vec![],
+        signed_abi: None,
         free: vec![],
     }
 }
@@ -1799,7 +1827,32 @@ pub(crate) fn lemma_calls(items: &mut [Item], lemmas: &[FnDef]) -> Res<()> {
     Ok(())
 }
 
-pub(crate) fn spec_fn(d: &SpecDef) -> Res<String> {
+thread_local! {
+    static RENDERED: std::cell::RefCell<HashMap<String, (SpecDef, bool, Rc<str>)>> = std::cell::RefCell::default();
+}
+
+pub(crate) fn clear_specs() {
+    RENDERED.with(|cache| cache.borrow_mut().clear());
+}
+
+pub(crate) fn spec_fn(d: &SpecDef) -> Res<Rc<str>> {
+    if OPEN.with(|o| !o.borrow().is_empty()) {
+        return render_spec(d).map(Rc::from);
+    }
+    let compact = COMPACT_UPDATES.load(std::sync::atomic::Ordering::Relaxed);
+    RENDERED.with(|cache| {
+        if let Some((decl, mode, text)) = cache.borrow().get(&d.name) {
+            if *mode == compact && decl == d {
+                return Ok(text.clone());
+            }
+        }
+        let text: Rc<str> = render_spec(d)?.into();
+        cache.borrow_mut().insert(d.name.clone(), (d.clone(), compact, text.clone()));
+        Ok(text)
+    })
+}
+
+fn render_spec(d: &SpecDef) -> Res<String> {
     if let Some(m) = &d.measure {
         return recursive(d, m);
     }

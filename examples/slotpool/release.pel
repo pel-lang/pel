@@ -1,0 +1,25 @@
+pub fn release(q: &[u8], h: &mut [u8]) -> (r: usize)
+    requires
+        q.len() == 3, q[1] <= 1, owner(q) < 511, room(h),
+        h[directory(q)] != 0 ==> 0 < h[0],
+        valid(q, h) ==> q[1] <= h[1],
+        valid(q, h) && q[1] == 1 ==> q[0] + 1 == h[1]
+    ensures
+        !valid(q, old(h)) ==> r == 0 && h == old(h),
+        valid(q, old(h)) ==> r == 1 &&
+            h == old(h).put(0, old(h)[0] - 1).put(1, old(h)[1] - q[1])
+                .put(directory(q), 0).put(1023 + old(h)[0], old(h)[directory(q)] - 1)
+{
+    let k = q[0] as usize + 256 * q[1] as usize;
+    let slot = h[2 + k];
+    if slot == 0 || h[513 + k] != q[2] {
+        return 0;
+    }
+    let used = h[0] as usize;
+    let length = h[1];
+    h[0] = (used - 1) as u8;
+    h[1] = length - q[1];
+    h[2 + k] = 0;
+    h[1023 + used] = slot - 1;
+    return 1;
+}

@@ -1,0 +1,118 @@
+define public_release q h = public_pool h /\ public_request q 3 /\
+  (public_handle h (spec_owner q) (sq_at q 2) /\ sq_at q 1 = 1 ==> sq_at q 0 + 1 = sq_at h 1);
+
+theorem release_ready: !q h. public_release q h ==> pel_main_requires q h
+proof
+  unfold [public_release_def, public_request_def, pel_main_requires_def]
+  rewrite [pool_dir, pool_valid]; intro; conjs
+  { assumption }
+  { assumption }
+  { assumption }
+  { apply pool_ready; assumption }
+  { intro; have active "public_active h (spec_owner q)" { unfold [public_active_def, public_slot_def]; assumption }
+    have a "pool_count (SUC (spec_owner q)) h <= pool_count 511 h"
+      { apply pool_more; rewrite [sq_suc_plus]; arith }
+    have b "pool_count (SUC (spec_owner q)) h = pool_count (spec_owner q) h + 1"
+      { rewrite [pool_count_rule]; simp [active] }
+    unfold_at h1 [public_pool_def]; arith }
+  { intro; cases "sq_at q 1 = 1" { use h6; arith } { arith } }
+  { assumption }
+qed
+
+define pool_without h k d =
+  sq_put (sq_put (sq_put (sq_put h 0 (DIFF (sq_at h 0) 1))
+    1 (DIFF (sq_at h 1) d)) (2 + k) 0)
+    (1023 + sq_at h 0) (DIFF (public_slot h k) 1);
+
+theorem release_pair: !q h t k.
+  public_release q h /\ public_handle h k (sq_at q 2) /\
+  k = spec_owner q /\ t = pool_without h k (sq_at q 1) ==>
+  public_pair t h k (sq_at q 1) /\
+  public_epoch t k = public_epoch h k /\ public_preserved h t k
+proof
+  intro
+  have info "pel_main_requires q h" { apply release_ready; assumption }
+  unfold_at info [pel_main_requires_def, spec_room_def, pool_dir, pool_valid]
+  unfold_at h1 [public_release_def, public_request_def]
+  have given "public_handle h (spec_owner q) (sq_at q 2)" { have a "public_handle h k (sq_at q 2)" { assumption }; unfold_at a [h3]; assumption }
+  have actual "public_slot h k = sq_at h (2 + spec_owner q)" { unfold [public_slot_def]; rewrite [h3] }
+  have bound "k < 511" { arith }
+  have pos "0 < public_slot h k" { unfold_at h2 [public_handle_def, public_active_def]; arith }
+  have used "0 < sq_at h 0" { apply h12; arith }
+  have len "sq_at q 1 <= sq_at h 1" { apply h13; assumption }
+  have old "sq_at t 0 + 1 = sq_at h 0"
+    { rewrite [h4]; unfold [pool_without_def]; simp [sq_at_put_if,sq_len_put]; ifs >> { simp [] | { diffs; arith } } }
+  have size "sq_at t 1 + sq_at q 1 = sq_at h 1"
+    { rewrite [h4]; unfold [pool_without_def]; simp [sq_at_put_if,sq_len_put]; ifs >> { simp [] | { diffs; arith } } }
+  have other "!i. i < 511 /\ ~(i = k) ==> public_slot t i = public_slot h i"
+    { intro; unfold [public_slot_def]; rewrite [h4]; unfold [pool_without_def]; simp [sq_at_put_if,sq_len_put]; ifs >> { simp [] | arith } }
+  have ep "!i. i < 511 ==> public_epoch t i = public_epoch h i"
+    { intro; unfold [public_epoch_def]; rewrite [h4]; unfold [pool_without_def]; simp [sq_at_put_if,sq_len_put]; ifs >> { simp [] | arith } }
+  conjs
+  { unfold [public_pair_def]; conjs
+    { assumption }
+    { assumption }
+    { intro; unfold_at h3 [spec_owner_def]; arith }
+    { intro; use h14; unfold_at h3 [spec_owner_def]; arith }
+    { simp [h4,pool_without_def,sq_len_put] }
+    { arith }
+    { arith }
+    { unfold [public_slot_def]; rewrite [h4]; unfold [pool_without_def]; simp [sq_at_put_if,sq_len_put]; ifs >> { simp [] | arith } }
+    { have at "1024 + sq_at t 0 = 1023 + sq_at h 0" { arith }
+      unfold [public_free_def]; rewrite [at]; rewrite [h4]; unfold [pool_without_def]
+      have wh "sq_at (pool_without h k (sq_at q 1)) (1023 + sq_at h 0) = DIFF (public_slot h k) 1"
+        { unfold [pool_without_def]; apply pool_new; simp [sq_len_put]; arith }
+      unfold_at wh [pool_without_def]; diffs; arith }
+    { intro; have e "public_slot t i = public_slot h i" { apply other >> assumption }; arith }
+    { intro; left; have e "public_epoch t i = public_epoch h i" { apply ep; assumption }; arith }
+    { unfold [public_open_def]; intro; unfold [public_free_def]; rewrite [h4]; unfold [pool_without_def]; simp [sq_at_put_if,sq_len_put]; ifs >> { simp [] | arith } } }
+  { apply ep; assumption }
+  { unfold [public_preserved_def]; intro; conjs
+    { apply other >> assumption }
+    { apply ep; assumption }
+    { intro; have e "public_slot t i = public_slot h i" { apply other >> assumption }
+      have a "public_active h i" { assumption }; unfold_at a [public_active_def]
+      unfold [public_value_def]; rewrite [e]; rewrite [h4]; unfold [pool_without_def]
+      simp [sq_at_put_if,sq_len_put]; ifs >> { simp [] | arith } } }
+qed
+
+theorem release_success: !q h t.
+  public_release q h /\ public_handle h (spec_owner q) (sq_at q 2) /\
+  t = pool_without h (spec_owner q) (sq_at q 1) ==>
+  public_pool t /\ public_preserved h t (spec_owner q) /\
+  public_epoch t (spec_owner q) = public_epoch h (spec_owner q) /\
+  (!g. ~public_handle t (spec_owner q) g) /\
+  public_free t (sq_at t 0) = public_slot h (spec_owner q) /\
+  sq_at t 0 + 1 = sq_at h 0
+proof
+  intro
+  use release_pair "q" "h" "t" "spec_owner q"
+  have well "public_pool t" { apply pool_down "t" "h" "spec_owner q" "sq_at q 1" { assumption } { unfold_at h1 [public_release_def]; assumption } }
+  unfold_at h4 [public_pair_def]; conjs >> { assumption | arith |
+    { unfold [public_handle_def, public_active_def]; intro; arith } }
+qed
+
+theorem pel_public_law: !q h.
+  public_release q h ==>
+  pel_main_requires q h /\
+  (!t r. pel_main_ensures q h t r ==>
+    public_pool t /\
+    (~public_handle h (spec_owner q) (sq_at q 2) ==> r = 0 /\ t = h) /\
+    (public_handle h (spec_owner q) (sq_at q 2) ==>
+      r = 1 /\ public_preserved h t (spec_owner q) /\
+      public_epoch t (spec_owner q) = public_epoch h (spec_owner q) /\
+      (!g. ~public_handle t (spec_owner q) g) /\
+      public_free t (sq_at t 0) = public_slot h (spec_owner q) /\
+      sq_at t 0 + 1 = sq_at h 0))
+proof
+  intro; split
+  { apply release_ready; assumption }
+  { unfold [pel_main_ensures_def]; rewrite [pool_valid, pool_dir]; intro
+    cases "public_handle h (spec_owner q) (sq_at q 2)"
+    { use h3
+      have eq "t = pool_without h (spec_owner q) (sq_at q 1)" { unfold [pool_without_def,public_slot_def]; assumption }
+      use release_success "q" "h" "t"
+      conjs >> { assumption | { intro; conjs >> assumption } } }
+    { use h2; have eq "t = h" { assumption }; unfold_at h1 [public_release_def]
+      conjs >> { assumption | { rewrite [eq]; assumption } | { intro; absurd } } } }
+qed

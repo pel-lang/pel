@@ -1,0 +1,151 @@
+spec fn record(v: nat, op: nat) -> bool {
+    op == 1 || op == 0 && v == 0
+}
+
+spec fn full(h: &[u8]) -> bool {
+    h[4] >= 255 && h[5] >= 255
+}
+
+spec fn sizecode(h: &[u8]) -> nat {
+    8 + 3 * (h[4] + 256 * h[5])
+}
+
+spec fn counted(h: &[u8]) -> [u8] {
+    if h[4] < 255 {
+        h.put(4, h[4] + 1)
+    } else {
+        h.put(4, 0).put(5, h[5] + 1)
+    }
+}
+
+spec fn installed(h: &[u8], op: nat, phase: nat) -> [u8] {
+    counted(h).put(6 + h[1], op).put(262 + h[1], h[2]).put(0, phase)
+}
+
+spec fn committed(h: &[u8], op: nat, phase: nat) -> [u8] {
+    if full(h) { h } else { installed(h, op, phase) }
+}
+
+spec fn recover_action(h: &[u8], q: &[u8]) -> nat {
+    if h[0] == 0 { 3 } else {
+        if h[0] == 1 {
+            if q.len() == 0 { 6 } else { 3 }
+        } else {
+            if h[0] <= 3 {
+                if q.len() == 0 { sizecode(h) } else {
+                    if h[0] == 2 { 3 } else {
+                        if !record(h[2], q[0]) { 1 } else {
+                            if full(h) { 1 } else { 3 }
+                        }
+                    }
+                }
+            } else { if h[0] == 4 { 6 } else { 2 } }
+        }
+    }
+}
+
+spec fn recovered(h: &[u8], q: &[u8]) -> [u8] {
+    if h[0] == 0 { h.put(0, 1) } else {
+        if h[0] == 1 {
+            if q.len() == 0 { h.put(0, 5) } else { h.put(1, q[0]).put(0, 2) }
+        } else {
+            if h[0] <= 3 {
+                if q.len() == 0 { h.put(0, 4) } else {
+                    if h[0] == 2 { h.put(2, q[0]).put(0, 3) } else {
+                        if !record(h[2], q[0]) { h } else {
+                            if full(h) { h } else { committed(h, q[0], 1) }
+                        }
+                    }
+                }
+            } else { if h[0] == 4 { h.put(0, 5) } else { h.put(0, 6) } }
+        }
+    }
+}
+
+spec fn receive_action(h: &[u8], q: &[u8]) -> nat {
+    if h[0] == 6 { if q.len() == 0 { 7 } else { 4 } } else {
+        if q.len() == 0 { 1 } else { if h[0] == 8 { 4 } else { 2 } }
+    }
+}
+
+spec fn receive_out(h: &[u8], q: &[u8], y: &[u8]) -> [u8] {
+    if q.len() == 0 { y } else {
+        if h[0] == 6 { y.put(0, h[6 + q[0]]) } else {
+            if h[0] == 8 { y.put(0, h[262 + h[1]]) } else { y }
+        }
+    }
+}
+
+spec fn received(h: &[u8], q: &[u8]) -> [u8] {
+    if h[0] == 6 {
+        if q.len() == 0 { h.put(0, 16) } else { h.put(1, q[0]).put(0, 7) }
+    } else {
+        if q.len() == 0 { h } else {
+            if h[0] == 7 { h.put(0, 8) } else {
+                if h[0] == 8 { h.put(2, q[0]).put(0, 9) } else { h.put(0, 10) }
+            }
+        }
+    }
+}
+
+spec fn accepted(h: &[u8], op: nat) -> bool {
+    record(h[2], op) && !full(h)
+}
+
+spec fn status(h: &[u8], op: nat) -> nat {
+    if record(h[2], op) { 2 } else {
+        if op == 2 && h[2] == 0 { 0 } else { 1 }
+    }
+}
+
+spec fn propose_action(h: &[u8], q: &[u8]) -> nat {
+    if q.len() == 0 { 1 } else { if accepted(h, q[0]) { 5 } else { 4 } }
+}
+
+spec fn propose_out(h: &[u8], q: &[u8], y: &[u8]) -> [u8] {
+    if q.len() == 0 { y } else {
+        if accepted(h, q[0]) { y.put(0, h[1]) } else { y.put(0, status(h, q[0])) }
+    }
+}
+
+spec fn proposed(h: &[u8], q: &[u8]) -> [u8] {
+    if q.len() == 0 { h } else {
+        if accepted(h, q[0]) { h.put(3, q[0]).put(0, 11) } else { h.put(0, 15) }
+    }
+}
+
+spec fn persist_action(h: &[u8], q: &[u8]) -> nat {
+    if h[0] == 16 { 0 } else {
+        if h[0] == 14 { if full(h) { 1 } else { 4 } } else {
+            if q.len() == 0 { 1 } else {
+                if h[0] == 11 || h[0] == 12 { 5 } else {
+                    if h[0] == 13 { 6 } else { if h[0] == 15 { 2 } else { 1 } }
+                }
+            }
+        }
+    }
+}
+
+spec fn persist_out(h: &[u8], q: &[u8], y: &[u8]) -> [u8] {
+    if h[0] == 14 { if full(h) { y } else { y.put(0, 0) } } else {
+        if q.len() == 0 { y } else {
+            if h[0] == 11 { y.put(0, h[2]) } else {
+                if h[0] == 12 { y.put(0, h[3]) } else { y }
+            }
+        }
+    }
+}
+
+spec fn persisted(h: &[u8], q: &[u8]) -> [u8] {
+    if h[0] == 14 { if full(h) { h } else { committed(h, h[3], 15) } } else {
+        if q.len() == 0 { h } else {
+            if h[0] == 11 { h.put(0, 12) } else {
+                if h[0] == 12 { h.put(0, 13) } else {
+                    if h[0] == 13 { h.put(0, 14) } else {
+                        if h[0] == 15 { h.put(0, 6) } else { h }
+                    }
+                }
+            }
+        }
+    }
+}

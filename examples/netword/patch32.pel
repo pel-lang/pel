@@ -1,0 +1,9 @@
+pub fn patch32(word: usize, low: usize) -> (r: usize)
+    ensures
+        r == 4294967296 * (word / 4294967296) + (low as u32),
+        r / 4294967296 == word / 4294967296,
+        r % 4294967296 == low % 4294967296
+{
+    let part = low as u32;
+    return 4294967296 * (word / 4294967296) + (part as usize);
+}

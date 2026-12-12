@@ -1,0 +1,13 @@
+pub fn read32(b: &[u8], i: usize, fallback: usize) -> (r: usize)
+    ensures
+        i + 4 <= b.len() ==> r == be32(b, i) && r < 4294967296,
+        b.len() < i + 4 ==> r == fallback
+{
+    if i > b.len() {
+        return fallback;
+    }
+    if b.len() - i < 4 {
+        return fallback;
+    }
+    return 16777216 * (b[i] as usize) + 65536 * (b[i + 1] as usize) + 256 * (b[i + 2] as usize) + (b[i + 3] as usize);
+}

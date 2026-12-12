@@ -1,0 +1,54 @@
+theorem change_layout: !h v g k x.
+  private_rep h v g /\ k < 256 /\ x < 256 /\ ledger_live v k ==>
+  ledger_tail h (sq_put h (768 + ledger_rank k v) x) /\
+  private_rep (sq_put h (768 + ledger_rank k v) x) (ledger_assign v k x) g
+proof
+  intro; use private_ok "h" "v" "g"; use ordered_bounded "v" "g" "k"
+  unfold [private_rep_def]; conjs
+  { apply ledger_keep; arith }
+  { apply ledger_store >> assumption }
+  { rewrite [sq_len_put]; arith }
+  { intro
+    have a "ledger_rank j (ledger_assign v k x) = ledger_rank j v" { apply ledger_stay >> assumption }
+    rewrite [a]; rewrite [sq_at_put_if]; ifs; apply ordered_pos "h" "v" "g" "j" >> assumption }
+  { intro; use ordered_key "h" "v" "g" "i"
+    split
+    { rewrite [sq_at_put_if]; ifs; assumption }
+    { intro
+      have a "ledger_rank i (ledger_assign v k x) = ledger_rank i v" { apply ledger_stay >> assumption }
+      have live "ledger_live v i"
+        { cases "i = k"
+          { have e "i = k" { assumption }; rewrite [e]; assumption }
+          { have e "ledger_assign v k x i = v i" { apply ledger_other; assumption }
+            have lg "ledger_live (ledger_assign v k x) i" { assumption }
+            unfold_at lg [ledger_live_def, e]; unfold [ledger_live_def]; assumption } }
+      use h10; use ordered_bounded "v" "g" "i"
+      rewrite [a]; split
+      { rewrite [sq_at_put_if]; ifs; assumption }
+      { cases "i = k"
+        { have e "i = k" { assumption }; rewrite [e]; rewrite [ledger_here]; apply ledger_new; arith }
+        { have l "ledger_assign v k x i = v i" { apply ledger_other; assumption }
+          use ordered_distinct "v" "i" "k"; rewrite [l]; rewrite [sq_at_put_if]; ifs; assumption } } } }
+qed
+
+define public_contract = ledger_change;
+
+theorem pel_public_law: public_contract private_rep pel_main_requires pel_main_ensures
+proof
+  unfold [public_contract_def, ledger_change_def]; split { apply private_sound }
+  intro
+  use private_ok "h" "v" "g"; use private_read "q" "h" "v" "g"
+  split
+  { unfold [pel_main_requires_def]; conjs >> { assumption | { intro
+    have d "ledger_live v (sq_at q 0)" { have eq "spec_present q h <=> ledger_live v (sq_at q 0)" { assumption }; have a "spec_present q h" { assumption }; unfold_at a [eq]; assumption }
+    have p "sq_at h (sq_at q 0) = ledger_rank (sq_at q 0) v" { apply ordered_pos "h" "v" "g" "sq_at q 0" >> { assumption | arith } }
+    unfold [spec_position_def]; rewrite [p]; apply ordered_bounded "v" "g" "sq_at q 0" >> assumption } } }
+  { unfold [pel_main_ensures_def]; rewrite [h9]; intro; split
+    { assumption }
+    { intro; use h13; split { assumption }
+      have live "ledger_live v (sq_at q 0)" { unfold_at h14 [ledger_handle_def]; assumption }
+      rewrite [h16]; unfold [spec_cell_def]
+      have p "sq_at h (sq_at q 0) = ledger_rank (sq_at q 0) v" { apply ordered_pos "h" "v" "g" "sq_at q 0" >> { assumption | arith } }
+      unfold [spec_position_def]; rewrite [p]
+      apply change_layout >> assumption } }
+qed

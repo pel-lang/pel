@@ -1,0 +1,5 @@
+{
+  "name": "mail",
+  "version": "1.0.0",
+  "exports": ["init", "offer", "send", "receive", "consume", "seal"]
+}

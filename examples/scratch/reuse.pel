@@ -1,0 +1,19 @@
+pub fn reuse(s: &mut [u8], n: usize) -> (r: usize)
+    ensures
+        n <= s.len() && n > 0 ==> r == 4 && s[0] == 4,
+        n > s.len() || n == 0 ==> r == 0,
+        forall j in 0..s.len(): r == 0 || j != 0 ==> s[j] == old(s)[j]
+{
+    with p = s.alloc(n) {
+        if n == 0 { return 0; }
+        p[0] = 3;
+    } else {
+        return 0;
+    }
+    with q = s.alloc(n) {
+        q[0] = 4;
+        return q[0] as usize;
+    } else {
+        return 0;
+    }
+}

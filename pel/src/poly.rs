@@ -518,10 +518,10 @@ impl Inf {
             ExprKind::Not(a) => (Sty::Bool, mk(ExprKind::Not(Box::new(self.want(a, &Sty::Bool, "what ! is applied to")?)))),
             ExprKind::Neg(a) => (Sty::Nat, mk(ExprKind::Neg(Box::new(self.want(a, &Sty::Nat, "what - is applied to")?)))),
             ExprKind::Cast(a, t) => (Sty::Nat, mk(ExprKind::Cast(Box::new(self.want(a, &Sty::Nat, "what is cast")?), t.clone()))),
-            ExprKind::Part(x, a, b) => {
+            ExprKind::Part(x, a, b, write) => {
                 let a = self.want(a, &Sty::Nat, "a bound")?;
                 let b = self.want(b, &Sty::Nat, "a bound")?;
-                (Sty::Slice, mk(ExprKind::Part(x.clone(), Box::new(a), Box::new(b))))
+                (Sty::Slice, mk(ExprKind::Part(x.clone(), Box::new(a), Box::new(b), *write)))
             }
             ExprKind::Bin(op, a, b) if *op == "==" || *op == "!=" => {
                 let (ta, xa) = self.expr(a)?;

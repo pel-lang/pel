@@ -147,7 +147,8 @@ fn run(args: Vec<String>) -> Result<(), String> {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let worker = std::thread::Builder::new().stack_size(4 << 30).spawn(move || {
+    let stack = if cfg!(target_os = "linux") { 512 << 20 } else { 4 << 30 };
+    let worker = std::thread::Builder::new().stack_size(stack).spawn(move || {
         let begun = std::time::SystemTime::now();
         let what = args.windows(2).find(|w| w[0] == "--save").map(|w| w[1].clone()).or_else(|| args.iter().find(|a| a.ends_with(".thy")).cloned()).unwrap_or_default();
         let got = run(args);
@@ -162,7 +163,16 @@ fn main() {
         };
         std::process::exit(code)
     });
-    if let Ok(w) = worker {
-        let _ = w.join();
+    match worker {
+        Ok(w) => {
+            if w.join().is_err() {
+                eprintln!("pel-prover: proof worker panicked");
+                std::process::exit(101);
+            }
+        }
+        Err(e) => {
+            eprintln!("pel-prover: could not start proof worker: {e}");
+            std::process::exit(1);
+        }
     }
 }

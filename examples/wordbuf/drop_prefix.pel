@@ -1,0 +1,22 @@
+pub fn drop_prefix(buf: &mut [u64], start: usize) -> (r: usize)
+    ensures
+        start >= buf.len() ==> r == 0,
+        start < buf.len() ==> r + start == buf.len(),
+        forall j in 0..r: buf[j] == old(buf)[j + start],
+        forall j in r..buf.len(): buf[j] == old(buf)[j]
+{
+    if start >= buf.len() { return 0; }
+    let mut i: usize = 0;
+    while i < buf.len() - start
+        invariant
+            start < buf.len(),
+            i + start <= buf.len(),
+            forall j in 0..i: buf[j] == old(buf)[j + start],
+            forall j in i..buf.len(): buf[j] == old(buf)[j]
+        decreases buf.len() - start - i
+    {
+        buf[i] = buf[i + start];
+        i = i + 1;
+    }
+    return i;
+}

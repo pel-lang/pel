@@ -1,0 +1,47 @@
+define hash_insert h (g:num -> num) k x =
+  sq_put (sq_put (sq_put (sq_put h 256 (sq_at h 256 + 1))
+    (257 + k) (g k + 1)) (spec_bucket k) 1) (513 + spec_bucket k) x;
+
+theorem insert_layout: !h v g k x.
+  private_rep h v g /\ k < 256 /\ x < 256 /\ ~ledger_live v k /\
+  ~(ledger_rank 256 v = 255) /\ ~(g k = 255) ==>
+  ledger_tail h (hash_insert h g k x) /\
+  private_rep (hash_insert h g k x) (ledger_assign v k x) (ledger_assign g k (g k + 1))
+proof
+  intro; use private_ok "h" "v" "g"; use private_count "h" "v" "g"; use bucket_small "k"
+  unfold [private_rep_def, hash_insert_def]; conjs
+  { unfold [ledger_tail_def]; intro; rewrite [sq_at_put_if, sq_len_put]; ifs; simp [] }
+  { apply ledger_alloc >> assumption }
+  { rewrite [sq_len_put]; assumption }
+  { have a "ledger_rank 256 (ledger_assign v k x) = ledger_rank 256 v + 1" { apply ledger_add >> assumption }
+    rewrite [a]; rewrite [sq_at_put_if, sq_len_put]; ifs; arith }
+  { intro; use hash_key "h" "v" "g" "i"; use bucket_small "i"
+    cases "i = k"
+    { have e "i = k" { assumption }; rewrite [e]
+      have live "ledger_live (ledger_assign v k x) k" { unfold [ledger_live_def]; rewrite [ledger_here]; arith }
+      rewrite [ledger_here, live]; rewrite [sq_at_put_if, sq_len_put]; ifs; simp [] }
+    { use bucket_distinct "i" "k"
+      have a "ledger_assign v k x i = v i" { apply ledger_other; assumption }
+      have b "ledger_assign g k (g k + 1) i = g i" { apply ledger_other; assumption }
+      have lg "ledger_live (ledger_assign v k x) i <=> ledger_live v i" { unfold [ledger_live_def]; rewrite [a] }
+      rewrite [lg, a, b]; rewrite [sq_at_put_if, sq_len_put]; ifs; conjs >> assumption } }
+qed
+
+define public_contract = ledger_insert;
+
+theorem pel_public_law: public_contract private_rep pel_main_requires pel_main_ensures
+proof
+  unfold [public_contract_def, ledger_insert_def]; split { apply private_sound }
+  intro
+  use private_ok "h" "v" "g"; use private_count "h" "v" "g"
+  use private_read "q" "h" "v" "g"
+  split
+  { unfold [pel_main_requires_def]; rewrite [h9]; conjs >> { assumption | { apply bucket_small; assumption } } }
+  { unfold [pel_main_ensures_def]; rewrite [h8, h10]; intro; conjs
+    { assumption }
+    { assumption }
+    { intro; use h16; split { assumption }
+      have e "t = hash_insert h g (sq_at q 0) (sq_at q 1)"
+        { unfold [hash_insert_def]; rewrite [h8]; unfold_at h20 [spec_cell_def]; assumption }
+      rewrite [e]; apply insert_layout >> assumption } }
+qed

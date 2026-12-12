@@ -1,0 +1,43 @@
+theorem mail_offered: !h a b x t.
+  public_queue h a b /\ sq_at h 3 + sq_at h 4 = 0 /\ x < 256 /\
+  t = sq_put (sq_put h 5 x) 4 1 ==>
+  public_queue t (sq_push a x) b /\ sq_at t 4 = 1 /\ sq_at t 5 = x /\ sq_at t 2 = sq_at h 2 /\ sq_at t 3 = 0
+proof
+  intro; unfold_at h1 [public_queue_def, spec_queue_def]
+  have i4 "4 < sq_len h" { arith }; have i5 "5 < sq_len h" { arith }
+  have p "sq_at t 4 = 1" { simp [sq_at_put_if, sq_len_put, i4] }
+  have v "sq_at t 5 = x" { simp [sq_at_put_if, sq_len_put, i5] }
+  have z "sq_at t 3 = 0" { simp [sq_at_put_if]; arith }
+  have n "sq_at t 0 = sq_at h 0" { simp [sq_at_put_if] }
+  have c "sq_at t 6 = sq_at h 6" { simp [sq_at_put_if] }
+  unfold_at h11 [public_history_def]
+  unfold [public_queue_def]; conjs
+  { unfold [spec_queue_def]; simp [sq_at_put_if, sq_len_put, i4]; arith }
+  { unfold [public_history_def]; split
+    { intro; unfold_at h17 [sq_len_push]; rewrite [sq_at_push]
+      cases "i < sq_len a" { ifs; apply h11; assumption } { ifs; arith } }
+    { intro; rewrite [sq_at_push]; ifs; apply h16; assumption } }
+  { rewrite [c, n, p, sq_len_push]; arith }
+  { rewrite [c]; intro; use h13; rewrite [sq_at_push]; ifs; simp [sq_at_put_if] }
+  { rewrite [c, n]; intro
+    have e "public_ring t i = public_ring h i" { unfold [public_ring_def]; simp [sq_at_put_if]; ifs; simp [] }
+    rewrite [e, sq_at_push]; ifs; apply h14; assumption }
+  { rewrite [v, c, n]; intro; rewrite [sq_at_push]; ifs; simp [] }
+  { assumption }
+  { assumption }
+  { simp [sq_at_put_if] }
+  { assumption }
+qed
+
+theorem pel_public_law: !q h a b.
+  public_queue h a b /\ sq_len q = 1 /\ sq_at q 0 < 256 ==>
+  pel_main_requires q h /\ (!t r. pel_main_ensures q h t r ==>
+    (~(sq_at h 3 + sq_at h 4 = 0) ==> r = 0 /\ t = h) /\
+    (sq_at h 3 + sq_at h 4 = 0 ==>
+      r = 1 /\ public_queue t (sq_push a (sq_at q 0)) b /\
+      sq_at t 4 = 1 /\ sq_at t 5 = sq_at q 0 /\ sq_at t 2 = sq_at h 2 /\ sq_at t 3 = 0))
+proof
+  intro; split { unfold_at h1 [public_queue_def]; unfold [pel_main_requires_def]; split >> assumption }
+  unfold [pel_main_ensures_def]; intro; split { assumption }
+  { intro; use h5; split { assumption } { apply mail_offered >> assumption } }
+qed

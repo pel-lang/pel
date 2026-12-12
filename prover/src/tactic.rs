@@ -178,15 +178,21 @@ fn heavy(c: &Cmd) -> bool {
     }
 }
 
-pub(crate) fn parsed(text: &str) -> Res<std::rc::Rc<Vec<Cmd>>> {
+pub(crate) struct Parsed {
+    commands: Vec<Cmd>,
+    saved: std::cell::OnceCell<crate::labels::SavedScript>,
+}
+
+pub(crate) fn parsed(text: &str) -> Res<std::rc::Rc<Parsed>> {
     thread_local! {
-        static PARSED: std::cell::RefCell<std::collections::HashMap<String, std::rc::Rc<Vec<Cmd>>>> = Default::default();
+        static PARSED: std::cell::RefCell<std::collections::HashMap<String, std::rc::Rc<Parsed>>> = Default::default();
     }
     if let Some(c) = PARSED.with(|p| p.borrow().get(text).cloned()) {
         return Ok(c);
     }
     let toks = crate::syntax::lex(&format!("{text}\nqed"))?;
-    let cmds = std::rc::Rc::new(parse_cmds(&mut Parser { toks: &toks, pos: 0 }, "qed")?);
+    let commands = parse_cmds(&mut Parser { toks: &toks, pos: 0 }, "qed")?;
+    let cmds = std::rc::Rc::new(Parsed { commands, saved: std::cell::OnceCell::new() });
     PARSED.with(|p| {
         let mut p = p.borrow_mut();
         if p.len() > 500 {
@@ -666,7 +672,7 @@ impl Context {
                 })
             }
             Cmd::Block(b) => self.run(g, b).and_then(|t| pel_hol::trace::seal(&t)),
-            Cmd::Label(text, b) if crate::labels::on() && !crate::labels::pass() => crate::labels::visit(text, g, b, &self.thms, &mut |given| match given {
+            Cmd::Label(text, b) if crate::labels::on() && !crate::labels::pass() => crate::labels::visit(text, g, b, None, &self.thms, &mut |given| match given {
                 Some(cmds) => self.run(g, cmds),
                 None => self.step(g, cmd, k),
             }),
@@ -1156,7 +1162,7 @@ impl Context {
     fn script(&self, g: &Goal, concl: &Term, text: &str) -> Res<Thm> {
         let cmds = parsed(text)?;
         let goal = Goal { asms: g.asms.clone(), concl: concl.clone() };
-        crate::cert::aside(&goal, text, &mut || self.run(&goal, &cmds))
+        crate::cert::aside(&goal, text, &mut || self.run(&goal, &cmds.commands))
     }
 
     fn word_fact(&self, g: &Goal, state: &Term) -> Res<Option<Vec<Thm>>> {
@@ -1652,7 +1658,36 @@ impl Context {
             ("unhold", []) => self.unhold(g, k),
             ("subst_at", [Arg::Id(n)]) => self.subst_at(g, n, k),
             ("fit", []) => self.fit(g),
-            ("each", names) if !names.is_empty() => {
+            ("guarded_unique", []) => {
+                let (prems, goal) = sep::premises(&g.concl);
+                let post = prems.last().ok_or("guarded_unique: missing contract")?;
+                let mut clauses = vec![];
+                sep::conj_parts(post, &mut clauses);
+                let mut guards = vec![];
+                for clause in clauses {
+                    let Some((guard, _)) = dest_binary("==>", &clause) else { continue };
+                    let mut parts = vec![];
+                    sep::conj_parts(&guard, &mut parts);
+                    for p in parts {
+                        let test = dest_unary("~", &p).unwrap_or(p);
+                        if !guards.contains(&test) {
+                            guards.push(test);
+                        }
+                    }
+                }
+                if guards.is_empty() || guards.len() > 3 {
+                    return Err("guarded_unique: expected one to three guards".into());
+                }
+                let mut script = match dest_unary("!", &goal) {
+                    Some(_) => "simp []; each h; intro; close".to_string(),
+                    None => "simp []; intro; close".to_string(),
+                };
+                for guard in guards.iter().rev() {
+                    script = format!("cases \"{}\" {{ {script} }} {{ {script} }}", show(guard));
+                }
+                self.script(g, &g.concl, &script)
+            }
+            ("each" | "each_at", names) if !names.is_empty() => {
                 fn loose(t: &Term, depth: u32) -> bool {
                     match t.kind() {
                         Kind::Bound(i) => *i >= depth,
@@ -1705,8 +1740,12 @@ impl Context {
                     }
                     Ok(())
                 }
-                let opened = g.open("!", &g.concl)?;
-                if opened.is_none() {
+                let (opened, names, mut at) = match (name, names) {
+                    ("each_at", [Arg::Str(point), rest @ ..]) if !rest.is_empty() => (None, rest, vec![self.parse(g, point, None)?]),
+                    ("each_at", _) => return Err("each_at: expected an expression and fact prefixes".into()),
+                    _ => (g.open("!", &g.concl)?, names, vec![]),
+                };
+                if opened.is_none() && at.is_empty() {
                     if let Some((a, b)) = dest_binary("==>", &g.concl).filter(|(_, b)| reaches(b)) {
                         let got = self.add(&g.to(&b), None, &Thm::assume(&a)?, &mut |sub| self.tactic(sub, "each", names, k))?;
                         return disch(&a, &got);
@@ -1720,10 +1759,10 @@ impl Context {
                         return conj(&left, &one(&b)?);
                     }
                 }
-                let mut at = vec![];
                 match &opened {
                     Some((x, _)) => at.push(x.clone()),
-                    None => redexes(&g.concl, &mut at),
+                    None if at.is_empty() => redexes(&g.concl, &mut at),
+                    None => {}
                 }
                 if at.is_empty() {
                     return Err("each: nothing to use the facts at".into());
@@ -2311,8 +2350,13 @@ impl Context {
                 let got = self.add(g, None, &Thm::assume(&no)?, &mut |sub| k(&sub.to(&f)))?;
                 ccontr(&g.concl, &got)
             }
-            ("cases", [Arg::Str(text)]) => {
+            ("cases" | "cases_simp", [Arg::Str(text)]) => {
                 let t = self.parse(g, text, Some(&Type::bool()))?;
+                let t = if name == "cases_simp" {
+                    rhs(&self.simplifier(g, &[], true, true)?.conv(&t)?)?
+                } else {
+                    t
+                };
                 self.cases(g, &em(&t)?, k)
             }
             ("cases", [Arg::Id(n), rest @ ..]) => {
@@ -2552,6 +2596,7 @@ impl Context {
             ("normsq", []) => self.norms(g, 2, k),
             ("regs", []) => self.regs(g, k),
             ("clash", []) => self.clash(g),
+            ("resolve_guard", []) => self.resolve_guard(g),
             ("casearith", []) => self.casearith(g),
             ("fwd", []) => self.fwd(g, k),
             ("imp", []) => match dest_binary("==>", &g.concl).is_some() || open_quant("!", &g.concl).is_some() {
@@ -2703,6 +2748,16 @@ impl Context {
                 last
             }
             ("near", open) => {
+                if let Some((l, r)) = g.concl.dest_eq() {
+                    if l == r {
+                        return Thm::refl(l);
+                    }
+                    if *l.ty() == crate::arith::num() && has_const(l, "sq_at") && has_const(r, "sq_at") {
+                        if let Ok(th) = self.frames(g) {
+                            return Ok(th);
+                        }
+                    }
+                }
                 let defs = list(open).join(", ");
                 let how = match defs.is_empty() {
                     true => "arith".to_string(),
@@ -2738,12 +2793,16 @@ impl Context {
                 }
                 let head = |t: &Term| crate::syntax::strip_app(t).0.clone();
                 let want = head(&g.concl);
+                let reads = sepdrive::driving() && !crate::labels::giving() && g.concl.dest_eq().is_some_and(|(l, r)| *l.ty() == crate::arith::num() && has_const(l, "sq_at") && has_const(r, "sq_at"));
                 for (_, t) in &g.asms {
-                    if head(t) != want || *t == g.concl {
+                    if head(t) != want || *t == g.concl || reads && !has_const(t, "sq_at") {
                         continue;
                     }
                     let mut pairs = vec![];
                     if !diff(t, &g.concl, &mut pairs) || pairs.is_empty() || pairs.len() > 4 || pairs.iter().any(|(a, _)| *a.ty() != crate::arith::num()) {
+                        continue;
+                    }
+                    if reads && pairs.len() > 1 && pairs.iter().all(|(l, r)| head(l) != head(r)) {
                         continue;
                     }
                     let mut eqs = vec![];
@@ -3413,7 +3472,7 @@ impl Context {
                 let eqs = names.iter().map(|n| self.lookup(g, n)).collect::<Res<Vec<Thm>>>()?;
                 crate::compute::prove(&g.concl, names, &eqs)
             }
-            ("arith" | "decide", args) => {
+            ("arith" | "arith_linear" | "decide", args) => {
                 let mut facts = vec![];
                 for n in list(args) {
                     facts.push(self.lookup(g, &n)?);
@@ -3494,6 +3553,7 @@ impl Context {
                         }
                         e
                     }),
+                    "arith_linear" => crate::arith::prove(&g.concl, &facts),
                     _ => crate::arith::decide(&g.concl, &facts),
                 }
             }

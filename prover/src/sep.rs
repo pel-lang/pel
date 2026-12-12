@@ -636,6 +636,14 @@ impl Context {
                     sub.asms.push((sub.new_name(), c2.clone()));
                 }
                 let mut got: Vec<Thm> = vec![];
+                if super::sepdrive::driving() && !super::sepdrive::dry() && has_const(&c, "COND") {
+                    if let Ok(eq) = self.simplifier(g, &rules[..3], true, false).and_then(|sp| sp.conv(&c)) {
+                        let fact = Thm::eq_mp(&eq, &Thm::assume(&c)?)?;
+                        if !is_const(fact.concl(), "T") && !sub.asms.iter().any(|(_, x)| x == fact.concl()) {
+                            got.extend(conjuncts(&fact)?);
+                        }
+                    }
+                }
                 for (_, t) in &g.asms {
                     if let Some((p, _)) = dest_binary("==>", t) {
                         if p == c2 || p == c {
@@ -773,7 +781,7 @@ impl Context {
                 return Thm::eq_mp(&sym(&cv)?, &truth()?);
             }
             if plain && super::sepdrive::driving() && now != *a {
-                if let Ok(th) = self.script(g, &now, "{ arith | { diffs; arith } | { apply wsub_diff >> { assumption | arith | { norms; arith } } } | { norms; { arith | { diffs; arith } | { apply wsub_diff >> { assumption | arith } } } } }") {
+                if let Ok(th) = self.script(g, &now, "{ arith | { diffs; arith } | { apply wsub_diff >> { assumption | arith | arith [WORD_def] | { norms; arith } } } | { norms; { arith | { diffs; arith } | { apply wsub_diff >> { assumption | arith } } } } }") {
                     return Thm::eq_mp(&sym(&cv)?, &th);
                 }
             }
@@ -944,7 +952,7 @@ impl Context {
                     let (_, r) = c.concl().dest_eq()?;
                     crate::arith::dest_numeral(r)?;
                     let nc = unary("~", c.concl()).ok()?;
-                    let th = self.script(g, &nc, "arith").ok()?;
+                    let th = self.script(g, &nc, "arith_linear").ok()?;
                     Some((c.clone(), th))
                 });
                 let Some((c, nc)) = flag else { continue };

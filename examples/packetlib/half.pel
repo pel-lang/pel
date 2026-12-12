@@ -1,0 +1,6 @@
+pub fn half(b: &[u8], i: usize) -> (r: usize)
+    requires i + 2 <= b.len()
+    ensures r == 256 * b[i] + b[i + 1], r < 65536
+{
+    return pair(b[i], b[i + 1]);
+}

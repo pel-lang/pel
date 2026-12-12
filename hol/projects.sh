@@ -3,35 +3,35 @@ set -e
 cd "$(dirname "$0")/.."
 [ -n "$PEL_NOBUILD" ] || cargo build -q --release -p pel -p pel-prover
 export PEL_CACHE="$(pwd)/build/cache"
+project_jobs=${PEL_PROJECT_JOBS:-4}
+case "$project_jobs" in
+  0*|*[!0-9]*) echo "PEL_PROJECT_JOBS must be a positive integer" >&2; exit 1 ;;
+esac
 mkdir -p build/projects
 mkdir -p build/checkall
 touch build/checkall/projects.start
-build() {
-  mkdir -p build/projects/$1
-  rm -f build/projects/$1/*.pel build/projects/$1/*.peli build/projects/$1/*.hints build/projects/$1/*.tests
-  cp examples/$1/*.* build/projects/$1/
-  python3 -I hol/guard.py ./target/release/pel build build/projects/$1 > build/projects/$1.out 2>&1
-}
-build upcase || { cat build/projects/upcase.out; exit 1; }
+sh hol/project-build.sh upcase || { cat build/projects/upcase.out; exit 1; }
 cat build/projects/upcase.out
-pids=""
-for name in add reverse copy sum relay job task marks tally frames records given_struct given_value onevariant boolfield depth walk twobuf pingpong threebuf round part split marks2 window pair twice stash both fan mix arena pieces named trusted given given_whole given_calls three threeparts bare plain last count utf8 lemma unequal base64 unbase64 bsearch flip peak private fill reads ifread evmix gather generic distinct freq member rld prooffn tlv upto cursor tokens shapes strides branchcall flow bounds nonlin bank steps exact_copy exact_loose exact_count exact_upcase given_ext given_signed; do
-  build $name &
-  pids="$pids $!:$name"
-done
+projects="add reverse copy sum relay job task marks tally frames records given_struct
+given_value onevariant boolfield depth walk twobuf pingpong threebuf round part split marks2
+window pair twice stash both fan mix arena pieces named trusted given
+given_whole given_calls three threeparts bare plain last count utf8 lemma unequal base64
+unbase64 bsearch flip peak private fill reads ifread evmix gather generic distinct
+freq member rld prooffn tlv upto cursor tokens shapes strides branchcall flow
+bounds nonlin bank steps exact_copy exact_loose exact_count exact_upcase firsttab given_ext given_signed"
 failed=0
-for pn in $pids; do
-  wait ${pn%%:*} || failed=1
-  cat build/projects/${pn##*:}.out
+printf '%s\n' $projects | xargs -P "$project_jobs" -n 1 sh hol/project-build.sh || failed=1
+for name in $projects; do
+  cat "build/projects/$name.out"
 done
 [ $failed = 0 ] || exit 1
-for pn in $pids; do
+for pn in $projects; do
   PEL_FRESH=0 ./target/release/pel door build/projects/${pn##*:} --all > build/projects/${pn##*:}.door.log 2>&1 || { cat build/projects/${pn##*:}.door.log; exit 1; }
 done
-python3 -I hol/doors.py $(for pn in $pids; do echo build/projects/${pn##*:}; done)
+python3 -I hol/doors.py $(for pn in $projects; do echo build/projects/${pn##*:}; done)
 echo "doors: ok"
 lane_a1() {
-python3 -I hol/values.py $(for pn in $pids; do echo build/projects/${pn##*:}; done)
+python3 -I hol/values.py $(for pn in $projects; do echo build/projects/${pn##*:}; done)
 rm -rf build/projects/values_bad
 mkdir -p build/projects/values_bad/build
 cp build/projects/given_value/*.pel* build/projects/values_bad/
@@ -41,7 +41,7 @@ if python3 -I hol/values.py build/projects/values_bad > build/projects/values_ba
   exit 1
 fi
 grep -q "set has a struct or an enum in its signature and no pel_set_vspec_same" build/projects/values_bad.log
-python3 -I hol/links.py build/projects/upcase $(for pn in $pids; do echo build/projects/${pn##*:}; done)
+python3 -I hol/links.py build/projects/upcase $(for pn in $projects; do echo build/projects/${pn##*:}; done)
 ./target/release/pel goal build/projects/upcase main 13.after_body > build/projects/goal.log 2>&1
 sh -c "$(sed -n 's/^-- Check this file:  //p' build/projects/upcase/main.13.after_body.goal.thy)" >> build/projects/goal.log 2>&1 || { cat build/projects/goal.log; exit 1; }
 O=build/projects/onelabel
@@ -683,7 +683,10 @@ if grep -q "proving" build/projects/morereads.log; then
   exit 1
 fi
 image=${PEL_LINUX_IMAGE:-ubuntu:24.04}
-if command -v docker > /dev/null 2>&1 && docker image inspect "$image" > /dev/null 2>&1; then
+if [ -n "$PEL_LINUX_KERNEL" ]; then
+  python3 -I -B hol/linux.py --projects build/projects
+  echo "linux: ok (local ARM64 guest)"
+elif command -v docker > /dev/null 2>&1 && docker image inspect "$image" > /dev/null 2>&1; then
   linux() {
     docker run --rm -i --network none -v "$(pwd)/build/projects/$1/build:/w:ro" "$image" /w/$1.linux
   }
@@ -715,7 +718,11 @@ if command -v docker > /dev/null 2>&1 && docker image inspect "$image" > /dev/nu
   test "$got" = "$(printf 'abcdefghij\nklmno')"
   echo "linux: ok"
 else
-  echo "linux: skipped (no docker image $image)"
+  if [ "$PEL_REQUIRE_LINUX" = 1 ]; then
+    echo "linux: set PEL_LINUX_KERNEL or run Docker with $image available" >&2
+    exit 1
+  fi
+  echo "linux: skipped (no local kernel or docker image $image)"
 fi
 rm -rf build/projects/longpart
 mkdir -p build/projects/longpart
@@ -894,15 +901,9 @@ grep -q "theorem lemma_two: ((1 + 1) = 2)" build/projects/prooffn/build/vocab_li
 grep -q "theorem lemma_app_len2: !(v_a:('A spec_List)) (v_b" build/projects/prooffn/build/vocab_lists_more.thy
 test "$(grep -c "apply spec_List_induct" build/projects/prooffn/build/vocab_lists_more.thy)" = "2"
 grep -q "apply lemma_len_bytes" build/projects/prooffn/build/main_body.thy
-lpids=""
-for name in distinct generic freq member rld prooffn tlv upto strides nonlin; do
-  rm -f build/projects/$name.logic.tsv
-  PEL_LOGIC=$(pwd)/build/projects/$name.logic.tsv PEL_LOGIC_ONLY=1 ./target/release/pel build build/projects/$name > build/projects/$name.logic.out 2>&1 &
-  lpids="$lpids $!:$name"
-done
-for pn in $lpids; do
-  wait ${pn%%:*} || { cat build/projects/${pn##*:}.logic.out; exit 1; }
-  name=${pn##*:}
+names="distinct generic freq member rld prooffn tlv upto strides nonlin"
+printf '%s\n' $names | xargs -P "$project_jobs" -n 1 sh hol/project-build.sh --logic
+for name in $names; do
   test -s build/projects/$name.logic.tsv
   if grep -q "	fails	\|	skipped	" build/projects/$name.logic.tsv; then
     echo "the logic stage does not prove every obligation of $name"
@@ -1071,7 +1072,7 @@ many() {
   while [ $# -gt 0 ]; do
     batch=""
     k=0
-    while [ $# -gt 0 ] && [ $k -lt 8 ]; do batch="$batch $1"; shift; k=$((k+1)); done
+    while [ $# -gt 0 ] && [ $k -lt "$project_jobs" ]; do batch="$batch $1"; shift; k=$((k+1)); done
     pp=""
     for p in $batch; do ( newpath $p ) > build/projects/new_$p.lane 2>&1 & pp="$pp $!"; done
     f=0
@@ -1093,7 +1094,13 @@ for e in ret_loop if_fact keep_local call_expr slot_assert lemma_var chain_fact;
   grep -q "proved and linked" build/projects/new_$e.out || { cat build/projects/new_$e.out; exit 1; }
 done
 grep -q "put: driver" build/projects/new_ret_loop.out || { echo "ret_loop: put was not proved by the driver"; exit 1; }
-grep -q "paths_meet" build/projects/new_ret_loop/build/put.link.json || { echo "ret_loop: put was proved without the join after its returns"; exit 1; }
+O=build/projects/new_ret_loop_join
+rm -rf "$O"
+mkdir -p "$O"
+cp build/projects/new_ret_loop/*.* "$O/"
+PEL_JOIN=all PEL_FAST=1 python3 -I hol/guard.py ./target/release/pel build "$O" > "$O.out" 2>&1 || { cat "$O.out"; exit 1; }
+grep -q "put: driver" "$O.out" && grep -q "paths_meet" "$O/build/put.link.json" || { echo "ret_loop: put was proved without the join after its returns"; exit 1; }
+cmp build/projects/new_ret_loop/build/program.bin "$O/build/program.bin"
 grep -q "two: driver" build/projects/new_if_fact.out || { echo "if_fact: two was not proved by the driver"; exit 1; }
 grep -q "twice: driver" build/projects/new_chain_fact.out || { echo "chain_fact: twice was not proved by the driver"; exit 1; }
 echo "path = new: ret_loop (returns in a loop after lemmas and calls), if_fact (a fact of one arm of an if), keep_local, call_expr, slot_assert, lemma_var, chain_fact (a lemma over every heap in between, an assert under the hypothesis of the contract) proved on the new path only"
@@ -1181,7 +1188,7 @@ sed 's/^        dst\[i\] = src\[i\];/        dst[i] = src[i]; dst[i] = src[i];/'
 grep -q "dst\[i\] = src\[i\]; dst" $P/copy.pel
 worse pin_writes "compiled code with a longer loop" "copy.proved.steps got worse: steps <= ((2 + 8) + (8 * (r 1))) (approved: steps <= ((2 + 6) + (6 * (r 1))))"
 if grep -q "copy.proved.writes_dst got worse" $P.worse.log; then echo "pinned facts: the same range was reported worse"; exit 1; fi
-for pn in $pids; do
+for pn in $projects; do
   case ${pn##*:} in bare|plain) continue;; esac
   grep -q "exact mode: every result and every written byte is fixed or marked free" build/projects/${pn##*:}.out || { echo "${pn##*:} was not built in exact mode"; cat build/projects/${pn##*:}.out; exit 1; }
 done
@@ -1198,8 +1205,8 @@ if ./target/release/pel build $L > $L.log 2>&1; then
   echo "exact mode (the default): a contract that leaves bytes open was accepted without a free mark"
   exit 1
 fi
-grep -qF "exact mode: the contracts leave 1 place(s) open" $L.log || { cat $L.log; exit 1; }
-grep -qF "copy.pel:1: copy: dst[r..] is not fixed" $L.log || { cat $L.log; exit 1; }
+grep -qF "exact mode: uniqueness unproved for 1 place(s)" $L.log || { cat $L.log; exit 1; }
+grep -qF "copy.pel:1: copy: could not prove uniqueness of dst[r..]" $L.log || { cat $L.log; exit 1; }
 grep -qF "pub fn copy(src: &[u8], dst: &mut [u8]) -> (r: usize)" $L.log
 grep -qF "forall j in r..dst.len(): dst[j] == old(dst)[j]" $L.log
 grep -qF "free dst[r..]" $L.log
@@ -1208,7 +1215,7 @@ printf 'exact = false\n' > $L/pel.toml
 ./target/release/pel build $L > $L.off.log 2>&1 || { cat $L.off.log; exit 1; }
 grep -qF "loose mode: 1 place(s) left open by the contracts (pel.toml: exact = false)" $L.off.log || { cat $L.off.log; exit 1; }
 PEL_EXACT=1 ./target/release/pel build $L > $L.env.log 2>&1 && { echo "PEL_EXACT=1 did not turn exact mode on"; exit 1; }
-grep -qF "exact mode: the contracts leave 1 place(s) open" $L.env.log
+grep -qF "exact mode: uniqueness unproved for 1 place(s)" $L.env.log
 printf 'exact = true\n' > $L/pel.toml
 PEL_EXACT=0 ./target/release/pel build $L > $L.env0.log 2>&1 || { cat $L.env0.log; exit 1; }
 grep -qF "loose mode: 1 place(s) left open by the contracts (PEL_EXACT=0)" $L.env0.log
@@ -1253,7 +1260,7 @@ PEL_NOBUILD=1 sh hol/heap.sh
 lane_x() {
   xs="cells chacha20 chacha20_neon derive fir hilbert json regions session share"
   rm -f build/projects/check_failed
-  for e in $xs; do echo $e; done | xargs -P ${PEL_XJOBS:-5} -I{} sh -c 'sh examples/{}/check.sh > build/projects/check_{}.log 2>&1 || echo {} >> build/projects/check_failed'
+  for e in $xs; do echo $e; done | xargs -P ${PEL_XJOBS:-3} -I{} sh -c 'sh examples/{}/check.sh > build/projects/check_{}.log 2>&1 || echo {} >> build/projects/check_failed'
   for e in $xs; do tail -n 3 build/projects/check_$e.log; done
   [ ! -f build/projects/check_failed ] || { for e in $(cat build/projects/check_failed); do echo "== check.sh of $e failed"; cat build/projects/check_$e.log; done; exit 1; }
   echo "examples: cells, chacha20 (with constant time), chacha20_neon, derive, fir, hilbert, json, regions, session, share pass their own checks"
@@ -1261,7 +1268,7 @@ lane_x() {
 lanes="a1 a2 l c d e f h x"
 lp=""
 for x in $lanes; do
-  ( lane_$x ) > build/projects/lane_$x.log 2>&1 &
+  ( export PEL_JOBS="${PEL_JOBS:-2}"; lane_$x ) > build/projects/lane_$x.log 2>&1 &
   lp="$lp $!:$x"
 done
 lf=""
@@ -1270,10 +1277,26 @@ for q in $lp; do
 done
 for x in $lanes; do cat build/projects/lane_$x.log; done
 [ -z "$lf" ] || { echo "failed lanes:$lf"; exit 1; }
-python3 -I hol/freedom.py $(for pn in $pids; do echo build/projects/${pn##*:}; done) > build/projects/freedom.md
+python3 -I hol/freedom.py $(for pn in $projects; do echo build/projects/${pn##*:}; done) > build/projects/freedom.md
 tail -n 1 build/projects/freedom.md
-python3 -I hol/roundtrip.py --quiet examples/upcase build/projects/upcase/build $(for pn in $pids; do echo examples/${pn##*:} build/projects/${pn##*:}/build; done)
-python3 -I hol/roundtrip.py --quiet --attack examples/upcase build/projects/upcase/build $(for pn in $pids; do echo examples/${pn##*:} build/projects/${pn##*:}/build; done)
-python3 -I hol/budget.py
-python3 -I hol/checkall.py --go ./target/release/pel-check --py upcase,add --since build/checkall/projects.start --log build/checkall/projects build/projects build/cache build/cache_slow
+python3 -I hol/roundtrip.py --quiet examples/upcase build/projects/upcase/build $(for pn in $projects; do echo examples/${pn##*:} build/projects/${pn##*:}/build; done)
+python3 -I hol/roundtrip.py --quiet --attack examples/upcase build/projects/upcase/build $(for pn in $projects; do echo examples/${pn##*:} build/projects/${pn##*:}/build; done)
+replay_projects() {
+  python3 -I hol/checkall.py --go ./target/release/pel-check --py upcase,add --since build/checkall/projects.start --log build/checkall/projects build/projects build/cache build/cache_slow
+}
+if [ "${1:-}" = "--separate-budget" ]; then
+  replay_projects
+  echo "projects: hol/release.py runs the budget check after the parallel suites"
+elif [ "${PEL_OVERLAP_PROOFS:-}" = 1 ]; then
+  replay_projects > build/checkall/projects.log 2>&1 &
+  replay=$!
+  failed=0
+  python3 -I hol/budget.py || failed=1
+  wait "$replay" || failed=1
+  cat build/checkall/projects.log
+  [ "$failed" = 0 ] || exit 1
+else
+  python3 -I hol/budget.py
+  replay_projects
+fi
 echo "projects: ok"

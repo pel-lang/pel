@@ -1,0 +1,5 @@
+{
+  "name": "journal",
+  "version": "1.0.0",
+  "exports": ["open", "scan", "resume", "stage", "written", "get", "sync", "close"]
+}

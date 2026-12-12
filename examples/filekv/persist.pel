@@ -1,0 +1,42 @@
+pub fn persist(q: &[u8], y: &mut [u8], h: &mut [u8]) -> (r: usize)
+    requires y.len() == 1, h.len() >= 518
+    ensures
+        r == persist_action(old(h), q),
+        y == persist_out(old(h), q, old(y)),
+        h == persisted(old(h), q)
+{
+    if h[0] == 16 {
+        return 0;
+    }
+    if h[0] == 14 {
+        if h[4] >= 255 && h[5] >= 255 {
+            return 1;
+        }
+        let op = h[3];
+        let unused = commit(h, op, 15);
+        y[0] = 0;
+        return 4;
+    }
+    if q.len() == 0 {
+        return 1;
+    }
+    if h[0] == 11 {
+        y[0] = h[2];
+        h[0] = 12;
+        return 5;
+    }
+    if h[0] == 12 {
+        y[0] = h[3];
+        h[0] = 13;
+        return 5;
+    }
+    if h[0] == 13 {
+        h[0] = 14;
+        return 6;
+    }
+    if h[0] == 15 {
+        h[0] = 6;
+        return 2;
+    }
+    return 1;
+}

@@ -1,0 +1,67 @@
+{
+  "cases": {
+    "checksum": {
+      "contract": "d6ed9fcdbf9017d771fa238b0edd5e1982e752fb75410cc859777ad23a84e788",
+      "different": 355,
+      "oracle": "6b11fdf778851d84871fa86aaf20ca1acfdd01fe967904c5f22fb0d545e6a31f",
+      "source": "6908db12ab871f1acde425eee5ff0ed2738e76b8bd821d9ac5b993f40067bac4"
+    },
+    "decimal": {
+      "contract": "55360d1f0ed815f6e85951a15d9ec69ad0cbb71c50f9d3f6cf1064cff0ecec98",
+      "different": 38,
+      "oracle": "5ae6dfd974d4d9571db63b01932ca8edc1024d320a3eea8cd0282bc496fc6f32",
+      "source": "37d55189ad178e9acb344395c7064f3e7706201be635dcbc52c2257c31008fb5"
+    },
+    "header": {
+      "contract": "15c42969e004345fd96767ddb50d6c5eb768fffcef047e4b7ae6b896c37a5d59",
+      "different": 79,
+      "oracle": "d2ff984ad441040197f6f5ac59ede47396dbbdf486f8b641253963fd6e13e1ff",
+      "source": "f2f3bad0383cdcc3c2a94c71ea3a8dffc2a13bd70c70c2c547938229a1a944a8"
+    },
+    "hex": {
+      "contract": "c62c19dee51397c92b854b601a0f5da8159efb0ba3c43dc670b167fcc0e1c495",
+      "different": 229,
+      "oracle": "e4fa596c9131cadbdd13cc085318fc75fabad114360da0156de672327a1a7e8e",
+      "source": "1fa68ce69280b593b2b0d31b60971b84d9b2e33707d053cd35196dabd294ffcd"
+    },
+    "keyfold": {
+      "contract": "eeec5b60008a6d61e5fca23e40cbc462cb62cf4c5fdee8fa2d76d6c60bc1c574",
+      "different": 40,
+      "oracle": "91670d866d73693d2f5479be4505578b0541ceced4727784c9d87d9608882b5a",
+      "source": "671437a6d3d4f14fb4b476dc3f6bc866701a66fffe5b4886290d9f782d9e6113"
+    },
+    "mask": {
+      "contract": "45f480cb9ced95503985a84848dc3b3d0c0dc92bce567c04d567e101f1865e10",
+      "different": 87,
+      "oracle": "91425372838a721e8378ee1742796a3ddadb91ee3df7d730897d9120a31c9b65",
+      "source": "67a75d22dc0f90d6f30dbb2b526d3da1b8cd0f2d8f90098ed8d8d0a64816efe6"
+    },
+    "packet": {
+      "contract": "b3cfcaa70d577169e53987632d22edc4d7fe8c0c30e3c5454bb8c7311cd0197c",
+      "different": 258,
+      "oracle": "178e2d2e7268015615d260ef24a0e6ddcb6803c40565307a2fe74550b3b68fef",
+      "source": "8c554b0c5754ba49e95d5a9b669268f47409adc77816fa2d78234b5f680972b6"
+    },
+    "pad": {
+      "contract": "e1bc71abc935245a27b941b43392d27651cade02c4258c3b123848dfbbcbe3f8",
+      "different": 303,
+      "oracle": "8287adb650b6bf0d5a0e7ece0152d311d4b82d2d39b8b66adec42b9ced85c5fe",
+      "source": "4c23407646d76606105a98d458e0336497dfe63ae2784a4bce0b280c5befcf0d"
+    },
+    "rotate": {
+      "contract": "3d514ae5e74c8a8c769f33a883d3a78783a93131bf586397d94a40b1f7d8afb9",
+      "different": 67,
+      "oracle": "640656155455b7234b35ca05d7a38f9df030bd19dbfe82910b863d6165ec2420",
+      "source": "38223954d41d9ddf08bfe60b8723a97e4abab3f494e0257ff4dc0749a2183d3c"
+    },
+    "stripcr": {
+      "contract": "88ebde311a42f191766ca3065c99335d0032ae10e87b9485264c49c7be5afeff",
+      "different": 24,
+      "oracle": "c0a534952f95ccd0ac3395cb63f2e8f0a9eed2b18422aab6d51b1cfef54cba69",
+      "source": "ab24fea924ee6babec5d6c546241f472981c7461798790e69534b1352cc31f90"
+    }
+  },
+  "format": "pel-internal-revisions-1",
+  "requirements": "fbf282786621ef8083307c4b274def628de7060f8ece51d8cf9441d1bba4a256",
+  "trial": "8aa3854b11dac382ab29e9300cf129e5788e2c2144f6b9fa36b59c845ea2f01b"
+}

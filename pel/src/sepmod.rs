@@ -23,7 +23,7 @@ pub fn leaf(face: &[Item], items: &[Item], known: &[Item], printed_at: &str, pri
     w(format!("{name}_code.out"), printed)?;
     let code = std::fs::read_to_string(Path::new(printed_at).with_extension("thy")).map_err(|e| format!("{printed_at}: {e}"))?;
     w(format!("{name}_code.thy"), &code)?;
-    crate::sepgen::set_specs(crate::modular::unfolds(&[known, face, items]));
+    crate::sepgen::set_specs(&[known, face, items]);
     let text = crate::sepgen::proof(&dir, &name, printed).map_err(|e| format!("PEL_OLD=0: {name}: no proof on the new path ({})", e.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim()))?;
     std::fs::write(&side, crate::value::theory()? + &shape).map_err(|e| e.to_string())?;
     Ok(Some(text))
@@ -71,12 +71,12 @@ pub fn caller(face: &[Item], theirs: &[Vec<Item>], items: &[Item], known: &[Item
     w(format!("{name}_code.out"), printed)?;
     let code = std::fs::read_to_string(Path::new(printed_at).with_extension("thy")).map_err(|e| format!("{printed_at}: {e}"))?;
     w(format!("{name}_code.thy"), &code)?;
-    crate::sepgen::set_specs(crate::modular::unfolds(&[known, face, items]));
+    crate::sepgen::set_specs(&[known, face, items]);
     let made = match rec {
         true => crate::seprec::caller(&dir, &name, printed, &old),
         false => crate::sepgen::caller(&dir, &name, printed, &old),
     };
-    let text = made.map_err(|e| format!("PEL_OLD=0: {name}: no proof on the new path ({})", e.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim()))?;
+    let (text, _) = made.map_err(|e| format!("PEL_OLD=0: {name}: no proof on the new path ({})", e.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim()))?;
     std::fs::write(&side, crate::value::theory()? + &all + &deep + &shape).map_err(|e| e.to_string())?;
     Ok(Some(text))
 }

@@ -1,0 +1,10 @@
+pub fn max(a: usize, b: usize) -> (r: usize)
+    ensures
+        a < b ==> r == b,
+        b <= a ==> r == a
+{
+    if a < b {
+        return b;
+    }
+    return a;
+}

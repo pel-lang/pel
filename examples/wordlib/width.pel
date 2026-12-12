@@ -1,0 +1,5 @@
+pub fn width() -> (r: usize)
+    ensures r == 8
+{
+    return 8;
+}

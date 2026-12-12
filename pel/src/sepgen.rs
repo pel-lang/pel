@@ -1,5 +1,6 @@
 use crate::Res;
 use std::path::Path;
+use std::sync::Arc;
 #[path = "flowgen.rs"]
 pub mod flowgen;
 #[path = "sepev.rs"]
@@ -31,9 +32,73 @@ pub fn refuse(name: &str, why: &str) {
     }
 }
 
-static SPECS: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
-pub fn set_specs(t: String) { if let Ok(mut s) = SPECS.lock() { *s = t; } }
-fn specs() -> String { SPECS.lock().map(|s| s.clone()).unwrap_or_default() }
+#[derive(Default)]
+struct Specs {
+    all: String,
+    uses: std::collections::HashMap<String, Vec<String>>,
+    checked: std::collections::HashSet<String>,
+}
+
+thread_local! {
+    static SPECS: std::cell::RefCell<Arc<Specs>> = std::cell::RefCell::default();
+}
+
+pub fn set_specs(sets: &[&[crate::syntax::Item]]) {
+    SPECS.with(|s| *s.borrow_mut() = Arc::new(collect_specs(sets)));
+}
+
+fn collect_specs(sets: &[&[crate::syntax::Item]]) -> Specs {
+    use crate::syntax::{ExprKind, Item};
+    let mut specs = Specs { all: crate::modular::unfolds(sets), ..Specs::default() };
+    for item in sets.iter().flat_map(|s| s.iter()) {
+        if let Item::Fn(f) = item {
+            if !f.checks.is_empty() {
+                specs.checked.insert(f.name.clone());
+            }
+        }
+        let Item::Spec(d) = item else { continue };
+        if d.measure.is_some() || d.opaque {
+            continue;
+        }
+        let calls = std::cell::RefCell::new(Vec::new());
+        crate::lower::rebuild(&d.body, &|x| {
+            if let ExprKind::Call(name, _) = &x.kind {
+                calls.borrow_mut().push(format!("spec_{name}"));
+            }
+            None
+        });
+        specs.uses.insert(format!("spec_{}", d.name), calls.into_inner());
+    }
+    specs
+}
+
+fn specs() -> String { SPECS.with(|s| s.borrow().all.clone()) }
+
+impl Specs {
+    fn requires_defs(&self, req: &str) -> String {
+        let mut needed = std::collections::HashSet::new();
+        let mut pending: Vec<_> = req.split(|c: char| !c.is_alphanumeric() && c != '_')
+            .filter(|w| w.starts_with("spec_")).collect();
+        while let Some(name) = pending.pop() {
+            if needed.insert(name) {
+                if let Some(calls) = self.uses.get(name) {
+                    pending.extend(calls.iter().map(String::as_str));
+                }
+            }
+        }
+        self.all.split(',').map(str::trim).filter(|d| d.strip_suffix("_def").is_some_and(|n| needed.contains(n)))
+            .map(|d| format!(", {d}")).collect()
+    }
+}
+
+pub fn contract_specs(sets: &[&[crate::syntax::Item]], face: &str, name: &str) -> String {
+    let Ok(req) = line(face, &format!("define pel_{name}_requires ")) else { return String::new() };
+    if !req.contains("spec_") {
+        return String::new();
+    }
+    collect_specs(sets).requires_defs(req)
+}
+
 pub fn refused() -> Vec<String> {
     REFUSED.lock().map(|mut r| std::mem::take(&mut *r)).unwrap_or_default()
 }
@@ -168,7 +233,7 @@ pub fn shape(out: &Path, name: &str) -> Res<Shape> {
         args.push(cur);
     }
     let scalars = names.into_iter().zip(args).filter(|(n, _)| !params.contains(n)).collect();
-    let reqdefs: String = specs().split(',').map(|d| d.trim()).filter(|d| d.strip_suffix("_def").is_some_and(|n| rename(&req, n, "") != req)).map(|d| format!(", {d}")).collect();
+    let reqdefs = SPECS.with(|s| s.borrow().requires_defs(req));
     Ok(Shape { params, pieces, bounds, outs, value, body, actual, scalars, vb, vt, reqdefs })
 }
 
@@ -927,10 +992,39 @@ fn join_cut(cx: &Ctx, pc: usize, ins: &[(Vec<Val>, Vec<Pt>)], saved: &str) -> Re
     ))
 }
 
-fn join_doms(code: &[(String, Vec<u64>)], heads: &[usize]) -> Vec<(usize, usize)> {
-    if std::env::var("PEL_JOIN").is_ok_and(|v| v == "0") {
-        return vec![];
+#[derive(Default)]
+struct Joins {
+    shared: Vec<String>,
+    all: Vec<String>,
+}
+
+impl Joins {
+    fn scripts(&self, text: &str) -> Vec<String> {
+        let mut out = vec![];
+        let current = format!(" \"join={}\"", self.shared.join(","));
+        if self.shared.len() < self.all.len() {
+            out.push(text.replacen(&current, &format!(" \"join={}\"", self.all.join(",")), 1));
+        }
+        if !self.shared.is_empty() {
+            out.push(text.replacen(&current, " \"join=\"", 1));
+        }
+        out
     }
+}
+
+fn join_doms(code: &[(String, Vec<u64>)], heads: &[usize]) -> Joins {
+    let mode = std::env::var("PEL_JOIN").unwrap_or_default();
+    if mode == "0" {
+        return Joins::default();
+    }
+    let mut joins = plan_joins(code, heads);
+    if mode == "all" {
+        joins.shared.clone_from(&joins.all);
+    }
+    joins
+}
+
+fn plan_joins(code: &[(String, Vec<u64>)], heads: &[usize]) -> Joins {
     let n = code.len();
     let mut preds: Vec<Vec<usize>> = vec![vec![]; n + 1];
     for (i, (op, a)) in code.iter().enumerate() {
@@ -954,7 +1048,7 @@ fn join_doms(code: &[(String, Vec<u64>)], heads: &[usize]) -> Vec<(usize, usize)
     }
     let mut idom: Vec<Option<usize>> = vec![None; n + 1];
     let mut depth: Vec<usize> = vec![0; n + 1];
-    let mut out = vec![];
+    let mut out = Joins::default();
     for i in 1..=n {
         let mut ps = preds[i].iter().copied().filter(|p| *p == 0 || idom[*p].is_some());
         let Some(mut d) = ps.next() else { continue };
@@ -968,24 +1062,62 @@ fn join_doms(code: &[(String, Vec<u64>)], heads: &[usize]) -> Vec<(usize, usize)
         }
         idom[i] = Some(d);
         depth[i] = depth[d] + 1;
+        if preds[i].len() < 2 || i == n || heads.contains(&(4 * i)) {
+            continue;
+        }
         let mut at = i;
-        let mut plain = true;
         while let Some((op, a)) = code.get(at) {
+            let delta = a.last().copied().unwrap_or(0) as usize;
             match op.as_str() {
                 "Ret" => break,
-                "Branch" if (a.last().copied().unwrap_or(0) as usize) < 1 << 40 => at += a.last().copied().unwrap_or(4) as usize / 4,
+                "Branch" if (4..1 << 40).contains(&delta) => at += delta / 4,
                 "Branch" | "Blr" | "Bne" | "Beq" | "Blo" | "Bhs" | "Bhi" | "Bls" | "Cbz" | "Cbnz" => {
-                    plain = false;
+                    let join = format!("{}@{}", 4 * i, 4 * d);
+                    if op != "Branch" || !heads.contains(&(4 * at).wrapping_add(delta)) {
+                        out.shared.push(join.clone());
+                    }
+                    out.all.push(join);
                     break;
                 }
                 _ => at += 1,
             }
         }
-        if preds[i].len() >= 2 && i < n && !plain && !heads.contains(&(4 * i)) {
-            out.push((4 * i, 4 * d));
-        }
     }
     out
+}
+
+#[cfg(test)]
+mod join_tests {
+    use super::plan_joins;
+
+    fn jump(op: &str, offset: i64) -> (String, Vec<u64>) {
+        (op.to_string(), vec![offset as u64])
+    }
+
+    #[test]
+    fn close_each_path_at_the_loop_head() {
+        let code = [jump("Beq", 8), jump("Mov", 1), jump("Branch", 8), jump("Ret", 0), jump("Branch", -16)];
+        let joins = plan_joins(&code, &[0]);
+        assert!(joins.shared.is_empty());
+        assert_eq!(joins.scripts("drive [f] \"join=\""), ["drive [f] \"join=8@0\""]);
+        assert_eq!(plan_joins(&code, &[]).shared, ["8@0"]);
+    }
+
+    #[test]
+    fn share_the_call_and_keep_both_retries() {
+        let code = [jump("Beq", 8), jump("Mov", 1), jump("Blr", 29), jump("Bne", 8), jump("Mov", 2), jump("Branch", -20)];
+        let joins = plan_joins(&code, &[0]);
+        assert_eq!(joins.shared, ["8@0"]);
+        assert_eq!(joins.scripts("drive [f] \"join=8@0\""), ["drive [f] \"join=8@0,20@12\"", "drive [f] \"join=\""]);
+    }
+
+    #[test]
+    fn no_cut_for_a_straight_return() {
+        let code = [jump("Beq", 8), jump("Mov", 1), jump("Ret", 0)];
+        let joins = plan_joins(&code, &[]);
+        assert!(joins.all.is_empty());
+        assert!(joins.scripts("drive [f] \"join=\"").is_empty());
+    }
 }
 
 fn join_points(code: &[(String, Vec<u64>)]) -> Vec<usize> {
@@ -1324,17 +1456,21 @@ fn ccloser_walks(n: &str, abi: &[String]) -> String {
     )
 }
 
-static RETRY: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(vec![]);
-static DRIVEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
-
-pub fn retry(name: &str) -> Option<String> {
-    let mut r = RETRY.lock().ok()?;
-    let k = r.iter().position(|(n, _)| n == name)?;
-    Some(r.remove(k).1)
+pub(crate) struct Retries {
+    pub driven: bool,
+    pub scripts: Box<dyn Iterator<Item = String> + Send>,
 }
 
-pub fn driven(name: &str) -> bool {
-    DRIVEN.lock().map(|mut d| d.iter().position(|n| n == name).map(|k| d.remove(k)).is_some()).unwrap_or(false)
+impl Default for Retries {
+    fn default() -> Self {
+        Self { driven: false, scripts: Box::new(std::iter::empty()) }
+    }
+}
+
+impl Retries {
+    pub fn map(self, f: impl Fn(String) -> String + Send + 'static) -> Self {
+        Self { driven: self.driven, scripts: Box::new(self.scripts.map(f)) }
+    }
 }
 
 type Places = Vec<(usize, char, u32)>;
@@ -1357,7 +1493,7 @@ fn note_places(name: &str, code: &[(String, Vec<u64>)], heads: &[usize], marks: 
         true => out.extend(sites.iter().zip(&rets).map(|(p, l)| (*p, 'r', *l))),
         false => out.extend(rets.iter().map(|l| (usize::MAX, 'r', *l))),
     }
-    out.sort();
+    out.sort_by_key(|p| (p.0, p.1));
     if let Ok(mut p) = PLACES.lock() {
         p.retain(|x| x.0 != name);
         p.push((name.to_string(), out));
@@ -1425,62 +1561,57 @@ pub fn drive_on() -> bool {
     std::env::var("PEL_DRIVE").as_deref() != Ok("0")
 }
 
-pub fn retry_tail(name: &str, tail: &str) {
-    if let Ok(mut r) = RETRY.lock() {
-        for (n, t) in r.iter_mut() {
-            if n == name {
-                *t = format!("{}\n\n{tail}", t.trim_end());
-            }
+fn deferred(out: &Path, name: &str, printed: &str, old: &str) -> impl Iterator<Item = String> + Send + 'static {
+    let out = out.to_path_buf();
+    let name = name.to_string();
+    let printed = printed.to_string();
+    let key = format!("theorem pel_{name}_contract: ");
+    let head = old[old.find(&key).unwrap_or(0)..].split("\nproof").next().unwrap_or_default().to_string();
+    let specs = SPECS.with(|s| s.borrow().clone());
+    let arrays = crate::sepsub::arrays();
+    let mut next = Some(true);
+    std::iter::from_fn(move || {
+        let join = next.take()?;
+        SPECS.with(|s| *s.borrow_mut() = specs.clone());
+        crate::sepsub::set_arrays(arrays.clone());
+        let text = caller_with(&out, &name, &printed, &head, join).ok()?;
+        if join && text.contains("have cutj") {
+            next = Some(false);
         }
-    }
+        Some(text)
+    })
 }
 
-pub fn retry_map(name: &str, f: &dyn Fn(&str) -> String) {
-    if let Ok(mut r) = RETRY.lock() {
-        for (_, t) in r.iter_mut().filter(|(n, _)| n == name) {
-            *t = f(t);
-        }
-    }
-}
-
-pub fn caller(out: &Path, name: &str, printed: &str, old: &str) -> Res<String> {
-    if drive_on() {
+pub(crate) fn caller(out: &Path, name: &str, printed: &str, old: &str) -> Res<(String, Retries)> {
+    let checked = SPECS.with(|s| s.borrow().checked.contains(name));
+    if drive_on() || checked {
         match caller_drive(out, name, printed, old) {
-            Ok(text) => {
-                if let Ok(mut r) = RETRY.lock() {
-                    if let Some((a, rest)) = text.split_once(" \"join=") {
-                        if let Some((j, b)) = rest.split_once('"').filter(|(j, _)| !j.is_empty()) {
-                            let _ = j;
-                            r.push((name.to_string(), format!("{a} \"join=\"{b}")));
-                        }
-                    }
-                    if let Ok(t) = caller_with(out, name, printed, old, true) {
-                        let joined = t.contains("have cutj");
-                        r.push((name.to_string(), t));
-                        if let (true, Ok(plain)) = (joined, caller_with(out, name, printed, old, false)) {
-                            r.push((name.to_string(), plain));
-                        }
-                    }
-                }
-                if let Ok(mut d) = DRIVEN.lock() {
-                    d.push(name.to_string());
-                }
-                return Ok(text);
+            Ok((text, joins)) => {
+                let legacy = (!checked).then(|| deferred(out, name, printed, old));
+                let scripts = Box::new(joins.scripts(&text).into_iter().chain(legacy.into_iter().flatten()));
+                return Ok((text, Retries { driven: true, scripts }));
             }
-            Err(e) if std::env::var("PEL_DRIVE").as_deref() == Ok("only") => return Err(e),
+            Err(e) if checked || std::env::var("PEL_DRIVE").as_deref() == Ok("only") => return Err(e),
             Err(_) => {}
         }
     }
     let text = match caller_with(out, name, printed, old, true) {
         Ok(t) => t,
-        Err(e) => return caller_with(out, name, printed, old, false).map_err(|_| e),
+        Err(e) => return caller_with(out, name, printed, old, false).map(|t| (t, Retries::default())).map_err(|_| e),
     };
+    let mut retries = Retries::default();
     if text.contains("have cutj") {
-        if let (Ok(plain), Ok(mut r)) = (caller_with(out, name, printed, old, false), RETRY.lock()) {
-            r.push((name.to_string(), plain));
+        if let Ok(plain) = caller_with(out, name, printed, old, false) {
+            retries.scripts = Box::new(std::iter::once(plain));
         }
     }
-    Ok(text)
+    Ok((text, retries))
+}
+
+fn callee_names(selection: &str) -> Vec<String> {
+    selection.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter_map(|id| id.strip_prefix("pel_")?.strip_suffix("_spec").map(str::to_owned))
+        .collect()
 }
 
 fn caller_with(out: &Path, name: &str, printed: &str, old: &str, join: bool) -> Res<String> {
@@ -1530,7 +1661,7 @@ fn caller_with(out: &Path, name: &str, printed: &str, old: &str, join: bool) -> 
         toks.push(cur);
     }
     let [m, z] = toks.as_slice() else { return Err("sep: callee contract".into()) };
-    let callees: Vec<String> = z.split("pel_").skip(1).filter_map(|t| t.strip_suffix("_spec").or_else(|| t.split("_spec").next())).map(|t| t.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '_').to_string()).collect();
+    let callees = callee_names(z);
     let writes: String = callees.iter().map(|c| format!("pel_{c}_writes_def, ")).collect();
     let s = shape(out, name)?;
     let mut list: Vec<Pt> = std::iter::once(Pt { kind: "Wmu".into(), base: "b + n".into(), len: words.to_string(), seq: "fr".into(), regs: None })
@@ -1629,7 +1760,7 @@ fn caller_with(out: &Path, name: &str, printed: &str, old: &str, join: bool) -> 
     Ok(flowgen::budget(&sepfacts::wire(out, name, printed, &format!("{uses}{body}"), &s, Some(&cx))))
 }
 
-fn caller_drive(out: &Path, name: &str, printed: &str, old: &str) -> Res<String> {
+fn caller_drive(out: &Path, name: &str, printed: &str, old: &str) -> Res<(String, Joins)> {
     let code = instrs(printed, name)?;
     let Some(("Subsp", [bytes])) = code.first().map(|(o, a)| (o.as_str(), a.as_slice())) else { return Err("sep: no frame".into()) };
     let bytes = *bytes as usize;
@@ -1675,7 +1806,7 @@ fn caller_drive(out: &Path, name: &str, printed: &str, old: &str) -> Res<String>
         toks.push(cur);
     }
     let [m, z] = toks.as_slice() else { return Err("sep: callee contract".into()) };
-    let callees: Vec<String> = z.split("pel_").skip(1).filter_map(|t| t.strip_suffix("_spec").or_else(|| t.split("_spec").next())).map(|t| t.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '_').to_string()).collect();
+    let callees = callee_names(z);
     let s = shape(out, name)?;
     let mut list: Vec<Pt> = std::iter::once(Pt { kind: "Wmu".into(), base: "b + n".into(), len: words.to_string(), seq: "fr".into(), regs: None })
         .chain(s.pieces.iter().map(|p| Pt {
@@ -1715,7 +1846,7 @@ fn caller_drive(out: &Path, name: &str, printed: &str, old: &str) -> Res<String>
         cuts += &format!("have li{h} \"({lam} {i}) = ({lam} {i})\" {{ simp [] }}\n  have lm{h} \"({lam} {m}) = ({lam} {m})\" {{ simp [] }}\n  ");
     }
     let jd = join_doms(&code, &fl.heads);
-    let saved = match fl.heads.is_empty() && jd.is_empty() || kept.is_empty() {
+    let saved = match fl.heads.is_empty() && jd.all.is_empty() || kept.is_empty() {
         true => String::new(),
         false => format!("\\y. {} \\/ y = 31", kept.join(" \\/ ")),
     };
@@ -1784,7 +1915,8 @@ fn caller_drive(out: &Path, name: &str, printed: &str, old: &str) -> Res<String>
     let ens = format!("rewrite [pel_{name}_ensures_def]; conjs >> {{ assumption | hfrw | arith | {{ hfrw; arith }} | {{ {each} }} }}");
     let close = ccloser(name, ncalls, &saved).replace("conjs >> { assumption | arith | ", "conjs >> { assumption | hfrw | { hfrw; arith } | arith | ").replace("apply_some cq >> { ", &format!("apply_some cq >> {{ {{ {ens} }} | "));
     let alts = format!("{close} | arith | {{ diffs; arith }} | {{ simp [UPDATE_def, kregs_def, clob_def, sq_at_put_if, sq_len_put]; {{ assumption | arith | {{ diffs; arith }} }} }}");
-    let fr = Fr { words, bytes, head, m: m.clone(), z: z.clone(), alts, cuts, carve, tac: Some(format!("drive [pel_{name}{list_sp}] \"arr={}\" \"lem={lems}\" \"ret={}\" \"join={}\"", arrs.join(","), return_pcs(name).iter().map(|p| p.to_string()).collect::<Vec<_>>().join(","), jd.iter().map(|(j, b)| format!("{j}@{b}")).collect::<Vec<_>>().join(","))) };
+    let checked = SPECS.with(|s| if s.borrow().checked.contains(name) { " \"check_asserts\"" } else { "" });
+    let fr = Fr { words, bytes, head, m: m.clone(), z: z.clone(), alts, cuts, carve, tac: Some(format!("drive [pel_{name}{list_sp}]{checked} \"arr={}\" \"lem={lems}\" \"ret={}\" \"join={}\"", arrs.join(","), return_pcs(name).iter().map(|p| p.to_string()).collect::<Vec<_>>().join(","), jd.shared.join(","))) };
     let body = build(out, name, printed, Some(fr))?;
-    Ok(flowgen::budget(&sepfacts::unwrapped(&format!("{uses_text}{body}"))))
+    Ok((flowgen::budget(&sepfacts::unwrapped(&format!("{uses_text}{body}"))), jd))
 }

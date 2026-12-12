@@ -1,0 +1,11 @@
+{
+  "name": "kv",
+  "entry": "entry.c",
+  "dependencies": [
+    {
+      "name": "journal",
+      "version": "1.0.0",
+      "path": "../journal"
+    }
+  ]
+}

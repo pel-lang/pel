@@ -1,0 +1,31 @@
+pub fn scan(q: &[u8], h: &mut [u8]) -> (r: usize)
+    requires recovering(h), q.len() > 0
+    ensures
+        old(h)[1] == 0 ==> r == 0 && h == old(h).put(2, q[0]).put(1, 1),
+        old(h)[1] == 1 ==> r == 0 && h == old(h).put(3, q[0]).put(1, 2),
+        old(h)[1] == 2 && !record(old(h)[3], q[0]) ==> r == 1 && h == old(h).put(0, 5),
+        old(h)[1] == 2 && record(old(h)[3], q[0]) ==> r == 0 &&
+            h == old(h).put(6 + old(h)[2], q[0]).put(262 + old(h)[2], old(h)[3]).put(1, 0)
+{
+    if h[1] == 0 {
+        h[2] = q[0];
+        h[1] = 1;
+        return 0;
+    }
+    if h[1] == 1 {
+        h[3] = q[0];
+        h[1] = 2;
+        return 0;
+    }
+    let op = q[0];
+    let v = h[3];
+    if op != 1 && (op != 0 || v != 0) {
+        h[0] = 5;
+        return 1;
+    }
+    let k = h[2] as usize;
+    h[6 + k] = op;
+    h[262 + k] = v;
+    h[1] = 0;
+    return 0;
+}

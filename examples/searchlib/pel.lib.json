@@ -1,0 +1,8 @@
+{
+  "name": "search",
+  "version": "1.0.0",
+  "dependencies": [
+    {"name": "elements", "version": "1.0.0", "path": "../elements"}
+  ],
+  "exports": ["read_byte", "read_word", "head_sum", "find_byte", "find_word"]
+}

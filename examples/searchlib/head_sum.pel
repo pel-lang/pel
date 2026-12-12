@@ -1,0 +1,9 @@
+pub fn head_sum(b: &[u8], w: &[u64]) -> (r: usize)
+    requires b.len() > 0, w.len() > 0, w[0] < 65536
+    ensures
+        r == b[0] + w[0]
+{
+    let x = first::<u8>(b);
+    let y = first::<u64>(w);
+    return x + y;
+}

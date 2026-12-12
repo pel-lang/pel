@@ -86,39 +86,113 @@ pub fn settings(root: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
-pub fn constant_time(root: &std::path::Path) -> Result<(), String> {
-    let Ok(text) = std::fs::read_to_string(root.join("pel.toml")) else { return Ok(()) };
-    let mut wanted = false;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Executable,
+    Function,
+    File,
+}
+
+pub fn target(root: &std::path::Path) -> Result<Target, String> {
+    let text = match std::fs::read_to_string(root.join("pel.toml")) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Target::Executable),
+        Err(e) => return Err(format!("pel.toml: {e}")),
+    };
+    let mut target = None;
+    for (i, line) in text.lines().enumerate() {
+        let Some((key, value)) = line.split('#').next().unwrap_or("").split_once('=') else { continue };
+        if key.trim() != "target" {
+            continue;
+        }
+        if target.is_some() {
+            return Err(format!("pel.toml:{}: duplicate target", i + 1));
+        }
+        target = Some(match value.trim() {
+            "\"function\"" => Target::Function,
+            "\"executable\"" => Target::Executable,
+            "\"file\"" => Target::File,
+            _ => return Err(format!("pel.toml:{}: expected target = \"function\", \"executable\" or \"file\"", i + 1)),
+        });
+    }
+    Ok(target.unwrap_or(Target::Executable))
+}
+
+pub fn timing_requested(root: &std::path::Path) -> Result<bool, String> {
+    let text = match std::fs::read_to_string(root.join("pel.toml")) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("pel.toml: {e}")),
+    };
+    let mut wanted = None;
     for (i, l) in text.lines().enumerate() {
         let Some((k, v)) = l.split('#').next().unwrap_or("").split_once('=') else { continue };
-        match (k.trim(), v.trim()) {
-            ("constant_time", "true") => wanted = true,
-            ("constant_time", "false") => wanted = false,
-            ("constant_time", v) => return Err(format!("pel.toml:{}: constant_time = {v}: write constant_time = true", i + 1)),
-            _ => {}
+        if k.trim() != "constant_time" {
+            continue;
         }
+        if wanted.is_some() {
+            return Err(format!("pel.toml:{}: duplicate constant_time", i + 1));
+        }
+        wanted = Some(match v.trim() {
+            "true" => true,
+            "false" => false,
+            v => return Err(format!("pel.toml:{}: constant_time = {v}: write constant_time = true or false", i + 1)),
+        });
     }
-    if !wanted {
-        return Ok(());
+    Ok(wanted.unwrap_or(false))
+}
+
+pub(crate) fn resource(name: &str) -> Result<std::path::PathBuf, String> {
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    let installed = me.ancestors().nth(2).ok_or("cannot locate Pel resources")?.join("share/pel").join(name);
+    if me.parent().and_then(|p| p.file_name()).is_some_and(|n| n == "bin") {
+        return Ok(installed);
     }
-    let script = match std::env::var("PEL_CT") {
-        Ok(p) => std::path::PathBuf::from(p),
-        Err(_) => {
-            let me = std::env::current_exe().map_err(|e| e.to_string())?;
-            let top = me.ancestors().nth(3).ok_or("pel.toml: constant_time = true: hol/ct.py is not found; set PEL_CT")?;
-            top.join("hol").join("ct.py")
+    Ok(me.ancestors().nth(3).map(|d| d.join(name)).unwrap_or(installed))
+}
+
+pub(crate) fn timing_tools() -> Result<std::path::PathBuf, String> {
+    let script = match std::env::var_os("PEL_CT") {
+        Some(path) => std::path::PathBuf::from(path),
+        None => {
+            for file in ["hol/guard.py", "hol/ctgiven.py", "prover/theories/obs.thy", "prover/theories/obsgiven.thy"] {
+                let path = resource(file)?;
+                if !path.is_file() {
+                    return Err(format!("pel.toml: constant_time = true: {} is not found; install the timing tools or set PEL_CT", path.display()));
+                }
+            }
+            resource("hol/ct.py")?
         }
     };
-    if !script.exists() {
+    if !script.is_file() {
         return Err(format!("pel.toml: constant_time = true: {} is not found; set PEL_CT", script.display()));
     }
-    let status = std::process::Command::new("python3")
-        .arg("-I")
-        .arg(&script)
-        .arg(root.join("build"))
-        .status()
-        .map_err(|e| format!("python3 {}: {e}", script.display()))?;
+    let status = std::process::Command::new("python3").args(["-I", "-c", "import sys; sys.exit(sys.version_info < (3, 10))"])
+        .status().map_err(|e| format!("pel.toml: constant_time = true needs python3: {e}"))?;
     if !status.success() {
+        return Err("pel.toml: constant_time = true needs Python 3.10 or newer".into());
+    }
+    Ok(script)
+}
+
+pub(crate) fn constant_time(out: &std::path::Path, script: &std::path::Path, functions: &[String]) -> Result<(), String> {
+    let proof = out.join("ct/program_ct.holproof");
+    match std::fs::remove_file(&proof) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{}: {e}", proof.display())),
+        _ => {}
+    }
+    let prover = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("pel-prover");
+    let status = std::process::Command::new("python3")
+        .args(["-I", "-B"]).arg(script).arg(out)
+        .env("PEL_PROVER", prover)
+        .env("PEL_CT_FUNCTIONS", functions.join(","))
+        .env_remove("CT_KEEP")
+        .status().map_err(|e| format!("python3 {}: {e}", script.display()))?;
+    let complete = std::fs::read_to_string(&proof).is_ok_and(|t| {
+        t.starts_with("pel-hol-3\n") && ["program_ct", "program_leak_reads"].iter()
+            .all(|n| t.lines().any(|l| l.starts_with(&format!("lemma {n} "))))
+    });
+    if !status.success() || !complete {
         return Err("pel.toml says constant_time = true and program_ct is not proved".into());
     }
     Ok(())
@@ -326,6 +400,61 @@ fn serve_ops(shape: Shape) -> Vec<(Option<&'static str>, Op)> {
     if !kept {
         ops.retain(|(_, op)| !matches!(op, Op::Word(w) if [add(25, 24, 21), mov(4, 25), mov(5, 21)].iter().any(|o| matches!(o, Op::Word(v) if v == w))));
     }
+    ops
+}
+
+fn file_ops() -> Vec<(Option<&'static str>, Op)> {
+    let mut ops = vec![
+        (None, Op::Adr(19, "buffer")),
+        (None, movz(21, 1024, 0)),
+        (None, mul(21, 21, 21)),
+        (None, add(24, 19, 21)),
+        (None, add(25, 24, 21)),
+        (None, movz(1, 0, 0)),
+        (Some("call"), mov(0, 19)),
+        (None, mov(2, 24)),
+        (None, movz(3, 1, 0)),
+        (None, mov(4, 25)),
+        (None, mov(5, 21)),
+        (None, Op::Adr(9, "main")),
+        (None, Op::Word(0xd63f0120)),
+        (None, Op::Cbz(0, "exit")),
+    ];
+    for (n, label) in ["fail", "stdin", "load", "stdout", "append", "sync", "close"].into_iter().enumerate() {
+        ops.extend([(None, movz(10, n as u32 + 2, 0)), (None, cmp(0, 10)), (None, Op::Cond(3, label))]);
+    }
+    ops.extend([
+        (None, subi(1, 0, 8)),
+        (None, movz(8, 46, 0)),
+        (None, Op::Jump("file")),
+        (Some("sync"), movz(8, 82, 0)),
+        (None, Op::Jump("file")),
+        (Some("close"), movz(8, 57, 0)),
+        (Some("file"), movz(0, 3, 0)),
+        (None, Op::Jump("svc")),
+        (Some("stdin"), movz(0, 0, 0)),
+        (None, Op::Jump("read")),
+        (Some("load"), movz(0, 3, 0)),
+        (Some("read"), mov(1, 19)),
+        (None, movz(2, 1, 0)),
+        (None, movz(8, 63, 0)),
+        (None, Op::Jump("svc")),
+        (Some("stdout"), movz(0, 1, 0)),
+        (None, Op::Jump("write")),
+        (Some("append"), movz(0, 3, 0)),
+        (Some("write"), mov(1, 24)),
+        (None, movz(2, 1, 0)),
+        (None, movz(8, 64, 0)),
+        (None, Op::Jump("svc")),
+        (Some("fail"), movz(0, 2, 0)),
+        (Some("exit"), movz(8, 93, 0)),
+        (Some("svc"), SVC0),
+        (None, movz(9, 1, 0)),
+        (None, cmp(9, 0)),
+        (None, Op::Cond(3, "fail")),
+        (None, mov(1, 0)),
+        (None, Op::Jump("call")),
+    ]);
     ops
 }
 
@@ -546,6 +675,20 @@ pub fn serve_code(main: &[u8], shape: Shape) -> Result<Vec<u8>, String> {
 pub fn serve_elf(main: &[u8], shape: Shape) -> Result<Vec<u8>, String> {
     let size = if shape == Shape::Arena { 3 } else { 2 } * CAPACITY;
     image(serve_code(main, shape)?, size)
+}
+
+pub fn file_buffer(main: &[u8]) -> u64 {
+    buffer_after((4 * file_ops().len() + main.len()) as u64)
+}
+
+pub fn file_code(main: &[u8]) -> Result<Vec<u8>, String> {
+    let mut code = assemble(file_ops(), file_buffer(main) as i64)?;
+    code.extend_from_slice(main);
+    Ok(code)
+}
+
+pub fn file_elf(main: &[u8]) -> Result<Vec<u8>, String> {
+    image(file_code(main)?, 3 * CAPACITY)
 }
 
 pub fn elf(main: &[u8], shape: Shape) -> Result<Vec<u8>, String> {

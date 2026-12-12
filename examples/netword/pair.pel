@@ -1,0 +1,5 @@
+pub fn pair(high: u8, low: u8) -> (r: usize)
+    ensures r == 256 * high + low
+{
+    return 256 * (high as usize) + (low as usize);
+}

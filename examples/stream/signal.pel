@@ -1,0 +1,24 @@
+pub fn signal(q: &[u8], h: &mut [u8]) -> (r: usize)
+    requires
+        q.len() == 1, q[0] <= 2, opened(h), h[1] <= 3,
+        q[0] == 1 ==> h[1] <= 1
+    ensures
+        q[0] == 0 ==> r == old(h)[1] && h == old(h),
+        q[0] == 1 && old(h)[1] == 0 ==> r == 4 && h == old(h).put(1, 4),
+        q[0] == 1 && old(h)[1] == 1 ==> r == 5 && h == old(h).put(1, 5),
+        q[0] == 2 ==> r == 6 && h == old(h).put(1, 6)
+{
+    if q[0] == 0 {
+        return h[1] as usize;
+    }
+    if q[0] == 2 {
+        h[1] = 6;
+        return 6;
+    }
+    if h[1] == 0 {
+        h[1] = 4;
+        return 4;
+    }
+    h[1] = 5;
+    return 5;
+}

@@ -787,7 +787,7 @@ fn place(g: &crate::lower::Signature, x: &str) -> Res<(usize, bool, bool)> {
     }
 }
 
-fn walk(e: &Expr, see: &mut dyn FnMut(&Expr) -> bool) -> bool {
+pub(crate) fn walk(e: &Expr, see: &mut dyn FnMut(&Expr) -> bool) -> bool {
     if !see(e) {
         return false;
     }
@@ -796,7 +796,7 @@ fn walk(e: &Expr, see: &mut dyn FnMut(&Expr) -> bool) -> bool {
     match &e.kind {
         ExprKind::Num(_) | ExprKind::Bool(_) | ExprKind::Var(_) | ExprKind::Old(_) => {}
         ExprKind::Len(a) | ExprKind::Not(a) | ExprKind::Neg(a) | ExprKind::Cast(a, _) => go(a),
-        ExprKind::Index(a, b) | ExprKind::Bin(_, a, b) | ExprKind::Part(_, a, b) => {
+        ExprKind::Index(a, b) | ExprKind::Bin(_, a, b) | ExprKind::Part(_, a, b, _) => {
             go(a);
             go(b);
         }

@@ -249,7 +249,7 @@ fn value(e: &Expr, truth: bool) -> Res<Expr> {
         ExprKind::Bin(op, a, b) if ["&&", "||", "==>", "<==>"].contains(op) => ExprKind::Bin(op, same(a)?, same(b)?),
         ExprKind::Bin(op, a, b) => ExprKind::Bin(op, go(a)?, go(b)?),
         ExprKind::Cast(a, t) => ExprKind::Cast(go(a)?, t.clone()),
-        ExprKind::Part(x, a, b) => ExprKind::Part(x.clone(), go(a)?, go(b)?),
+        ExprKind::Part(x, a, b, w) => ExprKind::Part(x.clone(), go(a)?, go(b)?, *w),
         ExprKind::Call(f, args) => ExprKind::Call(f.clone(), all(args)?),
         ExprKind::Make(name, variant, args) => match named(name).filter(|_| name != "{}") {
             Some(info) => {
@@ -334,7 +334,7 @@ fn put(e: &Expr, map: &[(String, ExprKind)]) -> Expr {
         ExprKind::Neg(a) => ExprKind::Neg(go(a)),
         ExprKind::Bin(op, a, b) => ExprKind::Bin(op, go(a), go(b)),
         ExprKind::Cast(a, t) => ExprKind::Cast(go(a), t.clone()),
-        ExprKind::Part(x, a, b) => ExprKind::Part(x.clone(), go(a), go(b)),
+        ExprKind::Part(x, a, b, w) => ExprKind::Part(x.clone(), go(a), go(b), *w),
         ExprKind::Call(f, args) => ExprKind::Call(f.clone(), list(args)),
         ExprKind::Make(a, b, args) => ExprKind::Make(a.clone(), b.clone(), list(args)),
         ExprKind::If(c, a, b) => ExprKind::If(go(c), go(a), go(b)),

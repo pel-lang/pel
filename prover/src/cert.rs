@@ -99,13 +99,12 @@ fn line(key: &str, tape: &[Entry]) -> String {
     out
 }
 
+pub fn script_hash(script: &str) -> u64 {
+    script.bytes().fold(0xcbf29ce484222327, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3))
+}
+
 pub fn key(label: &str, script: &str) -> String {
-    let mut h: u64 = 0xcbf29ce484222327;
-    for b in script.bytes() {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x100000001b3);
-    }
-    format!("{label}:{h:016x}")
+    format!("{label}:{:016x}", script_hash(script))
 }
 
 pub fn set(libraries: &[(&String, String)]) {
@@ -344,11 +343,11 @@ pub fn aside(g: &Goal, script: &str, run: &mut dyn FnMut() -> Res<Thm>) -> Res<T
         }
     }
     let was = crate::auto::late();
-    let start = std::time::Instant::now();
+    let start = crate::auto::work();
     enter(None);
     let got = run();
     let tape = leave();
-    if start.elapsed().as_micros() >= 1500 {
+    if crate::auto::work() - start >= 2_048 {
         match &got {
             Ok(_) => keep(&k, tape),
             Err(_) if !was && !crate::auto::late() => keep(&k, vec![Entry::Fails]),
@@ -481,12 +480,12 @@ pub fn keeps(keep: &[String], name: &str, t: &Term) -> bool {
     keep.iter().any(|k| k == name) || keep.iter().any(|k| k.starts_with('#')) && keep.contains(&content(t))
 }
 
-pub fn label_key(g: &Goal, script: &str) -> (String, Shape) {
+pub fn label_key(g: &Goal, script: u64) -> (String, Shape) {
     let mut hyps: Vec<u64> = g.asms.iter().map(|(_, t)| norm(t)).collect();
     hyps.sort();
     let concl = norm(&g.concl);
     let whole = hyps.iter().fold(mix(7, concl), |h, x| mix(h, *x));
-    (key(&format!("n{whole:016x}"), script), Shape { concl, hyps })
+    (format!("n{whole:016x}:{script:016x}"), Shape { concl, hyps })
 }
 
 pub fn narrow(g: &Goal, keep: &[String], named: &[String]) -> Goal {

@@ -557,7 +557,7 @@ pub(crate) fn locals(code: &[(String, Vec<u64>)], bytes: usize, kept: usize, use
     for (w, k) in kind.iter().enumerate() {
         let wide = *k != 2;
         match out.last_mut() {
-            Some(l) if l.wide == wide && !starts.contains(&(first + 8 * w)) && !crate::separgs::starts(first + 8 * w) => l.words += 1,
+            Some(l) if l.wide == wide && !starts.contains(&(first + 8 * w)) => l.words += 1,
             _ => out.push(Local { off: first + 8 * w, words: 1, wide }),
         }
     }
@@ -716,8 +716,12 @@ fn array_of(o: i128) -> Option<(i128, i128)> {
     ARRAYS.with(|a| a.borrow().iter().find(|x| x.1 as i128 <= o && o < (x.1 + x.2) as i128).map(|x| (x.1 as i128, (x.1 + x.2) as i128)))
 }
 
+pub(crate) fn array_offset(vid: usize) -> Option<usize> {
+    ARRAYS.with(|a| a.borrow().iter().find(|x| x.0 == vid).map(|x| x.1))
+}
+
 pub(crate) fn array_at(list: &[Pt], vid: usize) -> Option<&Pt> {
-    let at = ARRAYS.with(|a| a.borrow().iter().find(|x| x.0 == vid).map(|x| x.1))?;
+    let at = array_offset(vid)?;
     list.iter().find(|p| {
         let l = parse(&p.base);
         p.regs.is_none() && l.c == at as i128 && matches!(l.atoms.as_slice(), [(a, 1)] if a.starts_with("DIFF (r 31) "))

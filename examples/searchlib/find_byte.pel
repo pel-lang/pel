@@ -1,0 +1,19 @@
+pub fn find_byte(s: &[u8], x: usize) -> (r: usize)
+    ensures
+        r <= s.len(),
+        r < s.len() ==> s[r] == x,
+        forall j in 0..r: s[j] != x
+{
+    let mut i: usize = 0;
+    while i < s.len()
+        invariant
+            i <= s.len(),
+            forall j in 0..i: s[j] != x
+        decreases s.len() - i
+    {
+        let v = get::<u8>(s, i);
+        if v == x { return i; }
+        i = i + 1;
+    }
+    return i;
+}

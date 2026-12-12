@@ -1,0 +1,25 @@
+theorem pel_public_law: !q h s.
+  public_ready h s /\ sq_len q = 1 /\ sq_at q 0 <= 1 ==>
+  pel_main_requires q h /\ (!t r. pel_main_ensures q h t r ==>
+    r = sq_at q 0 /\
+    (r = 0 ==> public_ready t s /\ sq_at t 5 = 1 /\ spec_closable t /\
+      (!u. public_checkpoint s s u ==> public_map t u)) /\
+    (r = 1 ==> public_fault t s))
+proof
+  intro; unfold_at h1 [public_ready_def]; split
+  { unfold [pel_main_requires_def]; conjs >> assumption }
+  { unfold [pel_main_ensures_def]; intro
+    have l "518 <= sq_len h" { unfold_at h1 [spec_available_def]; assumption }
+    conjs
+    { assumption }
+    { intro; have ok "sq_at q 0 = 0" { arith }; use h7
+      have mt "public_map t s" { rewrite [h10]; apply journal_keep >> { arith | assumption } }
+      have z "5 < sq_len h" { arith }; unfold_at h1 [spec_available_def]
+      conjs
+      { unfold [public_ready_def]; conjs >> { assumption | { unfold [spec_available_def]; simp [sq_len_put, sq_at_put_if] } } }
+      { simp [sq_at_put_if, z] }
+      { unfold [spec_closable_def]; simp [sq_len_put, sq_at_put_if, z] }
+      { intro; use journal_durable "s" "u"; rewrite [h13]; assumption } }
+    { intro; have err "sq_at q 0 = 1" { arith }; use h8
+      rewrite [h10]; apply journal_fault >> assumption } }
+qed

@@ -1,0 +1,16 @@
+{
+  "name": "delta",
+  "version": "1.0.0",
+  "dependencies": [
+    {
+      "name": "scanwire",
+      "version": "1.0.0",
+      "path": "../scanwire"
+    }
+  ],
+  "files": [
+    "difference.peli",
+    "delta.pel",
+    "inverse.thy"
+  ]
+}

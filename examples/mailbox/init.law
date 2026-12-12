@@ -1,0 +1,15 @@
+theorem pel_public_law: !q h. sq_len q = 1 /\ 0 < sq_at q 0 /\ sq_at q 0 < 256 /\ 264 <= sq_len h ==>
+  pel_main_requires q h /\ (!t r. pel_main_ensures q h t r ==>
+    r = 1 /\ public_queue t SNil SNil /\ sq_at t 2 = sq_at q 0 /\ sq_at t 3 = 0)
+proof
+  intro; split { unfold [pel_main_requires_def]; conjs >> assumption }
+  unfold [pel_main_ensures_def]; intro
+  have a "sq_at t 0 = 0" { simp [sq_at_put_if, sq_len_put]; ifs; simp [] }
+  have b "sq_at t 1 = 0" { simp [sq_at_put_if, sq_len_put]; ifs; simp [] }
+  have c "sq_at t 2 = sq_at q 0" { simp [sq_at_put_if, sq_len_put]; ifs; simp [] }
+  have d "sq_at t 3 = 0" { simp [sq_at_put_if, sq_len_put]; ifs; simp [] }
+  have e "sq_at t 4 = 0" { simp [sq_at_put_if, sq_len_put]; ifs; simp [] }
+  have g "sq_at t 6 = 0" { simp [sq_at_put_if, sq_len_put]; ifs; simp [] }
+  unfold [public_queue_def, spec_queue_def, public_history_def]
+  conjs >> { assumption | arith | { rewrite [h6, sq_len_put]; arith } | { rewrite [a, e, g]; simp [] } | { simp [] } | { intro; arith } }
+qed

@@ -1,0 +1,21 @@
+pub fn main(input: &[u8], out: &mut [u8], state: &mut [u8]) -> (r: usize)
+    requires input.len() <= out.len(), 0 < state.len()
+    ensures
+        r == input.len(),
+        state == scan(old(state), input, r),
+        out[0..r] == responses(old(state), input, r),
+        forall j in r..out.len(): out[j] == old(out)[j]
+{
+    let mut i: usize = 0;
+    while i < input.len()
+        invariant
+            state == scan(old(state), input, i),
+            out[0..i] == responses(old(state), input, i),
+            forall j in input.len()..out.len(): out[j] == old(out)[j]
+    {
+        let answer = delta(input[i], state, 0);
+        out[i] = answer as u8;
+        i = i + 1;
+    }
+    return i;
+}

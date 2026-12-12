@@ -1,0 +1,35 @@
+theorem pel_public_law: !q h s.
+  public_scanned h s /\ sq_len q = 1 /\ sq_at q 0 <= 1 ==>
+  pel_main_requires q h /\ (!t r. pel_main_ensures q h t r ==>
+    r = sq_at q 0 /\
+    (r = 1 ==> sq_at t 0 = 5 /\ spec_closable t /\ ~spec_readable t) /\
+    (r = 0 ==>
+      sq_at t 5 = 0 /\
+      public_ready t (public_disk s (3 * DIV (sq_len s) 3)) /\
+      sq_len (public_disk s (3 * DIV (sq_len s) 3)) + sq_at h 1 = sq_len s /\
+      public_map t s))
+proof
+  intro
+  have rec "spec_recovering h" { unfold_at h1 [public_scanned_def]; assumption }
+  split { unfold [pel_main_requires_def]; conjs >> assumption }
+  unfold [pel_main_ensures_def]; intro
+  have l "518 <= sq_len h" { unfold_at rec [spec_recovering_def]; assumption }
+  have z "0 < sq_len h" { arith }; have o "1 < sq_len h" { arith }; have d "5 < sq_len h" { arith }
+  have len "sq_len s = 3 * DIV (sq_len s) 3 + sq_at h 1" { unfold_at h1 [public_scanned_def]; assumption }
+  conjs
+  { assumption }
+  { intro; have e "sq_at q 0 = 1" { arith }; use h6
+    unfold [spec_readable_def, spec_closable_def]; simp [sq_len_put, sq_at_put_if, z] }
+  { intro; have e "sq_at q 0 = 0" { arith }; use h5
+    have m "public_map h s" { unfold_at h1 [public_scanned_def]; assumption }
+    have mt "public_map t s"
+      { rewrite [h8]; apply journal_keep { arith }; apply journal_keep { arith }; apply journal_keep >> { assumption | arith } }
+    use journal_repair "s" "3 * DIV (sq_len s) 3"; conjs
+    { simp [sq_at_put_if, sq_len_put, d] }
+    { unfold [public_ready_def]; conjs
+      { unfold [spec_available_def]; simp [sq_at_put_if, sq_len_put, z, o] }
+      { assumption }
+      { unfold [public_map_def]; intro; use h12 "k"; rewrite [h14]; unfold_at mt [public_map_def]; apply h15; assumption } }
+    { arith }
+    { assumption } }
+qed

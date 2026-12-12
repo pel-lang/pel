@@ -1,0 +1,23 @@
+spec fn record(v: nat, op: nat) -> bool {
+    op == 1 || (op == 0 && v == 0)
+}
+
+spec fn recovering(h: &[u8]) -> bool {
+    h.len() >= 518 && h[0] == 1 && h[1] <= 2
+}
+
+spec fn available(h: &[u8]) -> bool {
+    h.len() >= 518 && h[0] == 2 && h[1] == 0
+}
+
+spec fn appending(h: &[u8]) -> bool {
+    h.len() >= 518 && h[0] == 3 && h[1] <= 2 && record(h[3], h[4])
+}
+
+spec fn readable(h: &[u8]) -> bool {
+    h.len() >= 518 && (h[0] == 2 || h[0] == 4)
+}
+
+spec fn closable(h: &[u8]) -> bool {
+    h.len() >= 518 && ((h[0] == 2 && h[5] == 1) || h[0] == 4 || h[0] == 5)
+}

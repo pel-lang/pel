@@ -1,0 +1,33 @@
+spec fn ascii4(n: nat) -> nat {
+    if n < 10 { 48 + n } else { 87 + n }
+}
+
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize) {
+    let n = 2 * input.len();
+    if out.len() < n {
+        return 0;
+    }
+    let mut i: usize = 0;
+    while i < n
+        invariant
+            i <= n,
+            n <= out.len(),
+            forall j in 0..i: j % 2 == 0 ==> out[j] == ascii4(input[j / 2] / 16),
+            forall j in 0..i: j % 2 != 0 ==> out[j] == ascii4(input[j / 2] % 16),
+            forall j in i..out.len(): out[j] == old(out)[j]
+        decreases n - i
+    {
+        let c = input[i / 2];
+        let mut d = c / 16;
+        if i % 2 != 0 {
+            d = c % 16;
+        }
+        if d < 10 {
+            out[i] = 48 + d;
+        } else {
+            out[i] = 87 + d;
+        }
+        i = i + 1;
+    }
+    return i;
+}

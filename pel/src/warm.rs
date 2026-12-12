@@ -90,16 +90,6 @@ pub(super) fn faces(prover: &Prover, f: &Faces) {
 pub(super) fn codes(prover: &Prover, list: &[Code]) {
     graph(&vec![vec![]; list.len()], &|i| {
         let c = &list[i];
-        let n = &c.name;
-        let draft = prover.out.join(format!("{n}_draft.thy"));
-        if std::fs::write(&draft, &c.text).is_err() || prover.run(&format!("{n}_draft"), &c.deps, &draft, &[], &format!("the machine code of {n}")).is_err() {
-            return;
-        }
-        let Ok(printed) = std::fs::read_to_string(prover.out.join(format!("{n}_draft.out"))) else { return };
-        let Some(text) = crate::opt::shorter(&c.text, n, &printed, &c.hints) else { return };
-        let thy = prover.out.join(format!("{n}_code.thy"));
-        if std::fs::write(&thy, text).is_ok() {
-            let _ = prover.run(&format!("{n}_code"), &c.deps, &thy, &[], &format!("the shorter machine code of {n}"));
-        }
+        let _ = prover.machine_code(&c.name, &c.text, &c.deps, &c.hints);
     });
 }

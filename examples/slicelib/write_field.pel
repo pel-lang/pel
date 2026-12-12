@@ -1,0 +1,35 @@
+pub fn write_field(src: &[u8], dst: &mut [u8], tag: usize) -> (r: usize)
+    requires src.len() < dst.len()
+    ensures
+        r == src.len() + 1,
+        dst[0] == tag % 256,
+        forall j in 0..src.len(): dst[j + 1] == src[j],
+        forall j in r..dst.len(): dst[j] == 0
+{
+    dst[0] = tag as u8;
+    let mut i: usize = 0;
+    while i < src.len()
+        invariant
+            i <= src.len(),
+            dst[0] == tag % 256,
+            forall j in 0..i: dst[j + 1] == src[j]
+        decreases src.len() - i
+    {
+        dst[i + 1] = src[i];
+        i = i + 1;
+    }
+    let mut p = i + 1;
+    while p < dst.len()
+        invariant
+            src.len() < p,
+            p <= dst.len(),
+            dst[0] == tag % 256,
+            forall j in 0..src.len(): dst[j + 1] == src[j],
+            forall j in src.len() + 1..p: dst[j] == 0
+        decreases dst.len() - p
+    {
+        dst[p] = 0;
+        p = p + 1;
+    }
+    return src.len() + 1;
+}

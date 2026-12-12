@@ -224,7 +224,7 @@ pub fn fact(key: &str, text: &str) -> Entry {
     Entry { key: key.to_string(), hash: hash(text), text: text.to_string(), by: vec!["proved fact".to_string()] }
 }
 
-pub fn set(dir: &Path, facts: &[(String, String)]) -> Res<()> {
+pub fn updated(dir: &Path, facts: &[(String, String)]) -> Res<(String, String)> {
     let lock = std::fs::read_to_string(dir.join(LOCK)).map_err(|e| format!("{LOCK}: {e}"))?;
     let text = std::fs::read_to_string(dir.join(TEXT)).unwrap_or_default();
     let mut lines: Vec<String> = lock.lines().map(|l| l.to_string()).collect();
@@ -241,9 +241,7 @@ pub fn set(dir: &Path, facts: &[(String, String)]) -> Res<()> {
             None => blocks.push(block),
         }
     }
-    std::fs::write(dir.join(LOCK), lines.join("\n") + "\n").map_err(|e| format!("{LOCK}: {e}"))?;
-    std::fs::write(dir.join(TEXT), blocks.iter().map(|b| format!("{}\n\n", b.trim_end())).collect::<String>()).map_err(|e| format!("{TEXT}: {e}"))?;
-    Ok(())
+    Ok((lines.join("\n") + "\n", blocks.iter().map(|b| format!("{}\n\n", b.trim_end())).collect()))
 }
 
 fn whose(e: &Entry) -> String {
@@ -262,7 +260,11 @@ fn whose(e: &Entry) -> String {
 
 fn read_lock(dir: &Path) -> Res<Option<(bool, Vec<(String, String)>)>> {
     let path = dir.join(LOCK);
-    let Ok(text) = std::fs::read_to_string(&path) else { return Ok(None) };
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
     let mut all = false;
     let mut out = vec![];
     for (n, line) in text.lines().enumerate() {
@@ -274,7 +276,12 @@ fn read_lock(dir: &Path) -> Res<Option<(bool, Vec<(String, String)>)>> {
             continue;
         }
         match line.split_whitespace().collect::<Vec<_>>().as_slice() {
-            [k, h] if h.len() == 64 => out.push((k.to_string(), h.to_string())),
+            [k, h] if h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                if out.iter().any(|(key, _)| key == k) {
+                    return Err(format!("{}: line {}: duplicate entry {k}", path.display(), n + 1));
+                }
+                out.push((k.to_string(), h.to_string()));
+            }
             _ => return Err(format!("{}: line {}: should be a name and a hash", path.display(), n + 1)),
         }
     }
@@ -298,8 +305,25 @@ pub fn mode(dir: &Path) -> Res<Option<bool>> {
     Ok(read_lock(dir)?.map(|(all, _)| all))
 }
 
+fn agree(dir: &Path, lock: &[(String, String)]) -> Res<()> {
+    let path = dir.join(TEXT);
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
+    for (k, h) in lock {
+        let header = lines.next().unwrap_or_default().trim();
+        if header != format!("{k} {h}") || lines.next().is_none_or(|t| hash(t.trim()) != *h) {
+            return Err(format!("{TEXT} does not agree with {LOCK} for {}", describe(k)));
+        }
+    }
+    if lines.next().is_some() {
+        return Err(format!("{TEXT} has entries missing from {LOCK}"));
+    }
+    Ok(())
+}
+
 pub fn check(dir: &Path, now: &[Entry]) -> Res<Option<usize>> {
     let Some((_, old)) = read_lock(dir)? else { return Ok(None) };
+    agree(dir, &old)?;
     let old: Vec<(String, String)> = old.into_iter().filter(|(k, _)| !is_fact(k)).collect();
     let mut problems = vec![];
     for (k, h) in &old {
@@ -311,11 +335,6 @@ pub fn check(dir: &Path, now: &[Entry]) -> Res<Option<usize>> {
     }
     for e in now.iter().filter(|e| !is_fact(&e.key) && !old.iter().any(|(k, _)| *k == e.key)) {
         problems.push(format!("{} is new, not in {LOCK}{}", describe(&e.key), whose(e)));
-    }
-    for (k, (h, text)) in read_text(dir) {
-        if !is_fact(&k) && old.iter().any(|(k2, h2)| *k2 == k && *h2 == h) && hash(text.as_str()) != h {
-            problems.push(format!("{TEXT} does not agree with {LOCK} for {}", describe(&k)));
-        }
     }
     match problems.is_empty() {
         true => Ok(Some(old.len())),
@@ -343,7 +362,144 @@ fn excerpt(a: &str, b: &str) -> (String, String) {
     (cut(&x), cut(&y))
 }
 
-pub fn write(dir: &Path, now: &[Entry], all: bool) -> Res<()> {
+#[derive(Clone, Copy)]
+pub enum Decision<'a> {
+    Preview(bool),
+    Record(Option<&'a str>),
+}
+
+fn render(now: &[Entry], all: bool) -> (String, String) {
+    let mut lock = format!("{}\n", if all { ALL } else { SMALL });
+    let mut text = String::new();
+    for e in now {
+        lock += &format!("{} {}\n", e.key, e.hash);
+        text += &format!("{} {}\n{}\n\n", e.key, e.hash, e.text);
+    }
+    (lock, text)
+}
+
+fn category(key: &str) -> &'static str {
+    if is_fact(key) {
+        "fact"
+    } else if key.starts_with("base.") {
+        "model"
+    } else if ["spec.", "def.", "type.", "value."].iter().any(|p| key.starts_with(p)) {
+        "contract"
+    } else if key.contains(".layout.") {
+        "layout"
+    } else if key.ends_with(".assumption") {
+        "assumption"
+    } else if key.ends_with(".exact_mode") || key.ends_with(".constant_time") || key.ends_with(".step_limit") {
+        "setting"
+    } else {
+        "contract"
+    }
+}
+
+fn preview(dir: &Path, now: &[Entry], all: bool, missing: &[String], proposed: &str, json: bool) -> Res<()> {
+    use crate::project::quoted as q;
+    let previous = read_lock(dir)?;
+    let mut old = HashMap::new();
+    let mut keys: Vec<_> = now.iter().map(|e| e.key.as_str()).collect();
+    let mut prior_hash = None;
+    if let Some((_, entries)) = &previous {
+        agree(dir, entries)?;
+        prior_hash = Some(hash(&std::fs::read_to_string(dir.join(LOCK)).map_err(|e| e.to_string())?));
+        old = read_text(dir);
+        for (key, _) in entries {
+            if !now.iter().any(|e| e.key == *key) {
+                keys.push(key);
+            }
+        }
+    }
+    let mode = |all| if all { "all" } else { "main-and-trusted" };
+    let prior_mode = previous.as_ref().map(|(all, _)| mode(*all));
+    let assumptions: Vec<_> = now.iter().filter_map(|e| e.text.strip_prefix("trust fn ")).collect();
+    let mut rows = vec![];
+    let mut changes = 0;
+    let mut hidden = 0;
+    let optional = |v: Option<&str>| v.map(q).unwrap_or_else(|| "null".to_string());
+    if !json {
+        println!("Proposed approval   {}   {} items", mode(all), now.len());
+        if let Some(was) = prior_mode.filter(|m| *m != mode(all)) {
+            println!("Previous scope   {was}");
+        }
+        println!("Assumed functions   {assumptions:?}");
+        if !missing.is_empty() {
+            println!("No saved facts for the current interface   {missing:?}");
+        }
+    }
+    for key in keys {
+        let previous = old.get(key);
+        let entry = now.iter().find(|e| e.key == key);
+        let status = match (previous, entry) {
+            (None, _) => "added",
+            (_, None) => "removed",
+            (Some((h, _)), Some(e)) if *h == e.hash => "same",
+            _ => "changed",
+        };
+        let kind = category(key);
+        let before = previous.map(|(_, text)| text.as_str());
+        let after = entry.map(|e| e.text.as_str());
+        if status != "same" {
+            changes += 1;
+        }
+        if json {
+            rows.push(format!(
+                r#"    {{"key": {}, "kind": {}, "change": {}, "sha256": {}, "text": {}, "previous": {}}}"#,
+                q(key), q(kind), q(status), optional(entry.map(|e| e.hash.as_str())), optional(after),
+                optional(before.filter(|_| status != "same"))
+            ));
+        } else if matches!(kind, "model" | "layout") && (prior_hash.is_none() || status == "same") {
+            hidden += 1;
+        } else {
+            println!("  {status:7} {key}");
+            if let Some(t) = before.filter(|_| status != "same") {
+                println!("    - {t}");
+            }
+            if let Some(t) = after {
+                let summary = if kind == "fact" { t.split(" (pel_").next().unwrap_or(t) } else { t };
+                let mark = if status == "same" { " " } else { "+" };
+                println!("    {mark} {summary}");
+            }
+        }
+    }
+    if json {
+        let array = |v: &[&str]| v.iter().map(|x| q(x)).collect::<Vec<_>>().join(", ");
+        let names: Vec<_> = missing.iter().map(String::as_str).collect();
+        println!(
+            concat!(
+                "{{\n  \"schema\": \"pel-review-1\", \"mode\": {}, \"previous_mode\": {},\n",
+                "  \"proposed_lock_sha256\": {}, \"previous_lock_sha256\": {},\n",
+                "  \"assumptions\": [{}], \"missing_facts\": [{}], \"changes\": {},\n",
+                "  \"items\": [\n{}\n  ]\n}}"
+            ),
+            q(mode(all)), optional(prior_mode), q(proposed), optional(prior_hash.as_deref()),
+            array(&assumptions), array(&names), changes, rows.join(",\n")
+        );
+    } else {
+        println!("Changed items   {changes}   Model and layout items omitted   {hidden}");
+        println!("Full entries and saved proof facts are available with --json.");
+        println!("Proposed lock SHA256   {proposed}");
+        println!("This preview does not record approval or prove the program.");
+    }
+    Ok(())
+}
+
+pub fn decide(dir: &Path, now: &[Entry], all: bool, decision: Decision<'_>, missing: &[String]) -> Res<()> {
+    let (lock, text) = render(now, all);
+    match decision {
+        Decision::Preview(json) => return preview(dir, now, all, missing, &hash(&lock), json),
+        Decision::Record(Some(expected)) => {
+            if !hash(&lock).eq_ignore_ascii_case(expected) {
+                return Err("the proposed approval differs from the reviewed hash. Run pel review again".into());
+            }
+            if let Some((_, previous)) = read_lock(dir)? {
+                agree(dir, &previous)?;
+            }
+        }
+        Decision::Record(None) => {}
+    }
     let old = read_lock(dir)?;
     let texts = read_text(dir);
     let mut said = 0;
@@ -379,14 +535,7 @@ pub fn write(dir: &Path, now: &[Entry], all: bool) -> Res<()> {
             }
         }
     }
-    let mut lock = format!("{}\n", if all { ALL } else { SMALL });
-    let mut text = String::new();
-    for e in now {
-        lock += &format!("{} {}\n", e.key, e.hash);
-        text += &format!("{} {}\n{}\n\n", e.key, e.hash, e.text);
-    }
-    std::fs::write(dir.join(LOCK), lock).map_err(|e| format!("{LOCK}: {e}"))?;
-    std::fs::write(dir.join(TEXT), text).map_err(|e| format!("{TEXT}: {e}"))?;
+    crate::evidence::write_approval(dir, lock, text)?;
     println!("wrote {} and {} ({} items, {})", dir.join(LOCK).display(), dir.join(TEXT).display(), now.len(), if all { "every function" } else { "main and every trust fn" });
     Ok(())
 }

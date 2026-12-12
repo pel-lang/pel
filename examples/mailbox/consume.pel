@@ -1,0 +1,13 @@
+pub fn consume(q: &[u8], h: &mut [u8]) -> (r: usize)
+    requires q.len() == 0, queue(h)
+    ensures
+        old(h)[6] == 0 ==> r == 256 && h == old(h),
+        old(h)[6] != 0 ==> r == old(h)[7] && h == old(h).put(6, 0)
+{
+    if h[6] == 0 {
+        return 256;
+    }
+    let x = h[7];
+    h[6] = 0;
+    return x as usize;
+}

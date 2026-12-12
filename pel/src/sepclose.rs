@@ -5,10 +5,15 @@ pub fn ens(n: &str, sp: &str, upd: &str) -> String {
         false => format!(" [{defs}]"),
     };
     let folded = format!("{{ unfold [pel_{n}_ensures_def, diff_cancel]; simp [{upd}, sq_at_put_if, sq_len_put]; conjs >> {{ assumption | arith | {{ intro; arith }} | {{ diffs; arith }} | {{ focus [h]; auto [sq_at_put_if] }} }} }} | ");
+    let updates = if crate::lower::COMPACT_UPDATES.load(std::sync::atomic::Ordering::Relaxed) {
+        format!("{{ unfold [pel_{n}_ensures_def, {sp}diff_cancel]; simp [{upd}, sq_at_put_if, sq_len_put]; conjs >> {{ assumption | arith | {{ ifs >> {{ simp | arith | alike_num }} }} }} }} | ")
+    } else {
+        String::new()
+    };
     let more = witness(&format!(" [{sp}pel_{n}_ensures_def]"));
     format!(
         "{{ unfold [pel_{n}_ensures_def]; simp [{upd}, sq_at_put_if, sq_len_put]; conjs >> {{ assumption | arith | {{ intro; arith }} | {{ diffs; arith }} | {{ intro1; {{ assumption | {{ simp_all []; assumption }} }} }} }} }} | \
-         {folded}{{ unfold [pel_{n}_ensures_def, {sp}diff_cancel]; simp [{upd}, sq_at_put_if, sq_len_put]; conjs >> {{ assumption | arith | {{ intro; arith }} | {{ diffs; arith }} | {{ wordsr []; {{ arith | {{ diffs; arith }} }} }} | {{ intro; ifs; {{ assumption | arith | {{ seqs; {{ assumption | arith | simp [] }} }} | {{ focus [h]; auto{ad} }} }} }} | {{ focus [h]; auto{ad} }} | {more} }} }} | \
+         {updates}{folded}{{ unfold [pel_{n}_ensures_def, {sp}diff_cancel]; simp [{upd}, sq_at_put_if, sq_len_put]; conjs >> {{ assumption | arith | {{ intro; arith }} | {{ diffs; arith }} | {{ wordsr []; {{ arith | {{ diffs; arith }} }} }} | {{ intro; ifs; {{ assumption | arith | {{ seqs; {{ assumption | arith | simp [] }} }} | {{ focus [h]; auto{ad} }} }} }} | {{ focus [h]; auto{ad} }} | {more} }} }} | \
          {{ unfold [pel_{n}_ensures_def, {sp}diff_cancel]; simp [{upd}, sq_at_put_if, sq_len_put]; words []; {{ auto | {{ diffs; auto }} }} }} | \
          {{ unfold [pel_{n}_ensures_def, {sp}diff_cancel]; simp [{upd}, sq_at_put_if, sq_len_put]; {{ auto | {{ diffs; auto }} }} }} | \
          {{ unfold [pel_{n}_ensures_def, {sp}sq_put_def]; simp [{upd}]; {{ auto | {{ diffs; auto }} }} }} | \

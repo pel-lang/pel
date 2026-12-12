@@ -4,13 +4,13 @@ fn float(f: &str) -> bool {
     crate::lower::FLOATS.iter().any(|n| n.0 == f)
 }
 
-fn has_call(e: &Expr) -> bool {
+pub(crate) fn has_call(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Call(f, args) if float(f) => args.iter().any(has_call),
         ExprKind::Call(..) => true,
         ExprKind::Len(a) | ExprKind::Not(a) | ExprKind::Neg(a) | ExprKind::Cast(a, _) => has_call(a),
         ExprKind::Index(a, b) | ExprKind::Bin(_, a, b) => has_call(a) || has_call(b),
-        ExprKind::Part(_, a, b) => has_call(a) || has_call(b),
+        ExprKind::Part(_, a, b, _) => has_call(a) || has_call(b),
         _ => false,
     }
 }
@@ -35,7 +35,7 @@ fn lift(e: &mut Expr, top: bool, n: &mut usize, out: &mut Vec<Stmt>) {
             }
         }
         ExprKind::Len(a) | ExprKind::Not(a) | ExprKind::Neg(a) | ExprKind::Cast(a, _) => lift(a, false, n, out),
-        ExprKind::Index(a, b) | ExprKind::Part(_, a, b) => {
+        ExprKind::Index(a, b) | ExprKind::Part(_, a, b, _) => {
             lift(a, false, n, out);
             lift(b, false, n, out);
         }
@@ -51,7 +51,7 @@ fn nested(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Call(_, args) => args.iter().any(has_call),
         ExprKind::Len(a) | ExprKind::Not(a) | ExprKind::Neg(a) | ExprKind::Cast(a, _) => nested(a),
-        ExprKind::Index(a, b) | ExprKind::Bin(_, a, b) | ExprKind::Part(_, a, b) => nested(a) || nested(b),
+        ExprKind::Index(a, b) | ExprKind::Bin(_, a, b) | ExprKind::Part(_, a, b, _) => nested(a) || nested(b),
         _ => false,
     }
 }

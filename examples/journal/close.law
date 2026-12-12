@@ -1,0 +1,19 @@
+theorem pel_public_law: !q h t r.
+  pel_main_requires q h /\ pel_main_ensures q h t r ==>
+  public_closed t /\ ~spec_readable t /\ (!p. ~pel_main_requires p t) /\
+  (r = 0 <=> sq_at h 0 = 2 /\ sq_at h 5 = 1 /\ sq_at q 0 = 0) /\
+  (!s u. r = 0 /\ public_map h s /\ public_checkpoint s s u ==> public_map t u)
+proof
+  unfold [pel_main_requires_def, pel_main_ensures_def, spec_closable_def]; intro
+  have l "0 < sq_len h" { arith }
+  have z "sq_at t 0 = 0" { simp [sq_at_put_if, l] }
+  conjs
+  { unfold [public_closed_def]; split { rewrite [h7, sq_len_put]; assumption } { assumption } }
+  { unfold [spec_readable_def]; intro; cases h9 >> arith }
+  { intro; close }
+  { split
+    { intro; have live "sq_at h 0 = 2" { cases "sq_at h 0 = 2" { assumption } { use h6; arith } }
+      use h5; conjs >> { assumption | arith | close } }
+    { intro; use h5; arith } }
+  { intro; use journal_durable "s" "u"; rewrite [h11, h7]; apply journal_keep >> { assumption | arith } }
+qed

@@ -1,0 +1,426 @@
+package main
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+)
+
+type functionParameters []string
+
+func (params *functionParameters) types() functionParameters {
+	if params == nil {
+		return functionParameters{"&[u8]", "&mut [u8]"}
+	}
+	return *params
+}
+
+func (params *functionParameters) approval(result string) string {
+	if result == "" {
+		result = "usize"
+	}
+	return "ARM64 function (" + strings.Join(params.types(), ", ") + ") -> " + result
+}
+
+func (params *functionParameters) outputs() int {
+	regs, outputs := 0, 0
+	for _, ty := range params.types() {
+		switch ty {
+		case "usize", "i32":
+			regs++
+		case "&mut [u8]", "&mut [u64]":
+			outputs++
+			regs += 2
+		case "&[u8]", "&[u64]":
+			regs += 2
+		default:
+			need(false, "unsupported function parameter")
+		}
+	}
+	need(regs <= 8 && outputs <= 2, "unsupported function register layout")
+	return outputs
+}
+
+func abiArgs(t int, name string, arity int) []int {
+	h, args := stripApp(t)
+	need(items[h].kind == 'c' && items[h].name == name && (arity < 0 || len(args) == arity), "expected "+name+" in program_machine_code")
+	return args
+}
+
+func abiBinder(t int, name string) int {
+	binder := items[abiArgs(t, name, 1)[0]]
+	need(binder.kind == 'l', "expected binder in program_machine_code")
+	return binder.b
+}
+
+func abiHead(t int, name string) bool {
+	h, _ := stripApp(t)
+	return items[h].kind == 'c' && items[h].name == name
+}
+
+func provedParameters(stack uint64) *functionParameters {
+	th := thaw(theorem("program_machine_code"))[0]
+	body := th
+	for range 9 {
+		body = abiBinder(body, "!")
+	}
+	claim := abiArgs(body, "==>", 2)
+	req := claim[0]
+	for abiHead(req, "/\\") {
+		req = abiArgs(req, "/\\", 2)[1]
+	}
+	args := abiArgs(req, "pel_main_requires", -1)
+	need(len(args) <= 8, "too many register parameters")
+	params := make(functionParameters, len(args))
+	byLength := map[uint64]int{}
+	reg := uint64(0)
+	for i, arg := range args {
+		if termType[arg] == ta("num") {
+			params[i] = "usize"
+			reg++
+			continue
+		}
+		sq := abiArgs(arg, "sq_of", 2)
+		params[i] = "&[u8]"
+		if items[sq[1]].kind == 'l' {
+			params[i] = "&[u64]"
+		}
+		byLength[reg+1] = i
+		reg += 2
+	}
+	post := claim[1]
+	for range 6 {
+		post = abiBinder(post, "?")
+	}
+	post = abiArgs(abiArgs(post, "/\\", 2)[1], "/\\", 2)[0]
+	n := 0
+	for abiHead(post, "?") {
+		post = abiBinder(post, "?")
+		n++
+		need(n <= 2, "too many output slices")
+	}
+	for range n {
+		pair := abiArgs(post, "/\\", 2)
+		_, length := destEq(abiArgs(pair[0], "/\\", 2)[0])
+		need(items[length].kind == 'a', "expected output length register")
+		reg := natural(items[length].b)
+		i, ok := byLength[reg]
+		need(ok, "expected a distinct output slice register")
+		delete(byLength, reg)
+		params[i] = "&mut " + params[i][1:]
+		post = pair[1]
+	}
+	need(params.outputs() == n && machineClaim(params, stack) == th, "function ABI differs from program_machine_code")
+	if slices.Equal(params, (*functionParameters)(nil).types()) {
+		return nil
+	}
+	return &params
+}
+
+func signedParameters(params *functionParameters) (*functionParameters, string) {
+	claim := thaw(theorem("program_i32"))[0]
+	types := slices.Clone(params.types())
+	outputs := params.outputs()
+	body := claim
+	for range len(types) + outputs + 1 {
+		body = abiBinder(body, "!")
+	}
+	pair := abiArgs(body, "/\\", 2)
+	_, normalized := destEq(pair[0])
+	args := abiArgs(normalized, "pel_main_requires", len(types))
+	num, seq := ta("num"), ta("seq")
+	width := abiNumber(1 << 32)
+	inputs := make([]int, len(types))
+	low := make([]int, len(types))
+	anySigned := false
+	for i, ty := range types {
+		t := seq
+		if ty == "usize" {
+			t = num
+		}
+		inputs[i] = mkVar(fmt.Sprintf("a%d", i), t)
+		low[i] = inputs[i]
+		if abiHead(args[i], "MOD") {
+			need(ty == "usize", "expected a scalar argument for i32")
+			low[i] = abiTerm("MOD", inputs[i], width)
+			types[i] = "i32"
+			anySigned = true
+		}
+	}
+	var tail []int
+	for i := range outputs {
+		tail = append(tail, mkVar(fmt.Sprintf("b%d", i), seq))
+	}
+	v := mkVar("v", num)
+	tail = append(tail, v)
+	all := slices.Concat(inputs, tail)
+	pre := abiTerm("pel_main_requires", inputs...)
+	post := abiTerm("pel_main_ensures", all...)
+	properties := []int{
+		mkEq(pre, abiTerm("pel_main_requires", low...)),
+		mkEq(post, abiTerm("pel_main_ensures", slices.Concat(low, tail)...)),
+	}
+	result := ""
+	if abiHead(pair[1], "/\\") {
+		result = "i32"
+		properties = append(properties, op("==>", post, op("<", v, width)))
+	}
+	need((anySigned || result != "") && abiBind("!", all, abiAll(properties...)) == claim,
+		"expected i32 argument normalization and canonical result proof")
+	if anySigned {
+		params = &types
+	}
+	return params, result
+}
+
+func abiTerm(name string, args ...int) int {
+	ty, ok := consts[name]
+	need(ok, "missing function model constant "+name)
+	return apply(mkConst(name, ty), args...)
+}
+
+func abiNumber(n uint64) int {
+	if n == 0 {
+		return abiTerm("0")
+	}
+	return abiTerm([]string{"BIT0", "BIT1"}[n&1], abiNumber(n>>1))
+}
+
+func abiAll(clauses ...int) int {
+	term := clauses[len(clauses)-1]
+	for i := len(clauses) - 2; i >= 0; i-- {
+		term = op("/\\", clauses[i], term)
+	}
+	return term
+}
+
+func abiBind(kind string, variables []int, body int) int {
+	for i := len(variables) - 1; i >= 0; i-- {
+		body = op(kind, abstract(variables[i], body))
+	}
+	return body
+}
+
+type sliceRegion struct {
+	ptr, length, span int
+	wide              bool
+}
+
+func (s sliceRegion) contains(x int) int {
+	return abiAll(op("<=", s.ptr, x), op("<", x, abiTerm("+", s.ptr, s.span)))
+}
+
+func (s sliceRegion) read(h, i int) int {
+	if s.wide {
+		return abiTerm("load", abiNumber(8), h, abiTerm("+", s.ptr, abiTerm("*", abiNumber(8), i)))
+	}
+	return app(h, abiTerm("+", s.ptr, i))
+}
+
+func machineClaim(params functionParameters, stack uint64) int {
+	num := ta("num")
+	mem, perm := fun(num, num), fun(num, BOOL)
+	R, W := mkVar("R", perm), mkVar("W", perm)
+	h, p, r := mkVar("h", mem), mkVar("p", num), mkVar("r", mem)
+	z, w, nf, vf := mkVar("z", BOOL), mkVar("w", BOOL), mkVar("nf", BOOL), mkVar("vf", BOOL)
+	k, h1 := mkVar("k", mem), mkVar("h1", mem)
+	z1, w1, nf1, vf1 := mkVar("z1", BOOL), mkVar("w1", BOOL), mkVar("nf1", BOOL), mkVar("vf1", BOOL)
+	i, j, x := mkVar("i", num), mkVar("j", num), mkVar("x", num)
+	reg := func(index uint64) int { return app(r, abiNumber(index)) }
+	plus := func(a, b int) int { return abiTerm("+", a, b) }
+	end, word, frame := plus(p, abiTerm("program_size")), abiTerm("WORD"), abiNumber(stack)
+	outside := func(address int) int {
+		return op("~", abiAll(op("<=", reg(31), plus(address, frame)), op("<", address, reg(31))))
+	}
+	pre := []int{abiTerm("loaded", abiTerm("program_machine"), h, p), abiTerm("aligned", p), op("<", end, word),
+		abiTerm("untouched", W, p, end), abiTerm("fine", r, h), abiTerm("stack", R, W, r, frame)}
+	var inputs []int
+	var shared, owned []sliceRegion
+	next := uint64(0)
+	for _, ty := range params {
+		if ty == "usize" || ty == "i32" {
+			inputs = append(inputs, reg(next))
+			next++
+			continue
+		}
+		length := reg(next + 1)
+		s := sliceRegion{reg(next), length, length, strings.HasSuffix(ty, "[u64]")}
+		limit := uint64(1) << 63
+		v := abiTerm("view", r, h, abiNumber(next))
+		index, guard, addr := i, op("<", i, length), plus(s.ptr, i)
+		if s.wide {
+			s.span = abiTerm("*", abiNumber(8), length)
+			limit >>= 3
+			v = abstract(i, s.read(h, i))
+			index, guard, addr = x, s.contains(x), x
+		}
+		inputs = append(inputs, abiTerm("sq_of", length, v))
+		access := []int{app(R, addr)}
+		if strings.HasPrefix(ty, "&mut ") {
+			owned = append(owned, s)
+			access = append(access, app(W, addr))
+		} else {
+			shared = append(shared, s)
+		}
+		access = append(access, outside(addr))
+		pre = append(pre, op("<", plus(s.ptr, s.span), word), op("<", length, abiNumber(limit)),
+			forall(index, op("==>", guard, abiAll(access...))))
+		next += 2
+	}
+	var outputs, written []int
+	unchanged := []int{outside(x)}
+	for a, s := range owned {
+		for _, other := range slices.Concat(shared, owned[a+1:]) {
+			different := op("~", mkEq(plus(s.ptr, i), plus(other.ptr, j)))
+			pre = append(pre, forall(i, forall(j, op("==>", op("<", i, s.span), op("==>", op("<", j, other.span), different)))))
+		}
+		u := mkVar(fmt.Sprintf("u%d", a), ta("seq"))
+		outputs = append(outputs, u)
+		elems := forall(i, op("==>", op("<", i, s.length), mkEq(s.read(h1, i), abiTerm("sq_at", u, i))))
+		written = append(written, abiAll(mkEq(abiTerm("sq_len", u), s.length), elems))
+		unchanged = append(unchanged, op("~", s.contains(x)))
+	}
+	pre = append(pre, abiTerm("pel_main_requires", inputs...))
+	args := append(slices.Concat(inputs, outputs), app(k, abiNumber(0)))
+	written = append(written, abiTerm("pel_main_ensures", args...))
+	start := abiTerm("Mach", r, z, w, p, h, nf, vf)
+	finish := abiTerm("Mach", k, z1, w1, reg(30), h1, nf1, vf1)
+	preserved := forall(x, op("==>", abiAll(unchanged...), mkEq(app(h1, x), app(h, x))))
+	post := abiAll(abiTerm("runs", R, W, start, finish), abiBind("?", outputs, abiAll(written...)), abiTerm("abi", k, r), preserved)
+	result := abiBind("?", []int{k, z1, w1, h1, nf1, vf1}, post)
+	return abiBind("!", []int{R, W, h, p, r, z, w, nf, vf}, op("==>", abiAll(pre...), result))
+}
+
+func (params *functionParameters) uniqueness(output, state string) []string {
+	var names []string
+	if output != "" {
+		names = strings.Split(output, ",")
+	}
+	if state != "" {
+		names = append(names, state)
+	}
+	need(len(names) == params.outputs(), "function output count differs from proved ABI")
+	var inputs, owners, a, b []int
+	num, seq := ta("num"), ta("seq")
+	for i, ty := range params.types() {
+		t := seq
+		if ty == "usize" || ty == "i32" {
+			t = num
+		}
+		input := mkVar(fmt.Sprintf("in%d", i), t)
+		inputs = append(inputs, input)
+		if strings.HasPrefix(ty, "&mut ") {
+			owners = append(owners, input)
+			a = append(a, mkVar(fmt.Sprintf("a%d", i), seq))
+			b = append(b, mkVar(fmt.Sprintf("b%d", i), seq))
+		}
+	}
+	ra, rb := mkVar("ra", num), mkVar("rb", num)
+	a, b = append(a, ra), append(b, rb)
+	all := slices.Concat(inputs, a, b)
+	pre := abiTerm("pel_main_requires", inputs...)
+	left := abiTerm("pel_main_ensures", slices.Concat(inputs, a)...)
+	right := abiTerm("pel_main_ensures", slices.Concat(inputs, b)...)
+	var claims []string
+	check := func(name string, conclusion int) {
+		expected := abiBind("!", all, op("==>", pre, op("==>", left, op("==>", right, conclusion))))
+		need(thaw(theorem(name))[0] == expected, "unexpected uniqueness claim for "+name)
+		claims = append(claims, name)
+	}
+	check("pel_main_unique", mkEq(ra, rb))
+	j := mkVar("j", num)
+	for i, name := range names {
+		need(word.MatchString(name) && (i == 0 || name != names[0]), "invalid function output name")
+		same := mkEq(abiTerm("sq_at", a[i], j), abiTerm("sq_at", b[i], j))
+		check("pel_main_unique_"+name, forall(j, op("==>", op("<", j, abiTerm("sq_len", owners[i])), same)))
+	}
+	return claims
+}
+
+func x86Claim(params functionParameters) int {
+	num := ta("num")
+	mem, perm := fun(num, num), fun(num, BOOL)
+	R, W := mkVar("R", perm), mkVar("W", perm)
+	h, p, r := mkVar("h", mem), mkVar("p", num), mkVar("r", mem)
+	z, c, nf, vf := mkVar("z", BOOL), mkVar("c", BOOL), mkVar("nf", BOOL), mkVar("vf", BOOL)
+	reg := func(k uint64) int { return app(r, abiNumber(k)) }
+	plus := func(a, b int) int { return abiTerm("+", a, b) }
+	i, j, u := mkVar("i", num), mkVar("j", num), mkVar("u", ta("mach"))
+	word := abiTerm("WORD")
+	end := plus(p, abiTerm("xprogram_size"))
+	sp := plus(reg(4), abiNumber(8))
+	pre := []int{abiTerm("loaded", abiTerm("xprogram_machine"), h, p), op("<", end, word), abiTerm("fine", r, h),
+		op("<", sp, word), forall(j, op("==>", op("<", j, abiNumber(8)), app(R, plus(reg(4), j))))}
+	var inputs []int
+	registers := []uint64{7, 6, 2, 1, 8, 9}
+	var shared, mutable []sliceRegion
+	output := abiTerm("memory", u)
+	frame := mkEq(output, h)
+	var written []int
+	arg := func() uint64 {
+		need(len(registers) > 0, "expected up to six x86-64 argument registers")
+		id := registers[0]
+		registers = registers[1:]
+		return id
+	}
+	for _, ty := range params {
+		id := arg()
+		if ty == "usize" || ty == "i32" {
+			inputs = append(inputs, reg(id))
+			continue
+		}
+		need(ty == "&[u8]" || ty == "&[u64]" || ty == "&mut [u8]" || ty == "&mut [u64]", "unsupported x86-64 parameter")
+		n := reg(arg())
+		s := sliceRegion{reg(id), n, n, strings.HasSuffix(ty, "[u64]")}
+		view := abiTerm("view", r, h, abiNumber(id))
+		limit := uint64(1) << 63
+		guard, addr := op("<", i, n), plus(s.ptr, i)
+		if s.wide {
+			s.span = abiTerm("*", abiNumber(8), n)
+			guard, addr = s.contains(i), i
+			view = abstract(i, s.read(h, i))
+			limit >>= 3
+		}
+		inputs = append(inputs, abiTerm("sq_of", n, view))
+		pre = append(pre, op("<", plus(s.ptr, s.span), word), op("<", n, abiNumber(limit)), forall(i, op("==>", guard, app(R, addr))))
+		if strings.HasPrefix(ty, "&mut ") {
+			need(len(mutable) < 2, "expected at most two mutable x86-64 parameters")
+			mutable = append(mutable, s)
+			apart := func(start, end int) int {
+				return op("~", abiAll(op("<=", start, addr), op("<", addr, end)))
+			}
+			access := abiAll(app(W, addr), apart(p, end), apart(reg(4), sp))
+			pre = append(pre, forall(i, op("==>", guard, access)))
+			current := abiTerm("view", r, output, abiNumber(id))
+			if s.wide {
+				current = abstract(i, s.read(output, i))
+			}
+			written = append(written, abiTerm("sq_of", n, current))
+		} else {
+			shared = append(shared, s)
+		}
+	}
+	if len(mutable) != 0 {
+		frame = mkEq(app(output, j), app(h, j))
+		for k := len(mutable) - 1; k >= 0; k-- {
+			frame = op("==>", op("~", mutable[k].contains(j)), frame)
+		}
+		frame = forall(j, frame)
+	}
+	for k, out := range mutable {
+		for _, other := range slices.Concat(shared, mutable[k+1:]) {
+			different := op("~", mkEq(plus(out.ptr, i), plus(other.ptr, j)))
+			pre = append(pre, forall(i, forall(j, op("==>", op("<", i, out.span), op("==>", op("<", j, other.span), different)))))
+		}
+	}
+	pre = append(pre, abiTerm("pel_main_requires", inputs...))
+	start := abiTerm("Mach", r, z, c, p, h, nf, vf)
+	result := func(n uint64) int { return abiTerm("regs", u, abiNumber(n)) }
+	post := []int{abiTerm("xreaches", R, W, start, u), abiTerm("pel_main_ensures", append(slices.Concat(inputs, written), result(0))...),
+		frame, mkEq(abiTerm("mpc", u), abiTerm("load", abiNumber(8), h, reg(4))), mkEq(result(4), sp)}
+	for _, k := range []uint64{3, 5, 12, 13, 14, 15} {
+		post = append(post, mkEq(result(k), reg(k)))
+	}
+	reached := abiBind("?", []int{u}, abiAll(post...))
+	return abiBind("!", []int{R, W, h, p, r, z, c, nf, vf}, op("==>", abiAll(pre...), reached))
+}

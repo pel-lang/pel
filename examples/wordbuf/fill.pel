@@ -1,0 +1,17 @@
+pub fn fill(out: &mut [u64], value: usize) -> (r: usize)
+    ensures
+        r == out.len(),
+        forall j in 0..r: out[j] == value
+{
+    let mut i: usize = 0;
+    while i < out.len()
+        invariant
+            i <= out.len(),
+            forall j in 0..i: out[j] == value
+        decreases out.len() - i
+    {
+        out[i] = value as u64;
+        i = i + 1;
+    }
+    return i;
+}

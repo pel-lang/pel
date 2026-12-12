@@ -10,9 +10,19 @@ struct Drv {
     saved: Option<String>,
     arrays: Vec<(u128, i128, i128)>,
     marks: Vec<(u128, usize, Term, bool)>,
+    check_asserts: bool,
     lemmas: Vec<String>,
     joins: Vec<(u128, u128)>,
     rets: Vec<u128>,
+    back: std::rc::Rc<std::cell::OnceCell<BackScripts>>,
+}
+
+struct BackScripts {
+    base: String,
+    alts: String,
+    returning: std::cell::OnceCell<String>,
+    regular: std::cell::OnceCell<String>,
+    join: std::cell::OnceCell<String>,
 }
 
 #[derive(Clone)]
@@ -72,7 +82,7 @@ thread_local! {
     static DRV: std::cell::RefCell<Vec<Drv>> = const { std::cell::RefCell::new(vec![]) };
     static DRY: std::cell::RefCell<Vec<Dry>> = const { std::cell::RefCell::new(vec![]) };
     static SKIP: std::cell::Cell<Option<u128>> = const { std::cell::Cell::new(None) };
-    static ENCL: std::cell::RefCell<Vec<(u128, Term)>> = const { std::cell::RefCell::new(vec![]) };
+    static ENCL: std::cell::RefCell<Vec<(u128, u128, Term)>> = const { std::cell::RefCell::new(vec![]) };
     static CUTS: std::cell::RefCell<Vec<(u128, Vec<Pt>, Mods)>> = const { std::cell::RefCell::new(vec![]) };
     static SPLITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static NOJ: std::cell::RefCell<Vec<u128>> = const { std::cell::RefCell::new(vec![]) };
@@ -1027,14 +1037,14 @@ impl Context {
                 if sub.asms.iter().any(|(_, x)| *x == np) {
                     continue;
                 }
-                if small(&p, &mut 120) && self.script(&sub, &np, "{ assumption | arith }").is_ok() {
+                if small(&p, &mut 120) && self.script(&sub, &np, "{ assumption | arith_linear }").is_ok() {
                     continue;
                 }
-                let refute = "{ assumption | arith | { intro; arith } | { simp [sq_at_put_if, sq_len_put]; { assumption | arith | { ifs; arith } | { ifs >> { arith | simp } } | { diffs; arith } } } | { diffs; arith } }";
+                let refute = "{ assumption | arith_linear | { intro; arith_linear } | { simp [sq_at_put_if, sq_len_put]; { assumption | arith_linear | { ifs; arith_linear } | { ifs >> { arith_linear | simp } } | { diffs; arith_linear } } } | { diffs; arith_linear } }";
                 let found = qs.iter().find_map(|c| {
                     let nc = unary("~", c).ok()?;
                     let how = match has_spec(c) {
-                        true => "{ assumption | arith | { intro; arith } }",
+                        true => "{ assumption | arith_linear | { intro; arith_linear } }",
                         false => refute,
                     };
                     self.script(&sub, &nc, how).ok().map(|t| (c.clone(), t))
@@ -1157,6 +1167,15 @@ impl Context {
         let side = "{ assumption | arith | { conjs >> { assumption | arith } } | { left; arith } | { right; arith } | { simp []; { assumption | arith } } }";
         if let Ok(th) = self.script(sub, &Term::eq(l, r)?, "{ assumption | arith }") {
             return Ok(th);
+        }
+        if let Some((x, _)) = dest_binary("MOD", l) {
+            if is_const(&strip_app(&x).0, "sq_at") {
+                if let Ok(step) = self.script(sub, &Term::eq(l, &x)?, "apply al_mod_lt; { assumption | arith | insts }") {
+                    if let Ok(rest) = self.chain_eq(sub, &x, r, depth - 1) {
+                        return Thm::trans(&step, &rest);
+                    }
+                }
+            }
         }
         let spec_head = |t: &Term| matches!(strip_app(t).0.kind(), Kind::Const(c) if c.starts_with("spec_"));
         if spec_head(l) {
@@ -1372,7 +1391,11 @@ impl Context {
             });
             if let Some(e) = pick {
                 let c = show(&e);
-                let arm = "{ ifs >> { assumption | arith | simp | insts } } | insts";
+                let arm = if has_const(&g.concl, "MOD") && has_const(&g.concl, "sq_at") {
+                    "{ ifs >> { assumption | arith | { diffs; insts } | insts } } | insts"
+                } else {
+                    "{ ifs >> { assumption | arith | simp | insts } } | insts"
+                };
                 let text = format!("cases \"{c}\" {{ {arm} }} {{ {arm} }}");
                 SPLITS.with(|x| x.set(x.get() + 1));
                 let got = self.script(&sub, &g.concl, &text);
@@ -1436,6 +1459,10 @@ impl Context {
     }
 
     fn each(&self) -> String {
+        self.each_with(true)
+    }
+
+    fn each_with(&self, search: bool) -> String {
         let d = drv();
         let sp = d.sp.trim_end().trim_end_matches(',').trim().to_string();
         let up = format!("{UPD}, sq_at_put_if, sq_len_put");
@@ -1455,7 +1482,8 @@ impl Context {
             false => format!(" | {{ norms; {{ {tail}{open_next} | {{ intro; conjs >> {{ {tail}{open_next} }} }} }} }}"),
         };
         let quick = format!("assumption | {{ simp [] }} | {tail} | {{ simp [{up}]; {{ {tail} }} }}{nm}");
-        let all = format!("{{ intro; conjs >> {{ {quick} | insts | frames | {{ cross [{sp}]; once {{ wordsr [] }}; close }} | brief {{ auto [{sp}] }} }} }}");
+        let auto = if search { format!(" | brief {{ auto [{sp}] }}") } else { String::new() };
+        let all = format!("{{ intro; conjs >> {{ {quick} | insts | frames | {{ cross [{sp}]; once {{ wordsr [] }}; close }}{auto} }} }}");
         let open = match sp.is_empty() {
             true => String::new(),
             false => format!(" | {{ unfold [{sp}]; once {{ simp [{up}] }}; conjs >> {{ {quick} | {all} }} }}"),
@@ -1475,7 +1503,8 @@ impl Context {
             true => String::new(),
             false => format!(" | {{ focus [h]; unfold [{sp}]; rewrite [sq_put_fold]; simp [sq_at_put_if, sq_len_put]; {{ {{ ifs; simp [] }} | {{ simp [] }} }} }} | {{ intro; bound }}"),
         };
-        format!("assumption{sq} | {quick} | frames | {{ intro; arith }}{ca}{open} | {all} | close | {{ focus [h]; brief {{ auto [{sp}] }} }}")
+        let focus = if search { format!(" | {{ focus [h]; brief {{ auto [{sp}] }} }}") } else { String::new() };
+        format!("assumption{sq} | {quick} | frames | {{ intro; arith }}{ca}{open} | {all} | close{focus}")
     }
 
     fn dr_which(&self, g: &Goal, goal: &Term, open: &str) -> Option<String> {
@@ -1565,7 +1594,8 @@ impl Context {
         if watched {
             joins.clear();
         }
-        DRV.with(|d| d.borrow_mut().push(Drv { name: name.clone(), sp, loops, saved, arrays, marks, lemmas, joins, rets }));
+        let check_asserts = args.iter().any(|a| matches!(a, Arg::Str(s) if s == "check_asserts"));
+        DRV.with(|d| d.borrow_mut().push(Drv { name: name.clone(), sp, loops, saved, arrays, marks, check_asserts, lemmas, joins, rets, back: Default::default() }));
         let before = NOJ.with(|x| std::mem::take(&mut *x.borrow_mut()));
         RETFAIL.with(|x| *x.borrow_mut() = None);
         CTRS.with(|c| c.borrow_mut().clear());
@@ -1573,7 +1603,7 @@ impl Context {
         SEG.with(|c| c.borrow_mut().clear());
         let was = OBS.with(|o| std::mem::replace(&mut *o.borrow_mut(), (watched, leak)));
         let given = self.dr_given(&sub);
-        let r = self.dr_cases(&sub, &given, k);
+        let r = self.dr_cases(&sub, &given, &mut |leaf| self.dr_finish(leaf, k));
         OBS.with(|o| *o.borrow_mut() = was);
         NOJ.with(|x| *x.borrow_mut() = before);
         DRV.with(|d| d.borrow_mut().pop());
@@ -1702,16 +1732,21 @@ impl Context {
         let fold = |t: &Term| -> Option<Thm> { self.simplifier(&none, &["sq_put_fold".to_string()], false, false).and_then(|s| s.conv(t)).ok().filter(|e| rhs(e).is_ok_and(|x| x != *t && !is_const(&x, "T"))) };
         let sp = d.sp.trim_end().trim_end_matches(',').trim().to_string();
         let mut lemmas = String::new();
+        let mut decisions = String::new();
         for l in &d.lemmas {
             let l = l.trim_end_matches('~');
             match l.strip_prefix('=') {
-                Some(x) => lemmas += &format!("{{ simp [spec_{x}_def] }} | {{ unfold [spec_{x}_def]; decide }} | "),
+                Some(x) => {
+                    lemmas += &format!("{{ simp [spec_{x}_def] }} | {{ unfold [spec_{x}_def]; arith }} | ");
+                    decisions += &format!(" | {{ unfold [spec_{x}_def]; decide }}");
+                }
                 None => lemmas += &format!("{{ apply lemma_{l} }} | {{ intro; apply lemma_{l} >> {{ assumption | arith | {{ simp [] }} | {{ conjs >> {{ assumption | arith | hfrw | {{ simp [] }} }} }} | {{ unfold [{sp}]; assumption }} | {{ focus [h]; brief {{ auto [sq_at_put_if, sq_len_put, {sp}] }} }} }} }} | {{ intro1; apply lemma_{l} >> {{ assumption | arith | {{ simp [sq_len_put] }} | {{ conjs >> {{ assumption | arith | {{ simp [sq_len_put] }} | {{ simp_all []; assumption }} | close }} }} | close }} }} | "),
             }
         }
-        let each = format!("{lemmas}{}", self.each());
+        let each = format!("assumption | arith | hfrw | {{ hfrw; arith }} | {lemmas}{}", self.each_with(false));
+        let last = format!("{lemmas}{}{decisions}", self.each());
         let deep = self.deep();
-        let proof = format!("{{ conjs >> {{ {each} }} }} | {{ {each} }} | {{ conjs >> {{ {deep} }} }}");
+        let proof = format!("{{ conjs >> {{ {each} }} }} | {{ {each} }} | {{ conjs >> {{ {deep} }} }} | {{ conjs >> {{ {last} }} }} | {{ {last} }}");
         let mut sub = g.clone();
         let mut made: Vec<Thm> = vec![];
         for (_, j, lam, _) in d.marks.iter().filter(|m| live(m)) {
@@ -1745,18 +1780,22 @@ impl Context {
             if is_const(&fact, "T") || sub.asms.iter().any(|(_, x)| *x == fact) {
                 continue;
             }
-            let hint = REFUTED.with(|x| x.get()) > 0 && !lemma_shape(&fact);
+            let hint = !d.check_asserts && REFUTED.with(|x| x.get()) > 0 && !lemma_shape(&fact);
             if assume && hint {
                 continue;
             }
+            let script = if hint { "{ assumption | hfrw | arith | { hfrw; arith } | frames }" } else { &proof };
+            let occurrence = d.marks.iter().filter(|m| m.0 == n && m.1 < *j).count();
+            let line = crate::labels::line_of(n, 'a', occurrence);
+            let label = line.map(|l| format!("line {l}: this assert")).unwrap_or_else(|| format!("this assert at q + {n}"));
             let th = match assume {
                 true => fake(&fact)?,
-                false => match self.oblige(&sub, &fact, &proof, n, "this assert") {
+                false => match self.oblige_as(&sub, &fact, script, &label) {
                     Ok(th) => th,
                     Err(_) if hint => continue,
                     Err(e) => {
                         let which = self.dr_which(&sub, &fact, "").unwrap_or_else(|| show(&fact).chars().take(600).collect::<String>());
-                        return Err(format!("sep: at {here}: this is asserted here and does not follow from what is known\n  condition: {which}\n  {e}"));
+                        return Err(format!("sep: at {here}: this is asserted here and does not follow from what is known\n  condition: {which}\n  where: {label}\n  {e}"));
                     }
                 },
             };
@@ -1985,7 +2024,9 @@ impl Context {
             out.push(Pt { seq: t, ..p.clone() });
         }
         let lp = d.loops.iter().find(|l| l.0 == n).cloned();
-        let outer: Vec<(u128, Term)> = ENCL.with(|e| e.borrow().clone());
+        let outer: Vec<(u128, Term)> = ENCL.with(|e| {
+            e.borrow().iter().filter(|(lo, hi, _)| *lo < n && n <= *hi).map(|(lo, _, m)| (*lo, m.clone())).collect()
+        });
         let mut lams: Vec<&Term> = vec![];
         if let Some((_, li, lm)) = &lp {
             lams.push(li);
@@ -2152,7 +2193,7 @@ impl Context {
              intro\napply {}; take \"lw{n}\"\n{words}", on("cs_words")
         );
         let lm = drv().loops.iter().find(|l| l.0 == n).map(|l| l.2.clone()).ok_or("sep: not a loop head")?;
-        ENCL.with(|e| e.borrow_mut().push((n, lm)));
+        ENCL.with(|e| e.borrow_mut().push((n, hi, lm)));
         CUTS.with(|c| c.borrow_mut().push((n, cut.list.clone(), m.clone())));
         let th = self.seq_k(&g.to(&lp), &script, &mut |s| {
             self.steps(s, &cut.bytes, &format!("at the loop at {here}"), &mut |s2| {
@@ -2317,7 +2358,14 @@ impl Context {
                 }
             }
             for (i, p) in base.list.iter().enumerate() {
-                let (Some(cs), Some(ci)) = (m.cells.get(&p.base), at(a, p)) else { continue };
+                let Some(ci) = at(a, p) else { continue };
+                if m.whole.contains(&p.base) {
+                    let v = &a.seqs[ci];
+                    if portable(v) && small(v, &mut 80) {
+                        eqs.push(format!("tl{n}_{i} = {}", wrap(&show(v))));
+                    }
+                }
+                let Some(cs) = m.cells.get(&p.base) else { continue };
                 let Some(vals) = &a.cells[ci] else { continue };
                 for j in cs {
                     if let Some(v) = vals.get(*j as usize).filter(|v| portable(v)) {
@@ -2544,6 +2592,7 @@ impl Context {
             eprintln!("drive: join {n}: {deep} loop facts, {} candidates", cands.len());
         }
         let mut kept = 0;
+        let back = drv().back;
         for (ci, c) in cands.iter().enumerate() {
             let mut all = true;
             for (i, a) in arrs.iter().enumerate() {
@@ -2574,10 +2623,13 @@ impl Context {
                 let plain = small(c, &mut 80) && open_quant("!", c).is_none();
                 let q = "assumption | arith | { simp []; { assumption | arith } }";
                 let script = match ci < deep {
-                    true => format!("{{ {q} | {} }}", self.back_alts().1),
-                    false => format!("{{ {q} }}"),
+                    true => {
+                        let scripts = back.get_or_init(|| self.back_alts());
+                        scripts.join.get_or_init(|| format!("{{ {q} | {} }}", scripts.alts))
+                    }
+                    false => &format!("{{ {q} }}"),
                 };
-                if !(a.asms.contains(&t) || (plain || ci < deep) && self.lscript(&a.goal, &t, &script).is_ok()) {
+                if !(a.asms.contains(&t) || (plain || ci < deep) && self.lscript(&a.goal, &t, script).is_ok()) {
                     if ci < deep && !dry() {
                         let ret = a.goal.asms.iter().find_map(|(m, _)| m.strip_prefix("pr").and_then(|d| d.parse::<u128>().ok()));
                         let ens = format!("{}_ensures", drv().name);
@@ -2595,7 +2647,7 @@ impl Context {
                         }
                     }
                     if ci < deep && !dry() && std::env::var("PEL_JOIN_LABEL").is_ok() {
-                        let _ = self.oblige(&a.goal, &t, &script, n, "the loop invariant on a path to a join");
+                        let _ = self.oblige(&a.goal, &t, script, n, "the loop invariant on a path to a join");
                     }
                     all = false;
                     break;
@@ -2692,19 +2744,15 @@ impl Context {
                     }
                 }
             }
-            if !changed.is_empty() {
-                found.cells.insert(p.base.clone(), changed);
-            }
+            found.cells.insert(p.base.clone(), changed);
         }
         Ok(found)
     }
 
-    fn back_alts(&self) -> (String, String) {
+    fn back_alts(&self) -> BackScripts {
         let d = drv();
-        let sv = d.saved.clone().unwrap_or_default();
         let sp = &d.sp;
         let up = format!("{UPD}, sq_at_put_if, sq_len_put");
-        let _ = &sv;
         let ens = format!("{}_ensures_def", d.name);
         let base = format!(
             "assumption | {{ simp [{UPD}]; {{ assumption | arith | {{ diffs; arith }} }} }} | {{ simp [{up}] }} | arith | {{ diffs; arith }} | {{ simp [{up}]; {{ assumption | arith | {{ diffs; arith }} }} }} | hfrw | {{ hfrw; arith }} | close | {{ intro; simp [{up}]; {{ assumption | arith | {{ diffs; arith }} }} }} | brief {{ words []; {{ arith | {{ diffs; arith }} }} }} | brief {{ simp [{up}]; words []; {{ arith | {{ diffs; arith }} }} }} | {{ unfold [{ens}]; simp [{up}]; conjs >> {{ assumption | arith | {{ diffs; arith }} | hfrw | {{ hfrw; arith }} }} }} | {{ unfold [{ens}, {sp}diff_cancel]; simp [{up}]; conjs >> {{ assumption | arith | {{ diffs; arith }} | brief {{ auto }} }} }} | {{ simp [{up}]; intro; conjs >> {{ assumption | arith | insts }} }} | {{ norms; simp [{up}]; {{ assumption | arith | {{ ifs; arith }} | {{ ifs >> {{ assumption | arith | simp }} }} }} }} | {{ regs; normsq; {{ assumption | hfrw | {{ hfrw; assumption }} | {{ hfrw; simp [sq_at_put_if, sq_len_put]; {{ assumption | arith | insts | {{ ifs >> {{ assumption | arith | simp | insts }} }} }} }} }} }} | {{ regs; normsq; cells; {{ assumption | hfrw | {{ hfrw; assumption }} | {{ hfrw; simp [sq_at_put_if, sq_len_put]; {{ assumption | arith | insts | {{ ifs >> {{ assumption | arith | simp | insts }} }} }} }} }} }} | {{ normsq; simp [{up}]; intro; conjs >> {{ assumption | arith | insts | {{ ifs >> {{ assumption | arith | simp | insts }} }} }} }} | {{ norms; unfold [{sp}diff_cancel]; simp [{up}]; conjs >> {{ assumption | arith | {{ ifs; arith }} | {{ ifs >> {{ assumption | arith | simp }} }} }} }}"
@@ -2714,8 +2762,12 @@ impl Context {
         );
         let deep = self.deep();
         let base = format!("{base} | {{ once {{ unfold [{ens}] }}; regs; conjs >> {{ {deep} }} }}");
+        let base = match sp.is_empty() {
+            true => base,
+            false => format!("{base} | {{ regs; cells; normsq; simp [{sp}{up}] }} | {{ simp [{up}]; apply al_snoc >> {{ assumption | arith | {{ openhead; apply al_mod_lt; {{ assumption | arith | {{ hfrw; arith }} }} }} }} }}"),
+        };
         let lalts = format!("{base} | {{ left; conjs >> {{ {base} }} }} | {{ right; conjs >> {{ {base} }} }} | {{ conjs >> {{ {base} }} }} | {slow} | {{ left; conjs >> {{ {base} | {slow} }} }} | {{ right; conjs >> {{ {base} | {slow} }} }}");
-        (base, lalts)
+        BackScripts { base, alts: lalts, returning: Default::default(), regular: Default::default(), join: Default::default() }
     }
 
     fn dr_back(&self, g: &Goal, defs: &[String], cut: &str, n: u128, back: bool) -> Res<Thm> {
@@ -2752,7 +2804,8 @@ impl Context {
             true => format!("where paths meet at {here}"),
             false => format!("at the loop head {here}"),
         };
-        let (base, lalts) = self.back_alts();
+        let scripts = d.back.get_or_init(|| self.back_alts());
+        let (base, lalts) = (&scripts.base, &scripts.alts);
         if let Some((o, _)) = super::sep::tri_args(&g.concl).and_then(|x| x.0) {
             self.leak_put(g, &format!("{} {n}", if back { "back" } else { "enter" }), &o)?;
         }
@@ -2774,8 +2827,19 @@ impl Context {
                     false => String::new(),
                 };
                 let script = match abi {
-                    true => self.dr_abi(&strip_app(c).1[1]),
-                    false => format!("{{ {pick}{lalts} }}"),
+                    true => &self.dr_abi(&strip_app(c).1[1]),
+                    false if !joined && open_quant("!", c).is_some() && has_const(c, "sq_put") => {
+                        let quick = "assumption | arith | simp [] | frames | insts";
+                        let prepare = format!("simp [{UPD}, sq_at_put_if, sq_len_put]; intro; diffs");
+                        &format!("{{ {{ {prepare}; {{ {quick} | {{ ifs >> {{ {quick} }} }} | {{ words []; insts }} }} }} | {lalts} }}")
+                    }
+                    false if !joined && !dj.is_empty() => scripts.returning.get_or_init(|| {
+                        let up = format!("{UPD}, sq_at_put_if, sq_len_put, {}_ensures_def", d.name);
+                        let quick = "assumption | { intro; conjs >> { assumption | arith | hfrw | { hfrw; arith } } } | arith | { diffs; arith } | close | { diffs; close } | { hfrw; assumption }";
+                        format!("{{ {{ simp [{up}]; conjs >> {{ {quick} }} }} | {lalts} }}")
+                    }),
+                    false if pick.is_empty() => scripts.regular.get_or_init(|| format!("{{ {lalts} }}")),
+                    false => &format!("{{ {pick}{lalts} }}"),
                 };
                 let said = match (abi, joined, back) {
                     (true, _, _) => "the saved registers are kept",
@@ -2783,7 +2847,7 @@ impl Context {
                     (_, _, true) => "the loop invariant after the body",
                     _ => "the loop invariant on entry",
                 };
-                self.oblige(prem, c, &script, n, said).map_err(|e| {
+                self.oblige(prem, c, script, n, said).map_err(|e| {
                     let defs = vec!["kregs_def".to_string(), "clob_def".to_string()];
                     let text = match abi {
                         true => show(c),
@@ -2792,7 +2856,7 @@ impl Context {
                     let why = match () {
                         _ if abi => "the saved registers are not shown to be kept",
                         _ if joined => "a fact kept across the join does not follow on this path",
-                        _ if text.contains(&format!("mw{n}")) && back => "the measure of the loop is not shown to go down",
+                        _ if back && dest_binary("<", c).is_some_and(|(_, bound)| show(&bound) == format!("mw{n}")) => "the measure of the loop is not shown to go down",
                         _ if back => "the loop invariant is not shown again after the body",
                         _ => "the loop invariant is not shown where the loop starts",
                     };
@@ -2855,33 +2919,33 @@ impl Context {
 
     fn dr_go(&self, g: &Goal, k: Next) -> Res<Thm> {
         let defs = vec!["kregs_def".to_string(), "clob_def".to_string()];
-        self.sx_regs(g, &mut |g| {
-            self.sx(g, &defs, true, &mut |leaf| {
-                if dry() || !has_const(&leaf.concl, "fpost") {
-                    return k(leaf);
-                }
-                self.oblige_ret(leaf, &drv().name, &mut |leaf| {
-                if std::env::var("PEL_DR_NO").is_ok_and(|v| v.contains("ret")) {
-                    return k(leaf);
-                }
-                let own = self.dr_ret(leaf);
-                let Err(first) = own else { return own };
-                if std::env::var("PEL_DR_TRY").is_ok() {
-                    eprintln!("drive: return: {first}");
-                    return Err(first);
-                }
-                let at = match leaf.asms.iter().find_map(|(m, _)| m.strip_prefix("pr").and_then(|d| d.parse::<u128>().ok())) {
-                    Some(pc) => format!("at q + {pc}: "),
-                    None => String::new(),
-                };
-                k(leaf).map_err(|e| match e.contains("\n  condition: ") {
-                    true => e,
-                    false => match first.lines().rev().find(|l| l.trim_start().starts_with("|- ")) {
-                        Some(w) => format!("sep: {at}the postcondition does not follow at the return\n  condition: {}\n  {e}", w.trim_start().trim_start_matches("|- ").chars().take(700).collect::<String>()),
-                        None => e,
-                    },
-                })
-                })
+        self.sx_regs(g, &mut |g| self.sx(g, &defs, true, k))
+    }
+
+    fn dr_finish(&self, leaf: &Goal, k: Next) -> Res<Thm> {
+        if dry() || !has_const(&leaf.concl, "fpost") {
+            return k(leaf);
+        }
+        self.oblige_ret(leaf, &drv().name, &mut |leaf| {
+            if std::env::var("PEL_DR_NO").is_ok_and(|v| v.contains("ret")) {
+                return k(leaf);
+            }
+            let own = self.dr_ret(leaf);
+            let Err(first) = own else { return own };
+            if std::env::var("PEL_DR_TRY").is_ok() {
+                eprintln!("drive: return: {first}");
+                return Err(first);
+            }
+            let at = match leaf.asms.iter().find_map(|(m, _)| m.strip_prefix("pr").and_then(|d| d.parse::<u128>().ok())) {
+                Some(pc) => format!("at q + {pc}: "),
+                None => String::new(),
+            };
+            k(leaf).map_err(|e| match e.contains("\n  condition: ") {
+                true => e,
+                false => match first.lines().rev().find(|l| l.trim_start().starts_with("|- ")) {
+                    Some(w) => format!("sep: {at}the postcondition does not follow at the return\n  condition: {}\n  {e}", w.trim_start().trim_start_matches("|- ").chars().take(700).collect::<String>()),
+                    None => e,
+                },
             })
         })
     }
@@ -2998,6 +3062,24 @@ impl Context {
         got
     }
 
+    pub(super) fn resolve_guard(&self, g: &Goal) -> Res<Thm> {
+        for (_, t) in g.asms.iter().rev() {
+            let Some((a, b)) = dest_binary("\\/", t) else { continue };
+            let alt = if a == g.concl { &b } else if b == g.concl { &a } else { continue };
+            let Some(guard) = dest_unary("~", alt) else { continue };
+            let Ok(proof) = self.script(g, &guard, "conjs >> { assumption | arith | hfrw | { hfrw; arith } }") else { continue };
+            let contradiction = mp(&not_elim(&Thm::assume(alt)?)?, &proof)?;
+            let other = contr(&g.concl, &contradiction)?;
+            let goal = Thm::assume(&g.concl)?;
+            let disjunction = Thm::assume(t)?;
+            return match a == g.concl {
+                true => disj_cases(&disjunction, &goal, &other),
+                false => disj_cases(&disjunction, &other, &goal),
+            };
+        }
+        Err("resolve_guard: no matching disjunction with a proved guard".into())
+    }
+
     pub(super) fn clash(&self, g: &Goal) -> Res<Thm> {
         let sub = lean(g);
         for (_, t) in sub.asms.iter().rev() {
@@ -3067,9 +3149,22 @@ impl Context {
             true => String::new(),
             false => format!("{{ unfold [{}]; apply al_snoc >> {{ assumption | arith | near | near [{spt}] | hfrw | {{ hfrw; assumption }} | alike_num | alike_num [{spt}] | {{ unfold [{spt}]; alike_num }}{xtra} }} }} | {{ norms; unfold [{}]; apply al_snoc >> {{ assumption | arith | near | near [{spt}] | hfrw | {{ hfrw; assumption }} | alike_num | alike_num [{spt}] | {{ unfold [{spt}]; alike_num }}{xtra} }} }} | ", next.join(", "), next.join(", "), spt = spt, xtra = xtra),
         };
+        let mut guards = vec!["sq_at_put_if", "sq_len_put", "nnf_not_or"];
+        for name in spt.split(',').map(str::trim) {
+            let Some(th) = self.thms.get(name) else { continue };
+            let mut t = th.concl().clone();
+            while let Some((_, body)) = open_quant("!", &t) {
+                t = body;
+            }
+            if t.dest_eq().is_some_and(|(l, _)| *l.ty() == pel_hol::term::Type::bool()) {
+                guards.push(name);
+            }
+        }
+        let finish = "assumption | arith | alike_num | hfrw | { hfrw; alike_num }";
+        let branches = format!("{{ openhead; simp [{}]; {{ {finish} | {{ ifs >> {{ {finish} | simp }} }} }} }}", guards.join(", "));
         let plain = match spt.is_empty() || !self.thms.contains_key("cs_low") {
             true => plain.to_string(),
-            false => plain.replacen("assumption | ", &format!("assumption | {{ bytes8; unfold [{spt}]; simp [sq_at_put_if, sq_len_put]; ifs >> arith }} | near | alike_num | {{ hfrw; alike_num }} | {snoc}{{ apply al_all; {{ assumption | near | hfrw | {{ hfrw; assumption }} }} }} | {{ apply al_snoc >> {{ assumption | arith | near | near [{spt}] | hfrw | {{ hfrw; assumption }} | alike_num | alike_num [{spt}] | {{ unfold [{spt}]; alike_num }}{xtra} }} }} | {{ norms; apply al_snoc >> {{ assumption | arith | near | near [{spt}] | hfrw | {{ hfrw; assumption }} | alike_num | alike_num [{spt}] | {{ unfold [{spt}]; alike_num }}{xtra} }} }} | {{ openhead; {{ assumption | alike_num | hfrw | {{ hfrw; assumption }} | {{ hfrw; alike_num }} | {{ cells; {{ alike_num | {{ hfrw; alike_num }} }} }} | {{ hfrw; simp [] }} }} }} | {{ apply al_of_eq >> {{ assumption | arith | {{ cells; hfrw; alike_num [{spt}] }} | {{ hfrw; alike_num [{spt}] }} | {{ cells; alike_num [{spt}] }} | near [{spt}] }} }} | {{ cells; {{ near [{spt}] | alike_num [{spt}] | {{ apply al_of_eq >> {{ arith | assumption | near [{spt}] | alike_num [{spt}] | {{ hfrw; alike_num [{spt}] }} }} }} }} }} | {{ focus [h]; unfold [{spt}]; rewrite [sq_put_fold]; simp [sq_at_put_if, sq_len_put]; {{ {{ ifs; simp [] }} | {{ simp [] }} }} }} | {{ intro; bound }} | "), 1),
+            false => plain.replacen("assumption | ", &format!("assumption | resolve_guard | absurd | {{ bytes8; unfold [{spt}]; simp [sq_at_put_if, sq_len_put]; ifs >> arith }} | near | alike_num | {{ hfrw; alike_num }} | {branches} | {snoc}{{ apply al_all; {{ assumption | near | hfrw | {{ hfrw; assumption }} }} }} | {{ apply al_snoc >> {{ assumption | arith | near | near [{spt}] | hfrw | {{ hfrw; assumption }} | alike_num | alike_num [{spt}] | {{ unfold [{spt}]; alike_num }}{xtra} }} }} | {{ norms; apply al_snoc >> {{ assumption | arith | near | near [{spt}] | hfrw | {{ hfrw; assumption }} | alike_num | alike_num [{spt}] | {{ unfold [{spt}]; alike_num }}{xtra} }} }} | {{ openhead; {{ assumption | alike_num | hfrw | {{ hfrw; assumption }} | {{ hfrw; alike_num }} | {{ cells; {{ alike_num | {{ hfrw; alike_num }} }} }} | {{ hfrw; simp [] }} }} }} | {{ apply al_of_eq >> {{ assumption | arith | {{ cells; hfrw; alike_num [{spt}] }} | {{ hfrw; alike_num [{spt}] }} | {{ cells; alike_num [{spt}] }} | near [{spt}] }} }} | {{ cells; {{ near [{spt}] | alike_num [{spt}] | {{ apply al_of_eq >> {{ arith | assumption | near [{spt}] | alike_num [{spt}] | {{ hfrw; alike_num [{spt}] }} }} }} }} }} | {{ focus [h]; unfold [{spt}]; rewrite [sq_put_fold]; simp [sq_at_put_if, sq_len_put]; {{ {{ ifs; simp [] }} | {{ simp [] }} }} }} | {{ intro; bound }} | "), 1),
         };
         match spt.is_empty() {
             true => plain.to_string(),
@@ -3095,11 +3190,17 @@ impl Context {
         let deep = self.deep();
         let mach = find_app(&g.concl, "Mach").ok_or("sep: no state at the return")?;
         let abi = self.dr_abi(&strip_app(&mach).1[0]);
+        let simple = "assumption | { openhead; hfrw } | { imp; intro; { absurd | { prune; near } | { conjs >> { assumption | near | arith | { diffs; alike_num } } } } } | arith | { diffs; alike_num }";
+        let quick = |names: &str| format!("{{ once {{ unfold [{names}] }}; regs; conjs >> {{ {simple} }} }} | ");
+        let mut first = format!("{{ regs; assumption }} | {}", quick(&ens));
+        if !d.sp.is_empty() {
+            first += &quick(&format!("{ens}, {}", d.sp.trim_end_matches(", ")));
+        }
         let script = format!(
             "intro1; intro1; intro1; intro1; intro1; take \"hb\"; take \"rb\"; take \"st\"\n\
              unfold_at st [emp_def, stars_iff, all_ok_def, pok_def, reads_def, readq_def, spread_def, sunders_def, sunder_def, mutable_def, pbase_def, plen_def, feet_d_def, feet_e_def, foot_d_def, foot_e_def]\n\
              unfold [fpost_def, mpc_def, regs_def, memory_def]\nconjs\n{{ simp [{up}] }}\n{{ apply abi_start\n{abi} }}\n\
-             {{ apply_some cq >> {{ assumption | {{ apply rb }} | {{ intro; simp [] }} | {{ simp [{UPD}] }} | {{ once {{ unfold [{ens}] }}; regs; conjs >> {{ {deep} }} }} | {{ once {{ unfold [{ens}] }}; once {{ simp [{up}] }}; conjs >> {{ {each} | assumption }} }} }} }}"
+             {{ apply_some cq >> {{ assumption | {{ apply rb }} | {{ intro; simp [] }} | {{ simp [{UPD}] }} | {first}{{ once {{ unfold [{ens}] }}; regs; conjs >> {{ {deep} }} }} | {{ once {{ unfold [{ens}] }}; once {{ simp [{up}] }}; conjs >> {{ {each} | assumption }} }} }} }}"
         );
         if std::env::var("PEL_DR_RET").is_ok() {
             let only = script.replace(&format!(" | {{ once {{ unfold [{ens}] }}; once {{ simp [{up}] }}; conjs >> {{ {each} | assumption }} }}"), "");

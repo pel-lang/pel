@@ -1,0 +1,22 @@
+spec fn total(xs: &[u8], n: nat) -> nat decreases n {
+    if n == 0 { 0 } else { total(xs, n - 1) + xs[n - 1] }
+}
+
+pub fn sum_bytes(xs: &[u8]) -> (r: usize)
+    requires xs.len() <= 4294967296
+    ensures r == total(xs, xs.len())
+{
+    let mut i: usize = 0;
+    let mut acc: usize = 0;
+    while i < xs.len()
+        invariant
+            i <= xs.len(),
+            acc == total(xs, i),
+            acc <= 255 * i
+        decreases xs.len() - i
+    {
+        acc = acc + (xs[i] as usize);
+        i = i + 1;
+    }
+    return acc;
+}

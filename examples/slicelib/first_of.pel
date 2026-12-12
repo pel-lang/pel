@@ -1,0 +1,29 @@
+pub fn first_of(data: &[u8], set: &[u8]) -> (r: usize)
+    ensures
+        r <= data.len(),
+        forall j in 0..r: forall k in 0..set.len(): data[j] != set[k],
+        r < data.len() ==> exists k in 0..set.len(): data[r] == set[k]
+{
+    let mut i: usize = 0;
+    while i < data.len()
+        invariant
+            i <= data.len(),
+            forall j in 0..i: forall k in 0..set.len(): data[j] != set[k]
+        decreases data.len() - i
+    {
+        let mut t: usize = 0;
+        while t < set.len()
+            invariant
+                i < data.len(),
+                t <= set.len(),
+                forall j in 0..i: forall k in 0..set.len(): data[j] != set[k],
+                forall k in 0..t: data[i] != set[k]
+            decreases set.len() - t
+        {
+            if data[i] == set[t] { return i; }
+            t = t + 1;
+        }
+        i = i + 1;
+    }
+    return data.len();
+}

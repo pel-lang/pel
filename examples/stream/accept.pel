@@ -1,0 +1,8 @@
+pub fn accept(q: &[u8], h: &mut [u8]) -> (r: usize)
+    requires q.len() == 0, ready(h)
+    ensures r == old(h)[4], h == old(h).put(1, 0).put(2, 0)
+{
+    h[1] = 0;
+    h[2] = 0;
+    return h[4] as usize;
+}

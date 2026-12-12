@@ -1,0 +1,10 @@
+pub fn replace_word(s: &mut [u64], i: usize, v: usize) -> (r: usize)
+    ensures
+        i < s.len() ==> r == old(s)[i] && s[i] == v,
+        i >= s.len() ==> r == v,
+        forall j in 0..s.len(): j != i ==> s[j] == old(s)[j]
+{
+    if i >= s.len() { return v; }
+    let prev = put::<u64>(s, i, v as u64);
+    return prev;
+}

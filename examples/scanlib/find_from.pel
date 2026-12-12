@@ -1,0 +1,26 @@
+pub fn find_from(xs: &[u8], target: usize, start: usize) -> (r: usize)
+    ensures
+        start <= xs.len() ==> start <= r,
+        start > xs.len() ==> r == xs.len(),
+        r <= xs.len(),
+        r < xs.len() ==> xs[r] == target,
+        forall j in start..r: xs[j] != target
+{
+    if start >= xs.len() {
+        return xs.len();
+    }
+    let mut i: usize = start;
+    while i < xs.len()
+        invariant
+            start <= i,
+            i <= xs.len(),
+            forall j in start..i: xs[j] != target
+        decreases xs.len() - i
+    {
+        if xs[i] as usize == target {
+            return i;
+        }
+        i = i + 1;
+    }
+    return i;
+}

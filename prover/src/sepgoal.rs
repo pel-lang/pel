@@ -18,7 +18,7 @@ fn label(pc: u128, what: &str) -> String {
         w if w.contains("ensures") => 'r',
         _ => ' ',
     };
-    match crate::labels::line_of(pc, kind) {
+    match crate::labels::line_of(pc, kind, 0) {
         Some(l) => format!("line {l}: {what}"),
         None => format!("{what} at q + {pc}"),
     }
@@ -26,12 +26,16 @@ fn label(pc: u128, what: &str) -> String {
 
 impl Context {
     pub(super) fn oblige(&self, g: &Goal, concl: &Term, text: &str, pc: u128, what: &str) -> Res<Thm> {
+        self.oblige_as(g, concl, text, &label(pc, what))
+    }
+
+    pub(super) fn oblige_as(&self, g: &Goal, concl: &Term, text: &str, label: &str) -> Res<Thm> {
         if !crate::labels::on() || super::sepdrive::dry() {
             return self.lscript(g, concl, text);
         }
         let cmds = parsed(text)?;
         let goal = lean(g, concl);
-        crate::labels::visit(&label(pc, what), &goal, &cmds, &self.thms, &mut |given| {
+        crate::labels::visit(label, &goal, &cmds.commands, Some(&cmds.saved), &self.thms, &mut |given| {
             crate::labels::pass();
             match given {
                 Some(c) => self.run(&goal, c),
@@ -47,7 +51,7 @@ impl Context {
         }
         let goal = lean(g, &g.concl);
         let what = format!("the ensures of {} at this return", name.trim_start_matches("pel_"));
-        crate::labels::visit(&label(pc.unwrap_or(0), &what), &goal, &[], &self.thms, &mut |given| {
+        crate::labels::visit(&label(pc.unwrap_or(0), &what), &goal, &[], None, &self.thms, &mut |given| {
             crate::labels::pass();
             match given {
                 Some(c) => self.run(&goal, c),

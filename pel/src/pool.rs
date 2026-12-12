@@ -39,6 +39,18 @@ pub fn jobs() -> usize {
     std::env::var("PEL_JOBS").ok().and_then(|v| v.parse().ok()).unwrap_or(4).max(1)
 }
 
+pub fn resident_kib(pid: u32) -> Option<u64> {
+    if cfg!(target_os = "linux") {
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+        let rss = status.lines().find_map(|line| line.strip_prefix("VmRSS:"))?;
+        return rss.split_whitespace().next()?.parse().ok();
+    }
+    let output = std::process::Command::new("/bin/ps")
+        .args(["-o", "rss=", "-p", &pid.to_string()])
+        .output().ok()?;
+    String::from_utf8_lossy(&output.stdout).trim().parse().ok()
+}
+
 pub fn each<T: Send>(n: usize, f: impl Fn(usize, usize) -> T + Sync) -> Vec<T> {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let mut all: Vec<(usize, T)> = std::thread::scope(|scope| {

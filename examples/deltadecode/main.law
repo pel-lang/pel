@@ -1,0 +1,18 @@
+theorem pel_public_law: !R W h0 p r z c nf vf s t.
+  loaded served_machine h0 p /\ aligned p /\ p + served_size < WORD /\ untouched W p (p + served_size) /\
+  fine r h0 /\ stack R W r 208 /\ p + 65280 + 3145728 < WORD /\
+  (!i. i < 3145728 ==> R (p + 65280 + i) /\ W (p + 65280 + i) /\ ~(r 31 <= p + 65280 + i + 208 /\ p + 65280 + i < r 31)) /\
+  (!i. i < 1048576 ==> h0 (p + 65280 + 2097152 + i) = 0) /\
+  treaches R W (Mach r z c p h0 nf vf) Quiet s t ==>
+  public_lossless /\
+  (?rest. public_decode (public_read t) = sq_cat (public_sent t) rest) /\
+  (ended t ==> public_sent t = public_decode (public_read t))
+proof
+  intro
+  unfold [public_decode_def]
+  apply delta_result "1" "t"
+  { unfold [public_mode_def]; simp [spec_reply_def, spec_advance_def] }
+  unfold [public_turn_def, public_zero_def]
+  use program_serves "R" "W" "h0" "p" "r" "z" "c" "nf" "vf"
+  apply h11 "s" "t"; assumption
+qed

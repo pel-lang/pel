@@ -62,17 +62,45 @@ fn direct(kind: &str, face: &str, source: &str, printed: Option<&str>, out: &str
 }
 
 fn on_big_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
-    let worker = std::thread::Builder::new().stack_size(1 << 30).spawn(f);
+    let stack = if cfg!(target_os = "linux") { 256 << 20 } else { 1 << 30 };
+    let worker = std::thread::Builder::new().stack_size(stack).spawn(f);
     match worker.map(|w| w.join()) {
         Ok(Ok(v)) => v,
-        _ => std::process::exit(101),
+        Err(e) => {
+            eprintln!("pel: could not start build worker: {e}");
+            std::process::exit(1);
+        }
+        Ok(Err(_)) => std::process::exit(101),
     }
 }
+
+const HELP: &str = "Pel    ARM64 programs and portable functions with checked contracts
+
+  pel build DIR [--json] [--timeout SECONDS] [--memory-mb MIB]
+  pel policy --lib DIR -o NEW_FILE
+  pel build --lib DIR --policy FILE -o NEW_DIR [--json]
+  pel policy --app DIR -o NEW_DIR
+  pel build --app DIR --policies DIR -o NEW_DIR [--json]
+  pel verify --library DIR --policy FILE [--linked EXECUTABLE] [--json]
+  pel report DIR [--json]               inspect a successful local build
+  pel review DIR [--all | --main] [--json]
+  pel approve DIR [--all | --main] [--expect SHA256]
+  pel policy DIR -o NEW_FILE [--serve] [--pin-steps]
+  pel model DIR -o NEW_FILE [--serve]   save shared model proofs
+  pel pack DIR -o NEW_FILE [--serve] [--model FILE]
+  pel verify BUNDLE --policy FILE [--model FILE] [--elf FILE] [--extract NEW_FILE] [--json]
+  pel verify --pair BUNDLE POLICY [--pair BUNDLE POLICY ...] [--model FILE] [--json]
+  pel door DIR FUNCTION                 write the linker goal
+  pel focus DIR FUNCTION LABEL          inspect a proof label
+  pel goal DIR FUNCTION LABEL [PROOF]   check a supplied proof
+  pel --help | --version
+
+Retain the policy separately from delivered bundles. See docs/delivery.md.";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let [c, path, ..] = &args[..] {
-        if ["build", "approve", "door", "focus", "goal"].contains(&c.as_str()) {
+        if ["review", "approve", "door", "focus", "goal"].contains(&c.as_str()) {
             if let Err(e) = pel::exe::settings(Path::new(path)) {
                 eprintln!("{e}");
                 std::process::exit(1);
@@ -80,10 +108,22 @@ fn main() {
         }
     }
     let run = move || match &args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        ["build", path] if Path::new(path).is_dir() => pel::project::build(path).and_then(|_| pel::exe::constant_time(Path::new(path))),
-        ["approve", path] => pel::project::approve(path, None),
-        ["approve", path, "--all"] => pel::project::approve(path, Some(true)),
-        ["approve", path, "--main"] => pel::project::approve(path, Some(false)),
+        ["--help"] | ["-h"] | ["help"] => { println!("{HELP}"); Ok(()) }
+        ["--version"] | ["-V"] => { println!("pel {}", env!("CARGO_PKG_VERSION")); Ok(()) }
+        ["build", "--help" | "-h"] => { println!("{HELP}"); Ok(()) }
+        [action @ ("build" | "policy"), kind @ ("--lib" | "--app"), rest @ ..] => pel::evidence::component(action, kind, rest),
+        [action @ ("build" | "policy"), path, kind @ ("--lib" | "--app"), rest @ ..] => {
+            let mut args = vec![*path];
+            args.extend_from_slice(rest);
+            pel::evidence::component(action, kind, &args)
+        }
+        ["build", path] if Path::new(path).is_dir() => pel::project::build(path),
+        ["build", path, options @ ..] if !options.is_empty() => pel::evidence::supervised(path, options),
+        [action @ ("policy" | "model" | "pack"), path, "-o", output, rest @ ..] => pel::evidence::package(action, path, output, rest),
+        ["verify", rest @ ..] => pel::evidence::verify(rest),
+        ["report", path] => pel::evidence::report(Path::new(path), false),
+        ["report", path, "--json"] => pel::evidence::report(Path::new(path), true),
+        [action @ ("approve" | "review"), path, options @ ..] => pel::project::approval(path, action, options),
         ["door", path, name] => pel::project::door(path, name),
         ["focus", path, name, label] => pel::project::focus(path, name, label),
         ["goal", path, name, label] => pel::label::goal(path, name, label, None),
@@ -108,18 +148,10 @@ fn main() {
                 use std::os::unix::fs::PermissionsExt;
                 std::fs::set_permissions(out, std::fs::Permissions::from_mode(0o755)).map_err(|e| format!("{out}: {e}"))
             }),
-        _ => Err("usage: pel build <dir>\n       pel door <dir> <function>\n       pel goal <dir> <function> <label> [<proof>]\n       pel approve <dir> [--all | --main]".into()),
+        _ => Err(HELP.into()),
     };
     std::thread::spawn(|| loop {
-        let pid = std::process::id().to_string();
-        let kb = match std::fs::read_to_string("/proc/self/statm") {
-            Ok(t) => t.split_whitespace().nth(1).and_then(|n| n.parse::<u64>().ok()).map(|n| n * 4),
-            Err(_) => std::process::Command::new("/bin/ps")
-                .args(["-o", "rss=", "-p", &pid])
-                .output()
-                .ok()
-                .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().ok()),
-        };
+        let kb = pel::pool::resident_kib(std::process::id());
         if kb.is_some_and(|k| k > 3 << 20) {
             eprintln!("error: pel itself went over 3GB of memory and stopped; this is a fault in pel, not in the program");
             std::process::exit(102);

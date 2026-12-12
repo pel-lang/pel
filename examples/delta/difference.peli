@@ -1,0 +1,23 @@
+spec fn difference(last: nat, c: nat) -> nat {
+    if c < last { c + 256 - last } else { c - last }
+}
+
+spec fn integrate(last: nat, d: nat) -> nat {
+    if last + d < 256 { last + d } else { last + d - 256 }
+}
+
+spec fn transform(last: nat, c: nat, decode: nat) -> nat {
+    if decode == 0 { difference(last, c) } else { integrate(last, c) }
+}
+
+spec fn remember(last: nat, c: nat, decode: nat) -> nat {
+    if decode == 0 { c } else { integrate(last, c) }
+}
+
+spec fn initial(d: nat, s: &[u8], n: nat) -> nat decreases n {
+    if n == 0 { 0 } else { remember(initial(d, s, n - 1), s[n - 1], d) }
+}
+
+spec fn frames(d: nat, s: &[u8], n: nat) -> [u8] decreases n {
+    if n == 0 { [] } else { frames(d, s, n - 1).push(transform(initial(d, s, n - 1), s[n - 1], d)) }
+}

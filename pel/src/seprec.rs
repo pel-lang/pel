@@ -107,7 +107,7 @@ fn redo(name: &str, cyc: &[String], text: &str) -> String {
     out
 }
 
-pub fn caller(out: &Path, name: &str, printed: &str, old: &str) -> Res<String> {
+pub fn caller(out: &Path, name: &str, printed: &str, old: &str) -> Res<(String, crate::sepgen::Retries)> {
     let ht = format!("theorem pel_{name}_contract: ");
     let at = old.find(&ht).ok_or("sep: no contract")?;
     let head = old[at..].split("\nproof").next().unwrap_or_default().to_string();
@@ -126,17 +126,17 @@ pub fn caller(out: &Path, name: &str, printed: &str, old: &str) -> Res<String> {
     if plain.contains("specd") {
         return Err("sep: a callee contract at another depth".into());
     }
-    let text = crate::sepgen::caller(out, name, printed, &format!("{plain}\nproof"))?;
+    let (text, retries) = crate::sepgen::caller(out, name, printed, &format!("{plain}\nproof"))?;
     let mut defs = String::new();
     for x in &cyc {
         defs += &dspec(out, name, x)?;
     }
-    let tail = old[at..].split_once("\nqed\n").map(|(_, t)| t).unwrap_or_default();
-    let fix = |t: &str| {
-        format!("{defs}{}\n\n{}", redo(name, &cyc, &t.replacen(&plain, &head, 1)).trim_end(), tail.trim_start())
+    let tail = old[at..].split_once("\nqed\n").map(|(_, t)| t.trim_start()).unwrap_or_default().to_string();
+    let name = name.to_string();
+    let fix = move |t: String| {
+        format!("{defs}{}\n\n{tail}", redo(&name, &cyc, &t.replacen(&plain, &head, 1)).trim_end())
     };
-    crate::sepgen::retry_map(name, &fix);
-    Ok(fix(&text))
+    Ok((fix(text), retries.map(fix)))
 }
 
 pub(crate) fn byte(start: &[crate::sepgen::Pt], a: &[u64], regs: &[crate::sepgen::Val]) -> crate::sepgen::Val {

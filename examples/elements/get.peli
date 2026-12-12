@@ -1,0 +1,3 @@
+pub trust fn get<T>(s: &[T], i: usize) -> (r: usize)
+    requires i < s.len()
+    ensures r == s[i];

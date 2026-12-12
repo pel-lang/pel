@@ -1,0 +1,64 @@
+define mail_sent h = sq_put (sq_put (sq_put h (spec_tail h) (sq_at h 5)) 0 (sq_at h 0 + 1)) 4 0;
+
+theorem mail_append: !h i. spec_queue h /\ i <= sq_at h 0 ==>
+  public_ring (mail_sent h) i = (if i = sq_at h 0 then sq_at h 5 else public_ring h i)
+proof
+  unfold [spec_queue_def]; intro
+  have inb "8 + MOD (sq_at h 1 + i) 256 < sq_len h" { use mail_mod "sq_at h 1 + i"; arith }
+  have pos "sq_at (mail_sent h) 1 = sq_at h 1"
+    { unfold [mail_sent_def, spec_tail_def]; rewrite [sq_at_put_if]; ifs; simp [] }
+  unfold [public_ring_def]; rewrite [pos]
+  cases "i = sq_at h 0"
+  { have eq "i = sq_at h 0" { assumption }; unfold_at inb [eq]; rewrite [eq]
+    unfold [mail_sent_def, spec_tail_def]; rewrite [sq_at_put_if, sq_len_put]; ifs; simp [] }
+  { have lt "i < sq_at h 0" { arith }; have bound "sq_at h 0 < 256" { arith }
+    use mail_distinct "sq_at h 1" "i" "sq_at h 0"
+    unfold [mail_sent_def, spec_tail_def]; rewrite [sq_at_put_if, sq_len_put]; ifs; simp [] }
+qed
+
+theorem mail_send: !h a b.
+  public_queue h a b /\ ~(sq_at h 4 = 0) /\ sq_at h 0 < sq_at h 2 ==>
+    public_queue (mail_sent h) a b /\ sq_at (mail_sent h) 0 = sq_at h 0 + 1 /\
+    sq_at (mail_sent h) 4 = 0 /\ sq_at (mail_sent h) 2 = sq_at h 2 /\ sq_at (mail_sent h) 3 = sq_at h 3
+proof
+  intro; unfold_at h1 [public_queue_def]
+  have raw "spec_queue h" { assumption }; unfold_at h1 [spec_queue_def]
+  have n "sq_at (mail_sent h) 0 = sq_at h 0 + 1"
+    { unfold [mail_sent_def]; rewrite [sq_at_put_if, sq_len_put]; ifs; simp [] }
+  have p "sq_at (mail_sent h) 4 = 0" { unfold [mail_sent_def]; rewrite [sq_at_put_if, sq_len_put]; ifs; simp [] }
+  have c "sq_at (mail_sent h) 6 = sq_at h 6"
+    { unfold [mail_sent_def, spec_tail_def]; rewrite [sq_at_put_if]; ifs; simp [] }
+  have v "sq_at (mail_sent h) 7 = sq_at h 7"
+    { unfold [mail_sent_def, spec_tail_def]; rewrite [sq_at_put_if]; ifs; simp [] }
+  have one "sq_at h 4 = 1" { arith }; use h8
+  unfold [public_queue_def]; conjs
+  { unfold [spec_queue_def, mail_sent_def, spec_tail_def]; rewrite [sq_at_put_if, sq_len_put]; ifs; simp []; arith }
+  { assumption }
+  { rewrite [c, n, p]; arith }
+  { rewrite [c, v]; assumption }
+  { rewrite [c, n]; intro
+    have le "i <= sq_at h 0" { arith }; use mail_append "h" "i"; rewrite [h17]
+    cases "i = sq_at h 0"
+    { have eq "i = sq_at h 0" { assumption }; rewrite [eq]; simp [] }
+    { ifs; apply h7; arith } }
+  { intro; arith }
+  { assumption }
+  { assumption }
+  { unfold [mail_sent_def, spec_tail_def]; rewrite [sq_at_put_if]; ifs; simp [] }
+  { unfold [mail_sent_def, spec_tail_def]; rewrite [sq_at_put_if]; ifs; simp [] }
+qed
+
+theorem pel_public_law: !q h a b.
+  public_queue h a b /\ sq_len q = 0 ==>
+  pel_main_requires q h /\ (!t r. pel_main_ensures q h t r ==>
+    (sq_at h 4 = 0 \/ sq_at h 0 = sq_at h 2 ==> r = 0 /\ t = h) /\
+    (~(sq_at h 4 = 0) /\ sq_at h 0 < sq_at h 2 ==>
+      r = 1 /\ public_queue t a b /\ sq_at t 0 = sq_at h 0 + 1 /\
+      sq_at t 4 = 0 /\ sq_at t 2 = sq_at h 2 /\ sq_at t 3 = sq_at h 3))
+proof
+  intro; split { unfold_at h1 [public_queue_def]; unfold [pel_main_requires_def]; split >> assumption }
+  unfold [pel_main_ensures_def]; intro; split { assumption }
+  { intro; use h4
+    have e "t = mail_sent h" { unfold [mail_sent_def]; assumption }
+    split { assumption } { rewrite [e]; apply mail_send >> assumption } }
+qed

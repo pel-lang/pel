@@ -133,12 +133,14 @@ fn map(e: &Expr, f: &dyn Fn(&Expr) -> Option<Expr>) -> Expr {
 
 fn plain(e: &Expr) -> Expr {
     map(e, &|e| match &e.kind {
-        ExprKind::Cast(x, t) if t == "u8" && matches!(&x.kind, ExprKind::Bin("%", _, y) if matches!(y.kind, ExprKind::Num(256))) => Some(plain(x)),
-        ExprKind::Cast(x, t) if t == "u8" => {
-            let by = Expr { line: e.line, kind: ExprKind::Num(256) };
+        ExprKind::Cast(x, t) if !t.ends_with('!') => {
+            let Some(n) = crate::syntax::cast_modulus(t) else { return Some(plain(x)) };
+            if matches!(&x.kind, ExprKind::Bin("%", _, y) if matches!(y.kind, ExprKind::Num(k) if k == n)) {
+                return Some(plain(x));
+            }
+            let by = Expr { line: e.line, kind: ExprKind::Num(n) };
             Some(Expr { line: e.line, kind: ExprKind::Bin("%", Box::new(plain(x)), Box::new(by)) })
         }
-        ExprKind::Cast(x, t) if !t.ends_with('!') => Some(plain(x)),
         _ => None,
     })
 }

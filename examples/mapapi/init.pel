@@ -1,0 +1,18 @@
+pub fn init(q: &[u8], h: &mut [u8]) -> (r: usize)
+    requires q.len() == 0, h.len() >= 1023
+    ensures
+        r == 0,
+        forall j in 0..1023: h[j] == 0,
+        forall j in 1023..h.len(): h[j] == old(h)[j]
+{
+    let mut i: usize = 0;
+    while i < 1023
+        invariant
+            forall j in 0..i: h[j] == 0,
+            forall j in 1023..h.len(): h[j] == old(h)[j]
+    {
+        h[i] = 0;
+        i = i + 1;
+    }
+    return 0;
+}

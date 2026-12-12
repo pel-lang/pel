@@ -84,12 +84,55 @@ pub fn check(name: &str, items: &[Item]) -> Res<()> {
 }
 
 fn run(name: &str, items: &[Item], typing: bool) -> Res<()> {
+    extend(&mut initial(name, typing), items)
+}
+
+fn initial(name: &str, typing: bool) -> Elab {
     let mut el = Elab { typing, ..Elab::default() };
     el.module.name = name.into();
     for name in crate::lower::FLOATS {
         el.specs.insert(name.0.to_string(), el.module.specs.len() as u32);
         el.module.specs.push(SpecFn { name: name.0.to_string(), params: vec![Kind::Int, Kind::Int], measure: None, body: Tree::Leaf(lit(0)) });
     }
+    el
+}
+
+pub(crate) struct Prefix(Elab);
+
+impl Prefix {
+    pub(crate) fn new(items: &[Item]) -> Res<Self> {
+        let mut el = initial("module", true);
+        extend(&mut el, items)?;
+        Ok(Self(el))
+    }
+
+    pub(crate) fn check(&mut self, items: &[Item]) -> Res<()> {
+        let el = &mut self.0;
+        let m = &el.module;
+        let (enums, specs, preds, funcs) = (m.enums.len(), m.specs.len(), m.preds.len(), m.funcs.len());
+        let (slots, labels) = (std::mem::take(&mut el.slots), std::mem::take(&mut el.labels));
+        let (ghost, binders) = (el.ghost, el.binders);
+        let result = extend(el, items);
+        (el.slots, el.labels, el.ghost, el.binders) = (slots, labels, ghost, binders);
+        for d in el.module.enums.drain(enums..) {
+            el.enums.remove(&d.name);
+        }
+        for d in el.module.specs.drain(specs..) {
+            el.specs.remove(&d.name);
+        }
+        for d in el.module.preds.drain(preds..) {
+            el.preds.remove(&d.name);
+        }
+        for d in el.module.funcs.drain(funcs..) {
+            el.funcs.remove(&d.name);
+        }
+        el.results.truncate(funcs);
+        el.quiet.truncate(funcs);
+        result
+    }
+}
+
+fn extend(el: &mut Elab, items: &[Item]) -> Res<()> {
     for item in items {
         match item {
             Item::Import(line, name, _) => return err(*line, format!("package {name} is not built yet")),
@@ -301,7 +344,7 @@ impl Elab {
 
     fn array(&self, scope: &Scope, e: &ast::Expr) -> Res<(u32, Ty)> {
         let (name, base) = match &e.kind {
-            ExprKind::Var(x) | ExprKind::Part(x, _, _) => (x, 0),
+            ExprKind::Var(x) | ExprKind::Part(x, ..) => (x, 0),
             ExprKind::Old(x) => (x, OLD),
             _ => return err(e.line, "expected a slice name"),
         };
@@ -338,8 +381,11 @@ impl Elab {
                 Term::Sel(a, Box::new(self.term(scope, i)?))
             }
             ExprKind::Neg(a) => mul(lit(-1), self.term(scope, a)?),
-            ExprKind::Cast(a, ty) if ty == "int" || (self.typing && ty != "u8") => self.term(scope, a)?,
-            ExprKind::Cast(..) => return err(e.line, "only `as nat` is allowed in specifications"),
+            ExprKind::Cast(a, ty) => match ast::cast_modulus(ty) {
+                Some(n) => Term::Mod(Box::new(self.term(scope, a)?), n),
+                None if ty == "int" || self.typing => self.term(scope, a)?,
+                None => return err(e.line, "expected `as nat`, `as u8`, `as u16` or `as u32` in a specification"),
+            },
             ExprKind::Bin(op, a, b) => {
                 let a = self.term(scope, a)?;
                 let b = self.term(scope, b)?;
@@ -803,7 +849,7 @@ impl Elab {
                 let (slot, ty) = self.array(scope, e)?;
                 Ok((vec![CallArg::Arr(slot)], VTy::Slice(ty)))
             }
-            ExprKind::Part(x, lo, hi) => {
+            ExprKind::Part(x, lo, hi, _) => {
                 let source = ast::Expr { line, kind: ExprKind::Var(x.clone()) };
                 let (slot, ty) = self.array(scope, &source)?;
                 let (lo, a) = self.expr(scope, lo, Some(self.size()))?;

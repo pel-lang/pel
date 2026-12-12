@@ -1,3 +1,4 @@
+import hashlib
 import os, re, shutil, subprocess, sys, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -18,6 +19,25 @@ def write(path, text):
         f.write(text)
 
 
+digests = {}
+
+
+def digest(path):
+    stat = os.stat(path)
+    key = (path, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+    if key not in digests:
+        h = hashlib.sha256()
+        with open(path, 'rb') as f:
+            for block in iter(lambda: f.read(1 << 20), b''):
+                h.update(block)
+        digests[key] = h.hexdigest()
+    return digests[key]
+
+
+def proof_key(files):
+    return hashlib.sha256(''.join(digest(f) for f in files).encode()).hexdigest()
+
+
 def prove(name, uses, save=True):
     thy = os.path.join(out, name + '.thy')
     cmd = [sys.executable, '-I', os.path.join(ROOT, 'hol', 'guard.py'), prover]
@@ -25,7 +45,7 @@ def prove(name, uses, save=True):
         cmd += ['--use', u]
     if save:
         cmd += ['--save', os.path.join(out, name + '.lib')]
-        write(os.path.join(out, name + '.uses'), ' '.join(uses))
+        write(os.path.join(out, name + '.uses'), '\n'.join(uses) + '\n')
     cmd += [thy, '--export', os.path.join(out, name + '.holproof')]
     start = time.time()
     env = dict(os.environ)
@@ -41,6 +61,18 @@ def prove(name, uses, save=True):
             env['PEL_LABEL_GIVEN'] = os.path.join(build, unit + '_body.given')
             env['PEL_GIVEN_REUSE'] = '1'
         env.setdefault('PEL_LABEL_STEPS', '360000000')
+    products = [os.path.join(out, name + ext) for ext in ('.lib', '.holproof')] if save else [os.path.join(out, unit + '.leak')]
+    stamp = os.path.join(out, name + '.sha256')
+    extra = [env[k] for k in ('PEL_LABEL_CERT', 'PEL_PLACES', 'PEL_LABEL_GIVEN') if env.get(k)]
+    key = proof_key([__file__, prover, thy, *uses, *extra])
+    if name != 'program_ct' and env.get('PEL_FRESH') != '1' and os.path.isfile(stamp) and all(os.path.isfile(f) for f in products):
+        if read(stamp) == key + '\n' + proof_key(products):
+            print('  kept %s (same proof inputs and outputs)' % name, flush=True)
+            return
+    if os.path.isfile(stamp):
+        os.remove(stamp)
+    if not save and os.path.isfile(products[0]):
+        os.remove(products[0])
     r = subprocess.run(cmd, capture_output=True, text=True, env=env)
     write(os.path.join(out, name + '.out'), r.stdout + r.stderr)
     if r.returncode != 0:
@@ -48,10 +80,14 @@ def prove(name, uses, save=True):
         sys.exit('ct: %s does not prove\n  %s' % (name, '\n  '.join(l[:900] for l in lines[-4:])))
     if not save:
         os.remove(os.path.join(out, name + '.holproof'))
+    if name != 'program_ct':
+        write(stamp, key + '\n' + proof_key(products))
     print('  proved %s (%.0f s)' % (name, time.time() - start), flush=True)
 
 
-names = sorted(f[:-len('_body.thy')] for f in os.listdir(build) if f.endswith('_body.thy'))
+requested = os.environ.get('PEL_CT_FUNCTIONS')
+names = sorted(requested.split(',')) if requested else sorted(
+    f[:-len('_body.thy')] for f in os.listdir(build) if f.endswith('_body.thy'))
 body = {n: read(os.path.join(build, n + '_body.thy')) for n in names}
 callees, hyps = {}, {}
 given = set()
@@ -79,15 +115,14 @@ def visit(n):
 for n in names:
     visit(n)
 
-any_uses = read(os.path.join(build, names[0] + '_body.uses')).split()
+any_uses = read(os.path.join(build, names[0] + '_body.uses')).splitlines()
 model = os.path.dirname([u for u in any_uses if u.endswith('/closing.lib')][0])
-obs_uses = read(os.path.join(model, 'closing.uses')).split() + [os.path.join(model, 'closing.lib')]
-if not (os.environ.get('CT_KEEP') and os.path.exists(os.path.join(out, 'obs.lib'))):
-    write(os.path.join(out, 'obs.thy'), read(os.path.join(ROOT, 'prover', 'theories', 'obs.thy')))
-    prove('obs', obs_uses)
+obs_uses = read(os.path.join(model, 'closing.uses')).splitlines() + [os.path.join(model, 'closing.lib')]
+write(os.path.join(out, 'obs.thy'), read(os.path.join(ROOT, 'prover', 'theories', 'obs.thy')))
+prove('obs', obs_uses)
 obs_lib = os.path.join(out, 'obs.lib')
 given_lib = os.path.join(out, 'obsgiven.lib')
-if given and not (os.environ.get('CT_KEEP') and os.path.exists(given_lib)):
+if given:
     write(os.path.join(out, 'obsgiven.thy'), read(os.path.join(ROOT, 'prover', 'theories', 'obsgiven.thy')))
     prove('obsgiven', obs_uses + [obs_lib])
 regs, depth = {}, {}
@@ -125,7 +160,7 @@ def function_given(name):
     sys.path.insert(0, os.path.join(ROOT, 'hol'))
     import ctgiven
     count = ctgiven.make(build, name, os.path.join(out, name + '_ct.thy'))
-    uses = read(os.path.join(build, name + '_body.uses')).split() + [os.path.join(build, name + '_body.lib'), obs_lib, given_lib]
+    uses = read(os.path.join(build, name + '_body.uses')).splitlines() + [os.path.join(build, name + '_body.lib'), obs_lib, given_lib]
     prove(name + '_ct', uses)
     regs[name] = [0, 2, 30]
     depth[name] = 'given'
@@ -148,10 +183,8 @@ def function(name):
     head, proof = t.split('\nproof\n', 1)
     m = re.match(r'theorem pel_%s_tri: !([^.]*)\.' % name, head)
     proof = re.sub(r'\bapply (cs_[a-z0-9_]+)\b', lambda x: 'apply ' + x.group(1) + '_o', proof)
-    uses = read(os.path.join(build, name + '_body.uses')).split() + [os.path.join(build, name + '_body.lib'), obs_lib]
+    uses = read(os.path.join(build, name + '_body.uses')).splitlines() + [os.path.join(build, name + '_body.lib'), obs_lib]
     leakf = os.path.join(out, name + '.leak')
-    if os.path.exists(leakf):
-        os.remove(leakf)
     h1 = head.replace(m.group(0), 'theorem pel_%s_trox: !%s%s (ox:seq) (oy:seq). (!a b:seq. a = b) ==>' % (name, m.group(1), lcq))
     h1 = h1.replace('\n  tri f (cst', '\n  tro f ox oy (cst')
     p1 = 'intro\n  have anyobs "!a b:seq. a = b" { assumption }\n' + proof.split('intro\n', 1)[1]
@@ -193,6 +226,14 @@ def function(name):
     term = expand(tree([under(x) for x in ext], name + ': return'), set())
     lin = os.path.join(out, name + '.leakin')
     write(lin, ''.join('loop %s\t%s\n' % (n, loop(n)) for n in back))
+    restore = []
+    for param, reg in re.findall(r'\bsq_len (s_\w+) = r (\d+)\b', head):
+        term, changed = re.subn(r'\bsq_len ' + param + r'\b', 'r ' + reg, term)
+        if changed:
+            restore.append(f'  have len{reg} "r {reg} = sq_len {param}" {{ arith }}\n  rewrite [len{reg}]\n  clear len{reg}\n')
+    reads = sorted(set(re.findall(r'\bsq_at (s_\w+)\b', term)))
+    if reads:
+        sys.exit(f"ct: {name}: unresolved slice reads in the observation expression for {', '.join(reads)}")
     regs[name] = sorted(set(int(k) for k in re.findall(r'\br (\d+)\b', term)))
     xterm = re.sub(r'\br (\d+)\b', lambda x: 'x' + x.group(1), term)
     pre = 'define pel_%s_leak%s (q:num) (ox:seq) %s = %s;\n\n' % (name, lcq, ' '.join('(x%d:num)' % k for k in regs[name]), xterm)
@@ -200,6 +241,7 @@ def function(name):
     h2 = head.replace(m.group(0), 'theorem pel_%s_tro: !%s%s (ox:seq).' % (name, m.group(1), lcq))
     h2 = h2.replace('\n  tri f (cst', '\n  tro f ox (%s) (cst' % stated)
     p2 = proof.replace('"join=', '"leakin=%s" "join=' % lin)
+    p2 = p2.replace('intro\n', 'intro\n' + ''.join(restore), 1)
     j = s.index('theorem pel_%s_contract:' % name)
     c = s[j:].split('\nqed\n')[0] + '\nqed\n'
     lk = '(\\a o. pel_%s_leak%s q o %s)' % (name, lca, ' '.join('(a %d)' % k for k in regs[name]))
@@ -230,10 +272,6 @@ for n in order:
         print('constant time: %d functions have their theorem pel_F_ct (%s); %s is left out, so there is no program_ct' % (len(done), ' '.join(done), n))
         sys.exit(0)
     meta = os.path.join(out, n + '.meta')
-    if os.environ.get('CT_KEEP') and os.path.exists(meta) and os.path.exists(os.path.join(out, n + '_ct.lib')):
-        r, d = read(meta).split('\n')
-        regs[n], depth[n] = [int(k) for k in r.split()], d
-        continue
     if n in given:
         function_given(n)
     else:
@@ -477,8 +515,14 @@ if lines[-1].strip() != 'assumption':
 text += 'theorem program_ct: %s\nproof\n%s\n%s\nqed\n\n' % (stmt2, '\n'.join(lines[:-1]), fold)
 same = ' /\\ '.join('g %d = k %d' % (r, r) for r in main_regs)
 text += 'theorem program_leak_reads: !p (g:num -> num) (k:num -> num) o. %s ==> program_leak p g o = program_leak p k o\nproof\n  intro; unfold [program_leak_def]; simp []\nqed\n' % same
+public = (0, 1, 2, 3, 30, 31)
+if set(main_regs).issubset(public):
+    fixed = ' /\\ '.join('g %d = k %d' % (r, r) for r in public)
+    text += '\ntheorem program_observations: ?leak.\n  (%s) /\\\n' % stmt2.replace('(program_leak p)', '(leak p)')
+    text += '  (!p (g:num -> num) (k:num -> num) o. %s ==> leak p g o = leak p k o)\n' % fixed
+    text += 'proof\n  exists "program_leak"\n  split { intro; apply program_ct >> assumption } { intro; apply program_leak_reads >> assumption }\nqed\n'
 write(os.path.join(out, 'program_ct.thy'), text)
-uses = read(os.path.join(build, 'program.uses')).split() + [os.path.join(build, 'program.lib'), obs_lib] + [os.path.join(out, n + '_ct.lib') for n in order]
+uses = read(os.path.join(build, 'program.uses')).splitlines() + [os.path.join(build, 'program.lib'), obs_lib] + [os.path.join(out, n + '_ct.lib') for n in order]
 prove('program_ct', uses)
 print('theorem: program_ct in %s' % os.path.join(out, 'program_ct.thy'))
 print('  what the whole program lets be observed is program_leak p, a function of the registers %s at entry' % ' '.join('x%d' % r for r in main_regs))

@@ -1,0 +1,378 @@
+{
+  "cases": {
+    "checksum": {
+      "development_builds": [
+        {
+          "error": "error: /checksum/main.pel: line 8: sum_octets is not a spec fn returning nat",
+          "seconds": 0.01,
+          "source": "24e44fa8e5d65d9f00736c5ad53e2bff4f54886473246b08cf9a586468dfdd51",
+          "status": 1
+        },
+        {
+          "error": "error: /checksum/main.pel: pel could not prove that main meets its contract",
+          "seconds": 3.47,
+          "source": "020be7c5f0f48d06e0a41eaba143b91fa54db99cfe3740e1082f6a405ed34137",
+          "status": 1
+        },
+        {
+          "error": "error: /checksum/main.pel: line 16: expected {, found ;",
+          "seconds": 0.01,
+          "source": "c948a190cf86cea1543e05db88cb5752a03d90c94a4642785dbf347126010dad",
+          "status": 1
+        },
+        {
+          "error": "error: /checksum/main.pel: pel could not prove that main meets its contract",
+          "seconds": 4.0,
+          "source": "1831d3a916f41ac0d16f13799302540582aea5b4e992df0ba27097cfb364eb25",
+          "status": 1
+        },
+        {
+          "seconds": 3.48,
+          "source": "6908db12ab871f1acde425eee5ff0ed2738e76b8bd821d9ac5b993f40067bac4",
+          "status": 0
+        }
+      ],
+      "elf": "aac18f7fb40e4dfc5d4b07fa04695008ca403e0611d9c50e174deb34cc438fca",
+      "inferences": 3355505,
+      "linked_bytes": 72,
+      "linux_vectors": 355,
+      "macos_vectors": 355,
+      "pack_bytes": 31384396,
+      "policy": "cb1a164245262db1562a11dd658def2db02aa8e192f4f1c4019870e16a39b0b6",
+      "proofs": 30,
+      "seconds": {
+        "approve": 0.016,
+        "build": 3.583,
+        "linux": 6.608,
+        "native": 1.227,
+        "pack": 0.572,
+        "policy": 5.426,
+        "rebuild": 0.038,
+        "replay": 5.648,
+        "report": 0.004
+      },
+      "source": "6908db12ab871f1acde425eee5ff0ed2738e76b8bd821d9ac5b993f40067bac4",
+      "stack_bytes": 0,
+      "steps_bound": "((3 + 10) + (10 * input.len()))"
+    },
+    "decimal": {
+      "development_builds": [
+        {
+          "seconds": 4.0,
+          "source": "37d55189ad178e9acb344395c7064f3e7706201be635dcbc52c2257c31008fb5",
+          "status": 0
+        }
+      ],
+      "elf": "d611cf28823f3a93206ecbb2b70216c5f499cc8df7bbe05971012b1adfd0fa52",
+      "inferences": 3414399,
+      "linked_bytes": 200,
+      "linux_vectors": 358,
+      "macos_vectors": 358,
+      "pack_bytes": 31906867,
+      "policy": "516cd6d03fd42faea056a41e99aaa132c37ccca093758bb2f3811f7505823a85",
+      "proofs": 30,
+      "seconds": {
+        "approve": 0.016,
+        "build": 4.008,
+        "linux": 6.342,
+        "native": 1.317,
+        "pack": 0.59,
+        "policy": 5.258,
+        "rebuild": 0.041,
+        "replay": 5.743,
+        "report": 0.004
+      },
+      "source": "37d55189ad178e9acb344395c7064f3e7706201be635dcbc52c2257c31008fb5",
+      "stack_bytes": 0,
+      "steps_bound": "((3 + 39) + (39 * (0 + (input.len() + 1))))"
+    },
+    "header": {
+      "development_builds": [
+        {
+          "seconds": 3.63,
+          "source": "f2f3bad0383cdcc3c2a94c71ea3a8dffc2a13bd70c70c2c547938229a1a944a8",
+          "status": 0
+        }
+      ],
+      "elf": "b0aff6b2b7efd329cbfba88274981e2faad8fe1fdec6571207b5b7a72f24b488",
+      "inferences": 3400169,
+      "linked_bytes": 120,
+      "linux_vectors": 355,
+      "macos_vectors": 355,
+      "pack_bytes": 31751384,
+      "policy": "571684686d1ab1b2051f38df27a60f54e80c7009a3af5a3929664a77c1a5670f",
+      "proofs": 30,
+      "seconds": {
+        "approve": 0.016,
+        "build": 3.587,
+        "linux": 6.259,
+        "native": 1.239,
+        "pack": 0.577,
+        "policy": 5.107,
+        "rebuild": 0.042,
+        "replay": 5.655,
+        "report": 0.004
+      },
+      "source": "f2f3bad0383cdcc3c2a94c71ea3a8dffc2a13bd70c70c2c547938229a1a944a8",
+      "stack_bytes": 0,
+      "steps_bound": "((12 + 12) + (12 * input.len()))"
+    },
+    "hex": {
+      "development_builds": [
+        {
+          "error": "error: /hex/main.pel: line 10: ascii4 is not a spec fn returning nat",
+          "seconds": 0.01,
+          "source": "c87d46a0a620d92dc2a29b8b811bdb6994cdb53857528fe25af619abbd2b390e",
+          "status": 1
+        },
+        {
+          "error": "error: /hex/main.pel: pel could not prove that main meets its contract",
+          "seconds": 7.05,
+          "source": "045995ef42f706e9e68eaf99321dab93ab74df5c020d0c053f8a4277d90cd98d",
+          "status": 1
+        },
+        {
+          "error": "error: /hex/main.pel: line 24: unknown function ascii4",
+          "seconds": 0.01,
+          "source": "b8428473cd7ddb120f6ece6ef3bcc6f42eb2181522c7e553395f6fef8592464e",
+          "status": 1
+        },
+        {
+          "error": "error: /hex/main.pel: pel could not prove that main meets its contract",
+          "seconds": 8.3,
+          "source": "695c28ed2f186450a3519ea60cdac45e8426a43ae0b255c83372b39c981724a7",
+          "status": 1
+        },
+        {
+          "seconds": 13.26,
+          "source": "1fa68ce69280b593b2b0d31b60971b84d9b2e33707d053cd35196dabd294ffcd",
+          "status": 0
+        }
+      ],
+      "elf": "80760c61146f1afe02987090f7ead92d1da7af8b81a3ee6b3da24b4c77f825e0",
+      "inferences": 3488774,
+      "linked_bytes": 200,
+      "linux_vectors": 357,
+      "macos_vectors": 357,
+      "pack_bytes": 32490246,
+      "policy": "801ee65c315f4da521d4912e5151b2c84c2f74d0415e437084ffb81f428d5578",
+      "proofs": 30,
+      "seconds": {
+        "approve": 0.017,
+        "build": 14.545,
+        "linux": 6.534,
+        "native": 1.232,
+        "pack": 0.591,
+        "policy": 5.717,
+        "rebuild": 0.044,
+        "replay": 6.141,
+        "report": 0.004
+      },
+      "source": "1fa68ce69280b593b2b0d31b60971b84d9b2e33707d053cd35196dabd294ffcd",
+      "stack_bytes": 0,
+      "steps_bound": "((13 + 30) + (30 * (2 * input.len())))"
+    },
+    "keyfold": {
+      "development_builds": [
+        {
+          "seconds": 4.73,
+          "source": "671437a6d3d4f14fb4b476dc3f6bc866701a66fffe5b4886290d9f782d9e6113",
+          "status": 0
+        }
+      ],
+      "elf": "ef88b70ea6ed427a708aad10bf1e2510f36d29b1b26737f6c215da658609cdf9",
+      "inferences": 3448090,
+      "linked_bytes": 208,
+      "linux_vectors": 355,
+      "macos_vectors": 355,
+      "pack_bytes": 32167031,
+      "policy": "4acd104217cc0d0765adaab60d1965e2eb22cc9cbab3ec7c5a4d39e2eff517a7",
+      "proofs": 30,
+      "seconds": {
+        "approve": 0.016,
+        "build": 4.587,
+        "linux": 25.248,
+        "native": 2.917,
+        "pack": 2.146,
+        "policy": 6.514,
+        "rebuild": 0.04,
+        "replay": 33.839,
+        "report": 0.004
+      },
+      "source": "671437a6d3d4f14fb4b476dc3f6bc866701a66fffe5b4886290d9f782d9e6113",
+      "stack_bytes": 0,
+      "steps_bound": "((3 + 40) + (40 * (0 + (input.len() + 1))))"
+    },
+    "mask": {
+      "development_builds": [
+        {
+          "seconds": 3.48,
+          "source": "67a75d22dc0f90d6f30dbb2b526d3da1b8cd0f2d8f90098ed8d8d0a64816efe6",
+          "status": 0
+        }
+      ],
+      "elf": "4ecd965d9a0df5003f44d17db6603173677dd024712cf4d4e3e22670e8b8bb2b",
+      "inferences": 3367272,
+      "linked_bytes": 68,
+      "linux_vectors": 355,
+      "macos_vectors": 355,
+      "pack_bytes": 31468563,
+      "policy": "05ba8b8b1478f95401b11e2fa5f470a0fa387d1a34d1b79131397c26b620e87e",
+      "proofs": 30,
+      "seconds": {
+        "approve": 0.027,
+        "build": 16.107,
+        "linux": 14.767,
+        "native": 3.929,
+        "pack": 1.908,
+        "policy": 16.852,
+        "rebuild": 0.078,
+        "replay": 15.882,
+        "report": 0.013
+      },
+      "source": "67a75d22dc0f90d6f30dbb2b526d3da1b8cd0f2d8f90098ed8d8d0a64816efe6",
+      "stack_bytes": 0,
+      "steps_bound": "((2 + 10) + (10 * input.len()))"
+    },
+    "packet": {
+      "development_builds": [
+        {
+          "error": "error: /packet/main.pel: pel could not prove that main meets its contract",
+          "seconds": 4.54,
+          "source": "d67cb68a8b2e5bb39338a8aaec0d16d6e5ca7a47e502aa058c0693eafb2bb66c",
+          "status": 1
+        },
+        {
+          "seconds": 3.1,
+          "source": "8c554b0c5754ba49e95d5a9b669268f47409adc77816fa2d78234b5f680972b6",
+          "status": 0
+        }
+      ],
+      "elf": "25b7146a46f18d7ee5e6c2e1833e8ff048b42506d1ba45ae030fa996d1cf1962",
+      "inferences": 3336415,
+      "linked_bytes": 148,
+      "linux_vectors": 610,
+      "macos_vectors": 610,
+      "pack_bytes": 31202915,
+      "policy": "dbb9d548672407524b2752d1d130123b15a5e37dbfd453f7160629914d8b5d03",
+      "proofs": 29,
+      "seconds": {
+        "approve": 0.033,
+        "build": 6.235,
+        "linux": 11.452,
+        "native": 5.409,
+        "pack": 1.145,
+        "policy": 12.608,
+        "rebuild": 0.07,
+        "replay": 8.863,
+        "report": 0.009
+      },
+      "source": "8c554b0c5754ba49e95d5a9b669268f47409adc77816fa2d78234b5f680972b6",
+      "stack_bytes": 0,
+      "steps_bound": null
+    },
+    "pad": {
+      "development_builds": [
+        {
+          "seconds": 3.49,
+          "source": "4c23407646d76606105a98d458e0336497dfe63ae2784a4bce0b280c5befcf0d",
+          "status": 0
+        }
+      ],
+      "elf": "ed5cb9fe4570f9c75a3ce8b237e213493a1914b17a83d1ead7831b6cb5bb27fa",
+      "inferences": 3382022,
+      "linked_bytes": 112,
+      "linux_vectors": 355,
+      "macos_vectors": 355,
+      "pack_bytes": 31614546,
+      "policy": "ad85e72bc3b588534100202c54304f26662646152a3f534c8810182301973fbd",
+      "proofs": 30,
+      "seconds": {
+        "approve": 0.023,
+        "build": 6.172,
+        "linux": 8.428,
+        "native": 2.502,
+        "pack": 0.893,
+        "policy": 7.788,
+        "rebuild": 0.063,
+        "replay": 8.095,
+        "report": 0.009
+      },
+      "source": "4c23407646d76606105a98d458e0336497dfe63ae2784a4bce0b280c5befcf0d",
+      "stack_bytes": 0,
+      "steps_bound": "((12 + 10) + (10 * 16))"
+    },
+    "rotate": {
+      "development_builds": [
+        {
+          "seconds": 3.47,
+          "source": "38223954d41d9ddf08bfe60b8723a97e4abab3f494e0257ff4dc0749a2183d3c",
+          "status": 0
+        }
+      ],
+      "elf": "2f41ff61749f01eb704289bca54a15eefba1788bbbe063794a7941ab08798023",
+      "inferences": 3372333,
+      "linked_bytes": 76,
+      "linux_vectors": 355,
+      "macos_vectors": 355,
+      "pack_bytes": 31506619,
+      "policy": "3f556a3b239d4d6922b7269c287df4cf2ff62b69687ee2ddc3adb86069b1bddd",
+      "proofs": 30,
+      "seconds": {
+        "approve": 0.019,
+        "build": 4.639,
+        "linux": 6.451,
+        "native": 1.372,
+        "pack": 0.642,
+        "policy": 6.21,
+        "rebuild": 0.05,
+        "replay": 6.058,
+        "report": 0.005
+      },
+      "source": "38223954d41d9ddf08bfe60b8723a97e4abab3f494e0257ff4dc0749a2183d3c",
+      "stack_bytes": 0,
+      "steps_bound": "((2 + 11) + (11 * input.len()))"
+    },
+    "stripcr": {
+      "development_builds": [
+        {
+          "error": "error: /stripcr/main.pel: pel could not prove that main meets its contract",
+          "seconds": 5.63,
+          "source": "a9ebd897c9170c62bdf95e19dda7353f0b82ecfb8ae0c23c45c13513f5901dd3",
+          "status": 1
+        },
+        {
+          "seconds": 3.64,
+          "source": "ab24fea924ee6babec5d6c546241f472981c7461798790e69534b1352cc31f90",
+          "status": 0
+        }
+      ],
+      "elf": "b5178dbe6b71f1e2481c70fcb1bfd97df252f15fcc75bd2b2eab0256ddd8aacb",
+      "inferences": 3398596,
+      "linked_bytes": 116,
+      "linux_vectors": 355,
+      "macos_vectors": 355,
+      "pack_bytes": 31759128,
+      "policy": "9768fa7e38c92db4ca55666426a703c195ae2e9477083114ea778c804d31c693",
+      "proofs": 30,
+      "seconds": {
+        "approve": 0.016,
+        "build": 3.822,
+        "linux": 5.984,
+        "native": 1.234,
+        "pack": 0.566,
+        "policy": 5.083,
+        "rebuild": 0.04,
+        "replay": 5.553,
+        "report": 0.004
+      },
+      "source": "ab24fea924ee6babec5d6c546241f472981c7461798790e69534b1352cc31f90",
+      "stack_bytes": 0,
+      "steps_bound": "((18 + 7) + (7 * input.len()))"
+    }
+  },
+  "initial_tools": true,
+  "linux": true,
+  "lock": "8aa3854b11dac382ab29e9300cf129e5788e2c2144f6b9fa36b59c845ea2f01b",
+  "passed": 10
+}

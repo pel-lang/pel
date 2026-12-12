@@ -1,0 +1,23 @@
+pub fn fill_prefix(out: &mut [u8], value: usize, count: usize) -> (r: usize)
+    ensures
+        r <= out.len(),
+        r <= count,
+        r < count ==> r == out.len(),
+        forall j in r..out.len(): out[j] == old(out)[j],
+        forall j in 0..r: out[j] == value % 256
+{
+    let mut i: usize = 0;
+    while i < count
+        invariant
+            i <= out.len(),
+            i <= count,
+            forall j in i..out.len(): out[j] == old(out)[j],
+            forall j in 0..i: out[j] == value % 256
+        decreases count - i
+    {
+        if i >= out.len() { return i; }
+        out[i] = value as u8;
+        i = i + 1;
+    }
+    return i;
+}

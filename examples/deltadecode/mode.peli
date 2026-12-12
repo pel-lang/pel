@@ -1,0 +1,7 @@
+spec fn reply(h: &[u8], c: nat) -> nat {
+    transform(h[0], c, 1)
+}
+
+spec fn advance(h: &[u8], c: nat) -> [u8] {
+    h.put(0, remember(h[0], c, 1))
+}

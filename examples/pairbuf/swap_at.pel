@@ -1,0 +1,12 @@
+pub fn swap_at(a: &mut [u64], b: &mut [u64], i: usize, j: usize) -> (r: usize)
+    requires i < a.len(), j < b.len()
+    ensures
+        r == 1, a[i] == old(b)[j], b[j] == old(a)[i],
+        forall k in 0..a.len(): k != i ==> a[k] == old(a)[k],
+        forall k in 0..b.len(): k != j ==> b[k] == old(b)[k]
+{
+    let x = a[i];
+    a[i] = b[j];
+    b[j] = x;
+    return 1;
+}

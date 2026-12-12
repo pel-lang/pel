@@ -1,0 +1,5 @@
+pub fn first(word: usize) -> (r: usize)
+    ensures r == (word >> 56) as u8
+{
+    return ((word >> 56) as u8) as usize;
+}

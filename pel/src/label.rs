@@ -239,7 +239,8 @@ pub fn link(root: &Path, out: &Path, unit: &str, file: &str, ok: bool) -> Res<()
     }
     let path = out.join(format!("{unit}.link.json"));
     let text = format!(
-        "{{ \"function\": {}, \"file\": {}, \"proved\": {ok}, \"labels\": [\n{}\n] }}\n",
+        "{{ \"schema\": \"pel-link-1\", \"build_id\": {}, \"function\": {}, \"file\": {}, \"proved\": {ok}, \"labels\": [\n{}\n] }}\n",
+        crate::evidence::build_id(),
         quoted(unit),
         quoted(file),
         items.join(",\n")
@@ -268,7 +269,7 @@ fn stem(name: &str) -> &str {
     }
 }
 
-fn entries(root: &Path, unit: &str) -> Res<Vec<(String, usize, PathBuf, PathBuf)>> {
+pub(crate) fn entries(root: &Path, unit: &str) -> Res<Vec<(String, usize, PathBuf, PathBuf)>> {
     let path = root.join(format!("{unit}.labels"));
     let Ok(text) = std::fs::read_to_string(&path) else { return Ok(vec![]) };
     let mut out = vec![];

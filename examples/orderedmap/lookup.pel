@@ -1,0 +1,20 @@
+pub fn lookup(q: &[u8], h: &mut [u8]) -> (r: usize)
+    requires q.len() == 2, h.len() >= 1023, present(q, h) ==> position(q, h) < 255
+    ensures
+        h == old(h),
+        !present(q, old(h)) ==> r == 0,
+        q[1] != 0 && version(q, old(h)) != q[1] ==> r == 0,
+        present(q, old(h)) && (q[1] == 0 || version(q, old(h)) == q[1]) ==>
+            r == version(q, old(h)) * 256 + old(h)[cell(q, old(h))]
+{
+    let k = q[0] as usize;
+    let i = h[k] as usize;
+    if i == h[k + 1] as usize {
+        return 0;
+    }
+    let g = h[257 + k];
+    if q[1] != 0 && g != q[1] {
+        return 0;
+    }
+    return g as usize * 256 + h[768 + i] as usize;
+}

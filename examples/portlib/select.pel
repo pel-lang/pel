@@ -1,0 +1,10 @@
+pub fn select(actual: usize, expected: usize, yes: usize, no: usize) -> (r: usize)
+    ensures
+        actual == expected ==> r == yes,
+        actual != expected ==> r == no
+{
+    if actual != expected {
+        return no;
+    }
+    return yes;
+}

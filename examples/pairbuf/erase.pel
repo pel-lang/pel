@@ -1,0 +1,13 @@
+pub fn erase(values: &mut [u64], present: &mut [u8], i: usize) -> (r: usize)
+    ensures
+        i < values.len() && i < present.len() ==> r == 1 && values[i] == 0 && present[i] == 0,
+        i >= values.len() || i >= present.len() ==> r == 0 && values == old(values) && present == old(present),
+        forall j in 0..values.len(): j != i ==> values[j] == old(values)[j],
+        forall j in 0..present.len(): j != i ==> present[j] == old(present)[j]
+{
+    if i >= present.len() { return 0; }
+    if i >= values.len() { return 0; }
+    present[i] = 0;
+    values[i] = 0;
+    return 1;
+}

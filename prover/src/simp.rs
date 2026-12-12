@@ -391,6 +391,7 @@ pub struct Simp {
     rules: Vec<Rc<Rule>>,
     cong: Option<Rc<Thm>>,
     depth: u32,
+    seal_after: u32,
     fuel: Rc<Cell<u32>>,
     memo: std::cell::RefCell<std::collections::HashMap<Term, Option<Thm>, pel_hol::term::FxBuild>>,
 }
@@ -436,7 +437,12 @@ impl Simp {
     pub fn over(thms: &[Thm], rest: &[Rc<Rule>]) -> Res<Simp> {
         let mut all = Simp::rules(thms)?;
         all.extend(rest.iter().cloned());
-        Ok(Simp { base: Rc::new(RuleSet::new(all)), rules: vec![], cong: None, depth: 3, fuel: Rc::new(Cell::new(FUEL.with(|f| f.get()))), memo: Default::default() })
+        Ok(Simp { base: Rc::new(RuleSet::new(all)), rules: vec![], cong: None, depth: 3, seal_after: SEAL_AFTER, fuel: Rc::new(Cell::new(FUEL.with(|f| f.get()))), memo: Default::default() })
+    }
+
+    pub fn for_image(mut self) -> Simp {
+        self.seal_after = 32_768;
+        self
     }
 
     pub fn with_cong(mut self, cong: Thm) -> Simp {
@@ -455,6 +461,7 @@ impl Simp {
             rules: self.rules.clone(),
             cong: self.cong.clone(),
             depth: self.depth,
+            seal_after: self.seal_after,
             fuel: self.fuel.clone(),
             memo: Default::default(),
         }
@@ -506,7 +513,7 @@ impl Simp {
             PENDING.set(start);
             return Ok(None);
         }
-        if PENDING.get() - start <= SEAL_AFTER {
+        if PENDING.get() - start <= self.seal_after {
             return Ok(th);
         }
         PENDING.set(start);

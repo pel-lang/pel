@@ -1,0 +1,14 @@
+pub fn change(q: &[u8], h: &mut [u8]) -> (r: usize)
+    requires q.len() == 3, h.len() >= 1023, present(q, h) ==> position(q, h) < 255
+    ensures
+        !active(q, old(h)) ==> r == 0 && h == old(h),
+        active(q, old(h)) ==> r == 1 && h == old(h).put(cell(q, old(h)), q[2])
+{
+    let k = q[0] as usize;
+    let i = h[k] as usize;
+    if i == h[k + 1] as usize || h[257 + k] != q[1] {
+        return 0;
+    }
+    h[768 + i] = q[2];
+    return 1;
+}

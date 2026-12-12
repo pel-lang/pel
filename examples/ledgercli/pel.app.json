@@ -1,0 +1,11 @@
+{
+  "name": "ledgercli",
+  "entry": "entry.c",
+  "dependencies": [
+    {
+      "name": "ledger",
+      "version": "1.0.0",
+      "path": "../hashmap"
+    }
+  ]
+}

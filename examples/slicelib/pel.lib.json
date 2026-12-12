@@ -1,0 +1,13 @@
+{
+  "name": "slices",
+  "version": "1.0.0",
+  "exports": [
+    "first_repeat",
+    "first_of",
+    "copy_pad",
+    "init_record",
+    "write_field",
+    "clear_blocks",
+    "concat"
+  ]
+}

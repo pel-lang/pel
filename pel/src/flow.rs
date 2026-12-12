@@ -35,7 +35,7 @@ fn exits(s: &Stmt) -> bool {
     }
 }
 
-fn has(body: &[Stmt], what: &dyn Fn(&Stmt) -> bool) -> bool {
+pub(crate) fn has(body: &[Stmt], what: &dyn Fn(&Stmt) -> bool) -> bool {
     body.iter().any(|s| {
         what(s)
             || match &s.kind {
@@ -52,7 +52,7 @@ fn calling(e: &Expr) -> bool {
         ExprKind::Call(f, _) if !f.starts_with('#') && !crate::lower::FLOATS.iter().any(|n| n.0 == f) => true,
         ExprKind::Call(_, a) | ExprKind::Make(_, _, a) => a.iter().any(calling),
         ExprKind::Len(a) | ExprKind::Not(a) | ExprKind::Neg(a) | ExprKind::Cast(a, _) => calling(a),
-        ExprKind::Index(a, b) | ExprKind::Bin(_, a, b) | ExprKind::Part(_, a, b) => calling(a) || calling(b),
+        ExprKind::Index(a, b) | ExprKind::Bin(_, a, b) | ExprKind::Part(_, a, b, _) => calling(a) || calling(b),
         ExprKind::If(a, b, c) => calling(a) || calling(b) || calling(c),
         ExprKind::Match(a, arms) => calling(a) || arms.iter().any(|(_, e)| calling(e)),
         _ => false,

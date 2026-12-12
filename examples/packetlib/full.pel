@@ -1,0 +1,8 @@
+pub fn full(b: &[u8], i: usize) -> (r: usize)
+    requires i + 4 <= b.len()
+    ensures r == 16777216 * b[i] + 65536 * b[i + 1] + 256 * b[i + 2] + b[i + 3], r < 4294967296
+{
+    let high = half(b, i);
+    let low = half(b, i + 2);
+    return 65536 * high + low;
+}

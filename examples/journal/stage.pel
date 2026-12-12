@@ -1,0 +1,10 @@
+pub fn stage(q: &[u8], h: &mut [u8]) -> (r: usize)
+    requires available(h), q.len() == 3, record(q[1], q[2])
+    ensures r == 0, h == old(h).put(0, 3).put(2, q[0]).put(3, q[1]).put(4, q[2])
+{
+    h[0] = 3;
+    h[2] = q[0];
+    h[3] = q[1];
+    h[4] = q[2];
+    return 0;
+}

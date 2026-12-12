@@ -1,0 +1,7 @@
+pub fn release(q: &[u8], h: &mut [u8]) -> (r: usize)
+    requires q.len() == 1, q[0] <= 1, opened(h)
+    ensures r == q[0], h == old(h).put(0, 0)
+{
+    h[0] = 0;
+    return q[0] as usize;
+}

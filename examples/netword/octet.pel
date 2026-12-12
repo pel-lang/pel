@@ -1,0 +1,22 @@
+pub fn octet(value: usize, index: usize) -> (r: usize)
+    ensures
+        index == 0 ==> r == (value / 16777216) % 256,
+        index == 1 ==> r == (value / 65536) % 256,
+        index == 2 ==> r == (value / 256) % 256,
+        index == 3 ==> r == value % 256,
+        4 <= index ==> r == 256
+{
+    if index >= 4 {
+        return 256;
+    }
+    let mut n = value;
+    if index == 0 {
+        n = value / 16777216;
+    } else if index == 1 {
+        n = value / 65536;
+    } else if index == 2 {
+        n = value / 256;
+    }
+    let byte = low(n);
+    return byte as usize;
+}

@@ -1,0 +1,16 @@
+pub fn compare(x: usize, y: usize) -> (r: usize)
+    ensures
+        (x as i32) < (y as i32) ==> r == 0,
+        (x as i32) == (y as i32) ==> r == 1,
+        (x as i32) > (y as i32) ==> r == 2
+{
+    let a = x as i32;
+    let b = y as i32;
+    if a < b {
+        return 0;
+    }
+    if a == b {
+        return 1;
+    }
+    return 2;
+}

@@ -3,6 +3,11 @@ set -e
 cd "$(dirname "$0")/.."
 [ -n "$PEL_NOBUILD" ] || cargo build -q --release -p pel-prover -p pel
 [ -n "$PEL_NOBUILD" ] || go build -o target/release/pel-check hol/check.go
+module_jobs=${PEL_MODULE_JOBS:-8}
+case "$module_jobs" in
+  0*|*[!0-9]*) echo "PEL_MODULE_JOBS must be a positive integer" >&2; exit 1 ;;
+esac
+echo "modules: at most $module_jobs concurrent jobs"
 here=$(pwd -P)
 out=build/modules
 mkdir -p $out
@@ -84,18 +89,26 @@ check() {
 
 n=0
 pids=""
+waiting=0
+failed=0
+collect_module() {
+  set -- $pids
+  entry=$1
+  shift
+  pids="$*"
+  waiting=$((waiting - 1))
+  wait "${entry%%:*}" || failed=1
+  cat "$out/job${entry##*:}.log"
+}
 spawn() {
+  if [ "$waiting" -ge "$module_jobs" ]; then collect_module; fi
   n=$((n+1))
   ( "$@" ) > $out/job$n.log 2>&1 &
   pids="$pids $!:$n"
+  waiting=$((waiting + 1))
 }
 join() {
-  failed=0
-  for pn in $pids; do
-    wait ${pn%%:*} || failed=1
-    cat $out/job${pn##*:}.log
-  done
-  pids=""
+  while [ "$waiting" -gt 0 ]; do collect_module; done
   [ $failed = 0 ] || exit 1
 }
 
@@ -398,7 +411,8 @@ neon_chain() {
   prove neon "base arm machine" $t/neon.thy
   prove fast "base arm machine decoding neon" $t/fast.thy
   prove same_a2 "$model same_face neon fast" $t/fast_same.thy
-  prove x86 "$model" $t/x86.thy
+  prove x86 "base arm machine" $t/x86.thy
+  prove x86examples "$model x86" $t/x86examples.thy
 }
 spawn neon_chain
 enc_chain() {

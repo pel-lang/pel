@@ -1,0 +1,17 @@
+pub fn clear(out: &mut [u8]) -> (r: usize)
+    ensures
+        r == out.len(),
+        forall j in 0..r: out[j] == 0
+{
+    let mut i: usize = 0;
+    while i < out.len()
+        invariant
+            i <= out.len(),
+            forall j in 0..i: out[j] == 0
+        decreases out.len() - i
+    {
+        out[i] = 0;
+        i = i + 1;
+    }
+    return i;
+}

@@ -1,0 +1,13 @@
+pub fn get(q: &[u8], h: &mut [u8]) -> (r: usize)
+    requires readable(h), q.len() == 1
+    ensures
+        h == old(h),
+        old(h)[6 + q[0]] == 0 ==> r == 256,
+        old(h)[6 + q[0]] != 0 ==> r == old(h)[262 + q[0]]
+{
+    let k = q[0] as usize;
+    if h[6 + k] == 0 {
+        return 256;
+    }
+    return h[262 + k] as usize;
+}

@@ -1,0 +1,18 @@
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize) {
+    let mut i: usize = 0;
+    while i < input.len()
+        invariant
+            i <= input.len(),
+            forall j in 0..i: input[j] != 9,
+            forall j in 0..i: out[j] == input[j],
+            forall j in i..out.len(): out[j] == old(out)[j]
+        decreases input.len() - i
+    {
+        if input[i] == 9 {
+            return i;
+        }
+        out[i] = input[i];
+        i = i + 1;
+    }
+    return i;
+}

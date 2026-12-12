@@ -1,0 +1,16 @@
+pub fn send(q: &[u8], h: &mut [u8]) -> (r: usize)
+    requires q.len() == 0, queue(h)
+    ensures
+        old(h)[4] == 0 || old(h)[0] == old(h)[2] ==> r == 0 && h == old(h),
+        old(h)[4] != 0 && old(h)[0] < old(h)[2] ==>
+            r == 1 && h == old(h).put(tail(old(h)), old(h)[5]).put(0, old(h)[0] + 1).put(4, 0)
+{
+    if h[4] == 0 || h[0] == h[2] {
+        return 0;
+    }
+    let i = (h[1] as usize + h[0] as usize) % 256;
+    h[8 + i] = h[5];
+    h[0] = h[0] + 1;
+    h[4] = 0;
+    return 1;
+}

@@ -1,5 +1,6 @@
 import argparse
 import concurrent.futures
+import json
 import os
 import re
 import subprocess
@@ -18,12 +19,21 @@ def deps_of(path):
     if not os.path.exists(uses):
         return []
     out = []
-    for word in open(uses).read().split():
-        if word == "--use":
-            continue
-        if not word.endswith(".lib"):
-            raise SystemExit(f"checkall: {uses}: {word} is not a library")
-        out.append(os.path.abspath(word[:-4] + ".holproof"))
+    with open(uses) as listing:
+        for raw in listing:
+            line = raw.rstrip("\n")
+            if not line.strip() or line.strip() == "--use":
+                continue
+            if line.startswith("--use "):
+                words = line[6:].split(" --use ")
+            elif line.endswith(".lib") and ".lib " not in line:
+                words = [line]
+            else:
+                words = [line] if os.path.isfile(line) else line.split()
+            for word in words:
+                if not word.endswith(".lib"):
+                    raise SystemExit(f"checkall: {uses}: {word} is not a library")
+                out.append(os.path.abspath(word[:-4] + ".holproof"))
     return out
 
 
@@ -54,13 +64,17 @@ def launch(name, command, group, deps, log):
     listing = os.path.join(log, f"{name}.list")
     with open(listing, "w") as f:
         for p in sorted(group["files"]):
-            f.write(" ".join([p] + deps[p]) + "\n")
+            files = [p] + deps[p]
+            row = " ".join(files)
+            if row.split() != files:
+                row = json.dumps(files)
+            f.write(row + "\n")
     out = open(os.path.join(log, f"{name}.log"), "w")
     guard = [sys.executable, "-I", os.path.join(HERE, "guard.py")]
     return subprocess.Popen(guard + command + ["--graph", listing], stdout=out, stderr=subprocess.STDOUT)
 
 
-FILE = re.compile(r"^file (\S+): (\d+) steps, .*?, (\d+) bytes, (\d+) sealed kept at most")
+FILE = re.compile(r"^file (.+): (\d+) steps, .*?, (\d+) bytes, (\d+) sealed kept at most")
 
 
 def collect(path):
@@ -71,7 +85,7 @@ def collect(path):
             if m:
                 done[m.group(1)] = (int(m.group(2)), int(m.group(3)))
             elif line.startswith("names "):
-                head, _, rest = line.partition(": ")
+                head, _, rest = line.rpartition(": ")
                 names[head[len("names ") :]] = set(rest.split())
             elif line.startswith("rejected: ") or line.startswith("guard: stopped") or line.startswith("skipped "):
                 rejected.append(line.strip())

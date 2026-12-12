@@ -1,0 +1,25 @@
+pub fn fill(s: &mut [u64], n: usize, v: usize) -> (r: usize)
+    ensures
+        n <= s.len() ==> r == n,
+        n > s.len() ==> r == 0,
+        forall j in 0..r: s[j] == v,
+        forall j in r..s.len(): s[j] == old(s)[j]
+{
+    with p = s.alloc(n) {
+        let mut i: usize = 0;
+        while i < p.len()
+            invariant
+                n <= s.len(),
+                i <= n,
+                forall j in 0..i: s[j] == v,
+                forall j in i..s.len(): s[j] == old(s)[j]
+            decreases n - i
+        {
+            p[i] = v as u64;
+            i = i + 1;
+        }
+        return i;
+    } else {
+        return 0;
+    }
+}

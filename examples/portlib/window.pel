@@ -1,0 +1,12 @@
+pub fn window(x: usize, w: usize, y: usize, h: usize, inside: usize, outside: usize) -> (r: usize)
+    ensures
+        x < w && y < h ==> r == inside,
+        x >= w || y >= h ==> r == outside
+{
+    if x < w {
+        if y < h {
+            return inside;
+        }
+    }
+    return outside;
+}

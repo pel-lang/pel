@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 import re
 import sys
@@ -943,7 +944,14 @@ def graph(listing):
     deps, listed = {}, []
     with open(listing) as f:
         for line in f:
-            parts = line.split()
+            if line.startswith('["'):
+                try:
+                    parts = json.loads(line)
+                except ValueError:
+                    need(False, f"bad proof list in {listing}")
+                need(isinstance(parts, list) and all(isinstance(p, str) for p in parts), f"bad proof list in {listing}")
+            else:
+                parts = line.split()
             if not parts:
                 continue
             for p in parts:

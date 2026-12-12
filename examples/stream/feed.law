@@ -1,0 +1,51 @@
+theorem feed_data: !q h t r.
+  sq_at t 2 = sq_at h 2 + r /\
+  (!j. 3 <= j /\ j < 5 + sq_at h 2 ==> sq_at t j = sq_at h j) /\
+  (!j. 5 + sq_at h 2 <= j /\ j < 5 + sq_at h 2 + r ==>
+    sq_at t j = sq_at q (DIFF j (5 + sq_at h 2))) ==>
+  public_data t = sq_cat (public_data h) (public_prefix q r)
+proof
+  intro; apply sq_ext
+  { rewrite [sq_len_cat, stream_take, stream_data_length]; assumption }
+  { intro; unfold_at h4 [stream_data_length]
+    rewrite [sq_at_cat, stream_data_length]
+    cases "i < sq_at h 2"
+    { ifs; unfold [public_data_def]; rewrite [sq_at_sub]; diffs; ifs; apply h2 >> arith }
+    { ifs; unfold [public_data_def, public_prefix_def]; rewrite [sq_at_sub]; diffs; ifs
+      have a "sq_at t (5 + i) = sq_at q (DIFF (5 + i) (5 + sq_at h 2))" { apply h3 >> arith }
+      rewrite [a]; diffs; alike_num } }
+qed
+
+theorem pel_public_law: !q h t r.
+  pel_main_requires q h /\ pel_main_ensures q h t r /\ sq_len t = sq_len h ==>
+  public_kind h t /\ 0 < r /\ r <= sq_len q /\
+  sq_at t 4 = sq_at h 4 /\ sq_len (public_data t) <= sq_at t 4 /\
+  public_data t = sq_cat (public_data h) (public_prefix q r) /\
+  sq_cat (public_data t) (public_rest q r) = sq_cat (public_data h) q /\
+  (sq_len (public_data t) < sq_at t 4 ==> r = sq_len q /\ spec_reading t) /\
+  (sq_len (public_data t) = sq_at t 4 ==>
+    spec_ready t /\ public_wire t = SCons (sq_at t 4) (public_data t)) /\
+  (r < sq_len q ==> spec_ready t)
+proof
+  unfold [pel_main_requires_def, pel_main_ensures_def, spec_reading_def, spec_opened_def]; intro
+  have a "sq_at t 3 = sq_at h 3" { apply h15 >> arith }
+  have b "sq_at t 4 = sq_at h 4" { apply h15 >> arith }
+  have p "public_data t = sq_cat (public_data h) (public_prefix q r)" { apply feed_data >> assumption }
+  have z "0 < r" { cases h10 >> arith }
+  have ready "sq_at h 2 + r = sq_at h 4 ==> spec_ready t"
+    { intro; use h12; unfold [spec_ready_def, spec_opened_def]; conjs >> { assumption | arith } }
+  rewrite [stream_data_length]; conjs
+  { unfold [public_kind_def, spec_opened_def]; conjs >> { assumption | arith } }
+  { assumption }
+  { assumption }
+  { assumption }
+  { arith }
+  { assumption }
+  { rewrite [p, stream_assoc]; use stream_cut "q" "r"; rewrite [h19] }
+  { intro; have lt "sq_at h 2 + r < sq_at h 4" { arith }; use h13; conjs >> { assumption | arith | { cases h10 >> arith } } }
+  { intro; split
+    { apply ready; arith }
+    { have e "public_wire t = SCons (sq_len (public_data t)) (public_data t)" { apply stream_wire; assumption }
+      unfold_at e [stream_data_length, h19]; assumption } }
+  { intro; apply ready; cases h10 >> arith }
+qed

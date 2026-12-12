@@ -1,0 +1,10 @@
+{
+  "name": "scratch",
+  "version": "1.0.0",
+  "exports": [
+    "fill",
+    "copy_into",
+    "mark_pair",
+    "reuse"
+  ]
+}

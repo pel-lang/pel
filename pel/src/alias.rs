@@ -1,10 +1,16 @@
-use crate::syntax::{Expr, ExprKind, FnDef, Item, Stmt, StmtKind};
+use crate::syntax::{Check, Expr, ExprKind, Item, Stmt, StmtKind, Type};
 use crate::Res;
+use std::collections::BTreeSet;
+
+#[path = "loans.rs"]
+mod loans;
 
 #[derive(Clone)]
 struct Alias {
     name: String,
     base: String,
+    parents: Vec<String>,
+    write: bool,
     lo: Expr,
     hi: Expr,
 }
@@ -13,6 +19,8 @@ struct Alias {
 struct Env {
     parts: Vec<Alias>,
     muts: Vec<String>,
+    shared: BTreeSet<String>,
+    inactive: BTreeSet<String>,
 }
 
 fn bin(line: u32, op: &'static str, a: Expr, b: Expr) -> Expr {
@@ -30,7 +38,7 @@ fn plus(line: u32, a: &Expr, b: Expr) -> Expr {
 pub fn names(e: &Expr, out: &mut Vec<String>) {
     match &e.kind {
         ExprKind::Var(x) | ExprKind::Old(x) => out.push(x.clone()),
-        ExprKind::Part(x, a, b) => {
+        ExprKind::Part(x, a, b, _) => {
             out.push(x.clone());
             names(a, out);
             names(b, out);
@@ -66,11 +74,18 @@ impl Env {
 
     fn used(&self, x: &str) -> Option<&Alias> {
         self.parts.iter().find(|a| {
-            let mut all = vec![a.base.clone()];
+            let mut all = a.parents.clone();
             names(&a.lo, &mut all);
             names(&a.hi, &mut all);
             all.iter().any(|n| n == x)
         })
+    }
+
+    fn visible(&self, line: u32, x: &str) -> Res<()> {
+        if self.inactive.contains(x) {
+            return Err(format!("line {line}: borrowed part {x} is out of scope"));
+        }
+        Ok(())
     }
 
     fn bind(&mut self, line: u32, x: &str) -> Res<()> {
@@ -78,6 +93,7 @@ impl Env {
             return Err(format!("line {line}: {x} is used by the part {}, so the name cannot be given again", a.name));
         }
         self.parts.retain(|a| a.name != x);
+        self.inactive.remove(x);
         Ok(())
     }
 
@@ -92,7 +108,11 @@ impl Env {
     fn expr(&self, e: &Expr) -> Res<Expr> {
         let line = e.line;
         let kind = match &e.kind {
-            ExprKind::Num(_) | ExprKind::Bool(_) | ExprKind::Var(_) | ExprKind::Old(_) => e.kind.clone(),
+            ExprKind::Num(_) | ExprKind::Bool(_) => e.kind.clone(),
+            ExprKind::Var(x) | ExprKind::Old(x) => {
+                self.visible(line, x)?;
+                e.kind.clone()
+            }
             ExprKind::Len(a) => match &a.kind {
                 ExprKind::Var(x) if self.find(x).is_some() => {
                     let p = self.find(x).ok_or("alias")?;
@@ -119,11 +139,12 @@ impl Env {
                     _ => ExprKind::Index(self.boxed(a)?, Box::new(i)),
                 }
             }
-            ExprKind::Part(x, a, b) => {
+            ExprKind::Part(x, a, b, write) => {
+                self.visible(line, x)?;
                 let (a, b) = (self.expr(a)?, self.expr(b)?);
                 match self.find(x) {
-                    Some(p) => ExprKind::Part(p.base.clone(), Box::new(plus(line, &p.lo, a)), Box::new(plus(line, &p.lo, b))),
-                    None => ExprKind::Part(x.clone(), Box::new(a), Box::new(b)),
+                    Some(p) => ExprKind::Part(p.base.clone(), Box::new(plus(line, &p.lo, a)), Box::new(plus(line, &p.lo, b)), *write),
+                    None => ExprKind::Part(x.clone(), Box::new(a), Box::new(b), *write),
                 }
             }
             ExprKind::Not(a) => ExprKind::Not(self.boxed(a)?),
@@ -134,14 +155,22 @@ impl Env {
             ExprKind::Make(a, b, args) => ExprKind::Make(a.clone(), b.clone(), self.list(args)?),
             ExprKind::If(a, b, c) => ExprKind::If(self.boxed(a)?, self.boxed(b)?, self.boxed(c)?),
             ExprKind::Match(a, arms) => {
-                let arms: Res<Vec<_>> = arms.iter().map(|(p, e)| Ok((p.clone(), self.expr(e)?))).collect();
+                let arms: Res<Vec<_>> = arms.iter().map(|(p, e)| {
+                    let mut inner = self.clone();
+                    for x in &p.binds {
+                        inner.bind(line, x)?;
+                    }
+                    Ok((p.clone(), inner.expr(e)?))
+                }).collect();
                 ExprKind::Match(self.boxed(a)?, arms?)
             }
             ExprKind::Quant(all, v, a, b, c) => {
                 if let Some(p) = self.used(v).or(self.find(v)) {
                     return Err(format!("line {line}: {v} is used by the part {}, so it cannot name a bound variable", p.name));
                 }
-                ExprKind::Quant(*all, v.clone(), self.boxed(a)?, self.boxed(b)?, self.boxed(c)?)
+                let mut inner = self.clone();
+                inner.inactive.remove(v);
+                ExprKind::Quant(*all, v.clone(), self.boxed(a)?, self.boxed(b)?, inner.boxed(c)?)
             }
         };
         Ok(Expr { line, kind })
@@ -152,44 +181,58 @@ impl Env {
             .map(|a| match &a.kind {
                 ExprKind::Var(x) if self.find(x).is_some() => {
                     let p = self.find(x).ok_or("alias")?;
-                    Ok(Expr { line: a.line, kind: ExprKind::Part(p.base.clone(), Box::new(p.lo.clone()), Box::new(p.hi.clone())) })
+                    let write = p.write && crate::syntax::written_ref(a.line, x) != Some(false);
+                    Ok(Expr { line: a.line, kind: ExprKind::Part(p.base.clone(), Box::new(p.lo.clone()), Box::new(p.hi.clone()), write) })
                 }
                 _ => self.expr(a),
             })
             .collect()
     }
 
-    fn block(&self, body: &[Stmt]) -> Res<Vec<Stmt>> {
+    fn block(&self, body: &[Stmt], after: &loans::Live, checks: &mut Vec<(u32, Check)>) -> Res<Vec<Stmt>> {
         let mut env = self.clone();
         let mut out = vec![];
-        for s in body {
+        let live = loans::liveness(body, after);
+        for (pos, s) in body.iter().enumerate() {
             let line = s.line;
+            let next = &live[pos + 1];
+            let required = env.obligations(s, &live[pos], next)?;
+            let mut loop_checks = vec![];
+            for (fact, reason) in required {
+                checks.push((fact.line, reason));
+                if matches!(s.kind, StmtKind::While(..)) {
+                    loop_checks.push(fact);
+                } else {
+                    out.push(Stmt { line: fact.line, kind: StmtKind::Assert(fact) });
+                }
+            }
             let kind = match &s.kind {
                 StmtKind::Let(mutable, x, ty, e) => {
-                    if let ExprKind::Part(from, lo, hi) = &e.kind {
+                    if let ExprKind::Part(from, lo, hi, write) = &e.kind {
                         if *mutable || ty.is_some() {
-                            return Err(format!("line {line}: a named part is written let {x} = &{from}[a..b]; without mut and without a type"));
+                            return Err(format!("line {line}: declare a named part without a type or mut on the binding"));
                         }
+                        env.visible(line, from)?;
                         let (lo, hi) = (env.expr(lo)?, env.expr(hi)?);
                         let mut seen = vec![];
                         names(&lo, &mut seen);
                         names(&hi, &mut seen);
-                        if let Some(m) = seen.iter().find(|n| env.muts.contains(n)) {
-                            return Err(format!(
-                                "line {line}: the bounds of the part {x} use {m}, which can change\n  hint: copy {m} into a let without mut, and use that name"
-                            ));
+                        if seen.contains(x) || from == x {
+                            return Err(format!("line {line}: the name {x} would hide the source or a bound of the new borrow"));
                         }
-                        let (base, lo, hi, top) = match env.find(from) {
-                            Some(p) => (p.base.clone(), plus(line, &p.lo, lo), plus(line, &p.lo, hi), p.hi.clone()),
-                            None => {
-                                let whole = Expr { line, kind: ExprKind::Var(from.clone()) };
-                                (from.clone(), lo, hi, Expr { line, kind: ExprKind::Len(Box::new(whole)) })
-                            }
+                        if let Some(m) = seen.iter().find(|n| env.muts.contains(n)) {
+                            return Err(format!("line {line}: the bounds of the part {x} use {m}, which can change\n  hint: copy {m} into a let without mut, and use that name"));
+                        }
+                        if !loans::stable(&lo) || !loans::stable(&hi) {
+                            return Err(format!("line {line}: bind the bounds of {x} to immutable scalars before borrowing"));
+                        }
+                        let (base, lo, hi, mut parents) = match env.find(from) {
+                            Some(p) => (p.base.clone(), plus(line, &p.lo, lo), plus(line, &p.lo, hi), p.parents.clone()),
+                            None => (from.clone(), lo, hi, Vec::new()),
                         };
+                        parents.push(from.clone());
                         env.bind(line, x)?;
-                        let fits = bin(line, "&&", bin(line, "<=", lo.clone(), hi.clone()), bin(line, "<=", hi.clone(), top));
-                        out.push(Stmt { line, kind: StmtKind::Assert(fits) });
-                        env.parts.push(Alias { name: x.clone(), base, lo, hi });
+                        env.parts.push(Alias { name: x.clone(), base, parents, write: *write, lo, hi });
                         continue;
                     }
                     let e = env.expr(e)?;
@@ -206,22 +249,34 @@ impl Env {
                     StmtKind::Array(x.clone(), *n, *wide)
                 }
                 StmtKind::Assign(x, e) => {
+                    env.visible(line, x)?;
                     if env.find(x).is_some() {
                         return Err(format!("line {line}: the part {x} cannot be assigned"));
                     }
                     StmtKind::Assign(x.clone(), env.expr(e)?)
                 }
                 StmtKind::Store(x, i, e) => {
+                    env.visible(line, x)?;
                     let (i, e) = (env.expr(i)?, env.expr(e)?);
                     match env.find(x) {
                         Some(p) => StmtKind::Store(p.base.clone(), plus(line, &p.lo, i), e),
                         None => StmtKind::Store(x.clone(), i, e),
                     }
                 }
-                StmtKind::If(c, a, b) => StmtKind::If(env.expr(c)?, env.block(a)?, env.block(b)?),
-                StmtKind::While(c, invs, m, b) => StmtKind::While(env.expr(c)?, env.list(invs)?, env.expr(m)?, env.block(b)?),
+                StmtKind::If(c, a, b) => StmtKind::If(env.expr(c)?, env.block(a, next, checks)?, env.block(b, next, checks)?),
+                StmtKind::While(c, invs, m, b) => {
+                    let mut invs = env.list(invs)?;
+                    invs.extend(loop_checks);
+                    StmtKind::While(env.expr(c)?, invs, env.expr(m)?, env.block(b, &live[pos], checks)?)
+                }
                 StmtKind::Match(e, arms) => {
-                    let arms: Res<Vec<_>> = arms.iter().map(|(p, b)| Ok((p.clone(), env.block(b)?))).collect();
+                    let arms: Res<Vec<_>> = arms.iter().map(|(p, b)| {
+                        let mut inner = env.clone();
+                        for x in &p.binds {
+                            inner.bind(line, x)?;
+                        }
+                        Ok((p.clone(), inner.block(b, next, checks)?))
+                    }).collect();
                     StmtKind::Match(env.expr(e)?, arms?)
                 }
                 StmtKind::Return(e) => StmtKind::Return(env.expr(e)?),
@@ -236,23 +291,42 @@ impl Env {
     }
 }
 
-fn has_part(body: &[Stmt]) -> bool {
-    body.iter().any(|s| match &s.kind {
-        StmtKind::Let(_, _, _, e) => matches!(e.kind, ExprKind::Part(..)),
-        StmtKind::If(_, a, b) => has_part(a) || has_part(b),
-        StmtKind::While(_, _, _, b) => has_part(b),
-        StmtKind::Match(_, arms) => arms.iter().any(|(_, b)| has_part(b)),
-        _ => false,
-    })
+fn declarations(body: &[Stmt], parts: &mut BTreeSet<String>) {
+    for s in body {
+        match &s.kind {
+            StmtKind::Let(_, x, _, e) if matches!(e.kind, ExprKind::Part(..)) => {
+                parts.insert(x.clone());
+            }
+            StmtKind::If(_, a, b) => {
+                declarations(a, parts);
+                declarations(b, parts);
+            }
+            StmtKind::Match(_, arms) => arms.iter().for_each(|(_, b)| declarations(b, parts)),
+            StmtKind::While(_, _, _, b) => declarations(b, parts),
+            _ => {}
+        }
+    }
 }
 
 pub fn lower(items: Vec<Item>) -> Res<Vec<Item>> {
     items
         .into_iter()
         .map(|item| match item {
-            Item::Fn(f) if f.body.as_deref().is_some_and(has_part) => {
-                let body = Env::default().block(f.body.as_deref().unwrap_or(&[]))?;
-                Ok(Item::Fn(FnDef { body: Some(body), ..f }))
+            Item::Fn(mut f) => {
+                let mut env = Env::default();
+                let body = f.body.as_deref().unwrap_or_default();
+                declarations(body, &mut env.inactive);
+                if env.inactive.is_empty() {
+                    return Ok(Item::Fn(f));
+                }
+                for (name, ty) in &f.params {
+                    env.inactive.remove(name);
+                    if matches!(ty, Type::Slice(false, _, _)) {
+                        env.shared.insert(name.clone());
+                    }
+                }
+                f.body = Some(env.block(body, &loans::Live::new(), &mut f.checks)?);
+                Ok(Item::Fn(f))
             }
             other => Ok(other),
         })
