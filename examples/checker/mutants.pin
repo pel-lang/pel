@@ -27,5 +27,4 @@ ty_fun/R1 this return is taken only for `a == NONE`. The contract speaks under t
 ty_has/R1 this return is taken only for `fuel == 0`. The contract speaks under the hypothesis `t < fuel`, which excludes it.
 ty_sub/R1 this return is taken only for `fuel == 0`. The contract speaks under the hypothesis `t < fuel`, which excludes it.
 tm_col collects the type variables of a term into the environment. It has no ensures (`free r, h`): it is above the term layer that is proved (constructors and readers), and no contract says what it returns yet. It is tested by `traces.sh`.
-tm_occ says if a variable occurs free in a term. It has no ensures (`free r, h`): it is above the term layer that is proved, and no contract says what it returns yet. It is tested by `traces.sh`.
 tm_tvs says if a term has a type variable outside a list. It has no ensures (`free r, h`): it is above the term layer that is proved, and no contract says what it returns yet. It is tested by `traces.sh`.

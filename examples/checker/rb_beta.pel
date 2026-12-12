@@ -1,51 +1,98 @@
 pub fn rb_beta(h: &mut [u64], t: u32, d: u32, fuel: u32) -> (r: u32)
     requires fuel <= FUEL
+    ensures
+        h.len() == old(h).len(),
+        bs(old(h)) && t < old(h)[0] && below(tmv(old(h), old(h)[8]), 0) ==>
+            bs(h) && bx(old(h), h) && (r != NONE ==> res(h, r, t, d))
     free r, h
     decreases fuel
 {
+    bs_hp(h);
+    bx_refl(h);
+    hp_parts(h);
     if fuel == 0 {
         return NONE;
     }
     let lo = tm_loose(h, t);
     if lo <= d {
+        beta_leaf(h, t, d);
         return t;
     }
     let m = mm_get(h, t, d);
     if m != NONE {
+        b_hit(h, (t * 7 + d * 1031) % 4096, t, d, m);
         return m;
     }
     let kind = tm_kind(h, t);
     if kind == 3 {
         let i = tm_a(h, t);
         if i == d {
+            beta_hitx(h, t, d);
             return get(h, 8);
         }
+        beta_missx(h, t, d);
         return t;
     }
+    tm_at(h, t);
+    tm_ok(h, t);
     let tb = tm_b(h, t);
     if kind == 4 {
         let ta = tm_a(h, t);
+        assert ta < h[0];
+        assert tb < h[0];
         let f = rb_beta(h, ta, d, fuel - 1);
         if f == NONE {
             return NONE;
         }
+        assert bs(h);
+        assert bx(old(h), h);
+        assert res(h, f, ta, d);
+        ctx_keep(old(h), h);
+        idx_keep(old(h), h, tb);
+        assert tb < h[0];
+        assert below(tmv(h, h[8]), 0);
         let y = rb_beta(h, tb, d, fuel - 1);
-        let e = mk_app(h, f, y);
-        if e == NONE {
+        bx_chain(old(h), h);
+        assert bx(old(h), h);
+        assert bs(h);
+        if y == NONE {
             return NONE;
         }
-        mm_put(h, t, d, e);
+        res_chain(h, f, ta, d);
+        assert res(h, f, ta, d);
+        assert res(h, y, tb, d);
+        idx_keep(old(h), h, t);
+        assert t < h[0];
+        assert h[8192 + 4 * t] % 8 == 4;
+        assert res(h, f, h[8193 + 4 * t], d);
+        assert res(h, y, h[8194 + 4 * t], d);
+        let e = bt_app(h, t, d, f, y);
+        bx_chain(old(h), h);
+        assert bx(old(h), h);
         return e;
+    }
+    if kind != 5 {
+        return NONE;
     }
     if d >= 1000000 {
         return NONE;
     }
+    assert tb < h[0];
     let z = rb_beta(h, tb, d + 1, fuel - 1);
-    let ty = tm_ty(h, t);
-    let l = mk_lam(h, ty, z);
-    if l == NONE {
+    if z == NONE {
         return NONE;
     }
-    mm_put(h, t, d, l);
+    assert bs(h);
+    assert bx(old(h), h);
+    assert res(h, z, tb, d + 1);
+    ctx_keep(old(h), h);
+    idx_keep(old(h), h, t);
+    assert t < h[0];
+    assert below(tmv(h, h[8]), 0);
+    assert h[8192 + 4 * t] % 8 == 5;
+    assert res(h, z, h[8194 + 4 * t], d + 1);
+    let l = bt_lam(h, t, d, z);
+    bx_chain(old(h), h);
+    assert bx(old(h), h);
     return l;
 }

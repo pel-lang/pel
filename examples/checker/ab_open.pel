@@ -1,0 +1,28 @@
+pub fn ab_open(h: &mut [u64], x: u32) -> (r: u32)
+    ensures
+        h.len() == old(h).len(),
+        hp(old(h)) && mm_low(old(h)) && x < old(h)[0] && old(h)[8192 + 4 * x] % 8 == 1 ==>
+            hp(h) && hp_le(old(h), h) && mm_low(h) && h[0] == old(h)[0] &&
+            (r != 0 ==> ax(h) && os(h) && xvar(h) && at8(h, x))
+    free r, h
+{
+    hp_refl(h);
+    hp_parts(h);
+    let g = mm_new(h);
+    if g == 0 {
+        return 0;
+    }
+    assert gen_up(old(h), h);
+    hset(h, 8, x);
+    side_chain(old(h), h);
+    assert hp(h);
+    assert hp_le(old(h), h);
+    afresh_chain(old(h), h, x);
+    assert ax(h);
+    assert os(h);
+    assert xvar(h);
+    wr8_chain(h, x);
+    assert at8(h, x);
+    ax_low(h);
+    return 1;
+}

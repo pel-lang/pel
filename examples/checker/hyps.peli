@@ -546,3 +546,382 @@ proof fn sub_empty(o: &[u64], p: nat, r: nat)
 {
     hy_sub(o, p, r);
 }
+
+spec fn okn(o: &[u64], p: nat) -> bool { p == 4294967295 || hy_ok(o, p) }
+
+spec fn hy_but(o: &[u64], p: nat, r: nat, t: nat) -> bool {
+    forall a in 0..o[p]: o[p + 1 + a] != t ==> has(o, r, o[r], o[p + 1 + a])
+}
+
+spec fn cvb(o0: &[u64], o: &[u64], p: nat, top: nat, i: nat, k: nat, t: nat) -> bool {
+    forall a in 0..i: o0[p + 1 + a] != t ==> has(o, top, k, o0[p + 1 + a])
+}
+
+spec fn cp(o0: &[u64], o: &[u64], p: nat, top: nat, i: nat, k: nat, t: nat) -> bool {
+    frm(o0, o, top) && i <= o0[p] && (k != 4294967295 ==> sm(o, top, k) && cvb(o0, o, p, top, i, k, t))
+}
+
+proof fn cvb_at(o0: &[u64], o: &[u64], p: nat, top: nat, i: nat, k: nat, t: nat, a: nat)
+    requires cvb(o0, o, p, top, i, k, t), a < i, o0[p + 1 + a] != t
+    ensures has(o, top, k, o0[p + 1 + a])
+{
+    cvb(o0, o, p, top, i, k, t);
+}
+
+proof fn cvb_push1(o0: &[u64], g: &[u64], o: &[u64], p: nat, top: nat, i: nat, k: nat, t: nat, x: nat, a: nat)
+    requires cvb(o0, g, p, top, i, k, t), pushed(g, o, top, k, x), 286720 <= g.len(), a < i
+    ensures o0[p + 1 + a] != t ==> has(o, top, k + 1, o0[p + 1 + a])
+{
+    if o0[p + 1 + a] != t {
+        cvb_at(o0, g, p, top, i, k, t, a);
+        push_has(g, o, top, k, x, o0[p + 1 + a]);
+    } else {
+    }
+}
+
+proof fn cvb_push(o0: &[u64], g: &[u64], o: &[u64], p: nat, top: nat, i: nat, k: nat, t: nat, x: nat)
+    requires cvb(o0, g, p, top, i, k, t), pushed(g, o, top, k, x), 286720 <= g.len()
+    ensures cvb(o0, o, p, top, i, k + 1, t)
+{
+    cvb_push1(o0, g, o, p, top, i, k, t, x);
+    cvb(o0, o, p, top, i, k + 1, t);
+}
+
+proof fn cvb_more1(o0: &[u64], o: &[u64], p: nat, top: nat, i: nat, k: nat, t: nat, a: nat)
+    requires cvb(o0, o, p, top, i, k, t), o0[p + 1 + i] == t || has(o, top, k, o0[p + 1 + i]), a < i + 1
+    ensures o0[p + 1 + a] != t ==> has(o, top, k, o0[p + 1 + a])
+{
+    if a < i {
+        if o0[p + 1 + a] != t {
+            cvb_at(o0, o, p, top, i, k, t, a);
+        } else {
+        }
+    } else {
+        assert a == i;
+    }
+}
+
+proof fn cvb_more(o0: &[u64], o: &[u64], p: nat, top: nat, i: nat, k: nat, t: nat)
+    requires cvb(o0, o, p, top, i, k, t), o0[p + 1 + i] == t || has(o, top, k, o0[p + 1 + i])
+    ensures cvb(o0, o, p, top, i + 1, k, t)
+{
+    cvb_more1(o0, o, p, top, i, k, t);
+    cvb(o0, o, p, top, i + 1, k, t);
+}
+
+proof fn cp_start(o: &[u64], p: nat, top: nat, t: nat)
+    ensures cp(o, o, p, top, 0, 0, t)
+{
+    frm(o, o, top);
+    sm(o, top, 0);
+    cvb(o, o, p, top, 0, 0, t);
+    cp(o, o, p, top, 0, 0, t);
+}
+
+proof fn cp_rd(o0: &[u64], o: &[u64], p: nat, top: nat, i: nat, k: nat, t: nat)
+    requires mg_pre(o0, p, p, top), cp(o0, o, p, top, i, k, t)
+    ensures
+        o[p] == o0[p], o0[p] < 286720, p < o0.len(), 286720 <= o0.len(),
+        i < o0[p] ==> o[p + 1 + i] == o0[p + 1 + i] && p + 1 + i < o0.len() && o0[p + 1 + i] < 4294967296
+{
+    pre_parts(o0, p, p, top);
+    cp(o0, o, p, top, i, k, t);
+    frm(o0, o, top);
+    frm_at(o0, o, top, p);
+    if i < o0[p] {
+        frm_at(o0, o, top, p + 1 + i);
+        pre_small(o0, p, p, top, i);
+    } else {
+    }
+}
+
+proof fn cp_none(o0: &[u64], o: &[u64], p: nat, top: nat, i: nat, k: nat, t: nat)
+    requires cp(o0, o, p, top, i, k, t)
+    ensures cp(o0, o, p, top, o0[p], 4294967295, t)
+{
+    cp(o0, o, p, top, i, k, t);
+    cp(o0, o, p, top, o0[p], 4294967295, t);
+}
+
+proof fn cp_skip(o0: &[u64], o: &[u64], p: nat, top: nat, i: nat, k: nat, t: nat)
+    requires cp(o0, o, p, top, i, k, t), i < o0[p], o0[p + 1 + i] == t
+    ensures cp(o0, o, p, top, i + 1, k, t)
+{
+    cp(o0, o, p, top, i, k, t);
+    if k != 4294967295 {
+        cvb_more(o0, o, p, top, i, k, t);
+    } else {
+    }
+    cp(o0, o, p, top, i + 1, k, t);
+}
+
+proof fn cp_step(o0: &[u64], o: &[u64], p: nat, top: nat, i: nat, k: nat, t: nat, x: nat, g: &[u64])
+    requires
+        mg_pre(o0, p, p, top), i < o0[p], x == o0[p + 1 + i], k != 4294967295, x < 4294967296,
+        cp(o0, g, p, top, i, k, t), pushed(g, o, top, k, x)
+    ensures cp(o0, o, p, top, i + 1, k + 1, t)
+{
+    pre_parts(o0, p, p, top);
+    cp(o0, g, p, top, i, k, t);
+    frm(o0, g, top);
+    pushed(g, o, top, k, x);
+    assert top < 286720;
+    frm_push(o0, g, o, top, k, x);
+    sm_push(g, o, top, k, x);
+    cvb_push(o0, g, o, p, top, i, k, t, x);
+    has_new(o, top, k, x);
+    cvb_more(o0, o, p, top, i, k + 1, t);
+    cp(o0, o, p, top, i + 1, k + 1, t);
+}
+
+proof fn cp_chain(o0: &[u64], o: &[u64], p: nat, top: nat, i: nat, k: nat, t: nat, x: nat)
+    requires mg_pre(o0, p, p, top), i < o0[p], x == o0[p + 1 + i], k != 4294967295, x < 4294967296
+    ensures forall g: [u64]: cp(o0, g, p, top, i, k, t) && pushed(g, o, top, k, x) ==> cp(o0, o, p, top, i + 1, k + 1, t)
+{
+    cp_step(o0, o, p, top, i, k, t, x);
+}
+
+proof fn cp_ext(o0: &[u64], o: &[u64], p: nat, top: nat, i: nat, k: nat, t: nat)
+    requires mg_pre(o0, p, p, top), cp(o0, o, p, top, i, k, t)
+    ensures hy_ext(o0, o)
+{
+    pre_parts(o0, p, p, top);
+    cp(o0, o, p, top, i, k, t);
+    frm(o0, o, top);
+    frm_at(o0, o, top, 5);
+    hy_ext(o0, o);
+}
+
+proof fn dl1(o0: &[u64], g: &[u64], o: &[u64], p: nat, top: nat, k: nat, t: nat, a: nat)
+    requires mg_pre(o0, p, p, top), cp(o0, g, p, top, o0[p], k, t), k != 4294967295, closed(g, o, top, k), a < o[p]
+    ensures o[p + 1 + a] != t ==> has(o, top, o[top], o[p + 1 + a])
+{
+    pre_parts(o0, p, p, top);
+    cp(o0, g, p, top, o0[p], k, t);
+    frm(o0, g, top);
+    closed(g, o, top, k);
+    frm_at(o0, g, top, p);
+    close_cell_at(g, o, top, k, p);
+    assert o[p] == o0[p];
+    frm_at(o0, g, top, p + 1 + a);
+    close_cell_at(g, o, top, k, p + 1 + a);
+    assert o[p + 1 + a] == o0[p + 1 + a];
+    if o[p + 1 + a] != t {
+        cvb_at(o0, g, p, top, o0[p], k, t, a);
+        close_low(g, o, top, k);
+        has_keep(g, o, top, k, k, o0[p + 1 + a]);
+        assert o[top] == k;
+        assert has(o, top, k, o0[p + 1 + a]);
+        has_eq(o, top, k, o0[p + 1 + a], o[top], o[p + 1 + a]);
+    } else {
+    }
+}
+
+proof fn dl_sm(o0: &[u64], g: &[u64], o: &[u64], p: nat, top: nat, k: nat, t: nat, b: nat)
+    requires mg_pre(o0, p, p, top), cp(o0, g, p, top, o0[p], k, t), k != 4294967295, closed(g, o, top, k), b < o[top]
+    ensures o[top + 1 + b] < 4294967296
+{
+    pre_parts(o0, p, p, top);
+    cp(o0, g, p, top, o0[p], k, t);
+    frm(o0, g, top);
+    sm(g, top, k);
+    closed(g, o, top, k);
+    close_low(g, o, top, k, b);
+}
+
+proof fn dl_ext1(o0: &[u64], g: &[u64], o: &[u64], p: nat, top: nat, k: nat, t: nat, y: nat)
+    requires mg_pre(o0, p, p, top), cp(o0, g, p, top, o0[p], k, t), closed(g, o, top, k), y < o0[5], y != 5
+    ensures o[y] == o0[y]
+{
+    pre_parts(o0, p, p, top);
+    cp(o0, g, p, top, o0[p], k, t);
+    frm(o0, g, top);
+    frm_at(o0, g, top, y);
+    close_cell_at(g, o, top, k, y);
+}
+
+proof fn cp_len(o0: &[u64], o: &[u64], p: nat, top: nat, i: nat, k: nat, t: nat)
+    requires cp(o0, o, p, top, i, k, t)
+    ensures o.len() == o0.len()
+{
+    cp(o0, o, p, top, i, k, t);
+    frm(o0, o, top);
+}
+
+proof fn dl_ok(o0: &[u64], g: &[u64], o: &[u64], p: nat, top: nat, k: nat, t: nat)
+    requires mg_pre(o0, p, p, top), cp(o0, g, p, top, o0[p], k, t), closed(g, o, top, k), k != 4294967295
+    ensures hy_ok(o, top)
+{
+    dl_sm(o0, g, o, p, top, k, t);
+    pre_parts(o0, p, p, top);
+    closed_parts(g, o, top, k);
+    hy_ok(o, top);
+}
+
+proof fn dl_ext(o0: &[u64], g: &[u64], o: &[u64], p: nat, top: nat, k: nat, t: nat)
+    requires mg_pre(o0, p, p, top), cp(o0, g, p, top, o0[p], k, t), closed(g, o, top, k)
+    ensures hy_ext(o0, o)
+{
+    dl_ext1(o0, g, o, p, top, k, t);
+    pre_parts(o0, p, p, top);
+    cp_len(o0, g, p, top, o0[p], k, t);
+    closed_parts(g, o, top, k);
+    hy_ext(o0, o);
+}
+
+proof fn dl_fr(o0: &[u64], g: &[u64], o: &[u64], p: nat, top: nat, k: nat, t: nat)
+    requires mg_pre(o0, p, p, top), cp(o0, g, p, top, o0[p], k, t), closed(g, o, top, k), k != 4294967295
+    ensures hy_ext(o0, o), hy_ok(o, top)
+{
+    dl_ok(o0, g, o, p, top, k, t);
+    dl_ext(o0, g, o, p, top, k, t);
+}
+
+proof fn dl_step(o0: &[u64], o: &[u64], p: nat, top: nat, k: nat, t: nat, g: &[u64])
+    requires mg_pre(o0, p, p, top), k != 4294967295, cp(o0, g, p, top, o0[p], k, t), closed(g, o, top, k)
+    ensures hy_ext(o0, o), hy_ok(o, top), hy_but(o, p, top, t)
+{
+    dl_fr(o0, g, o, p, top, k, t);
+    dl1(o0, g, o, p, top, k, t);
+    hy_but(o, p, top, t);
+}
+
+proof fn dl_chain(o0: &[u64], o: &[u64], p: nat, top: nat, k: nat, t: nat)
+    requires mg_pre(o0, p, p, top), k != 4294967295
+    ensures
+        forall g: [u64]: cp(o0, g, p, top, o0[p], k, t) && closed(g, o, top, k) ==>
+            hy_ext(o0, o) && hy_ok(o, top) && hy_but(o, p, top, t)
+{
+    dl_step(o0, o, p, top, k, t);
+}
+
+proof fn but_refl1(o: &[u64], p: nat, t: nat, a: nat)
+    requires a < o[p]
+    ensures o[p + 1 + a] != t ==> has(o, p, o[p], o[p + 1 + a])
+{
+    sub_refl1(o, p, a);
+}
+
+proof fn but_refl(o: &[u64], p: nat, t: nat)
+    ensures hy_but(o, p, p, t)
+{
+    but_refl1(o, p, t);
+    hy_but(o, p, p, t);
+}
+
+proof fn has_i(o: &[u64], p: nat, n: nat, t: nat, i: nat)
+    requires i < n, o[p + 1 + i] == t
+    ensures has(o, p, n, t)
+{
+    has_at(o, p, n, t, i);
+    assert has_at(o, p, n, t, i);
+    has(o, p, n, t);
+    assert exists c: nat: has_at(o, p, n, t, c);
+}
+
+proof fn ok_len(o: &[u64], p: nat)
+    requires ob(o), hy_ok(o, p)
+    ensures p < o.len(), o[p] < 286720, 286720 <= o.len()
+{
+    ob(o);
+    hy_ok(o, p);
+}
+
+proof fn ok_rd(o: &[u64], p: nat, i: nat)
+    requires ob(o), hy_ok(o, p), i < o[p]
+    ensures p + 1 + i < o.len(), o[p + 1 + i] < 4294967296
+{
+    ob(o);
+    hy_ok(o, p);
+}
+
+proof fn but_one1(o: &[u64], p: nat, t: nat, a: nat)
+    requires o[p] == 1, has(o, p, o[p], t), a < o[p]
+    ensures o[p + 1 + a] == t
+{
+    has(o, p, o[p], t);
+    choose b: nat: has_at(o, p, o[p], t, b);
+    has_at(o, p, o[p], t, b);
+    assert b == 0;
+    assert a == 0;
+}
+
+proof fn empty_list(o: &[u64])
+    requires ob(o)
+    ensures hy_ok(o, 111232)
+{
+    ob(o);
+    hy_ok(o, 111232);
+}
+
+proof fn but_one(o: &[u64], p: nat, t: nat)
+    requires ob(o), o[p] == 1, has(o, p, o[p], t)
+    ensures hy_ok(o, 111232), hy_but(o, p, 111232, t)
+{
+    empty_list(o);
+    but_one1(o, p, t);
+    hy_but(o, p, 111232, t);
+}
+
+proof fn ok_ext(o: &[u64], g: &[u64], p: nat)
+    ensures hy_ok(g, p) || !(ob(o) && hy_ext(o, g) && hy_ok(o, p))
+{
+    if ob(o) && hy_ext(o, g) && hy_ok(o, p) {
+        ext_same(o, g);
+        same_hy(o, g, p);
+    } else {
+    }
+}
+
+proof fn ext_trans(o: &[u64], k: &[u64], g: &[u64])
+    requires hy_ext(o, g), hy_ext(g, k)
+    ensures hy_ext(o, k)
+{
+    hy_ext(o, g);
+    hy_ext(g, k);
+    hy_ext(o, k);
+}
+
+proof fn ext_chain(o: &[u64], k: &[u64])
+    ensures forall g: [u64]: hy_ext(o, g) && hy_ext(g, k) ==> hy_ext(o, k)
+{
+    ext_trans(o, k);
+}
+
+proof fn but_ext1(g: &[u64], k: &[u64], p: nat, r: nat, t: nat, a: nat)
+    requires ob(g), o_same(g, k), hy_ok(g, p), hy_ok(g, r), hy_but(g, p, r, t), a < g[p]
+    ensures k[p + 1 + a] != t ==> has(k, r, k[r], k[p + 1 + a])
+{
+    same_hy(g, k, p);
+    same_hy(g, k, r);
+    hy_same(g, k, p);
+    hy_same(g, k, r);
+    hy_but(g, p, r, t);
+    assert k[p + 1 + a] == g[p + 1 + a];
+    if g[p + 1 + a] != t {
+        assert has(g, r, g[r], g[p + 1 + a]);
+        has_keep(g, k, r, g[r], g[r], g[p + 1 + a]);
+        has_eq(k, r, g[r], g[p + 1 + a], k[r], k[p + 1 + a]);
+    } else {
+    }
+}
+
+proof fn but_ext(k: &[u64], p: nat, r: nat, t: nat, g: &[u64])
+    requires ob(g), hy_ext(g, k), hy_ok(g, p), hy_ok(g, r), hy_but(g, p, r, t)
+    ensures hy_but(k, p, r, t), hy_ok(k, r)
+{
+    ext_same(g, k);
+    same_hy(g, k, p);
+    same_hy(g, k, r);
+    hy_same(g, k, p);
+    but_ext1(g, k, p, r, t);
+    hy_but(k, p, r, t);
+}
+
+proof fn but_chain(k: &[u64], p: nat, r: nat, t: nat)
+    ensures
+        forall g: [u64]: ob(g) && hy_ext(g, k) && hy_ok(g, p) && hy_ok(g, r) && hy_but(g, p, r, t) ==>
+            hy_but(k, p, r, t) && hy_ok(k, r)
+{
+    but_ext(k, p, r, t);
+}

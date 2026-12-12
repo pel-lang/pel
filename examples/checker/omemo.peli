@@ -1,0 +1,308 @@
+spec fn nv(tt: Tm, tx: Tm) -> bool { !occ(tt, vnm(tx), vty(tx)) }
+
+proof fn nv_sub(tt: Tm, tx: Tm, t2: Tm, x2: Tm)
+    requires nv(tt, tx), t2 == tt, x2 == tx
+    ensures nv(t2, x2)
+{
+}
+
+proof fn occ_open(t: Tm, n: nat, a: Ty)
+    requires !open(t)
+    ensures !occ(t, n, a)
+    decreases t
+{
+    match t {
+        Tm::Bad => {},
+        Tm::Var(m, b) => {},
+        Tm::Con(m, b) => {},
+        Tm::Bnd(i, b) => {},
+        Tm::App(f, x) => {
+            occ_open(f, n, a);
+            occ_open(x, n, a);
+        },
+        Tm::Lam(b, u) => {
+            occ_open(u, n, a);
+        }
+    }
+}
+
+proof fn nv_closed(tt: Tm, tx: Tm)
+    requires !open(tt)
+    ensures nv(tt, tx)
+{
+    occ_open(tt, vnm(tx), vty(tx));
+    nv(tt, tx);
+}
+
+proof fn nv_var(m: nat, b: Ty, n: nat, a: Ty)
+    requires !(m == n && b == a)
+    ensures nv(Tm::Var(m, b), Tm::Var(n, a))
+{
+    v_parts(n, a);
+    occ(Tm::Var(m, b), n, a);
+    nv(Tm::Var(m, b), Tm::Var(n, a));
+}
+
+proof fn nv_app(f: Tm, x: Tm, tx: Tm)
+    requires nv(f, tx), nv(x, tx)
+    ensures nv(Tm::App(f, x), tx)
+{
+    nv(f, tx);
+    nv(x, tx);
+    nv(Tm::App(f, x), tx);
+}
+
+proof fn nv_lam(a: Ty, u: Tm, tx: Tm)
+    requires nv(u, tx)
+    ensures nv(Tm::Lam(a, u), tx)
+{
+    nv(u, tx);
+    nv(Tm::Lam(a, u), tx);
+}
+
+spec fn o_slot(h: &[u64], q: nat) -> bool {
+    h[233728 + 4 * q] == h[2] ==>
+        h[233729 + 4 * q] < h[0] &&
+        (h[233730 + 4 * q] == 0 && h[233731 + 4 * q] == 0 ==> nv(tmv(h, h[233729 + 4 * q]), tmv(h, h[8])))
+}
+
+spec fn o_all(h: &[u64]) -> bool { h[8] < h[0] && forall q in 0..4096: o_slot(h, q) }
+
+spec fn os(h: &[u64]) -> bool { hp(h) && mm_low(h) && o_all(h) }
+
+spec fn nocc(h: &[u64], t: nat) -> bool { t < h[0] && nv(tmv(h, t), tmv(h, h[8])) }
+
+proof fn o_at(h: &[u64], q: nat)
+    requires o_all(h), q < 4096
+    ensures o_slot(h, q), h[8] < h[0]
+{
+    o_all(h);
+}
+
+proof fn oslot_tm(h: &[u64], g: &[u64], a: nat, c: nat)
+    requires hp(h), hp_le(h, g), a < h[0], c < h[0], nv(tmv(h, a), tmv(h, c))
+    ensures nv(tmv(g, a), tmv(g, c)), a < g[0], c < g[0]
+{
+    hp_tmv(h, g, a);
+    hp_tmv(h, g, c);
+    nv_sub(tmv(h, a), tmv(h, c), tmv(g, a), tmv(g, c));
+}
+
+proof fn os_hp(h: &[u64])
+    requires os(h)
+    ensures hp(h), h[8] < h[0], 250112 <= h.len(), h[0] <= 40000, h[8] < 4294967296
+{
+    os(h);
+    o_at(h, 0);
+    low_at(h, 0);
+    hp_bound(h);
+}
+
+proof fn obx_refl(h: &[u64])
+    requires os(h)
+    ensures bx(h, h)
+{
+    os(h);
+    o_at(h, 0);
+    hp_refl(h);
+    bx(h, h);
+}
+
+proof fn nocc_keep(k: &[u64], t: nat, g: &[u64])
+    requires bx(g, k), nocc(g, t)
+    ensures nocc(k, t)
+{
+    bx(g, k);
+    nocc(g, t);
+    oslot_tm(g, k, t, g[8]);
+    nocc(k, t);
+}
+
+proof fn nocc_chain(k: &[u64], t: nat)
+    ensures forall g: [u64]: bx(g, k) && nocc(g, t) ==> nocc(k, t)
+{
+    nocc_keep(k, t);
+}
+
+proof fn oput_b1(h: &[u64], g: &[u64], q: nat, t: nat, p: nat)
+    requires hp(h), hp_le(h, g), mm_low(h), o_all(h), mm_wr(h, g, q, t, 0, 0), nocc(h, t), p < 4096
+    ensures o_slot(g, p)
+{
+    low_at(h, p);
+    wr_ctx(h, g, q, t, 0, 0);
+    o_at(h, p);
+    o_slot(h, p);
+    nocc(h, t);
+    if p == q {
+        mm_wr(h, g, q, t, 0, 0);
+        oslot_tm(h, g, t, h[8]);
+    } else {
+        wr_other(h, g, q, t, 0, 0, p);
+        if h[233728 + 4 * p] == h[2] {
+            if h[233730 + 4 * p] == 0 && h[233731 + 4 * p] == 0 {
+                oslot_tm(h, g, h[233729 + 4 * p], h[8]);
+            } else {
+                hp_tmv(h, g, h[233729 + 4 * p]);
+            }
+        } else {
+        }
+    }
+    o_slot(g, p);
+}
+
+proof fn oput_step(k: &[u64], q: nat, t: nat, g: &[u64])
+    requires os(g), mm_wr(g, k, q, t, 0, 0), nocc(g, t), hp_le(g, k), hp(k)
+    ensures os(k), bx(g, k)
+{
+    os(g);
+    nocc(g, t);
+    hp_bound(g);
+    put_low(g, k, q, t, 0, 0);
+    oput_b1(g, k, q, t);
+    o_at(g, 0);
+    low_at(g, 0);
+    wr_ctx(g, k, q, t, 0, 0);
+    hp_tmv(g, k, g[8]);
+    o_all(k);
+    os(k);
+    bx(g, k);
+}
+
+proof fn oput_chain(k: &[u64], q: nat, t: nat)
+    ensures forall g: [u64]: os(g) && mm_wr(g, k, q, t, 0, 0) && nocc(g, t) && hp_le(g, k) && hp(k) ==> os(k) && bx(g, k)
+{
+    oput_step(k, q, t);
+}
+
+proof fn o_hit(h: &[u64], q: nat, t: nat)
+    requires os(h), hit(h, q, t, 0, 0)
+    ensures nocc(h, t)
+{
+    os(h);
+    hit(h, q, t, 0, 0);
+    low_at(h, q);
+    m_small(h, q);
+    o_at(h, q);
+    o_slot(h, q);
+    assert h[233728 + 4 * q] == h[2];
+    assert h[233729 + 4 * q] == t;
+    assert h[233730 + 4 * q] == 0;
+    assert h[233731 + 4 * q] == 0;
+    nv_sub(tmv(h, h[233729 + 4 * q]), tmv(h, h[8]), tmv(h, t), tmv(h, h[8]));
+    nocc(h, t);
+}
+
+proof fn occ_leaf(h: &[u64], t: nat)
+    requires hp(h), t < h[0], h[8192 + 4 * t] / 8 % 2 == 0, h[8] < h[0]
+    ensures nocc(h, t)
+{
+    hp_typed(h, t);
+    row_typed(h[8192 + 4 * t], tyv(h, h[8195 + 4 * t]), tmv(h, t));
+    nv_closed(tmv(h, t), tmv(h, h[8]));
+    nocc(h, t);
+}
+
+proof fn occ_var(h: &[u64], t: nat)
+    requires hp(h), xvar(h), t < h[0], h[8192 + 4 * t] % 8 == 1, t != h[8]
+    ensures nocc(h, t)
+{
+    xvar(h);
+    tm_c1(h, t);
+    tm_c1(h, h[8]);
+    tm_ne(h, t, h[8]);
+    ne_sub(tmv(h, t), tmv(h, h[8]), Tm::Var(h[8193 + 4 * t], tyv(h, h[8195 + 4 * t])), Tm::Var(h[8193 + 4 * h[8]], tyv(h, h[8195 + 4 * h[8]])));
+    var_ne(h[8193 + 4 * t], tyv(h, h[8195 + 4 * t]), h[8193 + 4 * h[8]], tyv(h, h[8195 + 4 * h[8]]));
+    nv_var(h[8193 + 4 * t], tyv(h, h[8195 + 4 * t]), h[8193 + 4 * h[8]], tyv(h, h[8195 + 4 * h[8]]));
+    nv_sub(Tm::Var(h[8193 + 4 * t], tyv(h, h[8195 + 4 * t])), Tm::Var(h[8193 + 4 * h[8]], tyv(h, h[8195 + 4 * h[8]])), tmv(h, t), tmv(h, h[8]));
+    nocc(h, t);
+}
+
+proof fn occ_app(h: &[u64], t: nat)
+    requires hp(h), t < h[0], h[8192 + 4 * t] % 8 == 4, nocc(h, h[8193 + 4 * t]), nocc(h, h[8194 + 4 * t])
+    ensures nocc(h, t)
+{
+    hp_parts(h);
+    tm_c4(h, t);
+    nocc(h, h[8193 + 4 * t]);
+    nocc(h, h[8194 + 4 * t]);
+    nv_app(tmv(h, h[8193 + 4 * t]), tmv(h, h[8194 + 4 * t]), tmv(h, h[8]));
+    nv_sub(Tm::App(tmv(h, h[8193 + 4 * t]), tmv(h, h[8194 + 4 * t])), tmv(h, h[8]), tmv(h, t), tmv(h, h[8]));
+    nocc(h, t);
+}
+
+proof fn occ_lam(h: &[u64], t: nat)
+    requires hp(h), t < h[0], h[8192 + 4 * t] % 8 == 5, nocc(h, h[8194 + 4 * t])
+    ensures nocc(h, t)
+{
+    hp_parts(h);
+    tm_c5(h, t);
+    nocc(h, h[8194 + 4 * t]);
+    nv_lam(tyv(h, h[8195 + 4 * t]), tmv(h, h[8194 + 4 * t]), tmv(h, h[8]));
+    nv_sub(Tm::Lam(tyv(h, h[8195 + 4 * t]), tmv(h, h[8194 + 4 * t])), tmv(h, h[8]), tmv(h, t), tmv(h, h[8]));
+    nocc(h, t);
+}
+
+spec fn ol(o: &[u64], h: &[u64], hy: nat, k: nat) -> bool { forall j in 0..k: nocc(h, o[hy + 1 + j]) }
+
+proof fn ol0(o: &[u64], h: &[u64], hy: nat)
+    ensures ol(o, h, hy, 0)
+{
+    ol(o, h, hy, 0);
+}
+
+proof fn ol_at(o: &[u64], h: &[u64], hy: nat, k: nat, j: nat)
+    requires ol(o, h, hy, k), j < k
+    ensures nocc(h, o[hy + 1 + j])
+{
+    ol(o, h, hy, k);
+}
+
+proof fn ol_keep1(o: &[u64], k: &[u64], hy: nat, n: nat, g: &[u64], j: nat)
+    requires bx(g, k), ol(o, g, hy, n), j < n
+    ensures nocc(k, o[hy + 1 + j])
+{
+    ol_at(o, g, hy, n, j);
+    nocc_keep(k, o[hy + 1 + j], g);
+}
+
+proof fn ol_keep(o: &[u64], k: &[u64], hy: nat, n: nat, g: &[u64])
+    requires bx(g, k), ol(o, g, hy, n)
+    ensures ol(o, k, hy, n)
+{
+    ol(o, k, hy, n);
+    ol_keep1(o, k, hy, n, g);
+}
+
+proof fn ol_chain(o: &[u64], k: &[u64], hy: nat, n: nat)
+    ensures forall g: [u64]: bx(g, k) && ol(o, g, hy, n) ==> ol(o, k, hy, n)
+{
+    ol_keep(o, k, hy, n);
+}
+
+proof fn ol_s1(o: &[u64], h: &[u64], hy: nat, n: nat, j: nat)
+    requires ol(o, h, hy, n), nocc(h, o[hy + 1 + n]), j < n + 1
+    ensures nocc(h, o[hy + 1 + j])
+{
+    if j < n {
+        ol_at(o, h, hy, n, j);
+    } else {
+        assert j == n;
+    }
+}
+
+proof fn ol_s(o: &[u64], h: &[u64], hy: nat, n: nat)
+    requires ol(o, h, hy, n), nocc(h, o[hy + 1 + n])
+    ensures ol(o, h, hy, n + 1)
+{
+    ol(o, h, hy, n + 1);
+    ol_s1(o, h, hy, n);
+}
+
+proof fn ol_step(o: &[u64], h: &[u64], hy: nat, n: nat)
+    ensures ol(o, h, hy, n + 1) || !(ol(o, h, hy, n) && nocc(h, o[hy + 1 + n]))
+{
+    if ol(o, h, hy, n) && nocc(h, o[hy + 1 + n]) {
+        ol_s(o, h, hy, n);
+    } else {
+    }
+}

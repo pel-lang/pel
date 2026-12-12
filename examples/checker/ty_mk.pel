@@ -1,7 +1,8 @@
 pub fn ty_mk(h: &mut [u64], kind: u32, name: u32, a: u32, b: u32) -> (r: u32)
     ensures
         h.len() == old(h).len(),
-        8192 <= h.len() && ty_inv(old(h)) && 1 <= kind && kind <= 4 && (kind >= 3 ==> a < old(h)[1]) && (kind == 4 ==> b < old(h)[1]) ==>
+        8192 <= h.len() && ty_inv(old(h)) && 1 <= kind && kind <= 4 && (kind >= 3 ==> a < old(h)[1]) && (kind == 4 ==> b < old(h)[1]) &&
+        (kind < 3 ==> a == 0) && (kind < 4 ==> b == 0) ==>
             ty_inv(h) && old(h)[1] <= h[1] && ty_same(old(h), h) &&
             (r != NONE ==> r < h[1] && ty_row(h, r, kind, name, a, b))
     free r, h
@@ -9,19 +10,22 @@ pub fn ty_mk(h: &mut [u64], kind: u32, name: u32, a: u32, b: u32) -> (r: u32)
     ty_top(h);
     let n = get(h, 1);
     let mut k: u32 = 0;
+    nrow0(h, kind, name, a, b);
     while k < n
-        invariant k <= n
+        invariant k <= n, nrow(h, k, kind, name, a, b) || !(8192 <= h.len() && ty_inv(h))
         decreases n - k
     {
         if ty_is(h, k, kind, name, a, b) == 1 {
             return k;
         }
+        nrow_step(h, k, kind, name, a, b);
         k = k + 1;
     }
     if n >= MAXTY {
         return NONE;
     }
     assert 8192 <= h.len() && ty_inv(old(h)) ==> n == old(h)[1];
+    assert 8192 <= h.len() && ty_inv(old(h)) ==> nrow(old(h), old(h)[1], kind, name, a, b);
     row4(h, TYB + 4 * (n as usize), kind, name, a, b);
     put(h, 1, n + 1);
     assert 8192 <= h.len() && ty_inv(old(h)) ==> h[1] == old(h)[1] + 1;

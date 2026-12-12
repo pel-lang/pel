@@ -1,0 +1,40 @@
+pub fn mk_half(h: &mut [u64], l: u32, w: u32, y: u32) -> (r: u32)
+    ensures
+        h.len() == old(h).len(),
+        hp(old(h)) && l < old(h)[0] && w < old(h)[0] && y < old(h)[0] ==>
+            hp(h) && hp_le(old(h), h) && mm_keep(old(h), h) &&
+            (r != NONE ==> r < h[0] && l < h[0] && w < h[0] && y < h[0] && half_v(tmv(h, r), tmv(h, l), tmv(h, w), tmv(h, y)))
+    free r, h
+{
+    hp_refl(h);
+    let rr = mk_app(h, w, y);
+    if rr == NONE {
+        return NONE;
+    }
+    assert hp(h);
+    assert hp_le(old(h), h);
+    keep_chain(old(h), h);
+    assert mm_keep(old(h), h);
+    hp_tmv(old(h), h, l);
+    hp_tmv(old(h), h, w);
+    hp_tmv(old(h), h, y);
+    app_is(h, rr, w, y);
+    assert app_is(h, rr, w, y);
+    assert l < h[0];
+    assert rr < h[0];
+    let e = mk_eq(h, l, rr);
+    assert hp(h);
+    hp_chain(old(h), h);
+    assert hp_le(old(h), h);
+    keep_chain(old(h), h);
+    assert mm_keep(old(h), h);
+    if e == NONE {
+        return NONE;
+    }
+    app_chain(h, rr, w, y);
+    assert app_is(h, rr, w, y);
+    assert eqn_is(h, e, l, rr);
+    half_new(h, e, l, rr, w, y);
+    assert half_v(tmv(h, e), tmv(h, l), tmv(h, w), tmv(h, y));
+    return e;
+}

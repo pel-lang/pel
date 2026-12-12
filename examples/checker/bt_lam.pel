@@ -1,0 +1,53 @@
+pub fn bt_lam(h: &mut [u64], t: u32, d: u32, z: u32) -> (r: u32)
+    ensures
+        h.len() == old(h).len(),
+        bs(old(h)) && t < old(h)[0] && old(h)[8192 + 4 * t] % 8 == 5 && below(tmv(old(h), old(h)[8]), 0) &&
+        res(old(h), z, old(h)[8194 + 4 * t], d + 1) ==>
+            bs(h) && bx(old(h), h) && (r != NONE ==> res(h, r, t, d))
+    free r, h
+{
+    bs_hp(h);
+    bx_refl(h);
+    hp_parts(h);
+    res(h, z, h[8194 + 4 * t], d + 1);
+    assert z < h[0];
+    tm_at(h, t);
+    tm_ok(h, t);
+    let ty = tm_ty(h, t);
+    assert ty < h[1];
+    let isf = ty_isfun(h, ty);
+    if isf == 0 {
+        return NONE;
+    }
+    let cb = ty_b(h, ty);
+    let zt = tm_ty(h, z);
+    if cb != zt {
+        return NONE;
+    }
+    beta_lamok(h, t, z, d);
+    lam_okn(h, ty, z);
+    assert lam_okn(h, ty, z);
+    let l = mk_lam(h, ty, z);
+    mk_chain(h);
+    assert bs(h);
+    assert bx(old(h), h);
+    if l == NONE {
+        return NONE;
+    }
+    assert lam_is(h, l, ty, z);
+    res_keep(h, z, old(h)[8194 + 4 * t], d + 1, old(h));
+    idx_keep(old(h), h, t);
+    bs_hp(h);
+    beta_lam(h, l, t, z, d);
+    assert res(h, l, t, d);
+    assert 250112 <= h.len();
+    assert hp(h);
+    mm_put(h, t, d, l);
+    put_chain(h, (t * 7 + d * 1031) % 4096, t, d, l);
+    assert bs(h);
+    bx_chain(old(h), h);
+    assert bx(old(h), h);
+    res_chain(h, l, t, d);
+    assert res(h, l, t, d);
+    return l;
+}

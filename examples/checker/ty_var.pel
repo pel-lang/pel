@@ -4,7 +4,7 @@ pub fn ty_var(h: &mut [u64], name: u32) -> (r: u32)
         8192 <= h.len() && ty_inv(old(h)) ==>
             ty_inv(h) && old(h)[1] <= h[1] && ty_same(old(h), h) &&
             (r != NONE ==> r < h[1] && tyv(h, r) == Ty::Var(name)) &&
-            (hp(old(h)) ==> hp(h) && hp_le(old(h), h) && h[0] == old(h)[0])
+            (hp(old(h)) ==> hp(h) && hp_le(old(h), h) && h[0] == old(h)[0] && mm_keep(old(h), h))
     free r, h
 {
     hp_refl(h);

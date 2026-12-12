@@ -385,3 +385,378 @@ proof fn trans_chain(h: &[u64], k: &[u64], i: nat, j: nat, c1: nat, c2: nat, a: 
 {
     trans_step(h, k, i, j, c1, c2, a, d, e, u, p1, p2);
 }
+
+spec fn app_is(h: &[u64], r: nat, f: nat, x: nat) -> bool {
+    r < h[0] && f < h[0] && x < h[0] && tmv(h, r) == Tm::App(tmv(h, f), tmv(h, x))
+}
+
+spec fn eqn_is(h: &[u64], e: nat, a: nat, b: nat) -> bool {
+    e < h[0] && a < h[0] && b < h[0] && tmv(h, e) == eq(tmv(h, a), tmv(h, b)) && typ(tmv(h, a)) == typ(tmv(h, b))
+}
+
+proof fn app_now(h: &[u64], g: &[u64], r: nat, f: nat, x: nat)
+    ensures
+        app_is(g, r, f, x) ||
+        !(hp(h) && hp_le(h, g) && f < h[0] && x < h[0] && r < g[0] && tmv(g, r) == Tm::App(tmv(h, f), tmv(h, x)))
+{
+    if hp(h) && hp_le(h, g) && f < h[0] && x < h[0] && r < g[0] && tmv(g, r) == Tm::App(tmv(h, f), tmv(h, x)) {
+        hp_tmv(h, g, f);
+        hp_tmv(h, g, x);
+        app_is(g, r, f, x);
+    } else {
+    }
+}
+
+proof fn app_step(k: &[u64], r: nat, f: nat, x: nat, g: &[u64])
+    requires hp(g), hp_le(g, k), app_is(g, r, f, x)
+    ensures app_is(k, r, f, x)
+{
+    app_is(g, r, f, x);
+    hp_tmv(g, k, r);
+    hp_tmv(g, k, f);
+    hp_tmv(g, k, x);
+    app_is(k, r, f, x);
+}
+
+proof fn app_chain(k: &[u64], r: nat, f: nat, x: nat)
+    ensures forall g: [u64]: hp(g) && hp_le(g, k) && app_is(g, r, f, x) ==> app_is(k, r, f, x)
+{
+    app_step(k, r, f, x);
+}
+
+proof fn eqn_new(h: &[u64], k: &[u64], e: nat, a: nat, b: nat)
+    requires
+        hp(h), hp_le(h, k), hp(k), a < h[0], b < h[0], e < k[0],
+        tmv(k, e) == tm_eqn(tyv(h, h[8195 + 4 * a]), tmv(h, a), tmv(h, b))
+    ensures eqn_is(k, e, a, b)
+{
+    hp_tmv(h, k, a);
+    hp_tmv(h, k, b);
+    eqn_val(k, e, tyv(h, h[8195 + 4 * a]), tmv(h, a), tmv(h, b));
+    eqn_is(k, e, a, b);
+}
+
+proof fn app_fits(h: &[u64], r: nat, f: nat, x: nat)
+    requires hp(h), app_is(h, r, f, x)
+    ensures fits(tmv(h, f), tmv(h, x))
+{
+    app_is(h, r, f, x);
+    hp_typed(h, r);
+    row_typed(h[8192 + 4 * r], tyv(h, h[8195 + 4 * r]), tmv(h, r));
+    assert wt(Tm::App(tmv(h, f), tmv(h, x)));
+    wt(Tm::App(tmv(h, f), tmv(h, x)));
+}
+
+proof fn comb_hyp(s: Th, g: &[u64], k: &[u64], p: nat, q: nat, r: nat, c1: Tm, c2: Tm, d1: Pf, d2: Pf, u: Tm)
+    requires
+        pf_of(s, g, k, p, c1, d1), pf_of(s, g, k, q, c2, d2), hy_sub(g, p, r), hy_sub(g, q, r),
+        hyp(Pf::Comb(d1, d2), u)
+    ensures hy_in(g, k, r, u)
+{
+    hyp(Pf::Comb(d1, d2), u);
+    pf_of(s, g, k, p, c1, d1);
+    pf_of(s, g, k, q, c2, d2);
+    if hyp(d1, u) {
+        sub_in(g, k, p, r, u);
+    } else {
+        sub_in(g, k, q, r, u);
+    }
+}
+
+proof fn typ_cong(f: Tm, x: Tm, w: Tm, y: Tm, f2: Tm, x2: Tm, w2: Tm, y2: Tm)
+    requires typ(Tm::App(f, x)) == typ(Tm::App(w, y)), f2 == f, x2 == x, w2 == w, y2 == y
+    ensures typ(Tm::App(f2, x2)) == typ(Tm::App(w2, y2))
+{
+}
+
+proof fn comb_pf(s: Th, g: &[u64], k: &[u64], p: nat, q: nat, r: nat, t1: Ty, f: Tm, w: Tm, t2: Ty, x: Tm, y: Tm, d1: Pf, d2: Pf)
+    requires
+        pf_of(s, g, k, p, Tm::App(Tm::App(Tm::Con(2, t1), f), w), d1),
+        pf_of(s, g, k, q, Tm::App(Tm::App(Tm::Con(2, t2), x), y), d2),
+        fits(f, x), fits(w, y), typ(Tm::App(f, x)) == typ(Tm::App(w, y)), hy_sub(g, p, r), hy_sub(g, q, r)
+    ensures pf_of(s, g, k, r, eq(Tm::App(f, x), Tm::App(w, y)), Pf::Comb(d1, d2))
+{
+    pf_of(s, g, k, p, Tm::App(Tm::App(Tm::Con(2, t1), f), w), d1);
+    pf_of(s, g, k, q, Tm::App(Tm::App(Tm::Con(2, t2), x), y), d2);
+    eq_is(t1, f, w);
+    eq_is(t2, x, y);
+    assert concl(d1) == Tm::App(Tm::App(Tm::Con(2, t1), f), w);
+    assert concl(d2) == Tm::App(Tm::App(Tm::Con(2, t2), x), y);
+    assert is_eq(concl(d1));
+    assert is_eq(concl(d2));
+    assert lhs(concl(d1)) == f;
+    assert rhs(concl(d1)) == w;
+    assert lhs(concl(d2)) == x;
+    assert rhs(concl(d2)) == y;
+    assert fits(lhs(concl(d1)), lhs(concl(d2)));
+    assert fits(rhs(concl(d1)), rhs(concl(d2)));
+    same(Tm::App(lhs(concl(d1)), lhs(concl(d2))), Tm::App(rhs(concl(d1)), rhs(concl(d2))));
+    typ_cong(f, x, w, y, lhs(concl(d1)), lhs(concl(d2)), rhs(concl(d1)), rhs(concl(d2)));
+    assert typ(Tm::App(lhs(concl(d1)), lhs(concl(d2)))) == typ(Tm::App(rhs(concl(d1)), rhs(concl(d2))));
+    assert same(Tm::App(lhs(concl(d1)), lhs(concl(d2))), Tm::App(rhs(concl(d1)), rhs(concl(d2))));
+    right(s, Pf::Comb(d1, d2));
+    concl(Pf::Comb(d1, d2));
+    assert right(s, Pf::Comb(d1, d2));
+    assert concl(Pf::Comb(d1, d2)) == eq(Tm::App(f, x), Tm::App(w, y));
+    comb_hyp(s, g, k, p, q, r, Tm::App(Tm::App(Tm::Con(2, t1), f), w), Tm::App(Tm::App(Tm::Con(2, t2), x), y), d1, d2);
+    pf_of(s, g, k, r, eq(Tm::App(f, x), Tm::App(w, y)), Pf::Comb(d1, d2));
+}
+
+proof fn comb_proves(s: Th, g: &[u64], k: &[u64], p: nat, q: nat, r: nat, t1: Ty, f: Tm, w: Tm, t2: Ty, x: Tm, y: Tm)
+    requires
+        proves(s, g, k, p, Tm::App(Tm::App(Tm::Con(2, t1), f), w)),
+        proves(s, g, k, q, Tm::App(Tm::App(Tm::Con(2, t2), x), y)),
+        fits(f, x), fits(w, y), typ(Tm::App(f, x)) == typ(Tm::App(w, y)), hy_sub(g, p, r), hy_sub(g, q, r)
+    ensures proves(s, g, k, r, eq(Tm::App(f, x), Tm::App(w, y)))
+{
+    proves(s, g, k, p, Tm::App(Tm::App(Tm::Con(2, t1), f), w));
+    choose d1: Pf: pf_of(s, g, k, p, Tm::App(Tm::App(Tm::Con(2, t1), f), w), d1);
+    proves(s, g, k, q, Tm::App(Tm::App(Tm::Con(2, t2), x), y));
+    choose d2: Pf: pf_of(s, g, k, q, Tm::App(Tm::App(Tm::Con(2, t2), x), y), d2);
+    comb_pf(s, g, k, p, q, r, t1, f, w, t2, x, y, d1, d2);
+    proves(s, g, k, r, eq(Tm::App(f, x), Tm::App(w, y)));
+    assert exists z: Pf: pf_of(s, g, k, r, eq(Tm::App(f, x), Tm::App(w, y)), z);
+}
+
+spec fn comb_v(te: Tm, tf: Tm, tx: Tm, tw: Tm, ty: Tm) -> bool {
+    te == eq(Tm::App(tf, tx), Tm::App(tw, ty)) && fits(tf, tx) && fits(tw, ty) && typ(Tm::App(tf, tx)) == typ(Tm::App(tw, ty))
+}
+
+spec fn comb_is(h: &[u64], e: nat, f: nat, x: nat, w: nat, y: nat) -> bool {
+    e < h[0] && f < h[0] && x < h[0] && w < h[0] && y < h[0] && comb_v(tmv(h, e), tmv(h, f), tmv(h, x), tmv(h, w), tmv(h, y))
+}
+
+proof fn comb_sub(te: Tm, tf: Tm, tx: Tm, tw: Tm, ty: Tm, f2: Tm, x2: Tm, w2: Tm, y2: Tm)
+    requires comb_v(te, tf, tx, tw, ty), f2 == tf, x2 == tx, w2 == tw, y2 == ty
+    ensures comb_v(te, f2, x2, w2, y2)
+{
+}
+
+spec fn half_v(te: Tm, tl: Tm, tw: Tm, ty: Tm) -> bool {
+    te == eq(tl, Tm::App(tw, ty)) && fits(tw, ty) && typ(tl) == typ(Tm::App(tw, ty))
+}
+
+proof fn half_sub(te: Tm, tl: Tm, tw: Tm, ty: Tm, l2: Tm, w2: Tm, y2: Tm)
+    requires half_v(te, tl, tw, ty), l2 == tl, w2 == tw, y2 == ty
+    ensures half_v(te, l2, w2, y2)
+{
+}
+
+proof fn half_comb(te: Tm, tf: Tm, tx: Tm, tw: Tm, ty: Tm)
+    requires half_v(te, Tm::App(tf, tx), tw, ty), fits(tf, tx)
+    ensures comb_v(te, tf, tx, tw, ty)
+{
+    half_v(te, Tm::App(tf, tx), tw, ty);
+    comb_v(te, tf, tx, tw, ty);
+}
+
+proof fn half_mk(te: Tm, tl: Tm, tr: Tm, tw: Tm, ty: Tm)
+    requires te == eq(tl, tr), typ(tl) == typ(tr), tr == Tm::App(tw, ty), fits(tw, ty)
+    ensures half_v(te, tl, tw, ty)
+{
+    half_v(te, tl, tw, ty);
+}
+
+proof fn half_new(h: &[u64], e: nat, l: nat, rr: nat, w: nat, y: nat)
+    requires hp(h), eqn_is(h, e, l, rr), app_is(h, rr, w, y)
+    ensures half_v(tmv(h, e), tmv(h, l), tmv(h, w), tmv(h, y)), e < h[0], l < h[0], w < h[0], y < h[0]
+{
+    eqn_is(h, e, l, rr);
+    app_is(h, rr, w, y);
+    app_fits(h, rr, w, y);
+    half_mk(tmv(h, e), tmv(h, l), tmv(h, rr), tmv(h, w), tmv(h, y));
+}
+
+proof fn half_done(h: &[u64], e: nat, l: nat, f: nat, x: nat, w: nat, y: nat)
+    requires
+        hp(h), e < h[0], w < h[0], y < h[0], app_is(h, l, f, x),
+        half_v(tmv(h, e), tmv(h, l), tmv(h, w), tmv(h, y))
+    ensures comb_is(h, e, f, x, w, y)
+{
+    app_is(h, l, f, x);
+    app_fits(h, l, f, x);
+    half_sub(tmv(h, e), tmv(h, l), tmv(h, w), tmv(h, y), Tm::App(tmv(h, f), tmv(h, x)), tmv(h, w), tmv(h, y));
+    half_comb(tmv(h, e), tmv(h, f), tmv(h, x), tmv(h, w), tmv(h, y));
+    comb_is(h, e, f, x, w, y);
+}
+
+proof fn comb_tabs(s: Th, o: &[u64], h: &[u64], k: &[u64], i: nat, j: nat, c1: nat, c2: nat, f: nat, w: nat, x: nat, y: nat, e: nat, u: nat, p1: nat, p2: nat)
+    requires
+        hp(h), c1 < h[0], c2 < h[0], eqn_row(h, c1), eqn_row(h, c2),
+        f == h[8194 + 4 * h[8193 + 4 * c1]], w == h[8194 + 4 * c1], x == h[8194 + 4 * h[8193 + 4 * c2]], y == h[8194 + 4 * c2],
+        comb_is(h, e, f, x, w, y),
+        tabs(s, o, h), thm_is(o, i, p1, c1), thm_is(o, j, p2, c2), hy_sub(o, p1, u), hy_sub(o, p2, u), hy_ok(o, u),
+        th_put(o, k, u, e)
+    ensures tabs(s, k, h)
+{
+    thm_is(o, i, p1, c1);
+    thm_is(o, j, p2, c2);
+    tabs_at(s, o, h, i);
+    tabs_at(s, o, h, j);
+    th_row(s, o, h, i);
+    th_row(s, o, h, j);
+    eq_shape(h, c1);
+    eq_shape(h, c2);
+    comb_is(h, e, f, x, w, y);
+    comb_v(tmv(h, e), tmv(h, f), tmv(h, x), tmv(h, w), tmv(h, y));
+    assert proves(s, o, h, p1, tmv(h, c1));
+    assert proves(s, o, h, p2, tmv(h, c2));
+    assert tmv(h, c1) == Tm::App(Tm::App(Tm::Con(2, tyv(h, h[8195 + 4 * h[8193 + 4 * h[8193 + 4 * c1]]])), tmv(h, f)), tmv(h, w));
+    assert tmv(h, c2) == Tm::App(Tm::App(Tm::Con(2, tyv(h, h[8195 + 4 * h[8193 + 4 * h[8193 + 4 * c2]]])), tmv(h, x)), tmv(h, y));
+    comb_proves(s, o, h, p1, p2, u, tyv(h, h[8195 + 4 * h[8193 + 4 * h[8193 + 4 * c1]]]), tmv(h, f), tmv(h, w), tyv(h, h[8195 + 4 * h[8193 + 4 * h[8193 + 4 * c2]]]), tmv(h, x), tmv(h, y));
+    assert proves(s, o, h, u, tmv(h, e));
+    new_row(s, o, h, k, u, e);
+}
+
+proof fn comb_step(h: &[u64], k: &[u64], i: nat, j: nat, c1: nat, c2: nat, f: nat, w: nat, x: nat, y: nat, e: nat, u: nat, p1: nat, p2: nat, o: &[u64])
+    requires
+        hp(h), c1 < h[0], c2 < h[0], eqn_row(h, c1), eqn_row(h, c2),
+        f == h[8194 + 4 * h[8193 + 4 * c1]], w == h[8194 + 4 * c1], x == h[8194 + 4 * h[8193 + 4 * c2]], y == h[8194 + 4 * c2],
+        comb_is(h, e, f, x, w, y),
+        ti(o, h), thm_is(o, i, p1, c1), thm_is(o, j, p2, c2), hy_sub(o, p1, u), hy_sub(o, p2, u), hy_ok(o, u),
+        th_put(o, k, u, e)
+    ensures ti(k, h)
+{
+    ti(o, h);
+    choose s: Th: ti_of(o, h, s);
+    ti_of(o, h, s);
+    comb_tabs(s, o, h, k, i, j, c1, c2, f, w, x, y, e, u, p1, p2);
+    ti_of(k, h, s);
+    ti(k, h);
+    assert exists r: Th: ti_of(k, h, r);
+}
+
+proof fn comb_chain(h: &[u64], k: &[u64], i: nat, j: nat, c1: nat, c2: nat, f: nat, w: nat, x: nat, y: nat, e: nat, u: nat, p1: nat, p2: nat)
+    requires
+        hp(h), c1 < h[0], c2 < h[0], eqn_row(h, c1), eqn_row(h, c2),
+        f == h[8194 + 4 * h[8193 + 4 * c1]], w == h[8194 + 4 * c1], x == h[8194 + 4 * h[8193 + 4 * c2]], y == h[8194 + 4 * c2],
+        comb_is(h, e, f, x, w, y)
+    ensures
+        forall o: [u64]:
+            ti(o, h) && thm_is(o, i, p1, c1) && thm_is(o, j, p2, c2) && hy_sub(o, p1, u) && hy_sub(o, p2, u) && hy_ok(o, u) &&
+            th_put(o, k, u, e) ==> ti(k, h)
+{
+    comb_step(h, k, i, j, c1, c2, f, w, x, y, e, u, p1, p2);
+}
+
+proof fn but_in(g: &[u64], k: &[u64], p: nat, r: nat, t: nat, u: Tm)
+    requires hy_but(g, p, r, t), hy_in(g, k, p, u), u != tmv(k, t)
+    ensures hy_in(g, k, r, u)
+{
+    hy_in(g, k, p, u);
+    choose a: nat: hy_is(g, k, p, u, a);
+    hy_is(g, k, p, u, a);
+    hy_but(g, p, r, t);
+    assert g[p + 1 + a] != t;
+    assert has(g, r, g[r], g[p + 1 + a]);
+    has(g, r, g[r], g[p + 1 + a]);
+    choose b: nat: has_at(g, r, g[r], g[p + 1 + a], b);
+    has_at(g, r, g[r], g[p + 1 + a], b);
+    hy_is(g, k, r, u, b);
+    assert hy_is(g, k, r, u, b);
+    hy_in(g, k, r, u);
+    assert exists c: nat: hy_is(g, k, r, u, c);
+}
+
+proof fn ded_hyp(s: Th, g: &[u64], k: &[u64], p: nat, q: nat, a: nat, b: nat, r: nat, c1: nat, c2: nat, d1: Pf, d2: Pf, u: Tm)
+    requires
+        pf_of(s, g, k, p, tmv(k, c1), d1), pf_of(s, g, k, q, tmv(k, c2), d2),
+        hy_but(g, p, a, c2), hy_but(g, q, b, c1), hy_sub(g, a, r), hy_sub(g, b, r),
+        hyp(Pf::Deduct(d1, d2), u)
+    ensures hy_in(g, k, r, u)
+{
+    hyp(Pf::Deduct(d1, d2), u);
+    pf_of(s, g, k, p, tmv(k, c1), d1);
+    pf_of(s, g, k, q, tmv(k, c2), d2);
+    if hyp(d1, u) && u != concl(d2) {
+        but_in(g, k, p, a, c2, u);
+        sub_in(g, k, a, r, u);
+    } else {
+        assert hyp(d2, u);
+        assert u != concl(d1);
+        but_in(g, k, q, b, c1, u);
+        sub_in(g, k, b, r, u);
+    }
+}
+
+proof fn ded_pf(s: Th, g: &[u64], k: &[u64], p: nat, q: nat, a: nat, b: nat, r: nat, c1: nat, c2: nat, d1: Pf, d2: Pf)
+    requires
+        pf_of(s, g, k, p, tmv(k, c1), d1), pf_of(s, g, k, q, tmv(k, c2), d2), typ(tmv(k, c1)) == typ(tmv(k, c2)),
+        hy_but(g, p, a, c2), hy_but(g, q, b, c1), hy_sub(g, a, r), hy_sub(g, b, r)
+    ensures pf_of(s, g, k, r, eq(tmv(k, c1), tmv(k, c2)), Pf::Deduct(d1, d2))
+{
+    pf_of(s, g, k, p, tmv(k, c1), d1);
+    pf_of(s, g, k, q, tmv(k, c2), d2);
+    assert concl(d1) == tmv(k, c1);
+    assert concl(d2) == tmv(k, c2);
+    same(concl(d1), concl(d2));
+    assert same(concl(d1), concl(d2));
+    right(s, Pf::Deduct(d1, d2));
+    concl(Pf::Deduct(d1, d2));
+    assert right(s, Pf::Deduct(d1, d2));
+    assert concl(Pf::Deduct(d1, d2)) == eq(tmv(k, c1), tmv(k, c2));
+    ded_hyp(s, g, k, p, q, a, b, r, c1, c2, d1, d2);
+    pf_of(s, g, k, r, eq(tmv(k, c1), tmv(k, c2)), Pf::Deduct(d1, d2));
+}
+
+proof fn ded_proves(s: Th, g: &[u64], k: &[u64], p: nat, q: nat, a: nat, b: nat, r: nat, c1: nat, c2: nat)
+    requires
+        proves(s, g, k, p, tmv(k, c1)), proves(s, g, k, q, tmv(k, c2)), typ(tmv(k, c1)) == typ(tmv(k, c2)),
+        hy_but(g, p, a, c2), hy_but(g, q, b, c1), hy_sub(g, a, r), hy_sub(g, b, r)
+    ensures proves(s, g, k, r, eq(tmv(k, c1), tmv(k, c2)))
+{
+    proves(s, g, k, p, tmv(k, c1));
+    choose d1: Pf: pf_of(s, g, k, p, tmv(k, c1), d1);
+    proves(s, g, k, q, tmv(k, c2));
+    choose d2: Pf: pf_of(s, g, k, q, tmv(k, c2), d2);
+    ded_pf(s, g, k, p, q, a, b, r, c1, c2, d1, d2);
+    proves(s, g, k, r, eq(tmv(k, c1), tmv(k, c2)));
+    assert exists z: Pf: pf_of(s, g, k, r, eq(tmv(k, c1), tmv(k, c2)), z);
+}
+
+proof fn ded_tabs(s: Th, o: &[u64], h: &[u64], k: &[u64], i: nat, j: nat, c1: nat, c2: nat, e: nat, u: nat, p1: nat, p2: nat, a: nat, b: nat)
+    requires
+        hp(h), eqn_is(h, e, c1, c2),
+        tabs(s, o, h), thm_is(o, i, p1, c1), thm_is(o, j, p2, c2), hy_but(o, p1, a, c2), hy_but(o, p2, b, c1),
+        hy_sub(o, a, u), hy_sub(o, b, u), hy_ok(o, u), th_put(o, k, u, e)
+    ensures tabs(s, k, h)
+{
+    thm_is(o, i, p1, c1);
+    thm_is(o, j, p2, c2);
+    tabs_at(s, o, h, i);
+    tabs_at(s, o, h, j);
+    th_row(s, o, h, i);
+    th_row(s, o, h, j);
+    eqn_is(h, e, c1, c2);
+    assert proves(s, o, h, p1, tmv(h, c1));
+    assert proves(s, o, h, p2, tmv(h, c2));
+    ded_proves(s, o, h, p1, p2, a, b, u, c1, c2);
+    assert proves(s, o, h, u, tmv(h, e));
+    new_row(s, o, h, k, u, e);
+}
+
+proof fn ded_step(h: &[u64], k: &[u64], i: nat, j: nat, c1: nat, c2: nat, e: nat, u: nat, p1: nat, p2: nat, a: nat, b: nat, o: &[u64])
+    requires
+        hp(h), eqn_is(h, e, c1, c2),
+        ti(o, h), thm_is(o, i, p1, c1), thm_is(o, j, p2, c2), hy_but(o, p1, a, c2), hy_but(o, p2, b, c1),
+        hy_sub(o, a, u), hy_sub(o, b, u), hy_ok(o, u), th_put(o, k, u, e)
+    ensures ti(k, h)
+{
+    ti(o, h);
+    choose s: Th: ti_of(o, h, s);
+    ti_of(o, h, s);
+    ded_tabs(s, o, h, k, i, j, c1, c2, e, u, p1, p2, a, b);
+    ti_of(k, h, s);
+    ti(k, h);
+    assert exists r: Th: ti_of(k, h, r);
+}
+
+proof fn ded_chain(h: &[u64], k: &[u64], i: nat, j: nat, c1: nat, c2: nat, e: nat, u: nat, p1: nat, p2: nat, a: nat, b: nat)
+    requires hp(h), eqn_is(h, e, c1, c2)
+    ensures
+        forall o: [u64]:
+            ti(o, h) && thm_is(o, i, p1, c1) && thm_is(o, j, p2, c2) && hy_but(o, p1, a, c2) && hy_but(o, p2, b, c1) &&
+            hy_sub(o, a, u) && hy_sub(o, b, u) && hy_ok(o, u) && th_put(o, k, u, e) ==> ti(k, h)
+{
+    ded_step(h, k, i, j, c1, c2, e, u, p1, p2, a, b);
+}

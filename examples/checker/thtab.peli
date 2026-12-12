@@ -24,8 +24,14 @@ spec fn mid_ok(s: Th, o: &[u64], h: &[u64], i: nat) -> bool {
     o[53376 + i] == 4294967295 || o[53376 + i] < h[0] && good(s, tmv(h, o[53376 + i]))
 }
 
+spec fn tid_ok(s: Th, o: &[u64], h: &[u64], i: nat) -> bool {
+    o[49280 + i] == 4294967295 || o[49280 + i] < h[1] && tygood(s, tyv(h, o[49280 + i]))
+}
+
+spec fn tids(s: Th, o: &[u64], h: &[u64]) -> bool { o[2] <= 4096 && forall i in 0..o[2]: tid_ok(s, o, h, i) }
+
 spec fn tabs(s: Th, o: &[u64], h: &[u64]) -> bool {
-    ob(o) && (forall n in 0..o[4]: th_row(s, o, h, n)) && (forall i in 0..o[3]: mid_ok(s, o, h, i))
+    ob(o) && (forall n in 0..o[4]: th_row(s, o, h, n)) && (forall i in 0..o[3]: mid_ok(s, o, h, i)) && tids(s, o, h)
 }
 
 spec fn ti_of(o: &[u64], h: &[u64], s: Th) -> bool { theory(s) && tabs(s, o, h) }
@@ -74,8 +80,8 @@ proof fn proves_keep(s: Th, o: &[u64], h: &[u64], g: &[u64], k: &[u64], p: nat, 
 }
 
 spec fn o_same(o: &[u64], g: &[u64]) -> bool {
-    g.len() == o.len() && g[3] == o[3] && o[5] <= g[5] &&
-    (forall j in 53376..69760: g[j] == o[j]) && (forall j in 111232..o[5]: g[j] == o[j])
+    g.len() == o.len() && g[3] == o[3] && o[5] <= g[5] && g[2] == o[2] &&
+    (forall j in 49280..69760: g[j] == o[j]) && (forall j in 111232..o[5]: g[j] == o[j])
 }
 
 proof fn same_hy1(o: &[u64], g: &[u64], p: nat, j: nat)
@@ -168,6 +174,54 @@ proof fn mids_keep(s: Th, o: &[u64], h: &[u64], g: &[u64], k: &[u64], i: nat)
     mid_keep(s, o, h, g, k, i);
 }
 
+proof fn tyg_eq(s: Th, a: Ty, b: Ty)
+    requires tygood(s, a), b == a
+    ensures tygood(s, b)
+{
+}
+
+proof fn tids_at(s: Th, o: &[u64], h: &[u64], i: nat)
+    requires tids(s, o, h), i < o[2]
+    ensures tid_ok(s, o, h, i), o[2] <= 4096
+{
+    tids(s, o, h);
+}
+
+proof fn tid_keep(s: Th, o: &[u64], h: &[u64], g: &[u64], k: &[u64], i: nat)
+    requires o_same(o, g), hp(h), hp_le(h, k), tid_ok(s, o, h, i), i < o[2], o[2] <= 4096
+    ensures tid_ok(s, g, k, i)
+{
+    o_same(o, g);
+    tid_ok(s, o, h, i);
+    assert g[49280 + i] == o[49280 + i];
+    if o[49280 + i] == 4294967295 {
+    } else {
+        hp_tyv(h, k, o[49280 + i]);
+        tyg_eq(s, tyv(h, o[49280 + i]), tyv(k, g[49280 + i]));
+    }
+    tid_ok(s, g, k, i);
+}
+
+proof fn tids_k1(s: Th, o: &[u64], h: &[u64], g: &[u64], k: &[u64], i: nat)
+    requires tids(s, o, h), o_same(o, g), hp(h), hp_le(h, k), i < g[2]
+    ensures tid_ok(s, g, k, i)
+{
+    o_same(o, g);
+    tids_at(s, o, h, i);
+    tid_keep(s, o, h, g, k, i);
+}
+
+proof fn tids_keep(s: Th, o: &[u64], h: &[u64], g: &[u64], k: &[u64])
+    requires tabs(s, o, h), o_same(o, g), hp(h), hp_le(h, k)
+    ensures tids(s, g, k)
+{
+    tabs(s, o, h);
+    tids(s, o, h);
+    o_same(o, g);
+    tids_k1(s, o, h, g, k);
+    tids(s, g, k);
+}
+
 spec fn th_put(o: &[u64], g: &[u64], p: nat, c: nat) -> bool {
     g.len() == o.len() && o[4] < 16384 && g[4] == o[4] + 1 && g[69760 + 2 * o[4]] == p && g[69761 + 2 * o[4]] == c &&
     forall j in 0..o.len(): j != 4 && j != 69760 + 2 * o[4] && j != 69761 + 2 * o[4] ==> g[j] == o[j]
@@ -220,6 +274,7 @@ proof fn tabs_put(s: Th, o: &[u64], h: &[u64], g: &[u64], k: &[u64], p: nat, c: 
     put_same(o, g, p, c);
     put_any(s, o, h, g, k, p, c);
     mids_keep(s, o, h, g, k);
+    tids_keep(s, o, h, g, k);
     tabs(s, g, k);
 }
 
@@ -247,6 +302,7 @@ proof fn tabs_le(s: Th, o: &[u64], h: &[u64], k: &[u64])
     same_refl(o);
     le_any(s, o, h, k);
     mids_keep(s, o, h, o, k);
+    tids_keep(s, o, h, o, k);
     tabs(s, o, k);
 }
 
@@ -477,6 +533,7 @@ proof fn tabs_ext(s: Th, o: &[u64], h: &[u64], g: &[u64])
     ext_row(s, o, h, g);
     hp_refl(h);
     mids_keep(s, o, h, g, h);
+    tids_keep(s, o, h, g, h);
     tabs(s, g, h);
 }
 

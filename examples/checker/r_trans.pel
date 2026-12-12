@@ -2,7 +2,7 @@ pub fn r_trans(o: &mut [u64], h: &mut [u64]) -> (r: u32)
     ensures
         o.len() == old(o).len(),
         h.len() == old(h).len(),
-        hp(old(h)) && ti(old(o), old(h)) ==> hp(h) && hp_le(old(h), h) && ti(o, h)
+        hp(old(h)) && ti(old(o), old(h)) ==> hp(h) && hp_le(old(h), h) && mm_keep(old(h), h) && ti(o, h)
     free r, o, h
 {
     hp_refl(h);
@@ -59,6 +59,10 @@ pub fn r_trans(o: &mut [u64], h: &mut [u64]) -> (r: u32)
     thm_is(o, j, h2, c2);
     assert thm_is(o, i, h1, c1);
     assert thm_is(o, j, h2, c2);
+    okn(o, h1);
+    okn(o, h2);
+    assert okn(o, h1);
+    assert okn(o, h2);
     let u = hy_union(o, h1, h2);
     ti_ext(old(o), h, o);
     assert ti(o, h);

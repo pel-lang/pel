@@ -1,13 +1,18 @@
 pub fn rb_ty(h: &mut [u64], t: u32, fuel: u32) -> (r: u32)
     requires fuel <= FUEL
+    ensures
+        h.len() == old(h).len(),
+        rs(old(h)) && t < old(h)[0] ==> rs(h) && rx(old(h), h) && (r != NONE ==> rt(h, r, t))
     free r, h
     decreases fuel
 {
+    rx_refl(h);
     if fuel == 0 {
         return NONE;
     }
     let m = mm_get(h, t, 0);
     if m != NONE {
+        r_hit(h, (t * 7 + 0 * 1031) % 4096, t, 0, m);
         return m;
     }
     let kind = tm_kind(h, t);
@@ -16,31 +21,69 @@ pub fn rb_ty(h: &mut [u64], t: u32, fuel: u32) -> (r: u32)
         if x == NONE {
             return NONE;
         }
+        rx_refl(h);
+        assert rt(h, x, t);
+        assert 250112 <= h.len();
+        assert hp(h);
         mm_set(h, t, x);
+        rput_chain(h, (t * 7 + 0 * 1031) % 4096, t, 0, x);
+        assert rs(h);
+        rx_chain(old(h), h);
+        assert rx(old(h), h);
+        rt_chain(h, x, t);
+        assert rt(h, x, t);
         return x;
     }
+    tm_at(h, t);
+    tm_ok(h, t);
     let tb = tm_b(h, t);
     if kind == 4 {
         let ta = tm_a(h, t);
+        assert ta < h[0];
+        assert tb < h[0];
         let f = rb_ty(h, ta, fuel - 1);
         if f == NONE {
             return NONE;
         }
+        assert rs(h);
+        assert rx(old(h), h);
+        assert rt(h, f, ta);
+        rx_idx(old(h), h, tb);
+        assert tb < h[0];
         let y = rb_ty(h, tb, fuel - 1);
-        let e = mk_app(h, f, y);
-        if e == NONE {
+        rx_chain(old(h), h);
+        assert rx(old(h), h);
+        assert rs(h);
+        if y == NONE {
             return NONE;
         }
-        mm_set(h, t, e);
+        rt_chain(h, f, ta);
+        assert rt(h, f, ta);
+        assert rt(h, y, tb);
+        rx_idx(old(h), h, t);
+        assert t < h[0];
+        assert h[8192 + 4 * t] % 8 == 4;
+        assert rt(h, f, h[8193 + 4 * t]);
+        assert rt(h, y, h[8194 + 4 * t]);
+        let e = ry_app(h, t, f, y);
+        rx_chain(old(h), h);
+        assert rx(old(h), h);
         return e;
     }
+    assert tb < h[0];
     let z = rb_ty(h, tb, fuel - 1);
-    let prev = tm_ty(h, t);
-    let ty = ty_subst(h, prev, FUEL);
-    let l = mk_lam(h, ty, z);
-    if l == NONE {
+    if z == NONE {
         return NONE;
     }
-    mm_set(h, t, l);
+    assert rs(h);
+    assert rx(old(h), h);
+    assert rt(h, z, tb);
+    rx_idx(old(h), h, t);
+    assert t < h[0];
+    assert h[8192 + 4 * t] % 8 == 5;
+    assert rt(h, z, h[8194 + 4 * t]);
+    let l = ry_lam(h, t, z);
+    rx_chain(old(h), h);
+    assert rx(old(h), h);
     return l;
 }

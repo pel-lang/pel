@@ -2,7 +2,7 @@ pub fn mk_bound(h: &mut [u64], i: u32, ty: u32) -> (r: u32)
     ensures
         h.len() == old(h).len(),
         hp(old(h)) && (ty < old(h)[1] || ty == NONE) ==>
-            hp(h) && hp_le(old(h), h) && (r != NONE ==> ty != NONE && r < h[0] && tmv(h, r) == Tm::Bnd(i, tyv(old(h), ty)))
+            hp(h) && hp_le(old(h), h) && mm_keep(old(h), h) && (r != NONE ==> ty != NONE && r < h[0] && tmv(h, r) == Tm::Bnd(i, tyv(old(h), ty)))
     free r, h
 {
     hp_parts(h);

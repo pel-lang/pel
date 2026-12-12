@@ -57,6 +57,52 @@ proof fn ty_keep_eq(h: &[u64], g: &[u64], t: nat, f: nat)
     }
 }
 
+proof fn eq_cell4(h: &[u64], g: &[u64], t: nat)
+    requires ty_eq(h, g), t < 2040
+    ensures
+        g[16 + 4 * t] == h[16 + 4 * t], g[17 + 4 * t] == h[17 + 4 * t],
+        g[18 + 4 * t] == h[18 + 4 * t], g[19 + 4 * t] == h[19 + 4 * t]
+{
+    ty_eq(h, g);
+    assert g[16 + 4 * t] == h[16 + 4 * t];
+    assert g[17 + 4 * t] == h[17 + 4 * t];
+    assert g[18 + 4 * t] == h[18 + 4 * t];
+    assert g[19 + 4 * t] == h[19 + 4 * t];
+}
+
+proof fn z_eq1(h: &[u64], g: &[u64], t: nat)
+    requires ty_zs(h), ty_eq(h, g), g[1] == h[1], h[1] <= 2040, t < g[1]
+    ensures ty_z(g, t)
+{
+    z_at(h, t);
+    eq_cell4(h, g, t);
+    ty_z(h, t);
+    ty_z(g, t);
+}
+
+proof fn uq_eq1(h: &[u64], g: &[u64], i: nat, j: nat)
+    requires ty_uq(h), ty_eq(h, g), g[1] == h[1], h[1] <= 2040, i < g[1], j < g[1], ty_eq4(g, i, j)
+    ensures i == j
+{
+    eq_cell4(h, g, i);
+    eq_cell4(h, g, j);
+    ty_eq4(g, i, j);
+    ty_eq4(h, i, j);
+    uq_at(h, i, j);
+}
+
+proof fn can_eq(h: &[u64], g: &[u64])
+    requires ty_can(h), ty_eq(h, g), g[1] == h[1], h[1] <= 2040
+    ensures ty_can(g)
+{
+    ty_can(h);
+    ty_zs(g);
+    z_eq1(h, g);
+    ty_uq(g);
+    uq_eq1(h, g);
+    ty_can(g);
+}
+
 proof fn ty_eq_at(h: &[u64], g: &[u64], x: nat)
     requires ty_inv(h), ty_eq(h, g), x < h[1]
     ensures tyv(g, x) == tyv(h, x)
@@ -77,6 +123,7 @@ proof fn ty_out(h: &[u64], g: &[u64])
     ty_eq(h, g);
     assert ty_eq(h, g);
     ty_all_eq(h, g, h[1]);
+    can_eq(h, g);
     ty_inv(g);
     ty_eq_at(h, g);
     ty_keeps(h, g);
@@ -321,9 +368,51 @@ proof fn hp_tm0(h: &[u64], g: &[u64], c0: nat, a: nat, b: nat, ty: nat)
     hp_le(h, g);
 }
 
-proof fn hp_refl(h: &[u64])
-    ensures hp_le(h, h)
+spec fn mm_keep(h: &[u64], g: &[u64]) -> bool {
+    g.len() == h.len() && (forall j in 2..16: g[j] == h[j]) && (forall j in 233728..h.len(): g[j] == h[j])
+}
+
+proof fn keep_refl(h: &[u64])
+    ensures mm_keep(h, h)
 {
+    mm_keep(h, h);
+}
+
+proof fn keep_tm(h: &[u64], g: &[u64])
+    requires tm_out(h, g)
+    ensures mm_keep(h, g)
+{
+    tm_out(h, g);
+    mm_keep(h, g);
+}
+
+proof fn keep_ty(h: &[u64], g: &[u64])
+    requires g.len() == h.len(), 16 <= h.len(), h[1] <= 2040, ty_same(h, g)
+    ensures mm_keep(h, g)
+{
+    ty_same(h, g);
+    mm_keep(h, g);
+}
+
+proof fn keep_trans(h: &[u64], k: &[u64], g: &[u64])
+    requires mm_keep(h, g), mm_keep(g, k)
+    ensures mm_keep(h, k)
+{
+    mm_keep(h, g);
+    mm_keep(g, k);
+    mm_keep(h, k);
+}
+
+proof fn keep_chain(h: &[u64], k: &[u64])
+    ensures forall g: [u64]: mm_keep(h, g) && mm_keep(g, k) ==> mm_keep(h, k)
+{
+    keep_trans(h, k);
+}
+
+proof fn hp_refl(h: &[u64])
+    ensures hp_le(h, h), mm_keep(h, h)
+{
+    keep_refl(h);
     kept_refl(h);
     ty_keeps(h, h);
     hp_le(h, h);
@@ -567,6 +656,7 @@ proof fn side_keeps(h: &[u64], g: &[u64])
 {
     ty_inv(h);
     ty_all_eq(h, g, h[1]);
+    can_eq(h, g);
     ty_inv(g);
     ty_eq_at(h, g);
     ty_keeps(h, g);

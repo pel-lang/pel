@@ -1,6 +1,12 @@
 pub fn t_beta(h: &mut [u64], t: u32) -> (r: u32)
+    ensures
+        h.len() == old(h).len(),
+        hp(old(h)) && mm_low(old(h)) && t < old(h)[0] ==>
+            hp(h) && hp_le(old(h), h) && mm_low(h) && (r != NONE ==> beta_is(h, r, t))
     free r, h
 {
+    hp_refl(h);
+    hp_parts(h);
     let lo = tm_loose(h, t);
     if lo != 0 {
         return NONE;
@@ -9,17 +15,39 @@ pub fn t_beta(h: &mut [u64], t: u32) -> (r: u32)
     if k != 4 {
         return NONE;
     }
+    tm_at(h, t);
+    tm_ok(h, t);
     let f = tm_a(h, t);
+    assert f < h[0];
     let kf = tm_kind(h, f);
     if kf != 5 {
         return NONE;
     }
-    let g = mm_new(h);
+    let x = tm_b(h, t);
+    let body = tm_b(h, f);
+    top_val(h, t);
+    x_closed(h, t);
+    assert x < h[0];
+    assert body < h[0];
+    assert below(tmv(h, x), 0);
+    let g = bt_open(h, x);
     if g == 0 {
         return NONE;
     }
-    let x = tm_b(h, t);
-    hset(h, 8, x);
-    let body = tm_b(h, f);
-    return rb_beta(h, body, 0, FUEL);
+    assert bs(h);
+    assert at8(h, x);
+    assert body < h[0];
+    assert below(tmv(h, h[8]), 0);
+    let r = rb_beta(h, body, 0, FUEL);
+    top_chain(old(h), h, x);
+    assert hp_le(old(h), h);
+    assert at8(h, x);
+    bs_hp(h);
+    bs_low(h);
+    if r == NONE {
+        return NONE;
+    }
+    assert res(h, r, old(h)[8194 + 4 * old(h)[8193 + 4 * t]], 0);
+    beta_up(old(h), h, r, t);
+    return r;
 }

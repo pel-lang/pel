@@ -1,27 +1,53 @@
 pub fn it_env(o: &[u64], h: &mut [u64], n: u32) -> (r: u32)
+    ensures
+        h.len() == old(h).len(),
+        hp(old(h)) && mm_low(old(h)) && ti(o, old(h)) ==>
+            hp(h) && hp_le(old(h), h) && mm_low(h) && (r != 0 ==> es(h) && eg(o, h))
     free r, h
 {
+    hp_refl(h);
     if n > MAXARG {
         return 0;
     }
+    if h.len() < ENB + 2 * MAXEN {
+        return 0;
+    }
     hset(h, 3, 0);
+    side_hp(old(h), h);
+    low_one(old(h), h, 0);
+    ti_le(o, old(h), h);
+    es0(h, old(h));
+    eg00(o, h, old(h));
     let mut k: u32 = 1;
     while k + 1 < n
-        invariant n <= MAXARG
+        invariant
+            n <= MAXARG, h.len() == old(h).len(), 250624 <= h.len(),
+            hp(old(h)) && mm_low(old(h)) && ti(o, old(h)) ==> hp(h) && hp_le(old(h), h) && mm_low(h) && es(h) && eg(o, h)
         decreases n - k
     {
+        eg_ti(o, h);
+        tio2(o, h);
         let name = arg(o, k);
         let ia = arg(o, k + 1);
         let ty = tid(o, ia);
         if ty == NONE {
             return 0;
         }
+        tid_fix(o, h, ia, ty);
         let f = env_find(h, name);
         if f == NONE {
             let s = env_add(h, name, ty);
             if s == 0 {
                 return 0;
             }
+            hp_chain(old(h), h);
+            assert hp_le(old(h), h);
+            enq_lowc(h, name, ty);
+            assert mm_low(h);
+            assert tid_is(o, ia, ty);
+            eg_addc(o, h, name, ty, ia);
+            assert es(h);
+            assert eg(o, h);
         }
         k = k + 2;
     }

@@ -165,7 +165,7 @@ def run(d, fast):
         env['PEL_FAST'] = '1'
     p = subprocess.Popen([sys.executable, '-I', os.path.join(ROOT, 'hol', 'guard.py'), PEL, 'build', d], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env, start_new_session=True)
     try:
-        text, _ = p.communicate(timeout=SECS if fast else 3600)
+        text, _ = p.communicate(timeout=SECS if fast else int(os.environ.get("MUTATE_BASE_SECS", "3600")))
         return p.returncode, text
     except subprocess.TimeoutExpired:
         p.terminate()

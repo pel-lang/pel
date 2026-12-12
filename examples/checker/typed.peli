@@ -41,10 +41,14 @@ proof fn loose_below(t: Tm, d: nat)
 }
 
 spec fn row_typed(c0: nat, a: Ty, t: Tm) -> bool {
-    a == typ(t) && wt(t) && c0 / 16 == loose(t) && (c0 / 8 % 2 == 0 ==> !open(t))
+    a == typ(t) && wt(t) && c0 / 16 == loose(t) && (c0 / 8 % 2 == 0 ==> !open(t)) && (!open(t) ==> c0 / 8 % 2 == 0)
 }
 
-spec fn tm_typed(h: &[u64], t: nat) -> bool { row_typed(h[8192 + 4 * t], tyv(h, h[8195 + 4 * t]), tmv(h, t)) }
+spec fn tm_z(h: &[u64], t: nat) -> bool {
+    (h[8192 + 4 * t] % 8 < 4 ==> h[8194 + 4 * t] == 0) && (h[8192 + 4 * t] % 8 == 5 ==> h[8193 + 4 * t] == 0)
+}
+
+spec fn tm_typed(h: &[u64], t: nat) -> bool { row_typed(h[8192 + 4 * t], tyv(h, h[8195 + 4 * t]), tmv(h, t)) && tm_z(h, t) }
 
 spec fn typed_all(h: &[u64]) -> bool { forall t in 0..h[0]: tm_typed(h, t) }
 
@@ -67,7 +71,11 @@ proof fn typed_keep(h: &[u64], g: &[u64], t: nat)
     tm_at(h, t);
     tm_ok(h, t);
     assert g[8192 + 4 * t] == h[8192 + 4 * t];
+    assert g[8193 + 4 * t] == h[8193 + 4 * t];
+    assert g[8194 + 4 * t] == h[8194 + 4 * t];
     assert g[8195 + 4 * t] == h[8195 + 4 * t];
+    tm_z(h, t);
+    tm_z(g, t);
     hp_tmv0(h, g, t);
     assert h[8195 + 4 * t] < h[1];
     hp_tyv(h, g, h[8195 + 4 * t]);
@@ -115,9 +123,11 @@ proof fn typed_same(h: &[u64], g: &[u64])
 }
 
 proof fn typed_var(g: &[u64], r: nat)
-    requires g[8192 + 4 * r] == 9
+    requires g[8192 + 4 * r] == 9, g[8194 + 4 * r] == 0
     ensures tm_typed(g, r)
 {
+    tm_z(g, r);
+    assert g[8192 + 4 * r] / 8 % 2 == 1;
     tm_c1(g, r);
     tm_typed(g, r);
     row_typed(g[8192 + 4 * r], tyv(g, g[8195 + 4 * r]), tmv(g, r));
@@ -125,9 +135,11 @@ proof fn typed_var(g: &[u64], r: nat)
 }
 
 proof fn typed_con(g: &[u64], r: nat)
-    requires g[8192 + 4 * r] == 2
+    requires g[8192 + 4 * r] == 2, g[8194 + 4 * r] == 0
     ensures tm_typed(g, r)
 {
+    tm_z(g, r);
+    assert g[8192 + 4 * r] / 8 % 2 == 0;
     tm_c2(g, r);
     tm_typed(g, r);
     row_typed(g[8192 + 4 * r], tyv(g, g[8195 + 4 * r]), tmv(g, r));
@@ -135,9 +147,11 @@ proof fn typed_con(g: &[u64], r: nat)
 }
 
 proof fn typed_bnd(g: &[u64], r: nat, i: nat)
-    requires g[8192 + 4 * r] == 3 + 16 * (i + 1), g[8193 + 4 * r] == i
+    requires g[8192 + 4 * r] == 3 + 16 * (i + 1), g[8193 + 4 * r] == i, g[8194 + 4 * r] == 0
     ensures tm_typed(g, r)
 {
+    tm_z(g, r);
+    assert g[8192 + 4 * r] / 8 % 2 == 0;
     assert g[8192 + 4 * r] % 8 == 3;
     assert g[8192 + 4 * r] / 16 == i + 1;
     tm_c3(g, r);
@@ -152,13 +166,15 @@ spec fn app_row(g: &[u64], r: nat) -> bool {
     g[18 + 4 * g[8195 + 4 * g[8193 + 4 * r]]] == g[8195 + 4 * g[8194 + 4 * r]] &&
     g[19 + 4 * g[8195 + 4 * g[8193 + 4 * r]]] == g[8195 + 4 * r] &&
     g[8192 + 4 * r] / 16 == (if g[8192 + 4 * g[8193 + 4 * r]] / 16 < g[8192 + 4 * g[8194 + 4 * r]] / 16 { g[8192 + 4 * g[8194 + 4 * r]] / 16 } else { g[8192 + 4 * g[8193 + 4 * r]] / 16 }) &&
-    (g[8192 + 4 * r] / 8 % 2 == 0 ==> g[8192 + 4 * g[8193 + 4 * r]] / 8 % 2 == 0 && g[8192 + 4 * g[8194 + 4 * r]] / 8 % 2 == 0)
+    (g[8192 + 4 * r] / 8 % 2 == 0 ==> g[8192 + 4 * g[8193 + 4 * r]] / 8 % 2 == 0 && g[8192 + 4 * g[8194 + 4 * r]] / 8 % 2 == 0) &&
+    (g[8192 + 4 * g[8193 + 4 * r]] / 8 % 2 == 0 && g[8192 + 4 * g[8194 + 4 * r]] / 8 % 2 == 0 ==> g[8192 + 4 * r] / 8 % 2 == 0)
 }
 
 proof fn app_val(f: Tm, x: Tm, a: Ty, b: Ty, cf: nat, cx: nat, c: nat)
     requires row_typed(cf, Ty::C2(1, a, b), f), row_typed(cx, a, x),
         c / 16 == (if cf / 16 < cx / 16 { cx / 16 } else { cf / 16 }),
-        c / 8 % 2 == 0 ==> cf / 8 % 2 == 0 && cx / 8 % 2 == 0
+        c / 8 % 2 == 0 ==> cf / 8 % 2 == 0 && cx / 8 % 2 == 0,
+        cf / 8 % 2 == 0 && cx / 8 % 2 == 0 ==> c / 8 % 2 == 0
     ensures row_typed(c, b, Tm::App(f, x))
 {
     row_typed(cf, Ty::C2(1, a, b), f);
@@ -175,12 +191,14 @@ proof fn app_val(f: Tm, x: Tm, a: Ty, b: Ty, cf: nat, cx: nat, c: nat)
     assert wt(Tm::App(f, x));
     assert loose(Tm::App(f, x)) == c / 16;
     assert c / 8 % 2 == 0 ==> !open(Tm::App(f, x));
+    assert !open(Tm::App(f, x)) ==> c / 8 % 2 == 0;
 }
 
 proof fn lam_val(u: Tm, a: Ty, b: Ty, cu: nat, c: nat)
     requires row_typed(cu, b, u), bound_as(u, 0, a),
         c / 16 == (if cu / 16 == 0 { 0 } else { cu / 16 - 1 }),
-        c / 8 % 2 == 0 ==> cu / 8 % 2 == 0
+        c / 8 % 2 == 0 ==> cu / 8 % 2 == 0,
+        cu / 8 % 2 == 0 ==> c / 8 % 2 == 0
     ensures row_typed(c, Ty::C2(1, a, b), Tm::Lam(Ty::C2(1, a, b), u))
 {
     row_typed(cu, b, u);
@@ -193,6 +211,7 @@ proof fn lam_val(u: Tm, a: Ty, b: Ty, cu: nat, c: nat)
     assert wt(Tm::Lam(Ty::C2(1, a, b), u));
     assert loose(Tm::Lam(Ty::C2(1, a, b), u)) == c / 16;
     assert c / 8 % 2 == 0 ==> !open(Tm::Lam(Ty::C2(1, a, b), u));
+    assert !open(Tm::Lam(Ty::C2(1, a, b), u)) ==> c / 8 % 2 == 0;
 }
 
 proof fn typed_app(g: &[u64], r: nat)
@@ -209,6 +228,7 @@ proof fn typed_app(g: &[u64], r: nat)
     tm_typed(g, g[8193 + 4 * r]);
     tm_typed(g, g[8194 + 4 * r]);
     tm_typed(g, r);
+    tm_z(g, r);
     assert tmv(g, r) == Tm::App(tmv(g, g[8193 + 4 * r]), tmv(g, g[8194 + 4 * r]));
     assert g[8195 + 4 * g[8193 + 4 * r]] < g[1];
     assert tyv(g, g[8195 + 4 * g[8193 + 4 * r]]) == Ty::C2(g[17 + 4 * g[8195 + 4 * g[8193 + 4 * r]]], tyv(g, g[18 + 4 * g[8195 + 4 * g[8193 + 4 * r]]]), tyv(g, g[19 + 4 * g[8195 + 4 * g[8193 + 4 * r]]]));
@@ -231,7 +251,8 @@ spec fn lam_row(g: &[u64], r: nat) -> bool {
     g[19 + 4 * g[8195 + 4 * r]] == g[8195 + 4 * g[8194 + 4 * r]] &&
     bound_as(tmv(g, g[8194 + 4 * r]), 0, tyv(g, g[18 + 4 * g[8195 + 4 * r]])) &&
     g[8192 + 4 * r] / 16 == (if g[8192 + 4 * g[8194 + 4 * r]] / 16 == 0 { 0 } else { g[8192 + 4 * g[8194 + 4 * r]] / 16 - 1 }) &&
-    (g[8192 + 4 * r] / 8 % 2 == 0 ==> g[8192 + 4 * g[8194 + 4 * r]] / 8 % 2 == 0)
+    (g[8192 + 4 * r] / 8 % 2 == 0 ==> g[8192 + 4 * g[8194 + 4 * r]] / 8 % 2 == 0) &&
+    (g[8192 + 4 * g[8194 + 4 * r]] / 8 % 2 == 0 ==> g[8192 + 4 * r] / 8 % 2 == 0) && g[8193 + 4 * r] == 0
 }
 
 proof fn typed_lam(g: &[u64], r: nat)
@@ -247,6 +268,7 @@ proof fn typed_lam(g: &[u64], r: nat)
     ty_c4(g, g[8195 + 4 * r]);
     tm_typed(g, g[8194 + 4 * r]);
     tm_typed(g, r);
+    tm_z(g, r);
     assert tmv(g, r) == Tm::Lam(tyv(g, g[8195 + 4 * r]), tmv(g, g[8194 + 4 * r]));
     assert g[8195 + 4 * r] < g[1];
     assert tyv(g, g[8195 + 4 * r]) == Ty::C2(g[17 + 4 * g[8195 + 4 * r]], tyv(g, g[18 + 4 * g[8195 + 4 * r]]), tyv(g, g[19 + 4 * g[8195 + 4 * r]]));
@@ -265,6 +287,8 @@ spec fn lam_ok(h: &[u64], ty: nat, x: nat) -> bool {
     h[16 + 4 * ty] == 4 && h[17 + 4 * ty] == 1 && h[19 + 4 * ty] == h[8195 + 4 * x] &&
     bound_as(tmv(h, x), 0, tyv(h, h[18 + 4 * ty]))
 }
+
+spec fn lam_okn(h: &[u64], ty: nat, x: nat) -> bool { ty == 4294967295 || x == 4294967295 || lam_ok(h, ty, x) }
 
 proof fn hp_parts(h: &[u64])
     requires hp(h)
@@ -302,10 +326,13 @@ proof fn hp_typed(h: &[u64], t: nat)
 }
 
 proof fn hp_ty_imp(h: &[u64], g: &[u64])
-    ensures hp(h) && g.len() == h.len() && ty_inv(g) && ty_same(h, g) && h[1] <= g[1] ==> hp(g) && hp_le(h, g) && g[0] == h[0]
+    ensures hp(h) && g.len() == h.len() && ty_inv(g) && ty_same(h, g) && h[1] <= g[1] ==> hp(g) && hp_le(h, g) && g[0] == h[0] && mm_keep(h, g)
 {
     if hp(h) && g.len() == h.len() && ty_inv(g) && ty_same(h, g) && h[1] <= g[1] {
         hp(h);
+        hp_parts(h);
+        ty_inv(h);
+        keep_ty(h, g);
         hp_ty0(h, g);
         typed_same(h, g);
         hp(g);
@@ -370,12 +397,13 @@ proof fn put_leaf(h: &[u64], g: &[u64], r: nat, c0: nat, a: nat, ty: nat)
         hp(h), ty < h[1], c0 == 9 || c0 == 2 || c0 == 3 + 16 * (a + 1),
         tm_inv(g), tm_kept(h, g), tm_out(h, g), tm_added(h, g, c0, a, 0, ty)
     ensures
-        hp(g), hp_le(h, g),
+        hp(g), hp_le(h, g), mm_keep(h, g),
         r < g[0] && is_row(g, r, c0, a, 0, ty) ==>
             (c0 % 8 == 1 ==> tmv(g, r) == Tm::Var(a, tyv(h, ty))) &&
             (c0 % 8 == 2 ==> tmv(g, r) == Tm::Con(a, tyv(h, ty))) &&
             (c0 % 8 == 3 ==> tmv(g, r) == Tm::Bnd(a, tyv(h, ty)))
 {
+    keep_tm(h, g);
     hp(h);
     assert 1 <= c0 % 8;
     assert c0 % 8 <= 3;
@@ -419,6 +447,7 @@ proof fn app_new(h: &[u64], g: &[u64], c0: nat, f: nat, x: nat, ty: nat)
         h[18 + 4 * h[8195 + 4 * f]] == h[8195 + 4 * x], h[19 + 4 * h[8195 + 4 * f]] == ty,
         c0 / 16 == (if h[8192 + 4 * f] / 16 < h[8192 + 4 * x] / 16 { h[8192 + 4 * x] / 16 } else { h[8192 + 4 * f] / 16 }),
         c0 / 8 % 2 == 0 ==> h[8192 + 4 * f] / 8 % 2 == 0 && h[8192 + 4 * x] / 8 % 2 == 0,
+        h[8192 + 4 * f] / 8 % 2 == 0 && h[8192 + 4 * x] / 8 % 2 == 0 ==> c0 / 8 % 2 == 0,
         tm_kept(h, g), tm_out(h, g), tm_added(h, g, c0, f, x, ty), h[0] < g[0]
     ensures app_row(g, h[0]), g[8193 + 4 * h[0]] == f, g[8194 + 4 * h[0]] == x
 {
@@ -446,11 +475,13 @@ proof fn put_app(h: &[u64], g: &[u64], r: nat, c0: nat, f: nat, x: nat, ty: nat)
         h[18 + 4 * h[8195 + 4 * f]] == h[8195 + 4 * x], h[19 + 4 * h[8195 + 4 * f]] == ty,
         c0 / 16 == (if h[8192 + 4 * f] / 16 < h[8192 + 4 * x] / 16 { h[8192 + 4 * x] / 16 } else { h[8192 + 4 * f] / 16 }),
         c0 / 8 % 2 == 0 ==> h[8192 + 4 * f] / 8 % 2 == 0 && h[8192 + 4 * x] / 8 % 2 == 0,
+        h[8192 + 4 * f] / 8 % 2 == 0 && h[8192 + 4 * x] / 8 % 2 == 0 ==> c0 / 8 % 2 == 0,
         tm_inv(g), tm_kept(h, g), tm_out(h, g), tm_added(h, g, c0, f, x, ty)
     ensures
-        hp(g), hp_le(h, g),
+        hp(g), hp_le(h, g), mm_keep(h, g),
         r < g[0] && is_row(g, r, c0, f, x, ty) ==> tmv(g, r) == Tm::App(tmv(h, f), tmv(h, x))
 {
+    keep_tm(h, g);
     hp(h);
     put_app0(h, g, r, c0, f, x, ty);
     if h[0] < g[0] {
@@ -488,6 +519,7 @@ proof fn lam_new(h: &[u64], g: &[u64], c0: nat, x: nat, ty: nat)
         hp0(h), hp0(g), hp_le(h, g), x < h[0], ty < h[1], c0 % 8 == 5, lam_ok(h, ty, x),
         c0 / 16 == (if h[8192 + 4 * x] / 16 == 0 { 0 } else { h[8192 + 4 * x] / 16 - 1 }),
         c0 / 8 % 2 == 0 ==> h[8192 + 4 * x] / 8 % 2 == 0,
+        h[8192 + 4 * x] / 8 % 2 == 0 ==> c0 / 8 % 2 == 0,
         tm_kept(h, g), tm_out(h, g), tm_added(h, g, c0, 0, x, ty), h[0] < g[0]
     ensures lam_row(g, h[0]), g[8194 + 4 * h[0]] == x
 {
@@ -501,6 +533,7 @@ proof fn lam_new(h: &[u64], g: &[u64], c0: nat, x: nat, ty: nat)
     lam_row(g, h[0]);
     assert g[8192 + 4 * h[0]] % 8 == 5;
     assert g[8195 + 4 * h[0]] == ty;
+    assert g[8193 + 4 * h[0]] == 0;
     assert g[16 + 4 * g[8195 + 4 * h[0]]] == 4;
     assert g[17 + 4 * g[8195 + 4 * h[0]]] == 1;
     assert g[8195 + 4 * g[8194 + 4 * h[0]]] == h[8195 + 4 * x];
@@ -518,11 +551,13 @@ proof fn put_lam(h: &[u64], g: &[u64], r: nat, c0: nat, x: nat, ty: nat)
         hp(h), x < h[0], ty < h[1], c0 % 8 == 5, lam_ok(h, ty, x),
         c0 / 16 == (if h[8192 + 4 * x] / 16 == 0 { 0 } else { h[8192 + 4 * x] / 16 - 1 }),
         c0 / 8 % 2 == 0 ==> h[8192 + 4 * x] / 8 % 2 == 0,
+        h[8192 + 4 * x] / 8 % 2 == 0 ==> c0 / 8 % 2 == 0,
         tm_inv(g), tm_kept(h, g), tm_out(h, g), tm_added(h, g, c0, 0, x, ty)
     ensures
-        hp(g), hp_le(h, g),
+        hp(g), hp_le(h, g), mm_keep(h, g),
         r < g[0] && is_row(g, r, c0, 0, x, ty) ==> tmv(g, r) == Tm::Lam(tyv(h, ty), tmv(h, x))
 {
+    keep_tm(h, g);
     hp(h);
     put_lam0(h, g, r, c0, x, ty);
     if h[0] < g[0] {

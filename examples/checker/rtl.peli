@@ -1,0 +1,615 @@
+spec fn rv(tr: Tm, tt: Tm, e: Ts) -> bool { tr == retype(tt, e) }
+
+proof fn rv_sub(tr: Tm, tt: Tm, e: Ts, r2: Tm, t2: Tm, e2: Ts)
+    requires rv(tr, tt, e), r2 == tr, t2 == tt, e2 == e
+    ensures rv(r2, t2, e2)
+{
+}
+
+proof fn rv_var(m: nat, b: Ty, y: Ty, e: Ts)
+    requires y == tysub(b, e)
+    ensures rv(Tm::Var(m, y), Tm::Var(m, b), e)
+{
+    retype(Tm::Var(m, b), e);
+    rv(Tm::Var(m, y), Tm::Var(m, b), e);
+}
+
+proof fn rv_con(m: nat, b: Ty, y: Ty, e: Ts)
+    requires y == tysub(b, e)
+    ensures rv(Tm::Con(m, y), Tm::Con(m, b), e)
+{
+    retype(Tm::Con(m, b), e);
+    rv(Tm::Con(m, y), Tm::Con(m, b), e);
+}
+
+proof fn rv_bnd(m: nat, b: Ty, y: Ty, e: Ts)
+    requires y == tysub(b, e)
+    ensures rv(Tm::Bnd(m, y), Tm::Bnd(m, b), e)
+{
+    retype(Tm::Bnd(m, b), e);
+    rv(Tm::Bnd(m, y), Tm::Bnd(m, b), e);
+}
+
+proof fn rv_app(f2: Tm, x2: Tm, f: Tm, x: Tm, e: Ts)
+    requires rv(f2, f, e), rv(x2, x, e)
+    ensures rv(Tm::App(f2, x2), Tm::App(f, x), e)
+{
+    rv(f2, f, e);
+    rv(x2, x, e);
+    retype(Tm::App(f, x), e);
+    rv(Tm::App(f2, x2), Tm::App(f, x), e);
+}
+
+proof fn rv_lam(y: Ty, u2: Tm, a: Ty, u: Tm, e: Ts)
+    requires y == tysub(a, e), rv(u2, u, e)
+    ensures rv(Tm::Lam(y, u2), Tm::Lam(a, u), e)
+{
+    rv(u2, u, e);
+    retype(Tm::Lam(a, u), e);
+    rv(Tm::Lam(y, u2), Tm::Lam(a, u), e);
+}
+
+proof fn cod_fun(a: Ty, b: Ty)
+    ensures cod(fun(a, b)) == b, dom(fun(a, b)) == a
+{
+    fun(a, b);
+    cod(Ty::C2(1, a, b));
+    dom(Ty::C2(1, a, b));
+}
+
+proof fn ts_fun(a: Ty, b: Ty, s: Ts)
+    ensures tysub(fun(a, b), s) == fun(tysub(a, s), tysub(b, s))
+{
+    fun(a, b);
+    fun(tysub(a, s), tysub(b, s));
+    ts_c2(1, a, b, s);
+}
+
+proof fn rt_app(f: Tm, x: Tm, s: Ts)
+    requires fits(f, x), typ(retype(f, s)) == tysub(typ(f), s)
+    ensures typ(retype(Tm::App(f, x), s)) == tysub(typ(Tm::App(f, x)), s)
+{
+    fits(f, x);
+    ts_fun(typ(x), cod(typ(f)), s);
+    cod_fun(tysub(typ(x), s), tysub(cod(typ(f)), s));
+    retype(Tm::App(f, x), s);
+    typ(Tm::App(retype(f, s), retype(x, s)));
+    typ(Tm::App(f, x));
+}
+
+proof fn rt_typ(t: Tm, s: Ts)
+    requires wt(t)
+    ensures typ(retype(t, s)) == tysub(typ(t), s)
+    decreases t
+{
+    match t {
+        Tm::Bad => {},
+        Tm::Var(n, a) => {},
+        Tm::Con(n, a) => {},
+        Tm::Bnd(i, a) => {},
+        Tm::App(f, x) => {
+            rt_typ(f, s);
+            rt_app(f, x, s);
+        },
+        Tm::Lam(a, b) => {}
+    }
+}
+
+proof fn rt_bound(t: Tm, d: nat, a: Ty, s: Ts)
+    requires bound_as(t, d, a)
+    ensures bound_as(retype(t, s), d, tysub(a, s))
+    decreases t
+{
+    match t {
+        Tm::Bad => {},
+        Tm::Var(n, b) => {},
+        Tm::Con(n, b) => {},
+        Tm::Bnd(i, b) => {},
+        Tm::App(f, x) => {
+            rt_bound(f, d, a, s);
+            rt_bound(x, d, a, s);
+        },
+        Tm::Lam(b, u) => {
+            rt_bound(u, d + 1, a, s);
+        }
+    }
+}
+
+proof fn wt_lam(a: Ty, u: Tm)
+    requires wt(Tm::Lam(a, u))
+    ensures wt(u), a == fun(dom(a), typ(u)), bound_as(u, 0, dom(a))
+{
+    wt(Tm::Lam(a, u));
+}
+
+spec fn lamq(y: Ty, u2: Tm, da: Ty, e: Ts) -> bool {
+    y == fun(tysub(da, e), typ(u2)) && bound_as(u2, 0, tysub(da, e))
+}
+
+proof fn lam_mk(y: Ty, u2: Tm, a: Ty, da: Ty, tu: Ty, e: Ts)
+    requires a == fun(da, tu), y == tysub(a, e), typ(u2) == tysub(tu, e), bound_as(u2, 0, tysub(da, e))
+    ensures lamq(y, u2, da, e)
+{
+    ts_fun(da, tu, e);
+    lamq(y, u2, da, e);
+}
+
+proof fn rt_lam1(u2: Tm, u: Tm, da: Ty, e: Ts)
+    requires wt(u), bound_as(u, 0, da), rv(u2, u, e)
+    ensures typ(u2) == tysub(typ(u), e), bound_as(u2, 0, tysub(da, e))
+{
+    rv(u2, u, e);
+    rt_typ(u, e);
+    rt_bound(u, 0, da, e);
+}
+
+proof fn rt_lam(y: Ty, u2: Tm, a: Ty, u: Tm, e: Ts)
+    requires wt(Tm::Lam(a, u)), y == tysub(a, e), rv(u2, u, e)
+    ensures lamq(y, u2, dom(a), e)
+{
+    wt_lam(a, u);
+    rt_lam1(u2, u, dom(a), e);
+    lam_mk(y, u2, a, dom(a), typ(u), e);
+}
+
+spec fn rt(h: &[u64], r: nat, t: nat) -> bool { r < h[0] && t < h[0] && rv(tmv(h, r), tmv(h, t), env(h)) }
+
+spec fn r_slot(h: &[u64], q: nat) -> bool {
+    h[233728 + 4 * q] == h[2] ==>
+        h[233729 + 4 * q] < h[0] && h[233731 + 4 * q] < h[0] && rv(tmv(h, h[233731 + 4 * q]), tmv(h, h[233729 + 4 * q]), env(h))
+}
+
+spec fn r_all(h: &[u64]) -> bool { forall q in 0..4096: r_slot(h, q) }
+
+spec fn rs(h: &[u64]) -> bool { es(h) && mm_low(h) && r_all(h) }
+
+spec fn rx(h: &[u64], g: &[u64]) -> bool { es(h) && ex(h, g) && g[2] == h[2] }
+
+proof fn r_at(h: &[u64], q: nat)
+    requires r_all(h), q < 4096
+    ensures r_slot(h, q)
+{
+    r_all(h);
+}
+
+proof fn rslot_tm(h: &[u64], g: &[u64], a: nat, b: nat)
+    requires es(h), ex(h, g), a < h[0], b < h[0], rv(tmv(h, a), tmv(h, b), env(h))
+    ensures rv(tmv(g, a), tmv(g, b), env(g)), a < g[0], b < g[0]
+{
+    ex(h, g);
+    hp_tmv(h, g, a);
+    hp_tmv(h, g, b);
+    env_eq(h, g);
+    rv_sub(tmv(h, a), tmv(h, b), env(h), tmv(g, a), tmv(g, b), env(g));
+}
+
+proof fn r_keep1(h: &[u64], g: &[u64], q: nat)
+    requires es(h), ex(h, g), mm_keep(h, g), mm_low(h), r_all(h), q < 4096
+    ensures r_slot(g, q)
+{
+    low_at(h, q);
+    keep_slot(h, g, q);
+    r_at(h, q);
+    r_slot(h, q);
+    if h[233728 + 4 * q] == h[2] {
+        rslot_tm(h, g, h[233731 + 4 * q], h[233729 + 4 * q]);
+    } else {
+    }
+    r_slot(g, q);
+}
+
+proof fn r_keep(h: &[u64], g: &[u64])
+    requires es(h), ex(h, g), mm_keep(h, g), mm_low(h), r_all(h)
+    ensures r_all(g)
+{
+    r_keep1(h, g);
+    r_all(g);
+}
+
+proof fn rmk_step(k: &[u64], g: &[u64])
+    requires rs(g), hp_le(g, k), mm_keep(g, k), hp(k)
+    ensures rs(k), rx(g, k)
+{
+    rs(g);
+    ex_mk(g, k);
+    es_keep(g, k);
+    low_keep(g, k);
+    r_keep(g, k);
+    low_at(g, 0);
+    keep_slot(g, k, 0);
+    rs(k);
+    rx(g, k);
+}
+
+proof fn rmk_chain(k: &[u64])
+    ensures forall g: [u64]: rs(g) && hp_le(g, k) && mm_keep(g, k) && hp(k) ==> rs(k) && rx(g, k)
+{
+    rmk_step(k);
+}
+
+proof fn rx_refl(h: &[u64])
+    ensures rs(h) ==> rx(h, h) && es(h) && hp(h) && 250624 <= h.len() && tm_inv(h) && ty_inv(h) && tm_wf(h) && mm_low(h) && h[0] % 4294967296 == h[0]
+{
+    if rs(h) {
+        rs(h);
+        ex_refl(h);
+        es_parts(h);
+        hp_parts(h);
+        assert h[0] % 4294967296 == h[0];
+        rx(h, h);
+    } else {
+    }
+}
+
+proof fn rx_trans(h: &[u64], k: &[u64], g: &[u64])
+    requires rx(h, g), rx(g, k)
+    ensures rx(h, k)
+{
+    rx(h, g);
+    rx(g, k);
+    ex_trans(h, k, g);
+    rx(h, k);
+}
+
+proof fn rx_chain(h: &[u64], k: &[u64])
+    ensures forall g: [u64]: rx(h, g) && rx(g, k) ==> rx(h, k)
+{
+    rx_trans(h, k);
+}
+
+proof fn rt_keep(k: &[u64], r: nat, t: nat, g: &[u64])
+    requires rx(g, k), rt(g, r, t)
+    ensures rt(k, r, t)
+{
+    rx(g, k);
+    rt(g, r, t);
+    rslot_tm(g, k, r, t);
+    rt(k, r, t);
+}
+
+proof fn rt_chain(k: &[u64], r: nat, t: nat)
+    ensures forall g: [u64]: rx(g, k) && rt(g, r, t) ==> rt(k, r, t)
+{
+    rt_keep(k, r, t);
+}
+
+proof fn en_wr(h: &[u64], g: &[u64], q: nat, t: nat, d: nat, v: nat)
+    requires mm_wr(h, g, q, t, d, v), 250624 <= h.len()
+    ensures en_same(h, g)
+{
+    mm_wr(h, g, q, t, d, v);
+    en_same(h, g);
+}
+
+proof fn rput_b1(h: &[u64], g: &[u64], q: nat, t: nat, d: nat, v: nat, p: nat)
+    requires es(h), ex(h, g), mm_low(h), r_all(h), mm_wr(h, g, q, t, d, v), rt(h, v, t), p < 4096
+    ensures r_slot(g, p)
+{
+    low_at(h, p);
+    wr_ctx(h, g, q, t, d, v);
+    r_at(h, p);
+    r_slot(h, p);
+    rt(h, v, t);
+    if p == q {
+        mm_wr(h, g, q, t, d, v);
+        rslot_tm(h, g, v, t);
+    } else {
+        wr_other(h, g, q, t, d, v, p);
+        if h[233728 + 4 * p] == h[2] {
+            rslot_tm(h, g, h[233731 + 4 * p], h[233729 + 4 * p]);
+        } else {
+        }
+    }
+    r_slot(g, p);
+}
+
+proof fn rput_all(h: &[u64], g: &[u64], q: nat, t: nat, d: nat, v: nat)
+    requires es(h), ex(h, g), mm_low(h), r_all(h), mm_wr(h, g, q, t, d, v), rt(h, v, t)
+    ensures r_all(g)
+{
+    rput_b1(h, g, q, t, d, v);
+    r_all(g);
+}
+
+proof fn rput_ex(h: &[u64], g: &[u64], q: nat, t: nat, d: nat, v: nat)
+    requires es(h), hp_le(h, g), hp(g), mm_wr(h, g, q, t, d, v)
+    ensures ex(h, g), es(g), g[2] == h[2]
+{
+    es_parts(h);
+    en_wr(h, g, q, t, d, v);
+    ex(h, g);
+    es_keep(h, g);
+    wr_ctx(h, g, q, t, d, v);
+}
+
+proof fn rput_step(k: &[u64], q: nat, t: nat, d: nat, v: nat, g: &[u64])
+    requires rs(g), mm_wr(g, k, q, t, d, v), rt(g, v, t), hp_le(g, k), hp(k), d < 4294967296
+    ensures rs(k), rx(g, k)
+{
+    rs(g);
+    es(g);
+    rt(g, v, t);
+    hp_bound(g);
+    put_low(g, k, q, t, d, v);
+    rput_ex(g, k, q, t, d, v);
+    rput_all(g, k, q, t, d, v);
+    rs(k);
+    rx(g, k);
+}
+
+proof fn rput_chain(k: &[u64], q: nat, t: nat, d: nat, v: nat)
+    requires d < 4294967296
+    ensures forall g: [u64]: rs(g) && mm_wr(g, k, q, t, d, v) && rt(g, v, t) && hp_le(g, k) && hp(k) ==> rs(k) && rx(g, k)
+{
+    rput_step(k, q, t, d, v);
+}
+
+proof fn r_hit(h: &[u64], q: nat, t: nat, d: nat, r: nat)
+    requires rs(h), hit(h, q, t, d, r)
+    ensures rt(h, r, t)
+{
+    rs(h);
+    hit(h, q, t, d, r);
+    low_at(h, q);
+    m_small(h, q);
+    r_at(h, q);
+    r_slot(h, q);
+    assert h[233728 + 4 * q] == h[2];
+    assert h[233729 + 4 * q] == t;
+    assert h[233731 + 4 * q] == r;
+    rv_sub(tmv(h, h[233731 + 4 * q]), tmv(h, h[233729 + 4 * q]), env(h), tmv(h, r), tmv(h, t), env(h));
+    rt(h, r, t);
+}
+
+spec fn vr_is(h: &[u64], r: nat, n: nat, ty: nat) -> bool { r < h[0] && ty < h[1] && tmv(h, r) == Tm::Var(n, tyv(h, ty)) }
+
+spec fn cn_is(h: &[u64], r: nat, n: nat, ty: nat) -> bool { r < h[0] && ty < h[1] && tmv(h, r) == Tm::Con(n, tyv(h, ty)) }
+
+proof fn vr_now(h: &[u64], g: &[u64], r: nat, n: nat, ty: nat)
+    ensures vr_is(g, r, n, ty) || !(hp(h) && hp_le(h, g) && ty < h[1] && r < g[0] && tmv(g, r) == Tm::Var(n, tyv(h, ty)))
+{
+    if hp(h) && hp_le(h, g) && ty < h[1] && r < g[0] && tmv(g, r) == Tm::Var(n, tyv(h, ty)) {
+        hp_tyv(h, g, ty);
+        vr_is(g, r, n, ty);
+    } else {
+    }
+}
+
+proof fn cn_now(h: &[u64], g: &[u64], r: nat, n: nat, ty: nat)
+    ensures cn_is(g, r, n, ty) || !(hp(h) && hp_le(h, g) && ty < h[1] && r < g[0] && tmv(g, r) == Tm::Con(n, tyv(h, ty)))
+{
+    if hp(h) && hp_le(h, g) && ty < h[1] && r < g[0] && tmv(g, r) == Tm::Con(n, tyv(h, ty)) {
+        hp_tyv(h, g, ty);
+        cn_is(g, r, n, ty);
+    } else {
+    }
+}
+
+proof fn rx_idx(h: &[u64], g: &[u64], a: nat)
+    requires rx(h, g), a < h[0]
+    ensures
+        a < g[0], g[8192 + 4 * a] == h[8192 + 4 * a], g[8193 + 4 * a] == h[8193 + 4 * a],
+        g[8194 + 4 * a] == h[8194 + 4 * a], g[8195 + 4 * a] == h[8195 + 4 * a]
+{
+    rx(h, g);
+    ex(h, g);
+    hp_cells(h, g, a);
+    hp_tmv(h, g, a);
+}
+
+proof fn rt_var(h: &[u64], r: nat, t: nat, ty: nat)
+    requires es(h), t < h[0], h[8192 + 4 * t] % 8 == 1, sb(h, ty, h[8195 + 4 * t]), vr_is(h, r, h[8193 + 4 * t], ty)
+    ensures rt(h, r, t)
+{
+    tm_c1(h, t);
+    sb(h, ty, h[8195 + 4 * t]);
+    tyis(h, ty, tysub(tyv(h, h[8195 + 4 * t]), env(h)));
+    vr_is(h, r, h[8193 + 4 * t], ty);
+    rv_var(h[8193 + 4 * t], tyv(h, h[8195 + 4 * t]), tyv(h, ty), env(h));
+    rv_sub(Tm::Var(h[8193 + 4 * t], tyv(h, ty)), Tm::Var(h[8193 + 4 * t], tyv(h, h[8195 + 4 * t])), env(h), tmv(h, r), tmv(h, t), env(h));
+    rt(h, r, t);
+}
+
+proof fn rt_con(h: &[u64], r: nat, t: nat, ty: nat)
+    requires es(h), t < h[0], h[8192 + 4 * t] % 8 == 2, sb(h, ty, h[8195 + 4 * t]), cn_is(h, r, h[8193 + 4 * t], ty)
+    ensures rt(h, r, t)
+{
+    tm_c2(h, t);
+    sb(h, ty, h[8195 + 4 * t]);
+    tyis(h, ty, tysub(tyv(h, h[8195 + 4 * t]), env(h)));
+    cn_is(h, r, h[8193 + 4 * t], ty);
+    rv_con(h[8193 + 4 * t], tyv(h, h[8195 + 4 * t]), tyv(h, ty), env(h));
+    rv_sub(Tm::Con(h[8193 + 4 * t], tyv(h, ty)), Tm::Con(h[8193 + 4 * t], tyv(h, h[8195 + 4 * t])), env(h), tmv(h, r), tmv(h, t), env(h));
+    rt(h, r, t);
+}
+
+proof fn rt_bnd(h: &[u64], r: nat, t: nat, ty: nat)
+    requires es(h), t < h[0], h[8192 + 4 * t] % 8 == 3, sb(h, ty, h[8195 + 4 * t]), bnd_is(h, r, h[8193 + 4 * t], ty)
+    ensures rt(h, r, t)
+{
+    tm_c3(h, t);
+    sb(h, ty, h[8195 + 4 * t]);
+    tyis(h, ty, tysub(tyv(h, h[8195 + 4 * t]), env(h)));
+    bnd_is(h, r, h[8193 + 4 * t], ty);
+    rv_bnd(h[8193 + 4 * t], tyv(h, h[8195 + 4 * t]), tyv(h, ty), env(h));
+    rv_sub(Tm::Bnd(h[8193 + 4 * t], tyv(h, ty)), Tm::Bnd(h[8193 + 4 * t], tyv(h, h[8195 + 4 * t])), env(h), tmv(h, r), tmv(h, t), env(h));
+    rt(h, r, t);
+}
+
+proof fn rt_ap(h: &[u64], r: nat, t: nat, f: nat, y: nat)
+    requires es(h), t < h[0], h[8192 + 4 * t] % 8 == 4, rt(h, f, h[8193 + 4 * t]), rt(h, y, h[8194 + 4 * t]), app_is(h, r, f, y)
+    ensures rt(h, r, t)
+{
+    es(h);
+    hp_parts(h);
+    tm_c4(h, t);
+    rt(h, f, h[8193 + 4 * t]);
+    rt(h, y, h[8194 + 4 * t]);
+    app_is(h, r, f, y);
+    rv_app(tmv(h, f), tmv(h, y), tmv(h, h[8193 + 4 * t]), tmv(h, h[8194 + 4 * t]), env(h));
+    rv_sub(Tm::App(tmv(h, f), tmv(h, y)), Tm::App(tmv(h, h[8193 + 4 * t]), tmv(h, h[8194 + 4 * t])), env(h), tmv(h, r), tmv(h, t), env(h));
+    rt(h, r, t);
+}
+
+proof fn rt_lm(h: &[u64], r: nat, t: nat, ty: nat, z: nat)
+    requires es(h), t < h[0], h[8192 + 4 * t] % 8 == 5, sb(h, ty, h[8195 + 4 * t]), rt(h, z, h[8194 + 4 * t]), lam_is(h, r, ty, z)
+    ensures rt(h, r, t)
+{
+    es(h);
+    hp_parts(h);
+    tm_c5(h, t);
+    sb(h, ty, h[8195 + 4 * t]);
+    tyis(h, ty, tysub(tyv(h, h[8195 + 4 * t]), env(h)));
+    rt(h, z, h[8194 + 4 * t]);
+    lam_is(h, r, ty, z);
+    rv_lam(tyv(h, ty), tmv(h, z), tyv(h, h[8195 + 4 * t]), tmv(h, h[8194 + 4 * t]), env(h));
+    rv_sub(Tm::Lam(tyv(h, ty), tmv(h, z)), Tm::Lam(tyv(h, h[8195 + 4 * t]), tmv(h, h[8194 + 4 * t])), env(h), tmv(h, r), tmv(h, t), env(h));
+    rt(h, r, t);
+}
+
+proof fn wt_row(c: nat, a: Ty, t: Tm)
+    requires row_typed(c, a, t)
+    ensures wt(t), a == typ(t)
+{
+    row_typed(c, a, t);
+}
+
+proof fn wt_sub(t: Tm, u: Tm)
+    requires wt(t), u == t
+    ensures wt(u)
+{
+}
+
+proof fn lam_wt(h: &[u64], t: nat)
+    requires hp(h), t < h[0], h[8192 + 4 * t] % 8 == 5
+    ensures wt(Tm::Lam(tyv(h, h[8195 + 4 * t]), tmv(h, h[8194 + 4 * t]))), h[8194 + 4 * t] < h[0]
+{
+    hp_parts(h);
+    tm_c5(h, t);
+    hp_typed(h, t);
+    wt_row(h[8192 + 4 * t], tyv(h, h[8195 + 4 * t]), tmv(h, t));
+    wt_sub(tmv(h, t), Tm::Lam(tyv(h, h[8195 + 4 * t]), tmv(h, h[8194 + 4 * t])));
+}
+
+proof fn c2_kind(h: &[u64], t: nat, n: nat, x: Ty, y: Ty)
+    requires hp(h), t < h[1], tyis(h, t, Ty::C2(n, x, y))
+    ensures h[16 + 4 * t] == 4
+{
+    hp_parts(h);
+    ty_kd(h, t);
+    tyis(h, t, Ty::C2(n, x, y));
+    tk(Ty::C2(n, x, y));
+    tk_sub(tyv(h, t), Ty::C2(n, x, y));
+}
+
+proof fn c2_cells(h: &[u64], t: nat, n: nat, x: Ty, y: Ty)
+    requires hp(h), t < h[1], tyis(h, t, Ty::C2(n, x, y))
+    ensures
+        h[16 + 4 * t] == 4, h[17 + 4 * t] == n, h[18 + 4 * t] < h[1], h[19 + 4 * t] < h[1],
+        tyis(h, h[18 + 4 * t], x), tyis(h, h[19 + 4 * t], y)
+{
+    c2_kind(h, t, n, x, y);
+    row_c2(h, t);
+    tyis(h, t, Ty::C2(n, x, y));
+    tyis(h, t, Ty::C2(h[17 + 4 * t], tyv(h, h[18 + 4 * t]), tyv(h, h[19 + 4 * t])));
+    c2_inj12(tyv(h, t), tyv(h, t), n, x, y, h[17 + 4 * t], tyv(h, h[18 + 4 * t]), tyv(h, h[19 + 4 * t]));
+    c2_inj3(tyv(h, t), tyv(h, t), n, x, y, h[17 + 4 * t], tyv(h, h[18 + 4 * t]), tyv(h, h[19 + 4 * t]));
+    tyis(h, h[18 + 4 * t], x);
+    tyis(h, h[19 + 4 * t], y);
+}
+
+proof fn lq1(y: Ty, u2: Tm, da: Ty, e: Ts)
+    requires lamq(y, u2, da, e)
+    ensures y == Ty::C2(1, tysub(da, e), typ(u2)), bound_as(u2, 0, tysub(da, e))
+{
+    lamq(y, u2, da, e);
+    fun(tysub(da, e), typ(u2));
+}
+
+proof fn typ_cell(h: &[u64], z: nat)
+    requires hp(h), z < h[0]
+    ensures h[8195 + 4 * z] < h[1], tyis(h, h[8195 + 4 * z], typ(tmv(h, z)))
+{
+    hp_parts(h);
+    hp_typed(h, z);
+    wt_row(h[8192 + 4 * z], tyv(h, h[8195 + 4 * z]), tmv(h, z));
+    tm_at(h, z);
+    tm_ok(h, z);
+    tyis(h, h[8195 + 4 * z], typ(tmv(h, z)));
+}
+
+proof fn tyis_inj(h: &[u64], i: nat, j: nat, v: Ty)
+    requires hp(h), i < h[1], j < h[1], tyis(h, i, v), tyis(h, j, v)
+    ensures i == j
+{
+    hp_parts(h);
+    tyis(h, i, v);
+    tyis(h, j, v);
+    ty_inj(h, i, j);
+}
+
+proof fn lq_cod(h: &[u64], ty: nat, z: nat, x: Ty)
+    requires hp(h), ty < h[1], z < h[0], tyis(h, ty, Ty::C2(1, x, typ(tmv(h, z))))
+    ensures h[16 + 4 * ty] == 4, h[17 + 4 * ty] == 1, h[19 + 4 * ty] == h[8195 + 4 * z], tyis(h, h[18 + 4 * ty], x)
+{
+    c2_cells(h, ty, 1, x, typ(tmv(h, z)));
+    typ_cell(h, z);
+    tyis_inj(h, h[19 + 4 * ty], h[8195 + 4 * z], typ(tmv(h, z)));
+}
+
+proof fn lamq_cells(h: &[u64], ty: nat, z: nat, da: Ty, e: Ts)
+    requires hp(h), ty < h[1], z < h[0], lamq(tyv(h, ty), tmv(h, z), da, e)
+    ensures lam_ok(h, ty, z)
+{
+    lq1(tyv(h, ty), tmv(h, z), da, e);
+    tyis(h, ty, Ty::C2(1, tysub(da, e), typ(tmv(h, z))));
+    lq_cod(h, ty, z, tysub(da, e));
+    tyis(h, h[18 + 4 * ty], tysub(da, e));
+    ba_ty(tmv(h, z), 0, tysub(da, e), tyv(h, h[18 + 4 * ty]));
+    lam_ok(h, ty, z);
+}
+
+proof fn rt_lamok(h: &[u64], t: nat, ty: nat, z: nat)
+    requires es(h), t < h[0], h[8192 + 4 * t] % 8 == 5, sb(h, ty, h[8195 + 4 * t]), rt(h, z, h[8194 + 4 * t])
+    ensures lam_ok(h, ty, z)
+{
+    es(h);
+    lam_wt(h, t);
+    sb(h, ty, h[8195 + 4 * t]);
+    tyis(h, ty, tysub(tyv(h, h[8195 + 4 * t]), env(h)));
+    rt(h, z, h[8194 + 4 * t]);
+    rt_lam(tyv(h, ty), tmv(h, z), tyv(h, h[8195 + 4 * t]), tmv(h, h[8194 + 4 * t]), env(h));
+    lamq_cells(h, ty, z, dom(tyv(h, h[8195 + 4 * t])), env(h));
+}
+
+proof fn rl_keep(h: &[u64], g: &[u64], t: nat, ty: nat)
+    requires rx(h, g), t < h[0], sb(h, ty, h[8195 + 4 * t])
+    ensures t < g[0], g[8192 + 4 * t] == h[8192 + 4 * t], g[8193 + 4 * t] == h[8193 + 4 * t], sb(g, ty, g[8195 + 4 * t])
+{
+    rx(h, g);
+    rx_idx(h, g, t);
+    sb_keep(g, ty, h[8195 + 4 * t], h);
+}
+
+proof fn ts_rs(g: &[u64], h: &[u64])
+    ensures rs(h) && rx(g, h) || !(rs(g) && es(h) && ex(g, h) && mm_keep(g, h))
+{
+    if rs(g) && es(h) && ex(g, h) && mm_keep(g, h) {
+        es(h);
+        ex(g, h);
+        rmk_step(h, g);
+    } else {
+    }
+}
+
+proof fn c2_nm(h: &[u64], t: nat, n: nat, ta: nat, tb: nat)
+    ensures c2v(h, t, h[17 + 4 * t], ta, tb) || !(es(h) && c2v(h, t, n, ta, tb))
+{
+    if es(h) && c2v(h, t, n, ta, tb) {
+        es(h);
+        c2v(h, t, n, ta, tb);
+        c2_cells(h, t, n, tyv(h, ta), tyv(h, tb));
+        c2v(h, t, h[17 + 4 * t], ta, tb);
+    } else {
+    }
+}

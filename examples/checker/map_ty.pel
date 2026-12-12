@@ -1,14 +1,65 @@
 pub fn map_ty(o: &mut [u64], h: &mut [u64], hy: u32) -> (r: u32)
+    ensures
+        o.len() == old(o).len(),
+        h.len() == old(h).len(),
+        rs(old(h)) && eg(old(o), old(h)) && hy_ok(old(o), hy) ==>
+            rs(h) && rx(old(h), h) && hy_ext(old(o), o) && eg(o, h) &&
+            (r != NONE ==> hy_ok(o, r) && ml(old(o), o, h, hy, r, old(o)[hy]))
     free r, o, h
 {
+    rx_refl(h);
+    eg_ti(o, h);
+    tio2(o, h);
+    ext_refl(o);
+    ok_len(o, hy);
     let n = hy_len(o, hy);
+    assert n == o[hy];
+    empty_list(o);
+    ml0(o, o, h, hy, 111232);
     let mut out: u32 = HPB;
     let mut k: u32 = 0;
     while k < n
+        invariant
+            k <= n, o.len() == old(o).len(), h.len() == old(h).len(),
+            rs(old(h)) && eg(old(o), old(h)) && hy_ok(old(o), hy) ==>
+                n == old(o)[hy] && rs(h) && rx(old(h), h) && hy_ext(old(o), o) && ob(o) && eg(o, h) && hy_ok(o, out) &&
+                ml(old(o), o, h, hy, out, k)
+        decreases n - k
     {
+        mt_rd(old(o), o, hy, k);
         let x = hy_at(o, hy, k);
+        assert x == old(o)[hy + 1 + k];
+        rx_refl(h);
+        let cnt = get(h, 0);
+        if x >= cnt {
+            return NONE;
+        }
+        assert x < h[0];
         let t = rb_ty(h, x, FUEL);
-        out = hy_ins(o, out, t);
+        rx_chain(old(h), h);
+        assert rx(old(h), h);
+        eg_lec(o, h);
+        assert eg(o, h);
+        ml_hc(old(o), o, h, hy, out, k);
+        assert ml(old(o), o, h, hy, out, k);
+        rx_refl(h);
+        okn(o, out);
+        assert okn(o, out);
+        let p2 = hy_ins(o, out, t);
+        ext_chain(old(o), o);
+        assert hy_ext(old(o), o);
+        ob_extc(o);
+        assert ob(o);
+        eg_extc(o, h);
+        assert eg(o, h);
+        if p2 == NONE {
+            return NONE;
+        }
+        assert rt(h, t, x);
+        assert rt(h, t, old(o)[hy + 1 + k]);
+        ml_oc(old(o), o, h, hy, out, p2, k, t);
+        assert ml(old(o), o, h, hy, p2, k + 1);
+        out = p2;
         k = k + 1;
     }
     return out;

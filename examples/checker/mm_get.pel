@@ -1,4 +1,5 @@
 pub fn mm_get(h: &[u64], t: u32, d: u32) -> (r: u32)
+    ensures 250112 <= h.len() ==> (r != NONE ==> hit(h, (t * 7 + d * 1031) % 4096, t, d, r))
     free r
 {
     let s = mm_slot(t, d);
@@ -15,5 +16,7 @@ pub fn mm_get(h: &[u64], t: u32, d: u32) -> (r: u32)
     if kd != d {
         return NONE;
     }
-    return get(h, s + 3);
+    let r = get(h, s + 3);
+    hit(h, (t * 7 + d * 1031) % 4096, t, d, r);
+    return r;
 }

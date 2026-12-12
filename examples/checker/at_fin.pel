@@ -1,0 +1,54 @@
+pub fn at_fin(h: &mut [u64], x: u32, body: u32, b: u32) -> (r: u32)
+    ensures
+        h.len() == old(h).len(),
+        hp(old(h)) && x < old(h)[0] && body < old(h)[0] && old(h)[8192 + 4 * x] % 8 == 1 &&
+        old(h)[8192 + 4 * body] / 16 == 0 && avr(old(h), b, body, x) ==>
+            hp(h) && hp_le(old(h), h) && mm_keep(old(h), h) && (r != NONE ==> lam_of(h, r, x, body))
+    free r, h
+{
+    hp_refl(h);
+    hp_parts(h);
+    tm_at(h, x);
+    tm_ok(h, x);
+    tm_at(h, body);
+    tm_ok(h, body);
+    let xt = tm_ty(h, x);
+    let bt = tm_ty(h, body);
+    assert xt < h[1];
+    assert bt < h[1];
+    let ft = ty_fun(h, xt, bt);
+    assert hp(h);
+    assert hp_le(old(h), h);
+    assert mm_keep(old(h), h);
+    if ft == NONE {
+        return NONE;
+    }
+    hp_parts(h);
+    finp_mk(old(h), h, x, body, b, ft, xt, bt);
+    assert finp(h, x, body, b, ft);
+    finp_b(h, x, body, b, ft);
+    let isf = ty_isfun(h, ft);
+    if isf == 0 {
+        return NONE;
+    }
+    let cb = ty_b(h, ft);
+    let zt = tm_ty(h, b);
+    if cb != zt {
+        return NONE;
+    }
+    finp_ok(h, x, body, b, ft);
+    lam_okn(h, ft, b);
+    assert lam_okn(h, ft, b);
+    let l = mk_lam(h, ft, b);
+    hp_chain(old(h), h);
+    assert hp_le(old(h), h);
+    keep_chain(old(h), h);
+    assert mm_keep(old(h), h);
+    if l == NONE {
+        return NONE;
+    }
+    assert lam_is(h, l, ft, b);
+    fin_chain(h, l, x, body, b, ft);
+    assert lam_of(h, l, x, body);
+    return l;
+}

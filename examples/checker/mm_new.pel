@@ -1,15 +1,18 @@
 pub fn mm_new(h: &mut [u64]) -> (r: u32)
     ensures
         h.len() == old(h).len(),
-        hp(old(h)) ==> hp(h) && hp_le(old(h), h) && h[0] == old(h)[0] && h[1] == old(h)[1]
+        hp(old(h)) ==> hp(h) && hp_le(old(h), h) && h[0] == old(h)[0] && h[1] == old(h)[1] &&
+            (r == 0 ==> h == old(h)) && (r != 0 ==> gen_up(old(h), h))
     free r, h
 {
     hp_refl(h);
+    hp_parts(h);
     let g = get(h, 2);
     if g >= 4000000000 {
         return 0;
     }
     hset(h, 2, g + 1);
     side_hp(old(h), h);
+    up_of(old(h), h);
     return 1;
 }

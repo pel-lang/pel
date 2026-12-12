@@ -1,0 +1,151 @@
+spec fn fl(o0: &[u64], o: &[u64], p: nat, top: nat, i: nat, k: nat, t: nat, done: nat) -> bool {
+    mg(o0, o, p, p, top, i, i, k) && (k != 4294967295 && done == 1 ==> has(o, top, k, t))
+}
+
+proof fn fl_start(o: &[u64], p: nat, top: nat, t: nat)
+    ensures fl(o, o, p, top, 0, 0, t, 0)
+{
+    mg_start(o, p, p, top);
+    fl(o, o, p, top, 0, 0, t, 0);
+}
+
+proof fn fl_none(o0: &[u64], o: &[u64], p: nat, top: nat, i: nat, k: nat, t: nat, done: nat)
+    ensures fl(o0, o, p, top, o0[p], 4294967295, t, 1) || !fl(o0, o, p, top, i, k, t, done)
+{
+    if fl(o0, o, p, top, i, k, t, done) {
+        fl(o0, o, p, top, i, k, t, done);
+        mg_none(o0, o, p, p, top, i, i, k);
+        fl(o0, o, p, top, o0[p], 4294967295, t, 1);
+    } else {
+    }
+}
+
+proof fn fl_rd(o0: &[u64], o: &[u64], p: nat, top: nat, i: nat, k: nat, t: nat, done: nat)
+    requires mg_pre(o0, p, p, top), fl(o0, o, p, top, i, k, t, done)
+    ensures
+        o[p] == o0[p], o0[p] < 286720, p < o0.len(), 286720 <= o0.len(),
+        i < o0[p] ==> o[p + 1 + i] == o0[p + 1 + i] && p + 1 + i < o0.len() && o0[p + 1 + i] < 4294967296
+{
+    fl(o0, o, p, top, i, k, t, done);
+    mg_rd(o0, o, p, p, top, i, i, k);
+}
+
+proof fn mg_same(o0: &[u64], g: &[u64], o: &[u64], p: nat, q: nat, top: nat, i: nat, j: nat, k: nat, x: nat)
+    requires mg_pre(o0, p, q, top), k != 4294967295, x < 4294967296, mg(o0, g, p, q, top, i, j, k), pushed(g, o, top, k, x)
+    ensures mg(o0, o, p, q, top, i, j, k + 1)
+{
+    pre_parts(o0, p, q, top);
+    mg(o0, g, p, q, top, i, j, k);
+    frm(o0, g, top);
+    pushed(g, o, top, k, x);
+    assert top < 286720;
+    frm_push(o0, g, o, top, k, x);
+    sm_push(g, o, top, k, x);
+    cov_push(o0, g, o, p, top, i, k, x);
+    cov_push(o0, g, o, q, top, j, k, x);
+    mg(o0, o, p, q, top, i, j, k + 1);
+}
+
+proof fn mg_len0(o0: &[u64], o: &[u64], p: nat, q: nat, top: nat, i: nat, j: nat, k: nat)
+    requires mg_pre(o0, p, q, top), mg(o0, o, p, q, top, i, j, k)
+    ensures o.len() == o0.len(), 286720 <= o.len()
+{
+    pre_parts(o0, p, q, top);
+    mg_len(o0, o, p, q, top, i, j, k);
+}
+
+proof fn flt_step(o0: &[u64], o: &[u64], p: nat, top: nat, i: nat, k: nat, t: nat, g: &[u64])
+    requires mg_pre(o0, p, p, top), k != 4294967295, t < 4294967296, fl(o0, g, p, top, i, k, t, 0), pushed(g, o, top, k, t)
+    ensures fl(o0, o, p, top, i, k + 1, t, 1)
+{
+    fl(o0, g, p, top, i, k, t, 0);
+    mg_same(o0, g, o, p, p, top, i, i, k, t);
+    pushed(g, o, top, k, t);
+    has_new(o, top, k, t);
+    fl(o0, o, p, top, i, k + 1, t, 1);
+}
+
+proof fn flt_chain(o0: &[u64], o: &[u64], p: nat, top: nat, i: nat, k: nat, t: nat)
+    requires mg_pre(o0, p, p, top), k != 4294967295, t < 4294967296
+    ensures forall g: [u64]: fl(o0, g, p, top, i, k, t, 0) && pushed(g, o, top, k, t) ==> fl(o0, o, p, top, i, k + 1, t, 1)
+{
+    flt_step(o0, o, p, top, i, k, t);
+}
+
+proof fn mg_both(o0: &[u64], o: &[u64], p: nat, top: nat, i: nat, k: nat)
+    requires mg(o0, o, p, p, top, i + 1, i, k)
+    ensures mg(o0, o, p, p, top, i + 1, i + 1, k)
+{
+    mg(o0, o, p, p, top, i + 1, i, k);
+    mg(o0, o, p, p, top, i + 1, i + 1, k);
+}
+
+proof fn flx_step(o0: &[u64], o: &[u64], p: nat, top: nat, i: nat, k: nat, t: nat, done: nat, x: nat, g: &[u64])
+    requires
+        mg_pre(o0, p, p, top), i < o0[p], x == o0[p + 1 + i], k != 4294967295, x < 4294967296,
+        fl(o0, g, p, top, i, k, t, done), pushed(g, o, top, k, x)
+    ensures fl(o0, o, p, top, i + 1, k + 1, t, done)
+{
+    fl(o0, g, p, top, i, k, t, done);
+    step_p(o0, o, p, p, top, i, i, k, x, g);
+    mg_both(o0, o, p, top, i, k + 1);
+    mg_len0(o0, g, p, p, top, i, i, k);
+    if done == 1 {
+        push_has(g, o, top, k, x, t);
+    } else {
+    }
+    fl(o0, o, p, top, i + 1, k + 1, t, done);
+}
+
+proof fn flx_chain(o0: &[u64], o: &[u64], p: nat, top: nat, i: nat, k: nat, t: nat, done: nat, x: nat)
+    requires mg_pre(o0, p, p, top), i < o0[p], x == o0[p + 1 + i], k != 4294967295, x < 4294967296
+    ensures
+        forall g: [u64]: fl(o0, g, p, top, i, k, t, done) && pushed(g, o, top, k, x) ==> fl(o0, o, p, top, i + 1, k + 1, t, done)
+{
+    flx_step(o0, o, p, top, i, k, t, done, x);
+}
+
+proof fn fl_ext(o0: &[u64], o: &[u64], p: nat, top: nat, i: nat, k: nat, t: nat, done: nat)
+    requires mg_pre(o0, p, p, top), fl(o0, o, p, top, i, k, t, done)
+    ensures hy_ext(o0, o)
+{
+    fl(o0, o, p, top, i, k, t, done);
+    mg_ext(o0, o, p, p, top, i, i, k);
+}
+
+proof fn fi_has(o0: &[u64], g: &[u64], o: &[u64], p: nat, top: nat, k: nat, t: nat)
+    requires mg_pre(o0, p, p, top), k != 4294967295, has(g, top, k, t), closed(g, o, top, k), g.len() == o0.len()
+    ensures has(o, top, o[top], t)
+{
+    pre_parts(o0, p, p, top);
+    closed_parts(g, o, top, k);
+    close_low(g, o, top, k);
+    has_keep(g, o, top, k, k, t);
+    has_eq(o, top, k, t, o[top], t);
+}
+
+proof fn fi_step(o0: &[u64], o: &[u64], p: nat, top: nat, k: nat, t: nat, g: &[u64])
+    requires mg_pre(o0, p, p, top), k != 4294967295, fl(o0, g, p, top, o0[p], k, t, 1), closed(g, o, top, k)
+    ensures hy_ext(o0, o), hy_ok(o, top), hy_sub(o, p, top), has(o, top, o[top], t)
+{
+    fl(o0, g, p, top, o0[p], k, t, 1);
+    un_step(o0, o, p, p, top, k, g);
+    mg_len(o0, g, p, p, top, o0[p], o0[p], k);
+    fi_has(o0, g, o, p, top, k, t);
+}
+
+proof fn fi_chain(o0: &[u64], o: &[u64], p: nat, top: nat, k: nat, t: nat)
+    requires mg_pre(o0, p, p, top), k != 4294967295
+    ensures
+        forall g: [u64]: fl(o0, g, p, top, o0[p], k, t, 1) && closed(g, o, top, k) ==>
+            hy_ext(o0, o) && hy_ok(o, top) && hy_sub(o, p, top) && has(o, top, o[top], t)
+{
+    fi_step(o0, o, p, top, k, t);
+}
+
+proof fn fl_non(o0: &[u64], o: &[u64], p: nat, top: nat, i: nat, k: nat, t: nat, done: nat)
+    requires fl(o0, o, p, top, i, k, t, done)
+    ensures fl(o0, o, p, top, o0[p], 4294967295, t, 1)
+{
+    fl_none(o0, o, p, top, i, k, t, done);
+}

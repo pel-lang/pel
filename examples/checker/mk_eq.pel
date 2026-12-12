@@ -2,9 +2,9 @@ pub fn mk_eq(h: &mut [u64], a: u32, b: u32) -> (r: u32)
     ensures
         h.len() == old(h).len(),
         hp(old(h)) && (a < old(h)[0] || a == NONE) && (b < old(h)[0] || b == NONE) ==>
-            hp(h) && hp_le(old(h), h) &&
+            hp(h) && hp_le(old(h), h) && mm_keep(old(h), h) &&
             (r != NONE ==> a != NONE && b != NONE && r < h[0] &&
-                tmv(h, r) == tm_eqn(tyv(old(h), old(h)[8195 + 4 * a]), tmv(old(h), a), tmv(old(h), b)))
+                tmv(h, r) == tm_eqn(tyv(old(h), old(h)[8195 + 4 * a]), tmv(old(h), a), tmv(old(h), b)) && eqn_is(h, r, a, b))
     free r, h
 {
     hp_parts(h);
@@ -19,6 +19,7 @@ pub fn mk_eq(h: &mut [u64], a: u32, b: u32) -> (r: u32)
     let ty = tm_ty(h, a);
     assert ty < h[1];
     let bo = ty_bool(h);
+    assert mm_keep(old(h), h);
     hp_parts(h);
     hp_tyv(old(h), h, ty);
     assert ty < h[1];
@@ -27,6 +28,8 @@ pub fn mk_eq(h: &mut [u64], a: u32, b: u32) -> (r: u32)
     assert hp(h);
     hp_chain(old(h), h);
     assert hp_le(old(h), h);
+    keep_chain(old(h), h);
+    assert mm_keep(old(h), h);
     hp_parts(h);
     hp_tyv(old(h), h, ty);
     assert ty < h[1];
@@ -35,11 +38,15 @@ pub fn mk_eq(h: &mut [u64], a: u32, b: u32) -> (r: u32)
     assert hp(h);
     hp_chain(old(h), h);
     assert hp_le(old(h), h);
+    keep_chain(old(h), h);
+    assert mm_keep(old(h), h);
     assert t2 < h[1] || t2 == NONE;
     let c = mk_const(h, 2, t2);
     assert hp(h);
     hp_chain(old(h), h);
     assert hp_le(old(h), h);
+    keep_chain(old(h), h);
+    assert mm_keep(old(h), h);
     hp_tmv(old(h), h, a);
     assert a < h[0];
     assert c < h[0] || c == NONE;
@@ -47,6 +54,8 @@ pub fn mk_eq(h: &mut [u64], a: u32, b: u32) -> (r: u32)
     assert hp(h);
     hp_chain(old(h), h);
     assert hp_le(old(h), h);
+    keep_chain(old(h), h);
+    assert mm_keep(old(h), h);
     hp_tmv(old(h), h, b);
     assert b < h[0];
     assert l < h[0] || l == NONE;
@@ -54,6 +63,15 @@ pub fn mk_eq(h: &mut [u64], a: u32, b: u32) -> (r: u32)
     assert hp(h);
     hp_chain(old(h), h);
     assert hp_le(old(h), h);
+    keep_chain(old(h), h);
+    assert mm_keep(old(h), h);
     tm_eqn(tyv(old(h), old(h)[8195 + 4 * a]), tmv(old(h), a), tmv(old(h), b));
-    return r;
+    if r != NONE {
+        assert r < h[0];
+        assert tmv(h, r) == tm_eqn(tyv(old(h), old(h)[8195 + 4 * a]), tmv(old(h), a), tmv(old(h), b));
+        eqn_new(old(h), h, r, a, b);
+        assert eqn_is(h, r, a, b);
+        return r;
+    }
+    return NONE;
 }

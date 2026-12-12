@@ -4,7 +4,7 @@ pub fn ty_bool(h: &mut [u64]) -> (r: u32)
         8192 <= h.len() && ty_inv(old(h)) ==>
             ty_inv(h) && old(h)[1] <= h[1] && ty_same(old(h), h) &&
             (r != NONE ==> r < h[1] && tyv(h, r) == Ty::C0(0)) &&
-            (hp(old(h)) ==> hp(h) && hp_le(old(h), h) && h[0] == old(h)[0])
+            (hp(old(h)) ==> hp(h) && hp_le(old(h), h) && h[0] == old(h)[0] && mm_keep(old(h), h))
     free r, h
 {
     let r = ty_mk(h, 2, 0, 0, 0);

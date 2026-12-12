@@ -1,0 +1,30 @@
+pub fn ry_lam(h: &mut [u64], t: u32, z: u32) -> (r: u32)
+    ensures
+        h.len() == old(h).len(),
+        rs(old(h)) && t < old(h)[0] && old(h)[8192 + 4 * t] % 8 == 5 && rt(old(h), z, old(h)[8194 + 4 * t]) ==>
+            rs(h) && rx(old(h), h) && (r != NONE ==> rt(h, r, t))
+    free r, h
+{
+    rx_refl(h);
+    tm_at(h, t);
+    tm_ok(h, t);
+    let prev = tm_ty(h, t);
+    assert prev < h[1];
+    let ty = ty_subst(h, prev, FUEL);
+    ts_rs(old(h), h);
+    assert rs(h);
+    assert rx(old(h), h);
+    if ty == NONE {
+        return NONE;
+    }
+    assert sb(h, ty, prev);
+    rx_idx(old(h), h, t);
+    assert sb(h, ty, h[8195 + 4 * t]);
+    rt_keep(h, z, old(h)[8194 + 4 * t], old(h));
+    assert rt(h, z, h[8194 + 4 * t]);
+    assert h[8192 + 4 * t] % 8 == 5;
+    let l = ry_mk(h, t, ty, z);
+    rx_chain(old(h), h);
+    assert rx(old(h), h);
+    return l;
+}

@@ -3,10 +3,12 @@ pub fn hset(h: &mut [u64], k: usize, v: u32)
         h.len() == old(h).len(),
         k < h.len() ==> h == old(h).put(k, v),
         k >= h.len() ==> h == old(h),
-        2 <= k && k < 16 ==> hp_side(old(h), h)
+        2 <= k && k < 16 ==> hp_side(old(h), h),
+        k < old(h).len() ==> one_wr(old(h), h, k, v)
 {
     if k < h.len() {
         h[k] = v as u64;
     }
     side_w1(old(h), h, k, v);
+    w1(old(h), h, k, v);
 }

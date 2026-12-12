@@ -1,0 +1,437 @@
+spec fn one_wr(h: &[u64], g: &[u64], k: nat, v: nat) -> bool {
+    g.len() == h.len() && k < h.len() && g[k] == v && forall j in 0..h.len(): j != k ==> g[j] == h[j]
+}
+
+spec fn gen_up(h: &[u64], g: &[u64]) -> bool {
+    g.len() == h.len() && 2 < h.len() && h[2] % 4294967296 < 4000000000 && g[2] == h[2] % 4294967296 + 1 &&
+    forall j in 0..h.len(): j != 2 ==> g[j] == h[j]
+}
+
+spec fn at8(h: &[u64], x: nat) -> bool { h[8] == x }
+
+proof fn w1c(h: &[u64], g: &[u64], k: nat, v: nat, j: nat)
+    requires k < h.len(), g.len() == h.len() ==> g == h.put(k, v), g.len() == h.len(), j < h.len()
+    ensures g[k] == v, j != k ==> g[j] == h[j]
+{
+    assert h.put(k, v)[k] == v;
+    assert g == h.put(k, v);
+    assert g[k] == v;
+    if j != k {
+        assert h.put(k, v)[j] == h[j];
+        assert g == h.put(k, v);
+        assert g[j] == h[j];
+    } else {
+    }
+}
+
+proof fn w1_all(h: &[u64], g: &[u64], k: nat, v: nat)
+    requires g.len() == h.len(), k < h.len(), g[k] == v, forall j in 0..h.len(): j != k ==> g[j] == h[j]
+    ensures one_wr(h, g, k, v)
+{
+    one_wr(h, g, k, v);
+}
+
+proof fn w1(h: &[u64], g: &[u64], k: nat, v: nat)
+    ensures one_wr(h, g, k, v) || !(g.len() == h.len() && k < h.len() && (g.len() == h.len() ==> g == h.put(k, v)))
+{
+    if g.len() == h.len() && k < h.len() && (g.len() == h.len() ==> g == h.put(k, v)) {
+        w1c(h, g, k, v);
+        w1c(h, g, k, v, k);
+        w1_all(h, g, k, v);
+    } else {
+    }
+}
+
+proof fn up_of(h: &[u64], g: &[u64])
+    ensures gen_up(h, g) || !(one_wr(h, g, 2, h[2] % 4294967296 + 1) && h[2] % 4294967296 < 4000000000)
+{
+    if one_wr(h, g, 2, h[2] % 4294967296 + 1) && h[2] % 4294967296 < 4000000000 {
+        one_wr(h, g, 2, h[2] % 4294967296 + 1);
+        gen_up(h, g);
+    } else {
+    }
+}
+
+proof fn wr_at(h: &[u64], g: &[u64], k: nat, v: nat, j: nat)
+    requires one_wr(h, g, k, v), j < h.len(), j != k
+    ensures g[j] == h[j]
+{
+    one_wr(h, g, k, v);
+}
+
+proof fn up_at(h: &[u64], g: &[u64], j: nat)
+    requires gen_up(h, g), j < h.len(), j != 2
+    ensures g[j] == h[j]
+{
+    gen_up(h, g);
+}
+
+proof fn fr_cell(h: &[u64], g: &[u64], k: &[u64], x: nat, j: nat)
+    requires gen_up(h, g), one_wr(g, k, 8, x), j < h.len(), j != 2, j != 8
+    ensures k[j] == h[j]
+{
+    gen_up(h, g);
+    up_at(h, g, j);
+    wr_at(g, k, 8, x, j);
+}
+
+proof fn fr_gen(h: &[u64], g: &[u64], k: &[u64], x: nat)
+    requires mm_low(h), gen_up(h, g), one_wr(g, k, 8, x)
+    ensures k[2] == h[2] + 1, k[8] == x, k.len() == h.len(), k[2] < 4294967296, 250112 <= k.len()
+{
+    low_at(h, 0);
+    gen_up(h, g);
+    one_wr(g, k, 8, x);
+    wr_at(g, k, 8, x, 2);
+}
+
+proof fn fr_slot(h: &[u64], g: &[u64], k: &[u64], x: nat, q: nat)
+    requires mm_low(h), gen_up(h, g), one_wr(g, k, 8, x), q < 4096
+    ensures m_small(k, q), b_slot(k, q)
+{
+    low_at(h, q);
+    m_small(h, q);
+    fr_gen(h, g, k, x);
+    fr_cell(h, g, k, x, 233728 + 4 * q);
+    fr_cell(h, g, k, x, 233729 + 4 * q);
+    fr_cell(h, g, k, x, 233730 + 4 * q);
+    fr_cell(h, g, k, x, 233731 + 4 * q);
+    m_small(k, q);
+    b_slot(k, q);
+}
+
+proof fn fresh_step(h: &[u64], k: &[u64], x: nat, g: &[u64])
+    requires mm_low(h), x < k[0], hp(k), gen_up(h, g), one_wr(g, k, 8, x)
+    ensures bs(k)
+{
+    fr_slot(h, g, k, x);
+    fr_gen(h, g, k, x);
+    mm_low(k);
+    b_all(k);
+    bs(k);
+}
+
+proof fn fresh_chain(h: &[u64], k: &[u64], x: nat)
+    requires mm_low(h)
+    ensures forall g: [u64]: gen_up(h, g) && one_wr(g, k, 8, x) && x < k[0] && hp(k) ==> bs(k)
+{
+    fresh_step(h, k, x);
+}
+
+proof fn top_step(h: &[u64], k: &[u64], x: nat, g: &[u64])
+    requires hp_le(h, g), at8(g, x), bx(g, k)
+    ensures hp_le(h, k), at8(k, x)
+{
+    bx(g, k);
+    at8(g, x);
+    at8(k, x);
+    hp_trans(h, g, k);
+}
+
+proof fn top_chain(h: &[u64], k: &[u64], x: nat)
+    ensures forall g: [u64]: hp_le(h, g) && at8(g, x) && bx(g, k) ==> hp_le(h, k) && at8(k, x)
+{
+    top_step(h, k, x);
+}
+
+proof fn bs_low(h: &[u64])
+    requires bs(h)
+    ensures mm_low(h)
+{
+    bs(h);
+}
+
+proof fn low_step(k: &[u64], g: &[u64])
+    requires mm_low(g), mm_keep(g, k)
+    ensures mm_low(k)
+{
+    low_keep(g, k);
+}
+
+proof fn low_chain(k: &[u64])
+    ensures forall g: [u64]: mm_low(g) && mm_keep(g, k) ==> mm_low(k)
+{
+    low_step(k);
+}
+
+spec fn bv(tr: Tm, tt: Tm) -> bool {
+    is_app(tt) && is_lam(fn_of(tt)) && below(tt, 0) && tr == fill(body_of(fn_of(tt)), arg_of(tt), 0)
+}
+
+proof fn bv_mk(tr: Tm, a: Ty, u: Tm, tx: Tm)
+    requires fv(tr, u, tx, 0), below(Tm::App(Tm::Lam(a, u), tx), 0)
+    ensures bv(tr, Tm::App(Tm::Lam(a, u), tx))
+{
+    fv(tr, u, tx, 0);
+    bv(tr, Tm::App(Tm::Lam(a, u), tx));
+    is_app(Tm::App(Tm::Lam(a, u), tx));
+    fn_of(Tm::App(Tm::Lam(a, u), tx));
+    arg_of(Tm::App(Tm::Lam(a, u), tx));
+    is_lam(Tm::Lam(a, u));
+    body_of(Tm::Lam(a, u));
+}
+
+proof fn bv_sub(tr: Tm, tt: Tm, r2: Tm, t2: Tm)
+    requires bv(tr, tt), r2 == tr, t2 == tt
+    ensures bv(r2, t2)
+{
+}
+
+proof fn arg_closed(f: Tm, x: Tm)
+    requires below(Tm::App(f, x), 0)
+    ensures below(x, 0)
+{
+    below(Tm::App(f, x), 0);
+}
+
+proof fn row_closed(h: &[u64], t: nat)
+    requires hp(h), t < h[0], h[8192 + 4 * t] / 16 == 0
+    ensures below(tmv(h, t), 0)
+{
+    hp_typed(h, t);
+    row_typed(h[8192 + 4 * t], tyv(h, h[8195 + 4 * t]), tmv(h, t));
+    loose_below(tmv(h, t), 0);
+}
+
+proof fn x_closed(h: &[u64], t: nat)
+    requires hp(h), t < h[0], h[8192 + 4 * t] % 8 == 4, h[8192 + 4 * t] / 16 == 0
+    ensures below(tmv(h, h[8194 + 4 * t]), 0)
+{
+    hp_parts(h);
+    tm_c4(h, t);
+    row_closed(h, t);
+    below_sub(tmv(h, t), Tm::App(tmv(h, h[8193 + 4 * t]), tmv(h, h[8194 + 4 * t])));
+    arg_closed(tmv(h, h[8193 + 4 * t]), tmv(h, h[8194 + 4 * t]));
+}
+
+spec fn beta_is(h: &[u64], r: nat, t: nat) -> bool { r < h[0] && t < h[0] && bv(tmv(h, r), tmv(h, t)) }
+
+proof fn top_val(h: &[u64], t: nat)
+    requires hp(h), t < h[0], h[8192 + 4 * t] % 8 == 4, h[8192 + 4 * h[8193 + 4 * t]] % 8 == 5
+    ensures
+        tmv(h, t) == Tm::App(Tm::Lam(tyv(h, h[8195 + 4 * h[8193 + 4 * t]]), tmv(h, h[8194 + 4 * h[8193 + 4 * t]])), tmv(h, h[8194 + 4 * t])),
+        h[8194 + 4 * t] < h[0], h[8194 + 4 * h[8193 + 4 * t]] < h[0]
+{
+    hp_parts(h);
+    tm_c4(h, t);
+    tm_c5(h, h[8193 + 4 * t]);
+}
+
+proof fn top_bv(tr: Tm, tt: Tm, a: Ty, u: Tm, tx: Tm, x8: Tm)
+    requires tt == Tm::App(Tm::Lam(a, u), tx), below(tt, 0), fv(tr, u, x8, 0), x8 == tx
+    ensures bv(tr, tt)
+{
+    below_sub(tt, Tm::App(Tm::Lam(a, u), tx));
+    fv_sub(tr, u, x8, 0, tr, u, tx, 0);
+    bv_mk(tr, a, u, tx);
+    bv_sub(tr, Tm::App(Tm::Lam(a, u), tx), tr, tt);
+}
+
+proof fn beta_top(h: &[u64], r: nat, t: nat)
+    requires
+        hp(h), t < h[0], h[8192 + 4 * t] % 8 == 4, h[8192 + 4 * t] / 16 == 0,
+        h[8192 + 4 * h[8193 + 4 * t]] % 8 == 5, h[8] == h[8194 + 4 * t], res(h, r, h[8194 + 4 * h[8193 + 4 * t]], 0)
+    ensures beta_is(h, r, t)
+{
+    top_val(h, t);
+    row_closed(h, t);
+    res(h, r, h[8194 + 4 * h[8193 + 4 * t]], 0);
+    top_bv(tmv(h, r), tmv(h, t), tyv(h, h[8195 + 4 * h[8193 + 4 * t]]), tmv(h, h[8194 + 4 * h[8193 + 4 * t]]), tmv(h, h[8194 + 4 * t]), tmv(h, h[8]));
+    beta_is(h, r, t);
+}
+
+proof fn top_eq(tk: Tm, th: Tm, a: Ty, u: Tm, x: Tm, uk: Tm, xk: Tm)
+    requires tk == th, th == Tm::App(Tm::Lam(a, u), x), uk == u, xk == x
+    ensures tk == Tm::App(Tm::Lam(a, uk), xk)
+{
+}
+
+proof fn up_val(h: &[u64], k: &[u64], t: nat)
+    requires
+        hp(h), hp_le(h, k), t < h[0], h[8192 + 4 * t] % 8 == 4, h[8192 + 4 * t] / 16 == 0,
+        h[8192 + 4 * h[8193 + 4 * t]] % 8 == 5
+    ensures
+        tmv(k, t) == Tm::App(Tm::Lam(tyv(h, h[8195 + 4 * h[8193 + 4 * t]]), tmv(k, h[8194 + 4 * h[8193 + 4 * t]])), tmv(k, h[8194 + 4 * t])),
+        below(tmv(k, t), 0), t < k[0]
+{
+    top_val(h, t);
+    row_closed(h, t);
+    hp_tmv(h, k, t);
+    hp_tmv(h, k, h[8194 + 4 * t]);
+    hp_tmv(h, k, h[8194 + 4 * h[8193 + 4 * t]]);
+    below_sub(tmv(h, t), tmv(k, t));
+    top_eq(tmv(k, t), tmv(h, t), tyv(h, h[8195 + 4 * h[8193 + 4 * t]]), tmv(h, h[8194 + 4 * h[8193 + 4 * t]]), tmv(h, h[8194 + 4 * t]), tmv(k, h[8194 + 4 * h[8193 + 4 * t]]), tmv(k, h[8194 + 4 * t]));
+}
+
+proof fn up_bv(k: &[u64], r: nat, t: nat, a: Ty, u: nat, x: nat)
+    requires
+        tmv(k, t) == Tm::App(Tm::Lam(a, tmv(k, u)), tmv(k, x)), below(tmv(k, t), 0), at8(k, x), res(k, r, u, 0)
+    ensures bv(tmv(k, r), tmv(k, t)), r < k[0]
+{
+    at8(k, x);
+    res(k, r, u, 0);
+    top_bv(tmv(k, r), tmv(k, t), a, tmv(k, u), tmv(k, x), tmv(k, k[8]));
+}
+
+proof fn beta_mk(k: &[u64], r: nat, t: nat)
+    requires bv(tmv(k, r), tmv(k, t)), r < k[0], t < k[0]
+    ensures beta_is(k, r, t)
+{
+    beta_is(k, r, t);
+}
+
+proof fn beta_up(h: &[u64], k: &[u64], r: nat, t: nat)
+    requires
+        hp(h), hp_le(h, k), t < h[0], h[8192 + 4 * t] % 8 == 4, h[8192 + 4 * t] / 16 == 0,
+        h[8192 + 4 * h[8193 + 4 * t]] % 8 == 5, at8(k, h[8194 + 4 * t]), res(k, r, h[8194 + 4 * h[8193 + 4 * t]], 0)
+    ensures beta_is(k, r, t)
+{
+    up_val(h, k, t);
+    up_bv(k, r, t, tyv(h, h[8195 + 4 * h[8193 + 4 * t]]), h[8194 + 4 * h[8193 + 4 * t]], h[8194 + 4 * t]);
+    beta_mk(k, r, t);
+}
+
+proof fn wr8_step(k: &[u64], x: nat, g: &[u64])
+    requires one_wr(g, k, 8, x)
+    ensures at8(k, x)
+{
+    one_wr(g, k, 8, x);
+    at8(k, x);
+}
+
+proof fn wr8_chain(k: &[u64], x: nat)
+    ensures forall g: [u64]: one_wr(g, k, 8, x) ==> at8(k, x)
+{
+    wr8_step(k, x);
+}
+
+proof fn ctx_new(h: &[u64], k: &[u64], x: nat)
+    requires hp(h), hp_le(h, k), x < h[0], below(tmv(h, x), 0), at8(k, x)
+    ensures below(tmv(k, k[8]), 0)
+{
+    at8(k, x);
+    hp_tmv(h, k, x);
+    below_sub(tmv(h, x), tmv(k, k[8]));
+}
+
+proof fn beta_lt(h: &[u64], b: nat, t: nat)
+    requires beta_is(h, b, t)
+    ensures b < h[0], t < h[0]
+{
+    beta_is(h, b, t);
+}
+
+proof fn beta_keep(k: &[u64], b: nat, t: nat, g: &[u64])
+    requires hp(g), hp_le(g, k), beta_is(g, b, t)
+    ensures beta_is(k, b, t)
+{
+    beta_is(g, b, t);
+    hp_tmv(g, k, b);
+    hp_tmv(g, k, t);
+    bv_sub(tmv(g, b), tmv(g, t), tmv(k, b), tmv(k, t));
+    beta_is(k, b, t);
+}
+
+proof fn beta_chain(k: &[u64], b: nat, t: nat)
+    ensures forall g: [u64]: hp(g) && hp_le(g, k) && beta_is(g, b, t) ==> beta_is(k, b, t)
+{
+    beta_keep(k, b, t);
+}
+
+proof fn no_hyp_beta(x: Tm, u: Tm)
+    ensures !hyp(Pf::Beta(x), u)
+{
+    hyp(Pf::Beta(x), u);
+}
+
+proof fn beta_pf(s: Th, o: &[u64], h: &[u64], x: Tm, y: Tm)
+    requires good(s, x), bv(y, x), typ(x) == typ(y)
+    ensures pf_of(s, o, h, 111232, eq(x, y), Pf::Beta(x))
+{
+    bv(y, x);
+    proper(s, x);
+    same(x, fill(body_of(fn_of(x)), arg_of(x), 0));
+    right(s, Pf::Beta(x));
+    concl(Pf::Beta(x));
+    no_hyp_beta(x);
+    pf_of(s, o, h, 111232, eq(x, y), Pf::Beta(x));
+}
+
+proof fn beta_new(s: Th, g: &[u64], k: &[u64], x: Tm, y: Tm, e: nat, n: nat)
+    requires
+        good(s, x), bv(y, x), typ(x) == typ(y), tmv(k, e) == eq(x, y), e < k[0], ob(g),
+        g[69760 + 2 * n] == 111232, g[69761 + 2 * n] == e
+    ensures th_row(s, g, k, n)
+{
+    beta_pf(s, g, k, x, y);
+    empty_ok(g);
+    proves(s, g, k, 111232, tmv(k, e));
+    assert pf_of(s, g, k, 111232, tmv(k, e), Pf::Beta(x));
+    assert exists d: Pf: pf_of(s, g, k, 111232, tmv(k, e), d);
+    th_row(s, g, k, n);
+}
+
+proof fn good_sub(s: Th, a: Tm, b: Tm)
+    requires good(s, a), b == a
+    ensures good(s, b)
+{
+}
+
+proof fn mid_good(s: Th, o: &[u64], h: &[u64], k: &[u64], i: nat, t: nat)
+    requires tabs(s, o, h), hp(h), hp_le(h, k), i < o[3], t == o[53376 + i], t != 4294967295
+    ensures good(s, tmv(k, t))
+{
+    tabs_mid(s, o, h, i);
+    mid_ok(s, o, h, i);
+    hp_tmv(h, k, t);
+    good_sub(s, tmv(h, t), tmv(k, t));
+}
+
+proof fn beta_vals(s: Th, o: &[u64], h: &[u64], k: &[u64], i: nat, t: nat, b: nat, e: nat)
+    requires
+        tabs(s, o, h), hp(h), hp(k), hp_le(h, k), i < o[3], t == o[53376 + i], t != 4294967295,
+        beta_is(k, b, t), eqn_is(k, e, t, b)
+    ensures
+        good(s, tmv(k, t)), bv(tmv(k, b), tmv(k, t)), typ(tmv(k, t)) == typ(tmv(k, b)),
+        tmv(k, e) == eq(tmv(k, t), tmv(k, b)), e < k[0]
+{
+    mid_good(s, o, h, k, i, t);
+    beta_is(k, b, t);
+    eqn_is(k, e, t, b);
+}
+
+proof fn beta_cells(o: &[u64], g: &[u64], e: nat)
+    requires ob(o), th_put(o, g, 111232, e)
+    ensures ob(g), g[69760 + 2 * o[4]] == 111232, g[69761 + 2 * o[4]] == e
+{
+    put_same(o, g, 111232, e);
+    th_put(o, g, 111232, e);
+}
+
+proof fn beta_row(s: Th, o: &[u64], h: &[u64], g: &[u64], k: &[u64], i: nat, t: nat, b: nat, e: nat)
+    requires
+        tabs(s, o, h), hp(h), hp(k), hp_le(h, k), i < o[3], t == o[53376 + i], t != 4294967295,
+        beta_is(k, b, t), eqn_is(k, e, t, b), th_put(o, g, 111232, e), ob(o)
+    ensures th_row(s, g, k, o[4])
+{
+    beta_vals(s, o, h, k, i, t, b, e);
+    beta_cells(o, g, e);
+    beta_new(s, g, k, tmv(k, t), tmv(k, b), e, o[4]);
+}
+
+proof fn beta_ok(o: &[u64], h: &[u64], g: &[u64], k: &[u64], i: nat, t: nat, b: nat, e: nat)
+    requires
+        ti(o, h), hp(h), hp(k), hp_le(h, k), i < o[3], t == o[53376 + i], t != 4294967295,
+        beta_is(k, b, t), eqn_is(k, e, t, b), th_put(o, g, 111232, e)
+    ensures ti(g, k)
+{
+    ti(o, h);
+    choose s: Th: ti_of(o, h, s);
+    ti_of(o, h, s);
+    ti_ob(o, h);
+    beta_row(s, o, h, g, k, i, t, b, e);
+    tabs_put(s, o, h, g, k, 111232, e);
+    ti_of(g, k, s);
+    ti(g, k);
+    assert exists r: Th: ti_of(g, k, r);
+}

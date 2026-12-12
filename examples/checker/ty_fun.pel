@@ -4,7 +4,7 @@ pub fn ty_fun(h: &mut [u64], a: u32, b: u32) -> (r: u32)
         8192 <= h.len() && ty_inv(old(h)) && (a < old(h)[1] || a == NONE) && (b < old(h)[1] || b == NONE) ==>
             ty_inv(h) && old(h)[1] <= h[1] && ty_same(old(h), h) &&
             (r != NONE ==> a != NONE && b != NONE && r < h[1] && tyv(h, r) == Ty::C2(1, tyv(old(h), a), tyv(old(h), b))) &&
-            (hp(old(h)) ==> hp(h) && hp_le(old(h), h) && h[0] == old(h)[0])
+            (hp(old(h)) ==> hp(h) && hp_le(old(h), h) && h[0] == old(h)[0] && mm_keep(old(h), h))
     free r, h
 {
     ty_top(h);

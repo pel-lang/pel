@@ -1,12 +1,22 @@
 pub fn hy_has(o: &[u64], p: u32, t: u32) -> (r: u32)
+    ensures
+        r <= 1,
+        ob(o) && hy_ok(o, p) ==> (r == 1 ==> has(o, p, o[p], t))
     free r
 {
+    ok_len(o, p);
     let n = hy_len(o, p);
     let mut i: u32 = 0;
     while i < n
+        invariant
+            i <= n,
+            ob(o) && hy_ok(o, p) ==> n == o[p]
+        decreases n - i
     {
+        ok_rd(o, p, i);
         let x = hy_at(o, p, i);
         if x == t {
+            has_i(o, p, o[p], t, i);
             return 1;
         }
         i = i + 1;

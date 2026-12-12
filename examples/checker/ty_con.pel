@@ -7,7 +7,7 @@ pub fn ty_con(h: &mut [u64], name: u32, n: u32, a: u32, b: u32) -> (r: u32)
             (r != NONE && n == 0 ==> tyv(h, r) == Ty::C0(name)) &&
             (r != NONE && n == 1 ==> tyv(h, r) == Ty::C1(name, tyv(old(h), a))) &&
             (r != NONE && n == 2 ==> tyv(h, r) == Ty::C2(name, tyv(old(h), a), tyv(old(h), b))) &&
-            (hp(old(h)) ==> hp(h) && hp_le(old(h), h) && h[0] == old(h)[0])
+            (hp(old(h)) ==> hp(h) && hp_le(old(h), h) && h[0] == old(h)[0] && mm_keep(old(h), h))
     free r, h
 {
     hp_refl(h);

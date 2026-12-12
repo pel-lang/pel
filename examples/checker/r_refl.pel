@@ -2,7 +2,7 @@ pub fn r_refl(o: &mut [u64], h: &mut [u64]) -> (r: u32)
     ensures
         o.len() == old(o).len(),
         h.len() == old(h).len(),
-        hp(old(h)) && ti(old(o), old(h)) ==> hp(h) && hp_le(old(h), h) && ti(o, h)
+        hp(old(h)) && ti(old(o), old(h)) ==> hp(h) && hp_le(old(h), h) && mm_keep(old(h), h) && ti(o, h)
     free r, o, h
 {
     hp_refl(h);

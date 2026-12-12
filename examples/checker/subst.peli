@@ -1,0 +1,109 @@
+proof fn fill_below(t: Tm, v: Tm, d: nat)
+    requires below(t, d)
+    ensures fill(t, v, d) == t
+    decreases t
+{
+    match t {
+        Tm::Bad => {},
+        Tm::Var(n, a) => {},
+        Tm::Con(n, a) => {},
+        Tm::Bnd(i, a) => {},
+        Tm::App(f, x) => {
+            fill_below(f, v, d);
+            fill_below(x, v, d);
+        },
+        Tm::Lam(a, b) => {
+            fill_below(b, v, d + 1);
+        }
+    }
+}
+
+proof fn closed_bound(v: Tm, k: nat, j: nat, c: Ty)
+    requires below(v, k), k <= j
+    ensures bound_as(v, j, c)
+    decreases v
+{
+    match v {
+        Tm::Bad => {},
+        Tm::Var(n, a) => {},
+        Tm::Con(n, a) => {},
+        Tm::Bnd(i, a) => {},
+        Tm::App(f, x) => {
+            closed_bound(f, k, j, c);
+            closed_bound(x, k, j, c);
+        },
+        Tm::Lam(a, b) => {
+            closed_bound(b, k + 1, j + 1, c);
+        }
+    }
+}
+
+proof fn fill_bound(t: Tm, v: Tm, d: nat, j: nat, c: Ty)
+    requires bound_as(t, j, c), below(v, 0)
+    ensures bound_as(fill(t, v, d), j, c)
+    decreases t
+{
+    match t {
+        Tm::Bad => {},
+        Tm::Var(n, a) => {},
+        Tm::Con(n, a) => {},
+        Tm::Bnd(i, a) => {
+            closed_bound(v, 0, j, c);
+        },
+        Tm::App(f, x) => {
+            fill_bound(f, v, d, j, c);
+            fill_bound(x, v, d, j, c);
+        },
+        Tm::Lam(a, b) => {
+            fill_bound(b, v, d + 1, j + 1, c);
+        }
+    }
+}
+
+spec fn fv(tr: Tm, tt: Tm, tx: Tm, d: nat) -> bool { tr == fill(tt, tx, d) }
+
+proof fn fv_same(tt: Tm, tx: Tm, d: nat)
+    requires below(tt, d)
+    ensures fv(tt, tt, tx, d)
+{
+    fill_below(tt, tx, d);
+    fv(tt, tt, tx, d);
+}
+
+proof fn fv_hit(i: nat, a: Ty, tx: Tm)
+    ensures fv(tx, Tm::Bnd(i, a), tx, i)
+{
+    fv(tx, Tm::Bnd(i, a), tx, i);
+}
+
+proof fn fv_miss(i: nat, a: Ty, tx: Tm, d: nat)
+    requires i != d
+    ensures fv(Tm::Bnd(i, a), Tm::Bnd(i, a), tx, d)
+{
+    fv(Tm::Bnd(i, a), Tm::Bnd(i, a), tx, d);
+}
+
+proof fn fv_app(rf: Tm, ry: Tm, f: Tm, y: Tm, tx: Tm, d: nat)
+    requires fv(rf, f, tx, d), fv(ry, y, tx, d)
+    ensures fv(Tm::App(rf, ry), Tm::App(f, y), tx, d)
+{
+    fv(rf, f, tx, d);
+    fv(ry, y, tx, d);
+    fv(Tm::App(rf, ry), Tm::App(f, y), tx, d);
+}
+
+proof fn fv_lam(rz: Tm, u: Tm, a: Ty, tx: Tm, d: nat)
+    requires fv(rz, u, tx, d + 1)
+    ensures fv(Tm::Lam(a, rz), Tm::Lam(a, u), tx, d)
+{
+    fv(rz, u, tx, d + 1);
+    fv(Tm::Lam(a, rz), Tm::Lam(a, u), tx, d);
+}
+
+proof fn fv_bound(rz: Tm, u: Tm, tx: Tm, d: nat, j: nat, c: Ty)
+    requires fv(rz, u, tx, d), bound_as(u, j, c), below(tx, 0)
+    ensures bound_as(rz, j, c)
+{
+    fv(rz, u, tx, d);
+    fill_bound(u, tx, d, j, c);
+}

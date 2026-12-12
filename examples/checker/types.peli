@@ -39,8 +39,22 @@ spec fn ty_all(h: &[u64], n: nat) -> nat decreases n {
     if n == 0 { 1 } else { if ty_ok(h, n - 1) { ty_all(h, n - 1) } else { 0 } }
 }
 
+spec fn ty_eq4(h: &[u64], i: nat, j: nat) -> bool {
+    h[16 + 4 * i] == h[16 + 4 * j] && h[17 + 4 * i] == h[17 + 4 * j] && h[18 + 4 * i] == h[18 + 4 * j] && h[19 + 4 * i] == h[19 + 4 * j]
+}
+
+spec fn ty_z(h: &[u64], t: nat) -> bool {
+    (h[16 + 4 * t] < 3 ==> h[18 + 4 * t] == 0) && (h[16 + 4 * t] < 4 ==> h[19 + 4 * t] == 0)
+}
+
+spec fn ty_zs(h: &[u64]) -> bool { forall t in 0..h[1]: ty_z(h, t) }
+
+spec fn ty_uq(h: &[u64]) -> bool { forall i in 0..h[1]: forall j in 0..h[1]: ty_eq4(h, i, j) ==> i == j }
+
+spec fn ty_can(h: &[u64]) -> bool { ty_zs(h) && ty_uq(h) }
+
 spec fn ty_inv(h: &[u64]) -> bool {
-    h[1] <= MAXTY && ty_all(h, h[1]) == 1
+    h[1] <= MAXTY && ty_all(h, h[1]) == 1 && ty_can(h)
 }
 
 spec fn ty_row(h: &[u64], t: nat, kind: nat, name: nat, a: nat, b: nat) -> bool {
@@ -116,23 +130,196 @@ proof fn ty_all_same(h: &[u64], g: &[u64], n: nat)
     }
 }
 
+spec fn nrow(h: &[u64], k: nat, kind: nat, name: nat, a: nat, b: nat) -> bool {
+    forall t in 0..k: !ty_row(h, t, kind, name, a, b)
+}
+
+proof fn nrow_at(h: &[u64], k: nat, kind: nat, name: nat, a: nat, b: nat, t: nat)
+    requires nrow(h, k, kind, name, a, b), t < k
+    ensures !ty_row(h, t, kind, name, a, b)
+{
+    nrow(h, k, kind, name, a, b);
+}
+
+proof fn nrow0(h: &[u64], kind: nat, name: nat, a: nat, b: nat)
+    ensures nrow(h, 0, kind, name, a, b)
+{
+    nrow(h, 0, kind, name, a, b);
+}
+
+proof fn nrow_s1(h: &[u64], k: nat, kind: nat, name: nat, a: nat, b: nat, t: nat)
+    requires nrow(h, k, kind, name, a, b), !ty_row(h, k, kind, name, a, b), t < k + 1
+    ensures !ty_row(h, t, kind, name, a, b)
+{
+    if t < k {
+        nrow_at(h, k, kind, name, a, b, t);
+    } else {
+        assert t == k;
+    }
+}
+
+proof fn nrow_s(h: &[u64], k: nat, kind: nat, name: nat, a: nat, b: nat)
+    requires nrow(h, k, kind, name, a, b), !ty_row(h, k, kind, name, a, b)
+    ensures nrow(h, k + 1, kind, name, a, b)
+{
+    nrow(h, k + 1, kind, name, a, b);
+    nrow_s1(h, k, kind, name, a, b);
+}
+
+proof fn nrow_step(h: &[u64], k: nat, kind: nat, name: nat, a: nat, b: nat)
+    ensures nrow(h, k + 1, kind, name, a, b) || !(nrow(h, k, kind, name, a, b) && !ty_row(h, k, kind, name, a, b))
+{
+    if nrow(h, k, kind, name, a, b) && !ty_row(h, k, kind, name, a, b) {
+        nrow_s(h, k, kind, name, a, b);
+    } else {
+    }
+}
+
+proof fn uq_at(h: &[u64], i: nat, j: nat)
+    requires ty_uq(h), i < h[1], j < h[1], ty_eq4(h, i, j)
+    ensures i == j
+{
+    ty_uq(h);
+}
+
+proof fn z_at(h: &[u64], t: nat)
+    requires ty_zs(h), t < h[1]
+    ensures ty_z(h, t)
+{
+    ty_zs(h);
+}
+
+proof fn ty_cellk(h: &[u64], g: &[u64], t: nat)
+    requires ty_same(h, g), t < h[1], 16 + 4 * h[1] <= h.len()
+    ensures
+        g[16 + 4 * t] == h[16 + 4 * t], g[17 + 4 * t] == h[17 + 4 * t],
+        g[18 + 4 * t] == h[18 + 4 * t], g[19 + 4 * t] == h[19 + 4 * t]
+{
+    ty_same(h, g);
+    assert g[16 + 4 * t] == h[16 + 4 * t];
+    assert g[17 + 4 * t] == h[17 + 4 * t];
+    assert g[18 + 4 * t] == h[18 + 4 * t];
+    assert g[19 + 4 * t] == h[19 + 4 * t];
+}
+
+proof fn z_grow1(h: &[u64], g: &[u64], kind: nat, name: nat, a: nat, b: nat, t: nat)
+    requires
+        ty_zs(h), ty_same(h, g), 16 + 4 * h[1] <= h.len(), g[1] == h[1] + 1, ty_row(g, h[1], kind, name, a, b),
+        kind < 3 ==> a == 0, kind < 4 ==> b == 0, t < g[1]
+    ensures ty_z(g, t)
+{
+    if t < h[1] {
+        z_at(h, t);
+        ty_cellk(h, g, t);
+        ty_z(h, t);
+        ty_z(g, t);
+    } else {
+        assert t == h[1];
+        ty_row(g, h[1], kind, name, a, b);
+        ty_z(g, t);
+    }
+}
+
+proof fn z_grow(h: &[u64], g: &[u64], kind: nat, name: nat, a: nat, b: nat)
+    requires
+        ty_zs(h), ty_same(h, g), 16 + 4 * h[1] <= h.len(), g[1] == h[1] + 1, ty_row(g, h[1], kind, name, a, b),
+        kind < 3 ==> a == 0, kind < 4 ==> b == 0
+    ensures ty_zs(g)
+{
+    ty_zs(g);
+    z_grow1(h, g, kind, name, a, b);
+}
+
+proof fn uq_new(h: &[u64], g: &[u64], kind: nat, name: nat, a: nat, b: nat, i: nat)
+    requires
+        ty_same(h, g), 16 + 4 * h[1] <= h.len(), ty_row(g, h[1], kind, name, a, b),
+        nrow(h, h[1], kind, name, a, b), i < h[1]
+    ensures !ty_eq4(g, i, h[1]), !ty_eq4(g, h[1], i)
+{
+    ty_cellk(h, g, i);
+    nrow_at(h, h[1], kind, name, a, b, i);
+    ty_row(h, i, kind, name, a, b);
+    ty_row(g, h[1], kind, name, a, b);
+    ty_eq4(g, i, h[1]);
+    ty_eq4(g, h[1], i);
+}
+
+proof fn uq_old(h: &[u64], g: &[u64], i: nat, j: nat)
+    requires ty_uq(h), ty_same(h, g), 16 + 4 * h[1] <= h.len(), i < h[1], j < h[1], ty_eq4(g, i, j)
+    ensures i == j
+{
+    ty_cellk(h, g, i);
+    ty_cellk(h, g, j);
+    ty_eq4(g, i, j);
+    ty_eq4(h, i, j);
+    uq_at(h, i, j);
+}
+
+proof fn uq_grow1(h: &[u64], g: &[u64], kind: nat, name: nat, a: nat, b: nat, i: nat, j: nat)
+    requires
+        ty_uq(h), ty_same(h, g), 16 + 4 * h[1] <= h.len(), g[1] == h[1] + 1, ty_row(g, h[1], kind, name, a, b),
+        nrow(h, h[1], kind, name, a, b), i < g[1], j < g[1], ty_eq4(g, i, j)
+    ensures i == j
+{
+    if i < h[1] {
+        if j < h[1] {
+            uq_old(h, g, i, j);
+        } else {
+            assert j == h[1];
+            uq_new(h, g, kind, name, a, b, i);
+        }
+    } else {
+        assert i == h[1];
+        if j < h[1] {
+            uq_new(h, g, kind, name, a, b, j);
+        } else {
+            assert j == h[1];
+        }
+    }
+}
+
+proof fn uq_grow(h: &[u64], g: &[u64], kind: nat, name: nat, a: nat, b: nat)
+    requires
+        ty_uq(h), ty_same(h, g), 16 + 4 * h[1] <= h.len(), g[1] == h[1] + 1, ty_row(g, h[1], kind, name, a, b),
+        nrow(h, h[1], kind, name, a, b)
+    ensures ty_uq(g)
+{
+    ty_uq(g);
+    uq_grow1(h, g, kind, name, a, b);
+}
+
+proof fn can_grow(h: &[u64], g: &[u64], kind: nat, name: nat, a: nat, b: nat)
+    requires
+        ty_can(h), ty_same(h, g), 16 + 4 * h[1] <= h.len(), g[1] == h[1] + 1, ty_row(g, h[1], kind, name, a, b),
+        nrow(h, h[1], kind, name, a, b), kind < 3 ==> a == 0, kind < 4 ==> b == 0
+    ensures ty_can(g)
+{
+    ty_can(h);
+    z_grow(h, g, kind, name, a, b);
+    uq_grow(h, g, kind, name, a, b);
+    ty_can(g);
+}
+
 proof fn ty_grow(h: &[u64], g: &[u64], kind: nat, name: nat, a: nat, b: nat)
     ensures
         8192 <= h.len() && ty_inv(h) && h[1] < MAXTY && g[1] == h[1] + 1 && ty_same(h, g) &&
         ty_row(g, h[1], kind, name, a, b) &&
         1 <= kind && kind <= 4 && name < 4294967296 && a < 4294967296 && b < 4294967296 &&
-        (kind >= 3 ==> a < h[1]) && (kind == 4 ==> b < h[1]) ==> ty_inv(g)
+        (kind >= 3 ==> a < h[1]) && (kind == 4 ==> b < h[1]) &&
+        nrow(h, h[1], kind, name, a, b) && (kind < 3 ==> a == 0) && (kind < 4 ==> b == 0) ==> ty_inv(g)
 {
     ty_inv(h);
     if 8192 <= h.len() && ty_inv(h) && h[1] < MAXTY && g[1] == h[1] + 1 && ty_same(h, g) &&
         ty_row(g, h[1], kind, name, a, b) &&
         1 <= kind && kind <= 4 && name < 4294967296 && a < 4294967296 && b < 4294967296 &&
-        (kind >= 3 ==> a < h[1]) && (kind == 4 ==> b < h[1]) {
+        (kind >= 3 ==> a < h[1]) && (kind == 4 ==> b < h[1]) &&
+        nrow(h, h[1], kind, name, a, b) && (kind < 3 ==> a == 0) && (kind < 4 ==> b == 0) {
         ty_all_same(h, g, h[1]);
         ty_row(g, h[1], kind, name, a, b);
         ty_ok(g, h[1]);
         assert ty_ok(g, h[1]);
         assert ty_all(g, h[1] + 1) == 1;
+        can_grow(h, g, kind, name, a, b);
         ty_inv(g);
     } else {
     }

@@ -1,11 +1,13 @@
 pub fn hy_union(o: &mut [u64], p: u32, q: u32) -> (r: u32)
     ensures
         o.len() == old(o).len(),
-        ob(old(o)) && (p == NONE || hy_ok(old(o), p)) && (q == NONE || hy_ok(old(o), q)) ==>
+        ob(old(o)) && okn(old(o), p) && okn(old(o), q) ==>
             hy_ext(old(o), o) && (r != NONE ==> p != NONE && q != NONE && hy_ok(o, r) && hy_sub(o, p, r) && hy_sub(o, q, r))
     free r, o
 {
     ob(o);
+    okn(o, p);
+    okn(o, q);
     ext_refl(o);
     if p == NONE {
         return NONE;
