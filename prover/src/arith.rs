@@ -2,7 +2,7 @@ use crate::derive::*;
 use crate::simplex::{Answer, Simplex};
 use crate::syntax::is_const;
 use crate::Res;
-use pel_hol::term::{const_type, Kind, Term, Type};
+use pel_hol::term::{const_type, FxMap, Kind, Term, Type};
 use pel_hol::thm::Thm;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -417,7 +417,7 @@ fn cap(n: usize) -> usize {
     thread_local! {
         static SCALE: usize = std::env::var("PEL_ARITH_MEMO").ok().and_then(|v| v.parse().ok()).unwrap_or(100);
     }
-    SCALE.with(|s| n * *s / 100)
+    SCALE.with(|s| n.saturating_mul(*s) / 100)
 }
 
 fn id_of(t: &Term) -> usize {
@@ -431,7 +431,7 @@ fn id_of(t: &Term) -> usize {
 #[derive(Clone, Default)]
 struct Linear {
     atoms: Vec<Term>,
-    local: HashMap<usize, usize>,
+    local: FxMap<usize, usize>,
 }
 
 impl Linear {
@@ -574,7 +574,7 @@ impl Linear {
         })
     }
 
-    fn put(&mut self, parts: &Parts, sign: i128, row: &mut HashMap<usize, i128>) -> i128 {
+    fn put(&mut self, parts: &Parts, sign: i128, row: &mut FxMap<usize, i128>) -> i128 {
         for (x, v) in &parts.0 {
             let i = self.index(x);
             *row.entry(i).or_insert(0) += sign * v;
@@ -600,7 +600,7 @@ impl Linear {
         Ok(p)
     }
 
-    fn row(&mut self, a: &Term, b: &Term, row: &mut HashMap<usize, i128>) -> Res<i128> {
+    fn row(&mut self, a: &Term, b: &Term, row: &mut FxMap<usize, i128>) -> Res<i128> {
         let p = self.sides(a, b)?;
         Ok(self.put(&p.1, 1, row) + self.put(&p.0, -1, row))
     }
@@ -765,7 +765,7 @@ impl Lp {
         let mut rows = vec![];
         for th in facts {
             let (a, b) = dest_binary("<=", th.concl()).ok_or("bad fact")?;
-            let mut row = HashMap::new();
+            let mut row = FxMap::default();
             let k = self.lin.row(&a, &b, &mut row)?;
             rows.push((row, k));
             self.inputs.push(th.clone());
@@ -775,7 +775,7 @@ impl Lp {
         for i in atoms..self.lin.atoms.len() {
             let x = self.lin.atoms[i].clone();
             self.all.push(with("arith_zero_le", &[&x])?);
-            rows.push((HashMap::from([(i, 1)]), 0));
+            rows.push(([(i, 1)].into_iter().collect(), 0));
         }
         let mut answer = Answer::Open;
         for (n, (row, k)) in rows.iter().enumerate() {
@@ -985,7 +985,7 @@ fn single(eqs: &[Thm]) -> Res<Thm> {
     for th in eqs {
         let Some((a, b)) = th.concl().dest_eq() else { continue };
         let mut lin = Linear::default();
-        let mut row = HashMap::new();
+        let mut row = FxMap::default();
         let k = lin.row(a, b, &mut row)?;
         let g = row.values().fold(0, |g, c| gcd(g, *c));
         if g < 2 || k % g == 0 {
@@ -1879,10 +1879,10 @@ fn divided(goal: &Term, k: &mut Known) -> Res<()> {
     Ok(())
 }
 
-type Row = (HashMap<usize, i128>, i128);
+type Row = (FxMap<usize, i128>, i128);
 
 fn row_of(lin: &mut Linear, a: &Term, b: &Term) -> Res<Row> {
-    let mut row = HashMap::new();
+    let mut row = FxMap::default();
     let k = lin.row(a, b, &mut row)?;
     row.retain(|_, c| *c != 0);
     Ok((row, k))
@@ -1916,15 +1916,14 @@ enum Find {
 fn scan(lin: &mut Linear, all: &[Thm], eqs: &[Thm], tried: &[Term]) -> Res<Find> {
     let stop = || "arith cannot prove this".to_string();
     let (lo, hi) = bounds(lin, all)?;
-    let mut rows: Vec<Row> = vec![];
+    let mut rows = Vec::<Row>::with_capacity(eqs.len());
+    let fixed: Vec<_> = (0..lo.len()).filter(|&i| hi[i] == Some(lo[i])).collect();
     for th in eqs {
         let Some((a, b)) = th.concl().dest_eq() else { continue };
         let (mut row, mut k) = row_of(lin, a, b)?;
-        for i in 0..lo.len() {
-            if hi[i] == Some(lo[i]) {
-                if let Some(c) = row.remove(&i) {
-                    k = c.checked_mul(lo[i]).and_then(|v| v.checked_add(k)).ok_or_else(stop)?;
-                }
+        for &i in &fixed {
+            if let Some(c) = row.remove(&i) {
+                k = c.checked_mul(lo[i]).and_then(|v| v.checked_add(k)).ok_or_else(stop)?;
             }
         }
         rows.push((row, k));
@@ -1961,10 +1960,8 @@ fn scan(lin: &mut Linear, all: &[Thm], eqs: &[Thm], tried: &[Term]) -> Res<Find>
                 }
             }
         }
-        let unit = |row: &HashMap<usize, i128>| {
-            let mut units: Vec<(bool, usize, i128)> = row.iter().filter(|p| p.1.abs() == 1).map(|(i, c)| (!open(i), *i, *c)).collect();
-            units.sort();
-            units.first().copied()
+        let unit = |row: &FxMap<usize, i128>| {
+            row.iter().filter(|p| p.1.abs() == 1).map(|(i, c)| (!open(i), *i, *c)).min()
         };
         let Some(at) = rows.iter().position(|(row, _)| unit(row).is_some_and(|u| !u.0)).or_else(|| rows.iter().position(|(row, _)| unit(row).is_some()))
         else {
@@ -1985,7 +1982,7 @@ fn scan(lin: &mut Linear, all: &[Thm], eqs: &[Thm], tried: &[Term]) -> Res<Find>
     }
 }
 
-fn odd(lin: &Linear, row: &HashMap<usize, i128>, k: i128, all: &[Thm]) -> Res<Thm> {
+fn odd(lin: &Linear, row: &FxMap<usize, i128>, k: i128, all: &[Thm]) -> Res<Thm> {
     let g = row.values().fold(0, |g, c| gcd(g, *c));
     let mut order: Vec<(usize, i128)> = row.iter().map(|(i, c)| (*i, c / g)).collect();
     order.sort();
@@ -2462,7 +2459,7 @@ pub fn example(goal: &Term, facts: &[Thm]) -> Option<String> {
         let mut rows = vec![];
         for th in &these {
             let (a, b) = dest_binary("<=", th.concl())?;
-            let mut row = HashMap::new();
+            let mut row = FxMap::default();
             let k = lin.row(&a, &b, &mut row).ok()?;
             let mut row: Vec<(usize, i128)> = row.into_iter().filter(|p| p.1 != 0).collect();
             row.sort();

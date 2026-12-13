@@ -1,13 +1,17 @@
 use crate::evidence::{self, Facts, Program};
 use crate::modular;
+use crate::proof_cache::{Key, Products};
 use crate::syntax::{self, Expr, ExprKind, FnDef, Item, Stmt, StmtKind, Type};
 use crate::Res;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "batches.rs"]
+mod batches;
 #[path = "warm.rs"]
 mod warm;
+use batches::link_batches;
 
 const MODEL: [(&str, &str); 34] = [
     ("bool", include_str!("../../prover/theories/bool.thy")),
@@ -75,8 +79,46 @@ struct Unit {
     back: Option<String>,
 }
 
+enum Fallback {
+    Ready(String),
+    Caller { printed: String, tail: String },
+}
+
+impl Fallback {
+    fn append(&mut self, tail: &str) {
+        match self {
+            Self::Ready(t) => *t = format!("{}\n\n{tail}", t.trim_end()),
+            Self::Caller { tail: t, .. } => t.push_str(tail),
+        }
+    }
+
+    fn write(&self, thy: &Path, name: &str, units: &[Unit], vocab: &[Item]) -> Res<()> {
+        let script = match self {
+            Self::Ready(t) => return crate::pool::write_generated(thy, t).map_err(|e| e.to_string()),
+            Self::Caller { printed, tail } => std::thread::scope(|scope| {
+                std::thread::Builder::new().stack_size(256 << 20).spawn_scoped(scope, || {
+                    let u = units.iter().find(|u| u.name == name).ok_or("missing caller")?;
+                    crate::lower::set_vocab(vocab);
+                    crate::lower::set_framed(&units.iter().map(|u| u.items.as_slice()).collect::<Vec<_>>());
+                    crate::caller::set_cycle((u.again || !u.cycle.is_empty()).then(|| u.cycle.clone()));
+                    let mut theirs = vec![vocab.to_vec()];
+                    theirs.extend(u.calls.iter().filter_map(|c| units.iter().find(|x| x.name == *c)).map(|x| x.face.clone()));
+                    if u.again {
+                        theirs.push(u.face.clone());
+                    }
+                    let text = crate::steer::scripts(&crate::caller::proof(&u.face, &theirs, &u.items, vocab, printed)?);
+                    Ok::<_, String>(if tail.is_empty() { text } else { format!("{}\n\n{tail}", text.trim_end()) })
+                }).map_err(|e| e.to_string())?.join().map_err(|_| format!("could not generate the alternative proof for {name}"))?
+            })?,
+        };
+        crate::pool::write_generated(thy, script).map_err(|e| e.to_string())
+    }
+}
+
 struct Prover {
     checked: std::collections::HashSet<String>,
+    readers: std::sync::OnceLock<HashMap<String, Vec<String>>>,
+    project: bool,
     exe: PathBuf,
     out: PathBuf,
     quiet: bool,
@@ -147,7 +189,7 @@ fn statements(text: &str) -> String {
 
 impl Prover {
     fn new(exe: PathBuf, out: PathBuf, quiet: bool) -> Self {
-        Self { exe, out, quiet, checked: Default::default() }
+        Self { exe, out, quiet, checked: Default::default(), readers: Default::default(), project: false }
     }
 
     fn track_checks(&mut self, units: &[Unit]) {
@@ -167,16 +209,16 @@ impl Prover {
     fn machine_code(&self, name: &str, code: &str, deps: &[PathBuf], hints: &crate::opt::Hints) -> Res<(PathBuf, String)> {
         let key = format!("{name}_draft");
         let draft = self.out.join(format!("{key}.thy"));
-        std::fs::write(&draft, code).map_err(|e| e.to_string())?;
+        crate::pool::write_generated(&draft, code).map_err(|e| e.to_string())?;
         let what = format!("the machine code of {name}");
         let lib = self.run_saved(&key, deps, &draft, &[], &what, None, false)?;
         let printed = read(&lib.with_extension("out"))?;
         if let Some(text) = crate::opt::shorter(code, name, &printed, hints) {
             let thy = self.out.join(format!("{name}_code.thy"));
-            std::fs::write(&thy, text).map_err(|e| e.to_string())?;
+            crate::pool::write_generated(&thy, text).map_err(|e| e.to_string())?;
             let shorter = self.run(&format!("{name}_code"), deps, &thy, &[], &format!("the shorter machine code of {name}"))?;
             let printed = read(&shorter.with_extension("out"))?;
-            let _ = std::fs::remove_file(lib.with_extension("holproof"));
+            let _ = crate::pool::remove_if_present(&lib.with_extension("holproof"));
             return Ok((shorter, printed));
         }
         if !lib.with_extension("holproof").metadata().is_ok_and(|m| m.len() > 0) {
@@ -193,48 +235,63 @@ impl Prover {
     fn run_saved(&self, name: &str, uses: &[PathBuf], thy: &Path, extra: &[String], what: &str, limit: Option<u64>, export: bool) -> Res<PathBuf> {
         let begun = std::time::Instant::now();
         let lib = self.out.join(format!("{name}.lib"));
-        let _ = std::fs::remove_file(self.out.join(format!("{name}.stale")));
         let text = std::fs::read_to_string(thy).map_err(|e| format!("{}: {e}", thy.display()))?;
         let uses = &crate::trimuse::trim(uses, &text);
         let checked = self.checked.contains(name);
-        let mut seed = match checked || std::env::var_os("PEL_KEY_PROOFS").is_some() {
-            true => text.into_bytes(),
-            false => statements(&text).into_bytes(),
-        };
-        let mut alone = seed.clone();
-        for u in uses {
-            seed.extend(crate::pool::digest(u).map_err(|e| format!("{}: {e}", u.display()))?);
-        }
+        let full = checked || name.ends_with("_body") || name == "xprogram" || std::env::var_os("PEL_KEY_PROOFS").is_some();
+        let script = if full { text } else { statements(&text) };
         let given = self.out.join(format!("{name}.given"));
-        for part in [&mut seed, &mut alone] {
-            part.extend(extra.join(" ").as_bytes());
-            part.extend(std::fs::read(&given).unwrap_or_default());
-            part.extend(b"pel-proof-3");
-            if checked {
-                part.extend(b"-checks");
-            }
-        }
-        let key = hex(&crate::exe::sha256(&seed));
-        let own = hex(&crate::exe::sha256(&alone));
+        let supplied = match std::fs::read(&given) {
+            Ok(data) => Some(data),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("{}: {e}", given.display())),
+        };
+        let places = name.strip_suffix("_body").map(crate::sepgen::place_list).unwrap_or_default();
+        let body = name.ends_with("_body");
+        let reflect = body && script.contains("reflect [");
+        let (products, flags) = Products::theory(name, extra, export, reflect)?;
+        let kind = [full as u8, checked as u8, supplied.is_some() as u8];
+        let identity = Key::new(&self.exe, name, &[b"theory", &kind, script.as_bytes(), flags.as_bytes(), places.as_bytes(), supplied.as_deref().unwrap_or_default()], uses)?;
+        let (key, own) = (&identity.full, &identity.own);
         let own_stamp = self.out.join(format!("{name}.own"));
         let stamp = self.out.join(format!("{name}.key"));
         let outputs_exist = (!export || lib.with_extension("holproof").metadata().is_ok_and(|m| m.len() > 0))
-            && (!(name.ends_with("_code") || name.ends_with("_draft")) || lib.with_extension("out").is_file())
+            && (!(reflect || name.ends_with("_code") || name.ends_with("_draft")) || lib.with_extension("out").is_file())
             && extra.windows(3).all(|w| w[0] != "--bytes" || Path::new(&w[2]).exists());
-        if outputs_exist && lib.exists() && crate::pool::made(&lib, &key) {
+        if outputs_exist && lib.exists() && crate::pool::made(&lib, key) {
             return Ok(lib);
         }
-        let fresh = std::env::var("PEL_FRESH").is_ok_and(|v| v == "1");
-        if !fresh && lib.exists() && outputs_exist && std::fs::read_to_string(&stamp).is_ok_and(|k| k == key) {
+        let fresh = std::env::var("PEL_FRESH").is_ok_and(|v| v == "1") || (body && crate::proof_cache::isolated());
+        let share = self.project && !fresh && supplied.is_none();
+        if !fresh && lib.exists() && outputs_exist && std::fs::read_to_string(&stamp).is_ok_and(|k| k == *key) && products.valid(&self.out, &identity, true) {
             if !self.quiet {
                 println!("  {what} (unchanged)");
             }
             crate::profile::run(name, begun, "unchanged");
             record_uses(&self.out, name, uses)?;
-            crate::pool::make(&lib, &key);
+            crate::pool::make(&lib, key);
             return Ok(lib);
         }
-        if !checked && still() && !fresh && lib.exists() && outputs_exist && std::fs::read_to_string(&own_stamp).is_ok_and(|k| k == own) {
+        if share {
+            if let Some(saved) = products.find(&identity) {
+                self.forget_users(name);
+                saved.restore(&self.out, &products).map_err(|e| format!("restoring {name}: {e}"))?;
+                if let Some(unit) = name.strip_suffix("_body") {
+                    std::fs::write(self.out.join(format!("{unit}.places")), &places).map_err(|e| e.to_string())?;
+                }
+                record_uses(&self.out, name, uses)?;
+                products.seal(&self.out, &identity)?;
+                std::fs::write(&own_stamp, own).map_err(|e| e.to_string())?;
+                std::fs::write(&stamp, key).map_err(|e| e.to_string())?;
+                crate::pool::make(&lib, key);
+                if !self.quiet {
+                    println!("  {what} (unchanged) [shared]");
+                }
+                crate::profile::run(name, begun, "shared");
+                return Ok(lib);
+            }
+        }
+        if !checked && still() && !fresh && lib.exists() && outputs_exist && std::fs::read_to_string(&own_stamp).is_ok_and(|k| k == *own) && products.valid(&self.out, &identity, false) {
             let mut cmd = Command::new(&self.exe);
             for u in uses {
                 cmd.arg("--use").arg(u);
@@ -246,21 +303,22 @@ impl Prover {
                 }
                 crate::profile::run(name, begun, "kept");
                 record_uses(&self.out, name, uses)?;
-                crate::pool::make(&lib, &key);
-                std::fs::write(&stamp, &key).map_err(|e| e.to_string())?;
+                products.seal(&self.out, &identity)?;
+                std::fs::write(&stamp, key).map_err(|e| e.to_string())?;
+                crate::pool::make(&lib, key);
                 return Ok(lib);
             }
         }
-        if std::env::var("PEL_NO_SEARCH").is_ok() {
+        if std::env::var_os("PEL_NO_SEARCH").is_some() {
             return Err(format!("{what}: there is no kept proof of these statements, and PEL_NO_SEARCH is set"));
         }
         let _ = std::fs::remove_file(&stamp);
-        forget_users(&self.out, name);
+        self.forget_users(name);
         let record = self.out.join(name);
         let _ = std::fs::remove_file(record.with_extension("labels.tsv"));
         let _ = std::fs::remove_dir_all(record.with_extension("goals"));
         record_uses(&self.out, name, uses)?;
-        let mut cmd = Command::new(&self.exe);
+        let mut cmd = crate::proof_cache::prover(&self.exe, body);
         cmd.env("PEL_LABEL_RECORD", &record).env_remove("PEL_FOCUS");
         let brief = self.out.join(format!("{name}.brief"));
         let _ = std::fs::remove_file(&brief);
@@ -272,9 +330,10 @@ impl Prover {
         }
         if let Some(unit) = name.strip_suffix("_body") {
             cmd.env("PEL_LABEL_CERT", self.out.join(format!("{unit}.cert")));
-            let places = self.out.join(format!("{unit}.places"));
-            let _ = std::fs::write(&places, crate::sepgen::place_list(unit));
-            cmd.env("PEL_PLACES", &places);
+            let _ = std::fs::remove_file(self.out.join(format!("{unit}.cert.run")));
+            let path = self.out.join(format!("{unit}.places"));
+            std::fs::write(&path, &places).map_err(|e| e.to_string())?;
+            cmd.env("PEL_PLACES", &path);
         }
         if given.exists() {
             cmd.env("PEL_LABEL_GIVEN", &given);
@@ -338,9 +397,13 @@ impl Prover {
         if std::env::var("PEL_TRACE").is_err() {
             let _ = std::fs::remove_file(&err_path);
         }
-        crate::pool::make(&lib, &key);
-        std::fs::write(&stamp, key).map_err(|e| e.to_string())?;
+        products.seal(&self.out, &identity)?;
         std::fs::write(&own_stamp, own).map_err(|e| e.to_string())?;
+        std::fs::write(&stamp, key).map_err(|e| e.to_string())?;
+        crate::pool::make(&lib, key);
+        if share {
+            products.publish(&self.out, &identity);
+        }
         if let (false, Some(s)) = (self.quiet, crate::label::summary(&self.out, name)) {
             println!("  {what}: {s} ({:.0} s)", start.elapsed().as_secs_f64());
         }
@@ -356,7 +419,7 @@ pub(crate) fn record_uses(out: &Path, name: &str, uses: &[PathBuf]) -> Res<()> {
     let path = out.join(format!("{name}.uses"));
     let mut text = String::new();
     for u in uses {
-        let full = u.canonicalize().map_err(|e| format!("{}: {e}", u.display()))?;
+        let full = crate::pool::canonical(u).map_err(|e| format!("{}: {e}", u.display()))?;
         text.push_str(&full.to_string_lossy());
         text.push('\n');
     }
@@ -364,14 +427,11 @@ pub(crate) fn record_uses(out: &Path, name: &str, uses: &[PathBuf]) -> Res<()> {
         std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
     }
     let stale = out.join(format!("{name}.stale"));
-    match std::fs::remove_file(&stale) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", stale.display())),
-        _ => Ok(()),
-    }
+    crate::pool::remove_if_present(&stale).map_err(|e| format!("{}: {e}", stale.display()))
 }
 
 fn forget(dir: &Path, user: &str) {
-    for ext in ["holproof", "key", "lib", "uses", "labels.tsv", "own", "stale"] {
+    for ext in ["holproof", "key", "lib", "uses", "labels.tsv", "own", "seal", "stale"] {
         let _ = std::fs::remove_file(dir.join(format!("{user}.{ext}")));
     }
     let _ = std::fs::remove_dir_all(dir.join(format!("{user}.goals")));
@@ -389,28 +449,52 @@ fn sweep(out: &Path) {
     }
 }
 
-fn forget_users(out: &Path, name: &str) {
-    let Ok(dir) = std::fs::canonicalize(out) else { return };
-    let mut todo = vec![dir.join(format!("{name}.lib")).display().to_string()];
-    while let Some(lib) = todo.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { return };
-        for e in entries.flatten() {
-            let path = e.path();
-            if path.extension().is_none_or(|x| x != "uses") || !std::fs::read_to_string(&path).is_ok_and(|t| t.lines().any(|l| l == lib)) {
-                continue;
+fn readers(out: &Path) -> HashMap<String, Vec<String>> {
+    let mut users = HashMap::<String, Vec<String>>::new();
+    let Ok(dir) = out.canonicalize() else { return users };
+    let Ok(entries) = std::fs::read_dir(&dir) else { return users };
+    for e in entries.flatten() {
+        let path = e.path();
+        if path.extension().is_none_or(|x| x != "uses") {
+            continue;
+        }
+        let Some(user) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        for line in text.lines() {
+            let dep = Path::new(line);
+            if dep.parent() == Some(dir.as_path()) && dep.extension().is_some_and(|s| s == "lib") {
+                if let Some(name) = dep.file_stem().and_then(|s| s.to_str()) {
+                    users.entry(name.to_string()).or_default().push(user.to_string());
+                }
             }
-            let Some(user) = path.file_stem().map(|s| s.to_string_lossy().to_string()) else { continue };
-            let next = dir.join(format!("{user}.lib"));
-            if dir.join(format!("{user}.stale")).exists() {
-                continue;
+        }
+    }
+    users
+}
+
+impl Prover {
+    fn forget_users(&self, name: &str) {
+        crate::pool::unmake(&self.out.join(format!("{name}.lib")));
+        if !self.project {
+            return;
+        }
+        let graph = self.readers.get_or_init(|| readers(&self.out));
+        let mut todo = vec![name];
+        let mut visited = std::collections::HashSet::from([name]);
+        while let Some(unit) = todo.pop() {
+            for user in graph.get(unit).into_iter().flatten() {
+                if !visited.insert(user) || self.out.join(format!("{user}.stale")).exists() {
+                    continue;
+                }
+                let next = self.out.join(format!("{user}.lib"));
+                crate::pool::unmake(&next);
+                if still() && std::fs::read_to_string(&next).is_ok_and(|t| t.lines().any(|l| l.starts_with("reads "))) {
+                    let _ = std::fs::write(next.with_extension("stale"), "");
+                } else {
+                    forget(&self.out, user);
+                }
+                todo.push(user);
             }
-            if still() && std::fs::read_to_string(&next).is_ok_and(|t| t.lines().any(|l| l.starts_with("reads "))) {
-                let _ = std::fs::remove_file(dir.join(format!("{user}.key")));
-                let _ = std::fs::write(dir.join(format!("{user}.stale")), "");
-            } else {
-                forget(&dir, &user);
-            }
-            todo.push(next.display().to_string());
         }
     }
 }
@@ -627,11 +711,7 @@ impl Interfaces {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn cache_root() -> PathBuf {
+pub(crate) fn cache_root() -> PathBuf {
     if let Ok(dir) = std::env::var("PEL_CACHE") {
         return PathBuf::from(dir);
     }
@@ -676,13 +756,8 @@ impl Model {
 
     fn extend(&self, prover: &Prover, name: &str, before: &[&str], source: &str, what: &str) -> Res<PathBuf> {
         let uses = self.libs(before);
-        let mut seed = source.as_bytes().to_vec();
-        seed.extend(b"library format 2");
-        for path in &uses {
-            seed.extend(path.as_os_str().as_encoded_bytes());
-            seed.extend(crate::pool::digest(path).map_err(|e| format!("{}: {e}", path.display()))?);
-        }
-        let dir = cache_root().join(format!("extension-{name}-{}", hex(&crate::exe::sha256(&seed))));
+        let key = Key::new(&prover.exe, name, &[b"extension", source.as_bytes()], &uses)?;
+        let dir = cache_root().join(format!("extension-{name}-{}", key.full));
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let dir = dir.canonicalize().map_err(|e| e.to_string())?;
         let guard = std::fs::File::options().create(true).truncate(false).write(true).open(dir.join(".building"))
@@ -690,41 +765,60 @@ impl Model {
         guard.lock().map_err(|e| format!("{}: cannot lock the model cache: {e}", dir.display()))?;
         let thy = dir.join(format!("{name}.thy"));
         let lib = thy.with_extension("lib");
-        let complete = dir.join(".complete");
-        if complete.is_file() && require_proof(&lib).is_ok() && lib.with_extension("uses").is_file() {
+        let products = Products::group(".extension".into(), model_files(&[name]));
+        let expected: String = uses.iter().map(|p| format!("{}\n", p.display())).collect();
+        if products.valid(&dir, &key, true) && std::fs::read_to_string(thy.with_extension("uses")).is_ok_and(|s| s == expected) {
             return Ok(lib);
         }
-        if complete.exists() {
-            std::fs::remove_file(&complete).map_err(|e| e.to_string())?;
-        }
-        std::fs::write(&thy, source).map_err(|e| e.to_string())?;
-        let p = Prover::new(prover.exe.clone(), dir, prover.quiet);
+        crate::pool::write_generated(&thy, source).map_err(|e| e.to_string())?;
+        let p = Prover::new(prover.exe.clone(), dir.clone(), prover.quiet);
         p.run(name, &uses, &thy, &[], what)?;
         require_proof(&lib)?;
-        std::fs::write(complete, "").map_err(|e| e.to_string())?;
+        products.seal(&dir, &key)?;
         Ok(lib)
     }
 }
 
-fn model(prover: &Prover) -> Res<Model> {
-    let names = names();
-    let done = |dir: &Path| Model(names.iter().map(|n| (*n, dir.join(format!("{n}.lib")))).collect());
+fn model_files(parts: &[&str]) -> Vec<String> {
+    let mut files = Vec::new();
+    for name in parts {
+        for ext in ["lib", "holproof", "seal", "uses", "key", "own", "thy"] {
+            if *name != "base" || matches!(ext, "lib" | "holproof" | "seal") {
+                files.push(format!("{name}.{ext}"));
+            }
+        }
+    }
+    files
+}
+
+fn model(prover: &Prover, requested: &[&str]) -> Res<Model> {
+    let all = names();
+    let done = |dir: &Path| Model(all.iter().map(|n| (*n, dir.join(format!("{n}.lib")))).collect());
     if let Ok(dir) = std::env::var("PEL_MODEL") {
-        if names.iter().all(|n| Path::new(&dir).join(format!("{n}.lib")).exists()) {
+        if all.iter().all(|n| Path::new(&dir).join(format!("{n}.lib")).exists()) {
             return Ok(done(Path::new(&dir)));
         }
     }
-    let mut all = String::new();
-    for (_, text) in MODEL {
-        all += text;
+    let mut required: std::collections::HashSet<&str> = requested.iter().copied().collect();
+    for part in all.iter().rev() {
+        if required.contains(part) {
+            required.extend(needs(part));
+        }
     }
-    all += "library format 2";
-    let dir = cache_root().join(format!("model-{}", &hex(&crate::exe::sha256(all.as_bytes()))[..16]));
+    let names: Vec<_> = all.iter().copied().filter(|n| required.contains(n)).collect();
+    let mut theories = crate::digest::Hash::new();
+    for (name, text) in MODEL {
+        theories.field(name.as_bytes());
+        theories.field(text.as_bytes());
+    }
+    let key = Key::new(&prover.exe, "model", &[b"library format 3", &theories.finish()], &[])?;
+    let dir = cache_root().join(format!("model-{}", key.full));
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let dir = dir.canonicalize().map_err(|e| e.to_string())?;
     let guard = std::fs::File::options().create(true).truncate(false).write(true).open(dir.join(".building"))
         .map_err(|e| format!("{}: {e}", dir.display()))?;
     guard.lock().map_err(|e| format!("{}: cannot lock the model cache: {e}", dir.display()))?;
+    let products = Products::group(format!(".model-{}", requested.join("-")), model_files(&names));
     let ready = |d: &Path, n: &str| {
         let present = |ext: &str| d.join(format!("{n}.{ext}")).metadata().is_ok_and(|m| m.is_file() && m.len() > 0);
         present("lib") && present("holproof") && match n {
@@ -734,7 +828,7 @@ fn model(prover: &Prover) -> Res<Model> {
     };
     let same_location = std::fs::read_to_string(dir.join("arm.uses"))
         .is_ok_and(|text| text.trim_end() == dir.join("base.lib").to_string_lossy());
-    if same_location && names.iter().all(|n| ready(&dir, n)) {
+    if same_location && names.iter().all(|n| ready(&dir, n)) && products.valid(&dir, &key, true) {
         return Ok(done(&dir));
     }
     println!("building the machine model once (a few minutes) in {}", dir.display());
@@ -744,6 +838,9 @@ fn model(prover: &Prover) -> Res<Model> {
     let p = Prover::new(prover.exe.clone(), dir.clone(), false);
     let first = ["bool", "num", "tree", "arith", "pel", "borrow", "seq", "specs"];
     let base: Vec<String> = first.iter().map(|n| format!("{n}.thy")).collect();
+    let base_text: Vec<_> = MODEL[..first.len()].iter().map(|(_, t)| t.as_bytes()).collect();
+    let base_key = Key::new(&prover.exe, "base", &base_text, &[])?;
+    let base_files = Products::new("base", vec![], true);
     let mut older: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(cache_root())
         .map(|d| d.flatten().map(|e| e.path()).collect::<Vec<_>>())
         .unwrap_or_default()
@@ -757,17 +854,20 @@ fn model(prover: &Prover) -> Res<Model> {
         older.clear();
     }
     let same = |d: &Path, n: &str| std::fs::read(d.join(format!("{n}.thy"))).ok() == std::fs::read(dir.join(format!("{n}.thy"))).ok();
-    if !ready(&dir, "base") {
+    if !ready(&dir, "base") || !base_files.valid(&dir, &base_key, true) {
         let pending = dir.join("base.pending");
         std::fs::write(&pending, "").map_err(|e| e.to_string())?;
-        if let Some((_, d)) = older.iter().find(|(_, d)| ready(d, "base") && first.iter().all(|n| same(d, n))) {
+        if let Some((_, d)) = older.iter().find(|(_, d)| ready(d, "base") && first.iter().all(|n| same(d, n)) && base_files.valid(d, &base_key, true)) {
             for f in ["base.lib", "base.holproof"] {
                 std::fs::copy(d.join(f), dir.join(f)).map_err(|e| format!("{}: {e}", d.join(f).display()))?;
             }
             println!("  the base logic (kept: its theories are unchanged)");
         } else {
+            if std::env::var_os("PEL_NO_SEARCH").is_some() {
+                return Err("no kept proof of the base logic and PEL_NO_SEARCH is set".into());
+            }
             reset_proof(&dir.join("base.lib"))?;
-            let mut cmd = Command::new(&p.exe);
+            let mut cmd = crate::proof_cache::prover(&p.exe, false);
             cmd.current_dir(&dir).arg("--save").arg("base.lib").args(&base).arg("--export").arg("base.holproof");
             println!("  proving the base logic");
             let got = cmd.output().map_err(|e| e.to_string())?;
@@ -777,6 +877,7 @@ fn model(prover: &Prover) -> Res<Model> {
             }
         }
         require_proof(&dir.join("base.lib"))?;
+        base_files.seal(&dir, &base_key)?;
         std::fs::remove_file(pending).map_err(|e| e.to_string())?;
     }
     for name in &names[1..] {
@@ -784,8 +885,8 @@ fn model(prover: &Prover) -> Res<Model> {
             for ext in ["key", "own"] {
                 let _ = std::fs::remove_file(dir.join(format!("{name}.{ext}")));
             }
-            if let Some((_, d)) = older.iter().find(|(_, d)| ready(d, name) && same(d, name) && d.join(format!("{name}.own")).exists()) {
-                for ext in ["lib", "holproof", "own"] {
+            if let Some((_, d)) = older.iter().find(|(_, d)| ready(d, name) && same(d, name) && d.join(format!("{name}.own")).exists() && d.join(format!("{name}.seal")).is_file()) {
+                for ext in ["lib", "holproof", "own", "key", "seal"] {
                     let file = format!("{name}.{ext}");
                     std::fs::copy(d.join(&file), dir.join(&file)).map_err(|e| format!("{file}: {e}"))?;
                 }
@@ -794,6 +895,7 @@ fn model(prover: &Prover) -> Res<Model> {
         let before: Vec<PathBuf> = needs(name).iter().map(|n| dir.join(format!("{n}.lib"))).collect();
         p.run(name, &before, &dir.join(format!("{name}.thy")), &[], &format!("the {name} theory"))?;
     }
+    products.seal(&dir, &key)?;
     Ok(done(&dir))
 }
 
@@ -1288,6 +1390,7 @@ pub fn build(dir: &str) -> Res<()> {
     let root = Path::new(dir);
     let _lock = evidence::lock(root)?;
     let build = if GOAL.lock().map_err(|e| e.to_string())?.is_none() { Some(evidence::begin(root)?) } else { None };
+    crate::proof_cache::enforce_budget();
     let made = make(dir, build, None);
     crate::profile::mark("end");
     sweep(&Path::new(dir).join("build"));
@@ -1426,6 +1529,7 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
         return Err(format!("pel-prover should sit next to pel at {}", exe.display()));
     }
     let mut prover = Prover::new(exe, out.clone(), false);
+    prover.project = true;
     let mut sources: HashMap<String, (String, String)> = HashMap::new();
     for (name, text) in STD {
         sources.insert(name.to_string(), (format!("std/{name}"), text.to_string()));
@@ -1874,7 +1978,23 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
         }
     }
     crate::profile::mark("front");
-    let lab = model(&prover)?;
+    let mut requested = vec!["links", "grow"];
+    if !function {
+        requested.push("trace");
+    }
+    if !ev.is_empty() {
+        requested.push("evlogic");
+    }
+    if crate::sepgen::chosen() {
+        requested.push("closing");
+    }
+    let eager_reflect = crate::reflectgen::on() && (std::env::var("PEL_TRIM_USES").is_ok_and(|v| v == "0")
+        || law.is_some() || units.iter().any(|u| u.given.is_some() || root.join(format!("{}.labels", u.name)).exists()));
+    let mut reflecting = eager_reflect;
+    if reflecting {
+        requested.push("reflect");
+    }
+    let lab = model(&prover, &requested)?;
     crate::profile::mark("model");
     let mut uses = match ev.is_empty() {
         true => lab.libs(&quiet()),
@@ -1889,7 +2009,7 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
     let mut vocab_libs = vec![];
     for ((name, path, items), text) in vocab_files.iter().zip(&vocab_texts) {
         let thy = out.join(format!("vocab_{name}.thy"));
-        std::fs::write(&thy, text).map_err(|e| e.to_string())?;
+        crate::pool::write_generated(&thy, text).map_err(|e| e.to_string())?;
         let all: Vec<PathBuf> = uses.iter().chain(&vocab_libs).cloned().collect();
         let lib = prover.run(&format!("vocab_{name}"), &all, &thy, &[], &format!("the definitions in {path}")).map_err(|e| vocab_blame(&e, path, items))?;
         vocab_libs.push(lib);
@@ -1897,13 +2017,11 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
     let mut value_libs = vec![];
     if !values_text.is_empty() {
         let thy = out.join("values.thy");
-        std::fs::write(&thy, &values_text).map_err(|e| e.to_string())?;
+        crate::pool::write_generated(&thy, &values_text).map_err(|e| e.to_string())?;
         let all: Vec<PathBuf> = uses.iter().chain(&vocab_libs).cloned().chain([lab.one("sep"), lab.one("layout")].into_iter().filter(|l| !uses.contains(l))).collect();
         value_libs.push(prover.run("values", &all, &thy, &[], "the values and layouts of the structs and enums")?);
     }
     crate::profile::mark("vocab");
-    let mut faces: HashMap<String, PathBuf> = HashMap::new();
-    let mut valued: HashMap<String, PathBuf> = HashMap::new();
     let mut bodies: HashMap<String, PathBuf> = HashMap::new();
     let mut codes: HashMap<String, PathBuf> = HashMap::new();
     let mut jobs = vec![];
@@ -1916,44 +2034,10 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
     let mut framed_leaves: Vec<String> = vec![];
     let mut doors: HashMap<String, Vec<(String, usize, usize)>> = HashMap::new();
     let mut raw: HashMap<String, String> = HashMap::new();
-    warm::faces(&prover, &warm::Faces { units: &units, order: &order, belows: &belows, texts: &face_texts, shapes: &shape_texts, base: &base, sep: &[lab.one("sep"), lab.one("layout")], values: &value_libs });
-    for (((u, text), below), sh) in units.iter().zip(&face_texts).zip(&belows).zip(&shape_texts) {
-        let mut deps = base.clone();
-        for name in order.iter().filter(|n| below.contains(n)) {
-            if let Some(lib) = faces.get(name) {
-                deps.push(lib.clone());
-            }
-        }
-        let thy = out.join(format!("{}_face.thy", u.name));
-        warm::changed(u, &thy, text);
-        std::fs::write(&thy, &text).map_err(|e| e.to_string())?;
-        let lib = prover
-            .run(&format!("{}_face", u.name), &deps, &thy, &[], &format!("the contract of {}", u.name))
-            .map_err(|e| explain(&u.name, &u.file, "face", &e, &HashMap::new()))?;
-        faces.insert(u.name.clone(), lib.clone());
-        if !sh.is_empty() {
-            let thy = out.join(format!("{}_shape.thy", u.name));
-            std::fs::write(&thy, sh).map_err(|e| e.to_string())?;
-            let mut more = deps.clone();
-            more.push(lib.clone());
-            more.extend([lab.one("sep"), lab.one("layout")].into_iter().filter(|l| !deps.contains(l)));
-            more.extend(value_libs.iter().cloned());
-            let shaped = prover
-                .run(&format!("{}_shape", u.name), &more, &thy, &[], &format!("the contract of {} in product form", u.name))
-                .map_err(|e| explain(&u.name, &u.file, "shape", &e, &HashMap::new()))?;
-            if sh.contains(&format!("theorem pel_{}_vspec_same:", u.name)) {
-                valued.insert(u.name.clone(), shaped);
-            }
-        }
-        if std::env::var("PEL_UNIQUE").is_ok() {
-            let result = public(&u.face).first().and_then(|f| f.result.as_ref().map(|r| format!("v_{}", r.0)));
-            let mut uses = deps.clone();
-            uses.push(lib.clone());
-            for line in unique(&prover, &u.name, &text, result.as_deref(), &uses) {
-                println!("  one output: {line}");
-            }
-        }
-    }
+    let (faces, valued) = warm::faces(&prover, &warm::Faces {
+        units: &units, order: &order, belows: &belows, texts: &face_texts,
+        shapes: &shape_texts, base: &base, sep: &[lab.one("sep"), lab.one("layout")], values: &value_libs,
+    })?;
     crate::profile::mark("faces");
     let mut linked: HashMap<String, PathBuf> = HashMap::new();
     let logic_log = std::env::var("PEL_LOGIC").ok().filter(|v| v != "sep").or_else(|| std::env::var("PEL_LINK").ok().map(|_| out.join("logic.tsv").display().to_string()));
@@ -2000,13 +2084,14 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
         tools.retain(|lib| !base.contains(lib));
         if crate::sepgen::chosen() {
             tools.extend(lab.libs(&["logic", "pieces"]));
-            if crate::reflectgen::on() {
+            if eager_reflect {
                 tools.extend(lab.libs(&["reflect"]));
             }
             tools.extend(lab.libs(&["closing"]));
         }
     }
     let mut theirs = vec![vocab_items.clone()];
+    let mut prepared = warm::Codes::default();
     if ev.is_empty() && GOAL.lock().map_err(|e| e.to_string())?.is_none() {
         let mut list = vec![];
         for (u, below) in work.iter().zip(&belows).filter(|(u, _)| u.given.is_none()) {
@@ -2036,7 +2121,7 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
         crate::caller::set_cycle(None);
         let _ = crate::lower::take_names();
         crate::profile::mark("precompile");
-        warm::codes(&prover, &list);
+        prepared = warm::Codes::build(&prover, list);
     }
     crate::profile::mark("compiled");
     for (u, below) in work.iter().zip(&belows) {
@@ -2113,7 +2198,7 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
             *GOAL.lock().map_err(|e| e.to_string())? = None;
             return goal(dir, &out, u, &vocab_items, thm.as_deref());
         }
-        let mut alt: Option<String> = None;
+        let mut alt: Option<Fallback> = None;
         let mut retry = crate::sepgen::Retries::default();
         let text = if let (Some(file), true) = (&u.given, ev.contains(&u.name)) {
             let here = Path::new(&u.file).parent().unwrap_or(Path::new("."));
@@ -2162,7 +2247,7 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
                 steps.join("\n")
             );
             let thy = out.join(format!("{n}_code.thy"));
-            std::fs::write(&thy, code).map_err(|e| e.to_string())?;
+            crate::pool::write_generated(&thy, code).map_err(|e| e.to_string())?;
             let lib = prover.run(&format!("{n}_code"), &deps2, &thy, &[], &format!("the given machine code of {n}")).map_err(|e| format!("{}: {e}", path.display()))?;
             deps2.push(lib.clone());
             codes.insert(n.clone(), lib);
@@ -2223,7 +2308,7 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
                 .map(|b| if b.trim_start().starts_with(&eval) { list.as_str() } else { b })
                 .collect();
             let thy = out.join(format!("{}_code.thy", u.name));
-            std::fs::write(&thy, blocks.join("\n\n")).map_err(|e| e.to_string())?;
+            crate::pool::write_generated(&thy, blocks.join("\n\n")).map_err(|e| e.to_string())?;
             let lib = prover
                 .run(&format!("{}_code", u.name), &deps2, &thy, &[], &format!("the given machine code of {}", u.name))
                 .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -2336,7 +2421,7 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
                 return Err(cannot());
             }
             let code = crate::direct::code(&u.face, &u.items, &vocab_items).map_err(|e| format!("{}: {e}", u.file))?;
-            let (lib, printed) = prover.machine_code(&u.name, &code, &deps2, &Default::default())
+            let (lib, printed) = prepared.take(&prover, &u.name, &code, &deps2, &Default::default())
                 .map_err(|e| explain(&u.name, &u.file, "code", &e, &HashMap::new()))?;
             deps2.push(lib.clone());
             codes.insert(u.name.clone(), lib);
@@ -2349,13 +2434,22 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
                     crate::sepgen::set_specs(&[&vocab_items, &u.face, &u.items]);
                     match crate::sepgen::proof(&out, &u.name, &printed) {
                         Ok(t) => {
+                            if !eager_reflect && crate::sepgen::reflects(&printed, &u.name)? {
+                                if !reflecting {
+                                    requested.push("reflect");
+                                    model(&prover, &requested)?;
+                                    reflecting = true;
+                                }
+                                let at = deps2.iter().position(|p| *p == lab.one("closing")).unwrap_or(deps2.len());
+                                deps2.insert(at, lab.one("reflect"));
+                            }
                             for lib in value_libs.iter() {
                                 if !deps2.contains(lib) {
                                     deps2.push(lib.clone());
                                 }
                             }
                             deps2.push(out.join(format!("{}_shape.lib", u.name)));
-                            alt = old.ok();
+                            alt = old.ok().map(Fallback::Ready);
                             Ok(t)
                         }
                         Err(e) => {
@@ -2387,7 +2481,7 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
             }
             areas.insert(u.name.clone(), crate::lower::area(&crate::lower::peek_array()));
             let hints = crate::caller::hints(&u.face, &theirs, &u.items).map_err(|e| format!("{}: {e}", u.file))?;
-            let (lib, printed) = prover.machine_code(&u.name, &code, &deps2, &hints)
+            let (lib, printed) = prepared.take(&prover, &u.name, &code, &deps2, &hints)
                 .map_err(|e| explain(&u.name, &u.file, "code", &e, &HashMap::new()))?;
             deps2.push(lib.clone());
             codes.insert(u.name.clone(), lib);
@@ -2409,8 +2503,11 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
             };
             let evs = reads.as_ref().map(|r| crate::sepgen::sepev::Ev { head: String::new(), own: r.own.clone(), kids: r.kids.iter().map(|k| (k.name.clone(), k.may.clone())).collect(), path: vec![], name: String::new() });
             let plain = !u.again && u.cycle.is_empty() && u.back.is_none() && u.given.is_none();
+            let deferred = reads.is_none() && ev.is_empty() && !u.trusted && u.given.is_none() && crate::sepgen::chosen()
+                && std::env::var_os("PEL_LINK").is_none();
             crate::caller::set_reads(reads);
-            let made = crate::caller::proof(&u.face, &theirs, &u.items, &vocab_items, &printed).map(|t| crate::steer::scripts(&t));
+            let prepare = if deferred { crate::caller::outline } else { crate::caller::proof };
+            let made = prepare(&u.face, &theirs, &u.items, &vocab_items, &printed).map(|t| crate::steer::scripts(&t));
             crate::caller::set_reads(None);
             crate::sepgen::set_specs(&[&vocab_items, &u.face, &u.items]);
             match (made, crate::sepgen::chosen()) {
@@ -2428,6 +2525,13 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
                         false if !ev.contains(&u.name) && u.given.is_none() => crate::seprec::caller(&out, &u.name, &printed, &t),
                         false => Err("sep: loops or recursion".to_string()),
                     };
+                    let complete = |t: String| {
+                        if deferred {
+                            crate::caller::proof(&u.face, &theirs, &u.items, &vocab_items, &printed).map(|t| crate::steer::scripts(&t))
+                        } else {
+                            Ok(t)
+                        }
+                    };
                     match made {
                         Ok((text, next)) if more.iter().all(|l| l.exists()) => {
                             retry = next;
@@ -2436,16 +2540,20 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
                                     deps2.push(lib);
                                 }
                             }
-                            alt = Some(t);
+                            alt = Some(if deferred {
+                                Fallback::Caller { printed: printed.clone(), tail: String::new() }
+                            } else {
+                                Fallback::Ready(t)
+                            });
                             Ok(text)
                         }
                         Ok(_) => {
                             crate::sepgen::refuse(&u.name, "sep: a shape library is missing");
-                            Ok(t)
+                            complete(t)
                         }
                         Err(e) => {
                             crate::sepgen::refuse(&u.name, e.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim());
-                            Ok(t)
+                            complete(t)
                         }
                     }
                 }
@@ -2462,9 +2570,11 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
             let area = areas.get(&u.name).copied().unwrap_or(0);
             let stated = crate::direct::Stated { name: &u.name, module: None, ev: ev.contains(&u.name), calls: &flags, framed, conv: None, kid_conv: None, area, by };
             let tail = crate::direct::accepted(&stated);
+            if let Some(other) = &mut alt {
+                other.append(&tail);
+            }
             let finish = move |a: String| format!("{}\n\n{tail}", a.trim_end());
             text = finish(text);
-            alt = alt.map(&finish);
             retry = retry.map(finish);
         }
         if u.trusted {
@@ -2482,7 +2592,7 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
             false => text,
         };
         let thy = out.join(format!("{}_body.thy", u.name));
-        std::fs::write(&thy, text).map_err(|e| e.to_string())?;
+        crate::pool::write_generated(&thy, text).map_err(|e| e.to_string())?;
         crate::label::generated(&u.name);
         crate::label::given(root, &out, &u.name)?;
         jobs.push((u.name.clone(), u.file.clone(), names, deps2, thy, alt));
@@ -2510,6 +2620,7 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
                 .map(|(i, ((name, _, names, deps, thy, alt), mut retry))| {
                     let slots = &slots;
                     let prover = &prover;
+                    let (work, vocab) = (&work, &vocab_items);
                     let bounds = ranges.get(name.as_str()).copied().unwrap_or_default();
                     let label = match assumed.iter().any(|a| &a.0 == name) {
                         true => format!("the size of the code of {name} (trusted: the contract is assumed)"),
@@ -2536,7 +2647,7 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
                                 first_err = Some(e.clone());
                             }
                             let _ = std::fs::copy(thy, thy.with_file_name(format!("{name}_body_{keep}.thy")));
-                            std::fs::write(thy, t).map_err(|e| e.to_string())?;
+                            crate::pool::write_generated(thy, t).map_err(|e| e.to_string())?;
                             let again = prover.run_limited(&format!("{name}_body"), deps, thy, &[], &label, Some(sep_secs()));
                             match (driver, old, again.is_ok()) {
                                 (true, _, true) if plain => println!("  {name}: driver, paths not joined ({first})"),
@@ -2556,7 +2667,7 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
                             println!("  {name}: driver");
                         }
                         match (got, alt) {
-                            (Err(e), Some(_)) if fast() && e.contains("another function failed first") => Err(e),
+                            (Err(e), Some(_)) if fast() && (e.contains("another function failed first") || std::env::var_os("PEL_NO_SEARCH").is_some()) => Err(e),
                             (Err(e), Some(_)) if fast() => {
                                 let why = sep_why(name, &e, names, bounds);
                                 if !FAILED.swap(true, std::sync::atomic::Ordering::Relaxed) {
@@ -2574,7 +2685,7 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
                                 if std::env::var("PEL_NEW_ONLY").is_ok() {
                                     return Err(if e.starts_with("the proof took longer than ") { e } else { format!("{name}: no proof on the new path") });
                                 }
-                                std::fs::write(thy, a).map_err(|e| e.to_string())?;
+                                a.write(thy, name, work, vocab)?;
                                 prover.run(&format!("{name}_body"), deps, thy, &[], &label).map_err(|last| {
                                     if e.starts_with("the proof took longer than ") {
                                         format!("{e} on the first attempt. The fallback also failed.\n  {}", last.lines().next().unwrap_or("").chars().take(360).collect::<String>())
@@ -2654,50 +2765,35 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
     }
     let build = build.ok_or("no build requested")?;
     crate::profile::mark("freedom");
-    fn tree(name: &str, units: &[Unit], ev: &[String], framed: &[String]) -> Res<String> {
-        let unit = units.iter().find(|u| u.name == name);
-        let mut u = unit.map(|u| u.calls.clone()).unwrap_or_default();
-        let mut area = match unit.map_or(0, |u| u.area) {
-            0 if framed.iter().any(|f| f == name) => "+0".to_string(),
-            0 => String::new(),
-            a => format!("+{a}"),
-        };
-        if let Some(x) = unit.filter(|x| x.again) {
-            match crate::caller::depth(public(&x.face)[0], &x.items) {
-                Ok((_, deep)) => area += &format!("*{deep}"),
-                Err(e) if !x.cycle.is_empty() => return Err(format!("{}: {e}", x.file)),
-                Err(_) => {}
-            }
-        }
-        if let Some(root) = unit.and_then(|x| x.back.clone()) {
-            u.retain(|c| *c != root);
-            area += "@";
-        }
-        if ev.iter().any(|e| e == name) {
-            area += "!";
-        }
-        let mut kids = vec![];
-        for c in &u {
-            kids.push(tree(c, units, ev, framed)?);
-        }
-        if let Some(c) = unit.and_then(|x| public(&x.items).first().and_then(|g| g.conv.clone())) {
-            area += &format!("#{}", c.replace('(', "{").replace(')', "}").replace(',', ";"));
-        }
-        Ok(match kids.is_empty() {
-            true => format!("pel_{name}:{name}{area}"),
-            false => format!("pel_{name}:{name}{area}({})", kids.join(",")),
-        })
-    }
     for u in units.iter_mut() {
         u.area = areas.get(&u.name).copied().unwrap_or(0);
     }
-    let main = units.iter().find(|u| u.name == "main").ok_or("no main")?;
-    let shape = tree("main", &units, &ev, &framed_leaves)?;
+    let mut graph = HashMap::new();
+    for u in &units {
+        let mut calls = u.calls.clone();
+        if let Some(back) = &u.back {
+            calls.retain(|c| c != back);
+        }
+        let depth = if u.again {
+            match crate::caller::depth(public(&u.face)[0], &u.items) {
+                Ok((_, deep)) => deep,
+                Err(e) if !u.cycle.is_empty() => return Err(format!("{}: {e}", u.file)),
+                Err(_) => 0,
+            }
+        } else {
+            0
+        };
+        graph.insert(u.name.as_str(), modular::Component {
+            calls, frame: (u.area > 0 || framed_leaves.contains(&u.name)).then_some(u.area), depth, cycle: u.back.is_some(),
+            events: ev.contains(&u.name), convention: public(&u.items).first().and_then(|f| f.conv.clone()),
+        });
+    }
     let claims: Vec<(String, String)> = assumed.iter().map(|(n, _, c)| (format!("pel_{n}"), c.clone())).collect();
     modular::measure(&out, &units.iter().filter(|u| u.given.is_none() && !u.trusted).map(|u| u.name.clone()).collect::<Vec<_>>());
-    let text = modular::link(&main.face, "program", &[shape.as_str()], &claims).map_err(|e| format!("main.pel: {e}"))?;
+    let main = units.iter().find(|u| u.name == "main").ok_or("no main")?;
+    let modular::Plan { text, batches } = modular::link_project(&main.face, &graph, &claims).map_err(|e| format!("main.pel: {e}"))?;
     let thy = out.join("program.thy");
-    std::fs::write(&thy, &text).map_err(|e| e.to_string())?;
+    crate::pool::write_generated(&thy, &text).map_err(|e| e.to_string())?;
     let mut all = base.clone();
     for lib in lab.libs(&["count", "sep", "layout", "ends", "conv", "meets2", "links", "grow"]) {
         if !all.contains(&lib) {
@@ -2706,7 +2802,7 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
     }
     if crate::sepgen::chosen() {
         all.extend(lab.libs(&["logic", "pieces"]));
-        if crate::reflectgen::on() {
+        if reflecting {
             all.extend(lab.libs(&["reflect"]));
         }
         all.extend(lab.libs(&["closing"]));
@@ -2753,6 +2849,7 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
     }
     let mut seen = std::collections::HashSet::new();
     all.retain(|l| seen.insert(l.clone()));
+    link_batches(&prover, &lab, &mut all, &bodies, batches)?;
     if !ev.is_empty() {
         let mixed: Vec<String> = order.iter().filter(|n| ev.contains(n) && units.iter().any(|u| u.name == **n && u.given.is_none())).cloned().collect();
         let facts = freedom(root, &prover, &units, &jobs, &bodies, &vocab_items)?;
@@ -2786,7 +2883,7 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
             "theorem program_start: !(r:num -> num) (h:num -> num). {given} ==> pel_main_requires {needs}\nproof\n  intro; unfold [pel_main_requires_def]\n  {{ {{ arith }} | {{ simp }} | {{ auto 100 [] }} }}\nqed\n"
         );
         let thy = out.join("start.thy");
-        std::fs::write(&thy, start).map_err(|e| e.to_string())?;
+        crate::pool::write_generated(&thy, start).map_err(|e| e.to_string())?;
         let lib = prover.run("start", &all, &thy, &[], "what main requires").map_err(|_| {
             format!("main.pel: main requires more than the start code gives\n  the start code gives: {gives}\n  hint: check the other conditions in main with an if")
         })?;
@@ -2797,7 +2894,7 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
         let bound = facts.reports.iter().find(|r| r.name == "main").and_then(|r| r.counted.as_deref())
             .ok_or("pel.toml: step_limit requires a successful counted proof for main")?;
         let thy = out.join("step_limit.thy");
-        std::fs::write(&thy, crate::counted::limit_theory(limit, bound)).map_err(|e| e.to_string())?;
+        crate::pool::write_generated(&thy, crate::counted::limit_theory(limit, bound)).map_err(|e| e.to_string())?;
         let mut libs = all.clone();
         let mut seen: std::collections::HashSet<_> = libs.iter().map(|p| p.canonicalize().unwrap_or_else(|_| p.clone())).collect();
         for line in read(&out.join("main_steps.uses"))?.lines().filter(|l| !l.is_empty()) {
@@ -2850,7 +2947,7 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
     if let Some((bytes, source)) = portable {
         let machine = lab.extend(&prover, "x86", &["base", "arm", "machine"], include_str!("../../prover/theories/x86.thy"), "the x86-64 machine model")?;
         let thy = out.join("xprogram.thy");
-        std::fs::write(&thy, source).map_err(|e| e.to_string())?;
+        crate::pool::write_generated(&thy, source).map_err(|e| e.to_string())?;
         let image = out.join("xprogram.bin");
         let extra = ["--bytes", "xprogram_machine", &image.display().to_string()].map(String::from);
         let mut libs = base.clone();
@@ -2880,7 +2977,7 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
                 .replace("@OFF@", &crate::exe::file_buffer(&code).to_string())
                 .replace("@NEED@", &need);
             let thy = out.join("traces.thy");
-            std::fs::write(&thy, theory).map_err(|e| e.to_string())?;
+            crate::pool::write_generated(&thy, theory).map_err(|e| e.to_string())?;
             let image = out.join("linux.bin");
             let extra = ["--bytes", "file_machine", &image.display().to_string()].map(String::from);
             let traces = prover.run("traces", &libs, &thy, &extra, "every file and stream operation").map_err(|e| {
@@ -2913,7 +3010,7 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
                 .replace("@SOFF@", &crate::exe::serve_buffer(&code, split).to_string())
                 .replace("@NEED@", &need);
             let thy = out.join("traces.thy");
-            std::fs::write(&thy, theory).map_err(|e| e.to_string())?;
+            crate::pool::write_generated(&thy, theory).map_err(|e| e.to_string())?;
             let mut libs = all.clone();
             libs.extend([start, program.clone(), trace]);
             if !batch {
@@ -2954,7 +3051,7 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
             service_libs.ok_or("main.law requires a function or a proved Linux service or file target")?
         };
         let thy = out.join("law.thy");
-        std::fs::write(&thy, text).map_err(|e| e.to_string())?;
+        crate::pool::write_generated(&thy, text).map_err(|e| e.to_string())?;
         prover.run("law", &libs, &thy, &[], "the public law").map_err(|e| format!("main.law: {e}"))?;
         println!("theorem: pel_public_law in {}", thy.display());
     }
@@ -3036,7 +3133,7 @@ fn logic_one(exe: &Path, out: &Path, uses: &[PathBuf], defs: &str, o: &crate::ob
     for (kind, proof) in &tries {
         let thy = out.join(format!("{}.thy", o.name));
         let claim = if *kind == "vacuous" { &empty } else { &real };
-        std::fs::write(&thy, format!("theorem {}: {claim}\nproof {proof} qed\n", o.name)).map_err(|e| e.to_string())?;
+        crate::pool::write_generated(&thy, format!("theorem {}: {claim}\nproof {proof} qed\n", o.name)).map_err(|e| e.to_string())?;
         let mut cmd = Command::new(exe);
         for x in uses {
             cmd.arg("--use").arg(x);
@@ -3092,8 +3189,7 @@ fn logic(prover: &Prover, dir: &str, units: &[Unit], order: &[String], faces: &H
     let mut uses: Vec<PathBuf> = base.to_vec();
     uses.extend(order.iter().filter_map(|n| faces.get(n).cloned()));
     let fns: Vec<&FnDef> = units.iter().flat_map(|x| public(&x.face)).collect();
-    let listed: Vec<String> = uses.iter().map(|u| format!("--use {}", u.display())).collect();
-    let _ = std::fs::write(prover.out.join("ob.uses"), listed.join(" "));
+    record_uses(&prover.out, "ob", &uses)?;
     let whole = std::fs::canonicalize(dir).unwrap_or_else(|_| PathBuf::from(dir));
     let project = whole.file_name().and_then(|n| n.to_str()).unwrap_or("?").to_string();
     let mut kept = String::new();
@@ -3122,6 +3218,9 @@ fn logic(prover: &Prover, dir: &str, units: &[Unit], order: &[String], faces: &H
             }
         };
         let mut rows: Vec<String> = vec![];
+        if !list.is_empty() && std::env::var_os("PEL_NO_SEARCH").is_some() {
+            return Err("checking individual source obligations requires proof search and PEL_NO_SEARCH is set".into());
+        }
         let tried = crate::pool::each(list.len(), |i, slot| logic_one(&prover.exe, &prover.out, &uses, defs, &list[i], slot));
         for slot in 0..crate::pool::jobs() {
             for kind in ["lib", "holproof", "holproof.part"] {
@@ -3154,7 +3253,7 @@ fn logic(prover: &Prover, dir: &str, units: &[Unit], order: &[String], faces: &H
         let _ = std::fs::write(prover.out.join(format!("{}.obligations.json", u.name)), format!("[\n{}\n]\n", rows.join(",\n")));
         if std::env::var("PEL_LINK").is_ok() && !mine.is_empty() {
             let thy = prover.out.join(format!("{}_ob.thy", u.name));
-            std::fs::write(&thy, mine).map_err(|e| e.to_string())?;
+            crate::pool::write_generated(&thy, mine).map_err(|e| e.to_string())?;
             let mut below: Vec<String> = vec![];
             let mut todo: Vec<String> = u.calls.clone();
             while let Some(c) = todo.pop() {
@@ -3186,7 +3285,7 @@ pub(crate) fn here(out: &Path, line: &str) -> PathBuf {
     }
 }
 
-fn freedom(root: &Path, prover: &Prover, units: &[Unit], jobs: &[(String, String, HashMap<usize, String>, Vec<PathBuf>, PathBuf, Option<String>)], bodies: &HashMap<String, PathBuf>, vocab: &[Item]) -> Res<Facts> {
+fn freedom(root: &Path, prover: &Prover, units: &[Unit], jobs: &[(String, String, HashMap<usize, String>, Vec<PathBuf>, PathBuf, Option<Fallback>)], bodies: &HashMap<String, PathBuf>, vocab: &[Item]) -> Res<Facts> {
     let mut list = vec![];
     let mut uses: HashMap<String, Vec<PathBuf>> = HashMap::new();
     for (name, _, _, deps, thy, _) in jobs {
@@ -3200,11 +3299,10 @@ fn freedom(root: &Path, prover: &Prover, units: &[Unit], jobs: &[(String, String
         all.extend(deps.iter().cloned());
         all.extend(bodies.get(name).cloned());
         let mut deps: Vec<PathBuf> = vec![];
-        let mut seen: Vec<PathBuf> = vec![];
+        let mut seen = std::collections::HashSet::new();
         for d in all {
-            let c = std::fs::canonicalize(&d).unwrap_or(d.clone());
-            if !seen.contains(&c) {
-                seen.push(c);
+            let c = crate::pool::canonical(&d).unwrap_or_else(|_| d.clone());
+            if seen.insert(c) {
                 deps.push(d);
             }
         }
@@ -3328,7 +3426,7 @@ fn unique(prover: &Prover, name: &str, face: &str, result: Option<&str>, uses: &
         let thy = prover.out.join(format!("{name}_unique.thy"));
         let (mut ok, mut said) = (false, String::new());
         for proof in &tries {
-            if std::fs::write(&thy, format!("theorem {name}_unique: {claim}\nproof {proof} qed\n")).is_err() {
+            if crate::pool::write_generated(&thy, format!("theorem {name}_unique: {claim}\nproof {proof} qed\n")).is_err() {
                 break;
             }
             let mut cmd = Command::new(&prover.exe);
@@ -3626,7 +3724,7 @@ fn events(prover: &Prover, root: &Path, out: &Path, mixed: &[String], mut all: V
     let decode = crate::lower::DECODE.trim().strip_prefix("apply load_word { ").and_then(|d| d.strip_suffix('}')).ok_or("no decode")?.trim_end();
     let need = text.split("meets2 tlog (sys_conv lo hi m0) ").nth(1).map(|t| t.chars().take_while(|c| c.is_ascii_digit()).collect::<String>()).ok_or("no depth")?;
     let thy = out.join("program.thy");
-    std::fs::write(&thy, text).map_err(|e| e.to_string())?;
+    crate::pool::write_generated(&thy, text).map_err(|e| e.to_string())?;
     let bin = out.join("program.bin");
     let extra = vec!["--bytes".to_string(), "program_machine".to_string(), bin.display().to_string()];
     let program = prover.run("program", &all, &thy, &extra, "the linked machine code").map_err(|e| format!("main.pel: {e}"))?;
@@ -3644,7 +3742,7 @@ fn events(prover: &Prover, root: &Path, out: &Path, mixed: &[String], mut all: V
     let image = out.join("linux.bin");
     let theory = include_str!("evtraces.thy").replace("@DECODE@", decode).replace("@OFF@", &crate::exe::linux_buffer(&code, split).to_string()).replace("@NEED@", &need.to_string());
     let thy = out.join("traces.thy");
-    std::fs::write(&thy, theory).map_err(|e| e.to_string())?;
+    crate::pool::write_generated(&thy, theory).map_err(|e| e.to_string())?;
     all.push(program);
     let extra = ["--bytes", "linux_machine", &image.display().to_string()].map(String::from).to_vec();
     prover.run("traces", &all, &thy, &extra, "the start code and every system call").map_err(|e| format!("main.pel: {e}"))?;
@@ -3827,7 +3925,7 @@ thread_local! {
 
 #[allow(clippy::too_many_arguments)]
 fn diagnose(prover: &Prover, dir: &str, units: &[Unit], name: &str, order: &[String], faces: &HashMap<String, PathBuf>, base: &[PathBuf], vocab: &[Item], out: &Path) -> String {
-    if std::env::var("PEL_LOGIC").is_ok_and(|v| v != "sep") || std::env::var("PEL_NO_DIAGNOSE").is_ok() {
+    if std::env::var_os("PEL_NO_SEARCH").is_some() || std::env::var("PEL_LOGIC").is_ok_and(|v| v != "sep") || std::env::var_os("PEL_NO_DIAGNOSE").is_some() {
         return String::new();
     }
     let mut defs: Vec<String> = vec![];

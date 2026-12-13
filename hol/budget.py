@@ -22,6 +22,7 @@ def build(work, stats, cap=None):
     env = dict(os.environ)
     env.pop('PEL_FRESH', None)
     env['PEL_STATS'] = stats
+    env['PEL_PROOF_CACHE_MB'] = '0'
     env['PEL_CACHE'] = os.path.join(ROOT, 'build', 'cache')
     cmd = [sys.executable, '-I', os.path.join(ROOT, 'hol', 'guard.py'), os.path.join(ROOT, 'target', 'release', 'pel'), 'build', work]
     start = time.time()

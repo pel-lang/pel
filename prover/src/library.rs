@@ -1,18 +1,18 @@
 use crate::derive::fresh;
 use crate::script::Script;
 use crate::Res;
-use pel_hol::term::{const_type, Kind, Name, Term, Type};
+use pel_hol::term::{const_type, FxMap, Kind, Name, Term, Type};
 use pel_hol::thm::{define, define_type, events_from, Event};
 use pel_hol::trace::external;
-use std::collections::{BTreeSet, HashMap};
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::collections::BTreeSet;
+use pel_digest::{hex, library, Hash};
 use std::fmt::Write;
 
 #[derive(Default)]
 struct Writer {
     out: String,
-    types: HashMap<String, usize>,
-    terms: HashMap<String, usize>,
+    types: FxMap<String, usize>,
+    terms: FxMap<String, usize>,
 }
 
 impl Writer {
@@ -53,15 +53,9 @@ impl Writer {
     }
 }
 
-fn print(text: &str) -> String {
-    let mut h = DefaultHasher::new();
-    let kept: String = text.split_inclusive('\n').filter(|l| !l.starts_with("reads ") && !l.starts_with("read ")).collect();
-    kept.hash(&mut h);
-    format!("{:016x}", h.finish())
-}
-
-pub fn matching(used: &[(&String, String)]) -> Res<()> {
-    let have: BTreeSet<String> = used.iter().map(|(_, text)| print(text)).collect();
+pub fn matching(used: &[(&String, String)]) -> Res<Vec<String>> {
+    let keys: Vec<_> = used.iter().map(|(_, text)| library(text)).collect();
+    let have: BTreeSet<&str> = keys.iter().map(String::as_str).collect();
     for (path, text) in used {
         for line in text.lines().take_while(|l| l.starts_with("needs ")) {
             if !have.contains(&line[6..]) {
@@ -69,27 +63,38 @@ pub fn matching(used: &[(&String, String)]) -> Res<()> {
             }
         }
     }
-    Ok(())
+    Ok(keys)
 }
+
+type Digest = [u8; 32];
 
 struct Index<'a> {
     types: Vec<&'a str>,
     nodes: Vec<&'a str>,
-    items: HashMap<(char, &'a str), &'a str>,
-    type_hash: HashMap<usize, u64>,
-    node_hash: HashMap<usize, u64>,
+    items: FxMap<(char, &'a str), &'a str>,
+    type_hash: FxMap<usize, Digest>,
+    node_hash: FxMap<usize, Digest>,
 }
 
-fn mix(parts: &[&str], subs: &[u64]) -> u64 {
-    let mut h = DefaultHasher::new();
-    parts.hash(&mut h);
-    subs.hash(&mut h);
+fn mix(parts: &[&str], subs: &[Digest]) -> Digest {
+    let mut h = Hash::new();
+    h.write(&(parts.len() as u64).to_be_bytes());
+    for part in parts {
+        h.field(part.as_bytes());
+    }
+    for sub in subs {
+        h.write(sub);
+    }
     h.finish()
+}
+
+fn prior(text: &str, upper: usize) -> Option<usize> {
+    text.parse().ok().filter(|n| *n < upper)
 }
 
 impl<'a> Index<'a> {
     fn new(text: &'a str) -> Index<'a> {
-        let mut x = Index { types: vec![], nodes: vec![], items: HashMap::new(), type_hash: HashMap::new(), node_hash: HashMap::new() };
+        let mut x = Index { types: vec![], nodes: vec![], items: FxMap::default(), type_hash: FxMap::default(), node_hash: FxMap::default() };
         for line in text.lines() {
             let (head, rest) = line.split_once(' ').unwrap_or((line, ""));
             match head {
@@ -99,7 +104,11 @@ impl<'a> Index<'a> {
                     x.items.insert(('d', rest.split(' ').next().unwrap_or("")), rest);
                 }
                 "deftype" => {
-                    x.items.insert(('t', rest.split(' ').next().unwrap_or("")), rest);
+                    let mut words = rest.split(' ');
+                    x.items.insert(('t', words.next().unwrap_or("")), rest);
+                    for alias in words.take(2) {
+                        x.items.insert(('d', alias), rest);
+                    }
                 }
                 "fact" => {
                     x.items.insert(('f', rest.split(' ').next().unwrap_or("")), rest);
@@ -110,85 +119,176 @@ impl<'a> Index<'a> {
         x
     }
 
-    fn ty(&mut self, n: usize) -> u64 {
-        if let Some(h) = self.type_hash.get(&n) {
-            return *h;
+    fn ty(&mut self, n: usize) -> Option<Digest> {
+        let mut todo = vec![n];
+        while let Some(&k) = todo.last() {
+            if self.type_hash.contains_key(&k) {
+                todo.pop();
+                continue;
+            }
+            let mut words = self.types.get(k)?.split(' ');
+            let (kind, name) = (words.next()?, words.next()?);
+            let mut args = vec![];
+            for word in words {
+                if kind != "ta" {
+                    return None;
+                }
+                let id = prior(word, k)?;
+                match self.type_hash.get(&id) {
+                    Some(child) => args.push(*child),
+                    None => todo.push(id),
+                }
+            }
+            if todo.last() == Some(&k) {
+                self.type_hash.insert(k, mix(&[kind, name], &args));
+                todo.pop();
+            }
         }
-        let words: Vec<&str> = self.types.get(n).copied().unwrap_or("").split(' ').collect();
-        let subs: Vec<u64> = match words.first() {
-            Some(&"ta") => words.iter().skip(2).map(|w| self.ty(w.parse().unwrap_or(usize::MAX))).collect(),
-            _ => vec![],
-        };
-        let h = mix(&words[..words.len().min(2)], &subs);
-        self.type_hash.insert(n, h);
-        h
+        self.type_hash.get(&n).copied()
     }
 
-    fn node(&mut self, n: usize) -> u64 {
+    fn node(&mut self, n: usize) -> Option<Digest> {
         let mut todo = vec![n];
         while let Some(&k) = todo.last() {
             if self.node_hash.contains_key(&k) {
                 todo.pop();
                 continue;
             }
-            let words: Vec<&str> = self.nodes.get(k).copied().unwrap_or("").split(' ').collect();
-            let at = |i: usize| words.get(i).and_then(|w| w.parse::<usize>().ok()).unwrap_or(usize::MAX);
-            let below: Vec<usize> = match words.first() {
-                Some(&"a") => vec![at(1), at(2)],
-                Some(&"l") => vec![at(3)],
-                _ => vec![],
+            let mut words = self.nodes.get(k)?.split(' ');
+            let kind = words.next()?;
+            let h = match kind {
+                "v" | "c" => {
+                    let name = words.next()?;
+                    let ty = self.ty(words.next()?.parse().ok()?)?;
+                    mix(&[kind, name], &[ty])
+                }
+                "b" => {
+                    let number = words.next()?;
+                    number.parse::<usize>().ok()?;
+                    mix(&[kind, number], &[])
+                }
+                "a" | "l" => {
+                    let left = if kind == "a" {
+                        let id = prior(words.next()?, k)?;
+                        let Some(&f) = self.node_hash.get(&id) else {
+                            todo.push(id);
+                            continue;
+                        };
+                        f
+                    } else {
+                        words.next()?;
+                        self.ty(words.next()?.parse().ok()?)?
+                    };
+                    let id = prior(words.next()?, k)?;
+                    let Some(&right) = self.node_hash.get(&id) else {
+                        todo.push(id);
+                        continue;
+                    };
+                    mix(&[kind], &[left, right])
+                }
+                _ => return None,
             };
-            let missing: Vec<usize> = below.iter().copied().filter(|b| !self.node_hash.contains_key(b) && *b < self.nodes.len()).collect();
-            if !missing.is_empty() {
-                todo.extend(missing);
-                continue;
+            if words.next().is_some() {
+                return None;
             }
-            let subs: Vec<u64> = below.iter().map(|b| self.node_hash.get(b).copied().unwrap_or(0)).collect();
-            let h = match words.first() {
-                Some(&"v") | Some(&"c") => {
-                    let t = self.ty(at(2));
-                    mix(&words[..2], &[t])
-                }
-                Some(&"b") => mix(&words, &[]),
-                Some(&"a") => mix(&["a"], &subs),
-                Some(&"l") => {
-                    let t = self.ty(at(2));
-                    mix(&["l"], &[t, subs[0]])
-                }
-                _ => 0,
-            };
             self.node_hash.insert(k, h);
             todo.pop();
         }
-        self.node_hash.get(&n).copied().unwrap_or(0)
+        self.node_hash.get(&n).copied()
     }
 
-    fn item(&mut self, kind: char, name: &str) -> Option<u64> {
-        let rest = *self.items.get(&(kind, name))?;
-        let words: Vec<&str> = rest.split(' ').collect();
-        let at = |i: usize| words.get(i).and_then(|w| w.parse::<usize>().ok()).unwrap_or(usize::MAX);
-        Some(match kind {
-            'd' => self.node(at(1)),
-            't' => {
-                let w = self.node(at(3));
-                mix(&words[1..3.min(words.len())], &[w])
+    fn signature(&mut self, mut term: usize) -> Option<Digest> {
+        let mut arguments = 0;
+        let mut ty = loop {
+            let mut row = self.nodes.get(term)?.split(' ');
+            match row.next()? {
+                "a" => {
+                    let left = prior(row.next()?, term)?;
+                    prior(row.next()?, term)?;
+                    if row.next().is_some() {
+                        return None;
+                    }
+                    term = left;
+                    arguments += 1;
+                }
+                tag @ ("v" | "c" | "l") => {
+                    row.next()?;
+                    let ty = row.next()?.parse::<usize>().ok()?;
+                    if tag == "l" {
+                        prior(row.next()?, term)?;
+                    }
+                    if row.next().is_some() {
+                        return None;
+                    }
+                    break ty;
+                }
+                _ => return None,
             }
-            _ => self.node(at(2)),
-        })
+        };
+        for _ in 0..arguments {
+            let mut row = self.types.get(ty)?.strip_prefix("ta fun ")?.split(' ');
+            prior(row.next()?, ty)?;
+            ty = prior(row.next()?, ty)?;
+            if row.next().is_some() {
+                return None;
+            }
+        }
+        self.ty(ty)
+    }
+
+    fn item(&mut self, kind: char, name: &str) -> Option<Digest> {
+        let rest = *self.items.get(&(declaration(kind), name))?;
+        let words: Vec<&str> = rest.split(' ').collect();
+        let n = words.last()?.parse().ok()?;
+        if kind == 'c' && words.len() == 2 {
+            return Some(mix(&["constant"], &[self.signature(n)?]));
+        }
+        let root = self.node(n)?;
+        match (kind, words.as_slice()) {
+            ('d', [_, _]) => Some(mix(&["define"], &[root])),
+            ('t' | 'd' | 'c', [ty, abs, rep, _]) => Some(mix(&["deftype", ty, abs, rep], &[root])),
+            ('f', [_, simp @ ("true" | "false"), _]) => Some(mix(&["fact", simp], &[root])),
+            _ => None,
+        }
     }
 }
 
-fn found(indexes: &mut [Index], kind: char, name: &str) -> Option<u64> {
-    indexes.iter_mut().rev().find_map(|x| x.item(kind, name))
+fn declaration(kind: char) -> char {
+    if kind == 'c' { 'd' } else { kind }
+}
+
+fn found(indexes: &mut [Index], kind: char, name: &str) -> Option<Digest> {
+    let index = indexes.iter_mut().rev().find(|x| x.items.contains_key(&(declaration(kind), name)))?;
+    index.item(kind, name)
 }
 
 pub fn cert_names(path: &std::path::Path) -> Res<BTreeSet<(char, String)>> {
     use std::io::BufRead;
     let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut out = BTreeSet::new();
-    for line in std::io::BufReader::new(file).split(b'\n') {
-        let line = line.map_err(|e| e.to_string())?;
+    let mut reader = std::io::BufReader::new(file);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        if reader.read_until(b'\n', &mut buf).map_err(|e| e.to_string())? == 0 {
+            break;
+        }
+        let line = buf.strip_suffix(b"\n").unwrap_or(&buf);
         let kind = match line.first() {
+            Some(b'c') if line.starts_with(b"c ") => {
+                let name = line[2..].split(|b| *b == b' ').next().unwrap_or_default();
+                if !matches!(name, b"=" | b"@") {
+                    out.insert(('c', String::from_utf8_lossy(name).into_owned()));
+                }
+                continue;
+            }
+            Some(b't') if line.starts_with(b"ta ") => {
+                let name = line[3..].split(|b| *b == b' ').next().unwrap_or_default();
+                if !matches!(name, b"bool" | b"ind" | b"fun") {
+                    out.insert(('t', String::from_utf8_lossy(name).into_owned()));
+                }
+                continue;
+            }
             Some(b'N') if line.starts_with(b"NAMED ") => ('f', 6),
             Some(b'D') if line.starts_with(b"DEF ") => ('d', 4),
             Some(b'A') if line.starts_with(b"ABSREP ") => ('t', 7),
@@ -200,74 +300,88 @@ pub fn cert_names(path: &std::path::Path) -> Res<BTreeSet<(char, String)>> {
     Ok(out)
 }
 
-pub fn with_reads(text: &str, names: &BTreeSet<(char, String)>, used: &[(&String, String)]) -> String {
+fn summary(names: &BTreeSet<(char, String)>, used: &[(&String, String)]) -> String {
     let mut indexes: Vec<Index> = used.iter().map(|(_, t)| Index::new(t)).collect();
-    let mut lines = vec![];
+    let mut reads = String::new();
+    let mut count = 0;
     for (kind, name) in names {
-        match (found(&mut indexes, *kind, name), kind) {
-            (Some(h), _) => lines.push(format!("read {kind} {name} {h:016x}")),
-            (None, 'f') => lines.push(format!("read ? {name} 0")),
-            _ => {}
-        }
-    }
-    let mut out = String::new();
-    let mut placed = false;
-    for line in text.lines() {
-        if !placed && !line.starts_with("needs ") {
-            let _ = writeln!(out, "reads {}", lines.len());
-            for l in &lines {
-                let _ = writeln!(out, "{l}");
+        match found(&mut indexes, *kind, name) {
+            Some(h) => {
+                let _ = writeln!(reads, "read {kind} {name} {}", hex(&h));
             }
-            placed = true;
+            None if *kind == 'f' || indexes.iter().any(|x| x.items.contains_key(&(declaration(*kind), name))) => {
+                let _ = writeln!(reads, "read ? {name} 0");
+            }
+            None => continue,
         }
-        if !line.starts_with("read ") && !line.starts_with("reads ") {
-            let _ = writeln!(out, "{line}");
-        }
+        count += 1;
+    }
+    format!("reads v3 {count}\n{reads}")
+}
+
+fn needs(keys: &[String]) -> String {
+    let mut out = String::new();
+    for key in keys {
+        let _ = writeln!(out, "needs {key}");
     }
     out
 }
 
-pub fn still(text: &str, used: &[(&String, String)]) -> Res<String> {
-    if !text.lines().any(|l| l.starts_with("reads ")) {
-        return Err("the library has no record of what it reads".into());
+pub fn still(text: &str, used: &[(&String, String)], keys: &[String]) -> Res<String> {
+    let mut lines = text.split_inclusive('\n').peekable();
+    let mut start = 0;
+    while let Some(line) = lines.next_if(|line| line.starts_with("needs ")) {
+        start += line.len();
     }
+    let count = lines.next().and_then(|line| line.strip_prefix("reads v3 "))
+        .and_then(|s| s.strip_suffix('\n')?.parse::<usize>().ok())
+        .ok_or("the library has no record of what it reads")?;
     let mut indexes: Vec<Index> = used.iter().map(|(_, t)| Index::new(t)).collect();
+    let mut declared = std::collections::HashSet::new();
+    for index in indexes.iter().chain(std::iter::once(&Index::new(text))) {
+        for &id in index.items.keys() {
+            if !declared.insert(id) {
+                return Err(format!("{} is declared in two libraries", id.1));
+            }
+        }
+    }
     let mut changed = vec![];
-    for line in text.lines().filter(|l| l.starts_with("read ")) {
-        let words: Vec<&str> = line.split(' ').collect();
-        let (kind, name, want) = (words[1].chars().next().unwrap_or('?'), words.get(2).copied().unwrap_or(""), words.get(3).copied().unwrap_or(""));
-        let what = match kind {
-            'f' => "the fact",
-            'd' => "the definition of",
-            't' => "the type",
-            _ => "the outside fact",
+    let mut seen = BTreeSet::new();
+    for _ in 0..count {
+        let mut words = lines.next().and_then(|line| line.strip_prefix("read ")?.strip_suffix('\n'))
+            .ok_or("missing library read")?.split(' ');
+        let (kind, what) = match words.next() {
+            Some("f") => ('f', "the fact"),
+            Some("c") => ('c', "the declaration of"),
+            Some("d") => ('d', "the definition of"),
+            Some("t") => ('t', "the type"),
+            _ => return Err("unknown library read".into()),
         };
+        let name = words.next().filter(|n| !n.is_empty()).ok_or("missing read name")?;
+        let want = words.next().ok_or("missing read fingerprint")?;
+        if words.next().is_some() || !seen.insert((kind, name)) {
+            return Err("malformed or duplicate library read".into());
+        }
         match found(&mut indexes, kind, name) {
-            Some(h) if format!("{h:016x}") == want => {}
+            Some(h) if hex(&h) == want => {}
             Some(_) => changed.push(format!("{what} {name} changed")),
             None => changed.push(format!("{what} {name} is not there")),
         }
+    }
+    if lines.any(|s| s.starts_with("reads ") || s.starts_with("read ") || s.starts_with("needs ")) {
+        return Err("unaccounted library read or dependency".into());
     }
     if !changed.is_empty() {
         let more = if changed.len() > 6 { format!(" and {} more", changed.len() - 6) } else { String::new() };
         changed.truncate(6);
         return Err(format!("{}{more}", changed.join("; ")));
     }
-    let mut out = String::new();
-    for (_, t) in used {
-        let _ = writeln!(out, "needs {}", print(t));
-    }
-    for line in text.lines().filter(|l| !l.starts_with("needs ")) {
-        let _ = writeln!(out, "{line}");
-    }
-    Ok(out)
+    Ok(needs(keys) + &text[start..])
 }
 
-pub fn save(s: &Script, known: &(BTreeSet<Name>, BTreeSet<Name>), used: &[(&String, String)]) -> String {
-    let mut w = Writer::default();
-    for (_, text) in used {
-        let _ = writeln!(w.out, "needs {}", print(text));
-    }
+pub fn save(s: &Script, known: &(BTreeSet<Name>, BTreeSet<Name>), used: &[(&String, String)],
+            keys: &[String], names: &BTreeSet<(char, String)>) -> String {
+    let mut w = Writer { out: needs(keys) + &summary(names, used), ..Writer::default() };
     for e in events_from(0) {
         match e {
             Event::Define(name, t) if !known.0.contains(&name) => {
@@ -295,7 +409,7 @@ enum Node {
     Abs(String, Type, usize),
 }
 
-fn build(nodes: &[Node], n: usize, env: &mut Vec<Term>, memo: &mut HashMap<usize, Term>) -> Res<Term> {
+fn build(nodes: &[Node], n: usize, env: &mut Vec<Term>, memo: &mut FxMap<usize, Term>) -> Res<Term> {
     if let Some(t) = memo.get(&n).filter(|_| env.is_empty()) {
         return Ok(t.clone());
     }
@@ -345,7 +459,7 @@ pub fn kinds(text: &str, out: &mut (BTreeSet<Name>, BTreeSet<Name>)) {
 }
 
 pub fn load(s: &mut Script, text: &str) -> Res<()> {
-    let (mut types, mut nodes, mut memo) = (vec![], vec![], HashMap::new());
+    let (mut types, mut nodes, mut memo) = (vec![], vec![], FxMap::default());
     for line in text.lines() {
         let words: Vec<&str> = line.split(' ').collect();
         let num = |i: usize| -> Res<usize> {
@@ -383,4 +497,140 @@ pub fn load(s: &mut Script, text: &str) -> Res<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BEFORE: &str = "ta bool\nta fun 0 0\nc one 0\nb 0\nl a 1 1\na 2 0\ndefine yes 0\ndeftype single make see 0\nfact claim false 3\nfact other true 0\n";
+    const AFTER: &str = "ta other\nta bool\nta fun 1 1\nc unused 0\nc one 1\nb 0\nl b 2 2\na 3 1\ndefine yes 1\ndeftype single make see 1\nfact claim false 4\nfact other true 1\n";
+
+    fn saved() -> String {
+        let path = "before".to_string();
+        let used = [(&path, BEFORE.to_string())];
+        let keys = matching(&used).unwrap();
+        let names = [('d', "yes".into()), ('t', "single".into()), ('f', "claim".into())].into();
+        let summary = summary(&names, &used);
+        assert!(summary.starts_with("reads v3 3\n"));
+        needs(&keys) + &summary + "ta bool\nc one 0\nfact result false 0\n"
+    }
+
+    fn rebind(text: &str, input: &str) -> Res<String> {
+        let path = "after".to_string();
+        let used = [(&path, input.to_string())];
+        still(text, &used, &matching(&used)?)
+    }
+
+    #[test]
+    fn declaration_and_definition_dependencies_are_distinct() {
+        let path = String::from("source");
+        let source = [(&path, BEFORE.to_string())];
+        let imported = |kind| summary(&[(kind, "yes".to_string())].into(), &source);
+        let signature = imported('c');
+        let body = imported('d');
+        assert!(signature.contains("read c yes ") && body.contains("read d yes "));
+        let application = BEFORE.replace("define yes 0", "define yes 3");
+        assert!(rebind(&signature, &application).is_ok());
+        assert!(rebind(&body, &application).is_err());
+        let renamed = AFTER.replace("define yes 1", "define yes 4");
+        assert!(rebind(&signature, &renamed).is_ok());
+        for target in ["define yes 2", "define yes 1", "define other 0", "define yes 99"] {
+            assert!(rebind(&signature, &BEFORE.replace("define yes 0", target)).is_err());
+        }
+        assert!(rebind(&signature.replace("reads v3", "reads v2"), BEFORE).is_err());
+    }
+
+    #[test]
+    fn declaration_uses_the_result_after_every_argument() {
+        let input = "ta bool\nta fun 0 0\nta fun 0 1\nc f 2\nc x 0\na 0 1\na 2 1\ndefine yes 3\n";
+        let mut table = Index::new(input);
+        assert_eq!(table.signature(0), table.ty(2));
+        assert_eq!(table.signature(2), table.ty(1));
+        assert_eq!(table.signature(3), table.ty(0));
+        for text in ["a 0 0\n", "a 1 1\n", "c x 0\na 0 0\n", "l name 0 3\n"] {
+            let mut invalid = Index::new(&text);
+            assert!(invalid.signature(invalid.nodes.len() - 1).is_none());
+        }
+    }
+
+    #[test]
+    fn only_a_change_to_a_reference_invalidates_the_exported_proof() {
+        let saved = saved();
+        assert_eq!(rebind(&saved, BEFORE).unwrap(), saved);
+        let new = rebind(&saved, AFTER).unwrap();
+        assert_ne!(library(BEFORE), library(AFTER));
+        assert_eq!(new, saved.replace(&library(BEFORE), &library(AFTER)));
+        assert!(rebind(&saved, &BEFORE.replace("fact other true 0", "fact other false 3")).is_ok());
+        for (from, to) in [
+            ("define yes 0", "define yes 3"),
+            ("deftype single make", "deftype single wrap"),
+            ("single make see 0", "single make see 3"),
+            ("fact claim false 3", "fact claim false 0"),
+            ("fact claim false 3", "fact claim true 3"),
+            ("fact claim", "fact missing"),
+            ("ta bool", "ta prop"),
+            ("ta fun 0 0", "ta pair 0 0"),
+            ("c one", "c two"),
+            ("b 0", "b 1"),
+            ("a 2 0", "a 0 2"),
+            ("l a 1 1", "l a 1 2"),
+            ("ta fun 0 0", "ta fun 1 1"),
+            ("a 2 0", "a 2 900"),
+        ] {
+            assert!(rebind(&saved, &BEFORE.replace(from, to)).is_err(), "{from} to {to}");
+        }
+    }
+
+    #[test]
+    fn constructor_reads_and_introduced_names_are_checked_on_rebinding() {
+        let path = "old".to_string();
+        let libraries = [(&path, BEFORE.to_string())];
+        let names = [('d', "make".into()), ('d', "see".into()), ('d', "yes".into())].into();
+        let saved = summary(&names, &libraries) + "ta bool\nc yes 0\ndefine local 0\nfact result false 0\n";
+        assert!(saved.starts_with("reads v3 3\n"));
+        assert!(rebind(&saved, AFTER).is_ok());
+        for other in [
+            BEFORE.replace("define yes", "define another"),
+            BEFORE.replace("deftype single make", "deftype other make"),
+            BEFORE.replace("make see 0", "make see 3"),
+            BEFORE.replace("make see", "create see"),
+            BEFORE.replace("make see", "see make"),
+            format!("{BEFORE}define local 0\n"),
+            format!("{BEFORE}fact result false 0\n"),
+            format!("{BEFORE}deftype project local reify 0\n"),
+        ] {
+            assert!(rebind(&saved, &other).is_err(), "{other}");
+        }
+    }
+
+    #[test]
+    fn missing_truncated_or_ambiguous_read_lists_fail() {
+        let text = saved();
+        let read = text.lines().find(|l| l.starts_with("read ")).unwrap();
+        for bad in [
+            text.replace("reads v3 3\n", ""),
+            text.replace("reads v3 3", "reads 3"),
+            text.replace("reads v3 3", "reads v3 2"),
+            text.replace("reads v3 3", "reads v3 4"),
+            text.replace("reads v3 3", "reads v3 3\nreads v3 3"),
+            text.replace("reads v3 3", &format!("reads v3 4\n{read}")),
+            text.replace(read, "read ? yes 0"),
+            text.replace(read, "read f bad"),
+            text.replace(read, &format!("{read} extra")),
+            text.replace(read, "read f claim 0000000000000000"),
+        ] {
+            assert!(rebind(&bad, BEFORE).is_err());
+        }
+        assert!(still(&text, &[], &[]).is_err());
+    }
+
+    #[test]
+    fn dependencies_follow_the_computed_library_identities() {
+        let x = "base".to_string();
+        let y = "import".to_string();
+        assert!(matching(&[(&x, BEFORE.to_string()), (&y, saved())]).is_ok());
+        assert!(matching(&[(&x, AFTER.to_string()), (&y, saved())]).is_err());
+        assert!(matching(&[(&y, saved())]).is_err());
+    }
 }

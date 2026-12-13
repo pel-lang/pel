@@ -284,7 +284,7 @@ def systems_result(system, logs):
                 schedules_per_host=system["actors"]["exhaustive_schedules_per_host"])
 
 
-def release(out, work, kernel, serial, client_toolchain=None):
+def release(out, work, kernel, serial, client_toolchain=None, scale=False):
     files = snapshot(work)
     out.mkdir(parents=True)
     (out / "source.sha256").write_text(files)
@@ -377,6 +377,71 @@ def release(out, work, kernel, serial, client_toolchain=None):
         proof, ga, logs = proofs.result(), milestones.result(), systems.result()
     budget = run("budget", sys.executable, "-I", "-B", "hol/budget.py")
     require("budget: within hol/budget.json" in budget, "missing measured build and edit costs")
+    loop_dir = work / "build/devloop"
+    cache_dir = work / "build/cachecheck"
+    tools_used = {name: sha(restored / "bin" / name) for name in ("pel", "pel-prover", "pel-check", "pel-verify")}
+    replay_used = {name: sha(restored / "share/pel/hol" / name) for name in ("check.py", "checkall.py", "guard.py")}
+
+    def measured(name, path, *options):
+        driver = work / "hol" if name == "scale" else restored / "share/pel/hol"
+        expected = tools_used.copy()
+        if name == "scale":
+            del expected["pel-verify"]
+        try:
+            run(name, sys.executable, "-I", "-B", driver / f"{name}.py", path, "--bin", restored / "bin", *options)
+        finally:
+            if (path / "result.json").is_file():
+                shutil.copyfile(path / "result.json", out / f"{name}.json")
+        data = json.loads((out / f"{name}.json").read_text())
+        require(data["passed"] and data["tools"] == expected, f"{name} did not test the installed tools")
+        return data
+
+    loop = measured("devloop", loop_dir, "--repeat", "3", "--budget")
+    require(loop["replay_tools"] == replay_used and loop["strict"] and not loop["quick"]
+            and loop["budget"]["passed"] and loop["budget"]["sha256"] == sha(work / "hol/devloop.json")
+            and len(loop["trials"]) == 3 and all(t["verify"]["steps"] > 0 for t in loop["trials"]),
+            "development loop regression check is incomplete")
+    result["devloop"] = dict(trials=len(loop["trials"]), budget=loop["budget"]["sha256"], median=loop["median"])
+    checksums = measured("cachecheck", cache_dir)
+    require(checksums["replay_tools"] == replay_used and len(checksums["diagnostics"]) >= 6
+            and set(checksums["proof_options"]) == {"PEL_COMPUTE", "PEL_COUNT", "PEL_ARITH_MEMO", "PEL_MEMO_MB"}
+            and all(option[4:].lower() + "_changed" in checksums["rows"] for option in checksums["proof_options"])
+            and len(checksums["generated"]) >= 7 and checksums["rows"]["repair_generated"]["prover_processes"] == 0
+            and len(checksums["declarations"]) >= 9
+            and {"compatible_declaration", "changed_definition"} <= set(checksums["declarations"])
+            and checksums["rows"]["check_replacement"]["status"] == 0
+            and checksums["rows"]["changed_definition"]["status"] == 1
+            and checksums["model_writers"] >= 2 and checksums["writers"] >= 2
+            and checksums["bounded"]["bytes"] <= checksums["quota_mib"] * 1024 * 1024
+            and checksums["trimmed"]["bytes"] <= checksums["quota_mib"] * 1024 * 1024 < checksums["unbounded"]["bytes"]
+            and checksums["rows"]["lower_quota"]["prover_processes"] == 0
+            and checksums["bounded"]["entries"] < checksums["unbounded"]["entries"]
+            and set(checksums["reflection"]) == {"0", "3"} and checksums["supplied"]
+            and all(checksums["rows"][key]["replay"].endswith("unchecked: 0") for key in
+                    ("moved_replay", "split_replay", "replay", "restored_replay", "reflect_replay")),
+            "proof cache regression check is incomplete")
+    result["cachecheck"] = {k: v for k, v in checksums.items() if k not in ("tools", "rows")}
+    result["cachecheck"]["steps"] = len(checksums["rows"])
+    if scale:
+        bench_dir = work / "build/toolbench"
+        try:
+            run("toolbench", sys.executable, "-I", "-B", "hol/toolbench.py", bench_dir,
+                "--profile", "iterate", "--jobs", "4", "--budget")
+        finally:
+            if (bench_dir / "result.json").is_file():
+                shutil.copyfile(bench_dir / "result.json", out / "toolbench.json")
+        rebuild = json.loads((out / "toolbench.json").read_text())
+        require(rebuild["passed"] and rebuild["budget"]["passed"] and rebuild["budget"]["profile"] == "iterate"
+                and rebuild["budget"]["sha256"] == sha(work / "hol/toolbench.json"),
+                "toolchain regression check is incomplete")
+        result["toolbench"] = dict(budget=rebuild["budget"]["sha256"], median=rebuild["median"]["iterate"],
+                                   target_bytes=rebuild["budget"]["target_bytes"])
+        large = measured("scale", work / "build/scale", "--jobs", "4", "--budget")
+        require(large["strict"] and large["replay_tools"] == replay_used and large["functions"] >= 205
+                and large["budget"]["passed"] and large["budget"]["sha256"] == sha(work / "hol/scale.json"),
+                "scale regression check is incomplete")
+        result["scale"] = {k: large[k] for k in ("functions", "seconds", "replay", "edit_replay", "changed_groups")}
+        result["scale"]["budget"] = large["budget"]["sha256"]
     system = json.loads((out / "systems.json").read_text())
     result["systems"] = systems_result(system, logs)
     checks = re.findall(r"^checked: (\d+) traces, (\d+) inferences, .*?; (\d+) traces, .*?; unchecked: (\d+)$",
@@ -448,6 +513,7 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--kernel", default=os.environ.get("PEL_LINUX_KERNEL"))
     parser.add_argument("--serial", action="store_true", help="run the test suites one at a time")
+    parser.add_argument("--scale", action="store_true", help="also measure rebuilding the tools and replay the large checker")
     parser.add_argument("--client-toolchain", help="rustup toolchain for the C and Rust link tests")
     args = parser.parse_args()
     if args.output.exists() or args.output.is_symlink():
@@ -455,7 +521,7 @@ def main():
     if not args.kernel or not Path(args.kernel).is_file():
         parser.error("set PEL_LINUX_KERNEL to a local ARM64 Linux Image")
     with tempfile.TemporaryDirectory(prefix="pel-release-") as tmp:
-        release(args.output.resolve(), Path(tmp).resolve(), Path(args.kernel).resolve(), args.serial, args.client_toolchain)
+        release(args.output.resolve(), Path(tmp).resolve(), Path(args.kernel).resolve(), args.serial, args.client_toolchain, args.scale)
 
 
 if __name__ == "__main__":

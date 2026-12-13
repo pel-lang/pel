@@ -75,6 +75,14 @@ HEAD = "pel-hol-3\nta bool\n"
 FUN = HEAD + "ta fun 0 0\nta fun 0 1\n"
 
 ATTACKS = {
+    "application numbers reused with different types after begin": (
+        FUN + "v f 1\nv x 0\na 0 1\nbegin\nta bool\nta fun 0 0\nv f 1\nv y 1\na 0 1\n",
+        "ill-typed application",
+    ),
+    "different instance of a previously checked constant": (
+        FUN + "c = 2\nbegin\nta bool\nta fun 0 0\nc = 1\n",
+        "bad constant =",
+    ),
     "loose variable": (HEAD + "b 0 0\nASSUME 0\n", "loose"),
     "free in hypothesis": (
         FUN + "v p 0\nv q 0\nc = 2\na 2 0\na 3 1\nASSUME 4\nABS 0 0\n",
@@ -242,6 +250,11 @@ CHANGED = {
 }
 
 GRAPH = {
+    "constant of a file that is not a dependency": (
+        [FACT + "define c 1\n", HEAD + "ta fun 0 0\nc c 1\n"],
+        [[], []],
+        "bad constant c",
+    ),
     "lemma of a file that is not a dependency": (
         [FACT + "lemma a 0 4\n", FACT + "lemma b 0 4\n", HEAD + "NAMED a\n"],
         [[], [], [1]],

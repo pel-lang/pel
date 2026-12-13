@@ -406,7 +406,7 @@ fn render(code: &[Ins], marks: bool) -> Vec<String> {
         .collect()
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Hints {
     pub params: u16,
     pub ghost: u16,

@@ -399,7 +399,9 @@ def first(text):
     return inner(code)[len('arm '):], d, w, inner(lz)[len('lift_z'):].strip(), at
 
 
-program = read(os.path.join(build, 'program.thy'))
+packed = [os.path.basename(line) for line in read(os.path.join(build, 'program.uses')).splitlines()]
+program = ''.join(read(os.path.join(build, name[:-4] + '.thy')) for name in reversed(packed)
+                  if re.fullmatch(r'program_pack\d+\.lib', name)) + read(os.path.join(build, 'program.thy'))
 groups = {}
 made = []
 for g in re.finditer(r'theorem program_g(\d+)_link: (.*?)\nproof\n(.*?)\nqed\n', program, re.S):

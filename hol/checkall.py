@@ -50,13 +50,30 @@ def facts(path):
 
 
 def groups_of(targets, closure, size, jobs):
-    groups = [{"targets": [], "files": set(), "cost": 0} for _ in range(jobs)]
-    for t in sorted(targets, key=lambda p: -size[p]):
+    if jobs < 1:
+        raise ValueError("need at least one verifier")
+    roots = set(targets)
+    for t in targets:
+        roots.difference_update(closure[t])
+    groups = [{"targets": [], "files": set(), "cost": 0} for _ in range(min(jobs, len(roots)))]
+    cost = lambda files: sum(size[p] for p in files)
+    weight = {p: size[p] + cost(closure[p]) for p in roots}
+    peak = 0
+    for t in sorted(roots, key=lambda p: (-weight[p], p)):
         need = closure[t] | {t}
-        best = min(groups, key=lambda g: (g["cost"] + sum(size[f] for f in need - g["files"]), sum(size[f] for f in need - g["files"])))
-        best["files"] |= need
-        best["cost"] = sum(size[f] for f in best["files"])
+
+        def score(group):
+            extra = cost(need - group["files"])
+            end = group["cost"] + extra
+            return max(peak, end) * len(groups) + extra, extra, end
+
+        best = min(groups, key=score)
         best["targets"].append(t)
+        best["cost"] += cost(need - best["files"])
+        best["files"].update(need)
+        peak = max(peak, best["cost"])
+    if not set(targets).issubset(set().union(*(g["files"] for g in groups))):
+        raise ValueError("proof dependency cycle or incomplete closure")
     return [g for g in groups if g["targets"]]
 
 
@@ -69,29 +86,42 @@ def launch(name, command, group, deps, log):
             if row.split() != files:
                 row = json.dumps(files)
             f.write(row + "\n")
-    out = open(os.path.join(log, f"{name}.log"), "w")
     guard = [sys.executable, "-I", os.path.join(HERE, "guard.py")]
-    return subprocess.Popen(guard + command + ["--graph", listing], stdout=out, stderr=subprocess.STDOUT)
+    with open(os.path.join(log, f"{name}.log"), "w") as out:
+        return subprocess.Popen(guard + command + ["--graph", listing], stdout=out, stderr=subprocess.STDOUT)
 
 
-FILE = re.compile(r"^file (.+): (\d+) steps, .*?, (\d+) bytes, (\d+) sealed kept at most")
+FILE = re.compile(r"file (.+): (\d+) steps, (\d+) lemmas, (\d+) theorems, (\d+) bytes, "
+                  r"\d+ sealed kept at most, [0-9.]+ s, sha256 ([0-9a-f]{64})")
 
 
 def collect(path):
     done, names, rejected, peak = {}, {}, [], 0
     with open(path) as f:
         for line in f:
-            m = FILE.match(line)
-            if m:
-                done[m.group(1)] = (int(m.group(2)), int(m.group(3)))
+            if line.startswith("file "):
+                m = FILE.fullmatch(line.rstrip("\n"))
+                if not m or m[1] in done:
+                    rejected.append(f"incomplete or duplicate report in {path}")
+                    continue
+                done[m[1]] = (int(m[2]), int(m[5]), int(m[3]), int(m[4]), m[6])
             elif line.startswith("names "):
-                head, _, rest = line.rpartition(": ")
-                names[head[len("names ") :]] = set(rest.split())
+                head, sep, rest = line[6:].rpartition(": ")
+                if not sep or head in names:
+                    rejected.append(f"incomplete or duplicate name list in {path}")
+                    continue
+                names[head] = frozenset(rest.split())
             elif line.startswith("rejected: ") or line.startswith("guard: stopped") or line.startswith("skipped "):
                 rejected.append(line.strip())
             elif line.startswith("guard: peak "):
                 peak = int(line.split()[2])
-    return done, names, rejected, peak
+    if names.keys() != done.keys():
+        rejected.append(f"missing report or proof names in {path}")
+    return {p: (*v, names[p]) for p, v in done.items() if p in names}, rejected, peak
+
+
+def disagreements(first, second):
+    return [f"replays disagree for {p}" for p in sorted(first.keys() & second.keys()) if first[p] != second[p]]
 
 
 def run(label, command, targets, closure, deps, size, jobs, log):
@@ -99,17 +129,20 @@ def run(label, command, targets, closure, deps, size, jobs, log):
     groups = groups_of(targets, closure, size, jobs)
     procs = [launch(f"{label}{i}", command, g, deps, log) for i, g in enumerate(groups)]
     codes = [p.wait() for p in procs]
-    done, names, problems, peak, work = {}, {}, [], 0, 0
+    done, problems, peak, work = {}, [], 0, 0
     for i, code in enumerate(codes):
-        got, seen, rejected, top = collect(os.path.join(log, f"{label}{i}.log"))
+        got, rejected, top = collect(os.path.join(log, f"{label}{i}.log"))
         peak = max(peak, top)
         work += sum(v[1] for v in got.values())
         problems += [f"{label}: {r}" for r in rejected]
         if code != 0 and not rejected:
             problems.append(f"{label}: exit {code} (log {log}/{label}{i}.log)")
+        if set(got) != groups[i]["files"]:
+            problems.append(f"{label}: incomplete graph or unexpected files in {log}/{label}{i}.log")
+        problems.extend(disagreements(done, got))
         done.update(got)
-        names.update(seen)
-    for p, got in names.items():
+    for p in list(done):
+        got = done[p][-1]
         wanted = facts(p)
         missing = sorted(wanted - got) if wanted is not None else []
         if missing:
@@ -129,6 +162,8 @@ def main():
     ap.add_argument("--since")
     ap.add_argument("--log", default="build/checkall")
     a = ap.parse_args()
+    if a.jobs < 1 or a.pyjobs < 1:
+        ap.error("parallelism must be positive")
     os.makedirs(a.log, exist_ok=True)
     since = os.path.getmtime(a.since) if a.since else 0
     found = []
@@ -149,11 +184,17 @@ def main():
         print(f"checkall: {users[0]} uses a library without a proof file: {p}")
     closure = {}
 
+    visiting = set()
+
     def close(p):
+        if p in visiting:
+            raise SystemExit(f"checkall: proof dependency cycle at {p}")
         if p not in closure:
+            visiting.add(p)
             closure[p] = set()
             for d in deps[p]:
                 closure[p] |= {d} | close(d)
+            visiting.remove(p)
         return closure[p]
 
     good = [p for p in targets if not (close(p) | {p}) & set(missing)]
@@ -169,6 +210,7 @@ def main():
             pydone, more = run("py", [sys.executable, "-I", os.path.join(HERE, "check.py")], pytargets, closure, deps, size, a.pyjobs, a.log)
         done, problems = gofut.result()
     problems += more
+    problems.extend(disagreements(done, pydone))
     unchecked = sorted((set(deps) - set(done)) | (pywanted - set(pydone)))
     for p in problems:
         print(f"checkall: {p}")
@@ -182,4 +224,5 @@ def main():
     sys.exit(1 if problems or unchecked or missing else 0)
 
 
-main()
+if __name__ == "__main__":
+    main()

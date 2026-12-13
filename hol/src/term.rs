@@ -2,7 +2,7 @@ use crate::Res;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 pub type Name = Rc<str>;
 
@@ -27,6 +27,7 @@ struct Node {
     ty: Type,
     hash: u64,
     loose: u32,
+    free: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -51,11 +52,17 @@ fn initial() -> Signature {
 }
 
 fn raw_bool() -> Type {
-    Type::App("bool".into(), Rc::new([]))
+    thread_local! {
+        static BOOL: Type = Type::App("bool".into(), Rc::new([]));
+    }
+    BOOL.with(Clone::clone)
 }
 
 fn raw_fun(a: Type, b: Type) -> Type {
-    Type::App("fun".into(), Rc::new([a, b]))
+    thread_local! {
+        static FUN: Name = "fun".into();
+    }
+    Type::App(FUN.with(Clone::clone), Rc::new([a, b]))
 }
 
 impl Type {
@@ -96,12 +103,21 @@ impl Type {
     }
 
     pub fn subst(&self, map: &[(Name, Type)]) -> Type {
+        self.substitution(map).unwrap_or_else(|| self.clone())
+    }
+
+    fn substitution(&self, map: &[(Name, Type)]) -> Option<Type> {
         match self {
-            Type::Var(n) => match map.iter().find(|(m, _)| m == n) {
-                Some((_, t)) => t.clone(),
-                None => self.clone(),
-            },
-            Type::App(n, args) => Type::App(n.clone(), args.iter().map(|a| a.subst(map)).collect()),
+            Type::Var(n) => map.iter().find(|(m, _)| m == n).map(|(_, t)| t.clone()),
+            Type::App(n, args) => {
+                let mut new = None;
+                for (i, a) in args.iter().enumerate() {
+                    if let Some(b) = a.substitution(map) {
+                        new.get_or_insert_with(|| args.to_vec())[i] = b;
+                    }
+                }
+                new.map(|updated| Type::App(n.clone(), updated.into()))
+            }
         }
     }
 
@@ -187,6 +203,22 @@ impl Hasher for Fx {
 pub type FxBuild = std::hash::BuildHasherDefault<Fx>;
 pub type FxMap<K, V> = HashMap<K, V, FxBuild>;
 
+const SHARE_BYTES: usize = 64 << 20;
+
+thread_local! {
+    static NODES: RefCell<Box<[Weak<Node>]>> = RefCell::new(vec![Weak::new(); 8192].into_boxed_slice());
+}
+
+fn identical(kind: &Kind, ty: &Type, old: &Node) -> bool {
+    match (kind, &old.kind) {
+        (Kind::App(f, x), Kind::App(g, y)) => Rc::ptr_eq(&f.0, &g.0) && Rc::ptr_eq(&x.0, &y.0),
+        (Kind::Abs(a, x), Kind::Abs(b, y)) => Rc::ptr_eq(&x.0, &y.0) && a == b && ty == &old.ty,
+        (Kind::Var(a), Kind::Var(b)) | (Kind::Const(a), Kind::Const(b)) => a == b && ty == &old.ty,
+        (Kind::Bound(a), Kind::Bound(b)) => a == b && ty == &old.ty,
+        _ => false,
+    }
+}
+
 fn make(kind: Kind, ty: Type) -> Term {
     let mut h = Fx::default();
     let loose = match &kind {
@@ -211,7 +243,28 @@ fn make(kind: Kind, ty: Type) -> Term {
             b.0.loose.saturating_sub(1)
         }
     };
-    Term(Rc::new(Node { kind, ty, hash: h.finish(), loose }))
+    let free = match &kind {
+        Kind::Var(_) => true,
+        Kind::Const(_) | Kind::Bound(_) => false,
+        Kind::App(f, x) => f.0.free || x.0.free,
+        Kind::Abs(_, b) => b.0.free,
+    };
+    let hash = h.finish();
+    if crate::node_bytes() < SHARE_BYTES {
+        return Term(crate::allocate(Node { kind, ty, hash, loose, free }));
+    }
+    NODES.with_borrow_mut(|cache| {
+        let index = (hash >> 32) as usize & (cache.len() - 1);
+        let slot = &mut cache[index];
+        if let Some(found) = slot.upgrade() {
+            if found.hash == hash && identical(&kind, &ty, &found) {
+                return Term(found);
+            }
+        }
+        let new = crate::allocate(Node { kind, ty, hash, loose, free });
+        *slot = Rc::downgrade(&new);
+        Term(new)
+    })
 }
 
 fn raw_app(f: Term, x: Term) -> Term {
@@ -282,8 +335,22 @@ impl Term {
     }
 
     pub fn eq(a: &Term, b: &Term) -> Res<Term> {
-        let ty = Type::fun(a.ty().clone(), Type::fun(a.ty().clone(), Type::bool()));
-        Term::app(&Term::app(&Term::constant("=", ty)?, a)?, b)
+        thread_local! {
+            static EQUALS: RefCell<FxMap<Type, Term>> = RefCell::new(Default::default());
+        }
+        let head = EQUALS.with_borrow_mut(|table| -> Res<Term> {
+            if let Some(t) = table.get(a.ty()) {
+                return Ok(t.clone());
+            }
+            let ty = Type::fun(a.ty().clone(), Type::fun(a.ty().clone(), Type::bool()));
+            let t = Term::constant("=", ty)?;
+            if table.len() >= 1024 {
+                table.clear();
+            }
+            table.insert(a.ty().clone(), t.clone());
+            Ok(t)
+        })?;
+        Term::app(&Term::app(&head, a)?, b)
     }
 
     pub fn dest_eq(&self) -> Option<(&Term, &Term)> {
@@ -305,6 +372,9 @@ impl Term {
     }
 
     fn bind(&self, x: &Term, depth: u32) -> Term {
+        if !self.0.free {
+            return self.clone();
+        }
         match self.kind() {
             Kind::Var(_) if self == x => make(Kind::Bound(depth), x.ty().clone()),
             Kind::Var(_) | Kind::Const(_) | Kind::Bound(_) => self.clone(),
@@ -343,6 +413,9 @@ impl Term {
     }
 
     pub(crate) fn replace(&self, map: &[(Term, Term)]) -> Term {
+        if !self.0.free {
+            return self.clone();
+        }
         match self.kind() {
             Kind::Var(_) => match map.iter().find(|(x, _)| x == self) {
                 Some((_, t)) => t.clone(),
@@ -359,17 +432,27 @@ impl Term {
 
     pub(crate) fn retype(&self, map: &[(Name, Type)]) -> Term {
         match self.kind() {
-            Kind::Var(n) => make(Kind::Var(n.clone()), self.ty().subst(map)),
-            Kind::Const(n) => make(Kind::Const(n.clone()), self.ty().subst(map)),
-            Kind::Bound(i) => make(Kind::Bound(*i), self.ty().subst(map)),
-            Kind::App(f, a) => raw_app(f.retype(map), a.retype(map)),
+            Kind::Var(n) => self.ty().substitution(map)
+                .map_or_else(|| self.clone(), |t| make(Kind::Var(n.clone()), t)),
+            Kind::Const(n) => self.ty().substitution(map)
+                .map_or_else(|| self.clone(), |t| make(Kind::Const(n.clone()), t)),
+            Kind::Bound(i) => self.ty().substitution(map)
+                .map_or_else(|| self.clone(), |t| make(Kind::Bound(*i), t)),
+            Kind::App(f, a) => self.rebuild_app(f, a, f.retype(map), a.retype(map)),
             Kind::Abs(n, body) => {
-                make(Kind::Abs(n.clone(), body.retype(map)), self.ty().subst(map))
+                let b = body.retype(map);
+                match self.ty().substitution(map) {
+                    Some(ty) => make(Kind::Abs(n.clone(), b), ty),
+                    None => self.rebuild_abs(n, body, b),
+                }
             }
         }
     }
 
     pub fn has_free(&self, x: &Term) -> bool {
+        if !self.0.free {
+            return false;
+        }
         match self.kind() {
             Kind::Var(_) => self == x,
             Kind::Const(_) | Kind::Bound(_) => false,
@@ -379,6 +462,9 @@ impl Term {
     }
 
     pub fn free_vars(&self, out: &mut Vec<Term>) {
+        if !self.0.free {
+            return;
+        }
         match self.kind() {
             Kind::Var(_) if !out.contains(self) => out.push(self.clone()),
             Kind::Var(_) | Kind::Const(_) | Kind::Bound(_) => {}
@@ -400,5 +486,89 @@ impl Term {
             }
             Kind::Abs(_, body) => body.type_vars(out),
         }
+    }
+}
+
+impl Drop for Node {
+    fn drop(&mut self) {
+        crate::release::<Self>();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::thm::Thm;
+
+    #[test]
+    fn sharing_requires_exact_types_and_binders() {
+        let before = crate::LIVE.replace(SHARE_BYTES);
+        {
+            let p = Term::var("p", Type::bool()).unwrap();
+            let q = Term::var("q", Type::bool()).unwrap();
+            let id = Term::abs(&p, &p).unwrap();
+            let again = Term::abs(&p, &p).unwrap();
+            assert!(Rc::ptr_eq(&id.0, &again.0));
+            let renamed = Term::abs(&q, &q).unwrap();
+            assert_eq!(id, renamed);
+            assert!(matches!(renamed.kind(), Kind::Abs(name, _) if &**name == "q"));
+            let t = Type::Var("'t".into());
+            let other = Term::var("p", t.clone()).unwrap();
+            let poly = Term::abs(&other, &other).unwrap();
+            assert_eq!(id.0.hash, poly.0.hash);
+            assert_ne!(id, poly);
+            assert_eq!(poly.ty(), &Type::fun(t.clone(), t));
+            assert_eq!(Term::app(&poly, &other).unwrap().ty(), other.ty());
+            assert!(Term::app(&poly, &p).is_err());
+            let weak = Rc::downgrade(&poly.0);
+            drop(poly);
+            assert!(weak.upgrade().is_none());
+            let nodes = crate::node_bytes();
+            let th = Thm::assume(&p).unwrap();
+            let also = th.clone();
+            assert!(crate::node_bytes() > nodes);
+            drop(th);
+            assert!(crate::node_bytes() > nodes);
+            drop(also);
+            assert_eq!(crate::node_bytes(), nodes);
+        }
+        assert_eq!(crate::LIVE.replace(before), SHARE_BYTES);
+    }
+
+    #[test]
+    fn equality_keeps_application_checks_after_hits_and_eviction() {
+        let p = Term::var("p", Type::bool()).unwrap();
+        let id = Term::abs(&p, &p).unwrap();
+        let Kind::Abs(_, loose) = id.kind() else { unreachable!() };
+        for i in 0..=1024 {
+            let t = Type::Var(format!("'t{i}").into());
+            let x = Term::var("x", t).unwrap();
+            assert!(Term::eq(&x, &x).is_ok());
+            assert!(Term::eq(&x, &p).is_err());
+        }
+        assert!(Term::eq(&p, &p).is_ok());
+        assert!(Term::eq(&p, loose).is_err());
+        assert!(Term::eq(loose, &p).is_err());
+    }
+
+    #[test]
+    fn type_substitution_visits_hidden_types_and_shares_untouched_terms() {
+        let v = Type::Var("'a".into());
+        let x = Term::var("x", v.clone()).unwrap();
+        let p = Term::var("p", Type::bool()).unwrap();
+        let f = Term::abs(&x, &p).unwrap();
+        let t = Term::app(&f, &x).unwrap();
+        let a = Term::abs(&p, &t).unwrap();
+        let same = a.retype(&[("'b".into(), Type::bool())]);
+        assert!(Rc::ptr_eq(&same.0, &a.0));
+        let changed = a.retype(&[("'a".into(), Type::bool())]);
+        assert_eq!(a.ty(), changed.ty());
+        assert_ne!(a, changed);
+        let y = Term::var("x", Type::bool()).unwrap();
+        let applied = Term::app(&Term::abs(&y, &p).unwrap(), &y).unwrap();
+        assert_eq!(changed, Term::abs(&p, &applied).unwrap());
+        let replacement = Type::fun(v.clone(), Type::bool());
+        let map = [("'a".into(), replacement.clone()), ("'a".into(), Type::bool())];
+        assert_eq!(Type::fun(v.clone(), v).subst(&map), Type::fun(replacement.clone(), replacement));
     }
 }

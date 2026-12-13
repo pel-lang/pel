@@ -51,7 +51,6 @@ enum Part {
 
 #[derive(Clone)]
 struct Ty {
-    name: String,
     fields: Vec<(String, Part)>,
     variants: Option<Vec<(String, Vec<Part>)>>,
     maps: Vec<Vec<usize>>,
@@ -117,7 +116,7 @@ fn ty(name: &str) -> Res<Ty> {
         for (f, t) in &fields {
             out.push((f.clone(), part(t)?));
         }
-        return Ok(Ty { name: name.to_string(), fields: out, variants: None, maps: vec![] });
+        return Ok(Ty { fields: out, variants: None, maps: vec![] });
     }
     let Some(d) = ENUMS.with(|e| e.borrow().iter().find(|d| d.name == name).cloned()) else {
         return Err(format!("the type {name}"));
@@ -139,7 +138,7 @@ fn ty(name: &str) -> Res<Ty> {
     for (j, t) in slots.iter().enumerate() {
         fields.push((format!("pel__p{j}"), part(t)?));
     }
-    Ok(Ty { name: name.to_string(), fields, variants: Some(variants), maps })
+    Ok(Ty { fields, variants: Some(variants), maps })
 }
 
 fn words(name: &str) -> Res<Vec<Option<i128>>> {
@@ -755,7 +754,7 @@ fn writes(name: &str) -> Res<String> {
 enum P {
     Num(String, usize),
     Slice(String, usize, bool, bool),
-    Val(String, String, Vec<usize>, Vec<(String, usize, bool)>),
+    Val(String, String, Vec<usize>),
     Ref(String, String, usize, bool),
     Res(String, String, usize),
     Pack(String, String, Vec<String>),
@@ -1015,15 +1014,14 @@ pub fn face(name: &str, flat: &FnDef) -> Res<Option<String>> {
                 for w in &ws {
                     regs.push(place(&g, w)?.0);
                 }
-                let mut sl = vec![];
-                for s in &ss {
-                    let (n, _, wide) = place(&g, s)?;
-                    sl.push((s.clone(), n, wide));
+                let mut hidden = Vec::with_capacity(ss.len());
+                for s in ss {
+                    let (reg, _, wide) = place(&g, &s)?;
+                    hidden.push(P::Slice(s, reg, false, wide));
                 }
                 structs.push(x.clone());
                 paths(x, &format!("v_{x}"), n, &mut vec![])?;
-                let hidden: Vec<P> = sl.iter().map(|(s, r, w)| P::Slice(s.clone(), *r, false, *w)).collect();
-                ps.push(P::Val(x.clone(), n.clone(), regs, sl));
+                ps.push(P::Val(x.clone(), n.clone(), regs));
                 ps.extend(hidden);
             }
             (Type::Slice(unique, _, _), Some(inner)) => {
@@ -1357,7 +1355,7 @@ fn build(name: &str, flat: &FnDef, g: &crate::lower::Signature, ps: &[P], requir
                     out_kind = Some((x.clone(), None, *r, *wide));
                 }
             }
-            P::Val(x, t, regs, _) => {
+            P::Val(x, t, regs) => {
                 let tn = format!("spec_{t}");
                 vlist += &format!(" (v_{x}:{tn})");
                 vargs.push(format!("v_{x}"));

@@ -479,7 +479,7 @@ pub(crate) fn locals(code: &[(String, Vec<u64>)], bytes: usize, kept: usize, use
             _ => None,
         }
     };
-    let mut mark = |kind: &mut Vec<u8>, from: i128, to: i128, k: u8| -> Result<(), String> {
+    let mark = |kind: &mut Vec<u8>, from: i128, to: i128, k: u8| -> Result<(), String> {
         for w in (from / 8)..=((to - 1).max(from) / 8) {
             let Some(x) = kind.get_mut(w as usize) else { return Err("sep: a local runs off the frame".into()) };
             if *x != 0 && *x != k {
@@ -580,7 +580,6 @@ pub(crate) fn carve(list: &mut Vec<Pt>, ls: &[Local], bytes: usize, pre: &mut Ve
         let mid = Pt { kind: "Wmu".into(), base: format!("{} + 8 * {a}", wrap(&x)), len: w.to_string(), seq: format!("sq_sub {} {a} {e}", wrap(&s)), regs: None };
         let left = Pt { kind: "Wmu".into(), base: x.clone(), len: a.to_string(), seq: format!("sq_sub {} 0 {a}", wrap(&s)), regs: None };
         let right = Pt { kind: "Wmu".into(), base: format!("{} + {}", wrap(&x), 8 * e), len: parse(&format!("DIFF {} {e}", wrap(&n))).text(), seq: format!("sq_sub {} {e} {}", wrap(&s), wrap(&n)), regs: None };
-        cur = right.base.clone();
         list.remove(0);
         list.insert(0, right);
         list.insert(0, left);

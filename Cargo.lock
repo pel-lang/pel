@@ -5,6 +5,13 @@ version = 4
 [[package]]
 name = "pel"
 version = "0.1.0"
+dependencies = [
+ "pel-digest",
+]
+
+[[package]]
+name = "pel-digest"
+version = "0.1.0"
 
 [[package]]
 name = "pel-hol"
@@ -14,5 +21,6 @@ version = "0.1.0"
 name = "pel-prover"
 version = "0.1.0"
 dependencies = [
+ "pel-digest",
  "pel-hol",
 ]

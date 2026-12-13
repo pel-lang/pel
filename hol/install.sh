@@ -40,7 +40,8 @@ if [ "$platform" = host ]; then
   mkdir -p "$share/linux-arm64"
   cp target/release/linux-arm64/pel-verify "$share/linux-arm64/"
 fi
-cp hol/build.py hol/ct.py hol/ctgiven.py hol/guard.py hol/roundtrip.py hol/library.py hol/application.py "$share/hol/"
+cp hol/check.py hol/checkall.py hol/build.py hol/ct.py hol/ctgiven.py hol/guard.py hol/roundtrip.py hol/library.py hol/application.py "$share/hol/"
+cp hol/devloop.py hol/replaybench.py hol/measure.py hol/loopbudget.py hol/devloop.json hol/toolbench.json hol/scale.json hol/cachecheck.py "$share/hol/"
 mkdir -p "$share/hol/clients" "$share/hol/linux"
 cp hol/systems.py hol/language.py hol/linux.py hol/native.py "$share/hol/"
 cp hol/clients/*.c hol/clients/*.rs "$share/hol/clients/"
@@ -48,7 +49,7 @@ cp hol/linux/boot.swift hol/linux/init.go "$share/hol/linux/"
 cp prover/theories/obs.thy prover/theories/obsgiven.thy "$share/prover/theories/"
 cp lib/*.pel lib/*.peli lib/*.steps lib/*.h "$share/lib/"
 cp docs/*.md "$share/docs/"
-for tree in experiments/ga-trial experiments/ga-revisions experiments/ga-measurements; do
+for tree in experiments/ga-trial experiments/ga-revisions experiments/ga-measurements experiments/devloop; do
   for file in "$tree"/*.json "$tree"/*.lock "$tree"/*.py "$tree"/*/main.pel "$tree"/*/main.peli; do
     if [ -f "$file" ]; then
       mkdir -p "$share/$(dirname "$file")"

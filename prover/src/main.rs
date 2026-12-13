@@ -2,29 +2,6 @@ use pel_hol::term::{Kind, Term};
 use pel_prover::library;
 use pel_prover::script::Script;
 
-struct Counted;
-
-unsafe impl std::alloc::GlobalAlloc for Counted {
-    unsafe fn alloc(&self, l: std::alloc::Layout) -> *mut u8 {
-        pel_prover::memo::took(l.size());
-        unsafe { std::alloc::System.alloc(l) }
-    }
-
-    unsafe fn dealloc(&self, p: *mut u8, l: std::alloc::Layout) {
-        pel_prover::memo::gave(l.size());
-        unsafe { std::alloc::System.dealloc(p, l) }
-    }
-
-    unsafe fn realloc(&self, p: *mut u8, l: std::alloc::Layout, n: usize) -> *mut u8 {
-        pel_prover::memo::took(n);
-        pel_prover::memo::gave(l.size());
-        unsafe { std::alloc::System.realloc(p, l, n) }
-    }
-}
-
-#[global_allocator]
-static COUNTED: Counted = Counted;
-
 fn byte_list(t: &Term) -> Result<Vec<u8>, String> {
     let mut out = vec![];
     let mut t = t.clone();
@@ -61,10 +38,10 @@ fn run(args: Vec<String>) -> Result<(), String> {
         library::kinds(&text, &mut kinds);
         libraries.push((path, text));
     }
-    library::matching(&libraries)?;
+    let keys = library::matching(&libraries)?;
     if let Some(lib) = after("--still").first() {
         let text = read(lib)?;
-        let kept = library::still(&text, &libraries).map_err(|e| format!("{lib}: {e}"))?;
+        let kept = library::still(&text, &libraries, &keys).map_err(|e| format!("{lib}: {e}"))?;
         std::fs::write(lib, kept).map_err(|e| format!("{lib}: {e}"))?;
         println!("{lib}: what it reads is unchanged");
         return Ok(());
@@ -92,9 +69,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
             let out = args.next().ok_or("--export needs a file and theorem names")?;
             let mut results = vec![];
             pel_prover::memo::empty();
-            if let Some(path) = &saved {
-                let text = library::save(&s, &kinds, &libraries);
-                std::fs::write(path, text).map_err(|e| format!("{path}: {e}"))?;
+            if saved.is_some() {
                 for (name, th, _) in &s.statements {
                     results.push((name.as_str().into(), th.clone(), false));
                 }
@@ -103,10 +78,13 @@ fn run(args: Vec<String>) -> Result<(), String> {
                 let th = s.ctx.thms.get(name).ok_or_else(|| format!("unknown theorem {name}"))?;
                 results.push((name.as_str().into(), th.clone(), true));
             }
-            let size = pel_hol::trace::finish(out.as_ref(), &results)?;
+            let export = pel_hol::trace::export(out.as_ref(), &results)?;
+            let size = export.bytes;
             if let Some(path) = &saved {
-                let names = library::cert_names(out.as_ref())?;
-                let text = library::with_reads(&read(path)?, &names, &libraries);
+                if std::env::var_os("PEL_CHECK_READS").is_some() && library::cert_names(out.as_ref())? != export.reads {
+                    return Err(format!("{out}: the proof and the list of references differ"));
+                }
+                let text = library::save(&s, &kinds, &libraries, &keys, &export.reads);
                 std::fs::write(path, text).map_err(|e| format!("{path}: {e}"))?;
             }
             println!("wrote {out} ({size} bytes)");

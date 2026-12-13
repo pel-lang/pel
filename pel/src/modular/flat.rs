@@ -34,6 +34,14 @@ fn size_of(module: &str) -> Option<usize> {
     SIZES.with(|s| s.borrow().get(module).copied())
 }
 
+pub(super) fn enabled() -> bool {
+    std::env::var("PEL_FLAT").as_deref() != Ok("0")
+}
+
+pub(super) fn measured(name: &str) -> bool {
+    size_of(&format!("pel_{name}")).is_some()
+}
+
 fn fits(node: &Node) -> bool {
     !node.cyc && !node.ev && node.conv.is_none() && size_of(&node.module).is_some() && node.kids.iter().all(fits)
 }
@@ -123,15 +131,27 @@ intro; unfold_at h1 [installed_def]\n  apply lift2; apply stub_meets \"f\" \"q\"
 theorem pel_al4: !p n q. aligned p /\\ p + 4 * n = q ==> aligned q\nproof\n  \
 intro; unfold_at h1 [aligned_def]\n  unfold [aligned_def]; exists \"k + n\"; arith\nqed\n\n";
 
+#[derive(Default)]
+pub(crate) struct Batch {
+    pub text: String,
+    pub functions: Vec<String>,
+}
+
+pub(crate) struct Batches {
+    pub support: String,
+    pub groups: Vec<Batch>,
+}
+
 pub(super) struct Flat {
+    pub batches: Option<Batches>,
     pub text: String,
     pub proof: String,
     pub depth: String,
     pub need: usize,
 }
 
-pub(super) fn link(root: &Node, label: &str, plain: bool) -> Res<Option<Flat>> {
-    if !plain || std::env::var("PEL_FLAT").as_deref() == Ok("0") || !fits(root) {
+pub(super) fn link(root: &Node, label: &str, plain: bool, split: bool) -> Res<Option<Flat>> {
+    if !plain || !enabled() || !fits(root) {
         return Ok(None);
     }
     let (mut seen, mut post) = (vec![], vec![]);
@@ -157,7 +177,12 @@ pub(super) fn link(root: &Node, label: &str, plain: bool) -> Res<Option<Flat>> {
     }
     let total = blocks.last().map_or(0, |b| b.pos + b.size);
     let code = "(within lo hi (fetch h))";
-    let mut text = HELP.to_string();
+    let width = std::env::var("PEL_LINK_GROUP").ok().and_then(|n| n.parse::<usize>().ok()).unwrap_or(32);
+    let mut batches = (split && width > 0 && post.len() >= width.saturating_mul(2)).then(|| Batches {
+        support: HELP.to_string(),
+        groups: (0..post.len().div_ceil(width)).map(|_| Batch::default()).collect(),
+    });
+    let mut text = if batches.is_some() { String::new() } else { HELP.to_string() };
     let (mut machines, mut pieces, mut lens) = (String::new(), String::new(), String::new());
     let mut sel_done = false;
     FARS.with(|f| *f.borrow_mut() = (label.to_string(), vec![]));
@@ -250,8 +275,22 @@ pub(super) fn link(root: &Node, label: &str, plain: bool) -> Res<Option<Flat>> {
         let (bytes, sum) = rest.split_once('\u{1}').unwrap_or_default();
         let m = &node.module;
         let s = &node.spec;
-        text += &lay.defs;
-        text += &format!(
+        let dest = if let Some(parts) = batches.as_mut() {
+            let section = &mut parts.groups[at / width];
+            section.functions.push(s.clone());
+            let prefix = format!("{bl}_");
+            for item in lay.defs.split("\n\n").filter(|item| !item.trim().is_empty()) {
+                let local = item.split_whitespace().nth(1).is_some_and(|name| name.starts_with(&prefix));
+                let output = if local { &mut section.text } else { &mut parts.support };
+                output.push_str(item);
+                output.push_str("\n\n");
+            }
+            &mut section.text
+        } else {
+            text += &lay.defs;
+            &mut text
+        };
+        *dest += &format!(
             "define {bl}_image = {image};\n\ndefine {bl}_n = {size};\n\n\
              theorem {bl}_len: blen {bl}_image = {bl}_n\nproof\n  \
              simp [{bl}_image_def, {bl}_n_def, pel_blen_join, {bytes}stub_size, {size_list}pel_far_def]\nqed\n\n\
@@ -318,5 +357,5 @@ pub(super) fn link(root: &Node, label: &str, plain: bool) -> Res<Option<Flat>> {
             n = names[i],
         );
     }
-    Ok(Some(Flat { text, proof, depth: blocks[0].need.to_string(), need: blocks[0].need }))
+    Ok(Some(Flat { batches, text, proof, depth: blocks[0].need.to_string(), need: blocks[0].need }))
 }

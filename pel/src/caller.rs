@@ -279,7 +279,30 @@ fn nums(ins: &str, head: &str) -> Option<Vec<u128>> {
 }
 
 fn fill(template: &str, pairs: &[(&str, String)]) -> String {
-    pairs.iter().fold(template.to_string(), |t, (k, v)| t.replace(&format!("@{k}@"), v))
+    fn append(out: &mut String, mut text: &str, pairs: &[(&str, String)]) {
+        while let Some((before, rest)) = text.split_once('@') {
+            out.push_str(before);
+            if let Some((key, tail)) = rest.split_once('@') {
+                if let Some(i) = pairs.iter().position(|(k, _)| *k == key) {
+                    let val = &pairs[i].1;
+                    if val.contains('@') {
+                        append(out, val, &pairs[i + 1..]);
+                    } else {
+                        out.push_str(val);
+                    }
+                    text = tail;
+                    continue;
+                }
+            }
+            out.push('@');
+            text = rest;
+        }
+        out.push_str(text);
+    }
+
+    let mut out = String::with_capacity(template.len());
+    append(&mut out, template, pairs);
+    out
 }
 
 struct Call {
@@ -3712,6 +3735,14 @@ fn in_range(f: &FnDef, g: &Signature) -> Vec<(String, usize)> {
 }
 
 pub fn proof(face: &[Item], theirs: &[Vec<Item>], items: &[Item], known: &[Item], printed: &str) -> Res<String> {
+    assemble(face, theirs, items, known, printed, false)
+}
+
+pub(crate) fn outline(face: &[Item], theirs: &[Vec<Item>], items: &[Item], known: &[Item], printed: &str) -> Res<String> {
+    assemble(face, theirs, items, known, printed, true)
+}
+
+fn assemble(face: &[Item], theirs: &[Vec<Item>], items: &[Item], known: &[Item], printed: &str, outline: bool) -> Res<String> {
     let f = declared(face)?;
     let g = signature(f)?;
     let name = format!("pel_{}", f.name);
@@ -4218,7 +4249,7 @@ pub fn proof(face: &[Item], theirs: &[Vec<Item>], items: &[Item], known: &[Item]
         cellq: vec![],
     };
     let _ = &path.heap;
-    let rest = ctx.after(body.base, &path, "        ")?;
+    let rest = if outline { String::new() } else { ctx.after(body.base, &path, "        ")? };
     let fix = |t: String| {
         let t = match &loose {
             Some((fb, _)) => reg_replace(&t, *fb, "(sp + 96)"),

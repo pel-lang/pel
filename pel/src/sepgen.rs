@@ -486,6 +486,10 @@ fn loop_text(cs: &[Cut], close: &str, ends: &[usize]) -> String {
     flowgen::nested(cs, close, ends)
 }
 
+pub(crate) fn reflects(printed: &str, name: &str) -> Res<bool> {
+    Ok(crate::reflectgen::on() && instrs(printed, name)?.len() >= crate::reflectgen::min())
+}
+
 pub fn proof(out: &Path, name: &str, printed: &str) -> Res<String> {
     if let (Ok(code), Ok(hs)) = (instrs(printed, name), heads(printed)) {
         let marks: Vec<usize> = sepfacts::marks(out, name, printed).map(|m| m.iter().map(|x| x.1).collect()).unwrap_or_default();
@@ -531,7 +535,7 @@ fn build(out: &Path, name: &str, printed: &str, fr: Option<Fr>) -> Res<String> {
     let post_x = post_of(name, &s, &xs);
     let n = name;
     let close = closer(n, &s);
-    let rf = crate::reflectgen::on() && fr.is_none() && instrs(printed, n)?.len() >= crate::reflectgen::min();
+    let rf = fr.is_none() && reflects(printed, n)?;
     let (rdefs, ck, tac) = match rf {
         _ if fr.as_ref().is_some_and(|f| f.tac.is_some()) => (String::new(), String::new(), fr.as_ref().and_then(|f| f.tac.clone()).unwrap_or_default()),
         true => (

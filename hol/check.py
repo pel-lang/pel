@@ -6,6 +6,7 @@ import sys
 import threading
 import time
 from array import array
+from functools import lru_cache
 
 
 class Bad(Exception):
@@ -18,7 +19,8 @@ def need(ok, why):
 
 
 def num(text):
-    need(text.isascii() and text.isdigit(), f"{text} is not a number (a negative or malformed reference)")
+    if not (text.isascii() and text.isdigit()):
+        raise Bad(f"{text} is not a number (a negative or malformed reference)")
     return int(text)
 
 
@@ -31,10 +33,11 @@ class Table:
         self.index.clear()
 
     def add(self, item):
-        if item not in self.index:
-            self.index[item] = len(self.items)
+        n = self.index.get(item)
+        if n is None:
+            n = self.index[item] = len(self.items)
             self.items.append(item)
-        return self.index[item]
+        return n
 
 
 types, terms = Table(), Table()
@@ -55,6 +58,7 @@ def ta(name, *args):
 BOOL, IND, A, B = ta("bool"), ta("ind"), tv("'a"), tv("'b")
 
 
+@lru_cache(maxsize=16384)
 def fun(*parts):
     out = parts[-1]
     for p in reversed(parts[:-1]):
@@ -96,10 +100,12 @@ class Ids:
 
 class Stream:
     cur = None
+    characteristic = None
     last, ever, block, drop = Ids(), Ids(), 0, []
 
 
 def enter(parts):
+    Stream.characteristic = None
     consts.clear()
     consts.update(START_CONSTS)
     arity.clear()
@@ -139,8 +145,13 @@ def type_match(pattern, t, env):
     if p[0] == "tv":
         return env.setdefault(p[1], t) == t
     q = types.items[t]
-    same = q[0] == "ta" and p[1] == q[1]
+    same = q[0] == "ta" and p[1] == q[1] and len(p[2]) == len(q[2])
     return same and all(type_match(x, y, env) for x, y in zip(p[2], q[2]))
+
+
+@lru_cache(maxsize=16384)
+def instance(pattern, ty):
+    return type_match(pattern, ty, {})
 
 
 def put(item, ty, loose, free):
@@ -153,13 +164,17 @@ def put(item, ty, loose, free):
 
 
 def var(name, ty):
-    n = terms.add(("v", name, ty))
-    return put(("v", name, ty), ty, {}, frozenset([n]))
+    item = ("v", name, ty)
+    old = terms.index.get(item)
+    return old if old is not None else put(item, ty, {}, frozenset([len(terms.items)]))
 
 
 def const(name, ty):
-    need(name in consts and type_match(consts[name], ty, {}), f"bad constant {name}")
-    return put(("c", name, ty), ty, {}, frozenset())
+    if name not in consts or not instance(consts[name], ty):
+        raise Bad(f"bad constant {name}")
+    item = ("c", name, ty)
+    old = terms.index.get(item)
+    return old if old is not None else put(item, ty, {}, frozenset())
 
 
 def bound(i, ty):
@@ -168,12 +183,22 @@ def bound(i, ty):
 
 
 def app(f, x):
+    item = ("a", f, x)
+    known = terms.index.get(item)
+    if known is not None:
+        return known
     a, r = dest_fun(term_type[f])
     need(a == term_type[x], "ill-typed application")
-    loose = dict(term_loose[f])
-    for i, ty in term_loose[x].items():
-        need(loose.setdefault(i, ty) == ty, "one index has two types")
-    return put(("a", f, x), r, loose, term_free[f] | term_free[x])
+    left, right = term_loose[f], term_loose[x]
+    if left and right:
+        loose = left.copy()
+        for i, ty in right.items():
+            need(loose.setdefault(i, ty) == ty, "one index has two types")
+    else:
+        loose = left or right
+    a, b = term_free[f], term_free[x]
+    free = a | b if a and b else a or b
+    return put(item, r, loose, free)
 
 
 def lam(ty, body):
@@ -190,6 +215,7 @@ def closed(t):
 
 
 def clear_terms():
+    Stream.characteristic = None
     terms.clear()
     term_type.clear()
     term_loose.clear()
@@ -314,6 +340,7 @@ def all_type_vars(t, seen):
 
 
 def define(name, t):
+    Stream.characteristic = None
     need(name not in consts, f"{name} already exists")
     need(not term_free[closed(t)], f"{name} has free variables")
     need(all_type_vars(t, set()) == type_vars(term_type[t]), f"{name} hides a type variable")
@@ -325,6 +352,7 @@ def define(name, t):
 
 
 def define_type(name, abs_name, rep_name, th):
+    Stream.characteristic = None
     hyps, concl = th
     need(not hyps, "the witness has hypotheses")
     need(name not in arity, f"type {name} already exists")
@@ -414,7 +442,8 @@ def step(rule, args, thms, type_ids, term_ids):
     tm = lambda i: term_ids[num(args[i])]
     none = frozenset()
     if rule == "REFL":
-        return none, mk_eq(closed(tm(0)), tm(0))
+        term = closed(tm(0))
+        return none, mk_eq(term, term)
     if rule == "TRANS":
         (h1, c1), (h2, c2) = th(0), th(1)
         (a, b), (c, d) = dest_eq(c1), dest_eq(c2)
@@ -431,7 +460,8 @@ def step(rule, args, thms, type_ids, term_ids):
         a, b = dest_eq(c)
         return hyps, mk_eq(abstract(x, a), abstract(x, b))
     if rule == "BETA":
-        return none, mk_eq(tm(0), beta(tm(0)))
+        term = tm(0)
+        return none, mk_eq(term, beta(term))
     if rule == "ASSUME":
         need(term_type[closed(tm(0))] == BOOL, "ASSUME: expected a proposition")
         return frozenset([tm(0)]), tm(0)
@@ -532,29 +562,37 @@ COMPUTE_NEEDS = {
 LIMIT = 1 << 128
 
 
+@lru_cache(maxsize=1)
+def rule_types(n):
+    table = {"0": n, "T": BOOL, "F": BOOL, "SUC": fun(n, n), "BIT0": fun(n, n), "BIT1": fun(n, n),
+             "<": fun(n, n, BOOL), "<=": fun(n, n, BOOL), "~": fun(BOOL, BOOL), "COND": fun(BOOL, A, A, A)}
+    for op in ("+", "*", "DIFF", "DIV", "MOD"):
+        table[op] = fun(n, n, n)
+    for op in ("<=>", "/\\", "\\/", "==>"):
+        table[op] = fun(BOOL, BOOL, BOOL)
+    return table
+
+
 def rule_term(text):
     if "num" not in arity:
         return None
     n = ta("num")
+    types_of = rule_types(n)
     toks = text.replace("(", " ( ").replace(")", " ) ").split()
     at = [0]
 
     def atom(tok, first):
-        types_of = {"0": n, "T": BOOL, "F": BOOL, "SUC": fun(n, n), "BIT0": fun(n, n), "BIT1": fun(n, n),
-                    "<": fun(n, n, BOOL), "<=": fun(n, n, BOOL), "~": fun(BOOL, BOOL), "COND": fun(BOOL, A, A, A)}
-        for o in ("+", "*", "DIFF", "DIV", "MOD"):
-            types_of[o] = fun(n, n, n)
-        for o in ("<=>", "/\\", "\\/", "==>"):
-            types_of[o] = fun(BOOL, BOOL, BOOL)
         if tok == "=":
-            types_of["="] = fun(first, first, BOOL)
-        if tok not in types_of:
+            ty = fun(first, first, BOOL)
+        elif tok in types_of:
+            ty = types_of[tok]
+        else:
             name, _, kind = tok.partition(":")
             return var(name, {"b": BOOL, "a": A}.get(kind, n))
         name = "=" if tok == "<=>" else tok
-        if name not in consts or not type_match(consts[name], types_of[tok], {}):
+        if name not in consts or not instance(consts[name], ty):
             raise KeyError(name)
-        return const(name, types_of[tok])
+        return const(name, ty)
 
     def read():
         tok = toks[at[0]]
@@ -734,11 +772,14 @@ def compute(args, thms, term_ids):
     need(len(rest) >= 1, "COMPUTE: too few arguments")
     t = closed(term_ids[rest.pop(0)])
     code = Code()
-    expected = {}
-    for name, text in COMPUTE_RULES:
-        e = rule_term(text)
-        if e is not None:
-            expected[e] = name
+    if Stream.characteristic is None:
+        expected = {}
+        for name, text in COMPUTE_RULES:
+            e = rule_term(text)
+            if e is not None:
+                expected[e] = name
+        Stream.characteristic = expected
+    expected = Stream.characteristic
 
     def take():
         need(rest, "COMPUTE: too few arguments")

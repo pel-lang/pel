@@ -70,7 +70,7 @@ fn none() -> Hyps {
 
 fn thm(hyps: Hyps, concl: Term, step: Step) -> Thm {
     MADE.with(|m| m.set(m.get() + 1));
-    Thm(Rc::new(Inner { hyps, concl, step }))
+    Thm(crate::allocate(Inner { hyps, concl, step }))
 }
 
 fn union(a: &Hyps, b: &Hyps) -> Hyps {
@@ -394,4 +394,10 @@ pub fn infinity_axiom() -> Res<Thm> {
     let both = apply("/\\", &[&apply("ONE_ONE", &[&f])?, &not_onto])?;
     let concl = apply("?", &[&Term::abs(&f, &both)?])?;
     Ok(thm(none(), concl, Step::Axiom("infinity")))
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        crate::release::<Self>();
+    }
 }

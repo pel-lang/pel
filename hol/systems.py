@@ -1048,7 +1048,8 @@ def modules(s, native=False):
                 and symbols <= set(receipt["checked_theorems"]) and receipt["elf_sha256"] == sha(exe)
                 and info["executables"] == {"linux-arm64": sha(exe)}, "incomplete Pel program replay")
         work = info["proof_work"]
-        require({"law", "main_body", "main_code", "delta_face"} <= set(work["reused"]), "did not retain caller proofs")
+        missing = {"law", "main_body", "main_code", "delta_face"} - set(work["reused"])
+        require(not missing, f"{tag} did not retain {sorted(missing)} from the caller")
         if change:
             old = stages[name]
             require({"delta_body", "program", "traces"} <= set(work["regenerated"])

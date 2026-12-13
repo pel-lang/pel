@@ -2,7 +2,6 @@ use crate::syntax::{Expr, ExprKind, FnDef};
 use crate::Res;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 pub struct Job {
     pub name: String,
@@ -444,23 +443,83 @@ fn uniques(j: &Job) -> Res<Vec<Unique>> {
     Ok(out)
 }
 
-fn memo_key(text: &str, deps: &[PathBuf]) -> Option<String> {
-    let mut seed = text.as_bytes().to_vec();
-    for d in deps {
-        seed.extend(crate::pool::digest(d).ok()?);
+struct Memo<'a> {
+    out: &'a Path,
+    stem: &'a str,
+    key: crate::proof_cache::Key,
+    files: crate::proof_cache::Products,
+    start: std::time::Instant,
+    fresh: bool,
+}
+
+impl<'a> Memo<'a> {
+    fn new(exe: &Path, out: &'a Path, stem: &'a str, text: &str, deps: &[PathBuf]) -> Res<Self> {
+        let start = std::time::Instant::now();
+        let key = crate::proof_cache::Key::new(exe, stem, &[b"freedom", text.as_bytes()], deps)?;
+        let files = crate::proof_cache::Products::new(stem, vec![format!("{stem}.thy"), format!("{stem}.memo")], true);
+        let fresh = std::env::var("PEL_FRESH").is_ok_and(|v| v == "1") || crate::proof_cache::isolated();
+        Ok(Self { out, stem, key, files, start, fresh })
     }
-    seed.extend(b"pel-freedom-1");
-    Some(hash_bytes(&seed))
-}
 
-fn hash_bytes(b: &[u8]) -> String {
-    crate::exe::sha256(b).iter().map(|x| format!("{x:02x}")).collect()
-}
+    fn path(&self) -> PathBuf {
+        self.out.join(format!("{}.memo", self.stem))
+    }
 
-fn stamp(out: &Path, stem: &str) -> Option<String> {
-    let lib = std::fs::read(out.join(format!("{stem}.lib"))).ok()?;
-    let proof = std::fs::read(out.join(format!("{stem}.holproof"))).ok()?;
-    Some(format!("{} {}", hash_bytes(&lib), hash_bytes(&proof)))
+    fn read(&self) -> Option<Vec<String>> {
+        let text = std::fs::read_to_string(self.path()).ok()?;
+        let (payload, saved) = text.rsplit_once('\n')?;
+        if hash(payload) != saved {
+            return None;
+        }
+        let mut lines = payload.lines();
+        if lines.next()? != self.key.full {
+            return None;
+        }
+        let kind = lines.next()?;
+        let rest: Vec<String> = lines.map(String::from).collect();
+        match kind {
+            "proof" if self.files.valid(self.out, &self.key, true) => Some(rest),
+            "negative" if rest.iter().all(|r| r.starts_with("no\t") || r.starts_with("err\t")) => Some(rest),
+            _ => None,
+        }
+    }
+
+    fn recall(&self) -> Option<Vec<String>> {
+        if self.fresh {
+            return None;
+        }
+        if let Some(rest) = self.read() {
+            crate::profile::auxiliary(self.stem, self.start, "unchanged");
+            return Some(rest);
+        }
+        self.files.find(&self.key)?.restore(self.out, &self.files).ok()?;
+        self.files.seal(self.out, &self.key).ok()?;
+        let rest = self.read()?;
+        crate::profile::auxiliary(self.stem, self.start, "shared");
+        Some(rest)
+    }
+
+    fn remember(&self, proof: bool, rest: &[String]) {
+        crate::profile::auxiliary(self.stem, self.start, if proof { "proved" } else { "negative" });
+        let path = self.path();
+        let _ = std::fs::remove_file(&path);
+        if !rest.iter().all(|l| settled(l)) {
+            return;
+        }
+        let kind = if proof { "proof" } else { "negative" };
+        let payload = format!("{}\n{kind}\n{}", self.key.full, rest.join("\n"));
+        if std::fs::write(path, format!("{payload}\n{}", hash(&payload))).is_ok()
+            && proof && self.files.seal(self.out, &self.key).is_ok() && !self.fresh {
+            self.files.publish(self.out, &self.key);
+        }
+    }
+
+    fn allow_search(&self) -> Res<()> {
+        if std::env::var_os("PEL_NO_SEARCH").is_some() {
+            return Err(format!("{}: there is no kept proof and PEL_NO_SEARCH is set", self.stem));
+        }
+        Ok(())
+    }
 }
 
 fn holds(out: &Path, stem: &str, names: &[String]) -> bool {
@@ -468,65 +527,30 @@ fn holds(out: &Path, stem: &str, names: &[String]) -> bool {
     names.iter().all(|n| lib.lines().any(|l| l.strip_prefix("fact ").and_then(|r| r.split(' ').next()) == Some(n.as_str())))
 }
 
-fn recall(out: &Path, stem: &str, key: &Option<String>) -> Option<Vec<String>> {
-    let key = key.as_ref().filter(|_| std::env::var("PEL_FRESH").map_or(true, |v| v != "1"))?;
-    let text = std::fs::read_to_string(out.join(format!("{stem}.memo"))).ok()?;
-    let mut lines = text.lines();
-    if lines.next()? != key {
-        return None;
-    }
-    let rest: Vec<String> = lines.map(String::from).collect();
-    match rest.iter().find_map(|l| l.strip_prefix("lib\t")) {
-        Some(h) if stamp(out, stem).as_deref() != Some(h) => None,
-        _ => Some(rest),
-    }
-}
-
 fn settled(why: &str) -> bool {
     std::env::var("PEL_GIVEN_SECS").is_err() && !why.contains(".lib: ") && !why.contains("No such file") && !why.contains("cannot run")
 }
 
-fn remember(out: &Path, stem: &str, key: &Option<String>, rest: &[String]) {
-    let path = out.join(format!("{stem}.memo"));
-    let key = match rest.iter().all(|l| settled(l)) {
-        true => key,
-        false => &None,
-    };
-    match key {
-        Some(k) => {
-            let _ = std::fs::write(path, format!("{k}\n{}", rest.iter().map(|l| format!("{l}\n")).collect::<String>()));
-        }
-        None => {
-            let _ = std::fs::remove_file(path);
-        }
-    }
-}
-
-fn prove(exe: &Path, out: &Path, name: &str, deps: &[PathBuf], claims: Vec<Claim>) -> (Vec<String>, HashMap<String, String>) {
+fn prove(exe: &Path, out: &Path, name: &str, deps: &[PathBuf], claims: Vec<Claim>) -> Res<(Vec<String>, HashMap<String, String>)> {
     let stem = format!("{name}_facts");
     let trimmed = crate::trimuse::trim(deps, &claims.iter().map(|c| format!("{}\n{}", c.stmt, c.proof)).collect::<Vec<_>>().join("\n"));
-    let key = memo_key(&claims.iter().map(|c| format!("theorem {}: {}\nproof\n{}\nqed\n", c.name, c.stmt, c.proof)).collect::<String>(), &trimmed);
-    if let Some(rest) = recall(out, &stem, &key) {
+    let text = claims.iter().map(said).collect::<String>();
+    let memo = Memo::new(exe, out, &stem, &text, &trimmed)?;
+    if let Some(rest) = memo.recall() {
         let proved: Vec<String> = rest.iter().filter_map(|l| l.strip_prefix("ok\t").map(String::from)).collect();
         let failed = rest.iter().filter_map(|l| l.strip_prefix("no\t").and_then(|r| r.split_once('\t')).map(|(a, b)| (a.to_string(), b.to_string()))).collect();
         if holds(out, &stem, &proved) && (proved.is_empty() || crate::project::record_uses(out, &stem, &trimmed).is_ok()) {
-            return (proved, failed);
+            return Ok((proved, failed));
         }
     }
+    memo.allow_search()?;
     let (proved, failed) = prove_now(exe, out, name, deps, claims);
     let mut rest: Vec<String> = proved.iter().map(|p| format!("ok\t{p}")).collect();
     let mut no: Vec<String> = failed.iter().map(|(a, b)| format!("no\t{a}\t{}", b.replace(['\t', '\n'], " "))).collect();
     no.sort();
     rest.extend(no);
-    match (proved.is_empty(), stamp(out, &stem)) {
-        (true, _) => remember(out, &stem, &key, &rest),
-        (false, Some(h)) => {
-            rest.push(format!("lib\t{h}"));
-            remember(out, &stem, &key, &rest)
-        }
-        (false, None) => remember(out, &stem, &None, &rest),
-    }
-    (proved, failed)
+    memo.remember(!proved.is_empty(), &rest);
+    Ok((proved, failed))
 }
 
 fn said(c: &Claim) -> String {
@@ -582,7 +606,7 @@ fn prove_now(exe: &Path, out: &Path, name: &str, deps: &[PathBuf], mut claims: V
         if std::fs::write(&thy, &text).is_err() {
             return (vec![], failed);
         }
-        let mut cmd = Command::new(exe);
+        let mut cmd = crate::proof_cache::prover(exe, false);
         for d in deps {
             cmd.arg("--use").arg(d);
         }
@@ -621,18 +645,19 @@ fn prove_now(exe: &Path, out: &Path, name: &str, deps: &[PathBuf], mut claims: V
 }
 
 fn once(exe: &Path, out: &Path, stem: &str, deps: &[PathBuf], text: &str) -> Result<(), String> {
-    let key = memo_key(text, deps);
-    if let Some(rest) = recall(out, stem, &key) {
+    let memo = Memo::new(exe, out, stem, text, deps)?;
+    if let Some(rest) = memo.recall() {
         return match rest.iter().find_map(|l| l.strip_prefix("err\t")) {
             Some(e) => Err(e.to_string()),
-            None => crate::project::record_uses(out, stem, deps),
+            None if rest.as_slice() == ["ok"] => crate::project::record_uses(out, stem, deps),
+            None => Err(format!("{stem}: invalid proof record")),
         };
     }
+    memo.allow_search()?;
     let got = once_now(exe, out, stem, deps, text);
-    match (&got, stamp(out, stem)) {
-        (Ok(()), Some(h)) => remember(out, stem, &key, &[format!("lib\t{h}")]),
-        (Ok(()), None) => remember(out, stem, &None, &[]),
-        (Err(e), _) => remember(out, stem, &key, &[format!("err\t{}", e.replace(['\t', '\n'], " "))]),
+    match &got {
+        Ok(()) => memo.remember(true, &["ok".to_string()]),
+        Err(e) => memo.remember(false, &[format!("err\t{}", e.replace(['\t', '\n'], " "))]),
     }
     got
 }
@@ -640,7 +665,7 @@ fn once(exe: &Path, out: &Path, stem: &str, deps: &[PathBuf], text: &str) -> Res
 fn once_now(exe: &Path, out: &Path, stem: &str, deps: &[PathBuf], text: &str) -> Result<(), String> {
     let thy = out.join(format!("{stem}.thy"));
     std::fs::write(&thy, text).map_err(|e| e.to_string())?;
-    let mut cmd = Command::new(exe);
+    let mut cmd = crate::proof_cache::prover(exe, false);
     for d in deps {
         cmd.arg("--use").arg(d);
     }
@@ -735,7 +760,7 @@ fn one(exe: &Path, out: &Path, j: &Job, totals: &HashMap<String, Result<u64, Str
         claims.push(Claim { name: u.claim.name.clone(), stmt: u.claim.stmt.clone(), proof: u.claim.proof.clone() });
     }
     let stmts: HashMap<String, String> = claims.iter().map(|c| (c.name.clone(), c.stmt.split_whitespace().collect::<Vec<_>>().join(" "))).collect();
-    let (proved, failed) = prove(exe, out, n, &j.deps, claims);
+    let (proved, failed) = prove(exe, out, n, &j.deps, claims)?;
     let ok = |t: &str| proved.iter().any(|p| p == t);
     let mut pinned: Vec<(String, String)> = vec![];
     let mut missing = vec![];
@@ -948,7 +973,7 @@ fn one(exe: &Path, out: &Path, j: &Job, totals: &HashMap<String, Result<u64, Str
     let secs = start.elapsed().as_secs_f64();
     fields.push(format!("\"seconds\": {secs:.2}"));
     let path = out.join(format!("{n}.freedom.json"));
-    std::fs::write(&path, format!("{{\n  {}\n}}\n", fields.join(",\n  "))).map_err(|e| format!("{}: {e}", path.display()))?;
+    crate::pool::write_generated(&path, format!("{{\n  {}\n}}\n", fields.join(",\n  "))).map_err(|e| format!("{}: {e}", path.display()))?;
     let row = [result_fixed, bytes_fixed, Some(stack_n.is_some()), Some(stack_n.is_some()), Some(steps_ok), j.f.reads.as_ref().map(|_| false)];
     let counted = counted.map(|(c, _)| c.bound);
     Ok((Report { name: n.clone(), changed, stack: stack_n, steps, counted, free: clause(&j.f), pinned, missing, row, secs }, total_out))
@@ -1120,7 +1145,7 @@ pub fn pin(root: &Path, exe: &Path, out: &Path, reports: &[Report], deps: &HashM
             if std::fs::write(&thy, text).is_err() {
                 return false;
             }
-            let mut cmd = Command::new(exe);
+            let mut cmd = crate::proof_cache::prover(exe, false);
             for d in &uses {
                 cmd.arg("--use").arg(d);
             }

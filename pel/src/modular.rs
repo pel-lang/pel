@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 mod flat;
 mod share;
-pub(crate) use flat::measure;
+pub(crate) use flat::{measure, Batches};
 
 fn kind(f: &FnDef) -> Res<&str> {
     match &f.result {
@@ -2325,17 +2325,56 @@ pub fn link_modules(face: &[Item], label: &str, parts: &[&str]) -> Res<String> {
     Ok(out + &link(face, label, parts, &[])?)
 }
 
+pub(crate) struct Component {
+    pub calls: Vec<String>,
+    pub frame: Option<usize>,
+    pub depth: usize,
+    pub cycle: bool,
+    pub events: bool,
+    pub convention: Option<String>,
+}
+
+pub(crate) struct Plan {
+    pub text: String,
+    pub batches: Option<Batches>,
+}
+
+pub(crate) fn link_project(face: &[Item], graph: &HashMap<&str, Component>, claims: &[(String, String)]) -> Res<Plan> {
+    fn expand<'a>(name: &'a str, graph: &'a HashMap<&str, Component>, seen: &mut std::collections::HashSet<&'a str>, compact: bool) -> Res<Node> {
+        let entry = graph.get(name).ok_or_else(|| format!("unknown link component {name}"))?;
+        let mut kids = vec![];
+        if !compact || seen.insert(name) {
+            for callee in &entry.calls {
+                kids.push(expand(callee, graph, seen, compact)?);
+            }
+        }
+        Ok(Node {
+            module: format!("pel_{name}"), spec: name.to_string(), area: entry.frame.unwrap_or_default(), deep: entry.depth,
+            cyc: entry.cycle, ev: entry.events, conv: entry.convention.as_ref().map(|c| format!("({c})")), kids, framed: entry.frame.is_some(),
+        })
+    }
+
+    let compact = claims.is_empty() && flat::enabled() && graph.iter().all(|(n, entry)| {
+        !entry.cycle && !entry.events && entry.convention.is_none() && flat::measured(n)
+    });
+    let root = expand("main", graph, &mut std::collections::HashSet::new(), compact)?;
+    assemble(face, "program", root, claims, true)
+}
+
 pub fn link(face: &[Item], label: &str, parts: &[&str], claims: &[(String, String)]) -> Res<String> {
+    Ok(assemble(face, label, tree(parts)?, claims, false)?.text)
+}
+
+fn assemble(face: &[Item], label: &str, root: Node, claims: &[(String, String)], split: bool) -> Res<Plan> {
     let f = declared(face)?;
     let g = checked(f)?;
-    let root = tree(parts)?;
     if root.spec != f.name {
         return Err(format!("the first module does not implement {}", f.name));
     }
     if root.ev {
-        return link_ev(f, label, &root);
+        return Ok(Plan { text: link_ev(f, label, &root)?, batches: None });
     }
-    let flat = flat::link(&root, label, claims.is_empty())?;
+    let flat = flat::link(&root, label, claims.is_empty(), split)?;
     let root = share::dedup(root);
     let code = format!("(within p (p + {label}_size) (fetch h))");
     let mut lay = Layout {
@@ -2572,7 +2611,7 @@ pub fn link(face: &[Item], label: &str, parts: &[&str], claims: &[(String, Strin
     if let Some(abi) = &f.signed_abi {
         out += &abi.claim(label, g.unique.len());
     }
-    Ok(out)
+    Ok(Plan { text: out, batches: flat.and_then(|fl| fl.batches) })
 }
 
 fn image_of(lay: &Layout, label: &str) -> (String, String, String, String, String) {

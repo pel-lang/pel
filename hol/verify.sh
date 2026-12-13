@@ -3,6 +3,9 @@ set -e
 cd "$(dirname "$0")/.."
 [ -n "$PEL_NOBUILD" ] || cargo build -q --release -p pel-prover -p pel
 mkdir -p build
+export PEL_CHECK_READS=1
+go test hol/check.go hol/check_test.go
+python3 -I -B hol/test_devloop.py
 
 modules_and_cpu() {
   sh hol/modules.sh > build/modules.log 2>&1 || { cat build/modules.log; exit 1; }

@@ -117,3 +117,52 @@ fn logic_cannot_be_redefined_before_the_axioms() {
     assert!(select_axiom().is_err());
     assert!(infinity_axiom().is_err());
 }
+
+#[test]
+fn free_variables_survive_binding_opening_and_instantiation() {
+    let (p, q, r) = (b("p"), b("q"), b("r"));
+    let vars = |t: &Term| {
+        let mut out = vec![];
+        t.free_vars(&mut out);
+        out
+    };
+    let test = Term::eq(&Term::eq(&p, &q).unwrap(), &p).unwrap();
+    let f = Term::abs(&p, &test).unwrap();
+    assert_eq!(vars(&test), [p.clone(), q.clone()]);
+    assert_eq!(vars(&f), [q.clone()]);
+    assert!(!f.has_free(&p) && f.has_free(&q));
+    let g = Term::abs(&q, &f).unwrap();
+    assert!(vars(&g).is_empty());
+    let opened = g.open(&p).unwrap();
+    assert_eq!(vars(&opened), [p.clone()]);
+    assert_eq!(vars(&opened.open(&r).unwrap()), [r.clone(), p.clone()]);
+    let proof = Thm::refl(&f).unwrap();
+    let closed = Term::eq(&g, &g).unwrap();
+    let after = Thm::inst(&[(q, closed)], &proof).unwrap();
+    assert!(vars(after.concl()).is_empty());
+    let applied = Term::app(&f, &p).unwrap();
+    assert_eq!(vars(&applied), [b("q"), p]);
+    assert!(define("contains_free_input", &applied).is_err());
+}
+
+#[test]
+fn only_the_exported_proof_contributes_library_reads() {
+    use pel_hol::trace;
+    let root = std::env::temp_dir().join(format!("pel-reads-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let out = root.join("kept.holproof");
+    trace::record(&root.join("kept.part"), Default::default()).unwrap();
+    let id = Term::abs(&b("x"), &b("x")).unwrap();
+    let claim = Term::eq(&id, &id).unwrap();
+    let imported = |name: &str| trace::seal(&trace::external(name, &claim).unwrap()).unwrap();
+    let kept = imported("retained");
+    let _ = imported("unused");
+    let again = trace::seal(&kept).unwrap();
+    let result = trace::export(&out, &[("result".into(), again, true)]).unwrap();
+    let bytes = std::fs::read_to_string(&out).unwrap();
+    assert_eq!(bytes.len() as u64, result.bytes);
+    assert_eq!(result.reads, [('f', "retained".into())].into());
+    assert!(bytes.contains("NAMED retained\n"));
+    assert!(!bytes.contains("unused"));
+    std::fs::remove_dir_all(root).unwrap();
+}

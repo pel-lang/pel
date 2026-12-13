@@ -5,8 +5,11 @@ fn now() -> f64 {
 }
 
 fn put(line: String) {
-    let Ok(path) = std::env::var("PEL_PROFILE") else { return };
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+    static LOG: std::sync::LazyLock<Option<std::fs::File>> = std::sync::LazyLock::new(|| {
+        let path = std::env::var_os("PEL_PROFILE")?;
+        std::fs::OpenOptions::new().create(true).append(true).open(path).ok()
+    });
+    if let Some(mut f) = LOG.as_ref() {
         let _ = f.write_all(line.as_bytes());
     }
 }
@@ -18,4 +21,9 @@ pub fn mark(stage: &str) {
 pub fn run(name: &str, from: std::time::Instant, status: &str) {
     let wall = from.elapsed().as_secs_f64();
     put(format!("run\t{name}\t{:.3}\t{wall:.3}\t{status}\n", now() - wall));
+}
+
+pub fn auxiliary(name: &str, from: std::time::Instant, status: &str) {
+    let wall = from.elapsed().as_secs_f64();
+    put(format!("aux\t{name}\t{:.3}\t{wall:.3}\t{status}\n", now() - wall));
 }

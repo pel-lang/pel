@@ -430,69 +430,80 @@ impl Code {
     }
 }
 
-impl Run<'_> {
-    fn eval(&mut self, e: &E, env: &[V], depth: u32) -> Res<V> {
-        if self.fuel == 0 {
-            return Err("compute: out of fuel".into());
+impl<'a> Run<'a> {
+    fn eval<'e>(&mut self, mut e: &'e E, input: &[V], mut depth: u32) -> Res<V> where 'a: 'e {
+        let mut frame: Option<Vec<V>> = None;
+        loop {
+            if self.fuel == 0 {
+                return Err("compute: out of fuel".into());
+            }
+            self.fuel -= 1;
+            if depth > DEPTH {
+                return Err("compute: too deep".into());
+            }
+            let d = depth + 1;
+            let env = frame.as_deref().unwrap_or(input);
+            return Ok(match e {
+                E::Var(i) => env[*i].clone(),
+                E::Num(n) => V::N(*n),
+                E::Bool(b) => V::B(*b),
+                E::Data(c, args) => {
+                    let vals = args.iter().map(|a| self.eval(a, env, d)).collect::<Res<Vec<V>>>()?;
+                    let size = 1 + vals.len() as u64;
+                    if self.cells < size {
+                        return Err("compute: out of memory".into());
+                    }
+                    self.cells -= size;
+                    V::D(*c, vals.into())
+                }
+                E::Call(f, args) => {
+                    let vals = args.iter().map(|a| self.eval(a, env, d)).collect::<Res<Vec<V>>>()?;
+                    let fun = &self.code.funs[*f];
+                    if vals.len() != fun.arity {
+                        return Err("compute: wrong number of arguments".into());
+                    }
+                    frame = Some(vals);
+                    e = &fun.body;
+                    depth = d;
+                    continue;
+                }
+                E::Op(Op::Cond, args) => {
+                    e = match self.eval(&args[0], env, d)? {
+                        V::B(true) => &args[1],
+                        V::B(false) => &args[2],
+                        _ => return Err("compute: a condition is not a truth value".into()),
+                    };
+                    depth = d;
+                    continue;
+                }
+                E::Op(Op::And, args) => match self.truth(&args[0], env, d)? {
+                    true => V::B(self.truth(&args[1], env, d)?),
+                    false => V::B(false),
+                },
+                E::Op(Op::Or, args) => match self.truth(&args[0], env, d)? {
+                    true => V::B(true),
+                    false => V::B(self.truth(&args[1], env, d)?),
+                },
+                E::Op(Op::Not, args) => V::B(!self.truth(&args[0], env, d)?),
+                E::Op(Op::Suc, args) => V::N(self.number(&args[0], env, d)?.checked_add(1).ok_or("compute: overflow")?),
+                E::Op(op, args) => {
+                    let (a, b) = (self.number(&args[0], env, d)?, self.number(&args[1], env, d)?);
+                    match op {
+                        Op::Add => V::N(a.checked_add(b).ok_or("compute: overflow")?),
+                        Op::Mul => V::N(a.checked_mul(b).ok_or("compute: overflow")?),
+                        Op::Diff if a >= b => V::N(a - b),
+                        Op::Diff => return Err("compute: DIFF below zero is not known".into()),
+                        Op::Div | Op::Mod if b == 0 => return Err("compute: division by zero is not known".into()),
+                        Op::Div => V::N(a / b),
+                        Op::Mod => V::N(a % b),
+                        Op::Lt => V::B(a < b),
+                        Op::Le => V::B(a <= b),
+                        Op::Eq => V::B(a == b),
+                        _ => return Err("compute: bad operation".into()),
+                    }
+                }
+            });
         }
-        self.fuel -= 1;
-        if depth > DEPTH {
-            return Err("compute: too deep".into());
-        }
-        let d = depth + 1;
-        Ok(match e {
-            E::Var(i) => env[*i].clone(),
-            E::Num(n) => V::N(*n),
-            E::Bool(b) => V::B(*b),
-            E::Data(c, args) => {
-                let vals = args.iter().map(|a| self.eval(a, env, d)).collect::<Res<Vec<V>>>()?;
-                let size = 1 + vals.len() as u64;
-                if self.cells < size {
-                    return Err("compute: out of memory".into());
-                }
-                self.cells -= size;
-                V::D(*c, vals.into())
-            }
-            E::Call(f, args) => {
-                let vals = args.iter().map(|a| self.eval(a, env, d)).collect::<Res<Vec<V>>>()?;
-                let fun = &self.code.funs[*f];
-                if vals.len() != fun.arity {
-                    return Err("compute: wrong number of arguments".into());
-                }
-                self.eval(&fun.body, &vals, d)?
-            }
-            E::Op(Op::Cond, args) => match self.eval(&args[0], env, d)? {
-                V::B(true) => self.eval(&args[1], env, d)?,
-                V::B(false) => self.eval(&args[2], env, d)?,
-                _ => return Err("compute: a condition is not a truth value".into()),
-            },
-            E::Op(Op::And, args) => match self.truth(&args[0], env, d)? {
-                true => V::B(self.truth(&args[1], env, d)?),
-                false => V::B(false),
-            },
-            E::Op(Op::Or, args) => match self.truth(&args[0], env, d)? {
-                true => V::B(true),
-                false => V::B(self.truth(&args[1], env, d)?),
-            },
-            E::Op(Op::Not, args) => V::B(!self.truth(&args[0], env, d)?),
-            E::Op(Op::Suc, args) => V::N(self.number(&args[0], env, d)?.checked_add(1).ok_or("compute: overflow")?),
-            E::Op(op, args) => {
-                let (a, b) = (self.number(&args[0], env, d)?, self.number(&args[1], env, d)?);
-                match op {
-                    Op::Add => V::N(a.checked_add(b).ok_or("compute: overflow")?),
-                    Op::Mul => V::N(a.checked_mul(b).ok_or("compute: overflow")?),
-                    Op::Diff if a >= b => V::N(a - b),
-                    Op::Diff => return Err("compute: DIFF below zero is not known".into()),
-                    Op::Div | Op::Mod if b == 0 => return Err("compute: division by zero is not known".into()),
-                    Op::Div => V::N(a / b),
-                    Op::Mod => V::N(a % b),
-                    Op::Lt => V::B(a < b),
-                    Op::Le => V::B(a <= b),
-                    Op::Eq => V::B(a == b),
-                    _ => return Err("compute: bad operation".into()),
-                }
-            }
-        })
     }
 
     fn truth(&mut self, e: &E, env: &[V], depth: u32) -> Res<bool> {

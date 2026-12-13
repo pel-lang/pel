@@ -1,0 +1,250 @@
+{
+  "schema": "pel-calibration-1",
+  "loop": {
+    "result_sha256": "4a5096002bd36b349eb2e12c3ef90a8ef049b3c9ff8a55b6b9b148b76b93c589",
+    "tools": {
+      "pel": "77658a45d221ba7e5491f8d130d9c5df32148811cfcffef28299d96a8357425b",
+      "pel-prover": "ab27ed356334eb86b8ba5b3896adf3baf9e90ee7772cbba8b14e122c664e755c",
+      "pel-check": "e22c639137b7fdf9ba5fc252962a9293e242759e82387533a4c488114228a653",
+      "pel-verify": "3ed32c5baa529827d73dcbc348580b90e91e40b37c5e2b5ea9572fd5b3574922"
+    },
+    "jobs": 2,
+    "stages": {
+      "bootstrap": {
+        "wall_s": 23.501162,
+        "cpu_s": 13.382632,
+        "peak_mib": 606.203,
+        "provers": 32,
+        "misses": 30,
+        "auxiliary_misses": 1,
+        "paired_peak_mib": 617.453
+      },
+      "cold": {
+        "wall_s": 3.632564,
+        "cpu_s": 4.960343,
+        "peak_mib": 264.984,
+        "provers": 32,
+        "misses": 27,
+        "auxiliary_misses": 5,
+        "paired_peak_mib": 265.703
+      },
+      "warm": {
+        "wall_s": 0.069175,
+        "cpu_s": 0.079736,
+        "peak_mib": 16.562,
+        "provers": 0,
+        "misses": 0,
+        "auxiliary_misses": 0,
+        "paired_peak_mib": 17.281
+      },
+      "whitespace": {
+        "wall_s": 0.076713,
+        "cpu_s": 0.085201,
+        "peak_mib": 16.766,
+        "provers": 0,
+        "misses": 0,
+        "auxiliary_misses": 0,
+        "paired_peak_mib": 17.047
+      },
+      "edit": {
+        "wall_s": 1.12945,
+        "cpu_s": 1.139627,
+        "peak_mib": 138.5,
+        "provers": 6,
+        "misses": 5,
+        "auxiliary_misses": 1,
+        "paired_peak_mib": 137.875
+      },
+      "undo": {
+        "wall_s": 0.105451,
+        "cpu_s": 0.112024,
+        "peak_mib": 16.531,
+        "provers": 0,
+        "misses": 0,
+        "auxiliary_misses": 0,
+        "paired_peak_mib": 16.797
+      },
+      "contract": {
+        "wall_s": 1.436254,
+        "cpu_s": 1.434789,
+        "peak_mib": 238.062,
+        "provers": 16,
+        "misses": 3,
+        "auxiliary_misses": 2,
+        "paired_peak_mib": 234.125
+      },
+      "invalid": {
+        "wall_s": 1.031827,
+        "cpu_s": 0.81171,
+        "peak_mib": 136.375,
+        "provers": 3,
+        "misses": 3,
+        "auxiliary_misses": 0,
+        "paired_peak_mib": 136.688
+      },
+      "restore": {
+        "wall_s": 0.098458,
+        "cpu_s": 0.109955,
+        "peak_mib": 16.438,
+        "provers": 0,
+        "misses": 0,
+        "auxiliary_misses": 0,
+        "paired_peak_mib": 17.109
+      },
+      "relocate": {
+        "wall_s": 0.16935,
+        "cpu_s": 0.197197,
+        "peak_mib": 16.781,
+        "provers": 0,
+        "misses": 0,
+        "auxiliary_misses": 0,
+        "paired_peak_mib": 17.328
+      },
+      "second_consumer": {
+        "wall_s": 2.100044,
+        "cpu_s": 2.641188,
+        "peak_mib": 303.484,
+        "provers": 14,
+        "misses": 12,
+        "auxiliary_misses": 2,
+        "paired_peak_mib": 298.828
+      },
+      "loop": {
+        "wall_s": 4.770418,
+        "cpu_s": 2.929488,
+        "peak_mib": 334.766,
+        "provers": 8,
+        "misses": 7,
+        "auxiliary_misses": 1,
+        "paired_peak_mib": 337.531
+      },
+      "arena": {
+        "wall_s": 2.851529,
+        "cpu_s": 1.978861,
+        "peak_mib": 209.484,
+        "provers": 8,
+        "misses": 7,
+        "auxiliary_misses": 1,
+        "paired_peak_mib": 206.734
+      },
+      "approved": {
+        "wall_s": 0.085253,
+        "cpu_s": 0.079872,
+        "peak_mib": 16.531,
+        "provers": 0,
+        "misses": 0,
+        "auxiliary_misses": 0,
+        "paired_peak_mib": 17.0
+      },
+      "contract_replay": {
+        "wall_s": 5.105872,
+        "cpu_s": 4.062224,
+        "peak_mib": 233.859,
+        "paired_peak_mib": 162.438
+      },
+      "restore_replay": {
+        "wall_s": 4.284477,
+        "cpu_s": 3.873574,
+        "peak_mib": 243.641,
+        "paired_peak_mib": 162.109
+      },
+      "replay": {
+        "wall_s": 35.969379,
+        "cpu_s": 29.533906,
+        "peak_mib": 323.844,
+        "paired_peak_mib": 233.266
+      },
+      "pack": {
+        "wall_s": 0.900228,
+        "cpu_s": 0.79408,
+        "peak_mib": 23.141,
+        "paired_peak_mib": 18.375
+      },
+      "verify": {
+        "wall_s": 11.789322,
+        "cpu_s": 3.975186,
+        "peak_mib": 198.766,
+        "paired_peak_mib": 117.312
+      },
+      "roundtrip": {
+        "wall_s": 0.056871,
+        "cpu_s": 0.04666,
+        "peak_mib": 27.109,
+        "paired_peak_mib": 27.344
+      },
+      "approve": {
+        "wall_s": 0.041581,
+        "cpu_s": 0.0259,
+        "peak_mib": 14.484,
+        "paired_peak_mib": 14.828
+      },
+      "policy": {
+        "wall_s": 5.111985,
+        "cpu_s": 3.380644,
+        "peak_mib": 196.781,
+        "paired_peak_mib": 120.078
+      }
+    }
+  },
+  "scale": {
+    "result_sha256": "2c1eed44f4bf34cca1fd3b726fa8f17c380690d57f4c41c0ffae23a581175c4b",
+    "tools": {
+      "pel": "77658a45d221ba7e5491f8d130d9c5df32148811cfcffef28299d96a8357425b",
+      "pel-prover": "ab27ed356334eb86b8ba5b3896adf3baf9e90ee7772cbba8b14e122c664e755c",
+      "pel-check": "a7d275855372c91fce58980c8ff144aa76118a4bb5ffc2a1044390114e20e526"
+    },
+    "jobs": 4,
+    "stages": {
+      "cold": {
+        "wall_s": 1245.72758,
+        "cpu_s": 2578.649974,
+        "peak_mib": 6032.594,
+        "provers": 1291,
+        "misses": 1085,
+        "auxiliary_misses": 205
+      },
+      "warm": {
+        "wall_s": 3.55371,
+        "cpu_s": 4.952514,
+        "peak_mib": 303.734,
+        "provers": 0,
+        "misses": 0,
+        "auxiliary_misses": 0
+      },
+      "edit": {
+        "wall_s": 10.261611,
+        "cpu_s": 12.572412,
+        "peak_mib": 1809.062,
+        "provers": 8,
+        "misses": 5,
+        "auxiliary_misses": 1
+      },
+      "invalid": {
+        "wall_s": 4.545727,
+        "cpu_s": 5.149918,
+        "peak_mib": 292.5,
+        "provers": 4,
+        "misses": 3,
+        "auxiliary_misses": 0
+      },
+      "restore": {
+        "wall_s": 4.086809,
+        "cpu_s": 5.636742,
+        "peak_mib": 302.219,
+        "provers": 0,
+        "misses": 0,
+        "auxiliary_misses": 0
+      },
+      "replay": {
+        "wall_s": 315.501143,
+        "cpu_s": 587.478117,
+        "peak_mib": 2865.359
+      },
+      "edit_replay": {
+        "wall_s": 188.763073,
+        "cpu_s": 342.362519,
+        "peak_mib": 2636.641
+      }
+    }
+  }
+}

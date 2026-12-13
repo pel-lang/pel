@@ -1,22 +1,46 @@
-use crate::term::{Kind, Name, Term, Type};
+use crate::term::{FxMap, Kind, Name, Term, Type};
 use crate::thm::{events_from, Event, Step, Thm};
 use crate::Res;
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 
+#[derive(Hash, PartialEq, Eq)]
+enum Row {
+    Unary(&'static str, usize),
+    Binary(&'static str, usize, usize),
+    Name(&'static str, Name, usize),
+    Other(String),
+}
+
+impl Row {
+    fn intern(self, ids: &mut FxMap<Row, usize>, out: &mut String) -> usize {
+        let n = ids.len();
+        *ids.entry(self).or_insert_with_key(|row| {
+            match row {
+                Row::Unary(op, a) => writeln!(out, "{op} {a}"),
+                Row::Binary(op, a, b) => writeln!(out, "{op} {a} {b}"),
+                Row::Name(op, name, ty) => writeln!(out, "{op} {name} {ty}"),
+                Row::Other(text) => writeln!(out, "{text}"),
+            }.unwrap();
+            n
+        })
+    }
+}
+
 #[derive(Default)]
 struct Writer {
     out: String,
-    types: HashMap<Type, usize>,
-    terms: HashMap<*const (), usize>,
-    shapes: HashMap<String, usize>,
-    thms: HashMap<*const (), usize>,
-    steps: HashMap<String, usize>,
+    types: FxMap<Type, usize>,
+    terms: FxMap<*const (), usize>,
+    shapes: FxMap<Row, usize>,
+    thms: FxMap<*const (), usize>,
+    steps: FxMap<Row, usize>,
     uses: BTreeSet<usize>,
+    reads: Vec<(char, Name)>,
 }
 
 impl Writer {
@@ -32,6 +56,9 @@ impl Writer {
         let text = match t {
             Type::Var(n) => format!("tv {n}"),
             Type::App(n, args) => {
+                if !matches!(&**n, "bool" | "ind" | "fun") {
+                    self.reads.push(('t', n.clone()));
+                }
                 let mut text = format!("ta {n}");
                 for a in args.iter() {
                     let _ = write!(text, " {}", self.ty(a));
@@ -49,48 +76,47 @@ impl Writer {
         if let Some(n) = self.terms.get(&t.key()) {
             return *n;
         }
-        let text = match t.kind() {
-            Kind::Var(n) => format!("v {n} {}", self.ty(t.ty())),
-            Kind::Const(n) => format!("c {n} {}", self.ty(t.ty())),
-            Kind::Bound(i) => format!("b {i} {}", self.ty(t.ty())),
-            Kind::App(f, x) => format!("a {} {}", self.term(f), self.term(x)),
-            Kind::Abs(_, body) => {
-                let ty = self.ty(t.ty());
-                format!("l {ty} {}", self.term(body))
+        let row = match t.kind() {
+            Kind::Var(n) => Row::Name("v", n.clone(), self.ty(t.ty())),
+            Kind::Const(n) => {
+                if !matches!(&**n, "=" | "@") {
+                    self.reads.push(('c', n.clone()));
+                }
+                Row::Name("c", n.clone(), self.ty(t.ty()))
             }
+            Kind::Bound(i) => Row::Binary("b", *i as usize, self.ty(t.ty())),
+            Kind::App(f, x) => Row::Binary("a", self.term(f), self.term(x)),
+            Kind::Abs(_, body) => Row::Binary("l", self.ty(t.ty()), self.term(body)),
         };
-        let n = match self.shapes.get(&text) {
-            Some(n) => *n,
-            None => {
-                self.line(&text);
-                let n = self.shapes.len();
-                self.shapes.insert(text, n);
-                n
-            }
-        };
+        let n = row.intern(&mut self.shapes, &mut self.out);
         self.terms.insert(t.key(), n);
         n
+    }
+
+    fn reference(&mut self, op: &str, kind: char, name: &Name) -> Row {
+        self.reads.push((kind, name.clone()));
+        Row::Other(format!("{op} {name}"))
     }
 
     fn thm(&mut self, t: &Thm) -> usize {
         if let Some(n) = self.thms.get(&t.key()) {
             return *n;
         }
-        let text = match t.step() {
-            Step::Refl(a) => format!("REFL {}", self.term(a)),
-            Step::Trans(a, b) => format!("TRANS {} {}", self.thm(a), self.thm(b)),
-            Step::Comb(a, b) => format!("COMB {} {}", self.thm(a), self.thm(b)),
-            Step::Abs(x, a) => format!("ABS {} {}", self.term(x), self.thm(a)),
-            Step::Beta(a) => format!("BETA {}", self.term(a)),
-            Step::Assume(a) => format!("ASSUME {}", self.term(a)),
-            Step::EqMp(a, b) => format!("EQMP {} {}", self.thm(a), self.thm(b)),
-            Step::Deduct(a, b) => format!("DEDUCT {} {}", self.thm(a), self.thm(b)),
+        let row = match t.step() {
+            Step::Refl(a) => Row::Unary("REFL", self.term(a)),
+            Step::Trans(a, b) => Row::Binary("TRANS", self.thm(a), self.thm(b)),
+            Step::Comb(a, b) => Row::Binary("COMB", self.thm(a), self.thm(b)),
+            Step::Abs(x, a) => Row::Binary("ABS", self.term(x), self.thm(a)),
+            Step::Beta(a) => Row::Unary("BETA", self.term(a)),
+            Step::Assume(a) => Row::Unary("ASSUME", self.term(a)),
+            Step::EqMp(a, b) => Row::Binary("EQMP", self.thm(a), self.thm(b)),
+            Step::Deduct(a, b) => Row::Binary("DEDUCT", self.thm(a), self.thm(b)),
             Step::InstType(map, a) => {
                 let mut text = format!("INSTTYPE {}", self.thm(a));
                 for (n, t) in map {
                     let _ = write!(text, " {n} {}", self.ty(t));
                 }
-                text
+                Row::Other(text)
             }
             Step::Inst(map, a) => {
                 let mut text = format!("INST {}", self.thm(a));
@@ -98,39 +124,33 @@ impl Writer {
                     let x = self.term(x);
                     let _ = write!(text, " {x} {}", self.term(t));
                 }
-                text
+                Row::Other(text)
             }
-            Step::Define(n) => format!("DEF {n}"),
-            Step::TypeAbsRep(n) => format!("ABSREP {n}"),
-            Step::TypeRepAbs(n) => format!("REPABS {n}"),
-            Step::Axiom(n) => format!("AXIOM {n}"),
-            Step::Named(n) => format!("NAMED {n}"),
+            Step::Define(n) => self.reference("DEF", 'd', n),
+            Step::TypeAbsRep(n) => self.reference("ABSREP", 't', n),
+            Step::TypeRepAbs(n) => self.reference("REPABS", 't', n),
+            Step::Axiom(n) => Row::Other(format!("AXIOM {n}")),
+            Step::Named(n) => self.reference("NAMED", 'f', n),
             Step::Compute(code, t) => {
                 let mut text = format!("COMPUTE {}", self.term(t));
                 for list in [code.rules(), code.eqs()] {
-                    let ids: Vec<usize> = list.iter().map(|th| self.thm(th)).collect();
-                    let _ = write!(text, " {}", ids.len());
-                    ids.iter().for_each(|i| text += &format!(" {i}"));
+                    let _ = write!(text, " {}", list.len());
+                    for th in list {
+                        let _ = write!(text, " {}", self.thm(th));
+                    }
                 }
-                let ids: Vec<usize> = code.ctors().iter().map(|c| self.term(c)).collect();
-                let _ = write!(text, " {}", ids.len());
-                ids.iter().for_each(|i| text += &format!(" {i}"));
-                text
+                let _ = write!(text, " {}", code.ctors().len());
+                for c in code.ctors() {
+                    let _ = write!(text, " {}", self.term(c));
+                }
+                Row::Other(text)
             }
             Step::Sealed(id) => {
                 self.uses.insert(*id);
-                format!("SEALED {id}")
+                Row::Unary("SEALED", *id)
             }
         };
-        let n = match self.steps.get(&text) {
-            Some(n) => *n,
-            None => {
-                self.line(&text);
-                let n = self.steps.len();
-                self.steps.insert(text, n);
-                n
-            }
-        };
+        let n = row.intern(&mut self.steps, &mut self.out);
         self.thms.insert(t.key(), n);
         n
     }
@@ -141,6 +161,12 @@ struct Block {
     start: u64,
     len: usize,
     uses: BTreeSet<usize>,
+    reads: Vec<(char, Name)>,
+}
+
+pub struct Export {
+    pub bytes: u64,
+    pub reads: BTreeSet<(char, String)>,
 }
 
 struct Recorder {
@@ -165,7 +191,7 @@ impl Recorder {
     fn block(&mut self, w: Writer, id: Option<usize>) -> Res<()> {
         let text = format!("begin\n{}", w.out);
         self.file.write_all(text.as_bytes()).map_err(failed(&self.path))?;
-        self.blocks.push(Block { id, start: self.end, len: text.len(), uses: w.uses });
+        self.blocks.push(Block { id, start: self.end, len: text.len(), uses: w.uses, reads: w.reads });
         self.end += text.len() as u64;
         Ok(())
     }
@@ -205,7 +231,7 @@ impl Recorder {
         Ok(t.seal(id))
     }
 
-    fn finish(mut self, out: &Path, results: &[(Name, Thm, bool)]) -> Res<u64> {
+    fn finish(mut self, out: &Path, results: &[(Name, Thm, bool)]) -> Res<Export> {
         self.flush()?;
         for (name, t, shown) in results {
             let mut w = Writer::default();
@@ -216,9 +242,11 @@ impl Recorder {
         }
         let mut needed: BTreeSet<usize> = BTreeSet::new();
         let mut keep = vec![];
-        for b in self.blocks.iter().rev() {
+        let mut reads = BTreeSet::new();
+        for b in self.blocks.into_iter().rev() {
             if b.id.is_none_or(|id| needed.contains(&id)) {
-                needed.extend(&b.uses);
+                needed.extend(b.uses);
+                reads.extend(b.reads);
                 keep.push((b.start, b.len));
             }
         }
@@ -236,7 +264,7 @@ impl Recorder {
             size += len as u64;
         }
         std::fs::remove_file(&self.path).map_err(failed(&self.path))?;
-        Ok(size)
+        Ok(Export { bytes: size, reads: reads.into_iter().map(|(kind, name)| (kind, name.to_string())).collect() })
     }
 }
 
@@ -266,6 +294,10 @@ pub fn external(name: &str, concl: &Term) -> Res<Thm> {
 }
 
 pub fn finish(out: &Path, results: &[(Name, Thm, bool)]) -> Res<u64> {
+    Ok(export(out, results)?.bytes)
+}
+
+pub fn export(out: &Path, results: &[(Name, Thm, bool)]) -> Res<Export> {
     let recorder = RECORDER.with(|r| r.borrow_mut().take()).ok_or("nothing was recorded")?;
     recorder.finish(out, results)
 }

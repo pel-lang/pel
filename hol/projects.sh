@@ -365,7 +365,7 @@ C=build/projects/certs
 rm -rf $C
 mkdir -p $C
 cp examples/count/*.* $C/
-./target/release/pel build $C > $C.log 2>&1 || { cat $C.log; exit 1; }
+PEL_PROOF_CACHE_MB=0 ./target/release/pel build $C > $C.log 2>&1 || { cat $C.log; exit 1; }
 grep -q "main meets its contract: searched: [1-9][0-9]* labels, replayed: 0" $C.log || { cat $C.log; exit 1; }
 test -s $C/build/main.cert
 PEL_FRESH=1 ./target/release/pel build $C > $C.again.log 2>&1 || { cat $C.again.log; exit 1; }
@@ -1236,7 +1236,7 @@ both() {
   rm -rf build/projects/$1_slow
   mkdir -p build/projects/$1_slow
   cp examples/$1/*.* build/projects/$1_slow/
-  PEL_COMPUTE=0 PEL_CACHE="$(pwd)/build/cache_slow" python3 -I hol/guard.py ./target/release/pel build build/projects/$1_slow > build/projects/$1_slow.out 2>&1 || { cat build/projects/$1_slow.out; exit 1; }
+  PEL_MODEL= PEL_COMPUTE=0 PEL_CACHE="$(pwd)/build/cache_slow" python3 -I hol/guard.py ./target/release/pel build build/projects/$1_slow > build/projects/$1_slow.out 2>&1 || { cat build/projects/$1_slow.out; exit 1; }
   for f in build/projects/$1/build/*.lib; do
     grep -v '^reads \|^read ' "$f" > build/projects/$1_slow.a || true
     grep -v '^reads \|^read ' build/projects/$1_slow/build/$(basename "$f") > build/projects/$1_slow.b || true
@@ -1247,9 +1247,11 @@ both() {
 rm -rf build/cache_slow
 both copy
 both upcase
+fast_model=$(dirname "$(grep '/base.lib$' build/projects/copy/build/main_face.uses | head -1)")
+test -s "$fast_model/base.lib"
 for f in build/cache_slow/model-*/*.lib; do
   grep -v '^reads \|^read ' "$f" > build/projects/model_slow.a || true
-  grep -v '^reads \|^read ' build/cache/$(basename $(dirname "$f"))/$(basename "$f") > build/projects/model_slow.b || true
+  grep -v '^reads \|^read ' "$fast_model/$(basename "$f")" > build/projects/model_slow.b || true
   cmp build/projects/model_slow.a build/projects/model_slow.b || { echo "$f differs"; exit 1; }
 done
 echo "compute: the model has the same statements with and without compute"
@@ -1282,7 +1284,11 @@ tail -n 1 build/projects/freedom.md
 python3 -I hol/roundtrip.py --quiet examples/upcase build/projects/upcase/build $(for pn in $projects; do echo examples/${pn##*:} build/projects/${pn##*:}/build; done)
 python3 -I hol/roundtrip.py --quiet --attack examples/upcase build/projects/upcase/build $(for pn in $projects; do echo examples/${pn##*:} build/projects/${pn##*:}/build; done)
 replay_projects() {
-  python3 -I hol/checkall.py --go ./target/release/pel-check --py upcase,add --since build/checkall/projects.start --log build/checkall/projects build/projects build/cache build/cache_slow
+  set -- build/projects
+  for d in build/cache/model-* build/cache/extension-* build/cache_slow/model-* build/cache_slow/extension-*; do
+    if [ -d "$d" ]; then set -- "$@" "$d"; fi
+  done
+  python3 -I hol/checkall.py --go ./target/release/pel-check --py upcase,add --since build/checkall/projects.start --log build/checkall/projects "$@"
 }
 if [ "${1:-}" = "--separate-budget" ]; then
   replay_projects

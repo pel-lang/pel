@@ -1,11 +1,12 @@
 use crate::lower::Place;
+use crate::proof_cache::{Key, Products};
 use crate::Res;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 type Places = Vec<(u32, Vec<(String, Place)>)>;
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, Debug)]
 struct Info {
     heads: Places,
     points: Places,
@@ -38,29 +39,43 @@ pub(crate) fn linked(line: u32, whats: &[&str], theorem: &str, binders: &[(Strin
 }
 
 pub fn generated(unit: &str) {
-    let info = NOW.with(|n| std::mem::take(&mut *n.borrow_mut()));
+    let mut info = NOW.with(|n| std::mem::take(&mut *n.borrow_mut()));
+    for (_, vars) in info.points.iter_mut().chain(&mut info.heads) {
+        vars.sort_by(|a, b| a.0.cmp(&b.0));
+    }
     if let Ok(mut d) = DONE.lock() {
         d.get_or_insert_with(HashMap::new).insert(unit.to_string(), info);
     }
 }
 
 fn quoted(s: &str) -> String {
-    let mut out = String::from("\"");
-    for c in s.chars() {
-        match c {
-            '"' => out += "\\\"",
-            '\\' => out += "\\\\",
-            '\n' => out += "\\n",
-            '\t' => out += "\\t",
-            c if (c as u32) < 32 => out += &format!("\\u{:04x}", c as u32),
-            c => out.push(c),
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    let mut start = 0;
+    for (i, byte) in s.bytes().enumerate() {
+        if byte >= 32 && byte != b'"' && byte != b'\\' {
+            continue;
         }
+        out.push_str(&s[start..i]);
+        match byte {
+            b'"' => out += "\\\"",
+            b'\\' => out += "\\\\",
+            b'\n' => out += "\\n",
+            b'\t' => out += "\\t",
+            c => out += &format!("\\u{c:04x}"),
+        }
+        start = i + 1;
     }
-    out + "\""
+    out.push_str(&s[start..]);
+    out.push('"');
+    out
 }
 
 fn unesc(s: &str) -> String {
-    let mut out = String::new();
+    if !s.contains('\\') {
+        return s.to_owned();
+    }
+    let mut out = String::with_capacity(s.len());
     let mut it = s.chars();
     while let Some(c) = it.next() {
         match (c, c == '\\') {
@@ -97,12 +112,24 @@ pub struct Row {
 
 pub fn rows(out: &Path, unit: &str) -> Vec<Row> {
     let text = std::fs::read_to_string(out.join(format!("{unit}_body.labels.tsv"))).unwrap_or_default();
-    let mut all: Vec<Row> = vec![];
+    let mut order = HashMap::new();
+    let mut records = vec![];
     for l in text.lines() {
-        let f: Vec<String> = l.split('\t').map(unesc).collect();
-        if f.len() < 15 {
+        let mut fields = l.split('\t');
+        let Some(name) = fields.nth(1) else { continue };
+        if fields.nth(12).is_none() {
             continue;
         }
+        let i = *order.entry(name).or_insert(records.len());
+        if i == records.len() {
+            records.push(l);
+        } else {
+            records[i] = l;
+        }
+    }
+    let mut all = Vec::with_capacity(records.len());
+    for l in records {
+        let f: Vec<String> = l.split('\t').take(15).map(unesc).collect();
         let r = Row {
             seq: f[0].parse().unwrap_or(0),
             name: f[1].clone(),
@@ -120,10 +147,7 @@ pub fn rows(out: &Path, unit: &str) -> Vec<Row> {
             goal: f[13].clone(),
             hyps: f[14].split('\u{1e}').filter(|h| !h.is_empty()).map(|h| h.split_once('\u{1f}').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or((h.to_string(), String::new()))).collect(),
         };
-        match all.iter_mut().find(|x| x.name == r.name) {
-            Some(x) => *x = r,
-            None => all.push(r),
-        }
+        all.push(r);
     }
     all.sort_by_key(|r| r.seq);
     all
@@ -178,8 +202,7 @@ fn binders(info: &Info, r: &Row) -> (String, String) {
         "entry" | "after_body" => heads.or(points),
         _ => points.or(heads),
     };
-    let mut vars: Vec<&(String, Place)> = scope.map(|s| s.1.iter().collect()).unwrap_or_default();
-    vars.sort_by(|a, b| a.0.cmp(&b.0));
+    let vars = scope.map(|s| s.1.as_slice()).unwrap_or_default();
     let src: Vec<String> = vars
         .iter()
         .map(|(x, p)| {
@@ -201,6 +224,24 @@ fn binders(info: &Info, r: &Row) -> (String, String) {
 
 pub fn link(root: &Path, out: &Path, unit: &str, file: &str, ok: bool) -> Res<()> {
     let info = DONE.lock().ok().and_then(|d| d.as_ref().and_then(|m| m.get(unit).cloned())).unwrap_or_default();
+    let id = crate::evidence::build_id();
+    let cached = ok && !root.join(format!("{unit}.labels")).try_exists().unwrap_or(true);
+    let saved = cached.then(|| {
+        static FORMAT: std::sync::LazyLock<[u8; 32]> = std::sync::LazyLock::new(|| crate::digest::sha256(include_bytes!("label.rs")));
+        let key = Key::generated(&[&*FORMAT, unit.as_bytes(), file.as_bytes(), id.as_bytes(), format!("{info:?}").as_bytes()]);
+        let mut files = vec![format!("{unit}.link.json")];
+        let labels = format!("{unit}_body.labels.tsv");
+        if out.join(&labels).try_exists().unwrap_or(true) {
+            files.push(labels);
+        }
+        (Products::group(format!("{unit}.link"), files), key)
+    });
+    if let Some((files, key)) = &saved {
+        if !std::env::var("PEL_FRESH").is_ok_and(|v| v == "1") && files.valid(out, key, true) {
+            prune(out, unit);
+            return Ok(());
+        }
+    }
     let rows = rows(out, unit);
     let mut items = vec![];
     for r in &rows {
@@ -240,12 +281,15 @@ pub fn link(root: &Path, out: &Path, unit: &str, file: &str, ok: bool) -> Res<()
     let path = out.join(format!("{unit}.link.json"));
     let text = format!(
         "{{ \"schema\": \"pel-link-1\", \"build_id\": {}, \"function\": {}, \"file\": {}, \"proved\": {ok}, \"labels\": [\n{}\n] }}\n",
-        crate::evidence::build_id(),
+        id,
         quoted(unit),
         quoted(file),
         items.join(",\n")
     );
     std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Some((files, key)) = saved {
+        let _ = files.seal(out, &key);
+    }
     if ok {
         prune(out, unit);
         for (n, line, proof, _) in entries(root, unit)? {
@@ -299,7 +343,7 @@ pub fn given(root: &Path, out: &Path, unit: &str) -> Res<()> {
     let target = out.join(format!("{unit}_body.given"));
     let list = entries(root, unit)?;
     if list.is_empty() {
-        let _ = std::fs::remove_file(&target);
+        let _ = crate::pool::remove_if_present(&target);
         return Ok(());
     }
     let labels = root.join(format!("{unit}.labels"));

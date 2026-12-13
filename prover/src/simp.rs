@@ -3,7 +3,7 @@ use crate::syntax::{is_const, strip_app, term};
 use crate::Res;
 use pel_hol::term::{Kind, Name, Term, Type};
 use pel_hol::thm::Thm;
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
 
 #[derive(Default, Clone)]
@@ -138,17 +138,81 @@ pub fn fuel(n: u32) -> u32 {
 
 pub struct Rule {
     vars: Vec<Term>,
-    conds: usize,
     lhs: Term,
     head: Option<(Name, usize)>,
-    thm: Thm,
-    open: Thm,
-    wants: Vec<Thm>,
+    equation: Equation,
+    conds: Vec<Term>,
+    proof: OnceCell<Res<Rewrite>>,
     ordered: bool,
     mono: bool,
     ground: bool,
     args: Vec<Arg>,
     still: bool,
+}
+
+#[derive(Clone)]
+enum Step {
+    Specialize(Term),
+    Left,
+    Right,
+    Undisch,
+    Sym,
+    Truth,
+    False,
+    Flip,
+}
+
+#[derive(Clone)]
+struct Equation {
+    source: Thm,
+    conclusion: Term,
+    steps: Vec<Step>,
+}
+
+struct Rewrite {
+    open: Thm,
+    thm: Thm,
+    wants: Vec<Thm>,
+}
+
+impl Equation {
+    fn new(source: Thm) -> Equation {
+        Equation { conclusion: source.concl().clone(), source, steps: vec![] }
+    }
+
+    fn step(mut self, op: Step, conclusion: Term) -> Self {
+        self.steps.push(op);
+        self.conclusion = conclusion;
+        self
+    }
+
+    fn prove(&self, conds: &[Term]) -> Res<Rewrite> {
+        let mut t = self.source.clone();
+        for op in &self.steps {
+            t = match op {
+                Step::Specialize(x) => spec(x, &t)?,
+                Step::Left => conjunct1(&t)?,
+                Step::Right => conjunct2(&t)?,
+                Step::Undisch => undisch(&t)?,
+                Step::Sym => sym(&t)?,
+                Step::Truth => eqt_intro(&t)?,
+                Step::False => eqf_intro(&t)?,
+                Step::Flip => {
+                    let eq = dest_unary("~", t.concl()).ok_or("expected a negation")?;
+                    let (x, y) = eq.dest_eq().ok_or("expected an equation")?;
+                    let flipped = Thm::assume(&Term::eq(y, x)?)?;
+                    let no = mp(&not_elim(&t)?, &sym(&flipped)?)?;
+                    eqf_intro(&not_intro(&disch(flipped.concl(), &no)?)?)?
+                }
+            };
+        }
+        if t.concl() != &self.conclusion {
+            return Err("rewrite rule differs from its derived equation".into());
+        }
+        let thm = conds.iter().rev().try_fold(t.clone(), |th, c| disch(c, &th))?;
+        let wants = conds.iter().map(Thm::assume).collect::<Res<_>>()?;
+        Ok(Rewrite { open: t, thm, wants })
+    }
 }
 
 enum Arg {
@@ -233,21 +297,21 @@ fn abs_tyvars(t: &Term) -> bool {
     }
 }
 
-fn rules_into(th: &Thm, vars: Vec<Term>, conds: Vec<Term>, out: &mut Vec<Rc<Rule>>) -> Res<()> {
-    let c = th.concl().clone();
-    if let Some((x, _)) = open_quant("!", &c) {
+fn rules_into(th: Equation, vars: Vec<Term>, conds: Vec<Term>, out: &mut Vec<Rc<Rule>>) -> Res<()> {
+    let c = th.conclusion.clone();
+    if let Some((x, body)) = open_quant("!", &c) {
         let mut vars = vars;
         vars.push(x.clone());
-        return rules_into(&spec(&x, th)?, vars, conds, out);
+        return rules_into(th.step(Step::Specialize(x), body), vars, conds, out);
     }
-    if dest_binary("/\\", &c).is_some() {
-        rules_into(&conjunct1(th)?, vars.clone(), conds.clone(), out)?;
-        return rules_into(&conjunct2(th)?, vars, conds, out);
+    if let Some((a, b)) = dest_binary("/\\", &c) {
+        rules_into(th.clone().step(Step::Left, a), vars.clone(), conds.clone(), out)?;
+        return rules_into(th.step(Step::Right, b), vars, conds, out);
     }
-    if let Some((a, _)) = dest_binary("==>", &c) {
+    if let Some((a, b)) = dest_binary("==>", &c) {
         let mut conds = conds;
         conds.push(a);
-        return rules_into(&undisch(th)?, vars, conds, out);
+        return rules_into(th.step(Step::Undisch, b), vars, conds, out);
     }
     let usable = |l: &Term, r: &Term| {
         let mut free = vec![];
@@ -257,47 +321,41 @@ fn rules_into(th: &Thm, vars: Vec<Term>, conds: Vec<Term>, out: &mut Vec<Rc<Rule
     };
     let eq = match c.dest_eq() {
         Some((l, r)) if usable(l, r) && !occurs(l, r) => th.clone(),
-        Some((l, r)) if usable(r, l) && !occurs(r, l) => sym(th)?,
+        Some((l, r)) if usable(r, l) && !occurs(r, l) => th.clone().step(Step::Sym, Term::eq(r, l)?),
         _ if is_const(&c, "T") => return Ok(()),
         _ => match dest_unary("~", &c) {
-            Some(_) => eqf_intro(th)?,
-            None => eqt_intro(th)?,
+            Some(a) => th.clone().step(Step::False, Term::eq(&a, &Term::constant("F", Type::bool())?)?),
+            None => th.clone().step(Step::Truth, Term::eq(&c, &Term::constant("T", Type::bool())?)?),
         },
     };
-    let Some((l, r)) = eq.concl().dest_eq().map(|(l, r)| (l.clone(), r.clone())) else {
-        return Ok(());
-    };
-    if !usable(&l, &r) {
+    let (l, r) = eq.conclusion.dest_eq().ok_or("bad rewrite rule")?;
+    if !usable(l, r) {
         return Ok(());
     }
     let mut m = Match::default();
-    let ordered = match_term(&l, &r, &vars, &mut vec![], &mut m)
+    let ordered = match_term(l, r, &vars, &mut vec![], &mut m)
         && m.terms.iter().all(|(_, t)| vars.contains(t));
     if let (Some(a), false) = (dest_unary("~", &c), ordered) {
         if let Some((x, y)) = a.dest_eq() {
-            let flipped = Thm::assume(&Term::eq(y, x)?)?;
-            let no = mp(&not_elim(th)?, &sym(&flipped)?)?;
-            let back = eqf_intro(&not_intro(&disch(flipped.concl(), &no)?)?)?;
-            push_rule(&back, &vars, &conds, false, out)?;
+            let back = Term::eq(&Term::eq(y, x)?, &Term::constant("F", Type::bool())?)?;
+            push_rule(th.step(Step::Flip, back), &vars, &conds, false, out)?;
         }
     }
-    push_rule(&eq, &vars, &conds, ordered, out)
+    push_rule(eq, &vars, &conds, ordered, out)
 }
 
-fn push_rule(eq: &Thm, vars: &[Term], conds: &[Term], ordered: bool, out: &mut Vec<Rc<Rule>>) -> Res<()> {
-    let (lhs, _) = eq.concl().dest_eq().ok_or("bad rewrite rule")?;
+fn push_rule(eq: Equation, vars: &[Term], conds: &[Term], ordered: bool, out: &mut Vec<Rc<Rule>>) -> Res<()> {
+    let (lhs, _) = eq.conclusion.dest_eq().ok_or("bad rewrite rule")?;
     let lhs = lhs.clone();
-    let thm = conds.iter().rev().try_fold(eq.clone(), |t, c| disch(c, &t))?;
     let head = match shape(&lhs) {
         (h, arity) => match h.kind() {
             Kind::Const(n) => Some((n.clone(), arity)),
             _ => None,
         },
     };
-    let wants = conds.iter().map(Thm::assume).collect::<Res<Vec<Thm>>>()?;
     let mono = !term_tyvars(&lhs);
     let ground = vars.is_empty() && mono && !abs_tyvars(&lhs);
-    let still = settled(thm.concl(), vars);
+    let still = settled(&eq.conclusion, vars) && conds.iter().all(|c| settled(c, vars));
     let mut args = vec![];
     if head.is_some() {
         let mut at = &lhs;
@@ -306,7 +364,7 @@ fn push_rule(eq: &Thm, vars: &[Term], conds: &[Term], ordered: bool, out: &mut V
             at = f;
         }
     }
-    out.push(Rc::new(Rule { vars: vars.to_vec(), conds: conds.len(), lhs, head, thm, open: eq.clone(), wants, ordered, mono, ground, args, still }));
+    out.push(Rc::new(Rule { vars: vars.to_vec(), conds: conds.to_vec(), lhs, head, equation: eq, proof: OnceCell::new(), ordered, mono, ground, args, still }));
     Ok(())
 }
 
@@ -411,7 +469,7 @@ impl Simp {
                     continue;
                 }
                 let mut own = vec![];
-                rules_into(&beta_rule(t)?, vec![], vec![], &mut own)?;
+                rules_into(Equation::new(beta_rule(t)?), vec![], vec![], &mut own)?;
                 HELD.with(|m| {
                     let mut m = m.borrow_mut();
                     if m.len() > 20_000 {
@@ -427,7 +485,7 @@ impl Simp {
                 continue;
             }
             let mut own = vec![];
-            rules_into(&beta_rule(t)?, vec![], vec![], &mut own)?;
+            rules_into(Equation::new(beta_rule(t)?), vec![], vec![], &mut own)?;
             MADE.with(|m| m.borrow_mut().insert(t.concl().clone(), own.clone()));
             all.extend(own);
         }
@@ -452,7 +510,7 @@ impl Simp {
 
     pub fn add(&mut self, th: &Thm) -> Res<()> {
         self.memo.borrow_mut().clear();
-        rules_into(&beta_rule(th)?, vec![], vec![], &mut self.rules)
+        rules_into(Equation::new(beta_rule(th)?), vec![], vec![], &mut self.rules)
     }
 
     fn child(&self) -> Simp {
@@ -670,49 +728,26 @@ impl Simp {
             return Ok(None);
         }
         let poly = m.types.iter().any(|(n, t)| *t != Type::Var(n.clone()));
-        if poly && !rule.thm.hyps().is_empty() {
+        if !rule.conds.is_empty() && self.depth == 0 {
             return Ok(None);
         }
-        if rule.conds > 0 {
-            if self.depth == 0 {
-                return Ok(None);
-            }
-            let mut th = rule.made(&m, &rule.open)?;
-            match th.concl().dest_eq() {
-                Some((l, r)) if l == t && l != r && (!rule.ordered || smaller(r, l)) => {}
-                _ => return Ok(None),
-            }
-            for w in &rule.wants {
-                let c = m.instantiate(w)?.concl().clone();
-                let inner = Simp { depth: self.depth - 1, ..self.child() };
-                let solved = aside(|| inner.conv(&c))?;
-                if !is_const(&rhs(&solved)?, "T") {
-                    return Ok(None);
-                }
-                th = prove_hyp(&eqt_elim(&solved)?, &th)?;
-            }
-            return Ok(Some(th));
+        let proof = rule.proof.get_or_init(|| rule.equation.prove(&rule.conds)).as_ref().map_err(Clone::clone)?;
+        if poly && !proof.thm.hyps().is_empty() {
+            return Ok(None);
         }
-        let mut th = rule.made(&m, &rule.thm)?;
-        let mut eq = th.concl().clone();
-        for _ in 0..rule.conds {
-            eq = dest_binary("==>", &eq).ok_or("bad conditional rule")?.1;
-        }
-        match eq.dest_eq() {
+        let mut th = rule.made(&m, &proof.open)?;
+        match th.concl().dest_eq() {
             Some((l, r)) if l == t && l != r && (!rule.ordered || smaller(r, l)) => {}
             _ => return Ok(None),
         }
-        for _ in 0..rule.conds {
-            if self.depth == 0 {
-                return Ok(None);
-            }
-            let (c, _) = dest_binary("==>", th.concl()).ok_or("bad conditional rule")?;
+        for w in &proof.wants {
+            let c = m.instantiate(w)?.concl().clone();
             let inner = Simp { depth: self.depth - 1, ..self.child() };
             let solved = aside(|| inner.conv(&c))?;
             if !is_const(&rhs(&solved)?, "T") {
                 return Ok(None);
             }
-            th = mp(&th, &eqt_elim(&solved)?)?;
+            th = prove_hyp(&eqt_elim(&solved)?, &th)?;
         }
         Ok(Some(th))
     }
@@ -793,4 +828,48 @@ fn aside<T>(f: impl FnOnce() -> T) -> T {
     let out = f();
     CHAIN.with(|c| *c.borrow_mut() = saved);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assumed(text: &str) -> Thm {
+        Thm::assume(&term(text).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn derives_only_selected_equations() {
+        let rules = Simp::rules(&[assumed("!p. ((p /\\ T) = p) /\\ ((p \\/ F) = p)")]).unwrap();
+        assert_eq!(rules.len(), 2);
+        let simp = Simp::over(&[], &rules).unwrap();
+        assert!(rules.iter().all(|r| r.proof.get().is_none()));
+        let eq = simp.conv(&term("F /\\ T").unwrap()).unwrap();
+        assert_eq!(rhs(&eq).unwrap(), term("F").unwrap());
+        assert!(matches!(rules[0].proof.get(), Some(Ok(_))));
+        assert!(rules[1].proof.get().is_none());
+        let eq = simp.conv(&term("T \\/ F").unwrap()).unwrap();
+        assert_eq!(rhs(&eq).unwrap(), term("T").unwrap());
+        assert!(matches!(rules[1].proof.get(), Some(Ok(_))));
+    }
+
+    #[test]
+    fn every_projection_has_a_proof() {
+        for text in [
+            "!p. p = (p /\\ p)",
+            "!p. p ==> (p \\/ F) = p",
+            "~(T = F)",
+            "!p. p /\\ T ==> (p \\/ F)",
+            "!p. ~(p /\\ F)",
+            "!p. ((T /\\ p) = p) /\\ ((F \\/ p) = p)",
+        ] {
+            let rules = Simp::rules(&[assumed(text)]).unwrap();
+            assert!(!rules.is_empty(), "{text}");
+            for r in rules {
+                let proof = r.equation.prove(&r.conds).unwrap();
+                assert_eq!(proof.open.concl(), &r.equation.conclusion);
+                assert_eq!(proof.wants.len(), r.conds.len());
+            }
+        }
+    }
 }

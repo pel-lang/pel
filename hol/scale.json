@@ -1,0 +1,28 @@
+{
+  "schema": "pel-scale-budget-1",
+  "jobs": 4,
+  "inputs": "52d43da7d583eed075cd5e664b8beb4581cc1df854ec77daa864a4f7495d5a66",
+  "limits": {
+    "wall_s": [
+      2.0,
+      0.2
+    ],
+    "cpu_s": [
+      1.3,
+      0.04
+    ],
+    "peak_mib": [
+      1.3,
+      24
+    ]
+  },
+  "reference": {
+    "cold": {"wall_s": 1245.72758, "cpu_s": 2578.649974, "peak_mib": 6032.594, "provers": 1291, "misses": 1085, "auxiliary_misses": 205},
+    "warm": {"wall_s": 3.55371, "cpu_s": 4.952514, "peak_mib": 303.734, "provers": 0, "misses": 0, "auxiliary_misses": 0},
+    "edit": {"wall_s": 10.261611, "cpu_s": 12.572412, "peak_mib": 1809.062, "provers": 8, "misses": 5, "auxiliary_misses": 1},
+    "invalid": {"wall_s": 4.545727, "cpu_s": 5.149918, "peak_mib": 292.5, "provers": 4, "misses": 3, "auxiliary_misses": 0},
+    "restore": {"wall_s": 4.086809, "cpu_s": 5.636742, "peak_mib": 302.219, "provers": 0, "misses": 0, "auxiliary_misses": 0},
+    "replay": {"wall_s": 315.501143, "cpu_s": 587.478117, "peak_mib": 2865.359},
+    "edit_replay": {"wall_s": 188.763073, "cpu_s": 342.362519, "peak_mib": 2636.641}
+  }
+}

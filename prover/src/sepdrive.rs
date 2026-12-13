@@ -94,8 +94,6 @@ pub(super) fn dry() -> bool {
     DRY.with(|d| !d.borrow().is_empty())
 }
 
-const WALK: &str = "repeat { repeat { apply abi_on_put { { simp [clob_def, sq_at_put_if, sq_len_put] } | { right; left; diffs; arith } | { right; left; simp [UPDATE_def, kregs_def, clob_def, sq_at_put_if, sq_len_put]; { assumption | arith | { diffs; arith } } } } }; apply abi_on_fclob }; repeat { apply abi_on_put { { simp [clob_def, sq_at_put_if, sq_len_put] } | { right; left; diffs; arith } | { right; left; simp [UPDATE_def, kregs_def, clob_def, sq_at_put_if, sq_len_put]; { assumption | arith | { diffs; arith } } } } }";
-
 fn ifwrap(t: String) -> String {
     if t.starts_with("if ") { format!("({t})") } else { t }
 }
@@ -764,16 +762,6 @@ fn wrapped(t: &Term, out: &mut Vec<(Term, Term)>) {
     }
 }
 
-fn walks(sv: &str) -> String {
-    let mono = format!("apply abi_on_mono \"{sv}\" >> {{ assumption | {{ alone; intro; simp []; brief {{ auto }} }} | {{ intro; simp []; brief {{ auto }} }} }}");
-    let mut alts = vec![format!("{{ {WALK}; apply abi_on_end }}"), format!("{{ {WALK}; apply abi_on_kregs; {WALK}; apply abi_on_end }}")];
-    if !sv.is_empty() {
-        alts.push(format!("{{ {WALK}; {mono} }}"));
-        alts.push(format!("{{ {WALK}; apply abi_on_kregs; {WALK}; {mono} }}"));
-    }
-    alts.join(" | ")
-}
-
 fn lean(g: &Goal) -> Goal {
     let code = |t: &Term| {
         t.dest_eq().is_some_and(|(l, _)| match l.kind() {
@@ -1212,7 +1200,7 @@ impl Context {
             let Ok((vars, body)) = Thm::assume(t).and_then(|h| spec_all(&h)) else { continue };
             let (prems, concl) = premises(body.concl());
             let Some((cl, cr)) = concl.dest_eq() else { continue };
-            for (from, to) in [(cl, cr), (cr, cl)] {
+            for from in [cl, cr] {
                 let mut m = Match::default();
                 if !match_term(from, l, &vars, &mut vec![], &mut m) || vars.iter().any(|v| m.get(v).is_none()) {
                     continue;

@@ -1670,7 +1670,15 @@ def check_instances(build, fns, structs, bodies, found):
     required = instances(bodies, fns, structs)
     program = os.path.join(build, 'program.thy')
     if os.path.isfile(program):
-        linked = set(re.findall(r'\bpel_(' + suffix + r')_machine\b', open(program).read()))
+        scripts = [program]
+        listing = os.path.join(build, 'program.uses')
+        if os.path.isfile(listing):
+            for line in open(listing):
+                name = os.path.basename(line.strip())
+                if re.fullmatch(r'program_pack\d+\.lib', name):
+                    scripts.append(os.path.join(build, name[:-4] + '.thy'))
+        linked = {match for script in scripts
+                  for match in re.findall(r'\bpel_(' + suffix + r')_machine\b', open(script).read())}
         if required != linked:
             raise No('linked type instances differ from calls: ' + ', '.join(sorted(required ^ linked)))
         for name in compiled - linked:

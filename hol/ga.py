@@ -95,7 +95,8 @@ def producer(work):
     correct = src.read_text()
 
     def build(*extra, kind=None):
-        status = subprocess.run([PEL, "build", p, "--json", *extra], cwd=work, env=ENV,
+        status = subprocess.run([PEL, "build", p, "--json", *extra], cwd=work,
+                                env=dict(ENV, PEL_PROOF_CACHE_MB="0"),
                                 capture_output=True, timeout=180)
         data = json.loads(status.stdout)
         assert data["schema"] == "pel-build-1" and data["build_id"]

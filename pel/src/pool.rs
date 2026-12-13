@@ -1,31 +1,77 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, LazyLock, Mutex};
 use std::time::SystemTime;
 
-type Seen = (SystemTime, u64, [u8; 32]);
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Version {
+    modified: SystemTime,
+    len: u64,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+}
 
-static DIGESTS: LazyLock<Mutex<HashMap<PathBuf, Seen>>> = LazyLock::new(Default::default);
-static MADE: LazyLock<Mutex<HashSet<(PathBuf, String)>>> = LazyLock::new(Default::default);
+pub(crate) fn version(m: &std::fs::Metadata) -> std::io::Result<Version> {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    Ok(Version {
+        modified: m.modified()?,
+        len: m.len(),
+        #[cfg(unix)]
+        identity: (m.dev(), m.ino(), m.ctime(), m.ctime_nsec()),
+    })
+}
+
+type Seen = (Version, [u8; 32]);
+
+type Fingerprints = LazyLock<Mutex<HashMap<PathBuf, Seen>>>;
+static DIGESTS: Fingerprints = LazyLock::new(Default::default);
+static IMPORTS: Fingerprints = LazyLock::new(Default::default);
+static MADE: LazyLock<Mutex<HashMap<PathBuf, String>>> = LazyLock::new(Default::default);
 
 pub fn digest(path: &Path) -> std::io::Result<[u8; 32]> {
-    let at = |m: std::fs::Metadata| m.modified().map(|t| (t, m.len()));
-    let now = at(std::fs::metadata(path)?)?;
-    let old = DIGESTS.lock().unwrap_or_else(|e| e.into_inner()).get(path).copied();
-    if let Some((_, _, d)) = old.filter(|o| (o.0, o.1) == now) {
+    fingerprint(&DIGESTS, path, crate::digest::file)
+}
+
+pub fn interface(path: &Path) -> std::io::Result<[u8; 32]> {
+    fingerprint(&IMPORTS, path, |p| Ok(crate::digest::interface(&std::fs::read_to_string(p)?)))
+}
+
+fn fingerprint(cache: &Fingerprints, path: &Path, read: impl FnOnce(&Path) -> std::io::Result<[u8; 32]>) -> std::io::Result<[u8; 32]> {
+    let now = version(&std::fs::metadata(path)?)?;
+    let old = cache.lock().unwrap_or_else(|e| e.into_inner()).get(path).copied();
+    if let Some((_, d)) = old.filter(|o| o.0 == now) {
         return Ok(d);
     }
-    let d = crate::exe::sha256(&std::fs::read(path)?);
-    DIGESTS.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf(), (now.0, now.1, d));
+    let d = read(path)?;
+    if version(&std::fs::metadata(path)?)? != now {
+        return Err(std::io::Error::other(format!("{} changed while being read", path.display())));
+    }
+    cache.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf(), (now, d));
     Ok(d)
 }
 
+pub(crate) fn canonical(path: &Path) -> std::io::Result<PathBuf> {
+    static PATHS: LazyLock<Mutex<HashMap<PathBuf, (Version, PathBuf)>>> = LazyLock::new(Default::default);
+    let now = version(&std::fs::metadata(path)?)?;
+    if let Some((_, p)) = PATHS.lock().unwrap_or_else(|e| e.into_inner()).get(path).filter(|(stamp, _)| *stamp == now) {
+        return Ok(p.clone());
+    }
+    let p = path.canonicalize()?;
+    PATHS.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_owned(), (now, p.clone()));
+    Ok(p)
+}
+
 pub fn made(lib: &Path, key: &str) -> bool {
-    MADE.lock().unwrap_or_else(|e| e.into_inner()).contains(&(lib.to_path_buf(), key.to_string()))
+    MADE.lock().unwrap_or_else(|e| e.into_inner()).get(lib).is_some_and(|s| s == key)
 }
 
 pub fn make(lib: &Path, key: &str) {
-    MADE.lock().unwrap_or_else(|e| e.into_inner()).insert((lib.to_path_buf(), key.to_string()));
+    MADE.lock().unwrap_or_else(|e| e.into_inner()).insert(lib.to_path_buf(), key.to_string());
+}
+
+pub fn unmake(lib: &Path) {
+    MADE.lock().unwrap_or_else(|e| e.into_inner()).remove(lib);
 }
 
 pub struct Slots {
@@ -94,5 +140,26 @@ impl Drop for Slot<'_> {
         let mut s = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
         s.0 += 1;
         self.0.turn.notify_all();
+    }
+}
+
+pub(crate) fn write_generated(path: &Path, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
+    let bytes = contents.as_ref();
+    if path.metadata().is_ok_and(|m| m.is_file() && m.len() == bytes.len() as u64)
+        && std::fs::read(path).is_ok_and(|current| current == bytes)
+    {
+        return Ok(());
+    }
+    std::fs::write(path, bytes)
+}
+
+pub(crate) fn remove_if_present(path: &Path) -> std::io::Result<()> {
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        _ => {}
+    }
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
     }
 }

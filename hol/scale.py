@@ -5,13 +5,14 @@ import os
 from pathlib import Path
 import re
 import shutil
-import subprocess
+import runpy
 import sys
-import time
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "examples/checker"
 PY = (sys.executable, "-I", "-B")
+measure = runpy.run_path(str(ROOT / "hol/measure.py"))["measure"]
+budgeting = runpy.run_path(str(ROOT / "hol/loopbudget.py"))
 
 
 def require(ok, message):
@@ -42,15 +43,22 @@ def profile(path, log):
     rows = [line.split("\t") for line in path.read_text().splitlines()]
     stages = [(r[1], float(r[2])) for r in rows if r[0] == "stage"]
     runs = [(r[1], float(r[3]), r[4]) for r in rows if r[0] == "run"]
+    proof = budgeting["counts"](runs)
+    other = budgeting["counts"]([(r[1], float(r[3]), r[4]) for r in rows if r[0] == "aux"])
     peak = re.search(r"guard: peak (\d+) MB", log)
     require(stages and stages[0][0] == "start" and stages[-1][0] == "end" and peak,
             f"incomplete build profile in {path}")
     bodies = [(name[:-5], status) for name, _, status in runs if name.endswith("_body")]
     return dict(peak_mb=int(peak[1]),
+                proof_requests=proof["count"], proof_hits=proof["hits"],
+                link_groups={n: s for n, _, s in runs if re.fullmatch(r"program_(pack\d+|support)", n)},
+                auxiliary_requests=other["count"], auxiliary_hits=other["hits"],
+                shared_bodies=sorted(n for n, s in bodies if s == "shared"),
+                prover_processes=sum(r[0] == "prover" for r in rows),
                 seconds={end: round(b - a, 3) for (_, a), (end, b) in zip(stages, stages[1:])},
                 slowest=sorted(runs, key=lambda r: -r[1])[:10],
                 proved_bodies=sorted(n for n, s in bodies if s == "proved"),
-                reused_bodies=sorted(n for n, s in bodies if s in ("unchanged", "kept")),
+                reused_bodies=sorted(n for n, s in bodies if s in budgeting["HITS"]),
                 timeouts=[n for n, s in bodies if s == "timeout"],
                 failed_attempts=[n for n, s in bodies if s in ("failed", "timeout")])
 
@@ -71,7 +79,7 @@ def agreement(text):
     return text.splitlines()
 
 
-def check(work, tools, jobs, result):
+def check(work, tools, jobs, result, strict=False):
     project = work / "checker"
     project.mkdir()
     for path in sorted(SOURCE.iterdir()):
@@ -85,11 +93,10 @@ def check(work, tools, jobs, result):
     def run(name, *cmd, reject=None, **settings):
         log = work / (name + ".log")
         print(f"Running {name}", flush=True)
-        start = time.monotonic()
-        with log.open("wb") as output:
-            status = subprocess.run(cmd, cwd=ROOT, env=env | settings, stdin=subprocess.DEVNULL,
-                                    stdout=output, stderr=subprocess.STDOUT).returncode
-        elapsed = round(time.monotonic() - start, 3)
+        metrics = measure(cmd, cwd=ROOT, env=env | settings, log=log, timeout=14400, interval=0.1)
+        result.setdefault("measurements", {})[name] = metrics
+        status = metrics["status"]
+        elapsed = round(metrics["wall_s"], 3)
         result["seconds"][name] = elapsed
         text = log.read_text()
         if reject is None:
@@ -106,7 +113,10 @@ def check(work, tools, jobs, result):
     def compile_project(name, **settings):
         path = work / f"{name}.tsv"
         log = run(name, *command, PEL_PROFILE=str(path), **settings)
-        profiles[name] = profile(path, log)
+        row = profiles[name] = profile(path, log)
+        print(f"  hits {row['proof_hits']}/{row['proof_requests']} proofs, "
+              f"{row['auxiliary_hits']}/{row['auxiliary_requests']} auxiliary, "
+              f"{row['prover_processes']} prover processes", flush=True)
         return log
 
     cold = compile_project("cold", PEL_FAST="1", PEL_NO_DIAGNOSE="1")
@@ -119,9 +129,15 @@ def check(work, tools, jobs, result):
     result["original"] = original
     result["program_sha256"] = original[exe.name]
 
+    def group_hashes():
+        return {p.name: sha(p) for p in sorted(build.glob("program_*.holproof"))
+                if re.fullmatch(r"program_(pack\d+|support)\.holproof", p.name)}
+
+    groups = result["link_groups"] = group_hashes()
+
     def measure_link(prefix, report):
         code = report["linked_bytes"]
-        proof = (build / "program.holproof").stat().st_size
+        proof = (build / "program.holproof").stat().st_size + sum((build / p).stat().st_size for p in groups)
         result[prefix + "linked_bytes"] = code
         result[prefix + "link_proof_bytes"] = proof
         require(0 < proof <= 2048 * code, "checker link proof exceeded 2048 bytes per byte of code")
@@ -154,6 +170,7 @@ def check(work, tools, jobs, result):
     require(profiles["warm"]["reused_bodies"] == names and not profiles["warm"]["proved_bodies"] and
             all(sha(p) == original[p.name] for p in files) and all(sha(build / p) == digest for p, digest in bodies.items()),
             "the executable or a proof changed on a warm build")
+    require(group_hashes() == groups, "a link group changed on a warm build")
     result["reused"] = warm.count("meets its contract (unchanged)")
     require(result["reused"] >= len(bodies), "a body proof was not reused")
     folder = build / "in_env_body.goals"
@@ -192,6 +209,13 @@ def check(work, tools, jobs, result):
     changed = sorted(p for p, digest in bodies.items() if sha(build / p) != digest)
     require(changed == ["get_body.holproof"], "unexpected body proof changes")
     result["edited"] = {p.name: sha(p) for p in files}
+    edited_groups = group_hashes()
+    require(edited_groups.keys() == groups.keys(), "a link group disappeared")
+    result["changed_groups"] = sorted(p for p in groups if groups[p] != edited_groups[p])
+    if strict:
+        proved = sorted(n + ".holproof" for n, s in edit["link_groups"].items() if s == "proved")
+        require(len(groups) >= 3 and len(proved) == 1 and proved == result["changed_groups"]
+                and proved[0].startswith("program_pack"), "expected only the affected link group to be proved")
     require(all(original[k] != v for k, v in result["edited"].items()), "the edit should change the linked outputs")
     result["edit_agreement"] = agreement(run("edit_agreement", "sh", "examples/checker/traces.sh", exe,
                                              work / "edited-traces", tools))
@@ -206,8 +230,25 @@ def check(work, tools, jobs, result):
     result["restored"] = {p.name: sha(p) for p in files}
     require(result["restored"] == original and all(sha(build / p) == digest for p, digest in bodies.items()),
             "restoring the implementation did not recover the original outputs and proofs")
+    require(group_hashes() == groups, "link groups did not recover the original proofs")
+    if strict:
+        for phase in ("warm", "restore"):
+            row = profiles[phase]
+            require(row["prover_processes"] == 0 and row["proof_hits"] == row["proof_requests"]
+                    and row["auxiliary_requests"] == row["auxiliary_hits"], f"unexpected proof work in {phase}")
     require(sha(source) == result["sources"][source.name], "source not restored")
     run("receipt", tools / "pel", "report", project, "--json")
+
+
+def compare(before, after):
+    require(before["passed"] and before["jobs"] == after["jobs"] and before["sources"] == after["sources"],
+            "reference is incomplete or uses different inputs")
+    for phase in ("original", "edited", "restored"):
+        for name in ("checker", "checker.linux"):
+            require(before[phase][name] == after[phase][name], f"{name} differs from reference in {phase}")
+    metrics = ("wall_s", "cpu_s", "peak_mib")
+    return {name: {k: round(after["measurements"][name][k] / row[k], 4) for k in metrics if row[k] > 0}
+            for name, row in before["measurements"].items()}
 
 
 def main():
@@ -215,16 +256,37 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--bin", type=Path, default=ROOT / "target/release")
     parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument("--strict", action="store_true")
+    parser.add_argument("--against", type=Path)
+    parser.add_argument("--budget", type=Path, nargs="?", const=ROOT / "hol/scale.json")
     args = parser.parse_args()
+    if args.budget:
+        args.strict = True
+        if args.jobs != json.loads(args.budget.read_text())["jobs"]:
+            parser.error("the job count must match the scale budget")
     work = args.output.resolve()
     if args.jobs < 1 or work.exists():
         parser.error("choose a new output directory and a positive number of jobs")
     work.mkdir(parents=True)
-    result = dict(passed=False, seconds={}, jobs=args.jobs)
+    result = dict(passed=False, seconds={}, jobs=args.jobs, strict=args.strict, schema="pel-scale-1",
+                  python_checker=sha(ROOT / "hol/check.py"),
+                  replay_tools={name: sha(ROOT / "hol" / name) for name in ("check.py", "checkall.py", "guard.py")})
     try:
-        check(work, args.bin.resolve(), args.jobs, result)
+        check(work, args.bin.resolve(), args.jobs, result, args.strict)
+        for name, digest in result["replay_tools"].items():
+            require(digest == sha(ROOT / "hol" / name), f"{name} changed during measurement")
+        for name, digest in result["tools"].items():
+            require(digest == sha(args.bin.resolve() / name), f"{name} changed during measurement")
+        if args.against:
+            result["control_sha256"] = sha(args.against)
+            result["ratio_to_control"] = compare(json.loads(args.against.read_text()), result)
+        if args.budget:
+            result["budget"] = budgeting["assess_scale"](result, json.loads(args.budget.read_text()))
+            result["budget"]["sha256"] = sha(args.budget)
+            require(result["budget"]["passed"], "scale budget exceeded\n" + "\n".join(result["budget"]["failures"]))
+            print(f"Passed {len(result['budget']['checks'])} scale budgets")
         result["passed"] = True
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, KeyError, TypeError) as exc:
         result["error"] = str(exc)
         sys.exit(str(exc))
     finally:
