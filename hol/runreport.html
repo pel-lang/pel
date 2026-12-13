@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Pel · ARM64 실행 성능</title>
+<style>
+:root{color-scheme:light;--ink:#16243a;--text:#44546c;--bg:#f2f4f7;--line:#dce2eb;--c:#526580;--rust:#bd5424;--pel:#12604d;--hand:#5942c5;--mono:ui-monospace,Menlo,Consolas,monospace}
+*{box-sizing:border-box}
+html{scroll-padding:20px}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Malgun Gothic",sans-serif;word-break:keep-all}
+h1,h2,h3,p,figure{margin:0}h1{font-size:clamp(25px,3.5vw,40px);letter-spacing:-.045em;line-height:1.25}
+h2{font-size:21px;line-height:1.35;letter-spacing:-.03em}h3{font-size:15px}p{color:var(--text)}
+header{background:#122438;color:#fff}main,header>div,footer{max-width:1220px;margin:auto;padding:0 30px}
+header>div{padding-block:24px 32px}header p{color:#c5d5e8;margin-top:8px}header small{color:#91dfc4}
+nav,.bar,.legend,.heading{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+nav{margin-bottom:28px}nav a{color:#e2ebf4;text-decoration:none;font-size:14px}nav a:hover{text-decoration:underline}
+nav strong{font:bold 20px var(--mono);letter-spacing:-.04em;margin-right:auto}
+small,.id{font:12px/1.6 var(--mono);letter-spacing:.04em}
+.eyebrow{font:bold 12px/1.5 var(--mono);color:#18705b;letter-spacing:.08em;margin-bottom:6px}
+section{border:1px solid var(--line);background:#fff;border-radius:12px;padding:24px 26px;margin:22px 0}
+.heading{justify-content:space-between;margin-bottom:16px}
+.bar{gap:10px}.bar label{display:flex;align-items:center;gap:8px;color:var(--text);font-size:13px}
+select,button{font:inherit;color:inherit;cursor:pointer;border:1px solid #bfcbda;border-radius:6px;background:white;padding:7px 9px}
+select{color:var(--ink);font-weight:600;font-size:14px}button{padding:4px 8px}button:hover,button[aria-pressed=true]{background:#e5f4ee;border-color:#a5c8bd;color:#125344}
+:focus-visible{outline:3px solid #32a07d;outline-offset:2px}
+.legend{font-size:13px;gap:14px;line-height:2;font-weight:600}
+.marker{display:inline-block;background:var(--color);width:10px;height:10px;border-radius:3px;margin-right:7px}
+.prior{--color:#69737e}.c{--color:var(--c)}.rust{--color:var(--rust)}.pel{--color:var(--pel)}.hand{--color:var(--hand)}
+figure{margin:20px 0;padding:18px 20px;background:#f6f8fb;border-radius:9px}
+figcaption,.note{color:var(--text);font-size:13px;margin-top:12px}
+.track{display:grid;grid-template-columns:125px minmax(32px,1fr) 139px;align-items:center;gap:16px;font-size:14px;font-weight:600;padding:7px 0}
+.track div{height:18px;border-radius:3px;background:#e8edf3}
+.track i{display:block;height:100%;min-width:2px;background:var(--color);border-radius:3px}
+.track span:last-child{text-align:right;font:600 14px var(--mono)}
+.frame{overflow:auto;max-width:100%;margin:10px 0}
+table{border-collapse:collapse;width:100%;white-space:nowrap;font-variant-numeric:tabular-nums}
+td,th{text-align:right;padding:10px 11px;border-bottom:1px solid var(--line);font-size:13px}
+thead th{font-weight:500;background:#f6f8fb;color:var(--text)}
+th:first-child,td:first-child{text-align:left}tbody tr:hover{background:#f3f8fc}
+td{font-family:var(--mono)}th{font-weight:600}
+td em{font-style:normal;color:var(--text);font-size:12px}
+pre{font:13px/1.7 var(--mono);color:#e3edf7;background:#14263a;max-height:480px;overflow:auto;border-radius:8px;margin:8px 0 0;padding:15px}
+details{margin-top:16px}summary{cursor:pointer;color:#135747;font-weight:600}
+.columns{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-top:20px}.columns>div{min-width:0}
+.focus{background:#e8f4f0}
+a{color:#135747}code{font-family:var(--mono);font-size:.92em}
+footer{color:var(--text);font-size:13px;padding-bottom:36px;overflow-wrap:anywhere}
+@media(max-width:800px){main,footer,header>div{padding-inline:14px}section{padding:17px 15px}figure{padding:12px}.track{grid-template-columns:90px 1fr 98px;gap:8px;font-size:12px}.track span:last-child{font-size:12px}.track div{height:14px}.columns{grid-template-columns:1fr}nav{gap:12px}.bar label{justify-content:space-between;width:100%}.bar{width:100%}.bar select{max-width:80%}td,th{padding:8px}th:first-child{position:sticky;left:0;background:#fff}thead th:first-child{background:#f6f8fb}}
+@media print{body{background:white}header{color:var(--ink);background:white}header p,header small{color:var(--text)}nav{display:none}.frame{overflow:visible}td,th{font-size:9px;padding:4px}section{break-inside:avoid}}
+</style>
+</head>
+<body>
+<header><div>
+<nav><strong>pel</strong><a href="#run">실행</a><a id="pairTopic" hidden href="#change">전후 비교</a><a href="#code">기계어</a><a href="#cost">빌드</a><a href="#all">전체 조건</a></nav>
+<small id="scope"></small>
+<h1>ARM64 실행 성능 비교</h1>
+<p id="host"></p>
+</div></header>
+<main>
+<section id="run">
+<div class="heading">
+<div><div class="eyebrow">01 / RUNTIME</div><h2>호출당 비용과 처리량</h2></div>
+<div class="bar">
+<label>함수 <select id="fn"></select></label><label>조건 <select id="job"></select></label>
+<label>그래프 <select id="unit"><option value="ns">실행 시간</option><option value="gib">처리량</option><option value="cpu">CPU 시간</option><option value="rss">최대 RSS</option><option value="code">기계어 크기</option></select></label>
+</div></div>
+<p id="case"></p>
+<figure aria-live="polite"><div id="chart"></div><figcaption id="caption"></figcaption></figure>
+<div class="frame"><table><thead><tr><th>구현</th><th>중앙값 ns</th><th>p10 – p90 ns</th><th>CPU ns</th><th>C 대비 시간</th><th>Rust 대비 시간</th><th id="throughput">GiB/s</th><th>최대 RSS MiB</th></tr></thead><tbody id="timing"></tbody></table></div>
+<p class="note" id="memory"></p>
+<details><summary>각 라운드의 호출당 경과 시간 보기</summary><div class="frame"><table id="rounds"></table></div><p id="jitter" class="note"></p></details>
+</section>
+<section id="change" hidden>
+<div class="heading"><div><div class="eyebrow">A/B / INTERLEAVED</div><h2 id="pairTitle"></h2></div>
+<div class="bar"><button id="compareCode">전후 기계어 보기</button></div></div>
+<p id="pairStats"></p>
+<div id="pairView" aria-live="polite">
+<div class="frame"><table><thead><tr><th>빌드</th><th>중앙값 ns</th><th>CPU ns</th><th id="pairRate"></th><th>최대 RSS MiB</th><th>기계어 B</th><th>스택 B</th></tr></thead><tbody id="pairCosts"></tbody></table></div>
+<p id="pairSample" class="note"></p>
+<details><summary>라운드별 전후 측정값 보기</summary><div class="frame"><table id="pairTrials"></table></div></details>
+</div>
+<p class="note" id="pairSummary"></p>
+</section>
+<section id="code">
+<div class="heading"><div><div class="eyebrow">02 / MACHINE CODE</div><h2 id="symbol"></h2></div><div class="bar"><label>왼쪽 <select id="left"></select></label><label>오른쪽 <select id="right"></select></label></div></div>
+<p>링크 결과의 함수 범위에 있는 명령어를 센 값이다. 외부 라이브러리 본문은 크기와 명령어 수에서 빠진다. 스택 상한은 Pel이 증명한 값이다.</p>
+<div class="frame"><table><thead><tr><th>구현</th><th>바이트</th><th>명령어</th><th>분기</th><th>호출</th><th>FP/SIMD</th><th>읽기</th><th>쓰기</th><th>스택 B</th><th>외부 심볼</th></tr></thead><tbody id="instructions"></tbody></table></div>
+<p id="control" class="note"></p>
+<div class="columns"><div><h3 id="lhs"></h3><pre tabindex="0" id="asm1"></pre></div><div><h3 id="rhs"></h3><pre tabindex="0" id="asm2"></pre></div></div>
+<p class="note">왼쪽부터 함수 시작점 기준 바이트 오프셋, 32비트 명령어, 니모닉과 피연산자다. C 대조군에서는 인라인, 벡터화, 라이브러리 호출을 각각 바꿨다.</p>
+</section>
+<section id="cost">
+<div class="heading"><div><div class="eyebrow">03 / BUILD</div><h2>라이브러리 생성과 검증</h2></div>
+<div class="bar"><label>지표 <select id="buildmetric"><option value="wall_s">경과 시간 (초)</option><option value="cpu_s">CPU 시간 (초)</option><option value="peak_mib">최대 RSS (MiB)</option></select></label></div></div>
+<p>C와 Rust는 오브젝트를 만들고 Pel은 증명 생성과 수신자 검증을 포함하는 라이브러리를 만든다. 수기 기계어에는 명령어와 증명을 직접 작성한 세 함수가 들어 있다.</p>
+<div class="frame"><table><thead><tr><th>구현</th><th>함수 수</th><th>첫 생성</th><th>다시 생성</th><th>변경 없음</th><th>링크</th><th>링크 후 재검증</th><th>함수 합계 B</th></tr></thead><tbody id="builds"></tbody></table></div>
+<p class="note" id="verify"></p>
+</section>
+<section id="all">
+<div class="heading"><div><div class="eyebrow">04 / MATRIX</div><h2>전체 측정 조건</h2></div><div class="bar"><label>순서 <select id="sort"><option value="name">함수 이름</option><option value="c">Pel / C 시간비 내림차순</option><option value="rust">Pel / Rust 시간비 내림차순</option></select></label></div></div>
+<p>첫 열에서 조건을 선택하면 해당 그래프와 기계어가 열린다. 시간비는 같은 라운드에서 계산한 비율의 중앙값이다.</p>
+<div class="frame"><table><thead><tr><th>함수</th><th>조건</th><th>C ns</th><th>Rust ns</th><th>순수 Pel ns</th><th>수기 기계어 ns</th><th>Pel / C</th><th>Pel / Rust</th><th id="pairHead" hidden>전후 배율</th></tr></thead><tbody id="matrix"></tbody></table></div>
+</section>
+</main>
+<footer><p id="versions"></p><p id="digest"></p></footer>
+<script id="evidence" type="application/json">@@EVIDENCE@@</script>
+<script>
+"use strict"
+const d=JSON.parse(document.getElementById("evidence").textContent)
+const el=id=>document.getElementById(id)
+const names={c:"C",rust:"Rust",pel:"순수 Pel",hand:"수기 기계어",inline:"C · 인라인 끔",vectors:"C · 벡터화 끔",loops:"C · 직접 루프"}
+const title={full:"전체",first:"첫 위치",middle:"중간",unaligned:"비정렬",chain:"결과 의존"}
+const fmt=(v,n=2)=>v==null?"—":v.toLocaleString("ko-KR",{minimumFractionDigits:n,maximumFractionDigits:n})
+const ns=v=>fmt(v,v<10?3:v<100?2:1)
+const fmtB=n=>n==0?"":n%1048576===0?fmt(n/1048576,0)+" MiB":n%1024===0?fmt(n/1024,0)+" KiB":fmt(n,0)+" B"
+const choose=(id,options,selected)=>{
+  const current=selected||el(id).value
+  el(id).replaceChildren(...options.map(([value,label])=>new Option(label,value)))
+  if(options.some(o=>o[0]===current))el(id).value=current
+}
+const txt=(id,value)=>el(id).textContent=value
+const tag=(what,content,style="")=>{
+  const node=document.createElement(what)
+  if(content instanceof Node)node.append(content)
+  else node.textContent=content
+  node.className=style
+  return node
+}
+const row=(where,items,style="")=>{
+  const tr=tag("tr","",style)
+  items.forEach((x,i)=>tr.append(tag(i?"td":"th",x)))
+  el(where).append(tr)
+}
+function label(k){
+  const a=tag("span",names[k],k)
+  a.prepend(tag("i","","marker"))
+  return a
+}
+function condition(k){
+  const [,n,p]=k.split("/")
+  return [fmtB(+n),title[p]].filter(Boolean).join(" · ")
+}
+const tasks=Object.keys(d.jobs).sort((a,b)=>{
+  const [x,n,u]=a.split("/"),[y,m,v]=b.split("/")
+  return x.localeCompare(y)||n-m||u.localeCompare(v)
+})
+const summary={
+  madd:"16비트 범위의 두 수를 곱한 뒤 한 수를 더한다.",
+  smax:"두 64비트 비트열을 부호 있는 정수로 해석해 큰 값을 돌려준다.",
+  sum_six:"세 값씩 더하는 모듈을 두 번 호출해 여섯 값의 합을 구한다.",
+  read32:"비정렬 버퍼에서 빅 엔디언 32비트 값을 읽는다. 256회 중 16회는 범위 밖이다.",
+  copy:"분리된 두 버퍼 사이에서 바이트를 복사한다.",
+  common_prefix:"길이가 같은 두 버퍼에서 처음으로 다른 위치를 찾는다.",
+  sum_bytes:"각 바이트를 64비트 합계에 누적한다.",
+  fill:"64비트 원소를 같은 값으로 채운다.",
+  reverse:"64비트 원소의 순서를 제자리에서 뒤집는다. 두 번 호출하면 원래 상태가 된다.",
+  upper:"ASCII 소문자만 대문자로 바꿔 두 번째 버퍼에 쓴다.",
+  find_byte:"첫 0xff의 위치를 찾는다. 전체 탐색에는 일치하는 바이트가 없다.",
+  floor:"첫 인자를 돌려주는 한 명령어짜리 함수로 공통 호출 비용을 가늠한다."
+}
+const change=d.change
+const pairJobs=change?.summary.jobs||{}
+if(change){
+  names.prior=names[change.lane]+" · 이전"
+  el("change").hidden=false
+  el("pairTopic").hidden=false
+  el("sort").add(new Option("전후 배율 낮은 순","loss"))
+  el("sort").add(new Option("전후 배율 높은 순","gain"))
+  el("pairHead").hidden=false
+  el("compareCode").onclick=()=>{
+    el("left").value="prior"
+    el("right").value=change.lane
+    asm()
+    el("code").scrollIntoView()
+    el("left").focus({preventScroll:true})
+  }
+}
+function changed(key,rate,scalar){
+  if(!change)return
+  const view=pairJobs[key],a=change.programs.before,b=change.programs.after
+  txt("pairTitle",names[change.lane]+" · "+key.split("/")[0]+" 전후 교차 측정")
+  const overall=change.summary.overall
+  const total=overall==null?"":"호출 기준선을 제외한 함수별 기하 평균은 "+fmt(overall,3)+"배다. "
+  txt("pairSummary",total+"같은 입력을 쓰고 매 라운드 실행 순서를 바꿨다. 위의 언어별 비교와 별도로 측정한 값이다.")
+  el("pairView").hidden=!view
+  el("compareCode").hidden=!view
+  if(!view){
+    txt("pairStats","이 조건에는 전후 측정이 없다.")
+    return
+  }
+  const n=change.rounds[key].length
+  txt("pairStats","이전 시간 ÷ 이후 시간은 중앙값 "+fmt(view.speedup,3)+"배, p10–p90 "+fmt(view.p10,3)+"–"+fmt(view.p90,3)+"배다. "+n+"회 중 "+view.faster+"회 빨라졌다.")
+  txt("pairRate",rate)
+  for(const id of ["pairCosts","pairTrials"])el(id).replaceChildren()
+  row("pairTrials",["라운드",...Array.from({length:n},(_,i)=>i+1)])
+  for(const [tag,identity,title,col] of [["before",a,"이전",0],["after",b,"이후",1]]){
+    const x=view[tag]
+    row("pairCosts",[title+" · "+identity.compiler.slice(0,10),ns(x.ns),ns(x.cpu_ns),fmt(scalar?x.calls_per_s/1e6:x.gib_per_s),fmt(x.max_rss_mib),x.bytes,x.stack??"—"])
+    row("pairTrials",[title+" ns",...change.rounds[key].map(r=>ns(r[col]))])
+  }
+  row("pairTrials",["전후 배율",...change.rounds[key].map(([x,y])=>fmt(x/y,3)+"×")])
+  const same=view.before.code===view.after.code
+  txt("pairSample","CPU 시간의 전후 비율은 "+fmt(view.cpu_speedup,3)+"배다. "+(same?"두 빌드의 함수 바이트가 같다.":"두 빌드의 함수 바이트가 다르다.")+" 배율은 각 라운드에서 구한 뒤 중앙값을 취한다.")
+}
+function asm(){
+  const fn=el("fn").value
+  for(const [sel,name,view] of [["left","lhs","asm1"],["right","rhs","asm2"]]){
+    const lane=el(sel).value
+    txt(name,names[lane])
+    txt(view,d.asm[lane][fn])
+  }
+}
+function show(){
+  const fn=el("fn").value,k=el("job").value,unit=el("unit").value
+  const rows=d.jobs[k],lanes=["c","rust","pel","hand"].filter(l=>l in rows)
+  const scalar=!rows.c.logical_bytes
+  const rate=scalar?"백만 호출/s":"GiB/s"
+  const units={ns:"ns",cpu:"ns",rss:"MiB",code:"B",gib:rate}
+  const value=lane=>{
+    const v=rows[lane]
+    return {ns:v.ns,cpu:v.cpu_ns,gib:scalar?v.calls_per_s/1e6:v.gib_per_s,rss:v.max_rss_mib,code:d.images[lane].functions[fn].bytes}[unit]
+  }
+  txt("case",summary[fn]+(k.endsWith("/chain")?" 한 묶음 안에서 직전 결과를 다음 호출의 입력으로 쓴다.":""))
+  for(const id of ["chart","timing","instructions","rounds"])el(id).replaceChildren()
+  txt("throughput",rate)
+  changed(k,rate,scalar)
+  const max=Math.max(...lanes.map(value))
+  row("rounds",["라운드",...Array.from({length:d.config.rounds},(_,i)=>i+1)])
+  lanes.forEach(lane=>{
+    const r=rows[lane],s=d.images[lane].functions[fn]
+    const b=tag("div","","track "+lane),track=tag("div",""),i=tag("i","")
+    i.style.width=(100*value(lane)/max)+"%"
+    track.append(i)
+    b.append(label(lane),track,tag("span",(unit==="code"?s.bytes:unit==="ns"||unit==="cpu"?ns(value(lane)):fmt(value(lane)))+" "+units[unit]))
+    el("chart").append(b)
+    row("timing",[label(lane),ns(r.ns),ns(r.p10_ns)+" – "+ns(r.p90_ns),ns(r.cpu_ns),fmt(r.time_over_c)+"×",
+      fmt(r.time_over_rust)+"×",fmt(scalar?r.calls_per_s/1e6:r.gib_per_s),fmt(r.max_rss_mib)])
+    row("rounds",[label(lane),...d.timings[k][lane].map(ns)])
+    row("instructions",[label(lane),s.bytes,s.instructions,s.branches,s.calls,s.fp_simd,s.loads,s.stores,s.stack_bound??"—",s.external.join(", ")||"—"])
+  })
+  txt("caption",unit==="gib"?"처리량이 높을수록 빠르다. 논리적으로 처리한 양을 기준으로 계산했다.":unit==="code"?"함수 내 정적 기계어 크기다.":unit==="rss"?"새 프로세스마다 기록한 최대 상주 메모리 중 가장 큰 값이다.":"짧을수록 빠르다. 호출과 측정 루프를 포함한 중앙값이다.")
+  txt("memory","입력과 출력 버퍼 "+fmt(rows.c.buffer_bytes,0)+" B · 호출당 처리량 "+fmt(rows.c.logical_bytes,rows.c.logical_bytes%1?2:0)+" B · 최대 RSS는 측정 프로그램과 버퍼를 포함한다.")
+  const dispersion=lanes.map(l=>names[l]+" "+fmt(100*rows[l].mad_ns/rows[l].ns,1)+"%")
+  const unstable=lanes.filter(l=>rows[l].mad_ns>rows[l].ns*d.noise)
+  const load=d.load?.map(r=>r[0])
+  const range=load?" 라운드 시작 시 시스템의 1분 평균 부하는 "+fmt(Math.min(...load),1)+"~"+fmt(Math.max(...load),1)+"였다.":""
+  const wait=d.idle?" 그룹 시작 전에 CPU 사용률 추정치가 25% 이하인지 확인했다. 총 "+fmt(d.idle.paused,0)+"초 대기했다.":""
+  txt("jitter","경과 시간 중앙값 대비 중앙 절대 편차 · "+dispersion.join(", ")+range+wait)
+  if(unstable.length)el("case").append(" "+unstable.map(l=>names[l]).join(", ")+" 측정에서 변동이 "+fmt(100*d.noise,0)+"%를 넘었다.")
+  txt("symbol","bench_"+fn)
+  if(change&&d.asm.prior?.[fn]){
+    const s=change.image.functions[fn]
+    row("instructions",[label("prior"),s.bytes,s.instructions,s.branches,s.calls,s.fp_simd,s.loads,s.stores,s.stack_bound??"—",s.external.join(", ")||"—"])
+  }
+  const opts=Object.keys(names).filter(l=>d.asm[l]?.[fn]).map(l=>[l,names[l]])
+  for(const key of ["left","right"])choose(key,opts)
+  if(el("right").value===el("left").value)el("right").value=el("left").value==="c"?"rust":"c"
+  const ratio=d.controls[k]
+  el("control").hidden=!ratio
+  if(ratio){
+    const change=fn==="copy"||fn==="find_byte"?"라이브러리 호출을 명시적 루프로 바꾼":fn==="sum_six"?"인라인을 끈":"벡터화를 끈"
+    txt("control","C에서 "+change+" 실행 시간은 기본 C 구현의 "+fmt(ratio)+"배다.")
+  }
+  asm()
+  matrix()
+}
+function update(k){
+  const fn=el("fn").value
+  const choices=tasks.filter(task=>task.startsWith(fn+"/"))
+  choose("job",choices.map(x=>[x,condition(x)]),k||choices.find(x=>x.endsWith("/4096/full")||x.endsWith("/0/full")))
+  show()
+}
+function matrix(){
+  const sort=el("sort").value, keys=tasks.slice()
+  if(sort==="gain"||sort==="loss"){
+    const dir=sort==="gain"?-1:1
+    const value=k=>pairJobs[k]?dir*pairJobs[k].speedup:Infinity
+    keys.sort((a,b)=>value(a)-value(b))
+  }else if(sort!=="name")keys.sort((a,b)=>d.jobs[b].pel["time_over_"+sort]-d.jobs[a].pel["time_over_"+sort])
+  el("matrix").replaceChildren()
+  keys.forEach(key=>{
+    const rows=d.jobs[key], fn=key.split("/")[0]
+    const btn=tag("button",fn)
+    btn.setAttribute("aria-label",fn+" "+condition(key))
+    btn.onclick=()=>{
+      el("fn").value=fn
+      update(key)
+      el("run").scrollIntoView()
+      el("job").focus({preventScroll:true})
+    }
+    row("matrix",[btn,condition(key),ns(rows.c.ns),ns(rows.rust.ns),ns(rows.pel.ns),rows.hand?ns(rows.hand.ns):"—",
+     fmt(rows.pel.time_over_c)+"×",fmt(rows.pel.time_over_rust)+"×",...(change?[pairJobs[key]?fmt(pairJobs[key].speedup,3)+"×":"—"]:[])],key===el("job").value?"focus":"")
+  })
+}
+function builds(){
+  const field=el("buildmetric").value
+  el("builds").replaceChildren()
+  for(const lane of ["c","rust","pel","hand"]){
+    const view=step=>fmt(d.builds[lane][step]?.[field],field==="peak_mib"?1:3)
+    row("builds",[label(lane),Object.keys(d.images[lane].functions).length-1,...["first","clean","unchanged","link","replay"].map(view),d.images[lane].kernels_bytes])
+  }
+  if(change){
+    const view=step=>fmt(change.builds[step]?.[field],field==="peak_mib"?1:3)
+    row("builds",[label("prior"),Object.keys(change.image.functions).length-1,...["first","clean","unchanged","link","replay"].map(view),change.image.kernels_bytes])
+  }
+  const proof=d.traces?"Go·Python 전체 재검증 "+fmt(d.traces.cost[field],3)+" · "+d.traces.replay:"간이 측정에서는 Python 전체 재검증을 생략했다."
+  txt("verify","다시 생성과 링크는 "+d.config.builds+"회 중앙값이다. 첫 생성과 링크 후 검증은 한 번씩 실행했다. "+proof)
+}
+txt("scope","PEL / "+(d.config.quick?"QUICK CHECK":"NATIVE PERFORMANCE")+" / "+d.host.machine.toUpperCase())
+txt("host",d.host.cpu+" · macOS "+d.host.release+" · "+tasks.length+"개 조건 · "+d.config.rounds+"라운드 · "+fmt(d.n,0)+"개 실행 표본")
+txt("versions",d.host.cc+" · "+d.host.rustc[0]+" · "+d.config.target_ms+" ms 이상/표본 · "+fmt(d.elapsed,1)+"초"+(d.idle?" (대기 포함)":""))
+txt("digest","result.json SHA-256  "+d.sha256+(change?" · 전후 비교 SHA-256  "+change.sha256:""))
+choose("fn",[...new Set(tasks.map(x=>x.split("/")[0]))].map(x=>[x,x]),"copy")
+el("fn").onchange=()=>update()
+el("job").onchange=show
+el("unit").onchange=show
+el("left").onchange=asm
+el("right").onchange=asm
+el("sort").onchange=matrix
+el("buildmetric").onchange=builds
+const start=change&&!pairJobs["copy/4096/full"]?Object.keys(pairJobs).find(k=>!k.startsWith("floor/"))||Object.keys(pairJobs)[0]:null
+if(start)el("fn").value=start.split("/")[0]
+update(start)
+el("left").value=change?"prior":"pel"
+el("right").value=change?change.lane:"c"
+asm()
+builds()
+</script>
+</body>
+</html>

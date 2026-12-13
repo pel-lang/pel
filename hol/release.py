@@ -519,7 +519,27 @@ def run_suites(workers, run, commands):
         return [task.result() for task in pending]
 
 
-def check_features(work, out, features, tools, replay_tools):
+def confirm_feature(checks, data, repeat):
+    evaluate = checks["evaluate"]
+    first = evaluate(data)
+    if not first["timing_only"] or len(data["trials"]) != 1 or not repeat:
+        return data, first
+    label = data["label"]
+    extra = repeat(label, data["jobs"])
+    require(extra.get("strict") is True and extra.get("quick") is False and extra.get("passed") is True
+            and "control" not in extra and len(extra.get("trials", ())) == 2
+            and all(k in data and extra.get(k) == data[k] for k in ("schema", "label", "jobs", "tools", "replay_tools")),
+            "incompatible feature confirmation " + label)
+    for row in extra["trials"]:
+        check = evaluate(dict(extra, trials=[row]))
+        require(check["passed"] or check["timing_only"],
+                f"{label} confirmation failed " + ", ".join(check["failures"]))
+    measured = dict(data, trials=data["trials"] + extra["trials"],
+                    confirmation=dict(first=first["failures"], additional=2))
+    return measured, evaluate(measured)
+
+
+def check_features(work, out, features, tools, replay_tools, *, confirm=None):
     checks = runpy.run_path(str(work / "hol/loopbudget.py"))
     series = {}
     budget_path = work / "hol/features.json"
@@ -531,7 +551,9 @@ def check_features(work, out, features, tools, replay_tools):
         name = "feature-" + label
         actual = out / f"{name}.json"
         actual.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
-        verdict = checks["evaluate"](data)
+        measured, verdict = confirm_feature(checks, data, confirm)
+        if measured is not data:
+            actual.write_text(json.dumps(measured, indent=2, allow_nan=False) + "\n")
         require(verdict["passed"], f"{label} performance regression " + ", ".join(verdict["failures"]))
         series[name] = name
     return series
@@ -551,7 +573,67 @@ def performance(work, out, scale, features):
                 stages={key: len(rep["stages"]) for key, rep in reports.items()})
 
 
-def release(out, work, kernel, serial, client_toolchain=None, scale=False):
+def native_performance(run, work, out, restored, tools, replay, wait_idle=0):
+    pause = ("--wait-idle", str(wait_idle)) if wait_idle else ()
+    driver = restored / "share/pel/hol"
+    binaries = restored / "bin"
+    limits = work / "hol/runbench.json"
+    stage = work / "build/runbench"
+    saved = out / "runtime"
+    saved.mkdir()
+    helpers = ("runbench.py", "runcontrol.py", "runbudget.py", "runreport.py", "runreport.html", "runpair.py",
+               "measure.py", "loopbudget.py", "runbench.json")
+    require(all(sha(work / "hol" / name) == sha(driver / name) for name in helpers),
+            "installed native benchmark differs from the snapshot")
+
+    def preserve(src, dest):
+        dest.mkdir(exist_ok=True)
+        for path in (src / "result.json", src / "samples.jsonl", *src.glob("*.asm")):
+            if path.is_file():
+                shutil.copyfile(path, dest / path.name)
+
+    try:
+        run("runbench", sys.executable, "-I", "-B", driver / "runbench.py", stage, "--bin", binaries, "--budget", *pause)
+    finally:
+        preserve(stage, saved)
+    data = json.loads((saved / "result.json").read_bytes())
+    assess = runpy.run_path(str(work / "hol/runbudget.py"))
+    assess["check_live"](data, stage, binaries)
+    verdict = assess["evaluate"](data, json.loads(limits.read_bytes()))
+    require(data["passed"] is True and verdict["passed"] and data["budget"] == dict(verdict, sha256=sha(limits))
+            and {k: data["host"]["tools"][k] for k in tools} == tools and data["host"]["checkers"] == replay
+            and len(data["summary"]["jobs"]) >= 38 and len(data["images"]["pel"]["functions"]) >= 12,
+            "incomplete runtime, cost or proof measurements")
+    for name in (*data["harness"], "c", "rust"):
+        shutil.copyfile(stage / (name + ".o"), saved / (name + ".o"))
+    for name in data["images"]:
+        shutil.copy(stage / ("bin-" + name), saved / ("bin-" + name))
+    for name in data["receipts"]:
+        shutil.copytree(stage / (name + ".kit"), saved / (name + ".kit"))
+    controls = stage / "controls"
+    try:
+        run("runcontrol", sys.executable, "-I", "-B", driver / "runcontrol.py", stage, controls, *pause)
+    finally:
+        preserve(controls, saved / "controls")
+    control = json.loads((saved / "controls/result.json").read_bytes())
+    if wait_idle:
+        require(all(r.get("idle", {}).get("limit") == wait_idle for r in (data, control)), "missing idle check")
+    ratios = runpy.run_path(str(work / "hol/runcontrol.py"))["validate"](saved, saved / "controls", control)
+    run("runreport", sys.executable, "-I", "-B", driver / "runreport.py", saved, saved / "index.html")
+    return dict(evidence_sha256=sha(saved / "result.json"), budget=sha(limits), overall=verdict["overall"],
+                warnings=verdict["warnings"], controls=ratios, jobs=len(data["summary"]["jobs"]),
+                idle_seconds=sum(r.get("idle", {}).get("paused", 0) for r in (data, control)),
+                samples=sum(len(x["rows"]) for x in data["samples"]), builds=data["summary"]["builds"],
+                replay=data["crosscheck"]["replay"], wrong_stack_refused=data["supplied"]["wrong_stack_refused"],
+                wrong_body_refused=data["supplied"]["wrong_body_refused"],
+                code_bytes={k: image["kernels_bytes"] for k, image in data["images"].items()})
+
+
+def timed_stage(name):
+    return name in ("budget", "devloop", "toolbench", "scale") or name.startswith("confirm-")
+
+
+def release(out, work, kernel, serial, client_toolchain=None, scale=False, wait_idle=0):
     files = snapshot(work)
     out.mkdir(parents=True)
     (out / "source.sha256").write_text(files)
@@ -592,6 +674,14 @@ def release(out, work, kernel, serial, client_toolchain=None, scale=False):
         partial.replace(out / "result.json")
 
     def run(name, *command):
+        if wait_idle and timed_stage(name):
+            idle = runpy.run_path(str(work / "hol/runbench.py"))["Idle"](wait_idle)
+            try:
+                idle.before(name)
+            finally:
+                with lock:
+                    result.setdefault("development_idle", {})[name] = idle.record({})["idle"]
+                    record()
         print(f"Starting {name}", flush=True)
         start = time.monotonic()
         path = out / (name + ".log")
@@ -645,7 +735,19 @@ def release(out, work, kernel, serial, client_toolchain=None, scale=False):
     replay_used = {name: sha(restored / "share/pel/hol" / name) for name in ("check.py", "checkall.py", "guard.py")}
 
     system = json.loads((out / "systems.json").read_text())
-    series = check_features(work, out, system["features"], tools_used, replay_used)
+
+    def confirm(label, jobs):
+        print(f"Time budget exceeded for {label}. Running two fresh trials.", flush=True)
+        name = "confirm-" + label
+        trial = work / "build" / name
+        run(name, sys.executable, "-I", "-B", restored / "share/pel/hol/devloop.py", trial,
+            "--bin", restored / "bin", "--feature", label, "--jobs", str(jobs), "--repeat", "2")
+        raw = trial / "result.json"
+        shutil.copyfile(raw, out / (name + ".json"))
+        result.setdefault("feature_confirmations", {})[label] = dict(sha256=sha(raw), additional=2)
+        return json.loads(raw.read_bytes())
+
+    series = check_features(work, out, system["features"], tools_used, replay_used, confirm=confirm)
     result["systems"] = systems_result(system, logs)
     checks = re.findall(r"^checked: (\d+) traces, (\d+) inferences, .*?; (\d+) traces, .*?; unchecked: (\d+)$",
                         proof, re.MULTILINE)
@@ -744,6 +846,8 @@ def release(out, work, kernel, serial, client_toolchain=None, scale=False):
             "proof cache regression check is incomplete")
     result["cachecheck"] = {k: v for k, v in checksums.items() if k not in ("tools", "rows")}
     result["cachecheck"]["steps"] = len(checksums["rows"])
+    result["runtime"] = native_performance(run, work, out, restored, tools_used, replay_used, wait_idle)
+    record()
     if scale:
         bench_dir = work / "build/toolbench"
         try:
@@ -791,13 +895,16 @@ def main():
     parser.add_argument("--serial", action="store_true", help="run the test suites one at a time")
     parser.add_argument("--scale", action="store_true", help="also measure rebuilding the tools and replay the large checker")
     parser.add_argument("--client-toolchain", help="rustup toolchain for the C and Rust link tests")
+    parser.add_argument("--wait-idle", type=int, default=0, help="seconds to wait for lower CPU activity per native benchmark or timed development stage")
     args = parser.parse_args()
+    if args.wait_idle < 0:
+        parser.error("idle seconds must be nonnegative")
     if args.output.exists() or args.output.is_symlink():
         parser.error("choose a new directory for the local release")
     if not args.kernel or not Path(args.kernel).is_file():
         parser.error("set PEL_LINUX_KERNEL to a local ARM64 Linux Image")
     with tempfile.TemporaryDirectory(prefix="pel-release-") as tmp:
-        release(args.output.resolve(), Path(tmp).resolve(), Path(args.kernel).resolve(), args.serial, args.client_toolchain, args.scale)
+        release(args.output.resolve(), Path(tmp).resolve(), Path(args.kernel).resolve(), args.serial, args.client_toolchain, args.scale, args.wait_idle)
 
 
 if __name__ == "__main__":

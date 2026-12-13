@@ -53,6 +53,40 @@ class Measurements(unittest.TestCase):
 
 
 class ReplayReports(unittest.TestCase):
+    def test_wait_before_timed_stages(self):
+        timed = runpy.run_path(str(HERE / "release.py"))["timed_stage"]
+        for name in ("budget", "devloop", "toolbench", "scale", "confirm-stream", "confirm-atomic"):
+            self.assertTrue(timed(name))
+        for name in ("proofs", "manifest", "systems", "cachecheck", "native", "demo"):
+            self.assertFalse(timed(name))
+
+    def test_replay_uses_physical_directories_and_logical_proof_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            actual = root / "build"
+            actual.mkdir()
+            alias = root / "별칭 경로"
+            alias.symlink_to(actual, target_is_directory=True)
+            base, body, other = (actual / (s + ".holproof") for s in ("base", "body", "other"))
+            base.write_bytes(b"base")
+            body.write_bytes(b"theorem")
+            other.symlink_to(body)
+            (actual / "body.uses").write_text(str(alias / "base.lib") + "\n")
+            (actual / "other.uses").write_text(str(actual / "body.lib") + "\n")
+            graph = checker["proof_graph"]
+            paths = list(map(str, (base, body, other)))
+            expected = {paths[0]: [], paths[1]: [paths[0]], paths[2]: [paths[1]]}
+            for dirs in ([actual], [alias], [actual, alias], [alias, actual]):
+                targets, old, deps, chosen = graph(dirs, 0, ["body"])
+                self.assertEqual((targets, old, deps, chosen), (paths, 0, expected, {paths[1]}))
+            self.assertEqual(graph([alias], 0, [alias.name])[3], set(paths))
+            self.assertEqual(graph([alias], 0, [actual.name])[3], set(paths))
+            os.utime(base, (1, 1))
+            targets, old, deps, chosen = graph([alias, actual], 2, ["all"])
+            self.assertEqual((targets, old, deps), (paths[1:], 1, expected))
+            base.unlink()
+            self.assertEqual(graph([alias], 0, [])[2][paths[1]], [paths[0]])
+
     def setUp(self):
         self.name = "a folder: with spaces/a.holproof"
         self.file = (f"file {self.name}: 314 steps, 2 lemmas, 1 theorems, 821 bytes, "
@@ -500,6 +534,66 @@ class ReleaseSuites(unittest.TestCase):
             result = self.release["run_suites"](workers, run, self.stages)
             self.assertEqual(result, [1, 2, 3])
             self.assertCountEqual(seen, ["proofs", "milestones", "systems"])
+
+    def test_single_slow_feature_uses_three_trials(self):
+        confirm = self.release["confirm_feature"]
+        sample = json.loads((HERE.parent / "experiments/devloop/feature-ownership.json").read_bytes())
+        sample["replay_tools"] = {"check.py": "current"}
+        rows = sample["trials"]
+        fast = dict(sample, trials=[rows[0]])
+        slow = deepcopy(fast)
+        for metric in ("wall_s", "cpu_s"):
+            slow["trials"][0]["joined"][metric] *= 3
+        extra = dict(sample, strict=True, quick=False, trials=rows[1:3])
+        seen = []
+
+        def measure(label, jobs):
+            seen.append((label, jobs))
+            return extra
+
+        self.assertTrue(confirm(budget, fast, measure)[1]["passed"])
+        self.assertFalse(confirm(budget, slow, None)[1]["passed"])
+        self.assertEqual(seen, [])
+        measured, verdict = confirm(budget, slow, measure)
+        self.assertTrue(verdict["passed"])
+        self.assertEqual(seen, [("ownership", 2)])
+        self.assertEqual(measured["trials"], slow["trials"] + rows[1:3])
+        self.assertEqual(measured["confirmation"]["first"], budget["evaluate"](slow)["failures"])
+        self.assertEqual(len(slow["trials"]), 1)
+        more = dict(extra, trials=slow["trials"] + rows[2:3])
+        result, verdict = confirm(budget, slow, lambda *args: more)
+        self.assertFalse(verdict["passed"])
+        self.assertTrue(verdict["timing_only"])
+        self.assertFalse(confirm(budget, result, measure)[1]["passed"])
+        self.assertEqual(len(seen), 1)
+
+    def test_feature_confirmation_cannot_hide_other_failures(self):
+        confirm = self.release["confirm_feature"]
+        sample = json.loads((HERE.parent / "experiments/devloop/feature-ownership.json").read_bytes())
+        sample["replay_tools"] = {"check.py": "current"}
+        rows = sample["trials"]
+        slow = dict(sample, trials=[deepcopy(rows[0])])
+        slow["trials"][0]["paths"]["cpu_s"] *= 3
+        extra = dict(sample, strict=True, quick=False, trials=rows[1:3])
+        for key in ("peak_mib", "prover_processes"):
+            first = deepcopy(slow)
+            first["trials"][0]["paths"][key] += 1000
+            data, verdict = confirm(budget, first, lambda *args: self.fail("unexpected repeat"))
+            self.assertIs(data, first)
+            self.assertFalse(verdict["passed"] or verdict["timing_only"])
+            following = deepcopy(extra)
+            following["trials"][1]["paths"][key] += 1000
+            with self.assertRaisesRegex(SystemExit, "confirmation failed"):
+                confirm(budget, slow, lambda *args: following)
+        for key, value in (("passed", False), ("quick", True), ("strict", False), ("label", "stream"), ("jobs", 1),
+                           ("tools", {}), ("replay_tools", {}), ("trials", rows[:1]), ("control", {})):
+            with self.subTest(field=key), self.assertRaisesRegex(SystemExit, "incompatible feature confirmation"):
+                confirm(budget, slow, lambda *args: dict(extra, **{key: value}))
+        for key, value in (("code", {"arm64-function": "a" * 64}), ("proof_bytes", 1), ("sources", {})):
+            following = deepcopy(extra)
+            following["trials"][1]["paths"][key] = value
+            with self.subTest(field=key), self.assertRaises(ValueError):
+                confirm(budget, slow, lambda *args: following)
 
     def test_unexpected_replay_tools(self):
         config = json.loads((HERE / "features.json").read_bytes())

@@ -152,6 +152,36 @@ def run(label, command, targets, closure, deps, size, jobs, log):
     return done, problems
 
 
+def proof_graph(dirs, since, picks):
+    folders, found, selected = {}, set(), set()
+
+    def key(path):
+        folder, name = os.path.split(path)
+        if folder not in folders:
+            folders[folder] = os.path.realpath(folder)
+        return os.path.join(folders[folder], name)
+
+    for directory in dirs:
+        for root, _, files in os.walk(directory):
+            for name in files:
+                if not name.endswith(".holproof"):
+                    continue
+                path = os.path.join(root, name)
+                entry = key(path)
+                found.add(entry)
+                if "all" in picks or any(p.endswith(f"/{s}.holproof") or f"/{s}/" in p
+                                         for s in picks for p in (entry, os.path.abspath(path))):
+                    selected.add(entry)
+    targets = sorted(p for p in found if os.path.getmtime(p) >= since)
+    deps, todo = {}, list(targets)
+    while todo:
+        p = todo.pop()
+        if p not in deps:
+            deps[p] = [key(d) for d in deps_of(p)]
+            todo += deps[p]
+    return targets, len(found) - len(targets), deps, selected
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("dirs", nargs="+")
@@ -166,18 +196,8 @@ def main():
         ap.error("parallelism must be positive")
     os.makedirs(a.log, exist_ok=True)
     since = os.path.getmtime(a.since) if a.since else 0
-    found = []
-    for d in a.dirs:
-        for root, _, files in os.walk(d):
-            found += [os.path.abspath(os.path.join(root, f)) for f in files if f.endswith(".holproof")]
-    targets = sorted(p for p in found if os.path.getmtime(p) >= since)
-    old = len(found) - len(targets)
-    deps, todo = {}, list(targets)
-    while todo:
-        p = todo.pop()
-        if p not in deps:
-            deps[p] = deps_of(p)
-            todo += deps[p]
+    picks = [s for s in a.py.split(",") if s]
+    targets, old, deps, selected = proof_graph(a.dirs, since, picks)
     missing = sorted(p for p in deps if not os.path.exists(p))
     for p in missing:
         users = [q for q in deps if p in deps[q]]
@@ -200,8 +220,7 @@ def main():
     good = [p for p in targets if not (close(p) | {p}) & set(missing)]
     size = {p: os.path.getsize(p) for p in deps if os.path.exists(p)}
     command = [os.path.abspath(a.go)]
-    picks = [s for s in a.py.split(",") if s]
-    pytargets = [p for p in good if "all" in picks or any(p.endswith(f"/{s}.holproof") or f"/{s}/" in p for s in picks)]
+    pytargets = [p for p in good if p in selected]
     pydone, pywanted, more = {}, set(), []
     with concurrent.futures.ThreadPoolExecutor(2) as ex:
         gofut = ex.submit(run, "go", command, good, closure, deps, size, a.jobs, a.log)

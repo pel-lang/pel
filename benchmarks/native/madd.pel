@@ -1,0 +1,6 @@
+pub fn madd(a: usize, b: usize, c: usize) -> (r: usize)
+    requires a < 65536, b < 65536, c < 65536
+    ensures r == a * b + c
+{
+    return a * b + c;
+}

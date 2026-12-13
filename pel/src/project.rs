@@ -2242,6 +2242,7 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
         let cannot = || format!("{}: the machine-level proof cannot handle {} yet", u.file, u.name);
         let lone = u.calls.is_empty() && !u.again;
         let framed = lone
+            && u.given.is_none()
             && (prefer_frame(u) || !crate::direct::supported(&u.face, &u.items, &vocab_items))
             && crate::caller::framed(&u.face, std::slice::from_ref(&vocab_items), &u.items);
         if framed {
@@ -2267,7 +2268,7 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
                 module: None,
                 ev: ev.contains(&u.name),
                 calls: &flags,
-                framed: framed && u.given.is_none(),
+                framed,
                 conv: f.conv.as_deref().filter(|_| given),
                 kid_conv: kid_conv.first().map(|k| k.1.as_str()).filter(|_| given),
                 area,

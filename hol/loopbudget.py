@@ -58,7 +58,7 @@ def number(value, key, minimum=0):
     return value
 
 
-def assess_costs(name, observed, expected, limits, failures):
+def assess_costs(name, observed, expected, limits, failures, timing=None):
     info = {}
     for metric in COSTS:
         baseline = number(expected[metric], f"{name}.{metric}", 0.000001)
@@ -67,7 +67,10 @@ def assess_costs(name, observed, expected, limits, failures):
         value = statistics.median(number(r[metric], f"{name}.{metric}", 0.000001) for r in observed)
         info[metric] = dict(median=value, limit=round(limit, 6), ratio=round(value / baseline, 4))
         if value > limit:
-            failures.append(f"{name} {metric} {value:.4f} > {limit:.4f}")
+            message = f"{name} {metric} {value:.4f} > {limit:.4f}"
+            failures.append(message)
+            if timing is not None and metric in ("wall_s", "cpu_s"):
+                timing.append(message)
     return info
 
 
@@ -277,11 +280,11 @@ def assess_feature(result, budget):
         require(trial.keys() == reference.keys() and signature(trial, reference, all_sources=True) == spec["inputs"],
                 f"{label} benchmark inputs changed")
     stable_outputs(trials, reference)
-    checks, failures = {}, []
+    checks, failures, timing = {}, [], []
     for name, expected in reference.items():
         observed = [t[name] for t in trials]
         require(all(r["status"] == expected.get("status", 0) for r in observed), f"{label} status changed at {name}")
-        info = checks[name] = assess_costs(name, observed, expected, budget["limits"], failures)
+        info = checks[name] = assess_costs(name, observed, expected, budget["limits"], failures, timing)
         if "replay" in expected:
             for row in observed:
                 require("proofs" not in row, f"unexpected build at {name}")
@@ -301,7 +304,8 @@ def assess_feature(result, budget):
                     and type(row[sizes[1]]) is int and row[sizes[1]] > 0 for row in observed),
                     f"{name} invalid x86-64 output")
                 check_work(name, info, expected, {k: [r[k] for r in observed] for k in sizes}, failures)
-    return dict(schema=budget["schema"], label=label, checks=checks, failures=failures, passed=not failures)
+    return dict(schema=budget["schema"], label=label, checks=checks, failures=failures, passed=not failures,
+                timing_only=bool(timing) and failures == timing)
 
 
 KINDS = {

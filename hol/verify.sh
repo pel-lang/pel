@@ -6,6 +6,7 @@ mkdir -p build
 export PEL_CHECK_READS=1
 go test hol/check.go hol/check_test.go
 python3 -I -B hol/test_devloop.py
+python3 -I -B hol/test_runbench.py
 
 modules_and_cpu() {
   sh hol/modules.sh > build/modules.log 2>&1 || { cat build/modules.log; exit 1; }
