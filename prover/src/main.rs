@@ -30,14 +30,8 @@ fn run(args: Vec<String>) -> Result<(), String> {
     let after = |flag: &str| -> Vec<&String> {
         args.windows(2).filter(|w| w[0] == flag).map(|w| &w[1]).collect()
     };
-    let (mut known, mut libraries) = (Default::default(), vec![]);
-    let mut kinds = Default::default();
-    for path in after("--use") {
-        let text = read(path)?;
-        library::names(&text, &mut known);
-        library::kinds(&text, &mut kinds);
-        libraries.push((path, text));
-    }
+    let libraries = after("--use").into_iter().map(|path| Ok((path, read(path)?)))
+        .collect::<Result<Vec<_>, String>>()?;
     let keys = library::matching(&libraries)?;
     if let Some(lib) = after("--still").first() {
         let text = read(lib)?;
@@ -46,8 +40,13 @@ fn run(args: Vec<String>) -> Result<(), String> {
         println!("{lib}: what it reads is unchanged");
         return Ok(());
     }
+    let mut kinds = Default::default();
+    for (_, text) in &libraries {
+        library::kinds(text, &mut kinds);
+    }
     if let Some(out) = after("--export").first() {
-        pel_hol::trace::record(format!("{out}.part").as_ref(), known.clone())?;
+        let known = kinds.0.union(&kinds.1).cloned().collect();
+        pel_hol::trace::record(format!("{out}.part").as_ref(), known)?;
     }
     let ways = std::env::var("PEL_WAYS_LOG").is_ok();
     if ways {
@@ -90,6 +89,13 @@ fn run(args: Vec<String>) -> Result<(), String> {
             println!("wrote {out} ({size} bytes)");
             wrote += size;
             pel_prover::tactic::sizes();
+            continue;
+        }
+        if path == "--require" {
+            let name = args.next().ok_or("--require needs a local theorem name")?;
+            if !s.statements.iter().any(|(n, th, _)| n == name && th.hyps().is_empty()) {
+                return Err(format!("missing local theorem {name}"));
+            }
             continue;
         }
         if path == "--bytes" {

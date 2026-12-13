@@ -92,6 +92,7 @@ fn graph<T: Send>(deps: &[Vec<usize>], work: impl Fn(usize) -> Res<T> + Sync) ->
 }
 
 pub(super) struct Faces<'a> {
+    pub extension: Option<(&'a entry::Entry, &'a Model)>,
     pub units: &'a [Unit],
     pub order: &'a [String],
     pub belows: &'a [Vec<String>],
@@ -104,7 +105,7 @@ pub(super) struct Faces<'a> {
 
 type Libraries = HashMap<String, PathBuf>;
 
-pub(super) fn faces(prover: &Prover, f: &Faces) -> Res<(Libraries, Libraries)> {
+pub(super) fn faces(prover: &Prover, f: &Faces) -> Res<(Libraries, Libraries, Option<PathBuf>)> {
     let n = f.units.len();
     let index: HashMap<_, _> = f
         .units
@@ -128,8 +129,15 @@ pub(super) fn faces(prover: &Prover, f: &Faces) -> Res<(Libraries, Libraries)> {
         .collect();
     let mut deps = below.clone();
     deps.extend((0..n).map(|i| vec![i]));
+    if f.extension.is_some() {
+        deps.push(vec![]);
+    }
     let lib = |i: usize| prover.out.join(format!("{}_face.lib", f.units[i].name));
     let completed = graph(&deps, |k| {
+        if k == n * 2 {
+            let (entry, lab) = f.extension.ok_or("unexpected entry model request")?;
+            return entry.prepare(prover, lab).map(Some);
+        }
         let i = k % n;
         let u = &f.units[i];
         let (kind, text, what) = if k < n {
@@ -192,7 +200,7 @@ pub(super) fn faces(prover: &Prover, f: &Faces) -> Res<(Libraries, Libraries)> {
             }
         }
     }
-    Ok((faces, valued))
+    Ok((faces, valued, completed.get(n * 2).cloned().flatten()))
 }
 
 type Compiled = Res<(PathBuf, String)>;

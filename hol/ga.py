@@ -237,6 +237,14 @@ def evidence(work):
     p = project(work, "onelabel")
     run(PEL, "build", p)
     assert info(p)["main_fixed"]
+    goal = p / "main.13.assert.goal.thy"
+    reviewed = goal.read_bytes()
+    goal.write_bytes(reviewed.replace(b"-- hash: ", b"-- hash: stale-"))
+    run(PEL, "build", p, error="goal changed since it was written")
+    assert not (p / "build/report.json").exists()
+    goal.write_bytes(reviewed)
+    run(PEL, "build", p)
+    assert info(p)["main_fixed"]
     (p / "main.13.assert.proof").unlink()
     run(PEL, "report", p, error="stale build receipt")
     p = project(work, "utf8")

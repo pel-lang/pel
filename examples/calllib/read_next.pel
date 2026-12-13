@@ -1,0 +1,7 @@
+pub fn read_next(words: &[u64], i: usize) -> (r: usize)
+    requires i + 1 < words.len()
+    ensures r == words[i + 1]
+{
+    let at = i + 1;
+    return get_word(words, at);
+}

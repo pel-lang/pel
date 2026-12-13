@@ -2,10 +2,11 @@ use super::{forget, modular, read, Model, Prover, Res};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-fn cleanup(out: &Path, count: usize) -> Res<()> {
+fn cleanup(out: &Path, count: usize, image: Option<&crate::x86::calls::Image>) -> Res<()> {
+    let objects: HashSet<_> = image.into_iter().flat_map(|p| &p.objects).map(|o| o.name.as_str()).collect();
     for e in std::fs::read_dir(out).map_err(|e| e.to_string())? {
         let path = e.map_err(|e| e.to_string())?.path();
-        if path.extension().is_none_or(|ext| ext != "thy") {
+        if path.extension().is_none_or(|ext| ext != "thy" && ext != "holproof") {
             continue;
         }
         let Some(name) = path.file_stem().and_then(|n| n.to_str()) else {
@@ -15,11 +16,12 @@ fn cleanup(out: &Path, count: usize) -> Res<()> {
             .strip_prefix("program_pack")
             .and_then(|n| n.parse::<usize>().ok())
             .is_some_and(|i| i >= count);
-        if expired || (name == "program_support" && count == 0) {
+        let old_object = name.strip_prefix("xunit_").and_then(|n| n.strip_suffix("_x64"))
+            .is_some_and(|n| !objects.contains(n));
+        if expired || (name == "program_support" && count == 0) || old_object || (name == "xprogram" && image.is_none()) {
             forget(out, name);
-            std::fs::remove_file(&path).map_err(|e| e.to_string())?;
-            for ext in ["out", "err"] {
-                let _ = std::fs::remove_file(path.with_extension(ext));
+            for ext in ["thy", "holproof", "out", "err", "bin"] {
+                crate::pool::remove_if_present(&path.with_extension(ext)).map_err(|e| e.to_string())?;
             }
         }
     }
@@ -32,9 +34,10 @@ pub(super) fn link_batches(
     all: &mut Vec<PathBuf>,
     bodies: &HashMap<String, PathBuf>,
     batches: Option<modular::Batches>,
+    image: Option<&crate::x86::calls::Image>,
 ) -> Res<()> {
     let out = &prover.out;
-    cleanup(out, batches.as_ref().map_or(0, |b| b.groups.len()))?;
+    cleanup(out, batches.as_ref().map_or(0, |b| b.groups.len()), image)?;
     let Some(parts) = batches else { return Ok(()) };
     let write = |name: &str, text: &str, libs: &[PathBuf], what: &str| {
         let path = out.join(format!("{name}.thy"));

@@ -427,6 +427,11 @@ impl Lin {
     fn nonneg(&self) -> bool {
         self.atoms.iter().all(|(_, x)| *x > 0) && self.c >= 0
     }
+    fn dominates(&self, rhs: &Lin) -> bool {
+        self.c >= rhs.c && self.nonneg() && rhs.nonneg() && rhs.atoms.iter().all(|(a, n)| {
+            self.atoms.iter().any(|(b, m)| a == b && n <= m)
+        })
+    }
     fn text(&self) -> String {
         let mut t: Vec<String> = vec![];
         for (a, x) in &self.atoms {
@@ -2501,6 +2506,21 @@ impl Context {
         }
         let nums: Vec<usize> = (0..locs.len()).filter(|k| !matches!(locs[*k].kind(), Kind::Var(..))).collect();
         let mut rels: Vec<Term> = vec![];
+        for &x in &nums {
+            let values: Vec<_> = vals.iter().take(arrs.len()).map(|v| &v[x]).collect();
+            if values.windows(2).all(|p| p[0] == p[1]) || values.iter().any(|v| !small(v, &mut 60)) {
+                continue;
+            }
+            let forms: Vec<_> = values.iter().map(|v| lin(&show(v))).collect();
+            for (value, upper) in values.into_iter().zip(&forms) {
+                if crate::arith::dest_numeral(value).is_none() && portable(value)
+                    && forms.iter().all(|f| upper.dominates(f))
+                {
+                    rels.push(binary("<=", &locs[x], value)?);
+                    break;
+                }
+            }
+        }
         for x in &nums {
             for y in nums.iter().filter(|y| *y > x) {
                 for i in 0..arrs.len() {
@@ -3166,6 +3186,34 @@ impl Context {
     }
 
     fn dr_ret(&self, g: &Goal) -> Res<Thm> {
+        for (_, t) in g.asms.iter().rev() {
+            let Some((a, b)) = dest_binary("\\/", t) else { continue };
+            if !has_const(t, "sq_put") {
+                continue;
+            }
+            let assigned = |arm: &Term| {
+                flat_conj(arm).into_iter().filter_map(|e| {
+                    let (v, _) = e.dest_eq()?;
+                    (matches!(v.kind(), Kind::Var(..)) && crate::syntax::show_type(v.ty()) == "seq"
+                        && contains(&g.concl, v)).then(|| v.clone())
+                }).collect::<Vec<_>>()
+            };
+            let right = assigned(&b);
+            let Some(v) = assigned(&a).into_iter().find(|v| right.contains(v)) else { continue };
+            let split = self.cases(g, &Thm::assume(t)?, &mut |path| {
+                let (rule, _) = path.asms.iter().rev().find(|(_, h)| h.dest_eq().is_some_and(|(l, _)| *l == v))
+                    .ok_or("no array equality on this branch")?;
+                self.seq_k(path, &format!("rewrite [{rule}]"), &mut |sub| self.dr_ret_direct(sub))
+            });
+            if split.is_ok() {
+                return split;
+            }
+            break;
+        }
+        self.dr_ret_direct(g)
+    }
+
+    fn dr_ret_direct(&self, g: &Goal) -> Res<Thm> {
         let d = drv();
         let ens = format!("{}_ensures_def", d.name);
         let ensd = format!("{}_ensuresd_def", d.name);

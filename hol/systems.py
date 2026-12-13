@@ -46,12 +46,27 @@ class Suite:
         self.guests = []
         self.receivers = []
         self.services = []
+        self.regions = []
+        self.atomics = []
         self.installation = getattr(args, "producer", None)
         self.builds = []
         self.produced = {}
         self.crosscheck = getattr(args, "receiver", False)
         self.commands = []
+        self.features = {}
+        self.measurement = None
+        self.reference = False
         self.rustc = ["rustc"] + (["+" + args.client_toolchain] if getattr(args, "client_toolchain", None) else [])
+
+    def measurements(self, label):
+        bench = runpy.run_path(str(ROOT / "hol/devloop.py"))
+        trial = self.measurement or bench["Trial"](self.work / (label + "-measurements"), self.bin, int(self.env["PEL_JOBS"]), {})
+        trial.env.update(PEL_FAST="1", PEL_OLD="0", PEL_NO_DIAGNOSE="1")
+        require(label not in self.features, "duplicate measurement " + label)
+        self.features[label] = dict(schema="pel-feature-1", label=label, jobs=trial.jobs,
+                                    **(bench["identity"](self.bin, trial.checkers) | {"trials": [trial.rows]}))
+        trial.build("bootstrap", bench["fixture"](trial.work / "scalar", "wordlib/width"))
+        return trial
 
     def run(self, *cmd, env=None, reject=None, source=None, name=None, profile=False):
         start = time.monotonic()
@@ -181,8 +196,8 @@ class Suite:
             require(all(x["representation_sha256"] == result["representation_sha256"]
                         for x in checked["exports"].values()), "inconsistent private representation")
 
-    def example(self, name):
-        dest = self.work / name
+    def example(self, name, local=None):
+        dest = self.work / (local or name)
         if not dest.exists():
             shutil.copytree(self.share / "examples" / name, dest, ignore=shutil.ignore_patterns("build"))
         return dest
@@ -197,7 +212,7 @@ class Suite:
             vm = runpy.run_path(str(ROOT / "hol/linux.py"))
             receiver = (self.share if self.bin.name == "bin" else self.bin) / "linux-arm64/pel-verify"
             text = vm["test"](self.kernel, self.guests, verifier=receiver, libraries=self.receivers, services=self.services,
-                              installation=self.installation, builds=self.builds)
+                              installation=self.installation, builds=self.builds, regions=self.regions, atomics=self.atomics)
             for line in text.splitlines():
                 if line.startswith("PEL LINUX PRODUCED "):
                     _, _, _, name, first, warm, digest = line.split()
@@ -1532,8 +1547,9 @@ def actors(s):
     return result
 
 
-def executable_delivery(s, name, stateful, pin=False, shared=None, file=False):
-    kind = [] if file else ["--serve"]
+def executable_delivery(s, name, stateful, pin=False, shared=None, file=False, stream=False):
+    service = not (file or stream)
+    kind = ["--serve"] if service else []
     project = s.example(name)
     for filename in ("approved.lock", "approved.text"):
         (project / filename).unlink(missing_ok=True)
@@ -1550,13 +1566,17 @@ def executable_delivery(s, name, stateful, pin=False, shared=None, file=False):
     if not shared:
         s.run(s.pel, "model", project, "-o", model, *kind)
     s.run(s.pel, "pack", project, "-o", bundle, "--model", model, *kind)
-    extension = "linux" if file else "serve"
+    extension = "serve" if service else "linux"
     original = project / "build" / f"{name}.{extension}"
     flags = ["--policy", policy, "--model", model, "--json"]
     result = json.loads(s.run(s.verifier, bundle, *flags, "--elf", original, "--extract", exe,
                               env={"PATH": "/nonexistent"}, name=f"verify {name}.{extension}"))
     checked = set(result["checked_theorems"])
-    if file:
+    if stream:
+        target = "pel-linux-arm64-stream-1"
+        expected = {"program_contract", "program_sized", "program_traces", "linux_made", "linux_sized",
+                    "pel_main_unique", "pel_main_unique_out"}
+    elif file:
         target = "pel-linux-arm64-file-1"
         expected = {"program_machine_code", "program_file", "file_ready", "file_made", "file_sized",
                     "pel_main_unique_state", "pel_main_unique_out"}
@@ -1573,8 +1593,8 @@ def executable_delivery(s, name, stateful, pin=False, shared=None, file=False):
         s.services.append((exe, bundle, policy, result, model))
     if s.installation:
         sample = {"count": "count-sequence", "upcase": "upcase-stream", "kvwire": "kvwire-bytes-2", "filekv": "filekv-restart"}
-        s.reproduce(project, not file, policy, result, sample[name])
-    if not file:
+        s.reproduce(project, service, policy, result, name + "-partial" if stream else sample[name])
+    if service:
         s.guests.append((name + "-eof", exe, b"", b"", False))
     return exe, bundle, policy, model, result
 
@@ -1834,9 +1854,28 @@ PHASES = {"library": library, "registers": registers, "portability": portability
           "packet": packet, "ownership": ownership,
           "abstraction": abstraction, "streams": streams,
           "packages": packages, "modules": modules, "storage": storage, "actors": actors, "services": services, "files": files}
-PHASES.update(runpy.run_path(str(ROOT / "hol/language.py"), init_globals={
-    "sha": sha, "require": require, "dual_kit": dual_kit, "dual_translations": dual_translations
-})["PHASES"])
+LANGUAGE = runpy.run_path(str(ROOT / "hol/language.py"), init_globals={
+    "sha": sha, "require": require, "dual_kit": dual_kit, "dual_translations": dual_translations,
+    "changed_loop": changed_loop, "executable_delivery": executable_delivery
+})
+PHASES.update(LANGUAGE["PHASES"])
+ENTRY_TESTS = {
+    "translations": LANGUAGE["translations"],
+    "sha": sha, "require": require, "build": LANGUAGE["build"], "entry_checks": LANGUAGE["entry_checks"],
+    "check_replay": runpy.run_path(str(ROOT / "hol/loopbudget.py"))["check_replay"]
+}
+REGIONS = runpy.run_path(str(ROOT / "hol/regions.py"), init_globals=ENTRY_TESTS)
+PHASES["regions"] = REGIONS["regions"]
+CALLS = runpy.run_path(str(ROOT / "hol/calls.py"), init_globals={
+    "sha": sha, "require": require, "build": LANGUAGE["build"], "dual_translations": dual_translations,
+    "check_replay": runpy.run_path(str(ROOT / "hol/loopbudget.py"))["check_replay"],
+    "CLIENTS": CLIENTS
+})
+PHASES["calls"] = CALLS["calls"]
+ATOMICS = runpy.run_path(str(ROOT / "hol/atomics.py"), init_globals=ENTRY_TESTS)
+PHASES["atomics"] = ATOMICS["atomics"]
+FEATURES = dict(LANGUAGE["FEATURES"], region=REGIONS["region_loop"], calls=CALLS["call_loop"],
+                transitions=ATOMICS["transitions"], atomic=ATOMICS["atomic_loop"])
 
 
 def main():
@@ -1844,7 +1883,7 @@ def main():
     cli.add_argument("--phase", choices=PHASES, action="append")
     cli.add_argument("--kernel", default=os.environ.get("PEL_LINUX_KERNEL"))
     cli.add_argument("--receiver", action="store_true", help="repeat verification with the Linux receiver")
-    cli.add_argument("--producer", type=Path, help="rebuild services and file programs with this Linux ARM64 installation")
+    cli.add_argument("--producer", type=Path, help="rebuild services, file, stream, region and atomic programs with this Linux ARM64 installation")
     installation = ROOT.parents[1] / "bin" if ROOT.parent.name == "share" else ROOT / "target/release"
     cli.add_argument("--bin", type=Path, default=installation)
     cli.add_argument("--client-toolchain", help="rustup toolchain for the C and Rust link tests")
@@ -1857,8 +1896,8 @@ def main():
     if args.receiver and not args.kernel:
         cli.error("--receiver requires an ARM64 Linux kernel")
     if args.producer and (not args.receiver or not (args.producer / "bin/pel").is_file()
-                          or args.phase and not set(args.phase).intersection({"services", "files"})):
-        cli.error("--producer needs a Linux installation, --receiver and either services or files")
+                          or args.phase and not set(args.phase).intersection({"services", "files", "readers", "regions", "atomics"})):
+        cli.error("--producer needs a Linux installation, --receiver and services, files, readers, regions or atomics")
     start = time.monotonic()
     report = {}
     with tempfile.TemporaryDirectory(prefix="pel systems ") as tmp:
@@ -1894,10 +1933,19 @@ def main():
                 suite.guests.extend(local.guests)
                 suite.receivers.extend(local.receivers)
                 suite.services.extend(local.services)
+                suite.regions.extend(local.regions)
+                suite.atomics.extend(local.atomics)
                 suite.builds.extend(local.builds)
                 suite.commands.extend(local.commands)
+                require(suite.features.keys().isdisjoint(local.features), "duplicate feature measurements")
+                suite.features.update(local.features)
+        for feature in suite.features.values():
+            feature["passed"] = True
+        report["features"] = suite.features
         report["linux"] = suite.linux()
         report["linux_builds"] = suite.produced
+        report["linux_atomics"] = [r for _, _, r, _ in suite.atomics]
+        report["linux_regions"] = [r for _, _, r, _ in suite.regions]
         report["linux_services"] = [r for _, _, _, r, _ in suite.services]
         report["linux_receivers"] = [dict(name=r["name"], policy_sha256=r["policy_sha256"],
                                            exports=len(r["exports"]), linked=len(r["linked"]))

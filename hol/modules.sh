@@ -138,8 +138,11 @@ prove hl_bridge "base" $t/hl_bridge.thy
 show=""
 sh hol/import.sh
 for name in $machine $compiler; do
-  [ $name = trace ] && show=start_split_traces
-  prove $name "$(needs $name)" $t/$name.thy
+  case $name in
+    trace) show=start_split_traces; prove trace "$(needs trace)" "$t/svc.thy" "$t/trace.thy" ;;
+    evtrace) prove evtrace "$(needs evtrace)" "$t/place.thy" "$t/evtrace.thy" ;;
+    *) prove "$name" "$(needs "$name")" "$t/$name.thy" ;;
+  esac
   show=""
 done
 prove shape "$(needs meets2) meets2" $t/shape.thy

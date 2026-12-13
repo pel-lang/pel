@@ -30,6 +30,36 @@ for pn in $projects; do
 done
 python3 -I hol/doors.py $(for pn in $projects; do echo build/projects/${pn##*:}; done)
 echo "doors: ok"
+check_project_certificates() {
+  C=build/projects/certs
+  rm -rf $C
+  mkdir -p $C
+  cp examples/count/*.* $C/
+  PEL_PROOF_CACHE_MB=0 ./target/release/pel build $C > $C.log 2>&1 || { cat $C.log; exit 1; }
+  searched="main meets its contract: searched: [1-9][0-9]* labels, replayed: 0"
+  replayed="main meets its contract: searched: 0 labels, replayed: [1-9]"
+  grep -q "$searched" $C.log || { cat $C.log; exit 1; }
+  test -s $C/build/main.cert
+  cp $C/build/main_body.holproof $C.original
+  PEL_FRESH=1 ./target/release/pel build $C > $C.fresh.log 2>&1 || { cat $C.fresh.log; exit 1; }
+  grep -q "$searched" $C.fresh.log || { cat $C.fresh.log; exit 1; }
+  cmp $C.original $C/build/main_body.holproof
+  for step in reuse damaged repaired; do
+    if [ "$step" = damaged ]; then
+      sed 's/^\([^ ]*\) .*/\1 u:nofact 1 1 1/' $C/build/main.cert > $C/build/main.cert.bad
+      grep -q 'u:nofact' $C/build/main.cert.bad
+      mv $C/build/main.cert.bad $C/build/main.cert
+      expected="$searched"
+    else
+      expected="$replayed"
+    fi
+    rm $C/build/main_body.holproof
+    PEL_FRESH=0 PEL_PROOF_CACHE_MB=0 ./target/release/pel build $C > $C.$step.log 2>&1 || { cat $C.$step.log; exit 1; }
+    grep -q "$expected" $C.$step.log || { cat $C.$step.log; exit 1; }
+    test -s $C/build/main_body.holproof
+  done
+  echo "certificates: ok"
+}
 lane_a1() {
 python3 -I hol/values.py $(for pn in $projects; do echo build/projects/${pn##*:}; done)
 rm -rf build/projects/values_bad
@@ -361,22 +391,7 @@ if grep -q "proving" build/projects/moved.log; then
 fi
 grep -q "contracts: match build/projects/count/approved.lock" build/projects/count.out
 grep -q "contracts: not under approval" build/projects/upcase.out
-C=build/projects/certs
-rm -rf $C
-mkdir -p $C
-cp examples/count/*.* $C/
-PEL_PROOF_CACHE_MB=0 ./target/release/pel build $C > $C.log 2>&1 || { cat $C.log; exit 1; }
-grep -q "main meets its contract: searched: [1-9][0-9]* labels, replayed: 0" $C.log || { cat $C.log; exit 1; }
-test -s $C/build/main.cert
-PEL_FRESH=1 ./target/release/pel build $C > $C.again.log 2>&1 || { cat $C.again.log; exit 1; }
-grep -q "main meets its contract: searched: 0 labels, replayed: [1-9]" $C.again.log || { cat $C.again.log; exit 1; }
-sed 's/^\([^ ]*\) .*/\1 u:nofact 1 1 1/' $C/build/main.cert > $C/build/main.cert.bad
-mv $C/build/main.cert.bad $C/build/main.cert
-PEL_FRESH=1 ./target/release/pel build $C > $C.bad.log 2>&1 || { echo "a wrong certificate made the build fail"; cat $C.bad.log; exit 1; }
-grep -q "main meets its contract: searched: [1-9][0-9]* labels" $C.bad.log || { cat $C.bad.log; exit 1; }
-PEL_FRESH=1 ./target/release/pel build $C > $C.again.log 2>&1 || { cat $C.again.log; exit 1; }
-grep -q "main meets its contract: searched: 0 labels, replayed: [1-9]" $C.again.log || { cat $C.again.log; exit 1; }
-echo "certificates: ok"
+check_project_certificates
 }
 lane_a2() {
 rm -rf build/projects/unapproved

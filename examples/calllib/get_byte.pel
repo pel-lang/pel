@@ -1,0 +1,6 @@
+pub fn get_byte(bytes: &[u8], i: usize) -> (r: usize)
+    requires i < bytes.len()
+    ensures r == bytes[i]
+{
+    return bytes[i] as usize;
+}

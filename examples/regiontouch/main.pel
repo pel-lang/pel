@@ -1,0 +1,16 @@
+pub fn main(data: &mut [u8], previous: usize, requested: usize, value: usize) -> (r: usize)
+    requires 0 < requested, requested <= data.len()
+    ensures
+        r <= 255,
+        r == old(data)[requested - 1],
+        data[requested - 1] == if value < 256 { value } else { 255 },
+        forall i in 0..data.len(): i != requested - 1 ==> data[i] == old(data)[i]
+{
+    let old_byte = data[requested - 1];
+    if value < 256 {
+        data[requested - 1] = value as u8;
+    } else {
+        data[requested - 1] = 255;
+    }
+    return old_byte as usize;
+}

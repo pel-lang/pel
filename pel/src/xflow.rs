@@ -2,13 +2,20 @@ use super::*;
 use crate::lower::Place;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) struct Branch {
+struct Branch {
     at: usize,
-    line: u32,
+    id: usize,
+    width: usize,
     jump: &'static str,
-    pub flip: bool,
+    flip: bool,
     saved: usize,
     ranges: usize,
+    bounds: usize,
+}
+
+enum Path<'a> {
+    Body(&'a [&'a Stmt]),
+    Test(&'a Expr, &'a Self, &'a Self),
 }
 
 #[derive(Clone)]
@@ -36,7 +43,50 @@ fn changes(body: &[Stmt], vars: &mut BTreeSet<String>) {
 }
 
 impl Generator<'_> {
-    pub(super) fn branch(&mut self, scope: &mut Scope, test: &Expr) -> Res<Branch> {
+    pub(super) fn conditional(
+        &mut self,
+        scope: Scope,
+        test: &Expr,
+        yes: &[&Stmt],
+        no: &[&Stmt],
+    ) -> Res<()> {
+        self.path(scope, &Path::Test(test, &Path::Body(yes), &Path::Body(no)))
+    }
+
+    fn path(&mut self, mut scope: Scope, path: &Path<'_>) -> Res<()> {
+        let (test, yes, no) = match *path {
+            Path::Body(body) => return self.block(scope, body),
+            Path::Test(test, yes, no) => (test, yes, no),
+        };
+        match &test.kind {
+            ExprKind::Not(e) => return self.path(scope, &Path::Test(e, no, yes)),
+            ExprKind::Bin(op @ ("&&" | "||"), a, b) => {
+                if !crate::value::walk(b, &mut |e| !matches!(e.kind, ExprKind::Call(..) | ExprKind::Index(..))) {
+                    return Err(format!("line {}: bind the right side's loads and calls before the x86_64 branch", b.line));
+                }
+                let next = Path::Test(b, yes, no);
+                let test = match *op {
+                    "&&" => Path::Test(a, &next, no),
+                    _ => Path::Test(a, yes, &next),
+                };
+                return self.path(scope, &test);
+            }
+            _ => {}
+        }
+        let branch = self.branch(&mut scope, test)?;
+        let (left, right) = if branch.flip { (no, yes) } else { (yes, no) };
+        self.path(scope.clone(), left)?;
+        self.otherwise(branch)?;
+        self.path(scope, right)?;
+        self.end_path();
+        Ok(())
+    }
+
+    fn end_path(&mut self) {
+        self.proof += "  } | { contradiction; arith } }\n";
+    }
+
+    fn branch(&mut self, scope: &mut Scope, test: &Expr) -> Res<Branch> {
         let ExprKind::Bin(op, a, b) = &test.kind else {
             return Err(format!("line {}: x86_64 needs a comparison", test.line));
         };
@@ -57,13 +107,22 @@ impl Generator<'_> {
         let left = self.expr(scope, a, &[])?;
         let right = self.expr(scope, b, &[left.reg])?;
         self.binary(57, "XCmp", left.reg, right.reg, "");
-        let (jump, opcode, rel) = if same {
-            ("XJne", 117, "=")
-        } else {
-            ("XJae", 115, "<")
+        let id = self.branch_id;
+        self.branch_id += 1;
+        let wide = self.wide.contains(&id);
+        let (jump, opcode, rel) = match (wide, same) {
+            (false, true) => ("XJne", 117, "="),
+            (false, false) => ("XJae", 115, "<"),
+            (true, true) => ("XNear 133", 133, "="),
+            (true, false) => ("XNear 131", 131, "<"),
         };
         let at = self.code.len();
-        self.code.extend_from_slice(&[opcode, 0]);
+        if wide {
+            self.code.extend_from_slice(&[15, opcode, 0, 0, 0, 0]);
+        } else {
+            self.code.extend_from_slice(&[opcode, 0]);
+        }
+        let width = self.code.len() - at;
         let split = if self.depth > 0 {
             "cases_simp"
         } else {
@@ -71,43 +130,53 @@ impl Generator<'_> {
         };
         self.proof += &format!(
             "  apply xreach_go; rewrite [{}]; unfold [xgo_def]\n  \
-             {split} \"{} {rel} {}\"\n  {{ simp [w{at}_2]\n",
+             {split} \"{} {rel} {}\"\n  {{ {{ simp [w{at}_{width}]\n",
             self.fetch(at),
             left.term,
             right.term
         );
         Ok(Branch {
             at,
-            line: test.line,
+            id,
+            width,
             jump,
             flip,
             saved: self.updates.len(),
             ranges: self.ranges.len(),
+            bounds: self.bounds.len(),
         })
     }
 
-    pub(super) fn otherwise(&mut self, branch: Branch) -> Res<()> {
+    fn otherwise(&mut self, branch: Branch) -> Res<()> {
         let Branch {
             at,
-            line,
+            id,
+            width,
             jump,
             saved,
             ranges,
+            bounds,
             ..
         } = branch;
         self.updates.truncate(saved);
         self.ranges.truncate(ranges);
+        self.bounds.truncate(bounds);
         let target = self.code.len() - at;
-        if target > 129 {
-            return Err(format!(
-                "line {line}: x86_64 short branch exceeds 127 bytes"
-            ));
+        let distance = target - width;
+        if width == 6 {
+            let offset = i32::try_from(distance).map_err(|_| "x86_64 branch out of range")?;
+            self.code[at + 2..at + width].copy_from_slice(&offset.to_le_bytes());
+        } else if distance <= 127 {
+            self.code[at + 1] = distance as u8;
+        } else {
+            self.wide.insert(id);
+            return Err("x86_64 branch needs a wider encoding".into());
         }
-        self.code[at + 1] = (target - 2) as u8;
         self.decode(at, &format!("{jump} {target}"));
-        self.advance(at, 2);
+        self.advance(at, width);
         self.advance(at, target);
-        self.proof += &format!("  }}\n  {{ simp [w{at}_{target}]\n");
+        self.end_path();
+        self.proof += &format!("  {{ {{ simp [w{at}_{target}]\n");
         Ok(())
     }
 
@@ -157,20 +226,20 @@ impl Generator<'_> {
     }
 
     pub(super) fn again(&mut self, scope: &Scope) -> Res<()> {
-        let Some(back) = self.back.take() else {
+        let Some(back) = self.back.clone() else {
             return Err("x86_64 needs a return on every path".into());
         };
         self.carry(scope, &back)?;
         let at = self.code.len();
         let distance = at + 2 - back.head;
-        if distance > 128 {
-            return Err(format!(
-                "line {}: x86_64 short loop branch exceeds 128 bytes",
-                back.line
-            ));
+        if distance <= 128 {
+            self.code.extend_from_slice(&[235, (256 - distance) as u8]);
+        } else {
+            let delta = i32::try_from(at + 5 - back.head).map_err(|_| "x86_64 loop out of range")?;
+            self.code.push(233);
+            self.code.extend_from_slice(&(-delta).to_le_bytes());
         }
         let offset = (back.head as u64).wrapping_sub(at as u64);
-        self.code.extend_from_slice(&[235, (256 - distance) as u8]);
         self.decode(at, &format!("XJmp {offset}"));
         let start = pc(back.head);
         self.decoder += &format!(
@@ -352,7 +421,8 @@ impl Generator<'_> {
         } else {
             ""
         };
-        self.proof += &format!("  }}\n  }}\n  {{ simp [xloop_entry_def, {views}regs_def, mpc_def, memory_def, UPDATE_def, view_def]; conjs >> {{ assumption | arith | {{ intro; arith }} | auto }} }}\n");
+        self.end_path();
+        self.proof += &format!("  }}\n  {{ simp [xloop_entry_def, {views}regs_def, mpc_def, memory_def, UPDATE_def, view_def]; conjs >> {{ assumption | arith | {{ intro; arith }} | auto }} }}\n");
         Ok(())
     }
 }

@@ -113,6 +113,7 @@ pub struct Piece {
 }
 
 pub struct Shape {
+    pub(crate) observation: crate::observation::Observation,
     pub params: Vec<String>,
     pub pieces: Vec<Piece>,
     pub bounds: String,
@@ -124,6 +125,13 @@ pub struct Shape {
     pub vb: String,
     pub vt: String,
     pub reqdefs: String,
+}
+
+impl Shape {
+    fn name_arguments(&self, regs: &mut [Val], site: usize) -> Vec<String> {
+        let positions: Vec<_> = self.scalars.iter().filter_map(|(_, a)| reg_of(a)).collect();
+        crate::sepsub::name_args(regs, &positions, site)
+    }
 }
 
 fn line<'a>(text: &'a str, head: &str) -> Res<&'a str> {
@@ -177,6 +185,7 @@ pub fn shape(out: &Path, name: &str) -> Res<Shape> {
     let cont = after[open..].trim_start_matches(" (\\v w. !h1. ").trim_start_matches(" (\\v. !h1. ").trim_start_matches(" (\\v w t1. !h1. ").trim_start_matches(" (\\v t1. !h1. ");
     let ens = line(&face, &format!("define pel_{name}_ensures "))?;
     let (eh, _) = ens.split_once(" =").ok_or("sep: ensures")?;
+    let observation = crate::observation::Observation::from_header(eh);
     let all = seq_params(eh);
     let ts: Vec<String> = all.iter().filter(|t| t.starts_with("t_")).cloned().collect();
     let value = eh.contains("(v_");
@@ -234,7 +243,7 @@ pub fn shape(out: &Path, name: &str) -> Res<Shape> {
     }
     let scalars = names.into_iter().zip(args).filter(|(n, _)| !params.contains(n)).collect();
     let reqdefs = SPECS.with(|s| s.borrow().requires_defs(req));
-    Ok(Shape { params, pieces, bounds, outs, value, body, actual, scalars, vb, vt, reqdefs })
+    Ok(Shape { observation, params, pieces, bounds, outs, value, body, actual, scalars, vb, vt, reqdefs })
 }
 
 fn top(text: &str, pat: &str) -> Option<usize> {
@@ -1028,8 +1037,27 @@ fn join_doms(code: &[(String, Vec<u64>)], heads: &[usize]) -> Joins {
     joins
 }
 
+fn return_paths(code: &[(String, Vec<u64>)]) -> Vec<u8> {
+    let mut paths = vec![u8::MAX; code.len() + 1];
+    for (i, (op, args)) in code.iter().enumerate().rev() {
+        let target = || match args.last().copied() {
+            Some(k @ 4..=0xffff_ffff) if k % 4 == 0 => paths.get(i + k as usize / 4).copied().unwrap_or(u8::MAX),
+            _ => u8::MAX,
+        };
+        paths[i] = match op.as_str() {
+            "Ret" => 1,
+            "Blr" => u8::MAX,
+            "Branch" => target(),
+            "Bne" | "Beq" | "Blo" | "Bhs" | "Bhi" | "Bls" | "Cbz" | "Cbnz" => paths[i + 1].saturating_add(target()),
+            _ => paths[i + 1],
+        };
+    }
+    paths
+}
+
 fn plan_joins(code: &[(String, Vec<u64>)], heads: &[usize]) -> Joins {
     let n = code.len();
+    let paths = return_paths(code);
     let mut preds: Vec<Vec<usize>> = vec![vec![]; n + 1];
     for (i, (op, a)) in code.iter().enumerate() {
         let k = a.last().copied().unwrap_or(0) as usize;
@@ -1077,7 +1105,8 @@ fn plan_joins(code: &[(String, Vec<u64>)], heads: &[usize]) -> Joins {
                 "Branch" if (4..1 << 40).contains(&delta) => at += delta / 4,
                 "Branch" | "Blr" | "Bne" | "Beq" | "Blo" | "Bhs" | "Bhi" | "Bls" | "Cbz" | "Cbnz" => {
                     let join = format!("{}@{}", 4 * i, 4 * d);
-                    if op != "Branch" || !heads.contains(&(4 * at).wrapping_add(delta)) {
+                    let back = op == "Branch" && heads.contains(&(4 * at).wrapping_add(delta));
+                    if paths[i] > 8 && !back {
                         out.shared.push(join.clone());
                     }
                     out.all.push(join);
@@ -1113,6 +1142,30 @@ mod join_tests {
         let joins = plan_joins(&code, &[0]);
         assert_eq!(joins.shared, ["8@0"]);
         assert_eq!(joins.scripts("drive [f] \"join=8@0\""), ["drive [f] \"join=8@0,20@12\"", "drive [f] \"join=\""]);
+    }
+
+    #[test]
+    fn avoid_shared_state_on_small_return_trees() {
+        let mut code = vec![jump("Beq", 8), jump("Mov", 1), jump("Bne", 8), jump("Strq", 2), jump("Ret", 0)];
+        let joins = plan_joins(&code, &[]);
+        assert!(joins.shared.is_empty());
+        assert_eq!(joins.all, ["8@0"]);
+        assert_eq!(joins.scripts("drive [f] \"join=\""), ["drive [f] \"join=8@0\""]);
+        code[3] = jump("Blr", 29);
+        assert_eq!(plan_joins(&code, &[]).shared, ["8@0"]);
+    }
+
+    #[test]
+    fn share_long_chains_before_paths_multiply() {
+        let mut code = vec![];
+        for i in 0..12 {
+            code.extend([jump("Beq", 8), jump("Mov", i)]);
+        }
+        code.push(jump("Ret", 0));
+        let plan = plan_joins(&code, &[]);
+        assert_eq!(plan.shared.len(), 8);
+        assert_eq!(plan.all.len(), 11);
+        assert_eq!(super::return_paths(&code)[0], u8::MAX);
     }
 
     #[test]
@@ -1178,14 +1231,9 @@ fn call(cx: &Ctx, pc: usize, regs: Vec<Val>, list: Vec<Pt>) -> Res<String> {
         return Err(format!("sep: the outputs of {c} are not its mutable pieces"));
     }
     let mut regs = regs;
-    let named_args = crate::sepsub::name_args(&mut regs, &cs.scalars.iter().filter_map(|(_, a)| reg_of(a)).collect::<Vec<_>>(), site);
-    let val = |k: usize| -> Res<String> {
-        match regs.get(k) {
-            Some(Val::Orig(j)) => Ok(format!("r {j}")),
-            Some(Val::Num(v)) => Ok(v.to_string()),
-            Some(Val::T(t)) => Ok(t.clone()),
-            _ => Err(format!("sep: argument register {k} of {c} is not known")),
-        }
+    let named_args = cs.name_arguments(&mut regs, site);
+    let val = |k: usize| {
+        regs.get(k).and_then(Val::text).ok_or_else(|| format!("sep: argument register {k} of {c} is not known"))
     };
     let mut list = list;
     let named = crate::sepsub::name_seqs(&mut list, site);
@@ -1447,6 +1495,12 @@ fn ccloser(n: &str, k: usize, saved: &str) -> String {
 
 fn ccloser_walks(n: &str, abi: &[String]) -> String {
     let sp = specs();
+    let last = if sepev::counted() {
+        "{ simp [] }".to_string()
+    } else {
+        let ens = crate::sepclose::ens(n, &sp, "UPDATE_def, kregs_def, clob_def");
+        format!("{ens} | {{ intro; auto }}")
+    };
     format!(
         "{{ intro1; intro1; intro1; intro1; intro1; take \"hb\"; take \"rb\"; take \"st\"\n    \
          unfold_at st [emp_def, stars_iff, all_ok_def, pok_def, reads_def, readq_def, spread_def, sunders_def, sunder_def, mutable_def, pbase_def, plen_def, feet_d_def, feet_e_def, foot_d_def, foot_e_def]\n    \
@@ -1454,9 +1508,8 @@ fn ccloser_walks(n: &str, abi: &[String]) -> String {
          conjs\n    \
          {{ simp [UPDATE_def, kregs_def, clob_def, sq_at_put_if, sq_len_put] }}\n    \
          {{ {} }}\n    \
-         {{ apply_some cq >> {{ assumption | {{ apply rb }} | {{ intro; simp [] }} | {{ simp [UPDATE_def, kregs_def, clob_def] }} | {} | {{ intro; auto }} }} }} }} | {{ have ab0 \"1 <= 0\" {{ arith }}; have ab1 \"~(1 <= 0)\" {{ arith }}; absurd }}",
-        abi.join(" | "),
-        crate::sepclose::ens(n, &sp, "UPDATE_def, kregs_def, clob_def")
+         {{ apply_some cq >> {{ assumption | {{ apply rb }} | {{ intro; simp [] }} | {{ simp [UPDATE_def, kregs_def, clob_def] }} | {last} }} }} }} | {{ have ab0 \"1 <= 0\" {{ arith }}; have ab1 \"~(1 <= 0)\" {{ arith }}; absurd }}",
+        abi.join(" | ")
     )
 }
 
@@ -1863,6 +1916,9 @@ fn caller_drive(out: &Path, name: &str, printed: &str, old: &str) -> Res<(String
         let t = s.scalars.iter().fold(p.split_whitespace().collect::<Vec<_>>().join(" "), |t, (n, a)| rename(&t, n, &format!("({a})")));
         let e = if ends.get(j).copied().unwrap_or(false) { "e" } else { "" };
         cuts += &format!("have dm{pc}_{j}{e} \"({lam} {t}) = ({lam} {t})\" {{ simp [] }}\n  ");
+        if t.contains("(aval ") {
+            cuts += "unfold_last [aval_def]\n  ";
+        }
     }
     let mark_pcs: Vec<usize> = sepfacts::marks(out, name, printed)?.iter().map(|m| m.1).collect();
     note_places(name, &code, &fl.heads, &mark_pcs);

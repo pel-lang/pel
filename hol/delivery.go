@@ -17,6 +17,7 @@ import (
 const (
 	deliveryHelp = `pel-verify BUNDLE [BUNDLE ...] --policy FILE [--model FILE] [--json]
 pel-verify BUNDLE --policy FILE [--model FILE] [--elf FILE] [--extract NEW_FILE] [--json]
+pel-verify BUNDLE --policy FILE --symbol NAME [--object NEW_FILE | --mach-object NEW_FILE] [--linked EXECUTABLE ...] [--model FILE] [--json]
 pel-verify --pair BUNDLE POLICY [--pair BUNDLE POLICY ...] [--model FILE] [--json]
 pel-verify --library DIR --policy FILE [--linked EXECUTABLE] [--json]
 Verify Linux ARM64 programs and ARM64 or dual ARM64/x86-64 functions against a retained policy.
@@ -69,6 +70,7 @@ type deliveryReport struct {
 	Open        []string `json:"open"`
 	Timing      *string  `json:"timing_theorem"`
 	Stack       *uint64  `json:"stack_bytes"`
+	XStack      *uint64  `json:"x86_64_stack_bytes"`
 	StepLimit   []uint32 `json:"step_limit"`
 	Law         string   `json:"law"`
 	Targets     []struct {
@@ -82,10 +84,14 @@ type deliveryReport struct {
 type packageFiles struct {
 	image     []byte
 	x86       []byte
+	xstack    *uint64
 	function  bool
 	target    string
 	serve     bool
 	file      bool
+	stream    bool
+	region    bool
+	atomic    bool
 	state     string
 	law       bool
 	model     []string
@@ -107,7 +113,7 @@ func localProject(root string, serve bool) (packageFiles, string, *uint64) {
 	if serve {
 		need(r.Shape == "split" || r.Shape == "arena", "service delivery requires a split or arena main")
 	} else {
-		need(r.Shape == "split" || r.Shape == "function" || r.Shape == "file", "delivery requires a Linux ARM64 split batch build, file target or ARM64 function, use --serve for services")
+		need(r.Shape == "split" || r.Shape == "function" || r.Shape == "file" || r.Shape == "stream" || r.Shape == "region" || r.Shape == "atomic", "delivery requires a Linux ARM64 split batch build, file, stream, region, atomic or function target, use --serve for services")
 	}
 	need(len(r.Assumptions) == 0, "delivery does not allow trusted functions")
 	need(r.Timing == nil || *r.Timing == "program_ct", "unknown timing theorem")
@@ -115,7 +121,7 @@ func localProject(root string, serve bool) (packageFiles, string, *uint64) {
 	need(r.Approval == "main-and-trusted" || r.Approval == "all", "review the contract with pel approve, then rebuild first")
 	lock := readFile(filepath.Join(path, "approved.lock"))
 	need(sum(lock) == r.Lock, "approval changed since build")
-	var required, timing string
+	var required, timing, calls, depth string
 	for _, line := range strings.Split(string(lock), "\n") {
 		if hash, ok := strings.CutPrefix(line, "main.step_limit "); ok {
 			required = hash
@@ -123,11 +129,19 @@ func localProject(root string, serve bool) (packageFiles, string, *uint64) {
 		if hash, ok := strings.CutPrefix(line, "main.constant_time "); ok {
 			timing = hash
 		}
+		if hash, ok := strings.CutPrefix(line, "main.x86_calls "); ok {
+			need(calls == "" && hash != "", "invalid x86-64 call approval")
+			calls = hash
+		}
+		if hash, ok := strings.CutPrefix(line, "main.x86_64_stack_bytes "); ok {
+			need(depth == "" && hash != "", "invalid x86-64 stack approval")
+			depth = hash
+		}
 	}
 	need((r.StepLimit != nil) == (required != ""), "step limit is missing from the approval or report")
 	need((r.Timing == nil && timing == "") || (r.Timing != nil && timing == sum([]byte("constant_time = true"))),
 		"timing claim differs from approval")
-	pack := packageFiles{function: r.Shape == "function", serve: serve, file: r.Shape == "file"}
+	pack := packageFiles{function: r.Shape == "function", serve: serve, file: r.Shape == "file", stream: r.Shape == "stream", region: r.Shape == "region", atomic: r.Shape == "atomic"}
 	pack.law = r.Law == "pel_public_law"
 	need((r.Law == "" || pack.law) && pack.law == strings.Contains(string(lock), "\nmain.law "), "public law differs from approval")
 	need(!pack.law || pack.function || pack.serve || pack.file, "use --serve to deliver an executable with a public law")
@@ -140,6 +154,16 @@ func localProject(root string, serve bool) (packageFiles, string, *uint64) {
 		}
 		need(len(pack.target) == 64, "missing approved function ABI")
 		target, entry, suffix = "arm64-function", "program_machine_code", ""
+	} else if pack.atomic {
+		need(strings.Contains(string(lock), "\nmain.target "+sum([]byte("ARM64 LSE atomic v1 (shared aligned u64 pointer, action, argument) -> prior usize, acquire load, acquire-release compare exchange, 48-byte frame plus callback (usize, usize, usize) -> usize, finite interference"))+"\n"), "atomic target differs from approval")
+		need(r.Stack != nil && r.Timing == nil && r.StepLimit == nil, "expected an atomic stack bound without a timing or step claim")
+		target, entry, suffix = "arm64-lse-atomic", "atomic_machine_code", ""
+	} else if pack.region {
+		need(strings.Contains(string(lock), "\nmain.target "+sum([]byte("Linux ARM64 region v1 (owner pointer, requested bytes, argument) -> usize, callback (&mut [u8], previous, requested, argument), 65536-byte blocks, request < 2^48, failure = 2^64-1"))+"\n"), "region target differs from approval")
+		target, entry, suffix = "linux-arm64-region", "region_machine_code", ""
+	} else if pack.stream {
+		need(strings.Contains(string(lock), "\nmain.target "+sum([]byte("Linux ARM64 stream v1 (stdin 0, stdout 1, 1048576-byte output, no initial read)"))+"\n"), "stream target differs from approval")
+		target = "linux-arm64-stream"
 	} else if pack.file {
 		need(strings.Contains(string(lock), "\nmain.target "+sum([]byte("Linux ARM64 file v1 (stdin 0, stdout 1, file 3, 1-byte transfers, 1048576-byte state)"))+"\n"), "file target differs from approval")
 		target, entry, suffix = "linux-arm64-file", "program_file", ".linux"
@@ -159,6 +183,13 @@ func localProject(root string, serve bool) (packageFiles, string, *uint64) {
 		}
 	}
 	need((pack.x86 != nil) == strings.Contains(string(lock), "\nmain.x86_64 "+sum([]byte("x86_64 = true"))+"\n"), "x86-64 target differs from approval")
+	pack.xstack = r.XStack
+	if pack.xstack == nil {
+		need(calls == "" && depth == "", "x86-64 calls differ from approval")
+	} else {
+		need(pack.x86 != nil && calls == sum([]byte("x86_calls = true")), "x86-64 calls differ from approval")
+		need(depth == sum([]byte(fmt.Sprintf("x86_64_stack_bytes = %d", *pack.xstack))), "x86-64 stack differs from approval")
+	}
 	need(len(pack.image) > 0 && len(pack.image) <= maxELFBytes, "missing or oversized ARM64 code")
 	var main struct {
 		Steps struct {
@@ -171,7 +202,9 @@ func localProject(root string, serve bool) (packageFiles, string, *uint64) {
 	}
 	must(json.Unmarshal(readFile(filepath.Join(dir, "main.freedom.json")), &main))
 	var owners []string
-	if pack.function {
+	if pack.atomic {
+		need(len(main.Bytes) == 0, "atomic transition must be scalar")
+	} else if pack.function {
 		for _, b := range main.Bytes {
 			need(b.Fixed == "all" && word.MatchString(b.Owner), "function output is not uniquely determined")
 			owners = append(owners, b.Owner)
@@ -218,7 +251,11 @@ func localProject(root string, serve bool) (packageFiles, string, *uint64) {
 		seen[lib] = 2
 	}
 	roots := []string{"traces"}
-	if pack.function {
+	if pack.atomic {
+		roots = []string{"atomicentry"}
+	} else if pack.region {
+		roots = []string{"regionentry"}
+	} else if pack.function {
 		roots = []string{"program"}
 		if pack.x86 != nil {
 			roots = append(roots, "xprogram")
@@ -299,10 +336,16 @@ func (pack packageFiles) write(w io.Writer, modelID string, onlyModel bool) {
 		name := "program.elf"
 		if pack.function {
 			name = "program.arm64"
+		} else if pack.atomic {
+			name = "atomic.arm64"
+		} else if pack.region {
+			name = "region.arm64"
 		} else if pack.serve {
 			name = "service.elf"
 		} else if pack.file {
 			name = "file.elf"
+		} else if pack.stream {
+			name = "stream.elf"
 		}
 		add(name, bytes.NewReader(pack.image))
 		if pack.x86 != nil {
@@ -364,7 +407,10 @@ func unpack(path, dir string, model archiveModel) packageFiles {
 	pack.function = z.File[0].Name == "program.arm64"
 	pack.serve = z.File[0].Name == "service.elf"
 	pack.file = z.File[0].Name == "file.elf"
-	need(pack.function || pack.serve || pack.file || z.File[0].Name == "program.elf", "expected ARM64 code first")
+	pack.stream = z.File[0].Name == "stream.elf"
+	pack.region = z.File[0].Name == "region.arm64"
+	pack.atomic = z.File[0].Name == "atomic.arm64"
+	need(pack.function || pack.serve || pack.file || pack.stream || pack.region || pack.atomic || z.File[0].Name == "program.elf", "expected ARM64 code first")
 	total := member(z.File[0], &image, maxELFBytes)
 	pack.image = image.Bytes()
 	entries := z.File[1:]
@@ -407,18 +453,22 @@ type modelReplay struct {
 }
 
 type replayResult struct {
-	Verified       bool     `json:"verified"`
-	Target         string   `json:"target"`
-	Policy         string   `json:"policy_sha256"`
-	ELF            string   `json:"elf_sha256,omitempty"`
-	Function       string   `json:"function_sha256,omitempty"`
-	X86            string   `json:"x86_64_sha256,omitempty"`
-	Representation string   `json:"representation_sha256,omitempty"`
-	Proofs         int      `json:"proofs"`
-	Steps          int      `json:"inference_steps"`
-	Shared         int      `json:"shared_model_proofs"`
-	Stack          uint64   `json:"stack_bytes"`
-	Claims         []string `json:"checked_theorems"`
+	Symbol         string              `json:"symbol,omitempty"`
+	Object         string              `json:"object_sha256,omitempty"`
+	Linked         []map[string]string `json:"linked,omitempty"`
+	Verified       bool                `json:"verified"`
+	Target         string              `json:"target"`
+	Policy         string              `json:"policy_sha256"`
+	ELF            string              `json:"elf_sha256,omitempty"`
+	Function       string              `json:"function_sha256,omitempty"`
+	X86            string              `json:"x86_64_sha256,omitempty"`
+	Representation string              `json:"representation_sha256,omitempty"`
+	Proofs         int                 `json:"proofs"`
+	Steps          int                 `json:"inference_steps"`
+	Shared         int                 `json:"shared_model_proofs"`
+	Stack          uint64              `json:"stack_bytes"`
+	XStack         *uint64             `json:"x86_64_stack_bytes,omitempty"`
+	Claims         []string            `json:"checked_theorems"`
 }
 
 func replayFiles(paths []string, st *state) (string, int) {
@@ -468,14 +518,17 @@ func (pack packageFiles) replay(output string, requested requirements, cache *mo
 	requested.x86 = pack.x86
 	requested.serve = pack.serve
 	requested.file = pack.file
+	requested.stream = pack.stream
+	requested.region = pack.region
+	requested.atomic = pack.atomic
 	p := checkedPolicy(pack.image, output, st.axioms, requested, cache.facts)
 	var claims []string
 	for name := range p.Claims {
 		claims = append(claims, name)
 	}
 	sort.Strings(claims)
-	result := replayResult{Verified: true, Target: p.Format, Policy: sum(encoded(p)), Proofs: len(pack.model) + len(pack.proofs), Steps: cache.steps + steps, Shared: shared, Stack: p.Stack, Claims: claims}
-	if pack.function {
+	result := replayResult{Verified: true, Target: p.Format, Policy: sum(encoded(p)), Proofs: len(pack.model) + len(pack.proofs), Steps: cache.steps + steps, Shared: shared, Stack: p.Stack, XStack: p.XStack, Claims: claims}
+	if pack.function || pack.region || pack.atomic {
 		result.Function = sum(pack.image)
 		if pack.x86 != nil {
 			result.X86 = sum(pack.x86)
@@ -497,6 +550,7 @@ func (pack packageFiles) localPolicy(output string, bound *uint64, pinSteps, abs
 	}
 	need(pack.law == (p.Law != ""), "public law missing from proofs or report")
 	need(bound == nil || *bound == p.Stack, "reported stack does not match the proved stack")
+	need(sameBound(pack.xstack, p.XStack), "reported x86-64 stack does not match the proved stack")
 	if limit := pack.stepLimit; limit != nil {
 		want := fmt.Sprintf(`(!x0. (!x1. (!x2. (((aligned x1) /\ ((loaded program_machine x0 x1) /\ ((x1 + program_size) < WORD))) ==> (meets_in (\x3. (%d + (%d * (x3 1)))) (within x1 (x1 + program_size) (fetch x0)) x1 x2 pel_main_writes pel_main_spec)))))`, limit[0], limit[1])
 		need(p.StepLimit == want, "step limit theorem differs from approval")
@@ -509,17 +563,51 @@ func readPolicy(path string) policy {
 	b := readFile(path)
 	var p policy
 	must(json.Unmarshal(b, &p))
-	need((p.Format == policyFormat || p.Format == functionFormat || p.Format == portableFormat || p.Format == serviceFormat || p.Format == stateFormat || p.Format == fileFormat) && (p.Format == stateFormat || p.Format == fileFormat) == (p.State != "") && (p.Format == portableFormat) == (p.X86 != "") && bytes.Equal(b, encoded(p)), "expected a canonical Pel policy file")
+	need((p.Format == policyFormat || p.Format == functionFormat || p.Format == portableFormat || p.Format == serviceFormat || p.Format == stateFormat || p.Format == fileFormat || p.Format == streamFormat || p.Format == regionFormat || p.Format == atomicFormat) && (p.Format == stateFormat || p.Format == fileFormat) == (p.State != "") && (p.Format == portableFormat) == (p.X86 != "") && bytes.Equal(b, encoded(p)), "expected a canonical Pel policy file")
 	return p
 }
 
-func verifyOne(path string, expected policy, cache *modelReplay, model archiveModel, extract, elf string) replayResult {
+type functionLink struct {
+	symbol, object, mach string
+	images               []string
+}
+
+func (link functionLink) check(body []byte, result *replayResult) {
+	export := exportCode{name: link.symbol, body: body}
+	result.Symbol = link.symbol
+	for _, path := range link.images {
+		image := readFile(path)
+		platform := checkLinkedImage(image, []exportCode{export}, nil)
+		need(platform == "linux-arm64" || result.Target == atomicFormat && platform == "macos-arm64", "unexpected ARM64 caller platform")
+		result.Linked = append(result.Linked, map[string]string{"path": path, "platform": platform, "sha256": sum(image)})
+	}
+	if link.object != "" || link.mach != "" {
+		var object []byte
+		path := link.object
+		if link.mach != "" {
+			path, object = link.mach, export.machObject()
+		} else {
+			object = export.elfObject()
+		}
+		writeData(path, 0o644, object)
+		result.Object = sum(object)
+	}
+}
+
+func verifyOne(path string, expected policy, cache *modelReplay, model archiveModel, extract, elf string, link functionLink) replayResult {
 	dir, err := os.MkdirTemp("", "pel-verify-")
 	must(err)
 	defer os.RemoveAll(dir)
 	pack := unpack(path, dir, model)
 	need(pack.function == (expected.Format == functionFormat || expected.Format == portableFormat || expected.Format == abstractFormat), "bundle target differs from policy")
 	need((pack.x86 != nil) == (expected.X86 != ""), "x86-64 target differs from policy")
+	need(pack.region == (expected.Format == regionFormat), "bundle target differs from policy")
+	need(pack.atomic == (expected.Format == atomicFormat), "bundle target differs from policy")
+	need(link.symbol == "" || pack.region || pack.atomic, "only region and atomic bundles accept --symbol")
+	need(link.mach == "" || pack.atomic, "only atomic bundles accept --mach-object")
+	need(!pack.atomic || elf == "", "atomic functions do not contain an ELF")
+	need(!pack.region || elf == "", "region functions do not contain an ELF")
+	need(pack.stream == (expected.Format == streamFormat), "bundle target differs from policy")
 	need(pack.file == (expected.Format == fileFormat), "bundle target differs from policy")
 	need(pack.serve == (expected.Format == serviceFormat || expected.Format == stateFormat), "bundle target differs from policy")
 	need(!pack.function || (extract == "" && elf == ""), "functions do not contain an ELF")
@@ -529,7 +617,12 @@ func verifyOne(path string, expected policy, cache *modelReplay, model archiveMo
 	requested := requirements{pinSteps: expected.Counted != "", limit: expected.StepLimit != "", observations: expected.Observations != "", abstract: expected.Format == abstractFormat, state: expected.State}
 	actual, result := pack.replay(expected.Output, requested, cache)
 	expected.require(actual)
-	if extract != "" {
+	if link.symbol != "" {
+		link.check(pack.image, &result)
+	}
+	if extract != "" && (pack.region || pack.atomic) {
+		writeData(extract, 0o644, pack.image)
+	} else if extract != "" {
 		writeData(extract, 0o755, pack.image)
 	}
 	return result
@@ -591,6 +684,7 @@ func delivery(args []string) {
 		return
 	}
 	var paths, policies []string
+	var link functionLink
 	var expected, extract, elf, modelPath string
 	asJSON := false
 	checking := ""
@@ -617,10 +711,14 @@ func delivery(args []string) {
 			paths = append(paths, args[i+1])
 			policies = append(policies, args[i+2])
 			i += 2
-		case "--policy", "--extract", "--elf", "--model":
+		case "--linked":
 			i++
-			need(i < len(args), "missing path for "+a)
-			dst := map[string]*string{"--policy": &expected, "--extract": &extract, "--elf": &elf, "--model": &modelPath}[a]
+			need(i < len(args) && args[i] != "", "expected a linked executable")
+			link.images = append(link.images, args[i])
+		case "--policy", "--extract", "--elf", "--model", "--symbol", "--object", "--mach-object":
+			i++
+			need(i < len(args) && args[i] != "", "missing argument for "+a)
+			dst := map[string]*string{"--policy": &expected, "--extract": &extract, "--elf": &elf, "--model": &modelPath, "--symbol": &link.symbol, "--object": &link.object, "--mach-object": &link.mach}[a]
 			need(*dst == "", "duplicate option "+a)
 			*dst = args[i]
 		case "--json":
@@ -631,6 +729,12 @@ func delivery(args []string) {
 		}
 	}
 	need(len(paths) > 0 && (len(paths) == 1 || (extract == "" && elf == "")), deliveryHelp)
+	if link.symbol != "" || link.object != "" || link.mach != "" || len(link.images) > 0 {
+		need(link.object == "" || link.mach == "", "choose either --object or --mach-object")
+		need(validIdentifier(link.symbol) && (link.object != "" || link.mach != "" || len(link.images) > 0),
+			"expected --symbol NAME and --object NEW_FILE, --mach-object NEW_FILE or --linked EXECUTABLE")
+		need(len(paths) == 1 && len(policies) == 0 && extract == "" && elf == "", deliveryHelp)
+	}
 	var p policy
 	if len(policies) == 0 {
 		p = readPolicy(expected)
@@ -651,7 +755,7 @@ func delivery(args []string) {
 		if len(policies) > 0 {
 			p = readPolicy(policies[i])
 		}
-		results = append(results, verifyOne(path, p, cache, model, extract, elf))
+		results = append(results, verifyOne(path, p, cache, model, extract, elf, link))
 	}
 	if asJSON {
 		if len(results) == 1 && len(policies) == 0 {
@@ -675,6 +779,18 @@ func delivery(args []string) {
 			target = "Linux ARM64 stateful service"
 		} else if result.Target == fileFormat {
 			target = "Linux ARM64 file program"
+		} else if result.Target == atomicFormat {
+			target, label, hash = "ARM64 LSE atomic update", "Function", result.Function
+			if result.Symbol != "" {
+				fmt.Printf("Atomic symbol %s, checked %d linked callers.\n", result.Symbol, len(result.Linked))
+			}
+		} else if result.Target == regionFormat {
+			target, label, hash = "Linux ARM64 region", "Function", result.Function
+			if result.Symbol != "" {
+				fmt.Printf("Region symbol %s, checked %d linked callers.\n", result.Symbol, len(result.Linked))
+			}
+		} else if result.Target == streamFormat {
+			target = "Linux ARM64 stream program"
 		}
 		fmt.Printf("Verified %s for %s, %d proofs, %d inferences, %d model proofs reused.\n", paths[i], target, result.Proofs, result.Steps, result.Shared)
 		fmt.Printf("%s SHA256 %s\nPolicy SHA256 %s\n", label, hash, result.Policy)

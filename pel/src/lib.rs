@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod alias;
+mod liveness;
 pub mod floats;
 pub mod approve;
 pub mod carry;
@@ -24,6 +25,7 @@ pub mod lower;
 pub mod modular;
 mod narrow;
 mod signed;
+mod observation;
 pub mod oblige;
 mod owner;
 pub mod profile;

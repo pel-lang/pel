@@ -1,4 +1,4 @@
-use crate::derive::fresh;
+use crate::derive::fresh_name;
 use crate::script::Script;
 use crate::Res;
 use pel_hol::term::{const_type, FxMap, Kind, Name, Term, Type};
@@ -402,98 +402,84 @@ pub fn save(s: &Script, known: &(BTreeSet<Name>, BTreeSet<Name>), used: &[(&Stri
     w.out
 }
 
-enum Node {
-    Leaf(Term),
-    Bound(usize),
-    App(usize, usize),
-    Abs(String, Type, usize),
-}
-
-fn build(nodes: &[Node], n: usize, env: &mut Vec<Term>, memo: &mut FxMap<usize, Term>) -> Res<Term> {
-    if let Some(t) = memo.get(&n).filter(|_| env.is_empty()) {
-        return Ok(t.clone());
-    }
-    let t = match nodes.get(n).ok_or("bad term number")? {
-        Node::Leaf(t) => t.clone(),
-        Node::Bound(i) => {
-            let at = env.len().checked_sub(i + 1).ok_or("bad bound variable")?;
-            env[at].clone()
-        }
-        Node::App(f, x) => Term::app(&build(nodes, *f, env, memo)?, &build(nodes, *x, env, memo)?)?,
-        Node::Abs(hint, ty, body) => {
-            let x = fresh(hint, ty.dest_fun().ok_or("bad abstraction")?.0)?;
-            env.push(x.clone());
-            let body = build(nodes, *body, env, memo);
-            env.pop();
-            Term::abs(&x, &body?)?
-        }
-    };
-    if env.is_empty() {
-        memo.insert(n, t.clone());
-    }
-    Ok(t)
+fn declarations<'a>(text: &'a str) -> impl Iterator<Item = (bool, &'a str)> {
+    text.lines().filter_map(|line| {
+        let (ty, tail) = if let Some(tail) = line.strip_prefix("define ") {
+            (false, tail)
+        } else {
+            (true, line.strip_prefix("deftype ")?)
+        };
+        Some((ty, tail.split(' ').next()?))
+    })
 }
 
 pub fn names(text: &str, out: &mut BTreeSet<Name>) {
-    for line in text.lines() {
-        let mut words = line.split(' ');
-        if let (Some("define" | "deftype"), Some(name)) = (words.next(), words.next()) {
-            out.insert(name.into());
-        }
-    }
+    out.extend(declarations(text).map(|(_, name)| Name::from(name)));
 }
 
 pub fn kinds(text: &str, out: &mut (BTreeSet<Name>, BTreeSet<Name>)) {
-    for line in text.lines() {
-        let mut words = line.split(' ');
-        match (words.next(), words.next()) {
-            (Some("define"), Some(name)) => {
-                out.0.insert(name.into());
-            }
-            (Some("deftype"), Some(name)) => {
-                out.1.insert(name.into());
-            }
-            _ => {}
-        }
+    for (ty, name) in declarations(text) {
+        let names = if ty { &mut out.1 } else { &mut out.0 };
+        names.insert(name.into());
     }
 }
 
 pub fn load(s: &mut Script, text: &str) -> Res<()> {
-    let (mut types, mut nodes, mut memo) = (vec![], vec![], FxMap::default());
+    use pel_hol::term::table::Table;
+    let mut types = Vec::<Type>::new();
+    let mut nodes = Table::default();
+    let rename = |hint: &str| fresh_name(hint).into();
     for line in text.lines() {
-        let words: Vec<&str> = line.split(' ').collect();
-        let num = |i: usize| -> Res<usize> {
-            words.get(i).and_then(|w| w.parse().ok()).ok_or_else(|| format!("bad line: {line}"))
-        };
-        let ty = |types: &[Type], i: usize| -> Res<Type> {
-            types.get(num(i)?).cloned().ok_or_else(|| format!("bad line: {line}"))
-        };
-        match words[0] {
-            "needs" | "reads" | "read" => {}
-            "tv" => types.push(Type::Var(words[1].into())),
+        let mut words = line.split(' ');
+        let bad = || format!("bad line: {line}");
+        let mut field = || words.next().filter(|w| !w.is_empty()).ok_or_else(bad);
+        let num = |w: &str| w.parse::<usize>().map_err(|_| bad());
+        let ty = |w: &str| types.get(num(w)?).cloned().ok_or_else(bad);
+        match field()? {
+            "needs" | "reads" | "read" => continue,
+            "tv" => types.push(Type::Var(field()?.into())),
             "ta" => {
-                let args: Res<Vec<Type>> = (2..words.len()).map(|i| ty(&types, i)).collect();
-                types.push(Type::App(words[1].into(), args?.into()));
+                let name = field()?.into();
+                let args = words.by_ref().map(ty).collect::<Res<Vec<_>>>()?;
+                types.push(Type::App(name, args.into()));
             }
-            "v" => nodes.push(Node::Leaf(Term::var(words[1], ty(&types, 2)?)?)),
-            "c" => nodes.push(Node::Leaf(Term::constant(words[1], ty(&types, 2)?)?)),
-            "b" => nodes.push(Node::Bound(num(1)?)),
-            "a" => nodes.push(Node::App(num(1)?, num(2)?)),
-            "l" => nodes.push(Node::Abs(words[1].into(), ty(&types, 2)?, num(3)?)),
+            "v" => nodes.leaf(Term::var(field()?, ty(field()?)?)?)?,
+            "c" => nodes.leaf(Term::constant(field()?, ty(field()?)?)?)?,
+            "b" => nodes.bound(num(field()?)?)?,
+            "a" => nodes.app(num(field()?)?, num(field()?)?)?,
+            "l" => nodes.abs(field()?, ty(field()?)?, num(field()?)?)?,
             "define" => {
-                if const_type(words[1]).is_none() {
-                    crate::replay::remember(&define(words[1], &build(&nodes, num(2)?, &mut vec![], &mut memo)?)?);
+                let (name, n) = (field()?, num(field()?)?);
+                if words.next().is_some() {
+                    return Err(bad());
+                }
+                if const_type(name).is_none() {
+                    crate::replay::remember(&define(name, &nodes.root(n, rename)?)?);
                 }
             }
             "deftype" => {
-                let t = build(&nodes, num(4)?, &mut vec![], &mut memo)?;
-                define_type(words[1], words[2], words[3], &external("witness", &t)?)?;
+                let (name, abs, rep) = (field()?, field()?, field()?);
+                let n = num(field()?)?;
+                if words.next().is_some() {
+                    return Err(bad());
+                }
+                let t = nodes.root(n, rename)?;
+                define_type(name, abs, rep, &external("witness", &t)?)?;
             }
             "fact" => {
-                let t = build(&nodes, num(3)?, &mut vec![], &mut memo)?;
-                s.admit(words[1], &external(words[1], &t)?, words[2] == "true")?;
+                let name = field()?;
+                let simp = field()?.parse::<bool>().map_err(|_| bad())?;
+                let n = num(field()?)?;
+                if words.next().is_some() {
+                    return Err(bad());
+                }
+                let t = nodes.root(n, rename)?;
+                s.admit(name, &external(name, &t)?, simp)?;
             }
-            _ => return Err(format!("bad line: {line}")),
+            _ => return Err(bad()),
+        }
+        if words.next().is_some() {
+            return Err(bad());
         }
     }
     Ok(())
@@ -502,6 +488,23 @@ pub fn load(s: &mut Script, text: &str) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn truncated_and_ill_typed_terms_fail_before_import() {
+        let mut s = Script::new().unwrap();
+        let invalid = [
+            "", "ta", "ta fun 0 4", "tv", "tv x y", "v x", "v  0", "c", "a 0 0", "b",
+            "b 4294967295", "l x 1 0", "b 0\nl x 0 0", "b 0\nfact open false 0",
+            "b 1\nl x 1 0\ndefine wrong 1", "v x 0\na 0 0\ndefine wrong 1",
+            "v x 0\nl x 2 0\ndefine wrong 1", "define wrong", "deftype t mk",
+            "fact wrong", "fact name invalid 0", "v x 0 trailing", "other", "a 0 18446744073709551615",
+        ];
+        for row in invalid {
+            let text = format!("ta bool\nta fun 0 0\nta fun 0 1\n{row}\n");
+            assert!(load(&mut s, &text).is_err(), "{row}");
+        }
+        assert!(const_type("wrong").is_none());
+    }
 
     const BEFORE: &str = "ta bool\nta fun 0 0\nc one 0\nb 0\nl a 1 1\na 2 0\ndefine yes 0\ndeftype single make see 0\nfact claim false 3\nfact other true 0\n";
     const AFTER: &str = "ta other\nta bool\nta fun 1 1\nc unused 0\nc one 1\nb 0\nl b 2 2\na 3 1\ndefine yes 1\ndeftype single make see 1\nfact claim false 4\nfact other true 1\n";

@@ -6,6 +6,7 @@ use crate::Res;
 
 #[derive(Clone)]
 pub struct Kid {
+    pub(crate) observation: crate::observation::Observation,
     pub name: String,
     pub event: bool,
     pub may: Option<(Vec<String>, String, String)>,
@@ -13,6 +14,7 @@ pub struct Kid {
 
 #[derive(Clone)]
 pub struct Reads {
+    pub(crate) observation: crate::observation::Observation,
     pub own: (String, String),
     pub kids: Vec<Kid>,
 }
@@ -1530,7 +1532,7 @@ impl Ctx<'_> {
             "T" | "" => String::new(),
             text => {
                 let g = Self::at(&self.translate_at(text, &self.inside_path(), "@K@"), k, h);
-                format!(" /\\ {}", g.replace("(sq_len s_read)", &sum).replace("s_read", &format!("(gread {acc})")))
+                format!(" /\\ {}", crate::observation::instantiate(&g, &sum, &acc))
             }
         };
         format!("(?ev{l}. eapp ev{l} (elog_of {log0}) = elog_of {t} /\\ reads_only ev{l} /\\ {lhs} <= {rhs}{g})")
@@ -1973,6 +1975,13 @@ impl Ctx<'_> {
     }
 
     fn translate_at(&self, p: &str, path: &Path, regs: &str) -> String {
+        let with_lengths;
+        let p = if p.contains("(aval ") && p.contains("(Len ") {
+            with_lengths = p.replace(" s l a)", " s (\\x. r (x + 1)) a)");
+            &with_lengths
+        } else {
+            p
+        };
         if self.leaf.is_some() {
             let mut t = crate::direct::reads(p);
             for (b, uniq, _) in &self.slots {
@@ -2123,7 +2132,7 @@ impl Ctx<'_> {
                     format!("apply log_eq \"eapp ({acc}) (elog_of t)\" >> {{ {{ "),
                     format!(" \"{acc}\""),
                     "{ apply ro_app >> assumption } | { simp [ro_app_eq, reads_only_def]; conjs >> assumption } | { rewrite [ecount_app]; arith } | { rewrite [elen_app]; arith } | { simp [ecount_def, elen_def] } | { simp [ecount_app, elen_app]; diffs; arith } | ".to_string(),
-                    ", gread_len, elen_app, elen_def".to_string(),
+                    ", gread_len, elen_app, elen_def, ecount_app, ecount_def".to_string(),
                     format!(" }} | {{ rewrite [eapp_assoc, eapp_def{chain}] }} }}"),
                 )
             }
@@ -2540,11 +2549,9 @@ impl Ctx<'_> {
         let djmore: String =
             site.owns.iter().skip(1).map(|u| format!(" | {{ intro; note dz djx{} \"j\"; {{ arith | {{ auto 50 [] }} }} }}", u.1)).collect();
         let kid = self.ev.as_ref().and_then(|r| r.kids.iter().find(|k| k.name == cf.name).cloned());
-        let evk = kid.as_ref().is_some_and(|k| k.event);
-        let rd = match evk {
-            true => format!(" (gread e{n})"),
-            false => String::new(),
-        };
+        let observation = kid.as_ref().filter(|k| k.event).map(|k| k.observation);
+        let evk = observation.is_some();
+        let rd = observation.map(|o| o.args(&format!("e{n}"))).unwrap_or_default();
         let hb = match self.ev.is_some() {
             true => "hq",
             false => "h2",
@@ -3162,10 +3169,7 @@ impl Ctx<'_> {
                 true => "contract_sq_def",
                 false => "contract_def",
             },
-            match evk {
-                true => ", contract_ev_def, contract_evn_def",
-                false => "",
-            }
+            observation.map(|o| format!(", {}", o.definitions())).unwrap_or_default()
         );
         let unfold = match (self.ev.is_some(), evk) {
             (true, true) => format!("{unfold}\n          split {{ {{ exists \"{l}\"; simp [] }} | {{ unfold [evlog_def]; exists \"{l}\"; simp [] }} }}", l = path.log),
@@ -3924,8 +3928,10 @@ fn assemble(face: &[Item], theirs: &[Vec<Item>], items: &[Item], known: &[Item],
         true => "(Q:num -> (num -> num) -> elog -> bool)",
         false => "(Q:num -> (num -> num) -> bool)",
     };
+    let observation = ev.as_ref().map(|e| e.observation).unwrap_or(crate::observation::Observation::Bytes);
+    let read = observation.args("e");
     let (be, bounds, gr, ql) = match &ev {
-        Some(r) => ("e ", format!("reads_only e /\\ ecount e <= {} /\\ elen e <= {} /\\ ", r.own.0, r.own.1), " (gread e)", " (eapp e (elog_of t))"),
+        Some(r) => ("e ", format!("reads_only e /\\ ecount e <= {} /\\ elen e <= {} /\\ ", r.own.0, r.own.1), read.as_str(), " (eapp e (elog_of t))"),
         None => ("", String::new(), "", ""),
     };
     let plural = owners.len() >= crate::modular::MANY;
@@ -4384,7 +4390,7 @@ fn assemble(face: &[Item], theirs: &[Vec<Item>], items: &[Item], known: &[Item],
             ("SPECLOG", format!("  {{ apply {name}_spec_log }}\n")),
             ("HI", "intro1; ".repeat(10)),
             ("HQ", "(elog_of t) Q".into()),
-            ("EVDEFS", "contract_ev_def, contract_evn_def, ".into()),
+            ("EVDEFS", format!("{}, ", observation.definitions())),
             ("TAIL", LTAIL.replace("@TALT@", &talt)),
         ],
     };

@@ -1,0 +1,689 @@
+{
+  "atomics": {
+    "links": [
+      {
+        "symbol": "pel_atomicfifo",
+        "linked": [
+          {
+            "path": "atomic-host-c",
+            "platform": "macos-arm64",
+            "sha256": "4de065794eb118950f4810a1a0dce1c1699e37abdd035735d06c2b6a71c32c89"
+          },
+          {
+            "path": "atomic-host-rust",
+            "platform": "macos-arm64",
+            "sha256": "a43656425c9afb9e65ba568df4c0b28145ce90b5805d6da3a2e18b41afe5cf87"
+          },
+          {
+            "path": "atomic-c",
+            "platform": "linux-arm64",
+            "sha256": "aa1bf63ef5bd0019b38662d8a983cde05aa69c13d4cf516cfa53787463631763"
+          },
+          {
+            "path": "atomic-rust",
+            "platform": "linux-arm64",
+            "sha256": "37d7c3b7df2fd99c4308c515b1e276ef45080059a9cd93014bb7bcafb3b73631"
+          }
+        ],
+        "verified": true,
+        "target": "pel-arm64-lse-atomic-1",
+        "policy_sha256": "592b8c00037ee957a8b1e67e84443d4b84eaaafe485478818fa2bdb51f5ca80f",
+        "function_sha256": "13392ffdc9bd29cafe2d9bda95a0f3a9c06ce659713291ef7f627cf7942987b6",
+        "proofs": 35,
+        "inference_steps": 3576506,
+        "shared_model_proofs": 0,
+        "stack_bytes": 240,
+        "checked_theorems": [
+          "atomic_machine_code",
+          "atomic_made",
+          "atomic_requires",
+          "atomic_sized",
+          "lse_casal_decode",
+          "lse_finite",
+          "lse_ldar_decode",
+          "lse_linked",
+          "pel_main_unique",
+          "program_machine_code",
+          "program_sized"
+        ]
+      },
+      {
+        "symbol": "pel_atomicrefs",
+        "linked": [
+          {
+            "path": "atomic-host-c",
+            "platform": "macos-arm64",
+            "sha256": "4de065794eb118950f4810a1a0dce1c1699e37abdd035735d06c2b6a71c32c89"
+          },
+          {
+            "path": "atomic-host-rust",
+            "platform": "macos-arm64",
+            "sha256": "a43656425c9afb9e65ba568df4c0b28145ce90b5805d6da3a2e18b41afe5cf87"
+          },
+          {
+            "path": "atomic-c",
+            "platform": "linux-arm64",
+            "sha256": "aa1bf63ef5bd0019b38662d8a983cde05aa69c13d4cf516cfa53787463631763"
+          },
+          {
+            "path": "atomic-rust",
+            "platform": "linux-arm64",
+            "sha256": "37d7c3b7df2fd99c4308c515b1e276ef45080059a9cd93014bb7bcafb3b73631"
+          }
+        ],
+        "verified": true,
+        "target": "pel-arm64-lse-atomic-1",
+        "policy_sha256": "b99b79fc62927764e20a79f4f5b46f0c126c5710d2a1d78d82caffbdee982df5",
+        "function_sha256": "d88a181ed7ea462f329ac9f4d7e2aeab277fd89d3db2458d18d0926791b750f0",
+        "proofs": 31,
+        "inference_steps": 3536189,
+        "shared_model_proofs": 0,
+        "stack_bytes": 144,
+        "checked_theorems": [
+          "atomic_machine_code",
+          "atomic_made",
+          "atomic_requires",
+          "atomic_sized",
+          "lse_casal_decode",
+          "lse_finite",
+          "lse_ldar_decode",
+          "lse_linked",
+          "pel_main_unique",
+          "program_machine_code",
+          "program_sized"
+        ]
+      }
+    ],
+    "shared": [
+      0,
+      23
+    ],
+    "translations": 308,
+    "independent": "checked: 62 traces, 4043401 inferences, 112029652 bytes by check.go; 62 traces, 4043401 inferences, 112029652 bytes by check.py; unchecked: 0",
+    "laws": {
+      "atomicfifo": [
+        "fifo_machine",
+        "fifo_history",
+        "fifo_order"
+      ],
+      "atomicrefs": [
+        "refs_machine",
+        "refs_retired",
+        "refs_last"
+      ]
+    },
+    "source": [
+      "slice",
+      "missing",
+      "narrow",
+      "result",
+      "trust",
+      "partial",
+      "portable",
+      "timing",
+      "relaxed",
+      "free",
+      "counted",
+      "target"
+    ],
+    "rejected": [
+      "missing",
+      "unrelated",
+      "load",
+      "compare",
+      "retry",
+      "body",
+      "target",
+      "model",
+      "contract",
+      "atomic_machine_code",
+      "symbol",
+      "wrong-policy",
+      "wrong-stack",
+      "no-model",
+      "name",
+      "no-symbol",
+      "both",
+      "macos",
+      "linux",
+      "elf",
+      "stale"
+    ],
+    "instructions": [
+      "plain-load",
+      "no-acquire",
+      "no-release",
+      "expected",
+      "desired",
+      "address",
+      "width",
+      "return-address",
+      "stack",
+      "branch",
+      "callback"
+    ],
+    "wrapper_bytes": 92,
+    "messages": 65536,
+    "leases": 32768,
+    "generations": 8,
+    "repaired": [
+      "lse.lib",
+      "lse.holproof",
+      "lse.uses",
+      "lse.thy",
+      ".extension.seal",
+      "atomic.bin"
+    ],
+    "histories": {
+      "cases": {
+        "queue": {
+          "schedules": 176,
+          "retries": 278,
+          "aba": 0,
+          "max_retries": 3,
+          "outcomes": [
+            0,
+            2,
+            258
+          ]
+        },
+        "replacement": {
+          "schedules": 226,
+          "retries": 460,
+          "aba": 4,
+          "max_retries": 3,
+          "outcomes": [
+            0
+          ]
+        },
+        "retirement": {
+          "schedules": 15252,
+          "retries": 53344,
+          "aba": 360,
+          "max_retries": 5,
+          "outcomes": [
+            458752
+          ]
+        },
+        "saturation": {
+          "schedules": 114,
+          "retries": 118,
+          "aba": 2,
+          "max_retries": 2,
+          "outcomes": [
+            524286,
+            524287
+          ]
+        }
+      },
+      "rejected": [
+        "stale-success",
+        "failure-write",
+        "lost-retry",
+        "inverted",
+        "wrong-return",
+        "unobserved",
+        "program-order",
+        "wrong-generation",
+        "resurrect",
+        "overflow"
+      ]
+    },
+    "development": {
+      "fifo": {
+        "arm64-lse-atomic": "13392ffdc9bd29cafe2d9bda95a0f3a9c06ce659713291ef7f627cf7942987b6"
+      },
+      "references": {
+        "arm64-lse-atomic": "d88a181ed7ea462f329ac9f4d7e2aeab277fd89d3db2458d18d0926791b750f0"
+      },
+      "changed": {
+        "arm64-lse-atomic": "85af80f704da2c6e61c26e07f89541b1249303938c45370385c3166d67be6263"
+      },
+      "replay": "checked: 46 traces, 3743327 inferences, 103886331 bytes by check.go; 0 traces, 0 inferences, 0 bytes by check.py; unchecked: 0",
+      "references_replay": "checked: 37 traces, 3659217 inferences, 101641432 bytes by check.go; 0 traces, 0 inferences, 0 bytes by check.py; unchecked: 0"
+    },
+    "elapsed_seconds": 117.061
+  },
+  "linux": [
+    "atomic-c",
+    "atomic-rust"
+  ],
+  "linux_builds": {
+    "atomicfifo": {
+      "build_ms": 9810,
+      "rebuild_ms": 59,
+      "receipt_sha256": "b37deead4daae6a782c381004501e82f433ba796698d3ac64f4403195b3b331a"
+    },
+    "atomicrefs": {
+      "build_ms": 1126,
+      "rebuild_ms": 58,
+      "receipt_sha256": "f995bb62cf4c38221d21ffdd54b74f29e1a16416974c1fa616a12d6d32adf5e5"
+    }
+  },
+  "linux_atomics": [
+    {
+      "symbol": "pel_atomicfifo",
+      "linked": [
+        {
+          "path": "atomic-host-c",
+          "platform": "macos-arm64",
+          "sha256": "4de065794eb118950f4810a1a0dce1c1699e37abdd035735d06c2b6a71c32c89"
+        },
+        {
+          "path": "atomic-host-rust",
+          "platform": "macos-arm64",
+          "sha256": "a43656425c9afb9e65ba568df4c0b28145ce90b5805d6da3a2e18b41afe5cf87"
+        },
+        {
+          "path": "atomic-c",
+          "platform": "linux-arm64",
+          "sha256": "aa1bf63ef5bd0019b38662d8a983cde05aa69c13d4cf516cfa53787463631763"
+        },
+        {
+          "path": "atomic-rust",
+          "platform": "linux-arm64",
+          "sha256": "37d7c3b7df2fd99c4308c515b1e276ef45080059a9cd93014bb7bcafb3b73631"
+        }
+      ],
+      "verified": true,
+      "target": "pel-arm64-lse-atomic-1",
+      "policy_sha256": "592b8c00037ee957a8b1e67e84443d4b84eaaafe485478818fa2bdb51f5ca80f",
+      "function_sha256": "13392ffdc9bd29cafe2d9bda95a0f3a9c06ce659713291ef7f627cf7942987b6",
+      "proofs": 35,
+      "inference_steps": 3576506,
+      "shared_model_proofs": 0,
+      "stack_bytes": 240,
+      "checked_theorems": [
+        "atomic_machine_code",
+        "atomic_made",
+        "atomic_requires",
+        "atomic_sized",
+        "lse_casal_decode",
+        "lse_finite",
+        "lse_ldar_decode",
+        "lse_linked",
+        "pel_main_unique",
+        "program_machine_code",
+        "program_sized"
+      ]
+    },
+    {
+      "symbol": "pel_atomicrefs",
+      "linked": [
+        {
+          "path": "atomic-host-c",
+          "platform": "macos-arm64",
+          "sha256": "4de065794eb118950f4810a1a0dce1c1699e37abdd035735d06c2b6a71c32c89"
+        },
+        {
+          "path": "atomic-host-rust",
+          "platform": "macos-arm64",
+          "sha256": "a43656425c9afb9e65ba568df4c0b28145ce90b5805d6da3a2e18b41afe5cf87"
+        },
+        {
+          "path": "atomic-c",
+          "platform": "linux-arm64",
+          "sha256": "aa1bf63ef5bd0019b38662d8a983cde05aa69c13d4cf516cfa53787463631763"
+        },
+        {
+          "path": "atomic-rust",
+          "platform": "linux-arm64",
+          "sha256": "37d7c3b7df2fd99c4308c515b1e276ef45080059a9cd93014bb7bcafb3b73631"
+        }
+      ],
+      "verified": true,
+      "target": "pel-arm64-lse-atomic-1",
+      "policy_sha256": "b99b79fc62927764e20a79f4f5b46f0c126c5710d2a1d78d82caffbdee982df5",
+      "function_sha256": "d88a181ed7ea462f329ac9f4d7e2aeab277fd89d3db2458d18d0926791b750f0",
+      "proofs": 31,
+      "inference_steps": 3536189,
+      "shared_model_proofs": 0,
+      "stack_bytes": 144,
+      "checked_theorems": [
+        "atomic_machine_code",
+        "atomic_made",
+        "atomic_requires",
+        "atomic_sized",
+        "lse_casal_decode",
+        "lse_finite",
+        "lse_ldar_decode",
+        "lse_linked",
+        "pel_main_unique",
+        "program_machine_code",
+        "program_sized"
+      ]
+    }
+  ],
+  "seconds": 142.913,
+  "schema": "pel-atomic-checks-1",
+  "tools": {
+    "pel": "52ef30c0899567cda29eca9b232f617f480649631f2181c2bc989eb03184aebe",
+    "pel-prover": "7188abfce5fc4e3c059a8ce83960cdb3eafdbd0f21e1ad1c0f5c651ff4daacbb",
+    "pel-check": "a20e043f126676f30ef592d2eceb9b0464565f42ddb742774d2615150782bf9b",
+    "pel-verify": "532647dc7e699b8a233184d7c14c3dec0240388cc25212191e93bca30d94a12b"
+  },
+  "commands": [
+    {
+      "name": "pel",
+      "seconds": 0.305,
+      "status": 1,
+      "rejection": "pel approve"
+    },
+    {
+      "name": "pel",
+      "seconds": 0.006,
+      "status": 1,
+      "rejection": "pel approve"
+    },
+    {
+      "name": "build bad-slice",
+      "seconds": 0.006,
+      "status": 1,
+      "rejection": "the atomic target needs compiled main"
+    },
+    {
+      "name": "build bad-missing",
+      "seconds": 0.006,
+      "status": 1,
+      "rejection": "the atomic target needs compiled main"
+    },
+    {
+      "name": "build bad-narrow",
+      "seconds": 0.005,
+      "status": 1,
+      "rejection": "the atomic target needs compiled main"
+    },
+    {
+      "name": "build bad-result",
+      "seconds": 0.005,
+      "status": 1,
+      "rejection": "the atomic target needs compiled main"
+    },
+    {
+      "name": "build bad-trust",
+      "seconds": 0.005,
+      "status": 1,
+      "rejection": "the atomic target needs compiled main"
+    },
+    {
+      "name": "build bad-partial",
+      "seconds": 0.329,
+      "status": 1,
+      "rejection": "atomic transition must accept all three"
+    },
+    {
+      "name": "build bad-portable",
+      "seconds": 0.004,
+      "status": 1,
+      "rejection": "x86_64 = true requires"
+    },
+    {
+      "name": "build bad-timing",
+      "seconds": 0.019,
+      "status": 1,
+      "rejection": "the atomic target requires exact"
+    },
+    {
+      "name": "build bad-relaxed",
+      "seconds": 0.005,
+      "status": 1,
+      "rejection": "the atomic target requires exact"
+    },
+    {
+      "name": "build bad-free",
+      "seconds": 0.005,
+      "status": 1,
+      "rejection": "the atomic target requires exact"
+    },
+    {
+      "name": "build bad-counted",
+      "seconds": 0.006,
+      "status": 1,
+      "rejection": "step_limit requires a single compiled main"
+    },
+    {
+      "name": "build target-change",
+      "seconds": 0.015,
+      "status": 1,
+      "rejection": "main.target changed"
+    },
+    {
+      "name": "reject instruction plain-load",
+      "seconds": 0.084,
+      "status": 1,
+      "rejection": "lse_ldar_decode:"
+    },
+    {
+      "name": "reject instruction no-acquire",
+      "seconds": 0.086,
+      "status": 1,
+      "rejection": "lse_casal_decode:"
+    },
+    {
+      "name": "reject instruction no-release",
+      "seconds": 0.085,
+      "status": 1,
+      "rejection": "lse_casal_decode:"
+    },
+    {
+      "name": "reject instruction expected",
+      "seconds": 0.085,
+      "status": 1,
+      "rejection": "lse_casal_decode:"
+    },
+    {
+      "name": "reject instruction desired",
+      "seconds": 0.086,
+      "status": 1,
+      "rejection": "lse_casal_decode:"
+    },
+    {
+      "name": "reject instruction address",
+      "seconds": 0.085,
+      "status": 1,
+      "rejection": "lse_casal_decode:"
+    },
+    {
+      "name": "reject instruction width",
+      "seconds": 0.085,
+      "status": 1,
+      "rejection": "lse_casal_decode:"
+    },
+    {
+      "name": "reject instruction return-address",
+      "seconds": 0.14,
+      "status": 1,
+      "rejection": "lse_pop:"
+    },
+    {
+      "name": "reject instruction stack",
+      "seconds": 0.096,
+      "status": 1,
+      "rejection": "lse_enter:"
+    },
+    {
+      "name": "reject instruction branch",
+      "seconds": 0.16,
+      "status": 1,
+      "rejection": "lse_restart:"
+    },
+    {
+      "name": "reject instruction callback",
+      "seconds": 0.113,
+      "status": 1,
+      "rejection": "lse_enter:"
+    },
+    {
+      "name": "missing entry atomic_machine_code",
+      "seconds": 0.067,
+      "status": 1,
+      "rejection": "missing local theorem atomic_machine_code"
+    },
+    {
+      "name": "missing entry program_machine_code",
+      "seconds": 0.056,
+      "status": 1,
+      "rejection": "missing local theorem program_machine_code"
+    },
+    {
+      "name": "reject atomic missing",
+      "seconds": 2.867,
+      "status": 1,
+      "rejection": "missing checked theorem atomic_machine_code"
+    },
+    {
+      "name": "reject atomic unrelated",
+      "seconds": 2.889,
+      "status": 1,
+      "rejection": "unexpected atomic entry point"
+    },
+    {
+      "name": "reject atomic load",
+      "seconds": 2.846,
+      "status": 1,
+      "rejection": "differs from proved machine code"
+    },
+    {
+      "name": "reject atomic compare",
+      "seconds": 2.798,
+      "status": 1,
+      "rejection": "differs from proved machine code"
+    },
+    {
+      "name": "reject atomic retry",
+      "seconds": 2.82,
+      "status": 1,
+      "rejection": "differs from proved machine code"
+    },
+    {
+      "name": "reject atomic body",
+      "seconds": 2.801,
+      "status": 1,
+      "rejection": "differs from proved machine code"
+    },
+    {
+      "name": "reject atomic target",
+      "seconds": 0.471,
+      "status": 1,
+      "rejection": "bundle target differs"
+    },
+    {
+      "name": "reject atomic model",
+      "seconds": 2.811,
+      "status": 1,
+      "rejection": "machine model differs from policy"
+    },
+    {
+      "name": "reject atomic contract",
+      "seconds": 2.979,
+      "status": 1,
+      "rejection": "contract differs from policy"
+    },
+    {
+      "name": "reject atomic atomic_machine_code",
+      "seconds": 2.799,
+      "status": 1,
+      "rejection": "atomic_machine_code differs from policy"
+    },
+    {
+      "name": "reject atomic symbol",
+      "seconds": 2.873,
+      "status": 1,
+      "rejection": "missing or ambiguous linked symbol"
+    },
+    {
+      "name": "reject atomic wrong-policy",
+      "seconds": 2.87,
+      "status": 1,
+      "rejection": "contract differs from policy"
+    },
+    {
+      "name": "reject atomic wrong-stack",
+      "seconds": 2.828,
+      "status": 1,
+      "rejection": "stack requirement differs from policy"
+    },
+    {
+      "name": "reject atomic no-model",
+      "seconds": 0.004,
+      "status": 1,
+      "rejection": "needs --model FILE"
+    },
+    {
+      "name": "reject atomic name",
+      "seconds": 0.004,
+      "status": 1,
+      "rejection": "expected --symbol NAME"
+    },
+    {
+      "name": "reject atomic no-symbol",
+      "seconds": 0.004,
+      "status": 1,
+      "rejection": "expected --symbol NAME"
+    },
+    {
+      "name": "reject atomic both",
+      "seconds": 0.004,
+      "status": 1,
+      "rejection": "choose either --object or --mach-object"
+    },
+    {
+      "name": "reject atomic macos",
+      "seconds": 2.808,
+      "status": 1,
+      "rejection": "linked bytes differ"
+    },
+    {
+      "name": "reject atomic linux",
+      "seconds": 2.818,
+      "status": 1,
+      "rejection": "linked bytes differ"
+    },
+    {
+      "name": "pel-verify",
+      "seconds": 0.473,
+      "status": 1,
+      "rejection": "atomic functions do not contain an ELF"
+    },
+    {
+      "name": "pel",
+      "seconds": 0.01,
+      "status": 1,
+      "rejection": "stale build receipt"
+    },
+    {
+      "name": "insufficient stack for atomicfifo",
+      "seconds": 0.082,
+      "status": 1,
+      "rejection": "fifo_machine:"
+    },
+    {
+      "name": "insufficient stack for atomicrefs",
+      "seconds": 0.07,
+      "status": 1,
+      "rejection": "refs_machine:"
+    },
+    {
+      "name": "build atomicfifo",
+      "seconds": 0.038,
+      "status": 1,
+      "rejection": "PEL_NO_SEARCH"
+    },
+    {
+      "name": "build atomicfifo",
+      "seconds": 0.046,
+      "status": 1,
+      "rejection": "PEL_NO_SEARCH"
+    }
+  ],
+  "linux_log": [
+    "PEL LINUX PRODUCED atomicfifo 9810 59 b37deead4daae6a782c381004501e82f433ba796698d3ac64f4403195b3b331a",
+    "PEL LINUX PRODUCED atomicrefs 1126 58 f995bb62cf4c38221d21ffdd54b74f29e1a16416974c1fa616a12d6d32adf5e5",
+    "PEL LINUX PRODUCERS 2",
+    "PEL LINUX CHECKED /atomics-0 4",
+    "PEL LINUX CHECKED /atomics-1 4",
+    "PEL LINUX ATOMICS 2",
+    "PEL LINUX PASS 2"
+  ],
+  "result_sha256": "6ed77cd09ec26d5a4d1917c22d6cb3dd29eddcd69039e69d4270cfdc0b63a064"
+}

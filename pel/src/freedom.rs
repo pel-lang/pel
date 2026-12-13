@@ -246,6 +246,30 @@ fn output_offsets(f: &FnDef, owner: &str, ins: &[(String, String)]) -> Vec<Strin
     offsets
 }
 
+fn output_cases(f: &FnDef, owner: &str, ins: &[(String, String)]) -> Option<String> {
+    let mut points = vec![];
+    for e in &f.ensures {
+        crate::value::walk(e, &mut |part| {
+            if let ExprKind::Index(base, i) = &part.kind {
+                if matches!(&base.kind, ExprKind::Var(x) if x == owner) {
+                    if let Some(at) = lower(i, None, ins).filter(|s| !points.contains(s)) {
+                        points.push(at);
+                    }
+                }
+            }
+            true
+        });
+    }
+    let (last, previous) = points.split_last()?;
+    let mut cases = String::new();
+    for at in previous {
+        cases += &format!("cases \"i = {at}\" {{ close }} {{ {{ close | {{ ");
+    }
+    cases += &format!("cases \"i = {last}\" {{ close }} {{ close }}");
+    cases += &" } } }".repeat(previous.len());
+    Some(cases)
+}
+
 fn uniques(j: &Job) -> Res<Vec<Unique>> {
     let name = &j.name;
     let v = match j.shape.contains(&format!("define pel_{name}_vensures ")) {
@@ -345,8 +369,8 @@ fn uniques(j: &Job) -> Res<Vec<Unique>> {
         if !offsets.is_empty() {
             let shifted: String = offsets.iter().map(|k| format!("each_at \"DIFF i ({k})\" f; ")).collect();
             c.proof = format!(
-                "  {{ {} | {{ unfold [{}]; {ones}{roles}intro; {shifted}diffs; auto }} }}",
-                c.proof.trim(), defs.join(", ")
+                "  {{ {} | {{ unfold [{definitions}]; {ones}{roles}intro; each_at \"i\" f; {shifted}diffs; close }} | {{ unfold [{definitions}]; {ones}{roles}intro; {shifted}diffs; auto }} }}",
+                c.proof.trim(), definitions = defs.join(", ")
             );
         }
         if let Some(r) = result.as_ref().filter(|r| {
@@ -363,6 +387,12 @@ fn uniques(j: &Job) -> Res<Vec<Unique>> {
                 have left \"{left}\" {{ assumption }}; have right \"{right}\" {{ assumption }}; \
                 unfold_at left [pel_{name}_{v}ensures_def]; unfold_at right [pel_{name}_{v}ensures_def]; each h; intro; close }} }}",
                 c.proof.trim()
+            );
+        }
+        if let Some(cases) = output_cases(&j.f, x, &ins) {
+            c.proof = format!(
+                "  {{ {} | {{ unfold [{}]; {ones}{roles}each f; intro; {cases} }} }}",
+                c.proof.trim(), defs.join(", ")
             );
         }
         c

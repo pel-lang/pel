@@ -1,0 +1,23 @@
+pub fn enqueue(s: &mut [u64], cap: usize, head: usize, n: usize, v: usize) -> (r: usize)
+    ensures
+        cap <= s.len() && head < cap && n < cap ==> r == n + 1,
+        cap > s.len() || head >= cap || n >= cap ==> r == 0,
+        r > 0 && head + n < cap ==> s[head + n] == v,
+        r > 0 && head + n >= cap ==> s[head + n - cap] == v,
+        forall j in 0..s.len(): r == 0 ==> s[j] == old(s)[j],
+        forall j in 0..s.len(): (head + n >= cap || j != head + n) && (head + n < cap || j != head + n - cap) ==> s[j] == old(s)[j]
+{
+    with storage = s.alloc(cap) {
+        if head >= cap { return 0; }
+        if n >= cap { return 0; }
+        let queue = move storage;
+        let room = queue.len() - head;
+        if n < room {
+            queue[head + n] = v as u64;
+        } else {
+            queue[n - room] = v as u64;
+        }
+        s.free(queue);
+        return n + 1;
+    } else { return 0; }
+}

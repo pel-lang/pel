@@ -1,0 +1,12 @@
+{
+  "name": "records",
+  "version": "1.0.0",
+  "exports": [
+    "read_stamp",
+    "write_stamp",
+    "read_sample",
+    "write_sample",
+    "read_count",
+    "write_count"
+  ]
+}

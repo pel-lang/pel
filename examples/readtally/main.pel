@@ -1,0 +1,28 @@
+pub fn main(out: &mut [u8]) -> (r: usize)
+    requires out.len() == 1048576
+    ensures read.count() <= 256, read.len() <= 256,
+        read.len() <= read.count(),
+        read.len() > 0 ==> read.count() <= 1 + read[0],
+        r == 2,
+        out[0] == if read.len() == 0 { if read.count() == 0 { 255 } else { 0 } } else { read.count() - 1 },
+        out[1] == if read.len() == 0 { 0 } else { read.len() - 1 },
+        forall j in 2..out.len(): out[j] == old(out)[j]
+    reads at most 256 times, at most 256 bytes
+{
+    let hdr = stdin();
+    let n = hdr.read(&mut out[0..1]);
+    hdr.close();
+    if n > 1 {
+        out[0] = 255;
+        out[1] = 0;
+        return 2;
+    }
+    if n == 0 {
+        out[0] = 0;
+        out[1] = 0;
+        return 2;
+    }
+    let m = out[0] as usize;
+    let done = tally(out, m);
+    return done;
+}

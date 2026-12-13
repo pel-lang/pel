@@ -1,0 +1,25 @@
+pub fn main(out: &mut [u8]) -> (r: usize)
+    requires out.len() == 1048576
+    ensures read.count() <= 2, read.len() <= 2,
+        r == 2, out[0] == read.count(), out[1] == read.len(),
+        forall j in 2..out.len(): out[j] == old(out)[j]
+    reads at most 2 times, at most 2 bytes
+{
+    let reader = stdin();
+    let a = reader.read(&mut out[0..1]);
+    let b = reader.read(&mut out[1..2]);
+    reader.close();
+    let mut successes: usize = 0;
+    let mut bytes: usize = 0;
+    if a <= 1 {
+        successes = successes + 1;
+        bytes = bytes + a;
+    }
+    if b <= 1 {
+        successes = successes + 1;
+        bytes = bytes + b;
+    }
+    out[0] = successes as u8;
+    out[1] = bytes as u8;
+    return 2;
+}

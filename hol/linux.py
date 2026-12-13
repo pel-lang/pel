@@ -25,24 +25,38 @@ def tools(work):
     return boot, init
 
 
-def library_plan(disk, files, binaries, verifier, libraries):
+def links_in_guest(result, binaries):
+    return dict(result, linked=[dict(item, path="/" + binaries[Path(item["path"])]) for item in result["linked"]])
+
+
+def link_plan(disk, files, binaries, verifier, libraries, group="libraries"):
     files["pel-verify"] = verifier.read_bytes()
     plan = []
-    for i, (kit, policy, result) in enumerate(libraries):
-        directory = f"kit-{i}"
-        shutil.copytree(kit, disk / directory)
-        files[f"policy-{i}.json"] = policy.read_bytes()
-        expected = dict(result, linked=[])
+    models = {}
+    for i, entry in enumerate(libraries):
+        directory = f"{group}-{i}"
+        model = None
+        if group in ("regions", "atomics"):
+            kit, policy, result, model = entry
+            files[directory] = kit.read_bytes()
+            if model not in models:
+                models[model] = directory + ".model"
+                files[models[model]] = model.read_bytes()
+        else:
+            kit, policy, result = entry
+            shutil.copytree(kit, disk / directory)
+        files[directory + ".policy"] = policy.read_bytes()
         for link in result["linked"]:
             exe = Path(link["path"])
             name = binaries.setdefault(exe, f"program-{len(binaries)}")
             if name not in files:
                 files[name] = exe.read_bytes()
-            expected["linked"].append(dict(link, path="/" + name))
-        files[f"expected-{i}.json"] = (json.dumps(expected, ensure_ascii=False, indent=2) + "\n").encode()
-        plan.append(dict(Kit="/" + directory, Policy=f"/policy-{i}.json", Expected=f"/expected-{i}.json",
+        expected = links_in_guest(result, binaries)
+        files[directory + ".json"] = (json.dumps(expected, ensure_ascii=False, indent=2) + "\n").encode()
+        plan.append(dict(Kit="/" + directory, Policy="/" + directory + ".policy", Expected="/" + directory + ".json",
+                         Symbol=result.get("symbol", ""), Model="/" + models[model] if model else "",
                          Linked=[x["path"] for x in expected["linked"]]))
-    files["libraries.json"] = json.dumps(plan).encode()
+    files[group + ".json"] = json.dumps(plan).encode()
 
 
 def service_plan(files, binaries, verifier, services):
@@ -63,7 +77,7 @@ def service_plan(files, binaries, verifier, services):
     files["services.json"] = json.dumps(plan).encode()
 
 
-def build_plan(disk, files, plan, installation, builds):
+def build_plan(disk, files, plan, installation, builds, binaries):
     shutil.copytree(installation, disk / "Linux Pel")
     tests = {item["Name"]: item for item in plan}
     requests = []
@@ -72,20 +86,24 @@ def build_plan(disk, files, plan, installation, builds):
         sample = tests[label]
         if sample["File"] and sample["File"]["Resume"]:
             raise ValueError("Linux producer needs a self-contained file test")
+        symbol = receipt.get("symbol", "")
+        if symbol:
+            receipt = links_in_guest(receipt, binaries)
         expected = (json.dumps(receipt, ensure_ascii=False, indent=2) + "\n").encode()
-        image = project + (".serve" if serve else ".linux")
+        image = project if symbol else project + (".serve" if serve else ".linux")
         if image in checks:
             raise ValueError("duplicate Linux build")
         checks[image] = hashlib.sha256(expected).hexdigest()
         files[f"build-{i}.policy"] = policy.read_bytes()
         files[f"build-{i}.json"] = expected
-        requests.append(dict(Project=project, Serve=serve, Policy=f"/build-{i}.policy", Receipt=f"/build-{i}.json",
+        requests.append(dict(Project=project, Serve=serve, Symbol=symbol, Linked=[x["path"] for x in receipt.get("linked", [])],
+                             Policy=f"/build-{i}.policy", Receipt=f"/build-{i}.json",
                              Lock=base64.b64encode(lock).decode(), Review=base64.b64encode(review).decode(), Sample=sample))
     files["builds.json"] = json.dumps(requests).encode()
     return checks
 
 
-def test(kernel, cases, receiver=None, runner=None, verifier=None, libraries=(), services=(), installation=None, builds=()):
+def test(kernel, cases, receiver=None, runner=None, verifier=None, libraries=(), services=(), installation=None, builds=(), regions=(), atomics=()):
     kernel = Path(kernel).resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="pel-linux-") as tmp:
         work = Path(tmp)
@@ -96,7 +114,7 @@ def test(kernel, cases, receiver=None, runner=None, verifier=None, libraries=(),
                 files[name] = Path(path).read_bytes()
         plan = []
         binaries = {}
-        if libraries or services:
+        if libraries or services or regions or atomics:
             if receiver or verifier is None:
                 raise ValueError("multi-program tests require a separate Linux verifier")
         if services:
@@ -129,7 +147,8 @@ def test(kernel, cases, receiver=None, runner=None, verifier=None, libraries=(),
             plan.append(dict(Name=label, Binary=name, InputFile=source_file, Terminal=terminal is True,
                              Socket=terminal == "socket", Quota=terminal == "quota", Rounds=terminal == "rounds",
                              Failure=expected is None, Full=terminal == "full", ReadError=terminal == "read-error",
-                             Rosetta=terminal == "rosetta", Pipe=pipe,
+                             Handled=terminal == "handled-error", WouldBlock=terminal == "would-block",
+                             WriteError=terminal == "write-error", Rosetta=terminal == "rosetta", Pipe=pipe,
                              Input=base64.b64encode(source).decode(), Output=base64.b64encode(expected or b"").decode(),
                              File=descriptor))
         if not plan:
@@ -143,14 +162,18 @@ def test(kernel, cases, receiver=None, runner=None, verifier=None, libraries=(),
         if translated:
             (disk / "rosetta").mkdir()
         if libraries:
-            library_plan(disk, files, binaries, verifier, libraries)
-        checks = build_plan(disk, files, plan, installation, builds) if builds else {}
+            link_plan(disk, files, binaries, verifier, libraries)
+        if regions:
+            link_plan(disk, files, binaries, verifier, regions, "regions")
+        if atomics:
+            link_plan(disk, files, binaries, verifier, atomics, "atomics")
+        checks = build_plan(disk, files, plan, installation, builds, binaries) if builds else {}
         for name, contents in files.items():
             item = disk / name
             item.write_bytes(contents)
             item.chmod(0o755)
         try:
-            limit = 120 if receiver else max(20, len(plan) // 4) + 60 * (len(libraries) + len(services))
+            limit = 120 if receiver else max(20, len(plan) // 4) + 60 * (len(libraries) + len(services) + len(regions) + len(atomics))
             if builds:
                 limit += 180 + 120 * len(builds)
             proc = subprocess.run([boot, kernel, disk], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=limit)
@@ -162,6 +185,10 @@ def test(kernel, cases, receiver=None, runner=None, verifier=None, libraries=(),
             raise SystemExit("Linux guest did not verify the delivery")
         if libraries and text.splitlines().count(f"PEL LINUX LIBRARIES {len(libraries)}") != 1:
             raise SystemExit("Linux guest did not verify the libraries")
+        if atomics and text.splitlines().count(f"PEL LINUX ATOMICS {len(atomics)}") != 1:
+            raise SystemExit("Linux guest did not verify the atomic links")
+        if regions and text.splitlines().count(f"PEL LINUX REGIONS {len(regions)}") != 1:
+            raise SystemExit("Linux guest did not verify the region links")
         if services and text.splitlines().count(f"PEL LINUX SERVICES {len(services)}") != 1:
             raise SystemExit("Linux guest did not verify the services")
         if any(text.splitlines().count("PEL LINUX ROSETTA " + label) != 1 for label in translated):

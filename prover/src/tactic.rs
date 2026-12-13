@@ -19,6 +19,8 @@ mod sep;
 mod sepdrive;
 #[path = "sepfast.rs"]
 mod sepfast;
+#[path = "relevant.rs"]
+mod relevant;
 #[path = "sepgoal.rs"]
 mod sepgoal;
 
@@ -2017,6 +2019,7 @@ impl Context {
                 sub.asms.clear();
                 k(&sub)
             }
+            ("relevant", []) => relevant::relevant(g, k),
             ("focus", args) => {
                 let keep = list(args);
                 let noise = [

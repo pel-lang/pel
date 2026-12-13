@@ -1,0 +1,6 @@
+pub fn read_count(bytes: &[u8], at: usize) -> (r: usize)
+    requires at + Frame::size() <= bytes.len()
+    ensures r == Frame::read(bytes, at, count)
+{
+    return Frame::read(bytes, at, count);
+}

@@ -17,6 +17,9 @@ const policyFormat = "pel-linux-arm64-split-1"
 const serviceFormat = "pel-linux-arm64-serve-1"
 const stateFormat = "pel-linux-arm64-serve-state-1"
 const fileFormat = "pel-linux-arm64-file-1"
+const atomicFormat = "pel-arm64-lse-atomic-1"
+const regionFormat = "pel-linux-arm64-region-1"
+const streamFormat = "pel-linux-arm64-stream-1"
 const functionFormat = "pel-arm64-function-1"
 const portableFormat = "pel-arm64-x86_64-function-1"
 const abstractFormat = "pel-arm64-abstract-1"
@@ -33,6 +36,7 @@ type policy struct {
 	Claims       map[string]string   `json:"theorem_sha256"`
 	Definitions  string              `json:"definitions_sha256"`
 	Stack        uint64              `json:"stack_bytes"`
+	XStack       *uint64             `json:"x86_64_stack_bytes,omitempty"`
 	Counted      string              `json:"counted_steps,omitempty"`
 	StepLimit    string              `json:"step_limit,omitempty"`
 	Observations string              `json:"observations,omitempty"`
@@ -240,7 +244,7 @@ func checkImage(elf []byte, machine, prefix string, startBytes int, dataSize uin
 
 type requirements struct {
 	pinSteps, limit, observations, function, abstract bool
-	serve, file                                       bool
+	serve, file, stream, region, atomic               bool
 	state                                             string
 	x86                                               []byte
 }
@@ -282,7 +286,7 @@ func observationClaim(stack uint64) string {
 func checkedPolicy(image []byte, output string, axioms map[string]bool, requested requirements, base *delta) policy {
 	clearTerms()
 	checkLogic()
-	need(requested.function || word.MatchString(output), "invalid mutable slice name")
+	need(requested.function || requested.atomic || word.MatchString(output), "invalid mutable slice name")
 	need(requested.state == "" || (requested.serve || requested.file) && requested.state != output && word.MatchString(requested.state), "invalid state slice name")
 	format := policyFormat
 	machine := "linux"
@@ -290,16 +294,26 @@ func checkedPolicy(image []byte, output string, axioms map[string]bool, requeste
 	modelNames := []string{"loaded", "stack", "fine", "abi", "runs", "Byte", "End", "BIT0", "BIT1", "0"}
 	contractNames := []string{"pel_main_requires", "pel_main_ensures", "pel_main_writes", "pel_main_call", "pel_main_spec"}
 	claims := []string{"program_machine_code", "program_sized"}
-	stack := stackBytes(theorem("program_machine_code"))
-	parameters := provedParameters(stack)
+	var stack uint64
+	var parameters *functionParameters
+	if requested.stream {
+		stack = stackBytes(theorem(entry))
+		need(thaw(theorem("program_contract"))[0] == streamContract(stack), "unexpected stream calling convention")
+		claims = []string{"program_contract", "program_sized"}
+		outputs := functionParameters{"&mut [u8]"}
+		claims = append(claims, outputs.uniqueness(output, "", streamBindings()...)...)
+	} else {
+		stack = stackBytes(theorem("program_machine_code"))
+		parameters = provedParameters(stack)
+		claims = append(claims, parameters.uniqueness(output, requested.state)...)
+	}
 	result := ""
 	if _, ok := named["program_i32"]; ok {
 		need(requested.function && !requested.abstract, "i32 arguments need a concrete function contract")
 		parameters, result = signedParameters(parameters)
 		claims = append(claims, "program_i32")
 	}
-	claims = append(claims, parameters.uniqueness(output, requested.state)...)
-	if !requested.function {
+	if !requested.function && !requested.stream && !requested.region && !requested.atomic {
 		if requested.state == "" {
 			need(parameters == nil, "expected split executable ABI")
 		} else {
@@ -307,7 +321,36 @@ func checkedPolicy(image []byte, output string, axioms map[string]bool, requeste
 			parameters = nil
 		}
 	}
-	if requested.function {
+	if requested.atomic {
+		need(!requested.abstract && !requested.pinSteps && !requested.limit && !requested.observations &&
+			len(requested.x86) == 0 && !requested.function && !requested.file && !requested.region &&
+			!requested.stream && !requested.serve && output == "", "incompatible atomic claims")
+		format, machine, entry = atomicFormat, "atomic", "atomic_machine_code"
+		need(parameters.approval(result) == "ARM64 function (usize, usize, usize) -> usize", "unexpected atomic transition")
+		need(stack < 1<<63 && stack%16 == 0, "invalid callback stack")
+		stack += 48
+		need(len(image) > 92 && len(image)%4 == 0 && natural(definition("atomic_size")) == uint64(len(image)) &&
+			natural(definition("program_size")) == uint64(len(image)-92), "unexpected atomic image size")
+		need(bytes.Equal(byteList("atomic_machine"), image) && bytes.Equal(byteList("program_machine"), image[92:]),
+			"atomic entry or transition differs from proved machine code")
+		need(thaw(theorem(entry))[0] == atomicEntry(stack), "unexpected atomic entry point or transition")
+		modelNames = append(modelNames, "lse_owner", "lse_schedule", "lse_observe", "lse_commit", "lse_runs", "lse_post")
+		claims = append(claims, "lse_ldar_decode", "lse_casal_decode", "lse_finite", "lse_linked", "atomic_made", "atomic_sized", "atomic_requires", entry)
+	} else if requested.region {
+		need(!requested.abstract && !requested.pinSteps && !requested.limit && !requested.observations &&
+			len(requested.x86) == 0 && !requested.function && !requested.file && !requested.stream && !requested.serve,
+			"incompatible region claims")
+		format, machine, entry = regionFormat, "region", "region_machine_code"
+		need(parameters.approval(result) == "ARM64 function (&mut [u8], usize, usize, usize) -> usize", "unexpected region callback")
+		need(len(image) > 276 && len(image)%4 == 0 && natural(definition("region_size")) == uint64(len(image)) &&
+			natural(definition("program_size")) == uint64(len(image)-276), "unexpected Linux region size")
+		need(bytes.Equal(byteList("region_machine"), image) && bytes.Equal(byteList("region_stub"), image[:156]) &&
+			bytes.Equal(byteList("vm_machine"), image[156:276]) && bytes.Equal(byteList("program_machine"), image[276:]),
+			"region entry, allocator or callback differs from proved machine code")
+		need(thaw(theorem(entry))[0] == regionEntry(stack), "unexpected region entry point or callback")
+		modelNames = append(modelNames, "vm_step", "vm_live", "vm_ends", "vm_post", "region_owner", "region_post", "region_limit")
+		claims = append(claims, "vm_machine_code", "region_made", "region_sized", "region_requires", "region_result", entry)
+	} else if requested.function {
 		machine = ""
 		format = functionFormat
 		if requested.abstract {
@@ -316,6 +359,14 @@ func checkedPolicy(image []byte, output string, axioms map[string]bool, requeste
 		}
 		need(len(image) > 0 && len(image)%4 == 0 && natural(definition("program_size")) == uint64(len(image)), "expected the proved ARM64 function size")
 		need(bytes.Equal(byteList("program_machine"), image), "function bytes differ from program_machine")
+	} else if requested.stream {
+		format = streamFormat
+		checkImage(image, machine, "start", 112, 1<<20)
+		offset := (uint64(len(image))+65535)&^uint64(65535) - 256
+		need(thaw(theorem(entry))[0] == streamEntry(stack, offset), "unexpected stream entry point or buffer placement")
+		modelNames = append(modelNames, "treaches", "tlog", "sys_conv", "meets2", "stream_told", "rd_ok", "gread", "ecount")
+		contractNames = append(contractNames, "pel_main_allowed", "program_allowed", "program_ensures")
+		claims = append(claims, "linux_made", "linux_sized", entry)
 	} else if requested.file {
 		need(requested.state != "", "expected file state owner")
 		machine, entry, format = "file", "program_file", fileFormat
@@ -360,8 +411,17 @@ func checkedPolicy(image []byte, output string, axioms map[string]bool, requeste
 		need(requested.function && !requested.abstract, "x86-64 needs a concrete function contract")
 		need(natural(definition("xprogram_size")) == uint64(len(requested.x86)), "expected the proved x86-64 function size")
 		need(bytes.Equal(byteList("xprogram_machine"), requested.x86), "function bytes differ from xprogram_machine")
-		need(thaw(theorem("xprogram_machine_code"))[0] == x86Claim(parameters.types()), "unexpected x86-64 calling convention or contract")
+		_, calls := defs["xprogram_stack"]
+		need(thaw(theorem("xprogram_machine_code"))[0] == x86Claim(parameters.types(), calls), "unexpected x86-64 calling convention or contract")
 		x86 := newMeaning()
+		if calls {
+			stack := natural(definition("xprogram_stack"))
+			need(stack%16 == 0 && stack < 1<<63, "invalid x86-64 stack requirement")
+			p.XStack = &stack
+			for _, name := range []string{"xstack", "xwrites", "untouched", "xtrail"} {
+				x86.constant(name)
+			}
+		}
 		for _, name := range []string{"loaded", "fine", "xreaches", "regs", "mpc", "memory", "load", "Byte", "End", "BIT0", "BIT1", "0"} {
 			x86.constant(name)
 		}
@@ -380,7 +440,7 @@ func checkedPolicy(image []byte, output string, axioms map[string]bool, requeste
 	for name := range contract.names {
 		_, builtin := base.consts[name]
 		_, defined := defs[name]
-		if requested.abstract && defined && !builtin || strings.HasPrefix(name, "spec_") || name == "pel_main_requires" || name == "pel_main_ensures" || name == "program_ensures" || name == "program_requires" {
+		if requested.abstract && defined && !builtin || strings.HasPrefix(name, "spec_") || name == "pel_main_requires" || name == "pel_main_ensures" || name == "program_ensures" || name == "program_requires" || requested.stream && (name == "program_allowed" || name == "pel_main_may") {
 			p.Review[name] = show(definition(name), nil)
 		}
 	}
@@ -434,12 +494,17 @@ func checkedPolicy(image []byte, output string, axioms map[string]bool, requeste
 	return p
 }
 
+func sameBound(a, b *uint64) bool {
+	return a == nil && b == nil || a != nil && b != nil && *a == *b
+}
+
 func (p policy) require(got policy) {
 	need(p.Format == got.Format && p.Output == got.Output && p.State == got.State, "unexpected policy format or output")
 	need(bytes.Equal(encoded(p.Parameters), encoded(got.Parameters)), "function parameters differ from policy")
 	need(p.Result == got.Result, "function result type differs from policy")
 	need(p.Model == got.Model, "machine model differs from policy")
 	need(p.X86 == got.X86, "x86-64 model differs from policy")
+	need(sameBound(p.XStack, got.XStack), "x86-64 stack requirement differs from policy")
 	need(p.Contract == got.Contract, "contract differs from policy")
 	need(p.Stack == got.Stack, "stack requirement differs from policy")
 	need(p.Counted == got.Counted, "counted step theorem differs from policy")

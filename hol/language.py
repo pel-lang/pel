@@ -1,6 +1,9 @@
+import itertools
 import json
+import runpy
 import sys
 import textwrap
+import zipfile
 
 
 def project(s, name, code, modules=None, *, dual=True, path="driver"):
@@ -15,8 +18,9 @@ def project(s, name, code, modules=None, *, dual=True, path="driver"):
     return app
 
 
-def build(s, app, *, reject=None, fast=True, profile=False):
+def build(s, app, *, reject=None, fast=True, profile=False, env=None):
     opts = {"PEL_FAST": "1", "PEL_OLD": "0"} if fast else {}
+    opts.update(env or {})
     out = s.run(s.pel, "build", app, env={"PEL_NO_DIAGNOSE": "1", **opts}, reject=reject,
                 name="build " + app.name, profile=profile)
     report = app / "build/report.json"
@@ -24,13 +28,13 @@ def build(s, app, *, reject=None, fast=True, profile=False):
     return out.decode()
 
 
-def replay(s, app, mutable=()):
+def replay(s, app, mutable=(), env=None):
     policy = app.with_suffix(".policy")
     pack = app.with_suffix(".pack")
-    s.run(s.pel, "approve", app)
-    build(s, app)
-    s.run(s.pel, "policy", app, "-o", policy)
-    s.run(s.pel, "pack", app, "-o", pack)
+    s.run(s.pel, "approve", app, env=env)
+    build(s, app, env=env)
+    s.run(s.pel, "policy", app, "-o", policy, env=env)
+    s.run(s.pel, "pack", app, "-o", pack, env=env)
     result = json.loads(s.run(s.verifier, pack, "--policy", policy, "--json", env={"PATH": "/no-tools"}))
     expected = {"program_machine_code", "program_sized", "xprogram_machine_code", "xprogram_sized", "pel_main_unique"}
     expected.update("pel_main_unique_" + x for x in mutable)
@@ -355,4 +359,665 @@ def generics(s):
     return result
 
 
-PHASES = {"loans": loans, "allocations": allocations, "generics": generics}
+
+def owned_body(body, **options):
+    return function("with p = s.alloc(3) {\n" + textwrap.indent(textwrap.dedent(body).strip(), "    ")
+                    + "\n} else { return 7; }", **options)
+
+
+def owner_errors(s):
+    moved = "owner p was moved"
+    freed = "owner p was freed"
+    holding = "cannot consume p while it holds allocation q"
+    common = "let q = &mut p[1..3];\nlet t = &mut q[0..1];\n"
+    stale = "s.free(p);\nwith b = s.alloc(3) { p[0] = 7; } else { return 7; }"
+    branch = "inconsistent ownership of p across branches"
+    errors = {
+        "double": ("s.free(p); s.free(p);", freed),
+        "double_move": ("let q = move p; let z = move p;", moved),
+        "late_free": ("let q = move p; s.free(p);", moved),
+        "late_move": ("s.free(p); let q = move p;", freed),
+        "old_write": ("let q = move p; p[0] = 7;", moved),
+        "old_read": ("s.free(p); let x = p[1];", freed),
+        "length": ("s.free(p); let x = p.len();", freed),
+        "request": ("s.free(p); with a = s.alloc(p.len()) {} else {}", freed),
+        "subpool": ("let q = move p; with b = p.alloc(1) {} else {}", moved),
+        "call": ("s.free(p); let v = inspect(p);", freed),
+        "condition": ("let q = move p; if p[0] == 7 { return 7; }", moved),
+        "descendant": (common + "s.free(p); t[0] = 7;", "cannot use t after " + freed),
+        "reborrow": (common + "let z = move p; let b = &t[0..1];", "cannot use t after " + moved),
+        "borrow": (common + "s.free(q);", "q is not an allocation owner"),
+        "copy": ("let q = p;", "cannot copy owner p"),
+        "copy_return": ("return p;", "cannot copy owner p"),
+        "copy_store": ("p[0] = p;", "cannot copy owner p"),
+        "nested_length": ("with q = s.alloc(p.len()) { s.free(p); let bad = q[q.len()]; } else { return 7; }",
+                          "bounds of q"),
+        "assigned": ("let mut q: usize = 0; q = p;", "cannot copy owner p"),
+        "wrong": ("p.free(p);", "belongs to s and cannot be freed by p"),
+        "unowned": ("let q = move s;", "s is not an allocation owner"),
+        "held": ("with q = p.alloc(1) { s.free(p); } else {}", holding),
+        "indirect": ("let v = &mut p[0..2]; with q = v.alloc(1) { let z = move p; } else {}", holding),
+        "stale": (stale, freed),
+        "shadow": ("let p: usize = 1;", "cannot rebind p"),
+        "source": ("let s: usize = 1;", "cannot rebind s"),
+        "spent": ("s.free(p); let p: usize = 1;", "cannot rebind p"),
+        "rename": ("let s = move p;", "allocation owner s needs a new name"),
+        "branch": ("if s.len() > 8 { s.free(p); }", branch),
+        "partial_move": ("with b = s.alloc(1) { let q = move p; } else {}", branch),
+        "both": ("if s.len() == 8 { s.free(p); } else { let q = move p; } p[0] = 7;",
+                 "owner p was consumed"),
+        "parent": ("s[0] = 1;\ns.free(p);", "non-overlap of s and the live borrow p"),
+    }
+    for kind, tail in (("backedge", ""), ("continue", "continue;"), ("break", "break;")):
+        loop = "let mut i: usize = 0;\nwhile i < 1 invariant i <= 1 decreases 1 - i { s.free(p); i = i + 1; " + tail + " }"
+        errors[kind] = loop, "loop must preserve ownership of p"
+    for name, (body, reason) in errors.items():
+        build(s, project(s, "owner_" + name, owned_body(body + "\nreturn 7;"), dual=False), reject=reason)
+    return list(errors)
+
+
+def owner_restore(s):
+    source = owned_body("""
+        let a = &mut p[0..2];
+        a[1] = 7;
+        s.free(p);
+        return 7;
+    """)
+    app = project(s, "retire", source)
+    build(s, app)
+    out = app / "build"
+    def identity():
+        return {n: sha(out / n) for n in ("program.bin", "xprogram.bin", "main_body.holproof", "xprogram.holproof")}
+    original = identity()
+    invalid = source.replace("a[1] = 7;\n        s.free(p);", "s.free(p);\n        a[1] = 7;")
+    require(invalid != source, "unchanged stale access")
+    src = app / "main.pel"
+    opts = {"PEL_FAST": "1", "PEL_OLD": "0", "PEL_NO_SEARCH": "1", "PEL_NO_DIAGNOSE": "1"}
+    src.write_text(invalid)
+    s.run(s.pel, "build", app, env=opts, reject="cannot use a after owner p was freed", name="invalid retire")
+    require(not (out / "report.json").exists(), "stale receipt after failed ownership check")
+    src.write_text(source)
+    s.run(s.pel, "build", app, env=opts, name="restored retire")
+    require(identity() == original and (out / "report.json").is_file(), "changed code after restoring ownership")
+    return original
+
+
+def owner_proofs(s):
+    both = owned_body("""
+        if s.len() > 8 { s.free(p); } else { let q = move p; s.free(q); }
+        with t = s.alloc(8) { t[7] = 7; return 7; } else { return 0; }
+    """, ensures="r == 7, s[7] == 7, forall j in 0..s.len(): j != 7 ==> s[j] == old(s)[j]", free="")
+    early = owned_body("""
+        if s.len() == 8 { s.free(p); return 7; }
+        let x = &mut p[0..2];
+        x[1] = 4;
+        let q = move p;
+        let a = &mut q[1..2];
+        a[0] = 7;
+        let z = move q;
+        let r1 = z[1];
+        s.free(z);
+        return r1 as usize;
+    """)
+    child = owned_body("""
+        with q = p.alloc(2) {
+            let z = move q;
+            z[0] = 7;
+            p.free(z);
+            s.free(p);
+            return 7;
+        } else { return 7; }
+    """)
+    empty = function("""
+        with p = s.alloc(0) {
+            let a = move p;
+            with q = s.alloc(s.len()) {
+                s.free(a);
+                let n = q.len();
+                s.free(q);
+                return n;
+            } else { return 0; }
+        } else { return 0; }
+    """, requires="", ensures="r == s.len(), forall j in 0..r: s[j] == old(s)[j]", free="")
+    predicate = function("""
+        if a <= n && (b == 1 || !(b < a)) { return 3; } else { return 4; }
+    """, params="a: usize, b: usize, n: usize", free="", requires="",
+        ensures="a <= n && (b == 1 || !(b < a)) ==> r == 3, a > n || (b != 1 && b < a) ==> r == 4")
+    wide = function("let mut i: usize = 0;\nwhile i < n invariant i <= n, n <= 3 decreases n - i {\n"
+                    + "    let mut scratch: usize = 0;\n" + "    scratch = scratch + 1;\n" * 32
+                    + "    i = i + 1;\n}\nreturn i;", params="n: usize", free="", requires="n <= 3", ensures="r == n")
+    valid = dict(both=both, early=early, child=child, empty=empty, predicate=predicate, wide=wide)
+    proofs = {}
+    for name, code in valid.items():
+        app = project(s, name, code)
+        build(s, app)
+        if name == "wide":
+            machine = (app / "build/xprogram.bin").read_bytes()
+            require(b"\x0f\x83" in machine and b"\xe9" in machine, "missing long loop branches")
+        if name in ("predicate", "wide", "both"):
+            proofs[name] = replay(s, app, ["s"] if name == "both" else [])
+    return list(valid), proofs
+
+
+def owner_joins(s):
+    source = (s.share / "examples/owned/recycle.pel").read_text().replace("fn recycle(", "fn main(")
+    app = project(s, "joined", source)
+    out = app / "build"
+    def artifacts():
+        return [sha(out / name) for name in ("program.bin", "xprogram.bin", "main_body.holproof")]
+    def script():
+        return (out / "main_body.thy").read_text()
+    trial = s.measurements("ownership")
+    first = trial.build("paths", app)
+    separate = artifacts()
+    require('"join="' in script(), "merged a small return tree")
+    require(trial.build("repeat", app, PEL_NO_SEARCH="1") == first, "inconsistent warm build")
+    joins = {"PEL_JOIN": "all"}
+    trial.build("joined", app, **joins)
+    combined = artifacts()
+    require('"join="' not in script() and '"join=' in script() and combined[:2] == separate[:2]
+            and combined[2] != separate[2], "the alternate join plan did not exercise a distinct proof")
+    proof = replay(s, app, ["s"], env=dict(joins, PEL_CACHE=trial.env["PEL_CACHE"]))
+    require(artifacts() == combined, "delivery changed the selected proof")
+    require(trial.build("restore", app, PEL_NO_SEARCH="1") == first and artifacts() == separate,
+            "failed to restore separate paths from cache")
+    for step in ("repeat", "restore"):
+        row = trial.rows[step]
+        require(row["prover_processes"] == 0 and row["proofs"]["rate"] == 1 and row["bodies"]["rate"] == 1,
+                "unexpected search in " + step)
+    require(trial.rows["joined"]["bodies"]["searched"] == ["main"], "incorrect join invalidation")
+    return dict(separate=separate, combined=combined, replay=proof)
+
+
+def owners(s):
+    errors = owner_errors(s)
+    restored = owner_restore(s)
+    valid, proofs = owner_proofs(s)
+    joins = owner_joins(s)
+    exports = ["push", "enqueue", "recycle", "refill", "prefix"]
+    app, kit, policy, result, _, _ = dual_kit(s, "owned", "owned", exports, exports,
+                                             {"push": 0, "enqueue": 0, "recycle": 0, "refill": 0}, max_stack=192)
+    changed_loop(s, kit, policy, "owned_recycle.pack", lambda data: data.index(b"\x0f\x83") + 2, "wide branch")
+    result.update(c_cases=14 * 17 ** 3, refill_cases=14 * 17 ** 4, rust_cases=65536, valid=valid, proofs=proofs, rejected=errors,
+                  restored=restored, joins=joins, rejected_translations=dual_translations(s, app, len(exports)))
+    return result
+
+
+def layout_errors(s):
+    library = s.share / "examples/recordlib"
+    def source(name):
+        return (library / (name + ".pel")).read_text().replace("fn " + name + "(", "fn main(")
+    defs = (library / "storage.peli").read_text()
+    get = source("read_sample")
+    put = source("write_sample")
+    cases = {
+        "align": (get.replace("at % Reading::align() == 0, ", ""), "alignment of Reading.samples"),
+        "bounds": (get.replace("at + Reading::size()", "at + 22"), "record bounds of Reading.samples"),
+        "index": (get.replace("index <", "index <="), "array bounds of Reading.samples"),
+        "limit": (put.replace("value < 65536", "value <= 65536"), "value range of Reading.samples"),
+        "field": (get.replace("samples", "other"), "no field Reading.other"),
+        "missing_index": (get.replace("at, samples, index", "at, samples"), "needs an index"),
+        "receiver": (get.replace("&[u8]", "&[u64]"), "layout needs a byte slice"),
+        "immutable": (put.replace("&mut", "&"), "cannot write a layout through read-only"),
+        "statement": (get.replace("return Reading::read", "Reading::read"), "layout expression has no effect"),
+        "spec": (put.replace("Reading::write(bytes", "let b = Reading::updated(bytes"),
+                 "updated is a specification expression"),
+        "moving": (get.replace("bytes, at, samples", "bytes, bytes[0] as usize, samples"),
+                   "the offset of a layout access must be a scalar"),
+        "unstable": (get.replace("samples, index)", "samples, bytes[0] as usize)"),
+                     "a field index must be a scalar"),
+        "borrow": (get.replace("return Reading::read(bytes, at", "let part = &bytes[at..at+22]; return Reading::read(part, 0"),
+                   "record bounds of Reading.samples"),
+        "duplicate": ("layout Reading { x: u8 }\n" + get, "incompatible declarations of layout Reading"),
+    }
+    for label, (code, reason) in cases.items():
+        app = project(s, "error_" + label, code, {"storage.peli": defs}, dual=False)
+        build(s, app, reject=reason)
+    return list(cases)
+
+
+def layout_loop(s):
+    library = s.share / "examples/recordlib"
+    original = (library / "storage.peli").read_text()
+    source = (library / "read_count.pel").read_text().replace("fn read_count(", "fn main(")
+    app = project(s, "wire", source, {"storage.peli": original})
+    defs = app / "storage.peli"
+    checker = [sys.executable, "-I", "-B", s.share / "hol/roundtrip.py", app, app / "build"]
+    trial = s.measurements("layouts")
+    stamp = (library / "read_stamp.pel").read_text().replace("fn read_stamp(", "fn main(")
+    wide = project(s, "wide", stamp, {"storage.peli": original})
+    trial.build("wide", wide)
+    first = trial.build("record", app)
+    s.run(*checker, name="read frame contract")
+    require(trial.build("repeat", app, PEL_NO_SEARCH="1") == first, "repeated layout changed the output")
+    defs.write_text(original.replace("sequence: u16le", "sequence: u16be"))
+    require(trial.build("unread", app, PEL_NO_SEARCH="1") == first, "unread field order changed the proof")
+    defs.write_text(original.replace("count: u32be", "count: u32le"))
+    s.run(*checker, name="stale endian contract", reject="differences")
+    changed = trial.build("endian", app)
+    require(all(value != changed["code"][cpu] for cpu, value in first["code"].items())
+            and trial.rows["endian"]["bodies"]["searched"] == ["main"], "endian change failed to invalidate the body")
+    s.run(*checker, name="changed frame contract")
+    defs.write_text(original.replace("sequence: u16le", "sequence: u64"))
+    s.run(*checker, name="stale size contract", reject="differences")
+    larger = trial.build("trailing", app)
+    require(larger["code"] == first["code"] and larger["proof_sha256"]["main_body"] != first["proof_sha256"]["main_body"],
+            "trailing field change should affect only the proof")
+    s.run(*checker, name="changed record bounds")
+    (app / "main.pel").write_text(source.replace("at + Frame::size()", "at + 7"))
+    trial.build("invalid", app, reject="record bounds of Frame.count")
+    require(not (app / "build/main_body.holproof").exists(), "stale record proof on error")
+    defs.write_text(original)
+    (app / "main.pel").write_text(source)
+    require(trial.build("restore", app, PEL_NO_SEARCH="1") == first, "failed to restore the original record proof")
+    for step in ("repeat", "unread", "restore"):
+        row = trial.rows[step]
+        require(row["prover_processes"] == 0 and row["proofs"]["rate"] == 1 and row["bodies"]["rate"] == 1,
+                "unexpected search in " + step)
+    s.run(*checker, name="restored frame contract")
+    proof = replay(s, app, env={"PEL_CACHE": trial.env["PEL_CACHE"]})
+    return dict(original=first["code"], changed=changed["code"], replay=proof)
+
+
+def layout_manifest(s):
+    source = s.share / "examples/recordlib/storage.peli"
+    compare = runpy.run_path(str(s.share / "hol/roundtrip.py"))["layout_manifest"]
+
+    def validate(path):
+        got = json.loads(s.run(s.pel, "layout", path, "--json"))
+        require(got == compare(path.read_text()) and got["layouts"], "layout metadata and independent offsets differ")
+        return got["layouts"]
+
+    records = validate(source)
+    sizes = [(r["name"], r["size"], r["align"], [f["offset"] for f in r["fields"]]) for r in records]
+    require(sizes == [("Frame", 7, 1, [0, 1, 5]), ("Reading", 32, 16, [0, 2, 4, 8, 16])], "layout changed")
+    path = s.work / "layout.peli"
+    variants = ["const N: usize = 2 + 1;"]
+    for i, types in enumerate(itertools.permutations(["u16be", "u8", "usize", "u32le"])):
+        a, b, c, d = types
+        fields = f"{{ a: {a}, b: [{b}; N], c: {c}, d: {d} }}"
+        for name in (f"Plain{i}", f"packed Packed{i}", f"Aligned{i} align(32)"):
+            variants.append(f"layout {name} {fields}")
+    variants.append("layout Derived { b: [u8; Plain0::size() + Aligned0::width(b)] }")
+    variants.append("layout Limit { b: [u8; 18446744073709551615] }")
+    path.write_text("\n".join(variants))
+    tested = len(validate(path))
+    invalid = {
+        "layout A { x: u8, x: u16 }": "duplicate field",
+        "layout A { x: u128 }": "unsupported field type",
+        "layout A { x: [u64; 0] }": "positive constant",
+        "layout A align(3) { x: u8 }": "power of two",
+        "layout A align(4) { x: u64 }": "at least 8-byte alignment",
+        "layout packed A align(8) { x: u64 }": "unpacked layout",
+        "layout A { x: [u64; 2305843009213693952] }": "exceeds the address space",
+        "layout A { x: [u8; 18446744073709551615], y: u8 }": "exceeds the address space",
+        "layout A align(8) { x: [u8; 18446744073709551615] }": "including padding",
+        "layout A { x: u8 } layout A { x: u8 }": "duplicate layout",
+    }
+    for bad, reason in invalid.items():
+        path.write_text(bad)
+        s.run(s.pel, "layout", path, "--json", reject=reason, name="invalid layout declaration")
+    return dict(records=records, compared=tested, rejected=len(invalid))
+
+
+def layout_programs(s):
+    cases = {
+        "order": """
+            layout packed Word { hi: u16be, lo: u16le }
+            pub fn main(b: &mut [u8]) -> (r: usize)
+                requires Word::size() <= b.len()
+                ensures r == 1, b == Word::updated(old(b), 0, lo, Word::read(old(b), 0, hi))
+            {
+                Word::write(b, 0, lo, Word::read(b, 0, hi));
+                return 1;
+            }
+        """,
+        "overlap": """
+            layout packed BE { value: u16be }
+            layout packed LE { value: u16le }
+            
+            pub fn main(b: &mut [u8]) -> (r: usize)
+                requires BE::size() <= b.len()
+                ensures r == 1, b == BE::updated(old(b), 0, value, LE::read(old(b), 0, value))
+            {
+                BE::write(b, 0, value, LE::read(b, 0, value));
+                return 1;
+            }
+        """,
+        "owner": """
+            layout Row { x: u8, y: u16 }
+            pub fn main(b: &mut [u8], v: usize) -> (r: usize)
+                requires v < 65536
+                ensures
+                    Row::size() <= b.len() ==> r == 1 && b == Row::updated(old(b), 0, y, v),
+                    b.len() < Row::size() ==> r == 0 && b == old(b)
+            {
+                with p = b.alloc(Row::size()) {
+                    let q = move p;
+                    Row::write(q, 0, y, v);
+                    b.free(q);
+                    return 1;
+                } else { return 0; }
+            }
+        """,
+        "two": """
+            layout Pair { x: u8, y: u8 }
+            pub fn main(b: &mut [u8], x: usize, y: usize) -> (r: usize)
+                requires Pair::size() <= b.len(), x < 256, y < 256
+                ensures
+                    r == 1, b == Pair::updated(Pair::updated(old(b), 0, x, x), 0, y, y)
+            {
+                Pair::write(b, 0, x, x);
+                Pair::write(b, 0, y, y);
+                return 1;
+            }
+        """,
+        "choice": """
+            layout packed Word { high: u16be, low: u16le }
+            pub fn main(b: &[u8], i: usize) -> (r: usize)
+                requires i + Word::size() <= b.len()
+                ensures
+                    i == 0 ==> r == Word::read(b, i, high),
+                    i > 0 ==> r == Word::read(b, i, low)
+            {
+                if i == 0 { return Word::read(b, i, high); }
+                return Word::read(b, i, low);
+            }
+        """,
+    }
+    apps, proofs = [], {}
+    for name, source in cases.items():
+        app = project(s, "layout_" + name, source)
+        apps.append(app)
+        build(s, app)
+        if name in ("overlap", "owner", "choice"):
+            proofs[name] = replay(s, app, ["b"] if "mut " in source else [])
+    return apps, proofs
+
+
+def layouts(s):
+    metadata = layout_manifest(s)
+    invalid = layout_errors(s)
+    apps, proofs = layout_programs(s)
+    edits = layout_loop(s)
+    exports = ["read_stamp", "write_stamp", "read_sample", "write_sample", "read_count", "write_count"]
+    writes = [f for f in exports if f.startswith("write_")]
+    app, kit, policy, result, _, _ = dual_kit(s, "recordlib", "records", exports, writes, dict.fromkeys(exports, 0))
+    count = dual_translations(s, app, len(exports), *apps)
+    interface = app / "storage.peli"
+    interface.write_text(interface.read_text().replace("count: u32be", "count: u32le"))
+    out = s.work / "incompatible"
+    s.run(s.pel, "build", "--lib", app, "--policy", policy, "-o", out, "--jobs", "4", "--json",
+          reject="contract differs from policy", name="invalid endian policy")
+    require(not out.exists(), "incompatible layout was published")
+    result.update(c_cases=65536, rust_cases=65536, metadata=metadata, rejected=invalid, edits=edits,
+                  valid=len(apps), proofs=proofs, rejected_translations=count)
+    return result
+
+
+def read_cases(frame, stats, pair, tally):
+    cases = []
+    for size in range(18):
+        data = bytes((255 - i * 17) % 256 for i in range(size))
+        cases.append((f"readframe-{size}", frame, data, bytes([min(8, size)]) + data[:8], False))
+        cases.append((f"readstats-{size}", stats, data, bytes([2, min(2, size)]), False))
+        cases.append((f"readpair-{size}", pair, data, bytes([2 if size >= 2 else 0]), False))
+    for a, b in itertools.product((0, 10, 127, 128, 254, 255), repeat=2):
+        cases.append((f"readpair-{a}-{b}", pair, bytes([a, b]), bytes([1 if a == b else 2]), False))
+    for tag, source, mode, response, counters in [
+            ("eof", b"", False, b"\0", b"\2\0"),
+            ("short", b"abc", "would-block", b"\3abc", b"\2\2"),
+            ("partial", b"\0", "would-block", b"\1\0", b"\1\1"),
+            ("wait", b"", "would-block", b"\xff", b"\0\0"),
+            ("fault", b"", "handled-error", b"\xff", b"\0\0"),
+            ("output", b"a", "write-error", b"", b"")]:
+        cases.append(("readframe-" + tag, frame, source, response, mode))
+        cases.append(("readstats-" + tag, stats, source, counters, mode))
+        outcome = {"wait": b"\xff", "fault": b"\xff", "output": b"", "short": b"\2"}.get(tag, b"\0")
+        cases.append(("readpair-" + tag, pair, source, outcome, mode))
+    for n in range(256):
+        length = (37 * n + 5) % 256
+        data = bytes([n]) + bytes(range(length))
+        copied = min(n, length)
+        cases.append((f"readtally-eof-{n}", tally, data, bytes([n, copied]), False))
+        cases.append((f"readtally-open-{n}", tally, data, bytes([copied, copied]), "would-block"))
+    for tag, data, expected, mode in [
+            ("eof", b"", b"\0\0", False),
+            ("short", b"\xff", b"\xff\0", False),
+            ("partial", b"\x04xy", b"\2\2", "would-block"),
+            ("wait", b"", b"\xff\0", "would-block"),
+            ("fault", b"", b"\xff\0", "handled-error"),
+            ("output", b"\1a", b"", "write-error"),
+            ("full", b"\xff" + bytes(range(255)), b"\xff\xff", False)]:
+        cases.append(("readtally-" + tag, tally, data, expected, mode))
+    return cases
+
+
+def translations(s, app):
+    checker = [sys.executable, "-I", "-B", s.share / "hol/roundtrip.py", app, app / "build"]
+    same = s.run(*checker, name="contract " + app.name).decode()
+    changes = s.run(*checker, "--attack", name="change contract " + app.name).decode()
+    require("0 differences" in same and "0 not caught" in changes, "translation checks failed for " + app.name)
+    return int(changes.strip().splitlines()[-1].split(": ")[1].split()[0])
+
+
+def entry_checks(s, project, bundle, policy, model, *, region=False, atomic=False):
+    build = project / "build"
+    if atomic:
+        shape, image, unit, stem = "atomic", "atomic.arm64", "atomicentry", "atomic"
+        required, imported = "atomic_machine_code", "program_machine_code"
+    elif region:
+        shape, image, unit, stem = "region", "region.arm64", "regionentry", "region"
+        required, imported = "region_machine_code", "program_machine_code"
+    else:
+        shape, image, unit, stem = "stream", "stream.elf", "traces", "linux"
+        required, imported = "program_traces", "program_contract"
+    uses = [token for f in (build / f"{unit}.uses").read_text().splitlines() for token in ("--use", f)]
+    src = s.work / "partial.thy"
+    export = s.work / "partial.holproof"
+    produced = s.work / "unproved.bin"
+    prefix, sep, _ = (build / f"{unit}.thy").read_text().partition("theorem " + required + ":")
+    require(sep and stem + "_made" in prefix, "entry check needs the actual linked bytes")
+    src.write_text(prefix)
+    command = [s.bin / "pel-prover", *uses, "--save", s.work / "partial.lib", src]
+    extract = ["--bytes", stem + "_machine", produced, "--export", export]
+    for wanted in (required, imported):
+        s.run(*command, "--require", wanted, *extract, name="missing entry " + wanted,
+              reject="missing local theorem " + wanted)
+        require(not produced.exists() and not export.exists(), "an absent local theorem produced bytes or a proof")
+    original = (build / f"{unit}.holproof").read_bytes()
+    rejected = []
+
+    def refuse(label, reason, *, proof=None, at=None, target=None, approval=policy):
+        altered = s.work / ("changed-" + label + ".pack")
+        changed = 0
+        with zipfile.ZipFile(bundle) as before, zipfile.ZipFile(altered, "w") as after:
+            for entry in before.infolist():
+                body = before.read(entry)
+                if entry.filename == image:
+                    if at is not None:
+                        body = body[:at] + bytes([body[at] ^ 1]) + body[at + 1:]
+                        changed += 1
+                    if target:
+                        entry.filename = target
+                        changed += 1
+                elif proof is not None and body == original:
+                    body = proof
+                    changed += 1
+                after.writestr(entry, body)
+        require(changed + (approval != policy) == 1, "incorrect delivery mutation " + label)
+        out = s.work / ("rejected-" + label)
+        flags = ["--symbol", "pel_probe", "--object", out] if region or atomic else ["--extract", out]
+        s.run(s.verifier, altered, "--policy", approval, "--model", model, *flags,
+              reject=reason, name=f"reject {shape} {label}", env={"PATH": "/no-tools"})
+        require(not out.exists(), f"rejected {shape} produced an output")
+        rejected.append(label)
+
+    s.run(*command, *extract)
+    require(produced.read_bytes() == (build / f"{stem}.bin").read_bytes(), "changed partial image")
+    refuse("missing", "missing checked theorem " + required, proof=export.read_bytes())
+    bound = json.loads(policy.read_bytes())["stack_bytes"]
+    src.write_text(prefix + f"theorem {required}: !R W r. stack R W r {bound} ==> stack R W r {bound}\n"
+                   "proof intro; assumption qed\n")
+    s.run(*command, "--require", required, *extract)
+    refuse("unrelated", f"unexpected {shape} entry point", proof=export.read_bytes())
+    if region or atomic:
+        offsets = [("load", 0), ("compare", 72), ("retry", 80), ("body", 92)] if atomic else [
+            ("start", 0), ("allocator", 156), ("body", 276)]
+        for label, offset in offsets:
+            refuse(label, "differs from proved machine code", at=offset)
+    else:
+        refuse("header", "ELF header", at=162)
+        refuse("start", "ELF code", at=256)
+        refuse("body", "ELF code", at=256 + 112)
+    refuse("target", "bundle target differs", target="program.elf")
+    for field, message in (("model", "machine model"), ("contract", "contract"), (required, required)):
+        data = policy.read_text()
+        spec = json.loads(data)
+        key = spec[field + "_sha256"] if field != required else spec["theorem_sha256"][field]
+        alternate = s.work / ("unexpected-" + field + ".policy")
+        alternate.write_text(data.replace(key, "0" * 64))
+        refuse(field, message + " differs from policy", approval=alternate)
+    return rejected
+
+
+def stream_loop(s):
+    trial = s.measurements("stream")
+    frame = s.example("readframe", "measure-frame")
+    stats = s.example("readstats", "measure-stats")
+    source = frame / "main.pel"
+    text = source.read_text()
+    first = trial.build("frame", frame, shape="stream")
+    if not s.reference:
+        require(not list((trial.work / "cache").glob("model-*/reflect.lib")), "unused reflection theory for reader")
+    require(trial.build("repeat", frame, shape="stream", PEL_NO_SEARCH="1") == first, "repeated stream changed")
+    source.write_text(text.replace("let input = stdin();", "let owner = stdin();\n    let input = move owner;"))
+    require(trial.build("move", frame, shape="stream", PEL_NO_SEARCH="1") == first, "reader move changed output")
+    source.write_text(text.replace("r == read.len() + 1,", "r == read.len() + 1, r <= 9,"))
+    contract = trial.build("contract", frame, shape="stream")
+    require(contract["code"] == first["code"] and trial.rows["contract"]["bodies"]["searched"] == ["main"]
+            and contract["proof_sha256"]["main_body"] != first["proof_sha256"]["main_body"]
+            and contract["proof_sha256"]["stdin_read_body"] == first["proof_sha256"]["stdin_read_body"],
+            "stream contract change did not invalidate just the affected body")
+    source.write_text(text.replace("if read.count() == 0", "if read.len() == 0"))
+    trial.build("observation", frame, shape="stream", reject="postcondition does not follow")
+    require(not (frame / "build/main_body.holproof").exists(), "stale proof after changing the read observation")
+    source.write_text(text.replace("out[0] = 255;", "out[0] = 0;"))
+    trial.build("invalid", frame, shape="stream", reject="postcondition does not follow")
+    require(not (frame / "build/main_body.holproof").exists(), "invalid read left a stale proof")
+    source.write_text(text)
+    require(trial.build("restore", frame, shape="stream", PEL_NO_SEARCH="1") == first, "read restoration changed output")
+    source.write_text(text.replace("<= 8", "<= 7").replace("most 8 bytes", "most 7 bytes")
+                      .replace("1..9", "1..8").replace("> 8", "> 7"))
+    different = trial.build("request", frame, shape="stream")
+    require(different["code"] != first["code"] and trial.rows["request"]["bodies"]["searched"] == ["main"]
+            and different["proof_sha256"]["stdin_read_body"] == first["proof_sha256"]["stdin_read_body"],
+            "read size edit did not reuse the checked operation")
+    second = trial.build("stats", stats, shape="stream")
+    require(second["proof_sha256"]["stdin_read_body"] == first["proof_sha256"]["stdin_read_body"]
+            and trial.rows["stats"]["bodies"]["searched"] == ["main"], "second reader did not share the operation")
+    trial.replay("replay", stats)
+    return dict(original=first["code"], changed=different["code"], stats=second["code"],
+                reader=first["proof_sha256"]["stdin_read_body"], replay=trial.rows["replay"]["replay"])
+
+
+def reader_errors(s):
+    source = (s.share / "examples/readstats/main.pel").read_text()
+    wrong = {
+        "moved": ("let reader = stdin();", "let reader = stdin(); let other = move reader;", "was moved"),
+        "closed": ("let b =", "reader.close(); let b =", "was closed"),
+        "twice": ("reader.close();", "reader.close(); reader.close();", "was closed"),
+        "copy": ("let a =", "let r2 = reader; let a =", "can only be"),
+        "alias": ("let a =", "let r2 = stdin(); let a =", "already open"),
+        "branch": ("let a =", "if out.len() > 0 { reader.close(); } let a =", "inconsistent ownership"),
+        "buffer": ("let b = reader.", "let b = out.", "not an open reader"),
+        "eof": ("if a <= 1", "if a > 0 && a <= 1", "postcondition does not follow"),
+    }
+    for name, (old, new, why) in wrong.items():
+        app = s.example("readstats", "invalid-" + name)
+        require(source.count(old) == 1, "missing stream edit " + name)
+        (app / "main.pel").write_text(source.replace(old, new))
+        build(s, app, reject=why)
+    app = s.example("readstats", "invalid-shadow")
+    (app / "stdin_read.pel").write_text((s.share / "lib/stdin_read.pel").read_text())
+    build(s, app, reject="cannot replace the standard reader")
+    app = s.example("readframe", "invalid-signature")
+    (app / "main.pel").write_text((app / "main.pel").read_text().replace("main(out:", "main(s: &[u8], out:"))
+    build(s, app, reject="the stream target needs")
+    loop_edits = {
+        "attempts": ("reads at most limit times", "reads at most 0 times", "the loop invariant"),
+        "bytes": ("at most limit bytes", "at most 0 bytes", "postcondition does not follow"),
+        "counter": ("read.count() == successes", "read.count() == bytes", "postcondition does not follow"),
+        "loop_close": ("let n = src.read", "src.close(); let n = src.read", "was closed"),
+    }
+    for name, (old, new, why) in loop_edits.items():
+        app = s.example("readtally", "invalid-" + name)
+        operation = app / "tally.pel"
+        body = operation.read_text()
+        require(body.count(old) == 1, "missing read loop edit " + name)
+        operation.write_text(body.replace(old, new))
+        build(s, app, reject=why)
+        require(not (app / "build/tally_body.holproof").is_file(), "stale proof after " + name)
+    return [*wrong, "shadow", "signature", *loop_edits]
+
+
+def observation_changes(s, app):
+    probe = s.work / "changed-observations"
+    probe.mkdir()
+    for src in (app / "build").glob("*.thy"):
+        (probe / src.name).write_bytes(src.read_bytes())
+    path = probe / "tally_face.thy"
+    text = path.read_text()
+    read = "rd_ok (v_limit) (v_limit) t t1;"
+    edits = {
+        "order": (" (s_read:seq) (n_read:num) =", " (n_read:num) (s_read:seq) =", "read observations differ"),
+        "count": (" (n_read:num) =", " =", "read observations differ"),
+        "events": (read, "rd_ok (255) (v_limit) t t1;", "times bound differs"),
+        "size": (read, "rd_ok (v_limit) (0) t t1;", "bytes bound differs"),
+        "direction": (read, "rd_ok (v_limit) (v_limit) t1 t;", "expected a bound on the added read events"),
+    }
+    checker = [sys.executable, "-I", "-B", s.share / "hol/roundtrip.py", app, probe]
+    s.run(*checker, name="original read observations")
+    for name, (old, new, why) in edits.items():
+        require(text.count(old) == 1, "missing read declaration for " + name)
+        path.write_text(text.replace(old, new))
+        s.run(*checker, reject=why, name="read observations " + name)
+    return list(edits)
+
+
+def readers(s):
+    frame, bundle, policy, model, first = executable_delivery(s, "readframe", False, stream=True)
+    stats, other, approved, shared, second = executable_delivery(s, "readstats", False, stream=True, shared=model)
+    pair, _, _, same, third = executable_delivery(s, "readpair", False, stream=True, shared=model)
+    tally, _, _, common, fourth = executable_delivery(s, "readtally", False, stream=True, shared=model)
+    require(model == shared == same == common and len({r["elf_sha256"] for r in (first, second, third, fourth)}) == 4,
+            "expected distinct clients of one model")
+    s.run(s.verifier, other, "--policy", policy, "--model", model, reject="contract differs from policy")
+    s.run(s.verifier, bundle, "--policy", approved, "--model", model, reject="contract differs from policy")
+    cases = read_cases(frame, stats, pair, tally)
+    s.guests.extend(cases)
+    left, right = s.example("readframe"), s.example("readstats")
+    entries = entry_checks(s, left, bundle, policy, model)
+    checked = []
+    dynamic = s.example("readtally")
+    for app in [left, right, s.example("readpair"), dynamic]:
+        checker = [sys.executable, "-I", "-B", s.share / "hol/roundtrip.py", app, app / "build"]
+        same = s.run(*checker, name="read contract " + app.name).decode()
+        changes = s.run(*checker, "--attack", name="change read contract " + app.name).decode()
+        require("0 differences" in same and "0 not caught" in changes, "stream translation checks failed")
+        checked.append(int(changes.strip().splitlines()[-1].split(": ")[1].split()[0]))
+    cross = s.work / "stream-replay"
+    log = s.run(sys.executable, "-I", "-B", s.share / "hol/checkall.py", "--go", s.bin / "pel-check",
+                "--py", "all", "--jobs", "2", "--log", cross, left / "build", dynamic / "build",
+                name="independent stream replay")
+    result = log.decode().strip().splitlines()[-1]
+    fields = result.replace("checked: ", "").split("; ")
+    require(len(fields) == 3 and fields[0].split(" by ")[0] == fields[1].split(" by ")[0]
+            and result.endswith("unchecked: 0"), "stream checkers disagree")
+    return dict(frame=first, stats=second, pair=third, tally=fourth, executions=len(cases), independent=result,
+                rejected=reader_errors(s), delivery=entries, observations=observation_changes(s, dynamic),
+                edits=stream_loop(s), translations=sum(checked))
+
+
+FEATURES = {"ownership": owner_joins, "layouts": layout_loop, "stream": stream_loop}
+PHASES = {"loans": loans, "allocations": allocations, "generics": generics, "owners": owners, "layouts": layouts, "readers": readers}

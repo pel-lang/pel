@@ -189,12 +189,15 @@ impl Env {
             .collect()
     }
 
-    fn block(&self, body: &[Stmt], after: &loans::Live, checks: &mut Vec<(u32, Check)>) -> Res<Vec<Stmt>> {
+    fn block(&self, body: &[Stmt], after: &crate::liveness::Live, checks: &mut Vec<(u32, Check)>) -> Res<Vec<Stmt>> {
         let mut env = self.clone();
         let mut out = vec![];
-        let live = loans::liveness(body, after);
+        let live = crate::liveness::loans(body, after);
         for (pos, s) in body.iter().enumerate() {
             let line = s.line;
+            if matches!(&s.kind, StmtKind::Call(name, _) if name == "#retire") {
+                continue;
+            }
             let next = &live[pos + 1];
             let required = env.obligations(s, &live[pos], next)?;
             let mut loop_checks = vec![];
@@ -325,7 +328,7 @@ pub fn lower(items: Vec<Item>) -> Res<Vec<Item>> {
                         env.shared.insert(name.clone());
                     }
                 }
-                f.body = Some(env.block(body, &loans::Live::new(), &mut f.checks)?);
+                f.body = Some(env.block(body, &crate::liveness::Live::new(), &mut f.checks)?);
                 Ok(Item::Fn(f))
             }
             other => Ok(other),

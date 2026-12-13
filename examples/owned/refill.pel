@@ -1,0 +1,23 @@
+pub fn refill(s: &mut [u8], n: usize, m: usize, j: usize, k: usize) -> (r: usize)
+    ensures
+        n + m + j <= s.len() && (k <= m || (j == 0 && n + k <= s.len()) || n + m + j + k <= s.len()) ==> r == 1,
+        n + m + j > s.len() || (k > m && (j > 0 || n + k > s.len()) && n + m + j + k > s.len()) ==> r == 0,
+        r == 1 && k > 0 && (k <= m || j == 0) ==> s[n] == 9,
+        r == 1 && k > m && j > 0 ==> s[n + m + j] == 9,
+        forall i in 0..s.len(): r == 0 || k == 0 || ((k > m && j > 0 || i != n) && (k <= m || j == 0 || i != n + m + j)) ==> s[i] == old(s)[i]
+{
+    with a = s.alloc(n) {
+        with b = s.alloc(m) {
+            with c = s.alloc(j) {
+                s.free(b);
+                with d = s.alloc(k) {
+                    if k > 0 { d[0] = 9; }
+                    s.free(a);
+                    s.free(c);
+                    s.free(d);
+                    return 1;
+                } else { return 0; }
+            } else { return 0; }
+        } else { return 0; }
+    } else { return 0; }
+}

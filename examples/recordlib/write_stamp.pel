@@ -1,0 +1,9 @@
+pub fn write_stamp(bytes: &mut [u8], at: usize, value: usize) -> (end: usize)
+    requires at % Reading::align() == 0, at + Reading::size() <= bytes.len()
+    ensures
+        end == at + Reading::size(),
+        bytes == Reading::updated(old(bytes), at, stamp, value)
+{
+    Reading::write(bytes, at, stamp, value);
+    return at + Reading::size();
+}

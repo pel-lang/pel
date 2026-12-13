@@ -2,6 +2,8 @@ from collections import Counter
 import hashlib
 import json
 import math
+import re
+from pathlib import Path
 import statistics
 
 
@@ -39,12 +41,12 @@ def check_counts(name, item):
             f"{name} hit accounting differs")
 
 
-def signature(rows, names):
+def signature(rows, names, all_sources=False):
     workload = {}
     for name in names:
         if name not in rows:
             raise ValueError(f"missing measurement of {name}")
-        if name in QUICK or name in ("loop", "arena"):
+        if all_sources or name in QUICK or name in ("loop", "arena"):
             require(rows[name].get("sources"), f"no sources for {name}")
             workload[name] = rows[name]["sources"]
     data = json.dumps(workload, sort_keys=True, separators=(",", ":")).encode()
@@ -79,6 +81,79 @@ def check_work(name, info, expected, measurements, failures):
             failures.append(f"{name} {metric} {value} > {limit}")
 
 
+def body_name(name):
+    if name.endswith("_body"):
+        return name[:-5]
+    if name.startswith("xunit_") and name.endswith("_x64"):
+        return "x86_64/" + name[6:-4]
+    return None
+
+
+def check_build(name, info, expected, observed, failures):
+    for row in observed:
+        for metric in ("proofs", "bodies", "auxiliary"):
+            check_counts(f"{name} {metric}", row[metric])
+            require(metric == "auxiliary" or row[metric]["count"], f"no {metric} for {name}")
+        body, proof = row["bodies"], row["proofs"]
+        require(all(v <= proof["statuses"].get(k, 0) for k, v in body["statuses"].items()) and
+                body["searched"] == sorted(b for p in proof["searched"] if (b := body_name(p)) is not None),
+                f"{name} body searches disagree with proofs")
+    check_work(name, info, expected, dict(
+        provers=[r["prover_processes"] for r in observed],
+        misses=[len(r["proofs"]["searched"]) for r in observed],
+        auxiliary_misses=[len(r["auxiliary"]["searched"]) for r in observed],
+    ), failures)
+
+
+def check_replay(name, summary, mode):
+    part = r"(\d+) traces, (\d+) inferences, (\d+) bytes"
+    match = re.fullmatch(rf"checked: {part} by check\.go; {part} by check\.py; unchecked: 0", summary or "")
+    require(match, f"incomplete replay at {name}")
+    values = tuple(map(int, match.groups()))
+    go, py = values[:3], values[3:]
+    require(all(go) and mode in {"go", "selected", "all"}, f"missing replay at {name}")
+    if mode == "go":
+        require(not any(py), f"unexpected Python replay at {name}")
+    elif mode == "all":
+        require(go == py, f"replay coverage differs at {name}")
+    else:
+        require(all(0 < n <= m for n, m in zip(py, go)), f"invalid Python replay at {name}")
+
+
+def stable_outputs(trials, names):
+    require(trials, "no trials")
+    for name in names:
+        first = trials[0][name]
+        for row in (t[name] for t in trials[1:]):
+            for field in ("sources", "status", "code", "proof_bytes", "proof_sha256", "replay", "x86_64_stack_bytes", "x86_64_bytes"):
+                require(row.get(field) == first.get(field), f"{name} differs across trials in {field}")
+
+
+def check_bodies(name, rows, spec, info, failures):
+    if "body_searches" not in spec:
+        return
+    expected = spec["body_searches"][name]
+    require(type(expected["count"]) is int and expected["count"] > 0
+            and isinstance(expected["allowed"], list)
+            and all(isinstance(b, str) and b for b in expected["allowed"]), f"{name} invalid body budget")
+    extra = set()
+    for row in rows:
+        bodies = row["bodies"]
+        require(bodies["count"] == expected["count"], f"{name} number of bodies changed")
+        extra.update(Counter(bodies["searched"]) - Counter(expected["allowed"]))
+        if row["status"] == 0:
+            code, size = row.get("code"), row.get("proof_bytes")
+            require(isinstance(code, dict) and code and type(size) is int and size > 0
+                    and all(isinstance(v, str) and re.fullmatch("[a-f0-9]{64}", v) for v in code.values()),
+                    f"{name} missing or invalid build products")
+        else:
+            require(not any(k in row for k in ("code", "proof_bytes", "proof_sha256")),
+                    f"{name} rejected build left products")
+    info["body_searches"] = dict(count=expected["count"], allowed=expected["allowed"], unexpected=sorted(extra))
+    if extra:
+        failures.append(f"{name} unexpected body searches {sorted(extra)}")
+
+
 def assess(result, budget):
     require(result.get("schema") == "pel-devloop-1" and result.get("strict"), "budget requires strict checks")
     require(budget.get("schema") == "pel-devloop-budget-1", "unknown development loop budget")
@@ -90,6 +165,7 @@ def assess(result, budget):
         require(signature(trial, QUICK) == budget["inputs"]["quick"], "quick benchmark inputs changed")
         if not result["quick"]:
             require(signature(trial, FULL) == budget["inputs"]["full"], "full benchmark inputs changed")
+    stable_outputs(trials, names)
     reference = budget["reference"]
     require(set(reference) == set(QUICK + FULL), "incomplete development loop budget")
     checks, failures = {}, []
@@ -99,19 +175,11 @@ def assess(result, budget):
         work = name in QUICK or name in ("loop", "arena", "approved")
         info = checks[name] = assess_costs(name, observed, expected, budget["limits"], failures)
         if work:
+            check_build(name, info, expected, observed, failures)
+            check_bodies(name, observed, budget, info, failures)
+        elif name.endswith("replay"):
             for row in observed:
-                for metric in ("proofs", "bodies", "auxiliary"):
-                    check_counts(f"{name} {metric}", row[metric])
-                    require(metric == "auxiliary" or row[metric]["count"], f"no {metric} for {name}")
-                body, proof = row["bodies"], row["proofs"]
-                require(all(v <= proof["statuses"].get(k, 0) for k, v in body["statuses"].items()) and
-                        body["searched"] == sorted(p[:-5] for p in proof["searched"] if p.endswith("_body")),
-                        f"{name} body searches disagree with proofs")
-            check_work(name, info, expected, dict(
-                provers=[r["prover_processes"] for r in observed],
-                misses=[len(r["proofs"]["searched"]) for r in observed],
-                auxiliary_misses=[len(r["auxiliary"]["searched"]) for r in observed],
-            ), failures)
+                check_replay(name, row.get("replay"), "selected" if name == "replay" else "go")
     return dict(schema=budget["schema"], checks=checks, failures=failures, passed=not failures)
 
 
@@ -135,19 +203,36 @@ def scale_work(row, name):
     return work
 
 
+def scale_bodies(row, functions):
+    hits = row["reused_bodies"]
+    shared = row["shared_bodies"]
+    done = hits + row["proved_bodies"] + row["failed_attempts"]
+    require(all(isinstance(n, str) and n for n in done)
+            and len(done) == len(set(done)) == functions > 0 and not row["timeouts"]
+            and Counter(shared) <= Counter(hits)
+            and len(hits) <= row["proof_hits"]
+            and functions - len(hits) <= row["proof_requests"] - row["proof_hits"],
+            "inconsistent scale body coverage")
+    return set(done)
+
+
 def assess_scale(result, budget):
     require(result.get("schema") == "pel-scale-1" and result.get("strict"), "scale budget requires strict checks")
     require(budget.get("schema") == "pel-scale-budget-1", "unknown scale budget")
     require(result["jobs"] == budget["jobs"] > 0, "wrong scale parallelism")
     require(scale_signature(result["sources"]) == budget["inputs"], "scale inputs changed")
     require(set(budget["reference"]) == set(SCALE), "incomplete scale budget")
-    checks, failures = {}, []
+    checks, failures, bodies = {}, [], None
     for name in SCALE:
         row, expected = result["measurements"][name], budget["reference"][name]
         require(row["status"] == int(name == "invalid"), f"{name} exit status changed")
         info = checks[name] = assess_costs(name, [row], expected, budget["limits"], failures)
         if name in SCALE_BUILD:
-            check_work(name, info, expected, scale_work(result["profiles"][name], name), failures)
+            profile = result["profiles"][name]
+            check_work(name, info, expected, scale_work(profile, name), failures)
+            seen = scale_bodies(profile, result["functions"])
+            require(bodies is None or bodies == seen, f"scale bodies changed in {name}")
+            bodies = seen
     return dict(schema=budget["schema"], checks=checks, failures=failures, passed=not failures)
 
 
@@ -179,31 +264,132 @@ def assess_tools(result, budget):
                 failures=failures, passed=not failures)
 
 
+def assess_feature(result, budget):
+    require(result.get("schema") == "pel-feature-1", "unknown language measurement")
+    require(budget.get("schema") == "pel-feature-budget-1", "unknown feature budget")
+    label = result["label"]
+    require(result["jobs"] == budget["jobs"] > 0 and label in budget["features"],
+            "feature or parallelism differs")
+    spec, trials = budget["features"][label], result["trials"]
+    reference = spec["reference"]
+    require(trials and reference, "empty feature measurements")
+    for trial in trials:
+        require(trial.keys() == reference.keys() and signature(trial, reference, all_sources=True) == spec["inputs"],
+                f"{label} benchmark inputs changed")
+    stable_outputs(trials, reference)
+    checks, failures = {}, []
+    for name, expected in reference.items():
+        observed = [t[name] for t in trials]
+        require(all(r["status"] == expected.get("status", 0) for r in observed), f"{label} status changed at {name}")
+        info = checks[name] = assess_costs(name, observed, expected, budget["limits"], failures)
+        if "replay" in expected:
+            for row in observed:
+                require("proofs" not in row, f"unexpected build at {name}")
+                check_replay(name, row.get("replay"), expected["replay"])
+        else:
+            require(all("replay" not in row for row in observed), f"unexpected replay at {name}")
+            check_build(name, info, expected, observed, failures)
+            check_bodies(name, observed, spec, info, failures)
+            sizes = ("x86_64_stack_bytes", "x86_64_bytes")
+            for size in sizes:
+                require(all((size in row) == (size in expected) for row in observed),
+                        f"{name} changed {size} coverage")
+            if any(k in expected for k in sizes):
+                require(all(k in expected for k in sizes) and all(
+                    row["status"] == 0 and "x86_64-function" in row["code"]
+                    and type(row[sizes[0]]) is int and row[sizes[0]] % 16 == 0
+                    and type(row[sizes[1]]) is int and row[sizes[1]] > 0 for row in observed),
+                    f"{name} invalid x86-64 output")
+                check_work(name, info, expected, {k: [r[k] for r in observed] for k in sizes}, failures)
+    return dict(schema=budget["schema"], label=label, checks=checks, failures=failures, passed=not failures)
+
+
+KINDS = {
+    "pel-feature-1": ("features.json", assess_feature),
+    "pel-devloop-1": ("devloop.json", assess),
+    "pel-scale-1": ("scale.json", assess_scale),
+    "pel-toolbench-1": ("toolbench.json", assess_tools),
+}
+
+
+def evaluate(result):
+    require(isinstance(result, dict) and result.get("passed") is True, "missing or incomplete measurements")
+    require(result.get("schema") in KINDS, "unknown benchmark")
+    config, check = KINDS[result["schema"]]
+    return check(result, json.loads(Path(__file__).with_name(config).read_bytes()))
+
+
+def cache_totals(series, name):
+    if series["schema"] == "pel-feature-1" and "replay" in series["trials"][0][name]:
+        return {}
+    if series["schema"] == "pel-feature-1" or (
+            series["schema"] == "pel-devloop-1" and (name in QUICK or name in ("loop", "arena", "approved"))):
+        return {key: (sum(t[name][key]["hits"] for t in series["trials"]),
+                      sum(t[name][key]["count"] for t in series["trials"]))
+                for key in ("proofs", "bodies", "auxiliary")}
+    if series["schema"] == "pel-scale-1" and name in SCALE_BUILD:
+        row = series["profiles"][name]
+        return dict(proofs=(row["proof_hits"], row["proof_requests"]),
+                    bodies=(len(row["reused_bodies"]), series["functions"]),
+                    auxiliary=(row["auxiliary_hits"], row["auxiliary_requests"]))
+    if series["schema"] == "pel-toolbench-1":
+        rows = series["trials"]["iterate"]
+        return dict(targets=(sum(t[name]["fresh"] for t in rows), sum(t[name]["count"] for t in rows)))
+    return {}
+
+
+def compare(previous, current):
+    a, b = evaluate(previous)["checks"], evaluate(current)["checks"]
+    require(previous["schema"] == current["schema"] and previous.get("label") == current.get("label")
+            and a.keys() == b.keys(), "incompatible benchmark series")
+    stages = {}
+    for name in a:
+        costs, caches = {}, {}
+        for k in COSTS:
+            old, new = (v[name][k]["median"] for v in (a, b))
+            costs[k] = dict(before=old, after=new, ratio=round(new / old, 5))
+        before, after = cache_totals(previous, name), cache_totals(current, name)
+        for k, (hits, count) in after.items():
+            old_hits, old_count = before[k]
+            change = 100 * (hits / count - old_hits / old_count) if count and old_count else None
+            caches[k] = dict(before=[old_hits, old_count], after=[hits, count],
+                             percentage_points=None if change is None else round(change, 4))
+        stages[name] = dict(costs=costs, caches=caches)
+    return stages
+
+
+def compare_files(baseline, path):
+    prior, current = baseline.read_bytes(), path.read_bytes()
+    return dict(schema="pel-measurement-change-1", baseline_sha256=hashlib.sha256(prior).hexdigest(),
+                current_sha256=hashlib.sha256(current).hexdigest(),
+                stages=compare(json.loads(prior), json.loads(current)))
+
+
 def main():
     import argparse
-    from pathlib import Path
 
     parser = argparse.ArgumentParser(description="Check recorded measurements against the current resource budgets.")
     parser.add_argument("records", type=Path, nargs="+")
+    parser.add_argument("--since", type=Path, help="compare the measured costs and cache counts with this record")
     args = parser.parse_args()
-    root = Path(__file__).resolve().parent
-    kinds = {
-        "pel-devloop-1": ("devloop.json", assess),
-        "pel-scale-1": ("scale.json", assess_scale),
-        "pel-toolbench-1": ("toolbench.json", assess_tools),
-    }
     failed = False
     for path in args.records:
         try:
             result = json.loads(path.read_bytes())
-            require(isinstance(result, dict) and result.get("passed") is True, "missing or incomplete measurements")
-            require(result.get("schema") in kinds, "unknown benchmark")
-            config, evaluate = kinds[result["schema"]]
-            report = evaluate(result, json.loads((root / config).read_bytes()))
+            report = evaluate(result)
+            diff = compare_files(args.since, path)["stages"] if args.since else {}
             print(f"{path}  {len(report['checks'])} stages  {'PASS' if report['passed'] else 'FAIL'}")
+            print("  ratios to", args.since or "fixed budget reference")
             for name, values in report["checks"].items():
+                caches = ""
+                if diff:
+                    values = diff[name]["costs"]
+                    for k, hits in diff[name]["caches"].items():
+                        x, y = hits["before"]
+                        u, v = hits["after"]
+                        caches += f"  {k} {x}/{y} -> {u}/{v}"
                 costs = "  ".join(f"{values[k]['ratio']:6.2f}x {k}" for k in COSTS)
-                print(f"  {name:18} {costs}")
+                print(f"  {name:18} {costs}{caches}")
             for failure in report["failures"]:
                 print("  " + failure)
             failed |= not report["passed"]

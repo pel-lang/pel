@@ -291,7 +291,7 @@ func machineClaim(params functionParameters, stack uint64) int {
 	return abiBind("!", []int{R, W, h, p, r, z, w, nf, vf}, op("==>", abiAll(pre...), result))
 }
 
-func (params *functionParameters) uniqueness(output, state string) []string {
+func (params *functionParameters) uniqueness(output, state string, observations ...int) []string {
 	var names []string
 	if output != "" {
 		names = strings.Split(output, ",")
@@ -317,10 +317,10 @@ func (params *functionParameters) uniqueness(output, state string) []string {
 	}
 	ra, rb := mkVar("ra", num), mkVar("rb", num)
 	a, b = append(a, ra), append(b, rb)
-	all := slices.Concat(inputs, a, b)
+	all := slices.Concat(inputs, observations, a, b)
 	pre := abiTerm("pel_main_requires", inputs...)
-	left := abiTerm("pel_main_ensures", slices.Concat(inputs, a)...)
-	right := abiTerm("pel_main_ensures", slices.Concat(inputs, b)...)
+	left := abiTerm("pel_main_ensures", slices.Concat(inputs, a, observations)...)
+	right := abiTerm("pel_main_ensures", slices.Concat(inputs, b, observations)...)
 	var claims []string
 	check := func(name string, conclusion int) {
 		expected := abiBind("!", all, op("==>", pre, op("==>", left, op("==>", right, conclusion))))
@@ -337,7 +337,7 @@ func (params *functionParameters) uniqueness(output, state string) []string {
 	return claims
 }
 
-func x86Claim(params functionParameters) int {
+func x86Claim(params functionParameters, calls bool) int {
 	num := ta("num")
 	mem, perm := fun(num, num), fun(num, BOOL)
 	R, W := mkVar("R", perm), mkVar("W", perm)
@@ -351,11 +351,19 @@ func x86Claim(params functionParameters) int {
 	sp := plus(reg(4), abiNumber(8))
 	pre := []int{abiTerm("loaded", abiTerm("xprogram_machine"), h, p), op("<", end, word), abiTerm("fine", r, h),
 		op("<", sp, word), forall(j, op("==>", op("<", j, abiNumber(8)), app(R, plus(reg(4), j))))}
+	transition := "xreaches"
+	if calls {
+		transition = "xtrail"
+		pre = append(pre[:3], abiTerm("untouched", W, p, end), abiTerm("xstack", R, W, reg(4), abiTerm("xprogram_stack")))
+	}
 	var inputs []int
 	registers := []uint64{7, 6, 2, 1, 8, 9}
 	var shared, mutable []sliceRegion
 	output := abiTerm("memory", u)
 	frame := mkEq(output, h)
+	if calls {
+		frame = abiTerm("xwrites", reg(4), abiTerm("xprogram_stack"), h, output)
+	}
 	var written []int
 	arg := func() uint64 {
 		need(len(registers) > 0, "expected up to six x86-64 argument registers")
@@ -384,6 +392,7 @@ func x86Claim(params functionParameters) int {
 		inputs = append(inputs, abiTerm("sq_of", n, view))
 		pre = append(pre, op("<", plus(s.ptr, s.span), word), op("<", n, abiNumber(limit)), forall(i, op("==>", guard, app(R, addr))))
 		if strings.HasPrefix(ty, "&mut ") {
+			need(!calls, "x86-64 calls currently require shared inputs")
 			need(len(mutable) < 2, "expected at most two mutable x86-64 parameters")
 			mutable = append(mutable, s)
 			apart := func(start, end int) int {
@@ -397,6 +406,9 @@ func x86Claim(params functionParameters) int {
 			}
 			written = append(written, abiTerm("sq_of", n, current))
 		} else {
+			if calls {
+				pre = append(pre, forall(i, op("==>", guard, op("~", app(W, addr)))))
+			}
 			shared = append(shared, s)
 		}
 	}
@@ -416,11 +428,108 @@ func x86Claim(params functionParameters) int {
 	pre = append(pre, abiTerm("pel_main_requires", inputs...))
 	start := abiTerm("Mach", r, z, c, p, h, nf, vf)
 	result := func(n uint64) int { return abiTerm("regs", u, abiNumber(n)) }
-	post := []int{abiTerm("xreaches", R, W, start, u), abiTerm("pel_main_ensures", append(slices.Concat(inputs, written), result(0))...),
+	post := []int{abiTerm(transition, R, W, start, u), abiTerm("pel_main_ensures", append(slices.Concat(inputs, written), result(0))...),
 		frame, mkEq(abiTerm("mpc", u), abiTerm("load", abiNumber(8), h, reg(4))), mkEq(result(4), sp)}
 	for _, k := range []uint64{3, 5, 12, 13, 14, 15} {
 		post = append(post, mkEq(result(k), reg(k)))
 	}
 	reached := abiBind("?", []int{u}, abiAll(post...))
 	return abiBind("!", []int{R, W, h, p, r, z, c, nf, vf}, op("==>", abiAll(pre...), reached))
+}
+
+func streamContract(stack uint64) int {
+	num := ta("num")
+	m, lo, hi, p := mkVar("m", fun(num, num)), mkVar("lo", num), mkVar("hi", num), mkVar("p", num)
+	end := abiTerm("+", p, abiTerm("program_size"))
+	pre := abiAll(abiTerm("aligned", p), abiTerm("loaded", abiTerm("program_machine"), m, p),
+		op("<=", lo, p), op("<=", end, hi), op("<", hi, abiTerm("WORD")))
+	post := op("meets2", abiTerm("tlog"), abiTerm("sys_conv", lo, hi, m), abiNumber(stack),
+		abiTerm("pel_main_writes"), abiTerm("pel_main_allowed"), abiTerm("pel_main_spec"), p)
+	return abiBind("!", []int{m, lo, hi, p}, op("==>", pre, post))
+}
+
+func streamEntry(stack, offset uint64) int {
+	num := ta("num")
+	mem, perm := fun(num, num), fun(num, BOOL)
+	R, W := mkVar("R", perm), mkVar("W", perm)
+	h, p, r := mkVar("h", mem), mkVar("p", num), mkVar("r", mem)
+	z, c, nf, vf := mkVar("z", BOOL), mkVar("c", BOOL), mkVar("nf", BOOL), mkVar("vf", BOOL)
+	i, u, t := mkVar("i", num), mkVar("u", ta("mach")), mkVar("t", ta("trace"))
+	plus := func(a, b int) int { return abiTerm("+", a, b) }
+	end, word, frame := plus(p, abiTerm("linux_size")), abiTerm("WORD"), abiNumber(stack)
+	base, size, sp := plus(p, abiNumber(offset)), abiNumber(1<<20), app(r, abiNumber(31))
+	addr := plus(base, i)
+	outside := op("~", abiAll(op("<=", sp, plus(addr, frame)), op("<", addr, sp)))
+	access := forall(i, op("==>", op("<", i, size), abiAll(app(R, addr), app(W, addr), outside)))
+	pre := abiAll(abiTerm("loaded", abiTerm("linux_machine"), h, p), abiTerm("aligned", p), op("<", end, word),
+		abiTerm("untouched", W, p, end), abiTerm("fine", r, h), abiTerm("stack", R, W, r, frame),
+		op("<", plus(base, size), word), access)
+	start := abiTerm("Mach", r, z, c, p, h, nf, vf)
+	reaches := abiTerm("treaches", R, W, start, abiTerm("Quiet"), u, t)
+	initial := abstract(i, app(h, addr))
+	done := abiTerm("stream_told", abiTerm("program_allowed", initial), abiTerm("program_ensures", initial), t)
+	return abiBind("!", []int{R, W, h, p, r, z, c, nf, vf}, op("==>", pre, abiBind("!", []int{u, t}, op("==>", reaches, done))))
+}
+
+func streamBindings() []int {
+	num, seq, log := ta("num"), ta("seq"), ta("elog")
+	mem := fun(num, num)
+	b, y := mkVar("b", mem), mkVar("y", mem)
+	e, w := mkVar("e", log), mkVar("w", seq)
+	i, k := mkVar("i", num), mkVar("k", num)
+	size := abiNumber(1 << 20)
+	input := abiTerm("sq_of", size, b)
+	permitted := abiTerm("pel_main_may", input, abiTerm("Enil"), e)
+	need(definition("program_allowed") == lams([]int{b, e}, permitted), "unexpected stream input relation")
+	post := abiTerm("pel_main_ensures", input, w, k, abiTerm("gread", e))
+	obs := []int{mkVar("bytes", seq)}
+	if termType[post] != BOOL {
+		post = app(post, abiTerm("ecount", e))
+		obs = append(obs, mkVar("count", num))
+	}
+	output := forall(i, op("==>", op("<", i, size), mkEq(app(y, i), abiTerm("sq_at", w, i))))
+	bound := abiAll(mkEq(abiTerm("sq_len", w), size), output, post)
+	result := abiAll(abiTerm("program_allowed", b, e), abiBind("?", []int{w}, bound))
+	need(definition("program_ensures") == lams([]int{b, e, k, y}, result), "unexpected stream output relation")
+	return obs
+}
+
+func regionEntry(stack uint64) int {
+	num := ta("num")
+	mem, perm := fun(num, num), fun(num, BOOL)
+	R, W := mkVar("R", perm), mkVar("W", perm)
+	h, p, r := mkVar("h", mem), mkVar("p", num), mkVar("r", mem)
+	z, c, nf, vf := mkVar("z", BOOL), mkVar("c", BOOL), mkVar("nf", BOOL), mkVar("vf", BOOL)
+	a, n, t := mkVar("a", num), mkVar("n", num), mkVar("t", ta("vmhistory"))
+	end := abiTerm("+", p, abiTerm("region_size"))
+	q := mkVar("q", num)
+	text := forall(q, op("==>", abiAll(op("<=", p, q), op("<", q, end)), abiAll(app(R, q), op("~", app(W, q)))))
+	frame := abiNumber(stack)
+	owner := abiTerm("region_owner", R, W, app(r, abiNumber(0)), app(r, abiNumber(31)), frame, h, a, n)
+	pre := abiAll(abiTerm("loaded", abiTerm("region_machine"), h, p), abiTerm("aligned", p),
+		op("<", end, abiTerm("WORD")), text, abiTerm("fine", r, h), abiTerm("stack", R, W, r, frame), owner)
+	start := abiTerm("Mach", r, z, c, p, h, nf, vf)
+	post := abiTerm("region_post", R, W, frame, abiTerm("pel_main_ensures"), r, h, a, n, t)
+	run := abiTerm("vm_ends", R, W, start, abiTerm("Mapping", a, n, t), post)
+	return abiBind("!", []int{R, W, h, p, r, z, c, nf, vf, a, n, t}, op("==>", pre, run))
+}
+
+func atomicEntry(stack uint64) int {
+	num := ta("num")
+	mem, perm := fun(num, num), fun(num, BOOL)
+	R, W := mkVar("R", perm), mkVar("W", perm)
+	h, p, r := mkVar("h", mem), mkVar("p", num), mkVar("r", mem)
+	z, c, nf, vf := mkVar("z", BOOL), mkVar("c", BOOL), mkVar("nf", BOOL), mkVar("vf", BOOL)
+	schedule := mkVar("schedule", ta("interference"))
+	end, q := abiTerm("+", p, abiTerm("atomic_size")), mkVar("q", num)
+	text := forall(q, op("==>", abiAll(op("<=", p, q), op("<", q, end)), abiAll(app(R, q), op("~", app(W, q)))))
+	frame, a := abiNumber(stack), app(r, abiNumber(0))
+	owner := abiTerm("lse_owner", R, W, a, app(r, abiNumber(31)), frame)
+	pre := abiAll(abiTerm("loaded", abiTerm("atomic_machine"), h, p), abiTerm("aligned", p),
+		op("<", end, abiTerm("WORD")), text, abiTerm("fine", r, h), abiTerm("stack", R, W, r, frame),
+		owner, abiTerm("lse_schedule", schedule))
+	start := abiTerm("Mach", r, z, c, p, h, nf, vf)
+	post := abiTerm("lse_post", frame, abiTerm("pel_main_ensures"), r, h)
+	run := abiTerm("lse_runs", schedule, R, W, a, start, post)
+	return abiBind("!", []int{R, W, h, p, r, z, c, nf, vf, schedule}, op("==>", pre, run))
 }

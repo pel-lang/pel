@@ -15,6 +15,7 @@ PY = (sys.executable, "-I", "-B")
 measure = runpy.run_path(str(ROOT / "hol/measure.py"))["measure"]
 budgeting = runpy.run_path(str(ROOT / "hol/loopbudget.py"))
 counts = budgeting["counts"]
+body_name = budgeting["body_name"]
 METRICS = ("wall_s", "cpu_s", "peak_mib", "maxrss_mib", "group_rss_mib")
 TOOLS = ("pel", "pel-prover", "pel-check", "pel-verify")
 
@@ -67,7 +68,7 @@ def profile(path, text):
     require(stages and stages[0][0] == "start" and stages[-1][0] == "end" and runs,
             f"incomplete profile in {path}")
     labels = re.findall(r"searched: (\d+) labels, replayed: (\d+)", text)
-    bodies = [(n[:-5], s, state) for n, s, state in runs if n.endswith("_body")]
+    bodies = [(body, s, state) for n, s, state in runs if (body := body_name(n)) is not None]
     return dict(stages_s={k: round(b - a, 3) for (_, a), (k, b) in zip(stages, stages[1:])},
                 prover_processes=len(provers), load_libraries_s=round(sum(float(p[4]) for p in provers), 3),
                 prover_wall_sum_s=round(sum(float(p[3]) for p in provers), 3),
@@ -76,19 +77,47 @@ def profile(path, text):
                 labels_searched=sum(int(s) for s, _ in labels), labels_replayed=sum(int(s) for _, s in labels))
 
 
-def artifact(project):
+def artifact(project, *, shape="function"):
     build = project / "build"
     report = json.loads((build / "report.json").read_text())
-    require(report["contract_theorem"] == "program_machine_code" and not report["assumptions"]
-            and not report["given"] and not report["open"], f"incomplete contract at {project}")
+    expected = {"arm64-function": "program_machine_code", "x86_64-function": "xprogram_machine_code"}
+    required = {"program", "xprogram", "main_body"}
+    if shape in ("arm64", "atomic"):
+        atomic = shape == "atomic"
+        entry = "atomic_machine_code" if atomic else "program_machine_code"
+        expected = {"arm64-lse-atomic" if atomic else "arm64-function": entry}
+        required = {"program", "main_body", "atomicentry" if atomic else "main_face"}
+        require(report["shape"] == ("atomic" if atomic else "function") and report["contract_theorem"] == entry
+                and report["exact"] and not report["given"] and not report["free"], f"incomplete {shape} at {project}")
+    elif shape == "region":
+        expected = {"linux-arm64-region": "region_machine_code"}
+        required = {"program", "regionentry", "main_body"}
+        require(report["shape"] == shape and report["contract_theorem"] == "region_machine_code"
+                and report["exact"] and not report["given"] and not report["free"], f"incomplete region at {project}")
+    elif shape == "stream":
+        expected = {"linux-arm64-stream": "program_traces"}
+        required = {"program", "traces", "main_body", "stdin_read_body"}
+        require(report["shape"] == "stream" and report["contract_theorem"] == "program_contract"
+                and report["given"] == ["stdin_read"] and not report["free"], f"incomplete stream at {project}")
+    else:
+        require(shape == report["shape"] == "function" and report["contract_theorem"] == "program_machine_code"
+                and not report["given"],
+                f"incomplete function at {project}")
+    require(not report["assumptions"] and not report["open"], f"incomplete contract at {project}")
     code = {t["target"]: sha(build / t["file"]) for t in report["targets"]}
-    require(code.keys() == {"arm64-function", "x86_64-function"}
+    require(len(report["targets"]) == len(expected)
             and {t["target"]: t["sha256"] for t in report["targets"]} == code
-            and {t["entry_theorem"] for t in report["targets"]} == {"program_machine_code", "xprogram_machine_code"},
+            and {t["target"]: t["entry_theorem"] for t in report["targets"]} == expected,
             f"machine code and report disagree at {project}")
     proofs = {p.stem: sha(p) for p in sorted(build.glob("*.holproof"))}
-    require({"program", "xprogram", "main_body"} <= proofs.keys(), f"missing link or body proof at {project}")
-    return dict(code=code, proof_sha256=proofs, proof_bytes=sum(p.stat().st_size for p in build.glob("*.holproof")))
+    extra = {}
+    if "x86_64_stack_bytes" in report:
+        required.add("xunit_main_x64")
+        n = report["x86_64_stack_bytes"]
+        require(type(n) is int and 0 <= n < 2 ** 63 and n % 16 == 0, "invalid stack usage")
+        extra.update(x86_64_stack_bytes=n, x86_64_bytes=(build / (project.name + ".x86_64")).stat().st_size)
+    require(required <= proofs.keys(), f"missing link or body proof at {project}")
+    return dict(code=code, proof_sha256=proofs, proof_bytes=sum(p.stat().st_size for p in build.glob("*.holproof")), **extra)
 
 
 class Trial:
@@ -112,7 +141,7 @@ class Trial:
             require(metrics["status"] == 1 and reject in text, f"expected {reject!r}, see {log}")
         return text
 
-    def build(self, name, project, reject=None, **settings):
+    def build(self, name, project, reject=None, *, shape="function", **settings):
         tsv = self.work / (name + ".tsv")
         text = self.run(name, self.tools / "pel", "build", project, reject=reject, PEL_PROFILE=str(tsv), **settings)
         row = self.rows[name]
@@ -123,8 +152,8 @@ class Trial:
                             ("report.json", "report.txt", "report.sha256", "lead_body.holproof")),
                     f"stale receipt or body at {name}")
             return
-        output = artifact(project)
-        require(row["bodies"]["count"] == sum(key.endswith("_body") for key in output["proof_sha256"])
+        output = artifact(project, shape=shape)
+        require(row["bodies"]["count"] == sum(body_name(key) is not None for key in output["proof_sha256"])
                 and not ({"failed", "timeout"} & row["proofs"]["statuses"].keys()), f"incomplete proof count at {name}")
         row.update(output)
         return output
@@ -134,11 +163,9 @@ class Trial:
                    "--log", self.work / (name + "-logs"), *extra, project / "build")
         text = self.run(name, *command)
         summary = text.strip().splitlines()[-1]
-        numbers = re.findall(r"(\d+) traces, (\d+) inferences", summary)
-        require(summary.endswith("unchecked: 0") and len(numbers) == 2
-                and all(int(n) > 0 for pair in numbers[:2 if extra else 1] for n in pair),
-                f"incomplete replay at {name}")
-        self.rows[name]["replay"] = summary
+        mode = "all" if "all" in extra else "selected" if extra else "go"
+        budgeting["check_replay"](name, summary, mode)
+        self.rows[name].update(replay=summary, sources=sources(project))
 
     def deliver(self, project, before):
         pel = self.tools / "pel"
@@ -212,6 +239,7 @@ class Trial:
 
 
 def summarize(trials):
+    budgeting["stable_outputs"](trials, trials[0])
     summary = {}
     for key in trials[0]:
         rows = [t[key] for t in trials]
@@ -283,13 +311,24 @@ def identity(tools, checkers=None):
                 trials=[])
 
 
+def feature_trial(systems, name, trial, reference):
+    args = argparse.Namespace(bin=trial.tools, jobs=trial.jobs, timeout=900, cache=None, kernel=None)
+    suite = systems["Suite"](args, trial.work)
+    suite.share = ROOT
+    suite.measurement = trial
+    suite.reference = reference
+    systems["FEATURES"][name](suite)
+    require(set(suite.features) == {name} and trial.rows, f"incomplete measurement for {name}")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("output", type=Path)
     parser.add_argument("--bin", type=Path, default=DEFAULT_BIN)
     parser.add_argument("--against", type=Path)
     parser.add_argument("--against-hol", type=Path, help="reference hol directory for a kit without Python replay")
-    parser.add_argument("--budget", type=Path, nargs="?", const=ROOT / "hol/devloop.json")
+    parser.add_argument("--budget", type=Path, nargs="?", const=True)
+    parser.add_argument("--feature", help="run a language workload from hol/features.json")
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--quick", action="store_true")
@@ -297,7 +336,14 @@ def main():
     args = parser.parse_args()
     if args.against_hol and not args.against:
         parser.error("--against-hol requires --against")
+    if args.feature is not None:
+        systems = runpy.run_path(str(ROOT / "hol/systems.py"))
+        if args.feature not in systems["FEATURES"] or args.quick:
+            parser.error("choose a complete feature loop from " + ", ".join(systems["FEATURES"]))
+        args.strict = True
     if args.budget:
+        if args.budget is True:
+            args.budget = ROOT / "hol" / ("features.json" if args.feature else "devloop.json")
         args.strict = True
         if args.jobs != json.loads(args.budget.read_text())["jobs"]:
             parser.error("the job count must match the development loop budget")
@@ -307,6 +353,8 @@ def main():
     work.mkdir(parents=True)
     result = dict(schema="pel-devloop-1", passed=False, system=platform.platform(), machine=platform.machine(),
                   cpus=os.cpu_count(), jobs=args.jobs, quick=args.quick, strict=args.strict, **identity(tools))
+    if args.feature:
+        result.update(schema="pel-feature-1", label=args.feature)
     builds = [("trial", tools, result, checker_root(tools))]
     if args.against:
         control = args.against.resolve()
@@ -319,9 +367,13 @@ def main():
                 print(f"Running {label} {n + 1}", flush=True)
                 rows = {}
                 series["trials"].append(rows)
-                Trial(work / f"{label}-{n + 1}", binaries, args.jobs, rows, checkers).check(args.quick)
-                if series is result and args.strict:
-                    check_reuse(rows)
+                trial = Trial(work / f"{label}-{n + 1}", binaries, args.jobs, rows, checkers)
+                if args.feature:
+                    feature_trial(systems, args.feature, trial, series is not result)
+                else:
+                    trial.check(args.quick)
+                    if series is result and args.strict:
+                        check_reuse(rows)
         for label, binaries, series, checkers in builds:
             fixed = identity(binaries, checkers)
             require(all(series[k] == fixed[k] for k in ("tools", "replay_tools")),
@@ -330,7 +382,8 @@ def main():
         if args.against:
             result["ratio_to_control"] = compare(result["control"], result)
         if args.budget:
-            result["budget"] = budgeting["assess"](result, json.loads(args.budget.read_text()))
+            check = budgeting["assess_feature" if args.feature else "assess"]
+            result["budget"] = check(result, json.loads(args.budget.read_text()))
             result["budget"]["sha256"] = sha(args.budget)
             require(result["budget"]["passed"], "development loop budget exceeded\n" + "\n".join(result["budget"]["failures"]))
             print(f"Passed {len(result['budget']['checks'])} development loop budgets")

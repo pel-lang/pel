@@ -23,7 +23,8 @@ datatype xinstr =
   | XShr num num
   | XAnd num num
   | XOr num num
-  | XXor num num;
+  | XXor num num
+  | XNear num num;
 
 primrec xgo:
   (!d s R W (r:num -> num) z c p (h:num -> num) nf vf. xgo (XMov d s) R W r z c p h nf vf =
@@ -88,7 +89,9 @@ primrec xgo:
   (!d s R W (r:num -> num) z c p h nf vf. xgo (XOr d s) R W r z c p h nf vf =
     Mach (UPDATE r d (BOR (r d) (r s))) (BOR (r d) (r s) = 0) F (WADD p 3) h nf vf) /\
   (!d s R W (r:num -> num) z c p h nf vf. xgo (XXor d s) R W r z c p h nf vf =
-    Mach (UPDATE r d (BXOR (r d) (r s))) (BXOR (r d) (r s) = 0) F (WADD p 3) h nf vf);
+    Mach (UPDATE r d (BXOR (r d) (r s))) (BXOR (r d) (r s) = 0) F (WADD p 3) h nf vf) /\
+  (!op k R W (r:num -> num) z c p h nf vf. xgo (XNear op k) R W r z c p h nf vf =
+    Mach r z c (if (if op = 131 then c else z) then WADD p 6 else WADD p k) h nf vf);
 
 define xrel b = if b < 128 then b + 2 else 18446744073709551362 + b;
 
@@ -135,12 +138,24 @@ define xdecode b0 b1 b2 b3 b4 =
   XBad;
 
 define xfetch (mem:num -> num) p =
+  if mem p = 15 /\ (mem (p + 1) = 131 \/ mem (p + 1) = 133) /\ mem (p + 2) < 256 /\
+     mem (p + 3) < 256 /\ mem (p + 4) < 256 /\ mem (p + 5) < 128 then
+    XNear (mem (p + 1)) (6 + mem (p + 2) + 256 * mem (p + 3) + 65536 * mem (p + 4) + 16777216 * mem (p + 5)) else
+  if mem p = 233 /\ mem (p + 1) < 256 /\ mem (p + 2) < 256 /\ mem (p + 3) < 256 /\
+     128 <= mem (p + 4) /\ mem (p + 4) < 256 then
+    XJmp (18446744069414584325 + mem (p + 1) + 256 * mem (p + 2) + 65536 * mem (p + 3) + 16777216 * mem (p + 4)) else
   if 72 <= mem p /\ mem p < 74 /\ 184 <= mem (p + 1) /\ mem (p + 1) < 192 then
     XMov64 (8 * MOD (mem p) 2 + DIFF (mem (p + 1)) 184)
       (mem (p + 2) + 256 * mem (p + 3) + 65536 * mem (p + 4) + 16777216 * mem (p + 5) +
        4294967296 * mem (p + 6) + 1099511627776 * mem (p + 7) + 281474976710656 * mem (p + 8) +
        72057594037927936 * mem (p + 9)) else
   xdecode (mem p) (mem (p + 1)) (mem (p + 2)) (mem (p + 3)) (mem (p + 4));
+
+theorem xfetch_base: !mem p.
+  ~(mem p = 15) ==> ~(mem p = 233) ==>
+  ~(72 <= mem p /\ mem p < 74 /\ 184 <= mem (p + 1) /\ mem (p + 1) < 192) ==>
+  xfetch mem p = xdecode (mem p) (mem (p + 1)) (mem (p + 2)) (mem (p + 3)) (mem (p + 4))
+proof intro; simp [xfetch_def] qed
 
 primrec xstep:
   (!r z c p h R W nf vf. xstep (Mach r z c p h nf vf) R W = xgo (xfetch h p) R W r z c p h nf vf);

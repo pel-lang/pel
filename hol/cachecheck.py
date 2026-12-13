@@ -149,9 +149,14 @@ def check(trial, result):
     require(not goals.is_symlink() and {p.name: sha(p) for p in moved.iterdir()} == snapshot,
             "a restored goal escaped into the previous directory")
     miss("disabled", index("disabled"), PEL_PROOF_CACHE_MB="0")
-    fresh = trial.build("fresh", index("fresh"), PEL_FRESH="1")
-    require(fresh == original and trial.rows["fresh"]["proofs"]["hits"] == trial.rows["fresh"]["auxiliary"]["hits"] == 0,
-            "forced search reused an old proof or produced a different result")
+    forced = index("fresh")
+    for name in ("fresh", "fresh_repeat"):
+        fresh = trial.build(name, forced, PEL_FRESH="1")
+        require(fresh == original and trial.rows[name]["proofs"]["hits"] == trial.rows[name]["auxiliary"]["hits"] == 0,
+                "forced search reused an old proof or produced a different result")
+        require(trial.rows[name]["labels_searched"] > 0 and trial.rows[name]["labels_replayed"] == 0
+                and any(p.stat().st_size for p in (forced / "build").glob("*.cert")),
+                "forced search replayed previous tactics or failed to produce tactic records")
 
     def shared(stem):
         key = (build / f"{stem}.key").read_text()
@@ -221,10 +226,29 @@ def check(trial, result):
             and trial.rows["split"]["bodies"]["rate"] == 1, "partitioning changed the code or repeated a body proof")
     trial.run("split_roundtrip", *PY, ROOT / "hol/roundtrip.py", linked, linked / "build")
     trial.replay("split_replay", linked)
-    require(trial.build("regroup", linked, PEL_LINK_GROUP="2")["code"] == original["code"],
-            "regrouping changed the code")
+    regrouped = trial.build("regroup", linked, PEL_LINK_GROUP="2")
+    require(regrouped["code"] == original["code"], "regrouping changed the code")
     require(0 < len(list((linked / "build").glob("program_pack*.holproof"))) < len(groups),
             "obsolete groups were left behind")
+    main = linked / "main.pel"
+    entry = main.read_text()
+    binary = linked / "build/program.bin"
+    before = binary.stat().st_size
+    main.write_text(bench["replaced"](entry, "return x + y;", "return x % 256 + y;"))
+    miss("shift_pending", linked, PEL_LINK_GROUP="2")
+    shifted = trial.build("shift", linked, PEL_LINK_GROUP="2")
+    delta = binary.stat().st_size - before
+    changed = sorted(k for k, v in regrouped["proof_sha256"].items() if k.startswith("program_pack")
+                     and shifted["proof_sha256"][k] != v)
+    require(delta != 0 and len(changed) == len(list((linked / "build").glob("program_pack*.holproof")))
+            and trial.rows["shift"]["bodies"]["searched"] == ["main"]
+            and all(shifted["code"][k] != v for k, v in original["code"].items()),
+            "changing the size of the entry point did not relocate every group")
+    trial.replay("shift_replay", linked)
+    main.write_text(entry)
+    require(trial.build("unshift", linked, PEL_LINK_GROUP="2", PEL_NO_SEARCH="1") == regrouped
+            and trial.rows["unshift"]["prover_processes"] == 0, "could not restore the original placement")
+    result["relocated_groups"] = dict(delta=delta, changed=changed)
     require(trial.build("unsplit", linked, PEL_LINK_GROUP="0", PEL_NO_SEARCH="1") == original,
             "changing back to a single proof did not recover the original outputs")
     require(not list((linked / "build").glob("program_pack*.lib"))

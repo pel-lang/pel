@@ -110,6 +110,103 @@ struct Block {
     need: usize,
 }
 
+fn place(pos: usize) -> String {
+    match pos {
+        0 => "p".to_string(),
+        n => format!("p + {n}"),
+    }
+}
+
+fn claim(block: &Block, hi: &str) -> String {
+    format!(
+        "meets2 (arm (within p {hi} (fetch h))) arm_std ({}) pel_{s}_writes quiet (lift_z pel_{s}_spec) ({})",
+        block.need, place(block.pos), s = block.spec,
+    )
+}
+
+struct Placement<'a> {
+    label: &'a str,
+    blocks: &'a [Block],
+    index: HashMap<&'a str, usize>,
+}
+
+impl<'a> Placement<'a> {
+    fn new(label: &'a str, blocks: &'a [Block]) -> Self {
+        let index = blocks.iter().enumerate().map(|(i, b)| (b.name.as_str(), i)).collect();
+        Self { label, blocks, index }
+    }
+
+    fn proof(&self, range: std::ops::Range<usize>, hi: &str) -> String {
+        let mut proof = String::new();
+        for b in &self.blocks[range.clone()] {
+            if b.pos > 0 {
+                proof += &format!(
+                    "  have \"aligned (p + {pos})\" {{ apply pel_al4 \"p\" \"{}\" >> {{ assumption | arith }} }}\n",
+                    b.pos / 4,
+                    pos = b.pos,
+                );
+            }
+        }
+        for i in range.rev() {
+            let b = &self.blocks[i];
+            let args: String = b.kids.iter()
+                .map(|k| format!(" \"{}\"", place(self.blocks[self.index[k.as_str()]].pos)))
+                .collect();
+            let name = format!("{}_g{i}", self.label);
+            proof += &format!(
+                "  have \"{}\"\n    \
+                 {{ apply {name}_link \"h\" \"p\" \"{hi}\" \"{}\"{args} >> {{ assumption | arith | {{ unfold [{name}_n_def]; arith }} }} }}\n",
+                claim(b, hi), place(b.pos),
+            );
+        }
+        proof
+    }
+
+    fn grouped(&self, width: usize, parts: &mut Batches) -> String {
+        use std::collections::BTreeSet;
+        let mut imports = vec![BTreeSet::new(); parts.groups.len()];
+        let mut exports = imports.clone();
+        exports[0].insert(0);
+        for (i, block) in self.blocks.iter().enumerate() {
+            for k in &block.kids {
+                let j = self.index[k.as_str()];
+                if i / width != j / width {
+                    imports[i / width].insert(j);
+                    exports[j / width].insert(j);
+                }
+            }
+        }
+        let label = self.label;
+        let upper = format!("(p + {label}_size)");
+        let mut proof = String::new();
+        for (g, section) in parts.groups.iter_mut().enumerate().rev() {
+            let range = g * width..self.blocks.len().min((g + 1) * width);
+            let last = &self.blocks[range.end - 1];
+            let end = imports[g].iter().map(|&j| self.blocks[j].pos).fold(last.pos + last.size, usize::max);
+            let mut conditions = format!("aligned p /\\ p + {end} <= hi /\\ hi < WORD");
+            for i in range.clone() {
+                conditions += &format!(" /\\\n  loaded {label}_g{i}_image h ({})", place(self.blocks[i].pos));
+            }
+            for &j in &imports[g] {
+                conditions += &format!(" /\\\n  {}", claim(&self.blocks[j], "hi"));
+            }
+            let result = |hi: &str| exports[g].iter().map(|&j| claim(&self.blocks[j], hi)).collect::<Vec<_>>().join(" /\\ ");
+            section.text += &format!(
+                "theorem {label}_placed{g}: !h p hi. {conditions} ==>\n  {}\nproof\n  intro\n{}  conjs >> assumption\nqed\n\n",
+                result("hi"), self.proof(range, "hi"),
+            );
+            proof += &format!(
+                "  have sector{g} \"{}\"\n    {{ apply {label}_placed{g} \"h\" \"p\" \"p + {label}_size\" >> {{ assumption | arith }} }}\n",
+                result(&upper),
+            );
+            if exports[g].len() > 1 {
+                proof += &format!("  cases sector{g}\n");
+            }
+        }
+        proof
+    }
+}
+
 fn collect<'a>(node: &'a Node, seen: &mut Vec<&'a Node>, order: &mut Vec<&'a Node>) {
     if seen.iter().any(|n| n.module == node.module) {
         return;
@@ -316,11 +413,6 @@ pub(super) fn link(root: &Node, label: &str, plain: bool, split: bool) -> Res<Op
     }
     let names: Vec<String> = (0..blocks.len()).map(|i| format!("{label}_g{i}")).collect();
     let image = names.iter().rev().skip(1).fold(format!("{}_image", names[names.len() - 1]), |rest, b| format!("(join {b}_image {rest})"));
-    let whole = format!("(within p (p + {label}_size) (fetch h))");
-    let place = |pos: usize| match pos {
-        0 => "p".to_string(),
-        n => format!("p + {n}"),
-    };
     text += &format!(
         "define {label}_image = {image};\n\n\
          evaluate {label}_machine {label}_made = {label}_image [{label}_image_def, {pieces}{machines}stub_def, split_word_def];\n\n\
@@ -334,28 +426,10 @@ pub(super) fn link(root: &Node, label: &str, plain: bool, split: bool) -> Res<Op
          have all \"loaded {label}_image h p\" {{ rewrite [{label}_made]; assumption }}\n  \
          simp_at all [{label}_image_def, loaded_join, {lens}arith_assoc]\n"
     );
-    for b in blocks.iter().skip(1) {
-        proof += &format!(
-            "  have \"aligned (p + {pos})\" {{ apply pel_al4 \"p\" \"{}\" >> {{ assumption | arith }} }}\n",
-            b.pos / 4,
-            pos = b.pos,
-        );
-    }
-    for (i, b) in blocks.iter().enumerate().rev() {
-        let args: String = b
-            .kids
-            .iter()
-            .map(|k| format!(" \"{}\"", place(blocks.iter().find(|x| x.name == *k).map_or(0, |x| x.pos))))
-            .collect();
-        proof += &format!(
-            "  have \"meets2 (arm {whole}) arm_std ({}) pel_{s}_writes quiet (lift_z pel_{s}_spec) ({})\"\n    \
-             {{ apply {n}_link \"h\" \"p\" \"p + {label}_size\" \"{}\"{args} >> {{ assumption | arith | {{ unfold [{n}_n_def]; arith }} }} }}\n",
-            b.need,
-            place(b.pos),
-            place(b.pos),
-            s = b.spec,
-            n = names[i],
-        );
-    }
+    let layout = Placement::new(label, &blocks);
+    proof += &match &mut batches {
+        Some(parts) => layout.grouped(width, parts),
+        None => layout.proof(0..blocks.len(), &format!("(p + {label}_size)")),
+    };
     Ok(Some(Flat { batches, text, proof, depth: blocks[0].need.to_string(), need: blocks[0].need }))
 }

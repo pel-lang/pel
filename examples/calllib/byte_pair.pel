@@ -1,0 +1,8 @@
+pub fn byte_pair(bytes: &[u8], i: usize, j: usize) -> (r: usize)
+    requires i < bytes.len(), j < bytes.len()
+    ensures r == bytes[i] + bytes[j]
+{
+    let x = get_byte(bytes, i);
+    let y = get_byte(bytes, j);
+    return x + y;
+}

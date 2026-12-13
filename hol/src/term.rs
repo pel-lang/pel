@@ -4,6 +4,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 use std::rc::{Rc, Weak};
 
+pub mod table;
+
 pub type Name = Rc<str>;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -321,8 +323,12 @@ impl Term {
     pub fn app(f: &Term, x: &Term) -> Res<Term> {
         f.closed()?;
         x.closed()?;
+        Self::checked_app(f.clone(), x.clone())
+    }
+
+    fn checked_app(f: Term, x: Term) -> Res<Term> {
         match f.ty().dest_fun() {
-            Some((a, _)) if a == x.ty() => Ok(raw_app(f.clone(), x.clone())),
+            Some((a, _)) if a == x.ty() => Ok(raw_app(f, x)),
             _ => Err("ill-typed application".into()),
         }
     }

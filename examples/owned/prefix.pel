@@ -1,0 +1,25 @@
+pub fn prefix(s: &mut [u8], n: usize) -> (r: usize)
+    requires n <= s.len()
+    ensures
+        r == n,
+        forall j in 0..n: s[j] == 7,
+        forall j in n..s.len(): s[j] == old(s)[j]
+{
+    let mut i: usize = 0;
+    while i < n
+        invariant
+            i <= n,
+            n <= s.len(),
+            forall j in 0..i: s[j] == 7,
+            forall j in i..s.len(): s[j] == old(s)[j]
+        decreases n - i
+    {
+        with p = s.alloc(i + 1) {
+            let q = move p;
+            q[i] = 7;
+            s.free(q);
+        } else { return 0; }
+        i = i + 1;
+    }
+    return i;
+}

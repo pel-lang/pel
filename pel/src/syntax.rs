@@ -67,13 +67,13 @@ pub struct Stmt {
 }
 
 #[derive(Clone, Debug)]
-pub enum StmtKind {
+pub enum StmtKind<B = Stmt> {
     Let(bool, String, Option<String>, Expr),
     Assign(String, Expr),
     Store(String, Expr, Expr),
-    If(Expr, Vec<Stmt>, Vec<Stmt>),
-    While(Expr, Vec<Expr>, Expr, Vec<Stmt>),
-    Match(Expr, Vec<(Pattern, Vec<Stmt>)>),
+    If(Expr, Vec<B>, Vec<B>),
+    While(Expr, Vec<Expr>, Expr, Vec<B>),
+    Match(Expr, Vec<(Pattern, Vec<B>)>),
     Return(Expr),
     ReturnUnit,
     Assert(Expr),
@@ -115,6 +115,7 @@ pub enum Check {
     Signed(&'static str),
     Bounds(String),
     Separate(String, String),
+    Layout(String),
 }
 
 #[derive(Clone, Debug)]
@@ -270,12 +271,17 @@ fn nested(e: &Expr, names: &[(String, String)]) -> Expr {
 
 #[path = "arena.rs"]
 mod arena;
+#[path = "layout.rs"]
+mod layout;
+pub use layout::describe as describe_layouts;
 #[path = "instance.rs"]
 pub(crate) mod instance;
 
 struct Parser {
     instance: instance::Instance,
-    cursors: Vec<(String, String)>,
+    layouts: layout::Layouts,
+    declared_layouts: std::collections::BTreeSet<String>,
+    accesses: std::collections::BTreeMap<String, layout::Access>,
     toks: Vec<(Tok, u32)>,
     pos: usize,
     imports: Vec<String>,
@@ -654,16 +660,27 @@ pub fn with_hints(items: &mut [Item], hints: &[Hint]) -> Res<()> {
 }
 
 thread_local! {
+    static LAYOUTS: std::cell::RefCell<layout::Layouts> = const { std::cell::RefCell::new(layout::Layouts::new()) };
     static SHARED: std::cell::RefCell<crate::flat::Structs> = const { std::cell::RefCell::new(vec![]) };
     static CONSTS: std::cell::RefCell<Vec<(String, i128)>> = const { std::cell::RefCell::new(vec![]) };
 }
 
-pub fn share(src: &str) -> Res<()> {
+pub(crate) fn reset_shared() {
+    LAYOUTS.with(|t| t.borrow_mut().clear());
+    SHARED.with(|t| t.borrow_mut().clear());
+    CONSTS.with(|t| t.borrow_mut().clear());
+}
+
+fn share(src: &str) -> Res<()> {
     let mut p = Parser::new(src)?;
+    p.consts = CONSTS.with(|c| c.borrow().clone());
+    p.structs = SHARED.with(|t| t.borrow().clone());
     crate::poly::lenient(|| {
         let mut seen = vec![];
         while *p.peek() != Tok::End {
-            if p.at("struct") {
+            if p.at("layout") {
+                p.layout()?;
+            } else if p.at("struct") {
                 p.record()?;
             } else if p.at("const") {
                 p.constant()?;
@@ -671,32 +688,32 @@ pub fn share(src: &str) -> Res<()> {
                 seen.push(p.item()?);
             }
         }
-        crate::floats::note(&seen);
         crate::signed::note(&seen)?;
+        crate::floats::note(&seen);
         Ok::<(), String>(())
     })?;
-    CONSTS.with(|s| {
-        let mut all = s.borrow_mut();
-        for d in &p.consts {
-            match all.iter().find(|o| o.0 == d.0) {
-                Some(o) if o.1 == d.1 => {}
-                Some(_) => return Err(format!("the constant {} is declared in two files", d.0)),
-                None => all.push(d.clone()),
+    LAYOUTS.with(|t| *t.borrow_mut() = p.layouts);
+    CONSTS.with(|t| *t.borrow_mut() = p.consts);
+    SHARED.with(|t| *t.borrow_mut() = p.structs);
+    Ok(())
+}
+
+pub(crate) fn share_files(mut pending: Vec<(&str, &str)>) -> Res<()> {
+    while !pending.is_empty() {
+        let mut first = None;
+        let before = pending.len();
+        pending.retain(|(path, text)| match share(text) {
+            Ok(()) => false,
+            Err(e) => {
+                first.get_or_insert_with(|| format!("{path}: {e}"));
+                true
             }
+        });
+        if before == pending.len() {
+            return Err(first.unwrap());
         }
-        Ok(())
-    })?;
-    SHARED.with(|s| {
-        let mut all = s.borrow_mut();
-        for d in p.structs {
-            match all.iter().find(|o| o.0 == d.0) {
-                Some(o) if o.1 == d.1 => {}
-                Some(_) => return Err(format!("the struct {} is declared in two files", d.0)),
-                None => all.push(d),
-            }
-        }
-        Ok(())
-    })
+    }
+    Ok(())
 }
 
 fn fold(e: &Expr) -> Option<i128> {
@@ -715,6 +732,12 @@ fn fold(e: &Expr) -> Option<i128> {
     }
 }
 
+pub(crate) fn uses_reader(src: &str) -> bool {
+    lex(src).is_ok_and(|tokens| tokens.windows(3).any(|part| {
+        matches!(part, [(Tok::Sym("."), _), (Tok::Id(m), _), (Tok::Sym("("), _)] if m == "read")
+    }))
+}
+
 pub fn parse(src: &str) -> Res<Vec<Item>> {
     parse_as(src, "")
 }
@@ -730,7 +753,9 @@ pub(crate) fn parse_as(src: &str, name: &str) -> Res<Vec<Item>> {
     let mut items = vec![];
     let mut spans = vec![];
     while *p.peek() != Tok::End {
-        if p.at("struct") {
+        if p.at("layout") {
+            p.layout()?;
+        } else if p.at("struct") {
             p.record()?;
         } else if p.at("const") {
             p.constant()?;
@@ -740,6 +765,7 @@ pub(crate) fn parse_as(src: &str, name: &str) -> Res<Vec<Item>> {
             spans.push(start..p.pos);
         }
     }
+    layout::lower(&mut items, &p.accesses)?;
     let mut items = crate::floats::erase(items)?;
     crate::hoist::run(&mut items);
     crate::signed::lower(&mut items, |i, is_signed| {
@@ -759,7 +785,9 @@ pub(crate) fn parse_as(src: &str, name: &str) -> Res<Vec<Item>> {
 impl Parser {
     fn new(src: &str) -> Res<Self> {
         Ok(Self {
-            instance: Default::default(), cursors: vec![], toks: lex(src)?, pos: 0,
+            instance: Default::default(), toks: lex(src)?, pos: 0,
+            layouts: LAYOUTS.with(|t| t.borrow().clone()),
+            declared_layouts: Default::default(), accesses: Default::default(),
             imports: vec![], structs: vec![], consts: vec![],
         })
     }
@@ -851,7 +879,7 @@ impl Parser {
         }
     }
 
-    fn list<T>(&mut self, close: &str, item: impl Fn(&mut Self) -> Res<T>) -> Res<Vec<T>> {
+    fn list<T>(&mut self, close: &str, mut item: impl FnMut(&mut Self) -> Res<T>) -> Res<Vec<T>> {
         let mut out = vec![];
         while !self.eat(close) {
             out.push(item(self)?);
@@ -883,6 +911,9 @@ impl Parser {
         let line = self.line();
         self.need("struct")?;
         let name = self.name()?;
+        if self.layouts.contains_key(&name) {
+            return Err(format!("line {line}: {name} is already a layout"));
+        }
         self.life_arg()?;
         self.need("{")?;
         let fields = self.list("}", Self::param)?;
@@ -1035,6 +1066,9 @@ impl Parser {
         }
         if self.eat("enum") {
             let name = self.name()?;
+            if self.layouts.contains_key(&name) {
+                return Err(format!("line {line}: {name} is already a layout"));
+            }
             let life = self.life_arg()?;
             self.need("{")?;
             let variants = self.list("}", |p| {
@@ -1062,7 +1096,7 @@ impl Parser {
         if self.eat("spec") {
             if !opaque && self.eat("type") {
                 let name = self.name()?;
-                if ["nat", "int", "u8", "u16", "u32", "u64", "usize", "i32"].contains(&name.as_str()) || self.structs.iter().any(|d| d.0 == name) {
+                if ["nat", "int", "u8", "u16", "u32", "u64", "usize", "i32"].contains(&name.as_str()) || self.layouts.contains_key(&name) || self.structs.iter().any(|d| d.0 == name) {
                     return Err(format!("line {line}: the name {name} is already a type, so it cannot name a spec type"));
                 }
                 let params = self.type_params()?;
@@ -1261,7 +1295,7 @@ impl Parser {
             given = Some(file);
             Some(vec![Stmt { line, kind: StmtKind::Return(Expr { line, kind: ExprKind::Num(0) }) }])
         } else {
-            Some(self.block()?)
+            Some(arena::lower(self.block()?, &params)?)
         };
         TPARAMS.with(|t| t.borrow_mut().clear());
         self.instance.leave();
@@ -1292,15 +1326,11 @@ impl Parser {
         .map(Item::Fn)
     }
 
-    fn block(&mut self) -> Res<Vec<Stmt>> {
+    fn block(&mut self) -> Res<Vec<arena::Source>> {
         self.need("{")?;
         let mut out = vec![];
         while !self.eat("}") {
-            if self.at("with") && matches!(self.toks.get(self.pos + 1), Some((Tok::Id(_), _))) {
-                self.allocation(&mut out)?;
-            } else {
-                out.push(self.stmt()?);
-            }
+            out.push(self.stmt()?);
         }
         Ok(out)
     }
@@ -1422,13 +1452,14 @@ impl Parser {
         Ok(Pattern { of, variant, binds })
     }
 
-    fn stmt(&mut self) -> Res<Stmt> {
-        let line = self.line();
-        let kind = self.stmt_kind()?;
-        Ok(Stmt { line, kind })
+    fn stmt(&mut self) -> Res<arena::Source> {
+        if let Some(op) = self.resource()? {
+            return Ok(op);
+        }
+        Ok(arena::Source::Code(self.line(), self.stmt_kind()?))
     }
 
-    fn stmt_kind(&mut self) -> Res<StmtKind> {
+    fn stmt_kind(&mut self) -> Res<StmtKind<arena::Source>> {
         if self.eat("let") {
             let mutable = self.eat("mut");
             let name = self.fresh()?;
@@ -1499,9 +1530,9 @@ impl Parser {
                 let line = self.line();
                 let pat = self.pattern()?;
                 let names = NESTED.with(|n| std::mem::take(&mut *n.borrow_mut()));
-                let mut body: Vec<Stmt> = names
+                let mut body: Vec<_> = names
                     .iter()
-                    .map(|(x, path)| Stmt { line, kind: StmtKind::Let(false, x.clone(), None, Expr { line, kind: ExprKind::Var(path.clone()) }) })
+                    .map(|(x, path)| arena::Source::Code(line, StmtKind::Let(false, x.clone(), None, Expr { line, kind: ExprKind::Var(path.clone()) })))
                     .collect();
                 body.extend(self.block()?);
                 arms.push((pat, body));
@@ -1683,6 +1714,17 @@ impl Parser {
                     let mut args = vec![e];
                     args.extend(self.list(")", Self::expr)?);
                     e = Expr { line, kind: ExprKind::Call(format!("#m.{m}"), args) };
+                } else if self.method("read") {
+                    self.next();
+                    self.need("(")?;
+                    let buffer = self.expr()?;
+                    self.need(")")?;
+                    e = Expr { line, kind: ExprKind::Call("#read".into(), vec![e, buffer]) };
+                } else if matches!(&e.kind, ExprKind::Var(name) if name == "read") && self.method("count") {
+                    self.next();
+                    self.need("(")?;
+                    self.need(")")?;
+                    e = Expr { line, kind: ExprKind::Var(crate::observation::COUNT.into()) };
                 } else if self.eat("len") {
                     self.need("(")?;
                     self.need(")")?;
@@ -1790,6 +1832,8 @@ impl Parser {
             let name = self.path()?;
             if self.is_call() {
                 self.invocation(line, name)?
+            } else if self.layouts.contains_key(&name) && self.eat("::") {
+                self.layout_member(line, name)?
             } else if self.eat("::") {
                 let variant = self.name()?;
                 let args = if self.eat("(") { self.list(")", Self::expr)? } else { vec![] };
@@ -1824,7 +1868,7 @@ impl Parser {
 }
 
 impl Parser {
-    fn flow(&mut self) -> Res<Option<StmtKind>> {
+    fn flow(&mut self) -> Res<Option<StmtKind<arena::Source>>> {
         let after = self.toks.get(self.pos + 1).map(|t| t.0.clone());
         let word = |t: &Option<Tok>, w: &str| matches!(t, Some(Tok::Id(s)) if s == w) || matches!(t, Some(Tok::Sym(s)) if *s == w);
         if self.at("continue") && word(&after, ";") {
@@ -1868,7 +1912,7 @@ impl Parser {
         };
         let i = Expr { line: at, kind: ExprKind::Var(x.clone()) };
         let cond = Expr { line: at, kind: ExprKind::Bin("<", Box::new(i.clone()), Box::new(hi.clone())) };
-        let inner = Stmt { line: at, kind: StmtKind::While(cond, invs, m, body) };
+        let inner = arena::Source::Code(at, StmtKind::While(cond, invs, m, body));
         let mark = Expr { line: at, kind: ExprKind::Call("#for".into(), vec![i, lo, hi]) };
         Ok(Some(StmtKind::If(mark, vec![inner], vec![])))
     }

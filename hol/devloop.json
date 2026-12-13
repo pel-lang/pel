@@ -20,27 +20,237 @@
     ]
   },
   "reference": {
-    "bootstrap": {"wall_s": 23.501162, "cpu_s": 13.382632, "peak_mib": 606.203, "provers": 32, "misses": 30, "auxiliary_misses": 1},
-    "cold": {"wall_s": 3.632564, "cpu_s": 4.960343, "peak_mib": 264.984, "provers": 32, "misses": 27, "auxiliary_misses": 5},
-    "warm": {"wall_s": 0.069175, "cpu_s": 0.079736, "peak_mib": 16.562, "provers": 0, "misses": 0, "auxiliary_misses": 0},
-    "whitespace": {"wall_s": 0.076713, "cpu_s": 0.085201, "peak_mib": 16.766, "provers": 0, "misses": 0, "auxiliary_misses": 0},
-    "edit": {"wall_s": 1.12945, "cpu_s": 1.139627, "peak_mib": 137.875, "provers": 6, "misses": 5, "auxiliary_misses": 1},
-    "undo": {"wall_s": 0.105451, "cpu_s": 0.112024, "peak_mib": 16.531, "provers": 0, "misses": 0, "auxiliary_misses": 0},
-    "contract": {"wall_s": 1.436254, "cpu_s": 1.434789, "peak_mib": 234.125, "provers": 16, "misses": 3, "auxiliary_misses": 2},
-    "invalid": {"wall_s": 1.031827, "cpu_s": 0.81171, "peak_mib": 136.375, "provers": 3, "misses": 3, "auxiliary_misses": 0},
-    "restore": {"wall_s": 0.098458, "cpu_s": 0.109955, "peak_mib": 16.438, "provers": 0, "misses": 0, "auxiliary_misses": 0},
-    "relocate": {"wall_s": 0.16935, "cpu_s": 0.197197, "peak_mib": 16.781, "provers": 0, "misses": 0, "auxiliary_misses": 0},
-    "second_consumer": {"wall_s": 2.100044, "cpu_s": 2.641188, "peak_mib": 298.828, "provers": 14, "misses": 12, "auxiliary_misses": 2},
-    "loop": {"wall_s": 4.770418, "cpu_s": 2.929488, "peak_mib": 334.766, "provers": 8, "misses": 7, "auxiliary_misses": 1},
-    "arena": {"wall_s": 2.851529, "cpu_s": 1.978861, "peak_mib": 206.734, "provers": 8, "misses": 7, "auxiliary_misses": 1},
-    "approved": {"wall_s": 0.085253, "cpu_s": 0.079872, "peak_mib": 16.531, "provers": 0, "misses": 0, "auxiliary_misses": 0},
-    "contract_replay": {"wall_s": 5.105872, "cpu_s": 4.062224, "peak_mib": 162.438},
-    "restore_replay": {"wall_s": 4.284477, "cpu_s": 3.873574, "peak_mib": 162.109},
-    "replay": {"wall_s": 35.969379, "cpu_s": 29.533906, "peak_mib": 233.266},
-    "pack": {"wall_s": 0.900228, "cpu_s": 0.79408, "peak_mib": 18.375},
-    "verify": {"wall_s": 11.789322, "cpu_s": 3.975186, "peak_mib": 117.312},
-    "roundtrip": {"wall_s": 0.056871, "cpu_s": 0.04666, "peak_mib": 27.109},
-    "approve": {"wall_s": 0.041581, "cpu_s": 0.0259, "peak_mib": 14.484},
-    "policy": {"wall_s": 5.111985, "cpu_s": 3.380644, "peak_mib": 120.078}
+    "bootstrap": {
+      "wall_s": 23.501162,
+      "cpu_s": 13.382632,
+      "peak_mib": 606.203,
+      "provers": 32,
+      "misses": 30,
+      "auxiliary_misses": 1
+    },
+    "cold": {
+      "wall_s": 3.632564,
+      "cpu_s": 4.960343,
+      "peak_mib": 264.984,
+      "provers": 32,
+      "misses": 27,
+      "auxiliary_misses": 5
+    },
+    "warm": {
+      "wall_s": 0.069175,
+      "cpu_s": 0.079736,
+      "peak_mib": 16.562,
+      "provers": 0,
+      "misses": 0,
+      "auxiliary_misses": 0
+    },
+    "whitespace": {
+      "wall_s": 0.076713,
+      "cpu_s": 0.085201,
+      "peak_mib": 16.766,
+      "provers": 0,
+      "misses": 0,
+      "auxiliary_misses": 0
+    },
+    "edit": {
+      "wall_s": 1.12945,
+      "cpu_s": 1.139627,
+      "peak_mib": 137.875,
+      "provers": 6,
+      "misses": 5,
+      "auxiliary_misses": 1
+    },
+    "undo": {
+      "wall_s": 0.105451,
+      "cpu_s": 0.112024,
+      "peak_mib": 16.531,
+      "provers": 0,
+      "misses": 0,
+      "auxiliary_misses": 0
+    },
+    "contract": {
+      "wall_s": 1.436254,
+      "cpu_s": 1.434789,
+      "peak_mib": 234.125,
+      "provers": 16,
+      "misses": 3,
+      "auxiliary_misses": 2
+    },
+    "invalid": {
+      "wall_s": 1.031827,
+      "cpu_s": 0.81171,
+      "peak_mib": 136.375,
+      "provers": 3,
+      "misses": 3,
+      "auxiliary_misses": 0
+    },
+    "restore": {
+      "wall_s": 0.098458,
+      "cpu_s": 0.109955,
+      "peak_mib": 16.438,
+      "provers": 0,
+      "misses": 0,
+      "auxiliary_misses": 0
+    },
+    "relocate": {
+      "wall_s": 0.16935,
+      "cpu_s": 0.197197,
+      "peak_mib": 16.781,
+      "provers": 0,
+      "misses": 0,
+      "auxiliary_misses": 0
+    },
+    "second_consumer": {
+      "wall_s": 2.100044,
+      "cpu_s": 2.641188,
+      "peak_mib": 298.828,
+      "provers": 14,
+      "misses": 12,
+      "auxiliary_misses": 2
+    },
+    "loop": {
+      "wall_s": 4.770418,
+      "cpu_s": 2.929488,
+      "peak_mib": 334.766,
+      "provers": 8,
+      "misses": 7,
+      "auxiliary_misses": 1
+    },
+    "arena": {
+      "wall_s": 2.851529,
+      "cpu_s": 1.978861,
+      "peak_mib": 206.734,
+      "provers": 8,
+      "misses": 7,
+      "auxiliary_misses": 1
+    },
+    "approved": {
+      "wall_s": 0.085253,
+      "cpu_s": 0.079872,
+      "peak_mib": 16.531,
+      "provers": 0,
+      "misses": 0,
+      "auxiliary_misses": 0
+    },
+    "contract_replay": {
+      "wall_s": 5.105872,
+      "cpu_s": 4.062224,
+      "peak_mib": 162.438
+    },
+    "restore_replay": {
+      "wall_s": 4.284477,
+      "cpu_s": 3.873574,
+      "peak_mib": 162.109
+    },
+    "replay": {
+      "wall_s": 35.969379,
+      "cpu_s": 29.533906,
+      "peak_mib": 233.266
+    },
+    "pack": {
+      "wall_s": 0.900228,
+      "cpu_s": 0.79408,
+      "peak_mib": 18.375
+    },
+    "verify": {
+      "wall_s": 11.789322,
+      "cpu_s": 3.975186,
+      "peak_mib": 117.312
+    },
+    "roundtrip": {
+      "wall_s": 0.056871,
+      "cpu_s": 0.04666,
+      "peak_mib": 27.109
+    },
+    "approve": {
+      "wall_s": 0.041581,
+      "cpu_s": 0.0259,
+      "peak_mib": 14.484
+    },
+    "policy": {
+      "wall_s": 5.111985,
+      "cpu_s": 3.380644,
+      "peak_mib": 120.078
+    }
+  },
+  "body_searches": {
+    "bootstrap": {
+      "count": 1,
+      "allowed": [
+        "main"
+      ]
+    },
+    "cold": {
+      "count": 5,
+      "allowed": [
+        "first__pel_u64",
+        "get__pel_u64",
+        "get__pel_u8",
+        "lead",
+        "main"
+      ]
+    },
+    "warm": {
+      "count": 5,
+      "allowed": []
+    },
+    "whitespace": {
+      "count": 5,
+      "allowed": []
+    },
+    "edit": {
+      "count": 5,
+      "allowed": [
+        "lead"
+      ]
+    },
+    "undo": {
+      "count": 5,
+      "allowed": []
+    },
+    "contract": {
+      "count": 5,
+      "allowed": [
+        "lead",
+        "main"
+      ]
+    },
+    "invalid": {
+      "count": 5,
+      "allowed": [
+        "lead"
+      ]
+    },
+    "restore": {
+      "count": 5,
+      "allowed": []
+    },
+    "relocate": {
+      "count": 5,
+      "allowed": []
+    },
+    "second_consumer": {
+      "count": 3,
+      "allowed": [
+        "main",
+        "put__pel_u8"
+      ]
+    },
+    "loop": {
+      "count": 2,
+      "allowed": [
+        "main"
+      ]
+    },
+    "arena": {
+      "count": 1,
+      "allowed": [
+        "main"
+      ]
+    },
+    "approved": {
+      "count": 5,
+      "allowed": []
+    }
   }
 }

@@ -8,32 +8,51 @@ mod flow;
 #[path = "xinline.rs"]
 mod inline;
 
+pub(crate) const MODEL: &str = concat!(
+    include_str!("../../prover/theories/x86.thy"),
+    "\n",
+    include_str!("xzero.thy"),
+    "\n",
+    include_str!("xloop.thy")
+);
+
 const ARGS: [u8; 6] = [7, 6, 2, 1, 8, 9];
 const VOLATILE: [u8; 9] = [0, 10, 11, 1, 2, 6, 7, 8, 9];
 
-pub(crate) fn requested(root: &Path) -> Res<bool> {
+#[path = "xcall/mod.rs"]
+pub(crate) mod calls;
+
+pub(crate) fn requested(root: &Path) -> Res<(bool, bool)> {
     let text = match std::fs::read_to_string(root.join("pel.toml")) {
         Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((false, false)),
         Err(e) => return Err(e.to_string()),
     };
-    let mut value = None;
+    let (mut enabled, mut calls) = (None, None);
     for (i, line) in text.lines().enumerate() {
         let Some((k, v)) = line.split('#').next().unwrap_or("").split_once('=') else {
             continue;
         };
-        if k.trim() == "x86_64" {
-            if value.is_some() {
-                return Err(format!("pel.toml:{}: duplicate x86_64", i + 1));
-            }
-            value = Some(
-                v.trim()
-                    .parse::<bool>()
-                    .map_err(|_| format!("pel.toml:{}: expected x86_64 = true or false", i + 1))?,
-            );
+        let k = k.trim();
+        let field = match k {
+            "x86_64" => &mut enabled,
+            "x86_calls" => &mut calls,
+            _ => continue,
+        };
+        if field.is_some() {
+            return Err(format!("pel.toml:{}: duplicate {k}", i + 1));
         }
+        *field = Some(
+            v.trim()
+                .parse::<bool>()
+                .map_err(|_| format!("pel.toml:{}: expected {k} = true or false", i + 1))?,
+        );
     }
-    Ok(value.unwrap_or(false))
+    let (enabled, calls) = (enabled.unwrap_or(false), calls.unwrap_or(false));
+    if calls && !enabled {
+        return Err("pel.toml: x86_calls requires x86_64 = true".into());
+    }
+    Ok((enabled, calls))
 }
 
 #[derive(Clone)]
@@ -152,22 +171,24 @@ impl Scope {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Generator<'f> {
     functions: HashMap<&'f str, &'f FnDef>,
     active: Vec<&'f str>,
     expanded: usize,
+    branch_id: usize,
+    wide: std::collections::BTreeSet<usize>,
     indexed_entry: Option<String>,
     code: Vec<u8>,
     decoder: String,
     ops: Vec<String>,
     proof: String,
     ranges: Vec<String>,
+    bounds: Vec<String>,
     outputs: Vec<Slice>,
     updates: Vec<(usize, String)>,
     back: Option<flow::Back>,
     has_loop: bool,
-    uses_zero: bool,
     depth: usize,
 }
 
@@ -210,7 +231,7 @@ impl Generator<'_> {
             self.ops.push(format!("xfetch mem {} = {instr}", pc(at)));
             return;
         }
-        self.decoder += &format!("  have d{at} \"xfetch h {} = {instr}\" {{ simp [xfetch_def, xdecode_def, arith_assoc, xrel_def] }}\n", pc(at));
+        self.decoder += &format!("  have d{at} \"xfetch h {} = {instr}\" {{ simp [xfetch_base, xfetch_def, xdecode_def, arith_assoc, xrel_def] }}\n", pc(at));
     }
 
     fn advance(&mut self, at: usize, n: usize) {
@@ -253,7 +274,7 @@ impl Generator<'_> {
     }
 
     fn value_rule(&mut self, at: usize) -> String {
-        if self.depth == 0 {
+        if self.branch_id == 0 {
             return format!(", value{at}");
         }
         self.proof += &format!("  simp_hyp value{at}\n");
@@ -297,15 +318,19 @@ impl Generator<'_> {
             Some(n) => format!("(r {base} + {n})"),
             None => address.clone(),
         };
+        if !s.wide || self.indexed_entry.is_some() {
+            self.proof += &format!("  have in{at} \"{} < r {}\" {{ arith | {{ diffs; arith }} }}\n", i.term, s.len);
+            self.bounds.push(format!("in{at}"));
+        }
         if let Some(entry) = &self.indexed_entry {
-            self.proof += &format!("  have in{at} \"{} < r {}\" {{ arith | {{ diffs; arith }} }}\n  have known{at} \"{entry}\" {{ assumption }}\n  simp_at known{at} [pel_main_requires_def, view_def, in{at}]\n", i.term, s.len);
+            self.proof += &format!("  have known{at} \"{entry}\" {{ assumption }}\n  simp_at known{at} [pel_main_requires_def, view_def, in{at}]\n");
         }
         self.proof += &format!(
             "  have a{at} \"WADD (r {base}) {off} = {address}\" {{ apply wadd_small >> {{ arith | {{ diffs; arith }} }} }}\n  \
              have rd{at} \"{}\" {{ assumption }}\n",
             s.readable()
         );
-        let normalize = s.wide || self.depth > 0 || off == "0";
+        let normalize = s.wide || self.branch_id > 0 || off == "0";
         let mut rules = if normalize {
             self.proof += &format!("  simp_hyp a{at}\n");
             String::new()
@@ -355,7 +380,7 @@ impl Generator<'_> {
             );
             format!("(load 8 {data} {cell})")
         } else {
-            self.proof += &format!("  have ok{at} \"R {address}\" {{ apply rd{at}; {{ arith | {{ diffs; arith }} }} }}\n");
+            self.proof += &format!("  have ok{at} \"R {address}\" {{ apply rd{at}; assumption }}\n");
             if normalize {
                 self.proof += &format!("  simp_hyp ok{at}\n");
             }
@@ -520,7 +545,7 @@ impl Generator<'_> {
         let (opcode, name, term) = if left {
             let term = format!("({} * {scale})", input.term);
             self.proof += &format!("  have value{at} \"WMUL {} {scale} = {term}\" {{ apply wmul_small >> {{ arith | {{ unfold [WORD_def]; arith }} }} }}\n", input.term);
-            rules += &format!(", value{at}");
+            rules += &self.value_rule(at);
             (224, "XShl", term)
         } else {
             (232, "XShr", format!("(DIV {} {scale})", input.term))
@@ -639,7 +664,6 @@ impl Generator<'_> {
                     .map_err(|_| format!("line {}: x86_64 literals must fit in 64 bits", e.line))?;
                 let r = scope.reg(e, held)?;
                 if val == 0 {
-                    self.uses_zero = true;
                     self.binary(49, "XXor", r, r, ", xzero");
                 } else if r < 8 && val <= u32::MAX as u64 {
                     let [a, b, c, d] = (val as u32).to_le_bytes();
@@ -763,7 +787,11 @@ impl Generator<'_> {
     }
 
     fn block<'a>(&mut self, mut scope: Scope, body: &[&'a Stmt]) -> Res<()> {
+        let live = (self.depth == 0).then(|| crate::liveness::registers(body));
         for (pos, stmt) in body.iter().enumerate() {
+            if let Some(sets) = &live {
+                scope.values.retain(|name, _| sets[pos].contains(name));
+            }
             if self.code.len() > 512 {
                 return Err("x86_64 supports up to 512 code bytes after inlining".into());
             }
@@ -794,37 +822,36 @@ impl Generator<'_> {
                     let value = self.expr(&mut scope, v, &[])?;
                     self.mov(0, value.reg);
                     self.emit(&[195], "XRet", ", back");
+                    if self.depth == 0 && !self.outputs.is_empty() {
+                        self.proof += "  note mask xstore_mask \"h\"\n";
+                    }
+                    if self.branch_id > 0 {
+                        for fact in &self.bounds {
+                            self.proof += &format!("  simp_hyp {fact}\n");
+                        }
+                    }
+                    self.proof += "  apply xreach_here; ";
+                    self.proof += &"left; ".repeat(self.depth);
+                    self.proof += "simp [regs_def, mpc_def, memory_def, pel_main_ensures_def";
                     if self.depth > 0 {
-                        self.proof += "  apply xreach_here; ";
-                        self.proof += &"left; ".repeat(self.depth);
-                        self.proof += "simp [regs_def, mpc_def, memory_def, pel_main_ensures_def, view_def]; conjs >> { assumption | arith | { intro; conjs >> { assumption | arith | { diffs; arith } | auto } } | auto }\n";
+                        self.proof += ", view_def]; conjs >> { assumption | arith | { intro; conjs >> { assumption | arith | { diffs; arith } | auto } } | auto }\n";
                     } else if !self.outputs.is_empty() {
-                        self.proof += "  note mask xstore_mask \"h\"\n  apply xreach_here; simp [regs_def, mpc_def, memory_def, pel_main_ensures_def, xstore_byte, mask, sq_put_def]; conjs >> { assumption | { intro; conjs >> { arith | { diffs; arith } | { simp [view_def] } | { rewrite [eq_sym]; openhead; simp [sq_put_def]; { arith | { ifs; arith } } } | { diffs; auto } | auto } } }\n";
+                        self.proof += ", xstore_byte, mask, sq_put_def]; conjs >> { assumption | { intro; conjs >> { arith | { diffs; arith } | { simp [view_def] } | { rewrite [eq_sym]; openhead; simp [sq_put_def]; { arith | { ifs; arith } } } | { diffs; auto } | auto } } }\n";
                     } else if !self.ranges.is_empty() {
                         let ranges = self.ranges.join(", ");
-                        self.proof += &format!("  apply xreach_here; simp [regs_def, mpc_def, memory_def, pel_main_ensures_def, view_def, mod_mod32, x_signed32_twice, {ranges}]; conjs >> {{ intro; conjs >> {{ assumption | arith | {{ diffs; arith }} | {{ openhead; simp [add_assoc]; ifs; arith }} | auto }} }}\n");
+                        self.proof += &format!(", view_def, mod_mod32, x_signed32_twice, {ranges}]; conjs >> {{ intro; conjs >> {{ assumption | arith | {{ diffs; arith }} | {{ openhead; simp [add_assoc]; {{ {{ ifs; arith }} | arith }} }} | auto }} }}\n");
                     } else {
-                        self.proof += "  apply xreach_here; simp [regs_def, mpc_def, memory_def, pel_main_ensures_def, view_def]; { { conjs >> { intro; conjs >> { arith | { diffs; arith } | { openhead; simp [add_assoc]; ifs; arith } } } } | auto }\n";
+                        self.proof += ", view_def]; { { conjs >> { intro; conjs >> { arith | { diffs; arith } | { openhead; simp [add_assoc]; { { ifs; arith } | arith } } } } } | auto }\n";
                     }
                     return Ok(());
                 }
                 StmtKind::If(test, then, otherwise) => {
-                    let branch = self.branch(&mut scope, test)?;
                     let paths = |part: &'a [Stmt]| {
                         part.iter()
                             .chain(body[pos + 1..].iter().copied())
                             .collect::<Vec<_>>()
                     };
-                    let (yes, no) = if branch.flip {
-                        (otherwise, then)
-                    } else {
-                        (then, otherwise)
-                    };
-                    self.block(scope.clone(), &paths(yes))?;
-                    self.otherwise(branch)?;
-                    self.block(scope, &paths(no))?;
-                    self.proof += "  }\n";
-                    return Ok(());
+                    return self.conditional(scope, test, &paths(then), &paths(otherwise));
                 }
                 StmtKind::While(test, invariant, measure, inner) => {
                     return self.iteration(
@@ -917,21 +944,23 @@ pub(crate) fn compile<'f>(
     {
         g.proof += "  have x_signed32_twice \"!x. MOD (MOD (x + 2147483648) 4294967296 + 2147483648) 4294967296 = MOD x 4294967296\" { alone; intro; arith }\n";
     }
-    g.block(scope, &body.iter().collect::<Vec<_>>())?;
+    let statements: Vec<_> = body.iter().collect();
+    let mut template = g;
+    let g = loop {
+        let mut attempt = template.clone();
+        let result = attempt.block(scope.clone(), &statements);
+        if attempt.wide.len() == template.wide.len() {
+            result?;
+            break attempt;
+        }
+        template.wide = attempt.wide;
+    };
     if g.code.len() > 512 {
         return Err("x86_64 supports up to 512 code bytes after inlining".into());
     }
-    let zero = if g.uses_zero {
-        include_str!("xzero.thy")
-    } else {
-        ""
-    };
     let mut out = String::new();
     let frame = frame(&g.outputs, "memory u", "h");
     let mut support = String::new();
-    if g.has_loop {
-        support += include_str!("xloop.thy");
-    }
     let mut setup = String::new();
     if g.outputs.is_empty() {
         setup += "  have ld \"loaded xprogram_machine h p\" { assumption }\n  simp_at ld [xprogram_machine_def, loaded_def, arith_assoc]\n";
@@ -963,7 +992,7 @@ pub(crate) fn compile<'f>(
   {{ intro
     have ld "loaded xprogram_machine mem p" {{ assumption }}
     simp_at ld [xprogram_machine_def, loaded_def, arith_assoc]
-    conjs >> simp [xfetch_def, xdecode_def, arith_assoc, xrel_def] }}
+    conjs >> simp [xfetch_base, xfetch_def, xdecode_def, arith_assoc, xrel_def] }}
   note exec_h decode "h"
 "#,
             g.ops.join(" /\\ ")
@@ -988,7 +1017,7 @@ pub(crate) fn compile<'f>(
         "unfold_at entry [pel_main_requires_def, sq_len_of]"
     };
     let text = format!(
-        r#"{zero}{support}define xprogram_machine = {bytes};
+        r#"{support}define xprogram_machine = {bytes};
 
 evaluate xprogram_size xprogram_sized = blen xprogram_machine [xprogram_machine_def];
 

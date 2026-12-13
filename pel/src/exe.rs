@@ -39,6 +39,9 @@ pub fn settings(root: &std::path::Path) -> Result<(), String> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Target {
     Executable,
+    Stream,
+    Region,
+    Atomic,
     Function,
     File,
 }
@@ -62,7 +65,10 @@ pub fn target(root: &std::path::Path) -> Result<Target, String> {
             "\"function\"" => Target::Function,
             "\"executable\"" => Target::Executable,
             "\"file\"" => Target::File,
-            _ => return Err(format!("pel.toml:{}: expected target = \"function\", \"executable\" or \"file\"", i + 1)),
+            "\"stream\"" => Target::Stream,
+            "\"region\"" => Target::Region,
+            "\"atomic\"" => Target::Atomic,
+            _ => return Err(format!("pel.toml:{}: expected target = \"function\", \"executable\", \"file\", \"stream\", \"region\" or \"atomic\"", i + 1)),
         });
     }
     Ok(target.unwrap_or(Target::Executable))
@@ -212,6 +218,7 @@ pub enum Os {
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Shape {
+    Stream,
     Whole,
     Split,
     Arena,
@@ -224,6 +231,7 @@ fn start_ops(shape: Shape, os: Os) -> Vec<(Option<&'static str>, Op)> {
         Os::Linux => (8, 63, 64, 93, SVC0, vec![(None, cmp(2, 0)), (None, Op::Cond(3, "fail"))]),
     };
     let call = match shape {
+        Shape::Stream => return stream_ops(),
         Shape::Split => vec![
             (Some("done"), mov(0, 19)),
             (None, mov(1, 20)),
@@ -299,6 +307,39 @@ fn start_ops(shape: Shape, os: Os) -> Vec<(Option<&'static str>, Op)> {
         (None, svc),
     ];
     [head, bad.clone(), more, call, tail, bad, last].concat()
+}
+
+fn stream_ops() -> Vec<(Option<&'static str>, Op)> {
+    vec![
+        (None, Op::Adr(24, "buffer")),
+        (None, movz(21, 1024, 0)),
+        (None, mul(21, 21, 21)),
+        (None, mov(0, 24)),
+        (None, mov(1, 21)),
+        (None, Op::Adr(9, "main")),
+        (None, Op::Word(0xd63f0120)),
+        (None, mov(22, 0)),
+        (None, cmp(21, 22)),
+        (None, Op::Cond(3, "fail")),
+        (None, movz(23, 0, 0)),
+        (Some("write"), cmp(23, 22)),
+        (None, Op::Cond(2, "exit")),
+        (None, movz(0, 1, 0)),
+        (None, add(1, 24, 23)),
+        (None, sub(2, 22, 23)),
+        (None, movz(8, 64, 0)),
+        (None, SVC0),
+        (None, cmp(2, 0)),
+        (None, Op::Cond(3, "fail")),
+        (None, add(23, 23, 0)),
+        (None, Op::Jump("write")),
+        (Some("exit"), movz(0, 0, 0)),
+        (None, movz(8, 93, 0)),
+        (None, SVC0),
+        (Some("fail"), movz(0, 2, 0)),
+        (None, movz(8, 93, 0)),
+        (None, SVC0),
+    ]
 }
 
 fn serve_ops(shape: Shape) -> Vec<(Option<&'static str>, Op)> {
@@ -409,6 +450,9 @@ fn file_ops() -> Vec<(Option<&'static str>, Op)> {
 }
 
 pub fn start_code(buffer: i64, shape: Shape, os: Os) -> Result<Vec<u8>, String> {
+    if shape == Shape::Stream && os != Os::Linux {
+        return Err("stream entry requires Linux ARM64".into());
+    }
     assemble(start_ops(shape, os), buffer)
 }
 
@@ -540,7 +584,7 @@ pub fn executable(main: &[u8], shape: Shape) -> Result<Vec<u8>, String> {
     let data_addr = BASE + text_size;
     let data_size = up(
         match shape {
-            Shape::Whole => CAPACITY,
+            Shape::Whole | Shape::Stream => CAPACITY,
             Shape::Split => 2 * CAPACITY,
             Shape::Arena => 3 * CAPACITY,
             Shape::Words => 2 * CAPACITY + 8 * heap_words(),
@@ -643,7 +687,7 @@ pub fn file_elf(main: &[u8]) -> Result<Vec<u8>, String> {
 
 pub fn elf(main: &[u8], shape: Shape) -> Result<Vec<u8>, String> {
     let data_size = match shape {
-        Shape::Whole => CAPACITY,
+        Shape::Whole | Shape::Stream => CAPACITY,
         Shape::Split => 2 * CAPACITY,
         Shape::Arena => 3 * CAPACITY,
             Shape::Words => 2 * CAPACITY + 8 * heap_words(),

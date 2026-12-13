@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -63,13 +64,179 @@ def archive_tools(tools, archive):
                         tar.addfile(entry, data)
 
 
+def region_results(system, logs):
+    info, receipts, builds = system["regions"], system["linux_regions"], system["linux_builds"]
+    names = ("regiontouch", "regionfill", "regioncopy")
+    expected = {"program_machine_code", "program_sized", "vm_machine_code", "region_machine_code",
+                "region_made", "region_sized", "region_requires", "region_result", "pel_main_unique", "pel_main_unique_data"}
+    require(len(receipts) == len(names) and info["links"] == receipts
+            and f"PEL LINUX REGIONS {len(names)}" in logs and set(names) <= builds.keys()
+            and {"regions-c", "regions-rust"} <= set(system["linux"])
+            and info["rust_operations"] >= 1024, "region receiver, producer or client incomplete")
+    for name, receipt in zip(names, receipts):
+        require(receipt["verified"] and receipt["target"] == "pel-linux-arm64-region-1"
+                and receipt["symbol"] == "pel_" + name and expected <= set(receipt["checked_theorems"])
+                and receipt["proofs"] > 0 and receipt["inference_steps"] > 0 and receipt["stack_bytes"] > 0
+                and re.fullmatch("[0-9a-f]{64}", receipt["function_sha256"])
+                and [Path(link["path"]).name for link in receipt["linked"]] == ["regions-c", "regions-rust"]
+                and all(link["platform"] == "linux-arm64" and re.fullmatch("[0-9a-f]{64}", link["sha256"])
+                        for link in receipt["linked"]), "incomplete region verification " + name)
+    alternate = info["replacement"]
+    first, second = alternate["first"], alternate["second"]
+    require(first != second and alternate["restored"] == [first, second, first, second, first]
+            and alternate["old_stack"] == receipts[0]["stack_bytes"] < alternate["new_stack"]
+            and alternate["bodies"] == ["get__pel_u8_body"], "generic replacement or restoration incomplete")
+    edits, shared = info["edits"], info["shared"]
+    require(len({r["function_sha256"] for r in receipts}) == len(names)
+            and len({r["policy_sha256"] for r in receipts}) == len(names)
+            and all(r["linked"] == receipts[0]["linked"] for r in receipts)
+            and len(shared) == len(names) and shared[0] == 0 and len(set(shared[1:])) == 1
+            and 0 < shared[1] < min(r["proofs"] for r in receipts)
+            and edits["original"] == {"linux-arm64-region": receipts[0]["function_sha256"]}
+            and edits["changed"] != edits["original"] and re.fullmatch("[0-9a-f]{64}", edits["allocator"])
+            and info["translations"] >= 480
+            and {"immutable", "wide", "missing", "argument", "result", "portable", "timing", "relaxed", "counted",
+                 "target"} <= set(info["rejected"])
+            and {"missing", "unrelated", "start", "allocator", "body", "target", "model", "contract",
+                 "region_machine_code", "caller", "symbol", "wrong-policy", "no-model", "name", "no-symbol",
+                 "elf", "stale"} <= set(info["delivery"]), "region model, cache, translation or refusal test incomplete")
+    replay = runpy.run_path(str(ROOT / "hol/loopbudget.py"))["check_replay"]
+    replay("region cross-check", info["independent"], "all")
+    replay("region edits", edits["replay"], "go")
+    return dict(functions=len(receipts), shared_proofs=shared[1], rejected_translations=info["translations"],
+                rust_operations=info["rust_operations"], linked=sum(len(r["linked"]) for r in receipts))
+
+
+def atomic_results(system, logs):
+    data, receipts, builds = system["atomics"], system["linux_atomics"], system["linux_builds"]
+    names = ("atomicfifo", "atomicrefs")
+    claims = {"program_machine_code", "program_sized", "pel_main_unique", "lse_finite", "lse_linked",
+              "atomic_machine_code", "atomic_made", "atomic_sized", "atomic_requires", "lse_ldar_decode", "lse_casal_decode"}
+    require(len(receipts) == 2 and data["links"] == receipts and "PEL LINUX ATOMICS 2" in logs
+            and set(names) <= builds.keys() and {"atomic-c", "atomic-rust"} <= set(system["linux"])
+            and data["wrapper_bytes"] == 92 and data["messages"] == 65536
+            and data["leases"] == 32768 and data["generations"] == 8, "atomic production or contention incomplete")
+    clients = ["atomic-host-c", "atomic-host-rust", "atomic-c", "atomic-rust"]
+    edits = data["development"]
+    target = "arm64-lse-atomic"
+    for i, (name, receipt, key) in enumerate(zip(names, receipts, ("fifo", "references"))):
+        links = receipt["linked"]
+        require(receipt["verified"] and receipt["target"] == "pel-arm64-lse-atomic-1"
+                and receipt["symbol"] == "pel_" + name and set(receipt["checked_theorems"]) == claims
+                and receipt["proofs"] > 0 and receipt["inference_steps"] > 0 and receipt["shared_model_proofs"] == 0
+                and 48 <= receipt["stack_bytes"] <= (240, 144)[i] and receipt["stack_bytes"] % 16 == 0
+                and edits[key] == {target: receipt["function_sha256"]}
+                and all(re.fullmatch("[0-9a-f]{64}", digest) for digest in
+                        (receipt["function_sha256"], receipt["policy_sha256"], builds[name]["receipt_sha256"]))
+                and [Path(link["path"]).name for link in links] == clients
+                and [link["platform"] for link in links] == ["macos-arm64"] * 2 + ["linux-arm64"] * 2
+                and all(re.fullmatch("[0-9a-f]{64}", link["sha256"]) for link in links)
+                and len({link["sha256"] for link in links}) == 4 and links == receipts[0]["linked"]
+                and f"PEL LINUX CHECKED /atomics-{i} 4" in logs and f"PEL LINUX PRODUCED {name} " in logs,
+                "incomplete atomic verification " + name)
+    shared = data["shared"]
+    require(len(shared) == 2 and shared[0] == 0 and 0 < shared[1] < min(r["proofs"] for r in receipts)
+            and receipts[0]["policy_sha256"] != receipts[1]["policy_sha256"]
+            and len({edits[x][target] for x in ("fifo", "references", "changed")}) == 3
+            and data["translations"] >= 308
+            and {"slice", "missing", "narrow", "result", "trust", "partial", "portable", "timing", "relaxed",
+                 "free", "counted", "target"} <= set(data["source"])
+            and {"missing", "unrelated", "load", "compare", "retry", "body", "target", "model", "contract",
+                 "atomic_machine_code", "symbol", "wrong-policy", "wrong-stack", "no-model", "name", "no-symbol",
+                 "both", "macos", "linux", "elf", "stale"} <= set(data["rejected"])
+            and {"plain-load", "no-acquire", "no-release", "expected", "desired", "address", "width",
+                 "return-address", "stack", "branch", "callback"} <= set(data["instructions"])
+            and {"lse.lib", "lse.holproof", "lse.uses", "lse.thy", ".extension.seal", "atomic.bin"} <= set(data["repaired"]),
+            "atomic policy, translation, mutation or cache checks incomplete")
+    require(data["laws"] == {"atomicfifo": ["fifo_machine", "fifo_history", "fifo_order"],
+                             "atomicrefs": ["refs_machine", "refs_retired", "refs_last"]}
+            and {"fifo_machine:", "refs_machine:"} <= {c.get("rejection") for c in system["commands"]},
+            "missing atomic client invariants or their counterexamples")
+    histories = data["histories"]
+    cases = histories["cases"]
+    expected = {"queue": (176, [0, 2, 258]), "replacement": (226, [0]),
+                "retirement": (15252, [458752]), "saturation": (114, [524286, 524287])}
+    require(cases.keys() == expected.keys() and cases["replacement"]["aba"] > 0
+            and all((cases[k]["schedules"], cases[k]["outcomes"]) == v
+                    and 0 < cases[k]["max_retries"] <= cases[k]["retries"] for k, v in expected.items())
+            and {"stale-success", "failure-write", "lost-retry", "inverted", "wrong-return", "unobserved",
+                 "program-order", "wrong-generation", "resurrect", "overflow"} <= set(histories["rejected"]),
+            "missing atomic histories")
+    replay = runpy.run_path(str(ROOT / "hol/loopbudget.py"))["check_replay"]
+    replay("atomic cross-check", data["independent"], "all")
+    replay("atomic edits", edits["replay"], "go")
+    replay("reference edits", edits["references_replay"], "go")
+    return dict(functions=len(names), linked=sum(len(r["linked"]) for r in receipts), shared_model_proofs=shared[1],
+                histories=sum(c["schedules"] for c in cases.values()), translations=data["translations"],
+                repairs=len(data["repaired"]), messages=data["messages"], generations=data["generations"])
+
+
+def calls_results(system, logs):
+    data = system["calls"]
+    names = {"calls_sum_six": {"main", "triple", "together"}, "calls_byte_pair": {"main", "get_byte"},
+             "calls_read_next": {"main", "get_word"}, "calls_flag": {"main", "select_one"}}
+    needed = {"program_machine_code", "program_sized", "pel_main_unique", "xprogram_machine_code", "xprogram_sized"}
+    clients = {f"calls-{arch}{extra}" for arch in ("arm64", "x86_64") for extra in ("", "-rust")}
+    links = data["linked"]
+    require(set(system["linux"]) >= clients and all(f"PEL LINUX ROSETTA calls-x86_64{extra}" in logs
+                for extra in ("", "-rust")) and data["c_cases"] == data["rust_cases"] == 65536
+            and sorted(p["platform"] for p in links) == sorted([o+"-"+a for o in ("linux", "macos")
+                for a in ("arm64", "x86_64")] * 2) and len({p["sha256"] for p in links}) == 8
+            and any(r["name"] == "calls" and r["exports"] == 4 and r["linked"] == 8
+                    and r["policy_sha256"] == data["policy_sha256"] for r in system["linux_receivers"]),
+            "missing C or Rust calls client or receiver")
+    require(names.keys() == data["code"].keys() == data["exports"].keys() == data["bodies"].keys() == data["x86_bytes"].keys(),
+            "call exports or bodies differ")
+    shares = []
+    for name, helpers in sorted(names.items()):
+        item = data["exports"][name]
+        bodies = data["bodies"][name]
+        shares.append(item["shared_model_proofs"])
+        require(item["verified"] and item["target"] == "pel-arm64-x86_64-function-1"
+                and needed <= set(item["checked_theorems"])
+                and item["function_sha256"] == data["code"][name] and item["inference_steps"] > 0
+                and type(item["x86_64_stack_bytes"]) is int and 0 < item["x86_64_stack_bytes"] <= 48
+                and item["x86_64_stack_bytes"] % 16 == 0 and item["stack_bytes"] <= 288
+                and 0 < data["x86_bytes"][name] <= 107 and 0 <= shares[-1] < item["proofs"]
+                and bodies.keys() == {"xunit_" + h + "_x64" for h in helpers}
+                and all(re.fullmatch("[0-9a-f]{64}", k) for k in [*bodies.values(), item["x86_64_sha256"], item["function_sha256"]]),
+                "missing or invalid x86-64 body proof for " + name)
+    edits, moved = data["edits"], data["relocation"]
+    main = data["exports"]["calls_sum_six"]
+    require(shares[0] == 0 and shares[1] > 0 and len(set(shares[1:])) == 1
+            and edits["stack"] == main["x86_64_stack_bytes"] and edits["bytes"][0] == data["x86_bytes"]["calls_sum_six"]
+            and edits["original"] == {"arm64-function": main["function_sha256"], "x86_64-function": main["x86_64_sha256"]}
+            and edits["original"]["x86_64-function"] != edits["replacement"]["x86_64-function"]
+            and edits["bytes"][0] != edits["bytes"][1] and data["translations"] >= 550,
+            "incomplete call measurement or module reuse")
+    first, last = moved["receipts"]["initial"], moved["receipts"]["relinked"]
+    require(first["verified"] and last["verified"] and first["policy_sha256"] == last["policy_sha256"]
+            and first["x86_64_sha256"] != last["x86_64_sha256"] and first["x86_64_stack_bytes"] == last["x86_64_stack_bytes"]
+            and moved["growth"] > 0 and len(moved["before"]) == 2
+            and moved["after"] == [moved["before"][0] + moved["growth"], moved["before"][1]]
+            and set(moved["repaired"]) == {"xunit_main_x64.holproof", "xunit_late_x64.lib", "xunit_main_x64.uses", "xprogram.bin"},
+            "failed call relocation or cache recovery")
+    require({"absent", "unrelated", "displacement", "return", "model", "depth", "omitted", "contract", "claim",
+             "unreported", "shorter", "deeper"} <= set(moved["delivery"])
+            and {"frame", "save", "slot", "fill", "call", "rel32", "sign", "release", "ret", "depth", "entry"}
+            <= set(data["instructions"]) and {"disabled", "duplicate", "flag", "wide", "mutable", "narrow", "arity",
+                "recursion", "branch", "live", "approval"} <= set(data["rejected"])
+            and "linked bytes differ for calls_sum_six" in {r.get("rejection") for r in system["commands"]},
+            "missing call rejection test")
+    replay = runpy.run_path(str(ROOT / "hol/loopbudget.py"))["check_replay"]
+    replay("calls cross-check", data["independent"], "all")
+    replay("call edits", edits["replay"], "go")
+    return dict(functions=len(names), linked=len(links), bodies=sum(len(v) for v in data["bodies"].values()),
+                shared_model_proofs=shares[1], translations=data["translations"], repairs=len(moved["repaired"]))
+
+
 def systems_result(system, logs):
     phases = ["library", "registers", "portability", "conversions", "signed", "loops", "buffers", "wordbuf", "slices",
-              "paired", "packet", "ownership", "abstraction", "streams", "packages", "modules", "storage", "actors", "services", "files", "loans", "allocations", "generics"]
+              "paired", "packet", "ownership", "abstraction", "streams", "packages", "modules", "storage", "actors", "services", "files", "loans", "allocations", "generics", "owners", "layouts", "readers", "regions", "calls", "atomics"]
     require(all(f"Passed {name} in " in logs and name in system for name in phases), "incomplete systems phases")
     reports = system["linux_receivers"]
     cases = set(system["linux"])
-    require(len(cases) == len(system["linux"]) >= 1014 and len(reports) >= 23 and
+    require(len(cases) == len(system["linux"]) >= 1655 and len(reports) >= 26 and
             f"PEL LINUX PASS {len(system['linux'])}" in logs and f"PEL LINUX LIBRARIES {len(reports)}" in logs,
             "Linux library replay or execution incomplete")
     loans = system["loans"]
@@ -88,6 +255,40 @@ def systems_result(system, logs):
             and any(r["name"] == "scratch" and r["exports"] == 4 and r["linked"] == 8
                     and r["policy_sha256"] == arena["policy_sha256"] for r in reports),
             "incomplete scoped allocation checks")
+    owned = system["owners"]
+    require(len(owned["linked"]) == 8 and owned["c_cases"] == 68782 and owned["rust_cases"] == 65536
+            and owned["refill_cases"] == 1169294 and len(owned["contracts"]) == 5
+            and owned["joins"]["replay"]["verified"] and owned["joins"]["combined"][:2] == owned["joins"]["separate"][:2]
+            and owned["joins"]["combined"][2] != owned["joins"]["separate"][2]
+            and owned["rejected_translations"] > 0 and len(owned["rejected"]) >= 35
+            and {"double", "wrong", "branch", "held", "backedge", "stale", "copy", "descendant", "nested_length"}
+            <= set(owned["rejected"])
+            and {"both", "early", "child", "empty", "predicate", "wide"} <= set(owned["valid"])
+            and {"wide", "predicate", "both"} <= owned["proofs"].keys()
+            and all(p["verified"] and {"program_machine_code", "xprogram_machine_code"} <= set(p["checked_theorems"])
+                    for p in owned["proofs"].values()) and len(owned["restored"]) == 4
+            and {"owned-arm64", "owned-arm64-rust", "owned-x86_64", "owned-x86_64-rust"} <= cases
+            and {"invalid loop wide branch", "invalid retire"} <= {c["name"] for c in system["commands"] if "rejection" in c}
+            and any(r["name"] == "owned" and r["exports"] == 5 and r["linked"] == 8
+                    and r["policy_sha256"] == owned["policy_sha256"] for r in reports),
+            "incomplete ownership or storage reuse checks")
+    layouts = system["layouts"]
+    require(len(layouts["linked"]) == 8 and len(layouts["contracts"]) == 6
+            and layouts["c_cases"] == layouts["rust_cases"] == 65536 and layouts["rejected_translations"] > 0
+            and layouts["metadata"]["compared"] >= 74 and layouts["metadata"]["rejected"] >= 10
+            and len(layouts["rejected"]) >= 14 and {"align", "bounds", "index", "limit", "borrow", "duplicate"}
+            <= set(layouts["rejected"]) and layouts["valid"] >= 5
+            and {"overlap", "owner", "choice"} <= layouts["proofs"].keys()
+            and all(p["verified"] and {"program_machine_code", "xprogram_machine_code"} <= set(p["checked_theorems"])
+                    for p in layouts["proofs"].values()) and layouts["edits"]["replay"]["verified"]
+            and layouts["edits"]["original"].keys() == {"arm64-function", "x86_64-function"}
+            and all(v != layouts["edits"]["changed"][k] for k, v in layouts["edits"]["original"].items())
+            and {"records-arm64", "records-arm64-rust", "records-x86_64", "records-x86_64-rust"} <= cases
+            and {"stale endian contract", "stale size contract", "invalid endian policy"}
+            <= {c["name"] for c in system["commands"] if "rejection" in c}
+            and any(r["name"] == "records" and r["exports"] == 6 and r["linked"] == 8
+                    and r["policy_sha256"] == layouts["policy_sha256"] for r in reports),
+            "incomplete memory layout checks")
     generic = system["generics"]
     require(len(generic["rejected"]) >= 13 and generic["comparison_edits"] == 3
             and set(generic["search"]["dependencies"]) == {"elements"}
@@ -228,6 +429,31 @@ def systems_result(system, logs):
             <= {r.get("rejection") for r in system["commands"]},
             "incomplete dual architecture proofs or clients")
     services = system["linux_services"]
+    calls = calls_results(system, logs)
+    regions = region_results(system, logs)
+    atomics = atomic_results(system, logs)
+    readers = system["readers"]
+    entry = {"program_contract", "program_sized", "program_traces", "linux_made", "linux_sized",
+             "pel_main_unique", "pel_main_unique_out"}
+    require(all(r in services and r["verified"] and r["target"] == "pel-linux-arm64-stream-1"
+                and entry <= set(r["checked_theorems"]) and r["inference_steps"] > 0
+                for r in (readers["frame"], readers["stats"], readers["pair"], readers["tally"]))
+            and len({readers[n]["elf_sha256"] for n in ("frame", "stats", "pair", "tally")}) == 4
+            and readers["executions"] == sum(name.startswith(("readframe-", "readstats-", "readpair-", "readtally-")) for name in cases) >= 627
+            and all(f"readtally-{mode}-{n}" in cases for mode in ("eof", "open") for n in range(256))
+            and all(tag + "-" + kind in cases for tag in ("readframe", "readstats", "readpair", "readtally")
+                    for kind in ("eof", "short", "partial", "wait", "fault", "output"))
+            and {"moved", "closed", "twice", "copy", "alias", "branch", "buffer", "eof", "shadow", "signature",
+                 "attempts", "bytes", "counter", "loop_close"}
+            <= set(readers["rejected"])
+            and {"missing", "unrelated", "header", "start", "body", "target", "model", "contract", "program_traces"}
+            <= set(readers["delivery"]) and readers["translations"] >= 927
+            and set(readers["observations"]) == {"order", "count", "events", "size", "direction"}
+            and readers["independent"].endswith("unchecked: 0") and " by check.py" in readers["independent"]
+            and readers["edits"]["original"] != readers["edits"]["changed"]
+            and readers["edits"]["original"]["linux-arm64-stream"] == readers["frame"]["elf_sha256"]
+            and readers["edits"]["stats"]["linux-arm64-stream"] == readers["stats"]["elf_sha256"]
+            and readers["edits"]["replay"].endswith("unchecked: 0"), "Linux stream proof, delivery or execution incomplete")
     modules = system["modules"]
     programs = modules["programs"]
     require(set(programs) == {n + v for n in ("deltaencode", "deltadecode") for v in ("", "-changed")}
@@ -267,21 +493,62 @@ def systems_result(system, logs):
             {r["name"] for r in system["commands"] if r.get("rejection") == "main.law:"},
             "Linux file replay or execution incomplete")
     builds = system["linux_builds"]
-    require({"upcase.linux", "upcase.serve", "count.serve", "kvwire.serve", "filekv.linux"} <= builds.keys()
+    require({"upcase.linux", "upcase.serve", "count.serve", "kvwire.serve", "filekv.linux", "readframe.linux", "readstats.linux", "readpair.linux", "readtally.linux"} <= builds.keys()
             and f"PEL LINUX PRODUCERS {len(builds)}" in logs and "upcase-batch" in cases
             and all(f"PEL LINUX PRODUCED {image} " in logs and re.fullmatch("[0-9a-f]{64}", entry["receipt_sha256"])
                     for image, entry in builds.items()), "Linux rebuild or receipt comparison incomplete")
     exports = sum(r["exports"] for r in reports)
     linked = sum(r["linked"] for r in reports)
-    require(exports >= 163 and linked >= 138 and system["storage"]["protocol_export"] == "journal_get"
+    require(exports >= 173 and linked >= 154 and system["storage"]["protocol_export"] == "journal_get"
             and system["actors"]["protocol_export"] == "mail_seal", "missing linked operation proofs")
     return dict(phases=phases, linux_executions=len(cases), linux_receivers=len(reports),
                 linux_builds=builds, verified_services=len(services), verified_program_apps=len(programs),
                 roundtrip_bytes=modules["bytes_per_stream"], file_executions=file["executions"], file_proofs=disk["proofs"],
                 file_inferences=disk["inference_steps"], file_byte_cuts=file["byte_cuts"],
+                calls=calls, regions=regions, atomics=atomics, stream_executions=readers["executions"], rejected_stream_translations=readers["translations"],
                 exports=exports, linked=linked, rejection_checks=sum("rejection" in r for r in system["commands"]),
                 recovery_cuts=system["storage"]["interruption_points"],
                 schedules_per_host=system["actors"]["exhaustive_schedules_per_host"])
+
+
+def run_suites(workers, run, commands):
+    if workers == 1:
+        return [run(*command) for command in commands]
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        pending = [pool.submit(run, *command) for command in commands]
+        return [task.result() for task in pending]
+
+
+def check_features(work, out, features, tools, replay_tools):
+    checks = runpy.run_path(str(work / "hol/loopbudget.py"))
+    series = {}
+    budget_path = work / "hol/features.json"
+    config = json.loads(budget_path.read_bytes())
+    require(features.keys() == config["features"].keys(), "incomplete feature measurements")
+    for label, data in features.items():
+        require(data["label"] == label and data["tools"] == tools and data["replay_tools"] == replay_tools,
+                f"unexpected feature or tools in {label}")
+        name = "feature-" + label
+        actual = out / f"{name}.json"
+        actual.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
+        verdict = checks["evaluate"](data)
+        require(verdict["passed"], f"{label} performance regression " + ", ".join(verdict["failures"]))
+        series[name] = name
+    return series
+
+
+def performance(work, out, scale, features):
+    compare = runpy.run_path(str(work / "hol/loopbudget.py"))["compare_files"]
+    series = {"devloop": "loop-final", **features}
+    budget_path = work / "hol/features.json"
+    if scale:
+        series.update(scale="scale", toolbench="tools")
+    reports = {name: compare(work / "experiments/devloop" / f"{ref}.json", out / f"{name}.json")
+               for name, ref in series.items()}
+    path = out / "performance.json"
+    path.write_text(json.dumps(reports, indent=2, allow_nan=False) + "\n")
+    return dict(sha256=sha(path), feature_budget=sha(budget_path),
+                stages={key: len(rep["stages"]) for key, rep in reports.items()})
 
 
 def release(out, work, kernel, serial, client_toolchain=None, scale=False):
@@ -367,82 +634,18 @@ def release(out, work, kernel, serial, client_toolchain=None, scale=False):
     run("linux-manifest", "sh", "-ec", 'cd "$1" && shasum -a 256 -c SHA256SUMS', "check", native)
     require((native / "SHA256SUMS").read_bytes() == (linux / "SHA256SUMS").read_bytes(),
             "Linux archive manifest differs")
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        proofs = pool.submit(run, "proofs", "sh", "hol/verify.sh", "--separate-budget")
-        milestones = pool.submit(run, "milestones", sys.executable, "-I", "-B", "hol/ga.py", "all")
-        systems = pool.submit(run, "systems", sys.executable, "-I", "-B", restored / "share/pel/hol/systems.py",
-                              "--bin", restored / "bin", "--workers", "2" if parallel else "1", "--receiver",
-                              "--producer", native, *client_options,
-                              "--cache", work / "build/systems-cache", "--report", out / "systems.json")
-        proof, ga, logs = proofs.result(), milestones.result(), systems.result()
-    budget = run("budget", sys.executable, "-I", "-B", "hol/budget.py")
-    require("budget: within hol/budget.json" in budget, "missing measured build and edit costs")
-    loop_dir = work / "build/devloop"
-    cache_dir = work / "build/cachecheck"
+    proof, ga, logs = run_suites(workers, run, [
+        ("proofs", "sh", "hol/verify.sh", "--separate-budget"),
+        ("milestones", sys.executable, "-I", "-B", "hol/ga.py", "all"),
+        ("systems", sys.executable, "-I", "-B", restored / "share/pel/hol/systems.py",
+         "--bin", restored / "bin", "--workers", "2" if parallel else "1", "--receiver",
+         "--producer", native, *client_options, "--cache", work / "build/systems-cache", "--report", out / "systems.json"),
+    ])
     tools_used = {name: sha(restored / "bin" / name) for name in ("pel", "pel-prover", "pel-check", "pel-verify")}
     replay_used = {name: sha(restored / "share/pel/hol" / name) for name in ("check.py", "checkall.py", "guard.py")}
 
-    def measured(name, path, *options):
-        driver = work / "hol" if name == "scale" else restored / "share/pel/hol"
-        expected = tools_used.copy()
-        if name == "scale":
-            del expected["pel-verify"]
-        try:
-            run(name, sys.executable, "-I", "-B", driver / f"{name}.py", path, "--bin", restored / "bin", *options)
-        finally:
-            if (path / "result.json").is_file():
-                shutil.copyfile(path / "result.json", out / f"{name}.json")
-        data = json.loads((out / f"{name}.json").read_text())
-        require(data["passed"] and data["tools"] == expected, f"{name} did not test the installed tools")
-        return data
-
-    loop = measured("devloop", loop_dir, "--repeat", "3", "--budget")
-    require(loop["replay_tools"] == replay_used and loop["strict"] and not loop["quick"]
-            and loop["budget"]["passed"] and loop["budget"]["sha256"] == sha(work / "hol/devloop.json")
-            and len(loop["trials"]) == 3 and all(t["verify"]["steps"] > 0 for t in loop["trials"]),
-            "development loop regression check is incomplete")
-    result["devloop"] = dict(trials=len(loop["trials"]), budget=loop["budget"]["sha256"], median=loop["median"])
-    checksums = measured("cachecheck", cache_dir)
-    require(checksums["replay_tools"] == replay_used and len(checksums["diagnostics"]) >= 6
-            and set(checksums["proof_options"]) == {"PEL_COMPUTE", "PEL_COUNT", "PEL_ARITH_MEMO", "PEL_MEMO_MB"}
-            and all(option[4:].lower() + "_changed" in checksums["rows"] for option in checksums["proof_options"])
-            and len(checksums["generated"]) >= 7 and checksums["rows"]["repair_generated"]["prover_processes"] == 0
-            and len(checksums["declarations"]) >= 9
-            and {"compatible_declaration", "changed_definition"} <= set(checksums["declarations"])
-            and checksums["rows"]["check_replacement"]["status"] == 0
-            and checksums["rows"]["changed_definition"]["status"] == 1
-            and checksums["model_writers"] >= 2 and checksums["writers"] >= 2
-            and checksums["bounded"]["bytes"] <= checksums["quota_mib"] * 1024 * 1024
-            and checksums["trimmed"]["bytes"] <= checksums["quota_mib"] * 1024 * 1024 < checksums["unbounded"]["bytes"]
-            and checksums["rows"]["lower_quota"]["prover_processes"] == 0
-            and checksums["bounded"]["entries"] < checksums["unbounded"]["entries"]
-            and set(checksums["reflection"]) == {"0", "3"} and checksums["supplied"]
-            and all(checksums["rows"][key]["replay"].endswith("unchecked: 0") for key in
-                    ("moved_replay", "split_replay", "replay", "restored_replay", "reflect_replay")),
-            "proof cache regression check is incomplete")
-    result["cachecheck"] = {k: v for k, v in checksums.items() if k not in ("tools", "rows")}
-    result["cachecheck"]["steps"] = len(checksums["rows"])
-    if scale:
-        bench_dir = work / "build/toolbench"
-        try:
-            run("toolbench", sys.executable, "-I", "-B", "hol/toolbench.py", bench_dir,
-                "--profile", "iterate", "--jobs", "4", "--budget")
-        finally:
-            if (bench_dir / "result.json").is_file():
-                shutil.copyfile(bench_dir / "result.json", out / "toolbench.json")
-        rebuild = json.loads((out / "toolbench.json").read_text())
-        require(rebuild["passed"] and rebuild["budget"]["passed"] and rebuild["budget"]["profile"] == "iterate"
-                and rebuild["budget"]["sha256"] == sha(work / "hol/toolbench.json"),
-                "toolchain regression check is incomplete")
-        result["toolbench"] = dict(budget=rebuild["budget"]["sha256"], median=rebuild["median"]["iterate"],
-                                   target_bytes=rebuild["budget"]["target_bytes"])
-        large = measured("scale", work / "build/scale", "--jobs", "4", "--budget")
-        require(large["strict"] and large["replay_tools"] == replay_used and large["functions"] >= 205
-                and large["budget"]["passed"] and large["budget"]["sha256"] == sha(work / "hol/scale.json"),
-                "scale regression check is incomplete")
-        result["scale"] = {k: large[k] for k in ("functions", "seconds", "replay", "edit_replay", "changed_groups")}
-        result["scale"]["budget"] = large["budget"]["sha256"]
     system = json.loads((out / "systems.json").read_text())
+    series = check_features(work, out, system["features"], tools_used, replay_used)
     result["systems"] = systems_result(system, logs)
     checks = re.findall(r"^checked: (\d+) traces, (\d+) inferences, .*?; (\d+) traces, .*?; unchecked: (\d+)$",
                         proof, re.MULTILINE)
@@ -489,6 +692,79 @@ def release(out, work, kernel, serial, client_toolchain=None, scale=False):
     require(batch["cases"] == 30 and batch["wrong_policy_refused"] and batch["reused_proofs"] > 0,
             "batch replay incomplete")
     require(sha(tools / "bin/pel-verify") == batch["verifier"], "installed receiver differs from tested receiver")
+    record()
+    budget = run("budget", sys.executable, "-I", "-B", "hol/budget.py")
+    require("budget: within hol/budget.json" in budget, "missing measured build and edit costs")
+    loop_dir = work / "build/devloop"
+    cache_dir = work / "build/cachecheck"
+
+    def measured(name, path, *options):
+        driver = work / "hol" if name == "scale" else restored / "share/pel/hol"
+        expected = tools_used.copy()
+        if name == "scale":
+            del expected["pel-verify"]
+        try:
+            run(name, sys.executable, "-I", "-B", driver / f"{name}.py", path, "--bin", restored / "bin", *options)
+        finally:
+            if (path / "result.json").is_file():
+                shutil.copyfile(path / "result.json", out / f"{name}.json")
+        data = json.loads((out / f"{name}.json").read_text())
+        require(data["passed"] and data["tools"] == expected, f"{name} did not test the installed tools")
+        return data
+
+    loop = measured("devloop", loop_dir, "--repeat", "3", "--budget")
+    require(loop["replay_tools"] == replay_used and loop["strict"] and not loop["quick"]
+            and loop["budget"]["passed"] and loop["budget"]["sha256"] == sha(work / "hol/devloop.json")
+            and len(loop["trials"]) == 3 and all(t["verify"]["steps"] > 0 for t in loop["trials"]),
+            "development loop regression check is incomplete")
+    result["devloop"] = dict(trials=len(loop["trials"]), budget=loop["budget"]["sha256"], median=loop["median"])
+    checksums = measured("cachecheck", cache_dir)
+    require(checksums["replay_tools"] == replay_used and len(checksums["diagnostics"]) >= 6
+            and set(checksums["proof_options"]) == {"PEL_COMPUTE", "PEL_COUNT", "PEL_ARITH_MEMO", "PEL_MEMO_MB"}
+            and all(option[4:].lower() + "_changed" in checksums["rows"] for option in checksums["proof_options"])
+            and len(checksums["generated"]) >= 7 and checksums["rows"]["repair_generated"]["prover_processes"] == 0
+            and all(checksums["rows"][name]["proofs"]["hits"] == checksums["rows"][name]["auxiliary"]["hits"] == 0
+                    and checksums["rows"][name]["labels_searched"] > 0 and checksums["rows"][name]["labels_replayed"] == 0
+                    and checksums["rows"][name]["proof_sha256"] == checksums["rows"]["seed"]["proof_sha256"]
+                    for name in ("fresh", "fresh_repeat"))
+            and len(checksums["declarations"]) >= 9
+            and {"compatible_declaration", "changed_definition"} <= set(checksums["declarations"])
+            and checksums["rows"]["check_replacement"]["status"] == 0
+            and checksums["rows"]["changed_definition"]["status"] == 1
+            and len(checksums["relocated_groups"]["changed"]) >= 2 and checksums["relocated_groups"]["delta"] != 0
+            and checksums["rows"]["unshift"]["prover_processes"] == 0
+            and checksums["model_writers"] >= 2 and checksums["writers"] >= 2
+            and checksums["bounded"]["bytes"] <= checksums["quota_mib"] * 1024 * 1024
+            and checksums["trimmed"]["bytes"] <= checksums["quota_mib"] * 1024 * 1024 < checksums["unbounded"]["bytes"]
+            and checksums["rows"]["lower_quota"]["prover_processes"] == 0
+            and checksums["bounded"]["entries"] < checksums["unbounded"]["entries"]
+            and set(checksums["reflection"]) == {"0", "3"} and checksums["supplied"]
+            and all(checksums["rows"][key]["replay"].endswith("unchecked: 0") for key in
+                    ("moved_replay", "split_replay", "shift_replay", "replay", "restored_replay", "reflect_replay")),
+            "proof cache regression check is incomplete")
+    result["cachecheck"] = {k: v for k, v in checksums.items() if k not in ("tools", "rows")}
+    result["cachecheck"]["steps"] = len(checksums["rows"])
+    if scale:
+        bench_dir = work / "build/toolbench"
+        try:
+            run("toolbench", sys.executable, "-I", "-B", "hol/toolbench.py", bench_dir,
+                "--profile", "iterate", "--jobs", "4", "--budget")
+        finally:
+            if (bench_dir / "result.json").is_file():
+                shutil.copyfile(bench_dir / "result.json", out / "toolbench.json")
+        rebuild = json.loads((out / "toolbench.json").read_text())
+        require(rebuild["passed"] and rebuild["budget"]["passed"] and rebuild["budget"]["profile"] == "iterate"
+                and rebuild["budget"]["sha256"] == sha(work / "hol/toolbench.json"),
+                "toolchain regression check is incomplete")
+        result["toolbench"] = dict(budget=rebuild["budget"]["sha256"], median=rebuild["median"]["iterate"],
+                                   target_bytes=rebuild["budget"]["target_bytes"])
+        large = measured("scale", work / "build/scale", "--jobs", "4", "--budget")
+        require(large["strict"] and large["replay_tools"] == replay_used and large["functions"] >= 205
+                and large["budget"]["passed"] and large["budget"]["sha256"] == sha(work / "hol/scale.json"),
+                "scale regression check is incomplete")
+        result["scale"] = {k: large[k] for k in ("functions", "seconds", "replay", "edit_replay", "changed_groups")}
+        result["scale"]["budget"] = large["budget"]["sha256"]
+    result["performance"] = performance(work, out, scale, series)
     run("demo", sys.executable, "-I", "-B", "hol/demo.py", tools, out / "demo")
     run("restored-manifest", "sh", "-ec", 'cd "$1" && shasum -a 256 -c SHA256SUMS', "check", restored)
     copy = relocated / "repacked.tar.gz"

@@ -127,6 +127,9 @@ pub fn on() -> bool {
 fn loaded(s: &mut Store, file: &str) {
     if !s.loaded {
         s.loaded = true;
+        if std::env::var("PEL_FRESH").is_ok_and(|v| v == "1") {
+            return;
+        }
         let text = std::fs::read_to_string(file).unwrap_or_default();
         s.old = parse(&text);
         s.shapes = shapes(&text);

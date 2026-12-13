@@ -1,0 +1,9 @@
+pub fn write_sample(bytes: &mut [u8], at: usize, index: usize, value: usize) -> (end: usize)
+    requires at % Reading::align() == 0, at + Reading::size() <= bytes.len(), index < Reading::count(samples), value < 65536
+    ensures
+        end == at + Reading::size(),
+        bytes == Reading::updated(old(bytes), at, samples, index, value)
+{
+    Reading::write(bytes, at, samples, index, value);
+    return at + Reading::size();
+}

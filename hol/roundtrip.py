@@ -239,6 +239,118 @@ class Source:
             else:
                 return e
 
+    def layout(self):
+        self.need('layout')
+        packed = self.eat('packed')
+        name = self.name()
+
+        def length():
+            n = fold(self.expr())
+            if n is None or not 0 < n < 2**64:
+                raise No('expected a positive constant in layout ' + name)
+            return n
+
+        requested = None
+        if self.eat('align'):
+            self.need('(')
+            requested = length()
+            self.need(')')
+            if packed or requested.bit_count() != 1:
+                raise No('invalid alignment on ' + name)
+        self.need('{')
+        offset, alignment = 0, 1
+        fields = {}
+
+        def field():
+            nonlocal offset, alignment
+            key = self.name()
+            if key in fields:
+                raise No('duplicate field ' + name + '.' + key)
+            self.need(':')
+            array = self.eat('[')
+            ty = self.name()
+            match = re.fullmatch(r'u(16|32|64)(le|be)?', ty)
+            if match:
+                unit = int(match[1]) // 8
+            elif ty in ('u8', 'usize'):
+                unit = 1 if ty == 'u8' else 8
+            else:
+                raise No('unknown field type ' + ty)
+            count = None
+            if array:
+                self.need(';')
+                count = length()
+                self.need(']')
+            if not packed:
+                offset += -offset % unit
+                alignment = max(alignment, unit)
+            width = unit * (count or 1)
+            order = 'byte' if unit == 1 else 'big' if ty.endswith('be') else 'little'
+            fields[key] = dict(name=key, type=ty, offset=offset, bytes=width, stride=unit, count=count, order=order)
+            offset += width
+
+        self.list('}', field)
+        if not fields or requested is not None and alignment > requested:
+            raise No('invalid fields or alignment on ' + name)
+        alignment = requested or alignment
+        size = offset + (-offset % alignment)
+        if size >= 2**64:
+            raise No('layout overflows the address space')
+        return dict(name=name, fields=list(fields.values()), size=size, packed=packed, align=alignment)
+
+    def layout_member(self, record, op):
+        self.need('(')
+        if op in ('size', 'align'):
+            self.need(')')
+            return ('num', record[op])
+        if op in ('read', 'updated'):
+            data = self.expr()
+            self.need(',')
+            pos = self.expr()
+            self.need(',')
+        name = self.name()
+        field = next((f for f in record['fields'] if f['name'] == name), None)
+        if field is None:
+            raise No('unknown field ' + record['name'] + '.' + name)
+        if op in ('offset', 'width', 'stride', 'count'):
+            self.need(')')
+            value = field['bytes' if op == 'width' else op]
+            return ('num', 1 if value is None else value)
+        if op not in ('read', 'updated'):
+            raise No('unexpected layout operation in a contract')
+        step = field['stride']
+        if field['count'] is not None:
+            self.need(',')
+            index = self.expr()
+            if step > 1:
+                index = ('bin', '*', index, ('num', step))
+            pos = index if pos == ('num', 0) else ('bin', '+', pos, index)
+
+        def advance(base, delta):
+            if delta == 0:
+                return base
+            if base[0] == 'num':
+                return ('num', base[1] + delta)
+            return ('bin', '+', base, ('num', delta))
+
+        origin = advance(pos, field['offset'])
+        positions = [advance(origin, j) for j in range(step)]
+        significant = positions if field['order'] == 'big' else positions[::-1]
+        if op == 'read':
+            self.need(')')
+            value = ('idx', data, significant[0])
+            for byte in significant[1:]:
+                value = ('bin', '+', ('bin', '*', value, ('num', 256)), ('idx', data, byte))
+            return value
+        self.need(',')
+        value = self.expr()
+        self.need(')')
+        for pos in positions:
+            divisor = 256 ** (step - significant.index(pos) - 1)
+            part = value if divisor == 1 else ('bin', '/', value, ('num', divisor))
+            data = ('call', '#put', [data, pos, ('cast', part, 'u8')])
+        return data
+
     def primary(self):
         k, v = self.peek()
         if k == 'num':
@@ -314,6 +426,8 @@ class Source:
             name += '::' + self.name()
         if self.eat('::'):
             variant = self.name()
+            if ('layout', name) in self.consts:
+                return self.layout_member(self.consts[('layout', name)], variant)
             args = self.list(')', self.expr) if self.eat('(') else []
             return ('call', name + '_' + variant, args)
         if self.eat('('):
@@ -446,29 +560,64 @@ def rename(e, names):
 SPECS = {}
 
 
+def declarations(all_tokens, structs):
+    pending = []
+    for toks in all_tokens:
+        for i, token in enumerate(toks[:-2]):
+            if toks[i + 1][0] == 'id' and (
+                    token == ('id', 'layout') or token == ('id', 'const') and toks[i + 2] == ('sym', ':')):
+                pending.append((toks, i))
+    consts = {}
+    while pending:
+        again = []
+        error = None
+        for toks, i in pending:
+            s = Source(toks, consts, structs)
+            s.p = i
+            try:
+                if s.at('layout'):
+                    value = s.layout()
+                    key = ('layout', value['name'])
+                else:
+                    s.need('const')
+                    key = s.name()
+                    s.need(':')
+                    s.type()
+                    if not s.eat('='):
+                        continue
+                    value = fold(s.expr())
+                    if value is None:
+                        again.append((toks, i))
+                        continue
+            except No as e:
+                if toks[i] == ('id', 'layout'):
+                    error = e
+                again.append((toks, i))
+                continue
+            if key in consts and consts[key] != value and isinstance(key, tuple):
+                raise No('inconsistent layout ' + key[1])
+            consts[key] = value
+        if len(again) == len(pending):
+            if error is not None:
+                raise error
+            break
+        pending = again
+    return consts
+
+
+def layout_manifest(text):
+    definitions = declarations([lex(text)], {})
+    names = sorted(k for k in definitions if isinstance(k, tuple))
+    return dict(schema='pel-layout-1', layouts=[definitions[k] for k in names])
+
+
 def read_source(texts, bodies=None):
-    consts, structs, enums, fns = {}, {}, {}, {}
-    for text in texts:
-        shapes(lex(text), structs, enums)
-    for _ in range(2):
-        for text in texts:
-            toks = lex(text)
-            for i in range(len(toks) - 3):
-                if toks[i] == ('id', 'const') and toks[i + 1][0] == 'id' and toks[i + 2] == ('sym', ':'):
-                    s = Source(toks, consts, structs)
-                    s.p = i + 1
-                    try:
-                        name = s.name()
-                        s.need(':')
-                        s.type()
-                        if s.eat('='):
-                            v = fold(s.expr())
-                            if v is not None:
-                                consts[name] = v
-                    except No:
-                        pass
-    for text in texts:
-        toks = lex(text)
+    structs, enums, fns = {}, {}, {}
+    all_tokens = [lex(text) for text in texts]
+    for toks in all_tokens:
+        shapes(toks, structs, enums)
+    consts = declarations(all_tokens, structs)
+    for toks in all_tokens:
         s = Source(toks, consts, structs)
         while s.p < len(toks):
             if s.at('const') and s.peek(1)[0] == 'id' and s.peek(2) == ('sym', ':'):
@@ -790,6 +939,8 @@ def back(t, ctx):
             return ('bool', False)
         if v == 'SNil':
             return ('call', '#nil', [])
+        if v == 'n_read' and ctx.get('observed'):
+            return ('call', '#m.count', [('var', 'read')])
         if v.startswith('v_'):
             x = v[2:]
             return ('old', x) if ctx['after'] and x in ctx['mut'] else ('var', x)
@@ -1298,10 +1449,41 @@ def faces(build):
         if not name.endswith('_face.thy') and not name.endswith('_shape.thy'):
             continue
         text = open(os.path.join(build, name)).read()
-        for m in re.finditer(r'define pel_(\w+?)_(requires|ensures|vrequires|vensures)((?: \([^()]*\))*) =\s*(.*?);\n', text, re.S):
+        for m in re.finditer(r'define pel_(\w+?)_(requires|ensures|vrequires|vensures|may)((?: \([^()]*\))*) =\s*(.*?);\n', text, re.S):
             binders = re.findall(r'\((\w+\'*):([^()]*)\)', m.group(3))
             out.setdefault(m.group(1), {})[m.group(2)] = (binders, m.group(4))
     return out
+
+
+def observations(name, f, face, ctx):
+    bounds = [x for x in f.get('extra', []) if x[0] == 'reads']
+    if not bounds and 'may' not in face:
+        return 0
+    if len(bounds) != 1 or 'may' not in face:
+        raise No('source and logic disagree on the reads clause')
+    binders, text = face['may']
+    if binders != face['requires'][0] + [('t', 'elog'), ('t1', 'elog')]:
+        raise No('unexpected input or event binders')
+    h = Hol(hlex(text))
+    t = h.term()
+    if (h.p != len(h.t) or t[:2] != ('app', ('id', 'rd_ok')) or len(t[2]) != 4
+            or t[2][-2:] != [('id', 't'), ('id', 't1')]):
+        raise No('expected a bound on the added read events')
+    for label, value, term in zip(('times', 'bytes'), bounds[0][1:], t[2]):
+        a = lenless(norm(value, ctx))
+        b = lenless(back(term, ctx))
+        if a != b:
+            raise No(f'{label} bound differs in {name}, expected {show(a)}, got {show(b)}')
+    def count(e):
+        return isinstance(e, (tuple, list)) and (
+            e == ('call', '#m.count', [('var', 'read')]) or any(count(x) for x in e))
+    expected = [('s_read', 'seq')]
+    if count(f['ensures']):
+        expected.append(('n_read', 'num'))
+    args = face['ensures'][0]
+    if [x for x in args if x[0] in ('s_read', 'n_read')] != expected or args[-len(expected):] != expected:
+        raise No('read observations differ from the declared postcondition')
+    return 2
 
 
 def one(name, f, face, structs, enums):
@@ -1330,6 +1512,13 @@ def one(name, f, face, structs, enums):
         ctx['wire'] = {x for x, ty in f['params'] if name == 'main' and ty == 'i32'}
         if name == 'main' and part == 'ensures' and f['result'] and f['result'][1] == 'i32':
             ctx['signed_return'] = f['result'][0]
+        if part == 'requires' and not value:
+            try:
+                same += observations(name, f, face, ctx)
+            except (No, KeyError) as e:
+                lines.append(f'  {name}: reads: {e}')
+                bad += 1
+        ctx['observed'] = part == 'ensures' and 'may' in face
         written = f[part]
         texts = top_clauses(face[key][1])
         if texts == ['T']:
@@ -1577,7 +1766,7 @@ def attack(name, f, face, structs, enums):
     if 'error' in f or one(name, f, face, structs, enums)[1]:
         return 0, []
     value = 'vrequires' in face and 'vensures' in face
-    for part in ('requires', 'ensures'):
+    for part in (('requires', 'ensures', 'may') if 'may' in face and not value else ('requires', 'ensures')):
         key = 'v' + part if value else part
         binders, text = face[key]
         for at, old, new, changed in variants(text, binders):

@@ -20,6 +20,7 @@ type test struct {
 	Input, Output                            []byte
 	Failure, Terminal, Socket, Quota, Rounds bool
 	Full, ReadError, Rosetta                 bool
+	Handled, WouldBlock, WriteError          bool
 	File                                     *fileTest
 }
 
@@ -218,7 +219,20 @@ func check(t test) {
 		fileProgram(cmd, t)
 		return
 	}
-	if t.ReadError {
+	if t.WouldBlock {
+		var pipe [2]int
+		must(syscall.Pipe2(pipe[:], syscall.O_CLOEXEC))
+		r, w := os.NewFile(uintptr(pipe[0]), "reader"), os.NewFile(uintptr(pipe[1]), "writer")
+		defer r.Close()
+		defer w.Close()
+		must(syscall.SetNonblock(pipe[0], true))
+		n, err := w.Write(t.Input)
+		must(err)
+		if n != len(t.Input) {
+			panic("incomplete nonblocking fixture")
+		}
+		cmd.Stdin = r
+	} else if t.ReadError || t.Handled {
 		f, err := os.Open("/tmp")
 		must(err)
 		defer f.Close()
@@ -246,6 +260,12 @@ func check(t test) {
 		stdout, err = socketTest(cmd, t)
 	} else if t.Rounds {
 		stdout, err = roundTest(cmd, t)
+	} else if t.WriteError {
+		f, e := os.Open("/tmp")
+		must(e)
+		defer f.Close()
+		cmd.Stdout = f
+		err = cmd.Run()
 	} else if t.Full {
 		f, e := os.CreateTemp(cmd.Dir, "response")
 		must(e)
@@ -260,7 +280,7 @@ func check(t test) {
 	if ctx.Err() != nil {
 		panic(t.Name + " timed out")
 	}
-	if t.Full || t.ReadError {
+	if t.Full || t.ReadError || t.WriteError {
 		if err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 2 || !bytes.Equal(stdout, t.Output) {
 			panic(fmt.Sprintf("%s returned %v and %d bytes, expected exit 2 and %d bytes", t.Name, err, len(stdout), len(t.Output)))
 		}
@@ -294,17 +314,19 @@ func verify() {
 
 func verifyPlan(data []byte, label string) {
 	var kits []struct {
-		Kit, Policy, Expected, Extract, Model string
-		Linked                                []string
+		Kit, Policy, Expected, Extract, Model, Symbol string
+		Linked                                        []string
 	}
 	must(json.Unmarshal(data, &kits))
 	for _, k := range kits {
 		args := []string{"--library", k.Kit, "--policy", k.Policy, "--json"}
-		if k.Extract != "" {
+		if k.Symbol != "" {
+			args = []string{k.Kit, "--policy", k.Policy, "--symbol", k.Symbol, "--json"}
+		} else if k.Extract != "" {
 			args = []string{k.Kit, "--policy", k.Policy, "--extract", k.Extract, "--json"}
-			if k.Model != "" {
-				args = append(args, "--model", k.Model)
-			}
+		}
+		if k.Model != "" {
+			args = append(args, "--model", k.Model)
 		}
 		for _, name := range k.Linked {
 			args = append(args, "--linked", name)
@@ -324,10 +346,11 @@ func verifyPlan(data []byte, label string) {
 }
 
 type production struct {
-	Project, Policy, Receipt string
-	Lock, Review             []byte
-	Serve                    bool
-	Sample                   test
+	Project, Policy, Receipt, Symbol string
+	Linked                           []string
+	Lock, Review                     []byte
+	Serve                            bool
+	Sample                           test
 }
 
 const linuxTools = "/Linux Pel"
@@ -374,19 +397,41 @@ func produce(p production) {
 	bundle := dir + "/new.pack"
 	args := []string{"pack", project, "-o", bundle}
 	suffix := ".linux"
-	if p.Serve {
+	if p.Symbol != "" {
+		suffix = ""
+	} else if p.Serve {
 		args = append(args, "--serve")
 		suffix = ".serve"
 	}
 	pel("", args...)
 	image := project + "/build/" + p.Project + suffix
-	actual := pel("", "verify", bundle, "--policy", p.Policy, "--elf", image, "--extract", dir+"/checked", "--json")
+	verify := []string{"verify", bundle, "--policy", p.Policy, "--json"}
+	if p.Symbol == "" {
+		verify = append(verify, "--elf", image, "--extract", dir+"/checked")
+		p.Sample.Binary = dir[1:] + "/checked"
+	} else {
+		verify = append(verify, "--symbol", p.Symbol)
+		for _, name := range p.Linked {
+			verify = append(verify, "--linked", name)
+		}
+	}
+	actual := pel("", verify...)
+	if p.Symbol != "" {
+		var receipt struct {
+			Body string `json:"function_sha256"`
+		}
+		must(json.Unmarshal(actual, &receipt))
+		contents, err := os.ReadFile(image)
+		must(err)
+		if receipt.Body != fmt.Sprintf("%x", sha256.Sum256(contents)) {
+			panic("Linux function image differs for " + p.Project)
+		}
+	}
 	expected, err := os.ReadFile(p.Receipt)
 	must(err)
 	if !bytes.Equal(expected, actual) {
 		panic(fmt.Sprintf("Linux producer receipt differs for %s\n%s\n%s", p.Project, expected, actual))
 	}
-	p.Sample.Binary = dir[1:] + "/checked"
 	check(p.Sample)
 	main := project + "/main.pel"
 	source, err := os.ReadFile(main)
@@ -440,6 +485,12 @@ func main() {
 	}
 	if plan, err := os.ReadFile("/libraries.json"); err == nil {
 		verifyPlan(plan, "LIBRARIES")
+	}
+	if plan, err := os.ReadFile("/atomics.json"); err == nil {
+		verifyPlan(plan, "ATOMICS")
+	}
+	if plan, err := os.ReadFile("/regions.json"); err == nil {
+		verifyPlan(plan, "REGIONS")
 	}
 	if plan, err := os.ReadFile("/services.json"); err == nil {
 		verifyPlan(plan, "SERVICES")

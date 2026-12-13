@@ -1,0 +1,7 @@
+pub fn flag(x: usize, y: usize) -> (r: usize)
+    ensures
+        x == y ==> r == 1,
+        x != y ==> r == 0
+{
+    return select_one(x, y, 1, 0);
+}

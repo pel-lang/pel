@@ -10,7 +10,7 @@ thread_local! {
     static CACHE: RefCell<HashMap<&'static str, Thm>> = RefCell::new(HashMap::new());
 }
 
-pub fn fresh(hint: &str, ty: &Type) -> Res<Term> {
+pub fn fresh_name(hint: &str) -> String {
     let n = COUNT.with(|c| {
         if c.get() == 0 {
             if let Some(v) = std::env::var("PEL_COUNT").ok().and_then(|v| v.parse().ok()) {
@@ -21,7 +21,11 @@ pub fn fresh(hint: &str, ty: &Type) -> Res<Term> {
         c.get()
     });
     let base = hint.split('%').next().unwrap_or("x");
-    Term::var(&format!("{base}%{n}"), ty.clone())
+    format!("{base}%{n}")
+}
+
+pub fn fresh(hint: &str, ty: &Type) -> Res<Term> {
+    Term::var(&fresh_name(hint), ty.clone())
 }
 
 fn cached(name: &'static str, make: impl FnOnce() -> Res<Thm>) -> Res<Thm> {

@@ -184,7 +184,14 @@ fn interface_as(items: &[Item], known: &[Item], compiled: bool) -> Res<String> {
             return no(f.line, "a parameter named read");
         }
     }
-    let gread = if reads.is_some() { " (s_read:seq)" } else { "" };
+    let observation = crate::observation::Observation::of(f);
+    let (one, many) = (observation.contract(false), observation.contract(true));
+    let gread = if reads.is_some() {
+        after.insert(crate::observation::COUNT.into(), Place::Value("n_read".into()));
+        observation.binders()
+    } else {
+        ""
+    };
     let clauses = |list: &[Expr], scope| -> Res<String> {
         let parts: Res<Vec<_>> = list.iter().map(|e| spec(e, scope, false)).collect();
         Ok(join(&parts?, "/\\", "T"))
@@ -308,7 +315,7 @@ fn interface_as(items: &[Item], known: &[Item], compiled: bool) -> Res<String> {
                 Some((k, b)) => out += &format!(
                     "define {name}_may{list} (t:elog) (t1:elog) =\n  rd_ok ({k}) ({b}) t t1;\n\n\
                      define {name}_call{list} (t:elog) (Q:num -> (num -> seq) -> elog -> bool) =\n  \
-                     contract_evn ({name}_requires {args}) ({k}) ({b}) (\\w v g. {} g) t Q;\n\n",
+                     {many} ({name}_requires {args}) ({k}) ({b}) (\\w v g. {} g) t Q;\n\n",
                     post(f, &format!("{args}{ws}"), "v")?
                 ),
             }
@@ -356,10 +363,10 @@ fn interface_as(items: &[Item], known: &[Item], compiled: bool) -> Res<String> {
                 out += &format!(
                     "define {name}_may{list} (t:elog) (t1:elog) =\n  rd_ok ({k}) ({b}) t t1;\n\n\
                      define {name}_call{list} (t:elog) (Q:num -> seq -> elog -> bool) =\n  \
-                     contract_ev ({name}_requires {args}) ({k}) ({b}) (\\w v g. {} g) t Q;\n\n",
+                     {one} ({name}_requires {args}) ({k}) ({b}) (\\w v g. {} g) t Q;\n\n",
                     post(f, &format!("{args} w"), "v")?
                 );
-                return Ok(spec_ev(out, &name, &names_of(f, &g), format!("(\\v w t1. !h1. sq_len w = r {m} /\\ (!i. i < r {m} ==> h1 (r {n} + i) = sq_at w i) ==> Q v h1 t1)", m = n + 1), &seen_of(f, &g), "contract_ev_more"));
+                return Ok(spec_ev(out, &name, &names_of(f, &g), format!("(\\v w t1. !h1. sq_len w = r {m} /\\ (!i. i < r {m} ==> h1 (r {n} + i) = sq_at w i) ==> Q v h1 t1)", m = n + 1), &seen_of(f, &g), &format!("{one}_more")));
             }
             out += &format!(
                 "define {name}_call{list} (Q:num -> seq -> bool) =\n  \
@@ -390,7 +397,7 @@ fn interface_as(items: &[Item], known: &[Item], compiled: bool) -> Res<String> {
         }
     };
     if reads.is_some() {
-        return Ok(spec_ev(out, &name, &names_of(f, &g), qpost, &seen_of(f, &g), "contract_evn_more"));
+        return Ok(spec_ev(out, &name, &names_of(f, &g), qpost, &seen_of(f, &g), &format!("{many}_more")));
     }
     out += &format!(
         "define {name}_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (Q:num -> (num -> num) -> bool) =\n  \
@@ -479,22 +486,26 @@ fn evented(f: &FnDef, g: &Signature, mut out: String, times: &Expr, bytes: &Expr
     if after.insert(result.clone(), Place::Logic).is_some() || after.insert("read".to_string(), Place::Slice(1000, "(sq_at s_read)".to_string())).is_some() {
         return no(f.line, "the result name or a parameter named read");
     }
+    after.insert(crate::observation::COUNT.into(), Place::Value("n_read".into()));
     let clauses = |list: &[Expr], scope| -> Res<String> {
         let parts: Res<Vec<_>> = list.iter().map(|e| spec(e, scope, false)).collect();
         Ok(join(&parts?, "/\\", "T"))
     };
     let (requires, ensures) = (clauses(&f.requires, &g.before)?, clauses(&f.ensures, &after)?);
     let (k, b) = (spec(times, &g.before, false)?, spec(bytes, &g.before, false)?);
+    let observation = crate::observation::Observation::of(f);
+    let one = observation.contract(false);
+    let gread = observation.binders();
     let (args, list) = (g.args.join(" "), &g.list);
     let (names, facts, actual) = given(f, g);
     let perms = perms_of(g);
     let seen = seen_of(f, g);
     out += &format!("define {name}_requires{list} =\n  {requires};\n\n");
-    out += &format!("define {name}_ensures{list} (t_{x}:seq) (v_{result}:num) (s_read:seq) =\n  {ensures};\n\n");
+    out += &format!("define {name}_ensures{list} (t_{x}:seq) (v_{result}:num){gread} =\n  {ensures};\n\n");
     out += &format!("define {name}_writes = \\r p. owned {perms} (lens r) r p;\n\n");
     out += &format!("define {name}_may{list} (t:elog) (t1:elog) =\n  rd_ok ({k}) ({b}) t t1;\n\n");
     out += &format!("define {name}_allowed (a:num -> num) (h:num -> num) (t:elog) (t1:elog) =\n  {name}_may {seen} t t1;\n\n");
-    out += &format!("define {name}_call{list} (t:elog) (Q:num -> seq -> elog -> bool) =\n  contract_ev ({name}_requires {args}) ({k}) ({b}) (\\w v g. {name}_ensures {args} w v g) t Q;\n\n");
+    out += &format!("define {name}_call{list} (t:elog) (Q:num -> seq -> elog -> bool) =\n  {one} ({name}_requires {args}) ({k}) ({b}) (\\w v g. {name}_ensures {args} w v g) t Q;\n\n");
     out += &format!(
         "define {name}_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (t:elog) (Q:num -> (num -> num) -> elog -> bool) =\n  \
          (?t0. t = elog_of t0) /\\ ?{}. {} /\\\n    {name}_call {} t (\\v w t1. !h1. sq_len w = r {m} /\\ (!i. i < r {m} ==> h1 (r {n} + i) = sq_at w i) ==> Q v h1 t1);\n\n",
@@ -507,7 +518,7 @@ fn evented(f: &FnDef, g: &Signature, mut out: String, times: &Expr, bytes: &Expr
          proof intro; have a \"{name}_spec U V r h t Q\" {{ assumption }}; unfold_at a [{name}_spec_def]; exists \"t0\"; assumption qed\n\n"
     );
     let call = format!("{name}_call {} t (\\v w t1. !h1. sq_len w = r {m} /\\ (!i. i < r {m} ==> h1 (r {n} + i) = sq_at w i) ==> Q v h1 t1)", actual.join(" "));
-    out += &guarded(&name, &names, &call, "contract_ev_more");
+    out += &guarded(&name, &names, &call, &format!("{one}_more"));
     Ok(out)
 }
 

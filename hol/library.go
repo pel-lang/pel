@@ -367,7 +367,7 @@ func verifyLibrary(args []string) {
 	var protocol protocolCheck
 	for _, c := range codes {
 		path := filepath.Join(proofs, c.name+".pack")
-		result := verifyOne(path, reviewed.Exports[c.name], cache, model, "", "")
+		result := verifyOne(path, reviewed.Exports[c.name], cache, model, "", "", functionLink{})
 		protocol.collect(reviewed.Name, c.name, reviewed.Exports[c.name])
 		if family == abstractFormat {
 			sameRepresentation(&report.Representation, result.Representation)

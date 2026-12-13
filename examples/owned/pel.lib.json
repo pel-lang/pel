@@ -1,0 +1,11 @@
+{
+  "name": "owned",
+  "version": "1.0.0",
+  "exports": [
+    "push",
+    "enqueue",
+    "recycle",
+    "refill",
+    "prefix"
+  ]
+}

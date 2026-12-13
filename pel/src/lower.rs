@@ -34,10 +34,6 @@ pub fn take_ghosts() -> Vec<String> {
 
 pub const FLOATS: [(&str, &str); 2] = [("f64_add", "fadd"), ("f64_mul", "fmul")];
 
-fn ghostly(e: &Expr) -> bool {
-    format!("{e:?}").contains("Var(\"read\")")
-}
-
 pub fn take_stops() -> Vec<Option<usize>> {
     STOPS.with(|n| std::mem::take(&mut *n.borrow_mut()))
 }
@@ -159,11 +155,12 @@ pub(crate) fn record_loop(own: String, measure: String, ret: Option<(usize, usiz
 pub(crate) fn ghost_split(invariants: &[Expr], scope: &Scope) -> Res<(Vec<String>, String)> {
     let (mut own, mut ghost) = (vec![], vec![]);
     for e in invariants {
-        match !scope.contains_key("read") && ghostly(e) {
+        match !scope.contains_key("read") && crate::observation::mentions(e) {
             false => own.push(spec(e, scope, false)?),
             true => {
                 let mut seen = scope.clone();
                 seen.insert("read".into(), Place::Slice(1000, "(sq_at s_read)".into()));
+                seen.insert(crate::observation::COUNT.into(), Place::Value("n_read".into()));
                 ghost.push(spec(e, &seen, false)?);
             }
         }

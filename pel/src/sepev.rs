@@ -23,6 +23,7 @@ pub fn shape(items: &[Item], face: &str) -> Res<String> {
 
 pub struct Ev {
     pub head: String,
+    pub counted: bool,
     pub own: (String, String),
     pub kids: Vec<(String, Option<(Vec<String>, String, String)>)>,
     pub path: Vec<(String, Option<(String, String)>)>,
@@ -43,6 +44,10 @@ pub fn on() -> bool {
 
 fn with<T>(f: impl FnOnce(&mut Ev) -> T) -> Option<T> {
     EV.lock().ok().and_then(|mut g| g.as_mut().map(f))
+}
+
+pub(super) fn counted() -> bool {
+    with(|e| e.counted).unwrap_or(false)
 }
 
 fn log() -> String {
@@ -72,19 +77,19 @@ pub(super) fn call(cx: &Ctx, pc: usize, regs: Vec<Val>, list: Vec<Pt>) -> Res<St
         },
     };
     let c = cx.callees.get(idx).ok_or("sep: callee index")?.clone();
-    let mv = may(&c);
     let tp = log();
     let cs = super::shape(cx.out, &c)?;
+    let mv = may(&c).map(|(params, k, n)| {
+        let (k, n) = crate::observation::bounds(k, n, cs.scalars.iter().map(|(x, v)| (x, v)));
+        (params, k, n)
+    });
     if cs.outs.len() != cs.pieces.iter().filter(|p| p.mutable).count() {
         return Err(format!("sep: the outputs of {c} are not its mutable pieces"));
     }
-    let val = |k: usize| -> Res<String> {
-        match regs.get(k) {
-            Some(Val::Orig(j)) => Ok(format!("r {j}")),
-            Some(Val::Num(v)) => Ok(v.to_string()),
-            Some(Val::T(t)) => Ok(t.clone()),
-            _ => Err(format!("sep: argument register {k} of {c} is not known")),
-        }
+    let mut regs = regs;
+    let named_args = cs.name_arguments(&mut regs, site);
+    let val = |k: usize| {
+        regs.get(k).and_then(Val::text).ok_or_else(|| format!("sep: argument register {k} of {c} is not known"))
     };
     let mut list = list;
     let (mut pre, mut splits) = (vec![], vec![]);
@@ -136,9 +141,10 @@ pub(super) fn call(cx: &Ctx, pc: usize, regs: Vec<Val>, list: Vec<Pt>) -> Res<St
         }
         a
     };
+    let read = cs.observation.args(&format!("e{site}"));
     let post = match &mv {
         Some((_, k, n)) => format!(
-            "\\v zs t1. ?{}e{site}. zs = {} /\\ t1 = eapp e{site} {tp} /\\ reads_only e{site} /\\ ecount e{site} <= {} /\\ elen e{site} <= {} /\\ pel_{c}_ensures {act}{outs_o}{} (gread e{site}){}",
+            "\\v zs t1. ?{}e{site}. zs = {} /\\ t1 = eapp e{site} {tp} /\\ reads_only e{site} /\\ ecount e{site} <= {} /\\ elen e{site} <= {} /\\ pel_{c}_ensures {act}{outs_o}{}{read}{}",
             os.iter().map(|o| format!("{o} ")).collect::<String>(),
             list_text(&zs),
             inst(k),
@@ -199,7 +205,7 @@ pub(super) fn call(cx: &Ctx, pc: usize, regs: Vec<Val>, list: Vec<Pt>) -> Res<St
     cx.fl.depth.set(cx.fl.depth.get() - 1);
     let next = next?;
     let next_sx = crate::sepsub::wrap_all(&joins, &back.replace("%NEXT%", &format!("symex [kregs_def, clob_def] >> {{ {next} }}")));
-    let et = format!("pel_{c}_ensures {act}{outs_o}{}{}", vt(&format!("(k{site} 0)")), if mv.is_some() { format!(" (gread e{site})") } else { String::new() });
+    let et = format!("pel_{c}_ensures {act}{outs_o}{}{}", vt(&format!("(k{site} 0)")), if mv.is_some() { read } else { String::new() });
     let le = match &mv {
         Some(_) => format!("have le{site} \"lg{site} = eapp e{site} {tp}\" {{ assumption }}\n        "),
         None => format!("have le{site} \"lg{site} = eapp Enil {tp}\" {{ assumption }}\n        "),
@@ -249,7 +255,7 @@ pub(super) fn call(cx: &Ctx, pc: usize, regs: Vec<Val>, list: Vec<Pt>) -> Res<St
     for (k, y, rest) in pulls.iter().rev() {
         text = format!("{{ apply cs_pull \"{k}\" \"{y}\" \"{rest}\" >> {{ {{ simp [pcount_def] }} | {{ simp [pnth_def, pdel_def] }} | {text} }} }}");
     }
-    Ok(crate::sepsub::wrap_all(&pre, &text))
+    Ok(crate::sepsub::wrap_all(&named_args, &crate::sepsub::wrap_all(&pre, &text)))
 }
 
 fn use_ev(lemma: &str, c: &str, cs: &Shape, mine: &[Pt], order: &[usize], m: &(Vec<String>, String, String)) -> Res<String> {
@@ -298,7 +304,9 @@ fn use_ev(lemma: &str, c: &str, cs: &Shape, mine: &[Pt], order: &[usize], m: &(V
         false => sub(&cs.bounds),
     };
     let ws: Vec<String> = (0..nm).map(|j| format!("w{j}")).collect();
-    let cont = format!("!{} v e h1. reads_only e ==> {kn} ==> pel_{c}_ensures {act}{outs}{vt} (gread e){vb} ==> stars ({}) U V (feet_d ({yt})) (feet_e ({yt})) h1 ==> (Q:num -> (num -> num) -> elog -> bool) v h1 (eapp e t)", ws.join(" "), list_text(&zs)).replace("!  v e h1", "!v e h1").replace("! v e h1", "!v e h1");
+    let read = cs.observation.args("e");
+    let defs = cs.observation.definitions();
+    let cont = format!("!{} v e h1. reads_only e ==> {kn} ==> pel_{c}_ensures {act}{outs}{vt}{read}{vb} ==> stars ({}) U V (feet_d ({yt})) (feet_e ({yt})) h1 ==> (Q:num -> (num -> num) -> elog -> bool) v h1 (eapp e t)", ws.join(" "), list_text(&zs)).replace("!  v e h1", "!v e h1").replace("! v e h1", "!v e h1");
     let mut ex = vec![];
     for p in &cs.params {
         let j = cs.pieces.iter().position(|x| x.seq == *p).ok_or("sep: param")?;
@@ -326,7 +334,7 @@ fn use_ev(lemma: &str, c: &str, cs: &Shape, mine: &[Pt], order: &[usize], m: &(V
          {haves}have kq \"{cont}\" {{ assumption }}\n  \
          unfold_at ho [{lay}]\n  \
          unfold_at hs [{lay}]\n  \
-         rewrite [pel_{c}_spec2_eq, pel_{c}_spec2_def, pel_{c}_layout_def, pel_{c}_pieces_def, pel_{c}_call_def, contract_ev_def, contract_evn_def, {lay}, {}]\n  \
+         rewrite [pel_{c}_spec2_eq, pel_{c}_spec2_def, pel_{c}_layout_def, pel_{c}_pieces_def, pel_{c}_call_def, {defs}, {lay}, {}]\n  \
          split\n  \
          {{ assumption }}\n  \
          {{ exists {}\n  \
@@ -383,13 +391,19 @@ pub(super) fn close(text: String) -> String {
         }
     }
     let upd = "UPDATE_def, kregs_def, clob_def";
+    let joined = if es.len() > 1 { "gread_split, " } else { "" };
+    let values = if counted() {
+        " | { intro; ifs; { assumption | arith | { seqs; { assumption | arith | simp [] } } } } | { focus [h]; relevant; auto [sq_at_put_if] }"
+    } else {
+        ""
+    };
     let alts = format!(
         "{{ rewrite [ro_app_eq]; conjs >> {{ assumption | {{ apply ro_nil }} }} }} | {{ apply ro_nil }} | arith | {{ simp [ecount_app, ecount_nil]; arith }} | {{ simp [elen_app, elen_nil, sq_len_sub]; arith }} | {{ simp_all [elen_app, elen_nil, sq_len_sub]; arith }} | \
-         {{ unfold [pel_{n}_ensures_def, {}diff_cancel]; simp [gread_len, elen_app, elen_nil, {upd}, sq_at_put_if, sq_len_put]; conjs >> {{ assumption | arith | {{ intro; arith }} | {{ diffs; arith }} | {{ wordsr []; arith }} }} }} | ",
+         {{ unfold [pel_{n}_ensures_def, {}diff_cancel]; simp [{joined}gread_len, elen_app, elen_nil, ecount_app, ecount_nil, {upd}, sq_at_put_if, sq_len_put]; conjs >> {{ assumption | arith | {{ intro; arith }} | {{ diffs; arith }} | {{ wordsr []; arith }}{values} }} }} | ",
         super::specs()
     );
     let e = format!("unfold [pel_{n}_ensures_def, ");
-    text.replace(&e, &format!("{e}gread_len, elen_app, elen_nil, "))
+    text.replace(&e, &format!("{e}gread_len, elen_app, elen_nil, ecount_app, ecount_nil, "))
         .replacen("unfold [fpost_def, ", &format!("{step}unfold [fpost_def, "), 1).replacen("{ apply_some cq >> { assumption | ", &format!("{{ apply_some cq >> {{ assumption | {alts}"), 1)
 }
 
@@ -403,6 +417,7 @@ fn post_ev(name: &str, s: &Shape, args: &[String], k: &str, n: &str) -> String {
         true => String::new(),
         false => format!("{} ==> ", clauses(s)),
     };
+    let read = s.observation.args("e");
     let mut kn = format!("ecount e <= {k} ==> elen e <= {n}");
     for (p, a) in s.params.iter().zip(args) {
         kn = rename(&kn, p, &format!("SEQ{a}Q"));
@@ -411,7 +426,7 @@ fn post_ev(name: &str, s: &Shape, args: &[String], k: &str, n: &str) -> String {
         kn = kn.replace(&format!("SEQ{a}Q"), a);
     }
     format!(
-        "(!e{} v h1. reads_only e ==> {kn} ==> {cl}pel_{name}_ensures {}{}{v} (gread e){} ==> G v h1 (eapp e t))",
+        "(!e{} v h1. reads_only e ==> {kn} ==> {cl}pel_{name}_ensures {}{}{v}{read}{} ==> G v h1 (eapp e t))",
         ts.concat(),
         actual_of(s, args),
         ts.concat(),
@@ -502,9 +517,11 @@ pub(super) fn build(out: &Path, name: &str, fr: Fr) -> Res<String> {
         true => format!(" {}", s.vt),
         false => String::new(),
     };
+    let read = s.observation.args("e");
+    let defs = s.observation.definitions();
     let (cw, wv) = match s.outs.is_empty() {
-        true => (format!("!e v. reads_only e /\\ ecount e <= {} /\\ elen e <= {} /\\ pel_{n}_ensures {act}{v} (gread e){} ==> (!h1. G v h1 (eapp e t))", own.0, own.1, s.vb), "\"e\" \"v\"".to_string()),
-        false => (format!("!e w v. reads_only e /\\ ecount e <= {} /\\ elen e <= {} /\\ pel_{n}_ensures {act} {ensw}{v} (gread e){} ==> (!h1. {} ==> G v h1 (eapp e t))", own.0, own.1, s.vb, s.body), format!("\"e\" \"{wn}\" \"v\"")),
+        true => (format!("!e v. reads_only e /\\ ecount e <= {} /\\ elen e <= {} /\\ pel_{n}_ensures {act}{v}{read}{} ==> (!h1. G v h1 (eapp e t))", own.0, own.1, s.vb), "\"e\" \"v\"".to_string()),
+        false => (format!("!e w v. reads_only e /\\ ecount e <= {} /\\ elen e <= {} /\\ pel_{n}_ensures {act} {ensw}{v}{read}{} ==> (!h1. {} ==> G v h1 (eapp e t))", own.0, own.1, s.vb, s.body), format!("\"e\" \"{wn}\" \"v\"")),
     };
     let act_x = actual_of(&s, &xs);
     let contract = format!(
@@ -517,7 +534,7 @@ pub(super) fn build(out: &Path, name: &str, fr: Fr) -> Res<String> {
          {{ intro; apply pel_{n}_tri >> {{ assumption | simp [] | {{ simp [code_is_def] }} }} }}\n  \
          {{ intro\n    \
          have sp \"pel_{n}_spec U V r h t G\" {{ assumption }}\n    \
-         unfold_at sp [pel_{n}_spec2_eq, pel_{n}_spec2_def, pel_{n}_layout_def, pel_{n}_call_def, contract_ev_def, contract_evn_def]\n    \
+         unfold_at sp [pel_{n}_spec2_eq, pel_{n}_spec2_def, pel_{n}_layout_def, pel_{n}_call_def, {defs}]\n    \
          have hl \"holds (stars (pel_{n}_pieces r {params}) U V) h\" {{ assumption | {{ unfold [holds_stars, pel_{n}_pieces_def, all_ok_def, spread_def]; simp [] }} }}\n    \
          have ln \"{lens_p}\" {{ {{ have y \"holds (stars (pel_{n}_pieces r {params}) U V) h\" {{ assumption }}; unfold_at y [holds_stars, pel_{n}_pieces_def, all_ok_def, pok_def, spread_def]; conjs >> assumption }} | simp [] }}\n    \
          have cw \"{cw}\" {{ assumption }}\n    \
@@ -558,7 +575,7 @@ pub(super) fn head(pc: usize, l: usize, mes: &str, tr: &dyn Fn(&str) -> String) 
     let ev = format!("ev{pc}");
     let mut prem = format!("lg{pc} = eapp {ev} t /\\ reads_only {ev} /\\ ecount {ev} + {kr} * ({mes}) <= {own}");
     if !g.is_empty() && g != "T" {
-        let gt = tr(&g).replace("(sq_len s_read)", &format!("(elen {ev})")).replace("s_read", &format!("(gread {ev})"));
+        let gt = crate::observation::instantiate(&tr(&g), &format!("(elen {ev})"), &ev);
         prem.push_str(&format!(" /\\ {gt}"));
     }
     let saved = with(|e| std::mem::replace(&mut e.path, vec![(format!("lg{pc}"), Some((ev.clone(), String::new())))]))?;
@@ -593,8 +610,13 @@ pub(super) fn witness() -> Option<String> {
     les.reverse();
     let rw = les.iter().map(|l| format!("{l}, ")).collect::<String>();
     let upd = "UPDATE_def, kregs_def, clob_def, sq_at_put_if, sq_len_put";
+    let observed = if counted() {
+        format!("{{ simp [ecount_app, elen_app, elen_def, ecount_def, gread_len, {upd}]; focus [h]; relevant; auto }} | ")
+    } else {
+        String::new()
+    };
     Some(format!(
-        "{{ exists \"{w}\"; conjs >> {{ {{ simp [{rw}eapp_assoc, eapp_def] }} | {{ simp [ro_app_eq, reads_only_def]; conjs >> assumption }} | {{ simp [ecount_app, ecount_def, {upd}]; {{ arith | {{ diffs; arith }} }} }} | {{ simp [elen_app, elen_def, gread_len, {upd}]; {{ arith | {{ diffs; arith }} }} }} | assumption | {{ simp [{upd}]; {{ arith | {{ diffs; arith }} }} }} | {{ simp [UPDATE_def, kregs_def, clob_def]; intro; simp [gread_split, elen_app, elen_def, gread_len, sq_at_cat, sq_len_cat, sq_at_sub, sq_len_sub, sq_at_put_if, sq_len_put]; paths 300 [] }} | {{ intro; simp [{upd}, gread_split, elen_app, elen_def, gread_len, sq_at_cat, sq_len_cat, sq_at_sub, sq_len_sub]; brief {{ auto }} }} }} }}"
+        "{{ exists \"{w}\"; conjs >> {{ {{ simp [{rw}eapp_assoc, eapp_def] }} | {{ simp [ro_app_eq, reads_only_def]; conjs >> assumption }} | {{ simp [ecount_app, ecount_def, {upd}]; {{ arith | {{ diffs; arith }} }} }} | {{ simp [elen_app, elen_def, gread_len, {upd}]; {{ arith | {{ diffs; arith }} }} }} | {observed}assumption | {{ simp [{upd}]; {{ arith | {{ diffs; arith }} }} }} | {{ simp [UPDATE_def, kregs_def, clob_def]; intro; simp [gread_split, elen_app, elen_def, gread_len, sq_at_cat, sq_len_cat, sq_at_sub, sq_len_sub, sq_at_put_if, sq_len_put]; paths 300 [] }} | {{ intro; simp [{upd}, gread_split, elen_app, elen_def, gread_len, sq_at_cat, sq_len_cat, sq_at_sub, sq_len_sub]; brief {{ auto }} }} }} }}"
     ))
 }
 

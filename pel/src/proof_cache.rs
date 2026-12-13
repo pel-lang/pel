@@ -142,13 +142,20 @@ impl Products {
         if reflect || name.ends_with("_code") || name.ends_with("_draft") {
             files.push(format!("{name}.out"));
         }
-        for option in extras.chunks(3) {
-            let [flag, symbol, path] = option else {
-                return Err("incomplete prover option".into());
-            };
+        let mut options = extras.iter();
+        while let Some(flag) = options.next() {
+            let symbol = options.next().ok_or("incomplete prover option")?;
+            if flag == "--require" {
+                if symbol.is_empty() || symbol.chars().any(char::is_whitespace) {
+                    return Err("invalid required theorem name".into());
+                }
+                flags.push_str(&format!("{flag}\t{symbol}\n"));
+                continue;
+            }
             if flag != "--bytes" {
                 return Err(format!("unsupported prover option {flag}"));
             }
+            let path = options.next().ok_or("incomplete byte output")?;
             let file = Path::new(path)
                 .file_name()
                 .and_then(|s| s.to_str())
@@ -653,6 +660,22 @@ mod tests {
             assert_eq!(size(&usage), Some(0));
             assert!(!remaining.exists());
         });
+    }
+
+    #[test]
+    fn exported_theorem_names_affect_reuse_while_output_directories_do_not() {
+        let key = |args: &[&str]| {
+            let args: Vec<_> = args.iter().map(|s| (*s).to_owned()).collect();
+            Products::theory("traces", &args, true, false).map(|(_, flags)| flags)
+        };
+        let plain = key(&["--bytes", "machine", "a/code"]).unwrap();
+        let first = key(&["--require", "entry", "--bytes", "machine", "a/code"]).unwrap();
+        assert_ne!(first, plain);
+        assert_eq!(first, key(&["--require", "entry", "--bytes", "machine", "b/code"]).unwrap());
+        assert_ne!(first, key(&["--require", "other", "--bytes", "machine", "a/code"]).unwrap());
+        for args in [&["--require"][..], &["--require", "x\ny"], &["--bytes", "machine"]] {
+            assert!(key(args).is_err());
+        }
     }
 
     #[test]

@@ -130,6 +130,7 @@ pub(crate) struct Facts {
 pub(crate) struct Program<'a> {
     pub code: &'a [u8],
     pub x86: Option<Vec<u8>>,
+    pub x86_stack: Option<usize>,
     pub shape: Shape,
     pub events: bool,
     pub traces: bool,
@@ -450,6 +451,7 @@ impl Build {
         let Program {
             code,
             x86,
+            x86_stack,
             shape,
             events,
             traces,
@@ -487,18 +489,27 @@ impl Build {
             None if approval.is_some() => Some(digest(&bytes(&root.join(LOCK))?)),
             None => None,
         };
-        let function = self.target == Target::Function;
+        let region = self.target == Target::Region;
+        let atomic = self.target == Target::Atomic;
+        let function = self.target == Target::Function || region || atomic;
         let file = self.target == Target::File;
         let kind = match shape {
             _ if file => "file",
+            _ if region => "region",
+            _ if atomic => "atomic",
             _ if function => "function",
+            Shape::Stream => "stream",
             _ if events => "events",
             Shape::Split => "split",
             Shape::Whole => "whole",
             Shape::Words => "words",
             Shape::Arena => "arena",
         };
-        let mut entry = if events {
+        let mut entry = if atomic {
+            "atomic_machine_code"
+        } else if region {
+            "region_machine_code"
+        } else if events {
             "program_contract"
         } else {
             "program_machine_code"
@@ -531,13 +542,19 @@ impl Build {
             code.len()
         );
         let scopes = [
-            if function {
+            if atomic {
+                ("arm64-lse-atomic", Some("atomic_machine_code"))
+            } else if region {
+                ("linux-arm64-region", Some("region_machine_code"))
+            } else if function {
                 ("arm64-function", Some("program_machine_code"))
             } else {
                 ("macos-arm64", None)
             },
             if file {
                 ("linux-arm64-file", Some("program_file"))
+            } else if shape == Shape::Stream {
+                ("linux-arm64-stream", Some("program_traces"))
             } else {
                 ("linux-arm64", traces.then_some("program_traces"))
             },
@@ -563,6 +580,11 @@ impl Build {
         let main = reports.iter().find(|r| r.name == "main");
         let steps = main.and_then(|r| r.steps.as_deref());
         let stack = main.and_then(|r| r.stack);
+        let stack = if atomic {
+            Some(stack.and_then(|n| n.checked_add(48)).ok_or("missing atomic stack bound")?)
+        } else {
+            stack
+        };
         let exact = self.loose.is_none();
         let marked: Vec<_> = reports
             .iter()
@@ -587,6 +609,14 @@ impl Build {
         if shape == Shape::Split && !events && !function {
             text += "Batch input   < 1048576 bytes   output buffer   1048576 bytes\n";
         }
+        if atomic {
+            text += "Atomic entry   ARM64 LSE   aligned live u64   acquire read and acquire-release compare exchange\n";
+            text += "Fixed result refers to the transition. Returns the word before the successful update. Termination requires finite interference.\n";
+        }
+        if region {
+            text += "Region entry   Linux ARM64   16-byte owner   65536-byte blocks   failure = 18446744073709551615\n";
+            text += "Fixed results refer to the Pel callback. The OS chooses addresses and can refuse requests.\n";
+        }
         text += &format!("Main result fixed   {result_fixed}   output fixed   {bytes_fixed}\n");
         if !ranges.is_empty() {
             text += &format!("Proved change limits   {}\n", array(ranges));
@@ -609,6 +639,9 @@ impl Build {
                 .unwrap_or("no bound proved".into()),
             steps.unwrap_or("no bound proved")
         );
+        if let Some(bound) = x86_stack {
+            text += &format!("x86-64 stack   <= {bound} bytes below the entry stack pointer\n");
+        }
         text += &format!(
             "Timing   {}\nIndependent replay   pending\n",
             if timing {
@@ -635,7 +668,7 @@ impl Build {
                 "  \"exact\": {}, \"loose_reason\": {}, \"free\": {}, \"open\": {},\n",
                 "  \"updated_facts\": {}, \"result_fixed\": {}, \"bytes_fixed\": {}, \"change_limits\": {},\n",
                 "  \"main_fixed\": {}, \"stack_bytes\": {}, \"steps_bound\": {},\n",
-                "  \"step_limit\": {},\n{}",
+                "{}  \"step_limit\": {},\n{}",
                 "  \"timing_theorem\": {}, \"independently_verified\": false\n}}\n"
             ),
             q(env!("CARGO_PKG_VERSION")),
@@ -659,6 +692,7 @@ impl Build {
             fixed,
             stack.map(|v| v.to_string()).unwrap_or_else(|| "null".into()),
             opt(steps),
+            x86_stack.map(|n| format!("  \"x86_64_stack_bytes\": {n},\n")).unwrap_or_default(),
             step_limit.map(|n| format!("{n:?}")).unwrap_or_else(|| "null".into()),
             if law { "  \"law\": \"pel_public_law\",\n" } else { "" },
             opt(timing.then_some("program_ct"))

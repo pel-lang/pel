@@ -1,0 +1,10 @@
+pub fn stdin_read(buf: &mut [u8]) -> (r: usize)
+    requires buf.len() <= 1048576
+    ensures
+        read.len() <= buf.len(),
+        r == if read.count() == 0 { buf.len() + 1 } else { read.len() },
+        read.count() == 0 ==> read.len() == 0,
+        forall j in 0..read.len(): buf[j] == read[j],
+        forall j in read.len()..buf.len(): buf[j] == old(buf)[j]
+    reads at most 1 time, at most buf.len() bytes
+= "stdin_read.thy";

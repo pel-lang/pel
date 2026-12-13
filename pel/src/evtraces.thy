@@ -18,7 +18,7 @@ evaluate linux_size linux_sized = blen linux_machine [linux_machine_def];
 
 define program_allowed n (b:num -> num) t0 t1 = ?o. pel_main_may (sq_of n b) (sq_of 1048576 o) t0 t1;
 
-define program_ensures n (a:num -> num) m (b:num -> num) (u:num -> num) k t0 t1 = ?e w. t1 = eapp e t0 /\ sq_len w = m /\ (!i. i < m ==> u i = sq_at w i) /\ pel_main_ensures (sq_of n a) (sq_of m b) w k (gread e);
+define program_ensures n (a:num -> num) m (b:num -> num) (u:num -> num) k t0 t1 = ?e w. t1 = eapp e t0 /\ sq_len w = m /\ (!i. i < m ==> u i = sq_at w i) /\ pel_main_ensures (sq_of n a) (sq_of m b) w k@READ@;
 
 theorem program_back: !a b t0 d k m c. program_allowed a b t0 (Ev k m c (eapp d t0)) ==> program_allowed a b t0 (eapp d t0)
 proof
@@ -84,7 +84,7 @@ proof
           have r3 "a 3 = 1048576" { assumption }
           have uv "!i. i < 2097152 ==> U (p + @OFF@ + i) /\ V (p + @OFF@ + i)" { assumption }
           have fn "fine a m" { assumption }
-          unfold [pel_main_spec_def, pel_main_call_def, contract_ev_def, reads_def]
+          unfold [pel_main_spec_def, pel_main_call_def, @CALL@_def, reads_def]
           split
           { { exists "tt"; simp } | { unfold [evlog_def]; exists "tt"; simp } }
           { exists "sq_of (a 1) (\i. m (p + @OFF@ + i))" "sq_of 1048576 (\i. m (p + @OFF@ + 1048576 + i))"

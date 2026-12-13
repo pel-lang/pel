@@ -76,6 +76,7 @@ fn on_big_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T 
 
 const HELP: &str = "Pel    ARM64 programs and portable functions with checked contracts
 
+  pel layout FILE --json
   pel build DIR [--json] [--timeout SECONDS] [--memory-mb MIB]
   pel policy --lib DIR -o NEW_FILE
   pel build --lib DIR --policy FILE -o NEW_DIR [--json]
@@ -89,6 +90,7 @@ const HELP: &str = "Pel    ARM64 programs and portable functions with checked co
   pel model DIR -o NEW_FILE [--serve]   save shared model proofs
   pel pack DIR -o NEW_FILE [--serve] [--model FILE]
   pel verify BUNDLE --policy FILE [--model FILE] [--elf FILE] [--extract NEW_FILE] [--json]
+  pel verify BUNDLE --policy FILE --symbol NAME [--object NEW_FILE | --mach-object NEW_FILE] [--linked EXECUTABLE ...] [--model FILE] [--json]
   pel verify --pair BUNDLE POLICY [--pair BUNDLE POLICY ...] [--model FILE] [--json]
   pel door DIR FUNCTION                 write the linker goal
   pel focus DIR FUNCTION LABEL          inspect a proof label
@@ -110,6 +112,11 @@ fn main() {
     let run = move || match &args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["--help"] | ["-h"] | ["help"] => { println!("{HELP}"); Ok(()) }
         ["--version"] | ["-V"] => { println!("pel {}", env!("CARGO_PKG_VERSION")); Ok(()) }
+        ["layout", path, "--json"] => {
+            let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+            println!("{}", syntax::describe_layouts(&text).map_err(|e| format!("{path}: {e}"))?);
+            Ok(())
+        }
         ["build", "--help" | "-h"] => { println!("{HELP}"); Ok(()) }
         [action @ ("build" | "policy"), kind @ ("--lib" | "--app"), rest @ ..] => pel::evidence::component(action, kind, rest),
         [action @ ("build" | "policy"), path, kind @ ("--lib" | "--app"), rest @ ..] => {

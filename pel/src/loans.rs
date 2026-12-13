@@ -1,77 +1,7 @@
 use super::*;
+use crate::liveness::Live;
 
-pub(super) type Live = BTreeSet<String>;
 type Conditions = Vec<(Expr, Check)>;
-
-fn reads(e: &Expr, set: &mut Live) {
-    let mut seen = vec![];
-    names(e, &mut seen);
-    set.extend(seen);
-}
-
-fn before(body: &[Stmt], after: &Live) -> Live {
-    body.iter().rev().fold(after.clone(), |mut live, s| {
-        transfer(s, &mut live);
-        live
-    })
-}
-
-fn transfer(s: &Stmt, live: &mut Live) {
-    match &s.kind {
-        StmtKind::Let(_, x, _, v) | StmtKind::Assign(x, v) => {
-            live.remove(x);
-            reads(v, live);
-        }
-        StmtKind::Array(x, ..) => {
-            live.remove(x);
-        }
-        StmtKind::Store(x, i, v) => {
-            live.insert(x.clone());
-            reads(i, live);
-            reads(v, live);
-        }
-        StmtKind::If(e, a, b) => {
-            let mut both = before(a, live);
-            both.extend(before(b, live));
-            *live = both;
-            reads(e, live);
-        }
-        StmtKind::While(e, _, _, b) => {
-            live.extend(before(b, &Live::new()));
-            reads(e, live);
-        }
-        StmtKind::Match(e, arms) => {
-            let mut all = Live::new();
-            for (_, b) in arms {
-                all.extend(before(b, live));
-            }
-            *live = all;
-            reads(e, live);
-        }
-        StmtKind::Return(e) => {
-            live.clear();
-            reads(e, live);
-        }
-        StmtKind::ReturnUnit => live.clear(),
-        StmtKind::Call(_, args) => {
-            for e in args {
-                reads(e, live);
-            }
-        }
-        StmtKind::Break | StmtKind::Assert(_) => {}
-    }
-}
-
-pub(super) fn liveness(body: &[Stmt], after: &Live) -> Vec<Live> {
-    let mut live = after.clone();
-    let mut result = vec![live.clone()];
-    for s in body.iter().rev() {
-        transfer(s, &mut live);
-        result.push(live.clone());
-    }
-    result.reverse();
-    result
-}
 
 pub(super) fn stable(e: &Expr) -> bool {
     match &e.kind {
