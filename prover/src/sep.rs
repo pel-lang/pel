@@ -262,6 +262,31 @@ impl Context {
         }
         let inst = |m: &Match, t: &Term| -> Res<Term> { Ok(m.instantiate(&Thm::assume(t)?)?.concl().clone()) };
         let mut lemma = super::sepdrive::on(&format!("cs_{}", name.to_lowercase()));
+        if name.as_ref() == "Ext" && args.len() == 1 {
+            let (head, fields) = strip_app(&args[0]);
+            if is_const(&head, "Bcond") && fields.first().and_then(crate::arith::dest_numeral) == Some(0) {
+                lemma = super::sepdrive::on("cs_beq");
+            } else if is_const(&head, "Dp3") {
+                lemma = super::sepdrive::on("cs_madd");
+            } else if is_const(&head, "Movw") {
+                if let Some(hw @ 1..=3) = fields.get(3).and_then(crate::arith::dest_numeral) {
+                    lemma = super::sepdrive::on(&format!("cs_wide_{hw}"));
+                }
+            }
+        } else if name.as_ref() == "Cmp" && self.thms.contains_key("cs_cmp_sel") {
+            let (q, offset) = split_pc(&pc);
+            let next = Term::app(&f, &add_num(&q, (offset + 4) % WORD)?)?;
+            let pair = g.asms.iter().filter_map(|(_, t)| t.dest_eq()).any(|(lhs, rhs)| {
+                if *lhs != next {
+                    return false;
+                }
+                let (op, args) = strip_app(rhs);
+                is_const(&op, "Ext") && args.len() == 1 && head_is(&args[0], "Csel")
+            });
+            if pair {
+                lemma = super::sepdrive::on("cs_cmp_sel");
+            }
+        }
         if name.as_ref() == "Fmd" {
             let th = self.thms.get("cs_fad").cloned().ok_or("symex: no rule cs_fad")?;
             let (vars, body) = spec_all(&th)?;

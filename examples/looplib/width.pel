@@ -1,0 +1,6 @@
+pub fn width(first: usize, last: usize) -> (r: usize)
+    requires first <= last
+    ensures r == last - first
+{
+    return last - first;
+}

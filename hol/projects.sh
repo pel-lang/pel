@@ -1195,13 +1195,13 @@ grep -q "free out\[r..\]" $P/main.pel
 ./target/release/pel approve $P > $P.approve.log 2>&1 || { cat $P.approve.log; exit 1; }
 grep -A1 "^copy.proved.writes_dst " $P/approved.text | grep -q "^only dst\[0..src.len()\] (pel_copy_keeps_dst_0: "
 grep -A1 "^main.proved.writes_out " $P/approved.text | grep -q "^all of out (no theorem narrows it)"
-grep -A1 "^copy.proved.steps " $P/approved.text | grep -q "^steps <= ((2 + 6) + (6 \* (r 1))) (pel_copy_steps: "
+grep -A1 "^copy.proved.steps " $P/approved.text | grep -q "^steps <= ((2 + 5) + (5 \* (r 1))) (pel_copy_steps: "
 sed -e 's/forall j in src.len()..dst.len()/forall j in src.len() + 1..dst.len()/' -e 's/^    return src.len();/    if src.len() < dst.len() { dst[src.len()] = 0; } return src.len();/' examples/exact_copy/copy.pel > $P/copy.pel
 grep -q "dst\[src.len()\] = 0" $P/copy.pel
 worse pin_writes "code that writes beyond the pinned range" "copy.proved.writes_dst got worse: only dst[0..(src.len() + 1)] (approved: only dst[0..src.len()])"
 sed 's/^        dst\[i\] = src\[i\];/        dst[i] = src[i]; dst[i] = src[i];/' examples/exact_copy/copy.pel > $P/copy.pel
 grep -q "dst\[i\] = src\[i\]; dst" $P/copy.pel
-worse pin_writes "compiled code with a longer loop" "copy.proved.steps got worse: steps <= ((2 + 8) + (8 * (r 1))) (approved: steps <= ((2 + 6) + (6 * (r 1))))"
+worse pin_writes "compiled code with a longer loop" "copy.proved.steps got worse: steps <= ((2 + 7) + (7 * (r 1))) (approved: steps <= ((2 + 5) + (5 * (r 1))))"
 if grep -q "copy.proved.writes_dst got worse" $P.worse.log; then echo "pinned facts: the same range was reported worse"; exit 1; fi
 for pn in $projects; do
   case ${pn##*:} in bare|plain) continue;; esac

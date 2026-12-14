@@ -1,0 +1,657 @@
+{
+  "schema": "pel-candidate-evidence-3",
+  "scope": "internal-linux-arm64-batch",
+  "publication_authorized": false,
+  "manifests": {
+    "previous": "4437a36830f07ad1613745ce1206e38ce2691a3584e8e5c4fc7f6acb34f386ca",
+    "candidate": "24d3c5895dff728b21711e6d1cdb2b7ec81bc897750ad0356c149634e2353c1e",
+    "upgrade": "7fac12ffd2f60218b30185b0de329dab2fae44da5bc951695be30b730b7e5823",
+    "withdrawal": "24940bd9a3a6cdc19f0563341712945c4e0beb17060480ee99fa120c9f9303c1"
+  },
+  "policy_sha256": "4899394ab5d98091f8291cc4034f571b3353e7d8d9c531795bee03b6f0a3bf21",
+  "candidate": {
+    "sources": "4164d2927df73f35ed8802788743cfcfe2fc916d76fcee1f2eb8945dcd0cc6b5",
+    "stages": [
+      "budget",
+      "cachecheck",
+      "confirm-integer",
+      "demo",
+      "devloop",
+      "install",
+      "linux-install",
+      "linux-manifest",
+      "linux-unpack",
+      "manifest",
+      "milestones",
+      "proofs",
+      "relocated",
+      "restored-manifest",
+      "runbench",
+      "runcontrol",
+      "runreport",
+      "rust",
+      "scale",
+      "systems",
+      "toolbench",
+      "tools",
+      "unpack"
+    ],
+    "linux": {
+      "executions": 1665,
+      "receivers": 30
+    },
+    "kernel_sha256": "e81637c1d33b70a6fb058daff73dbe1d3220e28cc17551ead0bca2da7febfa89",
+    "batch_cases": 30,
+    "development": {
+      "devloop": 22,
+      "scale": 9,
+      "toolbench": 6,
+      "cachecheck": 121
+    },
+    "runtime": {
+      "replay": {
+        "traces": 170,
+        "inferences": 6814507,
+        "bytes": 184637124
+      },
+      "cases": 38,
+      "samples": 1500,
+      "code_bytes": {
+        "c": 1404,
+        "rust": 1116,
+        "pel": 696,
+        "hand": 104
+      },
+      "warnings": []
+    }
+  },
+  "upgrade": {
+    "measurements": 92,
+    "projects": [
+      "count",
+      "distinct",
+      "fill",
+      "generic",
+      "reads"
+    ],
+    "replay": {
+      "previous": {
+        "traces": 91,
+        "inferences": 5039421,
+        "bytes": 140006360
+      },
+      "candidate": {
+        "traces": 91,
+        "inferences": 5039421,
+        "bytes": 140006360
+      }
+    },
+    "changed_programs": [],
+    "review_required": true,
+    "previous_steps": {
+      "count": {
+        "main.proved.steps": {
+          "previous": 27,
+          "candidate": 15
+        }
+      },
+      "reads": {
+        "half.proved.steps": {
+          "previous": 5,
+          "candidate": 3
+        }
+      }
+    },
+    "proposed_steps": {
+      "count": {
+        "main.proved.steps": {
+          "previous": 27,
+          "candidate": 15
+        }
+      },
+      "reads": {
+        "half.proved.steps": {
+          "previous": 5,
+          "candidate": 3
+        }
+      }
+    }
+  },
+  "withdrawal": {
+    "scenarios": 10,
+    "rechecked": 2,
+    "blocked": 18,
+    "linux_cases": 16
+  },
+  "rebuild": {
+    "sha256": "7ff115ec368ed52dc785a632a41d608313948633f569f0823237f771392fda96",
+    "source_sha256": "4164d2927df73f35ed8802788743cfcfe2fc916d76fcee1f2eb8945dcd0cc6b5",
+    "sources": 2120,
+    "kits": {
+      "macos": {
+        "sha256": "f6d8617d9289e456b2fa07887155beb9f61780b0a9e9f9c87c5ee40db7bed5e5",
+        "files": 628,
+        "bytes": 14414857
+      },
+      "linux": {
+        "sha256": "3703ca9d59c5d07be11323a1a37849735859e76bbc690d0744236d58c52ab407",
+        "files": 626,
+        "bytes": 11635153
+      }
+    }
+  },
+  "inputs": {
+    "previous": {
+      "source_sha256": "d82507d95bde52420fc1d8b4b35461312fb3065e1a114e3ca2706b3964a1d753",
+      "source_files": 2075,
+      "shared_files": 601,
+      "macos": {
+        "pel": "d051d20cea2deabe8b69052c9ecb90a75263f95837f8a5963a18d234e1beadc8",
+        "pel-check": "a20e043f126676f30ef592d2eceb9b0464565f42ddb742774d2615150782bf9b",
+        "pel-cpu": "86d43dcf58f8beee3f8e3b1847b52d7817cf85fb83802b8f2e8d67905596c4bb",
+        "pel-prover": "31dbf75db4ebe05520f553a2081427302ac140e8f9c62da39b9afa0a3a4740a5",
+        "pel-verify": "532647dc7e699b8a233184d7c14c3dec0240388cc25212191e93bca30d94a12b"
+      },
+      "linux": {
+        "pel": "d36a8eceac3ae3ff2f0bb315334c54c5d2e0ee6ec3da91983dbcdfe7b51c64a5",
+        "pel-check": "7f2682910269a4f83ce43174a4eee545e8ecbba8a7186d9d3c303733377458b0",
+        "pel-prover": "9a0fbba71c76485048ea095991e36aab0937149271201faa59c07faae51ffdd0",
+        "pel-verify": "cf0a472eb2061046127c9750ed74d501459a3ec13f823c046c5548afcca440c5"
+      }
+    },
+    "candidate": {
+      "source_sha256": "4164d2927df73f35ed8802788743cfcfe2fc916d76fcee1f2eb8945dcd0cc6b5",
+      "source_files": 2120,
+      "shared_files": 621,
+      "macos": {
+        "pel": "cb2bc776391a3f35469ce844ea632ed46491db50d05f08dcdd5f2248366afc14",
+        "pel-check": "a20e043f126676f30ef592d2eceb9b0464565f42ddb742774d2615150782bf9b",
+        "pel-cpu": "86d43dcf58f8beee3f8e3b1847b52d7817cf85fb83802b8f2e8d67905596c4bb",
+        "pel-prover": "97e9e1f8c7d40de7c3d423713394fc251216e8bfdb9e36df6266f1d912e64475",
+        "pel-verify": "532647dc7e699b8a233184d7c14c3dec0240388cc25212191e93bca30d94a12b"
+      },
+      "linux": {
+        "pel": "7a4976a2409d7720701e53d3af80346d797f0b9eb20de7852ff260a987071088",
+        "pel-check": "7f2682910269a4f83ce43174a4eee545e8ecbba8a7186d9d3c303733377458b0",
+        "pel-prover": "016c66211a03a4e2ab34496c9ff844ccafc6dc6d9fbdf8bb4c9de12b50e18e0f",
+        "pel-verify": "cf0a472eb2061046127c9750ed74d501459a3ec13f823c046c5548afcca440c5"
+      }
+    },
+    "changes": {
+      "other": {
+        "benchmarks/editloop/linkcost.py": {
+          "previous": null,
+          "candidate": "98caf69596d2958122ca044966664334b9f45497eefa3e23102671f0c1d84470",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "benchmarks/native/repeats.py": {
+          "previous": null,
+          "candidate": "4982daf41a158b3134edf04603568e06b39984b93219d379d32c51b1ce1c3b0e",
+          "installed_before": false,
+          "installed_after": true
+        },
+        "benchmarks/optimizer/flow.rs": {
+          "previous": "d5357aae2e608f047d3793450c3e9b48c0dff6a5f17d581d2c63c15e8fae1082",
+          "candidate": "02383f4b58da14fe8c271d5b2550a8b8f02b2047d31158d510e93be794bce743",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "docs/codegen.ko.md": {
+          "previous": "e1ec732b44595d84fc524a685a43d44a676c0d3272d0e33c6fa65afffa47f6e1",
+          "candidate": "7c79a60ea83fa1061d6674b6c60e5664c8cdcf17eb98a671826475a610fbdb41",
+          "installed_before": true,
+          "installed_after": true
+        },
+        "docs/devloop.ko.md": {
+          "previous": "b149582dd38e549ee796ce1d19fa20ad89f2a275683ec5fe947d6f1fd836c917",
+          "candidate": "d6700d25aef162e3f1ab6e5decd4e48f3d94a455bd31c047ef7c41a35bc739ed",
+          "installed_before": true,
+          "installed_after": true
+        },
+        "docs/ga.ko.md": {
+          "previous": "e4d0606437de7c280aa6e7b86d6e61da2158e6ea49b5ac624389a9cde59d2c45",
+          "candidate": "3bcaf68279784da3ef97292a35d401e8409db62c9f5060ee9c23d5cfb0739224",
+          "installed_before": true,
+          "installed_after": true
+        },
+        "docs/general.ko.md": {
+          "previous": "181bb21132a273424170734e45980b6f87378cab2eceb659de16342653e94e25",
+          "candidate": "0900d508ff1573d6e73f4d34221e83e836edb1423ec8036beee02a8c0e185f92",
+          "installed_before": true,
+          "installed_after": true
+        },
+        "docs/knobs.md": {
+          "previous": "cef84f95d7be568ab6c68c93d1ef848bb119b331015c78197eb33328c1558fb4",
+          "candidate": "3079e1b57c0f17e057c3a163f949ae5eb65b7698723adbe869a24c318e9b1d82",
+          "installed_before": true,
+          "installed_after": true
+        },
+        "docs/release.md": {
+          "previous": "49950c34046549d04c259b22c0fd34980784cfe0284b192ea8235acd2be02523",
+          "candidate": "e4f883027879fb21226041c3fce56d5e16054c4efda66079165217ddc98f092b",
+          "installed_before": true,
+          "installed_after": true
+        },
+        "docs/runtime.ko.md": {
+          "previous": "523c88b9fd74956fd0d970f0f8eb2968b5ce687b03acc17d934fd73ef7cdaa0a",
+          "candidate": "ba6d1e6a237701f502aef2aaae71bb372bb586409fcb8fbb052a890a357f1699",
+          "installed_before": true,
+          "installed_after": true
+        },
+        "examples/integerlib/accum.pel": {
+          "previous": null,
+          "candidate": "0eb7bf9e3c6d1101024ec491794c39a96829d52704d64c112a8c4cd56ed4a6b5",
+          "installed_before": false,
+          "installed_after": true
+        },
+        "examples/integerlib/high.pel": {
+          "previous": null,
+          "candidate": "40ddba3cae14d3069a4b1b788a51994fdd06864735510f77431c7748434b67c4",
+          "installed_before": false,
+          "installed_after": true
+        },
+        "examples/integerlib/join.pel": {
+          "previous": null,
+          "candidate": "3e4f8f34670803f644de0f36836df8e587261d4bed66a92a03380d2ed2644799",
+          "installed_before": false,
+          "installed_after": true
+        },
+        "examples/integerlib/minimum.pel": {
+          "previous": null,
+          "candidate": "4b40ebb8a0ad5ea8cfacd5538f547894706050bd3dcd56568834f149b3c13619",
+          "installed_before": false,
+          "installed_after": true
+        },
+        "examples/integerlib/pel.lib.json": {
+          "previous": null,
+          "candidate": "d51f4866876bcabf42fd9f6f035d68ca089d6e510d695494fc7786cfa2763a7a",
+          "installed_before": false,
+          "installed_after": true
+        },
+        "examples/integerlib/pel.toml": {
+          "previous": null,
+          "candidate": "7b2b5ee324ae5c9de4cb2be157e77e75236680deec0421eaceb667aa14478ae7",
+          "installed_before": false,
+          "installed_after": true
+        },
+        "examples/integerlib/priority.pel": {
+          "previous": null,
+          "candidate": "de3877c4dfaeb3551f475f658492321f085d4757a1e08ff838b311327bfccc6a",
+          "installed_before": false,
+          "installed_after": true
+        },
+        "examples/integerlib/product.pel": {
+          "previous": null,
+          "candidate": "f4d69bc04921501c9ac97aea325f956c9f6e51b53a5bb0bff182a900e6c98fb4",
+          "installed_before": false,
+          "installed_after": true
+        },
+        "examples/integerlib/same.pel": {
+          "previous": null,
+          "candidate": "6b00d4f2795aa97b5a21b280bd2a534e989d3041b33bff507ae39802e94b7ab4",
+          "installed_before": false,
+          "installed_after": true
+        },
+        "examples/integerlib/signed_pick.pel": {
+          "previous": null,
+          "candidate": "561b7d0e59857ff77332b32de28945baac682d193dc50a1b9856f5f78358e85b",
+          "installed_before": false,
+          "installed_after": true
+        },
+        "examples/integerlib/stride.pel": {
+          "previous": null,
+          "candidate": "d75d6adfaf45dd99d418874bfa672d2a4a4b6581335655285b96a483c106eb41",
+          "installed_before": false,
+          "installed_after": true
+        },
+        "experiments/devloop/feature-integer.json": {
+          "previous": null,
+          "candidate": "b6f404deaaef5688338ee82a7c25de820b6e8c40bfeea258770784a0ddf97a5a",
+          "installed_before": false,
+          "installed_after": true
+        },
+        "experiments/devloop/integer-checks.json": {
+          "previous": null,
+          "candidate": "52a1640afb51b46fffcc2f711b71a5a92a0e8c85f08014eecd2439ee0ec3071b",
+          "installed_before": false,
+          "installed_after": true
+        },
+        "experiments/devloop/rebinding-m84.json": {
+          "previous": null,
+          "candidate": "75ef99a671e4fc1f0cc47e9e7a8247cb08a6cfcb81c0572c4916a1f2f2c42625",
+          "installed_before": false,
+          "installed_after": true
+        },
+        "experiments/devloop/scale-m84.json": {
+          "previous": null,
+          "candidate": "98def1707c7f4289670535447194ac351d162b3ad7e3e6b9c4854388436b2033",
+          "installed_before": false,
+          "installed_after": true
+        },
+        "experiments/release/audit-m76-m83.json": {
+          "previous": null,
+          "candidate": "c97690ba99ea70397f0a1bb2110b0ed91cde691692d227d4b6053df5cb061cf6",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "experiments/runtime/m85/bin-c.asm": {
+          "previous": null,
+          "candidate": "03fc82ef101f7c4a4a1399453dc6fe27f1cf067e68f3bc23c7b344dab4c8db0b",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "experiments/runtime/m85/bin-hand.asm": {
+          "previous": null,
+          "candidate": "2a1123e4a67a7819c7c24133998e18866b7a03a4c86409d565e102fd54743bdd",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "experiments/runtime/m85/bin-pel.asm": {
+          "previous": null,
+          "candidate": "63ae9579d5045f50c8ac06fc5ce316d68bdd1df158cf86600a33a0304bcc0611",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "experiments/runtime/m85/bin-rust.asm": {
+          "previous": null,
+          "candidate": "300d80fc51cd9c2ddcb03f680494cb619b6294764ff534ec5da8332f5aa23a29",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "experiments/runtime/m85/budget.json": {
+          "previous": null,
+          "candidate": "f690afc5efc74b16df2e3c754110e52b661e77812fa4c10131d704f6c602d8e7",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "experiments/runtime/m85/controls/inline.asm": {
+          "previous": null,
+          "candidate": "362f0a87f62d7bad8e7551da41b1c044e2818f039d4292ab7c597cc88b7fedcc",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "experiments/runtime/m85/controls/loops.asm": {
+          "previous": null,
+          "candidate": "fcc22c01925c737fe179288491ded81a07124836f4f646795741da5f444a27b8",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "experiments/runtime/m85/controls/reference.asm": {
+          "previous": null,
+          "candidate": "03fc82ef101f7c4a4a1399453dc6fe27f1cf067e68f3bc23c7b344dab4c8db0b",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "experiments/runtime/m85/controls/result.json": {
+          "previous": null,
+          "candidate": "e378ea8e8d8d082bfb3693b4fd4499f811c0026c657d4e1ea88081262d370794",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "experiments/runtime/m85/controls/vectors.asm": {
+          "previous": null,
+          "candidate": "973b2da25816b3438e3d5e42874705be8a0df3ca83d6d8c8236d9fc9bd7b3860",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "experiments/runtime/m85/index.html": {
+          "previous": null,
+          "candidate": "113f9f245a7976ff2a49e11687b21f6d54d60f1ce93946a1716f47b6b0de1adf",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "experiments/runtime/m85/pair.json": {
+          "previous": null,
+          "candidate": "9f88d41848da84af5e6bffcf42c66ef75167e9f4686d0a9113411444ddb7b23f",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "experiments/runtime/m85/reruns/comparison.json": {
+          "previous": null,
+          "candidate": "2b0896a62470daaba448896d50833b587ef0349e3850bee2178d1acad14279fd",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "experiments/runtime/m85/reruns/trial-1.json": {
+          "previous": null,
+          "candidate": "c9f98cd9a44ffe6b1b0e6c6407689c958f1d7d7654ac3ae1fc6054b3d0846a5e",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "experiments/runtime/m85/reruns/trial-2.json": {
+          "previous": null,
+          "candidate": "04d140bf5cf5f44bc31b64c78bf86b7cff089f8fd4d099cdc1478293d08da266",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "experiments/runtime/m85/result.json": {
+          "previous": null,
+          "candidate": "d55e53dfb70d5b0d8cbf992e1ed72fc4d3b542f17f87345399ecc90b56c0b987",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "hol/cachecheck.py": {
+          "previous": "3d9cb2e41e01c0db5194f0ffaf8f55d1c58396165fadbcf80534af5d71e24634",
+          "candidate": "58e399e9bfd5fc1a42c7bfa2bd3ef55d9327d14a6b8d831691a68f40157881dd",
+          "installed_before": true,
+          "installed_after": true
+        },
+        "hol/clients/integer.c": {
+          "previous": null,
+          "candidate": "fb04625e17356ba02424982467353baef8b23eb45869ef42686149d7197254a5",
+          "installed_before": false,
+          "installed_after": true
+        },
+        "hol/clients/integer.policy": {
+          "previous": null,
+          "candidate": "db5d606a3f4dbb0897b90b0aab40b87afd0f9ff41c0529c90afac42ce92e86ee",
+          "installed_before": false,
+          "installed_after": true
+        },
+        "hol/clients/integer.rs": {
+          "previous": null,
+          "candidate": "0a5803d127f52d993605dc9892480d64e0e87a4eafa157d211b986f4f5164dc4",
+          "installed_before": false,
+          "installed_after": true
+        },
+        "hol/clients/integer.s": {
+          "previous": null,
+          "candidate": "d751052ea8f2cf924c4a1dbc45d17e119211fbbaa6e395ff769b7d2fdb810c41",
+          "installed_before": false,
+          "installed_after": true
+        },
+        "hol/codegen.py": {
+          "previous": "eb816176ff0fc0578e8bf3eabd89259e5fe2000568d3bf2fa6140587831207ed",
+          "candidate": "6f85aea8026e1e9c345526d3924cd749456e5ff04561f44f75c392814ee4f588",
+          "installed_before": true,
+          "installed_after": true
+        },
+        "hol/features.json": {
+          "previous": "08ac2d4d0db54e9194c163d9e8f63cc772a186d7202ff58d619060c1ae33e62a",
+          "candidate": "47548a3724b2cbcbc84ff58d9fcb7ca408d0f15325b5c3c0d949b4508cad691e",
+          "installed_before": true,
+          "installed_after": true
+        },
+        "hol/release.py": {
+          "previous": "fdb5fa850c3859f641e6e677d55f1a4bf1074cb731abac09d407d4b83773852a",
+          "candidate": "29cee98e2b6397915487a3ec4eef80bb1721b2659404b64a913ba863a110a805",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "hol/runbench.json": {
+          "previous": "9d0ca42fa567cae6642c6b226debedbafe00c99fff2bf2b81eeea188df8f0725",
+          "candidate": "f690afc5efc74b16df2e3c754110e52b661e77812fa4c10131d704f6c602d8e7",
+          "installed_before": true,
+          "installed_after": true
+        },
+        "hol/systems.py": {
+          "previous": "7e9b9c61cc21bc5f4f9720e8a12896dfd125f88430069cc61341cbdd91a53f98",
+          "candidate": "b88cd0d4ee53b025a9fda3f113213fae43ff523dea7a4349a2705fe1d308bb04",
+          "installed_before": true,
+          "installed_after": true
+        },
+        "hol/test_devloop.py": {
+          "previous": "5a6eb48b6276aebfe919f6efe3bab118ac2d97a3b12abc12af72fd267116a372",
+          "candidate": "fcc211594d693b5c86d795c1e1fd1b1a7aab71b53d186aef1155f2263c22bbba",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "hol/test_runbench.py": {
+          "previous": "a49962f87a2c8df413dbde6335c51cffb636840b27ac6d0c10a770cf98424cf1",
+          "candidate": "ca2e9f3992097fbd52c231f322ef98b4baf8ce5bd078609f51ce6b1e20f4c409",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "hol/test_upgrade.py": {
+          "previous": "f40dc3ef7fef58a2eadd1f75204a25580a9eff1a09843179ddeebfb18ba1b274",
+          "candidate": "5b2a272b6782a30d5e1a8bf5f8e4ab59132aaf8d0bc9a93d82a7c6a7871974b7",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "hol/upgrade.py": {
+          "previous": "edd93188dbdfc6881da4ffce545af9d332ef2536f4f873536ff1fe3b16a0db7e",
+          "candidate": "c94c01b380f1c6ee26a4fada09bed6948901270e3d580c7a117b1c9d2e05de23",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "hol/upgrade_audit.py": {
+          "previous": null,
+          "candidate": "189793ca25c594510f7edc74b61ced7558eebdf5c9aa529dc1ef5c95350e412a",
+          "installed_before": false,
+          "installed_after": false
+        }
+      },
+      "build": {
+        "hol/install.sh": {
+          "previous": "b8d9728dea18dec8179a13adb0e0d1b25329b4338c4a3e4fb6e2c7b0412846cb",
+          "candidate": "a272bb4a99d5c0777355db1b039ec7806e014793fd88145f6a3851788e8c8851",
+          "installed_before": false,
+          "installed_after": false
+        }
+      },
+      "translation_and_delivery": {
+        "hol/library.py": {
+          "previous": "cfc9535de05dfa47bc5af15957cbc59f14e023dd0244d3fd5e37b405a6d03552",
+          "candidate": "064d54374cd7b7236b01e0cf00a99fe130aabed9dba44d5e7e08a3c1929a58aa",
+          "installed_before": true,
+          "installed_after": true
+        }
+      },
+      "compiler_and_libraries": {
+        "optimizer/src/choice.rs": {
+          "previous": null,
+          "candidate": "fa8e164cf0c8834f0e07c87e23d4b62695298b04b6a7c56e29a61175ecaa778a",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "optimizer/src/leaf.rs": {
+          "previous": "ab9d233a3a2a3b54c8e155a2ad01274c135aac6c143785facb70bd85f71b966d",
+          "candidate": "265f3d17a041554fadd2747c84192dabe1738bc1a244652229a06439a0230210",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "optimizer/src/leaf/tests.rs": {
+          "previous": "9e7bc4239640c233e3dc64f393060349770b3c6d7e933e1a7f37b4bc012c6712",
+          "candidate": "10e0c4eed814e70a6c055f893edc99ba6475c2e19239f84b889a50663ad76863",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "optimizer/src/lib.rs": {
+          "previous": "3150fa77f63eafa34948861c28244998bac8c31daa9511256e1962b2fd98b791",
+          "candidate": "3f2c01692a050ec7fe722577de7d708a76d9eddf69e9cb07bb686e6ab4cbe104",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "pel/src/caller.rs": {
+          "previous": "e0f40ecedad4c2ed7d60ea36243e20926fbc93099215a95082979935e021296a",
+          "candidate": "5dc88b7ac5f2c255126433ffd5e98da22ef9df26cbbf884fd3a8c05c7d612516",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "pel/src/direct.rs": {
+          "previous": "d1355c380142b052a0dadad6fd3acf254bdf54e4cdd06c474fcd831a1e1facbf",
+          "candidate": "457f6dafeb05592923ad27b9fc34900ebee424732d24e04de150c1c2dcf86773",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "pel/src/modular.rs": {
+          "previous": "37c33bdfbb8c4462640b79383195d842a2f8fd4e05eeea09a6153cfdb42e01b0",
+          "candidate": "24baf78bb8d33cf9511c4764b0a7d27cf1ad711c8b6127c2979161c3aefab518",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "pel/src/modular/draft.rs": {
+          "previous": null,
+          "candidate": "2a292bc0cf542d78c4c76abfe6dabf00728b6d2d2116f49c4f4102c7cc12a6cb",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "pel/src/opt.rs": {
+          "previous": "73e769faaa05427caaa88bed9af403d33dc692e6666d0011532dda8c0fbf4277",
+          "candidate": "9ba58c5a11bb8d87247de674d7f142ecacb88c0a90c0baa1ee30545064aa3f13",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "pel/src/profile.rs": {
+          "previous": "66ddd80e9c564ccb4ada973c5cbef0eb1967d01a6cbb55b6c012a542d47b33bd",
+          "candidate": "88f45cc6ddfa6d246f70eb45f5787dfc9b023b8b3f4cb76e83665ba761f2b826",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "pel/src/project.rs": {
+          "previous": "59b235dbf3993d2ebe7d91dfc07b3bd3c856d5ed0c664b4108b3667574bdb434",
+          "candidate": "37196031588156686dd0e250d61e54cd16793205c8d61b386a2cc1dda4dcd9ed",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "pel/src/sepgen.rs": {
+          "previous": "9d79274dbb5b5bdb0f21c2b6e65df2c8b1a803870ff3743d28d54f6444fcb8a7",
+          "candidate": "6be87e6652057562ea184a70953c09c146277261c364ced86498504ed9201180",
+          "installed_before": false,
+          "installed_after": false
+        }
+      },
+      "logic_and_prover": {
+        "prover/src/sep.rs": {
+          "previous": "ef8a0354ab3c9dd9d71ba8cfd92fa1f9c48e681f82c37a9b28590c98f7377376",
+          "candidate": "904ca0c765c75f80307a4d90e8216c886e921643a376005726dab6f59c64d40b",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "prover/src/sepdrive.rs": {
+          "previous": "99d3e5d551068919d109da6efdb949f9a62d8404a92f0f92b976676714547e26",
+          "candidate": "4a5b4fe9a8c61772e7aadca31e39f1da746b51ecf7cde1421207e51dd678fb7c",
+          "installed_before": false,
+          "installed_after": false
+        }
+      },
+      "model_and_theories": {
+        "prover/theories/choices.thy": {
+          "previous": null,
+          "candidate": "c911a5b9f018de6e9ed9e8c6ca05d31929f596ff422428db9e0a5b4ccdb299bb",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "prover/theories/choicesteps.thy": {
+          "previous": null,
+          "candidate": "276bb03a786da089019108ff6a6a37603787bd4f38c75b4ab7a29876566bc1a3",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "prover/theories/integerops.thy": {
+          "previous": null,
+          "candidate": "6c43d2e4dbcc523c3250e1dbc040672e655883ec0f4bf4b1b55064f352c6cd9a",
+          "installed_before": false,
+          "installed_after": false
+        },
+        "prover/theories/integersteps.thy": {
+          "previous": null,
+          "candidate": "e6eadf646f980a1a1b7c7065446bc30cb6de872dc27ce311c6bd6bccac1e148b",
+          "installed_before": false,
+          "installed_after": false
+        }
+      }
+    }
+  }
+}

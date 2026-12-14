@@ -1,0 +1,6 @@
+pub fn product(x: usize, y: usize) -> (r: usize)
+    requires x < 4294967296, y < 4294967296
+    ensures r == x * y
+{
+    return x * y;
+}

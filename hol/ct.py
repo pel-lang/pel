@@ -47,7 +47,7 @@ def prove(name, uses, save=True):
         cmd += ['--save', os.path.join(out, name + '.lib')]
         write(os.path.join(out, name + '.uses'), '\n'.join(uses) + '\n')
     cmd += [thy, '--export', os.path.join(out, name + '.holproof')]
-    start = time.time()
+    start = time.monotonic()
     env = dict(os.environ)
     unit = name[:-3] if name.endswith('_ct') else name[:-4] if name.endswith('_ctx') else None
     if unit and os.path.exists(os.path.join(build, unit + '_body.thy')):
@@ -82,7 +82,7 @@ def prove(name, uses, save=True):
         os.remove(os.path.join(out, name + '.holproof'))
     if name != 'program_ct':
         write(stamp, key + '\n' + proof_key(products))
-    print('  proved %s (%.0f s)' % (name, time.time() - start), flush=True)
+    print('  proved %s (%.0f s)' % (name, time.monotonic() - start), flush=True)
 
 
 requested = os.environ.get('PEL_CT_FUNCTIONS')

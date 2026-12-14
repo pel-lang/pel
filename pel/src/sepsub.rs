@@ -758,6 +758,7 @@ pub(crate) fn branch_facts(op: &str, a: &[u64], regs: &[Val], cmp: &Option<(Val,
         None => (vec![], vec![]),
     };
     match op {
+        "Beq" => two(&|x, y| (format!("{x} = {y}"), format!("~({x} = {y})"))),
         "Bne" => two(&|x, y| (format!("~({x} = {y})"), format!("{x} = {y}"))),
         "Blo" => two(&|x, y| (format!("~({y} <= {x})"), format!("{y} <= {x}"))),
         "Bhs" => two(&|x, y| (format!("{y} <= {x}"), format!("~({y} <= {x})"))),

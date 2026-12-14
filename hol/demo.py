@@ -22,6 +22,7 @@ def main():
     pack = out / "candidate.pack"
     env = {k: v for k, v in os.environ.items() if not k.startswith("PEL_")}
     env["PEL_CACHE"] = str(ROOT / "build/ga-cache")
+    env["PEL_OPT"] = "basic"
     pel = tools / "bin/pel"
 
     def run(*command):
@@ -36,6 +37,7 @@ def main():
         run("build", app)
         run("policy", app, "-o", policy)
         old = (app / "build/hello.linux").read_bytes()
+        del env["PEL_OPT"]
         src = app / "main.pel"
         src.write_text(src.read_text().replace("if 97 <= c && c <= 122", "if 96 < c && c < 123"))
         run("build", app)

@@ -1,0 +1,5 @@
+pub fn high() -> (r: usize)
+    ensures r == 281474976710656
+{
+    return 281474976710656;
+}

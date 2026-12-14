@@ -1,4 +1,5 @@
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -17,6 +18,7 @@ suite = runpy.run_path(str(NATIVE / "suite.py"))
 machine = runpy.run_path(str(NATIVE / "machine.py"))
 measure = runpy.run_path(str(HERE / "measure.py"))["measure"]
 check_replay = runpy.run_path(str(HERE / "loopbudget.py"))["check_replay"]
+STAGED_APPROVALS = runpy.run_path(str(HERE / "library.py"))["STAGED_APPROVALS"]
 LANES = suite["LANES"]
 CFLAGS, RFLAGS = suite["CFLAGS"], suite["RFLAGS"]
 
@@ -43,6 +45,22 @@ def command(*args, cwd=None):
 def idle_arg(cli):
     cli.add_argument("--wait-idle", type=int, default=0, metavar="SECONDS",
                      help="pause before groups while the process CPU estimate exceeds 25%% of capacity")
+
+
+@contextmanager
+def partial_result(path, data, idle):
+    try:
+        yield
+    except BaseException as error:
+        data.update(passed=False, error=str(error))
+        idle.record(data)
+        try:
+            with path.open("x") as output:
+                json.dump(data, output, indent=2, allow_nan=False)
+                output.write("\n")
+        except FileExistsError:
+            pass
+        raise
 
 
 def cpu_share():
@@ -113,10 +131,10 @@ def contracts():
     return {sym: spec["contract_sha256"] for sym, spec in policies["pel"]["exports"].items()}
 
 
-def project_reports(stage, lane, receipt):
+def project_reports(stage, lane, receipt, *, library="bench", names=None):
     results, roots = {}, []
-    for name in suite["names"](lane):
-        export = "bench_" + name
+    for name in (suite["names"](lane) if names is None else names):
+        export = library + "_" + name
         policy = receipt["exports"][export]
         build, = stage.glob(f"build/library-1/*/{name}/build")
         roots.append(build)
@@ -137,8 +155,29 @@ def project_reports(stage, lane, receipt):
 
 
 class Build:
-    def __init__(self, args, result):
+    lanes = LANES
+    proved_lanes = ("pel", "hand")
+    library = "bench"
+    kernels = NATIVE / "kernels"
+    drivers = ("driver", "floor")
+
+    def policy(self, lane):
+        return NATIVE / (lane + ".policy")
+
+    def sources(self, lane, app):
+        return suite["prepare"](app, lane)
+
+    def options(self, lane):
+        return {}
+
+    def reports(self, lane, app, kit, receipt):
+        if lane == "pel":
+            require(sha(kit / "bench.h") == sha(NATIVE / "bench.h"), "ABI drift")
+        return project_reports(app, lane, receipt)
+
+    def __init__(self, args, result, scratch=None):
         self.out = args.output
+        self.work = self.out if scratch is None else scratch
         self.tools = args.bin
         self.logs = self.out / "logs"
         self.logs.mkdir()
@@ -149,7 +188,7 @@ class Build:
         self.rustc = Path(command("rustc", "--print", "sysroot")) / "bin/rustc"
         self.objdump = Path(command("xcrun", "--find", "llvm-objdump"))
         result["host"] = identity(self.tools, self.cc, self.rustc, self.objdump)
-        self.records = result["builds"] = {k: {} for k in LANES}
+        self.records = result["builds"] = {k: {} for k in self.lanes}
         self.images = result["images"] = {}
         self.origins = result["origins"] = {}
         self.receipts = result["receipts"] = {}
@@ -175,35 +214,37 @@ class Build:
     def native(self, lane, dest, label):
         obj = dest / (lane + ".o")
         if lane == "c":
-            row = self.cost(label, self.cc, *self.sdk, *CFLAGS, "-c", NATIVE / "kernels.c", "-o", obj)
+            row = self.cost(label, self.cc, *self.sdk, *CFLAGS, "-c", self.kernels.with_suffix(".c"), "-o", obj)
         else:
-            row = self.cost(label, self.rustc, *RFLAGS, NATIVE / "kernels.rs", "-o", obj)
+            row = self.cost(label, self.rustc, *RFLAGS, self.kernels.with_suffix(".rs"), "-o", obj)
         row["object_sha256"] = sha(obj)
         row["object_bytes"] = obj.stat().st_size
         return row
 
     def proved(self, lane, dest, label, warm):
-        cache = self.out / (lane + "-cache")
-        app = dest / lane
+        cache = self.work / (lane + "-cache")
+        app = (self.work if dest == self.out else dest) / lane
         if not warm:
-            require(suite["prepare"](app, lane) == self.result["inputs"]["sources"][lane], "Pel inputs changed")
+            require(self.sources(lane, app) == self.result["inputs"]["sources"][lane], "Pel inputs changed")
         kit = dest / (lane + (".warm" if warm else ".kit"))
-        policy = NATIVE / (lane + ".policy")
+        policy = self.policy(lane)
         row = self.cost(label, self.tools / "pel", "build", "--lib", app, "--policy", policy, "-o", kit,
-                        "--jobs", "2", "--json", env={"PEL_CACHE": str(cache)})
+                        "--jobs", "2", "--json", env={"PEL_CACHE": str(cache), **self.options(lane)})
         receipt = json.loads((self.logs / (label + ".log")).read_bytes())
         require(receipt["verified"] and receipt["policy_sha256"] == sha(policy), "library not verified")
-        if lane == "pel":
-            require(sha(kit / "bench.h") == sha(NATIVE / "bench.h"), "ABI drift")
-        reports, roots = project_reports(app, lane, receipt)
+        reports, roots = self.reports(lane, app, kit, receipt)
         if lane not in self.origins:
             self.origins[lane] = reports
             self.root_proofs.extend(roots)
         require(self.origins[lane] == reports, "different proofs or code in " + label)
+        if STAGED_APPROVALS:
+            required = dict.fromkeys(receipt["proof_work"], "retained" if warm else "new")
+            require(receipt["staged_approvals"] == required, "unexpected approval reuse in " + label)
+            row["staged_approvals"] = receipt["staged_approvals"]
         work = receipt["proof_work"].values()
         row["project_proofs"] = {k: sum(len(w[k]) for w in work) for k in ("regenerated", "reused")}
         require((row["project_proofs"]["regenerated"] == 0) == warm, "unexpected proof reuse in " + label)
-        archive = kit / "macos-arm64/libbench.a"
+        archive = kit / "macos-arm64" / ("lib" + self.library + ".a")
         row["object_sha256"] = sha(archive)
         row["object_bytes"] = archive.stat().st_size
         row["exports_s"] = receipt["build_seconds"]
@@ -211,12 +252,12 @@ class Build:
 
     def link(self, lane, destination, label, cold):
         obj = destination / (lane + ".o")
-        if lane in ("pel", "hand"):
-            obj = destination / (lane + ".kit") / "macos-arm64/libbench.a"
+        if lane in self.proved_lanes:
+            obj = destination / (lane + ".kit") / "macos-arm64" / ("lib" + self.library + ".a")
         extra = [self.out / "missing.o"] if lane == "hand" else []
         image = destination / ("bin-" + lane)
         linkmap = destination / (lane + ".map")
-        row = self.cost(label, self.cc, *self.sdk, "-O3", self.out / "driver.o", self.out / "floor.o", obj, *extra,
+        row = self.cost(label, self.cc, *self.sdk, "-O3", *(self.out / (n + ".o") for n in self.drivers), obj, *extra,
                         "-Xlinker", "-map", "-Xlinker", linkmap, "-o", image)
         if cold:
             self.records[lane]["first_link"] = row
@@ -226,7 +267,7 @@ class Build:
 
     def replay(self, lane, image):
         kit = self.out / (lane + ".kit")
-        policy = NATIVE / (lane + ".policy")
+        policy = self.policy(lane)
         label = lane + "-replay"
         self.records[lane]["replay"] = self.cost(
             label, self.tools / "pel-verify", "--library", kit, "--policy", policy, "--linked", image, "--json",
@@ -245,8 +286,8 @@ class Build:
         label = lane + ("-first" if first else f"-clean-{index}")
         if first:
             state.update(clean=[], link=[])
-        if lane in ("pel", "hand"):
-            entries = self.out / (lane + "-cache") / "proofs-v1"
+        if lane in self.proved_lanes:
+            entries = self.work / (lane + "-cache") / "proofs-v1"
             if not first:
                 entries.rename(destination / (lane + "-previous"))
             cost = self.proved(lane, destination, label, False)
@@ -263,23 +304,26 @@ class Build:
             state["clean"].append(cost)
         image, linkmap = self.link(lane, destination, label + "-link", first)
         if first:
-            receipt = self.replay(lane, image) if lane in ("pel", "hand") else None
-            self.images[lane] = machine["inspect"](self.objdump, image, linkmap, suite["names"](lane), receipt)
-            status = json.loads(command(image, "check-hand" if lane == "hand" else "check", str(suite["SEED"])))
-            require(status == dict(kernels=len(suite["names"](lane)), scalars=65536, lengths=514),
-                    "incomplete boundary checks")
-            self.images[lane]["checks"] = status
+            receipt = self.replay(lane, image) if lane in self.proved_lanes else None
+            self.inspect(lane, image, linkmap, receipt)
         print(f"{label:18} wall {cost['wall_s']:8.3f} s  CPU {cost['cpu_s']:8.3f} s  "
               f"RSS {cost['peak_mib']:8.1f} MiB", flush=True)
 
+    def inspect(self, lane, image, linkmap, receipt):
+        self.images[lane] = machine["inspect"](self.objdump, image, linkmap, suite["names"](lane), receipt)
+        status = json.loads(command(image, "check-hand" if lane == "hand" else "check", str(suite["SEED"])))
+        require(status == dict(kernels=len(suite["names"](lane)), scalars=65536, lengths=514),
+                "incomplete boundary checks")
+        self.images[lane]["checks"] = status
+
     def check_supplied(self):
-        app = self.out / "supplied-driver"
-        kit = self.out / "supplied-driver.kit"
+        app = self.work / "supplied-driver"
+        kit = self.work / "supplied-driver.kit"
         policy = NATIVE / "hand.policy"
         suite["prepare"](app, "hand")
         (app / "pel.toml").write_text('path = "driver"\n')
         cost = self.cost("supplied", self.tools / "pel", "build", "--lib", app, "--policy", policy, "-o", kit,
-                         "--jobs", "2", "--json", env={"PEL_CACHE": str(self.out / "hand-cache")})
+                         "--jobs", "2", "--json", env={"PEL_CACHE": str(self.work / "hand-cache")})
         built = json.loads((self.logs / "supplied.log").read_bytes())
         reports, _ = project_reports(app, "hand", built)
         original = self.origins["hand"]
@@ -314,14 +358,15 @@ class Build:
     def run(self, builds, quick, idle):
         self.prepare()
         idle.before("build-0")
-        for lane in LANES:
+        for lane in self.lanes:
             self.build(lane, self.out, 0)
-        require(len({self.images[k]["dispatcher_bytes"] for k in LANES}) == 1,
+        require(len({self.images[k]["dispatcher_bytes"] for k in self.lanes}) == 1,
                 "different measurement loops")
         for i in range(1, builds + 1):
             idle.before(f"build-{i}")
-            with tempfile.TemporaryDirectory(dir=self.out) as tmp:
-                for lane in LANES[i % 4:] + LANES[:i % 4]:
+            with tempfile.TemporaryDirectory(dir=self.work) as tmp:
+                pivot = i % len(self.lanes)
+                for lane in self.lanes[pivot:] + self.lanes[:pivot]:
                     self.build(lane, Path(tmp), i)
         if not quick:
             idle.before("replay")
@@ -372,6 +417,7 @@ def main():
     cli.add_argument("--bin", type=Path, default=default)
     cli.add_argument("--quick", action="store_true", help="smoke test without bulk data or Python replay")
     cli.add_argument("--budget", type=Path, nargs="?", const=HERE / "runbench.json")
+    cli.add_argument("--compact", action="store_true", help="keep replayable kits and linked programs without build caches")
     idle_arg(cli)
     args = cli.parse_args()
     idle = Idle(args.wait_idle)
@@ -387,13 +433,15 @@ def main():
     result = dict(schema="pel-native-1", passed=False, config=config, inputs=inputs(), contracts=contracts())
     path = args.output / "result.json"
     try:
-        build = Build(args, result)
-        build.run(config["builds"], args.quick, idle)
-        write(path, result)
-        run_samples(result, args.output, idle)
-        idle.record(result)
-        if not args.quick:
-            build.check_supplied()
+        workspace = runpy.run_path(str(HERE / "benchwork.py"))["workspace"]
+        with workspace(args.output, result, args.compact) as scratch:
+            build = Build(args, result, scratch)
+            build.run(config["builds"], args.quick, idle)
+            write(path, result)
+            run_samples(result, args.output, idle)
+            idle.record(result)
+            if not args.quick:
+                build.check_supplied()
         require(result["inputs"] == inputs(), "benchmark inputs changed during the run")
         budget = runpy.run_path(str(HERE / "runbudget.py"))
         result["summary"] = budget["summarize"](result)
@@ -404,7 +452,11 @@ def main():
             result["budget"] = dict(verdict, sha256=sha(args.budget))
             require(verdict["passed"], "runtime regression: " + ", ".join(verdict["failures"]))
         result["passed"] = True
+    except (OSError, ValueError) as error:
+        result["error"] = str(error)
+        raise
     finally:
+        idle.record(result)
         result["elapsed_s"] = round(time.monotonic() - started, 3)
         write(path, result)
     print("Passed native benchmarks in", args.output)

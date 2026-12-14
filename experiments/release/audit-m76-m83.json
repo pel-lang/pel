@@ -1,0 +1,33 @@
+{
+  "schema": "pel-upgrade-audit-1",
+  "consistent": true,
+  "measurements": 90,
+  "projects": [
+    "count",
+    "distinct",
+    "fill",
+    "generic",
+    "reads"
+  ],
+  "replay": {
+    "previous": {
+      "traces": 91,
+      "inferences": 5046876,
+      "bytes": 140240855
+    },
+    "candidate": {
+      "traces": 91,
+      "inferences": 5047665,
+      "bytes": 140262190
+    }
+  },
+  "changed_programs": [],
+  "review_required": false,
+  "proposed_steps": {},
+  "manifest_sha256": "9727cded0ca19275c22277e65254a4e66adcf2bf35d76af9a349b5c87d8e47da",
+  "releases": {
+    "previous": "d880963067dd61fa246ee97f4db6afa37de4344c3432c045aee6316290d9b9ba",
+    "candidate": "bf7efcaa5f227df958cb1dcf73165ce2bdcc975e1bc2c602974cf7e69e6652b1"
+  },
+  "result_sha256": "11e39fc59c14de88428c128f9b59ff0daebc6e98a2675e14648f9e6fae47bfb2"
+}

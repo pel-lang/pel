@@ -1,5 +1,6 @@
 {
   "schema": "pel-scale-budget-1",
+  "layout": "paired",
   "jobs": 4,
   "inputs": "52d43da7d583eed075cd5e664b8beb4581cc1df854ec77daa864a4f7495d5a66",
   "limits": {

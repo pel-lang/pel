@@ -125,7 +125,7 @@ def disagreements(first, second):
 
 
 def run(label, command, targets, closure, deps, size, jobs, log):
-    start = time.time()
+    start = time.monotonic()
     groups = groups_of(targets, closure, size, jobs)
     procs = [launch(f"{label}{i}", command, g, deps, log) for i, g in enumerate(groups)]
     codes = [p.wait() for p in procs]
@@ -148,7 +148,7 @@ def run(label, command, targets, closure, deps, size, jobs, log):
         if missing:
             problems.append(f"{label}: {p}: the library has facts the trace does not prove: {' '.join(missing[:5])}")
             done.pop(p, None)
-    print(f"checkall: {label}: {len(groups)} processes, {time.time() - start:.1f} s, peak {peak} MB, {work} bytes read in all")
+    print(f"checkall: {label}: {len(groups)} processes, {time.monotonic() - start:.1f} s, peak {peak} MB, {work} bytes read in all")
     return done, problems
 
 

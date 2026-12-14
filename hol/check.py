@@ -1035,7 +1035,7 @@ def graph(listing):
         try:
             enter([done[d] for d in closure(p, set(), [])])
             Stream.cur = Delta()
-            start, proved, info = time.time(), [], {}
+            start, proved, info = time.monotonic(), [], {}
             count, lemmas = read(p, proved, axioms, info)
             need(info["closed"], "the file ends inside a block (it was cut short)")
             steps += count
@@ -1052,7 +1052,7 @@ def graph(listing):
             Stream.cur = None
             failed += 1
             continue
-        print(f"file {p}: {count} steps, {lemmas} lemmas, {len(proved)} theorems, {os.path.getsize(p)} bytes, {info['live']} sealed kept at most, {time.time() - start:.1f} s, sha256 {info['digest']}")
+        print(f"file {p}: {count} steps, {lemmas} lemmas, {len(proved)} theorems, {os.path.getsize(p)} bytes, {info['live']} sealed kept at most, {time.monotonic() - start:.1f} s, sha256 {info['digest']}")
         print(f"names {p}: {' '.join(names)}")
         for label, text in shown:
             print(f"theorem {p} {label}: {text}")
@@ -1072,13 +1072,13 @@ def run(*args):
     need(len(outputs) % 2 == 0, "each output needs a constant and a file")
     proved, axioms, steps, cut = [], set(), 0, []
     for path in paths:
-        start, info = time.time(), {}
+        start, info = time.monotonic(), {}
         count, lemmas = read(path, proved, axioms, info)
         steps += count
         if not info["closed"]:
             cut.append(path)
         if len(paths) > 1:
-            print(f"file {path}: {count} steps, {lemmas} lemmas, {time.time() - start:.1f} s, sha256 {info['digest']}, {info['live']} sealed kept at most")
+            print(f"file {path}: {count} steps, {lemmas} lemmas, {time.monotonic() - start:.1f} s, sha256 {info['digest']}, {info['live']} sealed kept at most")
             sys.stdout.flush()
     need(proved, "the file proves nothing")
     need(not cut, f"{', '.join(cut)}: the file ends inside a block (it was cut short)")

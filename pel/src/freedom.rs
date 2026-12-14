@@ -1162,7 +1162,7 @@ pub struct Pins {
     pub notes: Vec<String>,
 }
 
-pub fn pin(root: &Path, exe: &Path, out: &Path, reports: &[Report], deps: &HashMap<String, Vec<PathBuf>>) -> Res<Pins> {
+pub fn pin<'a>(root: &Path, exe: &Path, out: &Path, reports: impl Iterator<Item = &'a Report>, deps: &HashMap<String, Vec<PathBuf>>) -> Res<Pins> {
     let Some(old) = crate::approve::pinned(root)? else { return Ok(Pins { changes: vec![], notes: vec![] }) };
     let mut problems = vec![];
     let mut notes = vec![];

@@ -1,0 +1,1018 @@
+{
+  "schema": "pel-revalidation-1",
+  "passed": true,
+  "drill": true,
+  "requested": [],
+  "scripts": {
+    "revalidate.py": "15265698a97e71ca8656687769f5447a8b7d9a2f921ae647f6d562173b44ddd8",
+    "upgrade.py": "ed0d537bb68f5ccf874444251828853ec1d8c606da5faa833515a03f0518e387",
+    "linux.py": "fc9513de82714680cb08d07dd08ba810ea52852be952fcdc4ad9a2183be3059a"
+  },
+  "releases": {
+    "previous": {
+      "manifest_sha256": "d880963067dd61fa246ee97f4db6afa37de4344c3432c045aee6316290d9b9ba",
+      "sources": "f0ffb7ff0fc687073d26b3d048c707c48bfa3a53064b4820dffd29a1ff86bd3a",
+      "retained_files": 954,
+      "archive_sha256": "e1e8bb7922bc9eb46abbf5c9fdbd634ba1ce17561ea1e99206a0168049feac9c",
+      "linux_archive_sha256": "a13c9a932945773094c8a98195dfc8bf8891f805a49a72819f0439f2ec6a9808"
+    },
+    "candidate": {
+      "manifest_sha256": "bf7efcaa5f227df958cb1dcf73165ce2bdcc975e1bc2c602974cf7e69e6652b1",
+      "sources": "e03b0caa3c3014b777c57f1b1c21c8be404ec506708a4aafa108b5e48f9e5b32",
+      "retained_files": 1259,
+      "archive_sha256": "01128958842744d39412fb1f7a73fae1fad8ecb30721d622662890905772cf58",
+      "linux_archive_sha256": "336a521079948d9be3c5854be796619568db33cfa5006851256041a15d5bc7e7"
+    }
+  },
+  "checkers": {
+    "previous": {
+      "macos": "e412415c19bc8d6516b986f45a58dfe2135f496020f8940a51a8273cd9f787c7",
+      "linux": "5581d45419b1c8223ca7daaee3f280f36b00f5ba4bdbdee0698bfb96334a04a9"
+    },
+    "candidate": {
+      "macos": "532647dc7e699b8a233184d7c14c3dec0240388cc25212191e93bca30d94a12b",
+      "linux": "cf0a472eb2061046127c9750ed74d501459a3ec13f823c046c5548afcca440c5"
+    }
+  },
+  "deliveries": {
+    "previous": {
+      "verified": true,
+      "target": "pel-linux-arm64-split-1",
+      "policy_sha256": "4899394ab5d98091f8291cc4034f571b3353e7d8d9c531795bee03b6f0a3bf21",
+      "elf_sha256": "4abd6bd23e4abead0778db4070e46e0a3100e00e6254279226d3a43b0d7700d3",
+      "proofs": 31,
+      "inference_steps": 3406624,
+      "shared_model_proofs": 0,
+      "stack_bytes": 0,
+      "checked_theorems": [
+        "linux_made",
+        "linux_sized",
+        "pel_main_unique",
+        "pel_main_unique_out",
+        "program_machine_code",
+        "program_sized",
+        "program_start",
+        "program_step_limit",
+        "program_traces"
+      ],
+      "pack_sha256": "402d962b00a67e19d64210fefb74709fb1c7b78bfbbc14ae7d405275b2c28cd1",
+      "model_sha256": "958cf2819251a976c06eebfc23f0b234ef34366dc7f85bc745c1f8df3cbe3b2a"
+    },
+    "candidate": {
+      "verified": true,
+      "target": "pel-linux-arm64-split-1",
+      "policy_sha256": "4899394ab5d98091f8291cc4034f571b3353e7d8d9c531795bee03b6f0a3bf21",
+      "elf_sha256": "4abd6bd23e4abead0778db4070e46e0a3100e00e6254279226d3a43b0d7700d3",
+      "proofs": 31,
+      "inference_steps": 3406711,
+      "shared_model_proofs": 0,
+      "stack_bytes": 0,
+      "checked_theorems": [
+        "linux_made",
+        "linux_sized",
+        "pel_main_unique",
+        "pel_main_unique_out",
+        "program_machine_code",
+        "program_sized",
+        "program_start",
+        "program_step_limit",
+        "program_traces"
+      ],
+      "pack_sha256": "08cfc030412bb25d13d52eda32e086f090467360a16ab198c56d26c3af51fabb",
+      "model_sha256": "958cf2819251a976c06eebfc23f0b234ef34366dc7f85bc745c1f8df3cbe3b2a"
+    }
+  },
+  "kernel_sha256": "e81637c1d33b70a6fb058daff73dbe1d3220e28cc17551ead0bca2da7febfa89",
+  "cases": {
+    "control": {
+      "withdrawn": [],
+      "deliveries": {
+        "previous": {
+          "blocked": [],
+          "verifier": "candidate",
+          "rechecked": {
+            "macos": {
+              "verified": true,
+              "target": "pel-linux-arm64-split-1",
+              "policy_sha256": "4899394ab5d98091f8291cc4034f571b3353e7d8d9c531795bee03b6f0a3bf21",
+              "elf_sha256": "4abd6bd23e4abead0778db4070e46e0a3100e00e6254279226d3a43b0d7700d3",
+              "proofs": 31,
+              "inference_steps": 3406624,
+              "shared_model_proofs": 0,
+              "stack_bytes": 0,
+              "checked_theorems": [
+                "linux_made",
+                "linux_sized",
+                "pel_main_unique",
+                "pel_main_unique_out",
+                "program_machine_code",
+                "program_sized",
+                "program_start",
+                "program_step_limit",
+                "program_traces"
+              ],
+              "pack_sha256": "402d962b00a67e19d64210fefb74709fb1c7b78bfbbc14ae7d405275b2c28cd1",
+              "model_sha256": "958cf2819251a976c06eebfc23f0b234ef34366dc7f85bc745c1f8df3cbe3b2a"
+            },
+            "linux": {
+              "steps": 3406624,
+              "sha256": "4abd6bd23e4abead0778db4070e46e0a3100e00e6254279226d3a43b0d7700d3",
+              "cases": 8
+            },
+            "measurements": {
+              "macos": {
+                "status": 0,
+                "wall_s": 3.375723,
+                "cpu_s": 3.253968,
+                "user_s": 3.159545,
+                "system_s": 0.094423,
+                "samples": 5,
+                "sample_interval_s": 0.05,
+                "group_rss_mib": 115.531,
+                "maxrss_mib": 115.938,
+                "peak_mib": 115.938,
+                "load": [
+                  24.712890625,
+                  28.57373046875,
+                  41.70947265625
+                ],
+                "log_sha256": "84f976416b2d40f0abe0b81e9adf712e34dec387f5affc10b89e33f3222f5a39"
+              },
+              "linux": {
+                "status": 0,
+                "wall_s": 8.331317,
+                "cpu_s": 1.034602,
+                "user_s": 0.662013,
+                "system_s": 0.372589,
+                "samples": 19,
+                "sample_interval_s": 0.05,
+                "group_rss_mib": 307.453,
+                "maxrss_mib": 236.656,
+                "peak_mib": 307.453,
+                "load": [
+                  25.29638671875,
+                  28.63037109375,
+                  41.65234375
+                ],
+                "log_sha256": "60507b5b0e1f77d9032dd52866fe70e761ed3337b305e1e7273b1221720d59cf"
+              }
+            }
+          }
+        },
+        "candidate": {
+          "blocked": [],
+          "verifier": "candidate",
+          "rechecked": {
+            "macos": {
+              "verified": true,
+              "target": "pel-linux-arm64-split-1",
+              "policy_sha256": "4899394ab5d98091f8291cc4034f571b3353e7d8d9c531795bee03b6f0a3bf21",
+              "elf_sha256": "4abd6bd23e4abead0778db4070e46e0a3100e00e6254279226d3a43b0d7700d3",
+              "proofs": 31,
+              "inference_steps": 3406711,
+              "shared_model_proofs": 0,
+              "stack_bytes": 0,
+              "checked_theorems": [
+                "linux_made",
+                "linux_sized",
+                "pel_main_unique",
+                "pel_main_unique_out",
+                "program_machine_code",
+                "program_sized",
+                "program_start",
+                "program_step_limit",
+                "program_traces"
+              ],
+              "pack_sha256": "08cfc030412bb25d13d52eda32e086f090467360a16ab198c56d26c3af51fabb",
+              "model_sha256": "958cf2819251a976c06eebfc23f0b234ef34366dc7f85bc745c1f8df3cbe3b2a"
+            },
+            "linux": {
+              "steps": 3406711,
+              "sha256": "4abd6bd23e4abead0778db4070e46e0a3100e00e6254279226d3a43b0d7700d3",
+              "cases": 8
+            },
+            "measurements": {
+              "macos": {
+                "status": 0,
+                "wall_s": 3.458558,
+                "cpu_s": 3.292527,
+                "user_s": 3.189784,
+                "system_s": 0.102743,
+                "samples": 8,
+                "sample_interval_s": 0.05,
+                "group_rss_mib": 116.359,
+                "maxrss_mib": 116.547,
+                "peak_mib": 116.547,
+                "load": [
+                  25.4326171875,
+                  28.60302734375,
+                  41.56640625
+                ],
+                "log_sha256": "d25e7c6abe36ef47c31758fd3b4ff86b7290b3f060912698a78ab176fadb1f03"
+              },
+              "linux": {
+                "status": 0,
+                "wall_s": 5.195092,
+                "cpu_s": 0.996686,
+                "user_s": 0.674627,
+                "system_s": 0.322059,
+                "samples": 36,
+                "sample_interval_s": 0.05,
+                "group_rss_mib": 282.031,
+                "maxrss_mib": 235.062,
+                "peak_mib": 282.031,
+                "load": [
+                  25.71826171875,
+                  28.609375,
+                  41.49267578125
+                ],
+                "log_sha256": "c5cf4218d8296b9158f43d1bc8787b0ebeb71f74e0fb6923d725b062817903db"
+              }
+            }
+          }
+        }
+      }
+    },
+    "previous_host": {
+      "withdrawn": [
+        "e412415c19bc8d6516b986f45a58dfe2135f496020f8940a51a8273cd9f787c7"
+      ],
+      "deliveries": {
+        "previous": {
+          "blocked": [],
+          "verifier": "candidate",
+          "rechecked": {
+            "macos": {
+              "verified": true,
+              "target": "pel-linux-arm64-split-1",
+              "policy_sha256": "4899394ab5d98091f8291cc4034f571b3353e7d8d9c531795bee03b6f0a3bf21",
+              "elf_sha256": "4abd6bd23e4abead0778db4070e46e0a3100e00e6254279226d3a43b0d7700d3",
+              "proofs": 31,
+              "inference_steps": 3406624,
+              "shared_model_proofs": 0,
+              "stack_bytes": 0,
+              "checked_theorems": [
+                "linux_made",
+                "linux_sized",
+                "pel_main_unique",
+                "pel_main_unique_out",
+                "program_machine_code",
+                "program_sized",
+                "program_start",
+                "program_step_limit",
+                "program_traces"
+              ],
+              "pack_sha256": "402d962b00a67e19d64210fefb74709fb1c7b78bfbbc14ae7d405275b2c28cd1",
+              "model_sha256": "958cf2819251a976c06eebfc23f0b234ef34366dc7f85bc745c1f8df3cbe3b2a"
+            },
+            "linux": {
+              "steps": 3406624,
+              "sha256": "4abd6bd23e4abead0778db4070e46e0a3100e00e6254279226d3a43b0d7700d3",
+              "cases": 8
+            },
+            "measurements": {
+              "macos": {
+                "status": 0,
+                "wall_s": 3.451355,
+                "cpu_s": 3.285324,
+                "user_s": 3.188654,
+                "system_s": 0.09667,
+                "samples": 14,
+                "sample_interval_s": 0.05,
+                "group_rss_mib": 117.266,
+                "maxrss_mib": 117.641,
+                "peak_mib": 117.641,
+                "load": [
+                  25.90087890625,
+                  28.59912109375,
+                  41.41357421875
+                ],
+                "log_sha256": "84f976416b2d40f0abe0b81e9adf712e34dec387f5affc10b89e33f3222f5a39"
+              },
+              "linux": {
+                "status": 0,
+                "wall_s": 8.115801,
+                "cpu_s": 1.055798,
+                "user_s": 0.723352,
+                "system_s": 0.332446,
+                "samples": 13,
+                "sample_interval_s": 0.05,
+                "group_rss_mib": 88.391,
+                "maxrss_mib": 236.984,
+                "peak_mib": 236.984,
+                "load": [
+                  25.98876953125,
+                  28.572265625,
+                  41.3291015625
+                ],
+                "log_sha256": "60507b5b0e1f77d9032dd52866fe70e761ed3337b305e1e7273b1221720d59cf"
+              }
+            }
+          }
+        },
+        "candidate": {
+          "blocked": [],
+          "verifier": "candidate",
+          "rechecked": {
+            "macos": {
+              "verified": true,
+              "target": "pel-linux-arm64-split-1",
+              "policy_sha256": "4899394ab5d98091f8291cc4034f571b3353e7d8d9c531795bee03b6f0a3bf21",
+              "elf_sha256": "4abd6bd23e4abead0778db4070e46e0a3100e00e6254279226d3a43b0d7700d3",
+              "proofs": 31,
+              "inference_steps": 3406711,
+              "shared_model_proofs": 0,
+              "stack_bytes": 0,
+              "checked_theorems": [
+                "linux_made",
+                "linux_sized",
+                "pel_main_unique",
+                "pel_main_unique_out",
+                "program_machine_code",
+                "program_sized",
+                "program_start",
+                "program_step_limit",
+                "program_traces"
+              ],
+              "pack_sha256": "08cfc030412bb25d13d52eda32e086f090467360a16ab198c56d26c3af51fabb",
+              "model_sha256": "958cf2819251a976c06eebfc23f0b234ef34366dc7f85bc745c1f8df3cbe3b2a"
+            },
+            "linux": {
+              "steps": 3406711,
+              "sha256": "4abd6bd23e4abead0778db4070e46e0a3100e00e6254279226d3a43b0d7700d3",
+              "cases": 8
+            },
+            "measurements": {
+              "macos": {
+                "status": 0,
+                "wall_s": 3.281813,
+                "cpu_s": 3.173399,
+                "user_s": 3.074385,
+                "system_s": 0.099014,
+                "samples": 28,
+                "sample_interval_s": 0.05,
+                "group_rss_mib": 112.281,
+                "maxrss_mib": 112.547,
+                "peak_mib": 112.547,
+                "load": [
+                  27.677734375,
+                  28.8359375,
+                  41.27294921875
+                ],
+                "log_sha256": "d25e7c6abe36ef47c31758fd3b4ff86b7290b3f060912698a78ab176fadb1f03"
+              },
+              "linux": {
+                "status": 0,
+                "wall_s": 4.699677,
+                "cpu_s": 0.857804,
+                "user_s": 0.570593,
+                "system_s": 0.287211,
+                "samples": 34,
+                "sample_interval_s": 0.05,
+                "group_rss_mib": 218.5,
+                "maxrss_mib": 236.953,
+                "peak_mib": 236.953,
+                "load": [
+                  27.677734375,
+                  28.8359375,
+                  41.27294921875
+                ],
+                "log_sha256": "c5cf4218d8296b9158f43d1bc8787b0ebeb71f74e0fb6923d725b062817903db"
+              }
+            }
+          }
+        }
+      }
+    },
+    "previous_guest": {
+      "withdrawn": [
+        "5581d45419b1c8223ca7daaee3f280f36b00f5ba4bdbdee0698bfb96334a04a9"
+      ],
+      "deliveries": {
+        "previous": {
+          "blocked": [],
+          "verifier": "candidate",
+          "rechecked": {
+            "macos": {
+              "verified": true,
+              "target": "pel-linux-arm64-split-1",
+              "policy_sha256": "4899394ab5d98091f8291cc4034f571b3353e7d8d9c531795bee03b6f0a3bf21",
+              "elf_sha256": "4abd6bd23e4abead0778db4070e46e0a3100e00e6254279226d3a43b0d7700d3",
+              "proofs": 31,
+              "inference_steps": 3406624,
+              "shared_model_proofs": 0,
+              "stack_bytes": 0,
+              "checked_theorems": [
+                "linux_made",
+                "linux_sized",
+                "pel_main_unique",
+                "pel_main_unique_out",
+                "program_machine_code",
+                "program_sized",
+                "program_start",
+                "program_step_limit",
+                "program_traces"
+              ],
+              "pack_sha256": "402d962b00a67e19d64210fefb74709fb1c7b78bfbbc14ae7d405275b2c28cd1",
+              "model_sha256": "958cf2819251a976c06eebfc23f0b234ef34366dc7f85bc745c1f8df3cbe3b2a"
+            },
+            "linux": {
+              "steps": 3406624,
+              "sha256": "4abd6bd23e4abead0778db4070e46e0a3100e00e6254279226d3a43b0d7700d3",
+              "cases": 8
+            },
+            "measurements": {
+              "macos": {
+                "status": 0,
+                "wall_s": 3.766478,
+                "cpu_s": 3.326781,
+                "user_s": 3.224069,
+                "system_s": 0.102712,
+                "samples": 20,
+                "sample_interval_s": 0.05,
+                "group_rss_mib": 113.781,
+                "maxrss_mib": 113.984,
+                "peak_mib": 113.984,
+                "load": [
+                  26.26171875,
+                  28.52294921875,
+                  41.08935546875
+                ],
+                "log_sha256": "84f976416b2d40f0abe0b81e9adf712e34dec387f5affc10b89e33f3222f5a39"
+              },
+              "linux": {
+                "status": 0,
+                "wall_s": 4.116027,
+                "cpu_s": 0.928175,
+                "user_s": 0.615796,
+                "system_s": 0.312379,
+                "samples": 53,
+                "sample_interval_s": 0.05,
+                "group_rss_mib": 237.047,
+                "maxrss_mib": 233.375,
+                "peak_mib": 237.047,
+                "load": [
+                  25.68017578125,
+                  28.36474609375,
+                  40.95947265625
+                ],
+                "log_sha256": "60507b5b0e1f77d9032dd52866fe70e761ed3337b305e1e7273b1221720d59cf"
+              }
+            }
+          }
+        },
+        "candidate": {
+          "blocked": [],
+          "verifier": "candidate",
+          "rechecked": {
+            "macos": {
+              "verified": true,
+              "target": "pel-linux-arm64-split-1",
+              "policy_sha256": "4899394ab5d98091f8291cc4034f571b3353e7d8d9c531795bee03b6f0a3bf21",
+              "elf_sha256": "4abd6bd23e4abead0778db4070e46e0a3100e00e6254279226d3a43b0d7700d3",
+              "proofs": 31,
+              "inference_steps": 3406711,
+              "shared_model_proofs": 0,
+              "stack_bytes": 0,
+              "checked_theorems": [
+                "linux_made",
+                "linux_sized",
+                "pel_main_unique",
+                "pel_main_unique_out",
+                "program_machine_code",
+                "program_sized",
+                "program_start",
+                "program_step_limit",
+                "program_traces"
+              ],
+              "pack_sha256": "08cfc030412bb25d13d52eda32e086f090467360a16ab198c56d26c3af51fabb",
+              "model_sha256": "958cf2819251a976c06eebfc23f0b234ef34366dc7f85bc745c1f8df3cbe3b2a"
+            },
+            "linux": {
+              "steps": 3406711,
+              "sha256": "4abd6bd23e4abead0778db4070e46e0a3100e00e6254279226d3a43b0d7700d3",
+              "cases": 8
+            },
+            "measurements": {
+              "macos": {
+                "status": 0,
+                "wall_s": 2.82044,
+                "cpu_s": 2.764771,
+                "user_s": 2.69322,
+                "system_s": 0.071551,
+                "samples": 40,
+                "sample_interval_s": 0.05,
+                "group_rss_mib": 109.422,
+                "maxrss_mib": 109.5,
+                "peak_mib": 109.5,
+                "load": [
+                  23.86376953125,
+                  27.943359375,
+                  40.73681640625
+                ],
+                "log_sha256": "d25e7c6abe36ef47c31758fd3b4ff86b7290b3f060912698a78ab176fadb1f03"
+              },
+              "linux": {
+                "status": 0,
+                "wall_s": 3.775543,
+                "cpu_s": 0.885261,
+                "user_s": 0.560958,
+                "system_s": 0.324303,
+                "samples": 53,
+                "sample_interval_s": 0.05,
+                "group_rss_mib": 235.109,
+                "maxrss_mib": 232.359,
+                "peak_mib": 235.109,
+                "load": [
+                  22.27294921875,
+                  27.54541015625,
+                  40.521484375
+                ],
+                "log_sha256": "c5cf4218d8296b9158f43d1bc8787b0ebeb71f74e0fb6923d725b062817903db"
+              }
+            }
+          }
+        }
+      }
+    },
+    "candidate_host": {
+      "withdrawn": [
+        "532647dc7e699b8a233184d7c14c3dec0240388cc25212191e93bca30d94a12b"
+      ],
+      "deliveries": {
+        "previous": {
+          "blocked": [],
+          "verifier": "previous",
+          "rechecked": {
+            "macos": {
+              "verified": true,
+              "target": "pel-linux-arm64-split-1",
+              "policy_sha256": "4899394ab5d98091f8291cc4034f571b3353e7d8d9c531795bee03b6f0a3bf21",
+              "elf_sha256": "4abd6bd23e4abead0778db4070e46e0a3100e00e6254279226d3a43b0d7700d3",
+              "proofs": 31,
+              "inference_steps": 3406624,
+              "shared_model_proofs": 0,
+              "stack_bytes": 0,
+              "checked_theorems": [
+                "linux_made",
+                "linux_sized",
+                "pel_main_unique",
+                "pel_main_unique_out",
+                "program_machine_code",
+                "program_sized",
+                "program_start",
+                "program_step_limit",
+                "program_traces"
+              ],
+              "pack_sha256": "402d962b00a67e19d64210fefb74709fb1c7b78bfbbc14ae7d405275b2c28cd1",
+              "model_sha256": "958cf2819251a976c06eebfc23f0b234ef34366dc7f85bc745c1f8df3cbe3b2a"
+            },
+            "linux": {
+              "steps": 3406624,
+              "sha256": "4abd6bd23e4abead0778db4070e46e0a3100e00e6254279226d3a43b0d7700d3",
+              "cases": 8
+            },
+            "measurements": {
+              "macos": {
+                "status": 0,
+                "wall_s": 2.991319,
+                "cpu_s": 2.78447,
+                "user_s": 2.706228,
+                "system_s": 0.078242,
+                "samples": 42,
+                "sample_interval_s": 0.05,
+                "group_rss_mib": 112.344,
+                "maxrss_mib": 112.453,
+                "peak_mib": 112.453,
+                "load": [
+                  22.27294921875,
+                  27.54541015625,
+                  40.521484375
+                ],
+                "log_sha256": "84f976416b2d40f0abe0b81e9adf712e34dec387f5affc10b89e33f3222f5a39"
+              },
+              "linux": {
+                "status": 0,
+                "wall_s": 3.755355,
+                "cpu_s": 0.850441,
+                "user_s": 0.548574,
+                "system_s": 0.301867,
+                "samples": 53,
+                "sample_interval_s": 0.05,
+                "group_rss_mib": 251.016,
+                "maxrss_mib": 234.25,
+                "peak_mib": 251.016,
+                "load": [
+                  20.7294921875,
+                  27.1376953125,
+                  40.30126953125
+                ],
+                "log_sha256": "60507b5b0e1f77d9032dd52866fe70e761ed3337b305e1e7273b1221720d59cf"
+              }
+            }
+          }
+        },
+        "candidate": {
+          "blocked": [],
+          "verifier": "previous",
+          "rechecked": {
+            "macos": {
+              "verified": true,
+              "target": "pel-linux-arm64-split-1",
+              "policy_sha256": "4899394ab5d98091f8291cc4034f571b3353e7d8d9c531795bee03b6f0a3bf21",
+              "elf_sha256": "4abd6bd23e4abead0778db4070e46e0a3100e00e6254279226d3a43b0d7700d3",
+              "proofs": 31,
+              "inference_steps": 3406711,
+              "shared_model_proofs": 0,
+              "stack_bytes": 0,
+              "checked_theorems": [
+                "linux_made",
+                "linux_sized",
+                "pel_main_unique",
+                "pel_main_unique_out",
+                "program_machine_code",
+                "program_sized",
+                "program_start",
+                "program_step_limit",
+                "program_traces"
+              ],
+              "pack_sha256": "08cfc030412bb25d13d52eda32e086f090467360a16ab198c56d26c3af51fabb",
+              "model_sha256": "958cf2819251a976c06eebfc23f0b234ef34366dc7f85bc745c1f8df3cbe3b2a"
+            },
+            "linux": {
+              "steps": 3406711,
+              "sha256": "4abd6bd23e4abead0778db4070e46e0a3100e00e6254279226d3a43b0d7700d3",
+              "cases": 8
+            },
+            "measurements": {
+              "macos": {
+                "status": 0,
+                "wall_s": 2.820457,
+                "cpu_s": 2.778315,
+                "user_s": 2.704869,
+                "system_s": 0.073446,
+                "samples": 40,
+                "sample_interval_s": 0.05,
+                "group_rss_mib": 109.562,
+                "maxrss_mib": 109.656,
+                "peak_mib": 109.656,
+                "load": [
+                  19.4697265625,
+                  26.77001953125,
+                  40.09423828125
+                ],
+                "log_sha256": "d25e7c6abe36ef47c31758fd3b4ff86b7290b3f060912698a78ab176fadb1f03"
+              },
+              "linux": {
+                "status": 0,
+                "wall_s": 3.820084,
+                "cpu_s": 0.883323,
+                "user_s": 0.560753,
+                "system_s": 0.32257,
+                "samples": 53,
+                "sample_interval_s": 0.05,
+                "group_rss_mib": 267.312,
+                "maxrss_mib": 232.562,
+                "peak_mib": 267.312,
+                "load": [
+                  19.4697265625,
+                  26.77001953125,
+                  40.09423828125
+                ],
+                "log_sha256": "c5cf4218d8296b9158f43d1bc8787b0ebeb71f74e0fb6923d725b062817903db"
+              }
+            }
+          }
+        }
+      }
+    },
+    "candidate_guest": {
+      "withdrawn": [
+        "cf0a472eb2061046127c9750ed74d501459a3ec13f823c046c5548afcca440c5"
+      ],
+      "deliveries": {
+        "previous": {
+          "blocked": [],
+          "verifier": "previous",
+          "rechecked": {
+            "macos": {
+              "verified": true,
+              "target": "pel-linux-arm64-split-1",
+              "policy_sha256": "4899394ab5d98091f8291cc4034f571b3353e7d8d9c531795bee03b6f0a3bf21",
+              "elf_sha256": "4abd6bd23e4abead0778db4070e46e0a3100e00e6254279226d3a43b0d7700d3",
+              "proofs": 31,
+              "inference_steps": 3406624,
+              "shared_model_proofs": 0,
+              "stack_bytes": 0,
+              "checked_theorems": [
+                "linux_made",
+                "linux_sized",
+                "pel_main_unique",
+                "pel_main_unique_out",
+                "program_machine_code",
+                "program_sized",
+                "program_start",
+                "program_step_limit",
+                "program_traces"
+              ],
+              "pack_sha256": "402d962b00a67e19d64210fefb74709fb1c7b78bfbbc14ae7d405275b2c28cd1",
+              "model_sha256": "958cf2819251a976c06eebfc23f0b234ef34366dc7f85bc745c1f8df3cbe3b2a"
+            },
+            "linux": {
+              "steps": 3406624,
+              "sha256": "4abd6bd23e4abead0778db4070e46e0a3100e00e6254279226d3a43b0d7700d3",
+              "cases": 8
+            },
+            "measurements": {
+              "macos": {
+                "status": 0,
+                "wall_s": 2.808331,
+                "cpu_s": 2.757043,
+                "user_s": 2.679954,
+                "system_s": 0.077089,
+                "samples": 40,
+                "sample_interval_s": 0.05,
+                "group_rss_mib": 112.734,
+                "maxrss_mib": 112.828,
+                "peak_mib": 112.828,
+                "load": [
+                  18.791015625,
+                  26.5078125,
+                  39.92333984375
+                ],
+                "log_sha256": "84f976416b2d40f0abe0b81e9adf712e34dec387f5affc10b89e33f3222f5a39"
+              },
+              "linux": {
+                "status": 0,
+                "wall_s": 3.75536,
+                "cpu_s": 0.896684,
+                "user_s": 0.5603,
+                "system_s": 0.336384,
+                "samples": 53,
+                "sample_interval_s": 0.05,
+                "group_rss_mib": 269.469,
+                "maxrss_mib": 232.125,
+                "peak_mib": 269.469,
+                "load": [
+                  17.5263671875,
+                  26.1171875,
+                  39.70654296875
+                ],
+                "log_sha256": "60507b5b0e1f77d9032dd52866fe70e761ed3337b305e1e7273b1221720d59cf"
+              }
+            }
+          }
+        },
+        "candidate": {
+          "blocked": [],
+          "verifier": "previous",
+          "rechecked": {
+            "macos": {
+              "verified": true,
+              "target": "pel-linux-arm64-split-1",
+              "policy_sha256": "4899394ab5d98091f8291cc4034f571b3353e7d8d9c531795bee03b6f0a3bf21",
+              "elf_sha256": "4abd6bd23e4abead0778db4070e46e0a3100e00e6254279226d3a43b0d7700d3",
+              "proofs": 31,
+              "inference_steps": 3406711,
+              "shared_model_proofs": 0,
+              "stack_bytes": 0,
+              "checked_theorems": [
+                "linux_made",
+                "linux_sized",
+                "pel_main_unique",
+                "pel_main_unique_out",
+                "program_machine_code",
+                "program_sized",
+                "program_start",
+                "program_step_limit",
+                "program_traces"
+              ],
+              "pack_sha256": "08cfc030412bb25d13d52eda32e086f090467360a16ab198c56d26c3af51fabb",
+              "model_sha256": "958cf2819251a976c06eebfc23f0b234ef34366dc7f85bc745c1f8df3cbe3b2a"
+            },
+            "linux": {
+              "steps": 3406711,
+              "sha256": "4abd6bd23e4abead0778db4070e46e0a3100e00e6254279226d3a43b0d7700d3",
+              "cases": 8
+            },
+            "measurements": {
+              "macos": {
+                "status": 0,
+                "wall_s": 2.998755,
+                "cpu_s": 2.84364,
+                "user_s": 2.768409,
+                "system_s": 0.075231,
+                "samples": 34,
+                "sample_interval_s": 0.05,
+                "group_rss_mib": 113.891,
+                "maxrss_mib": 114.0,
+                "peak_mib": 114.0,
+                "load": [
+                  17.5263671875,
+                  26.1171875,
+                  39.70654296875
+                ],
+                "log_sha256": "d25e7c6abe36ef47c31758fd3b4ff86b7290b3f060912698a78ab176fadb1f03"
+              },
+              "linux": {
+                "status": 0,
+                "wall_s": 5.943388,
+                "cpu_s": 0.971688,
+                "user_s": 0.680376,
+                "system_s": 0.291312,
+                "samples": 35,
+                "sample_interval_s": 0.05,
+                "group_rss_mib": 88.391,
+                "maxrss_mib": 234.406,
+                "peak_mib": 234.406,
+                "load": [
+                  17.48388671875,
+                  25.9658203125,
+                  39.5732421875
+                ],
+                "log_sha256": "c5cf4218d8296b9158f43d1bc8787b0ebeb71f74e0fb6923d725b062817903db"
+              }
+            }
+          }
+        }
+      }
+    },
+    "all_receivers": {
+      "withdrawn": [
+        "532647dc7e699b8a233184d7c14c3dec0240388cc25212191e93bca30d94a12b",
+        "e412415c19bc8d6516b986f45a58dfe2135f496020f8940a51a8273cd9f787c7"
+      ],
+      "deliveries": {
+        "previous": {
+          "blocked": [
+            "verifier"
+          ],
+          "verifier": null
+        },
+        "candidate": {
+          "blocked": [
+            "verifier"
+          ],
+          "verifier": null
+        }
+      }
+    },
+    "model": {
+      "withdrawn": [
+        "958cf2819251a976c06eebfc23f0b234ef34366dc7f85bc745c1f8df3cbe3b2a"
+      ],
+      "deliveries": {
+        "previous": {
+          "blocked": [
+            "model_sha256"
+          ],
+          "verifier": null
+        },
+        "candidate": {
+          "blocked": [
+            "model_sha256"
+          ],
+          "verifier": null
+        }
+      }
+    },
+    "policy": {
+      "withdrawn": [
+        "4899394ab5d98091f8291cc4034f571b3353e7d8d9c531795bee03b6f0a3bf21"
+      ],
+      "deliveries": {
+        "previous": {
+          "blocked": [
+            "policy_sha256"
+          ],
+          "verifier": null
+        },
+        "candidate": {
+          "blocked": [
+            "policy_sha256"
+          ],
+          "verifier": null
+        }
+      }
+    },
+    "bundle": {
+      "withdrawn": [
+        "402d962b00a67e19d64210fefb74709fb1c7b78bfbbc14ae7d405275b2c28cd1"
+      ],
+      "deliveries": {
+        "previous": {
+          "blocked": [
+            "pack_sha256"
+          ],
+          "verifier": null
+        },
+        "candidate": {
+          "blocked": [],
+          "verifier": "candidate",
+          "rechecked": {
+            "macos": {
+              "verified": true,
+              "target": "pel-linux-arm64-split-1",
+              "policy_sha256": "4899394ab5d98091f8291cc4034f571b3353e7d8d9c531795bee03b6f0a3bf21",
+              "elf_sha256": "4abd6bd23e4abead0778db4070e46e0a3100e00e6254279226d3a43b0d7700d3",
+              "proofs": 31,
+              "inference_steps": 3406711,
+              "shared_model_proofs": 0,
+              "stack_bytes": 0,
+              "checked_theorems": [
+                "linux_made",
+                "linux_sized",
+                "pel_main_unique",
+                "pel_main_unique_out",
+                "program_machine_code",
+                "program_sized",
+                "program_start",
+                "program_step_limit",
+                "program_traces"
+              ],
+              "pack_sha256": "08cfc030412bb25d13d52eda32e086f090467360a16ab198c56d26c3af51fabb",
+              "model_sha256": "958cf2819251a976c06eebfc23f0b234ef34366dc7f85bc745c1f8df3cbe3b2a"
+            },
+            "linux": {
+              "steps": 3406711,
+              "sha256": "4abd6bd23e4abead0778db4070e46e0a3100e00e6254279226d3a43b0d7700d3",
+              "cases": 8
+            },
+            "measurements": {
+              "macos": {
+                "status": 0,
+                "wall_s": 3.240013,
+                "cpu_s": 2.919176,
+                "user_s": 2.835782,
+                "system_s": 0.083394,
+                "samples": 32,
+                "sample_interval_s": 0.05,
+                "group_rss_mib": 117.719,
+                "maxrss_mib": 117.844,
+                "peak_mib": 117.844,
+                "load": [
+                  18.56591796875,
+                  26.04931640625,
+                  39.52294921875
+                ],
+                "log_sha256": "d25e7c6abe36ef47c31758fd3b4ff86b7290b3f060912698a78ab176fadb1f03"
+              },
+              "linux": {
+                "status": 0,
+                "wall_s": 3.767617,
+                "cpu_s": 0.88277,
+                "user_s": 0.560049,
+                "system_s": 0.322721,
+                "samples": 53,
+                "sample_interval_s": 0.05,
+                "group_rss_mib": 273.078,
+                "maxrss_mib": 232.0,
+                "peak_mib": 273.078,
+                "load": [
+                  18.7607421875,
+                  25.96533203125,
+                  39.4140625
+                ],
+                "log_sha256": "c5cf4218d8296b9158f43d1bc8787b0ebeb71f74e0fb6923d725b062817903db"
+              }
+            }
+          }
+        }
+      }
+    },
+    "executable": {
+      "withdrawn": [
+        "4abd6bd23e4abead0778db4070e46e0a3100e00e6254279226d3a43b0d7700d3"
+      ],
+      "deliveries": {
+        "previous": {
+          "blocked": [
+            "elf_sha256"
+          ],
+          "verifier": null
+        },
+        "candidate": {
+          "blocked": [
+            "elf_sha256"
+          ],
+          "verifier": null
+        }
+      }
+    }
+  },
+  "scratch": {
+    "files": 77,
+    "distinct_files": 77,
+    "apparent_bytes": 459514589,
+    "distinct_bytes": 459514589,
+    "allocated_bytes": 459722752,
+    "retained_files": 22,
+    "retained_bytes": 8052
+  },
+  "summary": {
+    "scenarios": 10,
+    "rechecked": 11,
+    "blocked": 9,
+    "linux_cases": 88
+  }
+}

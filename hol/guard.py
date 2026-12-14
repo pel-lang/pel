@@ -69,7 +69,7 @@ def stop(child):
 def main():
     if free_gb() < DISK:
         sys.exit(f"guard: less than {DISK} GB of disk space is free")
-    start, peak = time.time(), 0
+    start, peak = time.monotonic(), 0
     child = subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, start_new_session=True)
     for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(s, lambda *_: sys.exit("guard: stopped by a signal"))
@@ -82,7 +82,7 @@ def main():
             time.sleep(0.1)
     finally:
         stop(child)
-    print(f"guard: peak {peak} MB, {time.time() - start:.1f} s", file=sys.stderr)
+    print(f"guard: peak {peak} MB, {time.monotonic() - start:.1f} s", file=sys.stderr)
     sys.exit(child.returncode)
 
 

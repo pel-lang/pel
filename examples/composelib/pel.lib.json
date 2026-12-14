@@ -1,0 +1,12 @@
+{
+  "name": "compose",
+  "version": "1.0.0",
+  "exports": [
+    "pair_scale",
+    "row_at",
+    "blend",
+    "remaining",
+    "difference",
+    "longest"
+  ]
+}

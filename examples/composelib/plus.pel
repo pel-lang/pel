@@ -1,0 +1,6 @@
+pub fn plus(a: usize, b: usize) -> (r: usize)
+    requires a + b < 18446744073709551616
+    ensures r == a + b
+{
+    return a + b;
+}

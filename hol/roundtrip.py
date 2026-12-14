@@ -1878,6 +1878,26 @@ def check_instances(build, fns, structs, bodies, found):
         instance_layout(build, name, fns[name])
 
 
+def entry_contract(build, found):
+    name = 'combined_entry'
+    if 'main' not in found or found.get(name) != found['main']:
+        return False
+
+    def load(filename):
+        with open(os.path.join(build, filename)) as source:
+            return source.read()
+
+    try:
+        program = load('program.thy')
+        return ('theorem program_leaf_contract:' in program
+                and all('"pel_' + name + '_' + field + ' = pel_main_' + field + '"' in program
+                        for field in ('writes', 'spec'))
+                and all(load(name + suffix).replace('pel_' + name + '_', 'pel_main_') == load('main' + suffix)
+                        for suffix in ('_face.thy', '_shape.thy')))
+    except OSError:
+        return False
+
+
 def project(src, build):
     texts = []
     for n in sorted(os.listdir(src)):
@@ -1898,6 +1918,8 @@ def project(src, build):
     for k, v in enums2.items():
         enums.setdefault(k, v)
     found = faces(build)
+    if 'combined_entry' in found and 'combined_entry' not in fns and 'main' in fns and entry_contract(build, found):
+        fns['combined_entry'] = fns['main']
     try:
         check_instances(build, fns, structs, bodies, found)
     except No as e:

@@ -31,10 +31,13 @@ def digest(s):
 def check_idle(result, rounds, builds=0, replay=False):
     if "idle" not in result:
         return
-    record = result["idle"]
-    groups = record["groups"]
     stages = [f"build-{i}" for i in range(builds)] + (["replay"] if replay else [])
     stages.extend(f"round-{i+1}" for i in range(rounds))
+    check_pauses(result["idle"], stages)
+
+
+def check_pauses(record, stages):
+    groups = record["groups"]
     require(isinstance(groups, dict) and groups.keys() == set(stages), "missing idle groups")
     require(type(record["limit"]) is int and record["limit"] > 0 and type(record["paused"]) is int
             and 0 <= record["paused"] <= record["limit"], "wrong idle limit")
@@ -137,10 +140,11 @@ def check_build(row):
             and row["peak_mib"] == max(row["maxrss_mib"], row["group_rss_mib"]), "invalid build costs")
 
 
-def build_summary(r, lane):
+def build_summary(r, lane, *, proved=None):
     rows = r["builds"][lane]
     stages = {"first": [rows["first"]], "first_link": [rows["first_link"]], "clean": rows["clean"], "link": rows["link"]}
-    proved = lane in ("pel", "hand")
+    if proved is None:
+        proved = lane in ("pel", "hand")
     if proved:
         stages.update(unchanged=rows["unchanged"], replay=[rows["replay"]])
     result = {}
@@ -153,6 +157,9 @@ def build_summary(r, lane):
                 require(digest(row["object_sha256"]) and row["object_sha256"] == rows["first"]["object_sha256"]
                         and row["object_bytes"] == rows["first"]["object_bytes"] > 0, "object changed " + lane)
                 if proved:
+                    if "staged_approvals" in row:
+                        expected = dict.fromkeys(row["exports_s"], "retained" if stage == "unchanged" else "new")
+                        require(row["staged_approvals"] == expected, "unexpected staged approval reuse " + lane)
                     counts = row["project_proofs"]
                     require(counts.keys() == {"regenerated", "reused"}
                             and all(type(k) is int and k >= 0 for k in counts.values())
@@ -372,12 +379,13 @@ def check_transfer(word, op, operands, offset, size, external, loops):
     return branch, call
 
 
-def check_listing(path, image):
+def check_listing(path, image, prefix="bench_"):
     require(sha(path) == image["listing_sha256"], "different listing " + path.name)
     listings = {}
     for block in path.read_text().strip().split("\n\n"):
         header, *body = block.splitlines()
-        match = re.fullmatch(r"bench_(\w+):", header)
+        key = "bench_" if header == "bench_floor:" else prefix
+        match = re.fullmatch(re.escape(key) + r"(\w+):", header)
         require(match and match[1] not in listings, "duplicate or invalid assembly listing")
         name = match[1]
         code = bytearray()
@@ -436,7 +444,23 @@ def check_supplied(r):
                 "supplied leaf changed under forced driver")
 
 
+def check_scratch(stats, root):
+    require(all(type(v) is int and v >= 0 for v in stats.values())
+            and 0 < stats["distinct_files"] <= stats["files"]
+            and 0 < stats["distinct_bytes"] <= stats["apparent_bytes"]
+            and stats["retained_bytes"] < stats["distinct_bytes"] and stats["retained_files"] < stats["files"]
+            and not any(root.glob("scratch-*.noindex")), "incomplete native cache cleanup")
+    for key in ("pel-cache", "hand-cache", "pel", "hand", "supplied-driver", "supplied-driver.kit"):
+        folder = root / key
+        if folder.exists():
+            require(folder.is_dir() and not folder.is_symlink()
+                    and all(not file.is_symlink() and (file.is_dir() or file.suffix in {".log", ".tsv"})
+                            for file in folder.rglob("*")), "retained native build files")
+
+
 def check_live(r, root, tools):
+    if "scratch" in r:
+        check_scratch(r["scratch"], root)
     require("round_load" in r, "missing round load")
     check_sources(r)
     require(r["host"]["checkers"] == {key: sha(HERE / key) for key in ("check.py", "checkall.py", "guard.py")},

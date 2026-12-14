@@ -6,8 +6,10 @@ use crate::syntax::{Expr, ExprKind, FnDef, Item, Stmt, StmtKind, Type};
 use crate::Res;
 use std::collections::HashMap;
 
+mod draft;
 mod flat;
 mod share;
+pub(crate) use draft::draft;
 pub(crate) use flat::{measure, Batches};
 
 fn kind(f: &FnDef) -> Res<&str> {
@@ -569,11 +571,17 @@ fn private(items: &[Item], known: &[&[Item]]) -> Res<String> {
 }
 
 pub fn leaf(face: &[Item], items: &[Item], known: &[Item]) -> Res<String> {
+    lowered_leaf(face, items, known).map(|(text, _)| text)
+}
+
+pub(crate) fn lowered_leaf(face: &[Item], items: &[Item], known: &[Item]) -> Res<(String, Option<usize>)> {
     let f = declared(face)?;
     checked(f)?;
     let body = implementation(f, items)?.body.clone();
     let whole = FnDef { body, ..f.clone() };
-    Ok(private(items, &[known, face])? + &function(items, &whole, true)?)
+    let definitions = private(items, &[known, face])?;
+    let (text, exit) = function(items, &whole, true)?;
+    Ok((definitions + &text, exit))
 }
 
 #[derive(Clone, Debug)]
@@ -2350,7 +2358,7 @@ pub(crate) struct Plan {
     pub batches: Option<Batches>,
 }
 
-pub(crate) fn link_project(face: &[Item], graph: &HashMap<&str, Component>, claims: &[(String, String)]) -> Res<Plan> {
+pub(crate) fn link_project(face: &[Item], graph: &HashMap<&str, Component>, claims: &[(String, String)], inlined: Option<&str>) -> Res<Plan> {
     fn expand<'a>(name: &'a str, graph: &'a HashMap<&str, Component>, seen: &mut std::collections::HashSet<&'a str>, compact: bool) -> Res<Node> {
         let entry = graph.get(name).ok_or_else(|| format!("unknown link component {name}"))?;
         let mut kids = vec![];
@@ -2368,18 +2376,32 @@ pub(crate) fn link_project(face: &[Item], graph: &HashMap<&str, Component>, clai
     let compact = claims.is_empty() && flat::enabled() && graph.iter().all(|(n, entry)| {
         !entry.cycle && !entry.events && entry.convention.is_none() && flat::measured(n)
     });
-    let root = expand("main", graph, &mut std::collections::HashSet::new(), compact)?;
-    assemble(face, "program", root, claims, true)
+    fn scalar_bound(node: &Node) -> usize {
+        if !node.framed && node.kids.is_empty() {
+            return 0;
+        }
+        96 + node.area + node.kids.iter().map(scalar_bound).max().unwrap_or_default()
+    }
+
+    let retained = if inlined.is_some() {
+        let original = expand("main", graph, &mut std::collections::HashSet::new(), false)?;
+        Some(scalar_bound(&original))
+    } else {
+        None
+    };
+    let entry = inlined.unwrap_or("main");
+    let root = expand(entry, graph, &mut std::collections::HashSet::new(), compact)?;
+    assemble(face, "program", root, claims, true, retained)
 }
 
 pub fn link(face: &[Item], label: &str, parts: &[&str], claims: &[(String, String)]) -> Res<String> {
-    Ok(assemble(face, label, tree(parts)?, claims, false)?.text)
+    Ok(assemble(face, label, tree(parts)?, claims, false, None)?.text)
 }
 
-fn assemble(face: &[Item], label: &str, root: Node, claims: &[(String, String)], split: bool) -> Res<Plan> {
+fn assemble(face: &[Item], label: &str, root: Node, claims: &[(String, String)], split: bool, retained: Option<usize>) -> Res<Plan> {
     let f = declared(face)?;
     let g = checked(f)?;
-    if root.spec != f.name {
+    if root.spec != f.name && retained.is_none() {
         return Err(format!("the first module does not implement {}", f.name));
     }
     if root.ev {
@@ -2410,6 +2432,7 @@ fn assemble(face: &[Item], label: &str, root: Node, claims: &[(String, String)],
     let (bytes, total) = rest.split_once('\u{1}').unwrap_or_default();
     let mut out = share::defs().to_string() + &lay.defs;
     let wr = format!("pel_{}_writes", f.name);
+    let statement = if retained.is_some() { "leaf_contract" } else { "contract" };
     let claimed: String = claims.iter().map(|(_, c)| format!("({c}) /\\\n  ")).collect();
     let claim_facts: String =
         claims.iter().map(|(n, c)| format!("  have {n}_accepted \"{c}\" {{ assumption }}\n")).chain([share::fact().to_string()]).collect();
@@ -2417,7 +2440,7 @@ fn assemble(face: &[Item], label: &str, root: Node, claims: &[(String, String)],
         "define {label}_image = {image};\n\n\
          evaluate {label}_machine {label}_made = {label}_image [{label}_image_def, {machine_defs}{sel_defs}stub_def, split_word_def];\n\n\
          evaluate {label}_size {label}_sized = blen {label}_machine [{label}_machine_def];\n\n\
-         theorem {label}_contract: !h p. {claimed}aligned p /\\ loaded {label}_machine h p /\\ p + {label}_size < WORD ==>\n  \
+         theorem {label}_{statement}: !h p. {claimed}aligned p /\\ loaded {label}_machine h p /\\ p + {label}_size < WORD ==>\n  \
          meets2 (arm {code}) arm_std {need} {wr} quiet (lift_z pel_{}_spec) p\nproof\n  intro\n{claim_facts}  \
          have total \"{label}_size = {}\" {{ simp [{label}_size_def, {size_list}] }}\n  \
          have tame \"!x. tame ({code} x)\" {{ apply tame_within; intro; apply tame_fetch }}\n  \
@@ -2430,11 +2453,33 @@ fn assemble(face: &[Item], label: &str, root: Node, claims: &[(String, String)],
     );
     if let Some(fl) = &flat {
         out = format!(
-            "{}theorem {label}_contract: !h p. aligned p /\\ loaded {label}_machine h p /\\ p + {label}_size < WORD ==>\n  \
+            "{}theorem {label}_{statement}: !h p. aligned p /\\ loaded {label}_machine h p /\\ p + {label}_size < WORD ==>\n  \
              meets2 (arm {code}) arm_std {need} {wr} quiet (lift_z pel_{}_spec) p\nproof\n  intro\n{}",
             fl.text, f.name, fl.proof
         );
     }
+    let (depth, need) = if let Some(bound) = retained {
+        if need != 0 || !claims.is_empty() || !g.shared.is_empty() || !g.unique.is_empty() {
+            return Err("link: expected a scalar entry without a frame or assumptions".into());
+        }
+        let physical = &root.spec;
+        let logical = &f.name;
+        out += &format!(
+            "  have implementation \"meets2 (arm {code}) arm_std ({depth}) pel_{physical}_writes quiet (lift_z pel_{physical}_spec) p\" {{ assumption }}\n  \
+             have ww \"pel_{physical}_writes = pel_{logical}_writes\" {{ simp [pel_{physical}_writes_def, pel_{logical}_writes_def] }}\n  \
+             have ff \"pel_{physical}_spec = pel_{logical}_spec\" {{ ext; ext; ext; ext; ext; simp [pel_{physical}_spec_def, pel_{logical}_spec_def, \
+             pel_{physical}_call_def, pel_{logical}_call_def, pel_{physical}_requires_def, pel_{logical}_requires_def, \
+             pel_{physical}_ensures_def, pel_{logical}_ensures_def] }}\n  \
+             unfold_at implementation [ww, ff]; assumption\nqed\n\n\
+             theorem {label}_contract: !h p. aligned p /\\ loaded {label}_machine h p /\\ p + {label}_size < WORD ==>\n  \
+             meets2 (arm {code}) arm_std {bound} {wr} quiet (lift_z pel_{logical}_spec) p\nproof\n  intro\n  \
+             have \"meets2 (arm {code}) arm_std {bound} {wr} quiet (lift_z pel_{logical}_spec) p\"\n    \
+             {{ apply deeper2 \"{code}\" \"p\" \"0\" >> {{ {{ apply {label}_leaf_contract >> assumption }} | arith | apply pel_{logical}_spec_grows }} }}\n"
+        );
+        (bound.to_string(), bound)
+    } else {
+        (depth, need)
+    };
     let mut pre = vec![];
     let (mut views, mut reads) = (vec![], String::new());
     let unique = mutable(f, &g);

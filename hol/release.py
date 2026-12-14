@@ -230,13 +230,218 @@ def calls_results(system, logs):
                 shared_model_proofs=shares[1], translations=data["translations"], repairs=len(moved["repaired"]))
 
 
+def compiled_results(system, logs, label, library, functions, before, after, probe, cases, translations, limit, stable=(),
+                     *, rust_cases=65536, same_size=False):
+    data = system[label]
+    policy = ROOT / f"hol/clients/{library}.policy"
+    entries = json.loads(policy.read_bytes())["exports"]
+    names = {library + "_" + n for n in functions}
+    modes, edits = data["modes"], data["edits"]
+    clients = {f"{library}-{mode}{extra}" for mode in (before, after) for extra in ("", "-rust")}
+    receivers = [(i, r) for i, r in enumerate(system["linux_receivers"]) if r["name"] == library]
+    require(data["policy_sha256"] == sha(policy) and names == entries.keys()
+            and modes.keys() == {before, after} and clients <= set(system["linux"])
+            and data["c_cases"] == cases and data["rust_cases"] == rust_cases
+            and len(receivers) == 2 and all(r["exports"] == len(names) and r["linked"] == 4
+                and r["policy_sha256"] == data["policy_sha256"] and f"PEL LINUX CHECKED /libraries-{i} 4" in logs
+                for i, r in receivers)
+            and sum(r.get("rejection") == "linked bytes differ for " + library + "_" for r in system["commands"]) == 2,
+            "missing receiver, client, retained contract or wrong-body rejection for " + library)
+    replay = runpy.run_path(str(ROOT / "hol/loopbudget.py"))["check_replay"]
+    plan = runpy.run_path(str(ROOT / "hol/codegen.py"))["proof_plan"]
+    plans = {n: plan(n, after, n in stable) for n in names}
+    sizes, links = {}, set()
+    for mode, report in modes.items():
+        require(report["exports"].keys() == names == report["proofs"].keys() == report["sizes"].keys()
+                and sorted(p["platform"] for p in report["linked"]) == ["linux-arm64"] * 2 + ["macos-arm64"] * 2
+                and report["translations"] >= translations, "missing examples for " + library)
+        links.update(p["sha256"] for p in report["linked"])
+        replay(library + " " + mode, report["independent"], "all")
+        for name in names:
+            item = report["exports"][name]
+            required = entries[name]["theorem_sha256"].keys()
+            proofs = report["proofs"][name]
+            n = report["sizes"][name]
+            require(item["verified"] and item["target"] == "pel-arm64-function-1" and item["stack_bytes"] == entries[name]["stack_bytes"]
+                    and required <= set(item["checked_theorems"]) and item["inference_steps"] > 0
+                    and item["proofs"] > item["shared_model_proofs"] >= 0
+                    and type(n) is int and n > 0 and n % 4 == 0 and proofs.keys() == plans[name]["before" if mode == before else "after"]
+                    and all(re.fullmatch("[0-9a-f]{64}", k) for k in [*proofs.values(), item["function_sha256"]]),
+                    "missing proof " + name)
+        sizes[mode] = sum(report["sizes"].values())
+        require(edits[mode] == {"arm64-function": report["exports"][probe]["function_sha256"]},
+                "different outputs between proof modes for " + probe)
+    a, b = modes[before], modes[after]
+    for name in names:
+        identical = {unit for unit in plans[name]["before"] if a["proofs"][name][unit] == b["proofs"][name][unit]}
+        if name in stable:
+            require(identical == plans[name]["before"] and b["sizes"][name] == a["sizes"][name]
+                    and b["exports"][name] == a["exports"][name], "unrelated proof changed " + name)
+        else:
+            same = plans[name]["same"]
+            x, y = a["sizes"][name], b["sizes"][name]
+            require(identical == same and (y == x if same_size else y < x)
+                    and b["exports"][name]["function_sha256"] != a["exports"][name]["function_sha256"],
+                    "wrong proof or machine-code changes for " + name)
+    require(len(links) == 8 and all(re.fullmatch("[0-9a-f]{64}", k) for k in links)
+            and data["switches"].keys() == {"repeat", "undo"} and sizes[after] <= limit
+            and edits["bytes"] == [r["sizes"][probe] for r in (a, b)], "incomplete code reduction for " + library)
+    replay(label + " edits", edits["replay"], "go")
+    work = data[after + "_work"]
+    for action, records in ((after, work), *data["switches"].items()):
+        require(records.keys() == names, "missing proof work on " + action)
+        for name, item in records.items():
+            current = plans[name]
+            invalidate = set() if action == "repeat" else current["undo" if action == "undo" else "forward"]
+            all_units = current["before" if action == "undo" else "after"]
+            require(item["regenerated"] == sorted(invalidate) and item["reused"] == sorted(all_units - invalidate)
+                    and item["bytes"] > 0, "wrong proof invalidation for " + name)
+            if action == "repeat" or name in stable:
+                require(item["bytes"] == work[name]["bytes"], "proof byte totals changed for " + name)
+    return dict(functions=len(names), linked=len(links), bytes=sizes, translations=sum(m["translations"] for m in (a, b)),
+                invalidated=sum(len(item["regenerated"]) for item in work.values()),
+                reused=sum(len(item["reused"]) for item in work.values()))
+
+
+def codegen_results(system, logs):
+    return compiled_results(system, logs, "codegen", "branch", ("clip", "affine", "band", "mask", "before", "first_gap"),
+                            "basic", "flow", "branch_first_gap", 513 * 32, 837, 264)
+
+
+def integer_recovery(drivers, trials):
+    names = {"main_body", "main_code", "main_face", "main_facts", "main_shape", "program", "vocab_digits"}
+    require(trials, "missing guarded predicate trials")
+    for trial in trials:
+        for label, driver in drivers.items():
+            initial = trial.get(label, {})
+            restore = trial.get(label + "_restore", {})
+            hashes = initial.get("proof_sha256", {})
+            reuse = restore.get("proofs", {})
+            require(hashes.keys() == names and all(re.fullmatch("[0-9a-f]{64}", v) for v in hashes.values())
+                    and hashes["main_body"] == driver["body"] and restore.get("proof_sha256") == hashes
+                    and initial.get("code") == restore.get("code") == {"arm64-function": driver["code"]}
+                    and initial.get("status") == restore.get("status") == 0
+                    and reuse.get("hits") == reuse.get("count") == driver["restored"] == 6
+                    and reuse.get("rate") == 1 and reuse.get("searched") == []
+                    and restore.get("labels_searched") == restore.get("prover_processes") == 0,
+                    "guarded predicate recovery differs for " + label)
+
+
+def integer_results(system, logs):
+    users = {"integerops": ["accum", "high", "join", "stride"], "choices": ["minimum", "priority", "same", "signed_pick"]}
+    result = compiled_results(system, logs, "integer", "integer", (*users["integerops"], *users["choices"], "product"),
+                              "flow", "selected", "integer_signed_pick", 15 ** 3, 1154, 92, {"integer_product"})
+    modes, edits = (system["integer"][k] for k in ("modes", "edits"))
+    after = modes["selected"]
+    oracle = after["oracle"]
+    require(result["bytes"]["flow"] == 224 and oracle["source_sha256"] == sha(ROOT / "hol/clients/integer.s")
+            and oracle["bytes"] == result["bytes"]["selected"] == 92
+            and oracle["image_sha256"] == "0a317504dcf30a6f02ad18296c2c034dbcf9bdea1b32122014cc6751c61ffaeb"
+            and not modes["flow"]["rules"] and edits["rules"].keys() == after["rules"].keys() == users.keys()
+            and edits["reuse"].keys() == {"same", "accum"}, "integer assembly or coverage differs")
+    for name, row in after["rules"].items():
+        repair = edits["rules"][name]
+        hashes = [row["sha256"], repair["damaged_sha256"], repair["restored_sha256"]]
+        require(row["users"] == ["integer_" + n for n in users[name]] and row["bytes"] == repair["bytes"] > 1024
+                and all(re.fullmatch("[0-9a-f]{64}", k) for k in hashes)
+                and hashes[0] == repair["sha256"] == hashes[2] and hashes[0] != hashes[1],
+                "missing shared proof or cache recovery for " + name)
+    for name, code in edits["reuse"].items():
+        require(code == {"arm64-function": after["exports"]["integer_" + name]["function_sha256"]},
+                "different compiled output on proof reuse " + name)
+    boundary = edits["boundary"]
+    require(boundary["limit"] == 3 and boundary["limit"] * 4 == edits["bytes"][1]
+            and boundary["below"] == edits["selected"] and boundary["at_limit"] == edits["flow"]
+            and boundary["body"] != boundary["baseline"]
+            and all(re.fullmatch("[0-9a-f]{64}", boundary[k]) for k in ("body", "baseline")),
+            "proof strategy did not track selected code size")
+    drivers = edits["guards"]
+    require(drivers.keys() == {"inside", "outside"} and all(
+        re.fullmatch("[0-9a-f]{64}", v[k]) for v in drivers.values() for k in ("body", "code"))
+            and {k: v["bytes"] for k, v in drivers.items()} == {"inside": 128, "outside": 152}
+            and all(drivers["inside"][k] != drivers["outside"][k] for k in ("body", "code")),
+            "incomplete guarded predicates or proof reuse")
+    if "features" in system:
+        integer_recovery(drivers, system["features"].get("integer", {}).get("trials"))
+    else:
+        require(system.get("schema") == "pel-integer-checks-1" and all(v["restored"] == 7 for v in drivers.values()),
+                "incomplete historical predicate evidence")
+    replay = runpy.run_path(str(ROOT / "hol/loopbudget.py"))["check_replay"]
+    replay("integer driver rules", system["integer"]["drivers"], "all")
+    return dict(result, rule_bytes=sum(r["bytes"] for r in after["rules"].values()), assembly=oracle["image_sha256"])
+
+
+def loop_results(system, logs):
+    stable = {"loop_width", "loop_mismatch"}
+    result = compiled_results(system, logs, "loop", "loop", ("cap", "invert", "mismatch", "suffix", "width", "zip_add"),
+                              "integer", "rotated", "loop_zip_add", 514 * 8, 758, 216, stable,
+                              rust_cases=16384, same_size=True)
+    data = system["loop"]
+    before, after = (data["modes"][k] for k in ("integer", "rotated"))
+    selected = before["exports"].keys() - stable
+    require(all(record["loops"].keys() == record["exports"].keys() for record in (before, after))
+            and len(data["edits"]["images"]) == 2
+            and all(before["loops"][k] == after["loops"][k] for k in stable), "wrong loop records")
+    plain, rotated = data["edits"]["images"]
+    for driver, mode in ((plain, before), (rotated, after)):
+        target = mode["loops"]["loop_zip_add"]
+        require(driver["bytes"] == target["bytes"] and driver["bound"] in (None, target["bound"])
+                and re.fullmatch("[0-9a-f]{64}", driver["body"]), "different driver image or bound")
+    require(plain["body"] != rotated["body"], "loop proof was not updated")
+    checks = runpy.run_path(str(ROOT / "hol/loopcheck.py"))
+    for name in stable:
+        checks["decode"](before["loops"][name], before["exports"][name]["function_sha256"], before["sizes"][name])
+    profiles = checks["compare_images"](data["modes"], selected)
+    require(profiles == data["profiles"], "incorrect loop costs")
+    exits = data["exits"]
+    entries = exits["functions"]
+    costs = checks["exit_profiles"](entries)
+    replay = runpy.run_path(str(ROOT / "hol/loopbudget.py"))["check_replay"]
+    replay("early exits", exits["independent"], "all")
+    require(exits["translations"] >= 3117 and costs == exits["profiles"]
+            and all(entries[name]["integer"]["source"] == sha(ROOT / "examples" / folder / (name + ".pel"))
+                    for name, folder in checks["EXIT_FUNCTIONS"].items()), "invalid exit evidence")
+    return dict(result, profiles=profiles, exits=costs)
+
+
+def compose_results(system, logs):
+    names = ("blend", "difference", "longest", "pair_scale", "remaining", "row_at")
+    result = compiled_results(system, logs, "compose", "compose", names, "loop", "inlined", "compose_blend",
+                              15 ** 3, 939, 140, {"compose_longest"})
+    data = system["compose"]
+    before, after = (data["modes"][k] for k in ("loop", "inlined"))
+    edits = data["edits"]
+    require(after["translations"] >= 1078 and before["locks"].keys() == before["exports"].keys()
+            and before["locks"] == after["locks"]
+            and all(len(pair) == 2 and all(re.fullmatch("[0-9a-f]{64}", x) for x in pair)
+                    for pair in before["locks"].values()), "wrong approval records")
+    selected = before["exports"].keys() - {"compose_longest"}
+    require({"symbol is outside text: compose_blend", "linked bytes differ for compose_blend"} <= {
+                cmd.get("rejection") for cmd in system["commands"] if cmd["name"] == "replay"}
+            and {"wrong entry combined_entry_face.thy", "wrong entry program.thy"} <= {
+                cmd["name"] for cmd in system["commands"]
+                if cmd.get("rejection") == "combined_entry: no such function in the source"}
+            and edits["changed"].keys() == {"arm64-function"}
+            and re.fullmatch("[0-9a-f]{64}", edits["changed"]["arm64-function"])
+            and edits["changed"] not in (edits["loop"], edits["inlined"])
+            and {"main_body", "plus_body", "times_body", "pair_scale_face", "combined_entry_face"} <= set(edits["same"])
+            and not ({"pair_scale_body", "combined_entry_body", "program"} & set(edits["same"])),
+            "incomplete composition checks")
+    replay = runpy.run_path(str(ROOT / "hol/codegen.py"), init_globals={"require": require})
+    lengths = replay["composition_images"](data["modes"])
+    require(lengths == data["instructions"] and lengths.keys() == selected
+            and result["bytes"]["loop"] == 860 and result["invalidated"] == 35 and result["reused"] == 102,
+            "wrong composition costs")
+    return dict(result, instructions=lengths)
+
+
 def systems_result(system, logs):
     phases = ["library", "registers", "portability", "conversions", "signed", "loops", "buffers", "wordbuf", "slices",
-              "paired", "packet", "ownership", "abstraction", "streams", "packages", "modules", "storage", "actors", "services", "files", "loans", "allocations", "generics", "owners", "layouts", "readers", "regions", "calls", "atomics"]
+              "paired", "packet", "ownership", "abstraction", "streams", "packages", "modules", "storage", "actors", "services", "files", "loans", "allocations", "generics", "owners", "layouts", "readers", "regions", "calls", "atomics", "codegen", "integer", "loop", "compose"]
     require(all(f"Passed {name} in " in logs and name in system for name in phases), "incomplete systems phases")
     reports = system["linux_receivers"]
     cases = set(system["linux"])
-    require(len(cases) == len(system["linux"]) >= 1655 and len(reports) >= 26 and
+    require(len(cases) == len(system["linux"]) >= 1671 and len(reports) >= 34 and
             f"PEL LINUX PASS {len(system['linux'])}" in logs and f"PEL LINUX LIBRARIES {len(reports)}" in logs,
             "Linux library replay or execution incomplete")
     loans = system["loans"]
@@ -432,6 +637,10 @@ def systems_result(system, logs):
     calls = calls_results(system, logs)
     regions = region_results(system, logs)
     atomics = atomic_results(system, logs)
+    codegen = codegen_results(system, logs)
+    integer = integer_results(system, logs)
+    loops_checked = loop_results(system, logs)
+    composed = compose_results(system, logs)
     readers = system["readers"]
     entry = {"program_contract", "program_sized", "program_traces", "linux_made", "linux_sized",
              "pel_main_unique", "pel_main_unique_out"}
@@ -499,13 +708,14 @@ def systems_result(system, logs):
                     for image, entry in builds.items()), "Linux rebuild or receipt comparison incomplete")
     exports = sum(r["exports"] for r in reports)
     linked = sum(r["linked"] for r in reports)
-    require(exports >= 173 and linked >= 154 and system["storage"]["protocol_export"] == "journal_get"
+    require(exports >= 203 and linked >= 170 and system["storage"]["protocol_export"] == "journal_get"
             and system["actors"]["protocol_export"] == "mail_seal", "missing linked operation proofs")
     return dict(phases=phases, linux_executions=len(cases), linux_receivers=len(reports),
                 linux_builds=builds, verified_services=len(services), verified_program_apps=len(programs),
                 roundtrip_bytes=modules["bytes_per_stream"], file_executions=file["executions"], file_proofs=disk["proofs"],
                 file_inferences=disk["inference_steps"], file_byte_cuts=file["byte_cuts"],
-                calls=calls, regions=regions, atomics=atomics, stream_executions=readers["executions"], rejected_stream_translations=readers["translations"],
+                calls=calls, regions=regions, atomics=atomics, codegen=codegen, integer=integer, loop=loops_checked, compose=composed,
+                stream_executions=readers["executions"], rejected_stream_translations=readers["translations"],
                 exports=exports, linked=linked, rejection_checks=sum("rejection" in r for r in system["commands"]),
                 recovery_cuts=system["storage"]["interruption_points"],
                 schedules_per_host=system["actors"]["exhaustive_schedules_per_host"])
@@ -545,17 +755,26 @@ def check_features(work, out, features, tools, replay_tools, *, confirm=None):
     budget_path = work / "hol/features.json"
     config = json.loads(budget_path.read_bytes())
     require(features.keys() == config["features"].keys(), "incomplete feature measurements")
+    pending, failures = [], []
     for label, data in features.items():
         require(data["label"] == label and data["tools"] == tools and data["replay_tools"] == replay_tools,
                 f"unexpected feature or tools in {label}")
         name = "feature-" + label
         actual = out / f"{name}.json"
         actual.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
-        measured, verdict = confirm_feature(checks, data, confirm)
-        if measured is not data:
-            actual.write_text(json.dumps(measured, indent=2, allow_nan=False) + "\n")
-        require(verdict["passed"], f"{label} performance regression " + ", ".join(verdict["failures"]))
         series[name] = name
+        initial = checks["evaluate"](data)
+        if initial["passed"]:
+            continue
+        if initial["timing_only"] and len(data["trials"]) == 1 and confirm:
+            pending.append((label, data, actual))
+        else:
+            failures.append(f"{label} performance regression " + ", ".join(initial["failures"]))
+    require(not failures, "\n".join(failures))
+    for label, data, actual in pending:
+        measured, verdict = confirm_feature(checks, data, confirm)
+        actual.write_text(json.dumps(measured, indent=2, allow_nan=False) + "\n")
+        require(verdict["passed"], f"{label} performance regression " + ", ".join(verdict["failures"]))
     return series
 
 
@@ -564,7 +783,7 @@ def performance(work, out, scale, features):
     series = {"devloop": "loop-final", **features}
     budget_path = work / "hol/features.json"
     if scale:
-        series.update(scale="scale", toolbench="tools")
+        series.update(scale="scale", toolbench="tools-m84")
     reports = {name: compare(work / "experiments/devloop" / f"{ref}.json", out / f"{name}.json")
                for name, ref in series.items()}
     path = out / "performance.json"
@@ -582,7 +801,7 @@ def native_performance(run, work, out, restored, tools, replay, wait_idle=0):
     saved = out / "runtime"
     saved.mkdir()
     helpers = ("runbench.py", "runcontrol.py", "runbudget.py", "runreport.py", "runreport.html", "runpair.py",
-               "measure.py", "loopbudget.py", "runbench.json")
+               "measure.py", "loopbudget.py", "benchwork.py", "runbench.json")
     require(all(sha(work / "hol" / name) == sha(driver / name) for name in helpers),
             "installed native benchmark differs from the snapshot")
 
@@ -593,12 +812,13 @@ def native_performance(run, work, out, restored, tools, replay, wait_idle=0):
                 shutil.copyfile(path, dest / path.name)
 
     try:
-        run("runbench", sys.executable, "-I", "-B", driver / "runbench.py", stage, "--bin", binaries, "--budget", *pause)
+        run("runbench", sys.executable, "-I", "-B", driver / "runbench.py", stage, "--bin", binaries, "--budget", "--compact", *pause)
     finally:
         preserve(stage, saved)
     data = json.loads((saved / "result.json").read_bytes())
     assess = runpy.run_path(str(work / "hol/runbudget.py"))
     assess["check_live"](data, stage, binaries)
+    require("scratch" in data, "runtime build caches were not isolated")
     verdict = assess["evaluate"](data, json.loads(limits.read_bytes()))
     require(data["passed"] is True and verdict["passed"] and data["budget"] == dict(verdict, sha256=sha(limits))
             and {k: data["host"]["tools"][k] for k in tools} == tools and data["host"]["checkers"] == replay
@@ -621,12 +841,38 @@ def native_performance(run, work, out, restored, tools, replay, wait_idle=0):
     ratios = runpy.run_path(str(work / "hol/runcontrol.py"))["validate"](saved, saved / "controls", control)
     run("runreport", sys.executable, "-I", "-B", driver / "runreport.py", saved, saved / "index.html")
     return dict(evidence_sha256=sha(saved / "result.json"), budget=sha(limits), overall=verdict["overall"],
+                scratch=data["scratch"],
                 warnings=verdict["warnings"], controls=ratios, jobs=len(data["summary"]["jobs"]),
                 idle_seconds=sum(r.get("idle", {}).get("paused", 0) for r in (data, control)),
                 samples=sum(len(x["rows"]) for x in data["samples"]), builds=data["summary"]["builds"],
                 replay=data["crosscheck"]["replay"], wrong_stack_refused=data["supplied"]["wrong_stack_refused"],
                 wrong_body_refused=data["supplied"]["wrong_body_refused"],
                 code_bytes={k: image["kernels_bytes"] for k, image in data["images"].items()})
+
+
+ACCESS_SUITES = {"inline"}
+
+
+def access_performance(run, work, out, restored, tools, replay, wait_idle):
+    src = work / "benchmarks/access"
+    installed = restored / "share/pel/benchmarks/access"
+    inputs = lambda p: {f.name: sha(f) for f in p.iterdir() if f.is_file() and f.suffix in {".json", ".py", ".h", ".c", ".rs"}}
+    require(inputs(src) == inputs(installed), "different installed access benchmark")
+    checks = runpy.run_path(str(src / "budget.py"))
+    results = {}
+    for family in checks["report"]["suites"]():
+        destination = out / ("access-" + family)
+        name = "access-" + family
+        run(name, sys.executable, "-I", "-B", installed / "compare.py", destination, "--suite", family,
+            "--bin", restored / "bin", "--wait-idle", str(wait_idle))
+        data, verdict = checks["assess"](destination, src / ("budget-" + family + ".json"))
+        require(data["host"]["checkers"] == replay
+                and all(data["host"]["tools"][k] == v for k, v in tools.items())
+                and data.get("idle", {}).get("limit", 0) == wait_idle, "incompatible access run")
+        require(verdict["passed"], name + " exceeded budget " + ", ".join(verdict["failures"]))
+        results[family] = checks["release_summary"](destination, data, verdict)
+    require(set(results) == ACCESS_SUITES, "missing access performance checks")
+    return results
 
 
 def timed_stage(name):
@@ -736,12 +982,14 @@ def release(out, work, kernel, serial, client_toolchain=None, scale=False, wait_
 
     system = json.loads((out / "systems.json").read_text())
 
+    pause = ("--wait-idle", str(wait_idle)) if wait_idle else ()
+
     def confirm(label, jobs):
         print(f"Time budget exceeded for {label}. Running two fresh trials.", flush=True)
         name = "confirm-" + label
         trial = work / "build" / name
         run(name, sys.executable, "-I", "-B", restored / "share/pel/hol/devloop.py", trial,
-            "--bin", restored / "bin", "--feature", label, "--jobs", str(jobs), "--repeat", "2")
+            "--bin", restored / "bin", "--feature", label, "--jobs", str(jobs), "--repeat", "2", "--compact", *pause)
         raw = trial / "result.json"
         shutil.copyfile(raw, out / (name + ".json"))
         result.setdefault("feature_confirmations", {})[label] = dict(sha256=sha(raw), additional=2)
@@ -794,11 +1042,15 @@ def release(out, work, kernel, serial, client_toolchain=None, scale=False, wait_
     require(batch["cases"] == 30 and batch["wrong_policy_refused"] and batch["reused_proofs"] > 0,
             "batch replay incomplete")
     require(sha(tools / "bin/pel-verify") == batch["verifier"], "installed receiver differs from tested receiver")
+    runpy.run_path(str(ROOT / "hol/receiver.py"))["audit"](
+        batch, json.loads((out / "trial.json").read_text()), json.loads((out / "revisions.json").read_text()))
     record()
     budget = run("budget", sys.executable, "-I", "-B", "hol/budget.py")
     require("budget: within hol/budget.json" in budget, "missing measured build and edit costs")
     loop_dir = work / "build/devloop"
     cache_dir = work / "build/cachecheck"
+
+    check_output = runpy.run_path(str(work / "hol/benchwork.py"))["check_output"]
 
     def measured(name, path, *options):
         driver = work / "hol" if name == "scale" else restored / "share/pel/hol"
@@ -806,21 +1058,23 @@ def release(out, work, kernel, serial, client_toolchain=None, scale=False, wait_
         if name == "scale":
             del expected["pel-verify"]
         try:
-            run(name, sys.executable, "-I", "-B", driver / f"{name}.py", path, "--bin", restored / "bin", *options)
+            controls = pause if timed_stage(name) else ()
+            run(name, sys.executable, "-I", "-B", driver / f"{name}.py", path, "--bin", restored / "bin", *options, *controls)
         finally:
             if (path / "result.json").is_file():
                 shutil.copyfile(path / "result.json", out / f"{name}.json")
         data = json.loads((out / f"{name}.json").read_text())
         require(data["passed"] and data["tools"] == expected, f"{name} did not test the installed tools")
+        check_output(name, path, data, wait_idle if timed_stage(name) else 0)
         return data
 
-    loop = measured("devloop", loop_dir, "--repeat", "3", "--budget")
+    loop = measured("devloop", loop_dir, "--repeat", "3", "--budget", "--compact")
     require(loop["replay_tools"] == replay_used and loop["strict"] and not loop["quick"]
             and loop["budget"]["passed"] and loop["budget"]["sha256"] == sha(work / "hol/devloop.json")
             and len(loop["trials"]) == 3 and all(t["verify"]["steps"] > 0 for t in loop["trials"]),
             "development loop regression check is incomplete")
     result["devloop"] = dict(trials=len(loop["trials"]), budget=loop["budget"]["sha256"], median=loop["median"])
-    checksums = measured("cachecheck", cache_dir)
+    checksums = measured("cachecheck", cache_dir, "--compact")
     require(checksums["replay_tools"] == replay_used and len(checksums["diagnostics"]) >= 6
             and set(checksums["proof_options"]) == {"PEL_COMPUTE", "PEL_COUNT", "PEL_ARITH_MEMO", "PEL_MEMO_MB"}
             and all(option[4:].lower() + "_changed" in checksums["rows"] for option in checksums["proof_options"])
@@ -849,24 +1103,28 @@ def release(out, work, kernel, serial, client_toolchain=None, scale=False, wait_
     result["runtime"] = native_performance(run, work, out, restored, tools_used, replay_used, wait_idle)
     record()
     if scale:
+        result["access"] = access_performance(run, work, out, restored, tools_used, replay_used, wait_idle)
+        record()
         bench_dir = work / "build/toolbench"
         try:
             run("toolbench", sys.executable, "-I", "-B", "hol/toolbench.py", bench_dir,
-                "--profile", "iterate", "--jobs", "4", "--budget")
+                "--profile", "iterate", "--jobs", "4", "--budget", "--compact", *pause)
         finally:
             if (bench_dir / "result.json").is_file():
                 shutil.copyfile(bench_dir / "result.json", out / "toolbench.json")
         rebuild = json.loads((out / "toolbench.json").read_text())
+        check_output("toolbench", bench_dir, rebuild, wait_idle)
         require(rebuild["passed"] and rebuild["budget"]["passed"] and rebuild["budget"]["profile"] == "iterate"
                 and rebuild["budget"]["sha256"] == sha(work / "hol/toolbench.json"),
                 "toolchain regression check is incomplete")
         result["toolbench"] = dict(budget=rebuild["budget"]["sha256"], median=rebuild["median"]["iterate"],
                                    target_bytes=rebuild["budget"]["target_bytes"])
-        large = measured("scale", work / "build/scale", "--jobs", "4", "--budget")
-        require(large["strict"] and large["replay_tools"] == replay_used and large["functions"] >= 205
+        large = measured("scale", work / "build/scale", "--jobs", "4", "--budget", "--compact")
+        require(large["schema"] == "pel-scale-2" and large["strict"] and large["replay_tools"] == replay_used
+                and large["functions"] >= 205
                 and large["budget"]["passed"] and large["budget"]["sha256"] == sha(work / "hol/scale.json"),
                 "scale regression check is incomplete")
-        result["scale"] = {k: large[k] for k in ("functions", "seconds", "replay", "edit_replay", "changed_groups")}
+        result["scale"] = {k: large[k] for k in ("functions", "seconds", "replay", "edit_replay", "changed_groups", "shift_replay", "shifted_groups")}
         result["scale"]["budget"] = large["budget"]["sha256"]
     result["performance"] = performance(work, out, scale, series)
     run("demo", sys.executable, "-I", "-B", "hol/demo.py", tools, out / "demo")

@@ -12,6 +12,7 @@ import tempfile
 import time
 
 FORMAT = "pel-library-1"
+STAGED_APPROVALS = False
 ABIS = ("arm64-split-u8-1", "arm64-registers-1", "arm64-x86_64-registers-1")
 SOURCE = {".pel", ".peli", ".steps", ".labels", ".hints", ".proof", ".code", ".lemmas", ".thy", ".tests", ".law"}
 
@@ -246,6 +247,20 @@ def stage(work, export, files):
     return target
 
 
+def build_environment(source, fast):
+    env = {k: v for k, v in source.items() if not k.startswith("PEL_") or k in ("PEL_CACHE", "PEL_JOBS")}
+    if "PEL_CACHE" in env:
+        env["PEL_CACHE"] = str(Path(env["PEL_CACHE"]).resolve())
+    env.setdefault("PEL_JOBS", "2")
+    if "PEL_OPT" in source:
+        mode = source["PEL_OPT"]
+        require(mode in ("basic", "flow", "integer", "loop", "inline", "0"), f"unknown library optimization mode {mode!r}")
+        env["PEL_OPT"] = mode
+    if fast:
+        env["PEL_FAST"] = "1"
+    return env
+
+
 def execute(args, root, out, work):
     start = time.monotonic()
     name, exports, files, abstract, graph = inputs(root)
@@ -269,12 +284,7 @@ def execute(args, root, out, work):
 
     pel = args.pel.resolve(strict=True)
     verifier = pel.with_name("pel-verify")
-    env = {k: v for k, v in os.environ.items() if not k.startswith("PEL_") or k in ("PEL_CACHE", "PEL_JOBS")}
-    if "PEL_CACHE" in env:
-        env["PEL_CACHE"] = str(Path(env["PEL_CACHE"]).resolve())
-    env.setdefault("PEL_JOBS", "2")
-    if args.fast:
-        env["PEL_FAST"] = "1"
+    env = build_environment(os.environ, args.fast)
 
     def call(*cmd, approved=False):
         cfg = dict(env, PEL_APPROVED="1") if approved else env

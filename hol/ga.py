@@ -173,7 +173,8 @@ def evidence(work):
     import hashlib
     p = project(work, "upcase")
     b = p / "build"
-    run(PEL, "build", p)
+    initial = dict(ENV, PEL_OPT="basic")
+    run(PEL, "build", p, env=initial)
     r = info(p)
     assert r["schema"] == "pel-report-1" and r["approval"] == "none"
     assert r["main_fixed"] and r["exact"] and r["steps_bound"] and r["stack_bytes"] == 0
@@ -184,7 +185,7 @@ def evidence(work):
     assert "Independent replay" in run(PEL, "report", p)
     run(PEL, "approve", p)
     run(PEL, "report", p, error="stale build receipt")
-    run(PEL, "build", p)
+    run(PEL, "build", p, env=initial)
     r = info(p)
     assert r["approval"] == "main-and-trusted"
     assert r["lock_sha256"] == hashlib.sha256((p / "approved.lock").read_bytes()).hexdigest()
@@ -196,7 +197,7 @@ def evidence(work):
     run(PEL, "build", p, error="entries missing")
     approved_text.write_text(stored)
     run(PEL, "build", p, env=dict(ENV, PEL_EXACT="0"), error="main.exact_mode")
-    run(PEL, "build", p)
+    run(PEL, "build", p, env=initial)
     linux = b / "upcase.linux"
     image = linux.read_bytes()
     linux.write_bytes(image[:-1])
@@ -274,7 +275,7 @@ def evidence(work):
     run(PEL, "report", p, error="no successful build receipt")
     p = project(work, "upcase", "rollback")
     b = p / "build"
-    run(PEL, "build", p)
+    run(PEL, "build", p, env=initial)
     before = (b / "rollback.linux").read_bytes()
     config = p / "pel.toml"
     config.write_text("constant_time = true\n")
@@ -312,11 +313,12 @@ def delivery(work):
     alternate = receiver / "two.pack"
     p = project(producer, "upcase", "application with spaces")
     b = p / "build"
-    run(PEL, "build", p)
+    initial = dict(ENV, PEL_OPT="basic")
+    run(PEL, "build", p, env=initial)
     run(PEL, "pack", p, "-o", original, error="pel approve")
     assert not original.exists()
     run(PEL, "approve", p)
-    run(PEL, "build", p)
+    run(PEL, "build", p, env=initial)
     run(PEL, "policy", p, "-o", policy)
     cost_policy = producer / "with-steps.json"
     run(PEL, "policy", p, "-o", cost_policy, "--pin-steps")
@@ -372,7 +374,7 @@ def delivery(work):
     run(PEL, "verify", original, "--policy", policy, "--elf", out)
     changed = project(producer, "upcase", "different-spec")
     (changed / "main.pel").write_text(body.replace("97 <= c && c <= 122", "96 < c && c < 123", 1))
-    approved(changed)
+    approved(changed, env=initial)
     assert (changed / "build/different-spec.linux").read_bytes() == first_elf
     other = receiver / "changed.pack"
     run(PEL, "pack", changed, "-o", other)
@@ -552,14 +554,15 @@ def limits(work):
     verifier = BIN / "pel-verify"
     config = p / "pel.toml"
     rejected = work / "rejected.elf"
+    initial = dict(ENV, PEL_OPT="basic")
     for value, message in (("[81]", "two nonnegative"), ("[81, -1]", "two nonnegative"),
                            ("[81, 39]\nstep_limit = [81, 39]", "duplicate step_limit"),
                            ("[80, 39]", "could not prove step_limit")):
         config.write_text(f"step_limit = {value}\n")
-        run(PEL, "build", p, error=message)
+        run(PEL, "build", p, env=initial, error=message)
         assert not (p / "build/decimal.linux").exists()
     config.write_text("step_limit = [81, 39]\n")
-    first = approved(p)
+    first = approved(p, env=initial)
     assert first["step_limit"] == [81, 39] and "program_step_limit" in run(PEL, "report", p)
     assert "main.step_limit " in (p / "approved.lock").read_text()
     policy = work / "approved.json"
@@ -676,7 +679,7 @@ def producers(work):
     import runpy
     timing = runpy.run_path(str(ROOT / "hol/runtime.py"))
     compiled = project(work, "exact_copy")
-    first = approved(compiled)
+    first = approved(compiled, env=dict(ENV, PEL_OPT="basic"))
     policy = work / "original.json"
     run(PEL, "policy", compiled, "-o", policy)
     supplied = project(work, "wordcopy")
@@ -685,9 +688,16 @@ def producers(work):
     original = source.read_text()
     assert original.split("    within")[0] == (compiled / "copy.pel").read_text().split("{")[0]
     approvals = ["approved.lock", "approved.text"]
+    tight = project(work, "exact_copy", "optimized")
+    approved(tight)
+    env = dict(ENV, PEL_APPROVED="1")
+    for name in approvals:
+        shutil.copyfile(tight / name, supplied / name)
+    run(PEL, "build", supplied, env=env, error="copy.proved.steps got worse")
+    assert all((tight / name).read_bytes() == (supplied / name).read_bytes() for name in approvals)
+    assert not (supplied / "build/wordcopy.linux").exists()
     for name in approvals:
         shutil.copyfile(compiled / name, supplied / name)
-    env = dict(ENV, PEL_APPROVED="1")
     for value, message in [(10, "copy.proved.steps got worse"), (7, "the given proof of copy does not pass")]:
         source.write_text(original.replace("+ 8 steps", f"+ {value} steps"))
         run(PEL, "build", supplied, env=env, error=message)

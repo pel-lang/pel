@@ -1,5 +1,6 @@
 from copy import deepcopy
 from pathlib import Path
+import hashlib
 import json
 import os
 import random
@@ -17,7 +18,92 @@ assess = budget["assess"]
 QUICK, FULL = budget["QUICK"], budget["FULL"]
 
 
+class ScratchSpace(unittest.TestCase):
+    def test_private_outputs(self):
+        tools = runpy.run_path(str(HERE / "benchwork.py"))
+        with tempfile.TemporaryDirectory() as temp:
+            parent = Path(temp)
+            output = parent / "out"
+            output.mkdir()
+            outside = parent / "example.log"
+            outside.write_text("unchanged")
+            record = {}
+            with self.assertRaisesRegex(ValueError, "aborted"):
+                with tools["workspace"](output, record, True) as scratch:
+                    folder = scratch / "trial"
+                    folder.mkdir()
+                    (folder / "project.log").write_text("test")
+                    (folder / "sample.tsv").write_bytes(b"s\t1\n")
+                    (folder / "proof.labels.tsv").write_bytes(b"huge")
+                    (folder / "other.log").symlink_to(outside)
+                    (folder / "cycle").symlink_to(parent)
+                    proof = folder / "large.holproof"
+                    proof.write_bytes(b"x" * 5000)
+                    (folder / "copy").hardlink_to(proof)
+                    raise ValueError("aborted")
+            self.assertFalse(scratch.exists())
+            self.assertEqual(outside.read_text(), "unchanged")
+            self.assertEqual({p.name for p in (output / "trial").iterdir()}, {"project.log", "sample.tsv"})
+            self.assertEqual((output / "trial/sample.tsv").read_bytes(), b"s\t1\n")
+            report = record["scratch"]
+            self.assertEqual([report[k] for k in ("files", "distinct_files", "apparent_bytes", "distinct_bytes",
+                                                  "retained_files", "retained_bytes")], [5, 4, 10012, 5012, 2, 8])
+            with tools["workspace"](output, record, False) as saved:
+                self.assertEqual(saved, output)
+                (saved / "intact").write_text("saved")
+            self.assertEqual((output / "intact").read_text(), "saved")
+
+
+    def test_release_cleanup(self):
+        check = runpy.run_path(str(HERE / "benchwork.py"))["check_output"]
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)
+            (path / "sample.log").write_bytes(b"test")
+            (path / "result.json").write_bytes(b"{}")
+            stats = dict(files=5, distinct_files=4, apparent_bytes=4096, distinct_bytes=2048,
+                         allocated_bytes=4096, retained_files=1, retained_bytes=4)
+            for driver, data, label in (("devloop", dict(trials=[{"run": 0}]), "trial-1/run"),
+                                        ("scale", dict(measurements={"run": 0}), "run"),
+                                        ("toolbench", dict(trials={"iterate": [{"run": 0}]}), "trial-1-1/run"),
+                                        ("editcheck", dict(trials={"lib": {"phases": {"run": 0}}}), "lib/run")):
+                data.update(scratch=stats, idle=dict(limit=3, paused=1, groups={label: [.45, .21]}))
+                check(driver, path, data, 3)
+                with self.assertRaises(ValueError):
+                    check(driver, path, data, 4)
+                for groups in ({}, {label: [.1]}, {label: [.45, .26]}, {"other": [.4, .1]}):
+                    with self.assertRaises(ValueError):
+                        check(driver, path, data | {"idle": dict(data["idle"], groups=groups)}, 3)
+            check("cachecheck", path, {"scratch": stats}, 0)
+            with self.assertRaises(ValueError):
+                check("cachecheck", path, {"scratch": stats | dict(retained_bytes=5)}, 0)
+            (path / "scratch-failed.noindex").mkdir()
+            with self.assertRaises(ValueError):
+                check("cachecheck", path, {"scratch": stats}, 0)
+
+
 class Measurements(unittest.TestCase):
+    def test_linux_receiver_before_compilation(self):
+        import subprocess
+        path = HERE / "systems.py"
+        receiver = runpy.run_path(str(path))["receiver_path"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            kit = root / "bin"
+            scratch = root / "iterate"
+            for folder in (kit, scratch):
+                folder.mkdir()
+                expected = (root / "share/pel" if folder == kit else folder) / "linux-arm64/pel-verify"
+                self.assertEqual(receiver(folder), expected)
+                cmd = [sys.executable, "-I", "-B", path, "--bin", folder, "--phase", "integer",
+                       "--receiver", "--kernel", root / "absent"]
+                for error in (str(expected), "Linux kernel file missing"):
+                    result = subprocess.run(cmd, text=True, capture_output=True, timeout=10)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn(error, result.stderr)
+                    self.assertNotIn("Testing", result.stdout)
+                    expected.parent.mkdir(parents=True, exist_ok=True)
+                    expected.touch()
+
     def test_process_tree(self):
         measure = runpy.run_path(str(HERE / "measure.py"))
         rows = [(21, 20, 21, 10), (31, 29, 31, 11), (24, 1, 21, 12), (29, 21, 29, 17),
@@ -230,6 +316,63 @@ class ToolBudget(unittest.TestCase):
         self.assertEqual(len(budget["assess_tools"](self.result, self.budget)["failures"]), 2)
 
 
+    def test_optimizer_experiments(self):
+        paths = HERE.parent / "benchmarks/optimizer"
+        evidence = HERE.parent / "experiments/devloop"
+        build = runpy.run_path(str(paths / "build.py"))
+        data = json.loads((evidence / "optimizer-build.json").read_bytes())
+        self.assertTrue(data["passed"])
+        self.assertEqual(data["schema"], "pel-optimizer-build-1")
+        self.assertEqual(data["jobs"], 4)
+        self.assertEqual(len(data["trials"]["module"]), 3)
+        self.assertEqual(build["summary"](data["trials"]), data["median"])
+        data["trials"]["crate"][0]["helper"]["source"] = "0" * 64
+        with self.assertRaisesRegex(ValueError, "unequal optimizer edits"):
+            build["summary"](data["trials"])
+        flow = runpy.run_path(str(paths / "flow.py"))
+        data = json.loads((evidence / "optimizer-flow.json").read_bytes())
+        self.assertEqual(data["schema"], "pel-flow-1")
+        self.assertEqual(flow["compare"](data), data["speedup"])
+        data["trials"]["batch"]["groups"]["predicates-512"]["sha256"] = "0" * 64
+        with self.assertRaisesRegex(ValueError, "different instructions"):
+            flow["compare"](data)
+
+    def test_optimizer_invalidation(self):
+        result = json.loads((HERE.parent / "experiments/devloop/tools-m84.json").read_bytes())
+        cfg = json.loads((HERE / "toolbench.json").read_bytes())
+        previous = json.loads((HERE / "toolbench-v1.json").read_bytes())
+        self.assertEqual(cfg["limits"], previous["limits"])
+        self.assertEqual(cfg["max_target_bytes"], previous["max_target_bytes"])
+        for name, reference in cfg["reference"].items():
+            trial = result["trials"][cfg["profile"]]
+            for k in budget["COSTS"]:
+                observed = statistics.median(t[name][k] for t in trial)
+                old = previous["reference"].get(name, {}).get(k, observed)
+                self.assertEqual(reference[k], min(old, observed))
+            self.assertEqual(reference["rebuilt"], max(t[name]["count"] - t[name]["fresh"] for t in trial))
+        self.assertTrue(budget["evaluate"](result)["passed"])
+        self.assertEqual(set(budget["compare"](result, result)), set(cfg["reference"]))
+        with self.assertRaisesRegex(ValueError, "wrong toolchain budget"):
+            budget["assess_tools"](result, previous)
+        for mistake in ("phase", "target", "stale", "changed", "input"):
+            other = deepcopy(result)
+            stages = other["trials"]["iterate"][0]
+            row = stages["optimizer"]
+            if mistake == "phase":
+                del stages["optimizer"]
+            if mistake == "target":
+                row["targets"].update({"pel_optimizer/lib": True, "pel_prover/lib": False})
+            if mistake == "stale":
+                row["binaries"] = stages["compiler"]["binaries"].copy()
+                row["changed"] = []
+            if mistake == "changed":
+                row["changed"].append("pel-cpu/bin")
+            if mistake == "input":
+                row["binaries"]["pel/bin"] = ""
+            with self.assertRaises(ValueError, msg=mistake):
+                budget["evaluate"](other)
+
+
 class ScaleBudget(unittest.TestCase):
     def setUp(self):
         costs = {k: 1 for k in budget["COSTS"]}
@@ -253,6 +396,51 @@ class ScaleBudget(unittest.TestCase):
         report = budget["assess_scale"](self.result, self.budget)
         self.assertFalse(report["passed"])
         self.assertEqual(len(report["failures"]), 5)
+
+    def test_layout_reuse(self):
+        live = {"program_pack0": "kept", "program_pack1": "unchanged", "program_support": "shared"}
+        self.budget["layout"] = "paired"
+        self.result["schema"] = "pel-scale-2"
+        self.result["profiles"]["edit"]["link_groups"] = live
+        self.result["profiles"]["shift"] = deepcopy(self.result["profiles"]["edit"])
+        self.result["profiles"]["shift"]["link_groups"]["program_pack1"] = "proved"
+        digest = lambda n: {k: str(n) * 64 for k in ("checker", "checker.linux", "program.holproof")}
+        replay = "checked: 6 traces, 77 inferences, 100 bytes by check.go; 0 traces, 0 inferences, 0 bytes by check.py; unchecked: 0"
+        self.result.update(link_groups={k + ".holproof": "a" * 64 for k in live},
+                           original=digest(1), edited=digest(2), shifted=digest(3),
+                           edited_linked_bytes=40, linked_bytes=40, shifted_linked_bytes=52,
+                           edit_replay=replay, shift_replay=replay,
+                           changed_groups=[], shifted_groups=["program_pack1.holproof"])
+        for label in ("shift", "shift_replay"):
+            self.result["measurements"][label] = self.result["measurements"][label.replace("shift", "edit")].copy()
+        self.assertTrue(budget["assess_scale"](self.result, self.budget)["passed"])
+        for key, value in (("shifted_linked_bytes", 40), ("edited_linked_bytes", 44), ("changed_groups", ["program_pack0.holproof"]),
+                           ("shifted_groups", []), ("shifted", digest(2)), ("shift_replay", replay.replace("unchecked: 0", "unchecked: 1"))):
+            with self.assertRaises(ValueError, msg=key):
+                budget["assess_scale"](self.result | {key: value}, self.budget)
+        short = deepcopy(self.result)
+        short["schema"] = "pel-scale-1"
+        del short["profiles"]["shift"]
+        del short["measurements"]["shift"]
+        del short["measurements"]["shift_replay"]
+        compare = budget["compare"]
+        def evaluate(record):
+            return budget["assess_scale"](record, self.budget)
+        from unittest.mock import patch
+        with patch.dict(compare.__globals__, evaluate=evaluate):
+            self.assertEqual(set(compare(short, self.result)), set(budget["SCALE"]))
+            full = compare(self.result, self.result)
+            self.assertEqual(set(full), set(budget["SCALE"]) | {"shift", "shift_replay"})
+            self.assertEqual(full["shift"]["caches"]["bodies"]["after"], [2, 2])
+            with self.assertRaises(ValueError):
+                compare(self.result, short)
+        self.result["measurements"]["shift"]["cpu_s"] = 2
+        self.assertFalse(budget["assess_scale"](self.result, self.budget)["passed"])
+        for phase, state in (("edit", "proved"), ("shift", "failed"), ("shift", "unchanged")):
+            bad = deepcopy(self.result)
+            bad["profiles"][phase]["link_groups"]["program_pack1"] = state
+            with self.assertRaises(ValueError):
+                budget["assess_scale"](bad, self.budget)
 
     def test_settings_and_accounting(self):
         for edit in [dict(sources={"different": "input"}), dict(jobs=2), dict(strict=False)]:
@@ -306,6 +494,15 @@ class Budget(unittest.TestCase):
         rows["warm"]["prover_processes"] = 1
         failures = assess(self.result, self.budget)["failures"]
         self.assertEqual(len(failures), 3)
+
+    def test_library_rebinding_profile(self):
+        keep = ["rebind", "pack", "2.5", "0.01", "kept"]
+        retry = ["rebind", "user", "2.6", "0.15", "changed"]
+        read = budget["rebindings"]
+        self.assertEqual(read([keep, ["prover"], retry]), dict(kept=["pack"], changed=["user"], wall_sum_s=0.16))
+        for bad in (keep[:-1], keep[:-1] + ["missing"], keep[:3] + ["-1", "kept"], keep[:3] + ["nan", "kept"]):
+            with self.assertRaises(ValueError):
+                read([bad])
 
     def test_cache_statistics(self):
         with self.assertRaises(ValueError):
@@ -428,6 +625,241 @@ class ReleaseSuites(unittest.TestCase):
     def setUp(self):
         self.release = runpy.run_path(str(HERE / "release.py"))
         self.stages = [("proofs", 1), ("milestones", 2), ("systems", 3)]
+
+    def test_release_requires_composition_evidence(self):
+        sample = json.loads((HERE.parent / "experiments/devloop/compose-checks.json").read_bytes())
+        logs = "\n".join(sample["linux_log"])
+        gate = self.release["compose_results"]
+        result = gate(sample, logs)
+        self.assertEqual(result["bytes"], {"loop": 860, "inlined": 140})
+        self.assertEqual((result["invalidated"], result["reused"]), (35, 102))
+        self.assertEqual(sorted(result["instructions"].values()), [2, 3, 3, 3, 3])
+        for key, value in (("instructions.compose_blend", 1), ("modes.inlined.images.compose_row_at", "ff"),
+                           ("modes.loop.locks.compose_blend", ["0" * 64, "1" * 64]),
+                           ("modes.inlined.exports.compose_blend.stack_bytes", 0),
+                           ("modes.inlined.proofs.compose_blend.main_body", "0" * 64),
+                           ("modes.inlined.proofs.compose_row_at.combined_entry_body", ""),
+                           ("modes.loop.sizes.compose_difference", 8), ("modes.inlined.translations", 1077), ("modes.loop.translations", 938),
+                           ("modes.loop.independent", "unchecked: 0"), ("edits.same", ["pair_scale_body"]),
+                           ("edits.changed", sample["compose"]["edits"]["inlined"]),
+                           ("inlined_work.compose_remaining.reused", []), ("edits.replay", ""),
+                           ("switches.undo.compose_pair_scale.regenerated", []),
+                           ("switches.repeat.compose_longest.bytes", 0), ("rust_cases", 0), ("c_cases", 0)):
+            with self.subTest(field=key):
+                changed = deepcopy(sample)
+                node = changed["compose"]
+                *fields, last = key.split(".")
+                for part in fields:
+                    node = node[part]
+                self.assertIn(last, node)
+                node[last] = value
+                with self.assertRaises((ValueError, SystemExit)):
+                    gate(changed, logs)
+        with self.assertRaises((ValueError, SystemExit)):
+            gate(sample, "")
+
+    def test_composition_rejects_control_flow_in_decoded_arithmetic(self):
+        check = runpy.run_path(str(HERE / "codegen.py"), init_globals={"require": self.release["require"]})["composition_images"]
+        sample = json.loads((HERE.parent / "experiments/devloop/compose-checks.json").read_bytes())["compose"]["modes"]
+        name = "compose_blend"
+        image = bytes.fromhex(sample["inlined"]["images"][name])
+        for index, word in ((0, 0x14000002), (1, 0xd63f03a0), (2, 0xd503201f)):
+            with self.subTest(position=index):
+                bad = image[:index * 4] + word.to_bytes(4, "little") + image[index * 4 + 4:]
+                sample["inlined"]["images"][name] = bad.hex()
+                sample["inlined"]["exports"][name]["function_sha256"] = hashlib.sha256(bad).hexdigest()
+                with self.assertRaises((ValueError, SystemExit)):
+                    check(sample)
+
+    def test_release_requires_loop_evidence(self):
+        sample = json.loads((HERE.parent / "experiments/devloop/loop-checks.json").read_bytes())
+        logs = "\n".join(sample["linux_log"])
+        gate = self.release["loop_results"]
+        result = gate(sample, logs)
+        self.assertEqual((result["invalidated"], result["reused"]), (20, 28))
+        self.assertEqual(result["bytes"]["integer"], result["bytes"]["rotated"])
+        self.assertEqual(set(result["profiles"]), {"loop_cap", "loop_suffix", "loop_invert", "loop_zip_add"})
+        for item in result["profiles"].values():
+            self.assertEqual(item["before"]["cycle"], 1 + item["after"]["cycle"])
+        self.assertEqual(set(result["exits"]), {"find_byte", "find_word", "first_zero", "find_from", "clear_until", "copy_until"})
+        for key, value in (("exits.functions.find_byte.driver.rules", []), ("exits.functions.find_word.loop.proofs", {}),
+                           ("exits.functions.find_from.driver.source", "1" * 64), ("exits.functions.clear_until.integer.bound", "2"),
+                           ("exits.functions.common_prefix.driver.bytes", "ff"), ("exits.functions.copy_until.loop.bytes", "ff"),
+                           ("exits.profiles.copy_until.after.cycle", 0), ("exits.independent", "unchecked: 0"),
+                           ("exits.translations", 3116), ("profiles.loop_cap.after.entry", 0), ("profiles.loop_invert.before.cycle", 0),
+                           ("profiles.loop_zip_add.measure", "other"), ("modes.rotated.loops.loop_cap.bytes", "ff"),
+                           ("modes.rotated.loops.loop_suffix.bound", "8"), ("modes.rotated.loops.loop_width.bytes", ""),
+                           ("modes.integer.proofs.loop_mismatch.main_body", "0" * 64),
+                           ("modes.rotated.sizes.loop_zip_add", 12), ("modes.integer.independent", "unchecked: 0"),
+                           ("modes.rotated.translations", 757), ("modes.rotated.exports.loop_cap.stack_bytes", 8),
+                           ("c_cases", 0), ("rust_cases", 0), ("edits.replay", "unchecked: 0"),
+                           ("edits.images", []), ("rotated_work.loop_cap.reused", []),
+                           ("switches.undo.loop_invert.regenerated", []), ("switches.repeat.loop_width.bytes", 1)):
+            with self.subTest(field=key):
+                changed = deepcopy(sample)
+                node = changed["loop"]
+                *fields, last = key.split(".")
+                for part in fields:
+                    node = node[part]
+                self.assertIn(last, node)
+                node[last] = value
+                with self.assertRaises((ValueError, SystemExit)):
+                    gate(changed, logs)
+        for field, value in (("bound", "4"), ("bytes", "00"), ("body", sample["loop"]["edits"]["images"][0]["body"])):
+            with self.subTest(image=field):
+                changed = deepcopy(sample)
+                changed["loop"]["edits"]["images"][1][field] = value
+                with self.assertRaises((ValueError, SystemExit)):
+                    gate(changed, logs)
+        with self.assertRaises((ValueError, SystemExit)):
+            gate(sample, "")
+
+    def test_exit_check_uses_each_machine_bit(self):
+        import hashlib
+        compare = runpy.run_path(str(HERE / "loopcheck.py"))["compare_exits"]
+        exits = json.loads((HERE.parent / "experiments/devloop/loop-checks.json").read_bytes())["loop"]["exits"]
+        for name, profile in exits["profiles"].items():
+            items = exits["functions"][name]
+            left, right = items["integer"], items["loop"]
+            self.assertEqual(compare(left, right), profile)
+            image = bytes.fromhex(right["bytes"])
+            for bit in range(len(image) * 8):
+                data = bytearray(image)
+                data[bit // 8] ^= 1 << (bit % 8)
+                changed = dict(right, bytes=data.hex(), sha256=hashlib.sha256(data).hexdigest())
+                with self.subTest(name=name, bit=bit), self.assertRaises((ValueError, SystemExit)):
+                    compare(left, changed)
+
+    def test_rotation_check_uses_instructions_and_proof_bounds(self):
+        check = runpy.run_path(str(HERE / "loopcheck.py"))
+        compare = check["compare_loop"]
+        first, second = dict(bound="((1 + 6) + (6 * n))"), dict(bound="((2 + 5) + (5 * n))")
+        before = [0xD2800005, 0xEB0100BF, 0x540000A2, 0x3865680B, 0x3825684B,
+                  0x910004A5, 0x17FFFFFB, 0xAA0103E0, 0xD65F03C0]
+        after = [0xD2800005, 0x14000004, 0x3865680B, 0x3825684B, 0x910004A5,
+                 0xEB0100BF, 0x54FFFF83, 0xAA0103E0, 0xD65F03C0]
+        self.assertEqual(compare(first, second, before, after)["after"], dict(entry=2, cycle=5, exit=4))
+        for word in range(len(after)):
+            for bit in range(32):
+                broken = after.copy()
+                broken[word] ^= 1 << bit
+                with self.assertRaises(ValueError):
+                    compare(first, second, before, broken)
+        for bound in ("((2 + 5) + (5 * m))", "((2 + 4) + (4 * n))", "((1 + 5) + (5 * n))"):
+            with self.assertRaises(ValueError):
+                compare(first, dict(bound=bound), before, after)
+
+    def test_guarded_proof_recovery(self):
+        sample = json.loads((HERE.parent / "experiments/devloop/integer-checks.json").read_bytes())
+        gate = self.release["integer_results"]
+        logs = "\n".join(sample["linux_log"])
+        del sample["schema"]
+        drivers = sample["integer"]["edits"]["guards"]
+        trial = {}
+        for label, record in drivers.items():
+            record["restored"] = 6
+            hashes = {name: "0" * 64 for name in ("main_code", "main_face", "main_facts", "main_shape", "program", "vocab_digits")}
+            hashes["main_body"] = record["body"]
+            row = dict(proof_sha256=hashes, code={"arm64-function": record["code"]}, status=0)
+            trial[label] = row
+            trial[label + "_restore"] = dict(deepcopy(row), proofs=dict(count=6, hits=6, rate=1, searched=[]),
+                                             labels_searched=0, prover_processes=0)
+        with self.assertRaises((ValueError, SystemExit)):
+            gate(sample, logs)
+        sample["features"] = {"integer": {"trials": [trial]}}
+        gate(sample, logs)
+        for key, value in (("proofs.count", 7), ("proofs.hits", 5), ("proofs.rate", 0), ("proofs.searched", ["main_body"]),
+                           ("labels_searched", 1), ("prover_processes", 1), ("code.arm64-function", "b" * 64),
+                           ("status", 1), ("proof_sha256.program", "c" * 64)):
+            with self.subTest(field=key):
+                corrupt = deepcopy(trial)
+                node = corrupt["outside_restore"]
+                *fields, last = key.split(".")
+                for part in fields:
+                    node = node[part]
+                node[last] = value
+                sample["features"]["integer"]["trials"] = [trial, corrupt]
+                with self.assertRaises((ValueError, SystemExit)):
+                    gate(sample, logs)
+        del trial["inside"]["proof_sha256"]["main_facts"]
+        del trial["inside_restore"]["proof_sha256"]["main_facts"]
+        sample["features"]["integer"]["trials"] = [trial]
+        with self.assertRaises((ValueError, SystemExit)):
+            gate(sample, logs)
+
+    def test_release_requires_integer_evidence(self):
+        sample = json.loads((HERE.parent / "experiments/devloop/integer-checks.json").read_bytes())
+        logs = "\n".join(sample["linux_log"])
+        gate = self.release["integer_results"]
+        result = gate(sample, logs)
+        self.assertEqual((result["invalidated"], result["reused"]), (40, 32))
+        self.assertEqual(result["bytes"]["selected"], 92)
+        before = sample["integer"]["modes"]["flow"]
+        for key, value in (("modes.selected.oracle.bytes", 4), ("modes.selected.oracle.source_sha256", "a" * 64),
+                           ("modes.selected.oracle.image_sha256", "b" * 64),
+                           ("modes.selected.rules.integerops.users", []),
+                           ("modes.selected.rules.choices.sha256", "c" * 64),
+                           ("modes.flow.rules", {"duplicate": True}),
+                           ("modes.selected.proofs.integer_product.main_body", "d" * 64),
+                           ("modes.selected.proofs.integer_same.main_steps", before["proofs"]["integer_same"]["main_steps"]),
+                           ("modes.selected.sizes.integer_stride", 12),
+                           ("modes.flow.independent", "unchecked: 0"), ("modes.selected.independent", "unchecked: 0"),
+                           ("modes.selected.translations", 1153), ("modes.flow.sizes.integer_join", 32), ("modes.flow.exports.integer_join.stack_bytes", 8),
+                           ("modes.selected.exports.integer_high.checked_theorems", []), ("c_cases", 0),
+                           ("selected_work.integer_signed_pick.reused", []), ("switches.undo.integer_same.regenerated", []),
+                           ("switches.repeat.integer_priority.bytes", 1), ("drivers", "unchecked: 0"),
+                           ("edits.replay", "unchecked: 0"), ("edits.reuse.accum", {}),
+                           ("edits.rules.choices.restored_sha256", "f" * 64),
+                           ("edits.rules.integerops.damaged_sha256", sample["integer"]["edits"]["rules"]["integerops"]["sha256"]),
+                           ("edits.boundary.limit", 4), ("edits.boundary.at_limit", {}), ("edits.boundary.below", {}),
+                           ("edits.boundary.body", sample["integer"]["edits"]["boundary"]["baseline"]),
+                           ("edits.guards.inside.restored", 0), ("edits.guards.outside.bytes", 0),
+                           ("edits.guards.outside.code", sample["integer"]["edits"]["guards"]["inside"]["code"])):
+            with self.subTest(field=key):
+                changed = deepcopy(sample)
+                node = changed["integer"]
+                *fields, last = key.split(".")
+                for part in fields:
+                    node = node[part]
+                self.assertIn(last, node)
+                node[last] = value
+                with self.assertRaises((ValueError, SystemExit)):
+                    gate(changed, logs)
+        with self.assertRaises((ValueError, SystemExit)):
+            gate(sample, "")
+
+    def test_release_requires_codegen_evidence(self):
+        sample = json.loads((HERE.parent / "experiments/devloop/codegen-checks.json").read_bytes())
+        logs = "\n".join(sample["linux_log"])
+        gate = self.release["codegen_results"]
+        result = gate(sample, logs)
+        self.assertEqual(result["invalidated"], 30)
+        self.assertLess(result["bytes"]["flow"], result["bytes"]["basic"])
+        basic, flow = (sample["codegen"]["modes"][key] for key in ("basic", "flow"))
+        for key, value in (("codegen.modes.flow.translations", 0), ("codegen.modes.basic.independent", "unchecked: 0"),
+                           ("codegen.modes.flow.independent", "unchecked: 0"), ("codegen.modes.basic.linked", []),
+                           ("codegen.modes.flow.sizes.branch_before", basic["sizes"]["branch_before"]),
+                           ("codegen.modes.flow.proofs.branch_mask.main_code", basic["proofs"]["branch_mask"]["main_code"]),
+                           ("codegen.modes.basic.proofs.branch_clip.main_face", "e" * 64),
+                           ("codegen.modes.basic.exports.branch_band.checked_theorems", []),
+                           ("codegen.modes.flow.exports.branch_affine.stack_bytes", 16),
+                           ("codegen.modes.basic.exports.branch_before.function_sha256",
+                            flow["exports"]["branch_before"]["function_sha256"]),
+                           ("codegen.flow_work.branch_clip.reused", []), ("codegen.switches.repeat.branch_clip.bytes", 1),
+                           ("codegen.switches.undo.branch_clip.regenerated", []), ("codegen.edits.bytes", [4, 4]),
+                           ("codegen.edits.flow", {}), ("codegen.edits.replay", "unchecked: 0"), ("codegen.c_cases", 0),
+                           ("linux_receivers", []), ("linux", []), ("commands", sample["commands"][:1])):
+            with self.subTest(field=key):
+                changed = deepcopy(sample)
+                node = changed
+                *fields, last = key.split(".")
+                for part in fields:
+                    node = node[part]
+                node[last] = value
+                with self.assertRaises((ValueError, SystemExit)):
+                    gate(changed, logs)
+        with self.assertRaises((ValueError, SystemExit)):
+            gate(sample, logs.replace("PEL LINUX CHECKED /libraries-1 4", ""))
 
     def test_release_requires_atomic_evidence(self):
         sample = json.loads((HERE.parent / "experiments/devloop/atomic-checks.json").read_bytes())
@@ -595,6 +1027,40 @@ class ReleaseSuites(unittest.TestCase):
             with self.subTest(field=key), self.assertRaises(ValueError):
                 confirm(budget, slow, lambda *args: following)
 
+    def test_feature_failures_precede_timing_confirmations(self):
+        directory = HERE.parent / "experiments/devloop"
+        config = json.loads((HERE / "features.json").read_bytes())
+        samples = {name: json.loads((directory / f"feature-{name}.json").read_bytes()) for name in config["features"]}
+        for row in samples.values():
+            row.update(tools={"pel": "candidate"}, replay_tools={"check.py": "current"})
+        original = samples["ownership"]
+        slow = dict(original, trials=[deepcopy(original["trials"][0])])
+        slow["trials"][0]["joined"]["wall_s"] *= 10
+        cases = dict(samples, ownership=slow)
+        cases["integer"] = deepcopy(cases["integer"])
+        for row in cases["integer"]["trials"]:
+            row["accum"]["peak_mib"] *= 10
+        calls = []
+
+        def confirm(label, jobs):
+            calls.append((label, jobs))
+            return dict(original, strict=True, quick=False, trials=original["trials"][1:3])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            args = (HERE.parent, out, cases, {"pel": "candidate"}, {"check.py": "current"})
+            check = self.release["check_features"]
+            with self.assertRaisesRegex(SystemExit, "integer performance regression accum peak_mib"):
+                check(*args, confirm=confirm)
+            self.assertEqual(calls, [])
+            for name, sample in cases.items():
+                self.assertEqual(json.loads((out / f"feature-{name}.json").read_bytes()), sample)
+            cases["integer"] = samples["integer"]
+            self.assertEqual(len(check(*args, confirm=confirm)), len(samples))
+            self.assertEqual(calls, [("ownership", 2)])
+            measured = json.loads((out / "feature-ownership.json").read_bytes())
+            self.assertEqual(measured["trials"], slow["trials"] + original["trials"][1:3])
+
     def test_unexpected_replay_tools(self):
         config = json.loads((HERE / "features.json").read_bytes())
         evidence = HERE.parent / "experiments/devloop"
@@ -698,7 +1164,7 @@ class FeatureBudget(unittest.TestCase):
                         self.assertEqual(row.get(field), new["trials"][0][step].get(field))
 
     def test_reproducible_baselines(self):
-        self.assertTrue({"ownership", "layouts", "stream", "region", "calls", "atomic"} <= self.config["features"].keys())
+        self.assertTrue({"ownership", "layouts", "stream", "region", "calls", "atomic", "codegen", "integer", "loop"} <= self.config["features"].keys())
         for label, spec in self.config["features"].items():
             record = json.loads((self.evidence / f"feature-{label}.json").read_bytes())
             self.assertEqual(record["label"], label)
@@ -802,11 +1268,122 @@ class Calibration(unittest.TestCase):
                     self.assertEqual(observed.pop("paired_peak_mib"), peak)
                     observed["peak_mib"] = min(observed["peak_mib"], peak)
                 self.assertEqual(config["reference"][key], observed)
-        cfg = json.loads((HERE / "toolbench.json").read_bytes())
+        cfg = json.loads((HERE / "toolbench-v1.json").read_bytes())
         for name, values in cfg["reference"].items():
             self.assertEqual({k: values[k] for k in budget["COSTS"]}, tools["median"][cfg["profile"]][name])
             self.assertEqual(values["rebuilt"], max(t[name]["count"] - t[name]["fresh"]
                                                     for t in tools["trials"][cfg["profile"]]))
+
+
+class LinkCosts(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        root = HERE.parent
+        cls.check = staticmethod(runpy.run_path(str(root / "benchmarks/editloop/linkcost.py"))["validate"])
+        cls.result = json.loads((root / "experiments/devloop/linkcost-m85.json").read_bytes())
+
+    def test_retained(self):
+        self.check(self.result, retained=True)
+
+    def test_retained_proposal_measurements(self):
+        path = HERE.parent / "experiments/devloop/proposal-cost-m85.json"
+        data = json.loads(path.read_bytes())
+        self.assertEqual(data["schema"], "pel-proposal-cost-1")
+        self.check(data, retained=True)
+        pair = data["cases"]["calllib/byte_pair"]["trials"][0]
+        after = pair["after"]["build"]
+        earlier = pair["before"]["build"]
+        self.assertEqual(len(after["proposals"]), 2)
+        self.assertEqual(earlier["prover_processes"] - after["prover_processes"], 2)
+        for fields, value in (
+            ("schema", "pel-link-cost-1"),
+            ("idle.groups", {}),
+            ("kits.after.tools.pel", "2" * 64),
+            ("checks.before.replay", "unchecked: 0"),
+            ("warmup.after.calllib/byte_pair.build.proposals", {}),
+            ("cases.calllib/byte_pair.trials.0.before.build.proposals.main.instructions", 0),
+            ("cases.calllib/byte_pair.trials.0.after.build.prover_processes", earlier["prover_processes"]),
+            ("cases.calllib/byte_pair.trials.0.after.repeat.proofs.hits", 0),
+            ("cases.wordlib/get.trials.1.after.build.proof_sha256", {}),
+            ("cases.integerlib/join.summary.after.repeat.wall_s", 0),
+        ):
+            with self.subTest(field=fields):
+                result = deepcopy(data)
+                current = result
+                *parents, field = fields.split(".")
+                for key in parents:
+                    current = current[int(key) if isinstance(current, list) else key]
+                current[field] = value
+                with self.assertRaises(ValueError):
+                    self.check(result, retained=True)
+
+    def test_compare_proposals(self):
+        name = "calllib/byte_pair"
+        group = deepcopy(self.result["cases"][name]["trials"][0])
+        verify = self.check.__globals__["confirm_proposals"]
+        for key, mode in (("before", "theory"), ("after", "native")):
+            fresh = group[key]["build"]
+            for step in ("build", "repeat"):
+                entry = group[key][step]
+                entry["proposals"] = {n: dict(kind=mode, instructions=11) for n in fresh["bodies"]["searched"]}
+        after = group["after"]
+        proof = after["build"]["proofs"]
+        proof["searched"] = [k for k in proof["searched"] if not k.endswith("_draft")]
+        removed = proof["count"] - len(proof["searched"])
+        self.assertEqual(removed, 2)
+        after["build"]["prover_processes"] -= removed
+        proof["count"] -= removed
+        proof["statuses"]["proved"] -= removed
+        repeat = after["repeat"]["proofs"]
+        repeat["count"] -= removed
+        repeat["hits"] -= removed
+        repeat["statuses"]["unchanged"] -= removed
+        verify(name, group)
+        for fields, value in (
+            ("after.build.proposals.main.instructions", 0),
+            ("after.repeat.proposals.get_byte.kind", "theory"),
+            ("before.build.proposals", {}),
+            ("before.build.prover_processes", 0),
+            ("after.build.proofs.searched", proof["searched"][:-1] + ["different"]),
+            ("before.build.proof_sha256", {"main_draft": "1" * 64}),
+            ("before.repeat.proofs.hits", 0),
+        ):
+            changed = deepcopy(group)
+            target = changed
+            *parents, last = fields.split(".")
+            for key in parents:
+                target = target[key]
+            target[last] = value
+            with self.subTest(field=fields), self.assertRaises(ValueError):
+                verify(name, changed)
+
+    def test_record_changes(self):
+        for key, value in (
+            ("passed", False),
+            ("count", 3),
+            ("cases", {}),
+            ("checks.after.process.status", 1),
+            ("checks.after.replay", "unchecked: 0"),
+            ("kits.before.tools.pel-check", "1" * 64),
+            ("warmup.before.integerlib/accum.repeat.status", 1),
+            ("cases.wordlib/get.summary.after.build.cpu_s", 0),
+            ("cases.integerlib/accum.trials.0.after.build.link_overlap_s", 1),
+            ("cases.integerlib/join.trials.0.after.build.peak_mib", 1),
+            ("cases.wordlib/put.trials.0.after.repeat.sample_interval_s", .01),
+            ("cases.calllib/byte_pair.trials.1.before.repeat.prover_processes", 1),
+            ("cases.calllib/byte_pair.trials.0.after.build.code", {}),
+            ("cases.branchlib/clip.trials.0.after.build.proof_sha256", {}),
+        ):
+            with self.subTest(key=key):
+                data = deepcopy(self.result)
+                fields = key.split(".")
+                target = data
+                for field in fields[:-1]:
+                    target = target[int(field) if field.isdigit() else field]
+                target[fields[-1]] = value
+                with self.assertRaises((ValueError, SystemExit)):
+                    self.check(data, retained=True)
+
 
 
 if __name__ == "__main__":

@@ -214,11 +214,11 @@ def one(ex, base, m):
     lines[m['line'] - 1] = m['new']
     with open(p, 'w') as f:
         f.write('\n'.join(lines))
-    start = time.time()
+    start = time.monotonic()
     code, text = run(d, True)
     v, why = verdict(code, text)
     shutil.rmtree(d, ignore_errors=True)
-    return dict(m, verdict=v, why=why, seconds=round(time.time() - start, 1))
+    return dict(m, verdict=v, why=why, seconds=round(time.monotonic() - start, 1))
 
 
 def key(src):
@@ -292,9 +292,9 @@ def example(name, cap, jobs):
     for f in os.listdir(src):
         if os.path.isfile(os.path.join(src, f)):
             shutil.copy(os.path.join(src, f), base)
-    start = time.time()
+    start = time.monotonic()
     code, text = run(base, False)
-    res = {'key': k, 'cap': cap, 'example': ex, 'base': round(time.time() - start, 1), 'mutants': []}
+    res = {'key': k, 'cap': cap, 'example': ex, 'base': round(time.monotonic() - start, 1), 'mutants': []}
     if code != 0 or 'proved and linked' not in text:
         res['error'] = 'the example does not build as it is'
     else:

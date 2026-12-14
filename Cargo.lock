@@ -7,6 +7,7 @@ name = "pel"
 version = "0.1.0"
 dependencies = [
  "pel-digest",
+ "pel-optimizer",
 ]
 
 [[package]]
@@ -15,6 +16,10 @@ version = "0.1.0"
 
 [[package]]
 name = "pel-hol"
+version = "0.1.0"
+
+[[package]]
+name = "pel-optimizer"
 version = "0.1.0"
 
 [[package]]

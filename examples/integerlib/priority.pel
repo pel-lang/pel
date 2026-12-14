@@ -1,0 +1,8 @@
+pub fn priority(stay: usize, current: usize, candidate: usize, replace: usize) -> (r: usize)
+    ensures candidate < current ==> r == replace, current <= candidate ==> r == stay
+{
+    if candidate < current {
+        return replace;
+    }
+    return stay;
+}

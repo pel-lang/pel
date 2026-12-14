@@ -21,9 +21,85 @@ pub(crate) enum Place {
 
 pub(crate) type Scope = HashMap<String, Place>;
 
+type Loop = (String, String, Option<(usize, usize)>);
+
+struct LoopRecord {
+    general: Loop,
+    plan: Option<LoopPlan>,
+}
+
+struct BreakPlan {
+    name: String,
+    reg: usize,
+    kept: Vec<String>,
+    measure: String,
+}
+
+pub(crate) struct LoopPlan {
+    pending: Option<BreakPlan>,
+    flags: Vec<usize>,
+    kept: Vec<String>,
+    known: Vec<String>,
+    frame: Vec<String>,
+    exits: Vec<(usize, String)>,
+}
+
+pub(crate) fn flag(reg: usize) -> u16 {
+    if reg < 16 { 1 << reg } else { 0 }
+}
+
+impl LoopPlan {
+    pub(crate) fn mask(&self) -> u16 {
+        self.flags.iter().fold(self.break_mask(), |m, &r| m | flag(r))
+    }
+
+    pub(crate) fn is_guard(&self, name: &str) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.name == name)
+    }
+
+    fn break_mask(&self) -> u16 {
+        self.pending.as_ref().map_or(0, |p| flag(p.reg))
+    }
+
+    pub(crate) fn measure(&self, erased: u16) -> Option<&str> {
+        self.pending.as_ref().filter(|p| erased & flag(p.reg) != 0).map(|p| p.measure.as_str())
+    }
+
+    fn active(&self, erased: u16) -> String {
+        let mut parts: Vec<String> = self.flags.iter().filter(|&&r| erased & flag(r) == 0)
+            .map(|r| format!("s {r} = 0")).collect();
+        let terms = self.pending.as_ref().filter(|p| erased & flag(p.reg) != 0)
+            .map_or(&self.kept, |p| &p.kept);
+        parts.extend(terms.iter().cloned());
+        join(&parts, "/\\", "T")
+    }
+
+    fn direct(&self, erased: u16) -> String {
+        let mut parts = vec![self.active(erased)];
+        parts.extend(self.known.iter().cloned());
+        join(&parts, "/\\", "T")
+    }
+
+    pub(crate) fn formula(&self, erased: u16) -> String {
+        let mut parts = self.frame.clone();
+        parts.extend(self.known.iter().cloned());
+        let mut cases = vec![self.active(erased)];
+        for (reg, case) in &self.exits {
+            if erased & flag(*reg) == 0 {
+                cases.push(case.clone());
+            }
+        }
+        parts.push(match cases.as_slice() {
+            [one] => one.clone(),
+            _ => format!("({})", cases.join(" \\/\n    ")),
+        });
+        parts.join(" /\\\n    ")
+    }
+}
+
 thread_local! {
     static NAMES: std::cell::RefCell<Vec<(usize, String)>> = const { std::cell::RefCell::new(vec![]) };
-    static LOOPS: std::cell::RefCell<Vec<(String, String, Option<(usize, usize)>)>> = const { std::cell::RefCell::new(vec![]) };
+    static LOOPS: std::cell::RefCell<Vec<LoopRecord>> = const { std::cell::RefCell::new(vec![]) };
     static STOPS: std::cell::RefCell<Vec<Option<usize>>> = const { std::cell::RefCell::new(vec![]) };
     static GHOSTS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(vec![]) };
 }
@@ -147,7 +223,7 @@ pub(crate) fn take_heads() -> Vec<(u32, Vec<(String, Place)>)> {
 }
 
 pub(crate) fn record_loop(own: String, measure: String, ret: Option<(usize, usize)>, ghost: String) {
-    LOOPS.with(|l| l.borrow_mut().push((own, measure, ret)));
+    LOOPS.with(|l| l.borrow_mut().push(LoopRecord { general: (own, measure, ret), plan: None }));
     STOPS.with(|l| l.borrow_mut().push(None));
     GHOSTS.with(|l| l.borrow_mut().push(ghost));
 }
@@ -168,8 +244,26 @@ pub(crate) fn ghost_split(invariants: &[Expr], scope: &Scope) -> Res<(Vec<String
     Ok((own, join(&ghost, "/\\", "T")))
 }
 
-pub fn take_loops() -> Vec<(String, String, Option<(usize, usize)>)> {
-    LOOPS.with(|n| std::mem::take(&mut *n.borrow_mut()))
+pub(crate) fn take_plans() -> Vec<Option<LoopPlan>> {
+    LOOPS.with(|n| std::mem::take(&mut *n.borrow_mut())).into_iter().map(|record| record.plan).collect()
+}
+
+pub fn take_loops() -> Vec<Loop> {
+    take_leaf_loops(None)
+}
+
+pub(crate) fn take_leaf_loops(used: Option<u32>) -> Vec<Loop> {
+    LOOPS.with(|n| std::mem::take(&mut *n.borrow_mut())).into_iter().map(|record| {
+        if let (Some(mask), Some(plan)) = (used, record.plan) {
+            let erased = plan.mask() & !(mask as u16);
+            if erased != 0 {
+                let ret = record.general.2.filter(|(reg, _)| erased & flag(*reg) == 0);
+                let measure = plan.measure(erased).map(str::to_string).unwrap_or(record.general.1);
+                return (plan.direct(erased), measure, ret);
+            }
+        }
+        record.general
+    }).collect()
 }
 
 pub(crate) fn named(reg: usize, name: &str) {
@@ -1043,26 +1137,32 @@ impl Lower<'_> {
                         Some((stop, tail))
                     }
                 };
-                let mut own: Vec<String> = done.iter().map(|d| format!("s {d} = 0")).collect();
-                own.extend(self.stops.iter().chain(after.iter().map(|a| &a.0)).map(|d| format!("s {d} = 0")));
+                let flags = done.iter().chain(&self.stops).chain(after.iter().map(|a| &a.0)).copied().collect();
                 let (kept, ghost) = ghost_split(invariants, &self.scope)?;
-                own.extend(kept);
-                let own = join(&own, "/\\", "T");
-                let mut facts = self.frame.clone();
-                facts.extend(known.iter().cloned());
                 let returns = done.filter(|_| body.iter().any(may_return));
-                let mut cases = vec![own.clone()];
-                if let Some(done) = returns {
-                    cases.push(format!("s {done} = 1 /\\ {}", self.post));
+                let mut exits = vec![];
+                if let Some(d) = returns {
+                    exits.push((d, format!("s {d} = 1 /\\ {}", self.post)));
                 }
                 if let Some((stop, tail)) = &after {
                     let quiet = done.map(|d| format!(" /\\ s {d} = 0")).unwrap_or_default();
-                    cases.push(format!("s {stop} = 1{quiet} /\\ wp {tail} (\\s l a. {}) s l a", self.quick));
+                    exits.push((*stop, format!("s {stop} = 1{quiet} /\\ wp {tail} (\\s l a. {}) s l a", self.quick)));
                 }
-                facts.push(match cases.as_slice() {
-                    [one] => one.clone(),
-                    _ => format!("({})", cases.join(" \\/\n    ")),
-                });
+                let pending = match crate::flow::continuing(s.line, c, measure) {
+                    Some((name, base)) => match self.scope.get(&name) {
+                        Some(Place::Local(reg)) if done.is_none() && after.is_none() => {
+                            let retained: Vec<_> = invariants.iter().filter(|e| !crate::flow::exit_fact(e, &name)).cloned().collect();
+                            let mut active = self.scope.clone();
+                            active.insert(name.clone(), Place::Value("0".into()));
+                            let (kept, _) = ghost_split(&retained, &active)?;
+                            Some(BreakPlan { name, reg: *reg, kept, measure: spec(base, &active, true)? })
+                        }
+                        _ => None,
+                    },
+                    None => None,
+                };
+                let plan = LoopPlan { pending, flags, kept, known: known.to_vec(), frame: self.frame.clone(), exits };
+                let facts = plan.formula(0);
                 let mut cond = match returns {
                     Some(done) => format!("(And (Equal (Var {done}) (Lit 0)) {cond})"),
                     None => cond,
@@ -1071,12 +1171,11 @@ impl Lower<'_> {
                     cond = format!("(And (Equal (Var {stop}) (Lit 0)) {cond})");
                 }
                 let mut measure = spec(measure, &self.scope, true)?;
-                let mut whole = vec![own.clone()];
-                whole.extend(known.iter().cloned());
                 let ret = returns.map(|d| (d, self.result));
                 note('l', s.line);
                 HEADS.with(|h| h.borrow_mut().push((s.line, self.scope.iter().map(|(k, v)| (k.clone(), v.clone())).collect())));
-                LOOPS.with(|l| l.borrow_mut().push((join(&whole, "/\\", "T"), measure.clone(), ret)));
+                let general = (plan.direct(0), measure.clone(), ret);
+                LOOPS.with(|l| l.borrow_mut().push(LoopRecord { general, plan: Some(plan) }));
                 GHOSTS.with(|l| l.borrow_mut().push(ghost));
                 STOPS.with(|l| l.borrow_mut().push(after.as_ref().map(|a| a.0)));
                 if let Some(done) = done {
@@ -1094,8 +1193,7 @@ impl Lower<'_> {
                 }
                 let body = body?;
                 let text = format!(
-                    "(While {cond}\n  (\\s l a. {})\n  (\\s l a. {measure})\n  {body})",
-                    facts.join(" /\\\n    ")
+                    "(While {cond}\n  (\\s l a. {facts})\n  (\\s l a. {measure})\n  {body})"
                 );
                 match &after {
                     Some((stop, _)) => format!("(Seq (Assign {stop} (Lit 0)) {text})"),
@@ -1975,7 +2073,7 @@ pub(crate) fn signature(f: &FnDef) -> Res<Signature> {
     Ok(g)
 }
 
-pub(crate) fn function(items: &[Item], f: &FnDef, leaf: bool) -> Res<String> {
+pub(crate) fn function(items: &[Item], f: &FnDef, leaf: bool) -> Res<(String, Option<usize>)> {
     let name = &format!("pel_{}", f.name);
     let g = signature(f)?;
     let _opened = set_open(items);
@@ -2128,5 +2226,5 @@ pub(crate) fn function(items: &[Item], f: &FnDef, leaf: bool) -> Res<String> {
          repeat {{\n    {decode}\n  }}\n  \
          intro; apply load_nil >> assumption\nqed"
     ));
-    Ok(out)
+    Ok((out, lower.done))
 }

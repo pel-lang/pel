@@ -1,0 +1,18 @@
+pub fn suffix(out: &mut [u8], start: usize, value: usize) -> (r: usize)
+    requires start <= out.len(), value < 256
+    ensures r == out.len() - start,
+        forall j in 0..start: out[j] == old(out)[j],
+        forall j in start..out.len(): out[j] == value
+{
+    let mut i = start;
+    while i < out.len()
+        invariant start <= i, i <= out.len(),
+            forall j in 0..start: out[j] == old(out)[j],
+            forall j in start..i: out[j] == value
+        decreases out.len() - i
+    {
+        out[i] = value as u8;
+        i = i + 1;
+    }
+    return i - start;
+}

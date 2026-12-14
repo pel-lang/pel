@@ -62,6 +62,7 @@ def check(trial, result):
                 and row["auxiliary"]["rate"] == 1, f"{name} did not recover exact proofs without search")
         location(project, cache)
 
+    trial.env["PEL_PREVIEW"] = "compare"
     project = index("original")
     miss("empty_model", project)
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -85,6 +86,16 @@ def check(trial, result):
     rebind(trial, result, model / "base.lib")
     clone = index("another location")
     cached("moved", clone, original)
+    trial.env.pop("PEL_PREVIEW")
+    cached("native", index("native"), original)
+    trial.env["PEL_PREVIEW"] = "compare"
+    def proposals(tag):
+        rows = (work / (tag + ".tsv")).read_text().splitlines()
+        return {p[1]: (p[2], int(p[3])) for r in rows if (p := r.split("\t"))[0] == "proposal"}
+    native, matched = proposals("native"), proposals("moved")
+    require(native and all(k == "native" and n > 0 for k, n in native.values())
+            and matched == {f: ("matched", n) for f, (_, n) in native.items()}, "instruction proposals differ")
+    result["instruction_proposals"] = {f: n for f, (_, n) in native.items()}
     miss("unique", clone, PEL_UNIQUE="1")
     miss("obligations", clone, PEL_LOGIC=str(work / "source.tsv"))
     result["diagnostics"] = ["PEL_ADMIT", "PEL_SKIP_FAILED", "PEL_GIVEN", "PEL_GIVEN_CHECK",
@@ -486,6 +497,7 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--bin", type=Path, default=bench["DEFAULT_BIN"])
     parser.add_argument("--jobs", type=int, default=2)
+    parser.add_argument("--compact", action="store_true", help="retain results, log files and measurements only")
     args = parser.parse_args()
     work, tools = args.output.resolve(), args.bin.resolve()
     if args.jobs < 1 or work.exists():
@@ -494,11 +506,16 @@ def main():
     identity = bench["identity"](tools)
     result = dict(schema="pel-cachecheck-1", passed=False, rows={}, tools=identity["tools"],
                   replay_tools=identity["replay_tools"])
-    trial = bench["Trial"](work, tools, args.jobs, result["rows"])
+    workspace = runpy.run_path(str(ROOT / "hol/benchwork.py"))["workspace"]
+    if args.compact:
+        work.mkdir()
     try:
-        check(trial, result)
-        require(bench["identity"](tools) == identity, "the tools changed during the cache checks")
-        result["passed"] = True
+        with workspace(work, result, args.compact) as temp:
+            directory = temp / "checks" if args.compact else temp
+            trial = bench["Trial"](directory, tools, args.jobs, result["rows"])
+            check(trial, result)
+            require(bench["identity"](tools) == identity, "the tools changed during the cache checks")
+            result["passed"] = True
     except (OSError, ValueError) as error:
         result["error"] = str(error)
         sys.exit(str(error))

@@ -1,5 +1,5 @@
 [workspace]
-members = ["pel", "hol", "prover", "digest"]
+members = ["pel", "hol", "prover", "digest", "optimizer"]
 resolver = "2"
 
 [profile.dev]

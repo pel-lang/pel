@@ -109,6 +109,13 @@ fn succ(code: &[Vec<String>], i: usize) -> Result<Vec<Option<usize>>, String> {
         "Bne" | "Blo" | "Bhs" => vec![next()?, to(&w[1])?],
         "Blr" => return Err("it calls another function: there is no counted rule for a call yet".into()),
         "Undefined" => return Err("an undefined instruction".into()),
+        "Ext" if w.get(1).is_some_and(|s| s.starts_with("(Bcond ")) => {
+            let (name, args) = crate::opt::decode_extended(&w.join(" ")).ok_or("unrecognized conditional branch")?;
+            if name != "Beq" || args.len() != 1 {
+                return Err("unsupported conditional branch".into());
+            }
+            vec![next()?, to(&args[0].to_string())?]
+        }
         "Ext" if ["(Bcond", "(Cbr", "(Tbr", "(Bl", "(Breg"].iter().any(|b| w[1].starts_with(b)) => return Err(format!("the branch {} is not counted yet", w[1])),
         _ => vec![next()?],
     })

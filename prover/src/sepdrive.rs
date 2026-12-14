@@ -1391,7 +1391,25 @@ impl Context {
                 };
                 let text = format!("cases \"{c}\" {{ {arm} }} {{ {arm} }}");
                 SPLITS.with(|x| x.set(x.get() + 1));
-                let got = self.script(&sub, &g.concl, &text);
+                let got = self.script(&sub, &g.concl, &text).or_else(|failure| {
+                    if !driving() {
+                        return Err(failure);
+                    }
+                    let guards = self.open_specs(&sub, true);
+                    if guards.is_empty() {
+                        return Err(failure);
+                    }
+                    self.dr_add(&sub, guards, &mut |expanded| {
+                        let mut dismiss = "clash".to_string();
+                        for (name, fact) in expanded.asms.iter().skip(sub.asms.len()) {
+                            if !name.is_empty() && dest_binary("\\/", fact).is_some() && small(fact, &mut 60) {
+                                dismiss.push_str(&format!(" | {{ cases {name} {{ clash }} {{ clash }} }}"));
+                            }
+                        }
+                        let split = format!("cases \"{c}\" {{ substs; {{ {dismiss} }} }} {{ {arm} }}");
+                        self.script(expanded, &g.concl, &split)
+                    })
+                });
                 SPLITS.with(|x| x.set(x.get() - 1));
                 if let Ok(th) = got {
                     return Ok(th);
@@ -2885,17 +2903,23 @@ impl Context {
     }
 
     fn dr_opened(&self, g: &Goal) -> Vec<Thm> {
+        self.open_specs(g, false)
+    }
+
+    fn open_specs(&self, g: &Goal, negative: bool) -> Vec<Thm> {
         let d = drv();
         let mut out = vec![];
         let none = Goal { asms: vec![], concl: g.concl.clone() };
         for (_, t) in &g.asms {
-            let (h, args) = strip_app(t);
+            let negated = negative.then(|| dest_unary("~", t)).flatten();
+            let (h, args) = strip_app(negated.as_ref().unwrap_or(t));
             let Kind::Const(c) = h.kind() else { continue };
             let def = format!("{c}_def");
             if !c.starts_with("spec_") || args.is_empty() || !d.sp.split(',').any(|x| x.trim() == def) || self.thms.contains_key(&format!("{c}_raw_def")) || self.thms.contains_key(&format!("{c}_next")) {
                 continue;
             }
-            let Ok(cv) = self.simplifier(&none, &[def], false, false).and_then(|s| s.conv(t)) else { continue };
+            let defs = if negated.is_some() { vec![def, "nnf_not_or".into()] } else { vec![def] };
+            let Ok(cv) = self.simplifier(&none, &defs, false, false).and_then(|s| s.conv(t)) else { continue };
             let Ok(th) = Thm::assume(t).and_then(|a| Thm::eq_mp(&cv, &a)) else { continue };
             if open_quant("!", th.concl()).is_some() {
                 continue;

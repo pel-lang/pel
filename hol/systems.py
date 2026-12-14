@@ -31,6 +31,12 @@ def size(folder):
     return sum(x.stat().st_size for x in folder.rglob("*") if x.is_file())
 
 
+def receiver_path(binaries):
+    folder = binaries.resolve()
+    share = folder.parent / "share/pel" if folder.name == "bin" else folder
+    return share / "linux-arm64/pel-verify"
+
+
 class Suite:
     def __init__(self, args, work):
         self.work = work
@@ -210,7 +216,7 @@ class Suite:
     def linux(self):
         if self.kernel and self.guests:
             vm = runpy.run_path(str(ROOT / "hol/linux.py"))
-            receiver = (self.share if self.bin.name == "bin" else self.bin) / "linux-arm64/pel-verify"
+            receiver = receiver_path(self.bin)
             text = vm["test"](self.kernel, self.guests, verifier=receiver, libraries=self.receivers, services=self.services,
                               installation=self.installation, builds=self.builds, regions=self.regions, atomics=self.atomics)
             for line in text.splitlines():
@@ -1874,8 +1880,16 @@ CALLS = runpy.run_path(str(ROOT / "hol/calls.py"), init_globals={
 PHASES["calls"] = CALLS["calls"]
 ATOMICS = runpy.run_path(str(ROOT / "hol/atomics.py"), init_globals=ENTRY_TESTS)
 PHASES["atomics"] = ATOMICS["atomics"]
+CODEGEN = runpy.run_path(str(ROOT / "hol/codegen.py"), init_globals={
+    **ENTRY_TESTS, "CLIENTS": CLIENTS, "dual_translations": dual_translations, "application": CALLS["application"]
+})
+PHASES["codegen"] = CODEGEN["codegen"]
+PHASES["integer"] = CODEGEN["integer"]
+PHASES["loop"] = CODEGEN["rotation"]
+PHASES["compose"] = CODEGEN["composition"]
 FEATURES = dict(LANGUAGE["FEATURES"], region=REGIONS["region_loop"], calls=CALLS["call_loop"],
-                transitions=ATOMICS["transitions"], atomic=ATOMICS["atomic_loop"])
+                transitions=ATOMICS["transitions"], atomic=ATOMICS["atomic_loop"], codegen=CODEGEN["codegen_loop"],
+                integer=CODEGEN["integer_loop"], loop=CODEGEN["rotation_loop"], compose=CODEGEN["composition_loop"])
 
 
 def main():
@@ -1895,6 +1909,12 @@ def main():
     args = cli.parse_args()
     if args.receiver and not args.kernel:
         cli.error("--receiver requires an ARM64 Linux kernel")
+    if args.receiver:
+        verifier = receiver_path(args.bin)
+        if not verifier.is_file():
+            cli.error(f"--receiver needs the Linux ARM64 verifier at {verifier}")
+        if not Path(args.kernel).is_file():
+            cli.error(f"Linux kernel file missing at {args.kernel}")
     if args.producer and (not args.receiver or not (args.producer / "bin/pel").is_file()
                           or args.phase and not set(args.phase).intersection({"services", "files", "readers", "regions", "atomics"})):
         cli.error("--producer needs a Linux installation, --receiver and services, files, readers, regions or atomics")

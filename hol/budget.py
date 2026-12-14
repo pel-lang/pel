@@ -25,7 +25,7 @@ def build(work, stats, cap=None):
     env['PEL_PROOF_CACHE_MB'] = '0'
     env['PEL_CACHE'] = os.path.join(ROOT, 'build', 'cache')
     cmd = [sys.executable, '-I', os.path.join(ROOT, 'hol', 'guard.py'), os.path.join(ROOT, 'target', 'release', 'pel'), 'build', work]
-    start = time.time()
+    start = time.monotonic()
     p = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
     stopped = False
     try:
@@ -38,7 +38,7 @@ def build(work, stats, cap=None):
             os.killpg(p.pid, signal.SIGKILL)
             text, _ = p.communicate()
         stopped = True
-    took = time.time() - start
+    took = time.monotonic() - start
     if p.returncode != 0 and not stopped:
         print(text)
         print('budget: the build of %s failed' % work)

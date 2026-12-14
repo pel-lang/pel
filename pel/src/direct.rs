@@ -11,10 +11,38 @@ pub fn supported(face: &[Item], items: &[Item], known: &[Item]) -> bool {
 }
 
 pub fn code(face: &[Item], items: &[Item], known: &[Item]) -> Res<String> {
+    planned(face, items, known).map(|p| p.0)
+}
+
+pub(crate) fn planned(face: &[Item], items: &[Item], known: &[Item]) -> Res<(String, crate::opt::Hints)> {
+    leaf_plan(face, items, known).map(|(code, hints, _)| (code, hints))
+}
+
+pub(crate) fn leaf_plan(face: &[Item], items: &[Item], known: &[Item]) -> Res<(String, crate::opt::Hints, Vec<Option<crate::lower::LoopPlan>>)> {
     let f = declared(face)?;
     let name = format!("pel_{}", f.name);
-    let text = leaf(face, items, known)?;
-    let _ = take_loops();
+    let _ = (take_loops(), crate::lower::take_heads());
+    let (text, exit) = crate::modular::lowered_leaf(face, items, known)?;
+    let plans = crate::lower::take_plans();
+    let exits = plans.iter().flatten().fold(exit.map_or(0, crate::lower::flag), |mask, p| mask | p.mask());
+    let mut keep = 0;
+    for (i, (_, scope)) in crate::lower::take_heads().into_iter().enumerate() {
+        for (n, place) in scope {
+            if plans.get(i).and_then(Option::as_ref).is_some_and(|p| p.is_guard(&n)) {
+                continue;
+            }
+            match place {
+                Place::Local(n) | Place::Truth(n) | Place::Param(n) if n < 16 => keep |= 1 << n,
+                Place::Slice(n, _) | Place::Unique(n, _) if n < 15 => keep |= 3 << n,
+                _ => {}
+            }
+        }
+    }
+    let hints = crate::opt::Hints {
+        leaf: Some(crate::opt::Leaf { keep, exits }),
+        scalar: f.params.iter().all(|(_, t)| matches!(t, crate::syntax::Type::Name(_, None))),
+        ..Default::default()
+    };
     let installed = format!("theorem {name}_installed");
     let blocks: Vec<&str> = text
         .split("\n\n")
@@ -23,7 +51,7 @@ pub fn code(face: &[Item], items: &[Item], known: &[Item]) -> Res<String> {
             !t.starts_with("theorem") || t.starts_with(&installed)
         })
         .collect();
-    Ok(format!("{}\n\nprint {name}_code;\n{}", blocks.join("\n\n"), marked(&name, "com", &blocks)))
+    Ok((format!("{}\n\nprint {name}_code;\n{}", blocks.join("\n\n"), marked(&name, "com", &blocks)), hints, plans))
 }
 
 pub(crate) fn marked(name: &str, kind: &str, blocks: &[&str]) -> String {
@@ -186,6 +214,9 @@ fn layout(printed: &str) -> Res<Layout> {
             }
         }
     }
+    if let Some(r) = crate::opt::rotated(&crate::caller::instrs(printed)) {
+        loops.push((4 * r.check, 4 * r.tail));
+    }
     loops.sort();
     let mut heads: Vec<usize> = loops.iter().map(|l| l.0).collect();
     heads.dedup();
@@ -207,6 +238,42 @@ pub fn door(face: &[Item], items: &[Item], known: &[Item], printed: &str, door: 
     made(face, items, known, printed, door)
 }
 
+fn selection(name: &str, pick: crate::opt::Choice, defs: &str) -> String {
+    let [a, b] = pick.compare;
+    let mut used = pick.compare.into_iter().chain(pick.arms).collect::<Vec<_>>();
+    used.sort_unstable();
+    used.dedup();
+    let mut proof = String::from("  have lim \"!y. r y < WORD\" { assumption }\n");
+    let mut rules = String::from("aholds_def");
+    for reg in used {
+        proof += &format!(
+            "  have bound{reg} \"r {reg} < WORD\" {{ apply lim }}\n  \
+             have red{reg} \"MOD (r {reg}) WORD = r {reg}\" {{ apply arith_mod \"r {reg}\" \"WORD\" \"0\" \"r {reg}\" >> arith }}\n"
+        );
+        rules += &format!(", red{reg}");
+    }
+    let test = match pick.condition {
+        0 => format!("cases \"r {a} = r {b}\""),
+        2 => format!("cases \"r {b} <= r {a}\""),
+        _ => {
+            let s = 1u64 << 63;
+            proof += &format!(
+                "  have ge \"(aneg 1 (MOD (asum 1 1 (r {a}) (r {b}) T) (alim 1)) <=> aov 1 1 (r {a}) (r {b}) T) <=> \
+                (r {a} < {s} <=> r {b} < {s}) /\\ r {b} <= r {a} \\/ r {a} < {s} /\\ {s} <= r {b}\" {{ apply a64_sub_ge >> assumption }}\n"
+            );
+            rules += ", ge";
+            format!("cases \"r {a} < {s}\" >> cases \"r {b} < {s}\" >> cases \"r {b} <= r {a}\"")
+        }
+    };
+    proof += &format!(
+        "  run_to \"r 30\" [{rules}] >> {{\n    \
+         at_pc \"r 30\"; apply reach_here; simp [at_def, UPDATE_def]; conjs >> {{\n      \
+         {{ intro; have a \"~(y = 0)\" {{ arith }}; simp [a] }}\n    \
+         | {{ unfold [{name}_ensures_def]; simp_all [{rules}]; {test} >> auto 300 {defs} }} }} }}"
+    );
+    proof
+}
+
 fn made(face: &[Item], items: &[Item], known: &[Item], printed: &str, door: Door) -> Res<String> {
     let own = matches!(door, Door::Own);
     let f = declared(face)?;
@@ -218,13 +285,19 @@ fn made(face: &[Item], items: &[Item], known: &[Item], printed: &str, door: Door
     let _ = crate::lower::take_heads();
     let _ = crate::lower::take_points();
     let text = leaf(face, items, known)?;
-    let loops = take_loops();
-    let stops = take_stops();
+    let mut stops = take_stops();
     let at_heads = crate::lower::take_heads();
     let at_points = crate::lower::take_points();
     let link = std::env::var("PEL_LINK").ok().and_then(|_| crate::oblige::link(&f.name));
     let (main, marks) = marks(&name, "com", &text, printed)?;
     let printed = main.as_str();
+    let used = own.then(|| crate::opt::registers(&crate::caller::instrs(printed))).flatten();
+    if let Some(mask) = used {
+        for stop in &mut stops {
+            *stop = stop.filter(|&reg| reg >= 32 || mask & (1 << reg) != 0);
+        }
+    }
+    let loops = crate::lower::take_leaf_loops(used);
     let Layout { heads, size } = layout(printed)?;
     if own && loops.len() != heads.len() {
         return Err(format!("direct: {} loops in the source and {} in the code", loops.len(), heads.len()));
@@ -496,9 +569,11 @@ fn made(face: &[Item], items: &[Item], known: &[Item], printed: &str, door: Door
         points: at_points,
         link: link.clone(),
     };
-    let pro = match own {
-        true => crate::caller::leaf_run(f, &g, &name, printed, d.trim_start_matches('[').trim_end_matches(']'), leaf, &fin, &loops, &stops, marks)?,
-        false => String::new(),
+    let select = printed.contains("Ext (Csel ").then(|| crate::opt::choice(&crate::caller::instrs(printed))).flatten();
+    let pro = match (own, select) {
+        (true, Some(pick)) => selection(&name, pick, &d),
+        (true, None) => crate::caller::leaf_run(f, &g, &name, printed, d.trim_start_matches('[').trim_end_matches(']'), leaf, &fin, &loops, &stops, marks)?,
+        (false, _) => String::new(),
     };
     let preds0 = vec![fin.clone()];
     if link.is_some() {

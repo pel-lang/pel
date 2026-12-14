@@ -1,0 +1,12 @@
+{
+  "name": "loop",
+  "version": "1.0.0",
+  "exports": [
+    "cap",
+    "suffix",
+    "zip_add",
+    "mismatch",
+    "invert",
+    "width"
+  ]
+}

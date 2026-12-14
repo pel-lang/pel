@@ -93,7 +93,7 @@ def validate(root, out, data):
     return {key: row["time_ratio"] for key, row in data["jobs"].items()}
 
 
-def run(root, out, rounds, ms, idle):
+def run(root, out, rounds, ms, idle, partial):
     path = root / "result.json"
     previous = json.loads(path.read_bytes())
     require(not previous["config"]["quick"] and previous["passed"] and previous["inputs"] == bench["inputs"]()
@@ -102,12 +102,12 @@ def run(root, out, rounds, ms, idle):
         require(sha(root / (name + ".o")) == previous["harness"][name], "benchmark driver changed")
     cc = Path(command("xcrun", "--find", "clang"))
     require(sha(cc) == previous["host"]["tools"]["clang"], "different compiler")
-    out.mkdir(parents=True)
     images = {label: build(root, out, flags, label) for label, flags in {"reference": (), **OPTIONS}.items()}
     baseline = images["reference"]
     require(baseline["object_sha256"] == previous["builds"]["c"]["first"]["object_sha256"]
             and baseline["functions"] == previous["images"]["c"]["functions"], "different reference machine code")
     cells = control_cells(images)
+    partial.update(baseline=sha(path), images=images, jobs=cells, host=previous["host"])
     for index in range(rounds):
         idle.before(f"round-{index+1}")
         for key in sorted(cells, key=lambda k: suite["digest"](suite["SEED"], index, k)):
@@ -142,10 +142,14 @@ def main():
     bench["idle_arg"](cli)
     args = cli.parse_args()
     idle = bench["Idle"](args.wait_idle)
-    data = run(args.baseline.resolve(), args.output.resolve(), suite["ROUNDS"], suite["CLOCK_MS"], idle)
-    idle.record(data)
-    validate(args.baseline, args.output, data)
-    bench["write"](args.output / "result.json", data)
+    args.output.mkdir(parents=True)
+    target = args.output / "result.json"
+    partial = dict(schema="pel-native-control-1", rounds=suite["ROUNDS"], target_ms=suite["CLOCK_MS"])
+    with bench["partial_result"](target, partial, idle):
+        data = run(args.baseline.resolve(), args.output.resolve(), suite["ROUNDS"], suite["CLOCK_MS"], idle, partial)
+        idle.record(data)
+        validate(args.baseline, args.output, data)
+    bench["write"](target, data)
 
 
 if __name__ == "__main__":

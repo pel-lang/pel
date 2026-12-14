@@ -331,6 +331,9 @@ fn post_of(name: &str, s: &Shape, args: &[String]) -> String {
 }
 
 fn heads(printed: &str) -> Res<Vec<usize>> {
+    if let Some(loop_body) = crate::opt::rotated(&crate::caller::instrs(printed)) {
+        return Ok(vec![4 * loop_body.check]);
+    }
     let mut out = vec![];
     let first = printed.lines().find(|l| l.contains("Cons ")).unwrap_or_default();
     for (i, ins) in first.split("Cons ").skip(1).enumerate() {
@@ -435,7 +438,9 @@ struct Cut {
     ts: String,
 }
 
-fn cuts(out: &Path, name: &str, s: &Shape, printed: &str) -> Res<Vec<Cut>> {
+type Exited<'a> = Option<(u16, &'a [Option<crate::lower::LoopPlan>])>;
+
+fn cuts(out: &Path, name: &str, s: &Shape, printed: &str, exited: Exited<'_>) -> Res<Vec<Cut>> {
     let hs = heads(printed)?;
     if hs.is_empty() {
         return Ok(vec![]);
@@ -459,13 +464,23 @@ fn cuts(out: &Path, name: &str, s: &Shape, printed: &str) -> Res<Vec<Cut>> {
     }
     let ts: Vec<String> = s.outs.iter().map(|o| o.0.clone()).collect();
     let mut out = vec![];
-    for (pc, (inv, mes)) in hs.iter().zip(ls) {
+    if exited.is_some_and(|(_, plans)| plans.len() != ls.len()) {
+        return Err("sep: loop metadata differs from the structured program".into());
+    }
+    for (i, (pc, (inv, mes))) in hs.iter().zip(ls).enumerate() {
+        let plan = exited.and_then(|(mask, plans)| plans[i].as_ref().map(|p| (mask, p)));
+        let inv = match plan {
+            Some((mask, p)) if mask & p.mask() != 0 => p.formula(mask).split_whitespace().collect::<Vec<_>>().join(" "),
+            _ => inv,
+        };
+        let mes = plan.and_then(|(mask, p)| p.measure(mask)).unwrap_or(&mes);
         let tr = |t: &str| {
             let mut t = t.to_string();
             for (n, a) in &s.scalars {
                 t = rename(&t, n, &format!("({a})"));
             }
             words(&t, &|c, n| match c {
+                's' if exited.is_some_and(|(mask, _)| mask & crate::lower::flag(n) != 0) => Some("0".to_string()),
                 's' => Some(format!("r1 {n}")),
                 'l' => s.pieces.iter().find(|p| p.base == n).map(|p| format!("sq_len {}", p.seq)),
                 _ => s.pieces.iter().find(|p| p.base == n).map(|p| format!("sq_at {}", seq_of(p))),
@@ -483,7 +498,7 @@ fn cuts(out: &Path, name: &str, s: &Shape, printed: &str) -> Res<Vec<Cut>> {
         out.push(Cut {
             pc: *pc,
             j: j.join(" /\\ "),
-            mes: tr(&mes),
+            mes: tr(mes),
             goal: format!("tri f (cst (q + {pc}) r1 z1 c1 (stars {pieces} U V)) (fpost r G)"),
             ts: ts.join(" "),
         });
@@ -500,11 +515,18 @@ pub(crate) fn reflects(printed: &str, name: &str) -> Res<bool> {
 }
 
 pub fn proof(out: &Path, name: &str, printed: &str) -> Res<String> {
+    leaf_proof(out, name, printed, &[])
+}
+
+pub(crate) fn leaf_proof(out: &Path, name: &str, printed: &str, plans: &[Option<crate::lower::LoopPlan>]) -> Res<String> {
+    let flags = plans.iter().flatten().fold(0, |mask, p| mask | p.mask());
+    let exited = (flags != 0).then(|| crate::opt::registers(&crate::caller::instrs(printed))).flatten()
+        .map(|used| flags & !(used as u16)).filter(|mask| *mask != 0).map(|mask| (mask, plans));
     if let (Ok(code), Ok(hs)) = (instrs(printed, name), heads(printed)) {
         let marks: Vec<usize> = sepfacts::marks(out, name, printed).map(|m| m.iter().map(|x| x.1).collect()).unwrap_or_default();
         note_places(name, &code, &hs, &marks);
     }
-    build(out, name, printed, None).map(|t| flowgen::budget(&sepfacts::leaf(out, name, printed, &t)))
+    build(out, name, printed, None, exited).map(|t| flowgen::budget(&sepfacts::leaf(out, name, printed, &t)))
 }
 
 struct Fr {
@@ -519,11 +541,11 @@ struct Fr {
     tac: Option<String>,
 }
 
-fn build(out: &Path, name: &str, printed: &str, fr: Option<Fr>) -> Res<String> {
+fn build(out: &Path, name: &str, printed: &str, fr: Option<Fr>, exited: Exited<'_>) -> Res<String> {
     let s = shape(out, name)?;
     let cs = match fr {
         Some(_) => vec![],
-        None => cuts(out, name, &s, printed)?,
+        None => cuts(out, name, &s, printed, exited)?,
     };
     let params = s.params.join(" ");
     let typed: String = s.params.iter().map(|p| format!(" ({p}:seq)")).collect();
@@ -757,27 +779,19 @@ pub(crate) fn list_text(xs: &[Pt]) -> String {
 
 fn instrs(printed: &str, name: &str) -> Res<Vec<(String, Vec<u64>)>> {
     let head = format!("print pel_{name}_code = ");
-    let l = printed.lines().find(|l| l.starts_with(&head)).ok_or("sep: no code")?;
-    let mut rest = &l[head.len()..];
-    let mut out = vec![];
-    while let Some(r) = rest.strip_prefix("Cons ") {
-        let (ins, after) = match r.strip_prefix('(') {
-            Some(t) => {
-                let end = t.find(')').ok_or("sep: code")?;
-                (&t[..end], &t[end + 1..])
+    let line = printed.lines().find(|l| l.starts_with(&head)).ok_or("sep: no code")?;
+    crate::caller::instrs(line)
+        .into_iter()
+        .map(|ins| {
+            if ins.starts_with("Ext ") {
+                return crate::opt::decode_extended(&ins).ok_or_else(|| format!("sep: instruction {ins}"));
             }
-            None => {
-                let end = r.find(' ').ok_or("sep: code")?;
-                (&r[..end], &r[end..])
-            }
-        };
-        let mut it = ins.split(' ');
-        let op = it.next().unwrap_or_default().to_string();
-        let args = it.map(|a| a.parse::<u64>().map_err(|_| format!("sep: operand {a}"))).collect::<Res<Vec<u64>>>()?;
-        out.push((op, args));
-        rest = after.trim_start_matches(' ').trim_start_matches('(');
-    }
-    Ok(out)
+            let mut it = ins.split_whitespace();
+            let op = it.next().ok_or("sep: code")?.to_string();
+            let args = it.map(|a| a.parse::<u64>().map_err(|_| format!("sep: operand {a}"))).collect::<Res<Vec<u64>>>()?;
+            Ok((op, args))
+        })
+        .collect()
 }
 
 fn reg_of(t: &str) -> Option<usize> {
@@ -808,7 +822,7 @@ fn subst_r(text: &str, f: &dyn Fn(usize) -> Option<String>) -> String {
     out
 }
 
-const DEST: [&str; 24] = ["Fmx", "Movz", "Mov", "Add", "Sub", "Mul", "Udiv", "Andx", "Orr", "Eor", "Lsr8", "Addi", "Subi", "Spadd", "Adr", "CsetEq", "CsetLo", "Ldrb", "Ldrq", "Ldrx", "Lsli", "Lsri", "Low", "Addw"];
+const DEST: [&str; 27] = ["Madd", "Movwide", "Csel", "Fmx", "Movz", "Mov", "Add", "Sub", "Mul", "Udiv", "Andx", "Orr", "Eor", "Lsr8", "Addi", "Subi", "Spadd", "Adr", "CsetEq", "CsetLo", "Ldrb", "Ldrq", "Ldrx", "Lsli", "Lsri", "Low", "Addw"];
 
 struct Ctx<'a> {
     n: &'a str,
@@ -1812,7 +1826,7 @@ fn caller_with(out: &Path, name: &str, printed: &str, old: &str, join: bool) -> 
     let fr = Fr { words, bytes, head, m: m.clone(), z: z.clone(), alts, cuts, carve, tac: None };
     let body = match sepev::on() {
         true => sepev::build(out, name, fr)?,
-        false => build(out, name, printed, Some(fr))?,
+        false => build(out, name, printed, Some(fr), None)?,
     };
     Ok(flowgen::budget(&sepfacts::wire(out, name, printed, &format!("{uses}{body}"), &s, Some(&cx))))
 }
@@ -1977,6 +1991,6 @@ fn caller_drive(out: &Path, name: &str, printed: &str, old: &str) -> Res<(String
     let alts = format!("{close} | arith | {{ diffs; arith }} | {{ simp [UPDATE_def, kregs_def, clob_def, sq_at_put_if, sq_len_put]; {{ assumption | arith | {{ diffs; arith }} }} }}");
     let checked = SPECS.with(|s| if s.borrow().checked.contains(name) { " \"check_asserts\"" } else { "" });
     let fr = Fr { words, bytes, head, m: m.clone(), z: z.clone(), alts, cuts, carve, tac: Some(format!("drive [pel_{name}{list_sp}]{checked} \"arr={}\" \"lem={lems}\" \"ret={}\" \"join={}\"", arrs.join(","), return_pcs(name).iter().map(|p| p.to_string()).collect::<Vec<_>>().join(","), jd.shared.join(","))) };
-    let body = build(out, name, printed, Some(fr))?;
+    let body = build(out, name, printed, Some(fr), None)?;
     Ok((flowgen::budget(&sepfacts::unwrapped(&format!("{uses_text}{body}"))), jd))
 }

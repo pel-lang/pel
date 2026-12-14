@@ -5,3 +5,4 @@ edition = "2021"
 
 [dependencies]
 pel-digest = { path = "../digest" }
+pel-optimizer = { path = "../optimizer" }

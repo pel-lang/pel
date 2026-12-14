@@ -1,0 +1,15 @@
+{
+  "name": "integer",
+  "version": "1.0.0",
+  "exports": [
+    "same",
+    "minimum",
+    "priority",
+    "signed_pick",
+    "stride",
+    "accum",
+    "high",
+    "join",
+    "product"
+  ]
+}

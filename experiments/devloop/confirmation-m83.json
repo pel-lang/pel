@@ -1,0 +1,2166 @@
+{
+  "schema": "pel-feature-1",
+  "label": "ownership",
+  "jobs": 2,
+  "tools": {
+    "pel": "ccd5597ca1086e7db03cd302115913ed409ed6ba9cb3cceebe14e67a7542ee9b",
+    "pel-prover": "7188abfce5fc4e3c059a8ce83960cdb3eafdbd0f21e1ad1c0f5c651ff4daacbb",
+    "pel-check": "a20e043f126676f30ef592d2eceb9b0464565f42ddb742774d2615150782bf9b",
+    "pel-verify": "76e1ef9b3694ed1bdaf8b9b82c8b46b6d6d221cf9029379f6a1a1305d5d94995"
+  },
+  "replay_tools": {
+    "check.py": "ac843424948739c4a4a51e4778b2b9dedba62b821dca839c047fd71a4769a778",
+    "checkall.py": "ef0c5c8f842b00b2e99e2797b82d3a71be598bf3926b6f82a71f793766df88da",
+    "guard.py": "f1135784ddecd094e40462a07208e5afe793248c7b11381e86566ad7e9abeb83"
+  },
+  "trials": [
+    {
+      "bootstrap": {
+        "status": 0,
+        "wall_s": 10.890441,
+        "cpu_s": 10.329073,
+        "user_s": 9.123201,
+        "system_s": 1.205872,
+        "samples": 130,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 363.453,
+        "maxrss_mib": 358.656,
+        "peak_mib": 363.453,
+        "load": [
+          12.3642578125,
+          11.138671875,
+          11.48046875
+        ],
+        "sources": {
+          "main.pel": "99fb81ff682d80fcdd423ea9b754536061bebc031a3b618ef85081cccbde7ccf",
+          "pel.toml": "1454e8aab720e2360f3cfb72c7690413f8190638f86f7d8ee2459cded7b169e7"
+        },
+        "stages_s": {
+          "sources": 0.001,
+          "units": 0.0,
+          "types": 0.0,
+          "declarations": 0.0,
+          "interfaces": 0.0,
+          "front": 0.01,
+          "model": 9.483,
+          "vocab": 0.08,
+          "faces": 0.148,
+          "logic": 0.0,
+          "precompile": 0.0,
+          "compiled": 0.178,
+          "code": 0.001,
+          "bodies": 0.146,
+          "freedom": 0.001,
+          "link": 0.156,
+          "end": 0.676
+        },
+        "prover_processes": 32,
+        "load_libraries_s": 0.531,
+        "prover_wall_sum_s": 9.825,
+        "slowest": [
+          [
+            "arm",
+            2.891,
+            "proved"
+          ],
+          [
+            "decoding",
+            1.609,
+            "proved"
+          ],
+          [
+            "logic",
+            0.966,
+            "proved"
+          ],
+          [
+            "x86",
+            0.535,
+            "proved"
+          ],
+          [
+            "direct",
+            0.457,
+            "proved"
+          ],
+          [
+            "machine",
+            0.336,
+            "proved"
+          ],
+          [
+            "pieces",
+            0.332,
+            "proved"
+          ],
+          [
+            "program",
+            0.255,
+            "proved"
+          ],
+          [
+            "modular",
+            0.248,
+            "proved"
+          ],
+          [
+            "layout",
+            0.162,
+            "proved"
+          ]
+        ],
+        "proofs": {
+          "count": 30,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 30
+          },
+          "searched": [
+            "arm",
+            "calls",
+            "closing",
+            "conv",
+            "count",
+            "decoding",
+            "direct",
+            "ends",
+            "function",
+            "grow",
+            "image",
+            "layout",
+            "link",
+            "links",
+            "logic",
+            "machine",
+            "main_body",
+            "main_code",
+            "main_draft",
+            "main_face",
+            "main_shape",
+            "meets2",
+            "modular",
+            "pieces",
+            "program",
+            "program",
+            "sep",
+            "vocab_digits",
+            "x86",
+            "xprogram"
+          ]
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 1
+          },
+          "searched": [
+            "main"
+          ]
+        },
+        "auxiliary": {
+          "count": 1,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 1
+          },
+          "searched": [
+            "main_facts"
+          ]
+        },
+        "labels_searched": 1,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "d5cbbd373c73c828e5beb5fb2df91a56066ccb7ad70fed81af4d285e4decb393",
+          "x86_64-function": "accecba762116532de10ac30681ff4b25ad91fe217568ec41c8ffd67b9ef2bcf"
+        },
+        "proof_sha256": {
+          "main_body": "c1aad5ceab28acf4e5137f526fb4a142fd5c1ca3530e386092c6507a8bec0e85",
+          "main_code": "07e7fb2e488675e39e9e38fe642e41024a85058d3751a7fcc314089f88921227",
+          "main_face": "b445293482f793ef9e2d8965739f4433d5460583013a0e19223b8dba9d16e1fb",
+          "main_facts": "45c3d5a090a264756fd365860350fe76d30f31940187635767d05d26c39327a8",
+          "main_shape": "4d57506d7a4f6836bf5291b5f13cd242c599f15bc4d0da5e151052ab1a7eb27b",
+          "program": "c477e91597afe793df696d81d0f82c2bf3556954ee124d91a680dea10130e7c3",
+          "vocab_digits": "c9ec4c7a0d37ec67b4812b97d8c3f5e96056a43c2e8f2c4ccfbec0cb4fbd7c8b",
+          "xprogram": "6fc7617848def1baf2383abde2a3e6743fc99d15a74e1bcdd5a4a60803032431"
+        },
+        "proof_bytes": 1493144
+      },
+      "paths": {
+        "status": 0,
+        "wall_s": 9.437745,
+        "cpu_s": 8.971204,
+        "user_s": 8.294233,
+        "system_s": 0.676971,
+        "samples": 104,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 359.922,
+        "maxrss_mib": 377.594,
+        "peak_mib": 377.594,
+        "load": [
+          13.4833984375,
+          11.41455078125,
+          11.57373046875
+        ],
+        "sources": {
+          "main.pel": "5d2f0cfb443aa1fa61a71f1c061a48130f0f28af4c0f8e45a385c1dd07491528",
+          "pel.toml": "1454e8aab720e2360f3cfb72c7690413f8190638f86f7d8ee2459cded7b169e7"
+        },
+        "stages_s": {
+          "sources": 0.004,
+          "units": 0.001,
+          "types": 0.0,
+          "declarations": 0.0,
+          "interfaces": 0.001,
+          "front": 0.016,
+          "model": 0.02,
+          "vocab": 0.006,
+          "faces": 0.161,
+          "logic": 0.0,
+          "precompile": 0.001,
+          "compiled": 0.394,
+          "code": 0.002,
+          "bodies": 6.844,
+          "freedom": 0.002,
+          "link": 0.362,
+          "end": 1.618
+        },
+        "prover_processes": 8,
+        "load_libraries_s": 0.168,
+        "prover_wall_sum_s": 9.141,
+        "slowest": [
+          [
+            "main_body",
+            6.795,
+            "proved"
+          ],
+          [
+            "xprogram",
+            1.592,
+            "proved"
+          ],
+          [
+            "main_draft",
+            0.217,
+            "proved"
+          ],
+          [
+            "main_code",
+            0.163,
+            "proved"
+          ],
+          [
+            "program",
+            0.133,
+            "proved"
+          ],
+          [
+            "main_shape",
+            0.08,
+            "proved"
+          ],
+          [
+            "main_face",
+            0.072,
+            "proved"
+          ],
+          [
+            "vocab_digits",
+            0.006,
+            "shared"
+          ]
+        ],
+        "proofs": {
+          "count": 8,
+          "hits": 1,
+          "rate": 0.125,
+          "statuses": {
+            "proved": 7,
+            "shared": 1
+          },
+          "searched": [
+            "main_body",
+            "main_code",
+            "main_draft",
+            "main_face",
+            "main_shape",
+            "program",
+            "xprogram"
+          ]
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 1
+          },
+          "searched": [
+            "main"
+          ]
+        },
+        "auxiliary": {
+          "count": 1,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 1
+          },
+          "searched": [
+            "main_facts"
+          ]
+        },
+        "labels_searched": 10,
+        "labels_replayed": 3,
+        "code": {
+          "arm64-function": "c0e4d3a9ac2dd8ade5dece8438e9be07f41df7cf02ebef95fefe4d55d8989d56",
+          "x86_64-function": "2b63c557b5bcba7ba4108f3dd2b616169dd349f3930d8e44a0761dc87d3a22c6"
+        },
+        "proof_sha256": {
+          "main_body": "36935af9919093ff40eba0e69f92eecf25537a1c3c9e3c6383bc24cd6c5015a2",
+          "main_code": "20342476778a3ae7322a217e8fce0366b7e764ec1a5a7f5a698ee4d89d9dfade",
+          "main_face": "c56c2e64204801f9dfc9b3889677cb28dd11ceef537b27706f94a45a3ad3e914",
+          "main_facts": "a8fb7b8cbfc15baaf50750957f19fdfb69223e2c5bae87649c29715a01c79e5b",
+          "main_shape": "593e0eaa96d26d9fe76b730d00e8996806780fff6b7e0f79dd3b526d896ce678",
+          "program": "711f6762dd8629b380f0a86ca52f0f880b645d2a1fcf7684ca1fbc1448256cc7",
+          "vocab_digits": "c9ec4c7a0d37ec67b4812b97d8c3f5e96056a43c2e8f2c4ccfbec0cb4fbd7c8b",
+          "xprogram": "539b43ee501e57f42065b25100dedfbe1b811b818674ab39359a89df2d3d2600"
+        },
+        "proof_bytes": 18254360
+      },
+      "repeat": {
+        "status": 0,
+        "wall_s": 0.053018,
+        "cpu_s": 0.053896,
+        "user_s": 0.039699,
+        "system_s": 0.014197,
+        "samples": 1,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 5.969,
+        "maxrss_mib": 16.891,
+        "peak_mib": 16.891,
+        "load": [
+          15.41357421875,
+          11.89453125,
+          11.7421875
+        ],
+        "sources": {
+          "main.pel": "5d2f0cfb443aa1fa61a71f1c061a48130f0f28af4c0f8e45a385c1dd07491528",
+          "pel.toml": "1454e8aab720e2360f3cfb72c7690413f8190638f86f7d8ee2459cded7b169e7"
+        },
+        "stages_s": {
+          "sources": 0.002,
+          "units": 0.001,
+          "types": 0.001,
+          "declarations": 0.0,
+          "interfaces": 0.0,
+          "front": 0.01,
+          "model": 0.018,
+          "vocab": 0.004,
+          "faces": 0.001,
+          "logic": 0.0,
+          "precompile": 0.0,
+          "compiled": 0.002,
+          "code": 0.001,
+          "bodies": 0.001,
+          "freedom": 0.0,
+          "link": 0.002,
+          "end": 0.003
+        },
+        "prover_processes": 0,
+        "load_libraries_s": 0,
+        "prover_wall_sum_s": 0,
+        "slowest": [
+          [
+            "vocab_digits",
+            0.003,
+            "unchanged"
+          ],
+          [
+            "main_draft",
+            0.001,
+            "unchanged"
+          ],
+          [
+            "main_body",
+            0.001,
+            "unchanged"
+          ],
+          [
+            "xprogram",
+            0.001,
+            "unchanged"
+          ],
+          [
+            "main_face",
+            0.0,
+            "unchanged"
+          ],
+          [
+            "main_shape",
+            0.0,
+            "unchanged"
+          ],
+          [
+            "main_code",
+            0.0,
+            "unchanged"
+          ],
+          [
+            "program",
+            0.0,
+            "unchanged"
+          ]
+        ],
+        "proofs": {
+          "count": 8,
+          "hits": 8,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 8
+          },
+          "searched": []
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 1,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 1
+          },
+          "searched": []
+        },
+        "auxiliary": {
+          "count": 1,
+          "hits": 1,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 1
+          },
+          "searched": []
+        },
+        "labels_searched": 0,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "c0e4d3a9ac2dd8ade5dece8438e9be07f41df7cf02ebef95fefe4d55d8989d56",
+          "x86_64-function": "2b63c557b5bcba7ba4108f3dd2b616169dd349f3930d8e44a0761dc87d3a22c6"
+        },
+        "proof_sha256": {
+          "main_body": "36935af9919093ff40eba0e69f92eecf25537a1c3c9e3c6383bc24cd6c5015a2",
+          "main_code": "20342476778a3ae7322a217e8fce0366b7e764ec1a5a7f5a698ee4d89d9dfade",
+          "main_face": "c56c2e64204801f9dfc9b3889677cb28dd11ceef537b27706f94a45a3ad3e914",
+          "main_facts": "a8fb7b8cbfc15baaf50750957f19fdfb69223e2c5bae87649c29715a01c79e5b",
+          "main_shape": "593e0eaa96d26d9fe76b730d00e8996806780fff6b7e0f79dd3b526d896ce678",
+          "program": "711f6762dd8629b380f0a86ca52f0f880b645d2a1fcf7684ca1fbc1448256cc7",
+          "vocab_digits": "c9ec4c7a0d37ec67b4812b97d8c3f5e96056a43c2e8f2c4ccfbec0cb4fbd7c8b",
+          "xprogram": "539b43ee501e57f42065b25100dedfbe1b811b818674ab39359a89df2d3d2600"
+        },
+        "proof_bytes": 18254360
+      },
+      "joined": {
+        "status": 0,
+        "wall_s": 10.562724,
+        "cpu_s": 10.202809,
+        "user_s": 9.481613,
+        "system_s": 0.721196,
+        "samples": 119,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 346.453,
+        "maxrss_mib": 348.094,
+        "peak_mib": 348.094,
+        "load": [
+          15.41357421875,
+          11.89453125,
+          11.7421875
+        ],
+        "sources": {
+          "main.pel": "5d2f0cfb443aa1fa61a71f1c061a48130f0f28af4c0f8e45a385c1dd07491528",
+          "pel.toml": "1454e8aab720e2360f3cfb72c7690413f8190638f86f7d8ee2459cded7b169e7"
+        },
+        "stages_s": {
+          "sources": 0.002,
+          "units": 0.001,
+          "types": 0.0,
+          "declarations": 0.0,
+          "interfaces": 0.0,
+          "front": 0.011,
+          "model": 0.02,
+          "vocab": 0.006,
+          "faces": 0.005,
+          "logic": 0.0,
+          "precompile": 0.001,
+          "compiled": 0.002,
+          "code": 0.003,
+          "bodies": 10.484,
+          "freedom": 0.011,
+          "link": 0.003,
+          "end": 0.005
+        },
+        "prover_processes": 1,
+        "load_libraries_s": 0.023,
+        "prover_wall_sum_s": 10.231,
+        "slowest": [
+          [
+            "main_body",
+            10.344,
+            "proved"
+          ],
+          [
+            "vocab_digits",
+            0.005,
+            "unchanged"
+          ],
+          [
+            "main_draft",
+            0.001,
+            "unchanged"
+          ],
+          [
+            "program",
+            0.001,
+            "unchanged"
+          ],
+          [
+            "xprogram",
+            0.001,
+            "unchanged"
+          ],
+          [
+            "main_face",
+            0.0,
+            "unchanged"
+          ],
+          [
+            "main_shape",
+            0.0,
+            "unchanged"
+          ],
+          [
+            "main_code",
+            0.0,
+            "unchanged"
+          ]
+        ],
+        "proofs": {
+          "count": 8,
+          "hits": 7,
+          "rate": 0.875,
+          "statuses": {
+            "proved": 1,
+            "unchanged": 7
+          },
+          "searched": [
+            "main_body"
+          ]
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 1
+          },
+          "searched": [
+            "main"
+          ]
+        },
+        "auxiliary": {
+          "count": 1,
+          "hits": 1,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 1
+          },
+          "searched": []
+        },
+        "labels_searched": 88,
+        "labels_replayed": 89,
+        "code": {
+          "arm64-function": "c0e4d3a9ac2dd8ade5dece8438e9be07f41df7cf02ebef95fefe4d55d8989d56",
+          "x86_64-function": "2b63c557b5bcba7ba4108f3dd2b616169dd349f3930d8e44a0761dc87d3a22c6"
+        },
+        "proof_sha256": {
+          "main_body": "f17a87acc748f7669c73ac2c57f1b7c3bcc7c581f2ea75b905133eacc53be47b",
+          "main_code": "20342476778a3ae7322a217e8fce0366b7e764ec1a5a7f5a698ee4d89d9dfade",
+          "main_face": "c56c2e64204801f9dfc9b3889677cb28dd11ceef537b27706f94a45a3ad3e914",
+          "main_facts": "a8fb7b8cbfc15baaf50750957f19fdfb69223e2c5bae87649c29715a01c79e5b",
+          "main_shape": "593e0eaa96d26d9fe76b730d00e8996806780fff6b7e0f79dd3b526d896ce678",
+          "program": "711f6762dd8629b380f0a86ca52f0f880b645d2a1fcf7684ca1fbc1448256cc7",
+          "vocab_digits": "c9ec4c7a0d37ec67b4812b97d8c3f5e96056a43c2e8f2c4ccfbec0cb4fbd7c8b",
+          "xprogram": "539b43ee501e57f42065b25100dedfbe1b811b818674ab39359a89df2d3d2600"
+        },
+        "proof_bytes": 17736851
+      },
+      "restore": {
+        "status": 0,
+        "wall_s": 0.192616,
+        "cpu_s": 0.157141,
+        "user_s": 0.106889,
+        "system_s": 0.050252,
+        "samples": 3,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 17.5,
+        "maxrss_mib": 17.516,
+        "peak_mib": 17.516,
+        "load": [
+          16.64990234375,
+          12.3896484375,
+          11.921875
+        ],
+        "sources": {
+          "approved.text": "a2538f199bfd89c69accb7ad3373a94d3220a2b9c2a8f312ebf0218370554adb",
+          "main.pel": "5d2f0cfb443aa1fa61a71f1c061a48130f0f28af4c0f8e45a385c1dd07491528",
+          "pel.toml": "1454e8aab720e2360f3cfb72c7690413f8190638f86f7d8ee2459cded7b169e7"
+        },
+        "stages_s": {
+          "sources": 0.008,
+          "units": 0.001,
+          "types": 0.001,
+          "declarations": 0.0,
+          "interfaces": 0.0,
+          "front": 0.016,
+          "model": 0.026,
+          "vocab": 0.008,
+          "faces": 0.005,
+          "logic": 0.0,
+          "precompile": 0.001,
+          "compiled": 0.005,
+          "code": 0.003,
+          "bodies": 0.104,
+          "freedom": 0.002,
+          "link": 0.002,
+          "end": 0.003
+        },
+        "prover_processes": 0,
+        "load_libraries_s": 0,
+        "prover_wall_sum_s": 0,
+        "slowest": [
+          [
+            "main_body",
+            0.104,
+            "shared"
+          ],
+          [
+            "vocab_digits",
+            0.008,
+            "unchanged"
+          ],
+          [
+            "main_draft",
+            0.003,
+            "unchanged"
+          ],
+          [
+            "main_shape",
+            0.001,
+            "unchanged"
+          ],
+          [
+            "xprogram",
+            0.001,
+            "unchanged"
+          ],
+          [
+            "main_face",
+            0.0,
+            "unchanged"
+          ],
+          [
+            "main_code",
+            0.0,
+            "unchanged"
+          ],
+          [
+            "program",
+            0.0,
+            "unchanged"
+          ]
+        ],
+        "proofs": {
+          "count": 8,
+          "hits": 8,
+          "rate": 1.0,
+          "statuses": {
+            "shared": 1,
+            "unchanged": 7
+          },
+          "searched": []
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 1,
+          "rate": 1.0,
+          "statuses": {
+            "shared": 1
+          },
+          "searched": []
+        },
+        "auxiliary": {
+          "count": 1,
+          "hits": 1,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 1
+          },
+          "searched": []
+        },
+        "labels_searched": 0,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "c0e4d3a9ac2dd8ade5dece8438e9be07f41df7cf02ebef95fefe4d55d8989d56",
+          "x86_64-function": "2b63c557b5bcba7ba4108f3dd2b616169dd349f3930d8e44a0761dc87d3a22c6"
+        },
+        "proof_sha256": {
+          "main_body": "36935af9919093ff40eba0e69f92eecf25537a1c3c9e3c6383bc24cd6c5015a2",
+          "main_code": "20342476778a3ae7322a217e8fce0366b7e764ec1a5a7f5a698ee4d89d9dfade",
+          "main_face": "c56c2e64204801f9dfc9b3889677cb28dd11ceef537b27706f94a45a3ad3e914",
+          "main_facts": "a8fb7b8cbfc15baaf50750957f19fdfb69223e2c5bae87649c29715a01c79e5b",
+          "main_shape": "593e0eaa96d26d9fe76b730d00e8996806780fff6b7e0f79dd3b526d896ce678",
+          "program": "711f6762dd8629b380f0a86ca52f0f880b645d2a1fcf7684ca1fbc1448256cc7",
+          "vocab_digits": "c9ec4c7a0d37ec67b4812b97d8c3f5e96056a43c2e8f2c4ccfbec0cb4fbd7c8b",
+          "xprogram": "539b43ee501e57f42065b25100dedfbe1b811b818674ab39359a89df2d3d2600"
+        },
+        "proof_bytes": 18254360
+      }
+    },
+    {
+      "bootstrap": {
+        "status": 0,
+        "wall_s": 8.023908,
+        "cpu_s": 7.478664,
+        "user_s": 6.848705,
+        "system_s": 0.629959,
+        "samples": 113,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 371.641,
+        "maxrss_mib": 357.812,
+        "peak_mib": 371.641,
+        "load": [
+          10.4599609375,
+          10.8271484375,
+          11.14599609375
+        ],
+        "sources": {
+          "main.pel": "99fb81ff682d80fcdd423ea9b754536061bebc031a3b618ef85081cccbde7ccf",
+          "pel.toml": "1454e8aab720e2360f3cfb72c7690413f8190638f86f7d8ee2459cded7b169e7"
+        },
+        "stages_s": {
+          "sources": 0.003,
+          "units": 0.0,
+          "types": 0.0,
+          "declarations": 0.001,
+          "interfaces": 0.0,
+          "front": 0.011,
+          "model": 6.759,
+          "vocab": 0.05,
+          "faces": 0.086,
+          "logic": 0.0,
+          "precompile": 0.001,
+          "compiled": 0.125,
+          "code": 0.0,
+          "bodies": 0.102,
+          "freedom": 0.0,
+          "link": 0.065,
+          "end": 0.425
+        },
+        "prover_processes": 32,
+        "load_libraries_s": 0.391,
+        "prover_wall_sum_s": 6.783,
+        "slowest": [
+          [
+            "arm",
+            1.857,
+            "proved"
+          ],
+          [
+            "decoding",
+            1.068,
+            "proved"
+          ],
+          [
+            "logic",
+            0.638,
+            "proved"
+          ],
+          [
+            "x86",
+            0.351,
+            "proved"
+          ],
+          [
+            "direct",
+            0.303,
+            "proved"
+          ],
+          [
+            "pieces",
+            0.235,
+            "proved"
+          ],
+          [
+            "machine",
+            0.226,
+            "proved"
+          ],
+          [
+            "program",
+            0.205,
+            "proved"
+          ],
+          [
+            "modular",
+            0.183,
+            "proved"
+          ],
+          [
+            "sep",
+            0.104,
+            "proved"
+          ]
+        ],
+        "proofs": {
+          "count": 30,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 30
+          },
+          "searched": [
+            "arm",
+            "calls",
+            "closing",
+            "conv",
+            "count",
+            "decoding",
+            "direct",
+            "ends",
+            "function",
+            "grow",
+            "image",
+            "layout",
+            "link",
+            "links",
+            "logic",
+            "machine",
+            "main_body",
+            "main_code",
+            "main_draft",
+            "main_face",
+            "main_shape",
+            "meets2",
+            "modular",
+            "pieces",
+            "program",
+            "program",
+            "sep",
+            "vocab_digits",
+            "x86",
+            "xprogram"
+          ]
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 1
+          },
+          "searched": [
+            "main"
+          ]
+        },
+        "auxiliary": {
+          "count": 1,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 1
+          },
+          "searched": [
+            "main_facts"
+          ]
+        },
+        "labels_searched": 1,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "d5cbbd373c73c828e5beb5fb2df91a56066ccb7ad70fed81af4d285e4decb393",
+          "x86_64-function": "accecba762116532de10ac30681ff4b25ad91fe217568ec41c8ffd67b9ef2bcf"
+        },
+        "proof_sha256": {
+          "main_body": "c1aad5ceab28acf4e5137f526fb4a142fd5c1ca3530e386092c6507a8bec0e85",
+          "main_code": "07e7fb2e488675e39e9e38fe642e41024a85058d3751a7fcc314089f88921227",
+          "main_face": "b445293482f793ef9e2d8965739f4433d5460583013a0e19223b8dba9d16e1fb",
+          "main_facts": "45c3d5a090a264756fd365860350fe76d30f31940187635767d05d26c39327a8",
+          "main_shape": "4d57506d7a4f6836bf5291b5f13cd242c599f15bc4d0da5e151052ab1a7eb27b",
+          "program": "c477e91597afe793df696d81d0f82c2bf3556954ee124d91a680dea10130e7c3",
+          "vocab_digits": "c9ec4c7a0d37ec67b4812b97d8c3f5e96056a43c2e8f2c4ccfbec0cb4fbd7c8b",
+          "xprogram": "6fc7617848def1baf2383abde2a3e6743fc99d15a74e1bcdd5a4a60803032431"
+        },
+        "proof_bytes": 1493144
+      },
+      "paths": {
+        "status": 0,
+        "wall_s": 6.117601,
+        "cpu_s": 6.310166,
+        "user_s": 5.99926,
+        "system_s": 0.310906,
+        "samples": 86,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 352.062,
+        "maxrss_mib": 379.5,
+        "peak_mib": 379.5,
+        "load": [
+          10.1025390625,
+          10.74658203125,
+          11.11572265625
+        ],
+        "sources": {
+          "main.pel": "5d2f0cfb443aa1fa61a71f1c061a48130f0f28af4c0f8e45a385c1dd07491528",
+          "pel.toml": "1454e8aab720e2360f3cfb72c7690413f8190638f86f7d8ee2459cded7b169e7"
+        },
+        "stages_s": {
+          "sources": 0.002,
+          "units": 0.001,
+          "types": 0.0,
+          "declarations": 0.0,
+          "interfaces": 0.0,
+          "front": 0.01,
+          "model": 0.019,
+          "vocab": 0.006,
+          "faces": 0.098,
+          "logic": 0.0,
+          "precompile": 0.0,
+          "compiled": 0.242,
+          "code": 0.002,
+          "bodies": 4.362,
+          "freedom": 0.001,
+          "link": 0.243,
+          "end": 1.128
+        },
+        "prover_processes": 8,
+        "load_libraries_s": 0.125,
+        "prover_wall_sum_s": 5.992,
+        "slowest": [
+          [
+            "main_body",
+            4.333,
+            "proved"
+          ],
+          [
+            "xprogram",
+            1.107,
+            "proved"
+          ],
+          [
+            "main_draft",
+            0.135,
+            "proved"
+          ],
+          [
+            "main_code",
+            0.101,
+            "proved"
+          ],
+          [
+            "program",
+            0.069,
+            "proved"
+          ],
+          [
+            "main_face",
+            0.048,
+            "proved"
+          ],
+          [
+            "main_shape",
+            0.048,
+            "proved"
+          ],
+          [
+            "vocab_digits",
+            0.006,
+            "shared"
+          ]
+        ],
+        "proofs": {
+          "count": 8,
+          "hits": 1,
+          "rate": 0.125,
+          "statuses": {
+            "proved": 7,
+            "shared": 1
+          },
+          "searched": [
+            "main_body",
+            "main_code",
+            "main_draft",
+            "main_face",
+            "main_shape",
+            "program",
+            "xprogram"
+          ]
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 1
+          },
+          "searched": [
+            "main"
+          ]
+        },
+        "auxiliary": {
+          "count": 1,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 1
+          },
+          "searched": [
+            "main_facts"
+          ]
+        },
+        "labels_searched": 10,
+        "labels_replayed": 3,
+        "code": {
+          "arm64-function": "c0e4d3a9ac2dd8ade5dece8438e9be07f41df7cf02ebef95fefe4d55d8989d56",
+          "x86_64-function": "2b63c557b5bcba7ba4108f3dd2b616169dd349f3930d8e44a0761dc87d3a22c6"
+        },
+        "proof_sha256": {
+          "main_body": "36935af9919093ff40eba0e69f92eecf25537a1c3c9e3c6383bc24cd6c5015a2",
+          "main_code": "20342476778a3ae7322a217e8fce0366b7e764ec1a5a7f5a698ee4d89d9dfade",
+          "main_face": "c56c2e64204801f9dfc9b3889677cb28dd11ceef537b27706f94a45a3ad3e914",
+          "main_facts": "a8fb7b8cbfc15baaf50750957f19fdfb69223e2c5bae87649c29715a01c79e5b",
+          "main_shape": "593e0eaa96d26d9fe76b730d00e8996806780fff6b7e0f79dd3b526d896ce678",
+          "program": "711f6762dd8629b380f0a86ca52f0f880b645d2a1fcf7684ca1fbc1448256cc7",
+          "vocab_digits": "c9ec4c7a0d37ec67b4812b97d8c3f5e96056a43c2e8f2c4ccfbec0cb4fbd7c8b",
+          "xprogram": "539b43ee501e57f42065b25100dedfbe1b811b818674ab39359a89df2d3d2600"
+        },
+        "proof_bytes": 18254360
+      },
+      "repeat": {
+        "status": 0,
+        "wall_s": 0.045101,
+        "cpu_s": 0.045098,
+        "user_s": 0.036752,
+        "system_s": 0.008346,
+        "samples": 1,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 4.75,
+        "maxrss_mib": 16.484,
+        "peak_mib": 16.484,
+        "load": [
+          9.77392578125,
+          10.66748046875,
+          11.08544921875
+        ],
+        "sources": {
+          "main.pel": "5d2f0cfb443aa1fa61a71f1c061a48130f0f28af4c0f8e45a385c1dd07491528",
+          "pel.toml": "1454e8aab720e2360f3cfb72c7690413f8190638f86f7d8ee2459cded7b169e7"
+        },
+        "stages_s": {
+          "sources": 0.002,
+          "units": 0.0,
+          "types": 0.001,
+          "declarations": 0.0,
+          "interfaces": 0.0,
+          "front": 0.01,
+          "model": 0.017,
+          "vocab": 0.003,
+          "faces": 0.001,
+          "logic": 0.0,
+          "precompile": 0.0,
+          "compiled": 0.002,
+          "code": 0.001,
+          "bodies": 0.0,
+          "freedom": 0.0,
+          "link": 0.001,
+          "end": 0.003
+        },
+        "prover_processes": 0,
+        "load_libraries_s": 0,
+        "prover_wall_sum_s": 0,
+        "slowest": [
+          [
+            "vocab_digits",
+            0.003,
+            "unchanged"
+          ],
+          [
+            "main_draft",
+            0.001,
+            "unchanged"
+          ],
+          [
+            "xprogram",
+            0.001,
+            "unchanged"
+          ],
+          [
+            "main_face",
+            0.0,
+            "unchanged"
+          ],
+          [
+            "main_shape",
+            0.0,
+            "unchanged"
+          ],
+          [
+            "main_code",
+            0.0,
+            "unchanged"
+          ],
+          [
+            "main_body",
+            0.0,
+            "unchanged"
+          ],
+          [
+            "program",
+            0.0,
+            "unchanged"
+          ]
+        ],
+        "proofs": {
+          "count": 8,
+          "hits": 8,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 8
+          },
+          "searched": []
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 1,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 1
+          },
+          "searched": []
+        },
+        "auxiliary": {
+          "count": 1,
+          "hits": 1,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 1
+          },
+          "searched": []
+        },
+        "labels_searched": 0,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "c0e4d3a9ac2dd8ade5dece8438e9be07f41df7cf02ebef95fefe4d55d8989d56",
+          "x86_64-function": "2b63c557b5bcba7ba4108f3dd2b616169dd349f3930d8e44a0761dc87d3a22c6"
+        },
+        "proof_sha256": {
+          "main_body": "36935af9919093ff40eba0e69f92eecf25537a1c3c9e3c6383bc24cd6c5015a2",
+          "main_code": "20342476778a3ae7322a217e8fce0366b7e764ec1a5a7f5a698ee4d89d9dfade",
+          "main_face": "c56c2e64204801f9dfc9b3889677cb28dd11ceef537b27706f94a45a3ad3e914",
+          "main_facts": "a8fb7b8cbfc15baaf50750957f19fdfb69223e2c5bae87649c29715a01c79e5b",
+          "main_shape": "593e0eaa96d26d9fe76b730d00e8996806780fff6b7e0f79dd3b526d896ce678",
+          "program": "711f6762dd8629b380f0a86ca52f0f880b645d2a1fcf7684ca1fbc1448256cc7",
+          "vocab_digits": "c9ec4c7a0d37ec67b4812b97d8c3f5e96056a43c2e8f2c4ccfbec0cb4fbd7c8b",
+          "xprogram": "539b43ee501e57f42065b25100dedfbe1b811b818674ab39359a89df2d3d2600"
+        },
+        "proof_bytes": 18254360
+      },
+      "joined": {
+        "status": 0,
+        "wall_s": 6.675592,
+        "cpu_s": 6.834627,
+        "user_s": 6.530285,
+        "system_s": 0.304342,
+        "samples": 95,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 361.25,
+        "maxrss_mib": 344.641,
+        "peak_mib": 361.25,
+        "load": [
+          9.77392578125,
+          10.66748046875,
+          11.08544921875
+        ],
+        "sources": {
+          "main.pel": "5d2f0cfb443aa1fa61a71f1c061a48130f0f28af4c0f8e45a385c1dd07491528",
+          "pel.toml": "1454e8aab720e2360f3cfb72c7690413f8190638f86f7d8ee2459cded7b169e7"
+        },
+        "stages_s": {
+          "sources": 0.002,
+          "units": 0.001,
+          "types": 0.001,
+          "declarations": 0.0,
+          "interfaces": 0.0,
+          "front": 0.01,
+          "model": 0.017,
+          "vocab": 0.003,
+          "faces": 0.001,
+          "logic": 0.0,
+          "precompile": 0.0,
+          "compiled": 0.001,
+          "code": 0.002,
+          "bodies": 6.622,
+          "freedom": 0.008,
+          "link": 0.001,
+          "end": 0.003
+        },
+        "prover_processes": 1,
+        "load_libraries_s": 0.016,
+        "prover_wall_sum_s": 6.48,
+        "slowest": [
+          [
+            "main_body",
+            6.511,
+            "proved"
+          ],
+          [
+            "vocab_digits",
+            0.003,
+            "unchanged"
+          ],
+          [
+            "main_draft",
+            0.001,
+            "unchanged"
+          ],
+          [
+            "xprogram",
+            0.001,
+            "unchanged"
+          ],
+          [
+            "main_face",
+            0.0,
+            "unchanged"
+          ],
+          [
+            "main_shape",
+            0.0,
+            "unchanged"
+          ],
+          [
+            "main_code",
+            0.0,
+            "unchanged"
+          ],
+          [
+            "program",
+            0.0,
+            "unchanged"
+          ]
+        ],
+        "proofs": {
+          "count": 8,
+          "hits": 7,
+          "rate": 0.875,
+          "statuses": {
+            "proved": 1,
+            "unchanged": 7
+          },
+          "searched": [
+            "main_body"
+          ]
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 1
+          },
+          "searched": [
+            "main"
+          ]
+        },
+        "auxiliary": {
+          "count": 1,
+          "hits": 1,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 1
+          },
+          "searched": []
+        },
+        "labels_searched": 88,
+        "labels_replayed": 89,
+        "code": {
+          "arm64-function": "c0e4d3a9ac2dd8ade5dece8438e9be07f41df7cf02ebef95fefe4d55d8989d56",
+          "x86_64-function": "2b63c557b5bcba7ba4108f3dd2b616169dd349f3930d8e44a0761dc87d3a22c6"
+        },
+        "proof_sha256": {
+          "main_body": "f17a87acc748f7669c73ac2c57f1b7c3bcc7c581f2ea75b905133eacc53be47b",
+          "main_code": "20342476778a3ae7322a217e8fce0366b7e764ec1a5a7f5a698ee4d89d9dfade",
+          "main_face": "c56c2e64204801f9dfc9b3889677cb28dd11ceef537b27706f94a45a3ad3e914",
+          "main_facts": "a8fb7b8cbfc15baaf50750957f19fdfb69223e2c5bae87649c29715a01c79e5b",
+          "main_shape": "593e0eaa96d26d9fe76b730d00e8996806780fff6b7e0f79dd3b526d896ce678",
+          "program": "711f6762dd8629b380f0a86ca52f0f880b645d2a1fcf7684ca1fbc1448256cc7",
+          "vocab_digits": "c9ec4c7a0d37ec67b4812b97d8c3f5e96056a43c2e8f2c4ccfbec0cb4fbd7c8b",
+          "xprogram": "539b43ee501e57f42065b25100dedfbe1b811b818674ab39359a89df2d3d2600"
+        },
+        "proof_bytes": 17736851
+      },
+      "restore": {
+        "status": 0,
+        "wall_s": 0.115742,
+        "cpu_s": 0.112175,
+        "user_s": 0.079753,
+        "system_s": 0.032422,
+        "samples": 2,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 16.391,
+        "maxrss_mib": 16.844,
+        "peak_mib": 16.844,
+        "load": [
+          8.59326171875,
+          10.357421875,
+          10.966796875
+        ],
+        "sources": {
+          "approved.text": "a2538f199bfd89c69accb7ad3373a94d3220a2b9c2a8f312ebf0218370554adb",
+          "main.pel": "5d2f0cfb443aa1fa61a71f1c061a48130f0f28af4c0f8e45a385c1dd07491528",
+          "pel.toml": "1454e8aab720e2360f3cfb72c7690413f8190638f86f7d8ee2459cded7b169e7"
+        },
+        "stages_s": {
+          "sources": 0.003,
+          "units": 0.0,
+          "types": 0.001,
+          "declarations": 0.0,
+          "interfaces": 0.0,
+          "front": 0.01,
+          "model": 0.017,
+          "vocab": 0.003,
+          "faces": 0.001,
+          "logic": 0.0,
+          "precompile": 0.0,
+          "compiled": 0.002,
+          "code": 0.001,
+          "bodies": 0.069,
+          "freedom": 0.001,
+          "link": 0.001,
+          "end": 0.003
+        },
+        "prover_processes": 0,
+        "load_libraries_s": 0,
+        "prover_wall_sum_s": 0,
+        "slowest": [
+          [
+            "main_body",
+            0.069,
+            "shared"
+          ],
+          [
+            "vocab_digits",
+            0.003,
+            "unchanged"
+          ],
+          [
+            "main_draft",
+            0.001,
+            "unchanged"
+          ],
+          [
+            "xprogram",
+            0.001,
+            "unchanged"
+          ],
+          [
+            "main_face",
+            0.0,
+            "unchanged"
+          ],
+          [
+            "main_shape",
+            0.0,
+            "unchanged"
+          ],
+          [
+            "main_code",
+            0.0,
+            "unchanged"
+          ],
+          [
+            "program",
+            0.0,
+            "unchanged"
+          ]
+        ],
+        "proofs": {
+          "count": 8,
+          "hits": 8,
+          "rate": 1.0,
+          "statuses": {
+            "shared": 1,
+            "unchanged": 7
+          },
+          "searched": []
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 1,
+          "rate": 1.0,
+          "statuses": {
+            "shared": 1
+          },
+          "searched": []
+        },
+        "auxiliary": {
+          "count": 1,
+          "hits": 1,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 1
+          },
+          "searched": []
+        },
+        "labels_searched": 0,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "c0e4d3a9ac2dd8ade5dece8438e9be07f41df7cf02ebef95fefe4d55d8989d56",
+          "x86_64-function": "2b63c557b5bcba7ba4108f3dd2b616169dd349f3930d8e44a0761dc87d3a22c6"
+        },
+        "proof_sha256": {
+          "main_body": "36935af9919093ff40eba0e69f92eecf25537a1c3c9e3c6383bc24cd6c5015a2",
+          "main_code": "20342476778a3ae7322a217e8fce0366b7e764ec1a5a7f5a698ee4d89d9dfade",
+          "main_face": "c56c2e64204801f9dfc9b3889677cb28dd11ceef537b27706f94a45a3ad3e914",
+          "main_facts": "a8fb7b8cbfc15baaf50750957f19fdfb69223e2c5bae87649c29715a01c79e5b",
+          "main_shape": "593e0eaa96d26d9fe76b730d00e8996806780fff6b7e0f79dd3b526d896ce678",
+          "program": "711f6762dd8629b380f0a86ca52f0f880b645d2a1fcf7684ca1fbc1448256cc7",
+          "vocab_digits": "c9ec4c7a0d37ec67b4812b97d8c3f5e96056a43c2e8f2c4ccfbec0cb4fbd7c8b",
+          "xprogram": "539b43ee501e57f42065b25100dedfbe1b811b818674ab39359a89df2d3d2600"
+        },
+        "proof_bytes": 18254360
+      }
+    },
+    {
+      "bootstrap": {
+        "status": 0,
+        "wall_s": 7.342021,
+        "cpu_s": 7.389464,
+        "user_s": 6.850194,
+        "system_s": 0.53927,
+        "samples": 104,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 372.844,
+        "maxrss_mib": 358.953,
+        "peak_mib": 372.844,
+        "load": [
+          8.59326171875,
+          10.357421875,
+          10.966796875
+        ],
+        "sources": {
+          "main.pel": "99fb81ff682d80fcdd423ea9b754536061bebc031a3b618ef85081cccbde7ccf",
+          "pel.toml": "1454e8aab720e2360f3cfb72c7690413f8190638f86f7d8ee2459cded7b169e7"
+        },
+        "stages_s": {
+          "sources": 0.001,
+          "units": 0.0,
+          "types": 0.001,
+          "declarations": 0.0,
+          "interfaces": 0.0,
+          "front": 0.01,
+          "model": 6.474,
+          "vocab": 0.05,
+          "faces": 0.085,
+          "logic": 0.0,
+          "precompile": 0.0,
+          "compiled": 0.123,
+          "code": 0.0,
+          "bodies": 0.102,
+          "freedom": 0.001,
+          "link": 0.063,
+          "end": 0.427
+        },
+        "prover_processes": 32,
+        "load_libraries_s": 0.385,
+        "prover_wall_sum_s": 6.86,
+        "slowest": [
+          [
+            "arm",
+            1.885,
+            "proved"
+          ],
+          [
+            "decoding",
+            1.069,
+            "proved"
+          ],
+          [
+            "logic",
+            0.644,
+            "proved"
+          ],
+          [
+            "x86",
+            0.355,
+            "proved"
+          ],
+          [
+            "direct",
+            0.307,
+            "proved"
+          ],
+          [
+            "pieces",
+            0.244,
+            "proved"
+          ],
+          [
+            "machine",
+            0.226,
+            "proved"
+          ],
+          [
+            "program",
+            0.205,
+            "proved"
+          ],
+          [
+            "modular",
+            0.188,
+            "proved"
+          ],
+          [
+            "sep",
+            0.105,
+            "proved"
+          ]
+        ],
+        "proofs": {
+          "count": 30,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 30
+          },
+          "searched": [
+            "arm",
+            "calls",
+            "closing",
+            "conv",
+            "count",
+            "decoding",
+            "direct",
+            "ends",
+            "function",
+            "grow",
+            "image",
+            "layout",
+            "link",
+            "links",
+            "logic",
+            "machine",
+            "main_body",
+            "main_code",
+            "main_draft",
+            "main_face",
+            "main_shape",
+            "meets2",
+            "modular",
+            "pieces",
+            "program",
+            "program",
+            "sep",
+            "vocab_digits",
+            "x86",
+            "xprogram"
+          ]
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 1
+          },
+          "searched": [
+            "main"
+          ]
+        },
+        "auxiliary": {
+          "count": 1,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 1
+          },
+          "searched": [
+            "main_facts"
+          ]
+        },
+        "labels_searched": 1,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "d5cbbd373c73c828e5beb5fb2df91a56066ccb7ad70fed81af4d285e4decb393",
+          "x86_64-function": "accecba762116532de10ac30681ff4b25ad91fe217568ec41c8ffd67b9ef2bcf"
+        },
+        "proof_sha256": {
+          "main_body": "c1aad5ceab28acf4e5137f526fb4a142fd5c1ca3530e386092c6507a8bec0e85",
+          "main_code": "07e7fb2e488675e39e9e38fe642e41024a85058d3751a7fcc314089f88921227",
+          "main_face": "b445293482f793ef9e2d8965739f4433d5460583013a0e19223b8dba9d16e1fb",
+          "main_facts": "45c3d5a090a264756fd365860350fe76d30f31940187635767d05d26c39327a8",
+          "main_shape": "4d57506d7a4f6836bf5291b5f13cd242c599f15bc4d0da5e151052ab1a7eb27b",
+          "program": "c477e91597afe793df696d81d0f82c2bf3556954ee124d91a680dea10130e7c3",
+          "vocab_digits": "c9ec4c7a0d37ec67b4812b97d8c3f5e96056a43c2e8f2c4ccfbec0cb4fbd7c8b",
+          "xprogram": "6fc7617848def1baf2383abde2a3e6743fc99d15a74e1bcdd5a4a60803032431"
+        },
+        "proof_bytes": 1493144
+      },
+      "paths": {
+        "status": 0,
+        "wall_s": 5.979901,
+        "cpu_s": 6.160556,
+        "user_s": 5.898788,
+        "system_s": 0.261768,
+        "samples": 85,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 352.141,
+        "maxrss_mib": 379.797,
+        "peak_mib": 379.797,
+        "load": [
+          8.03369140625,
+          10.18017578125,
+          10.896484375
+        ],
+        "sources": {
+          "main.pel": "5d2f0cfb443aa1fa61a71f1c061a48130f0f28af4c0f8e45a385c1dd07491528",
+          "pel.toml": "1454e8aab720e2360f3cfb72c7690413f8190638f86f7d8ee2459cded7b169e7"
+        },
+        "stages_s": {
+          "sources": 0.002,
+          "units": 0.001,
+          "types": 0.0,
+          "declarations": 0.0,
+          "interfaces": 0.0,
+          "front": 0.01,
+          "model": 0.017,
+          "vocab": 0.006,
+          "faces": 0.095,
+          "logic": 0.0,
+          "precompile": 0.0,
+          "compiled": 0.246,
+          "code": 0.001,
+          "bodies": 4.213,
+          "freedom": 0.002,
+          "link": 0.238,
+          "end": 1.145
+        },
+        "prover_processes": 8,
+        "load_libraries_s": 0.121,
+        "prover_wall_sum_s": 5.866,
+        "slowest": [
+          [
+            "main_body",
+            4.186,
+            "proved"
+          ],
+          [
+            "xprogram",
+            1.125,
+            "proved"
+          ],
+          [
+            "main_draft",
+            0.138,
+            "proved"
+          ],
+          [
+            "main_code",
+            0.101,
+            "proved"
+          ],
+          [
+            "program",
+            0.068,
+            "proved"
+          ],
+          [
+            "main_face",
+            0.047,
+            "proved"
+          ],
+          [
+            "main_shape",
+            0.046,
+            "proved"
+          ],
+          [
+            "vocab_digits",
+            0.005,
+            "shared"
+          ]
+        ],
+        "proofs": {
+          "count": 8,
+          "hits": 1,
+          "rate": 0.125,
+          "statuses": {
+            "proved": 7,
+            "shared": 1
+          },
+          "searched": [
+            "main_body",
+            "main_code",
+            "main_draft",
+            "main_face",
+            "main_shape",
+            "program",
+            "xprogram"
+          ]
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 1
+          },
+          "searched": [
+            "main"
+          ]
+        },
+        "auxiliary": {
+          "count": 1,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 1
+          },
+          "searched": [
+            "main_facts"
+          ]
+        },
+        "labels_searched": 10,
+        "labels_replayed": 3,
+        "code": {
+          "arm64-function": "c0e4d3a9ac2dd8ade5dece8438e9be07f41df7cf02ebef95fefe4d55d8989d56",
+          "x86_64-function": "2b63c557b5bcba7ba4108f3dd2b616169dd349f3930d8e44a0761dc87d3a22c6"
+        },
+        "proof_sha256": {
+          "main_body": "36935af9919093ff40eba0e69f92eecf25537a1c3c9e3c6383bc24cd6c5015a2",
+          "main_code": "20342476778a3ae7322a217e8fce0366b7e764ec1a5a7f5a698ee4d89d9dfade",
+          "main_face": "c56c2e64204801f9dfc9b3889677cb28dd11ceef537b27706f94a45a3ad3e914",
+          "main_facts": "a8fb7b8cbfc15baaf50750957f19fdfb69223e2c5bae87649c29715a01c79e5b",
+          "main_shape": "593e0eaa96d26d9fe76b730d00e8996806780fff6b7e0f79dd3b526d896ce678",
+          "program": "711f6762dd8629b380f0a86ca52f0f880b645d2a1fcf7684ca1fbc1448256cc7",
+          "vocab_digits": "c9ec4c7a0d37ec67b4812b97d8c3f5e96056a43c2e8f2c4ccfbec0cb4fbd7c8b",
+          "xprogram": "539b43ee501e57f42065b25100dedfbe1b811b818674ab39359a89df2d3d2600"
+        },
+        "proof_bytes": 18254360
+      },
+      "repeat": {
+        "status": 0,
+        "wall_s": 0.044935,
+        "cpu_s": 0.044932,
+        "user_s": 0.036197,
+        "system_s": 0.008735,
+        "samples": 1,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 4.906,
+        "maxrss_mib": 16.672,
+        "peak_mib": 16.672,
+        "load": [
+          8.11083984375,
+          10.16015625,
+          10.88525390625
+        ],
+        "sources": {
+          "main.pel": "5d2f0cfb443aa1fa61a71f1c061a48130f0f28af4c0f8e45a385c1dd07491528",
+          "pel.toml": "1454e8aab720e2360f3cfb72c7690413f8190638f86f7d8ee2459cded7b169e7"
+        },
+        "stages_s": {
+          "sources": 0.002,
+          "units": 0.001,
+          "types": 0.0,
+          "declarations": 0.0,
+          "interfaces": 0.001,
+          "front": 0.009,
+          "model": 0.018,
+          "vocab": 0.003,
+          "faces": 0.0,
+          "logic": 0.0,
+          "precompile": 0.001,
+          "compiled": 0.001,
+          "code": 0.001,
+          "bodies": 0.001,
+          "freedom": 0.0,
+          "link": 0.001,
+          "end": 0.002
+        },
+        "prover_processes": 0,
+        "load_libraries_s": 0,
+        "prover_wall_sum_s": 0,
+        "slowest": [
+          [
+            "vocab_digits",
+            0.003,
+            "unchanged"
+          ],
+          [
+            "main_draft",
+            0.001,
+            "unchanged"
+          ],
+          [
+            "xprogram",
+            0.001,
+            "unchanged"
+          ],
+          [
+            "main_face",
+            0.0,
+            "unchanged"
+          ],
+          [
+            "main_shape",
+            0.0,
+            "unchanged"
+          ],
+          [
+            "main_code",
+            0.0,
+            "unchanged"
+          ],
+          [
+            "main_body",
+            0.0,
+            "unchanged"
+          ],
+          [
+            "program",
+            0.0,
+            "unchanged"
+          ]
+        ],
+        "proofs": {
+          "count": 8,
+          "hits": 8,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 8
+          },
+          "searched": []
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 1,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 1
+          },
+          "searched": []
+        },
+        "auxiliary": {
+          "count": 1,
+          "hits": 1,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 1
+          },
+          "searched": []
+        },
+        "labels_searched": 0,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "c0e4d3a9ac2dd8ade5dece8438e9be07f41df7cf02ebef95fefe4d55d8989d56",
+          "x86_64-function": "2b63c557b5bcba7ba4108f3dd2b616169dd349f3930d8e44a0761dc87d3a22c6"
+        },
+        "proof_sha256": {
+          "main_body": "36935af9919093ff40eba0e69f92eecf25537a1c3c9e3c6383bc24cd6c5015a2",
+          "main_code": "20342476778a3ae7322a217e8fce0366b7e764ec1a5a7f5a698ee4d89d9dfade",
+          "main_face": "c56c2e64204801f9dfc9b3889677cb28dd11ceef537b27706f94a45a3ad3e914",
+          "main_facts": "a8fb7b8cbfc15baaf50750957f19fdfb69223e2c5bae87649c29715a01c79e5b",
+          "main_shape": "593e0eaa96d26d9fe76b730d00e8996806780fff6b7e0f79dd3b526d896ce678",
+          "program": "711f6762dd8629b380f0a86ca52f0f880b645d2a1fcf7684ca1fbc1448256cc7",
+          "vocab_digits": "c9ec4c7a0d37ec67b4812b97d8c3f5e96056a43c2e8f2c4ccfbec0cb4fbd7c8b",
+          "xprogram": "539b43ee501e57f42065b25100dedfbe1b811b818674ab39359a89df2d3d2600"
+        },
+        "proof_bytes": 18254360
+      },
+      "joined": {
+        "status": 0,
+        "wall_s": 6.720407,
+        "cpu_s": 6.857203,
+        "user_s": 6.541426,
+        "system_s": 0.315777,
+        "samples": 95,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 341.234,
+        "maxrss_mib": 349.047,
+        "peak_mib": 349.047,
+        "load": [
+          8.11083984375,
+          10.16015625,
+          10.88525390625
+        ],
+        "sources": {
+          "main.pel": "5d2f0cfb443aa1fa61a71f1c061a48130f0f28af4c0f8e45a385c1dd07491528",
+          "pel.toml": "1454e8aab720e2360f3cfb72c7690413f8190638f86f7d8ee2459cded7b169e7"
+        },
+        "stages_s": {
+          "sources": 0.002,
+          "units": 0.0,
+          "types": 0.001,
+          "declarations": 0.0,
+          "interfaces": 0.0,
+          "front": 0.009,
+          "model": 0.018,
+          "vocab": 0.003,
+          "faces": 0.0,
+          "logic": 0.0,
+          "precompile": 0.001,
+          "compiled": 0.001,
+          "code": 0.001,
+          "bodies": 6.668,
+          "freedom": 0.008,
+          "link": 0.001,
+          "end": 0.003
+        },
+        "prover_processes": 1,
+        "load_libraries_s": 0.016,
+        "prover_wall_sum_s": 6.488,
+        "slowest": [
+          [
+            "main_body",
+            6.555,
+            "proved"
+          ],
+          [
+            "vocab_digits",
+            0.003,
+            "unchanged"
+          ],
+          [
+            "main_draft",
+            0.001,
+            "unchanged"
+          ],
+          [
+            "xprogram",
+            0.001,
+            "unchanged"
+          ],
+          [
+            "main_face",
+            0.0,
+            "unchanged"
+          ],
+          [
+            "main_shape",
+            0.0,
+            "unchanged"
+          ],
+          [
+            "main_code",
+            0.0,
+            "unchanged"
+          ],
+          [
+            "program",
+            0.0,
+            "unchanged"
+          ]
+        ],
+        "proofs": {
+          "count": 8,
+          "hits": 7,
+          "rate": 0.875,
+          "statuses": {
+            "proved": 1,
+            "unchanged": 7
+          },
+          "searched": [
+            "main_body"
+          ]
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 1
+          },
+          "searched": [
+            "main"
+          ]
+        },
+        "auxiliary": {
+          "count": 1,
+          "hits": 1,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 1
+          },
+          "searched": []
+        },
+        "labels_searched": 88,
+        "labels_replayed": 89,
+        "code": {
+          "arm64-function": "c0e4d3a9ac2dd8ade5dece8438e9be07f41df7cf02ebef95fefe4d55d8989d56",
+          "x86_64-function": "2b63c557b5bcba7ba4108f3dd2b616169dd349f3930d8e44a0761dc87d3a22c6"
+        },
+        "proof_sha256": {
+          "main_body": "f17a87acc748f7669c73ac2c57f1b7c3bcc7c581f2ea75b905133eacc53be47b",
+          "main_code": "20342476778a3ae7322a217e8fce0366b7e764ec1a5a7f5a698ee4d89d9dfade",
+          "main_face": "c56c2e64204801f9dfc9b3889677cb28dd11ceef537b27706f94a45a3ad3e914",
+          "main_facts": "a8fb7b8cbfc15baaf50750957f19fdfb69223e2c5bae87649c29715a01c79e5b",
+          "main_shape": "593e0eaa96d26d9fe76b730d00e8996806780fff6b7e0f79dd3b526d896ce678",
+          "program": "711f6762dd8629b380f0a86ca52f0f880b645d2a1fcf7684ca1fbc1448256cc7",
+          "vocab_digits": "c9ec4c7a0d37ec67b4812b97d8c3f5e96056a43c2e8f2c4ccfbec0cb4fbd7c8b",
+          "xprogram": "539b43ee501e57f42065b25100dedfbe1b811b818674ab39359a89df2d3d2600"
+        },
+        "proof_bytes": 17736851
+      },
+      "restore": {
+        "status": 0,
+        "wall_s": 0.117282,
+        "cpu_s": 0.113216,
+        "user_s": 0.079816,
+        "system_s": 0.0334,
+        "samples": 2,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 16.656,
+        "maxrss_mib": 17.0,
+        "peak_mib": 17.0,
+        "load": [
+          7.2734375,
+          9.8740234375,
+          10.77001953125
+        ],
+        "sources": {
+          "approved.text": "a2538f199bfd89c69accb7ad3373a94d3220a2b9c2a8f312ebf0218370554adb",
+          "main.pel": "5d2f0cfb443aa1fa61a71f1c061a48130f0f28af4c0f8e45a385c1dd07491528",
+          "pel.toml": "1454e8aab720e2360f3cfb72c7690413f8190638f86f7d8ee2459cded7b169e7"
+        },
+        "stages_s": {
+          "sources": 0.002,
+          "units": 0.001,
+          "types": 0.0,
+          "declarations": 0.0,
+          "interfaces": 0.001,
+          "front": 0.009,
+          "model": 0.018,
+          "vocab": 0.003,
+          "faces": 0.0,
+          "logic": 0.0,
+          "precompile": 0.001,
+          "compiled": 0.001,
+          "code": 0.001,
+          "bodies": 0.071,
+          "freedom": 0.001,
+          "link": 0.001,
+          "end": 0.003
+        },
+        "prover_processes": 0,
+        "load_libraries_s": 0,
+        "prover_wall_sum_s": 0,
+        "slowest": [
+          [
+            "main_body",
+            0.071,
+            "shared"
+          ],
+          [
+            "vocab_digits",
+            0.003,
+            "unchanged"
+          ],
+          [
+            "main_draft",
+            0.001,
+            "unchanged"
+          ],
+          [
+            "xprogram",
+            0.001,
+            "unchanged"
+          ],
+          [
+            "main_face",
+            0.0,
+            "unchanged"
+          ],
+          [
+            "main_shape",
+            0.0,
+            "unchanged"
+          ],
+          [
+            "main_code",
+            0.0,
+            "unchanged"
+          ],
+          [
+            "program",
+            0.0,
+            "unchanged"
+          ]
+        ],
+        "proofs": {
+          "count": 8,
+          "hits": 8,
+          "rate": 1.0,
+          "statuses": {
+            "shared": 1,
+            "unchanged": 7
+          },
+          "searched": []
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 1,
+          "rate": 1.0,
+          "statuses": {
+            "shared": 1
+          },
+          "searched": []
+        },
+        "auxiliary": {
+          "count": 1,
+          "hits": 1,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 1
+          },
+          "searched": []
+        },
+        "labels_searched": 0,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "c0e4d3a9ac2dd8ade5dece8438e9be07f41df7cf02ebef95fefe4d55d8989d56",
+          "x86_64-function": "2b63c557b5bcba7ba4108f3dd2b616169dd349f3930d8e44a0761dc87d3a22c6"
+        },
+        "proof_sha256": {
+          "main_body": "36935af9919093ff40eba0e69f92eecf25537a1c3c9e3c6383bc24cd6c5015a2",
+          "main_code": "20342476778a3ae7322a217e8fce0366b7e764ec1a5a7f5a698ee4d89d9dfade",
+          "main_face": "c56c2e64204801f9dfc9b3889677cb28dd11ceef537b27706f94a45a3ad3e914",
+          "main_facts": "a8fb7b8cbfc15baaf50750957f19fdfb69223e2c5bae87649c29715a01c79e5b",
+          "main_shape": "593e0eaa96d26d9fe76b730d00e8996806780fff6b7e0f79dd3b526d896ce678",
+          "program": "711f6762dd8629b380f0a86ca52f0f880b645d2a1fcf7684ca1fbc1448256cc7",
+          "vocab_digits": "c9ec4c7a0d37ec67b4812b97d8c3f5e96056a43c2e8f2c4ccfbec0cb4fbd7c8b",
+          "xprogram": "539b43ee501e57f42065b25100dedfbe1b811b818674ab39359a89df2d3d2600"
+        },
+        "proof_bytes": 18254360
+      }
+    }
+  ],
+  "passed": true,
+  "confirmation": {
+    "first": [
+      "paths cpu_s 8.9712 > 8.2168",
+      "joined cpu_s 10.2028 > 8.7541"
+    ],
+    "additional": 2
+  },
+  "evidence": {
+    "original_sha256": "a266958b7f3928e2e10c9f4192f6816234830aeeb4cb210a8d4c65de988e111a",
+    "additional_sha256": "647f7d31bc0e91fb9d7fc817dbbda77d1c7b6ea6d47673a532f8cba295c362d6"
+  }
+}

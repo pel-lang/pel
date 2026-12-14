@@ -1,0 +1,28 @@
+spec fn marked(x: nat, lo: nat, hi: nat) -> bool {
+    lo <= x && x < hi
+}
+
+pub fn mask(data: &[u8], out: &mut [u8], lo: usize, hi: usize) -> (r: usize)
+    requires data.len() <= out.len()
+    ensures r == data.len(),
+        forall j in 0..data.len(): marked(data[j], lo, hi) ==> out[j] == 1,
+        forall j in 0..data.len(): !marked(data[j], lo, hi) ==> out[j] == 0,
+        forall j in data.len()..out.len(): out[j] == old(out)[j]
+{
+    let mut i: usize = 0;
+    while i < data.len()
+        invariant
+            forall j in 0..i: marked(data[j], lo, hi) ==> out[j] == 1,
+            forall j in 0..i: !marked(data[j], lo, hi) ==> out[j] == 0,
+            forall j in data.len()..out.len(): out[j] == old(out)[j]
+    {
+        let x = data[i] as usize;
+        if lo <= x && x < hi {
+            out[i] = 1;
+        } else {
+            out[i] = 0;
+        }
+        i = i + 1;
+    }
+    return i;
+}

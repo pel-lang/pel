@@ -1,0 +1,13 @@
+pub fn clip(x: usize, lo: usize, hi: usize) -> (r: usize)
+    requires lo <= hi
+    ensures x < lo ==> r == lo, hi < x ==> r == hi,
+        lo <= x && x <= hi ==> r == x
+{
+    if x < lo {
+        return lo;
+    }
+    if hi < x {
+        return hi;
+    }
+    return x;
+}

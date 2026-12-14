@@ -1558,8 +1558,9 @@ fn calls(t: &Term, out: &mut Vec<Term>) {
         return;
     }
     if *t.ty() == num() {
-        let (head, _) = crate::syntax::strip_app(t);
-        let own = matches!(head.kind(), Kind::Const(n) if ["+", "*", "SUC", "COND"].contains(&&**n));
+        let (head, args) = crate::syntax::strip_app(t);
+        let own = matches!(head.kind(), Kind::Const(n) if matches!(&**n, "+" | "SUC" | "COND")
+            || &**n == "*" && args.iter().any(|t| dest_numeral(t).is_some()));
         if !own && !matches!(head.kind(), Kind::Abs(..)) && !out.contains(t) {
             out.push(t.clone());
         }

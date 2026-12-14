@@ -1,0 +1,19 @@
+{
+  "failures": [
+    "pel/upper/1048576/full/ns",
+    "pel/upper/1048576/full/cpu_ns",
+    "pel/upper/1048576/full/paired"
+  ],
+  "overall": {
+    "hand": {
+      "relative_ratio": 0.9994790423941445,
+      "wall_ratio": 1.0043089420001883
+    },
+    "pel": {
+      "relative_ratio": 0.8535868517910058,
+      "wall_ratio": 0.8594892675918803
+    }
+  },
+  "passed": false,
+  "warnings": []
+}

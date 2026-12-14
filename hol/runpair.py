@@ -113,7 +113,7 @@ def compare(old, new, lane, selected, samples):
     return dict(jobs=summary, per_function=functions, overall=budget["geomean"](list(functions.values())) if groups else None)
 
 
-def run(before, after, tools, lane, selected, idle):
+def run(before, after, tools, lane, selected, idle, partial):
     verifier = tools / "pel-verify"
     roots = dict(before=before, after=after)
     records = {label: checked(root, verifier, lane) for label, root in roots.items()}
@@ -130,6 +130,7 @@ def run(before, after, tools, lane, selected, idle):
         provenance[tag] = origin(root, record, lane)
         require(sha(images[tag]) == provenance[tag]["program"], "paired image changed before timing")
     samples = []
+    partial.update(samples=samples, programs=provenance, verifier=sha(verifier))
     for index, job, seed, order in plan(lane, selected):
         if not samples or samples[-1]["index"] != index:
             idle.before(f"round-{index+1}")
@@ -168,10 +169,14 @@ def main():
             cli.error("--bin is required for a live comparison")
         require(not args.output.exists(), "choose a new output file")
         idle = bench["Idle"](args.wait_idle)
-        data = run(args.before.resolve(), args.after.resolve(), args.bin.resolve(), args.lane, args.function, idle)
-        idle.record(data)
-    audit(args.before, args.after, data)
-    if not args.audit:
+        partial = dict(schema="pel-native-pair-1", lane=args.lane, selected=args.function)
+        with bench["partial_result"](args.output.with_name(args.output.name + ".partial"), partial, idle):
+            data = run(args.before.resolve(), args.after.resolve(), args.bin.resolve(), args.lane, args.function, idle, partial)
+            idle.record(data)
+            audit(args.before, args.after, data)
+    if args.audit:
+        audit(args.before, args.after, data)
+    else:
         with args.output.open("x") as out:
             json.dump(data, out, separators=(",", ":"), allow_nan=False)
             out.write("\n")

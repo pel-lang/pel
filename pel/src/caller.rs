@@ -240,7 +240,7 @@ pub fn hints(face: &[Item], theirs: &[Vec<Item>], items: &[Item]) -> Res<crate::
     if std::env::var("PEL_HINTS").is_ok() {
         eprintln!("hints {}: params {params:#b} ghost {ghost:#b} args {args:?}", f.name);
     }
-    Ok(crate::opt::Hints { params, ghost, args })
+    Ok(crate::opt::Hints { params, ghost, args, leaf: None, scalar: false })
 }
 
 pub(crate) fn instrs(printed: &str) -> Vec<String> {
@@ -273,6 +273,10 @@ pub(crate) fn instrs(printed: &str) -> Vec<String> {
 }
 
 fn nums(ins: &str, head: &str) -> Option<Vec<u128>> {
+    if head == "Beq" {
+        let (op, args) = crate::opt::decode_extended(ins)?;
+        return (op == head).then(|| args.into_iter().map(u128::from).collect());
+    }
     let mut parts = ins.split_whitespace();
     if parts.next() != Some(head) {
         return None;
@@ -392,6 +396,7 @@ struct Body {
     calls: Vec<Call>,
     rets: Vec<usize>,
     heads: Vec<usize>,
+    starts: Vec<usize>,
     tails: Vec<usize>,
     v: usize,
     base: usize,
@@ -422,9 +427,15 @@ fn parse_leaf(printed: &str) -> Res<Body> {
             }
         }
     }
+    let rotation = crate::opt::rotated(&all);
+    if let Some(r) = rotation {
+        heads.push(4 * r.check);
+        jumps.push((4 * r.check, 4 * r.tail));
+    }
     heads.sort();
+    let starts = heads.iter().map(|&head| rotation.filter(|r| head == 4 * r.check).map_or(head, |r| 4 * r.first)).collect();
     let tails = heads.iter().map(|h| jumps.iter().filter(|j| j.0 == *h).map(|j| j.1).max().unwrap_or(*h)).collect();
-    Ok(Body { instrs, calls: vec![], rets, heads, tails, v: 0, base: 0, spills: vec![] })
+    Ok(Body { instrs, calls: vec![], rets, heads, starts, tails, v: 0, base: 0, spills: vec![] })
 }
 
 fn parse_body(printed: &str) -> Res<Body> {
@@ -450,7 +461,7 @@ fn parse_body(printed: &str) -> Res<Body> {
     let instrs: Vec<String> = all[cnt + 2..n - cnt - 3].to_vec();
     let mut targets = vec![];
     for (i, ins) in instrs.iter().enumerate() {
-        for head in ["Branch", "Cbz", "Bne", "Blo", "Bhs"] {
+        for head in ["Branch", "Cbz", "Beq", "Bne", "Blo", "Bhs"] {
             if let Some(v) = nums(ins, head) {
                 let off = *v.last().unwrap_or(&0);
                 let to = match off >= 1 << 63 {
@@ -497,7 +508,7 @@ fn parse_body(printed: &str) -> Res<Body> {
     }
     heads.sort();
     let tails = heads.iter().map(|h| jumps.iter().filter(|j| j.0 == *h).map(|j| j.1).max().unwrap_or(*h)).collect();
-    Ok(Body { instrs, calls, rets, heads, tails, v: mov0[1] as usize, base, spills })
+    Ok(Body { instrs, calls, rets, starts: heads.clone(), heads, tails, v: mov0[1] as usize, base, spills })
 }
 
 fn succs(b: &Body, at: usize) -> Res<Vec<usize>> {
@@ -513,7 +524,7 @@ fn succs(b: &Body, at: usize) -> Res<Vec<usize>> {
     if let Some(v) = nums(ins, "Branch") {
         return Ok(vec![jump(v[0])?]);
     }
-    for head in ["Cbz", "Bne", "Blo", "Bhs"] {
+    for head in ["Cbz", "Beq", "Bne", "Blo", "Bhs"] {
         if let Some(v) = nums(ins, head) {
             return Ok(vec![next, jump(*v.last().unwrap())?]);
         }
@@ -1018,7 +1029,7 @@ impl Ctx<'_> {
             }
             let mut words = ins.split_whitespace();
             let op = words.next().unwrap_or("");
-            if ["Cmp", "Cbz", "Bne", "Blo", "Bhs", "Branch", "Strx", "Strb", "Strq", "Blr", "Ret", "Subsp", "Addsp"].contains(&op) {
+            if ["Cmp", "Cbz", "Beq", "Bne", "Blo", "Bhs", "Branch", "Strx", "Strb", "Strq", "Blr", "Ret", "Subsp", "Addsp"].contains(&op) {
                 continue;
             }
             if let Some(d) = words.next().and_then(|w| w.parse::<usize>().ok()) {
@@ -1030,7 +1041,7 @@ impl Ctx<'_> {
 
     fn kept(&self, l: usize) -> Vec<usize> {
         let Some((cb, cap)) = self.cells else { return vec![] };
-        let (head, tail) = (self.body.heads[l], self.body.tails[l]);
+        let (head, tail) = (self.body.starts[l], self.body.tails[l]);
         let mut written = vec![];
         for (i, ins) in self.body.instrs.iter().enumerate() {
             let at = self.body.base + 4 * i;
@@ -1054,7 +1065,7 @@ impl Ctx<'_> {
     }
 
     fn frozen(&self, l: usize) -> Vec<usize> {
-        let (head, tail) = (self.body.heads[l], self.body.tails[l]);
+        let (head, tail) = (self.body.starts[l], self.body.tails[l]);
         let nested = (0..self.body.heads.len()).any(|o| o != l && self.body.heads[o] < head && tail < self.body.tails[o]);
         if !nested && self.leaf.is_some() {
             return vec![];
@@ -1066,7 +1077,7 @@ impl Ctx<'_> {
     }
 
     fn pinned(&self, l: usize, y: usize) -> Option<String> {
-        let head = self.body.heads[l];
+        let head = self.body.starts[l];
         let set = |at: usize, y: usize| -> Option<Vec<String>> {
             let i = self.body.instrs.iter().enumerate().filter(|(i, ins)| self.body.base + 4 * i < at && ins.split_whitespace().nth(1) == Some(&y.to_string())).map(|(i, _)| i).last()?;
             Some(self.body.instrs[i].split_whitespace().map(String::from).collect())
@@ -1238,7 +1249,7 @@ impl Ctx<'_> {
     }
 
     fn top(&self, l: usize) -> bool {
-        let (head, tail) = (self.body.heads[l], self.body.tails[l]);
+        let (head, tail) = (self.body.starts[l], self.body.tails[l]);
         !(0..self.body.heads.len()).any(|o| o != l && self.body.heads[o] < head && tail < self.body.tails[o])
     }
 

@@ -1,0 +1,8 @@
+pub fn minimum(x: usize, y: usize) -> (r: usize)
+    ensures r <= x, r <= y, r == x || r == y
+{
+    if y < x {
+        return y;
+    }
+    return x;
+}

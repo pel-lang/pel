@@ -54,6 +54,7 @@ def profile(path, log):
                 link_groups={n: s for n, _, s in runs if re.fullmatch(r"program_(pack\d+|support)", n)},
                 auxiliary_requests=other["count"], auxiliary_hits=other["hits"],
                 shared_bodies=sorted(n for n, s in bodies if s == "shared"),
+                rebindings=budgeting["rebindings"](rows),
                 prover_processes=sum(r[0] == "prover" for r in rows),
                 seconds={end: round(b - a, 3) for (_, a), (end, b) in zip(stages, stages[1:])},
                 slowest=sorted(runs, key=lambda r: -r[1])[:10],
@@ -79,7 +80,7 @@ def agreement(text):
     return text.splitlines()
 
 
-def check(work, tools, jobs, result, strict=False):
+def check(work, tools, jobs, result, strict=False, idle=None):
     project = work / "checker"
     project.mkdir()
     for path in sorted(SOURCE.iterdir()):
@@ -91,6 +92,8 @@ def check(work, tools, jobs, result, strict=False):
     env.update(PEL_CACHE=str(work / "cache"), PEL_JOBS=str(jobs))
 
     def run(name, *cmd, reject=None, **settings):
+        if idle is not None:
+            idle.before(name)
         log = work / (name + ".log")
         print(f"Running {name}", flush=True)
         metrics = measure(cmd, cwd=ROOT, env=env | settings, log=log, timeout=14400, interval=0.1)
@@ -199,27 +202,32 @@ def check(work, tools, jobs, result, strict=False):
     return 0;"""
     require(text.count(before) == 1, "the single-function edit does not apply")
     edited = text.replace(before, after)
-    source.write_text(edited)
-    compile_project("edit")
-    measure_link("edited_", json.loads((build / "report.json").read_text()))
-    edit = profiles["edit"]
-    require(edit["proved_bodies"] == ["get"] and
-            edit["reused_bodies"] == [n for n in names if n != "get"] and not edit["failed_attempts"],
-            "the implementation edit should reprove just get")
-    changed = sorted(p for p, digest in bodies.items() if sha(build / p) != digest)
-    require(changed == ["get_body.holproof"], "unexpected body proof changes")
-    result["edited"] = {p.name: sha(p) for p in files}
-    edited_groups = group_hashes()
-    require(edited_groups.keys() == groups.keys(), "a link group disappeared")
-    result["changed_groups"] = sorted(p for p in groups if groups[p] != edited_groups[p])
+    def implementation(label, source_text, output, prefix, traces, group_key):
+        source.write_text(source_text)
+        compile_project(label)
+        measure_link(prefix, json.loads((build / "report.json").read_text()))
+        edit = profiles[label]
+        require(edit["proved_bodies"] == ["get"] and
+                edit["reused_bodies"] == [n for n in names if n != "get"] and not edit["failed_attempts"],
+                "the implementation edit should reprove just get")
+        changed = sorted(p for p, digest in bodies.items() if sha(build / p) != digest)
+        require(changed == ["get_body.holproof"], "unexpected body proof changes")
+        digests = result[output] = {p.name: sha(p) for p in files}
+        current = group_hashes()
+        require(current.keys() == groups.keys(), "a link group disappeared")
+        result[group_key] = sorted(p for p in groups if groups[p] != current[p])
+        require(all(original[k] != v for k, v in digests.items()), "the edit should change the linked outputs")
+        result[label + "_agreement"] = agreement(run(label + "_agreement", "sh", "examples/checker/traces.sh",
+                                                    exe, work / traces, tools))
+        result[label + "_replay"] = replay_summary(run(label + "_replay", *replay,
+                                                        "--log", work / (label + "_replay"), build), False)
+
+    implementation("edit", edited, "edited", "edited_", "edited-traces", "changed_groups")
     if strict:
-        proved = sorted(n + ".holproof" for n, s in edit["link_groups"].items() if s == "proved")
-        require(len(groups) >= 3 and len(proved) == 1 and proved == result["changed_groups"]
-                and proved[0].startswith("program_pack"), "expected only the affected link group to be proved")
-    require(all(original[k] != v for k, v in result["edited"].items()), "the edit should change the linked outputs")
-    result["edit_agreement"] = agreement(run("edit_agreement", "sh", "examples/checker/traces.sh", exe,
-                                             work / "edited-traces", tools))
-    result["edit_replay"] = replay_summary(run("edit_replay", *replay, "--log", work / "edit_replay", build), False)
+        shifted = text.replace("return x as u32;", "return (x + 1 - 1) as u32;")
+        require(shifted != text, "the size-changing edit does not apply")
+        implementation("shift", shifted, "shifted", "shifted_", "shifted-traces", "shifted_groups")
+        budgeting["scale_layout"](result)
     source.write_text(edited.replace("return 0;", "return 1;"))
     rejection = compile_project("invalid", reject="postcondition does not follow", PEL_FAST="1", PEL_NO_DIAGNOSE="1")
     require("get: no proof" in rejection and "get" in profiles["invalid"]["failed_attempts"] and
@@ -254,12 +262,14 @@ def compare(before, after):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("output", type=Path)
+    parser.add_argument("--compact", action="store_true", help="retain results, log files and measurements only")
     parser.add_argument("--bin", type=Path, default=ROOT / "target/release")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--strict", action="store_true")
     parser.add_argument("--against", type=Path)
     parser.add_argument("--budget", type=Path, nargs="?", const=ROOT / "hol/scale.json")
-    args = parser.parse_args()
+    scratch = runpy.run_path(str(ROOT / "hol/benchwork.py"))
+    args, idle = scratch["options"](parser)
     if args.budget:
         args.strict = True
         if args.jobs != json.loads(args.budget.read_text())["jobs"]:
@@ -268,28 +278,31 @@ def main():
     if args.jobs < 1 or work.exists():
         parser.error("choose a new output directory and a positive number of jobs")
     work.mkdir(parents=True)
-    result = dict(passed=False, seconds={}, jobs=args.jobs, strict=args.strict, schema="pel-scale-1",
+    result = dict(passed=False, seconds={}, jobs=args.jobs, strict=args.strict, schema="pel-scale-2" if args.strict else "pel-scale-1",
                   python_checker=sha(ROOT / "hol/check.py"),
                   replay_tools={name: sha(ROOT / "hol" / name) for name in ("check.py", "checkall.py", "guard.py")})
+    workspace = scratch["workspace"]
     try:
-        check(work, args.bin.resolve(), args.jobs, result, args.strict)
-        for name, digest in result["replay_tools"].items():
-            require(digest == sha(ROOT / "hol" / name), f"{name} changed during measurement")
-        for name, digest in result["tools"].items():
-            require(digest == sha(args.bin.resolve() / name), f"{name} changed during measurement")
-        if args.against:
-            result["control_sha256"] = sha(args.against)
-            result["ratio_to_control"] = compare(json.loads(args.against.read_text()), result)
-        if args.budget:
-            result["budget"] = budgeting["assess_scale"](result, json.loads(args.budget.read_text()))
-            result["budget"]["sha256"] = sha(args.budget)
-            require(result["budget"]["passed"], "scale budget exceeded\n" + "\n".join(result["budget"]["failures"]))
-            print(f"Passed {len(result['budget']['checks'])} scale budgets")
-        result["passed"] = True
+        with workspace(work, result, args.compact) as temp:
+            check(temp, args.bin.resolve(), args.jobs, result, args.strict, idle)
+            for name, digest in result["replay_tools"].items():
+                require(digest == sha(ROOT / "hol" / name), f"{name} changed during measurement")
+            for name, digest in result["tools"].items():
+                require(digest == sha(args.bin.resolve() / name), f"{name} changed during measurement")
+            if args.against:
+                result["control_sha256"] = sha(args.against)
+                result["ratio_to_control"] = compare(json.loads(args.against.read_text()), result)
+            if args.budget:
+                result["budget"] = budgeting["assess_scale"](result, json.loads(args.budget.read_text()))
+                result["budget"]["sha256"] = sha(args.budget)
+                require(result["budget"]["passed"], "scale budget exceeded\n" + "\n".join(result["budget"]["failures"]))
+                print(f"Passed {len(result['budget']['checks'])} scale budgets")
+            result["passed"] = True
     except (OSError, ValueError, KeyError, TypeError) as exc:
         result["error"] = str(exc)
         sys.exit(str(exc))
     finally:
+        idle.record(result)
         (work / "result.json").write_text(json.dumps(result, indent=2) + "\n")
     print(f"Passed scale checks in {work}")
 

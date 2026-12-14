@@ -70,6 +70,7 @@ def profile(path, text):
     labels = re.findall(r"searched: (\d+) labels, replayed: (\d+)", text)
     bodies = [(body, s, state) for n, s, state in runs if (body := body_name(n)) is not None]
     return dict(stages_s={k: round(b - a, 3) for (_, a), (k, b) in zip(stages, stages[1:])},
+                rebindings=budgeting["rebindings"](lines),
                 prover_processes=len(provers), load_libraries_s=round(sum(float(p[4]) for p in provers), 3),
                 prover_wall_sum_s=round(sum(float(p[3]) for p in provers), 3),
                 slowest=sorted(runs, key=lambda r: -r[1])[:10], proofs=counts(runs), bodies=counts(bodies),
@@ -121,7 +122,8 @@ def artifact(project, *, shape="function"):
 
 
 class Trial:
-    def __init__(self, work, tools, jobs, rows, checkers=None):
+    def __init__(self, work, tools, jobs, rows, checkers=None, idle=None):
+        self.idle = idle
         self.work, self.tools, self.jobs, self.rows = work, tools, jobs, rows
         self.checkers = checkers or checker_root(tools)
         work.mkdir()
@@ -129,6 +131,8 @@ class Trial:
         self.env.update(PEL_CACHE=str(work / "cache"), PEL_JOBS=str(jobs))
 
     def run(self, name, *command, reject=None, **settings):
+        if self.idle is not None:
+            self.idle.before(self.work.name + "/" + name)
         log = self.work / (name + ".log")
         metrics = measure(command, cwd=ROOT, env=self.env | settings, log=log)
         self.rows[name] = metrics
@@ -324,6 +328,7 @@ def feature_trial(systems, name, trial, reference):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("output", type=Path)
+    parser.add_argument("--compact", action="store_true", help="retain results, log files and measurements only")
     parser.add_argument("--bin", type=Path, default=DEFAULT_BIN)
     parser.add_argument("--against", type=Path)
     parser.add_argument("--against-hol", type=Path, help="reference hol directory for a kit without Python replay")
@@ -333,7 +338,8 @@ def main():
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--quick", action="store_true")
     parser.add_argument("--strict", action="store_true")
-    args = parser.parse_args()
+    scratch = runpy.run_path(str(ROOT / "hol/benchwork.py"))
+    args, idle = scratch["options"](parser)
     if args.against_hol and not args.against:
         parser.error("--against-hol requires --against")
     if args.feature is not None:
@@ -361,37 +367,40 @@ def main():
         old = args.against_hol.resolve() if args.against_hol else checker_root(control)
         result["control"] = identity(control, old)
         builds.insert(0, ("control", control, result["control"], old))
+    workspace = scratch["workspace"]
     try:
-        for n in range(args.repeat):
-            for label, binaries, series, checkers in builds[::1 if n % 2 == 0 else -1]:
-                print(f"Running {label} {n + 1}", flush=True)
-                rows = {}
-                series["trials"].append(rows)
-                trial = Trial(work / f"{label}-{n + 1}", binaries, args.jobs, rows, checkers)
-                if args.feature:
-                    feature_trial(systems, args.feature, trial, series is not result)
-                else:
-                    trial.check(args.quick)
-                    if series is result and args.strict:
-                        check_reuse(rows)
-        for label, binaries, series, checkers in builds:
-            fixed = identity(binaries, checkers)
-            require(all(series[k] == fixed[k] for k in ("tools", "replay_tools")),
-                    f"{label} tools changed during measurement")
-            series["median"] = summarize(series["trials"])
-        if args.against:
-            result["ratio_to_control"] = compare(result["control"], result)
-        if args.budget:
-            check = budgeting["assess_feature" if args.feature else "assess"]
-            result["budget"] = check(result, json.loads(args.budget.read_text()))
-            result["budget"]["sha256"] = sha(args.budget)
-            require(result["budget"]["passed"], "development loop budget exceeded\n" + "\n".join(result["budget"]["failures"]))
-            print(f"Passed {len(result['budget']['checks'])} development loop budgets")
-        result["passed"] = True
+        with workspace(work, result, args.compact) as temp:
+            for n in range(args.repeat):
+                for label, binaries, series, checkers in builds[::1 if n % 2 == 0 else -1]:
+                    print(f"Running {label} {n + 1}", flush=True)
+                    rows = {}
+                    series["trials"].append(rows)
+                    trial = Trial(temp / f"{label}-{n + 1}", binaries, args.jobs, rows, checkers, idle)
+                    if args.feature:
+                        feature_trial(systems, args.feature, trial, series is not result)
+                    else:
+                        trial.check(args.quick)
+                        if series is result and args.strict:
+                            check_reuse(rows)
+            for label, binaries, series, checkers in builds:
+                fixed = identity(binaries, checkers)
+                require(all(series[k] == fixed[k] for k in ("tools", "replay_tools")),
+                        f"{label} tools changed during measurement")
+                series["median"] = summarize(series["trials"])
+            if args.against:
+                result["ratio_to_control"] = compare(result["control"], result)
+            if args.budget:
+                check = budgeting["assess_feature" if args.feature else "assess"]
+                result["budget"] = check(result, json.loads(args.budget.read_text()))
+                result["budget"]["sha256"] = sha(args.budget)
+                require(result["budget"]["passed"], "development loop budget exceeded\n" + "\n".join(result["budget"]["failures"]))
+                print(f"Passed {len(result['budget']['checks'])} development loop budgets")
+            result["passed"] = True
     except (OSError, ValueError, KeyError, TypeError) as error:
         result["error"] = str(error)
         sys.exit(str(error))
     finally:
+        idle.record(result)
         (work / "result.json").write_text(json.dumps(result, indent=2) + "\n")
     print(f"Passed {work}")
 

@@ -9,6 +9,24 @@ pub(crate) fn digest(path: &Path) -> Res<[u8; 32]> {
     pool::digest(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+pub(crate) fn rebind(name: &str, lib: &Path, uses: &[PathBuf]) -> bool {
+    use crate::digest::reads;
+    let start = std::time::Instant::now();
+    let check = || -> Option<bool> {
+        let paths: Vec<_> = uses.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        let inputs = paths.iter().zip(uses)
+            .map(|(label, path)| Some((label, fs::read_to_string(path).ok()?)))
+            .collect::<Option<Vec<_>>>()?;
+        let keys = reads::matching(&inputs).ok()?;
+        let old = fs::read_to_string(lib).ok()?;
+        let current = reads::still(&old, &inputs, &keys).ok()?;
+        Some(old == current || fs::write(lib, current).is_ok())
+    };
+    let kept = check().unwrap_or(false);
+    crate::profile::rebind(name, start, kept);
+    kept
+}
+
 const DIAGNOSTICS: &[&str] = &[
     "PEL_ADMIT",
     "PEL_SKIP_FAILED",
@@ -621,6 +639,44 @@ mod tests {
         fs::create_dir(&dir).unwrap();
         run(&dir);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rebind_checks_names_definitions_and_imports_before_writing() {
+        fixture("reads", |root| {
+            let path = root.join("dep.lib");
+            let input = "ta bool\nc one 0\ndefine yes 0\nfact claim true 0\nfact other false 0\n";
+            let label = path.to_string_lossy().into_owned();
+            let old = [(&label, input.to_string())];
+            let names = [('f', "claim".to_string()), ('d', "yes".to_string())].into();
+            let summary = crate::digest::reads::summary(&names, &old);
+            let lib = root.join("local.lib");
+            let body = format!("{summary}ta bool\nc one 0\nfact result false 0\n");
+            let uses = [path.clone()];
+            let changed = input.replace("other false", "another true");
+            fs::write(&path, &changed).unwrap();
+            fs::write(&lib, format!("needs {}\n{body}", crate::digest::library(input))).unwrap();
+            assert!(rebind("local", &lib, &uses));
+            let kept = fs::read_to_string(&lib).unwrap();
+            assert_eq!(kept, format!("needs {}\n{body}", crate::digest::library(&changed)));
+            for mismatch in [
+                input.replace("c one", "c two"),
+                input.replace("claim true", "claim false"),
+                input.replace("claim", "missing"),
+                input.replace("other", "result"),
+                format!("needs missing\n{input}"),
+            ] {
+                fs::write(&path, mismatch).unwrap();
+                assert!(!rebind("local", &lib, &uses));
+                assert_eq!(fs::read_to_string(&lib).unwrap(), kept);
+            }
+            fs::write(&path, input).unwrap();
+            for invalid in [body.replace("v3", "v2"), body.replace("reads v3 2", "reads v3 1")] {
+                fs::write(&lib, &invalid).unwrap();
+                assert!(!rebind("local", &lib, &uses));
+                assert_eq!(fs::read_to_string(&lib).unwrap(), invalid);
+            }
+        });
     }
 
     #[test]

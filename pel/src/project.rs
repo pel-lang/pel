@@ -10,6 +10,7 @@ use std::process::Command;
 #[path = "batches.rs"]
 mod batches;
 mod entry;
+mod inline;
 #[path = "warm.rs"]
 mod warm;
 use batches::link_batches;
@@ -68,6 +69,7 @@ const STD: [(&str, &str); 11] = [
 #[derive(Clone)]
 struct Unit {
     name: String,
+    generated: bool,
     file: String,
     contract: String,
     face: Vec<Item>,
@@ -121,6 +123,7 @@ struct Prover {
     checked: std::collections::HashSet<String>,
     readers: std::sync::OnceLock<HashMap<String, Vec<String>>>,
     project: bool,
+    timing: bool,
     exe: PathBuf,
     out: PathBuf,
     quiet: bool,
@@ -195,7 +198,7 @@ fn statements(text: &str) -> String {
 
 impl Prover {
     fn new(exe: PathBuf, out: PathBuf, quiet: bool) -> Self {
-        Self { exe, out, quiet, checked: Default::default(), readers: Default::default(), project: false }
+        Self { exe, out, quiet, checked: Default::default(), readers: Default::default(), project: false, timing: false }
     }
 
     fn track_checks(&mut self, units: &[Unit]) {
@@ -213,20 +216,55 @@ impl Prover {
     }
 
     fn machine_code(&self, name: &str, code: &str, deps: &[PathBuf], hints: &crate::opt::Hints) -> Res<(PathBuf, String)> {
-        let key = format!("{name}_draft");
-        let draft = self.out.join(format!("{key}.thy"));
-        crate::pool::write_generated(&draft, code).map_err(|e| e.to_string())?;
         let what = format!("the machine code of {name}");
-        let lib = self.run_saved(&key, deps, &draft, &[], &what, None, false)?;
-        let printed = read(&lib.with_extension("out"))?;
-        if let Some(text) = crate::opt::shorter(code, name, &printed, hints) {
+        let preview = crate::opt::preview(code, name);
+        let mode = std::env::var("PEL_PREVIEW").ok();
+        let compare = mode.as_deref() == Some("compare");
+        let native = matches!(mode.as_deref(), None | Some("native" | "compare"));
+        let proposal = if native && preview.is_some() {
+            modular::draft(code, name)
+        } else {
+            None
+        };
+        let selection = match (proposal.is_some(), compare) {
+            (false, _) => "theory",
+            (true, true) => "matched",
+            (true, false) => "native",
+        };
+        let mut draft_files = None;
+        let input = match proposal {
+            Some(list) if !compare => list,
+            _ => {
+                let key = format!("{name}_draft");
+                let draft = self.out.join(format!("{key}.thy"));
+                crate::pool::write_generated(&draft, preview.as_deref().unwrap_or(code)).map_err(|e| e.to_string())?;
+                let lib = self.run_saved(&key, deps, &draft, &[], &what, None, false)?;
+                let printed = read(&lib.with_extension("out"))?;
+                let list = crate::opt::instructions(name, &printed);
+                if proposal.as_ref().is_some_and(|proposed| *proposed != list) {
+                    return Err(format!("the instruction proposal for {name} differs from the theory"));
+                }
+                draft_files = Some((key, draft, lib, printed));
+                list
+            }
+        };
+        crate::profile::proposal(name, selection, input.len());
+        let optimized = crate::opt::shorter(code, name, &input, hints, self.timing);
+        if let Some(text) = optimized.as_deref().or_else(|| preview.as_ref().map(|_| code)) {
             let thy = self.out.join(format!("{name}_code.thy"));
             crate::pool::write_generated(&thy, text).map_err(|e| e.to_string())?;
-            let shorter = self.run(&format!("{name}_code"), deps, &thy, &[], &format!("the shorter machine code of {name}"))?;
+            let purpose = match optimized {
+                Some(_) => format!("the shorter machine code of {name}"),
+                None => format!("the final machine code of {name}"),
+            };
+            let shorter = self.run(&format!("{name}_code"), deps, &thy, &[], &purpose)?;
             let printed = read(&shorter.with_extension("out"))?;
-            let _ = crate::pool::remove_if_present(&lib.with_extension("holproof"));
+            if let Some((_, _, lib, _)) = draft_files {
+                let _ = crate::pool::remove_if_present(&lib.with_extension("holproof"));
+            }
             return Ok((shorter, printed));
         }
+        let (key, draft, lib, printed) = draft_files.ok_or("missing original machine code")?;
         if !lib.with_extension("holproof").metadata().is_ok_and(|m| m.len() > 0) {
             self.run(&key, deps, &draft, &[], &what)?;
         }
@@ -298,12 +336,7 @@ impl Prover {
             }
         }
         if !checked && still() && !fresh && lib.exists() && outputs_exist && std::fs::read_to_string(&own_stamp).is_ok_and(|k| k == *own) && products.valid(&self.out, &identity, false) {
-            let mut cmd = Command::new(&self.exe);
-            for u in uses {
-                cmd.arg("--use").arg(u);
-            }
-            cmd.arg("--still").arg(&lib);
-            if cmd.output().is_ok_and(|o| o.status.success()) {
+            if crate::proof_cache::rebind(name, &lib, uses) {
                 if !self.quiet {
                     println!("  {what} (kept: what it reads is unchanged)");
                 }
@@ -659,7 +692,7 @@ fn unit(
         }).cloned().collect();
         items.splice(..0, imported);
     }
-    Ok(Unit { name: name.into(), file: file.into(), contract, face, items, calls, area: 0, trusted, given, again, cycle: vec![], back: None })
+    Ok(Unit { name: name.into(), generated: false, file: file.into(), contract, face, items, calls, area: 0, trusted, given, again, cycle: vec![], back: None })
 }
 
 fn named_item(item: &Item) -> Option<(std::mem::Discriminant<Item>, &str)> {
@@ -788,6 +821,52 @@ impl Model {
         require_proof(&lib)?;
         products.seal(&dir, &key)?;
         Ok(lib)
+    }
+}
+
+#[derive(Default)]
+struct InstructionRules {
+    arithmetic: Vec<PathBuf>,
+    choices: Vec<PathBuf>,
+    branches: Vec<PathBuf>,
+}
+
+impl InstructionRules {
+    fn include(&mut self, lab: &Model, prover: &Prover, printed: &str, deps: &mut Vec<PathBuf>) -> Res<()> {
+        for (needed, files, value, step) in [
+            (
+                printed.contains("Ext (Dp3 ") || printed.contains("Ext (Movw "),
+                &mut self.arithmetic,
+                ("integerops", include_str!("../../prover/theories/integerops.thy")),
+                ("integersteps", include_str!("../../prover/theories/integersteps.thy")),
+            ),
+            (
+                printed.contains("Ext (Bcond 0 "),
+                &mut self.branches,
+                ("branchops", include_str!("../../prover/theories/branchops.thy")),
+                ("branchsteps", include_str!("../../prover/theories/branchsteps.thy")),
+            ),
+            (
+                printed.contains("Ext (Csel "),
+                &mut self.choices,
+                ("choices", include_str!("../../prover/theories/choices.thy")),
+                ("choicesteps", include_str!("../../prover/theories/choicesteps.thy")),
+            ),
+        ] {
+            if !needed {
+                continue;
+            }
+            if files.is_empty() {
+                files.push(lab.extend(prover, value.0, &quiet(), value.1, "ARM64 integer operations")?);
+                if crate::sepgen::chosen() {
+                    let mut uses = lab.libs(&needs("pieces"));
+                    uses.extend(files.iter().cloned());
+                    files.push(lab.extend_with(prover, step.0, uses, step.1, "ARM64 integer separation rules")?);
+                }
+            }
+            deps.extend(files.iter().cloned());
+        }
+        Ok(())
     }
 }
 
@@ -1551,6 +1630,7 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
     }
     let mut prover = Prover::new(exe, out.clone(), false);
     prover.project = true;
+    prover.timing = crate::exe::timing_requested(root)?;
     let mut sources: HashMap<String, (String, String)> = HashMap::new();
     for (name, text) in STD {
         sources.insert(name.to_string(), (format!("std/{name}"), text.to_string()));
@@ -1653,6 +1733,25 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
         })
         .collect();
     visit("main", &sources, &spec_names, &lemmas, &mut units, &mut order, &mut vec![])?;
+    let mut inlined = if function
+        && !x86
+        && !prover.timing
+        && law.is_none()
+        && !sources.keys().any(|n| n.split('.').next() == Some(inline::NAME))
+        && !spec_names.iter().any(|n| n == inline::NAME)
+        && (std::env::var_os("PEL_OPT").is_none() || std::env::var("PEL_OPT").as_deref() == Ok("inline"))
+        && std::env::var_os("PEL_LOGIC").is_none()
+        && std::env::var_os("PEL_LINK").is_none()
+        && !root.join(format!("{}.labels", inline::NAME)).exists()
+        && !units.iter().any(|u| root.join(format!("{}.labels", u.name)).exists())
+        && std::env::var("PEL_LEAF").as_deref() != Ok("drive")
+        && crate::freedom::exact_mode(root)?.is_none()
+        && GOAL.lock().map_err(|e| e.to_string())?.is_none()
+    {
+        inline::append(&mut units, &mut order, &vocab_items)
+    } else {
+        None
+    };
     prover.track_checks(&units);
     crate::profile::mark("units");
     if !function && units.iter().any(|u| public(&u.items).iter().any(|f| f.signed_abi.is_some())) {
@@ -1964,7 +2063,7 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
         texts.push((format!("face:{}", u.name), format!("{t}{}", if ev.contains(&u.name) { "" } else { sh.as_str() })));
     }
     let mut roots = vec![];
-    for (i, u) in units.iter().enumerate() {
+    for (i, u) in units.iter().enumerate().filter(|(_, u)| !u.generated) {
         let kind = match (u.name == "main", u.trusted, u.given.is_some()) {
             (true, _, _) => "main",
             (_, true, _) => "trust fn",
@@ -2035,7 +2134,7 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
     if let Some((_, decision)) = approving {
         let mut missing = vec![];
         let old = crate::approve::pinned(root)?.unwrap_or_default();
-        for (u, t) in units.iter().zip(&face_texts) {
+        for (u, t) in units.iter().zip(&face_texts).filter(|(u, _)| !u.generated) {
             match crate::freedom::saved(&out, &u.name, t) {
                 Some(facts) => now.extend(facts.iter().map(|(k, t)| crate::approve::fact(k, t))),
                 None => {
@@ -2058,6 +2157,9 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
             }
             None => println!("contracts: not under approval (no {}); `pel approve {dir}` starts it", crate::approve::LOCK),
         }
+    }
+    if inlined.is_none() && build.is_some() && !units.iter().any(|u| u.name == inline::NAME) {
+        inline::clear(&prover);
     }
     crate::profile::mark("front");
     let mut requested = vec!["links", "grow"];
@@ -2195,7 +2297,7 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
             }
             let made = match lone && !framed {
                 true if !plain => continue,
-                true => crate::direct::code(&u.face, &u.items, &vocab_items).map(|c| (c, Default::default())),
+                true => crate::direct::planned(&u.face, &u.items, &vocab_items),
                 false if !framed && !crate::caller::supported(&u.face, &theirs, &u.items) => continue,
                 false => crate::caller::code(&u.face, &theirs, &u.items).and_then(|c| crate::caller::hints(&u.face, &theirs, &u.items).map(|h| (c, h))),
             };
@@ -2212,6 +2314,7 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
         prepared = warm::Codes::build(&prover, list);
     }
     crate::profile::mark("compiled");
+    let mut rules = InstructionRules::default();
     for (u, below) in work.iter().zip(&belows) {
         let mut deps = base.clone();
         let callees: Vec<&Unit> = u.calls.iter().filter_map(|c| work.iter().find(|x| x.name == *c)).collect();
@@ -2515,19 +2618,20 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
                 modular::leaf(&u.face, &u.items, &vocab_items).map_err(|e| format!("{}: {e}", u.file))?;
                 return Err(cannot());
             }
-            let code = crate::direct::code(&u.face, &u.items, &vocab_items).map_err(|e| format!("{}: {e}", u.file))?;
-            let (lib, printed) = prepared.take(&prover, &u.name, &code, &deps2, &Default::default())
+            let (code, hints, plans) = crate::direct::leaf_plan(&u.face, &u.items, &vocab_items).map_err(|e| format!("{}: {e}", u.file))?;
+            let (lib, printed) = prepared.take(&prover, &u.name, &code, &deps2, &hints)
                 .map_err(|e| explain(&u.name, &u.file, "code", &e, &HashMap::new()))?;
             deps2.push(lib.clone());
             codes.insert(u.name.clone(), lib);
             if let Some(ob) = linked.get(&u.name) {
                 deps2.push(ob.clone());
             }
+            rules.include(&lab, &prover, &printed, &mut deps2)?;
             match crate::sepgen::chosen() {
                 true => {
                     let old = crate::direct::proof(&u.face, &u.items, &vocab_items, &printed);
                     crate::sepgen::set_specs(&[&vocab_items, &u.face, &u.items]);
-                    match crate::sepgen::proof(&out, &u.name, &printed) {
+                    match crate::sepgen::leaf_proof(&out, &u.name, &printed, &plans) {
                         Ok(t) => {
                             if !eager_reflect && crate::sepgen::reflects(&printed, &u.name)? {
                                 if !reflecting {
@@ -2716,11 +2820,14 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
         FOCUS.lock().map_err(|e| e.to_string())?.take();
         return crate::focus::run(&prover.exe, &out, name, deps, thy, &label);
     }
-    let slots = crate::pool::Slots::new(&jobs.iter().map(|j| std::fs::metadata(&j.4).map_or(0, |m| m.len())).collect::<Vec<_>>());
-    let results = std::thread::scope(|scope| {
+    let defer = fast() && jobs.last().is_some_and(|job| Some(job.0.as_str()) == inlined);
+    let primary = jobs.len() - usize::from(defer);
+    let weights = jobs.iter().take(primary).map(|j| std::fs::metadata(&j.4).map_or(0, |m| m.len())).collect::<Vec<_>>();
+    let slots = crate::pool::Slots::new(&weights);
+    let mut results = std::thread::scope(|scope| {
         let mut out: Vec<Res<PathBuf>> = vec![];
         {
-            let handles: Vec<_> = jobs
+            let mut schedule = jobs
                 .iter()
                 .zip(retries)
                 .enumerate()
@@ -2734,7 +2841,7 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
                         false => format!("{name} meets its contract"),
                     };
                     scope.spawn(move || {
-                        let _slot = slots.take(i);
+                        let _slot = (i < primary).then(|| slots.take(i));
                         let got = match alt {
                             Some(_) => prover.run_limited(&format!("{name}_body"), deps, thy, &[], &label, Some(sep_secs())),
                             None => prover.run(&format!("{name}_body"), deps, thy, &[], &label),
@@ -2809,15 +2916,40 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
                             (got, None) => got,
                         }
                     })
-                })
-                .collect();
+                });
+            let handles: Vec<_> = schedule.by_ref().take(primary).collect();
             for h in handles {
                 out.push(h.join().unwrap_or_else(|_| Err("a proof thread failed".into())));
+            }
+            if defer {
+                if out.iter().all(Result::is_ok) {
+                    for h in schedule {
+                        out.push(h.join().unwrap_or_else(|_| Err("a proof thread failed".into())));
+                    }
+                } else {
+                    out.push(Err("stopped: another function failed first (PEL_FAST=1)".into()));
+                }
             }
         }
         out
     });
     crate::profile::mark("bodies");
+    if inlined.is_some()
+        && !fast()
+        && std::env::var_os("PEL_OPT").is_none()
+        && std::env::var_os("PEL_NO_SEARCH").is_none()
+        && jobs.last().is_some_and(|j| Some(j.0.as_str()) == inlined)
+        && results.last().is_some_and(Result::is_err)
+        && results.iter().rev().skip(1).all(Result::is_ok)
+    {
+        println!("  could not prove the inlined body, linking the checked calls");
+        inlined = None;
+        jobs.pop();
+        results.pop();
+        units.retain(|u| !u.generated);
+        order.retain(|n| n != inline::NAME);
+        inline::clear(&prover);
+    }
     for ((name, file, _, _, _, _), got) in jobs.iter().zip(&results) {
         crate::label::link(root, &out, name, file, got.is_ok())?;
     }
@@ -2898,7 +3030,7 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
     let claims: Vec<(String, String)> = assumed.iter().map(|(n, _, c)| (format!("pel_{n}"), c.clone())).collect();
     modular::measure(&out, &units.iter().filter(|u| u.given.is_none() && !u.trusted).map(|u| u.name.clone()).collect::<Vec<_>>());
     let main = units.iter().find(|u| u.name == "main").ok_or("no main")?;
-    let modular::Plan { text, batches } = modular::link_project(&main.face, &graph, &claims).map_err(|e| format!("main.pel: {e}"))?;
+    let modular::Plan { text, batches } = modular::link_project(&main.face, &graph, &claims, inlined).map_err(|e| format!("main.pel: {e}"))?;
     let thy = out.join("program.thy");
     crate::pool::write_generated(&thy, &text).map_err(|e| e.to_string())?;
     let mut all = base.clone();
@@ -2917,6 +3049,9 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
             all.extend(lab.libs(&needs("evlogic")).into_iter().chain([lab.one("evlogic")]).filter(|l| !all.contains(l)).collect::<Vec<_>>());
         }
     }
+    all.extend(rules.arithmetic);
+    all.extend(rules.choices);
+    all.extend(rules.branches);
     for name in &order {
         all.push(faces[name].clone());
     }
@@ -2979,11 +3114,16 @@ fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<boo
     };
     let bin = out.join("program.bin");
     let extra = proved_bytes("program_machine_code", "program_machine", &bin);
-    let (facts, program) = std::thread::scope(|scope| {
-        let program = scope.spawn(|| prover.run("program", &all, &thy, &extra, "the linked machine code"));
-        let facts = freedom(root, &prover, &units, &jobs, &bodies, &vocab_items);
-        (facts, program.join().unwrap())
-    });
+    let link = || prover.run("program", &all, &thy, &extra, "the linked machine code");
+    let analyze = || freedom(root, &prover, &units, &jobs, &bodies, &vocab_items);
+    let (facts, program) = if jobs.len() <= 1 || crate::pool::jobs() == 1 {
+        (analyze(), link())
+    } else {
+        std::thread::scope(|scope| {
+            let program = scope.spawn(link);
+            (analyze(), program.join().unwrap())
+        })
+    };
     let facts = facts?;
     let mut started = None;
     if let Some(needs) = text.lines().find_map(|l| l.trim().strip_prefix("pel_main_requires ").and_then(|t| t.strip_suffix(" ==>"))).filter(|_| target == crate::exe::Target::Executable) {
@@ -3472,7 +3612,9 @@ fn freedom(root: &Path, prover: &Prover, units: &[Unit], jobs: &[(String, String
     let reports = crate::freedom::run(&prover.exe, &prover.out, &list)?;
     print!("{}", crate::freedom::table(&reports));
     println!("  freedom: {} function(s), {:.1} s, build/NAME.freedom.json", reports.len(), start.elapsed().as_secs_f64());
-    let pins = crate::freedom::pin(root, &prover.exe, &prover.out, &reports, &uses)?;
+    let generated = units.iter().find(|u| u.generated).map(|u| &u.name);
+    let declared = reports.iter().filter(|r| Some(&r.name) != generated);
+    let pins = crate::freedom::pin(root, &prover.exe, &prover.out, declared, &uses)?;
     let missing: Vec<&String> = reports.iter().flat_map(|r| r.missing.iter()).collect();
     match crate::freedom::exact_mode(root)? {
         Some(why) => println!("  loose mode: {} place(s) left open by the contracts ({why})", missing.len()),

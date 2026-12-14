@@ -1,3 +1,4 @@
+import ctypes
 import os
 from pathlib import Path
 import runpy
@@ -19,7 +20,64 @@ def group_kib(pid, rows):
         family.update(children)
 
 
-def measure(command, *, log, env, cwd, timeout=3600, interval=0.05):
+def darwin_pids(kind, pid):
+    count = 32
+    while True:
+        ids = (ctypes.c_int * count)()
+        size = ctypes.sizeof(ids)
+        used = guard["LIBC"].proc_listpids(kind, pid, ids, size)
+        if used < 0 or used % ctypes.sizeof(ctypes.c_int):
+            raise OSError("cannot sample process list")
+        if used < size:
+            return set(ids[:used // ctypes.sizeof(ctypes.c_int)])
+        count *= 2
+
+
+def darwin_family(pid):
+    group, parent = 2, 6
+    family = darwin_pids(group, pid)
+    if pid not in family:
+        raise ProcessLookupError(pid)
+    pending = list(family)
+    while pending:
+        fresh = darwin_pids(parent, pending.pop()) - family
+        pending.extend(fresh)
+        family.update(fresh)
+    sizes = {}
+    info = (ctypes.c_uint64 * 64)()
+    for p in family:
+        if guard["LIBC"].proc_pid_rusage(p, 2, ctypes.byref(info)) != 0:
+            raise ProcessLookupError(p)
+        sizes[p] = info[8] // 1024
+    return sizes
+
+
+def table_kib(pid):
+    return group_kib(pid, guard["process_table"]())
+
+
+def resident_kib(pid, methods=None):
+    if sys.platform == "darwin" and guard["LIBC"] is not None:
+        for attempt in range(2):
+            try:
+                sizes = darwin_family(pid)
+            except ProcessLookupError as exc:
+                if attempt == 0 and exc.args != (pid,):
+                    if methods is not None:
+                        methods["retry"] += 1
+                    continue
+                break
+            except (OSError, AttributeError):
+                break
+            if methods is not None:
+                methods["direct"] += 1
+            return sum(sizes.values())
+    if methods is not None:
+        methods["table"] += 1
+    return table_kib(pid)
+
+
+def measure(command, *, log, env, cwd, timeout=3600, interval=0.05, sampler=resident_kib):
     done = threading.Event()
     peak = samples = 0
     errors = []
@@ -34,8 +92,7 @@ def measure(command, *, log, env, cwd, timeout=3600, interval=0.05):
         nonlocal peak, samples
         try:
             while not done.is_set():
-                rows = guard["process_table"]()
-                peak = max(peak, group_kib(child.pid, rows))
+                peak = max(peak, sampler(child.pid))
                 samples += 1
                 if time.monotonic() - start > timeout:
                     raise ValueError(f"timeout after {timeout} seconds")
@@ -53,8 +110,8 @@ def measure(command, *, log, env, cwd, timeout=3600, interval=0.05):
         start = time.monotonic()
         child = subprocess.Popen(command, cwd=cwd, env=env, start_new_session=True, stdin=subprocess.DEVNULL,
                                  stdout=output, stderr=subprocess.STDOUT)
-        sampler = threading.Thread(target=watch, daemon=True)
-        sampler.start()
+        observer = threading.Thread(target=watch, daemon=True)
+        observer.start()
         try:
             _, status, usage = os.wait4(child.pid, 0)
             elapsed = time.monotonic() - start
@@ -68,7 +125,7 @@ def measure(command, *, log, env, cwd, timeout=3600, interval=0.05):
                 except subprocess.TimeoutExpired:
                     stop_group(signal.SIGKILL)
                     child.wait()
-            sampler.join()
+            observer.join()
     if errors:
         raise ValueError(f"{log}: {errors[0]}")
     rss = usage.ru_maxrss / (1024 if sys.platform == "darwin" else 1)

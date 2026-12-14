@@ -1,0 +1,6 @@
+pub fn stride(offset: usize, width: usize, index: usize) -> (r: usize)
+    requires offset < 4294967296, width < 4294967296, index < 4294967296
+    ensures r == index * width + offset
+{
+    return offset + index * width;
+}

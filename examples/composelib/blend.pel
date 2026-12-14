@@ -1,0 +1,7 @@
+pub fn blend(x: usize, y: usize, scale: usize, base: usize) -> (r: usize)
+    requires x + y < 18446744073709551616, (x + y) * scale + base < 18446744073709551616
+    ensures r == (x + y) * scale + base
+{
+    let value = pair_scale(y, x, scale);
+    return plus(value, base);
+}

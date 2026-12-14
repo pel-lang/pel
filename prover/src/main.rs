@@ -133,7 +133,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let stack = if cfg!(target_os = "linux") { 512 << 20 } else { 4 << 30 };
     let worker = std::thread::Builder::new().stack_size(stack).spawn(move || {
-        let begun = std::time::SystemTime::now();
+        let begun = (std::time::SystemTime::now(), std::time::Instant::now());
         let what = args.windows(2).find(|w| w[0] == "--save").map(|w| w[1].clone()).or_else(|| args.iter().find(|a| a.ends_with(".thy")).cloned()).unwrap_or_default();
         let got = run(args);
         pel_prover::cert::flush();

@@ -396,3 +396,27 @@ pub fn measures(body: &mut [Stmt]) {
         }
     }
 }
+
+fn test_flag(e: &Expr, flag: &str, value: i128) -> bool {
+    matches!(&e.kind, ExprKind::Bin("==", a, b)
+        if matches!(&a.kind, ExprKind::Var(x) if x == flag) && matches!(b.kind, ExprKind::Num(n) if n == value))
+}
+
+pub(crate) fn continuing<'a>(line: u32, cond: &Expr, measure: &'a Expr) -> Option<(String, &'a Expr)> {
+    let flag = format!("{FLAG}{line}");
+    let ExprKind::Bin("&&", test, _) = &cond.kind else { return None };
+    let ExprKind::If(ended, zero, next) = &measure.kind else { return None };
+    let ExprKind::Bin("+", base, one) = &next.kind else { return None };
+    if test_flag(test, &flag, 0) && test_flag(ended, &flag, 1)
+        && matches!(zero.kind, ExprKind::Num(0)) && matches!(one.kind, ExprKind::Num(1)) {
+        Some((flag, base))
+    } else {
+        None
+    }
+}
+
+pub(crate) fn exit_fact(e: &Expr, flag: &str) -> bool {
+    matches!(&e.kind, ExprKind::Bin("==>", a, _)
+        if matches!(&a.kind, ExprKind::Bin("!=", x, zero)
+            if matches!(&x.kind, ExprKind::Var(v) if v == flag) && matches!(zero.kind, ExprKind::Num(0))))
+}

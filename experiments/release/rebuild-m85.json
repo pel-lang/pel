@@ -1,0 +1,95 @@
+{
+  "schema": "pel-rebuild-1",
+  "passed": true,
+  "jobs": 1,
+  "costs": {
+    "macos": {
+      "status": 0,
+      "wall_s": 173.826951,
+      "cpu_s": 138.835719,
+      "user_s": 134.932183,
+      "system_s": 3.903536,
+      "samples": 1250,
+      "sample_interval_s": 0.05,
+      "group_rss_mib": 1167.359,
+      "maxrss_mib": 1138.594,
+      "peak_mib": 1167.359,
+      "load": [
+        51.259765625,
+        35.12451171875,
+        29.1669921875
+      ]
+    },
+    "linux": {
+      "status": 0,
+      "wall_s": 217.836946,
+      "cpu_s": 130.80937,
+      "user_s": 127.768514,
+      "system_s": 3.040856,
+      "samples": 1323,
+      "sample_interval_s": 0.05,
+      "group_rss_mib": 1164.188,
+      "maxrss_mib": 1137.156,
+      "peak_mib": 1164.188,
+      "load": [
+        32.78076171875,
+        37.68603515625,
+        31.66796875
+      ]
+    }
+  },
+  "kits": {
+    "macos": {
+      "files": 628,
+      "tools": {
+        "pel": "cb2bc776391a3f35469ce844ea632ed46491db50d05f08dcdd5f2248366afc14",
+        "pel-check": "a20e043f126676f30ef592d2eceb9b0464565f42ddb742774d2615150782bf9b",
+        "pel-verify": "532647dc7e699b8a233184d7c14c3dec0240388cc25212191e93bca30d94a12b",
+        "pel-cpu": "86d43dcf58f8beee3f8e3b1847b52d7817cf85fb83802b8f2e8d67905596c4bb",
+        "pel-prover": "97e9e1f8c7d40de7c3d423713394fc251216e8bfdb9e36df6266f1d912e64475"
+      },
+      "manifest": "c412f8ff534b692cfee4ab84d2c315fb3727a93adcbcd15bc79a0c23eed96276",
+      "bytes": 14414857,
+      "expected": "f6d8617d9289e456b2fa07887155beb9f61780b0a9e9f9c87c5ee40db7bed5e5",
+      "rebuilt": "f6d8617d9289e456b2fa07887155beb9f61780b0a9e9f9c87c5ee40db7bed5e5",
+      "different": {}
+    },
+    "linux": {
+      "files": 626,
+      "tools": {
+        "pel": "7a4976a2409d7720701e53d3af80346d797f0b9eb20de7852ff260a987071088",
+        "pel-check": "7f2682910269a4f83ce43174a4eee545e8ecbba8a7186d9d3c303733377458b0",
+        "pel-verify": "cf0a472eb2061046127c9750ed74d501459a3ec13f823c046c5548afcca440c5",
+        "pel-prover": "016c66211a03a4e2ab34496c9ff844ccafc6dc6d9fbdf8bb4c9de12b50e18e0f"
+      },
+      "manifest": "078a8beb735b9b716e52c65363805189d25737013780580a10b4b3373e55abe5",
+      "bytes": 11635153,
+      "expected": "3703ca9d59c5d07be11323a1a37849735859e76bbc690d0744236d58c52ab407",
+      "rebuilt": "3703ca9d59c5d07be11323a1a37849735859e76bbc690d0744236d58c52ab407",
+      "different": {}
+    }
+  },
+  "release": {
+    "manifest_sha256": "24d3c5895dff728b21711e6d1cdb2b7ec81bc897750ad0356c149634e2353c1e",
+    "sources": "4164d2927df73f35ed8802788743cfcfe2fc916d76fcee1f2eb8945dcd0cc6b5",
+    "retained_files": 1349,
+    "archive_sha256": "f6d8617d9289e456b2fa07887155beb9f61780b0a9e9f9c87c5ee40db7bed5e5",
+    "linux_archive_sha256": "3703ca9d59c5d07be11323a1a37849735859e76bbc690d0744236d58c52ab407"
+  },
+  "sources": 2120,
+  "toolchains": {
+    "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+    "cargo": "cargo 1.98.1 (797e8a9bc 2026-08-05)",
+    "go": "go version go1.25.5 darwin/arm64",
+    "python": "Python 3.13.7"
+  },
+  "scratch": {
+    "files": 4764,
+    "distinct_files": 4764,
+    "apparent_bytes": 441650717,
+    "distinct_bytes": 441650717,
+    "allocated_bytes": 458756096,
+    "retained_files": 4764,
+    "retained_bytes": 441650717
+  }
+}

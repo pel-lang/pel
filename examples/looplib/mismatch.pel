@@ -1,0 +1,18 @@
+pub fn mismatch(a: &[u64], b: &[u64]) -> (r: usize)
+    requires a.len() <= b.len()
+    ensures r <= a.len(),
+        r < a.len() ==> a[r] != b[r],
+        forall j in 0..r: a[j] == b[j]
+{
+    let mut i: usize = 0;
+    while i < a.len()
+        invariant i <= a.len(), forall j in 0..i: a[j] == b[j]
+        decreases a.len() - i
+    {
+        if a[i] as usize != b[i] as usize {
+            return i;
+        }
+        i = i + 1;
+    }
+    return i;
+}

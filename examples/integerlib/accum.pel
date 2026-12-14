@@ -1,0 +1,6 @@
+pub fn accum(v: usize, count: usize) -> (r: usize)
+    requires v < 65536, count < 65536
+    ensures r == v * count + v
+{
+    return v * count + v;
+}

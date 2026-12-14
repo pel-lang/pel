@@ -21,6 +21,19 @@ def require(ok, why):
         raise ValueError(why)
 
 
+def rebindings(rows):
+    kept, changed, seconds = [], [], 0.0
+    for row in rows:
+        if row[0] != "rebind":
+            continue
+        require(len(row) == 5 and row[1] and row[4] in ("kept", "changed"), "invalid library check")
+        elapsed = float(row[3])
+        require(math.isfinite(elapsed) and elapsed >= 0, "invalid library check duration")
+        seconds += elapsed
+        (kept if row[4] == "kept" else changed).append(row[1])
+    return dict(kept=sorted(kept), changed=sorted(changed), wall_sum_s=round(seconds, 6))
+
+
 def counts(runs):
     by_status = Counter(r[2] for r in runs)
     n = len(runs)
@@ -219,18 +232,47 @@ def scale_bodies(row, functions):
     return set(done)
 
 
+def scale_layout(result):
+    groups = result.get("link_groups", {})
+    require(len(groups) >= 3 and all(re.fullmatch(r"program_(pack\d+|support)\.holproof", name) for name in groups),
+            "expected grouped link proofs")
+    size = result.get("linked_bytes")
+    require(type(size) is int and size > 0 and size == result.get("edited_linked_bytes")
+            and type(result.get("shifted_linked_bytes")) is int and result["shifted_linked_bytes"] > size,
+            "expected one equal-size and one larger replacement")
+    stages = ("original", "edited", "shifted")
+    require(all(set(result.get(key, {})) == {"checker", "checker.linux", "program.holproof"} for key in stages)
+            and all(len({result[key][path] for key in stages}) == 3 for path in result["original"]),
+            "missing distinct linked outputs")
+    for label, key, count in (("edit", "changed_groups", 0), ("shift", "shifted_groups", 1)):
+        status = result["profiles"][label]["link_groups"]
+        require({n + ".holproof" for n in status} == set(groups)
+                and set(status.values()) <= HITS | {"proved"}, "incomplete link group accounting")
+        proved = sorted(n + ".holproof" for n, s in status.items() if s == "proved")
+        require(len(proved) == count and proved == result.get(key)
+                and all(name.startswith("program_pack") for name in proved), f"{label} changed unexpected link groups")
+        check_replay(label, result.get(label + "_replay"), "go")
+
+
 def assess_scale(result, budget):
-    require(result.get("schema") == "pel-scale-1" and result.get("strict"), "scale budget requires strict checks")
+    require(result.get("schema") in ("pel-scale-1", "pel-scale-2") and result.get("strict") is True, "scale budget requires strict checks")
     require(budget.get("schema") == "pel-scale-budget-1", "unknown scale budget")
     require(result["jobs"] == budget["jobs"] > 0, "wrong scale parallelism")
     require(scale_signature(result["sources"]) == budget["inputs"], "scale inputs changed")
     require(set(budget["reference"]) == set(SCALE), "incomplete scale budget")
     checks, failures, bodies = {}, [], None
-    for name in SCALE:
-        row, expected = result["measurements"][name], budget["reference"][name]
+    layout = budget.get("layout")
+    require(layout in (None, "paired"), "unknown scale layout check")
+    stages = {name: name for name in SCALE}
+    if result["schema"] == "pel-scale-2":
+        require(layout == "paired", "scale budget lacks the layout checks")
+        scale_layout(result)
+        stages.update(shift="edit", shift_replay="edit_replay")
+    for name, reference in stages.items():
+        row, expected = result["measurements"][name], budget["reference"][reference]
         require(row["status"] == int(name == "invalid"), f"{name} exit status changed")
         info = checks[name] = assess_costs(name, [row], expected, budget["limits"], failures)
-        if name in SCALE_BUILD:
+        if reference in SCALE_BUILD:
             profile = result["profiles"][name]
             check_work(name, info, expected, scale_work(profile, name), failures)
             seen = scale_bodies(profile, result["functions"])
@@ -239,14 +281,45 @@ def assess_scale(result, budget):
     return dict(schema=budget["schema"], checks=checks, failures=failures, passed=not failures)
 
 
+def cargo_dependencies(rows, targets):
+    compiler = {"pel/bin", "pel/lib"}
+    prover = {"pel-prover/bin", "pel-cpu/bin", "pel_prover/lib"}
+    optimizer = compiler | {"pel_optimizer/lib"}
+    kernel = prover | {"pel_hol/lib"}
+    require(set(targets) == optimizer | kernel | {"pel_digest/lib"}, "tool dependency graph changed")
+    rebuilt = dict(cold=set(targets), warm=set(), compiler=compiler, optimizer=optimizer,
+                   prover=prover, kernel=kernel)
+    binaries = {key for key in targets if key.endswith("/bin")}
+    previous = {}
+    for name, stale in rebuilt.items():
+        row = rows[name]
+        require({key for key, ok in row["targets"].items() if not ok} == stale,
+                f"wrong Cargo invalidation in {name}")
+        current = row.get("binaries", {})
+        require(current.keys() == binaries and all(isinstance(v, str) and re.fullmatch("[a-f0-9]{64}", v)
+                                                    for v in current.values()), f"invalid executables in {name}")
+        changed = {key for key, value in current.items() if previous.get(key) != value}
+        allowed = stale & binaries
+        required = allowed - ({"pel-cpu/bin"} if name in ("prover", "kernel") else set())
+        require(row.get("changed") == sorted(changed) and required <= changed <= allowed,
+                f"changed executables differ in {name}")
+        previous = current
+
+
 def assess_tools(result, budget):
-    require(result.get("schema") == "pel-toolbench-1", "unknown toolchain benchmark")
-    require(budget.get("schema") == "pel-toolbench-budget-1", "unknown toolchain budget")
+    schema = result.get("schema")
+    require(schema in ("pel-toolbench-1", "pel-toolbench-2"), "unknown toolchain benchmark")
+    require(budget.get("schema") == "pel-toolbench-budget-" + schema[-1], "wrong toolchain budget")
     require(result["jobs"] == budget["jobs"] > 0, "wrong toolchain parallelism")
     profile = budget["profile"]
     trials = result["trials"][profile]
     require(trials, "no toolchain measurements")
     names = ("cold", "warm", "compiler", "prover", "kernel")
+    if schema == "pel-toolbench-2":
+        names += ("optimizer",)
+        for trial in trials:
+            require(trial.keys() == set(names), "incomplete Cargo trial")
+            cargo_dependencies(trial, budget["targets"])
     require(set(budget["reference"]) == set(names), "incomplete toolchain budget")
     checks, failures = {}, []
     for name in names:
@@ -312,7 +385,9 @@ KINDS = {
     "pel-feature-1": ("features.json", assess_feature),
     "pel-devloop-1": ("devloop.json", assess),
     "pel-scale-1": ("scale.json", assess_scale),
-    "pel-toolbench-1": ("toolbench.json", assess_tools),
+    "pel-scale-2": ("scale.json", assess_scale),
+    "pel-toolbench-1": ("toolbench-v1.json", assess_tools),
+    "pel-toolbench-2": ("toolbench.json", assess_tools),
 }
 
 
@@ -331,12 +406,12 @@ def cache_totals(series, name):
         return {key: (sum(t[name][key]["hits"] for t in series["trials"]),
                       sum(t[name][key]["count"] for t in series["trials"]))
                 for key in ("proofs", "bodies", "auxiliary")}
-    if series["schema"] == "pel-scale-1" and name in SCALE_BUILD:
+    if series["schema"] in ("pel-scale-1", "pel-scale-2") and name in (*SCALE_BUILD, "shift"):
         row = series["profiles"][name]
         return dict(proofs=(row["proof_hits"], row["proof_requests"]),
                     bodies=(len(row["reused_bodies"]), series["functions"]),
                     auxiliary=(row["auxiliary_hits"], row["auxiliary_requests"]))
-    if series["schema"] == "pel-toolbench-1":
+    if series["schema"] in ("pel-toolbench-1", "pel-toolbench-2"):
         rows = series["trials"]["iterate"]
         return dict(targets=(sum(t[name]["fresh"] for t in rows), sum(t[name]["count"] for t in rows)))
     return {}
@@ -344,8 +419,12 @@ def cache_totals(series, name):
 
 def compare(previous, current):
     a, b = evaluate(previous)["checks"], evaluate(current)["checks"]
-    require(previous["schema"] == current["schema"] and previous.get("label") == current.get("label")
-            and a.keys() == b.keys(), "incompatible benchmark series")
+    if (previous["schema"], current["schema"]) == ("pel-scale-1", "pel-scale-2"):
+        require(set(a) == set(SCALE) and set(b) == set(SCALE) | {"shift", "shift_replay"},
+                "incompatible scale stages")
+    else:
+        require(previous["schema"] == current["schema"] and previous.get("label") == current.get("label")
+                and a.keys() == b.keys(), "incompatible benchmark series")
     stages = {}
     for name in a:
         costs, caches = {}, {}
@@ -386,7 +465,9 @@ def main():
             print("  ratios to", args.since or "fixed budget reference")
             for name, values in report["checks"].items():
                 caches = ""
-                if diff:
+                if diff and name not in diff:
+                    print(f"  {name} is new. Ratios below use the fixed resource budget.")
+                if name in diff:
                     values = diff[name]["costs"]
                     for k, hits in diff[name]["caches"].items():
                         x, y = hits["before"]

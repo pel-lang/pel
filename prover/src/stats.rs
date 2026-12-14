@@ -72,10 +72,10 @@ pub fn loaded(took: Duration) {
     LOADED.with(|l| l.set(took.as_secs_f64()));
 }
 
-pub fn profile(what: &str, begun: std::time::SystemTime, ok: bool) {
+pub fn profile(what: &str, begun: (std::time::SystemTime, std::time::Instant), ok: bool) {
     let Ok(path) = std::env::var("PEL_PROFILE") else { return };
-    let at = begun.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
-    let wall = begun.elapsed().map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    let at = begun.0.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    let wall = begun.1.elapsed().as_secs_f64();
     let line = format!("prover\t{what}\t{at:.3}\t{wall:.3}\t{:.3}\t{:.2}\t{}\n", LOADED.with(|l| l.get()), cpu(), if ok { "ok" } else { "failed" });
     use std::io::Write;
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {

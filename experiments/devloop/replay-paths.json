@@ -1,0 +1,106 @@
+{
+  "schema": "pel-replay-directories-1",
+  "tools": {
+    "pel": "35108e5c1561cc3ae194f0fdc653818fa60f05217bfad05d4a98f4f03ed7a2fb",
+    "pel-prover": "7188abfce5fc4e3c059a8ce83960cdb3eafdbd0f21e1ad1c0f5c651ff4daacbb",
+    "pel-check": "a20e043f126676f30ef592d2eceb9b0464565f42ddb742774d2615150782bf9b",
+    "pel-verify": "532647dc7e699b8a233184d7c14c3dec0240388cc25212191e93bca30d94a12b"
+  },
+  "checkers": {
+    "old": "ef0c5c8f842b00b2e99e2797b82d3a71be598bf3926b6f82a71f793766df88da",
+    "fixed": "48c8e7f1ce4718875955323160e732de7dbc0600561034fd7acf8e263de2870d"
+  },
+  "first_release": {
+    "inputs_sha256": "b0b3ef953d898a102330e6c2ace471b4325084c436f870f885af1c2a8f26c0ab",
+    "system_wall_s": 2061.61,
+    "passed": false,
+    "reason": "replay differs across trials in replay",
+    "stats_proofs": {
+      "main_body": "2ff6d6c29029e3a5f9c02bad642c4908b19dbf75d5b84a864fcc971d64e01006",
+      "main_code": "ab5ee1423ccab68d55bdf29abd0dcc902e9620ec84a2cbfd9a60894bb2242d9b",
+      "main_face": "c866e7ca277836407221cdf13063e1c4aea8dac382038da2fe0266a3f8ba1f27",
+      "main_facts": "024f19f4b1d5a931c3863d8e5f9f8c57aacacbd740255e443487ed128b4fdd92",
+      "main_shape": "5093c88071c8699b875f6252896a69c02ce6fea88dd9b50768deea59a5435c9d",
+      "program": "e4fd53fb6e6e5411e2affcfb123910b0084c53d38475c53f31d8d5b4e362c2be",
+      "stdin_read_body": "08df3d42f97298be3c5ff2c855be74044581d271bbe22b438fc6c4fa7ecaabd8",
+      "stdin_read_code": "e4fb48ede34f10cd8206eb1c8cad25a3618bba366b7f82bbc5288798205bf2b0",
+      "stdin_read_face": "a139e2897edbfba437a6e0e67efa8b5348d3b61b2e40b6324235ac11f42e5778",
+      "stdin_read_facts": "2e74aef809291b645be414598125887b2a838d24f2cc95c19463cd4d0725aeea",
+      "stdin_read_shape": "189f0d6d736451f8084c7d33e38ba7b3f99bca61404b4bf3aa2819c210623f4c",
+      "traces": "d4177dcc8de5eb9483a727765487e1bbd54161e418f3975fa7caf199a9ae6f64",
+      "vocab_digits": "16a03db820f002df1419ce0de881ed708482d846756428ec998050b4ec23e169"
+    },
+    "replay": [
+      {
+        "wall_s": 4.337412,
+        "cpu_s": 4.820681,
+        "peak_mib": 167.844,
+        "replay": "checked: 50 traces, 4872278 inferences, 135029680 bytes by check.go; 0 traces, 0 inferences, 0 bytes by check.py; unchecked: 0"
+      },
+      {
+        "wall_s": 3.987833,
+        "cpu_s": 4.360501,
+        "peak_mib": 161.359,
+        "replay": "checked: 40 traces, 4538036 inferences, 126226263 bytes by check.go; 0 traces, 0 inferences, 0 bytes by check.py; unchecked: 0"
+      },
+      {
+        "wall_s": 3.895718,
+        "cpu_s": 4.342856,
+        "peak_mib": 162.125,
+        "replay": "checked: 40 traces, 4538036 inferences, 126226263 bytes by check.go; 0 traces, 0 inferences, 0 bytes by check.py; unchecked: 0"
+      }
+    ]
+  },
+  "repro": {
+    "old_direct": {
+      "go": {
+        "traces": 40,
+        "inferences": 4538036,
+        "bytes": 126226263,
+        "distinct": 40,
+        "report_sha256": "fdfc4224f56ca63f5ad04b50f02879f8f133f6abd88d981968d142e1b48440be"
+      }
+    },
+    "old_alias": {
+      "go": {
+        "traces": 50,
+        "inferences": 4872278,
+        "bytes": 135029680,
+        "distinct": 40,
+        "report_sha256": "fdfc4224f56ca63f5ad04b50f02879f8f133f6abd88d981968d142e1b48440be"
+      }
+    },
+    "fixed_direct": {
+      "go": {
+        "traces": 40,
+        "inferences": 4538036,
+        "bytes": 126226263,
+        "distinct": 40,
+        "report_sha256": "fdfc4224f56ca63f5ad04b50f02879f8f133f6abd88d981968d142e1b48440be"
+      },
+      "py": {
+        "traces": 33,
+        "inferences": 4359845,
+        "bytes": 121264091,
+        "distinct": 33,
+        "report_sha256": "17037d8d68630e38242a6d195797f5ed6796bfeeb6b8fe641754556eb6c119c5"
+      }
+    },
+    "fixed_alias": {
+      "go": {
+        "traces": 40,
+        "inferences": 4538036,
+        "bytes": 126226263,
+        "distinct": 40,
+        "report_sha256": "fdfc4224f56ca63f5ad04b50f02879f8f133f6abd88d981968d142e1b48440be"
+      },
+      "py": {
+        "traces": 33,
+        "inferences": 4359845,
+        "bytes": 121264091,
+        "distinct": 33,
+        "report_sha256": "17037d8d68630e38242a6d195797f5ed6796bfeeb6b8fe641754556eb6c119c5"
+      }
+    }
+  }
+}

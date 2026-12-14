@@ -1,0 +1,6 @@
+pub fn join(lo: usize, hi: usize) -> (r: usize)
+    requires hi < 4294967296, lo < 4294967296
+    ensures r == hi * 4294967296 + lo
+{
+    return hi * 4294967296 + lo;
+}
