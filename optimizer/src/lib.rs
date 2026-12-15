@@ -6,6 +6,8 @@ mod copies;
 #[cfg(test)]
 mod frame_tests;
 mod fuse;
+#[cfg(test)]
+mod within_tests;
 mod leaf;
 mod rotate;
 
@@ -19,6 +21,16 @@ static QUIET_MARKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 
 pub fn quiet_marks(on: bool) {
     QUIET_MARKS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+static SEP_WITHIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn sep_within(on: bool) {
+    SEP_WITHIN.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn sep_within_on() -> bool {
+    SEP_WITHIN.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 #[derive(Clone)]
@@ -43,8 +55,9 @@ fn shape(op: &str) -> Option<(&'static [usize], &'static [usize], bool)> {
         "Addw" => (&[0], &[1, 2], false),
         "Cmp" => (&[], &[0, 1], false),
         "CsetEq" | "CsetLo" => (&[0], &[], false),
-        "Ldrb" | "Ldrq" | "Packed" => (&[0], &[1, 2], false),
-        "Strb" | "Strq" | "Store" => (&[], &[0, 1, 2], false),
+        "Ldrb" | "Ldrq" | "Packed" | "Elem" => (&[0], &[1, 2], false),
+        "Strb" | "Strq" | "Store" | "Pairs" => (&[], &[0, 1, 2], false),
+        "Pair" => (&[0, 1], &[2], false),
         "Cbz" => (&[], &[0], true),
         "Branch" | "Beq" | "Bne" | "Blo" | "Bhs" => (&[], &[], true),
         "Ret" | "Fad" | "Fml" => (&[], &[], false),
@@ -96,7 +109,7 @@ impl Ins {
     }
 
     fn pure(&self) -> bool {
-        !self.jumps() && !self.fixed && !["Strb", "Strq", "Cmp"].contains(&self.op.as_str())
+        !self.jumps() && !self.fixed && !["Strb", "Strq", "Pairs", "Cmp"].contains(&self.op.as_str())
     }
 }
 
@@ -111,6 +124,9 @@ fn extended(text: &str) -> Option<Ins> {
             ("Store", vec![*d, *n, *m, *sz]),
         ("Ldsr", [sz @ 1..=3, 1, d, n, m, 3, 0]) if [d, n, m].iter().all(|r| **r < 31) =>
             ("Packed", vec![*d, *n, *m, *sz]),
+        ("AddR", [1, 0, 0, 0, d, n, m, 3]) if [d, n, m].iter().all(|r| **r < 31) => ("Elem", vec![*d, *n, *m]),
+        ("Ldp", [2, 1, t, u, n, 0, 0]) if [t, u, n].iter().all(|r| **r < 31) && t != u => ("Pair", vec![*t, *u, *n]),
+        ("Ldp", [2, 0, t, u, n, 0, 0]) if [t, u, n].iter().all(|r| **r < 31) => ("Pairs", vec![*t, *u, *n]),
         ("Dp1", [sf, opc, d, n]) if *d < 31 && *n < 31 => {
             let sz = match (*sf, *opc) {
                 (0, 1) => 1,
@@ -168,7 +184,7 @@ fn read(list: &[String]) -> Option<Vec<Ins>> {
             out.push(ins);
             continue;
         }
-        if matches!(op.as_str(), "Beq" | "Madd" | "Movwide" | "Csel" | "Packed" | "Store" | "Rev" | "ByteOnes") {
+        if matches!(op.as_str(), "Beq" | "Madd" | "Movwide" | "Csel" | "Packed" | "Store" | "Rev" | "ByteOnes" | "Elem" | "Pair" | "Pairs") {
             return None;
         }
         let mut a: Vec<u128> = words.map(|w| w.parse().ok()).collect::<Option<_>>()?;
@@ -475,6 +491,9 @@ fn render(code: &[Ins], marks: bool) -> Vec<String> {
                 "ByteOnes" => return format!("Ext (LogI 1 1 {} 31 0 0 48)", a[0]),
                 "Store" => return format!("Ext (Ldsr {} 0 {} {} {} 3 0)", a[3], a[0], a[1], a[2]),
                 "Packed" => return format!("Ext (Ldsr {} 1 {} {} {} 3 0)", a[3], a[0], a[1], a[2]),
+                "Elem" => return format!("Ext (AddR 1 0 0 0 {} {} {} 3)", a[0], a[1], a[2]),
+                "Pair" => return format!("Ext (Ldp 2 1 {} {} {} 0 0)", a[0], a[1], a[2]),
+                "Pairs" => return format!("Ext (Ldp 2 0 {} {} {} 0 0)", a[0], a[1], a[2]),
                 "Rev" => return format!("Ext (Dp1 {} {} {} {})", u8::from(a[2] == 3), a[2], a[0], a[1]),
                 "Csel" => return format!("Ext (Csel 1 0 0 {} {} {} {})", a[0], a[1], a[2], a[3]),
                 "Madd" => return format!("Ext (Dp3 1 0 0 {} {} {} {})", a[0], a[1], a[2], a[3]),
@@ -511,6 +530,8 @@ pub struct Hints {
     pub shared_bytes: u16,
     pub shared_copy: u16,
     pub writable_bytes: u16,
+    pub shared_words: u16,
+    pub writable_words: u16,
     pub params: u16,
     pub ghost: u16,
     pub args: Vec<u8>,

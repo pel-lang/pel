@@ -36,6 +36,14 @@ pub(crate) fn sep_bulk() -> bool {
     wide_homes() || std::env::var("PEL_SEP_BULK").as_deref() == Ok("1")
 }
 
+pub(crate) fn sep_pairs() -> bool {
+    sep_bulk() && crate::sepgen::chosen() && (wide_homes() || std::env::var("PEL_SEP_PAIRS").as_deref() == Ok("1"))
+}
+
+pub(crate) fn sep_within() -> bool {
+    sep_bulk() && (wide_homes() || std::env::var("PEL_SEP_WITHIN").as_deref() == Ok("1"))
+}
+
 pub(crate) fn wide_homes() -> bool {
     std::env::var("PEL_OPT").as_deref() == Ok("registers")
 }
@@ -65,6 +73,7 @@ pub(crate) fn shorter(
         _ => Level::Stores,
     };
     let reuse = !timing && crate::sepgen::chosen() && std::env::var("PEL_REUSE_REGS").as_deref() == Ok("1");
+    pel_optimizer::sep_within(!timing && sep_within());
     pel_optimizer::quiet_marks(!timing && (wide_homes() || std::env::var("PEL_MARKS").as_deref() == Ok("quiet")));
     let forward = !timing && std::env::var("PEL_FORWARD").as_deref() == Ok("1");
     let fused = match std::env::var("PEL_FUSE").as_deref() {

@@ -96,6 +96,30 @@ fn packed_bytes(head: &Term, fields: &[Term]) -> Option<bool> {
     }
 }
 
+fn paired(head: &Term, fields: &[Term]) -> Option<&'static str> {
+    let f: Vec<Option<u128>> = fields.iter().map(crate::arith::dest_numeral).collect();
+    if is_const(head, "AddR") && f.len() == 8 && f[..4] == [Some(1), Some(0), Some(0), Some(0)] && f[7] == Some(3) {
+        return Some("Elem");
+    }
+    if !is_const(head, "Ldp") || f.len() != 7 || f[0] != Some(2) || f[5] != Some(0) || f[6] != Some(0) {
+        return None;
+    }
+    match f[1] {
+        Some(1) => Some("Ldp"),
+        Some(0) => Some("Stp"),
+        _ => None,
+    }
+}
+
+fn scaled(base: &Term, start: &Term) -> Option<Term> {
+    let (a, m) = dest_binary("+", base)?;
+    if a != *start {
+        return None;
+    }
+    let (k, i) = dest_binary("*", &m)?;
+    (crate::arith::dest_numeral(&k) == Some(8)).then_some(i)
+}
+
 fn little_endian(t: &Term, count: usize) -> Option<Vec<Term>> {
     let mut out = vec![];
     let mut rest = t.clone();
@@ -368,6 +392,12 @@ impl Context {
                 }
             } else if let Some(load) = packed_bytes(&head, &fields).filter(|_| self.thms.contains_key("cs_store8")) {
                 lemma = super::sepdrive::on(if load { "cs_packed8" } else { "cs_store8" });
+            } else if let Some(pair) = paired(&head, &fields).filter(|_| self.thms.contains_key("cs_stp")) {
+                lemma = super::sepdrive::on(match pair {
+                    "Elem" => "cs_elem",
+                    "Ldp" => "cs_ldp",
+                    _ => "cs_stp",
+                });
             }
         } else if name.as_ref() == "Cmp" && self.thms.contains_key("cs_cmp_sel") {
             let (q, offset) = split_pc(&pc);
@@ -417,6 +447,48 @@ impl Context {
             if let Some(load) = packed_bytes(&head, &fields).filter(|_| lemma.starts_with("cs_packed8") || lemma.starts_with("cs_store8")) {
                 kind = if load { "Ldr8" } else { "Str8" };
                 ext_fields = fields;
+            } else if let Some(pair) = paired(&head, &fields).filter(|_| ["cs_elem", "cs_ldp", "cs_stp"].iter().any(|l| lemma.starts_with(l))) {
+                kind = pair;
+                ext_fields = fields;
+            }
+        }
+        if ["Elem", "Ldp", "Stp"].contains(&kind) {
+            let r = vars.iter().find(|v| base_name(v) == "r").and_then(|v| m.get(v)).cloned().ok_or("symex: no registers")?;
+            let value = rhs(&self.sx_simp(g, defs, &Term::app(&r, &ext_fields[if kind == "Elem" { 5 } else { 4 }])?)?)?;
+            let alias = g.asms.iter().find_map(|(_, t)| t.dest_eq().filter(|(l, _)| **l == value).map(|(_, r)| r.clone()));
+            let base = match alias.or_else(|| self.reg_alias(g, &value)) {
+                Some(a) => a,
+                None => alias_sum(g, &value)?,
+            };
+            let (_, mv) = strip_app(&mem);
+            let xs = mv.first().ok_or("symex: memory is not stars")?;
+            let mut found = None;
+            for (at_k, piece) in pieces(xs).iter().enumerate() {
+                let (c, a) = strip_app(piece);
+                if !(is_const(&c, "Wmu") || kind != "Stp" && is_const(&c, "Wro")) || a.len() != 3 {
+                    continue;
+                }
+                let i = match kind {
+                    "Elem" => (a[0] == base || a[0] == value).then(|| a[0].clone()),
+                    _ => scaled(&base, &a[0]).or_else(|| scaled(&value, &a[0])).or_else(|| {
+                        offset(&base, &a[0], 0).filter(|d| d % 8 == 0).and_then(|d| crate::arith::mk_numeral((d / 8) as u128).ok())
+                    }),
+                };
+                if let Some(i) = i {
+                    found = Some((at_k, a, i));
+                    break;
+                }
+            }
+            let Some((at_k, pa, i)) = found else {
+                return Err(format!("symex: no word piece at {} for {} at {}", show(&base), show(&ins), show(&pc)));
+            };
+            let mut names = vec![("k", crate::arith::mk_numeral(at_k as u128)?), ("a", pa[0].clone()), ("n", pa[1].clone()), ("s", pa[2].clone())];
+            if kind != "Elem" {
+                names.push(("i", i));
+            }
+            for (n, v) in names {
+                let x = vars.iter().find(|x| base_name(x) == n).ok_or("symex: rule variables")?;
+                m.terms.push((x.clone(), v));
             }
         }
         if ["Ldrb", "Strb", "Ldrq", "Strq", "Ldrx", "Strx", "Ldr8", "Str8"].contains(&kind) {
@@ -1459,6 +1531,48 @@ mod tests {
         assert_eq!(little_endian(&bytes[0], 8), None);
         let wrong = num_op("+", &bytes[0], &num_op("*", &mk_numeral(255)?, &bytes[1])?)?;
         assert_eq!(little_endian(&wrong, 2), None);
+        Ok(())
+    }
+
+    #[test]
+    fn paired_forms_and_scaled_addresses() -> Res<()> {
+        use crate::arith::{mk_numeral, num};
+        use pel_hol::thm::{define, define_type};
+
+        let t = term("T")?;
+        define_type("num", "pair_abs", "pair_rep", &Thm::refl(&t)?)?;
+        let x = Term::var("x", num())?;
+        let y = Term::var("y", num())?;
+        let op = Term::abs(&x, &Term::abs(&y, &x)?)?;
+        define("+", &op)?;
+        define("*", &op)?;
+        let abs = Term::constant("pair_abs", Type::fun(Type::bool(), num()))?;
+        define("0", &Term::app(&abs, &t)?)?;
+        define("BIT0", &Term::abs(&x, &x)?)?;
+        define("BIT1", &Term::abs(&x, &x)?)?;
+        let numbers = |f: &[u128]| f.iter().map(|n| mk_numeral(*n)).collect::<Res<Vec<_>>>();
+        define("AddR", &mk_numeral(0)?)?;
+        define("Ldp", &mk_numeral(0)?)?;
+        let add = Term::constant("AddR", num())?;
+        let ldp = Term::constant("Ldp", num())?;
+        assert_eq!(paired(&add, &numbers(&[1, 0, 0, 0, 12, 0, 11, 3])?), Some("Elem"));
+        assert_eq!(paired(&ldp, &numbers(&[2, 1, 11, 13, 12, 0, 0])?), Some("Ldp"));
+        assert_eq!(paired(&ldp, &numbers(&[2, 0, 11, 13, 12, 0, 0])?), Some("Stp"));
+        for bad in [[1, 0, 0, 0, 12, 0, 11, 2], [0, 0, 0, 0, 12, 0, 11, 3], [1, 1, 0, 0, 12, 0, 11, 3], [1, 0, 1, 0, 12, 0, 11, 3], [1, 0, 0, 1, 12, 0, 11, 3]] {
+            assert_eq!(paired(&add, &numbers(&bad)?), None);
+        }
+        for bad in [[0, 1, 11, 13, 12, 0, 0], [2, 2, 11, 13, 12, 0, 0], [2, 1, 11, 13, 12, 1, 0], [2, 1, 11, 13, 12, 0, 8]] {
+            assert_eq!(paired(&ldp, &numbers(&bad)?), None);
+        }
+        assert_eq!(paired(&add, &numbers(&[2, 1, 11, 13, 12, 0, 0])?), None);
+        assert_eq!(paired(&ldp, &numbers(&[1, 0, 0, 0, 12, 0, 11, 3])?), None);
+        let a = Term::var("a", num())?;
+        let i = Term::var("i", num())?;
+        let base = num_op("+", &a, &num_op("*", &mk_numeral(8)?, &i)?)?;
+        assert_eq!(scaled(&base, &a), Some(i.clone()));
+        assert_eq!(scaled(&base, &i), None);
+        assert_eq!(scaled(&num_op("+", &a, &num_op("*", &mk_numeral(4)?, &i)?)?, &a), None);
+        assert_eq!(scaled(&a, &a), None);
         Ok(())
     }
 

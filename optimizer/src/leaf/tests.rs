@@ -92,6 +92,35 @@ fn run(code: &[Ins], mut reg: [u64; 16], bits: u64) -> Trace {
                     _ => unreachable!(),
                 }
             }
+            "Ldrq" | "Pair" => {
+                let first = if op == "Pair" { get(2) } else { get(1).wrapping_add(get(2).wrapping_mul(8)) };
+                let count = if op == "Pair" { 2 } else { 1 };
+                for k in 0..count {
+                    let start = first.wrapping_add(8 * k);
+                    let mut bytes = [0u8; 8];
+                    for (i, byte) in bytes.iter_mut().enumerate() {
+                        let address = start.wrapping_add(i as u64);
+                        let value = visits
+                            .iter()
+                            .rev()
+                            .find_map(|&(at, v)| if address == at { v } else { None });
+                        *byte = value.unwrap_or(address ^ bits) as u8;
+                        visits.push((address, None));
+                    }
+                    reg[a[k as usize] as usize] = u64::from_le_bytes(bytes);
+                }
+            }
+            "Strq" | "Pairs" => {
+                let first = if op == "Pairs" { get(2) } else { get(1).wrapping_add(get(2).wrapping_mul(8)) };
+                let count = if op == "Pairs" { 2 } else { 1 };
+                for k in 0..count {
+                    let start = first.wrapping_add(8 * k);
+                    for (i, v) in reg[a[k as usize] as usize].to_le_bytes().into_iter().enumerate() {
+                        visits.push((start.wrapping_add(i as u64), Some(u64::from(v))));
+                    }
+                }
+            }
+            "Elem" => reg[dest] = get(1).wrapping_add(get(2).wrapping_mul(8)),
             "Ldrb" => {
                 let addr = get(1).wrapping_add(get(2));
                 let value = visits

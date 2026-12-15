@@ -4,5 +4,7 @@
   "after": "registers_batch",
   "optimized": "registers",
   "stable": [],
-  "expanded": []
+  "expanded": [
+    "gather64"
+  ]
 }

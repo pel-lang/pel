@@ -1,4 +1,4 @@
-use super::{temp, Hints, Ins};
+use super::{sep_within_on, temp, Hints, Ins};
 
 fn plain(op: &str, a: &[u128]) -> Ins {
     Ins {
@@ -136,10 +136,10 @@ fn fill(code: &[Ins], head: usize, tail: usize, hints: &Hints) -> Option<Vec<Ins
     Some(output)
 }
 
-fn forward(
+fn forward<const N: usize>(
     output: &mut Vec<Ins>,
     body: &[Ins],
-    chunk: [Ins; 2],
+    chunk: [Ins; N],
     scratch: [u128; 2],
     width: u128,
 ) -> Option<()> {
@@ -165,9 +165,15 @@ fn forward(
     Some(())
 }
 
-fn copy(code: &[Ins], head: usize, tail: usize, hints: &Hints, size: u128) -> Option<Vec<Ins>> {
+fn copy(code: &[Ins], head: usize, tail: usize, hints: &Hints, size: u128, wide: bool) -> Option<Vec<Ins>> {
     let keep = hints.leaf.as_ref()?.keep;
-    let width = 1 << size;
+    let width = if wide { 2 } else { 1 << size };
+    let (loads, stores) = if wide { ("Ldrq", "Strq") } else { ("Ldrb", "Strb") };
+    let (shared, writable) = if wide {
+        (hints.shared_words, hints.writable_words)
+    } else {
+        (hints.shared_copy, hints.writable_bytes)
+    };
     let test = &code[head];
     if test.op != "Cmp"
         || code[head + 1].op != "Bhs"
@@ -180,14 +186,14 @@ fn copy(code: &[Ins], head: usize, tail: usize, hints: &Hints, size: u128) -> Op
     let load = &code[tail - 3];
     let store = &code[tail - 2];
     let step = &code[tail - 1];
-    if load.op != "Ldrb" || store.op != "Strb" || step.op != "Addi" || step.a != [index, index, 1] {
+    if load.op != loads || store.op != stores || step.op != "Addi" || step.a != [index, index, 1] {
         return None;
     }
     let (value, src, read) = (load.a[0], load.a[1], load.a[2]);
     let (dst, write) = (store.a[1], store.a[2]);
     let fixed = [index, count, src, dst];
-    if hints.shared_copy & (1 << src) == 0
-        || hints.writable_bytes & (1 << dst) == 0
+    if shared & (1 << src) == 0
+        || writable & (1 << dst) == 0
         || store.a[0] != value
         || !temp(value)
         || keep & (1 << value) != 0
@@ -239,8 +245,18 @@ fn copy(code: &[Ins], head: usize, tail: usize, hints: &Hints, size: u128) -> Op
     let mut free = scratch(code, keep);
     let (stride, left) = (free.next()?, free.next()?);
     let mut output = code[..head].to_vec();
-    let chunk = [plain("Packed", &[value, src, read, size]), plain("Store", &[value, dst, write, size])];
-    forward(&mut output, &code[head..tail], chunk, [stride, left], width)?;
+    if wide {
+        let chunk = [
+            plain("Elem", &[stride, src, read]),
+            plain("Pair", &[value, left, stride]),
+            plain("Elem", &[stride, dst, write]),
+            plain("Pairs", &[value, left, stride]),
+        ];
+        forward(&mut output, &code[head..tail], chunk, [stride, left], width)?;
+    } else {
+        let chunk = [plain("Packed", &[value, src, read, size]), plain("Store", &[value, dst, write, size])];
+        forward(&mut output, &code[head..tail], chunk, [stride, left], width)?;
+    }
     output.extend_from_slice(&code[tail + 1..]);
     Some(output)
 }
@@ -340,7 +356,7 @@ pub(super) fn copies(code: &mut Vec<Ins>, hints: &Hints) -> bool {
 }
 
 fn expand(code: &mut Vec<Ins>, hints: &Hints, only_copies: bool) -> bool {
-    if hints.writable_bytes == 0 || code.len() > 64 {
+    if hints.writable_bytes == 0 && hints.writable_words == 0 || code.len() > 64 {
         return false;
     }
     if code.iter().any(|ins| ins.fixed || ins.uses().into_iter().chain(ins.defs()).any(|r| r >= 16)) {
@@ -351,7 +367,7 @@ fn expand(code: &mut Vec<Ins>, hints: &Hints, only_copies: bool) -> bool {
         return false;
     };
     if let Some(second) = edges.next() {
-        if only_copies {
+        if only_copies && !sep_within_on() {
             return false;
         }
         let Some(proposal) = within(code, hints, (head, tail), second) else {
@@ -368,7 +384,9 @@ fn expand(code: &mut Vec<Ins>, hints: &Hints, only_copies: bool) -> bool {
         return false;
     }
     let proposal = if hints.shared_copy != 0 && span >= 5 && code[tail - 3].op == "Ldrb" {
-        copy(code, head, tail, hints, 3)
+        copy(code, head, tail, hints, 3, false)
+    } else if hints.shared_words != 0 && span >= 5 && code[tail - 3].op == "Ldrq" {
+        copy(code, head, tail, hints, 3, true)
     } else if only_copies {
         None
     } else {

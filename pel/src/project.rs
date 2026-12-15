@@ -1039,7 +1039,22 @@ impl InstructionRules {
                     self.instructions.insert("packedsteps", vec![file]);
                 }
                 deps.extend(self.instructions["packedsteps"].iter().cloned());
+                if crate::opt::sep_within() {
+                    if !self.instructions.contains_key("withinsteps") {
+                        let uses = lab.libs(&needs("pieces"));
+                        let file = lab.extend_with(prover, "withinsteps", uses, include_str!("../../prover/theories/withinsteps.thy"), "overlapping byte copy rules")?;
+                        self.instructions.insert("withinsteps", vec![file]);
+                    }
+                    deps.extend(self.instructions["withinsteps"].iter().cloned());
+                }
             }
+        }
+        if crate::opt::sep_pairs() && (printed.contains("Ext (Ldp ") || printed.contains("Ext (AddR ")) {
+            if !self.instructions.contains_key("pairsteps") {
+                let file = lab.extend_with(prover, "pairsteps", lab.libs(&needs("pieces")), include_str!("../../prover/theories/pairsteps.thy"), "ARM64 paired word separation rules")?;
+                self.instructions.insert("pairsteps", vec![file]);
+            }
+            deps.extend(self.instructions["pairsteps"].iter().cloned());
         }
         if crate::direct::bulk_update(printed) {
             let mut uses = lab.libs(&quiet());

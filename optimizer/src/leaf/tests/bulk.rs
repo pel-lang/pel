@@ -445,3 +445,75 @@ fn flow_bulk_expands_only_copies() {
     let mut code = read(&within_program()).unwrap();
     assert!(!crate::bulk::copies(&mut code, &unique()));
 }
+
+fn word_program() -> Vec<String> {
+    [
+        "Movz 8 0", "Cmp 8 6", "Bhs 28", "Add 10 5 8", "Add 11 2 8", "Ldrq 11 0 11", "Strq 11 3 10",
+        "Addi 8 8 1", "Branch 18446744073709551588", "Mov 0 6", "Ret",
+    ]
+    .iter()
+    .map(|s| (*s).into())
+    .collect()
+}
+
+fn words() -> Hints {
+    Hints {
+        shared_words: 1,
+        writable_words: 1 << 3,
+        leaf: Some(Leaf { keep: 0x1ff, exits: 0 }),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn word_copies_move_two_elements_per_step() {
+    let mut seed = 0x5eed_0f_9a1e_5u64;
+    let source = word_program();
+    let before = read(&source).unwrap();
+    let listing = optimize(&source, &words(), Level::FlowBulk, false).unwrap().0;
+    assert_eq!(listing.iter().filter(|t| t.starts_with("Ext (Ldp 2 1 ")).count(), 1);
+    assert_eq!(listing.iter().filter(|t| t.starts_with("Ext (Ldp 2 0 ")).count(), 1);
+    assert_eq!(listing.iter().filter(|t| t.starts_with("Ext (AddR 1 0 0 0 ")).count(), 2);
+    let parsed = read(&listing).unwrap();
+    assert_eq!(render(&parsed, false), listing);
+    for ins in parsed.iter().filter(|ins| ins.op == "Pair") {
+        assert_ne!(ins.a[0], ins.a[1]);
+    }
+    for n in 0..=9u64 {
+        for start in 0..=3u64 {
+            for at in 0..=3u64 {
+                let mut regs = inputs(&mut seed);
+                regs[0] = 0x1000 + (draw(&mut seed) & 0xff) * 8;
+                regs[3] = 0x9000 + (draw(&mut seed) & 0xff) * 8;
+                regs[2] = start;
+                regs[5] = at;
+                regs[6] = n;
+                let salt = draw(&mut seed);
+                let expected = run(&before, regs, salt);
+                let got = run(&parsed, regs, salt);
+                assert_eq!(expected.ret, got.ret);
+                let mut visits = got.visits;
+                let mut reference = expected.visits;
+                visits.sort_unstable();
+                reference.sort_unstable();
+                assert_eq!(visits, reference);
+            }
+        }
+    }
+}
+
+#[test]
+fn word_copies_need_both_word_hints() {
+    let source = word_program();
+    for hints in [
+        Hints { shared_words: 0, ..words() },
+        Hints { writable_words: 0, ..words() },
+        Hints { shared_words: 1 << 3, ..words() },
+        Hints { writable_words: 1, ..words() },
+    ] {
+        let mut code = read(&source).unwrap();
+        assert!(!crate::bulk::copies(&mut code, &hints));
+    }
+    let mut bytes = read(&source).unwrap();
+    assert!(!crate::bulk::copies(&mut bytes, &hints()));
+}

@@ -701,7 +701,7 @@ fn closer(n: &str, s: &Shape) -> String {
     let plain = format!("assumption | hfrw | {{ hfrw; assumption }} | arith | {{ hfrw; arith }} | {{ intro; absurd }} | {{ intro; clash }} | {{ intro; arith }} | {{ hfrw; simp [sq_at_put_if, sq_len_put]; {{ {fin} }} }} | {{ simp [sq_at_put_if, sq_len_put]; {{ {fin} }} }} | insts");
     let folded = format!("{{ once {{ unfold [pel_{n}_ensures_def] }}; regs; conjs >> {{ {plain} | {{ intro; conjs >> {{ {plain} }} }} }} }}");
     format!(
-        "{{ intro1; intro1; intro1; intro1; intro1; take \"hb\"; take \"rb\"; take \"st\"\n    \
+        "{}{{ intro1; intro1; intro1; intro1; intro1; take \"hb\"; take \"rb\"; take \"st\"\n    \
          unfold_at st [emp_def, stars_iff, all_ok_def, pok_def, reads_def, readq_def, spread_def, sunders_def, sunder_def, mutable_def, pbase_def, plen_def, feet_d_def, feet_e_def, foot_d_def, foot_e_def]\n    \
          unfold [fpost_def, mpc_def, regs_def, memory_def]\n    \
          conjs\n    \
@@ -709,6 +709,10 @@ fn closer(n: &str, s: &Shape) -> String {
          {{ repeat {{ apply abi_low {{ arith }} }}; {{ apply abi_same | assumption }} }}\n    \
          {{ apply_some cq >> {{ assumption | {{ apply rb }} | {{ intro; simp [] }} | {} | {FOLDED} | {{ intro; auto }} }} }} }} | \
          {{ repeat {{ apply abi_low {{ arith }} }}; {{ apply abi_same | assumption }} }} | arith | {{ diffs; arith }} | {} | {{ simp [UPDATE_def, sq_put_def]; {{ assumption | arith | {{ diffs; arith }} | auto }} }} | {} | {{ have ab0 \"1 <= 0\" {{ arith }}; have ab1 \"~(1 <= 0)\" {{ arith }}; absurd }}",
+        match crate::opt::sep_within() {
+            true => "{ rewrite [put8_off, put8_at]; simp [UPDATE_def, sq_len_put]; intro; apply if_eq_cases >> { intro; { insts | { diffs; insts } | { prune; insts } | { prune; diffs; insts } | arith | { diffs; arith } | { apply if_eq_cases >> { intro; { insts | { diffs; insts } | { prune; insts } | { prune; diffs; insts } | arith | { diffs; arith } | { apply if_eq_cases >> { intro; { insts | { diffs; insts } | { prune; insts } | { prune; diffs; insts } | arith | { diffs; arith } | { apply if_eq_cases >> { intro; { insts | { diffs; insts } | { prune; insts } | { prune; diffs; insts } | arith | { diffs; arith } } } } } } } } } } } } } | ",
+            false => "",
+        },
         crate::sepclose::ens(n, &sp, "UPDATE_def"),
         crate::sepclose::cond(n, &sp, "UPDATE_def"),
         crate::sepclose::post(n, &sp),

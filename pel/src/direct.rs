@@ -100,10 +100,26 @@ pub(crate) fn leaf_plan(face: &[Item], items: &[Item], known: &[Item]) -> Res<(S
     } else {
         0
     };
+    let (mut shared_words, mut writable_words) = (0, 0);
+    if crate::opt::sep_pairs() && f.params.iter().any(|(_, ty)| matches!(ty, crate::syntax::Type::Slice(true, t, _) if t == "u64")) {
+        let signature = crate::lower::signature(f)?;
+        if let [n] = signature.unique.as_slice() {
+            if *n < 16 && signature.wide.contains(n) {
+                writable_words = 1 << n;
+                for r in signature.shared {
+                    if r < 16 && signature.wide.contains(&r) {
+                        shared_words |= 1 << r;
+                    }
+                }
+            }
+        }
+    }
     let hints = crate::opt::Hints {
         shared_bytes,
         shared_copy,
         writable_bytes,
+        shared_words,
+        writable_words,
         leaf: Some(crate::opt::Leaf { keep, exits }),
         scalar: f.params.iter().all(|(_, t)| matches!(t, crate::syntax::Type::Name(_, None))),
         ..Default::default()
