@@ -422,6 +422,10 @@ qed
 
 primrec blen: blen End = 0 /\ (!b x. blen (Byte b x) = blen x + 1);
 
+theorem blen_block: !b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 xs.
+  blen (Byte b0 (Byte b1 (Byte b2 (Byte b3 (Byte b4 (Byte b5 (Byte b6 (Byte b7 (Byte b8 (Byte b9 (Byte b10 (Byte b11 (Byte b12 (Byte b13 (Byte b14 (Byte b15 xs)))))))))))))))) = blen xs + 16
+proof intro; simp [add_assoc]; arith qed
+
 theorem reach_here: !f R W s (P:mach -> bool). P s ==> ?u. reaches f R W s u /\ P u
 proof intro; exists "s"; split { apply reaches_rule1 } { assumption } qed
 

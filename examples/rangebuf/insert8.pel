@@ -1,0 +1,14 @@
+pub fn insert8(s: &mut [u8], used: usize, pos: usize, count: usize, value: usize) -> (r: usize)
+    requires pos <= used, used <= s.len(), value < 256
+    ensures
+        count > s.len() - used ==> r == 0 && s == old(s),
+        count <= s.len() - used ==> r == 1,
+        count <= s.len() - used ==> forall j in 0..count: s[pos + j] == value,
+        count <= s.len() - used ==> forall j in 0..used - pos: s[pos + count + j] == old(s)[pos + j],
+        count <= s.len() - used ==> forall j in 0..s.len(): j < pos || j >= used + count ==> s[j] == old(s)[j]
+{
+    if count > s.len() - used { return 0; }
+    let shifted = copy_within::<u8>(s, pos, pos + count, used - pos);
+    let written = fill_range::<u8>(s, pos, count, value as u8);
+    return 1;
+}

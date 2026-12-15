@@ -51,8 +51,40 @@ pub fn note(items: &[Item]) {
     });
 }
 
+fn expr(e: &Expr) -> bool {
+    !crate::value::walk(e, &mut |e| match &e.kind {
+        ExprKind::Cast(_, name) | ExprKind::Call(name, _) => !name.starts_with("f64"),
+        _ => true,
+    })
+}
+
+fn block(body: &[Stmt]) -> bool {
+    body.iter().any(|s| match &s.kind {
+        StmtKind::Let(_, _, ty, e) => ty.as_deref() == Some("f64") || expr(e),
+        StmtKind::Assign(_, e) | StmtKind::Return(e) | StmtKind::Assert(e) => expr(e),
+        StmtKind::Store(_, i, e) => expr(i) || expr(e),
+        StmtKind::If(c, a, b) => expr(c) || block(a) || block(b),
+        StmtKind::While(c, invs, m, b) => expr(c) || invs.iter().any(expr) || expr(m) || block(b),
+        StmtKind::Match(e, arms) => expr(e) || arms.iter().any(|(_, b)| block(b)),
+        StmtKind::Call(name, args) => name.starts_with("f64") || args.iter().any(expr),
+        StmtKind::Array(..) | StmtKind::ReturnUnit | StmtKind::Break => false,
+    })
+}
+
 fn uses(items: &[Item]) -> bool {
-    format!("{items:?}").contains("\"f64")
+    let float = |(_, t): &(String, Type)| kind(t) != K::Other;
+    items.iter().any(|item| match item {
+        Item::Fn(f) => {
+            f.params.iter().any(float) || f.result.as_ref().is_some_and(float)
+                || f.requires.iter().chain(&f.ensures).chain(&f.measure).any(expr)
+                || f.body.as_deref().is_some_and(block)
+        }
+        Item::Spec(d) => {
+            d.result == "f64" || d.params.iter().any(float)
+                || d.measure.as_ref().is_some_and(expr) || expr(&d.body)
+        }
+        Item::Import(..) | Item::Enum(_) | Item::Type(_) => false,
+    })
 }
 
 struct Pass {
@@ -364,4 +396,31 @@ pub fn erase(items: Vec<Item>) -> Res<Vec<Item>> {
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_conversions_are_checked_without_a_float_signature() -> Res<()> {
+        let items = crate::syntax::parse("fn bits(x: u64) -> (r: u64) { return f64_bits(f64_from(x)); }")?;
+        let [Item::Fn(f)] = items.as_slice() else { panic!() };
+        let [s] = f.body.as_deref().unwrap() else { panic!() };
+        assert!(matches!(&s.kind, StmtKind::Return(Expr { kind: ExprKind::Var(x), .. }) if x == "x"));
+        let bad = crate::syntax::parse("fn bad(x: u64) -> (r: u64) { if x == 0 { return f64_bits(x); } return x; }");
+        assert!(bad.unwrap_err().contains("f64_bits takes one f64"));
+        Ok(())
+    }
+
+    #[test]
+    fn declarations_and_loop_annotations_trigger_float_lowering() -> Res<()> {
+        let items = crate::syntax::parse("fn identity(x: f64) -> (r: f64) { return x; }")?;
+        let [Item::Fn(f)] = items.as_slice() else { panic!() };
+        assert!(matches!(&f.params[0].1, Type::Name(n, _) if n == "u64"));
+        assert!(matches!(&f.result, Some((_, Type::Name(n, _))) if n == "u64"));
+        let bad = crate::syntax::parse("fn bad_loop(x: u64) -> (r: u64) { while x > 0 invariant f64_bits(x) == x decreases x { break; } return x; }");
+        assert!(bad.unwrap_err().contains("f64_bits takes one f64"));
+        Ok(())
+    }
 }

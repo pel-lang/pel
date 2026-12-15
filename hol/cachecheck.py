@@ -84,6 +84,7 @@ def check(trial, result):
     model = used_library("main_body", "arm").parent
     extension = used_library("xprogram", "x86").parent
     rebind(trial, result, model / "base.lib")
+    image_reads(trial, result, model / "base.lib")
     clone = index("another location")
     cached("moved", clone, original)
     trial.env.pop("PEL_PREVIEW")
@@ -236,7 +237,8 @@ def check(trial, result):
     require(len(groups) == trial.rows["split"]["bodies"]["count"] and packed["code"] == original["code"]
             and trial.rows["split"]["bodies"]["rate"] == 1, "partitioning changed the code or repeated a body proof")
     trial.run("split_roundtrip", *PY, ROOT / "hol/roundtrip.py", linked, linked / "build")
-    trial.replay("split_replay", linked)
+    binding = ("--image", linked / "build/program.holproof", "program_machine", linked / "build/program.bin")
+    trial.replay("split_replay", linked, binding)
     regrouped = trial.build("regroup", linked, PEL_LINK_GROUP="2")
     require(regrouped["code"] == original["code"], "regrouping changed the code")
     require(0 < len(list((linked / "build").glob("program_pack*.holproof"))) < len(groups),
@@ -249,17 +251,20 @@ def check(trial, result):
     miss("shift_pending", linked, PEL_LINK_GROUP="2")
     shifted = trial.build("shift", linked, PEL_LINK_GROUP="2")
     delta = binary.stat().st_size - before
-    changed = sorted(k for k, v in regrouped["proof_sha256"].items() if k.startswith("program_pack")
-                     and shifted["proof_sha256"][k] != v)
-    require(delta != 0 and len(changed) == len(list((linked / "build").glob("program_pack*.holproof")))
+    packed_names = sorted(k for k in regrouped["proof_sha256"] if k.startswith("program_pack"))
+    changed = [k for k in packed_names if regrouped["proof_sha256"][k] != shifted["proof_sha256"][k]]
+    stable = [k for k in packed_names if k not in changed]
+    searched = trial.rows["shift"]["proofs"]["searched"]
+    require(delta != 0 and changed == ["program_pack0"] and stable
+            and all(k not in searched for k in stable) and "program_pack0" in searched
             and trial.rows["shift"]["bodies"]["searched"] == ["main"]
             and all(shifted["code"][k] != v for k, v in original["code"].items()),
-            "changing the size of the entry point did not relocate every group")
-    trial.replay("shift_replay", linked)
+            "an entry size change should move and reuse all later link groups")
+    trial.replay("shift_replay", linked, binding)
     main.write_text(entry)
     require(trial.build("unshift", linked, PEL_LINK_GROUP="2", PEL_NO_SEARCH="1") == regrouped
             and trial.rows["unshift"]["prover_processes"] == 0, "could not restore the original placement")
-    result["relocated_groups"] = dict(delta=delta, changed=changed)
+    result["relocated_groups"] = dict(delta=delta, changed=changed, stable=stable)
     require(trial.build("unsplit", linked, PEL_LINK_GROUP="0", PEL_NO_SEARCH="1") == original,
             "changing back to a single proof did not recover the original outputs")
     require(not list((linked / "build").glob("program_pack*.lib"))
@@ -349,6 +354,92 @@ def check(trial, result):
     miss("capacity_miss", index("evicted"), **settings)
     require(trial.build("small_cache_again", index("refilled"), **settings) == original, "recovery changed a proof")
     check_quota(proofs, result["quota_mib"])
+
+
+def image_reads(trial, result, base):
+    root = trial.work / "image reads"
+    root.mkdir()
+    prover = trial.tools / "pel-prover"
+    types = "datatype bytes = End | Byte num bytes;\n"
+    equations = r"""primrec join:
+  (!y. join End y = y) /\
+  (!b x y. join (Byte b x) y = Byte b (join x y));
+"""
+    chunks = "define chunk = Byte 7 (Byte 0 End);\ndefine tail = Byte 255 End;\n"
+
+    def library(name, text, dependency=None, extract=False):
+        path = root / (name + ".thy")
+        path.write_text(text)
+        lib, trace = path.with_suffix(".lib"), path.with_suffix(".holproof")
+        uses = ("--use", dependency) if dependency else ()
+        emit = ("--bytes", "image", path.with_suffix(".bin")) if extract else ()
+        claims = ("image_fact",) if dependency else ()
+        trial.run("image_" + name, prover, "--use", base, *uses, "--save", lib, path, *emit, "--export", trace,
+                  *claims, PEL_CHECK_READS="1")
+        return lib
+
+    def replay(name, provider, body, expected=None, reject=None):
+        script = "define image = " + body + ";\ntheorem image_fact: image = image\nproof simp qed\n"
+        lib = library(name, script, provider, expected is not None)
+        files = [p.with_suffix(".holproof") for p in (base, provider, lib)]
+        if expected is not None:
+            require(lib.with_suffix(".bin").read_bytes() == expected, "prover extracted the wrong bytes")
+        for kernel, command in (("go", (trial.tools / "pel-check",)), ("py", (*PY, trial.checkers / "check.py"))):
+            binary = root / f"{name}-{kernel}.bin"
+            trial.run(f"image_{name}_{kernel}", *command, *files, "image", binary, reject=reject)
+            if reject:
+                require(not binary.exists(), f"{kernel} wrote bytes without a checked concatenation")
+            else:
+                require(binary.read_bytes() == expected, f"{kernel} extracted the wrong bytes")
+        return lib
+
+    original = library("chunks", types + equations + chunks)
+    revised = library("revised", types + equations + chunks.replace("Byte 7 ", "Byte 8 "))
+    other = library("other", types + equations + chunks + "define untouched = T;\n")
+    fake = library("wrong", types + "define join (x:bytes) (y:bytes) = x;\n" + chunks)
+    expression = "Byte 1 (join (join (join chunk End) tail) (join chunk End))"
+    joined = replay("joined", original, expression, bytes([1, 7, 0, 255, 7, 0]))
+    require(all("read d " + n + " " in joined.read_text() for n in ("chunk", "tail")),
+            "byte extraction did not record all definitions")
+    trial.run("image_still", prover, "--use", base, "--use", other, "--still", joined)
+    previous = sha(joined)
+    trial.run("image_changed", prover, "--use", base, "--use", revised, "--still", joined,
+              reject="the definition of chunk changed")
+    require(sha(joined) == previous, "failed image rebind modified the saved library")
+    different = replay("different", revised, expression, bytes([1, 8, 0, 255, 8, 0]))
+    replay("wrong_join", fake, expression, reject="missing checked byte concatenation equations")
+    replay("large_byte", original, "join chunk (Byte 256 End)", reject="expected a byte")
+    replay("nested", original, "join (join (join (join chunk End) tail) End) tail",
+           reject="expected a list of blocks of byte fragments")
+    graph = root / "images.list"
+    b, p, c = [str(x.with_suffix(".holproof")) for x in (base, original, joined)]
+    graph.write_text("".join(json.dumps(v) + "\n" for v in ([b], [p, b], [c, b, p])))
+    for kernel, command in (("go", (trial.tools / "pel-check",)), ("py", (*PY, trial.checkers / "check.py"))):
+        args = (*command, "--graph", graph, "--image", c, "image")
+        good = trial.run("bound_" + kernel, *args, joined.with_suffix(".bin"))
+        require(f"image image 6 {sha(joined.with_suffix('.bin'))}\n" in good, "missing image receipt")
+        trial.run("stale_" + kernel, *args, root / "different.bin", reject="image differs from")
+        trial.run("foreign_" + kernel, *command, "--graph", graph, "--image", c, "chunk",
+                  joined.with_suffix(".bin"), reject="chunk is not defined in")
+    multi = root / "bundle.list"
+    r, d = [str(x.with_suffix(".holproof")) for x in (revised, different)]
+    multi.write_text("".join(json.dumps(row) + "\n" for row in ([b], [p, b], [c, b, p], [r, b], [d, b, r])))
+    binary, latest = joined.with_suffix(".bin"), different.with_suffix(".bin")
+    for kernel, command in (("go", (trial.tools / "pel-check",)), ("py", (*PY, trial.checkers / "check.py"))):
+        args = (*command, "--graph", multi, "--image", d, "image", latest)
+        pair = (*args, "--image", c, "image")
+        text = trial.run("images_" + kernel, *pair, binary)
+        got = [s for s in text.splitlines() if s.startswith("image ")]
+        require(got == [f"image image 6 {sha(binary)} binding 1", f"image image 6 {sha(latest)} binding 0"],
+                "coincident names did not bind to separate definitions")
+        trial.run("images_stale_" + kernel, *pair, latest, reject="image differs from")
+        trial.run("images_repeated_" + kernel, *args, "--image", d, "image", latest,
+                  reject="duplicate image binding")
+        trial.run("images_foreign_" + kernel, *args, "--image", c, "chunk", binary,
+                  reject="chunk is not defined in")
+        trial.run("images_unlisted_" + kernel, *args, "--image", "missing.holproof", "image", binary,
+                  reject="the image proof is not listed")
+    result["image_reads"] = dict(changed=["chunk"], stable=["tail"], rejected=["wrong_join", "large_byte", "nested"])
 
 
 def rebind(trial, result, base):

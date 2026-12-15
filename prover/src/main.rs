@@ -1,15 +1,44 @@
 use pel_hol::term::{Kind, Term};
-use pel_prover::library;
+use pel_prover::{eprintln, library, println};
+mod protocol;
+mod service;
 use pel_prover::script::Script;
 
-fn byte_list(t: &Term) -> Result<Vec<u8>, String> {
+fn byte_list(t: &Term, reads: &mut std::collections::BTreeSet<(char, String)>) -> Result<Vec<u8>, String> {
+    use pel_hol::thm::{events_from, Event};
+    use std::collections::HashMap;
     let mut out = vec![];
+    let mut pending = Vec::new();
+    let mut literals = None;
     let mut t = t.clone();
+    let mut joined = false;
+    let mut leaf = false;
     loop {
         match t.kind() {
-            Kind::Const(n) if &**n == "End" => return Ok(out),
+            Kind::Const(n) if &**n == "End" => {
+                let Some(next) = pending.pop() else { return Ok(out) };
+                t = next;
+                leaf = false;
+            }
+            Kind::Const(n) if joined && !leaf => {
+                let defs = literals.get_or_insert_with(|| {
+                    events_from(0).into_iter().filter_map(|e| match e {
+                        Event::Define(name, rhs) => Some((name, rhs)),
+                        _ => None,
+                    }).collect::<HashMap<_, _>>()
+                });
+                reads.insert(('d', n.to_string()));
+                t = defs.get(n).ok_or("missing byte fragment")?.clone();
+                leaf = true;
+            }
             Kind::App(head, rest) => {
                 let Kind::App(cons, byte) = head.kind() else { return Err("expected a byte list".into()) };
+                if matches!(cons.kind(), Kind::Const(n) if &**n == "join") && !leaf && pending.len() < 3 {
+                    joined = true;
+                    pending.push(rest.clone());
+                    t = byte.clone();
+                    continue;
+                }
                 if !matches!(cons.kind(), Kind::Const(n) if &**n == "Byte") {
                     return Err("expected a byte list".into());
                 }
@@ -26,25 +55,55 @@ fn read(path: &str) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))
 }
 
-fn run(args: Vec<String>) -> Result<(), String> {
+type Prepared = (Script, Vec<String>);
+
+fn run(args: Vec<String>, mut cache: Option<&mut library::Cache>, prepared: Option<Prepared>, retirement: &mut Option<Script>) -> Result<(), String> {
     let after = |flag: &str| -> Vec<&String> {
         args.windows(2).filter(|w| w[0] == flag).map(|w| &w[1]).collect()
     };
-    let libraries = after("--use").into_iter().map(|path| Ok((path, read(path)?)))
-        .collect::<Result<Vec<_>, String>>()?;
-    let keys = library::matching(&libraries)?;
+    let reading = std::time::Instant::now();
+    let (script, prefix) = prepared.unzip();
+    let mut prefix = prefix.unwrap_or_default().into_iter();
+    let ready = prefix.len();
+    let libraries = after("--use").into_iter().map(|path| {
+        let text = match prefix.next() {
+            Some(text) => text,
+            None => read(path)?,
+        };
+        Ok((path, text))
+    }).collect::<Result<Vec<_>, String>>()?;
+    if prefix.len() != 0 {
+        return Err("unused prepared input".into());
+    }
+    pel_prover::stats::add("read imports", reading.elapsed());
+    let indexing = std::time::Instant::now();
+    let mut kinds = Default::default();
+    let keys = if let Some(cache) = cache.as_deref_mut() {
+        let keys = cache.prepare(&libraries, &mut kinds)?;
+        pel_prover::stats::add("prepare imports", indexing.elapsed());
+        keys
+    } else {
+        let keys = library::matching(&libraries)?;
+        pel_prover::stats::add("import digests", indexing.elapsed());
+        if after("--still").is_empty() {
+            let scanning = std::time::Instant::now();
+            for (_, text) in &libraries {
+                library::kinds(text, &mut kinds);
+            }
+            pel_prover::stats::add("declaration scan", scanning.elapsed());
+        }
+        keys
+    };
     if let Some(lib) = after("--still").first() {
         let text = read(lib)?;
-        let kept = library::still(&text, &libraries, &keys).map_err(|e| format!("{lib}: {e}"))?;
+        let kept = library::still_with(&text, &libraries, &keys, cache.as_deref()).map_err(|e| format!("{lib}: {e}"))?;
         std::fs::write(lib, kept).map_err(|e| format!("{lib}: {e}"))?;
         println!("{lib}: what it reads is unchanged");
         return Ok(());
     }
-    let mut kinds = Default::default();
-    for (_, text) in &libraries {
-        library::kinds(text, &mut kinds);
-    }
+    let prepare = std::time::Instant::now();
     if let Some(out) = after("--export").first() {
+        pel_prover::fragments::bind(out, &libraries, &keys);
         let known = kinds.0.union(&kinds.1).cloned().collect();
         pel_hol::trace::record(format!("{out}.part").as_ref(), known)?;
     }
@@ -53,15 +112,26 @@ fn run(args: Vec<String>) -> Result<(), String> {
         pel_prover::tactic::ways_open();
     }
     pel_prover::cert::set(&libraries);
-    let mut s = Script::new()?;
+    let mut s = match script {
+        None => Script::new()?,
+        Some(s) => {
+            pel_prover::stats::count("prepared imports");
+            s
+        }
+    };
+    pel_prover::stats::add("prepare script", prepare.elapsed());
     let loading = std::time::Instant::now();
-    for (path, text) in &libraries {
-        library::load(&mut s, text).map_err(|e| format!("{path}: {e}"))?;
+    for (path, text) in &libraries[ready..] {
+        match cache.as_deref_mut() {
+            Some(cache) => cache.apply(&mut s, path, text),
+            None => library::load(&mut s, text),
+        }.map_err(|e| format!("{path}: {e}"))?;
     }
     pel_prover::stats::add("load libraries", loading.elapsed());
     pel_prover::stats::loaded(loading.elapsed());
     let saved = after("--save").first().map(|p| p.to_string());
     let (began, mut wrote, made) = (std::time::Instant::now(), 0, pel_hol::thm::made());
+    let mut extraction = std::collections::BTreeSet::new();
     let mut args = args.iter();
     while let Some(path) = args.next() {
         if path == "--export" {
@@ -77,13 +147,19 @@ fn run(args: Vec<String>) -> Result<(), String> {
                 let th = s.ctx.thms.get(name).ok_or_else(|| format!("unknown theorem {name}"))?;
                 results.push((name.as_str().into(), th.clone(), true));
             }
+            let exporting = std::time::Instant::now();
             let export = pel_hol::trace::export(out.as_ref(), &results)?;
+            pel_prover::stats::add("write trace", exporting.elapsed());
             let size = export.bytes;
             if let Some(path) = &saved {
                 if std::env::var_os("PEL_CHECK_READS").is_some() && library::cert_names(out.as_ref())? != export.reads {
                     return Err(format!("{out}: the proof and the list of references differ"));
                 }
-                let text = library::save(&s, &kinds, &libraries, &keys, &export.reads);
+                let encoding = std::time::Instant::now();
+                let mut reads = export.reads;
+                reads.append(&mut extraction);
+                let text = library::save_with(&s, &kinds, &libraries, &keys, &reads, cache.as_deref());
+                pel_prover::stats::add("save library", encoding.elapsed());
                 std::fs::write(path, text).map_err(|e| format!("{path}: {e}"))?;
             }
             println!("wrote {out} ({size} bytes)");
@@ -103,7 +179,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
             let out = args.next().ok_or("--bytes needs a name and a file")?;
             let th = s.ctx.thms.get(&format!("{name}_def")).ok_or_else(|| format!("{name} is not defined"))?;
             let (_, value) = th.concl().dest_eq().ok_or_else(|| format!("{name}_def is not an equation"))?;
-            let bytes = byte_list(&value)?;
+            let bytes = byte_list(value, &mut extraction)?;
             std::fs::write(out, &bytes).map_err(|e| format!("{out}: {e}"))?;
             println!("wrote {} bytes of {name} to {out}", bytes.len());
             continue;
@@ -119,6 +195,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
         let text = read(path)?;
         let (start, before) = (std::time::Instant::now(), s.statements.len());
         s.load(&text).map_err(|e| format!("{path}: {e}"))?;
+        pel_prover::stats::add("script proof", start.elapsed());
         println!("{path}: {} theorems in {:.1?}", s.statements.len() - before, start.elapsed());
     }
     if ways {
@@ -126,26 +203,37 @@ fn run(args: Vec<String>) -> Result<(), String> {
     }
     let files: Vec<&str> = after("--save").iter().map(|s| s.as_str()).collect();
     pel_prover::stats::dump(&files.join(","), began.elapsed().as_secs_f64(), wrote, made);
+    if cache.is_some() {
+        *retirement = Some(s);
+    }
     Ok(())
+}
+
+fn execute(args: Vec<String>, cache: Option<&mut library::Cache>, prepared: Option<Prepared>, retirement: &mut Option<Script>) -> bool {
+    let begun = (std::time::SystemTime::now(), std::time::Instant::now());
+    let what = args.windows(2).find(|w| w[0] == "--save").map(|w| w[1].clone()).or_else(|| args.iter().find(|a| a.ends_with(".thy")).cloned()).unwrap_or_default();
+    let got = run(args, cache, prepared, retirement);
+    pel_prover::cert::finish(got.is_ok());
+    pel_prover::stats::profile(&what, begun, got.is_ok());
+    if let Err(e) = got {
+        eprintln!("{e}");
+        return false;
+    }
+    true
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let stack = if cfg!(target_os = "linux") { 512 << 20 } else { 4 << 30 };
+    if args == ["--worker"] || args == ["--worker", "--pipeline"] {
+        if let Err(e) = service::serve(stack,args.len()==2) {
+            eprintln!("pel-prover: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let worker = std::thread::Builder::new().stack_size(stack).spawn(move || {
-        let begun = (std::time::SystemTime::now(), std::time::Instant::now());
-        let what = args.windows(2).find(|w| w[0] == "--save").map(|w| w[1].clone()).or_else(|| args.iter().find(|a| a.ends_with(".thy")).cloned()).unwrap_or_default();
-        let got = run(args);
-        pel_prover::cert::flush();
-        pel_prover::stats::profile(&what, begun, got.is_ok());
-        let code = match got {
-            Ok(()) => 0,
-            Err(e) => {
-                eprintln!("{e}");
-                1
-            }
-        };
-        std::process::exit(code)
+        std::process::exit(if execute(args, None, None, &mut None) { 0 } else { 1 })
     });
     match worker {
         Ok(w) => {

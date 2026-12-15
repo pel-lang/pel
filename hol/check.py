@@ -7,6 +7,7 @@ import threading
 import time
 from array import array
 from functools import lru_cache
+from types import MappingProxyType
 
 
 class Bad(Exception):
@@ -126,18 +127,22 @@ def enter(parts):
             named[k] = v
 
 
+@lru_cache(maxsize=16384)
 def type_vars(t):
     item = types.items[t]
     if item[0] == "tv":
-        return {item[1]}
-    return set().union(*[type_vars(a) for a in item[2]])
+        return frozenset([item[1]])
+    return frozenset().union(*[type_vars(a) for a in item[2]])
 
 
-def type_subst(t, env):
-    item = types.items[t]
-    if item[0] == "tv":
-        return env.get(item[1], t)
-    return ta(item[1], *[type_subst(a, env) for a in item[2]])
+def type_subst(t, env, memo):
+    if t not in memo:
+        item = types.items[t]
+        if item[0] == "tv":
+            memo[t] = env.get(item[1], t)
+        else:
+            memo[t] = ta(item[1], *[type_subst(a, env, memo) for a in item[2]])
+    return memo[t]
 
 
 def type_match(pattern, t, env):
@@ -154,19 +159,25 @@ def instance(pattern, ty):
     return type_match(pattern, ty, {})
 
 
-def put(item, ty, loose, free):
-    n = terms.add(item)
-    if n == len(term_type):
-        term_type.append(ty)
-        term_loose.append(loose)
-        term_free.append(free)
+EMPTY = frozenset()
+NO_INDICES = MappingProxyType({})
+eq_heads = {}
+
+
+def insert(item, ty, loose, free):
+    n = len(term_type)
+    terms.index[item] = n
+    terms.items.append(item)
+    term_type.append(ty)
+    term_loose.append(loose)
+    term_free.append(free)
     return n
 
 
 def var(name, ty):
     item = ("v", name, ty)
     old = terms.index.get(item)
-    return old if old is not None else put(item, ty, {}, frozenset([len(terms.items)]))
+    return old if old is not None else insert(item, ty, NO_INDICES, frozenset([len(terms.items)]))
 
 
 def const(name, ty):
@@ -174,12 +185,14 @@ def const(name, ty):
         raise Bad(f"bad constant {name}")
     item = ("c", name, ty)
     old = terms.index.get(item)
-    return old if old is not None else put(item, ty, {}, frozenset())
+    return old if old is not None else insert(item, ty, NO_INDICES, EMPTY)
 
 
 def bound(i, ty):
     need(i >= 0, "bad index")
-    return put(("b", i, ty), ty, {i: ty}, frozenset())
+    item = ("b", i, ty)
+    old = terms.index.get(item)
+    return old if old is not None else insert(item, ty, {i: ty}, EMPTY)
 
 
 def app(f, x):
@@ -197,16 +210,21 @@ def app(f, x):
     else:
         loose = left or right
     a, b = term_free[f], term_free[x]
-    free = a | b if a and b else a or b
-    return put(item, r, loose, free)
+    free = a | b if a and b and a is not b else a or b
+    return insert(item, r, loose, free)
 
 
 def lam(ty, body):
+    item = ("l", ty, body)
+    known = terms.index.get(item)
+    if known is not None:
+        return known
     a, r = dest_fun(ty)
     need(r == term_type[body], "ill-typed abstraction")
-    need(term_loose[body].get(0, a) == a, "a bound variable has the wrong type")
-    loose = {i - 1: t for i, t in term_loose[body].items() if i > 0}
-    return put(("l", ty, body), ty, loose, term_free[body])
+    indices = term_loose[body]
+    need(indices.get(0, a) == a, "a bound variable has the wrong type")
+    loose = {i - 1: t for i, t in indices.items() if i > 0} if indices else NO_INDICES
+    return insert(item, ty, loose or NO_INDICES, term_free[body])
 
 
 def closed(t):
@@ -215,6 +233,7 @@ def closed(t):
 
 
 def clear_terms():
+    eq_heads.clear()
     Stream.characteristic = None
     terms.clear()
     term_type.clear()
@@ -240,6 +259,9 @@ def freeze(*roots):
     return tuple(nodes), ends
 
 
+LEAF = {"v": var, "c": const, "b": bound}
+
+
 def thaw(frozen):
     nodes, ends = frozen
     made = []
@@ -249,7 +271,7 @@ def thaw(frozen):
         elif kind == "l":
             made.append(lam(a, made[b]))
         else:
-            made.append({"v": var, "c": const, "b": bound}[kind](a, b))
+            made.append(LEAF[kind](a, b))
     return [made[i] for i in ends]
 
 
@@ -261,10 +283,25 @@ def apply(f, *args):
 
 def mk_eq(a, b):
     ty = term_type[a]
-    return apply(const("=", fun(ty, ty, BOOL)), a, b)
+    head = eq_heads.get(ty)
+    if head is None:
+        head = eq_heads[ty] = const("=", fun(ty, ty, BOOL))
+    return app(app(head, a), b)
+
+
+def equation(a, b):
+    need(term_type[a] == term_type[b], "ill-typed application")
+    need(not term_loose[a] and not term_loose[b], "loose bound variable")
+    return a, b
+
+
+def proposition(t):
+    return t if type(t) is int else mk_eq(*t)
 
 
 def dest_eq(t):
+    if type(t) is tuple:
+        return t
     item = terms.items[t]
     need(item[0] == "a", "expected an equation")
     left = terms.items[item[1]]
@@ -310,19 +347,19 @@ def beta(t):
 
 def substitute(t, env):
     keys = frozenset(env)
-    return rebuild(t, lambda u, d: env.get(u, u), lambda u, d: not (keys & term_free[u]))
+    return rebuild(t, lambda u, d: env.get(u, u), lambda u, d: keys.isdisjoint(term_free[u]))
 
 
-def retype(t, env, memo):
+def retype(t, env, memo, types_seen):
     if t not in memo:
         item = terms.items[t]
         if item[0] == "a":
-            memo[t] = app(retype(item[1], env, memo), retype(item[2], env, memo))
+            memo[t] = app(retype(item[1], env, memo, types_seen), retype(item[2], env, memo, types_seen))
         elif item[0] == "l":
-            memo[t] = lam(type_subst(item[1], env), retype(item[2], env, memo))
+            memo[t] = lam(type_subst(item[1], env, types_seen), retype(item[2], env, memo, types_seen))
         else:
-            make = {"v": var, "c": const, "b": bound}[item[0]]
-            memo[t] = make(item[1], type_subst(item[2], env))
+            make = LEAF[item[0]]
+            memo[t] = make(item[1], type_subst(item[2], env, types_seen))
     return memo[t]
 
 
@@ -354,6 +391,7 @@ def define(name, t):
 def define_type(name, abs_name, rep_name, th):
     Stream.characteristic = None
     hyps, concl = th
+    concl = proposition(concl)
     need(not hyps, "the witness has hypotheses")
     need(name not in arity, f"type {name} already exists")
     need(abs_name != rep_name, "the two constants need different names")
@@ -438,50 +476,52 @@ def axiom(name):
 
 
 def step(rule, args, thms, type_ids, term_ids):
-    th = lambda i: thms[num(args[i])]
-    tm = lambda i: term_ids[num(args[i])]
-    none = frozenset()
+    none = EMPTY
     if rule == "REFL":
-        term = closed(tm(0))
-        return none, mk_eq(term, term)
+        term = closed(term_ids[num(args[0])])
+        return none, equation(term, term)
     if rule == "TRANS":
-        (h1, c1), (h2, c2) = th(0), th(1)
+        (h1, c1), (h2, c2) = thms[num(args[0])], thms[num(args[1])]
         (a, b), (c, d) = dest_eq(c1), dest_eq(c2)
         need(b == c, "TRANS: the middle terms differ")
-        return h1 | h2, mk_eq(a, d)
+        return (h1 | h2 if h1 and h2 else h1 or h2), equation(a, d)
     if rule == "COMB":
-        (h1, c1), (h2, c2) = th(0), th(1)
+        (h1, c1), (h2, c2) = thms[num(args[0])], thms[num(args[1])]
         (f, g), (x, y) = dest_eq(c1), dest_eq(c2)
-        return h1 | h2, mk_eq(app(f, x), app(g, y))
+        return (h1 | h2 if h1 and h2 else h1 or h2), equation(app(f, x), app(g, y))
     if rule == "ABS":
-        x, (hyps, c) = tm(0), th(1)
+        x, (hyps, c) = term_ids[num(args[0])], thms[num(args[1])]
         need(terms.items[x][0] == "v", "ABS: expected a variable")
         need(all(x not in term_free[h] for h in hyps), "ABS: free in a hypothesis")
         a, b = dest_eq(c)
-        return hyps, mk_eq(abstract(x, a), abstract(x, b))
+        return hyps, equation(abstract(x, a), abstract(x, b))
     if rule == "BETA":
-        term = tm(0)
-        return none, mk_eq(term, beta(term))
+        term = term_ids[num(args[0])]
+        return none, equation(term, beta(term))
     if rule == "ASSUME":
-        need(term_type[closed(tm(0))] == BOOL, "ASSUME: expected a proposition")
-        return frozenset([tm(0)]), tm(0)
+        term = closed(term_ids[num(args[0])])
+        need(term_type[term] == BOOL, "ASSUME: expected a proposition")
+        return frozenset([term]), term
     if rule == "EQMP":
-        (h1, c1), (h2, c2) = th(0), th(1)
+        (h1, c1), (h2, c2) = thms[num(args[0])], thms[num(args[1])]
         a, b = dest_eq(c1)
-        need(a == c2, "EQMP: the propositions differ")
-        return h1 | h2, b
+        need(a == proposition(c2), "EQMP: the propositions differ")
+        return (h1 | h2 if h1 and h2 else h1 or h2), b
     if rule == "DEDUCT":
-        (h1, c1), (h2, c2) = th(0), th(1)
-        return (h1 - {c2}) | (h2 - {c1}), mk_eq(c1, c2)
+        (h1, c1), (h2, c2) = thms[num(args[0])], thms[num(args[1])]
+        c1, c2 = proposition(c1), proposition(c2)
+        return (h1 - {c2}) | (h2 - {c1}), equation(c1, c2)
     if rule == "INSTTYPE":
-        hyps, c = th(0)
+        hyps, c = thms[num(args[0])]
+        c = proposition(c)
         env = {}
         for name, ty in zip(args[1::2], args[2::2]):
             env.setdefault(name, type_ids[num(ty)])
-        memo = {}
-        return frozenset(retype(h, env, memo) for h in hyps), retype(c, env, memo)
+        memo, types_seen = {}, {}
+        return frozenset(retype(h, env, memo, types_seen) for h in hyps), retype(c, env, memo, types_seen)
     if rule == "INST":
-        hyps, c = th(0)
+        hyps, c = thms[num(args[0])]
+        c = proposition(c)
         env = {}
         for x, t in zip(args[1::2], args[2::2]):
             x, t = term_ids[num(x)], closed(term_ids[num(t)])
@@ -787,6 +827,7 @@ def compute(args, thms, term_ids):
 
     for _ in range(take()):
         hyps, concl = thms[take()]
+        concl = proposition(concl)
         need(not hyps, "COMPUTE: a characteristic theorem has hypotheses")
         need(concl in expected, "COMPUTE: not a characteristic theorem")
         code.have.add(expected[concl])
@@ -869,20 +910,57 @@ def show(t, names=()):
     return "(" + " ".join([show(t, names)] + [show(a, names) for a in args]) + ")"
 
 
+def check_byte_join():
+    check_logic()
+    seq, number = ta("bytes"), ta("num")
+    need(consts.get("join") == fun(seq, seq, seq) and consts.get("End") == seq and
+         consts.get("Byte") == fun(number, seq, seq), "unexpected byte constructors")
+    end = const("End", seq)
+    b, x, y = var("b", number), var("x", seq), var("y", seq)
+    join, byte = const("join", fun(seq, seq, seq)), const("Byte", fun(number, seq, seq))
+    base = forall(y, mk_eq(apply(join, end, y), y))
+    left = apply(join, apply(byte, b, x), y)
+    right = apply(byte, b, apply(join, x, y))
+    step = forall(b, forall(x, forall(y, mk_eq(left, right))))
+    need("join_def" in named and thaw(named["join_def"]) == [op("/\\", base, step)],
+         "missing checked byte concatenation equations")
+
+
 def byte_list(name):
     need(name in defs, f"{name} is not defined")
     t, out = thaw(defs[name])[0], bytearray()
-    while terms.items[t][0] == "a":
-        _, head, rest = terms.items[t]
+    pending = []
+    joined = leaf = False
+    while True:
+        item = terms.items[t]
+        if item[0] == "c":
+            n = item[1]
+            if n == "End":
+                if not pending:
+                    return bytes(out)
+                t, leaf = pending.pop(), False
+            else:
+                need(joined and not leaf and n in defs and consts[n] == ta("bytes"),
+                     "expected a literal byte fragment")
+                t, leaf = thaw(defs[n])[0], True
+            continue
+        need(item[0] == "a", "expected a byte list")
+        _, head, rest = item
         need(terms.items[head][0] == "a", "expected a byte list")
         _, cons, byte = terms.items[head]
+        if terms.items[cons][:2] == ("c", "join"):
+            need(not leaf and len(pending) < 3, "expected a list of blocks of byte fragments")
+            if not joined:
+                check_byte_join()
+                joined = True
+            pending.append(rest)
+            t = byte
+            continue
         need(terms.items[cons][:2] == ("c", "Byte"), "expected a byte list")
         value = 0 if terms.items[byte][:2] == ("c", "0") else numeral(byte)
         need(value is not None and value < 256, "expected a byte")
         out.append(value)
         t = rest
-    need(terms.items[t][:2] == ("c", "End"), "expected a byte list")
-    return bytes(out)
 
 
 CLOSING = {"seal", "define", "deftype", "theorem", "lemma"}
@@ -920,7 +998,8 @@ def read(path, proved, axioms, info):
             try:
                 need(raw.endswith(b"\n"), "the last line has no newline (the file was cut short)")
                 kind = "?"
-                kind, *args = raw.decode().split()
+                args = raw.decode().split()
+                kind = args.pop(0)
                 if kind == "begin":
                     need(not args, "unexpected argument")
                     for ids in (type_ids, term_ids, thms):
@@ -934,6 +1013,7 @@ def read(path, proved, axioms, info):
                     n = num(args[0])
                     need(not Stream.ever.get(n), "the theorem is already sealed")
                     hyps, concl = thms[num(args[1])]
+                    concl = proposition(concl)
                     Stream.ever.set(n, 1)
                     if Stream.last.get(n) >= Stream.block + 1:
                         sealed[n] = freeze(concl, *hyps)
@@ -958,6 +1038,7 @@ def read(path, proved, axioms, info):
                     define_type(*args[:3], thms[num(args[3])])
                 elif kind in ("theorem", "lemma"):
                     hyps, concl = thms[num(args[1])]
+                    concl = proposition(concl)
                     need(not hyps, "the theorem has hypotheses")
                     need(concl == term_ids[num(args[2])], "the statement differs")
                     need(not term_free[concl], "the theorem has free variables")
@@ -981,7 +1062,20 @@ def read(path, proved, axioms, info):
     return steps, len(fresh)
 
 
-def graph(listing):
+def image_bindings(options, deps):
+    need(len(options) % 4 == 0, "expected --image PROOF CONSTANT FILE")
+    images = {}
+    for i in range(0, len(options), 4):
+        flag, proof, name, path = options[i:i+4]
+        need(flag == "--image", "expected --image PROOF CONSTANT FILE")
+        need(proof in deps, "the image proof is not listed")
+        group = images.setdefault(proof, {})
+        need(name not in group, "duplicate image binding")
+        group[name] = path, i // 4
+    return images
+
+
+def graph(listing, *options):
     deps, listed = {}, []
     with open(listing) as f:
         for line in f:
@@ -1001,6 +1095,7 @@ def graph(listing):
             deps[parts[0]] = parts[1:]
             listed.append(parts[0])
     need(listed, "the list is empty")
+    images = image_bindings(options, deps)
     mark, topo = {}, []
 
     def visit(p):
@@ -1045,6 +1140,15 @@ def graph(listing):
             shown = [(label, show(thaw(concl)[0])) for label, concl in proved]
             if any(name in defs for name, _ in standard_logic()):
                 check_logic()
+            for name, (path, index) in images.get(p, {}).items():
+                need(name in Stream.cur.defs, f"{name} is not defined in {p}")
+                with open(path, "rb") as stream:
+                    expected = stream.read()
+                actual = byte_list(name)
+                need(expected == actual, f"{name} differs from {path}")
+                suffix = f" binding {index}" if len(options) > 4 else ""
+                print(f"image {name} {len(actual)} {hashlib.sha256(actual).hexdigest()}{suffix}")
+                clear_terms()
             names = sorted(list(info["fresh"]) + [label for label, _ in proved])
         except (Bad, RecursionError) as e:
             print(f"rejected: {e}" if str(e).startswith(p + ": ") else f"rejected: {p}: {e}")
@@ -1064,8 +1168,8 @@ def graph(listing):
 
 
 def run(*args):
-    if len(args) == 2 and args[0] == "--graph":
-        return graph(args[1])
+    if len(args) >= 2 and args[0] == "--graph":
+        return graph(*args[1:])
     paths = [a for a in args if a.endswith(".holproof")]
     outputs = args[len(paths) :]
     need(paths and list(args[: len(paths)]) == paths, "proof files must come first")

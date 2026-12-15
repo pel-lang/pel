@@ -1,0 +1,10 @@
+pub fn gap(out: &mut [u8], i: usize, value: usize) -> (r: usize)
+    requires i + 3 <= out.len()
+    ensures
+        r == i + 3,
+        out == old(out).put(i, value as u8).put(i + 2, (value / 256) as u8)
+{
+    out[i] = value as u8;
+    out[i + 2] = (value / 256) as u8;
+    return i + 3;
+}

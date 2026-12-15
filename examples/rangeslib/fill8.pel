@@ -1,0 +1,10 @@
+pub fn fill8(s: &mut [u8], start: usize, count: usize, value: usize) -> (r: usize)
+    requires value < 256, start + count <= s.len()
+    ensures
+        r == count,
+        forall j in 0..count: s[start + j] == value,
+        forall j in 0..s.len(): j < start || j >= start + count ==> s[j] == old(s)[j]
+{
+    let copied = fill_range::<u8>(s, start, count, value as u8);
+    return copied;
+}

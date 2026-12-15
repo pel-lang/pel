@@ -1,0 +1,9 @@
+pub fn prefix64(s: &mut [u64], n: usize, k: usize, m: usize) -> (r: usize)
+    requires n <= k, k <= s.len(), m <= s.len() - k
+    ensures m <= k - n ==> r == n + m, m > k - n ==> r == n,
+        n <= r, r <= k,
+        forall j in n..r: s[m + j] == old(s)[j - n],
+        forall j in 0..s.len(): j < m + n || j >= m + r ==> s[j] == old(s)[j]
+{
+    return append_prefix::<u64>(s, n, k, m);
+}

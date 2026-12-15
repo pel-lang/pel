@@ -28,13 +28,25 @@ impl Access<'_> {
     fn separate(&mut self, env: &Env, source: &str, write: bool, lo: &Expr, hi: &Expr) {
         let at = self.line;
         for p in &env.parts {
-            if !(write || p.write) || !self.live.contains(&p.name) || !p.parents.iter().any(|n| n == source) {
+            if !self.live.contains(&p.name) {
                 continue;
             }
-            let left = bin(at, "<=", hi.clone(), p.lo.clone());
-            let right = bin(at, "<=", p.hi.clone(), lo.clone());
+            let Some(index) = p.parents.iter().position(|n| n == source) else {
+                continue;
+            };
+            let protected = p.parents[index + 1..].iter()
+                .filter_map(|name| env.find(name))
+                .find(|a| a.reserved.is_some())
+                .unwrap_or(p);
+            if !write && !protected.write {
+                continue;
+            }
+            let begin = &protected.lo;
+            let end = protected.reserved.as_ref().unwrap_or(&protected.hi);
+            let left = bin(at, "<=", hi.clone(), begin.clone());
+            let right = bin(at, "<=", end.clone(), lo.clone());
             let empty = bin(at, "==", lo.clone(), hi.clone());
-            let other_empty = bin(at, "==", p.lo.clone(), p.hi.clone());
+            let other_empty = bin(at, "==", begin.clone(), end.clone());
             let apart = bin(at, "||", bin(at, "||", left, right), bin(at, "||", empty, other_empty));
             self.out.push((apart, Check::Separate(source.into(), p.name.clone())));
         }
@@ -117,6 +129,7 @@ impl Access<'_> {
                 self.expr(env, a)?;
                 self.expr(env, b)?;
             }
+            ExprKind::Call(f, _) if f == "#capacity" => {}
             ExprKind::Call(_, args) | ExprKind::Make(_, _, args) => self.args(env, args)?,
             ExprKind::If(c, a, b) => {
                 self.expr(env, c)?;
@@ -136,6 +149,14 @@ impl Access<'_> {
 }
 
 impl Env {
+    pub(super) fn reservation(&self, line: u32, live: &Live, owner: &str, from: &str, lo: &Expr, hi: &Expr) -> Res<Conditions> {
+        let mut other = live.clone();
+        other.remove(owner);
+        let mut out = vec![];
+        Access { line, live: &other, out: &mut out }.part(self, from, lo, hi, true)?;
+        Ok(out)
+    }
+
     pub(super) fn obligations(&self, stmt: &Stmt, live: &Live, after: &Live) -> Res<Conditions> {
         let mut out = vec![];
         let mut a = Access { line: stmt.line, live, out: &mut out };

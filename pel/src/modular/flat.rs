@@ -110,6 +110,12 @@ struct Block {
     need: usize,
 }
 
+fn image(names: impl DoubleEndedIterator<Item = String>) -> String {
+    let mut names = names.rev();
+    let last = names.next().expect("a linked image needs a block");
+    names.fold(format!("{last}_image"), |tail, name| format!("(join {name}_image {tail})"))
+}
+
 fn place(pos: usize) -> String {
     match pos {
         0 => "p".to_string(),
@@ -117,10 +123,10 @@ fn place(pos: usize) -> String {
     }
 }
 
-fn claim(block: &Block, hi: &str) -> String {
+fn claim(block: &Block, lo: &str, hi: &str, origin: usize) -> String {
     format!(
-        "meets2 (arm (within p {hi} (fetch h))) arm_std ({}) pel_{s}_writes quiet (lift_z pel_{s}_spec) ({})",
-        block.need, place(block.pos), s = block.spec,
+        "meets2 (arm (within {lo} {hi} (fetch h))) arm_std ({}) pel_{s}_writes quiet (lift_z pel_{s}_spec) ({})",
+        block.need, place(block.pos - origin), s = block.spec,
     )
 }
 
@@ -136,27 +142,27 @@ impl<'a> Placement<'a> {
         Self { label, blocks, index }
     }
 
-    fn proof(&self, range: std::ops::Range<usize>, hi: &str) -> String {
+    fn proof(&self, range: std::ops::Range<usize>, lo: &str, hi: &str, origin: usize) -> String {
         let mut proof = String::new();
         for b in &self.blocks[range.clone()] {
-            if b.pos > 0 {
+            let pos = b.pos - origin;
+            if pos > 0 {
                 proof += &format!(
                     "  have \"aligned (p + {pos})\" {{ apply pel_al4 \"p\" \"{}\" >> {{ assumption | arith }} }}\n",
-                    b.pos / 4,
-                    pos = b.pos,
+                    pos / 4,
                 );
             }
         }
         for i in range.rev() {
             let b = &self.blocks[i];
             let args: String = b.kids.iter()
-                .map(|k| format!(" \"{}\"", place(self.blocks[self.index[k.as_str()]].pos)))
+                .map(|k| format!(" \"{}\"", place(self.blocks[self.index[k.as_str()]].pos - origin)))
                 .collect();
             let name = format!("{}_g{i}", self.label);
             proof += &format!(
                 "  have \"{}\"\n    \
-                 {{ apply {name}_link \"h\" \"p\" \"{hi}\" \"{}\"{args} >> {{ assumption | arith | {{ unfold [{name}_n_def]; arith }} }} }}\n",
-                claim(b, hi), place(b.pos),
+                 {{ apply {name}_link \"h\" \"{lo}\" \"{hi}\" \"{}\"{args} >> {{ assumption | arith | {{ unfold [{name}_n_def]; arith }} }} }}\n",
+                claim(b, lo, hi, origin), place(b.pos - origin),
             );
         }
         proof
@@ -181,23 +187,39 @@ impl<'a> Placement<'a> {
         let mut proof = String::new();
         for (g, section) in parts.groups.iter_mut().enumerate().rev() {
             let range = g * width..self.blocks.len().min((g + 1) * width);
+            let origin = self.blocks[range.start].pos;
             let last = &self.blocks[range.end - 1];
-            let end = imports[g].iter().map(|&j| self.blocks[j].pos).fold(last.pos + last.size, usize::max);
-            let mut conditions = format!("aligned p /\\ p + {end} <= hi /\\ hi < WORD");
-            for i in range.clone() {
-                conditions += &format!(" /\\\n  loaded {label}_g{i}_image h ({})", place(self.blocks[i].pos));
-            }
-            for &j in &imports[g] {
-                conditions += &format!(" /\\\n  {}", claim(&self.blocks[j], "hi"));
-            }
-            let result = |hi: &str| exports[g].iter().map(|&j| claim(&self.blocks[j], hi)).collect::<Vec<_>>().join(" /\\ ");
+            let end = imports[g].iter().map(|&j| self.blocks[j].pos).fold(last.pos + last.size, usize::max) - origin;
+            let group = format!("{label}_part{g}");
+            let image = image(range.clone().map(|i| format!("{label}_g{i}")));
+            let lens: String = range.clone().map(|i| format!("{label}_g{i}_len, {label}_g{i}_n_def, ")).collect();
+            let bytes = last.pos + last.size - origin;
             section.text += &format!(
-                "theorem {label}_placed{g}: !h p hi. {conditions} ==>\n  {}\nproof\n  intro\n{}  conjs >> assumption\nqed\n\n",
-                result("hi"), self.proof(range, "hi"),
+                "define {group}_image = {image};\n\n\
+                 theorem {group}_len: blen {group}_image = {bytes}\nproof\n  \
+                 simp [{group}_image_def, {lens}pel_blen_join]\nqed\n\n"
             );
+            let mut conditions = format!("aligned p /\\ lo <= p /\\ p + {end} <= hi /\\ hi < WORD /\\\n  loaded {group}_image h p");
+            for &j in &imports[g] {
+                conditions += &format!(" /\\\n  {}", claim(&self.blocks[j], "lo", "hi", origin));
+            }
+            let result = |lo: &str, hi: &str, at| exports[g].iter()
+                .map(|&j| claim(&self.blocks[j], lo, hi, at))
+                .collect::<Vec<_>>().join(" /\\ ");
+            section.text += &format!(
+                "theorem {label}_placed{g}: !h lo p hi. {conditions} ==>\n  {}\nproof\n  intro\n  \
+                 have block \"loaded {group}_image h p\" {{ assumption }}\n  \
+                 simp_at block [{group}_image_def, loaded_join, {lens}arith_assoc]\n{}  conjs >> assumption\nqed\n\n",
+                result("lo", "hi", origin), self.proof(range, "lo", "hi", origin),
+            );
+            let base = place(origin);
+            if origin != 0 {
+                proof += &format!("  have \"aligned ({base})\" {{ apply pel_al4 \"p\" \"{}\" >> {{ assumption | arith }} }}\n", origin / 4);
+            }
             proof += &format!(
-                "  have sector{g} \"{}\"\n    {{ apply {label}_placed{g} \"h\" \"p\" \"p + {label}_size\" >> {{ assumption | arith }} }}\n",
-                result(&upper),
+                "  have sector{g} \"{}\"\n    {{ note call {label}_placed{g} \"h\" \"p\" \"{base}\" \"p + {label}_size\"\n      \
+                 unfold_last [arith_assoc]\n      apply call >> {{ assumption | arith }} }}\n",
+                result("p", &upper, 0),
             );
             if exports[g].len() > 1 {
                 proof += &format!("  cases sector{g}\n");
@@ -281,6 +303,7 @@ pub(super) fn link(root: &Node, label: &str, plain: bool, split: bool) -> Res<Op
     });
     let mut text = if batches.is_some() { String::new() } else { HELP.to_string() };
     let (mut machines, mut pieces, mut lens) = (String::new(), String::new(), String::new());
+    let segmented = batches.is_some() && std::env::var("PEL_LINK_IMAGE").as_deref() != Ok("flat");
     let mut sel_done = false;
     FARS.with(|f| *f.borrow_mut() = (label.to_string(), vec![]));
     for node in &post {
@@ -406,13 +429,25 @@ pub(super) fn link(root: &Node, label: &str, plain: bool, split: bool) -> Res<Op
             size = blocks[at].size,
             msize = size_of(m).unwrap_or(0),
         );
-        machines += &machine_defs;
-        pieces += &format!("{bl}_image_def, {sel_defs}");
+        pieces += &format!("{bl}_image_def, ");
+        if !segmented {
+            machines += &machine_defs;
+            pieces += &sel_defs;
+        }
         lens += &format!("{bl}_len, {bl}_n_def, ");
         blocks[at].need = need;
     }
-    let names: Vec<String> = (0..blocks.len()).map(|i| format!("{label}_g{i}")).collect();
-    let image = names.iter().rev().skip(1).fold(format!("{}_image", names[names.len() - 1]), |rest, b| format!("(join {b}_image {rest})"));
+    let image = if let Some(parts) = &batches {
+        let groups = (0..parts.groups.len()).map(|i| format!("{label}_part{i}"));
+        lens.clear();
+        for g in groups.clone() {
+            pieces += &format!("{g}_image_def, ");
+            lens += &format!("{g}_len, ");
+        }
+        image(groups)
+    } else {
+        image((0..blocks.len()).map(|i| format!("{label}_g{i}")))
+    };
     text += &format!(
         "define {label}_image = {image};\n\n\
          evaluate {label}_machine {label}_made = {label}_image [{label}_image_def, {pieces}{machines}stub_def, split_word_def];\n\n\
@@ -429,7 +464,7 @@ pub(super) fn link(root: &Node, label: &str, plain: bool, split: bool) -> Res<Op
     let layout = Placement::new(label, &blocks);
     proof += &match &mut batches {
         Some(parts) => layout.grouped(width, parts),
-        None => layout.proof(0..blocks.len(), &format!("(p + {label}_size)")),
+        None => layout.proof(0..blocks.len(), "p", &format!("(p + {label}_size)"), 0),
     };
     Ok(Some(Flat { batches, text, proof, depth: blocks[0].need.to_string(), need: blocks[0].need }))
 }

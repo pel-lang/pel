@@ -7,6 +7,18 @@ thread_local! {
     static TYPES: std::cell::RefCell<Vec<TypeDef>> = const { std::cell::RefCell::new(vec![]) };
 }
 
+pub(crate) fn declared() -> Vec<TypeDef> {
+    TYPES.with_borrow(Clone::clone)
+}
+
+pub(crate) fn restore(types: &[TypeDef]) {
+    crate::lower::clear_specs();
+    TYPES.with_borrow_mut(|all| {
+        all.clear();
+        all.extend_from_slice(types);
+    });
+}
+
 pub fn declare(d: &TypeDef) {
     crate::lower::clear_specs();
     TYPES.with(|all| {

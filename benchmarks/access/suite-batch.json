@@ -1,0 +1,150 @@
+{
+  "library": "batch",
+  "before": "basic",
+  "after": "batch",
+  "modes": {
+    "before": "basic",
+    "after": "bulk"
+  },
+  "layouts": [
+    [
+      1,
+      0
+    ],
+    [
+      7,
+      1
+    ],
+    [
+      8,
+      0
+    ],
+    [
+      9,
+      1
+    ],
+    [
+      257,
+      0
+    ],
+    [
+      257,
+      1
+    ],
+    [
+      257,
+      2
+    ],
+    [
+      257,
+      3
+    ],
+    [
+      65537,
+      0
+    ],
+    [
+      65537,
+      1
+    ],
+    [
+      65537,
+      2
+    ],
+    [
+      65537,
+      3
+    ]
+  ],
+  "widths": {
+    "join8": 1,
+    "join64": 8,
+    "push_all8": 1,
+    "push_all64": 8,
+    "gather8": 1,
+    "gather64": 8,
+    "window8": 1,
+    "window64": 8,
+    "grow_batch8": 1,
+    "grow_batch64": 8,
+    "replace_tail8": 1,
+    "replace_tail64": 8
+  },
+  "stable": [
+    "join8",
+    "join64",
+    "push_all8",
+    "push_all64",
+    "gather8",
+    "gather64",
+    "window8",
+    "window64",
+    "grow_batch8",
+    "grow_batch64",
+    "replace_tail8",
+    "replace_tail64"
+  ],
+  "expanded": [],
+  "copies": {
+    "join8": [
+      0,
+      1
+    ],
+    "join64": [
+      0,
+      1
+    ],
+    "push_all8": [
+      0,
+      1
+    ],
+    "push_all64": [
+      0,
+      1
+    ],
+    "gather8": [
+      0,
+      1
+    ],
+    "gather64": [
+      0,
+      1
+    ],
+    "window8": [
+      0,
+      1
+    ],
+    "window64": [
+      0,
+      1
+    ],
+    "grow_batch8": [
+      0,
+      1
+    ],
+    "grow_batch64": [
+      0,
+      1
+    ],
+    "replace_tail8": [
+      0,
+      1
+    ],
+    "replace_tail64": [
+      0,
+      1
+    ]
+  },
+  "standard": [
+    "copy_from"
+  ],
+  "support": [
+    "buf_gather.pel",
+    "buf_grow_batch.pel",
+    "buf_join.pel",
+    "buf_push_all.pel",
+    "buf_replace_tail.pel",
+    "buf_window.pel"
+  ],
+  "identical": true
+}

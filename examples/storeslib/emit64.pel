@@ -1,0 +1,24 @@
+pub fn emit64(out: &mut [u8], i: usize, value: usize) -> (r: usize)
+    requires i + 8 <= out.len()
+    ensures
+        r == i + 8,
+        out == old(out)
+            .put(i, value as u8)
+            .put(i + 1, (value / 256) as u8)
+            .put(i + 2, (value / 65536) as u8)
+            .put(i + 3, (value / 16777216) as u8)
+            .put(i + 4, (value / 4294967296) as u8)
+            .put(i + 5, (value / 1099511627776) as u8)
+            .put(i + 6, (value / 281474976710656) as u8)
+            .put(i + 7, (value / 72057594037927936) as u8)
+{
+    out[i] = value as u8;
+    out[i + 1] = (value / 256) as u8;
+    out[i + 2] = (value / 65536) as u8;
+    out[i + 3] = (value / 16777216) as u8;
+    out[i + 4] = (value / 4294967296) as u8;
+    out[i + 5] = (value / 1099511627776) as u8;
+    out[i + 6] = (value / 281474976710656) as u8;
+    out[i + 7] = (value / 72057594037927936) as u8;
+    return i + 8;
+}

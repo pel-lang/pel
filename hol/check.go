@@ -6,14 +6,21 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
+	"maps"
 	"math/big"
 	"os"
+	"path/filepath"
+	"reflect"
 	"regexp"
+	"runtime"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -26,6 +33,17 @@ func need(ok bool, why string) {
 }
 
 func num(text string) int {
+	if len(text) > 0 && len(text) <= 9 {
+		n := 0
+		for i := 0; i < len(text); i++ {
+			c := text[i] - '0'
+			if c > 9 {
+				panic(Bad{text + " is not a number (a negative or malformed reference)"})
+			}
+			n = n*10 + int(c)
+		}
+		return n
+	}
 	ok := text != ""
 	for _, c := range []byte(text) {
 		if c < '0' || c > '9' {
@@ -281,6 +299,9 @@ var termFree [][]int
 var characteristicTerms map[int]int
 
 func clearTerms() {
+	if cap(frozenIDs.index) > 500000 || cap(frozenIDs.order) > 500000 {
+		frozenIDs = numbering{}
+	}
 	characteristicTerms = nil
 	items = items[:0]
 	for _, kind := range "abl" {
@@ -511,30 +532,58 @@ func closed(t int) int {
 	return t
 }
 
+type numbering struct {
+	order []int
+	index []int
+}
+
+var frozenIDs numbering
+
+func (n *numbering) visit(t int) int {
+	if id := n.index[t]; id != 0 {
+		return id - 1
+	}
+	item := items[t]
+	switch item.kind {
+	case 'a':
+		n.visit(item.a)
+		n.visit(item.b)
+	case 'l':
+		n.visit(item.b)
+	}
+	n.order = append(n.order, t)
+	n.index[t] = len(n.order)
+	return len(n.order) - 1
+}
+
+func (n *numbering) release() {
+	for _, t := range n.order {
+		n.index[t] = 0
+	}
+	n.order = n.order[:0]
+}
+
 func freeze(roots ...int) frozen {
-	var nodes []node
-	place := map[int]int{}
-	var visit func(t int) int
-	visit = func(t int) int {
-		if p, ok := place[t]; ok {
-			return p
-		}
-		item := items[t]
-		switch item.kind {
-		case 'a':
-			a := visit(item.a)
-			b := visit(item.b)
-			item.a, item.b = a, b
-		case 'l':
-			item.b = visit(item.b)
-		}
-		place[t] = len(nodes)
-		nodes = append(nodes, item)
-		return place[t]
+	n := &frozenIDs
+	defer n.release()
+	if len(n.index) < len(items) {
+		n.index = append(n.index, make([]int, len(items)-len(n.index))...)
 	}
 	ends := make([]int, len(roots))
 	for i, t := range roots {
-		ends[i] = visit(t)
+		ends[i] = n.visit(t)
+	}
+	nodes := make([]node, len(n.order))
+	for i, t := range n.order {
+		q := items[t]
+		switch q.kind {
+		case 'a':
+			q.a = n.index[q.a] - 1
+			q.b = n.index[q.b] - 1
+		case 'l':
+			q.b = n.index[q.b] - 1
+		}
+		nodes[i] = q
 	}
 	return frozen{nodes, ends}
 }
@@ -741,8 +790,32 @@ func define(name string, t int) int {
 }
 
 type thm struct {
-	hyps  []int
-	concl int
+	hyps        []int
+	left, right int
+}
+
+func assertion(hyps []int, p int) thm {
+	need(termType[closed(p)] == BOOL, "expected a proposition")
+	return thm{hyps, p, -1}
+}
+
+func equation(hyps []int, a, b int) thm {
+	need(termType[closed(a)] == termType[closed(b)], "equation has different types")
+	return thm{hyps, a, b}
+}
+
+func (t thm) conclusion() int {
+	if t.right < 0 {
+		return t.left
+	}
+	return mkEq(t.left, t.right)
+}
+
+func (t thm) sides() (int, int) {
+	if t.right < 0 {
+		return destEq(t.left)
+	}
+	return t.left, t.right
 }
 
 func defineType(name, absName, repName string, th thm) {
@@ -754,7 +827,7 @@ func defineType(name, absName, repName string, th thm) {
 	_, hasAbs := consts[absName]
 	_, hasRep := consts[repName]
 	need(!hasAbs && !hasRep, "a constant already exists")
-	item := items[th.concl]
+	item := items[th.conclusion()]
 	need(item.kind == 'a' && len(termFree[item.a]) == 0, "bad predicate")
 	found := map[string]bool{}
 	allTypeVars(item.a, map[int]bool{}, found)
@@ -873,41 +946,42 @@ func step(rule string, args []string, thms []thm, typeIds, termIds []int) thm {
 	tm := func(i int) int { return termIds[num(args[i])] }
 	switch rule {
 	case "REFL":
-		return thm{nil, mkEq(closed(tm(0)), tm(0))}
+		return equation(nil, tm(0), tm(0))
 	case "TRANS":
 		t1, t2 := th(0), th(1)
-		a, b := destEq(t1.concl)
-		c, d := destEq(t2.concl)
+		a, b := t1.sides()
+		c, d := t2.sides()
 		need(b == c, "TRANS: the middle terms differ")
-		return thm{union(t1.hyps, t2.hyps), mkEq(a, d)}
+		return equation(union(t1.hyps, t2.hyps), a, d)
 	case "COMB":
 		t1, t2 := th(0), th(1)
-		f, g := destEq(t1.concl)
-		x, y := destEq(t2.concl)
+		f, g := t1.sides()
+		x, y := t2.sides()
 		left := app(f, x)
-		return thm{union(t1.hyps, t2.hyps), mkEq(left, app(g, y))}
+		return equation(union(t1.hyps, t2.hyps), left, app(g, y))
 	case "ABS":
 		x, t := tm(0), th(1)
 		need(items[x].kind == 'v', "ABS: expected a variable")
 		for _, h := range t.hyps {
 			need(!has(termFree[h], x), "ABS: free in a hypothesis")
 		}
-		a, b := destEq(t.concl)
+		a, b := t.sides()
 		left := abstract(x, a)
-		return thm{t.hyps, mkEq(left, abstract(x, b))}
+		return equation(t.hyps, left, abstract(x, b))
 	case "BETA":
-		return thm{nil, mkEq(tm(0), beta(tm(0)))}
+		return equation(nil, tm(0), beta(tm(0)))
 	case "ASSUME":
 		need(termType[closed(tm(0))] == BOOL, "ASSUME: expected a proposition")
-		return thm{[]int{tm(0)}, tm(0)}
+		return assertion([]int{tm(0)}, tm(0))
 	case "EQMP":
 		t1, t2 := th(0), th(1)
-		a, b := destEq(t1.concl)
-		need(a == t2.concl, "EQMP: the propositions differ")
-		return thm{union(t1.hyps, t2.hyps), b}
+		a, b := t1.sides()
+		need(a == t2.conclusion(), "EQMP: the propositions differ")
+		return assertion(union(t1.hyps, t2.hyps), b)
 	case "DEDUCT":
 		t1, t2 := th(0), th(1)
-		return thm{union(without(t1.hyps, t2.concl), without(t2.hyps, t1.concl)), mkEq(t1.concl, t2.concl)}
+		p, q := t1.conclusion(), t2.conclusion()
+		return equation(union(without(t1.hyps, q), without(t2.hyps, p)), p, q)
 	case "INSTTYPE":
 		t := th(0)
 		env := map[string]int{}
@@ -921,7 +995,7 @@ func step(rule string, args []string, thms []thm, typeIds, termIds []int) thm {
 		for _, h := range t.hyps {
 			hyps = addTo(hyps, retype(h, env, memo))
 		}
-		return thm{hyps, retype(t.concl, env, memo)}
+		return assertion(hyps, retype(t.conclusion(), env, memo))
 	case "INST":
 		t := th(0)
 		env := map[int]int{}
@@ -940,27 +1014,25 @@ func step(rule string, args []string, thms []thm, typeIds, termIds []int) thm {
 		for _, h := range t.hyps {
 			hyps = addTo(hyps, substitute(h, env, keys))
 		}
-		return thm{hyps, substitute(t.concl, env, keys)}
+		return assertion(hyps, substitute(t.conclusion(), env, keys))
 	case "DEF":
 		d, ok := defs[args[0]]
 		need(ok, "unknown definition")
-		return thm{nil, mkEq(mkConst(args[0], consts[args[0]]), thaw(d)[0])}
+		return equation(nil, mkConst(args[0], consts[args[0]]), thaw(d)[0])
 	case "ABSREP", "REPABS":
 		d, ok := typedefs[args[0]]
 		need(ok, "unknown type definition")
 		both := thaw(d)
 		if rule == "REPABS" {
-			return thm{nil, both[1]}
+			return assertion(nil, both[1])
 		}
-		return thm{nil, both[0]}
+		return assertion(nil, both[0])
 	case "AXIOM":
-		return thm{nil, axiom(args[0])}
+		return assertion(nil, axiom(args[0]))
 	case "NAMED":
 		d, ok := named[args[0]]
 		need(ok, args[0]+" is not proved in an earlier file")
-		return thm{nil, thaw(d)[0]}
-	case "COMPUTE":
-		return compute(args, thms, termIds)
+		return assertion(nil, thaw(d)[0])
 	case "SEALED":
 		id := num(args[0])
 		d, ok := sealed[id]
@@ -974,7 +1046,7 @@ func step(rule string, args []string, thms []thm, typeIds, termIds []int) thm {
 		for _, h := range all[1:] {
 			hyps = addTo(hyps, h)
 		}
-		return thm{hyps, all[0]}
+		return assertion(hyps, all[0])
 	}
 	panic(Bad{"unknown rule " + rule})
 }
@@ -1048,28 +1120,73 @@ func show(t int, names []string) string {
 	return "(" + strings.Join(parts, " ") + ")"
 }
 
+func checkByteJoin() {
+	checkLogic()
+	seq, num := ta("bytes"), ta("num")
+	need(consts["join"] == fun(seq, seq, seq) && consts["End"] == seq && consts["Byte"] == fun(num, seq, seq), "unexpected byte constructors")
+	e := mkConst("End", seq)
+	b, x, y := mkVar("b", num), mkVar("x", seq), mkVar("y", seq)
+	join := func(l, r int) int { return apply(mkConst("join", fun(seq, seq, seq)), l, r) }
+	cons := func(t int) int { return apply(mkConst("Byte", fun(num, seq, seq)), b, t) }
+	base := forall(y, mkEq(join(e, y), y))
+	step := forall(b, forall(x, forall(y, mkEq(join(cons(x), y), cons(join(x, y))))))
+	def, ok := named["join_def"]
+	need(ok && slices.Equal(thaw(def), []int{op("/\\", base, step)}), "missing checked byte concatenation equations")
+}
+
 func byteList(name string) []byte {
 	d, ok := defs[name]
 	need(ok, name+" is not defined")
 	t := thaw(d)[0]
 	var out []byte
-	for items[t].kind == 'a' {
-		head, rest := items[t].a, items[t].b
-		need(items[head].kind == 'a', "expected a byte list")
-		cons, b := items[head].a, items[head].b
-		need(items[cons].kind == 'c' && items[cons].name == "Byte", "expected a byte list")
-		value := big.NewInt(0)
-		if !(items[b].kind == 'c' && items[b].name == "0") {
-			v, ok := numeral(b)
-			need(ok, "expected a byte")
-			value = v
+	var pending []int
+	joined, leaf := false, false
+	for {
+		switch items[t].kind {
+		case 'c':
+			n := items[t].name
+			if n == "End" {
+				if len(pending) == 0 {
+					return out
+				}
+				t = pending[len(pending)-1]
+				pending = pending[:len(pending)-1]
+				leaf = false
+			} else {
+				part, ok := defs[n]
+				need(joined && !leaf && ok && consts[n] == ta("bytes"), "expected a literal byte fragment")
+				t = thaw(part)[0]
+				leaf = true
+			}
+		case 'a':
+			head, rest := items[t].a, items[t].b
+			need(items[head].kind == 'a', "expected a byte list")
+			cons, b := items[head].a, items[head].b
+			need(items[cons].kind == 'c', "expected a byte list")
+			if items[cons].name == "join" {
+				need(!leaf && len(pending) < 3, "expected a list of blocks of byte fragments")
+				if !joined {
+					checkByteJoin()
+					joined = true
+				}
+				pending = append(pending, rest)
+				t = b
+				continue
+			}
+			need(items[cons].name == "Byte", "expected a byte list")
+			value := big.NewInt(0)
+			if !(items[b].kind == 'c' && items[b].name == "0") {
+				v, ok := numeral(b)
+				need(ok, "expected a byte")
+				value = v
+			}
+			need(value.Cmp(big.NewInt(256)) < 0, "expected a byte")
+			out = append(out, byte(value.Int64()))
+			t = rest
+		default:
+			panic(Bad{"expected a byte list"})
 		}
-		need(value.Cmp(big.NewInt(256)) < 0, "expected a byte")
-		out = append(out, byte(value.Int64()))
-		t = rest
 	}
-	need(items[t].kind == 'c' && items[t].name == "End", "expected a byte list")
-	return out
 }
 
 type labelled struct {
@@ -1090,8 +1207,7 @@ func line(path string, number int, kind string, args []string, st *state) {
 	switch kind {
 	case "begin":
 		need(len(args) == 0, "unexpected argument")
-		st.typeIds, st.termIds, st.thms = st.typeIds[:0], st.termIds[:0], st.thms[:0]
-		clearTerms()
+		st.resetBlock()
 		for _, id := range dropAfter {
 			delete(sealed, id)
 		}
@@ -1104,7 +1220,7 @@ func line(path string, number int, kind string, args []string, st *state) {
 		t := st.thms[num(args[1])]
 		everSealed.set(id, 1)
 		if lastUse.get(id) >= block+1 {
-			sealed[id] = freeze(append([]int{t.concl}, t.hyps...)...)
+			sealed[id] = freeze(append([]int{t.conclusion()}, t.hyps...)...)
 			st.live = max(st.live, len(sealed))
 		}
 	case "tv":
@@ -1125,22 +1241,28 @@ func line(path string, number int, kind string, args []string, st *state) {
 		st.termIds = append(st.termIds, app(st.termIds[num(args[0])], st.termIds[num(args[1])]))
 	case "l":
 		st.termIds = append(st.termIds, lam(st.typeIds[num(args[0])], st.termIds[num(args[1])]))
+	case "COMPUTE":
+		st.thms = append(st.thms, st.compute(args))
+		st.steps++
 	case "define":
+		st.program, st.parameters = nil, nil
 		define(args[0], st.termIds[num(args[1])])
 	case "deftype":
+		st.program, st.parameters = nil, nil
 		defineType(args[0], args[1], args[2], st.thms[num(args[3])])
 	case "theorem", "lemma":
 		t := st.thms[num(args[1])]
 		need(len(t.hyps) == 0, "the theorem has hypotheses")
-		need(t.concl == st.termIds[num(args[2])], "the statement differs")
-		need(len(termFree[t.concl]) == 0, "the theorem has free variables")
+		conclusion := t.conclusion()
+		need(conclusion == st.termIds[num(args[2])], "the statement differs")
+		need(len(termFree[conclusion]) == 0, "the theorem has free variables")
 		if kind == "theorem" {
-			st.proved = append(st.proved, labelled{args[0], freeze(t.concl)})
+			st.proved = append(st.proved, labelled{args[0], freeze(conclusion)})
 		} else {
 			_, old := named[args[0]]
 			_, new := st.fresh[args[0]]
 			need(!old && !new, args[0]+" is already proved")
-			st.fresh[args[0]] = freeze(t.concl)
+			st.fresh[args[0]] = freeze(conclusion)
 		}
 	default:
 		st.thms = append(st.thms, step(kind, args, st.thms, st.typeIds, st.termIds))
@@ -1158,12 +1280,22 @@ type tables struct {
 
 type state struct {
 	tables
-	fresh  map[string]frozen
-	proved []labelled
-	axioms map[string]bool
-	steps  int
-	live   int
-	open   []string
+	program    *computeCode
+	parameters []string
+	reuse      *reuse
+	digest     string
+	fresh      map[string]frozen
+	proved     []labelled
+	axioms     map[string]bool
+	steps      int
+	live       int
+	open       []string
+}
+
+func (st *state) resetBlock() {
+	st.typeIds, st.termIds, st.thms = st.typeIds[:0], st.termIds[:0], st.thms[:0]
+	st.program, st.parameters = nil, nil
+	clearTerms()
 }
 
 func readLine(in *bufio.Reader, keep []byte) ([]byte, error) {
@@ -1205,7 +1337,28 @@ func releaseBuffer(in *bufio.Reader) {
 	inputBuffers.Put(in)
 }
 
-func scan(path string) string {
+const localWindow = 8 << 20
+const proofHeader = "pel-hol-3\n"
+
+func scopeLine(text string, b int32) int32 {
+	if len(text) > 0 && (text[0] <= ' ' || text[0] >= 128) {
+		text = strings.TrimSpace(text)
+	}
+	if strings.HasPrefix(text, "begin") || strings.HasPrefix(text, "SEALED") {
+		parts := strings.Fields(text)
+		if len(parts) == 1 && parts[0] == "begin" && b < 1<<31-2 {
+			b++
+		}
+		if len(parts) >= 2 && parts[0] == "SEALED" {
+			if id, ok := plainNum([]byte(parts[1])); ok {
+				lastUse.set(id, b+1)
+			}
+		}
+	}
+	return b
+}
+
+func scan(path string, windows *[]int64) string {
 	f, err := os.Open(path)
 	need(err == nil, "cannot open "+path)
 	defer f.Close()
@@ -1214,51 +1367,464 @@ func scan(path string) string {
 	defer releaseBuffer(in)
 	var keep []byte
 	var b int32
+	var position int64
+	start := int64(len(proofHeader))
+	if windows != nil {
+		if info, err := f.Stat(); err != nil || info.Size() <= localWindow {
+			windows = nil
+		}
+	}
 	for {
 		text, err := readLine(in, keep)
-		hash.Write(text)
-		if i := bytes.IndexFunc(text, func(r rune) bool { return r > ' ' }); i >= 0 && (text[i] == 'b' || text[i] == 'S') {
-			parts := bytes.Fields(text)
-			if len(parts) == 1 && string(parts[0]) == "begin" && b < 1<<31-2 {
-				b++
-			}
-			if len(parts) >= 2 && string(parts[0]) == "SEALED" {
-				if id, ok := plainNum(parts[1]); ok {
-					lastUse.set(id, b+1)
+		if windows != nil {
+			if position-start >= 1<<20 && string(text) == "begin\n" {
+				*windows = append(*windows, position)
+				start = position
+				if len(*windows) == 4096 {
+					windows = nil
 				}
 			}
+			position += int64(len(text))
+		}
+		hash.Write(text)
+		if len(text) > 0 && (text[0] == 'b' || text[0] == 'S' || text[0] <= ' ' || text[0] >= 128) {
+			b = scopeLine(string(text), b)
 		}
 		if err != nil {
 			break
 		}
+	}
+	if windows != nil && position > start {
+		*windows = append(*windows, position)
 	}
 	return fmt.Sprintf("%x", hash.Sum(nil))
 }
 
 var closing = map[string]bool{"seal": true, "define": true, "deftype": true, "theorem": true, "lemma": true}
 
-func read(path string, st *state) (int, int, string) {
-	st.typeIds, st.termIds, st.thms = st.typeIds[:0], st.termIds[:0], st.thms[:0]
+type premise struct {
+	kind  string
+	name  string
+	proof frozen
+}
+
+func (p premise) current() (frozen, bool) {
+	var f frozen
+	var ok bool
+	switch p.kind {
+	case "DEF":
+		f, ok = defs[p.name]
+	case "ABSREP", "REPABS":
+		f, ok = typedefs[p.name]
+	case "NAMED":
+		f, ok = named[p.name]
+	case "SEALED":
+		f, ok = sealed[num(p.name)]
+	}
+	return f, ok
+}
+
+type obligation struct {
+	reads            []premise
+	result           frozen
+	id, lines, steps int
+}
+
+func (o *obligation) valid() bool {
+	for _, p := range o.reads {
+		f, ok := p.current()
+		if !ok || !slices.Equal(f.ends, p.proof.ends) || !slices.Equal(f.nodes, p.proof.nodes) {
+			return false
+		}
+	}
+	return true
+}
+
+func (o *obligation) apply(st *state) {
+	need(everSealed.get(o.id) == 0, "the theorem is already sealed")
+	everSealed.set(o.id, 1)
+	for _, p := range o.reads {
+		if p.kind == "SEALED" {
+			id := num(p.name)
+			if lastUse.get(id) == block+1 {
+				dropAfter = append(dropAfter, id)
+			}
+		}
+	}
+	if lastUse.get(o.id) >= block+1 {
+		sealed[o.id] = o.result
+		st.live = max(st.live, len(sealed))
+	}
+	st.steps += o.steps
+}
+
+func sealKey(raw string) string {
+	body, _, _ := strings.Cut(raw, "\nseal ")
+	first, _, found := strings.Cut(body, "\nSEALED ")
+	if !found || len(first) >= len(body)/2 {
+		return first
+	}
+	_, last, _ := strings.Cut(body[strings.LastIndex(body, "\nSEALED ")+len("\nSEALED "):], "\n")
+	if len(last) > len(first) {
+		return last
+	}
+	return first
+}
+
+func matchSealNumber(old, fresh, prefix string, delimiter byte) (string, string, string, string, bool) {
+	i := strings.Index(old, prefix)
+	if i < 0 || !strings.HasPrefix(fresh, old[:i+len(prefix)]) {
+		return "", "", "", "", false
+	}
+	old = old[i+len(prefix):]
+	fresh = fresh[i+len(prefix):]
+	x, y := strings.IndexByte(old, delimiter), strings.IndexByte(fresh, delimiter)
+	if x < 1 || y < 1 {
+		return "", "", "", "", false
+	}
+	if _, ok := plainNum([]byte(fresh[:y])); !ok {
+		return "", "", "", "", false
+	}
+	return old[x:], fresh[y:], old[:x], fresh[:y], true
+}
+
+func (o *obligation) relabel(old, fresh string) *obligation {
+	updated := *o
+	updated.reads = slices.Clone(o.reads)
+	for i, p := range updated.reads {
+		if p.kind != "SEALED" {
+			continue
+		}
+		a, b, x, y, ok := matchSealNumber(old, fresh, "\nSEALED ", '\n')
+		if !ok || x != p.name {
+			return nil
+		}
+		old, fresh = a, b
+		updated.reads[i].name = strings.Clone(y)
+	}
+	a, b, x, y, ok := matchSealNumber(old, fresh, "\nseal ", ' ')
+	if !ok || x != strconv.Itoa(o.id) || a != b {
+		return nil
+	}
+	updated.id = num(y)
+	return &updated
+}
+
+type obligations struct {
+	signature, types map[string]int
+	proofs           map[string]*obligation
+	aliases          map[string]string
+	size, source     int
+}
+
+type reuse struct {
+	early              *reuse
+	prechecked         int
+	previewing         bool
+	headers            []string
+	transient          bool
+	old                *obligations
+	next               *obligations
+	matching           bool
+	count, hits, saved int
+	windowed           bool
+	charged            map[*node]bool
+	added              []*node
+}
+
+func (r *reuse) retain(raw string, o *obligation) {
+	if r.transient || len(consts)+len(arity) > 8192 || len(o.result.ends) == 0 {
+		return
+	}
+	budget := 8 << 20
+	cost := 160 + 80*cap(o.reads)
+	if r.windowed {
+		budget = 16 << 20
+		if r.previewing {
+			budget = 48 << 20
+		}
+		cost += len(raw)
+	}
+	if r.charged == nil {
+		r.charged = make(map[*node]bool)
+	}
+	r.added = r.added[:0]
+	account := func(f frozen) {
+		cost += 8 * cap(f.ends)
+		if len(f.nodes) > 0 {
+			k := &f.nodes[0]
+			if r.charged[k] {
+				return
+			}
+			r.charged[k] = true
+			r.added = append(r.added, k)
+		}
+		cost += 48 * cap(f.nodes)
+	}
+	account(o.result)
+	for _, p := range o.reads {
+		account(p.proof)
+	}
+	if r.next == nil {
+		r.next = &obligations{signature: maps.Clone(consts), types: maps.Clone(arity), proofs: map[string]*obligation{}, aliases: map[string]string{}}
+	}
+	if len(r.next.proofs) < 4096 && cost <= budget-r.next.size {
+		if r.windowed && !r.previewing {
+			raw = strings.Clone(raw)
+		}
+		r.next.size += cost
+		r.next.proofs[raw] = o
+		if !r.previewing {
+			r.next.aliases[sealKey(raw)] = raw
+		}
+	} else {
+		for _, key := range r.added {
+			delete(r.charged, key)
+		}
+	}
+	clear(r.added)
+}
+
+func (r *reuse) find(raw string) *obligation {
+	if r.old == nil {
+		return nil
+	}
+	if !r.matching {
+		if !maps.Equal(consts, r.old.signature) || !maps.Equal(arity, r.old.types) {
+			return nil
+		}
+		r.matching = true
+	}
+	o := r.old.proofs[raw]
+	if o == nil {
+		old, ok := r.old.aliases[sealKey(raw)]
+		if !ok {
+			return nil
+		}
+		o = r.old.proofs[old].relabel(old, raw)
+		if o != nil && lastUse.get(o.id) < block+1 {
+			return nil
+		}
+	}
+	if o == nil || !o.valid() {
+		return nil
+	}
+	return o
+}
+
+var proofBuffers = sync.Pool{New: func() any { return new([64 << 10]byte) }}
+
+const localSnapshot = 32 << 20
+
+func proofText(f *os.File, size int64, before string) string {
+	path := f.Name()
+	need(size >= 0 && size <= localSnapshot, "invalid local proof size "+path)
+	var text strings.Builder
+	text.Grow(int(size))
+	hash := sha256.New()
+	buffer := proofBuffers.Get().(*[64 << 10]byte)
+	n, err := io.CopyBuffer(io.MultiWriter(&text, hash), io.LimitReader(f, size+1), buffer[:])
+	proofBuffers.Put(buffer)
+	need(err == nil && n == size && fmt.Sprintf("%x", hash.Sum(nil)) == before, path+": the file changed while it was read")
+	return text.String()
+}
+
+func readObligations(f *os.File, st *state, size int64, before string) (int, int, string) {
+	raw := proofText(f, size, before)
+	path := f.Name()
+	data, ok := strings.CutPrefix(raw, proofHeader)
+	need(ok, "unknown format")
+	if st.digest != "" {
+		var b int32
+		for row := range strings.Lines(data) {
+			if row[0] == 'b' || row[0] == 'S' || row[0] <= ' ' || row[0] >= 128 {
+				b = scopeLine(row, b)
+			}
+		}
+		st.reuse.windowed = size > localWindow
+	}
+	_, last := checkBlocks(path, st, data, 1, "")
+	if st.reuse.next != nil && !st.reuse.windowed {
+		st.reuse.next.source = len(raw)
+	}
+	return finishRead(path, st, last, before)
+}
+
+func checkBlocks(path string, st *state, data string, number int, last string) (int, string) {
+	need(strings.HasSuffix(data, "\n") || data == "", "the last line has no newline (the file was cut short)")
+	var parts []string
+	var ok bool
+	r := st.reuse
+	for len(data) > 0 {
+		end := strings.Index(data, "\nbegin\n") + 1
+		if end == 0 {
+			end = len(data)
+		}
+		text := data[:end]
+		data = data[end:]
+		body, started := strings.CutPrefix(text, "begin\n")
+		if started {
+			number++
+			line(path, number, "begin", nil, st)
+			last = "begin"
+			o := r.find(text)
+			if o != nil {
+				r.hits++
+				r.saved += o.steps
+			} else if r.early != nil && len(r.early.headers) == 0 && r.early.old.proofs[text] != nil {
+				o = r.early.find(text)
+				if o != nil {
+					r.prechecked += o.steps
+				}
+			}
+			if o != nil {
+				o.apply(st)
+				number += o.lines
+				last = "seal"
+				r.count++
+				if !r.previewing {
+					r.retain(text, o)
+				}
+				continue
+			}
+		}
+		candidate := started
+		var o obligation
+		steps, first := st.steps, number
+		for len(body) > 0 {
+			var input string
+			input, body, _ = strings.Cut(body, "\n")
+			number++
+			parts = parts[:0]
+			for word := range strings.FieldsSeq(input) {
+				parts = append(parts, word)
+			}
+			if len(parts) == 0 {
+				panic(Bad{fmt.Sprintf("%s: line %d: an empty line", path, number)})
+			}
+			switch parts[0] {
+			case "b", "a", "l", "REFL", "TRANS", "COMB", "ABS", "BETA", "ASSUME", "EQMP", "DEDUCT", "INST", "INSTTYPE", "COMPUTE", "seal":
+			default:
+				for i := range parts {
+					parts[i] = strings.Clone(parts[i])
+				}
+			}
+			last = parts[0]
+			if r.previewing {
+				switch last {
+				case "begin", "deftype", "theorem", "lemma":
+					panic(Bad{"unexpected command in preview"})
+				case "seal", "define":
+					need(body == "", "premature preview terminator")
+				}
+			}
+			line(path, number, last, parts[1:], st)
+			switch last {
+			case "define", "deftype":
+				r.next, r.matching, r.charged = nil, false, nil
+				if r.previewing {
+					need(last == "define" && len(r.headers) < 16 && len(text) <= 256<<10, "unexpected preview declaration")
+					r.headers = append(r.headers, strings.Clone(text))
+				}
+				if r.early != nil {
+					if len(r.early.headers) > 0 && r.early.headers[0] == text {
+						r.early.headers = r.early.headers[1:]
+					} else {
+						r.early = nil
+					}
+				}
+				candidate = false
+			case "tv", "ta", "v", "c", "b", "a", "l", "REFL", "TRANS", "COMB", "ABS", "BETA", "ASSUME", "EQMP", "DEDUCT", "INSTTYPE", "INST", "COMPUTE":
+			case "DEF", "NAMED", "SEALED", "ABSREP", "REPABS":
+				if candidate {
+					p := premise{kind: last, name: parts[1]}
+					p.proof, ok = p.current()
+					if !ok {
+						candidate = false
+					} else {
+						o.reads = append(o.reads, p)
+					}
+				}
+			case "seal":
+				if candidate && len(body) == 0 && st.steps > steps {
+					o.id = num(parts[1])
+					o.result = sealed[o.id]
+					o.lines, o.steps = number-first, st.steps-steps
+					r.count++
+					r.retain(text, &o)
+				}
+				candidate = false
+			default:
+				candidate = false
+			}
+		}
+	}
+	return number, last
+}
+
+func (st *state) startProof() {
+	st.resetBlock()
 	st.fresh = map[string]frozen{}
 	st.steps, st.live = 0, 0
 	sealed = map[int]frozen{}
 	lastUse, everSealed, block, dropAfter = idTable{}, idTable{}, 0, nil
-	clearTerms()
-	before := scan(path)
+}
+
+func read(path string, st *state) (int, int, string) {
+	st.startProof()
+	if st.reuse != nil && st.digest != "" {
+		f, err := os.Open(path)
+		need(err == nil, "cannot open "+path)
+		if info, err := f.Stat(); err == nil && info.Mode().IsRegular() && info.Size() <= localSnapshot {
+			defer f.Close()
+			return readObligations(f, st, info.Size(), st.digest)
+		}
+		f.Close()
+	}
+	var windows []int64
+	var plan *[]int64
+	if st.reuse != nil {
+		plan = &windows
+	}
+	before := scan(path, plan)
 	f, err := os.Open(path)
 	need(err == nil, "cannot open "+path)
 	defer f.Close()
+	if st.reuse != nil {
+		if info, err := f.Stat(); err == nil && info.Size() <= localWindow {
+			return readObligations(f, st, info.Size(), before)
+		}
+	}
 	hash := sha256.New()
 	in := buffered(f)
 	defer releaseBuffer(in)
 	first, err := in.ReadString('\n')
-	need(err == nil && first == "pel-hol-3\n", "unknown format")
+	need(err == nil && first == proofHeader, "unknown format")
 	hash.Write([]byte(first))
 	number := 1
 	last := ""
 	var parts []string
+	position := int64(len(first))
+	start := position
 	for {
+		if len(windows) > 0 && position == start {
+			n := windows[0] - start
+			start, windows = windows[0], windows[1:]
+			if n > 0 && n <= localWindow {
+				var chunk strings.Builder
+				chunk.Grow(int(n))
+				buffer := proofBuffers.Get().(*[64 << 10]byte)
+				got, err := io.CopyBuffer(io.MultiWriter(&chunk, hash), io.LimitReader(in, n), buffer[:])
+				proofBuffers.Put(buffer)
+				need(err == nil && got == n, path+": truncated proof window")
+				st.reuse.windowed = true
+				number, last = checkBlocks(path, st, chunk.String(), number, last)
+				position += n
+				continue
+			}
+		}
 		raw, err := readLine(in, nil)
+		position += int64(len(raw))
 		if len(raw) == 0 && err != nil {
 			break
 		}
@@ -1282,6 +1848,10 @@ func read(path string, st *state) (int, int, string) {
 	}
 	digest := fmt.Sprintf("%x", hash.Sum(nil))
 	need(digest == before, path+": the file changed while it was read")
+	return finishRead(path, st, last, digest)
+}
+
+func finishRead(path string, st *state, last, digest string) (int, int, string) {
 	if last != "" && !closing[last] {
 		st.open = append(st.open, path)
 	}
@@ -1302,7 +1872,1001 @@ func closure(p string, deps map[string][]string, out map[string]bool, order *[]s
 	}
 }
 
-func graph(list string) {
+func editApp(t int, name string, n int) []int {
+	head, args := stripApp(t)
+	need(items[head].kind == 'c' && items[head].name == name && len(args) == n, "expected "+name+" in the function statement")
+	return args
+}
+
+func editBound(t, index int) {
+	need(items[t].kind == 'b' && items[t].a == index, "wrong bound variable in the function statement")
+}
+
+func editAll(t int) (int, int) {
+	count := 0
+	for {
+		head, args := stripApp(t)
+		if items[head].kind != 'c' || items[head].name != "!" {
+			return t, count
+		}
+		need(len(args) == 1 && items[args[0]].kind == 'l', "expected a universally quantified statement")
+		t = items[args[0]].b
+		count++
+	}
+}
+
+func editInstalled(base string, installed frozen) {
+	t, n := editAll(thaw(installed)[0])
+	need(n == 2, "expected an installation theorem")
+	implication := editApp(t, "==>", 2)
+	premise := editApp(implication[0], "/\\", 2)
+	editBound(editApp(premise[0], "aligned", 1)[0], 0)
+	loaded := editApp(premise[1], "loaded", 3)
+	editApp(loaded[0], base+"_machine", 0)
+	editBound(loaded[1], 1)
+	editBound(loaded[2], 0)
+	conclusion := editApp(implication[1], "installed", 3)
+	editApp(conclusion[0], base+"_code", 0)
+	editBound(editApp(conclusion[1], "fetch", 1)[0], 1)
+	editBound(conclusion[2], 0)
+}
+
+func editStack(t int) uint64 {
+	var bytes uint64
+	for items[t].kind != 'b' {
+		args := editApp(t, "+", 2)
+		n, ok := numeral(args[1])
+		need(ok && n.IsUint64() && n.Uint64() <= ^uint64(0)-bytes, "invalid stack bound")
+		bytes += n.Uint64()
+		t = args[0]
+	}
+	editBound(t, 0)
+	return bytes
+}
+
+func editCallees(base string, writes, specs int, recursive bool) []string {
+	var result []string
+	names := func(w, z int) {
+		need(items[w].kind == 'c', "expected the writes of a callee")
+		if items[w].name == "none_writes" {
+			editApp(z, "none_spec", 0)
+			return
+		}
+		prefix, ok := strings.CutSuffix(items[w].name, "_writes")
+		need(ok && strings.HasPrefix(prefix, "pel_"), "expected callee writes")
+		head, args := stripApp(z)
+		need(items[head].kind == 'c', "expected a callee contract")
+		if items[head].name == prefix+"_specd" {
+			need(recursive && len(args) == 1, "unexpected recursive callee")
+			editBound(args[0], 3)
+		} else {
+			editApp(z, prefix+"_spec", 0)
+		}
+		if prefix != base {
+			result = append(result, strings.TrimPrefix(prefix, "pel_"))
+		}
+	}
+	for {
+		head, pair := stripApp(writes)
+		if items[head].kind != 'c' || items[head].name != "pickm" {
+			names(writes, specs)
+			break
+		}
+		need(len(pair) == 2, "expected two write predicates")
+		other := editApp(specs, "pick", 2)
+		names(pair[0], other[0])
+		writes, specs = pair[1], other[1]
+	}
+	sort.Strings(result)
+	return slices.Compact(result)
+}
+
+func editEvidence(hash string, deps []*editNode) string {
+	h := sha256.New()
+	io.WriteString(h, "pel-edit-deps-1")
+	io.WriteString(h, hash)
+	for _, node := range deps {
+		io.WriteString(h, node.evidence)
+	}
+	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
+func editStatement(base string, t int, report *editReport) {
+	body, n := editAll(t)
+	need(n == 3 || n == 4, "unexpected controller or entry parameters")
+	implication := editApp(body, "==>", 2)
+	post := editApp(implication[1], "meets", 5)
+	editBound(post[0], 2)
+	editBound(post[1], 1)
+	report.LocalStack = editStack(post[2])
+	editApp(post[3], base+"_writes", 0)
+	if n == 3 {
+		editApp(post[4], base+"_spec", 0)
+	} else {
+		depth := editApp(post[4], base+"_specd", 1)[0]
+		step := editApp(depth, "+", 2)
+		one, ok := numeral(step[0])
+		need(ok && one.Cmp(big.NewInt(1)) == 0, "wrong recursive step")
+		editBound(step[1], 3)
+	}
+	clauses := editApp(implication[0], "/\\", 2)
+	head, _ := stripApp(clauses[0])
+	if items[head].kind == 'c' && items[head].name == "!" {
+		tame, k := editAll(clauses[0])
+		need(k == 1, "expected one address for tame")
+		fetch := editApp(tame, "tame", 1)[0]
+		need(items[fetch].kind == 'a', "expected an instruction fetch")
+		editBound(items[fetch].a, 3)
+		editBound(items[fetch].b, 0)
+		clauses = editApp(clauses[1], "/\\", 2)
+	}
+	code := editApp(clauses[0], "installed", 3)
+	editApp(code[0], base+"_code", 0)
+	editBound(code[1], 2)
+	editBound(code[2], 1)
+	limit := clauses[1]
+	head, _ = stripApp(limit)
+	if items[head].kind == 'c' && items[head].name == "/\\" {
+		pair := editApp(limit, "/\\", 2)
+		limit = pair[0]
+		calls := editApp(pair[1], "meets", 5)
+		editBound(calls[0], 2)
+		start := editApp(calls[1], "+", 2)
+		editBound(start[0], 1)
+		editApp(start[1], base+"_size", 0)
+		editBound(calls[2], 0)
+		report.Calls = append(report.Calls, editCallees(base, calls[3], calls[4], n == 4)...)
+	}
+	bound := editApp(limit, "<", 2)
+	end := editApp(bound[0], "+", 2)
+	editBound(end[0], 1)
+	editApp(end[1], base+"_size", 0)
+	editApp(bound[1], "WORD", 0)
+}
+
+type editNode struct {
+	evidence  string
+	hash      string
+	uses      []*editNode
+	exports   *delta
+	steps     int
+	axioms    map[string]bool
+	local     *obligations
+	age, cost int
+}
+
+type editGraph map[string]*editNode
+
+func (n *editNode) weight() int {
+	if n.cost != 0 {
+		return n.cost
+	}
+	total := 512 + 8*len(n.uses)
+	if d := n.exports; d != nil {
+		total += 128 * (len(d.consts) + len(d.arity))
+		for _, terms := range []map[string]frozen{d.defs, d.typedefs, d.named} {
+			for key, value := range terms {
+				total += 128 + len(key) + 48*cap(value.nodes) + 8*cap(value.ends)
+				for _, item := range value.nodes {
+					total += len(item.name)
+				}
+			}
+		}
+	}
+	if o := n.local; o != nil {
+		total += o.size + o.source + 128*(len(o.signature)+len(o.types))
+	}
+	n.cost = total
+	return total
+}
+
+func (current editGraph) extend(previous editGraph, dir string, budget int) {
+	if len(previous) == 0 {
+		return
+	}
+	kept := make(map[*editNode]bool, len(current))
+	for _, node := range current {
+		kept[node] = true
+		node.age = 0
+	}
+	var paths []string
+	for path, node := range previous {
+		if current[path] == nil && filepath.Dir(path) == dir && node.age < 32 {
+			paths = append(paths, path)
+		}
+	}
+	sort.Slice(paths, func(i, j int) bool {
+		a, b := previous[paths[i]], previous[paths[j]]
+		if a.age != b.age {
+			return a.age < b.age
+		}
+		return paths[i] < paths[j]
+	})
+	slots := 128
+	for len(paths) > 0 {
+		waiting := paths[:0]
+		for _, path := range paths {
+			node := previous[path]
+			if slices.ContainsFunc(node.uses, func(dep *editNode) bool { return !kept[dep] }) {
+				waiting = append(waiting, path)
+				continue
+			}
+			if cost := node.weight() + len(path); cost <= budget {
+				budget -= cost
+				node.age++
+				kept[node] = true
+				current[path] = node
+				slots--
+				if slots == 0 {
+					return
+				}
+			}
+		}
+		if len(waiting) == len(paths) {
+			for _, path := range waiting {
+				stale := previous[path]
+				if stale.local == nil {
+					continue
+				}
+				candidate := &editNode{local: stale.local, age: stale.age + 1}
+				if cost := candidate.weight() + len(path); cost <= budget {
+					budget -= cost
+					current[path] = candidate
+					slots--
+					if slots == 0 {
+						return
+					}
+				}
+			}
+			return
+		}
+		paths = waiting
+	}
+}
+
+type editHistory map[string][]*editNode
+
+func (history editHistory) match(path, digest string, uses []*editNode) *editNode {
+	for _, node := range history[path] {
+		if node.hash == digest && node.exports != nil && slices.Equal(node.uses, uses) {
+			return node
+		}
+	}
+	return nil
+}
+
+func (history editHistory) update(previous, current editGraph, dir string, budget int) editHistory {
+	type version struct {
+		path string
+		node *editNode
+	}
+	var pending []version
+	kept := make(map[*editNode]bool, len(current))
+	for _, node := range current {
+		kept[node] = true
+	}
+	add := func(path string, node *editNode) {
+		if !kept[node] && node.exports != nil && node.age < 32 && filepath.Dir(path) == dir {
+			pending = append(pending, version{path, node})
+		}
+	}
+	for path, node := range previous {
+		if current[path] != nil {
+			add(path, node)
+		}
+	}
+	for path, nodes := range history {
+		for _, node := range nodes {
+			add(path, node)
+		}
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	sort.Slice(pending, func(i, j int) bool {
+		a, b := pending[i], pending[j]
+		if a.node.age != b.node.age {
+			return a.node.age < b.node.age
+		}
+		if a.path != b.path {
+			return a.path < b.path
+		}
+		return a.node.evidence < b.node.evidence
+	})
+	next := editHistory{}
+	slots := 128
+	for len(pending) != 0 {
+		waiting := pending[:0]
+		for _, item := range pending {
+			node := item.node
+			if slices.ContainsFunc(node.uses, func(dep *editNode) bool { return !kept[dep] }) {
+				waiting = append(waiting, item)
+				continue
+			}
+			if node.local != nil {
+				node.local = nil
+				node.cost = 0
+			}
+			if cost := node.weight() + len(item.path); cost <= budget {
+				budget -= cost
+				node.age++
+				kept[node] = true
+				next[item.path] = append(next[item.path], node)
+				slots--
+				if slots == 0 {
+					return next
+				}
+			}
+		}
+		if len(waiting) == len(pending) {
+			break
+		}
+		pending = waiting
+	}
+	return next
+}
+
+type editReport struct {
+	OK             bool
+	Name           string
+	Proof          string
+	Face           string
+	Machine        string
+	Calls          []string
+	Evidence       string
+	LocalStack     uint64
+	Contract       string
+	Code           string
+	Bytes          int
+	Files          int
+	Hits           int
+	Steps          int
+	Replayed       int
+	Obligations    int
+	ObligationHits int
+	SavedSteps     int
+	Prechecked     int `json:",omitempty"`
+	Captured       int `json:",omitempty"`
+	Axioms         []string
+	Error          string `json:",omitempty"`
+}
+
+func editDependencies(p string) []string {
+	stem := strings.TrimSuffix(p, ".holproof")
+	data, err := os.ReadFile(stem + ".uses")
+	if os.IsNotExist(err) && filepath.Base(stem) == "base" {
+		return nil
+	}
+	need(err == nil, "cannot read imports of "+p)
+	var deps []string
+	for _, line := range strings.Split(string(data), "\n") {
+		if line == "" {
+			continue
+		}
+		name, ok := strings.CutSuffix(line, ".lib")
+		need(ok && filepath.IsAbs(name) && filepath.Clean(name) == name, "malformed dependency of "+p)
+		deps = append(deps, name+".holproof")
+	}
+	return deps
+}
+
+type editSource struct {
+	digest  string
+	version os.FileInfo
+}
+
+func sameInput(a, b os.FileInfo) bool {
+	return a != nil && b != nil && a.Mode().IsRegular() && b.Mode().IsRegular() &&
+		os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime()) &&
+		reflect.DeepEqual(a.Sys(), b.Sys())
+}
+
+func readInputs(order []string, start bool, pre map[string]editSource) ([]editSource, int) {
+	files := make([]editSource, len(order))
+	jobs := make(chan int, len(order))
+	ready := 0
+	for i, path := range order {
+		if input, ok := pre[path]; ok {
+			info, err := os.Stat(path)
+			if err == nil && sameInput(input.version, info) {
+				files[i] = input
+				ready++
+				continue
+			}
+		}
+		jobs <- i
+	}
+	close(jobs)
+	var group sync.WaitGroup
+	for range min(len(order)-ready, runtime.GOMAXPROCS(0), 3) {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			buf := make([]byte, 128<<10)
+			h := sha256.New()
+			for i := range jobs {
+				file, err := os.Open(order[i])
+				if err != nil {
+					continue
+				}
+				var before os.FileInfo
+				if start {
+					before, _ = file.Stat()
+				}
+				h.Reset()
+				_, err = io.CopyBuffer(h, struct{ io.Reader }{file}, buf)
+				if start {
+					after, _ := file.Stat()
+					if sameInput(before, after) {
+						files[i].version = after
+					}
+				}
+				file.Close()
+				if err == nil {
+					files[i].digest = fmt.Sprintf("%x", h.Sum(nil))
+				}
+			}
+		}()
+	}
+	group.Wait()
+	return files, ready
+}
+
+func editHashes(order []string, pre map[string]editSource) ([]string, int) {
+	files, ready := readInputs(order, false, pre)
+	digests := make([]string, len(order))
+	for i, input := range files {
+		need(input.digest != "", "cannot read "+order[i])
+		digests[i] = input.digest
+	}
+	return digests, ready
+}
+
+type editCapture struct {
+	body, name, id string
+	pre            map[string]editSource
+	prepared       editStage
+	early          *editPreview
+}
+
+func (previous editGraph) capture(body, name, id string) *editCapture {
+	need(id != "" && editTarget(body, name), "expected a function and capture identifier")
+	out := &editCapture{body: body, name: name, id: id, pre: map[string]editSource{}}
+	root := filepath.Dir(body)
+	seen := false
+	var paths []string
+	for path := range previous {
+		if filepath.Dir(path) != root {
+			paths = append(paths, path)
+		} else {
+			seen = true
+		}
+	}
+	if !seen {
+		return out
+	}
+	sort.Strings(paths)
+	inputs, _ := readInputs(paths, true, nil)
+	for i, input := range inputs {
+		path := paths[i]
+		if input.version != nil && input.digest == previous[path].hash {
+			out.pre[path] = input
+		}
+	}
+	return out
+}
+
+func editImports(body string) (map[string][]string, []string) {
+	deps := map[string][]string{}
+	active := map[string]bool{}
+	var order []string
+	var visit func(string)
+	visit = func(p string) {
+		need(!active[p], "cyclic imports at "+p)
+		if _, ok := deps[p]; ok {
+			return
+		}
+		active[p] = true
+		deps[p] = editDependencies(p)
+		for _, d := range deps[p] {
+			visit(d)
+		}
+		active[p] = false
+		order = append(order, p)
+	}
+	visit(body)
+	return deps, order
+}
+
+func readDelta(p string, parts []*delta, st *state) (*delta, int, int, string) {
+	enter(parts)
+	cur = newDelta()
+	defer func() { cur = nil }()
+	count, lemmas, digest := read(p, st)
+	need(len(st.open) == 0, "the file ends inside a block (it was cut short)")
+	for k, v := range st.fresh {
+		cur.named[k] = v
+	}
+	clearTerms()
+	for _, name := range logicNames {
+		if _, ok := defs[name]; ok {
+			checkLogic()
+			break
+		}
+	}
+	return cur, count, lemmas, digest
+}
+
+func editTarget(body, name string) bool {
+	return name != "" && filepath.IsAbs(body) && filepath.Clean(body) == body &&
+		filepath.Base(body) == name+"_body.holproof"
+}
+
+func (t *tables) release() {
+	if cap(t.typeIds) > 65536 || cap(t.termIds) > 65536 || cap(t.thms) > 65536 {
+		*t = tables{}
+		return
+	}
+	clear(t.thms[:cap(t.thms)])
+	t.typeIds, t.termIds, t.thms = t.typeIds[:0], t.termIds[:0], t.thms[:0]
+}
+
+type stagedProof struct {
+	node               *editNode
+	count, hits, saved int
+}
+
+type editStage map[string]stagedProof
+
+func (p stagedProof) account(report *editReport) {
+	report.Obligations += p.count
+	report.ObligationHits += p.hits
+	report.SavedSteps += p.saved
+	report.Replayed += p.node.steps - p.saved
+}
+
+type editPlan struct {
+	body, name        string
+	deps              map[string][]string
+	order             []string
+	pre               map[string]editSource
+	prepared, collect editStage
+	early             *editPreview
+}
+
+func planEdit(body, name string) editPlan {
+	deps, order := editImports(body)
+	return editPlan{body: body, name: name, deps: deps, order: order}
+}
+
+func (previous editGraph) read(plan editPlan, scratch *tables, history editHistory) (editGraph, []*delta, editReport) {
+	body, name, deps, order := plan.body, plan.name, plan.deps, plan.order
+	report := editReport{Name: name, Calls: []string{}}
+	current := editGraph{}
+	hashes, ready := editHashes(order, plan.pre)
+	report.Captured = ready
+	defer scratch.release()
+	var parts []*delta
+	for i, p := range order {
+		var uses []*editNode
+		for _, d := range deps[p] {
+			uses = append(uses, current[d])
+		}
+		digest := hashes[i]
+		node := previous[p]
+		if node != nil && node.exports != nil && node.hash == digest && slices.Equal(node.uses, uses) {
+			report.Hits++
+		} else if old := history.match(p, digest, uses); old != nil {
+			node = old
+			report.Hits++
+		} else if ready, ok := plan.prepared[p]; ok && ready.node.hash == digest && slices.Equal(ready.node.uses, uses) {
+			node = ready.node
+			ready.account(&report)
+		} else {
+			var depsOrder []string
+			closure(p, deps, map[string]bool{}, &depsOrder)
+			var inputs []*delta
+			for _, d := range depsOrder {
+				inputs = append(inputs, current[d].exports)
+			}
+			st := &state{axioms: map[string]bool{}, tables: *scratch}
+			var local reuse
+			if filepath.Dir(p) == filepath.Dir(body) {
+				plan.early.bind(p, uses, &local)
+				switch filepath.Base(p) {
+				case name + "_operand.holproof":
+					if local.early != nil {
+						local.transient = true
+						st.reuse = &local
+						st.digest = digest
+					}
+				case name + "_face.holproof", name + "_shape.holproof", name + "_body.holproof", name + "_code.holproof", name + "_draft.holproof":
+					if node != nil {
+						local.old = node.local
+					}
+					st.reuse = &local
+					st.digest = digest
+				}
+			}
+			exports, steps, _, got := readDelta(p, inputs, st)
+			need(got == digest, p+" changed during replay")
+			*scratch = st.tables
+			node = &editNode{evidence: editEvidence(digest, uses), hash: digest, uses: uses, exports: exports, steps: steps, axioms: st.axioms, local: local.next}
+			fresh := stagedProof{node, local.count, local.hits, local.saved}
+			fresh.account(&report)
+			report.Prechecked += local.prechecked
+			if plan.collect != nil {
+				plan.collect[p] = fresh
+			}
+		}
+		current[p] = node
+		parts = append(parts, node.exports)
+		report.Steps += node.steps
+	}
+	return current, parts, report
+}
+
+func (previous editGraph) check(body, name string, capture *editCapture, scratch *tables, history editHistory) (editGraph, editReport) {
+	need(editTarget(body, name), "expected the path to a function body")
+	plan := planEdit(body, name)
+	if capture != nil {
+		plan.pre, plan.prepared, plan.early = capture.pre, capture.prepared, capture.early
+	}
+	current, parts, report := previous.read(plan, scratch, history)
+	root := current[body]
+	report.Proof = root.hash
+	report.Evidence = root.evidence
+	report.Files = len(current)
+	enter(parts)
+	clearTerms()
+	checkLogic()
+	base := "pel_" + name
+	theorem, ok := root.exports.named[base+"_contract"]
+	need(ok, "function proof does not export "+base+"_contract")
+	face := current[filepath.Join(filepath.Dir(body), name+"_face.holproof")]
+	need(face != nil, "missing interface dependency")
+	report.Face = face.hash
+	for _, suffix := range []string{"_writes", "_spec"} {
+		_, present := face.exports.defs[base+suffix]
+		need(present, "missing interface definition "+base+suffix)
+	}
+	codePath := filepath.Join(filepath.Dir(body), name+"_code.holproof")
+	code := current[codePath]
+	if code == nil {
+		code = current[filepath.Join(filepath.Dir(body), name+"_draft.holproof")]
+	}
+	need(code != nil, "missing code dependency")
+	report.Machine = code.hash
+	installed, ok := code.exports.named[base+"_installed"]
+	need(ok, "missing installation theorem")
+	editInstalled(base, installed)
+	_, ok = code.exports.defs[base+"_machine"]
+	need(ok, "missing function bytes")
+	image := byteList(base + "_machine")
+	need(len(image) != 0 && len(image)%4 == 0, "invalid ARM64 image size")
+	report.Code = fmt.Sprintf("%x", sha256.Sum256(image))
+	report.Bytes = len(image)
+	size, ok := code.exports.defs[base+"_size"]
+	need(ok, "missing function size")
+	value, ok := numeral(thaw(size)[0])
+	need(ok && value.Cmp(big.NewInt(int64(len(image)))) == 0, "mismatched function size")
+	contract := thaw(theorem)[0]
+	editStatement(base, contract, &report)
+	report.Contract = show(contract, nil)
+	axioms := map[string]bool{}
+	for _, node := range current {
+		for a := range node.axioms {
+			axioms[a] = true
+		}
+	}
+	for a := range axioms {
+		report.Axioms = append(report.Axioms, a)
+	}
+	sort.Strings(report.Axioms)
+	report.OK = true
+	return current, report
+}
+
+type editSession struct {
+	scratch tables
+	graph   editGraph
+	history editHistory
+	pending *editCapture
+}
+
+func (session *editSession) request(raw []byte) (report any) {
+	pending := session.pending
+	session.pending = nil
+	defer func() {
+		if e := recover(); e != nil {
+			reason := fmt.Sprint(e)
+			if b, ok := e.(Bad); ok {
+				reason = b.why
+			}
+			report = editReport{Error: reason}
+		}
+	}()
+	var fields []string
+	need(json.Unmarshal(raw, &fields) == nil, "expected [path,function]")
+	var capture *editCapture
+	switch {
+	case len(fields) == 2:
+	case len(fields) == 4 && fields[0] == "capture":
+		session.pending = session.graph.capture(fields[1], fields[2], fields[3])
+		return "captured"
+	case len(fields) == 3 && fields[0] == "stage":
+		need(pending != nil && pending.prepared == nil && fields[1] == pending.id &&
+			(fields[2] == "code" || fields[2] == "draft"), "wrong or expired code request")
+		code := filepath.Join(filepath.Dir(pending.body), pending.name+"_"+fields[2]+".holproof")
+		pending.prepared = editStage{}
+		plan := planEdit(code, pending.name)
+		plan.pre, plan.collect = pending.pre, pending.prepared
+		session.graph.read(plan, &session.scratch, session.history)
+		session.pending = pending
+		return "staged"
+	case len(fields) == 4 && fields[0] == "finish":
+		need(pending != nil && fields[1] == pending.body && fields[2] == pending.name &&
+			fields[3] == pending.id, "wrong or expired input capture")
+		capture = pending
+		fields = fields[1:3]
+	default:
+		panic(Bad{"expected [path,function]"})
+	}
+	graph, checked := session.graph.check(fields[0], fields[1], capture, &session.scratch, session.history)
+	graph.extend(session.graph, filepath.Dir(fields[0]), 48<<20)
+	session.history = session.history.update(session.graph, graph, filepath.Dir(fields[0]), 32<<20)
+	session.graph = graph
+	return checked
+}
+
+func (previous *editGraph) trim() bool {
+	clearTerms()
+	if cap(items) > 500000 {
+		items, termType, termLoose, termFree = nil, nil, nil, nil
+	}
+	lastUse, everSealed, dropAfter = idTable{}, idTable{}, nil
+	sealed = nil
+	reset := len(tyItems) > 65536
+	if reset {
+		*previous = nil
+		tyItems = nil
+		tyIndex = map[string]int{}
+		funIndex = map[[2]int]int{}
+		arity = map[string]int{"bool": 0, "ind": 0, "fun": 2}
+		BOOL, IND, A, B = ta("bool"), ta("ind"), tv("'a"), tv("'b")
+	}
+	enter(nil)
+	return reset
+}
+
+func (session *editSession) trim() {
+	if session.graph.trim() {
+		session.history = nil
+		if session.pending != nil {
+			clear(session.pending.prepared)
+			session.pending.early = nil
+		}
+	}
+}
+
+type editPreview struct {
+	path    string
+	uses    []*editNode
+	local   *obligations
+	headers []string
+}
+
+func (preview *editPreview) bind(path string, uses []*editNode, r *reuse) {
+	if preview != nil && preview.path == path && preview.local != nil && slices.Equal(preview.uses, uses) {
+		r.early = &reuse{old: preview.local, headers: preview.headers}
+	}
+}
+
+func previewBlock(path string, st *state, raw string) {
+	for {
+		pos := strings.Index(raw, "\nbegin\n") + 1
+		if pos == 0 {
+			break
+		}
+		need(strings.HasPrefix(raw, "begin\n") && strings.Contains(raw[:pos], "\ndefine "), "unexpected preview prelude")
+		_, kind := checkBlocks(path, st, raw[:pos], 0, "")
+		need(kind == "define", "expected a definition")
+		raw = raw[pos:]
+	}
+	need(strings.HasPrefix(raw, "begin\n"), "expected a sealed block")
+	pos := strings.LastIndex(raw, "\nseal ")
+	need(pos > 0 && strings.HasSuffix(raw, "\n"), "unfinished preview block")
+	fields := strings.Fields(raw[pos:])
+	need(len(fields) == 3 && fields[0] == "seal", "invalid preview block")
+	id := num(fields[1])
+	need(id == int(block)-len(st.reuse.headers)+1, "unexpected seal number")
+	lastUse.set(id, 1<<31-1)
+	_, last := checkBlocks(path, st, raw, 0, "")
+	need(last == "seal" && len(sealed[id].ends) > 0, "missing preview result")
+}
+
+func streamBlocks(path string, file io.Reader, st *state, stop <-chan struct{}, tick <-chan time.Time, timeout <-chan time.Time) {
+	tail := make([]byte, 0, 64<<10)
+	buffer := proofBuffers.Get().(*[64 << 10]byte)
+	defer proofBuffers.Put(buffer)
+	search, total, retained := 0, 0, 0
+	for total < localSnapshot && block < 4096 && retained < 16<<20 {
+		select {
+		case <-stop:
+			return
+		case <-timeout:
+			return
+		default:
+		}
+		if i := bytes.Index(tail[search:], []byte("\nseal ")); i >= 0 {
+			search += i
+			if j := bytes.IndexByte(tail[search+1:], '\n'); j >= 0 {
+				end := search + j + 2
+				previewBlock(path, st, string(tail[:end]))
+				f := sealed[int(block)-len(st.reuse.headers)]
+				retained += 8*cap(f.ends) + 48*cap(f.nodes)
+				tail, search = tail[end:], 0
+				continue
+			}
+			need(len(tail)-search < 64, "invalid preview seal")
+		} else {
+			if bytes.Contains(tail[search:], []byte("\nlemma ")) || bytes.Contains(tail[search:], []byte("\ntheorem ")) {
+				return
+			}
+			search = max(0, len(tail)-8)
+		}
+		if len(tail) > 6<<20 {
+			return
+		}
+		n, err := file.Read(buffer[:min(len(buffer), localSnapshot-total)])
+		if n > 0 {
+			tail = append(tail, buffer[:n]...)
+			total += n
+			continue
+		}
+		if err != io.EOF {
+			return
+		}
+		select {
+		case <-stop:
+			return
+		case <-timeout:
+			return
+		case <-tick:
+		}
+	}
+}
+
+func (session *editSession) preview(stop <-chan struct{}) {
+	defer func() {
+		_ = recover()
+		cur = nil
+		session.scratch.release()
+		session.trim()
+	}()
+	p := session.pending
+	operand := filepath.Join(filepath.Dir(p.body), p.name+"_operand.holproof")
+	ticker := time.NewTicker(3 * time.Millisecond)
+	defer ticker.Stop()
+	timeout := time.NewTimer(8 * time.Second)
+	defer timeout.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-timeout.C:
+			return
+		case <-ticker.C:
+		}
+		unit := operand
+		info, err := os.Lstat(unit + ".part")
+		if os.IsNotExist(err) {
+			unit = p.body
+			info, err = os.Lstat(unit + ".part")
+			if os.IsNotExist(err) {
+				continue
+			}
+		}
+		path := unit + ".part"
+		if err != nil || !info.Mode().IsRegular() || info.Size() > localSnapshot {
+			return
+		}
+		file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			return
+		}
+		defer file.Close()
+		after, err := file.Stat()
+		if err != nil || !os.SameFile(info, after) || !after.Mode().IsRegular() {
+			return
+		}
+		if unit == p.body && slices.Contains(editDependencies(unit), operand) {
+			return
+		}
+		plan := planEdit(unit, p.name)
+		plan.pre, plan.prepared, plan.collect = p.pre, p.prepared, maps.Clone(p.prepared)
+		plan.order = plan.order[:len(plan.order)-1]
+		graph, parts, _ := session.graph.read(plan, &session.scratch, session.history)
+		p.prepared = plan.collect
+		early := &editPreview{path: unit}
+		for _, d := range plan.deps[unit] {
+			early.uses = append(early.uses, graph[d])
+		}
+		enter(parts)
+		local := &reuse{windowed: true, previewing: true}
+		if old := session.graph[unit]; old != nil {
+			local.old = old.local
+		}
+		st := &state{tables: session.scratch, reuse: local, axioms: map[string]bool{}}
+		st.startProof()
+		cur = newDelta()
+		streamBlocks(path, file, st, stop, ticker.C, timeout.C)
+		session.scratch = st.tables
+		early.local, early.headers = local.next, local.headers
+		p.early = early
+		return
+	}
+}
+
+func (session *editSession) startPreview() func() {
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		session.preview(stop)
+	}()
+	return func() {
+		close(stop)
+		<-done
+	}
+}
+
+func editService() {
+	debug.SetMemoryLimit(768 << 20)
+	in := bufio.NewScanner(os.Stdin)
+	out := json.NewEncoder(os.Stdout)
+	var session editSession
+	stream := os.Getenv("PEL_EDIT_STREAM") == "1"
+	var stop func()
+	for in.Scan() {
+		if stop != nil {
+			stop()
+			stop = nil
+		}
+		need(out.Encode(session.request(in.Bytes())) == nil, "cannot write edit response")
+		session.trim()
+		if stream && session.pending != nil && session.pending.prepared != nil {
+			stop = session.startPreview()
+		}
+	}
+	if stop != nil {
+		stop()
+	}
+	need(in.Err() == nil, "cannot read edit request")
+}
+
+type imageBinding struct {
+	name, path string
+	index      int
+}
+
+func imageBindings(options []string, deps map[string][]string) map[string][]imageBinding {
+	need(len(options)%4 == 0, "expected --image PROOF CONSTANT FILE")
+	bindings := map[string][]imageBinding{}
+	seen := map[[2]string]bool{}
+	for i := 0; i < len(options); i += 4 {
+		need(options[i] == "--image", "expected --image PROOF CONSTANT FILE")
+		proof, name, path := options[i+1], options[i+2], options[i+3]
+		_, ok := deps[proof]
+		need(ok, "the image proof is not listed")
+		key := [2]string{proof, name}
+		need(!seen[key], "duplicate image binding")
+		seen[key] = true
+		bindings[proof] = append(bindings[proof], imageBinding{name, path, i / 4})
+	}
+	return bindings
+}
+
+func graph(list string, options []string) {
 	data, err := os.ReadFile(list)
 	need(err == nil, "cannot read "+list)
 	deps := map[string][]string{}
@@ -1326,6 +2890,7 @@ func graph(list string) {
 		listed = append(listed, parts[0])
 	}
 	need(len(listed) > 0, "the list is empty")
+	images := imageBindings(options, deps)
 	mark := map[string]int{}
 	var topo []string
 	var visit func(p string)
@@ -1384,33 +2949,37 @@ func graph(list string) {
 					failed++
 				}
 			}()
-			enter(parts)
-			cur = newDelta()
 			start := time.Now()
 			st := &state{axioms: axioms, tables: scratch}
-			count, lemmas, digest := read(p, st)
+			exports, count, lemmas, digest := readDelta(p, parts, st)
 			scratch = st.tables
-			need(len(st.open) == 0, "the file ends inside a block (it was cut short)")
+			for _, image := range images[p] {
+				name, path := image.name, image.path
+				_, local := exports.defs[name]
+				need(local, name+" is not defined in "+p)
+				expected, err := os.ReadFile(path)
+				need(err == nil, "cannot read "+path)
+				actual := byteList(name)
+				need(bytes.Equal(expected, actual), name+" differs from "+path)
+				suffix := ""
+				if len(options) > 4 {
+					suffix = fmt.Sprintf(" binding %d", image.index)
+				}
+				fmt.Fprintf(out, "image %s %d %x%s\n", name, len(actual), sha256.Sum256(actual), suffix)
+				clearTerms()
+			}
 			steps += count
 			info, err := os.Stat(p)
 			need(err == nil, "cannot read "+p)
 			size += info.Size()
 			var names []string
-			for k, v := range st.fresh {
-				cur.named[k] = v
+			for k := range st.fresh {
 				names = append(names, k)
 			}
-			clearTerms()
 			shown := make([]string, len(st.proved))
 			for i, q := range st.proved {
 				shown[i] = show(thaw(q.concl)[0], nil)
 				names = append(names, q.label)
-			}
-			for _, name := range logicNames {
-				if _, ok := defs[name]; ok {
-					checkLogic()
-					break
-				}
 			}
 			sort.Strings(names)
 			fmt.Fprintf(out, "file %s: %d steps, %d lemmas, %d theorems, %d bytes, %d sealed kept at most, %.1f s, sha256 %s\n", p, count, lemmas, len(st.proved), info.Size(), st.live, time.Since(start).Seconds(), digest)
@@ -1419,8 +2988,7 @@ func graph(list string) {
 				fmt.Fprintf(out, "theorem %s %s: %s\n", p, q.label, shown[i])
 			}
 			out.Flush()
-			done[p] = cur
-			cur = nil
+			done[p] = exports
 		}()
 	}
 	var names []string
@@ -1439,8 +3007,11 @@ var deliveryError func(string)
 func run(args []string) {
 	if deliveryCommand == nil && len(args) == 1 {
 		switch args[0] {
+		case "--edit":
+			editService()
+			return
 		case "--help", "-h":
-			fmt.Println("pel-check PROOF.holproof ... [CONSTANT OUT] ...\npel-check --graph LIST")
+			fmt.Println("pel-check PROOF.holproof ... [CONSTANT OUT] ...\npel-check --graph LIST [--image PROOF CONSTANT FILE] ...\npel-check --edit")
 			return
 		case "--version", "-V":
 			fmt.Println("pel-check 0.1.0  pel-hol-3")
@@ -1451,8 +3022,8 @@ func run(args []string) {
 		deliveryCommand(args)
 		return
 	}
-	if len(args) == 2 && args[0] == "--graph" {
-		graph(args[1])
+	if len(args) >= 2 && args[0] == "--graph" {
+		graph(args[1], args[2:])
 		return
 	}
 	var paths []string
@@ -1954,15 +3525,28 @@ func (code *computeCode) term(v cval) int {
 	return out
 }
 
-func compute(args []string, thms []thm, termIds []int) thm {
+func (st *state) compute(args []string) thm {
+	t := closed(st.termIds[num(args[0])])
+	key := args[1:]
+	code := st.program
+	if code == nil || !slices.Equal(key, st.parameters) {
+		code = compileEquations(key, st.thms, st.termIds)
+		st.program, st.parameters = code, slices.Clone(key)
+	}
+	code.check(t, nil)
+	code.fuel, code.cells = 40000000, 4000000
+	v := code.eval(t, map[int]cval{}, 0)
+	return equation(nil, t, code.term(v))
+}
+
+func compileEquations(args []string, thms []thm, termIds []int) *computeCode {
 	at := 0
 	next := func() int {
 		need(at < len(args), "COMPUTE: too few arguments")
 		at++
 		return num(args[at-1])
 	}
-	t := closed(termIds[next()])
-	code := &computeCode{funs: map[string][3]int{}, pars: map[string][]int{}, ctors: map[string]int{}, fuel: 40000000, cells: 4000000, num: -1}
+	code := &computeCode{funs: map[string][3]int{}, pars: map[string][]int{}, ctors: map[string]int{}, num: -1}
 	if _, hasNum := arity["num"]; hasNum {
 		code.num = ta("num")
 	}
@@ -1978,7 +3562,7 @@ func compute(args []string, thms []thm, termIds []int) thm {
 	for i := 0; i < nr; i++ {
 		th := thms[next()]
 		need(len(th.hyps) == 0, "COMPUTE: a characteristic theorem has hypotheses")
-		id, ok := characteristicTerms[th.concl]
+		id, ok := characteristicTerms[th.conclusion()]
 		need(ok, "COMPUTE: not a characteristic theorem")
 		code.have[id] = true
 	}
@@ -1988,7 +3572,7 @@ func compute(args []string, thms []thm, termIds []int) thm {
 	for i := 0; i < ne; i++ {
 		th := thms[next()]
 		need(len(th.hyps) == 0, "COMPUTE: a code equation has hypotheses")
-		l, r := destEq(th.concl)
+		l, r := th.sides()
 		need(monoTerm(l) && monoTerm(r), "COMPUTE: a code equation has type variables")
 		head, params := stripApp(l)
 		need(items[head].kind == 'c', "COMPUTE: a code equation must define a constant")
@@ -2025,7 +3609,5 @@ func compute(args []string, thms []thm, termIds []int) thm {
 	for i, b := range bodies {
 		code.check(b[0], parsList[i])
 	}
-	code.check(t, nil)
-	v := code.eval(t, map[int]cval{}, 0)
-	return thm{nil, mkEq(t, code.term(v))}
+	return code
 }

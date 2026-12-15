@@ -9,6 +9,8 @@ use std::collections::HashMap;
 mod draft;
 mod flat;
 mod share;
+mod spill;
+pub(crate) use spill::spill_values;
 pub(crate) use draft::draft;
 pub(crate) use flat::{measure, Batches};
 
@@ -1224,6 +1226,16 @@ pub fn caller(face: &[Item], theirs: &[Vec<Item>], items: &[Item]) -> Res<String
     match lowered(face, theirs, items, 0, 0) {
         Err(e) if short(&e) => {
             reset();
+            if crate::sepgen::chosen() && (crate::opt::wide_homes() || std::env::var("PEL_HIGH_REGS").as_deref() == Ok("1")) {
+                crate::lower::set_high(true);
+                let wide = lowered(face, theirs, items, 0, 0);
+                let used = crate::lower::high_used();
+                crate::lower::set_high(false);
+                match wide {
+                    Ok(text) if !(used && text.contains("(Invoke ")) => return Ok(text),
+                    _ => reset(),
+                }
+            }
             match lowered(face, theirs, items, 1, 0) {
                 Err(e) if short(&e) => {
                     let mut temps = 0;
@@ -1637,7 +1649,7 @@ fn lowered(face: &[Item], theirs: &[Vec<Item>], items: &[Item], mode: u8, temps:
     add(format!(
         "compute {name}_machine = assemble {name}_code [{name}_code_def, Low_def, Lsri_def, Lsli_def, Addw_def, Fmd_def, Fmx_def, Fad_def, Fml_def, split_word_def];"
     ));
-    add(format!("evaluate {name}_size {name}_sized = size {name}_code [{name}_code_def];"));
+    add(format!("evaluate {name}_size {name}_sized = size {name}_code [size_block, {name}_code_def];"));
     let decode = crate::lower::DECODE;
     add(format!(
         "theorem {name}_installed: !mem p.\n  aligned p /\\ loaded {name}_machine mem p ==> \
@@ -2376,16 +2388,16 @@ pub(crate) fn link_project(face: &[Item], graph: &HashMap<&str, Component>, clai
     let compact = claims.is_empty() && flat::enabled() && graph.iter().all(|(n, entry)| {
         !entry.cycle && !entry.events && entry.convention.is_none() && flat::measured(n)
     });
-    fn scalar_bound(node: &Node) -> usize {
+    fn original_bound(node: &Node) -> usize {
         if !node.framed && node.kids.is_empty() {
             return 0;
         }
-        96 + node.area + node.kids.iter().map(scalar_bound).max().unwrap_or_default()
+        96 + node.area + node.kids.iter().map(original_bound).max().unwrap_or_default()
     }
 
     let retained = if inlined.is_some() {
         let original = expand("main", graph, &mut std::collections::HashSet::new(), false)?;
-        Some(scalar_bound(&original))
+        Some(original_bound(&original))
     } else {
         None
     };
@@ -2459,17 +2471,19 @@ fn assemble(face: &[Item], label: &str, root: Node, claims: &[(String, String)],
         );
     }
     let (depth, need) = if let Some(bound) = retained {
-        if need != 0 || !claims.is_empty() || !g.shared.is_empty() || !g.unique.is_empty() {
-            return Err("link: expected a scalar entry without a frame or assumptions".into());
+        if need != 0 || !claims.is_empty() {
+            return Err("link: expected an entry without a frame or assumptions".into());
         }
         let physical = &root.spec;
         let logical = &f.name;
+        let defs = format!("pel_{physical}_spec_def, pel_{logical}_spec_def, pel_{physical}_call_def, pel_{logical}_call_def, \
+                            pel_{physical}_requires_def, pel_{logical}_requires_def, pel_{physical}_ensures_def, pel_{logical}_ensures_def");
+        let equal = format!("{{ simp [{defs}] }} | {{ have assoc \"!(pp:bool) qq tt. (pp /\\ qq) /\\ tt <=> pp /\\ qq /\\ tt\" {{ auto }}; \
+                             simp [{defs}, contract_def, contract_sq_def, contract_sqn_def, assoc] }}");
         out += &format!(
             "  have implementation \"meets2 (arm {code}) arm_std ({depth}) pel_{physical}_writes quiet (lift_z pel_{physical}_spec) p\" {{ assumption }}\n  \
              have ww \"pel_{physical}_writes = pel_{logical}_writes\" {{ simp [pel_{physical}_writes_def, pel_{logical}_writes_def] }}\n  \
-             have ff \"pel_{physical}_spec = pel_{logical}_spec\" {{ ext; ext; ext; ext; ext; simp [pel_{physical}_spec_def, pel_{logical}_spec_def, \
-             pel_{physical}_call_def, pel_{logical}_call_def, pel_{physical}_requires_def, pel_{logical}_requires_def, \
-             pel_{physical}_ensures_def, pel_{logical}_ensures_def] }}\n  \
+             have ff \"pel_{physical}_spec = pel_{logical}_spec\" {{ ext; ext; ext; ext; ext; {{ {equal} }} }}\n  \
              unfold_at implementation [ww, ff]; assumption\nqed\n\n\
              theorem {label}_contract: !h p. aligned p /\\ loaded {label}_machine h p /\\ p + {label}_size < WORD ==>\n  \
              meets2 (arm {code}) arm_std {bound} {wr} quiet (lift_z pel_{logical}_spec) p\nproof\n  intro\n  \

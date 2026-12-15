@@ -1140,6 +1140,15 @@ proof
   apply cs_wmu_join3_o "x" "n" "a" "l" >> { arith | assumption }
 qed
 
+theorem cs_wmu_join3s_o: !x n s a l e m ys f p r z c U V Q ox oy. a + l = e ==> e <= n ==> sq_len s = n ==>
+  tro f ox oy (cst p r z c (stars (Pcons m (Pcons (Wmu x n s) ys)) U V)) Q ==>
+  tro f ox oy (cst p r z c (stars (Pcons m (Pcons (Wmu (x + 8 * a) l (sq_sub s a e)) (Pcons (Wmu x a (sq_sub s 0 a)) (Pcons (Wmu (x + 8 * e) (DIFF n e) (sq_sub s e n)) ys)))) U V)) Q
+proof
+  intro
+  have q "sq_cat (sq_sub s 0 a) (sq_cat (sq_sub s a e) (sq_sub s e n)) = s" { apply sq_cat_sub3 >> { arith | assumption } }
+  apply cs_wmu_join3e_o "x" "n" "a" "l" "e" >> { arith | assumption | { rewrite [q]; assumption } }
+qed
+
 theorem cs_wlen_o: !k a n s xs f p r z c U V Q ox oy. (pnth xs k = Wmu a n s \/ pnth xs k = Wro a n s) ==> (sq_len s = n ==> tro f ox oy (cst p r z c (stars xs U V)) Q) ==> tro f ox oy (cst p r z c (stars xs U V)) Q
 proof
   intro

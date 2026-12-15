@@ -224,6 +224,40 @@ def access_costs(files, hashes, source, tools, replay, result):
     return costs
 
 
+def edit_costs(files, hashes, source, tools, replay, result):
+    enabled = "hol/edit.json" in source
+    require(enabled == ("editcheck" in result["seconds"]) == ("editcheck" in result)
+            == ("editcheck.json" in files), "missing edit evidence")
+    if not enabled:
+        return {}
+    prefix = "pel-tools/share/pel/"
+    limits = "hol/edit.json"
+    equal(hashes[prefix + limits], source[limits], "installed edit limits")
+    data = record(files, "editcheck")
+    require(data["passed"] is True and data["keep_work"] is False
+            and 0 <= data["scratch"]["retained_bytes"] < data["scratch"]["distinct_bytes"],
+            "incomplete editor trial")
+    equal(data["tools"], tools, "editor tools")
+    equal(data["replay_tools"], replay, "editor checkers")
+    section = "benchmarks/editloop/"
+    scripts = {p[len(section):]: h for p, h in source.items() if p.startswith(section) and p.endswith(".py")}
+    equal(data["full"]["harness"], scripts, "editor sources")
+    for name, digest in scripts.items():
+        equal(hashes[prefix + section + name], digest, "installed " + name)
+    if "idle" in data:
+        stages = [name + "/" + phase for name, trial in data["trials"].items() for phase in trial["phases"]]
+        runpy.run_path(str(HERE / "runbudget.py"))["check_pauses"](data["idle"], stages)
+    check = runpy.run_path(str(HERE / "editbudget.py"))["assess"]
+    verdict = check(data, record(files, prefix + "hol/edit"))
+    equal(data["budget"], dict(verdict, sha256=source[limits]), "edit verdict")
+    require(verdict["passed"] and not verdict["failures"], "edit budget failure")
+    equal(result["editcheck"], dict(budget=source[limits], checks=verdict["checks"], scratch=data["scratch"]),
+          "edit measurements")
+    return {name: dict(graph=row["graph"], values=row["values"],
+                       under_500_ms=data["trials"][name]["summary"]["under_500_ms"], edits=data["edits"])
+            for name, row in verdict["checks"].items()}
+
+
 def development(files, hashes, source, tools, replay, result):
     counts = {}
     for name in ("devloop", "scale", "toolbench"):
@@ -255,6 +289,8 @@ def development(files, hashes, source, tools, replay, result):
             if "shift_replay" in data or "shifted_groups" in data:
                 keys.extend(("shift_replay", "shifted_groups"))
                 check_replay("shift", data["shift_replay"], "go")
+            if data["schema"] == "pel-scale-3":
+                keys.append("images")
             check_replay("scale", data["replay"], "selected")
             check_replay("edit", data["edit_replay"], "go")
             equal(result[name], dict({k: data[k] for k in keys}, budget=budget["sha256"]), "scale costs")
@@ -292,7 +328,11 @@ def evidence(release):
         require(count > 0, "missing Linux " + k)
         equal(count, report["systems"]["linux_" + k], "Linux " + k)
     comparisons = access_costs(files, hashes, source, tools, replay, report)
-    return dict(**({"access": comparisons} if comparisons else {}), sources=facts["sources"], stages=sorted(report["seconds"]), linux=linux,
+    extras = {"access": comparisons} if comparisons else {}
+    edits = edit_costs(files, hashes, source, tools, replay, report)
+    if edits:
+        extras["edits"] = edits
+    return dict(**extras, sources=facts["sources"], stages=sorted(report["seconds"]), linux=linux,
                 kernel_sha256=report["kernel_sha256"], batch_cases=report["batch"]["cases"],
                 development=development(files, hashes, source, tools, replay, report),
                 runtime=runtime(files, hashes, source, tools, replay, report["runtime"]))

@@ -1,0 +1,71 @@
+{
+  "library": "ranges",
+  "before": "stores",
+  "after": "ranges",
+  "layouts": [
+    [
+      7,
+      0
+    ],
+    [
+      7,
+      1
+    ],
+    [
+      7,
+      2
+    ],
+    [
+      7,
+      3
+    ],
+    [
+      257,
+      0
+    ],
+    [
+      257,
+      1
+    ],
+    [
+      257,
+      2
+    ],
+    [
+      257,
+      3
+    ],
+    [
+      65537,
+      0
+    ],
+    [
+      65537,
+      1
+    ],
+    [
+      65537,
+      2
+    ],
+    [
+      65537,
+      3
+    ]
+  ],
+  "widths": {
+    "within8": 1,
+    "within64": 8,
+    "from8": 1,
+    "from64": 8,
+    "fill8": 1,
+    "fill64": 8
+  },
+  "stable": [
+    "fill8"
+  ],
+  "standard": [
+    "copy_from",
+    "copy_within",
+    "fill_range"
+  ]
+}

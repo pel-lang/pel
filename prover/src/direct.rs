@@ -112,7 +112,7 @@ impl Context {
             return conj(&self.direct_at(&g.to(&a), defs, new)?, &self.direct_at(&g.to(&b), defs, new)?);
         }
         if has_const(&g.concl, "sq_of") {
-            let eq = Simp::over(&[], &self.base_rules()?)?.conv(&g.concl)?;
+            let eq = Simp::based(&[], &self.base_rules()?)?.conv(&g.concl)?;
             let plain = rhs(&eq)?;
             if plain != g.concl {
                 return Thm::eq_mp(&sym(&eq)?, &self.intro(&g.to(&plain), usize::MAX, &mut |h| self.direct_at(h, defs, new))?);

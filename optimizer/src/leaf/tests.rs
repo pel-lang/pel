@@ -1,5 +1,9 @@
 use super::super::{read, render, Ins, Leaf};
 
+mod bulk;
+mod pack;
+mod store;
+
 #[derive(Debug, PartialEq, Eq)]
 struct Trace {
     ret: u64,
@@ -27,6 +31,7 @@ fn run(code: &[Ins], mut reg: [u64; 16], bits: u64) -> Trace {
                 }
             }
             "Movz" => reg[dest] = a[1] as u64,
+            "ByteOnes" => reg[dest] = 0x0101010101010101,
             "Movwide" => reg[dest] = (a[2] as u64) << (16 * a[1]),
             "Madd" => reg[dest] = get(1).wrapping_mul(get(2)).wrapping_add(get(3)),
             "Mov" => reg[dest] = get(1),
@@ -55,6 +60,38 @@ fn run(code: &[Ins], mut reg: [u64; 16], bits: u64) -> Trace {
             }
             "CsetEq" => reg[dest] = u64::from(equal),
             "CsetLo" => reg[dest] = u64::from(lower),
+            "Lsli" => reg[dest] = get(1) << a[2],
+            "Low" => reg[dest] = get(1) & ((1 << a[2]) - 1),
+            "Lsr8" => reg[dest] = get(1) >> 8,
+            "Lsri" => reg[dest] = get(1) >> a[2],
+            "Store" => {
+                let start = get(1).wrapping_add(get(2));
+                for (i, v) in get(0).to_le_bytes().into_iter().take(1 << a[3]).enumerate() {
+                    visits.push((start.wrapping_add(i as u64), Some(u64::from(v))));
+                }
+            }
+            "Packed" => {
+                let start = get(1).wrapping_add(get(2));
+                let mut bytes = [0u8; 8];
+                for (i, byte) in bytes.iter_mut().take(1 << a[3]).enumerate() {
+                    let address = start.wrapping_add(i as u64);
+                    let value = visits
+                        .iter()
+                        .rev()
+                        .find_map(|&(at, v)| if address == at { v } else { None });
+                    *byte = value.unwrap_or(address ^ bits) as u8;
+                    visits.push((address, None));
+                }
+                reg[dest] = u64::from_le_bytes(bytes);
+            }
+            "Rev" => {
+                reg[dest] = match a[2] {
+                    1 => u64::from((get(1) as u32).swap_bytes().rotate_left(16)),
+                    2 => u64::from((get(1) as u32).swap_bytes()),
+                    3 => get(1).swap_bytes(),
+                    _ => unreachable!(),
+                }
+            }
             "Ldrb" => {
                 let addr = get(1).wrapping_add(get(2));
                 let value = visits

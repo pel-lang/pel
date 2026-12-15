@@ -1,0 +1,8 @@
+{
+  "source": "batch",
+  "before": "bulk",
+  "after": "registers_batch",
+  "optimized": "registers",
+  "stable": [],
+  "expanded": []
+}

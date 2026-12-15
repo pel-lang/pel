@@ -1,0 +1,145 @@
+bench_floor:
+0000  d65f03c0  ret
+
+bench_madd:
+0000  9b010800  madd      x0, x0, x1, x2
+0004  d65f03c0  ret
+
+bench_smax:
+0000  eb01001f  cmp       x0, x1
+0004  9a81a000  csel      x0, x0, x1, ge
+0008  d65f03c0  ret
+
+bench_sum_six:
+0000  8b01000a  add       x10, x0, x1
+0004  8b02014a  add       x10, x10, x2
+0008  8b04006b  add       x11, x3, x4
+000c  8b05016b  add       x11, x11, x5
+0010  8b0b0140  add       x0, x10, x11
+0014  d65f03c0  ret
+
+bench_read32:
+0000  eb02003f  cmp       x1, x2
+0004  54000062  b.hs      +0x10
+0008  aa0303e0  mov       x0, x3
+000c  14000015  b         +0x60
+0010  cb02002a  sub       x10, x1, x2
+0014  d280008b  mov       x11, #0x4
+0018  eb0b015f  cmp       x10, x11
+001c  54000062  b.hs      +0x28
+0020  aa0303e0  mov       x0, x3
+0024  1400000f  b         +0x60
+0028  d2a0200a  mov       x10, #0x1000000
+002c  3862680b  ldrb      w11, [x0, x2]
+0030  9b0b7d4a  mul       x10, x10, x11
+0034  d2a0002b  mov       x11, #0x10000
+0038  9100044c  add       x12, x2, #0x1
+003c  386c680c  ldrb      w12, [x0, x12]
+0040  9b0c296a  madd      x10, x11, x12, x10
+0044  d280200b  mov       x11, #0x100
+0048  9100084c  add       x12, x2, #0x2
+004c  386c680c  ldrb      w12, [x0, x12]
+0050  9b0c296a  madd      x10, x11, x12, x10
+0054  91000c4b  add       x11, x2, #0x3
+0058  386b680b  ldrb      w11, [x0, x11]
+005c  8b0b0140  add       x0, x10, x11
+0060  d65f03c0  ret
+
+bench_find_byte:
+0000  d2800005  mov       x5, #0x0
+0004  eb0100bf  cmp       x5, x1
+0008  540000c2  b.hs      +0x20
+000c  3865680a  ldrb      w10, [x0, x5]
+0010  eb02015f  cmp       x10, x2
+0014  54000060  b.eq      +0x20
+0018  910004a5  add       x5, x5, #0x1
+001c  17fffffa  b         +0x4
+0020  aa0503e0  mov       x0, x5
+0024  d65f03c0  ret
+
+bench_common_prefix:
+0000  d2800006  mov       x6, #0x0
+0004  eb0100df  cmp       x6, x1
+0008  54000122  b.hs      +0x2c
+000c  eb0300df  cmp       x6, x3
+0010  540000e2  b.hs      +0x2c
+0014  3866680a  ldrb      w10, [x0, x6]
+0018  3866684b  ldrb      w11, [x2, x6]
+001c  eb0b015f  cmp       x10, x11
+0020  54000061  b.ne      +0x2c
+0024  910004c6  add       x6, x6, #0x1
+0028  17fffff7  b         +0x4
+002c  aa0603e0  mov       x0, x6
+0030  d65f03c0  ret
+
+bench_sum_bytes:
+0000  d2800003  mov       x3, #0x0
+0004  d2800004  mov       x4, #0x0
+0008  14000004  b         +0x18
+000c  3863680b  ldrb      w11, [x0, x3]
+0010  8b0b0084  add       x4, x4, x11
+0014  91000463  add       x3, x3, #0x1
+0018  eb01007f  cmp       x3, x1
+001c  54ffff83  b.lo      +0xc
+0020  aa0403e0  mov       x0, x4
+0024  d65f03c0  ret
+
+bench_copy:
+0000  d2800005  mov       x5, #0x0
+0004  14000004  b         +0x14
+0008  3865680b  ldrb      w11, [x0, x5]
+000c  3825684b  strb      w11, [x2, x5]
+0010  910004a5  add       x5, x5, #0x1
+0014  eb0100bf  cmp       x5, x1
+0018  54ffff83  b.lo      +0x8
+001c  aa0103e0  mov       x0, x1
+0020  d65f03c0  ret
+
+bench_upper:
+0000  d2800005  mov       x5, #0x0
+0004  14000011  b         +0x48
+0008  38656806  ldrb      w6, [x0, x5]
+000c  d2800c2b  mov       x11, #0x61
+0010  eb0b00df  cmp       x6, x11
+0014  9a9f27ea  cset      x10, lo
+0018  d2800f4b  mov       x11, #0x7a
+001c  eb06017f  cmp       x11, x6
+0020  9a9f27eb  cset      x11, lo
+0024  8b0b014a  add       x10, x10, x11
+0028  d280000b  mov       x11, #0x0
+002c  eb0b015f  cmp       x10, x11
+0030  54000081  b.ne      +0x40
+0034  d10080cb  sub       x11, x6, #0x20
+0038  3825684b  strb      w11, [x2, x5]
+003c  14000002  b         +0x44
+0040  38256846  strb      w6, [x2, x5]
+0044  910004a5  add       x5, x5, #0x1
+0048  eb0100bf  cmp       x5, x1
+004c  54fffde3  b.lo      +0x8
+0050  aa0103e0  mov       x0, x1
+0054  d65f03c0  ret
+
+bench_fill:
+0000  d2800004  mov       x4, #0x0
+0004  14000003  b         +0x10
+0008  f8247802  str       x2, [x0, x4, lsl #3]
+000c  91000484  add       x4, x4, #0x1
+0010  eb01009f  cmp       x4, x1
+0014  54ffffa3  b.lo      +0x8
+0018  aa0403e0  mov       x0, x4
+001c  d65f03c0  ret
+
+bench_reverse:
+0000  d2800003  mov       x3, #0x0
+0004  aa0103e4  mov       x4, x1
+0008  14000007  b         +0x24
+000c  d1000484  sub       x4, x4, #0x1
+0010  f8637805  ldr       x5, [x0, x3, lsl #3]
+0014  f864780b  ldr       x11, [x0, x4, lsl #3]
+0018  f823780b  str       x11, [x0, x3, lsl #3]
+001c  f8247805  str       x5, [x0, x4, lsl #3]
+0020  91000463  add       x3, x3, #0x1
+0024  eb04007f  cmp       x3, x4
+0028  54ffff23  b.lo      +0xc
+002c  aa0103e0  mov       x0, x1
+0030  d65f03c0  ret

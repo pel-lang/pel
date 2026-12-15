@@ -49,7 +49,13 @@ def profile(path, log):
     require(stages and stages[0][0] == "start" and stages[-1][0] == "end" and peak,
             f"incomplete build profile in {path}")
     bodies = [(name[:-5], status) for name, _, status in runs if name.endswith("_body")]
+    proposals = [r for r in rows if r[0] == "proposal"]
+    require(all(len(r) == 4 for r in proposals) and len({r[1] for r in proposals}) == len(proposals),
+            "duplicate or malformed instruction proposal")
     return dict(peak_mb=int(peak[1]),
+                proposals={r[1]: int(r[3]) for r in sorted(proposals)},
+                proposal_methods=sorted({r[2] for r in proposals}),
+                draft_runs=sum(n.endswith("_draft") for n, _, _ in runs),
                 proof_requests=proof["count"], proof_hits=proof["hits"],
                 link_groups={n: s for n, _, s in runs if re.fullmatch(r"program_(pack\d+|support)", n)},
                 auxiliary_requests=other["count"], auxiliary_hits=other["hits"],
@@ -117,6 +123,9 @@ def check(work, tools, jobs, result, strict=False, idle=None):
         path = work / f"{name}.tsv"
         log = run(name, *command, PEL_PROFILE=str(path), **settings)
         row = profiles[name] = profile(path, log)
+        if strict:
+            budgeting["check_proposals"](row, budgeting["scale_bodies"](row, len(row["proposals"])))
+            require(not any(build.glob("*_draft.*")), "unexpected draft library")
         print(f"  hits {row['proof_hits']}/{row['proof_requests']} proofs, "
               f"{row['auxiliary_hits']}/{row['auxiliary_requests']} auxiliary, "
               f"{row['prover_processes']} prover processes", flush=True)
@@ -127,7 +136,7 @@ def check(work, tools, jobs, result, strict=False, idle=None):
     require(report["contract_theorem"] == "program_machine_code" and not report["assumptions"] and
             not report["given"], "unexpected contract, assumptions or supplied proofs")
     exe = build / project.name
-    files = [exe, build / (project.name + ".linux"), build / "program.holproof"]
+    files = [exe, build / (project.name + ".linux"), build / "program.holproof", build / "program.bin"]
     original = {p.name: sha(p) for p in files}
     result["original"] = original
     result["program_sha256"] = original[exe.name]
@@ -186,7 +195,25 @@ def check(work, tools, jobs, result, strict=False, idle=None):
     for label, flags in (("roundtrip", ()), ("translations", ("--attack",))):
         result[label] = run(label, *PY, "hol/roundtrip.py", "--quiet", *flags, project, build).strip()
     result["agreement"] = agreement(run("agreement", "sh", "examples/checker/traces.sh", exe, work / "traces", tools))
-    replay = (*PY, "hol/checkall.py", "--go", tools / "pel-check", "--jobs", str(min(2, jobs)))
+    def measure_image(phase):
+        image = (build / "program.bin").read_bytes()
+        sources = (build / "program.lib").read_text()
+        chunks = re.findall(r"^read d pel_(\w+)_machine ([0-9a-f]{64})$", sources, re.M)
+        reads = dict(chunks)
+        require(len(reads) == len(chunks) and set(reads) == set(names),
+                f"{phase} did not bind every function's machine definition")
+        offsets = {}
+        for path in files[:2]:
+            executable = path.read_bytes()
+            require(image and executable.count(image) == 1, f"{path.name} did not embed the checked image once")
+            offsets[path.name] = executable.index(image)
+        return dict(bytes=len(image), sha256=hashlib.sha256(image).hexdigest(), offsets=offsets,
+                    get=reads.pop("get"), other=len(reads),
+                    others_sha256=hashlib.sha256(json.dumps(reads, sort_keys=True).encode()).hexdigest())
+
+    images = result["images"] = {"original": measure_image("original")}
+    replay = (*PY, "hol/checkall.py", "--go", tools / "pel-check", "--jobs", str(min(2, jobs)),
+              "--image", build / "program.holproof", "program_machine", build / "program.bin")
     result["replay"] = replay_summary(run("replay", *replay, "--py", "in_env_body", "--log", work / "replay", build), True)
     source = project / "get.pel"
     text = source.read_text()
@@ -216,7 +243,9 @@ def check(work, tools, jobs, result, strict=False, idle=None):
         current = group_hashes()
         require(current.keys() == groups.keys(), "a link group disappeared")
         result[group_key] = sorted(p for p in groups if groups[p] != current[p])
-        require(all(original[k] != v for k, v in digests.items()), "the edit should change the linked outputs")
+        images[output] = measure_image(output)
+        require(all((original[k] == v) == (k == "program.holproof" and label == "edit")
+                    for k, v in digests.items()), "unexpected executable or placement proof change")
         result[label + "_agreement"] = agreement(run(label + "_agreement", "sh", "examples/checker/traces.sh",
                                                     exe, work / traces, tools))
         result[label + "_replay"] = replay_summary(run(label + "_replay", *replay,
@@ -236,6 +265,7 @@ def check(work, tools, jobs, result, strict=False, idle=None):
     source.write_text(text)
     compile_project("restore")
     result["restored"] = {p.name: sha(p) for p in files}
+    require(measure_image("restored") == images["original"], "restoration did not recover byte dependencies")
     require(result["restored"] == original and all(sha(build / p) == digest for p, digest in bodies.items()),
             "restoring the implementation did not recover the original outputs and proofs")
     require(group_hashes() == groups, "link groups did not recover the original proofs")
@@ -278,7 +308,7 @@ def main():
     if args.jobs < 1 or work.exists():
         parser.error("choose a new output directory and a positive number of jobs")
     work.mkdir(parents=True)
-    result = dict(passed=False, seconds={}, jobs=args.jobs, strict=args.strict, schema="pel-scale-2" if args.strict else "pel-scale-1",
+    result = dict(passed=False, seconds={}, jobs=args.jobs, strict=args.strict, schema="pel-scale-3" if args.strict else "pel-scale-1",
                   python_checker=sha(ROOT / "hol/check.py"),
                   replay_tools={name: sha(ROOT / "hol" / name) for name in ("check.py", "checkall.py", "guard.py")})
     workspace = scratch["workspace"]

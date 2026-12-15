@@ -1,0 +1,11 @@
+pub fn gather8(s: &mut [u8], n: usize, src: &[u8], start: usize, count: usize) -> (r: usize)
+    requires n <= s.len()
+    ensures
+        start <= src.len() && count <= src.len() - start && count <= s.len() - n ==> r == n + count,
+        start > src.len() || count > src.len() - start || count > s.len() - n ==> r == n,
+        n <= r, r <= s.len(),
+        forall j in n..r: s[j] == src[start + (j - n)],
+        forall j in 0..s.len(): j < n || j >= r ==> s[j] == old(s)[j]
+{
+    return buf_gather::<u8>(s, n, src, start, count);
+}

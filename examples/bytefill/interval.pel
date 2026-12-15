@@ -1,0 +1,21 @@
+pub fn interval(s: &mut [u8], from: usize, count: usize, value: usize) -> (r: usize)
+    requires from <= count, value < 256, count <= s.len()
+    ensures
+        r == count,
+        forall j in from..count: s[j] == value,
+        forall j in 0..s.len(): j < from || j >= count ==> s[j] == old(s)[j]
+{
+    let mut i: usize = from;
+    while i < count
+        invariant
+            from <= i, i <= count,
+            count <= s.len(),
+            forall j in from..i: s[j] == value,
+            forall j in 0..s.len(): j < from || j >= i ==> s[j] == old(s)[j]
+        decreases count - i
+    {
+        s[i] = value as u8;
+        i = i + 1;
+    }
+    return count;
+}

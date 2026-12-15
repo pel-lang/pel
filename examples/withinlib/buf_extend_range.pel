@@ -1,0 +1,14 @@
+pub fn buf_extend_range<T>(s: &mut [T], n: usize, start: usize, count: usize) -> (r: usize)
+    requires n <= s.len()
+    ensures
+        start <= n && count <= n - start && count <= s.len() - n ==> r == n + count,
+        start > n || count > n - start || count > s.len() - n ==> r == n,
+        n <= r, r <= s.len(),
+        forall j in n..r: s[j] == old(s)[start + (j - n)],
+        forall j in 0..s.len(): j < n || j >= r ==> s[j] == old(s)[j]
+{
+    with mut b = s.buffer(n, s.len()) {
+        if b.try_extend_within(start, count) { return b.len(); }
+        return n;
+    } else { return 0; }
+}

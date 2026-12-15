@@ -11,7 +11,7 @@ fn now() -> f64 {
 
 fn put(line: String) {
     static LOG: std::sync::LazyLock<Option<std::fs::File>> = std::sync::LazyLock::new(|| {
-        let path = std::env::var_os("PEL_PROFILE")?;
+        let path = std::env::var_os("PEL_PROFILE").or_else(|| std::env::var_os("PEL_EDIT_PROFILE"))?;
         std::fs::OpenOptions::new().create(true).append(true).open(path).ok()
     });
     if let Some(mut f) = LOG.as_ref() {

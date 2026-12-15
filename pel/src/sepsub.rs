@@ -36,6 +36,17 @@ impl Lin {
     pub fn nonneg(&self) -> bool {
         self.atoms.iter().all(|(_, x)| *x > 0) && self.c >= 0
     }
+    fn word_offset(&self) -> Option<Lin> {
+        if !self.nonneg() || self.c % 8 != 0 || self.atoms.iter().any(|(_, n)| n % 8 != 0) {
+            return None;
+        }
+        Some(Lin { atoms: self.atoms.iter().map(|(a, n)| (a.clone(), n / 8)).collect(), c: self.c / 8 })
+    }
+    fn dominates(&self, rhs: &Lin) -> bool {
+        self.c >= rhs.c && self.nonneg() && rhs.nonneg() && rhs.atoms.iter().all(|(a, n)| {
+            self.atoms.iter().any(|(b, m)| a == b && n <= m)
+        })
+    }
     pub fn text(&self) -> String {
         let part = |pos: bool| -> String {
             let mut t: Vec<String> = vec![];
@@ -273,7 +284,33 @@ fn same(a: &str, b: &str) -> bool {
     a == b || parse(a) == parse(b)
 }
 
-pub(crate) fn pick(list: &mut Vec<Pt>, wide: bool, mutable: bool, base: &Val, len: &Val, c: &str, pre: &mut Vec<String>, splits: &mut Vec<Split>, used: &[String]) -> Result<Pt, String> {
+pub(crate) fn select(
+    list: &mut Vec<Pt>, pieces: &[crate::sepgen::Piece], regs: &[Val], c: &str,
+    pre: &mut Vec<String>, splits: &mut Vec<Split>, shared_reads: bool,
+) -> Result<Vec<Pt>, String> {
+    let bases = pieces.iter().map(|p| {
+        regs[p.base].text().map(|t| parse(&t)).ok_or_else(|| format!("sep: {c} gets a pointer that is not known"))
+    }).collect::<Result<Vec<_>, _>>()?;
+    let mut order: Vec<_> = (0..pieces.len()).collect();
+    if order.len() > 1 {
+        order.sort_by_cached_key(|&i| {
+            std::cmp::Reverse(bases.iter().filter(|base| bases[i] != **base && bases[i].dominates(base)).count())
+        });
+    }
+    let mut selected: Vec<(usize, Pt)> = vec![];
+    for i in order {
+        let p = &pieces[i];
+        let used: Vec<_> = selected.iter()
+            .filter(|(j, _)| !shared_reads || p.mutable || pieces[*j].mutable)
+            .map(|(_, x)| x.text()).collect();
+        let part = pick(list, p.wide, p.mutable, &regs[p.base], &regs[p.len], c, pre, splits, &used)?;
+        selected.push((i, part));
+    }
+    selected.sort_by_key(|(i, _)| *i);
+    Ok(selected.into_iter().map(|(_, x)| x).collect())
+}
+
+fn pick(list: &mut Vec<Pt>, wide: bool, mutable: bool, base: &Val, len: &Val, c: &str, pre: &mut Vec<String>, splits: &mut Vec<Split>, used: &[String]) -> Result<Pt, String> {
     let (Some(bt), Some(lt)) = (base.text(), len.text()) else { return Err(format!("sep: {c} gets a pointer that is not known")) };
     let kind_ok = |x: &Pt| x.kind.starts_with('W') == wide && (!mutable || x.kind == "Mu" || x.kind == "Wmu") && !used.contains(&x.text());
     if let Some(k) = list.iter().position(|x| kind_ok(x) && same(&x.base, &bt) && same(&x.len, &lt)) {
@@ -281,7 +318,7 @@ pub(crate) fn pick(list: &mut Vec<Pt>, wide: bool, mutable: bool, base: &Val, le
     }
     let bl = parse(&bt);
     let k = (0..list.len())
-        .filter(|k| kind_ok(&list[*k]) && bl.add(&parse(&list[*k].base), -1).nonneg() && (!wide || bl.add(&parse(&list[*k].base), -1).as_num().is_some_and(|d| d % 8 == 0)))
+        .filter(|k| kind_ok(&list[*k]) && bl.add(&parse(&list[*k].base), -1).nonneg() && (!wide || bl.add(&parse(&list[*k].base), -1).word_offset().is_some()))
         .min_by_key(|k| {
             let d = bl.add(&parse(&list[*k].base), -1);
             (d.atoms.len(), d.c)
@@ -290,23 +327,24 @@ pub(crate) fn pick(list: &mut Vec<Pt>, wide: bool, mutable: bool, base: &Val, le
     pull(list, k, pre);
     let p = list[0].clone();
     if wide {
-        let a = bl.add(&parse(&p.base), -1).as_num().unwrap_or(0) / 8;
+        let off = bl.add(&parse(&p.base), -1).word_offset().ok_or("sep: invalid word offset")?;
+        let a = off.text();
         let (x, n, s) = (p.base.clone(), p.len.clone(), p.seq.clone());
-        let sum = parse(&lt).add(&Lin::num(a), 1);
+        let sum = parse(&lt).add(&off, 1);
         let e = match sum.as_num() {
             Some(v) => v.to_string(),
-            None => format!("{a} + {}", wrap(&lt)),
+            None => format!("{} + {}", wrap(&a), wrap(&lt)),
         };
         pre.push(format!("{{ apply cs_wmu_split3e \"{x}\" \"{n}\" \"{s}\" \"{a}\" \"{lt}\" \"{e}\" >> {{ {LE} | %I% }} }}"));
-        let mid = Pt { kind: p.kind.clone(), base: format!("{} + 8 * {a}", wrap(&x)), len: lt.clone(), seq: format!("sq_sub {} {a} {}", wrap(&s), wrap(&e)), regs: None };
-        let left = Pt { kind: p.kind.clone(), base: x.clone(), len: a.to_string(), seq: format!("sq_sub {} 0 {a}", wrap(&s)), regs: None };
+        let mid = Pt { kind: p.kind.clone(), base: format!("{} + 8 * {}", wrap(&x), wrap(&a)), len: lt.clone(), seq: format!("sq_sub {} {} {}", wrap(&s), wrap(&a), wrap(&e)), regs: None };
+        let left = Pt { kind: p.kind.clone(), base: x.clone(), len: a.clone(), seq: format!("sq_sub {} 0 {}", wrap(&s), wrap(&a)), regs: None };
         let right = Pt { kind: p.kind.clone(), base: format!("{} + 8 * {}", wrap(&x), wrap(&e)), len: format!("DIFF {} {}", wrap(&n), wrap(&e)), seq: format!("sq_sub {} {} {}", wrap(&s), wrap(&e), wrap(&n)), regs: None };
         list.remove(0);
         list.insert(0, right.clone());
         list.insert(0, left);
         list.insert(0, mid);
         rebase(list, &bt, pre);
-        splits.push(Split { kind: p.kind.clone(), x, n, a: a.to_string(), l: lt, mid: bt, right: right.base, orig: p });
+        splits.push(Split { kind: p.kind.clone(), x, n, a, l: lt, mid: bt, right: right.base, orig: p });
         return Ok(list[0].clone());
     }
     let a = bl.add(&parse(&p.base), -1).text();
@@ -390,7 +428,7 @@ pub(crate) fn unsplit(list: &mut Vec<Pt>, splits: &[Split]) -> Result<Vec<String
             Some(v) => v.to_string(),
             None => format!("{} + {}", wrap(&sp.a), wrap(&sp.l)),
         };
-        if sp.kind != "Wmu" && crate::separgs::kept3(list, sp, &al) {
+        if sp.kind != "Wro" && crate::separgs::kept3(list, sp, &al) {
             pre.push(format!("{{ apply {lem}s \"{}\" \"{}\" \"{}\" \"{}\" \"{}\" \"{al}\" >> {{ assumption | {LE} | %I% }} }}", sp.x, sp.n, sp.orig.seq, sp.a, sp.l));
             let _ = (list.remove(0), list.remove(0), list.remove(0));
             list.insert(0, sp.orig.clone());
@@ -788,4 +826,64 @@ pub(crate) fn note_site(f: &[String]) {
 
 pub(crate) fn take_sites() -> Vec<Vec<String>> {
     CARRY.with(|c| std::mem::take(&mut c.borrow_mut().1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sepgen::Piece;
+
+    fn selected(wide: bool, pointers: &[(&str, bool)], shared: bool) -> Result<(Vec<Pt>, Vec<Split>), String> {
+        let p = Pt {
+            kind: if wide { "Wmu" } else { "Mu" }.into(),
+            base: "p".into(), len: "n".into(), seq: "s".into(), regs: None,
+        };
+        let mut pieces = vec![];
+        let mut regs = vec![];
+        for &(pointer, mutable) in pointers {
+            let base = regs.len();
+            pieces.push(Piece { mutable, wide, base, len: base + 1, seq: format!("s{base}") });
+            regs.push(Val::T(pointer.into()));
+            regs.push(Val::T("m".into()));
+        }
+        let mut splits = vec![];
+        let result = select(&mut vec![p], &pieces, &regs, "callee", &mut vec![], &mut splits, shared)?;
+        Ok((result, splits))
+    }
+
+    #[test]
+    fn symbolic_partitions_preserve_argument_order_and_alignment() {
+        for (wide, end) in [(false, "p + k + m"), (true, "p + 8 * k + 8 * m")] {
+            for mut pointers in [[("p", true), (end, false)], [(end, true), ("p", false)]] {
+                for _ in 0..2 {
+                    let (pieces, splits) = selected(wide, &pointers, true).unwrap();
+                    assert_eq!(pieces.len(), 2);
+                    for i in 0..2 {
+                        assert!(same(&pieces[i].base, pointers[i].0));
+                    }
+                    assert!(same(&splits[0].mid, end));
+                    assert!(same(&splits[0].a, "k + m"));
+                    pointers.reverse();
+                }
+            }
+        }
+        for pointer in ["p + 8 * k + 1", "p + k", "p + 9 * m + 8 * k", "p + 4"] {
+            assert!(selected(true, &[(pointer, false)], true).is_err());
+        }
+    }
+
+    #[test]
+    fn repeated_reads_share_only_when_enabled_and_immutable() {
+        for wide in [false, true] {
+            let (pieces, splits) = selected(wide, &[("p", false), ("p", false)], true).unwrap();
+            assert_eq!(pieces[0].text(), pieces[1].text());
+            assert_eq!(splits.len(), 1);
+            for (a, b, shared) in [(true, false, true), (false, true, true), (true, true, true), (false, false, false)] {
+                if let Ok((xs, splits)) = selected(wide, &[("p", a), ("p", b)], shared) {
+                    assert_ne!(xs[0].text(), xs[1].text());
+                    assert!(splits.len() >= 2);
+                }
+            }
+        }
+    }
 }

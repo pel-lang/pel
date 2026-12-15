@@ -1,0 +1,16 @@
+{
+  "name": "resize",
+  "version": "1.0.0",
+  "exports": [
+    "adjust8",
+    "adjust64",
+    "tail8",
+    "tail64",
+    "relocate8",
+    "relocate64",
+    "append8",
+    "append64",
+    "observe8",
+    "observe64"
+  ]
+}

@@ -1,0 +1,138 @@
+{
+  "library": "resize",
+  "before": "ranges",
+  "after": "resize",
+  "modes": {
+    "before": "ranges",
+    "after": "bulk"
+  },
+  "layouts": [
+    [
+      1,
+      1
+    ],
+    [
+      7,
+      1
+    ],
+    [
+      8,
+      0
+    ],
+    [
+      9,
+      1
+    ],
+    [
+      257,
+      0
+    ],
+    [
+      257,
+      1
+    ],
+    [
+      257,
+      2
+    ],
+    [
+      257,
+      3
+    ],
+    [
+      65537,
+      0
+    ],
+    [
+      65537,
+      1
+    ],
+    [
+      65537,
+      2
+    ],
+    [
+      65537,
+      3
+    ]
+  ],
+  "widths": {
+    "adjust8": 1,
+    "adjust64": 8,
+    "tail8": 1,
+    "tail64": 8,
+    "relocate8": 1,
+    "relocate64": 8,
+    "append8": 1,
+    "append64": 8,
+    "observe8": 1,
+    "observe64": 8
+  },
+  "stable": [
+    "adjust64",
+    "tail8",
+    "tail64",
+    "relocate64",
+    "append64",
+    "observe64"
+  ],
+  "expanded": [
+    "adjust8",
+    "relocate8",
+    "append8",
+    "observe8"
+  ],
+  "copies": {
+    "adjust8": [
+      0,
+      1
+    ],
+    "adjust64": [
+      0,
+      1
+    ],
+    "tail8": [],
+    "tail64": [],
+    "relocate8": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "relocate64": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "append8": [
+      0,
+      1,
+      3
+    ],
+    "append64": [
+      0,
+      1,
+      3
+    ],
+    "observe8": [
+      0,
+      1,
+      3
+    ],
+    "observe64": [
+      0,
+      1,
+      3
+    ]
+  },
+  "standard": [
+    "copy_from"
+  ],
+  "support": [
+    "buffer_adjust.pel",
+    "buffer_tail.pel",
+    "buffer_relocate.pel",
+    "buffer_append.pel"
+  ]
+}

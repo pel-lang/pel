@@ -6,6 +6,8 @@ use pel_hol::term::{Kind, Term, Type};
 use pel_hol::thm::Thm;
 use std::collections::HashMap;
 
+mod ground;
+
 struct Clause {
     thm: Thm,
     lits: Vec<Term>,
@@ -344,6 +346,9 @@ pub fn refute(nnf: &Simp, facts: &[Thm], limit: usize, mut budget: u64) -> Res<T
     let mut p = Problem { clauses: vec![], skolems: vec![] };
     for th in facts {
         p.add(nnf, th, &[])?;
+    }
+    if ground::consistent(&p.clauses) == Some(true) {
+        return Err("meson found no proof".into());
     }
     equality(&mut p)?;
     let finish = |mut th: Thm| -> Res<Thm> {

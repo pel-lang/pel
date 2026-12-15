@@ -1,0 +1,82 @@
+{
+  "schema": "pel-edit-budget-1",
+  "jobs": 4,
+  "edits": 20,
+  "fixtures": {
+    "checker": {
+      "inputs": "aa63c13ca3b4250e9f04da2d098f8809387f6f31ad7d9fc2a36bb863911c7c83",
+      "limits": {
+        "wall_p50_s": 0.45,
+        "wall_p95_s": 0.5,
+        "cpu_p50_s": 0.47,
+        "peak_mib": 320,
+        "warm_s": 0.2,
+        "invalid_s": 0.45,
+        "restore_s": 0.3,
+        "initial_s": 26,
+        "proof_rate": 0.4,
+        "replay_rate": 0.9
+      }
+    },
+    "shared-1025": {
+      "inputs": "15c2f9a54da0946321da31cb7f70f934a6434022bd056a34e690e164782b9287",
+      "limits": {
+        "wall_p50_s": 0.4,
+        "wall_p95_s": 0.5,
+        "cpu_p50_s": 0.42,
+        "peak_mib": 275,
+        "warm_s": 0.2,
+        "invalid_s": 0.45,
+        "restore_s": 0.3,
+        "initial_s": 12,
+        "proof_rate": 0.4,
+        "replay_rate": 0.9
+      }
+    },
+    "tree-205": {
+      "inputs": "4ebb0a51ccafd4e94426cdbd83a54b26846e5d9c91517bf2eff78df043c3cdde",
+      "limits": {
+        "wall_p50_s": 0.4,
+        "wall_p95_s": 0.5,
+        "cpu_p50_s": 0.42,
+        "peak_mib": 275,
+        "warm_s": 0.2,
+        "invalid_s": 0.45,
+        "restore_s": 0.3,
+        "initial_s": 12,
+        "proof_rate": 0.4,
+        "replay_rate": 0.9
+      }
+    },
+    "slice": {
+      "inputs": "9e83f08d95cef23c009515848c65fa242ca16bc50ac8e5e6b861f32ee2fbbbdd",
+      "limits": {
+        "wall_p50_s": 0.45,
+        "wall_p95_s": 0.5,
+        "cpu_p50_s": 0.47,
+        "peak_mib": 320,
+        "warm_s": 0.2,
+        "invalid_s": 0.45,
+        "restore_s": 0.3,
+        "initial_s": 12,
+        "proof_rate": 0.4,
+        "replay_rate": 0.9
+      }
+    },
+    "shared-8191": {
+      "inputs": "c3f1e782db85c49bb65e09b86b84787d2b40003c16f7c6536d0c979e816b75ac",
+      "limits": {
+        "wall_p50_s": 0.45,
+        "wall_p95_s": 0.5,
+        "cpu_p50_s": 0.8,
+        "peak_mib": 295,
+        "warm_s": 0.32,
+        "invalid_s": 0.45,
+        "restore_s": 0.45,
+        "initial_s": 15,
+        "proof_rate": 0.5,
+        "replay_rate": 0.9
+      }
+    }
+  }
+}

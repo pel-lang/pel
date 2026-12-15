@@ -1,5 +1,8 @@
 use super::{leaders, squeeze, Ins, Leaf};
 
+mod pack;
+mod store;
+
 const FLAGS: u32 = 1 << 16;
 
 fn bit(reg: u128) -> u32 {
@@ -726,15 +729,26 @@ fn constants(code: &mut Vec<Ins>, integer: bool) -> bool {
     squeeze(code, &gone) || changed
 }
 
-pub(super) fn simplify(code: &mut Vec<Ins>, facts: &Leaf, integer: bool) -> bool {
-    if code.len() < 3
+fn ineligible(code: &[Ins]) -> bool {
+    code.len() < 3
         || code.last().is_none_or(|ins| ins.op != "Ret")
         || code.iter().any(|ins| {
             ins.fixed
                 || ins.to.is_some_and(|t| t >= code.len())
                 || ins.defs().into_iter().chain(ins.uses()).any(|r| r >= 16)
         })
-    {
+}
+
+pub(super) fn stores(code: &mut Vec<Ins>, writable: u16, keep: u16) -> bool {
+    !ineligible(code) && store::lower(code, writable, keep)
+}
+
+pub(super) fn packed(code: &mut Vec<Ins>, shared: u16, keep: u16) -> bool {
+    !ineligible(code) && pack::lower(code, shared, keep)
+}
+
+pub(super) fn simplify(code: &mut Vec<Ins>, facts: &Leaf, integer: bool) -> bool {
+    if ineligible(code) {
         return false;
     }
     let mut next = code.clone();

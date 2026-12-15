@@ -94,8 +94,7 @@ fn graph<T: Send>(deps: &[Vec<usize>], work: impl Fn(usize) -> Res<T> + Sync) ->
 pub(super) struct Faces<'a> {
     pub extension: Option<(&'a entry::Entry, &'a Model)>,
     pub units: &'a [Unit],
-    pub order: &'a [String],
-    pub belows: &'a [Vec<String>],
+    pub belows: &'a [Vec<usize>],
     pub texts: &'a [String],
     pub shapes: &'a [String],
     pub base: &'a [PathBuf],
@@ -107,25 +106,11 @@ type Libraries = HashMap<String, PathBuf>;
 
 pub(super) fn faces(prover: &Prover, f: &Faces) -> Res<(Libraries, Libraries, Option<PathBuf>)> {
     let n = f.units.len();
-    let index: HashMap<_, _> = f
-        .units
+    let below: Vec<Vec<usize>> = f
+        .belows
         .iter()
         .enumerate()
-        .map(|(i, u)| (&u.name, i))
-        .collect();
-    let ordered: Vec<_> = f
-        .order
-        .iter()
-        .filter_map(|name| index.get(name).copied())
-        .collect();
-    let below: Vec<Vec<usize>> = (0..n)
-        .map(|i| {
-            ordered
-                .iter()
-                .copied()
-                .filter(|&j| j < i && f.belows[i].contains(&f.units[j].name))
-                .collect()
-        })
+        .map(|(i, row)| row.iter().copied().take_while(|&j| j < i).collect())
         .collect();
     let mut deps = below.clone();
     deps.extend((0..n).map(|i| vec![i]));
@@ -203,7 +188,7 @@ pub(super) fn faces(prover: &Prover, f: &Faces) -> Res<(Libraries, Libraries, Op
     Ok((faces, valued, completed.get(n * 2).cloned().flatten()))
 }
 
-type Compiled = Res<(PathBuf, String)>;
+type Compiled = Res<MachineCode>;
 
 #[derive(Default)]
 pub(super) struct Codes(HashMap<String, (Code, Compiled)>);

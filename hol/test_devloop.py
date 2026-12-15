@@ -139,9 +139,49 @@ class Measurements(unittest.TestCase):
 
 
 class ReplayReports(unittest.TestCase):
+    def test_batch_images(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b, log = (Path(tmp) / key for key in ("a.bin", "b.bin", "checks"))
+            a.write_bytes(b"a")
+            b.write_bytes(b"b")
+            bindings = [(self.name, "code", a), ("second.holproof", "code", b)]
+            def line(i):
+                return f"image code 1 {hashlib.sha256(bindings[i][2].read_bytes()).hexdigest()} binding {i}\n"
+            one, two = line(0), line(1)
+            x = self.file + self.names
+            y = x.replace(self.name, "second.holproof")
+            def failures(text):
+                log.write_text(text)
+                return checker["collect"](log, bindings)[1]
+            self.assertFalse(failures(one + x + two + y))
+            self.assertFalse(failures(two + y + one + x))
+            self.assertEqual(checker["selected_images"]({"files": {self.name}}, bindings), bindings[:1])
+            for report in (two + x + one + y, x + two + y, one + two + x + y, two + y + x + one,
+                           one + x + one + y, one + x + two.replace("binding 1", "binding 0") + y):
+                self.assertTrue(failures(report))
+            b.write_bytes(b"a")
+            self.assertTrue(failures(one + x + two + y))
+
+    def test_extracted_images(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "image.bin"
+            log = Path(tmp) / "replay.log"
+            out.write_bytes(b"\x02\x04")
+            binding = ("program.holproof", "program_machine", out)
+            line = f"image program_machine 2 {hashlib.sha256(out.read_bytes()).hexdigest()}\n"
+            log.write_text(line)
+            self.assertFalse(checker["collect"](log, binding)[1])
+            self.assertTrue(checker["collect"](log)[1])
+            for data in ("", line + line, line.replace(" 2 ", " 3 "), line.replace("program_", "other_")):
+                log.write_text(data)
+                self.assertTrue(checker["collect"](log, binding)[1])
+            log.write_text(line)
+            out.write_bytes(b"\x04\x02")
+            self.assertTrue(checker["collect"](log, binding)[1])
+
     def test_wait_before_timed_stages(self):
         timed = runpy.run_path(str(HERE / "release.py"))["timed_stage"]
-        for name in ("budget", "devloop", "toolbench", "scale", "confirm-stream", "confirm-atomic"):
+        for name in ("budget", "devloop", "toolbench", "scale", "editcheck", "confirm-stream", "confirm-atomic"):
             self.assertTrue(timed(name))
         for name in ("proofs", "manifest", "systems", "cachecheck", "native", "demo"):
             self.assertFalse(timed(name))
@@ -432,6 +472,40 @@ class ScaleBudget(unittest.TestCase):
             full = compare(self.result, self.result)
             self.assertEqual(set(full), set(budget["SCALE"]) | {"shift", "shift_replay"})
             self.assertEqual(full["shift"]["caches"]["bodies"]["after"], [2, 2])
+            linked = deepcopy(self.result)
+            linked["schema"] = "pel-scale-3"
+            linked["images"] = {}
+            for row in linked["profiles"].values():
+                row.update(proposals={"a": 1, "b": 2}, proposal_methods=["native"], draft_runs=0)
+            for i, p in enumerate(("original", "edited", "shifted"), 1):
+                code = str(i + 3) * 64
+                linked[p]["program.bin"] = code
+                linked["images"][p] = dict(sha256=code, bytes=52 if i == 3 else 40, other=1,
+                                           get=str(i) * 64, others_sha256="0" * 64,
+                                           offsets={"checker": 144, "checker.linux": 288})
+            linked["edited"]["program.holproof"] = linked["original"]["program.holproof"]
+            self.assertTrue(evaluate(linked)["passed"])
+            for mutation in (dict(proposal_methods=["theory"]), dict(draft_runs=1), dict(proposals={"a": 1}),
+                             dict(proposals={"a": 0, "b": 2}), dict(proposals={"a": 3, "b": 2})):
+                bad = deepcopy(linked)
+                bad["profiles"]["restore"].update(mutation)
+                with self.assertRaises(ValueError):
+                    evaluate(bad)
+            for earlier in (short, self.result, linked):
+                self.assertEqual(set(compare(earlier, linked)), set(evaluate(earlier)["checks"]))
+            with self.assertRaises(ValueError):
+                compare(linked, self.result)
+            for field, replacement in (("sha256", "0" * 64), ("get", "1" * 64), ("other", 0),
+                                       ("others_sha256", "9" * 64), ("offsets", {}), ("bytes", 41)):
+                bad = deepcopy(linked)
+                bad["images"]["edited"][field] = replacement
+                with self.assertRaises(ValueError, msg=field):
+                    evaluate(bad)
+            for label, key in (("shifted", "program.holproof"), ("edited", "checker"), ("shifted", "program.bin")):
+                bad = deepcopy(linked)
+                bad[label][key] = bad["original"][key]
+                with self.assertRaises(ValueError):
+                    evaluate(bad)
             with self.assertRaises(ValueError):
                 compare(self.result, short)
         self.result["measurements"]["shift"]["cpu_s"] = 2
@@ -625,6 +699,229 @@ class ReleaseSuites(unittest.TestCase):
     def setUp(self):
         self.release = runpy.run_path(str(HERE / "release.py"))
         self.stages = [("proofs", 1), ("milestones", 2), ("systems", 3)]
+
+    def test_release_requires_bulk_evidence(self):
+        sample = json.loads((HERE.parent / "experiments/devloop/bulk-checks.json").read_bytes())
+        logs = "\n".join(sample["linux_log"])
+        gate = self.release["bulk_results"]
+        result = gate(sample, logs)
+        self.assertEqual(result["bytes"], {"ranges": 416, "bulk": 484})
+        self.assertEqual((result["invalidated"], result["reused"]), (15, 63))
+        self.assertEqual((result["stride"], result["cycle"], result["rejections"]), (8, 12, 35))
+        self.assertEqual((result["fill"]["cycle"], result["fill"]["stride"]), (9, 8))
+        self.assertEqual((result["within"]["forward"]["exit"], result["within"]["backward"]["exit"]), (4, 5))
+        for key, value in (("modes.bulk.sizes.ranges_from8", 44),
+                           ("modes.bulk.within.rejections", {}), ("modes.bulk.within.bytes", "00"),
+                           ("modes.bulk.within.costs.forward.stride", 1), ("modes.bulk.within.costs.backward.entry", 3),
+                           ("modes.bulk.within.bound", ""), ("modes.bulk.within_steps.loops", 1),
+                           ("modes.bulk.within_steps.theorem", "other"), ("modes.ranges.within_steps.shown", ""),
+                           ("modes.bulk.approvals.ranges_within8", []), ("modes.bulk.sizes.ranges_within8", 156),
+                           ("bulk_work.ranges_within8.regenerated", []), ("switches.undo.ranges_within8.reused", []),
+                           ("modes.bulk.steps.loops", 2), ("modes.ranges.steps.shown", ""),
+                           ("modes.bulk.approvals.ranges_from8", []),
+                           ("modes.bulk.image.rejections", {}), ("modes.bulk.image.bytes", "00"),
+                           ("modes.bulk.image.bound", ""), ("modes.bulk.image.costs.cycle", 11),
+                           ("modes.bulk.proofs.ranges_from8.main_body", "0" * 64),
+                           ("modes.bulk.fill.rejections", {}), ("modes.bulk.fill.bytes", "00"),
+                           ("modes.bulk.fill.costs.per_element", 1), ("modes.bulk.fill_steps.shown", ""),
+                           ("modes.bulk.fill_steps.theorem", "other"), ("modes.ranges.fill_steps.loops", 0),
+                           ("modes.bulk.approvals.ranges_fill8", []), ("modes.bulk.sizes.ranges_fill8", 80),
+                           ("edits.fill.direct.offset", "0" * 64), ("edits.fill.shared", "0" * 64),
+                           ("edits.fill.restored", ""), ("edits.fill.changed", {}),
+                           ("edits.fill.replay", "unchecked: 0"),
+                           ("edits.within.replay", "unchecked: 0"), ("edits.within.restored", ""),
+                           ("edits.within.direct.same", "0" * 64), ("edits.within.ranges", {}),
+                           ("modes.ranges.translations", 1280), ("modes.bulk.independent", "unchecked: 0"),
+                           ("edits.changed", {}), ("edits.sibling", {}), ("edits.same", []),
+                           ("edits.rule.bytes", 0), ("edits.rule.damaged_sha256", ""),
+                           ("edits.rule.restored_sha256", "f" * 64), ("edits.rule.direct", {}),
+                           ("bulk_work.ranges_from8.regenerated", []),
+                           ("switches.undo.ranges_from8.reused", []), ("rust_cases", 0), ("c_cases", 0)):
+            with self.subTest(field=key):
+                changed = deepcopy(sample)
+                node = changed["bulk"]
+                *names, last = key.split(".")
+                for n in names:
+                    node = node[n]
+                self.assertIn(last, node)
+                node[last] = value
+                with self.assertRaises((ValueError, SystemExit)):
+                    gate(changed, logs)
+        for field in ("commands", "linux_receivers", "linux"):
+            with self.subTest(field=field), self.assertRaises((ValueError, SystemExit)):
+                gate(dict(sample, **{field: sample[field][:-1]}), logs)
+        with self.assertRaises((ValueError, SystemExit)):
+            gate(sample, "")
+        for field, value in (("phase", "ranges"), ("images", sample["linux_receivers"][1]["images"])):
+            changed = deepcopy(sample)
+            changed["linux_receivers"][0][field] = value
+            with self.assertRaises((ValueError, SystemExit)):
+                gate(changed, logs)
+
+    def test_loop_instruction_mutations(self):
+        sample = json.loads((HERE.parent / "experiments/devloop/bulk-checks.json").read_bytes())
+        check = runpy.run_path(str(HERE / "bulkcheck.py"))["checked_image"]
+        for key, layout in (("image", (0, 2, 3, 5, 6)), ("fill", (0, 2, 3, 4)), ("within", (0, 2, 3, 4))):
+            image = sample["bulk"]["modes"]["bulk"][key]
+            source = bytes.fromhex(image["bytes"])
+
+            def verify(raw, args):
+                return check(dict(image, bytes=raw.hex()), hashlib.sha256(raw).hexdigest(),
+                             len(raw), args, fill=key == "fill", within=key == "within")
+
+            self.assertEqual(verify(source, layout), image["costs"])
+            with self.assertRaises(ValueError):
+                verify(source, tuple(reversed(layout)))
+            for bit in range(8 * len(source)):
+                altered = bytearray(source)
+                altered[bit // 8] ^= 1 << (bit % 8)
+                with self.subTest(function=key, bit=bit), self.assertRaises(ValueError):
+                    verify(altered, layout)
+
+    def test_byte_argument_round_trip(self):
+        accept = runpy.run_path(str(HERE / "roundtrip.py"))["byte_argument"]
+        var = ("var", "value")
+        guard = ("bin", "<", var, ("num", 256))
+        req = ("bin", "<", ("var", "i"), ("len", ("var", "s")))
+        kinds = [("s", "& mut [ u8 ]"), ("i", "usize")]
+        fns = {"main": dict(params=kinds + [("value", "usize")], requires=[guard, req]),
+               "put": dict(params=kinds + [("value", "u8")], requires=[req])}
+        prefix = "(v_value < 256) /\\ "
+        marker = " r 3 < 256 /\\"
+        binders = [("s_s", "seq"), ("v_i", "num"), ("v_value", "num")]
+        claim = "(v_i < sq_len s_s)"
+        found = {"main": dict(requires=(binders, prefix + claim)), "put": dict(requires=(binders, claim))}
+        layout = ("frame /\\" + marker + "\n    pel_main_call x", "frame /\\\n    pel_main_call x")
+        face = ("\n  " + claim + ";\n" + layout[0], "\n  " + prefix + claim + ";\n" + layout[1])
+        self.assertTrue(accept(found, fns, "put", face, layout))
+        for index, token, replacement in (
+                (0, "r 3", "r 4"), (0, "256", "255"), (1, "256", "257"), (1, "v_value", "v_i"),
+                (2, marker, marker * 2), (2, marker, ""), (3, "frame", "other"), (3, "call x", "call y")):
+            texts = [*face, *layout]
+            texts[index] = texts[index].replace(token, replacement)
+            self.assertFalse(accept(found, fns, "put", texts[:2], texts[2:]))
+        for key, field, value in (("main", "requires", [req]), ("main", "params", kinds + [("value", "i32")]),
+                                  ("put", "params", kinds + [("value", "u16")]), ("put", "ensures", [req])):
+            other = deepcopy(fns)
+            other[key][field] = value
+            self.assertFalse(accept(found, other, "put", face, layout))
+        self.assertFalse(accept(found, {}, "put", face, layout))
+        altered = deepcopy(found)
+        altered["put"]["ensures"] = binders, claim
+        self.assertFalse(accept(altered, fns, "put", face, layout))
+
+    def test_release_requires_range_evidence(self):
+        sample = json.loads((HERE.parent / "experiments/devloop/ranges-checks.json").read_bytes())
+        logs = "\n".join(sample["linux_log"])
+        gate = self.release["ranges_results"]
+        result = gate(sample, logs)
+        self.assertEqual(result["bytes"], {"stores": 676, "ranges": 416})
+        self.assertEqual((result["invalidated"], result["reused"]), (5, 73))
+        self.assertEqual((result["translations"], result["buffer_translations"]), (2562, 1305))
+        for key, value in (("modes.ranges.sizes.ranges_within64", 144),
+                           ("modes.ranges.entries.ranges_from64", "copy_from__pel_u8"),
+                           ("modes.stores.entries.ranges_fill8", "fill_range__pel_u8"),
+                           ("modes.ranges.approvals.ranges_fill8", []),
+                           ("modes.stores.bounds.ranges_from64", {}),
+                           ("modes.ranges.bounds.ranges_within8.loops", 1),
+                           ("modes.ranges.rejected_steps", []), ("modes.ranges.rejections", []),
+                           ("modes.ranges.proofs.ranges_from8.main_body", "0" * 64),
+                           ("modes.stores.translations", 1280), ("modes.ranges.independent", "unchecked: 0"),
+                           ("edits.changed", {}), ("edits.sibling", {}), ("edits.same", []),
+                           ("ranges_work.ranges_within8.regenerated", []),
+                           ("switches.undo.ranges_from64.reused", []), ("rust_cases", 0), ("c_cases", 0),
+                           ("buffers.policy_sha256", ""), ("buffers.exports.rangebuf_insert64.verified", False),
+                           ("buffers.functions.rangebuf_erase8.proofs", {}), ("buffers.c_cases", 0),
+                           ("buffers.rust_cases", 0), ("buffers.independent", ""), ("buffers.linked", []),
+                           ("buffers.rejections", []), ("buffers.translations", 1304)):
+            with self.subTest(field=key):
+                changed = deepcopy(sample)
+                node = changed["ranges"]
+                *names, last = key.split(".")
+                for name in names:
+                    node = node[name]
+                self.assertIn(last, node)
+                node[last] = value
+                with self.assertRaises((ValueError, SystemExit)):
+                    gate(changed, logs)
+        for field in ("commands", "linux_receivers", "linux"):
+            with self.subTest(field=field), self.assertRaises((ValueError, SystemExit)):
+                gate(dict(sample, **{field: sample[field][:-1]}), logs)
+        with self.assertRaises((ValueError, SystemExit)):
+            gate(sample, "")
+
+    def test_release_requires_stores_evidence(self):
+        sample = json.loads((HERE.parent / "experiments/devloop/stores-checks.json").read_bytes())
+        logs = "\n".join(sample["linux_log"])
+        gate = self.release["stores_results"]
+        result = gate(sample, logs)
+        self.assertEqual(result["bytes"], {"packed": 664, "stores": 168})
+        self.assertEqual((result["invalidated"], result["reused"]), (35, 37))
+        self.assertEqual(result["translations"], 2720)
+        for key, value in (("modes.packed.sizes.stores_send32", 16),
+                           ("modes.stores.oracle.image_sha256", "f" * 64),
+                           ("modes.stores.oracle.bytes", 140), ("modes.stores.rules.stores.users", []),
+                           ("modes.stores.rules.packed.users", []), ("modes.stores.updates.bytes", 0),
+                           ("modes.packed.updates.users", []), ("modes.packed.rules", {"stores": {}}), ("edits.rule.recovered_sha256", ""),
+                           ("edits.rule.restored_sha256", ""), ("edits.reused", {}),
+                           ("edits.rule.damaged_sha256", sample["stores"]["edits"]["rule"]["sha256"]),
+                           ("modes.stores.independent", "unchecked: 0"), ("edits.replay", ""),
+                           ("modes.packed.translations", 1359), ("modes.stores.translations", 1359),
+                           ("modes.stores.proofs.stores_two.program", "0" * 64),
+                           ("stores_work.stores_emit16.regenerated", []),
+                           ("switches.repeat.stores_send64.bytes", 0),
+                           ("switches.undo.stores_header.reused", []), ("rust_cases", 0), ("c_cases", 0)):
+            with self.subTest(field=key):
+                changed = deepcopy(sample)
+                node = changed["stores"]
+                *fields, last = key.split(".")
+                for part in fields:
+                    node = node[part]
+                self.assertIn(last, node)
+                node[last] = value
+                with self.assertRaises((ValueError, SystemExit)):
+                    gate(changed, logs)
+        for broken, output in ((dict(sample, commands=[r for r in sample["commands"]
+                                                       if "missing or different" not in r["rejection"]]), logs),
+                               (sample, "")):
+            with self.assertRaises((ValueError, SystemExit)):
+                gate(broken, output)
+
+    def test_release_requires_packed_evidence(self):
+        sample = json.loads((HERE.parent / "experiments/devloop/packed-checks.json").read_bytes())
+        logs = "\n".join(sample["linux_log"])
+        gate = self.release["packed_results"]
+        result = gate(sample, logs)
+        self.assertEqual(result["bytes"], {"inline": 532, "packed": 144})
+        self.assertEqual((result["invalidated"], result["reused"]), (30, 34))
+        self.assertEqual(result["translations"], 1998)
+        for key, value in (("modes.inline.sizes.packed_network32", 16),
+                           ("modes.packed.oracle.image_sha256", "f" * 64),
+                           ("modes.packed.oracle.bytes", 140), ("modes.packed.rules.packed.users", []),
+                           ("modes.inline.rules", {"packed": {}}), ("edits.rule.recovered_sha256", ""),
+                           ("edits.rule.restored_sha256", ""), ("edits.reused", {}),
+                           ("edits.rule.damaged_sha256", sample["packed"]["edits"]["rule"]["sha256"]),
+                           ("modes.packed.independent", "unchecked: 0"), ("edits.replay", ""),
+                           ("modes.inline.translations", 998), ("modes.packed.translations", 998),
+                           ("modes.packed.proofs.packed_split.program", "0" * 64),
+                           ("packed_work.packed_little16.regenerated", []),
+                           ("switches.repeat.packed_network64.bytes", 0),
+                           ("switches.undo.packed_leading16.reused", []), ("rust_cases", 0), ("c_cases", 0)):
+            with self.subTest(field=key):
+                changed = deepcopy(sample)
+                node = changed["packed"]
+                *fields, last = key.split(".")
+                for part in fields:
+                    node = node[part]
+                self.assertIn(last, node)
+                node[last] = value
+                with self.assertRaises((ValueError, SystemExit)):
+                    gate(changed, logs)
+        for broken, output in ((dict(sample, commands=[r for r in sample["commands"]
+                                                       if "missing or different" not in r["rejection"]]), logs),
+                               (sample, "")):
+            with self.assertRaises((ValueError, SystemExit)):
+                gate(broken, output)
 
     def test_release_requires_composition_evidence(self):
         sample = json.loads((HERE.parent / "experiments/devloop/compose-checks.json").read_bytes())

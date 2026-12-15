@@ -6,6 +6,39 @@ use pel_hol::term::{Kind, Term, Type};
 use pel_hol::thm::{define, define_type, infinity_axiom, logic, select_axiom, Thm};
 use pel_hol::trace::seal;
 
+fn byte_list(tokens: &[(Tok, usize)]) -> Option<Term> {
+    let mut p = Parser { toks: tokens, pos: 0 };
+    if !p.at("Byte") {
+        return None;
+    }
+    let mut bytes = vec![];
+    while p.eat("Byte") {
+        let t = p.id().ok()?;
+        let value = t.parse::<u8>().ok()?;
+        if value.to_string() != t || !p.eat("(") {
+            return None;
+        }
+        bytes.push(value);
+    }
+    if !p.eat("End") || !(0..bytes.len()).all(|_| p.eat(")")) || p.peek().is_some() {
+        return None;
+    }
+    let cons = crate::syntax::term("Byte").ok()?;
+    let mut list = crate::syntax::term("End").ok()?;
+    if !matches!(cons.kind(), Kind::Const(_)) || !matches!(list.kind(), Kind::Const(_)) {
+        return None;
+    }
+    let mut partial: [Option<Term>; 256] = std::array::from_fn(|_| None);
+    for n in bytes.into_iter().rev() {
+        let slot = &mut partial[n as usize];
+        if slot.is_none() {
+            *slot = Some(Term::app(&cons, &crate::arith::mk_numeral(n as u128).ok()?).ok()?);
+        }
+        list = Term::app(slot.as_ref()?, &list).ok()?;
+    }
+    Some(list)
+}
+
 pub struct Script {
     pub ctx: Context,
     pub statements: Vec<(String, Thm, bool)>,
@@ -41,7 +74,7 @@ impl Script {
         crate::arith::register(name, th);
         crate::compute::register(name, th);
         if simp {
-            self.ctx.simpset.insert(0, th.clone());
+            self.ctx.add_simp(th.clone());
         }
         self.ctx.thms.insert(name.into(), th.clone());
         Ok(())
@@ -50,8 +83,8 @@ impl Script {
     pub fn load(&mut self, text: &str) -> Res<()> {
         let toks = lex(text)?;
         let mut p = Parser { toks: &toks, pos: 0 };
-        let goals = std::env::var("PEL_GOALS").is_ok();
-        let skips = std::env::var("PEL_SKIP_FAILED").is_ok();
+        let goals = crate::request::var("PEL_GOALS").is_ok();
+        let skips = crate::request::var("PEL_SKIP_FAILED").is_ok();
         while p.peek().is_some() {
             let line = p.line();
             if goals {
@@ -95,8 +128,13 @@ impl Script {
                 }
                 p.need("proof")?;
                 let cmds = parse_cmds(p, "qed")?;
+                let began = crate::stats::on().then(std::time::Instant::now);
                 let th = self.ctx.prove(&t, &cmds).map_err(|e| format!("{name}: {e}")).inspect_err(|_| self.unproved = true)?;
-                self.save(&name, &th, simp)
+                let result = self.save(&name, &th, simp);
+                if let Some(start) = began {
+                    crate::stats::add(&format!("obligation {name}"), start.elapsed());
+                }
+                result
             }
             "define" => {
                 let name = p.word()?;
@@ -134,8 +172,14 @@ impl Script {
                     }
                     p.pos += 1;
                 }
-                text.extend_from_slice(&p.toks[begin..p.pos]);
+                let value = &p.toks[begin..p.pos];
                 p.need(";")?;
+                if n == 0 {
+                    if let Some(t) = byte_list(value) {
+                        return self.define(&name, &t, 0);
+                    }
+                }
+                text.extend_from_slice(value);
                 let mut inner = Parser { toks: &text, pos: 0 };
                 let t = inner.parse_term(&[], None)?;
                 if inner.peek().is_some() {
@@ -156,7 +200,7 @@ impl Script {
                     p.eat(",");
                 }
                 p.need(";")?;
-                let g = Goal { asms: vec![], concl: t.clone() };
+                let g = Goal { asms: Default::default(), concl: t.clone() };
                 let s = self.ctx.simplifier(&g, &list, true, false)?;
                 let s = if keep && list.iter().any(|x| x.ends_with("_image_def")) {
                     s.for_image()
@@ -240,5 +284,33 @@ impl Script {
             return Err("specify failed".into());
         }
         self.save(name, &th, false)
+    }
+}
+
+#[cfg(test)]
+mod byte_tests {
+    use super::*;
+
+    #[test]
+    fn byte_terms_match_the_general_parser() -> Res<()> {
+        let mut script = Script::new()?;
+        for text in [include_str!("../theories/bool.thy"), include_str!("../theories/num.thy")] {
+            script.load(text)?;
+        }
+        script.load("define BIT0 n = n + n;\ndefine BIT1 n = SUC (n + n);")?;
+        script.load("define End = 0;\ndefine Byte (n:num) (tail:num) = n + tail;")?;
+        for n in 0..256 {
+            let text = format!("Byte {n} (Byte 0 (Byte 255 (Byte {n} (End))))");
+            let tokens = lex(&text)?;
+            let ordinary = crate::syntax::term(&text)?;
+            assert!(byte_list(&tokens).is_some_and(|t| t == ordinary));
+        }
+        for text in [
+            "End", "Byte 00 (End)", "Byte 256 (End)", "Byte x (End)", "Byte 3 End",
+            "Byte 0 (End", "Byte 0 (End))", "Byte 0 (End) x", "Byte 0 (Other)", "Byte 0 (Byte 1 (End)",
+        ] {
+            assert!(byte_list(&lex(text)?).is_none(), "{text}");
+        }
+        Ok(())
     }
 }

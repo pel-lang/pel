@@ -1,3 +1,6 @@
+mod cache;
+mod imports;
+pub use cache::{Cache, Prefix};
 use crate::derive::fresh_name;
 use crate::script::Script;
 use crate::Res;
@@ -5,52 +8,81 @@ use pel_hol::term::{const_type, FxMap, Kind, Name, Term, Type};
 use pel_hol::thm::{define, define_type, events_from, Event};
 use pel_hol::trace::external;
 use std::collections::BTreeSet;
+use pel_digest::{hex, library};
 pub use pel_digest::reads::{matching, still};
-use pel_digest::reads::{needs, summary};
+use pel_digest::reads::{check_keys, declaration, needs, Digest, Index};
 use std::fmt::Write;
 
-#[derive(Default)]
-struct Writer {
-    out: String,
-    types: FxMap<String, usize>,
-    terms: FxMap<String, usize>,
+#[derive(PartialEq, Eq, Hash)]
+enum Row<'a> {
+    Var(&'a str, usize),
+    Const(&'a str, usize),
+    Bound(u32),
+    App(usize, usize),
+    Abs(&'a str, usize, usize),
 }
 
-impl Writer {
-    fn ty(&mut self, t: &Type) -> usize {
-        let text = match t {
-            Type::Var(n) => format!("tv {n}"),
-            Type::App(n, args) => {
-                args.iter().fold(format!("ta {n}"), |text, a| format!("{text} {}", self.ty(a)))
-            }
-        };
-        self.node(text, true)
-    }
+#[derive(Default)]
+struct Writer<'a> {
+    out: String,
+    types: FxMap<&'a Type, usize>,
+    terms: FxMap<Row<'a>, usize>,
+    seen: FxMap<*const Kind, usize>,
+}
 
-    fn node(&mut self, text: String, ty: bool) -> usize {
-        let table = if ty { &mut self.types } else { &mut self.terms };
-        if let Some(n) = table.get(&text) {
+impl<'a> Writer<'a> {
+    fn ty(&mut self, t: &'a Type) -> usize {
+        if let Some(n) = self.types.get(t) {
             return *n;
         }
-        let n = table.len();
-        let _ = writeln!(self.out, "{text}");
-        table.insert(text, n);
-        n
+        match t {
+            Type::Var(n) => {
+                let _ = writeln!(self.out, "tv {n}");
+            }
+            Type::App(n, args) => {
+                let mut text = format!("ta {n}");
+                for a in args.iter() {
+                    let _ = write!(text, " {}", self.ty(a));
+                }
+                let _ = writeln!(self.out, "{text}");
+            }
+        }
+        let id = self.types.len();
+        self.types.insert(t, id);
+        id
     }
 
-    fn term(&mut self, t: &Term) -> usize {
-        let text = match t.kind() {
-            Kind::Var(n) => format!("v {n} {}", self.ty(t.ty())),
-            Kind::Const(n) => format!("c {n} {}", self.ty(t.ty())),
-            Kind::Bound(i) => format!("b {i}"),
-            Kind::App(f, x) => format!("a {} {}", self.term(f), self.term(x)),
+    fn term(&mut self, t: &'a Term) -> usize {
+        let key = std::ptr::from_ref(t.kind());
+        if let Some(n) = self.seen.get(&key) {
+            return *n;
+        }
+        let row = match t.kind() {
+            Kind::Var(n) => Row::Var(n, self.ty(t.ty())),
+            Kind::Const(n) => Row::Const(n, self.ty(t.ty())),
+            Kind::Bound(i) => Row::Bound(*i),
+            Kind::App(f, x) => Row::App(self.term(f), self.term(x)),
             Kind::Abs(hint, body) => {
-                let ty = self.ty(t.ty());
                 let hint = hint.split('%').next().unwrap_or("x");
-                format!("l {hint} {ty} {}", self.term(body))
+                Row::Abs(hint, self.ty(t.ty()), self.term(body))
             }
         };
-        self.node(text, false)
+        let next = self.terms.len();
+        let id = *self.terms.entry(row).or_insert_with_key(|row| {
+            let _ = match row {
+                Row::Var(n, ty) => writeln!(self.out, "v {n} {ty}"),
+                Row::Const(n, ty) => writeln!(self.out, "c {n} {ty}"),
+                Row::Bound(i) => writeln!(self.out, "b {i}"),
+                Row::App(f, x) => writeln!(self.out, "a {f} {x}"),
+                Row::Abs(hint, ty, body) => writeln!(self.out, "l {hint} {ty} {body}"),
+            };
+            next
+        });
+        if self.seen.len() >= 16384 {
+            self.seen.clear();
+        }
+        self.seen.insert(key, id);
+        id
     }
 }
 
@@ -92,16 +124,51 @@ pub fn cert_names(path: &std::path::Path) -> Res<BTreeSet<(char, String)>> {
     Ok(out)
 }
 
+fn summary(names: &BTreeSet<(char, String)>, used: &[(&String, String)], cache: Option<&Cache>) -> String {
+    let mut indexes = imports::Imports::new(used, cache);
+    let mut reads = String::new();
+    let mut count = 0;
+    for (kind, name) in names {
+        match indexes.get(*kind, name) {
+            Some(h) => {
+                let _ = writeln!(reads, "read {kind} {name} {}", hex(&h));
+            }
+            None if *kind == 'f' || indexes.has(*kind, name) => {
+                let _ = writeln!(reads, "read ? {name} 0");
+            }
+            None => continue,
+        }
+        count += 1;
+    }
+    format!("reads v3 {count}\n{reads}")
+}
+
+pub fn still_with(text: &str, used: &[(&String, String)], keys: &[String], cache: Option<&Cache>) -> Res<String> {
+    let mut indexes = imports::Imports::new(used, cache);
+    if let Some(name) = indexes.duplicate(&Index::new(text)) {
+        return Err(format!("{name} is declared in two libraries"));
+    }
+    pel_digest::reads::verify(text, keys, |kind, name| indexes.get(kind, name))
+}
+
 pub fn save(s: &Script, known: &(BTreeSet<Name>, BTreeSet<Name>), used: &[(&String, String)],
             keys: &[String], names: &BTreeSet<(char, String)>) -> String {
-    let mut w = Writer { out: needs(keys) + &summary(names, used), ..Writer::default() };
-    for e in events_from(0) {
+    save_with(s, known, used, keys, names, None)
+}
+
+pub fn save_with(s: &Script, known: &(BTreeSet<Name>, BTreeSet<Name>), used: &[(&String, String)],
+                 keys: &[String], names: &BTreeSet<(char, String)>, cache: Option<&Cache>) -> String {
+    let start = std::time::Instant::now();
+    let events = events_from(0);
+    let mut w = Writer { out: needs(keys) + &summary(names, used, cache), ..Writer::default() };
+    crate::stats::add("summarize reads", start.elapsed());
+    for e in &events {
         match e {
-            Event::Define(name, t) if !known.0.contains(&name) => {
-                let t = w.term(&t);
+            Event::Define(name, t) if !known.0.contains(name) => {
+                let t = w.term(t);
                 let _ = writeln!(w.out, "define {name} {t}");
             }
-            Event::TypeDef { name, abs, rep, witness } if !known.1.contains(&name) => {
+            Event::TypeDef { name, abs, rep, witness } if !known.1.contains(name) => {
                 let t = w.term(witness.concl());
                 let _ = writeln!(w.out, "deftype {name} {abs} {rep} {t}");
             }
@@ -137,71 +204,56 @@ pub fn kinds(text: &str, out: &mut (BTreeSet<Name>, BTreeSet<Name>)) {
     }
 }
 
-pub fn load(s: &mut Script, text: &str) -> Res<()> {
-    use pel_hol::term::table::Table;
-    let mut types = Vec::<Type>::new();
-    let mut nodes = Table::default();
-    let rename = |hint: &str| fresh_name(hint).into();
-    for line in text.lines() {
-        let mut words = line.split(' ');
-        let bad = || format!("bad line: {line}");
-        let mut field = || words.next().filter(|w| !w.is_empty()).ok_or_else(bad);
-        let num = |w: &str| w.parse::<usize>().map_err(|_| bad());
-        let ty = |w: &str| types.get(num(w)?).cloned().ok_or_else(bad);
-        match field()? {
-            "needs" | "reads" | "read" => continue,
-            "tv" => types.push(Type::Var(field()?.into())),
-            "ta" => {
-                let name = field()?.into();
-                let args = words.by_ref().map(ty).collect::<Res<Vec<_>>>()?;
-                types.push(Type::App(name, args.into()));
-            }
-            "v" => nodes.leaf(Term::var(field()?, ty(field()?)?)?)?,
-            "c" => nodes.leaf(Term::constant(field()?, ty(field()?)?)?)?,
-            "b" => nodes.bound(num(field()?)?)?,
-            "a" => nodes.app(num(field()?)?, num(field()?)?)?,
-            "l" => nodes.abs(field()?, ty(field()?)?, num(field()?)?)?,
-            "define" => {
-                let (name, n) = (field()?, num(field()?)?);
-                if words.next().is_some() {
-                    return Err(bad());
-                }
-                if const_type(name).is_none() {
-                    crate::replay::remember(&define(name, &nodes.root(n, rename)?)?);
-                }
-            }
-            "deftype" => {
-                let (name, abs, rep) = (field()?, field()?, field()?);
-                let n = num(field()?)?;
-                if words.next().is_some() {
-                    return Err(bad());
-                }
-                let t = nodes.root(n, rename)?;
-                define_type(name, abs, rep, &external("witness", &t)?)?;
-            }
-            "fact" => {
-                let name = field()?;
-                let simp = field()?.parse::<bool>().map_err(|_| bad())?;
-                let n = num(field()?)?;
-                if words.next().is_some() {
-                    return Err(bad());
-                }
-                let t = nodes.root(n, rename)?;
-                s.admit(name, &external(name, &t)?, simp)?;
-            }
-            _ => return Err(bad()),
-        }
-        if words.next().is_some() {
-            return Err(bad());
-        }
-    }
-    Ok(())
-}
+mod reader;
+pub use reader::load;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pel_digest::library;
+
+    #[test]
+    fn serialization_preserves_distinct_binder_hints_and_reference_order() -> Res<()> {
+        let id = |name| {
+            let x = Term::var(name, Type::bool())?;
+            Term::abs(&x, &x)
+        };
+        let x = id("x")?;
+        let inner = id("x%1")?;
+        let y = id("y")?;
+        let f = Term::var("f", Type::bool())?;
+        let app = Term::app(&y, &f)?;
+        assert!(x == y && inner == x);
+        let mut w = Writer::default();
+        assert_eq!(w.term(&x), 1);
+        assert_eq!(w.term(&inner), 1);
+        assert_eq!(w.term(&y), 2);
+        assert_eq!(w.term(&app), 4);
+        assert_eq!(w.term(&app), 4);
+        w.seen.clear();
+        assert_eq!(w.term(&app), 4);
+        assert_eq!(w.out, "ta bool\nta fun 0 0\nb 0\nl x 1 0\nl y 1 0\nv f 0\na 2 3\n");
+        Ok(())
+    }
+
+    #[test]
+    fn shared_subterms_are_visited_once_and_eviction_preserves_numbering() -> Res<()> {
+        let mut layer = Term::var("b", Type::bool())?;
+        for _ in 0..27 {
+            layer = Term::eq(&layer, &layer)?;
+        }
+        let names: Vec<_> = (0..16400).map(|n| Term::var(&format!("v{n}"), Type::bool())).collect::<Res<_>>()?;
+        let mut w = Writer::default();
+        let root = w.term(&layer);
+        assert!(root <= 55);
+        for item in &names {
+            w.term(item);
+        }
+        assert!(w.seen.len() <= 16384);
+        let size = w.out.len();
+        assert_eq!(w.term(&layer), root);
+        assert_eq!(w.out.len(), size);
+        Ok(())
+    }
 
     #[test]
     fn truncated_and_ill_typed_terms_fail_before_import() {
@@ -216,6 +268,7 @@ mod tests {
         for row in invalid {
             let text = format!("ta bool\nta fun 0 0\nta fun 0 1\n{row}\n");
             assert!(load(&mut s, &text).is_err(), "{row}");
+            assert!(reader::Plan::parse(&text).and_then(|p| p.apply(&mut s)).is_err(), "{row}");
         }
         assert!(const_type("wrong").is_none());
     }
@@ -223,12 +276,65 @@ mod tests {
     const BEFORE: &str = "ta bool\nta fun 0 0\nc one 0\nb 0\nl a 1 1\na 2 0\ndefine yes 0\ndeftype single make see 0\nfact claim false 3\nfact other true 0\n";
     const AFTER: &str = "ta other\nta bool\nta fun 1 1\nc unused 0\nc one 1\nb 0\nl b 2 2\na 3 1\ndefine yes 1\ndeftype single make see 1\nfact claim false 4\nfact other true 1\n";
 
+    #[test]
+    fn worker_fingerprints_are_bound_to_the_exact_import_and_kind() {
+        let source = "source".to_string();
+        let path = "extra".to_string();
+        let mut cache = Cache::default();
+        let names = [
+            ('c', "yes".into()), ('d', "yes".into()), ('c', "make".into()), ('d', "see".into()),
+            ('t', "single".into()), ('f', "claim".into()), ('f', "yes".into()),
+        ].into();
+        let other = "ta bool\nc one 0\nfact yes true 0\n".to_string();
+        let reference = summary(&names, &[(&source, BEFORE.into()), (&path, other.clone())], None);
+        assert!(reference.starts_with("reads v3 7\n") && !reference.contains("read ?"));
+        let different = BEFORE.replace("define yes 0", "define yes 3");
+        let mut imports = [(&source, BEFORE.to_string()), (&path, other)];
+        for input in [
+            BEFORE.to_string(), AFTER.to_string(), different, BEFORE.replace("fact claim false 3", "fact claim false 0"),
+            BEFORE.replace("make see 0", "see make 0"), BEFORE.replace("c one 0", "c two 0"),
+            BEFORE.replace("define yes 0", "define yes 9"), BEFORE.to_string(),
+        ] {
+            imports[0].1 = input;
+            let plain = summary(&names, &imports, None);
+            assert_eq!(summary(&names, &imports, Some(&cache)), plain);
+            let ok = still(&reference, &imports, &matching(&imports).unwrap()).is_ok();
+            for _ in 0..2 {
+                let keys = cache.prepare(&imports, &mut Default::default()).unwrap();
+                assert_eq!(summary(&names, &imports, Some(&cache)), plain);
+                assert_eq!(still_with(&reference, &imports, &keys, Some(&cache)).is_ok(), ok);
+                assert_eq!(ok, reference == plain);
+                imports.reverse();
+            }
+        }
+    }
+
+    #[test]
+    fn worker_still_checks_collisions_between_local_and_imported_names() {
+        let paths = ["a".to_string(), "b".to_string()];
+        let mut cache = Cache::default();
+        let mut inputs = [(&paths[0], BEFORE.to_string()), (&paths[1], String::new())];
+        for duplicate in ["define make 0", "deftype single new old 0", "fact claim true 0"] {
+            for which in 0..3 {
+                let mut local = saved();
+                inputs[1].1.clear();
+                if which == 1 {
+                    inputs[1].1 = format!("ta bool\nc one 0\n{duplicate}\n");
+                } else if which == 2 {
+                    local.push_str(&format!("{duplicate}\n"));
+                }
+                let keys = cache.prepare(&inputs, &mut Default::default()).unwrap();
+                assert_eq!(still_with(&local, &inputs, &keys, Some(&cache)).is_ok(), which == 0);
+            }
+        }
+    }
+
     fn saved() -> String {
         let path = "before".to_string();
         let used = [(&path, BEFORE.to_string())];
         let keys = matching(&used).unwrap();
         let names = [('d', "yes".into()), ('t', "single".into()), ('f', "claim".into())].into();
-        let summary = summary(&names, &used);
+        let summary = summary(&names, &used, None);
         assert!(summary.starts_with("reads v3 3\n"));
         needs(&keys) + &summary + "ta bool\nc one 0\nfact result false 0\n"
     }
@@ -243,7 +349,7 @@ mod tests {
     fn declaration_and_definition_dependencies_are_distinct() {
         let path = String::from("source");
         let source = [(&path, BEFORE.to_string())];
-        let imported = |kind| summary(&[(kind, "yes".to_string())].into(), &source);
+        let imported = |kind| summary(&[(kind, "yes".to_string())].into(), &source, None);
         let signature = imported('c');
         let body = imported('d');
         assert!(signature.contains("read c yes ") && body.contains("read d yes "));
@@ -291,7 +397,7 @@ mod tests {
         let path = "old".to_string();
         let libraries = [(&path, BEFORE.to_string())];
         let names = [('d', "make".into()), ('d', "see".into()), ('d', "yes".into())].into();
-        let saved = summary(&names, &libraries) + "ta bool\nc yes 0\ndefine local 0\nfact result false 0\n";
+        let saved = summary(&names, &libraries, None) + "ta bool\nc yes 0\ndefine local 0\nfact result false 0\n";
         assert!(saved.starts_with("reads v3 3\n"));
         assert!(rebind(&saved, AFTER).is_ok());
         for other in [

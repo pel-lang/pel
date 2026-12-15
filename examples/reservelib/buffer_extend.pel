@@ -1,0 +1,18 @@
+pub fn buffer_extend<T>(s: &mut [T], n: usize, k: usize, m: usize, v: T) -> (r: usize)
+    requires n <= k, k <= m, m <= s.len()
+    ensures r == m, forall j in n..m: s[j] == v, forall j in 0..s.len(): j < n || j >= m ==> s[j] == old(s)[j]
+{
+    with mut b = s.buffer(n, k) {
+        while b.len() < m
+            invariant n <= b.len(), b.len() <= m, b.capacity() <= m, m <= s.len(),
+                forall j in n..b.len(): s[j] == v,
+                forall j in 0..s.len(): j < n || j >= b.len() ==> s[j] == old(s)[j]
+            decreases m - b.len()
+        {
+            if b.try_reserve(b.len() + 1) {
+                if b.try_push(v) { }
+            }
+        }
+        return b.len();
+    } else { return 0; }
+}

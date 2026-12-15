@@ -1,0 +1,7 @@
+pub fn truncate8(s: &mut [u8], n: usize, k: usize, m: usize) -> (r: usize)
+    requires n <= k, k <= s.len()
+    ensures
+        s == old(s), m <= n ==> r == m, n < m ==> r == n
+{
+    return owned_truncate::<u8>(s, n, k, m);
+}

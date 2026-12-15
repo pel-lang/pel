@@ -13,6 +13,7 @@ struct Alias {
     write: bool,
     lo: Expr,
     hi: Expr,
+    reserved: Option<Expr>,
 }
 
 #[derive(Clone, Default)]
@@ -113,6 +114,18 @@ impl Env {
                 self.visible(line, x)?;
                 e.kind.clone()
             }
+            ExprKind::Call(f, args) if f == "#capacity" => {
+                let [Expr { kind: ExprKind::Var(x), .. }] = args.as_slice() else {
+                    return Err(format!("line {line}: capacity needs a buffer name"));
+                };
+                self.visible(line, x)?;
+                let p = self.find(x).ok_or_else(|| format!("line {line}: unknown buffer {x}"))?;
+                let end = p.reserved.as_ref().ok_or_else(|| format!("line {line}: {x} is not a buffer"))?;
+                return Ok(match &p.lo.kind {
+                    ExprKind::Num(0) => end.clone(),
+                    _ => bin(line, "-", end.clone(), p.lo.clone()),
+                });
+            }
             ExprKind::Len(a) => match &a.kind {
                 ExprKind::Var(x) if self.find(x).is_some() => {
                     let p = self.find(x).ok_or("alias")?;
@@ -195,8 +208,70 @@ impl Env {
         let live = crate::liveness::loans(body, after);
         for (pos, s) in body.iter().enumerate() {
             let line = s.line;
-            if matches!(&s.kind, StmtKind::Call(name, _) if name == "#retire") {
-                continue;
+            if let StmtKind::Call(op, args) = &s.kind {
+                if op == "#retire" {
+                    continue;
+                }
+                if op == "#update" {
+                    let [Expr { kind: ExprKind::Var(owner), .. }] = args.as_slice() else {
+                        return Err(format!("line {line}: invalid buffer update"));
+                    };
+                    let buffer = env.find(owner).filter(|p| p.write && p.reserved.is_some());
+                    if buffer.is_none() {
+                        return Err(format!("line {line}: missing storage for {owner}"));
+                    }
+                    if let Some(loan) = env.parts.iter().find(|p| p.parents.contains(owner) && live[pos + 1].contains(&p.name)) {
+                        return Err(format!("line {line}: cannot update {owner} while part {} is live", loan.name));
+                    }
+                    continue;
+                }
+                if op == "#reserve" {
+                    let [Expr { kind: ExprKind::Var(name), .. }, Expr { kind: ExprKind::Var(from), .. }, lo, hi] = args.as_slice() else {
+                        return Err(format!("line {line}: invalid reservation"));
+                    };
+                    let owner = env.find(name).filter(|p| p.write && p.reserved.is_some() && p.parents.last() == Some(from));
+                    if owner.is_none() {
+                        return Err(format!("line {line}: invalid buffer storage for {name}"));
+                    }
+                    for (fact, reason) in env.reservation(line, &live[pos], name, from, lo, hi)? {
+                        checks.push((line, reason));
+                        out.push(Stmt { line, kind: StmtKind::Assert(fact) });
+                    }
+                    continue;
+                }
+                if op == "#prefix" {
+                    let [Expr { kind: ExprKind::Var(name), .. }, length, location @ ..] = args.as_slice() else {
+                        return Err(format!("line {line}: invalid buffer length"));
+                    };
+                    let offset = env.parts.last().and_then(|p| p.parents.last()).and_then(|parent| env.find(parent)).map(|p| p.lo.clone());
+                    let p = env.parts.last_mut().filter(|p| &p.name == name && p.write && p.reserved.is_none())
+                        .ok_or_else(|| format!("line {line}: missing storage for {name}"))?;
+                    if !location.is_empty() {
+                        let [start, end] = location else {
+                            return Err(format!("line {line}: invalid storage coordinates"));
+                        };
+                        let rebase = |e: &Expr| match &offset {
+                            Some(base) => plus(line, base, e.clone()),
+                            None => e.clone(),
+                        };
+                        for (slot, expr) in [(&mut p.lo, start), (&mut p.hi, end)] {
+                            let next = rebase(expr);
+                            if slot.kind == next.kind {
+                                continue;
+                            }
+                            let same = bin(line, "==", slot.clone(), next.clone());
+                            checks.push((line, Check::Bounds(name.clone())));
+                            out.push(Stmt { line, kind: StmtKind::Assert(same) });
+                            *slot = next;
+                        }
+                    }
+                    let bound = plus(line, &p.lo, length.clone());
+                    let fits = bin(line, "<=", bound.clone(), p.hi.clone());
+                    checks.push((line, Check::Bounds(name.clone())));
+                    out.push(Stmt { line, kind: StmtKind::Assert(fits) });
+                    p.reserved = Some(std::mem::replace(&mut p.hi, bound));
+                    continue;
+                }
             }
             let next = &live[pos + 1];
             let required = env.obligations(s, &live[pos], next)?;
@@ -235,7 +310,7 @@ impl Env {
                         };
                         parents.push(from.clone());
                         env.bind(line, x)?;
-                        env.parts.push(Alias { name: x.clone(), base, parents, write: *write, lo, hi });
+                        env.parts.push(Alias { name: x.clone(), base, parents, write: *write, lo, hi, reserved: None });
                         continue;
                     }
                     let e = env.expr(e)?;

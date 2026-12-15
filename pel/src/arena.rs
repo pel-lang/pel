@@ -4,13 +4,59 @@ use std::collections::{BTreeMap, BTreeSet};
 #[path = "placement.rs"]
 mod placement;
 
+pub(super) enum Request {
+    Allocate,
+    Resize(String),
+    Buffer(Box<Expr>),
+    Push,
+    Truncate,
+}
+
 pub(super) enum Source {
     Code(u32, StmtKind<Self>),
-    Reserve(Box<Allocation>),
-    Move(u32, String, String),
+    Reserve(Box<Allocation>, Request, bool),
+    Update(Box<Update>),
+    Move(u32, String, String, String),
     Free(u32, String, String),
     Reader(u32, String),
     Close(u32, String),
+}
+
+enum Change {
+    Push,
+    Truncate,
+    Reserve,
+    Extend(Extension),
+}
+
+enum Extension {
+    Slice(Option<Box<(Expr, Expr)>>),
+    Within(Box<Expr>),
+}
+
+fn contains(body: &[Source], test: &impl Fn(&Source) -> bool) -> bool {
+    body.iter().any(|s| test(s) || match s {
+        Source::Update(u) => contains(&u.success, test) || contains(&u.failure, test),
+        Source::Reserve(a, ..) => contains(&a.success, test) || contains(&a.failure, test),
+        Source::Code(_, StmtKind::If(_, a, b)) => contains(a, test) || contains(b, test),
+        Source::Code(_, StmtKind::While(_, _, _, b)) => contains(b, test),
+        Source::Code(_, StmtKind::Match(_, arms)) => arms.iter().any(|(_, b)| contains(b, test)),
+        _ => false,
+    })
+}
+
+fn changes_storage(body: &[Source]) -> bool {
+    contains(body, &|s| matches!(s, Source::Update(u) if matches!(u.change, Change::Reserve)))
+}
+
+pub(super) struct Update {
+    line: u32,
+    name: String,
+    change: Change,
+    value: Expr,
+    scratch: String,
+    success: Vec<Source>,
+    failure: Vec<Source>,
 }
 
 pub(super) struct Allocation {
@@ -62,14 +108,65 @@ impl Parser {
                 self.need(";")?;
                 Ok(Some(Source::Close(line, name)))
             }
+            [(Tok::Id(word), _), (Tok::Id(_), _), (Tok::Sym("."), _), (Tok::Id(method), _), (Tok::Sym("("), _), ..]
+                if word == "if" && matches!(method.as_str(), "try_push" | "try_truncate" | "try_reserve" | "try_extend" | "try_extend_from" | "try_extend_within") =>
+            {
+                self.need("if")?;
+                let name = self.name()?;
+                self.need(".")?;
+                let method = self.name()?;
+                self.need("(")?;
+                let value = self.expr()?;
+                let change = match method.as_str() {
+                    "try_push" => Change::Push,
+                    "try_truncate" => Change::Truncate,
+                    "try_reserve" => Change::Reserve,
+                    "try_extend" => Change::Extend(Extension::Slice(None)),
+                    "try_extend_from" => {
+                        self.need(",")?;
+                        let start = self.expr()?;
+                        self.need(",")?;
+                        Change::Extend(Extension::Slice(Some(Box::new((start, self.expr()?)))))
+                    }
+                    "try_extend_within" => {
+                        self.need(",")?;
+                        Change::Extend(Extension::Within(Box::new(self.expr()?)))
+                    }
+                    _ => unreachable!(),
+                };
+                self.need(")")?;
+                let scratch = self.allocation_local("update", true);
+                let (success, failure) = self.branches()?;
+                Ok(Some(Source::Update(Box::new(Update { line, name, change, value, scratch, success, failure }))))
+            }
             [(Tok::Id(w), _), (Tok::Id(_), _), ..] if w == "with" => {
                 self.need("with")?;
+                let mutable = self.eat("mut");
                 let name = self.fresh()?;
                 self.need("=")?;
                 let pool = self.name()?;
                 self.need(".")?;
-                self.need("alloc")?;
-                self.need("(")?;
+                let from = if self.eat("resize") {
+                    self.need("(")?;
+                    let owner = self.name()?;
+                    self.need(",")?;
+                    Request::Resize(owner)
+                } else if self.eat("buffer") {
+                    self.need("(")?;
+                    let used = self.expr()?;
+                    self.need(",")?;
+                    Request::Buffer(Box::new(used))
+                } else if self.eat("push") {
+                    self.need("(")?;
+                    Request::Push
+                } else if self.eat("truncate") {
+                    self.need("(")?;
+                    Request::Truncate
+                } else {
+                    self.need("alloc")?;
+                    self.need("(")?;
+                    Request::Allocate
+                };
                 let request = self.expr()?;
                 self.need(")")?;
                 let count = self.allocation_local("size", false);
@@ -90,7 +187,7 @@ impl Parser {
                     scratch,
                     success,
                     failure,
-                }))))
+                }), from, mutable)))
             }
             [(Tok::Id(l), _), (Tok::Id(_), _), (Tok::Sym("="), _), (Tok::Id(m), _), (Tok::Id(_), _), ..]
                 if l == "let" && m == "move" =>
@@ -101,7 +198,7 @@ impl Parser {
                 self.need("move")?;
                 let owner = self.name()?;
                 self.need(";")?;
-                Ok(Some(Source::Move(line, binding, owner)))
+                Ok(Some(Source::Move(line, binding, owner, self.allocation_local("move", true))))
             }
             [(Tok::Id(_), _), (Tok::Sym("."), _), (Tok::Id(f), _), (Tok::Sym("("), _), ..]
                 if f == "free" =>
@@ -147,9 +244,61 @@ struct Owner {
     name: String,
     start: Expr,
     end: String,
+    length: Option<String>,
+    mutable: bool,
+    relocatable: bool,
 }
 
 impl Owner {
+    fn relocate(&mut self, line: u32, scratch: &str, fixed_start: bool, out: &mut Vec<Stmt>) {
+        let mut slot = |name: &str, expr| {
+            out.push(Stmt { line, kind: StmtKind::Let(true, name.into(), Some("usize".into()), expr) });
+        };
+        if !fixed_start {
+            let begin = format!("{scratch}_start");
+            slot(&begin, self.start.clone());
+            self.start = var(line, &begin);
+        }
+        let limit = format!("{scratch}_limit");
+        slot(&limit, var(line, &self.end));
+        self.end = limit;
+        self.relocatable = true;
+    }
+
+    fn fixed(&self, line: u32, scratch: &str, out: &mut Vec<Stmt>) -> Self {
+        let mut old = self.clone();
+        if self.relocatable {
+            if !matches!(self.start.kind, ExprKind::Num(0)) {
+                let from = format!("{scratch}_from");
+                out.push(scalar(line, from.clone(), self.start.clone()));
+                old.start = var(line, &from);
+            }
+            let to = format!("{scratch}_to");
+            out.push(scalar(line, to.clone(), var(line, &self.end)));
+            old.end = to;
+            old.relocatable = false;
+        }
+        old
+    }
+
+    fn prefix(&self, line: u32, out: &mut Vec<Stmt>) {
+        if let Some(n) = &self.length {
+            let mut args = vec![var(line, &self.name), var(line, n)];
+            if self.relocatable {
+                args.extend([self.start.clone(), var(line, &self.end)]);
+            }
+            out.push(Stmt { line, kind: StmtKind::Call("#prefix".into(), args) });
+        }
+    }
+
+    fn capacity(&self, line: u32) -> Expr {
+        if matches!(self.start.kind, ExprKind::Num(0)) {
+            var(line, &self.end)
+        } else {
+            bin(line, "-", var(line, &self.end), self.start.clone())
+        }
+    }
+
     fn binding(&self, line: u32) -> Stmt {
         let part = Expr {
             line,
@@ -171,13 +320,27 @@ impl Owner {
 struct State {
     bound: BTreeSet<String>,
     parents: BTreeMap<String, Vec<String>>,
+    elements: BTreeMap<String, String>,
     owners: Vec<Owner>,
+    prefixes: BTreeSet<String>,
     readers: BTreeSet<String>,
     spent: BTreeMap<String, &'static str>,
     loop_entry: Vec<String>,
 }
 
 impl State {
+    fn at_position(&self, owner: &Owner, line: u32) -> Owner {
+        let mut site = owner.clone();
+        if site.relocatable && self.prefixes.contains(&site.end) {
+            site.start = Expr { line, kind: ExprKind::Num(0) };
+        }
+        site
+    }
+
+    fn alone(&self, owner: &Owner) -> bool {
+        self.owners.iter().all(|other| other.pool != owner.pool || other.name == owner.name)
+    }
+
     fn path(&self, x: &str) -> Vec<String> {
         let mut names = self.parents.get(x).cloned().unwrap_or_default();
         names.push(x.to_owned());
@@ -201,6 +364,13 @@ impl State {
     }
 
     fn check(&self, e: &Expr) -> Res<()> {
+        if !crate::value::walk(e, &mut |part| match &part.kind {
+            ExprKind::Call(f, args) if f == "#capacity" => matches!(args.as_slice(),
+                [Expr { kind: ExprKind::Var(x), .. }] if self.owners.iter().any(|o| &o.name == x && o.length.is_some())),
+            _ => true,
+        }) {
+            return Err(format!("line {}: capacity needs a live buffer owner", e.line));
+        }
         if !self.spent.is_empty() || !self.readers.is_empty() {
             let mut names = vec![];
             crate::alias::names(e, &mut names);
@@ -238,6 +408,7 @@ impl State {
             ));
         }
         self.bound.insert(x.into());
+        self.elements.remove(x);
         if let Some(parent) = from {
             self.parents.insert(x.into(), self.path(parent));
         } else {
@@ -292,6 +463,18 @@ impl State {
         Ok(())
     }
 
+    fn no_children(&self, line: u32, x: &str) -> Res<()> {
+        for o in &self.owners {
+            if self.path(&o.pool).iter().any(|n| n == x) {
+                return Err(format!(
+                    "line {line}: cannot consume {x} while it holds allocation {}",
+                    o.name
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn consume(
         &mut self,
         line: u32,
@@ -311,14 +494,7 @@ impl State {
                 ));
             }
         }
-        for o in &self.owners {
-            if self.path(&o.pool).iter().any(|n| n == x) {
-                return Err(format!(
-                    "line {line}: cannot consume {x} while it holds allocation {}",
-                    o.name
-                ));
-            }
-        }
+        self.no_children(line, x)?;
         self.spent
             .insert(x.into(), if pool.is_some() { "freed" } else { "moved" });
         out.push(Stmt {
@@ -350,6 +526,7 @@ impl State {
                 self.spent.insert(x.clone(), why);
             }
         }
+        self.prefixes.retain(|end| first.prefixes.contains(end) && falls.clone().all(|s| s.prefixes.contains(end)));
         self.owners.retain(|o| !self.spent.contains_key(&o.name));
         self.readers.retain(|x| !self.spent.contains_key(x));
         Ok(true)
@@ -364,17 +541,291 @@ impl State {
         Ok(())
     }
 
+    fn element(&self, pool: &str) -> Option<&str> {
+        self.path(pool).into_iter().find_map(|p| self.elements.get(&p).map(String::as_str))
+    }
+
+    fn extend(
+        &self,
+        owner: &Owner,
+        value: &Expr,
+        extension: &Extension,
+        scratch: &str,
+        out: &mut Vec<Stmt>,
+    ) -> Res<(Expr, Vec<Stmt>)> {
+        let line = value.line;
+        let elem = self.element(&owner.pool).ok_or_else(|| format!("line {line}: unknown buffer element"))?;
+        let used = owner.length.as_ref().ok_or_else(|| format!("line {line}: expected a buffer"))?;
+        let zero = || Expr { line, kind: ExprKind::Num(0) };
+        let (source, length, range) = match extension {
+            Extension::Slice(range) => {
+                let ExprKind::Var(src) = &value.kind else {
+                    return Err(format!("line {line}: expected a named slice to extend the buffer"));
+                };
+                self.access(line, src)?;
+                if src == &owner.name {
+                    return Err(format!("line {line}: cannot extend {src} from itself"));
+                }
+                let length = Expr { line, kind: ExprKind::Len(Box::new(value.clone())) };
+                (Some(value), length, range.as_deref().map(|(start, count)| (start, count)))
+            }
+            Extension::Within(count) => (None, var(line, used), Some((value, count.as_ref()))),
+        };
+        let before = format!("{scratch}_before");
+        let mut bind = |label: &str, value: Expr| {
+            if matches!(value.kind, ExprKind::Var(_) | ExprKind::Num(_)) {
+                return value;
+            }
+            let key = format!("{scratch}_{label}");
+            out.push(scalar(line, key.clone(), value));
+            var(line, &key)
+        };
+        let (start, n, valid) = match range {
+            Some((lo, n)) => {
+                self.scalar_value(line, lo)?;
+                self.scalar_value(line, n)?;
+                let start = bind("at", lo.clone());
+                let count = bind("count", n.clone());
+                let allowed = bin(line, "<=", start.clone(), length.clone());
+                let room = bin(line, "-", length, start.clone());
+                let enough = bin(line, "<=", count.clone(), room);
+                (start, count, Some(bin(line, "&&", allowed, enough)))
+            }
+            None => (zero(), bind("count", length), None),
+        };
+        let len = var(line, used);
+        let cap = owner.capacity(line);
+        let room = bin(line, "-", cap.clone(), len.clone());
+        let fits = bin(line, "<=", n.clone(), room);
+        let condition = match valid {
+            Some(bounds) => bin(line, "&&", bounds, fits),
+            None => fits,
+        };
+        let part = |name: &str, lo, hi, write| Expr {
+            line,
+            kind: ExprKind::Part(name.to_string(), Box::new(lo), Box::new(hi), write),
+        };
+        let write = part(&owner.name, zero(), len.clone(), true);
+        let dst = var(line, &before);
+        let (template, args) = match source {
+            Some(read) => ("copy_from", vec![read.clone(), start, write, dst, n.clone()]),
+            None => ("copy_within", vec![write, start, dst, n.clone()]),
+        };
+        let copy = Expr { line, kind: ExprKind::Call(super::instance::specialize(template, elem), args) };
+        let update = StmtKind::Call("#update".into(), vec![var(line, &owner.name)]);
+        let next = bin(line, "+", len.clone(), n);
+        Ok((condition, vec![
+            Stmt { line, kind: update },
+            scalar(line, before, len.clone()),
+            Stmt { line, kind: StmtKind::Assign(used.clone(), next) },
+            Stmt { line, kind: StmtKind::Assert(bin(line, "<=", len, cap)) },
+            scalar(line, format!("{scratch}_copied"), copy),
+        ]))
+    }
+
+    fn update(&mut self, change: Update, out: &mut Vec<Stmt>) -> Res<bool> {
+        let Update { line, name, change, value, scratch, success, failure } = change;
+        self.access(line, &name)?;
+        if !matches!(change, Change::Extend(_)) {
+            self.scalar_value(line, &value)?;
+        }
+        let owner = self.owners.iter().find(|o| o.name == name && o.mutable)
+            .ok_or_else(|| format!("line {line}: {name} needs a mutable buffer owner"))?;
+        let used = owner.length.as_ref().ok_or_else(|| format!("line {line}: {name} is not a buffer"))?;
+        self.no_children(line, &name)?;
+        let current = var(line, used);
+        let capacity = owner.capacity(line);
+        let moving = matches!(change, Change::Reserve) && !self.alone(owner);
+        let (cond, mut yes) = if let Change::Extend(ref extension) = change {
+            self.extend(owner, &value, extension, &scratch, out)?
+        } else if matches!(change, Change::Reserve) {
+            let kind = self.element(&owner.pool).ok_or_else(|| format!("line {line}: unknown buffer element"))?;
+            let request = Allocation {
+                line,
+                pool: owner.pool.clone(),
+                name: name.clone(),
+                request: value,
+                count: format!("{scratch}_count"),
+                end: format!("{scratch}_end"),
+                scratch,
+                success: vec![],
+                failure: vec![],
+            };
+            let sites: Vec<_> = self.owners.iter().map(|o| self.at_position(o, line)).collect();
+            placement::reserve(&request, &sites, owner, kind, out)?
+        } else {
+            let mut yes = vec![];
+            let push = matches!(change, Change::Push);
+            let (cond, next) = if push {
+                let kind = self.element(&owner.pool).ok_or_else(|| format!("line {line}: unknown buffer element"))?;
+                yes.push(Stmt {
+                    line,
+                    kind: StmtKind::Let(false, scratch.clone(), Some(kind.into()), value),
+                });
+                let one = Expr { line, kind: ExprKind::Num(1) };
+                (bin(line, "<", current.clone(), capacity.clone()), bin(line, "+", current.clone(), one))
+            } else {
+                out.push(scalar(line, scratch.clone(), value));
+                (bin(line, "<=", var(line, &scratch), current.clone()), var(line, &scratch))
+            };
+            yes.push(Stmt { line, kind: StmtKind::Call("#update".into(), vec![var(line, &name)]) });
+            yes.push(Stmt { line, kind: StmtKind::Assign(used.clone(), next) });
+            yes.push(Stmt { line, kind: StmtKind::Assert(bin(line, "<=", current.clone(), capacity)) });
+            if push {
+                let one = Expr { line, kind: ExprKind::Num(1) };
+                let index = bin(line, "-", current, one);
+                yes.push(Stmt { line, kind: StmtKind::Store(name, index, var(line, &scratch)) });
+            }
+            (cond, yes)
+        };
+        let mut no = vec![];
+        let (mut left, mut right) = (self.clone(), self.clone());
+        if moving {
+            left.prefixes.remove(&owner.end);
+        }
+        let l = left.block(success, &mut yes)?;
+        let r = right.block(failure, &mut no)?;
+        out.push(Stmt { line, kind: StmtKind::If(cond, yes, no) });
+        self.join(line, vec![(left, l), (right, r)])
+    }
+
+    fn change_length(
+        &mut self,
+        a: &Allocation,
+        push: bool,
+        out: &mut Vec<Stmt>,
+        yes: &mut Vec<Stmt>,
+    ) -> Res<(Owner, Expr)> {
+        let line = a.line;
+        let mut retired = vec![];
+        let (_, owner) = self.consume(line, &a.pool, None, &mut retired)?;
+        let mut owner = owner.fixed(line, &a.scratch, out);
+        let used = owner.length.as_ref().ok_or_else(|| format!("line {line}: {} is not a buffer", a.pool))?;
+        let current = var(line, used);
+        let capacity = owner.capacity(line);
+        let cond = if push {
+            let at = bin(line, "+", owner.start.clone(), current.clone());
+            let kind = self.element(&owner.pool).ok_or_else(|| format!("line {line}: unknown buffer element"))?;
+            yes.push(Stmt {
+                line,
+                kind: StmtKind::Let(false, a.scratch.clone(), Some(kind.into()), a.request.clone()),
+            });
+            yes.extend(retired);
+            yes.push(Stmt {
+                line,
+                kind: StmtKind::Store(owner.pool.clone(), at, var(line, &a.scratch)),
+            });
+            let one = Expr { line, kind: ExprKind::Num(1) };
+            yes.push(scalar(line, a.count.clone(), bin(line, "+", current.clone(), one)));
+            bin(line, "<", current, capacity)
+        } else {
+            out.push(scalar(line, a.count.clone(), a.request.clone()));
+            yes.extend(retired);
+            bin(line, "<=", var(line, &a.count), current)
+        };
+        self.spent.insert(a.pool.clone(), "consumed");
+        owner.length = Some(a.count.clone());
+        owner.name = a.name.clone();
+        yes.push(owner.binding(line));
+        Ok((owner, cond))
+    }
+
+    fn allocate(
+        &mut self,
+        a: &Allocation,
+        request: Request,
+        earlier: &[Owner],
+        out: &mut Vec<Stmt>,
+        yes: &mut Vec<Stmt>,
+    ) -> Res<(Owner, Expr)> {
+        let line = a.line;
+        let mut length = None;
+        let previous = match request {
+            Request::Buffer(used) => {
+                self.scalar_value(line, &used)?;
+                if !matches!(self.element(&a.pool), Some("u8" | "u64")) {
+                    return Err(format!("line {line}: buffer needs a u8 or u64 pool"));
+                }
+                let n = format!("{}_length", a.scratch);
+                out.push(scalar(line, n.clone(), *used));
+                length = Some(n);
+                None
+            }
+            Request::Resize(x) => {
+                let (_, old) = self.consume(line, &x, Some(&a.pool), yes)?;
+                self.spent.insert(x, "resized");
+                length = old.length.clone();
+                match self.element(&a.pool) {
+                    Some(t @ ("u8" | "u64")) => Some((old, t)),
+                    _ => return Err(format!("line {line}: resize needs a u8 or u64 pool")),
+                }
+            }
+            Request::Allocate => None,
+            Request::Push | Request::Truncate => {
+                return self.change_length(a, matches!(request, Request::Push), out, yes);
+            }
+        };
+        let mut sites = vec![];
+        for (i, owner) in earlier.iter().enumerate().filter(|(_, o)| o.pool == a.pool) {
+            let mut site = self.at_position(owner, line);
+            if site.relocatable && matches!(site.start.kind, ExprKind::Num(0)) {
+                let end = format!("{}_end{i}_snapshot", a.scratch);
+                out.push(scalar(line, end.clone(), var(line, &site.end)));
+                site.end = end;
+            }
+            sites.push(site);
+        }
+        let resize = previous.as_ref().map(|(o, t)| (o, self.owners.as_slice(), *t));
+        let (mut owner, mut cond, setup) = placement::plan(a, &sites, resize, out);
+        if let Some(n) = length {
+            let fits = bin(line, "<=", var(line, &n), var(line, &a.count));
+            cond = bin(line, "&&", fits, cond);
+            owner.length = Some(n);
+        }
+        yes.extend(setup);
+        Ok((owner, cond))
+    }
+
     fn block(&mut self, body: Vec<Source>, out: &mut Vec<Stmt>) -> Res<bool> {
         let mut falls = true;
         for source in body {
             falls &= match source {
-                Source::Reserve(a) => {
+                Source::Update(change) => self.update(*change, out)?,
+                Source::Reserve(a, from, mutable) => {
                     let line = a.line;
-                    self.check(&a.request)?;
+                    self.scalar_value(line, &a.request)?;
                     self.access(line, &a.pool)?;
-                    let (owner, cond, mut yes) = placement::plan(&a, &self.owners, out);
                     let (mut success, mut failure) = (self.clone(), self.clone());
+                    let mut yes = vec![];
+                    let keep = match from {
+                        Request::Push | Request::Truncate => self.owners.iter().position(|o| o.name == a.pool),
+                        _ => None,
+                    };
+                    let (mut owner, cond) = success.allocate(&a, from, &self.owners, out, &mut yes)?;
+                    owner.mutable = mutable;
+                    if mutable {
+                        let old = owner.length.as_ref().ok_or_else(|| format!("line {line}: with mut requires a buffer"))?;
+                        let used = format!("{}_used", a.scratch);
+                        yes.push(Stmt {
+                            line,
+                            kind: StmtKind::Let(true, used.clone(), Some("usize".into()), var(line, old)),
+                        });
+                        owner.length = Some(used);
+                        if changes_storage(&a.success) {
+                            let prefix = matches!(owner.start.kind, ExprKind::Num(0));
+                            let fixed = prefix && success.alone(&owner)
+                                && !contains(&a.success, &|s| matches!(s, Source::Reserve(child, ..) if child.pool == owner.pool));
+                            owner.relocate(line, &a.scratch, fixed, &mut yes);
+                            if prefix && !fixed {
+                                success.prefixes.insert(owner.end.clone());
+                            }
+                        }
+                    }
+                    owner.prefix(line, &mut yes);
                     success.acquire(line, owner)?;
+                    if let Some(index) = keep {
+                        success.owners[index..].rotate_right(1);
+                    }
                     let mut no = vec![];
                     let left = success.block(a.success, &mut yes)?;
                     let right = failure.block(a.failure, &mut no)?;
@@ -394,16 +845,18 @@ impl State {
                     self.spent.insert(name, "closed");
                     true
                 }
-                Source::Move(line, name, from) if self.readers.contains(&from) => {
+                Source::Move(line, name, from, _) if self.readers.contains(&from) => {
                     self.readers.remove(&from);
                     self.spent.insert(from, "moved");
                     self.open_reader(line, name)?;
                     true
                 }
-                Source::Move(line, name, from) => {
+                Source::Move(line, name, from, scratch) => {
                     let (index, mut owner) = self.consume(line, &from, None, out)?;
                     owner.name = name;
-                    out.push(owner.binding(line));
+                    let fixed = owner.fixed(line, &scratch, out);
+                    out.push(fixed.binding(line));
+                    owner.prefix(line, out);
                     self.acquire(line, owner)?;
                     self.owners[index..].rotate_right(1);
                     true
@@ -465,11 +918,39 @@ impl State {
                 falls = self.join(line, vec![(left, l), (right, r)])?;
                 If(e, yes, no)
             }
-            While(c, invs, m, b) => {
+            While(c, mut invs, m, b) => {
                 self.check(&c)?;
                 self.check(&m)?;
                 for e in &invs {
                     self.check(e)?;
+                }
+                let changed = changes_storage(&b);
+                for owner in self.owners.iter().filter(|o| o.relocatable) {
+                    if self.prefixes.contains(&owner.end) {
+                        if changed && (!self.alone(owner) || contains(&b, &|s| matches!(s, Source::Reserve(a, ..) if a.pool == owner.pool))) {
+                            self.prefixes.remove(&owner.end);
+                        } else {
+                            let zero = Expr { line, kind: ExprKind::Num(0) };
+                            invs.push(bin(line, "==", owner.start.clone(), zero));
+                        }
+                    }
+                    let top = Expr { line, kind: ExprKind::Len(Box::new(var(line, &owner.pool))) };
+                    if !matches!(owner.start.kind, ExprKind::Num(0)) {
+                        invs.push(bin(line, "<=", owner.start.clone(), var(line, &owner.end)));
+                    }
+                    invs.push(bin(line, "<=", var(line, &owner.end), top));
+                    for other in self.owners.iter().filter(|o| o.pool == owner.pool && o.name != owner.name) {
+                        if !other.relocatable || owner.name < other.name {
+                            let empty = bin(line, "==", owner.start.clone(), var(line, &owner.end));
+                            let meets = placement::clear(line, &owner.start, &owner.end, (&other.start, &other.end));
+                            invs.push(bin(line, "||", empty, meets));
+                        }
+                    }
+                }
+                for owner in self.owners.iter().filter(|o| o.mutable) {
+                    if let Some(used) = &owner.length {
+                        invs.push(bin(line, "<=", var(line, used), owner.capacity(line)));
+                    }
                 }
                 let mut inner = self.clone();
                 inner.loop_entry = self.owners.iter().map(|o| &o.name).chain(&self.readers).cloned().collect();
@@ -526,6 +1007,7 @@ impl State {
             }
             Array(x, size, wide) => {
                 self.bind(line, &x, None)?;
+                self.elements.insert(x.clone(), if wide { "u64" } else { "u8" }.into());
                 Array(x, size, wide)
             }
         };
@@ -538,6 +1020,11 @@ pub(super) fn lower(body: Vec<Source>, params: &[(String, Type)]) -> Res<Vec<Stm
     state
         .bound
         .extend(params.iter().map(|(name, _)| name.clone()));
+    for (name, ty) in params {
+        if let Type::Slice(_, elem, _) = ty {
+            state.elements.insert(name.clone(), elem.clone());
+        }
+    }
     let mut out = Vec::with_capacity(body.len());
     state.block(body, &mut out)?;
     Ok(out)

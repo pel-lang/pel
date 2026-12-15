@@ -77,6 +77,8 @@ fn on_big_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T 
 const HELP: &str = "Pel    ARM64 programs and portable functions with checked contracts
 
   pel layout FILE --json
+  pel edit DIR [FUNCTION] [--keep]     check one body or read names from stdin, optionally keep proofs
+  pel edit DIR --snapshot              check editor-provided revisions over stdin
   pel build DIR [--json] [--timeout SECONDS] [--memory-mb MIB]
   pel policy --lib DIR -o NEW_FILE
   pel build --lib DIR --policy FILE -o NEW_DIR [--json]
@@ -102,7 +104,8 @@ Retain the policy separately from delivered bundles. See docs/delivery.md.";
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let [c, path, ..] = &args[..] {
-        if ["review", "approve", "door", "focus", "goal"].contains(&c.as_str()) {
+        if ["review", "approve", "door", "focus", "goal", "edit"].contains(&c.as_str())
+            && !(c == "edit" && args.get(2).is_some_and(|s| s == "--snapshot")) {
             if let Err(e) = pel::exe::settings(Path::new(path)) {
                 eprintln!("{e}");
                 std::process::exit(1);
@@ -124,6 +127,11 @@ fn main() {
             args.extend_from_slice(rest);
             pel::evidence::component(action, kind, &args)
         }
+        ["edit", path] => pel::project::edit::run(path, None, false),
+        ["edit", path, "--snapshot"] => pel::project::edit::snapshot(path),
+        ["edit", path, "--keep"] => pel::project::edit::run(path, None, true),
+        ["edit", path, name] => pel::project::edit::run(path, Some(name), false),
+        ["edit", path, name, "--keep"] => pel::project::edit::run(path, Some(name), true),
         ["build", path] if Path::new(path).is_dir() => pel::project::build(path),
         ["build", path, options @ ..] if !options.is_empty() => pel::evidence::supervised(path, options),
         [action @ ("policy" | "model" | "pack"), path, "-o", output, rest @ ..] => pel::evidence::package(action, path, output, rest),
@@ -157,14 +165,7 @@ fn main() {
             }),
         _ => Err(HELP.into()),
     };
-    std::thread::spawn(|| loop {
-        let kb = pel::pool::resident_kib(std::process::id());
-        if kb.is_some_and(|k| k > 3 << 20) {
-            eprintln!("error: pel itself went over 3GB of memory and stopped; this is a fault in pel, not in the program");
-            std::process::exit(102);
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    });
+    std::thread::spawn(pel::pool::watch_memory);
     if let Err(e) = on_big_stack(run) {
         eprintln!("error: {e}");
         std::process::exit(1);

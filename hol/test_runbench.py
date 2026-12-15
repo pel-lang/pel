@@ -189,7 +189,7 @@ class Series(unittest.TestCase):
         pair = runpy.run_path(str(HERE / "runpair.py"))
         earlier = DATA
         old = budget
-        for milestone in ("m84", "m85", "m86", "m87"):
+        for milestone in ("m84", "m85", "m86", "m87", "m88", "m89", "m90", "m91", "m92", "m93", "m95", "m96", "m97", "m98", "m100", "m101"):
             current = DATA.parent / milestone
             now = json.loads((current / "result.json").read_bytes())
             config = json.loads((current / "budget.json").read_bytes())

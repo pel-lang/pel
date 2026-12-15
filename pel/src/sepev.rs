@@ -93,11 +93,7 @@ pub(super) fn call(cx: &Ctx, pc: usize, regs: Vec<Val>, list: Vec<Pt>) -> Res<St
     };
     let mut list = list;
     let (mut pre, mut splits) = (vec![], vec![]);
-    let mut mine: Vec<Pt> = vec![];
-    for p in &cs.pieces {
-        let used: Vec<String> = mine.iter().map(|x| x.text()).collect();
-        mine.push(crate::sepsub::pick(&mut list, p.wide, p.mutable, &regs[p.base], &regs[p.len], &c, &mut pre, &mut splits, &used)?);
-    }
+    let mine = crate::sepsub::select(&mut list, &cs.pieces, &regs, &c, &mut pre, &mut splits, false)?;
     let order: Vec<usize> = (0..cs.pieces.len()).filter(|j| cs.pieces[*j].mutable).chain((0..cs.pieces.len()).filter(|j| !cs.pieces[*j].mutable)).collect();
     let nm = cs.outs.len();
     let mut l = list.clone();
@@ -546,7 +542,7 @@ pub(super) fn build(out: &Path, name: &str, fr: Fr) -> Res<String> {
          qed\n",
         xsj = xs.join(" "),
     );
-    let bytes = format!("theorem pel_{n}_bytes: blen pel_{n}_machine = pel_{n}_size\nproof simp [pel_{n}_machine_def, pel_{n}_size_def] qed\n");
+    let bytes = format!("theorem pel_{n}_bytes: blen pel_{n}_machine = pel_{n}_size\nproof simp [blen_block, pel_{n}_machine_def, pel_{n}_size_def] qed\n");
     Ok(format!("{tri}\n{bytes}\n{contract}"))
 }
 

@@ -1,0 +1,8 @@
+{
+  "source": "reserve",
+  "before": "bulk",
+  "after": "reserve",
+  "optimized": "copies",
+  "stable": [],
+  "expanded": []
+}

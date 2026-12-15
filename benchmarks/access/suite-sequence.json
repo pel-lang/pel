@@ -1,0 +1,116 @@
+{
+  "library": "sequence",
+  "before": "basic",
+  "after": "sequence",
+  "modes": {
+    "before": "basic",
+    "after": "bulk"
+  },
+  "layouts": [
+    [
+      1,
+      0
+    ],
+    [
+      7,
+      1
+    ],
+    [
+      8,
+      0
+    ],
+    [
+      9,
+      1
+    ],
+    [
+      257,
+      0
+    ],
+    [
+      257,
+      1
+    ],
+    [
+      257,
+      2
+    ],
+    [
+      257,
+      3
+    ],
+    [
+      65537,
+      0
+    ],
+    [
+      65537,
+      1
+    ],
+    [
+      65537,
+      2
+    ],
+    [
+      65537,
+      3
+    ]
+  ],
+  "widths": {
+    "append8": 1,
+    "append64": 8,
+    "fill8": 1,
+    "fill64": 8,
+    "replace8": 1,
+    "replace64": 8,
+    "strip8": 1,
+    "strip64": 8
+  },
+  "stable": [
+    "append8",
+    "append64",
+    "fill8",
+    "fill64",
+    "replace8",
+    "replace64",
+    "strip8",
+    "strip64"
+  ],
+  "expanded": [],
+  "copies": {
+    "append8": [
+      0,
+      1
+    ],
+    "append64": [
+      0,
+      1
+    ],
+    "fill8": [
+      0,
+      1
+    ],
+    "fill64": [
+      0,
+      1
+    ],
+    "replace8": [],
+    "replace64": [],
+    "strip8": [
+      0,
+      1
+    ],
+    "strip64": [
+      0,
+      1
+    ]
+  },
+  "standard": [],
+  "support": [
+    "buffer_append.pel",
+    "buffer_fill.pel",
+    "buffer_replace.pel",
+    "buffer_strip.pel"
+  ],
+  "identical": true
+}

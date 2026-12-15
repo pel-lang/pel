@@ -1,0 +1,14 @@
+{
+  "name": "packed",
+  "version": "1.0.0",
+  "exports": [
+    "little16",
+    "leading16",
+    "little32",
+    "network32",
+    "little64",
+    "network64",
+    "gapped",
+    "split"
+  ]
+}

@@ -167,7 +167,7 @@ class Trial:
                    "--log", self.work / (name + "-logs"), *extra, project / "build")
         text = self.run(name, *command)
         summary = text.strip().splitlines()[-1]
-        mode = "all" if "all" in extra else "selected" if extra else "go"
+        mode = "all" if "all" in extra else "selected" if "--py" in extra else "go"
         budgeting["check_replay"](name, summary, mode)
         self.rows[name].update(replay=summary, sources=sources(project))
 

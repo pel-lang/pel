@@ -166,3 +166,80 @@ fn only_the_exported_proof_contributes_library_reads() {
     assert!(!bytes.contains("unused"));
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn identity_steps_keep_local_assumptions_and_reject_wrong_terms() {
+    let (p, q) = (b("p"), b("q"));
+    let (rp, rq) = (Thm::refl(&p).unwrap(), Thm::refl(&q).unwrap());
+    let pq = Term::eq(&p, &q).unwrap();
+    let premise = Thm::assume(&pq).unwrap();
+    let proof = Thm::assume(&p).unwrap();
+    assert!(Thm::trans(&rq, &premise).is_err());
+    assert!(Thm::trans(&premise, &rp).is_err());
+    assert!(Thm::eq_mp(&rq, &proof).is_err());
+    assert!(Thm::abs(&p, &premise).is_err());
+    for th in [Thm::trans(&rp, &premise), Thm::trans(&premise, &rq)] {
+        assert_eq!(th.unwrap().statement(), premise.statement());
+    }
+    assert_eq!(Thm::eq_mp(&rp, &proof).unwrap().statement(), proof.statement());
+    let same = Thm::assume(rp.concl()).unwrap();
+    let conditional = Thm::eq_mp(&same, &proof).unwrap();
+    assert_eq!(conditional.hyps().len(), 2);
+    assert!(conditional.hyps().contains(rp.concl()));
+    assert!(conditional.hyps().contains(&p));
+    assert_eq!(Thm::trans(&same, &rp).unwrap().statement(), same.statement());
+}
+
+#[test]
+fn reflexivity_propagates_only_after_types_and_substitutions_are_checked() {
+    use pel_hol::thm::Step;
+    let (p, q) = (b("p"), b("q"));
+    let rp = Thm::refl(&p).unwrap();
+    let id = Term::abs(&p, &p).unwrap();
+    let rid = Thm::refl(&id).unwrap();
+    assert!(Thm::comb(&rp, &rp).is_err());
+    assert!(Thm::comb(&rid, &rid).is_err());
+    assert!(Thm::abs(&id, &rp).is_err());
+    assert!(Thm::inst(&[(p.clone(), id.clone())], &rp).is_err());
+    assert!(Thm::inst(&[(id.clone(), id.clone())], &rp).is_err());
+    let invalid = Type::App("fun".into(), std::rc::Rc::from([a()]));
+    assert!(Thm::inst_type(&[("'a".into(), invalid)], &rp).is_err());
+    let x = Term::var("x", a()).unwrap();
+    for (got, expected) in [
+        (Thm::comb(&rid, &rp), Term::app(&id, &p).unwrap()),
+        (Thm::abs(&p, &rp), id),
+        (Thm::inst(&[(p, q.clone())], &rp), q),
+        (Thm::inst_type(&[("'a".into(), Type::bool())], &Thm::refl(&x).unwrap()), b("x")),
+    ] {
+        let proof = got.unwrap();
+        assert_eq!(proof.statement(), Thm::refl(&expected).unwrap().statement());
+        assert!(matches!(proof.step(), Step::Refl(t) if *t == expected));
+        assert!(proof.hyps().is_empty());
+    }
+}
+
+#[test]
+fn identity_steps_preserve_the_requested_binder_names() {
+    fn identity(name: &str) -> Term {
+        let v = b(name);
+        let t = Term::abs(&v, &v).unwrap();
+        Term::eq(&t, &t).unwrap()
+    }
+    fn binder(t: &Term) -> &str {
+        let (id, _) = t.dest_eq().unwrap();
+        let Kind::Abs(n, _) = id.kind() else { panic!() };
+        n
+    }
+    let (left, right) = (identity("first"), identity("second"));
+    assert_eq!(left, right);
+    let first = Thm::refl(&left).unwrap();
+    let second = Thm::refl(&right).unwrap();
+    let chain = Thm::trans(&first, &second).unwrap();
+    let (a, z) = chain.concl().dest_eq().unwrap();
+    assert_eq!(binder(a), "first");
+    assert_eq!(binder(z), "second");
+    let given = Thm::assume(&left).unwrap();
+    let conclusion = Thm::eq_mp(&second, &given).unwrap();
+    assert_eq!(binder(conclusion.concl()), "second");
+    assert_eq!(binder(&conclusion.hyps()[0]), "first");
+}

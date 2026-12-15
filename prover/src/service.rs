@@ -1,0 +1,443 @@
+use crate::protocol;
+use pel_prover::{library, request};
+use std::collections::{HashMap, VecDeque};
+use std::io;
+use std::thread;
+
+fn unpack(
+    mut message: Vec<String>,
+) -> Result<(Vec<String>, HashMap<String, Option<String>>), String> {
+    let count = message
+        .first()
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|&n| n > 0 && n < message.len())
+        .ok_or("invalid prover arguments")?;
+    let mut options = HashMap::new();
+    for entry in message.drain(count + 1..) {
+        let (key, value) = match entry.split_once('=') {
+            Some((key, value)) => (key, Some(value.to_owned())),
+            None => (entry.as_str(), None),
+        };
+        if !matches!(
+            key,
+            "PEL_LABEL_RECORD"
+                | "PEL_LABEL_COMPACT"
+                | "PEL_FOCUS"
+                | "PEL_BRIEF_LOG"
+                | "PEL_LABEL_STEPS"
+                | "PEL_LABEL_CERT"
+                | "PEL_PLACES"
+                | "PEL_LABEL_GIVEN"
+                | "PEL_CERT_TOP"
+                | "PEL_ADMIT"
+                | "PEL_SKIP_FAILED"
+                | "PEL_GIVEN"
+                | "PEL_GIVEN_CHECK"
+                | "PEL_GOALS"
+        ) || options.insert(key.to_owned(), value).is_some()
+        {
+            return Err(format!("invalid prover option {key}"));
+        }
+    }
+    message.remove(0);
+    Ok((message, options))
+}
+
+type Options = HashMap<String, Option<String>>;
+type Response = (Caches, [String; 3]);
+
+#[derive(Default)]
+struct Caches {
+    imports: library::Cache,
+    scripts: pel_prover::tactic::Scripts,
+    tableaux: pel_prover::arith::Tableaux,
+    choices: pel_prover::cert::Choices,
+    fragments: pel_prover::fragments::Fragments,
+}
+
+struct Job {
+    args: Vec<String>,
+    options: Options,
+    cache: Caches,
+}
+
+impl Job {
+    fn run(mut self, prepared: Option<super::Prepared>, retirement: &mut Option<super::Script>) -> Response {
+        request::begin(self.options);
+        pel_prover::stats::begin_request();
+        pel_prover::tactic::clear_stats();
+        let ok = self.cache.scripts.scoped(|| {
+            self.cache.tableaux.scoped(|| {
+                self.cache.choices.scoped(|| {
+                    self.cache.fragments.scoped(|| {
+                        super::execute(self.args, Some(&mut self.cache.imports), prepared, retirement)
+                    })
+                })
+            })
+        });
+        let (out, err) = request::finish();
+        let status = if ok { "ok" } else { "failed" };
+        (self.cache, [status.to_string(), out, err])
+    }
+
+    fn fresh(self, stack: usize) -> Result<Response, String> {
+        thread::Builder::new()
+            .stack_size(stack)
+            .spawn(move || self.run(None, &mut None))
+            .map_err(|e| e.to_string())?
+            .join()
+            .map_err(|_| "proof worker panicked".to_string())
+    }
+}
+
+struct Pending {
+    prefix: library::Prefix,
+    tx: std::sync::mpsc::SyncSender<(Job, Vec<String>)>,
+    result: std::sync::mpsc::Receiver<Response>,
+    handle: thread::JoinHandle<()>,
+}
+
+fn imports(args: &[String]) -> impl Iterator<Item = &str> {
+    args.windows(2)
+        .filter(|w| w[0] == "--use")
+        .map(|w| w[1].as_str())
+}
+
+impl Pending {
+    fn start(prefix: library::Prefix, stack: usize) -> Option<Self> {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<(Job, Vec<String>)>(0);
+        let (send, result) = std::sync::mpsc::sync_channel(1);
+        let plan = prefix.clone();
+        let handle = thread::Builder::new()
+            .stack_size(stack)
+            .spawn(move || {
+                let Ok(script) = plan.prepare() else { return };
+                let Ok((job, inputs)) = rx.recv() else { return };
+                let mut retirement = None;
+                let response = job.run(Some((script, inputs)), &mut retirement);
+                let _ = send.send(response);
+                drop(retirement);
+            })
+            .ok()?;
+        Some(Self { prefix, tx, result, handle })
+    }
+
+    fn stop(self) {
+        drop(self.tx);
+        let _ = self.handle.join();
+    }
+
+    fn run(
+        self,
+        job: Job,
+        stack: usize,
+        background: Option<&mut Option<thread::JoinHandle<()>>>,
+    ) -> Result<Response, String> {
+        let Some(inputs) = self.prefix.inputs(imports(&job.args)) else {
+            self.stop();
+            return job.fresh(stack);
+        };
+        if let Err(e) = self.tx.send((job, inputs)) {
+            self.stop();
+            let (job, _) = e.0;
+            return job.fresh(stack);
+        }
+        let response = self.result.recv();
+        if let (Some(previous), Ok((_, status))) = (background, &response) {
+            if status[0] == "ok" {
+                if let Some(old) = previous.replace(self.handle) {
+                    old.join().map_err(|_| "proof cleanup panicked".to_string())?;
+                }
+                return response.map_err(|_| "proof worker stopped".into());
+            }
+        }
+        self.handle.join().map_err(|_| "proof worker panicked".to_string())?;
+        response.map_err(|_| "proof worker stopped".into())
+    }
+}
+
+#[derive(Default)]
+struct Plans {
+    pipeline: bool,
+    retiring: Option<thread::JoinHandle<()>>,
+    ready: Option<Pending>,
+    last: Option<library::Prefix>,
+    prior: VecDeque<(&'static str, String, library::Prefix)>,
+    pending: HashMap<&'static str, Pending>,
+}
+
+const ROLES: [&str; 2] = ["_body", "_code"];
+
+fn output(args: &[String], pipeline: bool) -> Option<(&'static str, String, String)> {
+    if args.iter().any(|a| a == "--still") || !args.iter().any(|a| a == "--export") {
+        return None;
+    }
+    let saved = args.windows(2).find(|w| w[0] == "--save")?;
+    let stem = std::path::Path::new(&saved[1]).file_stem()?.to_str()?;
+    let extra = ["_face", "_shape", "_draft", "_rules"];
+    ROLES.iter().chain(extra.iter().filter(|_| pipeline)).find_map(|&role| {
+        stem.strip_suffix(role)
+            .map(|n| (role, n.to_owned(), saved[1].clone()))
+    })
+}
+
+impl Plans {
+    fn stop(&mut self) {
+        if let Some(handle) = self.retiring.take() {
+            let _ = handle.join();
+        }
+        self.last = None;
+        if let Some(item) = self.ready.take() {
+            item.stop();
+        }
+        for (_, pending) in self.pending.drain() {
+            pending.stop();
+        }
+    }
+
+    fn remember(&mut self, role: &'static str, name: String, prefix: Option<library::Prefix>) {
+        self.prior
+            .retain(|(key, target, _)| *key != role || *target != name);
+        if let Some(plan) = prefix {
+            self.prior.push_back((role, name, plan));
+        }
+        let mut remaining = 16usize << 20;
+        let count = self
+            .prior
+            .iter()
+            .rev()
+            .take(32)
+            .take_while(|(_, target, plan)| {
+                if let Some(rest) = remaining.checked_sub(target.len() + plan.weight()) {
+                    remaining = rest;
+                    true
+                } else {
+                    false
+                }
+            })
+            .count();
+        self.prior.drain(..self.prior.len() - count);
+    }
+
+    fn start(&mut self, name: &str, count: usize, stack: usize) {
+        self.stop();
+        for &role in &ROLES[..count] {
+            let Some((_, _, prefix)) = self
+                .prior
+                .iter()
+                .rev()
+                .find(|(key, target, _)| *key == role && target == name)
+            else {
+                continue;
+            };
+            if let Some(ready) = Pending::start(prefix.clone(), stack) {
+                self.pending.insert(role, ready);
+            }
+        }
+    }
+
+    fn run(&mut self, job: Job, stack: usize) -> Result<Response, String> {
+        let Some((role, name, file)) = output(&job.args, self.pipeline) else {
+            return job.fresh(stack);
+        };
+        let paths: Vec<_> = imports(&job.args)
+            .take_while(|path| {
+                let stop: &[&str] = if self.pipeline && role == "_body" {
+                    &["_code.lib", "_draft.lib"]
+                } else {
+                    &["_code.lib", "_draft.lib", "_face.lib", "_shape.lib"]
+                };
+                !stop.iter()
+                    .any(|suffix| path.ends_with(suffix))
+            })
+            .map(str::to_owned)
+            .collect();
+        let next = if self.pipeline {
+            self.ready.take()
+        } else {
+            self.pending.remove(role)
+        };
+        if self.pipeline && role != "_body" {
+            self.ready = next
+                .as_ref()
+                .and_then(|p| {
+                    let prefix = if role == "_face" || role == "_shape" {
+                        p.prefix.stable(None)?
+                    } else {
+                        p.prefix.clone()
+                    };
+                    Pending::start(prefix, stack)
+                });
+        }
+        let mut result = match next {
+            Some(pending) => pending.run(job, stack, self.pipeline.then_some(&mut self.retiring))?,
+            None => job.fresh(stack)?,
+        };
+        if result.1[0] == "ok" {
+            if self.pipeline {
+                if self.ready.is_none() {
+                    self.ready = result
+                        .0
+                        .imports
+                        .prefix(paths.iter().map(String::as_str))
+                        .and_then(|prefix| {
+                            if role == "_body" && prefix.weight() <= 16 << 20 {
+                                let next = prefix.stable(self.last.as_ref());
+                                self.last = Some(prefix);
+                                next
+                            } else {
+                                prefix.shared(&file)
+                            }
+                        })
+                        .and_then(|prefix| Pending::start(prefix, stack));
+                }
+            } else {
+                let prefix = result.0.imports.prefix(paths.iter().map(String::as_str));
+                self.remember(role, name, prefix);
+            }
+        } else if self.pipeline {
+            self.stop();
+        }
+        Ok(result)
+    }
+}
+
+impl Drop for Plans {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+pub fn serve(stack: usize, pipeline: bool) -> Result<(), String> {
+    let mut cache = Caches::default();
+    let mut plans = Plans::default();
+    plans.pipeline = pipeline;
+    let mut input = io::stdin().lock();
+    let output = io::stdout();
+    while let Some(message) = protocol::receive(&mut input).map_err(|e| e.to_string())? {
+        let (args, options) = unpack(message)?;
+        let response = if args.first().is_some_and(|a| a == "--prepare") {
+            if pipeline {
+                return Err("automatic preparation is already active".into());
+            }
+            let [_, name, count] = args.as_slice() else {
+                return Err("invalid import preparation".into());
+            };
+            let count = count
+                .parse::<usize>()
+                .ok()
+                .filter(|&n| n <= ROLES.len())
+                .ok_or("invalid preparation count")?;
+            plans.start(name, count, stack);
+            ["ok".into(), plans.pending.len().to_string(), String::new()]
+        } else {
+            let (next, response) = plans.run(
+                Job {
+                    args,
+                    options,
+                    cache,
+                },
+                stack,
+            )?;
+            cache = next;
+            response
+        };
+        protocol::send(output.lock(), &response).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn optional_roles_use_only_pipeline_slots() {
+        for role in ["_face", "_draft", "_rules", "_shape", "_code", "_body"] {
+            let file = format!("dir/other_code{role}.lib");
+            let mut args = vec!["--save".to_string(), file.clone()];
+            assert!(output(&args, true).is_none());
+            args.extend(["--export".into(), "proof".into()]);
+            assert_eq!(output(&args, true), Some((role, "other_code".into(), file)));
+            assert_eq!(output(&args, false).is_some(), ROLES.contains(&role));
+            args.push("--still".into());
+            assert!(output(&args, true).is_none());
+        }
+    }
+
+    #[test]
+    fn stale_or_invalid_prepared_inputs_cannot_bypass_the_current_import() {
+        let file = std::env::temp_dir().join(format!("pel-import-{}.lib", std::process::id()));
+        std::fs::File::create_new(&file).unwrap();
+        let path = file.to_str().unwrap().to_string();
+        let mut cache = library::Cache::default();
+        let stack = 16 << 20;
+        let mut run = |prepared: &str, actual: &str| {
+            cache.prepare(&[(&path, prepared.into())], &mut Default::default()).unwrap();
+            let prefix = cache.prefix(std::iter::once(path.as_str())).unwrap();
+            let pending = Pending::start(prefix, stack).unwrap();
+            std::fs::write(&file, actual).unwrap();
+            let job = Job {
+                args: vec!["--use".to_string(), path.clone()],
+                options: Default::default(), cache: Default::default(),
+            };
+            pending.run(job, stack, None).unwrap().1[0].clone()
+        };
+        let invalid = "a 1 999\n";
+        let results = [run("", invalid), run(invalid, invalid), run(invalid, ""), run("", "")];
+        std::fs::remove_file(file).unwrap();
+        assert_eq!(results, ["failed", "failed", "ok", "ok"]);
+    }
+
+    #[test]
+    fn successful_imports_are_bounded_by_role_and_target() {
+        let mut plans = Plans::default();
+        let mut cache = library::Cache::default();
+        let path = "original.lib".to_string();
+        cache
+            .prepare(&[(&path, String::new())], &mut Default::default())
+            .unwrap();
+        let plan = cache.prefix(std::iter::once(path.as_str()));
+        assert!(plan.is_some());
+        for i in 0..34 {
+            plans.remember("_body", format!("f{i}"), plan.clone());
+        }
+        assert_eq!(plans.prior.len(), 32);
+        assert_eq!(plans.prior.front().unwrap().1, "f2");
+        plans.remember("_code", "f4".into(), plan.clone());
+        plans.remember("_body", "f4".into(), plan.clone());
+        assert_eq!(plans.prior.back().unwrap().0, "_body");
+        assert_eq!(plans.prior.len(), 32);
+        plans.remember("_body", "f4".into(), None);
+        assert_eq!(plans.prior.len(), 31);
+        assert_eq!(plans.prior.back().unwrap().0, "_code");
+        plans.remember("_code", "f4".into(), None);
+        assert_eq!(plans.prior.len(), 30);
+        let path = "large.lib".to_string();
+        cache
+            .prepare(&[(&path, "x".repeat(6 << 20))], &mut Default::default())
+            .unwrap();
+        let plan = cache.prefix(std::iter::once(path.as_str()));
+        for target in ["a", "b", "c"] {
+            plans.remember("_body", target.into(), plan.clone());
+        }
+        assert_eq!(plans.prior.len(), 2);
+        assert_eq!(plans.prior.front().unwrap().1, "b");
+    }
+
+    #[test]
+    fn worker_arguments_are_scoped_and_unambiguous() {
+        let parse = |text: &[&str]| unpack(text.iter().map(|s| s.to_string()).collect());
+        let (args, opts) = parse(&["1", "a=b", "PEL_PLACES=x=y", "PEL_FOCUS"]).unwrap();
+        assert_eq!(args, ["a=b"]);
+        assert_eq!(opts["PEL_PLACES"].as_deref(), Some("x=y"));
+        assert_eq!(opts["PEL_FOCUS"], None);
+        assert!(parse(&["1", "x", "PEL_PLACES", "PEL_PLACES=z"]).is_err());
+        assert!(parse(&["1", "x", "PEL_COMPUTE=off"]).is_err());
+        assert!(parse(&["1", "x", "PEL_LABEL_COMPACT=1"]).is_ok());
+        assert!(parse(&["1", "x", "PEL_LABEL_COMPACT=1", "PEL_LABEL_COMPACT"]).is_err());
+        assert!(parse(&["2", "x"]).is_err());
+        assert!(parse(&["0"]).is_err());
+        assert!(parse(&[]).is_err());
+    }
+}

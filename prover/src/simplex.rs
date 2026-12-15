@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rat {
@@ -89,12 +90,12 @@ struct Bound {
 
 #[derive(Clone, Default)]
 pub struct Simplex {
-    rows: BTreeMap<usize, BTreeMap<usize, Rat>>,
+    rows: BTreeMap<usize, Rc<BTreeMap<usize, Rat>>>,
     lower: Vec<Option<Bound>>,
     upper: Vec<Option<Bound>>,
     value: Vec<Rat>,
     columns: HashMap<usize, usize>,
-    forms: HashMap<Vec<(usize, i128)>, usize>,
+    forms: HashMap<Rc<[(usize, i128)]>, usize>,
 }
 
 pub type Conflict = Vec<(usize, i128)>;
@@ -156,7 +157,7 @@ impl Simplex {
         if let [(v, 1)] = form[..] {
             return Some(v);
         }
-        if let Some(v) = self.forms.get(&form) {
+        if let Some(v) = self.forms.get(form.as_slice()) {
             return Some(*v);
         }
         let s = self.column();
@@ -167,7 +168,7 @@ impl Simplex {
             value = value.add(self.value[*v].mul(c)?)?;
             match self.rows.get(v) {
                 Some(r) => {
-                    for (w, d) in r {
+                    for (w, d) in r.iter() {
                         accumulate(&mut row, *w, d.mul(c)?)?;
                     }
                 }
@@ -175,8 +176,8 @@ impl Simplex {
             }
         }
         self.value[s] = value;
-        self.rows.insert(s, row);
-        self.forms.insert(form, s);
+        self.rows.insert(s, Rc::new(row));
+        self.forms.insert(form.into(), s);
         Some(s)
     }
 
@@ -217,17 +218,27 @@ impl Simplex {
         Some(())
     }
 
+    pub(crate) fn coordinates(&self) -> impl Iterator<Item = (usize, Rat)> + '_ {
+        self.columns.iter().map(|(x, v)| (*x, self.value[*v]))
+    }
+
     pub fn point(&self) -> HashMap<usize, Rat> {
-        self.columns.iter().map(|(x, v)| (*x, self.value[*v])).collect()
+        self.coordinates().collect()
     }
 
     pub fn solve(&mut self) -> Answer {
-        self.try_solve().unwrap_or(Answer::Unknown)
+        self.try_solve(true).unwrap_or(Answer::Unknown)
     }
 
-    fn try_solve(&mut self) -> Option<Answer> {
+    pub(crate) fn restore(&mut self) -> Answer {
+        self.try_solve(false).unwrap_or(Answer::Unknown)
+    }
+
+    fn try_solve(&mut self, count: bool) -> Option<Answer> {
         for _ in 0..20_000 {
-            crate::auto::tick(1);
+            if count {
+                crate::auto::tick(1);
+            }
             let mut broken = None;
             for b in self.rows.keys() {
                 if let Some(l) = self.lower[*b] {
@@ -246,7 +257,7 @@ impl Simplex {
             let Some((b, limit, raise)) = broken else { return Some(Answer::Open) };
             let mut reasons = vec![(limit, Rat::ONE)];
             let mut pivot = None;
-            for (v, c) in &self.rows[&b] {
+            for (v, c) in self.rows[&b].iter() {
                 let up = (c.n > 0) == raise;
                 let stop = if up { self.upper[*v] } else { self.lower[*v] };
                 match stop {
@@ -270,21 +281,25 @@ impl Simplex {
     }
 
     fn pivot(&mut self, b: usize, v: usize) -> Option<()> {
-        let mut row = self.rows.remove(&b)?;
-        let c = row.remove(&v)?;
+        let row = self.rows.remove(&b)?;
+        let c = *row.get(&v)?;
         let mut fresh = BTreeMap::new();
-        for (w, d) in row {
-            fresh.insert(w, d.div(c)?.neg()?);
+        for (&w, &d) in row.iter() {
+            if w != v {
+                fresh.insert(w, d.div(c)?.neg()?);
+            }
         }
         fresh.insert(b, Rat::ONE.div(c)?);
         for other in self.rows.values_mut() {
-            if let Some(k) = other.remove(&v) {
+            if other.contains_key(&v) {
+                let other = Rc::make_mut(other);
+                let k = other.remove(&v)?;
                 for (w, d) in &fresh {
                     accumulate(other, *w, d.mul(k)?)?;
                 }
             }
         }
-        self.rows.insert(v, fresh);
+        self.rows.insert(v, Rc::new(fresh));
         Some(())
     }
 }
@@ -313,4 +328,55 @@ fn combine(parts: &[(Bound, Rat)]) -> Option<Conflict> {
         out.push((h, c.n.checked_mul(scale / c.d)?));
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn extend(lp: &mut Simplex, seed: usize, n: usize) -> Result<(), Conflict> {
+        let conflicts = |result| match result {
+            Answer::Open => Ok(()),
+            Answer::Conflict(c) => Err(c),
+            Answer::Unknown => panic!("bounded system overflowed"),
+        };
+        for i in 0..n {
+            let v = (seed * 17 + 11 * i) % 7;
+            let next = (v + 1 + seed % 3) % 7;
+            let pair = [(v, 1), (next, -1)];
+            let bound = if seed == 0 {
+                2
+            } else if seed % 4 == 0 {
+                ((seed + i) % 5) as i128
+            } else {
+                ((seed * 13 + i * 19) % 17) as i128 - 8
+            };
+            conflicts(lp.assert(&pair, bound, seed * 100 + i))?;
+            conflicts(lp.solve())?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cloned_simplex_preserves_parent_and_siblings() {
+        let mut base = Simplex::default();
+        extend(&mut base, 0, 7).unwrap();
+        let original = base.point();
+        let parent_rows = base.rows.clone();
+        let mut hits = [0; 2];
+        for seed in 1..=128 {
+            let mut copy = base.clone();
+            let mut fresh = Simplex::default();
+            extend(&mut fresh, 0, 7).unwrap();
+            let expected = extend(&mut fresh, seed, 7);
+            hits[usize::from(expected.is_ok())] += 1;
+            assert_eq!(extend(&mut copy, seed, 7), expected);
+            assert_eq!(copy.point(), fresh.point());
+            assert_eq!(copy.rows, fresh.rows);
+            assert_eq!(base.rows, parent_rows);
+            assert_eq!(base.point(), original);
+            assert!(base.rows.iter().all(|(i, row)| Rc::ptr_eq(row, &parent_rows[i])));
+        }
+        assert!(hits.iter().all(|n| *n > 0));
+    }
 }

@@ -100,6 +100,38 @@ fn every_builtin_agrees_with_inference_on_random_numbers() {
 }
 
 #[test]
+fn subtraction_requires_an_additive_witness() {
+    let _s = base();
+    let x = Term::var("x", num()).unwrap();
+    let y = Term::var("y", num()).unwrap();
+    let z = Term::var("z", num()).unwrap();
+    let sum = op("+", &[&x, &y]);
+    let proof = |l: &Term, r: &Term, facts: &[Thm]| {
+        let goal = Term::eq(l, r).unwrap();
+        let th = pel_prover::arith::decide(&goal, facts).unwrap();
+        assert_eq!(th.concl(), &goal);
+        th
+    };
+    for (a, b) in [(&x, &y), (&y, &x)] {
+        let d = op("DIFF", &[&sum, b]);
+        assert!(proof(&d, a, &[]).hyps().is_empty());
+        assert!(proof(a, &d, &[]).hyps().is_empty());
+    }
+    let d = op("DIFF", &[&z, &y]);
+    let fact = Term::eq(&z, &sum).unwrap();
+    let given = Thm::assume(&fact).unwrap();
+    assert!(proof(&d, &x, &[given]).hyps().contains(&fact));
+    let goal = Term::eq(&d, &x).unwrap();
+    for facts in [vec![], vec![Thm::assume(&Term::eq(&z, &x).unwrap()).unwrap()]] {
+        assert!(pel_prover::arith::decide(&goal, &facts).is_err());
+    }
+    let zero = mk_numeral(0).unwrap();
+    let one = mk_numeral(1).unwrap();
+    let undefined = op("DIFF", &[&zero, &one]);
+    assert!(pel_prover::arith::decide(&Term::eq(&undefined, &zero).unwrap(), &[]).is_err());
+}
+
+#[test]
 fn undefined_cases_are_refused_by_both() {
     let _s = base();
     let (two, five) = (mk_numeral(2).unwrap(), mk_numeral(5).unwrap());
@@ -283,4 +315,57 @@ fn the_switch_turns_it_off() {
     assert!(without(|| numbers(&t)).is_none());
     let th = without(|| eval(&t)).unwrap().unwrap();
     assert!(!matches!(th.step(), pel_hol::thm::Step::Compute(..)));
+}
+
+#[test]
+fn linear_case_splits_agree_with_bounded_naturals_across_edits() {
+    let _s = base();
+    let x = Term::var("x", num()).unwrap();
+    let numbers: Vec<Term> = (0..4).map(|n| mk_numeral(n).unwrap()).collect();
+    let eq: Vec<Term> = numbers.iter().map(|n| Term::eq(&x, n).unwrap()).collect();
+    let upper = Thm::assume(&op("<=", &[&x, &numbers[3]])).unwrap();
+    for mask in (0u8..16).chain((0u8..16).rev()) {
+        let mut facts = vec![upper.clone()];
+        for (i, claim) in eq.iter().enumerate() {
+            if mask & (1 << i) != 0 {
+                facts.push(Thm::assume(&pel_prover::derive::unary("~", claim).unwrap()).unwrap());
+            }
+        }
+        if mask % 2 == 0 {
+            facts.reverse();
+        }
+        for (i, goal) in eq.iter().enumerate() {
+            let got = pel_prover::arith::prove(goal, &facts);
+            let expected = (0..4).all(|j| i == j || mask & (1 << j) != 0);
+            assert_eq!(got.is_ok(), expected, "mask {mask} target {i}");
+            if let Ok(th) = got {
+                assert_eq!(th.concl(), goal);
+                assert!(th.hyps().iter().all(|h| facts.iter().any(|f| f.concl() == h)));
+            }
+        }
+    }
+}
+
+#[test]
+fn compiled_equations_cannot_be_replaced_by_name() {
+    use pel_prover::compute::{code, eval};
+    use std::rc::Rc;
+    let _s = base();
+    let value = mk_numeral(31).unwrap();
+    let first = pel_hol::thm::define("saved_a", &value).unwrap();
+    let second = pel_hol::thm::define("saved_b", &value).unwrap();
+    let a = Term::constant("saved_a", num()).unwrap();
+    let b = Term::constant("saved_b", num()).unwrap();
+    let names = ["same".to_owned()];
+    let build = |goal: &Term, equation: &Thm| code(goal, &names, std::slice::from_ref(equation));
+    let start = build(&a, &first).unwrap();
+    assert!(Rc::ptr_eq(&start, &build(&a, &first).unwrap()));
+    assert_eq!(rhs(&eval(&start, &a).unwrap()).unwrap(), value);
+    assert!(build(&a, &second).is_err());
+    assert!(build(&a, &Thm::assume(first.concl()).unwrap()).is_err());
+    let changed = build(&b, &second).unwrap();
+    assert!(!Rc::ptr_eq(&start, &changed));
+    assert_eq!(rhs(&eval(&changed, &b).unwrap()).unwrap(), value);
+    assert!(build(&b, &first).is_err());
+    assert_eq!(rhs(&eval(&build(&a, &first).unwrap(), &a).unwrap()).unwrap(), value);
 }

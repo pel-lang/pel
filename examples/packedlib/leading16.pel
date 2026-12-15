@@ -1,0 +1,10 @@
+pub fn leading16(data: &[u8]) -> (r: usize)
+    ensures
+        data.len() < 2 ==> r == 0,
+        2 <= data.len() ==> r == 256 * data[0] + data[1]
+{
+    if data.len() < 2 {
+        return 0;
+    }
+    return 256 * (data[0] as usize) + (data[1] as usize);
+}

@@ -1,10 +1,10 @@
 use crate::derive::*;
 use crate::Res;
 use pel_hol::compute::{numeral, Code};
-use pel_hol::term::{Kind, Name, Term};
+use pel_hol::term::{FxBuild, Kind, Term};
 use pel_hol::thm::Thm;
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 const NAMES: [&str; 31] = [
@@ -41,11 +41,27 @@ const NAMES: [&str; 31] = [
     "compute_not_f",
 ];
 
+type Constants = HashSet<Term, FxBuild>;
+
+struct Program {
+    code: Rc<Code>,
+    equations: Vec<Thm>,
+    constants: Constants,
+}
+
+impl Program {
+    fn fits(&self, eqs: &[Thm], goal: &Term) -> bool {
+        self.equations.len() == eqs.len()
+            && self.equations.iter().zip(eqs).all(|(a, b)| a.concl() == b.concl() && a.hyps() == b.hyps())
+            && covered(goal, &self.constants)
+    }
+}
+
 thread_local! {
     static GIVEN: RefCell<Vec<Thm>> = const { RefCell::new(vec![]) };
     static OPENED: RefCell<Vec<Thm>> = const { RefCell::new(vec![]) };
     static ARITH: RefCell<Option<Option<Rc<Code>>>> = const { RefCell::new(None) };
-    static CODES: RefCell<HashMap<Vec<String>, (Rc<Code>, BTreeSet<Name>)>> = RefCell::new(HashMap::new());
+    static CODES: RefCell<HashMap<Vec<String>, Program>> = RefCell::new(HashMap::new());
     static CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -160,10 +176,19 @@ pub fn closed(t: &Term) -> Option<Thm> {
     numbers(t)
 }
 
-fn consts(t: &Term, out: &mut BTreeSet<(Name, String)>, keep: &mut Vec<Term>) {
+fn covered(t: &Term, known: &Constants) -> bool {
     match t.kind() {
-        Kind::Const(n) => {
-            if out.insert((n.clone(), format!("{:?}", t.ty()))) {
+        Kind::Const(_) => known.contains(t),
+        Kind::App(f, x) => covered(f, known) && covered(x, known),
+        Kind::Abs(_, b) => covered(b, known),
+        Kind::Bound(_) | Kind::Var(_) => true,
+    }
+}
+
+fn consts(t: &Term, out: &mut Constants, keep: &mut Vec<Term>) {
+    match t.kind() {
+        Kind::Const(_) => {
+            if out.insert(t.clone()) {
                 keep.push(t.clone());
             }
         }
@@ -181,14 +206,19 @@ fn builtin(name: &str) -> bool {
 }
 
 fn code_for(names: &[String], eqs: &[Thm], goal: &Term) -> Res<Rc<Code>> {
-    let rules = basis()?;
-    let (mut seen, mut all) = (BTreeSet::new(), vec![]);
-    consts(goal, &mut seen, &mut all);
-    if let Some((code, known)) = CODES.with(|c| c.borrow().get(names).cloned()) {
-        if seen.iter().all(|(n, _)| known.contains(n)) {
+    if current() {
+        if let Some(code) = CODES.with_borrow(|c| {
+            let cached = c.get(names)?;
+            cached.fits(eqs, goal).then(|| cached.code.clone())
+        }) {
+            crate::stats::count("compute program hit");
             return Ok(code);
         }
     }
+    crate::stats::count("compute program miss");
+    let rules = basis()?;
+    let (mut seen, mut all) = (Constants::default(), vec![]);
+    consts(goal, &mut seen, &mut all);
     let mut opened = vec![];
     let mut defined = BTreeSet::new();
     for th in eqs {
@@ -202,8 +232,11 @@ fn code_for(names: &[String], eqs: &[Thm], goal: &Term) -> Res<Rc<Code>> {
     }
     let ctors: Vec<Term> = all.into_iter().filter(|c| matches!(c.kind(), Kind::Const(n) if !builtin(n) && !defined.contains(n))).collect();
     let code = Rc::new(Code::new(&rules, &opened, &ctors)?);
-    let known: BTreeSet<Name> = seen.into_iter().map(|(n, _)| n).collect();
-    CODES.with(|c| c.borrow_mut().insert(names.to_vec(), (code.clone(), known)));
+    CODES.with_borrow_mut(|c| c.insert(names.to_vec(), Program {
+        code: code.clone(),
+        equations: eqs.to_vec(),
+        constants: seen,
+    }));
     Ok(code)
 }
 

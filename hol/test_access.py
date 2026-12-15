@@ -14,6 +14,58 @@ LANES = report["LANES"]
 
 
 class AccessChecks(unittest.TestCase):
+    def test_separate_measurements(self):
+        check = gate["check_runs"]
+        row = dict(calibrated=64, calibration_ns=16_000_001, passes=1024, calls=1024, wall_ns=420_000_000, cpu_ns=400_000_000,
+                   rss_bytes=4111, check="bf" * 8, runs=[[26_250_000, 25_000_000, 4096 + i, "bf" * 8] for i in range(16)])
+        data = dict(suite={"layouts": [[7, 1]]}, config={"target_ms": 16}, rounds=[[dict(rows={"pel": row})]])
+        check(data)
+        for field, value in [("calibration_ns", 15_999_999), ("calibrated", True), ("calibrated", 63), ("passes", 512),
+                             ("calls", 2048), ("check", "00" * 8), ("runs", row["runs"][:15]), ("runs", None),
+                             ("cpu_ns", 399_999_999), ("wall_ns", 419_999_999), ("rss_bytes", 4110)]:
+            with self.subTest(field=field), patch.dict(row, {field: value}), self.assertRaises(ValueError):
+                check(data)
+        for field, value in enumerate([0, 200_000_000, False, "cf" * 8]):
+            changed = deepcopy(row["runs"])
+            changed[2][field] = value
+            with self.subTest(field=field), patch.dict(row, {"runs": changed}), self.assertRaises(ValueError):
+                check(data)
+        with patch.dict(row, {"calibrated": 63, "passes": 1008, "calls": 1008}), self.assertRaises(ValueError):
+            check(data)
+        check(dict(suite={}))
+
+    def test_load_before_each_observation(self):
+        driver = HERE / "layouts.py"
+        verify = runpy.run_path(str(driver))["validate"]
+        suite = report["inputs"]("ranges")[0]
+        config = report["settings"](True)
+        keys = [f"{i}/{j}/{lane}" for i, batch in enumerate(report["plan"](suite, config))
+                for j, (_, _, order) in enumerate(batch) for lane in order]
+        groups = {k: [0.02] for k in keys}
+        groups[keys[0]] = [0.9, 0.25]
+        probes = dict(limit=300, paused=1, groups=groups)
+        cadence = dict(driver=gate["sha"](driver), idle=probes)
+        data = dict(suite=suite, config=config, idle=dict(limit=300), cadence=cadence)
+        verify(data)
+        for field, value in (("driver", "0" * 64), ("idle", dict(probes, paused=2)),
+                             ("idle", dict(probes, groups=dict(reversed(list(groups.items()))))),
+                             ("idle", dict(probes, groups=dict(list(groups.items())[1:]))),
+                             ("idle", dict(probes, groups=groups | {keys[0]: [0.8, 0.4]}))):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                verify(dict(data, cadence=cadence | {field: value}))
+
+    def test_control_groups(self):
+        groups = report["groups"]
+        suite = dict(widths={"a": 1, "b": 1}, stable=["b"])
+        self.assertEqual(groups(suite), dict(changed={"a"}, stable={"b"}, all={"a", "b"}))
+        self.assertEqual(groups(dict(suite, stable=[])), dict(changed={"a", "b"}, all={"a", "b"}))
+        same = dict(suite, stable=["a", "b"], identical=True)
+        self.assertEqual(groups(same), dict(stable={"a", "b"}, all={"a", "b"}))
+        for altered in (dict(same, identical=False), dict(suite, identical=True), dict(same, expanded=["a"]),
+                        dict(same, stable=["a", "a", "b"]), dict(suite, stable=["missing"]), dict(same, identical=1)):
+            with self.subTest(suite=altered), self.assertRaisesRegex(ValueError, "wrong control group"):
+                groups(altered)
+
     def test_library_modes(self):
         env = runpy.run_path(str(ROOT / "hol/library.py"))["build_environment"]
         self.assertEqual(env({"PATH": "/bin", "PEL_FAST": "1", "PEL_APPROVED": "1"}, False),

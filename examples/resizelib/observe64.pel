@@ -1,0 +1,16 @@
+pub fn observe64(s: &mut [u64], n: usize) -> (r: usize)
+    requires 0 < n, n < s.len()
+    ensures
+        r == old(s)[0],
+        n + 1 > s.len() - (n + 1) ==> s == old(s),
+        n + 1 <= s.len() - (n + 1) ==> forall j in 0..n: s[n + 1 + j] == old(s)[j],
+        forall j in 0..s.len(): j < n + 1 || j >= n + 1 + n ==> s[j] == old(s)[j]
+{
+    with a = s.alloc(n) {
+        with b = s.alloc(1) {
+            with q = s.resize(a, n + 1) {
+                return q[0] as usize;
+            } else { return a[0] as usize; }
+        } else { return 0; }
+    } else { return 0; }
+}

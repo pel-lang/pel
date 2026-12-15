@@ -1,0 +1,9 @@
+pub fn push64(s: &mut [u64], n: usize, k: usize, v: usize) -> (r: usize)
+    requires n <= k, k <= s.len()
+    ensures
+        n < k ==> r == n + 1 && s[n] == v,
+        n == k ==> r == n && s == old(s),
+        forall j in 0..s.len(): j != n ==> s[j] == old(s)[j]
+{
+    return owned_push::<u64>(s, n, k, v as u64);
+}

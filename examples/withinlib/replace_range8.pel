@@ -1,0 +1,11 @@
+pub fn replace_range8(s: &mut [u8], n: usize, start: usize, count: usize, cut: usize) -> (r: usize)
+    requires cut <= n, n <= s.len()
+    ensures
+        start <= cut && count <= cut - start && count <= s.len() - cut ==> r == cut + count,
+        start > cut || count > cut - start || count > s.len() - cut ==> r == n && s == old(s),
+        cut <= r, r <= s.len(),
+        start <= cut && count <= cut - start && count <= s.len() - cut ==> forall j in cut..r: s[j] == old(s)[start + (j - cut)],
+        forall j in 0..s.len(): j < cut || j >= r ==> s[j] == old(s)[j]
+{
+    return buf_replace_range::<u8>(s, n, start, count, cut);
+}

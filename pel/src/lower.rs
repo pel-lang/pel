@@ -1,4 +1,4 @@
-pub const DECODE: &str = "apply load_word { { compute [decode_def, reg_def, sext_def, word_def] } | { compute [decode_def, reg_def, sext_def, word_def, Low_def, Lsri_def, Lsli_def, Addw_def, Fmd_def, Fmx_def, Fad_def, Fml_def] } | { apply dec_by { simp [word_def, encode_def, vencode_def, aencode_def] } { { apply trip_mov >> simp [sext_def] } | { apply trip_addi >> simp [sext_def] } | { apply trip_strx >> simp [sext_def] } | { apply trip_movz >> simp [sext_def] } | { apply trip_add >> simp [sext_def] } | { apply trip_sub >> simp [sext_def] } | { apply trip_udiv >> simp [sext_def] } | { apply trip_andx >> simp [sext_def] } | { apply trip_orr >> simp [sext_def] } | { apply trip_eor >> simp [sext_def] } | { apply trip_mul >> simp [sext_def] } | { apply trip_lsr8 >> simp [sext_def] } | { apply trip_cmp >> simp [sext_def] } | { apply trip_cseteq >> simp [sext_def] } | { apply trip_csetlo >> simp [sext_def] } | { apply trip_ldrb >> simp [sext_def] } | { apply trip_strb >> simp [sext_def] } | { apply trip_ldrq >> simp [sext_def] } | { apply trip_strq >> simp [sext_def] } | { apply trip_subi >> simp [sext_def] } | { apply trip_subsp >> simp [sext_def] } | { apply trip_addsp >> simp [sext_def] } | { apply trip_spadd >> simp [sext_def] } | { apply trip_blr >> simp [sext_def] } | { apply trip_ret >> simp [sext_def] } | { apply trip_vceq >> simp [sext_def] } | { apply trip_vmin >> simp [sext_def] } | { apply trip_vminv >> simp [sext_def] } | { apply trip_vmov >> simp [sext_def] } | { apply trip_vldr1 >> simp [sext_def] } | { apply trip_vldr4 >> simp [sext_def] } | { apply trip_vldr8 >> simp [sext_def] } | { apply trip_vldr16 >> simp [sext_def] } | { apply trip_ldrx >> simp [sext_def] } | { apply trip_adr >> simp [sext_def] } | { apply trip_cbz >> simp [sext_def] } | { apply trip_branch >> simp [sext_def] } | { apply trip_bne >> simp [sext_def] } | { apply trip_blo >> simp [sext_def] } | { apply trip_bhs >> simp [sext_def] } | { apply trip_ext >> simp [awf_def, sext_def] } } } }";
+pub const DECODE: &str = "apply load_word { compute [decode_def, reg_def, sext_def, word_def] | compute [decode_def, reg_def, sext_def, word_def, Low_def, Lsri_def, Lsli_def, Addw_def, Fmd_def, Fmx_def, Fad_def, Fml_def] | { apply dec_by { simp [word_def, encode_def, vencode_def, aencode_def] } { { apply trip_mov >> simp [sext_def] } | { apply trip_addi >> simp [sext_def] } | { apply trip_strx >> simp [sext_def] } | { apply trip_movz >> simp [sext_def] } | { apply trip_add >> simp [sext_def] } | { apply trip_sub >> simp [sext_def] } | { apply trip_udiv >> simp [sext_def] } | { apply trip_andx >> simp [sext_def] } | { apply trip_orr >> simp [sext_def] } | { apply trip_eor >> simp [sext_def] } | { apply trip_mul >> simp [sext_def] } | { apply trip_lsr8 >> simp [sext_def] } | { apply trip_cmp >> simp [sext_def] } | { apply trip_cseteq >> simp [sext_def] } | { apply trip_csetlo >> simp [sext_def] } | { apply trip_ldrb >> simp [sext_def] } | { apply trip_strb >> simp [sext_def] } | { apply trip_ldrq >> simp [sext_def] } | { apply trip_strq >> simp [sext_def] } | { apply trip_subi >> simp [sext_def] } | { apply trip_subsp >> simp [sext_def] } | { apply trip_addsp >> simp [sext_def] } | { apply trip_spadd >> simp [sext_def] } | { apply trip_blr >> simp [sext_def] } | { apply trip_ret >> simp [sext_def] } | { apply trip_vceq >> simp [sext_def] } | { apply trip_vmin >> simp [sext_def] } | { apply trip_vminv >> simp [sext_def] } | { apply trip_vmov >> simp [sext_def] } | { apply trip_vldr1 >> simp [sext_def] } | { apply trip_vldr4 >> simp [sext_def] } | { apply trip_vldr8 >> simp [sext_def] } | { apply trip_vldr16 >> simp [sext_def] } | { apply trip_ldrx >> simp [sext_def] } | { apply trip_adr >> simp [sext_def] } | { apply trip_cbz >> simp [sext_def] } | { apply trip_branch >> simp [sext_def] } | { apply trip_bne >> simp [sext_def] } | { apply trip_blo >> simp [sext_def] } | { apply trip_bhs >> simp [sext_def] } | { apply trip_ext >> simp [awf_def, sext_def] } } } }";
 
 use crate::syntax::{Expr, ExprKind, FnDef, Item, SpecDef, Stmt, StmtKind, Type};
 use crate::Res;
@@ -12,6 +12,8 @@ pub(crate) enum Place {
     Slice(usize, String),
     Unique(usize, String),
     Param(usize),
+    Copy(usize, String),
+    Literal(i128),
     Local(usize),
     Cell(usize, usize),
     Value(String),
@@ -137,6 +139,30 @@ thread_local! {
 
 thread_local! {
     static LOOSE: std::cell::RefCell<Option<(usize, Vec<usize>)>> = const { std::cell::RefCell::new(None) };
+}
+
+thread_local! {
+    static HIGH: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) };
+}
+
+fn home(name: usize, high: bool) -> Option<usize> {
+    match name {
+        0..=9 => Some(name),
+        10..=19 if high => Some(name + 9),
+        _ => None,
+    }
+}
+
+pub(crate) fn set_high(on: bool) {
+    HIGH.with(|h| h.set((on, false)));
+}
+
+pub(crate) fn high() -> bool {
+    HIGH.with(|h| h.get().0)
+}
+
+pub(crate) fn high_used() -> bool {
+    HIGH.with(|h| h.get().1)
 }
 
 pub(crate) fn set_loose(v: Option<(usize, Vec<usize>)>) {
@@ -357,6 +383,8 @@ pub(crate) fn spec(e: &Expr, scope: &Scope, measure: bool) -> Res<String> {
         ExprKind::Bool(b) => if *b { "T" } else { "F" }.into(),
         ExprKind::Var(x) => match scope.get(x) {
             Some(Place::Local(n)) => format!("(s {n})"),
+            Some(Place::Copy(_, source)) => format!("v_{source}"),
+            Some(Place::Literal(n)) => n.to_string(),
             Some(Place::Cell(b, k)) => format!("((a {b}) {k})"),
             Some(Place::Truth(n)) => format!("(s {n} = 1)"),
             Some(Place::Param(_) | Place::Logic) => format!("v_{x}"),
@@ -504,6 +532,21 @@ thread_local! {
 
 pub(crate) fn set_framed(sets: &[&[Item]]) {
     clear_specs();
+    FRAMED.with(|f| *f.borrow_mut() = frame_names(sets));
+}
+
+pub(crate) fn framed_names() -> Vec<String> {
+    let mut names = FRAMED.with(|f| f.borrow().clone());
+    names.sort();
+    names.dedup();
+    names
+}
+
+pub(crate) fn extend_framed(names: &[String]) {
+    FRAMED.with(|f| f.borrow_mut().extend_from_slice(names));
+}
+
+pub(crate) fn frame_names(sets: &[&[Item]]) -> Vec<String> {
     let mut names: Vec<String> = vec![];
     fn each(body: &[Stmt], see: &mut dyn FnMut(&Expr)) {
         for s in body {
@@ -542,7 +585,7 @@ pub(crate) fn set_framed(sets: &[&[Item]]) {
             }
         }
     }
-    FRAMED.with(|f| *f.borrow_mut() = names);
+    names
 }
 
 fn framable(d: &SpecDef) -> Option<usize> {
@@ -771,7 +814,8 @@ pub(crate) fn number(e: &Expr, scope: &Scope) -> Res<String> {
     Ok(match &e.kind {
         ExprKind::Num(n) if *n >= 0 => literal(*n),
         ExprKind::Var(x) => match scope.get(x) {
-            Some(Place::Param(n) | Place::Local(n)) => format!("(Var {n})"),
+            Some(Place::Param(n) | Place::Local(n) | Place::Copy(n, _)) => format!("(Var {n})"),
+            Some(Place::Literal(n)) => literal(*n),
             Some(Place::Cell(b, k)) => format!("(Readq {b} (Lit {k}))"),
             Some(Place::Value(text)) => text.clone(),
             _ => return no(e.line, x),
@@ -863,7 +907,7 @@ pub(crate) fn test(e: &Expr, scope: &Scope) -> Res<String> {
 pub(crate) fn fixed(e: &Expr, scope: &Scope) -> bool {
     match &e.kind {
         ExprKind::Num(_) | ExprKind::Bool(_) => true,
-        ExprKind::Var(x) => matches!(scope.get(x), Some(Place::Param(_))),
+        ExprKind::Var(x) => matches!(scope.get(x), Some(Place::Param(_) | Place::Copy(..) | Place::Literal(_))),
         ExprKind::Len(x) => slice(x, scope).is_ok(),
         ExprKind::Index(x, i) => {
             matches!(&x.kind, ExprKind::Var(x) if matches!(scope.get(x), Some(Place::Slice(..))))
@@ -890,6 +934,18 @@ pub(crate) fn must_return(body: &[Stmt]) -> bool {
         StmtKind::If(_, a, b) => must_return(a) && must_return(b),
         _ => false,
     })
+}
+
+fn copied(e: &Expr, scope: &Scope) -> Option<Place> {
+    match &e.kind {
+        ExprKind::Num(n) if (0..65536).contains(n) => Some(Place::Literal(*n)),
+        ExprKind::Var(x) => match scope.get(x)? {
+            Place::Param(n) => Some(Place::Copy(*n, x.clone())),
+            place @ (Place::Copy(..) | Place::Literal(_)) => Some(place.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 fn steady(s: &Stmt) -> bool {
@@ -1017,9 +1073,14 @@ impl Lower<'_> {
             },
             _ => n,
         };
-        match name {
-            10.. => Err(format!("line {line}: there are not enough registers")),
-            name => Ok(name),
+        match home(name, high()) {
+            Some(reg) => {
+                if reg != name {
+                    HIGH.with(|h| h.set((true, true)));
+                }
+                Ok(reg)
+            }
+            None => Err(format!("line {line}: there are not enough registers")),
         }
     }
 
@@ -1087,7 +1148,14 @@ impl Lower<'_> {
                     return no(s.line, "a name that is already in use");
                 }
                 let (mut code, value) = self.value(e)?;
-                if !mutable && rest.iter().all(steady) && !crate::signed::checked(e) {
+                let stable = if !mutable && code.is_empty() && !crate::signed::checked(e) {
+                    copied(e, &self.scope).filter(|_| matches!(std::env::var("PEL_OPT").as_deref(), Ok("copies" | "registers")))
+                } else {
+                    None
+                };
+                if let Some(place) = stable {
+                    self.scope.insert(x.clone(), place);
+                } else if !mutable && rest.iter().all(steady) && !crate::signed::checked(e) {
                     self.scope.insert(x.clone(), Place::Value(value));
                 } else if let Some((b, k)) = self.cell() {
                     self.scope.insert(x.clone(), Place::Cell(b, k));
@@ -1830,6 +1898,10 @@ type Shape = Vec<Option<String>>;
 
 static CALLED: std::sync::Mutex<Vec<(String, u32, String, bool, Shape)>> = std::sync::Mutex::new(vec![]);
 
+pub(crate) fn reset_calls() {
+    CALLED.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
 pub(crate) fn called(name: &str, line: u32) -> Option<(String, bool, Shape)> {
     let list = CALLED.lock().unwrap_or_else(|e| e.into_inner());
     list.iter().find(|c| c.0 == name && c.1 == line).map(|c| (c.2.clone(), c.3, c.4.clone()))
@@ -2218,7 +2290,7 @@ pub(crate) fn function(items: &[Item], f: &FnDef, leaf: bool) -> Res<(String, Op
     add(format!(
         "compute {name}_machine = assemble {name}_code [{name}_code_def, Low_def, Lsri_def, Lsli_def, Addw_def, Fmd_def, Fmx_def, Fad_def, Fml_def, split_word_def];"
     ));
-    add(format!("evaluate {name}_size {name}_sized = size {name}_code [{name}_code_def];"));
+    add(format!("evaluate {name}_size {name}_sized = size {name}_code [size_block, {name}_code_def];"));
     let decode = DECODE;
     add(format!(
         "theorem {name}_installed: !mem p.\n  aligned p /\\ loaded {name}_machine mem p ==> \
@@ -2227,4 +2299,89 @@ pub(crate) fn function(items: &[Item], f: &FnDef, leaf: bool) -> Res<(String, Op
          intro; apply load_nil >> assumption\nqed"
     ));
     Ok((out, lower.done))
+}
+
+#[cfg(test)]
+mod homes {
+    use super::*;
+
+    #[test]
+    fn later_locals_use_the_saved_registers_only_when_allowed() {
+        for name in 0..10 {
+            assert_eq!(home(name, false), Some(name));
+            assert_eq!(home(name, true), Some(name));
+        }
+        for name in 10..40 {
+            assert_eq!(home(name, false), None);
+        }
+        assert_eq!((10..20).map(|n| home(n, true)).collect::<Vec<_>>(), (19..29).map(Some).collect::<Vec<_>>());
+        assert_eq!(home(20, true), None);
+    }
+
+    #[test]
+    fn a_wide_home_is_recorded_until_the_next_request() {
+        set_high(true);
+        assert!(high() && !high_used());
+        HIGH.with(|h| h.set((true, true)));
+        assert!(high_used());
+        set_high(false);
+        assert!(!high() && !high_used());
+    }
+}
+
+#[cfg(test)]
+mod copies {
+    use super::*;
+
+    fn expr(kind: ExprKind) -> Expr {
+        Expr { line: 1, kind }
+    }
+
+    fn var(name: &str) -> Expr {
+        expr(ExprKind::Var(name.to_string()))
+    }
+
+    #[test]
+    fn chains_keep_the_source_register_and_contract_name() -> Res<()> {
+        let mut scope = Scope::from([("input".into(), Place::Param(5))]);
+        let entry = copied(&var("input"), &scope).unwrap();
+        scope.insert("saved".into(), entry);
+        let alias = copied(&var("saved"), &scope).unwrap();
+        scope.insert("alias".into(), alias);
+        assert!(fixed(&var("alias"), &scope));
+        assert_eq!(number(&var("alias"), &scope)?, "(Var 5)");
+        assert_eq!(spec(&var("alias"), &scope, false)?, "v_input");
+        Ok(())
+    }
+
+    #[test]
+    fn only_small_unsigned_literals_are_rematerialized() -> Res<()> {
+        let mut scope = Scope::new();
+        for n in [0, 65535] {
+            let constant = copied(&expr(ExprKind::Num(n)), &scope).unwrap();
+            scope.insert("local".into(), constant);
+            assert!(matches!(copied(&var("local"), &scope), Some(Place::Literal(k)) if k == n));
+            assert_eq!(number(&var("local"), &scope)?, format!("(Lit {n})"));
+            assert_eq!(spec(&var("local"), &scope, false)?, n.to_string());
+        }
+        for n in [-1, 65536, i128::MAX] {
+            assert!(copied(&expr(ExprKind::Num(n)), &scope).is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mutable_and_computed_sources_require_a_snapshot() {
+        let mut scope = Scope::new();
+        assert!(copied(&var("x"), &scope).is_none());
+        for place in [
+            Place::Local(3), Place::Cell(2, 4), Place::Slice(0, "h".into()),
+            Place::Unique(1, "h".into()), Place::Value("(Var 4)".into()),
+            Place::Logic, Place::Truth(6),
+        ] {
+            scope.insert("x".into(), place);
+            assert!(copied(&var("x"), &scope).is_none());
+        }
+        assert!(copied(&expr(ExprKind::Call("f".into(), vec![])), &scope).is_none());
+    }
 }

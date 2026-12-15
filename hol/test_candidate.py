@@ -133,7 +133,7 @@ class NativeCosts(unittest.TestCase):
 class Candidates(unittest.TestCase):
     def test_retained(self):
         pairs = sorted(p.stem.removeprefix("upgrade-") for p in release.glob("upgrade-*.json"))
-        self.assertLessEqual({"m76-m83", "m83-m84", "m84-m85"}, set(pairs))
+        self.assertLessEqual({"m76-m83", "m83-m84", "m84-m85", "m85-m86", "m86-m87"}, set(pairs))
         versions = [pair.split("-")[1] for pair in pairs]
         self.assertEqual(len(versions), len(set(versions)))
         for prefix, expected in (("withdrawal", pairs), ("audit", pairs), ("candidate", versions), ("rebuild", versions)):

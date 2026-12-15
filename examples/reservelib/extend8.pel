@@ -1,0 +1,6 @@
+pub fn extend8(s: &mut [u8], n: usize, k: usize, m: usize, v: usize) -> (r: usize)
+    requires n <= k, k <= m, m <= s.len(), v < 256
+    ensures r == m, forall j in n..m: s[j] == v, forall j in 0..s.len(): j < n || j >= m ==> s[j] == old(s)[j]
+{
+    return buffer_extend::<u8>(s, n, k, m, v as u8);
+}

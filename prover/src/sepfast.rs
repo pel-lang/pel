@@ -165,7 +165,7 @@ impl Context {
             if known.is_empty() {
                 break;
             }
-            let eq = Simp::over(&known, &self.base_rules()?)?.conv(&now)?;
+            let eq = Simp::based(&known, &self.base_rules()?)?.conv(&now)?;
             let next = rhs(&eq)?;
             if next == now {
                 break;
@@ -216,7 +216,7 @@ impl Context {
         let mut sub = g.clone();
         let mut done = vec![];
         for (n, t) in sub.asms.iter_mut() {
-            if rules.contains(n) || !t.has_free(&x) {
+            if rules.iter().any(|key| key == n) || !t.has_free(&x) {
                 continue;
             }
             let eq = s.conv(t)?;
@@ -331,7 +331,7 @@ impl Context {
         let mut total = Thm::refl(&g.concl)?;
         let mut now = g.concl.clone();
         let mut tried: Vec<Term> = vec![];
-        let base = Simp::over(&[], &self.base_rules()?)?;
+        let base = Simp::based(&[], &self.base_rules()?)?;
         for _ in 0..12 {
             let mut eqs = vec![];
             let eq = base.conv(&now)?;
@@ -364,7 +364,7 @@ impl Context {
                 }
             }
             if !known.is_empty() {
-                let e = Simp::over(&known, &self.base_rules()?)?.conv(&next)?;
+                let e = Simp::based(&known, &self.base_rules()?)?.conv(&next)?;
                 if rhs(&e)? != next {
                     eqs.push(e);
                 }
@@ -505,7 +505,7 @@ impl Context {
                 }
             }
             if !facts.is_empty() {
-                let eq = Simp::over(&facts, &self.base_rules()?)?.conv(&now)?;
+                let eq = Simp::based(&facts, &self.base_rules()?)?.conv(&now)?;
                 let next = rhs(&eq)?;
                 if next != now {
                     total = Thm::trans(&total, &eq)?;
@@ -557,7 +557,7 @@ impl Context {
             if known.is_empty() {
                 break;
             }
-            let eq = Simp::over(&known, &self.base_rules()?)?.conv(&now)?;
+            let eq = Simp::based(&known, &self.base_rules()?)?.conv(&now)?;
             let next = rhs(&eq)?;
             if next == now {
                 break;

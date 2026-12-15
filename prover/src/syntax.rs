@@ -14,32 +14,119 @@ const SYMBOLS: [&str; 33] = [
     ".", ",", ":", ";", "=", "<", "+", "*", "#", "~", "|", "-", "&", "^", "%", "$",
 ];
 
-pub fn lex(text: &str) -> Res<Vec<(Tok, usize)>> {
-    let mut out = vec![];
-    for (n, line) in text.lines().enumerate() {
-        let mut rest = line;
+pub(crate) trait Input {
+    fn peek(&self) -> Option<&Tok>;
+    fn line(&self) -> usize;
+    fn take(&mut self) -> Option<Tok>;
+
+    fn at(&self, s: &str) -> bool {
+        matches!(self.peek(), Some(Tok::Id(t) | Tok::Sym(t)) if t == s)
+    }
+
+    fn eat(&mut self, s: &str) -> bool {
+        if !self.at(s) {
+            return false;
+        }
+        self.take();
+        true
+    }
+
+    fn need(&mut self, s: &str) -> Res<()> {
+        match self.eat(s) {
+            true => Ok(()),
+            false => Err(format!("line {}: expected {s}, found {:?}", self.line(), self.peek())),
+        }
+    }
+
+    fn id(&mut self) -> Res<String> {
+        match self.peek() {
+            Some(Tok::Id(_)) => match self.take() {
+                Some(Tok::Id(s)) => Ok(s),
+                _ => unreachable!(),
+            },
+            other => Err(format!("line {}: expected a name, found {other:?}", self.line())),
+        }
+    }
+}
+
+pub(crate) struct Tokens<'a> {
+    lines: std::iter::Enumerate<std::str::Lines<'a>>,
+    rest: &'a str,
+    line: usize,
+    next: Option<Tok>,
+    error: Option<String>,
+}
+
+impl<'a> Tokens<'a> {
+    pub fn new(text: &'a str) -> Self {
+        let mut input = Self {
+            lines: text.lines().enumerate(), rest: "", line: 0, next: None, error: None,
+        };
+        input.advance();
+        input
+    }
+
+    fn advance(&mut self) {
         loop {
-            rest = rest.trim_start();
+            let rest = self.rest.trim_start();
             if rest.is_empty() || rest.starts_with("--") {
-                break;
+                let Some((n, line)) = self.lines.next() else { return };
+                self.line = n + 1;
+                self.rest = line;
+                continue;
             }
             let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '\'';
             let end = rest.find(|c| !word(c)).unwrap_or(rest.len());
             if end > 0 {
-                out.push((Tok::Id(rest[..end].into()), n + 1));
-                rest = &rest[end..];
+                self.next = Some(Tok::Id(rest[..end].into()));
+                self.rest = &rest[end..];
             } else if let Some(tail) = rest.strip_prefix('"') {
-                let end = tail.find('"').ok_or_else(|| format!("line {}: open string", n + 1))?;
-                out.push((Tok::Str(tail[..end].into()), n + 1));
-                rest = &tail[end + 1..];
+                let Some(end) = tail.find('"') else {
+                    self.error = Some(format!("line {}: open string", self.line));
+                    return;
+                };
+                self.next = Some(Tok::Str(tail[..end].into()));
+                self.rest = &tail[end + 1..];
             } else if let Some(s) = SYMBOLS.iter().find(|s| rest.starts_with(**s)) {
-                out.push((Tok::Sym(s.to_string()), n + 1));
-                rest = &rest[s.len()..];
+                self.next = Some(Tok::Sym(s.to_string()));
+                self.rest = &rest[s.len()..];
             } else {
-                return Err(format!("line {}: unexpected input: {rest}", n + 1));
+                self.error = Some(format!("line {}: unexpected input: {rest}", self.line));
             }
+            return;
         }
     }
+
+    pub fn finish(mut self) -> Res<()> {
+        while self.take().is_some() {}
+        self.error.map_or(Ok(()), Err)
+    }
+}
+
+impl Input for Tokens<'_> {
+    fn peek(&self) -> Option<&Tok> {
+        self.next.as_ref()
+    }
+
+    fn line(&self) -> usize {
+        self.line
+    }
+
+    fn take(&mut self) -> Option<Tok> {
+        let tok = self.next.take()?;
+        self.advance();
+        Some(tok)
+    }
+}
+
+pub fn lex(text: &str) -> Res<Vec<(Tok, usize)>> {
+    let mut tokens = Tokens::new(text);
+    let mut out = vec![];
+    while tokens.peek().is_some() {
+        let line = tokens.line();
+        out.push((tokens.take().unwrap(), line));
+    }
+    tokens.finish()?;
     Ok(out)
 }
 
@@ -83,41 +170,51 @@ pub struct Parser<'a> {
     pub pos: usize,
 }
 
-impl Parser<'_> {
-    pub fn peek(&self) -> Option<&Tok> {
+impl Input for Parser<'_> {
+    fn peek(&self) -> Option<&Tok> {
         self.toks.get(self.pos).map(|t| &t.0)
     }
 
-    pub fn line(&self) -> usize {
+    fn line(&self) -> usize {
         self.toks.get(self.pos).or(self.toks.last()).map_or(0, |t| t.1)
     }
 
-    pub fn at(&self, s: &str) -> bool {
-        matches!(self.peek(), Some(Tok::Id(t) | Tok::Sym(t)) if t == s)
+    fn take(&mut self) -> Option<Tok> {
+        let token = self.peek()?.clone();
+        self.pos += 1;
+        Some(token)
     }
 
-    pub fn eat(&mut self, s: &str) -> bool {
+    fn eat(&mut self, s: &str) -> bool {
         let hit = self.at(s);
         self.pos += hit as usize;
         hit
     }
+}
+
+impl Parser<'_> {
+    pub fn peek(&self) -> Option<&Tok> {
+        Input::peek(self)
+    }
+
+    pub fn line(&self) -> usize {
+        Input::line(self)
+    }
+
+    pub fn at(&self, s: &str) -> bool {
+        Input::at(self, s)
+    }
+
+    pub fn eat(&mut self, s: &str) -> bool {
+        Input::eat(self, s)
+    }
 
     pub fn need(&mut self, s: &str) -> Res<()> {
-        match self.eat(s) {
-            true => Ok(()),
-            false => Err(format!("line {}: expected {s}, found {:?}", self.line(), self.peek())),
-        }
+        Input::need(self, s)
     }
 
     pub fn id(&mut self) -> Res<String> {
-        match self.peek() {
-            Some(Tok::Id(s)) => {
-                let s = s.clone();
-                self.pos += 1;
-                Ok(s)
-            }
-            other => Err(format!("line {}: expected a name, found {other:?}", self.line())),
-        }
+        Input::id(self)
     }
 
     pub fn word(&mut self) -> Res<String> {
@@ -509,86 +606,125 @@ pub fn is_const(t: &Term, name: &str) -> bool {
 }
 
 pub fn show(t: &Term) -> String {
-    go(t, 0, &mut vec![])
-}
-
-thread_local! {
-    static LEFT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    show_short(t, usize::MAX)
 }
 
 pub fn show_short(t: &Term, nodes: usize) -> String {
-    let before = LEFT.with(|l| l.replace(Some(nodes)));
-    let out = go(t, 0, &mut vec![]);
-    LEFT.with(|l| l.set(before));
-    out
+    let mut p = Printer { left: nodes, names: vec![], out: String::new() };
+    p.term(t, 0);
+    p.out
 }
 
-fn go(t: &Term, min: u32, names: &mut Vec<String>) -> String {
-    let spent = LEFT.with(|l| match l.get() {
-        Some(0) => true,
-        Some(n) => {
-            l.set(Some(n - 1));
-            false
+struct Printer {
+    left: usize,
+    names: Vec<String>,
+    out: String,
+}
+
+impl Printer {
+    fn wrap(&mut self, need: bool, write: impl FnOnce(&mut Self)) {
+        if need {
+            self.out.push('(');
         }
-        None => false,
-    });
-    if spent {
-        return "..".into();
-    }
-    let wrap = |need: bool, s: String| if need { format!("({s})") } else { s };
-    if let Some(n) = crate::arith::dest_numeral(t) {
-        return n.to_string();
-    }
-    let (head, args) = strip_app(t);
-    if let Kind::Const(n) = head.kind() {
-        if let (Some((prec, right, _)), [a, b]) = (infix(n), &args[..]) {
-            let (prec, op) = match &**n {
-                "=" if *a.ty() == Type::bool() => (2, "<=>"),
-                _ => (prec, &**n),
-            };
-            let left = go(a, if right { prec + 1 } else { prec }, names);
-            let rhs = go(b, if right { prec } else { prec + 1 }, names);
-            return wrap(prec < min, format!("{left} {op} {rhs}"));
+        write(self);
+        if need {
+            self.out.push(')');
         }
-        match (&**n, &args[..]) {
-            ("~", [a]) => return wrap(min > 10, format!("~{}", go(a, 11, names))),
-            ("COND", [c, a, b]) => {
-                let parts = [go(c, 0, names), go(a, 0, names), go(b, 0, names)];
-                return wrap(min > 0, format!("if {} then {} else {}", parts[0], parts[1], parts[2]));
+    }
+
+    fn binder(&mut self, op: &str, hint: &str, t: &Term, body: &Term, min: u32) {
+        let x = pick(hint, t, &self.names);
+        self.wrap(min > 0, |p| {
+            p.out.push_str(op);
+            p.out.push_str(&x);
+            p.out.push_str(". ");
+            p.names.push(x);
+            p.term(body, 0);
+            p.names.pop();
+        });
+    }
+
+    fn term(&mut self, t: &Term, min: u32) {
+        use std::fmt::Write;
+        if self.left == 0 {
+            self.out.push_str("..");
+            return;
+        }
+        self.left -= 1;
+        match t.kind() {
+            Kind::Var(n) => self.out.push_str(n),
+            Kind::Const(n) => self.wrap(infix(n).is_some(), |p| p.out.push_str(n)),
+            Kind::Bound(i) => match self.names.len().checked_sub(*i as usize + 1) {
+                Some(k) => self.out.push_str(&self.names[k]),
+                None => write!(self.out, "#{i}").unwrap(),
+            },
+            Kind::Abs(hint, body) => self.binder("\\", hint, t, body, min),
+            Kind::App(..) => match crate::arith::dest_numeral(t) {
+                Some(n) => write!(self.out, "{n}").unwrap(),
+                None => self.app(t, min),
+            },
+        }
+    }
+
+    fn app(&mut self, t: &Term, min: u32) {
+        let mut args = [t; 4];
+        let mut i = args.len();
+        let mut head = t;
+        while let Kind::App(f, x) = head.kind() {
+            if i == 0 {
+                let (f, xs) = strip_app(t);
+                return self.wrap(min >= 100, |p| p.application(&f, xs.iter()));
             }
-            ("!" | "?" | "@", [f]) => {
-                if let Kind::Abs(hint, body) = f.kind() {
-                    let x = pick(hint, t, names);
-                    names.push(x.clone());
-                    let text = format!("{n}{x}. {}", go(body, 0, names));
-                    names.pop();
-                    return wrap(min > 0, text);
+            i -= 1;
+            args[i] = x;
+            head = f;
+        }
+        let args = &args[i..];
+        if let Kind::Const(n) = head.kind() {
+            if let [a, b] = args {
+                if let Some((prec, right, _)) = infix(n) {
+                    let (prec, op) = match &**n {
+                        "=" if *a.ty() == Type::bool() => (2, "<=>"),
+                        _ => (prec, &**n),
+                    };
+                    return self.wrap(prec < min, |p| {
+                        p.term(a, if right { prec + 1 } else { prec });
+                        p.out.push(' ');
+                        p.out.push_str(op);
+                        p.out.push(' ');
+                        p.term(b, if right { prec } else { prec + 1 });
+                    });
                 }
             }
-            _ => {}
-        }
-    }
-    match t.kind() {
-        Kind::Var(n) => n.to_string(),
-        Kind::Const(n) => wrap(infix(n).is_some(), n.to_string()),
-        Kind::Bound(i) => {
-            let at = names.len().checked_sub(*i as usize + 1);
-            at.map_or(format!("#{i}"), |k| names[k].clone())
-        }
-        Kind::Abs(hint, body) => {
-            let x = pick(hint, t, names);
-            names.push(x.clone());
-            let text = format!("\\{x}. {}", go(body, 0, names));
-            names.pop();
-            wrap(min > 0, text)
-        }
-        Kind::App(..) => {
-            let mut text = go(&head, 100, names);
-            for a in &args {
-                text.push(' ');
-                text.push_str(&go(a, 100, names));
+            match (&**n, args) {
+                ("~", [a]) => return self.wrap(min > 10, |p| {
+                    p.out.push('~');
+                    p.term(a, 11);
+                }),
+                ("COND", [c, a, b]) => return self.wrap(min > 0, |p| {
+                    p.out.push_str("if ");
+                    p.term(c, 0);
+                    p.out.push_str(" then ");
+                    p.term(a, 0);
+                    p.out.push_str(" else ");
+                    p.term(b, 0);
+                }),
+                ("!" | "?" | "@", [f]) => {
+                    if let Kind::Abs(hint, body) = f.kind() {
+                        return self.binder(n, hint, t, body, min);
+                    }
+                }
+                _ => {}
             }
-            wrap(min >= 100, text)
+        }
+        self.wrap(min >= 100, |p| p.application(head, args.iter().copied()));
+    }
+
+    fn application<'a>(&mut self, head: &Term, args: impl Iterator<Item = &'a Term>) {
+        self.term(head, 100);
+        for x in args {
+            self.out.push(' ');
+            self.term(x, 100);
         }
     }
 }
@@ -606,4 +742,52 @@ fn pick(hint: &str, t: &Term, names: &[String]) -> String {
         x.push('\'');
     }
     x
+}
+
+#[cfg(test)]
+mod display_tests {
+    use super::*;
+
+    #[test]
+    fn precedences_binders_and_truncation_share_one_traversal() -> Res<()> {
+        let mut script = crate::script::Script::new()?;
+        script.load("define COND c (a:'a) b = @x. ((c <=> T) ==> x = a) /\\ ((c <=> F) ==> x = b);")?;
+        for (s, expected) in [
+            ("!x. !y. x /\\ y ==> x \\/ y", "!x. !y. x /\\ y ==> x \\/ y"),
+            ("(p /\\ q) /\\ r", "(p /\\ q) /\\ r"),
+            ("p /\\ (q /\\ r)", "p /\\ q /\\ r"),
+            ("~(p \\/ q)", "~(p \\/ q)"),
+            ("(p <=> q) ==> r", "(p <=> q) ==> r"),
+            ("(\\p. p) (x /\\ y)", "(\\p. p) (x /\\ y)"),
+            ("f a b c d e (g x y)", "f a b c d e (g x y)"),
+            ("f (if p then a else b)", "f (if p then a else b)"),
+            ("?p. !p. p", "?p. !p'. p'"),
+        ] {
+            let t = term(s)?;
+            assert_eq!(show(&t), expected);
+            assert_eq!(show_short(&t, 100), expected);
+            assert_eq!(show_short(&t, 0), "..");
+            assert_eq!(show(&t), expected);
+        }
+        let t = term("!p. p /\\ ~p")?;
+        for (n, expected) in ["..", "!p. ..", "!p. .. /\\ ..", "!p. p /\\ ..", "!p. p /\\ ~..", "!p. p /\\ ~p"].into_iter().enumerate() {
+            assert_eq!(show_short(&t, n), expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn numeric_literals_take_one_node_each() -> Res<()> {
+        let mut script = crate::script::Script::new()?;
+        for text in [include_str!("../theories/bool.thy"), include_str!("../theories/num.thy")] {
+            script.load(text)?;
+        }
+        script.load("define BIT0 n = n + n;\ndefine BIT1 n = SUC (n + n);")?;
+        let big = crate::arith::mk_numeral(u128::MAX)?;
+        let zero = crate::arith::mk_numeral(0)?;
+        let eq = Term::eq(&zero, &big)?;
+        assert_eq!(show_short(&eq, 2), "0 = ..");
+        assert_eq!(show_short(&eq, 3), format!("0 = {}", u128::MAX));
+        Ok(())
+    }
 }

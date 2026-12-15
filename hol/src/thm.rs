@@ -1,4 +1,4 @@
-use crate::term::{Kind, Name, Term, Type, SIG};
+use crate::term::{Equation, Kind, Name, Term, Type, SIG};
 use crate::Res;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -26,9 +26,15 @@ pub enum Step {
 }
 
 #[derive(Debug)]
+enum Conclusion {
+    Proposition(Term),
+    Equation(Equation),
+}
+
+#[derive(Debug)]
 struct Inner {
     hyps: Hyps,
-    concl: Term,
+    concl: Conclusion,
     step: Step,
 }
 
@@ -69,6 +75,14 @@ fn none() -> Hyps {
 }
 
 fn thm(hyps: Hyps, concl: Term, step: Step) -> Thm {
+    make(hyps, Conclusion::Proposition(concl), step)
+}
+
+fn equation(hyps: Hyps, l: &Term, r: &Term, step: Step) -> Res<Thm> {
+    Ok(make(hyps, Conclusion::Equation(Equation::new(l, r)?), step))
+}
+
+fn make(hyps: Hyps, concl: Conclusion, step: Step) -> Thm {
     MADE.with(|m| m.set(m.get() + 1));
     Thm(crate::allocate(Inner { hyps, concl, step }))
 }
@@ -80,39 +94,63 @@ fn union(a: &Hyps, b: &Hyps) -> Hyps {
     if a.is_empty() {
         return b.clone();
     }
-    let mut out = a.to_vec();
-    for t in b.iter() {
+    if b.len() >= 16 && a.len().saturating_add(b.len()) >= 96 {
+        if a.starts_with(b) {
+            return a.clone();
+        }
+        let mut known = std::collections::HashSet::<&Term, crate::term::FxBuild>::default();
+        known.reserve(a.len() + b.len());
+        known.extend(a.iter());
+        let mut extra = b.iter().filter(|t| known.insert(t));
+        let Some(first) = extra.next() else { return a.clone() };
+        let mut out = Vec::with_capacity(a.len() + b.len());
+        out.extend_from_slice(a);
+        out.push(first.clone());
+        out.extend(extra.cloned());
+        return out.into();
+    }
+    let Some(i) = b.iter().position(|t| !a.contains(t)) else { return a.clone() };
+    let mut out = Vec::with_capacity(a.len() + b.len() - i);
+    out.extend_from_slice(a);
+    out.push(b[i].clone());
+    for t in &b[i + 1..] {
         if !out.contains(t) {
             out.push(t.clone());
         }
     }
-    match out.len() == a.len() {
-        true => a.clone(),
-        false => Rc::from(out),
-    }
+    out.into()
 }
 
 fn without(a: &Hyps, t: &Term) -> Hyps {
-    match a.iter().any(|h| h == t) {
-        true => Rc::from(a.iter().filter(|h| *h != t).cloned().collect::<Vec<_>>()),
-        false => a.clone(),
+    let Some(i) = a.iter().position(|h| h == t) else { return a.clone() };
+    if a.len() == 1 {
+        return none();
     }
+    let mut out = Vec::with_capacity(a.len() - 1);
+    out.extend_from_slice(&a[..i]);
+    out.extend(a[i + 1..].iter().filter(|h| *h != t).cloned());
+    out.into()
 }
 
 fn mapped(a: &Hyps, f: impl Fn(&Term) -> Term) -> Hyps {
-    if a.is_empty() {
-        return a.clone();
-    }
-    let mut out: Vec<Term> = vec![];
-    for h in a.iter() {
+    let mut out = None;
+    for (i, h) in a.iter().enumerate() {
         let t = f(h);
-        if !out.contains(&t) {
-            out.push(t);
+        if out.is_none() && h.key() == t.key() {
+            continue;
+        }
+        let new = out.get_or_insert_with(|| {
+            let mut terms = Vec::with_capacity(a.len());
+            terms.extend_from_slice(&a[..i]);
+            terms
+        });
+        if !new.contains(&t) {
+            new.push(t);
         }
     }
-    match out.len() == a.len() && out.iter().zip(a.iter()).all(|(x, y)| x == y) {
-        true => a.clone(),
-        false => Rc::from(out),
+    match out {
+        Some(terms) if terms.as_slice() != a.as_ref() => terms.into(),
+        _ => a.clone(),
     }
 }
 
@@ -121,8 +159,22 @@ impl Thm {
         &self.0.hyps
     }
 
+    pub fn statement(&self) -> (Term, Rc<[Term]>) {
+        (self.concl().clone(), self.0.hyps.clone())
+    }
+
     pub fn concl(&self) -> &Term {
-        &self.0.concl
+        match &self.0.concl {
+            Conclusion::Proposition(t) => t,
+            Conclusion::Equation(eq) => eq.term(),
+        }
+    }
+
+    pub fn dest_eq(&self) -> Option<(&Term, &Term)> {
+        match &self.0.concl {
+            Conclusion::Proposition(t) => t.dest_eq(),
+            Conclusion::Equation(eq) => Some(eq.sides()),
+        }
     }
 
     pub fn step(&self) -> &Step {
@@ -148,11 +200,11 @@ impl Thm {
     }
 
     fn sides(&self) -> Res<(&Term, &Term)> {
-        self.concl().dest_eq().ok_or_else(|| "expected an equation".into())
+        self.dest_eq().ok_or_else(|| "expected an equation".into())
     }
 
     pub fn refl(t: &Term) -> Res<Thm> {
-        Ok(thm(none(), Term::eq(t, t)?, Step::Refl(t.clone())))
+        equation(none(), t, t, Step::Refl(t.clone()))
     }
 
     pub fn trans(a: &Thm, b: &Thm) -> Res<Thm> {
@@ -160,14 +212,24 @@ impl Thm {
         if m != n {
             return Err("trans: the middle terms differ".into());
         }
-        let concl = Term::eq(l, r)?;
-        Ok(thm(union(&a.0.hyps, &b.0.hyps), concl, Step::Trans(a.clone(), b.clone())))
+        if m.key() == n.key() {
+            if matches!(a.step(), Step::Refl(_)) {
+                return Ok(b.clone());
+            }
+            if matches!(b.step(), Step::Refl(_)) {
+                return Ok(a.clone());
+            }
+        }
+        equation(union(&a.0.hyps, &b.0.hyps), l, r, Step::Trans(a.clone(), b.clone()))
     }
 
     pub fn comb(a: &Thm, b: &Thm) -> Res<Thm> {
         let ((f, g), (x, y)) = (a.sides()?, b.sides()?);
-        let concl = Term::eq(&Term::app(f, x)?, &Term::app(g, y)?)?;
-        Ok(thm(union(&a.0.hyps, &b.0.hyps), concl, Step::Comb(a.clone(), b.clone())))
+        let left = Term::app(f, x)?;
+        if matches!(a.step(), Step::Refl(_)) && matches!(b.step(), Step::Refl(_)) {
+            return Self::refl(&left);
+        }
+        equation(union(&a.0.hyps, &b.0.hyps), &left, &Term::app(g, y)?, Step::Comb(a.clone(), b.clone()))
     }
 
     pub fn abs(x: &Term, a: &Thm) -> Res<Thm> {
@@ -175,14 +237,17 @@ impl Thm {
         if a.hyps().iter().any(|h| h.has_free(x)) {
             return Err("abs: the variable is free in a hypothesis".into());
         }
-        let concl = Term::eq(&Term::abs(x, l)?, &Term::abs(x, r)?)?;
-        Ok(thm(a.0.hyps.clone(), concl, Step::Abs(x.clone(), a.clone())))
+        let left = Term::abs(x, l)?;
+        if matches!(a.step(), Step::Refl(_)) {
+            return Self::refl(&left);
+        }
+        equation(a.0.hyps.clone(), &left, &Term::abs(x, r)?, Step::Abs(x.clone(), a.clone()))
     }
 
     pub fn beta(t: &Term) -> Res<Thm> {
         t.closed()?;
         let Kind::App(f, x) = t.kind() else { return Err("beta: expected a redex".into()) };
-        Ok(thm(none(), Term::eq(t, &f.open(x)?)?, Step::Beta(t.clone())))
+        equation(none(), t, &f.open(x)?, Step::Beta(t.clone()))
     }
 
     pub fn assume(t: &Term) -> Res<Thm> {
@@ -190,7 +255,7 @@ impl Thm {
         if *t.ty() != Type::bool() {
             return Err("assume: expected a proposition".into());
         }
-        Ok(thm(Rc::from(vec![t.clone()]), t.clone(), Step::Assume(t.clone())))
+        Ok(thm(Rc::new([t.clone()]), t.clone(), Step::Assume(t.clone())))
     }
 
     pub fn eq_mp(a: &Thm, b: &Thm) -> Res<Thm> {
@@ -198,24 +263,32 @@ impl Thm {
         if l != b.concl() {
             return Err("eq_mp: the propositions differ".into());
         }
+        if l.key() == b.concl().key() && matches!(a.step(), Step::Refl(_)) {
+            return Ok(b.clone());
+        }
         Ok(thm(union(&a.0.hyps, &b.0.hyps), r.clone(), Step::EqMp(a.clone(), b.clone())))
     }
 
     pub fn deduct(a: &Thm, b: &Thm) -> Res<Thm> {
         let hyps = union(&without(&a.0.hyps, b.concl()), &without(&b.0.hyps, a.concl()));
-        let concl = Term::eq(a.concl(), b.concl())?;
-        Ok(thm(hyps, concl, Step::Deduct(a.clone(), b.clone())))
+        equation(hyps, a.concl(), b.concl(), Step::Deduct(a.clone(), b.clone()))
     }
 
     pub fn inst_type(map: &[(Name, Type)], a: &Thm) -> Res<Thm> {
         map.iter().try_for_each(|(_, t)| t.check())?;
+        if map.is_empty() {
+            return Ok(a.clone());
+        }
+        if let Step::Refl(t) = a.step() {
+            return Self::refl(&t.retype(map));
+        }
         let hyps = mapped(&a.0.hyps, |h| h.retype(map));
         Ok(thm(hyps, a.concl().retype(map), Step::InstType(map.to_vec(), a.clone())))
     }
 
     pub fn compute(code: &Rc<crate::compute::Code>, t: &Term) -> Res<Thm> {
         let v = code.eval(t)?;
-        Ok(thm(none(), Term::eq(t, &v)?, Step::Compute(code.clone(), t.clone())))
+        equation(none(), t, &v, Step::Compute(code.clone(), t.clone()))
     }
 
     pub fn inst(map: &[(Term, Term)], a: &Thm) -> Res<Thm> {
@@ -225,6 +298,12 @@ impl Thm {
             if !matches!(x.kind(), Kind::Var(_)) || x.ty() != t.ty() {
                 return Err("inst: bad substitution".into());
             }
+        }
+        if map.is_empty() {
+            return Ok(a.clone());
+        }
+        if let Step::Refl(t) = a.step() {
+            return Self::refl(&t.replace(map));
         }
         let hyps = mapped(&a.0.hyps, |h| h.replace(map));
         Ok(thm(hyps, a.concl().replace(map), Step::Inst(map.to_vec(), a.clone())))
@@ -399,5 +478,57 @@ pub fn infinity_axiom() -> Res<Thm> {
 impl Drop for Inner {
     fn drop(&mut self) {
         crate::release::<Self>();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_unions_match_first_occurrence_order_and_keep_logical_equality() -> Res<()> {
+        let term = |i: usize| Term::var(&format!("h{i}"), Type::bool());
+        for (n, m) in [(1, 95), (80, 15), (80, 16), (96, 129), (512, 512)] {
+            let a: Hyps = (0..n).map(term).collect::<Res<Vec<_>>>()?.into();
+            for offset in [0, n / 2, n, 2 * n] {
+                let b: Hyps = (offset..offset + m).rev().map(term).collect::<Res<Vec<_>>>()?.into();
+                let mut expected = a.to_vec();
+                for t in b.iter() {
+                    if !expected.contains(t) {
+                        expected.push(t.clone());
+                    }
+                }
+                let got = union(&a, &b);
+                assert_eq!(got.as_ref(), expected.as_slice());
+                if expected.len() == n {
+                    assert!(Rc::ptr_eq(&got, &a));
+                }
+                assert!(Rc::ptr_eq(&union(&got, &a), &got));
+                assert!(Rc::ptr_eq(&union(&got, &b), &got));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn hypothesis_sets_preserve_order_and_collapse_substitutions() -> Res<()> {
+        let p = Term::var("p", Type::bool())?;
+        let q = Term::var("q", Type::bool())?;
+        let r = Term::var("r", Type::bool())?;
+        let basic: Hyps = Rc::new([p.clone(), q.clone()]);
+        let sub: Hyps = Rc::new([q.clone(), p.clone()]);
+        assert!(Rc::ptr_eq(&union(&basic, &sub), &basic));
+        assert!(Rc::ptr_eq(&mapped(&basic, Clone::clone), &basic));
+        assert!(Rc::ptr_eq(&without(&basic, &r), &basic));
+        let extra: Hyps = Rc::new([q.clone(), r.clone(), p.clone()]);
+        let all = union(&basic, &extra);
+        assert_eq!(&*all, &[p.clone(), q.clone(), r.clone()]);
+        assert_eq!(&*without(&all, &q), &[p.clone(), r.clone()]);
+        let left = mapped(&all, |x| if x == &q { p.clone() } else { x.clone() });
+        assert_eq!(&*left, &[p.clone(), r.clone()]);
+        let right = mapped(&all, |x| if x == &p { r.clone() } else { x.clone() });
+        assert_eq!(&*right, &[r, q]);
+        assert!(without(&Thm::assume(&p)?.0.hyps, &p).is_empty());
+        Ok(())
     }
 }

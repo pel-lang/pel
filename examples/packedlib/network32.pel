@@ -1,0 +1,7 @@
+pub fn network32(i: usize, data: &[u8]) -> (r: usize)
+    requires i + 5 <= data.len()
+    ensures r == data[i + 1] * 16777216 + data[i + 2] * 65536 + data[i + 3] * 256 + data[i + 4]
+{
+    return (((data[i + 1] as usize) * 256 + (data[i + 2] as usize)) * 256
+        + (data[i + 3] as usize)) * 256 + (data[i + 4] as usize);
+}

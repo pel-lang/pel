@@ -1,3 +1,5 @@
+pub(crate) mod image;
+
 use pel_optimizer::{optimize, Level};
 pub use pel_optimizer::{choice, decode_extended, registers, rotated, Choice, Hints, Leaf};
 
@@ -30,6 +32,14 @@ pub(crate) fn instructions(name: &str, printed: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+pub(crate) fn sep_bulk() -> bool {
+    wide_homes() || std::env::var("PEL_SEP_BULK").as_deref() == Ok("1")
+}
+
+pub(crate) fn wide_homes() -> bool {
+    std::env::var("PEL_OPT").as_deref() == Ok("registers")
+}
+
 pub(crate) fn shorter(
     code: &str,
     name: &str,
@@ -45,19 +55,33 @@ pub(crate) fn shorter(
         Ok("basic") => Level::Basic,
         Ok("flow") => Level::Flow,
         Ok("integer") if crate::sepgen::chosen() && !hints.scalar => Level::Flow,
+        Ok("bulk" | "copies" | "registers") if sep_bulk() && crate::sepgen::chosen() && !hints.scalar && hints.leaf.is_some() => Level::FlowBulk,
         _ if crate::sepgen::chosen() && !hints.scalar => Level::FlowLoop,
         _ if crate::sepgen::chosen() => Level::Integer,
         Ok("integer") => Level::Integer,
-        _ => Level::Loop,
+        Ok("inline" | "loop") => Level::Loop,
+        Ok("packed") => Level::Packed,
+        Ok("bulk" | "copies" | "registers") => Level::Bulk,
+        _ => Level::Stores,
     };
-    let pair = optimize(input, hints, level, wide())?;
-    let (plain, marked) = if matches!(level, Level::Integer | Level::FlowLoop)
+    let reuse = !timing && crate::sepgen::chosen() && std::env::var("PEL_REUSE_REGS").as_deref() == Ok("1");
+    pel_optimizer::quiet_marks(!timing && (wide_homes() || std::env::var("PEL_MARKS").as_deref() == Ok("quiet")));
+    let forward = !timing && std::env::var("PEL_FORWARD").as_deref() == Ok("1");
+    let fused = match std::env::var("PEL_FUSE").as_deref() {
+        Ok("1") if !timing => 1,
+        Err(_) if !timing && wide_homes() => 1,
+        Ok("2") if !timing => 2,
+        _ => 0,
+    };
+    let choose = |pass| pel_optimizer::optimize_fused(input, hints, pass, wide(), reuse, fused, forward);
+    let pair = choose(level)?;
+    let (plain, marked) = if matches!(level, Level::Integer | Level::FlowLoop | Level::FlowBulk)
         && crate::sepgen::chosen()
         && crate::reflectgen::on()
         && pair.0.len() >= crate::reflectgen::min()
         && (pair.0.iter().any(|op| op.starts_with("Ext ")) || rotated(&pair.0).is_some())
     {
-        optimize(input, hints, Level::Flow, wide())?
+        choose(Level::Flow)?
     } else {
         pair
     };

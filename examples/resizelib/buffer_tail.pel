@@ -1,0 +1,15 @@
+pub fn buffer_tail<T>(s: &mut [T], p: usize, n: usize, k: usize) -> (r: usize)
+    requires p + n <= s.len()
+    ensures
+        k <= s.len() - p ==> r == k,
+        k > s.len() - p ==> r == n,
+        forall j in 0..s.len(): s[j] == old(s)[j]
+{
+    with prefix = s.alloc(p) {
+        with a = s.alloc(n) {
+            with q = s.resize(a, k) {
+                return q.len();
+            } else { return a.len(); }
+        } else { return 0; }
+    } else { return 0; }
+}

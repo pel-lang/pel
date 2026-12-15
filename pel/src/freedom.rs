@@ -224,20 +224,38 @@ struct Unique {
 }
 
 fn output_offsets(f: &FnDef, owner: &str, ins: &[(String, String)]) -> Vec<String> {
-    let mut offsets = vec![];
-    for e in &f.ensures {
-        let ExprKind::Quant(true, key, _, _, prop) = &e.kind else { continue };
-        let ExprKind::Bin("==", left, right) = &prop.kind else { continue };
-        for read in [left, right] {
-            let ExprKind::Index(a, index) = &read.kind else { continue };
-            if !matches!(&a.kind, ExprKind::Var(x) if x == owner) {
-                continue;
+    fn clauses<'a>(expr: &'a Expr, atoms: &mut Vec<&'a Expr>) {
+        match &expr.kind {
+            ExprKind::Bin("==>", _, body) => clauses(body, atoms),
+            ExprKind::Bin("&&", a, b) => {
+                clauses(a, atoms);
+                clauses(b, atoms);
             }
-            let ExprKind::Bin("+", i, j) = &index.kind else { continue };
-            for (var, step) in [(i, j), (j, i)] {
-                if matches!(&var.kind, ExprKind::Var(x) if x == key) && !mentions(step, key) {
-                    if let Some(s) = lower(step, None, ins).filter(|s| s != "0" && !offsets.contains(s)) {
-                        offsets.push(s);
+            _ => atoms.push(expr),
+        }
+    }
+    let mut offsets = vec![];
+    let mut conditions = vec![];
+    for e in &f.ensures {
+        clauses(e, &mut conditions);
+    }
+    for e in conditions {
+        let ExprKind::Quant(true, key, _, _, prop) = &e.kind else { continue };
+        let mut equalities = vec![];
+        clauses(prop, &mut equalities);
+        for equality in equalities {
+            let ExprKind::Bin("==", left, right) = &equality.kind else { continue };
+            for read in [left, right] {
+                let ExprKind::Index(a, index) = &read.kind else { continue };
+                if !matches!(&a.kind, ExprKind::Var(x) if x == owner) {
+                    continue;
+                }
+                let ExprKind::Bin("+", i, j) = &index.kind else { continue };
+                for (var, step) in [(i, j), (j, i)] {
+                    if matches!(&var.kind, ExprKind::Var(x) if x == key) && !mentions(step, key) {
+                        if let Some(s) = lower(step, None, ins).filter(|s| s != "0" && !offsets.contains(s)) {
+                            offsets.push(s);
+                        }
                     }
                 }
             }
@@ -367,6 +385,13 @@ fn uniques(j: &Job) -> Res<Vec<Unique>> {
         }
         let offsets = output_offsets(&j.f, x, &ins);
         if !offsets.is_empty() {
+            if src.contains("==> (!") {
+                let args = offsets.iter().map(|s| format!(" \"{s}\"")).collect::<String>();
+                c.proof = format!(
+                    "  {{ {} | {{ unfold [{}]; {ones}guarded_unique{args} }} }}",
+                    c.proof.trim(), defs.join(", ")
+                );
+            }
             let shifted: String = offsets.iter().map(|k| format!("each_at \"DIFF i ({k})\" f; ")).collect();
             c.proof = format!(
                 "  {{ {} | {{ unfold [{definitions}]; {ones}{roles}intro; each_at \"i\" f; {shifted}diffs; close }} | {{ unfold [{definitions}]; {ones}{roles}intro; {shifted}diffs; auto }} }}",

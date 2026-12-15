@@ -137,7 +137,7 @@ class Suite:
         self.run("cc", "-target", cpu + "-linux-gnu", *common, "-DPEL_FREESTANDING", "-ffreestanding",
                  "-fno-stack-protector", "-c",
                  src, "-o", obj)
-        self.run(linker, "-flavor", "gnu", "-m", machine, "-static", "-o", guest, obj,
+        self.run(linker, "-flavor", "gnu", "-m", machine, "-static", "--fatal-warnings", "-o", guest, obj,
                  linux / archive, env={"DYLD_LIBRARY_PATH": str(sysroot / "lib")})
         hosts.append(guest)
         self.guests.append((out, guest, b"", b"", mode))
@@ -1887,9 +1887,24 @@ PHASES["codegen"] = CODEGEN["codegen"]
 PHASES["integer"] = CODEGEN["integer"]
 PHASES["loop"] = CODEGEN["rotation"]
 PHASES["compose"] = CODEGEN["composition"]
+PHASES["packed"] = CODEGEN["packed"]
+PHASES["stores"] = CODEGEN["stores"]
+PHASES["ranges"] = CODEGEN["ranges"]
+PHASES["bulk"] = CODEGEN["bulk"]
+PHASES["resize"] = CODEGEN["resize"]
+PHASES["vector"] = CODEGEN["vector"]
+PHASES["sequence"] = CODEGEN["sequence"]
+PHASES["reserve"] = CODEGEN["reserve"]
+PHASES["batch"] = CODEGEN["batch"]
+PHASES["within"] = CODEGEN["within"]
+PHASES["homes"] = CODEGEN["homes"]
 FEATURES = dict(LANGUAGE["FEATURES"], region=REGIONS["region_loop"], calls=CALLS["call_loop"],
                 transitions=ATOMICS["transitions"], atomic=ATOMICS["atomic_loop"], codegen=CODEGEN["codegen_loop"],
-                integer=CODEGEN["integer_loop"], loop=CODEGEN["rotation_loop"], compose=CODEGEN["composition_loop"])
+                integer=CODEGEN["integer_loop"], loop=CODEGEN["rotation_loop"], compose=CODEGEN["composition_loop"],
+                packed=CODEGEN["packed_loop"], stores=CODEGEN["stores_loop"], ranges=CODEGEN["ranges_loop"],
+                bulk=CODEGEN["bulk_loop"], resize=CODEGEN["resize_loop"], vector=CODEGEN["vector_loop"],
+                sequence=CODEGEN["sequence_loop"], reserve=CODEGEN["reserve_loop"], batch=CODEGEN["batch_loop"],
+                within=CODEGEN["within_edit_loop"])
 
 
 def main():
@@ -1947,16 +1962,18 @@ def main():
             print(f"Passed {name} in {elapsed}s", flush=True)
             return name, data, local
 
+        receiver_phases = []
         with ThreadPoolExecutor(max_workers=min(args.workers, len(names))) as pool:
             for name, data, local in pool.map(phase, names):
                 report[name] = data
                 suite.guests.extend(local.guests)
                 suite.receivers.extend(local.receivers)
+                receiver_phases.extend([name] * len(local.receivers))
                 suite.services.extend(local.services)
                 suite.regions.extend(local.regions)
                 suite.atomics.extend(local.atomics)
                 suite.builds.extend(local.builds)
-                suite.commands.extend(local.commands)
+                suite.commands.extend(dict(c, phase=name) for c in local.commands)
                 require(suite.features.keys().isdisjoint(local.features), "duplicate feature measurements")
                 suite.features.update(local.features)
         for feature in suite.features.values():
@@ -1967,9 +1984,10 @@ def main():
         report["linux_atomics"] = [r for _, _, r, _ in suite.atomics]
         report["linux_regions"] = [r for _, _, r, _ in suite.regions]
         report["linux_services"] = [r for _, _, _, r, _ in suite.services]
-        report["linux_receivers"] = [dict(name=r["name"], policy_sha256=r["policy_sha256"],
-                                           exports=len(r["exports"]), linked=len(r["linked"]))
-                                    for _, _, r in suite.receivers]
+        report["linux_receivers"] = [dict(name=r["name"], phase=p, policy_sha256=r["policy_sha256"],
+                                           exports=len(r["exports"]), linked=len(r["linked"]),
+                                           images=[x["sha256"] for x in r["linked"]])
+                                    for p, (_, _, r) in zip(receiver_phases, suite.receivers, strict=True)]
         if suite.guests and not suite.kernel:
             print("Linux binaries linked only. Supply PEL_LINUX_KERNEL to run them.")
         report["commands"] = suite.commands

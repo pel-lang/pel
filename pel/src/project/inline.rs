@@ -27,7 +27,7 @@ fn scalar(t: &Type) -> bool {
     matches!(t, Type::Name(name, None) if name == "usize")
 }
 
-fn eligible(f: &FnDef) -> bool {
+fn ordinary(f: &FnDef) -> bool {
     f.public
         && !f.ghost
         && (!f.trusted || f.body.is_none())
@@ -43,6 +43,10 @@ fn eligible(f: &FnDef) -> bool {
         && f.checks.is_empty()
         && f.uses.is_empty()
         && f.params.len() <= 8
+}
+
+fn eligible(f: &FnDef) -> bool {
+    ordinary(f)
         && f.params.iter().all(|(_, ty)| scalar(ty))
         && f.result.as_ref().is_some_and(|(_, ty)| scalar(ty))
 }
@@ -120,21 +124,186 @@ impl Expansion<'_> {
     }
 }
 
+fn passes(expr: &Expr, from: &(String, Type), to: &Type) -> bool {
+    let var = |e: &Expr| matches!(&e.kind, ExprKind::Var(x) if x == &from.0);
+    if var(expr) {
+        return &from.1 == to;
+    }
+    let (ExprKind::Cast(e, name), Type::Name(src, None), Type::Name(dst, None)) =
+        (&expr.kind, &from.1, to)
+    else {
+        return false;
+    };
+    var(e)
+        && name == dst
+        && matches!(src.as_str(), "u64" | "usize")
+        && matches!(dst.as_str(), "u64" | "usize")
+}
+
+fn forwards(f: &FnDef, target: &FnDef, narrow: bool) -> Option<()> {
+    let expr = match f.body.as_deref()? {
+        [Stmt {
+            kind: StmtKind::Return(e),
+            ..
+        }] => e,
+        [Stmt {
+            kind: StmtKind::Let(false, x, _, e),
+            ..
+        }, Stmt {
+            kind: StmtKind::Return(r),
+            ..
+        }] if matches!(&r.kind, ExprKind::Var(y) if x == y) => e,
+        _ => return None,
+    };
+    let ExprKind::Call(name, args) = &expr.kind else {
+        return None;
+    };
+    if name != &target.name
+        || f.result.as_ref()?.1 != target.result.as_ref()?.1
+        || args.len() != f.params.len()
+        || args.len() != target.params.len()
+    {
+        return None;
+    }
+    let (mut args, mut params, mut other) = (&args[..], &f.params[..], &target.params[..]);
+    if narrow {
+        let ExprKind::Cast(e, cast) = &args.last()?.kind else {
+            return None;
+        };
+        let (x, Type::Name(from, None)) = params.last()? else {
+            return None;
+        };
+        let (_, Type::Name(to, None)) = other.last()? else {
+            return None;
+        };
+        if !matches!(from.as_str(), "usize" | "u64")
+            || to != "u8"
+            || cast != to
+            || !matches!(&e.kind, ExprKind::Var(y) if y == x)
+        {
+            return None;
+        }
+        args = &args[..args.len() - 1];
+        params = &params[..params.len() - 1];
+        other = &other[..other.len() - 1];
+    }
+    args.iter()
+        .zip(params)
+        .zip(other)
+        .all(|((expr, from), (_, to))| passes(expr, from, to))
+        .then_some(())
+}
+
+fn byte_face(unit: &Unit) -> Option<(String, String)> {
+    let mut face = unit.face.clone();
+    let [Item::Fn(f)] = &mut face[..] else {
+        return None;
+    };
+    let (name, ty) = f.params.last_mut()?;
+    let ExprKind::Bin("<", a, limit) = &f.requires.first()?.kind else {
+        return None;
+    };
+    if !matches!(&a.kind, ExprKind::Var(x) if x == name)
+        || !matches!(&limit.kind, ExprKind::Num(256))
+        || !matches!(ty, Type::Name(src, None) if matches!(src.as_str(), "usize" | "u64"))
+        || f.requires.len() < 2
+    {
+        return None;
+    }
+    f.requires.remove(0);
+    *ty = Type::Name("u8".into(), None);
+    let item = crate::modular::interface(&face, &[]).ok()?;
+    let layout = crate::modular::shape(&face, &item).ok()?;
+    Some((item, layout))
+}
+
+pub(super) fn forward<'a>(
+    units: &'a [Unit],
+    faces: &[String],
+    shapes: &[String],
+    graph: &HashMap<&str, crate::modular::Component>,
+) -> Option<&'a str> {
+    candidate(units, faces, shapes, graph, false)
+}
+
+pub(super) fn candidate<'a>(
+    units: &'a [Unit],
+    faces: &[String],
+    shapes: &[String],
+    graph: &HashMap<&str, crate::modular::Component>,
+    narrow: bool,
+) -> Option<&'a str> {
+    let [leaf, main] = units else {
+        return None;
+    };
+    if main.name != "main"
+        || main.calls.as_slice() != [leaf.name.as_str()]
+        || !leaf.calls.is_empty()
+        || graph.get(leaf.name.as_str())?.frame.is_some()
+    {
+        return None;
+    }
+    for u in units {
+        let info = graph.get(u.name.as_str())?;
+        if !concrete(u)
+            || info.cycle
+            || info.depth != 0
+            || info.events
+            || info.convention.is_some()
+            || !ordinary(public(&u.items).first()?)
+            || !ordinary(public(&u.face).first()?)
+        {
+            return None;
+        }
+    }
+    forwards(
+        public(&main.items).first()?,
+        public(&leaf.items).first()?,
+        narrow,
+    )?;
+    let prefix = format!("pel_{}_", leaf.name);
+    let [physical, logical] = faces else {
+        return None;
+    };
+    let [layout, shape] = shapes else { return None };
+    let adjusted;
+    let (target, region) = if narrow {
+        if !super::values(main).ok()?.is_empty()
+            || !super::values(leaf).ok()?.is_empty()
+            || *logical != crate::modular::interface(&main.face, &[]).ok()?
+            || *shape != crate::modular::shape(&main.face, logical).ok()?
+        {
+            return None;
+        }
+        adjusted = byte_face(main)?;
+        (&adjusted.0, &adjusted.1)
+    } else {
+        (logical, shape)
+    };
+    (physical.replace(&prefix, "pel_main_") == *target
+        && layout.replace(&prefix, "pel_main_") == *region)
+        .then_some(leaf.name.as_str())
+}
+
+fn concrete(u: &Unit) -> bool {
+    u.name != NAME
+        && !u.generated
+        && !u.again
+        && u.given.is_none()
+        && !u.trusted
+        && u.back.is_none()
+        && u.cycle.is_empty()
+        && u.items.len() == 1
+        && u.face.len() == 1
+}
+
 fn expand(units: &[Unit]) -> Option<Unit> {
     if units.len() < 2 || units.len() > MAX_CALLS {
         return None;
     }
     let mut functions = HashMap::new();
     for u in units {
-        if u.name == NAME
-            || u.again
-            || u.given.is_some()
-            || u.trusted
-            || u.back.is_some()
-            || !u.cycle.is_empty()
-            || u.items.len() != 1
-            || u.face.len() != 1
-        {
+        if !concrete(u) {
             return None;
         }
         let f = *public(&u.items).first()?;
@@ -297,6 +466,179 @@ mod tests {
         let mut trusted = helper;
         trusted.trusted = true;
         assert!(expand(&[trusted, entry]).is_none());
+    }
+
+    #[test]
+    fn shared_and_mutable_views_need_identical_forwarding() {
+        fn pair(body: &str) -> [Unit; 2] {
+            let make_unit = |name: &str, body: &str| {
+                let src = format!(
+                    "pub fn {name}(s: &mut [u8], src: &[u8], i: usize, n: usize) -> (r: usize)
+                     requires i < s.len(), i < src.len()
+                     ensures r == n, s[i] == src[i] {{ {body} }}"
+                );
+                super::super::unit(name, "unit.pel", &src, None, None, &[], &[]).unwrap()
+            };
+            [
+                make_unit("assign", "s[i] = src[i]; return n;"),
+                make_unit("main", body),
+            ]
+        }
+
+        let valid = pair("let value = assign(s, src, i, n); return value;");
+        let interface = valid
+            .each_ref()
+            .map(|u| crate::modular::interface(&u.face, &[]).unwrap());
+        let layout = [0, 1].map(|i| crate::modular::shape(&valid[i].face, &interface[i]).unwrap());
+        let mut graph = HashMap::from_iter(valid.iter().map(|u| {
+            (
+                u.name.as_str(),
+                crate::modular::Component {
+                    calls: u.calls.clone(),
+                    frame: (u.name == "main").then_some(0),
+                    depth: 0,
+                    cycle: false,
+                    events: false,
+                    convention: None,
+                },
+            )
+        }));
+        assert_eq!(forward(&valid, &interface, &layout, &graph), Some("assign"));
+        assert_eq!(
+            forward(
+                &pair("return assign(s, src, i, n);"),
+                &interface,
+                &layout,
+                &graph
+            ),
+            Some("assign")
+        );
+        for call in [
+            "return assign(s, src, n, i);",
+            "return assign(s, src, i, i);",
+            "return assign(s, src, i, n + 1);",
+            "let value = assign(s, src, i, n); return n;",
+            "let value = assign(s, src, i, n); s[i] = 0; return value;",
+        ] {
+            assert!(
+                forward(&pair(call), &interface, &layout, &graph).is_none(),
+                "{call}"
+            );
+        }
+        let mut other = layout.clone();
+        other[0].push('x');
+        assert!(forward(&valid, &interface, &other, &graph).is_none());
+        let mut contract = interface.clone();
+        contract[1].push('x');
+        assert!(forward(&valid, &contract, &layout, &graph).is_none());
+        for n in 0..6 {
+            let mut modified = valid.clone();
+            match n {
+                0 => modified[0].given = Some("machine".into()),
+                1 => modified[0].trusted = true,
+                2 => modified[1].again = true,
+                3 => modified[1].generated = true,
+                4 => modified[0].calls.push("other".into()),
+                _ => modified[0].back = Some("main".into()),
+            }
+            assert!(forward(&modified, &interface, &layout, &graph).is_none());
+        }
+        graph.get_mut("assign").unwrap().frame = Some(0);
+        assert!(forward(&valid, &interface, &layout, &graph).is_none());
+        graph.get_mut("assign").unwrap().frame = None;
+        graph.get_mut("main").unwrap().events = true;
+        assert!(forward(&valid, &interface, &layout, &graph).is_none());
+    }
+
+    #[test]
+    fn narrowing_requires_the_same_value_and_a_matching_range() {
+        fn forwarded(guard: &str, value: &str, parameter: &str, result: &str) -> bool {
+            let unit = |name: &str, ty: &str, requires: &str, ensures: &str, body: &str| {
+                let src = format!(
+                    "pub fn {name}(dst: &mut [u8], i: usize, v: {ty}) -> (r: usize)
+                     requires {requires}
+                     ensures {ensures} {{ {body} }}"
+                );
+                super::super::unit(name, "unit.pel", &src, None, None, &[], &[]).unwrap()
+            };
+            let leaf = unit(
+                "put",
+                "u8",
+                "i < dst.len()",
+                "r == i, dst[i] == v",
+                "dst[i] = v; return i;",
+            );
+            let main = unit(
+                "main",
+                parameter,
+                guard,
+                result,
+                &format!("return put(dst, i, {value});"),
+            );
+            let units = [leaf, main];
+            let faces = units
+                .each_ref()
+                .map(|u| crate::modular::interface(&u.face, &[]).unwrap());
+            let shapes = [0, 1].map(|i| crate::modular::shape(&units[i].face, &faces[i]).unwrap());
+            let graph = HashMap::from_iter(units.iter().map(|u| {
+                (
+                    u.name.as_str(),
+                    crate::modular::Component {
+                        calls: u.calls.clone(),
+                        frame: (u.name == "main").then_some(0),
+                        depth: 0,
+                        cycle: false,
+                        events: false,
+                        convention: None,
+                    },
+                )
+            }));
+            assert!(forward(&units, &faces, &shapes, &graph).is_none());
+            let mut wrong = shapes.clone();
+            wrong[1].push_str("extra");
+            assert!(candidate(&units, &faces, &wrong, &graph, true).is_none());
+            candidate(&units, &faces, &shapes, &graph, true) == Some("put")
+        }
+
+        let guard = "v < 256, i < dst.len()";
+        let expr = "v as u8";
+        let result = "r == i, dst[i] == v";
+        for ty in ["usize", "u64"] {
+            assert!(forwarded(guard, expr, ty, result));
+            for wrong in [
+                "i < dst.len()",
+                "v <= 256, i < dst.len()",
+                "v < 257, i < dst.len()",
+                "i < 256, i < dst.len()",
+                "v < 256, i < dst.len(), i < v",
+            ] {
+                assert!(!forwarded(wrong, expr, ty, result), "{wrong}");
+            }
+            for other in ["i as u8", "(v + 1) as u8", "0 as u8"] {
+                assert!(!forwarded(guard, other, ty, result), "{other}");
+            }
+            assert!(!forwarded(guard, expr, ty, "r == i, dst[i] == 0"));
+        }
+    }
+
+    #[test]
+    fn forwarding_casts_preserve_all_bits() {
+        let var = Expr {
+            line: 1,
+            kind: ExprKind::Var("x".into()),
+        };
+        let make = |name: &str| Type::Name(name.into(), None);
+        let cast = |name: &str| Expr {
+            line: 1,
+            kind: ExprKind::Cast(Box::new(var.clone()), name.into()),
+        };
+        for (src, dst) in [("usize", "u64"), ("u64", "usize")] {
+            let arg = ("x".into(), make(src));
+            assert!(passes(&cast(dst), &arg, &make(dst)));
+            assert!(!passes(&cast("u8"), &arg, &make(dst)));
+            assert!(!passes(&cast("u8"), &arg, &make("u8")));
+            assert!(!passes(&var, &arg, &make(dst)));
+        }
     }
 
     #[test]

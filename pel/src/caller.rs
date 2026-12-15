@@ -240,7 +240,7 @@ pub fn hints(face: &[Item], theirs: &[Vec<Item>], items: &[Item]) -> Res<crate::
     if std::env::var("PEL_HINTS").is_ok() {
         eprintln!("hints {}: params {params:#b} ghost {ghost:#b} args {args:?}", f.name);
     }
-    Ok(crate::opt::Hints { params, ghost, args, leaf: None, scalar: false })
+    Ok(crate::opt::Hints { params, ghost, args, ..Default::default() })
 }
 
 pub(crate) fn instrs(printed: &str) -> Vec<String> {
@@ -569,7 +569,7 @@ theorem @NAME@_inner_size: size @NAME@_inner = @SIZE@
 proof simp [@NAME@_inner_def, size_def] qed
 
 theorem @NAME@_bytes: blen @NAME@_machine = @NAME@_size
-proof simp [@NAME@_machine_def, @NAME@_size_def] qed
+proof simp [blen_block, @NAME@_machine_def, @NAME@_size_def] qed
 
 theorem @NAME@_contract: @HEAD@
 proof
@@ -769,6 +769,51 @@ const WW: &str = r#"    have ww@B@ "!i. i < r @L@ ==> (W:num -> bool) (r @B@ + i
         { { have e "x = r @B@ + i" { assumption }; rewrite [e]; apply ww@B@; assumption } | { apply ww@B@; assumption } } }
 "#;
 
+const PART_INDEX: &str = r#"          have ring@N@ "!a b. (!i. i < DIFF b a ==> u@N@ (a + i) = sq_at @W@ i) ==> (!i. a <= i ==> i < b ==> u@N@ i = sq_at @W@ (DIFF i a))"
+            { intro
+              have all "!i. i < DIFF b a ==> u@N@ (a + i) = sq_at @W@ i" { assumption }
+              have pos "i = a + DIFF i a" { apply diff_spec; assumption }
+              have eq "u@N@ (a + DIFF i a) = sq_at @W@ (DIFF i a)"
+                { apply all; diffs; arith }
+              focus [pos, eq]; auto 120 [] }
+          have rinj@N@ "!i. (@LO@) <= i ==> i < (@HI@) ==> u@N@ i = sq_at @W@ (DIFF i (@LO@))"
+            { apply ring@N@ "(@LO@)" "(@HI@)"; assumption }
+          simp_keep rinj@N@ [@REDUCE@]
+          simp_keep rinp@N@ [@REDUCE@]
+"#;
+
+const WORD_PART: &str = r#"          have span@N@ "!x. ~(sp <= x + n /\ x < sp) /\ ~(g@N@ @U@ <= x /\ x < g@N@ @U@ + 8 * g@N@ @V@) ==> h@N@ x = $H x"
+            { intro1; intro
+              apply hm@N@ { assumption }
+              { intro
+                have wr "@CALLEE@_writes g@N@ x" { assumption }
+                simp_keep wr [@CALLEE@_writes_def]; absurd } }
+          simp_keep span@N@ [c@U@_@N@, c@V@_@N@]
+          obtain "?u@N@. !i. load 8 h@N@ (r @B@ + 8 * i) = u@N@ i" { exists "\i. load 8 h@N@ (r @B@ + 8 * i)"; simp }
+          have uo@N@ "!i. load 8 h@N@ (r @B@ + 8 * i) = u@N@ i" { assumption }
+          have rin@B@_@N@ "!i. i < r @L@ ==> load 8 h@N@ (r @B@ + 8 * i) = u@N@ i" { intro; apply uo@N@ }
+          have rinw@B@_@N@ "!i. i < r @L@ ==> u@N@ i < WORD"
+            { intro; have e "load 8 h@N@ (r @B@ + 8 * i) = u@N@ i" { apply uo@N@ }
+              note lb rinl@N@ "r @B@ + 8 * i"; simp_at lb [e]; assumption }
+          have rinp@N@ "!i. i < DIFF (@HI@) (@LO@) ==> u@N@ ((@LO@) + i) = sq_at @W@ i"
+            { repeat { simp [@REDUCE@] }; intro; use hw@N@ "i"
+              note e uo@N@ "(@LO@) + i"; simp_keep e [@REDUCE@]
+              focus [e, hw@N@, h]; auto 300 [] }
+@INDEX@          have rino@N@ "!i. i < r @L@ ==> ~((@LO@) <= i /\ i < (@HI@)) ==> u@N@ i = @OLD@ i"
+            { intro
+              have outside "~((@LO@) <= i /\ i < (@HI@))" { assumption }
+              simp_keep outside [@REDUCE@]
+              have a "load 8 h@N@ (r @B@ + 8 * i) = load 8 $H (r @B@ + 8 * i)"
+                { apply load_same; intro; apply span@N@ >> { { apply ok@B@ >> arith } | { intro
+                  have within "(@LO@) <= i /\ i < (@HI@)"
+                    { repeat { simp [@REDUCE@] }; split >> { diffs; arith } }
+                  absurd } } }
+              have b "load 8 $H (r @B@ + 8 * i) = @OLD@ i" { apply @RIN@; assumption }
+              have c "load 8 h@N@ (r @B@ + 8 * i) = u@N@ i" { apply uo@N@ }
+              focus [a, b, c]; auto 50 [] }
+          simp_keep rino@N@ [@REDUCE@]
+"#;
+
 const CALL: &str = r#"at_state {
       words [@ADEFS@]
 @HAVES@      apply @CALLLEM@ "@FRAME@" @CALLW@"f" "R" "W" "n" "@M@" "@ZC@" "@PRE@" "@POST@" "@A@" "@S@" "@D@" "$R" "$Z" "$C" "$P" "$H" "@QF@"@CALLG@
@@ -821,6 +866,9 @@ const EXIT: &str = r#"at_pc "q + @END@"; apply reach_here; @LEFT@unfold [at_def]
             conjs >> { simp | { simp [update_at, update_same]; @LX@apply cq@CQE@@W@ >> { @CQB@{ unfold [@NAME@_ensures_def@GRL@]; conjs >> { assumption | arith | { diffs; arith } | { intro; decide "memo" } | { focus [ap, as]; intro; meson 20000 } | { { focus []; auto 300 [@DEFS@] } | { focus [iv]; auto 50 [@ADEFS@] } | { focus [ap, as]; auto 300 [@DEFS@] } | { focus [ap, as, rin]; auto 300 [@ADEFS@] } | { focus [ap, as, iv, rin]; auto 300 [@ADEFS@, @NAME@_ensures_def] } | { focus [ap, as]; intro; meson } } } } | assumption | { apply sq_len_of } | { intro; simp [] } | { focus [rin]; intro; auto } | arith | { diffs; arith } | { diffs; unfold [WORD_def]; arith } | { focus [rinb]; auto 50 [WORD_def] } | { focus []; auto 300 [@DEFS@, WORD_def] } }@LXE@ } | { @LX@apply cq@CQE@@W@ >> { @CQB@{ unfold [@NAME@_ensures_def@GRL@]; conjs >> { assumption | arith | { diffs; arith } | { intro; decide "memo" } | { focus [ap, as]; intro; meson 20000 } | { { focus []; auto 300 [@DEFS@] } | { focus [iv]; auto 50 [@ADEFS@] } | { focus [ap, as]; auto 300 [@DEFS@] } | { focus [ap, as, rin]; auto 300 [@ADEFS@] } | { focus [ap, as, iv, rin]; auto 300 [@ADEFS@, @NAME@_ensures_def] } | { focus [ap, as]; intro; meson } } } } | assumption | { apply sq_len_of } | { intro; simp [] } | { focus [rin]; intro; auto } | arith | { diffs; arith } | { diffs; unfold [WORD_def]; arith } | { focus [rinb]; auto 50 [WORD_def] } | { focus []; auto 300 [@DEFS@, WORD_def] } }@LXE@ } | { apply outs_trans "@BASE@" >> { assumption | repeat { assumption | apply outs_refl | apply outs_upd | { apply outs_low; simp } } } } | { intro; apply @MEMO@ >> assumption } | { intro; simp [] } }"#;
 
 pub(crate) struct Leaf {
+    pub bulk: bool,
+    pub repeated_byte: bool,
+    pub update: Option<String>,
     pub ens: String,
     pub backs: Vec<String>,
     pub frame: String,
@@ -960,10 +1008,57 @@ impl Ctx<'_> {
         })
     }
 
+    fn loop_setup(&self, l: usize) -> Vec<(u128, String)> {
+        if !self.leaf.as_ref().is_some_and(|leaf| leaf.bulk) {
+            return vec![];
+        }
+        let end = (self.body.starts[l] - self.body.base) / 4;
+        let [prefix @ .., width] = &self.body.instrs[..end] else { return vec![] };
+        let Some(step) = nums(width, "Movz") else { return vec![] };
+        let [stride, 8] = step[..] else { return vec![] };
+        let mut regs = vec![(stride, "8".into())];
+        if let Some(zero) = prefix.last().and_then(|ins| nums(ins, "Movz")) {
+            if let [d, 0] = zero[..] {
+                regs.push((d, "0".into()));
+            }
+            return regs;
+        }
+        let [.., input, mask, product] = prefix else { return regs };
+        let Some(mul) = nums(product, "Mul") else { return regs };
+        let [d, src, reg] = mul[..] else { return regs };
+        if reg != stride || mask != &format!("Ext (LogI 1 1 {reg} 31 0 0 48)") {
+            return regs;
+        }
+        let byte = if let Some(low) = nums(input, "Low") {
+            let [tmp, value, 8] = low[..] else { return regs };
+            if tmp != src {
+                return regs;
+            }
+            format!("MOD (@K@ {value}) 256")
+        } else if let Some(imm) = nums(input, "Movz") {
+            let [tmp, v] = imm[..] else { return regs };
+            if tmp != src || v >= 256 {
+                return regs;
+            }
+            regs.push((tmp, v.to_string()));
+            v.to_string()
+        } else {
+            return regs;
+        };
+        regs.push((d, format!("{byte} * 72340172838076673")));
+        regs
+    }
+
     fn claim(&self, l: usize) -> Vec<String> {
         if let Some(leaf) = &self.leaf {
             let mut out: Vec<String> = self.param_regs().iter().map(|y| format!("@K@ {y} = r {y}")).collect();
             out.push("(!y. 16 <= y ==> @K@ y = r y)".into());
+            if leaf.bulk {
+                out.push("(!v. @H@ v < 256)".into());
+            }
+            for (reg, value) in self.loop_setup(l) {
+                out.push(format!("@K@ {reg} = {value}"));
+            }
             out.push(leaf.frame.clone());
             for y in self.frozen(l) {
                 out.push(format!("@K@ {y} = {}", self.pinned(l, y).unwrap_or(format!("fz{l}_{y}"))));
@@ -1296,6 +1391,8 @@ impl Ctx<'_> {
                     let place = &places.iter().find(|p| p.0 == *x)?.1;
                     match place {
                         Place::Local(n) => Some(self.translate(&format!("(s {n})"), now)),
+                        Place::Copy(n, _) => Some(format!("r {n}")),
+                        Place::Literal(n) => Some(n.to_string()),
                         Place::Cell(b, j) => Some(self.translate(&format!("((a {b}) {j})"), now)),
                         Place::Unique(n, _) | Place::Slice(n, _) if !self.wide.contains(n) => Some(self.view(*n, &now.heap)),
                         _ => None,
@@ -1402,6 +1499,11 @@ impl Ctx<'_> {
         for y in self.param_regs() {
             names += &format!("          have k{y}_{n} \"{k} {y} = r {y}\" {{ assumption }}\n");
             prev += &format!(", k{y}_{n}");
+        }
+        for (reg, value) in self.loop_setup(l) {
+            let rhs = value.replace("@K@", &k);
+            names += &format!("          have k{reg}_{n} \"{k} {reg} = {rhs}\" {{ assumption }}\n");
+            prev += &format!(", k{reg}_{n}");
         }
         let mut inner = path.clone();
         inner.base = k.clone();
@@ -1755,10 +1857,17 @@ impl Ctx<'_> {
         self.counter.set(n);
         let nav = format!("{}right; ", "left; ".repeat(path.inside.len() - 1 - level));
         if let Some(leaf) = &self.leaf {
+            let bulk = if leaf.repeated_byte {
+                ", bulk_limit_8, bulk_cut, bulk_mod_word, bulk_repeat_value"
+            } else if leaf.bulk {
+                ", bulk_limit_8, bulk_cut, bulk_mod_word"
+            } else {
+                ""
+            };
             let back = Self::focused(&leaf.backs[l], path);
             let back = format!("{}{back}", self.linked(self.line(l), &["this invariant after the body", "the measure of this loop gets smaller"], path));
             return format!(
-                "at_state {{\n            words [{a}]\n            apply reach_here; {nav}simp [at_def, regs_def, mheap_def, update_same]\n            \
+                "at_state {{\n            words [{a}]\n            apply reach_here; {nav}simp [at_def, regs_def, mheap_def, update_same{bulk}]\n            \
                  {{ {{ diffs; conjs >> {{ {back} }} }} | {{ conjs >> {{ {back} }} }} }} }}",
                 a = self.adefs
             );
@@ -1986,6 +2095,10 @@ impl Ctx<'_> {
     }
 
     fn translate_at(&self, p: &str, path: &Path, regs: &str) -> String {
+        let expanded = self.cells
+            .filter(|_| self.leaf.is_none() && p.contains("(aval ") && p.contains("(Readq "))
+            .and_then(|(base, count)| crate::modular::spill_values(p, base, count));
+        let p = expanded.as_deref().unwrap_or(p);
         let with_lengths;
         let p = if p.contains("(aval ") && p.contains("(Len ") {
             with_lengths = p.replace(" s l a)", " s (\\x. r (x + 1)) a)");
@@ -2210,6 +2323,10 @@ impl Ctx<'_> {
             let close = match left.is_empty() {
                 true => rest,
                 false => format!("{{ {{ {left}{rest} }} | {{ {rest} }} }}"),
+            };
+            let close = match &leaf.update {
+                Some(update) if left.is_empty() => format!("{{ {{ {update} }} | {close} }}"),
+                _ => close,
             };
             let fname = self.name.trim_start_matches("pel_").to_string();
             let links = match line {
@@ -2532,6 +2649,18 @@ impl Ctx<'_> {
             site.slices.iter().zip(&site.parts).find(|((j, _), _)| *j == uj).and_then(|(_, p)| p.clone())
         });
         let upart = upart.map(|(lo, hi)| (self.translate(&lo, path), self.translate(&hi, path)));
+        let part_rules = |lo: &str, hi: &str| {
+            fill(
+                PART_INDEX,
+                &[
+                    ("N", n.to_string()),
+                    ("W", wn.clone()),
+                    ("LO", lo.into()),
+                    ("HI", hi.into()),
+                    ("REDUCE", format!("update_at, update_same{}{}", path.prev, Self::cells(path))),
+                ],
+            )
+        };
         let wcall = site.unique.is_some_and(|(j, _)| cg.wide.contains(&j));
         let ocell = |j: usize, h: &str, b: &str| match cg.wide.contains(&j) {
             true => format!("load 8 {h} ({b} + 8 * i)"),
@@ -2853,6 +2982,28 @@ impl Ctx<'_> {
                             path.rins[idx]
                         );
                     }
+                    Some((j, from)) if from == *b && upart.is_some() => {
+                        let (lo, hi) = upart.clone().unwrap_or_default();
+                        rins += &fill(
+                            WORD_PART,
+                            &[
+                                ("N", n.to_string()),
+                                ("U", j.to_string()),
+                                ("V", (j + 1).to_string()),
+                                ("B", b.to_string()),
+                                ("L", l.to_string()),
+                                ("W", wn.clone()),
+                                ("CALLEE", cname.clone()),
+                                ("OLD", path.vals[idx].clone()),
+                                ("RIN", path.rins[idx].clone()),
+                                ("INDEX", part_rules(&lo, &hi)),
+                                ("REDUCE", format!("update_at, update_same{}{}", path.prev, Self::cells(path))),
+                                ("LO", lo),
+                                ("HI", hi),
+                            ],
+                        );
+                        new.vals[idx] = format!("u{n}");
+                    }
                     Some((_, from)) if from == *b => {
                         rins += &format!(
                             "          have {name} \"!i. i < r {l} ==> load 8 h{n} (r {b} + 8 * i) = sq_at {wn} i\" {{ assumption }}\n          \
@@ -2873,6 +3024,13 @@ impl Ctx<'_> {
                         };
                         let away = match other {
                             Some((_, from)) => format!("{}{away}", self.wsep(from, *b, l)),
+                            None => away,
+                        };
+                        let away = match self.owner.filter(|_| !stack && !self.slots[idx].1 && self.owners.len() == 1) {
+                            Some(u) => {
+                                let bytes = if self.wide.contains(&u) { format!("8 * r {}", u + 1) } else { format!("r {}", u + 1) };
+                                format!("{away} | {{ apply wide_apart \"r {u}\" \"{bytes}\" \"r {b}\" \"8 * r {l}\" \"i\" \"j\" >> {{ {{ apply sep{b} }} | assumption | arith }} }}")
+                            }
                             None => away,
                         };
                         let away = match upart.is_some() {
@@ -2978,19 +3136,21 @@ impl Ctx<'_> {
                 Some((_, from)) if from == *b && upart.is_some() => {
                     let (lo, hi) = upart.clone().unwrap_or_default();
                     let reduce = format!("update_at, update_same{}", path.prev);
+                    let indices = part_rules(&lo, &hi);
+                    let cells = Self::cells(path);
                     rins += &format!(
                         "          obtain \"?u{n}. !i. h{n} (r {b} + i) = u{n} i\" {{ exists \"\\i. h{n} (r {b} + i)\"; simp }}\n          \
                          have uo{n} \"!i. h{n} (r {b} + i) = u{n} i\" {{ assumption }}\n          \
                          have {name} \"!i. i < r {l} ==> h{n} (r {b} + i) = u{n} i\" {{ intro; apply uo{n} }}\n          \
                          have rinp{n} \"!i. i < DIFF ({hi}) ({lo}) ==> u{n} (({lo}) + i) = sq_at {wn} i\" {{ repeat {{ simp [{reduce}] }}; focus [uo{n}, hw{n}]; auto 300 [] }}\n          \
-                         simp_keep rinp{n} [{reduce}]\n          \
+                         {indices}          \
                          have rino{n} \"!i. i < r {l} ==> ~(({lo}) <= i /\\ i < ({hi})) ==> u{n} i = {old} i\"\n            \
                          {{ repeat {{ simp [{reduce}] }}; intro\n              \
                          have a \"h{n} (r {b} + i) = $H (r {b} + i)\" {{ apply mem{n} >> {{ {{ apply ok{b}; assumption }} | {{ intro; arith }} | {{ intro; auto 100 [] }} }} }}\n              \
                          have b \"$H (r {b} + i) = {old} i\" {{ {{ apply {oldrin}; assumption }} | {{ simp [] }} }}\n              \
                          have c \"h{n} (r {b} + i) = u{n} i\" {{ apply uo{n} }}\n              \
                          focus [a, b, c]; auto 50 [] }}\n          \
-                         simp_keep rino{n} [{reduce}]\n",
+                         simp_keep rino{n} [{reduce}{cells}]\n",
                         old = path.vals[idx],
                         oldrin = path.rins[idx]
                     );
@@ -3296,6 +3456,7 @@ impl Ctx<'_> {
                 (
                     "CLIST",
                     match site.parts.iter().any(|p| p.is_some()) {
+                        true if upart.is_some() => format!("{clist}, update_at, update_same{}{}", path.prev, Self::cells(path)),
                         true => format!("{clist}, update_at, update_same{}", path.prev),
                         false => clist,
                     },

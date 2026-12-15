@@ -18,9 +18,19 @@ pub enum Sty {
     Any,
 }
 
+pub(crate) type Signatures = HashMap<String, (Vec<Sty>, Sty)>;
+
+pub(crate) fn signatures() -> Signatures {
+    SPECS.with_borrow(Clone::clone)
+}
+
+pub(crate) fn restore(signatures: &Signatures) {
+    SPECS.with_borrow_mut(|s| s.clone_from(signatures));
+}
+
 thread_local! {
     static LENIENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static SPECS: std::cell::RefCell<HashMap<String, (Vec<Sty>, Sty)>> = Default::default();
+    static SPECS: std::cell::RefCell<Signatures> = Default::default();
 }
 
 fn split(s: &str) -> Vec<&str> {

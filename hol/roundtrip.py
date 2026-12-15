@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import re
 import sys
 
@@ -1792,6 +1793,143 @@ def body_tokens(toks, start):
     raise No('unterminated executable function')
 
 
+def resize_transfers(body, params, types):
+    extensions = ('try_extend', 'try_extend_from', 'try_extend_within')
+    changes = ('try_reserve',) + extensions
+    if not any(('id', op) in body for op in ('resize',) + changes):
+        return set()
+    tokens = [t if k in ('sym', 'id') else None for k, t in body]
+    pools = {}
+    for x, ty in params:
+        part = re.fullmatch(r'&mut\[(u8|u64)\]', ty.replace(' ', ''))
+        if part:
+            pools[x] = part.group(1)
+    transfers = set()
+    mutable = set()
+    mobile = set()
+    blocks = {}
+    stack = []
+    for pos, name in enumerate(tokens):
+        if name == '{':
+            stack.append(pos)
+        elif name == '}':
+            if not stack:
+                raise No('unexpected end of allocation block')
+            blocks[stack.pop()] = pos
+    if stack:
+        raise No('unclosed allocation block')
+
+    def front(live, pool):
+        prefix = -1
+        for owner, lo, hi, _ in live.values():
+            if owner == pool:
+                prefix = hi if prefix is not None and prefix == lo else None
+        return prefix
+
+    def transfer(live, widths, name, operation):
+        region = live.get(name)
+        if not region:
+            raise No('missing allocation owner for storage change')
+        pool, lo, hi, buffer = region
+        if operation in changes and (not buffer or hi not in mutable):
+            raise No(operation + ' needs a mutable buffer')
+        if widths.get(pool) not in ('u8', 'u64'):
+            raise No('unknown element width for storage change')
+        if operation in extensions or front(live, pool) != hi or (operation == 'resize' and lo == -1 and hi in mobile):
+            template = 'copy_within' if operation == 'try_extend_within' else 'copy_from'
+            transfers.add((template, widths[pool]))
+            return True
+        return False
+
+    def merge(live, falls, left, right):
+        paths = [branch for branch in (left, right) if branch is not None]
+        if not paths:
+            return live, False
+        return {x: region for x, region in live.items() if all(x in branch for branch in paths)}, falls
+
+    def block(i, widths, live):
+        widths, live = dict(widths), dict(live)
+        falls = True
+        while i < len(tokens) and tokens[i] != '}':
+            if tokens[i] == 'let':
+                j = i + 1 + (tokens[i + 1] == 'mut')
+                new = tokens[j]
+                op = tokens[j+1:j+3]
+                if op == [':', '[']:
+                    elem = tokens[j + 3]
+                    widths[new] = types.get(elem, elem)
+                elif op == ['=', '&']:
+                    name = tokens[j + 3 + (tokens[j + 3] == 'mut')]
+                    widths[new] = widths.get(name)
+                elif op == ['=', 'move']:
+                    old = tokens[j + 3]
+                    widths[new] = widths.get(old)
+                    live = {new if x == old else x: region for x, region in live.items()}
+            elif i + 3 < len(tokens) and tokens[i+1] == '.' and tokens[i+2] in changes and tokens[i+3] == '(':
+                if not i or tokens[i-1] != 'if':
+                    raise No(tokens[i+2] + ' needs a conditional')
+                transfer(live, widths, tokens[i], tokens[i+2])
+            elif tokens[i+1:i+4] == ['.', 'free', '(']:
+                live.pop(tokens[i + 4], None)
+            elif tokens[i] == 'return' or tokens[i] in ('break', 'continue'):
+                falls = False
+            elif tokens[i] == 'with':
+                changing = tokens[i+1:i+2] == ['mut']
+                i += changing
+                if tokens[i+2:i+3] != ['='] or len(tokens) <= i + 6:
+                    raise No('incomplete allocation in resize function')
+                new, pool, op = tokens[i+1], tokens[i+3], tokens[i+5]
+                if tokens[i+4] != '.' or op not in ('alloc', 'resize', 'buffer', 'push', 'truncate'):
+                    raise No('unknown allocation in resize function')
+                prefix = front(live, pool)
+                if prefix in mobile and any(lo == -1 and hi == prefix for _, lo, hi, _ in live.values()):
+                    prefix = None
+                yes = dict(live)
+                if op in ('push', 'truncate'):
+                    if pool not in live or not live[pool][3]:
+                        raise No('unknown buffer owner in resize function')
+                    _, old_start, end, _ = live[pool]
+                    frozen = (live[pool][0], None if end in mobile and old_start == -1 else old_start, i, True)
+                    yes = {new if x == pool else x: frozen if x == pool else region for x, region in live.items()}
+                elif op == 'resize':
+                    old = tokens[i + 7]
+                    if old not in live or live[old][0] != pool or widths.get(pool) not in ('u8', 'u64'):
+                        raise No('unknown owner or element width for resize')
+                    _, lo, end, buffer = yes.pop(old)
+                    if transfer(live, widths, old, 'resize'):
+                        lo = None
+                    yes[new] = (pool, lo, i, buffer)
+                else:
+                    yes[new] = (pool, prefix, i, op == 'buffer')
+                try:
+                    start = tokens.index('{', i + 7)
+                except ValueError:
+                    raise No('missing allocation block')
+                if changing:
+                    mutable.add(i)
+                    if 'try_reserve' in tokens[start + 1:blocks[start]]:
+                        mobile.add(i)
+                i, left = block(start + 1, widths | {new: widths.get(pool)}, yes)
+                if tokens[i:i+2] != ['else', '{']:
+                    raise No('missing allocation failure block')
+                i, right = block(i + 2, widths, live)
+                live, falls = merge(live, falls, left, right)
+                continue
+            elif tokens[i] == '{':
+                i, left = block(i + 1, widths, live)
+                if tokens[i:i+2] == ['else', '{']:
+                    i, right = block(i + 2, widths, live)
+                else:
+                    right = live
+                live, falls = merge(live, falls, left, right)
+                continue
+            i += 1
+        return i + 1, live if falls else None
+
+    block(0, pools, {})
+    return transfers
+
+
 def instances(bodies, fns, structs):
     reached, requests = set(), [('main', ())]
     generated = set()
@@ -1804,6 +1942,7 @@ def instances(bodies, fns, structs):
         if len(args) != len(formal):
             raise No('wrong number of type arguments for ' + name)
         types = dict(zip(formal, args))
+        key = name
         if args:
             if any(ty not in ('u8', 'u16', 'u32', 'u64', 'usize') for ty in args):
                 raise No('invalid type arguments for ' + name)
@@ -1814,6 +1953,10 @@ def instances(bodies, fns, structs):
             key = name + '__pel_' + '_'.join(args)
             fns[key] = header(Source(toks, consts, structs, dict(zip(params, args))))
             generated.add(key)
+        for template, elem in sorted(resize_transfers(body, fns[key].get('params', ()), types)):
+            if template not in bodies:
+                raise No('missing ' + template + ' template for storage change')
+            requests.append((template, (elem,)))
         calls = Source(body, {}, {})
         for i, (kind, fn) in enumerate(body):
             if kind != 'id' or fn not in bodies:
@@ -1844,11 +1987,15 @@ def instance_layout(build, name, f):
     shape = os.path.join(build, name + '_shape.thy')
     if not os.path.isfile(shape):
         raise No('missing layout for ' + name)
-    source = open(shape).read()
+    source = Path(shape).read_text()
     pieces = re.search(r'define pel_' + re.escape(name) + r'_pieces [^;]*? = ([^;]*);', source, re.S)
-    actual = re.findall(r'\((Wmu|Wro|Mu|Ro) \(r (\d+)\) \(r (\d+)\) s_(\w+)\)', pieces[1]) if pieces else None
-    if actual != expected:
-        raise No(f'{name} slice layout differs from its concrete types: {actual} vs {expected}')
+    expected.sort(key=lambda piece: piece[0] in ('Ro', 'Wro'))
+    layout = 'Pend'
+    for kind, base, length, x in reversed(expected):
+        layout = f'(Pcons ({kind} (r {base}) (r {length}) s_{x}) {layout})'
+    actual = ' '.join(pieces[1].split()) if pieces else None
+    if actual != layout:
+        raise No(f'{name} slice layout differs from its concrete types: {actual} vs {layout}')
 
 
 def check_instances(build, fns, structs, bodies, found):
@@ -1862,12 +2009,12 @@ def check_instances(build, fns, structs, bodies, found):
         scripts = [program]
         listing = os.path.join(build, 'program.uses')
         if os.path.isfile(listing):
-            for line in open(listing):
+            for line in Path(listing).read_text().splitlines():
                 name = os.path.basename(line.strip())
                 if re.fullmatch(r'program_pack\d+\.lib', name):
                     scripts.append(os.path.join(build, name[:-4] + '.thy'))
         linked = {match for script in scripts
-                  for match in re.findall(r'\bpel_(' + suffix + r')_machine\b', open(script).read())}
+                  for match in re.findall(r'\bpel_(' + suffix + r')_machine\b', Path(script).read_text())}
         if required != linked:
             raise No('linked type instances differ from calls: ' + ', '.join(sorted(required ^ linked)))
         for name in compiled - linked:
@@ -1878,9 +2025,43 @@ def check_instances(build, fns, structs, bodies, found):
         instance_layout(build, name, fns[name])
 
 
-def entry_contract(build, found):
-    name = 'combined_entry'
-    if 'main' not in found or found.get(name) != found['main']:
+def byte_argument(found, fns, name, face, shape):
+    if not fns or not all(n in fns and n in found for n in ('main', name)):
+        return False
+    caller, body = fns['main'], fns[name]
+    params = caller.get('params')
+    if not params:
+        return False
+    x, ty = params[-1]
+    guard = ('bin', '<', ('var', x), ('num', 256))
+    if (ty not in ('usize', 'u64') or body.get('params') != [*params[:-1], (x, 'u8')]
+            or not body.get('requires') or caller.get('requires') != [guard, *body['requires']]
+            or any(caller.get(k) != body.get(k) for k in ('result', 'ensures', 'extra', 'measure'))):
+        return False
+    expected = found[name].copy()
+    if 'requires' not in expected:
+        return False
+    args, claim = expected['requires']
+    prefix = f'(v_{x} < 256) /\\ '
+    expected['requires'] = args, prefix + claim
+    if expected != found['main']:
+        return False
+    reg = sum(2 if t.startswith('&') else 1 for _, t in params[:-1])
+    marker = f' r {reg} < 256 /\\\n    pel_main_call '
+    if face[1].count('\n  ' + prefix) != 1:
+        return False
+    face = face[0], face[1].replace('\n  ' + prefix, '\n  ')
+    for physical, logical in (face, shape):
+        if physical.count(marker) != 1:
+            return False
+        actual = physical.replace(marker, '\n    pel_main_call ')
+        if actual != logical:
+            return False
+    return True
+
+
+def entry_contract(build, found, name='combined_entry', fns=None):
+    if 'main' not in found or name not in found:
         return False
 
     def load(filename):
@@ -1889,13 +2070,37 @@ def entry_contract(build, found):
 
     try:
         program = load('program.thy')
-        return ('theorem program_leaf_contract:' in program
-                and all('"pel_' + name + '_' + field + ' = pel_main_' + field + '"' in program
-                        for field in ('writes', 'spec'))
-                and all(load(name + suffix).replace('pel_' + name + '_', 'pel_main_') == load('main' + suffix)
-                        for suffix in ('_face.thy', '_shape.thy')))
+        if ('theorem program_leaf_contract:' not in program
+                or not all('"pel_' + name + '_' + field + ' = pel_main_' + field + '"' in program
+                           for field in ('writes', 'spec'))):
+            return False
+        face, shape = [(load(name + suffix).replace('pel_' + name + '_', 'pel_main_'), load('main' + suffix))
+                       for suffix in ('_face.thy', '_shape.thy')]
+        if found[name] == found['main']:
+            return face[0] == face[1] and shape[0] == shape[1]
+        return byte_argument(found, fns, name, face, shape)
     except OSError:
         return False
+
+
+def check_forwarding(build, found, fns):
+    file = os.path.join(build, 'program.thy')
+    if not os.path.isfile(file):
+        return
+    with open(file) as source:
+        program = source.read()
+    if 'theorem program_leaf_contract:' not in program and 'unfold_at implementation [ww, ff]' not in program:
+        return
+    linked = set(re.findall(r'\bpel_(\w+)_machine\b', program))
+    if linked == {'combined_entry'}:
+        return
+    if len(linked) != 1:
+        raise No('expected a unique entry implementation')
+    name, = linked
+    if (name == 'main' or name not in found or not entry_contract(build, found, name, fns)
+            or 'arm_std 0 pel_main_writes quiet (lift_z pel_main_spec) p' not in program
+            or 'unfold_at implementation [ww, ff]' not in program):
+        raise No('forwarded entry does not preserve the contract of main')
 
 
 def project(src, build):
@@ -1908,7 +2113,11 @@ def project(src, build):
     fns, structs, enums = read_source(texts, bodies)
     specs = SPECS.pop(id(fns), {})
     more = [open(os.path.join(lib, n)).read() for n in sorted(os.listdir(lib)) if n.endswith('.pel') or n.endswith('.peli')]
-    shared, structs2, enums2 = read_source(more)
+    library_bodies = {}
+    shared, structs2, enums2 = read_source(more, library_bodies)
+    for name, entry in library_bodies.items():
+        if entry[0]:
+            bodies.setdefault(name, entry)
     for k, v in SPECS.pop(id(shared), {}).items():
         specs.setdefault(k, v)
     for k, v in shared.items():
@@ -1922,6 +2131,7 @@ def project(src, build):
         fns['combined_entry'] = fns['main']
     try:
         check_instances(build, fns, structs, bodies, found)
+        check_forwarding(build, found, fns)
     except No as e:
         return ['  executable generics: ' + str(e)], 1, 0, 0, 0
     signed_params = {name: {i for i, (_, ty) in enumerate(f.get('params', [])) if ty == 'i32'}

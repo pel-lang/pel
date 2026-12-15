@@ -1,10 +1,13 @@
 #![forbid(unsafe_code)]
 
+#[macro_use]
+pub mod request;
 pub mod arith;
 pub mod auto;
 pub mod cert;
 pub mod compute;
 pub mod derive;
+pub mod fragments;
 pub mod labels;
 pub mod library;
 pub mod memo;

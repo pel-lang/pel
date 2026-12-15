@@ -28,11 +28,11 @@ impl Match {
     }
 
     pub fn instantiate(&self, th: &Thm) -> Res<Thm> {
-        let typed = match self.types.iter().all(|(n, t)| *t == Type::Var(n.clone())) {
-            true => th.clone(),
-            false => Thm::inst_type(&self.types, th)?,
-        };
-        let mut map = vec![];
+        if self.types.iter().all(|(n, t)| matches!(t, Type::Var(x) if x == n)) {
+            return Thm::inst(&self.terms, th);
+        }
+        let typed = Thm::inst_type(&self.types, th)?;
+        let mut map = Vec::with_capacity(self.terms.len());
         for (v, t) in &self.terms {
             let Kind::Var(n) = v.kind() else { return Err("bad match".into()) };
             map.push((Term::var(n, v.ty().subst(&self.types))?, t.clone()));
@@ -136,7 +136,60 @@ pub fn fuel(n: u32) -> u32 {
     FUEL.with(|f| f.replace(n))
 }
 
-pub struct Rule {
+pub enum Rule {
+    Ready(Compiled),
+    Apart(Apart),
+}
+
+pub struct Apart {
+    left: Head,
+    right: Head,
+    source: Thm,
+    start: usize,
+    compiled: OnceCell<Res<Vec<Compiled>>>,
+}
+
+impl Apart {
+    fn of(source: &Thm) -> Option<Self> {
+        let mut t = source.concl();
+        let mut count = 0;
+        while let Kind::App(q, f) = t.kind() {
+            if !is_const(q, "!") {
+                break;
+            }
+            let Kind::Abs(_, b) = f.kind() else { return None };
+            t = b;
+            count += 1;
+        }
+        if count == 0 {
+            return None;
+        }
+        let negated = dest_unary("~", t)?;
+        let (x, y) = negated.dest_eq()?;
+        let (left, right) = (head(x)?, head(y)?);
+        Some(Self {
+            left, right, source: source.clone(), start: reserve_names(count), compiled: OnceCell::new(),
+        })
+    }
+
+    fn compile(&self) -> Res<Vec<Compiled>> {
+        let mut equation = Equation::new(self.source.clone());
+        let mut vars = Vec::new();
+        while let Some(f) = dest_unary("!", &equation.conclusion) {
+            let Kind::Abs(hint, _) = f.kind() else { return Err("bad quantified rewrite".into()) };
+            let ty = f.ty().dest_fun().ok_or("bad quantified type")?.0;
+            let x = Term::var(&numbered(hint, self.start + vars.len() + 1), ty.clone())?;
+            let body = f.open(&x)?;
+            vars.push(x.clone());
+            equation = equation.step(Step::Specialize(x), body);
+        }
+        let mut out = Vec::new();
+        rules_into(equation, vars, vec![], &mut |r| out.push(r))?;
+        Ok(out)
+    }
+}
+
+pub struct Compiled {
     vars: Vec<Term>,
     lhs: Term,
     head: Option<(Name, usize)>,
@@ -268,7 +321,7 @@ fn plain(t: &Term, vars: &[Term]) -> bool {
     }
 }
 
-impl Rule {
+impl Compiled {
     fn made(&self, m: &Match, th: &Thm) -> Res<Thm> {
         let th = m.instantiate(th)?;
         match self.still {
@@ -297,7 +350,7 @@ fn abs_tyvars(t: &Term) -> bool {
     }
 }
 
-fn rules_into(th: Equation, vars: Vec<Term>, conds: Vec<Term>, out: &mut Vec<Rc<Rule>>) -> Res<()> {
+fn rules_into(th: Equation, vars: Vec<Term>, conds: Vec<Term>, out: &mut dyn FnMut(Compiled)) -> Res<()> {
     let c = th.conclusion.clone();
     if let Some((x, body)) = open_quant("!", &c) {
         let mut vars = vars;
@@ -344,7 +397,7 @@ fn rules_into(th: Equation, vars: Vec<Term>, conds: Vec<Term>, out: &mut Vec<Rc<
     push_rule(eq, &vars, &conds, ordered, out)
 }
 
-fn push_rule(eq: Equation, vars: &[Term], conds: &[Term], ordered: bool, out: &mut Vec<Rc<Rule>>) -> Res<()> {
+fn push_rule(eq: Equation, vars: &[Term], conds: &[Term], ordered: bool, out: &mut dyn FnMut(Compiled)) -> Res<()> {
     let (lhs, _) = eq.conclusion.dest_eq().ok_or("bad rewrite rule")?;
     let lhs = lhs.clone();
     let head = match shape(&lhs) {
@@ -364,7 +417,10 @@ fn push_rule(eq: Equation, vars: &[Term], conds: &[Term], ordered: bool, out: &m
             at = f;
         }
     }
-    out.push(Rc::new(Rule { vars: vars.to_vec(), conds: conds.to_vec(), lhs, head, equation: eq, proof: OnceCell::new(), ordered, mono, ground, args, still }));
+    out(Compiled {
+        vars: vars.to_vec(), conds: conds.to_vec(), lhs, head, equation: eq,
+        proof: OnceCell::new(), ordered, mono, ground, args, still,
+    });
     Ok(())
 }
 
@@ -406,29 +462,104 @@ thread_local! {
 
 const SEAL_AFTER: u32 = 1000;
 
-struct RuleSet {
+type Head = (Name, usize);
+
+fn head(t: &Term) -> Option<Head> {
+    let (h, k) = shape(t);
+    match h.kind() {
+        Kind::Const(n) => Some((n.clone(), k)),
+        _ => None,
+    }
+}
+
+impl Arg {
+    fn head(&self) -> Option<Head> {
+        match self {
+            Self::Any => None,
+            Self::Head(name, arity) => Some((name.clone(), *arity)),
+            Self::Same(t) => head(t),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Branch {
+    by: pel_hol::term::FxMap<Head, Vec<usize>>,
+    rest: Vec<usize>,
+}
+
+#[derive(Default)]
+struct Bucket {
+    indices: Vec<usize>,
+    branch: OnceCell<Box<Branch>>,
+}
+
+impl Bucket {
+    fn select(&self, all: &[Rc<Rule>], t: &Term) -> (&[usize], &[usize]) {
+        if self.indices.len() < 64 {
+            return (&self.indices, &[]);
+        }
+        let Kind::App(_, x) = t.kind() else { return (&self.indices, &[]) };
+        let branch = self.branch.get_or_init(|| {
+            let mut b = Box::<Branch>::default();
+            for &i in &self.indices {
+                let key = match all[i].as_ref() {
+                    Rule::Ready(rule) => rule.args.first().and_then(Arg::head),
+                    Rule::Apart(_) => None,
+                };
+                match key {
+                    Some(key) => b.by.entry(key).or_default().push(i),
+                    None => b.rest.push(i),
+                }
+            }
+            b
+        });
+        let group = head(x).and_then(|key| branch.by.get(&key));
+        (group.map_or(&[], Vec::as_slice), &branch.rest)
+    }
+}
+
+pub(crate) struct RuleSet {
     all: Vec<Rc<Rule>>,
-    by: std::collections::HashMap<(Name, usize), Vec<usize>, pel_hol::term::FxBuild>,
+    suffix: Option<Rc<RuleSet>>,
+    by: pel_hol::term::FxMap<Head, Bucket>,
     free: Vec<usize>,
+    pairs: pel_hol::term::FxMap<(Head, Head), Vec<usize>>,
     ground: std::collections::HashMap<Term, Vec<usize>, pel_hol::term::FxBuild>,
 }
 
 impl RuleSet {
-    fn new(all: Vec<Rc<Rule>>) -> RuleSet {
-        let mut by: std::collections::HashMap<(Name, usize), Vec<usize>, pel_hol::term::FxBuild> = Default::default();
+    fn matches(&self, rules: &[Rc<Rule>]) -> bool {
+        self.all.len() == rules.len() && (self.all.as_ptr() == rules.as_ptr()
+            || self.all.iter().zip(rules).all(|(a, b)| Rc::ptr_eq(a, b)))
+    }
+
+    fn new(all: Vec<Rc<Rule>>, suffix: Option<Rc<RuleSet>>) -> RuleSet {
+        let mut by: pel_hol::term::FxMap<Head, Bucket> = Default::default();
         let mut free = vec![];
         let mut ground: std::collections::HashMap<Term, Vec<usize>, pel_hol::term::FxBuild> = Default::default();
+        let mut pairs: pel_hol::term::FxMap<(Head, Head), Vec<usize>> = Default::default();
         for (i, rule) in all.iter().enumerate() {
+            let rule = match rule.as_ref() {
+                Rule::Ready(rule) => rule,
+                Rule::Apart(pair) => {
+                    pairs.entry((pair.left.clone(), pair.right.clone())).or_default().push(i);
+                    if pair.left != pair.right {
+                        pairs.entry((pair.right.clone(), pair.left.clone())).or_default().push(i);
+                    }
+                    continue;
+                }
+            };
             if rule.ground {
                 ground.entry(rule.lhs.clone()).or_default().push(i);
                 continue;
             }
             match &rule.head {
-                Some(key) => by.entry(key.clone()).or_default().push(i),
+                Some(key) => by.entry(key.clone()).or_default().indices.push(i),
                 None => free.push(i),
             }
         }
-        RuleSet { all, by, free, ground }
+        RuleSet { all, by, free, pairs, ground, suffix }
     }
 }
 
@@ -436,22 +567,123 @@ type Known<K> = std::cell::RefCell<std::collections::HashMap<K, Vec<Rc<Rule>>, p
 
 thread_local! {
     static MADE: Known<Term> = Default::default();
-    static HELD: Known<(Term, Vec<Term>)> = Default::default();
+    static HELD: Known<(Term, Rc<[Term]>)> = Default::default();
+}
+
+type Memo = Rc<std::cell::RefCell<pel_hol::term::FxMap<Term, Option<Thm>>>>;
+
+struct Prepared {
+    inputs: Option<Vec<Thm>>,
+    base: Rc<RuleSet>,
+    plain: Memo,
+    congruent: Option<(Rc<Thm>, Memo)>,
+}
+
+thread_local! {
+    static PREPARED: std::cell::RefCell<Vec<Prepared>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn clear_prepared() {
+    PREPARED.with(|bank| bank.borrow_mut().clear());
+}
+
+fn memo(m: &mut Memo) -> Memo {
+    if m.borrow().len() > 4096 {
+        *m = Default::default();
+    }
+    m.clone()
+}
+
+fn reuse(thms: &[Thm], rest: &[Rc<Rule>]) -> Option<(Rc<RuleSet>, Memo)> {
+    if rest.is_empty() || thms.len() > 2048 {
+        return None;
+    }
+    PREPARED.with_borrow_mut(|bank| {
+        let index = bank.iter().rposition(|p| {
+            let Some(prev) = &p.inputs else { return false };
+            prev.len() == thms.len()
+                && prev.iter().zip(thms).all(|(a,b)| {
+                    std::ptr::eq(a.step(), b.step()) || a.concl() == b.concl() && a.hyps() == b.hyps()
+                })
+                && p.base.suffix.as_ref().is_some_and(|s| s.matches(rest))
+        })?;
+        let mut entry = bank.remove(index);
+        let result = (entry.base.clone(), memo(&mut entry.plain));
+        bank.push(entry);
+        crate::stats::count("reused simplifier inputs");
+        Some(result)
+    })
+}
+
+fn prepared(all: Vec<Rc<Rule>>, thms: &[Thm], suffix: Option<Rc<RuleSet>>) -> (Rc<RuleSet>, Memo) {
+    if all.len() + suffix.as_ref().map_or(0, |s| s.all.len()) < 4 {
+        return (Rc::new(RuleSet::new(all, suffix)), Default::default());
+    }
+    PREPARED.with(|bank| {
+        let mut bank = bank.borrow_mut();
+        let found = bank.iter().rposition(|p| {
+            p.base.matches(&all) && match (&p.base.suffix, &suffix) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Rc::ptr_eq(a, b) || a.matches(&b.all),
+                _ => false,
+            }
+        });
+        let mut entry = if let Some(index) = found {
+            crate::stats::count("reuse rules");
+            bank.remove(index)
+        } else {
+            crate::stats::count("index rules");
+            if bank.len() == 16 {
+                bank.remove(0);
+            }
+            Prepared {
+                inputs: None,
+                base: Rc::new(RuleSet::new(all, suffix)),
+                plain: Default::default(),
+                congruent: None,
+            }
+        };
+        if entry.base.suffix.is_some() && thms.len() <= 2048 {
+            entry.inputs = Some(thms.to_vec());
+        }
+        let map = memo(&mut entry.plain);
+        let base = entry.base.clone();
+        bank.push(entry);
+        (base, map)
+    })
+}
+
+fn congruent(base: &Rc<RuleSet>, rule: &Rc<Thm>) -> Memo {
+    PREPARED.with(|bank| {
+        let mut bank = bank.borrow_mut();
+        let Some(p) = bank.iter_mut().rev().find(|p| Rc::ptr_eq(&p.base, base)) else {
+            return Default::default();
+        };
+        if let Some((old, map)) = &mut p.congruent {
+            if old.concl() == rule.concl() && old.hyps() == rule.hyps() {
+                return memo(map);
+            }
+        }
+        let map = Memo::default();
+        p.congruent = Some((rule.clone(), map.clone()));
+        map
+    })
 }
 
 pub fn forget() {
+    clear_prepared();
     MADE.with(|m| *m.borrow_mut() = Default::default());
     HELD.with(|m| *m.borrow_mut() = Default::default());
 }
 
 pub struct Simp {
     base: Rc<RuleSet>,
-    rules: Vec<Rc<Rule>>,
+    rules: Vec<Rc<Compiled>>,
     cong: Option<Rc<Thm>>,
     depth: u32,
     seal_after: u32,
     fuel: Rc<Cell<u32>>,
-    memo: std::cell::RefCell<std::collections::HashMap<Term, Option<Thm>, pel_hol::term::FxBuild>>,
+    memo: Memo,
 }
 
 impl Simp {
@@ -463,54 +695,93 @@ impl Simp {
         let mut all = vec![];
         for t in thms {
             if !t.hyps().is_empty() {
-                let key = (t.concl().clone(), t.hyps().to_vec());
-                if let Some(known) = HELD.with(|m| m.borrow().get(&key).cloned()) {
-                    all.extend(known);
+                let key = t.statement();
+                if HELD.with_borrow(|m| m.get(&key).map(|known| all.extend_from_slice(known)).is_some()) {
                     continue;
                 }
                 let mut own = vec![];
-                rules_into(Equation::new(beta_rule(t)?), vec![], vec![], &mut own)?;
-                HELD.with(|m| {
-                    let mut m = m.borrow_mut();
+                rules_into(Equation::new(beta_rule(t)?), vec![], vec![], &mut |r| own.push(Rc::new(Rule::Ready(r))))?;
+                all.extend_from_slice(&own);
+                HELD.with_borrow_mut(|m| {
                     if m.len() > 20_000 {
                         m.clear();
                     }
-                    m.insert(key, own.clone());
+                    m.insert(key, own);
                 });
-                all.extend(own);
                 continue;
             }
-            if let Some(known) = MADE.with(|m| m.borrow().get(t.concl()).cloned()) {
-                all.extend(known);
+            if MADE.with_borrow(|m| m.get(t.concl()).map(|known| all.extend_from_slice(known)).is_some()) {
                 continue;
             }
             let mut own = vec![];
-            rules_into(Equation::new(beta_rule(t)?), vec![], vec![], &mut own)?;
-            MADE.with(|m| m.borrow_mut().insert(t.concl().clone(), own.clone()));
-            all.extend(own);
+            let normal = beta_rule(t)?;
+            match Apart::of(&normal) {
+                Some(pair) => own.push(Rc::new(Rule::Apart(pair))),
+                None => rules_into(Equation::new(normal), vec![], vec![], &mut |r| own.push(Rc::new(Rule::Ready(r))))?,
+            }
+            all.extend_from_slice(&own);
+            MADE.with_borrow_mut(|m| m.insert(t.concl().clone(), own));
         }
         Ok(all)
     }
 
+    pub(crate) fn defaults(thms: &[Thm]) -> Res<Rc<RuleSet>> {
+        Ok(Rc::new(RuleSet::new(Self::rules(thms)?, None)))
+    }
+
+    pub(crate) fn based(thms: &[Thm], suffix: &Rc<RuleSet>) -> Res<Simp> {
+        Self::build(thms, Some(suffix))
+    }
+
     pub fn over(thms: &[Thm], rest: &[Rc<Rule>]) -> Res<Simp> {
-        let mut all = Simp::rules(thms)?;
-        all.extend(rest.iter().cloned());
-        Ok(Simp { base: Rc::new(RuleSet::new(all)), rules: vec![], cong: None, depth: 3, seal_after: SEAL_AFTER, fuel: Rc::new(Cell::new(FUEL.with(|f| f.get()))), memo: Default::default() })
+        let suffix = (!rest.is_empty()).then(|| Rc::new(RuleSet::new(rest.to_vec(), None)));
+        Self::build(thms, suffix.as_ref())
+    }
+
+    fn build(thms: &[Thm], suffix: Option<&Rc<RuleSet>>) -> Res<Simp> {
+        let (base, memo) = match suffix.and_then(|s| reuse(thms, &s.all)) {
+            Some(pair) => pair,
+            None => prepared(Simp::rules(thms)?, thms, suffix.cloned()),
+        };
+        Ok(Simp { base, rules: vec![], cong: None, depth: 3, seal_after: SEAL_AFTER, fuel: Rc::new(Cell::new(FUEL.with(|f| f.get()))), memo })
+    }
+
+    pub(crate) fn restart(&mut self) -> Simp {
+        Simp {
+            base: self.base.clone(),
+            rules: self.rules.clone(),
+            cong: self.cong.clone(),
+            depth: self.depth,
+            seal_after: self.seal_after,
+            fuel: Rc::new(Cell::new(FUEL.with(|f| f.get()))),
+            memo: memo(&mut self.memo),
+        }
     }
 
     pub fn for_image(mut self) -> Simp {
+        self.memo = Default::default();
         self.seal_after = 32_768;
         self
     }
 
     pub fn with_cong(mut self, cong: Thm) -> Simp {
-        self.cong = Some(Rc::new(cong));
+        let rule = Rc::new(cong);
+        self.memo = if self.rules.is_empty() && self.seal_after == SEAL_AFTER {
+            congruent(&self.base, &rule)
+        } else {
+            Default::default()
+        };
+        self.cong = Some(rule);
         self
     }
 
     pub fn add(&mut self, th: &Thm) -> Res<()> {
-        self.memo.borrow_mut().clear();
-        rules_into(Equation::new(beta_rule(th)?), vec![], vec![], &mut self.rules)
+        if let Some(private) = Rc::get_mut(&mut self.memo) {
+            private.get_mut().clear();
+        } else {
+            self.memo = Default::default();
+        }
+        rules_into(Equation::new(beta_rule(th)?), vec![], vec![], &mut |r| self.rules.push(Rc::new(r)))
     }
 
     fn child(&self) -> Simp {
@@ -603,16 +874,18 @@ impl Simp {
     }
 
     fn branch(&self, t: &Term) -> Res<Option<Thm>> {
-        let (head, args) = strip_app(t);
-        if !is_const(&head, "COND") || args.len() != 3 {
+        let Kind::App(left, no) = t.kind() else { return Ok(None) };
+        let Kind::App(if_part, yes) = left.kind() else { return Ok(None) };
+        let Kind::App(head, test) = if_part.kind() else { return Ok(None) };
+        if !is_const(head, "COND") {
             return Ok(None);
         }
-        let Some(cond) = self.norm(&args[0])? else { return Ok(None) };
+        let Some(cond) = self.norm(test)? else { return Ok(None) };
         let value = rhs(&cond)?;
         if !is_const(&value, "T") && !is_const(&value, "F") {
             return Ok(None);
         }
-        let chosen = ap_thm(&ap_thm(&ap_term(&head, &cond)?, &args[1])?, &args[2])?;
+        let chosen = ap_thm(&ap_thm(&ap_term(head, &cond)?, yes)?, no)?;
         let now = rhs(&chosen)?;
         let Some(top) = self.top(&now)? else { return Ok(None) };
         let th = Thm::trans(&chosen, &top)?;
@@ -689,20 +962,42 @@ impl Simp {
         }
         let (head, arity) = shape(t);
         let name = if let Kind::Const(n) = head.kind() { Some(n) } else { None };
-        let keyed: &[usize] = match name {
-            Some(n) => self.base.by.get(&(n.clone(), arity)).map_or(&[], |v| v.as_slice()),
-            None => &[],
-        };
-        let exact: &[usize] = match self.base.ground.is_empty() {
-            true => &[],
-            false => self.base.ground.get(t).map_or(&[], |v| v.as_slice()),
-        };
-        let mut lists = [keyed, &self.base.free, exact];
-        while let Some(l) = lists.iter_mut().filter(|l| !l.is_empty()).min_by_key(|l| l[0]) {
-            let k = l[0];
-            *l = &l[1..];
-            if let Some(th) = self.rewrite(&self.base.all[k], t)? {
-                return Ok(Some(th));
+        for index in std::iter::once(self.base.as_ref()).chain(self.base.suffix.as_deref()) {
+            if index.all.is_empty() {
+                continue;
+            }
+            let (keyed, rest): (&[usize], &[usize]) = match name.and_then(|n| index.by.get(&(n.clone(), arity))) {
+                Some(bucket) => bucket.select(&index.all, t),
+                None => (&[], &[]),
+            };
+            let exact: &[usize] = match index.ground.is_empty() {
+                true => &[],
+                false => index.ground.get(t).map_or(&[], |v| v.as_slice()),
+            };
+            let paired: &[usize] = if index.pairs.is_empty() {
+                &[]
+            } else {
+                t.dest_eq().and_then(|(x, y)| index.pairs.get(&(self::head(x)?, self::head(y)?))).map_or(&[], Vec::as_slice)
+            };
+            let mut lists = [keyed, rest, &index.free, exact, paired];
+            while let Some(l) = lists.iter_mut().filter(|l| !l.is_empty()).min_by_key(|l| l[0]) {
+                let k = l[0];
+                *l = &l[1..];
+                match index.all[k].as_ref() {
+                    Rule::Ready(rule) => {
+                        if let Some(th) = self.rewrite(rule, t)? {
+                            return Ok(Some(th));
+                        }
+                    }
+                    Rule::Apart(pair) => {
+                        let rules = pair.compiled.get_or_init(|| pair.compile()).as_ref().map_err(Clone::clone)?;
+                        for rule in rules {
+                            if let Some(th) = self.rewrite(rule, t)? {
+                                return Ok(Some(th));
+                            }
+                        }
+                    }
+                }
             }
         }
         for rule in &self.rules {
@@ -716,7 +1011,7 @@ impl Simp {
         Ok(None)
     }
 
-    fn rewrite(&self, rule: &Rule, t: &Term) -> Res<Option<Thm>> {
+    fn rewrite(&self, rule: &Compiled, t: &Term) -> Res<Option<Thm>> {
         if rule.ground && rule.lhs != *t || !rule.fits(t) {
             return Ok(None);
         }
@@ -727,7 +1022,7 @@ impl Simp {
         if !hit {
             return Ok(None);
         }
-        let poly = m.types.iter().any(|(n, t)| *t != Type::Var(n.clone()));
+        let poly = m.types.iter().any(|(n, t)| !matches!(t, Type::Var(x) if x == n));
         if !rule.conds.is_empty() && self.depth == 0 {
             return Ok(None);
         }
@@ -839,10 +1134,65 @@ mod tests {
     }
 
     #[test]
+    fn inequalities_open_only_for_the_selected_heads_in_both_orders() -> Res<()> {
+        let source = gen_free(&taut(&term("~((p /\\ ~p) = (q \\/ ~q))")?)?)?;
+        let before = counter();
+        let rules = Simp::rules(std::slice::from_ref(&source))?;
+        assert_eq!(counter(), before + 2);
+        let [rule] = rules.as_slice() else { panic!() };
+        let Rule::Apart(pair) = rule.as_ref() else { panic!() };
+        let s = Simp::over(&[], &rules)?;
+        let other = term("(T /\\ ~T) = (T /\\ ~F)")?;
+        assert_eq!(rhs(&s.conv(&other)?)?, other);
+        assert!(pair.compiled.get().is_none());
+        for text in ["(T /\\ ~T) = (F \\/ ~F)", "(F \\/ ~F) = (T /\\ ~T)"] {
+            let input = term(text)?;
+            let result = s.conv(&input)?;
+            assert_eq!(rhs(&result)?, term("F")?);
+            assert!(result.hyps().is_empty());
+            let mut eager = Simp::new(&[])?;
+            eager.add(&source)?;
+            assert_eq!(eager.conv(&input)?.statement(), result.statement());
+        }
+        let opened = pair.compiled.get().unwrap().as_ref().unwrap();
+        assert_eq!(opened.len(), 2);
+        assert!(opened.iter().all(|r| r.proof.get().is_some()));
+        let local = Thm::assume(&term("((T /\\ ~T) = (F \\/ ~F)) = T")?)?;
+        let prior = Simp::over(&[local.clone()], &rules)?.conv(&term("(T /\\ ~T) = (F \\/ ~F)")?)?;
+        assert_eq!(prior.hyps(), &[local.concl().clone()]);
+        assert_eq!(rhs(&prior)?, term("T")?);
+        assert!(Apart::of(&assumed("!p. ~(p = F)")).is_none());
+        assert!(Apart::of(&assumed("!p. p = T")).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn restarted_runs_share_only_the_initial_memo_and_immutable_rules() -> Res<()> {
+        let mut saved = Simp::new(&[assumed("!p. (p /\\ T) = p")])?;
+        let mut first = saved.restart();
+        let second = saved.restart();
+        assert!(Rc::ptr_eq(&first.base, &second.base));
+        assert!(Rc::ptr_eq(&first.memo, &second.memo));
+        assert!(!Rc::ptr_eq(&first.fuel, &second.fuel));
+        first.fuel.set(0);
+        let input = term("F /\\ T")?;
+        assert!(first.conv(&input).is_err());
+        assert_eq!(rhs(&second.conv(&input)?)?, term("F")?);
+        first.add(&assumed("F = T"))?;
+        assert!(!Rc::ptr_eq(&first.memo, &second.memo));
+        assert_eq!(rhs(&saved.restart().conv(&input)?)?, term("F")?);
+        Ok(())
+    }
+
+    #[test]
     fn derives_only_selected_equations() {
         let rules = Simp::rules(&[assumed("!p. ((p /\\ T) = p) /\\ ((p \\/ F) = p)")]).unwrap();
         assert_eq!(rules.len(), 2);
         let simp = Simp::over(&[], &rules).unwrap();
+        let rules = rules.iter().map(|r| match r.as_ref() {
+            Rule::Ready(rule) => rule,
+            Rule::Apart(_) => panic!(),
+        }).collect::<Vec<_>>();
         assert!(rules.iter().all(|r| r.proof.get().is_none()));
         let eq = simp.conv(&term("F /\\ T").unwrap()).unwrap();
         assert_eq!(rhs(&eq).unwrap(), term("F").unwrap());
@@ -851,6 +1201,99 @@ mod tests {
         let eq = simp.conv(&term("T \\/ F").unwrap()).unwrap();
         assert_eq!(rhs(&eq).unwrap(), term("T").unwrap());
         assert!(matches!(rules[1].proof.get(), Some(Ok(_))));
+    }
+
+    #[test]
+    fn prepared_inputs_match_the_whole_ordered_prefix_and_base() {
+        clear_prepared();
+        let source = ["!p. (p /\\ T) = p", "!p. (p \\/ F) = p", "!p. (T /\\ p) = p", "!p. (F \\/ p) = p"];
+        let facts = source.map(assumed);
+        let rest = Simp::rules(&facts[2..]).unwrap();
+        let simp = Simp::over(&facts[..2], &rest).unwrap();
+        let equal = source.map(assumed);
+        assert!(Rc::ptr_eq(&reuse(&equal[..2], &rest).unwrap().1, &simp.memo));
+        let mut reordered = equal;
+        reordered.swap(0, 1);
+        assert!(reuse(&reordered[..2], &rest).is_none());
+        let mut moved = rest.clone();
+        moved.swap(0, 1);
+        assert!(reuse(&facts[..2], &moved).is_none());
+        assert!(reuse(&facts[..1], &rest).is_none());
+        assert!(reuse(&facts[..2], &rest[..1]).is_none());
+        assert!(reuse(&facts[..2], &[]).is_none());
+        clear_prepared();
+        assert!(reuse(&facts[..2], &rest).is_none());
+    }
+
+    #[test]
+    fn sharing_tracks_assumptions_rule_order_and_local_extensions() {
+        let facts = [
+            assumed("!p. (p /\\ T) = p"),
+            assumed("!p. (p \\/ F) = p"),
+            assumed("!p. (T /\\ p) = p"),
+            assumed("!p. (F \\/ p) = p"),
+        ];
+        let t = term("F /\\ T").unwrap();
+        let mut a = Simp::new(&facts).unwrap();
+        let expected = a.conv(&t).unwrap();
+        let b = Simp::new(&facts).unwrap();
+        let got = b.conv(&t).unwrap();
+        assert_eq!(got.statement(), expected.statement());
+        assert_eq!(got.hyps(), &[facts[0].concl().clone()]);
+        assert!(Rc::ptr_eq(&a.memo, &b.memo));
+        let mut reordered = facts.clone();
+        reordered.swap(0, 1);
+        let c = Simp::new(&reordered).unwrap();
+        assert!(!Rc::ptr_eq(&c.memo, &a.memo));
+        let mut changed = facts.clone();
+        changed[0] = assumed("!p. (p /\\ T) = T");
+        let other = Simp::new(&changed).unwrap();
+        assert_eq!(rhs(&other.conv(&t).unwrap()).unwrap(), term("T").unwrap());
+        let conj = assumed("!p q. p = q ==> p = q");
+        let d = Simp::new(&facts).unwrap().with_cong(conj);
+        assert!(!Rc::ptr_eq(&a.memo, &d.memo));
+        a.add(&assumed("F = T")).unwrap();
+        assert!(!Rc::ptr_eq(&a.memo, &b.memo));
+        assert_eq!(b.conv(&t).unwrap().statement(), expected.statement());
+        let e = Simp::new(&facts).unwrap().for_image();
+        assert!(!Rc::ptr_eq(&b.memo, &e.memo));
+        forget();
+        let f = Simp::new(&facts).unwrap();
+        assert!(!Rc::ptr_eq(&b.base, &f.base));
+        assert!(!Rc::ptr_eq(&b.memo, &f.memo));
+        assert_eq!(f.conv(&t).unwrap().statement(), expected.statement());
+    }
+
+    #[test]
+    fn indexed_rules_interleave_heads_wildcards_and_exact_matches() {
+        let different = assumed("!p. (p /\\ F) = F");
+        let wildcard = assumed("!p. (F /\\ p) = p");
+        let exact = assumed("(F /\\ T) = F");
+        let same = assumed("!p. (p /\\ T) = p");
+        let t = term("F /\\ T").unwrap();
+        for first in [&wildcard, &same, &exact] {
+            let mut rules = vec![different.clone(); 72];
+            rules.insert(5, first.clone());
+            rules.extend([wildcard.clone(), exact.clone(), same.clone()]);
+            let simp = Simp::new(&rules).unwrap();
+            let got = simp.conv(&t).unwrap();
+            let expected = Simp::new(&[first.clone()]).unwrap().conv(&t).unwrap();
+            assert_eq!(got.statement(), expected.statement());
+            let set = &simp.base;
+            let bucket = &set.by[&head(&t).unwrap()];
+            assert!(bucket.branch.get().is_some());
+            for input in ["F /\\ T", "T /\\ F", "T /\\ (T \\/ F)", "F /\\ z"] {
+                let expr = term(input).unwrap();
+                let (matches, rest) = bucket.select(&set.all, &expr);
+                let mut indices = matches.iter().chain(rest).copied().collect::<Vec<_>>();
+                indices.sort_unstable();
+                let filtering = |i: &usize| matches!(set.all[*i].as_ref(), Rule::Ready(rule) if rule.fits(&expr));
+                assert_eq!(
+                    indices.into_iter().filter(filtering).collect::<Vec<_>>(),
+                    bucket.indices.iter().copied().filter(filtering).collect::<Vec<_>>(),
+                );
+            }
+        }
     }
 
     #[test]
@@ -866,6 +1309,7 @@ mod tests {
             let rules = Simp::rules(&[assumed(text)]).unwrap();
             assert!(!rules.is_empty(), "{text}");
             for r in rules {
+                let Rule::Ready(r) = r.as_ref() else { panic!() };
                 let proof = r.equation.prove(&r.conds).unwrap();
                 assert_eq!(proof.open.concl(), &r.equation.conclusion);
                 assert_eq!(proof.wants.len(), r.conds.len());

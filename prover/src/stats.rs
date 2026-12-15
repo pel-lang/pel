@@ -52,10 +52,20 @@ pub fn dump(what: &str, secs: f64, trace: u64, before: u64) {
     }
 }
 
+thread_local! {
+    static START_CPU: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+}
+
+pub fn begin_request() {
+    if on() || std::env::var_os("PEL_PROFILE").is_some() {
+        START_CPU.with(|s| s.set(cpu()));
+    }
+}
+
 pub fn cpu() -> f64 {
     let out = std::process::Command::new("ps").args(["-o", "time=", "-p", &std::process::id().to_string()]).output();
     let text = out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
-    text.split(':').fold(0.0, |acc, part| acc * 60.0 + part.trim().parse::<f64>().unwrap_or(0.0))
+    text.split(':').fold(0.0, |acc, part| acc * 60.0 + part.trim().parse::<f64>().unwrap_or(0.0)) - START_CPU.with(|s| s.get())
 }
 
 pub fn count(key: &str) {

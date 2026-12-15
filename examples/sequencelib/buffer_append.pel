@@ -1,0 +1,20 @@
+pub fn buffer_append<T>(s: &mut [T], n: usize, k: usize, src: &[T]) -> (r: usize)
+    requires n <= k, k <= s.len()
+    ensures
+        n <= r, r <= k, r - n <= src.len(), r == k || r - n == src.len(),
+        forall j in n..r: s[j] == src[j - n],
+        forall j in 0..s.len(): j < n || j >= r ==> s[j] == old(s)[j]
+{
+    with mut b = s.buffer(n, k) {
+        while b.len() - n < src.len()
+            invariant
+                n <= b.len(), b.capacity() == k, k <= s.len(), b.len() - n <= src.len(),
+                forall j in n..b.len(): s[j] == src[j - n],
+                forall j in 0..s.len(): j < n || j >= b.len() ==> s[j] == old(s)[j]
+            decreases src.len() - (b.len() - n)
+        {
+            if b.try_push(src[b.len() - n]) { continue; } else { break; }
+        }
+        return b.len();
+    } else { return 0; }
+}

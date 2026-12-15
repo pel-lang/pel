@@ -19,6 +19,10 @@ thread_local! {
 
 static DONE: std::sync::Mutex<Option<HashMap<String, Info>>> = std::sync::Mutex::new(None);
 
+pub(crate) fn new_request() {
+    *DONE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 pub(crate) fn points(v: &Places) {
     if !v.is_empty() {
         NOW.with(|n| n.borrow_mut().points = v.clone());
@@ -175,6 +179,8 @@ fn prune(out: &Path, unit: &str) {
 fn place(p: &Place) -> (String, String) {
     match p {
         Place::Param(n) => (format!("r {n}"), format!("the parameter, in register {n} at entry")),
+        Place::Copy(n, x) => (format!("r {n}"), format!("the entry value of {x} in register {n}")),
+        Place::Literal(n) => (n.to_string(), format!("the constant {n}")),
         Place::Local(n) => (format!("$R {n}"), format!("register {n}")),
         Place::Truth(n) => (format!("$R {n}"), format!("register {n}, 0 or 1")),
         Place::Cell(b, j) => (format!("load 8 $H ($R {b} + {})", 8 * j), format!("stack cell {j}: 8 bytes at register {b} + {}", 8 * j)),

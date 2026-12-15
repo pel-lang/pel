@@ -1,0 +1,12 @@
+{
+  "name": "sibling",
+  "version": "1.0.0",
+  "exports": [
+    "prefix8",
+    "prefix64",
+    "suffix8",
+    "suffix64",
+    "on_failure8",
+    "on_failure64"
+  ]
+}

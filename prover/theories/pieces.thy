@@ -647,6 +647,15 @@ proof
   apply cs_wmu_join3 "x" "n" "a" "l" >> { arith | assumption }
 qed
 
+theorem cs_wmu_join3s: !x n s a l e m ys f p r z c U V Q. a + l = e ==> e <= n ==> sq_len s = n ==>
+  tri f (cst p r z c (stars (Pcons m (Pcons (Wmu x n s) ys)) U V)) Q ==>
+  tri f (cst p r z c (stars (Pcons m (Pcons (Wmu (x + 8 * a) l (sq_sub s a e)) (Pcons (Wmu x a (sq_sub s 0 a)) (Pcons (Wmu (x + 8 * e) (DIFF n e) (sq_sub s e n)) ys)))) U V)) Q
+proof
+  intro
+  have q "sq_cat (sq_sub s 0 a) (sq_cat (sq_sub s a e) (sq_sub s e n)) = s" { apply sq_cat_sub3 >> { arith | assumption } }
+  apply cs_wmu_join3e "x" "n" "a" "l" "e" >> { arith | assumption | { rewrite [q]; assumption } }
+qed
+
 theorem one_wlen: !x a n s U V D E h. rep_one x U V D E h ==> (x = Wmu a n s \/ x = Wro a n s) ==> sq_len s = n
 proof
   intro

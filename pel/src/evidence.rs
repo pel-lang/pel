@@ -12,10 +12,7 @@ const HUMAN: &str = "report.txt";
 const STAMP: &str = "report.sha256";
 
 fn digest(data: &[u8]) -> String {
-    exe::sha256(data)
-        .iter()
-        .map(|x| format!("{x:02x}"))
-        .collect()
+    crate::digest::hex(&exe::sha256(data))
 }
 
 fn bytes(path: &Path) -> Res<Vec<u8>> {
@@ -34,12 +31,153 @@ fn project_name(root: &Path) -> Res<String> {
     Ok(name.to_owned())
 }
 
-fn inputs(root: &Path) -> Res<String> {
+pub(crate) fn inputs(root: &Path) -> Res<String> {
     input_id(root, &[])
 }
 
+pub(crate) type Sources = std::collections::HashMap<String, (String, String)>;
+
+pub(crate) fn source_name(name: &str) -> bool {
+    [".pel", ".peli", ".tests", ".steps", ".hints"]
+        .iter()
+        .any(|suffix| name.ends_with(suffix))
+}
+
+struct SourceFile {
+    version: crate::pool::Version,
+    hash: String,
+    text: String,
+}
+
+#[derive(Default)]
+pub(crate) struct EditInputs {
+    files: std::collections::HashMap<String, SourceFile>,
+}
+
+impl EditInputs {
+    fn refresh(&mut self, paths: &[PathBuf]) -> Res<()> {
+        let chunks = batches(paths, |part| {
+            let mut changes = Vec::new();
+            for path in part {
+                let name = filename(path)?;
+                let version = fs::metadata(path)
+                    .and_then(|m| crate::pool::version(&m))
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                if self.files.get(name).is_some_and(|f| f.version == version) {
+                    continue;
+                }
+                let text =
+                    fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+                let hash = format!("{} {}", q(name), digest(text.as_bytes()));
+                changes.push((
+                    name.to_owned(),
+                    SourceFile {
+                        version,
+                        hash,
+                        text,
+                    },
+                ));
+            }
+            Ok(changes)
+        })?;
+        for changes in chunks {
+            self.files.extend(changes);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn snapshot(&mut self, root: &Path) -> Res<(String, Sources)> {
+        let mut sources = Sources::new();
+        let id = scan(root, &[], Some(&mut sources), Some(self))?;
+        self.files.retain(|name, _| sources.contains_key(name));
+        Ok((id, sources))
+    }
+
+    pub(crate) fn current(&mut self, root: &Path) -> Res<String> {
+        scan(root, &[], None, Some(self))
+    }
+
+    pub(crate) fn confirm(&mut self, root: &Path, expected: &str) -> Res<()> {
+        if inputs(root)? != expected {
+            self.files.clear();
+            return Err("project changed during independent replay".into());
+        }
+        Ok(())
+    }
+}
+
 fn input_id(root: &Path, changes: &[Output]) -> Res<String> {
+    scan(root, changes, None, None)
+}
+
+fn imports(root: &Path, name: &str, data: &[u8]) -> Vec<PathBuf> {
+    if name.ends_with(".pel") && data.contains(&b'"') {
+        crate::syntax::given_files(&String::from_utf8_lossy(data))
+            .into_iter()
+            .map(|p| root.join(p))
+            .collect()
+    } else {
+        vec![]
+    }
+}
+
+fn filename(path: &Path) -> Res<&str> {
+    path.file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| "invalid source file name".into())
+}
+
+fn batches<T: Send>(paths: &[PathBuf], read: impl Fn(&[PathBuf]) -> Res<T> + Sync) -> Res<Vec<T>> {
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let workers = paths.len().div_ceil(512).min(crate::pool::jobs()).min(4);
+    if workers == 1 {
+        return Ok(vec![read(paths)?]);
+    }
+    let width = paths.len().div_ceil(workers);
+    crate::pool::each(workers, |i, _| {
+        read(&paths[i * width..((i + 1) * width).min(paths.len())])
+    })
+    .into_iter()
+    .collect()
+}
+
+fn fingerprints(
+    root: &Path,
+    paths: &[PathBuf],
+    hashes: &mut Vec<String>,
+    referenced: &mut std::collections::BTreeSet<PathBuf>,
+) -> Res<()> {
+    let chunks = batches(paths, |part| {
+        let mut extra = Vec::new();
+        let mut rows = Vec::with_capacity(part.len());
+        for path in part {
+            let name = filename(path)?;
+            let data = bytes(path)?;
+            extra.extend(imports(root, name, &data));
+            rows.push(format!("{} {}", q(name), digest(&data)));
+        }
+        Ok((rows, extra))
+    })?;
+    for (rows, extra) in chunks {
+        hashes.extend(rows);
+        referenced.extend(extra);
+    }
+    Ok(())
+}
+
+fn scan(
+    root: &Path,
+    changes: &[Output],
+    mut snapshot: Option<&mut Sources>,
+    mut cached: Option<&mut EditInputs>,
+) -> Res<String> {
+    if std::env::var("PEL_EDIT_INPUTS").as_deref() == Ok("full") {
+        cached = None;
+    }
     let mut hashes = vec![];
+    let mut pending = vec![];
     let mut referenced = std::collections::BTreeSet::new();
     for entry in fs::read_dir(root).map_err(|e| e.to_string())? {
         let path = entry.map_err(|e| e.to_string())?.path();
@@ -48,20 +186,16 @@ fn input_id(root: &Path, changes: &[Output]) -> Res<String> {
             .and_then(|n| n.to_str())
             .unwrap_or_default();
         if [LOCK, TEXT, "pel.toml", "main.law"].contains(&name)
-            || matches!(
-                path.extension().and_then(|s| s.to_str()),
-                Some("pel" | "peli" | "labels" | "hints" | "tests" | "steps")
-            )
+            || source_name(name)
+            || name.ends_with(".labels")
         {
-            let data = bytes(&path)?;
-            if name.ends_with(".pel") && data.contains(&b'"') {
-                let text = String::from_utf8_lossy(&data);
-                referenced.extend(
-                    crate::syntax::given_files(&text)
-                        .into_iter()
-                        .map(|p| root.join(p)),
-                );
+            if source_name(name) && (cached.is_some() || (snapshot.is_none() && changes.is_empty()))
+            {
+                pending.push(path);
+                continue;
             }
+            let data = bytes(&path)?;
+            referenced.extend(imports(root, name, &data));
             if let Some(unit) = name.strip_suffix(".labels") {
                 for (_, _, proof, goal) in crate::label::entries(root, unit).unwrap_or_default() {
                     referenced.extend([proof, goal]);
@@ -73,7 +207,29 @@ fn input_id(root: &Path, changes: &[Output]) -> Res<String> {
                 .and_then(|f| f.data.as_deref())
                 .unwrap_or(&data);
             hashes.push(format!("{} {}", q(name), digest(contents)));
+            if let Some(sources) = snapshot.as_deref_mut().filter(|_| source_name(name)) {
+                let text =
+                    String::from_utf8(data).map_err(|e| format!("{}: {e}", path.display()))?;
+                sources.insert(name.to_owned(), (path.display().to_string(), text));
+            }
         }
+    }
+    if let Some(cache) = cached {
+        cache.refresh(&pending)?;
+        for path in pending {
+            let name = filename(&path)?;
+            let file = &cache.files[name];
+            referenced.extend(imports(root, name, file.text.as_bytes()));
+            hashes.push(file.hash.clone());
+            if let Some(sources) = snapshot.as_deref_mut() {
+                sources.insert(
+                    name.to_owned(),
+                    (path.display().to_string(), file.text.clone()),
+                );
+            }
+        }
+    } else {
+        fingerprints(root, &pending, &mut hashes, &mut referenced)?;
     }
     for path in referenced {
         let name = path.strip_prefix(root).unwrap_or(&path).to_string_lossy();
@@ -827,6 +983,121 @@ mod tests {
         }
         test(&project, &tx, &files);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn edit_hints_cannot_authorize_another_snapshot() {
+        fixture("stale-source", |root, _, _| {
+            let mut index = EditInputs::default();
+            let input = root.join("main.pel");
+            fs::write(&input, "first").unwrap();
+            let (id, _) = index.snapshot(root).unwrap();
+            fs::write(&input, "other").unwrap();
+            if let Some(entry) = index.files.get_mut("main.pel") {
+                entry.version = crate::pool::version(&fs::metadata(&input).unwrap()).unwrap();
+                assert_eq!(index.current(root).unwrap(), id);
+            }
+            assert!(index.confirm(root, &id).is_err());
+            assert!(index.files.is_empty());
+            let (new, files) = index.snapshot(root).unwrap();
+            assert_ne!(id, new);
+            assert_eq!(files["main.pel"].1, "other");
+            index.confirm(root, &new).unwrap();
+            fs::write(root.join("new.peli"), "decl").unwrap();
+            assert_ne!(index.current(root).unwrap(), new);
+            fs::remove_file(root.join("new.peli")).unwrap();
+            assert_eq!(index.snapshot(root).unwrap().0, new);
+            assert!(!index.files.contains_key("new.peli"));
+        });
+    }
+
+    #[test]
+    fn batched_inputs_match_snapshot_and_track_external_proofs() {
+        fixture("batch-sources", |root, _, changes| {
+            for i in 0..1031 {
+                let ext = ["pel", "steps", "peli", "hints", "tests"][i % 5];
+                fs::write(root.join(format!("input_{i}.{ext}")), i.to_string()).unwrap();
+            }
+            let external = root.join("one.thy");
+            let first = "pub fn main() = \"one.thy\";";
+            fs::write(root.join("main.pel"), first).unwrap();
+            fs::write(&external, "v1").unwrap();
+            let mut index = EditInputs::default();
+            let (original, files) = index.snapshot(root).unwrap();
+            assert_eq!(files.len(), 1032);
+            assert_eq!(original, inputs(root).unwrap());
+            assert_eq!(original, input_id(root, &changes[2..3]).unwrap());
+            index.confirm(root, &original).unwrap();
+            fs::write(&external, "v2").unwrap();
+            assert!(index.confirm(root, &original).is_err());
+            let (changed, _) = index.snapshot(root).unwrap();
+            assert_ne!(original, changed);
+            assert_eq!(changed, inputs(root).unwrap());
+            fs::remove_file(&external).unwrap();
+            assert!(index.confirm(root, &changed).is_err());
+            fs::write(&external, "v1").unwrap();
+            assert_eq!(original, inputs(root).unwrap());
+            fs::write(root.join("input_1029.tests"), "modified").unwrap();
+            assert!(index.confirm(root, &original).is_err());
+        });
+    }
+
+    #[test]
+    fn failed_batch_does_not_partially_refresh_the_snapshot() {
+        fixture("partial-sources", |root, _, _| {
+            let paths: Vec<_> = (0..1027)
+                .map(|i| root.join(format!("part_{i}.pel")))
+                .collect();
+            for path in &paths {
+                fs::write(path, "first").unwrap();
+            }
+            let mut index = EditInputs::default();
+            index.refresh(&paths).unwrap();
+            fs::write(&paths[0], "longer").unwrap();
+            fs::write(&paths[1026], [0xff]).unwrap();
+            assert!(index.refresh(&paths).is_err());
+            assert!(index.files.values().all(|item| item.text == "first"));
+            fs::remove_file(&paths[1026]).unwrap();
+            assert!(index.refresh(&paths).is_err());
+            assert!(index.files.values().all(|item| item.text == "first"));
+            let (id, sources) = index.snapshot(root).unwrap();
+            assert_eq!(id, inputs(root).unwrap());
+            assert_eq!(sources.len(), 1026);
+            assert_eq!(sources["part_0.pel"].1, "longer");
+            assert!(!sources.contains_key("part_1026.pel"));
+            index.confirm(root, &id).unwrap();
+        });
+    }
+
+    #[test]
+    fn editing_compiles_the_same_bytes_that_were_measured() {
+        fixture("source-snapshot", |root, _, _| {
+            let mut index = EditInputs::default();
+            let source = root.join("main.pel");
+            fs::write(&source, "first").unwrap();
+            for ext in ["peli", "tests", "steps", "hints"] {
+                fs::write(root.join(format!("peer.{ext}")), ext).unwrap();
+            }
+            let (before, inputs_read) = index.snapshot(root).unwrap();
+            assert_eq!(inputs(root).unwrap(), before);
+            assert_eq!(inputs_read.len(), 5);
+            let stamp = fs::metadata(&source).unwrap().modified().unwrap();
+            fs::write(&source, "other").unwrap();
+            File::open(&source).unwrap().set_modified(stamp).unwrap();
+            let (after, changed) = index.snapshot(root).unwrap();
+            assert_ne!(before, after);
+            assert_eq!(after, inputs(root).unwrap());
+            assert_eq!(inputs_read["main.pel"].1, "first");
+            assert_eq!(changed["main.pel"].1, "other");
+            fs::write(&source, "first").unwrap();
+            assert_eq!(before, inputs(root).unwrap());
+            fs::write(root.join("main.law"), "law").unwrap();
+            let (law, remaining) = index.snapshot(root).unwrap();
+            assert_ne!(law, before);
+            assert_eq!(remaining, inputs_read);
+            fs::write(&source, [0xff]).unwrap();
+            assert!(index.snapshot(root).is_err());
+        });
     }
 
     #[test]

@@ -1,0 +1,6 @@
+pub fn gapped(data: &[u8], i: usize) -> (r: usize)
+    requires i + 3 <= data.len()
+    ensures r == 256 * data[i] + data[i + 2]
+{
+    return (data[i] as usize) * 256 + (data[i + 2] as usize);
+}

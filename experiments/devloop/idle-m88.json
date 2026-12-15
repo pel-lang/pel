@@ -1,0 +1,909 @@
+{
+  "schema": "pel-editor-idle-1",
+  "passed": true,
+  "jobs": 2,
+  "count": 4,
+  "case": "copy",
+  "seconds": 3,
+  "host": "arm64",
+  "versions": {
+    "before": {
+      "tools": {
+        "pel": "1ccec5331831221187326e189d3c219261a219366a2d90b84e05209deef673d2",
+        "pel-prover": "868f7ef68e0306ddd32288e23d0ee24431f3e068f6edce77d6d8d04d88e28dbd",
+        "pel-check": "0ab71302466c01f90fe26ec81fafa4de65350ca67be0f287624c202dd057c917",
+        "pel-verify": "097410f791555ae7dcd532a7966fd1fd1a7dfaafc372af28fff3d1827ad2190e"
+      },
+      "replay_tools": {
+        "check.py": "73f928a8d6c7a1989f0b65eb7f850c3b351297dd231a370a7bbff8ac067bc77e",
+        "checkall.py": "6d3d63c2973da033c3ddd2d4c9ab9a04ee5f1cf93ef5ebeed0ef2231871ad5b7",
+        "guard.py": "a3d476cf5587ef5a8fbe63567bbf63ed545dfddacb7c08c7871afe845074a586"
+      },
+      "trials": []
+    },
+    "after": {
+      "tools": {
+        "pel": "39045721634eb4f203ad9906fe88025e78090d163c458886a1c0a243aa5e5dfb",
+        "pel-prover": "868f7ef68e0306ddd32288e23d0ee24431f3e068f6edce77d6d8d04d88e28dbd",
+        "pel-check": "0ab71302466c01f90fe26ec81fafa4de65350ca67be0f287624c202dd057c917",
+        "pel-verify": "097410f791555ae7dcd532a7966fd1fd1a7dfaafc372af28fff3d1827ad2190e"
+      },
+      "replay_tools": {
+        "check.py": "73f928a8d6c7a1989f0b65eb7f850c3b351297dd231a370a7bbff8ac067bc77e",
+        "checkall.py": "6d3d63c2973da033c3ddd2d4c9ab9a04ee5f1cf93ef5ebeed0ef2231871ad5b7",
+        "guard.py": "a3d476cf5587ef5a8fbe63567bbf63ed545dfddacb7c08c7871afe845074a586"
+      },
+      "trials": []
+    }
+  },
+  "order": [
+    "before/initial",
+    "after/initial",
+    "after/warm",
+    "before/warm",
+    "before/resume-0",
+    "after/resume-0",
+    "after/resume-1",
+    "before/resume-1",
+    "before/resume-2",
+    "after/resume-2",
+    "after/resume-3",
+    "before/resume-3"
+  ],
+  "requests": {
+    "before": {
+      "initial": {
+        "source": "89648f9e65f2e93db239d683fd562144a06bf695756721dfb537e2fb05e0b203",
+        "process": {
+          "wall_s": 7.437496,
+          "cpu_s": 7.701838,
+          "idle_cpu_s": 0.0,
+          "peak_mib": 361.188,
+          "samples": 269,
+          "load": [
+            5.8916015625,
+            10.81103515625,
+            14.888671875
+          ]
+        },
+        "stages": [
+          "generated",
+          "checked"
+        ],
+        "body": "proved",
+        "proof": {
+          "count": 24,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 24
+          },
+          "searched": [
+            "arm",
+            "calls",
+            "conv",
+            "copy_face",
+            "copy_shape",
+            "count",
+            "decoding",
+            "direct",
+            "ends",
+            "function",
+            "grow",
+            "image",
+            "layout",
+            "link",
+            "links",
+            "machine",
+            "main_body",
+            "main_code",
+            "main_face",
+            "main_shape",
+            "meets2",
+            "modular",
+            "program",
+            "sep"
+          ]
+        },
+        "target_s": 0.101,
+        "checker": {
+          "Name": "main",
+          "Proof": "d0299e8cc199d6c6dc9c311aac7f267184236c0711377996c337b9b8d108dcae",
+          "Face": "55f3ebbacc688b865119335568ba9a44ea3d912ff945817b9b86934261c431ff",
+          "Machine": "31ccfaa9ad6422c5637ceafbddcdec020520eacadb30d47d683f914b5bde4f96",
+          "Code": "2fda68db9728ece939bbd3ac31b8c126cdaf7f09a04e97e7b89a17273e3f5c3e",
+          "Calls": [
+            "copy"
+          ],
+          "Contract": "(!x0. (!x1. (!x2. (((!x3. (tame (x0 x3))) /\\ ((installed pel_main_code x0 x1) /\\ (((x1 + pel_main_size) < WORD) /\\ (meets x0 (x1 + pel_main_size) x2 pel_copy_writes pel_copy_spec)))) ==> (meets x0 x1 (x2 + 96) pel_main_writes pel_main_spec)))))",
+          "Steps": 2725366,
+          "Files": 22,
+          "Hits": 0,
+          "Replayed": 2725366
+        },
+        "quiet": null
+      },
+      "warm": {
+        "source": "89648f9e65f2e93db239d683fd562144a06bf695756721dfb537e2fb05e0b203",
+        "process": {
+          "wall_s": 0.046694,
+          "cpu_s": 0.057263,
+          "idle_cpu_s": 5.388883,
+          "peak_mib": 169.234,
+          "samples": 2,
+          "load": [
+            21.53173828125,
+            15.162109375,
+            16.07470703125
+          ]
+        },
+        "stages": [
+          "generated",
+          "checked"
+        ],
+        "body": "unchanged",
+        "proof": {
+          "count": 6,
+          "hits": 6,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 6
+          },
+          "searched": []
+        },
+        "target_s": 0.001,
+        "checker": {
+          "Name": "main",
+          "Proof": "d0299e8cc199d6c6dc9c311aac7f267184236c0711377996c337b9b8d108dcae",
+          "Face": "55f3ebbacc688b865119335568ba9a44ea3d912ff945817b9b86934261c431ff",
+          "Machine": "31ccfaa9ad6422c5637ceafbddcdec020520eacadb30d47d683f914b5bde4f96",
+          "Code": "2fda68db9728ece939bbd3ac31b8c126cdaf7f09a04e97e7b89a17273e3f5c3e",
+          "Calls": [
+            "copy"
+          ],
+          "Contract": "(!x0. (!x1. (!x2. (((!x3. (tame (x0 x3))) /\\ ((installed pel_main_code x0 x1) /\\ (((x1 + pel_main_size) < WORD) /\\ (meets x0 (x1 + pel_main_size) x2 pel_copy_writes pel_copy_spec)))) ==> (meets x0 x1 (x2 + 96) pel_main_writes pel_main_spec)))))",
+          "Steps": 2725366,
+          "Files": 22,
+          "Hits": 22,
+          "Replayed": 0
+        },
+        "quiet": null
+      },
+      "resume-0": {
+        "source": "89648f9e65f2e93db239d683fd562144a06bf695756721dfb537e2fb05e0b203",
+        "process": {
+          "wall_s": 0.045219,
+          "cpu_s": 0.066137,
+          "idle_cpu_s": 0.273685,
+          "peak_mib": 171.266,
+          "samples": 2,
+          "load": [
+            22.78515625,
+            15.634765625,
+            16.2314453125
+          ]
+        },
+        "stages": [
+          "generated",
+          "checked"
+        ],
+        "body": "unchanged",
+        "proof": {
+          "count": 6,
+          "hits": 6,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 6
+          },
+          "searched": []
+        },
+        "target_s": 0.0,
+        "checker": {
+          "Name": "main",
+          "Proof": "d0299e8cc199d6c6dc9c311aac7f267184236c0711377996c337b9b8d108dcae",
+          "Face": "55f3ebbacc688b865119335568ba9a44ea3d912ff945817b9b86934261c431ff",
+          "Machine": "31ccfaa9ad6422c5637ceafbddcdec020520eacadb30d47d683f914b5bde4f96",
+          "Code": "2fda68db9728ece939bbd3ac31b8c126cdaf7f09a04e97e7b89a17273e3f5c3e",
+          "Calls": [
+            "copy"
+          ],
+          "Contract": "(!x0. (!x1. (!x2. (((!x3. (tame (x0 x3))) /\\ ((installed pel_main_code x0 x1) /\\ (((x1 + pel_main_size) < WORD) /\\ (meets x0 (x1 + pel_main_size) x2 pel_copy_writes pel_copy_spec)))) ==> (meets x0 x1 (x2 + 96) pel_main_writes pel_main_spec)))))",
+          "Steps": 2725366,
+          "Files": 22,
+          "Hits": 22,
+          "Replayed": 0
+        },
+        "quiet": {
+          "wall_s": 3.01002,
+          "cpu_s": 0.135661,
+          "start_mib": 169.234375,
+          "end_mib": 169.234375
+        }
+      },
+      "resume-1": {
+        "source": "89648f9e65f2e93db239d683fd562144a06bf695756721dfb537e2fb05e0b203",
+        "process": {
+          "wall_s": 0.026986,
+          "cpu_s": 0.052175,
+          "idle_cpu_s": 0.315098,
+          "peak_mib": 172.719,
+          "samples": 1,
+          "load": [
+            19.65625,
+            15.201171875,
+            16.07080078125
+          ]
+        },
+        "stages": [
+          "generated",
+          "checked"
+        ],
+        "body": "unchanged",
+        "proof": {
+          "count": 6,
+          "hits": 6,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 6
+          },
+          "searched": []
+        },
+        "target_s": 0.0,
+        "checker": {
+          "Name": "main",
+          "Proof": "d0299e8cc199d6c6dc9c311aac7f267184236c0711377996c337b9b8d108dcae",
+          "Face": "55f3ebbacc688b865119335568ba9a44ea3d912ff945817b9b86934261c431ff",
+          "Machine": "31ccfaa9ad6422c5637ceafbddcdec020520eacadb30d47d683f914b5bde4f96",
+          "Code": "2fda68db9728ece939bbd3ac31b8c126cdaf7f09a04e97e7b89a17273e3f5c3e",
+          "Calls": [
+            "copy"
+          ],
+          "Contract": "(!x0. (!x1. (!x2. (((!x3. (tame (x0 x3))) /\\ ((installed pel_main_code x0 x1) /\\ (((x1 + pel_main_size) < WORD) /\\ (meets x0 (x1 + pel_main_size) x2 pel_copy_writes pel_copy_spec)))) ==> (meets x0 x1 (x2 + 96) pel_main_writes pel_main_spec)))))",
+          "Steps": 2725366,
+          "Files": 22,
+          "Hits": 22,
+          "Replayed": 0
+        },
+        "quiet": {
+          "wall_s": 3.009839,
+          "cpu_s": 0.072315,
+          "start_mib": 171.265625,
+          "end_mib": 171.265625
+        }
+      },
+      "resume-2": {
+        "source": "89648f9e65f2e93db239d683fd562144a06bf695756721dfb537e2fb05e0b203",
+        "process": {
+          "wall_s": 0.026216,
+          "cpu_s": 0.045223,
+          "idle_cpu_s": 0.073438,
+          "peak_mib": 173.672,
+          "samples": 1,
+          "load": [
+            18.40234375,
+            15.01513671875,
+            16.0
+          ]
+        },
+        "stages": [
+          "generated",
+          "checked"
+        ],
+        "body": "unchanged",
+        "proof": {
+          "count": 6,
+          "hits": 6,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 6
+          },
+          "searched": []
+        },
+        "target_s": 0.0,
+        "checker": {
+          "Name": "main",
+          "Proof": "d0299e8cc199d6c6dc9c311aac7f267184236c0711377996c337b9b8d108dcae",
+          "Face": "55f3ebbacc688b865119335568ba9a44ea3d912ff945817b9b86934261c431ff",
+          "Machine": "31ccfaa9ad6422c5637ceafbddcdec020520eacadb30d47d683f914b5bde4f96",
+          "Code": "2fda68db9728ece939bbd3ac31b8c126cdaf7f09a04e97e7b89a17273e3f5c3e",
+          "Calls": [
+            "copy"
+          ],
+          "Contract": "(!x0. (!x1. (!x2. (((!x3. (tame (x0 x3))) /\\ ((installed pel_main_code x0 x1) /\\ (((x1 + pel_main_size) < WORD) /\\ (meets x0 (x1 + pel_main_size) x2 pel_copy_writes pel_copy_spec)))) ==> (meets x0 x1 (x2 + 96) pel_main_writes pel_main_spec)))))",
+          "Steps": 2725366,
+          "Files": 22,
+          "Hits": 22,
+          "Replayed": 0
+        },
+        "quiet": {
+          "wall_s": 3.000747,
+          "cpu_s": 0.072344,
+          "start_mib": 172.71875,
+          "end_mib": 172.71875
+        }
+      },
+      "resume-3": {
+        "source": "89648f9e65f2e93db239d683fd562144a06bf695756721dfb537e2fb05e0b203",
+        "process": {
+          "wall_s": 0.044343,
+          "cpu_s": 0.069986,
+          "idle_cpu_s": 0.24112,
+          "peak_mib": 173.781,
+          "samples": 2,
+          "load": [
+            17.9560546875,
+            15.017578125,
+            15.98828125
+          ]
+        },
+        "stages": [
+          "generated",
+          "checked"
+        ],
+        "body": "unchanged",
+        "proof": {
+          "count": 6,
+          "hits": 6,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 6
+          },
+          "searched": []
+        },
+        "target_s": 0.001,
+        "checker": {
+          "Name": "main",
+          "Proof": "d0299e8cc199d6c6dc9c311aac7f267184236c0711377996c337b9b8d108dcae",
+          "Face": "55f3ebbacc688b865119335568ba9a44ea3d912ff945817b9b86934261c431ff",
+          "Machine": "31ccfaa9ad6422c5637ceafbddcdec020520eacadb30d47d683f914b5bde4f96",
+          "Code": "2fda68db9728ece939bbd3ac31b8c126cdaf7f09a04e97e7b89a17273e3f5c3e",
+          "Calls": [
+            "copy"
+          ],
+          "Contract": "(!x0. (!x1. (!x2. (((!x3. (tame (x0 x3))) /\\ ((installed pel_main_code x0 x1) /\\ (((x1 + pel_main_size) < WORD) /\\ (meets x0 (x1 + pel_main_size) x2 pel_copy_writes pel_copy_spec)))) ==> (meets x0 x1 (x2 + 96) pel_main_writes pel_main_spec)))))",
+          "Steps": 2725366,
+          "Files": 22,
+          "Hits": 22,
+          "Replayed": 0
+        },
+        "quiet": {
+          "wall_s": 3.010033,
+          "cpu_s": 0.089961,
+          "start_mib": 173.671875,
+          "end_mib": 173.671875
+        }
+      }
+    },
+    "after": {
+      "initial": {
+        "source": "89648f9e65f2e93db239d683fd562144a06bf695756721dfb537e2fb05e0b203",
+        "process": {
+          "wall_s": 10.404147,
+          "cpu_s": 9.174664,
+          "idle_cpu_s": 0.0,
+          "peak_mib": 369.328,
+          "samples": 390,
+          "load": [
+            5.82763671875,
+            10.6357421875,
+            14.7783203125
+          ]
+        },
+        "stages": [
+          "generated",
+          "checked"
+        ],
+        "body": "proved",
+        "proof": {
+          "count": 24,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 24
+          },
+          "searched": [
+            "arm",
+            "calls",
+            "conv",
+            "copy_face",
+            "copy_shape",
+            "count",
+            "decoding",
+            "direct",
+            "ends",
+            "function",
+            "grow",
+            "image",
+            "layout",
+            "link",
+            "links",
+            "machine",
+            "main_body",
+            "main_code",
+            "main_face",
+            "main_shape",
+            "meets2",
+            "modular",
+            "program",
+            "sep"
+          ]
+        },
+        "target_s": 0.174,
+        "checker": {
+          "Name": "main",
+          "Proof": "d0299e8cc199d6c6dc9c311aac7f267184236c0711377996c337b9b8d108dcae",
+          "Face": "55f3ebbacc688b865119335568ba9a44ea3d912ff945817b9b86934261c431ff",
+          "Machine": "31ccfaa9ad6422c5637ceafbddcdec020520eacadb30d47d683f914b5bde4f96",
+          "Code": "2fda68db9728ece939bbd3ac31b8c126cdaf7f09a04e97e7b89a17273e3f5c3e",
+          "Calls": [
+            "copy"
+          ],
+          "Contract": "(!x0. (!x1. (!x2. (((!x3. (tame (x0 x3))) /\\ ((installed pel_main_code x0 x1) /\\ (((x1 + pel_main_size) < WORD) /\\ (meets x0 (x1 + pel_main_size) x2 pel_copy_writes pel_copy_spec)))) ==> (meets x0 x1 (x2 + 96) pel_main_writes pel_main_spec)))))",
+          "Steps": 2725366,
+          "Files": 22,
+          "Hits": 0,
+          "Replayed": 2725366
+        },
+        "quiet": null
+      },
+      "warm": {
+        "source": "89648f9e65f2e93db239d683fd562144a06bf695756721dfb537e2fb05e0b203",
+        "process": {
+          "wall_s": 0.043732,
+          "cpu_s": 0.05415,
+          "idle_cpu_s": 0.003516,
+          "peak_mib": 113.312,
+          "samples": 1,
+          "load": [
+            21.154296875,
+            13.998046875,
+            15.76220703125
+          ]
+        },
+        "stages": [
+          "generated",
+          "checked"
+        ],
+        "body": "unchanged",
+        "proof": {
+          "count": 6,
+          "hits": 6,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 6
+          },
+          "searched": []
+        },
+        "target_s": 0.0,
+        "checker": {
+          "Name": "main",
+          "Proof": "d0299e8cc199d6c6dc9c311aac7f267184236c0711377996c337b9b8d108dcae",
+          "Face": "55f3ebbacc688b865119335568ba9a44ea3d912ff945817b9b86934261c431ff",
+          "Machine": "31ccfaa9ad6422c5637ceafbddcdec020520eacadb30d47d683f914b5bde4f96",
+          "Code": "2fda68db9728ece939bbd3ac31b8c126cdaf7f09a04e97e7b89a17273e3f5c3e",
+          "Calls": [
+            "copy"
+          ],
+          "Contract": "(!x0. (!x1. (!x2. (((!x3. (tame (x0 x3))) /\\ ((installed pel_main_code x0 x1) /\\ (((x1 + pel_main_size) < WORD) /\\ (meets x0 (x1 + pel_main_size) x2 pel_copy_writes pel_copy_spec)))) ==> (meets x0 x1 (x2 + 96) pel_main_writes pel_main_spec)))))",
+          "Steps": 2725366,
+          "Files": 22,
+          "Hits": 22,
+          "Replayed": 0
+        },
+        "quiet": null
+      },
+      "resume-0": {
+        "source": "89648f9e65f2e93db239d683fd562144a06bf695756721dfb537e2fb05e0b203",
+        "process": {
+          "wall_s": 0.029095,
+          "cpu_s": 0.044885,
+          "idle_cpu_s": 0.002804,
+          "peak_mib": 115.078,
+          "samples": 1,
+          "load": [
+            21.28076171875,
+            15.44140625,
+            16.15966796875
+          ]
+        },
+        "stages": [
+          "generated",
+          "checked"
+        ],
+        "body": "unchanged",
+        "proof": {
+          "count": 6,
+          "hits": 6,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 6
+          },
+          "searched": []
+        },
+        "target_s": 0.0,
+        "checker": {
+          "Name": "main",
+          "Proof": "d0299e8cc199d6c6dc9c311aac7f267184236c0711377996c337b9b8d108dcae",
+          "Face": "55f3ebbacc688b865119335568ba9a44ea3d912ff945817b9b86934261c431ff",
+          "Machine": "31ccfaa9ad6422c5637ceafbddcdec020520eacadb30d47d683f914b5bde4f96",
+          "Code": "2fda68db9728ece939bbd3ac31b8c126cdaf7f09a04e97e7b89a17273e3f5c3e",
+          "Calls": [
+            "copy"
+          ],
+          "Contract": "(!x0. (!x1. (!x2. (((!x3. (tame (x0 x3))) /\\ ((installed pel_main_code x0 x1) /\\ (((x1 + pel_main_size) < WORD) /\\ (meets x0 (x1 + pel_main_size) x2 pel_copy_writes pel_copy_spec)))) ==> (meets x0 x1 (x2 + 96) pel_main_writes pel_main_spec)))))",
+          "Steps": 2725366,
+          "Files": 22,
+          "Hits": 22,
+          "Replayed": 0
+        },
+        "quiet": {
+          "wall_s": 3.008267,
+          "cpu_s": 0.0,
+          "start_mib": 113.3125,
+          "end_mib": 113.3125
+        }
+      },
+      "resume-1": {
+        "source": "89648f9e65f2e93db239d683fd562144a06bf695756721dfb537e2fb05e0b203",
+        "process": {
+          "wall_s": 0.027028,
+          "cpu_s": 0.044185,
+          "idle_cpu_s": 0.001486,
+          "peak_mib": 117.062,
+          "samples": 1,
+          "load": [
+            21.28076171875,
+            15.44140625,
+            16.15966796875
+          ]
+        },
+        "stages": [
+          "generated",
+          "checked"
+        ],
+        "body": "unchanged",
+        "proof": {
+          "count": 6,
+          "hits": 6,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 6
+          },
+          "searched": []
+        },
+        "target_s": 0.0,
+        "checker": {
+          "Name": "main",
+          "Proof": "d0299e8cc199d6c6dc9c311aac7f267184236c0711377996c337b9b8d108dcae",
+          "Face": "55f3ebbacc688b865119335568ba9a44ea3d912ff945817b9b86934261c431ff",
+          "Machine": "31ccfaa9ad6422c5637ceafbddcdec020520eacadb30d47d683f914b5bde4f96",
+          "Code": "2fda68db9728ece939bbd3ac31b8c126cdaf7f09a04e97e7b89a17273e3f5c3e",
+          "Calls": [
+            "copy"
+          ],
+          "Contract": "(!x0. (!x1. (!x2. (((!x3. (tame (x0 x3))) /\\ ((installed pel_main_code x0 x1) /\\ (((x1 + pel_main_size) < WORD) /\\ (meets x0 (x1 + pel_main_size) x2 pel_copy_writes pel_copy_spec)))) ==> (meets x0 x1 (x2 + 96) pel_main_writes pel_main_spec)))))",
+          "Steps": 2725366,
+          "Files": 22,
+          "Hits": 22,
+          "Replayed": 0
+        },
+        "quiet": {
+          "wall_s": 3.005506,
+          "cpu_s": 0.0,
+          "start_mib": 115.078125,
+          "end_mib": 115.078125
+        }
+      },
+      "resume-2": {
+        "source": "89648f9e65f2e93db239d683fd562144a06bf695756721dfb537e2fb05e0b203",
+        "process": {
+          "wall_s": 0.027432,
+          "cpu_s": 0.049992,
+          "idle_cpu_s": 0.001673,
+          "peak_mib": 117.141,
+          "samples": 1,
+          "load": [
+            18.40234375,
+            15.01513671875,
+            16.0
+          ]
+        },
+        "stages": [
+          "generated",
+          "checked"
+        ],
+        "body": "unchanged",
+        "proof": {
+          "count": 6,
+          "hits": 6,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 6
+          },
+          "searched": []
+        },
+        "target_s": 0.0,
+        "checker": {
+          "Name": "main",
+          "Proof": "d0299e8cc199d6c6dc9c311aac7f267184236c0711377996c337b9b8d108dcae",
+          "Face": "55f3ebbacc688b865119335568ba9a44ea3d912ff945817b9b86934261c431ff",
+          "Machine": "31ccfaa9ad6422c5637ceafbddcdec020520eacadb30d47d683f914b5bde4f96",
+          "Code": "2fda68db9728ece939bbd3ac31b8c126cdaf7f09a04e97e7b89a17273e3f5c3e",
+          "Calls": [
+            "copy"
+          ],
+          "Contract": "(!x0. (!x1. (!x2. (((!x3. (tame (x0 x3))) /\\ ((installed pel_main_code x0 x1) /\\ (((x1 + pel_main_size) < WORD) /\\ (meets x0 (x1 + pel_main_size) x2 pel_copy_writes pel_copy_spec)))) ==> (meets x0 x1 (x2 + 96) pel_main_writes pel_main_spec)))))",
+          "Steps": 2725366,
+          "Files": 22,
+          "Hits": 22,
+          "Replayed": 0
+        },
+        "quiet": {
+          "wall_s": 3.010024,
+          "cpu_s": 0.0,
+          "start_mib": 117.046875,
+          "end_mib": 117.046875
+        }
+      },
+      "resume-3": {
+        "source": "89648f9e65f2e93db239d683fd562144a06bf695756721dfb537e2fb05e0b203",
+        "process": {
+          "wall_s": 0.027379,
+          "cpu_s": 0.044714,
+          "idle_cpu_s": 0.001678,
+          "peak_mib": 117.078,
+          "samples": 1,
+          "load": [
+            17.1689453125,
+            14.8154296875,
+            15.923828125
+          ]
+        },
+        "stages": [
+          "generated",
+          "checked"
+        ],
+        "body": "unchanged",
+        "proof": {
+          "count": 6,
+          "hits": 6,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 6
+          },
+          "searched": []
+        },
+        "target_s": 0.0,
+        "checker": {
+          "Name": "main",
+          "Proof": "d0299e8cc199d6c6dc9c311aac7f267184236c0711377996c337b9b8d108dcae",
+          "Face": "55f3ebbacc688b865119335568ba9a44ea3d912ff945817b9b86934261c431ff",
+          "Machine": "31ccfaa9ad6422c5637ceafbddcdec020520eacadb30d47d683f914b5bde4f96",
+          "Code": "2fda68db9728ece939bbd3ac31b8c126cdaf7f09a04e97e7b89a17273e3f5c3e",
+          "Calls": [
+            "copy"
+          ],
+          "Contract": "(!x0. (!x1. (!x2. (((!x3. (tame (x0 x3))) /\\ ((installed pel_main_code x0 x1) /\\ (((x1 + pel_main_size) < WORD) /\\ (meets x0 (x1 + pel_main_size) x2 pel_copy_writes pel_copy_spec)))) ==> (meets x0 x1 (x2 + 96) pel_main_writes pel_main_spec)))))",
+          "Steps": 2725366,
+          "Files": 22,
+          "Hits": 22,
+          "Replayed": 0
+        },
+        "quiet": {
+          "wall_s": 3.006555,
+          "cpu_s": 4.1e-05,
+          "start_mib": 117.046875,
+          "end_mib": 117.046875
+        }
+      }
+    }
+  },
+  "sources": {
+    "copy.pel": "5d69465a243fb155477994f1b129d8a32d3b8148f200436d0e7f1fcc2d97e3b6",
+    "main.pel": "89648f9e65f2e93db239d683fd562144a06bf695756721dfb537e2fb05e0b203",
+    "pel.toml": "b9aa1767aeb475abbc7b6e6ab25e33f616c3b5bb242429b02c4f4b4eb1aaef53"
+  },
+  "sessions": {
+    "before": {
+      "status": 0,
+      "total_wall_s": 151.681388,
+      "total_cpu_s": 14.323085,
+      "peak_mib": 361.188,
+      "interval_s": 0.02,
+      "samples": 5655,
+      "cpu_tick_s": 4.1666666666666676e-08,
+      "cpu_boundary": "request",
+      "last_snapshot_cpu_s": 14.284845,
+      "idle_cpu_s": 6.292224,
+      "shutdown_cpu_s": 0.03824,
+      "max_sample_gap_s": 0.045241
+    },
+    "after": {
+      "status": 0,
+      "total_wall_s": 143.151345,
+      "total_cpu_s": 9.454947,
+      "peak_mib": 369.328,
+      "interval_s": 0.02,
+      "samples": 5331,
+      "cpu_tick_s": 4.1666666666666676e-08,
+      "cpu_boundary": "request",
+      "last_snapshot_cpu_s": 9.423747,
+      "idle_cpu_s": 0.011157,
+      "shutdown_cpu_s": 0.0312,
+      "max_sample_gap_s": 0.046059
+    }
+  },
+  "summary": {
+    "before": {
+      "cpu_s": 0.059156,
+      "wall_s": 0.0356645,
+      "peak_mib": 173.19549999999998,
+      "idle_cpu_s": 0.0811525,
+      "idle_rate": 0.02699785567970138,
+      "max_wall_s": 0.045219
+    },
+    "after": {
+      "cpu_s": 0.0447995,
+      "wall_s": 0.0274055,
+      "peak_mib": 117.07,
+      "idle_cpu_s": 0.0,
+      "idle_rate": 0.0,
+      "max_wall_s": 0.029095
+    }
+  },
+  "scratch": {
+    "files": 431,
+    "distinct_files": 431,
+    "apparent_bytes": 158947383,
+    "distinct_bytes": 158947383,
+    "allocated_bytes": 160165888,
+    "retained_files": 16,
+    "retained_bytes": 65029
+  },
+  "idle": {
+    "limit": 14400,
+    "paused": 104,
+    "groups": {
+      "before/initial": [
+        0.17049999999999998
+      ],
+      "after/initial": [
+        0.2506428571428571,
+        0.21464285714285714
+      ],
+      "after/warm": [
+        0.9292142857142858,
+        0.9557142857142857,
+        0.9554285714285714,
+        0.9497142857142856,
+        0.9005000000000001,
+        0.9690714285714286,
+        0.9690714285714286,
+        0.9633571428571429,
+        0.9466428571428571,
+        0.9603571428571429,
+        0.965642857142857,
+        0.8744285714285714,
+        0.9027857142857143,
+        0.8884285714285713,
+        0.7732857142857142,
+        0.9530714285714286,
+        0.8932857142857142,
+        0.9610714285714286,
+        0.6445714285714286,
+        0.6796428571428571,
+        0.9078571428571428,
+        0.9387142857142857,
+        0.8901428571428571,
+        0.8775,
+        0.9127857142857143,
+        0.8847142857142857,
+        0.9025,
+        0.9079285714285714,
+        0.8819285714285715,
+        0.8977857142857143,
+        0.8756428571428572,
+        0.9472857142857143,
+        0.9229285714285713,
+        0.8926428571428572,
+        0.8075714285714285,
+        0.5427142857142857,
+        0.7117142857142857,
+        0.7374285714285715,
+        0.6121428571428571,
+        0.606,
+        0.5112857142857142,
+        0.2789285714285714,
+        0.6081428571428571,
+        0.22764285714285715
+      ],
+      "before/warm": [
+        0.34735714285714286,
+        0.345,
+        0.5276428571428572,
+        0.4754285714285714,
+        0.39207142857142857,
+        0.45878571428571424,
+        0.5042857142857143,
+        0.7195714285714285,
+        0.4517857142857143,
+        0.3927142857142857,
+        0.6889285714285714,
+        0.565,
+        0.7019285714285715,
+        0.5419999999999999,
+        0.6013571428571428,
+        0.5758571428571428,
+        0.4022857142857143,
+        0.34700000000000003,
+        0.6860714285714286,
+        0.8077857142857143,
+        0.6053571428571428,
+        0.43242857142857144,
+        0.5159285714285714,
+        0.6287142857142858,
+        0.46685714285714286,
+        0.7740714285714286,
+        0.9253571428571429,
+        0.8740714285714286,
+        0.7452142857142857,
+        0.49607142857142855,
+        0.9129285714285713,
+        0.8310714285714286,
+        0.7438571428571428,
+        0.5459285714285714,
+        0.7459285714285714,
+        0.8085000000000001,
+        0.9551428571428572,
+        0.6082857142857143,
+        0.7885714285714286,
+        0.8317142857142856,
+        0.45135714285714285,
+        0.6395,
+        0.6861428571428572,
+        0.8792857142857143,
+        0.7706428571428572,
+        0.9059285714285714,
+        0.9572142857142857,
+        0.5811428571428572,
+        0.39878571428571435,
+        0.7718571428571428,
+        0.8855714285714286,
+        0.8232142857142857,
+        0.8768571428571428,
+        0.4473571428571429,
+        0.19835714285714284
+      ],
+      "before/resume-0": [
+        0.25907142857142856,
+        0.42878571428571427,
+        0.28035714285714286,
+        0.1502142857142857
+      ],
+      "after/resume-0": [
+        0.4272142857142857,
+        0.3337857142857143,
+        0.2947142857142857,
+        0.1637142857142857
+      ],
+      "after/resume-1": [
+        0.10992857142857143
+      ],
+      "before/resume-1": [
+        0.07778571428571428
+      ],
+      "before/resume-2": [
+        0.14292857142857143
+      ],
+      "after/resume-2": [
+        0.23892857142857143
+      ],
+      "after/resume-3": [
+        0.2175
+      ],
+      "before/resume-3": [
+        0.16164285714285714
+      ]
+    }
+  }
+}

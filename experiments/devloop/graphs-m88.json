@@ -1,0 +1,1018 @@
+{
+  "schema": "pel-graph-cost-1",
+  "count": 2,
+  "passed": true,
+  "tools": {
+    "pel": "1ccec5331831221187326e189d3c219261a219366a2d90b84e05209deef673d2",
+    "pel-prover": "868f7ef68e0306ddd32288e23d0ee24431f3e068f6edce77d6d8d04d88e28dbd",
+    "pel-check": "0ab71302466c01f90fe26ec81fafa4de65350ca67be0f287624c202dd057c917",
+    "pel-verify": "097410f791555ae7dcd532a7966fd1fd1a7dfaafc372af28fff3d1827ad2190e"
+  },
+  "drivers": {
+    "graphs.py": "8abdc69a9070f98a1bb8bb45c6873d1fd83e9077e2b025d6c0f8d143ec567e6b",
+    "search.py": "f1c8e863a59d74718984a1a3882d5017af127f1af3b45bcf3d834da79ef7529e",
+    "measure.py": "ce42e02581829a709e211d73820992efc075706ce003ee35cbbe33347234477f",
+    "checkall.py": "6d3d63c2973da033c3ddd2d4c9ab9a04ee5f1cf93ef5ebeed0ef2231871ad5b7",
+    "check.py": "73f928a8d6c7a1989f0b65eb7f850c3b351297dd231a370a7bbff8ac067bc77e",
+    "guard.py": "a3d476cf5587ef5a8fbe63567bbf63ed545dfddacb7c08c7871afe845074a586"
+  },
+  "projects": {
+    "copy": {
+      "cost": {
+        "status": 0,
+        "wall_s": 7.667176,
+        "cpu_s": 7.74843,
+        "user_s": 7.192449,
+        "system_s": 0.555981,
+        "samples": 140,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 372.094,
+        "maxrss_mib": 357.719,
+        "peak_mib": 372.094,
+        "load": [
+          28.1484375,
+          29.1171875,
+          24.60693359375
+        ]
+      },
+      "files": [
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/arm.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/base.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/calls.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/conv.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/count.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/decoding.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/direct.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/ends.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/function.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/grow.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/image.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/layout.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/link.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/links.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/machine.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/meets2.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/modular.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/program.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/sep.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/trace.holproof",
+        "copy/build/copy_body.holproof",
+        "copy/build/copy_code.holproof",
+        "copy/build/copy_face.holproof",
+        "copy/build/copy_facts.holproof",
+        "copy/build/copy_shape.holproof",
+        "copy/build/copy_steps.holproof",
+        "copy/build/main_body.holproof",
+        "copy/build/main_code.holproof",
+        "copy/build/main_face.holproof",
+        "copy/build/main_facts.holproof",
+        "copy/build/main_shape.holproof",
+        "copy/build/program.holproof",
+        "copy/build/start.holproof",
+        "copy/build/traces.holproof",
+        "copy/build/vocab_digits.holproof"
+      ],
+      "sources": {
+        "copy.pel": "5d69465a243fb155477994f1b129d8a32d3b8148f200436d0e7f1fcc2d97e3b6",
+        "main.pel": "89648f9e65f2e93db239d683fd562144a06bf695756721dfb537e2fb05e0b203"
+      },
+      "image": "0269c55114c8e4a0ee62ae9cf8792b959b76848aadedaf55c89327f44a07a6eb",
+      "link": "5fcce0b063ceba8463faee43194215a04614fdf79a75528b25901f3856edbed5"
+    },
+    "regionfill": {
+      "cost": {
+        "status": 0,
+        "wall_s": 2.867849,
+        "cpu_s": 2.90365,
+        "user_s": 2.52942,
+        "system_s": 0.37423,
+        "samples": 53,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 184.609,
+        "maxrss_mib": 167.906,
+        "peak_mib": 184.609,
+        "load": [
+          25.0439453125,
+          28.42138671875,
+          24.412109375
+        ]
+      },
+      "files": [
+        "cache/extension-region-df3121faa741d8e122e2714d993f47a09b8a16c3f8e0dac04eded2d9fc02175c/region.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/arm.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/base.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/calls.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/closing.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/conv.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/count.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/decoding.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/direct.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/ends.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/function.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/grow.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/image.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/layout.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/link.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/links.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/logic.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/machine.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/meets2.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/modular.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/pieces.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/program.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/sep.holproof",
+        "regionfill/build/main_body.holproof",
+        "regionfill/build/main_code.holproof",
+        "regionfill/build/main_face.holproof",
+        "regionfill/build/main_facts.holproof",
+        "regionfill/build/main_shape.holproof",
+        "regionfill/build/program.holproof",
+        "regionfill/build/regionentry.holproof",
+        "regionfill/build/vocab_digits.holproof"
+      ],
+      "sources": {
+        "main.pel": "0a704c5170d866d090dfc32e47714e28ca09dae9e573325f25dee5b0c2efa961",
+        "pel.toml": "e7542433eba86d2cb1d716899fee1916728e746c4c5862f9d04fa0c12b4e92ab"
+      },
+      "image": "f1ded4bfcdadd450fe62c7eaf9dc5a97dfeae85bb23bc60cef45ec3094ea7071",
+      "link": "4f81c80397e280d797c0ad75073434a22651b367614cfc4f0b74625716b00136"
+    },
+    "atomicrefs": {
+      "cost": {
+        "status": 0,
+        "wall_s": 1.080128,
+        "cpu_s": 1.101653,
+        "user_s": 0.995891,
+        "system_s": 0.105762,
+        "samples": 20,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 163.438,
+        "maxrss_mib": 146.609,
+        "peak_mib": 163.438,
+        "load": [
+          23.8388671875,
+          28.115234375,
+          24.32763671875
+        ]
+      },
+      "files": [
+        "atomicrefs/build/atomicentry.holproof",
+        "atomicrefs/build/main_body.holproof",
+        "atomicrefs/build/main_code.holproof",
+        "atomicrefs/build/main_face.holproof",
+        "atomicrefs/build/main_facts.holproof",
+        "atomicrefs/build/main_shape.holproof",
+        "atomicrefs/build/program.holproof",
+        "atomicrefs/build/vocab_digits.holproof",
+        "cache/extension-lse-f8b1c56ac3ca06949102954f74276beeef316e78fe0c68dab61b1468cb7b8614/lse.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/arm.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/base.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/calls.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/closing.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/conv.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/count.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/decoding.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/direct.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/ends.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/function.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/grow.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/image.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/layout.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/link.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/links.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/logic.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/machine.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/meets2.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/modular.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/pieces.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/program.holproof",
+        "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/sep.holproof"
+      ],
+      "sources": {
+        "main.pel": "2dab0d8c300895f90529f3e341b1c5c2664607aa83c5d1787360821a3879130e",
+        "pel.toml": "9b8cba29f8d4ba0a443bea5648a6a74f81a44df942405215df1a966698898f52"
+      },
+      "image": "e33ee843c6293dedc56619936bee14dadddc0888c61ff6a2766e24aef080014f",
+      "link": "f2ac159793e74c91d9b196dc4fd09a18f97d7c8bd4a5802ff393a2deefc9a8a7"
+    }
+  },
+  "inventory": {
+    "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/base.holproof": {
+      "steps": 374673,
+      "bytes": 8936338,
+      "lemmas": 837,
+      "theorems": 0,
+      "proof": "d2715107dbe26f832357be4c0a3fe0dd4ef4f7c80ac0f543f00dd5793363f4d0",
+      "names": "a4f01e1a373c771b6e325e2ad2566b8e241a55ee08e5940a9e852ed85caa0852"
+    },
+    "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/arm.holproof": {
+      "steps": 1212937,
+      "bytes": 33855545,
+      "lemmas": 1540,
+      "theorems": 0,
+      "proof": "481cb4090bc5e0d4b84702ad9f44a29c3f55e1fb4d9073fcf2d640a0360c105a",
+      "names": "e48d644a3a228800e03d49da021195c7c8eb228115d55716380e13fc39be1b61"
+    },
+    "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/machine.holproof": {
+      "steps": 87660,
+      "bytes": 2987801,
+      "lemmas": 65,
+      "theorems": 0,
+      "proof": "16dd8c79f716332a4e8b5cbe612464d9825d3647837a07e61a619c40159d3e83",
+      "names": "7c2b98513df5fceaced334b951c8d93b710fdd3c639b2847220090aa73f1dcf6"
+    },
+    "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/decoding.holproof": {
+      "steps": 362031,
+      "bytes": 11244651,
+      "lemmas": 54,
+      "theorems": 0,
+      "proof": "340ce3d7a23b7854574e645f7e23f5a48362a373c650273ce46ecb52692efde3",
+      "names": "6f63ef2fd2a1eaa3edf1606cc478b8522eb07689833e99d00afb10f6a5899c4b"
+    },
+    "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/link.holproof": {
+      "steps": 4063,
+      "bytes": 78104,
+      "lemmas": 2,
+      "theorems": 0,
+      "proof": "6ea540c1e230b4fa5f649759c529ecd6c825268b03e0db9009fac38a74415e74",
+      "names": "03c7fdcae856606de97891fd3754cac1ce4a55a05fb9146dace83ed714798ee9"
+    },
+    "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/modular.holproof": {
+      "steps": 103361,
+      "bytes": 2801902,
+      "lemmas": 71,
+      "theorems": 0,
+      "proof": "7c8aaf02b8378315677efc401279942cf265f16cef26acf3193d2e841fe14ff1",
+      "names": "169de1444e3acdfbf6a8f49797bc870a8f34d95f652f6236f89d3591f85d8286"
+    },
+    "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/calls.holproof": {
+      "steps": 39195,
+      "bytes": 1021359,
+      "lemmas": 80,
+      "theorems": 0,
+      "proof": "6a3917d1082107a1a256bab34e318cd753245ff56dee9a5a607de6632deec345",
+      "names": "eb79c0000570494d0b384515555609e0198c8d60c933458c0c9ff8915f81cc86"
+    },
+    "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/program.holproof": {
+      "steps": 63449,
+      "bytes": 1717651,
+      "lemmas": 79,
+      "theorems": 0,
+      "proof": "b88fcb1fd80402fc03266db15352ddae3f2e05d9b3f7bc7a493afc5cc722be09",
+      "names": "a25a84f11c906d2b7101282a0b2dbd19635afa41be4c3fe7589f27cfd927d3b0"
+    },
+    "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/sep.holproof": {
+      "steps": 63334,
+      "bytes": 1489070,
+      "lemmas": 73,
+      "theorems": 0,
+      "proof": "47d48fd8a77ac34135d75b8a0fa7e083fa3e226c8b92ca9a38ce902224a63979",
+      "names": "c0cd89c45ac99a7388cf518efd5444247b88b5501890659afad9bc92b08ff19b"
+    },
+    "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/layout.holproof": {
+      "steps": 46931,
+      "bytes": 1137524,
+      "lemmas": 102,
+      "theorems": 0,
+      "proof": "2c2497371cf209a71ab371e6a8ff21e63c8a7c332e9acda4cecd01338b4417c9",
+      "names": "dd8047b97cacc2d59f200efd12025e29e2c32e229b42fd04d3691b2dd68e1c28"
+    },
+    "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/count.holproof": {
+      "steps": 22458,
+      "bytes": 572550,
+      "lemmas": 25,
+      "theorems": 0,
+      "proof": "3d69beb6153caacc6184fefacdc69538e733682a12a4489e9060de0fe362278d",
+      "names": "8f72b737e018e9e4fb6a80533a4421027d54cc4bb737b6a714d027bc4048df8e"
+    },
+    "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/ends.holproof": {
+      "steps": 30546,
+      "bytes": 775806,
+      "lemmas": 56,
+      "theorems": 0,
+      "proof": "e2011dced1e37bb50144c0b805b26cfa4a739842d65ba4d4bb0b2a818395604e",
+      "names": "b348bf964f062abd4ce336eebe454688fbd80a5cbd7c16d41959289b9fda79e7"
+    },
+    "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/conv.holproof": {
+      "steps": 4651,
+      "bytes": 149467,
+      "lemmas": 18,
+      "theorems": 0,
+      "proof": "501700857dfc895909cc0586a4ef1f7e49a4c00796de36d2ad12817f6b364f83",
+      "names": "60ff16a5d1bebf35cbc4ab062b239dfe9f77b59946c9bc8b8a19cd7f2df40bfc"
+    },
+    "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/function.holproof": {
+      "steps": 14501,
+      "bytes": 358631,
+      "lemmas": 10,
+      "theorems": 0,
+      "proof": "812327ec15abcec36c937e73a70f286bd539b98fb5d8644c00268595b969db48",
+      "names": "111efefba3cd8af4b5a2279d66c7a6ee7a78f085e7132e8f75278a00bac6b95c"
+    },
+    "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/image.holproof": {
+      "steps": 37682,
+      "bytes": 973290,
+      "lemmas": 31,
+      "theorems": 0,
+      "proof": "57c5328086d8c05bff67bec679930a62beb7dc0dad720a40baf83549b38b6f63",
+      "names": "8e0b0e881461dab2adce59651a47dcdd348886bcb2254e8c741105f37524cace"
+    },
+    "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/direct.holproof": {
+      "steps": 164177,
+      "bytes": 4157734,
+      "lemmas": 137,
+      "theorems": 0,
+      "proof": "24bfd722392dcb87a3d29b9b58c3d930c2ec86610110136dbf533297f4e13ac3",
+      "names": "225c08b3df5deca3d1f75368ac9bb2c6fe795b0fc4266fa029fe8a524f3ed158"
+    },
+    "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/meets2.holproof": {
+      "steps": 30557,
+      "bytes": 942345,
+      "lemmas": 23,
+      "theorems": 0,
+      "proof": "ae625b0a8ffb20387683e540e21264c30cbce8ad7aae067ca2dee88fb4566fbd",
+      "names": "2d900bfe4576c18cbe2f5b92d7a35a649ee36a8e482a117e937863c7016f2843"
+    },
+    "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/grow.holproof": {
+      "steps": 10258,
+      "bytes": 247533,
+      "lemmas": 29,
+      "theorems": 0,
+      "proof": "5c73ca41942a5e09170ca103062afc93517306ee1b694fac60798599bd6812d5",
+      "names": "9292ff43b7f603b882fa7a7cb3f80cc4e3bb214b2e27e47b224381d3546bc799"
+    },
+    "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/links.holproof": {
+      "steps": 26348,
+      "bytes": 762646,
+      "lemmas": 20,
+      "theorems": 0,
+      "proof": "49bc2d0d18303828c66f4f567ae3e17f3eb803f41407137274989a633f37f3da",
+      "names": "67158df15cdeb5363d3c26aca0e6db7fe2c6d9c7a31d03a19e83c720a0d31aa8"
+    },
+    "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/trace.holproof": {
+      "steps": 485339,
+      "bytes": 13833010,
+      "lemmas": 216,
+      "theorems": 0,
+      "proof": "d0f9a7e9e1c292afe0e9bb3779596d0bb0035ad020962979cd694254301be21e",
+      "names": "a60466628b8b3fd7a6a7963c94869c46cc3df417251f177fe20ac913f5028ac0"
+    },
+    "copy/build/vocab_digits.holproof": {
+      "steps": 7155,
+      "bytes": 172427,
+      "lemmas": 17,
+      "theorems": 0,
+      "proof": "4435b3f3dbbba5bdb3d2b3a9b66feca49f3dd2989cd9d03a8498b048fb605d87",
+      "names": "fd0176e5bc1ca967ee4ace138106eed6dec51e021d7ad959b5ddb7ea68d4d628"
+    },
+    "copy/build/copy_face.holproof": {
+      "steps": 4244,
+      "bytes": 105269,
+      "lemmas": 7,
+      "theorems": 0,
+      "proof": "698b879bef5da97dfef6962aba128aed4203a4d964f5dad085b4b60353cf0c24",
+      "names": "04b6484b1adfa64e5fefd0906aa974b72f2094f21cf4e5410a25dcda4e68caad"
+    },
+    "copy/build/copy_code.holproof": {
+      "steps": 2651,
+      "bytes": 116773,
+      "lemmas": 8,
+      "theorems": 0,
+      "proof": "8f9e98f5bc0d1dea2f7790bf4a4fad24c29f2ffb34c748556fcc4a9f235a4a9e",
+      "names": "84e323ddce71c8ab13956aea43f0109bf505325ae7f27ca8cb60d7e26ea47c2c"
+    },
+    "copy/build/copy_body.holproof": {
+      "steps": 32709,
+      "bytes": 841611,
+      "lemmas": 5,
+      "theorems": 0,
+      "proof": "3d86a61e9787389bd350e08ed089f7785ff698c0d2dc6a74bfd1ff6aa040be32",
+      "names": "4eda6dc6b11c08edd413e1a7b900138bf87aad0b8a7c7b1fed4c50d12622d9fe"
+    },
+    "copy/build/copy_shape.holproof": {
+      "steps": 7476,
+      "bytes": 179409,
+      "lemmas": 5,
+      "theorems": 0,
+      "proof": "a03bedf59edde824dfe2fca3d001e5c10969db9514f2b61713a0b22cf4278121",
+      "names": "0b4bdcf8ebf1e993e70f7fe0f949de0cdf749b0d9ea77db91685496f74890ae4"
+    },
+    "copy/build/copy_facts.holproof": {
+      "steps": 9095,
+      "bytes": 188885,
+      "lemmas": 5,
+      "theorems": 0,
+      "proof": "7da1d7eeabfa437508b5959a15263df0e25a9a085f92cd18c948f7fcdf2842b4",
+      "names": "097f509e46ee08f83563a9375a5da551ada2706793e6dfce2dd3767715ca2094"
+    },
+    "copy/build/copy_steps.holproof": {
+      "steps": 34165,
+      "bytes": 863846,
+      "lemmas": 2,
+      "theorems": 0,
+      "proof": "61c3de565e9a2f2bcebfe03675b0ba1ec1fd1d5ccf40bbdb136a27340c27e2bb",
+      "names": "a14c9ad8023390a7d35db8debc1cab0648e7019ff00ebaa887e687a30bcbb605"
+    },
+    "copy/build/main_face.holproof": {
+      "steps": 4244,
+      "bytes": 105283,
+      "lemmas": 7,
+      "theorems": 0,
+      "proof": "4eb94d46a91919084c9d75ed4f1b26d09c5b0c4a62f40af3fae45a88f0530949",
+      "names": "039a02c8efad8733fd806897cc5ef87ce8abe7cff54962ef80fc4e8050052755"
+    },
+    "copy/build/main_code.holproof": {
+      "steps": 2769,
+      "bytes": 118069,
+      "lemmas": 8,
+      "theorems": 0,
+      "proof": "4b062b9f9e460be22f4e96d1b4270ea00ec50fc98ecce8c6c48c982d22d65fa6",
+      "names": "92435c98667593e74194487301212925a1a29ff43faab8339a7f003dae6cd3ff"
+    },
+    "copy/build/main_body.holproof": {
+      "steps": 25555,
+      "bytes": 666012,
+      "lemmas": 7,
+      "theorems": 0,
+      "proof": "e4f482c45230a4f37f71530e7d2cf4c5bb889a98e8d75296ead7c165f23de2be",
+      "names": "ce75e5ad0b2ac38548c0a1b475c54031da9620e330103c499a18ab0487a82a9e"
+    },
+    "copy/build/main_shape.holproof": {
+      "steps": 7476,
+      "bytes": 179423,
+      "lemmas": 5,
+      "theorems": 0,
+      "proof": "3479262fa903417535cd6cec0fb6ae871d86fea45035d26f19da60c8b23cf67f",
+      "names": "c40abcec13707b885099798e8ef0b42742afc5ec2019c8a0412221bf42a3ed46"
+    },
+    "copy/build/main_facts.holproof": {
+      "steps": 9175,
+      "bytes": 192367,
+      "lemmas": 5,
+      "theorems": 0,
+      "proof": "96e0f21399b3b9374bd08844c3c32b9da55270f965b26ee32c95ef6b55facd45",
+      "names": "1466c65442759d2a5ecc915f980023087058b2c195d3e5addcf0031d38ce031b"
+    },
+    "copy/build/program.holproof": {
+      "steps": 19059,
+      "bytes": 522610,
+      "lemmas": 24,
+      "theorems": 0,
+      "proof": "5fcce0b063ceba8463faee43194215a04614fdf79a75528b25901f3856edbed5",
+      "names": "192777a218143560ba9cc49404bf3942485b68ebf288c0b6557a43ad191a5adb"
+    },
+    "copy/build/start.holproof": {
+      "steps": 3176,
+      "bytes": 63696,
+      "lemmas": 1,
+      "theorems": 0,
+      "proof": "3d6cc7d34ccced10598d264300fe7c1a16548f76496ea3b756ca8c45819b6b1b",
+      "names": "a869df902c5d239cfa5185f71aceca1c3bf3e43d0795168c6413baa1adb5a1f8"
+    },
+    "copy/build/traces.holproof": {
+      "steps": 36553,
+      "bytes": 1312638,
+      "lemmas": 21,
+      "theorems": 0,
+      "proof": "0861f009544ef1f237f8d54984f8fa1e92147eb3de7bb4e93be323505f438875",
+      "names": "66ea1eb0adfc796d521fa5cab65e1c4eb8ecfcf62387aaa8f93152bc20f202a5"
+    },
+    "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/logic.holproof": {
+      "steps": 429523,
+      "bytes": 13194580,
+      "lemmas": 336,
+      "theorems": 0,
+      "proof": "957b583b63afee25ec396136d5c76110d0df5434a3f4d819d64fe17a81d84d55",
+      "names": "80d6d932509221d4f3120e2ebdc4d801aca71539b7cab948026945094b56ad45"
+    },
+    "cache/extension-region-df3121faa741d8e122e2714d993f47a09b8a16c3f8e0dac04eded2d9fc02175c/region.holproof": {
+      "steps": 221445,
+      "bytes": 6223971,
+      "lemmas": 171,
+      "theorems": 0,
+      "proof": "469fbc0743017ffbd8908defb7fa06b7145c725032059e05a3b184e804e926e8",
+      "names": "7daeec991d80e1e5ff264c726d7b055a243fffba23c57356a39b285d2808a735"
+    },
+    "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/pieces.holproof": {
+      "steps": 138591,
+      "bytes": 3419718,
+      "lemmas": 64,
+      "theorems": 0,
+      "proof": "930143bc3bf7472e78e780ede19081ed440eb44dac99748582f11f6b95873b74",
+      "names": "483925dbc334764ccf6863d457c7213e237a1e7c37e990caf5e11de87b5138a0"
+    },
+    "cache/model-4fa38bcf3b2f03ea180416d5ed5095c52e28c128f5836678093076ad8c17626b/closing.holproof": {
+      "steps": 15245,
+      "bytes": 341118,
+      "lemmas": 10,
+      "theorems": 0,
+      "proof": "4208f1bed6ab4531da5b69c1d7c0fc6e264fc3e7f5fcb40cfb6135047aa7d2f3",
+      "names": "9270ba668d7799456cae74086984148f5068e41dbc334660e5ed6261d715534f"
+    },
+    "regionfill/build/vocab_digits.holproof": {
+      "steps": 7155,
+      "bytes": 172427,
+      "lemmas": 17,
+      "theorems": 0,
+      "proof": "c9ec4c7a0d37ec67b4812b97d8c3f5e96056a43c2e8f2c4ccfbec0cb4fbd7c8b",
+      "names": "fd0176e5bc1ca967ee4ace138106eed6dec51e021d7ad959b5ddb7ea68d4d628"
+    },
+    "regionfill/build/main_face.holproof": {
+      "steps": 4094,
+      "bytes": 102916,
+      "lemmas": 7,
+      "theorems": 0,
+      "proof": "e169e310ccf13dfe9a74cc1288ad38c8e8c4da34942f102167cf15f3b62a58e2",
+      "names": "039a02c8efad8733fd806897cc5ef87ce8abe7cff54962ef80fc4e8050052755"
+    },
+    "regionfill/build/main_code.holproof": {
+      "steps": 4320,
+      "bytes": 242050,
+      "lemmas": 8,
+      "theorems": 0,
+      "proof": "301ce941924c51016cd24e2b21efeebcbd9bb0881cd44f80563911ac8859c357",
+      "names": "92435c98667593e74194487301212925a1a29ff43faab8339a7f003dae6cd3ff"
+    },
+    "regionfill/build/main_shape.holproof": {
+      "steps": 5842,
+      "bytes": 137806,
+      "lemmas": 5,
+      "theorems": 0,
+      "proof": "61a3274e81339a881af7bbcd453f23a59209c94fa66a9b3408f045b09204099c",
+      "names": "c40abcec13707b885099798e8ef0b42742afc5ec2019c8a0412221bf42a3ed46"
+    },
+    "regionfill/build/main_body.holproof": {
+      "steps": 113253,
+      "bytes": 2760469,
+      "lemmas": 4,
+      "theorems": 0,
+      "proof": "0efccc82913ab4358bf4ccc14efdaa2905dc82d555bd56ccca6fd80bf0c90748",
+      "names": "bbe75b5afed3859025dc529e1d58818592fec7abc50be3140b0e1c692d85463d"
+    },
+    "regionfill/build/main_facts.holproof": {
+      "steps": 9524,
+      "bytes": 203517,
+      "lemmas": 4,
+      "theorems": 0,
+      "proof": "acaee1886b9ca4daba1719e6e6d42384cbeb538467138cc54b7d047ba85ac84c",
+      "names": "89233dc16ae600591f9b217cdb7aea03f6390661645ba0e89d79a3efc1f68e22"
+    },
+    "regionfill/build/program.holproof": {
+      "steps": 10740,
+      "bytes": 272246,
+      "lemmas": 16,
+      "theorems": 0,
+      "proof": "4f81c80397e280d797c0ad75073434a22651b367614cfc4f0b74625716b00136",
+      "names": "3bea585782c5cf91164abf7cb0bc8dbf0db887d24ef4352085d5201d5086897d"
+    },
+    "regionfill/build/regionentry.holproof": {
+      "steps": 8655,
+      "bytes": 281598,
+      "lemmas": 7,
+      "theorems": 0,
+      "proof": "1c053210ef3a54f4ddee7be5232a5b79d6d17646f30ff6b01c571cc5079e2c66",
+      "names": "15da7e1c9abedb51e8e551c5d5a9979acaaca44146c2cebaa256618480ddbf23"
+    },
+    "atomicrefs/build/vocab_digits.holproof": {
+      "steps": 7155,
+      "bytes": 172427,
+      "lemmas": 17,
+      "theorems": 0,
+      "proof": "c9ec4c7a0d37ec67b4812b97d8c3f5e96056a43c2e8f2c4ccfbec0cb4fbd7c8b",
+      "names": "fd0176e5bc1ca967ee4ace138106eed6dec51e021d7ad959b5ddb7ea68d4d628"
+    },
+    "atomicrefs/build/main_face.holproof": {
+      "steps": 983,
+      "bytes": 28394,
+      "lemmas": 7,
+      "theorems": 0,
+      "proof": "cf2ce536f069a94e9474036cd08e2afe3e496527486cc0f7a4e03b0d5c8b7e04",
+      "names": "4a8e9e38ab74da8b706365f1c2471605b26814e618d213ea35cbab9f87aa7306"
+    },
+    "atomicrefs/build/main_code.holproof": {
+      "steps": 7130,
+      "bytes": 420101,
+      "lemmas": 8,
+      "theorems": 0,
+      "proof": "abd5d3de7ed541c3219a20a5e1709e529745b681f000dce9f1790454d69d4bdb",
+      "names": "92435c98667593e74194487301212925a1a29ff43faab8339a7f003dae6cd3ff"
+    },
+    "atomicrefs/build/main_shape.holproof": {
+      "steps": 1139,
+      "bytes": 28821,
+      "lemmas": 5,
+      "theorems": 0,
+      "proof": "72e8bf564d462a9d99e642eb827f2757d85ab2b74bef3cf1075fab9183eec2e3",
+      "names": "c40abcec13707b885099798e8ef0b42742afc5ec2019c8a0412221bf42a3ed46"
+    },
+    "atomicrefs/build/main_body.holproof": {
+      "steps": 97347,
+      "bytes": 2517911,
+      "lemmas": 4,
+      "theorems": 0,
+      "proof": "e127ca5b41dd7bb0dacd6aff3a455013d5a15c21bfd044f19e01f8e43a9eac57",
+      "names": "bbe75b5afed3859025dc529e1d58818592fec7abc50be3140b0e1c692d85463d"
+    },
+    "cache/extension-lse-f8b1c56ac3ca06949102954f74276beeef316e78fe0c68dab61b1468cb7b8614/lse.holproof": {
+      "steps": 120090,
+      "bytes": 3383976,
+      "lemmas": 129,
+      "theorems": 0,
+      "proof": "17eceef8a8b83874976ffdb7f33c7a349d12bb01e7617c00954d4807dd281c23",
+      "names": "76031a4315af6a0763ff2dabf850a1e3ee2b8aa84ebd298ae7c40f30aaed32a8"
+    },
+    "atomicrefs/build/program.holproof": {
+      "steps": 9274,
+      "bytes": 230879,
+      "lemmas": 16,
+      "theorems": 0,
+      "proof": "f2ac159793e74c91d9b196dc4fd09a18f97d7c8bd4a5802ff393a2deefc9a8a7",
+      "names": "3bea585782c5cf91164abf7cb0bc8dbf0db887d24ef4352085d5201d5086897d"
+    },
+    "atomicrefs/build/atomicentry.holproof": {
+      "steps": 7174,
+      "bytes": 216170,
+      "lemmas": 6,
+      "theorems": 0,
+      "proof": "c44d54708899e22ba452458851a798f189a9c1fddb247f7c8ec8d018e750cfb3",
+      "names": "22abae6e1ba0298ee89865353f92f34497bc0419374921e2db671646e1b80ed3"
+    },
+    "atomicrefs/build/main_facts.holproof": {
+      "steps": 3726,
+      "bytes": 78857,
+      "lemmas": 2,
+      "theorems": 0,
+      "proof": "665e63cf873dd4c703ebba5cd75784510bbbd197ccc412733d3431b292d93f93",
+      "names": "e058ade495ca2ac2443ff60ca08a6aa66f6d228004dd0534b036e5d33ce31c27"
+    }
+  },
+  "trials": [
+    {
+      "separate": [
+        {
+          "cases": [
+            "copy"
+          ],
+          "outputs": {
+            "copy": "0269c55114c8e4a0ee62ae9cf8792b959b76848aadedaf55c89327f44a07a6eb"
+          },
+          "proofs": "4793364cd888a1c5af8ced21a8d6b26c26bb6cb45a7c50b79e6aff6f0b9a66ff",
+          "replay": "checked: 35 traces, 3389653 inferences, 93671275 bytes by check.go; 35 traces, 3389653 inferences, 93671275 bytes by check.py; unchecked: 0",
+          "cost": {
+            "status": 0,
+            "wall_s": 13.584186,
+            "cpu_s": 17.451335,
+            "user_s": 15.487096,
+            "system_s": 1.964239,
+            "samples": 228,
+            "sample_interval_s": 0.05,
+            "group_rss_mib": 202.688,
+            "maxrss_mib": 96.109,
+            "peak_mib": 202.688,
+            "load": [
+              22.65966796875,
+              27.42822265625,
+              24.32763671875
+            ]
+          }
+        },
+        {
+          "cases": [
+            "regionfill"
+          ],
+          "outputs": {
+            "regionfill": "f1ded4bfcdadd450fe62c7eaf9dc5a97dfeae85bb23bc60cef45ec3094ea7071"
+          },
+          "proofs": "b8bc20b755c02fde21d82f735fcd4d153ff4656b6836e642302be95cbfb9c8e8",
+          "replay": "checked: 31 traces, 3667199 inferences, 101562363 bytes by check.go; 31 traces, 3667199 inferences, 101562363 bytes by check.py; unchecked: 0",
+          "cost": {
+            "status": 0,
+            "wall_s": 14.098097,
+            "cpu_s": 18.195111,
+            "user_s": 16.200841,
+            "system_s": 1.99427,
+            "samples": 242,
+            "sample_interval_s": 0.05,
+            "group_rss_mib": 229.188,
+            "maxrss_mib": 97.438,
+            "peak_mib": 229.188,
+            "load": [
+              21.69287109375,
+              27.0537109375,
+              24.23046875
+            ]
+          }
+        },
+        {
+          "cases": [
+            "atomicrefs"
+          ],
+          "outputs": {
+            "atomicrefs": "e33ee843c6293dedc56619936bee14dadddc0888c61ff6a2766e24aef080014f"
+          },
+          "proofs": "dc2a2486e905b51b19ef060d4b7a0bc10314da21adeb4decf238cfde5e912f7a",
+          "replay": "checked: 31 traces, 3536189 inferences, 98242899 bytes by check.go; 31 traces, 3536189 inferences, 98242899 bytes by check.py; unchecked: 0",
+          "cost": {
+            "status": 0,
+            "wall_s": 13.645102,
+            "cpu_s": 17.570304,
+            "user_s": 15.657186,
+            "system_s": 1.913118,
+            "samples": 236,
+            "sample_interval_s": 0.05,
+            "group_rss_mib": 200.516,
+            "maxrss_mib": 97.469,
+            "peak_mib": 200.516,
+            "load": [
+              19.0537109375,
+              26.20263671875,
+              23.9755859375
+            ]
+          }
+        }
+      ],
+      "combined": [
+        {
+          "cases": [
+            "copy",
+            "regionfill",
+            "atomicrefs"
+          ],
+          "outputs": {
+            "copy": "0269c55114c8e4a0ee62ae9cf8792b959b76848aadedaf55c89327f44a07a6eb",
+            "regionfill": "f1ded4bfcdadd450fe62c7eaf9dc5a97dfeae85bb23bc60cef45ec3094ea7071",
+            "atomicrefs": "e33ee843c6293dedc56619936bee14dadddc0888c61ff6a2766e24aef080014f"
+          },
+          "proofs": "d57a6dff2a3116ff1c6f91edd0e664ca650f2f2774861a84d344bd1652a65aa3",
+          "replay": "checked: 56 traces, 4612058 inferences, 128101227 bytes by check.go; 56 traces, 4612058 inferences, 128101227 bytes by check.py; unchecked: 0",
+          "cost": {
+            "status": 0,
+            "wall_s": 19.563727,
+            "cpu_s": 25.134766,
+            "user_s": 22.135751,
+            "system_s": 2.999015,
+            "samples": 334,
+            "sample_interval_s": 0.05,
+            "group_rss_mib": 238.0,
+            "maxrss_mib": 104.234,
+            "peak_mib": 238.0,
+            "load": [
+              16.333984375,
+              25.24658203125,
+              23.67236328125
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "combined": [
+        {
+          "cases": [
+            "copy",
+            "regionfill",
+            "atomicrefs"
+          ],
+          "outputs": {
+            "copy": "0269c55114c8e4a0ee62ae9cf8792b959b76848aadedaf55c89327f44a07a6eb",
+            "regionfill": "f1ded4bfcdadd450fe62c7eaf9dc5a97dfeae85bb23bc60cef45ec3094ea7071",
+            "atomicrefs": "e33ee843c6293dedc56619936bee14dadddc0888c61ff6a2766e24aef080014f"
+          },
+          "proofs": "d57a6dff2a3116ff1c6f91edd0e664ca650f2f2774861a84d344bd1652a65aa3",
+          "replay": "checked: 56 traces, 4612058 inferences, 128101227 bytes by check.go; 56 traces, 4612058 inferences, 128101227 bytes by check.py; unchecked: 0",
+          "cost": {
+            "status": 0,
+            "wall_s": 19.129279,
+            "cpu_s": 24.744103,
+            "user_s": 21.714511,
+            "system_s": 3.029592,
+            "samples": 328,
+            "sample_interval_s": 0.05,
+            "group_rss_mib": 235.188,
+            "maxrss_mib": 107.141,
+            "peak_mib": 235.188,
+            "load": [
+              13.88623046875,
+              23.81689453125,
+              23.20849609375
+            ]
+          }
+        }
+      ],
+      "separate": [
+        {
+          "cases": [
+            "copy"
+          ],
+          "outputs": {
+            "copy": "0269c55114c8e4a0ee62ae9cf8792b959b76848aadedaf55c89327f44a07a6eb"
+          },
+          "proofs": "4793364cd888a1c5af8ced21a8d6b26c26bb6cb45a7c50b79e6aff6f0b9a66ff",
+          "replay": "checked: 35 traces, 3389653 inferences, 93671275 bytes by check.go; 35 traces, 3389653 inferences, 93671275 bytes by check.py; unchecked: 0",
+          "cost": {
+            "status": 0,
+            "wall_s": 13.085454,
+            "cpu_s": 16.927453,
+            "user_s": 14.980061,
+            "system_s": 1.947392,
+            "samples": 225,
+            "sample_interval_s": 0.05,
+            "group_rss_mib": 199.0,
+            "maxrss_mib": 95.5,
+            "peak_mib": 199.0,
+            "load": [
+              13.248046875,
+              23.0458984375,
+              22.9462890625
+            ]
+          }
+        },
+        {
+          "cases": [
+            "regionfill"
+          ],
+          "outputs": {
+            "regionfill": "f1ded4bfcdadd450fe62c7eaf9dc5a97dfeae85bb23bc60cef45ec3094ea7071"
+          },
+          "proofs": "b8bc20b755c02fde21d82f735fcd4d153ff4656b6836e642302be95cbfb9c8e8",
+          "replay": "checked: 31 traces, 3667199 inferences, 101562363 bytes by check.go; 31 traces, 3667199 inferences, 101562363 bytes by check.py; unchecked: 0",
+          "cost": {
+            "status": 0,
+            "wall_s": 13.928626,
+            "cpu_s": 17.998062,
+            "user_s": 15.980405,
+            "system_s": 2.017657,
+            "samples": 238,
+            "sample_interval_s": 0.05,
+            "group_rss_mib": 216.891,
+            "maxrss_mib": 96.75,
+            "peak_mib": 216.891,
+            "load": [
+              11.97314453125,
+              22.451171875,
+              22.73583984375
+            ]
+          }
+        },
+        {
+          "cases": [
+            "atomicrefs"
+          ],
+          "outputs": {
+            "atomicrefs": "e33ee843c6293dedc56619936bee14dadddc0888c61ff6a2766e24aef080014f"
+          },
+          "proofs": "dc2a2486e905b51b19ef060d4b7a0bc10314da21adeb4decf238cfde5e912f7a",
+          "replay": "checked: 31 traces, 3536189 inferences, 98242899 bytes by check.go; 31 traces, 3536189 inferences, 98242899 bytes by check.py; unchecked: 0",
+          "cost": {
+            "status": 0,
+            "wall_s": 13.276418,
+            "cpu_s": 17.340935,
+            "user_s": 15.357556,
+            "system_s": 1.983379,
+            "samples": 228,
+            "sample_interval_s": 0.05,
+            "group_rss_mib": 207.172,
+            "maxrss_mib": 99.234,
+            "peak_mib": 207.172,
+            "load": [
+              10.4833984375,
+              21.611328125,
+              22.43115234375
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "separate": {
+      "cost": {
+        "wall_s": 40.8089415,
+        "cpu_s": 52.741600000000005,
+        "peak_mib": 223.03949999999998,
+        "maxrss_mib": 98.35149999999999
+      },
+      "work": {
+        "steps": 10593041,
+        "bytes": 293476537,
+        "traces": 97
+      }
+    },
+    "combined": {
+      "cost": {
+        "wall_s": 19.346503,
+        "cpu_s": 24.939434499999997,
+        "peak_mib": 236.594,
+        "maxrss_mib": 105.6875
+      },
+      "work": {
+        "steps": 4612058,
+        "bytes": 128101227,
+        "traces": 56
+      }
+    }
+  },
+  "scratch": {
+    "files": 1373,
+    "distinct_files": 1079,
+    "apparent_bytes": 327078949,
+    "distinct_bytes": 158806965,
+    "allocated_bytes": 161775616,
+    "retained_files": 27,
+    "retained_bytes": 1128756
+  },
+  "idle": {
+    "limit": 14400,
+    "paused": 64,
+    "groups": {
+      "separate-0-0": [
+        0.3909285714285714,
+        0.3525,
+        0.34728571428571425,
+        0.38014285714285717,
+        0.37857142857142856,
+        0.8527142857142856,
+        0.8952142857142856,
+        0.7934285714285714,
+        0.7939285714285714,
+        0.9109285714285714,
+        0.7584285714285713,
+        0.8797857142857143,
+        0.7506428571428572,
+        0.7510714285714286,
+        0.8724285714285714,
+        0.8036428571428571,
+        0.8591428571428571,
+        0.7493571428571428,
+        0.6477142857142857,
+        0.8321428571428572,
+        0.6565714285714286,
+        0.8064999999999999,
+        0.8847857142857143,
+        0.9546428571428571,
+        0.7221428571428572,
+        0.8115714285714286,
+        0.7259285714285714,
+        0.9090000000000001,
+        0.7572857142857143,
+        0.5735,
+        0.6742142857142857,
+        0.8894285714285715,
+        0.8021428571428572,
+        0.7496428571428572,
+        0.7958571428571429,
+        0.8511428571428571,
+        0.8301428571428572,
+        0.7197142857142858,
+        0.7200714285714286,
+        0.5737142857142857,
+        0.4025714285714286,
+        0.36992857142857144,
+        0.4233571428571429,
+        0.3817142857142857,
+        0.386,
+        0.3950714285714286,
+        0.3695,
+        0.48992857142857144,
+        0.3517857142857143,
+        0.32107142857142856,
+        0.3212857142857143,
+        0.29664285714285715,
+        0.23957142857142855
+      ],
+      "separate-0-1": [
+        0.26485714285714285,
+        0.25
+      ],
+      "separate-0-2": [
+        0.12385714285714286
+      ],
+      "combined-0-0": [
+        0.23314285714285712
+      ],
+      "combined-1-0": [
+        0.31057142857142855,
+        0.30507142857142855,
+        0.31192857142857144,
+        0.3067857142857143,
+        0.3042142857142857,
+        0.30442857142857144,
+        0.35428571428571426,
+        0.3452857142857143,
+        0.3,
+        0.24728571428571428
+      ],
+      "separate-1-0": [
+        0.14635714285714285
+      ],
+      "separate-1-1": [
+        0.16014285714285714
+      ],
+      "separate-1-2": [
+        0.3006428571428571,
+        0.2782142857142857,
+        0.22428571428571428
+      ]
+    }
+  }
+}

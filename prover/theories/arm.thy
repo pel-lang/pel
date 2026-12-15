@@ -738,6 +738,10 @@ primrec size:
   size Nil = 0 /\
   (!i c. size (Cons i c) = 4 + size c);
 
+theorem size_block: !i0 i1 i2 i3 i4 i5 i6 i7 i8 i9 i10 i11 i12 i13 i14 i15 xs.
+  size (Cons i0 (Cons i1 (Cons i2 (Cons i3 (Cons i4 (Cons i5 (Cons i6 (Cons i7 (Cons i8 (Cons i9 (Cons i10 (Cons i11 (Cons i12 (Cons i13 (Cons i14 (Cons i15 xs)))))))))))))))) = 64 + size xs
+proof intro; simp [add_assoc]; arith qed
+
 primrec installed:
   (!(f:num -> instr) p. installed Nil f p <=> T) /\
   (!i c f p. installed (Cons i c) f p <=> f p = i /\ installed c f (p + 4));

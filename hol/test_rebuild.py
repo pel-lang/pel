@@ -20,7 +20,7 @@ class RetainedBuilds(unittest.TestCase):
         release = HERE.parent / "experiments/release"
         pairs = sorted(tuple(int(m[1:]) for m in p.stem.removeprefix("upgrade-").split("-"))
                        for p in release.glob("upgrade-*.json"))
-        self.assertLessEqual({(76, 83), (83, 84), (84, 85)}, set(pairs))
+        self.assertLessEqual({(76, 83), (83, 84), (84, 85), (85, 86), (86, 87)}, set(pairs))
         for old, new in pairs:
             with self.subTest(version=new):
                 result = json.loads((release / f"rebuild-m{new}.json").read_bytes())

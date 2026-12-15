@@ -1,0 +1,8 @@
+{
+  "source": "sequence",
+  "before": "bulk",
+  "after": "registers_sequence",
+  "optimized": "registers",
+  "stable": [],
+  "expanded": []
+}

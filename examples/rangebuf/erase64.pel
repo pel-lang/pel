@@ -1,0 +1,14 @@
+pub fn erase64(s: &mut [u64], used: usize, pos: usize, count: usize) -> (r: usize)
+    requires pos <= used, used <= s.len()
+    ensures
+        count > used - pos ==> r == 0 && s == old(s),
+        count <= used - pos ==> r == 1,
+        count <= used - pos ==> forall j in 0..count: s[used - count + j] == 0,
+        count <= used - pos ==> forall j in 0..used - pos - count: s[pos + j] == old(s)[pos + count + j],
+        count <= used - pos ==> forall j in 0..s.len(): j < pos || j >= used ==> s[j] == old(s)[j]
+{
+    if count > used - pos { return 0; }
+    let shifted = copy_within::<u64>(s, pos + count, pos, used - pos - count);
+    let written = fill_range::<u64>(s, used - count, count, 0 as u64);
+    return 1;
+}

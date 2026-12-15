@@ -281,6 +281,18 @@ func localProject(root string, serve bool) (packageFiles, string, *uint64) {
 	for _, name := range append(roots, "main_facts") {
 		visit(filepath.Join(dir, name+".lib"))
 	}
+	if !pack.function {
+		var shared, own []string
+		for _, proof := range pack.model {
+			if strings.HasPrefix(filepath.Base(filepath.Dir(proof)), "extension-") {
+				own = append(own, proof)
+			} else {
+				shared = append(shared, proof)
+			}
+		}
+		pack.model = shared
+		pack.proofs = append(own, pack.proofs...)
+	}
 	return pack, strings.Join(owners, ","), r.Stack
 }
 

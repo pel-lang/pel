@@ -3,6 +3,45 @@ use crate::modular::{declared, given, leaf, perms_of, post, unfolds};
 use crate::syntax::Item;
 use crate::Res;
 
+pub(crate) fn updates(f: &crate::syntax::FnDef) -> bool {
+    crate::lower::COMPACT_UPDATES.load(std::sync::atomic::Ordering::Relaxed)
+        && !crate::sepgen::chosen()
+        && f.ensures.iter().any(|e| {
+            !crate::value::walk(e, &mut |a| !matches!(&a.kind, crate::syntax::ExprKind::Call(op, _) if op == "#put"))
+        })
+}
+
+pub(crate) fn bulk_update(printed: &str) -> bool {
+    !crate::sepgen::chosen()
+        && printed.contains("(Strb ")
+        && printed.contains("Ext (Ldsr 3 0 ")
+        && printed.contains("(Branch ")
+}
+
+pub(crate) fn bulk_suffix(printed: &str) -> bool {
+    bulk_update(printed) && printed.contains("(Subi ") && printed.contains("Ext (Ldsr 3 1 ")
+}
+
+pub(crate) fn repeated_byte(printed: &str) -> bool {
+    bulk_update(printed) && printed.contains("Ext (LogI 1 1 ")
+}
+
+pub(crate) fn range_update(printed: &str) -> bool {
+    let earlier = matches!(std::env::var("PEL_OPT").as_deref(), Ok("basic" | "flow"));
+    bulk_update(printed) || !earlier && !crate::sepgen::chosen() && printed.contains("(Strb ") && printed.contains("(Add ")
+}
+
+fn written_post(name: &str, n: usize, x: &str, specs: &str) -> String {
+    let m = n + 1;
+    format!(
+        "have seen \"sq_of (r {m}) (\\j. h (r {n} + j)) = s_{x}\" {{ apply sq_ext >> {{ {{ simp []; auto }} | {{ intro; auto }} }} }}; \
+         simp [at_def, written_slice, written_offset, written_first, written_div_2, written_div_3, written_div_4, written_div_5, written_div_6, written_div_7, seen, {name}_ensures_def]; \
+         conjs >> {{ {{ repeat {{ apply upd_low {{ arith }} }}; intro; simp }} | \
+         {{ repeat {{ apply written_frame {{ arith }} {{ arith }} }}; intro; simp }} | \
+         {{ simp [{specs}written_at, add_eq_self]; {{ {{ intro; ifs >> arith }} | auto 300 }} }} | auto 300 }}"
+    )
+}
+
 pub fn supported(face: &[Item], items: &[Item], known: &[Item]) -> bool {
     let _ = take_loops();
     let ok = leaf(face, items, known).is_ok();
@@ -38,7 +77,33 @@ pub(crate) fn leaf_plan(face: &[Item], items: &[Item], known: &[Item]) -> Res<(S
             }
         }
     }
+    let mut shared_bytes = 0;
+    let mut shared_copy = 0;
+    if f.params.iter().any(|(_, ty)| matches!(ty, crate::syntax::Type::Slice(false, t, _) if t == "u8")) {
+        let signature = crate::lower::signature(f)?;
+        for r in signature.shared {
+            if r < 16 && !signature.wide.contains(&r) {
+                if signature.unique.is_empty() {
+                    shared_bytes |= 1 << r;
+                } else {
+                    shared_copy |= 1 << r;
+                }
+            }
+        }
+    }
+    let writable_bytes = if f.params.iter().any(|(_, ty)| matches!(ty, crate::syntax::Type::Slice(true, t, _) if t == "u8")) {
+        let signature = crate::lower::signature(f)?;
+        match signature.unique.as_slice() {
+            [n] if *n < 16 && !signature.wide.contains(n) => 1 << n,
+            _ => 0,
+        }
+    } else {
+        0
+    };
     let hints = crate::opt::Hints {
+        shared_bytes,
+        shared_copy,
+        writable_bytes,
         leaf: Some(crate::opt::Leaf { keep, exits }),
         scalar: f.params.iter().all(|(_, t)| matches!(t, crate::syntax::Type::Name(_, None))),
         ..Default::default()
@@ -509,11 +574,16 @@ fn made(face: &[Item], items: &[Item], known: &[Item], printed: &str, door: Door
         }
         false => wq,
     };
+    let offset = if range_update(printed) {
+        " | { apply_pred upd_pred_offset >> { assumption | auto 300 } }"
+    } else {
+        ""
+    };
     let alts = format!(
         "{{ repeat {{ apply upd_low {{ arith }} }}; assumption }} | {{ apply upd_inside >> {{ {{ apply upd_inside >> {{ {{ apply upd_inside >> {{ assumption | arith }} }} | assumption | arith }} }} | assumption | arith }} }} | \
          {{ apply done_lt0; arith }} | {{ simp [update_at]; apply done_lt0; arith }} | \
          {{ apply done_lt1 >> {{ arith | {{ apply diff_down; arith }} }} }} | {{ simp [update_at]; apply done_lt1 >> {{ arith | {{ apply diff_down; arith }} }} }} | \
-         {{ apply_pred upd_pred0 >> {{ assumption | {au} }} }} | {{ apply_upd upd_out >> {{ {{ intro; arith }} | assumption | {au} }} }} | \
+         {{ apply_pred upd_pred0 >> {{ assumption | {au} }} }}{offset} | {{ apply_upd upd_out >> {{ {{ intro; arith }} | assumption | {au} }} }} | \
          {{ apply_upd upd_any >> {au} }} | {{ apply diff_down; arith }} | arith | assumption | \
          {{ apply all_next0 >> {{ assumption | {au} }} }} | {wq}{au}{sv}",
         sv = match (crate::spectype::sliced(&[known, face, items]), crate::lower::frames(&[known, face, items])) {
@@ -549,6 +619,29 @@ fn made(face: &[Item], items: &[Item], known: &[Item], printed: &str, door: Door
         }
         false => alts,
     };
+    let bulk = bulk_update(printed);
+    let alts = if bulk {
+        "{ repeat { apply bulk_byte { auto 30 } }; assumption } | \
+         { repeat { apply written_frame { arith } { arith } }; assumption } | \
+         { apply_pred bulk_prefix_8 >> { assumption | auto 22 } } | \
+         { apply_pred bulk_prefix_at_8 >> { assumption | auto 22 } } | \
+         { intro; apply bulk_away { intro; arith }; repeat { apply bulk_away { intro; arith } }; auto 22 } | \
+         { intro1; intro_role within; intro_role outside; cases outside_0 >> { repeat { apply bulk_away { intro; arith } }; auto 22 } } | \
+         { repeat { apply upd_low { arith } }; assumption } | \
+         { apply_pred bulk_prefix_1 >> { assumption | auto 22 } } | \
+         { apply_pred bulk_prefix_at_1 >> { assumption | auto 22 } } | \
+         { apply diff_down; arith } | assumption | arith | close | decide".to_string()
+    } else {
+        alts
+    };
+    let alts = if bulk_suffix(printed) {
+        let suffix = "{ apply_pred bulk_suffix_at_8 >> { assumption | auto 30 | { intro; focus [inv]; auto 100 } } } | \
+                      { apply_pred bulk_suffix_at_1 >> { assumption | auto 30 | { intro; focus [inv]; auto 100 } } } | \
+                      { intro1; intro_role within; intro_role outside; cases outside_0 >> { repeat { apply bulk_away { intro; arith } }; focus [inv, within, outside]; auto 100 } }";
+        format!("{suffix} | {alts}")
+    } else {
+        alts
+    };
     let backs: Vec<String> = rets
         .iter()
         .map(|r| match r {
@@ -560,6 +653,11 @@ fn made(face: &[Item], items: &[Item], known: &[Item], printed: &str, door: Door
         })
         .collect();
     let leaf = crate::caller::Leaf {
+        bulk,
+        repeated_byte: repeated_byte(printed),
+        update: unique.as_ref()
+            .filter(|(b, _)| owned.len() == 1 && !g.wide.contains(b) && updates(f))
+            .map(|(b, x)| written_post(&name, *b, x, &specs)),
         ens: ens_tac.clone(),
         backs,
         frame: ident_replace(&frame, "h1", "@H@"),
@@ -730,7 +828,7 @@ fn made(face: &[Item], items: &[Item], known: &[Item], printed: &str, door: Door
         ),
     };
     if own {
-        out += &format!("theorem {name}_bytes: blen {name}_machine = {name}_size\nproof simp [{name}_machine_def, {name}_size_def] qed\n\n");
+        out += &format!("theorem {name}_bytes: blen {name}_machine = {name}_size\nproof simp [blen_block, {name}_machine_def, {name}_size_def] qed\n\n");
     }
     out += &format!(
         "theorem {name}_contract: !f q n. installed {name}_code f q /\\ q + {name}_size < WORD ==>\n  \

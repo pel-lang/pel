@@ -1,0 +1,119 @@
+{
+  "library": "vector",
+  "before": "ranges",
+  "after": "vector",
+  "modes": {
+    "before": "ranges",
+    "after": "bulk"
+  },
+  "layouts": [
+    [
+      1,
+      1
+    ],
+    [
+      7,
+      1
+    ],
+    [
+      8,
+      0
+    ],
+    [
+      9,
+      1
+    ],
+    [
+      257,
+      0
+    ],
+    [
+      257,
+      1
+    ],
+    [
+      257,
+      2
+    ],
+    [
+      257,
+      3
+    ],
+    [
+      65537,
+      0
+    ],
+    [
+      65537,
+      1
+    ],
+    [
+      65537,
+      2
+    ],
+    [
+      65537,
+      3
+    ]
+  ],
+  "widths": {
+    "push8": 1,
+    "push64": 8,
+    "truncate8": 1,
+    "truncate64": 8,
+    "reserve8": 1,
+    "reserve64": 8,
+    "relocate8": 1,
+    "relocate64": 8,
+    "extend8": 1,
+    "extend64": 8
+  },
+  "stable": [
+    "push8",
+    "push64",
+    "truncate8",
+    "truncate64",
+    "reserve8",
+    "reserve64",
+    "relocate64",
+    "extend64"
+  ],
+  "expanded": [
+    "relocate8",
+    "extend8"
+  ],
+  "copies": {
+    "push8": [],
+    "push64": [],
+    "truncate8": [],
+    "truncate64": [],
+    "reserve8": [],
+    "reserve64": [],
+    "relocate8": [
+      0,
+      1
+    ],
+    "relocate64": [
+      0,
+      1
+    ],
+    "extend8": [
+      0,
+      1
+    ],
+    "extend64": [
+      0,
+      1
+    ]
+  },
+  "standard": [
+    "copy_from"
+  ],
+  "support": [
+    "owned_push.pel",
+    "owned_truncate.pel",
+    "owned_reserve.pel",
+    "owned_relocate.pel",
+    "owned_extend.pel"
+  ]
+}

@@ -232,6 +232,36 @@ def scale_bodies(row, functions):
     return set(done)
 
 
+def check_proposals(row, bodies):
+    sizes = row.get("proposals", {})
+    require(row.get("proposal_methods") == ["native"] and row.get("draft_runs") == 0
+            and sizes.keys() == bodies and all(type(size) is int and size > 0 for size in sizes.values()),
+            "missing native instruction proposals or unexpected draft runs")
+
+
+def scale_images(result):
+    fields = {"checker", "checker.linux", "program.bin", "program.holproof"}
+    phases = ("original", "edited", "shifted")
+    keys = ("linked_bytes", "edited_linked_bytes", "shifted_linked_bytes")
+    images = result.get("images", {})
+    require(set(images) == set(phases), "missing bound images")
+    for phase, key in zip(phases, keys):
+        data = result.get(phase, {})
+        info = images[phase]
+        require(set(data) == fields and all(isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v)
+                                             for v in data.values()), f"invalid {phase} outputs")
+        require(info.get("bytes") == result[key] and data["program.bin"] == info.get("sha256")
+                and info.get("other") == result["functions"] - 1
+                and all(re.fullmatch(r"[0-9a-f]{64}", info.get(k, "")) for k in ("get", "others_sha256"))
+                and set(info.get("offsets", {})) == {"checker", "checker.linux"}
+                and all(type(n) is int and n > 0 for n in info["offsets"].values()), f"unbound {phase} image")
+    require(all(len({result[p][k] for p in phases}) == 3 for k in fields - {"program.holproof"})
+            and result["original"]["program.holproof"] == result["edited"]["program.holproof"]
+            and result["original"]["program.holproof"] != result["shifted"]["program.holproof"]
+            and len({images[p]["get"] for p in phases}) == 3 and len({images[p]["others_sha256"] for p in phases}) == 1,
+            "expected a new machine definition for each edit and a new layout proof only after a shift")
+
+
 def scale_layout(result):
     groups = result.get("link_groups", {})
     require(len(groups) >= 3 and all(re.fullmatch(r"program_(pack\d+|support)\.holproof", name) for name in groups),
@@ -241,9 +271,12 @@ def scale_layout(result):
             and type(result.get("shifted_linked_bytes")) is int and result["shifted_linked_bytes"] > size,
             "expected one equal-size and one larger replacement")
     stages = ("original", "edited", "shifted")
-    require(all(set(result.get(key, {})) == {"checker", "checker.linux", "program.holproof"} for key in stages)
-            and all(len({result[key][path] for key in stages}) == 3 for path in result["original"]),
-            "missing distinct linked outputs")
+    if result.get("schema") == "pel-scale-3":
+        scale_images(result)
+    else:
+        require(all(set(result.get(key, {})) == {"checker", "checker.linux", "program.holproof"} for key in stages)
+                and all(len({result[key][path] for key in stages}) == 3 for path in result["original"]),
+                "missing distinct linked outputs")
     for label, key, count in (("edit", "changed_groups", 0), ("shift", "shifted_groups", 1)):
         status = result["profiles"][label]["link_groups"]
         require({n + ".holproof" for n in status} == set(groups)
@@ -255,7 +288,7 @@ def scale_layout(result):
 
 
 def assess_scale(result, budget):
-    require(result.get("schema") in ("pel-scale-1", "pel-scale-2") and result.get("strict") is True, "scale budget requires strict checks")
+    require(result.get("schema") in ("pel-scale-1", "pel-scale-2", "pel-scale-3") and result.get("strict") is True, "scale budget requires strict checks")
     require(budget.get("schema") == "pel-scale-budget-1", "unknown scale budget")
     require(result["jobs"] == budget["jobs"] > 0, "wrong scale parallelism")
     require(scale_signature(result["sources"]) == budget["inputs"], "scale inputs changed")
@@ -264,7 +297,7 @@ def assess_scale(result, budget):
     layout = budget.get("layout")
     require(layout in (None, "paired"), "unknown scale layout check")
     stages = {name: name for name in SCALE}
-    if result["schema"] == "pel-scale-2":
+    if result["schema"] in ("pel-scale-2", "pel-scale-3"):
         require(layout == "paired", "scale budget lacks the layout checks")
         scale_layout(result)
         stages.update(shift="edit", shift_replay="edit_replay")
@@ -278,6 +311,11 @@ def assess_scale(result, budget):
             seen = scale_bodies(profile, result["functions"])
             require(bodies is None or bodies == seen, f"scale bodies changed in {name}")
             bodies = seen
+            if result["schema"] == "pel-scale-3":
+                check_proposals(profile, seen)
+                if name in ("warm", "restore"):
+                    require(profile["proposals"] == result["profiles"]["cold"]["proposals"],
+                            "different instruction proposals after restoration")
     return dict(schema=budget["schema"], checks=checks, failures=failures, passed=not failures)
 
 
@@ -386,6 +424,7 @@ KINDS = {
     "pel-devloop-1": ("devloop.json", assess),
     "pel-scale-1": ("scale.json", assess_scale),
     "pel-scale-2": ("scale.json", assess_scale),
+    "pel-scale-3": ("scale.json", assess_scale),
     "pel-toolbench-1": ("toolbench-v1.json", assess_tools),
     "pel-toolbench-2": ("toolbench.json", assess_tools),
 }
@@ -406,7 +445,7 @@ def cache_totals(series, name):
         return {key: (sum(t[name][key]["hits"] for t in series["trials"]),
                       sum(t[name][key]["count"] for t in series["trials"]))
                 for key in ("proofs", "bodies", "auxiliary")}
-    if series["schema"] in ("pel-scale-1", "pel-scale-2") and name in (*SCALE_BUILD, "shift"):
+    if series["schema"] in ("pel-scale-1", "pel-scale-2", "pel-scale-3") and name in (*SCALE_BUILD, "shift"):
         row = series["profiles"][name]
         return dict(proofs=(row["proof_hits"], row["proof_requests"]),
                     bodies=(len(row["reused_bodies"]), series["functions"]),
@@ -419,9 +458,11 @@ def cache_totals(series, name):
 
 def compare(previous, current):
     a, b = evaluate(previous)["checks"], evaluate(current)["checks"]
-    if (previous["schema"], current["schema"]) == ("pel-scale-1", "pel-scale-2"):
+    if previous["schema"] == "pel-scale-1" and current["schema"] in ("pel-scale-2", "pel-scale-3"):
         require(set(a) == set(SCALE) and set(b) == set(SCALE) | {"shift", "shift_replay"},
                 "incompatible scale stages")
+    elif previous["schema"] == "pel-scale-2" and current["schema"] == "pel-scale-3":
+        require(set(a) == set(b) == set(SCALE) | {"shift", "shift_replay"}, "incompatible scale stages")
     else:
         require(previous["schema"] == current["schema"] and previous.get("label") == current.get("label")
                 and a.keys() == b.keys(), "incompatible benchmark series")

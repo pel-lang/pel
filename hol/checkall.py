@@ -1,5 +1,6 @@
 import argparse
 import concurrent.futures
+import hashlib
 import json
 import os
 import re
@@ -77,7 +78,17 @@ def groups_of(targets, closure, size, jobs):
     return [g for g in groups if g["targets"]]
 
 
-def launch(name, command, group, deps, log):
+def image_list(image):
+    if not image:
+        return []
+    return image if isinstance(image[0], (list, tuple)) else [image]
+
+
+def selected_images(group, images):
+    return [entry for entry in image_list(images) if entry[0] in group["files"]]
+
+
+def launch(name, command, group, deps, log, image=None):
     listing = os.path.join(log, f"{name}.list")
     with open(listing, "w") as f:
         for p in sorted(group["files"]):
@@ -88,14 +99,23 @@ def launch(name, command, group, deps, log):
             f.write(row + "\n")
     guard = [sys.executable, "-I", os.path.join(HERE, "guard.py")]
     with open(os.path.join(log, f"{name}.log"), "w") as out:
-        return subprocess.Popen(guard + command + ["--graph", listing], stdout=out, stderr=subprocess.STDOUT)
+        bind = [arg for entry in selected_images(group, image) for arg in ("--image", *entry)]
+        return subprocess.Popen(guard + command + ["--graph", listing] + bind, stdout=out, stderr=subprocess.STDOUT)
 
 
 FILE = re.compile(r"file (.+): (\d+) steps, (\d+) lemmas, (\d+) theorems, (\d+) bytes, "
                   r"\d+ sealed kept at most, [0-9.]+ s, sha256 ([0-9a-f]{64})")
 
 
-def collect(path):
+def collect(path, image=None):
+    expected = []
+    images = image_list(image)
+    for i, (_, name, binary) in enumerate(images):
+        with open(binary, "rb") as source:
+            data = source.read()
+        suffix = f" binding {i}" if len(images) > 1 else ""
+        expected.append(f"image {name} {len(data)} {hashlib.sha256(data).hexdigest()}{suffix}")
+    observed, pending = [], []
     done, names, rejected, peak = {}, {}, [], 0
     with open(path) as f:
         for line in f:
@@ -105,6 +125,15 @@ def collect(path):
                     rejected.append(f"incomplete or duplicate report in {path}")
                     continue
                 done[m[1]] = (int(m[2]), int(m[5]), int(m[3]), int(m[4]), m[6])
+                if len(images) > 1:
+                    required = [text for entry, text in zip(images, expected) if str(entry[0]) == m[1]]
+                    if sorted(pending) != sorted(required):
+                        rejected.append(f"wrong image attribution for {m[1]} in {path}")
+                    pending.clear()
+            elif line.startswith("image "):
+                observed.append(line.rstrip("\n"))
+                if len(images) > 1:
+                    pending.append(observed[-1])
             elif line.startswith("names "):
                 head, sep, rest = line[6:].rpartition(": ")
                 if not sep or head in names:
@@ -115,6 +144,8 @@ def collect(path):
                 rejected.append(line.strip())
             elif line.startswith("guard: peak "):
                 peak = int(line.split()[2])
+    if pending or sorted(observed) != sorted(expected):
+        rejected.append(f"missing or inconsistent byte extraction in {path}")
     if names.keys() != done.keys():
         rejected.append(f"missing report or proof names in {path}")
     return {p: (*v, names[p]) for p, v in done.items() if p in names}, rejected, peak
@@ -124,14 +155,15 @@ def disagreements(first, second):
     return [f"replays disagree for {p}" for p in sorted(first.keys() & second.keys()) if first[p] != second[p]]
 
 
-def run(label, command, targets, closure, deps, size, jobs, log):
+def run(label, command, targets, closure, deps, size, jobs, log, image=None):
     start = time.monotonic()
     groups = groups_of(targets, closure, size, jobs)
-    procs = [launch(f"{label}{i}", command, g, deps, log) for i, g in enumerate(groups)]
+    procs = [launch(f"{label}{i}", command, g, deps, log, image) for i, g in enumerate(groups)]
     codes = [p.wait() for p in procs]
     done, problems, peak, work = {}, [], 0, 0
     for i, code in enumerate(codes):
-        got, rejected, top = collect(os.path.join(log, f"{label}{i}.log"))
+        binding = selected_images(groups[i], image)
+        got, rejected, top = collect(os.path.join(log, f"{label}{i}.log"), binding)
         peak = max(peak, top)
         work += sum(v[1] for v in got.values())
         problems += [f"{label}: {r}" for r in rejected]
@@ -187,6 +219,7 @@ def main():
     ap.add_argument("dirs", nargs="+")
     ap.add_argument("--go", required=True)
     ap.add_argument("--py", default="")
+    ap.add_argument("--image", action="append", nargs=3, default=[], metavar=("PROOF", "CONSTANT", "FILE"))
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--pyjobs", type=int, default=1)
     ap.add_argument("--since")
@@ -218,15 +251,25 @@ def main():
         return closure[p]
 
     good = [p for p in targets if not (close(p) | {p}) & set(missing)]
+    seen = set()
+    for entry in a.image:
+        folder, name = os.path.split(entry[0])
+        entry[0] = os.path.join(os.path.realpath(folder), name)
+        if entry[0] not in good:
+            ap.error("the image must be defined by a selected proof with complete dependencies")
+        key = (entry[0], entry[1])
+        if key in seen:
+            ap.error("duplicate image binding")
+        seen.add(key)
     size = {p: os.path.getsize(p) for p in deps if os.path.exists(p)}
     command = [os.path.abspath(a.go)]
     pytargets = [p for p in good if p in selected]
     pydone, pywanted, more = {}, set(), []
     with concurrent.futures.ThreadPoolExecutor(2) as ex:
-        gofut = ex.submit(run, "go", command, good, closure, deps, size, a.jobs, a.log)
+        gofut = ex.submit(run, "go", command, good, closure, deps, size, a.jobs, a.log, a.image)
         if pytargets:
             pywanted = set().union(*[closure[p] | {p} for p in pytargets])
-            pydone, more = run("py", [sys.executable, "-I", os.path.join(HERE, "check.py")], pytargets, closure, deps, size, a.pyjobs, a.log)
+            pydone, more = run("py", [sys.executable, "-I", os.path.join(HERE, "check.py")], pytargets, closure, deps, size, a.pyjobs, a.log, a.image)
         done, problems = gofut.result()
     problems += more
     problems.extend(disagreements(done, pydone))

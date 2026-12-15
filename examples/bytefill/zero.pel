@@ -1,0 +1,21 @@
+pub fn zero(s: &mut [u8], count: usize) -> (r: usize)
+    requires count <= s.len()
+    ensures
+        r == count,
+        forall j in 0..count: s[j] == 0,
+        forall j in 0..s.len(): j >= count ==> s[j] == old(s)[j]
+{
+    let mut i: usize = 0;
+    while i < count
+        invariant
+            i <= count,
+            count <= s.len(),
+            forall j in 0..i: s[j] == 0,
+            forall j in 0..s.len(): j >= i ==> s[j] == old(s)[j]
+        decreases count - i
+    {
+        s[i] = 0 as u8;
+        i = i + 1;
+    }
+    return count;
+}

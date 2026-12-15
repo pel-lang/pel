@@ -29,7 +29,8 @@ def profile(path, name):
     local = [r for r in runs if r[0].startswith(name + "_")]
     workers = [r for r in rows if r[0] == "prover"]
     linked = next((i for i, r in enumerate(rows) if r[:2] == ["stage", "freedom"]), len(rows))
-    return dict(body_s=round(elapsed, 6), body_status=body[-1][-1], proof=account["counts"](runs),
+    proposals = [dict(name=r[1], kind=r[2], instructions=int(r[3])) for r in rows if r[0] == "proposal"]
+    return dict(proposals=proposals, body_s=round(elapsed, 6), body_status=body[-1][-1], proof=account["counts"](runs),
                 body=account["counts"]([r for r in runs if r[0].endswith("_body")]),
                 target=account["counts"](local), workers=len(workers),
                 loads_s=round(sum(float(r[4]) for r in workers), 6),
@@ -68,7 +69,7 @@ def setup(out, tools, project, jobs, cache):
     out.update(data, jobs=jobs, tools={k: sha(tools / k) for k in ("pel", "pel-prover", "pel-check")},
                cpu=platform.machine(), os=platform.platform(), python=platform.python_version(),
                harness={p.name: sha(p) for p in sorted(HERE.glob("*.py"))},
-               cache="preexisting" if cache else "empty")
+               cache="preexisting" if cache and cache.exists() else "empty")
     env = {k: v for k, v in os.environ.items() if not k.startswith("PEL_")}
     env.update(PEL_CACHE=str(cache or project.parent / "cache"), PEL_JOBS=str(jobs),
                PEL_FAST="1", PEL_NO_DIAGNOSE="1")
@@ -78,6 +79,8 @@ def setup(out, tools, project, jobs, cache):
 def trial(out, work, tools, jobs, cache, count, crosscheck):
     project = work / "project"
     name, env = setup(out, tools, project, jobs, cache)
+    if out.get("proposal"):
+        env["PEL_PREVIEW"] = out["proposal"]
     build = project / "build"
     source = project / (name + ".pel")
     original = source.read_bytes()
@@ -138,6 +141,7 @@ def options():
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--cache", type=Path)
     parser.add_argument("--replay", action="store_true")
+    parser.add_argument("--proposal", choices=("native", "compare", "theory", "0"))
     return parser.parse_args()
 
 
@@ -146,7 +150,7 @@ def main():
     work = args.work.resolve()
     require(1 <= args.edits <= 1024 and 1 <= args.jobs <= 64, "invalid edit count or job count")
     work.mkdir(parents=True)
-    out = dict(schema="pel-edit-baseline-1", fixture=args.fixture, passed=False, replay=args.replay)
+    out = dict(schema="pel-edit-baseline-1", fixture=args.fixture, passed=False, replay=args.replay, proposal=args.proposal)
     workspace = runpy.run_path(str(HERE.parents[1] / "hol/benchwork.py"))["workspace"]
     try:
         with workspace(work, out, not args.keep_work) as temp:

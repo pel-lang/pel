@@ -1,0 +1,9 @@
+pub fn reserve8(s: &mut [u8], n: usize, k: usize, m: usize) -> (r: usize)
+    requires n <= k, k <= s.len()
+    ensures
+        s == old(s),
+        n <= m && m <= s.len() ==> r == m,
+        m < n || s.len() < m ==> r == k
+{
+    return owned_reserve::<u8>(s, n, k, m);
+}

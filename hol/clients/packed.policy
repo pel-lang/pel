@@ -1,0 +1,214 @@
+{
+  "format": "pel-library-1",
+  "abi": "arm64-registers-1",
+  "name": "packed",
+  "exports": {
+    "packed_gapped": {
+      "format": "pel-arm64-function-1",
+      "output": "",
+      "parameters": [
+        "&[u8]",
+        "usize"
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "cb89205b62b9a6ae9499d1018b9d4367bd71cfbaecd24e2bbc12666f136fa170",
+      "theorem_sha256": {
+        "pel_main_unique": "4e3eb50a3bc55771eebc2122b57cb765297980204e5739fe165544641416d272",
+        "program_machine_code": "c25f50163c87a36b9718d92ad40977f2dfdff73fdaebe62af8400990b8cb85b4",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "c6c6def976fe84729aeb95046ba5f779d89317e0b85e1b7671753b030ff3fdcc",
+      "stack_bytes": 0,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (x2 = ((256 * (sq_at x0 x1)) + (sq_at x0 (x1 + 2)))))))",
+        "pel_main_requires": "(\\x0. (\\x1. ((x1 + 3) <= (sq_len x0))))"
+      }
+    },
+    "packed_leading16": {
+      "format": "pel-arm64-function-1",
+      "output": "",
+      "parameters": [
+        "&[u8]"
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "ff838652cd865cf6eb050dd7bbbedfd86a545d29015956d232fa0f0141d9f6ce",
+      "theorem_sha256": {
+        "pel_main_unique": "ef429f36cb1fb2e31826c0795349e115a28c5f4b549e27a2b9dc0f87b0d5b458",
+        "program_machine_code": "a7bad664df96d484888febb09f4c25a638fcc21b8b564388ccf7d36a04cd3907",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "04858154fb8a7dd8286e806ea46875d61b3e58be8a8d59c2ae5b744251a80af9",
+      "stack_bytes": 0,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. ((((sq_len x0) < 2) ==> (x1 = 0)) /\\ ((2 <= (sq_len x0)) ==> (x1 = ((256 * (sq_at x0 0)) + (sq_at x0 1)))))))",
+        "pel_main_requires": "(\\x0. T)"
+      }
+    },
+    "packed_little16": {
+      "format": "pel-arm64-function-1",
+      "output": "",
+      "parameters": [
+        "&[u8]",
+        "usize"
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "ee4b62752ab8b30fb36eb040bfeac047fc30a367ef034fb0082a024303c00205",
+      "theorem_sha256": {
+        "pel_main_unique": "4e3eb50a3bc55771eebc2122b57cb765297980204e5739fe165544641416d272",
+        "program_machine_code": "c25f50163c87a36b9718d92ad40977f2dfdff73fdaebe62af8400990b8cb85b4",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "f86e30a46a1039d462caa2975f0b20e33d3027ca20acd98dab28414394af6548",
+      "stack_bytes": 0,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (x2 = ((sq_at x0 x1) + (256 * (sq_at x0 (x1 + 1))))))))",
+        "pel_main_requires": "(\\x0. (\\x1. ((x1 + 2) <= (sq_len x0))))"
+      }
+    },
+    "packed_little32": {
+      "format": "pel-arm64-function-1",
+      "output": "",
+      "parameters": [
+        "&[u8]"
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "f6299a1f963c61bd891b9283aa3569dd8dcaa7838d5c00fbc060f10a577af638",
+      "theorem_sha256": {
+        "pel_main_unique": "ef429f36cb1fb2e31826c0795349e115a28c5f4b549e27a2b9dc0f87b0d5b458",
+        "program_machine_code": "a7bad664df96d484888febb09f4c25a638fcc21b8b564388ccf7d36a04cd3907",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "5c0c9ff54d3edc6c3718a78135ba5ac67abf741758d099c0bfa53a55b2ce5ba0",
+      "stack_bytes": 0,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (x1 = ((((sq_at x0 1) + ((sq_at x0 2) * 256)) + ((sq_at x0 3) * 65536)) + ((sq_at x0 4) * 16777216)))))",
+        "pel_main_requires": "(\\x0. (5 <= (sq_len x0)))"
+      }
+    },
+    "packed_little64": {
+      "format": "pel-arm64-function-1",
+      "output": "",
+      "parameters": [
+        "&[u8]",
+        "usize"
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "7f7ca1c4bb8fbc5661ebdab80f7f0c759730a537da78edf50bf29bbbc118e2dc",
+      "theorem_sha256": {
+        "pel_main_unique": "4e3eb50a3bc55771eebc2122b57cb765297980204e5739fe165544641416d272",
+        "program_machine_code": "c25f50163c87a36b9718d92ad40977f2dfdff73fdaebe62af8400990b8cb85b4",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "f4bf4b33744a3a0396fd38fe68e3ac33377cfb48935d945227fe223c425f9da1",
+      "stack_bytes": 0,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (x2 = ((((((((sq_at x0 x1) + ((sq_at x0 (x1 + 1)) * 256)) + ((sq_at x0 (x1 + 2)) * 65536)) + ((sq_at x0 (x1 + 3)) * 16777216)) + ((sq_at x0 (x1 + 4)) * 4294967296)) + ((sq_at x0 (x1 + 5)) * 1099511627776)) + ((sq_at x0 (x1 + 6)) * 281474976710656)) + ((sq_at x0 (x1 + 7)) * 72057594037927936))))))",
+        "pel_main_requires": "(\\x0. (\\x1. ((x1 + 8) <= (sq_len x0))))"
+      }
+    },
+    "packed_network32": {
+      "format": "pel-arm64-function-1",
+      "output": "",
+      "parameters": [
+        "usize",
+        "&[u8]"
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "6433f31440e7388f92cf086b8c3984e2cb80b62ca11e8f1619a17533c0cf692f",
+      "theorem_sha256": {
+        "pel_main_unique": "89708ef3649cbf986030a7063390cb6cc8df242977d6374e14e6eeb5a5f3606c",
+        "program_machine_code": "7f4f7f5386c4c302941a4a131320f159f772404caa7da9ec877e019339343568",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "86146fa8ae8b195e51ab700fa540b3464426b8e8b28b754b759c89c58847b108",
+      "stack_bytes": 0,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (x2 = (((((sq_at x1 (x0 + 1)) * 16777216) + ((sq_at x1 (x0 + 2)) * 65536)) + ((sq_at x1 (x0 + 3)) * 256)) + (sq_at x1 (x0 + 4)))))))",
+        "pel_main_requires": "(\\x0. (\\x1. ((x0 + 5) <= (sq_len x1))))"
+      }
+    },
+    "packed_network64": {
+      "format": "pel-arm64-function-1",
+      "output": "",
+      "parameters": [
+        "&[u8]",
+        "usize"
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "effe8eaeb1acc82d9cfa9035a8cf46cce2c1ed43b2b14a10a51e12d8dd42a453",
+      "theorem_sha256": {
+        "pel_main_unique": "4e3eb50a3bc55771eebc2122b57cb765297980204e5739fe165544641416d272",
+        "program_machine_code": "c25f50163c87a36b9718d92ad40977f2dfdff73fdaebe62af8400990b8cb85b4",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "7e7dcd9b72a3c04fe8df3d92ea6edef32a9439c6b4ac4632a7b4a0d631591ae6",
+      "stack_bytes": 0,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (x2 = (((((((((sq_at x0 x1) * 72057594037927936) + ((sq_at x0 (x1 + 1)) * 281474976710656)) + ((sq_at x0 (x1 + 2)) * 1099511627776)) + ((sq_at x0 (x1 + 3)) * 4294967296)) + ((sq_at x0 (x1 + 4)) * 16777216)) + ((sq_at x0 (x1 + 5)) * 65536)) + ((sq_at x0 (x1 + 6)) * 256)) + (sq_at x0 (x1 + 7)))))))",
+        "pel_main_requires": "(\\x0. (\\x1. ((x1 + 8) <= (sq_len x0))))"
+      }
+    },
+    "packed_split": {
+      "format": "pel-arm64-function-1",
+      "output": "",
+      "parameters": [
+        "&[u8]",
+        "&[u8]",
+        "usize"
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "4d91d5b895128e0a4255c255d7861e9c7a96f8ab758b6e2666a21ea7a2bf310a",
+      "theorem_sha256": {
+        "pel_main_unique": "7dcbe3330109592c135fcffc75a498b788be5dc7d87d49aa72a0d56d2623d079",
+        "program_machine_code": "3c840165d00ee6beaeb7c1ca55e40fbb05806130f9e860370c952d6eec78e12d",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "70fe290805cc5574e5aaeb65c26f7ccb72cbe902cff6071ced0f0fba61a1f4d8",
+      "stack_bytes": 0,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (\\x3. (x3 = ((sq_at x0 x2) + (256 * (sq_at x1 (x2 + 1)))))))))",
+        "pel_main_requires": "(\\x0. (\\x1. (\\x2. ((x2 < (sq_len x0)) /\\ ((x2 + 2) <= (sq_len x1))))))"
+      }
+    }
+  }
+}

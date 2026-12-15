@@ -1,0 +1,13 @@
+pub fn owned_reserve<T>(s: &mut [T], n: usize, k: usize, m: usize) -> (r: usize)
+    requires n <= k, k <= s.len()
+    ensures
+        s == old(s),
+        n <= m && m <= s.len() ==> r == m,
+        m < n || s.len() < m ==> r == k
+{
+    with b = s.buffer(n, k) {
+        with q = s.resize(b, m) {
+            return q.capacity();
+        } else { return b.capacity(); }
+    } else { return 0; }
+}

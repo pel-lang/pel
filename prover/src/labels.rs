@@ -29,7 +29,7 @@ thread_local! {
 }
 
 pub fn giving() -> bool {
-    GIVING.with(|g| g.get()) || std::env::var("PEL_GIVEN_CHECK").is_ok()
+    GIVING.with(|g| g.get()) || crate::request::var("PEL_GIVEN_CHECK").is_ok()
 }
 
 pub fn given_steps() -> u64 {
@@ -204,7 +204,7 @@ fn cut(s: &str, n: usize) -> String {
 }
 
 fn record() -> Option<String> {
-    std::env::var("PEL_LABEL_RECORD").ok()
+    crate::request::var("PEL_LABEL_RECORD").ok()
 }
 
 fn row(fields: &[String]) {
@@ -216,7 +216,7 @@ fn row(fields: &[String]) {
 }
 
 fn load() -> Vec<Given> {
-    let Ok(path) = std::env::var("PEL_LABEL_GIVEN") else { return vec![] };
+    let Ok(path) = crate::request::var("PEL_LABEL_GIVEN") else { return vec![] };
     let text = std::fs::read_to_string(path).unwrap_or_default();
     let mut out = vec![];
     let mut cur: Option<Given> = None;
@@ -249,7 +249,7 @@ pub fn pass() -> bool {
 }
 
 pub fn on() -> bool {
-    record().is_some() || std::env::var("PEL_LABEL_GIVEN").is_ok()
+    record().is_some() || crate::request::var("PEL_LABEL_GIVEN").is_ok()
 }
 
 fn hyps(old: &str) -> (HashMap<String, String>, String) {
@@ -286,7 +286,7 @@ fn around(n: &str, a: &str, b: &str) -> [String; 2] {
 
 fn changes(old: &str, g: &Goal, defs: &[String]) -> Vec<String> {
     let (was, concl) = hyps(old);
-    let mut now: HashMap<String, String> = g.asms.iter().map(|(n, t)| (n.clone(), format!("({})", show(t)))).collect();
+    let mut now: HashMap<String, String> = g.asms.iter().map(|(n, t)| (n.to_string(), format!("({})", show(t)))).collect();
     now.extend(defs.iter().filter_map(|d| d.strip_prefix("-- def ").and_then(|l| l.split_once(": ")).map(|(n, t)| (n.to_string(), t.to_string()))));
     let mut out = vec![];
     let mut names: Vec<&String> = was.keys().chain(now.keys()).collect();
@@ -400,35 +400,40 @@ pub(crate) fn visit(text: &str, g: &Goal, b: &[Cmd], cache: Option<&ScriptCell>,
         (name, parent, s.seq)
     });
     let admit = g.asms.iter().find(|a| a.0 == "admit%all").map(|a| a.1.clone());
-    let shown = Goal { asms: g.asms.iter().filter(|a| a.0 != "admit%all").cloned().collect(), concl: g.concl.clone() };
-    let g = &shown;
-    let uses = defs(g, thms);
-    let shown: Vec<String> = g.asms.iter().map(|(_, t)| self::shown(t)).collect();
-    let concl = show(&g.concl);
-    let key = hash_of(g, &shown, &concl, &uses);
-    let (line, what) = kind(text);
-    let path = record().map(|prefix| {
-        let dir = format!("{prefix}.goals");
-        let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::write(format!("{dir}/{name}.thy"), statement_of(g, &shown, &concl, &uses));
-        std::path::PathBuf::from(format!("{dir}/{name}.script"))
-    });
+    let filtered = admit.as_ref().map(|_| Goal { asms: g.asms.iter().filter(|a| a.0 != "admit%all").cloned().collect(), concl: g.concl.clone() });
+    let g = filtered.as_ref().unwrap_or(g);
+    let compact = crate::request::compact_labels() && admit.is_none() && crate::quick::focus().is_none()
+        && crate::request::var("PEL_LABEL_GIVEN").is_err() && !giving();
+    let (uses, key, path, details) = if compact {
+        (vec![], String::new(), None, None)
+    } else {
+        let uses = defs(g, thms);
+        let shown: Vec<String> = g.asms.iter().map(|(_, t)| self::shown(t)).collect();
+        let concl = show(&g.concl);
+        let key = hash_of(g, &shown, &concl, &uses);
+        let path = record().map(|prefix| {
+            let dir = format!("{prefix}.goals");
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(format!("{dir}/{name}.thy"), statement_of(g, &shown, &concl, &uses));
+            std::path::PathBuf::from(format!("{dir}/{name}.script"))
+        });
+        let (r, h) = match crate::tactic::mach_state(&g.concl).map(|t| crate::syntax::strip_app(&t)) {
+            Some((_, parts)) if parts.len() == 7 => (show(&parts[0]), show(&parts[4])),
+            _ => (String::new(), String::new()),
+        };
+        let hyps: Vec<String> = g.asms.iter().zip(&shown).map(|((n, _), t)| format!("{n}\u{1f}{}", cut(t, 400))).collect();
+        (uses, key, path, Some((r, h, cut(&concl, 600), hyps.join("\u{1e}"))))
+    };
     let script = save_script(b, cache, path);
-    let (r, h) = match crate::tactic::mach_state(&g.concl).map(|t| crate::syntax::strip_app(&t)) {
-        Some((_, parts)) if parts.len() == 7 => (show(&parts[0]), show(&parts[4])),
-        _ => (String::new(), String::new()),
-    };
-    let hyps: Vec<String> = match record() {
-        Some(_) => g.asms.iter().zip(&shown).map(|((n, _), t)| format!("{n}\u{1f}{}", cut(t, 400))).collect(),
-        None => vec![],
-    };
-    let base = |status: &str, ms: u128, msg: &str, file: &str| {
-        vec![
+    let emit = |status: &str, ms: u128, msg: &str, file: &str| {
+        let Some((r, h, concl, hyps)) = &details else { return };
+        let (line, what) = kind(text);
+        row(&[
             seq.to_string(),
             name.clone(),
             text.to_string(),
             line.map(|n| n.to_string()).unwrap_or_default(),
-            what.clone(),
+            what,
             parent.clone(),
             key.clone(),
             status.to_string(),
@@ -437,24 +442,27 @@ pub(crate) fn visit(text: &str, g: &Goal, b: &[Cmd], cache: Option<&ScriptCell>,
             file.to_string(),
             r.clone(),
             h.clone(),
-            cut(&concl, 600),
-            hyps.join("\u{1e}"),
-        ]
+            concl.clone(),
+            hyps.clone(),
+        ]);
     };
     if crate::quick::focus().is_some_and(|f| f != name) {
         STATE.with(|s| s.borrow_mut().stack.pop());
-        row(&base("admitted", 0, "", ""));
+        emit("admitted", 0, "", "");
         return crate::quick::admit(&g.concl);
     }
-    row(&base("running", 0, "", ""));
+    emit("running", 0, "", "");
     let given = STATE.with(|s| {
         let s = s.borrow();
         let l = s.given.as_ref()?;
         l.iter().position(|x| x.hash == key && stem(&x.name) == stem(&name)).or_else(|| l.iter().position(|x| x.name == name))
     });
     let start = std::time::Instant::now();
-    let (got, status, file) = match given {
-        Some(i) => {
+    let generated = (cache.is_some() || b.is_empty()) && !b.iter().any(crate::tactic::nested);
+    let mut fragment = crate::fragments::begin(g, script, generated && given.is_none() && admit.is_none() && parent.is_empty());
+    let (got, status, file) = match (given, fragment.reuse(g, thms)) {
+        (None, Some(proof)) => (Ok(proof), "replayed", String::new()),
+        (Some(i), _) => {
             let (file, want, old, body) = STATE.with(|s| {
                 let s = s.borrow();
                 let x = &s.given.as_ref().expect("given")[i];
@@ -489,7 +497,7 @@ pub(crate) fn visit(text: &str, g: &Goal, b: &[Cmd], cache: Option<&ScriptCell>,
                 (got, status, file)
             }
         }
-        None => {
+        (None, None) => {
             let (cert, shape) = crate::cert::label_key(g, script);
             let kept = crate::cert::find(&cert).or_else(|| crate::cert::near(&cert, &shape).inspect(|_| crate::stats::count("cert near"))).and_then(|tape| {
                 STATE.with(|s| s.borrow_mut().pass = true);
@@ -528,11 +536,12 @@ pub(crate) fn visit(text: &str, g: &Goal, b: &[Cmd], cache: Option<&ScriptCell>,
             }
         }
     };
+    fragment.finish(g, &got);
     let msg = match &got {
         Err(e) => e.lines().filter(|l| !l.trim().is_empty()).take(6).collect::<Vec<_>>().join("\n"),
         Ok(_) => String::new(),
     };
-    row(&base(status, start.elapsed().as_millis(), &msg, &file));
+    emit(status, start.elapsed().as_millis(), &msg, &file);
     if let Err(e) = &got {
         if !file.is_empty() {
             STATE.with(|s| s.borrow_mut().refused.get_or_insert_with(|| e.clone()).clone());
@@ -553,10 +562,41 @@ pub(crate) fn visit(text: &str, g: &Goal, b: &[Cmd], cache: Option<&ScriptCell>,
 
 pub fn line_of(pc: u128, kind: char, occurrence: usize) -> Option<u32> {
     thread_local! {
-        static PLACES: Vec<(u128, u32, char)> = std::env::var("PEL_PLACES").ok().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| t.lines().filter_map(|l| {
+        static PLACES: Vec<(u128, u32, char)> = crate::request::var("PEL_PLACES").ok().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| t.lines().filter_map(|l| {
             let mut w = l.split(' ');
             Some((w.next()?.parse().ok()?, w.next()?.parse().ok()?, w.next().and_then(|k| k.chars().next()).unwrap_or(' ')))
         }).collect()).unwrap_or_default();
     }
     PLACES.with(|p| p.iter().filter(|x| x.0 == pc && x.2 == kind).nth(occurrence).or_else(|| p.iter().find(|x| x.0 == pc)).map(|x| x.1))
+}
+
+#[test]
+fn compact_worker_goals_still_run_the_proof() -> Res<()> {
+    let _ = crate::tactic::Context::new()?;
+    let t = crate::syntax::term("T")?;
+    let goal = Goal { asms: vec![("h".into(), t.clone())].into(), concl: t.clone() };
+    let file = std::env::temp_dir().join(format!("pel-labels-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    let path = file.to_str().unwrap().to_owned();
+    for mode in ["1", "0"] {
+        crate::request::begin(HashMap::from([
+            ("PEL_LABEL_RECORD".into(), Some(path.clone())),
+            ("PEL_LABEL_COMPACT".into(), Some(mode.into())),
+        ]));
+        let got = visit("closed", &goal, &[], None, &Default::default(), &mut |other| {
+            assert!(other.is_none());
+            Thm::assume(&t)
+        })?;
+        assert_eq!(got.hyps(), std::slice::from_ref(&t));
+        let err = visit("open", &goal, &[], None, &Default::default(), &mut |_| Err("unproved".into())).err();
+        assert_eq!(err.as_deref(), Some("unproved"));
+        crate::request::finish();
+        assert!(!crate::request::compact_labels());
+        assert_eq!(file.with_extension("goals").is_dir(), mode == "0");
+        assert_eq!(file.with_extension("labels.tsv").is_file(), mode == "0");
+    }
+    let log = std::fs::read_to_string(file.with_extension("labels.tsv")).unwrap();
+    assert!(log.contains("proved") && log.contains("unproved"));
+    std::fs::remove_dir_all(file.with_extension("goals")).unwrap();
+    std::fs::remove_file(file.with_extension("labels.tsv")).unwrap();
+    Ok(())
 }

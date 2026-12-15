@@ -4,6 +4,12 @@ use super::sepfast::reads as sepfast_reads;
 
 const WORD: u128 = 1 << 64;
 
+#[derive(Default)]
+pub(super) struct Equations {
+    projection: Option<(Assumptions, Assumptions)>,
+    prepared: Vec<(Vec<String>, Assumptions, Simp)>,
+}
+
 fn head_is(t: &Term, name: &str) -> bool {
     is_const(&strip_app(t).0, name)
 }
@@ -78,6 +84,34 @@ fn offset(x: &Term, base: &Term, extra: i128) -> Option<i128> {
     (a == b && d >= 0).then_some(d)
 }
 
+fn packed_bytes(head: &Term, fields: &[Term]) -> Option<bool> {
+    let f: Vec<Option<u128>> = fields.iter().map(crate::arith::dest_numeral).collect();
+    if !is_const(head, "Ldsr") || f.len() != 7 || f[0] != Some(3) || f[5] != Some(3) || f[6] != Some(0) {
+        return None;
+    }
+    match f[1] {
+        Some(1) => Some(true),
+        Some(0) => Some(false),
+        _ => None,
+    }
+}
+
+fn little_endian(t: &Term, count: usize) -> Option<Vec<Term>> {
+    let mut out = vec![];
+    let mut rest = t.clone();
+    while out.len() + 1 < count {
+        let (low, high) = dest_binary("+", &rest)?;
+        let (k, next) = dest_binary("*", &high)?;
+        if crate::arith::dest_numeral(&k) != Some(256) {
+            return None;
+        }
+        out.push(low);
+        rest = next;
+    }
+    out.push(rest);
+    Some(out)
+}
+
 fn alias_sum(g: &Goal, t: &Term) -> Res<Term> {
     if let Some((a, b)) = dest_binary("+", t) {
         return num_op("+", &alias_sum(g, &a)?, &alias_sum(g, &b)?);
@@ -113,7 +147,31 @@ pub(super) fn conj_parts(t: &Term, out: &mut Vec<Term>) {
     }
 }
 
+pub(super) struct Instruction {
+    source: Thm,
+    vars: Vec<Term>,
+    body: Thm,
+    prems: Vec<Term>,
+    concl: Term,
+}
+
 impl Context {
+    fn instruction(&self, name: &str, source: &Thm) -> Res<std::rc::Rc<Instruction>> {
+        if let Some(rule) = self.instructions.borrow().get(name) {
+            if std::ptr::eq(rule.source.step(), source.step()) {
+                crate::stats::count("instruction hit");
+                return Ok(rule.clone());
+            }
+        }
+        crate::stats::count("instruction miss");
+        let (vars, body) = spec_all(source)?;
+        let body = pel_hol::trace::seal(&body)?;
+        let (prems, concl) = premises(body.concl());
+        let rule = std::rc::Rc::new(Instruction { source: source.clone(), vars, body, prems, concl });
+        self.instructions.borrow_mut().insert(name.into(), rule.clone());
+        Ok(rule)
+    }
+
     pub(super) fn apply_some(&self, g: &Goal, name: &str, k: Next) -> Res<Thm> {
         let th = self.lookup(g, name)?;
         let (vars, body) = spec_all(&th)?;
@@ -175,7 +233,7 @@ impl Context {
         self.sx_regs(g, &mut |g| self.sx(g, defs, true, k))
     }
 
-    pub(super) fn sx_simp(&self, g: &Goal, defs: &[String], t: &Term) -> Res<Thm> {
+    fn sx_rules(&self, g: &Goal, defs: &[String]) -> Res<Simp> {
         let upd = if self.thms.contains_key("upd_read") { "upd_read" } else { "UPDATE_def" };
         let mut names: Vec<String> = [upd, "pnth_def", "pset_def", "sq_at_put_if", "sq_len_put"].iter().map(|s| s.to_string()).collect();
         if self.thms.contains_key("fclob_low") {
@@ -185,13 +243,49 @@ impl Context {
         if self.thms.contains_key("cs_low") {
             names.extend((1..64).map(|k| format!("pw_{k}")));
         }
+        self.simplifier(g, &names, true, true)
+    }
+
+    fn sx_lens(&self, g: &Goal) -> Assumptions {
         let loopy = |l: &Term| {
             let (h, a) = strip_app(l);
             let var = |t: &Term, p: &str| matches!(t.kind(), Kind::Var(n) if n.starts_with(p));
             a.last().is_some_and(|x| crate::arith::dest_numeral(x).is_some()) && (a.len() == 1 && var(&h, "rg") || a.len() == 2 && is_const(&h, "sq_at") && var(&a[0], "tl"))
         };
-        let lens: Vec<(String, Term)> = g.asms.iter().filter(|(_, x)| x.dest_eq().is_some_and(|(l, r)| crate::arith::dest_numeral(r).is_some() && is_const(&strip_app(l).0, "sq_len") || super::sepdrive::driving() && loopy(l))).cloned().collect();
-        let eq = self.simplifier(&Goal { asms: lens, concl: g.concl.clone() }, &names, true, true)?.conv(t)?;
+        g.asms.iter().filter(|(_, x)| x.dest_eq().is_some_and(|(l, r)| crate::arith::dest_numeral(r).is_some() && is_const(&strip_app(l).0, "sq_len") || super::sepdrive::driving() && loopy(l))).cloned().collect()
+    }
+
+    fn sx_ready(&self, g: &Goal, defs: &[String]) -> Res<Simp> {
+        let Some(cell) = super::sepdrive::equations(self) else {
+            return self.sx_rules(&Goal { asms: self.sx_lens(g), concl: g.concl.clone() }, defs);
+        };
+        let mut equations = cell.borrow_mut();
+        let lens = match &equations.projection {
+            Some((old, lens)) if old.shared(&g.asms) => lens.clone(),
+            _ => {
+                let lens = self.sx_lens(g);
+                equations.projection = Some((g.asms.clone(), lens.clone()));
+                lens
+            }
+        };
+        let ready = &mut equations.prepared;
+        if let Some((_, _, simp)) = ready.iter_mut().rev().find(|(names, prior, _)| names == defs && prior == &lens) {
+            crate::stats::count("reused instruction simplifier");
+            return Ok(simp.restart());
+        }
+        drop(equations);
+        let mut simp = self.sx_rules(&Goal { asms: lens.clone(), concl: g.concl.clone() }, defs)?;
+        let active = simp.restart();
+        let mut equations = cell.borrow_mut();
+        if equations.prepared.len() == 4 {
+            equations.prepared.remove(0);
+        }
+        equations.prepared.push((defs.to_vec(), lens, simp));
+        Ok(active)
+    }
+
+    pub(super) fn sx_simp(&self, g: &Goal, defs: &[String], t: &Term) -> Res<Thm> {
+        let eq = self.sx_ready(g, defs)?.conv(t)?;
         if !super::sepdrive::driving() || !self.thms.contains_key("cs_low") {
             return Ok(eq);
         }
@@ -249,7 +343,7 @@ impl Context {
             return Ok(th);
         }
         let at = Term::app(&f, &pc)?;
-        let Some(ins) = g.asms.iter().find_map(|(_, t)| t.dest_eq().filter(|(l, _)| **l == at).map(|(_, r)| r.clone())) else {
+        let Some(ins) = self.instruction_at(g, &at) else {
             return Err(format!("symex: no instruction at {}", show(&pc)));
         };
         let (h, args) = strip_app(&ins);
@@ -272,17 +366,18 @@ impl Context {
                 if let Some(hw @ 1..=3) = fields.get(3).and_then(crate::arith::dest_numeral) {
                     lemma = super::sepdrive::on(&format!("cs_wide_{hw}"));
                 }
+            } else if let Some(load) = packed_bytes(&head, &fields).filter(|_| self.thms.contains_key("cs_store8")) {
+                lemma = super::sepdrive::on(if load { "cs_packed8" } else { "cs_store8" });
             }
         } else if name.as_ref() == "Cmp" && self.thms.contains_key("cs_cmp_sel") {
             let (q, offset) = split_pc(&pc);
             let next = Term::app(&f, &add_num(&q, (offset + 4) % WORD)?)?;
-            let pair = g.asms.iter().filter_map(|(_, t)| t.dest_eq()).any(|(lhs, rhs)| {
-                if *lhs != next {
-                    return false;
-                }
+            let select = |rhs: &Term| {
                 let (op, args) = strip_app(rhs);
                 is_const(&op, "Ext") && args.len() == 1 && head_is(&args[0], "Csel")
-            });
+            };
+            let pair = self.instruction_at(g, &next).as_ref().is_some_and(select)
+                || g.asms.iter().filter_map(|(_, t)| t.dest_eq()).any(|(lhs, rhs)| *lhs == next && select(rhs));
             if pair {
                 lemma = super::sepdrive::on("cs_cmp_sel");
             }
@@ -299,24 +394,32 @@ impl Context {
             let (_, la) = strip_app(third.dest_eq().ok_or("symex: premise")?.0);
             let v = self.sx_value(g, defs, &pc, la.last().ok_or("symex: premise")?)?;
             let want = Term::app(&f, &v)?;
-            let op = g.asms.iter().find_map(|(_, t)| t.dest_eq().filter(|(l, _)| **l == want).map(|(_, r)| r.clone())).ok_or_else(|| format!("symex: no instruction at {}", show(&v)))?;
+            let op = self.instruction_at(g, &want).ok_or_else(|| format!("symex: no instruction at {}", show(&v)))?;
             lemma = match strip_app(&op).0.kind() {
                 Kind::Const(n) if n.as_ref() == "Fml" => "cs_fml".into(),
                 _ => "cs_fad".into(),
             };
         }
-        let th = self.thms.get(&lemma).cloned().ok_or_else(|| format!("symex: no rule {lemma} for {}", show(&ins)))?;
-        let (vars, body) = spec_all(&th)?;
-        let (prems, concl) = premises(body.concl());
+        let th = self.thms.get(&lemma).ok_or_else(|| format!("symex: no rule {lemma} for {}", show(&ins)))?;
+        let rule = self.instruction(&lemma, th)?;
+        let Instruction { vars, body, prems, concl, .. } = &*rule;
         let mut m = Match::default();
-        if !match_term(&concl, &g.concl, &vars, &mut vec![], &mut m) {
+        if !match_term(concl, &g.concl, vars, &mut vec![], &mut m) {
             return Err(format!("symex: {lemma} does not match the goal"));
         }
-        if !match_term(&prems[0], &Term::eq(&at, &ins)?, &vars, &mut vec![], &mut m) {
+        if !match_term(&prems[0], &Term::eq(&at, &ins)?, vars, &mut vec![], &mut m) {
             return Err(format!("symex: {lemma} does not match {}", show(&ins)));
         }
-        let kind = name.as_ref();
-        if ["Ldrb", "Strb", "Ldrq", "Strq", "Ldrx", "Strx"].contains(&kind) {
+        let mut kind = name.as_ref();
+        let mut ext_fields = vec![];
+        if kind == "Ext" && args.len() == 1 {
+            let (head, fields) = strip_app(&args[0]);
+            if let Some(load) = packed_bytes(&head, &fields).filter(|_| lemma.starts_with("cs_packed8") || lemma.starts_with("cs_store8")) {
+                kind = if load { "Ldr8" } else { "Str8" };
+                ext_fields = fields;
+            }
+        }
+        if ["Ldrb", "Strb", "Ldrq", "Strq", "Ldrx", "Strx", "Ldr8", "Str8"].contains(&kind) {
             let r = vars.iter().find(|v| base_name(v) == "r").and_then(|v| m.get(v)).cloned().ok_or("symex: no registers")?;
             let reg = |i: &Term| -> Res<Term> {
                 let v = rhs(&self.sx_simp(g, defs, &Term::app(&r, i)?)?)?;
@@ -327,11 +430,13 @@ impl Context {
                 }
             };
             let wide = kind.ends_with('q') || kind.ends_with('x');
+            let span = if ext_fields.is_empty() { 1 } else { 8 };
             let (base, idx) = match kind {
                 "Ldrx" | "Strx" => {
                     let o = crate::arith::dest_numeral(&args[1]).ok_or("symex: stack offset")?;
                     (reg(&crate::arith::mk_numeral(31)?)?, crate::arith::mk_numeral(o)?)
                 }
+                "Ldr8" | "Str8" => (reg(&ext_fields[3])?, reg(&ext_fields[4])?),
                 _ => (reg(&args[1])?, reg(&args[2])?),
             };
             let (_, mv) = strip_app(&mem);
@@ -368,7 +473,7 @@ impl Context {
                 let Some(i) = i else { continue };
                 let i = i?;
                 if let (Some(iv), Some(nv)) = (crate::arith::dest_numeral(&i), crate::arith::dest_numeral(&a[1])) {
-                    if iv >= nv {
+                    if iv + span > nv {
                         continue;
                     }
                 }
@@ -384,6 +489,14 @@ impl Context {
                 let x = vars.iter().find(|x| base_name(x) == *n).ok_or("symex: rule variables")?;
                 m.terms.push((x.clone(), v));
             }
+            if kind == "Str8" {
+                let value = rhs(&self.sx_simp(g, defs, &Term::app(&r, &ext_fields[2])?)?)?;
+                let bytes = little_endian(&value, 8).ok_or_else(|| format!("symex: the value of an 8-byte store at {} is not 8 known bytes: {}", show(&pc), show(&value)))?;
+                for (j, b) in bytes.into_iter().enumerate() {
+                    let x = vars.iter().find(|x| base_name(x) == format!("v{j}")).ok_or("symex: rule variables")?;
+                    m.terms.push((x.clone(), b));
+                }
+            }
         }
         let mut ready: Vec<Thm> = vec![];
         for p in prems.iter().skip(1) {
@@ -396,8 +509,8 @@ impl Context {
                     let from = wa.last().ok_or("symex: premise")?.clone();
                     let v = self.sx_value(g, defs, &pc, &from)?;
                     let want = Term::app(&f, &v)?;
-                    let found = g.asms.iter().find_map(|(_, t)| t.dest_eq().filter(|(l, _)| **l == want).map(|(_, r)| r.clone()));
-                    let Some(i) = found.filter(|i| match_term(x, i, &vars, &mut vec![], &mut m)) else {
+                    let found = self.instruction_at(g, &want);
+                    let Some(i) = found.filter(|i| match_term(x, i, vars, &mut vec![], &mut m)) else {
                         return Err(format!("symex: {lemma} does not match the code after {}", show(&pc)));
                     };
                     let step = self.sx_prem(g, defs, &pc, &Term::eq(&from, &v)?, k)?;
@@ -414,7 +527,7 @@ impl Context {
             let v = self.sx_value(g, defs, &pc, &lt)?;
             m.terms.push((x.clone(), v));
         }
-        let mut th = beta_rule(&m.instantiate(&body)?)?;
+        let mut th = beta_rule(&m.instantiate(body)?)?;
         while let Some((a, _)) = dest_binary("==>", th.concl()) {
             let got = match ready.iter().find(|r| *r.concl() == a) {
                 Some(r) => r.clone(),
@@ -499,7 +612,7 @@ impl Context {
         let pv = Term::var("obs%p", a[2].ty().clone())?;
         let ov = Term::var("obs%o", a[3].ty().clone())?;
         let gen = Term::app(&Term::app(&Term::app(&Term::app(&h, &a[0])?, &rv)?, &pv)?, &ov)?;
-        let e = self.simplifier(&Goal { asms: vec![], concl: g.concl.clone() }, &names, true, false)?.conv(&gen)?;
+        let e = self.simplifier(&Goal { asms: Default::default(), concl: g.concl.clone() }, &names, true, false)?.conv(&gen)?;
         let e = Thm::inst(&[(rv, a[1].clone()), (pv, a[2].clone()), (ov, a[3].clone())], &e)?;
         let more = self.obs_addrs(g, defs, &rhs(&e)?, &a[3], true)?;
         Ok(Some(Thm::trans(&e, &more)?))
@@ -601,7 +714,7 @@ impl Context {
         if let Kind::Const(c) = strip_app(r).0.kind() {
             names.extend(Some(format!("{c}_def")).filter(|d| self.thms.contains_key(d)));
         }
-        let none = Goal { asms: vec![], concl: g.concl.clone() };
+        let none = Goal { asms: Default::default(), concl: g.concl.clone() };
         let el = self.obs_close(g, &now)?;
         let er = self.simplifier(&none, &names, false, false)?.conv(r)?;
         let er = Thm::trans(&er, &beta_norm(&rhs(&er)?)?)?;
@@ -611,6 +724,48 @@ impl Context {
             return Err(format!("sep: what the code lets be observed up to the return is not what the contract states\n  code: {}\n  stated: {}", cut(&rhs(&el)?), cut(&rhs(&er)?)));
         }
         Thm::trans(&Thm::trans(&e, &el)?, &sym(&er)?)
+    }
+
+    fn guarded_subtractions(&self, g: &Goal, condition: &Term) -> Option<Thm> {
+        let rule = self.thms.get("wsub_diff")?;
+        let mut pending = vec![dest_unary("~", condition).unwrap_or_else(|| condition.clone())];
+        let mut equalities = vec![];
+        while let Some(pair) = pending.pop() {
+            let Some((guard, rest)) = dest_binary("/\\", &pair) else { continue };
+            pending.extend([guard.clone(), rest.clone()]);
+            let Some((offset, limit)) = dest_binary("<=", &guard) else { continue };
+            if !has_const(&rest, "WSUB") {
+                continue;
+            }
+            let proof = (|| -> Res<Thm> {
+                let step = spec(&offset, &spec(&limit, rule)?)?;
+                let small = undisch(&step)?;
+                let (bound, _) = dest_binary("==>", small.concl()).ok_or("missing upper bound")?;
+                let valid = self.script(g, &bound, "{ assumption | arith | arith [WORD_def] }")?;
+                let word = mp(&small, &valid)?;
+                let conv = Simp::new(&[word])?.conv(&rest)?;
+                let updated = rhs(&conv)?;
+                if rest == updated {
+                    return Err("subtraction is unchanged".into());
+                }
+                let apply = |p: &Term, change: &Thm| -> Res<Thm> {
+                    let both = Thm::assume(p)?;
+                    let first = conjunct1(&both)?;
+                    let next = Thm::eq_mp(change, &conjunct2(&both)?)?;
+                    conj(&first, &prove_hyp(&first, &next)?)
+                };
+                let forward = apply(&pair, &conv)?;
+                let back = apply(forward.concl(), &sym(&conv)?)?;
+                Thm::deduct(&back, &forward)
+            })();
+            if let Ok(th) = proof {
+                equalities.push(th);
+            }
+        }
+        if equalities.is_empty() {
+            return None;
+        }
+        Simp::new(&equalities).ok()?.conv(condition).ok()
     }
 
     fn sx_prem(&self, g: &Goal, defs: &[String], pc: &Term, a: &Term, k: Next) -> Res<Thm> {
@@ -640,6 +795,15 @@ impl Context {
                     let th = self.sx(&g.to(&b), defs, false, k)?;
                     return Ok(disch(&c, &prove_hyp(&yes, &th)?)?);
                 }
+                let now = rhs(&cv)?;
+                let cv = if has_const(&now, "WSUB") && has_const(&now, "/\\") {
+                    match self.guarded_subtractions(g, &now) {
+                        Some(step) => Thm::trans(&cv, &step)?,
+                        None => cv,
+                    }
+                } else {
+                    cv
+                };
                 let c2 = rhs(&cv)?;
                 let mut sub = g.to(&b);
                 sub.asms.push((g.new_name(), c.clone()));
@@ -737,6 +901,10 @@ impl Context {
                 return disch(&c, &th);
             }
         }
+        if self.instruction_premise(a) || g.asms.iter().any(|(_, t)| t == a) {
+            crate::stats::count("direct premise");
+            return Thm::assume(a);
+        }
         if let Some((l, r)) = a.dest_eq() {
             if let Some((p, off)) = dest_binary("WADD", l) {
                 if p == *pc {
@@ -750,7 +918,14 @@ impl Context {
                 if rhs(&eq)? == *r {
                     return Ok(eq);
                 }
-                seen = Some(rhs(&eq)?);
+                let v = rhs(&eq)?;
+                if (head_is(&v, "+") || head_is(&v, "MOD") || head_is(&v, "DIFF")) && v.ty() == &crate::arith::num() {
+                    if let Ok(th) = self.script(g, &Term::eq(&v, r)?, "{ arith | { diffs; arith } }") {
+                        crate::stats::count("normalized arithmetic premise");
+                        return Thm::trans(&eq, &th);
+                    }
+                }
+                seen = Some(v);
             }
             let mut more: String = defs.iter().map(|d| format!(", {d}")).collect();
             if self.thms.contains_key("cs_low") && show(l).contains("pow2") {
@@ -795,9 +970,6 @@ impl Context {
                     return Ok(th);
                 }
             }
-        }
-        if let Some(th) = g.asms.iter().find(|(_, t)| t == a).map(|(_, t)| Thm::assume(t)) {
-            return th;
         }
         let plain = !head_is(a, "!") && !head_is(a, "?");
         if let Ok(cv) = self.sx_simp(g, defs, a) {
@@ -967,8 +1139,44 @@ impl Context {
     fn or_facts(&self, g0: &Goal, known: &[Thm]) -> Vec<Thm> {
         let mut g = g0.clone();
         g.asms.extend(known.iter().map(|th| (g0.new_name(), th.concl().clone())));
-        let g = &g;
-        let mut out = vec![];
+        crate::fragments::derive(&g, "or", &self.thms, || self.or_facts_from(&g))
+    }
+
+    fn guarded_facts(&self, g: &Goal) -> Vec<Thm> {
+        let mut out: Vec<Thm> = vec![];
+        let bound = |t: &Term| dest_unary("~", t).and_then(|p| dest_binary("<=", &p).map(|(x, _)| x));
+        for (_, t) in &g.asms {
+            let Some(pair) = dest_unary("~", t) else { continue };
+            let Some((a, b)) = dest_binary("/\\", &pair) else { continue };
+            for (given, missing, flip) in [(&a, &b, false), (&b, &a, true)] {
+                let Some(goal) = dest_unary("~", missing) else { continue };
+                if g.asms.iter().any(|(_, h)| *h == goal) || out.iter().any(|h| *h.concl() == goal) {
+                    continue;
+                }
+                let known = if g.asms.iter().any(|(_, h)| h == given) {
+                    Thm::assume(given)
+                } else if bound(given).is_some_and(|x| g.asms.iter().any(|(_, h)| bound(h).as_ref() == Some(&x))) {
+                    self.script(g, given, "{ arith_linear | { diffs; arith_linear } | arith }")
+                } else {
+                    continue;
+                };
+                let Ok(known) = known else { continue };
+                let proof = (|| -> Res<Thm> {
+                    let assumption = Thm::assume(missing)?;
+                    let claim = if flip { crate::derive::conj(&assumption, &known)? } else { crate::derive::conj(&known, &assumption)? };
+                    let contradiction = mp(&not_elim(&Thm::assume(t)?)?, &claim)?;
+                    crate::derive::ccontr(&goal, &contradiction)
+                })();
+                if let Ok(th) = proof {
+                    out.push(th);
+                }
+            }
+        }
+        out
+    }
+
+    fn or_facts_from(&self, g: &Goal) -> Vec<Thm> {
+        let mut out = self.guarded_facts(g);
         for (_, t) in &g.asms {
             let Some((a, b)) = dest_binary("\\/", t) else { continue };
             for (no, yes) in [(&a, &b), (&b, &a)] {
@@ -997,6 +1205,10 @@ impl Context {
             }
         }
         if out.is_empty() {
+            return out;
+        }
+        if crate::fragments::defer_implications() {
+            crate::cert::used_hint();
             return out;
         }
         let mut g2 = g.clone();
@@ -1029,7 +1241,7 @@ impl Context {
             for (want, pick) in [(unary("~", &a[0]), &a[2]), (Ok(a[0].clone()), &a[1])] {
                 let Ok(want) = want else { continue };
                 let Ok(d) = self.script(g, &want, "arith") else { continue };
-                let Ok(eq) = self.base_rules().and_then(|b| Simp::over(&[d], &b)).and_then(|sp| sp.conv(l)) else { continue };
+                let Ok(eq) = self.base_rules().and_then(|b| Simp::based(&[d], &b)).and_then(|sp| sp.conv(l)) else { continue };
                 if rhs(&eq).is_ok_and(|x| x == *pick) {
                     out.push(eq);
                     break;
@@ -1040,6 +1252,12 @@ impl Context {
     }
 
     fn sx_pc(&self, g: &Goal, goal: &Term, p: &Term, off: &Term, r: &Term) -> Res<Option<Thm>> {
+        if let Some((left, _)) = goal.dest_eq() {
+            if let Some(th) = self.wadd_quick(g, left).filter(|th| th.concl() == goal && th.hyps().iter().all(|h| g.asms.iter().any(|(_, a)| a == h))) {
+                crate::stats::count("quick pc");
+                return Ok(Some(th));
+            }
+        }
         let (q, n) = split_pc(p);
         let Some(o) = crate::arith::dest_numeral(off) else { return Ok(None) };
         let (_, c) = split_pc(r);
@@ -1153,5 +1371,131 @@ fn mentions_at(t: &Term, sq: &Term, v: &Term) -> bool {
         Kind::App(f, x) => mentions_at(f, sq, v) || mentions_at(x, sq, v),
         Kind::Abs(_, b) => mentions_at(b, sq, v),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn word_subtraction_requires_both_bounds_in_the_current_goal() -> Res<()> {
+        use crate::arith::num;
+        use pel_hol::thm::{define, define_type};
+
+        let t = term("T")?;
+        define_type("num", "test_abs", "test_rep", &Thm::refl(&t)?)?;
+        let x = Term::var("x", num())?;
+        let y = Term::var("y", num())?;
+        let test = Term::abs(&x, &Term::abs(&y, &t)?)?;
+        let op = Term::abs(&x, &Term::abs(&y, &x)?)?;
+        define("<=", &test)?;
+        define("<", &test)?;
+        define("WSUB", &op)?;
+        define("DIFF", &op)?;
+        let abs = Term::constant("test_abs", Type::fun(Type::bool(), num()))?;
+        define("WORD", &Term::app(&abs, &t)?)?;
+
+        let mut context = Context::new()?;
+        let rule = term("!a b. b <= a ==> a < WORD ==> WSUB a b = DIFF a b")?;
+        context.thms.insert("wsub_diff".into(), Thm::assume(&rule)?);
+        let upper = term("limit < WORD")?;
+        let pair = term("offset <= limit /\\ count <= WSUB limit offset")?;
+        let mut g = Goal { asms: vec![("limit_bound".into(), upper.clone())].into(), concl: pair.clone() };
+        for condition in [pair.clone(), term("~(offset <= limit /\\ count <= WSUB limit offset)")?,
+            term("k <= n /\\ (offset <= limit /\\ count <= WSUB limit offset)")?] {
+            let th = context.guarded_subtractions(&g, &condition).ok_or("missing guarded conversion")?;
+            let (before, after) = dest_binary("=", th.concl()).ok_or("expected a conversion")?;
+            assert_eq!(before, condition);
+            assert!(has_const(&after, "DIFF") && !has_const(&after, "WSUB"));
+            assert!(th.hyps().contains(&upper) && th.hyps().contains(&rule));
+            assert_eq!(th.hyps().len(), 2);
+        }
+        for text in ["count <= WSUB limit offset", "offset <= limit /\\ count <= WSUB offset limit",
+            "k <= limit /\\ count <= WSUB limit offset", "offset <= limit \\/ count <= WSUB limit offset"] {
+            if let Some(th) = context.guarded_subtractions(&g, &term(text)?) {
+                assert!(has_const(&rhs(&th)?, "WSUB"));
+            }
+        }
+        g.asms.clear();
+        assert!(context.guarded_subtractions(&g, &pair).is_none());
+        g.asms.push(("other_bound".to_string(), term("offset < WORD")?));
+        assert!(context.guarded_subtractions(&g, &pair).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn packed_forms_and_little_endian_bytes() -> Res<()> {
+        use crate::arith::{mk_numeral, num};
+        use pel_hol::thm::{define, define_type};
+
+        let t = term("T")?;
+        define_type("num", "byte_abs", "byte_rep", &Thm::refl(&t)?)?;
+        let x = Term::var("x", num())?;
+        let y = Term::var("y", num())?;
+        let op = Term::abs(&x, &Term::abs(&y, &x)?)?;
+        define("+", &op)?;
+        define("*", &op)?;
+        let abs = Term::constant("byte_abs", Type::fun(Type::bool(), num()))?;
+        define("0", &Term::app(&abs, &t)?)?;
+        define("BIT0", &Term::abs(&x, &x)?)?;
+        define("BIT1", &Term::abs(&x, &x)?)?;
+        let ldsr = Term::var("Ldsr", num())?;
+        let fields = |f: [u128; 7]| f.iter().map(|n| mk_numeral(*n)).collect::<Res<Vec<_>>>();
+        define("Ldsr", &mk_numeral(0)?)?;
+        let head = Term::constant("Ldsr", num())?;
+        assert_eq!(packed_bytes(&head, &fields([3, 1, 11, 0, 11, 3, 0])?), Some(true));
+        assert_eq!(packed_bytes(&head, &fields([3, 0, 11, 3, 10, 3, 0])?), Some(false));
+        for bad in [[2, 1, 11, 0, 11, 3, 0], [3, 2, 11, 0, 11, 3, 0], [3, 1, 11, 0, 11, 2, 0], [3, 1, 11, 0, 11, 3, 1]] {
+            assert_eq!(packed_bytes(&head, &fields(bad)?), None);
+        }
+        assert_eq!(packed_bytes(&ldsr, &fields([3, 1, 11, 0, 11, 3, 0])?), None);
+        let bytes: Vec<Term> = (0..8).map(|k| Term::var(&format!("b{k}"), num())).collect::<Res<_>>()?;
+        let mut sum = bytes[7].clone();
+        for b in bytes[..7].iter().rev() {
+            sum = num_op("+", b, &num_op("*", &mk_numeral(256)?, &sum)?)?;
+        }
+        assert_eq!(little_endian(&sum, 8), Some(bytes.clone()));
+        assert_eq!(little_endian(&bytes[0], 8), None);
+        let wrong = num_op("+", &bytes[0], &num_op("*", &mk_numeral(255)?, &bytes[1])?)?;
+        assert_eq!(little_endian(&wrong, 2), None);
+        Ok(())
+    }
+
+    #[test]
+    fn direct_premise_requires_the_current_assumption() -> Res<()> {
+        let context = Context::new()?;
+        let a = term("T = F")?;
+        let mut g = Goal { asms: vec![("given".into(), a.clone())].into(), concl: a.clone() };
+        let mut stop = |_: &Goal| Err("unsolved".into());
+        let th = context.sx_prem(&g, &[], &a, &a, &mut stop)?;
+        assert_eq!(th.concl(), &a);
+        assert_eq!(th.hyps(), &[a.clone()]);
+        assert!(matches!(th.step(), pel_hol::thm::Step::Assume(_)));
+        g.asms.clear();
+        assert!(context.sx_prem(&g, &[], &a, &a, &mut stop).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn instructions_reuse_only_their_current_source() -> Res<()> {
+        let context = Context::new()?;
+        let input = term("!x. (x /\\ T) = x")?;
+        let first = Thm::assume(&input)?;
+        let first_rule = context.instruction("rule", &first)?;
+        let again = context.instruction("rule", &first.clone())?;
+        assert!(std::rc::Rc::ptr_eq(&first_rule, &again));
+        let other = Thm::assume(&term("!y. (y /\\ T) = y")?)?;
+        assert_eq!(first.concl(), other.concl());
+        let renamed = context.instruction("rule", &other)?;
+        assert!(!std::rc::Rc::ptr_eq(&first_rule, &renamed));
+        assert_eq!(base_name(&renamed.vars[0]), "y");
+        let changed = Thm::assume(&term("!z. (z \\/ F) = z")?)?;
+        let new_rule = context.instruction("rule", &changed)?;
+        assert_eq!(new_rule.body.hyps(), &[changed.concl().clone()]);
+        assert_ne!(new_rule.body.hyps(), first_rule.body.hyps());
+        let fresh = Context::new()?.instruction("rule", &changed)?;
+        assert!(!std::rc::Rc::ptr_eq(&new_rule, &fresh));
+        Ok(())
     }
 }

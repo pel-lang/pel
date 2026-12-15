@@ -99,6 +99,11 @@ pub fn contract_specs(sets: &[&[crate::syntax::Item]], face: &str, name: &str) -
     collect_specs(sets).requires_defs(req)
 }
 
+pub(crate) fn new_request() {
+    REFUSED.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    PLACES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
 pub fn refused() -> Vec<String> {
     REFUSED.lock().map(|mut r| std::mem::take(&mut *r)).unwrap_or_default()
 }
@@ -416,7 +421,7 @@ fn words(text: &str, f: &dyn Fn(char, usize) -> Option<String>) -> String {
     out
 }
 
-fn rename(text: &str, from: &str, to: &str) -> String {
+pub(crate) fn rename(text: &str, from: &str, to: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(k) = rest.find(from) {
@@ -685,7 +690,7 @@ fn build(out: &Path, name: &str, printed: &str, fr: Option<Fr>, exited: Exited<'
          qed\n",
         xsj = xs.join(" "),
     );
-    let bytes = format!("theorem pel_{n}_bytes: blen pel_{n}_machine = pel_{n}_size\nproof simp [pel_{n}_machine_def, pel_{n}_size_def] qed\n");
+    let bytes = format!("theorem pel_{n}_bytes: blen pel_{n}_machine = pel_{n}_size\nproof simp [blen_block, pel_{n}_machine_def, pel_{n}_size_def] qed\n");
     Ok(format!("{rdefs}{tri}\n{bytes}\n{contract}"))
 }
 
@@ -1252,11 +1257,7 @@ fn call(cx: &Ctx, pc: usize, regs: Vec<Val>, list: Vec<Pt>) -> Res<String> {
     let mut list = list;
     let named = crate::sepsub::name_seqs(&mut list, site);
     let (mut pre, mut splits) = (vec![], vec![]);
-    let mut mine: Vec<Pt> = vec![];
-    for p in &cs.pieces {
-        let used: Vec<String> = mine.iter().enumerate().filter(|(j, _)| p.mutable || cs.pieces[*j].mutable).map(|(_, x)| x.text()).collect();
-        mine.push(crate::sepsub::pick(&mut list, p.wide, p.mutable, &regs[p.base], &regs[p.len], &c, &mut pre, &mut splits, &used)?);
-    }
+    let mine = crate::sepsub::select(&mut list, &cs.pieces, &regs, &c, &mut pre, &mut splits, true)?;
     let order: Vec<usize> = (0..cs.pieces.len()).filter(|j| cs.pieces[*j].mutable).chain((0..cs.pieces.len()).filter(|j| !cs.pieces[*j].mutable)).filter(|j| crate::separgs::alias(&cs, &mine, *j) == *j).collect();
     let nm = cs.outs.len();
     let mut l = list.clone();
@@ -1529,18 +1530,19 @@ fn ccloser_walks(n: &str, abi: &[String]) -> String {
 
 pub(crate) struct Retries {
     pub driven: bool,
+    pub rules: usize,
     pub scripts: Box<dyn Iterator<Item = String> + Send>,
 }
 
 impl Default for Retries {
     fn default() -> Self {
-        Self { driven: false, scripts: Box::new(std::iter::empty()) }
+        Self { driven: false, rules: 0, scripts: Box::new(std::iter::empty()) }
     }
 }
 
 impl Retries {
     pub fn map(self, f: impl Fn(String) -> String + Send + 'static) -> Self {
-        Self { driven: self.driven, scripts: Box::new(self.scripts.map(f)) }
+        Self { scripts: Box::new(self.scripts.map(f)), ..self }
     }
 }
 
@@ -1657,10 +1659,10 @@ pub(crate) fn caller(out: &Path, name: &str, printed: &str, old: &str) -> Res<(S
     let checked = SPECS.with(|s| s.borrow().checked.contains(name));
     if drive_on() || checked {
         match caller_drive(out, name, printed, old) {
-            Ok((text, joins)) => {
+            Ok((text, joins, rules)) => {
                 let legacy = (!checked).then(|| deferred(out, name, printed, old));
                 let scripts = Box::new(joins.scripts(&text).into_iter().chain(legacy.into_iter().flatten()));
-                return Ok((text, Retries { driven: true, scripts }));
+                return Ok((text, Retries { driven: true, rules, scripts }));
             }
             Err(e) if checked || std::env::var("PEL_DRIVE").as_deref() == Ok("only") => return Err(e),
             Err(_) => {}
@@ -1831,7 +1833,7 @@ fn caller_with(out: &Path, name: &str, printed: &str, old: &str, join: bool) -> 
     Ok(flowgen::budget(&sepfacts::wire(out, name, printed, &format!("{uses}{body}"), &s, Some(&cx))))
 }
 
-fn caller_drive(out: &Path, name: &str, printed: &str, old: &str) -> Res<(String, Joins)> {
+fn caller_drive(out: &Path, name: &str, printed: &str, old: &str) -> Res<(String, Joins, usize)> {
     let code = instrs(printed, name)?;
     let Some(("Subsp", [bytes])) = code.first().map(|(o, a)| (o.as_str(), a.as_slice())) else { return Err("sep: no frame".into()) };
     let bytes = *bytes as usize;
@@ -1992,5 +1994,8 @@ fn caller_drive(out: &Path, name: &str, printed: &str, old: &str) -> Res<(String
     let checked = SPECS.with(|s| if s.borrow().checked.contains(name) { " \"check_asserts\"" } else { "" });
     let fr = Fr { words, bytes, head, m: m.clone(), z: z.clone(), alts, cuts, carve, tac: Some(format!("drive [pel_{name}{list_sp}]{checked} \"arr={}\" \"lem={lems}\" \"ret={}\" \"join={}\"", arrs.join(","), return_pcs(name).iter().map(|p| p.to_string()).collect::<Vec<_>>().join(","), jd.shared.join(","))) };
     let body = build(out, name, printed, Some(fr), None)?;
-    Ok((flowgen::budget(&sepfacts::unwrapped(&format!("{uses_text}{body}"))), jd))
+    let rules = flowgen::budget(&sepfacts::unwrapped(&uses_text));
+    let text = flowgen::budget(&sepfacts::unwrapped(&format!("{uses_text}{body}")));
+    let split = if text.starts_with(&rules) { rules.len() } else { 0 };
+    Ok((text, jd, split))
 }

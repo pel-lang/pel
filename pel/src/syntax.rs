@@ -60,13 +60,13 @@ pub struct Pattern {
     pub binds: Vec<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Stmt {
     pub line: u32,
     pub kind: StmtKind,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum StmtKind<B = Stmt> {
     Let(bool, String, Option<String>, Expr),
     Assign(String, Expr),
@@ -82,7 +82,7 @@ pub enum StmtKind<B = Stmt> {
     Array(String, usize, bool),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct EnumDef {
     pub line: u32,
     pub name: String,
@@ -110,7 +110,7 @@ pub struct SpecDef {
     pub tparams: Vec<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Check {
     Signed(&'static str),
     Bounds(String),
@@ -118,7 +118,7 @@ pub enum Check {
     Layout(String),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct FnDef {
     pub line: u32,
     pub name: String,
@@ -144,7 +144,7 @@ pub struct FnDef {
     pub free: Vec<(String, Option<Expr>)>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Item {
     Import(u32, String, String),
     Enum(EnumDef),
@@ -235,8 +235,10 @@ fn lex(src: &str) -> Res<Vec<(Tok, u32)>> {
 thread_local! {
     static TPARAMS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(vec![]) };
     static OWNER: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
-    static LABELS: std::cell::RefCell<std::collections::HashMap<(String, &'static str, u32, usize), String>> = std::cell::RefCell::new(Default::default());
+    static LABELS: std::cell::RefCell<Labels> = std::cell::RefCell::new(Default::default());
 }
+
+type Labels = std::collections::HashMap<(String, &'static str, u32, usize), String>;
 
 pub fn label(f: &str, kind: &'static str, line: u32, index: usize) -> Option<String> {
     LABELS.with(|l| l.borrow().get(&(f.to_string(), kind, line, index)).cloned())
@@ -276,13 +278,68 @@ mod layout;
 pub use layout::describe as describe_layouts;
 #[path = "instance.rs"]
 pub(crate) mod instance;
+#[path = "inputs.rs"]
+pub(crate) mod inputs;
+
+type Tokens = std::sync::Arc<Vec<(Tok, u32)>>;
+
+#[derive(Default)]
+pub(crate) struct TokenCache {
+    files: std::collections::HashMap<String, Tokens>,
+    bytes: usize,
+}
+
+thread_local! {
+    static TOKEN_CACHE: std::cell::RefCell<Option<TokenCache>> = const { std::cell::RefCell::new(None) };
+}
+
+impl TokenCache {
+    pub(crate) fn scoped<T>(&mut self, f: impl FnOnce() -> T) -> T {
+        let saved = TOKEN_CACHE.replace(Some(std::mem::take(self)));
+        let result = f();
+        *self = TOKEN_CACHE.replace(saved).unwrap_or_default();
+        result
+    }
+
+    fn remember(&mut self, text: &str, tokens: &Tokens) {
+        const LIMIT: usize = 16 << 20;
+        let mut cost = text.len() + std::mem::size_of::<(Tok, u32)>() * tokens.capacity();
+        for (token, _) in tokens.iter() {
+            if let Tok::Id(s) | Tok::Life(s) | Tok::Str(s) = token {
+                cost += s.capacity();
+            }
+        }
+        if cost > LIMIT {
+            return;
+        }
+        if self.bytes + cost > LIMIT || self.files.len() >= 1024 {
+            self.files.clear();
+            self.bytes = 0;
+        }
+        self.bytes += cost;
+        self.files.insert(text.to_string(), tokens.clone());
+    }
+}
+
+fn tokens(src: &str) -> Res<Tokens> {
+    TOKEN_CACHE.with_borrow_mut(|slot| {
+        if let Some(found) = slot.as_ref().and_then(|cache| cache.files.get(src)) {
+            return Ok(found.clone());
+        }
+        let tokens = std::sync::Arc::new(lex(src)?);
+        if let Some(cache) = slot.as_mut() {
+            cache.remember(src, &tokens);
+        }
+        Ok(tokens)
+    })
+}
 
 struct Parser {
     instance: instance::Instance,
     layouts: layout::Layouts,
     declared_layouts: std::collections::BTreeSet<String>,
     accesses: std::collections::BTreeMap<String, layout::Access>,
-    toks: Vec<(Tok, u32)>,
+    toks: Tokens,
     pos: usize,
     imports: Vec<String>,
     structs: crate::flat::Structs,
@@ -671,6 +728,44 @@ pub(crate) fn reset_shared() {
     CONSTS.with(|t| t.borrow_mut().clear());
 }
 
+pub(crate) struct Declarations {
+    constants: Vec<(String, i128)>,
+    types: Vec<TypeDef>,
+    specs: crate::poly::Signatures,
+    labels: Labels,
+}
+
+impl Declarations {
+    pub(crate) fn capture(files: &[(String, String, Vec<Item>)]) -> Self {
+        let labels = LABELS.with_borrow(|all| {
+            if all.is_empty() {
+                return Labels::new();
+            }
+            let names: std::collections::HashSet<_> = files.iter().flat_map(|f| &f.2).filter_map(|i| match i {
+                Item::Fn(f) if f.ghost => Some(&f.name),
+                _ => None,
+            }).collect();
+            all.iter().filter(|(key, _)| names.contains(&key.0)).map(|(k, v)| (k.clone(), v.clone())).collect()
+        });
+        Self {
+            constants: CONSTS.with_borrow(Clone::clone),
+            types: crate::spectype::declared(),
+            specs: crate::poly::signatures(),
+            labels,
+        }
+    }
+
+    pub(crate) fn install(&self, files: &[(String, String, Vec<Item>)]) {
+        CONSTS.with_borrow_mut(|c| c.clone_from(&self.constants));
+        LABELS.with_borrow_mut(|l| l.clone_from(&self.labels));
+        crate::spectype::restore(&self.types);
+        crate::poly::restore(&self.specs);
+        for (_, _, items) in files {
+            crate::floats::note(items);
+        }
+    }
+}
+
 fn share(src: &str) -> Res<()> {
     let mut p = Parser::new(src)?;
     p.consts = CONSTS.with(|c| c.borrow().clone());
@@ -733,8 +828,12 @@ fn fold(e: &Expr) -> Option<i128> {
 }
 
 pub(crate) fn uses_reader(src: &str) -> bool {
+    uses_method(src, "read")
+}
+
+pub(crate) fn uses_method(src: &str, method: &str) -> bool {
     lex(src).is_ok_and(|tokens| tokens.windows(3).any(|part| {
-        matches!(part, [(Tok::Sym("."), _), (Tok::Id(m), _), (Tok::Sym("("), _)] if m == "read")
+        matches!(part, [(Tok::Sym("."), _), (Tok::Id(m), _), (Tok::Sym("("), _)] if m == method)
     }))
 }
 
@@ -785,7 +884,7 @@ pub(crate) fn parse_as(src: &str, name: &str) -> Res<Vec<Item>> {
 impl Parser {
     fn new(src: &str) -> Res<Self> {
         Ok(Self {
-            instance: Default::default(), toks: lex(src)?, pos: 0,
+            instance: Default::default(), toks: tokens(src)?, pos: 0,
             layouts: LAYOUTS.with(|t| t.borrow().clone()),
             declared_layouts: Default::default(), accesses: Default::default(),
             imports: vec![], structs: vec![], consts: vec![],
@@ -1360,7 +1459,7 @@ impl Parser {
                 continue;
             }
             if self.at(">>") {
-                self.toks[self.pos].0 = Tok::Sym(">");
+                std::sync::Arc::make_mut(&mut self.toks)[self.pos].0 = Tok::Sym(">");
                 break;
             }
             self.need(">")?;
@@ -1452,6 +1551,16 @@ impl Parser {
         Ok(Pattern { of, variant, binds })
     }
 
+    fn branches(&mut self) -> Res<(Vec<arena::Source>, Vec<arena::Source>)> {
+        let yes = self.block()?;
+        let no = match self.eat("else") {
+            false => vec![],
+            true if self.at("if") => vec![self.stmt()?],
+            true => self.block()?,
+        };
+        Ok((yes, no))
+    }
+
     fn stmt(&mut self) -> Res<arena::Source> {
         if let Some(op) = self.resource()? {
             return Ok(op);
@@ -1494,12 +1603,7 @@ impl Parser {
         }
         if self.eat("if") {
             let c = self.expr()?;
-            let yes = self.block()?;
-            let no = match self.eat("else") {
-                false => vec![],
-                true if self.at("if") => vec![self.stmt()?],
-                true => self.block()?,
-            };
+            let (yes, no) = self.branches()?;
             return Ok(StmtKind::If(c, yes, no));
         }
         if self.eat("while") {
@@ -1725,6 +1829,11 @@ impl Parser {
                     self.need("(")?;
                     self.need(")")?;
                     e = Expr { line, kind: ExprKind::Var(crate::observation::COUNT.into()) };
+                } else if self.method("capacity") {
+                    self.next();
+                    self.need("(")?;
+                    self.need(")")?;
+                    e = Expr { line, kind: ExprKind::Call("#capacity".into(), vec![e]) };
                 } else if self.eat("len") {
                     self.need("(")?;
                     self.need(")")?;
@@ -1924,4 +2033,76 @@ thread_local! {
 
 pub(crate) fn written_ref(line: u32, x: &str) -> Option<bool> {
     REFS.with(|r| r.borrow().iter().rev().find(|(l, y, _)| *l == line && y == x).map(|t| t.2))
+}
+
+
+#[cfg(test)]
+mod cached_input_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn declaration_snapshot_restores_constant_type_signature_and_lemma_label() -> Res<()> {
+        let text = "const LIMIT: usize = 17;
+            spec type Wrapped<A> { Wrap(A) }
+            spec fn inner<A>(w: Wrapped<A>) -> A { match w { Wrapped::Wrap(x) => x } }
+            proof fn stable(n: nat) ensures same: n == n {}";
+        share_files(vec![("lib.peli", text)])?;
+        let files = vec![("lib".into(), "lib.peli".into(), parse(text)?)];
+        let body = "pub fn read(x: usize) -> (r: usize) ensures r == LIMIT { return LIMIT; }";
+        let expected = parse(body)?;
+        let sig = crate::poly::signatures();
+        assert!(sig.contains_key("inner"));
+        let state = Declarations::capture(&files);
+        std::thread::spawn(move || {
+            assert!(crate::spectype::find("Wrapped").is_none());
+            assert_ne!(parse(body)?, expected);
+            assert!(label("stable", "ensures", 0, 1).is_none());
+            state.install(&files);
+            assert_eq!(parse(body)?, expected);
+            assert_eq!(crate::poly::signatures(), sig);
+            assert!(crate::spectype::find("Wrapped").is_some());
+            assert_eq!(label("stable", "ensures", 0, 1).as_deref(), Some("same"));
+            Ok::<(), String>(())
+        }).join().unwrap()
+    }
+
+    #[test]
+    fn nested_arguments_leave_shared_tokens_unmodified() -> Res<()> {
+        let text = "Map<nat, Seq<nat>>";
+        let mut cache = TokenCache::default();
+        let original = cache.scoped(|| tokens(text))?;
+        for _ in 0..3 {
+            cache.scoped(|| {
+                let mut parser = Parser::new(text)?;
+                assert!(Arc::ptr_eq(&original, &parser.toks));
+                assert_eq!(parser.field()?, "Map<int,Seq<int>>");
+                assert_eq!(*parser.peek(), Tok::End);
+                assert!(!Arc::ptr_eq(&original, &parser.toks));
+                Ok::<(), String>(())
+            })?;
+        }
+        assert_eq!(original.as_slice(), lex(text)?);
+        Ok(())
+    }
+
+    #[test]
+    fn token_identity_includes_lines_and_invalid_inputs_do_not_stick() -> Res<()> {
+        let mut cache = TokenCache::default();
+        let a = cache.scoped(|| tokens("value >> 1"))?;
+        assert_eq!(a[1], (Tok::Sym(">>"), 1));
+        let b = cache.scoped(|| tokens("\nvalue >> 1"))?;
+        assert_eq!(b[1], (Tok::Sym(">>"), 2));
+        assert!(cache.scoped(|| tokens("\"unclosed")).is_err());
+        assert!(Arc::ptr_eq(&a, &cache.scoped(|| tokens("value >> 1"))?));
+        cache.scoped(|| {
+            for i in 0..1100 {
+                let _ = tokens(&format!("x{i}"))?;
+            }
+            Ok::<(), String>(())
+        })?;
+        assert!(cache.files.len() <= 1024);
+        assert_eq!(a, cache.scoped(|| tokens("value >> 1"))?);
+        Ok(())
+    }
 }

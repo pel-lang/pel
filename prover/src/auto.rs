@@ -26,7 +26,60 @@ pub struct Auto<'a> {
 }
 
 #[derive(Clone, Default)]
+struct Index {
+    focused: bool,
+    literals: usize,
+    reads: Vec<(Term, Term)>,
+    numbers: Vec<Term>,
+    calls: Vec<Term>,
+}
+
+impl Index {
+    fn visitor(&self, operands: bool) -> fn(&Term, &mut dyn FnMut(&Term)) {
+        match (self.focused, operands) {
+            (false, _) => walk,
+            (true, true) => |t, f| visible(t, true, f),
+            (true, false) => |t, f| visible(t, false, f),
+        }
+    }
+
+    fn fresh(&self) -> Index {
+        Index { focused: self.focused, ..Index::default() }
+    }
+
+    fn extend(&mut self, lits: &[Thm], ext: &[(Thm, String)], cases: &[Thm]) {
+        let visit = self.visitor(true);
+        for th in &lits[self.literals..] {
+            visit(th.concl(), &mut |t| {
+                if let Some(r) = read(t).or_else(|| named(t, ext)).filter(|r| !self.reads.contains(r)) {
+                    self.reads.push(r);
+                }
+                if t.is_closed() && is_num(t.ty()) && !self.numbers.contains(t) {
+                    self.numbers.push(t.clone());
+                }
+                let Kind::App(f, _) = t.kind() else { return };
+                let head = app_head(f);
+                let spec = matches!(head.kind(), Kind::Const(n) if n.starts_with("spec_"));
+                let bit_op = matches!(head.kind(), Kind::Const(n) if matches!(&**n, "DIV" | "MOD" | "BAND" | "BOR" | "BXOR"));
+                let predicate = (spec || matches!(head.kind(), Kind::Var(..))) && *t.ty() == Type::bool();
+                let pointwise = spec && ext.iter().map(|r| &r.0).chain(cases).any(|r| fits(r, t));
+                if (bit_op || spec || predicate)
+                    && (matches!(f.kind(), Kind::App(_, _)) || pointwise || predicate)
+                    && (is_num(t.ty()) || predicate || pointwise)
+                    && t.is_closed()
+                    && !self.calls.contains(t)
+                {
+                    self.calls.push(t.clone());
+                }
+            });
+        }
+        self.literals = lits.len();
+    }
+}
+
+#[derive(Clone, Default)]
 struct Branch {
+    index: Index,
     todo: Vec<Thm>,
     lits: Vec<Thm>,
     alls: Vec<Thm>,
@@ -166,9 +219,62 @@ fn walk(t: &Term, f: &mut dyn FnMut(&Term)) {
     }
 }
 
+fn choice(t: &Term) -> Option<(&Term, &Term, &Term)> {
+    let Kind::App(f, no) = t.kind() else { return None };
+    let Kind::App(f, yes) = f.kind() else { return None };
+    let Kind::App(head, guard) = f.kind() else { return None };
+    (is_const(head, "COND") && is_num(t.ty()) && t.is_closed()).then_some((guard, yes, no))
+}
+
+fn conditional(t: &Term) -> bool {
+    match t.kind() {
+        Kind::App(f, x) => choice(t).is_some() || conditional(f) || conditional(x),
+        Kind::Abs(_, b) => conditional(b),
+        _ => false,
+    }
+}
+
+fn nested_choice(t: &Term) -> bool {
+    if let Some((guard, yes, no)) = choice(t) {
+        return conditional(yes) || conditional(no) || nested_choice(guard);
+    }
+    match t.kind() {
+        Kind::App(f, x) => nested_choice(f) || nested_choice(x),
+        Kind::Abs(_, b) => nested_choice(b),
+        _ => false,
+    }
+}
+
+fn visible(t: &Term, operands: bool, f: &mut dyn FnMut(&Term)) {
+    f(t);
+    if let Some((guard, yes, no)) = choice(t) {
+        visible(guard, operands, f);
+        if operands {
+            visible(yes, false, f);
+            visible(no, false, f);
+        }
+        return;
+    }
+    match t.kind() {
+        Kind::App(a, b) => {
+            visible(a, operands, f);
+            visible(b, operands, f);
+        }
+        Kind::Abs(_, b) => visible(b, operands, f),
+        _ => {}
+    }
+}
+
+fn app_head(mut t: &Term) -> &Term {
+    while let Kind::App(f, _) = t.kind() {
+        t = f;
+    }
+    t
+}
+
 fn read(t: &Term) -> Option<(Term, Term)> {
     let Kind::App(f, i) = t.kind() else { return None };
-    let (head, _) = strip_app(f);
+    let head = app_head(f);
     let known = matches!(head.kind(), Kind::Var(_)) || matches!(head.kind(), Kind::Const(n) if n.as_ref() == "load" || n.as_ref() == "sq_at" || n.starts_with("word_"));
     let usable = known && f.is_closed() && i.is_closed();
     (usable && is_num(i.ty()) && is_num(t.ty())).then(|| (f.clone(), i.clone()))
@@ -176,7 +282,7 @@ fn read(t: &Term) -> Option<(Term, Term)> {
 
 fn named(t: &Term, points: &[(Thm, String)]) -> Option<(Term, Term)> {
     let Kind::App(f, i) = t.kind() else { return None };
-    let (head, _) = strip_app(f);
+    let head = app_head(f);
     let spec = matches!(head.kind(), Kind::Const(n) if n.starts_with("spec_") || is_num(t.ty()) && points.iter().any(|(_, p)| p == n.as_ref()));
     (spec && f.is_closed() && i.is_closed() && is_num(i.ty())).then(|| (f.clone(), i.clone()))
 }
@@ -250,7 +356,7 @@ pub fn step_limit(at: Option<u64>) -> Option<u64> {
 }
 
 pub fn label_steps() -> u64 {
-    std::env::var("PEL_LABEL_STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(120_000_000)
+    crate::request::var("PEL_LABEL_STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(120_000_000)
 }
 
 pub fn label_secs() -> Option<u64> {
@@ -382,7 +488,19 @@ impl Auto<'_> {
                 eprintln!("todo: {}", crate::syntax::show(t.concl()));
             }
         }
-        let got = self.refute(b).map_err(|e| {
+        let result = if self.cond.is_some() && nested_choice(goal) {
+            let mut focused = b.clone();
+            focused.index.focused = true;
+            let attempt = self.refute(focused);
+            if attempt.is_err() && self.budget.get() > 0 && !late() {
+                self.refute(b)
+            } else {
+                attempt
+            }
+        } else {
+            self.refute(b)
+        };
+        let got = result.map_err(|e| {
             let example = match arith::example(goal, facts) {
                 Some(x) => format!("\n  example: {x}"),
                 None => String::new(),
@@ -589,7 +707,7 @@ impl Auto<'_> {
             if !from.is_closed() || b.made.contains(th.concl()) || !others().any(|o| inside(&from, o.concl())) {
                 continue;
             }
-            let mut c = Branch { rounds: b.rounds, late: b.late, made: b.made.clone(), ..Branch::default() };
+            let mut c = Branch { index: b.index.fresh(), rounds: b.rounds, late: b.late, made: b.made.clone(), ..Branch::default() };
             c.made.push(th.concl().clone());
             for o in others() {
                 let o = Thm::eq_mp(&exchanged(o.concl(), &from, &eq)?, o)?;
@@ -657,7 +775,7 @@ impl Auto<'_> {
         let low = binary("<", x, &k)?;
         let high = unary("~", &low)?;
         let given = arith::prove(&Term::eq(x, &k)?, &[below.clone(), Thm::assume(&high)?])?;
-        let mut c = Branch { rounds: b.rounds, late: b.late, ..Branch::default() };
+        let mut c = Branch { index: b.index.fresh(), rounds: b.rounds, late: b.late, ..Branch::default() };
         for th in b.lits.iter().chain(&b.ors).chain(&b.alls) {
             let th = Thm::eq_mp(&replaced(th.concl(), x, &given)?, th)?;
             c.todo.push(Thm::eq_mp(&self.prep.conv(th.concl())?, &th)?);
@@ -690,42 +808,28 @@ impl Auto<'_> {
         if let Ok(f) = arith::prove(&term("F")?, lits) {
             return Ok(Some(f));
         }
-        for no in lits {
-            let Some(t) = dest_unary("~", no.concl()) else { continue };
-            if t.dest_eq().is_some_and(|(l, _)| is_num(l.ty())) {
-                if let Ok(eq) = arith::prove(&t, lits) {
-                    return mp(&not_elim(no)?, &eq).map(Some);
-                }
+        let mut unequal = lits.iter().filter_map(|no| {
+            let t = dest_unary("~", no.concl())?;
+            is_num(t.dest_eq()?.0.ty()).then_some((no, t))
+        }).peekable();
+        if unequal.peek().is_some() && arith::apart_possible(lits) {
+            crate::stats::count("auto skip disequalities");
+            return Ok(None);
+        }
+        for (no, t) in unequal {
+            crate::stats::count("auto try disequality");
+            if let Ok(eq) = arith::prove(&t, lits) {
+                return mp(&not_elim(no)?, &eq).map(Some);
             }
         }
         Ok(None)
     }
 
     fn congruence(&self, b: &mut Branch) -> Res<bool> {
-        let mut reads: Vec<(Term, Term)> = vec![];
-        for th in &b.lits {
-            walk(th.concl(), &mut |t| {
-                if let Some(r) = read(t).or_else(|| named(t, &self.ext)).filter(|r| !reads.contains(r)) {
-                    reads.push(r);
-                }
-            });
-        }
+        b.index.extend(&b.lits, &self.ext, &self.cases);
+        let reads = &b.index.reads;
+        let calls = &b.index.calls;
         let mut found = false;
-        let mut calls: Vec<Term> = vec![];
-        for th in &b.lits {
-            walk(th.concl(), &mut |t| {
-                let (head, args) = strip_app(t);
-                let wanted = matches!(head.kind(), Kind::Const(n) if matches!(&**n, "DIV" | "MOD" | "BAND" | "BOR" | "BXOR") || n.starts_with("spec_"));
-                let spec_bool = *t.ty() == Type::bool()
-                    && matches!(head.kind(), Kind::Const(n) if n.starts_with("spec_"))
-                    || *t.ty() == Type::bool() && matches!(head.kind(), Kind::Var(..));
-                let wanted = wanted || matches!(head.kind(), Kind::Var(..)) && *t.ty() == Type::bool();
-                let pointwise = matches!(head.kind(), Kind::Const(n) if n.starts_with("spec_")) && self.ext.iter().map(|r| &r.0).chain(&self.cases).any(|r| fits(r, t));
-                if wanted && (args.len() > 1 || (pointwise || spec_bool) && !args.is_empty()) && t.is_closed() && (is_num(t.ty()) || spec_bool || pointwise) && !calls.contains(t) {
-                    calls.push(t.clone());
-                }
-            });
-        }
         for (n, t) in calls.iter().enumerate() {
             let (head, args) = strip_app(t);
             for u in &calls[..n] {
@@ -766,17 +870,24 @@ impl Auto<'_> {
                 }
             }
         }
+        let values = arith::separate(&b.lits, reads);
         for (n, (f, i)) in reads.iter().enumerate() {
-            for (g, j) in &reads[..n] {
+            for (m, (g, j)) in reads[..n].iter().enumerate() {
                 let both = arith::dest_numeral(i).is_some() && arith::dest_numeral(j).is_some();
                 if f != g || both {
+                    continue;
+                }
+                if values.iter().any(|v| v[m] != v[n]) {
+                    crate::stats::count("auto separated");
                     continue;
                 }
                 let want = Term::eq(&Term::app(f, i)?, &Term::app(f, j)?)?;
                 if b.seen.contains(&want) {
                     continue;
                 }
+                crate::stats::count("auto read");
                 if let Ok(eq) = arith::prove(&Term::eq(i, j)?, &b.lits) {
+                    crate::stats::count("auto read closed");
                     b.todo.push(ap_term(f, &eq)?);
                     found = true;
                 }
@@ -786,14 +897,7 @@ impl Auto<'_> {
     }
 
     fn differences(&self, b: &mut Branch) -> Res<bool> {
-        let mut found: Vec<Term> = vec![];
-        for th in &b.lits {
-            walk(th.concl(), &mut |t| {
-                if t.is_closed() && is_num(t.ty()) && !found.contains(t) {
-                    found.push(t.clone());
-                }
-            });
-        }
+        let found = &b.index.numbers;
         let mut facts = vec![];
         let mut keep = vec![];
         let fresh = b.lits.len() != b.checked;
@@ -821,7 +925,7 @@ impl Auto<'_> {
             }
             b.ladder.extend(fresh);
         }
-        for t in &found {
+        for t in found {
             if let (Some(rule), Some((x, y))) = (&self.diff, dest_binary("DIFF", t)) {
                 let th = spec(&y, &spec(&x, rule)?)?;
                 let pos = dest_binary("==>", th.concl()).map(|(p, _)| p);
@@ -927,9 +1031,10 @@ impl Auto<'_> {
     }
 
     fn instantiate(&self, b: &mut Branch, from: usize) -> Res<bool> {
+        let visit = b.index.visitor(false);
         let mut reads: Vec<(Term, Term)> = vec![];
         for th in b.lits.iter().chain(&b.ors) {
-            walk(th.concl(), &mut |t| {
+            visit(th.concl(), &mut |t| {
                 if let Some(r) = applied(t).filter(|r| !reads.contains(r)) {
                     reads.push(r);
                 }
@@ -937,7 +1042,7 @@ impl Auto<'_> {
         }
         let mut apps: Vec<(Term, Vec<Term>)> = vec![];
         for th in b.lits.iter().chain(&b.ors) {
-            walk(th.concl(), &mut |t| {
+            visit(th.concl(), &mut |t| {
                 let (head, args) = strip_app(t);
                 let spec = matches!(head.kind(), Kind::Const(n) if n.starts_with("spec_") || self.ext.iter().any(|(_, p)| p == n.as_ref()));
                 let var = matches!(head.kind(), Kind::Var(_)) && *t.ty() == Type::bool();
@@ -1149,4 +1254,70 @@ fn solve_add(p: &Term, t: &Term, x: &Term) -> Option<Term> {
     let first = rest.next()?;
     rest.try_fold(first, |acc, s| Term::app(&Term::app(&plus, &acc).ok()?, &s).ok())
         .filter(|v| v.is_closed())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn literal(name: &str) -> Res<Thm> {
+        let flag = Term::var(name, Type::bool())?;
+        let test = Term::var("p", Type::fun(Type::bool(), Type::bool()))?;
+        Thm::assume(&Term::app(&test, &flag)?)
+    }
+
+    #[test]
+    fn conditional_indexes_expose_selected_terms_without_losing_the_full_search() -> Res<()> {
+        let mut script = crate::script::Script::new()?;
+        script.load("define COND c (a:'a) b = @x. ((c <=> T) ==> x = a) /\\ ((c <=> F) ==> x = b);")?;
+        pel_hol::thm::define_type("num", "test_abs", "test_rep", &Thm::refl(&term("T")?)?)?;
+        let goal = term("(if p then (x:num) else if q then y else z) = w")?;
+        assert!(nested_choice(&goal));
+        assert!(!nested_choice(&term("if p then (x:num) else y")?));
+        assert!(!conditional(&term("if p then T else F")?));
+        assert!(!conditional(&term("!x:num. (if p then x else y) = w")?));
+        let vars = |index: &Index, operands, t: &Term| {
+            let mut seen = vec![];
+            index.visitor(operands)(t, &mut |u| {
+                if let Kind::Var(name) = u.kind() {
+                    seen.push(name.to_string());
+                }
+            });
+            seen
+        };
+        let full = Index::default();
+        let focused = Index { focused: true, ..Index::default() };
+        assert_eq!(vars(&full, false, &goal), ["p", "x", "q", "y", "z", "w"]);
+        assert_eq!(vars(&focused, true, &goal), ["p", "x", "q", "w"]);
+        assert_eq!(vars(&focused.fresh(), false, &goal), ["p", "w"]);
+        let selected = term("if q then (y:num) else z")?;
+        assert_eq!(vars(&focused, true, &selected), ["q", "y", "z"]);
+        assert_eq!(vars(&focused, false, &term("(y:num)")?), ["y"]);
+        Ok(())
+    }
+
+    #[test]
+    fn branch_index_is_local_and_stable() -> Res<()> {
+        let mut base = Branch::default();
+        base.lits.push(literal("a")?);
+        base.index.extend(&base.lits, &[], &[]);
+        let mut left = base.clone();
+        let mut right = base.clone();
+        left.lits.push(literal("b")?);
+        right.lits.push(literal("c")?);
+        for branch in [&mut left, &mut right] {
+            branch.index.extend(&branch.lits, &[], &[]);
+            branch.index.extend(&branch.lits, &[], &[]);
+            let mut fresh = Index::default();
+            fresh.extend(&branch.lits, &[], &[]);
+            assert_eq!(branch.index.literals, 2);
+            assert_eq!(branch.index.calls.len(), 2);
+            assert!(branch.index.calls == fresh.calls);
+        }
+        assert_eq!(base.index.calls.len(), 1);
+        assert!(left.index.calls != right.index.calls);
+        let reset = Branch { rounds: left.rounds, made: left.made, ..Branch::default() };
+        assert!(reset.index.calls.is_empty());
+        Ok(())
+    }
 }

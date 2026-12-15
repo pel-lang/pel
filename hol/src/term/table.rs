@@ -1,21 +1,30 @@
 use super::{make, Kind, Name, Term, Type};
 use crate::Res;
 
-enum Entry<'a> {
+enum Entry {
     Leaf(Term),
     Bound(u32),
     App(usize, usize),
-    Abs(&'a str, Type, usize),
+    Abs(usize),
 }
 
 #[derive(Default)]
 pub struct Table<'a> {
-    rows: Vec<Entry<'a>>,
+    rows: Vec<Entry>,
+    binders: Vec<(&'a str, Type, usize)>,
     memo: Vec<Option<Term>>,
 }
 
 impl<'a> Table<'a> {
-    fn push(&mut self, entry: Entry<'a>) {
+    pub fn with_capacity(terms: usize, binders: usize) -> Self {
+        Self {
+            rows: Vec::with_capacity(terms),
+            binders: Vec::with_capacity(binders),
+            memo: Vec::with_capacity(terms),
+        }
+    }
+
+    fn push(&mut self, entry: Entry) {
         self.rows.push(entry);
         self.memo.push(None);
     }
@@ -50,18 +59,27 @@ impl<'a> Table<'a> {
             return Err("bad abstraction reference".into());
         }
         ty.dest_fun().ok_or("bad abstraction")?.0.check()?;
-        self.push(Entry::Abs(name, ty, body));
+        self.push(Entry::Abs(self.binders.len()));
+        self.binders.push((name, ty, body));
         Ok(())
     }
 
     pub fn root(&mut self, index: usize, mut rename: impl FnMut(&str) -> Name) -> Res<Term> {
-        let term = Self::build(&self.rows, &mut self.memo, index, &mut vec![], &mut rename)?;
+        let term = Self::build(
+            &self.rows,
+            &self.binders,
+            &mut self.memo,
+            index,
+            &mut vec![],
+            &mut rename,
+        )?;
         term.closed()?;
         Ok(term)
     }
 
     fn build(
-        rows: &[Entry<'a>],
+        rows: &[Entry],
+        binders: &[(&'a str, Type, usize)],
         memo: &mut [Option<Term>],
         n: usize,
         env: &mut Vec<Type>,
@@ -86,14 +104,15 @@ impl<'a> Table<'a> {
                 make(Kind::Bound(*i), env[at].clone())
             }
             Entry::App(f, x) => Term::checked_app(
-                Self::build(rows, memo, *f, env, rename)?,
-                Self::build(rows, memo, *x, env, rename)?,
+                Self::build(rows, binders, memo, *f, env, rename)?,
+                Self::build(rows, binders, memo, *x, env, rename)?,
             )?,
-            Entry::Abs(hint, ty, body) => {
+            Entry::Abs(index) => {
+                let (hint, ty, body) = &binders[*index];
                 let (arg, result) = ty.dest_fun().ok_or("bad abstraction")?;
                 let name = rename(hint);
                 env.push(arg.clone());
-                let body = Self::build(rows, memo, *body, env, rename)?;
+                let body = Self::build(rows, binders, memo, *body, env, rename)?;
                 env.pop();
                 if body.ty() != result {
                     return Err("wrong abstraction result".into());

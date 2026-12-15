@@ -74,7 +74,26 @@ def changing(first, second, graph=False):
 HEAD = "pel-hol-3\nta bool\n"
 FUN = HEAD + "ta fun 0 0\nta fun 0 1\n"
 
+POLY = (
+    "pel-hol-3\ntv 'x\nta bool\nta ind\nta fun 0 0\nta fun 1 1\nta fun 2 2\n"
+    "ta fun 4 1\nta fun 4 6\nta fun 5 1\nta fun 5 8\nb 0 0\nl 3 0\nREFL 1\n"
+    "INSTTYPE 0 'x 1\nINSTTYPE 0 'x 2\n"
+)
+
 ATTACKS = {
+    "different substitution on the same type": (POLY + "TRANS 1 2\n", "the middle terms differ"),
+    "lambda body numbers reused with different types after begin": (
+        FUN + "b 0 0\nl 1 0\nbegin\nta bool\nta fun 0 0\nb 0 1\nl 1 0\n",
+        "ill-typed",
+    ),
+    "index reused with the wrong type after begin": (
+        FUN + "b 0 0\nl 1 0\nbegin\nta bool\nta fun 0 0\nta fun 1 0\nv f 2\nb 0 1\na 0 1\nl 1 2\n",
+        "wrong type",
+    ),
+    "a reused equality cannot change its second operand": (
+        FUN + "v x 0\nREFL 0\nbegin\nta bool\nta fun 0 0\nta fun 0 1\nv x 0\nv y 0\nc = 2\na 2 0\na 3 1\nREFL 0\ntheorem bad 0 4\n",
+        "the statement differs",
+    ),
     "application numbers reused with different types after begin": (
         FUN + "v f 1\nv x 0\na 0 1\nbegin\nta bool\nta fun 0 0\nv f 1\nv y 1\na 0 1\n",
         "ill-typed application",
@@ -332,6 +351,37 @@ def attacks():
         count += 1
     code, out = check(FACT + "lemma a 0 4\n", FACT + "lemma b 0 4\n", HEAD + "NAMED b\n", graph=True, deps=[[], [], [1]])
     assert code == 1 and "ends inside a block" in out and "not proved" not in out, out
+    twins = POLY + (
+        "b 0 1\nl 4 2\nc = 7\na 4 3\na 5 3\ntheorem boolean 1 6\n"
+        "b 0 2\nl 5 7\nc = 9\na 9 8\na 10 8\ntheorem other 2 11\n"
+    )
+    code, out = check(twins, graph=True)
+    assert code == 0 and " boolean: " in out and " other: " in out, out
+    shifted = FACT.replace("REFL 1\n", "v other 0\nREFL 1\n").replace(
+        "a 2 1\na 3 1\n", "a 3 1\na 4 1\n")
+    both = FACT + "seal 7 0\nbegin\n" + shifted.removeprefix("pel-hol-3\n")
+    both += "SEALED 7\nTRANS 0 1\ntheorem reset 2 5\n"
+    for parts in [(both,), (FACT + "lemma a 0 4\n", shifted + "NAMED a\nTRANS 0 1\ntheorem reset 2 5\n")]:
+        code, out = check(*parts, graph=True)
+        assert code == 0 and " reset: ((\\x0. x0) = (\\x0. x0))" in out, out
+    prefix = "pel-hol-3\n" + BIG
+    before = prefix.removesuffix("seal 1 1\n")
+    conflict = "begin\nta bool\nta ind\nc f 1\nc f 1\nDEF f\nCOMPUTE 0 0 1 0 1 1\nseal 2 1\n"
+    for graph in (False, True):
+        for parts, why in [
+            ([before + "v y 1\nCOMPUTE 2 0 1 0 1 1\nseal 1 2\n"], "free variable"),
+            ([before + "COMPUTE 0 0 1 0 1 0\nseal 1 2\n"], "given twice"),
+            ([before + "COMPUTE 0 0 1 0 1 1 0\nseal 1 2\n"], "too many"),
+            ([before + "COMPUTE 0 0 0 1 1\nseal 1 2\n"], "neither built in nor given"),
+            ([prefix + conflict], "given twice"),
+            ([prefix, "pel-hol-3\n" + conflict], "given twice"),
+        ]:
+            code, out = check(*parts, graph=graph)
+            expect(code, out, why, "changed compute input or table")
+            count += 1
+    repeated = big(0, "k").replace("seal 1 1\n", "COMPUTE 1 0 1 0 1 1\nCOMPUTE 0 0 1 0 1 1\nseal 1 3\n")
+    code, out = check(repeated, graph=True)
+    assert code == 0 and " t: (f = k)" in out, out
     code, out = check(big(50000, "k"), graph=True)
     kept = int(out.split(" sealed kept at most")[0].split(" ")[-1])
     assert code == 0 and kept <= 3 and " t: (f = k)" in out, out

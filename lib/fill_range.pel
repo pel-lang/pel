@@ -1,0 +1,21 @@
+pub fn fill_range<T>(s: &mut [T], start: usize, count: usize, value: T) -> (r: usize)
+    requires start + count <= s.len()
+    ensures
+        r == count,
+        forall j in 0..count: s[start + j] == value,
+        forall j in 0..s.len(): j < start || j >= start + count ==> s[j] == old(s)[j]
+{
+    let mut i: usize = 0;
+    while i < count
+        invariant
+            i <= count,
+            start + count <= s.len(),
+            forall j in 0..i: s[start + j] == value,
+            forall j in 0..s.len(): j < start || j >= start + i ==> s[j] == old(s)[j]
+        decreases count - i
+    {
+        s[start + i] = value;
+        i = i + 1;
+    }
+    return count;
+}

@@ -1,0 +1,14 @@
+{
+  "name": "sequence",
+  "version": "1.0.0",
+  "exports": [
+    "append8",
+    "append64",
+    "fill8",
+    "fill64",
+    "strip8",
+    "strip64",
+    "replace8",
+    "replace64"
+  ]
+}

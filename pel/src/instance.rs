@@ -3,6 +3,10 @@ use crate::lower::limit;
 
 const MARK: &str = "__pel_";
 
+pub(super) fn specialize(name: &str, types: &str) -> String {
+    format!("{name}{MARK}{types}")
+}
+
 pub(crate) fn template(name: &str) -> &str {
     name.rsplit_once(MARK)
         .filter(|(base, types)| !base.is_empty() && types.split('_').all(|t| limit(t).is_some()))
@@ -87,7 +91,7 @@ impl Parser {
             ));
         }
         self.instance.formal = formal;
-        Ok(format!("{name}{MARK}{}", self.instance.types.join("_")))
+        Ok(specialize(&name, &self.instance.types.join("_")))
     }
 
     pub(super) fn invocation(&mut self, line: u32, mut name: String) -> Res<ExprKind> {
@@ -107,8 +111,7 @@ impl Parser {
             if types.is_empty() {
                 return Err(format!("line {line}: expected a type argument for {name}"));
             }
-            name += MARK;
-            name += &types.join("_");
+            name = specialize(&name, &types.join("_"));
         }
         self.need("(")?;
         Ok(ExprKind::Call(name, self.list(")", Self::expr)?))

@@ -1,0 +1,3387 @@
+{
+  "schema": "pel-feature-1",
+  "passed": true,
+  "system": "macOS-26.5-arm64-arm-64bit-Mach-O",
+  "machine": "arm64",
+  "cpus": 14,
+  "jobs": 2,
+  "quick": false,
+  "strict": true,
+  "tools": {
+    "pel": "b87e6be2f22d5d422d751f1786c1c425ba88ee2ecf537bd42fe4a6d39420e557",
+    "pel-prover": "b2cbb1bac7f61f2e092c767f6c9a3ada973a7ac6fba9ee0f6da5db6c6490e89c",
+    "pel-check": "957f6049b439bdc4b7917f55f168fff93d4dad86a7d23d1e5a939513a3e77ff7",
+    "pel-verify": "01a185b6e5313538fabbe9110c9a7c69a9ec3a797fc581d018465dda4ec5219c"
+  },
+  "replay_tools": {
+    "check.py": "73f928a8d6c7a1989f0b65eb7f850c3b351297dd231a370a7bbff8ac067bc77e",
+    "checkall.py": "6d3d63c2973da033c3ddd2d4c9ab9a04ee5f1cf93ef5ebeed0ef2231871ad5b7",
+    "guard.py": "a3d476cf5587ef5a8fbe63567bbf63ed545dfddacb7c08c7871afe845074a586"
+  },
+  "trials": [
+    {
+      "bootstrap": {
+        "status": 0,
+        "wall_s": 6.668784,
+        "cpu_s": 6.174482,
+        "user_s": 5.675655,
+        "system_s": 0.498827,
+        "samples": 117,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 265.5,
+        "maxrss_mib": 252.391,
+        "peak_mib": 265.5,
+        "load": [
+          26.36328125,
+          26.83056640625,
+          21.255859375
+        ],
+        "sources": {
+          "main.pel": "99fb81ff682d80fcdd423ea9b754536061bebc031a3b618ef85081cccbde7ccf",
+          "pel.toml": "1454e8aab720e2360f3cfb72c7690413f8190638f86f7d8ee2459cded7b169e7"
+        },
+        "rebindings": {
+          "kept": [],
+          "changed": [],
+          "wall_sum_s": 0.0
+        },
+        "prover_processes": 31,
+        "load_libraries_s": 0.408,
+        "prover_wall_sum_s": 5.524,
+        "proofs": {
+          "count": 29,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 29
+          },
+          "searched": [
+            "arm",
+            "calls",
+            "closing",
+            "conv",
+            "count",
+            "decoding",
+            "direct",
+            "ends",
+            "function",
+            "grow",
+            "image",
+            "layout",
+            "link",
+            "links",
+            "logic",
+            "machine",
+            "main_body",
+            "main_code",
+            "main_face",
+            "main_shape",
+            "meets2",
+            "modular",
+            "pieces",
+            "program",
+            "program",
+            "sep",
+            "vocab_digits",
+            "x86",
+            "xprogram"
+          ]
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 1
+          },
+          "searched": [
+            "main"
+          ]
+        },
+        "auxiliary": {
+          "count": 1,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 1
+          },
+          "searched": [
+            "main_facts"
+          ]
+        },
+        "labels_searched": 1,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "d5cbbd373c73c828e5beb5fb2df91a56066ccb7ad70fed81af4d285e4decb393",
+          "x86_64-function": "accecba762116532de10ac30681ff4b25ad91fe217568ec41c8ffd67b9ef2bcf"
+        },
+        "proof_bytes": 1474742
+      },
+      "packed": {
+        "status": 0,
+        "wall_s": 1.182833,
+        "cpu_s": 0.908294,
+        "user_s": 0.751234,
+        "system_s": 0.15706,
+        "samples": 19,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 62.297,
+        "maxrss_mib": 46.516,
+        "peak_mib": 62.297,
+        "load": [
+          23.98681640625,
+          26.04052734375,
+          21.33447265625
+        ],
+        "sources": {
+          "emit32.pel": "158fccc48ac28054105f62fe3948138f0541cc7099b876de208d8082f0f468ec",
+          "emit64.pel": "6fb9bfd0fa4d208cabb2a0877bf6b0a42ab4c255342b9c3ee244cd0a874ed69c",
+          "gap.pel": "f5469e74abcbb68513d1930c85864ca98c2320f2bfda5501f93e08dde7624309",
+          "header.pel": "3a5dfa86fcc8d99bc0fc3cf38f939c48cf918346f90b883012d553d860921a19",
+          "main.pel": "d9558326cdfc024bb222bccc68d46f1a1bc4e8a950e27684f8ff418271d99ada",
+          "pel.toml": "c82d2b7dbc727a00cf37d6db9c773d5916c4ffc3d040101753c5f2add46510e8",
+          "send16.pel": "56f45779871341201210d306a6f8390ffa4a5a29035b117a577547329fad5cd0",
+          "send32.pel": "b91603527f3b54f77950abb017a09612397d2075e217308548d4d45fc84538d4",
+          "send64.pel": "72d8a4c23e5a23651810687f34afa54bcd13d5d3f7e231a43b7e3606b6439e4c",
+          "two.pel": "c89335c6c4ba3c6dbe6f57f32bcc98e3839c084cab532dda0370772ae1a10a80"
+        },
+        "rebindings": {
+          "kept": [],
+          "changed": [],
+          "wall_sum_s": 0.0
+        },
+        "prover_processes": 8,
+        "load_libraries_s": 0.132,
+        "prover_wall_sum_s": 0.469,
+        "proofs": {
+          "count": 25,
+          "hits": 19,
+          "rate": 0.76,
+          "statuses": {
+            "proved": 6,
+            "shared": 1,
+            "unchanged": 18
+          },
+          "searched": [
+            "main_body",
+            "main_code",
+            "main_face",
+            "main_shape",
+            "program",
+            "written"
+          ]
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 1
+          },
+          "searched": [
+            "main"
+          ]
+        },
+        "auxiliary": {
+          "count": 2,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 2
+          },
+          "searched": [
+            "main_facts",
+            "main_steps"
+          ]
+        },
+        "labels_searched": 1,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "0d53e5596676fedbc45b7a49955b5aca34ff45176089bf519c1b1812d5758414"
+        },
+        "proof_bytes": 1853288
+      },
+      "stores": {
+        "status": 0,
+        "wall_s": 0.776286,
+        "cpu_s": 0.656314,
+        "user_s": 0.542798,
+        "system_s": 0.113516,
+        "samples": 14,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 66.484,
+        "maxrss_mib": 50.766,
+        "peak_mib": 66.484,
+        "load": [
+          23.62353515625,
+          25.904296875,
+          21.34130859375
+        ],
+        "sources": {
+          "emit32.pel": "158fccc48ac28054105f62fe3948138f0541cc7099b876de208d8082f0f468ec",
+          "emit64.pel": "6fb9bfd0fa4d208cabb2a0877bf6b0a42ab4c255342b9c3ee244cd0a874ed69c",
+          "gap.pel": "f5469e74abcbb68513d1930c85864ca98c2320f2bfda5501f93e08dde7624309",
+          "header.pel": "3a5dfa86fcc8d99bc0fc3cf38f939c48cf918346f90b883012d553d860921a19",
+          "main.pel": "d9558326cdfc024bb222bccc68d46f1a1bc4e8a950e27684f8ff418271d99ada",
+          "pel.toml": "c82d2b7dbc727a00cf37d6db9c773d5916c4ffc3d040101753c5f2add46510e8",
+          "send16.pel": "56f45779871341201210d306a6f8390ffa4a5a29035b117a577547329fad5cd0",
+          "send32.pel": "b91603527f3b54f77950abb017a09612397d2075e217308548d4d45fc84538d4",
+          "send64.pel": "72d8a4c23e5a23651810687f34afa54bcd13d5d3f7e231a43b7e3606b6439e4c",
+          "two.pel": "c89335c6c4ba3c6dbe6f57f32bcc98e3839c084cab532dda0370772ae1a10a80"
+        },
+        "rebindings": {
+          "kept": [],
+          "changed": [],
+          "wall_sum_s": 0.0
+        },
+        "prover_processes": 7,
+        "load_libraries_s": 0.118,
+        "prover_wall_sum_s": 0.524,
+        "proofs": {
+          "count": 8,
+          "hits": 3,
+          "rate": 0.375,
+          "statuses": {
+            "proved": 5,
+            "unchanged": 3
+          },
+          "searched": [
+            "main_body",
+            "main_code",
+            "packed",
+            "program",
+            "stores"
+          ]
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 1
+          },
+          "searched": [
+            "main"
+          ]
+        },
+        "auxiliary": {
+          "count": 2,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 2
+          },
+          "searched": [
+            "main_facts",
+            "main_steps"
+          ]
+        },
+        "labels_searched": 1,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "11eb9f05ab55cfb9a0affc45ed6c319c04d2c57833482b82c24916a8c3960304"
+        },
+        "proof_bytes": 1928494
+      },
+      "repeat": {
+        "status": 0,
+        "wall_s": 0.062896,
+        "cpu_s": 0.050593,
+        "user_s": 0.039706,
+        "system_s": 0.010887,
+        "samples": 2,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 16.906,
+        "maxrss_mib": 17.0,
+        "peak_mib": 17.0,
+        "load": [
+          24.3740234375,
+          26.02197265625,
+          21.4091796875
+        ],
+        "sources": {
+          "emit32.pel": "158fccc48ac28054105f62fe3948138f0541cc7099b876de208d8082f0f468ec",
+          "emit64.pel": "6fb9bfd0fa4d208cabb2a0877bf6b0a42ab4c255342b9c3ee244cd0a874ed69c",
+          "gap.pel": "f5469e74abcbb68513d1930c85864ca98c2320f2bfda5501f93e08dde7624309",
+          "header.pel": "3a5dfa86fcc8d99bc0fc3cf38f939c48cf918346f90b883012d553d860921a19",
+          "main.pel": "d9558326cdfc024bb222bccc68d46f1a1bc4e8a950e27684f8ff418271d99ada",
+          "pel.toml": "c82d2b7dbc727a00cf37d6db9c773d5916c4ffc3d040101753c5f2add46510e8",
+          "send16.pel": "56f45779871341201210d306a6f8390ffa4a5a29035b117a577547329fad5cd0",
+          "send32.pel": "b91603527f3b54f77950abb017a09612397d2075e217308548d4d45fc84538d4",
+          "send64.pel": "72d8a4c23e5a23651810687f34afa54bcd13d5d3f7e231a43b7e3606b6439e4c",
+          "two.pel": "c89335c6c4ba3c6dbe6f57f32bcc98e3839c084cab532dda0370772ae1a10a80"
+        },
+        "rebindings": {
+          "kept": [],
+          "changed": [],
+          "wall_sum_s": 0.0
+        },
+        "prover_processes": 0,
+        "load_libraries_s": 0,
+        "prover_wall_sum_s": 0,
+        "proofs": {
+          "count": 6,
+          "hits": 6,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 6
+          },
+          "searched": []
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 1,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 1
+          },
+          "searched": []
+        },
+        "auxiliary": {
+          "count": 2,
+          "hits": 2,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 2
+          },
+          "searched": []
+        },
+        "labels_searched": 0,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "11eb9f05ab55cfb9a0affc45ed6c319c04d2c57833482b82c24916a8c3960304"
+        },
+        "proof_bytes": 1928494
+      },
+      "undo": {
+        "status": 0,
+        "wall_s": 0.092144,
+        "cpu_s": 0.071452,
+        "user_s": 0.05009,
+        "system_s": 0.021362,
+        "samples": 2,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 17.469,
+        "maxrss_mib": 17.75,
+        "peak_mib": 17.75,
+        "load": [
+          24.3740234375,
+          26.02197265625,
+          21.4091796875
+        ],
+        "sources": {
+          "emit32.pel": "158fccc48ac28054105f62fe3948138f0541cc7099b876de208d8082f0f468ec",
+          "emit64.pel": "6fb9bfd0fa4d208cabb2a0877bf6b0a42ab4c255342b9c3ee244cd0a874ed69c",
+          "gap.pel": "f5469e74abcbb68513d1930c85864ca98c2320f2bfda5501f93e08dde7624309",
+          "header.pel": "3a5dfa86fcc8d99bc0fc3cf38f939c48cf918346f90b883012d553d860921a19",
+          "main.pel": "d9558326cdfc024bb222bccc68d46f1a1bc4e8a950e27684f8ff418271d99ada",
+          "pel.toml": "c82d2b7dbc727a00cf37d6db9c773d5916c4ffc3d040101753c5f2add46510e8",
+          "send16.pel": "56f45779871341201210d306a6f8390ffa4a5a29035b117a577547329fad5cd0",
+          "send32.pel": "b91603527f3b54f77950abb017a09612397d2075e217308548d4d45fc84538d4",
+          "send64.pel": "72d8a4c23e5a23651810687f34afa54bcd13d5d3f7e231a43b7e3606b6439e4c",
+          "two.pel": "c89335c6c4ba3c6dbe6f57f32bcc98e3839c084cab532dda0370772ae1a10a80"
+        },
+        "rebindings": {
+          "kept": [],
+          "changed": [],
+          "wall_sum_s": 0.0
+        },
+        "prover_processes": 0,
+        "load_libraries_s": 0,
+        "prover_wall_sum_s": 0,
+        "proofs": {
+          "count": 6,
+          "hits": 6,
+          "rate": 1.0,
+          "statuses": {
+            "shared": 3,
+            "unchanged": 3
+          },
+          "searched": []
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 1,
+          "rate": 1.0,
+          "statuses": {
+            "shared": 1
+          },
+          "searched": []
+        },
+        "auxiliary": {
+          "count": 2,
+          "hits": 2,
+          "rate": 1.0,
+          "statuses": {
+            "shared": 2
+          },
+          "searched": []
+        },
+        "labels_searched": 0,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "0d53e5596676fedbc45b7a49955b5aca34ff45176089bf519c1b1812d5758414"
+        },
+        "proof_bytes": 1853288
+      },
+      "redo": {
+        "status": 0,
+        "wall_s": 0.080831,
+        "cpu_s": 0.0697,
+        "user_s": 0.047922,
+        "system_s": 0.021778,
+        "samples": 2,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 17.078,
+        "maxrss_mib": 17.141,
+        "peak_mib": 17.141,
+        "load": [
+          24.3740234375,
+          26.02197265625,
+          21.4091796875
+        ],
+        "sources": {
+          "emit32.pel": "158fccc48ac28054105f62fe3948138f0541cc7099b876de208d8082f0f468ec",
+          "emit64.pel": "6fb9bfd0fa4d208cabb2a0877bf6b0a42ab4c255342b9c3ee244cd0a874ed69c",
+          "gap.pel": "f5469e74abcbb68513d1930c85864ca98c2320f2bfda5501f93e08dde7624309",
+          "header.pel": "3a5dfa86fcc8d99bc0fc3cf38f939c48cf918346f90b883012d553d860921a19",
+          "main.pel": "d9558326cdfc024bb222bccc68d46f1a1bc4e8a950e27684f8ff418271d99ada",
+          "pel.toml": "c82d2b7dbc727a00cf37d6db9c773d5916c4ffc3d040101753c5f2add46510e8",
+          "send16.pel": "56f45779871341201210d306a6f8390ffa4a5a29035b117a577547329fad5cd0",
+          "send32.pel": "b91603527f3b54f77950abb017a09612397d2075e217308548d4d45fc84538d4",
+          "send64.pel": "72d8a4c23e5a23651810687f34afa54bcd13d5d3f7e231a43b7e3606b6439e4c",
+          "two.pel": "c89335c6c4ba3c6dbe6f57f32bcc98e3839c084cab532dda0370772ae1a10a80"
+        },
+        "rebindings": {
+          "kept": [],
+          "changed": [],
+          "wall_sum_s": 0.0
+        },
+        "prover_processes": 0,
+        "load_libraries_s": 0,
+        "prover_wall_sum_s": 0,
+        "proofs": {
+          "count": 6,
+          "hits": 6,
+          "rate": 1.0,
+          "statuses": {
+            "shared": 3,
+            "unchanged": 3
+          },
+          "searched": []
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 1,
+          "rate": 1.0,
+          "statuses": {
+            "shared": 1
+          },
+          "searched": []
+        },
+        "auxiliary": {
+          "count": 2,
+          "hits": 2,
+          "rate": 1.0,
+          "statuses": {
+            "shared": 2
+          },
+          "searched": []
+        },
+        "labels_searched": 0,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "11eb9f05ab55cfb9a0affc45ed6c319c04d2c57833482b82c24916a8c3960304"
+        },
+        "proof_bytes": 1928494
+      },
+      "reuse": {
+        "status": 0,
+        "wall_s": 0.791672,
+        "cpu_s": 0.639933,
+        "user_s": 0.507106,
+        "system_s": 0.132827,
+        "samples": 14,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 64.953,
+        "maxrss_mib": 49.406,
+        "peak_mib": 64.953,
+        "load": [
+          24.3740234375,
+          26.02197265625,
+          21.4091796875
+        ],
+        "sources": {
+          "emit16.pel": "cc67ab24d2bd8604c3fc1e4847b9f109a5ed61733886dde9ae43e48ef476cdae",
+          "emit32.pel": "158fccc48ac28054105f62fe3948138f0541cc7099b876de208d8082f0f468ec",
+          "emit64.pel": "6fb9bfd0fa4d208cabb2a0877bf6b0a42ab4c255342b9c3ee244cd0a874ed69c",
+          "gap.pel": "f5469e74abcbb68513d1930c85864ca98c2320f2bfda5501f93e08dde7624309",
+          "header.pel": "3a5dfa86fcc8d99bc0fc3cf38f939c48cf918346f90b883012d553d860921a19",
+          "main.pel": "ba99661f9cd2822c47724dcef75155dc3792cf5cd45bde9614f80886d27529ad",
+          "pel.toml": "c82d2b7dbc727a00cf37d6db9c773d5916c4ffc3d040101753c5f2add46510e8",
+          "send16.pel": "56f45779871341201210d306a6f8390ffa4a5a29035b117a577547329fad5cd0",
+          "send32.pel": "b91603527f3b54f77950abb017a09612397d2075e217308548d4d45fc84538d4",
+          "two.pel": "c89335c6c4ba3c6dbe6f57f32bcc98e3839c084cab532dda0370772ae1a10a80"
+        },
+        "rebindings": {
+          "kept": [],
+          "changed": [],
+          "wall_sum_s": 0.0
+        },
+        "prover_processes": 7,
+        "load_libraries_s": 0.131,
+        "prover_wall_sum_s": 0.476,
+        "proofs": {
+          "count": 6,
+          "hits": 1,
+          "rate": 0.16666666666666666,
+          "statuses": {
+            "proved": 5,
+            "shared": 1
+          },
+          "searched": [
+            "main_body",
+            "main_code",
+            "main_face",
+            "main_shape",
+            "program"
+          ]
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 1
+          },
+          "searched": [
+            "main"
+          ]
+        },
+        "auxiliary": {
+          "count": 2,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 2
+          },
+          "searched": [
+            "main_facts",
+            "main_steps"
+          ]
+        },
+        "labels_searched": 1,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "cb0d429bfecedb3e84142d9e86ef2c9c908a90c91ccd89ea0a965ad609322fa8"
+        },
+        "proof_bytes": 2066135
+      },
+      "recover": {
+        "status": 0,
+        "wall_s": 0.188523,
+        "cpu_s": 0.170982,
+        "user_s": 0.143395,
+        "system_s": 0.027587,
+        "samples": 4,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 57.766,
+        "maxrss_mib": 49.938,
+        "peak_mib": 57.766,
+        "load": [
+          23.623046875,
+          25.8388671875,
+          21.37158203125
+        ],
+        "sources": {
+          "emit16.pel": "cc67ab24d2bd8604c3fc1e4847b9f109a5ed61733886dde9ae43e48ef476cdae",
+          "emit32.pel": "158fccc48ac28054105f62fe3948138f0541cc7099b876de208d8082f0f468ec",
+          "emit64.pel": "6fb9bfd0fa4d208cabb2a0877bf6b0a42ab4c255342b9c3ee244cd0a874ed69c",
+          "gap.pel": "f5469e74abcbb68513d1930c85864ca98c2320f2bfda5501f93e08dde7624309",
+          "header.pel": "3a5dfa86fcc8d99bc0fc3cf38f939c48cf918346f90b883012d553d860921a19",
+          "main.pel": "ba99661f9cd2822c47724dcef75155dc3792cf5cd45bde9614f80886d27529ad",
+          "pel.toml": "c82d2b7dbc727a00cf37d6db9c773d5916c4ffc3d040101753c5f2add46510e8",
+          "send16.pel": "56f45779871341201210d306a6f8390ffa4a5a29035b117a577547329fad5cd0",
+          "send32.pel": "b91603527f3b54f77950abb017a09612397d2075e217308548d4d45fc84538d4",
+          "two.pel": "c89335c6c4ba3c6dbe6f57f32bcc98e3839c084cab532dda0370772ae1a10a80"
+        },
+        "rebindings": {
+          "kept": [],
+          "changed": [],
+          "wall_sum_s": 0.0
+        },
+        "prover_processes": 1,
+        "load_libraries_s": 0.014,
+        "prover_wall_sum_s": 0.095,
+        "proofs": {
+          "count": 7,
+          "hits": 6,
+          "rate": 0.8571428571428571,
+          "statuses": {
+            "proved": 1,
+            "unchanged": 6
+          },
+          "searched": [
+            "stores"
+          ]
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 1,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 1
+          },
+          "searched": []
+        },
+        "auxiliary": {
+          "count": 2,
+          "hits": 2,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 2
+          },
+          "searched": []
+        },
+        "labels_searched": 0,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "cb0d429bfecedb3e84142d9e86ef2c9c908a90c91ccd89ea0a965ad609322fa8"
+        },
+        "proof_bytes": 2066135
+      },
+      "repair": {
+        "status": 0,
+        "wall_s": 0.20844,
+        "cpu_s": 0.180596,
+        "user_s": 0.149083,
+        "system_s": 0.031513,
+        "samples": 4,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 67.297,
+        "maxrss_mib": 51.359,
+        "peak_mib": 67.297,
+        "load": [
+          23.623046875,
+          25.8388671875,
+          21.37158203125
+        ],
+        "sources": {
+          "emit32.pel": "158fccc48ac28054105f62fe3948138f0541cc7099b876de208d8082f0f468ec",
+          "emit64.pel": "6fb9bfd0fa4d208cabb2a0877bf6b0a42ab4c255342b9c3ee244cd0a874ed69c",
+          "gap.pel": "f5469e74abcbb68513d1930c85864ca98c2320f2bfda5501f93e08dde7624309",
+          "header.pel": "3a5dfa86fcc8d99bc0fc3cf38f939c48cf918346f90b883012d553d860921a19",
+          "main.pel": "d9558326cdfc024bb222bccc68d46f1a1bc4e8a950e27684f8ff418271d99ada",
+          "pel.toml": "c82d2b7dbc727a00cf37d6db9c773d5916c4ffc3d040101753c5f2add46510e8",
+          "send16.pel": "56f45779871341201210d306a6f8390ffa4a5a29035b117a577547329fad5cd0",
+          "send32.pel": "b91603527f3b54f77950abb017a09612397d2075e217308548d4d45fc84538d4",
+          "send64.pel": "72d8a4c23e5a23651810687f34afa54bcd13d5d3f7e231a43b7e3606b6439e4c",
+          "two.pel": "c89335c6c4ba3c6dbe6f57f32bcc98e3839c084cab532dda0370772ae1a10a80"
+        },
+        "rebindings": {
+          "kept": [],
+          "changed": [],
+          "wall_sum_s": 0.0
+        },
+        "prover_processes": 1,
+        "load_libraries_s": 0.014,
+        "prover_wall_sum_s": 0.118,
+        "proofs": {
+          "count": 7,
+          "hits": 6,
+          "rate": 0.8571428571428571,
+          "statuses": {
+            "proved": 1,
+            "unchanged": 6
+          },
+          "searched": [
+            "stores"
+          ]
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 1,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 1
+          },
+          "searched": []
+        },
+        "auxiliary": {
+          "count": 2,
+          "hits": 2,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 2
+          },
+          "searched": []
+        },
+        "labels_searched": 0,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "11eb9f05ab55cfb9a0affc45ed6c319c04d2c57833482b82c24916a8c3960304"
+        },
+        "proof_bytes": 1928494
+      },
+      "invalid": {
+        "status": 1,
+        "wall_s": 0.355603,
+        "cpu_s": 0.36401,
+        "user_s": 0.32786,
+        "system_s": 0.03615,
+        "samples": 7,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 85.797,
+        "maxrss_mib": 69.703,
+        "peak_mib": 85.797,
+        "load": [
+          23.59716796875,
+          25.748046875,
+          21.390625
+        ],
+        "sources": {
+          "emit32.pel": "158fccc48ac28054105f62fe3948138f0541cc7099b876de208d8082f0f468ec",
+          "emit64.pel": "6fb9bfd0fa4d208cabb2a0877bf6b0a42ab4c255342b9c3ee244cd0a874ed69c",
+          "gap.pel": "f5469e74abcbb68513d1930c85864ca98c2320f2bfda5501f93e08dde7624309",
+          "header.pel": "3a5dfa86fcc8d99bc0fc3cf38f939c48cf918346f90b883012d553d860921a19",
+          "main.pel": "de294dc44cba5ccdac24f9890f1cb33107c8e612598c7a060d6154a2b6ad8fb0",
+          "pel.toml": "c82d2b7dbc727a00cf37d6db9c773d5916c4ffc3d040101753c5f2add46510e8",
+          "send16.pel": "56f45779871341201210d306a6f8390ffa4a5a29035b117a577547329fad5cd0",
+          "send32.pel": "b91603527f3b54f77950abb017a09612397d2075e217308548d4d45fc84538d4",
+          "send64.pel": "72d8a4c23e5a23651810687f34afa54bcd13d5d3f7e231a43b7e3606b6439e4c",
+          "two.pel": "c89335c6c4ba3c6dbe6f57f32bcc98e3839c084cab532dda0370772ae1a10a80"
+        },
+        "rebindings": {
+          "kept": [],
+          "changed": [],
+          "wall_sum_s": 0.0
+        },
+        "prover_processes": 2,
+        "load_libraries_s": 0.033,
+        "prover_wall_sum_s": 0.28,
+        "proofs": {
+          "count": 5,
+          "hits": 3,
+          "rate": 0.6,
+          "statuses": {
+            "failed": 1,
+            "proved": 1,
+            "unchanged": 3
+          },
+          "searched": [
+            "main_body",
+            "main_code"
+          ]
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "failed": 1
+          },
+          "searched": [
+            "main"
+          ]
+        },
+        "auxiliary": {
+          "count": 0,
+          "hits": 0,
+          "rate": null,
+          "statuses": {},
+          "searched": []
+        },
+        "labels_searched": 0,
+        "labels_replayed": 0
+      },
+      "short": {
+        "status": 1,
+        "wall_s": 0.205053,
+        "cpu_s": 0.207982,
+        "user_s": 0.173098,
+        "system_s": 0.034884,
+        "samples": 4,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 49.969,
+        "maxrss_mib": 37.422,
+        "peak_mib": 49.969,
+        "load": [
+          23.59716796875,
+          25.748046875,
+          21.390625
+        ],
+        "sources": {
+          "emit32.pel": "158fccc48ac28054105f62fe3948138f0541cc7099b876de208d8082f0f468ec",
+          "emit64.pel": "6fb9bfd0fa4d208cabb2a0877bf6b0a42ab4c255342b9c3ee244cd0a874ed69c",
+          "gap.pel": "f5469e74abcbb68513d1930c85864ca98c2320f2bfda5501f93e08dde7624309",
+          "header.pel": "3a5dfa86fcc8d99bc0fc3cf38f939c48cf918346f90b883012d553d860921a19",
+          "main.pel": "f2252537e1920bb167bcc129080f1a08d73f66191e43353c833cea9421c0f873",
+          "pel.toml": "c82d2b7dbc727a00cf37d6db9c773d5916c4ffc3d040101753c5f2add46510e8",
+          "send16.pel": "56f45779871341201210d306a6f8390ffa4a5a29035b117a577547329fad5cd0",
+          "send32.pel": "b91603527f3b54f77950abb017a09612397d2075e217308548d4d45fc84538d4",
+          "send64.pel": "72d8a4c23e5a23651810687f34afa54bcd13d5d3f7e231a43b7e3606b6439e4c",
+          "two.pel": "c89335c6c4ba3c6dbe6f57f32bcc98e3839c084cab532dda0370772ae1a10a80"
+        },
+        "rebindings": {
+          "kept": [
+            "main_shape"
+          ],
+          "changed": [],
+          "wall_sum_s": 0.006612
+        },
+        "prover_processes": 3,
+        "load_libraries_s": 0.046,
+        "prover_wall_sum_s": 0.125,
+        "proofs": {
+          "count": 5,
+          "hits": 2,
+          "rate": 0.4,
+          "statuses": {
+            "failed": 1,
+            "kept": 1,
+            "proved": 2,
+            "unchanged": 1
+          },
+          "searched": [
+            "main_body",
+            "main_code",
+            "main_face"
+          ]
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "failed": 1
+          },
+          "searched": [
+            "main"
+          ]
+        },
+        "auxiliary": {
+          "count": 0,
+          "hits": 0,
+          "rate": null,
+          "statuses": {},
+          "searched": []
+        },
+        "labels_searched": 0,
+        "labels_replayed": 0
+      },
+      "restore": {
+        "status": 0,
+        "wall_s": 0.071518,
+        "cpu_s": 0.067173,
+        "user_s": 0.048801,
+        "system_s": 0.018372,
+        "samples": 2,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 16.266,
+        "maxrss_mib": 16.641,
+        "peak_mib": 16.641,
+        "load": [
+          23.59716796875,
+          25.748046875,
+          21.390625
+        ],
+        "sources": {
+          "emit32.pel": "158fccc48ac28054105f62fe3948138f0541cc7099b876de208d8082f0f468ec",
+          "emit64.pel": "6fb9bfd0fa4d208cabb2a0877bf6b0a42ab4c255342b9c3ee244cd0a874ed69c",
+          "gap.pel": "f5469e74abcbb68513d1930c85864ca98c2320f2bfda5501f93e08dde7624309",
+          "header.pel": "3a5dfa86fcc8d99bc0fc3cf38f939c48cf918346f90b883012d553d860921a19",
+          "main.pel": "d9558326cdfc024bb222bccc68d46f1a1bc4e8a950e27684f8ff418271d99ada",
+          "pel.toml": "c82d2b7dbc727a00cf37d6db9c773d5916c4ffc3d040101753c5f2add46510e8",
+          "send16.pel": "56f45779871341201210d306a6f8390ffa4a5a29035b117a577547329fad5cd0",
+          "send32.pel": "b91603527f3b54f77950abb017a09612397d2075e217308548d4d45fc84538d4",
+          "send64.pel": "72d8a4c23e5a23651810687f34afa54bcd13d5d3f7e231a43b7e3606b6439e4c",
+          "two.pel": "c89335c6c4ba3c6dbe6f57f32bcc98e3839c084cab532dda0370772ae1a10a80"
+        },
+        "rebindings": {
+          "kept": [],
+          "changed": [],
+          "wall_sum_s": 0.0
+        },
+        "prover_processes": 0,
+        "load_libraries_s": 0,
+        "prover_wall_sum_s": 0,
+        "proofs": {
+          "count": 6,
+          "hits": 6,
+          "rate": 1.0,
+          "statuses": {
+            "shared": 5,
+            "unchanged": 1
+          },
+          "searched": []
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 1,
+          "rate": 1.0,
+          "statuses": {
+            "shared": 1
+          },
+          "searched": []
+        },
+        "auxiliary": {
+          "count": 2,
+          "hits": 2,
+          "rate": 1.0,
+          "statuses": {
+            "shared": 2
+          },
+          "searched": []
+        },
+        "labels_searched": 0,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "11eb9f05ab55cfb9a0affc45ed6c319c04d2c57833482b82c24916a8c3960304"
+        },
+        "proof_bytes": 1928494
+      },
+      "replay": {
+        "status": 0,
+        "wall_s": 2.002885,
+        "cpu_s": 1.819102,
+        "user_s": 1.575957,
+        "system_s": 0.243145,
+        "samples": 33,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 146.484,
+        "maxrss_mib": 100.781,
+        "peak_mib": 146.484,
+        "load": [
+          23.59716796875,
+          25.748046875,
+          21.390625
+        ],
+        "replay": "checked: 30 traces, 2829163 inferences, 77091046 bytes by check.go; 0 traces, 0 inferences, 0 bytes by check.py; unchecked: 0",
+        "sources": {
+          "emit32.pel": "158fccc48ac28054105f62fe3948138f0541cc7099b876de208d8082f0f468ec",
+          "emit64.pel": "6fb9bfd0fa4d208cabb2a0877bf6b0a42ab4c255342b9c3ee244cd0a874ed69c",
+          "gap.pel": "f5469e74abcbb68513d1930c85864ca98c2320f2bfda5501f93e08dde7624309",
+          "header.pel": "3a5dfa86fcc8d99bc0fc3cf38f939c48cf918346f90b883012d553d860921a19",
+          "main.pel": "d9558326cdfc024bb222bccc68d46f1a1bc4e8a950e27684f8ff418271d99ada",
+          "pel.toml": "c82d2b7dbc727a00cf37d6db9c773d5916c4ffc3d040101753c5f2add46510e8",
+          "send16.pel": "56f45779871341201210d306a6f8390ffa4a5a29035b117a577547329fad5cd0",
+          "send32.pel": "b91603527f3b54f77950abb017a09612397d2075e217308548d4d45fc84538d4",
+          "send64.pel": "72d8a4c23e5a23651810687f34afa54bcd13d5d3f7e231a43b7e3606b6439e4c",
+          "two.pel": "c89335c6c4ba3c6dbe6f57f32bcc98e3839c084cab532dda0370772ae1a10a80"
+        }
+      }
+    },
+    {
+      "bootstrap": {
+        "status": 0,
+        "wall_s": 5.938896,
+        "cpu_s": 6.058968,
+        "user_s": 5.579601,
+        "system_s": 0.479367,
+        "samples": 104,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 268.406,
+        "maxrss_mib": 253.109,
+        "peak_mib": 268.406,
+        "load": [
+          22.10791015625,
+          25.4033203125,
+          21.29443359375
+        ],
+        "sources": {
+          "main.pel": "99fb81ff682d80fcdd423ea9b754536061bebc031a3b618ef85081cccbde7ccf",
+          "pel.toml": "1454e8aab720e2360f3cfb72c7690413f8190638f86f7d8ee2459cded7b169e7"
+        },
+        "rebindings": {
+          "kept": [],
+          "changed": [],
+          "wall_sum_s": 0.0
+        },
+        "prover_processes": 31,
+        "load_libraries_s": 0.404,
+        "prover_wall_sum_s": 5.368,
+        "proofs": {
+          "count": 29,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 29
+          },
+          "searched": [
+            "arm",
+            "calls",
+            "closing",
+            "conv",
+            "count",
+            "decoding",
+            "direct",
+            "ends",
+            "function",
+            "grow",
+            "image",
+            "layout",
+            "link",
+            "links",
+            "logic",
+            "machine",
+            "main_body",
+            "main_code",
+            "main_face",
+            "main_shape",
+            "meets2",
+            "modular",
+            "pieces",
+            "program",
+            "program",
+            "sep",
+            "vocab_digits",
+            "x86",
+            "xprogram"
+          ]
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 1
+          },
+          "searched": [
+            "main"
+          ]
+        },
+        "auxiliary": {
+          "count": 1,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 1
+          },
+          "searched": [
+            "main_facts"
+          ]
+        },
+        "labels_searched": 1,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "d5cbbd373c73c828e5beb5fb2df91a56066ccb7ad70fed81af4d285e4decb393",
+          "x86_64-function": "accecba762116532de10ac30681ff4b25ad91fe217568ec41c8ffd67b9ef2bcf"
+        },
+        "proof_bytes": 1474742
+      },
+      "packed": {
+        "status": 0,
+        "wall_s": 0.716953,
+        "cpu_s": 0.728237,
+        "user_s": 0.628589,
+        "system_s": 0.099648,
+        "samples": 13,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 60.953,
+        "maxrss_mib": 45.188,
+        "peak_mib": 60.953,
+        "load": [
+          20.57763671875,
+          25.03125,
+          21.18701171875
+        ],
+        "sources": {
+          "emit32.pel": "158fccc48ac28054105f62fe3948138f0541cc7099b876de208d8082f0f468ec",
+          "emit64.pel": "6fb9bfd0fa4d208cabb2a0877bf6b0a42ab4c255342b9c3ee244cd0a874ed69c",
+          "gap.pel": "f5469e74abcbb68513d1930c85864ca98c2320f2bfda5501f93e08dde7624309",
+          "header.pel": "3a5dfa86fcc8d99bc0fc3cf38f939c48cf918346f90b883012d553d860921a19",
+          "main.pel": "d9558326cdfc024bb222bccc68d46f1a1bc4e8a950e27684f8ff418271d99ada",
+          "pel.toml": "c82d2b7dbc727a00cf37d6db9c773d5916c4ffc3d040101753c5f2add46510e8",
+          "send16.pel": "56f45779871341201210d306a6f8390ffa4a5a29035b117a577547329fad5cd0",
+          "send32.pel": "b91603527f3b54f77950abb017a09612397d2075e217308548d4d45fc84538d4",
+          "send64.pel": "72d8a4c23e5a23651810687f34afa54bcd13d5d3f7e231a43b7e3606b6439e4c",
+          "two.pel": "c89335c6c4ba3c6dbe6f57f32bcc98e3839c084cab532dda0370772ae1a10a80"
+        },
+        "rebindings": {
+          "kept": [],
+          "changed": [],
+          "wall_sum_s": 0.0
+        },
+        "prover_processes": 8,
+        "load_libraries_s": 0.123,
+        "prover_wall_sum_s": 0.395,
+        "proofs": {
+          "count": 25,
+          "hits": 19,
+          "rate": 0.76,
+          "statuses": {
+            "proved": 6,
+            "shared": 1,
+            "unchanged": 18
+          },
+          "searched": [
+            "main_body",
+            "main_code",
+            "main_face",
+            "main_shape",
+            "program",
+            "written"
+          ]
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 1
+          },
+          "searched": [
+            "main"
+          ]
+        },
+        "auxiliary": {
+          "count": 2,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 2
+          },
+          "searched": [
+            "main_facts",
+            "main_steps"
+          ]
+        },
+        "labels_searched": 1,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "0d53e5596676fedbc45b7a49955b5aca34ff45176089bf519c1b1812d5758414"
+        },
+        "proof_bytes": 1853288
+      },
+      "stores": {
+        "status": 0,
+        "wall_s": 0.548921,
+        "cpu_s": 0.556864,
+        "user_s": 0.473907,
+        "system_s": 0.082957,
+        "samples": 10,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 63.109,
+        "maxrss_mib": 49.75,
+        "peak_mib": 63.109,
+        "load": [
+          20.57763671875,
+          25.03125,
+          21.18701171875
+        ],
+        "sources": {
+          "emit32.pel": "158fccc48ac28054105f62fe3948138f0541cc7099b876de208d8082f0f468ec",
+          "emit64.pel": "6fb9bfd0fa4d208cabb2a0877bf6b0a42ab4c255342b9c3ee244cd0a874ed69c",
+          "gap.pel": "f5469e74abcbb68513d1930c85864ca98c2320f2bfda5501f93e08dde7624309",
+          "header.pel": "3a5dfa86fcc8d99bc0fc3cf38f939c48cf918346f90b883012d553d860921a19",
+          "main.pel": "d9558326cdfc024bb222bccc68d46f1a1bc4e8a950e27684f8ff418271d99ada",
+          "pel.toml": "c82d2b7dbc727a00cf37d6db9c773d5916c4ffc3d040101753c5f2add46510e8",
+          "send16.pel": "56f45779871341201210d306a6f8390ffa4a5a29035b117a577547329fad5cd0",
+          "send32.pel": "b91603527f3b54f77950abb017a09612397d2075e217308548d4d45fc84538d4",
+          "send64.pel": "72d8a4c23e5a23651810687f34afa54bcd13d5d3f7e231a43b7e3606b6439e4c",
+          "two.pel": "c89335c6c4ba3c6dbe6f57f32bcc98e3839c084cab532dda0370772ae1a10a80"
+        },
+        "rebindings": {
+          "kept": [],
+          "changed": [],
+          "wall_sum_s": 0.0
+        },
+        "prover_processes": 7,
+        "load_libraries_s": 0.109,
+        "prover_wall_sum_s": 0.431,
+        "proofs": {
+          "count": 8,
+          "hits": 3,
+          "rate": 0.375,
+          "statuses": {
+            "proved": 5,
+            "unchanged": 3
+          },
+          "searched": [
+            "main_body",
+            "main_code",
+            "packed",
+            "program",
+            "stores"
+          ]
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 1
+          },
+          "searched": [
+            "main"
+          ]
+        },
+        "auxiliary": {
+          "count": 2,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 2
+          },
+          "searched": [
+            "main_facts",
+            "main_steps"
+          ]
+        },
+        "labels_searched": 1,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "11eb9f05ab55cfb9a0affc45ed6c319c04d2c57833482b82c24916a8c3960304"
+        },
+        "proof_bytes": 1928494
+      },
+      "repeat": {
+        "status": 0,
+        "wall_s": 0.046208,
+        "cpu_s": 0.045966,
+        "user_s": 0.03713,
+        "system_s": 0.008836,
+        "samples": 1,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 0.656,
+        "maxrss_mib": 16.625,
+        "peak_mib": 16.625,
+        "load": [
+          20.57763671875,
+          25.03125,
+          21.18701171875
+        ],
+        "sources": {
+          "emit32.pel": "158fccc48ac28054105f62fe3948138f0541cc7099b876de208d8082f0f468ec",
+          "emit64.pel": "6fb9bfd0fa4d208cabb2a0877bf6b0a42ab4c255342b9c3ee244cd0a874ed69c",
+          "gap.pel": "f5469e74abcbb68513d1930c85864ca98c2320f2bfda5501f93e08dde7624309",
+          "header.pel": "3a5dfa86fcc8d99bc0fc3cf38f939c48cf918346f90b883012d553d860921a19",
+          "main.pel": "d9558326cdfc024bb222bccc68d46f1a1bc4e8a950e27684f8ff418271d99ada",
+          "pel.toml": "c82d2b7dbc727a00cf37d6db9c773d5916c4ffc3d040101753c5f2add46510e8",
+          "send16.pel": "56f45779871341201210d306a6f8390ffa4a5a29035b117a577547329fad5cd0",
+          "send32.pel": "b91603527f3b54f77950abb017a09612397d2075e217308548d4d45fc84538d4",
+          "send64.pel": "72d8a4c23e5a23651810687f34afa54bcd13d5d3f7e231a43b7e3606b6439e4c",
+          "two.pel": "c89335c6c4ba3c6dbe6f57f32bcc98e3839c084cab532dda0370772ae1a10a80"
+        },
+        "rebindings": {
+          "kept": [],
+          "changed": [],
+          "wall_sum_s": 0.0
+        },
+        "prover_processes": 0,
+        "load_libraries_s": 0,
+        "prover_wall_sum_s": 0,
+        "proofs": {
+          "count": 6,
+          "hits": 6,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 6
+          },
+          "searched": []
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 1,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 1
+          },
+          "searched": []
+        },
+        "auxiliary": {
+          "count": 2,
+          "hits": 2,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 2
+          },
+          "searched": []
+        },
+        "labels_searched": 0,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "11eb9f05ab55cfb9a0affc45ed6c319c04d2c57833482b82c24916a8c3960304"
+        },
+        "proof_bytes": 1928494
+      },
+      "undo": {
+        "status": 0,
+        "wall_s": 0.071018,
+        "cpu_s": 0.064655,
+        "user_s": 0.047217,
+        "system_s": 0.017438,
+        "samples": 2,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 16.484,
+        "maxrss_mib": 16.531,
+        "peak_mib": 16.531,
+        "load": [
+          20.57763671875,
+          25.03125,
+          21.18701171875
+        ],
+        "sources": {
+          "emit32.pel": "158fccc48ac28054105f62fe3948138f0541cc7099b876de208d8082f0f468ec",
+          "emit64.pel": "6fb9bfd0fa4d208cabb2a0877bf6b0a42ab4c255342b9c3ee244cd0a874ed69c",
+          "gap.pel": "f5469e74abcbb68513d1930c85864ca98c2320f2bfda5501f93e08dde7624309",
+          "header.pel": "3a5dfa86fcc8d99bc0fc3cf38f939c48cf918346f90b883012d553d860921a19",
+          "main.pel": "d9558326cdfc024bb222bccc68d46f1a1bc4e8a950e27684f8ff418271d99ada",
+          "pel.toml": "c82d2b7dbc727a00cf37d6db9c773d5916c4ffc3d040101753c5f2add46510e8",
+          "send16.pel": "56f45779871341201210d306a6f8390ffa4a5a29035b117a577547329fad5cd0",
+          "send32.pel": "b91603527f3b54f77950abb017a09612397d2075e217308548d4d45fc84538d4",
+          "send64.pel": "72d8a4c23e5a23651810687f34afa54bcd13d5d3f7e231a43b7e3606b6439e4c",
+          "two.pel": "c89335c6c4ba3c6dbe6f57f32bcc98e3839c084cab532dda0370772ae1a10a80"
+        },
+        "rebindings": {
+          "kept": [],
+          "changed": [],
+          "wall_sum_s": 0.0
+        },
+        "prover_processes": 0,
+        "load_libraries_s": 0,
+        "prover_wall_sum_s": 0,
+        "proofs": {
+          "count": 6,
+          "hits": 6,
+          "rate": 1.0,
+          "statuses": {
+            "shared": 3,
+            "unchanged": 3
+          },
+          "searched": []
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 1,
+          "rate": 1.0,
+          "statuses": {
+            "shared": 1
+          },
+          "searched": []
+        },
+        "auxiliary": {
+          "count": 2,
+          "hits": 2,
+          "rate": 1.0,
+          "statuses": {
+            "shared": 2
+          },
+          "searched": []
+        },
+        "labels_searched": 0,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "0d53e5596676fedbc45b7a49955b5aca34ff45176089bf519c1b1812d5758414"
+        },
+        "proof_bytes": 1853288
+      },
+      "redo": {
+        "status": 0,
+        "wall_s": 0.065434,
+        "cpu_s": 0.063454,
+        "user_s": 0.045545,
+        "system_s": 0.017909,
+        "samples": 2,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 16.312,
+        "maxrss_mib": 16.422,
+        "peak_mib": 16.422,
+        "load": [
+          20.57763671875,
+          25.03125,
+          21.18701171875
+        ],
+        "sources": {
+          "emit32.pel": "158fccc48ac28054105f62fe3948138f0541cc7099b876de208d8082f0f468ec",
+          "emit64.pel": "6fb9bfd0fa4d208cabb2a0877bf6b0a42ab4c255342b9c3ee244cd0a874ed69c",
+          "gap.pel": "f5469e74abcbb68513d1930c85864ca98c2320f2bfda5501f93e08dde7624309",
+          "header.pel": "3a5dfa86fcc8d99bc0fc3cf38f939c48cf918346f90b883012d553d860921a19",
+          "main.pel": "d9558326cdfc024bb222bccc68d46f1a1bc4e8a950e27684f8ff418271d99ada",
+          "pel.toml": "c82d2b7dbc727a00cf37d6db9c773d5916c4ffc3d040101753c5f2add46510e8",
+          "send16.pel": "56f45779871341201210d306a6f8390ffa4a5a29035b117a577547329fad5cd0",
+          "send32.pel": "b91603527f3b54f77950abb017a09612397d2075e217308548d4d45fc84538d4",
+          "send64.pel": "72d8a4c23e5a23651810687f34afa54bcd13d5d3f7e231a43b7e3606b6439e4c",
+          "two.pel": "c89335c6c4ba3c6dbe6f57f32bcc98e3839c084cab532dda0370772ae1a10a80"
+        },
+        "rebindings": {
+          "kept": [],
+          "changed": [],
+          "wall_sum_s": 0.0
+        },
+        "prover_processes": 0,
+        "load_libraries_s": 0,
+        "prover_wall_sum_s": 0,
+        "proofs": {
+          "count": 6,
+          "hits": 6,
+          "rate": 1.0,
+          "statuses": {
+            "shared": 3,
+            "unchanged": 3
+          },
+          "searched": []
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 1,
+          "rate": 1.0,
+          "statuses": {
+            "shared": 1
+          },
+          "searched": []
+        },
+        "auxiliary": {
+          "count": 2,
+          "hits": 2,
+          "rate": 1.0,
+          "statuses": {
+            "shared": 2
+          },
+          "searched": []
+        },
+        "labels_searched": 0,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "11eb9f05ab55cfb9a0affc45ed6c319c04d2c57833482b82c24916a8c3960304"
+        },
+        "proof_bytes": 1928494
+      },
+      "reuse": {
+        "status": 0,
+        "wall_s": 0.475898,
+        "cpu_s": 0.480429,
+        "user_s": 0.402593,
+        "system_s": 0.077836,
+        "samples": 9,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 64.156,
+        "maxrss_mib": 48.188,
+        "peak_mib": 64.156,
+        "load": [
+          20.57763671875,
+          25.03125,
+          21.18701171875
+        ],
+        "sources": {
+          "emit16.pel": "cc67ab24d2bd8604c3fc1e4847b9f109a5ed61733886dde9ae43e48ef476cdae",
+          "emit32.pel": "158fccc48ac28054105f62fe3948138f0541cc7099b876de208d8082f0f468ec",
+          "emit64.pel": "6fb9bfd0fa4d208cabb2a0877bf6b0a42ab4c255342b9c3ee244cd0a874ed69c",
+          "gap.pel": "f5469e74abcbb68513d1930c85864ca98c2320f2bfda5501f93e08dde7624309",
+          "header.pel": "3a5dfa86fcc8d99bc0fc3cf38f939c48cf918346f90b883012d553d860921a19",
+          "main.pel": "ba99661f9cd2822c47724dcef75155dc3792cf5cd45bde9614f80886d27529ad",
+          "pel.toml": "c82d2b7dbc727a00cf37d6db9c773d5916c4ffc3d040101753c5f2add46510e8",
+          "send16.pel": "56f45779871341201210d306a6f8390ffa4a5a29035b117a577547329fad5cd0",
+          "send32.pel": "b91603527f3b54f77950abb017a09612397d2075e217308548d4d45fc84538d4",
+          "two.pel": "c89335c6c4ba3c6dbe6f57f32bcc98e3839c084cab532dda0370772ae1a10a80"
+        },
+        "rebindings": {
+          "kept": [],
+          "changed": [],
+          "wall_sum_s": 0.0
+        },
+        "prover_processes": 7,
+        "load_libraries_s": 0.109,
+        "prover_wall_sum_s": 0.363,
+        "proofs": {
+          "count": 6,
+          "hits": 1,
+          "rate": 0.16666666666666666,
+          "statuses": {
+            "proved": 5,
+            "shared": 1
+          },
+          "searched": [
+            "main_body",
+            "main_code",
+            "main_face",
+            "main_shape",
+            "program"
+          ]
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 1
+          },
+          "searched": [
+            "main"
+          ]
+        },
+        "auxiliary": {
+          "count": 2,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 2
+          },
+          "searched": [
+            "main_facts",
+            "main_steps"
+          ]
+        },
+        "labels_searched": 1,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "cb0d429bfecedb3e84142d9e86ef2c9c908a90c91ccd89ea0a965ad609322fa8"
+        },
+        "proof_bytes": 2066135
+      },
+      "recover": {
+        "status": 0,
+        "wall_s": 0.133696,
+        "cpu_s": 0.135446,
+        "user_s": 0.115263,
+        "system_s": 0.020183,
+        "samples": 3,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 40.516,
+        "maxrss_mib": 48.156,
+        "peak_mib": 48.156,
+        "load": [
+          20.57763671875,
+          25.03125,
+          21.18701171875
+        ],
+        "sources": {
+          "emit16.pel": "cc67ab24d2bd8604c3fc1e4847b9f109a5ed61733886dde9ae43e48ef476cdae",
+          "emit32.pel": "158fccc48ac28054105f62fe3948138f0541cc7099b876de208d8082f0f468ec",
+          "emit64.pel": "6fb9bfd0fa4d208cabb2a0877bf6b0a42ab4c255342b9c3ee244cd0a874ed69c",
+          "gap.pel": "f5469e74abcbb68513d1930c85864ca98c2320f2bfda5501f93e08dde7624309",
+          "header.pel": "3a5dfa86fcc8d99bc0fc3cf38f939c48cf918346f90b883012d553d860921a19",
+          "main.pel": "ba99661f9cd2822c47724dcef75155dc3792cf5cd45bde9614f80886d27529ad",
+          "pel.toml": "c82d2b7dbc727a00cf37d6db9c773d5916c4ffc3d040101753c5f2add46510e8",
+          "send16.pel": "56f45779871341201210d306a6f8390ffa4a5a29035b117a577547329fad5cd0",
+          "send32.pel": "b91603527f3b54f77950abb017a09612397d2075e217308548d4d45fc84538d4",
+          "two.pel": "c89335c6c4ba3c6dbe6f57f32bcc98e3839c084cab532dda0370772ae1a10a80"
+        },
+        "rebindings": {
+          "kept": [],
+          "changed": [],
+          "wall_sum_s": 0.0
+        },
+        "prover_processes": 1,
+        "load_libraries_s": 0.014,
+        "prover_wall_sum_s": 0.076,
+        "proofs": {
+          "count": 7,
+          "hits": 6,
+          "rate": 0.8571428571428571,
+          "statuses": {
+            "proved": 1,
+            "unchanged": 6
+          },
+          "searched": [
+            "stores"
+          ]
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 1,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 1
+          },
+          "searched": []
+        },
+        "auxiliary": {
+          "count": 2,
+          "hits": 2,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 2
+          },
+          "searched": []
+        },
+        "labels_searched": 0,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "cb0d429bfecedb3e84142d9e86ef2c9c908a90c91ccd89ea0a965ad609322fa8"
+        },
+        "proof_bytes": 2066135
+      },
+      "repair": {
+        "status": 0,
+        "wall_s": 0.138662,
+        "cpu_s": 0.139762,
+        "user_s": 0.119889,
+        "system_s": 0.019873,
+        "samples": 3,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 64.484,
+        "maxrss_mib": 48.812,
+        "peak_mib": 64.484,
+        "load": [
+          20.57763671875,
+          25.03125,
+          21.18701171875
+        ],
+        "sources": {
+          "emit32.pel": "158fccc48ac28054105f62fe3948138f0541cc7099b876de208d8082f0f468ec",
+          "emit64.pel": "6fb9bfd0fa4d208cabb2a0877bf6b0a42ab4c255342b9c3ee244cd0a874ed69c",
+          "gap.pel": "f5469e74abcbb68513d1930c85864ca98c2320f2bfda5501f93e08dde7624309",
+          "header.pel": "3a5dfa86fcc8d99bc0fc3cf38f939c48cf918346f90b883012d553d860921a19",
+          "main.pel": "d9558326cdfc024bb222bccc68d46f1a1bc4e8a950e27684f8ff418271d99ada",
+          "pel.toml": "c82d2b7dbc727a00cf37d6db9c773d5916c4ffc3d040101753c5f2add46510e8",
+          "send16.pel": "56f45779871341201210d306a6f8390ffa4a5a29035b117a577547329fad5cd0",
+          "send32.pel": "b91603527f3b54f77950abb017a09612397d2075e217308548d4d45fc84538d4",
+          "send64.pel": "72d8a4c23e5a23651810687f34afa54bcd13d5d3f7e231a43b7e3606b6439e4c",
+          "two.pel": "c89335c6c4ba3c6dbe6f57f32bcc98e3839c084cab532dda0370772ae1a10a80"
+        },
+        "rebindings": {
+          "kept": [],
+          "changed": [],
+          "wall_sum_s": 0.0
+        },
+        "prover_processes": 1,
+        "load_libraries_s": 0.014,
+        "prover_wall_sum_s": 0.077,
+        "proofs": {
+          "count": 7,
+          "hits": 6,
+          "rate": 0.8571428571428571,
+          "statuses": {
+            "proved": 1,
+            "unchanged": 6
+          },
+          "searched": [
+            "stores"
+          ]
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 1,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 1
+          },
+          "searched": []
+        },
+        "auxiliary": {
+          "count": 2,
+          "hits": 2,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 2
+          },
+          "searched": []
+        },
+        "labels_searched": 0,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "11eb9f05ab55cfb9a0affc45ed6c319c04d2c57833482b82c24916a8c3960304"
+        },
+        "proof_bytes": 1928494
+      },
+      "invalid": {
+        "status": 1,
+        "wall_s": 0.346018,
+        "cpu_s": 0.352095,
+        "user_s": 0.318174,
+        "system_s": 0.033921,
+        "samples": 7,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 86.375,
+        "maxrss_mib": 69.812,
+        "peak_mib": 86.375,
+        "load": [
+          20.57763671875,
+          25.03125,
+          21.18701171875
+        ],
+        "sources": {
+          "emit32.pel": "158fccc48ac28054105f62fe3948138f0541cc7099b876de208d8082f0f468ec",
+          "emit64.pel": "6fb9bfd0fa4d208cabb2a0877bf6b0a42ab4c255342b9c3ee244cd0a874ed69c",
+          "gap.pel": "f5469e74abcbb68513d1930c85864ca98c2320f2bfda5501f93e08dde7624309",
+          "header.pel": "3a5dfa86fcc8d99bc0fc3cf38f939c48cf918346f90b883012d553d860921a19",
+          "main.pel": "de294dc44cba5ccdac24f9890f1cb33107c8e612598c7a060d6154a2b6ad8fb0",
+          "pel.toml": "c82d2b7dbc727a00cf37d6db9c773d5916c4ffc3d040101753c5f2add46510e8",
+          "send16.pel": "56f45779871341201210d306a6f8390ffa4a5a29035b117a577547329fad5cd0",
+          "send32.pel": "b91603527f3b54f77950abb017a09612397d2075e217308548d4d45fc84538d4",
+          "send64.pel": "72d8a4c23e5a23651810687f34afa54bcd13d5d3f7e231a43b7e3606b6439e4c",
+          "two.pel": "c89335c6c4ba3c6dbe6f57f32bcc98e3839c084cab532dda0370772ae1a10a80"
+        },
+        "rebindings": {
+          "kept": [],
+          "changed": [],
+          "wall_sum_s": 0.0
+        },
+        "prover_processes": 2,
+        "load_libraries_s": 0.032,
+        "prover_wall_sum_s": 0.273,
+        "proofs": {
+          "count": 5,
+          "hits": 3,
+          "rate": 0.6,
+          "statuses": {
+            "failed": 1,
+            "proved": 1,
+            "unchanged": 3
+          },
+          "searched": [
+            "main_body",
+            "main_code"
+          ]
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "failed": 1
+          },
+          "searched": [
+            "main"
+          ]
+        },
+        "auxiliary": {
+          "count": 0,
+          "hits": 0,
+          "rate": null,
+          "statuses": {},
+          "searched": []
+        },
+        "labels_searched": 0,
+        "labels_replayed": 0
+      },
+      "short": {
+        "status": 1,
+        "wall_s": 0.203976,
+        "cpu_s": 0.206388,
+        "user_s": 0.171768,
+        "system_s": 0.03462,
+        "samples": 4,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 45.812,
+        "maxrss_mib": 38.562,
+        "peak_mib": 45.812,
+        "load": [
+          20.57763671875,
+          25.03125,
+          21.18701171875
+        ],
+        "sources": {
+          "emit32.pel": "158fccc48ac28054105f62fe3948138f0541cc7099b876de208d8082f0f468ec",
+          "emit64.pel": "6fb9bfd0fa4d208cabb2a0877bf6b0a42ab4c255342b9c3ee244cd0a874ed69c",
+          "gap.pel": "f5469e74abcbb68513d1930c85864ca98c2320f2bfda5501f93e08dde7624309",
+          "header.pel": "3a5dfa86fcc8d99bc0fc3cf38f939c48cf918346f90b883012d553d860921a19",
+          "main.pel": "f2252537e1920bb167bcc129080f1a08d73f66191e43353c833cea9421c0f873",
+          "pel.toml": "c82d2b7dbc727a00cf37d6db9c773d5916c4ffc3d040101753c5f2add46510e8",
+          "send16.pel": "56f45779871341201210d306a6f8390ffa4a5a29035b117a577547329fad5cd0",
+          "send32.pel": "b91603527f3b54f77950abb017a09612397d2075e217308548d4d45fc84538d4",
+          "send64.pel": "72d8a4c23e5a23651810687f34afa54bcd13d5d3f7e231a43b7e3606b6439e4c",
+          "two.pel": "c89335c6c4ba3c6dbe6f57f32bcc98e3839c084cab532dda0370772ae1a10a80"
+        },
+        "rebindings": {
+          "kept": [
+            "main_shape"
+          ],
+          "changed": [],
+          "wall_sum_s": 0.006698
+        },
+        "prover_processes": 3,
+        "load_libraries_s": 0.046,
+        "prover_wall_sum_s": 0.124,
+        "proofs": {
+          "count": 5,
+          "hits": 2,
+          "rate": 0.4,
+          "statuses": {
+            "failed": 1,
+            "kept": 1,
+            "proved": 2,
+            "unchanged": 1
+          },
+          "searched": [
+            "main_body",
+            "main_code",
+            "main_face"
+          ]
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "failed": 1
+          },
+          "searched": [
+            "main"
+          ]
+        },
+        "auxiliary": {
+          "count": 0,
+          "hits": 0,
+          "rate": null,
+          "statuses": {},
+          "searched": []
+        },
+        "labels_searched": 0,
+        "labels_replayed": 0
+      },
+      "restore": {
+        "status": 0,
+        "wall_s": 0.070813,
+        "cpu_s": 0.067343,
+        "user_s": 0.049059,
+        "system_s": 0.018284,
+        "samples": 2,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 16.453,
+        "maxrss_mib": 16.484,
+        "peak_mib": 16.484,
+        "load": [
+          20.57763671875,
+          25.03125,
+          21.18701171875
+        ],
+        "sources": {
+          "emit32.pel": "158fccc48ac28054105f62fe3948138f0541cc7099b876de208d8082f0f468ec",
+          "emit64.pel": "6fb9bfd0fa4d208cabb2a0877bf6b0a42ab4c255342b9c3ee244cd0a874ed69c",
+          "gap.pel": "f5469e74abcbb68513d1930c85864ca98c2320f2bfda5501f93e08dde7624309",
+          "header.pel": "3a5dfa86fcc8d99bc0fc3cf38f939c48cf918346f90b883012d553d860921a19",
+          "main.pel": "d9558326cdfc024bb222bccc68d46f1a1bc4e8a950e27684f8ff418271d99ada",
+          "pel.toml": "c82d2b7dbc727a00cf37d6db9c773d5916c4ffc3d040101753c5f2add46510e8",
+          "send16.pel": "56f45779871341201210d306a6f8390ffa4a5a29035b117a577547329fad5cd0",
+          "send32.pel": "b91603527f3b54f77950abb017a09612397d2075e217308548d4d45fc84538d4",
+          "send64.pel": "72d8a4c23e5a23651810687f34afa54bcd13d5d3f7e231a43b7e3606b6439e4c",
+          "two.pel": "c89335c6c4ba3c6dbe6f57f32bcc98e3839c084cab532dda0370772ae1a10a80"
+        },
+        "rebindings": {
+          "kept": [],
+          "changed": [],
+          "wall_sum_s": 0.0
+        },
+        "prover_processes": 0,
+        "load_libraries_s": 0,
+        "prover_wall_sum_s": 0,
+        "proofs": {
+          "count": 6,
+          "hits": 6,
+          "rate": 1.0,
+          "statuses": {
+            "shared": 5,
+            "unchanged": 1
+          },
+          "searched": []
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 1,
+          "rate": 1.0,
+          "statuses": {
+            "shared": 1
+          },
+          "searched": []
+        },
+        "auxiliary": {
+          "count": 2,
+          "hits": 2,
+          "rate": 1.0,
+          "statuses": {
+            "shared": 2
+          },
+          "searched": []
+        },
+        "labels_searched": 0,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "11eb9f05ab55cfb9a0affc45ed6c319c04d2c57833482b82c24916a8c3960304"
+        },
+        "proof_bytes": 1928494
+      },
+      "replay": {
+        "status": 0,
+        "wall_s": 1.520399,
+        "cpu_s": 1.748195,
+        "user_s": 1.555782,
+        "system_s": 0.192413,
+        "samples": 25,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 142.438,
+        "maxrss_mib": 96.734,
+        "peak_mib": 142.438,
+        "load": [
+          20.57763671875,
+          25.03125,
+          21.18701171875
+        ],
+        "replay": "checked: 30 traces, 2829163 inferences, 77091046 bytes by check.go; 0 traces, 0 inferences, 0 bytes by check.py; unchecked: 0",
+        "sources": {
+          "emit32.pel": "158fccc48ac28054105f62fe3948138f0541cc7099b876de208d8082f0f468ec",
+          "emit64.pel": "6fb9bfd0fa4d208cabb2a0877bf6b0a42ab4c255342b9c3ee244cd0a874ed69c",
+          "gap.pel": "f5469e74abcbb68513d1930c85864ca98c2320f2bfda5501f93e08dde7624309",
+          "header.pel": "3a5dfa86fcc8d99bc0fc3cf38f939c48cf918346f90b883012d553d860921a19",
+          "main.pel": "d9558326cdfc024bb222bccc68d46f1a1bc4e8a950e27684f8ff418271d99ada",
+          "pel.toml": "c82d2b7dbc727a00cf37d6db9c773d5916c4ffc3d040101753c5f2add46510e8",
+          "send16.pel": "56f45779871341201210d306a6f8390ffa4a5a29035b117a577547329fad5cd0",
+          "send32.pel": "b91603527f3b54f77950abb017a09612397d2075e217308548d4d45fc84538d4",
+          "send64.pel": "72d8a4c23e5a23651810687f34afa54bcd13d5d3f7e231a43b7e3606b6439e4c",
+          "two.pel": "c89335c6c4ba3c6dbe6f57f32bcc98e3839c084cab532dda0370772ae1a10a80"
+        }
+      }
+    },
+    {
+      "bootstrap": {
+        "status": 0,
+        "wall_s": 5.943201,
+        "cpu_s": 6.036741,
+        "user_s": 5.553381,
+        "system_s": 0.48336,
+        "samples": 101,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 269.062,
+        "maxrss_mib": 254.406,
+        "peak_mib": 269.062,
+        "load": [
+          19.25,
+          24.681640625,
+          21.0859375
+        ],
+        "sources": {
+          "main.pel": "99fb81ff682d80fcdd423ea9b754536061bebc031a3b618ef85081cccbde7ccf",
+          "pel.toml": "1454e8aab720e2360f3cfb72c7690413f8190638f86f7d8ee2459cded7b169e7"
+        },
+        "rebindings": {
+          "kept": [],
+          "changed": [],
+          "wall_sum_s": 0.0
+        },
+        "prover_processes": 31,
+        "load_libraries_s": 0.404,
+        "prover_wall_sum_s": 5.371,
+        "proofs": {
+          "count": 29,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 29
+          },
+          "searched": [
+            "arm",
+            "calls",
+            "closing",
+            "conv",
+            "count",
+            "decoding",
+            "direct",
+            "ends",
+            "function",
+            "grow",
+            "image",
+            "layout",
+            "link",
+            "links",
+            "logic",
+            "machine",
+            "main_body",
+            "main_code",
+            "main_face",
+            "main_shape",
+            "meets2",
+            "modular",
+            "pieces",
+            "program",
+            "program",
+            "sep",
+            "vocab_digits",
+            "x86",
+            "xprogram"
+          ]
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 1
+          },
+          "searched": [
+            "main"
+          ]
+        },
+        "auxiliary": {
+          "count": 1,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 1
+          },
+          "searched": [
+            "main_facts"
+          ]
+        },
+        "labels_searched": 1,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "d5cbbd373c73c828e5beb5fb2df91a56066ccb7ad70fed81af4d285e4decb393",
+          "x86_64-function": "accecba762116532de10ac30681ff4b25ad91fe217568ec41c8ffd67b9ef2bcf"
+        },
+        "proof_bytes": 1474742
+      },
+      "packed": {
+        "status": 0,
+        "wall_s": 0.72342,
+        "cpu_s": 0.73085,
+        "user_s": 0.627114,
+        "system_s": 0.103736,
+        "samples": 13,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 60.766,
+        "maxrss_mib": 45.562,
+        "peak_mib": 60.766,
+        "load": [
+          18.02880859375,
+          24.337890625,
+          20.9853515625
+        ],
+        "sources": {
+          "emit32.pel": "158fccc48ac28054105f62fe3948138f0541cc7099b876de208d8082f0f468ec",
+          "emit64.pel": "6fb9bfd0fa4d208cabb2a0877bf6b0a42ab4c255342b9c3ee244cd0a874ed69c",
+          "gap.pel": "f5469e74abcbb68513d1930c85864ca98c2320f2bfda5501f93e08dde7624309",
+          "header.pel": "3a5dfa86fcc8d99bc0fc3cf38f939c48cf918346f90b883012d553d860921a19",
+          "main.pel": "d9558326cdfc024bb222bccc68d46f1a1bc4e8a950e27684f8ff418271d99ada",
+          "pel.toml": "c82d2b7dbc727a00cf37d6db9c773d5916c4ffc3d040101753c5f2add46510e8",
+          "send16.pel": "56f45779871341201210d306a6f8390ffa4a5a29035b117a577547329fad5cd0",
+          "send32.pel": "b91603527f3b54f77950abb017a09612397d2075e217308548d4d45fc84538d4",
+          "send64.pel": "72d8a4c23e5a23651810687f34afa54bcd13d5d3f7e231a43b7e3606b6439e4c",
+          "two.pel": "c89335c6c4ba3c6dbe6f57f32bcc98e3839c084cab532dda0370772ae1a10a80"
+        },
+        "rebindings": {
+          "kept": [],
+          "changed": [],
+          "wall_sum_s": 0.0
+        },
+        "prover_processes": 8,
+        "load_libraries_s": 0.121,
+        "prover_wall_sum_s": 0.399,
+        "proofs": {
+          "count": 25,
+          "hits": 19,
+          "rate": 0.76,
+          "statuses": {
+            "proved": 6,
+            "shared": 1,
+            "unchanged": 18
+          },
+          "searched": [
+            "main_body",
+            "main_code",
+            "main_face",
+            "main_shape",
+            "program",
+            "written"
+          ]
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 1
+          },
+          "searched": [
+            "main"
+          ]
+        },
+        "auxiliary": {
+          "count": 2,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 2
+          },
+          "searched": [
+            "main_facts",
+            "main_steps"
+          ]
+        },
+        "labels_searched": 1,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "0d53e5596676fedbc45b7a49955b5aca34ff45176089bf519c1b1812d5758414"
+        },
+        "proof_bytes": 1853288
+      },
+      "stores": {
+        "status": 0,
+        "wall_s": 0.556935,
+        "cpu_s": 0.562677,
+        "user_s": 0.474936,
+        "system_s": 0.087741,
+        "samples": 10,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 65.312,
+        "maxrss_mib": 49.547,
+        "peak_mib": 65.312,
+        "load": [
+          18.02880859375,
+          24.337890625,
+          20.9853515625
+        ],
+        "sources": {
+          "emit32.pel": "158fccc48ac28054105f62fe3948138f0541cc7099b876de208d8082f0f468ec",
+          "emit64.pel": "6fb9bfd0fa4d208cabb2a0877bf6b0a42ab4c255342b9c3ee244cd0a874ed69c",
+          "gap.pel": "f5469e74abcbb68513d1930c85864ca98c2320f2bfda5501f93e08dde7624309",
+          "header.pel": "3a5dfa86fcc8d99bc0fc3cf38f939c48cf918346f90b883012d553d860921a19",
+          "main.pel": "d9558326cdfc024bb222bccc68d46f1a1bc4e8a950e27684f8ff418271d99ada",
+          "pel.toml": "c82d2b7dbc727a00cf37d6db9c773d5916c4ffc3d040101753c5f2add46510e8",
+          "send16.pel": "56f45779871341201210d306a6f8390ffa4a5a29035b117a577547329fad5cd0",
+          "send32.pel": "b91603527f3b54f77950abb017a09612397d2075e217308548d4d45fc84538d4",
+          "send64.pel": "72d8a4c23e5a23651810687f34afa54bcd13d5d3f7e231a43b7e3606b6439e4c",
+          "two.pel": "c89335c6c4ba3c6dbe6f57f32bcc98e3839c084cab532dda0370772ae1a10a80"
+        },
+        "rebindings": {
+          "kept": [],
+          "changed": [],
+          "wall_sum_s": 0.0
+        },
+        "prover_processes": 7,
+        "load_libraries_s": 0.108,
+        "prover_wall_sum_s": 0.436,
+        "proofs": {
+          "count": 8,
+          "hits": 3,
+          "rate": 0.375,
+          "statuses": {
+            "proved": 5,
+            "unchanged": 3
+          },
+          "searched": [
+            "main_body",
+            "main_code",
+            "packed",
+            "program",
+            "stores"
+          ]
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 1
+          },
+          "searched": [
+            "main"
+          ]
+        },
+        "auxiliary": {
+          "count": 2,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 2
+          },
+          "searched": [
+            "main_facts",
+            "main_steps"
+          ]
+        },
+        "labels_searched": 1,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "11eb9f05ab55cfb9a0affc45ed6c319c04d2c57833482b82c24916a8c3960304"
+        },
+        "proof_bytes": 1928494
+      },
+      "repeat": {
+        "status": 0,
+        "wall_s": 0.045946,
+        "cpu_s": 0.045538,
+        "user_s": 0.037106,
+        "system_s": 0.008432,
+        "samples": 1,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 0.609,
+        "maxrss_mib": 16.312,
+        "peak_mib": 16.312,
+        "load": [
+          18.02880859375,
+          24.337890625,
+          20.9853515625
+        ],
+        "sources": {
+          "emit32.pel": "158fccc48ac28054105f62fe3948138f0541cc7099b876de208d8082f0f468ec",
+          "emit64.pel": "6fb9bfd0fa4d208cabb2a0877bf6b0a42ab4c255342b9c3ee244cd0a874ed69c",
+          "gap.pel": "f5469e74abcbb68513d1930c85864ca98c2320f2bfda5501f93e08dde7624309",
+          "header.pel": "3a5dfa86fcc8d99bc0fc3cf38f939c48cf918346f90b883012d553d860921a19",
+          "main.pel": "d9558326cdfc024bb222bccc68d46f1a1bc4e8a950e27684f8ff418271d99ada",
+          "pel.toml": "c82d2b7dbc727a00cf37d6db9c773d5916c4ffc3d040101753c5f2add46510e8",
+          "send16.pel": "56f45779871341201210d306a6f8390ffa4a5a29035b117a577547329fad5cd0",
+          "send32.pel": "b91603527f3b54f77950abb017a09612397d2075e217308548d4d45fc84538d4",
+          "send64.pel": "72d8a4c23e5a23651810687f34afa54bcd13d5d3f7e231a43b7e3606b6439e4c",
+          "two.pel": "c89335c6c4ba3c6dbe6f57f32bcc98e3839c084cab532dda0370772ae1a10a80"
+        },
+        "rebindings": {
+          "kept": [],
+          "changed": [],
+          "wall_sum_s": 0.0
+        },
+        "prover_processes": 0,
+        "load_libraries_s": 0,
+        "prover_wall_sum_s": 0,
+        "proofs": {
+          "count": 6,
+          "hits": 6,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 6
+          },
+          "searched": []
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 1,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 1
+          },
+          "searched": []
+        },
+        "auxiliary": {
+          "count": 2,
+          "hits": 2,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 2
+          },
+          "searched": []
+        },
+        "labels_searched": 0,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "11eb9f05ab55cfb9a0affc45ed6c319c04d2c57833482b82c24916a8c3960304"
+        },
+        "proof_bytes": 1928494
+      },
+      "undo": {
+        "status": 0,
+        "wall_s": 0.069505,
+        "cpu_s": 0.063805,
+        "user_s": 0.045282,
+        "system_s": 0.018523,
+        "samples": 2,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 16.594,
+        "maxrss_mib": 16.594,
+        "peak_mib": 16.594,
+        "load": [
+          18.02880859375,
+          24.337890625,
+          20.9853515625
+        ],
+        "sources": {
+          "emit32.pel": "158fccc48ac28054105f62fe3948138f0541cc7099b876de208d8082f0f468ec",
+          "emit64.pel": "6fb9bfd0fa4d208cabb2a0877bf6b0a42ab4c255342b9c3ee244cd0a874ed69c",
+          "gap.pel": "f5469e74abcbb68513d1930c85864ca98c2320f2bfda5501f93e08dde7624309",
+          "header.pel": "3a5dfa86fcc8d99bc0fc3cf38f939c48cf918346f90b883012d553d860921a19",
+          "main.pel": "d9558326cdfc024bb222bccc68d46f1a1bc4e8a950e27684f8ff418271d99ada",
+          "pel.toml": "c82d2b7dbc727a00cf37d6db9c773d5916c4ffc3d040101753c5f2add46510e8",
+          "send16.pel": "56f45779871341201210d306a6f8390ffa4a5a29035b117a577547329fad5cd0",
+          "send32.pel": "b91603527f3b54f77950abb017a09612397d2075e217308548d4d45fc84538d4",
+          "send64.pel": "72d8a4c23e5a23651810687f34afa54bcd13d5d3f7e231a43b7e3606b6439e4c",
+          "two.pel": "c89335c6c4ba3c6dbe6f57f32bcc98e3839c084cab532dda0370772ae1a10a80"
+        },
+        "rebindings": {
+          "kept": [],
+          "changed": [],
+          "wall_sum_s": 0.0
+        },
+        "prover_processes": 0,
+        "load_libraries_s": 0,
+        "prover_wall_sum_s": 0,
+        "proofs": {
+          "count": 6,
+          "hits": 6,
+          "rate": 1.0,
+          "statuses": {
+            "shared": 3,
+            "unchanged": 3
+          },
+          "searched": []
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 1,
+          "rate": 1.0,
+          "statuses": {
+            "shared": 1
+          },
+          "searched": []
+        },
+        "auxiliary": {
+          "count": 2,
+          "hits": 2,
+          "rate": 1.0,
+          "statuses": {
+            "shared": 2
+          },
+          "searched": []
+        },
+        "labels_searched": 0,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "0d53e5596676fedbc45b7a49955b5aca34ff45176089bf519c1b1812d5758414"
+        },
+        "proof_bytes": 1853288
+      },
+      "redo": {
+        "status": 0,
+        "wall_s": 0.067894,
+        "cpu_s": 0.067226,
+        "user_s": 0.048715,
+        "system_s": 0.018511,
+        "samples": 2,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 16.641,
+        "maxrss_mib": 16.656,
+        "peak_mib": 16.656,
+        "load": [
+          18.02880859375,
+          24.337890625,
+          20.9853515625
+        ],
+        "sources": {
+          "emit32.pel": "158fccc48ac28054105f62fe3948138f0541cc7099b876de208d8082f0f468ec",
+          "emit64.pel": "6fb9bfd0fa4d208cabb2a0877bf6b0a42ab4c255342b9c3ee244cd0a874ed69c",
+          "gap.pel": "f5469e74abcbb68513d1930c85864ca98c2320f2bfda5501f93e08dde7624309",
+          "header.pel": "3a5dfa86fcc8d99bc0fc3cf38f939c48cf918346f90b883012d553d860921a19",
+          "main.pel": "d9558326cdfc024bb222bccc68d46f1a1bc4e8a950e27684f8ff418271d99ada",
+          "pel.toml": "c82d2b7dbc727a00cf37d6db9c773d5916c4ffc3d040101753c5f2add46510e8",
+          "send16.pel": "56f45779871341201210d306a6f8390ffa4a5a29035b117a577547329fad5cd0",
+          "send32.pel": "b91603527f3b54f77950abb017a09612397d2075e217308548d4d45fc84538d4",
+          "send64.pel": "72d8a4c23e5a23651810687f34afa54bcd13d5d3f7e231a43b7e3606b6439e4c",
+          "two.pel": "c89335c6c4ba3c6dbe6f57f32bcc98e3839c084cab532dda0370772ae1a10a80"
+        },
+        "rebindings": {
+          "kept": [],
+          "changed": [],
+          "wall_sum_s": 0.0
+        },
+        "prover_processes": 0,
+        "load_libraries_s": 0,
+        "prover_wall_sum_s": 0,
+        "proofs": {
+          "count": 6,
+          "hits": 6,
+          "rate": 1.0,
+          "statuses": {
+            "shared": 3,
+            "unchanged": 3
+          },
+          "searched": []
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 1,
+          "rate": 1.0,
+          "statuses": {
+            "shared": 1
+          },
+          "searched": []
+        },
+        "auxiliary": {
+          "count": 2,
+          "hits": 2,
+          "rate": 1.0,
+          "statuses": {
+            "shared": 2
+          },
+          "searched": []
+        },
+        "labels_searched": 0,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "11eb9f05ab55cfb9a0affc45ed6c319c04d2c57833482b82c24916a8c3960304"
+        },
+        "proof_bytes": 1928494
+      },
+      "reuse": {
+        "status": 0,
+        "wall_s": 0.485287,
+        "cpu_s": 0.488979,
+        "user_s": 0.406166,
+        "system_s": 0.082813,
+        "samples": 9,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 62.812,
+        "maxrss_mib": 47.109,
+        "peak_mib": 62.812,
+        "load": [
+          18.02880859375,
+          24.337890625,
+          20.9853515625
+        ],
+        "sources": {
+          "emit16.pel": "cc67ab24d2bd8604c3fc1e4847b9f109a5ed61733886dde9ae43e48ef476cdae",
+          "emit32.pel": "158fccc48ac28054105f62fe3948138f0541cc7099b876de208d8082f0f468ec",
+          "emit64.pel": "6fb9bfd0fa4d208cabb2a0877bf6b0a42ab4c255342b9c3ee244cd0a874ed69c",
+          "gap.pel": "f5469e74abcbb68513d1930c85864ca98c2320f2bfda5501f93e08dde7624309",
+          "header.pel": "3a5dfa86fcc8d99bc0fc3cf38f939c48cf918346f90b883012d553d860921a19",
+          "main.pel": "ba99661f9cd2822c47724dcef75155dc3792cf5cd45bde9614f80886d27529ad",
+          "pel.toml": "c82d2b7dbc727a00cf37d6db9c773d5916c4ffc3d040101753c5f2add46510e8",
+          "send16.pel": "56f45779871341201210d306a6f8390ffa4a5a29035b117a577547329fad5cd0",
+          "send32.pel": "b91603527f3b54f77950abb017a09612397d2075e217308548d4d45fc84538d4",
+          "two.pel": "c89335c6c4ba3c6dbe6f57f32bcc98e3839c084cab532dda0370772ae1a10a80"
+        },
+        "rebindings": {
+          "kept": [],
+          "changed": [],
+          "wall_sum_s": 0.0
+        },
+        "prover_processes": 7,
+        "load_libraries_s": 0.11,
+        "prover_wall_sum_s": 0.368,
+        "proofs": {
+          "count": 6,
+          "hits": 1,
+          "rate": 0.16666666666666666,
+          "statuses": {
+            "proved": 5,
+            "shared": 1
+          },
+          "searched": [
+            "main_body",
+            "main_code",
+            "main_face",
+            "main_shape",
+            "program"
+          ]
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 1
+          },
+          "searched": [
+            "main"
+          ]
+        },
+        "auxiliary": {
+          "count": 2,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "proved": 2
+          },
+          "searched": [
+            "main_facts",
+            "main_steps"
+          ]
+        },
+        "labels_searched": 1,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "cb0d429bfecedb3e84142d9e86ef2c9c908a90c91ccd89ea0a965ad609322fa8"
+        },
+        "proof_bytes": 2066135
+      },
+      "recover": {
+        "status": 0,
+        "wall_s": 0.134785,
+        "cpu_s": 0.136396,
+        "user_s": 0.115634,
+        "system_s": 0.020762,
+        "samples": 3,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 64.312,
+        "maxrss_mib": 48.5,
+        "peak_mib": 64.312,
+        "load": [
+          18.02880859375,
+          24.337890625,
+          20.9853515625
+        ],
+        "sources": {
+          "emit16.pel": "cc67ab24d2bd8604c3fc1e4847b9f109a5ed61733886dde9ae43e48ef476cdae",
+          "emit32.pel": "158fccc48ac28054105f62fe3948138f0541cc7099b876de208d8082f0f468ec",
+          "emit64.pel": "6fb9bfd0fa4d208cabb2a0877bf6b0a42ab4c255342b9c3ee244cd0a874ed69c",
+          "gap.pel": "f5469e74abcbb68513d1930c85864ca98c2320f2bfda5501f93e08dde7624309",
+          "header.pel": "3a5dfa86fcc8d99bc0fc3cf38f939c48cf918346f90b883012d553d860921a19",
+          "main.pel": "ba99661f9cd2822c47724dcef75155dc3792cf5cd45bde9614f80886d27529ad",
+          "pel.toml": "c82d2b7dbc727a00cf37d6db9c773d5916c4ffc3d040101753c5f2add46510e8",
+          "send16.pel": "56f45779871341201210d306a6f8390ffa4a5a29035b117a577547329fad5cd0",
+          "send32.pel": "b91603527f3b54f77950abb017a09612397d2075e217308548d4d45fc84538d4",
+          "two.pel": "c89335c6c4ba3c6dbe6f57f32bcc98e3839c084cab532dda0370772ae1a10a80"
+        },
+        "rebindings": {
+          "kept": [],
+          "changed": [],
+          "wall_sum_s": 0.0
+        },
+        "prover_processes": 1,
+        "load_libraries_s": 0.014,
+        "prover_wall_sum_s": 0.079,
+        "proofs": {
+          "count": 7,
+          "hits": 6,
+          "rate": 0.8571428571428571,
+          "statuses": {
+            "proved": 1,
+            "unchanged": 6
+          },
+          "searched": [
+            "stores"
+          ]
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 1,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 1
+          },
+          "searched": []
+        },
+        "auxiliary": {
+          "count": 2,
+          "hits": 2,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 2
+          },
+          "searched": []
+        },
+        "labels_searched": 0,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "cb0d429bfecedb3e84142d9e86ef2c9c908a90c91ccd89ea0a965ad609322fa8"
+        },
+        "proof_bytes": 2066135
+      },
+      "repair": {
+        "status": 0,
+        "wall_s": 0.136914,
+        "cpu_s": 0.138618,
+        "user_s": 0.117414,
+        "system_s": 0.021204,
+        "samples": 3,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 65.109,
+        "maxrss_mib": 49.375,
+        "peak_mib": 65.109,
+        "load": [
+          18.02880859375,
+          24.337890625,
+          20.9853515625
+        ],
+        "sources": {
+          "emit32.pel": "158fccc48ac28054105f62fe3948138f0541cc7099b876de208d8082f0f468ec",
+          "emit64.pel": "6fb9bfd0fa4d208cabb2a0877bf6b0a42ab4c255342b9c3ee244cd0a874ed69c",
+          "gap.pel": "f5469e74abcbb68513d1930c85864ca98c2320f2bfda5501f93e08dde7624309",
+          "header.pel": "3a5dfa86fcc8d99bc0fc3cf38f939c48cf918346f90b883012d553d860921a19",
+          "main.pel": "d9558326cdfc024bb222bccc68d46f1a1bc4e8a950e27684f8ff418271d99ada",
+          "pel.toml": "c82d2b7dbc727a00cf37d6db9c773d5916c4ffc3d040101753c5f2add46510e8",
+          "send16.pel": "56f45779871341201210d306a6f8390ffa4a5a29035b117a577547329fad5cd0",
+          "send32.pel": "b91603527f3b54f77950abb017a09612397d2075e217308548d4d45fc84538d4",
+          "send64.pel": "72d8a4c23e5a23651810687f34afa54bcd13d5d3f7e231a43b7e3606b6439e4c",
+          "two.pel": "c89335c6c4ba3c6dbe6f57f32bcc98e3839c084cab532dda0370772ae1a10a80"
+        },
+        "rebindings": {
+          "kept": [],
+          "changed": [],
+          "wall_sum_s": 0.0
+        },
+        "prover_processes": 1,
+        "load_libraries_s": 0.014,
+        "prover_wall_sum_s": 0.076,
+        "proofs": {
+          "count": 7,
+          "hits": 6,
+          "rate": 0.8571428571428571,
+          "statuses": {
+            "proved": 1,
+            "unchanged": 6
+          },
+          "searched": [
+            "stores"
+          ]
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 1,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 1
+          },
+          "searched": []
+        },
+        "auxiliary": {
+          "count": 2,
+          "hits": 2,
+          "rate": 1.0,
+          "statuses": {
+            "unchanged": 2
+          },
+          "searched": []
+        },
+        "labels_searched": 0,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "11eb9f05ab55cfb9a0affc45ed6c319c04d2c57833482b82c24916a8c3960304"
+        },
+        "proof_bytes": 1928494
+      },
+      "invalid": {
+        "status": 1,
+        "wall_s": 0.348128,
+        "cpu_s": 0.354397,
+        "user_s": 0.319732,
+        "system_s": 0.034665,
+        "samples": 7,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 86.031,
+        "maxrss_mib": 69.75,
+        "peak_mib": 86.031,
+        "load": [
+          18.02880859375,
+          24.337890625,
+          20.9853515625
+        ],
+        "sources": {
+          "emit32.pel": "158fccc48ac28054105f62fe3948138f0541cc7099b876de208d8082f0f468ec",
+          "emit64.pel": "6fb9bfd0fa4d208cabb2a0877bf6b0a42ab4c255342b9c3ee244cd0a874ed69c",
+          "gap.pel": "f5469e74abcbb68513d1930c85864ca98c2320f2bfda5501f93e08dde7624309",
+          "header.pel": "3a5dfa86fcc8d99bc0fc3cf38f939c48cf918346f90b883012d553d860921a19",
+          "main.pel": "de294dc44cba5ccdac24f9890f1cb33107c8e612598c7a060d6154a2b6ad8fb0",
+          "pel.toml": "c82d2b7dbc727a00cf37d6db9c773d5916c4ffc3d040101753c5f2add46510e8",
+          "send16.pel": "56f45779871341201210d306a6f8390ffa4a5a29035b117a577547329fad5cd0",
+          "send32.pel": "b91603527f3b54f77950abb017a09612397d2075e217308548d4d45fc84538d4",
+          "send64.pel": "72d8a4c23e5a23651810687f34afa54bcd13d5d3f7e231a43b7e3606b6439e4c",
+          "two.pel": "c89335c6c4ba3c6dbe6f57f32bcc98e3839c084cab532dda0370772ae1a10a80"
+        },
+        "rebindings": {
+          "kept": [],
+          "changed": [],
+          "wall_sum_s": 0.0
+        },
+        "prover_processes": 2,
+        "load_libraries_s": 0.032,
+        "prover_wall_sum_s": 0.277,
+        "proofs": {
+          "count": 5,
+          "hits": 3,
+          "rate": 0.6,
+          "statuses": {
+            "failed": 1,
+            "proved": 1,
+            "unchanged": 3
+          },
+          "searched": [
+            "main_body",
+            "main_code"
+          ]
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "failed": 1
+          },
+          "searched": [
+            "main"
+          ]
+        },
+        "auxiliary": {
+          "count": 0,
+          "hits": 0,
+          "rate": null,
+          "statuses": {},
+          "searched": []
+        },
+        "labels_searched": 0,
+        "labels_replayed": 0
+      },
+      "short": {
+        "status": 1,
+        "wall_s": 0.20625,
+        "cpu_s": 0.208744,
+        "user_s": 0.172354,
+        "system_s": 0.03639,
+        "samples": 4,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 40.078,
+        "maxrss_mib": 38.516,
+        "peak_mib": 40.078,
+        "load": [
+          18.02880859375,
+          24.337890625,
+          20.9853515625
+        ],
+        "sources": {
+          "emit32.pel": "158fccc48ac28054105f62fe3948138f0541cc7099b876de208d8082f0f468ec",
+          "emit64.pel": "6fb9bfd0fa4d208cabb2a0877bf6b0a42ab4c255342b9c3ee244cd0a874ed69c",
+          "gap.pel": "f5469e74abcbb68513d1930c85864ca98c2320f2bfda5501f93e08dde7624309",
+          "header.pel": "3a5dfa86fcc8d99bc0fc3cf38f939c48cf918346f90b883012d553d860921a19",
+          "main.pel": "f2252537e1920bb167bcc129080f1a08d73f66191e43353c833cea9421c0f873",
+          "pel.toml": "c82d2b7dbc727a00cf37d6db9c773d5916c4ffc3d040101753c5f2add46510e8",
+          "send16.pel": "56f45779871341201210d306a6f8390ffa4a5a29035b117a577547329fad5cd0",
+          "send32.pel": "b91603527f3b54f77950abb017a09612397d2075e217308548d4d45fc84538d4",
+          "send64.pel": "72d8a4c23e5a23651810687f34afa54bcd13d5d3f7e231a43b7e3606b6439e4c",
+          "two.pel": "c89335c6c4ba3c6dbe6f57f32bcc98e3839c084cab532dda0370772ae1a10a80"
+        },
+        "rebindings": {
+          "kept": [
+            "main_shape"
+          ],
+          "changed": [],
+          "wall_sum_s": 0.006455
+        },
+        "prover_processes": 3,
+        "load_libraries_s": 0.046,
+        "prover_wall_sum_s": 0.126,
+        "proofs": {
+          "count": 5,
+          "hits": 2,
+          "rate": 0.4,
+          "statuses": {
+            "failed": 1,
+            "kept": 1,
+            "proved": 2,
+            "unchanged": 1
+          },
+          "searched": [
+            "main_body",
+            "main_code",
+            "main_face"
+          ]
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 0,
+          "rate": 0.0,
+          "statuses": {
+            "failed": 1
+          },
+          "searched": [
+            "main"
+          ]
+        },
+        "auxiliary": {
+          "count": 0,
+          "hits": 0,
+          "rate": null,
+          "statuses": {},
+          "searched": []
+        },
+        "labels_searched": 0,
+        "labels_replayed": 0
+      },
+      "restore": {
+        "status": 0,
+        "wall_s": 0.070555,
+        "cpu_s": 0.065345,
+        "user_s": 0.047684,
+        "system_s": 0.017661,
+        "samples": 2,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 16.719,
+        "maxrss_mib": 16.734,
+        "peak_mib": 16.734,
+        "load": [
+          18.02880859375,
+          24.337890625,
+          20.9853515625
+        ],
+        "sources": {
+          "emit32.pel": "158fccc48ac28054105f62fe3948138f0541cc7099b876de208d8082f0f468ec",
+          "emit64.pel": "6fb9bfd0fa4d208cabb2a0877bf6b0a42ab4c255342b9c3ee244cd0a874ed69c",
+          "gap.pel": "f5469e74abcbb68513d1930c85864ca98c2320f2bfda5501f93e08dde7624309",
+          "header.pel": "3a5dfa86fcc8d99bc0fc3cf38f939c48cf918346f90b883012d553d860921a19",
+          "main.pel": "d9558326cdfc024bb222bccc68d46f1a1bc4e8a950e27684f8ff418271d99ada",
+          "pel.toml": "c82d2b7dbc727a00cf37d6db9c773d5916c4ffc3d040101753c5f2add46510e8",
+          "send16.pel": "56f45779871341201210d306a6f8390ffa4a5a29035b117a577547329fad5cd0",
+          "send32.pel": "b91603527f3b54f77950abb017a09612397d2075e217308548d4d45fc84538d4",
+          "send64.pel": "72d8a4c23e5a23651810687f34afa54bcd13d5d3f7e231a43b7e3606b6439e4c",
+          "two.pel": "c89335c6c4ba3c6dbe6f57f32bcc98e3839c084cab532dda0370772ae1a10a80"
+        },
+        "rebindings": {
+          "kept": [],
+          "changed": [],
+          "wall_sum_s": 0.0
+        },
+        "prover_processes": 0,
+        "load_libraries_s": 0,
+        "prover_wall_sum_s": 0,
+        "proofs": {
+          "count": 6,
+          "hits": 6,
+          "rate": 1.0,
+          "statuses": {
+            "shared": 5,
+            "unchanged": 1
+          },
+          "searched": []
+        },
+        "bodies": {
+          "count": 1,
+          "hits": 1,
+          "rate": 1.0,
+          "statuses": {
+            "shared": 1
+          },
+          "searched": []
+        },
+        "auxiliary": {
+          "count": 2,
+          "hits": 2,
+          "rate": 1.0,
+          "statuses": {
+            "shared": 2
+          },
+          "searched": []
+        },
+        "labels_searched": 0,
+        "labels_replayed": 0,
+        "code": {
+          "arm64-function": "11eb9f05ab55cfb9a0affc45ed6c319c04d2c57833482b82c24916a8c3960304"
+        },
+        "proof_bytes": 1928494
+      },
+      "replay": {
+        "status": 0,
+        "wall_s": 1.525431,
+        "cpu_s": 1.750165,
+        "user_s": 1.554549,
+        "system_s": 0.195616,
+        "samples": 25,
+        "sample_interval_s": 0.05,
+        "group_rss_mib": 154.672,
+        "maxrss_mib": 108.719,
+        "peak_mib": 154.672,
+        "load": [
+          18.02880859375,
+          24.337890625,
+          20.9853515625
+        ],
+        "replay": "checked: 30 traces, 2829163 inferences, 77091046 bytes by check.go; 0 traces, 0 inferences, 0 bytes by check.py; unchecked: 0",
+        "sources": {
+          "emit32.pel": "158fccc48ac28054105f62fe3948138f0541cc7099b876de208d8082f0f468ec",
+          "emit64.pel": "6fb9bfd0fa4d208cabb2a0877bf6b0a42ab4c255342b9c3ee244cd0a874ed69c",
+          "gap.pel": "f5469e74abcbb68513d1930c85864ca98c2320f2bfda5501f93e08dde7624309",
+          "header.pel": "3a5dfa86fcc8d99bc0fc3cf38f939c48cf918346f90b883012d553d860921a19",
+          "main.pel": "d9558326cdfc024bb222bccc68d46f1a1bc4e8a950e27684f8ff418271d99ada",
+          "pel.toml": "c82d2b7dbc727a00cf37d6db9c773d5916c4ffc3d040101753c5f2add46510e8",
+          "send16.pel": "56f45779871341201210d306a6f8390ffa4a5a29035b117a577547329fad5cd0",
+          "send32.pel": "b91603527f3b54f77950abb017a09612397d2075e217308548d4d45fc84538d4",
+          "send64.pel": "72d8a4c23e5a23651810687f34afa54bcd13d5d3f7e231a43b7e3606b6439e4c",
+          "two.pel": "c89335c6c4ba3c6dbe6f57f32bcc98e3839c084cab532dda0370772ae1a10a80"
+        }
+      }
+    }
+  ],
+  "label": "stores",
+  "median": {
+    "bootstrap": {
+      "wall_s": 5.943201,
+      "cpu_s": 6.058968,
+      "peak_mib": 268.406,
+      "maxrss_mib": 253.109,
+      "group_rss_mib": 268.406,
+      "proofs": {
+        "hits": 0,
+        "count": 87,
+        "rate": 0.0
+      },
+      "bodies": {
+        "hits": 0,
+        "count": 3,
+        "rate": 0.0
+      },
+      "auxiliary": {
+        "hits": 0,
+        "count": 3,
+        "rate": 0.0
+      }
+    },
+    "packed": {
+      "wall_s": 0.72342,
+      "cpu_s": 0.73085,
+      "peak_mib": 60.953,
+      "maxrss_mib": 45.562,
+      "group_rss_mib": 60.953,
+      "proofs": {
+        "hits": 57,
+        "count": 75,
+        "rate": 0.76
+      },
+      "bodies": {
+        "hits": 0,
+        "count": 3,
+        "rate": 0.0
+      },
+      "auxiliary": {
+        "hits": 0,
+        "count": 6,
+        "rate": 0.0
+      }
+    },
+    "stores": {
+      "wall_s": 0.556935,
+      "cpu_s": 0.562677,
+      "peak_mib": 65.312,
+      "maxrss_mib": 49.75,
+      "group_rss_mib": 65.312,
+      "proofs": {
+        "hits": 9,
+        "count": 24,
+        "rate": 0.375
+      },
+      "bodies": {
+        "hits": 0,
+        "count": 3,
+        "rate": 0.0
+      },
+      "auxiliary": {
+        "hits": 0,
+        "count": 6,
+        "rate": 0.0
+      }
+    },
+    "repeat": {
+      "wall_s": 0.046208,
+      "cpu_s": 0.045966,
+      "peak_mib": 16.625,
+      "maxrss_mib": 16.625,
+      "group_rss_mib": 0.656,
+      "proofs": {
+        "hits": 18,
+        "count": 18,
+        "rate": 1.0
+      },
+      "bodies": {
+        "hits": 3,
+        "count": 3,
+        "rate": 1.0
+      },
+      "auxiliary": {
+        "hits": 6,
+        "count": 6,
+        "rate": 1.0
+      }
+    },
+    "undo": {
+      "wall_s": 0.071018,
+      "cpu_s": 0.064655,
+      "peak_mib": 16.594,
+      "maxrss_mib": 16.594,
+      "group_rss_mib": 16.594,
+      "proofs": {
+        "hits": 18,
+        "count": 18,
+        "rate": 1.0
+      },
+      "bodies": {
+        "hits": 3,
+        "count": 3,
+        "rate": 1.0
+      },
+      "auxiliary": {
+        "hits": 6,
+        "count": 6,
+        "rate": 1.0
+      }
+    },
+    "redo": {
+      "wall_s": 0.067894,
+      "cpu_s": 0.067226,
+      "peak_mib": 16.656,
+      "maxrss_mib": 16.656,
+      "group_rss_mib": 16.641,
+      "proofs": {
+        "hits": 18,
+        "count": 18,
+        "rate": 1.0
+      },
+      "bodies": {
+        "hits": 3,
+        "count": 3,
+        "rate": 1.0
+      },
+      "auxiliary": {
+        "hits": 6,
+        "count": 6,
+        "rate": 1.0
+      }
+    },
+    "reuse": {
+      "wall_s": 0.485287,
+      "cpu_s": 0.488979,
+      "peak_mib": 64.156,
+      "maxrss_mib": 48.188,
+      "group_rss_mib": 64.156,
+      "proofs": {
+        "hits": 3,
+        "count": 18,
+        "rate": 0.16666666666666666
+      },
+      "bodies": {
+        "hits": 0,
+        "count": 3,
+        "rate": 0.0
+      },
+      "auxiliary": {
+        "hits": 0,
+        "count": 6,
+        "rate": 0.0
+      }
+    },
+    "recover": {
+      "wall_s": 0.134785,
+      "cpu_s": 0.136396,
+      "peak_mib": 57.766,
+      "maxrss_mib": 48.5,
+      "group_rss_mib": 57.766,
+      "proofs": {
+        "hits": 18,
+        "count": 21,
+        "rate": 0.8571428571428571
+      },
+      "bodies": {
+        "hits": 3,
+        "count": 3,
+        "rate": 1.0
+      },
+      "auxiliary": {
+        "hits": 6,
+        "count": 6,
+        "rate": 1.0
+      }
+    },
+    "repair": {
+      "wall_s": 0.138662,
+      "cpu_s": 0.139762,
+      "peak_mib": 65.109,
+      "maxrss_mib": 49.375,
+      "group_rss_mib": 65.109,
+      "proofs": {
+        "hits": 18,
+        "count": 21,
+        "rate": 0.8571428571428571
+      },
+      "bodies": {
+        "hits": 3,
+        "count": 3,
+        "rate": 1.0
+      },
+      "auxiliary": {
+        "hits": 6,
+        "count": 6,
+        "rate": 1.0
+      }
+    },
+    "invalid": {
+      "wall_s": 0.348128,
+      "cpu_s": 0.354397,
+      "peak_mib": 86.031,
+      "maxrss_mib": 69.75,
+      "group_rss_mib": 86.031,
+      "proofs": {
+        "hits": 9,
+        "count": 15,
+        "rate": 0.6
+      },
+      "bodies": {
+        "hits": 0,
+        "count": 3,
+        "rate": 0.0
+      },
+      "auxiliary": {
+        "hits": 0,
+        "count": 0,
+        "rate": null
+      }
+    },
+    "short": {
+      "wall_s": 0.205053,
+      "cpu_s": 0.207982,
+      "peak_mib": 45.812,
+      "maxrss_mib": 38.516,
+      "group_rss_mib": 45.812,
+      "proofs": {
+        "hits": 6,
+        "count": 15,
+        "rate": 0.4
+      },
+      "bodies": {
+        "hits": 0,
+        "count": 3,
+        "rate": 0.0
+      },
+      "auxiliary": {
+        "hits": 0,
+        "count": 0,
+        "rate": null
+      }
+    },
+    "restore": {
+      "wall_s": 0.070813,
+      "cpu_s": 0.067173,
+      "peak_mib": 16.641,
+      "maxrss_mib": 16.641,
+      "group_rss_mib": 16.453,
+      "proofs": {
+        "hits": 18,
+        "count": 18,
+        "rate": 1.0
+      },
+      "bodies": {
+        "hits": 3,
+        "count": 3,
+        "rate": 1.0
+      },
+      "auxiliary": {
+        "hits": 6,
+        "count": 6,
+        "rate": 1.0
+      }
+    },
+    "replay": {
+      "wall_s": 1.525431,
+      "cpu_s": 1.750165,
+      "peak_mib": 146.484,
+      "maxrss_mib": 100.781,
+      "group_rss_mib": 146.484
+    }
+  },
+  "scratch": {
+    "files": 2067,
+    "distinct_files": 2067,
+    "apparent_bytes": 347714354,
+    "distinct_bytes": 347714354,
+    "allocated_bytes": 353611776,
+    "retained_files": 78,
+    "retained_bytes": 312928
+  },
+  "idle": {
+    "limit": 28800,
+    "paused": 94,
+    "groups": {
+      "trial-1/bootstrap": [
+        0.8972142857142856,
+        0.5742142857142857,
+        0.8166428571428571,
+        0.6547142857142857,
+        0.41185714285714287,
+        0.3976428571428572,
+        0.4101428571428572,
+        0.4667857142857143,
+        0.26707142857142857,
+        0.2639285714285714,
+        0.26721428571428574,
+        0.2710714285714286,
+        0.2795714285714286,
+        0.26271428571428573,
+        0.34728571428571425,
+        0.30028571428571427,
+        0.2667142857142857,
+        0.30157142857142855,
+        0.38542857142857145,
+        0.26935714285714285,
+        0.24942857142857142
+      ],
+      "trial-1/packed": [
+        0.5567142857142857,
+        0.8912142857142857,
+        0.8640714285714286,
+        0.9737857142857143,
+        0.9725,
+        0.7818571428571428,
+        0.9194285714285715,
+        0.8852857142857143,
+        0.9091428571428571,
+        0.8537142857142858,
+        0.8985000000000001,
+        0.8955714285714286,
+        0.8596428571428572,
+        0.8942142857142857,
+        0.8754285714285713,
+        0.6616428571428572,
+        0.9222142857142857,
+        0.6144999999999999,
+        0.8317857142857142,
+        0.7249285714285714,
+        0.7666428571428571,
+        0.8397142857142856,
+        0.7987142857142857,
+        0.7302857142857143,
+        0.7625,
+        0.44271428571428567,
+        0.7102857142857143,
+        0.7573571428571428,
+        0.6104285714285714,
+        0.8155714285714285,
+        0.6271428571428571,
+        0.7465714285714286,
+        0.7471428571428571,
+        0.6367142857142857,
+        0.8525,
+        0.9015714285714286,
+        0.7011428571428572,
+        0.7253571428571428,
+        0.6155,
+        0.4795,
+        0.4934285714285714,
+        0.6709999999999999,
+        0.4163571428571428,
+        0.5848571428571429,
+        0.5607857142857143,
+        0.5982857142857143,
+        0.8222142857142857,
+        0.43057142857142855,
+        0.42207142857142854,
+        0.10621428571428573
+      ],
+      "trial-1/stores": [
+        0.5790000000000001,
+        0.46599999999999997,
+        0.5812857142857143,
+        0.5572142857142858,
+        0.737,
+        0.7014285714285714,
+        0.4465714285714285,
+        0.4782857142857143,
+        0.5003571428571428,
+        0.5727142857142857,
+        0.1887142857142857
+      ],
+      "trial-1/repeat": [
+        0.18978571428571428
+      ],
+      "trial-1/undo": [
+        0.3915714285714286,
+        0.17492857142857143
+      ],
+      "trial-1/redo": [
+        0.3162857142857143,
+        0.19485714285714287
+      ],
+      "trial-1/reuse": [
+        0.2015
+      ],
+      "trial-1/recover": [
+        0.8077142857142857,
+        0.6295000000000001,
+        0.24342857142857144
+      ],
+      "trial-1/repair": [
+        0.19857142857142857
+      ],
+      "trial-1/invalid": [
+        0.29828571428571427,
+        0.3880714285714285,
+        0.47928571428571426,
+        0.30292857142857144,
+        0.30528571428571427,
+        0.5060714285714286,
+        0.3767142857142857,
+        0.4425,
+        0.45535714285714285,
+        0.6914285714285714,
+        0.6840714285714286,
+        0.13442857142857145
+      ],
+      "trial-1/short": [
+        0.062
+      ],
+      "trial-1/restore": [
+        0.11592857142857144
+      ],
+      "trial-1/replay": [
+        0.12949999999999998
+      ],
+      "trial-2/bootstrap": [
+        0.11928571428571429
+      ],
+      "trial-2/packed": [
+        0.12978571428571428
+      ],
+      "trial-2/stores": [
+        0.1352857142857143
+      ],
+      "trial-2/repeat": [
+        0.13692857142857143
+      ],
+      "trial-2/undo": [
+        0.1469285714285714
+      ],
+      "trial-2/redo": [
+        0.1469285714285714
+      ],
+      "trial-2/reuse": [
+        0.1597142857142857
+      ],
+      "trial-2/recover": [
+        0.15171428571428572
+      ],
+      "trial-2/repair": [
+        0.1535
+      ],
+      "trial-2/invalid": [
+        0.1427142857142857
+      ],
+      "trial-2/short": [
+        0.13485714285714287
+      ],
+      "trial-2/restore": [
+        0.13092857142857145
+      ],
+      "trial-2/replay": [
+        0.137
+      ],
+      "trial-3/bootstrap": [
+        0.1332142857142857
+      ],
+      "trial-3/packed": [
+        0.15842857142857145
+      ],
+      "trial-3/stores": [
+        0.1494285714285714
+      ],
+      "trial-3/repeat": [
+        0.1427142857142857
+      ],
+      "trial-3/undo": [
+        0.14892857142857144
+      ],
+      "trial-3/redo": [
+        0.16407142857142856
+      ],
+      "trial-3/reuse": [
+        0.16407142857142856
+      ],
+      "trial-3/recover": [
+        0.15328571428571428
+      ],
+      "trial-3/repair": [
+        0.14392857142857143
+      ],
+      "trial-3/invalid": [
+        0.1402857142857143
+      ],
+      "trial-3/short": [
+        0.14135714285714285
+      ],
+      "trial-3/restore": [
+        0.1585
+      ],
+      "trial-3/replay": [
+        0.1502857142857143
+      ]
+    }
+  },
+  "evidence": {
+    "raw_sha256": "da3cfe342cf9a3b7f5732e677055e6d2cc3395dea0a96de01d55c17dcc9563d3",
+    "omitted": [
+      "proof_sha256",
+      "slowest",
+      "stages_s"
+    ]
+  }
+}

@@ -10,18 +10,32 @@ thread_local! {
     static CACHE: RefCell<HashMap<&'static str, Thm>> = RefCell::new(HashMap::new());
 }
 
-pub fn fresh_name(hint: &str) -> String {
-    let n = COUNT.with(|c| {
+pub(crate) fn counter() -> usize {
+    COUNT.get()
+}
+
+pub(crate) fn advance(n: usize) {
+    COUNT.set(COUNT.get() + n);
+}
+
+pub(crate) fn reserve_names(n: usize) -> usize {
+    COUNT.with(|c| {
         if c.get() == 0 {
             if let Some(v) = std::env::var("PEL_COUNT").ok().and_then(|v| v.parse().ok()) {
                 c.set(v);
             }
         }
-        c.set(c.get() + 1);
-        c.get()
-    });
+        c.replace(c.get() + n)
+    })
+}
+
+pub(crate) fn numbered(hint: &str, n: usize) -> String {
     let base = hint.split('%').next().unwrap_or("x");
     format!("{base}%{n}")
+}
+
+pub fn fresh_name(hint: &str) -> String {
+    numbered(hint, reserve_names(1) + 1)
 }
 
 pub fn fresh(hint: &str, ty: &Type) -> Res<Term> {
@@ -73,10 +87,15 @@ pub fn dest_binary(op: &str, t: &Term) -> Option<(Term, Term)> {
     }
 }
 
-pub fn open_quant(op: &str, t: &Term) -> Option<(Term, Term)> {
+fn binder(op: &str, t: &Term) -> Option<(Term, Term)> {
     let f = dest_unary(op, t)?;
     let Kind::Abs(hint, _) = f.kind() else { return None };
     let x = fresh(hint, f.ty().dest_fun()?.0).ok()?;
+    Some((x, f))
+}
+
+pub fn open_quant(op: &str, t: &Term) -> Option<(Term, Term)> {
+    let (x, f) = binder(op, t)?;
     let body = f.open(&x).ok()?;
     Some((x, body))
 }
@@ -86,10 +105,13 @@ pub fn beta_conv(t: &Term) -> Res<Thm> {
 }
 
 pub fn rhs(th: &Thm) -> Res<Term> {
-    th.concl().dest_eq().map(|p| p.1.clone()).ok_or_else(|| "expected an equation".into())
+    th.dest_eq().map(|p| p.1.clone()).ok_or_else(|| "expected an equation".into())
 }
 
 pub fn sym(th: &Thm) -> Res<Thm> {
+    if matches!(th.step(), pel_hol::thm::Step::Refl(_)) {
+        return Ok(th.clone());
+    }
     let (l, _) = th.concl().dest_eq().ok_or("sym: expected an equation")?;
     let Kind::App(f, _) = th.concl().kind() else { return Err("sym".into()) };
     let Kind::App(eq, _) = f.kind() else { return Err("sym".into()) };
@@ -196,7 +218,7 @@ fn beta_both(th: &Thm) -> Res<Thm> {
 }
 
 pub fn beta_norm(t: &Term) -> Res<Thm> {
-    if !has_redex(t) {
+    if !t.has_redex() {
         return Thm::refl(t);
     }
     match t.kind() {
@@ -221,48 +243,8 @@ pub fn beta_norm(t: &Term) -> Res<Thm> {
     }
 }
 
-thread_local! {
-    static PLAIN: std::cell::RefCell<std::collections::HashSet<Term, pel_hol::term::FxBuild>> = std::cell::RefCell::new(Default::default());
-}
-
-fn has_redex(t: &Term) -> bool {
-    let mut seen = std::collections::HashSet::default();
-    let mut count = 0usize;
-    redex_size(t, &mut seen, &mut count).is_none()
-}
-
-fn redex_size(t: &Term, seen: &mut std::collections::HashSet<Term, pel_hol::term::FxBuild>, count: &mut usize) -> Option<usize> {
-    match t.kind() {
-        Kind::App(f, x) => {
-            if matches!(f.kind(), Kind::Abs(..)) {
-                return None;
-            }
-            *count += 1;
-            if *count > 256 && !seen.insert(t.clone()) {
-                return Some(1);
-            }
-            if PLAIN.with(|p| p.borrow().contains(t)) {
-                return Some(4096);
-            }
-            let n = redex_size(f, seen, count)? + redex_size(x, seen, count)? + 1;
-            if n >= 4096 {
-                PLAIN.with(|p| {
-                    let mut p = p.borrow_mut();
-                    if p.len() > 20_000 {
-                        p.clear();
-                    }
-                    p.insert(t.clone());
-                });
-            }
-            Some(n.min(1 << 40))
-        }
-        Kind::Abs(_, b) => redex_size(b, seen, count),
-        _ => Some(1),
-    }
-}
-
 pub fn beta_rule(th: &Thm) -> Res<Thm> {
-    if !has_redex(th.concl()) {
+    if !th.concl().has_redex() {
         return Ok(th.clone());
     }
     Thm::eq_mp(&beta_norm(th.concl())?, th)
@@ -321,6 +303,38 @@ pub fn gen(x: &Term, th: &Thm) -> Res<Thm> {
 }
 
 pub fn spec(t: &Term, th: &Thm) -> Res<Thm> {
+    thread_local! {
+        static SCHEMAS: RefCell<pel_hol::term::FxMap<Type, (Term, Term, Thm)>> = Default::default();
+    }
+    let f = dest_unary("!", th.concl()).ok_or("spec: expected a universal statement")?;
+    let (a, _) = f.ty().dest_fun().ok_or("spec: expected a predicate")?;
+    if a != t.ty() {
+        return Err("spec: wrong argument type".into());
+    }
+    let saved = SCHEMAS.with_borrow(|m| m.get(a).cloned());
+    let (predicate, argument, schema) = match saved {
+        Some(s) => s,
+        None if SCHEMAS.with_borrow(|m| m.len() >= 128) => return specialize(t, th),
+        None => {
+            let p = Term::var("P", f.ty().clone())?;
+            let x = Term::var("x", a.clone())?;
+            let assumed = Thm::assume(&unary("!", &p)?)?;
+            let schema = pel_hol::trace::seal(&specialize(&x, &assumed)?)?;
+            let entry = (p, x, schema);
+            SCHEMAS.with_borrow_mut(|m| m.insert(a.clone(), entry.clone()));
+            entry
+        }
+    };
+    let beta = matches!(f.kind(), Kind::Abs(..));
+    let at = use_schema(&schema, &[(predicate, f), (argument, t.clone())], &[th])?;
+    if beta {
+        Thm::eq_mp(&Thm::beta(at.concl())?, &at)
+    } else {
+        Ok(at)
+    }
+}
+
+fn specialize(t: &Term, th: &Thm) -> Res<Thm> {
     let f = dest_unary("!", th.concl()).ok_or("spec: expected a universal statement")?;
     let eq = Thm::eq_mp(&unfold(th.concl())?, th)?;
     let at = ap_thm(&eq, t)?;
@@ -335,7 +349,7 @@ pub fn spec(t: &Term, th: &Thm) -> Res<Thm> {
 
 pub fn spec_all(th: &Thm) -> Res<(Vec<Term>, Thm)> {
     let (mut vars, mut th) = (vec![], th.clone());
-    while let Some((x, _)) = open_quant("!", th.concl()) {
+    while let Some((x, _)) = binder("!", th.concl()) {
         th = spec(&x, &th)?;
         vars.push(x);
     }
@@ -552,4 +566,34 @@ pub fn bool_cases(t: &Term) -> Res<Thm> {
     let yes = disj1(&eqt_intro(&Thm::assume(t)?)?, &is_f)?;
     let no = disj2(&is_t, &eqf_intro(&Thm::assume(&unary("~", t)?)?)?)?;
     disj_cases(&em(t)?, &yes, &no)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn specialization_preserves_bound_variables_and_live_assumptions() -> Res<()> {
+        logic("!")?;
+        for ty in [Type::bool(), Type::Var("'a".into()), Type::fun(Type::bool(), Type::bool()), Type::bool()] {
+            let x = Term::var("x", ty.clone())?;
+            let y = Term::var("y", ty.clone())?;
+            let predicate = Term::var("P", Type::fun(ty.clone(), Type::bool()))?;
+            let opaque = Thm::assume(&unary("!", &predicate)?)?;
+            let at = spec(&x, &opaque)?;
+            assert_eq!(at.statement(), specialize(&x, &opaque)?.statement());
+            assert_eq!(at.concl(), &Term::app(&predicate, &x)?);
+            assert_eq!(at.hyps(), &[opaque.concl().clone()]);
+            let claim = quant("!", &x, &quant("!", &y, &Term::eq(&x, &y)?)?)?;
+            let assumed = Thm::assume(&claim)?;
+            let outer = spec(&y, &assumed)?;
+            assert_eq!(outer.statement(), specialize(&y, &assumed)?.statement());
+            let inner = spec(&x, &outer)?;
+            assert_eq!(inner.concl(), &Term::eq(&y, &x)?);
+            assert_eq!(inner.hyps(), &[claim]);
+            assert!(spec(&predicate, &opaque).is_err());
+            assert!(spec(&x, &inner).is_err());
+        }
+        Ok(())
+    }
 }

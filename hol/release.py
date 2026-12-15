@@ -231,24 +231,32 @@ def calls_results(system, logs):
 
 
 def compiled_results(system, logs, label, library, functions, before, after, probe, cases, translations, limit, stable=(),
-                     *, rust_cases=65536, same_size=False):
+                     *, rust_cases=65536, same_size=False, grows=(), phase=None):
+    prefix = phase or library
+    legacy = library if phase else label
+    phase = phase or label
     data = system[label]
     policy = ROOT / f"hol/clients/{library}.policy"
     entries = json.loads(policy.read_bytes())["exports"]
     names = {library + "_" + n for n in functions}
     modes, edits = data["modes"], data["edits"]
-    clients = {f"{library}-{mode}{extra}" for mode in (before, after) for extra in ("", "-rust")}
-    receivers = [(i, r) for i, r in enumerate(system["linux_receivers"]) if r["name"] == library]
+    clients = {f"{prefix}-{mode}{extra}" for mode in (before, after) for extra in ("", "-rust")}
+    receivers = [(i, r) for i, r in enumerate(system["linux_receivers"]) if r["name"] == library
+                 and r.get("phase", legacy) == phase]
     require(data["policy_sha256"] == sha(policy) and names == entries.keys()
             and modes.keys() == {before, after} and clients <= set(system["linux"])
             and data["c_cases"] == cases and data["rust_cases"] == rust_cases
             and len(receivers) == 2 and all(r["exports"] == len(names) and r["linked"] == 4
                 and r["policy_sha256"] == data["policy_sha256"] and f"PEL LINUX CHECKED /libraries-{i} 4" in logs
                 for i, r in receivers)
-            and sum(r.get("rejection") == "linked bytes differ for " + library + "_" for r in system["commands"]) == 2,
+            and sum(r.get("rejection") == "linked bytes differ for " + library + "_"
+                    and r.get("phase", legacy) == phase for r in system["commands"]) == 2,
             "missing receiver, client, retained contract or wrong-body rejection for " + library)
     replay = runpy.run_path(str(ROOT / "hol/loopbudget.py"))["check_replay"]
     plan = runpy.run_path(str(ROOT / "hol/codegen.py"))["proof_plan"]
+    if prefix != library:
+        require([r.get("images") for _, r in receivers] == [[x["sha256"] for x in modes[m]["linked"]]
+                                                           for m in (before, after)], "wrong receiver images")
     plans = {n: plan(n, after, n in stable) for n in names}
     sizes, links = {}, set()
     for mode, report in modes.items():
@@ -280,12 +288,12 @@ def compiled_results(system, logs, label, library, functions, before, after, pro
         else:
             same = plans[name]["same"]
             x, y = a["sizes"][name], b["sizes"][name]
-            require(identical == same and (y == x if same_size else y < x)
+            require(identical == same and (y == x if same_size else y > x if name in grows else y < x)
                     and b["exports"][name]["function_sha256"] != a["exports"][name]["function_sha256"],
                     "wrong proof or machine-code changes for " + name)
     require(len(links) == 8 and all(re.fullmatch("[0-9a-f]{64}", k) for k in links)
             and data["switches"].keys() == {"repeat", "undo"} and sizes[after] <= limit
-            and edits["bytes"] == [r["sizes"][probe] for r in (a, b)], "incomplete code reduction for " + library)
+            and edits["bytes"] == [r["sizes"][probe] for r in (a, b)], "incomplete code comparison for " + library)
     replay(label + " edits", edits["replay"], "go")
     work = data[after + "_work"]
     for action, records in ((after, work), *data["switches"].items()):
@@ -435,13 +443,599 @@ def compose_results(system, logs):
     return dict(result, instructions=lengths)
 
 
+def stores_results(system, logs):
+    writes = ("emit16", "emit32", "emit64", "header", "send16", "send32", "send64")
+    result = compiled_results(system, logs, "stores", "stores", (*writes, "gap", "two"),
+                              "packed", "stores", "stores_emit16", 514 * 16, 1360, 168,
+                              {"stores_gap", "stores_two"}, rust_cases=32768)
+    modes, edits = (system["stores"][k] for k in ("modes", "edits"))
+    before, after = modes["packed"], modes["stores"]
+    oracle = after["oracle"]
+    require(result["bytes"]["packed"] == 664 and oracle["source_sha256"] == sha(ROOT / "hol/clients/stores.s")
+            and oracle["bytes"] == result["bytes"]["stores"] == 168
+            and oracle["image_sha256"] == "95ae545e9e3fa5fdbfd52dbcce4ea0ba8a9a52f4d4d7cbb7acb97b422b7d60e0"
+            and not before["rules"] and after["rules"].keys() == {"packed", "stores"}
+            and edits["reused"] == {"arm64-function": after["exports"]["stores_send64"]["function_sha256"]},
+            "wide stores differ from reference assembly")
+    users = ["stores_" + n for n in writes]
+    updates, reads, stores = after["updates"], after["rules"]["packed"], after["rules"]["stores"]
+    require(updates == before["updates"] and updates["users"] == sorted(after["exports"])
+            and reads["users"] == users
+            and all(row["bytes"] > 1024 and re.fullmatch("[0-9a-f]{64}", row["sha256"]) for row in (updates, reads))
+            and len({row["sha256"] for row in (updates, reads, stores)}) == 3,
+            "incomplete slice or register proofs")
+    transfer_rules(system, stores, edits["rule"], users, "link without store rules")
+    return result
+
+
+def transfer_rules(system, row, repair, users, command):
+    require(row["users"] == users and row["bytes"] == repair["bytes"] > 1024
+            and all(re.fullmatch("[0-9a-f]{64}", repair[key]) for key in ("sha256", "damaged_sha256"))
+            and row["sha256"] == repair["sha256"] == repair["recovered_sha256"] == repair["restored_sha256"]
+            and row["sha256"] != repair["damaged_sha256"]
+            and sum(r.get("name") == command and r["status"] == 1
+                    and r.get("rejection") == "main_body.lib was proved against a library that is missing or different"
+                    for r in system["commands"]) == 1, "missing byte dependency or incomplete cache recovery")
+
+
+def packed_results(system, logs):
+    loads = ("leading16", "little16", "little32", "little64", "network32", "network64")
+    result = compiled_results(system, logs, "packed", "packed", (*loads, "gapped", "split"),
+                              "inline", "packed", "packed_little16", 514 * 16, 999, 144,
+                              {"packed_gapped", "packed_split"}, rust_cases=32768)
+    modes, edits = (system["packed"][k] for k in ("modes", "edits"))
+    after = modes["packed"]
+    oracle = after["oracle"]
+    require(result["bytes"]["inline"] == 532 and oracle["source_sha256"] == sha(ROOT / "hol/clients/packed.s")
+            and oracle["bytes"] == result["bytes"]["packed"] == 144
+            and oracle["image_sha256"] == "26b9eda3fbd4d0a4ccc8fbbce7d1cdcc2a24b328e5cf6845f9c4d4d8eb289ab3"
+            and not modes["inline"]["rules"] and after["rules"].keys() == {"packed"}
+            and edits["reused"] == {"arm64-function": after["exports"]["packed_network64"]["function_sha256"]},
+            "byte assembly or coverage differs")
+    transfer_rules(system, after["rules"]["packed"], edits["rule"], ["packed_" + n for n in loads],
+                   "link without byte rules")
+    return result
+
+
+def ranges_results(system, logs):
+    functions = {f"{op}{width}": f"{target}__pel_u{width}"
+                 for op, target in (("from", "copy_from"), ("within", "copy_within"), ("fill", "fill_range"))
+                 for width in (8, 64)}
+    result = compiled_results(system, logs, "ranges", "ranges", functions, "stores", "ranges", "ranges_from64",
+                              8871, 1281, 416, {"ranges_fill8"}, rust_cases=32768)
+    data = system["ranges"]
+    before, after = (data["modes"][k] for k in ("stores", "ranges"))
+    edits = data["edits"]
+    expected = {"ranges_" + key: ("main" if key == "fill8" else value) for key, value in functions.items()}
+    require(before["entries"] == dict.fromkeys(expected, "main") and after["entries"] == expected
+            and before["approvals"] == after["approvals"] and before["approvals"].keys() == expected.keys()
+            and all(len(v) == 2 and all(re.fullmatch("[0-9a-f]{64}", k) for k in v) for v in before["approvals"].values())
+            and before["rejections"] == []
+            and after["rejections"] == ["slot", "ownership", "width", "instance", "writes", "spec"]
+            and result["bytes"] == {"stores": 676, "ranges": 416}
+            and result["invalidated"] == 5 and result["reused"] == 73
+            and edits["changed"] == edits["stores"]
+            and edits["sibling"] == {"arm64-function": after["exports"]["ranges_from8"]["function_sha256"]}
+            and set(edits["same"]) == {"main_code", "main_shape", "vocab_digits",
+                                       *(f"copy_from__pel_u64_{n}" for n in ("face", "shape", "code", "body", "facts"))}
+            and all(x["stack_bytes"] == 96 for m in (before, after) for x in m["exports"].values()),
+            "unexpected specialization, approval or link proof for ranges")
+    failures = {
+        "wrong buffer alias": "the same slice is passed as both & and &mut",
+        "wrong buffer overflow": "the requires of copy_within__pel_u8 at this call",
+        "wrong buffer failure": "the ensures of main at this return",
+        "wrong range instance": "linked type instances differ from calls",
+        **{"wrong range " + k: "slice layout differs from its concrete types" for k in ("slot", "ownership", "width")},
+        **{"wrong range " + k: "forwarded entry does not preserve the contract" for k in ("spec", "writes")},
+        **{"shorter step count ranges_within" + k: "arith cannot prove this" for k in ("8", "64")},
+    }
+    refusals = [row for row in system["commands"] if row.get("name") in failures]
+    require(len(refusals) == len(failures) and all(x.get("status", 0) > 0 for x in refusals)
+            and {x["name"]: x.get("rejection") for x in refusals} == failures,
+            "incomplete negative checks for ranges")
+    expected_steps = {
+        "copy_within": (2, "((3 + 9) + (9 * (r 4)))"),
+        "copy_from": (1, "((2 + 7) + (7 * (r 6)))"),
+        "fill_range": (1, "((2 + 5) + (5 * (r 3)))"),
+    }
+    require(before["bounds"] == after["bounds"] and after["bounds"].keys() == expected.keys()
+            and before["rejected_steps"] == []
+            and after["rejected_steps"] == ["ranges_within64", "ranges_within8"],
+            "missing checks of the cost of a branch")
+    for symbol, info in after["bounds"].items():
+        leaf = functions[symbol.removeprefix("ranges_")]
+        loops, limit = expected_steps[leaf.split("__pel_")[0]]
+        require(info == dict(theorem="pel_" + leaf + "_steps", loops=loops, bound=limit, shown=limit),
+                "incorrect range step theorem")
+    buf = data["buffers"]
+    policy = ROOT / "hol/clients/rangebuf.policy"
+    entries = json.loads(policy.read_bytes())["exports"]
+    receivers = [(i, r) for i, r in enumerate(system["linux_receivers"]) if r["name"] == "rangebuf"]
+    require(buf["policy_sha256"] == sha(policy) and len(receivers) == 1 and buf["translations"] >= 1305
+            and {"rangebuf-host", "rangebuf-host-rust"} <= set(system["linux"])
+            and sorted(x["platform"] for x in buf["linked"]) == ["linux-arm64"] * 2 + ["macos-arm64"] * 2
+            and len({x["sha256"] for x in buf["linked"] if re.fullmatch("[0-9a-f]{64}", x["sha256"])}) == 4
+            and buf["c_cases"] == 5985 and buf["rust_cases"] == 16384
+            and buf["rejections"] == ["alias", "overflow", "failure"]
+            and buf["functions"].keys() == entries.keys() == buf["exports"].keys()
+            and all(r["exports"] == 4 and r["linked"] == 4 and r["policy_sha256"] == buf["policy_sha256"]
+                    and f"PEL LINUX CHECKED /libraries-{i} 4" in logs for i, r in receivers),
+            "missing buffer proof, client or negative case")
+    runpy.run_path(str(ROOT / "hol/loopbudget.py"))["check_replay"]("buffer operations", buf["independent"], "all")
+    for name, info in buf["functions"].items():
+        width = "64" if name.endswith("64") else "8"
+        modules = ["main", "copy_within__pel_u" + width, "fill_range__pel_u" + width]
+        proof = info["proofs"]
+        checked = buf["exports"][name]
+        require(type(info["bytes"]) is int and info["bytes"] > 0 and info["bytes"] % 4 == 0
+                and {m + "_body" for m in modules} == {n for n in proof if n.endswith("_body")}
+                and {"program", *(m + "_" + part for m in modules for part in ("facts", "face", "code", "shape"))} <= proof.keys()
+                and checked["verified"] and checked["target"] == "pel-arm64-function-1"
+                and checked["stack_bytes"] == entries[name]["stack_bytes"]
+                and checked["inference_steps"] > 0 and checked["proofs"] > checked["shared_model_proofs"] >= 0
+                and {"pel_main_unique", "pel_main_unique_s", "program_machine_code", "program_sized"} <= entries[name]["theorem_sha256"].keys()
+                and entries[name]["theorem_sha256"].keys() <= set(checked["checked_theorems"])
+                and all(re.fullmatch("[0-9a-f]{64}", k) for k in [*proof.values(), checked["function_sha256"]]),
+                "incomplete conditional update " + name)
+    return dict(result, buffers=len(entries), buffer_translations=buf["translations"])
+
+
+def bulk_results(system, logs):
+    funcs = ("from8", "from64", "within8", "within64", "fill8", "fill64")
+    changed = {"ranges_from8", "ranges_fill8", "ranges_within8"}
+    stable = {"ranges_" + x for x in funcs} - changed
+    name = "ranges_from8"
+    result = compiled_results(system, logs, "bulk", "ranges", funcs, "ranges", "bulk", name,
+                              8871, 1281, 484, stable, rust_cases=32768, grows={name, "ranges_within8"}, phase="bulk")
+    data = system["bulk"]
+    before, after = (data["modes"][k] for k in ("ranges", "bulk"))
+    for mode in (before, after):
+        approvals = mode["approvals"]
+        require(approvals.keys() == stable | changed and all(
+            len(pair) == 2 and all(re.fullmatch("[0-9a-f]{64}", k) for k in pair) for pair in approvals.values()),
+            "missing copy approvals")
+    require(all(before["approvals"][x] == after["approvals"][x] for x in stable)
+            and all(a != b for x in changed for a, b in zip(before["approvals"][x], after["approvals"][x]))
+            and result["bytes"] == {"ranges": 416, "bulk": 484}
+            and result["invalidated"] == 15 and result["reused"] == 63, "unexpected loop approval or proof work")
+    edits = data["edits"]
+    leaf = "copy_from__pel_u8"
+    require(edits["sibling"] == {"arm64-function": after["exports"]["ranges_from64"]["function_sha256"]}
+            and edits["changed"].keys() == {"arm64-function"}
+            and re.fullmatch("[0-9a-f]{64}", edits["changed"]["arm64-function"])
+            and edits["changed"] not in (edits["ranges"], edits["bulk"])
+            and set(edits["same"]) == {"main_code", "main_shape", "vocab_digits",
+                                       *(leaf + "_" + n for n in ("face", "shape", "code", "body", "facts", "steps"))},
+            "unrelated copy changed or wrong contract reused")
+    rule = edits["rule"]
+    require(rule["bytes"] > 0 and rule["direct"].keys() == {"arm64-function"}
+            and re.fullmatch("[0-9a-f]{64}", rule["direct"]["arm64-function"])
+            and rule["direct"] != edits["bulk"]
+            and all(re.fullmatch("[0-9a-f]{64}", rule[key]) for key in ("sha256", "damaged_sha256"))
+            and rule["sha256"] == rule["recovered_sha256"] == rule["restored_sha256"] != rule["damaged_sha256"],
+            "missing or damaged copy rule reused")
+    image = after["image"]
+    check = runpy.run_path(str(ROOT / "hol/bulkcheck.py"))["checked_image"]
+    policy = json.loads((ROOT / "hol/clients/ranges.policy").read_bytes())["exports"][name]
+    require(policy["parameters"] == ["&[u8]", "usize", "&mut [u8]", "usize", "usize"], "changed copy signature")
+    costs = check(image, after["exports"][name]["function_sha256"], after["sizes"][name], (0, 2, 3, 5, 6))
+    require(costs == image["costs"] and costs["stride"] == 8 and costs["per_element"] == 2 and costs["cycle"] == 12
+            and costs["tail_allowance"] == 70 and costs["entry"] == 1 and costs["exit"] == 4,
+            "incorrect copy cost derived from final bytes")
+    for mode, limit in ((before, "((2 + 7) + (7 * (r 6)))"), (after, image["bound"])):
+        require(mode["steps"] == dict(theorem="pel_" + leaf + "_steps", loops=1, bound=limit, shown=limit),
+                "incorrect copy step theorem")
+    reasons = {**dict.fromkeys(("exit", "cut", "branch"), "the next state needs"),
+               **dict.fromkeys(("read", "write", "advance", "tail"), "loop invariant after the body"),
+               "missing": "bulk_limit_8", "budget": "arith cannot prove this"}
+    wanted = {"copy " + k + " " + leaf + ("_steps" if k == "budget" else "_body"): v for k, v in reasons.items()}
+    fill = after["fill"]
+    target = "ranges_fill8"
+    driver = "fill_range__pel_u8"
+    params = json.loads((ROOT / "hol/clients/ranges.policy").read_bytes())["exports"][target]["parameters"]
+    require(params == ["&mut [u8]", "usize", "usize", "usize"], "changed fill signature")
+    metrics = check(fill, after["exports"][target]["function_sha256"], after["sizes"][target],
+                    (0, 2, 3, 4), fill=True)
+    require(metrics == fill["costs"] == dict(stride=8, per_element=2, cycle=9, tail_allowance=49, entry=5, exit=4),
+            "incorrect fill cost derived from final bytes")
+    for mode, limit in ((before, "((2 + 5) + (5 * (r 3)))"), (after, fill["bound"])):
+        require(mode["fill_steps"] == dict(theorem="pel_" + driver + "_steps", loops=1, bound=limit, shown=limit),
+                "incorrect fill step theorem")
+    changes = edits["fill"]
+    for label, mode in (("ranges", before), ("bulk", after)):
+        require(changes[label] == {"arm64-function": mode["exports"][target]["function_sha256"]},
+                "different fill entry on edit")
+    variants = changes["direct"]
+    require(variants.keys() == {"offset", "interval", "zero", "repeat"}
+            and all(re.fullmatch("[0-9a-f]{64}", x) for x in variants.values())
+            and len(set(variants.values())) == len(variants)
+            and variants["offset"] == changes["bulk"]["arm64-function"]
+            and changes["changed"].keys() == {"arm64-function"}
+            and re.fullmatch("[0-9a-f]{64}", changes["changed"]["arm64-function"])
+            and changes["changed"] not in (changes["bulk"], changes["ranges"])
+            and changes["shared"] == changes["restored"] != changes["damaged"]
+            and all(re.fullmatch("[0-9a-f]{64}", changes[k]) for k in ("shared", "damaged")),
+            "missing fill rule or stale entry on edit")
+    runpy.run_path(str(ROOT / "hol/loopbudget.py"))["check_replay"]("fill edits", changes["replay"], "all")
+    fill_errors = {**dict.fromkeys(("exit", "branch"), "the next state needs"),
+                   **dict.fromkeys(("cut", "broadcast"), "the loop invariant on entry"),
+                   **dict.fromkeys(("write", "advance", "tail", "scalar"), "loop invariant after the body"),
+                   "missing": "bulk_repeat_value", "budget": "arith cannot prove this", "mask": "does not give a state"}
+    wanted.update({"fill " + k + " " + driver + ("_steps" if k == "budget" else "_body"): v
+                   for k, v in fill_errors.items()})
+    within = after["within"]
+    name = "ranges_within8"
+    params = json.loads((ROOT / "hol/clients/ranges.policy").read_bytes())["exports"][name]["parameters"]
+    require(params == ["&mut [u8]", "usize", "usize", "usize"], "changed two-way copy signature")
+    movement = check(within, after["exports"][name]["function_sha256"], after["sizes"][name],
+                     (0, 2, 3, 4), within=True)
+    require(movement == within["costs"] == dict(
+        entry=3, cycle=12, exit=5, stride=8, per_element=2, tail_allowance=70,
+        forward=dict(entry=1, cycle=12, exit=4, stride=8), backward=dict(entry=1, cycle=12, exit=5)),
+        "incorrect two-way copy or costs")
+    leaf = "copy_within__pel_u8"
+    for mode, bound in ((before, "((3 + 9) + (9 * (r 4)))"), (after, within["bound"])):
+        require(mode["within_steps"] == dict(theorem="pel_" + leaf + "_steps", loops=2, bound=bound, shown=bound),
+                "incorrect two-way copy step theorem")
+    paired = edits["within"]
+    for label, mode in (("ranges", before), ("bulk", after)):
+        require(paired[label] == {"arm64-function": mode["exports"][name]["function_sha256"]},
+                "different two-way copy on edit")
+    variants = paired["direct"]
+    require(variants.keys() == {"same", "offset", "rotated"} and len(set(variants.values())) == 3
+            and all(re.fullmatch("[0-9a-f]{64}", digest) for digest in variants.values())
+            and variants["same"] == paired["bulk"]["arm64-function"]
+            and paired["shared"] == paired["restored"] and re.fullmatch("[0-9a-f]{64}", paired["shared"]),
+            "missing two-way proof reuse or recovery")
+    runpy.run_path(str(ROOT / "hol/loopbudget.py"))["check_replay"]("two-way edits", paired["replay"], "all")
+    within_errors = {**dict.fromkeys(("back_exit", "back_guard", "front_exit", "front_guard",
+                                     "back_word", "back_byte"), "the next state needs"),
+                     **dict.fromkeys(("back_read", "back_write", "front_read", "front_write", "front_word",
+                                     "front_byte", "missing"), "loop invariant after the body"),
+                     "direction": "loop invariant on entry", "budget": "arith cannot prove this"}
+    wanted.update({"within " + k + " " + leaf + ("_steps" if k == "budget" else "_body"): v
+                   for k, v in within_errors.items()})
+    require(within["rejections"] == within_errors, "incomplete direction counterexamples")
+    refused = [r for r in system["commands"] if r["name"] in wanted and r.get("phase") == "bulk"]
+    require(image["rejections"] == reasons and fill["rejections"] == fill_errors and len(refused) == len(wanted)
+            and all(x["status"] > 0 for x in refused) and {x["name"]: x.get("rejection") for x in refused} == wanted,
+            "incomplete copy counterexamples")
+    return dict(result, **costs, fill=metrics, within=movement, rejections=len(refused))
+
+
+def homes_results(system, logs):
+    data = system["homes"]
+    hexdigest = "[0-9a-f]{64}"
+    modes = data["modes"]
+    stored = {"default": ("reserve.policy", {"reserve_append8"}),
+              "registers": ("reserve-registers.policy", {"reserve_append8", "reserve_insert8"})}
+    require(modes.keys() == stored.keys(), "missing register home modes")
+    for mode, (policy, names) in stored.items():
+        result = modes[mode]
+        entries = json.loads((ROOT / "hol/clients" / policy).read_bytes())["exports"]
+        require(result["policy_sha256"] == sha(ROOT / "hol/clients" / policy)
+                and result["code"].keys() == result["functions"].keys() == result["stack"].keys() == names
+                and all(re.fullmatch(hexdigest, v) for v in result["code"].values())
+                and all(result["stack"][k] == entries[k]["stack_bytes"] for k in names)
+                and all(type(f["bytes"]) is int and f["bytes"] > 0 and f["bytes"] % 4 == 0 and f["proofs"]
+                        and all(re.fullmatch(hexdigest, v) for v in f["proofs"].values()) for f in result["functions"].values()),
+                "incomplete register home build " + mode)
+    before, after = modes["default"], modes["registers"]
+    require(after["functions"]["reserve_append8"]["bytes"] < before["functions"]["reserve_append8"]["bytes"]
+            and after["code"]["reserve_append8"] != before["code"]["reserve_append8"], "register homes did not change the code")
+    runpy.run_path(str(ROOT / "hol/loopbudget.py"))["check_replay"]("register homes", data["independent"], "all")
+    units = {name: dict(proofs=info["proofs"], image=[info["bytes"], after["code"][name]])
+             for name, info in after["functions"].items()}
+    expected = hashlib.sha256(json.dumps(units, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    require(data["proof_sets"] == {"go": expected, "py": expected}, "unbound register home proofs")
+    chosen, leaf, counts = data["chosen"], data["leaf"], data["instructions"]
+    require(leaf == "copy_from__pel_u8" and data["homes"] and set(data["homes"]) <= set(range(19, 29))
+            and chosen + "_body" in after["functions"]["reserve_append8"]["proofs"]
+            and leaf + "_body" in after["functions"]["reserve_insert8"]["proofs"]
+            and 0 < counts[chosen]["registers"] < counts[chosen]["default"]
+            and counts[chosen]["default_fused"] > counts[chosen]["registers_fused"]
+            and counts[leaf]["registers"] > 0 and counts[leaf]["wide"] == 2, "missing register homes, fusion or wide copy")
+    reasons = {**dict.fromkeys(("frame_save", "frame_restore", "fused_temp"), "the postcondition does not follow at the return"),
+               "unsaved": "the saved registers are not shown to be kept",
+               "fused_flip": "the measure of the loop is not shown to go down",
+               **dict.fromkeys(("guard", "remaining", "tail_load", "tail_copy"), "a condition is not provable at q + "),
+               "tail_store": "the value of an 8-byte store at q + "}
+    rejections = data["rejections"]
+    require(rejections.keys() == reasons.keys()
+            and all(rejections[k]["unit"] == (chosen if k.startswith(("frame", "unsaved", "fused")) else leaf) + "_body"
+                    and rejections[k]["reason"].startswith(reasons[k]) for k in reasons), "incomplete register home counterexamples")
+    wanted = {f"homes {k} {v['unit']}": v["reason"] for k, v in rejections.items()}
+    refused = [c for c in system["commands"] if c.get("phase") == "homes" and c.get("rejection")]
+    require({c["name"]: c["rejection"] for c in refused} == wanted and len(refused) == len(wanted)
+            and all(c["status"] == 1 for c in refused), "register home counterexamples were not refused")
+    return dict(exports=len(after["code"]), homes=data["homes"], rejections=len(wanted),
+                instructions={mode: counts[chosen][mode] for mode in ("default", "registers")})
+
+
+def resize_results(system, logs):
+    errors = {"expired": "after owner a was resized", "moved": "after owner a was moved",
+              "pool": "owner a belongs to s", "rebind": "cannot rebind a"}
+    errors.update(retire=errors["expired"], loan=errors["expired"], condition="the ensures of main at a return",
+                  failure="the ensures of main at a return")
+    errors.update({"local_" + k: "resize requires the standard copy_from module" for k in ("pel", "peli", "steps", "hints")})
+    return owned_results(system, logs, "resize", ("adjust", "tail", "relocate", "append", "observe"),
+                         2938, 6930, errors, "buffer_", {"tail"}, {"adjust", "append", "observe"},
+                         "adjust", "tail", 204)
+
+
+def vector_results(system, logs):
+    errors = dict.fromkeys(("past_read", "past_write", "past_slice", "pool_read", "pool_write",
+                            "pool_after_borrow", "parent_read", "truncated", "reshaped", "qoverflow"), "this assert")
+    errors.update(past_call="the requires of observe", expired="after owner b was consumed",
+                  wrong_kind="type annotation does not match", consumed="capacity needs a live buffer owner",
+                  leak_capacity="capacity needs a live buffer owner", child="while it holds allocation p")
+    return owned_results(system, logs, "vector", ("push", "truncate", "reserve", "relocate", "extend"),
+                         2672, 8855, errors, "owned_", {"push", "truncate", "reserve"}, {"relocate", "extend"},
+                         "relocate", "reserve", 228, ("spare", "empty"))
+
+
+def same_proofs(edited, built):
+    return edited.keys() == built.keys() and all(
+        re.fullmatch("[0-9a-f]{64}", v) and (k.endswith("_body") or v == built[k]) for k, v in edited.items())
+
+
+def sequence_results(system, logs):
+    errors = dict.fromkeys(("past_read", "past_join", "past_write", "past_slice", "full_read", "overflow"),
+                           "this assert needs a proof of the bounds of b")
+    errors.update(dict.fromkeys(("borrow", "backedge", "exclusive"), "cannot update b while part p is live"))
+    errors.update(spare="non-overlap of s and the live borrow b", nested_borrow="cannot update b while part t is live",
+                  child="while it holds allocation c", moved="cannot use b after owner b was moved",
+                  released="cannot use b after owner b was freed", expired="cannot use b after owner b was consumed",
+                  join="inconsistent ownership of b across branches", back_move="loop must preserve ownership of b",
+                  back_free="loop must preserve ownership of b", element="type annotation does not match the value",
+                  loan="p needs a mutable buffer owner")
+    ops = ("append", "fill", "strip", "replace")
+    result = owned_library_results(system, logs, "sequence", ops, 1780, 8855, errors, "buffer_", set(ops), set(), False)
+    return append_results(system, "sequence", "buffer_append", "strip", "strip64", result)
+
+
+def reserve_results(system, logs):
+    errors = dict.fromkeys(("part", "mutable", "backedge"), "cannot update b while part p is live")
+    errors.update(dict.fromkeys(("length", "spare"), "this assert needs a proof of the bounds of s and the bounds of b"))
+    errors.update(nested="cannot update b while part t is live", child="while it holds allocation c",
+                  moved="cannot use b after owner b was moved", released="cannot use b after owner b was freed",
+                  join="inconsistent ownership of b across branches", loan="p needs a mutable buffer owner",
+                  pool="s needs a mutable buffer owner", exclusive="non-overlap of s and the live borrow b")
+    errors.update({"local_" + k: "try_reserve requires the standard copy_from module" for k in ("pel", "peli", "steps", "hints")})
+    ops = ("append", "extend", "insert", "reserve")
+    result = owned_library_results(system, logs, "reserve", ops, 2426, 8855, errors, "buffer_",
+                                   {"append", "extend"}, {"reserve"}, False, {"append": "append_growing"})
+    return append_results(system, "reserve", "append_growing", "relocate", "reserve64", result)
+
+
+def batch_results(system, logs):
+    errors = dict.fromkeys(("part", "mutable", "alias", "backedge"), "cannot update b while part p is live")
+    errors.update(dict.fromkeys(("self", "self_range"), "cannot extend b from itself"))
+    errors.update(start="cannot copy owner", count="cannot copy owner", moved="cannot use b after owner b was moved",
+                  released="cannot use b after owner b was freed", join="inconsistent ownership of b across branches",
+                  pool="s needs a mutable buffer owner", unnamed="expected a named slice",
+                  empty="this assert needs a proof of the bounds of b", overlap="the same slice is passed as both & and &mut",
+                  width="a slice whose elements are a different size")
+    for entry, method in (("join8", "try_extend"), ("gather64", "try_extend_from")):
+        errors.update({entry + "_local_" + k: method + " requires the standard copy_from module"
+                       for k in ("pel", "peli", "steps", "hints")})
+    ops = ("join", "push_all", "gather", "window", "grow_batch", "replace_tail")
+    result = owned_library_results(system, logs, "batch", ops, 3880, 16384, errors, "buf_",
+                                   {"push_all", "window"}, {"replace_tail"}, False)
+    sibling = system["batch"].get("sibling")
+    require(isinstance(sibling, dict), "missing sibling buffer verification")
+    ops = ("prefix", "suffix", "on_failure")
+    result["sibling"] = owned_library_results(dict(system, sibling=sibling), logs, "sibling", ops,
+                                                2180, 16384, {}, "append_", set(), set(), False)
+    check = runpy.run_path(str(ROOT / "hol/loopbudget.py"))["check_replay"]
+    check("sibling operations", sibling["independent"], "all")
+    return append_results(system, "batch", "buf_join", "gather", "gather64", result, entry="join8")
+
+
+def within_results(system, logs):
+    errors = dict.fromkeys(("part", "mutable", "backedge"), "cannot update b while part p is live")
+    errors.update(dict.fromkeys(("self", "self_range"), "cannot extend b from itself"))
+    errors.update(start="cannot copy owner", count="cannot copy owner", moved="cannot use b after owner b was moved",
+                  released="cannot use b after owner b was freed", join="inconsistent ownership of b across branches",
+                  pool="s needs a mutable buffer owner", empty="this assert needs a proof of the bounds of b")
+    for entry in ("extend_range8", "grow_range64"):
+        errors.update({entry + "_local_" + k: "try_extend_within requires the standard copy_within module"
+                       for k in ("pel", "peli", "steps", "hints")})
+    ops = ("extend_range", "copy_range", "grow_range", "replace_range", "repeat_prefix")
+    result = owned_library_results(system, logs, "within", ops, 3646, 16384, errors, "buf_",
+                                   set(), {"replace_range"}, False, copy="copy_within")
+    return append_results(system, "within", "buf_extend_range", "grow", "grow_range64", result, entry="extend_range8")
+
+
+def append_results(system, label, routine, paired, companion, result, entry="append8"):
+    r = system[label]
+    altered = [c for c in system["commands"] if c["name"] == f"altered {label} image"]
+    require(len(altered) == 1 and altered[0].get("phase") == label and altered[0].get("status") == 1
+            and altered[0].get("rejection") == "program_machine differs from "
+            and re.fullmatch("[0-9a-f]{64}", r["altered"])
+            and r["altered"] not in {v["function_sha256"] for v in r["exports"].values()},
+            "missing rejection of an altered library image")
+    edits = r["edits"]
+    trial, = system["features"][label]["trials"]
+    check = runpy.run_path(str(ROOT / "hol/loopbudget.py"))["check_replay"]
+    check(label + " operations", r["independent"], "all")
+    for k in ("contract_replay", "bounded_replay", "replay", paired + "_replay"):
+        check(label + " " + k, edits[k], "all" if k in ("contract_replay", "bounded_replay") else "go")
+        require(trial[k]["replay"] == edits[k], "wrong replay of " + k)
+    rejected = ("wrong", "count", "element", "offset")
+    for key, export, repeats in [
+        ("append", label + "_" + entry, ("repeat", "restore", "undo", *("fixed_" + k for k in rejected))),
+        (paired, label + "_" + companion, (paired + "_repeat",)),
+    ]:
+        base = trial[key]
+        require(base["status"] == 0 and same_proofs(base["proof_sha256"], r["functions"][export]["proofs"])
+                and edits[key] == base["code"] == {"arm64-function": r["exports"][export]["function_sha256"]},
+                "wrong append input or output for " + key)
+        for repeat in repeats:
+            row = trial[repeat]
+            require(row["status"] == 0 and row["prover_processes"] == 0
+                    and row["proofs"]["count"] == row["proofs"]["hits"] > 0
+                    and all(row[k] == base[k] for k in ("proof_sha256", "sources", "code")),
+                    "inconsistent proof recovery in " + repeat)
+    expected = dict(contract=["main_body", "main_face", "main_facts"],
+                    bounded=[routine + "__pel_u8_body", routine + "__pel_u8_code", "program"])
+    append = trial["append"]
+    require(edits["changes"] == expected and trial["contract"]["code"] == edits["append"]
+            and trial["bounded"]["code"] == edits["bounded"] != edits["append"]
+            and edits["bounded"].keys() == {"arm64-function"}
+            and re.fullmatch("[0-9a-f]{64}", edits["bounded"]["arm64-function"])
+            and "program" in trial["contract"]["rebindings"]["kept"], "incorrect changes to append code")
+    sources = append["sources"]
+    changes = set()
+    for k in (*expected, *rejected):
+        row = trial[k]
+        path = "main.pel" if k in ("wrong", "contract") else routine + ".pel"
+        changed = row["sources"]
+        require(changed.keys() == sources.keys() and {f for f in sources if sources[f] != changed[f]} == {path}
+                and re.fullmatch("[0-9a-f]{64}", changed[path]) and changed[path] not in changes,
+                "wrong append edit in " + k)
+        changes.add(changed[path])
+        if k in rejected:
+            require(row["status"] == 1 and "code" not in row and "proof_sha256" not in row,
+                    "stale append proof after " + k)
+        else:
+            old, new = append["proof_sha256"], row["proof_sha256"]
+            require(row["status"] == 0 and old.keys() == new.keys()
+                    and sorted(f for f in old if old[f] != new[f]) == expected[k]
+                    and all(re.fullmatch("[0-9a-f]{64}", h) for h in new.values()), "wrong append dependencies in " + k)
+    return result
+
+
+def owned_library_results(system, logs, label, operations, translations, c_cases, errors, prefix, local, guarded, steps,
+                          routines=None, copy="copy_from"):
+    r = system[label]
+    policy = ROOT / "hol/clients" / (label + ".policy")
+    entries = json.loads(policy.read_bytes())["exports"]
+    receivers = [(i, h) for i, h in enumerate(system["linux_receivers"]) if h["name"] == label]
+    names = {f"{label}_{op}{width}" for op in operations for width in (8, 64)}
+    require(len(receivers) == 1 and r["policy_sha256"] == sha(policy)
+            and names == r["functions"].keys() == r["exports"].keys() == entries.keys()
+            and r["translations"] >= translations and r["c_cases"] == c_cases and r["rust_cases"] == 16384
+            and {label + "-host", label + "-host-rust"} <= set(system["linux"])
+            and sorted(x["platform"] for x in r["linked"]) == ["linux-arm64"] * 2 + ["macos-arm64"] * 2
+            and len({x["sha256"] for x in r["linked"] if re.fullmatch("[0-9a-f]{64}", x["sha256"])}) == 4
+            and all(h["policy_sha256"] == r["policy_sha256"] and h["exports"] == len(names) and h["linked"] == 4
+                    and h["images"] == [x["sha256"] for x in r["linked"]]
+                    and f"PEL LINUX CHECKED /libraries-{i} 4" in logs.splitlines() for i, h in receivers),
+            "incomplete " + label + " verification or execution")
+    total = 0
+    for name in sorted(names):
+        op, width = re.fullmatch(label + r"_([a-z]+(?:_[a-z]+)*)(8|64)", name).groups()
+        modules = {"main"}
+        routine = (routines or {}).get(op, prefix + op)
+        if op != "observe":
+            modules.add(routine + "__pel_u" + width)
+        if op not in local:
+            modules.add(copy + "__pel_u" + width)
+        entry, info, checked = entries[name], r["functions"][name], r["exports"][name]
+        approved = (json.dumps(entry, indent=2, ensure_ascii=False) + "\n").encode()
+        proofs = info["proofs"]
+        tactics = {(routine if op in local else copy) + "__pel_u" + width + "_steps"} if steps else set()
+        require(type(info["bytes"]) is int and info["bytes"] > 0 and info["bytes"] % 4 == 0
+                and info["guarded"] is (op in guarded)
+                and proofs.keys() == {"program", "vocab_digits", *tactics,
+                                      *(m + "_" + part for m in modules for part in ("body", "code", "face", "facts", "shape"))}
+                and entry["output"] == "s" and entry["parameters"][0] == "&mut [u" + width + "]"
+                and checked["policy_sha256"] == hashlib.sha256(approved).hexdigest()
+                and checked["verified"] is True and checked["target"] == "pel-arm64-function-1"
+                and checked["stack_bytes"] == entry["stack_bytes"] and checked["inference_steps"] > 0
+                and checked["proofs"] > checked["shared_model_proofs"] >= 0
+                and {"pel_main_unique", "pel_main_unique_s", "program_machine_code", "program_sized"} <= entry["theorem_sha256"].keys()
+                and entry["theorem_sha256"].keys() <= set(checked["checked_theorems"])
+                and all(re.fullmatch("[0-9a-f]{64}", k) for k in [*proofs.values(), checked["function_sha256"]]),
+                "incomplete proof for " + name)
+        total += info["bytes"]
+    if label in {"batch", "sibling", "within"} or "proof_sets" in r:
+        units = {name: dict(proofs=info["proofs"], image=[info["bytes"], r["exports"][name]["function_sha256"]])
+                 for name, info in r["functions"].items()}
+        expected = hashlib.sha256(json.dumps(units, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        require(r.get("proof_sets") == {"go": expected, "py": expected}, "unbound independent proofs for " + label)
+    refusal = "wrong " + label + " "
+    refused = [c for c in system["commands"] if c.get("phase") == label and c["name"].startswith(refusal)]
+    require(r["rejections"] == errors and len(refused) == len(errors)
+            and {c["name"][len(refusal):]: c.get("rejection") for c in refused if c.get("status") == 1} == errors,
+            "missing rejection of an invalid " + label)
+    return dict(exports=len(entries), translations=r["translations"], rejections=len(errors), bytes=total)
+
+
+def owned_results(system, logs, label, operations, translations, c_cases, errors, prefix, local, guarded,
+                  movement, single, max_bytes, bad_lengths=()):
+    result = owned_library_results(system, logs, label, operations, translations, c_cases, errors,
+                                   prefix, local, guarded, True)
+    r = system[label]
+    check = runpy.run_path(str(ROOT / "hol/loopbudget.py"))["check_replay"]
+    edits = r["edits"]
+    check(label + " operations", r["independent"], "all")
+    check(label + " contract", edits["contract_replay"], "all")
+    check(label + " recovery", edits["replay"], "go")
+    check("separation logic", edits["separation_replay"], "go")
+    check("default " + label, edits["default_replay"], "go")
+    trial = system["features"][label]["trials"][0]
+    moved = label + "_" + movement + "8"
+    direct = label + "_" + single + "64"
+    module = prefix + single + "__pel_u64"
+    require(edits["sizes"]["default"] == r["functions"][direct]["bytes"]
+            and type(edits["sizes"]["tail"]) is int and 0 < edits["sizes"]["tail"] <= max_bytes
+            and edits["sizes"]["tail"] % 4 == 0
+            and trial["tail"]["code"] == edits["separation"] == trial["tail_repeat"]["code"]
+            and trial["default"]["code"] == edits["tail"] == trial["default_repeat"]["code"]
+            and trial["tail"]["sources"] == trial["default"]["sources"]
+            and trial["contract_replay"]["replay"] == edits["contract_replay"]
+            and all(trial[name]["replay"] == edits[name] for name in ("separation_replay", "default_replay", "replay"))
+            and all(trial[key]["code"] == edits["move"] for key in ("move", "repeat", "contract", "restore", "recover"))
+            and trial["wrong"]["status"] == 1 and "program" in trial["contract"]["rebindings"]["kept"],
+            "inconsistent edit and library evidence")
+    for initial, repeats in (("move", ("repeat", "restore", "recover", *("fixed_" + k for k in bad_lengths))), ("tail", ("tail_repeat",)),
+                             ("default", ("default_repeat",))):
+        base = trial[initial]
+        for key in repeats:
+            row = trial[key]
+            require(row["prover_processes"] == 0 and row["proofs"]["count"] == row["proofs"]["hits"] > 0
+                    and all(row[k] == base[k] for k in ("proof_sha256", "sources", "code")),
+                    "inconsistent proof recovery at " + key)
+    for key in bad_lengths:
+        original, row = trial["move"]["sources"], trial[key]
+        changed = row["sources"]
+        require(original.keys() == changed.keys() and {k for k in original if original[k] != changed[k]}
+                == {prefix + movement + ".pel"} and row["status"] == 1 and "code" not in row and "proof_sha256" not in row,
+                "wrong length edit or stale proof in " + key)
+    require(len({trial[k]["sources"][prefix + movement + ".pel"] for k in bad_lengths}) == len(bad_lengths),
+            "duplicate invalid lengths")
+    for key in ("contract", "wrong"):
+        original, sources = trial["move"]["sources"], trial[key]["sources"]
+        require(original.keys() == sources.keys() and {k for k in original if original[k] != sources[k]} == {"main.pel"},
+                "unexpected " + label + " source change")
+    require(trial["wrong"]["sources"] != trial["contract"]["sources"] and "code" not in trial["wrong"]
+            and "proof_sha256" not in trial["wrong"], "invalid " + label + " produced outputs")
+    before, after = (trial[key]["proof_sha256"] for key in ("move", "contract"))
+    tail, default = (trial[key]["proof_sha256"] for key in ("tail", "default"))
+    require(before.keys() == after.keys() == r["functions"][moved]["proofs"].keys() - {"copy_from__pel_u8_steps"}
+            and {k for k in before if before[k] != after[k]} == {"main_body", "main_face", "main_facts"}
+            and tail.keys() == default.keys() - {module + "_steps"}
+            and default == r["functions"][direct]["proofs"]
+            and all(tail[k] == default[k] for k in ("main_face", module + "_face"))
+            and all(re.fullmatch("[0-9a-f]{64}", digest) for proofs in (before, after, tail) for digest in proofs.values()),
+            "inconsistent proof changes across " + label + " variants")
+    expected = {k for k in before if before[k] == after[k]}
+    require(edits["same"] == sorted(expected)
+            and edits["move"] == {"arm64-function": r["exports"][moved]["function_sha256"]}
+            and edits["tail"] == {"arm64-function": r["exports"][direct]["function_sha256"]},
+            "different " + label + " outputs or proof reuse")
+    return result
+
+
 def systems_result(system, logs):
     phases = ["library", "registers", "portability", "conversions", "signed", "loops", "buffers", "wordbuf", "slices",
-              "paired", "packet", "ownership", "abstraction", "streams", "packages", "modules", "storage", "actors", "services", "files", "loans", "allocations", "generics", "owners", "layouts", "readers", "regions", "calls", "atomics", "codegen", "integer", "loop", "compose"]
+              "paired", "packet", "ownership", "abstraction", "streams", "packages", "modules", "storage", "actors", "services", "files", "loans", "allocations", "generics", "owners", "layouts", "readers", "regions", "calls", "atomics", "codegen", "integer", "loop", "compose", "packed", "stores", "ranges", "bulk", "resize", "vector", "sequence", "reserve", "batch", "within", "homes"]
     require(all(f"Passed {name} in " in logs and name in system for name in phases), "incomplete systems phases")
     reports = system["linux_receivers"]
     cases = set(system["linux"])
-    require(len(cases) == len(system["linux"]) >= 1671 and len(reports) >= 34 and
+    require(len(cases) == len(system["linux"]) >= 1697 and len(reports) >= 47 and
             f"PEL LINUX PASS {len(system['linux'])}" in logs and f"PEL LINUX LIBRARIES {len(reports)}" in logs,
             "Linux library replay or execution incomplete")
     loans = system["loans"]
@@ -641,6 +1235,17 @@ def systems_result(system, logs):
     integer = integer_results(system, logs)
     loops_checked = loop_results(system, logs)
     composed = compose_results(system, logs)
+    packed_reads = packed_results(system, logs)
+    packed_writes = stores_results(system, logs)
+    ranges = ranges_results(system, logs)
+    bulk = bulk_results(system, logs)
+    resized = resize_results(system, logs)
+    vector = vector_results(system, logs)
+    sequence = sequence_results(system, logs)
+    reserve = reserve_results(system, logs)
+    batch = batch_results(system, logs)
+    within = within_results(system, logs)
+    homes = homes_results(system, logs)
     readers = system["readers"]
     entry = {"program_contract", "program_sized", "program_traces", "linux_made", "linux_sized",
              "pel_main_unique", "pel_main_unique_out"}
@@ -708,13 +1313,14 @@ def systems_result(system, logs):
                     for image, entry in builds.items()), "Linux rebuild or receipt comparison incomplete")
     exports = sum(r["exports"] for r in reports)
     linked = sum(r["linked"] for r in reports)
-    require(exports >= 203 and linked >= 170 and system["storage"]["protocol_export"] == "journal_get"
+    require(exports >= 231 and linked >= 182 and system["storage"]["protocol_export"] == "journal_get"
             and system["actors"]["protocol_export"] == "mail_seal", "missing linked operation proofs")
     return dict(phases=phases, linux_executions=len(cases), linux_receivers=len(reports),
                 linux_builds=builds, verified_services=len(services), verified_program_apps=len(programs),
                 roundtrip_bytes=modules["bytes_per_stream"], file_executions=file["executions"], file_proofs=disk["proofs"],
                 file_inferences=disk["inference_steps"], file_byte_cuts=file["byte_cuts"],
-                calls=calls, regions=regions, atomics=atomics, codegen=codegen, integer=integer, loop=loops_checked, compose=composed,
+                calls=calls, regions=regions, atomics=atomics, codegen=codegen, integer=integer, loop=loops_checked, compose=composed, packed=packed_reads,
+                stores=packed_writes, ranges=ranges, bulk=bulk, resize=resized, vector=vector, sequence=sequence, reserve=reserve, batch=batch, within=within, homes=homes,
                 stream_executions=readers["executions"], rejected_stream_translations=readers["translations"],
                 exports=exports, linked=linked, rejection_checks=sum("rejection" in r for r in system["commands"]),
                 recovery_cuts=system["storage"]["interruption_points"],
@@ -850,7 +1456,7 @@ def native_performance(run, work, out, restored, tools, replay, wait_idle=0):
                 code_bytes={k: image["kernels_bytes"] for k, image in data["images"].items()})
 
 
-ACCESS_SUITES = {"inline"}
+ACCESS_SUITES = {"inline", "packed", "stores", "ranges", "bulk", "resize", "vector", "sequence", "reserve", "batch"}
 
 
 def access_performance(run, work, out, restored, tools, replay, wait_idle):
@@ -863,7 +1469,8 @@ def access_performance(run, work, out, restored, tools, replay, wait_idle):
     for family in checks["report"]["suites"]():
         destination = out / ("access-" + family)
         name = "access-" + family
-        run(name, sys.executable, "-I", "-B", installed / "compare.py", destination, "--suite", family,
+        driver = "layouts.py" if "layouts" in checks["report"]["inputs"](family)[0] else "compare.py"
+        run(name, sys.executable, "-I", "-B", installed / driver, destination, "--suite", family,
             "--bin", restored / "bin", "--wait-idle", str(wait_idle))
         data, verdict = checks["assess"](destination, src / ("budget-" + family + ".json"))
         require(data["host"]["checkers"] == replay
@@ -876,7 +1483,7 @@ def access_performance(run, work, out, restored, tools, replay, wait_idle):
 
 
 def timed_stage(name):
-    return name in ("budget", "devloop", "toolbench", "scale") or name.startswith("confirm-")
+    return name in ("budget", "devloop", "toolbench", "scale", "editcheck") or name.startswith("confirm-")
 
 
 def release(out, work, kernel, serial, client_toolchain=None, scale=False, wait_idle=0):
@@ -1078,6 +1685,7 @@ def release(out, work, kernel, serial, client_toolchain=None, scale=False, wait_
     require(checksums["replay_tools"] == replay_used and len(checksums["diagnostics"]) >= 6
             and set(checksums["proof_options"]) == {"PEL_COMPUTE", "PEL_COUNT", "PEL_ARITH_MEMO", "PEL_MEMO_MB"}
             and all(option[4:].lower() + "_changed" in checksums["rows"] for option in checksums["proof_options"])
+            and len(checksums["instruction_proposals"]) >= 5 and checksums["rows"]["native"]["prover_processes"] == 0
             and len(checksums["generated"]) >= 7 and checksums["rows"]["repair_generated"]["prover_processes"] == 0
             and all(checksums["rows"][name]["proofs"]["hits"] == checksums["rows"][name]["auxiliary"]["hits"] == 0
                     and checksums["rows"][name]["labels_searched"] > 0 and checksums["rows"][name]["labels_replayed"] == 0
@@ -1087,7 +1695,12 @@ def release(out, work, kernel, serial, client_toolchain=None, scale=False, wait_
             and {"compatible_declaration", "changed_definition"} <= set(checksums["declarations"])
             and checksums["rows"]["check_replacement"]["status"] == 0
             and checksums["rows"]["changed_definition"]["status"] == 1
-            and len(checksums["relocated_groups"]["changed"]) >= 2 and checksums["relocated_groups"]["delta"] != 0
+            and checksums["relocated_groups"]["changed"] == ["program_pack0"] and checksums["relocated_groups"]["delta"] != 0
+            and checksums["relocated_groups"]["stable"] and all(k not in checksums["rows"]["shift"]["proofs"]["searched"]
+                    for k in checksums["relocated_groups"]["stable"])
+            and checksums["image_reads"] == dict(changed=["chunk"], stable=["tail"], rejected=["wrong_join", "large_byte", "nested"])
+            and all(checksums["rows"][label + "_" + mode]["status"] == int(label != "bound")
+                    for label in ("bound", "foreign", "stale") for mode in ("go", "py"))
             and checksums["rows"]["unshift"]["prover_processes"] == 0
             and checksums["model_writers"] >= 2 and checksums["writers"] >= 2
             and checksums["bounded"]["bytes"] <= checksums["quota_mib"] * 1024 * 1024
@@ -1105,6 +1718,14 @@ def release(out, work, kernel, serial, client_toolchain=None, scale=False, wait_
     if scale:
         result["access"] = access_performance(run, work, out, restored, tools_used, replay_used, wait_idle)
         record()
+        edits = measured("editcheck", work / "build/editcheck", "--budget")
+        verdict = runpy.run_path(str(work / "hol/editbudget.py"))["assess"](edits, json.loads((work / "hol/edit.json").read_bytes()))
+        verdict["sha256"] = sha(work / "hol/edit.json")
+        require(edits["replay_tools"] == replay_used and edits["budget"] == verdict and verdict["passed"]
+                and not edits["keep_work"] and edits["scratch"]["retained_bytes"] < edits["scratch"]["distinct_bytes"],
+                "edit feedback regression check is incomplete")
+        result["editcheck"] = dict(budget=verdict["sha256"], checks=verdict["checks"], scratch=edits["scratch"])
+        record()
         bench_dir = work / "build/toolbench"
         try:
             run("toolbench", sys.executable, "-I", "-B", "hol/toolbench.py", bench_dir,
@@ -1120,11 +1741,11 @@ def release(out, work, kernel, serial, client_toolchain=None, scale=False, wait_
         result["toolbench"] = dict(budget=rebuild["budget"]["sha256"], median=rebuild["median"]["iterate"],
                                    target_bytes=rebuild["budget"]["target_bytes"])
         large = measured("scale", work / "build/scale", "--jobs", "4", "--budget", "--compact")
-        require(large["schema"] == "pel-scale-2" and large["strict"] and large["replay_tools"] == replay_used
+        require(large["schema"] == "pel-scale-3" and large["strict"] and large["replay_tools"] == replay_used
                 and large["functions"] >= 205
                 and large["budget"]["passed"] and large["budget"]["sha256"] == sha(work / "hol/scale.json"),
                 "scale regression check is incomplete")
-        result["scale"] = {k: large[k] for k in ("functions", "seconds", "replay", "edit_replay", "changed_groups", "shift_replay", "shifted_groups")}
+        result["scale"] = {k: large[k] for k in ("functions", "seconds", "replay", "edit_replay", "changed_groups", "shift_replay", "shifted_groups", "images")}
         result["scale"]["budget"] = large["budget"]["sha256"]
     result["performance"] = performance(work, out, scale, series)
     run("demo", sys.executable, "-I", "-B", "hol/demo.py", tools, out / "demo")

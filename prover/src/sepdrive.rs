@@ -1,9 +1,13 @@
 use super::sep::{pieces, premises, tri_parts};
+use crate::fragments::Modified as Mods;
 use super::*;
 use crate::syntax::strip_app;
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Drv {
+    owner: usize,
+    code: pel_hol::term::FxMap<Term, Term>,
+    rules: std::rc::Rc<std::cell::RefCell<super::sep::Equations>>,
     name: String,
     sp: String,
     loops: Vec<(u128, Term, Term)>,
@@ -14,7 +18,7 @@ struct Drv {
     lemmas: Vec<String>,
     joins: Vec<(u128, u128)>,
     rets: Vec<u128>,
-    back: std::rc::Rc<std::cell::OnceCell<BackScripts>>,
+    back: std::cell::OnceCell<BackScripts>,
 }
 
 struct BackScripts {
@@ -34,13 +38,6 @@ struct Arr {
     seqs: Vec<Term>,
     asms: Vec<Term>,
     goal: Goal,
-}
-
-#[derive(Clone, Default, PartialEq)]
-struct Mods {
-    regs: std::collections::BTreeSet<u128>,
-    whole: std::collections::BTreeSet<String>,
-    cells: BTreeMap<String, std::collections::BTreeSet<u128>>,
 }
 
 impl Mods {
@@ -79,7 +76,7 @@ struct Cut {
 }
 
 thread_local! {
-    static DRV: std::cell::RefCell<Vec<Drv>> = const { std::cell::RefCell::new(vec![]) };
+    static DRV: std::cell::RefCell<Vec<std::rc::Rc<Drv>>> = const { std::cell::RefCell::new(vec![]) };
     static DRY: std::cell::RefCell<Vec<Dry>> = const { std::cell::RefCell::new(vec![]) };
     static SKIP: std::cell::Cell<Option<u128>> = const { std::cell::Cell::new(None) };
     static ENCL: std::cell::RefCell<Vec<(u128, u128, Term)>> = const { std::cell::RefCell::new(vec![]) };
@@ -284,7 +281,7 @@ impl Context {
             let (va, vb) = (Term::var("obs%a", a[1].ty().clone())?, Term::var("obs%b", a[2].ty().clone())?);
             let tf = rhs(&eq)?;
             let gen = Term::app(&Term::app(&Term::app(&h, &tf)?, &va)?, &vb)?;
-            let red = self.simplifier(&Goal { asms: vec![], concl: g.concl.clone() }, &[], true, false)?.conv(&gen)?;
+            let red = self.simplifier(&Goal { asms: Default::default(), concl: g.concl.clone() }, &[], true, false)?.conv(&gen)?;
             if rhs(&red)? != if pos { va.clone() } else { vb.clone() } {
                 return Err("sep: a conditional observation does not reduce".into());
             }
@@ -384,7 +381,44 @@ pub(super) fn driving() -> bool {
     DRV.with(|d| !d.borrow().is_empty())
 }
 
-fn drv() -> Drv {
+pub(super) fn equations(ctx: &Context) -> Option<std::rc::Rc<std::cell::RefCell<super::sep::Equations>>> {
+    DRV.with_borrow(|d| d.last().filter(|d| d.owner == std::ptr::from_ref(ctx) as usize).map(|d| d.rules.clone()))
+}
+
+fn extract_code(g: &mut Goal, f: &Term) -> pel_hol::term::FxMap<Term, Term> {
+    let mut code = pel_hol::term::FxMap::default();
+    for (_, t) in &g.asms {
+        let Some((l, r)) = t.dest_eq() else { continue };
+        if matches!(l.kind(), Kind::App(h, _) if h == f) && code.insert(l.clone(), r.clone()).is_some() {
+            return Default::default();
+        }
+    }
+    if !code.is_empty() {
+        g.asms.retain(|(_, t)| !t.dest_eq().is_some_and(|(l, _)| code.contains_key(l)));
+    }
+    code
+}
+
+impl Context {
+    fn indexed(&self, at: &Term) -> Option<Term> {
+        DRV.with_borrow(|d| {
+            let entry = d.last().filter(|d| d.owner == std::ptr::from_ref(self) as usize)?;
+            entry.code.get(at).cloned()
+        })
+    }
+
+    pub(super) fn instruction_at(&self, g: &Goal, at: &Term) -> Option<Term> {
+        self.indexed(at).or_else(|| g.asms.iter().find_map(|(_, t)| {
+            t.dest_eq().filter(|(l, _)| *l == at).map(|(_, r)| r.clone())
+        }))
+    }
+
+    pub(super) fn instruction_premise(&self, t: &Term) -> bool {
+        t.dest_eq().is_some_and(|(l, r)| self.indexed(l).as_ref() == Some(r))
+    }
+}
+
+fn drv() -> std::rc::Rc<Drv> {
     DRV.with(|d| d.borrow().last().cloned().unwrap_or_default())
 }
 
@@ -426,6 +460,12 @@ impl Lin {
     }
     fn nonneg(&self) -> bool {
         self.atoms.iter().all(|(_, x)| *x > 0) && self.c >= 0
+    }
+    fn word_offset(&self) -> Option<Lin> {
+        if !self.nonneg() || self.c % 8 != 0 || self.atoms.iter().any(|(_, k)| k % 8 != 0) {
+            return None;
+        }
+        Some(Lin { atoms: self.atoms.iter().map(|(s, k)| (s.clone(), k / 8)).collect(), c: self.c / 8 })
     }
     fn dominates(&self, rhs: &Lin) -> bool {
         self.c >= rhs.c && self.nonneg() && rhs.nonneg() && rhs.atoms.iter().all(|(a, n)| {
@@ -557,6 +597,27 @@ struct Step {
     side: String,
 }
 
+fn straight(op: &str, last: Option<u128>) -> Option<u128> {
+    match op {
+        "Ret" => Some(0),
+        "Branch" => last.filter(|k| *k != 0 && k % 4 == 0),
+        "Undefined" => None,
+        op if op.starts_with('B') || op.starts_with("Cb") || op.starts_with("Tb") || op == "Svc" => None,
+        _ => Some(4),
+    }
+}
+
+fn partition_order(bases: &[Lin]) -> Vec<usize> {
+    let mut order: Vec<_> = (0..bases.len()).collect();
+    let symbolic = bases.iter().any(|a| bases.iter().any(|b| a.atoms != b.atoms && a.dominates(b)));
+    if symbolic {
+        order.sort_by_cached_key(|&i| {
+            std::cmp::Reverse(bases.iter().filter(|base| bases[i] != **base && bases[i].dominates(base)).count())
+        });
+    }
+    order
+}
+
 struct Split {
     kind: String,
     x: String,
@@ -607,34 +668,35 @@ fn pick(list: &mut Vec<Pt>, wide: bool, mutable: bool, bt: &str, lt: &str, c: &s
         return Ok(list[k].clone());
     }
     let bl = lin(bt);
-    let k = (0..list.len())
-        .filter(|k| kind_ok(&list[*k]) && bl.add(&lin(&list[*k].base), -1).nonneg() && (!wide || bl.add(&lin(&list[*k].base), -1).as_num().is_some_and(|d| d % 8 == 0)))
-        .min_by_key(|k| {
-            let d = bl.add(&lin(&list[*k].base), -1);
-            (d.atoms.len(), d.c)
+    let (k, off) = (0..list.len())
+        .filter(|k| kind_ok(&list[*k]))
+        .filter_map(|k| {
+            let d = bl.add(&lin(&list[k].base), -1);
+            let a = if wide { d.word_offset()? } else if d.nonneg() { d } else { return None };
+            Some((k, a))
         })
+        .min_by_key(|(_, d)| (d.atoms.len(), d.c))
         .ok_or_else(|| format!("sep: no piece for an argument of {c}: a slice at {bt} of length {lt}"))?;
     pull(list, k, pre);
     let p = list[0].clone();
     let (x, n, s) = (p.base.clone(), p.len.clone(), p.seq.clone());
-    let off = bl.add(&lin(&p.base), -1);
     if wide {
-        let a = off.as_num().unwrap_or(0) / 8;
-        let sum = lin(lt).add(&Lin::num(a), 1);
+        let a = off.text();
+        let sum = lin(lt).add(&off, 1);
         let e = match sum.as_num() {
             Some(v) => v.to_string(),
-            None => format!("{a} + {}", wrap(lt)),
+            None => format!("{} + {}", wrap(&a), wrap(lt)),
         };
-        pre.push(Step { lemma: "cs_wmu_split3e".into(), args: vec![x.clone(), n.clone(), s.clone(), a.to_string(), lt.to_string(), e.clone()], side: LE.into() });
-        let mid = Pt { kind: p.kind.clone(), base: format!("{} + 8 * {a}", wrap(&x)), len: lt.to_string(), seq: format!("sq_sub {} {a} {}", wrap(&s), wrap(&e)) };
-        let left = Pt { kind: p.kind.clone(), base: x.clone(), len: a.to_string(), seq: format!("sq_sub {} 0 {a}", wrap(&s)) };
+        pre.push(Step { lemma: "cs_wmu_split3e".into(), args: vec![x.clone(), n.clone(), s.clone(), a.clone(), lt.to_string(), e.clone()], side: LE.into() });
+        let mid = Pt { kind: p.kind.clone(), base: format!("{} + 8 * {}", wrap(&x), wrap(&a)), len: lt.to_string(), seq: format!("sq_sub {} {} {}", wrap(&s), wrap(&a), wrap(&e)) };
+        let left = Pt { kind: p.kind.clone(), base: x.clone(), len: a.clone(), seq: format!("sq_sub {} 0 {}", wrap(&s), wrap(&a)) };
         let right = Pt { kind: p.kind.clone(), base: format!("{} + 8 * {}", wrap(&x), wrap(&e)), len: format!("DIFF {} {}", wrap(&n), wrap(&e)), seq: format!("sq_sub {} {} {}", wrap(&s), wrap(&e), wrap(&n)) };
         list.remove(0);
         list.insert(0, right.clone());
         list.insert(0, left);
         list.insert(0, mid);
         rebase(list, bt, pre);
-        splits.push(Split { kind: p.kind.clone(), x, n, a: a.to_string(), l: lt.to_string(), mid: bt.to_string(), right: right.base, orig: p });
+        splits.push(Split { kind: p.kind.clone(), x, n, a, l: lt.to_string(), mid: bt.to_string(), right: right.base, orig: p });
         return Ok(list[0].clone());
     }
     let a = off.text();
@@ -718,7 +780,7 @@ fn unsplit(list: &mut Vec<Pt>, splits: &[Split]) -> Res<Vec<Step>> {
             Some(v) => v.to_string(),
             None => format!("{} + {}", wrap(&sp.a), wrap(&sp.l)),
         };
-        if !wide && list[0].seq == sub(&sp.a, &al) && list[1].seq == sub("0", &sp.a) && list[2].seq == sub(&al, &sp.orig.len) {
+        if sp.kind != "Wro" && list[0].seq == sub(&sp.a, &al) && list[1].seq == sub("0", &sp.a) && list[2].seq == sub(&al, &sp.orig.len) {
             pre.push(Step { lemma: format!("{lem}s"), args: vec![sp.x.clone(), sp.n.clone(), sp.orig.seq.clone(), sp.a.clone(), sp.l.clone(), al], side: format!("assumption | {LE}") });
             let _ = (list.remove(0), list.remove(0), list.remove(0));
             list.insert(0, sp.orig.clone());
@@ -774,7 +836,9 @@ fn lean(g: &Goal) -> Goal {
             _ => false,
         })
     };
-    Goal { asms: g.asms.iter().filter(|(_, t)| !code(t)).cloned().collect(), concl: g.concl.clone() }
+    let Some(first) = g.asms.iter().position(|(_, t)| code(t)) else { return g.clone() };
+    let (head, tail) = g.asms.split_at(first);
+    Goal { asms: head.iter().chain(tail[1..].iter().filter(|(_, t)| !code(t))).cloned().collect(), concl: g.concl.clone() }
 }
 
 fn has_const(t: &Term, name: &str) -> bool {
@@ -948,8 +1012,14 @@ impl Context {
     }
 
     pub(super) fn dr_chain(&self, g: &Goal) -> Vec<Thm> {
-        let mut sub = lean(g);
+        let sub = lean(g);
+        crate::fragments::derive(&sub, "chain", &self.thms, || self.dr_chain_from(&sub))
+    }
+
+    fn dr_chain_from(&self, input: &Goal) -> Vec<Thm> {
+        let mut sub = input.clone();
         let mut out: Vec<Thm> = vec![];
+        let defer = crate::fragments::defer_implications();
         let plain = |t: &Term| !show(t).contains('!') && !show(t).contains('?');
         for _ in 0..3 {
             let mut grew = false;
@@ -1012,7 +1082,16 @@ impl Context {
                     continue;
                 }
                 let Ok(imp) = Thm::assume(&t) else { continue };
-                if let Ok(pt) = all_true(&p).or_else(|_| self.script(&sub, &p, "{ assumption | arith | { conjs >> { assumption | arith | { diffs; arith } } } }")) {
+                let premise = all_true(&p).or_else(|_| {
+                    if defer {
+                        if sub.asms.iter().any(|(_, t)| t == &p) {
+                            return Thm::assume(&p);
+                        }
+                        return Err("premise not given".into());
+                    }
+                    self.script(&sub, &p, "{ assumption | arith | { conjs >> { assumption | arith | { diffs; arith } } } }")
+                });
+                if let Ok(pt) = premise {
                     let Ok(th) = mp(&imp, &pt) else { continue };
                     for c in conjuncts(&th).unwrap_or_default() {
                         if !sub.asms.iter().any(|(_, x)| x == c.concl()) {
@@ -1021,6 +1100,10 @@ impl Context {
                             grew = true;
                         }
                     }
+                    continue;
+                }
+                if defer {
+                    crate::cert::used_hint();
                     continue;
                 }
                 if !plain(&q) {
@@ -1106,7 +1189,7 @@ impl Context {
             eprintln!("norms: {} |- {}", eqs.iter().map(|e| show(e.concl())).collect::<Vec<_>>().join(" ; "), show(&g.concl).chars().take(300).collect::<String>());
         }
         let simp = Simp::over(&eqs, &[])?;
-        let mut sub = Goal { asms: vec![], concl: g.concl.clone() };
+        let mut sub = Goal { asms: Default::default(), concl: g.concl.clone() };
         let mut moved: Vec<(Thm, Term)> = vec![];
         for (n, t) in &g.asms {
             let shaped = mode == 0 && (dest_binary("==>", t).is_some() || dest_binary("\\/", t).is_some() || open_quant("!", t).is_some() || open_quant("?", t).is_some());
@@ -1606,7 +1689,22 @@ impl Context {
             joins.clear();
         }
         let check_asserts = args.iter().any(|a| matches!(a, Arg::Str(s) if s == "check_asserts"));
-        DRV.with(|d| d.borrow_mut().push(Drv { name: name.clone(), sp, loops, saved, arrays, marks, check_asserts, lemmas, joins, rets, back: Default::default() }));
+        let mut code = pel_hol::term::FxMap::default();
+        if !watched && crate::fragments::defer_implications()
+            && crate::request::var("PEL_EDIT_CODEMAP").as_deref() == Ok("1")
+        {
+            if let Some((f, _, _)) = tri_parts(&sub.concl) {
+                code = extract_code(&mut sub, &f);
+            }
+            if !code.is_empty() {
+                crate::stats::count("indexed instructions");
+                crate::cert::used_hint();
+            }
+        }
+        DRV.with(|d| d.borrow_mut().push(std::rc::Rc::new(Drv {
+            code, name: name.clone(), sp, loops, saved, arrays, marks, check_asserts, lemmas, joins, rets,
+            owner: std::ptr::from_ref(self) as usize, back: Default::default(), rules: Default::default(),
+        })));
         let before = NOJ.with(|x| std::mem::take(&mut *x.borrow_mut()));
         RETFAIL.with(|x| *x.borrow_mut() = None);
         CTRS.with(|c| c.borrow_mut().clear());
@@ -1622,7 +1720,7 @@ impl Context {
     }
 
     fn dr_given(&self, g: &Goal) -> Vec<Term> {
-        if std::env::var("PEL_GIVEN").is_ok_and(|v| v == "0") {
+        if crate::request::var("PEL_GIVEN").is_ok_and(|v| v == "0") {
             return vec![];
         }
         let ens = format!("{}_ensures", drv().name);
@@ -1739,7 +1837,7 @@ impl Context {
         let r = cb[1].clone();
         let (_, ma) = strip_app(&mem);
         let list: Vec<Pt> = pieces(&ma[0]).iter().skip(1).filter_map(Pt::of).collect();
-        let none = Goal { asms: vec![], concl: g.concl.clone() };
+        let none = Goal { asms: Default::default(), concl: g.concl.clone() };
         let fold = |t: &Term| -> Option<Thm> { self.simplifier(&none, &["sq_put_fold".to_string()], false, false).and_then(|s| s.conv(t)).ok().filter(|e| rhs(e).is_ok_and(|x| x != *t && !is_const(&x, "T"))) };
         let sp = d.sp.trim_end().trim_end_matches(',').trim().to_string();
         let mut lemmas = String::new();
@@ -1890,8 +1988,8 @@ impl Context {
 
     fn dr_end(&self, g: &Goal, f: &Term, q: &Term, head: u128) -> u128 {
         let mut end = head;
-        for (_, t) in &g.asms {
-            let Some((l, r)) = t.dest_eq() else { continue };
+        let d = drv();
+        for (l, r) in d.code.iter().chain(g.asms.iter().filter_map(|(_, t)| t.dest_eq())) {
             let Kind::App(ff, at) = l.kind() else { continue };
             if ff != f {
                 continue;
@@ -1906,7 +2004,7 @@ impl Context {
                 continue;
             }
             let Some(off) = a.last().and_then(crate::arith::dest_numeral) else { continue };
-            if off >= 1 << 63 && k + off - (1u128 << 64) == head {
+            if off >= 1 << 63 && k.checked_add(off).and_then(|v| v.checked_sub(1u128 << 64)) == Some(head) {
                 end = end.max(k);
             }
         }
@@ -2024,7 +2122,7 @@ impl Context {
             let t = format!("tl{n}_{i}");
             vars.push(t.clone());
             prems.push(format!("sq_len {t} = {}", p.len));
-            if let (Some(cs), Some(len)) = (cells, self.dr_len(g, p)) {
+            if let (Some(cs), Some(len)) = (cells, self.dr_cells(g, p)) {
                 for j in (0..len).filter(|j| !cs.contains(j)) {
                     prems.push(format!("sq_at {t} {j} = {}", ifwrap(show(&self.dr_cell(g, defs, &p.seq, j)?))));
                 }
@@ -2156,11 +2254,7 @@ impl Context {
         r
     }
 
-    fn dr_loop(&self, g: &Goal, defs: &[String], n: u128, k: Next) -> Res<Thm> {
-        let (f, pc, _) = tri_parts(&g.concl).ok_or("sep: not a state")?;
-        let (q, _) = super::sep::split_pc(&pc);
-        let hi = self.dr_end(g, &f, &q, n);
-        let here = show(&pc);
+    fn dr_changes(&self, g: &Goal, defs: &[String], n: u128, hi: u128, here: &str) -> Res<Mods> {
         let mut m = Mods::default();
         let mut rounds = 0;
         loop {
@@ -2170,13 +2264,34 @@ impl Context {
             let found = DRY.with(|d| d.borrow_mut().pop()).map(|d| d.found).unwrap_or_default();
             r.map_err(|e| if e.starts_with("sep:") { e } else { format!("sep: at the loop at {here}: {e}") })?;
             if !m.merge(&found) {
-                break;
+                return Ok(m);
             }
             rounds += 1;
             if rounds > 8 {
                 return Err(format!("sep: what the loop at {here} changes does not settle"));
             }
         }
+    }
+
+    fn dr_loop(&self, g: &Goal, defs: &[String], n: u128, k: Next) -> Res<Thm> {
+        let (f, pc, _) = tri_parts(&g.concl).ok_or("sep: not a state")?;
+        let (q, _) = super::sep::split_pc(&pc);
+        let hi = self.dr_end(g, &f, &q, n);
+        let here = show(&pc);
+        let key = if !dry() && !obs() && crate::fragments::defer_implications()
+            && crate::request::var("PEL_EDIT_LOOPS").as_deref() == Ok("1")
+        {
+            let d = drv();
+            d.loops.iter().enumerate().find_map(|(i, (pc, inv, measure))| {
+                (*pc == n).then(|| crate::fragments::loop_key(&d.name, i, inv, measure))
+            })
+        } else {
+            None
+        };
+        let m = match key.and_then(crate::fragments::modified) {
+            Some(m) => m,
+            None => self.dr_changes(g, defs, n, hi, &here)?,
+        };
         let cut = self.dr_cut(g, defs, n, &m, false)?;
         if dry() {
             self.dr_body(g, n, &cut, &m, &mut |x| fake(&x.concl))?;
@@ -2222,7 +2337,15 @@ impl Context {
         ENCL.with(|e| e.borrow_mut().pop());
         let th = th.map_err(|e| if e.starts_with("sep:") { e } else { format!("sep: at the loop at {here}: {e}") })?;
         let enter = format!("have cutl{n} \"!{all}. {prems} ==> {goal}\" {{ intro; apply lp{n} \"{mes}\" >> {{ assumption | arith | simp }} }}");
-        self.add(g, Some(&format!("lp{n}")), &th, &mut |g2| self.seq_k(g2, &enter, &mut |g3| self.dr_back(g3, defs, &format!("cutl{n}"), n, false)))
+        let result = self.add(g, Some(&format!("lp{n}")), &th, &mut |g2| self.seq_k(g2, &enter, &mut |g3| self.dr_back(g3, defs, &format!("cutl{n}"), n, false)))?;
+        if let Some(key) = key {
+            crate::fragments::remember_modified(key, &m);
+        }
+        Ok(result)
+    }
+
+    fn dr_cells(&self, g: &Goal, p: &Pt) -> Option<u128> {
+        self.dr_len(g, p).filter(|l| p.wide() && *l <= 64)
     }
 
     fn dr_len(&self, g: &Goal, p: &Pt) -> Option<u128> {
@@ -2252,7 +2375,7 @@ impl Context {
         let list: Vec<Pt> = all.iter().skip(1).filter_map(Pt::of).collect();
         let mut cells = vec![];
         for p in &list {
-            let len = self.dr_len(g, p).filter(|l| p.wide() && *l <= 64);
+            let len = self.dr_cells(g, p);
             cells.push(match len {
                 Some(len) => {
                     let got = (0..len).map(|j| self.dr_cell(g, defs, &p.seq, j)).collect::<Res<Vec<Term>>>();
@@ -2293,6 +2416,35 @@ impl Context {
             }
         }
         Ok(())
+    }
+
+    fn dr_closes(&self, g: &Goal, n: u128) -> bool {
+        let Some((f, pc, _)) = tri_parts(&g.concl) else { return false };
+        let (q, _) = super::sep::split_pc(&pc);
+        let mut at = n;
+        let heads: Vec<u128> = drv().loops.iter().map(|l| l.0).collect();
+        for _ in 0..64 {
+            if heads.contains(&at) {
+                return true;
+            }
+            let here = match at {
+                0 => Ok(q.clone()),
+                at => crate::arith::mk_numeral(at).and_then(|k| num_op("+", &q, &k)),
+            };
+            let Some(ins) = here.and_then(|pc| Term::app(&f, &pc)).ok().and_then(|t| self.instruction_at(g, &t)) else { return false };
+            let (head, args) = strip_app(&ins);
+            let Kind::Const(op) = head.kind() else { return false };
+            let inner = args.first().map(|x| strip_app(x).0).filter(|_| op.as_ref() == "Ext");
+            if inner.is_some_and(|h| ["Bcond", "Bl", "Breg", "Cbr", "Tbr"].iter().any(|c| is_const(&h, c))) {
+                return false;
+            }
+            at = match straight(op, args.last().and_then(crate::arith::dest_numeral)) {
+                Some(0) => return true,
+                Some(step) => (at + step) % (1 << 64),
+                None => return false,
+            };
+        }
+        false
     }
 
     fn dr_join(&self, g: &Goal, defs: &[String], n: u128, skip: bool, k: Next) -> Res<Thm> {
@@ -2358,6 +2510,18 @@ impl Context {
             t.free_vars(&mut fv);
             fv.iter().all(|v| known.contains(v))
         };
+        let changed = base.list.iter().filter(|p| m.whole.contains(&p.base));
+        let closing = self.dr_closes(g, n);
+        if !closing && changed.into_iter().any(|p| arrs.iter().any(|a| at(a, p).is_some_and(|i| !portable(&a.seqs[i])))) {
+            if std::env::var("PEL_SX_TRACE").is_ok() {
+                eprintln!("drive: join {n} at {b}: a changed piece has a value from one path only");
+            }
+            NOJ.with(|x| x.borrow_mut().push(n));
+            if skip {
+                SKIP.with(|x| x.set(Some(b)));
+            }
+            return self.dr_go(g, k);
+        }
         let mut alts: Vec<String> = vec![];
         let mut open = false;
         for a in &arrs {
@@ -2411,7 +2575,7 @@ impl Context {
         let mut srcs: Vec<&Arr> = arrs.iter().collect();
         srcs.push(&base);
         let mut vals: Vec<Vec<Term>> = vec![vec![]; srcs.len()];
-        for x in m.regs.iter().filter(|x| **x < 10) {
+        for x in m.regs.iter().filter(|x| **x < 10 || (19..29).contains(*x)) {
             locs.push(Term::app(&rgv, &crate::arith::mk_numeral(*x)?)?);
             for (i, a) in srcs.iter().enumerate() {
                 vals[i].push(a.regs[*x as usize].clone());
@@ -2618,7 +2782,8 @@ impl Context {
             eprintln!("drive: join {n}: {deep} loop facts, {} candidates", cands.len());
         }
         let mut kept = 0;
-        let back = drv().back;
+        let current = drv();
+        let back = &current.back;
         for (ci, c) in cands.iter().enumerate() {
             let mut all = true;
             for (i, a) in arrs.iter().enumerate() {
@@ -2753,7 +2918,7 @@ impl Context {
             if c.seq == p.seq {
                 continue;
             }
-            let len = self.dr_len(g, p).filter(|l| p.wide() && *l <= 64);
+            let len = self.dr_cells(g, p);
             let Some(len) = len else {
                 found.whole.insert(p.base.clone());
                 continue;
@@ -2909,7 +3074,7 @@ impl Context {
     fn open_specs(&self, g: &Goal, negative: bool) -> Vec<Thm> {
         let d = drv();
         let mut out = vec![];
-        let none = Goal { asms: vec![], concl: g.concl.clone() };
+        let none = Goal { asms: Default::default(), concl: g.concl.clone() };
         for (_, t) in &g.asms {
             let negated = negative.then(|| dest_unary("~", t)).flatten();
             let (h, args) = strip_app(negated.as_ref().unwrap_or(t));
@@ -2962,8 +3127,28 @@ impl Context {
             if std::env::var("PEL_DR_NO").is_ok_and(|v| v.contains("ret")) {
                 return k(leaf);
             }
+            let route = if crate::cert::Route::active() && std::env::var_os("PEL_DR_TRY").is_none() {
+                find_app(&leaf.concl, "fpost").and_then(|post| {
+                    let (op, args) = strip_app(&post);
+                    let [registers, goal, state, _, _, _] = &args[..] else { return None };
+                    if !is_const(&strip_app(state).0, "Mach") {
+                        return None;
+                    }
+                    let predicate = Term::app(&Term::app(&op, registers).ok()?, goal).ok()?;
+                    Some(crate::cert::Route::new(leaf, &predicate, &drv().name))
+                })
+            } else {
+                None
+            };
+            if let Some(choice) = route.as_ref().filter(|c| c.prefer()) {
+                let th = k(leaf)?;
+                choice.remember();
+                return Ok(th);
+            }
+            let cost = crate::auto::work();
             let own = self.dr_ret(leaf);
             let Err(first) = own else { return own };
+            let slow = crate::auto::work() - cost >= 32_768;
             if std::env::var("PEL_DR_TRY").is_ok() {
                 eprintln!("drive: return: {first}");
                 return Err(first);
@@ -2972,7 +3157,11 @@ impl Context {
                 Some(pc) => format!("at q + {pc}: "),
                 None => String::new(),
             };
-            k(leaf).map_err(|e| match e.contains("\n  condition: ") {
+            k(leaf).inspect(|_| {
+                if let Some(choice) = route.filter(|_| slow) {
+                    choice.remember();
+                }
+            }).map_err(|e| match e.contains("\n  condition: ") {
                 true => e,
                 false => match first.lines().rev().find(|l| l.trim_start().starts_with("|- ")) {
                     Some(w) => format!("sep: {at}the postcondition does not follow at the return\n  condition: {}\n  {e}", w.trim_start().trim_start_matches("|- ").chars().take(700).collect::<String>()),
@@ -3168,13 +3357,11 @@ impl Context {
         Thm::eq_mp(&sym(&total)?, &th)
     }
 
-    fn plain(&self) -> String {
-        let d = drv();
+    fn plain(&self, spt: &str, extra: Option<&str>) -> String {
         let plain = "assumption | hfrw | { hfrw; assumption } | { cells; { assumption | arith | hfrw | { hfrw; assumption } } } | arith | { norms; { assumption | arith | hfrw | { hfrw; assumption } } } | { cells; simp [sq_at_put_if, sq_len_put]; { assumption | arith | { ifs; arith } | { ifs >> { arith | simp } } | casearith } } | { fwd; { assumption | arith | hfrw | { hfrw; assumption } | { conjs >> { assumption | arith | hfrw } } } } | { intro; absurd } | { intro; clash } | { simp [sq_at_put_if, sq_len_put]; { assumption | arith | { ifs; arith } | { ifs >> { arith | simp } } } } | { normsq; simp [sq_at_put_if, sq_len_put]; { assumption | arith | insts | { ifs; arith } | { ifs >> { arith | simp | insts } } } } | insts";
-        let spt = d.sp.trim_end().trim_end_matches(',').trim().to_string();
-        let xtra = match std::env::var("PEL_X") {
-            Ok(t) => format!(" | {{ {t} }}"),
-            Err(_) => format!(" | {{ apply al_byte_eq >> {{ assumption | arith | bound | {{ simp [sq_at_sub]; ifs; {{ alike_num [{spt}] | {{ hfrw; alike_num [{spt}] }} | {{ hfrw; hfrw; alike_num [{spt}] }} | {{ simp [] }} }} }} | alike_num [{spt}] | {{ hfrw; alike_num [{spt}] }} }} }}"),
+        let xtra = match extra {
+            Some(t) => format!(" | {{ {t} }}"),
+            None => format!(" | {{ apply al_byte_eq >> {{ assumption | arith | bound | {{ simp [sq_at_sub]; ifs; {{ alike_num [{spt}] | {{ hfrw; alike_num [{spt}] }} | {{ hfrw; hfrw; alike_num [{spt}] }} | {{ simp [] }} }} }} | alike_num [{spt}] | {{ hfrw; alike_num [{spt}] }} }} }}"),
         };
         let next: Vec<String> = self.thms.keys().filter(|n| n.starts_with("spec_") && n.ends_with("_next")).cloned().collect();
         let snoc = match next.is_empty() {
@@ -3205,7 +3392,22 @@ impl Context {
     }
 
     fn deep(&self) -> String {
-        let plain = self.plain();
+        let d = drv();
+        let names = d.sp.trim_end().trim_end_matches(',').trim();
+        match std::env::var("PEL_X") {
+            Ok(extra) => self.expand_deep(names, Some(&extra)),
+            Err(_) => format!("sep_close [{names}]"),
+        }
+    }
+
+    pub(super) fn sep_close(&self, g: &Goal, names: &[String]) -> Res<Thm> {
+        let source = self.expand_deep(&names.join(", "), None);
+        let script = parsed(&source)?;
+        self.run(g, &script.commands)
+    }
+
+    fn expand_deep(&self, names: &str, extra: Option<&str>) -> String {
+        let plain = self.plain(names, extra);
         format!("{{ imp; intro; fwd; conjs >> {{ {{ imp; intro; fwd; conjs >> {{ {plain} | absurd | clash }} }} | {{ imp; intro; conjs >> {{ {plain} | absurd | clash }} }} | {plain} | absurd | clash }} }} | {{ imp; intro; conjs >> {{ {{ imp; intro; conjs >> {{ {plain} | absurd | clash }} }} | {plain} | absurd | clash }} }} | {plain}")
     }
 
@@ -3280,7 +3482,7 @@ impl Context {
         let (_, cb) = strip_app(&ta[1]);
         let r = cb[1].clone();
         let at = Term::app(&f, &pc)?;
-        let ins = g.asms.iter().find_map(|(_, t)| t.dest_eq().filter(|(l, _)| **l == at).map(|(_, r)| r.clone())).ok_or("sep: no instruction")?;
+        let ins = self.instruction_at(g, &at).ok_or("sep: no instruction")?;
         let x = strip_app(&ins).1.first().and_then(crate::arith::dest_numeral).ok_or("sep: the call register")?;
         let here = show(&pc);
         let qc = self.dr_val(g, defs, &r, x)?;
@@ -3358,14 +3560,22 @@ impl Context {
             return Err(format!("sep: {what}: the pieces are not a list"));
         }
         let (mut pre, mut splits) = (vec![], vec![]);
-        let mut mine: Vec<Pt> = vec![];
+        let mut requests = vec![];
         for (kind, a, l, _) in &chain {
             let (kb, kl) = (reg(a).ok_or("sep: use lemma base")?, reg(l).ok_or("sep: use lemma length")?);
             let (bt, lt) = (show(&self.dr_val(g, defs, &r, kb)?), show(&self.dr_val(g, defs, &r, kl)?));
-            let mutable = kind == "Mu" || kind == "Wmu";
-            let used: Vec<String> = mine.iter().zip(&chain).filter(|(_, c)| mutable || c.0 == "Mu" || c.0 == "Wmu").map(|(x, _)| x.text()).collect();
-            mine.push(pick(&mut list, kind.starts_with('W'), mutable, &bt, &lt, &c, &mut pre, &mut splits, &used).map_err(|e| format!("{e} ({what})"))?);
+            requests.push((kind.starts_with('W'), kind == "Mu" || kind == "Wmu", bt, lt));
         }
+        let bases: Vec<_> = requests.iter().map(|r| lin(&r.2)).collect();
+        let mut selected: Vec<(usize, Pt)> = vec![];
+        for i in partition_order(&bases) {
+            let (wide, mutable, bt, lt) = &requests[i];
+            let used: Vec<_> = selected.iter().filter(|(j, _)| *mutable || requests[*j].1).map(|(_, x)| x.text()).collect();
+            let piece = pick(&mut list, *wide, *mutable, bt, lt, &c, &mut pre, &mut splits, &used).map_err(|e| format!("{e} ({what})"))?;
+            selected.push((i, piece));
+        }
+        selected.sort_by_key(|(i, _)| *i);
+        let mine: Vec<_> = selected.into_iter().map(|(_, piece)| piece).collect();
         let mask: String = mine.iter().zip(&chain).filter(|(_, c)| c.0 == "Ro" || c.0 == "Wro").map(|(m, _)| if m.mutable() { 'm' } else { 'r' }).collect();
         let lemma = match mask.contains('m') {
             true => format!("{base_lemma}_{mask}"),
@@ -3475,8 +3685,13 @@ impl Context {
                 format!("{{ once {{ unfold [{rq}] }}; conjs >> {{ {each}{open} | insts }} }} | ")
             }
         };
+        let open = if crate::fragments::defer_implications() {
+            format!("{{ simp [{UPD}]; {{ assumption | arith | {{ diffs; arith }} }} }} | arith | {{ diffs; arith }} | {folded}")
+        } else {
+            format!("arith | {{ diffs; arith }} | {folded}{{ simp [{UPD}]; {{ assumption | arith | {{ diffs; arith }} }} }} | ")
+        };
         let use_ = format!(
-            "apply {lemma}{argt} >> {{ assumption | arith | {{ diffs; arith }} | {folded}{{ simp [{UPD}]; {{ assumption | arith | {{ diffs; arith }} }} }} | {{ unfold [{rq}]; simp [{UPD}]; brief {{ auto }} }} | {{ unfold [{rq}]; simp [{UPD}, sq_at_put_if, sq_len_put] }} | {{ unfold [{rq}]; simp [{UPD}, sq_at_put_if, sq_len_put]; brief {{ auto }} }} | {{ unfold [{rq}]; simp_all [holds_stars, all_ok_def, pok_def, {UPD}]; parts }} | {{ unfold [{rq}, {sp}diff_cancel]; simp [{UPD}, sq_at_put_if, sq_len_put]; conjs >> {{ assumption | arith | {{ diffs; arith }} }} }} | {{ unfold [{rq}]; simp [{UPD}, sq_at_put_if, sq_len_put]; conjs >> {{ arith | {{ focus [h]; brief {{ auto [sq_at_put_if] }} }} }} }} | {req_specs}{{ unfold [{rq}]; simp_all [holds_stars, all_ok_def, pok_def, {UPD}]; brief {{ auto }} }} | {{ intro; exists \"{}\"; split {{ {post_ex} }} {{ assumption }} }} }}",
+            "apply {lemma}{argt} >> {{ assumption | {open}{{ unfold [{rq}]; simp [{UPD}]; brief {{ auto }} }} | {{ unfold [{rq}]; simp [{UPD}, sq_at_put_if, sq_len_put] }} | {{ unfold [{rq}]; simp [{UPD}, sq_at_put_if, sq_len_put]; brief {{ auto }} }} | {{ unfold [{rq}]; simp_all [holds_stars, all_ok_def, pok_def, {UPD}]; parts }} | {{ unfold [{rq}, {sp}diff_cancel]; simp [{UPD}, sq_at_put_if, sq_len_put]; conjs >> {{ assumption | arith | {{ diffs; arith }} }} }} | {{ unfold [{rq}]; simp [{UPD}, sq_at_put_if, sq_len_put]; conjs >> {{ arith | {{ focus [h]; brief {{ auto [sq_at_put_if] }} }} }} }} | {req_specs}{{ unfold [{rq}]; simp_all [holds_stars, all_ok_def, pok_def, {UPD}]; brief {{ auto }} }} | {{ intro; exists \"{}\"; split {{ {post_ex} }} {{ assumption }} }} }}",
             list_text(&wz)
         );
         let zalt = format!("repeat {{ rewrite [pcat_def] }}; intro; {}", match zs.len() {
@@ -3532,6 +3747,9 @@ impl Context {
                 }
                 if dry() {
                     return fake(&sub.concl);
+                }
+                if self.instruction_premise(&sub.concl) {
+                    return Thm::assume(&sub.concl);
                 }
                 let holds = open_quant("!", &sub.concl).is_some_and(|(_, b)| dest_binary("==>", &b).is_some_and(|(a, _)| is_const(&strip_app(&a).0, "holds")));
                 match holds {
@@ -3591,4 +3809,124 @@ impl Context {
         }
         Some(format!("{{ intro1; take \"wq\"; simp_at wq [pickm_def, {writes}owned_def, lens_def, {UPD}]; simp [feet_d_def, foot_d_def, mutable_def, pbase_def, plen_def, rng_def, cup_def, nob_def]; {body} }}"))
     }
+}
+
+#[test]
+fn only_plain_instructions_and_jumps_continue_a_straight_path() {
+    assert_eq!(straight("Ret", None), Some(0));
+    assert_eq!(straight("Mov", Some(3)), Some(4));
+    assert_eq!(straight("Branch", Some(36)), Some(36));
+    assert_eq!(straight("Branch", Some(18446744073709551372)), Some(18446744073709551372));
+    for (op, last) in [("Branch", Some(0)), ("Branch", Some(6)), ("Branch", None), ("Blr", Some(29)), ("Cbz", Some(16)), ("Bne", Some(16))] {
+        assert_eq!(straight(op, last), None);
+    }
+}
+
+#[test]
+fn symbolic_slices_are_cut_from_the_largest_offset_first() {
+    let order = |terms: &[&str]| partition_order(&terms.iter().map(|s| lin(s)).collect::<Vec<_>>());
+    assert_eq!(order(&["p", "p + k", "p + k + m"]), [2, 1, 0]);
+    assert_eq!(order(&["p + 8 * k", "p", "p + 8 * k + 8"]), [2, 0, 1]);
+    assert_eq!(order(&["p", "q", "p"]), [0, 1, 2]);
+    assert_eq!(order(&["p + m", "p + k", "p"]), [0, 1, 2]);
+    assert_eq!(order(&["p + 1", "p", "p + 1", "q"]), [0, 1, 2, 3]);
+    assert_eq!(order(&["p", "p + 32"]), [0, 1]);
+    assert_eq!(order(&["p + 1", "p", "p + k + 1", "q"]), [2, 0, 1, 3]);
+}
+
+#[test]
+fn word_offsets_preserve_every_symbolic_coefficient() {
+    let delta = |addr: &str| lin(addr).add(&lin("r 0"), -1).word_offset();
+    assert_eq!(delta("r 0 + (r 3 + 1) * 8"), Some(lin("r 3 + 1")));
+    assert_eq!(delta("r 0 + 16 * i + 8 * n + 32"), Some(lin("2 * i + n + 4")));
+    assert_eq!(delta("r 0"), Some(lin("0")));
+    for addr in ["r 0 + i * 4", "r 0 + 8 * n + 1", "8 * n", "r 0 + n"] {
+        assert_eq!(delta(addr), None);
+    }
+}
+
+#[test]
+fn delayed_closing_uses_the_saved_names_and_the_same_goals() -> Res<()> {
+    let ctx = Context::new()?;
+    let truth = crate::syntax::term("T")?;
+    let mut g = Goal { asms: vec![("h".into(), truth.clone())].into(), concl: truth };
+    for names in ["", "spec_a, spec_b"] {
+        let short = parsed(&format!("sep_close [{names}]"))?;
+        let replay = parsed(&written(&short.commands))?;
+        let expanded = parsed(&ctx.expand_deep(names, None))?;
+        let expected = ctx.run(&g, &expanded.commands)?;
+        assert_eq!(ctx.run(&g, &replay.commands)?.statement(), expected.statement());
+    }
+    g.concl = crate::syntax::term("F")?;
+    let short = parsed("sep_close []")?;
+    assert!(ctx.run(&g, &short.commands).is_err());
+    Ok(())
+}
+
+#[test]
+fn equation_cache_follows_the_active_context() -> Res<()> {
+    let first = Context::new()?;
+    let second = Context::new()?;
+    let push = |ctx: &Context| DRV.with_borrow_mut(|stack| stack.push(std::rc::Rc::new(Drv {
+        owner: std::ptr::from_ref(ctx) as usize, ..Default::default()
+    })));
+    assert!(equations(&first).is_none());
+    push(&first);
+    let cache = equations(&first).unwrap();
+    assert!(equations(&second).is_none());
+    push(&second);
+    assert!(equations(&first).is_none());
+    assert!(!std::rc::Rc::ptr_eq(&cache, &equations(&second).unwrap()));
+    DRV.with_borrow_mut(|stack| stack.pop());
+    assert!(std::rc::Rc::ptr_eq(&cache, &equations(&first).unwrap()));
+    DRV.with_borrow_mut(|stack| stack.pop());
+    assert!(equations(&first).is_none());
+    Ok(())
+}
+
+#[test]
+fn instruction_index_separates_contexts_and_exact_machine_facts() -> Res<()> {
+    let source = Context::new()?;
+    let other = Context::new()?;
+    let ty = Type::fun(Type::bool(), Type::bool());
+    let f = Term::var("f", ty.clone())?;
+    let p = term("T")?;
+    let q = term("F")?;
+    let at = Term::app(&f, &p)?;
+    let g_at = Term::app(&Term::var("g", ty)?, &p)?;
+    let actual = Term::eq(&at, &p)?;
+    let mismatch = Term::eq(&at, &q)?;
+    let external = Term::eq(&g_at, &q)?;
+    let mut input = Goal {
+        asms: vec![("given".into(), actual.clone()), ("unrelated".into(), external.clone())].into(),
+        concl: actual.clone(),
+    };
+    for fact in [&actual, &mismatch] {
+        let mut ambiguous = input.clone();
+        ambiguous.asms.push(("repeat".to_string(), fact.clone()));
+        assert!(extract_code(&mut ambiguous, &f).is_empty());
+        assert_eq!(ambiguous.asms.len(), 3);
+    }
+    let code = extract_code(&mut input, &f);
+    assert_eq!(input.asms.len(), 1);
+    assert_eq!(input.asms[0].1, external);
+    let push = |ctx: &Context| DRV.with_borrow_mut(|stack| stack.push(std::rc::Rc::new(Drv {
+        owner: std::ptr::from_ref(ctx) as usize, code: code.clone(), ..Default::default()
+    })));
+    assert_eq!(source.instruction_at(&input, &at), None);
+    push(&source);
+    assert!(source.instruction_premise(&actual));
+    assert!(!source.instruction_premise(&mismatch));
+    assert!(!source.instruction_premise(&external));
+    assert_eq!(source.instruction_at(&input, &at), Some(p.clone()));
+    assert_eq!(source.instruction_at(&input, &g_at), Some(q.clone()));
+    assert_eq!(other.instruction_at(&input, &at), None);
+    assert_eq!(source.instruction_at(&input, &Term::app(&f, &q)?), None);
+    push(&other);
+    assert!(!source.instruction_premise(&actual));
+    DRV.with_borrow_mut(|stack| stack.pop());
+    assert!(source.instruction_premise(&actual));
+    DRV.with_borrow_mut(|stack| stack.pop());
+    assert_eq!(source.instruction_at(&input, &at), None);
+    Ok(())
 }

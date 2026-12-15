@@ -1,6 +1,11 @@
 #![forbid(unsafe_code)]
 
+mod bulk;
 mod choice;
+mod copies;
+#[cfg(test)]
+mod frame_tests;
+mod fuse;
 mod leaf;
 mod rotate;
 
@@ -9,6 +14,12 @@ pub use rotate::{rotated, Rotation};
 pub use choice::{choice, Choice};
 
 const TOP: u128 = 1 << 64;
+
+static QUIET_MARKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn quiet_marks(on: bool) {
+    QUIET_MARKS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
 
 #[derive(Clone)]
 struct Ins {
@@ -23,17 +34,17 @@ const FIXED: [&str; 7] = ["Subsp", "Addsp", "Strx", "Ldrx", "Blr", "Spadd", "Adr
 
 fn shape(op: &str) -> Option<(&'static [usize], &'static [usize], bool)> {
     Some(match op {
-        "Movz" | "Movwide" => (&[0], &[], false),
+        "Movz" | "Movwide" | "ByteOnes" => (&[0], &[], false),
         "Csel" => (&[0], &[1, 2], false),
         "Madd" => (&[0], &[1, 2, 3], false),
-        "Mov" | "Lsr8" => (&[0], &[1], false),
+        "Mov" | "Lsr8" | "Rev" => (&[0], &[1], false),
         "Add" | "Sub" | "Mul" | "Udiv" | "Andx" | "Orr" | "Eor" => (&[0], &[1, 2], false),
         "Addi" | "Subi" | "Lsli" | "Lsri" | "Low" => (&[0], &[1], false),
         "Addw" => (&[0], &[1, 2], false),
         "Cmp" => (&[], &[0, 1], false),
         "CsetEq" | "CsetLo" => (&[0], &[], false),
-        "Ldrb" | "Ldrq" => (&[0], &[1, 2], false),
-        "Strb" | "Strq" => (&[], &[0, 1, 2], false),
+        "Ldrb" | "Ldrq" | "Packed" => (&[0], &[1, 2], false),
+        "Strb" | "Strq" | "Store" => (&[], &[0, 1, 2], false),
         "Cbz" => (&[], &[0], true),
         "Branch" | "Beq" | "Bne" | "Blo" | "Bhs" => (&[], &[], true),
         "Ret" | "Fad" | "Fml" => (&[], &[], false),
@@ -71,6 +82,9 @@ impl Ins {
         if self.fixed && !self.mark && self.op == "Strx" {
             return vec![self.a[0]];
         }
+        if self.fixed && self.mark && QUIET_MARKS.load(std::sync::atomic::Ordering::Relaxed) {
+            return vec![];
+        }
         if self.fixed && (self.mark || self.op != "Mov") {
             return (10..16).collect();
         }
@@ -92,6 +106,20 @@ fn extended(text: &str) -> Option<Ins> {
     let kind = words.next()?;
     let args: Vec<u128> = words.map(|v| v.parse().ok()).collect::<Option<_>>()?;
     let (name, operands) = match (kind, args.as_slice()) {
+        ("LogI", [1, 1, d, 31, 0, 0, 48]) if *d < 31 => ("ByteOnes", vec![*d]),
+        ("Ldsr", [sz @ 1..=3, 0, d, n, m, 3, 0]) if [d, n, m].iter().all(|r| **r < 31) =>
+            ("Store", vec![*d, *n, *m, *sz]),
+        ("Ldsr", [sz @ 1..=3, 1, d, n, m, 3, 0]) if [d, n, m].iter().all(|r| **r < 31) =>
+            ("Packed", vec![*d, *n, *m, *sz]),
+        ("Dp1", [sf, opc, d, n]) if *d < 31 && *n < 31 => {
+            let sz = match (*sf, *opc) {
+                (0, 1) => 1,
+                (0, 2) => 2,
+                (1, 3) => 3,
+                _ => return None,
+            };
+            ("Rev", vec![*d, *n, sz])
+        }
         ("Bcond", [0, off]) if *off < (1 << 20) && *off % 4 == 0 => ("Beq", vec![*off]),
         ("Csel", [1, 0, 0, d, n, m, cc]) if [d, n, m].iter().all(|r| **r < 31) && matches!(*cc, 0 | 2 | 10) =>
             ("Csel", vec![*d, *n, *m, *cc]),
@@ -140,7 +168,7 @@ fn read(list: &[String]) -> Option<Vec<Ins>> {
             out.push(ins);
             continue;
         }
-        if matches!(op.as_str(), "Beq" | "Madd" | "Movwide" | "Csel") {
+        if matches!(op.as_str(), "Beq" | "Madd" | "Movwide" | "Csel" | "Packed" | "Store" | "Rev" | "ByteOnes") {
             return None;
         }
         let mut a: Vec<u128> = words.map(|w| w.parse().ok()).collect::<Option<_>>()?;
@@ -444,6 +472,10 @@ fn render(code: &[Ins], marks: bool) -> Vec<String> {
         .map(|(i, ins)| {
             let a = &ins.a;
             match ins.op.as_str() {
+                "ByteOnes" => return format!("Ext (LogI 1 1 {} 31 0 0 48)", a[0]),
+                "Store" => return format!("Ext (Ldsr {} 0 {} {} {} 3 0)", a[3], a[0], a[1], a[2]),
+                "Packed" => return format!("Ext (Ldsr {} 1 {} {} {} 3 0)", a[3], a[0], a[1], a[2]),
+                "Rev" => return format!("Ext (Dp1 {} {} {} {})", u8::from(a[2] == 3), a[2], a[0], a[1]),
                 "Csel" => return format!("Ext (Csel 1 0 0 {} {} {} {})", a[0], a[1], a[2], a[3]),
                 "Madd" => return format!("Ext (Dp3 1 0 0 {} {} {} {})", a[0], a[1], a[2], a[3]),
                 "Movwide" => return format!("Ext (Movw 1 2 {} {} {})", a[0], a[1], a[2]),
@@ -476,6 +508,9 @@ pub struct Leaf {
 pub struct Hints {
     pub leaf: Option<Leaf>,
     pub scalar: bool,
+    pub shared_bytes: u16,
+    pub shared_copy: u16,
+    pub writable_bytes: u16,
     pub params: u16,
     pub ghost: u16,
     pub args: Vec<u8>,
@@ -498,11 +533,17 @@ fn blocks(code: &[Ins]) -> Vec<usize> {
         .collect()
 }
 
-fn calls(code: &mut Vec<Ins>, hints: &Hints) -> bool {
+fn calls(code: &mut Vec<Ins>, hints: &Hints, reuse: bool) -> bool {
     let starts = blocks(code);
     if starts.is_empty() || starts.len() != hints.args.len() {
         return false;
     }
+    let entries = if reuse {
+        let Some(entry) = copies::call_entries(code, &starts) else { return false };
+        Some(entry)
+    } else {
+        None
+    };
     let n = code.len();
     let mut inside = vec![false; n];
     let (mut uses, mut defs) = (vec![0u16; n], vec![0u16; n]);
@@ -584,12 +625,16 @@ fn calls(code: &mut Vec<Ins>, hints: &Hints) -> bool {
     let mut out: Vec<Ins> = vec![];
     let mut i = 0;
     let mut c = 0;
+    let mut mirrors = 0u16;
     while i < n {
         place[i] = out.len();
+        if entries.as_ref().is_some_and(|e| e[i]) {
+            mirrors = 0;
+        }
         if c < starts.len() && starts[c] == i {
             let (a, d, used) = &shapes[c];
             let keep: Vec<u128> = (0..10u128).filter(|y| y != d && alive[i + 30] & known[i] & (1 << y) != 0).collect();
-            let mut held = keep.clone();
+            let mut held: Vec<u128> = keep.iter().copied().filter(|r| mirrors & (1 << r) == 0).collect();
             let mut wrote: Vec<u128> = vec![];
             let mut moves = vec![];
             for j in used {
@@ -612,24 +657,37 @@ fn calls(code: &mut Vec<Ins>, hints: &Hints) -> bool {
             }
             out.extend(moves);
             out.push(code[i + 18].clone());
+            let later = match (&entries, starts.get(c + 1)) {
+                (Some(entry), Some(&j)) => {
+                    let mask = low(&keep) & alive[j + 30] & known[j] & !defs[j] & !uses[j];
+                    copies::delayed(code, entry, i + 31, j, mask)
+                }
+                _ => 0,
+            };
             let through = keep.contains(&0);
             if through {
                 out.push(fix("Mov", vec![10, 0]));
             }
             for y in &keep {
-                out.push(fix("Mov", vec![*y, y + 19]));
+                if later & (1 << y) == 0 {
+                    out.push(fix("Mov", vec![*y, y + 19]));
+                }
             }
             if through {
                 out.push(fix("Mov", vec![*d, 10]));
             } else if *d != 0 {
                 out.push(Ins { op: "Mov".into(), a: vec![*d, 0], to: None, fixed: false, mark: false });
             }
+            mirrors = if reuse { low(&keep) } else { 0 };
             for k in i..i + 31 {
                 place[k] = place[i];
             }
             i += 31;
             c += 1;
             continue;
+        }
+        if mirrors != 0 {
+            mirrors = copies::unaffected(&code[i], mirrors);
         }
         out.push(code[i].clone());
         i += 1;
@@ -653,11 +711,22 @@ fn frame(code: &mut Vec<Ins>) -> bool {
     if (0..cnt).any(|k| code[tail + k].op != "Ldrx" || code[tail + k].a != code[1 + k].a || code[1 + k].a != [code[1 + k].a[0], 8 * k as u128]) {
         return false;
     }
+    if code.iter().any(|ins| ins.to.is_some_and(|t| (2..=cnt).contains(&t) || (tail + 1..tail + cnt).contains(&t))) {
+        return false;
+    }
     let mut used = vec![29u128, 30];
     for ins in &code[cnt + 2..tail] {
+        if ins.mark {
+            continue;
+        }
         if ins.op == "Mov" {
             used.extend(ins.a.iter().filter(|r| (19..29).contains(*r)));
-        } else if ins.a.iter().take(3).any(|r| (19..31).contains(r)) && !ins.mark && shape(&ins.op).is_some() {
+        } else if let Some((defs, uses, _)) = shape(&ins.op) {
+            if defs.iter().chain(uses).any(|&i| (29..31).contains(&ins.a[i])) {
+                return false;
+            }
+            used.extend(defs.iter().chain(uses).map(|&i| ins.a[i]).filter(|r| (19..29).contains(r)));
+        } else if matches!(ins.op.as_str(), "Spadd" | "Ldrx" | "Strx" | "Adr" | "Blr") && (19..29).contains(&ins.a[0]) {
             return false;
         }
     }
@@ -696,12 +765,27 @@ pub enum Level {
     Integer,
     FlowLoop,
     Loop,
+    Packed,
+    Stores,
+    Bulk,
+    FlowBulk,
 }
 
 pub fn optimize(list: &[String], hints: &Hints, level: Level, wide: bool) -> Option<(Vec<String>, Vec<String>)> {
+    optimize_with_copies(list, hints, level, wide, false)
+}
+
+pub fn optimize_with_copies(list: &[String], hints: &Hints, level: Level, wide: bool, reuse: bool) -> Option<(Vec<String>, Vec<String>)> {
+    optimize_fused(list, hints, level, wide, reuse, 0, false)
+}
+
+pub fn optimize_fused(list: &[String], hints: &Hints, level: Level, wide: bool, reuse: bool, fused: u8, forward: bool) -> Option<(Vec<String>, Vec<String>)> {
     let mut code = read(list)?;
-    let mut any = calls(&mut code, hints);
+    let mut any = calls(&mut code, hints, reuse);
     any |= frame(&mut code);
+    if fused != 0 && hints.leaf.is_none() {
+        any |= fuse::fuse(&mut code, fused > 1);
+    }
     for _ in 0..50 {
         let picked = wide && select(&mut code);
         if !round(&mut code) && !picked {
@@ -709,11 +793,33 @@ pub fn optimize(list: &[String], hints: &Hints, level: Level, wide: bool) -> Opt
         }
         any = true;
     }
+    if (reuse || forward && hints.leaf.is_none()) && copies::forward_loads(&mut code) {
+        any = true;
+        for _ in 0..50 {
+            if !round(&mut code) {
+                break;
+            }
+        }
+    }
     let mut rotated = false;
+    let mut expanded = false;
     if let Some(facts) = hints.leaf.as_ref().filter(|_| level != Level::Basic && hints.ghost == 0) {
-        let integer = matches!(level, Level::Integer | Level::Loop);
+        let integer = matches!(level, Level::Integer | Level::Loop | Level::Packed | Level::Stores | Level::Bulk);
         any |= leaf::simplify(&mut code, facts, integer);
-        if matches!(level, Level::Loop | Level::FlowLoop) {
+        if matches!(level, Level::Packed | Level::Stores | Level::Bulk) && hints.shared_bytes != 0 {
+            any |= leaf::packed(&mut code, hints.shared_bytes, facts.keep);
+        }
+        if matches!(level, Level::Stores | Level::Bulk) && hints.writable_bytes != 0 {
+            any |= leaf::stores(&mut code, hints.writable_bytes, facts.keep);
+        }
+        if level == Level::Bulk {
+            expanded = bulk::lower(&mut code, hints);
+            any |= expanded;
+        } else if level == Level::FlowBulk {
+            expanded = bulk::copies(&mut code, hints);
+            any |= expanded;
+        }
+        if !expanded && matches!(level, Level::Loop | Level::FlowLoop | Level::Packed | Level::Stores | Level::Bulk | Level::FlowBulk) {
             any |= rotate::fold_exits(&mut code);
             rotated = rotate::rotate(&mut code);
             any |= rotated;
@@ -722,7 +828,7 @@ pub fn optimize(list: &[String], hints: &Hints, level: Level, wide: bool) -> Opt
             any |= choice::lower(&mut code);
         }
     }
-    if !any || code.len() > list.len() || code.len() == list.len() && !rotated {
+    if !any || !expanded && (code.len() > list.len() || code.len() == list.len() && !rotated) {
         return None;
     }
     Some((render(&code, false), render(&code, true)))

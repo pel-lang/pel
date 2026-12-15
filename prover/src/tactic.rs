@@ -1,12 +1,15 @@
 use crate::derive::*;
 use crate::meson;
 use crate::simp::{basic_rules, match_term, taut, Match, Simp};
-use crate::syntax::{is_const, show, term, term_in, Parser, Tok};
+use crate::syntax::{is_const, show, term, term_in, Input, Parser, Tok, Tokens};
 use crate::Res;
 use pel_hol::term::{Kind, Term, Type};
 use pel_hol::thm::Thm;
 use std::collections::BTreeMap;
 
+#[path = "scripts.rs"]
+mod scripts;
+pub use scripts::Scripts;
 #[path = "direct.rs"]
 mod direct;
 #[path = "sepmark.rs"]
@@ -24,9 +27,12 @@ mod relevant;
 #[path = "sepgoal.rs"]
 mod sepgoal;
 
+mod assumptions;
+pub use assumptions::Assumptions;
+
 #[derive(Clone)]
 pub struct Goal {
-    pub asms: Vec<(String, Term)>,
+    pub asms: Assumptions,
     pub concl: Term,
 }
 
@@ -145,6 +151,10 @@ fn goal_key(g: &Goal) -> u64 {
     h.finish()
 }
 
+pub(crate) fn nested(c: &Cmd) -> bool {
+    labelled(c) || drives(c)
+}
+
 fn labelled(c: &Cmd) -> bool {
     match c {
         Cmd::Tac(..) => false,
@@ -164,7 +174,7 @@ fn drives(c: &Cmd) -> bool {
 
 fn straight(c: &Cmd) -> bool {
     match c {
-        Cmd::Tac(..) => true,
+        Cmd::Tac(name, ..) => name != "sep_close",
         Cmd::Then(a, b) => straight(a) && straight(b),
         Cmd::Repeat(l) | Cmd::Once(l) | Cmd::Block(l) | Cmd::Brief(l) => l.iter().all(straight),
         Cmd::Or(..) | Cmd::Label(..) => false,
@@ -181,26 +191,25 @@ fn heavy(c: &Cmd) -> bool {
 }
 
 pub(crate) struct Parsed {
-    commands: Vec<Cmd>,
+    commands: std::sync::Arc<Vec<Cmd>>,
     saved: std::cell::OnceCell<crate::labels::SavedScript>,
 }
 
 pub(crate) fn parsed(text: &str) -> Res<std::rc::Rc<Parsed>> {
     thread_local! {
-        static PARSED: std::cell::RefCell<std::collections::HashMap<String, std::rc::Rc<Parsed>>> = Default::default();
+        static PARSED: std::cell::RefCell<std::collections::HashMap<std::sync::Arc<str>, std::rc::Rc<Parsed>>> = Default::default();
     }
     if let Some(c) = PARSED.with(|p| p.borrow().get(text).cloned()) {
         return Ok(c);
     }
-    let toks = crate::syntax::lex(&format!("{text}\nqed"))?;
-    let commands = parse_cmds(&mut Parser { toks: &toks, pos: 0 }, "qed")?;
+    let (source, commands) = scripts::parse(text)?;
     let cmds = std::rc::Rc::new(Parsed { commands, saved: std::cell::OnceCell::new() });
     PARSED.with(|p| {
         let mut p = p.borrow_mut();
         if p.len() > 500 {
             p.clear();
         }
-        p.insert(text.to_string(), cmds.clone());
+        p.insert(source, cmds.clone());
     });
     Ok(cmds)
 }
@@ -320,7 +329,19 @@ thread_local! {
     pub static BEFORE: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }
 
+fn script_commands(text: &str) -> Res<Vec<Cmd>> {
+    let source = format!("{text}\nqed");
+    let mut tokens = Tokens::new(&source);
+    let result = commands(&mut tokens, "qed");
+    tokens.finish()?;
+    result
+}
+
 pub fn parse_cmds(p: &mut Parser, close: &str) -> Res<Vec<Cmd>> {
+    commands(p, close)
+}
+
+fn commands(p: &mut impl Input, close: &str) -> Res<Vec<Cmd>> {
     let mut out = vec![];
     while !p.eat(close) {
         out.push(parse_cmd(p, close)?);
@@ -329,9 +350,9 @@ pub fn parse_cmds(p: &mut Parser, close: &str) -> Res<Vec<Cmd>> {
     Ok(out)
 }
 
-fn parse_cmd(p: &mut Parser, close: &str) -> Res<Cmd> {
+fn parse_cmd(p: &mut impl Input, close: &str) -> Res<Cmd> {
     if p.eat("{") {
-        let block = Cmd::Block(parse_cmds(p, "}")?);
+        let block = Cmd::Block(commands(p, "}")?);
         if p.eat("|") {
             return Ok(either(block, parse_cmd(p, close)?));
         }
@@ -341,30 +362,28 @@ fn parse_cmd(p: &mut Parser, close: &str) -> Res<Cmd> {
     let name = p.id()?;
     if name == "repeat" {
         p.need("{")?;
-        return Ok(Cmd::Repeat(parse_cmds(p, "}")?));
+        return Ok(Cmd::Repeat(commands(p, "}")?));
     }
     if name == "once" {
         p.need("{")?;
-        return Ok(Cmd::Once(parse_cmds(p, "}")?));
+        return Ok(Cmd::Once(commands(p, "}")?));
     }
     if name == "brief" {
         p.need("{")?;
-        let block = Cmd::Brief(parse_cmds(p, "}")?);
+        let block = Cmd::Brief(commands(p, "}")?);
         if p.eat("|") {
             return Ok(either(block, parse_cmd(p, close)?));
         }
         return Ok(block);
     }
     if name == "label" {
-        let text = match p.peek().cloned() {
-            Some(Tok::Str(s)) => {
-                p.pos += 1;
-                s
-            }
-            other => return Err(format!("line {}: label needs a text, found {other:?}", p.line())),
+        let line = p.line();
+        let text = match p.take() {
+            Some(Tok::Str(s)) => s,
+            other => return Err(format!("line {}: label needs a text, found {other:?}", line)),
         };
         p.need("{")?;
-        let block = Cmd::Label(text, parse_cmds(p, "}")?);
+        let block = Cmd::Label(text, commands(p, "}")?);
         if p.eat("|") {
             return Ok(either(block, parse_cmd(p, close)?));
         }
@@ -372,17 +391,10 @@ fn parse_cmd(p: &mut Parser, close: &str) -> Res<Cmd> {
     }
     let mut args = vec![];
     while p.line() == line && !p.at(";") && !p.at("{") && !p.at(close) && !p.at(">>") && !p.at("|") {
-        match p.peek().cloned() {
-            Some(Tok::Id(s)) => {
-                p.pos += 1;
-                args.push(Arg::Id(s));
-            }
-            Some(Tok::Str(s)) => {
-                p.pos += 1;
-                args.push(Arg::Str(s));
-            }
+        match p.take() {
+            Some(Tok::Id(s)) => args.push(Arg::Id(s)),
+            Some(Tok::Str(s)) => args.push(Arg::Str(s)),
             Some(Tok::Sym(s)) if s == "[" => {
-                p.pos += 1;
                 let mut list = vec![];
                 while !p.eat("]") {
                     list.push(p.id()?);
@@ -390,7 +402,7 @@ fn parse_cmd(p: &mut Parser, close: &str) -> Res<Cmd> {
                 }
                 args.push(Arg::List(list));
             }
-            other => return Err(format!("line {}: unexpected {other:?}", p.line())),
+            other => return Err(format!("line {}: unexpected {other:?}", line)),
         }
     }
     let cmd = Cmd::Tac(name, args, line);
@@ -403,33 +415,12 @@ fn parse_cmd(p: &mut Parser, close: &str) -> Res<Cmd> {
     }
 }
 
-thread_local! {
-    static SHOWN: std::cell::RefCell<std::collections::HashMap<(Vec<(String, Term)>, Term), String, pel_hol::term::FxBuild>> = std::cell::RefCell::new(Default::default());
-}
-
 impl Goal {
     pub fn show(&self) -> String {
-        let key = (self.asms.clone(), self.concl.clone());
-        if let Some(s) = SHOWN.with(|c| c.borrow().get(&key).cloned()) {
-            return s;
-        }
-        let out = self.show_do();
-        SHOWN.with(|c| {
-            let mut c = c.borrow_mut();
-            if c.len() > 200 {
-                c.clear();
-            }
-            c.insert(key, out.clone());
-        });
+        let mut out = self.asms.display();
+        out.push_str("    |- ");
+        out.push_str(&crate::syntax::show_short(&self.concl, 20000));
         out
-    }
-
-    fn show_do(&self) -> String {
-        let mut out = String::new();
-        for (n, t) in &self.asms {
-            out.push_str(&format!("    {n}: {}\n", crate::syntax::show_short(t, 4000)));
-        }
-        out + &format!("    |- {}", crate::syntax::show_short(&self.concl, 20000))
     }
 
     fn to(&self, concl: &Term) -> Goal {
@@ -437,15 +428,21 @@ impl Goal {
     }
 
     fn free(&self) -> Vec<Term> {
-        let mut out = vec![];
-        self.asms.iter().for_each(|(_, t)| t.free_vars(&mut out));
+        let mut out = self.asms.variables();
         self.concl.free_vars(&mut out);
         out
     }
 
     fn fresh_var(&self, hint: &str, ty: &Type) -> Res<Term> {
+        self.avoid(hint, ty, None)
+    }
+
+    fn avoid(&self, hint: &str, ty: &Type, extra: Option<&Term>) -> Res<Term> {
         let mut name = hint.split('%').next().unwrap_or("x").to_string();
-        let free = self.free();
+        let mut free = self.free();
+        if let Some(t) = extra {
+            t.free_vars(&mut free);
+        }
         let taken = |n: &str| {
             pel_hol::term::const_type(n).is_some()
                 || free.iter().any(|v| matches!(v.kind(), Kind::Var(m) if &**m == n))
@@ -459,45 +456,52 @@ impl Goal {
     fn open(&self, op: &str, t: &Term) -> Res<Option<(Term, Term)>> {
         let Some(f) = dest_unary(op, t) else { return Ok(None) };
         let Kind::Abs(hint, _) = f.kind() else { return Ok(None) };
-        let goal = Goal {
-            asms: self.asms.iter().cloned().chain([(String::new(), t.clone())]).collect(),
-            concl: self.concl.clone(),
-        };
-        let x = goal.fresh_var(hint, f.ty().dest_fun().ok_or("bad quantifier")?.0)?;
+        let x = self.avoid(hint, f.ty().dest_fun().ok_or("bad quantifier")?.0, Some(t))?;
         let body = f.open(&x)?;
         Ok(Some((x, body)))
     }
 
     fn new_name(&self) -> String {
-        let taken: std::collections::HashSet<&str> = self.asms.iter().map(|(m, _)| m.as_str()).collect();
-        format!("h{}", (1..).find(|n: &usize| !taken.contains(format!("h{n}").as_str())).unwrap_or(0))
+        let mut used = vec![false; self.asms.len() + 1];
+        for (name, _) in &self.asms {
+            let Some(digits) = name.strip_prefix('h') else { continue };
+            if matches!(digits.as_bytes().first(), Some(b'1'..=b'9')) {
+                if let Some(slot) = digits.parse::<usize>().ok().and_then(|n| used.get_mut(n - 1)) {
+                    *slot = true;
+                }
+            }
+        }
+        format!("h{}", 1 + used.iter().position(|b| !b).unwrap())
     }
 }
 
 pub struct Context {
     pub thms: BTreeMap<String, Thm>,
-    pub simpset: Vec<Thm>,
+    simpset: Vec<Thm>,
     pub failed: std::cell::RefCell<Vec<(Term, Vec<Term>)>>,
     pub run_defs: std::cell::RefCell<Vec<String>>,
-    pub base: std::cell::RefCell<(usize, std::rc::Rc<Vec<std::rc::Rc<crate::simp::Rule>>>)>,
+    congruence: std::cell::RefCell<Option<(Thm, Thm)>>,
+    instructions: std::cell::RefCell<pel_hol::term::FxMap<String, std::rc::Rc<sep::Instruction>>>,
+    base: std::cell::OnceCell<std::rc::Rc<crate::simp::RuleSet>>,
 }
 
 impl Context {
     pub fn new() -> Res<Context> {
         let simpset = basic_rules()?.iter().map(pel_hol::trace::seal).collect::<Res<_>>()?;
-        Ok(Context { thms: BTreeMap::new(), simpset, failed: Default::default(), run_defs: Default::default(), base: Default::default() })
+        Ok(Context { thms: BTreeMap::new(), simpset, failed: Default::default(), run_defs: Default::default(), instructions: Default::default(), congruence: Default::default(), base: Default::default() })
     }
 
     pub fn prove(&self, t: &Term, cmds: &[Cmd]) -> Res<Thm> {
-        if std::env::var("PEL_ADMIT").is_ok() {
+        if crate::request::var("PEL_ADMIT").is_ok() {
             let all = crate::syntax::term("!admitted:bool. admitted")?;
-            let th = self.run(&Goal { asms: vec![("admit%all".to_string(), all)], concl: t.clone() }, cmds)?;
+            let th = self.run(&Goal { asms: vec![("admit%all".to_string(), all)].into(), concl: t.clone() }, cmds)?;
             return match th.hyps().is_empty() {
                 true => Ok(th),
                 false => Err("admit: the proof ran to the end with admitted goals".into()),
             };
         }
-        let th = self.whole(&Goal { asms: vec![], concl: t.clone() }, cmds)?;
+        let goal = Goal { asms: Default::default(), concl: t.clone() };
+        let th = assumptions::scoped(|| self.whole(&goal, cmds))?;
         crate::labels::refused()?;
         match th.hyps().is_empty() && th.concl() == t {
             true => Ok(th),
@@ -511,7 +515,7 @@ impl Context {
         }
         let key = crate::cert::key(&format!("top{}{}", crate::cert::setting(), crate::cert::key("", &show(&g.concl)).trim_start_matches(':')), &written(cmds));
         let driver = cmds.iter().any(drives);
-        let kept = crate::cert::find(&key).filter(|_| !driver && std::env::var("PEL_CERT_TOP").map_or(true, |v| v != "off"));
+        let kept = crate::cert::find(&key).filter(|_| !driver && crate::request::var("PEL_CERT_TOP").map_or(true, |v| v != "off"));
         let replay = kept.is_some();
         crate::cert::enter(kept);
         crate::cert::driver(driver);
@@ -531,7 +535,11 @@ impl Context {
     }
 
     pub fn run(&self, g: &Goal, cmds: &[Cmd]) -> Res<Thm> {
-        self.chain(g, cmds, &mut |sub| Err(format!("unsolved goal:\n{}", sub.show())))
+        let run = || self.chain(g, cmds, &mut |sub| Err(format!("unsolved goal:\n{}", sub.show())));
+        match cmds {
+            [Cmd::Or(..)] => crate::cert::block(g, cmds, run),
+            _ => run(),
+        }
     }
 
     fn chain(&self, g: &Goal, cmds: &[Cmd], k: Next) -> Res<Thm> {
@@ -679,7 +687,7 @@ impl Context {
                 None => self.step(g, cmd, k),
             }),
             Cmd::Label(text, b) => {
-                if let Ok(dir) = std::env::var("PEL_GOALS") {
+                if let Ok(dir) = crate::request::var("PEL_GOALS") {
                     let mut vars = vec![];
                     g.concl.free_vars(&mut vars);
                     for (_, t) in &g.asms {
@@ -812,7 +820,7 @@ impl Context {
                 match got {
                     Err(e) if e.contains("out of time") && !was && limit.outer_open() => {
                         crate::auto::revive();
-                        if let Ok(path) = std::env::var("PEL_BRIEF_LOG") {
+                        if let Ok(path) = crate::request::var("PEL_BRIEF_LOG") {
                             use std::io::Write;
                             let at = e.split("line ").nth(1).and_then(|r| r.split(':').next()).unwrap_or("?").to_string();
                             let what: String = written(b).replace('\n', " ").chars().take(160).collect();
@@ -966,7 +974,7 @@ impl Context {
             Some(keep) => {
                 let named: Vec<&String> = args.iter().flat_map(|a| if let Arg::List(l) = a { l.iter().collect() } else { vec![] }).collect();
                 let mut sub = g.clone();
-                sub.asms.retain(|(n, t)| crate::cert::keeps(&keep, n, t) || named.contains(&n));
+                sub.asms.retain(|(n, t)| crate::cert::keeps(&keep, n, t) || named.iter().any(|key| n == *key));
                 let late = crate::auto::late();
                 self.tactic(&sub, name, args, k)
                     .or_else(|_| {
@@ -1032,12 +1040,17 @@ impl Context {
         Ok(th)
     }
 
-    fn base_rules(&self) -> Res<std::rc::Rc<Vec<std::rc::Rc<crate::simp::Rule>>>> {
-        let mut cell = self.base.borrow_mut();
-        if cell.0 != self.simpset.len() {
-            *cell = (self.simpset.len(), std::rc::Rc::new(Simp::rules(&self.simpset)?));
+    pub(crate) fn add_simp(&mut self, th: Thm) {
+        self.simpset.insert(0, th);
+        self.base.take();
+    }
+
+    fn base_rules(&self) -> Res<std::rc::Rc<crate::simp::RuleSet>> {
+        if let Some(base) = self.base.get() {
+            return Ok(base.clone());
         }
-        Ok(cell.1.clone())
+        let base = Simp::defaults(&self.simpset)?;
+        Ok(self.base.get_or_init(|| base).clone())
     }
 
     fn spec_open(&self, g: &Goal, defs: &[String]) -> (Goal, Vec<Thm>) {
@@ -1046,7 +1059,7 @@ impl Context {
         if defs.is_empty() {
             return (sub, facts);
         }
-        let Ok(sp) = self.simplifier(&Goal { asms: vec![], concl: g.concl.clone() }, defs, false, false) else { return (sub, facts) };
+        let Ok(sp) = self.simplifier(&Goal { asms: Default::default(), concl: g.concl.clone() }, defs, false, false) else { return (sub, facts) };
         for (_, t) in &g.asms {
             let Some((l, r)) = t.dest_eq() else { continue };
             if *l.ty() != crate::arith::num() || facts.len() >= 24 {
@@ -1069,6 +1082,18 @@ impl Context {
         (sub, facts)
     }
 
+    fn imp_cong(&self, source: &Thm) -> Res<Thm> {
+        let mut cache = self.congruence.borrow_mut();
+        if let Some((old, th)) = cache.as_ref() {
+            if std::ptr::eq(old.step(), source.step()) {
+                return Ok(th.clone());
+            }
+        }
+        let th = spec_all_named(source)?;
+        *cache = Some((source.clone(), th.clone()));
+        Ok(th)
+    }
+
     pub fn simplifier(&self, g: &Goal, list: &[String], base: bool, asms: bool) -> Res<Simp> {
         let mut thms = vec![];
         for n in list {
@@ -1080,27 +1105,14 @@ impl Context {
             }
         }
         if asms {
-            fn occurs(x: &Term, t: &Term) -> bool {
-                t == x
-                    || match t.kind() {
-                        Kind::App(f, a) => occurs(x, f) || occurs(x, a),
-                        Kind::Abs(_, b) => occurs(x, b),
-                        _ => false,
-                    }
-            }
-            for (_, t) in &g.asms {
-                match t.dest_eq().is_some_and(|(l, r)| l != r && occurs(l, r)) {
-                    true => thms.push(sym(&Thm::assume(t)?)?),
-                    false => thms.push(Thm::assume(t)?),
-                }
-            }
+            g.asms.rewrites_into(&mut thms)?;
         }
         let s = match base {
-            true => Simp::over(&thms, &self.base_rules()?)?,
+            true => Simp::based(&thms, &self.base_rules()?)?,
             false => Simp::new(&thms)?,
         };
         Ok(match (self.thms.get("imp_cong"), base) {
-            (Some(c), true) => s.with_cong(spec_all_named(c)?),
+            (Some(c), true) => s.with_cong(self.imp_cong(c)?),
             _ => s,
         })
     }
@@ -1164,7 +1176,7 @@ impl Context {
     fn script(&self, g: &Goal, concl: &Term, text: &str) -> Res<Thm> {
         let cmds = parsed(text)?;
         let goal = Goal { asms: g.asms.clone(), concl: concl.clone() };
-        crate::cert::aside(&goal, text, &mut || self.run(&goal, &cmds.commands))
+        crate::fragments::script(&goal, text, || crate::cert::aside(&goal, text, &mut || self.run(&goal, &cmds.commands)))
     }
 
     fn word_fact(&self, g: &Goal, state: &Term) -> Res<Option<Vec<Thm>>> {
@@ -1660,7 +1672,7 @@ impl Context {
             ("unhold", []) => self.unhold(g, k),
             ("subst_at", [Arg::Id(n)]) => self.subst_at(g, n, k),
             ("fit", []) => self.fit(g),
-            ("guarded_unique", []) => {
+            ("guarded_unique", offsets) => {
                 let (prems, goal) = sep::premises(&g.concl);
                 let post = prems.last().ok_or("guarded_unique: missing contract")?;
                 let mut clauses = vec![];
@@ -1677,15 +1689,49 @@ impl Context {
                         }
                     }
                 }
-                if guards.is_empty() || guards.len() > 3 {
-                    return Err("guarded_unique: expected one to three guards".into());
+                let mut choices: Vec<(&Term, Option<&Term>)> = vec![];
+                for guard in &guards {
+                    let opposite = |prev: &Term| {
+                        [("<", "<="), ("<=", "<")].into_iter().any(|(p, q)| {
+                            dest_binary(p, prev).is_some_and(|(x, y)| dest_binary(q, guard) == Some((y, x)))
+                        })
+                    };
+                    if let Some((_, complement)) = choices.iter_mut().find(|(prev, _)| opposite(prev)) {
+                        *complement = Some(guard);
+                    } else {
+                        choices.push((guard, None));
+                    }
+                }
+                if choices.is_empty() || choices.len() > 3 {
+                    return Err("guarded_unique: expected one to three independent tests".into());
                 }
                 let mut script = match dest_unary("!", &goal) {
+                    Some(_) if !offsets.is_empty() => {
+                        let (point, _) = g.open("!", &goal)?.ok_or("guarded_unique: expected an index")?;
+                        let index = show(&point);
+                        let mut steps = format!("simp []; intro; each_at \"{index}\" h; ");
+                        for offset in offsets {
+                            let Arg::Str(text) = offset else { return Err("guarded_unique: expected an offset".into()) };
+                            let at = show(&self.parse(g, text, None)?);
+                            steps += &format!("each_at \"DIFF {index} ({at})\" h; ");
+                        }
+                        steps + "diffs; close"
+                    }
                     Some(_) => "simp []; each h; intro; close".to_string(),
                     None => "simp []; intro; close".to_string(),
                 };
-                for guard in guards.iter().rev() {
-                    script = format!("cases \"{}\" {{ {script} }} {{ {script} }}", show(guard));
+                for (i, (guard, complement)) in choices.iter().enumerate().rev() {
+                    let (yes, no) = match complement {
+                        Some(other) => {
+                            let text = show(other);
+                            (
+                                format!("have opposite{i} \"~({text})\" {{ arith }}; "),
+                                format!("have opposite{i} \"{text}\" {{ arith }}; "),
+                            )
+                        }
+                        None => (String::new(), String::new()),
+                    };
+                    script = format!("cases \"{}\" {{ {yes}{script} }} {{ {no}{script} }}", show(guard));
                 }
                 self.script(g, &g.concl, &script)
             }
@@ -2170,9 +2216,9 @@ impl Context {
                         }
                     }
                 }
-                let mut s = Simp::over(&thms, &self.base_rules()?)?;
+                let mut s = Simp::based(&thms, &self.base_rules()?)?;
                 if let Some(c) = self.thms.get("imp_cong") {
-                    s = s.with_cong(spec_all_named(c)?);
+                    s = s.with_cong(self.imp_cong(c)?);
                 }
                 let eq = s.conv(&g.concl)?;
                 let new = rhs(&eq)?;
@@ -2353,10 +2399,10 @@ impl Context {
                 let got = self.add(g, None, &Thm::assume(&no)?, &mut |sub| k(&sub.to(&f)))?;
                 ccontr(&g.concl, &got)
             }
-            ("cases" | "cases_simp", [Arg::Str(text)]) => {
+            ("cases" | "cases_simp", [Arg::Str(text)]) | ("cases_simp", [Arg::Str(text), Arg::List(_)]) => {
                 let t = self.parse(g, text, Some(&Type::bool()))?;
                 let t = if name == "cases_simp" {
-                    rhs(&self.simplifier(g, &[], true, true)?.conv(&t)?)?
+                    rhs(&self.simplifier(g, &list(&args[1..]), true, true)?.conv(&t)?)?
                 } else {
                     t
                 };
@@ -2592,6 +2638,7 @@ impl Context {
             ("direct", args) => self.direct(g, &list(args)),
             ("symex", args) => self.symex(g, &list(args), k),
             ("drive", args) => self.drive(g, args, k),
+            ("sep_close", [Arg::List(names)]) => self.sep_close(g, names),
             ("insts", []) => self.insts(g),
             ("frames", []) => self.frames(g),
             ("norms", []) => self.norms(g, 0, k),
@@ -2900,7 +2947,7 @@ impl Context {
             }
             ("clear", names) => {
                 let mut sub = g.clone();
-                let drop = |n: &String| names.iter().any(|a| matches!(a, Arg::Id(m) if m == n));
+                let drop = |n: &str| names.iter().any(|a| matches!(a, Arg::Id(m) if m == n));
                 sub.asms.retain(|(n, _)| !drop(n));
                 k(&sub)
             }
@@ -3208,7 +3255,7 @@ impl Context {
                 regs(&g.concl, &mut subs);
                 let mut own = vec![];
                 if !subs.is_empty() {
-                    let lens: Vec<(String, Term)> = g.asms.iter().filter(|(_, x)| x.dest_eq().is_some_and(|(l, r)| crate::arith::dest_numeral(r).is_some() && is_const(&crate::syntax::strip_app(l).0, "sq_len"))).cloned().collect();
+                    let lens: Assumptions = g.asms.iter().filter(|(_, x)| x.dest_eq().is_some_and(|(l, r)| crate::arith::dest_numeral(r).is_some() && is_const(&crate::syntax::strip_app(l).0, "sq_len"))).cloned().collect();
                     let sp = self.simplifier(&Goal { asms: lens, concl: g.concl.clone() }, &names, true, true)?;
                     for t in &subs {
                         match sp.conv(t) {
@@ -3335,7 +3382,7 @@ impl Context {
                     eprintln!("hfrw to {} ... {}", text.chars().take(200).collect::<String>(), text.chars().skip(n.saturating_sub(700).max(200)).collect::<String>());
                 }
                 if new.dest_eq().is_some() {
-                    let bare = Goal { asms: vec![], concl: new.clone() };
+                    let bare = Goal { asms: Default::default(), concl: new.clone() };
                     if let Ok(th) = self.tactic_do(&bare, "arith", &[], &mut |_| Err("hfrw: open".into())) {
                         return Thm::eq_mp(&sym(&c)?, &th);
                     }
@@ -3481,11 +3528,15 @@ impl Context {
                     facts.push(self.lookup(g, &n)?);
                 }
                 let without: Vec<&str> = args.iter().find_map(|a| if let Arg::Str(t) = a { Some(t.split(' ').collect()) } else { None }).unwrap_or_default();
-                for (n, t) in &g.asms {
-                    if without.iter().any(|w| n.starts_with(w)) && open_quant("!", t).is_some() {
-                        continue;
+                if without.is_empty() {
+                    g.asms.assume_into(&mut facts)?;
+                } else {
+                    for (n, t) in &g.asms {
+                        if without.iter().any(|w| n.starts_with(w)) && open_quant("!", t).is_some() {
+                            continue;
+                        }
+                        facts.push(Thm::assume(t)?);
                     }
-                    facts.push(Thm::assume(t)?);
                 }
                 if let (true, Ok(path)) = (name == "decide", std::env::var("PEL_SHADOW")) {
                     use std::io::Write;
@@ -3845,6 +3896,12 @@ fn ranged(t: &Term) -> bool {
 
 static SIZES: std::sync::Mutex<BTreeMap<(usize, String), (usize, usize)>> = std::sync::Mutex::new(BTreeMap::new());
 
+pub fn clear_stats() {
+    SIZES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    TRACE.lock().unwrap_or_else(|e| e.into_inner()).take();
+    WAYS.lock().unwrap_or_else(|e| e.into_inner()).take();
+}
+
 pub fn sizes() {
     let rows = SIZES.lock().unwrap_or_else(|e| e.into_inner());
     let mut top: Vec<_> = rows.iter().collect();
@@ -4048,15 +4105,31 @@ fn any_bound(t: &Term) -> bool {
 }
 
 fn collect_diffs(t: &Term, out: &mut Vec<Term>) {
-    let (head, args) = crate::syntax::strip_app(t);
-    for a in &args {
-        collect_diffs(a, out);
-    }
-    if let Kind::Abs(_, b) = t.kind() {
-        collect_diffs(b, out);
-    }
-    if is_const(&head, "DIFF") && args.len() == 2 && !args.iter().any(any_bound) && !out.contains(t) {
-        out.push(t.clone());
+    match t.kind() {
+        Kind::Abs(_, body) => collect_diffs(body, out),
+        Kind::App(f, b) => {
+            if let Kind::App(op, a) = f.kind() {
+                if matches!(op.kind(), Kind::App(..)) {
+                    let mut rest = vec![];
+                    let mut head = op;
+                    while let Kind::App(g, x) = head.kind() {
+                        rest.push(x);
+                        head = g;
+                    }
+                    for x in rest.into_iter().rev() {
+                        collect_diffs(x, out);
+                    }
+                }
+                collect_diffs(a, out);
+                collect_diffs(b, out);
+                if is_const(op, "DIFF") && !any_bound(a) && !any_bound(b) && !out.contains(t) {
+                    out.push(t.clone());
+                }
+            } else {
+                collect_diffs(b, out);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -4255,4 +4328,43 @@ fn nonzero(g: &Goal) -> Res<Vec<Thm>> {
         }
     }
     Ok(out)
+}
+
+#[test]
+fn differences_keep_left_to_right_order_and_skip_bound_operands() -> Res<()> {
+    let boolean = Type::bool();
+    let x = Term::var("x", boolean.clone())?;
+    let y = Term::var("y", boolean.clone())?;
+    pel_hol::thm::define("DIFF", &Term::abs(&x, &Term::abs(&y, &x)?)?)?;
+    let a = binary("DIFF", &x, &y)?;
+    let b = binary("DIFF", &y, &x)?;
+    let c = binary("DIFF", &a, &b)?;
+    let mut expr = Term::var("many", Type::fun(boolean.clone(), Type::fun(boolean.clone(), Type::fun(boolean.clone(), boolean))))?;
+    for arg in [&b, &c, &a] {
+        expr = Term::app(&expr, arg)?;
+    }
+    let mut out = vec![];
+    collect_diffs(&Term::abs(&x, &expr)?, &mut out);
+    assert!(out.is_empty());
+    collect_diffs(&expr, &mut out);
+    collect_diffs(&c, &mut out);
+    assert_eq!(out, [b, a, c]);
+    Ok(())
+}
+
+#[test]
+fn adding_a_simplification_rule_replaces_only_future_indexes() -> Res<()> {
+    let mut ctx = Context::new()?;
+    let base = ctx.base_rules()?;
+    assert!(std::rc::Rc::ptr_eq(&base, &ctx.base_rules()?));
+    let old = Simp::based(&[], &base)?;
+    let input = term("F /\\ T")?;
+    assert_eq!(rhs(&old.conv(&input)?)?, term("F")?);
+    ctx.add_simp(Thm::assume(&term("(F /\\ T) = T")?)?);
+    let next = ctx.base_rules()?;
+    assert!(!std::rc::Rc::ptr_eq(&base, &next));
+    let new = Simp::based(&[], &next)?;
+    assert_eq!(rhs(&new.conv(&input)?)?, term("T")?);
+    assert_eq!(rhs(&old.conv(&input)?)?, term("F")?);
+    Ok(())
 }

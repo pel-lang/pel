@@ -7,7 +7,6 @@ export PEL_CHECK_READS=1
 go test hol/check.go hol/check_test.go
 python3 -I -B hol/test_devloop.py
 python3 -I -B hol/test_runbench.py
-python3 -I -B hol/test_access.py
 python3 -I -B hol/test_upgrade.py
 python3 -I -B hol/test_revalidate.py
 python3 -I -B hol/test_rebuild.py
@@ -15,6 +14,10 @@ python3 -I -B hol/test_receiver.py
 python3 -I -B hol/test_candidate.py
 python3 -I -B hol/test_boundary.py
 python3 -I -B hol/test_sampling.py
+python3 -I -B hol/test_editloop.py
+python3 -I -B hol/test_library.py
+python3 -I -B hol/test_resize.py
+python3 -I -B hol/test_access.py
 
 modules_and_cpu() {
   sh hol/modules.sh > build/modules.log 2>&1 || { cat build/modules.log; exit 1; }

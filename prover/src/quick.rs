@@ -3,7 +3,7 @@ use std::cell::RefCell;
 thread_local! {
     static STOP: RefCell<Option<String>> = const { RefCell::new(None) };
     static FAST: bool = std::env::var("PEL_FAST").is_ok_and(|v| v == "1");
-    static FOCUS: Option<String> = std::env::var("PEL_FOCUS").ok().filter(|v| !v.is_empty());
+    static FOCUS: Option<String> = crate::request::var("PEL_FOCUS").ok().filter(|v| !v.is_empty());
 }
 
 pub fn fast() -> bool {

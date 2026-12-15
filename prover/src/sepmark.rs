@@ -44,7 +44,7 @@ impl Context {
             };
             let folded = match has_sq_of(&fact) {
                 true => {
-                    let none = Goal { asms: vec![], concl: g.concl.clone() };
+                    let none = Goal { asms: Default::default(), concl: g.concl.clone() };
                     self.simplifier(&none, &["sq_put_fold".to_string()], false, false).and_then(|s| s.conv(&fact)).and_then(|cv| rhs(&cv)).ok()
                 }
                 false => None,
@@ -78,7 +78,7 @@ impl Context {
                 if !has_sq_of(t.concl()) {
                     return t;
                 }
-                let none = Goal { asms: vec![], concl: g.concl.clone() };
+                let none = Goal { asms: Default::default(), concl: g.concl.clone() };
                 match self.simplifier(&none, &["sq_put_fold".to_string()], false, false).and_then(|s| s.conv(t.concl())).and_then(|cv| Thm::eq_mp(&cv, &t)) {
                     Ok(u) if !is_const(u.concl(), "T") => u,
                     _ => t,
@@ -101,7 +101,7 @@ impl Context {
             }
             if let Some(last) = conjuncts(&th)?.pop() {
                 if let Some((pre, _)) = dest_binary("==>", last.concl()) {
-                    let none = Goal { asms: vec![], concl: g.concl.clone() };
+                    let none = Goal { asms: Default::default(), concl: g.concl.clone() };
                     let cv = match has_sq_of(&pre) {
                         true => self.simplifier(&none, &["sq_put_fold".to_string()], false, false).and_then(|s| s.conv(&pre)).ok(),
                         false => None,

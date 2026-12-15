@@ -1,0 +1,12 @@
+{
+  "name": "ranges",
+  "version": "1.0.0",
+  "exports": [
+    "within8",
+    "within64",
+    "from8",
+    "from64",
+    "fill8",
+    "fill64"
+  ]
+}

@@ -12,7 +12,7 @@ import tempfile
 import time
 
 FORMAT = "pel-library-1"
-STAGED_APPROVALS = False
+STAGED_APPROVALS = True
 ABIS = ("arm64-split-u8-1", "arm64-registers-1", "arm64-x86_64-registers-1")
 SOURCE = {".pel", ".peli", ".steps", ".labels", ".hints", ".proof", ".code", ".lemmas", ".thy", ".tests", ".law"}
 
@@ -219,7 +219,7 @@ def protocol_source(files, export, projects):
     return b"\n".join(parts)
 
 
-def stage(work, export, files):
+def stage(work, export, files, *, retain=False):
     key = digest(json_bytes(sorted(files)))
     folder = work / key
     require(not folder.is_symlink(), "unexpected library cache directory")
@@ -237,14 +237,51 @@ def stage(work, export, files):
         require(path.is_file() and not path.is_symlink() and path.stat().st_nlink == 1,
                 f"unexpected file in library cache {path}")
         if path.name in {"approved.lock", "approved.text"}:
-            path.unlink()
+            if not retain:
+                path.unlink()
         else:
             require(path == marker or path.name in files, f"unexpected file in library cache {path}")
+    entry_changed = False
     for filename, blob in files.items():
         path = target / filename
         if not path.is_file() or path.read_bytes() != blob:
+            if filename == "pel.toml" or path.stem == "main":
+                entry_changed = True
             path.write_bytes(blob)
+    if retain and entry_changed:
+        discard_approval(target)
     return target
+
+
+def discard_approval(app):
+    for name in ("approved.lock", "approved.text"):
+        (app / name).unlink(missing_ok=True)
+
+
+def same_review(app, proposal):
+    return (proposal["schema"] == "pel-review-1"
+            and proposal["mode"] == proposal["previous_mode"] == "main-and-trusted"
+            and bool(proposal["items"]) and proposal["changes"] == 0 and not proposal["missing_facts"]
+            and not proposal["assumptions"] and all(item["change"] == "same" for item in proposal["items"])
+            and proposal["previous_lock_sha256"] == proposal["proposed_lock_sha256"]
+            == digest((app / "approved.lock").read_bytes()))
+
+
+def retained_build(app, pel, call):
+    if not (app / "approved.lock").is_file() or not (app / "approved.text").is_file():
+        return None
+    try:
+        proposal = parse(call(pel, "review", app, "--main", "--json"))
+        if not same_review(app, proposal):
+            return None
+        call(pel, "build", app, approved=True)
+        report = parse(call(pel, "report", app, "--json", approved=True))
+    except ValueError:
+        return None
+    if (report["approval"] == proposal["mode"] and not report["updated_facts"]
+            and report["lock_sha256"] == proposal["proposed_lock_sha256"]):
+        return report
+    return None
 
 
 def build_environment(source, fast):
@@ -254,7 +291,7 @@ def build_environment(source, fast):
     env.setdefault("PEL_JOBS", "2")
     if "PEL_OPT" in source:
         mode = source["PEL_OPT"]
-        require(mode in ("basic", "flow", "integer", "loop", "inline", "0"), f"unknown library optimization mode {mode!r}")
+        require(mode in ("basic", "flow", "integer", "loop", "inline", "packed", "stores", "ranges", "bulk", "copies", "registers", "0"), f"unknown library optimization mode {mode!r}")
         env["PEL_OPT"] = mode
     if fast:
         env["PEL_FAST"] = "1"
@@ -295,27 +332,33 @@ def execute(args, root, out, work):
         return result.stdout
 
     work_by_export = {}
+    approvals = {}
 
     def build(export, dependencies=None):
         then = time.monotonic()
         sources = project_files(files, export)
         if dependencies is not None:
             sources["main.law"] = protocol_source(files, export, dependencies)
-        app = stage(work, export, sources)
+        retain = args.action == "build"
+        app = stage(work, export, sources, retain=retain)
         before = proof_files(app)
-        try:
-            call(pel, "build", app)
-        except ValueError as error:
-            lines = files[export + ".pel"].decode().splitlines()
-            detail = "\n".join(x for x in str(error).splitlines() if not x.startswith("contracts: not under approval"))
-            location = re.search(r"^\s*line ([0-9]+):", detail, re.M)
-            at = int(location[1]) if location else 0
-            source = f":{at}\n    {lines[at - 1].strip()}" if 0 < at <= len(lines) else ""
-            raise ValueError(f"export {name}_{export} from {export}.pel{source}\n{detail}") from error
-        proposal = parse(call(pel, "review", app, "--json"))
-        call(pel, "approve", app, "--expect", proposal["proposed_lock_sha256"])
-        call(pel, "build", app, approved=True)
-        report = parse(call(pel, "report", app, "--json", approved=True))
+        report = retained_build(app, pel, call) if retain else None
+        approvals[name + "_" + export] = "retained" if report is not None else "new"
+        if report is None:
+            discard_approval(app)
+            try:
+                call(pel, "build", app)
+            except ValueError as error:
+                lines = files[export + ".pel"].decode().splitlines()
+                detail = "\n".join(x for x in str(error).splitlines() if not x.startswith("contracts: not under approval"))
+                location = re.search(r"^\s*line ([0-9]+):", detail, re.M)
+                at = int(location[1]) if location else 0
+                source = f":{at}\n    {lines[at - 1].strip()}" if 0 < at <= len(lines) else ""
+                raise ValueError(f"export {name}_{export} from {export}.pel{source}\n{detail}") from error
+            proposal = parse(call(pel, "review", app, "--json"))
+            call(pel, "approve", app, "--expect", proposal["proposed_lock_sha256"])
+            call(pel, "build", app, approved=True)
+            report = parse(call(pel, "report", app, "--json", approved=True))
         require(report["shape"] == "function" and report["exact"] and report["main_fixed"] and not report["free"]
                 and not report["open"] and not report["assumptions"], f"{export} needs an exact function contract")
         work_by_export[name + "_" + export] = proof_work(before, app)
@@ -367,6 +410,7 @@ def execute(args, root, out, work):
                 stable()
                 delivery.rename(out)
     result["dependencies"] = graph
+    result["staged_approvals"] = dict(sorted(approvals.items()))
     result["proof_work"] = dict(sorted(work_by_export.items()))
     result["build_seconds"] = dict(zip(symbols, [p[1] for p in projects]))
     result["elapsed_seconds"] = round(time.monotonic() - start, 3)

@@ -1,0 +1,8 @@
+pub fn insert8(s: &mut [u8], n: usize, k: usize, m: usize, v: usize) -> (r: usize)
+    requires n <= k, k < s.len(), k < m, m <= s.len() - (k + 1), v < 256
+    ensures r == n + 1, s[k + 1 + n] == v,
+        forall j in 0..n: s[k + 1 + j] == old(s)[j],
+        forall j in 0..s.len(): j < k + 1 || j >= k + 2 + n ==> s[j] == old(s)[j]
+{
+    return buffer_insert::<u8>(s, n, k, m, v as u8);
+}

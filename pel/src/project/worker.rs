@@ -1,0 +1,200 @@
+use crate::Res;
+use std::io::{BufReader, BufWriter};
+use std::process::{Child, Command, Stdio};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
+
+#[path = "../../../prover/src/protocol.rs"]
+mod protocol;
+
+#[derive(Clone, Default)]
+pub(super) struct Service {
+    pool: Option<Arc<Mutex<Option<Worker>>>>,
+    pub on_code: bool,
+    pipeline: bool,
+}
+
+struct Job {
+    fields: Vec<String>,
+    reply: mpsc::SyncSender<Res<Reply>>,
+}
+
+pub(super) struct Reply {
+    pub ok: bool,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+struct Worker {
+    child: Child,
+    jobs: mpsc::Sender<Job>,
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn frame(command: &Command) -> Res<Vec<String>> {
+    let text = |value: &std::ffi::OsStr| {
+        value
+            .to_str()
+            .map(str::to_owned)
+            .ok_or_else(|| "non-UTF8 prover argument".to_string())
+    };
+    let args = command.get_args();
+    let mut fields = vec![args.len().to_string()];
+    for arg in args {
+        fields.push(text(arg)?);
+    }
+    for (key, value) in command.get_envs() {
+        let mut key = text(key)?;
+        if let Some(value) = value {
+            key.push('=');
+            key.push_str(&text(value)?);
+        }
+        fields.push(key);
+    }
+    Ok(fields)
+}
+
+impl Worker {
+    fn start(program: &std::ffi::OsStr, pipeline: bool) -> Res<Self> {
+        let child = Command::new(program)
+            .arg("--worker")
+            .args(pipeline.then_some("--pipeline"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("could not start pel-prover: {e}"))?;
+        let (jobs, requests) = mpsc::channel::<Job>();
+        let mut worker = Self { child, jobs };
+        let mut input = BufWriter::new(worker.child.stdin.take().ok_or("missing prover input")?);
+        let mut output = BufReader::new(worker.child.stdout.take().ok_or("missing prover output")?);
+        std::thread::Builder::new()
+            .spawn(move || {
+                for job in requests {
+                    let result = (|| {
+                        protocol::send(&mut input, &job.fields).map_err(|e| e.to_string())?;
+                        let response = protocol::receive(&mut output)
+                            .map_err(|e| e.to_string())?
+                            .ok_or("prover disconnected")?;
+                        let [status, stdout, stderr]: [String; 3] =
+                            response.try_into().map_err(|_| "invalid prover reply")?;
+                        let ok = match status.as_str() {
+                            "ok" => true,
+                            "failed" => false,
+                            _ => return Err("unknown prover reply".to_string()),
+                        };
+                        Ok(Reply { ok, stdout, stderr })
+                    })();
+                    let failed = result.is_err();
+                    if job.reply.send(result).is_err() || failed {
+                        break;
+                    }
+                }
+            })
+            .map_err(|e| format!("could not create prover communication thread: {e}"))?;
+        Ok(worker)
+    }
+
+    fn call(&self, fields: Vec<String>, start: Instant, limit: Option<u64>) -> Res<Option<Reply>> {
+        let (reply, result) = mpsc::sync_channel(1);
+        self.jobs
+            .send(Job { fields, reply })
+            .map_err(|_| "proof worker stopped")?;
+        let answer = match limit {
+            Some(seconds) => {
+                let remaining = Duration::from_secs(seconds).saturating_sub(start.elapsed());
+                match result.recv_timeout(remaining) {
+                    Ok(answer) => answer,
+                    Err(mpsc::RecvTimeoutError::Timeout) => return Ok(None),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        return Err("proof worker stopped".to_string())
+                    }
+                }
+            }
+            None => result.recv().map_err(|_| "proof worker stopped")?,
+        };
+        answer.map(Some)
+    }
+}
+
+impl Service {
+    pub fn edit(on_code: bool, pipeline: bool) -> Res<Self> {
+        match std::env::var("PEL_EDIT_PROVER").as_deref() {
+            Err(std::env::VarError::NotPresent) | Ok("worker") => Ok(Self {
+                pool: Some(Default::default()),
+                on_code,
+                pipeline,
+            }),
+            Ok("process") => Ok(Self::default()),
+            _ => Err("PEL_EDIT_PROVER must be worker or process".to_string()),
+        }
+    }
+
+    pub fn prepare(&self, name: &str, count: usize) -> Res<usize> {
+        let Some(pool) = &self.pool else {
+            return Ok(0);
+        };
+        let mut pool = pool.lock().map_err(|e| e.to_string())?;
+        let Some(worker) = pool.as_ref() else {
+            return Ok(0);
+        };
+        let request = vec![
+            "3".into(),
+            "--prepare".into(),
+            name.into(),
+            count.to_string(),
+        ];
+        let result = worker.call(request, Instant::now(), None);
+        if let Ok(Some(reply)) = &result {
+            if reply.ok {
+                if let Ok(n) = reply.stdout.parse::<usize>() {
+                    if n <= count {
+                        return Ok(n);
+                    }
+                }
+            }
+        }
+        pool.take();
+        Err(result
+            .err()
+            .unwrap_or_else(|| "invalid import preparation response".to_string()))
+    }
+
+    pub fn handles(&self, name: &str) -> bool {
+        self.pool.is_some()
+            && ["_draft", "_code", "_body", "_face", "_shape", "_rules", "_operand", "_loading"]
+                .iter()
+                .any(|s| name.ends_with(s))
+    }
+
+    pub fn call(
+        &self,
+        command: &Command,
+        start: Instant,
+        limit: Option<u64>,
+    ) -> Res<Option<Reply>> {
+        let fields = frame(command)?;
+        let mut worker = self
+            .pool
+            .as_ref()
+            .ok_or("no proof worker")?
+            .lock()
+            .map_err(|e| e.to_string())?;
+        if worker.is_none() {
+            *worker = Some(Worker::start(command.get_program(), self.pipeline)?);
+        }
+        let result = worker
+            .as_ref()
+            .ok_or("no proof worker")?
+            .call(fields, start, limit);
+        if !matches!(result, Ok(Some(_))) {
+            worker.take();
+        }
+        result
+    }
+}

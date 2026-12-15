@@ -142,3 +142,23 @@ def inspect(build, name):
     code = [line for line in printed.read_bytes().splitlines() if line.startswith(b"print pel_" + name.encode() + b"_code = ")]
     require(len(code) == 1, "ambiguous instruction sequence")
     return dict(proofs=results, inferences=identities, instructions=digest(code[0]))
+
+
+def evidence(path):
+    memo = {}
+
+    def visit(proof):
+        if proof in memo:
+            require(memo[proof], "cyclic proof imports")
+            return memo[proof]
+        memo[proof] = None
+        uses = proof.with_suffix(".uses")
+        if uses.exists():
+            children = [visit(Path(p).with_suffix(".holproof")) for p in uses.read_text().splitlines() if p]
+        else:
+            require(proof.name == "base.holproof", f"missing imports of {proof.name}")
+            children = []
+        memo[proof] = digest(b"pel-edit-deps-1" + sha(proof).encode() + "".join(children).encode())
+        return memo[proof]
+
+    return visit(path), len(memo)

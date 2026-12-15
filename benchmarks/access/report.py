@@ -25,6 +25,16 @@ def suites():
     return sorted(p.stem.removeprefix("suite-") for p in HERE.glob("suite-*.json"))
 
 
+def groups(suite):
+    names = set(suite["widths"])
+    controls = set(suite["stable"])
+    identical = suite.get("identical", False)
+    require(type(identical) is bool and identical == (controls == names) and names
+            and len(controls) == len(suite["stable"]) and controls <= names
+            and set(suite.get("expanded", [])) <= names - controls, "wrong control group for comparison")
+    return {k: v for k, v in (("changed", names - controls), ("stable", controls), ("all", names)) if v}
+
+
 def inputs(family):
     require(family in suites(), "unknown family")
     config = HERE / f"suite-{family}.json"
@@ -39,8 +49,8 @@ def inputs(family):
     name, exports, collected, abstract, graph = runpy.run_path(str(HOL / "library.py"))["inputs"](source)
     scalar = spec.get("scalar", False)
     require(type(scalar) is bool and not (scalar and "layouts" in spec), "invalid calling convention")
+    groups(spec)
     require(name == spec["library"] == library and exports == sorted(spec["widths"]) and not abstract
-            and set(spec["stable"]) < set(exports) and set(spec.get("expanded", [])) <= set(exports) - set(spec["stable"])
             and all(type(w) is int and w in ((0,) if scalar else (1, 8) if "layouts" in spec else (2, 4, 8))
                     for w in spec["widths"].values()),
             "library or cases differ")
@@ -147,19 +157,19 @@ def ratio(rows, lane, clock):
 def summarize(data):
     suite = data["suite"]
     prepare = {k: budget["build_summary"](data, k, proved=k in PROVED) for k in LANES}
-    groups = {key(j): [] for j in jobs(suite)}
+    groups_for_run = groups(suite)
+    samples = {key(j): [] for j in jobs(suite)}
     for batch in data["rounds"]:
         for cell in batch:
-            groups[key(cell["job"])].append(cell["rows"])
+            samples[key(cell["job"])].append(cell["rows"])
     timings, overall = {}, {}
     for job in jobs(suite):
         name = key(job)
         width = work_bytes(suite, job)
-        rows = groups[name]
+        rows = samples[name]
         metrics = {k: {lane: ratio(rows, lane, k) for lane in LANES[:-1]} for k in ("wall_ns", "cpu_ns")}
         timings[name] = dict(medians={k: costs([r[k] for r in rows], width) for k in LANES}, pel_ratio=metrics)
-    for label, names in (("changed", set(suite["widths"]) - set(suite["stable"])),
-                         ("stable", set(suite["stable"])), ("all", set(suite["widths"]))):
+    for label, names in groups_for_run.items():
         values = [v["pel_ratio"] for k, v in timings.items() if k.split("/")[0] in names]
         overall[label] = {metric: {lane: geometric_mean([v[metric][lane] for v in values]) for lane in LANES[:-1]}
                           for metric in ("wall_ns", "cpu_ns")}

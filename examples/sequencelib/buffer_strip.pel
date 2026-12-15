@@ -1,0 +1,18 @@
+pub fn buffer_strip<T>(s: &mut [T], n: usize, v: T) -> (r: usize)
+    requires n <= s.len()
+    ensures
+        r <= n, s == old(s),
+        r != 0 ==> s[r - 1] != v,
+        forall j in r..n: s[j] == v
+{
+    with mut b = s.buffer(n, n) {
+        while b.len() > 0
+            invariant b.capacity() == n, n <= s.len(), forall j in b.len()..n: s[j] == v
+            decreases b.len()
+        {
+            if b[b.len() - 1] != v { break; }
+            if b.try_truncate(b.len() - 1) { continue; } else { return 0; }
+        }
+        return b.len();
+    } else { return 0; }
+}

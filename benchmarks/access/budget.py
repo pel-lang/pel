@@ -23,7 +23,33 @@ def warnings(data):
                   for lane, row in item["medians"].items() if row["relative_mad"] > LIMITS["noise"])
 
 
+def check_runs(data):
+    if "layouts" not in data["suite"]:
+        return
+    target = data["config"]["target_ms"] * 1000000
+    for records in data["rounds"]:
+        for record in records:
+            for row in record["rows"].values():
+                passes, cpu, runs = (row.get(k) for k in ("calibrated", "calibration_ns", "runs"))
+                require(type(passes) is int and 0 < passes <= 1 << 28 and not passes & (passes - 1)
+                        and type(cpu) is int and cpu >= target and row["passes"] == row["calls"] == 16 * passes
+                        and isinstance(runs, list) and len(runs) == 16, "invalid range calibration")
+                for run in runs:
+                    require(isinstance(run, list) and len(run) == 4
+                            and all(type(v) is int and v > 0 for v in run[:3])
+                            and run[1] * 100 <= run[0] * 105 and run[3] == row["check"], "invalid range repetition")
+                require(sum(r[0] for r in runs) == row["wall_ns"] and sum(r[1] for r in runs) == row["cpu_ns"]
+                        and max(r[2] for r in runs) == row["rss_bytes"], "inconsistent range measurements")
+
+
+def check_samples(data):
+    if "layouts" in data["suite"]:
+        runpy.run_path(str(HERE / "layouts.py"))["validate"](data)
+    check_runs(data)
+
+
 def capture(data):
+    check_samples(data)
     require(data["passed"] is True and not data["config"]["quick"], "need a full run")
     noisy = warnings(data)
     require(not noisy, "unstable cases " + ", ".join(noisy))
@@ -36,6 +62,7 @@ def capture(data):
 
 
 def evaluate(data, reference):
+    check_samples(data)
     require(not data["config"]["quick"] and data["passed"] is True and "scratch" in data
             and signature(data) == reference["signature"] and reference["limits"] == LIMITS, "incompatible access reference")
     base = reference["jobs"]
@@ -74,7 +101,8 @@ def evaluate(data, reference):
     overall = {m: geometric_mean(now[n]["medians"]["pel"][m] / base[n]["stats"][m] for n in times) for m in ("ns", "cpu_ns")}
     if max(overall.values()) > LIMITS["suite_time"]:
         failures.append("suite/time")
-    for group in ("all", "changed"):
+    require(summary["overall"].keys() == reference["overall"].keys(), "incompatible access groups")
+    for group in (("all",) if data["suite"].get("identical") else ("all", "changed")):
         ratio = summary["overall"][group]["wall_ns"]
         original = reference["overall"][group]["wall_ns"]
         if min(ratio[lane] / original[lane] for lane in ("c", "rust")) > LIMITS["suite_paired"]:
