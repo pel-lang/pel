@@ -1128,7 +1128,7 @@ def owned_results(system, logs, label, operations, translations, c_cases, errors
 
 def systems_result(system, logs):
     phases = ["library", "registers", "portability", "conversions", "signed", "loops", "buffers", "wordbuf", "slices",
-              "paired", "packet", "ownership", "abstraction", "streams", "packages", "modules", "storage", "actors", "services", "files", "loans", "allocations", "generics", "owners", "layouts", "readers", "regions", "calls", "atomics", "codegen", "integer", "loop", "compose", "packed", "stores", "ranges", "bulk", "resize", "vector", "sequence", "reserve", "batch", "within", "homes", "handoff", "fields", "arenas", "vectors", "vecuse", "partitions", "units", "windows"]
+              "paired", "packet", "ownership", "abstraction", "streams", "packages", "modules", "storage", "actors", "services", "files", "loans", "allocations", "generics", "owners", "layouts", "readers", "regions", "calls", "atomics", "codegen", "integer", "loop", "compose", "packed", "stores", "ranges", "bulk", "resize", "vector", "sequence", "reserve", "batch", "within", "homes", "handoff", "fields", "arenas", "vectors", "vecuse", "partitions", "units", "windows", "nested", "variants"]
     require(all(f"Passed {name} in " in logs and name in system for name in phases), "incomplete systems phases")
     reports = system["linux_receivers"]
     cases = set(system["linux"])
@@ -1350,6 +1350,8 @@ def systems_result(system, logs):
     partitions = runpy.run_path(str(ROOT / "hol/modulecheck.py"))["release_partitions"](ROOT, system, logs)
     units = runpy.run_path(str(ROOT / "hol/unitcheck.py"))["release_units"](ROOT, system, logs)
     windows = runpy.run_path(str(ROOT / "hol/readcheck.py"))["release_windows"](ROOT, system, logs)
+    nested = runpy.run_path(str(ROOT / "hol/nestedcheck.py"))["release_nested"](ROOT, system, logs)
+    variants = runpy.run_path(str(ROOT / "hol/variantcheck.py"))["release_variants"](ROOT, system, logs)
     readers = system["readers"]
     entry = {"program_contract", "program_sized", "program_traces", "linux_made", "linux_sized",
              "pel_main_unique", "pel_main_unique_out"}
@@ -1424,7 +1426,7 @@ def systems_result(system, logs):
                 roundtrip_bytes=modules["bytes_per_stream"], file_executions=file["executions"], file_proofs=disk["proofs"],
                 file_inferences=disk["inference_steps"], file_byte_cuts=file["byte_cuts"],
                 calls=calls, regions=regions, atomics=atomics, codegen=codegen, integer=integer, loop=loops_checked, compose=composed, packed=packed_reads,
-                stores=packed_writes, ranges=ranges, bulk=bulk, resize=resized, vector=vector, sequence=sequence, reserve=reserve, batch=batch, within=within, homes=homes, handoff=handoff, fields=fields, arenas=arenas, vectors=vectors, units=units, partitions=partitions, windows=windows,
+                stores=packed_writes, ranges=ranges, bulk=bulk, resize=resized, vector=vector, sequence=sequence, reserve=reserve, batch=batch, within=within, homes=homes, handoff=handoff, fields=fields, arenas=arenas, vectors=vectors, units=units, partitions=partitions, windows=windows, nested=nested, variants=variants,
                 stream_executions=readers["executions"], rejected_stream_translations=readers["translations"],
                 exports=exports, linked=linked, rejection_checks=sum("rejection" in r for r in system["commands"]),
                 recovery_cuts=system["storage"]["interruption_points"],

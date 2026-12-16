@@ -1,0 +1,8 @@
+pub fn set_count(data: &mut [u8], at: usize, v: usize) -> (end: usize)
+    requires at % Choice::align() == 0, at + Choice::size() <= data.len(),
+        Choice::read(data, at, kind) == Choice::tag(count), v < 65536
+    ensures end == at + Choice::size(), data == Choice::updated(old(data), at, count, v)
+{
+    Choice::write(data, at, count, v);
+    return at + Choice::size();
+}

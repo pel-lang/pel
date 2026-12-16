@@ -3230,7 +3230,7 @@ impl Context {
         out
     }
 
-    fn dr_add(&self, g: &Goal, facts: Vec<Thm>, k: Next) -> Res<Thm> {
+    pub(super) fn dr_add(&self, g: &Goal, facts: Vec<Thm>, k: Next) -> Res<Thm> {
         let mut sub = g.clone();
         let mut kept = vec![];
         for th in facts {

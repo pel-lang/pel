@@ -9,6 +9,7 @@ mod fuse;
 #[cfg(test)]
 mod within_tests;
 mod leaf;
+mod values;
 mod rotate;
 
 pub use rotate::{rotated, Rotation};
@@ -801,6 +802,20 @@ pub fn optimize_with_copies(list: &[String], hints: &Hints, level: Level, wide: 
 }
 
 pub fn optimize_fused(list: &[String], hints: &Hints, level: Level, wide: bool, reuse: bool, fused: u8, forward: bool) -> Option<(Vec<String>, Vec<String>)> {
+    optimize_with(list, hints, level, Passes { wide, reuse, fused, forward, share_values: false })
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Passes {
+    pub wide: bool,
+    pub reuse: bool,
+    pub fused: u8,
+    pub forward: bool,
+    pub share_values: bool,
+}
+
+pub fn optimize_with(list: &[String], hints: &Hints, level: Level, passes: Passes) -> Option<(Vec<String>, Vec<String>)> {
+    let Passes { wide, reuse, fused, forward, share_values } = passes;
     let mut code = read(list)?;
     let mut any = calls(&mut code, hints, reuse);
     any |= frame(&mut code);
@@ -815,6 +830,14 @@ pub fn optimize_fused(list: &[String], hints: &Hints, level: Level, wide: bool, 
         any = true;
     }
     if (reuse || forward && hints.leaf.is_none()) && copies::forward_loads(&mut code) {
+        any = true;
+        for _ in 0..50 {
+            if !round(&mut code) {
+                break;
+            }
+        }
+    }
+    if share_values && values::share(&mut code) {
         any = true;
         for _ in 0..50 {
             if !round(&mut code) {

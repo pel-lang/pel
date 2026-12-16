@@ -732,6 +732,11 @@ func windowBound(t, r int, scalar map[int]bool) string {
 			args := abiArgs(t, "+", 2)
 			collect(args[0], depth+1)
 			collect(args[1], depth+1)
+		} else if abiHead(t, "*") {
+			fields := abiArgs(t, "*", 2)
+			k := natural(fields[0])
+			need(k > 1 && scalar[fields[1]], "expected a constant field stride and scalar register")
+			terms = append(terms, fmt.Sprintf("%d * r %d", k, natural(items[fields[1]].b)))
 		} else if items[t].kind == 'a' && items[t].a == r {
 			need(scalar[t], "expected a scalar register in the read window")
 			terms = append(terms, fmt.Sprintf("r %d", natural(items[t].b)))
@@ -744,6 +749,71 @@ func windowBound(t, r int, scalar map[int]bool) string {
 		return terms[0]
 	}
 	return "(" + strings.Join(terms, " + ") + ")"
+}
+
+func fieldGuards(t, length, index int, scalar map[int]bool) string {
+	next := func() int {
+		v := t
+		t = -1
+		if abiHead(v, "/\\") {
+			pair := abiArgs(v, "/\\", 2)
+			v, t = pair[0], pair[1]
+		}
+		return v
+	}
+	reg := func(v int) uint64 {
+		need(scalar[v], "expected a scalar register in field guard")
+		return natural(items[v].b)
+	}
+	extent := abiArgs(next(), "<=", 2)
+	need(extent[1] == length, "record extent must use its slice length")
+	at := -1
+	end := extent[0]
+	text := " /\\ "
+	if abiHead(end, "+") {
+		args := abiArgs(end, "+", 2)
+		at, end = args[0], args[1]
+		text += fmt.Sprintf("r %d + ", reg(at))
+	}
+	size := natural(end)
+	need(size > 0, "empty layout extent")
+	text += fmt.Sprintf("%d <= r %d", size, index)
+	for i := 0; t != -1; i++ {
+		need(i < 32, "too many field guards")
+		pred := next()
+		if i == 0 && at != -1 && abiHead(pred, "=") {
+			left, right := destEq(pred)
+			args := abiArgs(left, "MOD", 2)
+			align := natural(args[1])
+			need(args[0] == at && natural(right) == 0 && align > 1 && align&(align-1) == 0 && size%align == 0, "invalid field alignment")
+			text += fmt.Sprintf(" /\\ MOD (r %d) %d = 0", reg(at), align)
+		} else {
+			args := abiArgs(pred, "<", 2)
+			count := natural(args[1])
+			need(count > 0, "empty field array")
+			text += fmt.Sprintf(" /\\ r %d < %d", reg(args[0]), count)
+		}
+	}
+	return text
+}
+
+func tagConditions(predicate, p, h, base int, offset func(int) string) (int, string, string) {
+	var prefix strings.Builder
+	depth := 0
+	for abiHead(predicate, "\\/") {
+		depth++
+		need(depth <= 32, "too many nested variant tags")
+		choice := abiArgs(predicate, "\\/", 2)
+		address, guarded := abiArgs(choice[0], "=", 2), abiArgs(choice[1], "/\\", 2)
+		test := abiArgs(guarded[0], "=", 2)
+		need(address[0] == p && test[0] == app(h, address[1]), "variant guard must use the permitted tag byte")
+		value := natural(test[1])
+		need(value < 256, "variant tag outside byte range")
+		at := fmt.Sprintf("r %d + %s", base, offset(address[1]))
+		fmt.Fprintf(&prefix, "(p = %s \\/ h (%s) = %d /\\ ", at, at, value)
+		predicate = guarded[1]
+	}
+	return predicate, prefix.String(), strings.Repeat(")", depth)
 }
 
 func provedReadWindow(params functionParameters, owners []ownerRecord, records []bufferRecord, stack uint64) string {
@@ -866,9 +936,22 @@ func provedReadWindow(params functionParameters, owners []ownerRecord, records [
 				text += fmt.Sprintf(" /\\ p < r %d + %s%s", n, scale, start(restriction[1]))
 			} else {
 				bounds := abiArgs(extra, "/\\", 2)
+				guard, prefix, suffix := "", "", ""
+				if abiHead(bounds[0], "\\/") {
+					need(!wide, "variant guard requires a byte slice")
+					guard = fieldGuards(bounds[1], reg(n+1), n+1, scalar)
+					var rest int
+					rest, prefix, suffix = tagConditions(bounds[0], p, h, n, start)
+					bounds = abiArgs(rest, "/\\", 2)
+				} else if abiHead(bounds[1], "/\\") {
+					parts := abiArgs(bounds[1], "/\\", 2)
+					need(!wide, "field bound requires a byte slice")
+					bounds[1] = parts[0]
+					guard = fieldGuards(parts[1], reg(n+1), n+1, scalar)
+				}
 				lo, hi := abiArgs(bounds[0], "<=", 2), abiArgs(bounds[1], "<", 2)
-				need(lo[1] == p && hi[0] == p && strings.HasPrefix(params[k], "&mut "), "invalid read window bounds")
-				text += fmt.Sprintf(" /\\ r %d + %s%s <= p /\\ p < r %d + %s%s", n, scale, start(lo[0]), n, scale, start(hi[1]))
+				need(lo[1] == p && hi[0] == p, "invalid read window bounds")
+				text += fmt.Sprintf(" /\\ %sr %d + %s%s <= p /\\ p < r %d + %s%s", prefix, n, scale, start(lo[0]), n, scale, start(hi[1])) + suffix + guard
 			}
 		}
 		clauses = append(clauses, text)

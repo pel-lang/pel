@@ -306,6 +306,38 @@ fn ats(t: &Term, out: &mut Vec<Term>) {
 }
 
 impl Context {
+    pub(super) fn read_permission(&self, g: &Goal, a: &Term) -> Res<Thm> {
+        let prove = |ctx: &Goal| self.lscript(ctx, a, "intro; unfold [rlive_def]; simp []; diffs; arith");
+        let err = match prove(g) {
+            Ok(result) => return Ok(result),
+            Err(err) => err,
+        };
+        let mut reads = vec![];
+        ats(a, &mut reads);
+        let mut derived = vec![];
+        for target in reads {
+            let (head, args) = strip_app(&target);
+            for (_, fact) in &g.asms {
+                let Some((source, _)) = fact.dest_eq() else { continue };
+                if *source == target {
+                    continue;
+                }
+                let (h, old) = strip_app(source);
+                if h != head || old.len() != 2 || old[0] != args[0] {
+                    continue;
+                }
+                let Ok(indices) = self.script(g, &Term::eq(&args[1], &old[1])?, "arith") else { continue };
+                let same = ap_term(&Term::app(&head, &args[0])?, &indices)?;
+                derived.push(Thm::trans(&same, &Thm::assume(fact)?)?);
+                break;
+            }
+        }
+        if derived.is_empty() {
+            return Err(err);
+        }
+        self.dr_add(g, derived, &mut |ctx| prove(ctx))
+    }
+
     fn diff_index(&self, g: &Goal, i: &Term) -> Option<Thm> {
         let (h, a) = strip_app(i);
         if !is_const(&h, "DIFF") || a.len() != 2 {

@@ -3,7 +3,7 @@
     {
       "name": "window ordinary8",
       "phase": "windows",
-      "seconds": 0.069,
+      "seconds": 4.675,
       "status": 0
     },
     {
@@ -15,7 +15,7 @@
     {
       "name": "window permitted8",
       "phase": "windows",
-      "seconds": 0.068,
+      "seconds": 0.489,
       "status": 0
     },
     {
@@ -27,7 +27,7 @@
     {
       "name": "window write8",
       "phase": "windows",
-      "seconds": 0.069,
+      "seconds": 0.316,
       "status": 0
     },
     {
@@ -40,13 +40,13 @@
       "name": "reject window load8",
       "phase": "windows",
       "rejection": "cannot prove a permitted read",
-      "seconds": 0.107,
+      "seconds": 0.104,
       "status": 1
     },
     {
       "name": "window ordinary64",
       "phase": "windows",
-      "seconds": 0.069,
+      "seconds": 0.346,
       "status": 0
     },
     {
@@ -58,7 +58,7 @@
     {
       "name": "window permitted64",
       "phase": "windows",
-      "seconds": 0.069,
+      "seconds": 0.269,
       "status": 0
     },
     {
@@ -70,7 +70,7 @@
     {
       "name": "approved window permitted64",
       "phase": "windows",
-      "seconds": 0.049,
+      "seconds": 0.048,
       "status": 0
     },
     {
@@ -82,7 +82,7 @@
     {
       "name": "window policy permitted64",
       "phase": "windows",
-      "seconds": 1.605,
+      "seconds": 1.775,
       "status": 0
     },
     {
@@ -94,13 +94,13 @@
     {
       "name": "window replay permitted64",
       "phase": "windows",
-      "seconds": 1.972,
+      "seconds": 1.949,
       "status": 0
     },
     {
       "name": "window write64",
       "phase": "windows",
-      "seconds": 0.07,
+      "seconds": 0.321,
       "status": 0
     },
     {
@@ -113,25 +113,25 @@
       "name": "reject window load64",
       "phase": "windows",
       "rejection": "cannot prove a permitted read",
-      "seconds": 0.102,
+      "seconds": 0.103,
       "status": 1
     },
     {
       "name": "window insert8",
       "phase": "windows",
-      "seconds": 0.281,
+      "seconds": 1.688,
       "status": 0
     },
     {
       "name": "pel",
       "phase": "windows",
-      "seconds": 0.024,
+      "seconds": 0.025,
       "status": 0
     },
     {
       "name": "approved window insert8",
       "phase": "windows",
-      "seconds": 0.069,
+      "seconds": 0.07,
       "status": 0
     },
     {
@@ -143,37 +143,37 @@
     {
       "name": "window policy insert8",
       "phase": "windows",
-      "seconds": 1.834,
+      "seconds": 1.819,
       "status": 0
     },
     {
       "name": "window pack insert8",
       "phase": "windows",
-      "seconds": 0.611,
+      "seconds": 0.569,
       "status": 0
     },
     {
       "name": "window replay insert8",
       "phase": "windows",
-      "seconds": 2.209,
+      "seconds": 2.238,
       "status": 0
     },
     {
       "name": "window reserve64",
       "phase": "windows",
-      "seconds": 0.191,
+      "seconds": 2.906,
       "status": 0
     },
     {
       "name": "pel",
       "phase": "windows",
-      "seconds": 0.024,
+      "seconds": 0.023,
       "status": 0
     },
     {
       "name": "approved window reserve64",
       "phase": "windows",
-      "seconds": 0.071,
+      "seconds": 0.068,
       "status": 0
     },
     {
@@ -185,31 +185,31 @@
     {
       "name": "window policy reserve64",
       "phase": "windows",
-      "seconds": 1.89,
+      "seconds": 1.831,
       "status": 0
     },
     {
       "name": "window pack reserve64",
       "phase": "windows",
-      "seconds": 0.572,
+      "seconds": 0.571,
       "status": 0
     },
     {
       "name": "window replay reserve64",
       "phase": "windows",
-      "seconds": 2.268,
+      "seconds": 2.216,
       "status": 0
     },
     {
       "name": "window exchange8",
       "phase": "windows",
-      "seconds": 0.123,
+      "seconds": 1.867,
       "status": 0
     },
     {
       "name": "pel",
       "phase": "windows",
-      "seconds": 0.021,
+      "seconds": 0.02,
       "status": 0
     },
     {
@@ -227,37 +227,37 @@
     {
       "name": "window policy exchange8",
       "phase": "windows",
-      "seconds": 1.81,
+      "seconds": 1.757,
       "status": 0
     },
     {
       "name": "window pack exchange8",
       "phase": "windows",
-      "seconds": 0.576,
+      "seconds": 0.552,
       "status": 0
     },
     {
       "name": "window replay exchange8",
       "phase": "windows",
-      "seconds": 2.149,
+      "seconds": 2.13,
       "status": 0
     },
     {
       "name": "window push64",
       "phase": "windows",
-      "seconds": 0.102,
+      "seconds": 0.574,
       "status": 0
     },
     {
       "name": "pel",
       "phase": "windows",
-      "seconds": 0.023,
+      "seconds": 0.022,
       "status": 0
     },
     {
       "name": "approved window push64",
       "phase": "windows",
-      "seconds": 0.06,
+      "seconds": 0.059,
       "status": 0
     },
     {
@@ -269,7 +269,7 @@
     {
       "name": "window policy push64",
       "phase": "windows",
-      "seconds": 1.722,
+      "seconds": 1.662,
       "status": 0
     },
     {
@@ -281,7 +281,7 @@
     {
       "name": "window replay push64",
       "phase": "windows",
-      "seconds": 2.079,
+      "seconds": 2.054,
       "status": 0
     },
     {
@@ -295,27 +295,27 @@
       "name": "reject window policy",
       "phase": "windows",
       "rejection": "machine read window differs from policy",
-      "seconds": 2.231,
+      "seconds": 2.19,
       "status": 1
     },
     {
       "name": "reject window claim",
       "phase": "windows",
       "rejection": "buffer_read_code differs from policy",
-      "seconds": 2.266,
+      "seconds": 2.188,
       "status": 1
     },
     {
       "name": "reject window duplicate",
       "phase": "windows",
       "rejection": "duplicate read window",
-      "seconds": 0.005,
+      "seconds": 0.004,
       "status": 1
     },
     {
       "name": "reject window unknown",
       "phase": "windows",
-      "rejection": "must refer to a reachable mutable slice",
+      "rejection": "must refer to a reachable slice or owner",
       "seconds": 0.005,
       "status": 1
     },
@@ -330,48 +330,48 @@
       "name": "reject window overflow",
       "phase": "windows",
       "rejection": "constant bound exceeds u64",
-      "seconds": 0.005,
+      "seconds": 0.004,
       "status": 1
     },
     {
       "name": "reject window terms",
       "phase": "windows",
       "rejection": "at most 32 terms",
-      "seconds": 0.005,
+      "seconds": 0.004,
       "status": 1
     },
     {
       "name": "reject window target",
       "phase": "windows",
       "rejection": "requires path",
-      "seconds": 0.004,
+      "seconds": 0.003,
       "status": 1
     },
     {
       "name": "reject window callee",
       "phase": "windows",
       "rejection": "cannot prove a permitted read",
-      "seconds": 0.155,
+      "seconds": 0.705,
       "status": 1
     },
     {
       "name": "reject window caller",
       "phase": "windows",
       "rejection": "callee read outside the accessible area",
-      "seconds": 0.153,
+      "seconds": 0.196,
       "status": 1
     },
     {
       "name": "window dual",
       "phase": "windows",
-      "seconds": 23.753,
+      "seconds": 23.245,
       "status": 0
     },
     {
       "name": "reject window lock",
       "phase": "windows",
       "rejection": "main.read_window changed",
-      "seconds": 0.017,
+      "seconds": 0.016,
       "status": 1
     },
     {
@@ -385,43 +385,43 @@
       "name": "reject window narrow",
       "phase": "windows",
       "rejection": "cannot prove a permitted read",
-      "seconds": 0.098,
+      "seconds": 0.099,
       "status": 1
     },
     {
       "name": "policy windowslib",
       "phase": "windows",
-      "seconds": 2.171,
+      "seconds": 2.813,
       "status": 0
     },
     {
       "name": "build windowslib",
       "phase": "windows",
-      "seconds": 2.995,
+      "seconds": 2.931,
       "status": 0
     },
     {
       "name": "cc",
       "phase": "windows",
-      "seconds": 0.068,
+      "seconds": 0.056,
       "status": 0
     },
     {
       "name": "native",
       "phase": "windows",
-      "seconds": 0.456,
+      "seconds": 0.324,
       "status": 0
     },
     {
       "name": "rustc",
       "phase": "windows",
-      "seconds": 0.52,
+      "seconds": 0.106,
       "status": 0
     },
     {
       "name": "rust",
       "phase": "windows",
-      "seconds": 0.334,
+      "seconds": 0.366,
       "status": 0
     },
     {
@@ -433,43 +433,43 @@
     {
       "name": "cc",
       "phase": "windows",
-      "seconds": 0.035,
+      "seconds": 0.034,
       "status": 0
     },
     {
       "name": "rust-lld",
       "phase": "windows",
-      "seconds": 0.094,
+      "seconds": 0.013,
       "status": 0
     },
     {
       "name": "rustc",
       "phase": "windows",
-      "seconds": 0.266,
+      "seconds": 0.091,
       "status": 0
     },
     {
       "name": "replay",
       "phase": "windows",
-      "seconds": 2.249,
+      "seconds": 2.241,
       "status": 0
     },
     {
       "name": "python3",
       "phase": "windows",
-      "seconds": 0.054,
+      "seconds": 0.053,
       "status": 0
     },
     {
       "name": "python3",
       "phase": "windows",
-      "seconds": 0.197,
+      "seconds": 0.2,
       "status": 0
     },
     {
       "name": "replay windows functions",
       "phase": "windows",
-      "seconds": 13.772,
+      "seconds": 13.831,
       "status": 0
     }
   ],
@@ -485,9 +485,9 @@
       "exports": 2,
       "images": [
         "4928070b588648085c1c13a2d2c5609327be7eb932f53e1bf2f89b9617b4bfbd",
-        "9f225e1ad2ff0d3b5989c462edd394bfea51ed09434b757e1c069d929006190d",
+        "efcf8f76b543153843e61d7cebd4b27280232dd8367312512e76eccb7dc2f2a1",
         "e91d3f1307081d1024f449562e2eb19ebd250776bcdbc0b84fa466ffa3797233",
-        "f98d2ce315dad5b1a66d63ee5c9fba1962c8aca951e12b6598d8b429bfa0fade"
+        "fa41c08fde7633ec53f6ee83997fc2d25e14cb09318851da74401fb10cd1f407"
       ],
       "linked": 4,
       "name": "windows",
@@ -498,10 +498,10 @@
   "linux_regions": [],
   "linux_services": [],
   "receiver_log": "PEL LINUX CHECKED /libraries-0 4\nPEL LINUX LIBRARIES 1\nPEL LINUX PASS 2",
-  "seconds": 79.794,
+  "seconds": 91.958,
   "windows": {
-    "elapsed_seconds": 76.104,
-    "independent": "checked: 128 traces, 4025549 inferences, 130926138 bytes by check.go; 128 traces, 4025549 inferences, 130926138 bytes by check.py; unchecked: 0",
+    "elapsed_seconds": 88.076,
+    "independent": "checked: 128 traces, 4025588 inferences, 130941265 bytes by check.go; 128 traces, 4025588 inferences, 130941265 bytes by check.py; unchecked: 0",
     "library": {
       "code": {
         "windows_read": "0eacdc68b4272f2ebb1f903dcca7827d41621c154c084c46b6a083a157a3524d",
@@ -620,7 +620,7 @@
         },
         {
           "platform": "macos-arm64",
-          "sha256": "9f225e1ad2ff0d3b5989c462edd394bfea51ed09434b757e1c069d929006190d"
+          "sha256": "efcf8f76b543153843e61d7cebd4b27280232dd8367312512e76eccb7dc2f2a1"
         },
         {
           "platform": "linux-arm64",
@@ -628,7 +628,7 @@
         },
         {
           "platform": "linux-arm64",
-          "sha256": "f98d2ce315dad5b1a66d63ee5c9fba1962c8aca951e12b6598d8b429bfa0fade"
+          "sha256": "fa41c08fde7633ec53f6ee83997fc2d25e14cb09318851da74401fb10cd1f407"
         }
       ],
       "policy_sha256": "81829dbe961a2271a6b7c7170eb051a4f2e04314dcbb69055acba3fa439a8e8d",
@@ -686,7 +686,7 @@
             "program_sized"
           ],
           "function_sha256": "ce1fbb614318843a01395af2d422a637d0fbbaf3ce854738c5d665a707bff7ea",
-          "inference_steps": 2655633,
+          "inference_steps": 2655655,
           "policy_sha256": "3c545e402ea11fec6392d47c63b027893de530501d82419dd7e1608952306f05",
           "proofs": 38,
           "shared_model_proofs": 0,
@@ -743,7 +743,7 @@
             "program_sized"
           ],
           "function_sha256": "9e22dd5efa0a6670ad8a03e84639b670d0e771400b585431bc21fce4b8a8f732",
-          "inference_steps": 2760228,
+          "inference_steps": 2760245,
           "policy_sha256": "51243af3746843749903acdb5bf303802bd43d1fc65d0c451ccbdbd1c2726b5a",
           "proofs": 38,
           "shared_model_proofs": 0,
@@ -961,7 +961,7 @@
       "target": "requires path",
       "terms": "at most 32 terms",
       "unapproved": "reported read window differs from approval",
-      "unknown": "must refer to a reachable mutable slice"
+      "unknown": "must refer to a reachable slice or owner"
     }
   }
 }

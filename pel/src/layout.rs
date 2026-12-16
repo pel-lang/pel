@@ -8,6 +8,7 @@ struct Field {
     offset: u64,
     bytes: u64,
     elements: Option<u64>,
+    tag: Option<u8>,
 }
 
 impl Field {
@@ -27,6 +28,7 @@ pub(super) struct Layout {
     align: u64,
     size: u64,
     fields: Vec<Field>,
+    discriminator: Option<String>,
 }
 
 pub(super) type Layouts = BTreeMap<String, Layout>;
@@ -36,6 +38,8 @@ enum Action {
     Read,
     Write,
     Updated,
+    Init,
+    Initialized,
 }
 
 #[derive(Clone)]
@@ -43,6 +47,8 @@ pub(super) struct Access {
     action: Action,
     layout: String,
     field: Field,
+    axes: Axes,
+    tags: Vec<Tag>,
     size: u64,
     align: u64,
     temporary: String,
@@ -61,6 +67,96 @@ fn width(ty: &str) -> Option<u64> {
 fn align_up(value: u64, alignment: u64) -> Option<u64> {
     let mask = alignment - 1;
     value.checked_add(mask).map(|v| v & !mask)
+}
+
+type Axes = Vec<(u64, u64)>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Tag {
+    pub offset: u64,
+    pub depth: usize,
+    pub value: u8,
+}
+
+struct Selection {
+    field: Field,
+    axes: Axes,
+    tags: Vec<Tag>,
+    discriminator: bool,
+}
+
+fn resolve(layouts: &Layouts, name: &str, path: &str, scalar: bool) -> Res<Selection> {
+    let mut owner = layouts
+        .get(name)
+        .ok_or_else(|| format!("unknown layout {name}"))?;
+    let mut offset = 0u64;
+    let mut axes = vec![];
+    let mut tags = vec![];
+    let mut parts = path.split('.').peekable();
+    while let Some(key) = parts.next() {
+        let field = owner
+            .fields
+            .iter()
+            .find(|f| f.name == key)
+            .ok_or_else(|| format!("no field {name}.{path}"))?;
+        if let Some(value) = field.tag {
+            tags.push(Tag {
+                offset,
+                depth: axes.len(),
+                value,
+            });
+        }
+        offset = offset
+            .checked_add(field.offset)
+            .ok_or("field offset exceeds the address space")?;
+        if let Some(count) = field.elements {
+            axes.push((count, field.stride()));
+        }
+        let nested = layouts.get(&field.ty);
+        if parts.peek().is_none() {
+            if scalar && nested.is_some() {
+                return Err(format!("{name}.{path} needs a scalar field"));
+            }
+            let leaf = Field {
+                offset,
+                name: path.to_owned(),
+                ..field.clone()
+            };
+            return Ok(Selection {
+                field: leaf,
+                axes,
+                tags,
+                discriminator: owner.discriminator.as_deref() == Some(key),
+            });
+        }
+        owner = nested.ok_or_else(|| format!("{}.{} is a scalar field", owner.name, key))?;
+    }
+    Err(format!("empty field in {name}"))
+}
+
+pub(crate) struct FieldBytes {
+    pub size: u64,
+    pub align: u64,
+    pub offset: u64,
+    pub width: u64,
+    pub axes: Axes,
+    pub tags: Vec<Tag>,
+}
+
+pub(crate) fn field_bytes(name: &str, path: &str) -> Res<FieldBytes> {
+    super::LAYOUTS.with_borrow(|layouts| {
+        let Selection {
+            field, axes, tags, ..
+        } = resolve(layouts, name, path, true)?;
+        Ok(FieldBytes {
+            size: layouts[name].size,
+            align: layouts[name].align,
+            offset: field.offset,
+            width: field.stride(),
+            axes,
+            tags,
+        })
+    })
 }
 
 impl Parser {
@@ -101,11 +197,21 @@ impl Parser {
         } else {
             None
         };
-        self.need("{")?;
         let mut used = BTreeSet::new();
+        let discriminator = if self.eat("tagged") {
+            self.need("(")?;
+            let key = self.name()?;
+            self.need(")")?;
+            used.insert(key.clone());
+            Some(key)
+        } else {
+            None
+        };
+        self.need("{")?;
+        let mut tags = BTreeSet::new();
         let mut align = 1;
         let mut end = 0;
-        let fields = self.list("}", |p| {
+        let mut fields = self.list("}", |p| {
             let line = p.line();
             let member = p.name()?;
             if !used.insert(member.clone()) {
@@ -114,10 +220,17 @@ impl Parser {
             p.need(":")?;
             let array = p.eat("[");
             let ty = p.name()?;
-            let Some(stride) = width(&ty) else {
-                return Err(format!(
-                    "line {line}: unsupported field type {ty} in layout {name}"
-                ));
+            let (stride, natural) = match width(&ty) {
+                Some(n) => (n, n),
+                None => {
+                    if ty == name {
+                        return Err(format!("line {line}: recursive layout {name}"));
+                    }
+                    let nested = p.layouts.get(&ty).ok_or_else(|| {
+                        format!("line {line}: unsupported field type {ty} in layout {name}")
+                    })?;
+                    (nested.size, nested.align)
+                }
             };
             let elements = if array {
                 p.need(";")?;
@@ -127,25 +240,63 @@ impl Parser {
             } else {
                 None
             };
-            let a = if packed { 1 } else { stride };
+            let a = if packed { 1 } else { natural };
             align = align.max(a);
             let overflow =
                 || format!("line {line}: the size of {name}.{member} exceeds the address space");
-            let offset = align_up(end, a).ok_or_else(overflow)?;
+            let tag = if discriminator.is_some() {
+                p.need("=")?;
+                let value = fold(&p.expr()?)
+                    .and_then(|n| u8::try_from(n).ok())
+                    .ok_or_else(|| {
+                        format!("line {line}: tag of {name}.{member} needs a byte constant")
+                    })?;
+                if !tags.insert(value) {
+                    return Err(format!("line {line}: duplicate tag {value} in {name}"));
+                }
+                Some(value)
+            } else {
+                None
+            };
+            let offset = if tag.is_some() {
+                0
+            } else {
+                align_up(end, a).ok_or_else(overflow)?
+            };
             let bytes = stride
                 .checked_mul(elements.unwrap_or(1))
                 .ok_or_else(overflow)?;
-            end = offset.checked_add(bytes).ok_or_else(overflow)?;
+            end = end.max(offset.checked_add(bytes).ok_or_else(overflow)?);
             Ok(Field {
                 name: member,
                 ty,
                 offset,
                 bytes,
                 elements,
+                tag,
             })
         })?;
         if fields.is_empty() {
             return Err(format!("line {line}: empty layout {name}"));
+        }
+        if let Some(key) = &discriminator {
+            for f in &mut fields {
+                f.offset = align;
+            }
+            end = end.checked_add(align).ok_or_else(|| {
+                format!("line {line}: tagged layout {name} exceeds the address space")
+            })?;
+            fields.insert(
+                0,
+                Field {
+                    name: key.clone(),
+                    ty: "u8".into(),
+                    offset: 0,
+                    bytes: 1,
+                    elements: None,
+                    tag: None,
+                },
+            );
         }
         if let Some(n) = requested {
             if n < align {
@@ -164,6 +315,7 @@ impl Parser {
             align,
             size,
             fields,
+            discriminator,
         };
         if self
             .layouts
@@ -196,8 +348,10 @@ impl Parser {
         let action = match op.as_str() {
             "read" => Some(Action::Read),
             "write" => Some(Action::Write),
+            "init" => Some(Action::Init),
+            "initialized" => Some(Action::Initialized),
             "updated" => Some(Action::Updated),
-            "offset" | "width" | "count" | "stride" => None,
+            "offset" | "width" | "count" | "stride" | "tag" => None,
             _ => return Err(format!("line {line}: unknown operation {name}::{op}")),
         };
         let mut args = vec![];
@@ -207,16 +361,26 @@ impl Parser {
             args.push(self.expr()?);
             self.need(",")?;
         }
-        let member = self.name()?;
-        let field = self.layouts[&name]
-            .fields
-            .iter()
-            .find(|f| f.name == member)
-            .cloned()
-            .ok_or_else(|| format!("line {line}: no field {name}.{member}"))?;
+        let mut path = self.name()?;
+        while self.eat(".") {
+            path.push('.');
+            path.push_str(&self.name()?);
+        }
+        let Selection {
+            field,
+            axes,
+            tags,
+            discriminator,
+        } = resolve(&self.layouts, &name, &path, action.is_some())
+            .map_err(|e| format!("line {line}: {e}"))?;
         let Some(action) = action else {
             self.need(")")?;
             let value = match op.as_str() {
+                "tag" => u64::from(
+                    field
+                        .tag
+                        .ok_or_else(|| format!("line {line}: {name}.{path} is not a variant"))?,
+                ),
                 "offset" => field.offset,
                 "width" => field.bytes,
                 "count" => field.elements.unwrap_or(1),
@@ -224,10 +388,23 @@ impl Parser {
             };
             return Ok(ExprKind::Num(value as i128));
         };
-        if field.elements.is_some() {
+        if action != Action::Read && discriminator {
+            return Err(format!(
+                "line {line}: use init to change the tag of {name}.{path}"
+            ));
+        }
+        if matches!(action, Action::Init | Action::Initialized)
+            && (field.tag.is_none() || field.elements.is_some())
+        {
+            return Err(format!(
+                "line {line}: {name}::{op} requires a scalar variant"
+            ));
+        }
+        for _ in &axes {
             if !self.eat(",") {
                 return Err(format!(
-                    "line {line}: array field {name}.{member} needs an index"
+                    "line {line}: array field {name}.{} needs an index",
+                    field.name
                 ));
             }
             args.push(self.expr()?);
@@ -246,6 +423,8 @@ impl Parser {
                 action,
                 layout: name,
                 field,
+                axes,
+                tags,
                 size: layout.size,
                 align: layout.align,
                 temporary,
@@ -272,18 +451,47 @@ pub fn describe(source: &str) -> Res<String> {
 }
 
 pub(super) fn catalog(layouts: &Layouts) -> String {
-    let rows:Vec<_> = layouts.values().map(|r| {
-        let fields: Vec<_> = r.fields.iter().map(|f| {
-            let count = f.elements.map_or_else(|| "null".to_owned(), |n| n.to_string());
-            let order = if f.stride()==1 { "byte" } else if f.big_endian() { "big" } else { "little" };
-            format!(r#"{{"name":{:?},"type":{:?},"offset":{},"bytes":{},"stride":{},"count":{},"order":{:?}}}"#,
-                f.name, f.ty, f.offset, f.bytes, f.stride(), count, order)
-        }).collect();
-        format!(r#"{{"name":{:?},"size":{},"align":{},"packed":{},"fields":[{}]}}"#,
-            r.name, r.size, r.align, r.packed, fields.join(","))
-    }).collect();
+    let mut tagged = false;
+    let mut rows = vec![];
+    for r in layouts.values() {
+        let mut fields = vec![];
+        for f in &r.fields {
+            let count = f
+                .elements
+                .map_or_else(|| "null".to_owned(), |n| n.to_string());
+            let order = if layouts.contains_key(&f.ty) {
+                "layout"
+            } else if f.stride() == 1 {
+                "byte"
+            } else if f.big_endian() {
+                "big"
+            } else {
+                "little"
+            };
+            let tag = f.tag.map(|v| format!(r#","tag":{v}"#)).unwrap_or_default();
+            fields.push(format!(
+                r#"{{"name":{:?},"type":{:?},"offset":{},"bytes":{},"stride":{},"count":{},"order":{:?}{tag}}}"#,
+                f.name, f.ty, f.offset, f.bytes, f.stride(), count, order
+            ));
+        }
+        tagged |= r.discriminator.is_some();
+        let key = r
+            .discriminator
+            .as_ref()
+            .map(|k| format!(r#","discriminator":{k:?}"#))
+            .unwrap_or_default();
+        rows.push(format!(
+            r#"{{"name":{:?},"size":{},"align":{},"packed":{},"fields":[{}]{key}}}"#,
+            r.name,
+            r.size,
+            r.align,
+            r.packed,
+            fields.join(",")
+        ));
+    }
+    let version = if tagged { 2 } else { 1 };
     format!(
-        r#"{{"schema":"pel-layout-1","layouts":[{}]}}"#,
+        r#"{{"schema":"pel-layout-{version}","layouts":[{}]}}"#,
         rows.join(",")
     )
 }
@@ -336,10 +544,15 @@ fn stable(e: &Expr) -> bool {
     }
 }
 
-type Obligations = Vec<(Expr, String)>;
+#[derive(Default)]
+struct Obligations {
+    facts: Vec<(Expr, String)>,
+    mutable_tag: bool,
+    call: bool,
+}
 
 impl Access {
-    fn guards(&self, args: &[Expr], checks: &mut Obligations) -> Res<()> {
+    fn guards(&self, args: &[Expr], mutable: bool, checks: &mut Obligations) -> Res<()> {
         let at = &args[1];
         let line = at.line;
         let issue = |what: &str| format!("{what} of {}.{}", self.layout, self.field.name);
@@ -352,35 +565,53 @@ impl Access {
                 bin("%", at.clone(), num(line, self.align)),
                 num(line, 0),
             );
-            checks.push((aligned, issue("alignment")));
+            checks.facts.push((aligned, issue("alignment")));
         }
         let length = Expr {
             line,
             kind: ExprKind::Len(Box::new(args[0].clone())),
         };
-        checks.push((
+        checks.facts.push((
             bin("<=", plus(at.clone(), self.size), length),
             issue("record bounds"),
         ));
-        if let Some(count) = self.field.elements {
-            let i = &args[2];
+        for (&(count, _), i) in self.axes.iter().zip(&args[2..]) {
             if !stable(i) {
                 return Err(format!(
                     "line {line}: a field index must be a scalar expression without calls or loads"
                 ));
             }
-            checks.push((bin("<", i.clone(), num(line, count)), issue("array bounds")));
+            checks
+                .facts
+                .push((bin("<", i.clone(), num(line, count)), issue("array bounds")));
+        }
+        let n = self.tags.len() - usize::from(self.action == Action::Init);
+        checks.mutable_tag |= mutable && n > 0;
+        for tag in &self.tags[..n] {
+            let pos = self.position(args, tag.depth, tag.offset);
+            let load = Expr {
+                line,
+                kind: ExprKind::Index(Box::new(args[0].clone()), Box::new(pos)),
+            };
+            checks.facts.push((
+                bin("==", cast(load, "usize"), num(line, tag.value.into())),
+                issue("active tag"),
+            ));
         }
         Ok(())
     }
 
     fn address(&self, args: &[Expr]) -> Expr {
+        self.position(args, self.axes.len(), self.field.offset)
+    }
+
+    fn position(&self, args: &[Expr], depth: usize, offset: u64) -> Expr {
         let mut pos = args[1].clone();
         let line = pos.line;
-        if self.field.elements.is_some() {
-            let mut index = args[2].clone();
-            if self.field.stride() != 1 {
-                index = bin("*", index, num(line, self.field.stride()));
+        for (&(_, stride), arg) in self.axes[..depth].iter().zip(&args[2..]) {
+            let mut index = arg.clone();
+            if stride != 1 {
+                index = bin("*", index, num(line, stride));
             }
             pos = if matches!(pos.kind, ExprKind::Num(0)) {
                 index
@@ -388,7 +619,7 @@ impl Access {
                 bin("+", pos, index)
             };
         }
-        plus(pos, self.field.offset)
+        plus(pos, offset)
     }
 
     fn read(&self, args: &[Expr]) -> Expr {
@@ -417,7 +648,7 @@ impl Access {
         let pos = self.address(args);
         let line = pos.line;
         let stride = self.field.stride();
-        (0..stride)
+        let mut bytes: Vec<_> = (0..stride)
             .map(|i| {
                 let digit = if self.field.big_endian() {
                     stride - 1 - i
@@ -431,7 +662,15 @@ impl Access {
                 };
                 (plus(pos.clone(), i), cast(part, "u8"))
             })
-            .collect()
+            .collect();
+        if matches!(self.action, Action::Init | Action::Initialized) {
+            let tag = self.tags.last().unwrap();
+            bytes.push((
+                self.position(args, tag.depth, tag.offset),
+                cast(num(line, tag.value.into()), "u8"),
+            ));
+        }
+        bytes
     }
 
     fn updated(&self, args: &[Expr]) -> Expr {
@@ -490,7 +729,7 @@ impl<'a> Env<'a> {
     }
 
     fn spec(&self, e: &mut Expr) -> Res<()> {
-        self.expr(e, false, &mut vec![])
+        self.expr(e, false, &mut Obligations::default())
     }
 
     fn expr(&self, e: &mut Expr, code: bool, guards: &mut Obligations) -> Res<()> {
@@ -524,22 +763,23 @@ impl<'a> Env<'a> {
                     visit(arg)?;
                 }
                 let Some(access) = self.refs.get(tag) else {
+                    guards.call |= code;
                     return Ok(());
                 };
-                self.receiver(&args[0], code, false)?;
+                let name = self.receiver(&args[0], code, false)?;
                 if code {
-                    access.guards(args, guards)?;
+                    access.guards(args, self.bytes[&name], guards)?;
                 }
                 *e = match access.action {
                     Action::Read => access.read(args),
-                    Action::Updated if !code => access.updated(args),
-                    Action::Updated => {
+                    Action::Updated | Action::Initialized if !code => access.updated(args),
+                    Action::Updated | Action::Initialized => {
                         return Err(format!(
                             "line {}: updated is a specification expression",
                             e.line
                         ))
                     }
-                    Action::Write => {
+                    Action::Write | Action::Init => {
                         return Err(format!("line {}: write must be a statement", e.line))
                     }
                 };
@@ -561,7 +801,7 @@ impl<'a> Env<'a> {
         let mut env = self.clone();
         for mut stmt in std::mem::take(body) {
             let line = stmt.line;
-            let mut guards = vec![];
+            let mut guards = Obligations::default();
             let mut stores = None;
             match &mut stmt.kind {
                 Let(_, name, _, expr) => {
@@ -608,11 +848,11 @@ impl<'a> Env<'a> {
                         env.expr(e, true, &mut guards)?;
                     }
                     if let Some(access) = self.refs.get(tag) {
-                        if access.action != Action::Write {
+                        if !matches!(access.action, Action::Write | Action::Init) {
                             return Err(format!("line {line}: layout expression has no effect"));
                         }
                         let name = env.receiver(&args[0], true, true)?;
-                        access.guards(args, &mut guards)?;
+                        access.guards(args, true, &mut guards)?;
                         let temp = access.temporary.clone();
                         let value = Expr {
                             line,
@@ -636,7 +876,10 @@ impl<'a> Env<'a> {
                     }
                 }
             }
-            for (fact, why) in guards {
+            if guards.mutable_tag && guards.call {
+                return Err(format!("line {line}: use a separate statement for calls and access to a mutable variant"));
+            }
+            for (fact, why) in guards.facts {
                 checks.push((fact.line, Check::Layout(why)));
                 if let While(_, invariants, _, _) = &mut stmt.kind {
                     invariants.push(fact);

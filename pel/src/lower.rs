@@ -1149,7 +1149,7 @@ impl Lower<'_> {
                 }
                 let (mut code, value) = self.value(e)?;
                 let stable = if !mutable && code.is_empty() && !crate::signed::checked(e) {
-                    copied(e, &self.scope).filter(|_| matches!(std::env::var("PEL_OPT").as_deref(), Ok("copies" | "registers")))
+                    copied(e, &self.scope).filter(|_| matches!(std::env::var("PEL_OPT").as_deref(), Ok("copies" | "registers" | "values")))
                 } else {
                     None
                 };

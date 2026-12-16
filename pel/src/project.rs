@@ -2172,7 +2172,7 @@ fn compile(
         && law.is_none()
         && !sources.keys().any(|n| n.split('.').next() == Some(inline::NAME))
         && !spec_names.iter().any(|n| n == inline::NAME)
-        && (std::env::var_os("PEL_OPT").is_none() || matches!(std::env::var("PEL_OPT").as_deref(), Ok("inline" | "packed" | "stores" | "ranges" | "bulk" | "copies" | "registers")))
+        && (std::env::var_os("PEL_OPT").is_none() || matches!(std::env::var("PEL_OPT").as_deref(), Ok("inline" | "packed" | "stores" | "ranges" | "bulk" | "copies" | "registers" | "values")))
         && std::env::var_os("PEL_LOGIC").is_none()
         && std::env::var_os("PEL_LINK").is_none()
         && !root.join(format!("{}.labels", inline::NAME)).exists()
@@ -3627,9 +3627,9 @@ fn compile(
     modular::measure(&out, &units.iter().filter(|u| u.given.is_none() && !u.trusted).map(|u| u.name.clone()).collect::<Vec<_>>());
     let main = units.iter().find(|u| u.name == "main").ok_or("no main")?;
     let implementation = inlined.or_else(|| {
-        if combine && claims.is_empty() && (std::env::var_os("PEL_OPT").is_none() || matches!(std::env::var("PEL_OPT").as_deref(), Ok("ranges" | "bulk" | "copies" | "registers"))) {
+        if combine && claims.is_empty() && (std::env::var_os("PEL_OPT").is_none() || matches!(std::env::var("PEL_OPT").as_deref(), Ok("ranges" | "bulk" | "copies" | "registers" | "values"))) {
             inline::forward(&units, &face_texts, &shape_texts, &graph).or_else(|| {
-                if matches!(std::env::var("PEL_OPT").as_deref(), Ok("bulk" | "copies" | "registers")) {
+                if matches!(std::env::var("PEL_OPT").as_deref(), Ok("bulk" | "copies" | "registers" | "values")) {
                     inline::candidate(&units, &face_texts, &shape_texts, &graph, true)
                 } else {
                     None

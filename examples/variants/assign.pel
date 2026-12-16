@@ -1,0 +1,7 @@
+pub fn assign(data: &mut [u8], at: usize, v: usize) -> (end: usize)
+    requires at + Event::size() <= data.len(), Event::read(data, at, kind) == Event::tag(details), v < 4294967296
+    ensures end == at + Event::size(), data == Event::initialized(old(data), at, details.address, v)
+{
+    Event::init(data, at, details.address, v);
+    return at + Event::size();
+}

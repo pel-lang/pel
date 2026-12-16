@@ -45,7 +45,7 @@ pub(crate) fn sep_within() -> bool {
 }
 
 pub(crate) fn wide_homes() -> bool {
-    std::env::var("PEL_OPT").as_deref() == Ok("registers")
+    matches!(std::env::var("PEL_OPT").as_deref(), Ok("registers" | "values"))
 }
 
 pub(crate) fn shorter(
@@ -63,13 +63,13 @@ pub(crate) fn shorter(
         Ok("basic") => Level::Basic,
         Ok("flow") => Level::Flow,
         Ok("integer") if crate::sepgen::chosen() && !hints.scalar => Level::Flow,
-        Ok("bulk" | "copies" | "registers") if sep_bulk() && crate::sepgen::chosen() && !hints.scalar && hints.leaf.is_some() => Level::FlowBulk,
+        Ok("bulk" | "copies" | "registers" | "values") if sep_bulk() && crate::sepgen::chosen() && !hints.scalar && hints.leaf.is_some() => Level::FlowBulk,
         _ if crate::sepgen::chosen() && !hints.scalar => Level::FlowLoop,
         _ if crate::sepgen::chosen() => Level::Integer,
         Ok("integer") => Level::Integer,
         Ok("inline" | "loop") => Level::Loop,
         Ok("packed") => Level::Packed,
-        Ok("bulk" | "copies" | "registers") => Level::Bulk,
+        Ok("bulk" | "copies" | "registers" | "values") => Level::Bulk,
         _ => Level::Stores,
     };
     let reuse = !timing && crate::sepgen::chosen() && std::env::var("PEL_REUSE_REGS").as_deref() == Ok("1");
@@ -82,7 +82,14 @@ pub(crate) fn shorter(
         Ok("2") if !timing => 2,
         _ => 0,
     };
-    let choose = |pass| pel_optimizer::optimize_fused(input, hints, pass, wide(), reuse, fused, forward);
+    let passes = pel_optimizer::Passes {
+        wide: wide(),
+        reuse,
+        fused,
+        forward,
+        share_values: !timing && std::env::var("PEL_OPT").as_deref() == Ok("values"),
+    };
+    let choose = |pass| pel_optimizer::optimize_with(input, hints, pass, passes);
     let pair = choose(level)?;
     let (plain, marked) = if matches!(level, Level::Integer | Level::FlowLoop | Level::FlowBulk)
         && crate::sepgen::chosen()

@@ -63,7 +63,7 @@ REJECT = {
     "callee": "cannot prove a permitted read",
     "caller": "callee read outside the accessible area",
     "duplicate": "duplicate read window",
-    "unknown": "must refer to a reachable mutable slice",
+    "unknown": "must refer to a reachable slice or owner",
     "parameter": "expected a scalar parameter",
     "overflow": "constant bound exceeds u64",
     "terms": "at most 32 terms",

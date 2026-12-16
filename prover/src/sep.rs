@@ -1056,7 +1056,7 @@ impl Context {
             return self.sx(&g.to(a), defs, false, k);
         }
         if super::sepdrive::guarded() && has_const(a, "rlive") && !has_const(a, "rtri") {
-            return self.lscript(g, a, "intro; unfold [rlive_def]; simp []; diffs; arith")
+            return self.read_permission(g, a)
                 .map_err(|e| format!("cannot prove a permitted read at {}: {}: {e}", show(pc), show(a)));
         }
         if let Some((c, b)) = dest_binary("==>", a) {

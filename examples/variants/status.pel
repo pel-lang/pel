@@ -1,0 +1,14 @@
+pub fn status(data: &[u8], at: usize) -> (r: usize)
+    requires at + Event::size() <= data.len()
+    ensures Event::read(data, at, kind) != Event::tag(details) ==> r == 257,
+        Event::read(data, at, kind) == Event::tag(details) ==> (Event::read(data, at, details.kind) != Event::tag(details.status) ==> r == 256),
+        Event::read(data, at, kind) == Event::tag(details) ==> (Event::read(data, at, details.kind) == Event::tag(details.status) ==> r == Event::read(data, at, details.status))
+{
+    if Event::read(data, at, kind) != Event::tag(details) {
+        return 257;
+    }
+    if Event::read(data, at, details.kind) != Event::tag(details.status) {
+        return 256;
+    }
+    return Event::read(data, at, details.status);
+}

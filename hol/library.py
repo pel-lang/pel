@@ -91,7 +91,7 @@ def manifest(root, library):
                     "read_windows requires an entry for each concrete export")
             for export, rules in windows.items():
                 require(isinstance(rules, list) and all(isinstance(r, str) and "." in r and not r.startswith("main.")
-                        and re.fullmatch(r"[a-zA-Z0-9_+.\[\]]+", r) for r in rules),
+                        and re.fullmatch(r"[a-zA-Z0-9_+.():, \[\]]+", r) for r in rules),
                         f"invalid read window rules for {export}")
         selected = [p.name for p in root.iterdir() if p.name == "pel.toml" or p.suffix in SOURCE]
     else:
@@ -306,7 +306,7 @@ def build_environment(source, fast):
     env.setdefault("PEL_JOBS", "2")
     if "PEL_OPT" in source:
         mode = source["PEL_OPT"]
-        require(mode in ("basic", "flow", "integer", "loop", "inline", "packed", "stores", "ranges", "bulk", "copies", "registers", "0"), f"unknown library optimization mode {mode!r}")
+        require(mode in ("basic", "flow", "integer", "loop", "inline", "packed", "stores", "ranges", "bulk", "copies", "registers", "values", "0"), f"unknown library optimization mode {mode!r}")
         env["PEL_OPT"] = mode
     if fast:
         env["PEL_FAST"] = "1"

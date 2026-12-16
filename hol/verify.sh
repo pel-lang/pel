@@ -29,6 +29,8 @@ python3 -I -B hol/test_vectors.py
 python3 -I -B hol/test_modules.py
 python3 -I -B hol/test_units.py
 python3 -I -B hol/test_windows.py
+python3 -I -B hol/test_nested.py
+python3 -I -B hol/test_variants.py
 python3 -I -B hol/test_access.py
 
 modules_and_cpu() {

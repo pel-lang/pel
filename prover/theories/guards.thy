@@ -343,6 +343,19 @@ proof
     intro; exists "h" "nf" "vf"; rewrite [go_def, h2]; simp [] } }
 qed
 
+theorem cs_beq_r: !p1 pt f p k r z c A Q lim0. f p = Ext (Bcond 0 k) ==> WADD p 4 = p1 ==> WADD p k = pt ==>
+  (z ==> rtri f lim0 (cst pt r z c A) Q) ==> (~z ==> rtri f lim0 (cst p1 r z c A) Q) ==> rtri f lim0 (cst p r z c A) Q
+proof
+  intro
+  cases "z:bool"
+  { have zz "z:bool" { assumption }
+    apply cst_go_r "f" "p" "Ext (Bcond 0 k)" "r" "z" "c" "A" "pt" "r" "z" "c" "A" >> { assumption | { simp [tame_def] } | {
+      intro; exists "h" "nf" "vf"; simp [go_def, ago_def, aholds_def, h3, zz] } | { apply h4; assumption } } }
+  { have zz "~(z:bool)" { assumption }
+    apply cst_go_r "f" "p" "Ext (Bcond 0 k)" "r" "z" "c" "A" "p1" "r" "z" "c" "A" >> { assumption | { simp [tame_def] } | {
+      intro; exists "h" "nf" "vf"; simp [go_def, ago_def, aholds_def, h2, zz] } | { apply h5; assumption } } }
+qed
+
 theorem cs_bne_r: !p1 pt f p k r z c A Q lim0. f p = Bne k ==> WADD p 4 = p1 ==> WADD p k = pt ==>
   (z ==> rtri f lim0 (cst p1 r z c A) Q) ==> (~z ==> rtri f lim0 (cst pt r z c A) Q) ==> rtri f lim0 (cst p r z c A) Q
 proof
@@ -1486,6 +1499,14 @@ theorem rheld_word: !xs k a n s i U V h. holds (stars xs U V) h ==> pnth xs k = 
 proof
   intro; unfold_at h1 [holds_def]
   have rd "a + 8 * n < WORD /\ (!j. j < 8 ==> D (a + 8 * i + j) \/ E (a + 8 * i + j)) /\ load 8 h (a + 8 * i) = sq_at s i" { apply stars_rdq "xs" "k" "a" "n" "s" "i" "U" "V" "D" "E" "h" >> { assumption | { left; assumption } } }
+  cases rd; assumption
+qed
+
+theorem rheld_byte: !xs k a n s i U V h. holds (stars xs U V) h ==> (pnth xs k = Mu a n s \/ pnth xs k = Ro a n s) ==>
+  i < n ==> h (a + i) = sq_at s i
+proof
+  intro; unfold_at h1 [holds_def]
+  have rd "a + n < WORD /\ (D (a + i) \/ E (a + i)) /\ h (a + i) = sq_at s i" { apply stars_rd "xs" "k" "a" "n" "s" "i" "U" "V" "D" "E" "h" >> assumption }
   cases rd; assumption
 qed
 

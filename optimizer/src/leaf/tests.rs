@@ -3,6 +3,7 @@ use super::super::{read, render, Ins, Leaf};
 mod bulk;
 mod pack;
 mod store;
+mod values;
 
 #[derive(Debug, PartialEq, Eq)]
 struct Trace {

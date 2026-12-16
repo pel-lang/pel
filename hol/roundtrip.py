@@ -262,6 +262,12 @@ class Source:
             self.need(')')
             if packed or requested.bit_count() != 1:
                 raise No('invalid alignment on ' + name)
+        discr = None
+        if self.eat('tagged'):
+            self.need('(')
+            discr = self.name()
+            self.need(')')
+        tags = set()
         self.need('{')
         offset, alignment = 0, 1
         fields = {}
@@ -269,16 +275,19 @@ class Source:
         def field():
             nonlocal offset, alignment
             key = self.name()
-            if key in fields:
+            if key == discr or key in fields:
                 raise No('duplicate field ' + name + '.' + key)
             self.need(':')
             array = self.eat('[')
             ty = self.name()
             match = re.fullmatch(r'u(16|32|64)(le|be)?', ty)
+            nested = self.consts.get(('layout', ty))
             if match:
                 unit = int(match[1]) // 8
             elif ty in ('u8', 'usize'):
                 unit = 1 if ty == 'u8' else 8
+            elif nested is not None and name != ty:
+                unit = nested['size']
             else:
                 raise No('unknown field type ' + ty)
             count = None
@@ -287,49 +296,87 @@ class Source:
                 count = length()
                 self.need(']')
             if not packed:
-                offset += -offset % unit
-                alignment = max(alignment, unit)
+                align = nested['align'] if nested is not None else unit
+                offset += -offset % align
+                alignment = max(alignment, align)
             width = unit * (count or 1)
-            order = 'byte' if unit == 1 else 'big' if ty.endswith('be') else 'little'
+            order = 'layout' if nested is not None else 'byte' if unit == 1 else 'big' if ty.endswith('be') else 'little'
             fields[key] = dict(name=key, type=ty, offset=offset, bytes=width, stride=unit, count=count, order=order)
-            offset += width
+            if discr is None:
+                offset += width
+            else:
+                self.need('=')
+                tag = fold(self.expr())
+                if tag is None or not 0 <= tag <= 255 or tag in tags:
+                    raise No('invalid tag in ' + name)
+                tags.add(tag)
+                fields[key]['tag'] = tag
 
         self.list('}', field)
         if not fields or requested is not None and alignment > requested:
             raise No('invalid fields or alignment on ' + name)
+        if discr is not None:
+            offset = alignment + max(f['bytes'] for f in fields.values())
+            for f in fields.values():
+                f['offset'] = alignment
+            fields = {discr: dict(name=discr, type='u8', offset=0, bytes=1, stride=1, count=None, order='byte'), **fields}
         alignment = requested or alignment
         size = offset + (-offset % alignment)
         if size >= 2**64:
             raise No('layout overflows the address space')
-        return dict(name=name, fields=list(fields.values()), size=size, packed=packed, align=alignment)
+        result = dict(name=name, fields=list(fields.values()), size=size, packed=packed, align=alignment)
+        if discr is not None:
+            result['discriminator'] = discr
+        return result
 
     def layout_member(self, record, op):
         self.need('(')
         if op in ('size', 'align'):
             self.need(')')
             return ('num', record[op])
-        if op in ('read', 'updated'):
+        if op in ('read', 'updated', 'initialized'):
             data = self.expr()
             self.need(',')
             pos = self.expr()
             self.need(',')
-        name = self.name()
-        field = next((f for f in record['fields'] if f['name'] == name), None)
-        if field is None:
-            raise No('unknown field ' + record['name'] + '.' + name)
+        fields = []
+        while True:
+            name = self.name()
+            field = next((f for f in record['fields'] if f['name'] == name), None)
+            if field is None:
+                raise No('unknown field ' + record['name'] + '.' + name)
+            fields.append(field)
+            if not self.eat('.'):
+                break
+            record = self.consts.get(('layout', field['type']))
+            if record is None:
+                raise No('scalar field cannot be qualified')
+        offset = sum(f['offset'] for f in fields)
+        if op == 'tag':
+            self.need(')')
+            if 'tag' not in field:
+                raise No('not a variant')
+            return ('num', field['tag'])
         if op in ('offset', 'width', 'stride', 'count'):
             self.need(')')
-            value = field['bytes' if op == 'width' else op]
+            value = offset if op == 'offset' else field['bytes' if op == 'width' else op]
             return ('num', 1 if value is None else value)
-        if op not in ('read', 'updated'):
+        if op == 'initialized' and ('tag' not in field or field['count'] is not None):
+            raise No('expected a scalar variant')
+        if op != 'read' and record.get('discriminator') == field['name']:
+            raise No('cannot write a discriminant')
+        if op not in ('read', 'updated', 'initialized'):
             raise No('unexpected layout operation in a contract')
+        if field['order'] == 'layout':
+            raise No('a layout access needs a scalar field')
         step = field['stride']
-        if field['count'] is not None:
-            self.need(',')
-            index = self.expr()
-            if step > 1:
-                index = ('bin', '*', index, ('num', step))
-            pos = index if pos == ('num', 0) else ('bin', '+', pos, index)
+        for level in fields:
+            if level['count'] is not None:
+                self.need(',')
+                index = self.expr()
+                if level['stride'] > 1:
+                    index = ('bin', '*', index, ('num', level['stride']))
+                pos = index if pos == ('num', 0) else ('bin', '+', pos, index)
 
         def advance(base, delta):
             if delta == 0:
@@ -338,7 +385,8 @@ class Source:
                 return ('num', base[1] + delta)
             return ('bin', '+', base, ('num', delta))
 
-        origin = advance(pos, field['offset'])
+        tag_at = advance(pos, offset - field['offset'])
+        origin = advance(pos, offset)
         positions = [advance(origin, j) for j in range(step)]
         significant = positions if field['order'] == 'big' else positions[::-1]
         if op == 'read':
@@ -354,6 +402,8 @@ class Source:
             divisor = 256 ** (step - significant.index(pos) - 1)
             part = value if divisor == 1 else ('bin', '/', value, ('num', divisor))
             data = ('call', '#put', [data, pos, ('cast', part, 'u8')])
+        if op == 'initialized':
+            data = ('call', '#put', [data, tag_at, ('cast', ('num', field['tag']), 'u8')])
         return data
 
     def primary(self):
@@ -613,7 +663,9 @@ def declarations(all_tokens, structs):
 def layout_manifest(text):
     definitions = declarations([lex(text)], {})
     names = sorted(k for k in definitions if isinstance(k, tuple))
-    return dict(schema='pel-layout-1', layouts=[definitions[k] for k in names])
+    layouts = [definitions[k] for k in names]
+    schema = 'pel-layout-2' if any('discriminator' in layout for layout in layouts) else 'pel-layout-1'
+    return dict(schema=schema, layouts=layouts)
 
 
 def read_source(texts, bodies=None):

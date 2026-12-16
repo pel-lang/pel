@@ -162,7 +162,7 @@ class Suite:
                 self.receivers.append((kit, policy, result))
         return result
 
-    def component(self, name, library, policy=None, tag=None, source=None):
+    def component(self, name, library, policy=None, tag=None, source=None, env=None):
         tag = tag or name
         app = self.work / tag
         shutil.copytree(source or self.share / "examples" / name, app, ignore=shutil.ignore_patterns("build"))
@@ -171,10 +171,10 @@ class Suite:
         if not policy:
             policy = self.work / (tag + ".policy")
             result["draft"] = json.loads(self.run(self.pel, "policy", "--lib", app, "-o", policy,
-                                                  "--jobs", "4", "--json", name=f"policy {tag}"))
+                                                  "--jobs", "4", "--json", env=env, name=f"policy {tag}"))
             require(result["draft"]["policy_sha256"] == sha(policy), "draft digest mismatch")
         built = json.loads(self.run(self.pel, "build", "--lib", app, "--policy", policy, "-o", kit,
-                                    "--jobs", "4", "--json", name=f"build {tag}"))
+                                    "--jobs", "4", "--json", env=env, name=f"build {tag}"))
         require(built["verified"] and built["name"] == library and built["policy_sha256"] == sha(policy),
                 "component build mismatch")
         result.update(policy_sha256=sha(policy), bytes=size(kit), code=built["body_sha256"],
@@ -1917,6 +1917,12 @@ PHASES["units"] = runpy.run_path(str(ROOT / "hol/unitcheck.py"))["units"]
 PHASES["windows"] = runpy.run_path(str(ROOT / "hol/readcheck.py"), init_globals={
     "record_library": RECORDS["record_library"]
 })["windows"]
+PHASES["nested"] = runpy.run_path(str(ROOT / "hol/nestedcheck.py"), init_globals={
+    "record_library": RECORDS["record_library"], "record_project": RECORDS["record_project"]
+})["nested"]
+PHASES["variants"] = runpy.run_path(str(ROOT / "hol/variantcheck.py"), init_globals={
+    "record_library": RECORDS["record_library"]
+})["variants"]
 FEATURES = dict(LANGUAGE["FEATURES"], region=REGIONS["region_loop"], calls=CALLS["call_loop"],
                 transitions=ATOMICS["transitions"], atomic=ATOMICS["atomic_loop"], codegen=CODEGEN["codegen_loop"],
                 integer=CODEGEN["integer_loop"], loop=CODEGEN["rotation_loop"], compose=CODEGEN["composition_loop"],

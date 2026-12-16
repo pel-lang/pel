@@ -287,6 +287,7 @@ mod layout;
 #[path = "own.rs"]
 pub(crate) mod own;
 pub use layout::describe as describe_layouts;
+pub(crate) use layout::field_bytes;
 #[path = "instance.rs"]
 pub(crate) mod instance;
 #[path = "inputs.rs"]

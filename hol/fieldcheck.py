@@ -192,16 +192,22 @@ def complete(whole, symbol):
     return whole if isinstance(whole, bool) else symbol in whole
 
 
-def record_library(s, project, phase, whole=False, fixed=False):
-    app, kit, policy, built = s.component(project, phase, tag=phase + "lib")
+def record_library(s, project, phase, whole=False, fixed=False, slices=False, mode=None):
+    app, kit, policy, built = s.component(project, phase, tag=phase + "lib", env={"PEL_OPT": mode} if mode else None)
+    return record_project(s, app, kit, policy, built, phase, phase, whole, fixed, slices)
+
+
+def record_project(s, app, kit, policy, built, phase, tag, whole=False, fixed=False, slices=False):
+    abi = "arm64-registers-1" if slices else "arm64-records-1"
+    constant = "program_machine" if slices else "buffer_machine"
     require(sha(policy) == sha(CLIENTS / (phase + ".policy")), "record policy differs from the retained version")
     manifest = json.loads((app / "pel.lib.json").read_bytes())
     entries = json.loads(policy.read_bytes())["exports"]
     names = {phase + "_" + k for k in manifest["exports"]}
     require(entries.keys() == names == built["code"].keys() and manifest["name"] == phase, "wrong record library exports")
-    hosts = s.link(CLIENTS / (phase + ".c"), kit, phase, phase + "-host", CLIENTS / (phase + ".rs"))
+    hosts = s.link(CLIENTS / (phase + ".c"), kit, phase, tag + "-host", CLIENTS / (phase + ".rs"))
     checked = s.verify(kit, policy, hosts)
-    require(checked["body_sha256"] == built["code"] and checked["abi"] == "arm64-records-1", "wrong record receipt")
+    require(checked["body_sha256"] == built["code"] and checked["abi"] == abi, "wrong record receipt")
     roots = {phase + "_" + p.parent.name: p for p in sorted(app.glob("build/library-1/*/*/build"))}
     require(roots.keys() == names, "missing source projects for record library")
     functions = {}
@@ -218,13 +224,13 @@ def record_library(s, project, phase, whole=False, fixed=False):
     translations = dual_translations(s, app, len(names))
     targets = sorted(roots.values())
     bindings = [arg for root in targets for arg in
-                ("--image", root / "program.holproof", "buffer_machine", root / root.parent.name)]
-    logs = s.work / ("independent-" + phase)
+                ("--image", root / "program.holproof", constant, root / root.parent.name)]
+    logs = s.work / ("independent-" + tag)
     script = s.share / "hol/checkall.py"
     replay = s.run(sys.executable, "-IB", script, "--go", s.bin / "pel-check", "--py", "all",
-                   "--jobs", "2", "--log", logs, *bindings, *targets, name="replay " + phase + " functions").decode().strip().splitlines()[-1]
+                   "--jobs", "2", "--log", logs, *bindings, *targets, name="replay " + tag + " functions").decode().strip().splitlines()[-1]
     check_replay(phase, replay, "all")
-    proofs = proof_sets(script, logs, roots, functions, built["code"], constant="buffer_machine")
+    proofs = proof_sets(script, logs, roots, functions, built["code"], constant=constant)
     report = dict(policy_sha256=sha(policy), code=built["code"], functions=functions, exports=checked["exports"],
                   proof_sets=proofs, independent=replay, translations=translations,
                   linked=[dict(platform=x["platform"], sha256=x["sha256"]) for x in checked["linked"]])
@@ -237,13 +243,14 @@ def fields(s):
                 invalid=bad_programs(s), images=reject_images(s, roots["fields_line_clear"]))
 
 
-def checked_record_proofs(root, data, phase, project, minimum, whole=False):
+def checked_record_proofs(root, data, phase, project, minimum, whole=False, slices=False):
+    abi = "arm64-registers-1" if slices else "arm64-records-1"
     stored = root / "hol/clients" / (phase + ".policy")
     raw = stored.read_bytes()
     policy = json.loads(raw)
     entries = policy["exports"]
     hex256 = re.compile(r"[0-9a-f]{64}").fullmatch
-    require(canonical(policy) == raw and data["policy_sha256"] == digest(raw) and policy["abi"] == "arm64-records-1",
+    require(canonical(policy) == raw and data["policy_sha256"] == digest(raw) and policy["abi"] == abi,
             "wrong record approval")
     names = {phase + "_" + n for n in json.loads((root / "examples" / project / "pel.lib.json").read_bytes())["exports"]}
     require(len(names) >= minimum and names == entries.keys() == data["code"].keys() == data["functions"].keys() == data["exports"].keys()
@@ -252,11 +259,16 @@ def checked_record_proofs(root, data, phase, project, minimum, whole=False):
     for name, entry in entries.items():
         checked, info = data["exports"][name], data["functions"][name]
         claims = set(entry["theorem_sha256"])
-        wanted = {"buffer_machine_code", "buffer_installed", "buffer_keeps", "buffer_step", "buffer_made", "buffer_bytes",
-                  "program_machine_code", "program_sized", "pel_main_unique"}
-        outputs = entry["output"].split(",")
+        wanted = {"program_machine_code", "program_sized", "pel_main_unique"}
+        if slices:
+            wanted.update(("program_read_window", "program_read_code"))
+            require(not entry.get("records") and entry["read_window"], "unbound slice reads")
+        else:
+            wanted.update(("buffer_machine_code", "buffer_installed", "buffer_keeps", "buffer_step", "buffer_made", "buffer_bytes"))
+            require(entry["records"], "missing owner record")
+        outputs = entry["output"].split(",") if entry["output"] else []
         expected = {"pel_main_unique_" + x + ("_kept" if not complete(whole, name) and x.startswith("pel__field_") else "") for x in outputs}
-        require(entry["records"] and len(outputs) == sum(t.startswith("&mut ") for t in entry["parameters"])
+        require(len(outputs) == sum(t.startswith("&mut ") for t in entry["parameters"])
                 and checked["verified"] is True and checked["target"] == entry["format"] == "pel-arm64-function-1"
                 and checked["policy_sha256"] == digest(canonical(entry)) and checked["function_sha256"] == data["code"][name]
                 and checked["stack_bytes"] == entry["stack_bytes"] and checked["inference_steps"] > 0

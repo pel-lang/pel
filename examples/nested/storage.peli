@@ -1,0 +1,29 @@
+layout Point {
+    kind: u8,
+    values: [u16; 3],
+    tick: u64,
+}
+
+layout Series {
+    revision: u32,
+    points: [Point; 4],
+    flags: u32,
+}
+
+layout Catalog {
+    status: u8,
+    series: [Series; 2],
+    total: u32,
+}
+
+layout packed Label {
+    tag: u8,
+    id: u32be,
+    pair: [u16le; 2],
+}
+
+layout packed Wire {
+    version: u8,
+    labels: [Label; 3],
+    checksum: u32le,
+}

@@ -111,6 +111,8 @@ fn access_matches_integer_encodings() {
         let access = Access {
             action: Action::Read,
             field: r.fields[1].clone(),
+            axes: vec![(3, r.fields[1].stride())],
+            tags: vec![],
             size: r.size,
             align: r.align,
             layout: r.name,
@@ -140,4 +142,221 @@ fn access_matches_integer_encodings() {
             }
         }
     }
+}
+
+#[test]
+fn nested_axes_use_the_full_stride_of_each_owner() {
+    let mut sources = vec![
+        ("root", "layout Tree { ver: u32, rows: [Row; 5], id: u16 }"),
+        ("row", "layout packed Row { tag: u8, pairs: [Pair; 3] }"),
+        ("pair", "layout Pair align(16) { x: u8, y: [u16be; 2] }"),
+    ];
+    for _ in 0..2 {
+        reset_shared();
+        share_files(sources.clone()).unwrap();
+        let leaf = field_bytes("Tree", "rows.pairs.y").unwrap();
+        assert_eq!((leaf.size, leaf.align), (252, 4));
+        assert_eq!((leaf.offset, leaf.width), (7, 2));
+        assert_eq!(leaf.axes, [(5, 49), (3, 16), (2, 2)]);
+        assert!(field_bytes("Tree", "rows").is_err());
+        assert!(field_bytes("Tree", "rows.pairs.y.x").is_err());
+        assert!(field_bytes("Tree", "rows.missing").is_err());
+        for (op, expected) in [
+            ("offset(rows.pairs.y)", 7),
+            ("count(rows.pairs)", 3),
+            ("width(rows.pairs)", 48),
+            ("stride(rows)", 49),
+            ("width(rows.pairs.y)", 4),
+            ("stride(rows.pairs.y)", 2),
+        ] {
+            let source = format!(
+                "pub fn main() -> (r: usize) ensures r == Tree::{op} {{ return {expected}; }}"
+            );
+            let result = parse(&source).unwrap();
+            let Item::Fn(f) = &result[0] else { panic!() };
+            let ExprKind::Bin("==", _, n) = &f.ensures[0].kind else {
+                panic!()
+            };
+            assert_eq!(n.kind, ExprKind::Num(expected));
+        }
+        sources.reverse();
+    }
+    reset_shared();
+}
+
+#[test]
+fn layout_cycles_and_size_overflow_fail_without_leaking_types() {
+    for body in [
+        "layout R { x: R }",
+        "layout R { x: [R; 3] }",
+        "layout R { x: u8 } layout S { v: [R; 18446744073709551615], y: u8 }",
+        "layout R align(32) { x: u16 } layout S align(16) { v: R }",
+        "layout R align(8) { x: u8 } layout S { v: [R; 2305843009213693952] }",
+    ] {
+        reset_shared();
+        assert!(share_files(vec![("invalid", body)]).is_err(), "{body}");
+        assert!(field_bytes("R", "x").is_err());
+    }
+    assert!(share_files(vec![
+        ("first", "layout A { v: [B; 3] }"),
+        ("second", "layout B { v: A }"),
+    ])
+    .is_err());
+    reset_shared();
+}
+
+#[test]
+fn tagged_layouts_align_one_shared_payload() {
+    for (head, align, size, offset) in [
+        ("R", 4, 12, 4),
+        ("R align(16)", 16, 16, 4),
+        ("packed R", 1, 8, 1),
+    ] {
+        let r = one(&format!(
+            "layout {head} tagged(kind) {{ x: u8 = 0, y: [u8; 7] = 255, z: u32be = 3 }}"
+        ));
+        assert_eq!((r.align, r.size), (align, size));
+        assert_eq!(r.discriminator.as_deref(), Some("kind"));
+        assert_eq!((r.fields[0].offset, r.fields[0].stride()), (0, 1));
+        assert!(r.fields[1..].iter().all(|f| f.offset == offset));
+        assert_eq!(
+            r.fields.iter().map(|f| f.tag).collect::<Vec<_>>(),
+            [None, Some(0), Some(255), Some(3)]
+        );
+    }
+    for s in [
+        "layout R tagged(k) {}",
+        "layout R tagged(k) { k: u8 = 42 }",
+        "layout R tagged(k) { x: u8 = 3, x: u16 = 7 }",
+        "layout R tagged(k) { x: u8 = 3, y: u32 = 2+1 }",
+        "layout R tagged(k) { x: u8 = 256 }",
+        "layout R tagged(k) { x: u8 = -1 }",
+        "layout R tagged(k) { x: u8 }",
+        "layout R tagged(k) { x: [u8; 18446744073709551615] = 255 }",
+        "layout R tagged(k) { x: [u8; 18446744073709551611] = 0, y: u32 = 1 }",
+    ] {
+        assert!(describe(s).is_err(), "{s}");
+    }
+}
+
+#[test]
+fn nested_discriminants_use_the_indices_of_their_owning_arrays() {
+    reset_shared();
+    share_files(vec![(
+        "records",
+        "
+        layout Choice tagged(k) { id: u16 = 4, kind: [u8; 3] = 9 }
+        layout packed Event tagged(t) { body: [Choice; 4] = 1, other: u64 = 2 }
+        layout Row { prefix: u16, events: [Event; 5] }
+    ",
+    )])
+    .unwrap();
+    let id = field_bytes("Row", "events.body.id").unwrap();
+    assert_eq!((id.offset, id.width), (5, 2));
+    assert_eq!(id.axes, [(5, 25), (4, 6)]);
+    assert_eq!(
+        id.tags,
+        [
+            Tag {
+                offset: 2,
+                depth: 1,
+                value: 1
+            },
+            Tag {
+                offset: 3,
+                depth: 2,
+                value: 4
+            },
+        ]
+    );
+    let k = field_bytes("Row", "events.body.k").unwrap();
+    assert_eq!(k.tags, id.tags[..1]);
+    let kind = field_bytes("Row", "events.body.kind").unwrap();
+    assert_eq!(kind.axes, [(5, 25), (4, 6), (3, 1)]);
+    assert_eq!(kind.tags.last().unwrap().depth, 2);
+    for (op, n) in [
+        ("tag(events.body)", 1),
+        ("tag(events.body.kind)", 9),
+        ("offset(events.body.k)", 3),
+    ] {
+        let result = parse(&format!(
+            "pub fn main() -> (r: usize) ensures r == Row::{op} {{ return {n}; }}"
+        ))
+        .unwrap();
+        let Item::Fn(f) = &result[0] else { panic!() };
+        let ExprKind::Bin("==", _, v) = &f.ensures[0].kind else {
+            panic!()
+        };
+        assert_eq!(v.kind, ExprKind::Num(n));
+    }
+    reset_shared();
+}
+
+#[test]
+fn construct_only_complete_scalar_variants() {
+    reset_shared();
+    share_files(vec![(
+        "records",
+        "
+        layout R tagged(k) { x: u16be = 12, xs: [u16; 3] = 42 }
+        layout Outer tagged(t) { a: R = 3 }
+    ",
+    )])
+    .unwrap();
+    let program = |body: &str| {
+        parse(&format!(
+            "pub fn main(b: &mut [u8], v: usize) -> (r: usize) {{ {body} return 0; }}"
+        ))
+    };
+    for body in [
+        "R::init(b, 0, k, 1);",
+        "R::write(b, 0, k, 12);",
+        "R::init(b, 0, xs, 1, v);",
+        "R::init(b, 0, x, 0, 1);",
+        "Outer::init(b, 0, a, v);",
+        "Outer::write(b, 0, a.k, v);",
+        "Outer::write(b, 0, a.x, f(b));",
+        "Outer::init(b, 0, a.x, f(b));",
+        "let n = f(b) + R::read(b, 0, x);",
+        "let n = R::read(b, 0, x) + f(b);",
+        "let t = R::tag(k);",
+    ] {
+        assert!(program(body).is_err(), "{body}");
+    }
+    for (stmt, active, stores) in [
+        ("R::write(b, 0, x, v);", 1, 2),
+        ("R::init(b, 0, x, v);", 0, 3),
+        ("Outer::write(b, 0, a.x, v);", 2, 2),
+        ("Outer::init(b, 0, a.x, v);", 1, 3),
+    ] {
+        let items = program(stmt).unwrap();
+        let Item::Fn(f) = &items[0] else { panic!() };
+        assert_eq!(
+            f.checks
+                .iter()
+                .filter(
+                    |(_, c)| matches!(c, Check::Layout(label) if label.starts_with("active tag"))
+                )
+                .count(),
+            active
+        );
+        let writes: Vec<_> = f
+            .body
+            .as_ref()
+            .unwrap()
+            .iter()
+            .filter(|s| matches!(s.kind, StmtKind::Store(..)))
+            .collect();
+        assert_eq!(writes.len(), stores);
+        if stores == 3 {
+            let StmtKind::Store(_, pos, _) = &writes[2].kind else {
+                panic!()
+            };
+            assert_eq!(
+                pos.kind,
+                ExprKind::Num(if stmt.starts_with("R::") { 0 } else { 2 })
+            );
+        }
+    }
+    reset_shared();
 }

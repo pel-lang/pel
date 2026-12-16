@@ -1,0 +1,6 @@
+pub fn get_id(data: &[u8], at: usize, i: usize) -> (r: usize)
+    requires at + Wire::size() <= data.len(), i < Wire::count(labels)
+    ensures r == Wire::read(data, at, labels.id, i)
+{
+    return Wire::read(data, at, labels.id, i);
+}

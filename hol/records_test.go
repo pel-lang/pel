@@ -61,3 +61,86 @@ func TestRecordExhaustsRegisters(t *testing.T) {
 	params = append(params, "usize")
 	ownerRejected(t, "unsupported function register layout", func() { params.outputs() })
 }
+
+func TestFieldReadPermissions(t *testing.T) {
+	clearTerms()
+	original := consts
+	defer func() {
+		clearTerms()
+		consts = original
+	}()
+	consts = map[string]int{
+		"=": original["="], "0": IND, "BIT0": fun(IND, IND), "BIT1": fun(IND, IND),
+		"+": fun(IND, IND, IND), "*": fun(IND, IND, IND), "MOD": fun(IND, IND, IND),
+		"<": fun(IND, IND, BOOL), "<=": fun(IND, IND, BOOL), "/\\": fun(BOOL, BOOL, BOOL),
+	}
+	r := mkVar("r", fun(IND, IND))
+	n := abiNumber
+	reg := func(i uint64) int { return app(r, n(i)) }
+	scalar := map[int]bool{reg(2): true, reg(3): true, reg(4): true}
+	sum := func(a, b int) int { return abiTerm("+", a, b) }
+	stride := func(k uint64, i int) int { return abiTerm("*", n(k), i) }
+	at := reg(2)
+	offset := sum(sum(sum(at, stride(16, reg(3))), stride(2, reg(4))), n(10))
+	if got := windowBound(offset, r, scalar); got != "(r 2 + 16 * r 3 + 2 * r 4 + 10)" {
+		t.Fatalf("unexpected offset %s", got)
+	}
+	align := func(x int, k uint64) int { return mkEq(abiTerm("MOD", x, n(k)), n(0)) }
+	limit := op("<=", sum(at, n(80)), reg(1))
+	row, col := op("<", reg(3), n(4)), op("<", reg(4), n(3))
+	guard := abiAll(limit, align(at, 8), row, col)
+	want := ` /\ r 2 + 80 <= r 1 /\ MOD (r 2) 8 = 0 /\ r 3 < 4 /\ r 4 < 3`
+	if got := fieldGuards(guard, reg(1), 1, scalar); got != want {
+		t.Fatalf("unexpected guard %s", got)
+	}
+	ownerRejected(t, "slice length", func() { fieldGuards(guard, reg(0), 0, scalar) })
+	for _, a := range []int{align(at, 0), align(at, 3), align(at, 32), align(reg(3), 8)} {
+		ownerRejected(t, "invalid field alignment", func() { fieldGuards(abiAll(limit, a), reg(1), 1, scalar) })
+	}
+	ownerRejected(t, "empty field array", func() { fieldGuards(abiAll(limit, op("<", reg(3), n(0))), reg(1), 1, scalar) })
+	ownerRejected(t, "empty layout", func() { fieldGuards(op("<=", n(0), reg(1)), reg(1), 1, scalar) })
+	ownerRejected(t, "scalar register", func() { fieldGuards(abiAll(limit, op("<", reg(0), n(2))), reg(1), 1, scalar) })
+	for _, x := range []int{stride(0, reg(2)), stride(8, reg(1)), stride(2, n(4))} {
+		ownerRejected(t, "stride and scalar", func() { windowBound(x, r, scalar) })
+	}
+}
+
+func TestDiscriminatedWindows(t *testing.T) {
+	clearTerms()
+	original := consts
+	defer func() {
+		clearTerms()
+		consts = original
+	}()
+	consts = map[string]int{
+		"=": original["="], "0": IND, "BIT0": fun(IND, IND), "BIT1": fun(IND, IND),
+		"+": fun(IND, IND, IND), "/\\": fun(BOOL, BOOL, BOOL), "\\/": fun(BOOL, BOOL, BOOL),
+	}
+	h := mkVar("h", fun(IND, IND))
+	p := mkVar("p", IND)
+	at := abiNumber(20)
+	next := abiNumber(21)
+	tail := mkEq(at, next)
+	guard := func(address, byte int, tag uint64, rest int) int {
+		return op("\\/", mkEq(p, address), abiAll(mkEq(app(h, byte), abiNumber(tag)), rest))
+	}
+	check := func(t int) (int, string, string) {
+		return tagConditions(t, p, h, 2, func(idx int) string {
+			if idx == at {
+				return "20"
+			}
+			return "21"
+		})
+	}
+	whole := guard(at, at, 255, guard(next, next, 0, tail))
+	body, prefix, suffix := check(whole)
+	if body != tail || prefix != "(p = r 2 + 20 \\/ h (r 2 + 20) = 255 /\\ (p = r 2 + 21 \\/ h (r 2 + 21) = 0 /\\ " || suffix != "))" {
+		t.Fatalf("unexpected tag range %s%s", prefix, suffix)
+	}
+	ownerRejected(t, "permitted tag byte", func() { check(guard(at, next, 0, tail)) })
+	ownerRejected(t, "outside byte range", func() { check(guard(next, next, 256, tail)) })
+	for i := 0; i < 31; i++ {
+		whole = guard(at, at, 0, whole)
+	}
+	ownerRejected(t, "too many nested", func() { check(whole) })
+}
