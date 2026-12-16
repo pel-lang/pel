@@ -130,6 +130,14 @@ impl Access<'_> {
                 self.expr(env, b)?;
             }
             ExprKind::Call(f, _) if f == "#capacity" => {}
+            ExprKind::Call(f, args) if f == "#store" => {
+                if let [Expr { kind: ExprKind::Var(x), .. }] = args.as_slice() {
+                    if let Some(p) = env.find(x) {
+                        let end = p.reserved.clone().unwrap_or_else(|| p.hi.clone());
+                        self.separate(env, x, true, &p.lo.clone(), &end);
+                    }
+                }
+            }
             ExprKind::Call(_, args) | ExprKind::Make(_, _, args) => self.args(env, args)?,
             ExprKind::If(c, a, b) => {
                 self.expr(env, c)?;

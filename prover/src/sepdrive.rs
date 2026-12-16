@@ -2,6 +2,7 @@ use super::sep::{pieces, premises, tri_parts};
 use crate::fragments::Modified as Mods;
 use super::*;
 use crate::syntax::strip_app;
+use super::sepregs::at as lab;
 
 #[derive(Default)]
 struct Drv {
@@ -116,6 +117,7 @@ thread_local! {
     static OBS: std::cell::RefCell<(bool, Option<String>)> = const { std::cell::RefCell::new((false, None)) };
     static CTRS: std::cell::RefCell<Vec<(u128, Term)>> = const { std::cell::RefCell::new(vec![]) };
     static LEAKIN: std::cell::RefCell<Vec<(u128, String)>> = const { std::cell::RefCell::new(vec![]) };
+    static WRO: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static PATH: std::cell::RefCell<Vec<(Term, bool, Thm)>> = const { std::cell::RefCell::new(vec![]) };
     static SEG: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(vec![]) };
 }
@@ -687,7 +689,11 @@ fn pick(list: &mut Vec<Pt>, wide: bool, mutable: bool, bt: &str, lt: &str, c: &s
             Some(v) => v.to_string(),
             None => format!("{} + {}", wrap(&a), wrap(lt)),
         };
-        pre.push(Step { lemma: "cs_wmu_split3e".into(), args: vec![x.clone(), n.clone(), s.clone(), a.clone(), lt.to_string(), e.clone()], side: LE.into() });
+        let lemma = match p.kind.as_str() {
+            "Wro" => WRO.with(|w| format!("{}wro_split3e", w.borrow())),
+            _ => "cs_wmu_split3e".into(),
+        };
+        pre.push(Step { lemma, args: vec![x.clone(), n.clone(), s.clone(), a.clone(), lt.to_string(), e.clone()], side: LE.into() });
         let mid = Pt { kind: p.kind.clone(), base: format!("{} + 8 * {}", wrap(&x), wrap(&a)), len: lt.to_string(), seq: format!("sq_sub {} {} {}", wrap(&s), wrap(&a), wrap(&e)) };
         let left = Pt { kind: p.kind.clone(), base: x.clone(), len: a.clone(), seq: format!("sq_sub {} 0 {}", wrap(&s), wrap(&a)) };
         let right = Pt { kind: p.kind.clone(), base: format!("{} + 8 * {}", wrap(&x), wrap(&e)), len: format!("DIFF {} {}", wrap(&n), wrap(&e)), seq: format!("sq_sub {} {} {}", wrap(&s), wrap(&e), wrap(&n)) };
@@ -771,16 +777,17 @@ fn unsplit(list: &mut Vec<Pt>, splits: &[Split]) -> Res<Vec<Step>> {
         rebase(list, &mb, &mut pre);
         lens(list, 2, &mut pre);
         let lem = match sp.kind.as_str() {
-            "Mu" => "cs_mu_join3",
-            "Wmu" => "cs_wmu_join3",
-            _ => "cs_ro_join3",
+            "Mu" => "cs_mu_join3".to_string(),
+            "Wmu" => "cs_wmu_join3".to_string(),
+            "Wro" => WRO.with(|w| format!("{}wro_join3", w.borrow())),
+            _ => "cs_ro_join3".to_string(),
         };
         let sum = lin(&sp.a).add(&lin(&sp.l), 1);
         let al = match sum.as_num() {
             Some(v) => v.to_string(),
             None => format!("{} + {}", wrap(&sp.a), wrap(&sp.l)),
         };
-        if sp.kind != "Wro" && list[0].seq == sub(&sp.a, &al) && list[1].seq == sub("0", &sp.a) && list[2].seq == sub(&al, &sp.orig.len) {
+        if list[0].seq == sub(&sp.a, &al) && list[1].seq == sub("0", &sp.a) && list[2].seq == sub(&al, &sp.orig.len) {
             pre.push(Step { lemma: format!("{lem}s"), args: vec![sp.x.clone(), sp.n.clone(), sp.orig.seq.clone(), sp.a.clone(), sp.l.clone(), al], side: format!("assumption | {LE}") });
             let _ = (list.remove(0), list.remove(0), list.remove(0));
             list.insert(0, sp.orig.clone());
@@ -1617,12 +1624,14 @@ impl Context {
     fn steps(&self, g: &Goal, steps: &[Step], what: &str, k: Next) -> Res<Thm> {
         let Some((s, rest)) = steps.split_first() else { return k(g) };
         let args: Vec<Arg> = s.args.iter().map(|a| Arg::Str(a.clone())).collect();
+        lab(None, &s.lemma, || {
         let th = self.special(g, self.lookup(g, &on(&s.lemma))?, &args).map_err(|e| format!("sep: {what}: {} {}: {e}", s.lemma, s.args.join(" | ")))?;
         self.apply(g, &th, false, &mut |sub| match tri_core(&sub.concl) {
             true if tri_parts(&sub.concl).is_some() => self.steps(sub, rest, what, k),
             true => self.seq_k(sub, "intro", &mut |s2| self.steps(s2, rest, what, k)),
             false if dry() => fake(&sub.concl),
-            false => self.lscript(sub, &sub.concl, &format!("{{ {} }}", s.side)).map_err(|e| format!("sep: {what}: a side condition of {} does not follow\n  condition: {}\n  {e}", s.lemma, show(&sub.concl))),
+            false => lab(None, &format!("{}:side", s.lemma), || self.lscript(sub, &sub.concl, &format!("{{ {} }}", s.side))).map_err(|e| format!("sep: {what}: a side condition of {} does not follow\n  condition: {}\n  {e}", s.lemma, show(&sub.concl))),
+        })
         })
         .map_err(|e| if e.starts_with("sep:") { e } else { format!("sep: {what}: {} does not apply ({}): {e}", s.lemma, s.args.join(" | ")) })
     }
@@ -1664,6 +1673,7 @@ impl Context {
             }
         }
         let Some((name, sp)) = names.split_first() else { return Err("drive: expected [pel_F, spec definitions]".into()) };
+        WRO.with(|w| *w.borrow_mut() = format!("{name}_"));
         let sp: String = sp.iter().map(|s| format!("{s}, ")).collect();
         let mut sub = g.clone();
         let mut loops: Vec<(u128, Term, Term)> = vec![];
@@ -1821,6 +1831,10 @@ impl Context {
     }
 
     fn dr_mark(&self, g: &Goal, defs: &[String], n: u128, back: Option<&str>, k: Next) -> Res<Option<Thm>> {
+        lab(None, "mark", || self.dr_mark_in(g, defs, n, back, k))
+    }
+
+    fn dr_mark_in(&self, g: &Goal, defs: &[String], n: u128, back: Option<&str>, k: Next) -> Res<Option<Thm>> {
         let d = drv();
         let live = |m: &(u128, usize, Term, bool)| m.0 == n && match m.3 {
             true => g.asms.iter().any(|(y, _)| *y == format!("pe{}_{}", m.0, m.1)) && !g.asms.iter().any(|(y, _)| *y == format!("hf{n}x{}", m.1)),
@@ -2274,6 +2288,10 @@ impl Context {
     }
 
     fn dr_loop(&self, g: &Goal, defs: &[String], n: u128, k: Next) -> Res<Thm> {
+        lab(Some("loop"), "-", || self.dr_loop_in(g, defs, n, k))
+    }
+
+    fn dr_loop_in(&self, g: &Goal, defs: &[String], n: u128, k: Next) -> Res<Thm> {
         let (f, pc, _) = tri_parts(&g.concl).ok_or("sep: not a state")?;
         let (q, _) = super::sep::split_pc(&pc);
         let hi = self.dr_end(g, &f, &q, n);
@@ -2290,9 +2308,9 @@ impl Context {
         };
         let m = match key.and_then(crate::fragments::modified) {
             Some(m) => m,
-            None => self.dr_changes(g, defs, n, hi, &here)?,
+            None => lab(None, "changes", || self.dr_changes(g, defs, n, hi, &here))?,
         };
-        let cut = self.dr_cut(g, defs, n, &m, false)?;
+        let cut = lab(None, "cut", || self.dr_cut(g, defs, n, &m, false))?;
         if dry() {
             self.dr_body(g, n, &cut, &m, &mut |x| fake(&x.concl))?;
             return fake(&g.concl);
@@ -2321,23 +2339,23 @@ impl Context {
         let lm = drv().loops.iter().find(|l| l.0 == n).map(|l| l.2.clone()).ok_or("sep: not a loop head")?;
         ENCL.with(|e| e.borrow_mut().push((n, hi, lm)));
         CUTS.with(|c| c.borrow_mut().push((n, cut.list.clone(), m.clone())));
-        let th = self.seq_k(&g.to(&lp), &script, &mut |s| {
-            self.steps(s, &cut.bytes, &format!("at the loop at {here}"), &mut |s2| {
-                self.dr_add(s2, self.dr_opened(s2), &mut |s3| {
+        let th = lab(None, "induct", || self.seq_k(&g.to(&lp), &script, &mut |s| {
+            lab(None, "bytes", || self.steps(s, &cut.bytes, &format!("at the loop at {here}"), &mut |s2| {
+                lab(None, "opened", || self.dr_add(s2, self.dr_opened(s2), &mut |s3| {
                     SKIP.with(|x| x.set(Some(n)));
                     seg_push();
-                    let r = self.dr_go(s3, k);
+                    let r = lab(None, "go", || self.dr_go(s3, k));
                     seg_pop();
                     r
-                })
-            })
-        });
+                }))
+            }))
+        }));
         SKIP.with(|x| x.set(None));
         CUTS.with(|c| c.borrow_mut().pop());
         ENCL.with(|e| e.borrow_mut().pop());
         let th = th.map_err(|e| if e.starts_with("sep:") { e } else { format!("sep: at the loop at {here}: {e}") })?;
         let enter = format!("have cutl{n} \"!{all}. {prems} ==> {goal}\" {{ intro; apply lp{n} \"{mes}\" >> {{ assumption | arith | simp }} }}");
-        let result = self.add(g, Some(&format!("lp{n}")), &th, &mut |g2| self.seq_k(g2, &enter, &mut |g3| self.dr_back(g3, defs, &format!("cutl{n}"), n, false)))?;
+        let result = self.add(g, Some(&format!("lp{n}")), &th, &mut |g2| lab(None, "enter", || self.seq_k(g2, &enter, &mut |g3| self.dr_back(g3, defs, &format!("cutl{n}"), n, false))))?;
         if let Some(key) = key {
             crate::fragments::remember_modified(key, &m);
         }
@@ -2448,16 +2466,20 @@ impl Context {
     }
 
     fn dr_join(&self, g: &Goal, defs: &[String], n: u128, skip: bool, k: Next) -> Res<Thm> {
+        lab(Some("join"), "-", || self.dr_join_in(g, defs, n, skip, k))
+    }
+
+    fn dr_join_in(&self, g: &Goal, defs: &[String], n: u128, skip: bool, k: Next) -> Res<Thm> {
         let (_, pc, _) = tri_parts(&g.concl).ok_or("sep: not a state")?;
         let (_, b) = super::sep::split_pc(&pc);
-        let base = self.dr_arr(g, defs)?;
+        let base = lab(None, "arr", || self.dr_arr(g, defs))?;
         let mut sub = g.clone();
         sub.asms.push((format!("cut{n}"), self.parse(g, "T", Some(&Type::bool()))?));
         DRY.with(|d| d.borrow_mut().push(Dry { pc: n, lo: b, hi: n, found: Mods::default(), join: true, arrs: vec![] }));
         if skip {
             SKIP.with(|x| x.set(Some(b)));
         }
-        let r = self.dr_go(&sub, &mut |x| fake(&x.concl));
+        let r = lab(None, "dry", || self.dr_go(&sub, &mut |x| fake(&x.concl)));
         let arrs = DRY.with(|d| d.borrow_mut().pop()).map(|d| d.arrs).unwrap_or_default();
         r?;
         let fits = |a: &Arr| a.list.len() == base.list.len() && base.list.iter().all(|p| a.list.iter().any(|c| c.kind == p.kind && same(&c.base, &p.base) && same(&c.len, &p.len)));
@@ -2499,7 +2521,7 @@ impl Context {
             }
         }
         let keep = arrs.iter().all(|a| a.stack == base.stack);
-        let mut cut = self.dr_cut(g, defs, n, &m, keep)?;
+        let mut cut = lab(None, "cut", || self.dr_cut(g, defs, n, &m, keep))?;
         let mut known = vec![];
         g.concl.free_vars(&mut known);
         for (_, t) in &g.asms {
@@ -2820,7 +2842,7 @@ impl Context {
                     }
                     false => &format!("{{ {q} }}"),
                 };
-                if !(a.asms.contains(&t) || (plain || ci < deep) && self.lscript(&a.goal, &t, script).is_ok()) {
+                if !(a.asms.contains(&t) || (plain || ci < deep) && lab(None, if ci < deep { "cands_inv" } else { "cands" }, || self.lscript(&a.goal, &t, script)).is_ok()) {
                     if ci < deep && !dry() {
                         let ret = a.goal.asms.iter().find_map(|(m, _)| m.strip_prefix("pr").and_then(|d| d.parse::<u128>().ok()));
                         let ens = format!("{}_ensures", drv().name);
@@ -2868,22 +2890,22 @@ impl Context {
         }
         let words: String = m.regs.iter().map(|x| format!("have \"rg{n} {x} < WORD\" {{ apply lw{n} }}\n")).collect();
         let script = format!("intro\napply {}; take \"lw{n}\"\n{words}", on("cs_words"));
-        let th = self.seq_k(&g.to(&ct), &script, &mut |s| {
-            self.steps(s, &cut.bytes, &here, &mut |s2| {
-                self.dr_add(s2, self.dr_opened(s2), &mut |s3| {
+        let th = lab(None, "words", || self.seq_k(&g.to(&ct), &script, &mut |s| {
+            lab(None, "bytes", || self.steps(s, &cut.bytes, &here, &mut |s2| {
+                lab(None, "opened", || self.dr_add(s2, self.dr_opened(s2), &mut |s3| {
                     SKIP.with(|x| x.set(Some(n)));
-                    self.dr_go(s3, k)
-                })
-            })
-        });
+                    lab(None, "go", || self.dr_go(s3, k))
+                }))
+            }))
+        }));
         SKIP.with(|x| x.set(None));
         let th = th?;
-        self.add(g, Some(&format!("cut{n}")), &th, &mut |g2| {
+        lab(None, "after", || self.add(g, Some(&format!("cut{n}")), &th, &mut |g2| {
             if skip {
                 SKIP.with(|x| x.set(Some(b)));
             }
             self.dr_go(g2, k)
-        })
+        }))
     }
 
     fn dr_found(&self, g: &Goal, defs: &[String], n: u128) -> Res<Mods> {
@@ -2962,6 +2984,15 @@ impl Context {
     }
 
     fn dr_back(&self, g: &Goal, defs: &[String], cut: &str, n: u128, back: bool) -> Res<Thm> {
+        let ctx = match (drv().joins.iter().any(|j| j.0 == n), back) {
+            (true, _) => "joinback",
+            (_, true) => "back",
+            _ => "enter",
+        };
+        lab(Some(ctx), "-", || self.dr_back_in(g, defs, cut, n, back))
+    }
+
+    fn dr_back_in(&self, g: &Goal, defs: &[String], cut: &str, n: u128, back: bool) -> Res<Thm> {
         if dry() {
             self.dr_note(g, defs, n)?;
             return fake(&g.concl);
@@ -3000,7 +3031,7 @@ impl Context {
         if let Some((o, _)) = super::sep::tri_args(&g.concl).and_then(|x| x.0) {
             self.leak_put(g, &format!("{} {n}", if back { "back" } else { "enter" }), &o)?;
         }
-        self.steps(g, &pre, &what, &mut |g2| {
+        self.steps(g, &pre, &what, &mut |g2| lab(None, "apply", || {
             self.apply(g2, &Thm::assume(&ct)?, false, &mut |prem| {
                 let c = &prem.concl;
                 if let Some((l, r)) = c.dest_eq().filter(|(_, r)| obs() && is_const(&strip_app(r).0, "oiter")) {
@@ -3038,7 +3069,13 @@ impl Context {
                     (_, _, true) => "the loop invariant after the body",
                     _ => "the loop invariant on entry",
                 };
-                self.oblige(prem, c, script, n, said).map_err(|e| {
+                let tag = match (abi, joined, back) {
+                    (true, _, _) => "abi",
+                    (_, true, _) => "kept",
+                    (_, _, true) => "inv",
+                    _ => "inv",
+                };
+                lab(None, tag, || self.oblige(prem, c, script, n, said)).map_err(|e| {
                     let defs = vec!["kregs_def".to_string(), "clob_def".to_string()];
                     let text = match abi {
                         true => show(c),
@@ -3064,7 +3101,7 @@ impl Context {
                 })
             })
             .map_err(|e| if e.starts_with("sep:") { e } else { format!("sep: {what}: the state does not fit the loop invariant: {e}") })
-        })
+        }))
     }
 
     fn dr_opened(&self, g: &Goal) -> Vec<Thm> {
@@ -3116,7 +3153,7 @@ impl Context {
 
     fn dr_go(&self, g: &Goal, k: Next) -> Res<Thm> {
         let defs = vec!["kregs_def".to_string(), "clob_def".to_string()];
-        self.sx_regs(g, &mut |g| self.sx(g, &defs, true, k))
+        lab(None, "sx_regs", || self.sx_regs(g, &mut |g| self.sx(g, &defs, true, k)))
     }
 
     fn dr_finish(&self, leaf: &Goal, k: Next) -> Res<Thm> {
@@ -3141,12 +3178,12 @@ impl Context {
                 None
             };
             if let Some(choice) = route.as_ref().filter(|c| c.prefer()) {
-                let th = k(leaf)?;
+                let th = lab(Some("finish"), "routek", || k(leaf))?;
                 choice.remember();
                 return Ok(th);
             }
             let cost = crate::auto::work();
-            let own = self.dr_ret(leaf);
+            let own = lab(Some("finish"), "ret", || self.dr_ret(leaf));
             let Err(first) = own else { return own };
             let slow = crate::auto::work() - cost >= 32_768;
             if std::env::var("PEL_DR_TRY").is_ok() {
@@ -3157,7 +3194,7 @@ impl Context {
                 Some(pc) => format!("at q + {pc}: "),
                 None => String::new(),
             };
-            k(leaf).inspect(|_| {
+            lab(Some("finish"), "retk", || k(leaf)).inspect(|_| {
                 if let Some(choice) = route.filter(|_| slow) {
                     choice.remember();
                 }
@@ -3738,12 +3775,12 @@ impl Context {
         lens(&after, zl.len(), &mut back);
         back.extend(unsplit(&mut after, &splits)?);
         let _ = stack;
-        self.steps(g, &pre, &what, &mut |g1| {
+        self.steps(g, &pre, &what, &mut |g1| lab(None, "callrule", || {
             let cargs: Vec<Arg> = call.args.iter().map(|a| Arg::Str(a.clone())).collect();
             let th = self.special(g1, self.lookup(g1, &on("cs_callp"))?, &cargs).map_err(|e| format!("sep: {what}: the call rule: {e}"))?;
             self.apply(g1, &th, false, &mut |sub| {
                 if tri_core(&sub.concl) {
-                    return self.seq_k(sub, &intro, &mut |s2| self.dr_add(s2, self.dr_chain(s2), &mut |s4| self.steps(s4, &back, &what, &mut |s3| self.dr_go(s3, k)))).map_err(|e| if e.starts_with("sep:") { e } else { format!("sep: {what}: after the call: {e}") });
+                    return lab(None, "intro", || self.seq_k(sub, &intro, &mut |s2| lab(None, "chain", || self.dr_add(s2, self.dr_chain(s2), &mut |s4| lab(None, "back", || self.steps(s4, &back, &what, &mut |s3| lab(None, "go", || self.dr_go(s3, k)))))))).map_err(|e| if e.starts_with("sep:") { e } else { format!("sep: {what}: after the call: {e}") });
                 }
                 if dry() {
                     return fake(&sub.concl);
@@ -3753,7 +3790,7 @@ impl Context {
                 }
                 let holds = open_quant("!", &sub.concl).is_some_and(|(_, b)| dest_binary("==>", &b).is_some_and(|(a, _)| is_const(&strip_app(&a).0, "holds")));
                 match holds {
-                    true => self.oblige(sub, &sub.concl, &zalt, super::sep::split_pc(&pc).1, &format!("the requires of {c} at this call")).map_err(|e| {
+                    true => lab(None, "requires", || self.oblige(sub, &sub.concl, &zalt, super::sep::split_pc(&pc).1, &format!("the requires of {c} at this call"))).map_err(|e| {
                         if let Ok(path) = std::env::var("PEL_DR_DUMP") {
                             let _ = std::fs::write(path, format!("{}\n\n{}", g1.show(), sub.show()));
                         }
@@ -3770,11 +3807,11 @@ impl Context {
                             None => format!("sep: {what}: what {c} requires does not follow from what is known here\n  {e}"),
                         }
                     }),
-                    false => self.script(sub, &sub.concl, "assumption").or_else(|_| self.lscript(sub, &sub.concl, &std)).map_err(|e| format!("sep: {what}: a condition of the call rule does not follow\n  condition: {}\n  {e}", show(&sub.concl).chars().take(400).collect::<String>())),
+                    false => lab(None, "conds", || self.script(sub, &sub.concl, "assumption").or_else(|_| self.lscript(sub, &sub.concl, &std))).map_err(|e| format!("sep: {what}: a condition of the call rule does not follow\n  condition: {}\n  {e}", show(&sub.concl).chars().take(400).collect::<String>())),
                 }
             })
             .map_err(|e| if e.starts_with("sep:") { e } else { format!("sep: {what}: the call rule does not apply: {e}") })
-        })
+        }))
     }
 
     fn dr_wcases(&self, c: &str, writes: &str) -> Option<String> {

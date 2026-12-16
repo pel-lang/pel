@@ -172,7 +172,12 @@ pub fn hints(face: &[Item], theirs: &[Vec<Item>], items: &[Item]) -> Res<crate::
     let _ = (take_sites(), take_events(), take_loops(), crate::lower::take_lines());
     let text = caller(face, theirs, items)?;
     let sites = take_sites();
-    let _ = (take_events(), take_loops(), crate::lower::take_lines());
+    let events = take_events();
+    let loops = take_loops();
+    let _ = crate::lower::take_lines();
+    let tail = sites.len() == 1 && loops.is_empty()
+        && matches!(events.as_slice(), [.., Event::Call, Event::Return])
+        && !events.iter().any(|e| matches!(e, Event::Branch(_) | Event::Join));
     let mut params = 0u16;
     let mut add = |n: usize| {
         if n < 10 {
@@ -195,7 +200,9 @@ pub fn hints(face: &[Item], theirs: &[Vec<Item>], items: &[Item]) -> Res<crate::
     let mut plain = String::new();
     let mut rest = text.as_str();
     while let Some(at) = rest.find("(Invoke (") {
-        plain += &rest[..at];
+        if !tail {
+            plain += &rest[..at];
+        }
         let from = at + "(Invoke ".len();
         let mut depth = 0usize;
         let mut end = rest.len();
@@ -957,6 +964,13 @@ struct Path {
     pp: String,
     since: Vec<(usize, String, String, usize)>,
     cellq: Vec<String>,
+}
+
+fn bind_slice(t: &str, x: &str, len: &str, entry: bool, now: Option<&str>) -> String {
+    match now {
+        Some(value) if !entry => crate::lower::rebind(t, x, len, value),
+        _ => t.replace(&crate::lower::sq_len(x), len),
+    }
 }
 
 impl Ctx<'_> {
@@ -2124,14 +2138,14 @@ impl Ctx<'_> {
             return t;
         }
         let mut t = ident_replace(p, "s", regs);
-        for (x, place) in &self.params {
+        let declared = self.params.len() - self.arrays;
+        for (k, (x, place)) in self.params.iter().enumerate() {
             match place {
                 Place::Slice(n, _) | Place::Unique(n, _) => {
                     let len = format!("(r {})", n + 1);
-                    t = match self.slots.iter().position(|(b, _, _)| b == n) {
-                        Some(i) => crate::lower::rebind(&t, x, &len, &path.vals[i]),
-                        None => t.replace(&crate::lower::sq_len(x), &len),
-                    };
+                    let entry = k < declared && matches!(place, Place::Unique(..));
+                    let now = self.slots.iter().position(|(b, _, _)| b == n).map(|i| path.vals[i].as_str());
+                    t = bind_slice(&t, x, &len, entry, now);
                 }
                 Place::Param(n) => t = ident_replace(&t, &format!("v_{x}"), &format!("(r {n})")),
                 _ => {}
@@ -4831,4 +4845,39 @@ fn peel(t: &str) -> Option<(String, String)> {
     let half = same.len().checked_sub(3)? / 2;
     let (a, b) = (same.get(..half)?, same.get(half..)?.strip_prefix(" = ")?);
     (a == b).then(|| (a.to_string(), rest.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_prefix_assertions_die_at_an_unconditional_tail_call() {
+        let face = crate::syntax::parse("pub trust fn caller(x: usize) -> (r: usize) ensures r == x;").unwrap();
+        let callee = crate::syntax::parse("pub trust fn identity(x: usize) -> (r: usize) ensures r == x;").unwrap();
+        let plan = |body: &str| {
+            let items = crate::syntax::parse(&format!(
+                "pub fn caller(x: usize) -> (r: usize) ensures r == x {{ let mut y = x; {body} }}"
+            )).unwrap();
+            super::hints(&face, std::slice::from_ref(&callee), &items).unwrap()
+        };
+        let tail = plan("assert y == x; let k = identity(y); return k;");
+        assert_eq!(tail.args.len(), 1);
+        assert_eq!(tail.ghost, 0);
+        let after = plan("let k = identity(y); assert y == x; return k;");
+        assert_ne!(after.ghost, 0);
+        let twice = plan("assert y == x; let k = identity(y); let z = identity(k); return z;");
+        assert_eq!(twice.args.len(), 2);
+        assert_ne!(twice.ghost, 0);
+        let branch = plan("assert y == x; if x == 0 { return y; } let k = identity(y); return k;");
+        assert_ne!(branch.ghost, 0);
+    }
+
+    #[test]
+    fn old_values_of_written_parameters_stay_at_entry() {
+        let view = "(\\i. load 8 h1 (r 0 + 8 * i))";
+        let inv = "(!v_j. v_j < (sq_len s_s) ==> (((a 0) v_j) = ((sq_at s_s) v_j))) /\\ s_s = s_s";
+        let got = super::bind_slice(inv, "s", "(r 1)", true, Some(view));
+        assert_eq!(got, "(!v_j. v_j < (r 1) ==> (((a 0) v_j) = ((sq_at s_s) v_j))) /\\ s_s = s_s");
+        let local = super::bind_slice("((sq_at s_t) 0) = 1", "t", "4", false, Some(view));
+        assert_eq!(local, format!("({view} 0) = 1"));
+    }
 }

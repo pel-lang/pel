@@ -1,4 +1,5 @@
 use super::{Expr, ExprKind, Parser, Res, Stmt, StmtKind, Tok, Type};
+use super::own::Pass;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "placement.rs"]
@@ -17,6 +18,7 @@ pub(super) enum Source {
     Reserve(Box<Allocation>, Request, bool),
     Update(Box<Update>),
     Move(u32, String, String, String),
+    Adopt(u32, String, String, Expr, bool, String),
     Free(u32, String, String),
     Reader(u32, String),
     Close(u32, String),
@@ -200,6 +202,23 @@ impl Parser {
                 self.need(";")?;
                 Ok(Some(Source::Move(line, binding, owner, self.allocation_local("move", true))))
             }
+            [(Tok::Id(l), _), (Tok::Id(_), _), (Tok::Sym("="), _), (Tok::Id(_), _), (Tok::Sym("."), _), (Tok::Id(a), _), (Tok::Sym("("), _), ..]
+            | [(Tok::Id(l), _), (Tok::Id(_), _), (Tok::Id(_), _), (Tok::Sym("="), _), (Tok::Id(_), _), (Tok::Sym("."), _), (Tok::Id(a), _), (Tok::Sym("("), _), ..]
+                if l == "let" && a == "adopt" =>
+            {
+                self.need("let")?;
+                let mutable = self.eat("mut");
+                let name = self.fresh()?;
+                self.need("=")?;
+                let pool = self.name()?;
+                self.need(".")?;
+                self.need("adopt")?;
+                self.need("(")?;
+                let used = self.expr()?;
+                self.need(")")?;
+                self.need(";")?;
+                Ok(Some(Source::Adopt(line, name, pool, used, mutable, self.allocation_local("adopt", true))))
+            }
             [(Tok::Id(_), _), (Tok::Sym("."), _), (Tok::Id(f), _), (Tok::Sym("("), _), ..]
                 if f == "free" =>
             {
@@ -326,6 +345,9 @@ struct State {
     readers: BTreeSet<String>,
     spent: BTreeMap<String, &'static str>,
     loop_entry: Vec<String>,
+    param: Option<String>,
+    give: Option<(String, String)>,
+    whole: BTreeSet<String>,
 }
 
 impl State {
@@ -364,6 +386,13 @@ impl State {
     }
 
     fn check(&self, e: &Expr) -> Res<()> {
+        if let Some((how, x)) = marked(e) {
+            return Err(match how {
+                Pass::Lend => format!("line {}: &mut own {x} can only be an argument of a call statement", e.line),
+                Pass::Move => format!("line {}: move {x} can only be an argument of a call in let c = f(..)", e.line),
+                Pass::Make => format!("line {}: own {x}[..] can only be an argument of a call in let b = f(..)", e.line),
+            });
+        }
         if !crate::value::walk(e, &mut |part| match &part.kind {
             ExprKind::Call(f, args) if f == "#capacity" => matches!(args.as_slice(),
                 [Expr { kind: ExprKind::Var(x), .. }] if self.owners.iter().any(|o| &o.name == x && o.length.is_some())),
@@ -483,6 +512,9 @@ impl State {
         out: &mut Vec<Stmt>,
     ) -> Res<(usize, Owner)> {
         self.access(line, x)?;
+        if self.param.as_deref() == Some(x) {
+            return Err(format!("line {line}: cannot give away the borrowed owner {x}; it goes back to the caller"));
+        }
         let Some(index) = self.owners.iter().position(|o| o.name == x) else {
             return Err(format!("line {line}: {x} is not an allocation owner"));
         };
@@ -631,6 +663,9 @@ impl State {
         }
         let owner = self.owners.iter().find(|o| o.name == name && o.mutable)
             .ok_or_else(|| format!("line {line}: {name} needs a mutable buffer owner"))?;
+        if matches!(change, Change::Reserve) && self.param.as_deref() == Some(name.as_str()) {
+            return Err(format!("line {line}: cannot change the storage of parameter owner {name} (needs an arena, M106)"));
+        }
         let used = owner.length.as_ref().ok_or_else(|| format!("line {line}: {name} is not a buffer"))?;
         self.no_children(line, &name)?;
         let current = var(line, used);
@@ -787,8 +822,13 @@ impl State {
     }
 
     fn block(&mut self, body: Vec<Source>, out: &mut Vec<Stmt>) -> Res<bool> {
+        self.sequence(body, out, None)
+    }
+
+    fn sequence(&mut self, body: Vec<Source>, out: &mut Vec<Stmt>, end: Option<u32>) -> Res<bool> {
         let mut falls = true;
-        for source in body {
+        let mut rest = body.into_iter();
+        while let Some(source) = rest.next() {
             falls &= match source {
                 Source::Update(change) => self.update(*change, out)?,
                 Source::Reserve(a, from, mutable) => {
@@ -864,6 +904,35 @@ impl State {
                 Source::Free(line, pool, name) => {
                     self.access(line, &pool)?;
                     self.consume(line, &name, Some(&pool), out)?;
+                    true
+                }
+                Source::Code(line, StmtKind::Call(f, args)) if args.iter().any(|a| lent(a).is_some()) => {
+                    let tail = match rest.as_slice() {
+                        [Source::Code(at, StmtKind::ReturnUnit), ..] => Some(*at),
+                        [] => end,
+                        _ => None,
+                    };
+                    let live = self.lend(line, f, args, out, tail)?;
+                    if !live {
+                        rest.next();
+                    }
+                    live
+                }
+                Source::Code(line, StmtKind::Let(_, c, None, Expr { kind: ExprKind::Call(f, args), .. }))
+                    if args.iter().any(|a| matches!(&a.kind, ExprKind::Call(g, _) if matches!(Pass::of_marker(g), Some(Pass::Move | Pass::Make)))) =>
+                {
+                    self.pass(line, c, f, args, out)?;
+                    true
+                }
+                Source::Code(line, StmtKind::Return(e)) if self.give.is_some() => {
+                    self.give_back(line, &e, out)?;
+                    false
+                }
+                Source::Code(line, StmtKind::ReturnUnit) if self.give.is_some() => {
+                    return Err(self.must_return(line));
+                }
+                Source::Adopt(line, name, pool, used, mutable, scratch) => {
+                    self.adopt(line, name, pool, used, mutable, &scratch, out)?;
                     true
                 }
                 Source::Code(line, kind) => {
@@ -976,6 +1045,13 @@ impl State {
                 falls = self.join(line, paths)?;
                 Match(e, branches)
             }
+            Return(_) if self.param.is_some() => {
+                return Err(format!("line {line}: a function with an owner returns only its length until M105; write return;"));
+            }
+            ReturnUnit if self.param.is_some() => {
+                falls = false;
+                Return(self.returned(line)?)
+            }
             Return(mut e) => {
                 self.input(&mut e)?;
                 self.scalar_value(line, &e)?;
@@ -1015,7 +1091,223 @@ impl State {
     }
 }
 
-pub(super) fn lower(body: Vec<Source>, params: &[(String, Type)]) -> Res<Vec<Stmt>> {
+fn marked(e: &Expr) -> Option<(Pass, String)> {
+    let mut found = None;
+    crate::value::walk(e, &mut |part| {
+        if let ExprKind::Call(f, args) = &part.kind {
+            if let (Some(how), Some(Expr { kind: ExprKind::Var(x), .. })) = (Pass::of_marker(f), args.first()) {
+                found.get_or_insert((how, x.clone()));
+            }
+        }
+        true
+    });
+    found
+}
+
+fn lent(e: &Expr) -> Option<String> {
+    marked(e).map(|(_, x)| x)
+}
+
+impl State {
+    fn returned(&self, line: u32) -> Res<Expr> {
+        let b = self.param.as_deref().unwrap_or_default();
+        let owner = self.owners.iter().find(|o| o.name == b)
+            .ok_or_else(|| format!("line {line}: the borrowed owner {b} must go back to the caller"))?;
+        let used = owner.length.as_ref().ok_or_else(|| format!("line {line}: {b} is not a buffer"))?;
+        Ok(var(line, used))
+    }
+
+    fn lend(&mut self, line: u32, f: String, args: Vec<Expr>, out: &mut Vec<Stmt>, tail: Option<u32>) -> Res<bool> {
+        if let Some((how, x)) = args.iter().filter_map(marked).find(|(how, _)| *how != Pass::Lend) {
+            let what = if how == Pass::Move { format!("move {x}") } else { format!("own {x}[..]") };
+            return Err(format!("line {line}: {what} gives an owner back; bind it with let c = {}(..)", super::instance::template(&f)));
+        }
+        let marked: Vec<usize> = (0..args.len()).filter(|&i| matches!(&args[i].kind, ExprKind::Call(g, _) if g == "#lend")).collect();
+        if marked.len() > 1 {
+            return Err(format!("line {line}: one owner per signature until M105"));
+        }
+        let Some(&k) = marked.first() else {
+            return Err(format!("line {line}: &mut own can only be a whole argument of a call"));
+        };
+        let ExprKind::Call(_, mark) = &args[k].kind else { unreachable!() };
+        let [Expr { kind: ExprKind::Var(b), .. }, Expr { kind: ExprKind::Num(at), .. }] = mark.as_slice() else {
+            return Err(format!("line {line}: invalid owner loan"));
+        };
+        let (b, at) = (b.clone(), *at as usize);
+        self.access(line, &b)?;
+        let owner = self.owners.iter().find(|o| o.name == b).cloned()
+            .ok_or_else(|| format!("line {line}: {b} is not an owner, so it cannot be lent with &mut own"))?;
+        let used = match (&owner.length, owner.mutable) {
+            (Some(n), true) => n.clone(),
+            _ => return Err(format!("line {line}: lending {b} needs a mutable buffer owner, declare it with `with mut`")),
+        };
+        self.no_children(line, &b)?;
+        for (i, a) in args.iter().enumerate().filter(|(i, _)| *i != k) {
+            self.check(a)?;
+            let mut seen = vec![];
+            crate::alias::names(a, &mut seen);
+            if let Some(x) = seen.iter().find(|x| self.path(x).contains(&b)) {
+                return Err(format!("line {line}: argument {} of {} uses {x} while {b} is lent", i + 1, super::instance::template(&f)));
+            }
+        }
+        let local = super::own::pass_local(Pass::Lend, k, &b, at);
+        let mut call = args;
+        call[k] = Expr { line, kind: ExprKind::Call("#store".into(), vec![var(line, &b)]) };
+        call.insert(k + 1, var(line, &used));
+        out.push(Stmt { line, kind: StmtKind::Call("#update".into(), vec![var(line, &b)]) });
+        out.push(scalar(line, local.clone(), Expr { line, kind: ExprKind::Call(f, call) }));
+        if let Some(at) = tail.filter(|_| self.param.as_deref() == Some(b.as_str())) {
+            out.push(Stmt { line: at, kind: StmtKind::Return(var(at, &local)) });
+            return Ok(false);
+        }
+        out.push(Stmt { line, kind: StmtKind::Assign(used.clone(), var(line, &local)) });
+        out.push(Stmt { line, kind: StmtKind::Assert(bin(line, "<=", var(line, &used), owner.capacity(line))) });
+        Ok(true)
+    }
+}
+
+impl State {
+    fn must_return(&self, line: u32) -> String {
+        let what = self.give.as_ref().map(|g| g.1.as_str()).unwrap_or_default();
+        format!("line {line}: the owner of {what} must be returned on every path")
+    }
+
+    fn give_back(&mut self, line: u32, e: &Expr, out: &mut Vec<Stmt>) -> Res<()> {
+        let (pool, what) = self.give.clone().unwrap_or_default();
+        let ExprKind::Var(x) = &e.kind else {
+            return Err(format!("line {line}: return the owner of {what}; write return c; with that owner"));
+        };
+        self.access(line, x)?;
+        let owner = self.owners.iter().find(|o| &o.name == x)
+            .ok_or_else(|| format!("line {line}: {x} is not an owner; return the owner of {what}"))?;
+        let whole = owner.pool == pool && matches!(owner.start.kind, ExprKind::Num(0)) && self.whole.contains(&owner.end) && !owner.relocatable;
+        if !whole {
+            return Err(format!("line {line}: {x} holds other storage than {what}; return the owner of {what}"));
+        }
+        let used = owner.length.clone().ok_or_else(|| format!("line {line}: {x} is not a buffer"))?;
+        self.no_children(line, x)?;
+        out.push(Stmt { line, kind: StmtKind::Return(var(line, &used)) });
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn adopt(&mut self, line: u32, name: String, pool: String, used: Expr, mutable: bool, scratch: &str, out: &mut Vec<Stmt>) -> Res<()> {
+        self.access(line, &pool)?;
+        self.scalar_value(line, &used)?;
+        if !matches!(self.element(&pool), Some("u8" | "u64")) {
+            return Err(format!("line {line}: adopt needs a u8 or u64 slice"));
+        }
+        if let Some(o) = self.owners.iter().find(|o| self.path(&o.name).contains(&pool) || self.path(&o.pool).contains(&pool)) {
+            return Err(format!("line {line}: cannot adopt {pool} while owner {} lives on it", o.name));
+        }
+        let cap = format!("{scratch}_cap");
+        let length = format!("{scratch}_used");
+        out.push(scalar(line, cap.clone(), Expr { line, kind: ExprKind::Len(Box::new(var(line, &pool))) }));
+        out.push(Stmt { line, kind: StmtKind::Let(true, length.clone(), Some("usize".into()), used) });
+        out.push(Stmt { line, kind: StmtKind::Assert(bin(line, "<=", var(line, &length), var(line, &cap))) });
+        let owner = Owner {
+            pool,
+            name,
+            start: Expr { line, kind: ExprKind::Num(0) },
+            end: cap.clone(),
+            length: Some(length),
+            mutable,
+            relocatable: false,
+        };
+        out.push(owner.binding(line));
+        owner.prefix(line, out);
+        self.whole.insert(cap);
+        self.acquire(line, owner)
+    }
+
+    fn pass(&mut self, line: u32, c: String, f: String, args: Vec<Expr>, out: &mut Vec<Stmt>) -> Res<()> {
+        let name = super::instance::template(&f).to_string();
+        let found: Vec<usize> = (0..args.len()).filter(|&i| matches!(&args[i].kind, ExprKind::Call(g, _) if Pass::of_marker(g).is_some())).collect();
+        if found.len() > 1 {
+            return Err(format!("line {line}: one owner per signature until M105"));
+        }
+        let Some(&k) = found.first() else {
+            return Err(format!("line {line}: an owner can only be a whole argument of a call"));
+        };
+        let ExprKind::Call(g, mark) = &args[k].kind else { unreachable!() };
+        let how = Pass::of_marker(g).unwrap_or(Pass::Lend);
+        let (Some(Expr { kind: ExprKind::Var(x), .. }), Some(Expr { kind: ExprKind::Num(at), .. })) = (mark.first(), mark.get(1)) else {
+            return Err(format!("line {line}: invalid owner argument"));
+        };
+        let (x, at) = (x.clone(), *at as usize);
+        self.access(line, &x)?;
+        let local = super::own::pass_local(how, k, &x, at);
+        for (i, a) in args.iter().enumerate().filter(|(i, _)| *i != k) {
+            self.check(a)?;
+            let mut seen = vec![];
+            crate::alias::names(a, &mut seen);
+            if let Some(y) = seen.iter().find(|y| self.path(y).contains(&x)) {
+                let verb = if how == Pass::Move { "moved" } else { "given" };
+                return Err(format!("line {line}: argument {} of {name} uses {y} while {x} is {verb}", i + 1));
+            }
+        }
+        let mut call = args.clone();
+        if how == Pass::Move {
+            let owner = self.owners.iter().find(|o| o.name == x).cloned()
+                .ok_or_else(|| format!("line {line}: {x} is not an owner, so it cannot be moved into {name}"))?;
+            let used = match (&owner.length, owner.mutable) {
+                (Some(n), true) => n.clone(),
+                _ => return Err(format!("line {line}: moving {x} needs a mutable buffer owner, declare it with `with mut`")),
+            };
+            self.no_children(line, &x)?;
+            call[k] = Expr { line, kind: ExprKind::Call("#store".into(), vec![var(line, &x)]) };
+            call.insert(k + 1, var(line, &used));
+            out.push(Stmt { line, kind: StmtKind::Call("#update".into(), vec![var(line, &x)]) });
+            out.push(scalar(line, local.clone(), Expr { line, kind: ExprKind::Call(f, call) }));
+            out.push(Stmt { line, kind: StmtKind::Assign(used.clone(), var(line, &local)) });
+            out.push(Stmt { line, kind: StmtKind::Assert(bin(line, "<=", var(line, &used), owner.capacity(line))) });
+            let (index, mut moved) = self.consume(line, &x, None, out)?;
+            moved.name = c;
+            let fixed = moved.fixed(line, &format!("{local}_fix"), out);
+            out.push(fixed.binding(line));
+            moved.prefix(line, out);
+            self.acquire(line, moved)?;
+            self.owners[index..].rotate_right(1);
+            return Ok(());
+        }
+        let [_, _, lo, hi] = mark.as_slice() else {
+            return Err(format!("line {line}: own {x}[lo..hi] needs a range"));
+        };
+        self.scalar_value(line, lo)?;
+        self.scalar_value(line, hi)?;
+        if !matches!(self.element(&x), Some("u8" | "u64")) {
+            return Err(format!("line {line}: own {x}[..] needs a u8 or u64 slice"));
+        }
+        if let Some(o) = self.owners.iter().find(|o| o.name == x || self.path(&o.name).contains(&x) || self.path(&o.pool).contains(&x)) {
+            return Err(format!("line {line}: cannot give {x}[..] to {name} while owner {} lives on {x}", o.name));
+        }
+        let whole = matches!(&hi.kind, ExprKind::Len(s) if matches!(&s.kind, ExprKind::Var(y) if *y == x)) && matches!(lo.kind, ExprKind::Num(0));
+        let start = match lo.kind {
+            ExprKind::Num(0) => lo.clone(),
+            _ => {
+                out.push(scalar(line, format!("{local}_start"), lo.clone()));
+                var(line, &format!("{local}_start"))
+            }
+        };
+        let end = format!("{local}_end");
+        out.push(scalar(line, end.clone(), hi.clone()));
+        call[k] = Expr { line, kind: ExprKind::Part(x.clone(), Box::new(start.clone()), Box::new(var(line, &end)), true) };
+        out.push(scalar(line, local.clone(), Expr { line, kind: ExprKind::Call(f, call) }));
+        let used = format!("{local}_used");
+        out.push(Stmt { line, kind: StmtKind::Let(true, used.clone(), Some("usize".into()), var(line, &local)) });
+        let owner = Owner { pool: x, name: c, start, end: end.clone(), length: Some(used.clone()), mutable: true, relocatable: false };
+        out.push(Stmt { line, kind: StmtKind::Assert(bin(line, "<=", var(line, &used), owner.capacity(line))) });
+        out.push(owner.binding(line));
+        owner.prefix(line, out);
+        if whole {
+            self.whole.insert(end);
+        }
+        self.acquire(line, owner)
+    }
+}
+
+pub(super) fn lower(body: Vec<Source>, params: &[(String, Type)], owner: Option<&super::own::Owned>, line: u32) -> Res<Vec<Stmt>> {
+    use super::own::{self, Owned};
     let mut state = State::default();
     state
         .bound
@@ -1026,7 +1318,43 @@ pub(super) fn lower(body: Vec<Source>, params: &[(String, Type)]) -> Res<Vec<Stm
         }
     }
     let mut out = Vec::with_capacity(body.len());
-    state.block(body, &mut out)?;
+    if let Some(Owned::Borrowed(b) | Owned::Taken(b)) = owner {
+        let capacity = own::capacity(b);
+        let used = own::used(b);
+        let store = var(line, &own::store(b));
+        out.push(scalar(line, capacity.clone(), Expr { line, kind: ExprKind::Len(Box::new(store)) }));
+        out.push(Stmt { line, kind: StmtKind::Let(true, used.clone(), Some("usize".into()), var(line, &own::length(b))) });
+        let seeded = Owner {
+            pool: own::store(b),
+            name: b.to_owned(),
+            start: Expr { line, kind: ExprKind::Num(0) },
+            end: capacity.clone(),
+            length: Some(used),
+            mutable: true,
+            relocatable: false,
+        };
+        out.push(seeded.binding(line));
+        seeded.prefix(line, &mut out);
+        state.acquire(line, seeded)?;
+        match owner {
+            Some(Owned::Borrowed(_)) => state.param = Some(b.to_owned()),
+            _ => {
+                state.whole.insert(capacity);
+                state.give = Some((own::store(b), b.to_owned()));
+            }
+        }
+    }
+    if let Some(Owned::Made(space, _)) = owner {
+        state.give = Some((space.clone(), space.clone()));
+    }
+    let falls = state.sequence(body, &mut out, Some(line))?;
+    if falls && state.give.is_some() {
+        return Err(state.must_return(line));
+    }
+    if falls && state.param.is_some() {
+        let value = state.returned(line)?;
+        out.push(Stmt { line, kind: StmtKind::Return(value) });
+    }
     Ok(out)
 }
 

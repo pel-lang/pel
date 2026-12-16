@@ -1,0 +1,5 @@
+pub fn bad(b: own [u8], src: &[u8]) -> (c: own b)
+{
+    if src.len() == 0 { return b; }
+    push_all::<u8>(&mut own b, src);
+}

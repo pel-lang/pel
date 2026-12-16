@@ -81,12 +81,29 @@ enum Indices {
 struct Rows {
     indexed: FxMap<Indices, usize>,
     other: FxMap<Row, usize>,
+    texts: FxMap<Box<str>, usize>,
 }
 
 impl Rows {
     fn clear(&mut self) {
         self.indexed.clear();
         self.other.clear();
+        self.texts.clear();
+    }
+
+    fn len(&self) -> usize {
+        self.indexed.len() + self.other.len() + self.texts.len()
+    }
+
+    fn text(&mut self, text: &str, out: &mut String) -> usize {
+        if let Some(n) = self.texts.get(text) {
+            return *n;
+        }
+        let n = self.len();
+        out.push_str(text);
+        out.push('\n');
+        self.texts.insert(text.into(), n);
+        n
     }
 }
 
@@ -100,7 +117,10 @@ impl Row {
     }
 
     fn intern(self, ids: &mut Rows, out: &mut String) -> usize {
-        let n = ids.indexed.len() + ids.other.len();
+        if let Row::Other(text) = &self {
+            return ids.text(text, out);
+        }
+        let n = ids.len();
         if let Some(key) = self.indices() {
             *ids.indexed.entry(key).or_insert_with(|| self.emit(out, n))
         } else {
@@ -135,6 +155,7 @@ impl Row {
 #[derive(Default)]
 struct Writer {
     out: String,
+    text: String,
     types: FxMap<Type, usize>,
     terms: FxMap<*const (), usize>,
     shapes: Rows,
@@ -150,24 +171,51 @@ impl Writer {
         self.out.push('\n');
     }
 
+    fn words(&mut self, words: &[&str], values: &[usize]) {
+        for (i, w) in words.iter().enumerate() {
+            if i > 0 {
+                self.out.push(' ');
+            }
+            self.out.push_str(w);
+        }
+        for v in values {
+            argument(&mut self.out, *v);
+        }
+        self.out.push('\n');
+    }
+
     fn ty(&mut self, t: &Type) -> usize {
         if let Some(n) = self.types.get(t) {
             return *n;
         }
-        let text = match t {
-            Type::Var(n) => format!("tv {n}"),
+        match t {
+            Type::Var(n) => {
+                self.out.push_str("tv ");
+                self.out.push_str(n);
+            }
             Type::App(n, args) => {
                 if !matches!(&**n, "bool" | "ind" | "fun") {
                     self.reads.push(('t', n.clone()));
                 }
-                let mut text = format!("ta {n}");
-                for a in args.iter() {
-                    let _ = write!(text, " {}", self.ty(a));
+                let mut ids = [0usize; 4];
+                let wide: Vec<usize>;
+                let ids: &[usize] = if args.len() <= ids.len() {
+                    for (slot, a) in ids.iter_mut().zip(args.iter()) {
+                        *slot = self.ty(a);
+                    }
+                    &ids[..args.len()]
+                } else {
+                    wide = args.iter().map(|a| self.ty(a)).collect();
+                    &wide
+                };
+                self.out.push_str("ta ");
+                self.out.push_str(n);
+                for id in ids {
+                    argument(&mut self.out, *id);
                 }
-                text
             }
-        };
-        self.line(&text);
+        }
+        self.out.push('\n');
         let n = self.types.len();
         self.types.insert(t.clone(), n);
         n
@@ -194,9 +242,26 @@ impl Writer {
         n
     }
 
-    fn reference(&mut self, op: &str, kind: char, name: &Name) -> Row {
+    fn reference(&mut self, op: &str, kind: char, name: &Name) -> usize {
         self.reads.push((kind, name.clone()));
-        Row::Other(format!("{op} {name}"))
+        self.named(op, name)
+    }
+
+    fn named(&mut self, op: &str, name: &str) -> usize {
+        let mut text = std::mem::take(&mut self.text);
+        text.clear();
+        text.push_str(op);
+        text.push(' ');
+        text.push_str(name);
+        let n = self.steps.text(&text, &mut self.out);
+        self.text = text;
+        n
+    }
+
+    fn texted(&mut self, text: String) -> usize {
+        let n = self.steps.text(&text, &mut self.out);
+        self.text = text;
+        n
     }
 
     fn thm(&mut self, t: &Thm) -> usize {
@@ -213,25 +278,59 @@ impl Writer {
             Step::EqMp(a, b) => Row::Binary(Op::EqMp, self.thm(a), self.thm(b)),
             Step::Deduct(a, b) => Row::Binary(Op::Deduct, self.thm(a), self.thm(b)),
             Step::InstType(map, a) => {
-                let mut text = format!("INSTTYPE {}", self.thm(a));
+                let a = self.thm(a);
+                let mut text = std::mem::take(&mut self.text);
+                text.clear();
+                text.push_str("INSTTYPE");
+                argument(&mut text, a);
                 for (n, t) in map {
-                    let _ = write!(text, " {n} {}", self.ty(t));
+                    text.push(' ');
+                    text.push_str(n);
+                    argument(&mut text, self.ty(t));
                 }
-                Row::Other(text)
+                let n = self.texted(text);
+                self.thms.insert(t.key(), n);
+                return n;
             }
             Step::Inst(map, a) => {
-                let mut text = format!("INST {}", self.thm(a));
+                let a = self.thm(a);
+                let mut text = std::mem::take(&mut self.text);
+                text.clear();
+                text.push_str("INST");
+                argument(&mut text, a);
                 for (x, t) in map {
-                    let x = self.term(x);
-                    let _ = write!(text, " {x} {}", self.term(t));
+                    argument(&mut text, self.term(x));
+                    argument(&mut text, self.term(t));
                 }
-                Row::Other(text)
+                let n = self.texted(text);
+                self.thms.insert(t.key(), n);
+                return n;
             }
-            Step::Define(n) => self.reference("DEF", 'd', n),
-            Step::TypeAbsRep(n) => self.reference("ABSREP", 't', n),
-            Step::TypeRepAbs(n) => self.reference("REPABS", 't', n),
-            Step::Axiom(n) => Row::Other(format!("AXIOM {n}")),
-            Step::Named(n) => self.reference("NAMED", 'f', n),
+            Step::Define(n) => {
+                let n = self.reference("DEF", 'd', n);
+                self.thms.insert(t.key(), n);
+                return n;
+            }
+            Step::TypeAbsRep(n) => {
+                let n = self.reference("ABSREP", 't', n);
+                self.thms.insert(t.key(), n);
+                return n;
+            }
+            Step::TypeRepAbs(n) => {
+                let n = self.reference("REPABS", 't', n);
+                self.thms.insert(t.key(), n);
+                return n;
+            }
+            Step::Axiom(n) => {
+                let n = self.named("AXIOM", n);
+                self.thms.insert(t.key(), n);
+                return n;
+            }
+            Step::Named(n) => {
+                let n = self.reference("NAMED", 'f', n);
+                self.thms.insert(t.key(), n);
+                return n;
+            }
             Step::Compute(code, t) => {
                 let mut text = format!("COMPUTE {}", self.term(t));
                 for list in [code.rules(), code.eqs()] {
@@ -265,6 +364,8 @@ struct Block {
     reads: Vec<(char, Name)>,
 }
 
+const PENDING: usize = 64 << 10;
+
 pub struct Export {
     pub bytes: u64,
     pub reads: BTreeSet<(char, String)>,
@@ -274,6 +375,8 @@ struct Recorder {
     path: PathBuf,
     file: File,
     end: u64,
+    pending: Vec<u8>,
+    flushed: u64,
     blocks: Vec<Block>,
     sealed: usize,
     events: usize,
@@ -311,8 +414,23 @@ impl Recorder {
         w
     }
 
+    fn spill(&mut self) -> Res<()> {
+        self.file.write_all(&self.pending).map_err(failed(&self.path))?;
+        self.flushed += self.pending.len() as u64;
+        self.pending.clear();
+        Ok(())
+    }
+
     fn block(&mut self, mut w: Writer, id: Option<usize>) -> Res<()> {
-        self.file.write_all(w.out.as_bytes()).map_err(failed(&self.path))?;
+        if self.pending.len() + w.out.len() > PENDING {
+            self.spill()?;
+        }
+        if w.out.len() > PENDING {
+            self.file.write_all(w.out.as_bytes()).map_err(failed(&self.path))?;
+            self.flushed += w.out.len() as u64;
+        } else {
+            self.pending.extend_from_slice(w.out.as_bytes());
+        }
         self.blocks.push(Block {
             id,
             start: self.end,
@@ -351,11 +469,11 @@ impl Recorder {
             match e {
                 Event::Define(name, t) => {
                     let t = w.term(&t);
-                    w.line(&format!("define {name} {t}"));
+                    w.words(&["define", &name], &[t]);
                 }
                 Event::TypeDef { name, abs, rep, witness } => {
                     let t = w.thm(&witness);
-                    w.line(&format!("deftype {name} {abs} {rep} {t}"));
+                    w.words(&["deftype", &name, &abs, &rep], &[t]);
                 }
             }
             self.block(w, None)?;
@@ -369,7 +487,7 @@ impl Recorder {
         let id = self.sealed;
         let mut w = self.begin();
         let n = w.thm(t);
-        w.line(&format!("seal {id} {n}"));
+        w.words(&["seal"], &[id, n]);
         self.block(w, Some(id))?;
         let saved = t.seal(id);
         if let Some(observer) = OBSERVER.get() {
@@ -384,13 +502,13 @@ impl Recorder {
             let mut w = self.begin();
             let (n, concl) = (w.thm(t), w.term(t.concl()));
             let kind = if *shown { "theorem" } else { "lemma" };
-            w.line(&format!("{kind} {name} {n} {concl}"));
+            w.words(&[kind, name], &[n, concl]);
             self.block(w, None)?;
         }
         let mut needed: BTreeSet<usize> = BTreeSet::new();
         let mut keep = Vec::<(u64, usize)>::new();
         let mut reads = BTreeSet::new();
-        for b in self.blocks.into_iter().rev() {
+        for b in std::mem::take(&mut self.blocks).into_iter().rev() {
             if b.id.is_none_or(|id| needed.contains(&id)) {
                 needed.extend(b.uses);
                 reads.extend(b.reads);
@@ -412,10 +530,19 @@ impl Recorder {
         let mut size = 10;
         let mut bytes = vec![];
         for (start, len) in keep.into_iter().rev() {
-            bytes.resize(len, 0);
-            self.file.seek(SeekFrom::Start(start)).map_err(failed(&self.path))?;
-            self.file.read_exact(&mut bytes).map_err(failed(&self.path))?;
-            to.write_all(&bytes).map_err(failed(out))?;
+            if start >= self.flushed {
+                let at = (start - self.flushed) as usize;
+                to.write_all(&self.pending[at..at + len]).map_err(failed(out))?;
+            } else {
+                if start + len as u64 > self.flushed {
+                    self.spill()?;
+                }
+                bytes.resize(len, 0);
+                self.file.seek(SeekFrom::Start(start)).map_err(failed(&self.path))?;
+                self.file.read_exact(&mut bytes).map_err(failed(&self.path))?;
+                to.write_all(&bytes).map_err(failed(out))?;
+                self.file.seek(SeekFrom::End(0)).map_err(failed(&self.path))?;
+            }
             size += len as u64;
         }
         std::fs::remove_file(&self.path).map_err(failed(&self.path))?;
@@ -428,7 +555,7 @@ pub fn record(path: &Path, known: BTreeSet<Name>) -> Res<()> {
     let file = open.read(true).write(true).create(true).truncate(true).open(path);
     let file = file.map_err(failed(path))?;
     let (path, blocks) = (path.to_path_buf(), vec![]);
-    let mut recorder = Recorder { path, file, end: 0, blocks, sealed: 0, events: 0, known, scratch: Writer::default() };
+    let mut recorder = Recorder { path, file, end: 0, pending: vec![], flushed: 0, blocks, sealed: 0, events: 0, known, scratch: Writer::default() };
     RECORDER.with_borrow_mut(|slot| {
         if let Some(Recording::Imports(saved)) = slot.take() {
             for (th, end) in saved {
@@ -614,6 +741,36 @@ mod tests {
         for marker in markers {
             at += text[at..].find(marker).unwrap() + marker.len();
         }
+    }
+
+    #[test]
+    fn sealed_blocks_reach_the_file_before_the_proof_ends() {
+        let root = std::env::temp_dir().join(format!("pel-trace-stream-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let part = root.join("partial");
+        let proof = root.join("complete");
+        record(&part, Default::default()).unwrap();
+        let v = Term::var("p", Type::bool()).unwrap();
+        let first = seal(&Thm::refl(&v).unwrap()).unwrap();
+        let mut sizes = vec![];
+        let mut last = first.clone();
+        for i in 0..4096 {
+            let v = Term::var(&format!("p{i}"), Type::bool()).unwrap();
+            last = seal(&Thm::refl(&v).unwrap()).unwrap();
+            sizes.push(std::fs::metadata(&part).unwrap().len());
+            if sizes[sizes.len() - 1] > 0 {
+                break;
+            }
+        }
+        assert!(sizes[sizes.len() - 1] > 0 && sizes[sizes.len() - 1] <= 2 * PENDING as u64);
+        let written = std::fs::read(&part).unwrap();
+        assert!(written.ends_with(b"\n") && written.windows(6).any(|w| w == b"\nseal "));
+        let joined = Thm::trans(&first, &first).unwrap();
+        finish(&proof, &[("result".into(), joined, true), ("late".into(), last, true)]).unwrap();
+        assert!(!part.exists());
+        let bytes = std::fs::read(&proof).unwrap();
+        assert!(bytes.starts_with(b"pel-hol-3\n"));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

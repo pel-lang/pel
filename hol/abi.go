@@ -533,3 +533,150 @@ func atomicEntry(stack uint64) int {
 	run := abiTerm("lse_runs", schedule, R, W, a, start, post)
 	return abiBind("!", []int{R, W, h, p, r, z, c, nf, vf, schedule}, op("==>", pre, run))
 }
+
+type ownerRecord struct {
+	Name    string `json:"name"`
+	Element string `json:"element"`
+	Storage int    `json:"storage"`
+	Length  *int   `json:"length"`
+	Result  string `json:"result"`
+}
+
+func ownerOutput(r ownerRecord) string {
+	if r.Length != nil {
+		return "pel__own_" + r.Name
+	}
+	return r.Name
+}
+
+func spareMarks(output string) []string {
+	if b, ok := strings.CutPrefix(output, "pel__own_"); ok {
+		return []string{"pel__new_" + b, "pel__give_" + b}
+	}
+	return []string{"pel__made_" + output}
+}
+
+func ownerOutputs(records []ownerRecord) []string {
+	var names []string
+	for _, r := range records {
+		names = append(names, ownerOutput(r))
+	}
+	return names
+}
+
+func ownerText(r ownerRecord) string {
+	length := "none"
+	if r.Length != nil {
+		length = fmt.Sprint(*r.Length)
+	}
+	return fmt.Sprintf("owner %s: %s storage %d length %s result %s; spare %s[result..]", r.Name, r.Element, r.Storage, length, r.Result, ownerOutput(r))
+}
+
+func conjuncts(text string) []string {
+	for {
+		rest, ok := strings.CutPrefix(text, "(\\x")
+		if !ok {
+			break
+		}
+		dot := strings.Index(rest, ". ")
+		need(dot > 0 && strings.HasSuffix(rest, ")"), "unexpected contract binder")
+		text = rest[dot+2 : len(rest)-1]
+	}
+	var out []string
+	var split func(string)
+	split = func(t string) {
+		if strings.HasPrefix(t, "(") && strings.HasSuffix(t, ")") {
+			depth := 0
+			for i := 1; i < len(t)-1; i++ {
+				switch t[i] {
+				case '(':
+					depth++
+				case ')':
+					depth--
+				}
+				if depth < 0 {
+					break
+				}
+				if depth == 0 && strings.HasPrefix(t[i:], " /\\ ") {
+					split(t[1:i])
+					split(t[i+4 : len(t)-1])
+					return
+				}
+			}
+		}
+		out = append(out, t)
+	}
+	split(text)
+	return out
+}
+
+func ownerRecordFrom(params functionParameters, slot, output, result int, name, requires, ensures string) ownerRecord {
+	need(slot >= 0 && slot < len(params), "owner storage slot outside the parameters")
+	elem, ok := strings.CutPrefix(params[slot], "&mut [")
+	elem, closed := strings.CutSuffix(elem, "]")
+	need(ok && closed && (elem == "u8" || elem == "u64"), "owner storage must be &mut [u8] or &mut [u64]")
+	bounded := slices.Contains(conjuncts(ensures), fmt.Sprintf("(x%d <= (sq_len x%d))", result, output)) ||
+		slices.Contains(conjuncts(ensures), fmt.Sprintf("(x%d <= (sq_len x%d))", result, slot))
+	need(bounded, "owner result bound missing from the contract")
+	r := ownerRecord{Name: name, Element: elem, Storage: slot, Result: "length"}
+	if b, ok := strings.CutPrefix(name, "pel__own_"); ok {
+		need(word.MatchString(b) && slot+1 < len(params) && params[slot+1] == "usize", "owner length slot must follow its storage")
+		need(slices.Contains(conjuncts(requires), fmt.Sprintf("(x%d <= (sq_len x%d))", slot+1, slot)), "owner length bound missing from the contract")
+		length := slot + 1
+		r.Name, r.Length = b, &length
+	}
+	return r
+}
+
+func (params *functionParameters) ownedUniqueness(output, state string, spare []string) ([]string, []ownerRecord) {
+	need(state == "" && output != "", "owners need a plain function output")
+	names := strings.Split(output, ",")
+	types := params.types()
+	need(len(names) == params.outputs(), "function output count differs from proved ABI")
+	var inputs, mutable, slots, a, b []int
+	num, seq := ta("num"), ta("seq")
+	for i, ty := range types {
+		t := seq
+		if ty == "usize" || ty == "i32" {
+			t = num
+		}
+		input := mkVar(fmt.Sprintf("in%d", i), t)
+		inputs = append(inputs, input)
+		if strings.HasPrefix(ty, "&mut ") {
+			mutable = append(mutable, input)
+			slots = append(slots, i)
+			a = append(a, mkVar(fmt.Sprintf("a%d", i), seq))
+			b = append(b, mkVar(fmt.Sprintf("b%d", i), seq))
+		}
+	}
+	ra, rb := mkVar("ra", num), mkVar("rb", num)
+	a, b = append(a, ra), append(b, rb)
+	all := slices.Concat(inputs, a, b)
+	pre := abiTerm("pel_main_requires", inputs...)
+	left := abiTerm("pel_main_ensures", slices.Concat(inputs, a)...)
+	right := abiTerm("pel_main_ensures", slices.Concat(inputs, b)...)
+	var claims []string
+	check := func(name string, conclusion int) {
+		expected := abiBind("!", all, op("==>", pre, op("==>", left, op("==>", right, conclusion))))
+		need(thaw(theorem(name))[0] == expected, "unexpected uniqueness claim for "+name)
+		claims = append(claims, name)
+	}
+	check("pel_main_unique", mkEq(ra, rb))
+	requires, ensures := show(definition("pel_main_requires"), nil), show(definition("pel_main_ensures"), nil)
+	var records []ownerRecord
+	for i, name := range names {
+		need(word.MatchString(name) && (i == 0 || name != names[0]), "invalid function output name")
+		if !slices.Contains(spare, name) {
+			j := mkVar("j", num)
+			same := mkEq(abiTerm("sq_at", a[i], j), abiTerm("sq_at", b[i], j))
+			check("pel_main_unique_"+name, forall(j, op("==>", op("<", j, abiTerm("sq_len", mutable[i])), same)))
+			continue
+		}
+		k := mkVar("i", num)
+		same := mkEq(abiTerm("sq_at", a[i], k), abiTerm("sq_at", b[i], k))
+		check("pel_main_unique_"+name+"_kept", forall(k, op("==>", op("<", k, ra), same)))
+		records = append(records, ownerRecordFrom(types, slots[i], len(types)+i, len(types)+len(names), name, requires, ensures))
+	}
+	need(len(records) == 1 && len(spare) == 1, "one owner per exported function")
+	return claims, records
+}

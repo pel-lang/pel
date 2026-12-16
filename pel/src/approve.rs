@@ -195,6 +195,7 @@ pub fn describe(key: &str) -> String {
         [f, "within"] => format!("{f}: within bound"),
         [f, "stack"] => format!("{f}: stack"),
         [f, "free"] => format!("{f}: the parts marked free"),
+        [f, "owner"] => format!("{f}: the owner record and its spare capacity (owner spare)"),
         [f, "exact", x] => format!("{f}: proved fact, is {x} fixed by the contract"),
         [f, "proved", x] => format!("{f}: proved fact, {x}"),
         _ => key.to_string(),

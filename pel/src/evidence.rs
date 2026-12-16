@@ -746,6 +746,10 @@ impl Build {
             .iter()
             .filter_map(|r| r.free.as_ref().map(|v| format!("{}: {v}", r.name)))
             .collect();
+        let spare: Vec<_> = reports
+            .iter()
+            .filter_map(|r| r.spare.as_ref().map(|v| format!("{}: {v}", r.name)))
+            .collect();
         let open: Vec<_> = reports
             .iter()
             .filter(|r| !r.missing.is_empty())
@@ -788,6 +792,9 @@ impl Build {
             array(&marked),
             array(&open)
         );
+        if !spare.is_empty() {
+            text += &format!("Owner spare   {}\n", array(&spare));
+        }
         text += &format!(
             "Main stack   {}\nMain steps   {}\n",
             stack
@@ -853,6 +860,10 @@ impl Build {
             if law { "  \"law\": \"pel_public_law\",\n" } else { "" },
             opt(timing.then_some("program_ct"))
         );
+        let json = match spare.is_empty() {
+            true => json,
+            false => json.replacen("\"open\": ", &format!("\"owner_spare\": {}, \"open\": ", array(&spare)), 1),
+        };
         let id = input_id(root, &files)?;
         let stamp = seal(&id, &artifacts, json.as_bytes(), text.as_bytes());
         for (path, data) in names.into_iter().zip(artifacts) {

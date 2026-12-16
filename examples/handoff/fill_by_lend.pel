@@ -1,0 +1,22 @@
+pub fn fill_by_lend<T>(s: &mut [T], unit: &[T], times: usize) -> (r: usize)
+    requires times <= s.len(), unit.len() == 1
+    ensures
+        r == times,
+        forall j in 0..r: s[j] == unit[0],
+        forall j in r..s.len(): s[j] == old(s)[j]
+{
+    with mut b = s.buffer(0, times) {
+        let mut i: usize = 0;
+        while i < times
+            invariant
+                i <= times, b.len() == i,
+                forall j in 0..i: s[j] == unit[0],
+                forall j in times..s.len(): s[j] == old(s)[j]
+            decreases times - i
+        {
+            push_all::<T>(&mut own b, unit);
+            i = i + 1;
+        }
+        return b.len();
+    } else { return 0; }
+}

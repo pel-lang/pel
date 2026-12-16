@@ -1,0 +1,12 @@
+pub fn zero8(t: &mut [u8])
+    ensures forall j in 0..t.len(): t[j] == 0
+{
+    let mut i: usize = 0;
+    while i < t.len()
+        invariant i <= t.len(), forall j in 0..i: t[j] == 0
+        decreases t.len() - i
+    {
+        t[i] = 0;
+        i = i + 1;
+    }
+}

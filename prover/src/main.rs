@@ -137,7 +137,9 @@ fn run(args: Vec<String>, mut cache: Option<&mut library::Cache>, prepared: Opti
         if path == "--export" {
             let out = args.next().ok_or("--export needs a file and theorem names")?;
             let mut results = vec![];
-            pel_prover::memo::empty();
+            if cache.is_none() {
+                pel_prover::memo::empty();
+            }
             if saved.is_some() {
                 for (name, th, _) in &s.statements {
                     results.push((name.as_str().into(), th.clone(), false));

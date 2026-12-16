@@ -1,0 +1,10 @@
+pub fn twice8(s: &mut [u8], a: &[u8]) -> (r: usize)
+    requires 2 * a.len() <= s.len()
+    ensures
+        r == 2 * a.len(),
+        forall j in 0..a.len(): s[j] == a[j],
+        forall j in a.len()..r: s[j] == a[j - a.len()],
+        forall j in r..s.len(): s[j] == old(s)[j]
+{
+    return copy_twice::<u8>(s, a);
+}

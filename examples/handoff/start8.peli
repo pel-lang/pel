@@ -1,0 +1,5 @@
+pub trust fn start8(space: &mut [u8], src: &[u8]) -> (b: own space)
+    ensures
+        src.len() <= space.len() ==> b.len() == src.len(),
+        src.len() > space.len() ==> b.len() == 0,
+        forall j in 0..b.len(): b[j] == src[j];

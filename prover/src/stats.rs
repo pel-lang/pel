@@ -26,7 +26,10 @@ pub fn add(key: &str, took: Duration) {
 }
 
 pub fn tac(name: &str, first: Option<&str>, took: Duration) {
-    if on() && std::env::var("PEL_STATS_ALL").is_ok() {
+    if !on() {
+        return;
+    }
+    if std::env::var("PEL_STATS_ALL").is_ok() {
         add(&format!("tactic {name}"), took);
     }
     match (name, first) {

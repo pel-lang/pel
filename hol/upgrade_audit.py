@@ -25,31 +25,33 @@ def digest(value):
     return value
 
 
-def records(raw):
+def records(raw, reasons=False):
     data = json.loads(raw)
     scope = {"main-and-trusted": "main and every trust fn", "all": "every function"}[data["mode"]]
     lock, text = [f"# pel approve: {scope}\n"], []
     for item in data["items"]:
-        line = item["key"] + " " + item["sha256"] + "\n"
+        stored = reasons and item["change"] == "changed"
+        body = item["previous"] if stored else item["text"]
+        line = item["key"] + " " + (upgrade["text_sha"](body) if stored else item["sha256"]) + "\n"
         lock.append(line)
-        text.append(line + item["text"] + "\n\n")
+        text.append(line + body + "\n\n")
     pair = tuple("".join(parts).encode() for parts in (lock, text))
     upgrade["approved"](*pair)
     hashes = {k: hashlib.sha256(blob).hexdigest() for k, blob in zip(("approved.lock", "approved.text"), pair)}
-    review = upgrade["review"](raw, hashes["approved.lock"])
-    return pair, hashes, review
+    review, changed = upgrade["reviewed"](raw, hashes["approved.lock"], pair if reasons else None)
+    return pair, hashes, review, changed
 
 
-def proposal(before, after, inputs, inspect):
-    old, original, initial = records(before)
-    new, updated, final = records(after)
+def proposal(before, after, inputs, inspect, reasons=False):
+    old, original, initial, _ = records(before)
+    new, updated, final, changed = records(after, reasons)
     require(all(inputs[k] == v for k, v in original.items()) and not final["missing"]
             and initial["assumptions"] == final["assumptions"], "unreviewed inputs or missing proof facts")
     changes = {}
     if old != new:
         require(inspect, "unexpected approval change")
         changes = dict(previous=original, candidate=updated, changes=upgrade["tighter_steps"](old, new))
-    return initial, final, updated["approved.lock"], changes
+    return initial, final, updated["approved.lock"], changes, changed
 
 
 def replays(files, role, expected):
@@ -114,8 +116,11 @@ class Audit:
         self.replayed = {}
         self.proposals = {}
         self.previous_steps = {}
+        self.reasons = {}
         require(not data.get("inspect_previous_steps") or data.get("inspect_tighter_steps") is True,
                 "previous step inspection requires candidate inspection")
+        require("changed_reasons" not in data or data.get("inspect_unbounded_reasons") is True,
+                "changed reasons require unbounded reason inspection")
         digest(data["kernel_sha256"])
         digest(data["driver_sha256"])
 
@@ -178,10 +183,14 @@ class Audit:
         inspect = not rollback and self.data.get(
             "inspect_tighter_steps" if phase == "candidate" else "inspect_previous_steps"
         ) is True
-        before, after, lock, changes = proposal(self.read(key + "review"), self.read(key + "reviewed"), inputs, inspect)
+        reasons = phase == "candidate" and self.data.get("inspect_unbounded_reasons") is True
+        before, after, lock, changes, changed = proposal(self.read(key + "review"), self.read(key + "reviewed"),
+                                                         inputs, inspect, reasons)
         if changes:
             target = self.proposals if phase == "candidate" else self.previous_steps
             target[name] = changes
+        if changed:
+            self.reasons[name] = changed
         row = dict(before=before, after=after)
         original = self.data["projects"][role][name]
         for step in (("return",) if rollback else ("fresh", "repeat")):
@@ -222,7 +231,8 @@ class Audit:
         equal(data["changed_programs"], changed, "image changes")
         equal(data.get("previous_steps", {}), self.previous_steps, "previous step proposals")
         equal(data.get("proposed_steps", {}), self.proposals, "step proposals")
-        equal(data.get("review_required", False), bool(self.proposals), "review status")
+        equal(data.get("changed_reasons", {}), self.reasons, "unbounded reason changes")
+        equal(data.get("review_required", False), bool(self.proposals or self.reasons), "review status")
 
     def steps(self, sources):
         comparisons = upgrade["step_comparison"](self.previous_steps, self.proposals)
@@ -244,8 +254,8 @@ class Audit:
         require(self.seen == self.data["measurements"].keys(), "unexpected measurements")
         return dict(schema="pel-upgrade-audit-1", consistent=True, measurements=len(self.seen),
                     projects=sorted(self.data["inputs"]), replay=self.data["replay"],
-                    changed_programs=self.data["changed_programs"], review_required=bool(self.proposals),
-                    proposed_steps=self.proposals, previous_steps=self.previous_steps)
+                    changed_programs=self.data["changed_programs"], review_required=bool(self.proposals or self.reasons),
+                    proposed_steps=self.proposals, previous_steps=self.previous_steps, changed_reasons=self.reasons)
 
 
 def audit(root, pin, releases):

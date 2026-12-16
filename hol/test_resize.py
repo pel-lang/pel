@@ -626,5 +626,68 @@ class VectorEvidence(unittest.TestCase):
             self.validate(self.record, "")
 
 
+class HandoffEvidence(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.record = json.loads((HERE.parent / "experiments/devloop/handoff-checks.json").read_bytes())
+        cls.validate = staticmethod(runpy.run_path(str(HERE / "release.py"))["handoff_results"])
+        cls.log = "\n".join(cls.record["linux_log"])
+
+    def test_record(self):
+        self.assertEqual(self.record["schema"], "pel-handoff-checks-1")
+        self.assertEqual(self.validate(self.record, self.log),
+                         dict(exports=17, owners=6, rejections=13, refused=27, c_cases=1523, rust_cases=65536))
+        with self.assertRaises(SystemExit):
+            self.validate(self.record, "")
+
+    def test_receipts_and_replay(self):
+        forged = "0" * 64
+        receipt = "handoff exports handoff_append8 "
+        mutations = {
+            "linux": ["handoff-host"],
+            "linux_receivers": [],
+            "linux_receivers 0 policy_sha256": forged,
+            "linux_receivers 0 images": [],
+            "linux_receivers 0 phase": "other",
+            "handoff linked 1 sha256": forged,
+            "handoff independent": "",
+            "handoff proof_sets go": forged,
+            "handoff proof_sets py": forged,
+            "handoff functions handoff_copy8 proofs main_body": forged,
+            "handoff functions handoff_copy8 bodies main_body": 1,
+            "handoff functions handoff_copy8 bodies": {},
+            "handoff altered": self.record["handoff"]["code"]["handoff_push_all8"],
+            "handoff edits lend arm64-function": forged,
+            "handoff edits callee": self.record["handoff"]["edits"]["lend"],
+            "handoff images original": "00",
+            "handoff rejections callee_bound caller": "push_all8",
+            "handoff rejections callee_growth replacement": "other_face",
+            "handoff images rejected past_capacity": forged,
+            "handoff images rejected swapped_arguments": forged,
+            "handoff images rejected excessive_length": forged,
+            "handoff images rejected": {},
+            "handoff refused": 0,
+            "handoff translations": 1,
+            "commands 0 status": 0,
+            receipt + "verified": False,
+            receipt + "function_sha256": forged,
+            receipt + "policy_sha256": forged,
+            receipt + "stack_bytes": 0,
+            receipt + "checked_theorems": [],
+            receipt + "inference_steps": 0,
+            receipt + "target": "other",
+        }
+        for path, value in mutations.items():
+            with self.subTest(field=path):
+                row = deepcopy(self.record)
+                field = row
+                *prefix, key = path.split()
+                for part in prefix:
+                    field = field[int(part) if part.isdigit() else part]
+                field[key] = value
+                with self.assertRaises((SystemExit, ValueError)):
+                    self.validate(row, self.log)
+
+
 if __name__ == "__main__":
     unittest.main()

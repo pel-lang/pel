@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -67,6 +68,7 @@ type deliveryReport struct {
 	Exact       bool     `json:"exact"`
 	Fixed       bool     `json:"main_fixed"`
 	Free        []string `json:"free"`
+	OwnerSpare  []string `json:"owner_spare"`
 	Open        []string `json:"open"`
 	Timing      *string  `json:"timing_theorem"`
 	Stack       *uint64  `json:"stack_bytes"`
@@ -99,6 +101,8 @@ type packageFiles struct {
 	proofs    []string
 	stepLimit []uint32
 	timing    bool
+	spare     []string
+	ownerLock string
 }
 
 func localProject(root string, serve bool) (packageFiles, string, *uint64) {
@@ -117,11 +121,11 @@ func localProject(root string, serve bool) (packageFiles, string, *uint64) {
 	}
 	need(len(r.Assumptions) == 0, "delivery does not allow trusted functions")
 	need(r.Timing == nil || *r.Timing == "program_ct", "unknown timing theorem")
-	need(r.Exact && r.Fixed && len(r.Free) == 0 && len(r.Open) == 0, "delivery requires exact contracts with no free or open results")
+	need(r.Exact && (r.Fixed || len(r.OwnerSpare) > 0 && r.Shape == "function") && len(r.Free) == 0 && len(r.Open) == 0, "delivery requires exact contracts with no free or open results")
 	need(r.Approval == "main-and-trusted" || r.Approval == "all", "review the contract with pel approve, then rebuild first")
 	lock := readFile(filepath.Join(path, "approved.lock"))
 	need(sum(lock) == r.Lock, "approval changed since build")
-	var required, timing, calls, depth string
+	var required, timing, calls, depth, ownerLock string
 	for _, line := range strings.Split(string(lock), "\n") {
 		if hash, ok := strings.CutPrefix(line, "main.step_limit "); ok {
 			required = hash
@@ -133,6 +137,10 @@ func localProject(root string, serve bool) (packageFiles, string, *uint64) {
 			need(calls == "" && hash != "", "invalid x86-64 call approval")
 			calls = hash
 		}
+		if hash, ok := strings.CutPrefix(line, "main.owner "); ok {
+			need(ownerLock == "" && len(hash) == 64, "invalid owner approval")
+			ownerLock = hash
+		}
 		if hash, ok := strings.CutPrefix(line, "main.x86_64_stack_bytes "); ok {
 			need(depth == "" && hash != "", "invalid x86-64 stack approval")
 			depth = hash
@@ -143,6 +151,7 @@ func localProject(root string, serve bool) (packageFiles, string, *uint64) {
 		"timing claim differs from approval")
 	pack := packageFiles{function: r.Shape == "function", serve: serve, file: r.Shape == "file", stream: r.Shape == "stream", region: r.Shape == "region", atomic: r.Shape == "atomic"}
 	pack.law = r.Law == "pel_public_law"
+	pack.ownerLock = ownerLock
 	need((r.Law == "" || pack.law) && pack.law == strings.Contains(string(lock), "\nmain.law "), "public law differs from approval")
 	need(!pack.law || pack.function || pack.serve || pack.file, "use --serve to deliver an executable with a public law")
 	target, entry, suffix := "linux-arm64", "program_traces", ".linux"
@@ -206,9 +215,17 @@ func localProject(root string, serve bool) (packageFiles, string, *uint64) {
 		need(len(main.Bytes) == 0, "atomic transition must be scalar")
 	} else if pack.function {
 		for _, b := range main.Bytes {
-			need(b.Fixed == "all" && word.MatchString(b.Owner), "function output is not uniquely determined")
+			spare := b.Fixed == "below the free mark" && slices.ContainsFunc(spareMarks(b.Owner), func(mark string) bool {
+				return slices.Contains(r.OwnerSpare, "main: free "+b.Owner+"["+mark+"..]")
+			})
+			need((b.Fixed == "all" || spare) && word.MatchString(b.Owner), "function output is not uniquely determined")
+			if spare {
+				pack.spare = append(pack.spare, b.Owner)
+			}
 			owners = append(owners, b.Owner)
 		}
+		need(r.Fixed || len(pack.spare) > 0, "function output is not uniquely determined")
+		need((len(pack.spare) > 0) == (pack.ownerLock != ""), "owner record differs from approval")
 	} else if r.Shape == "arena" || pack.file {
 		need(len(main.Bytes) == 2 && main.Bytes[0].Fixed == "all" && main.Bytes[1].Fixed == "all" && main.Bytes[1].Owner != "" && main.Bytes[0].Owner != main.Bytes[1].Owner, "service needs uniquely determined output and state slices")
 		pack.state = main.Bytes[1].Owner
@@ -555,8 +572,11 @@ func (pack packageFiles) replay(output string, requested requirements, cache *mo
 }
 
 func (pack packageFiles) localPolicy(output string, bound *uint64, pinSteps, abstract bool, cache *modelReplay) policy {
-	requested := requirements{pinSteps: pinSteps, limit: pack.stepLimit != nil, observations: pack.timing, abstract: abstract, state: pack.state}
+	requested := requirements{pinSteps: pinSteps, limit: pack.stepLimit != nil, observations: pack.timing, abstract: abstract, state: pack.state, spare: pack.spare}
 	p, _ := pack.replay(output, requested, cache)
+	if pack.ownerLock != "" {
+		need(len(p.Owners) == 1 && pack.ownerLock == sum([]byte(ownerText(p.Owners[0]))), "owner record differs from approval")
+	}
 	if pack.function {
 		need(pack.target == sum([]byte(p.Parameters.approval(p.Result))), "proved function ABI differs from approval")
 	}
@@ -626,7 +646,7 @@ func verifyOne(path string, expected policy, cache *modelReplay, model archiveMo
 	if elf != "" {
 		need(bytes.Equal(pack.image, readFile(elf)), "supplied ELF differs from the bundle")
 	}
-	requested := requirements{pinSteps: expected.Counted != "", limit: expected.StepLimit != "", observations: expected.Observations != "", abstract: expected.Format == abstractFormat, state: expected.State}
+	requested := requirements{pinSteps: expected.Counted != "", limit: expected.StepLimit != "", observations: expected.Observations != "", abstract: expected.Format == abstractFormat, state: expected.State, spare: ownerOutputs(expected.Owners)}
 	actual, result := pack.replay(expected.Output, requested, cache)
 	expected.require(actual)
 	if link.symbol != "" {

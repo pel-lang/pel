@@ -752,6 +752,99 @@ def homes_results(system, logs):
                 instructions={mode: counts[chosen][mode] for mode in ("default", "registers")})
 
 
+def handoff_results(system, logs):
+    data = system["handoff"]
+    hexdigest = "[0-9a-f]{64}"
+    stored = ROOT / "hol/clients/handoff.policy"
+    entries = json.loads(stored.read_bytes())["exports"]
+    owners = {"handoff_" + e for e in ("push_all8", "push_all64", "append8", "append64", "start8", "start64")}
+    functions = data["functions"]
+    require(data["policy_sha256"] == sha(stored) and len(entries) == 17
+            and data["code"].keys() == functions.keys() == data["exports"].keys() == entries.keys()
+            and all(re.fullmatch(hexdigest, v) for v in data["code"].values())
+            and {k for k, f in functions.items() if f["owner"]} == owners == {k for k, v in entries.items() if v.get("owners")}
+            and all(type(f["bytes"]) is int and f["bytes"] > 0 and f["bytes"] % 4 == 0 and f["proofs"]
+                    and all(re.fullmatch(hexdigest, v) for v in f["proofs"].values()) for f in functions.values()),
+            "incomplete handoff build")
+    sizes = {}
+    for name, entry in entries.items():
+        info = functions[name]
+        bodies = info.get("bodies", {})
+        require(bodies.keys() == {k for k in info["proofs"] if k.endswith("_body")}
+                and all(type(v) is int and v > 0 and sizes.setdefault(info["proofs"][k], v) == v for k, v in bodies.items()),
+                "different handoff body sizes for " + name)
+        checked = data["exports"][name]
+        approved = (json.dumps(entry, indent=2, ensure_ascii=False) + "\n").encode()
+        output = "pel_main_unique_" + entry["output"] + ("_kept" if name in owners else "")
+        require(checked["verified"] is True and checked["target"] == entry["format"] == "pel-arm64-function-1"
+                and checked["policy_sha256"] == hashlib.sha256(approved).hexdigest()
+                and checked["function_sha256"] == data["code"][name]
+                and checked["stack_bytes"] == entry["stack_bytes"] and checked["inference_steps"] > 0
+                and checked["proofs"] > checked["shared_model_proofs"] >= 0
+                and {"program", "main_body", "main_code", "main_face", "main_facts", "main_shape"} <= functions[name]["proofs"].keys()
+                and {"pel_main_unique", output, "program_machine_code", "program_sized"} <= entry["theorem_sha256"].keys()
+                and sorted(checked["checked_theorems"]) == sorted(entry["theorem_sha256"]),
+                "inconsistent handoff receipt for " + name)
+    receivers = [(i, r) for i, r in enumerate(system["linux_receivers"]) if r["name"] == "handoff"]
+    images = [x["sha256"] for x in data["linked"]]
+    require(data["c_cases"] == 1523 and data["rust_cases"] == 65536 and data["translations"] >= 4504
+            and {"handoff-host", "handoff-host-rust"} <= set(system["linux"])
+            and sorted(x["platform"] for x in data["linked"]) == ["linux-arm64"] * 2 + ["macos-arm64"] * 2
+            and len(set(images)) == 4 and all(re.fullmatch(hexdigest, image) for image in images)
+            and len(receivers) == 1 and all(r["phase"] == "handoff" and r["policy_sha256"] == data["policy_sha256"]
+                and r["exports"] == len(entries) and r["linked"] == 4 and r["images"] == images
+                and f"PEL LINUX CHECKED /libraries-{i} 4" in logs.splitlines() for i, r in receivers)
+            and re.fullmatch(hexdigest, data["altered"]) and data["altered"] != data["code"]["handoff_push_all8"],
+            "incomplete handoff clients")
+    runpy.run_path(str(ROOT / "hol/loopbudget.py"))["check_replay"]("handoff", data["independent"], "all")
+    units = {name: dict(proofs=info["proofs"], bodies=info["bodies"], image=[info["bytes"], data["code"][name]])
+             for name, info in functions.items()}
+    expected = hashlib.sha256(json.dumps(units, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    require(data["proof_sets"] == {"go": expected, "py": expected}, "unbound handoff proofs")
+    reasons = {"policy_owner_dropped": ("handoff policy_owner_dropped", "missing checked theorem pel_main_unique_pel__own_b"),
+               "policy_owner_length": ("handoff policy_owner_length", "owner records differ from policy"),
+               "policy_owner_element": ("handoff policy_owner_element", "owner records differ from policy"),
+               "policy_owner_renamed": ("handoff policy_owner_renamed", "missing checked theorem pel_main_unique_pel__own_b"),
+               "header_order": ("replay", "library artifact differs: handoff.h"),
+               "lock_owner": ("handoff lock", "owner record differs from approval"),
+               "report_spare": ("handoff spare", "function output is not uniquely determined"),
+               "callee_growth": ("handoff callee_growth main_body", "condition: r 2 + r 4 <= r 1 ==> k1 0 = r 2 + r 4"),
+               "callee_bound": ("handoff callee_bound main_body", "condition: k1 0 <= r 3")}
+    rejections = data["rejections"]
+    require(rejections.keys() == reasons.keys() and all(rejections[k]["reason"] == v for k, (_, v) in reasons.items()),
+            "incomplete handoff counterexamples")
+    for key, caller, unit in (("callee_growth", "push_all8", "push_all__pel_u8_face"),
+                              ("callee_bound", "copy8", "push_all8_face")):
+        require(rejections[key] == dict(caller=caller, replacement=unit, unit="main_body", reason=reasons[key][1])
+                and unit in functions["handoff_" + caller]["proofs"], "wrong handoff callee")
+    wanted = {**dict(reasons.values()), "altered handoff image": "program_machine differs from "}
+    original = bytes.fromhex(data["images"]["original"])
+    require(len(original) == functions["handoff_push_all8"]["bytes"]
+            and hashlib.sha256(original).hexdigest() == data["code"]["handoff_push_all8"], "unbound handoff image")
+    mutants = runpy.run_path(str(ROOT / "hol/handoffcheck.py"))["counterexamples"](original)
+    require(data["images"]["rejected"] == {name: hashlib.sha256(image).hexdigest() for name, image in mutants.items()},
+            "different handoff counterexamples")
+    wanted.update({"handoff " + name: "program_machine differs from " for name in mutants})
+    refused = [c for c in system["commands"] if c.get("phase") == "handoff" and c.get("rejection")]
+    require({c["name"]: c["rejection"] for c in refused} == wanted and len(refused) == len(wanted)
+            and all(c["status"] == 1 for c in refused), "handoff counterexamples were not refused")
+    cases = (ROOT / "examples/handoff_bad/expected.tsv").read_text().splitlines()
+    require(data["refused"] == len(cases) >= 27, "handoff programs were not refused")
+    edits = data["edits"]
+    for label in ("contract_replay", "replay"):
+        runpy.run_path(str(ROOT / "hol/loopbudget.py"))["check_replay"]("handoff " + label, edits[label], "all")
+    require(edits["changes"] == {"contract": ["main_body", "main_face", "main_facts"],
+                                 "callee": ["program", "push_all__pel_u8_body", "push_all__pel_u8_code"]}
+            and edits["rejected"] == {"caller": "loop invariant is not shown again", "result": "postcondition does not follow",
+                                      "callee_element": "loop invariant is not shown again"}
+            and edits["lend"] == {"arm64-function": data["code"]["handoff_copy8"]}
+            and edits["callee"].keys() == edits["lend"].keys()
+            and re.fullmatch(hexdigest, edits["callee"]["arm64-function"])
+            and edits["lend"] != edits["callee"], "incomplete handoff edit loop")
+    return dict(exports=len(functions), owners=len(owners), rejections=len(wanted), refused=data["refused"],
+                c_cases=data["c_cases"], rust_cases=data["rust_cases"])
+
+
 def resize_results(system, logs):
     errors = {"expired": "after owner a was resized", "moved": "after owner a was moved",
               "pool": "owner a belongs to s", "rebind": "cannot rebind a"}
@@ -1031,7 +1124,7 @@ def owned_results(system, logs, label, operations, translations, c_cases, errors
 
 def systems_result(system, logs):
     phases = ["library", "registers", "portability", "conversions", "signed", "loops", "buffers", "wordbuf", "slices",
-              "paired", "packet", "ownership", "abstraction", "streams", "packages", "modules", "storage", "actors", "services", "files", "loans", "allocations", "generics", "owners", "layouts", "readers", "regions", "calls", "atomics", "codegen", "integer", "loop", "compose", "packed", "stores", "ranges", "bulk", "resize", "vector", "sequence", "reserve", "batch", "within", "homes"]
+              "paired", "packet", "ownership", "abstraction", "streams", "packages", "modules", "storage", "actors", "services", "files", "loans", "allocations", "generics", "owners", "layouts", "readers", "regions", "calls", "atomics", "codegen", "integer", "loop", "compose", "packed", "stores", "ranges", "bulk", "resize", "vector", "sequence", "reserve", "batch", "within", "homes", "handoff"]
     require(all(f"Passed {name} in " in logs and name in system for name in phases), "incomplete systems phases")
     reports = system["linux_receivers"]
     cases = set(system["linux"])
@@ -1246,6 +1339,7 @@ def systems_result(system, logs):
     batch = batch_results(system, logs)
     within = within_results(system, logs)
     homes = homes_results(system, logs)
+    handoff = handoff_results(system, logs)
     readers = system["readers"]
     entry = {"program_contract", "program_sized", "program_traces", "linux_made", "linux_sized",
              "pel_main_unique", "pel_main_unique_out"}
@@ -1320,7 +1414,7 @@ def systems_result(system, logs):
                 roundtrip_bytes=modules["bytes_per_stream"], file_executions=file["executions"], file_proofs=disk["proofs"],
                 file_inferences=disk["inference_steps"], file_byte_cuts=file["byte_cuts"],
                 calls=calls, regions=regions, atomics=atomics, codegen=codegen, integer=integer, loop=loops_checked, compose=composed, packed=packed_reads,
-                stores=packed_writes, ranges=ranges, bulk=bulk, resize=resized, vector=vector, sequence=sequence, reserve=reserve, batch=batch, within=within, homes=homes,
+                stores=packed_writes, ranges=ranges, bulk=bulk, resize=resized, vector=vector, sequence=sequence, reserve=reserve, batch=batch, within=within, homes=homes, handoff=handoff,
                 stream_executions=readers["executions"], rejected_stream_translations=readers["translations"],
                 exports=exports, linked=linked, rejection_checks=sum("rejection" in r for r in system["commands"]),
                 recovery_cuts=system["storage"]["interruption_points"],

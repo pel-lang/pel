@@ -1634,6 +1634,16 @@ pub fn return_line(name: &str) -> Option<u32> {
     }
 }
 
+fn wro_helpers(out: &Path, name: &str, s: &Shape) -> String {
+    crate::sepsub::set_wro(&format!("pel_{name}_"));
+    let code = std::fs::read_to_string(out.join(format!("{name}_code.thy"))).unwrap_or_default();
+    let prog = code.split("\ndefine ").next().unwrap_or_default();
+    match s.pieces.iter().any(|p| p.wide && !p.mutable && prog.contains(&format!("(\\i. a {} (", p.base))) {
+        true => format!("{}\n", include_str!("wro.thy").replace("@F@", &format!("pel_{name}_"))),
+        false => String::new(),
+    }
+}
+
 pub fn drive_on() -> bool {
     std::env::var("PEL_DRIVE").as_deref() != Ok("0")
 }
@@ -1741,6 +1751,7 @@ fn caller_with(out: &Path, name: &str, printed: &str, old: &str, join: bool) -> 
     let callees = callee_names(z);
     let writes: String = callees.iter().map(|c| format!("pel_{c}_writes_def, ")).collect();
     let s = shape(out, name)?;
+    let wro = wro_helpers(out, name, &s);
     let mut list: Vec<Pt> = std::iter::once(Pt { kind: "Wmu".into(), base: "b + n".into(), len: words.to_string(), seq: "fr".into(), regs: None })
         .chain(s.pieces.iter().map(|p| Pt {
             kind: match (p.wide, p.mutable) {
@@ -1834,7 +1845,7 @@ fn caller_with(out: &Path, name: &str, printed: &str, old: &str, join: bool) -> 
         true => sepev::build(out, name, fr)?,
         false => build(out, name, printed, Some(fr), None)?,
     };
-    Ok(flowgen::budget(&sepfacts::wire(out, name, printed, &format!("{uses}{body}"), &s, Some(&cx))))
+    Ok(flowgen::budget(&sepfacts::wire(out, name, printed, &format!("{wro}{uses}{body}"), &s, Some(&cx))))
 }
 
 fn caller_drive(out: &Path, name: &str, printed: &str, old: &str) -> Res<(String, Joins, usize)> {
@@ -1885,6 +1896,7 @@ fn caller_drive(out: &Path, name: &str, printed: &str, old: &str) -> Res<(String
     let [m, z] = toks.as_slice() else { return Err("sep: callee contract".into()) };
     let callees = callee_names(z);
     let s = shape(out, name)?;
+    let wro = wro_helpers(out, name, &s);
     let mut list: Vec<Pt> = std::iter::once(Pt { kind: "Wmu".into(), base: "b + n".into(), len: words.to_string(), seq: "fr".into(), regs: None })
         .chain(s.pieces.iter().map(|p| Pt {
             kind: match (p.wide, p.mutable) {
@@ -1998,6 +2010,7 @@ fn caller_drive(out: &Path, name: &str, printed: &str, old: &str) -> Res<(String
     let checked = SPECS.with(|s| if s.borrow().checked.contains(name) { " \"check_asserts\"" } else { "" });
     let fr = Fr { words, bytes, head, m: m.clone(), z: z.clone(), alts, cuts, carve, tac: Some(format!("drive [pel_{name}{list_sp}]{checked} \"arr={}\" \"lem={lems}\" \"ret={}\" \"join={}\"", arrs.join(","), return_pcs(name).iter().map(|p| p.to_string()).collect::<Vec<_>>().join(","), jd.shared.join(","))) };
     let body = build(out, name, printed, Some(fr), None)?;
+    let uses_text = format!("{wro}{uses_text}");
     let rules = flowgen::budget(&sepfacts::unwrapped(&uses_text));
     let text = flowgen::budget(&sepfacts::unwrapped(&format!("{uses_text}{body}")));
     let split = if text.starts_with(&rules) { rules.len() } else { 0 };

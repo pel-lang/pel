@@ -132,6 +132,21 @@ thread_local! {
     static FUEL: Cell<u32> = const { Cell::new(16_000_000) };
 }
 
+pub(crate) enum Hooked {
+    Read(Thm),
+    Keep,
+}
+
+type Reads = fn(&Term) -> Res<Option<Hooked>>;
+
+thread_local! {
+    static READS: Cell<Option<Reads>> = const { Cell::new(None) };
+}
+
+pub(crate) fn reads(hook: Option<Reads>) -> Option<Reads> {
+    READS.replace(hook)
+}
+
 pub fn fuel(n: u32) -> u32 {
     FUEL.with(|f| f.replace(n))
 }
@@ -857,6 +872,19 @@ impl Simp {
             return Err("simp ran out of fuel (the rules may loop)".into());
         }
         self.fuel.set(self.fuel.get() - 1);
+        if let Some(hook) = READS.get() {
+            match hook(t)? {
+                Some(Hooked::Read(th)) if rhs(&th)? != *t => {
+                    let next = rhs(&th)?;
+                    return Ok(Some(match self.norm(&next)? {
+                        Some(rest) => Thm::trans(&th, &rest)?,
+                        None => th,
+                    }));
+                }
+                Some(Hooked::Keep) => return self.inside(t),
+                _ => {}
+            }
+        }
         if let Some(th) = self.branch(t)? {
             return Ok(Some(th));
         }

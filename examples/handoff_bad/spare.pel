@@ -1,0 +1,5 @@
+pub fn bad(b: &mut own [u8], a: &[u8])
+    ensures b[0] == 7
+{
+    push_all::<u8>(&mut own b, a);
+}

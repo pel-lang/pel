@@ -1400,6 +1400,9 @@ def proof_sets(checker, logs, roots, functions, images):
     pattern = runpy.run_path(str(checker))["FILE"]
     sources = {folder.resolve(): name for name, folder in roots.items()}
     expected = {name: dict(proofs=info["proofs"], image=[info["bytes"], images[name]]) for name, info in functions.items()}
+    for name, info in functions.items():
+        if "bodies" in info:
+            expected[name]["bodies"] = info["bodies"]
     require(len(sources) == len(expected) and set(sources.values()) == expected.keys() == images.keys(), "ambiguous proof roots")
     digests = {}
     for implementation in ("go", "py"):
@@ -1428,6 +1431,10 @@ def proof_sets(checker, logs, roots, functions, images):
                         proofs = actual[name]["proofs"]
                         require(file.suffix == ".holproof" and proofs.setdefault(file.stem, match[6]) == match[6],
                                 "inconsistent proof digest from " + implementation)
+                        if "bodies" in expected[name] and file.stem.endswith("_body"):
+                            count = file.stat().st_size
+                            sizes = actual[name].setdefault("bodies", {})
+                            require(sizes.setdefault(file.stem, count) == count, "different body proof size")
             require(pending is None, "unbound image from " + implementation)
         require(actual == expected, "incomplete or changed local proofs or images in " + implementation + " replay")
         digests[implementation] = hashlib.sha256(json.dumps(actual, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -1657,3 +1664,148 @@ def homes(s):
     rejected = checks["evidence"](s, roots["registers"], found)
     return dict(modes=results, independent=replay, proof_sets=digests, chosen=found["chosen"], homes=found["homes"],
                 leaf=found["leaf"], instructions=found["counts"], rejections=rejected)
+
+
+def handoff(s):
+    library = "handoff"
+    owners = {"push_all8", "push_all64", "append8", "append64", "start8", "start64"}
+    checks = runpy.run_path(str(s.share / "hol/handoffcheck.py"))
+    stored = CLIENTS / "handoff.policy"
+    app = s.example("handoff", "handofflib")
+    manifest = json.loads((app / "pel.lib.json").read_bytes())
+    names = {library + "_" + e for e in manifest["exports"]}
+    require(manifest["name"] == library and len(names) == 17 and {library + "_" + e for e in owners} < names,
+            "unexpected handoff library")
+    policy = s.work / "handoff.policy"
+    kit = s.work / "handoff.kit"
+    draft = json.loads(s.run(s.pel, "policy", "--lib", app, "-o", policy, "--jobs", "2", "--json", name="handoff policy"))
+    require(draft["policy_sha256"] == sha(policy) == sha(stored), "handoff policy differs from the stored policy")
+    reviewed = json.loads(policy.read_bytes())["exports"]
+    for name, entry in reviewed.items():
+        export = name.removeprefix(library + "_")
+        output = "space" if export.startswith("start") else "pel__own_b"
+        if export in owners:
+            require(len(entry["owners"]) == 1 and entry["output"] == output
+                    and "pel_main_unique_" + output + "_kept" in entry["theorem_sha256"], "missing owner record for " + name)
+        else:
+            require("owners" not in entry and "pel_main_unique_s" in entry["theorem_sha256"], "unexpected owner record for " + name)
+    built = json.loads(s.run(s.pel, "build", "--lib", app, "--policy", policy, "-o", kit, "--jobs", "2", "--json",
+                             name="build handoff"))
+    require(built["verified"] and built["name"] == library and built["policy_sha256"] == sha(policy)
+            and built["body_sha256"].keys() == names, "incomplete handoff build")
+    header = (kit / (library + ".h")).read_text()
+    require(header.count("size_t b_cap, size_t b_len") == 4 and header.count("size_t space_cap") == 2,
+            "owner names missing from the C header")
+    hosts = s.link(CLIENTS / "handoff.c", kit, library, "handoff-host", CLIENTS / "handoff.rs")
+    checked = s.verify(kit, policy, hosts)
+    require(checked["body_sha256"] == built["body_sha256"] and checked["exports"].keys() == names,
+            "receipt differs from the handoff build")
+    roots = {library + "_" + p.parent.name: p for p in sorted(app.glob("build/library-1/*/*/build"))}
+    require(roots.keys() == names, "missing handoff projects")
+    functions = {}
+    for name, folder in roots.items():
+        export = folder.parent.name
+        body = folder / export
+        report = json.loads((folder / "report.json").read_bytes())
+        require(report["exact"] and not any(report[k] for k in ("given", "free", "open", "assumptions"))
+                and sha(body) == built["body_sha256"][name] and report["linked_bytes"] == body.stat().st_size,
+                "uncertified " + name)
+        facts = (folder / "main_facts.thy").read_text()
+        spare = [x for x in report.get("owner_spare", []) if x.startswith("main: ")]
+        if export in owners:
+            output = reviewed[name]["output"]
+            require(not report["main_fixed"] and len(spare) == 1 and spare[0].startswith("main: free " + output + "[")
+                    and f"theorem pel_main_unique_{output}_kept:" in facts, "owner spare not proved for " + name)
+        else:
+            require(report["main_fixed"] and not spare and "theorem pel_main_unique_s:" in facts, "output not unique for " + name)
+        functions[name] = dict(bytes=body.stat().st_size, proofs={p.stem: sha(p) for p in folder.glob("*.holproof")},
+                               bodies={p.stem: p.stat().st_size for p in folder.glob("*_body.holproof")},
+                               owner=export in owners)
+    count = dual_translations(s, app, len(names))
+    targets = sorted(roots.values())
+    bindings = [item for root in targets for item in
+                ("--image", root / "program.holproof", "program_machine", root / root.parent.name)]
+    logs = s.work / ("independent-" + library)
+    replay = s.run(sys.executable, "-I", "-B", s.share / "hol/checkall.py", "--go", s.bin / "pel-check",
+                   "--py", "all", "--jobs", "2", "--log", logs, *bindings, *targets,
+                   name="independent replay handoff").decode().strip().splitlines()[-1]
+    check_replay("handoff", replay, "all")
+    digests = proof_sets(s.share / "hol/checkall.py", logs, roots, functions, built["body_sha256"])
+    rejected = checks["evidence"](s, library, app, kit, policy)
+    cases = (s.share / "examples/handoff_bad/expected.tsv").read_text().splitlines()
+    bad = s.run("sh", s.share / "hol/handoff_bad.sh", s.bin, s.work / "handoff-bad", name="handoff rejections").decode()
+    require(bad.splitlines() == ["rejected: " + line.split("\t")[0] for line in cases], "handoff rejections differ")
+    result = dict(policy_sha256=sha(policy), c_cases=1523, rust_cases=65536, exports=checked["exports"],
+                  code=built["body_sha256"], proof_sets=digests, functions=functions, translations=count,
+                  independent=replay, rejections=rejected, refused=len(cases),
+                  linked=[dict(platform=x["platform"], sha256=x["sha256"]) for x in checked["linked"]])
+    result["images"] = checks["reject_images"](s, roots["handoff_push_all8"])
+    result["edits"] = handoff_loop(s)
+    return altered_image(s, library, "push_all8", result)
+
+
+def handoff_loop(s):
+    bench = runpy.run_path(str(s.share / "hol/devloop.py"))
+    trial = bench["Trial"](s.work / "handoff-trial", s.bin, int(s.env["PEL_JOBS"]), {})
+    trial.env.update(PEL_FAST="1", PEL_OLD="0", PEL_NO_DIAGNOSE="1")
+    app = application(s, "handoff", "copy8", "lend")
+    source = app / "main.pel"
+    module = app / "push_all.pel"
+    original, body = source.read_text(), module.read_text()
+    binary = app / "build" / app.name
+
+    def run(label, **kwargs):
+        return trial.build(label, app, shape="arm64", **kwargs)
+
+    def confirm(label):
+        build = app / "build"
+        trial.replay(label, app, ("--py", "all", "--image", build / "program.holproof", "program_machine", binary))
+
+    initial = run("lend")
+    callee = "push_all__pel_u8"
+    require({callee + "_body", "push_all8_body", "main_body"} <= initial["proof_sha256"].keys(), "missing handoff bodies")
+    require(run("repeat", PEL_NO_SEARCH="1") == initial, "unstable handoff proof")
+    contract_edit = ("r == a.len(),", "r == a.len(), r <= s.len(),")
+    body_edit = ("if src.len() > b.capacity() - b.len() { return; }",
+                 "if src.len() > b.capacity() - b.len() { return; }\n    if src.len() == 0 { return; }")
+    require(original.count(contract_edit[0]) == 1 and body.count(body_edit[0]) == 1, "ambiguous handoff edit")
+    source.write_text(original.replace(*contract_edit))
+    contract = run("contract")
+    require(contract["code"] == initial["code"] and "program" in trial.rows["contract"]["rebindings"]["kept"],
+            "changed code after a caller postcondition edit")
+    confirm("contract_replay")
+    source.write_text(original)
+    require(run("restore", PEL_NO_SEARCH="1") == initial, "handoff proof did not restore")
+    module.write_text(body.replace(*body_edit))
+    callee_edit = run("callee")
+    require(callee_edit["code"] != initial["code"], "unchanged callee code")
+    module.write_text(body)
+    require(run("undo", PEL_NO_SEARCH="1") == initial, "changed handoff proof after undo")
+    changes = {}
+    for label, edited, expected in [("contract", contract, {"main_body", "main_face", "main_facts"}),
+                                    ("callee", callee_edit, HANDOFF_CALLEE)]:
+        base, changed = initial["proof_sha256"], edited["proof_sha256"]
+        found = {k for k in base if base[k] != changed[k]}
+        require(base.keys() == changed.keys() and found == expected, f"incorrect proof reuse after {label}: {sorted(found)}")
+        changes[label] = sorted(expected)
+    cases = [("caller", source, "push_all8(&mut own b, &a[i..i + 1]);", "push_all8(&mut own b, &a[i..i]);", HANDOFF_REASONS["caller"]),
+             ("result", source, "return b.len();", "return b.len() + 1;", "postcondition does not follow"),
+             ("callee_element", module, "b.try_push(src[i])", "b.try_push(src[0])", HANDOFF_REASONS["callee_element"])]
+    for label, file, old, new, reason in cases:
+        text = file.read_text()
+        require(text.count(old) == 1, "unexpected handoff source for " + label)
+        file.write_text(text.replace(old, new))
+        run(label, reject=reason)
+        name = "main" if file == source else callee
+        require(not (app / "build" / (name + "_body.holproof")).exists()
+                and sha(binary) == initial["code"]["arm64-function"], "stale proof or overwritten image for " + label)
+        file.write_text(text)
+        require(run("fixed_" + label, PEL_NO_SEARCH="1") == initial, "changed proof after repair of " + label)
+    confirm("replay")
+    return dict(lend=initial["code"], callee=callee_edit["code"], changes=changes,
+                rejected={label: reason for label, _, _, _, reason in cases},
+                **{k: row["replay"] for k, row in trial.rows.items() if "replay" in row})
+
+
+HANDOFF_CALLEE = {"push_all__pel_u8_body", "push_all__pel_u8_code", "program"}
+HANDOFF_REASONS = {"caller": "loop invariant is not shown again", "callee_element": "loop invariant is not shown again"}

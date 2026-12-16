@@ -38,6 +38,7 @@ struct Elab {
     ghost: bool,
     labels: Vec<String>,
     typing: bool,
+    lending: Option<(crate::syntax::own::Pass, usize, String)>,
 }
 
 struct Close;
@@ -901,6 +902,40 @@ impl Elab {
             return err(line, format!("{f} is a proof fn and has no value"));
         }
         let slots = callee.slots[..callee.params as usize].to_vec();
+        let owner = slots.iter().position(|(n, _)| crate::syntax::own::param_owner(n).is_some());
+        let name = crate::syntax::instance::template(f);
+        let result = callee.slots.get(callee.params as usize).filter(|_| callee.results > 0).map(|s| s.0.clone()).unwrap_or_default();
+        let takes = crate::syntax::own::takes(&result);
+        let show = |t: &Ty| format!("{t:?}").to_lowercase();
+        use crate::syntax::own::Pass;
+        let typed = |me: &mut Self, k: usize, b: &str| -> Res<()> {
+            if let (Some(a), Some((_, Slot::MutSlice(want)))) = (args.get(k), slots.get(k)) {
+                let (_, got) = me.array(scope, a)?;
+                if got != *want {
+                    return err(line, format!("{b} holds {}, {name} expects {}", show(&got), show(want)));
+                }
+            }
+            Ok(())
+        };
+        match (self.lending.take(), owner) {
+            (Some((Pass::Lend, k, b)), Some(j)) if k == j && !takes => typed(self, k, &b)?,
+            (Some((Pass::Move, k, b)), Some(j)) if k == j && takes => typed(self, k, &b)?,
+            (Some((Pass::Lend, k, b)), Some(j)) if k == j => return err(line, format!("argument {} of {name} takes the owner by value; pass it with move {b}", k + 1)),
+            (Some((Pass::Move, k, b)), Some(j)) if k == j => return err(line, format!("argument {} of {name} borrows the owner; lend it with &mut own {b}", k + 1)),
+            (Some((Pass::Make, k, b)), None) if slots.get(k).is_some_and(|s| crate::syntax::own::makes(&result, &s.0)) => typed(self, k, &b)?,
+            (Some((Pass::Make, k, b)), _) => return err(line, format!("{name} does not make an owner from argument {}, so own {b}[..] cannot be given to it", k + 1)),
+            (Some((Pass::Move, k, b)), _) => return err(line, format!("argument {} of {name} is not own, so {b} cannot be moved into it", k + 1)),
+            (Some((Pass::Lend, k, b)), _) => return err(line, format!("argument {} of {name} is not &mut own, so {b} cannot be lent to it", k + 1)),
+            (None, Some(j)) => {
+                if let (_, Slot::MutSlice(t)) = &slots[j] {
+                    return match takes {
+                        true => err(line, format!("argument {} of {name} is own [{}], call it with move and an owner", j + 1, show(t))),
+                        false => err(line, format!("argument {} of {name} is &mut own [{}], call it with &mut own and an owner", j + 1, show(t))),
+                    };
+                }
+            }
+            (None, None) => {}
+        }
         if slots.len() != args.len() {
             return err(line, format!("{f} takes {} arguments", slots.len()));
         }
@@ -942,7 +977,9 @@ impl Elab {
             let kind = match &s.kind {
                 StmtKind::Let(mutable, name, ty, e) => {
                     let want = ty.as_ref().map(|t| self.value_type(line, t)).transpose()?;
+                    self.lending = crate::syntax::own::passed(name).map(|(how, k, b)| (how, k, b.to_owned()));
                     let (parts, ty) = self.value(&scope, e, want.as_ref(), &mut out)?;
+                    self.lending = None;
                     if want.is_some_and(|w| w != ty) {
                         return err(line, "type annotation does not match the value");
                     }

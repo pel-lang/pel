@@ -335,7 +335,11 @@ fn pick(list: &mut Vec<Pt>, wide: bool, mutable: bool, base: &Val, len: &Val, c:
             Some(v) => v.to_string(),
             None => format!("{} + {}", wrap(&a), wrap(&lt)),
         };
-        pre.push(format!("{{ apply cs_wmu_split3e \"{x}\" \"{n}\" \"{s}\" \"{a}\" \"{lt}\" \"{e}\" >> {{ {LE} | %I% }} }}"));
+        let lem = match p.kind.as_str() {
+            "Wro" => WRO.with(|w| format!("{}wro_split3e", w.borrow())),
+            _ => "cs_wmu_split3e".to_string(),
+        };
+        pre.push(format!("{{ apply {lem} \"{x}\" \"{n}\" \"{s}\" \"{a}\" \"{lt}\" \"{e}\" >> {{ {LE} | %I% }} }}"));
         let mid = Pt { kind: p.kind.clone(), base: format!("{} + 8 * {}", wrap(&x), wrap(&a)), len: lt.clone(), seq: format!("sq_sub {} {} {}", wrap(&s), wrap(&a), wrap(&e)), regs: None };
         let left = Pt { kind: p.kind.clone(), base: x.clone(), len: a.clone(), seq: format!("sq_sub {} 0 {}", wrap(&s), wrap(&a)), regs: None };
         let right = Pt { kind: p.kind.clone(), base: format!("{} + 8 * {}", wrap(&x), wrap(&e)), len: format!("DIFF {} {}", wrap(&n), wrap(&e)), seq: format!("sq_sub {} {} {}", wrap(&s), wrap(&e), wrap(&n)), regs: None };
@@ -390,7 +394,7 @@ pub(crate) fn unsplit(list: &mut Vec<Pt>, splits: &[Split]) -> Result<Vec<String
         let find = |list: &[Pt], b: &str, len: Option<&str>| list.iter().position(|x| x.kind == sp.kind && x.base == b && len.is_none_or(|l| x.len == l));
         let r = find(list, &sp.right, None).ok_or("sep: a split piece is lost")?;
         pull(list, r, &mut pre);
-        if sp.a == "0" && sp.kind != "Wmu" {
+        if sp.a == "0" && !sp.kind.starts_with('W') {
             let m = find(list, &sp.mid, Some(&sp.l)).ok_or("sep: a split piece is lost")?;
             pull(list, m, &mut pre);
             rebase(list, &sp.x, &mut pre);
@@ -411,7 +415,7 @@ pub(crate) fn unsplit(list: &mut Vec<Pt>, splits: &[Split]) -> Result<Vec<String
         pull(list, l, &mut pre);
         let m = find(list, &sp.mid, Some(&sp.l)).ok_or("sep: a split piece is lost")?;
         pull(list, m, &mut pre);
-        let wide = sp.kind == "Wmu";
+        let wide = sp.kind.starts_with('W');
         let mb = match wide {
             true => format!("{} + 8 * {}", wrap(&sp.x), wrap(&sp.a)),
             false => format!("{} + {}", wrap(&sp.x), wrap(&sp.a)),
@@ -419,16 +423,17 @@ pub(crate) fn unsplit(list: &mut Vec<Pt>, splits: &[Split]) -> Result<Vec<String
         rebase(list, &mb, &mut pre);
         lens(list, 2, &mut pre);
         let lem = match sp.kind.as_str() {
-            "Mu" => "cs_mu_join3",
-            "Wmu" => "cs_wmu_join3",
-            _ => "cs_ro_join3",
+            "Mu" => "cs_mu_join3".to_string(),
+            "Wmu" => "cs_wmu_join3".to_string(),
+            "Wro" => WRO.with(|w| format!("{}wro_join3", w.borrow())),
+            _ => "cs_ro_join3".to_string(),
         };
         let sum = parse(&sp.a).add(&parse(&sp.l), 1);
         let al = match sum.as_num() {
             Some(v) => v.to_string(),
             None => format!("{} + {}", wrap(&sp.a), wrap(&sp.l)),
         };
-        if sp.kind != "Wro" && crate::separgs::kept3(list, sp, &al) {
+        if crate::separgs::kept3(list, sp, &al) {
             pre.push(format!("{{ apply {lem}s \"{}\" \"{}\" \"{}\" \"{}\" \"{}\" \"{al}\" >> {{ assumption | {LE} | %I% }} }}", sp.x, sp.n, sp.orig.seq, sp.a, sp.l));
             let _ = (list.remove(0), list.remove(0), list.remove(0));
             list.insert(0, sp.orig.clone());
@@ -738,6 +743,14 @@ pub(crate) fn name_args(regs: &mut [Val], ks: &[usize], site: usize) -> Vec<Stri
 }
 
 thread_local! {
+    static WRO: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+pub(crate) fn set_wro(prefix: &str) {
+    WRO.with(|w| *w.borrow_mut() = prefix.to_string());
+}
+
+thread_local! {
     static ARRAYS: std::cell::RefCell<Vec<(usize, usize, usize)>> = const { std::cell::RefCell::new(vec![]) };
 }
 
@@ -870,6 +883,23 @@ mod tests {
         for pointer in ["p + 8 * k + 1", "p + k", "p + 9 * m + 8 * k", "p + 4"] {
             assert!(selected(true, &[(pointer, false)], true).is_err());
         }
+    }
+
+    #[test]
+    fn wide_reads_split_and_join_with_read_only_lemmas() {
+        set_wro("pel_f_");
+        let mut list = vec![Pt { kind: "Wro".into(), base: "p".into(), len: "n".into(), seq: "s".into(), regs: None }];
+        let pieces = [Piece { mutable: false, wide: true, base: 0, len: 1, seq: "q".into() }];
+        let regs = [Val::T("p + 8 * k".into()), Val::T("m".into())];
+        let (mut pre, mut splits) = (vec![], vec![]);
+        let got = select(&mut list, &pieces, &regs, "callee", &mut pre, &mut splits, true).unwrap();
+        assert_eq!(got[0].kind, "Wro");
+        assert!(pre.iter().any(|l| l.contains("apply pel_f_wro_split3e ")), "{pre:?}");
+        assert!(!pre.iter().any(|l| l.contains("cs_wmu_split3e")));
+        let back = unsplit(&mut list, &splits).unwrap();
+        assert!(back.iter().any(|l| l.contains("apply pel_f_wro_join3s ")), "{back:?}");
+        assert!(!back.iter().any(|l| l.contains("cs_ro_join3")));
+        assert_eq!(list[0].text(), Pt { kind: "Wro".into(), base: "p".into(), len: "n".into(), seq: "s".into(), regs: None }.text());
     }
 
     #[test]

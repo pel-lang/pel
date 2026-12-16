@@ -210,6 +210,103 @@ class StepReview(unittest.TestCase):
                 report(json.dumps(record | invalid), *args, self.expected)
 
 
+class UnboundedReasons(unittest.TestCase):
+    old = "unbounded (compiled: 2 loops: only one loop is counted for now)"
+    new = "unbounded (compiled: a loop in the code that is not the counted loop)"
+
+    @staticmethod
+    def digest(text):
+        return hashlib.sha256(text.encode()).hexdigest()
+
+    @classmethod
+    def form(cls, stored, rows, **update):
+        lock = "# pel approve: main and every trust fn\n" + "".join(f"{k} {cls.digest(t)}\n" for k, _, t, _ in rows)
+        items = [dict(key=k, kind=kind, change="same" if p is None else "changed", sha256=cls.digest(t), text=t, previous=p)
+                 for k, kind, t, p in rows]
+        record = dict(schema="pel-review-1", mode="main-and-trusted", previous_mode="main-and-trusted",
+                      previous_lock_sha256=hashlib.sha256(stored[0]).hexdigest(), proposed_lock_sha256=cls.digest(lock),
+                      assumptions=[], missing_facts=[], changes=sum(p is not None for *_, p in rows), items=items)
+        return json.dumps(record | update)
+
+    def setUp(self):
+        self.facts = [("main.ensures", "contract", "same"), ("main.proved.steps", "fact", self.old),
+                      ("half.proved.stack", "fact", "unbounded (recursion)")]
+        self.stored = StepReview.files([(k, t) for k, _, t in self.facts])
+        self.lock = hashlib.sha256(self.stored[0]).hexdigest()
+
+    def rows(self, changes):
+        return [(k, kind, changes.get(k, t), t if k in changes else None) for k, kind, t in self.facts]
+
+    def check(self, raw, stored=None):
+        return upgrade["reviewed"](raw, self.lock, stored or self.stored)
+
+    def test_changed_reasons(self):
+        for changes in ({"main.proved.steps": self.new}, {"main.proved.steps": self.new, "half.proved.stack": "unbounded (calls)"}):
+            summary, found = self.check(self.form(self.stored, self.rows(changes)))
+            self.assertEqual(summary, dict(mode="main-and-trusted", changes=len(changes), items=3, missing=[], assumptions=[]))
+            self.assertEqual(found, {k: dict(previous=dict((r[0], r[2]) for r in self.facts)[k], candidate=v,
+                                             previous_sha256=self.digest(dict((r[0], r[2]) for r in self.facts)[k]),
+                                             candidate_sha256=self.digest(v)) for k, v in changes.items()})
+        same = self.form(self.stored, self.rows({}))
+        self.assertEqual(self.check(same)[1], {})
+        self.assertEqual(upgrade["reviewed"](same, self.lock), (upgrade["review"](same, self.lock), {}))
+
+    def test_without_option(self):
+        raw = self.form(self.stored, self.rows({"main.proved.steps": self.new}))
+        for check in (lambda: upgrade["review"](raw, self.lock), lambda: upgrade["reviewed"](raw, self.lock)):
+            with self.assertRaisesRegex(ValueError, "explicit review"):
+                check()
+
+    def test_other_changes(self):
+        bounded = StepReview.bound(15)
+        key = "main.proved.steps"
+        stored = StepReview.files([("main.ensures", "same"), (key, bounded), ("half.proved.stack", "unbounded (recursion)")])
+        lock = hashlib.sha256(stored[0]).hexdigest()
+        rows = [("main.ensures", "contract", "same", None), (key, "fact", self.new, bounded),
+                ("half.proved.stack", "fact", "unbounded (recursion)", None)]
+        with self.assertRaisesRegex(ValueError, "explicit review"):
+            upgrade["reviewed"](self.form(stored, rows), lock, stored)
+        steps = {key: self.new}
+        for changes in ({key: bounded}, {key: "unbounded"}, {key: "unbounded ()"}, {key: self.new + " extra"},
+                        {key: "unbounded (a)\n(b)"}, {"main.ensures": "changed"}, {"main.ensures": "changed"} | steps,
+                        {key: "bounded (compiled)"}):
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "explicit review"):
+                self.check(self.form(self.stored, self.rows(changes)))
+        fact = [("main.ensures", "contract", "same"), ("main.exact.result", "fact", self.old)]
+        for facts, changed in ((fact, "main.exact.result"), (self.facts[:1] + [(key, "contract", self.old)], key),
+                               ([("main.proved.steps.extra", "fact", self.old)], "main.proved.steps.extra")):
+            self.facts = facts
+            stored = StepReview.files([(k, t) for k, _, t in facts])
+            self.lock = hashlib.sha256(stored[0]).hexdigest()
+            with self.subTest(facts=facts), self.assertRaisesRegex(ValueError, "explicit review|inconsistent"):
+                self.check(self.form(stored, self.rows({changed: self.new})), stored)
+
+    def test_entries(self):
+        rows = self.rows({"main.proved.steps": self.new})
+        extra = ("other.proved.steps", "fact", self.new, None)
+        added = ("other.proved.steps", "fact", self.new, "unbounded (x)")
+        for changed in (rows[:2], rows + [extra], rows + [added], [rows[1], rows[0], rows[2]], rows[:1] + rows[2:]):
+            with self.subTest(rows=changed), self.assertRaisesRegex(ValueError, "explicit review"):
+                self.check(self.form(self.stored, changed))
+        raw = self.form(self.stored, rows)
+        data = json.loads(raw)
+        wrong = [dict(data, proposed_lock_sha256=self.lock), dict(data, proposed_lock_sha256="0" * 64),
+                 dict(data, changes=2), dict(data, changes=0), dict(data, previous_lock_sha256="0" * 64),
+                 dict(data, mode="all"), dict(data, schema="pel-review-0")]
+        for index, field, value in ((1, "previous", self.new), (1, "previous", "unbounded (other)"), (1, "kind", "contract"),
+                                    (1, "change", "added"), (1, "sha256", self.digest(self.old)), (0, "previous", "same"),
+                                    (0, "text", "other"), (2, "previous", self.facts[2][2])):
+            items = [dict(item) for item in data["items"]]
+            items[index][field] = value
+            wrong.append(dict(data, items=items))
+        for record in wrong:
+            with self.subTest(record=record), self.assertRaises(ValueError):
+                self.check(json.dumps(record))
+        for stored in ((self.stored[0] + b"extra 0\n", self.stored[1]), (self.stored[0], self.stored[1] + b"x")):
+            with self.assertRaises(ValueError):
+                self.check(raw, stored)
+
+
 class RecoveryChecks(unittest.TestCase):
     def test_approvals(self):
         lock = hashlib.sha256(b"approved").hexdigest()
@@ -321,7 +418,8 @@ class RetainedEvidence(unittest.TestCase):
                     proof = data["step_evidence"][role]["projects"][name]
                     self.assertEqual({k + ".proved.steps": v["bound"] for k, v in proof.items()},
                                      {k: v[role] for k, v in item["changes"].items()})
-            self.assertIs(result["review_required"], bool(result["proposed_steps"]))
+            self.assertEqual(result.get("changed_reasons", {}), data.get("changed_reasons", {}))
+            self.assertIs(result["review_required"], bool(result["proposed_steps"] or data.get("changed_reasons")))
             self.assertIs(result["review_required"], data.get("review_required", False))
             self.assertEqual(result["replay"], data["replay"])
             self.assertEqual(result["changed_programs"], data["changed_programs"])
@@ -334,6 +432,35 @@ class RetainedEvidence(unittest.TestCase):
             result.write_text(json.dumps(data | {key: value}))
             with self.assertRaises(ValueError):
                 self.audit["Audit"]({"result.json": result})
+        reasons = dict(changed_reasons={"distinct": {}})
+        for flag in ({}, dict(inspect_unbounded_reasons=False)):
+            result.write_text(json.dumps(data | reasons | flag))
+            with self.assertRaisesRegex(ValueError, "unbounded reason"):
+                self.audit["Audit"]({"result.json": result})
+        result.write_text(json.dumps(data | reasons | dict(inspect_unbounded_reasons=True)))
+        self.audit["Audit"]({"result.json": result})
+
+    def test_reason_text(self):
+        case = UnboundedReasons()
+        case.setUp()
+        key = "main.proved.steps"
+        before = case.form(case.stored, case.rows({}))
+        after = case.form(case.stored, case.rows({key: case.new}))
+        inputs = {"approved.lock": case.lock, "approved.text": hashlib.sha256(case.stored[1]).hexdigest()}
+        inspect = self.audit["proposal"]
+        result = inspect(before, after, inputs, False, True)
+        self.assertEqual(result[2:4], (case.lock, {}))
+        self.assertEqual(result[1]["changes"], 1)
+        self.assertEqual(result[4][key]["candidate"], case.new)
+        self.assertEqual(result[4][key]["previous_sha256"], case.digest(case.old))
+        self.assertEqual(inspect(before, before, inputs, False, True)[4], {})
+        other = case.form(case.stored, case.rows({"main.ensures": "changed"}))
+        bounded = case.form(case.stored, case.rows({key: StepReview.bound(15)}))
+        for args in ((before, after, inputs, False), (before, after, inputs, True), (before, other, inputs, False, True),
+                     (before, bounded, inputs, True, True), (after, after, inputs, False, True),
+                     (before, after, dict(inputs, **{"approved.text": "0" * 64}), False, True)):
+            with self.subTest(args=args), self.assertRaises((ValueError, TypeError)):
+                inspect(*args)
 
     def test_review_text(self):
         def reviewed(n):

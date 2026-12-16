@@ -64,7 +64,7 @@ func (p libraryPolicy) abi() string {
 	return abi
 }
 
-func declarations(params *functionParameters) (string, string) {
+func declarations(params *functionParameters, owners ...ownerRecord) (string, string) {
 	if params == nil {
 		return "const uint8_t *input, size_t length, uint8_t *out, size_t capacity", "input: *const u8, length: usize, out: *mut u8, capacity: usize"
 	}
@@ -79,8 +79,14 @@ func declarations(params *functionParameters) (string, string) {
 			continue
 		}
 		if ty == "usize" {
-			c = append(c, fmt.Sprintf("size_t a%d", i))
-			rust = append(rust, fmt.Sprintf("a%d: usize", i))
+			name := fmt.Sprintf("a%d", i)
+			for _, o := range owners {
+				if o.Length != nil && *o.Length == i {
+					name = o.Name + "_len"
+				}
+			}
+			c = append(c, fmt.Sprintf("size_t %s", name))
+			rust = append(rust, fmt.Sprintf("%s: usize", name))
 			continue
 		}
 		qual, ptr := "const ", "const"
@@ -91,8 +97,14 @@ func declarations(params *functionParameters) (string, string) {
 		if strings.HasSuffix(ty, "[u64]") {
 			bits = 64
 		}
-		c = append(c, fmt.Sprintf("%suint%d_t *a%d, size_t n%d", qual, bits, i, i))
-		rust = append(rust, fmt.Sprintf("a%d: *%s u%d, n%d: usize", i, ptr, bits, i))
+		data, length := fmt.Sprintf("a%d", i), fmt.Sprintf("n%d", i)
+		for _, o := range owners {
+			if o.Storage == i {
+				data, length = o.Name+"_data", o.Name+"_cap"
+			}
+		}
+		c = append(c, fmt.Sprintf("%suint%d_t *%s, size_t %s", qual, bits, data, length))
+		rust = append(rust, fmt.Sprintf("%s: *%s u%d, %s: usize", data, ptr, bits, length))
 	}
 	return strings.Join(c, ", "), strings.Join(rust, ", ")
 }
@@ -105,7 +117,7 @@ func libraryOutputs(p libraryPolicy, codes, x86 []exportCode) map[string][]byte 
 	fmt.Fprintf(&rust, "#[link(name = \"%s\", kind = \"static\")]\nunsafe extern \"C\" {\n", name)
 	for _, c := range codes {
 		export := p.Exports[c.name]
-		cParams, rustParams := declarations(export.Parameters)
+		cParams, rustParams := declarations(export.Parameters, export.Owners...)
 		cType, rustType := "size_t", "usize"
 		if export.Result == "i32" {
 			cType, rustType = "int32_t", "i32"

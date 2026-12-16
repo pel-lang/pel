@@ -26,6 +26,8 @@ mod sepfast;
 mod relevant;
 #[path = "sepgoal.rs"]
 mod sepgoal;
+#[path = "sepregs.rs"]
+mod sepregs;
 
 mod assumptions;
 pub use assumptions::Assumptions;
@@ -129,12 +131,247 @@ fn write_one(c: &Cmd, out: &mut String) {
 
 thread_local! {
     static FAILED: std::cell::RefCell<std::collections::HashSet<(u64, u64)>> = std::cell::RefCell::new(Default::default());
+    static WINNERS: std::cell::RefCell<(u64, std::collections::HashMap<(u64, u64), usize>)> = std::cell::RefCell::new(Default::default());
     static BARE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static BRIEF: std::cell::Cell<u64> = const { std::cell::Cell::new(12) };
 }
 
 pub(crate) fn brief_part(n: u64) -> u64 {
     BRIEF.with(|b| b.replace(n))
+}
+
+pub(crate) fn try_order() -> bool {
+    crate::request::var("PEL_TRY_ORDER").is_ok_and(|v| v == "1")
+}
+
+pub(crate) fn pruning() -> bool {
+    try_order() && sepdrive::driving()
+}
+
+fn shape_key(t: &Term) -> u64 {
+    use std::hash::{Hash, Hasher};
+    fn inner(t: &Term) -> Term {
+        match t.kind() {
+            Kind::App(f, x) if is_const(f, "!") => match x.kind() {
+                Kind::Abs(_, b) => inner(b),
+                _ => t.clone(),
+            },
+            _ => t.clone(),
+        }
+    }
+    fn heads(t: &Term, depth: u32, h: &mut std::collections::hash_map::DefaultHasher) {
+        let (f, args) = crate::syntax::strip_app(t);
+        match f.kind() {
+            Kind::Const(c) => (0u8, c).hash(h),
+            Kind::Var(_) => 1u8.hash(h),
+            Kind::Bound(_) => 2u8.hash(h),
+            Kind::Abs(..) => 3u8.hash(h),
+            Kind::App(..) => 4u8.hash(h),
+        }
+        args.len().hash(h);
+        if depth > 0 {
+            for x in &args {
+                heads(x, depth - 1, h);
+            }
+        }
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    heads(&inner(t), 2, &mut h);
+    h.finish()
+}
+
+fn after_call(t: &Term) -> bool {
+    let mut body = t.clone();
+    let mut bound = false;
+    while let Some((_, b)) = open_quant("!", &body) {
+        body = b;
+        bound = true;
+    }
+    bound && dest_binary("==>", &body).is_some_and(|(a, _)| match crate::syntax::strip_app(&a).0.kind() {
+        Kind::Const(c) => c.starts_with("pel_") && c.contains("_ensures"),
+        _ => false,
+    })
+}
+
+fn deciding(text: &str) -> bool {
+    text.split(|c: char| c.is_whitespace() || "{}|;".contains(c)).filter(|w| !w.is_empty()).all(|w| ["arith", "arith_linear", "diffs", "conjs", "assumption", "norms", ">>", "[WORD_def]"].contains(&w))
+}
+
+fn atoms(t: &Term, out: &mut Vec<Term>) {
+    const OPS: [&str; 22] = ["+", "*", "DIFF", "DIV", "MOD", "<", "<=", "=", "~", "/\\", "\\/", "==>", "!", "?", "SUC", "BIT0", "BIT1", "0", "T", "F", "COND", "EXP"];
+    let (h, args) = crate::syntax::strip_app(t);
+    match h.kind() {
+        Kind::Const(c) if OPS.contains(&&**c) => {}
+        Kind::Const(_) if args.is_empty() => return,
+        Kind::Abs(_, b) => {
+            atoms(b, out);
+        }
+        Kind::Bound(_) => {}
+        _ => {
+            if t.is_closed() && crate::arith::dest_numeral(t).is_none() && !out.contains(t) {
+                out.push(t.clone());
+            }
+        }
+    }
+    for x in &args {
+        atoms(x, out);
+    }
+}
+
+fn atoms_of(t: &Term) -> std::rc::Rc<Vec<Term>> {
+    thread_local! {
+        static ATOMS: std::cell::RefCell<pel_hol::term::FxMap<Term, std::rc::Rc<Vec<Term>>>> = Default::default();
+    }
+    if let Some(a) = ATOMS.with_borrow(|m| m.get(t).cloned()) {
+        return a;
+    }
+    let mut out = vec![];
+    atoms(t, &mut out);
+    let out = std::rc::Rc::new(out);
+    ATOMS.with_borrow_mut(|m| {
+        if m.len() > 100_000 {
+            m.clear();
+        }
+        m.insert(t.clone(), out.clone());
+    });
+    out
+}
+
+fn numeric_fact(t: &Term) -> bool {
+    if let Some((a, b)) = dest_binary("/\\", t) {
+        return numeric_fact(&a) || numeric_fact(&b);
+    }
+    let inner = dest_unary("~", t).unwrap_or_else(|| t.clone());
+    if is_const(&inner, "F") {
+        return true;
+    }
+    match inner.dest_eq() {
+        Some((a, _)) => *a.ty() == crate::arith::num(),
+        None => dest_binary("<", &inner).or_else(|| dest_binary("<=", &inner)).is_some(),
+    }
+}
+
+fn relevant_key(g: &Goal, concl: &Term, text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut reach: std::collections::HashSet<Term> = atoms_of(concl).iter().cloned().collect();
+    let hyps: Vec<(&Term, std::rc::Rc<Vec<Term>>)> = g.asms.iter().filter(|(_, t)| numeric_fact(t)).map(|(_, t)| (t, atoms_of(t))).collect();
+    let mut taken = vec![false; hyps.len()];
+    loop {
+        let mut grew = false;
+        for (i, (_, a)) in hyps.iter().enumerate() {
+            if !taken[i] && (a.is_empty() || a.iter().any(|x| reach.contains(x))) {
+                taken[i] = true;
+                grew = true;
+                reach.extend(a.iter().cloned());
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    concl.hash(&mut h);
+    for (i, (t, _)) in hyps.iter().enumerate() {
+        if taken[i] {
+            t.hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+thread_local! {
+    static HOPELESS: std::cell::RefCell<(u64, std::collections::HashSet<u64>)> = std::cell::RefCell::new(Default::default());
+}
+
+fn numerals(t: &Term) -> Term {
+    thread_local! {
+        static SEEN: std::cell::RefCell<pel_hol::term::FxMap<Term, Term>> = Default::default();
+    }
+    fn go(t: &Term, seen: &mut pel_hol::term::FxMap<Term, Term>) -> Term {
+        let Kind::App(f, x) = t.kind() else { return t.clone() };
+        if let Some(n) = seen.get(t) {
+            return n.clone();
+        }
+        let (nf, nx) = (go(f, seen), go(x, seen));
+        let out = match (nf.kind(), crate::arith::dest_numeral(&nx)) {
+            (Kind::App(op, a), Some(y)) => match (op.kind(), crate::arith::dest_numeral(a)) {
+                (Kind::Const(c), Some(x)) if &**c == "+" => x.checked_add(y),
+                (Kind::Const(c), Some(x)) if &**c == "*" => x.checked_mul(y),
+                _ => None,
+            },
+            _ => None,
+        };
+        let out = match out.and_then(|v| crate::arith::mk_numeral(v).ok()) {
+            Some(n) => n,
+            None if nf == *f && nx == *x => t.clone(),
+            None => Term::app(&nf, &nx).unwrap_or_else(|_| t.clone()),
+        };
+        if seen.len() > 200_000 {
+            seen.clear();
+        }
+        seen.insert(t.clone(), out.clone());
+        out
+    }
+    SEEN.with_borrow_mut(|seen| go(t, seen))
+}
+
+fn numeral_conv(t: &Term) -> Res<Option<Thm>> {
+    let Kind::App(f, x) = t.kind() else { return Ok(None) };
+    if numerals(t) == *t {
+        return Ok(None);
+    }
+    let th = match (numeral_conv(f)?, numeral_conv(x)?) {
+        (None, None) => Thm::refl(t)?,
+        (Some(a), None) => ap_thm(&a, x)?,
+        (None, Some(b)) => ap_term(f, &b)?,
+        (Some(a), Some(b)) => Thm::comb(&a, &b)?,
+    };
+    let now = rhs(&th)?;
+    match crate::arith::eval(&now)? {
+        Some(e) if crate::arith::dest_numeral(&rhs(&e)?).is_some() => Ok(Some(Thm::trans(&th, &e)?)),
+        _ => Ok(Some(th)),
+    }
+}
+
+fn numeral_assumption(g: &Goal) -> Option<Res<Thm>> {
+    let want = numerals(&g.concl);
+    let (_, t) = g.asms.iter().rev().find(|(_, t)| numerals(t) == want)?;
+    Some((|| {
+        let hyp = Thm::assume(t)?;
+        let hyp = match numeral_conv(t)? {
+            Some(eq) => Thm::eq_mp(&eq, &hyp)?,
+            None => hyp,
+        };
+        match numeral_conv(&g.concl)? {
+            Some(eq) => Thm::eq_mp(&sym(&eq)?, &hyp),
+            None => Ok(hyp),
+        }
+    })())
+}
+
+fn sequence(alts: &[&Cmd], won: Option<usize>, light: bool) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..alts.len()).collect();
+    order.sort_by_key(|&i| (light && heavy(alts[i]), Some(i) != won));
+    order
+}
+
+fn stops(e: &str) -> bool {
+    (e.contains("out of time") && !e.starts_with("its own budget ran out")) || e.contains("[given: ") || e.contains("budget in a given proof")
+}
+
+fn joined(eb: String, ea: String, bare: bool, a: &Cmd, g: &Goal) -> String {
+    match eb.split("\n  tried: ").next().unwrap_or("").contains("the address is not") {
+        true if bare => format!("{ea}\n{}", g.show()),
+        true => ea,
+        false if std::env::var("PEL_TRIED").is_ok() && eb.matches("\n  tried: ").count() < 16 => {
+            let what: String = written(std::slice::from_ref(a)).replace('\n', " ").chars().take(70).collect();
+            let why: String = ea.lines().next().unwrap_or("").chars().take(220).collect();
+            let goal: String = crate::syntax::show(&g.concl).chars().take(120).collect();
+            format!("{eb}\n  tried: {what} ... -> {why} [on: {goal}]")
+        }
+        false => eb,
+    }
 }
 
 fn goal_key(g: &Goal) -> u64 {
@@ -596,6 +833,146 @@ impl Context {
         })
     }
 
+    fn attempt(&self, g: &Goal, a: &Cmd, id: u64, k: Next) -> (Res<Thm>, bool, u64) {
+        let from = pel_hol::thm::made();
+        let upto = std::cell::Cell::new(None);
+        let big = heavy(a);
+        let seen = big.then(|| (id, goal_key(g)));
+        let tried = seen.is_some_and(|s| FAILED.with(|f| f.borrow().contains(&s)));
+        let own = (!tried && big && straight(a) && crate::auto::bounded() && !crate::labels::giving()).then(|| (crate::auto::late(), crate::auto::share(3)));
+        let reached = std::cell::Cell::new(false);
+        let brief = !tried && matches!(a, Cmd::Tac(..));
+        BARE.with(|b| b.set(brief));
+        let spent = sepregs::probe();
+        let first = match tried {
+            true => Err("tried before on this goal".to_string()),
+            false => self.step(g, a, &mut |sub| {
+                reached.set(true);
+                if upto.get().is_none() {
+                    upto.set(Some(pel_hol::thm::made()));
+                }
+                match &own {
+                    Some((_, limit)) => limit.outside(|| k(sub)),
+                    None => k(sub),
+                }
+            }),
+        };
+        let first = match own {
+            Some((was, limit)) => {
+                limit.end();
+                match first {
+                    Err(e) if e.contains("out of time") && !was && limit.outer_open() => {
+                        crate::auto::revive();
+                        Err(format!("its own budget ran out: {e}"))
+                    }
+                    other => other,
+                }
+            }
+            None => first,
+        };
+        if first.as_ref().is_err_and(|e| !reached.get() && !e.contains("out of time") && !e.contains("budget")) && !tried && !labelled(a) {
+            if let Some(seen) = seen {
+                FAILED.with(|f| f.borrow_mut().insert(seen));
+            }
+        }
+        BARE.with(|b| b.set(false));
+        if first.is_err() {
+            sepregs::wasted(&spent);
+        }
+        let cost = upto.get().unwrap_or_else(pel_hol::thm::made) - from;
+        (first, brief && !reached.get(), cost)
+    }
+
+    fn or_chain(&self, g: &Goal, cmd: &Cmd, m: usize, k: Next) -> Option<Res<Thm>> {
+        let mut nodes: Vec<(u64, &Cmd, &Cmd)> = vec![];
+        let mut at = cmd;
+        while let Cmd::Or(a, b, id) = at {
+            nodes.push((*id, a, b));
+            at = b;
+        }
+        let mut alts: Vec<&Cmd> = nodes.iter().map(|n| n.1).collect();
+        alts.push(at);
+        if alts.iter().any(|c| nested(c)) {
+            return None;
+        }
+        let n = alts.len();
+        let key = (nodes[0].0, shape_key(&g.concl));
+        let serial = crate::request::serial();
+        let won = WINNERS.with_borrow_mut(|(at, w)| {
+            if *at != serial {
+                *at = serial;
+                w.clear();
+            }
+            w.get(&key).copied()
+        });
+        let order = sequence(&alts, won, after_call(&g.concl));
+        let mut errs: Vec<(String, bool)> = vec![(String::new(), false); n];
+        let mut lost_work = 0;
+        for &i in &order {
+            crate::cert::reset(m);
+            for _ in 0..i {
+                crate::cert::took(1);
+            }
+            if i + 1 < n {
+                crate::cert::took(0);
+            }
+            let start = std::time::Instant::now();
+            let (r, bare, cost) = match nodes.get(i) {
+                Some(&(id, a, _)) => self.attempt(g, a, id, k),
+                None => {
+                    let from = pel_hol::thm::made();
+                    let upto = std::cell::Cell::new(None);
+                    let r = self.step(g, alts[i], &mut |sub| {
+                        if upto.get().is_none() {
+                            upto.set(Some(pel_hol::thm::made()));
+                        }
+                        k(sub)
+                    });
+                    (r, false, upto.get().unwrap_or_else(pel_hol::thm::made) - from)
+                }
+            };
+            match r {
+                Ok(th) => {
+                    for &(id, a, b) in &nodes[..i] {
+                        took(id, 1, a, b, g);
+                    }
+                    if let Some(&(id, a, b)) = nodes.get(i) {
+                        took(id, 0, a, b, g);
+                    }
+                    if lost_work > cost {
+                        WINNERS.with_borrow_mut(|(_, w)| w.insert(key, i));
+                    }
+                    return Some(Ok(th));
+                }
+                Err(e) => {
+                    crate::cert::reset(m);
+                    if let Some(&(id, ..)) = nodes.get(i) {
+                        lost(id, start.elapsed().as_secs_f64());
+                    }
+                    let e = match bare && (stops(&e) || crate::quick::fast() && crate::quick::fatal(&e)) {
+                        true => format!("{e}\n{}", g.show()),
+                        false => e,
+                    };
+                    if stops(&e) {
+                        return Some(Err(e));
+                    }
+                    if crate::quick::fast() && crate::quick::fatal(&e) {
+                        crate::quick::stop(&e);
+                        return Some(Err(e));
+                    }
+                    lost_work += cost;
+                    errs[i] = (e, bare);
+                }
+            }
+        }
+        let mut err = std::mem::take(&mut errs[n - 1].0);
+        for i in (0..n - 1).rev() {
+            let (ea, bare) = std::mem::take(&mut errs[i]);
+            err = joined(err, ea, bare, alts[i], g);
+        }
+        Some(Err(err))
+    }
+
     fn step(&self, g: &Goal, cmd: &Cmd, k: Next) -> Res<Thm> {
         if let Some(e) = crate::quick::stopped() {
             return Err(e);
@@ -607,46 +984,17 @@ impl Context {
                 match crate::cert::pick()? {
                     Some(0) => return self.step(g, a, k).inspect_err(|_| crate::cert::reset(m)),
                     Some(_) => return self.step(g, b, k).inspect_err(|_| crate::cert::reset(m)),
-                    None => crate::cert::took(0),
+                    None => {}
                 }
+                if try_order() && sepdrive::driving() {
+                    if let Some(r) = self.or_chain(g, cmd, m, k) {
+                        return r;
+                    }
+                }
+                crate::cert::took(0);
                 let start = std::time::Instant::now();
-                let big = heavy(a);
-                let seen = big.then(|| (*id, goal_key(g)));
-                let tried = seen.is_some_and(|s| FAILED.with(|f| f.borrow().contains(&s)));
-                let own = (!tried && big && straight(a) && crate::auto::bounded() && !crate::labels::giving()).then(|| (crate::auto::late(), crate::auto::share(3)));
-                let reached = std::cell::Cell::new(false);
-                let brief = !tried && matches!(**a, Cmd::Tac(..));
-                BARE.with(|b| b.set(brief));
-                let first = match tried {
-                    true => Err("tried before on this goal".to_string()),
-                    false => self.step(g, a, &mut |sub| {
-                        reached.set(true);
-                        match &own {
-                            Some((_, limit)) => limit.outside(|| k(sub)),
-                            None => k(sub),
-                        }
-                    }),
-                };
-                let first = match own {
-                    Some((was, limit)) => {
-                        limit.end();
-                        match first {
-                            Err(e) if e.contains("out of time") && !was && limit.outer_open() => {
-                                crate::auto::revive();
-                                Err(format!("its own budget ran out: {e}"))
-                            }
-                            other => other,
-                        }
-                    }
-                    None => first,
-                };
-                if first.as_ref().is_err_and(|e| !reached.get() && !e.contains("out of time") && !e.contains("budget")) && !tried && !labelled(a) {
-                    if let Some(seen) = seen {
-                        FAILED.with(|f| f.borrow_mut().insert(seen));
-                    }
-                }
-                BARE.with(|b| b.set(false));
-                let full = |e: String| match brief && !reached.get() {
+                let (first, bare, _) = self.attempt(g, a, *id, k);
+                let full = |e: String| match bare {
                     true => format!("{e}\n{}", g.show()),
                     false => e,
                 };
@@ -660,7 +1008,7 @@ impl Context {
                             eprintln!("ALT {} | {} | {goal}", &text[at..(at + 40).min(text.len())], ea.lines().next().unwrap_or("").chars().take(200).collect::<String>());
                         }
                     }
-                    if (ea.contains("out of time") && !ea.starts_with("its own budget ran out")) || ea.contains("[given: ") || ea.contains("budget in a given proof") {
+                    if stops(&ea) {
                         return Err(full(ea));
                     }
                     if crate::quick::fast() && crate::quick::fatal(&ea) {
@@ -669,16 +1017,7 @@ impl Context {
                         return Err(ea);
                     }
                     crate::cert::took(1);
-                    self.step(g, b, k).inspect(|_| took(*id, 1, a, b, g)).inspect_err(|_| crate::cert::reset(m)).map_err(|eb| match eb.split("\n  tried: ").next().unwrap_or("").contains("the address is not") {
-                        true => full(ea),
-                        false if std::env::var("PEL_TRIED").is_ok() && eb.matches("\n  tried: ").count() < 16 => {
-                            let what: String = written(std::slice::from_ref(a)).replace('\n', " ").chars().take(70).collect();
-                            let why: String = ea.lines().next().unwrap_or("").chars().take(220).collect();
-                            let goal: String = crate::syntax::show(&g.concl).chars().take(120).collect();
-                            format!("{eb}\n  tried: {what} ... -> {why} [on: {goal}]")
-                        }
-                        false => eb,
-                    })
+                    self.step(g, b, k).inspect(|_| took(*id, 1, a, b, g)).inspect_err(|_| crate::cert::reset(m)).map_err(|eb| joined(eb, ea, bare, a, g))
                 })
             }
             Cmd::Block(b) => self.run(g, b).and_then(|t| pel_hol::trace::seal(&t)),
@@ -1174,9 +1513,33 @@ impl Context {
     }
 
     fn script(&self, g: &Goal, concl: &Term, text: &str) -> Res<Thm> {
+        let key = (pruning() && deciding(text) && !crate::cert::replaying()).then(|| relevant_key(g, concl, text));
+        if let Some(key) = key {
+            let serial = crate::request::serial();
+            let known = HOPELESS.with_borrow_mut(|(at, set)| {
+                if *at != serial {
+                    *at = serial;
+                    set.clear();
+                }
+                set.contains(&key)
+            });
+            if known {
+                return Err("arith cannot prove this".into());
+            }
+        }
+        let r = self.script_run(g, concl, text);
+        if let (Some(key), Err(e)) = (key, &r) {
+            if !e.contains("out of time") && !e.contains("budget") {
+                HOPELESS.with_borrow_mut(|(_, set)| set.insert(key));
+            }
+        }
+        r
+    }
+
+    fn script_run(&self, g: &Goal, concl: &Term, text: &str) -> Res<Thm> {
         let cmds = parsed(text)?;
         let goal = Goal { asms: g.asms.clone(), concl: concl.clone() };
-        crate::fragments::script(&goal, text, || crate::cert::aside(&goal, text, &mut || self.run(&goal, &cmds.commands)))
+        sepregs::guard(|| crate::fragments::script(&goal, text, || crate::cert::aside(&goal, text, &mut || self.run(&goal, &cmds.commands))))
     }
 
     fn word_fact(&self, g: &Goal, state: &Term) -> Res<Option<Vec<Thm>>> {
@@ -1636,9 +1999,42 @@ impl Context {
     }
 
     fn tactic(&self, g: &Goal, name: &str, args: &[Arg], k: Next) -> Res<Thm> {
+        let swap = matches!(name, "simp" | "simp_all" | "simp_at" | "simp_hyp")
+            && args.iter().any(|a| matches!(a, Arg::List(l) if l.iter().any(|x| x == "UPDATE_def")))
+            && sepregs::on()
+            && sepdrive::driving()
+            && self.thms.contains_key("upd_read");
+        if swap && self.reads_on()? {
+            let args: Vec<Arg> = args.iter().map(|a| match a {
+                Arg::List(l) if !l.iter().any(|x| x == "upd_read") => Arg::List(l.iter().cloned().chain(["upd_read".to_string()]).collect()),
+                other => other.clone(),
+            }).collect();
+            let was = crate::simp::reads(Some(sepregs::read_hook));
+            let r = self.tactic_labelled(g, name, &args, &mut |sub| {
+                let inner = crate::simp::reads(was);
+                let r = k(sub);
+                crate::simp::reads(inner);
+                r
+            });
+            crate::simp::reads(was);
+            return r;
+        }
+        self.tactic_labelled(g, name, args, k)
+    }
+
+    fn tactic_labelled(&self, g: &Goal, name: &str, args: &[Arg], k: Next) -> Res<Thm> {
         if std::env::var("PEL_TAC_START").is_ok() {
             eprintln!("tac> {name} {} |- {}", args.iter().take(1).map(|a| format!("{a:?}").chars().take(60).collect::<String>()).collect::<String>(), crate::syntax::show_short(&g.concl, 400).chars().take(std::env::var("PEL_TAC_START").ok().and_then(|v| v.parse::<usize>().ok()).filter(|n| *n > 1).unwrap_or(160)).collect::<String>());
         }
+        if crate::stats::on() {
+            let upd = args.iter().any(|a| matches!(a, Arg::List(l) if l.iter().any(|x| x == "UPDATE_def" || x == "upd_read")));
+            let label = if upd { format!("{name}+U") } else { name.to_string() };
+            return sepregs::tac(&label, || self.tactic_traced(g, name, args, k));
+        }
+        self.tactic_traced(g, name, args, k)
+    }
+
+    fn tactic_traced(&self, g: &Goal, name: &str, args: &[Arg], k: Next) -> Res<Thm> {
         let Ok(want) = std::env::var("PEL_TAC_TRACE") else { return self.tactic_do(g, name, args, k) };
         if !want.split(',').any(|w| w == name || w == "all") {
             return self.tactic_do(g, name, args, k);
@@ -2368,7 +2764,10 @@ impl Context {
             }
             ("assumption", []) => match g.asms.iter().find(|(_, t)| *t == g.concl) {
                 Some((_, t)) => Thm::assume(t),
-                None => Err("no assumption matches".into()),
+                None => match pruning() {
+                    true => numeral_assumption(g).unwrap_or_else(|| Err("no assumption matches".into())),
+                    false => Err("no assumption matches".into()),
+                },
             },
             ("same", []) => {
                 let want = beta_norm(&g.concl)?;
@@ -2637,7 +3036,12 @@ impl Context {
             }
             ("direct", args) => self.direct(g, &list(args)),
             ("symex", args) => self.symex(g, &list(args), k),
-            ("drive", args) => self.drive(g, args, k),
+            ("drive", args) => {
+                let from = pel_hol::thm::made();
+                let th = self.drive(g, args, k);
+                sepregs::tally("rc drive", from);
+                th
+            }
             ("sep_close", [Arg::List(names)]) => self.sep_close(g, names),
             ("insts", []) => self.insts(g),
             ("frames", []) => self.frames(g),
@@ -4367,4 +4771,67 @@ fn adding_a_simplification_rule_replaces_only_future_indexes() -> Res<()> {
     assert_eq!(rhs(&new.conv(&input)?)?, term("T")?);
     assert_eq!(rhs(&old.conv(&input)?)?, term("F")?);
     Ok(())
+}
+
+#[cfg(test)]
+mod order_tests {
+    use super::*;
+
+    fn chain(text: &str) -> Vec<Cmd> {
+        let parsed = parsed(text).unwrap();
+        let mut at = parsed.commands[0].clone();
+        let mut out = vec![];
+        while let Cmd::Or(a, b, _) = at {
+            out.push(*a);
+            at = *b;
+        }
+        out.push(at);
+        out
+    }
+
+    #[test]
+    fn light_alternatives_come_first_and_the_winner_leads_its_group() {
+        let alts = chain("assumption | auto | arith | { simp []; meson } | { diffs; arith }");
+        let refs: Vec<&Cmd> = alts.iter().collect();
+        assert_eq!(sequence(&refs, None, true), vec![0, 2, 4, 1, 3]);
+        assert_eq!(sequence(&refs, Some(4), true), vec![4, 0, 2, 1, 3]);
+        assert_eq!(sequence(&refs, Some(3), true), vec![0, 2, 4, 3, 1]);
+        assert_eq!(sequence(&refs, None, false), vec![0, 1, 2, 3, 4]);
+        assert_eq!(sequence(&refs, Some(3), false), vec![3, 0, 1, 2, 4]);
+        let plain = chain("assumption | arith");
+        let refs: Vec<&Cmd> = plain.iter().collect();
+        assert_eq!(sequence(&refs, None, true), vec![0, 1]);
+    }
+
+    #[test]
+    fn only_quantified_implications_from_an_ensures_go_light_first() {
+        let p = Term::var("p", Type::bool()).unwrap();
+        pel_hol::thm::define("pel_f_ensures", &Term::abs(&p, &term("T").unwrap()).unwrap()).unwrap();
+        assert!(after_call(&term("!p. pel_f_ensures p ==> p").unwrap()));
+        assert!(after_call(&term("!p q. pel_f_ensures p ==> q ==> p").unwrap()));
+        assert!(!after_call(&term("pel_f_ensures p ==> p").unwrap()));
+        assert!(!after_call(&term("!p. p ==> pel_f_ensures p").unwrap()));
+        assert!(!after_call(&term("!p. p /\\ pel_f_ensures p").unwrap()));
+    }
+
+    #[test]
+    fn goal_shapes_ignore_binders_and_deep_terms() {
+        let a = term("!x. x + 1 = 1 ==> x < 2").unwrap();
+        let b = term("!y. !z. y = 1 ==> y < 2").unwrap();
+        let c = term("!x. x + 1 = 1 /\\ x < 2").unwrap();
+        let d = term("!y. !z. y + z = 1 ==> y < 2").unwrap();
+        assert_eq!(shape_key(&a), shape_key(&d));
+        assert_ne!(shape_key(&a), shape_key(&b));
+        assert_ne!(shape_key(&a), shape_key(&c));
+    }
+
+    #[test]
+    fn errors_join_like_the_nested_alternatives() {
+        let a = chain("arith")[0].clone();
+        let g = Goal { asms: Default::default(), concl: term("T").unwrap() };
+        assert_eq!(joined("last".into(), "first".into(), false, &a, &g), "last");
+        assert_eq!(joined("the address is not known".into(), "first".into(), false, &a, &g), "first");
+        assert!(joined("the address is not known".into(), "first".into(), true, &a, &g).starts_with("first\n"));
+        assert!(stops("out of time") && !stops("its own budget ran out: out of time") && stops("x [given: y]"));
+    }
 }

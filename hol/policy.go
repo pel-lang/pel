@@ -29,6 +29,7 @@ type policy struct {
 	Output       string              `json:"output"`
 	Parameters   *functionParameters `json:"parameters,omitempty"`
 	Result       string              `json:"result,omitempty"`
+	Owners       []ownerRecord       `json:"owners,omitempty"`
 	State        string              `json:"state,omitempty"`
 	Model        string              `json:"model_sha256"`
 	X86          string              `json:"x86_64_model_sha256,omitempty"`
@@ -247,6 +248,7 @@ type requirements struct {
 	serve, file, stream, region, atomic               bool
 	state                                             string
 	x86                                               []byte
+	spare                                             []string
 }
 
 func abstractLaw() {
@@ -296,6 +298,7 @@ func checkedPolicy(image []byte, output string, axioms map[string]bool, requeste
 	claims := []string{"program_machine_code", "program_sized"}
 	var stack uint64
 	var parameters *functionParameters
+	var owners []ownerRecord
 	if requested.stream {
 		stack = stackBytes(theorem(entry))
 		need(thaw(theorem("program_contract"))[0] == streamContract(stack), "unexpected stream calling convention")
@@ -305,7 +308,14 @@ func checkedPolicy(image []byte, output string, axioms map[string]bool, requeste
 	} else {
 		stack = stackBytes(theorem("program_machine_code"))
 		parameters = provedParameters(stack)
-		claims = append(claims, parameters.uniqueness(output, requested.state)...)
+		if len(requested.spare) == 0 {
+			claims = append(claims, parameters.uniqueness(output, requested.state)...)
+		} else {
+			need(requested.function && !requested.abstract && len(requested.x86) == 0, "owners need a concrete ARM64 function")
+			var more []string
+			more, owners = parameters.ownedUniqueness(output, requested.state, requested.spare)
+			claims = append(claims, more...)
+		}
 	}
 	result := ""
 	if _, ok := named["program_i32"]; ok {
@@ -396,7 +406,7 @@ func checkedPolicy(image []byte, output string, axioms map[string]bool, requeste
 		contractNames = append(contractNames, "program_ensures")
 		claims = append(claims, "program_start", "linux_made", "linux_sized", entry)
 	}
-	p := policy{Format: format, Output: output, Parameters: parameters, Result: result, Stack: stack, State: requested.state, Claims: map[string]string{}, Review: map[string]string{}}
+	p := policy{Format: format, Output: output, Parameters: parameters, Result: result, Owners: owners, Stack: stack, State: requested.state, Claims: map[string]string{}, Review: map[string]string{}}
 	for name := range axioms {
 		p.Axioms = append(p.Axioms, name)
 	}
@@ -502,6 +512,7 @@ func (p policy) require(got policy) {
 	need(p.Format == got.Format && p.Output == got.Output && p.State == got.State, "unexpected policy format or output")
 	need(bytes.Equal(encoded(p.Parameters), encoded(got.Parameters)), "function parameters differ from policy")
 	need(p.Result == got.Result, "function result type differs from policy")
+	need(bytes.Equal(encoded(p.Owners), encoded(got.Owners)), "owner records differ from policy")
 	need(p.Model == got.Model, "machine model differs from policy")
 	need(p.X86 == got.X86, "x86-64 model differs from policy")
 	need(sameBound(p.XStack, got.XStack), "x86-64 stack requirement differs from policy")

@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 mkdir -p build
 export PEL_CHECK_READS=1
 go test hol/check.go hol/check_test.go
+go test hol/check.go hol/policy.go hol/abi.go hol/delivery.go hol/library.go hol/artifact.go hol/owner_test.go
 python3 -I -B hol/test_devloop.py
 python3 -I -B hol/test_runbench.py
 python3 -I -B hol/test_upgrade.py
@@ -15,8 +16,11 @@ python3 -I -B hol/test_candidate.py
 python3 -I -B hol/test_boundary.py
 python3 -I -B hol/test_sampling.py
 python3 -I -B hol/test_editloop.py
+python3 -I -B hol/test_loopmix.py
+python3 -I -B hol/test_frames.py
 python3 -I -B hol/test_library.py
 python3 -I -B hol/test_resize.py
+python3 -I -B hol/test_ownership.py
 python3 -I -B hol/test_access.py
 
 modules_and_cpu() {

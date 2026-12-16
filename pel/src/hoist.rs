@@ -6,7 +6,7 @@ fn float(f: &str) -> bool {
 
 pub(crate) fn has_call(e: &Expr) -> bool {
     match &e.kind {
-        ExprKind::Call(f, args) if float(f) || f == "#capacity" => args.iter().any(has_call),
+        ExprKind::Call(f, args) if float(f) || f == "#capacity" || f == "#store" => args.iter().any(has_call),
         ExprKind::Call(..) => true,
         ExprKind::Len(a) | ExprKind::Not(a) | ExprKind::Neg(a) | ExprKind::Cast(a, _) => has_call(a),
         ExprKind::Index(a, b) | ExprKind::Bin(_, a, b) => has_call(a) || has_call(b),
@@ -17,7 +17,7 @@ pub(crate) fn has_call(e: &Expr) -> bool {
 
 fn lift(e: &mut Expr, top: bool, n: &mut usize, out: &mut Vec<Stmt>) {
     match &mut e.kind {
-        ExprKind::Call(f, args) if float(f) || f == "#capacity" => {
+        ExprKind::Call(f, args) if float(f) || f == "#capacity" || f == "#store" => {
             for a in args.iter_mut() {
                 lift(a, false, n, out);
             }

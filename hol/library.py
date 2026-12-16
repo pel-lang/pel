@@ -285,7 +285,7 @@ def retained_build(app, pel, call):
 
 
 def build_environment(source, fast):
-    env = {k: v for k, v in source.items() if not k.startswith("PEL_") or k in ("PEL_CACHE", "PEL_JOBS")}
+    env = {k: v for k, v in source.items() if not k.startswith("PEL_") or k in ("PEL_CACHE", "PEL_JOBS", "PEL_REG_CACHE", "PEL_TRY_ORDER")}
     if "PEL_CACHE" in env:
         env["PEL_CACHE"] = str(Path(env["PEL_CACHE"]).resolve())
     env.setdefault("PEL_JOBS", "2")
@@ -359,7 +359,7 @@ def execute(args, root, out, work):
             call(pel, "approve", app, "--expect", proposal["proposed_lock_sha256"])
             call(pel, "build", app, approved=True)
             report = parse(call(pel, "report", app, "--json", approved=True))
-        require(report["shape"] == "function" and report["exact"] and report["main_fixed"] and not report["free"]
+        require(report["shape"] == "function" and report["exact"] and (report["main_fixed"] or any(x.startswith("main: free ") for x in report.get("owner_spare", []))) and not report["free"]
                 and not report["open"] and not report["assumptions"], f"{export} needs an exact function contract")
         work_by_export[name + "_" + export] = proof_work(before, app)
         return app, round(time.monotonic() - then, 3)

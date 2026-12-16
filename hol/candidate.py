@@ -386,7 +386,8 @@ def review(paths, pins, policy, *, rebuild=None, rebuild_pin=None):
     report = dict(schema="pel-candidate-evidence-1", scope="internal-linux-arm64-batch", publication_authorized=False,
                 manifests=pins, policy_sha256=policy, candidate=candidate,
                 upgrade={k: migration[k] for k in ("measurements", "projects", "replay", "changed_programs",
-                                                   "review_required")} | changes,
+                                                   "review_required")} | changes
+                | {k: migration[k] for k in ("changed_reasons",) if migration[k]},
                 withdrawal=summary)
     if rebuild is not None:
         report["rebuild"] = rebuild_summary(rebuild, rebuild_pin, sources["candidate"])

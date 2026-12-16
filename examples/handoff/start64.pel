@@ -1,0 +1,9 @@
+pub fn start64(space: &mut [u64], src: &[u64]) -> (b: own space)
+    ensures
+        src.len() <= space.len() ==> b.len() == src.len(),
+        src.len() > space.len() ==> b.len() == 0,
+        forall j in 0..b.len(): b[j] == src[j]
+{
+    let b = start_copy::<u64>(own space[0..space.len()], src);
+    return b;
+}

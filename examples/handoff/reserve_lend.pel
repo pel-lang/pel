@@ -1,0 +1,14 @@
+pub fn reserve_lend<T>(s: &mut [T], src: &[T]) -> (r: usize)
+    ensures
+        src.len() <= s.len() ==> r == src.len(),
+        src.len() > s.len() ==> r == 0,
+        forall j in 0..r: s[j] == src[j],
+        forall j in r..s.len(): s[j] == old(s)[j]
+{
+    with mut b = s.buffer(0, 0) {
+        if b.try_reserve(src.len()) {
+            push_all::<T>(&mut own b, src);
+        }
+        return b.len();
+    } else { return 0; }
+}

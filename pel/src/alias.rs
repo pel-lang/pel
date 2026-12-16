@@ -126,6 +126,15 @@ impl Env {
                     _ => bin(line, "-", end.clone(), p.lo.clone()),
                 });
             }
+            ExprKind::Call(f, args) if f == "#store" => {
+                let [Expr { kind: ExprKind::Var(x), .. }] = args.as_slice() else {
+                    return Err(format!("line {line}: a loan needs an owner name"));
+                };
+                self.visible(line, x)?;
+                let p = self.find(x).filter(|p| p.write).ok_or_else(|| format!("line {line}: missing storage for {x}"))?;
+                let end = p.reserved.as_ref().ok_or_else(|| format!("line {line}: {x} is not a buffer"))?;
+                ExprKind::Part(p.base.clone(), Box::new(p.lo.clone()), Box::new(end.clone()), true)
+            }
             ExprKind::Len(a) => match &a.kind {
                 ExprKind::Var(x) if self.find(x).is_some() => {
                     let p = self.find(x).ok_or("alias")?;

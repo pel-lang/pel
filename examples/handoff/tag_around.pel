@@ -1,0 +1,19 @@
+pub fn tag_around<T>(s: &mut [T], a: &[T], tag: T, mark: usize) -> (r: usize)
+    requires a.len() + 2 <= s.len()
+    ensures
+        mark != 0 ==> r == a.len() + 2 && s[0] == tag && forall j in 0..a.len(): s[j + 1] == a[j],
+        mark == 0 ==> r == a.len() + 1 && forall j in 0..a.len(): s[j] == a[j],
+        s[r - 1] == tag,
+        forall j in r..s.len(): s[j] == old(s)[j]
+{
+    let mut k = a.len() + 1;
+    if mark != 0 { k = a.len() + 2; }
+    with mut b = s.buffer(0, k) {
+        if mark != 0 {
+            if b.try_push(tag) { }
+        }
+        push_all::<T>(&mut own b, a);
+        if b.try_push(tag) { }
+        return b.len();
+    } else { return 0; }
+}

@@ -396,7 +396,9 @@ impl Context {
                     return Ok(th);
                 }
             }
-            crate::stats::add(&format!("sep vc facts={:03}", sub.asms.len()), std::time::Duration::ZERO);
+            if crate::stats::on() {
+                crate::stats::add(&format!("sep vc facts={:03}", sub.asms.len()), std::time::Duration::ZERO);
+            }
             k(sub)
         })?;
         Thm::eq_mp(&sym(&eq)?, &th)

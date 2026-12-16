@@ -2642,9 +2642,14 @@ fn linear_do(goal: &Term, facts: &[Thm], deep: u8) -> Res<Thm> {
     if facts.len() > 24 && deep == 2 {
         let narrow = MARK.with(|m| m.borrow().is_some());
         let mut last = 0;
+        let (mut closed, mut plain) = (false, false);
         for hops in [2, 4, usize::MAX] {
             let Some(few) = near(goal, facts, hops) else { break };
-            if few.len() == last || few.len() == facts.len() {
+            if few.len() == last {
+                closed = plain;
+                break;
+            }
+            if few.len() == facts.len() {
                 break;
             }
             last = few.len();
@@ -2652,10 +2657,16 @@ fn linear_do(goal: &Term, facts: &[Thm], deep: u8) -> Res<Thm> {
                 Ok(th) => return Ok(th),
                 Err(e) if narrow && (hops == 4 || few.len() > 60) => return Err(e),
                 Err(e) if narrow && hops == usize::MAX => return Err(e),
-                Err(_) => {}
+                Err(e) => {
+                    plain = e == "arith cannot prove this";
+                    closed = hops == usize::MAX && plain;
+                }
             }
         }
         if narrow && last > 0 {
+            return Err("arith cannot prove this".into());
+        }
+        if closed && crate::tactic::pruning() {
             return Err("arith cannot prove this".into());
         }
     }

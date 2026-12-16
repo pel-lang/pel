@@ -1,0 +1,10 @@
+pub fn append<T>(b: own [T], src: &[T]) -> (c: own b)
+    ensures
+        b.len() + src.len() <= b.capacity() ==> c.len() == b.len() + src.len(),
+        b.len() + src.len() > b.capacity() ==> c.len() == b.len(),
+        forall j in 0..b.len(): c[j] == b[j],
+        forall j in b.len()..c.len(): c[j] == src[j - b.len()]
+{
+    push_all::<T>(&mut own b, src);
+    return b;
+}

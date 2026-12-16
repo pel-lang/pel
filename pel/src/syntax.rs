@@ -275,6 +275,8 @@ fn nested(e: &Expr, names: &[(String, String)]) -> Expr {
 mod arena;
 #[path = "layout.rs"]
 mod layout;
+#[path = "own.rs"]
+pub(crate) mod own;
 pub use layout::describe as describe_layouts;
 #[path = "instance.rs"]
 pub(crate) mod instance;
@@ -344,6 +346,8 @@ struct Parser {
     imports: Vec<String>,
     structs: crate::flat::Structs,
     consts: Vec<(String, i128)>,
+    owned: Vec<(String, String, u32, bool)>,
+    owner_result: Option<(String, String, u32)>,
 }
 
 pub struct Hint {
@@ -887,7 +891,7 @@ impl Parser {
             instance: Default::default(), toks: tokens(src)?, pos: 0,
             layouts: LAYOUTS.with(|t| t.borrow().clone()),
             declared_layouts: Default::default(), accesses: Default::default(),
-            imports: vec![], structs: vec![], consts: vec![],
+            imports: vec![], structs: vec![], consts: vec![], owned: vec![], owner_result: None,
         })
     }
 
@@ -1080,6 +1084,38 @@ impl Parser {
         Ok((name, self.full_type()?))
     }
 
+    fn ahead(&self, skip: usize, words: &[&str]) -> bool {
+        words.iter().enumerate().all(|(i, w)| match self.toks.get(self.pos + skip + i).map(|t| &t.0) {
+            Some(Tok::Id(s)) => s == w,
+            Some(Tok::Sym(s)) => s == w,
+            _ => false,
+        })
+    }
+
+    fn fn_param(&mut self) -> Res<(String, Type)> {
+        let taken = matches!(self.peek(), Tok::Id(_)) && self.ahead(1, &[":", "own", "["]);
+        if !taken && (!matches!(self.peek(), Tok::Id(_)) || !self.ahead(1, &[":", "&", "mut", "own", "["])) {
+            return self.param();
+        }
+        let line = self.line();
+        let name = self.fresh()?;
+        let words: &[&str] = if taken { &[":", "own", "["] } else { &[":", "&", "mut", "own", "["] };
+        for w in words {
+            self.need(w)?;
+        }
+        let elem = self.scalar()?;
+        self.need("]")?;
+        if !["u8", "u64"].contains(&elem.as_str()) {
+            return Err(format!("line {line}: an owner holds u8 or u64 until M105, not {elem}"));
+        }
+        self.owned.push((name.clone(), elem.clone(), line, taken));
+        Ok((name, Type::Slice(true, elem, None)))
+    }
+
+    fn owned(&self, x: &str) -> bool {
+        self.owned.iter().any(|o| o.0 == x)
+    }
+
     fn full_type(&mut self) -> Res<Type> {
         if self.at("fn") {
             return Ok(Type::Name(self.fn_type()?, None));
@@ -1246,13 +1282,28 @@ impl Parser {
         };
         OWNER.with(|o| *o.borrow_mut() = name.clone());
         self.need("(")?;
-        let params = self.list(")", Self::param)?;
+        self.owned.clear();
+        let mut params = self.list(")", Self::fn_param)?;
+        if ghost && !self.owned.is_empty() {
+            return Err(format!("line {line}: a proof fn cannot take an owner"));
+        }
         let mut result = None;
+        self.owner_result = None;
         if self.eat("->") {
             self.need("(")?;
+            let at = self.line();
             let name = self.name()?;
             self.need(":")?;
-            result = Some((name, self.full_type()?));
+            if self.at("own") && matches!(self.toks.get(self.pos + 1).map(|t| &t.0), Some(Tok::Id(_))) {
+                self.next();
+                let of = self.name()?;
+                if ghost {
+                    return Err(format!("line {line}: a proof fn cannot return an owner"));
+                }
+                self.owner_result = Some((name, of, at));
+            } else {
+                result = Some((name, self.full_type()?));
+            }
             self.need(")")?;
         }
         let (mut requires, mut ensures, mut measure) = (vec![], vec![], None);
@@ -1340,6 +1391,13 @@ impl Parser {
                 break;
             }
         }
+        let lent = own::expand(own::Declared { owners: &self.owned, result: self.owner_result.as_ref() }, own::Signature {
+            params: &mut params,
+            result: &mut result,
+            requires: &mut requires,
+            ensures: &mut ensures,
+            free: &mut free,
+        })?;
         let mut given = None;
         let mut door = None;
         let mut conv = None;
@@ -1394,8 +1452,10 @@ impl Parser {
             given = Some(file);
             Some(vec![Stmt { line, kind: StmtKind::Return(Expr { line, kind: ExprKind::Num(0) }) }])
         } else {
-            Some(arena::lower(self.block()?, &params)?)
+            Some(arena::lower(self.block()?, &params, lent.as_ref(), line)?)
         };
+        self.owned.clear();
+        self.owner_result = None;
         TPARAMS.with(|t| t.borrow_mut().clear());
         self.instance.leave();
         crate::poly::fn_item(FnDef {
@@ -1833,11 +1893,20 @@ impl Parser {
                     self.next();
                     self.need("(")?;
                     self.need(")")?;
-                    e = Expr { line, kind: ExprKind::Call("#capacity".into(), vec![e]) };
+                    e = match &e.kind {
+                        ExprKind::Old(x) if self.owned(x) => {
+                            let store = Expr { line, kind: ExprKind::Var(own::store(x)) };
+                            Expr { line, kind: ExprKind::Len(Box::new(store)) }
+                        }
+                        _ => Expr { line, kind: ExprKind::Call("#capacity".into(), vec![e]) },
+                    };
                 } else if self.eat("len") {
                     self.need("(")?;
                     self.need(")")?;
-                    e = Expr { line, kind: ExprKind::Len(Box::new(e)) };
+                    e = match &e.kind {
+                        ExprKind::Old(x) if self.owned(x) => Expr { line, kind: ExprKind::Var(own::length(x)) },
+                        _ => Expr { line, kind: ExprKind::Len(Box::new(e)) },
+                    };
                 } else if self.method("put") {
                     self.next();
                     self.need("(")?;
@@ -1894,6 +1963,13 @@ impl Parser {
             ExprKind::Call("#lam".into(), args)
         } else if self.eat("&") {
             let unique = self.eat("mut");
+            if unique && self.at("own") && matches!(self.toks.get(self.pos + 1).map(|t| &t.0), Some(Tok::Id(_))) {
+                self.next();
+                let at = self.pos as i128;
+                let x = self.name()?;
+                let owner = Expr { line, kind: ExprKind::Var(x) };
+                return Ok(Expr { line, kind: ExprKind::Call("#lend".into(), vec![owner, Expr { line, kind: ExprKind::Num(at) }]) });
+            }
             let x = self.dotted()?;
             if !self.at("[") {
                 REFS.with(|r| r.borrow_mut().push((line, x.clone(), unique)));
@@ -1905,6 +1981,19 @@ impl Parser {
             let hi = self.binary(3)?;
             self.need("]")?;
             ExprKind::Part(x, Box::new(lo), Box::new(hi), unique)
+        } else if (self.at("move") || self.at("own")) && matches!(self.toks.get(self.pos + 1).map(|t| &t.0), Some(Tok::Id(_))) {
+            let how = if self.eat("move") { own::Pass::Move } else { self.next(); own::Pass::Make };
+            let at = self.pos as i128;
+            let x = self.name()?;
+            let mut args = vec![Expr { line, kind: ExprKind::Var(x) }, Expr { line, kind: ExprKind::Num(at) }];
+            if how == own::Pass::Make {
+                self.need("[")?;
+                args.push(self.binary(3)?);
+                self.need("..")?;
+                args.push(self.binary(3)?);
+                self.need("]")?;
+            }
+            ExprKind::Call(how.marker().into(), args)
         } else if self.eat("old") {
             self.need("(")?;
             self.eat("*");

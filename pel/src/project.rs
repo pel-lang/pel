@@ -2120,6 +2120,9 @@ fn compile(
         if main.again || main.given.is_some() {
             return Err("main.pel: x86_64 requires a compiled, nonrecursive entry function".into());
         }
+        if let Some(unit) = units.iter().find(|u| crate::syntax::own::owner_fn(public(&u.items)[0])) {
+            return Err(format!("{}: owners across calls are ARM64 only", unit.file));
+        }
         Some(if xcalls {
             if let Some(unit) = units.iter().find(|u| u.again || u.given.is_some()) {
                 return Err(format!("{}: x86_calls needs nonrecursive compiled functions", unit.file));
@@ -2398,6 +2401,9 @@ fn compile(
         }
         if let Some(c) = crate::freedom::clause(&checked_contract(u)) {
             extra.push(("free".to_string(), c));
+        }
+        if let Some(c) = crate::syntax::own::record(&checked_contract(u)) {
+            extra.push(("owner".to_string(), c));
         }
         roots.push((order.iter().position(|n| *n == u.name).map(|p| (u.name != "main", !u.trusted, p)), crate::approve::Root { name: u.name.clone(), kind, scope, extra }));
     }

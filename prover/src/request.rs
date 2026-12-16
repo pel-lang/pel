@@ -13,7 +13,14 @@ thread_local! {
     static CURRENT: RefCell<Option<Request>> = const { RefCell::new(None) };
 }
 
+static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn serial() -> u64 {
+    SERIAL.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn begin(options: HashMap<String, Option<String>>) {
+    SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     CURRENT.with(|cell| {
         let mut current = cell.borrow_mut();
         assert!(current.is_none());

@@ -753,7 +753,106 @@ def header(s):
             s.eat(',')
         else:
             break
+    owners = [(i, x, m[1]) for i, (x, ty) in enumerate(params) if (m := re.fullmatch(r'&mutown\[(u8|u64)\]', ty.replace(' ', '')))]
+    taken = [(i, x, m[1]) for i, (x, ty) in enumerate(params) if (m := re.fullmatch(r'own\[(\w+)\]', ty.replace(' ', '')))]
+    giving = result[1].split() if result and result[0] else []
+    giving = (result[0], giving[1]) if len(giving) == 2 and giving[0] == 'own' else None
+    if len(owners) + len(taken) + (1 if giving and not any(x == giving[1] for _, x, _ in taken) else 0) > 1:
+        raise No('one owner per signature')
+    if giving and not taken:
+        b, space = giving
+        if not any(x == space and re.fullmatch(r'&mut\[(\w+)\]', ty.replace(' ', '')) for x, ty in params):
+            raise No('an owner made from %s needs a parameter %s: &mut [u8] or &mut [u64]' % (space, space))
+        if any(mentions(e, b) for e in requires):
+            raise No('the owner %s cannot appear in requires' % b)
+        new = 'pel__made_' + space
+        result = (new, 'usize')
+        ensures = [made(e, b, space) for e in ensures] + [('bin', '<=', ('var', new), ('len', ('var', space)))]
+    elif owners or taken:
+        i, b, elem = (owners or taken)[0]
+        if taken and not giving:
+            raise No('an owner taken by value must be given back')
+        if owners and giving:
+            raise No('a borrowed owner is not given back')
+        if result is not None and not giving:
+            raise No('a function with an owner returns only its length')
+        store, length = 'pel__own_' + b, 'pel__len_' + b
+        new = ('pel__give_' if taken else 'pel__new_') + b
+        if taken:
+            c = giving[0]
+            if any(mentions(e, c) for e in requires):
+                raise No('the returned owner %s cannot appear in requires' % c)
+            ensures = [inputs(e, b, c) for e in ensures]
+        params[i:i + 1] = [(store, '& mut [ %s ]' % elem), (length, 'usize')]
+        result = (new, 'usize')
+        requires = [owned(e, b, False) for e in requires] + [('bin', '<=', ('var', length), ('len', ('var', store)))]
+        ensures = [owned(e, b, True, new) for e in ensures] + [('bin', '<=', ('var', new), ('len', ('var', store)))]
     return {'params': params, 'result': result, 'requires': requires, 'ensures': ensures, 'extra': extra, 'measure': measure}
+
+
+def mentions(e, b):
+    if isinstance(e, list):
+        return any(mentions(x, b) for x in e)
+    if not isinstance(e, tuple):
+        return False
+    if len(e) == 2 and e[0] in ('var', 'old') and e[1] == b:
+        return True
+    return any(mentions(x, b) for x in e)
+
+
+def inputs(e, b, c):
+    is_ = lambda x, n: isinstance(x, tuple) and len(x) == 2 and x[0] == 'var' and x[1] == n
+    if isinstance(e, list):
+        return [inputs(x, b, c) for x in e]
+    if not isinstance(e, tuple):
+        return e
+    if e[0] == 'len' and is_(e[1], b):
+        return ('var', 'pel__len_' + b)
+    if e[0] == 'idx' and is_(e[1], b):
+        return ('idx', ('old', b), inputs(e[2], b, c))
+    if e[0] == 'call' and e[1] == '#m.capacity' and len(e[2]) == 1 and (is_(e[2][0], b) or is_(e[2][0], c)):
+        return ('call', e[1], [('old', b)])
+    if len(e) == 2 and e[0] == 'old' and e[1] == c:
+        raise No('old(%s) of the returned owner' % c)
+    if is_(e, c):
+        return ('var', b)
+    return tuple(inputs(x, b, c) for x in e)
+
+
+def made(e, b, space):
+    is_ = lambda x: isinstance(x, tuple) and len(x) == 2 and x[0] == 'var' and x[1] == b
+    if isinstance(e, list):
+        return [made(x, b, space) for x in e]
+    if not isinstance(e, tuple):
+        return e
+    if e[0] == 'len' and is_(e[1]):
+        return ('var', 'pel__made_' + space)
+    if e[0] == 'idx' and is_(e[1]):
+        return ('idx', ('var', space), made(e[2], b, space))
+    if e[0] == 'call' and e[1] == '#m.capacity' and len(e[2]) == 1 and is_(e[2][0]):
+        return ('len', ('var', space))
+    if len(e) == 2 and e[0] in ('var', 'old') and e[1] == b:
+        raise No('the owner %s is not a value in a contract' % b)
+    return tuple(made(x, b, space) for x in e)
+
+
+def owned(e, b, after, new=None):
+    store = 'pel__own_' + b
+    named = lambda x: isinstance(x, tuple) and len(x) == 2 and x[0] in ('var', 'old') and x[1] == b
+    if isinstance(e, list):
+        return [owned(x, b, after, new) for x in e]
+    if not isinstance(e, tuple):
+        return e
+    if e[0] == 'len' and named(e[1]):
+        return ('var', (new or 'pel__new_' + b) if after and e[1][0] == 'var' else 'pel__len_' + b)
+    if e[0] == 'call' and e[1] == '#m.capacity' and len(e[2]) == 1 and named(e[2][0]):
+        return ('len', ('var', store))
+    if e[0] == 'idx' and named(e[1]):
+        old = e[1][0] == 'old' or not after
+        return ('idx', ('old' if old else 'var', store), owned(e[2], b, after, new))
+    if named(e):
+        raise No('the owner %s is not a value in a contract' % b)
+    return tuple(owned(x, b, after, new) for x in e)
 
 
 def hlex(text):

@@ -25,6 +25,7 @@ pub struct Report {
     pub steps: Option<String>,
     pub counted: Option<String>,
     pub free: Option<String>,
+    pub spare: Option<String>,
     pub pinned: Vec<(String, String)>,
     pub missing: Vec<String>,
     pub row: [Option<bool>; 6],
@@ -48,17 +49,26 @@ fn show(e: &Expr) -> Option<String> {
 }
 
 pub fn clause(f: &FnDef) -> Option<String> {
-    if f.free.is_empty() {
-        return None;
-    }
+    marks(f, |_| true)
+}
+
+fn spare(mark: &(String, Option<Expr>)) -> bool {
+    crate::syntax::own::spare(&mark.0, mark.1.as_ref())
+}
+
+fn marks(f: &FnDef, keep: impl Fn(&(String, Option<Expr>)) -> bool) -> Option<String> {
     let parts: Vec<String> = f
         .free
         .iter()
+        .filter(|m| keep(m))
         .map(|(n, e)| match e {
             Some(e) => format!("{n}[{}..]", show(e).unwrap_or_else(|| "?".into())),
             None => n.clone(),
         })
         .collect();
+    if parts.is_empty() {
+        return None;
+    }
     Some(format!("free {}", parts.join(", ")))
 }
 
@@ -1031,7 +1041,7 @@ fn one(exe: &Path, out: &Path, j: &Job, totals: &HashMap<String, Result<u64, Str
     crate::pool::write_generated(&path, format!("{{\n  {}\n}}\n", fields.join(",\n  "))).map_err(|e| format!("{}: {e}", path.display()))?;
     let row = [result_fixed, bytes_fixed, Some(stack_n.is_some()), Some(stack_n.is_some()), Some(steps_ok), j.f.reads.as_ref().map(|_| false)];
     let counted = counted.map(|(c, _)| c.bound);
-    Ok((Report { name: n.clone(), changed, stack: stack_n, steps, counted, free: clause(&j.f), pinned, missing, row, secs }, total_out))
+    Ok((Report { name: n.clone(), changed, stack: stack_n, steps, counted, free: marks(&j.f, |m| !spare(m)), spare: marks(&j.f, spare), pinned, missing, row, secs }, total_out))
 }
 
 fn hash(text: &str) -> String {

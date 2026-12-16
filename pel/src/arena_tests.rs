@@ -771,3 +771,227 @@ fn extension_checks_both_ranges_before_changing_length() {
         }
     }
 }
+
+const LENDER: &str = "pub fn give(b: &mut own [u8], src: &[u8]) ensures old(b).len() <= b.len(), forall j in 0..old(b).len(): b[j] == old(b)[j] { if b.try_push(1) { } }\n";
+
+fn owner_source(body: &str) -> Res<Vec<super::super::Item>> {
+    super::super::parse(&format!(
+        "{LENDER}pub fn sample(s: &mut [u8], src: &[u8], k: usize) -> (r: usize) requires k <= s.len() {{ with mut b = s.buffer(0, k) {{ {body} }} else {{ return 0; }} }}"
+    ))
+}
+
+fn function<'a>(items: &'a [super::super::Item], name: &str) -> &'a super::super::FnDef {
+    items.iter().find_map(|i| match i {
+        super::super::Item::Fn(f) if f.name == name => Some(f),
+        _ => None,
+    }).unwrap()
+}
+
+fn flat(body: &[Stmt], out: &mut Vec<Stmt>) {
+    for s in body {
+        out.push(s.clone());
+        match &s.kind {
+            StmtKind::If(_, a, b) => {
+                flat(a, out);
+                flat(b, out);
+            }
+            StmtKind::While(_, _, _, b) => flat(b, out),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn borrowed_owner_signature_expands_to_storage_and_length() {
+    let items = super::super::parse(LENDER).unwrap();
+    let f = function(&items, "give");
+    let names: Vec<_> = f.params.iter().map(|(n, t)| (n.as_str(), t.clone())).collect();
+    assert_eq!(names, vec![
+        ("pel__own_b", Type::Slice(true, "u8".into(), None)),
+        ("pel__len_b", Type::Name("usize".into(), None)),
+        ("src", Type::Slice(false, "u8".into(), None)),
+    ]);
+    assert_eq!(f.result, Some(("pel__new_b".into(), Type::Name("usize".into(), None))));
+    let v = |x: &str| Expr { line: 1, kind: ExprKind::Var(x.into()) };
+    let len = |x: &str| Expr { line: 1, kind: ExprKind::Len(Box::new(v(x))) };
+    assert_eq!(f.requires.last().unwrap().kind, ExprKind::Bin("<=", Box::new(v("pel__len_b")), Box::new(len("pel__own_b"))));
+    assert_eq!(f.ensures.last().unwrap().kind, ExprKind::Bin("<=", Box::new(v("pel__new_b")), Box::new(len("pel__own_b"))));
+    assert_eq!(f.ensures[0].kind, ExprKind::Bin("<=", Box::new(v("pel__len_b")), Box::new(v("pel__new_b"))));
+    let ExprKind::Quant(true, j, _, hi, body) = &f.ensures[1].kind else { panic!() };
+    assert_eq!(hi.kind, ExprKind::Var("pel__len_b".into()));
+    let at = |old: bool| Expr { line: 1, kind: ExprKind::Index(
+        Box::new(Expr { line: 1, kind: if old { ExprKind::Old("pel__own_b".into()) } else { ExprKind::Var("pel__own_b".into()) } }),
+        Box::new(v(j)),
+    ) };
+    assert_eq!(body.kind, ExprKind::Bin("==", Box::new(at(false)), Box::new(at(true))));
+    assert_eq!(f.free, vec![("pel__own_b".into(), Some(v("pel__new_b")))]);
+    let mut all = vec![];
+    flat(f.body.as_ref().unwrap(), &mut all);
+    assert!(matches!(&all.last().unwrap().kind, StmtKind::Return(Expr { kind: ExprKind::Var(x), .. }) if x == "pel__used_b"));
+    assert!(all.iter().any(|s| matches!(&s.kind, StmtKind::Let(true, x, _, Expr { kind: ExprKind::Var(n), .. }) if x == "pel__used_b" && n == "pel__len_b")));
+}
+
+#[test]
+fn tail_loans_forward_only_the_returned_owner() {
+    let sample = |body: &str| {
+        let items = super::super::parse(&format!(
+            "{LENDER}pub fn forward(x: &mut own [u8], src: &[u8]) {{ {body} }}"
+        )).unwrap();
+        function(&items, "forward").body.clone().unwrap()
+    };
+    for suffix in ["", "return;"] {
+        let body = sample(&format!("give(&mut own x, src); {suffix}"));
+        let [.., call, ret] = body.as_slice() else { panic!() };
+        let StmtKind::Let(_, local, _, _) = &call.kind else { panic!() };
+        assert_eq!(crate::syntax::own::lent(local), Some((0, "x")));
+        assert!(matches!(&ret.kind, StmtKind::Return(e) if &e.kind == &ExprKind::Var(local.clone())));
+    }
+    let body = sample("give(&mut own x, src); assert x.len() <= x.capacity(); return;");
+    let [.., assign, bound, check, ret] = body.as_slice() else { panic!() };
+    assert!(matches!(&assign.kind, StmtKind::Assign(x, _) if x == "pel__used_x"));
+    assert!(matches!(&bound.kind, StmtKind::Assert(_)));
+    assert!(matches!(&check.kind, StmtKind::Assert(_)));
+    assert!(matches!(&ret.kind, StmtKind::Return(Expr { kind: ExprKind::Var(x), .. }) if x == "pel__used_x"));
+}
+
+#[test]
+fn lending_updates_the_length_from_the_callee_result() {
+    let items = owner_source("give(&mut own b, src); give(&mut own b, src); return b.len();").unwrap();
+    let mut all = vec![];
+    flat(function(&items, "sample").body.as_ref().unwrap(), &mut all);
+    let lends: Vec<usize> = (0..all.len()).filter(|&i| matches!(&all[i].kind, StmtKind::Let(_, x, _, _) if x.starts_with("pel__lend_0_b_"))).collect();
+    assert_eq!(lends.len(), 2);
+    for &i in &lends {
+        let StmtKind::Let(_, local, _, Expr { kind: ExprKind::Call(f, args), .. }) = &all[i].kind else { panic!() };
+        assert_eq!(f, "give");
+        assert_eq!(crate::syntax::own::lent(local), Some((0, "b")));
+        let ExprKind::Part(pool, lo, hi, true) = &args[0].kind else { panic!("{:?}", args[0]) };
+        assert_eq!((pool.as_str(), &lo.kind), ("s", &ExprKind::Num(0)));
+        assert!(matches!(&hi.kind, ExprKind::Var(_)));
+        let ExprKind::Var(used) = &args[1].kind else { panic!() };
+        assert_eq!(args[2].kind, ExprKind::Var("src".into()));
+        assert!(matches!(&all[i + 1].kind, StmtKind::Assign(x, Expr { kind: ExprKind::Var(y), .. }) if x == used && y == local));
+        assert!(matches!(&all[i + 2].kind, StmtKind::Assert(Expr { kind: ExprKind::Bin("<=", a, _), .. }) if a.kind == ExprKind::Var(used.clone())));
+    }
+    owner_source("while b.len() < k invariant b.len() <= k decreases k - b.len() { give(&mut own b, src); if b.len() == k { break; } } return b.len();").unwrap();
+    owner_source("if k > 3 { if b.try_push(1) { } } give(&mut own b, src); if b.try_push(2) { } return b.len();").unwrap();
+}
+
+#[test]
+fn borrowed_owner_rejections() {
+    for (body, expected) in [
+        ("give(&mut own s, src); return 0;", "s is not an owner"),
+        ("let c = move b; give(&mut own b, src); return 0;", "cannot use b after owner b was moved"),
+        ("let h = &b[0..1]; give(&mut own b, src); return h.len();", "cannot update b while part h is live"),
+        ("let x = b; return 0;", "cannot copy owner b"),
+        ("give(&mut own b, &b[0..1]); return 0;", "uses b while b is lent"),
+        ("let x = give(&mut own b, src); return x;", "can only be an argument of a call statement"),
+        ("s.free(b); give(&mut own b, src); return 0;", "cannot use b after owner b was freed"),
+    ] {
+        let error = owner_source(body).map(|_| ()).unwrap_err();
+        assert!(error.contains(expected), "{body}: {error}");
+    }
+    let fixed = super::super::parse(&format!("{LENDER}pub fn sample(s: &mut [u8], src: &[u8], k: usize) -> (r: usize) requires k <= s.len() {{ with b = s.buffer(0, k) {{ give(&mut own b, src); return 0; }} else {{ return 0; }} }}"));
+    assert!(fixed.unwrap_err().contains("needs a mutable buffer owner"));
+    for (source, expected) in [
+        ("pub fn f(a: &mut own [u8], b: &mut own [u8]) { }", "one owner per signature until M105"),
+        ("pub fn f(b: &mut own [u8]) -> (r: usize) ensures r == 0 { return 0; }", "returns only its length until M105"),
+        ("pub fn f(b: &mut own [u8]) ensures b[0] == 1 { }", "b[i] may name spare capacity"),
+        ("pub fn f(b: &mut own [u8]) ensures forall j in 0..b.capacity(): b[j] == 1 { }", "b[i] may name spare capacity"),
+        ("pub fn f(b: &mut own [u8]) ensures forall j in 0..b.len(): old(b)[j] == 1 { }", "old(b)[i] may name spare capacity"),
+        ("pub fn f(b: &mut own [u8]) ensures b == b { }", "is not a value in a contract"),
+        ("pub fn f(b: &mut own [u8]) { return 1; }", "returns only its length"),
+        ("pub fn f(b: &mut own [u8]) { if b.try_reserve(3) { } }", "cannot change the storage of parameter owner b (needs an arena, M106)"),
+        ("pub fn f(b: &mut own [u8]) { let c = move b; }", "cannot give away the borrowed owner b"),
+        ("pub fn f(b: &mut own [u16]) { }", "an owner holds u8 or u64"),
+    ] {
+        let error = super::super::parse(source).map(|_| ()).unwrap_err();
+        assert!(error.contains(expected), "{source}: {error}");
+    }
+    for ok in [
+        "pub fn f(b: &mut own [u64]) ensures b.len() <= b.capacity(), forall j in 0..b.len(): j < old(b).len() ==> b[j] == old(b)[j] { }",
+        "pub fn f(b: &mut own [u8], i: usize) ensures i < b.len() ==> b[i] == 0 { }",
+    ] {
+        super::super::parse(ok).unwrap_or_else(|e| panic!("{ok}: {e}"));
+    }
+}
+
+#[test]
+fn own_is_still_an_ordinary_name() {
+    super::super::parse("pub fn f(own: &mut [u8]) -> (r: usize) requires own.len() > 1 { let x = &mut own[0..1]; x[0] = 1; return own.len(); }").unwrap();
+}
+
+const TAKER: &str = "pub fn take(b: own [u8], src: &[u8]) -> (c: own b) ensures b.len() <= c.len(), forall j in 0..b.len(): c[j] == b[j] { give(&mut own b, src); return b; }\npub fn make(space: &mut [u8], src: &[u8]) -> (b: own space) ensures b.len() <= b.capacity(), forall j in 0..b.len(): b[j] == 0 { let mut b = space.adopt(0); give(&mut own b, src); return b; }\n";
+
+#[test]
+fn owners_taken_by_value_and_made_from_space() {
+    let items = super::super::parse(&format!("{LENDER}{TAKER}")).unwrap();
+    let v = |x: &str| Expr { line: 2, kind: ExprKind::Var(x.into()) };
+    let w = |x: &str| Expr { line: 3, kind: ExprKind::Var(x.into()) };
+    let len = |x: &str| Expr { line: 3, kind: ExprKind::Len(Box::new(w(x))) };
+    let take = function(&items, "take");
+    assert_eq!(take.params[0].0, "pel__own_b");
+    assert_eq!(take.params[1].0, "pel__len_b");
+    assert_eq!(take.result, Some(("pel__give_b".into(), Type::Name("usize".into(), None))));
+    assert_eq!(take.ensures[0].kind, ExprKind::Bin("<=", Box::new(v("pel__len_b")), Box::new(v("pel__give_b"))));
+    let ExprKind::Quant(true, j, _, hi, body) = &take.ensures[1].kind else { panic!() };
+    assert_eq!(hi.kind, ExprKind::Var("pel__len_b".into()));
+    let at = |old: bool| Expr { line: 2, kind: ExprKind::Index(
+        Box::new(Expr { line: 2, kind: if old { ExprKind::Old("pel__own_b".into()) } else { ExprKind::Var("pel__own_b".into()) } }),
+        Box::new(v(j)),
+    ) };
+    assert_eq!(body.kind, ExprKind::Bin("==", Box::new(at(false)), Box::new(at(true))));
+    assert_eq!(take.free, vec![("pel__own_b".into(), Some(v("pel__give_b")))]);
+    let make = function(&items, "make");
+    assert_eq!(make.params[0].0, "space");
+    assert_eq!(make.result, Some(("pel__made_space".into(), Type::Name("usize".into(), None))));
+    assert_eq!(make.ensures[0].kind, ExprKind::Bin("<=", Box::new(w("pel__made_space")), Box::new(len("space"))));
+    assert_eq!(make.ensures.last().unwrap().kind, ExprKind::Bin("<=", Box::new(w("pel__made_space")), Box::new(len("space"))));
+    assert_eq!(make.free, vec![("space".into(), Some(w("pel__made_space")))]);
+    assert!(crate::syntax::own::spare("space", Some(&v("pel__made_space"))));
+    assert!(crate::syntax::own::spare("pel__own_b", Some(&v("pel__give_b"))));
+    for f in [take, make] {
+        let mut all = vec![];
+        flat(f.body.as_ref().unwrap(), &mut all);
+        assert!(matches!(&all.last().unwrap().kind, StmtKind::Return(Expr { kind: ExprKind::Var(_), .. })));
+    }
+}
+
+#[test]
+fn moved_and_made_owners_bind_the_callee_result() {
+    let source = format!("{LENDER}{TAKER}pub fn chain(s: &mut [u8], src: &[u8]) -> (r: usize) {{ let b = make(own s[0..s.len()], src); let c = take(move b, src); return c.len(); }}");
+    let items = super::super::parse(&source).unwrap();
+    let mut all = vec![];
+    flat(function(&items, "chain").body.as_ref().unwrap(), &mut all);
+    let locals: Vec<_> = all.iter().filter_map(|s| match &s.kind {
+        StmtKind::Let(_, x, _, Expr { kind: ExprKind::Call(f, _), .. }) => crate::syntax::own::passed(x).map(|(how, k, b)| (how, k, b.to_string(), f.clone())),
+        _ => None,
+    }).collect();
+    use crate::syntax::own::Pass;
+    assert_eq!(locals, vec![(Pass::Make, 0, "s".into(), "make".into()), (Pass::Move, 0, "b".into(), "take".into())]);
+    for (body, expected) in [
+        ("let b = make(own s[0..s.len()], src); let c = take(move b, src); return b.len();", "cannot use b after owner b was moved"),
+        ("let b = make(own s[0..s.len()], src); take(move b, src); return 0;", "bind it with let c = take(..)"),
+        ("let b = make(own s[0..s.len()], src); let c = make(own s[0..1], src); return 0;", "while owner b lives on s"),
+        ("let b = make(own s[0..s.len()], src); let c = take(move b, &b[0..1]); return 0;", "uses b while b is moved"),
+        ("let x = 1 + take(move s, src); return 0;", "can only be an argument of a call in let c = f(..)"),
+    ] {
+        let error = super::super::parse(&format!("{LENDER}{TAKER}pub fn chain(s: &mut [u8], src: &[u8]) -> (r: usize) {{ {body} }}")).map(|_| ()).unwrap_err();
+        assert!(error.contains(expected), "{body}: {error}");
+    }
+    for (source, expected) in [
+        ("pub fn f(b: own [u8]) -> (c: own b) { }", "the owner of b must be returned on every path"),
+        ("pub fn f(b: own [u8], t: &mut [u8]) -> (c: own b) { let mut d = t.adopt(0); return d; }", "d holds other storage than b"),
+        ("pub fn f(b: own [u8]) -> (c: own b) { return 0; }", "return the owner of b"),
+        ("pub fn f(b: own [u8]) { }", "b is taken by value"),
+        ("pub fn f(b: &mut own [u8]) -> (c: own b) { }", "goes back by itself"),
+        ("pub fn f(b: own [u8]) -> (c: own b) requires c.len() == 0 { return b; }", "cannot appear in requires"),
+        ("pub fn f(t: &mut [u16]) -> (b: own t) { }", "needs a parameter t: &mut [u8] or &mut [u64]"),
+        ("pub fn f(t: &mut [u8]) -> (b: own t) ensures old(b).len() == 0 { let mut b = t.adopt(0); return b; }", "old(b) has no meaning"),
+        ("pub fn f(t: &mut [u8]) -> (b: own t) ensures b[0] == 0 { let mut b = t.adopt(0); return b; }", "b[i] may name spare capacity"),
+        ("pub fn f(t: &mut [u8]) -> (b: own t) { let mut b = t.adopt(0); let mut d = t.adopt(0); return b; }", "cannot adopt t while owner b lives on it"),
+    ] {
+        let error = super::super::parse(source).map(|_| ()).unwrap_err();
+        assert!(error.contains(expected), "{source}: {error}");
+    }
+}

@@ -495,7 +495,9 @@ pub(crate) fn derive(g: &Goal, family: &'static str, thms: &BTreeMap<String, Thm
             Ok(list) if assumptions(g, &list) => {
                 crate::auto::tick(entry.work.saturating_sub(crate::auto::work() - work));
                 crate::derive::advance(entry.fresh);
-                crate::stats::add(&format!("facts replayed {family}"), start.elapsed());
+                if crate::stats::on() {
+                    crate::stats::add(&format!("facts replayed {family}"), start.elapsed());
+                }
                 reused = Some((entry, list));
             }
             _ => crate::stats::count("facts changed"),
@@ -507,7 +509,9 @@ pub(crate) fn derive(g: &Goal, family: &'static str, thms: &BTreeMap<String, Thm
         Some((entry, list)) => (list, Some(entry)),
         None => {
             let list = run();
-            crate::stats::add(&format!("facts explored {family}"), start.elapsed());
+            if crate::stats::on() {
+                crate::stats::add(&format!("facts explored {family}"), start.elapsed());
+            }
             (list, None)
         }
     };

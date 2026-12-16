@@ -19,6 +19,8 @@ STAGES = {"proofs", "milestones", "systems", "budget", "devloop", "cachecheck", 
           "install", "manifest", "linux-install", "linux-manifest", "relocated", "restored-manifest"}
 RECEIVER = "pel-linux-arm64-split-1"
 ROLES = ("previous", "candidate")
+REVIEW = "migration needs an explicit review of the previous approval"
+SCOPES = {"# pel approve: main and every trust fn": "main-and-trusted", "# pel approve: every function": "all"}
 
 
 def require(ok, why):
@@ -199,9 +201,49 @@ def review(raw, lock):
     require(data["schema"] == "pel-review-1" and data["previous_mode"] == data["mode"]
             and data["previous_lock_sha256"] == data["proposed_lock_sha256"] == lock
             and data["changes"] == 0 and data["items"] and all(row["change"] == "same" for row in data["items"]),
-            "migration needs an explicit review of the previous approval")
+            REVIEW)
     return dict(mode=data["mode"], changes=data["changes"], items=len(data["items"]),
                 missing=data["missing_facts"], assumptions=data["assumptions"])
+
+
+def unbounded(text):
+    require(isinstance(text, str) and re.fullmatch(r"unbounded \([^\n]+\)", text), REVIEW)
+    return text
+
+
+def text_sha(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def reasons(data, lock, stored):
+    scope, facts = approved(*stored)
+    rows = data["items"]
+    require(data["schema"] == "pel-review-1" and hashlib.sha256(stored[0]).hexdigest() == lock
+            and data["previous_lock_sha256"] == lock and data["mode"] == data["previous_mode"] == SCOPES[scope]
+            and [row["key"] for row in rows] == list(facts), REVIEW)
+    lines, changes = [scope], {}
+    for row in rows:
+        key, text, old = row["key"], row["text"], facts[row["key"]]
+        require(isinstance(text, str) and row["sha256"] == text_sha(text), REVIEW)
+        lines.append(key + " " + row["sha256"])
+        if row["change"] == "same":
+            require(text == old and row["previous"] is None, REVIEW)
+            continue
+        require(row["change"] == "changed" and row["kind"] == "fact" and row["previous"] == old != text
+                and re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*\.proved\.(steps|stack)", key), REVIEW)
+        changes[key] = dict(previous=unbounded(old), candidate=unbounded(text), previous_sha256=text_sha(old),
+                            candidate_sha256=row["sha256"])
+    proposed = text_sha("\n".join(lines) + "\n")
+    require(changes and data["changes"] == len(changes) and data["proposed_lock_sha256"] == proposed != lock, REVIEW)
+    return dict(mode=data["mode"], changes=data["changes"], items=len(rows), missing=data["missing_facts"],
+                assumptions=data["assumptions"]), changes
+
+
+def reviewed(raw, lock, stored=None):
+    data = json.loads(raw)
+    if stored is None or all(row["change"] == "same" for row in data["items"]):
+        return review(raw, lock), {}
+    return reasons(data, lock, stored)
 
 
 def report(raw, approval, lock, updates=()):
@@ -424,7 +466,16 @@ class Trial:
                     expected = dict(original["report"], updated_facts=[])
                     require(data == expected and images == original["artifacts"],
                             f"rebuild changed the artifacts of {name}")
-            after = row["after"] = review(self.run(key + "reviewed", pel, "review", project, "--json", settings=env), lock)
+            stored = None
+            if self.args.inspect_unbounded_reasons and phase == "candidate":
+                contents(project, inputs)
+                stored = tuple((project / n).read_bytes() for n in ("approved.lock", "approved.text"))
+            raw = self.run(key + "reviewed", pel, "review", project, "--json", settings=env)
+            after, changed = reviewed(raw, lock, stored)
+            row["after"] = after
+            contents(project, inputs)
+            if changed:
+                self.result.setdefault("changed_reasons", {})[name] = changed
             require(not after["missing"] and after["assumptions"] == before["assumptions"], "incomplete post-build review")
             dirs.append(build)
         if not restored:
@@ -434,7 +485,7 @@ class Trial:
 
     def inspect_steps(self):
         changes = step_comparison(self.result.get("previous_steps", {}), self.result.get("proposed_steps", {}))
-        self.result["review_required"] = bool(changes)
+        self.result["review_required"] = bool(changes or self.result.get("changed_reasons"))
         if not changes:
             return
         reader = HERE / "stepread.py"
@@ -491,6 +542,8 @@ def main():
                     help="replay strictly smaller constant step bounds in private copies for separate review")
     ap.add_argument("--inspect-previous-steps", action="store_true",
                     help="also inspect tighter bounds produced by the previous installation in its private copy")
+    ap.add_argument("--inspect-unbounded-reasons", action="store_true",
+                    help="record changed reasons for unbounded step or stack facts in the candidate review")
     args = ap.parse_args()
     if args.inspect_previous_steps and not args.inspect_tighter_steps:
         ap.error("--inspect-previous-steps needs --inspect-tighter-steps")
@@ -512,7 +565,8 @@ def main():
     output.mkdir(parents=True)
     result = dict(schema="pel-upgrade-1", passed=False, complete=False, jobs=args.jobs, host_only=args.host_only,
                   driver_sha256=sha(Path(__file__)), inspect_tighter_steps=args.inspect_tighter_steps,
-                  inspect_previous_steps=args.inspect_previous_steps)
+                  inspect_previous_steps=args.inspect_previous_steps,
+                  inspect_unbounded_reasons=args.inspect_unbounded_reasons)
     try:
         with workspace(output, result, not args.keep_work) as scratch:
             Trial(args, scratch, result).check()
@@ -527,7 +581,7 @@ def main():
             if file.is_file() and file != Path(listing.name):
                 listing.write(f"{sha(file)}  {file.relative_to(output)}\n")
     if result["review_required"]:
-        print("Review previous_steps, proposed_steps and step_evidence before adopting any new approvals.")
+        print("Review previous_steps, proposed_steps, step_evidence and changed_reasons before adopting any new approvals.")
     print(f"Passed {'host-only' if args.host_only else 'full'} upgrade rehearsal in {output}")
 
 

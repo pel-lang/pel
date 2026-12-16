@@ -264,7 +264,16 @@ impl Context {
             return Ok(None);
         }
         let names: Vec<String> = ["kregs_kregs", "kregs_clob", "kregs_keep", "clob_def", "upd_same", "upd_swap"].iter().map(|s| s.to_string()).collect();
-        let eq = self.simplifier(g, &names, true, false)?.conv(&b[1])?;
+        let from = pel_hol::thm::made();
+        let quick = match super::sepregs::on() {
+            true => self.reg_sort(&b[1])?,
+            false => None,
+        };
+        let eq = match quick {
+            Some(eq) => eq,
+            None => self.simplifier(g, &names, true, false)?.conv(&b[1])?,
+        };
+        super::sepregs::tally("rc shortconv", from);
         if rhs(&eq)? == b[1] {
             return Ok(None);
         }

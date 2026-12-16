@@ -1898,6 +1898,7 @@ PHASES["reserve"] = CODEGEN["reserve"]
 PHASES["batch"] = CODEGEN["batch"]
 PHASES["within"] = CODEGEN["within"]
 PHASES["homes"] = CODEGEN["homes"]
+PHASES["handoff"] = CODEGEN["handoff"]
 FEATURES = dict(LANGUAGE["FEATURES"], region=REGIONS["region_loop"], calls=CALLS["call_loop"],
                 transitions=ATOMICS["transitions"], atomic=ATOMICS["atomic_loop"], codegen=CODEGEN["codegen_loop"],
                 integer=CODEGEN["integer_loop"], loop=CODEGEN["rotation_loop"], compose=CODEGEN["composition_loop"],

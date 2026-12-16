@@ -1,0 +1,5 @@
+pub fn bad(b: &mut own [u8])
+    ensures b.len() <= b.capacity()
+{
+    if b.try_reserve(4) { }
+}

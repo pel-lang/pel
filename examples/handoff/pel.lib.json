@@ -1,0 +1,23 @@
+{
+  "name": "handoff",
+  "version": "1.0.0",
+  "exports": [
+    "copy8",
+    "copy64",
+    "fill8",
+    "fill64",
+    "tagged8",
+    "tagged64",
+    "twice8",
+    "twice64",
+    "push_all8",
+    "push_all64",
+    "append8",
+    "append64",
+    "start8",
+    "start64",
+    "chain8",
+    "reserved8",
+    "reserved64"
+  ]
+}

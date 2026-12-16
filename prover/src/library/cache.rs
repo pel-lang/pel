@@ -50,6 +50,14 @@ impl Prefix {
         (count != 0).then(|| Self(self.0[..count].to_vec()))
     }
 
+    pub fn common(&self) -> Option<Self> {
+        let dir = std::path::Path::new(&self.0.first()?.0).parent()?;
+        let entries: Vec<_> = self.0.iter()
+            .take_while(|(path, _, _)| std::path::Path::new(path).parent() == Some(dir))
+            .cloned().collect();
+        (!entries.is_empty()).then_some(Self(entries))
+    }
+
     pub fn weight(&self) -> usize {
         self.0.iter().map(|(path, text, _)| 128 + path.len() + text.len()).sum()
     }
@@ -197,6 +205,18 @@ mod cache_tests {
         let local = build(&names[3..], 9);
         assert!(local.stable(None).is_none());
         assert!(local.stable(Some(&first)).is_none());
+    }
+
+    #[test]
+    fn common_keeps_the_leading_inputs_of_the_first_directory() {
+        let names = ["m/base.lib", "m/arm.lib", "e/vocab.lib", "m/late.lib"].map(String::from);
+        let mut cache = Cache::default();
+        let data: Vec<_> = names.iter().map(|s| (s, String::new())).collect();
+        cache.prepare(&data, &mut Default::default()).unwrap();
+        let prefix = cache.prefix(names.iter().map(String::as_str)).unwrap();
+        let common = prefix.common().unwrap();
+        assert_eq!(common.0.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["m/base.lib", "m/arm.lib"]);
+        assert_eq!(common.common().unwrap().0.len(), 2);
     }
 
     #[test]

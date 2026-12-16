@@ -309,6 +309,29 @@ impl Context {
     }
 
     pub(super) fn sx_simp(&self, g: &Goal, defs: &[String], t: &Term) -> Res<Thm> {
+        super::sepregs::at(None, "sx_simp", || self.sx_simp_at(g, defs, t))
+    }
+
+    fn sx_simp_at(&self, g: &Goal, defs: &[String], t: &Term) -> Res<Thm> {
+        let from = pel_hol::thm::made();
+        let read = super::sepregs::index(t).is_some();
+        if super::sepregs::on() {
+            if let Some(pre) = self.reg_reads(t)? {
+                let rest = self.sx_simp_plain(g, defs, &rhs(&pre)?)?;
+                let th = match rest.concl().dest_eq().is_some_and(|(l, r)| l == r) {
+                    true => pre,
+                    false => Thm::trans(&pre, &rest)?,
+                };
+                super::sepregs::tally(if read { "rc read" } else { "rc other" }, from);
+                return Ok(th);
+            }
+        }
+        let th = self.sx_simp_plain(g, defs, t)?;
+        super::sepregs::tally(if read { "rc read" } else { "rc other" }, from);
+        Ok(th)
+    }
+
+    fn sx_simp_plain(&self, g: &Goal, defs: &[String], t: &Term) -> Res<Thm> {
         let eq = self.sx_ready(g, defs)?.conv(t)?;
         if !super::sepdrive::driving() || !self.thms.contains_key("cs_low") {
             return Ok(eq);
@@ -327,24 +350,38 @@ impl Context {
     }
 
     pub(super) fn sx(&self, g: &Goal, defs: &[String], first: bool, k: Next) -> Res<Thm> {
+        if !crate::stats::on() {
+            return self.sx_step(g, defs, first, k);
+        }
+        let old = super::sepregs::enter();
+        let th = self.sx_step(g, defs, first, k);
+        super::sepregs::leave(old);
+        th
+    }
+
+    fn sx_step(&self, g: &Goal, defs: &[String], first: bool, k: Next) -> Res<Thm> {
         if std::env::var("PEL_SX_TRACE").is_ok() {
             eprintln!("sx {}", tri_parts(&g.concl).map(|(_, p, _)| show(&p)).unwrap_or_else(|| show(&g.concl).chars().take(300).collect()));
         }
         let Some((f, pc, mem)) = tri_parts(&g.concl) else { return k(g) };
         if let Some((Some((o, _)), _)) = tri_args(&g.concl) {
             if let Some(e) = self.obs_conv(g, defs, &o)? {
+                super::sepregs::kind("obs");
                 let whole = Simp::new(&[e])?.conv(&g.concl)?;
                 let goal = rhs(&whole)?;
                 return Thm::eq_mp(&sym(&whole)?, &self.sx(&g.to(&goal), defs, first, k)?);
             }
         }
-        if let Some((whole, sub)) = self.sx_short(g)? {
+        if let Some((whole, sub)) = super::sepregs::at(None, "short", || self.sx_short(g))? {
+            super::sepregs::kind("short");
             return Thm::eq_mp(&sym(&whole)?, &self.sx(&sub, defs, first, k)?);
         }
         if super::sepdrive::driving() {
+            super::sepregs::kind("head");
             if let Some(th) = self.dr_head(g, defs, k)? {
                 return Ok(th);
             }
+            super::sepregs::kind("other");
         }
         if !first && !super::sepdrive::driving() {
             for (n, t) in &g.asms {
@@ -372,6 +409,7 @@ impl Context {
         };
         let (h, args) = strip_app(&ins);
         let Kind::Const(name) = h.kind() else { return Err("symex: bad instruction".into()) };
+        super::sepregs::kind(name.as_ref());
         if name.as_ref() == "Blr" {
             return match super::sepdrive::driving() {
                 true => self.dr_call(g, defs, k),
@@ -430,6 +468,7 @@ impl Context {
                 _ => "cs_fad".into(),
             };
         }
+        super::sepregs::kind(&lemma);
         let th = self.thms.get(&lemma).ok_or_else(|| format!("symex: no rule {lemma} for {}", show(&ins)))?;
         let rule = self.instruction(&lemma, th)?;
         let Instruction { vars, body, prems, concl, .. } = &*rule;
@@ -1030,6 +1069,14 @@ impl Context {
                     texts.push(t.to_string());
                 }
             }
+            if crate::tactic::try_order() {
+                let head = format!("{s}; ");
+                let lead = texts.iter().take_while(|t| t.starts_with(&head) || **t == s).count();
+                let tails: Vec<String> = texts[..lead].iter().filter_map(|t| t.strip_prefix(&head)).map(|t| format!("{{ {t} }}")).collect();
+                if lead > 1 && !tails.is_empty() {
+                    texts.splice(..lead, [format!("{s}; {{ {} }}", tails.join(" | "))]);
+                }
+            }
             let (wider, facts) = match &seen {
                 Some(v) => self.reads_goal(g, v),
                 None => (g.clone(), vec![]),
@@ -1062,7 +1109,9 @@ impl Context {
                 }
             }
         }
-        crate::stats::add(&format!("sep vc facts={:03}", g.asms.len()), std::time::Duration::ZERO);
+        if crate::stats::on() {
+            crate::stats::add(&format!("sep vc facts={:03}", g.asms.len()), std::time::Duration::ZERO);
+        }
         let t0 = std::time::Instant::now();
         let r = k(&g.to(a));
         let r = match r {

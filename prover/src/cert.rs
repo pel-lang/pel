@@ -323,6 +323,10 @@ pub fn enter(tape: Option<Vec<Entry>>) {
     });
 }
 
+pub(crate) fn replaying() -> bool {
+    FRAMES.with_borrow(|stack| stack.iter().any(|f| f.replay))
+}
+
 pub fn leave() -> Vec<Entry> {
     FRAMES.with(|f| f.borrow_mut().pop()).map(|f| f.tape).unwrap_or_default()
 }
@@ -705,6 +709,20 @@ mod tests {
         assert_eq!(parse(&result)["key"], vec![Entry::Pick(1)]);
         fs::remove_file(path).unwrap();
         fs::remove_file(recent).unwrap();
+    }
+
+    #[test]
+    fn replaying_covers_every_frame_inside_a_replayed_tape() {
+        assert!(!replaying());
+        enter(Some(vec![Entry::Pick(0)]));
+        enter(None);
+        assert!(replaying());
+        leave();
+        assert!(replaying());
+        leave();
+        enter(None);
+        assert!(!replaying());
+        leave();
     }
 
     #[test]

@@ -81,12 +81,44 @@ impl Job {
     }
 
     fn fresh(self, stack: usize) -> Result<Response, String> {
-        thread::Builder::new()
+        let (send, result) = std::sync::mpsc::sync_channel(1);
+        let handle = thread::Builder::new()
             .stack_size(stack)
-            .spawn(move || self.run(None, &mut None))
-            .map_err(|e| e.to_string())?
-            .join()
-            .map_err(|_| "proof worker panicked".to_string())
+            .spawn(move || {
+                let mut retirement = None;
+                let response = self.run(None, &mut retirement);
+                let _ = send.send(response);
+                drop(retirement);
+            })
+            .map_err(|e| e.to_string())?;
+        match result.recv() {
+            Ok(response) => {
+                retire(handle)?;
+                Ok(response)
+            }
+            Err(_) => {
+                let _ = handle.join();
+                Err("proof worker panicked".to_string())
+            }
+        }
+    }
+}
+
+thread_local! {
+    static RETIRING: std::cell::RefCell<Option<thread::JoinHandle<()>>> = const { std::cell::RefCell::new(None) };
+}
+
+fn retire(handle: thread::JoinHandle<()>) -> Result<(), String> {
+    match RETIRING.with_borrow_mut(|slot| slot.replace(handle)) {
+        Some(old) => old.join().map_err(|_| "proof cleanup panicked".to_string()),
+        None => Ok(()),
+    }
+}
+
+fn retired() -> Result<(), String> {
+    match RETIRING.with_borrow_mut(Option::take) {
+        Some(old) => old.join().map_err(|_| "proof cleanup panicked".to_string()),
+        None => Ok(()),
     }
 }
 
@@ -151,8 +183,16 @@ impl Pending {
                 return response.map_err(|_| "proof worker stopped".into());
             }
         }
-        self.handle.join().map_err(|_| "proof worker panicked".to_string())?;
-        response.map_err(|_| "proof worker stopped".into())
+        match response {
+            Ok(response) => {
+                retire(self.handle)?;
+                Ok(response)
+            }
+            Err(_) => {
+                self.handle.join().map_err(|_| "proof worker panicked".to_string())?;
+                Err("proof worker stopped".into())
+            }
+        }
     }
 }
 
@@ -236,6 +276,21 @@ impl Plans {
         }
     }
 
+    fn ahead(&mut self, role: &'static str, name: &str, stack: usize) {
+        if self.pending.contains_key(role) {
+            return;
+        }
+        let Some((_, _, prefix)) = self.prior.iter().rev().find(|(key, target, _)| *key == role && target == name) else {
+            return;
+        };
+        let Some(prefix) = prefix.common() else {
+            return;
+        };
+        if let Some(ready) = Pending::start(prefix, stack) {
+            self.pending.insert(role, ready);
+        }
+    }
+
     fn run(&mut self, job: Job, stack: usize) -> Result<Response, String> {
         let Some((role, name, file)) = output(&job.args, self.pipeline) else {
             return job.fresh(stack);
@@ -293,7 +348,8 @@ impl Plans {
                 }
             } else {
                 let prefix = result.0.imports.prefix(paths.iter().map(String::as_str));
-                self.remember(role, name, prefix);
+                self.remember(role, name.clone(), prefix);
+                self.ahead(role, &name, stack);
             }
         } else if self.pipeline {
             self.stop();
@@ -344,7 +400,7 @@ pub fn serve(stack: usize, pipeline: bool) -> Result<(), String> {
         };
         protocol::send(output.lock(), &response).map_err(|e| e.to_string())?;
     }
-    Ok(())
+    retired()
 }
 
 #[cfg(test)]

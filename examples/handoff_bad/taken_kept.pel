@@ -1,0 +1,4 @@
+pub fn bad(b: own [u8], src: &[u8])
+{
+    push_all::<u8>(&mut own b, src);
+}

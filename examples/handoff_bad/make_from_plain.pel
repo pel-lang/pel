@@ -1,0 +1,6 @@
+pub fn bad(s: &mut [u8], a: &[u8]) -> (r: usize)
+    requires a.len() <= s.len()
+{
+    let b = zero8(own s[0..s.len()]);
+    return 0;
+}
