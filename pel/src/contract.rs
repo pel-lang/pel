@@ -2,6 +2,8 @@ use crate::syntax::{Expr, ExprKind, FnDef, Item, SpecDef, Type};
 use crate::Res;
 use std::collections::HashMap;
 
+pub(crate) mod witness;
+
 #[derive(Clone, Debug, PartialEq)]
 enum V {
     N(i128),
@@ -15,6 +17,7 @@ struct Env<'a> {
     vars: HashMap<String, V>,
     old: HashMap<String, V>,
     depth: usize,
+    fuel: Option<usize>,
 }
 
 fn num(v: V) -> Res<i128> {
@@ -39,6 +42,12 @@ fn big<T>(x: Option<T>) -> Res<T> {
 
 impl Env<'_> {
     fn eval(&mut self, e: &Expr) -> Res<V> {
+        if let Some(n) = self.fuel.as_mut() {
+            if *n == 0 || matches!(e.kind, ExprKind::Call(..) | ExprKind::Make(..) | ExprKind::Match(..)) {
+                return Err("not a bounded expression".to_string());
+            }
+            *n -= 1;
+        }
         Ok(match &e.kind {
             ExprKind::Num(n) => V::N(*n),
             ExprKind::Bool(b) => V::B(*b),
@@ -172,7 +181,7 @@ impl Env<'_> {
                 for ((p, _), a) in d.params.iter().zip(args) {
                     vars.insert(p.clone(), self.eval(a)?);
                 }
-                let mut inner = Env { specs: self.specs, vars, old: HashMap::new(), depth: self.depth + 1 };
+                let mut inner = Env { specs: self.specs, vars, old: HashMap::new(), depth: self.depth + 1, fuel: None };
                 inner.eval(&d.body)?
             }
             ExprKind::Bin(op, a, b) => {
@@ -270,7 +279,7 @@ pub fn cases(text: &str) -> Res<Vec<Case>> {
 }
 
 fn holds(f: &FnDef, specs: &HashMap<String, &SpecDef>, clauses: &[Expr], vars: &HashMap<String, V>, old: &HashMap<String, V>) -> Res<bool> {
-    let mut env = Env { specs, vars: vars.clone(), old: old.clone(), depth: 0 };
+    let mut env = Env { specs, vars: vars.clone(), old: old.clone(), depth: 0, fuel: None };
     for c in clauses {
         if !truth(env.eval(c).map_err(|e| format!("{}: {e}", f.name))?)? {
             return Ok(false);

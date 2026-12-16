@@ -1,0 +1,11 @@
+pub fn claim(n: usize, a: &mut arena [u8]) -> (out: own a)
+    ensures n <= a.capacity() - old(a).len() ==> out.is_some() && out.len() == n && out.capacity() == n,
+        n > a.capacity() - old(a).len() ==> !out.is_some(),
+        forall i in 0..a.capacity(): a[i] == old(a)[i]
+{
+    with b = a.alloc(n, n) {
+        return b;
+    } else {
+        return;
+    }
+}

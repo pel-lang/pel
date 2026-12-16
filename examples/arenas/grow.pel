@@ -1,0 +1,19 @@
+pub fn grow(a: &mut arena [u8], n: usize, k: usize, m: usize) -> (r: usize)
+    ensures a.len() == old(a).len() + r,
+        n > k ==> r == 0,
+        k > a.capacity() - old(a).len() ==> r == 0,
+        n <= k && k <= a.capacity() - old(a).len() && m <= k ==> r == k,
+        n <= k && k <= a.capacity() - old(a).len() && m > a.capacity() - old(a).len() ==> r == k,
+        n <= k && k < m && m <= a.capacity() - old(a).len() ==> r == m,
+        forall i in 0..a.capacity(): a[i] == old(a)[i]
+{
+    with mut b = a.alloc(n, k) {
+        if a.try_reserve(&mut own b, m) {
+            return b.capacity();
+        } else {
+            return b.capacity();
+        }
+    } else {
+        return 0;
+    }
+}

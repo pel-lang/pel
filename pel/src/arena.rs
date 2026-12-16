@@ -4,11 +4,18 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "placement.rs"]
 mod placement;
+#[path = "descriptor_body.rs"]
+mod descriptor_body;
+#[path = "bump.rs"]
+mod bump;
 
 pub(super) enum Request {
     Allocate,
     Resize(String),
     Buffer(Box<Expr>),
+    Arena(Box<Expr>),
+    Receive(usize),
+    Local(usize),
     Push,
     Truncate,
 }
@@ -20,6 +27,8 @@ pub(super) enum Source {
     Move(u32, String, String, String),
     Adopt(u32, String, String, Expr, bool, String),
     Free(u32, String, String),
+    Mark(u32, String, String),
+    Reset(u32, String, String),
     Reader(u32, String),
     Close(u32, String),
 }
@@ -27,7 +36,7 @@ pub(super) enum Source {
 enum Change {
     Push,
     Truncate,
-    Reserve,
+    Reserve(Option<String>),
     Extend(Extension),
 }
 
@@ -48,7 +57,7 @@ fn contains(body: &[Source], test: &impl Fn(&Source) -> bool) -> bool {
 }
 
 fn changes_storage(body: &[Source]) -> bool {
-    contains(body, &|s| matches!(s, Source::Update(u) if matches!(u.change, Change::Reserve)))
+    contains(body, &|s| matches!(s, Source::Update(u) if matches!(u.change, Change::Reserve(_))))
 }
 
 pub(super) struct Update {
@@ -86,6 +95,41 @@ impl Parser {
 
     pub(super) fn resource(&mut self) -> Res<Option<Source>> {
         let line = self.line();
+        if self.at("if") && self.ahead(2, &[".", "try_reserve", "(", "&", "mut", "own"]) {
+            self.need("if")?;
+            let pool = self.name()?;
+            for token in [".", "try_reserve", "(", "&", "mut", "own"] {
+                self.need(token)?;
+            }
+            let name = self.name()?;
+            self.need(",")?;
+            let value = self.expr()?;
+            self.need(")")?;
+            let scratch = self.allocation_local("grow", true);
+            let (success, failure) = self.branches()?;
+            let change = Change::Reserve(Some(pool));
+            return Ok(Some(Source::Update(Box::new(Update { line, name, change, value, scratch, success, failure }))));
+        }
+        if self.at("let") && self.ahead(2, &["="]) && self.ahead(4, &[".", "mark", "(", ")"]) {
+            self.need("let")?;
+            let name = self.fresh()?;
+            self.need("=")?;
+            let arena = self.name()?;
+            for token in [".", "mark", "(", ")", ";"] {
+                self.need(token)?;
+            }
+            return Ok(Some(Source::Mark(line, arena, name)));
+        }
+        if matches!(self.peek(), Tok::Id(_)) && self.ahead(1, &[".", "reset", "("]) {
+            let arena = self.name()?;
+            self.need(".")?;
+            self.need("reset")?;
+            self.need("(")?;
+            let name = self.name()?;
+            self.need(")")?;
+            self.need(";")?;
+            return Ok(Some(Source::Reset(line, arena, name)));
+        }
         match &self.toks[self.pos..] {
             [(Tok::Id(l), _), (Tok::Id(_), _), (Tok::Sym("="), _), (Tok::Id(s), _), (Tok::Sym("("), _), (Tok::Sym(")"), _), (Tok::Sym(";"), _), ..]
                 if l == "let" && s == "stdin" =>
@@ -122,7 +166,7 @@ impl Parser {
                 let change = match method.as_str() {
                     "try_push" => Change::Push,
                     "try_truncate" => Change::Truncate,
-                    "try_reserve" => Change::Reserve,
+                    "try_reserve" => Change::Reserve(None),
                     "try_extend" => Change::Extend(Extension::Slice(None)),
                     "try_extend_from" => {
                         self.need(",")?;
@@ -146,31 +190,48 @@ impl Parser {
                 let mutable = self.eat("mut");
                 let name = self.fresh()?;
                 self.need("=")?;
-                let pool = self.name()?;
-                self.need(".")?;
-                let from = if self.eat("resize") {
-                    self.need("(")?;
-                    let owner = self.name()?;
-                    self.need(",")?;
-                    Request::Resize(owner)
-                } else if self.eat("buffer") {
-                    self.need("(")?;
-                    let used = self.expr()?;
-                    self.need(",")?;
-                    Request::Buffer(Box::new(used))
-                } else if self.eat("push") {
-                    self.need("(")?;
-                    Request::Push
-                } else if self.eat("truncate") {
-                    self.need("(")?;
-                    Request::Truncate
+                let (pool, from, request) = if self.ahead(1, &["."]) {
+                    let pool = self.name()?;
+                    self.need(".")?;
+                    let from = if self.eat("resize") {
+                        self.need("(")?;
+                        let owner = self.name()?;
+                        self.need(",")?;
+                        Request::Resize(owner)
+                    } else if self.eat("buffer") {
+                        self.need("(")?;
+                        let used = self.expr()?;
+                        self.need(",")?;
+                        Request::Buffer(Box::new(used))
+                    } else if self.eat("arena") {
+                        self.need("(")?;
+                        Request::Local(self.pos)
+                    } else if self.eat("push") {
+                        self.need("(")?;
+                        Request::Push
+                    } else if self.eat("truncate") {
+                        self.need("(")?;
+                        Request::Truncate
+                    } else {
+                        self.need("alloc")?;
+                        self.need("(")?;
+                        Request::Allocate
+                    };
+                    let request = self.expr()?;
+                    let (from, request) = if matches!(from, Request::Allocate) && self.eat(",") {
+                        (Request::Arena(Box::new(request)), self.expr()?)
+                    } else {
+                        (from, request)
+                    };
+                    self.need(")")?;
+                    (pool, from, request)
                 } else {
-                    self.need("alloc")?;
-                    self.need("(")?;
-                    Request::Allocate
+                    let call = self.expr()?;
+                    if !matches!(call.kind, ExprKind::Call(..)) {
+                        return Err(format!("line {line}: expected an allocation call"));
+                    }
+                    (String::new(), Request::Receive(self.pos), call)
                 };
-                let request = self.expr()?;
-                self.need(")")?;
                 let count = self.allocation_local("size", false);
                 let end = self.allocation_local("end", false);
                 let scratch = self.allocation_local("place", true);
@@ -198,7 +259,7 @@ impl Parser {
                 let binding = self.fresh()?;
                 self.need("=")?;
                 self.need("move")?;
-                let owner = self.name()?;
+                let owner = self.dotted()?;
                 self.need(";")?;
                 Ok(Some(Source::Move(line, binding, owner, self.allocation_local("move", true))))
             }
@@ -337,6 +398,10 @@ impl Owner {
 
 #[derive(Default, Clone)]
 struct State {
+    records: super::descriptor::Records,
+    views: descriptor_body::Views,
+    marks: BTreeMap<String, bump::Mark>,
+    tops: BTreeMap<String, String>,
     bound: BTreeSet<String>,
     parents: BTreeMap<String, Vec<String>>,
     elements: BTreeMap<String, String>,
@@ -370,6 +435,9 @@ impl State {
     }
 
     fn access(&self, line: u32, x: &str) -> Res<()> {
+        if self.marks.contains_key(x) {
+            return Err(format!("line {line}: {x} is an arena mark, use it with reset"));
+        }
         if self.readers.contains(x) {
             return Err(format!("line {line}: reader {x} can only be read, moved or closed"));
         }
@@ -390,6 +458,7 @@ impl State {
             return Err(match how {
                 Pass::Lend => format!("line {}: &mut own {x} can only be an argument of a call statement", e.line),
                 Pass::Move => format!("line {}: move {x} can only be an argument of a call in let c = f(..)", e.line),
+                Pass::Receive => format!("line {}: receive an allocation in a with block", e.line),
                 Pass::Make => format!("line {}: own {x}[..] can only be an argument of a call in let b = f(..)", e.line),
             });
         }
@@ -400,7 +469,10 @@ impl State {
         }) {
             return Err(format!("line {}: capacity needs a live buffer owner", e.line));
         }
-        if !self.spent.is_empty() || !self.readers.is_empty() {
+        if !self.owners.is_empty() && !self.records.values.is_empty() {
+            self.check_arena_calls(e)?;
+        }
+        if !self.spent.is_empty() || !self.readers.is_empty() || !self.marks.is_empty() {
             let mut names = vec![];
             crate::alias::names(e, &mut names);
             for x in names {
@@ -423,6 +495,9 @@ impl State {
     }
 
     fn bind(&mut self, line: u32, x: &str, from: Option<&str>) -> Res<()> {
+        if self.marks.contains_key(x) || self.records.record(x).is_some() {
+            return Err(format!("line {line}: cannot rebind {x}"));
+        }
         if self.readers.contains(x) {
             return Err(format!("line {line}: cannot rebind open reader {x}"));
         }
@@ -541,6 +616,22 @@ impl State {
         let Some(first) = falls.next() else {
             return Ok(false);
         };
+        if falls.clone().any(|s| s.records.empty != first.records.empty) {
+            return Err(format!("line {line}: inconsistent owner fields across branches"));
+        }
+        self.records.empty.clone_from(&first.records.empty);
+        self.tops.retain(|storage, name| first.tops.get(storage) == Some(name) &&
+            falls.clone().all(|s| s.tops.get(storage) == Some(name)));
+        for x in self.marks.keys() {
+            let active = first.marks.contains_key(x);
+            if falls.clone().any(|s| s.marks.contains_key(x) != active) {
+                return Err(format!("line {line}: inconsistent use of arena mark {x} across branches"));
+            }
+            if !active {
+                self.spent.insert(x.clone(), "reset");
+            }
+        }
+        self.marks.retain(|x, _| first.marks.contains_key(x));
         for x in self.owners.iter().map(|o| &o.name).chain(&self.readers) {
             let mut cause = first.spent.get(x).copied();
             for other in falls.clone() {
@@ -565,6 +656,7 @@ impl State {
     }
 
     fn backedge(&self, line: u32) -> Res<()> {
+        self.check_fields(line)?;
         for x in &self.loop_entry {
             if self.spent.contains_key(x) {
                 return Err(format!("line {line}: loop must preserve ownership of {x}"));
@@ -663,17 +755,17 @@ impl State {
         }
         let owner = self.owners.iter().find(|o| o.name == name && o.mutable)
             .ok_or_else(|| format!("line {line}: {name} needs a mutable buffer owner"))?;
-        if matches!(change, Change::Reserve) && self.param.as_deref() == Some(name.as_str()) {
+        if matches!(change, Change::Reserve(_)) && self.param.as_deref() == Some(name.as_str()) {
             return Err(format!("line {line}: cannot change the storage of parameter owner {name} (needs an arena, M106)"));
         }
         let used = owner.length.as_ref().ok_or_else(|| format!("line {line}: {name} is not a buffer"))?;
         self.no_children(line, &name)?;
         let current = var(line, used);
         let capacity = owner.capacity(line);
-        let moving = matches!(change, Change::Reserve) && !self.alone(owner);
+        let moving = matches!(change, Change::Reserve(_)) && !self.alone(owner);
         let (cond, mut yes) = if let Change::Extend(ref extension) = change {
             self.extend(owner, &value, extension, &scratch, out)?
-        } else if matches!(change, Change::Reserve) {
+        } else if matches!(change, Change::Reserve(_)) {
             let kind = self.element(&owner.pool).ok_or_else(|| format!("line {line}: unknown buffer element"))?;
             let request = Allocation {
                 line,
@@ -686,8 +778,16 @@ impl State {
                 success: vec![],
                 failure: vec![],
             };
-            let sites: Vec<_> = self.owners.iter().map(|o| self.at_position(o, line)).collect();
-            placement::reserve(&request, &sites, owner, kind, out)?
+            if let Change::Reserve(Some(arena)) = &change {
+                self.grow_arena(arena, &request, owner, kind, out)?
+            } else {
+                if let Some(f) = self.records.values.iter().flat_map(|r| &r.fields)
+                    .find(|f| f.arena() && f.storage.as_ref() == Some(&owner.pool)) {
+                    return Err(format!("line {line}: use {}.try_reserve(&mut own {name}, capacity)", f.path));
+                }
+                let sites: Vec<_> = self.owners.iter().map(|o| self.at_position(o, line)).collect();
+                placement::reserve(&request, &sites, owner, kind, out)?
+            }
         } else {
             let mut yes = vec![];
             let push = matches!(change, Change::Push);
@@ -715,6 +815,9 @@ impl State {
         };
         let mut no = vec![];
         let (mut left, mut right) = (self.clone(), self.clone());
+        if matches!(change, Change::Reserve(Some(_))) && self.tops.get(&owner.pool) != Some(&owner.name) {
+            left.tops.remove(&owner.pool);
+        }
         if moving {
             left.prefixes.remove(&owner.end);
         }
@@ -795,6 +898,9 @@ impl State {
                     _ => return Err(format!("line {line}: resize needs a u8 or u64 pool")),
                 }
             }
+            Request::Arena(used) => return self.bump(a, *used, out, yes),
+            Request::Receive(at) => return self.receive(a, at, out, yes),
+            Request::Local(_) => return Err(format!("line {line}: expected an allocation")),
             Request::Allocate => None,
             Request::Push | Request::Truncate => {
                 return self.change_length(a, matches!(request, Request::Push), out, yes);
@@ -828,13 +934,22 @@ impl State {
     fn sequence(&mut self, body: Vec<Source>, out: &mut Vec<Stmt>, end: Option<u32>) -> Res<bool> {
         let mut falls = true;
         let mut rest = body.into_iter();
-        while let Some(source) = rest.next() {
+        while let Some(mut source) = rest.next() {
+            if self.fields(&mut source, out)? {
+                continue;
+            }
             falls &= match source {
                 Source::Update(change) => self.update(*change, out)?,
+                Source::Reserve(a, Request::Local(at), mutable) => self.local_arena(*a, at, mutable, out)?,
                 Source::Reserve(a, from, mutable) => {
                     let line = a.line;
-                    self.scalar_value(line, &a.request)?;
+                    if !matches!(from, Request::Receive(_)) {
+                        self.scalar_value(line, &a.request)?;
+                    }
                     self.access(line, &a.pool)?;
+                    if self.records.arena(&a.pool).is_some() && !matches!(from, Request::Arena(_) | Request::Receive(_)) {
+                        return Err(format!("line {line}: allocate from {} with alloc(length, capacity)", a.pool));
+                    }
                     let (mut success, mut failure) = (self.clone(), self.clone());
                     let mut yes = vec![];
                     let keep = match from {
@@ -862,6 +977,9 @@ impl State {
                         }
                     }
                     owner.prefix(line, &mut yes);
+                    if self.records.arena(&a.pool).is_some() {
+                        success.tops.insert(owner.pool.clone(), owner.name.clone());
+                    }
                     success.acquire(line, owner)?;
                     if let Some(index) = keep {
                         success.owners[index..].rotate_right(1);
@@ -874,6 +992,14 @@ impl State {
                         kind: StmtKind::If(cond, yes, no),
                     });
                     self.join(line, vec![(success, left), (failure, right)])?
+                }
+                Source::Mark(line, pool, name) => {
+                    self.mark_arena(line, pool, name, out)?;
+                    true
+                }
+                Source::Reset(line, pool, name) => {
+                    self.reset_arena(line, pool, name, out)?;
+                    true
                 }
                 Source::Reader(line, name) => {
                     self.open_reader(line, name)?;
@@ -893,6 +1019,9 @@ impl State {
                 }
                 Source::Move(line, name, from, scratch) => {
                     let (index, mut owner) = self.consume(line, &from, None, out)?;
+                    if self.tops.get(&owner.pool) == Some(&from) {
+                        self.tops.insert(owner.pool.clone(), name.clone());
+                    }
                     owner.name = name;
                     let fixed = owner.fixed(line, &scratch, out);
                     out.push(fixed.binding(line));
@@ -903,7 +1032,11 @@ impl State {
                 }
                 Source::Free(line, pool, name) => {
                     self.access(line, &pool)?;
-                    self.consume(line, &name, Some(&pool), out)?;
+                    if self.records.arena(&pool).is_some() {
+                        self.pop_arena(line, &pool, &name, out)?;
+                    } else {
+                        self.consume(line, &name, Some(&pool), out)?;
+                    }
                     true
                 }
                 Source::Code(line, StmtKind::Call(f, args)) if args.iter().any(|a| lent(a).is_some()) => {
@@ -926,6 +1059,10 @@ impl State {
                 }
                 Source::Code(line, StmtKind::Return(e)) if self.give.is_some() => {
                     self.give_back(line, &e, out)?;
+                    false
+                }
+                Source::Code(line, StmtKind::ReturnUnit) if self.producer().is_some() => {
+                    out.push(Stmt { line, kind: StmtKind::Return(super::descriptor::num(line, 0)) });
                     false
                 }
                 Source::Code(line, StmtKind::ReturnUnit) if self.give.is_some() => {
@@ -1022,7 +1159,8 @@ impl State {
                     }
                 }
                 let mut inner = self.clone();
-                inner.loop_entry = self.owners.iter().map(|o| &o.name).chain(&self.readers).cloned().collect();
+                inner.enter_fields();
+                inner.loop_entry = self.owners.iter().map(|o| &o.name).chain(&self.readers).chain(self.marks.keys()).cloned().collect();
                 let mut body = vec![];
                 if inner.block(b, &mut body)? {
                     inner.backedge(line)?;
@@ -1173,6 +1311,9 @@ impl State {
     }
 
     fn give_back(&mut self, line: u32, e: &Expr, out: &mut Vec<Stmt>) -> Res<()> {
+        if let Some(f) = self.producer() {
+            return self.send(line, f, e, out);
+        }
         let (pool, what) = self.give.clone().unwrap_or_default();
         let ExprKind::Var(x) = &e.kind else {
             return Err(format!("line {line}: return the owner of {what}; write return c; with that owner"));
@@ -1306,9 +1447,9 @@ impl State {
     }
 }
 
-pub(super) fn lower(body: Vec<Source>, params: &[(String, Type)], owner: Option<&super::own::Owned>, line: u32) -> Res<Vec<Stmt>> {
+pub(super) fn lower(body: Vec<Source>, params: &[(String, Type)], owner: Option<&super::own::Owned>, line: u32, records: super::descriptor::Records) -> Res<Vec<Stmt>> {
     use super::own::{self, Owned};
-    let mut state = State::default();
+    let mut state = State { records, ..State::default() };
     state
         .bound
         .extend(params.iter().map(|(name, _)| name.clone()));
@@ -1344,10 +1485,18 @@ pub(super) fn lower(body: Vec<Source>, params: &[(String, Type)], owner: Option<
             }
         }
     }
+    if let Some(Owned::Allocated(pool)) = owner {
+        let f = state.records.arena(pool).unwrap();
+        state.give = Some((f.storage.clone().unwrap(), pool.clone()));
+        out.push(scalar(line, "pel__entry_cursor".into(), f.word(line, 1, false)));
+    }
     if let Some(Owned::Made(space, _)) = owner {
         state.give = Some((space.clone(), space.clone()));
     }
     let falls = state.sequence(body, &mut out, Some(line))?;
+    if falls {
+        state.records.complete(line)?;
+    }
     if falls && state.give.is_some() {
         return Err(state.must_return(line));
     }

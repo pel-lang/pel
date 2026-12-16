@@ -72,6 +72,7 @@ fn context(output: &str, libraries: &[(&String, String)], keys: &[String]) -> [u
     let index = code.next().filter(|_| code.next().is_none());
     let mut hash = pel_digest::Hash::new();
     hash.field(body.as_bytes());
+    hash.field(&crate::request::search().key());
     for (i, key) in keys.iter().enumerate() {
         hash.field(if Some(i) == index { b"" } else { key.as_bytes() });
     }
@@ -86,6 +87,7 @@ fn loop_inputs(output: &str, libraries: &[(&String, String)], keys: &[String]) -
     }
     let mut hash = pel_digest::Hash::new();
     hash.field(unit.as_bytes());
+    hash.field(&crate::request::search().key());
     let mut code = false;
     let mut loading = false;
     for ((path, _), key) in libraries.iter().zip(keys) {
@@ -112,7 +114,7 @@ pub fn bind(output: &str, libraries: &[(&String, String)], keys: &[String]) {
         state.live.clear();
         state.retained = 0;
         let id = context(output, libraries, keys);
-        if crate::request::var("PEL_EDIT_LOOPS").as_deref() == Ok("1") {
+        if crate::request::search().loops {
             state.pending.loop_inputs = loop_inputs(output, libraries, keys);
         }
         crate::cert::bind(id);
@@ -454,7 +456,7 @@ pub(crate) fn defer_implications() -> bool {
     crate::request::compact_labels()
         && crate::cert::asides()
         && SESSION.with_borrow(Option::is_some)
-        && crate::request::var("PEL_EDIT_CHAIN").as_deref() == Ok("1")
+        && crate::request::search().chain
 }
 
 pub(crate) fn derive(g: &Goal, family: &'static str, thms: &BTreeMap<String, Thm>, run: impl FnOnce() -> Vec<Thm>) -> Vec<Thm> {
@@ -621,6 +623,21 @@ mod tests {
         }
         assert!(script(&goal, "assumption", || Err("finished".into())).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn fragment_context_tracks_effective_search_options() {
+        let mut seen = std::collections::BTreeSet::new();
+        let keys = crate::request::Search::OPTIONS;
+        for mask in 0..1 << keys.len() {
+            let options = keys.into_iter().enumerate().map(|(i, key)| {
+                (key.to_owned(), Some(if mask & (1 << i) == 0 { "0".into() } else { "1".into() }))
+            });
+            crate::request::begin(options.collect());
+            let current = context("unit_body.holproof", &[], &[]);
+            crate::request::finish();
+            assert!(seen.insert(current));
+        }
     }
 
     #[test]

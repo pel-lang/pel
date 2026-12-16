@@ -18,7 +18,7 @@ thread_local! {
 }
 
 pub(super) fn on() -> bool {
-    crate::request::var("PEL_REG_CACHE").is_ok_and(|v| v == "1")
+    crate::request::search().regs
 }
 
 #[derive(Clone, Default)]

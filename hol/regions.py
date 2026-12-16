@@ -4,7 +4,7 @@ import sys
 import zipfile
 
 
-NAMES = ("regiontouch", "regionfill", "regioncopy")
+NAMES = ("regiontouch", "regionfill", "regioncopy", "regionarena")
 CLAIMS = {"program_machine_code", "program_sized", "vm_machine_code", "region_machine_code",
           "region_made", "region_sized", "region_requires", "region_result", "pel_main_unique", "pel_main_unique_data"}
 
@@ -47,7 +47,7 @@ def clients(s, objects):
     s.run(*s.rustc, "--edition", "2021", "-D", "warnings", "-O", "--target", "aarch64-unknown-linux-musl",
           "-C", f"linker={linker}", *flags, src / "regions.rs", "-o", rust, env=env)
     s.guests.append((c.name, c, b"", b"", False))
-    s.guests.append((rust.name, rust, b"", b"1024\n", False))
+    s.guests.append((rust.name, rust, b"", b"2048\n", False))
     return [c, rust]
 
 
@@ -290,5 +290,5 @@ def regions(s):
     delivery = rejection_checks(s, projects, hosts, model)
     generic, replacements = substitution(s, projects[0][2], model)
     result = crosscheck(s, [*public, generic])
-    return dict(links=linked, shared=shared, translations=changes, independent=result, rust_operations=1024,
+    return dict(links=linked, shared=shared, translations=changes, independent=result, rust_operations=2048, arena_operations=1024,
                 rejected=rejected, delivery=delivery, replacement=replacements, edits=region_loop(s))

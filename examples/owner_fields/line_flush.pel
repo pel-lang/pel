@@ -1,0 +1,11 @@
+struct Line { text: own [u8], cut: usize }
+pub fn line_flush(x: &mut Line, item: usize) -> (r: usize)
+    requires item < 256
+    ensures x.cut == r, x.text.len() == 0,
+        old(x.text).len() < x.text.capacity() ==> r == old(x.text).len() + 1,
+        old(x.text).len() == x.text.capacity() ==> r == old(x.text).len()
+{
+    let ok = line_push(x, item);
+    let r = line_clear(x);
+    return r;
+}

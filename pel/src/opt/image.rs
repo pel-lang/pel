@@ -18,7 +18,7 @@ fn displacement(s: &str, bits: u32) -> Option<u32> {
         .then_some(words as u32 & ((1 << bits) - 1))
 }
 
-fn encode(text: &str) -> Option<u32> {
+pub(crate) fn encode(text: &str) -> Option<u32> {
     let reg = |s: &str| field(s, 5).filter(|r| *r < 31);
     let mut parts = text.split(' ');
     let op = parts.next()?;

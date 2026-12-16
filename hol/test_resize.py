@@ -70,7 +70,7 @@ class ReservationBudget(unittest.TestCase):
 
 class Transfers(unittest.TestCase):
     def storage(self, body):
-        return rt["resize_transfers"](rt["lex"](body), [("s", "&mut [u8]"), ("t", "&mut [u64]")], {})
+        return rt["resize_transfers"](rt["lex"](body), [("s", "&mut [u8]"), ("t", "&mut [u64]")], {}, {})
 
     def transfers(self, body):
         copies = self.storage(body)

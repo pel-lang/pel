@@ -288,7 +288,10 @@ def check(trial, result):
     require(trial.build("given_again", provided, PEL_NO_SEARCH="1") == given, "could not keep a supplied proof")
     proof.write_text("bad_tactic\n")
     miss("given_changed", provided)
-    trial.build("given_bad", provided, reject="does not pass", PEL_FAST="1", PEL_NO_DIAGNOSE="1")
+    trial.build("given_bad", provided, reject=f"the proof of label {label.stem} of lead does not pass",
+                PEL_FAST="1", PEL_NO_DIAGNOSE="1")
+    require("lead.proof line 1: bad_tactic" in (work / "given_bad.log").read_text(),
+            "the bad supplied tactic was not located")
     labels.unlink()
     cached("given_removed", provided, original)
     result["supplied"] = label.stem

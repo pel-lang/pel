@@ -162,7 +162,7 @@ fn alternative(
     var(line, &at)
 }
 
-fn transfer(a: &Allocation, old: &Owner, start: &Expr, elem: &str, borrowed: bool) -> Option<Stmt> {
+pub(super) fn transfer(a: &Allocation, old: &Owner, start: &Expr, elem: &str, borrowed: bool) -> Option<Stmt> {
     if start.kind == old.start.kind {
         return None;
     }

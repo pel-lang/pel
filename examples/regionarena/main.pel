@@ -1,0 +1,18 @@
+pub fn main(data: &mut [u8], previous: usize, requested: usize, count: usize) -> (r: usize)
+    requires requested <= data.len(), data.len() <= 281474976710656
+    ensures r <= data.len(),
+        0 < count && count <= data.len() - requested ==> r == requested + count,
+        count == 0 || count > data.len() - requested ==> r == 0,
+        forall i in 0..data.len(): i != requested || r == 0 ==> data[i] == old(data)[i],
+        r > 0 ==> data[requested] == 37
+{
+    if count == 0 { return 0; }
+    with mut a = data.arena(requested) {
+        with b = claim(count, &mut a) {
+            b[0] = 37;
+            let end = a.len();
+            a.free(b);
+            return end;
+        } else { return 0; }
+    } else { return 0; }
+}

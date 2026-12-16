@@ -320,7 +320,7 @@ def registers(s):
     (bad / "pel.toml").write_text('path = "driver"\ntarget = "function"\n')
     for args, reason in [
         (", ".join(f"a{i}: usize" for i in range(9)), "eight argument registers"),
-        ("a: &mut [u8], b: &mut [u8], c: &mut [u8]", "two mutable slices"),
+        (", ".join(f"a{i}: &mut [u8]" for i in range(5)), "eight argument registers"),
         ("a: u8", "takes usize or i32 values"),
     ]:
         (bad / "main.pel").write_text(f"pub fn main({args}) -> (r: usize) ensures r == 1 {{ return 1; }}\n")
@@ -1899,6 +1899,14 @@ PHASES["batch"] = CODEGEN["batch"]
 PHASES["within"] = CODEGEN["within"]
 PHASES["homes"] = CODEGEN["homes"]
 PHASES["handoff"] = CODEGEN["handoff"]
+RECORDS = runpy.run_path(str(ROOT / "hol/fieldcheck.py"), init_globals={
+    "dual_translations": dual_translations, "proof_sets": CODEGEN["proof_sets"],
+    "check_replay": ENTRY_TESTS["check_replay"], "CLIENTS": CLIENTS
+})
+PHASES["fields"] = RECORDS["fields"]
+PHASES["arenas"] = runpy.run_path(str(ROOT / "hol/arenacheck.py"), init_globals={
+    "record_library": RECORDS["record_library"]
+})["arenas"]
 FEATURES = dict(LANGUAGE["FEATURES"], region=REGIONS["region_loop"], calls=CALLS["call_loop"],
                 transitions=ATOMICS["transitions"], atomic=ATOMICS["atomic_loop"], codegen=CODEGEN["codegen_loop"],
                 integer=CODEGEN["integer_loop"], loop=CODEGEN["rotation_loop"], compose=CODEGEN["composition_loop"],

@@ -119,12 +119,13 @@ impl Drop for Checker {
 }
 
 impl Checker {
-    fn start() -> Res<Self> {
+    fn start(stream: bool) -> Res<Self> {
         let program = std::env::current_exe()
             .map_err(|e| e.to_string())?
             .with_file_name("pel-check");
         let mut process = Command::new(&program)
             .arg("--edit")
+            .env("PEL_EDIT_STREAM", if stream { "1" } else { "0" })
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -486,7 +487,7 @@ impl Session {
         }
         let (input, sources) = if let Some(pinned) = &self.pinned {
             pinned.check_config(&self.root, &self.config)?;
-            if let Some(prev) = self.history.get(name) {
+            if let Some(prev) = self.history.get(name).filter(|_| std::env::var("PEL_EDIT_RETAIN").as_deref() != Ok("0")) {
                 return Ok(prev.reuse(&pinned.id));
             }
             (pinned.id.clone(), evidence::Sources::new())
@@ -556,7 +557,7 @@ impl Session {
         )?;
         crate::profile::mark("generated");
         if self.checker.is_none() {
-            self.checker = Some(Checker::start()?);
+            self.checker = Some(Checker::start(self.worker.enabled("PEL_EDIT_STREAM"))?);
         }
         let checked = self.checker.as_mut().ok_or("missing checker")?.check(
             name,
@@ -699,7 +700,7 @@ fn serve(dir: &str, once: Option<&str>, keep: bool, sealed: bool) -> Res<()> {
         out,
         checker: None,
         tools: tools()?,
-        worker: super::worker::Service::edit(mode.on_code, mode.pipeline)?,
+        worker: super::worker::Service::edit(sealed, mode.on_code, mode.pipeline)?,
         index: Default::default(),
     };
     if let Some(name) = once {

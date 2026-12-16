@@ -1,0 +1,16 @@
+pub fn rollback(a: &mut arena [u8], k: usize) -> (r: usize)
+    ensures a.len() == old(a).len(),
+        k <= a.capacity() - old(a).len() ==> r == old(a).len() + k,
+        k > a.capacity() - old(a).len() ==> r == 0,
+        forall i in 0..a.capacity(): a[i] == old(a)[i]
+{
+    let m = a.mark();
+    with b = a.alloc(0, k) {
+        let v = b.capacity();
+    } else {
+        return 0;
+    }
+    let used = a.len();
+    a.reset(m);
+    return used;
+}

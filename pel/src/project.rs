@@ -125,7 +125,30 @@ impl Fallback {
     }
 }
 
+fn counterexample(out: &Path, body: &str, units: &[Unit]) -> Option<String> {
+    let find = |name: &str| units.iter().find(|u| u.name == name && !u.trusted && u.given.is_none() && !u.again);
+    let unit = find(body.strip_suffix("_body")?)?;
+    let [target] = unit.calls.as_slice() else { return None };
+    let callee = find(target)?;
+    if !callee.calls.is_empty() {
+        return None;
+    }
+    let f = public(&unit.items).into_iter().find(|f| f.name == unit.name && !f.ghost)?;
+    let instructions = |u: &Unit| {
+        let printed = std::fs::read_to_string(out.join(format!("{}_code.out", u.name))).ok()?;
+        let start = format!("print pel_{}_code = ", u.name);
+        let text = printed.lines().find_map(|l| l.strip_prefix(&start))?;
+        if text.len() > 1 << 18 || text.matches("Cons ").take(2049).count() > 2048 {
+            return None;
+        }
+        let code = crate::caller::instrs(text);
+        (crate::opt::term(&code).replace("(Nil)", "Nil") == text).then_some(code)
+    };
+    crate::contract::witness::search(f, &instructions(unit)?, &instructions(callee)?)
+}
+
 enum Specialize<'a> {
+    Check(&'a [Unit]),
     Operand(&'a edit::operands::Instance),
     Loading(&'a str, &'a mut Option<PathBuf>),
 }
@@ -235,7 +258,7 @@ impl Prover {
     }
 
     fn loading(&self, name: &str, deps: &[PathBuf], offered: &str) -> Option<(Vec<PathBuf>, String)> {
-        if std::env::var("PEL_EDIT_LOADING").as_deref() != Ok("1") || crate::proof_cache::isolated()
+        if !self.worker.enabled("PEL_EDIT_LOADING") || crate::proof_cache::isolated()
             || std::env::var("PEL_FRESH").as_deref() == Ok("1") || std::env::var("PEL_EDIT_GOALS").as_deref() == Ok("1") {
             return None;
         }
@@ -297,7 +320,7 @@ impl Prover {
         let optimized = crate::opt::shorter(code, name, &input, hints, self.timing);
         if let Some(text) = optimized.as_deref().or_else(|| preview.as_ref().map(|_| code)) {
             let thy = self.out.join(format!("{name}_code.thy"));
-            let offered = if self.worker.handles(&format!("{name}_code")) && std::env::var("PEL_EDIT_IMAGE").as_deref() == Ok("1") {
+            let offered = if self.worker.handles(&format!("{name}_code")) && self.worker.enabled("PEL_EDIT_IMAGE") {
                 crate::opt::image::propose(name, text)
             } else {
                 None
@@ -354,10 +377,11 @@ impl Prover {
         let body = name.ends_with("_body");
         let reflect = body && script.contains("reflect [");
         let (products, flags) = Products::theory(name, extra, export, reflect)?;
-        let operand = name.ends_with("_operand") && std::env::var("PEL_EDIT_CHAIN").as_deref() == Ok("1");
+        let operand = name.ends_with("_operand") && self.worker.enabled("PEL_EDIT_CHAIN");
         let compact = (body || operand) && self.worker.handles(name) && supplied.is_none() && !crate::proof_cache::isolated()
             && std::env::var("PEL_FRESH").as_deref() != Ok("1") && std::env::var("PEL_EDIT_GOALS").as_deref() != Ok("1");
-        let kind = [full as u8, checked as u8, if compact { 2 } else { supplied.is_some() as u8 }];
+        let search = worker::Search::read(|key| std::env::var_os(key).map_or(compact && self.worker.snapshot, |v| v == "1"));
+        let kind = [full as u8, checked as u8, search.kind(compact, supplied.is_some())];
         let identity = Key::new(&self.exe, name, &[b"theory", &kind, script.as_bytes(), flags.as_bytes(), places.as_bytes(), supplied.as_deref().unwrap_or_default()], uses)?;
         let (key, own) = (&identity.full, &identity.own);
         if let Some(deferred) = &self.deferred {
@@ -427,6 +451,10 @@ impl Prover {
         if std::env::var_os("PEL_NO_SEARCH").is_some() {
             return Err(format!("{what}: there is no kept proof of these statements, and PEL_NO_SEARCH is set"));
         }
+        let candidates = match &attempt {
+            Some(Specialize::Check(units)) if supplied.is_none() => Some(*units),
+            _ => None,
+        };
         if let Some(Specialize::Loading(source, dependency)) = attempt {
             if let Some((deps, proof)) = name.strip_suffix("_code").and_then(|u| self.loading(u, uses, source)) {
                 crate::pool::write_generated(thy, proof).map_err(|e| e.to_string())?;
@@ -464,6 +492,7 @@ impl Prover {
         let mut cmd = crate::proof_cache::prover(&self.exe, body);
         cmd.env("PEL_LABEL_RECORD", &record).env_remove("PEL_FOCUS");
         if compact {
+            search.set(&mut cmd);
             cmd.env("PEL_LABEL_COMPACT", "1");
             if operand {
                 cmd.env("PEL_LABEL_CERT", record.with_extension("cert"));
@@ -501,6 +530,12 @@ impl Prover {
         let mut again = true;
         let (ok, status, stdout, stderr) = loop {
             reset_proof(&lib)?;
+            if let Some(error) = candidates.and_then(|units| counterexample(&self.out, name, units)) {
+                std::fs::write(&out_path, "").map_err(|e| e.to_string())?;
+                std::fs::write(&err_path, &error).map_err(|e| e.to_string())?;
+                crate::profile::run(name, begun, "failed");
+                return Err(error);
+            }
             let (ok, status) = if self.worker.handles(name) {
                 if self.worker.on_code {
                     if let Some(unit) = name.strip_suffix("_code") {
@@ -1619,11 +1654,12 @@ fn function_abi(f: &FnDef) -> Res<String> {
         });
     }
     let g = crate::lower::signature(f)?;
-    if g.next > 8 || g.unique.len() > 2 {
-        return Err("the ARM64 function target allows up to eight argument registers and two mutable slices".into());
+    if g.next > 8 {
+        return Err("the ARM64 function target allows up to eight argument registers and four mutable slices".into());
     }
     let result = if f.signed_abi.as_ref().is_some_and(|s| s.returns) { "i32" } else { "usize" };
-    Ok(format!("ARM64 function ({}) -> {result}", args.join(", ")))
+    let records = crate::syntax::descriptor::tag(&f.params);
+    Ok(format!("ARM64 function ({}) -> {result}{records}", args.join(", ")))
 }
 
 fn registers(f: &FnDef) -> HashMap<usize, String> {
@@ -2033,6 +2069,12 @@ fn compile(
         if unit.trusted || units.iter().any(|u| public(&u.face).first().is_some_and(|f| f.reads.is_some())) {
             return Err("use pel build to check a program with trusted bodies or read events".into());
         }
+    }
+    let buffer = units.iter().find(|u| u.name == "main").and_then(|u| public(&u.items).first().copied())
+        .is_some_and(modular::buffer::used);
+    if buffer && (!function || x86 || prover.timing || law.is_some() || crate::counted::step_limit(root)?.is_some()
+        || units.iter().any(|u| u.trusted || u.given.is_some() || public(&u.items)[0].reads.is_some())) {
+        return Err("an owner record entry requires a compiled ARM64 function without a timing or abstract claim".into());
     }
     let combine = approval && function
         && !x86
@@ -2477,7 +2519,7 @@ fn compile(
     let imports = if focused && !vocab_files.is_empty() && vocab_files.len() == keys.len()
         && !all && scope.is_empty() && values_text.is_empty()
         && units.iter().all(|u| !u.generated && !u.trusted && u.given.is_none())
-        && std::env::var("PEL_EDIT_IMPORTS").as_deref() == Ok("1")
+        && prover.worker.enabled("PEL_EDIT_IMPORTS")
         && !crate::proof_cache::isolated() && std::env::var("PEL_FRESH").as_deref() != Ok("1")
     {
         request.as_mut().and_then(|r| {
@@ -3150,7 +3192,7 @@ fn compile(
             text
         };
         if let Some(req) = request.as_mut().filter(|r| r.name == u.name && r.project.is_some()) {
-            if !u.trusted && fast() && std::env::var("PEL_EDIT_OPERANDS").as_deref() == Ok("1") {
+            if !u.trusted && fast() && prover.worker.enabled("PEL_EDIT_OPERANDS") {
                 instance = edit::operands::prepare(req.operands, &u.name, &out, &text);
             }
         }
@@ -3199,13 +3241,14 @@ fn compile(
                     scope.spawn(move || {
                         let _slot = (i < primary).then(|| slots.take(i));
                         let limit = alt.as_ref().map(|_| sep_secs());
-                        let got = prover.run_saved(&format!("{name}_body"), deps, thy, &[], &label, limit, true, instance.map(Specialize::Operand));
+                        let attempt = instance.map(Specialize::Operand).or_else(|| (fast() && alt.is_some()).then_some(Specialize::Check(work)));
+                        let got = prover.run_saved(&format!("{name}_body"), deps, thy, &[], &label, limit, true, attempt);
                         let mut got = got;
                         let driven = retry.driven;
                         let mut round = 0;
                         let mut first_err: Option<String> = None;
                         let mut fell = false;
-                        while let (Err(e), Some(_), Some(t)) = (&got, alt, got.as_ref().err().filter(|_| !fast() && alt.is_some()).and_then(|_| retry.scripts.next())) {
+                        while let (Err(e), Some(_), Some(t)) = (&got, alt, got.as_ref().err().filter(|e| !fast() && alt.is_some() && !e.contains("[given: ")).and_then(|_| retry.scripts.next())) {
                             let first = e.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim().to_string();
                             let driver = t.contains("drive [");
                             let plain = driver && t.contains("\"join=\"");
@@ -3235,6 +3278,7 @@ fn compile(
                             println!("  {name}: driver");
                         }
                         match (got, alt) {
+                            (Err(e), _) if e.contains("[given: ") => Err(e),
                             (Err(e), Some(_)) if fast() && (e.contains("another function failed first") || std::env::var_os("PEL_NO_SEARCH").is_some()) => Err(e),
                             (Err(e), Some(_)) if fast() => {
                                 let why = sep_why(name, &e, names, bounds);
@@ -3311,12 +3355,15 @@ fn compile(
         crate::label::link(root, &out, name, file, got.is_ok())?;
     }
     if fast() {
-        let first = jobs.iter().zip(&results).find_map(|(j, r)| r.as_ref().err().filter(|e| !e.contains("another function failed first")).map(|e| (j.0.clone(), e.clone())));
-        if let Some((name, e)) = first {
+        let first = jobs.iter().zip(&results).find_map(|(j, r)| r.as_ref().err().filter(|e| !e.contains("another function failed first")).map(|e| (&j.0, &j.1, e.clone())));
+        if let Some((name, file, e)) = first {
+            if e.contains("[given: ") {
+                return Err(crate::label::failure(root, &out, name, file, &e).unwrap_or(e));
+            }
             if selected.is_some() {
                 return Err(e);
             }
-            let said = diagnose(&prover, dir, &units, &name, &order, &faces, &base, &vocab_items, &out);
+            let said = diagnose(&prover, dir, &units, name, &order, &faces, &base, &vocab_items, &out);
             return Err(format!("{e} (PEL_FAST=1: the first goal that failed is above; no retries, no old path){said}"));
         }
     }
@@ -3496,7 +3543,12 @@ fn compile(
         _ => ("r 1 = 1048576 /\\ r 2 < 1048576", "input.len() < 1048576 and out.len() == 1048576"),
     };
     let bin = out.join("program.bin");
-    let extra = proved_bytes("program_machine_code", "program_machine", &bin);
+    let (entry_claim, entry_symbol) = if buffer {
+        ("buffer_machine_code", "buffer_machine")
+    } else {
+        ("program_machine_code", "program_machine")
+    };
+    let extra = proved_bytes(entry_claim, entry_symbol, &bin);
     let link = || prover.run("program", &all, &thy, &extra, "the linked machine code");
     let analyze = || freedom(root, &prover, &units, &jobs, &bodies, &vocab_items);
     let (facts, program) = if jobs.len() <= 1 || crate::pool::jobs() == 1 {
@@ -3567,11 +3619,11 @@ fn compile(
             println!("theorem: pel_{name}_within in ./build/{name}_body.thy ({name} returns within this many steps of the machine model: {b})");
         }
     }
-    println!("theorem: program_machine_code in {}", out.join("program.thy").display());
+    println!("theorem: {entry_claim} in {}", out.join("program.thy").display());
     let need = text.split("stack R W r ").nth(1).map(|t| t.chars().take_while(|c| c.is_ascii_digit()).collect::<String>());
     let served = matches!(split, crate::exe::Shape::Split | crate::exe::Shape::Arena);
     let mut result = Program {
-        code: &code, x86: None, x86_stack: None, shape: split, events: false, traces: false, serves: false, step_limit,
+        code: &code, x86: None, x86_stack: None, shape: split, buffer, events: false, traces: false, serves: false, step_limit,
         trusted: assumed.iter().map(|(n, _, _)| n.clone()).collect(),
         given: foreign.iter().map(|(n, _)| n.clone()).collect(),
     };
@@ -4427,7 +4479,7 @@ fn events(prover: &Prover, root: &Path, out: &Path, mixed: &[String], mut all: V
         return Err("the proved start code is not the start code in the Linux file".into());
     }
     build.finish(root, facts, Program {
-        code: &code, x86: None, x86_stack: None, shape: split, events: true, traces: true, serves: false, step_limit: None,
+        code: &code, x86: None, x86_stack: None, shape: split, buffer: false, events: true, traces: true, serves: false, step_limit: None,
         trusted: vec![], given: foreign.iter().map(|(n, _)| n.clone()).collect(),
     })?;
     println!("wrote {} (Linux arm64; no macOS file: the code makes Linux system calls)", linux.display());

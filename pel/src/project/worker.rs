@@ -11,6 +11,7 @@ mod protocol;
 pub(super) struct Service {
     pool: Option<Arc<Mutex<Option<Worker>>>>,
     pub on_code: bool,
+    pub snapshot: bool,
     pipeline: bool,
 }
 
@@ -122,12 +123,37 @@ impl Worker {
     }
 }
 
+#[path = "../../../prover/src/search.rs"]
+mod search;
+
+pub(super) use search::Search;
+
+impl Search {
+    pub fn kind(self, compact: bool, supplied: bool) -> u8 {
+        let base = if compact { 2 } else { supplied as u8 };
+        self.key().into_iter().enumerate().fold(base, |k, (i, flag)| k | (flag << (2 + i)))
+    }
+
+    pub fn set(self, cmd: &mut Command) {
+        for (key, on) in Self::OPTIONS.into_iter().zip(self.key()) {
+            cmd.env(key, if on == 1 { "1" } else { "0" });
+        }
+    }
+}
+
 impl Service {
-    pub fn edit(on_code: bool, pipeline: bool) -> Res<Self> {
+    pub fn enabled(&self, key: &str) -> bool {
+        std::env::var_os(key).map_or(self.snapshot, |v| v == "1")
+    }
+
+    pub fn edit(snapshot: bool, on_code: bool, pipeline: bool) -> Res<Self> {
         match std::env::var("PEL_EDIT_PROVER").as_deref() {
             Err(std::env::VarError::NotPresent) | Ok("worker") => Ok(Self {
                 pool: Some(Default::default()),
                 on_code,
+                snapshot: snapshot && !crate::proof_cache::isolated()
+                    && std::env::var("PEL_FRESH").as_deref() != Ok("1")
+                    && std::env::var("PEL_EDIT_GOALS").as_deref() != Ok("1"),
                 pipeline,
             }),
             Ok("process") => Ok(Self::default()),
@@ -196,5 +222,35 @@ impl Service {
             worker.take();
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_search_defaults_do_not_alias_normal_or_supplied_proofs() {
+        let off = Search::read(|_| false);
+        let on = Search::read(|_| true);
+        assert_eq!(off.kind(false, false), 0);
+        assert_eq!(off.kind(false, true), 1);
+        assert_eq!(on.key(), [1; Search::OPTIONS.len()]);
+        let mut kinds = std::collections::BTreeSet::new();
+        for mask in 0..1 << Search::OPTIONS.len() {
+            let mode = Search::read(|key| {
+                let bit = Search::OPTIONS.iter().position(|&k| key == k).unwrap();
+                mask & (1 << bit) != 0
+            });
+            for (compact, supplied) in [(false, false), (false, true), (true, false)] {
+                assert!(kinds.insert(mode.kind(compact, supplied)));
+            }
+            let mut cmd = Command::new("unused");
+            mode.set(&mut cmd);
+            let fields = frame(&cmd).unwrap();
+            for (bit, key) in Search::OPTIONS.iter().enumerate() {
+                assert!(fields.contains(&format!("{key}={}", (mask >> bit) & 1)));
+            }
+        }
     }
 }

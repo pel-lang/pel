@@ -112,6 +112,32 @@ pub fn sym(th: &Thm) -> Res<Thm> {
     if matches!(th.step(), pel_hol::thm::Step::Refl(_)) {
         return Ok(th.clone());
     }
+    if !crate::request::search().open {
+        return symmetric(th);
+    }
+    thread_local! {
+        static SWAPS: RefCell<pel_hol::term::FxMap<Type, (Term, Term, Thm)>> = Default::default();
+    }
+    let (a, b) = th.dest_eq().ok_or("sym: expected an equation")?;
+    let ty = a.ty();
+    let saved = SWAPS.with_borrow(|m| m.get(ty).cloned());
+    let (x, y, schema) = match saved {
+        Some(s) => s,
+        None if SWAPS.with_borrow(|m| m.len() >= 128) => return symmetric(th),
+        None => {
+            let x = Term::var("x", ty.clone())?;
+            let y = Term::var("y", ty.clone())?;
+            let premise = Thm::assume(&binary("=", &x, &y)?)?;
+            let schema = pel_hol::trace::seal(&symmetric(&premise)?)?;
+            let entry = (x, y, schema);
+            SWAPS.with_borrow_mut(|m| m.insert(ty.clone(), entry.clone()));
+            entry
+        }
+    };
+    use_schema(&schema, &[(x, a.clone()), (y, b.clone())], &[th])
+}
+
+fn symmetric(th: &Thm) -> Res<Thm> {
     let (l, _) = th.concl().dest_eq().ok_or("sym: expected an equation")?;
     let Kind::App(f, _) = th.concl().kind() else { return Err("sym".into()) };
     let Kind::App(eq, _) = f.kind() else { return Err("sym".into()) };
@@ -175,6 +201,9 @@ pub fn eqt_elim(th: &Thm) -> Res<Thm> {
 }
 
 pub fn prove_hyp(a: &Thm, b: &Thm) -> Res<Thm> {
+    if crate::request::search().open && matches!(a.step(), pel_hol::thm::Step::Assume(_)) {
+        return Ok(b.clone());
+    }
     match b.hyps().contains(a.concl()) {
         true => Thm::eq_mp(&Thm::deduct(a, b)?, a),
         false => Ok(b.clone()),
@@ -223,6 +252,11 @@ pub fn beta_norm(t: &Term) -> Res<Thm> {
     }
     match t.kind() {
         Kind::App(f, x) => {
+            if crate::request::search().open && !f.has_redex() && !x.has_redex() {
+                let step = Thm::beta(t)?;
+                let result = rhs(&step)?;
+                return if result.has_redex() { Thm::trans(&step, &beta_norm(&result)?) } else { Ok(step) };
+            }
             let th = Thm::comb(&beta_norm(f)?, &beta_norm(x)?)?;
             let r = rhs(&th)?;
             match r.kind() {
@@ -289,6 +323,11 @@ pub fn disch(a: &Term, th: &Thm) -> Res<Thm> {
     let both = conj(&Thm::assume(a)?, th)?;
     let back = conjunct1(&Thm::assume(both.concl())?)?;
     let eq = Thm::deduct(&both, &back)?;
+    if crate::request::search().open {
+        let schema = cached("disch", || sym(&unfold(&binary("==>", &bvar("p")?, &bvar("q")?)?)?))?;
+        let rule = Thm::inst(&[(bvar("p")?, a.clone()), (bvar("q")?, th.concl().clone())], &schema)?;
+        return Thm::eq_mp(&rule, &eq);
+    }
     Thm::eq_mp(&sym(&unfold(&binary("==>", a, th.concl())?)?)?, &eq)
 }
 
@@ -299,6 +338,28 @@ pub fn undisch(th: &Thm) -> Res<Thm> {
 
 pub fn gen(x: &Term, th: &Thm) -> Res<Thm> {
     let eq = Thm::abs(x, &eqt_intro(th)?)?;
+    if crate::request::search().open {
+        thread_local! {
+            static GENERAL: RefCell<pel_hol::term::FxMap<Type, (Term, Thm)>> = Default::default();
+        }
+        let (predicate, _) = eq.dest_eq().ok_or("gen: expected predicate equality")?;
+        let saved = GENERAL.with_borrow(|m| m.get(x.ty()).cloned());
+        let (p, schema) = match saved {
+            Some(pair) => pair,
+            None => {
+                let p = Term::var("P", predicate.ty().clone())?;
+                let rule = pel_hol::trace::seal(&sym(&unfold(&unary("!", &p)?)?)?)?;
+                let entry = (p, rule);
+                GENERAL.with_borrow_mut(|m| {
+                    if m.len() < 128 {
+                        m.insert(x.ty().clone(), entry.clone());
+                    }
+                });
+                entry
+            }
+        };
+        return Thm::eq_mp(&Thm::inst(&[(p, predicate.clone())], &schema)?, &eq);
+    }
     Thm::eq_mp(&sym(&unfold(&quant("!", x, th.concl())?)?)?, &eq)
 }
 

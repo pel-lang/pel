@@ -43,6 +43,9 @@ fn show(e: &Expr) -> Option<String> {
         ExprKind::Num(n) => n.to_string(),
         ExprKind::Var(x) => x.clone(),
         ExprKind::Len(s) => format!("{}.len()", show(s)?),
+        ExprKind::Index(a, i) if matches!(&a.kind, ExprKind::Var(x) if crate::syntax::descriptor::header(x).is_some()) => {
+            format!("{}[{}]", show(a)?, show(i)?)
+        }
         ExprKind::Bin(op @ ("+" | "-" | "*" | "/" | "%"), a, b) => format!("({} {op} {})", show(a)?, show(b)?),
         _ => return None,
     })
@@ -54,6 +57,7 @@ pub fn clause(f: &FnDef) -> Option<String> {
 
 fn spare(mark: &(String, Option<Expr>)) -> bool {
     crate::syntax::own::spare(&mark.0, mark.1.as_ref())
+        || mark.1.as_ref().and_then(|e| crate::syntax::descriptor::spare(&mark.0, e)).is_some()
 }
 
 fn marks(f: &FnDef, keep: impl Fn(&(String, Option<Expr>)) -> bool) -> Option<String> {
@@ -473,7 +477,12 @@ fn uniques(j: &Job) -> Res<Vec<Unique>> {
                 continue;
             }
             if let Some(e) = e {
-                let bound = lower(e, rname.as_deref(), &ins).ok_or(format!("`free {x}[..]`: the start may use numbers, number parameters, lengths and the result only"))?;
+                let bound = match crate::syntax::descriptor::spare(&x, e) {
+                    Some((header, offset)) if outs.iter().any(|(n, t)| *n == format!("t_{header}") && t == "seq") => {
+                        format!("sq_at t_{header}_a {offset}")
+                    }
+                    _ => lower(e, rname.as_deref(), &ins).ok_or(format!("`free {x}[..]`: the start may use numbers, number parameters, lengths and the result only"))?,
+                };
                 out.push(Unique { owner: Some(x.clone()), level: "free", claim: make_x(format!("pel_{name}_unique_{x}_kept"), below(&bound), &x), shown: String::new() });
             }
         }

@@ -1,0 +1,17 @@
+pub fn append_word(a: &mut arena [u64], x: usize) -> (r: usize)
+    ensures old(a).len() < a.capacity() ==> r == 1 && a.len() == old(a).len() + 1,
+        old(a).len() == a.capacity() ==> r == 0 && a.len() == old(a).len(),
+        forall j in 0..old(a).len(): a[j] == old(a)[j],
+        forall j in old(a).len()..a.len(): a[j] == x,
+        forall j in a.len()..a.capacity(): a[j] == old(a)[j]
+{
+    with mut b = a.alloc(0, 1) {
+        if b.try_push(x as u64) {
+            return 1;
+        } else {
+            return 0;
+        }
+    } else {
+        return 0;
+    }
+}

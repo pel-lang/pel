@@ -1,0 +1,11 @@
+pub fn take_words(a: &mut arena [u64], n: usize, k: usize) -> (out: own a)
+    ensures n <= k && k <= a.capacity() - old(a).len() ==> out.is_some() && out.len() == n && out.capacity() == k,
+        n > k || k > a.capacity() - old(a).len() ==> !out.is_some(),
+        forall i in 0..a.capacity(): a[i] == old(a)[i]
+{
+    with b = a.alloc(n, k) {
+        return b;
+    } else {
+        return;
+    }
+}

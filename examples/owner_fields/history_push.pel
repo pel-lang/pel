@@ -1,0 +1,18 @@
+struct History { cut: u64, text: own [u64] }
+pub fn history_push(x: &mut History, item: usize) -> (r: usize)
+    ensures
+        x.cut == old(x.cut),
+        old(x.text).len() < x.text.capacity() ==> r == 1 && x.text.len() == old(x.text).len() + 1,
+        old(x.text).len() == x.text.capacity() ==> r == 0 && x.text.len() == old(x.text).len(),
+        forall j in 0..x.text.len(): j < old(x.text).len() ==> x.text[j] == old(x.text)[j],
+        forall j in old(x.text).len()..x.text.len(): x.text[j] == item
+{
+    let b = move x.text;
+    if b.try_push(item as u64) {
+        x.text = move b;
+        return 1;
+    } else {
+        x.text = move b;
+        return 0;
+    }
+}

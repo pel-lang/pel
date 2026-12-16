@@ -17,7 +17,7 @@ def changed(data, old, new):
 
 
 def verdict(report):
-    return {k: v for k, v in report.items() if k not in {"Replayed", "Hits", "Obligations", "ObligationHits", "SavedSteps", "Captured"}}
+    return {k: v for k, v in report.items() if k not in {"Replayed", "Hits", "Obligations", "ObligationHits", "SavedSteps", "Captured", "Prechecked"}}
 
 
 class Run:
@@ -78,7 +78,11 @@ class Run:
             require(pending["temporary"] and "reused_from" not in events["checked"], label + " lost fresh replay")
             self.proof = Path(pending["proof"])
             self.verified[target] = events["checked"]
-        report = verdict(events["checked"]["checker"])
+        checker = events["checked"]["checker"]
+        prechecked = checker.get("Prechecked", 0)
+        require(type(prechecked) is int and 0 <= prechecked <= checker["Steps"], "invalid early replay count")
+        row["prechecked"] = prechecked
+        report = verdict(checker)
         row["report"] = report
         return report
 

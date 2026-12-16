@@ -30,6 +30,7 @@ type policy struct {
 	Parameters   *functionParameters `json:"parameters,omitempty"`
 	Result       string              `json:"result,omitempty"`
 	Owners       []ownerRecord       `json:"owners,omitempty"`
+	Records      []bufferRecord      `json:"records,omitempty"`
 	State        string              `json:"state,omitempty"`
 	Model        string              `json:"model_sha256"`
 	X86          string              `json:"x86_64_model_sha256,omitempty"`
@@ -299,6 +300,14 @@ func checkedPolicy(image []byte, output string, axioms map[string]bool, requeste
 	var stack uint64
 	var parameters *functionParameters
 	var owners []ownerRecord
+	var records []bufferRecord
+	_, buffer := named["buffer_machine_code"]
+	if buffer {
+		need(requested.function && !requested.abstract && !requested.pinSteps && !requested.limit && !requested.observations &&
+			len(requested.x86) == 0 && !requested.atomic && !requested.region && !requested.stream && !requested.serve && !requested.file && requested.state == "" && len(requested.spare) == 0, "incompatible owner record claims")
+		_, signed := named["program_i32"]
+		need(!signed, "owner records require unsigned parameters")
+	}
 	if requested.stream {
 		stack = stackBytes(theorem(entry))
 		need(thaw(theorem("program_contract"))[0] == streamContract(stack), "unexpected stream calling convention")
@@ -308,7 +317,10 @@ func checkedPolicy(image []byte, output string, axioms map[string]bool, requeste
 	} else {
 		stack = stackBytes(theorem("program_machine_code"))
 		parameters = provedParameters(stack)
-		if len(requested.spare) == 0 {
+		if buffer {
+			records = recordLayouts(parameters.types(), output)
+			claims = append(claims, recordUniqueness(parameters.types(), output, records)...)
+		} else if len(requested.spare) == 0 {
 			claims = append(claims, parameters.uniqueness(output, requested.state)...)
 		} else {
 			need(requested.function && !requested.abstract && len(requested.x86) == 0, "owners need a concrete ARM64 function")
@@ -360,6 +372,11 @@ func checkedPolicy(image []byte, output string, axioms map[string]bool, requeste
 		need(thaw(theorem(entry))[0] == regionEntry(stack), "unexpected region entry point or callback")
 		modelNames = append(modelNames, "vm_step", "vm_live", "vm_ends", "vm_post", "region_owner", "region_post", "region_limit")
 		claims = append(claims, "vm_machine_code", "region_made", "region_sized", "region_requires", "region_result", entry)
+	} else if buffer {
+		format, machine, entry = functionFormat, "buffer", "buffer_machine_code"
+		checkRecordImage(image, parameters.types(), records, stack)
+		contractNames = append(contractNames, "buffer_regs")
+		claims = append(claims, "buffer_compiled", "buffer_installed", "buffer_bytes", "buffer_keeps", "buffer_fine", "buffer_step", "buffer_made", "buffer_sized", entry)
 	} else if requested.function {
 		machine = ""
 		format = functionFormat
@@ -406,7 +423,7 @@ func checkedPolicy(image []byte, output string, axioms map[string]bool, requeste
 		contractNames = append(contractNames, "program_ensures")
 		claims = append(claims, "program_start", "linux_made", "linux_sized", entry)
 	}
-	p := policy{Format: format, Output: output, Parameters: parameters, Result: result, Owners: owners, Stack: stack, State: requested.state, Claims: map[string]string{}, Review: map[string]string{}}
+	p := policy{Format: format, Output: output, Parameters: parameters, Result: result, Owners: owners, Records: records, Stack: stack, State: requested.state, Claims: map[string]string{}, Review: map[string]string{}}
 	for name := range axioms {
 		p.Axioms = append(p.Axioms, name)
 	}
@@ -513,6 +530,7 @@ func (p policy) require(got policy) {
 	need(bytes.Equal(encoded(p.Parameters), encoded(got.Parameters)), "function parameters differ from policy")
 	need(p.Result == got.Result, "function result type differs from policy")
 	need(bytes.Equal(encoded(p.Owners), encoded(got.Owners)), "owner records differ from policy")
+	need(bytes.Equal(encoded(p.Records), encoded(got.Records)), "record layout differs from policy")
 	need(p.Model == got.Model, "machine model differs from policy")
 	need(p.X86 == got.X86, "x86-64 model differs from policy")
 	need(sameBound(p.XStack, got.XStack), "x86-64 stack requirement differs from policy")

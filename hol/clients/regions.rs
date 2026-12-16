@@ -15,6 +15,7 @@ extern "C" {
     fn pel_regiontouch(slot: *mut Region, request: usize, value: usize) -> usize;
     fn pel_regionfill(slot: *mut Region, request: usize, value: usize) -> usize;
     fn pel_regioncopy(slot: *mut Region, request: usize, count: usize) -> usize;
+    fn pel_regionarena(slot: *mut Region, request: usize, count: usize) -> usize;
 }
 
 fn step(seed: &mut u64) -> usize {
@@ -40,7 +41,7 @@ fn main() {
     let mut bytes = Vec::<u8>::new();
     let mut seed = 0x6a09e667f3bcc909;
     let mut completed = 0;
-    for i in 0..1024 {
+    for i in 0..2048 {
         let previous = bytes.len();
         let address = slot.data as usize;
         let n = match i % 64 {
@@ -54,9 +55,9 @@ fn main() {
             7 => 19 * BLOCK + 31,
             _ => step(&mut seed) % (20 * BLOCK) + 1,
         };
-        let action = step(&mut seed) % 3;
+        let action = if i < 1024 { step(&mut seed) % 3 } else { 3 };
         let value = match action {
-            2 => match i % 5 {
+            2 | 3 => match i % 5 {
                 0 => usize::MAX,
                 1 => n,
                 2 => 0,
@@ -68,7 +69,8 @@ fn main() {
             match action {
                 0 => pel_regiontouch(&mut slot, n, value),
                 1 => pel_regionfill(&mut slot, n, value),
-                _ => pel_regioncopy(&mut slot, n, value),
+                2 => pel_regioncopy(&mut slot, n, value),
+                _ => pel_regionarena(&mut slot, n, value),
             }
         };
         if n == 0 {
@@ -90,9 +92,13 @@ fn main() {
                     bytes[previous..].fill(value.min(255) as u8);
                     length - previous
                 }
-                _ if value <= n && value <= length - n => {
+                2 if value <= n && value <= length - n => {
                     bytes.copy_within(..value, n);
                     value
+                }
+                3 if value > 0 && value <= length - n => {
+                    bytes[n] = 37;
+                    n + value
                 }
                 _ => 0,
             };

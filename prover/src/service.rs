@@ -18,24 +18,28 @@ fn unpack(
             Some((key, value)) => (key, Some(value.to_owned())),
             None => (entry.as_str(), None),
         };
-        if !matches!(
-            key,
-            "PEL_LABEL_RECORD"
-                | "PEL_LABEL_COMPACT"
-                | "PEL_FOCUS"
-                | "PEL_BRIEF_LOG"
-                | "PEL_LABEL_STEPS"
-                | "PEL_LABEL_CERT"
-                | "PEL_PLACES"
-                | "PEL_LABEL_GIVEN"
-                | "PEL_CERT_TOP"
-                | "PEL_ADMIT"
-                | "PEL_SKIP_FAILED"
-                | "PEL_GIVEN"
-                | "PEL_GIVEN_CHECK"
-                | "PEL_GOALS"
-        ) || options.insert(key.to_owned(), value).is_some()
-        {
+        let allowed = if request::Search::OPTIONS.contains(&key) {
+            matches!(value.as_deref(), Some("0" | "1"))
+        } else {
+            matches!(
+                key,
+                "PEL_LABEL_RECORD"
+                    | "PEL_LABEL_COMPACT"
+                    | "PEL_FOCUS"
+                    | "PEL_BRIEF_LOG"
+                    | "PEL_LABEL_STEPS"
+                    | "PEL_LABEL_CERT"
+                    | "PEL_PLACES"
+                    | "PEL_LABEL_GIVEN"
+                    | "PEL_CERT_TOP"
+                    | "PEL_ADMIT"
+                    | "PEL_SKIP_FAILED"
+                    | "PEL_GIVEN"
+                    | "PEL_GIVEN_CHECK"
+                    | "PEL_GOALS"
+            )
+        };
+        if !allowed || options.insert(key.to_owned(), value).is_some() {
             return Err(format!("invalid prover option {key}"));
         }
     }
@@ -492,6 +496,14 @@ mod tests {
         assert!(parse(&["1", "x", "PEL_COMPUTE=off"]).is_err());
         assert!(parse(&["1", "x", "PEL_LABEL_COMPACT=1"]).is_ok());
         assert!(parse(&["1", "x", "PEL_LABEL_COMPACT=1", "PEL_LABEL_COMPACT"]).is_err());
+        for key in request::Search::OPTIONS {
+            let entry = format!("{key}=1");
+            assert!(parse(&["1", "x", &entry]).is_ok());
+            assert!(parse(&["1", "x", &entry, &entry]).is_err());
+            assert!(parse(&["1", "x", key]).is_err());
+            assert!(parse(&["1", "x", &format!("{key}=2")]).is_err());
+            assert!(parse(&["1", "x", &format!("{key}=0")]).is_ok());
+        }
         assert!(parse(&["2", "x"]).is_err());
         assert!(parse(&["0"]).is_err());
         assert!(parse(&[]).is_err());

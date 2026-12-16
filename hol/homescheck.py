@@ -1,5 +1,6 @@
 from pathlib import Path
 import runpy
+import sys
 
 
 loop = runpy.run_path(str(Path(__file__).with_name("loopcheck.py")))
@@ -173,7 +174,14 @@ def edits(after, found):
     at = next(j for j in found["fused"] if opcode(code[j]) in FLIP)
     flipped[at] = FLIP[opcode(code[at])] + " " + str(operands(code[at])[0])
     at = found["fused"][0]
-    stale[at] = f"Cbz {found['temporary']} {operands(code[at])[0]}"
+    temp = found["temporary"]
+    require(code[at - 1] == f"Cmp {temp} 11" and code[at - 2] == "Movz 11 2"
+            and code[at - 3] == f"Add {temp} {temp} 11" and code[at].startswith("Bne ")
+            and "Cmp 3 2" in code[lo:at] and "Cmp 1 3" in code[lo:at], "expected the entry test of n <= k <= size")
+    zero = f"Cbz {temp} {operands(code[at])[0]}"
+    equivalent = list(code)
+    equivalent[at] = zero
+    stale[at - 1:at + 1] = [f"Mov {temp} 2", zero]
     copy = program(after[leaf], leaf)
 
     def one(predicate, label):
@@ -203,6 +211,7 @@ def edits(after, found):
         "frame_restore": (unit, replace(after[unit], unit, frame_edit(False)), ret),
         "unsaved": (unit, replace(after[unit], unit, unsaved), "the saved registers are not shown to be kept"),
         "fused_flip": (unit, replace(after[unit], unit, flipped), "the measure of the loop is not shown to go down"),
+        "fused_valid": (unit, replace(after[unit], unit, equivalent), None),
         "fused_temp": (unit, replace(after[unit], unit, stale), ret),
         "guard": (leaf, change(guard, f"Movz {operands(copy[guard])[0]} 1"), wide),
         "remaining": (leaf, change(compare, f"Cmp {operands(copy[compare - 1])[1]} {operands(copy[compare])[1]}"), wide),
@@ -236,6 +245,7 @@ def evidence(s, roots, found):
             matches = [i for i, p in enumerate(inputs) if p.resolve(strict=True) == expected]
             require(len(matches) == 1, "expected a single dependency on " + update.name)
             inputs[matches[0]] = update
+        source.with_suffix(".uses").write_text("".join(str(p.resolve()) + "\n" for p in inputs))
         paths = [arg for p in inputs for arg in ("--use", p)]
         s.run(s.bin / "pel-prover", *paths, "--save", output, source, "--export", trace,
               env={"PEL_GIVEN_CHECK": "1"}, reject=reject, name="homes " + label + " " + unit)
@@ -243,12 +253,20 @@ def evidence(s, roots, found):
                 "unexpected proof output " + label)
         return output
 
+    replay = None
     for label, (unit, text, reason) in edits(after, found).items():
         build = folders[unit]
         fresh = prove(label, build, unit + "_code", text)
         prove(label, build, unit + "_body", (build / (unit + "_body.thy")).read_text(), reason, fresh)
-        rejected[label] = dict(unit=unit + "_body", reason=reason)
-    return rejected
+        if reason is None:
+            replay = s.run(sys.executable, "-IB", s.share / "hol/checkall.py", "--go", s.bin / "pel-check",
+                           "--py", "all", "--log", root / "checked", fresh.parent,
+                           name="replay homes " + label).decode().strip().splitlines()[-1]
+            runpy.run_path(str(s.share / "hol/loopbudget.py"))["check_replay"](label, replay, "all")
+        else:
+            rejected[label] = dict(unit=unit + "_body", reason=reason)
+    require(replay, "missing valid branch variant")
+    return rejected, replay
 
 
 def sources(roots):

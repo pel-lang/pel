@@ -6,8 +6,10 @@ use crate::syntax::{Expr, ExprKind, FnDef, Item, Stmt, StmtKind, Type};
 use crate::Res;
 use std::collections::HashMap;
 
+pub(crate) mod buffer;
 mod draft;
 mod flat;
+mod outputs;
 mod share;
 mod spill;
 pub(crate) use spill::spill_values;
@@ -719,7 +721,7 @@ impl Outer<'_> {
                 h = h.max(match &arg.kind {
                     ExprKind::Part(_, lo, hi, _) => {
                         let (lo, hi) = (number(lo, &self.lower.scope)?, number(hi, &self.lower.scope)?);
-                        3 + crate::lower::height(&lo).max(crate::lower::height(&hi))
+                        (2 + crate::lower::height(&lo)).max(crate::lower::height(&hi))
                     }
                     _ => number(arg, &self.lower.scope).map(|t| crate::lower::height(&t)).unwrap_or(1),
                 });
@@ -1112,7 +1114,7 @@ impl Outer<'_> {
                 let tail: Vec<Stmt> = other.iter().chain(rest).cloned().collect();
                 return Ok(format!("(Choose {cond}\n  {left}\n  {})", self.block(&tail, &more)?));
             }
-            StmtKind::If(c, yes, other) if calls(yes) || calls(other) || (may_return(first) && self.splits > 0) => {
+            StmtKind::If(c, yes, other) if needs_block(yes) || needs_block(other) || (may_return(first) && self.splits > 0) => {
                 let cond = test(c, &self.lower.scope)?;
                 if may_return(first) {
                     self.splits = self.splits.saturating_sub(1);
@@ -1153,7 +1155,7 @@ impl Outer<'_> {
                 event(Event::Return);
                 return Ok(format!("(Run {})", self.lower.stmt(first, known, &[])?));
             }
-            StmtKind::While(c, invariants, measure, body) if calls(body) || body.iter().any(may_return) => {
+            StmtKind::While(c, invariants, measure, body) if needs_block(body) || body.iter().any(may_return) => {
                 if body.iter().any(crate::lower::may_break) {
                     return no(first.line, "a break inside a loop that makes calls");
                 }
@@ -1208,12 +1210,12 @@ impl Outer<'_> {
     }
 }
 
-fn calls(body: &[Stmt]) -> bool {
+fn needs_block(body: &[Stmt]) -> bool {
     body.iter().any(|s| match &s.kind {
         StmtKind::Let(_, _, _, e) | StmtKind::Assign(_, e) => matches!(e.kind, ExprKind::Call(..)),
-        StmtKind::Call(..) => true,
-        StmtKind::If(_, a, b) => calls(a) || calls(b),
-        StmtKind::While(_, _, _, b) => calls(b),
+        StmtKind::Call(..) | StmtKind::Array(..) => true,
+        StmtKind::If(_, a, b) => needs_block(a) || needs_block(b),
+        StmtKind::While(_, _, _, b) => needs_block(b),
         _ => false,
     })
 }
@@ -2574,6 +2576,7 @@ fn assemble(face: &[Item], label: &str, root: Node, claims: &[(String, String)],
     }
     pre.push(format!("pel_{}_requires {actual}", f.name));
     let name = format!("pel_{}", f.name);
+    let ranges = if g.unique.len() > 2 { outputs::ranges_rule(label, g.unique.len()) } else { String::new() };
     let head = format!(
         "  have depth \"{depth} = {need}\" {{ simp }}\n  \
          have last \"meets2 (arm {code}) arm_std ({depth}) {wr} quiet (lift_z pel_{0}_spec) p\" {{ assumption }}\n  \
@@ -2581,7 +2584,7 @@ fn assemble(face: &[Item], label: &str, root: Node, claims: &[(String, String)],
          theorem {label}_grows: !h p. {claimed}aligned p /\\ loaded {label}_machine h p /\\ p + {label}_size < WORD ==>\n  \
          meets2_any (arm2 (\\x. Old ({code} x))) arm_std {need} {wr} quiet (lift_z pel_{0}_spec) p\nproof\n  \
          intro; apply grow_any; apply to_any; apply {label}_contract >> assumption\nqed\n\n\
-         theorem {label}_machine_code: !R W h p r z w nf vf.\n  {claimed}\
+         {ranges}theorem {label}_machine_code: !R W h p r z w nf vf.\n  {claimed}\
          loaded {label}_machine h p /\\ aligned p /\\ p + {label}_size < WORD /\\ untouched W p (p + {label}_size) /\\\n  \
          fine r h /\\ stack R W r {need} /\\\n  {1} ==>\n  \
          ?k z1 w1 h1 nf1 vf1. runs R W (Mach r z w p h nf vf) (Mach k z1 w1 (r 30) h1 nf1 vf1) /\\\n    ",
@@ -2609,34 +2612,28 @@ fn assemble(face: &[Item], label: &str, root: Node, claims: &[(String, String)],
                 post(f, &actual, "v")?,
             );
         }
-        Some(_) if g.unique.len() > 2 => return no(f.line, "a main function with three &mut slices"),
-        Some((n, _)) if g.unique.len() == 2 => {
-            let (m, n2) = (n + 1, g.unique[1]);
-            let m2 = n2 + 1;
-            let owners = crate::owner::owners(&g);
-            let (at, at2) = (owners[0].at("r", "h1", "i"), owners[1].at("r", "h1", "i"));
-            let (hi, hi2) = (format!("r {n} + {}", owners[0].ext("r")), format!("r {n2} + {}", owners[1].ext("r")));
-            let goal = |v: &str| -> Res<String> {
-                Ok(format!(
-                    "(?u u2. (sq_len u = r {m} /\\ (!i. i < r {m} ==> {at} = sq_at u i)) /\\ (sq_len u2 = r {m2} /\\ (!i. i < r {m2} ==> {at2} = sq_at u2 i)) /\\ {})",
-                    post(f, &format!("{actual} u u2"), v)?
-                ))
-            };
+        Some(_) if g.unique.len() >= MANY => {
+            let regions = outputs::Outputs::new(&g, need);
+            let rule = if g.unique.len() == 2 { "meets_runs_in2".into() } else { format!("{label}_runs_in") };
+            let result = regions.goal(f, &actual, "(k 0)")?;
+            let q = regions.goal(f, &actual, "v")?;
+            let outputs::Outputs { frame, keep, bounds, witnesses, .. } = regions;
             out += &format!(
-                "{} /\\\n    \
-                 abi k r /\\ (!x. ~(r 31 <= x + {need} /\\ x < r 31) /\\ ~(r {n} <= x /\\ x < {hi}) /\\ ~(r {n2} <= x /\\ x < {hi2}) ==> h1 x = h x)\nproof\n  intro\n{reads}  \
-                 have \"meets {code} p {need} {wr} {name}_spec\" {{ apply low2; apply {label}_contract >> assumption }}\n  \
-                 have \"{name}_spec (safe R r {need}) (safe W r {need}) r h (\\v h1. {})\"\n    \
-                 {{ unfold [{name}_spec_def, {name}_call_def, contract_sqn_def]; exists {}\n      \
-                 conjs >> assumption | {{ intro1; intro1; intro1; intro1; intro1; exists \"w 0\" \"w 1\"; conjs >> assumption }} }}\n  \
-                 have rg \"!x. {wr} r x ==> (r {n} <= x /\\ x < {hi}) \\/ (r {n2} <= x /\\ x < {hi2})\"\n    \
-                 {{ intro1; intro1; apply {wr}_in; assumption }}\n  \
-                 note run meets_runs_in2 \"R\" \"W\" \"h\" \"p\" \"p + {label}_size\" \"{need}\" \"{wr}\" \"{name}_spec\" \"r\" \"z\" \"w\" \"\\v h1. {}\" \"r {n}\" \"{hi}\" \"r {n2}\" \"{hi2}\"\n  \
-                 apply run >> assumption\nqed\n",
-                goal("(k 0)")?,
-                goal("v")?,
+                r#"{result} /\
+    abi k r /\ {frame}
+proof
+  intro
+{reads}  have "meets {code} p {need} {wr} {name}_spec" {{ apply low2; apply {label}_contract >> assumption }}
+  have "{name}_spec (safe R r {need}) (safe W r {need}) r h (\v h1. {q})"
+    {{ unfold [{name}_spec_def, {name}_call_def, contract_sqn_def]; exists {}
+      conjs >> assumption | {{ intro1; intro1; intro1; intro1; intro1; exists {witnesses}; conjs >> assumption }} }}
+  have rg "!x. {wr} r x ==> {keep}"
+    {{ intro1; intro1; apply {wr}_in; assumption }}
+  note run {rule} "R" "W" "h" "p" "p + {label}_size" "{need}" "{wr}" "{name}_spec" "r" "z" "w" "\v h1. {q}" {bounds}
+  apply run >> assumption
+qed
+"#,
                 views.join(" "),
-                goal("v")?,
             );
         }
         Some((n, _)) => {
@@ -2680,6 +2677,12 @@ fn assemble(face: &[Item], label: &str, root: Node, claims: &[(String, String)],
     }
     if let Some(abi) = &f.signed_abi {
         out += &abi.claim(label, g.unique.len());
+    }
+    if label == "program" && buffer::used(f) {
+        if !claims.is_empty() || f.signed_abi.is_some() {
+            return no(f.line, "the record entry requires an unconditional unsigned function");
+        }
+        out += &buffer::entry(f, &g, need, &pre, &actual)?;
     }
     Ok(Plan { text: out, batches: flat.and_then(|fl| fl.batches) })
 }

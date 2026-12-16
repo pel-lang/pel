@@ -1,0 +1,782 @@
+{
+  "format": "pel-library-1",
+  "abi": "arm64-records-1",
+  "name": "fields",
+  "exports": {
+    "fields_exchange": {
+      "format": "pel-arm64-function-1",
+      "output": "pel__record_4_0_4_Line_b_4_text_n_3_cut,pel__field_0_0_text,pel__record_4_1_4_Line_b_4_text_n_3_cut,pel__field_0_1_text",
+      "parameters": [
+        "&mut [u64]",
+        "&mut [u8]",
+        "&mut [u64]",
+        "&mut [u8]"
+      ],
+      "records": [
+        {
+          "name": "Line",
+          "position": 0,
+          "parameter": 0,
+          "words": 4,
+          "fields": [
+            {
+              "name": "text",
+              "type": "own [u8]",
+              "word": 0
+            },
+            {
+              "name": "cut",
+              "type": "usize",
+              "word": 3
+            }
+          ]
+        },
+        {
+          "name": "Line",
+          "position": 1,
+          "parameter": 2,
+          "words": 4,
+          "fields": [
+            {
+              "name": "text",
+              "type": "own [u8]",
+              "word": 0
+            },
+            {
+              "name": "cut",
+              "type": "usize",
+              "word": 3
+            }
+          ]
+        }
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "ea2148e15703b0e9253a21b5a08a5a0c66dfb86a3bc55ceeabfeb9c62f79bd6e",
+      "theorem_sha256": {
+        "buffer_bytes": "1e0850771fe0d61034a246110a25faf8175fd37a3b6d66c368128f8e2e34aae3",
+        "buffer_compiled": "e829b48f7244f105d7e7f640c8b84f7f4d4ade7ce657b6cec271100c17340919",
+        "buffer_fine": "daa76c3127e7ea547fa28104e2e22f442ddceee9c6527701e4c9e06f59b19b14",
+        "buffer_installed": "249daf8a049d1f8d7364b34ccf640b67da2c62776fb5e9c80086ec7652c44f91",
+        "buffer_keeps": "8435f85ef4339c705155812e2e855f2c7d30d210c4cebaafc2a96e5c7bc1f5b3",
+        "buffer_machine_code": "2f40a70c38833166df577e27b310378b78c56629664ef575f730d7a94a7e64aa",
+        "buffer_made": "14fa6c971122afce58b6981845847c18c10b19c387c5632e9b2acb573fdb9598",
+        "buffer_sized": "3e1aa4c809731bb7073ed7ed6402c157fa5a5cf08b2c952dfaf0a57bdba0850f",
+        "buffer_step": "4db93f352fd2c89064b9ebd30b9b666a49f99ad27ae521fe8ed18487e7923306",
+        "pel_main_unique": "c742242dada1e60cb9e64b0a4c70bd21f450856beb736392254f4a32cea1922e",
+        "pel_main_unique_pel__field_0_0_text_kept": "4aa778b863a90d7d68cd3b0e3ac8f6c19eab9506b29767be2068c84ec69d98a1",
+        "pel_main_unique_pel__field_0_1_text_kept": "bd90e78f5f09fc007c19fa5e23afe213911307a27c8aaa7013a488538aebec66",
+        "pel_main_unique_pel__record_4_0_4_Line_b_4_text_n_3_cut": "76330a5511cad0f78269e4d3498f1cf8247accbfa3d6bf79cb9a15fab9434949",
+        "pel_main_unique_pel__record_4_1_4_Line_b_4_text_n_3_cut": "2490ec4c9f5bdf45ae1d6a254b292851dea44888904dd75f1e069bf90440029b",
+        "program_machine_code": "8e48f7ad26c3d5dce26023cdd2f42572062253fc21c63002e4bae2a53efcb2bf",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "b3b01c47b9bca7c5dfa1afda76dccd7a7d041ebe6ba929567fd81bfbaada9c44",
+      "stack_bytes": 96,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (\\x5. (\\x6. (\\x7. (\\x8. ((x8 = (sq_at x4 1)) /\\ (((sq_at x4 1) = (sq_at x0 1)) /\\ (((sq_at x4 3) = (sq_at x2 3)) /\\ ((!x9. (((0 <= x9) /\\ (x9 < (sq_at x4 1))) ==> ((x9 < (sq_at x0 1)) ==> ((sq_at x5 x9) = (sq_at x1 x9))))) /\\ (((sq_at x6 1) = (sq_at x2 1)) /\\ (((sq_at x6 3) = (sq_at x0 3)) /\\ ((!x9. (((0 <= x9) /\\ (x9 < (sq_at x6 1))) ==> ((x9 < (sq_at x2 1)) ==> ((sq_at x7 x9) = (sq_at x3 x9))))) /\\ (((sq_at x4 0) = (sq_at x0 0)) /\\ (((sq_at x4 2) = (sq_at x0 2)) /\\ (((sq_at x4 1) <= (sq_at x4 2)) /\\ (((sq_at x6 0) = (sq_at x2 0)) /\\ (((sq_at x6 2) = (sq_at x2 2)) /\\ ((sq_at x6 1) <= (sq_at x6 2)))))))))))))))))))))))",
+        "pel_main_requires": "(\\x0. (\\x1. (\\x2. (\\x3. (((sq_len x0) = 4) /\\ (((sq_at x0 2) = (sq_len x1)) /\\ (((sq_at x0 1) <= (sq_at x0 2)) /\\ (((sq_len x2) = 4) /\\ (((sq_at x2 2) = (sq_len x3)) /\\ ((sq_at x2 1) <= (sq_at x2 2)))))))))))"
+      }
+    },
+    "fields_history_append": {
+      "format": "pel-arm64-function-1",
+      "output": "pel__record_4_0_7_History_u_3_cut_w_4_text,pel__field_1_0_text",
+      "parameters": [
+        "&mut [u64]",
+        "&mut [u64]",
+        "&[u64]"
+      ],
+      "records": [
+        {
+          "name": "History",
+          "position": 0,
+          "parameter": 0,
+          "words": 4,
+          "fields": [
+            {
+              "name": "cut",
+              "type": "u64",
+              "word": 0
+            },
+            {
+              "name": "text",
+              "type": "own [u64]",
+              "word": 1
+            }
+          ]
+        }
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "e57f4f672eb2bd50a1fba4a3142f61820c23a8a3650ef848f369d2f962eaed84",
+      "theorem_sha256": {
+        "buffer_bytes": "3082cb88f153c9ad44f00000d863d2fb14fc7e14362979dc6eaf255334bd4817",
+        "buffer_compiled": "816e9764f508cb120a21800b4bff1a2a92ec827b4ec6f9b6af289ab7cec3885b",
+        "buffer_fine": "daa76c3127e7ea547fa28104e2e22f442ddceee9c6527701e4c9e06f59b19b14",
+        "buffer_installed": "bf8306c92b9e191b5773e53e4325be98fe80b342727ea257ac94c4d8ce38cdb3",
+        "buffer_keeps": "8435f85ef4339c705155812e2e855f2c7d30d210c4cebaafc2a96e5c7bc1f5b3",
+        "buffer_machine_code": "a8d19ed0c295440206785ede31bbc5e236e6986b03c0fabe6418dfb668c8ecec",
+        "buffer_made": "14fa6c971122afce58b6981845847c18c10b19c387c5632e9b2acb573fdb9598",
+        "buffer_sized": "3e1aa4c809731bb7073ed7ed6402c157fa5a5cf08b2c952dfaf0a57bdba0850f",
+        "buffer_step": "502e7b2fbe543f4fcb64feacfbfbf0113db2a3d39ec69fcebeb7b854a2494799",
+        "pel_main_unique": "25025e9d0c77717ed4a46032e63e98065fe56d0dfc1c85f09d6f82576699f3ea",
+        "pel_main_unique_pel__field_1_0_text_kept": "226b09f85c55e545ee523732498ccc471ba0c138b77dab7ecdebac9375290520",
+        "pel_main_unique_pel__record_4_0_7_History_u_3_cut_w_4_text": "a1a7000246ae0fbb2a90e1c1fa23a1e9daf526aba2a840910d57134b93b9e4a1",
+        "program_machine_code": "0d41bf15888d0bcd684cb005e6937954cedcc351899587fb7929dc408c069efe",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "bd4668e82c151ecd59c8f31e87a7304dd58ec4193f09307392ff0112e9ed8e82",
+      "stack_bytes": 336,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (\\x5. (((sq_at x3 0) = (sq_at x0 0)) /\\ ((x5 = (sq_at x3 2)) /\\ (((((sq_at x0 2) + (sq_len x2)) <= (sq_at x3 3)) ==> ((sq_at x3 2) = ((sq_at x0 2) + (sq_len x2)))) /\\ ((((sq_at x3 3) < ((sq_at x0 2) + (sq_len x2))) ==> ((sq_at x3 2) = (sq_at x0 2))) /\\ ((!x6. (((0 <= x6) /\\ (x6 < (sq_at x3 2))) ==> ((x6 < (sq_at x0 2)) ==> ((sq_at x4 x6) = (sq_at x1 x6))))) /\\ ((!x6. ((((sq_at x0 2) <= x6) /\\ (x6 < (sq_at x3 2))) ==> ((sq_at x4 x6) = (sq_at x2 (DIFF x6 (sq_at x0 2)))))) /\\ (((sq_at x3 1) = (sq_at x0 1)) /\\ (((sq_at x3 3) = (sq_at x0 3)) /\\ ((sq_at x3 2) <= (sq_at x3 3))))))))))))))))",
+        "pel_main_requires": "(\\x0. (\\x1. (\\x2. (((sq_len x0) = 4) /\\ (((sq_at x0 3) = (sq_len x1)) /\\ ((sq_at x0 2) <= (sq_at x0 3)))))))"
+      }
+    },
+    "fields_history_extend": {
+      "format": "pel-arm64-function-1",
+      "output": "pel__record_4_0_7_History_u_3_cut_w_4_text,pel__field_1_0_text",
+      "parameters": [
+        "&mut [u64]",
+        "&mut [u64]",
+        "&[u64]"
+      ],
+      "records": [
+        {
+          "name": "History",
+          "position": 0,
+          "parameter": 0,
+          "words": 4,
+          "fields": [
+            {
+              "name": "cut",
+              "type": "u64",
+              "word": 0
+            },
+            {
+              "name": "text",
+              "type": "own [u64]",
+              "word": 1
+            }
+          ]
+        }
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "e57f4f672eb2bd50a1fba4a3142f61820c23a8a3650ef848f369d2f962eaed84",
+      "theorem_sha256": {
+        "buffer_bytes": "3082cb88f153c9ad44f00000d863d2fb14fc7e14362979dc6eaf255334bd4817",
+        "buffer_compiled": "816e9764f508cb120a21800b4bff1a2a92ec827b4ec6f9b6af289ab7cec3885b",
+        "buffer_fine": "daa76c3127e7ea547fa28104e2e22f442ddceee9c6527701e4c9e06f59b19b14",
+        "buffer_installed": "bf8306c92b9e191b5773e53e4325be98fe80b342727ea257ac94c4d8ce38cdb3",
+        "buffer_keeps": "8435f85ef4339c705155812e2e855f2c7d30d210c4cebaafc2a96e5c7bc1f5b3",
+        "buffer_machine_code": "a05db6f590d9d1257d6182103fcc250854aea5c9e4f86206e8799b1316b98860",
+        "buffer_made": "14fa6c971122afce58b6981845847c18c10b19c387c5632e9b2acb573fdb9598",
+        "buffer_sized": "3e1aa4c809731bb7073ed7ed6402c157fa5a5cf08b2c952dfaf0a57bdba0850f",
+        "buffer_step": "502e7b2fbe543f4fcb64feacfbfbf0113db2a3d39ec69fcebeb7b854a2494799",
+        "pel_main_unique": "25025e9d0c77717ed4a46032e63e98065fe56d0dfc1c85f09d6f82576699f3ea",
+        "pel_main_unique_pel__field_1_0_text_kept": "226b09f85c55e545ee523732498ccc471ba0c138b77dab7ecdebac9375290520",
+        "pel_main_unique_pel__record_4_0_7_History_u_3_cut_w_4_text": "a1a7000246ae0fbb2a90e1c1fa23a1e9daf526aba2a840910d57134b93b9e4a1",
+        "program_machine_code": "96300fa899de1dddcf1b1a0a0edd05a22c22d46e27cdea1575ca286f3a90b6b9",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "bd4668e82c151ecd59c8f31e87a7304dd58ec4193f09307392ff0112e9ed8e82",
+      "stack_bytes": 240,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (\\x5. (((sq_at x3 0) = (sq_at x0 0)) /\\ ((x5 = (sq_at x3 2)) /\\ (((((sq_at x0 2) + (sq_len x2)) <= (sq_at x3 3)) ==> ((sq_at x3 2) = ((sq_at x0 2) + (sq_len x2)))) /\\ ((((sq_at x3 3) < ((sq_at x0 2) + (sq_len x2))) ==> ((sq_at x3 2) = (sq_at x0 2))) /\\ ((!x6. (((0 <= x6) /\\ (x6 < (sq_at x3 2))) ==> ((x6 < (sq_at x0 2)) ==> ((sq_at x4 x6) = (sq_at x1 x6))))) /\\ ((!x6. ((((sq_at x0 2) <= x6) /\\ (x6 < (sq_at x3 2))) ==> ((sq_at x4 x6) = (sq_at x2 (DIFF x6 (sq_at x0 2)))))) /\\ (((sq_at x3 1) = (sq_at x0 1)) /\\ (((sq_at x3 3) = (sq_at x0 3)) /\\ ((sq_at x3 2) <= (sq_at x3 3))))))))))))))))",
+        "pel_main_requires": "(\\x0. (\\x1. (\\x2. (((sq_len x0) = 4) /\\ (((sq_at x0 3) = (sq_len x1)) /\\ ((sq_at x0 2) <= (sq_at x0 3)))))))"
+      }
+    },
+    "fields_history_push": {
+      "format": "pel-arm64-function-1",
+      "output": "pel__record_4_0_7_History_u_3_cut_w_4_text,pel__field_1_0_text",
+      "parameters": [
+        "&mut [u64]",
+        "&mut [u64]",
+        "usize"
+      ],
+      "records": [
+        {
+          "name": "History",
+          "position": 0,
+          "parameter": 0,
+          "words": 4,
+          "fields": [
+            {
+              "name": "cut",
+              "type": "u64",
+              "word": 0
+            },
+            {
+              "name": "text",
+              "type": "own [u64]",
+              "word": 1
+            }
+          ]
+        }
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "0c0510dbb3d16e15581c0e0d8e6bc3dc2bf4ca52bda789c7d1daa1e69bcaf1b9",
+      "theorem_sha256": {
+        "buffer_bytes": "6a8cc9293c72bc774f34cd68442cb1983e945a55c35e0c90916e1a6e2df8ecc3",
+        "buffer_compiled": "de8457719b786f093021722fc487bd6719203b3cec5fe44f9d9461f9604e02f2",
+        "buffer_fine": "daa76c3127e7ea547fa28104e2e22f442ddceee9c6527701e4c9e06f59b19b14",
+        "buffer_installed": "d244716d2bd7eebfb9f79a51b52bfe32aa8840d3b3830a036ae5cbd36c65ca86",
+        "buffer_keeps": "8435f85ef4339c705155812e2e855f2c7d30d210c4cebaafc2a96e5c7bc1f5b3",
+        "buffer_machine_code": "0461d28947afa0b117749450ccfc3274e4d27c164796da218517f362b8f2694b",
+        "buffer_made": "14fa6c971122afce58b6981845847c18c10b19c387c5632e9b2acb573fdb9598",
+        "buffer_sized": "3e1aa4c809731bb7073ed7ed6402c157fa5a5cf08b2c952dfaf0a57bdba0850f",
+        "buffer_step": "271f4aca769e1a14329fa9a1e45681c1731785700008e2b092fb5b0a4494a7d9",
+        "pel_main_unique": "50b6d5419a540037cc3c3555c403b648224a652a9d49cb5fe2204b69a78133d0",
+        "pel_main_unique_pel__field_1_0_text_kept": "b3d7a7449c249ae9740143b80d1c78168a5fc1a0a4a9b5e85f85aa76efd2f9fc",
+        "pel_main_unique_pel__record_4_0_7_History_u_3_cut_w_4_text": "42f98ca8964ef6b8e57e3afc81bd6e007dbaac47e865c2f747a772e003850c91",
+        "program_machine_code": "abce9ebeea95d2c558a74321ce37494d1f6f121206f341b49afe895310ece4c3",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "781422d85133293f870f4997efec2f3a604e27f2174d08a49bd2d56e6f957a62",
+      "stack_bytes": 96,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (\\x5. (((sq_at x3 0) = (sq_at x0 0)) /\\ ((((sq_at x0 2) < (sq_at x3 3)) ==> ((x5 = 1) /\\ ((sq_at x3 2) = ((sq_at x0 2) + 1)))) /\\ ((((sq_at x0 2) = (sq_at x3 3)) ==> ((x5 = 0) /\\ ((sq_at x3 2) = (sq_at x0 2)))) /\\ ((!x6. (((0 <= x6) /\\ (x6 < (sq_at x3 2))) ==> ((x6 < (sq_at x0 2)) ==> ((sq_at x4 x6) = (sq_at x1 x6))))) /\\ ((!x6. ((((sq_at x0 2) <= x6) /\\ (x6 < (sq_at x3 2))) ==> ((sq_at x4 x6) = x2))) /\\ (((sq_at x3 1) = (sq_at x0 1)) /\\ (((sq_at x3 3) = (sq_at x0 3)) /\\ ((sq_at x3 2) <= (sq_at x3 3)))))))))))))))",
+        "pel_main_requires": "(\\x0. (\\x1. (\\x2. (((sq_len x0) = 4) /\\ (((sq_at x0 3) = (sq_len x1)) /\\ ((sq_at x0 2) <= (sq_at x0 3)))))))"
+      }
+    },
+    "fields_line_append": {
+      "format": "pel-arm64-function-1",
+      "output": "pel__record_4_0_4_Line_b_4_text_n_3_cut,pel__field_0_0_text",
+      "parameters": [
+        "&mut [u64]",
+        "&mut [u8]",
+        "&[u8]"
+      ],
+      "records": [
+        {
+          "name": "Line",
+          "position": 0,
+          "parameter": 0,
+          "words": 4,
+          "fields": [
+            {
+              "name": "text",
+              "type": "own [u8]",
+              "word": 0
+            },
+            {
+              "name": "cut",
+              "type": "usize",
+              "word": 3
+            }
+          ]
+        }
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "cea0553277f59d9b7394a30aabc785bc8ce023774dcdf063b6d210b1159d375b",
+      "theorem_sha256": {
+        "buffer_bytes": "3082cb88f153c9ad44f00000d863d2fb14fc7e14362979dc6eaf255334bd4817",
+        "buffer_compiled": "be874d2f9725cea8cf4570e0812191b716a9e500b42b697c4577d74dc9903a7b",
+        "buffer_fine": "daa76c3127e7ea547fa28104e2e22f442ddceee9c6527701e4c9e06f59b19b14",
+        "buffer_installed": "5e674f102329022b6c6abdb4f6b9150d472513db27d02ddebbe2bc4442ead43c",
+        "buffer_keeps": "8435f85ef4339c705155812e2e855f2c7d30d210c4cebaafc2a96e5c7bc1f5b3",
+        "buffer_machine_code": "2ad1af60b7ab1c43f27a9283dd279f6a599053364501990fe02f1de3cd9dbbef",
+        "buffer_made": "14fa6c971122afce58b6981845847c18c10b19c387c5632e9b2acb573fdb9598",
+        "buffer_sized": "3e1aa4c809731bb7073ed7ed6402c157fa5a5cf08b2c952dfaf0a57bdba0850f",
+        "buffer_step": "502e7b2fbe543f4fcb64feacfbfbf0113db2a3d39ec69fcebeb7b854a2494799",
+        "pel_main_unique": "25025e9d0c77717ed4a46032e63e98065fe56d0dfc1c85f09d6f82576699f3ea",
+        "pel_main_unique_pel__field_0_0_text_kept": "daa66b83b66c2e4b5858a6e68d4eb9f3fddc328f5f6010ffa571cb50464f4ea3",
+        "pel_main_unique_pel__record_4_0_4_Line_b_4_text_n_3_cut": "a1a7000246ae0fbb2a90e1c1fa23a1e9daf526aba2a840910d57134b93b9e4a1",
+        "program_machine_code": "73c74d16e7ab5b724224d362bb71a71ce9d9852f43a3fe1fdd9e991698b221b7",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "befcb6324cee56af5b00909dbc4a5a2e8fa191d9219afd6f5e5ef5eaafbbc371",
+      "stack_bytes": 336,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (\\x5. (((sq_at x3 3) = (sq_at x0 3)) /\\ ((x5 = (sq_at x3 1)) /\\ (((((sq_at x0 1) + (sq_len x2)) <= (sq_at x3 2)) ==> ((sq_at x3 1) = ((sq_at x0 1) + (sq_len x2)))) /\\ ((((sq_at x3 2) < ((sq_at x0 1) + (sq_len x2))) ==> ((sq_at x3 1) = (sq_at x0 1))) /\\ ((!x6. (((0 <= x6) /\\ (x6 < (sq_at x3 1))) ==> ((x6 < (sq_at x0 1)) ==> ((sq_at x4 x6) = (sq_at x1 x6))))) /\\ ((!x6. ((((sq_at x0 1) <= x6) /\\ (x6 < (sq_at x3 1))) ==> ((sq_at x4 x6) = (sq_at x2 (DIFF x6 (sq_at x0 1)))))) /\\ (((sq_at x3 0) = (sq_at x0 0)) /\\ (((sq_at x3 2) = (sq_at x0 2)) /\\ ((sq_at x3 1) <= (sq_at x3 2))))))))))))))))",
+        "pel_main_requires": "(\\x0. (\\x1. (\\x2. (((sq_len x0) = 4) /\\ (((sq_at x0 2) = (sq_len x1)) /\\ ((sq_at x0 1) <= (sq_at x0 2)))))))"
+      }
+    },
+    "fields_line_clear": {
+      "format": "pel-arm64-function-1",
+      "output": "pel__record_4_0_4_Line_b_4_text_n_3_cut,pel__field_0_0_text",
+      "parameters": [
+        "&mut [u64]",
+        "&mut [u8]"
+      ],
+      "records": [
+        {
+          "name": "Line",
+          "position": 0,
+          "parameter": 0,
+          "words": 4,
+          "fields": [
+            {
+              "name": "text",
+              "type": "own [u8]",
+              "word": 0
+            },
+            {
+              "name": "cut",
+              "type": "usize",
+              "word": 3
+            }
+          ]
+        }
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "355f22a103e0e9316006693744e15a368763e3bc95023fe31cef5b29320d0e3a",
+      "theorem_sha256": {
+        "buffer_bytes": "394152625841e8c7864aec6af527a3844d9d08bdae5ac436459509ccbf551a08",
+        "buffer_compiled": "7e3220ee7b6e0a907e3245ef51199fd243167f13fd89308fb757e7e9b169a7f3",
+        "buffer_fine": "daa76c3127e7ea547fa28104e2e22f442ddceee9c6527701e4c9e06f59b19b14",
+        "buffer_installed": "721ab79c8a41b70e86a474a2d95b0847fe03baac3a20410cf7ad1b2db15fa3d3",
+        "buffer_keeps": "8435f85ef4339c705155812e2e855f2c7d30d210c4cebaafc2a96e5c7bc1f5b3",
+        "buffer_machine_code": "eb71cc701106422e5b9d6625d0c10d0207954b4d36e15d6fa6cd2536af1e5a4b",
+        "buffer_made": "14fa6c971122afce58b6981845847c18c10b19c387c5632e9b2acb573fdb9598",
+        "buffer_sized": "3e1aa4c809731bb7073ed7ed6402c157fa5a5cf08b2c952dfaf0a57bdba0850f",
+        "buffer_step": "dbb95f19b8d9e9f64b1874049835108d0da8ef304eaf1328150b0fd6513be10e",
+        "pel_main_unique": "bf9af75cbb38fb659de9746e8e06a2c69385f0994190f1a4812c62285a1fa3fd",
+        "pel_main_unique_pel__field_0_0_text_kept": "8db543ccd0a7aaac2d004e7ac522cd38f0d5ea8f1b68919e5e9ad9ab7c326d7e",
+        "pel_main_unique_pel__record_4_0_4_Line_b_4_text_n_3_cut": "b08f01448e1363b9530d8f330366d2a897427558a24b548b3e53a929a0aba8ec",
+        "program_machine_code": "d2f64e7fcc1dd92490175d8f701f7fa502adfacef029be2cd7f16737ff5d3560",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "80a394b8fa5be4b5fe0075f6a5943a007c86181c7df0f3e400419bde49607318",
+      "stack_bytes": 96,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. ((x4 = (sq_at x0 1)) /\\ (((sq_at x2 3) = x4) /\\ (((sq_at x2 1) = 0) /\\ (((sq_at x2 0) = (sq_at x0 0)) /\\ (((sq_at x2 2) = (sq_at x0 2)) /\\ ((sq_at x2 1) <= (sq_at x2 2))))))))))))",
+        "pel_main_requires": "(\\x0. (\\x1. (((sq_len x0) = 4) /\\ (((sq_at x0 2) = (sq_len x1)) /\\ ((sq_at x0 1) <= (sq_at x0 2))))))"
+      }
+    },
+    "fields_line_extend": {
+      "format": "pel-arm64-function-1",
+      "output": "pel__record_4_0_4_Line_b_4_text_n_3_cut,pel__field_0_0_text",
+      "parameters": [
+        "&mut [u64]",
+        "&mut [u8]",
+        "&[u8]"
+      ],
+      "records": [
+        {
+          "name": "Line",
+          "position": 0,
+          "parameter": 0,
+          "words": 4,
+          "fields": [
+            {
+              "name": "text",
+              "type": "own [u8]",
+              "word": 0
+            },
+            {
+              "name": "cut",
+              "type": "usize",
+              "word": 3
+            }
+          ]
+        }
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "cea0553277f59d9b7394a30aabc785bc8ce023774dcdf063b6d210b1159d375b",
+      "theorem_sha256": {
+        "buffer_bytes": "3082cb88f153c9ad44f00000d863d2fb14fc7e14362979dc6eaf255334bd4817",
+        "buffer_compiled": "be874d2f9725cea8cf4570e0812191b716a9e500b42b697c4577d74dc9903a7b",
+        "buffer_fine": "daa76c3127e7ea547fa28104e2e22f442ddceee9c6527701e4c9e06f59b19b14",
+        "buffer_installed": "5e674f102329022b6c6abdb4f6b9150d472513db27d02ddebbe2bc4442ead43c",
+        "buffer_keeps": "8435f85ef4339c705155812e2e855f2c7d30d210c4cebaafc2a96e5c7bc1f5b3",
+        "buffer_machine_code": "5ac3fcd1d0d80221dff8aa28c5cc96f1d66155a62ac9387648d2fe37c3cd35fc",
+        "buffer_made": "14fa6c971122afce58b6981845847c18c10b19c387c5632e9b2acb573fdb9598",
+        "buffer_sized": "3e1aa4c809731bb7073ed7ed6402c157fa5a5cf08b2c952dfaf0a57bdba0850f",
+        "buffer_step": "502e7b2fbe543f4fcb64feacfbfbf0113db2a3d39ec69fcebeb7b854a2494799",
+        "pel_main_unique": "25025e9d0c77717ed4a46032e63e98065fe56d0dfc1c85f09d6f82576699f3ea",
+        "pel_main_unique_pel__field_0_0_text_kept": "daa66b83b66c2e4b5858a6e68d4eb9f3fddc328f5f6010ffa571cb50464f4ea3",
+        "pel_main_unique_pel__record_4_0_4_Line_b_4_text_n_3_cut": "a1a7000246ae0fbb2a90e1c1fa23a1e9daf526aba2a840910d57134b93b9e4a1",
+        "program_machine_code": "8f3c1961b1b7a917f84346d2255dac56de437b26f950fb742465de13d649a21f",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "befcb6324cee56af5b00909dbc4a5a2e8fa191d9219afd6f5e5ef5eaafbbc371",
+      "stack_bytes": 240,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (\\x5. (((sq_at x3 3) = (sq_at x0 3)) /\\ ((x5 = (sq_at x3 1)) /\\ (((((sq_at x0 1) + (sq_len x2)) <= (sq_at x3 2)) ==> ((sq_at x3 1) = ((sq_at x0 1) + (sq_len x2)))) /\\ ((((sq_at x3 2) < ((sq_at x0 1) + (sq_len x2))) ==> ((sq_at x3 1) = (sq_at x0 1))) /\\ ((!x6. (((0 <= x6) /\\ (x6 < (sq_at x3 1))) ==> ((x6 < (sq_at x0 1)) ==> ((sq_at x4 x6) = (sq_at x1 x6))))) /\\ ((!x6. ((((sq_at x0 1) <= x6) /\\ (x6 < (sq_at x3 1))) ==> ((sq_at x4 x6) = (sq_at x2 (DIFF x6 (sq_at x0 1)))))) /\\ (((sq_at x3 0) = (sq_at x0 0)) /\\ (((sq_at x3 2) = (sq_at x0 2)) /\\ ((sq_at x3 1) <= (sq_at x3 2))))))))))))))))",
+        "pel_main_requires": "(\\x0. (\\x1. (\\x2. (((sq_len x0) = 4) /\\ (((sq_at x0 2) = (sq_len x1)) /\\ ((sq_at x0 1) <= (sq_at x0 2)))))))"
+      }
+    },
+    "fields_line_flush": {
+      "format": "pel-arm64-function-1",
+      "output": "pel__record_4_0_4_Line_b_4_text_n_3_cut,pel__field_0_0_text",
+      "parameters": [
+        "&mut [u64]",
+        "&mut [u8]",
+        "usize"
+      ],
+      "records": [
+        {
+          "name": "Line",
+          "position": 0,
+          "parameter": 0,
+          "words": 4,
+          "fields": [
+            {
+              "name": "text",
+              "type": "own [u8]",
+              "word": 0
+            },
+            {
+              "name": "cut",
+              "type": "usize",
+              "word": 3
+            }
+          ]
+        }
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "2a975fbda102e129433cf2f1d224306c1f26a74bf5c19eed34c8c60302fc54df",
+      "theorem_sha256": {
+        "buffer_bytes": "6a8cc9293c72bc774f34cd68442cb1983e945a55c35e0c90916e1a6e2df8ecc3",
+        "buffer_compiled": "f5c6b328094e77cc0e9e1bb3a957df569696bb387c993fd5d99e3f88086e1960",
+        "buffer_fine": "daa76c3127e7ea547fa28104e2e22f442ddceee9c6527701e4c9e06f59b19b14",
+        "buffer_installed": "bb2667996597d7c10af21aa3ab9d540d2bb4b7ad6d91119b7a5ade1c31d5ef51",
+        "buffer_keeps": "8435f85ef4339c705155812e2e855f2c7d30d210c4cebaafc2a96e5c7bc1f5b3",
+        "buffer_machine_code": "8892ee76595e13419fd29777a0ad2038e018e6f0e78f78673bb1bcd0bb3761b4",
+        "buffer_made": "14fa6c971122afce58b6981845847c18c10b19c387c5632e9b2acb573fdb9598",
+        "buffer_sized": "3e1aa4c809731bb7073ed7ed6402c157fa5a5cf08b2c952dfaf0a57bdba0850f",
+        "buffer_step": "271f4aca769e1a14329fa9a1e45681c1731785700008e2b092fb5b0a4494a7d9",
+        "pel_main_unique": "50b6d5419a540037cc3c3555c403b648224a652a9d49cb5fe2204b69a78133d0",
+        "pel_main_unique_pel__field_0_0_text_kept": "618d845c21875064529f51c7c439488945936e2a1dc7026672cb0ef2041a8fa0",
+        "pel_main_unique_pel__record_4_0_4_Line_b_4_text_n_3_cut": "42f98ca8964ef6b8e57e3afc81bd6e007dbaac47e865c2f747a772e003850c91",
+        "program_machine_code": "e320b9474efd1e85160178c49c5aa7bfa4982e16cfa2cf106a5e3f1efe4cc5b0",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "1986d87852781afcb9ee673c4f5ddee501db9b2699811f180256608a5cdf3e16",
+      "stack_bytes": 192,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (\\x5. (((sq_at x3 3) = x5) /\\ (((sq_at x3 1) = 0) /\\ ((((sq_at x0 1) < (sq_at x3 2)) ==> (x5 = ((sq_at x0 1) + 1))) /\\ ((((sq_at x0 1) = (sq_at x3 2)) ==> (x5 = (sq_at x0 1))) /\\ (((sq_at x3 0) = (sq_at x0 0)) /\\ (((sq_at x3 2) = (sq_at x0 2)) /\\ ((sq_at x3 1) <= (sq_at x3 2))))))))))))))",
+        "pel_main_requires": "(\\x0. (\\x1. (\\x2. (((sq_len x0) = 4) /\\ (((sq_at x0 2) = (sq_len x1)) /\\ (((sq_at x0 1) <= (sq_at x0 2)) /\\ (x2 < 256)))))))"
+      }
+    },
+    "fields_line_get": {
+      "format": "pel-arm64-function-1",
+      "output": "pel__record_4_0_4_Line_b_4_text_n_3_cut,pel__field_0_0_text",
+      "parameters": [
+        "&mut [u64]",
+        "&mut [u8]",
+        "usize"
+      ],
+      "records": [
+        {
+          "name": "Line",
+          "position": 0,
+          "parameter": 0,
+          "words": 4,
+          "fields": [
+            {
+              "name": "text",
+              "type": "own [u8]",
+              "word": 0
+            },
+            {
+              "name": "cut",
+              "type": "usize",
+              "word": 3
+            }
+          ]
+        }
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "9627b463bd1691b971614b7b51d3f953b3ccb064a1ed2c0a6ae6b7f26b5b2d64",
+      "theorem_sha256": {
+        "buffer_bytes": "6a8cc9293c72bc774f34cd68442cb1983e945a55c35e0c90916e1a6e2df8ecc3",
+        "buffer_compiled": "f5c6b328094e77cc0e9e1bb3a957df569696bb387c993fd5d99e3f88086e1960",
+        "buffer_fine": "daa76c3127e7ea547fa28104e2e22f442ddceee9c6527701e4c9e06f59b19b14",
+        "buffer_installed": "bb2667996597d7c10af21aa3ab9d540d2bb4b7ad6d91119b7a5ade1c31d5ef51",
+        "buffer_keeps": "8435f85ef4339c705155812e2e855f2c7d30d210c4cebaafc2a96e5c7bc1f5b3",
+        "buffer_machine_code": "3994e75c672f91be6e5fc9ff56d92e25e4f69858b4b8f8d64a90ec855230fb4d",
+        "buffer_made": "14fa6c971122afce58b6981845847c18c10b19c387c5632e9b2acb573fdb9598",
+        "buffer_sized": "3e1aa4c809731bb7073ed7ed6402c157fa5a5cf08b2c952dfaf0a57bdba0850f",
+        "buffer_step": "271f4aca769e1a14329fa9a1e45681c1731785700008e2b092fb5b0a4494a7d9",
+        "pel_main_unique": "50b6d5419a540037cc3c3555c403b648224a652a9d49cb5fe2204b69a78133d0",
+        "pel_main_unique_pel__field_0_0_text_kept": "618d845c21875064529f51c7c439488945936e2a1dc7026672cb0ef2041a8fa0",
+        "pel_main_unique_pel__record_4_0_4_Line_b_4_text_n_3_cut": "42f98ca8964ef6b8e57e3afc81bd6e007dbaac47e865c2f747a772e003850c91",
+        "program_machine_code": "6d4de421bc6ebf9bba0c3ab0a3c05b551d146c1ec7460b61a4369dbfe520c09b",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "cadf0b1a858275ec53d795f472ea24159a4c46832bf549d80cffe3824fc5870f",
+      "stack_bytes": 96,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (\\x5. (((sq_at x3 1) = (sq_at x0 1)) /\\ (((sq_at x3 3) = (sq_at x0 3)) /\\ (((x2 < (sq_at x3 1)) ==> (x5 = (sq_at x4 x2))) /\\ ((!x6. (((0 <= x6) /\\ (x6 < (sq_at x3 1))) ==> ((x6 < (sq_at x0 1)) ==> ((sq_at x4 x6) = (sq_at x1 x6))))) /\\ (((sq_at x3 0) = (sq_at x0 0)) /\\ (((sq_at x3 2) = (sq_at x0 2)) /\\ ((sq_at x3 1) <= (sq_at x3 2))))))))))))))",
+        "pel_main_requires": "(\\x0. (\\x1. (\\x2. (((sq_len x0) = 4) /\\ (((sq_at x0 2) = (sq_len x1)) /\\ (((sq_at x0 1) <= (sq_at x0 2)) /\\ (x2 < (sq_at x0 1))))))))"
+      }
+    },
+    "fields_line_len": {
+      "format": "pel-arm64-function-1",
+      "output": "pel__record_4_0_4_Line_b_4_text_n_3_cut,pel__field_0_0_text",
+      "parameters": [
+        "&mut [u64]",
+        "&mut [u8]"
+      ],
+      "records": [
+        {
+          "name": "Line",
+          "position": 0,
+          "parameter": 0,
+          "words": 4,
+          "fields": [
+            {
+              "name": "text",
+              "type": "own [u8]",
+              "word": 0
+            },
+            {
+              "name": "cut",
+              "type": "usize",
+              "word": 3
+            }
+          ]
+        }
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "a7dd68aa51d6b7b89c72434763ddb5fd8ab8746c00de300ee7033f365c5ef994",
+      "theorem_sha256": {
+        "buffer_bytes": "394152625841e8c7864aec6af527a3844d9d08bdae5ac436459509ccbf551a08",
+        "buffer_compiled": "7e3220ee7b6e0a907e3245ef51199fd243167f13fd89308fb757e7e9b169a7f3",
+        "buffer_fine": "daa76c3127e7ea547fa28104e2e22f442ddceee9c6527701e4c9e06f59b19b14",
+        "buffer_installed": "721ab79c8a41b70e86a474a2d95b0847fe03baac3a20410cf7ad1b2db15fa3d3",
+        "buffer_keeps": "8435f85ef4339c705155812e2e855f2c7d30d210c4cebaafc2a96e5c7bc1f5b3",
+        "buffer_machine_code": "eb71cc701106422e5b9d6625d0c10d0207954b4d36e15d6fa6cd2536af1e5a4b",
+        "buffer_made": "14fa6c971122afce58b6981845847c18c10b19c387c5632e9b2acb573fdb9598",
+        "buffer_sized": "3e1aa4c809731bb7073ed7ed6402c157fa5a5cf08b2c952dfaf0a57bdba0850f",
+        "buffer_step": "dbb95f19b8d9e9f64b1874049835108d0da8ef304eaf1328150b0fd6513be10e",
+        "pel_main_unique": "bf9af75cbb38fb659de9746e8e06a2c69385f0994190f1a4812c62285a1fa3fd",
+        "pel_main_unique_pel__field_0_0_text_kept": "8db543ccd0a7aaac2d004e7ac522cd38f0d5ea8f1b68919e5e9ad9ab7c326d7e",
+        "pel_main_unique_pel__record_4_0_4_Line_b_4_text_n_3_cut": "b08f01448e1363b9530d8f330366d2a897427558a24b548b3e53a929a0aba8ec",
+        "program_machine_code": "d2f64e7fcc1dd92490175d8f701f7fa502adfacef029be2cd7f16737ff5d3560",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "1fc2d12bffea797edac659023ef16645e394997fcaeb71dcf899bbd2cfe83819",
+      "stack_bytes": 96,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. ((x4 = (sq_at x0 1)) /\\ (((sq_at x2 3) = (sq_at x0 3)) /\\ (((sq_at x2 1) = (sq_at x0 1)) /\\ ((!x5. (((0 <= x5) /\\ (x5 < (sq_at x2 1))) ==> ((x5 < (sq_at x0 1)) ==> ((sq_at x3 x5) = (sq_at x1 x5))))) /\\ (((sq_at x2 0) = (sq_at x0 0)) /\\ (((sq_at x2 2) = (sq_at x0 2)) /\\ ((sq_at x2 1) <= (sq_at x2 2)))))))))))))",
+        "pel_main_requires": "(\\x0. (\\x1. (((sq_len x0) = 4) /\\ (((sq_at x0 2) = (sq_len x1)) /\\ ((sq_at x0 1) <= (sq_at x0 2))))))"
+      }
+    },
+    "fields_line_push": {
+      "format": "pel-arm64-function-1",
+      "output": "pel__record_4_0_4_Line_b_4_text_n_3_cut,pel__field_0_0_text",
+      "parameters": [
+        "&mut [u64]",
+        "&mut [u8]",
+        "usize"
+      ],
+      "records": [
+        {
+          "name": "Line",
+          "position": 0,
+          "parameter": 0,
+          "words": 4,
+          "fields": [
+            {
+              "name": "text",
+              "type": "own [u8]",
+              "word": 0
+            },
+            {
+              "name": "cut",
+              "type": "usize",
+              "word": 3
+            }
+          ]
+        }
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "8249ffbe2080ff6f7f17da9046e6af9c935a943a589e2cf880fefeee36bfe2b5",
+      "theorem_sha256": {
+        "buffer_bytes": "6a8cc9293c72bc774f34cd68442cb1983e945a55c35e0c90916e1a6e2df8ecc3",
+        "buffer_compiled": "f5c6b328094e77cc0e9e1bb3a957df569696bb387c993fd5d99e3f88086e1960",
+        "buffer_fine": "daa76c3127e7ea547fa28104e2e22f442ddceee9c6527701e4c9e06f59b19b14",
+        "buffer_installed": "bb2667996597d7c10af21aa3ab9d540d2bb4b7ad6d91119b7a5ade1c31d5ef51",
+        "buffer_keeps": "8435f85ef4339c705155812e2e855f2c7d30d210c4cebaafc2a96e5c7bc1f5b3",
+        "buffer_machine_code": "3994e75c672f91be6e5fc9ff56d92e25e4f69858b4b8f8d64a90ec855230fb4d",
+        "buffer_made": "14fa6c971122afce58b6981845847c18c10b19c387c5632e9b2acb573fdb9598",
+        "buffer_sized": "3e1aa4c809731bb7073ed7ed6402c157fa5a5cf08b2c952dfaf0a57bdba0850f",
+        "buffer_step": "271f4aca769e1a14329fa9a1e45681c1731785700008e2b092fb5b0a4494a7d9",
+        "pel_main_unique": "50b6d5419a540037cc3c3555c403b648224a652a9d49cb5fe2204b69a78133d0",
+        "pel_main_unique_pel__field_0_0_text_kept": "618d845c21875064529f51c7c439488945936e2a1dc7026672cb0ef2041a8fa0",
+        "pel_main_unique_pel__record_4_0_4_Line_b_4_text_n_3_cut": "42f98ca8964ef6b8e57e3afc81bd6e007dbaac47e865c2f747a772e003850c91",
+        "program_machine_code": "6d4de421bc6ebf9bba0c3ab0a3c05b551d146c1ec7460b61a4369dbfe520c09b",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "c9c6e48a57d67640cbe235148adc84d5b7283495c1a457faa8b2a92e1cb8e6f3",
+      "stack_bytes": 96,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (\\x5. (((sq_at x3 3) = (sq_at x0 3)) /\\ ((((sq_at x0 1) < (sq_at x3 2)) ==> ((x5 = 1) /\\ ((sq_at x3 1) = ((sq_at x0 1) + 1)))) /\\ ((((sq_at x0 1) = (sq_at x3 2)) ==> ((x5 = 0) /\\ ((sq_at x3 1) = (sq_at x0 1)))) /\\ ((!x6. (((0 <= x6) /\\ (x6 < (sq_at x3 1))) ==> ((x6 < (sq_at x0 1)) ==> ((sq_at x4 x6) = (sq_at x1 x6))))) /\\ ((!x6. ((((sq_at x0 1) <= x6) /\\ (x6 < (sq_at x3 1))) ==> ((sq_at x4 x6) = x2))) /\\ (((sq_at x3 0) = (sq_at x0 0)) /\\ (((sq_at x3 2) = (sq_at x0 2)) /\\ ((sq_at x3 1) <= (sq_at x3 2)))))))))))))))",
+        "pel_main_requires": "(\\x0. (\\x1. (\\x2. (((sq_len x0) = 4) /\\ (((sq_at x0 2) = (sq_len x1)) /\\ (((sq_at x0 1) <= (sq_at x0 2)) /\\ (x2 < 256)))))))"
+      }
+    },
+    "fields_pair_len": {
+      "format": "pel-arm64-function-1",
+      "output": "pel__record_6_0_4_Pair_b_3_low_w_4_high,pel__field_0_0_low,pel__field_3_0_high",
+      "parameters": [
+        "&mut [u64]",
+        "&mut [u8]",
+        "&mut [u64]"
+      ],
+      "records": [
+        {
+          "name": "Pair",
+          "position": 0,
+          "parameter": 0,
+          "words": 6,
+          "fields": [
+            {
+              "name": "low",
+              "type": "own [u8]",
+              "word": 0
+            },
+            {
+              "name": "high",
+              "type": "own [u64]",
+              "word": 3
+            }
+          ]
+        }
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "b12d97fb9635a346cfc74d3b582bf67c03fbee1ad2184653ca3fb4e9477a87a0",
+      "theorem_sha256": {
+        "buffer_bytes": "d7902d140031029846b51177848decfbceb801363134e14826c1ce4cd36b7808",
+        "buffer_compiled": "375c5c155f3c537a8b6462829f44012baf48cff934254757e748902e2a54b7f5",
+        "buffer_fine": "daa76c3127e7ea547fa28104e2e22f442ddceee9c6527701e4c9e06f59b19b14",
+        "buffer_installed": "5cc6c588263ec15ca89410c6ad49d2081d68ec496b020eefe15bd102f03715df",
+        "buffer_keeps": "8435f85ef4339c705155812e2e855f2c7d30d210c4cebaafc2a96e5c7bc1f5b3",
+        "buffer_machine_code": "1d9851a6df3c6b721e39f8aa13f7a25ab7d4a8227cee1156f8a8244c0260defc",
+        "buffer_made": "14fa6c971122afce58b6981845847c18c10b19c387c5632e9b2acb573fdb9598",
+        "buffer_sized": "3e1aa4c809731bb7073ed7ed6402c157fa5a5cf08b2c952dfaf0a57bdba0850f",
+        "buffer_step": "c3fc6335b4553eacf54e6f8533a2c8d94f043874567f82a6b641f4b95b909fb3",
+        "pel_main_unique": "0be718311735fb01d352075e56b0eee4c0d4a6d6fef806c20c13960667c5aab0",
+        "pel_main_unique_pel__field_0_0_low_kept": "80a8a9c1f339a4261de7231a8c17e562b2784980d56486de4fe1a2ffe9c79073",
+        "pel_main_unique_pel__field_3_0_high_kept": "2db1568c139552124399ad2155b801b03ff333cf0796164d3700dad2d0e95106",
+        "pel_main_unique_pel__record_6_0_4_Pair_b_3_low_w_4_high": "636d7b21d6afb5d112c5767302c46ff6a107fd33e260426b45b0dbfd2261ecfd",
+        "program_machine_code": "8ead9d1b882c1791684fb3324695becd533dfc400ac8fdd66e459acf4d876a8d",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "a90499b857ac3fe331c7b03135b6b7d7b4ab5c74e93f3e659e3dbf6ae39310db",
+      "stack_bytes": 128,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (\\x5. (\\x6. ((x6 = (sq_at x3 1)) /\\ (((sq_at x3 4) = (sq_at x0 4)) /\\ (((sq_at x3 1) = (sq_at x0 1)) /\\ ((!x7. (((0 <= x7) /\\ (x7 < (sq_at x3 1))) ==> ((x7 < (sq_at x0 1)) ==> ((sq_at x4 x7) = (sq_at x1 x7))))) /\\ ((!x7. (((0 <= x7) /\\ (x7 < (sq_at x3 4))) ==> ((x7 < (sq_at x0 4)) ==> ((sq_at x5 x7) = (sq_at x2 x7))))) /\\ (((sq_at x3 0) = (sq_at x0 0)) /\\ (((sq_at x3 2) = (sq_at x0 2)) /\\ (((sq_at x3 1) <= (sq_at x3 2)) /\\ (((sq_at x3 3) = (sq_at x0 3)) /\\ (((sq_at x3 5) = (sq_at x0 5)) /\\ ((sq_at x3 4) <= (sq_at x3 5)))))))))))))))))))",
+        "pel_main_requires": "(\\x0. (\\x1. (\\x2. (((sq_len x0) = 6) /\\ (((sq_at x0 2) = (sq_len x1)) /\\ (((sq_at x0 1) <= (sq_at x0 2)) /\\ (((sq_at x0 5) = (sq_len x2)) /\\ ((sq_at x0 4) <= (sq_at x0 5)))))))))"
+      }
+    },
+    "fields_pair_reset": {
+      "format": "pel-arm64-function-1",
+      "output": "pel__record_6_0_4_Pair_b_3_low_w_4_high,pel__field_0_0_low,pel__field_3_0_high",
+      "parameters": [
+        "&mut [u64]",
+        "&mut [u8]",
+        "&mut [u64]"
+      ],
+      "records": [
+        {
+          "name": "Pair",
+          "position": 0,
+          "parameter": 0,
+          "words": 6,
+          "fields": [
+            {
+              "name": "low",
+              "type": "own [u8]",
+              "word": 0
+            },
+            {
+              "name": "high",
+              "type": "own [u64]",
+              "word": 3
+            }
+          ]
+        }
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "2c0a063d291a014f169a3ee9720b5fc505c486e4b73084cce5d27a61637e3cee",
+      "theorem_sha256": {
+        "buffer_bytes": "d7902d140031029846b51177848decfbceb801363134e14826c1ce4cd36b7808",
+        "buffer_compiled": "375c5c155f3c537a8b6462829f44012baf48cff934254757e748902e2a54b7f5",
+        "buffer_fine": "daa76c3127e7ea547fa28104e2e22f442ddceee9c6527701e4c9e06f59b19b14",
+        "buffer_installed": "5cc6c588263ec15ca89410c6ad49d2081d68ec496b020eefe15bd102f03715df",
+        "buffer_keeps": "8435f85ef4339c705155812e2e855f2c7d30d210c4cebaafc2a96e5c7bc1f5b3",
+        "buffer_machine_code": "8af13ffef8376ceaa2c97ef5d2442a1c63c77397de20e0f44496d0e864a1b41a",
+        "buffer_made": "14fa6c971122afce58b6981845847c18c10b19c387c5632e9b2acb573fdb9598",
+        "buffer_sized": "3e1aa4c809731bb7073ed7ed6402c157fa5a5cf08b2c952dfaf0a57bdba0850f",
+        "buffer_step": "c3fc6335b4553eacf54e6f8533a2c8d94f043874567f82a6b641f4b95b909fb3",
+        "pel_main_unique": "0be718311735fb01d352075e56b0eee4c0d4a6d6fef806c20c13960667c5aab0",
+        "pel_main_unique_pel__field_0_0_low_kept": "80a8a9c1f339a4261de7231a8c17e562b2784980d56486de4fe1a2ffe9c79073",
+        "pel_main_unique_pel__field_3_0_high_kept": "2db1568c139552124399ad2155b801b03ff333cf0796164d3700dad2d0e95106",
+        "pel_main_unique_pel__record_6_0_4_Pair_b_3_low_w_4_high": "636d7b21d6afb5d112c5767302c46ff6a107fd33e260426b45b0dbfd2261ecfd",
+        "program_machine_code": "2d7c7524079ba739ec0caf85ebe372a3e05d6da619bd85f67376705063991196",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "6248213ffe6cb6c7a03a7d40dbb87a3401a13c63ebe0ded438400cfc7690bbdd",
+      "stack_bytes": 256,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (\\x5. (\\x6. ((x6 = (sq_at x0 1)) /\\ (((sq_at x3 1) = 0) /\\ (((sq_at x3 4) = 0) /\\ (((sq_at x3 0) = (sq_at x0 0)) /\\ (((sq_at x3 2) = (sq_at x0 2)) /\\ (((sq_at x3 1) <= (sq_at x3 2)) /\\ (((sq_at x3 3) = (sq_at x0 3)) /\\ (((sq_at x3 5) = (sq_at x0 5)) /\\ ((sq_at x3 4) <= (sq_at x3 5)))))))))))))))))",
+        "pel_main_requires": "(\\x0. (\\x1. (\\x2. (((sq_len x0) = 6) /\\ (((sq_at x0 2) = (sq_len x1)) /\\ (((sq_at x0 1) <= (sq_at x0 2)) /\\ (((sq_at x0 5) = (sq_len x2)) /\\ ((sq_at x0 4) <= (sq_at x0 5)))))))))"
+      }
+    }
+  }
+}

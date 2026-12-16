@@ -1,0 +1,13 @@
+pub fn roundtrip_words(a: &mut arena [u64], n: usize, k: usize) -> (r: usize)
+    ensures n <= k && k <= a.capacity() - old(a).len() ==> r == n + 1,
+        n > k || k > a.capacity() - old(a).len() ==> r == 0,
+        a.len() == old(a).len(), forall i in 0..a.capacity(): a[i] == old(a)[i]
+{
+    with b = take_words(&mut a, n, k) {
+        let used = b.len();
+        a.free(b);
+        return used + 1;
+    } else {
+        return 0;
+    }
+}

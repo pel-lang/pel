@@ -1,5 +1,12 @@
 use super::{Expr, ExprKind, Res, Type};
 
+pub(super) fn internal(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("pel__") else { return false };
+    matches!(rest, "entry_cursor" | "outside") ||
+        rest.split_once('_').is_some_and(|(kind, _)| matches!(kind,
+            "own" | "len" | "new" | "give" | "made" | "cap" | "used" | "allocated" | "lend" | "move" | "make" | "receive"))
+}
+
 pub(super) fn store(b: &str) -> String {
     format!("pel__own_{b}")
 }
@@ -37,6 +44,7 @@ pub enum Pass {
     Lend,
     Move,
     Make,
+    Receive,
 }
 
 impl Pass {
@@ -45,6 +53,7 @@ impl Pass {
             Pass::Lend => "lend",
             Pass::Move => "move",
             Pass::Make => "make",
+            Pass::Receive => "receive",
         }
     }
 
@@ -53,6 +62,7 @@ impl Pass {
             Pass::Lend => "#lend",
             Pass::Move => "#move",
             Pass::Make => "#own",
+            Pass::Receive => "#receive",
         }
     }
 
@@ -62,7 +72,7 @@ impl Pass {
 }
 
 pub(crate) fn passed(local: &str) -> Option<(Pass, usize, &str)> {
-    let (how, rest) = [Pass::Lend, Pass::Move, Pass::Make]
+    let (how, rest) = [Pass::Lend, Pass::Move, Pass::Make, Pass::Receive]
         .into_iter()
         .find_map(|p| local.strip_prefix(&format!("pel__{}_", p.word())).map(|r| (p, r)))?;
     let (arg, rest) = rest.split_once('_')?;
@@ -170,19 +180,26 @@ fn named(e: &Expr, b: &str) -> Option<bool> {
     }
 }
 
-fn bound_by(hi: &Expr, b: &str, old: bool) -> bool {
+fn bound_by(hi: &Expr, b: &str, old: bool, arena: bool) -> bool {
+    if arena {
+        return match &hi.kind {
+            ExprKind::Len(x) => named(x, b).is_some(),
+            ExprKind::Call(f, args) if f == "#capacity" && args.len() == 1 => named(&args[0], b).is_some(),
+            _ => false,
+        };
+    }
     let now = matches!(&hi.kind, ExprKind::Len(x) if named(x, b) == Some(false));
     let before = matches!(&hi.kind, ExprKind::Var(x) if *x == length(b));
     before || (now && !old)
 }
 
-fn premises(e: &Expr, b: &str, old: bool, out: &mut Vec<Expr>) {
+fn premises(e: &Expr, b: &str, old: bool, arena: bool, out: &mut Vec<Expr>) {
     match &e.kind {
         ExprKind::Bin("&&", x, y) => {
-            premises(x, b, old, out);
-            premises(y, b, old, out);
+            premises(x, b, old, arena, out);
+            premises(y, b, old, arena, out);
         }
-        ExprKind::Bin("<", i, hi) if bound_by(hi, b, old) => out.push((**i).clone()),
+        ExprKind::Bin("<", i, hi) if bound_by(hi, b, old, arena) => out.push((**i).clone()),
         _ => {}
     }
 }
@@ -193,50 +210,95 @@ fn mentions(e: &Expr, v: &str) -> bool {
     seen.iter().any(|x| x == v)
 }
 
-fn guard(e: &Expr, b: &str, safe: &[(Expr, bool)]) -> Res<()> {
+fn same_index(a: &Expr, b: &Expr) -> bool {
+    use ExprKind::*;
+    let args = |x: &[Expr], y: &[Expr]| x.len() == y.len() && x.iter().zip(y).all(|(u, v)| same_index(u, v));
+    match (&a.kind, &b.kind) {
+        (Len(x), Len(y)) | (Neg(x), Neg(y)) | (Not(x), Not(y)) => same_index(x, y),
+        (Index(x, i), Index(y, j)) => same_index(x, y) && same_index(i, j),
+        (Bin(p, x, i), Bin(q, y, j)) => p == q && same_index(x, y) && same_index(i, j),
+        (Cast(x, p), Cast(y, q)) => p == q && same_index(x, y),
+        (Call(p, x), Call(q, y)) => p == q && args(x, y),
+        (Make(p, i, x), Make(q, j, y)) => p == q && i == j && args(x, y),
+        (Part(x, l, h, w), Part(y, i, j, v)) => x == y && w == v && same_index(l, i) && same_index(h, j),
+        (If(c, x, y), If(d, u, v)) => same_index(c, d) && same_index(x, u) && same_index(y, v),
+        (Quant(p, m, x, y, f), Quant(q, n, u, v, g)) => {
+            p == q && m == n && same_index(x, u) && same_index(y, v) && same_index(f, g)
+        }
+        (Match(x, xs), Match(y, ys)) => {
+            same_index(x, y) && xs.len() == ys.len()
+                && xs.iter().zip(ys).all(|((p, v), (q, w))| p == q && same_index(v, w))
+        }
+        _ => a.kind == b.kind,
+    }
+}
+
+pub(super) fn guard(e: &Expr, b: &str, safe: &[(Expr, bool)]) -> Res<()> {
+    guarded(e, b, false, safe)
+}
+
+pub(super) fn guard_arena(e: &Expr, b: &str) -> Res<()> {
+    guarded(e, b, true, &[])
+}
+
+fn guarded(e: &Expr, b: &str, arena: bool, safe: &[(Expr, bool)]) -> Res<()> {
     match &e.kind {
         ExprKind::Index(a, i) if named(a, b).is_some() => {
             let old = named(a, b) == Some(true);
-            if !safe.iter().any(|(x, before)| x == &**i && (*before || !old)) {
+            if !safe.iter().any(|(x, before)| same_index(x, i) && (*before || !old)) {
+                if arena {
+                    return Err(format!("line {}: bound the index of {b} by its length or capacity", e.line));
+                }
                 let what = if old { format!("old({b})") } else { b.to_string() };
                 return Err(format!("line {}: {what}[i] may name spare capacity; bound i by {what}.len()", e.line));
             }
-            guard(i, b, safe)
+            guarded(i, b, arena, safe)
         }
         ExprKind::Quant(_, v, lo, hi, body) => {
-            guard(lo, b, safe)?;
-            guard(hi, b, safe)?;
+            guarded(lo, b, arena, safe)?;
+            guarded(hi, b, arena, safe)?;
             let mut inner: Vec<(Expr, bool)> = safe.iter().filter(|(x, _)| !mentions(x, v)).cloned().collect();
-            if bound_by(hi, b, true) {
+            if bound_by(hi, b, true, arena) {
                 inner.push((var(e.line, v), true));
-            } else if bound_by(hi, b, false) {
+            } else if bound_by(hi, b, false, arena) {
                 inner.push((var(e.line, v), false));
             }
-            guard(body, b, &inner)
+            guarded(body, b, arena, &inner)
         }
         ExprKind::Bin("==>", p, q) => {
-            guard(p, b, safe)?;
+            guarded(p, b, arena, safe)?;
             let (mut old, mut now) = (vec![], vec![]);
-            premises(p, b, true, &mut old);
-            premises(p, b, false, &mut now);
+            premises(p, b, true, arena, &mut old);
+            premises(p, b, false, arena, &mut now);
             let mut inner = safe.to_vec();
             inner.extend(old.iter().cloned().map(|x| (x, true)));
             inner.extend(now.into_iter().filter(|x| !old.contains(x)).map(|x| (x, false)));
-            guard(q, b, &inner)
+            guarded(q, b, arena, &inner)
         }
-        _ => {
-            let mut result = Ok(());
-            map(e, &mut |x: &Expr| {
-                if std::ptr::eq(x, e) {
-                    return Ok(None);
-                }
-                if result.is_ok() {
-                    result = guard(x, b, safe);
-                }
-                Ok(Some(x.clone()))
-            })?;
-            result
+        ExprKind::Match(value, arms) => {
+            guarded(value, b, arena, safe)?;
+            for (pattern, body) in arms {
+                let inner: Vec<_> = safe
+                    .iter()
+                    .filter(|(x, _)| !pattern.binds.iter().any(|v| mentions(x, v)))
+                    .cloned()
+                    .collect();
+                guarded(body, b, arena, &inner)?;
+            }
+            Ok(())
         }
+        ExprKind::If(c, x, y) => {
+            guarded(c, b, arena, safe)?;
+            guarded(x, b, arena, safe)?;
+            guarded(y, b, arena, safe)
+        }
+        ExprKind::Call(_, args) | ExprKind::Make(_, _, args) => args.iter().try_for_each(|x| guarded(x, b, arena, safe)),
+        ExprKind::Index(x, y) | ExprKind::Part(_, x, y, _) | ExprKind::Bin(_, x, y) => {
+            guarded(x, b, arena, safe)?;
+            guarded(y, b, arena, safe)
+        }
+        ExprKind::Not(x) | ExprKind::Neg(x) | ExprKind::Cast(x, _) | ExprKind::Len(x) => guarded(x, b, arena, safe),
+        ExprKind::Var(_) | ExprKind::Old(_) | ExprKind::Num(_) | ExprKind::Bool(_) => Ok(()),
     }
 }
 
@@ -292,7 +354,7 @@ fn made_contract(e: &Expr, b: &str, space: &str) -> Res<Expr> {
     })
 }
 
-fn mentions_owner(e: &Expr, b: &str) -> bool {
+pub(super) fn mentions_owner(e: &Expr, b: &str) -> bool {
     let mut seen = vec![];
     crate::alias::names(e, &mut seen);
     seen.iter().any(|x| x == b)
@@ -311,6 +373,7 @@ pub(super) enum Owned {
     Borrowed(String),
     Taken(String),
     Made(String, String),
+    Allocated(String),
 }
 
 pub(super) struct Declared<'a> {

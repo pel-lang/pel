@@ -179,6 +179,12 @@ fn lex(src: &str) -> Res<Vec<(Tok, u32)>> {
             let end = rest.find(|c| !word(c)).unwrap_or(rest.len());
             if end > 0 && rest[..end] != *"_" {
                 let text = &rest[..end];
+                if text.starts_with("pel__record_") || text.starts_with("pel__field_") || text.starts_with("pel__view_") {
+                    return Err(format!("line {line}: {text} is reserved for owner records"));
+                }
+                if own::internal(text) {
+                    return Err(format!("line {line}: {text} is reserved for ownership"));
+                }
                 let digits = |t: &str| t.len() - t.trim_start_matches(|c: char| c.is_ascii_digit()).len();
                 let after = &rest[end..];
                 if text.bytes().all(|c| c.is_ascii_digit()) && after.starts_with('.') && digits(&after[1..]) > 0 {
@@ -273,6 +279,8 @@ fn nested(e: &Expr, names: &[(String, String)]) -> Expr {
 
 #[path = "arena.rs"]
 mod arena;
+#[path = "descriptor.rs"]
+pub(crate) mod descriptor;
 #[path = "layout.rs"]
 mod layout;
 #[path = "own.rs"]
@@ -1019,7 +1027,7 @@ impl Parser {
         }
         self.life_arg()?;
         self.need("{")?;
-        let fields = self.list("}", Self::param)?;
+        let fields = self.list("}", Self::record_field)?;
         if fields.iter().any(|(_, t)| matches!(t, Type::Name(n, _) if n == "i32")) {
             return Err(format!("line {line}: i32 fields are not supported yet"));
         }
@@ -1034,6 +1042,9 @@ impl Parser {
             if fields[..i].iter().any(|(g, _)| g == f) {
                 return Err(format!("line {line}: the field {f} appears twice"));
             }
+        }
+        if matches!(name.as_str(), "PelArenaU8" | "PelArenaU64") {
+            return Err(format!("line {line}: {name} is reserved for arena parameters"));
         }
         self.structs.push((name, fields));
         Ok(())
@@ -1093,6 +1104,18 @@ impl Parser {
     }
 
     fn fn_param(&mut self) -> Res<(String, Type)> {
+        if matches!(self.peek(), Tok::Id(_)) && self.ahead(1, &[":", "&", "mut", "arena", "["]) {
+            let name = self.fresh()?;
+            for s in [":", "&", "mut", "arena", "["] {
+                self.need(s)?;
+            }
+            let elem = self.scalar()?;
+            self.need("]")?;
+            if !matches!(elem.as_str(), "u8" | "u64") {
+                return self.fail("an arena of u8 or u64 elements");
+            }
+            return Ok((name, Type::Name(format!("#arena {elem}"), None)));
+        }
         let taken = matches!(self.peek(), Tok::Id(_)) && self.ahead(1, &[":", "own", "["]);
         if !taken && (!matches!(self.peek(), Tok::Id(_)) || !self.ahead(1, &[":", "&", "mut", "own", "["])) {
             return self.param();
@@ -1391,13 +1414,38 @@ impl Parser {
                 break;
             }
         }
-        let lent = own::expand(own::Declared { owners: &self.owned, result: self.owner_result.as_ref() }, own::Signature {
-            params: &mut params,
-            result: &mut result,
-            requires: &mut requires,
-            ensures: &mut ensures,
-            free: &mut free,
-        })?;
+        let records = descriptor::Records::expand(line, &self.structs, &mut params, &result, &mut requires, &mut ensures)?;
+        let allocated = match &self.owner_result {
+            Some((b, a, at)) if records.arena(a).is_some() => {
+                records.result(*at, a, b, &params, &mut result, &requires, &mut ensures)?;
+                Some(own::Owned::Allocated(a.clone()))
+            }
+            _ => None,
+        };
+        if !records.values.is_empty() {
+            if ghost || trusted || !self.owned.is_empty() || (self.owner_result.is_some() && allocated.is_none()) || !free.is_empty() {
+                return Err(format!("line {line}: an owner record needs an executable function with a complete frame"));
+            }
+            for field in records.values.iter().flat_map(|r| &r.fields).filter(|f| !f.arena()) {
+                if let Some(store) = &field.storage {
+                    free.push((store.clone(), Some(field.word(line, 1, false))));
+                }
+            }
+            for expr in measure.iter_mut().chain(within.iter_mut()) {
+                *expr = records.contract(expr)?;
+            }
+        }
+        let lent = if allocated.is_some() {
+            allocated
+        } else {
+            own::expand(own::Declared { owners: &self.owned, result: self.owner_result.as_ref() }, own::Signature {
+                params: &mut params,
+                result: &mut result,
+                requires: &mut requires,
+                ensures: &mut ensures,
+                free: &mut free,
+            })?
+        };
         let mut given = None;
         let mut door = None;
         let mut conv = None;
@@ -1452,7 +1500,7 @@ impl Parser {
             given = Some(file);
             Some(vec![Stmt { line, kind: StmtKind::Return(Expr { line, kind: ExprKind::Num(0) }) }])
         } else {
-            Some(arena::lower(self.block()?, &params, lent.as_ref(), line)?)
+            Some(arena::lower(self.block()?, &params, lent.as_ref(), line, records)?)
         };
         self.owned.clear();
         self.owner_result = None;
@@ -1889,6 +1937,11 @@ impl Parser {
                     self.need("(")?;
                     self.need(")")?;
                     e = Expr { line, kind: ExprKind::Var(crate::observation::COUNT.into()) };
+                } else if self.method("is_some") && matches!((&e.kind, &self.owner_result), (ExprKind::Var(x), Some((b, _, _))) if x == b) {
+                    self.next();
+                    self.need("(")?;
+                    self.need(")")?;
+                    e = Expr { line, kind: ExprKind::Call("#present".into(), vec![e]) };
                 } else if self.method("capacity") {
                     self.next();
                     self.need("(")?;

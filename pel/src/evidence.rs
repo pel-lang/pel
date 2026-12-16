@@ -285,6 +285,7 @@ pub(crate) struct Facts {
 
 pub(crate) struct Program<'a> {
     pub code: &'a [u8],
+    pub buffer: bool,
     pub x86: Option<Vec<u8>>,
     pub x86_stack: Option<usize>,
     pub shape: Shape,
@@ -606,6 +607,7 @@ impl Build {
         let Facts { reports, pins } = facts;
         let Program {
             code,
+            buffer,
             x86,
             x86_stack,
             shape,
@@ -661,7 +663,9 @@ impl Build {
             Shape::Words => "words",
             Shape::Arena => "arena",
         };
-        let mut entry = if atomic {
+        let mut entry = if buffer {
+            "buffer_machine_code"
+        } else if atomic {
             "atomic_machine_code"
         } else if region {
             "region_machine_code"
@@ -703,7 +707,7 @@ impl Build {
             } else if region {
                 ("linux-arm64-region", Some("region_machine_code"))
             } else if function {
-                ("arm64-function", Some("program_machine_code"))
+                ("arm64-function", Some(if buffer { "buffer_machine_code" } else { "program_machine_code" }))
             } else {
                 ("macos-arm64", None)
             },

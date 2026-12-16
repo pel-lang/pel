@@ -141,7 +141,7 @@ pub(crate) fn brief_part(n: u64) -> u64 {
 }
 
 pub(crate) fn try_order() -> bool {
-    crate::request::var("PEL_TRY_ORDER").is_ok_and(|v| v == "1")
+    crate::request::search().order
 }
 
 pub(crate) fn pruning() -> bool {
@@ -1945,14 +1945,20 @@ impl Context {
                     for (v, x) in own.iter().zip(steps.iter().flatten()) {
                         map.push((v.clone(), m.get(x).ok_or("unbound variable")?.clone()));
                     }
-                    let mut th = Thm::inst(&map, &open)?;
-                    for w in &wants {
-                        let a = Thm::inst(&map, w)?.concl().clone();
-                        let beta = beta_norm(&a)?;
-                        let got = self.conj_goals(g, &rhs(&beta)?, k)?;
-                        let got = match rhs(&beta)? == a {
-                            true => got,
-                            false => Thm::eq_mp(&sym(&beta)?, &got)?,
+                    let applied = Thm::inst(&map, &open)?;
+                    let specialize = crate::request::search().open;
+                    let direct = specialize && open.hyps().len() == applied.hyps().len()
+                        && open.hyps().iter().eq(wants.iter().map(Thm::concl));
+                    let mut th = applied.clone();
+                    for (i, w) in wants.iter().enumerate() {
+                        let a = if direct { applied.hyps()[i].clone() } else { Thm::inst(&map, w)?.concl().clone() };
+                        let got = if specialize && !a.has_redex() {
+                            self.conj_goals(g, &a, k)?
+                        } else {
+                            let beta = beta_norm(&a)?;
+                            let rhs = rhs(&beta)?;
+                            let got = self.conj_goals(g, &rhs, k)?;
+                            if rhs == a { got } else { Thm::eq_mp(&sym(&beta)?, &got)? }
                         };
                         th = prove_hyp(&got, &th)?;
                     }

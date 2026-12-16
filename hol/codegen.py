@@ -1169,10 +1169,17 @@ def vector_loop(s):
     module = app / "owned_relocate.pel"
     body = module.read_text()
     require(body.count("s.buffer(n, k)") == 1, "missing buffer binding")
-    for label, replacement, reason in [("spare", "s.buffer(k, k)", "this assert needs a proof of the bounds"),
+    for label, replacement, reason in [("spare", "s.buffer(k, k)", "postcondition does not follow"),
                                       ("empty", "s.buffer(0, k)", "postcondition does not follow")]:
         module.write_text(body.replace("s.buffer(n, k)", replacement))
-        run(label, reject=reason)
+        historical = label == "spare" and s.reference
+        run(label, reject="no proof on the new path" if historical else reason)
+        if label == "spare":
+            message = (trial.work / "spare.log").read_text()
+            witness = "ARM64 example: s = [1, 2, 3, 4], n = 0, k = 1 -> r = 2, s = [1, 2, 1, 4]"
+            require(witness in message or (historical and ("this assert needs a proof of the bounds" in message
+                                                           or reason in message)),
+                    "expected a counterexample to the preservation of the spare range")
         require(not (app / "build/owned_relocate__pel_u8_body.holproof").exists()
                 and sha(binary) == initial["code"]["arm64-function"], "stale proof or overwritten image for " + label)
         module.write_text(body)
@@ -1396,7 +1403,7 @@ def reserve_rejections(s):
     return refused
 
 
-def proof_sets(checker, logs, roots, functions, images):
+def proof_sets(checker, logs, roots, functions, images, constant="program_machine"):
     pattern = runpy.run_path(str(checker))["FILE"]
     sources = {folder.resolve(): name for name, folder in roots.items()}
     expected = {name: dict(proofs=info["proofs"], image=[info["bytes"], images[name]]) for name, info in functions.items()}
@@ -1412,7 +1419,7 @@ def proof_sets(checker, logs, roots, functions, images):
             with path.open() as lines:
                 for line in lines:
                     if line.startswith("image "):
-                        match = re.fullmatch(r"image program_machine (\d+) ([a-f0-9]{64})(?: binding \d+)?", line.rstrip("\n"))
+                        match = re.fullmatch("image " + re.escape(constant) + r" (\d+) ([a-f0-9]{64})(?: binding \d+)?", line.rstrip("\n"))
                         require(pending is None and match, "ambiguous image from " + implementation)
                         pending = [int(match[1]), match[2]]
                         continue
@@ -1661,9 +1668,9 @@ def homes(s):
     after = results["registers"]
     digests = proof_sets(s.share / "hol/checkall.py", logs, roots["registers"], after["functions"], after["code"])
     found = checks["features"](*(checks["sources"](roots[mode]) for mode in modes))
-    rejected = checks["evidence"](s, roots["registers"], found)
+    rejected, equivalent = checks["evidence"](s, roots["registers"], found)
     return dict(modes=results, independent=replay, proof_sets=digests, chosen=found["chosen"], homes=found["homes"],
-                leaf=found["leaf"], instructions=found["counts"], rejections=rejected)
+                leaf=found["leaf"], instructions=found["counts"], rejections=rejected, equivalent=equivalent)
 
 
 def handoff(s):

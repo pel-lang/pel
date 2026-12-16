@@ -241,11 +241,13 @@ class SnapshotEdits(unittest.TestCase):
         cls.validate = staticmethod(runpy.run_path(str(folder / "pairs.py"))["validate"])
         cls.compare = staticmethod(runpy.run_path(str(folder / "unrelated.py"))["compare"])
         cls.pairs = json.loads((data / "snapshots-m88.json").read_bytes())
-        cls.unrelated = json.loads((data / "unrelated-m88.json").read_bytes())
+        cls.archive = (data / "unrelated-m88.json").read_bytes()
+        cls.unrelated = json.loads((data / "retain-m88.json").read_bytes())
 
     def test_same_tools_and_edit_schedule(self):
         self.assertEqual(self.pairs["tools"]["before"], self.pairs["tools"]["after"])
         self.validate(self.pairs, retained=True)
+        self.assertEqual(hashlib.sha256(self.archive).hexdigest(), "30db78f8043cc29e70cd056b8fb6eeafa267c9e7d53e2235fba57fd25d203ce6")
         self.compare(**self.unrelated, retained=True)
 
     def test_snapshot_evidence_and_timings(self):
@@ -296,6 +298,7 @@ class SnapshotEdits(unittest.TestCase):
             (before, "reuse", True),
             (after, "shared", True),
             (after["drivers"], "unrelated", "0" * 64),
+            (after["tools"], "pel", "0" * 64),
             (after["idle"], "limit", 0),
             (case, "changed", case["targets"][0] + ".pel"),
             (case, "cpu_s", -1),

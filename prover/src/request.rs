@@ -9,7 +9,21 @@ struct Request {
     errors: String,
 }
 
+#[path = "search.rs"]
+mod options;
+
+pub use options::Search;
+
+fn read_search() -> Search {
+    Search::read(|key| var(key).as_deref() == Ok("1"))
+}
+
+pub(crate) fn search() -> Search {
+    SEARCH.with(std::cell::Cell::get)
+}
+
 thread_local! {
+    static SEARCH: std::cell::Cell<Search> = std::cell::Cell::new(read_search());
     static CURRENT: RefCell<Option<Request>> = const { RefCell::new(None) };
 }
 
@@ -28,11 +42,13 @@ pub fn begin(options: HashMap<String, Option<String>>) {
             options,
             ..Default::default()
         });
-    })
+    });
+    SEARCH.set(read_search());
 }
 
 pub fn finish() -> (String, String) {
     let request = CURRENT.with(|cell| cell.take()).expect("no active request");
+    SEARCH.set(read_search());
     (request.output, request.errors)
 }
 
@@ -76,4 +92,24 @@ macro_rules! println {
 macro_rules! eprintln {
     () => { $crate::request::line(format_args!(""), true) };
     ($($args:tt)*) => { $crate::request::line(format_args!($($args)*), true) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_options_are_scoped_to_one_worker_request() {
+        let initial = search();
+        for bits in [63u8, 0, 1, 2, 4, 8, 16, 32, 0] {
+            let keys = Search::OPTIONS;
+            let values = keys.into_iter().enumerate().map(|(i, key)| {
+                (key.to_owned(), (bits & (1 << i) != 0).then(|| "1".to_owned()))
+            });
+            begin(values.collect());
+            assert_eq!(search().key(), std::array::from_fn(|i| (bits >> i) & 1));
+            finish();
+            assert_eq!(search(), initial);
+        }
+    }
 }

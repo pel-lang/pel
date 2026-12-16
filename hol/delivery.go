@@ -103,6 +103,7 @@ type packageFiles struct {
 	timing    bool
 	spare     []string
 	ownerLock string
+	buffer    bool
 }
 
 func localProject(root string, serve bool) (packageFiles, string, *uint64) {
@@ -163,6 +164,12 @@ func localProject(root string, serve bool) (packageFiles, string, *uint64) {
 		}
 		need(len(pack.target) == 64, "missing approved function ABI")
 		target, entry, suffix = "arm64-function", "program_machine_code", ""
+		for _, t := range r.Targets {
+			if t.Target == target && t.Entry == "buffer_machine_code" {
+				need(!pack.buffer && len(r.Targets) == 1 && pack.ownerLock == "" && !pack.law, "invalid record entry report")
+				entry, pack.buffer = t.Entry, true
+			}
+		}
 	} else if pack.atomic {
 		need(strings.Contains(string(lock), "\nmain.target "+sum([]byte("ARM64 LSE atomic v1 (shared aligned u64 pointer, action, argument) -> prior usize, acquire load, acquire-release compare exchange, 48-byte frame plus callback (usize, usize, usize) -> usize, finite interference"))+"\n"), "atomic target differs from approval")
 		need(r.Stack != nil && r.Timing == nil && r.StepLimit == nil, "expected an atomic stack bound without a timing or step claim")
@@ -218,13 +225,14 @@ func localProject(root string, serve bool) (packageFiles, string, *uint64) {
 			spare := b.Fixed == "below the free mark" && slices.ContainsFunc(spareMarks(b.Owner), func(mark string) bool {
 				return slices.Contains(r.OwnerSpare, "main: free "+b.Owner+"["+mark+"..]")
 			})
-			need((b.Fixed == "all" || spare) && word.MatchString(b.Owner), "function output is not uniquely determined")
+			record := pack.buffer && b.Fixed == "below the free mark" && recordSpare(b.Owner, owners, r.OwnerSpare)
+			need((b.Fixed == "all" || spare || record) && word.MatchString(b.Owner), "function output is not uniquely determined")
 			if spare {
 				pack.spare = append(pack.spare, b.Owner)
 			}
 			owners = append(owners, b.Owner)
 		}
-		need(r.Fixed || len(pack.spare) > 0, "function output is not uniquely determined")
+		need(r.Fixed || len(pack.spare) > 0 || pack.buffer, "function output is not uniquely determined")
 		need((len(pack.spare) > 0) == (pack.ownerLock != ""), "owner record differs from approval")
 	} else if r.Shape == "arena" || pack.file {
 		need(len(main.Bytes) == 2 && main.Bytes[0].Fixed == "all" && main.Bytes[1].Fixed == "all" && main.Bytes[1].Owner != "" && main.Bytes[0].Owner != main.Bytes[1].Owner, "service needs uniquely determined output and state slices")
@@ -578,7 +586,8 @@ func (pack packageFiles) localPolicy(output string, bound *uint64, pinSteps, abs
 		need(len(p.Owners) == 1 && pack.ownerLock == sum([]byte(ownerText(p.Owners[0]))), "owner record differs from approval")
 	}
 	if pack.function {
-		need(pack.target == sum([]byte(p.Parameters.approval(p.Result))), "proved function ABI differs from approval")
+		need(pack.buffer == (len(p.Records) > 0), "wrong approved record entry")
+		need(pack.target == sum([]byte(p.functionApproval())), "proved function ABI differs from approval")
 	}
 	need(pack.law == (p.Law != ""), "public law missing from proofs or report")
 	need(bound == nil || *bound == p.Stack, "reported stack does not match the proved stack")

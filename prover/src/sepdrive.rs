@@ -890,6 +890,12 @@ fn small(t: &Term, left: &mut usize) -> bool {
     }
 }
 
+fn expanded_projection(l: &Term, r: &Term) -> bool {
+    let Some((base, _)) = dest_binary("sq_at", l) else { return false };
+    let Some((joined, _)) = dest_binary("sq_at", r) else { return false };
+    matches!(base.kind(), Kind::Var(_)) && dest_binary("sq_cat", &joined).is_some() && joined.has_free(&base)
+}
+
 fn contains(t: &Term, x: &Term) -> bool {
     if t == x {
         return true;
@@ -1160,6 +1166,45 @@ impl Context {
     }
 
     pub(super) fn norms(&self, g: &Goal, mode: u8, k: Next) -> Res<Thm> {
+        let split = |t: &Term| small(t, &mut 768) && has_const(t, "sq_at") &&
+            (has_const(t, "sq_cat") || (has_const(t, "sq_sub") && has_const(t, "sq_put")));
+        if mode == 0 && small(&g.concl, &mut 2048) && has_const(&g.concl, "sq_at")
+            && (has_const(&g.concl, "sq_cat") || g.asms.iter().rev().any(|(_, t)| split(t))) {
+            let rules = ["sq_at_cat", "sq_at_sub", "sq_len_sub", "sq_len_cat", "sq_at_put_if", "sq_len_put"];
+            if rules.iter().all(|r| self.thms.contains_key(*r)) {
+                let mut names: Vec<String> = rules.iter().map(|s| s.to_string()).collect();
+                names.extend(g.asms.iter().filter_map(|(n, t)| {
+                    let (l, r) = t.dest_eq()?;
+                    let len = matches!(l.kind(), Kind::App(f, x) if is_const(f, "sq_len") && matches!(x.kind(), Kind::Var(_)));
+                    (len && crate::arith::dest_numeral(r).is_some()).then(|| n.to_string())
+                }));
+                let sim = self.simplifier(g, &names, true, false)?;
+                let mut sub = g.clone();
+                let mut changed = vec![];
+                for (i, (_, t)) in g.asms.iter().enumerate() {
+                    if small(t, &mut 768) && has_const(t, "sq_at") && (has_const(t, "sq_sub") || has_const(t, "sq_cat")) {
+                        if let Ok(cv) = sim.conv(t) {
+                            if rhs(&cv)? != *t {
+                                let fact = Thm::eq_mp(&cv, &Thm::assume(t)?)?;
+                                sub.asms[i].1 = fact.concl().clone();
+                                changed.push(fact);
+                            }
+                        }
+                    }
+                }
+                let cv = sim.conv(&g.concl)?;
+                sub.concl = rhs(&cv)?;
+                let mut th = Thm::eq_mp(&sym(&cv)?, &self.norm_facts(&sub, mode, k)?)?;
+                for fact in changed.iter().rev() {
+                    th = prove_hyp(fact, &th)?;
+                }
+                return Ok(th);
+            }
+        }
+        self.norm_facts(g, mode, k)
+    }
+
+    fn norm_facts(&self, g: &Goal, mode: u8, k: Next) -> Res<Thm> {
         let cells = mode == 1;
         let atom = |l: &Term| match l.kind() {
             Kind::App(f, x) if !cells => matches!(f.kind(), Kind::Var(n) if n.starts_with("rg") || n.strip_prefix('k').is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()))) && crate::arith::dest_numeral(x).is_some(),
@@ -1701,7 +1746,7 @@ impl Context {
         let check_asserts = args.iter().any(|a| matches!(a, Arg::Str(s) if s == "check_asserts"));
         let mut code = pel_hol::term::FxMap::default();
         if !watched && crate::fragments::defer_implications()
-            && crate::request::var("PEL_EDIT_CODEMAP").as_deref() == Ok("1")
+            && crate::request::search().codemap
         {
             if let Some((f, _, _)) = tri_parts(&sub.concl) {
                 code = extract_code(&mut sub, &f);
@@ -1915,6 +1960,7 @@ impl Context {
                 true => fake(&fact)?,
                 false => match self.oblige_as(&sub, &fact, script, &label) {
                     Ok(th) => th,
+                    Err(e) if e.contains("[given: ") => return Err(e),
                     Err(_) if hint => continue,
                     Err(e) => {
                         let which = self.dr_which(&sub, &fact, "").unwrap_or_else(|| show(&fact).chars().take(600).collect::<String>());
@@ -1925,6 +1971,10 @@ impl Context {
             let th = match fold(th.concl()) {
                 Some(e) => Thm::eq_mp(&e, &th)?,
                 None => th,
+            };
+            let th = match th.concl().dest_eq() {
+                Some((l, r)) if expanded_projection(l, r) => sym(&th)?,
+                _ => th,
             };
             let name = format!("hf{n}x{j}");
             if !sub.asms.iter().any(|(_, x)| x == th.concl()) {
@@ -1956,6 +2006,7 @@ impl Context {
             };
             let pt = match tried {
                 Ok(pt) => pt,
+                Err(e) if e.contains("[given: ") => return Err(e),
                 Err(_) if assume => continue,
                 Err(_) if called && d.lemmas.iter().filter_map(|l| l.strip_suffix('~')).any(|l| self.script(&sub, last.concl(), &format!("{{ apply lemma_{l} }} | {{ intro; apply lemma_{l} >> {{ assumption | arith | {{ simp [] }} | {{ conjs >> {{ assumption | arith | hfrw | {{ simp [] }} }} }} }} }} | {{ intro1; apply lemma_{l} >> {{ assumption | arith | {{ simp [sq_len_put] }} | {{ conjs >> {{ assumption | arith | hfrw | {{ simp [sq_len_put] }} | close }} }} | close }} }}")).is_ok()) => {
                     if !sub.asms.iter().any(|(_, x)| x == last.concl()) {
@@ -3880,6 +3931,18 @@ fn word_offsets_preserve_every_symbolic_coefficient() {
     for addr in ["r 0 + i * 4", "r 0 + 8 * n + 1", "8 * n", "r 0 + n"] {
         assert_eq!(delta(addr), None);
     }
+}
+
+#[test]
+fn word_offsets_preserve_the_source_of_loaded_addresses() {
+    let data = lin("sq_at header 0");
+    let delta = |addr: &str| lin(addr).add(&data, -1).word_offset();
+    assert_eq!(delta("sq_at header 0 + 8 * (i + 1)"), Some(lin("i + 1")));
+    assert_eq!(delta("8 * sq_at header 1 + (sq_at header 0)"), Some(lin("sq_at header 1")));
+    assert_eq!(delta("sq_at (sq_put header 0 y) 0 + 8 * i"), None);
+    assert_eq!(delta("sq_at header 3 + 8 * i"), None);
+    assert!(!same("sq_at header 0", "sq_at (sq_put header 1 used) 0"));
+    assert!(!same("load 8 h a", "load 8 h1 a"));
 }
 
 #[test]

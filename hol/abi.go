@@ -37,7 +37,7 @@ func (params *functionParameters) outputs() int {
 			need(false, "unsupported function parameter")
 		}
 	}
-	need(regs <= 8 && outputs <= 2, "unsupported function register layout")
+	need(regs <= 8 && outputs <= 4, "unsupported function register layout")
 	return outputs
 }
 
@@ -97,7 +97,7 @@ func provedParameters(stack uint64) *functionParameters {
 	for abiHead(post, "?") {
 		post = abiBinder(post, "?")
 		n++
-		need(n <= 2, "too many output slices")
+		need(n <= 4, "too many output slices")
 	}
 	for range n {
 		pair := abiArgs(post, "/\\", 2)
@@ -218,6 +218,10 @@ func (s sliceRegion) read(h, i int) int {
 }
 
 func machineClaim(params functionParameters, stack uint64) int {
+	return entryClaim(params, stack, false)
+}
+
+func entryClaim(params functionParameters, stack uint64, record bool) int {
 	num := ta("num")
 	mem, perm := fun(num, num), fun(num, BOOL)
 	R, W := mkVar("R", perm), mkVar("W", perm)
@@ -226,13 +230,18 @@ func machineClaim(params functionParameters, stack uint64) int {
 	k, h1 := mkVar("k", mem), mkVar("h1", mem)
 	z1, w1, nf1, vf1 := mkVar("z1", BOOL), mkVar("w1", BOOL), mkVar("nf1", BOOL), mkVar("vf1", BOOL)
 	i, j, x := mkVar("i", num), mkVar("j", num), mkVar("x", num)
-	reg := func(index uint64) int { return app(r, abiNumber(index)) }
+	state, base := r, "program"
+	if record {
+		state = abiTerm("buffer_regs", r, h)
+		base = "buffer"
+	}
+	reg := func(index uint64) int { return app(state, abiNumber(index)) }
 	plus := func(a, b int) int { return abiTerm("+", a, b) }
-	end, word, frame := plus(p, abiTerm("program_size")), abiTerm("WORD"), abiNumber(stack)
+	end, word, frame := plus(p, abiTerm(base+"_size")), abiTerm("WORD"), abiNumber(stack)
 	outside := func(address int) int {
 		return op("~", abiAll(op("<=", reg(31), plus(address, frame)), op("<", address, reg(31))))
 	}
-	pre := []int{abiTerm("loaded", abiTerm("program_machine"), h, p), abiTerm("aligned", p), op("<", end, word),
+	pre := []int{abiTerm("loaded", abiTerm(base+"_machine"), h, p), abiTerm("aligned", p), op("<", end, word),
 		abiTerm("untouched", W, p, end), abiTerm("fine", r, h), abiTerm("stack", R, W, r, frame)}
 	var inputs []int
 	var shared, owned []sliceRegion
@@ -246,7 +255,7 @@ func machineClaim(params functionParameters, stack uint64) int {
 		length := reg(next + 1)
 		s := sliceRegion{reg(next), length, length, strings.HasSuffix(ty, "[u64]")}
 		limit := uint64(1) << 63
-		v := abiTerm("view", r, h, abiNumber(next))
+		v := abiTerm("view", state, h, abiNumber(next))
 		index, guard, addr := i, op("<", i, length), plus(s.ptr, i)
 		if s.wide {
 			s.span = abiTerm("*", abiNumber(8), length)
@@ -284,7 +293,7 @@ func machineClaim(params functionParameters, stack uint64) int {
 	args := append(slices.Concat(inputs, outputs), app(k, abiNumber(0)))
 	written = append(written, abiTerm("pel_main_ensures", args...))
 	start := abiTerm("Mach", r, z, w, p, h, nf, vf)
-	finish := abiTerm("Mach", k, z1, w1, reg(30), h1, nf1, vf1)
+	finish := abiTerm("Mach", k, z1, w1, app(r, abiNumber(30)), h1, nf1, vf1)
 	preserved := forall(x, op("==>", abiAll(unchanged...), mkEq(app(h1, x), app(h, x))))
 	post := abiAll(abiTerm("runs", R, W, start, finish), abiBind("?", outputs, abiAll(written...)), abiTerm("abi", k, r), preserved)
 	result := abiBind("?", []int{k, z1, w1, h1, nf1, vf1}, post)

@@ -39,7 +39,11 @@ def lex(src):
             j = i
             while j < n and (src[j].isalnum() or src[j] == '_'):
                 j += 1
-            out.append(('id', src[i:j]))
+            name = src[i:j]
+            if name in ('pel__entry_cursor', 'pel__outside') or re.match(
+                    r'pel__(?:record|field|view|own|len|new|give|made|cap|used|allocated|lend|move|make|receive)_', name):
+                raise No('reserved ownership name')
+            out.append(('id', name))
             i = j
         elif c == '"':
             j = i + 1
@@ -679,6 +683,77 @@ def read_source(texts, bodies=None):
     return fns, structs, enums
 
 
+def owner_records(structs, params, requires, ensures, arenas):
+    tags = {'own[u8]': 'b', 'own[u64]': 'w', 'usize': 'n', 'u64': 'u'}
+    before, after, flat, fields = [], [], [], {}
+    for pos, (arg, ty) in enumerate(params):
+        ref = re.fullmatch(r'&mut(\w+)', ty.replace(' ', ''))
+        arena = re.fullmatch(r'&mutarena\[(u8|u64)\]', ty.replace(' ', ''))
+        name = ref[1] if ref else None
+        if arena:
+            name = 'PelArena' + arena[1].upper()
+            if name in structs:
+                raise No('arena name collides with record ' + name)
+            parts = [('storage', 'own[' + arena[1] + ']')]
+        else:
+            parts = structs.get(name, [])
+        if not any(t.startswith('own[') for _, t in parts):
+            flat.append((arg, ty))
+            continue
+        if any(t not in tags for _, t in parts) or len(set(f for f, _ in parts)) != len(parts):
+            raise No('invalid owner record ' + name)
+        n = sum(3 if t.startswith('own[') else 1 for _, t in parts)
+        hdr = f'pel__record_{n}_{pos}_{len(name)}_{name}'
+        hdr += ''.join(f'_{tags[t]}_{len(f)}_{f}' for f, t in parts)
+        flat.append((hdr, '& mut [ u64 ]'))
+        before.append(('bin', '==', ('len', ('var', hdr)), ('num', n)))
+        slot = 0
+        for part, t in parts:
+            key = arg if arena else arg + '.' + part
+            if key in fields:
+                raise No('duplicate owner field ' + key)
+            if not t.startswith('own['):
+                fields[key] = (hdr, slot, None)
+                slot += 1
+                continue
+            data = f'pel__field_{slot}_{pos}_{part}'
+            flat.append((data, '& mut [ ' + t[4:-1] + ' ]'))
+            fields[key] = (hdr, slot, data)
+            if arena:
+                arenas[key] = (hdr, data)
+            ptr, size, cap = [('idx', ('var', hdr), ('num', slot + i)) for i in range(3)]
+            bound = ('bin', '<=', size, cap)
+            before.extend([('bin', '==', cap, ('len', ('var', data))), bound])
+            for cell in (ptr, cap):
+                after.append(('bin', '==', cell, ('idx', ('old', hdr), cell[2])))
+            after.append(bound)
+            slot += 3
+    if not fields:
+        return params, requires, ensures
+
+    def resolve(e):
+        return isinstance(e, tuple) and len(e) == 2 and e[0] in ('var', 'old') and e[1] in fields
+
+    def lower(e):
+        if isinstance(e, list):
+            return [lower(x) for x in e]
+        if not isinstance(e, tuple) or not e:
+            return e
+        size = e[0] == 'len' and resolve(e[1])
+        index = e[0] == 'idx' and resolve(e[1])
+        cap = e[0] == 'call' and e[1] == '#m.capacity' and len(e[2]) == 1 and resolve(e[2][0])
+        if size or index or cap or resolve(e):
+            when, name = e[2][0] if cap else e[1] if size or index else e
+            hdr, slot, data = fields[name]
+            if bool(data) != bool(size or index or cap):
+                raise No('invalid use of owner field ' + name)
+            if index:
+                return ('idx', (when, data), lower(e[2]))
+            return ('idx', (when, hdr), ('num', slot + (2 if cap else 1 if size else 0)))
+        return tuple(lower(x) for x in e)
+    return flat, before + lower(requires), lower(ensures) + after
+
+
 def header(s):
     if s.eat('<'):
         depth = 1
@@ -753,13 +828,20 @@ def header(s):
             s.eat(',')
         else:
             break
+    arenas = {}
+    params, requires, ensures = owner_records(s.structs, params, requires, ensures, arenas)
     owners = [(i, x, m[1]) for i, (x, ty) in enumerate(params) if (m := re.fullmatch(r'&mutown\[(u8|u64)\]', ty.replace(' ', '')))]
     taken = [(i, x, m[1]) for i, (x, ty) in enumerate(params) if (m := re.fullmatch(r'own\[(\w+)\]', ty.replace(' ', '')))]
     giving = result[1].split() if result and result[0] else []
     giving = (result[0], giving[1]) if len(giving) == 2 and giving[0] == 'own' else None
     if len(owners) + len(taken) + (1 if giving and not any(x == giving[1] for _, x, _ in taken) else 0) > 1:
         raise No('one owner per signature')
-    if giving and not taken:
+    if giving and giving[1] in arenas:
+        b, space = giving
+        if b in arenas or any(x == b for x, _ in params) or mentions(requires, b):
+            raise No('the returned allocation needs a fresh name')
+        result, ensures = allocation_result(b, *arenas[space], ensures)
+    elif giving and not taken:
         b, space = giving
         if not any(x == space and re.fullmatch(r'&mut\[(\w+)\]', ty.replace(' ', '')) for x, ty in params):
             raise No('an owner made from %s needs a parameter %s: &mut [u8] or &mut [u64]' % (space, space))
@@ -787,7 +869,10 @@ def header(s):
         result = (new, 'usize')
         requires = [owned(e, b, False) for e in requires] + [('bin', '<=', ('var', length), ('len', ('var', store)))]
         ensures = [owned(e, b, True, new) for e in ensures] + [('bin', '<=', ('var', new), ('len', ('var', store)))]
-    return {'params': params, 'result': result, 'requires': requires, 'ensures': ensures, 'extra': extra, 'measure': measure}
+    info = {'params': params, 'result': result, 'requires': requires, 'ensures': ensures, 'extra': extra, 'measure': measure}
+    if arenas:
+        info['arenas'] = {x: data for x, (_, data) in arenas.items()}
+    return info
 
 
 def mentions(e, b):
@@ -817,6 +902,45 @@ def inputs(e, b, c):
     if is_(e, c):
         return ('var', b)
     return tuple(inputs(x, b, c) for x in e)
+
+
+def allocation_result(b, header, data, ensures):
+    name = 'pel__allocated_' + header
+    r = ('var', name)
+    zero, one = ('num', 0), ('num', 1)
+    start = ('idx', ('old', header), one)
+    end = ('idx', ('var', header), one)
+    cap = ('idx', ('var', header), ('num', 2))
+    extent = ('bin', '-', end, start)
+    size = ('bin', '-', r, one)
+    success = ('bin', '<', zero, r)
+
+    def translate(e):
+        if isinstance(e, list):
+            return [translate(x) for x in e]
+        if not isinstance(e, tuple) or not e:
+            return e
+        if e == ('call', '#m.is_some', [('var', b)]):
+            return success
+        if e == ('call', '#m.capacity', [('var', b)]):
+            return extent
+        if e == ('len', ('var', b)):
+            return size
+        if e[0] == 'idx' and e[1] == ('var', b):
+            return ('idx', ('var', data), ('bin', '+', start, translate(e[2])))
+        if e in (('var', b), ('old', b)):
+            raise No('an allocation result must be inspected')
+        return tuple(translate(x) for x in e)
+
+    i = ('var', 'pel__outside')
+    outside = ('bin', '||', ('bin', '<', i, start), ('bin', '<=', end, i))
+    equal = ('bin', '==', ('idx', ('var', data), i), ('idx', ('old', data), i))
+    return (name, 'usize'), translate(ensures) + [
+        ('bin', '<=', start, end),
+        ('bin', '==>', ('bin', '==', r, zero), ('bin', '==', start, end)),
+        ('bin', '==>', success, ('bin', '<=', size, extent)),
+        ('quant', True, i[1], zero, cap, ('bin', '==>', outside, equal)),
+    ]
 
 
 def made(e, b, space):
@@ -1892,7 +2016,7 @@ def body_tokens(toks, start):
     raise No('unterminated executable function')
 
 
-def resize_transfers(body, params, types):
+def resize_transfers(body, params, types, arenas):
     extensions = ('try_extend', 'try_extend_from', 'try_extend_within')
     changes = ('try_reserve',) + extensions
     if not any(('id', op) in body for op in ('resize',) + changes):
@@ -1903,6 +2027,7 @@ def resize_transfers(body, params, types):
         part = re.fullmatch(r'&mut\[(u8|u64)\]', ty.replace(' ', ''))
         if part:
             pools[x] = part.group(1)
+    pools.update({x: pools[data] for x, data in arenas.items()})
     transfers = set()
     mutable = set()
     mobile = set()
@@ -1925,7 +2050,7 @@ def resize_transfers(body, params, types):
                 prefix = hi if prefix is not None and prefix == lo else None
         return prefix
 
-    def transfer(live, widths, name, operation):
+    def transfer(live, widths, name, operation, arena=None, top=None):
         region = live.get(name)
         if not region:
             raise No('missing allocation owner for storage change')
@@ -1934,20 +2059,29 @@ def resize_transfers(body, params, types):
             raise No(operation + ' needs a mutable buffer')
         if widths.get(pool) not in ('u8', 'u64'):
             raise No('unknown element width for storage change')
+        if arena is not None:
+            if pool != arena or operation != 'try_reserve':
+                raise No('storage change on an allocation from a different arena')
+            if top != hi:
+                transfers.add(('copy_from', widths[pool]))
+                return True
+            return False
         if operation in extensions or front(live, pool) != hi or (operation == 'resize' and lo == -1 and hi in mobile):
             template = 'copy_within' if operation == 'try_extend_within' else 'copy_from'
             transfers.add((template, widths[pool]))
             return True
         return False
 
-    def merge(live, falls, left, right):
+    def merge(live, tops, falls, left, right):
         paths = [branch for branch in (left, right) if branch is not None]
         if not paths:
-            return live, False
-        return {x: region for x, region in live.items() if all(x in branch for branch in paths)}, falls
+            return live, tops, False
+        kept = {x: region for x, region in live.items() if all(x in branch for branch, _ in paths)}
+        known = {x: loc for x, loc in tops.items() if all(path.get(x) == loc for _, path in paths)}
+        return kept, known, falls
 
-    def block(i, widths, live):
-        widths, live = dict(widths), dict(live)
+    def block(i, widths, live, tops, arenas):
+        widths, live, tops = dict(widths), dict(live), dict(tops)
         falls = True
         while i < len(tokens) and tokens[i] != '}':
             if tokens[i] == 'let':
@@ -1967,9 +2101,16 @@ def resize_transfers(body, params, types):
             elif i + 3 < len(tokens) and tokens[i+1] == '.' and tokens[i+2] in changes and tokens[i+3] == '(':
                 if not i or tokens[i-1] != 'if':
                     raise No(tokens[i+2] + ' needs a conditional')
-                transfer(live, widths, tokens[i], tokens[i+2])
+                if tokens[i+4:i+7] == ['&', 'mut', 'own']:
+                    pool = tokens[i]
+                    transfer(live, widths, tokens[i+7], tokens[i+2], pool, tops.get(pool))
+                else:
+                    transfer(live, widths, tokens[i], tokens[i+2])
             elif tokens[i+1:i+4] == ['.', 'free', '(']:
                 live.pop(tokens[i + 4], None)
+                tops.pop(tokens[i], None)
+            elif tokens[i+1:i+4] == ['.', 'reset', '(']:
+                tops.pop(tokens[i], None)
             elif tokens[i] == 'return' or tokens[i] in ('break', 'continue'):
                 falls = False
             elif tokens[i] == 'with':
@@ -1978,13 +2119,41 @@ def resize_transfers(body, params, types):
                 if tokens[i+2:i+3] != ['='] or len(tokens) <= i + 6:
                     raise No('incomplete allocation in resize function')
                 new, pool, op = tokens[i+1], tokens[i+3], tokens[i+5]
-                if tokens[i+4] != '.' or op not in ('alloc', 'resize', 'buffer', 'push', 'truncate'):
+                if tokens[i+4] == '(':
+                    matches, start, depth = [], i + 5, 0
+                    for at in range(start, len(tokens)):
+                        value = tokens[at]
+                        if not depth and value in (',', ')'):
+                            arg = tokens[start:at]
+                            if arg[:2] == ['&', 'mut']:
+                                arg = arg[2:]
+                            if len(arg) == 1 and arg[0] in arenas:
+                                matches.append(arg[0])
+                            if value == ')':
+                                break
+                            start = at + 1
+                        elif value in ('(', '['):
+                            depth += 1
+                        elif value in (')', ']'):
+                            depth -= 1
+                    if len(matches) != 1:
+                        raise No('an allocation needs one arena argument')
+                    pool, op = matches[0], 'receive'
+                elif tokens[i+4] != '.' or op not in ('alloc', 'resize', 'buffer', 'push', 'truncate', 'arena'):
                     raise No('unknown allocation in resize function')
                 prefix = front(live, pool)
                 if prefix in mobile and any(lo == -1 and hi == prefix for _, lo, hi, _ in live.values()):
                     prefix = None
-                yes = dict(live)
-                if op in ('push', 'truncate'):
+                yes, next_tops = dict(live), dict(tops)
+                active = arenas
+                if op == 'arena':
+                    if not changing or widths.get(pool) not in ('u8', 'u64'):
+                        raise No('local arena needs mutable backing storage')
+                    active = arenas | {new}
+                elif pool in arenas and op in ('alloc', 'receive'):
+                    yes[new] = (pool, prefix, i, True)
+                    next_tops[pool] = i
+                elif op in ('push', 'truncate'):
                     if pool not in live or not live[pool][3]:
                         raise No('unknown buffer owner in resize function')
                     _, old_start, end, _ = live[pool]
@@ -2004,28 +2173,28 @@ def resize_transfers(body, params, types):
                     start = tokens.index('{', i + 7)
                 except ValueError:
                     raise No('missing allocation block')
-                if changing:
+                if changing and op != 'arena':
                     mutable.add(i)
                     if 'try_reserve' in tokens[start + 1:blocks[start]]:
                         mobile.add(i)
-                i, left = block(start + 1, widths | {new: widths.get(pool)}, yes)
+                i, left = block(start + 1, widths | {new: widths.get(pool)}, yes, next_tops, active)
                 if tokens[i:i+2] != ['else', '{']:
                     raise No('missing allocation failure block')
-                i, right = block(i + 2, widths, live)
-                live, falls = merge(live, falls, left, right)
+                i, right = block(i + 2, widths, live, tops, arenas)
+                live, tops, falls = merge(live, tops, falls, left, right)
                 continue
             elif tokens[i] == '{':
-                i, left = block(i + 1, widths, live)
+                i, left = block(i + 1, widths, live, tops, arenas)
                 if tokens[i:i+2] == ['else', '{']:
-                    i, right = block(i + 2, widths, live)
+                    i, right = block(i + 2, widths, live, tops, arenas)
                 else:
-                    right = live
-                live, falls = merge(live, falls, left, right)
+                    right = (live, tops)
+                live, tops, falls = merge(live, tops, falls, left, right)
                 continue
             i += 1
-        return i + 1, live if falls else None
+        return i + 1, (live, tops) if falls else None
 
-    block(0, pools, {})
+    block(0, pools, {}, {}, set(arenas))
     return transfers
 
 
@@ -2052,7 +2221,7 @@ def instances(bodies, fns, structs):
             key = name + '__pel_' + '_'.join(args)
             fns[key] = header(Source(toks, consts, structs, dict(zip(params, args))))
             generated.add(key)
-        for template, elem in sorted(resize_transfers(body, fns[key].get('params', ()), types)):
+        for template, elem in sorted(resize_transfers(body, fns[key].get('params', ()), types, fns[key].get('arenas', {}))):
             if template not in bodies:
                 raise No('missing ' + template + ' template for storage change')
             requests.append((template, (elem,)))

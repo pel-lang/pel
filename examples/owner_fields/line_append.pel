@@ -1,0 +1,15 @@
+struct Line { text: own [u8], cut: usize }
+pub fn line_append(x: &mut Line, src: &[u8]) -> (r: usize)
+    ensures
+        x.cut == old(x.cut), r == x.text.len(),
+        old(x.text).len() + src.len() <= x.text.capacity() ==> x.text.len() == old(x.text).len() + src.len(),
+        old(x.text).len() + src.len() > x.text.capacity() ==> x.text.len() == old(x.text).len(),
+        forall j in 0..x.text.len():
+            j < old(x.text).len() ==> x.text[j] == old(x.text)[j],
+        forall j in old(x.text).len()..x.text.len(): x.text[j] == src[j - old(x.text).len()]
+{
+    let b = move x.text;
+    let c = append::<u8>(move b, src);
+    x.text = move c;
+    return x.text.len();
+}

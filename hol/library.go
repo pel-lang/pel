@@ -18,6 +18,7 @@ func init() { libraryCommand = verifyLibrary }
 const libraryFormat = "pel-library-1"
 const libraryABI = "arm64-split-u8-1"
 const registerABI = "arm64-registers-1"
+const recordABI = "arm64-records-1"
 const portableABI = "arm64-x86_64-registers-1"
 
 type libraryPolicy struct {
@@ -57,6 +58,10 @@ func (p libraryPolicy) abi() string {
 			abi = registerABI
 		}
 	}
+	if len(p.recordTypes()) != 0 {
+		need(dual == 0, "owner records require ARM64")
+		return recordABI
+	}
 	if dual > 0 {
 		need(dual == len(p.Exports), "all exports must support the same architectures")
 		return portableABI
@@ -65,6 +70,10 @@ func (p libraryPolicy) abi() string {
 }
 
 func declarations(params *functionParameters, owners ...ownerRecord) (string, string) {
+	return exportDeclarations("", params, owners, nil)
+}
+
+func exportDeclarations(library string, params *functionParameters, owners []ownerRecord, records []bufferRecord) (string, string) {
 	if params == nil {
 		return "const uint8_t *input, size_t length, uint8_t *out, size_t capacity", "input: *const u8, length: usize, out: *mut u8, capacity: usize"
 	}
@@ -72,14 +81,27 @@ func declarations(params *functionParameters, owners ...ownerRecord) (string, st
 		return "void", ""
 	}
 	var c, rust []string
+	next, record, hidden := 0, 0, 0
 	for i, ty := range *params {
+		if i < next {
+			continue
+		}
+		if record < len(records) && records[record].Parameter == i {
+			r := records[record]
+			c = append(c, fmt.Sprintf("%s *a%d", r.cType(library), r.Position))
+			rust = append(rust, fmt.Sprintf("a%d: *mut %s", r.Position, r.rustType()))
+			hidden += len(r.owners())
+			next = i + 1 + len(r.owners())
+			record++
+			continue
+		}
 		if ty == "i32" {
-			c = append(c, fmt.Sprintf("int32_t a%d", i))
-			rust = append(rust, fmt.Sprintf("a%d: i32", i))
+			c = append(c, fmt.Sprintf("int32_t a%d", i-hidden))
+			rust = append(rust, fmt.Sprintf("a%d: i32", i-hidden))
 			continue
 		}
 		if ty == "usize" {
-			name := fmt.Sprintf("a%d", i)
+			name := fmt.Sprintf("a%d", i-hidden)
 			for _, o := range owners {
 				if o.Length != nil && *o.Length == i {
 					name = o.Name + "_len"
@@ -97,7 +119,7 @@ func declarations(params *functionParameters, owners ...ownerRecord) (string, st
 		if strings.HasSuffix(ty, "[u64]") {
 			bits = 64
 		}
-		data, length := fmt.Sprintf("a%d", i), fmt.Sprintf("n%d", i)
+		data, length := fmt.Sprintf("a%d", i-hidden), fmt.Sprintf("n%d", i-hidden)
 		for _, o := range owners {
 			if o.Storage == i {
 				data, length = o.Name+"_data", o.Name+"_cap"
@@ -114,10 +136,11 @@ func libraryOutputs(p libraryPolicy, codes, x86 []exportCode) map[string][]byte 
 	var header, rust strings.Builder
 	guard := "PEL_" + strings.ToUpper(name) + "_H"
 	fmt.Fprintf(&header, "#ifndef %s\n#define %s\n#include <stddef.h>\n#include <stdint.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n", guard, guard)
+	p.recordBindings(&header, &rust)
 	fmt.Fprintf(&rust, "#[link(name = \"%s\", kind = \"static\")]\nunsafe extern \"C\" {\n", name)
 	for _, c := range codes {
 		export := p.Exports[c.name]
-		cParams, rustParams := declarations(export.Parameters, export.Owners...)
+		cParams, rustParams := exportDeclarations(name, export.Parameters, export.Owners, export.Records)
 		cType, rustType := "size_t", "usize"
 		if export.Result == "i32" {
 			cType, rustType = "int32_t", "i32"
@@ -384,7 +407,11 @@ func verifyLibrary(args []string) {
 		if family == abstractFormat {
 			sameRepresentation(&report.Representation, result.Representation)
 		}
-		need(bytes.Equal(c.body, byteList("program_machine")), "proof and library bytes differ for "+c.name)
+		entry := "program_machine"
+		if len(reviewed.Exports[c.name].Records) != 0 {
+			entry = "buffer_machine"
+		}
+		need(bytes.Equal(c.body, byteList(entry)), "proof and library bytes differ for "+c.name)
 		need(result.X86 == report.X86[c.name], "x86-64 proof and library bytes differ for "+c.name)
 		report.Exports[c.name] = result
 	}

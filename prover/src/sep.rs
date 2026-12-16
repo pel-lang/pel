@@ -173,10 +173,42 @@ pub(super) fn conj_parts(t: &Term, out: &mut Vec<Term>) {
 
 pub(super) struct Instruction {
     source: Thm,
+    open: Option<OpenRule>,
     vars: Vec<Term>,
     body: Thm,
     prems: Vec<Term>,
     concl: Term,
+}
+
+struct OpenRule {
+    theorem: Thm,
+    order: Vec<usize>,
+}
+
+impl OpenRule {
+    fn derive(body: &Thm, prems: &[Term]) -> Res<Option<Self>> {
+        if !body.hyps().is_empty() || prems.is_empty() {
+            return Ok(None);
+        }
+        let mut theorem = body.clone();
+        for _ in prems {
+            theorem = undisch(&theorem)?;
+        }
+        let order = prems.iter()
+            .map(|p| theorem.hyps().iter().position(|h| h == p))
+            .collect::<Option<Vec<_>>>();
+        let Some(order) = order.filter(|xs| xs.len() == theorem.hyps().len()) else { return Ok(None) };
+        Ok(Some(Self { theorem: pel_hol::trace::seal(&theorem)?, order }))
+    }
+
+    fn specialize(&self, m: &Match, goal: &Term) -> Res<Option<(Thm, Vec<Term>)>> {
+        let th = m.instantiate(&self.theorem)?;
+        if th.concl() != goal || th.hyps().len() != self.order.len() || th.hyps().iter().any(Term::has_redex) {
+            return Ok(None);
+        }
+        let goals = self.order.iter().map(|&i| th.hyps()[i].clone()).collect();
+        Ok(Some((th, goals)))
+    }
 }
 
 impl Context {
@@ -191,7 +223,12 @@ impl Context {
         let (vars, body) = spec_all(source)?;
         let body = pel_hol::trace::seal(&body)?;
         let (prems, concl) = premises(body.concl());
-        let rule = std::rc::Rc::new(Instruction { source: source.clone(), vars, body, prems, concl });
+        let open = if crate::request::search().open {
+            OpenRule::derive(&body, &prems)?
+        } else {
+            None
+        };
+        let rule = std::rc::Rc::new(Instruction { source: source.clone(), vars, body, prems, concl, open });
         self.instructions.borrow_mut().insert(name.into(), rule.clone());
         Ok(rule)
     }
@@ -638,6 +675,22 @@ impl Context {
             let v = self.sx_value(g, defs, &pc, &lt)?;
             m.terms.push((x.clone(), v));
         }
+        if let Some(open) = &rule.open {
+            if let Some((mut th, goals)) = open.specialize(&m, &g.concl)? {
+                crate::stats::count("specialized instruction");
+                for a in goals {
+                    let got = match ready.iter().find(|r| *r.concl() == a) {
+                        Some(r) => r.clone(),
+                        None => self.sx_prem(g, defs, &pc, &a, k)?,
+                    };
+                    if got.concl() != &a {
+                        return Err("symex: premise mismatch".into());
+                    }
+                    th = prove_hyp(&got, &th)?;
+                }
+                return Ok(th);
+            }
+        }
         let mut th = beta_rule(&m.instantiate(body)?)?;
         while let Some((a, _)) = dest_binary("==>", th.concl()) {
             let got = match ready.iter().find(|r| *r.concl() == a) {
@@ -879,6 +932,27 @@ impl Context {
         Simp::new(&equalities).ok()?.conv(condition).ok()
     }
 
+    fn single_flag(&self, g: &Goal, condition: &Term) -> Option<Thm> {
+        let test = dest_unary("~", condition).unwrap_or_else(|| condition.clone());
+        let (sum, expected) = test.dest_eq()?;
+        let (left, _) = dest_binary("WADD", sum)?;
+        let lemma = match crate::arith::dest_numeral(expected)? {
+            2 => "flag_two",
+            0 => "flag_none",
+            _ => return None,
+        };
+        let value = match crate::arith::dest_numeral(&left)? {
+            0 => term("F").ok()?,
+            1 => term("T").ok()?,
+            _ => return None,
+        };
+        let partial = spec(&value, self.thms.get(lemma)?).ok()?;
+        let basics = self.simplifier(g, &[], true, false).ok()?;
+        let cv = basics.conv(partial.concl()).ok()?;
+        let rule = Thm::eq_mp(&cv, &partial).ok()?;
+        Simp::based(&[rule], &self.base_rules().ok()?).ok()?.conv(condition).ok()
+    }
+
     fn sx_prem(&self, g: &Goal, defs: &[String], pc: &Term, a: &Term, k: Next) -> Res<Thm> {
         if let Some((l, r)) = a.dest_eq().filter(|(l, _)| super::sepdrive::obs() && head_is(l, "lk")) {
             return self.obs_leaf(g, defs, l, r);
@@ -892,6 +966,10 @@ impl Context {
                 let cv = match self.simplifier(g, &names, true, true).and_then(|sp| sp.conv(&c)) {
                     Ok(cv) => cv,
                     Err(_) => self.sx_simp(g, defs, &c)?,
+                };
+                let cv = match self.single_flag(g, &rhs(&cv)?) {
+                    Some(next) => Thm::trans(&cv, &next)?,
+                    None => cv,
                 };
                 if is_const(&rhs(&cv)?, "F") {
                     let not_c = Thm::eq_mp(&sym(&self.sx_simp(g, defs, &unary("~", &c)?)?)?, &truth()?).or_else(|_| {
@@ -1033,6 +1111,11 @@ impl Context {
                 if (head_is(&v, "+") || head_is(&v, "MOD") || head_is(&v, "DIFF")) && v.ty() == &crate::arith::num() {
                     if let Ok(th) = self.script(g, &Term::eq(&v, r)?, "{ arith | { diffs; arith } }") {
                         crate::stats::count("normalized arithmetic premise");
+                        return Thm::trans(&eq, &th);
+                    }
+                }
+                if head_is(&v, "WADD") && head_is(r, "+") {
+                    if let Ok(th) = self.script(g, &Term::eq(&v, r)?, "apply wadd_small >> { refl | arith [WORD_def] | { diffs; arith [WORD_def] } }") {
                         return Thm::trans(&eq, &th);
                     }
                 }
@@ -1637,6 +1720,35 @@ mod tests {
         assert!(matches!(th.step(), pel_hol::thm::Step::Assume(_)));
         g.asms.clear();
         assert!(context.sx_prem(&g, &[], &a, &a, &mut stop).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn open_instructions_require_distinct_premises_and_the_current_goal() -> Res<()> {
+        let _ = Context::new()?;
+        let p = Term::var("p", Type::bool())?;
+        let q = Term::var("q", Type::bool())?;
+        let assume = Thm::assume(&p)?;
+        let body = disch(&q, &disch(&p, &assume)?)?;
+        let rule = OpenRule::derive(&body, &premises(body.concl()).0)?.unwrap();
+        assert!(OpenRule::derive(&assume, std::slice::from_ref(&p))?.is_none());
+        assert!(OpenRule::derive(&body, &[])?.is_none());
+        let dup = disch(&p, &disch(&p, &assume)?)?;
+        assert!(OpenRule::derive(&dup, &premises(dup.concl()).0)?.is_none());
+        let mut m = Match::default();
+        let (th, wanted) = rule.specialize(&m, &p)?.unwrap();
+        assert_eq!(th.concl(), &p);
+        assert_eq!(wanted, [q.clone(), p.clone()]);
+        assert!(rule.specialize(&m, &q)?.is_none());
+        m.terms.push((q.clone(), p.clone()));
+        assert!(rule.specialize(&m, &p)?.is_none());
+        m.terms[0].1 = term(r"(\b:bool. b) T")?;
+        assert!(rule.specialize(&m, &p)?.is_none());
+        m.terms[0].1 = term("T")?;
+        let (fresh, wanted) = rule.specialize(&m, &p)?.unwrap();
+        assert_eq!(wanted, [term("T")?, p.clone()]);
+        assert!(!fresh.hyps().contains(&q));
+        assert!(th.hyps().contains(&q));
         Ok(())
     }
 

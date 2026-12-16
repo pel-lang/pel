@@ -47,13 +47,15 @@ cp benchmarks/access/*.c benchmarks/access/*.h benchmarks/access/*.rs benchmarks
    benchmarks/access/*.json "$share/benchmarks/access/"
 mkdir -p "$share/benchmarks/ownership"
 cp benchmarks/ownership/*.py benchmarks/ownership/*.c benchmarks/ownership/*.rs "$share/benchmarks/ownership/"
+mkdir -p "$share/benchmarks/fields"
+cp benchmarks/fields/*.py benchmarks/fields/*.c benchmarks/fields/*.h benchmarks/fields/*.rs benchmarks/fields/*.policy "$share/benchmarks/fields/"
 cp benchmarks/editloop/*.py "$share/benchmarks/editloop/"
 cp hol/editcheck.py hol/editbudget.py hol/edit.json "$share/hol/"
 cp benchmarks/native/*.c benchmarks/native/*.h benchmarks/native/*.rs benchmarks/native/*.py \
    benchmarks/native/*.policy benchmarks/native/*.pel "$share/benchmarks/native/"
 cp hol/runbench.py hol/runcontrol.py hol/runbudget.py hol/runreport.py hol/runpair.py hol/runreport.html hol/runbench.json "$share/hol/"
 mkdir -p "$share/hol/clients" "$share/hol/linux"
-cp hol/systems.py hol/language.py hol/regions.py hol/calls.py hol/atomics.py hol/codegen.py hol/loopcheck.py hol/bulkcheck.py hol/homescheck.py hol/handoffcheck.py hol/handoff_bad.sh hol/linux.py hol/native.py "$share/hol/"
+cp hol/systems.py hol/language.py hol/regions.py hol/calls.py hol/atomics.py hol/codegen.py hol/loopcheck.py hol/bulkcheck.py hol/homescheck.py hol/handoffcheck.py hol/fieldcheck.py hol/arenacheck.py hol/handoff_bad.sh hol/linux.py hol/native.py "$share/hol/"
 cp hol/clients/*.c hol/clients/*.rs hol/clients/*.s hol/clients/*.thy hol/clients/*.policy "$share/hol/clients/"
 cp hol/linux/boot.swift hol/linux/init.go "$share/hol/linux/"
 cp prover/theories/obs.thy prover/theories/obsgiven.thy prover/theories/lsehistory.thy "$share/prover/theories/"
@@ -67,7 +69,7 @@ for tree in experiments/ga-trial experiments/ga-revisions experiments/ga-measure
     fi
   done
 done
-for name in checker hilbert upcase count kvwire filekv readframe readstats readpair readtally regiontouch regionfill regioncopy atomicfifo atomicrefs firsttab copy exact_copy wordcopy given_signed given_ext chacha20 byteslib wordlib portlib netword signedlib scanlib bufferlib wordbuf slicelib pairbuf packetlib scratch owned recordlib calllib branchlib integerlib looplib composelib packedlib storeslib rangeslib bytefill rangebuf resizelib vectorlib sequencelib reservelib batchlib siblinglib withinlib handoff handoff_bad elements searchlib editlib deltaencode deltadecode delta scanwire slotpool orderedmap hashmap mapapi stream ledgercli ledgerservice journal kv mailbox mailrelay; do
+for name in checker hilbert upcase count kvwire filekv readframe readstats readpair readtally regiontouch regionfill regioncopy regionarena atomicfifo atomicrefs firsttab copy exact_copy wordcopy given_signed given_ext chacha20 byteslib wordlib portlib netword signedlib scanlib bufferlib wordbuf slicelib pairbuf packetlib scratch owned recordlib calllib branchlib integerlib looplib composelib packedlib storeslib rangeslib bytefill rangebuf resizelib vectorlib sequencelib reservelib batchlib siblinglib withinlib handoff handoff_bad owner_fields arenas elements searchlib editlib deltaencode deltadecode delta scanwire slotpool orderedmap hashmap mapapi stream ledgercli ledgerservice journal kv mailbox mailrelay; do
   mkdir -p "$share/examples/$name"
   for source in "examples/$name"/*.pel "examples/$name"/*.peli "examples/$name"/*.steps \
                 "examples/$name"/*.code "examples/$name"/*.proof "examples/$name"/*.lemmas "examples/$name"/pel.toml \

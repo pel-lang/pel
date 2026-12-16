@@ -1,0 +1,5 @@
+pub fn space(a: &mut arena [u8]) -> (r: usize)
+    ensures a.len() == old(a).len(), r == a.capacity() - a.len(), forall i in 0..a.capacity(): a[i] == old(a)[i]
+{
+    return a.capacity() - a.len();
+}

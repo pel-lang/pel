@@ -4,6 +4,7 @@
 extern pel_region_fn pel_regiontouch;
 extern pel_region_fn pel_regionfill;
 extern pel_region_fn pel_regioncopy;
+extern pel_region_fn pel_regionarena;
 
 static int zero(const pel_region *s) {
     return s->data == NULL && s->capacity == 0;
@@ -55,6 +56,16 @@ static int pel_main(void) {
     if (pel_regionfill(&b, 0, 3) || !zero(&b)) return 20;
     if (pel_regiontouch(&a, block, 0) || !uniform(&a, 0, block, 0)) return 21;
     if (pel_regiontouch(&a, 0, 0) || !zero(&a) || pel_regionfill(&a, 0, 0) || !zero(&a)) return 22;
+    if (pel_regionarena(&a, 0, 1) || !zero(&a)) return 23;
+    if (pel_regionarena(&a, 1, block - 1) != block || a.capacity != block) return 24;
+    if (a.data[0] || a.data[1] != 37 || !uniform(&a, 2, block, 0)) return 25;
+    if (pel_regionarena(&a, 2, UINTPTR_MAX) || pel_regionarena(&a, 2, block - 1)) return 26;
+    if (pel_regionarena(&a, block, 1) || pel_regionarena(&a, 2, 0)) return 27;
+    if (a.data[0] || a.data[1] != 37 || !uniform(&a, 2, block, 0)) return 28;
+    if (pel_regionarena(&a, block + 1, 2) != block + 3 || a.capacity != 2 * block) return 29;
+    if (a.data[0] || a.data[1] != 37 || !uniform(&a, 2, block + 1, 0) || a.data[block + 1] != 37 ||
+        !uniform(&a, block + 2, 2 * block, 0)) return 30;
+    if (pel_regionarena(&a, 0, 0) || !zero(&a)) return 31;
     return 0;
 }
 

@@ -1,0 +1,7 @@
+struct Line { text: own [u8], cut: usize }
+pub fn line_len(x: &mut Line) -> (r: usize)
+    ensures r == old(x.text).len(), x.cut == old(x).cut, x.text.len() == old(x).text.len(),
+        forall j in 0..x.text.len(): j < old(x).text.len() ==> x.text[j] == old(x).text[j]
+{
+    return x.text.len();
+}

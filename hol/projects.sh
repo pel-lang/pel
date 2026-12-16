@@ -127,6 +127,7 @@ if ./target/release/pel build $O > $O.stale.log 2>&1; then
 fi
 grep -q "the proof of label 13.assert of main is stale" $O.stale.log || { cat $O.stale.log; exit 1; }
 grep -q "^      + " $O.stale.log || { cat $O.stale.log; exit 1; }
+test ! -e "$O/build/main_body.holproof"
 python3 -I hol/links.py $O
 echo "labels: ok"
 got=$(printf 'Hello, World 123' | build/projects/upcase/build/upcase)

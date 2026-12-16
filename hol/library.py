@@ -13,7 +13,7 @@ import time
 
 FORMAT = "pel-library-1"
 STAGED_APPROVALS = True
-ABIS = ("arm64-split-u8-1", "arm64-registers-1", "arm64-x86_64-registers-1")
+ABIS = ("arm64-split-u8-1", "arm64-registers-1", "arm64-x86_64-registers-1", "arm64-records-1")
 SOURCE = {".pel", ".peli", ".steps", ".labels", ".hints", ".proof", ".code", ".lemmas", ".thy", ".tests", ".law"}
 
 

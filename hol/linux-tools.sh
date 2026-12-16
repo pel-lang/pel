@@ -12,4 +12,4 @@ cargo build --release --locked --target-dir target --target "$triple" -p pel -p 
 out=target/$triple/release
 export GOOS=linux GOARCH=arm64 CGO_ENABLED=0
 go build -trimpath -o "$out/pel-check" hol/check.go
-go build -trimpath -o "$out/pel-verify" hol/check.go hol/policy.go hol/abi.go hol/delivery.go hol/library.go hol/artifact.go
+go build -trimpath -o "$out/pel-verify" hol/check.go hol/policy.go hol/abi.go hol/records.go hol/delivery.go hol/library.go hol/artifact.go

@@ -902,10 +902,18 @@ impl Elab {
             return err(line, format!("{f} is a proof fn and has no value"));
         }
         let slots = callee.slots[..callee.params as usize].to_vec();
+        for (k, ((slot, _), arg)) in slots.iter().zip(args).enumerate() {
+            if !crate::syntax::descriptor::fits_slot(slot, arg, args[..k].last()) {
+                return err(line, format!("owner record layout does not match the parameter of {f}"));
+            }
+        }
         let owner = slots.iter().position(|(n, _)| crate::syntax::own::param_owner(n).is_some());
         let name = crate::syntax::instance::template(f);
         let result = callee.slots.get(callee.params as usize).filter(|_| callee.results > 0).map(|s| s.0.clone()).unwrap_or_default();
         let takes = crate::syntax::own::takes(&result);
+        if result.starts_with("pel__allocated_") && self.lending.is_none() {
+            return err(line, format!("{name} returns an allocation, use with and an else block"));
+        }
         let show = |t: &Ty| format!("{t:?}").to_lowercase();
         use crate::syntax::own::Pass;
         let typed = |me: &mut Self, k: usize, b: &str| -> Res<()> {
@@ -922,6 +930,8 @@ impl Elab {
             (Some((Pass::Move, k, b)), Some(j)) if k == j && takes => typed(self, k, &b)?,
             (Some((Pass::Lend, k, b)), Some(j)) if k == j => return err(line, format!("argument {} of {name} takes the owner by value; pass it with move {b}", k + 1)),
             (Some((Pass::Move, k, b)), Some(j)) if k == j => return err(line, format!("argument {} of {name} borrows the owner; lend it with &mut own {b}", k + 1)),
+            (Some((Pass::Receive, k, b)), None) if slots.get(k).is_some_and(|s| result.strip_prefix("pel__allocated_") == Some(&s.0)) => typed(self, k, &b)?,
+            (Some((Pass::Receive, _, _)), _) => return err(line, format!("{name} must return an allocation of the supplied arena")),
             (Some((Pass::Make, k, b)), None) if slots.get(k).is_some_and(|s| crate::syntax::own::makes(&result, &s.0)) => typed(self, k, &b)?,
             (Some((Pass::Make, k, b)), _) => return err(line, format!("{name} does not make an owner from argument {}, so own {b}[..] cannot be given to it", k + 1)),
             (Some((Pass::Move, k, b)), _) => return err(line, format!("argument {} of {name} is not own, so {b} cannot be moved into it", k + 1)),

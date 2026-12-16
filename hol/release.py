@@ -66,13 +66,13 @@ def archive_tools(tools, archive):
 
 def region_results(system, logs):
     info, receipts, builds = system["regions"], system["linux_regions"], system["linux_builds"]
-    names = ("regiontouch", "regionfill", "regioncopy")
+    names = ("regiontouch", "regionfill", "regioncopy", "regionarena")
     expected = {"program_machine_code", "program_sized", "vm_machine_code", "region_machine_code",
                 "region_made", "region_sized", "region_requires", "region_result", "pel_main_unique", "pel_main_unique_data"}
     require(len(receipts) == len(names) and info["links"] == receipts
             and f"PEL LINUX REGIONS {len(names)}" in logs and set(names) <= builds.keys()
             and {"regions-c", "regions-rust"} <= set(system["linux"])
-            and info["rust_operations"] >= 1024, "region receiver, producer or client incomplete")
+            and info["rust_operations"] >= 2048 and info["arena_operations"] >= 1024, "region receiver, producer or client incomplete")
     for name, receipt in zip(names, receipts):
         require(receipt["verified"] and receipt["target"] == "pel-linux-arm64-region-1"
                 and receipt["symbol"] == "pel_" + name and expected <= set(receipt["checked_theorems"])
@@ -104,7 +104,7 @@ def region_results(system, logs):
     replay("region cross-check", info["independent"], "all")
     replay("region edits", edits["replay"], "go")
     return dict(functions=len(receipts), shared_proofs=shared[1], rejected_translations=info["translations"],
-                rust_operations=info["rust_operations"], linked=sum(len(r["linked"]) for r in receipts))
+                rust_operations=info["rust_operations"], arena_operations=info["arena_operations"], linked=sum(len(r["linked"]) for r in receipts))
 
 
 def atomic_results(system, logs):
@@ -748,7 +748,11 @@ def homes_results(system, logs):
     refused = [c for c in system["commands"] if c.get("phase") == "homes" and c.get("rejection")]
     require({c["name"]: c["rejection"] for c in refused} == wanted and len(refused) == len(wanted)
             and all(c["status"] == 1 for c in refused), "register home counterexamples were not refused")
-    return dict(exports=len(after["code"]), homes=data["homes"], rejections=len(wanted),
+    runpy.run_path(str(ROOT / "hol/loopbudget.py"))["check_replay"]("valid fused branch", data["equivalent"], "all")
+    accepted = [c["name"] for c in system["commands"] if c.get("phase") == "homes" and c["status"] == 0]
+    for command in ("homes fused_valid " + chosen + "_code", "homes fused_valid " + chosen + "_body", "replay homes fused_valid"):
+        require(accepted.count(command) == 1, "missing positive control for fused branch")
+    return dict(exports=len(after["code"]), homes=data["homes"], rejections=len(wanted), equivalent=data["equivalent"],
                 instructions={mode: counts[chosen][mode] for mode in ("default", "registers")})
 
 
@@ -1124,7 +1128,7 @@ def owned_results(system, logs, label, operations, translations, c_cases, errors
 
 def systems_result(system, logs):
     phases = ["library", "registers", "portability", "conversions", "signed", "loops", "buffers", "wordbuf", "slices",
-              "paired", "packet", "ownership", "abstraction", "streams", "packages", "modules", "storage", "actors", "services", "files", "loans", "allocations", "generics", "owners", "layouts", "readers", "regions", "calls", "atomics", "codegen", "integer", "loop", "compose", "packed", "stores", "ranges", "bulk", "resize", "vector", "sequence", "reserve", "batch", "within", "homes", "handoff"]
+              "paired", "packet", "ownership", "abstraction", "streams", "packages", "modules", "storage", "actors", "services", "files", "loans", "allocations", "generics", "owners", "layouts", "readers", "regions", "calls", "atomics", "codegen", "integer", "loop", "compose", "packed", "stores", "ranges", "bulk", "resize", "vector", "sequence", "reserve", "batch", "within", "homes", "handoff", "fields", "arenas"]
     require(all(f"Passed {name} in " in logs and name in system for name in phases), "incomplete systems phases")
     reports = system["linux_receivers"]
     cases = set(system["linux"])
@@ -1340,6 +1344,8 @@ def systems_result(system, logs):
     within = within_results(system, logs)
     homes = homes_results(system, logs)
     handoff = handoff_results(system, logs)
+    fields = runpy.run_path(str(ROOT / "hol/fieldcheck.py"))["release_fields"](ROOT, system, logs)
+    arenas = runpy.run_path(str(ROOT / "hol/arenacheck.py"))["release_arenas"](ROOT, system, logs)
     readers = system["readers"]
     entry = {"program_contract", "program_sized", "program_traces", "linux_made", "linux_sized",
              "pel_main_unique", "pel_main_unique_out"}
@@ -1414,7 +1420,7 @@ def systems_result(system, logs):
                 roundtrip_bytes=modules["bytes_per_stream"], file_executions=file["executions"], file_proofs=disk["proofs"],
                 file_inferences=disk["inference_steps"], file_byte_cuts=file["byte_cuts"],
                 calls=calls, regions=regions, atomics=atomics, codegen=codegen, integer=integer, loop=loops_checked, compose=composed, packed=packed_reads,
-                stores=packed_writes, ranges=ranges, bulk=bulk, resize=resized, vector=vector, sequence=sequence, reserve=reserve, batch=batch, within=within, homes=homes, handoff=handoff,
+                stores=packed_writes, ranges=ranges, bulk=bulk, resize=resized, vector=vector, sequence=sequence, reserve=reserve, batch=batch, within=within, homes=homes, handoff=handoff, fields=fields, arenas=arenas,
                 stream_executions=readers["executions"], rejected_stream_translations=readers["translations"],
                 exports=exports, linked=linked, rejection_checks=sum("rejection" in r for r in system["commands"]),
                 recovery_cuts=system["storage"]["interruption_points"],

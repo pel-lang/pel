@@ -35,7 +35,8 @@ def trial(out, folder, tools, jobs, case, count, idle, reuse, cache):
     for key, data in files.items():
         (path / key).write_bytes(data)
     env = {k: v for k, v in os.environ.items() if not k.startswith("PEL_")}
-    env.update(PEL_CACHE=str(cache or folder / "cache"), PEL_JOBS=str(jobs), PEL_FAST="1", PEL_NO_DIAGNOSE="1")
+    env.update(PEL_CACHE=str(cache or folder / "cache"), PEL_JOBS=str(jobs), PEL_FAST="1", PEL_NO_DIAGNOSE="1",
+               PEL_EDIT_RETAIN=str(int(reuse)))
     out.update(files=len(files), lines=sum(len(raw.splitlines()) for raw in files.values()), targets=[a, b],
                changed=edits[0][0])
     known = {}
@@ -126,7 +127,7 @@ def summarize(rows):
 
 def validate(result, retained=False):
     count, cases = result["count"], result["cases"]
-    require(result["schema"] == "pel-unrelated-edits-2" and result["passed"] is True
+    require(result["schema"] == "pel-unrelated-edits-3" and result["passed"] is True
             and type(count) is int and 1 <= count <= 512 and cases and set(cases) <= set(CASES)
             and type(result["jobs"]) is int and 1 <= result["jobs"] <= 32
             and type(result["shared"]) is type(result["reuse"]) is bool
@@ -174,7 +175,7 @@ def compare(before, after, retained=False):
     for lane in (before, after):
         validate(lane, retained)
     require(not before["reuse"] and after["reuse"]
-            and all(before[k] == after[k] for k in ("count", "jobs", "shared", "drivers"))
+            and all(before[k] == after[k] for k in ("count", "jobs", "shared", "drivers", "tools"))
             and before["cases"].keys() == after["cases"].keys(), "incomparable benchmark runs")
     for case, original in before["cases"].items():
         for label, a in original["phases"].items():
@@ -197,7 +198,7 @@ def main():
     folder = args.output.resolve()
     folder.mkdir(parents=True)
     tools = args.bin.resolve()
-    result = dict(schema="pel-unrelated-edits-2", drivers=drivers(), cases={}, count=args.count, jobs=args.jobs,
+    result = dict(schema="pel-unrelated-edits-3", drivers=drivers(), cases={}, count=args.count, jobs=args.jobs,
                   tools=work["identity"](tools), shared=args.cache is not None, reuse=not args.baseline, passed=False)
     try:
         with scratch["workspace"](folder, result, True) as temp:
