@@ -68,16 +68,50 @@ impl State {
         yes.push(cursor(line, f, var(line, &a.end)));
         let owner = Owner {
             name: a.name.clone(), pool: f.storage.clone().unwrap(), start: var(line, &start),
-            end: a.end.clone(), length: Some(n), mutable: false, relocatable: false,
+            end: a.end.clone(), length: Some(n), mutable: false, relocatable: false, window: false,
         };
         yes.push(owner.binding(line));
         Ok((owner, fits))
+    }
+
+    pub(super) fn window(&self, a: &Allocation, args: (Expr, Expr), out: &mut Vec<Stmt>, yes: &mut Vec<Stmt>) -> Res<(Owner, Expr)> {
+        let line = a.line;
+        let f = self.records.arena(&a.pool).ok_or_else(|| format!("line {line}: buffer(offset, length, capacity) needs an arena"))?;
+        let pool = f.storage.as_ref().unwrap();
+        if self.owners.iter().any(|o| &o.pool == pool) {
+            return Err(format!("line {line}: cannot borrow a buffer from {} with live allocations", a.pool));
+        }
+        let (base, length) = args;
+        self.scalar_value(line, &base)?;
+        self.scalar_value(line, &length)?;
+        let start = format!("{}_base", a.scratch);
+        let n = format!("{}_length", a.scratch);
+        out.push(scalar(line, start.clone(), base));
+        out.push(scalar(line, n.clone(), length));
+        out.push(scalar(line, a.count.clone(), a.request.clone()));
+        let offset = var(line, &start);
+        let cap = var(line, &a.count);
+        let limit = f.word(line, 1, false);
+        let fits = bin(line, "<=", var(line, &n), cap.clone());
+        let begins = bin(line, "<=", offset.clone(), limit.clone());
+        let ends = bin(line, "<=", cap.clone(), bin(line, "-", limit, offset.clone()));
+        let valid = bin(line, "&&", fits, bin(line, "&&", begins, ends));
+        yes.push(scalar(line, a.end.clone(), bin(line, "+", offset.clone(), cap)));
+        let owner = Owner {
+            name: a.name.clone(), pool: pool.clone(), start: offset,
+            end: a.end.clone(), length: Some(n), mutable: false, relocatable: false, window: true,
+        };
+        yes.push(owner.binding(line));
+        Ok((owner, valid))
     }
 
     pub(super) fn pop_arena(&mut self, line: u32, arena: &str, name: &str, out: &mut Vec<Stmt>) -> Res<()> {
         let f = self.records.arena(arena).unwrap().clone();
         let store = f.storage.as_ref().unwrap();
         self.access(line, name)?;
+        if self.owners.iter().any(|o| o.name == name && o.window) {
+            return Err(format!("line {line}: cannot free a borrowed arena buffer"));
+        }
         if !self.owners.iter().any(|o| o.pool == *store && o.name == name) {
             return Err(format!("line {line}: {name} was not allocated by {arena}"));
         }
@@ -240,6 +274,9 @@ impl State {
         let Some(owner) = self.owners.iter().find(|o| &o.name == name && f.storage.as_ref() == Some(&o.pool)) else {
             return Err(format!("line {line}: {name} was not allocated by {}", f.path));
         };
+        if owner.window {
+            return Err(format!("line {line}: cannot return a borrowed arena buffer"));
+        }
         self.no_children(line, name)?;
         let used = owner.length.as_ref().ok_or_else(|| format!("line {line}: {name} is not a buffer"))?;
         let start = bin(line, "==", owner.start.clone(), var(line, "pel__entry_cursor"));
@@ -280,6 +317,7 @@ impl State {
             length: Some(a.count.clone()),
             mutable: false,
             relocatable: false,
+            window: false,
         };
         yes.push(owner.binding(line));
         Ok((owner, fits))
@@ -304,6 +342,40 @@ mod tests {
     fn reject(code: &str, reason: &str) {
         let err = body(code).err().unwrap_or_else(|| panic!("accepted {code}"));
         assert!(err.contains(reason), "{code}: {err}");
+    }
+
+    #[test]
+    fn borrowed_windows_survive_moves_and_changes_of_length() -> Res<()> {
+        for inner in [
+            "a.free(b);",
+            "let c = move b; a.free(c);",
+            "with c = b.push(1) { a.free(c); } else {}",
+            "with c = b.truncate(0) { a.free(c); } else {}",
+            "if a.try_reserve(&mut own b, 4) { a.free(b); }",
+            "if a.try_reserve(&mut own b, 4) { let c = move b; a.free(c); }",
+            "if a.try_reserve(&mut own b, 4) { with c = b.push(1) { a.free(c); return 0; } else { return 0; } }",
+            "if a.try_reserve(&mut own b, 4) { with c = b.truncate(0) { a.free(c); return 0; } else { return 0; } }",
+        ] {
+            reject(&format!("with mut b = a.buffer(0, 1, 2) {{ {inner} }} else {{}} return 0;"),
+                   "cannot free a borrowed arena buffer");
+        }
+        for inner in [
+            "return b;",
+            "let c = move b; return c;",
+            "if a.try_reserve(&mut own b, 4) { let c = move b; return c; } return;",
+        ] {
+            let bad = function(&format!("(a: &mut arena [u64]) -> (out: own a) {{
+                with mut b = a.buffer(0, 1, 2) {{ {inner} }} else {{ return; }}
+            }}"));
+            assert!(bad.unwrap_err().contains("cannot return a borrowed arena buffer"), "{inner}");
+        }
+        reject("with b = a.alloc(0, 3) { with c = a.buffer(0, 0, 1) {} else {} } else {}",
+               "with live allocations");
+        reject("with b = a.buffer(0, 0, 3) { with c = a.buffer(0, 0, 1) {} else {} } else {}",
+               "with live allocations");
+        body("with mut b = a.buffer(0, 1, 2) { if a.try_reserve(&mut own b, 4) { let c = move b; return c.capacity(); } return b.len(); } else { return 0; }")?;
+        body("with mut b = a.buffer(0, 1, 2) { with c = a.alloc(0, 1) { a.free(c); } else {} return b.len(); } else { return 0; }")?;
+        Ok(())
     }
 
     #[test]

@@ -250,6 +250,7 @@ fn locate(
         length: None,
         mutable: false,
         relocatable: false,
+        window: false,
     };
     (owner, bin(line, "<=", count, capacity), success)
 }

@@ -105,8 +105,13 @@ impl State {
             Source::Adopt(_, _, _, e, ..) => replace(e)?,
             Source::Reserve(a, step, _) => {
                 replace(&mut a.request)?;
-                if let Request::Buffer(e) | Request::Arena(e) = step {
-                    replace(e)?;
+                match step {
+                    Request::Buffer(e) | Request::Arena(e) => replace(e)?,
+                    Request::Window(args) => {
+                        replace(&mut args.0)?;
+                        replace(&mut args.1)?;
+                    }
+                    _ => {}
                 }
             }
             Source::Update(change) => {

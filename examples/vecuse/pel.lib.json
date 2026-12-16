@@ -1,0 +1,19 @@
+{
+  "name": "vecuse",
+  "version": "1.0.0",
+  "dependencies": [
+    {
+      "name": "vec",
+      "version": "1.0.0",
+      "path": "../vec"
+    }
+  ],
+  "exports": [
+    "exchange8",
+    "exchange64",
+    "replace8",
+    "replace64",
+    "grow_push8",
+    "grow_push64"
+  ]
+}

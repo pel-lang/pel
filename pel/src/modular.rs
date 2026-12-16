@@ -2372,7 +2372,7 @@ pub(crate) struct Plan {
     pub batches: Option<Batches>,
 }
 
-pub(crate) fn link_project(face: &[Item], graph: &HashMap<&str, Component>, claims: &[(String, String)], inlined: Option<&str>) -> Res<Plan> {
+pub(crate) fn link_project(face: &[Item], graph: &HashMap<&str, Component>, claims: &[(String, String)], inlined: Option<&str>, windows: Option<&crate::project::reading::Windows>) -> Res<Plan> {
     fn expand<'a>(name: &'a str, graph: &'a HashMap<&str, Component>, seen: &mut std::collections::HashSet<&'a str>, compact: bool) -> Res<Node> {
         let entry = graph.get(name).ok_or_else(|| format!("unknown link component {name}"))?;
         let mut kids = vec![];
@@ -2405,14 +2405,14 @@ pub(crate) fn link_project(face: &[Item], graph: &HashMap<&str, Component>, clai
     };
     let entry = inlined.unwrap_or("main");
     let root = expand(entry, graph, &mut std::collections::HashSet::new(), compact)?;
-    assemble(face, "program", root, claims, true, retained)
+    assemble(face, "program", root, claims, true, retained, windows)
 }
 
 pub fn link(face: &[Item], label: &str, parts: &[&str], claims: &[(String, String)]) -> Res<String> {
-    Ok(assemble(face, label, tree(parts)?, claims, false, None)?.text)
+    Ok(assemble(face, label, tree(parts)?, claims, false, None, None)?.text)
 }
 
-fn assemble(face: &[Item], label: &str, root: Node, claims: &[(String, String)], split: bool, retained: Option<usize>) -> Res<Plan> {
+fn assemble(face: &[Item], label: &str, root: Node, claims: &[(String, String)], split: bool, retained: Option<usize>, windows: Option<&crate::project::reading::Windows>) -> Res<Plan> {
     let f = declared(face)?;
     let g = checked(f)?;
     if root.spec != f.name && retained.is_none() {
@@ -2592,6 +2592,19 @@ fn assemble(face: &[Item], label: &str, root: Node, claims: &[(String, String)],
         pre.join(" /\\\n  ")
     );
     out += &head;
+    let mut batches = flat.and_then(|fl| fl.batches);
+    if let Some(w) = windows {
+        if let Some(batches) = &mut batches {
+            for batch in &mut batches.groups {
+                batch.text = w.contracts(std::mem::take(&mut batch.text));
+            }
+        }
+        let (linked, rest) = out.split_once("theorem program_grows:").ok_or("read_windows: missing contract")?;
+        let (_, claim) = linked.split_once("theorem program_contract:").ok_or("read_windows: missing entry")?;
+        let (claim, _) = claim.split_once("proof\n").ok_or("read_windows: missing proof")?;
+        let masked = w.contracts(linked.replace("theorem program_contract:", "theorem program_read_window:"));
+        out = format!("{masked}theorem program_contract:{claim}{}\n\ntheorem program_grows:{rest}", w.window("main").plain());
+    }
     match unique {
         None => {
             let witness = match views.is_empty() {
@@ -2675,6 +2688,12 @@ qed
             );
         }
     }
+    let window = windows.map(|w| w.window("main"));
+    if let Some(window) = window {
+        let (_, tail) = out.split_once("theorem program_machine_code:").ok_or("read_windows: missing machine proof")?;
+        let guarded = window.machine(tail, need);
+        out += &guarded;
+    }
     if let Some(abi) = &f.signed_abi {
         out += &abi.claim(label, g.unique.len());
     }
@@ -2682,9 +2701,9 @@ qed
         if !claims.is_empty() || f.signed_abi.is_some() {
             return no(f.line, "the record entry requires an unconditional unsigned function");
         }
-        out += &buffer::entry(f, &g, need, &pre, &actual)?;
+        out += &buffer::entry(f, &g, need, &pre, &actual, window)?;
     }
-    Ok(Plan { text: out, batches: flat.and_then(|fl| fl.batches) })
+    Ok(Plan { text: out, batches })
 }
 
 fn image_of(lay: &Layout, label: &str) -> (String, String, String, String, String) {

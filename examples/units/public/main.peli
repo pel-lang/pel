@@ -1,0 +1,5 @@
+pub trust fn main(bytes: &[u8], at: usize, kind: usize) -> (r: usize)
+    requires at % Reading::align() == 0,
+        at + Reading::size() <= bytes.len()
+    ensures kind == 0 ==> r == Frame::read(bytes, at, count),
+        kind != 0 ==> r == Reading::read(bytes, at, stamp);

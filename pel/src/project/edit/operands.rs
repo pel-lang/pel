@@ -157,16 +157,61 @@ impl Slots {
     }
 }
 
-pub(in crate::project) fn prepare(previous: &mut Option<Previous>, unit: &str, out: &Path, body: &str) -> Option<Instance> {
+pub(in crate::project) fn preview(unit: &str, theory: &str) -> Option<String> {
+    let (_, rest) = theory.split_once(&format!("define pel_{unit}_code = "))?;
+    let (ops, _) = rest.split_once(";\n")?;
+    let ops = ops.replacen(" (Nil)", " Nil", 1);
+    let printed = format!("print pel_{unit}_code = {ops}\n");
+    let code = instruction_list(&printed, unit)?;
+    let words = code.matches("Cons ").count();
+    (128..=4096).contains(&words).then_some(printed)
+}
+
+pub(in crate::project) fn concrete(unit: &str, printed: &str, body: &str) -> Option<Instance> {
+    if body.len() > LIMIT || body.contains("pelimm") {
+        return None;
+    }
+    let base = format!("pel_{unit}");
+    let stem = format!("{base}_operand");
+    let code = instruction_list(printed, unit)?;
+    let words = code.matches("Cons ").count();
+    let (top, tail) = body.split_once("\nqed")?;
+    let (statement, script) = top.split_once("\nproof\n")?;
+    if !statement.starts_with(&format!("theorem {base}_tri: !f ")) || body.contains(&stem)
+        || !script.contains(&format!("drive [{base}")) {
+        return None;
+    }
+    let mut claim = top.to_string();
+    for suffix in ["tri", "code", "code_def", "size", "size_def"] {
+        claim = rename(&claim, &format!("{base}_{suffix}"), &format!("{stem}_{suffix}"));
+    }
+    let size = words.checked_mul(4)?;
+    let lemma = format!(
+        "define {stem}_code = {code};\n\ndefine {stem}_size = {size};\n\n{claim}\nqed\n"
+    );
+    let proof = format!(
+        "{statement}\nproof\n  have sc \"{base}_code = {stem}_code\" {{ unfold [{base}_code_def, {stem}_code_def]; refl }}\n  \
+         have sz \"{base}_size = {stem}_size\" {{ unfold [{base}_size_def, {stem}_size_def]; refl }}\n  \
+         use {stem}_tri\n  unfold_last []\n  rewrite [sc, sz]\n  assumption\nqed{tail}"
+    );
+    let seconds = (words as u64).div_ceil(64).clamp(1, 12);
+    Some(Instance { unit: unit.to_string(), lemma, proof, seconds, failed: Arc::default() })
+}
+
+pub(in crate::project) fn prepare(previous: &mut Option<Previous>, unit: &str, out: &Path, body: &str, preview: Option<&str>) -> Option<Instance> {
     let prior = previous.take();
     if body.len() > LIMIT || !body.starts_with(&format!("theorem pel_{unit}_tri: ")) {
         return None;
     }
-    let path = out.join(format!("{unit}_code.out"));
-    if path.metadata().ok()?.len() > (4 * LIMIT) as u64 {
-        return None;
-    }
-    let code = instruction_list(&std::fs::read_to_string(path).ok()?, unit)?;
+    let code = if let Some(printed) = preview {
+        instruction_list(printed, unit)?
+    } else {
+        let path = out.join(format!("{unit}_code.out"));
+        if path.metadata().ok()?.len() > (4 * LIMIT) as u64 {
+            return None;
+        }
+        instruction_list(&std::fs::read_to_string(path).ok()?, unit)?
+    };
     let current = previous.insert(Previous {
         unit: unit.to_string(),
         body: body.to_string(),
@@ -201,7 +246,7 @@ impl Instance {
         self.unit == unit
     }
 
-    pub(in crate::project) fn attempt(&self, prover: &Prover, uses: &[PathBuf], thy: &Path, limit: Option<u64>, what: &str) -> Res<PathBuf> {
+    pub(in crate::project) fn establish(&self, prover: &Prover, uses: &[PathBuf], limit: Option<u64>) -> Res<PathBuf> {
         let unit = &self.unit;
         let kind = format!("{unit}_operand");
         let code = prover.out.join(format!("{unit}_code.lib"));
@@ -214,11 +259,20 @@ impl Instance {
         let source = prover.out.join(format!("{kind}.thy"));
         crate::pool::write_generated(&source, &self.lemma).map_err(|e| e.to_string())?;
         let budget = Some(limit.unwrap_or(self.seconds).min(self.seconds));
-        let lib = prover.run_limited(&kind, &deps, &source, &[], &format!("instruction operands of {unit}"), budget)?;
+        prover.run_limited(&kind, &deps, &source, &[], &format!("instruction operands of {unit}"), budget)
+    }
+
+    pub(in crate::project) fn attempt(&self, prover: &Prover, uses: &[PathBuf], thy: &Path, limit: Option<u64>, what: &str) -> Res<PathBuf> {
+        let unit = &self.unit;
+        let lib = self.establish(prover, uses, limit)?;
         let mut deps = uses.to_vec();
         deps.push(lib);
         crate::pool::write_generated(thy, &self.proof).map_err(|e| e.to_string())?;
-        prover.run_limited(&format!("{unit}_body"), &deps, thy, &[], what, limit)
+        let mut closer = prover.clone();
+        if prover.overlap {
+            closer.worker = prover.worker.auxiliary();
+        }
+        closer.run_limited(&format!("{unit}_body"), &deps, thy, &[], what, limit)
     }
 
     pub(in crate::project) fn reject(&self) {
@@ -235,6 +289,24 @@ mod tests {
 
     fn code(v: &str) -> String {
         format!("Cons (Movz 7 {v}) (Cons (Movz 7 1) (Cons (Nop) Nil))")
+    }
+
+    #[test]
+    fn parallel_image_requires_the_same_unit_and_a_bounded_list() {
+        let definition = |n: usize| format!("define pel_f_code = {}Cons Ret (Nil){};\n", "Cons (Nop) (".repeat(n - 1), ")".repeat(n - 1));
+        for n in [2, 127, 4097] {
+            assert!(preview("f", &definition(n)).is_none());
+        }
+        let text = definition(128);
+        assert!(preview("g", &text).is_none());
+        assert!(preview("f", &text.replace("Ret", "Ret)")).is_none());
+        let code = preview("f", &text).unwrap();
+        assert!(code.contains("Cons Ret Nil)"));
+        let inst = concrete("f", &code, BODY).unwrap();
+        assert!(inst.lemma.contains("define pel_f_operand_size = 512;"));
+        assert!(inst.proof.contains("pel_f_code = pel_f_operand_code"));
+        assert!(concrete("g", &code, BODY).is_none());
+        assert!(concrete("f", &code, &BODY.replace("drive", "bad")).is_none());
     }
 
     #[test]
@@ -328,7 +400,7 @@ mod tests {
         let mut step = |a, b, c| {
             let program = format!("Cons (Movz 0 {a}) (Cons (Movz 2 {b}) (Cons (Addi 1 0 {c}) Nil))");
             fs::write(dir.join("f_code.out"), format!("print pel_f_code = {program}\n")).unwrap();
-            prepare(&mut previous, "f", &dir, BODY)
+            prepare(&mut previous, "f", &dir, BODY, None)
         };
         assert!(step(1, 2, 3).is_none());
         assert!(step(2, 1, 3).is_none());
@@ -352,7 +424,7 @@ mod tests {
         let mut prior = None;
         let mut step = |unit, body: &str, code| {
             fs::write(dir.join(format!("{unit}_code.out")), format!("print pel_{unit}_code = {code}\n")).unwrap();
-            prepare(&mut prior, unit, &dir, body)
+            prepare(&mut prior, unit, &dir, body, None)
         };
         assert!(step("f", BODY, code("1")).is_none());
         step("f", BODY, code("2")).unwrap().reject();

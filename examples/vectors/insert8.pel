@@ -1,0 +1,16 @@
+struct ByteVec { items: own [u8] }
+pub fn insert8(v: &mut ByteVec, i: usize, x: usize) -> (r: usize)
+    requires x < 256
+    ensures
+        r == v.items.len(),
+        i <= old(v.items).len() && old(v.items).len() < v.items.capacity() ==>
+            v.items.len() == old(v.items).len() + 1 &&
+            v.items.seq() == old(v.items).seq()[0..i].push(x).concat(old(v.items).seq()[i..old(v.items).len()]),
+        i > old(v.items).len() || old(v.items).len() == v.items.capacity() ==> v.items.len() == old(v.items).len() && v.items.seq() == old(v.items).seq(),
+        v.items.keeps_spare()
+{
+    let b = move v.items;
+    vec_insert::<u8>(&mut own b, i, x as u8);
+    v.items = move b;
+    return v.items.len();
+}

@@ -1,0 +1,15 @@
+{
+  "name": "ringread",
+  "version": "1.0.0",
+  "dependencies": [
+    {
+      "name": "partview",
+      "version": "1.0.0",
+      "path": "../partview"
+    }
+  ],
+  "exports": [
+    "slot8",
+    "slot64"
+  ]
+}

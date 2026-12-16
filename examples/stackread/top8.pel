@@ -1,0 +1,9 @@
+pub fn top8(s: &[u8], base: usize, depth: usize) -> (r: usize)
+    requires base <= s.len(), depth < s.len() - base
+    ensures r == s.to_seq().sub(base, s.len())[s.len() - base - 1 - depth]
+{
+    let i = s.len() - 1 - depth;
+    let x = peek::<u8>(s, base, i);
+    after_cut(s.to_seq(), base, i);
+    return x;
+}

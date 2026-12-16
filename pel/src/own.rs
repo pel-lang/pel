@@ -302,12 +302,36 @@ fn guarded(e: &Expr, b: &str, arena: bool, safe: &[(Expr, bool)]) -> Res<()> {
     }
 }
 
+pub(super) fn prefix(line: u32, data: Expr, size: Expr) -> Expr {
+    let zero = Expr { line, kind: ExprKind::Num(0) };
+    Expr { line, kind: ExprKind::Call("#sub".into(), vec![data, zero, size]) }
+}
+
+pub(super) fn keeps_spare(line: u32, data: &str, size: Expr) -> Expr {
+    let at = |base| Expr { line, kind: ExprKind::Index(Box::new(base), Box::new(var(line, "pel__outside"))) };
+    let old = Expr { line, kind: ExprKind::Old(data.into()) };
+    let same = bin(line, "==", at(var(line, data)), at(old));
+    Expr { line, kind: ExprKind::Quant(true, "pel__outside".into(), Box::new(size), Box::new(len(line, data)), Box::new(same)) }
+}
+
 fn translate(e: &Expr, b: &str, after: Option<&str>) -> Res<Expr> {
     map(e, &mut |x: &Expr| {
         let line = x.line;
         Ok(match &x.kind {
             ExprKind::Len(a) if named(a, b) == Some(false) => Some(var(line, after.unwrap_or(&length(b)))),
             ExprKind::Len(a) if named(a, b) == Some(true) => Some(var(line, &length(b))),
+            ExprKind::Call(f, args) if f == "#keeps_spare" && matches!(args.as_slice(), [a] if named(a, b).is_some()) => {
+                let Some(size) = after.filter(|_| named(&args[0], b) == Some(false)) else {
+                    return Err(format!("line {line}: use keeps_spare() on an output buffer in ensures"));
+                };
+                Some(keeps_spare(line, &store(b), var(line, size)))
+            }
+            ExprKind::Call(f, args) if f == "#prefix" && matches!(args.as_slice(), [a] if named(a, b).is_some()) => {
+                let old = named(&args[0], b) == Some(true) || after.is_none();
+                let data = Expr { line, kind: if old { ExprKind::Old(store(b)) } else { ExprKind::Var(store(b)) } };
+                let size = if old { var(line, &length(b)) } else { var(line, after.unwrap()) };
+                Some(prefix(line, data, size))
+            }
             ExprKind::Call(f, args) if f == "#capacity" && matches!(args.as_slice(), [a] if named(a, b).is_some()) => Some(len(line, &store(b))),
             ExprKind::Index(a, i) if named(a, b).is_some() => {
                 let old = named(a, b) == Some(true) || after.is_none();
@@ -329,6 +353,12 @@ fn taken_inputs(e: &Expr, b: &str, c: &str) -> Res<Expr> {
         Ok(match &x.kind {
             ExprKind::Len(a) if is(a, b) => Some(var(line, &length(b))),
             ExprKind::Index(a, i) if is(a, b) => Some(Expr { line, kind: ExprKind::Index(Box::new(Expr { line, kind: ExprKind::Old(b.into()) }), Box::new(taken_inputs(i, b, c)?)) }),
+            ExprKind::Call(f, args) if f == "#keeps_spare" && matches!(args.as_slice(), [a] if is(a, b)) => {
+                return Err(format!("line {line}: use keeps_spare() on the returned owner {c}"));
+            }
+            ExprKind::Call(f, args) if f == "#prefix" && matches!(args.as_slice(), [a] if is(a, b)) => Some(Expr {
+                line, kind: ExprKind::Call(f.clone(), vec![Expr { line, kind: ExprKind::Old(b.into()) }]),
+            }),
             ExprKind::Call(f, args) if f == "#capacity" && matches!(args.as_slice(), [a] if is(a, b) || is(a, c)) => Some(Expr { line, kind: ExprKind::Call(f.clone(), vec![Expr { line, kind: ExprKind::Old(b.into()) }]) }),
             ExprKind::Old(y) if y == c => return Err(format!("line {line}: {c} is the returned owner; old({c}) has no meaning")),
             ExprKind::Var(y) if y == c => Some(var(line, b)),
@@ -344,6 +374,8 @@ fn made_contract(e: &Expr, b: &str, space: &str) -> Res<Expr> {
         Ok(match &x.kind {
             ExprKind::Len(a) if is(a) => Some(var(line, &made(space))),
             ExprKind::Index(a, i) if is(a) => Some(Expr { line, kind: ExprKind::Index(Box::new(var(line, space)), Box::new(made_contract(i, b, space)?)) }),
+            ExprKind::Call(f, args) if f == "#prefix" && matches!(args.as_slice(), [a] if is(a)) => Some(prefix(line, var(line, space), var(line, &made(space)))),
+            ExprKind::Call(f, args) if f == "#keeps_spare" && matches!(args.as_slice(), [a] if is(a)) => Some(keeps_spare(line, space, var(line, &made(space)))),
             ExprKind::Call(f, args) if f == "#capacity" && matches!(args.as_slice(), [a] if is(a)) => Some(len(line, space)),
             ExprKind::Old(y) if y == b => return Err(format!("line {line}: the owner {b} is made by the call; old({b}) has no meaning")),
             ExprKind::Var(y) if y == b => {

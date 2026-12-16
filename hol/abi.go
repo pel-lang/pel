@@ -222,6 +222,10 @@ func machineClaim(params functionParameters, stack uint64) int {
 }
 
 func entryClaim(params functionParameters, stack uint64, record bool) int {
+	return permissionClaim(params, stack, record, nil, -1)
+}
+
+func permissionClaim(params functionParameters, stack uint64, record bool, records []bufferRecord, window int) int {
 	num := ta("num")
 	mem, perm := fun(num, num), fun(num, BOOL)
 	R, W := mkVar("R", perm), mkVar("W", perm)
@@ -243,6 +247,12 @@ func entryClaim(params functionParameters, stack uint64, record bool) int {
 	}
 	pre := []int{abiTerm("loaded", abiTerm(base+"_machine"), h, p), abiTerm("aligned", p), op("<", end, word),
 		abiTerm("untouched", W, p, end), abiTerm("fine", r, h), abiTerm("stack", R, W, r, frame)}
+	accessMode := R
+	if window >= 0 {
+		a := mkVar("a", num)
+		pre = append(pre, forall(a, op("==>", apply(window, state, h, a), app(R, a))))
+		accessMode = abiTerm("cup", R, W)
+	}
 	var inputs []int
 	var shared, owned []sliceRegion
 	next := uint64(0)
@@ -264,7 +274,7 @@ func entryClaim(params functionParameters, stack uint64, record bool) int {
 			index, guard, addr = x, s.contains(x), x
 		}
 		inputs = append(inputs, abiTerm("sq_of", length, v))
-		access := []int{app(R, addr)}
+		access := []int{app(accessMode, addr)}
 		if strings.HasPrefix(ty, "&mut ") {
 			owned = append(owned, s)
 			access = append(access, app(W, addr))
@@ -290,6 +300,9 @@ func entryClaim(params functionParameters, stack uint64, record bool) int {
 		unchanged = append(unchanged, op("~", s.contains(x)))
 	}
 	pre = append(pre, abiTerm("pel_main_requires", inputs...))
+	if record && window >= 0 {
+		pre = append(pre, descriptorReads(params, records, R, r)...)
+	}
 	args := append(slices.Concat(inputs, outputs), app(k, abiNumber(0)))
 	written = append(written, abiTerm("pel_main_ensures", args...))
 	start := abiTerm("Mach", r, z, w, p, h, nf, vf)
@@ -688,4 +701,177 @@ func (params *functionParameters) ownedUniqueness(output, state string, spare []
 	}
 	need(len(records) == 1 && len(spare) == 1, "one owner per exported function")
 	return claims, records
+}
+
+func descriptorReads(params functionParameters, records []bufferRecord, R, r int) []int {
+	var accesses []int
+	src, k := 0, 0
+	q := mkVar("q", ta("num"))
+	for i := 0; i < len(params); i++ {
+		if k < len(records) && records[k].Parameter == i {
+			rec := records[k]
+			k++
+			left := app(r, abiNumber(uint64(src)))
+			right := abiTerm("+", left, abiTerm("*", abiNumber(8), abiNumber(uint64(rec.Words))))
+			accesses = append(accesses, forall(q, op("==>", abiAll(op("<=", left, q), op("<", q, right)), app(R, q))))
+			i += len(rec.owners())
+		} else if strings.HasPrefix(params[i], "&") {
+			src++
+		}
+		src++
+	}
+	return accesses
+}
+
+func windowBound(t, r int, scalar map[int]bool) string {
+	var terms []string
+	var collect func(int, int)
+	collect = func(t, depth int) {
+		need(depth < 32 && len(terms) < 32, "read window bound is too large")
+		if abiHead(t, "+") {
+			args := abiArgs(t, "+", 2)
+			collect(args[0], depth+1)
+			collect(args[1], depth+1)
+		} else if items[t].kind == 'a' && items[t].a == r {
+			need(scalar[t], "expected a scalar register in the read window")
+			terms = append(terms, fmt.Sprintf("r %d", natural(items[t].b)))
+		} else {
+			terms = append(terms, fmt.Sprint(natural(t)))
+		}
+	}
+	collect(t, 0)
+	if len(terms) == 1 {
+		return terms[0]
+	}
+	return "(" + strings.Join(terms, " + ") + ")"
+}
+
+func provedReadWindow(params functionParameters, owners []ownerRecord, records []bufferRecord, stack uint64) string {
+	inner := thaw(theorem("program_read_code"))[0]
+	body := inner
+	for range 9 {
+		body = abiBinder(body, "!")
+	}
+	pre := abiArgs(body, "==>", 2)[0]
+	for range 6 {
+		pre = abiArgs(pre, "/\\", 2)[1]
+	}
+	allowed := abiBinder(abiArgs(pre, "/\\", 2)[0], "!")
+	window, args := stripApp(abiArgs(allowed, "==>", 2)[0])
+	need(len(args) == 3 && items[window].kind == 'l', "expected a read window over registers, initial memory and byte address")
+	need(inner == permissionClaim(params, stack, false, nil, window), "unexpected program read permissions, frame or result")
+	need(definition("pel_main_window") == window, "entry and proved read windows differ")
+	linked := thaw(theorem("program_read_window"))[0]
+	result := abiArgs(abiBinder(abiBinder(linked, "!"), "!"), "==>", 2)[1]
+	lifted := abiArgs(result, "meets2", 7)[5]
+	need(abiArgs(lifted, "lift_z", 1)[0] == abiTerm("rmask", abiTerm("pel_main_window"), abiTerm("pel_main_spec")), "unexpected read-window link contract")
+	if len(records) > 0 {
+		outer := thaw(theorem("buffer_read_code"))[0]
+		need(outer == permissionClaim(params, stack, true, records, window), "unexpected record read permissions, frame or result")
+	}
+
+	num := ta("num")
+	mem := fun(num, num)
+	r, h, p := mkVar("r", mem), mkVar("h", mem), mkVar("p", num)
+	predicate := window
+	for _, v := range []int{r, h, p} {
+		predicate = beta(app(predicate, v))
+	}
+	reg := func(n int) int { return app(r, abiNumber(uint64(n))) }
+	at := make([]int, len(params))
+	scalar := map[int]bool{}
+	pos := 0
+	var slices []int
+	for k, ty := range params {
+		at[k] = pos
+		if strings.HasPrefix(ty, "&") {
+			slices = append(slices, k)
+			pos += 2
+		} else {
+			scalar[reg(pos)] = true
+			pos++
+		}
+	}
+	need(len(slices) > 0, "read window requires memory parameters")
+	type length struct {
+		term int
+		text string
+	}
+	live := map[int]length{}
+	for _, rec := range records {
+		addr := at[rec.Parameter]
+		for j, field := range rec.owners() {
+			d := 8 * (field.Word + 1)
+			live[rec.Parameter+j+1] = length{abiTerm("load", abiNumber(8), h, abiTerm("+", reg(addr), abiNumber(uint64(d)))), fmt.Sprintf("load 8 h (r %d + %d)", addr, d)}
+		}
+	}
+	for _, owner := range owners {
+		if owner.Length != nil {
+			n := at[*owner.Length]
+			live[owner.Storage] = length{reg(n), fmt.Sprintf("r %d", n)}
+		}
+	}
+	var clauses []string
+	for j, k := range slices {
+		clause := predicate
+		if j+1 < len(slices) {
+			pair := abiArgs(predicate, "\\/", 2)
+			clause, predicate = pair[0], pair[1]
+		}
+		n := at[k]
+		wide := strings.HasSuffix(params[k], "[u64]")
+		scale := ""
+		if wide {
+			scale = "8 * "
+		}
+		offset := func(amount int) int {
+			if wide {
+				amount = abiTerm("*", abiNumber(8), amount)
+			}
+			return abiTerm("+", reg(n), amount)
+		}
+		pair := abiArgs(clause, "/\\", 2)
+		upper, extra := pair[1], -1
+		if abiHead(upper, "/\\") {
+			parts := abiArgs(upper, "/\\", 2)
+			upper, extra = parts[0], parts[1]
+		}
+		need(pair[0] == op("<=", reg(n), p) && upper == op("<", p, offset(reg(n+1))), "read window does not match the ABI storage extent")
+		text := fmt.Sprintf("r %d <= p /\\ p < r %d + %sr %d", n, n, scale, n+1)
+		if size, ok := live[k]; ok {
+			upper, rest := extra, -1
+			if extra >= 0 && abiHead(extra, "/\\") {
+				pair := abiArgs(extra, "/\\", 2)
+				upper, rest = pair[0], pair[1]
+			}
+			need(upper == op("<", p, offset(size.term)), "read window does not match the initial owner length")
+			extra = rest
+			text += fmt.Sprintf(" /\\ p < r %d + %s%s", n, scale, size.text)
+		}
+		if extra >= 0 {
+			start := func(term int) string {
+				plus := abiArgs(term, "+", 2)
+				need(plus[0] == reg(n), "wrong base in read window")
+				value := plus[1]
+				if wide {
+					product := abiArgs(value, "*", 2)
+					need(product[0] == abiNumber(8), "wrong word stride in read window")
+					value = product[1]
+				}
+				return windowBound(value, r, scalar)
+			}
+			if abiHead(extra, "<") {
+				restriction := abiArgs(extra, "<", 2)
+				need(restriction[0] == p, "invalid length restriction")
+				text += fmt.Sprintf(" /\\ p < r %d + %s%s", n, scale, start(restriction[1]))
+			} else {
+				bounds := abiArgs(extra, "/\\", 2)
+				lo, hi := abiArgs(bounds[0], "<=", 2), abiArgs(bounds[1], "<", 2)
+				need(lo[1] == p && hi[0] == p && strings.HasPrefix(params[k], "&mut "), "invalid read window bounds")
+				text += fmt.Sprintf(" /\\ r %d + %s%s <= p /\\ p < r %d + %s%s", n, scale, start(lo[0]), n, scale, start(hi[1]))
+			}
+		}
+		clauses = append(clauses, text)
+	}
+	return "(\\(r:num -> num) (h:num -> num) p. " + strings.Join(clauses, " \\/ ") + ")"
 }

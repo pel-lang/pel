@@ -1,0 +1,6 @@
+proof fn after_cut<A>(s: Seq<A>, cut: nat, i: nat)
+    requires cut <= i, i < s.len()
+    ensures tail_part(s, cut)[i - cut] == s[i]
+{
+    rejoin(s, cut);
+}

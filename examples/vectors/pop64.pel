@@ -1,0 +1,15 @@
+struct WordVec { items: own [u64] }
+pub fn pop64(v: &mut WordVec, value: &mut [u64]) -> (r: usize)
+    requires value.len() == 1
+    ensures
+        r == v.items.len(),
+        0 < old(v.items).len() ==> v.items.len() + 1 == old(v.items).len() && value[0] == old(v.items).seq()[v.items.len()],
+        old(v.items).len() == 0 ==> v.items.len() == 0 && value == old(value),
+        v.items.seq() == old(v.items).seq()[0..v.items.len()],
+        v.items.keeps_spare()
+{
+    let b = move v.items;
+    vec_pop::<u64>(&mut own b, value);
+    v.items = move b;
+    return v.items.len();
+}

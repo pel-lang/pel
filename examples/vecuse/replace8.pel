@@ -1,0 +1,19 @@
+struct ByteStack { stack: own [u8] }
+pub fn replace8(v: &mut ByteStack, x: usize, previous: &mut [u8]) -> (r: usize)
+    requires x < 256, previous.len() == 1
+    ensures
+        r == v.stack.len(),
+        v.stack.len() == old(v.stack).len(),
+        0 < v.stack.len() ==> previous[0] == old(v.stack).seq()[v.stack.len() - 1] &&
+            v.stack.seq() == old(v.stack).seq()[0..v.stack.len() - 1].push(x),
+        v.stack.len() == 0 ==> previous == old(previous) && v.stack.seq() == old(v.stack).seq(),
+        v.stack.keeps_spare()
+{
+    let b = move v.stack;
+    if 0 < b.len() {
+        vec_pop::<u8>(&mut own b, previous);
+        vec_push::<u8>(&mut own b, x as u8);
+    }
+    v.stack = move b;
+    return v.stack.len();
+}

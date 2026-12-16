@@ -14,6 +14,7 @@ pub(super) enum Request {
     Resize(String),
     Buffer(Box<Expr>),
     Arena(Box<Expr>),
+    Window(Box<(Expr, Expr)>),
     Receive(usize),
     Local(usize),
     Push,
@@ -218,10 +219,10 @@ impl Parser {
                         Request::Allocate
                     };
                     let request = self.expr()?;
-                    let (from, request) = if matches!(from, Request::Allocate) && self.eat(",") {
-                        (Request::Arena(Box::new(request)), self.expr()?)
-                    } else {
-                        (from, request)
+                    let (from, request) = match from {
+                        Request::Allocate if self.eat(",") => (Request::Arena(Box::new(request)), self.expr()?),
+                        Request::Buffer(base) if self.eat(",") => (Request::Window(Box::new((*base, request))), self.expr()?),
+                        _ => (from, request),
                     };
                     self.need(")")?;
                     (pool, from, request)
@@ -327,6 +328,7 @@ struct Owner {
     length: Option<String>,
     mutable: bool,
     relocatable: bool,
+    window: bool,
 }
 
 impl Owner {
@@ -899,6 +901,7 @@ impl State {
                 }
             }
             Request::Arena(used) => return self.bump(a, *used, out, yes),
+            Request::Window(args) => return self.window(a, *args, out, yes),
             Request::Receive(at) => return self.receive(a, at, out, yes),
             Request::Local(_) => return Err(format!("line {line}: expected an allocation")),
             Request::Allocate => None,
@@ -947,7 +950,7 @@ impl State {
                         self.scalar_value(line, &a.request)?;
                     }
                     self.access(line, &a.pool)?;
-                    if self.records.arena(&a.pool).is_some() && !matches!(from, Request::Arena(_) | Request::Receive(_)) {
+                    if self.records.arena(&a.pool).is_some() && !matches!(from, Request::Arena(_) | Request::Window(_) | Request::Receive(_)) {
                         return Err(format!("line {line}: allocate from {} with alloc(length, capacity)", a.pool));
                     }
                     let (mut success, mut failure) = (self.clone(), self.clone());
@@ -977,7 +980,9 @@ impl State {
                         }
                     }
                     owner.prefix(line, &mut yes);
-                    if self.records.arena(&a.pool).is_some() {
+                    if owner.window {
+                        success.tops.remove(&owner.pool);
+                    } else if self.records.arena(&a.pool).is_some() {
                         success.tops.insert(owner.pool.clone(), owner.name.clone());
                     }
                     success.acquire(line, owner)?;
@@ -1354,6 +1359,7 @@ impl State {
             length: Some(length),
             mutable,
             relocatable: false,
+            window: false,
         };
         out.push(owner.binding(line));
         owner.prefix(line, out);
@@ -1436,7 +1442,7 @@ impl State {
         out.push(scalar(line, local.clone(), Expr { line, kind: ExprKind::Call(f, call) }));
         let used = format!("{local}_used");
         out.push(Stmt { line, kind: StmtKind::Let(true, used.clone(), Some("usize".into()), var(line, &local)) });
-        let owner = Owner { pool: x, name: c, start, end: end.clone(), length: Some(used.clone()), mutable: true, relocatable: false };
+        let owner = Owner { pool: x, name: c, start, end: end.clone(), length: Some(used.clone()), mutable: true, relocatable: false, window: false };
         out.push(Stmt { line, kind: StmtKind::Assert(bin(line, "<=", var(line, &used), owner.capacity(line))) });
         out.push(owner.binding(line));
         owner.prefix(line, out);
@@ -1473,6 +1479,7 @@ pub(super) fn lower(body: Vec<Source>, params: &[(String, Type)], owner: Option<
             length: Some(used),
             mutable: true,
             relocatable: false,
+            window: false,
         };
         out.push(seeded.binding(line));
         seeded.prefix(line, &mut out);

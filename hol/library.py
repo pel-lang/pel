@@ -74,7 +74,7 @@ def manifest(root, library):
     required = {"name", "exports"} if library else {"name", "files", "version"}
     allowed = required | {"dependencies"}
     if library:
-        allowed.update(["version", "abstract"])
+        allowed.update(["version", "abstract", "read_windows"])
     require(isinstance(spec, dict) and required <= set(spec) <= allowed, f"invalid {path.name} at {root}")
     require(identifier(spec["name"]), "expected a lowercase package or library name")
     if "version" in spec:
@@ -85,6 +85,14 @@ def manifest(root, library):
         require(isinstance(exports, list) and 1 <= len(exports) <= 64 and all(identifier(x) for x in exports),
                 "expected one to 64 lowercase export names")
         require("main" not in exports and len(set(exports)) == len(exports), "duplicate or reserved export")
+        if "read_windows" in spec:
+            windows = spec["read_windows"]
+            require(not spec.get("abstract") and isinstance(windows, dict) and set(windows) == set(exports),
+                    "read_windows requires an entry for each concrete export")
+            for export, rules in windows.items():
+                require(isinstance(rules, list) and all(isinstance(r, str) and "." in r and not r.startswith("main.")
+                        and re.fullmatch(r"[a-zA-Z0-9_+.\[\]]+", r) for r in rules),
+                        f"invalid read window rules for {export}")
         selected = [p.name for p in root.iterdir() if p.name == "pel.toml" or p.suffix in SOURCE]
     else:
         selected = spec["files"]
@@ -145,6 +153,10 @@ def collect(root, program=None):
 
 
 def inputs(root):
+    return library_inputs(root)[:5]
+
+
+def library_inputs(root):
     spec, files, graph = collect(root)
     exports = sorted(spec["exports"])
     abstract = spec.get("abstract", False)
@@ -158,7 +170,7 @@ def inputs(root):
             require(export in exports and export + ".law" in files, f"no checked export for {filename}")
     if "laws.thy" in files or "public.thy" in files or abstract:
         require(all(x + ".law" in files for x in exports), "shared or abstract laws require a .law per export")
-    return spec["name"], exports, files, abstract, graph
+    return spec["name"], exports, files, abstract, graph, spec.get("read_windows")
 
 
 def proof_files(app):
@@ -176,7 +188,7 @@ def proof_work(before, app):
                 bytes=sum(x[2] for x in after.values()))
 
 
-def project_files(files, export):
+def project_files(files, export, windows=None):
     result = {}
     for filename, blob in files.items():
         path = Path(filename)
@@ -196,6 +208,9 @@ def project_files(files, export):
             filename = "main" + path.suffix
         result[filename] = blob
     result["pel.toml"] = result.get("pel.toml", b"") + b'\ntarget = "function"\n'
+    if windows is not None:
+        rules = ["main." + r[len(export) + 1:] if r.startswith(export + ".") else r for r in windows[export]]
+        result["pel.toml"] += ("read_windows = " + json.dumps(rules) + "\n").encode()
     return result
 
 
@@ -300,7 +315,7 @@ def build_environment(source, fast):
 
 def execute(args, root, out, work):
     start = time.monotonic()
-    name, exports, files, abstract, graph = inputs(root)
+    name, exports, files, abstract, graph, windows = library_inputs(root)
     symbols = [name + "_" + x for x in exports]
     protocols = [k.removesuffix(".protocol.thy") for k in files if k.endswith(".protocol.thy")]
     require(len(protocols) <= 1, "expected at most one library protocol")
@@ -336,7 +351,7 @@ def execute(args, root, out, work):
 
     def build(export, dependencies=None):
         then = time.monotonic()
-        sources = project_files(files, export)
+        sources = project_files(files, export, windows)
         if dependencies is not None:
             sources["main.law"] = protocol_source(files, export, dependencies)
         retain = args.action == "build"
@@ -374,7 +389,7 @@ def execute(args, root, out, work):
             folder = Path(tmp)
 
             def stable():
-                require(inputs(root) == (name, exports, files, abstract, graph), "library inputs changed during build")
+                require(library_inputs(root) == (name, exports, files, abstract, graph, windows), "library inputs changed during build")
                 require(not os.path.lexists(out), "output path already exists")
 
             if args.action == "policy":

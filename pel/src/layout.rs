@@ -268,7 +268,11 @@ pub fn describe(source: &str) -> Res<String> {
     if p.layouts.is_empty() {
         return Err("no layouts in this file".into());
     }
-    let rows:Vec<_> = p.layouts.values().map(|r| {
+    Ok(catalog(&p.layouts))
+}
+
+pub(super) fn catalog(layouts: &Layouts) -> String {
+    let rows:Vec<_> = layouts.values().map(|r| {
         let fields: Vec<_> = r.fields.iter().map(|f| {
             let count = f.elements.map_or_else(|| "null".to_owned(), |n| n.to_string());
             let order = if f.stride()==1 { "byte" } else if f.big_endian() { "big" } else { "little" };
@@ -278,10 +282,10 @@ pub fn describe(source: &str) -> Res<String> {
         format!(r#"{{"name":{:?},"size":{},"align":{},"packed":{},"fields":[{}]}}"#,
             r.name, r.size, r.align, r.packed, fields.join(","))
     }).collect();
-    Ok(format!(
+    format!(
         r#"{{"schema":"pel-layout-1","layouts":[{}]}}"#,
         rows.join(",")
-    ))
+    )
 }
 
 fn num(line: u32, n: u64) -> Expr {

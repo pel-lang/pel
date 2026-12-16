@@ -230,6 +230,22 @@ impl Records {
                     return Err(format!("line {line}: cannot shadow the owner record {}", r.name));
                 }
             }
+            for e in ensures.iter_mut() {
+                *e = own::map(e, &mut |sub| {
+                    let ExprKind::Call(op, args) = &sub.kind else { return Ok(None) };
+                    if op != "#keeps_spare" {
+                        return Ok(None);
+                    }
+                    let field = match args.as_slice() {
+                        [Expr { kind: ExprKind::Var(path), .. }] => records.field(path),
+                        _ => None,
+                    };
+                    let Some(f) = field.filter(|f| f.storage.is_some() && !f.arena()) else {
+                        return Err(format!("line {}: use keeps_spare() on an output buffer field", sub.line));
+                    };
+                    Ok(Some(own::keeps_spare(sub.line, f.storage.as_ref().unwrap(), f.word(sub.line, 1, false))))
+                })?;
+            }
             for e in requires.iter_mut().chain(ensures.iter_mut()) {
                 *e = records.contract(e)?;
             }
@@ -303,7 +319,7 @@ impl Records {
             let line = part.line;
             let Some((f, old)) = (match &part.kind {
                 ExprKind::Len(a) | ExprKind::Index(a, _) => field(a),
-                ExprKind::Call(g, args) if g == "#capacity" && args.len() == 1 => field(&args[0]),
+                ExprKind::Call(g, args) if matches!(g.as_str(), "#capacity" | "#prefix") && args.len() == 1 => field(&args[0]),
                 _ => field(part),
             }) else {
                 match &part.kind {
@@ -324,6 +340,12 @@ impl Records {
             let out = match &part.kind {
                 ExprKind::Var(_) | ExprKind::Old(_) if f.storage.is_none() => f.word(line, 0, old),
                 ExprKind::Len(_) if f.storage.is_some() => f.word(line, 1, old),
+                ExprKind::Call(g, args) if g == "#prefix" && f.storage.is_some() => {
+                    if calls || f.arena() {
+                        return Err(format!("line {line}: seq() is for owned buffers in contracts"));
+                    }
+                    own::prefix(line, access(&args[0], f, old)?, f.word(line, 1, old))
+                }
                 ExprKind::Call(_, _) if f.storage.is_some() => f.word(line, 2, old),
                 ExprKind::Index(_, _) if f.arena() && calls => {
                     return Err(format!("line {line}: access {} through an allocation", f.path));

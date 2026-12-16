@@ -1,0 +1,16 @@
+struct ByteStack { stack: own [u8] }
+pub fn exchange8(v: &mut ByteStack, i: usize, x: usize, previous: &mut [u8]) -> (r: usize)
+    requires x < 256, previous.len() == 1
+    ensures
+        r == v.stack.len(),
+        v.stack.len() == old(v.stack).len(),
+        i < v.stack.len() ==> v.stack.seq() == old(v.stack).seq().put(i, x) && previous[0] == old(v.stack).seq()[i],
+        i >= v.stack.len() ==> v.stack.seq() == old(v.stack).seq() && previous == old(previous),
+        v.stack.keeps_spare()
+{
+    let b = move v.stack;
+    vec_get::<u8>(&mut own b, i, previous);
+    vec_set::<u8>(&mut own b, i, x as u8);
+    v.stack = move b;
+    return v.stack.len();
+}

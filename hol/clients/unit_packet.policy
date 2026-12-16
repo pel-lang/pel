@@ -1,0 +1,27 @@
+{
+  "format": "pel-arm64-function-1",
+  "output": "",
+  "parameters": [
+    "&[u8]",
+    "usize",
+    "usize"
+  ],
+  "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+  "contract_sha256": "8160a0b3c38f2c90767dc2e9b7105294798fc672a3ae565208ec4f352cd2c14d",
+  "theorem_sha256": {
+    "pel_main_unique": "2c6478ba010f68b126ac279f3f1d69ffce6b7da04c7fd18e562cd0bfbad008a0",
+    "program_machine_code": "88118ae305868af6fb81a4f7a82a9ec31bdfc12da286f684bf561977db5eb580",
+    "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+  },
+  "definitions_sha256": "912b6eb80f4785bc2c55d24cf64ff0f6864b6c83494ce9d17f029c84ebd81ced",
+  "stack_bytes": 192,
+  "axioms": [
+    "eta",
+    "infinity",
+    "select"
+  ],
+  "review": {
+    "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (\\x3. (((x2 = 0) ==> (x3 = (((((((sq_at x0 (x1 + 1)) * 256) + (sq_at x0 ((x1 + 1) + 1))) * 256) + (sq_at x0 ((x1 + 1) + 2))) * 256) + (sq_at x0 ((x1 + 1) + 3))))) /\\ ((~ (x2 = 0)) ==> (x3 = (((((((((((((((sq_at x0 ((x1 + 8) + 7)) * 256) + (sq_at x0 ((x1 + 8) + 6))) * 256) + (sq_at x0 ((x1 + 8) + 5))) * 256) + (sq_at x0 ((x1 + 8) + 4))) * 256) + (sq_at x0 ((x1 + 8) + 3))) * 256) + (sq_at x0 ((x1 + 8) + 2))) * 256) + (sq_at x0 ((x1 + 8) + 1))) * 256) + (sq_at x0 (x1 + 8))))))))))",
+    "pel_main_requires": "(\\x0. (\\x1. (\\x2. (((MOD x1 16) = 0) /\\ ((x1 + 32) <= (sq_len x0))))))"
+  }
+}

@@ -218,7 +218,7 @@ fn output(args: &[String], pipeline: bool) -> Option<(&'static str, String, Stri
     }
     let saved = args.windows(2).find(|w| w[0] == "--save")?;
     let stem = std::path::Path::new(&saved[1]).file_stem()?.to_str()?;
-    let extra = ["_face", "_shape", "_draft", "_rules"];
+    let extra = ["_face", "_shape", "_draft", "_rules", "_loading", "_operand"];
     ROLES.iter().chain(extra.iter().filter(|_| pipeline)).find_map(|&role| {
         stem.strip_suffix(role)
             .map(|n| (role, n.to_owned(), saved[1].clone()))
@@ -413,7 +413,7 @@ mod tests {
 
     #[test]
     fn optional_roles_use_only_pipeline_slots() {
-        for role in ["_face", "_draft", "_rules", "_shape", "_code", "_body"] {
+        for role in ["_face", "_draft", "_rules", "_shape", "_loading", "_operand", "_code", "_body"] {
             let file = format!("dir/other_code{role}.lib");
             let mut args = vec!["--save".to_string(), file.clone()];
             assert!(output(&args, true).is_none());

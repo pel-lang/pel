@@ -1,4 +1,5 @@
 use crate::Res;
+use crate::project::reading::Window;
 use std::path::Path;
 use std::sync::Arc;
 #[path = "flowgen.rs"]
@@ -531,7 +532,7 @@ pub(crate) fn leaf_proof(out: &Path, name: &str, printed: &str, plans: &[Option<
         let marks: Vec<usize> = sepfacts::marks(out, name, printed).map(|m| m.iter().map(|x| x.1).collect()).unwrap_or_default();
         note_places(name, &code, &hs, &marks);
     }
-    build(out, name, printed, None, exited).map(|t| flowgen::budget(&sepfacts::leaf(out, name, printed, &t)))
+    build(out, name, printed, None, exited, None).map(|t| flowgen::budget(&sepfacts::leaf(out, name, printed, &t)))
 }
 
 struct Fr {
@@ -546,7 +547,7 @@ struct Fr {
     tac: Option<String>,
 }
 
-fn build(out: &Path, name: &str, printed: &str, fr: Option<Fr>, exited: Exited<'_>) -> Res<String> {
+fn build(out: &Path, name: &str, printed: &str, fr: Option<Fr>, exited: Exited<'_>, window: Option<&Window>) -> Res<String> {
     let s = shape(out, name)?;
     let cs = match fr {
         Some(_) => vec![],
@@ -607,12 +608,18 @@ fn build(out: &Path, name: &str, printed: &str, fr: Option<Fr>, exited: Exited<'
     };
     let wd = crate::sepclose::facts(out, n, &s.scalars, &specs()) + &crate::sepclose::words(&act, &s.pieces.iter().flat_map(|p| [p.base, p.len]).collect::<Vec<_>>());
     let start = crate::sepsub::wrap_all(fr.as_ref().map(|f| f.carve.as_slice()).unwrap_or_default(), &format!("{tac} >> {{ {alts} }}"));
+    let (triple, rule, setup) = if let Some(w) = window {
+        let words = fr.as_ref().ok_or("read_windows: missing frame")?.words;
+        (w.frame(words), format!("tri_fn_r \"pel_{name}_window\""), w.setup(name, &s.pieces, &xs.join(" "), &act_x)?)
+    } else {
+        ("tri f".to_owned(), "tri_fn".to_owned(), "intro; ".to_owned())
+    };
     let tri = format!(
         "theorem pel_{n}_tri: !f q (r:num -> num) z c (U:num -> bool) (V:num -> bool) (G:num -> (num -> num) -> bool){typed}{fvars}.\n  \
          {fprem}installed pel_{n}_code f q ==> q + pel_{n}_size < WORD ==> {lens_p} ==> {bounds} ==>\n  \
          pel_{n}_requires {act} ==>\n  \
          {post_p} ==>\n  \
-         tri f (cst q r z c ({state})) (fpost r G)\n\
+         {triple} (cst q r z c ({state})) (fpost r G)\n\
          proof\n  \
          intro\n  \
          have t \"installed pel_{n}_code f q\" {{ assumption }}\n  \
@@ -667,7 +674,7 @@ fn build(out: &Path, name: &str, printed: &str, fr: Option<Fr>, exited: Exited<'
         ),
         Some(f) => (
             f.head.clone(),
-            format!("apply meets_eq \"f\" \"q\" \"n + 8 * {w}\" >> {{ {{ arith }} | {{\n  apply tri_fn \"f\" \"q\" \"n\" \"{w}\"", w = f.words),
+            format!("apply meets_eq \"f\" \"q\" \"n + 8 * {w}\" >> {{ {{ arith }} | {{\n  apply {rule} \"f\" \"q\" \"n\" \"{w}\"", w = f.words),
             " } }".to_string(),
         ),
     };
@@ -676,7 +683,7 @@ fn build(out: &Path, name: &str, printed: &str, fr: Option<Fr>, exited: Exited<'
          proof\n  \
          intro\n  \
          {capply} \"pel_{n}_writes\" \"pel_{n}_spec\" \"\\r x. pel_{n}_pieces r {xsj}\" \"\\r x G. {lens_x} /\\ {bounds} /\\ pel_{n}_requires {act_x} /\\ {post_x}\"\n  \
-         {{ intro; apply pel_{n}_tri >> {{ assumption | simp [] }} }}\n  \
+         {{ {setup}apply pel_{n}_tri >> {{ assumption | simp [] }} }}\n  \
          {{ intro\n    \
          have sp \"pel_{n}_spec U V r h G\" {{ assumption }}\n    \
          unfold_at sp [pel_{n}_spec2_eq, pel_{n}_spec2_def, pel_{n}_layout_def, pel_{n}_call_def, contract_def, contract_sq_def, contract_sqn_def]\n    \
@@ -1048,12 +1055,12 @@ impl Joins {
     }
 }
 
-fn join_doms(code: &[(String, Vec<u64>)], heads: &[usize]) -> Joins {
+fn join_doms(code: &[(String, Vec<u64>)], heads: &[usize], guarded: bool) -> Joins {
     let mode = std::env::var("PEL_JOIN").unwrap_or_default();
     if mode == "0" {
         return Joins::default();
     }
-    let mut joins = plan_joins(code, heads);
+    let mut joins = if guarded { bounded_joins(code, heads, return_paths_with(code, false)) } else { plan_joins(code, heads) };
     if mode == "all" {
         joins.shared.clone_from(&joins.all);
     }
@@ -1061,6 +1068,10 @@ fn join_doms(code: &[(String, Vec<u64>)], heads: &[usize]) -> Joins {
 }
 
 fn return_paths(code: &[(String, Vec<u64>)]) -> Vec<u8> {
+    return_paths_with(code, true)
+}
+
+fn return_paths_with(code: &[(String, Vec<u64>)], share_calls: bool) -> Vec<u8> {
     let mut paths = vec![u8::MAX; code.len() + 1];
     for (i, (op, args)) in code.iter().enumerate().rev() {
         let target = || match args.last().copied() {
@@ -1069,7 +1080,7 @@ fn return_paths(code: &[(String, Vec<u64>)]) -> Vec<u8> {
         };
         paths[i] = match op.as_str() {
             "Ret" => 1,
-            "Blr" => u8::MAX,
+            "Blr" if share_calls => u8::MAX,
             "Branch" => target(),
             "Bne" | "Beq" | "Blo" | "Bhs" | "Bhi" | "Bls" | "Cbz" | "Cbnz" => paths[i + 1].saturating_add(target()),
             _ => paths[i + 1],
@@ -1079,8 +1090,11 @@ fn return_paths(code: &[(String, Vec<u64>)]) -> Vec<u8> {
 }
 
 fn plan_joins(code: &[(String, Vec<u64>)], heads: &[usize]) -> Joins {
+    bounded_joins(code, heads, return_paths(code))
+}
+
+fn bounded_joins(code: &[(String, Vec<u64>)], heads: &[usize], paths: Vec<u8>) -> Joins {
     let n = code.len();
-    let paths = return_paths(code);
     let mut preds: Vec<Vec<usize>> = vec![vec![]; n + 1];
     for (i, (op, a)) in code.iter().enumerate() {
         let k = a.last().copied().unwrap_or(0) as usize;
@@ -1672,7 +1686,7 @@ fn deferred(out: &Path, name: &str, printed: &str, old: &str) -> impl Iterator<I
 pub(crate) fn caller(out: &Path, name: &str, printed: &str, old: &str) -> Res<(String, Retries)> {
     let checked = SPECS.with(|s| s.borrow().checked.contains(name));
     if drive_on() || checked {
-        match caller_drive(out, name, printed, old) {
+        match caller_drive(out, name, printed, old, None) {
             Ok((text, joins, rules)) => {
                 let legacy = (!checked).then(|| deferred(out, name, printed, old));
                 let scripts = Box::new(joins.scripts(&text).into_iter().chain(legacy.into_iter().flatten()));
@@ -1843,12 +1857,29 @@ fn caller_with(out: &Path, name: &str, printed: &str, old: &str, join: bool) -> 
     let fr = Fr { words, bytes, head, m: m.clone(), z: z.clone(), alts, cuts, carve, tac: None };
     let body = match sepev::on() {
         true => sepev::build(out, name, fr)?,
-        false => build(out, name, printed, Some(fr), None)?,
+        false => build(out, name, printed, Some(fr), None, None)?,
     };
     Ok(flowgen::budget(&sepfacts::wire(out, name, printed, &format!("{wro}{uses}{body}"), &s, Some(&cx))))
 }
 
-fn caller_drive(out: &Path, name: &str, printed: &str, old: &str) -> Res<(String, Joins, usize)> {
+pub(crate) fn guarded(out: &Path, name: &str, printed: &str, old: &str, window: &Window) -> Res<(String, Retries)> {
+    let (text, _, _) = caller_drive(out, name, printed, old, Some(window))?;
+    let text = text.replace(&format!("unfold_at mt [pel_{name}_size_def]"), &format!("unfold_at mt [pel_{name}_size_def, rmask_pick]"));
+    let mut guarded = String::with_capacity(text.len());
+    let mut rule = false;
+    for part in text.split_inclusive(|c: char| c != '_' && !c.is_ascii_alphanumeric()) {
+        let word = part.trim_end_matches(|c: char| c != '_' && !c.is_ascii_alphanumeric());
+        guarded.push_str(word);
+        if rule && word.starts_with("cs_") {
+            guarded.push_str("_r");
+        }
+        guarded.push_str(&part[word.len()..]);
+        rule = word == "apply";
+    }
+    Ok((guarded, Retries { driven: true, ..Retries::default() }))
+}
+
+fn caller_drive(out: &Path, name: &str, printed: &str, old: &str, window: Option<&Window>) -> Res<(String, Joins, usize)> {
     let code = instrs(printed, name)?;
     let Some(("Subsp", [bytes])) = code.first().map(|(o, a)| (o.as_str(), a.as_slice())) else { return Err("sep: no frame".into()) };
     let bytes = *bytes as usize;
@@ -1934,7 +1965,7 @@ fn caller_drive(out: &Path, name: &str, printed: &str, old: &str) -> Res<(String
         let (i, m) = (tr(inv), tr(mes));
         cuts += &format!("have li{h} \"({lam} {i}) = ({lam} {i})\" {{ simp [] }}\n  have lm{h} \"({lam} {m}) = ({lam} {m})\" {{ simp [] }}\n  ");
     }
-    let jd = join_doms(&code, &fl.heads);
+    let jd = join_doms(&code, &fl.heads, window.is_some());
     let saved = match fl.heads.is_empty() && jd.all.is_empty() || kept.is_empty() {
         true => String::new(),
         false => format!("\\y. {} \\/ y = 31", kept.join(" \\/ ")),
@@ -2009,7 +2040,7 @@ fn caller_drive(out: &Path, name: &str, printed: &str, old: &str) -> Res<(String
     let alts = format!("{close} | arith | {{ diffs; arith }} | {{ simp [UPDATE_def, kregs_def, clob_def, sq_at_put_if, sq_len_put]; {{ assumption | arith | {{ diffs; arith }} }} }}");
     let checked = SPECS.with(|s| if s.borrow().checked.contains(name) { " \"check_asserts\"" } else { "" });
     let fr = Fr { words, bytes, head, m: m.clone(), z: z.clone(), alts, cuts, carve, tac: Some(format!("drive [pel_{name}{list_sp}]{checked} \"arr={}\" \"lem={lems}\" \"ret={}\" \"join={}\"", arrs.join(","), return_pcs(name).iter().map(|p| p.to_string()).collect::<Vec<_>>().join(","), jd.shared.join(","))) };
-    let body = build(out, name, printed, Some(fr), None)?;
+    let body = build(out, name, printed, Some(fr), None, window)?;
     let uses_text = format!("{wro}{uses_text}");
     let rules = flowgen::budget(&sepfacts::unwrapped(&uses_text));
     let text = flowgen::budget(&sepfacts::unwrapped(&format!("{uses_text}{body}")));

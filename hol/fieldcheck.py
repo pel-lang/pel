@@ -62,9 +62,12 @@ def changed_code(code):
     return result
 
 
-def reject_images(s, build, symbol="line_clear", phase="fields"):
+def reject_images(s, build, symbol="line_clear", phase="fields", extra=None):
     original = (build / symbol).read_bytes()
     bad = changed_code(original)
+    if extra:
+        require(not bad.keys() & extra.keys(), "duplicate mutation")
+        bad.update(extra)
     reason = "buffer_machine differs from "
     for name, image in bad.items():
         path = s.work / (name + ".arm64")
@@ -185,7 +188,11 @@ def bad_programs(s, phase="fields", programs=invalid_inputs):
     return refused
 
 
-def record_library(s, project, phase, whole=False):
+def complete(whole, symbol):
+    return whole if isinstance(whole, bool) else symbol in whole
+
+
+def record_library(s, project, phase, whole=False, fixed=False):
     app, kit, policy, built = s.component(project, phase, tag=phase + "lib")
     require(sha(policy) == sha(CLIENTS / (phase + ".policy")), "record policy differs from the retained version")
     manifest = json.loads((app / "pel.lib.json").read_bytes())
@@ -203,8 +210,8 @@ def record_library(s, project, phase, whole=False):
         report = json.loads((folder / "report.json").read_bytes())
         size = image.stat().st_size
         require(report["exact"] and not any(report[k] for k in ("given", "free", "open", "assumptions"))
-                and report["main_fixed"] is whole
-                and len([m for m in report.get("owner_spare", []) if m.startswith("main: free ")]) == int(not whole)
+                and report["main_fixed"] is (fixed or complete(whole, symbol))
+                and len([m for m in report.get("owner_spare", []) if m.startswith("main: free ")]) == int(not complete(whole, symbol))
                 and sha(image) == built["code"][symbol] and report["linked_bytes"] == size, "unbound record proof " + symbol)
         functions[symbol] = dict(bytes=size, proofs={p.stem: sha(p) for p in folder.glob("*.holproof")},
                                  bodies={p.stem: p.stat().st_size for p in folder.glob("*_body.holproof")})
@@ -248,7 +255,7 @@ def checked_record_proofs(root, data, phase, project, minimum, whole=False):
         wanted = {"buffer_machine_code", "buffer_installed", "buffer_keeps", "buffer_step", "buffer_made", "buffer_bytes",
                   "program_machine_code", "program_sized", "pel_main_unique"}
         outputs = entry["output"].split(",")
-        expected = {"pel_main_unique_" + x + ("_kept" if not whole and x.startswith("pel__field_") else "") for x in outputs}
+        expected = {"pel_main_unique_" + x + ("_kept" if not complete(whole, name) and x.startswith("pel__field_") else "") for x in outputs}
         require(entry["records"] and len(outputs) == sum(t.startswith("&mut ") for t in entry["parameters"])
                 and checked["verified"] is True and checked["target"] == entry["format"] == "pel-arm64-function-1"
                 and checked["policy_sha256"] == digest(canonical(entry)) and checked["function_sha256"] == data["code"][name]

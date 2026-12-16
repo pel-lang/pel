@@ -1128,7 +1128,7 @@ def owned_results(system, logs, label, operations, translations, c_cases, errors
 
 def systems_result(system, logs):
     phases = ["library", "registers", "portability", "conversions", "signed", "loops", "buffers", "wordbuf", "slices",
-              "paired", "packet", "ownership", "abstraction", "streams", "packages", "modules", "storage", "actors", "services", "files", "loans", "allocations", "generics", "owners", "layouts", "readers", "regions", "calls", "atomics", "codegen", "integer", "loop", "compose", "packed", "stores", "ranges", "bulk", "resize", "vector", "sequence", "reserve", "batch", "within", "homes", "handoff", "fields", "arenas"]
+              "paired", "packet", "ownership", "abstraction", "streams", "packages", "modules", "storage", "actors", "services", "files", "loans", "allocations", "generics", "owners", "layouts", "readers", "regions", "calls", "atomics", "codegen", "integer", "loop", "compose", "packed", "stores", "ranges", "bulk", "resize", "vector", "sequence", "reserve", "batch", "within", "homes", "handoff", "fields", "arenas", "vectors", "vecuse", "partitions", "units", "windows"]
     require(all(f"Passed {name} in " in logs and name in system for name in phases), "incomplete systems phases")
     reports = system["linux_receivers"]
     cases = set(system["linux"])
@@ -1346,6 +1346,10 @@ def systems_result(system, logs):
     handoff = handoff_results(system, logs)
     fields = runpy.run_path(str(ROOT / "hol/fieldcheck.py"))["release_fields"](ROOT, system, logs)
     arenas = runpy.run_path(str(ROOT / "hol/arenacheck.py"))["release_arenas"](ROOT, system, logs)
+    vectors = runpy.run_path(str(ROOT / "hol/veccheck.py"))["release_vectors"](ROOT, system, logs)
+    partitions = runpy.run_path(str(ROOT / "hol/modulecheck.py"))["release_partitions"](ROOT, system, logs)
+    units = runpy.run_path(str(ROOT / "hol/unitcheck.py"))["release_units"](ROOT, system, logs)
+    windows = runpy.run_path(str(ROOT / "hol/readcheck.py"))["release_windows"](ROOT, system, logs)
     readers = system["readers"]
     entry = {"program_contract", "program_sized", "program_traces", "linux_made", "linux_sized",
              "pel_main_unique", "pel_main_unique_out"}
@@ -1420,7 +1424,7 @@ def systems_result(system, logs):
                 roundtrip_bytes=modules["bytes_per_stream"], file_executions=file["executions"], file_proofs=disk["proofs"],
                 file_inferences=disk["inference_steps"], file_byte_cuts=file["byte_cuts"],
                 calls=calls, regions=regions, atomics=atomics, codegen=codegen, integer=integer, loop=loops_checked, compose=composed, packed=packed_reads,
-                stores=packed_writes, ranges=ranges, bulk=bulk, resize=resized, vector=vector, sequence=sequence, reserve=reserve, batch=batch, within=within, homes=homes, handoff=handoff, fields=fields, arenas=arenas,
+                stores=packed_writes, ranges=ranges, bulk=bulk, resize=resized, vector=vector, sequence=sequence, reserve=reserve, batch=batch, within=within, homes=homes, handoff=handoff, fields=fields, arenas=arenas, vectors=vectors, units=units, partitions=partitions, windows=windows,
                 stream_executions=readers["executions"], rejected_stream_translations=readers["translations"],
                 exports=exports, linked=linked, rejection_checks=sum("rejection" in r for r in system["commands"]),
                 recovery_cuts=system["storage"]["interruption_points"],
@@ -1583,7 +1587,7 @@ def access_performance(run, work, out, restored, tools, replay, wait_idle):
 
 
 def timed_stage(name):
-    return name in ("budget", "devloop", "toolbench", "scale", "editcheck") or name.startswith("confirm-")
+    return name in ("budget", "devloop", "modulebench", "snapshotbench", "toolbench", "scale", "editcheck") or name.startswith("confirm-")
 
 
 def release(out, work, kernel, serial, client_toolchain=None, scale=False, wait_idle=0):
@@ -1781,6 +1785,30 @@ def release(out, work, kernel, serial, client_toolchain=None, scale=False, wait_
             and len(loop["trials"]) == 3 and all(t["verify"]["steps"] > 0 for t in loop["trials"]),
             "development loop regression check is incomplete")
     result["devloop"] = dict(trials=len(loop["trials"]), budget=loop["budget"]["sha256"], median=loop["median"])
+    modules = work / "benchmarks/modules"
+    module_dir = work / "build/modulebench"
+    try:
+        run("modulebench", sys.executable, "-I", "-B", modules / "compare.py", module_dir,
+            "--bin", restored / "bin", "--jobs", "4", "--rounds", "3", "--replay", "all")
+    finally:
+        if (module_dir / "result.json").is_file():
+            shutil.copyfile(module_dir / "result.json", out / "modulebench.json")
+    measurement = json.loads((out / "modulebench.json").read_bytes())
+    require(measurement["tools"] == tools_used and measurement["replay_tools"] == replay_used,
+            "module benchmark did not test the installed tools")
+    result["modulebench"] = runpy.run_path(str(modules / "budget.py"))["assess"](measurement)
+    record()
+    editor = work / "benchmarks/editloop"
+    snapshots = work / "build/snapshotbench"
+    try:
+        run("snapshotbench", sys.executable, "-I", "-B", editor / "defaults.py", snapshots,
+            "--before", restored / "bin", "--after", restored / "bin", "--jobs", "4", *pause)
+    finally:
+        if (snapshots / "result.json").is_file():
+            shutil.copyfile(snapshots / "result.json", out / "snapshotbench.json")
+    evidence = json.loads((out / "snapshotbench.json").read_bytes())
+    result["snapshotbench"] = runpy.run_path(str(editor / "budget.py"))["assess"](evidence, tools_used)
+    record()
     checksums = measured("cachecheck", cache_dir, "--compact")
     require(checksums["replay_tools"] == replay_used and len(checksums["diagnostics"]) >= 6
             and set(checksums["proof_options"]) == {"PEL_COMPUTE", "PEL_COUNT", "PEL_ARITH_MEMO", "PEL_MEMO_MB"}

@@ -1,0 +1,3 @@
+opaque spec fn tail_part<A>(s: Seq<A>, cut: nat) -> Seq<A> {
+    s.sub(cut, s.len())
+}

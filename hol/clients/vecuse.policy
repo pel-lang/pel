@@ -1,0 +1,339 @@
+{
+  "format": "pel-library-1",
+  "abi": "arm64-records-1",
+  "name": "vecuse",
+  "exports": {
+    "vecuse_exchange64": {
+      "format": "pel-arm64-function-1",
+      "output": "pel__record_3_0_9_WordStack_w_5_stack,pel__field_0_0_stack,previous",
+      "parameters": [
+        "&mut [u64]",
+        "&mut [u64]",
+        "usize",
+        "usize",
+        "&mut [u64]"
+      ],
+      "records": [
+        {
+          "name": "WordStack",
+          "position": 0,
+          "parameter": 0,
+          "words": 3,
+          "fields": [
+            {
+              "name": "stack",
+              "type": "own [u64]",
+              "word": 0
+            }
+          ]
+        }
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "9f292abf0ebdce2f4dbac4e83451ce09b24e7325b7bf2bc5575dbf02b6717112",
+      "theorem_sha256": {
+        "buffer_bytes": "d7902d140031029846b51177848decfbceb801363134e14826c1ce4cd36b7808",
+        "buffer_compiled": "9f53fbfa4e58b38e822f8517c4f539ed515f7f18b7e1cdfac7245c65f115316c",
+        "buffer_fine": "daa76c3127e7ea547fa28104e2e22f442ddceee9c6527701e4c9e06f59b19b14",
+        "buffer_installed": "831241a25e9c145cd56f4895af862287152e271721e2221af8ea5255ff0d04e5",
+        "buffer_keeps": "8435f85ef4339c705155812e2e855f2c7d30d210c4cebaafc2a96e5c7bc1f5b3",
+        "buffer_machine_code": "697acd7f02beb365f872d110fe91c1d9aceff96b6be300ec671999982f5879cc",
+        "buffer_made": "14fa6c971122afce58b6981845847c18c10b19c387c5632e9b2acb573fdb9598",
+        "buffer_sized": "3e1aa4c809731bb7073ed7ed6402c157fa5a5cf08b2c952dfaf0a57bdba0850f",
+        "buffer_step": "fc9d7ed6651a234c6d00d74b81f8d9742d29deec0db338f8cf685d8f9b68b7e8",
+        "pel_main_unique": "f1c5030e8ba71ed276901dd244d3de056c647bf027a88c4aed27d4bf63cc333d",
+        "pel_main_unique_pel__field_0_0_stack_kept": "bb21955ce3f4cc891cd3132f47457f89d0075083d02987c91642a431228e6331",
+        "pel_main_unique_pel__record_3_0_9_WordStack_w_5_stack": "96058af29b9365431b750a04ab785b7653927bd40d52825cc0ad08264bd46d5d",
+        "pel_main_unique_previous": "6c4a41ee5c4b96c2abd6604b02e5a42d970f33e17797cf13eb61cb6691107b41",
+        "program_machine_code": "606df17527556f1a69f8bcfcbe79fc80995feaf9f04dbb61b5d77df074d720b2",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "64287aa46ae1ef634c619ce770719cb7844c355b8d094307616bfd9e5c73e79d",
+      "stack_bytes": 240,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (\\x5. (\\x6. (\\x7. (\\x8. ((x8 = (sq_at x5 1)) /\\ (((sq_at x5 1) = (sq_at x0 1)) /\\ (((x2 < (sq_at x5 1)) ==> (((sq_sub x6 0 (sq_at x5 1)) = (sq_put (sq_sub x1 0 (sq_at x0 1)) x2 x3)) /\\ ((sq_at x7 0) = (sq_at (sq_sub x1 0 (sq_at x0 1)) x2)))) /\\ ((((sq_at x5 1) <= x2) ==> (((sq_sub x6 0 (sq_at x5 1)) = (sq_sub x1 0 (sq_at x0 1))) /\\ (x7 = x4))) /\\ ((!x9. ((((sq_at x5 1) <= x9) /\\ (x9 < (sq_len x1))) ==> ((sq_at x6 x9) = (sq_at x1 x9)))) /\\ (((sq_at x5 0) = (sq_at x0 0)) /\\ (((sq_at x5 2) = (sq_at x0 2)) /\\ ((sq_at x5 1) <= (sq_at x5 2))))))))))))))))))",
+        "pel_main_requires": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (((sq_len x0) = 3) /\\ (((sq_at x0 2) = (sq_len x1)) /\\ (((sq_at x0 1) <= (sq_at x0 2)) /\\ ((x3 < 18446744073709551616) /\\ ((sq_len x4) = 1))))))))))"
+      }
+    },
+    "vecuse_exchange8": {
+      "format": "pel-arm64-function-1",
+      "output": "pel__record_3_0_9_ByteStack_b_5_stack,pel__field_0_0_stack,previous",
+      "parameters": [
+        "&mut [u64]",
+        "&mut [u8]",
+        "usize",
+        "usize",
+        "&mut [u8]"
+      ],
+      "records": [
+        {
+          "name": "ByteStack",
+          "position": 0,
+          "parameter": 0,
+          "words": 3,
+          "fields": [
+            {
+              "name": "stack",
+              "type": "own [u8]",
+              "word": 0
+            }
+          ]
+        }
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "9bb9fef690b87a560862a24fd0cc6cb198ad49d2e967e5e3a003eca76435bc1e",
+      "theorem_sha256": {
+        "buffer_bytes": "d7902d140031029846b51177848decfbceb801363134e14826c1ce4cd36b7808",
+        "buffer_compiled": "9f53fbfa4e58b38e822f8517c4f539ed515f7f18b7e1cdfac7245c65f115316c",
+        "buffer_fine": "daa76c3127e7ea547fa28104e2e22f442ddceee9c6527701e4c9e06f59b19b14",
+        "buffer_installed": "831241a25e9c145cd56f4895af862287152e271721e2221af8ea5255ff0d04e5",
+        "buffer_keeps": "8435f85ef4339c705155812e2e855f2c7d30d210c4cebaafc2a96e5c7bc1f5b3",
+        "buffer_machine_code": "08d0d05c2f207212dd17b0f7cec458d12ebcede2c7dfb72a7f0c03e5bbd32e1e",
+        "buffer_made": "14fa6c971122afce58b6981845847c18c10b19c387c5632e9b2acb573fdb9598",
+        "buffer_sized": "3e1aa4c809731bb7073ed7ed6402c157fa5a5cf08b2c952dfaf0a57bdba0850f",
+        "buffer_step": "fc9d7ed6651a234c6d00d74b81f8d9742d29deec0db338f8cf685d8f9b68b7e8",
+        "pel_main_unique": "f1c5030e8ba71ed276901dd244d3de056c647bf027a88c4aed27d4bf63cc333d",
+        "pel_main_unique_pel__field_0_0_stack_kept": "bb21955ce3f4cc891cd3132f47457f89d0075083d02987c91642a431228e6331",
+        "pel_main_unique_pel__record_3_0_9_ByteStack_b_5_stack": "96058af29b9365431b750a04ab785b7653927bd40d52825cc0ad08264bd46d5d",
+        "pel_main_unique_previous": "6c4a41ee5c4b96c2abd6604b02e5a42d970f33e17797cf13eb61cb6691107b41",
+        "program_machine_code": "c2938af8858d0202caa11cb630058ee97bdd9ea51fb52f456b4e54ce101b519b",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "bcda2dcfbb8ecac8345d850c5917f7c122e52c0f9b92d5dd95d0987399d72f21",
+      "stack_bytes": 240,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (\\x5. (\\x6. (\\x7. (\\x8. ((x8 = (sq_at x5 1)) /\\ (((sq_at x5 1) = (sq_at x0 1)) /\\ (((x2 < (sq_at x5 1)) ==> (((sq_sub x6 0 (sq_at x5 1)) = (sq_put (sq_sub x1 0 (sq_at x0 1)) x2 x3)) /\\ ((sq_at x7 0) = (sq_at (sq_sub x1 0 (sq_at x0 1)) x2)))) /\\ ((((sq_at x5 1) <= x2) ==> (((sq_sub x6 0 (sq_at x5 1)) = (sq_sub x1 0 (sq_at x0 1))) /\\ (x7 = x4))) /\\ ((!x9. ((((sq_at x5 1) <= x9) /\\ (x9 < (sq_len x1))) ==> ((sq_at x6 x9) = (sq_at x1 x9)))) /\\ (((sq_at x5 0) = (sq_at x0 0)) /\\ (((sq_at x5 2) = (sq_at x0 2)) /\\ ((sq_at x5 1) <= (sq_at x5 2))))))))))))))))))",
+        "pel_main_requires": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (((sq_len x0) = 3) /\\ (((sq_at x0 2) = (sq_len x1)) /\\ (((sq_at x0 1) <= (sq_at x0 2)) /\\ ((x3 < 256) /\\ ((sq_len x4) = 1))))))))))"
+      }
+    },
+    "vecuse_grow_push64": {
+      "format": "pel-arm64-function-1",
+      "output": "pel__record_3_0_11_PelArenaU64_w_7_storage,pel__field_0_0_storage",
+      "parameters": [
+        "&mut [u64]",
+        "&mut [u64]",
+        "usize",
+        "usize",
+        "usize"
+      ],
+      "records": [
+        {
+          "name": "PelArenaU64",
+          "position": 0,
+          "parameter": 0,
+          "words": 3,
+          "fields": [
+            {
+              "name": "storage",
+              "type": "own [u64]",
+              "word": 0
+            }
+          ]
+        }
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "ea445e41b00294230f65476fe0e4e5c72334716ed82de57d8291bf73662d21ec",
+      "theorem_sha256": {
+        "buffer_bytes": "c910e081395dfdf4ce21394727d488952b7491401a0a578a61626f555ccda92c",
+        "buffer_compiled": "b63c1d8700828f9cf65a1bc3e6b1cb6bc7c53c93ba8bbc42ebc6f8592c4bce5c",
+        "buffer_fine": "daa76c3127e7ea547fa28104e2e22f442ddceee9c6527701e4c9e06f59b19b14",
+        "buffer_installed": "dc52eb80e27273b367f241cd8ed58c0220a51173cd0eb177057d8fcceab8b0a4",
+        "buffer_keeps": "8435f85ef4339c705155812e2e855f2c7d30d210c4cebaafc2a96e5c7bc1f5b3",
+        "buffer_machine_code": "fd657dd1936bb261a6c2384d9e2331e8aa7b89e3ab2d09bf44cc4f5e51ef58b1",
+        "buffer_made": "14fa6c971122afce58b6981845847c18c10b19c387c5632e9b2acb573fdb9598",
+        "buffer_sized": "3e1aa4c809731bb7073ed7ed6402c157fa5a5cf08b2c952dfaf0a57bdba0850f",
+        "buffer_step": "1af279a14c8f5d876da1ee887b8f4f73246d483687f88211daaf7d77d794f36e",
+        "pel_main_unique": "4497db519a0b5c81980348f476134fbc58e77b0aa209527e0fc865786e5f3f8d",
+        "pel_main_unique_pel__field_0_0_storage": "afa40555c3f648134054878288e2139a47067789a39e49dae5017812eba28e5e",
+        "pel_main_unique_pel__record_3_0_11_PelArenaU64_w_7_storage": "475c339f4c4b947dc050b6f95c2a9e011ae68b74711a68fd4b5ab36d872344a8",
+        "program_machine_code": "b98f20e77c0ce052bb68dd559acc0a572f5f52f09e7311aa33d1e019f94e6779",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "29b1b482ddc874c7b6adf2c638e7cfbfa163fbe3e7a64ffbf745cf00e428466f",
+      "stack_bytes": 320,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (\\x5. (\\x6. (\\x7. (((((x2 + x3) = (sq_at x0 1)) /\\ ((sq_at x0 1) < (sq_at x5 2))) ==> ((x7 = (x2 + 1)) /\\ ((sq_at x5 1) = ((sq_at x0 1) + 1)))) /\\ (((((x2 + x3) < (sq_at x0 1)) /\\ (((sq_at x0 1) + x3) < (sq_at x5 2))) ==> ((x7 = ((sq_at x0 1) + 1)) /\\ ((sq_at x5 1) = (((sq_at x0 1) + x3) + 1)))) /\\ (((((x2 + x3) = (sq_at x0 1)) /\\ ((sq_at x0 1) = (sq_at x5 2))) ==> (x7 = 0)) /\\ (((((x2 + x3) < (sq_at x0 1)) /\\ ((sq_at x5 2) <= ((sq_at x0 1) + x3))) ==> (x7 = 0)) /\\ (((x7 = 0) ==> (((sq_at x5 1) = (sq_at x0 1)) /\\ (!x8. (((0 <= x8) /\\ (x8 < (sq_at x5 2))) ==> ((sq_at x6 x8) = (sq_at x1 x8)))))) /\\ ((((0 < x7) /\\ ((DIFF (sq_at x5 1) 1) < (sq_at x5 2))) ==> ((sq_at x6 (DIFF (sq_at x5 1) 1)) = x4)) /\\ ((!x8. (((0 <= x8) /\\ (x8 < (sq_at x5 2))) ==> (((x8 < (sq_at x0 1)) \\/ ((sq_at x5 1) <= x8)) ==> ((sq_at x6 x8) = (sq_at x1 x8))))) /\\ ((!x8. (((0 <= x8) /\\ (x8 < (sq_at x5 2))) ==> (((((sq_at x0 1) <= x8) /\\ ((x8 + 1) < (sq_at x5 1))) /\\ ((x2 + (DIFF x8 (sq_at x0 1))) < (sq_at x5 2))) ==> ((sq_at x6 x8) = (sq_at x1 (x2 + (DIFF x8 (sq_at x0 1)))))))) /\\ (((sq_at x5 0) = (sq_at x0 0)) /\\ (((sq_at x5 2) = (sq_at x0 2)) /\\ ((sq_at x5 1) <= (sq_at x5 2))))))))))))))))))))",
+        "pel_main_requires": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (((sq_len x0) = 3) /\\ (((sq_at x0 2) = (sq_len x1)) /\\ (((sq_at x0 1) <= (sq_at x0 2)) /\\ ((x4 < 18446744073709551616) /\\ ((x2 + x3) <= (sq_at x0 1)))))))))))"
+      }
+    },
+    "vecuse_grow_push8": {
+      "format": "pel-arm64-function-1",
+      "output": "pel__record_3_0_10_PelArenaU8_b_7_storage,pel__field_0_0_storage",
+      "parameters": [
+        "&mut [u64]",
+        "&mut [u8]",
+        "usize",
+        "usize",
+        "usize"
+      ],
+      "records": [
+        {
+          "name": "PelArenaU8",
+          "position": 0,
+          "parameter": 0,
+          "words": 3,
+          "fields": [
+            {
+              "name": "storage",
+              "type": "own [u8]",
+              "word": 0
+            }
+          ]
+        }
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "05f2bbe393480b4512ff19a068aa88131aa1388ef6fb139c63fa37294d575805",
+      "theorem_sha256": {
+        "buffer_bytes": "c910e081395dfdf4ce21394727d488952b7491401a0a578a61626f555ccda92c",
+        "buffer_compiled": "b63c1d8700828f9cf65a1bc3e6b1cb6bc7c53c93ba8bbc42ebc6f8592c4bce5c",
+        "buffer_fine": "daa76c3127e7ea547fa28104e2e22f442ddceee9c6527701e4c9e06f59b19b14",
+        "buffer_installed": "dc52eb80e27273b367f241cd8ed58c0220a51173cd0eb177057d8fcceab8b0a4",
+        "buffer_keeps": "8435f85ef4339c705155812e2e855f2c7d30d210c4cebaafc2a96e5c7bc1f5b3",
+        "buffer_machine_code": "a5377a538005db5b75d8e0d8b6c412105ec69a1d8753b39ab111997f80e2de84",
+        "buffer_made": "14fa6c971122afce58b6981845847c18c10b19c387c5632e9b2acb573fdb9598",
+        "buffer_sized": "3e1aa4c809731bb7073ed7ed6402c157fa5a5cf08b2c952dfaf0a57bdba0850f",
+        "buffer_step": "1af279a14c8f5d876da1ee887b8f4f73246d483687f88211daaf7d77d794f36e",
+        "pel_main_unique": "4497db519a0b5c81980348f476134fbc58e77b0aa209527e0fc865786e5f3f8d",
+        "pel_main_unique_pel__field_0_0_storage": "afa40555c3f648134054878288e2139a47067789a39e49dae5017812eba28e5e",
+        "pel_main_unique_pel__record_3_0_10_PelArenaU8_b_7_storage": "475c339f4c4b947dc050b6f95c2a9e011ae68b74711a68fd4b5ab36d872344a8",
+        "program_machine_code": "4aadd68754fee5ea50fd9b7dbe3e927ff9ba5a6b47df907dddd7e2cc08da319f",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "16121b22c568976de4baa11ed95b122825be6036d67eb4817890fd1d7329770f",
+      "stack_bytes": 320,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (\\x5. (\\x6. (\\x7. (((((x2 + x3) = (sq_at x0 1)) /\\ ((sq_at x0 1) < (sq_at x5 2))) ==> ((x7 = (x2 + 1)) /\\ ((sq_at x5 1) = ((sq_at x0 1) + 1)))) /\\ (((((x2 + x3) < (sq_at x0 1)) /\\ (((sq_at x0 1) + x3) < (sq_at x5 2))) ==> ((x7 = ((sq_at x0 1) + 1)) /\\ ((sq_at x5 1) = (((sq_at x0 1) + x3) + 1)))) /\\ (((((x2 + x3) = (sq_at x0 1)) /\\ ((sq_at x0 1) = (sq_at x5 2))) ==> (x7 = 0)) /\\ (((((x2 + x3) < (sq_at x0 1)) /\\ ((sq_at x5 2) <= ((sq_at x0 1) + x3))) ==> (x7 = 0)) /\\ (((x7 = 0) ==> (((sq_at x5 1) = (sq_at x0 1)) /\\ (!x8. (((0 <= x8) /\\ (x8 < (sq_at x5 2))) ==> ((sq_at x6 x8) = (sq_at x1 x8)))))) /\\ ((((0 < x7) /\\ ((DIFF (sq_at x5 1) 1) < (sq_at x5 2))) ==> ((sq_at x6 (DIFF (sq_at x5 1) 1)) = x4)) /\\ ((!x8. (((0 <= x8) /\\ (x8 < (sq_at x5 2))) ==> (((x8 < (sq_at x0 1)) \\/ ((sq_at x5 1) <= x8)) ==> ((sq_at x6 x8) = (sq_at x1 x8))))) /\\ ((!x8. (((0 <= x8) /\\ (x8 < (sq_at x5 2))) ==> (((((sq_at x0 1) <= x8) /\\ ((x8 + 1) < (sq_at x5 1))) /\\ ((x2 + (DIFF x8 (sq_at x0 1))) < (sq_at x5 2))) ==> ((sq_at x6 x8) = (sq_at x1 (x2 + (DIFF x8 (sq_at x0 1)))))))) /\\ (((sq_at x5 0) = (sq_at x0 0)) /\\ (((sq_at x5 2) = (sq_at x0 2)) /\\ ((sq_at x5 1) <= (sq_at x5 2))))))))))))))))))))",
+        "pel_main_requires": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (((sq_len x0) = 3) /\\ (((sq_at x0 2) = (sq_len x1)) /\\ (((sq_at x0 1) <= (sq_at x0 2)) /\\ ((x4 < 256) /\\ ((x2 + x3) <= (sq_at x0 1)))))))))))"
+      }
+    },
+    "vecuse_replace64": {
+      "format": "pel-arm64-function-1",
+      "output": "pel__record_3_0_9_WordStack_w_5_stack,pel__field_0_0_stack,previous",
+      "parameters": [
+        "&mut [u64]",
+        "&mut [u64]",
+        "usize",
+        "&mut [u64]"
+      ],
+      "records": [
+        {
+          "name": "WordStack",
+          "position": 0,
+          "parameter": 0,
+          "words": 3,
+          "fields": [
+            {
+              "name": "stack",
+              "type": "own [u64]",
+              "word": 0
+            }
+          ]
+        }
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "f1a9cd761f4a88026b32fd2f59b8d2e646ed3d80cdd1ce69a518706d3fb65f56",
+      "theorem_sha256": {
+        "buffer_bytes": "c910e081395dfdf4ce21394727d488952b7491401a0a578a61626f555ccda92c",
+        "buffer_compiled": "b63c1d8700828f9cf65a1bc3e6b1cb6bc7c53c93ba8bbc42ebc6f8592c4bce5c",
+        "buffer_fine": "daa76c3127e7ea547fa28104e2e22f442ddceee9c6527701e4c9e06f59b19b14",
+        "buffer_installed": "dc52eb80e27273b367f241cd8ed58c0220a51173cd0eb177057d8fcceab8b0a4",
+        "buffer_keeps": "8435f85ef4339c705155812e2e855f2c7d30d210c4cebaafc2a96e5c7bc1f5b3",
+        "buffer_machine_code": "636ed1c71dbbc66b2f916eeba8804423e4ea9c49e0de80f36e2df9f27fdac1af",
+        "buffer_made": "14fa6c971122afce58b6981845847c18c10b19c387c5632e9b2acb573fdb9598",
+        "buffer_sized": "3e1aa4c809731bb7073ed7ed6402c157fa5a5cf08b2c952dfaf0a57bdba0850f",
+        "buffer_step": "1af279a14c8f5d876da1ee887b8f4f73246d483687f88211daaf7d77d794f36e",
+        "pel_main_unique": "f59433282bc349724b4ccac2c0165f04e70004ced5a95f9794a8a2f5ba5ce94a",
+        "pel_main_unique_pel__field_0_0_stack_kept": "31f4334599f498d241ac1d99ba4b37e29d4779c1f9ef50b430f80e82aa12486d",
+        "pel_main_unique_pel__record_3_0_9_WordStack_w_5_stack": "22294d2205c132757d27e61250aa5fd94e7720f6b867416cbdf4f63c9a6ea587",
+        "pel_main_unique_previous": "2fa45f5618ab99a7870ebd0ae035ad9e5b9139c34ff462946737647206c5d196",
+        "program_machine_code": "4d67d465ae88b8a837a818757a40adef68d146554a49feecc90f44ee4a7f56a0",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "7bb7cb22540490820826a5d9555c6008123ca15cb390e349fff7fc09ecfb2ed2",
+      "stack_bytes": 240,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (\\x5. (\\x6. (\\x7. ((x7 = (sq_at x4 1)) /\\ (((sq_at x4 1) = (sq_at x0 1)) /\\ (((0 < (sq_at x4 1)) ==> (((sq_at x6 0) = (sq_at (sq_sub x1 0 (sq_at x0 1)) (DIFF (sq_at x4 1) 1))) /\\ ((sq_sub x5 0 (sq_at x4 1)) = (sq_push (sq_sub (sq_sub x1 0 (sq_at x0 1)) 0 (DIFF (sq_at x4 1) 1)) x2)))) /\\ ((((sq_at x4 1) = 0) ==> ((x6 = x3) /\\ ((sq_sub x5 0 (sq_at x4 1)) = (sq_sub x1 0 (sq_at x0 1))))) /\\ ((!x8. ((((sq_at x4 1) <= x8) /\\ (x8 < (sq_len x1))) ==> ((sq_at x5 x8) = (sq_at x1 x8)))) /\\ (((sq_at x4 0) = (sq_at x0 0)) /\\ (((sq_at x4 2) = (sq_at x0 2)) /\\ ((sq_at x4 1) <= (sq_at x4 2)))))))))))))))))",
+        "pel_main_requires": "(\\x0. (\\x1. (\\x2. (\\x3. (((sq_len x0) = 3) /\\ (((sq_at x0 2) = (sq_len x1)) /\\ (((sq_at x0 1) <= (sq_at x0 2)) /\\ ((x2 < 18446744073709551616) /\\ ((sq_len x3) = 1)))))))))"
+      }
+    },
+    "vecuse_replace8": {
+      "format": "pel-arm64-function-1",
+      "output": "pel__record_3_0_9_ByteStack_b_5_stack,pel__field_0_0_stack,previous",
+      "parameters": [
+        "&mut [u64]",
+        "&mut [u8]",
+        "usize",
+        "&mut [u8]"
+      ],
+      "records": [
+        {
+          "name": "ByteStack",
+          "position": 0,
+          "parameter": 0,
+          "words": 3,
+          "fields": [
+            {
+              "name": "stack",
+              "type": "own [u8]",
+              "word": 0
+            }
+          ]
+        }
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "869a83a8d8e1a0a65cb4ebf2e303e72544c97c6207ff08a4ea012fbff7ab80a0",
+      "theorem_sha256": {
+        "buffer_bytes": "c910e081395dfdf4ce21394727d488952b7491401a0a578a61626f555ccda92c",
+        "buffer_compiled": "b63c1d8700828f9cf65a1bc3e6b1cb6bc7c53c93ba8bbc42ebc6f8592c4bce5c",
+        "buffer_fine": "daa76c3127e7ea547fa28104e2e22f442ddceee9c6527701e4c9e06f59b19b14",
+        "buffer_installed": "dc52eb80e27273b367f241cd8ed58c0220a51173cd0eb177057d8fcceab8b0a4",
+        "buffer_keeps": "8435f85ef4339c705155812e2e855f2c7d30d210c4cebaafc2a96e5c7bc1f5b3",
+        "buffer_machine_code": "fa01ff4152a644fbf71bb66c20c87ea0f0d1542b541a037f2d7d1c5f77c4ee02",
+        "buffer_made": "14fa6c971122afce58b6981845847c18c10b19c387c5632e9b2acb573fdb9598",
+        "buffer_sized": "3e1aa4c809731bb7073ed7ed6402c157fa5a5cf08b2c952dfaf0a57bdba0850f",
+        "buffer_step": "1af279a14c8f5d876da1ee887b8f4f73246d483687f88211daaf7d77d794f36e",
+        "pel_main_unique": "f59433282bc349724b4ccac2c0165f04e70004ced5a95f9794a8a2f5ba5ce94a",
+        "pel_main_unique_pel__field_0_0_stack_kept": "31f4334599f498d241ac1d99ba4b37e29d4779c1f9ef50b430f80e82aa12486d",
+        "pel_main_unique_pel__record_3_0_9_ByteStack_b_5_stack": "22294d2205c132757d27e61250aa5fd94e7720f6b867416cbdf4f63c9a6ea587",
+        "pel_main_unique_previous": "2fa45f5618ab99a7870ebd0ae035ad9e5b9139c34ff462946737647206c5d196",
+        "program_machine_code": "b878750e00234108a3550c7e1cd67c7e3583fc406f6d19a598f8ca5cf83cf872",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "f4d20fb3d52fb94618304b60397b3499c571772266368fee961acd6a34eb5469",
+      "stack_bytes": 240,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (\\x5. (\\x6. (\\x7. ((x7 = (sq_at x4 1)) /\\ (((sq_at x4 1) = (sq_at x0 1)) /\\ (((0 < (sq_at x4 1)) ==> (((sq_at x6 0) = (sq_at (sq_sub x1 0 (sq_at x0 1)) (DIFF (sq_at x4 1) 1))) /\\ ((sq_sub x5 0 (sq_at x4 1)) = (sq_push (sq_sub (sq_sub x1 0 (sq_at x0 1)) 0 (DIFF (sq_at x4 1) 1)) x2)))) /\\ ((((sq_at x4 1) = 0) ==> ((x6 = x3) /\\ ((sq_sub x5 0 (sq_at x4 1)) = (sq_sub x1 0 (sq_at x0 1))))) /\\ ((!x8. ((((sq_at x4 1) <= x8) /\\ (x8 < (sq_len x1))) ==> ((sq_at x5 x8) = (sq_at x1 x8)))) /\\ (((sq_at x4 0) = (sq_at x0 0)) /\\ (((sq_at x4 2) = (sq_at x0 2)) /\\ ((sq_at x4 1) <= (sq_at x4 2)))))))))))))))))",
+        "pel_main_requires": "(\\x0. (\\x1. (\\x2. (\\x3. (((sq_len x0) = 3) /\\ (((sq_at x0 2) = (sq_len x1)) /\\ (((sq_at x0 1) <= (sq_at x0 2)) /\\ ((x2 < 256) /\\ ((sq_len x3) = 1)))))))))"
+      }
+    }
+  }
+}

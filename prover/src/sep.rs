@@ -23,10 +23,18 @@ pub(super) fn tri_parts(t: &Term) -> Option<(Term, Term, Term)> {
     Some((a[0].clone(), b[0].clone(), b[4].clone()))
 }
 
+pub(super) fn read_bound(t: &Term) -> Option<Term> {
+    let (h, a) = strip_app(t);
+    (is_const(&h, "rtri") && a.len() == 4).then(|| a[1].clone())
+}
+
 pub(super) fn tri_args(t: &Term) -> Option<(Option<(Term, Term)>, Vec<Term>)> {
     let (h, a) = strip_app(t);
     if is_const(&h, "tri") && a.len() == 3 {
         return Some((None, a));
+    }
+    if is_const(&h, "rtri") && a.len() == 4 {
+        return Some((None, vec![a[0].clone(), a[2].clone(), a[3].clone()]));
     }
     if is_const(&h, "tro") && a.len() == 5 {
         return Some((Some((a[1].clone(), a[2].clone())), vec![a[0].clone(), a[3].clone(), a[4].clone()]));
@@ -231,6 +239,93 @@ impl Context {
         let rule = std::rc::Rc::new(Instruction { source: source.clone(), vars, body, prems, concl, open });
         self.instructions.borrow_mut().insert(name.into(), rule.clone());
         Ok(rule)
+    }
+
+    fn bound_rule(&self, g: &Goal, name: &str, source: &Thm, args: &[Arg]) -> Option<(Thm, Vec<Term>)> {
+        if !source.hyps().is_empty() || g.concl.has_redex() {
+            return None;
+        }
+        let rule = self.instruction(name, source).ok()?;
+        let open = rule.open.as_ref()?;
+        if args.len() > rule.vars.len() {
+            return None;
+        }
+        let mut m = Match::default();
+        if !args.is_empty() {
+            let context = g.free();
+            for (v, a) in rule.vars.iter().zip(args) {
+                let Arg::Str(text) = a else { return None };
+                let t = self.parse_bound(text, &context, None).ok()?;
+                if t.ty() != v.ty() {
+                    return None;
+                }
+                m.terms.push((v.clone(), t));
+            }
+        }
+        if !match_term(&rule.concl, &g.concl, &rule.vars, &mut vec![], &mut m)
+            || rule.vars.iter().any(|v| m.get(v).is_none()) {
+            return None;
+        }
+        let th = m.instantiate(&open.theorem).ok()?;
+        if th.concl() != &g.concl || th.hyps().len() != open.order.len() {
+            return None;
+        }
+        let goals = open.order.iter().map(|&i| th.hyps()[i].clone()).collect();
+        Some((th, goals))
+    }
+
+    pub(super) fn apply_named(&self, g: &Goal, name: &str, args: &[Arg], k: Next) -> Res<Thm> {
+        self.apply_source(g, name, self.lookup(g, name)?, args, k)
+    }
+
+    pub(super) fn abi_temp(&self, g: &Goal, reg: &str, k: Next) -> Res<Thm> {
+        let d: u8 = reg.parse().map_err(|_| "expected a register number")?;
+        if !matches!(d, 0..=15 | 64..=191) || reg != d.to_string() {
+            return Err("expected a temporary register".into());
+        }
+        let name = format!("#abi_temp_{d}");
+        let saved = self.proof.borrow().as_ref().and_then(|p| p.temporary.get(&d)).cloned();
+        let rule = match saved {
+            Some(th) => th,
+            None => {
+                let concl = term(&format!("!S k r v. abi_on S k r ==> abi_on S (UPDATE k {d} v) r"))?;
+                let target = Goal { concl, asms: Assumptions::default() };
+                let proof = r#"intro; apply abi_on_put
+                    { right; right; simp [clob_def] }
+                    { apply abi_on_mono "S" { assumption } { intro; left; assumption } }"#;
+                let th = self.run(&target, &parsed(proof)?.commands)?;
+                if !th.hyps().is_empty() || th.concl() != &target.concl {
+                    return Err("invalid register preservation rule".into());
+                }
+                let th = pel_hol::trace::seal(&th)?;
+                if let Some(cache) = self.proof.borrow_mut().as_mut() {
+                    cache.temporary.insert(d, th.clone());
+                }
+                th
+            }
+        };
+        self.apply_source(g, &name, rule, &[], k)
+    }
+
+    fn apply_source(&self, g: &Goal, name: &str, source: Thm, args: &[Arg], k: Next) -> Res<Thm> {
+        if crate::request::search().open {
+            if let Some((mut th, goals)) = self.bound_rule(g, name, &source, args) {
+                crate::stats::count("bound rule");
+                for premise in goals {
+                    let got = if premise.has_redex() {
+                        let beta = beta_norm(&premise)?;
+                        let got = self.conj_goals(g, &rhs(&beta)?, k)?;
+                        Thm::eq_mp(&sym(&beta)?, &got)?
+                    } else {
+                        self.conj_goals(g, &premise, k)?
+                    };
+                    th = prove_hyp(&got, &th)?;
+                }
+                return Thm::eq_mp(&Thm::refl(&g.concl)?, &th);
+            }
+        }
+        let th = self.special(g, source, args)?;
+        self.apply(g, &th, false, k)
     }
 
     pub(super) fn apply_some(&self, g: &Goal, name: &str, k: Next) -> Res<Thm> {
@@ -960,6 +1055,10 @@ impl Context {
         if tri_parts(a).is_some() {
             return self.sx(&g.to(a), defs, false, k);
         }
+        if super::sepdrive::guarded() && has_const(a, "rlive") && !has_const(a, "rtri") {
+            return self.lscript(g, a, "intro; unfold [rlive_def]; simp []; diffs; arith")
+                .map_err(|e| format!("cannot prove a permitted read at {}: {}: {e}", show(pc), show(a)));
+        }
         if let Some((c, b)) = dest_binary("==>", a) {
             if tri_parts(&b).is_some() {
                 let names: Vec<String> = ["UPDATE_def", "flag_not", "flag_zero", "flag_inv", "flag_two", "flag_none", "flag_one"].iter().filter(|n| **n == "UPDATE_def" || self.thms.contains_key(**n)).map(|n| n.to_string()).collect();
@@ -1581,6 +1680,37 @@ fn mentions_at(t: &Term, sq: &Term, v: &Term) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn specialized_rules_retain_the_requested_existential_binders() -> Res<()> {
+        let context = Context::new()?;
+        let a = term("?a:bool. a = a")?;
+        let t = term("T")?;
+        let proof = disch(&t, &exists(&a, &t, &Thm::refl(&t)?)?)?;
+        let goal = Goal { asms: Default::default(), concl: term("?requested:bool. requested = requested")? };
+        crate::request::begin([("PEL_OPEN_RULES".into(), Some("1".into()))].into());
+        let applied = context.apply_source(&goal, "witness", proof, &[], &mut |sub| {
+            assert_eq!(sub.concl, t);
+            truth()
+        });
+        crate::request::finish();
+        let applied = applied?;
+        assert!(applied.hyps().is_empty());
+        assert_eq!(crate::syntax::show(applied.concl()), crate::syntax::show(&goal.concl));
+        assert!(context.instructions.borrow().contains_key("witness"));
+        Ok(())
+    }
+
+    #[test]
+    fn temporary_registers_exclude_preserved_and_special_slots() -> Res<()> {
+        let context = Context::new()?;
+        let goal = Goal { asms: Default::default(), concl: term("T")? };
+        for reg in ["16", "19", "29", "30", "31", "63", "192", "255", "256", "+2", "02", "1 x"] {
+            let result = context.abi_temp(&goal, reg, &mut |_| panic!());
+            assert!(matches!(result, Err(ref e) if e.starts_with("expected a ")), "{reg}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn word_subtraction_requires_both_bounds_in_the_current_goal() -> Res<()> {

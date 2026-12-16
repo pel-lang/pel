@@ -386,15 +386,17 @@ impl Parser<'_> {
     }
 
     pub fn parse_term(&mut self, context: &[Term], want: Option<&Type>) -> Res<Term> {
+        self.with_bindings(context, want, None)
+    }
+
+    fn with_bindings(&mut self, context: &[Term], want: Option<&Type>, bindings: Option<&mut Bindings>) -> Res<Term> {
         pel_hol::thm::logic("T")?;
         let line = self.line();
         let pre = self.term(0)?;
-        let mut inf = Infer::default();
-        for v in context {
-            if let Kind::Var(n) = v.kind() {
-                inf.free.insert(n.to_string(), v.ty().clone());
-            }
+        if let Some(out) = bindings {
+            out.collect(&pre, context);
         }
+        let mut inf = Infer { context, ..Infer::default() };
         let go = |inf: &mut Infer| -> Res<Term> {
             let typed = inf.infer(&pre, &mut vec![])?;
             if let Some(want) = want {
@@ -422,26 +424,34 @@ impl Typed {
 }
 
 #[derive(Default)]
-struct Infer {
+struct Infer<'a> {
+    context: &'a [Term],
     free: HashMap<String, Type>,
     subst: HashMap<String, Type>,
     count: usize,
 }
 
-impl Infer {
+impl Infer<'_> {
     fn fresh(&mut self) -> Type {
         self.count += 1;
         Type::Var(format!("?{}", self.count).as_str().into())
     }
 
     fn resolve(&self, t: &Type) -> Type {
+        self.resolved(t).unwrap_or_else(|| t.clone())
+    }
+
+    fn resolved(&self, t: &Type) -> Option<Type> {
         match t {
-            Type::Var(n) => match self.subst.get(&**n) {
-                Some(t) => self.resolve(t),
-                None => t.clone(),
-            },
+            Type::Var(n) => self.subst.get(&**n).map(|t| self.resolve(t)),
             Type::App(n, args) => {
-                Type::App(n.clone(), args.iter().map(|a| self.resolve(a)).collect())
+                let mut changed = None;
+                for (i, arg) in args.iter().enumerate() {
+                    if let Some(value) = self.resolved(arg) {
+                        changed.get_or_insert_with(|| args.to_vec())[i] = value;
+                    }
+                }
+                changed.map(|args| Type::App(n.clone(), args.into()))
             }
         }
     }
@@ -472,6 +482,9 @@ impl Infer {
         }
         if let Some(t) = self.free.get(n) {
             return Typed::Var(n.into(), t.clone());
+        }
+        if let Some(ty) = binding(self.context, n) {
+            return Typed::Var(n.into(), ty.clone());
         }
         if let Some(general) = const_type(n) {
             let mut vars = BTreeSet::new();
@@ -562,9 +575,59 @@ pub fn term(text: &str) -> Res<Term> {
 }
 
 pub fn term_in(text: &str, context: &[Term], want: Option<&Type>) -> Res<Term> {
+    read_term(text, context, want, None)
+}
+
+fn binding<'a>(context: &'a [Term], n: &str) -> Option<&'a Type> {
+    context.iter().rev().find(|v| matches!(v.kind(), Kind::Var(m) if &**m == n)).map(Term::ty)
+}
+
+#[derive(Default)]
+struct Bindings(Vec<(String, Option<Type>)>);
+
+impl Bindings {
+    fn collect(&mut self, p: &Pre, context: &[Term]) {
+        match p {
+            Pre::Name(n) => {
+                if !self.0.iter().any(|(m, _)| m == n) {
+                    self.0.push((n.clone(), binding(context, n).cloned()));
+                }
+            }
+            Pre::App(f, x) | Pre::Iff(f, x) => {
+                self.collect(f, context);
+                self.collect(x, context);
+            }
+            Pre::Abs(_, _, body) | Pre::Typed(body, _) => self.collect(body, context),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ProofTerms(pel_hol::term::FxMap<String, (Option<Type>, Bindings, Term)>);
+
+impl ProofTerms {
+    pub(crate) fn parse(&mut self, text: &str, context: &[Term], want: Option<&Type>) -> Res<Term> {
+        if text.len() > 512 {
+            return term_in(&format!("({text})"), context, want);
+        }
+        if let Some((ty, names, t)) = self.0.get(text) {
+            if ty.as_ref() == want && names.0.iter().all(|(n, v)| binding(context, n) == v.as_ref()) {
+                return Ok(t.clone());
+            }
+        }
+        let mut names = Bindings::default();
+        let t = read_term(&format!("({text})"), context, want, Some(&mut names))?;
+        if self.0.len() < 1024 {
+            self.0.insert(text.to_owned(), (want.cloned(), names, t.clone()));
+        }
+        Ok(t)
+    }
+}
+
+fn read_term(text: &str, context: &[Term], want: Option<&Type>, bindings: Option<&mut Bindings>) -> Res<Term> {
     let toks = lex(text)?;
     let mut p = Parser { toks: &toks, pos: 0 };
-    let t = p.parse_term(context, want).map_err(|e| format!("{e} in \"{text}\""))?;
+    let t = p.with_bindings(context, want, bindings).map_err(|e| format!("{e} in \"{text}\""))?;
     match p.peek() {
         None => Ok(t),
         Some(t) => Err(format!("unexpected {t:?} in \"{text}\"")),
@@ -772,6 +835,29 @@ mod display_tests {
         let t = term("!p. p /\\ ~p")?;
         for (n, expected) in ["..", "!p. ..", "!p. .. /\\ ..", "!p. p /\\ ..", "!p. p /\\ ~..", "!p. p /\\ ~p"].into_iter().enumerate() {
             assert_eq!(show_short(&t, n), expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn local_term_reads_use_the_current_context() -> Res<()> {
+        let _script = crate::script::Script::new()?;
+        let b = Type::bool();
+        let f = Type::fun(b.clone(), b.clone());
+        let var = Term::var("T", b.clone())?;
+        let op = Term::var("T", f.clone())?;
+        let mut cache = ProofTerms::default();
+        let constant = cache.parse("T", &[], None)?;
+        assert!(is_const(&constant, "T"));
+        for _ in 0..3 {
+            assert_eq!(cache.parse("T", &[op.clone(), var.clone()], None)?, var);
+            assert_eq!(cache.parse("T", &[var.clone(), op.clone()], None)?, op);
+            assert!(cache.parse("T", std::slice::from_ref(&op), Some(&b)).is_err());
+            assert_eq!(cache.parse("T", &[], None)?, constant);
+            assert_eq!(cache.parse("x", &[], Some(&b))?.ty(), &b);
+            assert_eq!(cache.parse("x", &[], Some(&f))?.ty(), &f);
+            assert_eq!(cache.parse("T x", std::slice::from_ref(&op), None)?.ty(), &b);
+            assert!(cache.parse("T x", &[], None).is_err());
         }
         Ok(())
     }

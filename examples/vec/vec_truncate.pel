@@ -1,0 +1,9 @@
+pub fn vec_truncate<T>(b: &mut own [T], n: usize)
+    ensures
+        n <= old(b).len() ==> b.len() == n,
+        n > old(b).len() ==> b.len() == old(b).len(),
+        b.seq() == old(b).seq()[0..b.len()],
+        b.keeps_spare()
+{
+    if b.try_truncate(n) { return; }
+}

@@ -1,0 +1,8 @@
+pub fn vec_clear<T>(b: &mut own [T])
+    ensures
+        b.len() == 0,
+        b.seq() == [],
+        b.keeps_spare()
+{
+    if b.try_truncate(0) { return; }
+}

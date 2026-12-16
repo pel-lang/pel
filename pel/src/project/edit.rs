@@ -39,6 +39,7 @@ pub(super) struct Request<'a> {
     pub operands: &'a mut Option<operands::Previous>,
     pub retry: &'a mut bool,
     pub expanded: bool,
+    pub detached: bool,
 }
 
 struct Proofs {
@@ -47,6 +48,8 @@ struct Proofs {
     face: String,
     machine: String,
     calls: String,
+    layouts: Option<String>,
+    imports: Option<String>,
     dependencies: Option<Dependencies>,
 }
 
@@ -75,6 +78,7 @@ impl Request<'_> {
         face: &Path,
         machine: &Path,
         calls: &[String],
+        shared: &[&String],
     ) -> Res<()> {
         fn hash(lib: &Path) -> Res<String> {
             if lib.with_extension("stale").exists() {
@@ -89,6 +93,14 @@ impl Request<'_> {
 
         *self.proofs = Some(Proofs {
             dependencies: self.dependencies,
+            layouts: self.detached.then(crate::syntax::shared_layouts),
+            imports: self.detached.then(|| {
+                let mut files: std::collections::BTreeSet<_> = shared.iter().map(|s| s.to_string()).collect();
+                for name in std::iter::once(self.name).chain(calls.iter().map(String::as_str)) {
+                    files.insert(format!("{}.peli", crate::syntax::instance::template(name)));
+                }
+                files.iter().map(|f| quoted(f)).collect::<Vec<_>>().join(",")
+            }),
             path: body.with_extension("holproof"),
             body: hash(body)?,
             face: hash(face)?,
@@ -227,7 +239,7 @@ fn config(root: &Path) -> Res<Option<Vec<u8>>> {
     }
 }
 
-fn unit_name(name: &str) -> bool {
+pub(super) fn unit_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 200
         && !name.as_bytes()[0].is_ascii_digit()
@@ -404,6 +416,7 @@ fn preparation(sealed: bool) -> Res<Preparation> {
 }
 
 struct Session {
+    detached: bool,
     tokens: crate::syntax::TokenCache,
     slots: usize,
     pinned: Option<snapshot::Snapshot>,
@@ -466,13 +479,14 @@ impl Session {
                 operands: &mut self.operands,
                 retry,
                 expanded,
+                detached: self.detached,
                 project: self.pinned.as_ref().map(|s| &s.project),
                 dependencies: None,
             };
             std::thread::Builder::new()
                 .stack_size(stack)
                 .spawn_scoped(scope, move || {
-                    tokens.scoped(|| compile(dir, None, None, Some(req)))
+                    tokens.scoped(|| compile(dir, None, None, Some(req), None))
                 })
                 .map_err(|e| e.to_string())?
                 .join()
@@ -537,6 +551,12 @@ impl Session {
         let proof = &files.path;
         let calls = &files.calls;
         let mut details = format!(r#""calls":[{calls}],"linked":false"#);
+        if let Some(imports) = &files.imports {
+            details.push_str(&format!(r#","imports":[{imports}]"#));
+        }
+        if let Some(layouts) = &files.layouts {
+            details.push_str(&format!(r#","layout":{layouts}"#));
+        }
         if self.pinned.is_some() {
             details.push_str(&format!(
                 r#","snapshot":"{}","applied":true"#,
@@ -544,17 +564,19 @@ impl Session {
             ));
         }
         let scope = format!(r#""inputs":"{input}",{details}"#);
-        event(
-            id,
-            name,
-            "generated",
-            &format!(
-                "{scope},\"proof\":{},\"proof_sha256\":\"{}\",\"temporary\":{}",
-                quoted(&proof.to_string_lossy()),
-                files.body,
-                self.temporary
-            ),
-        )?;
+        if !self.detached {
+            event(
+                id,
+                name,
+                "generated",
+                &format!(
+                    "{scope},\"proof\":{},\"proof_sha256\":\"{}\",\"temporary\":{}",
+                    quoted(&proof.to_string_lossy()),
+                    files.body,
+                    self.temporary
+                ),
+            )?;
+        }
         crate::profile::mark("generated");
         if self.checker.is_none() {
             self.checker = Some(Checker::start(self.worker.enabled("PEL_EDIT_STREAM"))?);
@@ -654,21 +676,57 @@ impl Session {
 }
 
 pub fn run(dir: &str, once: Option<&str>, keep: bool) -> Res<()> {
-    serve(dir, once, keep, false)
+    serve(dir, once, keep, false, None)
 }
 
 pub fn snapshot(dir: &str) -> Res<()> {
-    serve(dir, None, false, true)
+    serve(dir, None, false, true, None)
 }
 
-fn serve(dir: &str, once: Option<&str>, keep: bool, sealed: bool) -> Res<()> {
+pub fn unit(dir: &str, name: &str, output: &str) -> Res<()> {
+    if !unit_name(name) {
+        return Err("expected an implementation name".into());
+    }
+    let base = crate::syntax::instance::template(name);
+    let source = format!("{base}.pel");
+    if !Path::new(dir).join(&source).is_file() || !Path::new(dir).join(format!("{base}.peli")).is_file() {
+        return Err(format!("expected {source} and its public interface {base}.peli"));
+    }
+    if std::env::var_os("PEL_ADMIT").is_some() {
+        return Err("PEL_ADMIT is incompatible with separate compilation".into());
+    }
+    for entry in std::fs::read_dir(dir).map_err(|e| format!("{dir}: {e}"))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let key = entry.file_name();
+        let k = key.to_str().ok_or("non-UTF8 unit input")?;
+        if k.ends_with(".pel") && k != source {
+            return Err(format!("a separate unit contains {source} only, supply {k} through its .peli interface"));
+        }
+        if k.ends_with(".labels") || k.ends_with(".tests") || k.ends_with(".steps") {
+            return Err(format!("unit compilation does not check {k}"));
+        }
+        if (evidence::source_name(k) || k == "pel.toml") && !entry.file_type().map_err(|e| e.to_string())?.is_file() {
+            return Err(format!("expected a regular file for {k}"));
+        }
+    }
+    serve(dir, Some(name), false, false, Some(Path::new(output)))
+}
+
+fn serve(dir: &str, once: Option<&str>, keep: bool, sealed: bool, output: Option<&Path>) -> Res<()> {
     let root = Path::new(dir)
         .canonicalize()
         .map_err(|e| format!("{dir}: {e}"))?;
     if !root.is_dir() {
         return Err(format!("expected a project directory at {dir}"));
     }
-    let space = Workspace::open(&cache_root(), &root, keep)?;
+    let mut space = if let Some(dest) = output {
+        std::fs::create_dir(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+        let private = dest.canonicalize().map_err(|e| e.to_string())?;
+        let lock = evidence::lock(&private)?;
+        Workspace { private, lock, temporary: true }
+    } else {
+        Workspace::open(&cache_root(), &root, keep)?
+    };
     let out = space
         .private
         .join("build")
@@ -685,6 +743,7 @@ fn serve(dir: &str, once: Option<&str>, keep: bool, sealed: bool) -> Res<()> {
     crate::proof_cache::enforce_budget();
     let mode = preparation(sealed)?;
     let mut session = Session {
+        detached: output.is_some(),
         tokens: Default::default(),
         slots: mode.slots,
         pinned,
@@ -704,6 +763,15 @@ fn serve(dir: &str, once: Option<&str>, keep: bool, sealed: bool) -> Res<()> {
         index: Default::default(),
     };
     if let Some(name) = once {
+        if output.is_some() {
+            let checked = session.prove(1, name)?;
+            let record = format!(r#"{{"schema":"pel-unit-1","name":{},"conditional":true,{checked}}}"#, quoted(name));
+            let path = space.private.join("unit.json");
+            std::fs::write(&path, format!("{record}\n")).map_err(|e| e.to_string())?;
+            space.temporary = false;
+            println!("{record}");
+            return Ok(());
+        }
         return session.request(1, name);
     }
     let mut input = std::io::stdin().lock();

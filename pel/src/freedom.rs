@@ -368,7 +368,18 @@ fn uniques(j: &Job) -> Res<Vec<Unique>> {
         let mut haves = vec![];
         let mut ats = vec![];
         let mut equal = String::new();
-        for (k, (part, e)) in parts(body, &format!("t_{x}")).into_iter().enumerate() {
+        let pieces = parts(body, &format!("t_{x}"));
+        if let Some((part, _)) = pieces.first().filter(|(part, _)| body.contains("==>") && pieces.iter().all(|(p, _)| p == part)) {
+            let (a, b) = (side(part, "a"), side(part, "b"));
+            return Some(format!(
+                " | {{ unfold [{}]; {ones}{roles}have eq \"{a} = {b}\" {{ auto }}; intro; \
+                have same \"sq_at {a} i = sq_at {b} i\" {{ rewrite [eq]; refl }}; \
+                have length \"sq_len {a} = sq_len {b}\" {{ rewrite [eq]; refl }}; \
+                unfold_at length [sq_len_sub]; unfold_at same [sq_at_sub, arith_add_0l]; each_at \"i\" f; diffs; close }}",
+                defs.join(", ")
+            ));
+        }
+        for (k, (part, e)) in pieces.into_iter().enumerate() {
             let (pa, pb) = (side(&part, "a"), side(&part, "b"));
             let (a, b) = (side(&e, "a"), side(&e, "b"));
             let finish = if a == b {

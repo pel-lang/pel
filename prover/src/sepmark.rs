@@ -423,7 +423,7 @@ fn indices(t: &Term, out: &mut Vec<(Term, Term)>) {
     }
 }
 fn head_is_tri(t: &Term) -> bool {
-    is_const(&strip_app(t).0, "tri") || is_const(&strip_app(t).0, "tro")
+    super::sep::tri_args(t).is_some()
 }
 
 fn reg_terms(t: &Term, r: &Term, out: &mut Vec<Term>) {

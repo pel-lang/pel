@@ -1,0 +1,16 @@
+{
+  "name": "vec",
+  "version": "1.0.0",
+  "files": [
+    "vec_push.pel",
+    "vec_pop.pel",
+    "vec_insert.pel",
+    "vec_remove.pel",
+    "vec_clear.pel",
+    "vec_truncate.pel",
+    "vec_extend.pel",
+    "vec_get.pel",
+    "vec_set.pel",
+    "vec_reserve.pel"
+  ]
+}

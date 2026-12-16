@@ -1,0 +1,13 @@
+struct WordVec { items: own [u64] }
+pub fn clear64(v: &mut WordVec) -> (r: usize)
+    ensures
+        r == v.items.len(),
+        v.items.len() == 0,
+        v.items.seq() == [],
+        v.items.keeps_spare()
+{
+    let b = move v.items;
+    vec_clear::<u64>(&mut own b);
+    v.items = move b;
+    return v.items.len();
+}

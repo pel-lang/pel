@@ -80,6 +80,9 @@ const HELP: &str = "Pel    ARM64 programs and portable functions with checked co
   pel edit DIR [FUNCTION] [--keep]     check one body or read names from stdin, optionally keep proofs
   pel edit DIR --snapshot              check editor-provided revisions over stdin
   pel build DIR [--json] [--timeout SECONDS] [--memory-mb MIB]
+  pel unit DIR FUNCTION [--interfaces DIR] -o NEW_DIR
+  pel policy --units INTERFACES UNIT... -o NEW_FILE
+  pel build --units INTERFACES UNIT... --policy FILE -o NEW_DIR
   pel policy --lib DIR -o NEW_FILE
   pel build --lib DIR --policy FILE -o NEW_DIR [--json]
   pel policy --app DIR -o NEW_DIR
@@ -104,7 +107,7 @@ Retain the policy separately from delivered bundles. See docs/delivery.md.";
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let [c, path, ..] = &args[..] {
-        if ["review", "approve", "door", "focus", "goal", "edit"].contains(&c.as_str())
+        if ["review", "approve", "door", "focus", "goal", "edit", "__unit", "__unit-link"].contains(&c.as_str())
             && !(c == "edit" && args.get(2).is_some_and(|s| s == "--snapshot")) {
             if let Err(e) = pel::exe::settings(Path::new(path)) {
                 eprintln!("{e}");
@@ -121,12 +124,15 @@ fn main() {
             Ok(())
         }
         ["build", "--help" | "-h"] => { println!("{HELP}"); Ok(()) }
-        [action @ ("build" | "policy"), kind @ ("--lib" | "--app"), rest @ ..] => pel::evidence::component(action, kind, rest),
+        [action @ ("build" | "policy"), kind @ ("--lib" | "--app" | "--units"), rest @ ..] => pel::evidence::component(action, kind, rest),
         [action @ ("build" | "policy"), path, kind @ ("--lib" | "--app"), rest @ ..] => {
             let mut args = vec![*path];
             args.extend_from_slice(rest);
             pel::evidence::component(action, kind, &args)
         }
+        ["__unit-link", dir, options @ ..] => pel::project::units::assemble(dir, options),
+        ["__unit", path, name, "-o", out] => pel::project::edit::unit(path, name, out),
+        ["unit", rest @ ..] => pel::evidence::component("unit", "--units", rest),
         ["edit", path] => pel::project::edit::run(path, None, false),
         ["edit", path, "--snapshot"] => pel::project::edit::snapshot(path),
         ["edit", path, "--keep"] => pel::project::edit::run(path, None, true),

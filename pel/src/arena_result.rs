@@ -75,6 +75,10 @@ impl AllocationView<'_> {
                 ExprKind::Call(g, args) if g == "#present" && matches!(args.as_slice(), [x] if is(x)) => Some(self.available.clone()),
                 ExprKind::Call(g, args) if g == "#capacity" && matches!(args.as_slice(), [x] if is(x)) => Some(self.extent.clone()),
                 ExprKind::Len(x) if is(x) => Some(self.size.clone()),
+                ExprKind::Call(g, args) if g == "#prefix" && matches!(args.as_slice(), [x] if is(x)) => {
+                    let range = vec![value(line, self.store, false), self.start.clone(), bin(line, "+", self.start.clone(), self.size.clone())];
+                    Some(Expr { line, kind: ExprKind::Call("#sub".into(), range) })
+                }
                 ExprKind::Index(x, i) if is(x) => {
                     let offset = bin(line, "+", self.start.clone(), self.translate(i)?);
                     Some(Expr { line, kind: ExprKind::Index(Box::new(value(line, self.store, false)), Box::new(offset)) })

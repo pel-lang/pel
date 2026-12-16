@@ -1,0 +1,12 @@
+pub fn reserve8(a: &mut arena [u8], base: usize, n: usize, k: usize, m: usize) -> (r: usize)
+    requires n <= k, base + k <= a.len()
+    ensures
+        m <= k ==> r == k && a.len() == old(a).len(),
+        k < m && base + k == old(a).len() && base + m <= a.capacity() ==> r == m && a.len() == base + m,
+        k < m && base + k < old(a).len() && old(a).len() + m <= a.capacity() ==> r == m && a.len() == old(a).len() + m,
+        base + k == old(a).len() && a.capacity() < base + m ==> r == k && a.len() == old(a).len(),
+        k < m && base + k < old(a).len() && a.capacity() < old(a).len() + m ==> r == k && a.len() == old(a).len(),
+        forall i in 0..a.capacity(): i < old(a).len() || old(a).len() + n <= i ==> a[i] == old(a)[i],
+        forall i in 0..a.capacity(): old(a).len() <= i && i < old(a).len() + n && k < m && base + k < old(a).len() && old(a).len() + m <= a.capacity() && base + (i - old(a).len()) < a.capacity() ==> a[i] == old(a)[base + (i - old(a).len())],
+        !(k < m && base + k < old(a).len() && old(a).len() + m <= a.capacity()) ==> forall i in 0..a.capacity(): a[i] == old(a)[i]
+{ return vec_reserve::<u8>(&mut a, base, n, k, m); }

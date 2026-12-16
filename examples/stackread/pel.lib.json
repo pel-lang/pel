@@ -1,0 +1,15 @@
+{
+  "name": "stackread",
+  "version": "1.0.0",
+  "dependencies": [
+    {
+      "name": "partread",
+      "version": "1.0.0",
+      "path": "../partread"
+    }
+  ],
+  "exports": [
+    "top8",
+    "top64"
+  ]
+}

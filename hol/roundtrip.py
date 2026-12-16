@@ -8,7 +8,7 @@ ENDS = ['{', ';', '=', 'requires', 'ensures', 'invariant', 'decreases', 'loop', 
 LEVELS = [['||'], ['&&'], ['==', '!=', '<=', '>=', '<', '>'], ['|'], ['^'], ['&'], ['<<', '>>'], ['+', '-'], ['*', '/', '%']]
 WORDS = {'DIFF': '-', 'DIV': '/', 'MOD': '%', 'BAND': '&', 'BOR': '|', 'BXOR': '^'}
 INFIX = {'/\\': '&&', '\\/': '||', '==>': '==>', '<=>': '<==>', '=': '==', '<': '<', '<=': '<=', '+': '+', '*': '*'}
-METHODS = {'push': '#sq_push', 'concat': '#sq_cat', 'put': '#put'}
+METHODS = {'push': '#sq_push', 'concat': '#sq_cat', 'sub': '#sq_sub', 'put': '#put'}
 NAMES = {'Set_empty': '#set_empty', 'Set_of': '#set_of', 'Map_empty': '#map_empty', 'Seq_empty': '#nil', 'f64_add': '#fadd', 'f64_mul': '#fmul'}
 SAME = {'gs_push': 'sq_push', 'gs_cat': 'sq_cat', 'gs_sub': 'sq_sub', 'GNil': 'nil'}
 BACK = {'set_in': ('contains', 2), 'set_insert': ('insert', 2), 'set_remove': ('remove', 2), 'map_remove': ('remove', 2), 'set_union': ('union', 2), 'set_inter': ('inter', 2), 'set_diff': ('diff', 2), 'set_subset': ('subset', 2), 'map_get': ('get', 2), 'map_set': ('set', 3), 'map_dom': ('dom', 1), 'sq_gseq': ('to_seq', 1)}
@@ -683,6 +683,12 @@ def read_source(texts, bodies=None):
     return fns, structs, enums
 
 
+def kept_spare(data, size):
+    i = ('var', 'pel__outside')
+    same = ('bin', '==', ('idx', ('var', data), i), ('idx', ('old', data), i))
+    return ('quant', True, i[1], size, ('len', ('var', data)), same)
+
+
 def owner_records(structs, params, requires, ensures, arenas):
     tags = {'own[u8]': 'b', 'own[u64]': 'w', 'usize': 'n', 'u64': 'u'}
     before, after, flat, fields = [], [], [], {}
@@ -734,24 +740,39 @@ def owner_records(structs, params, requires, ensures, arenas):
     def resolve(e):
         return isinstance(e, tuple) and len(e) == 2 and e[0] in ('var', 'old') and e[1] in fields
 
-    def lower(e):
+    def lower(e, post):
         if isinstance(e, list):
-            return [lower(x) for x in e]
+            return [lower(x, post) for x in e]
         if not isinstance(e, tuple) or not e:
             return e
         size = e[0] == 'len' and resolve(e[1])
         index = e[0] == 'idx' and resolve(e[1])
         cap = e[0] == 'call' and e[1] == '#m.capacity' and len(e[2]) == 1 and resolve(e[2][0])
+        if e[0] == 'call' and e[1] == '#m.keeps_spare':
+            if len(e[2]) != 1 or not resolve(e[2][0]) or not post:
+                raise No('expected an output buffer field')
+            when, name = e[2][0]
+            hdr, slot, data = fields[name]
+            if not data or name in arenas or when != 'var':
+                raise No('expected an output buffer field')
+            return kept_spare(data, ('idx', ('var', hdr), ('num', slot + 1)))
+        if e[0] == 'call' and e[1] == '#m.seq' and len(e[2]) == 1 and resolve(e[2][0]):
+            when, name = e[2][0]
+            hdr, slot, data = fields[name]
+            if not data or name in arenas:
+                raise No('expected an owned buffer field')
+            size = ('idx', (when, hdr), ('num', slot + 1))
+            return ('call', '#sq_sub', [(when, data), ('num', 0), size])
         if size or index or cap or resolve(e):
             when, name = e[2][0] if cap else e[1] if size or index else e
             hdr, slot, data = fields[name]
             if bool(data) != bool(size or index or cap):
                 raise No('invalid use of owner field ' + name)
             if index:
-                return ('idx', (when, data), lower(e[2]))
+                return ('idx', (when, data), lower(e[2], post))
             return ('idx', (when, hdr), ('num', slot + (2 if cap else 1 if size else 0)))
-        return tuple(lower(x) for x in e)
-    return flat, before + lower(requires), lower(ensures) + after
+        return tuple(lower(x, post) for x in e)
+    return flat, before + lower(requires, False), lower(ensures, True) + after
 
 
 def header(s):
@@ -891,6 +912,10 @@ def inputs(e, b, c):
         return [inputs(x, b, c) for x in e]
     if not isinstance(e, tuple):
         return e
+    if e == ('call', '#m.seq', [('var', b)]):
+        return ('call', '#m.seq', [('old', b)])
+    if e == ('call', '#m.keeps_spare', [('var', b)]):
+        raise No('expected the returned owner')
     if e[0] == 'len' and is_(e[1], b):
         return ('var', 'pel__len_' + b)
     if e[0] == 'idx' and is_(e[1], b):
@@ -920,6 +945,8 @@ def allocation_result(b, header, data, ensures):
             return [translate(x) for x in e]
         if not isinstance(e, tuple) or not e:
             return e
+        if e == ('call', '#m.seq', [('var', b)]):
+            return ('call', '#sq_sub', [('var', data), start, ('bin', '+', start, size)])
         if e == ('call', '#m.is_some', [('var', b)]):
             return success
         if e == ('call', '#m.capacity', [('var', b)]):
@@ -949,6 +976,10 @@ def made(e, b, space):
         return [made(x, b, space) for x in e]
     if not isinstance(e, tuple):
         return e
+    if e == ('call', '#m.seq', [('var', b)]):
+        return ('call', '#sq_sub', [('var', space), ('num', 0), ('var', 'pel__made_' + space)])
+    if e == ('call', '#m.keeps_spare', [('var', b)]):
+        return kept_spare(space, ('var', 'pel__made_' + space))
     if e[0] == 'len' and is_(e[1]):
         return ('var', 'pel__made_' + space)
     if e[0] == 'idx' and is_(e[1]):
@@ -967,6 +998,14 @@ def owned(e, b, after, new=None):
         return [owned(x, b, after, new) for x in e]
     if not isinstance(e, tuple):
         return e
+    if e[0] == 'call' and e[1] == '#m.keeps_spare':
+        if e != ('call', '#m.keeps_spare', [('var', b)]) or not after:
+            raise No('expected an output buffer')
+        return kept_spare(store, ('var', new or 'pel__new_' + b))
+    if e[0] == 'call' and e[1] == '#m.seq' and len(e[2]) == 1 and named(e[2][0]):
+        current = after and e[2][0][0] == 'var'
+        length = (new or 'pel__new_' + b) if current else 'pel__len_' + b
+        return ('call', '#sq_sub', [('var' if current else 'old', store), ('num', 0), ('var', length)])
     if e[0] == 'len' and named(e[1]):
         return ('var', (new or 'pel__new_' + b) if after and e[1][0] == 'var' else 'pel__len_' + b)
     if e[0] == 'call' and e[1] == '#m.capacity' and len(e[2]) == 1 and named(e[2][0]):
@@ -2027,9 +2066,16 @@ def resize_transfers(body, params, types, arenas):
         part = re.fullmatch(r'&mut\[(u8|u64)\]', ty.replace(' ', ''))
         if part:
             pools[x] = part.group(1)
+    borrowed = {}
+    for i, (key, _) in enumerate(params):
+        if key.startswith('pel__own_') and key in pools:
+            owner = key[len('pel__own_'):]
+            if not owner or i + 1 >= len(params) or params[i+1] != ('pel__len_' + owner, 'usize'):
+                raise No('missing length of owned buffer')
+            borrowed[owner] = (key, -1, -2, True)
     pools.update({x: pools[data] for x, data in arenas.items()})
     transfers = set()
-    mutable = set()
+    mutable = {-2} if borrowed else set()
     mobile = set()
     blocks = {}
     stack = []
@@ -2055,6 +2101,8 @@ def resize_transfers(body, params, types, arenas):
         if not region:
             raise No('missing allocation owner for storage change')
         pool, lo, hi, buffer = region
+        if hi == -2 and operation not in extensions:
+            raise No('cannot resize a parameter owner')
         if operation in changes and (not buffer or hi not in mutable):
             raise No(operation + ' needs a mutable buffer')
         if widths.get(pool) not in ('u8', 'u64'):
@@ -2150,6 +2198,11 @@ def resize_transfers(body, params, types, arenas):
                     if not changing or widths.get(pool) not in ('u8', 'u64'):
                         raise No('local arena needs mutable backing storage')
                     active = arenas | {new}
+                elif pool in arenas and op == 'buffer':
+                    if any(r[0] == pool for r in live.values()):
+                        raise No('cannot open an arena buffer with a live allocation')
+                    yes[new] = (pool, None, i, True)
+                    next_tops.pop(pool, None)
                 elif pool in arenas and op in ('alloc', 'receive'):
                     yes[new] = (pool, prefix, i, True)
                     next_tops[pool] = i
@@ -2194,7 +2247,7 @@ def resize_transfers(body, params, types, arenas):
             i += 1
         return i + 1, (live, tops) if falls else None
 
-    block(0, pools, {}, {}, set(arenas))
+    block(0, pools, borrowed, {}, set(arenas))
     return transfers
 
 

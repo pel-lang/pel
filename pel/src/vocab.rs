@@ -42,16 +42,14 @@ fn used(text: &str) -> std::collections::HashSet<&str> {
     out
 }
 
-pub(crate) fn by_use(files: Vec<File>, texts: &HashMap<String, (String, String)>) -> Res<Vec<File>> {
+fn dependencies(files: &[File], texts: &HashMap<String, (String, String)>) -> Vec<Vec<usize>> {
     let mut owners: HashMap<String, Vec<usize>> = HashMap::new();
     for (i, f) in files.iter().enumerate() {
         for name in defined(&f.2) {
             owners.entry(name).or_default().push(i);
         }
     }
-    let mut users = vec![Vec::new(); files.len()];
     let mut needs = vec![Vec::new(); files.len()];
-    let mut ready = std::collections::BTreeSet::new();
     for (i, f) in files.iter().enumerate() {
         if let Some((_, text)) = texts.get(&format!("{}.peli", f.0)) {
             for word in used(text) {
@@ -62,6 +60,69 @@ pub(crate) fn by_use(files: Vec<File>, texts: &HashMap<String, (String, String)>
         }
         needs[i].sort_unstable();
         needs[i].dedup();
+    }
+    needs
+}
+
+pub(crate) struct Imports {
+    pub paths: Vec<Vec<usize>>,
+    pub levels: Vec<Vec<usize>>,
+}
+
+pub(crate) fn imports(files: &[File], theories: &[String], selected: &[usize]) -> Imports {
+    let mut symbols = HashMap::<String, usize>::new();
+    let mut paths: Vec<Vec<usize>> = Vec::with_capacity(selected.len());
+    let mut levels: Vec<Vec<usize>> = vec![];
+    let mut depth = vec![];
+    let mut declarations = std::collections::BTreeSet::new();
+    for (i, &file) in selected.iter().enumerate() {
+        let mut direct = declarations.clone();
+        for token in theories[file].split(|c: char| !(c.is_alphanumeric() || c == '_')) {
+            if !token.starts_with("lemma_") && !token.starts_with("spec_") {
+                continue;
+            }
+            let mut name = token;
+            while let Some((stem, _)) = name.rsplit_once('_') {
+                if let Some(&provider) = symbols.get(name) {
+                    direct.insert(provider);
+                }
+                name = stem;
+            }
+        }
+        let mut ancestors = direct.clone();
+        for &j in &direct {
+            ancestors.extend(paths[j].iter().copied());
+        }
+        let stage = direct.iter().map(|&j| depth[j] + 1).max().unwrap_or(0);
+        if stage == levels.len() {
+            levels.push(vec![]);
+        }
+        levels[stage].push(i);
+        depth.push(stage);
+        paths.push(ancestors.into_iter().collect());
+        for item in &files[file].2 {
+            let symbol = match item {
+                Item::Spec(d) => format!("spec_{}", d.name),
+                Item::Fn(d) => format!("lemma_{}", d.name),
+                _ => {
+                    declarations.insert(i);
+                    continue;
+                }
+            };
+            if let Some(another) = symbols.insert(symbol, i) {
+                declarations.insert(another);
+                declarations.insert(i);
+            }
+        }
+    }
+    Imports { paths, levels }
+}
+
+pub(crate) fn by_use(files: Vec<File>, texts: &HashMap<String, (String, String)>) -> Res<Vec<File>> {
+    let needs = dependencies(&files, texts);
+    let mut users = vec![Vec::new(); files.len()];
+    let mut ready = std::collections::BTreeSet::new();
+    for i in 0..files.len() {
         for &j in &needs[i] {
             users[j].push(i);
         }
@@ -103,6 +164,24 @@ pub(crate) fn by_use(files: Vec<File>, texts: &HashMap<String, (String, String)>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proof_modules_import_their_emitted_names_and_transitive_suppliers() -> Res<()> {
+        let inputs = [
+            ("one", "spec fn value(a: nat) -> nat { a }", "define spec_value (v_a:num) = v_a;"),
+            ("two", "proof fn first_step(a: nat) ensures value(a) == a {}", "note u1 spec_value_def"),
+            ("unused", "proof fn different(value: nat) ensures value == value {}", "theorem lemma_different: !v_value. v_value = v_value"),
+            ("three", "proof fn last(a: nat) ensures a == a { first_step(a); }", "note c1 lemma_first_step"),
+        ];
+        let files = inputs.iter().map(|&(key, text, _)| Ok((key.into(), key.into(), crate::syntax::parse(text)?))).collect::<Res<Vec<File>>>()?;
+        let text = inputs.map(|(_, _, t)| t.to_owned());
+        let full = imports(&files, &text, &[0, 1, 2, 3]);
+        assert_eq!(full.paths, [vec![], vec![0], vec![], vec![0, 1]]);
+        assert_eq!(full.levels, [vec![0, 2], vec![1], vec![3]]);
+        let selected = imports(&files, &text, &[0, 1, 3]);
+        assert_eq!(selected.paths, [vec![], vec![0], vec![0, 1]]);
+        Ok(())
+    }
 
     #[test]
     fn vocabulary_ignores_field_names_and_line_comments() {

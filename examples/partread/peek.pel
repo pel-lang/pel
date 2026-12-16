@@ -1,0 +1,8 @@
+pub fn peek<T>(s: &[T], cut: usize, i: usize) -> (r: usize)
+    requires cut <= i, i < s.len()
+    ensures r == tail_part(s.to_seq(), cut)[i - cut]
+{
+    after_cut(s.to_seq(), cut, i);
+    let x = get::<T>(s, i);
+    return x;
+}

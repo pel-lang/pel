@@ -1,0 +1,13 @@
+struct ByteVec { items: own [u8] }
+pub fn clear8(v: &mut ByteVec) -> (r: usize)
+    ensures
+        r == v.items.len(),
+        v.items.len() == 0,
+        v.items.seq() == [],
+        v.items.keeps_spare()
+{
+    let b = move v.items;
+    vec_clear::<u8>(&mut own b);
+    v.items = move b;
+    return v.items.len();
+}

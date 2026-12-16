@@ -223,6 +223,28 @@ def edits(after, found):
     }
 
 
+def prove(s, root, phase, label, build, unit, text, reject=None, update=None):
+    directory = root / label
+    directory.mkdir(exist_ok=True)
+    source = directory / (unit + ".thy")
+    output = source.with_suffix(".lib")
+    trace = source.with_suffix(".holproof")
+    source.write_text(text)
+    inputs = [Path(p) for p in (build / (unit + ".uses")).read_text().splitlines()]
+    if update:
+        expected = (build / update.name).resolve(strict=True)
+        matches = [i for i, p in enumerate(inputs) if p.resolve(strict=True) == expected]
+        require(len(matches) == 1, "expected a single dependency on " + update.name)
+        inputs[matches[0]] = update
+    source.with_suffix(".uses").write_text("".join(str(p.resolve()) + "\n" for p in inputs))
+    paths = [arg for p in inputs for arg in ("--use", p)]
+    s.run(s.bin / "pel-prover", *paths, "--save", output, source, "--export", trace,
+          env={"PEL_GIVEN_CHECK": "1"}, reject=reject, name=phase + " " + label + " " + unit)
+    require((output.is_file() and trace.is_file()) if not reject else (not output.exists() and not trace.exists()),
+            "unexpected proof output " + label)
+    return output
+
+
 def evidence(s, roots, found):
     after = sources(roots)
     folders = {}
@@ -232,32 +254,11 @@ def evidence(s, roots, found):
     root = s.work / "altered-homes"
     root.mkdir()
 
-    def prove(label, build, unit, text, reject=None, update=None):
-        directory = root / label
-        directory.mkdir(exist_ok=True)
-        source = directory / (unit + ".thy")
-        output = source.with_suffix(".lib")
-        trace = source.with_suffix(".holproof")
-        source.write_text(text)
-        inputs = [Path(p) for p in (build / (unit + ".uses")).read_text().splitlines()]
-        if update:
-            expected = (build / update.name).resolve(strict=True)
-            matches = [i for i, p in enumerate(inputs) if p.resolve(strict=True) == expected]
-            require(len(matches) == 1, "expected a single dependency on " + update.name)
-            inputs[matches[0]] = update
-        source.with_suffix(".uses").write_text("".join(str(p.resolve()) + "\n" for p in inputs))
-        paths = [arg for p in inputs for arg in ("--use", p)]
-        s.run(s.bin / "pel-prover", *paths, "--save", output, source, "--export", trace,
-              env={"PEL_GIVEN_CHECK": "1"}, reject=reject, name="homes " + label + " " + unit)
-        require((output.is_file() and trace.is_file()) if not reject else (not output.exists() and not trace.exists()),
-                "unexpected proof output " + label)
-        return output
-
     replay = None
     for label, (unit, text, reason) in edits(after, found).items():
         build = folders[unit]
-        fresh = prove(label, build, unit + "_code", text)
-        prove(label, build, unit + "_body", (build / (unit + "_body.thy")).read_text(), reason, fresh)
+        fresh = prove(s, root, "homes", label, build, unit + "_code", text)
+        prove(s, root, "homes", label, build, unit + "_body", (build / (unit + "_body.thy")).read_text(), reason, fresh)
         if reason is None:
             replay = s.run(sys.executable, "-IB", s.share / "hol/checkall.py", "--go", s.bin / "pel-check",
                            "--py", "all", "--log", root / "checked", fresh.parent,

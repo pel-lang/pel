@@ -92,6 +92,7 @@ fn allocations(cap: u64, occupied: &[(u64, u64)], lengths: &[u64]) {
             length: None,
             mutable: false,
             relocatable: false,
+            window: false,
         });
     }
     let a = Allocation {
@@ -234,7 +235,7 @@ fn resize_cases(cap: u64, regions: &[(u64, u64)], from: usize, chain: bool, leng
         } else {
             var(1, &low)
         };
-        live.push(Owner { pool: "s".into(), name: format!("p{i}"), start, end, length: None, mutable: false, relocatable: false });
+        live.push(Owner { pool: "s".into(), name: format!("p{i}"), start, end, length: None, mutable: false, relocatable: false, window: false });
     }
     if let Some(n) = used {
         live[from].length = Some("used".into());
@@ -520,6 +521,7 @@ fn reserve_cases(cap: u64, spans: &[(u64, u64)], index: usize, used: u64, reques
             length: owner.then(|| "used".into()),
             mutable: owner,
             relocatable: owner,
+            window: false,
         });
     }
     let request = Allocation {
@@ -711,7 +713,7 @@ fn extension_checks_both_ranges_before_changing_length() {
     }
     let owner = Owner {
         pool: "s".into(), name: "buffer".into(), start: var(1, "base"),
-        end: "end".into(), length: Some("used".into()), mutable: true, relocatable: true,
+        end: "end".into(), length: Some("used".into()), mutable: true, relocatable: true, window: false,
     };
     let m = u64::MAX;
     for elem in ["u8", "u64"] {

@@ -60,6 +60,8 @@ func writeData(path string, mode os.FileMode, data []byte) {
 }
 
 type deliveryReport struct {
+	ReadWindow  string   `json:"read_window"`
+	WindowClaim string   `json:"read_window_theorem"`
 	Schema      string   `json:"schema"`
 	Shape       string   `json:"shape"`
 	Approval    string   `json:"approval"`
@@ -84,26 +86,27 @@ type deliveryReport struct {
 }
 
 type packageFiles struct {
-	image     []byte
-	x86       []byte
-	xstack    *uint64
-	function  bool
-	target    string
-	serve     bool
-	file      bool
-	stream    bool
-	region    bool
-	atomic    bool
-	state     string
-	law       bool
-	model     []string
-	sharedID  string
-	proofs    []string
-	stepLimit []uint32
-	timing    bool
-	spare     []string
-	ownerLock string
-	buffer    bool
+	image      []byte
+	x86        []byte
+	xstack     *uint64
+	function   bool
+	target     string
+	serve      bool
+	file       bool
+	stream     bool
+	region     bool
+	atomic     bool
+	state      string
+	law        bool
+	model      []string
+	sharedID   string
+	proofs     []string
+	stepLimit  []uint32
+	timing     bool
+	spare      []string
+	ownerLock  string
+	windowLock string
+	buffer     bool
 }
 
 func localProject(root string, serve bool) (packageFiles, string, *uint64) {
@@ -126,7 +129,7 @@ func localProject(root string, serve bool) (packageFiles, string, *uint64) {
 	need(r.Approval == "main-and-trusted" || r.Approval == "all", "review the contract with pel approve, then rebuild first")
 	lock := readFile(filepath.Join(path, "approved.lock"))
 	need(sum(lock) == r.Lock, "approval changed since build")
-	var required, timing, calls, depth, ownerLock string
+	var required, timing, calls, depth, ownerLock, windowLock string
 	for _, line := range strings.Split(string(lock), "\n") {
 		if hash, ok := strings.CutPrefix(line, "main.step_limit "); ok {
 			required = hash
@@ -137,6 +140,10 @@ func localProject(root string, serve bool) (packageFiles, string, *uint64) {
 		if hash, ok := strings.CutPrefix(line, "main.x86_calls "); ok {
 			need(calls == "" && hash != "", "invalid x86-64 call approval")
 			calls = hash
+		}
+		if hash, ok := strings.CutPrefix(line, "main.read_window "); ok {
+			need(windowLock == "" && len(hash) == 64, "invalid read window approval")
+			windowLock = hash
 		}
 		if hash, ok := strings.CutPrefix(line, "main.owner "); ok {
 			need(ownerLock == "" && len(hash) == 64, "invalid owner approval")
@@ -153,6 +160,7 @@ func localProject(root string, serve bool) (packageFiles, string, *uint64) {
 	pack := packageFiles{function: r.Shape == "function", serve: serve, file: r.Shape == "file", stream: r.Shape == "stream", region: r.Shape == "region", atomic: r.Shape == "atomic"}
 	pack.law = r.Law == "pel_public_law"
 	pack.ownerLock = ownerLock
+	pack.windowLock = windowLock
 	need((r.Law == "" || pack.law) && pack.law == strings.Contains(string(lock), "\nmain.law "), "public law differs from approval")
 	need(!pack.law || pack.function || pack.serve || pack.file, "use --serve to deliver an executable with a public law")
 	target, entry, suffix := "linux-arm64", "program_traces", ".linux"
@@ -185,6 +193,12 @@ func localProject(root string, serve bool) (packageFiles, string, *uint64) {
 		target, entry, suffix = "linux-arm64-file", "program_file", ".linux"
 	} else if serve {
 		target, entry, suffix = "linux-arm64-serve", "program_serves", ".serve"
+	}
+	if windowLock == "" {
+		need(r.ReadWindow == "" && r.WindowClaim == "", "unapproved read window")
+	} else {
+		need(pack.function && sum([]byte(r.ReadWindow)) == windowLock &&
+			r.WindowClaim == strings.Replace(entry, "_machine_code", "_read_code", 1), "reported read window differs from approval")
 	}
 	for _, t := range r.Targets {
 		if t.Target == "x86_64-function" {
@@ -582,6 +596,7 @@ func (pack packageFiles) replay(output string, requested requirements, cache *mo
 func (pack packageFiles) localPolicy(output string, bound *uint64, pinSteps, abstract bool, cache *modelReplay) policy {
 	requested := requirements{pinSteps: pinSteps, limit: pack.stepLimit != nil, observations: pack.timing, abstract: abstract, state: pack.state, spare: pack.spare}
 	p, _ := pack.replay(output, requested, cache)
+	need((p.ReadWindow == "" && pack.windowLock == "") || (p.ReadWindow != "" && sum([]byte(p.ReadWindow)) == pack.windowLock), "machine read window differs from approval")
 	if pack.ownerLock != "" {
 		need(len(p.Owners) == 1 && pack.ownerLock == sum([]byte(ownerText(p.Owners[0]))), "owner record differs from approval")
 	}
@@ -619,7 +634,7 @@ func (link functionLink) check(body []byte, result *replayResult) {
 	for _, path := range link.images {
 		image := readFile(path)
 		platform := checkLinkedImage(image, []exportCode{export}, nil)
-		need(platform == "linux-arm64" || result.Target == atomicFormat && platform == "macos-arm64", "unexpected ARM64 caller platform")
+		need(platform == "linux-arm64" || (result.Target == atomicFormat || result.Target == functionFormat) && platform == "macos-arm64", "unexpected ARM64 caller platform")
 		result.Linked = append(result.Linked, map[string]string{"path": path, "platform": platform, "sha256": sum(image)})
 	}
 	if link.object != "" || link.mach != "" {
@@ -644,8 +659,9 @@ func verifyOne(path string, expected policy, cache *modelReplay, model archiveMo
 	need((pack.x86 != nil) == (expected.X86 != ""), "x86-64 target differs from policy")
 	need(pack.region == (expected.Format == regionFormat), "bundle target differs from policy")
 	need(pack.atomic == (expected.Format == atomicFormat), "bundle target differs from policy")
-	need(link.symbol == "" || pack.region || pack.atomic, "only region and atomic bundles accept --symbol")
-	need(link.mach == "" || pack.atomic, "only atomic bundles accept --mach-object")
+	function := pack.function && expected.Format == functionFormat
+	need(link.symbol == "" || pack.region || pack.atomic || function, "expected an ARM64 function, region or atomic bundle for --symbol")
+	need(link.mach == "" || pack.atomic || function, "expected an ARM64 function or atomic bundle for --mach-object")
 	need(!pack.atomic || elf == "", "atomic functions do not contain an ELF")
 	need(!pack.region || elf == "", "region functions do not contain an ELF")
 	need(pack.stream == (expected.Format == streamFormat), "bundle target differs from policy")
@@ -810,6 +826,9 @@ func delivery(args []string) {
 		target, label, hash := "Linux ARM64 batch", "ELF", result.ELF
 		if result.Target == functionFormat || result.Target == portableFormat {
 			target, label, hash = "ARM64 function", "Function", result.Function
+			if result.Symbol != "" {
+				fmt.Printf("Function symbol %s, checked %d linked callers.\n", result.Symbol, len(result.Linked))
+			}
 			if result.X86 != "" {
 				target = "ARM64 and x86-64 functions"
 				fmt.Printf("x86-64 function SHA256 %s\n", result.X86)

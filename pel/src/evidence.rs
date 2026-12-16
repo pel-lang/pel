@@ -286,6 +286,7 @@ pub(crate) struct Facts {
 pub(crate) struct Program<'a> {
     pub code: &'a [u8],
     pub buffer: bool,
+    pub read_window: Option<&'a str>,
     pub x86: Option<Vec<u8>>,
     pub x86_stack: Option<usize>,
     pub shape: Shape,
@@ -321,7 +322,11 @@ pub fn supervised(dir: &str, options: &[&str]) -> Res<()> {
 
 pub fn component(action: &str, kind: &str, args: &[&str]) -> Res<()> {
     use std::os::unix::process::CommandExt;
-    let script = exe::resource(if kind == "--app" { "hol/application.py" } else { "hol/library.py" })?;
+    let script = exe::resource(match kind {
+        "--app" => "hol/application.py",
+        "--units" => "hol/units.py",
+        _ => "hol/library.py",
+    })?;
     if !script.is_file() {
         return Err(format!("install the full Pel tools to use {kind}"));
     }
@@ -608,6 +613,7 @@ impl Build {
         let Program {
             code,
             buffer,
+            read_window,
             x86,
             x86_stack,
             shape,
@@ -826,6 +832,12 @@ impl Build {
         if law {
             text += "Public law   pel_public_law\n";
         }
+        let mut permissions = String::new();
+        if let Some(window) = read_window {
+            let claim = if buffer { "buffer_read_code" } else { "program_read_code" };
+            text += &format!("Read window   {claim}\n  {window}\n");
+            permissions = format!("  \"read_window_theorem\": {}, \"read_window\": {},\n", q(claim), q(window));
+        }
         let json = format!(
             concat!(
                 "{{\n  \"schema\": \"pel-report-1\", \"version\": {}, \"shape\": {}, \"linked_bytes\": {},\n",
@@ -836,7 +848,7 @@ impl Build {
                 "  \"updated_facts\": {}, \"result_fixed\": {}, \"bytes_fixed\": {}, \"change_limits\": {},\n",
                 "  \"main_fixed\": {}, \"stack_bytes\": {}, \"steps_bound\": {},\n",
                 "{}  \"step_limit\": {},\n{}",
-                "  \"timing_theorem\": {}, \"independently_verified\": false\n}}\n"
+                "{}  \"timing_theorem\": {}, \"independently_verified\": false\n}}\n"
             ),
             q(env!("CARGO_PKG_VERSION")),
             q(kind),
@@ -862,6 +874,7 @@ impl Build {
             x86_stack.map(|n| format!("  \"x86_64_stack_bytes\": {n},\n")).unwrap_or_default(),
             step_limit.map(|n| format!("{n:?}")).unwrap_or_else(|| "null".into()),
             if law { "  \"law\": \"pel_public_law\",\n" } else { "" },
+            permissions,
             opt(timing.then_some("program_ct"))
         );
         let json = match spare.is_empty() {

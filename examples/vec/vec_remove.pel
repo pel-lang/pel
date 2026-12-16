@@ -1,0 +1,13 @@
+pub fn vec_remove<T>(b: &mut own [T], i: usize, value: &mut [T])
+    requires value.len() == 1
+    ensures
+        i < old(b).len() ==> b.len() + 1 == old(b).len() && b.seq() == old(b).seq()[0..i].concat(old(b).seq()[i + 1..old(b).len()]) && value[0] == old(b).seq()[i],
+        i >= old(b).len() ==> b.len() == old(b).len() && b.seq() == old(b).seq() && value == old(value),
+        b.keeps_spare()
+{
+    let n = b.len();
+    if i >= n { return; }
+    value[0] = b[i];
+    let copied = copy_within::<T>(&mut b[0..n], i + 1, i, n - (i + 1));
+    if b.try_truncate(n - 1) { return; }
+}

@@ -219,11 +219,15 @@ fn walk(t: &Term, f: &mut dyn FnMut(&Term)) {
     }
 }
 
-fn choice(t: &Term) -> Option<(&Term, &Term, &Term)> {
+fn closed_choice(t: &Term) -> Option<(&Term, &Term, &Term)> {
     let Kind::App(f, no) = t.kind() else { return None };
     let Kind::App(f, yes) = f.kind() else { return None };
     let Kind::App(head, guard) = f.kind() else { return None };
-    (is_const(head, "COND") && is_num(t.ty()) && t.is_closed()).then_some((guard, yes, no))
+    (is_const(head, "COND") && t.is_closed()).then_some((guard, yes, no))
+}
+
+fn choice(t: &Term) -> Option<(&Term, &Term, &Term)> {
+    closed_choice(t).filter(|_| is_num(t.ty()))
 }
 
 fn conditional(t: &Term) -> bool {
@@ -283,7 +287,7 @@ fn read(t: &Term) -> Option<(Term, Term)> {
 fn named(t: &Term, points: &[(Thm, String)]) -> Option<(Term, Term)> {
     let Kind::App(f, i) = t.kind() else { return None };
     let head = app_head(f);
-    let spec = matches!(head.kind(), Kind::Const(n) if n.starts_with("spec_") || is_num(t.ty()) && points.iter().any(|(_, p)| p == n.as_ref()));
+    let spec = matches!(head.kind(), Kind::Const(n) if n.starts_with("spec_") || points.iter().any(|(_, p)| p == n.as_ref()));
     (spec && f.is_closed() && i.is_closed() && is_num(i.ty())).then(|| (f.clone(), i.clone()))
 }
 
@@ -315,6 +319,35 @@ fn matching(p: &Term, t: &Term, x: &Term) -> Option<Option<Term>> {
         (Kind::Abs(_, a), Kind::Abs(_, b)) => matching(a, b, x),
         _ => None,
     }
+}
+
+fn chain(start: &Term, end: &Term, lits: &[Thm]) -> Res<Option<Thm>> {
+    if start == end {
+        return Thm::refl(start).map(Some);
+    }
+    let mut path: Vec<(&Term, Option<Thm>)> = vec![(start, None)];
+    let mut i = 0;
+    while i < path.len() {
+        let (at, prefix) = path[i].clone();
+        i += 1;
+        for th in lits {
+            let Some((l, r)) = th.concl().dest_eq() else { continue };
+            let to = if at == l { r } else if at == r { l } else { continue };
+            if path.iter().any(|(t, _)| *t == to) {
+                continue;
+            }
+            let step = if at == l { th.clone() } else { sym(th)? };
+            let eq = match &prefix {
+                Some(left) => Thm::trans(left, &step)?,
+                None => step,
+            };
+            if to == end {
+                return Ok(Some(eq));
+            }
+            path.push((to, Some(eq)));
+        }
+    }
+    Ok(None)
 }
 
 fn opposite(a: &Thm, b: &Thm) -> Res<Option<Thm>> {
@@ -720,18 +753,31 @@ impl Auto<'_> {
         Ok(None)
     }
 
+    fn choose_value(&self, t: &Term) -> Res<Option<Thm>> {
+        let Some(rule) = &self.choice else { return Ok(None) };
+        let Some((guard, yes, no)) = closed_choice(t) else { return Ok(None) };
+        if is_num(t.ty()) || *t.ty() == Type::bool() {
+            return Ok(None);
+        }
+        let Some(th) = at_types(&spec(guard, rule)?, yes)? else { return Ok(None) };
+        spec(no, &spec(yes, &th)?).map(Some)
+    }
+
     fn case_split(&self, b: &mut Branch) -> Res<bool> {
-        if self.cases.is_empty() {
+        if self.cases.is_empty() && self.choice.is_none() {
             return Ok(false);
         }
         let mut found: Vec<Term> = vec![];
         let mut conds: Vec<Term> = vec![];
         for th in b.lits.iter().chain(&b.ors) {
             walk(th.concl(), &mut |t| {
-                let (head, args) = strip_app(t);
-                if is_const(&head, "COND") && args.len() == 3 && t.is_closed() && !is_num(t.ty()) && *t.ty() != Type::bool() {
+                if closed_choice(t).is_some() && !is_num(t.ty()) && *t.ty() != Type::bool() {
                     conds.push(t.clone());
                 }
+                if self.cases.is_empty() {
+                    return;
+                }
+                let (head, args) = strip_app(t);
                 if matches!(head.kind(), Kind::Const(n) if n.ends_with("_case")) {
                     found.extend(args.first().cloned());
                 } else if let Some((l, r)) = t.dest_eq() {
@@ -740,16 +786,12 @@ impl Auto<'_> {
                 }
             });
         }
-        if let Some(rule) = &self.choice {
-            for t in conds {
-                let (_, args) = strip_app(&t);
-                let Some(th) = at_types(&spec(&args[0], rule)?, &args[1])? else { continue };
-                let th = spec(&args[2], &spec(&args[1], &th)?)?;
-                if !b.made.contains(th.concl()) {
-                    b.made.push(th.concl().clone());
-                    b.todo.push(Thm::eq_mp(&self.nnf.conv(th.concl())?, &th)?);
-                    return Ok(true);
-                }
+        for t in conds {
+            let Some(th) = self.choose_value(&t)? else { continue };
+            if !b.made.contains(th.concl()) {
+                b.made.push(th.concl().clone());
+                b.todo.push(Thm::eq_mp(&self.nnf.conv(th.concl())?, &th)?);
+                return Ok(true);
             }
         }
         for t in found {
@@ -807,6 +849,13 @@ impl Auto<'_> {
     fn conflict(&self, lits: &[Thm]) -> Res<Option<Thm>> {
         if let Ok(f) = arith::prove(&term("F")?, lits) {
             return Ok(Some(f));
+        }
+        for no in lits {
+            let Some(t) = dest_unary("~", no.concl()) else { continue };
+            let Some((x, y)) = t.dest_eq().filter(|(x, _)| !is_num(x.ty()) && *x.ty() != Type::bool()) else { continue };
+            if let Some(eq) = chain(x, y, lits)? {
+                return mp(&not_elim(no)?, &eq).map(Some);
+            }
         }
         let mut unequal = lits.iter().filter_map(|no| {
             let t = dest_unary("~", no.concl())?;
@@ -901,6 +950,18 @@ impl Auto<'_> {
         let mut facts = vec![];
         let mut keep = vec![];
         let fresh = b.lits.len() != b.checked;
+        if self.choice.is_some() {
+            for th in &b.lits[b.checked..] {
+                let neg = dest_unary("~", th.concl());
+                if let Some((l, r)) = neg.as_ref().unwrap_or(th.concl()).dest_eq() {
+                    for v in [l, r] {
+                        if let Some(split) = self.choose_value(v)? {
+                            facts.push(split);
+                        }
+                    }
+                }
+            }
+        }
         b.checked = b.lits.len();
         let waiting = if fresh { std::mem::take(&mut b.pending) } else { vec![] };
         for th in waiting {

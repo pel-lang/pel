@@ -1907,6 +1907,16 @@ PHASES["fields"] = RECORDS["fields"]
 PHASES["arenas"] = runpy.run_path(str(ROOT / "hol/arenacheck.py"), init_globals={
     "record_library": RECORDS["record_library"]
 })["arenas"]
+VECTORS = runpy.run_path(str(ROOT / "hol/veccheck.py"), init_globals={"record_library": RECORDS["record_library"]})
+PHASES.update({k: VECTORS[k] for k in VECTORS["CALLS"]})
+PARTITIONS = runpy.run_path(str(ROOT / "hol/modulecheck.py"), init_globals={
+    "dual_translations": dual_translations, "proof_sets": CODEGEN["proof_sets"]
+})
+PHASES["partitions"] = PARTITIONS["partitions"]
+PHASES["units"] = runpy.run_path(str(ROOT / "hol/unitcheck.py"))["units"]
+PHASES["windows"] = runpy.run_path(str(ROOT / "hol/readcheck.py"), init_globals={
+    "record_library": RECORDS["record_library"]
+})["windows"]
 FEATURES = dict(LANGUAGE["FEATURES"], region=REGIONS["region_loop"], calls=CALLS["call_loop"],
                 transitions=ATOMICS["transitions"], atomic=ATOMICS["atomic_loop"], codegen=CODEGEN["codegen_loop"],
                 integer=CODEGEN["integer_loop"], loop=CODEGEN["rotation_loop"], compose=CODEGEN["composition_loop"],

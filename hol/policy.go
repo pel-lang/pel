@@ -43,6 +43,7 @@ type policy struct {
 	StepLimit    string              `json:"step_limit,omitempty"`
 	Observations string              `json:"observations,omitempty"`
 	Law          string              `json:"law,omitempty"`
+	ReadWindow   string              `json:"read_window,omitempty"`
 	Protocol     string              `json:"protocol,omitempty"`
 	Axioms       []string            `json:"axioms"`
 	Review       map[string]string   `json:"review"`
@@ -424,6 +425,19 @@ func checkedPolicy(image []byte, output string, axioms map[string]bool, requeste
 		claims = append(claims, "program_start", "linux_made", "linux_sized", entry)
 	}
 	p := policy{Format: format, Output: output, Parameters: parameters, Result: result, Owners: owners, Records: records, Stack: stack, State: requested.state, Claims: map[string]string{}, Review: map[string]string{}}
+	_, inner := named["program_read_code"]
+	_, outer := named["buffer_read_code"]
+	_, bound := named["program_read_window"]
+	need(inner == bound && outer == (inner && buffer), "incomplete machine read window proof")
+	if inner {
+		need(requested.function && !requested.abstract && len(requested.x86) == 0 && !requested.limit && !requested.observations && result == "", "read windows require an unsigned ARM64 function")
+		p.ReadWindow = provedReadWindow(parameters.types(), owners, records, stack)
+		modelNames = append(modelNames, "cup", "rmask")
+		claims = append(claims, "program_read_code", "program_read_window")
+		if buffer {
+			claims = append(claims, "buffer_read_code")
+		}
+	}
 	for name := range axioms {
 		p.Axioms = append(p.Axioms, name)
 	}
@@ -538,6 +552,7 @@ func (p policy) require(got policy) {
 	need(p.Stack == got.Stack, "stack requirement differs from policy")
 	need(p.Counted == got.Counted, "counted step theorem differs from policy")
 	need(p.StepLimit == got.StepLimit, "main step limit differs from policy")
+	need(p.ReadWindow == got.ReadWindow, "machine read window differs from policy")
 	need(p.Observations == got.Observations, "observation theorem differs from policy")
 	need(p.Law == got.Law, "public law differs from policy")
 	need(p.Protocol == got.Protocol, "protocol differs from policy")

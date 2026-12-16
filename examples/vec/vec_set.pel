@@ -1,0 +1,9 @@
+pub fn vec_set<T>(b: &mut own [T], i: usize, x: T)
+    ensures
+        b.len() == old(b).len(),
+        i < b.len() ==> b.seq() == old(b).seq().put(i, x),
+        i >= b.len() ==> b.seq() == old(b).seq(),
+        b.keeps_spare()
+{
+    if i < b.len() { b[i] = x; }
+}

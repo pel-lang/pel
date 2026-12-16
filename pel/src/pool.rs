@@ -80,6 +80,10 @@ pub fn make(lib: &Path, key: &str) {
     MADE.lock().unwrap_or_else(|e| e.into_inner()).insert(lib.to_path_buf(), key.to_string());
 }
 
+pub(crate) fn current(lib: &Path) -> bool {
+    MADE.lock().unwrap_or_else(|e| e.into_inner()).contains_key(lib)
+}
+
 pub fn unmake(lib: &Path) {
     MADE.lock().unwrap_or_else(|e| e.into_inner()).remove(lib);
 }

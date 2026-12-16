@@ -251,7 +251,7 @@ pub(crate) struct Split {
 }
 
 const PULL: &str = "{ simp [pcount_def] } | { simp [pnth_def] } | { simp [pdel_def] }";
-const LE: &str = "arith | { diffs; arith } | { simp [UPDATE_def, kregs_def, clob_def]; arith } | { simp [UPDATE_def, kregs_def, clob_def]; diffs; arith }";
+const LE: &str = "arith | { diffs; arith } | { simp [UPDATE_def, kregs_def, clob_def]; arith } | { simp [UPDATE_def, kregs_def, clob_def]; diffs; arith } | { diffs; close }";
 
 fn pull(list: &mut Vec<Pt>, k: usize, pre: &mut Vec<String>) {
     if k == 0 {

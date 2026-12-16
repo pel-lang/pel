@@ -155,6 +155,7 @@ struct Sort {
     same: Option<(Thm, Vec<Term>, Thm)>,
     swap: Option<(Thm, Vec<Term>, Thm)>,
     pairs: FxMap<(Term, Term), Option<Thm>>,
+    insertions: FxMap<Vec<Term>, (Vec<Term>, Thm)>,
 }
 
 thread_local! {
@@ -200,7 +201,7 @@ impl Context {
         if v1.len() != 4 || v2.len() != 5 {
             return Ok(false);
         }
-        *s = Sort { same: Some((same.clone(), v1, b1)), swap: Some((swap.clone(), v2, b2)), pairs: Default::default() };
+        *s = Sort { same: Some((same.clone(), v1, b1)), swap: Some((swap.clone(), v2, b2)), ..Default::default() };
         Ok(true)
     }
 
@@ -259,6 +260,52 @@ impl Context {
         Ok(Some((Some(th), out)))
     }
 
+    fn insert_register(&self, s: &mut Sort, upd: &Term, chain: &Term, d: &Term, dn: u128, v: &Term) -> Res<Option<(Option<Thm>, Term)>> {
+        let mut key = vec![upd.clone(), d.clone()];
+        let mut args = vec![v.clone()];
+        let mut rest = chain.clone();
+        while key.len() < 18 {
+            let (h, a) = strip_app(&rest);
+            if h != *upd || a.len() != 3 {
+                break;
+            }
+            let Some(en) = crate::arith::dest_numeral(&a[1]) else { return Ok(None) };
+            if en < dn {
+                break;
+            }
+            key.push(a[1].clone());
+            args.push(a[2].clone());
+            rest = a[0].clone();
+            if en == dn {
+                break;
+            }
+        }
+        if key.len() < 4 || key.len() == 18 {
+            return self.sort_insert(s, upd, chain, d, dn, v);
+        }
+        args.push(rest);
+        if !s.insertions.contains_key(&key) {
+            let vars = args.iter().enumerate().map(|(i, a)| Term::var(&format!("sort%{i}"), a.ty().clone())).collect::<Res<Vec<_>>>()?;
+            let mut input = vars.last().unwrap().clone();
+            for (ix, value) in key[2..].iter().zip(&vars[1..]).rev() {
+                input = layer(upd, &input, ix, value)?;
+            }
+            let Some((Some(th), _)) = self.sort_insert(s, upd, &input, d, dn, &vars[0])? else { return Ok(None) };
+            if s.insertions.len() >= 512 {
+                s.insertions.clear();
+            }
+            s.insertions.insert(key.clone(), (vars, th));
+            crate::stats::count("register insertion rule");
+        } else {
+            crate::stats::count("reused register insertion");
+        }
+        let (vars, template) = &s.insertions[&key];
+        let map: Vec<_> = vars.iter().cloned().zip(args).collect();
+        let th = Thm::inst(&map, template)?;
+        let out = rhs(&th)?;
+        Ok(Some((Some(th), out)))
+    }
+
     pub(super) fn reg_sort(&self, t: &Term) -> Res<Option<Thm>> {
         let mut layers = vec![];
         let mut cur = t.clone();
@@ -295,7 +342,7 @@ impl Context {
                     Some(th) => Some(lift(&upd, th, d, v)?),
                     None => None,
                 };
-                let Some((ins, next)) = self.sort_insert(s, &upd, &sorted, d, *dn, v)? else { return Ok(None) };
+                let Some((ins, next)) = self.insert_register(s, &upd, &sorted, d, *dn, v)? else { return Ok(None) };
                 th = match (lifted, ins) {
                     (Some(a), Some(b)) => Some(Thm::trans(&a, &b)?),
                     (a, b) => a.or(b),
@@ -582,6 +629,22 @@ mod tests {
             }
             Ok(())
         })
+    }
+
+    #[test]
+    fn insertion_reuses_only_the_order_of_registers() -> Res<()> {
+        let mut script = setup()?;
+        sorting(&mut script.ctx)?;
+        for (base, a, b, c) in [("r", "u", "v", "w"), ("q", "w", "u", "v"), ("k", "42", "9", "7")] {
+            let chain = crate::syntax::term(&format!("UPDATE (UPDATE (UPDATE ({base}:num -> num) 4 {a}) 5 {b}) 3 {c}"))?;
+            let expected = crate::syntax::term(&format!("UPDATE (UPDATE (UPDATE ({base}:num -> num) 3 {c}) 4 {a}) 5 {b}"))?;
+            let got = script.ctx.reg_sort(&chain)?.ok_or("no sort")?;
+            assert_eq!(got.concl(), &Term::eq(&chain, &expected)?);
+            SORT.with_borrow(|s| assert_eq!(s.insertions.len(), 1));
+        }
+        sorting(&mut script.ctx)?;
+        SORT.with_borrow(|s| assert!(s.insertions.is_empty()));
+        Ok(())
     }
 
     #[test]

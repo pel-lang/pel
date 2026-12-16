@@ -1,0 +1,13 @@
+struct WordVec { items: own [u64] }
+pub fn extend64(v: &mut WordVec, src: &[u64]) -> (r: usize)
+    ensures
+        r == v.items.len(),
+        old(v.items).len() + src.len() <= v.items.capacity() ==> v.items.len() == old(v.items).len() + src.len() && v.items.seq() == old(v.items).seq().concat(src),
+        old(v.items).len() + src.len() > v.items.capacity() ==> v.items.len() == old(v.items).len() && v.items.seq() == old(v.items).seq(),
+        v.items.keeps_spare()
+{
+    let b = move v.items;
+    vec_extend::<u64>(&mut own b, src);
+    v.items = move b;
+    return v.items.len();
+}

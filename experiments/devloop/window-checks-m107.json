@@ -1,0 +1,967 @@
+{
+  "commands": [
+    {
+      "name": "window ordinary8",
+      "phase": "windows",
+      "seconds": 0.069,
+      "status": 0
+    },
+    {
+      "name": "pel",
+      "phase": "windows",
+      "seconds": 0.004,
+      "status": 0
+    },
+    {
+      "name": "window permitted8",
+      "phase": "windows",
+      "seconds": 0.068,
+      "status": 0
+    },
+    {
+      "name": "pel",
+      "phase": "windows",
+      "seconds": 0.004,
+      "status": 0
+    },
+    {
+      "name": "window write8",
+      "phase": "windows",
+      "seconds": 0.069,
+      "status": 0
+    },
+    {
+      "name": "pel",
+      "phase": "windows",
+      "seconds": 0.004,
+      "status": 0
+    },
+    {
+      "name": "reject window load8",
+      "phase": "windows",
+      "rejection": "cannot prove a permitted read",
+      "seconds": 0.107,
+      "status": 1
+    },
+    {
+      "name": "window ordinary64",
+      "phase": "windows",
+      "seconds": 0.069,
+      "status": 0
+    },
+    {
+      "name": "pel",
+      "phase": "windows",
+      "seconds": 0.004,
+      "status": 0
+    },
+    {
+      "name": "window permitted64",
+      "phase": "windows",
+      "seconds": 0.069,
+      "status": 0
+    },
+    {
+      "name": "pel",
+      "phase": "windows",
+      "seconds": 0.017,
+      "status": 0
+    },
+    {
+      "name": "approved window permitted64",
+      "phase": "windows",
+      "seconds": 0.049,
+      "status": 0
+    },
+    {
+      "name": "pel",
+      "phase": "windows",
+      "seconds": 0.004,
+      "status": 0
+    },
+    {
+      "name": "window policy permitted64",
+      "phase": "windows",
+      "seconds": 1.605,
+      "status": 0
+    },
+    {
+      "name": "window pack permitted64",
+      "phase": "windows",
+      "seconds": 0.504,
+      "status": 0
+    },
+    {
+      "name": "window replay permitted64",
+      "phase": "windows",
+      "seconds": 1.972,
+      "status": 0
+    },
+    {
+      "name": "window write64",
+      "phase": "windows",
+      "seconds": 0.07,
+      "status": 0
+    },
+    {
+      "name": "pel",
+      "phase": "windows",
+      "seconds": 0.004,
+      "status": 0
+    },
+    {
+      "name": "reject window load64",
+      "phase": "windows",
+      "rejection": "cannot prove a permitted read",
+      "seconds": 0.102,
+      "status": 1
+    },
+    {
+      "name": "window insert8",
+      "phase": "windows",
+      "seconds": 0.281,
+      "status": 0
+    },
+    {
+      "name": "pel",
+      "phase": "windows",
+      "seconds": 0.024,
+      "status": 0
+    },
+    {
+      "name": "approved window insert8",
+      "phase": "windows",
+      "seconds": 0.069,
+      "status": 0
+    },
+    {
+      "name": "pel",
+      "phase": "windows",
+      "seconds": 0.005,
+      "status": 0
+    },
+    {
+      "name": "window policy insert8",
+      "phase": "windows",
+      "seconds": 1.834,
+      "status": 0
+    },
+    {
+      "name": "window pack insert8",
+      "phase": "windows",
+      "seconds": 0.611,
+      "status": 0
+    },
+    {
+      "name": "window replay insert8",
+      "phase": "windows",
+      "seconds": 2.209,
+      "status": 0
+    },
+    {
+      "name": "window reserve64",
+      "phase": "windows",
+      "seconds": 0.191,
+      "status": 0
+    },
+    {
+      "name": "pel",
+      "phase": "windows",
+      "seconds": 0.024,
+      "status": 0
+    },
+    {
+      "name": "approved window reserve64",
+      "phase": "windows",
+      "seconds": 0.071,
+      "status": 0
+    },
+    {
+      "name": "pel",
+      "phase": "windows",
+      "seconds": 0.005,
+      "status": 0
+    },
+    {
+      "name": "window policy reserve64",
+      "phase": "windows",
+      "seconds": 1.89,
+      "status": 0
+    },
+    {
+      "name": "window pack reserve64",
+      "phase": "windows",
+      "seconds": 0.572,
+      "status": 0
+    },
+    {
+      "name": "window replay reserve64",
+      "phase": "windows",
+      "seconds": 2.268,
+      "status": 0
+    },
+    {
+      "name": "window exchange8",
+      "phase": "windows",
+      "seconds": 0.123,
+      "status": 0
+    },
+    {
+      "name": "pel",
+      "phase": "windows",
+      "seconds": 0.021,
+      "status": 0
+    },
+    {
+      "name": "approved window exchange8",
+      "phase": "windows",
+      "seconds": 0.063,
+      "status": 0
+    },
+    {
+      "name": "pel",
+      "phase": "windows",
+      "seconds": 0.004,
+      "status": 0
+    },
+    {
+      "name": "window policy exchange8",
+      "phase": "windows",
+      "seconds": 1.81,
+      "status": 0
+    },
+    {
+      "name": "window pack exchange8",
+      "phase": "windows",
+      "seconds": 0.576,
+      "status": 0
+    },
+    {
+      "name": "window replay exchange8",
+      "phase": "windows",
+      "seconds": 2.149,
+      "status": 0
+    },
+    {
+      "name": "window push64",
+      "phase": "windows",
+      "seconds": 0.102,
+      "status": 0
+    },
+    {
+      "name": "pel",
+      "phase": "windows",
+      "seconds": 0.023,
+      "status": 0
+    },
+    {
+      "name": "approved window push64",
+      "phase": "windows",
+      "seconds": 0.06,
+      "status": 0
+    },
+    {
+      "name": "pel",
+      "phase": "windows",
+      "seconds": 0.005,
+      "status": 0
+    },
+    {
+      "name": "window policy push64",
+      "phase": "windows",
+      "seconds": 1.722,
+      "status": 0
+    },
+    {
+      "name": "window pack push64",
+      "phase": "windows",
+      "seconds": 0.523,
+      "status": 0
+    },
+    {
+      "name": "window replay push64",
+      "phase": "windows",
+      "seconds": 2.079,
+      "status": 0
+    },
+    {
+      "name": "reject window unapproved",
+      "phase": "windows",
+      "rejection": "reported read window differs from approval",
+      "seconds": 0.004,
+      "status": 1
+    },
+    {
+      "name": "reject window policy",
+      "phase": "windows",
+      "rejection": "machine read window differs from policy",
+      "seconds": 2.231,
+      "status": 1
+    },
+    {
+      "name": "reject window claim",
+      "phase": "windows",
+      "rejection": "buffer_read_code differs from policy",
+      "seconds": 2.266,
+      "status": 1
+    },
+    {
+      "name": "reject window duplicate",
+      "phase": "windows",
+      "rejection": "duplicate read window",
+      "seconds": 0.005,
+      "status": 1
+    },
+    {
+      "name": "reject window unknown",
+      "phase": "windows",
+      "rejection": "must refer to a reachable mutable slice",
+      "seconds": 0.005,
+      "status": 1
+    },
+    {
+      "name": "reject window parameter",
+      "phase": "windows",
+      "rejection": "expected a scalar parameter",
+      "seconds": 0.005,
+      "status": 1
+    },
+    {
+      "name": "reject window overflow",
+      "phase": "windows",
+      "rejection": "constant bound exceeds u64",
+      "seconds": 0.005,
+      "status": 1
+    },
+    {
+      "name": "reject window terms",
+      "phase": "windows",
+      "rejection": "at most 32 terms",
+      "seconds": 0.005,
+      "status": 1
+    },
+    {
+      "name": "reject window target",
+      "phase": "windows",
+      "rejection": "requires path",
+      "seconds": 0.004,
+      "status": 1
+    },
+    {
+      "name": "reject window callee",
+      "phase": "windows",
+      "rejection": "cannot prove a permitted read",
+      "seconds": 0.155,
+      "status": 1
+    },
+    {
+      "name": "reject window caller",
+      "phase": "windows",
+      "rejection": "callee read outside the accessible area",
+      "seconds": 0.153,
+      "status": 1
+    },
+    {
+      "name": "window dual",
+      "phase": "windows",
+      "seconds": 23.753,
+      "status": 0
+    },
+    {
+      "name": "reject window lock",
+      "phase": "windows",
+      "rejection": "main.read_window changed",
+      "seconds": 0.017,
+      "status": 1
+    },
+    {
+      "name": "reject window receipt",
+      "phase": "windows",
+      "rejection": "no successful build receipt",
+      "seconds": 0.004,
+      "status": 1
+    },
+    {
+      "name": "reject window narrow",
+      "phase": "windows",
+      "rejection": "cannot prove a permitted read",
+      "seconds": 0.098,
+      "status": 1
+    },
+    {
+      "name": "policy windowslib",
+      "phase": "windows",
+      "seconds": 2.171,
+      "status": 0
+    },
+    {
+      "name": "build windowslib",
+      "phase": "windows",
+      "seconds": 2.995,
+      "status": 0
+    },
+    {
+      "name": "cc",
+      "phase": "windows",
+      "seconds": 0.068,
+      "status": 0
+    },
+    {
+      "name": "native",
+      "phase": "windows",
+      "seconds": 0.456,
+      "status": 0
+    },
+    {
+      "name": "rustc",
+      "phase": "windows",
+      "seconds": 0.52,
+      "status": 0
+    },
+    {
+      "name": "rust",
+      "phase": "windows",
+      "seconds": 0.334,
+      "status": 0
+    },
+    {
+      "name": "rustc",
+      "phase": "windows",
+      "seconds": 0.02,
+      "status": 0
+    },
+    {
+      "name": "cc",
+      "phase": "windows",
+      "seconds": 0.035,
+      "status": 0
+    },
+    {
+      "name": "rust-lld",
+      "phase": "windows",
+      "seconds": 0.094,
+      "status": 0
+    },
+    {
+      "name": "rustc",
+      "phase": "windows",
+      "seconds": 0.266,
+      "status": 0
+    },
+    {
+      "name": "replay",
+      "phase": "windows",
+      "seconds": 2.249,
+      "status": 0
+    },
+    {
+      "name": "python3",
+      "phase": "windows",
+      "seconds": 0.054,
+      "status": 0
+    },
+    {
+      "name": "python3",
+      "phase": "windows",
+      "seconds": 0.197,
+      "status": 0
+    },
+    {
+      "name": "replay windows functions",
+      "phase": "windows",
+      "seconds": 13.772,
+      "status": 0
+    }
+  ],
+  "features": {},
+  "linux": [
+    "windows-host",
+    "windows-host-rust"
+  ],
+  "linux_atomics": [],
+  "linux_builds": {},
+  "linux_receivers": [
+    {
+      "exports": 2,
+      "images": [
+        "4928070b588648085c1c13a2d2c5609327be7eb932f53e1bf2f89b9617b4bfbd",
+        "9f225e1ad2ff0d3b5989c462edd394bfea51ed09434b757e1c069d929006190d",
+        "e91d3f1307081d1024f449562e2eb19ebd250776bcdbc0b84fa466ffa3797233",
+        "f98d2ce315dad5b1a66d63ee5c9fba1962c8aca951e12b6598d8b429bfa0fade"
+      ],
+      "linked": 4,
+      "name": "windows",
+      "phase": "windows",
+      "policy_sha256": "81829dbe961a2271a6b7c7170eb051a4f2e04314dcbb69055acba3fa439a8e8d"
+    }
+  ],
+  "linux_regions": [],
+  "linux_services": [],
+  "receiver_log": "PEL LINUX CHECKED /libraries-0 4\nPEL LINUX LIBRARIES 1\nPEL LINUX PASS 2",
+  "seconds": 79.794,
+  "windows": {
+    "elapsed_seconds": 76.104,
+    "independent": "checked: 128 traces, 4025549 inferences, 130926138 bytes by check.go; 128 traces, 4025549 inferences, 130926138 bytes by check.py; unchecked: 0",
+    "library": {
+      "code": {
+        "windows_read": "0eacdc68b4272f2ebb1f903dcca7827d41621c154c084c46b6a083a157a3524d",
+        "windows_write": "5f9a761c8cca5592fbb93cffe4bacea5f72f4d8b5fd4e62e01a2e05053b48825"
+      },
+      "exports": {
+        "windows_read": {
+          "checked_theorems": [
+            "buffer_bytes",
+            "buffer_compiled",
+            "buffer_fine",
+            "buffer_installed",
+            "buffer_keeps",
+            "buffer_machine_code",
+            "buffer_made",
+            "buffer_read_code",
+            "buffer_sized",
+            "buffer_step",
+            "pel_main_unique",
+            "pel_main_unique_out",
+            "pel_main_unique_pel__field_0_0_items_kept",
+            "pel_main_unique_pel__record_3_0_5_Cells_w_5_items",
+            "program_machine_code",
+            "program_read_code",
+            "program_read_window",
+            "program_sized"
+          ],
+          "function_sha256": "0eacdc68b4272f2ebb1f903dcca7827d41621c154c084c46b6a083a157a3524d",
+          "inference_steps": 2553145,
+          "policy_sha256": "871f6f8f7e2088462251e47bd22653dd1d05d73a9dd3e5641f9273f1fe1b80d7",
+          "proofs": 34,
+          "shared_model_proofs": 0,
+          "stack_bytes": 224,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        },
+        "windows_write": {
+          "checked_theorems": [
+            "buffer_bytes",
+            "buffer_compiled",
+            "buffer_fine",
+            "buffer_installed",
+            "buffer_keeps",
+            "buffer_machine_code",
+            "buffer_made",
+            "buffer_read_code",
+            "buffer_sized",
+            "buffer_step",
+            "pel_main_unique",
+            "pel_main_unique_pel__field_0_0_items_kept",
+            "pel_main_unique_pel__record_3_0_5_Cells_w_5_items",
+            "program_machine_code",
+            "program_read_code",
+            "program_read_window",
+            "program_sized"
+          ],
+          "function_sha256": "5f9a761c8cca5592fbb93cffe4bacea5f72f4d8b5fd4e62e01a2e05053b48825",
+          "inference_steps": 2506549,
+          "policy_sha256": "c368c43f28eef94ab847adefe4a749fb932c20b8b67572904cca745d39b08f54",
+          "proofs": 34,
+          "shared_model_proofs": 23,
+          "stack_bytes": 192,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        }
+      },
+      "functions": {
+        "windows_read": {
+          "bodies": {
+            "main_body": 2556689,
+            "vec_get__pel_u64_body": 937217
+          },
+          "bytes": 340,
+          "proofs": {
+            "main_body": "227100d80643d341c919ba5964ba9d719a5a5e7139f33828223bcb62b4dea689",
+            "main_code": "1c27b6ddfeb7336d63c17acb7808f3000abb5fd339796b23c2aa7daed0eff2ef",
+            "main_face": "d25025a6c910589f774277b40dd84bc880ae9758c6abca08734d73ad54097025",
+            "main_facts": "570fdb8416c27b7b674fe0904e92121dda095b0d6d2a925ca530af86512aeccf",
+            "main_shape": "6d2323bb66227af6fce2ce560b71d27defe59029a41db5006d17dda6e04579ec",
+            "program": "360013faf0c6e90b7f32676d34bbe2b661b48e20e15fb25afceecfcdcd549e71",
+            "vec_get__pel_u64_body": "5ba39cbd0ba29bffa8caeadaf6e09e70abaaad763a2e846b4f6c6fc9949c773d",
+            "vec_get__pel_u64_code": "792acbb0addd76db753715beb40648bd58b8d8b821bf5233e6a322ab2151161d",
+            "vec_get__pel_u64_face": "6ce020dd8fa4aaba283db046fc1b3a75cad4fa35c30d8ccb8076b305d1594ade",
+            "vec_get__pel_u64_facts": "f332df3ef1387942826ab6e3ed1fdd76fd874a60fe695bbc5c8f6f1a2bfbd7e7",
+            "vec_get__pel_u64_shape": "f94fd75b17447d5de972524afdeaf613d30817f444a21c71db70cee663f4ea72",
+            "vocab_digits": "57fe1cbe1a0213461fe1a8dca152d08fb1a5ec08d04a0ba7d3a800e93d131a27"
+          }
+        },
+        "windows_write": {
+          "bodies": {
+            "main_body": 1411052,
+            "vec_set__pel_u64_body": 918349
+          },
+          "bytes": 268,
+          "proofs": {
+            "main_body": "b6564789765578f67c64c99c78b14be029be992dbd4af7c1b788a9b57bd26918",
+            "main_code": "90a97415a4f1daf3807b454cb7eddd561542d5ad1edbcddb4bcfecc1f14a8b0e",
+            "main_face": "757b7e67537a4f8e7609e073de7f2bd326b7a03e6b66590bc11931240bf5f20b",
+            "main_facts": "98933e56ae54155ffaed9e08b8d31581fd34010673fa3ef0d69b3a912963bf18",
+            "main_shape": "598d8b3c80dbe53468dda6db94f94f3022687cbead5ee3e6ec6529acdfd1214e",
+            "program": "a5c61e99320df7faa8a0866efda5adb86c9b7851efd987f66f00ac73d0654696",
+            "vec_set__pel_u64_body": "fd754a2e19bd30592e4dbd5ded9c2125537c95d846510fca20189055c4b879e9",
+            "vec_set__pel_u64_code": "6952116c211ee1c57e919de36d66f9f7b3339440ba09822f83a2a8ab760fd130",
+            "vec_set__pel_u64_face": "9b686145c97040417570cbea9a2b9b1dae9164d982496ee28c4cd2e3902cfbe2",
+            "vec_set__pel_u64_facts": "63d1ba9154b61e32e831e7467a4b3b66ad7548cf13d1bc3c706939a5333bce18",
+            "vec_set__pel_u64_shape": "93654b6d92427a914d17f142560e15f3dcf9666d7ccebd351e4c65260f4e234a",
+            "vocab_digits": "57fe1cbe1a0213461fe1a8dca152d08fb1a5ec08d04a0ba7d3a800e93d131a27"
+          }
+        }
+      },
+      "independent": "checked: 47 traces, 2728959 inferences, 91479351 bytes by check.go; 47 traces, 2728959 inferences, 91479351 bytes by check.py; unchecked: 0",
+      "linked": [
+        {
+          "platform": "macos-arm64",
+          "sha256": "4928070b588648085c1c13a2d2c5609327be7eb932f53e1bf2f89b9617b4bfbd"
+        },
+        {
+          "platform": "macos-arm64",
+          "sha256": "9f225e1ad2ff0d3b5989c462edd394bfea51ed09434b757e1c069d929006190d"
+        },
+        {
+          "platform": "linux-arm64",
+          "sha256": "e91d3f1307081d1024f449562e2eb19ebd250776bcdbc0b84fa466ffa3797233"
+        },
+        {
+          "platform": "linux-arm64",
+          "sha256": "f98d2ce315dad5b1a66d63ee5c9fba1962c8aca951e12b6598d8b429bfa0fade"
+        }
+      ],
+      "policy_sha256": "81829dbe961a2271a6b7c7170eb051a4f2e04314dcbb69055acba3fa439a8e8d",
+      "proof_sets": {
+        "go": "36a21eed6615ebee7177a0c635847ba3944df3b9da517a5b84d4bd37ed26613b",
+        "py": "36a21eed6615ebee7177a0c635847ba3944df3b9da517a5b84d4bd37ed26613b"
+      },
+      "translations": 555
+    },
+    "programs": {
+      "exchange8": {
+        "claim": "buffer_read_code",
+        "entry": "buffer_machine_code",
+        "image": "ce1fbb614318843a01395af2d422a637d0fbbaf3ce854738c5d665a707bff7ea",
+        "pinned": {
+          "buffer_bytes": "d7902d140031029846b51177848decfbceb801363134e14826c1ce4cd36b7808",
+          "buffer_compiled": "9f53fbfa4e58b38e822f8517c4f539ed515f7f18b7e1cdfac7245c65f115316c",
+          "buffer_fine": "daa76c3127e7ea547fa28104e2e22f442ddceee9c6527701e4c9e06f59b19b14",
+          "buffer_installed": "831241a25e9c145cd56f4895af862287152e271721e2221af8ea5255ff0d04e5",
+          "buffer_keeps": "8435f85ef4339c705155812e2e855f2c7d30d210c4cebaafc2a96e5c7bc1f5b3",
+          "buffer_machine_code": "08d0d05c2f207212dd17b0f7cec458d12ebcede2c7dfb72a7f0c03e5bbd32e1e",
+          "buffer_made": "14fa6c971122afce58b6981845847c18c10b19c387c5632e9b2acb573fdb9598",
+          "buffer_read_code": "d084e8591f86e3e403be9f9382669c4e5a779df3cc949774f49cfe2366cdd09b",
+          "buffer_sized": "3e1aa4c809731bb7073ed7ed6402c157fa5a5cf08b2c952dfaf0a57bdba0850f",
+          "buffer_step": "fc9d7ed6651a234c6d00d74b81f8d9742d29deec0db338f8cf685d8f9b68b7e8",
+          "pel_main_unique": "f1c5030e8ba71ed276901dd244d3de056c647bf027a88c4aed27d4bf63cc333d",
+          "pel_main_unique_pel__field_0_0_stack_kept": "bb21955ce3f4cc891cd3132f47457f89d0075083d02987c91642a431228e6331",
+          "pel_main_unique_pel__record_3_0_9_ByteStack_b_5_stack": "96058af29b9365431b750a04ab785b7653927bd40d52825cc0ad08264bd46d5d",
+          "pel_main_unique_previous": "6c4a41ee5c4b96c2abd6604b02e5a42d970f33e17797cf13eb61cb6691107b41",
+          "program_machine_code": "c2938af8858d0202caa11cb630058ee97bdd9ea51fb52f456b4e54ce101b519b",
+          "program_read_code": "0e667a4d34c1360100da6358cef084708a910ac682bb7778ab87dcc13a30b543",
+          "program_read_window": "d9d527622140e14efeefb592034df558c2edcc63d93837948d23164b1929e05a",
+          "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+        },
+        "policy": "3c545e402ea11fec6392d47c63b027893de530501d82419dd7e1608952306f05",
+        "receipt": {
+          "checked_theorems": [
+            "buffer_bytes",
+            "buffer_compiled",
+            "buffer_fine",
+            "buffer_installed",
+            "buffer_keeps",
+            "buffer_machine_code",
+            "buffer_made",
+            "buffer_read_code",
+            "buffer_sized",
+            "buffer_step",
+            "pel_main_unique",
+            "pel_main_unique_pel__field_0_0_stack_kept",
+            "pel_main_unique_pel__record_3_0_9_ByteStack_b_5_stack",
+            "pel_main_unique_previous",
+            "program_machine_code",
+            "program_read_code",
+            "program_read_window",
+            "program_sized"
+          ],
+          "function_sha256": "ce1fbb614318843a01395af2d422a637d0fbbaf3ce854738c5d665a707bff7ea",
+          "inference_steps": 2655633,
+          "policy_sha256": "3c545e402ea11fec6392d47c63b027893de530501d82419dd7e1608952306f05",
+          "proofs": 38,
+          "shared_model_proofs": 0,
+          "stack_bytes": 240,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        },
+        "size": 580,
+        "stack": 240,
+        "window": "(\\(r:num -> num) (h:num -> num) p. r 0 <= p /\\ p < r 0 + 8 * r 1 \\/ r 2 <= p /\\ p < r 2 + r 3 /\\ p < r 2 + load 8 h (r 0 + 8) \\/ r 6 <= p /\\ p < r 6 + r 7)"
+      },
+      "insert8": {
+        "claim": "buffer_read_code",
+        "entry": "buffer_machine_code",
+        "image": "9e22dd5efa0a6670ad8a03e84639b670d0e771400b585431bc21fce4b8a8f732",
+        "pinned": {
+          "buffer_bytes": "3082cb88f153c9ad44f00000d863d2fb14fc7e14362979dc6eaf255334bd4817",
+          "buffer_compiled": "001c17a82da7c07f0456190f694503c5fd2d457ce9092e05f6faf185e636f2dc",
+          "buffer_fine": "daa76c3127e7ea547fa28104e2e22f442ddceee9c6527701e4c9e06f59b19b14",
+          "buffer_installed": "2d923bc30afbf1f6de0c1807e35b04004adde4f1bc3adef775611718a27097a8",
+          "buffer_keeps": "8435f85ef4339c705155812e2e855f2c7d30d210c4cebaafc2a96e5c7bc1f5b3",
+          "buffer_machine_code": "eb9dfe2ed5ac568d5ce3de6d86fb09e5506b91d454cb0a1f4d0d3ea2a56f3d7b",
+          "buffer_made": "14fa6c971122afce58b6981845847c18c10b19c387c5632e9b2acb573fdb9598",
+          "buffer_read_code": "2b144802e77b07db56291917f2fec47b6c8115133d2724ea94c429bc99504bf5",
+          "buffer_sized": "3e1aa4c809731bb7073ed7ed6402c157fa5a5cf08b2c952dfaf0a57bdba0850f",
+          "buffer_step": "688858715f6fecf98c5b07a5e2ecb3e025ffaa9dfda17a4eb1034ceaa2fac4df",
+          "pel_main_unique": "32d1355f15edac7839057523ca9e1ae5c0a57e0b78fd18fa00c22b76d336713d",
+          "pel_main_unique_pel__field_0_0_items_kept": "1c9b932169402e65ac2994b8161c666c1970b0fad6a4bec84059c44a829becd2",
+          "pel_main_unique_pel__record_3_0_7_ByteVec_b_5_items": "4bfa0237849de319d1d91ca7346aa5fb260c4bd21f456af04499d289aded365c",
+          "program_machine_code": "9eb6f98d6e35038d8d5ca3694e38ec76e14bd76461b10adca5ad18941dc140fa",
+          "program_read_code": "e1a9700888bbaa1890996181c856383bf611851bb052883618a15854ef1fa4b4",
+          "program_read_window": "7851a30439e2b84320674ae80e3f0c815e9ed082691061e5ac2f106d942d3b9d",
+          "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+        },
+        "policy": "51243af3746843749903acdb5bf303802bd43d1fc65d0c451ccbdbd1c2726b5a",
+        "receipt": {
+          "checked_theorems": [
+            "buffer_bytes",
+            "buffer_compiled",
+            "buffer_fine",
+            "buffer_installed",
+            "buffer_keeps",
+            "buffer_machine_code",
+            "buffer_made",
+            "buffer_read_code",
+            "buffer_sized",
+            "buffer_step",
+            "pel_main_unique",
+            "pel_main_unique_pel__field_0_0_items_kept",
+            "pel_main_unique_pel__record_3_0_7_ByteVec_b_5_items",
+            "program_machine_code",
+            "program_read_code",
+            "program_read_window",
+            "program_sized"
+          ],
+          "function_sha256": "9e22dd5efa0a6670ad8a03e84639b670d0e771400b585431bc21fce4b8a8f732",
+          "inference_steps": 2760228,
+          "policy_sha256": "51243af3746843749903acdb5bf303802bd43d1fc65d0c451ccbdbd1c2726b5a",
+          "proofs": 38,
+          "shared_model_proofs": 0,
+          "stack_bytes": 384,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        },
+        "size": 740,
+        "stack": 384,
+        "window": "(\\(r:num -> num) (h:num -> num) p. r 0 <= p /\\ p < r 0 + 8 * r 1 \\/ r 2 <= p /\\ p < r 2 + r 3 /\\ p < r 2 + load 8 h (r 0 + 8))"
+      },
+      "ordinary64": {
+        "claim": null,
+        "entry": "program_machine_code",
+        "image": "b49de9179b733bf2178faa149db478be5c81209c6f982be1128c68dc4fa0e549",
+        "size": 48,
+        "stack": 96,
+        "window": null
+      },
+      "ordinary8": {
+        "claim": null,
+        "entry": "program_machine_code",
+        "image": "2c64093b42f1dd4f8fa36820a04b846f5e97359f745d8b9633b59bff8c8b786c",
+        "size": 48,
+        "stack": 96,
+        "window": null
+      },
+      "permitted64": {
+        "claim": "program_read_code",
+        "entry": "program_machine_code",
+        "image": "b49de9179b733bf2178faa149db478be5c81209c6f982be1128c68dc4fa0e549",
+        "pinned": {
+          "pel_main_unique": "8d51efabdfd807b1db284876116a831878f20783ad08925fea7001cbb0d47245",
+          "pel_main_unique_b": "106e0d987d0392cf2781a72b8be78ae4bf9f66153f43c32e447331440614579d",
+          "program_machine_code": "9188cba9f466095438fc859f05bd59296f8d5d7c50b6a98418360c73cd49140c",
+          "program_read_code": "4faadfc0c88a13e680e2723497df37b62dba5b0128c5dd7c8ffa4cc53ae6dc1a",
+          "program_read_window": "add27e1ed92e734e72ab708bcfcada19a2dcf7b2c1e62477355588a0e2f478be",
+          "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+        },
+        "policy": "190585e02e9f8544cc8857c77a496aa39d7deef3d009ca08f850ba1ebe51e29e",
+        "receipt": {
+          "checked_theorems": [
+            "pel_main_unique",
+            "pel_main_unique_b",
+            "program_machine_code",
+            "program_read_code",
+            "program_read_window",
+            "program_sized"
+          ],
+          "function_sha256": "b49de9179b733bf2178faa149db478be5c81209c6f982be1128c68dc4fa0e549",
+          "inference_steps": 2403128,
+          "policy_sha256": "190585e02e9f8544cc8857c77a496aa39d7deef3d009ca08f850ba1ebe51e29e",
+          "proofs": 30,
+          "shared_model_proofs": 0,
+          "stack_bytes": 96,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        },
+        "size": 48,
+        "stack": 96,
+        "window": "(\\(r:num -> num) (h:num -> num) p. r 0 <= p /\\ p < r 0 + 8 * r 1 /\\ r 0 + 8 * r 2 <= p /\\ p < r 0 + 8 * (r 2 + 1))"
+      },
+      "permitted8": {
+        "claim": "program_read_code",
+        "entry": "program_machine_code",
+        "image": "2c64093b42f1dd4f8fa36820a04b846f5e97359f745d8b9633b59bff8c8b786c",
+        "size": 48,
+        "stack": 96,
+        "window": "(\\(r:num -> num) (h:num -> num) p. r 0 <= p /\\ p < r 0 + r 1 /\\ r 0 + r 2 <= p /\\ p < r 0 + (r 2 + 1))"
+      },
+      "push64": {
+        "claim": "buffer_read_code",
+        "entry": "buffer_machine_code",
+        "image": "2264d212bf8866347a169831913283fc662dd6c615a84b3594b39453e4c785c4",
+        "pinned": {
+          "buffer_bytes": "6a8cc9293c72bc774f34cd68442cb1983e945a55c35e0c90916e1a6e2df8ecc3",
+          "buffer_compiled": "ec83bd2fb6a1d5b90dcc3c2eefb48e38b276638feb0a8908e34b4a1e3688d79e",
+          "buffer_fine": "daa76c3127e7ea547fa28104e2e22f442ddceee9c6527701e4c9e06f59b19b14",
+          "buffer_installed": "31365ffd0ea641b328d98385a01c43a45bb12c8461998c583220d65bcd2ea3f5",
+          "buffer_keeps": "8435f85ef4339c705155812e2e855f2c7d30d210c4cebaafc2a96e5c7bc1f5b3",
+          "buffer_machine_code": "83a5b124083ef8ecd89afa1313a559deb43b068ede1d87335cb6bbbc05eba62f",
+          "buffer_made": "14fa6c971122afce58b6981845847c18c10b19c387c5632e9b2acb573fdb9598",
+          "buffer_read_code": "fab09e6ba77cd63b8fea9c0abc61409231e71801b720175ea4ddc8007309f49d",
+          "buffer_sized": "3e1aa4c809731bb7073ed7ed6402c157fa5a5cf08b2c952dfaf0a57bdba0850f",
+          "buffer_step": "8f1f22c23c876e0656eebda4196ab5941419cc2183fe0ee74b964af28880128f",
+          "pel_main_unique": "50b6d5419a540037cc3c3555c403b648224a652a9d49cb5fe2204b69a78133d0",
+          "pel_main_unique_pel__field_0_0_items_kept": "618d845c21875064529f51c7c439488945936e2a1dc7026672cb0ef2041a8fa0",
+          "pel_main_unique_pel__record_3_0_7_WordVec_w_5_items": "42f98ca8964ef6b8e57e3afc81bd6e007dbaac47e865c2f747a772e003850c91",
+          "program_machine_code": "5b3f4148999bfcef0b10c9bf7f4aa3480a20fb2e6d18ad6515e5f790d520bc9b",
+          "program_read_code": "09903d494c4c070a1fdb11f1c23556cf118b4f3278d06cb835fcf4ee8aedfa84",
+          "program_read_window": "f0affa70a774518f91337312891bfa91d2083788e412dfdc739a381fc9e47513",
+          "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+        },
+        "policy": "0793e9c9dafa1a82ec2cbf6d9c0b38a8fd506afeb4b21f728d2ba0cee18327e7",
+        "receipt": {
+          "checked_theorems": [
+            "buffer_bytes",
+            "buffer_compiled",
+            "buffer_fine",
+            "buffer_installed",
+            "buffer_keeps",
+            "buffer_machine_code",
+            "buffer_made",
+            "buffer_read_code",
+            "buffer_sized",
+            "buffer_step",
+            "pel_main_unique",
+            "pel_main_unique_pel__field_0_0_items_kept",
+            "pel_main_unique_pel__record_3_0_7_WordVec_w_5_items",
+            "program_machine_code",
+            "program_read_code",
+            "program_read_window",
+            "program_sized"
+          ],
+          "function_sha256": "2264d212bf8866347a169831913283fc662dd6c615a84b3594b39453e4c785c4",
+          "inference_steps": 2522522,
+          "policy_sha256": "0793e9c9dafa1a82ec2cbf6d9c0b38a8fd506afeb4b21f728d2ba0cee18327e7",
+          "proofs": 34,
+          "shared_model_proofs": 0,
+          "stack_bytes": 192,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        },
+        "size": 276,
+        "stack": 192,
+        "window": "(\\(r:num -> num) (h:num -> num) p. r 0 <= p /\\ p < r 0 + 8 * r 1 \\/ r 2 <= p /\\ p < r 2 + 8 * r 3 /\\ p < r 2 + 8 * load 8 h (r 0 + 8) /\\ r 2 + 8 * 0 <= p /\\ p < r 2 + 8 * 0)"
+      },
+      "reserve64": {
+        "claim": "buffer_read_code",
+        "entry": "buffer_machine_code",
+        "image": "1bf67c0a6fa9cb0985a035e2347c1df5aa3be589c9ebd63e61a3252182aa8ba6",
+        "pinned": {
+          "buffer_bytes": "d7902d140031029846b51177848decfbceb801363134e14826c1ce4cd36b7808",
+          "buffer_compiled": "9f53fbfa4e58b38e822f8517c4f539ed515f7f18b7e1cdfac7245c65f115316c",
+          "buffer_fine": "daa76c3127e7ea547fa28104e2e22f442ddceee9c6527701e4c9e06f59b19b14",
+          "buffer_installed": "831241a25e9c145cd56f4895af862287152e271721e2221af8ea5255ff0d04e5",
+          "buffer_keeps": "8435f85ef4339c705155812e2e855f2c7d30d210c4cebaafc2a96e5c7bc1f5b3",
+          "buffer_machine_code": "a8c238cb38b3e95dcf1159c7139fa7ad003fcfe8ed7f5af494788590d213858c",
+          "buffer_made": "14fa6c971122afce58b6981845847c18c10b19c387c5632e9b2acb573fdb9598",
+          "buffer_read_code": "cb482ac66ecbeca772d6b2d5de98a20f66f4ac80234bb7629a7bf600f21c3140",
+          "buffer_sized": "3e1aa4c809731bb7073ed7ed6402c157fa5a5cf08b2c952dfaf0a57bdba0850f",
+          "buffer_step": "fc9d7ed6651a234c6d00d74b81f8d9742d29deec0db338f8cf685d8f9b68b7e8",
+          "pel_main_unique": "e04533355f4f5cfe7650d87670c2a5b1aa773043533f6a74878dc448016217e7",
+          "pel_main_unique_pel__field_0_0_storage": "90c66e9793f3cdff35f1e0d5770170a4171b189bbaeae479c06702a0f153de4d",
+          "pel_main_unique_pel__record_3_0_11_PelArenaU64_w_7_storage": "7d5c2b12297f39e7a5813f421163e0bd91e30673889bf332650f9e5a779c3640",
+          "program_machine_code": "a37d4da74609f95a4dffd2e7f821521711c8a8b46a61686080b0e1b892299773",
+          "program_read_code": "05ead32c7fb51a61334b96e6f41075073bae63dabf0e565f368ac98af1bcd0f0",
+          "program_read_window": "38d6ee15f33ca8ca1a1a78d7e521789e90889724b5d14750c3d893eac8ba7621",
+          "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+        },
+        "policy": "cf93bd48bc48e630aca0dd5e6ed622973ba6e64e9094825e04610498dfea4372",
+        "receipt": {
+          "checked_theorems": [
+            "buffer_bytes",
+            "buffer_compiled",
+            "buffer_fine",
+            "buffer_installed",
+            "buffer_keeps",
+            "buffer_machine_code",
+            "buffer_made",
+            "buffer_read_code",
+            "buffer_sized",
+            "buffer_step",
+            "pel_main_unique",
+            "pel_main_unique_pel__field_0_0_storage",
+            "pel_main_unique_pel__record_3_0_11_PelArenaU64_w_7_storage",
+            "program_machine_code",
+            "program_read_code",
+            "program_read_window",
+            "program_sized"
+          ],
+          "function_sha256": "1bf67c0a6fa9cb0985a035e2347c1df5aa3be589c9ebd63e61a3252182aa8ba6",
+          "inference_steps": 2803525,
+          "policy_sha256": "cf93bd48bc48e630aca0dd5e6ed622973ba6e64e9094825e04610498dfea4372",
+          "proofs": 38,
+          "shared_model_proofs": 0,
+          "stack_bytes": 416,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        },
+        "size": 1168,
+        "stack": 416,
+        "window": "(\\(r:num -> num) (h:num -> num) p. r 0 <= p /\\ p < r 0 + 8 * r 1 \\/ r 2 <= p /\\ p < r 2 + 8 * r 3 /\\ p < r 2 + 8 * load 8 h (r 0 + 8) /\\ r 2 + 8 * r 4 <= p /\\ p < r 2 + 8 * (r 4 + r 5))"
+      },
+      "write64": {
+        "claim": "program_read_code",
+        "entry": "program_machine_code",
+        "image": "4ddc1f0d48748430bd1b8ddd0c5ff4b2ca1778cd080ff71098f052cb03e450e7",
+        "size": 44,
+        "stack": 96,
+        "window": "(\\(r:num -> num) (h:num -> num) p. r 0 <= p /\\ p < r 0 + 8 * r 1 /\\ r 0 + 8 * 0 <= p /\\ p < r 0 + 8 * 0)"
+      },
+      "write8": {
+        "claim": "program_read_code",
+        "entry": "program_machine_code",
+        "image": "b9469028663630e02e5bfc26f8204ac9c4e761ce017938985fe2c5b61d41ccd8",
+        "size": 44,
+        "stack": 96,
+        "window": "(\\(r:num -> num) (h:num -> num) p. r 0 <= p /\\ p < r 0 + r 1 /\\ r 0 + 0 <= p /\\ p < r 0 + 0)"
+      }
+    },
+    "rejected": {
+      "callee": "cannot prove a permitted read",
+      "caller": "callee read outside the accessible area",
+      "claim": "buffer_read_code differs from policy",
+      "duplicate": "duplicate read window",
+      "load64": "cannot prove a permitted read",
+      "load8": "cannot prove a permitted read",
+      "lock": "main.read_window changed",
+      "narrow": "cannot prove a permitted read",
+      "overflow": "constant bound exceeds u64",
+      "parameter": "expected a scalar parameter",
+      "policy": "machine read window differs from policy",
+      "receipt": "no successful build receipt",
+      "target": "requires path",
+      "terms": "at most 32 terms",
+      "unapproved": "reported read window differs from approval",
+      "unknown": "must refer to a reachable mutable slice"
+    }
+  }
+}

@@ -10,10 +10,12 @@ use std::process::Command;
 #[path = "batches.rs"]
 mod batches;
 mod callgraph;
+pub(crate) mod reading;
 mod entry;
 mod inline;
 pub mod edit;
 mod worker;
+pub mod units;
 #[path = "warm.rs"]
 mod warm;
 use batches::link_batches;
@@ -150,20 +152,31 @@ fn counterexample(out: &Path, body: &str, units: &[Unit]) -> Option<String> {
 enum Specialize<'a> {
     Check(&'a [Unit]),
     Operand(&'a edit::operands::Instance),
-    Loading(&'a str, &'a mut Option<PathBuf>),
+    Loading(&'a str, &'a mut Option<PathBuf>, &'a mut Option<PendingImage>),
+}
+
+struct PendingImage {
+    name: String,
+    source: PathBuf,
+    deps: Vec<PathBuf>,
+    printed: String,
+    purpose: String,
 }
 
 struct MachineCode {
+    pending: Option<PendingImage>,
     lib: PathBuf,
     printed: String,
     loading: Option<PathBuf>,
 }
 
+#[derive(Clone)]
 struct Prover {
+    overlap: bool,
     worker: worker::Service,
     deferred: Option<edit::Deferred>,
     checked: std::collections::HashSet<String>,
-    readers: std::sync::OnceLock<HashMap<String, Vec<String>>>,
+    readers: std::sync::Arc<std::sync::OnceLock<HashMap<String, Vec<String>>>>,
     project: bool,
     timing: bool,
     exe: PathBuf,
@@ -240,7 +253,7 @@ fn statements(text: &str) -> String {
 
 impl Prover {
     fn new(exe: PathBuf, out: PathBuf, quiet: bool) -> Self {
-        Self { exe, out, quiet, deferred: None, worker: worker::Service::default(), checked: Default::default(), readers: Default::default(), project: false, timing: false }
+        Self { exe, out, quiet, overlap: false, deferred: None, worker: worker::Service::default(), checked: Default::default(), readers: Default::default(), project: false, timing: false }
     }
 
     fn track_checks(&mut self, units: &[Unit]) {
@@ -330,8 +343,9 @@ impl Prover {
                 Some(_) => format!("the optimized machine code of {name}"),
                 None => format!("the final machine code of {name}"),
             };
+            let mut pending = None;
             let mut auxiliary = None;
-            let attempt = offered.as_deref().map(|source| Specialize::Loading(source, &mut auxiliary));
+            let attempt = offered.as_deref().map(|source| Specialize::Loading(source, &mut auxiliary, &mut pending));
             let kind = format!("{name}_code");
             let shorter = match self.run_saved(&kind, deps, &thy, &[], &purpose, None, true, attempt) {
                 Err(_) if offered.is_some() => {
@@ -341,17 +355,20 @@ impl Prover {
                 }
                 other => other?,
             };
-            let printed = read(&shorter.with_extension("out"))?;
+            let printed = match &pending {
+                Some(image) => image.printed.clone(),
+                None => read(&shorter.with_extension("out"))?,
+            };
             if let Some((_, _, lib, _)) = draft_files {
                 let _ = crate::pool::remove_if_present(&lib.with_extension("holproof"));
             }
-            return Ok(MachineCode { lib: shorter, printed, loading: auxiliary });
+            return Ok(MachineCode { pending, lib: shorter, printed, loading: auxiliary });
         }
         let (key, draft, lib, printed) = draft_files.ok_or("missing original machine code")?;
         if !lib.with_extension("holproof").metadata().is_ok_and(|m| m.len() > 0) {
             self.run(&key, deps, &draft, &[], &what)?;
         }
-        Ok(MachineCode { lib, printed, loading: None })
+        Ok(MachineCode { pending: None, lib, printed, loading: None })
     }
 
     fn run_limited(&self, name: &str, uses: &[PathBuf], thy: &Path, extra: &[String], what: &str, limit: Option<u64>) -> Res<PathBuf> {
@@ -365,7 +382,9 @@ impl Prover {
         let text = std::fs::read_to_string(thy).map_err(|e| format!("{}: {e}", thy.display()))?;
         let uses = &crate::trimuse::trim(uses, &text);
         let checked = self.checked.contains(name);
-        let full = checked || name.ends_with("_body") || name.ends_with("_rules") || name.ends_with("_operand") || name.ends_with("_loading") || name == "xprogram" || name.ends_with("_x64") || std::env::var_os("PEL_KEY_PROOFS").is_some();
+        let full = checked || name.starts_with("vocab_") || name == "xprogram"
+            || ["_body", "_rules", "_operand", "_loading", "_x64"].iter().any(|suffix| name.ends_with(suffix))
+            || std::env::var_os("PEL_KEY_PROOFS").is_some();
         let script = if full { text } else { statements(&text) };
         let given = self.out.join(format!("{name}.given"));
         let supplied = match std::fs::read(&given) {
@@ -455,7 +474,20 @@ impl Prover {
             Some(Specialize::Check(units)) if supplied.is_none() => Some(*units),
             _ => None,
         };
-        if let Some(Specialize::Loading(source, dependency)) = attempt {
+        if let Some(Specialize::Loading(source, dependency, pending)) = attempt {
+            if let Some(unit) = name.strip_suffix("_code").filter(|_| self.overlap) {
+                let eligible = !fresh && supplied.is_none() && !self.checked.contains(&format!("{unit}_body"))
+                    && ["code", "body", "loading", "operand"].iter().all(|role| {
+                        matches!(self.out.join(format!("{unit}_{role}.given")).try_exists(), Ok(false))
+                    });
+                if let Some(printed) = edit::operands::preview(unit, source).filter(|_| eligible && outputs_exist) {
+                    *pending = Some(PendingImage {
+                        name: unit.into(), source: thy.to_path_buf(), deps: uses.clone(),
+                        printed, purpose: what.to_string(),
+                    });
+                    return Ok(lib);
+                }
+            }
             if let Some((deps, proof)) = name.strip_suffix("_code").and_then(|u| self.loading(u, uses, source)) {
                 crate::pool::write_generated(thy, proof).map_err(|e| e.to_string())?;
                 match self.run(name, &deps, thy, extra, what) {
@@ -685,10 +717,16 @@ impl Prover {
         let mut visited = std::collections::HashSet::from([name]);
         while let Some(unit) = todo.pop() {
             for user in graph.get(unit).into_iter().flatten() {
-                if !visited.insert(user) || self.out.join(format!("{user}.stale")).exists() {
+                if visited.contains(user.as_str()) || self.out.join(format!("{user}.stale")).exists() {
                     continue;
                 }
                 let next = self.out.join(format!("{user}.lib"));
+                if crate::pool::current(&next) && std::fs::read_to_string(next.with_extension("uses")).is_ok_and(|text| {
+                    !text.lines().any(|line| Path::new(line).file_stem().is_some_and(|name| name == unit))
+                }) {
+                    continue;
+                }
+                visited.insert(user);
                 crate::pool::unmake(&next);
                 if still() && std::fs::read_to_string(&next).is_ok_and(|t| t.lines().any(|l| l.starts_with("reads "))) {
                     if std::fs::write(next.with_extension("stale"), "").is_err() {
@@ -1842,7 +1880,7 @@ fn goal(dir: &str, out: &Path, u: &Unit, vocab: &[Item], thm: Option<&str>) -> R
 }
 
 fn make(dir: &str, build: Option<evidence::Build>, approving: Option<(Option<bool>, crate::approve::Decision<'_>)>) -> Res<()> {
-    compile(dir, build, approving, None)
+    compile(dir, build, approving, None, None)
 }
 
 fn compile(
@@ -1850,8 +1888,10 @@ fn compile(
     build: Option<evidence::Build>,
     approving: Option<(Option<bool>, crate::approve::Decision<'_>)>,
     mut request: Option<edit::Request<'_>>,
+    assembly: Option<&units::Plan>,
 ) -> Res<()> {
     let selected = request.as_ref().map(|r| r.name);
+    let detached = assembly.is_some() || request.as_ref().is_some_and(|r| r.detached);
     crate::signed::reset();
     syntax::reset_shared();
     let root = Path::new(dir);
@@ -1892,16 +1932,28 @@ fn compile(
     let mut prover = Prover::new(exe, out.clone(), false);
     if let Some(req) = &request {
         prover.worker = req.worker.clone();
+        prover.overlap = req.project.is_some() && !req.expanded && crate::pool::jobs() > 1 && prover.worker.snapshot
+            && prover.worker.enabled("PEL_EDIT_OPERANDS") && prover.worker.enabled("PEL_EDIT_CHAIN")
+            && prover.worker.enabled("PEL_EDIT_OVERLAP") && std::env::var_os("PEL_NO_SEARCH").is_none();
         prover.deferred = req.deferred.clone();
     }
     prover.project = true;
     prover.timing = crate::exe::timing_requested(root)?;
     let approval = selected.is_none() || std::env::var_os("PEL_APPROVED").is_some()
         || root.join(crate::approve::LOCK).try_exists().map_err(|e| e.to_string())?;
-    let complete = approval || x86 || region || atomic || file_target || stream || crate::counted::step_limit(root)?.is_some();
+    let read_windows = reading::requested(root)?;
+    if read_windows.is_some() && (!function || detached || assembly.is_some() || x86 || prover.timing || law.is_some()
+        || crate::counted::step_limit(root)?.is_some() || !crate::sepgen::chosen() || std::env::var("PEL_LEAF").as_deref() != Ok("drive")
+        || std::env::var_os("PEL_LINK").is_some() || std::env::var_os("PEL_LOGIC_ONLY").is_some() || GOAL.lock().map_err(|e| e.to_string())?.is_some()) {
+        return Err("pel.toml: read_windows requires path = \"driver\" and a concrete ARM64 function without a timing claim".into());
+    }
+    let complete = read_windows.is_some() || approval || x86 || region || atomic || file_target || stream || crate::counted::step_limit(root)?.is_some();
     let start = if complete { "main" } else { selected.unwrap_or("main") };
     let scope = std::env::var("PEL_EDIT_SCOPE").unwrap_or_default();
     let local = !complete && scope != "all";
+    if detached && ((!local && assembly.is_none()) || !function || x86 || prover.timing || law.is_some() || crate::counted::step_limit(root)?.is_some()) {
+        return Err("a separate unit requires a local ARM64 function project without an approval or timing claim".into());
+    }
     let mut resumed = None;
     let sources = if let Some((req,project))=request.as_mut().and_then(|r| r.project.map(|p| (r,p))) {
         if !project.has_main() {
@@ -1935,7 +1987,7 @@ fn compile(
                 }
             }
         }
-        if !sources.contains_key("main.pel") {
+        if !detached && !sources.contains_key("main.pel") {
             return Err(format!("{dir} has no main.pel"));
         }
         if let Some(r) = request.as_mut().filter(|_| local) {
@@ -1946,6 +1998,9 @@ fn compile(
     let mut keys: Vec<&String> = sources.keys().collect();
     keys.sort();
     keys.retain(|k| k.ends_with(".peli") && !sources.contains_key(&k[..k.len() - 1]));
+    if detached {
+        keys.retain(|k| !syntax::declares_interface(&sources[*k].1));
+    }
     let mut prepared = request.as_mut().and_then(|req| req.prepared.take()).filter(|_| resumed.is_some());
     let mut frozen = prepared.as_mut().and_then(|p| p.declarations.take());
     let reused = frozen.is_some();
@@ -2001,6 +2056,8 @@ fn compile(
         order: &mut Vec<String>,
         seen: &mut std::collections::HashSet<String>,
         boundary: Option<&syntax::inputs::Boundary>,
+        detached: bool,
+        assembly: Option<&units::Plan>,
     ) -> Res<()> {
         let first = seen.is_empty();
         if !seen.insert(name.into()) {
@@ -2010,12 +2067,41 @@ fn compile(
         if base != name && (sources.contains_key(&format!("{name}.pel")) || sources.contains_key(&format!("{name}.peli"))) {
             return Err(format!("the generated instance {name} of {base} conflicts with an existing module"));
         }
+        if detached && (!first || assembly.is_some()) {
+            let (file, text) = sources.get(&format!("{base}.peli"))
+                .ok_or_else(|| format!("separate compilation requires the interface {base}.peli"))?;
+            let face = syntax::parse_as(text, name).map_err(|e| format!("{file}: {e}"))?;
+            let f = modular::declared(&face).map_err(|e| format!("{file}: {e}"))?;
+            if f.name != name || !f.public || f.reads.is_some() || f.given.is_some() || f.conv.is_some() {
+                return Err(format!("{file}: expected the interface of {name}"));
+            }
+            let calls = match assembly {
+                Some(plan) => plan.claim(name)?.calls.clone(),
+                None => vec![],
+            };
+            for c in &calls {
+                visit(c, sources, spec_names, lemmas, units, order, seen, None, detached, assembly)?;
+            }
+            units.push(Unit { name: name.into(), generated: false, file: file.clone(), contract: file.clone(),
+                items: face.clone(), face, calls, area: 0, trusted: false, given: None, again: false,
+                cycle: vec![], back: None });
+            order.push(name.to_string());
+            return Ok(());
+        }
         let Some((file, text)) = sources.get(&format!("{base}.pel")) else {
             return Err(format!("there is no {base}.pel in the project or in the standard library"));
         };
         let face = sources.get(&format!("{base}.peli")).map(|(p, t)| (p.as_str(), t.as_str()));
         let hints = sources.get(&format!("{base}.hints")).map(|(p, t)| (p.as_str(), t.as_str()));
         let mut u = unit(name, file, text, face, hints, spec_names, lemmas)?;
+        if detached {
+            let f = modular::declared(&u.face).map_err(|e| format!("{}: {e}", u.contract))?;
+            if !f.public || f.name != name || f.reads.is_some() || f.given.is_some() || f.conv.is_some()
+                || !public(&u.items)[0].public || u.trusted || u.given.is_some() || u.again
+            {
+                return Err(format!("{file}: expected a public nonrecursive Pel implementation of {name}"));
+            }
+        }
         if u.calls.iter().any(|callee| callee == "stdin_read")
             && sources.get("stdin_read.pel").is_some_and(|(path, _)| path != "std/stdin_read.pel")
             && syntax::uses_reader(text)
@@ -2049,7 +2135,7 @@ fn compile(
             None => u.calls.as_slice(),
         };
         for c in next {
-            visit(c, sources, spec_names, lemmas, units, order, seen, boundary)?;
+            visit(c, sources, spec_names, lemmas, units, order, seen, boundary, detached, assembly)?;
         }
         order.push(name.into());
         units.push(u);
@@ -2063,7 +2149,7 @@ fn compile(
             _ => None,
         })
         .collect();
-    visit(start, &sources, &spec_names, &lemmas, &mut units, &mut order, &mut std::collections::HashSet::new(), resumed.as_ref())?;
+    visit(start, &sources, &spec_names, &lemmas, &mut units, &mut order, &mut std::collections::HashSet::new(), resumed.as_ref(), detached, assembly)?;
     if let Some(name) = selected {
         let unit = units.iter().find(|u| u.name == name).ok_or_else(|| format!("{dir} has no function {name} in the selected project"))?;
         if unit.trusted || units.iter().any(|u| public(&u.face).first().is_some_and(|f| f.reads.is_some())) {
@@ -2076,7 +2162,11 @@ fn compile(
         || units.iter().any(|u| u.trusted || u.given.is_some() || public(&u.items)[0].reads.is_some())) {
         return Err("an owner record entry requires a compiled ARM64 function without a timing or abstract claim".into());
     }
-    let combine = approval && function
+    if read_windows.is_some() && units.iter().any(|u| public(&u.face).iter().any(|f| f.reads.is_some())) {
+        return Err("pel.toml: read_windows does not support event functions".into());
+    }
+    let windows = read_windows.as_ref().map(|rules| reading::Windows::new(&units, rules)).transpose()?;
+    let combine = windows.is_none() && assembly.is_none() && approval && function
         && !x86
         && !prover.timing
         && law.is_none()
@@ -2332,11 +2422,15 @@ fn compile(
         if u.again || !u.cycle.is_empty() {
             text += &crate::caller::deep_defs(&u.face, &u.items, &known).map_err(|e| format!("{}: {e}", u.file))?;
         }
-        shape_texts.push(match ev.contains(&u.name) {
+        let mut shaped = match ev.contains(&u.name) {
             true if crate::sepgen::chosen() => crate::sepgen::sepev::shape(&u.face, &text).map_err(|e| format!("{}: {e}", u.file))?,
             true => String::new(),
             false => modular::shape(&u.face, &text).map_err(|e| format!("{}: {e}", u.file))? + &values(u)?,
-        });
+        };
+        if let Some(w) = &windows {
+            shaped += &format!("\ndefine pel_{}_window = {};\n", u.name, w.window(&u.name).external);
+        }
+        shape_texts.push(shaped);
         face_texts.push(text);
     }
     let retain = !vocab_files.is_empty() && request.as_ref().is_some_and(|r| r.boundary.is_some())
@@ -2438,6 +2532,9 @@ fn compile(
                 extra.push(("law".to_string(), statements(text).split_whitespace().collect::<Vec<_>>().join(" ")));
             }
         }
+        if let Some(w) = &windows {
+            extra.push(("read_window".to_string(), w.window(&u.name).external.clone()));
+        }
         if let ("main", Some([base, rate])) = (u.name.as_str(), step_limit) {
             extra.push(("step_limit".to_string(), format!("steps <= {base} + {rate} * input.len()")));
         }
@@ -2515,7 +2612,6 @@ fn compile(
     let count = lab.one("count");
     let trace = lab.one("trace");
     println!("checking {} function(s): {}", units.len(), order.join(", "));
-    let mut vocab_libs = vec![];
     let imports = if focused && !vocab_files.is_empty() && vocab_files.len() == keys.len()
         && !all && scope.is_empty() && values_text.is_empty()
         && units.iter().all(|u| !u.generated && !u.trusted && u.given.is_none())
@@ -2538,21 +2634,42 @@ fn compile(
     let probe = || edit::Vocabulary::probe(&prover.exe, &out, &uses, vocab_files.iter().map(|(name, _, _)| name).filter(|name| needed(name)));
     let mut vocabulary = if retain { probe() } else { None };
     let ready = vocabulary.is_some() && vocabulary == previous_vocab;
-    for ((name, path, items), text) in vocab_files.iter().zip(&vocab_texts) {
-        if !needed(name) {
-            continue;
+    let module_indices: Vec<_> = (0..vocab_files.len()).filter(|&i| needed(&vocab_files[i].0)).collect();
+    let vocab_libs: Vec<_> = module_indices.iter().map(|&i| out.join(format!("vocab_{}.lib", vocab_files[i].0))).collect();
+    if ready {
+        for &i in &module_indices {
+            crate::profile::run(&format!("vocab_{}", vocab_files[i].0), std::time::Instant::now(), "unchanged");
         }
-        if ready {
-            let key = format!("vocab_{name}");
-            vocab_libs.push(out.join(format!("{key}.lib")));
-            crate::profile::run(&key, std::time::Instant::now(), "unchanged");
-            continue;
+    } else if !module_indices.is_empty() {
+        let plan = crate::vocab::imports(&vocab_files, &vocab_texts, &module_indices);
+        let run = |i: usize| -> Res<()> {
+            let at = module_indices[i];
+            let (name, path, items) = &vocab_files[at];
+            let thy = out.join(format!("vocab_{name}.thy"));
+            crate::pool::write_generated(&thy, &vocab_texts[at]).map_err(|e| e.to_string())?;
+            let all: Vec<_> = uses.iter().chain(plan.paths[i].iter().map(|&j| &vocab_libs[j])).cloned().collect();
+            prover.run(&format!("vocab_{name}"), &all, &thy, &[], &format!("the definitions in {path}"))
+                .map_err(|e| vocab_blame(&e, path, items))?;
+            Ok(())
+        };
+        let parallel = !local && module_indices.len() > 1 && crate::pool::jobs() > 1
+            && plan.levels.iter().any(|level| level.len() > 1)
+            && prover.readers.get_or_init(|| readers(&out)).is_empty();
+        if parallel {
+            for level in plan.levels {
+                if level.len() == 1 {
+                    run(level[0])?;
+                } else {
+                    for result in crate::pool::each(level.len(), |i, _| run(level[i])) {
+                        result?;
+                    }
+                }
+            }
+        } else {
+            for i in 0..module_indices.len() {
+                run(i)?;
+            }
         }
-        let thy = out.join(format!("vocab_{name}.thy"));
-        crate::pool::write_generated(&thy, text).map_err(|e| e.to_string())?;
-        let all: Vec<PathBuf> = uses.iter().chain(&vocab_libs).cloned().collect();
-        let lib = prover.run(&format!("vocab_{name}"), &all, &thy, &[], &format!("the definitions in {path}")).map_err(|e| vocab_blame(&e, path, items))?;
-        vocab_libs.push(lib);
     }
     if let (Some(interfaces), Some(req)) = (retained, request.as_mut()) {
         if !ready && vocabulary.is_some() && probe() != vocabulary {
@@ -2575,6 +2692,7 @@ fn compile(
     let mut jobs = vec![];
     let mut retries = vec![];
     let mut instance = None;
+    let mut parallel = None;
     let base: Vec<PathBuf> = uses.iter().chain(&vocab_libs).cloned().collect();
     let mut assumed: Vec<(String, String, String)> = vec![];
     let mut foreign: Vec<(String, String)> = vec![];
@@ -2584,12 +2702,16 @@ fn compile(
     let mut doors: HashMap<String, Vec<(String, usize, usize)>> = HashMap::new();
     let mut raw: HashMap<String, String> = HashMap::new();
     let entry = entry::Entry::for_target(target);
+    let public_deps = detached.then(|| vec![vec![]; units.len()]);
     let (faces, valued, extension) = warm::faces(&prover, &warm::Faces {
         extension: entry.as_ref().map(|e| (e, &lab)),
-        units: &units, belows: &belows, texts: &face_texts,
+        units: &units, belows: public_deps.as_ref().unwrap_or(&belows), texts: &face_texts,
         shapes: &shape_texts, base: &base, sep: &[lab.one("sep"), lab.one("layout")], values: &value_libs,
     })?;
     crate::profile::mark("faces");
+    if let Some(plan) = assembly {
+        return plan.link(&prover, &lab, &requested, &units, &vocab_libs, &value_libs, &vocab_items, build.ok_or("missing unit link target")?);
+    }
     let mut linked: HashMap<String, PathBuf> = HashMap::new();
     let logic_log = std::env::var("PEL_LOGIC").ok().filter(|v| v != "sep").or_else(|| std::env::var("PEL_LINK").ok().map(|_| out.join("logic.tsv").display().to_string()));
     if let Some(path) = logic_log {
@@ -2642,6 +2764,13 @@ fn compile(
             tools.extend(lab.libs(&["closing"]));
         }
     }
+    let guarded = if windows.is_some() {
+        let mut deps = needs("closing");
+        deps.push("closing");
+        Some(lab.extend(&prover, "guards", &deps, include_str!("../../prover/theories/guards.thy"), "ARM64 read permissions")?)
+    } else {
+        None
+    };
     let mut theirs = vec![vocab_items.clone()];
     let mut prepared = warm::Codes::default();
     if selected.is_none() && ev.is_empty() && GOAL.lock().map_err(|e| e.to_string())?.is_none() {
@@ -2984,8 +3113,13 @@ fn compile(
                 return Err(cannot());
             }
             let (code, hints, plans) = crate::direct::leaf_plan(&u.face, &u.items, &vocab_items).map_err(|e| format!("{}: {e}", u.file))?;
-            let MachineCode { lib, printed, loading } = prepared.take(&prover, &u.name, &code, &deps2, &hints)
+            let MachineCode { lib, printed, loading, pending } = prepared.take(&prover, &u.name, &code, &deps2, &hints)
                 .map_err(|e| explain(&u.name, &u.file, "code", &e, &HashMap::new()))?;
+            if let Some(image) = pending {
+                if selected != Some(u.name.as_str()) || parallel.replace(image).is_some() {
+                    return Err("ambiguous proof target".into());
+                }
+            }
             deps2.extend(loading);
             deps2.push(lib.clone());
             codes.insert(u.name.clone(), lib);
@@ -3046,8 +3180,13 @@ fn compile(
             }
             areas.insert(u.name.clone(), crate::lower::area(&crate::lower::peek_array()));
             let hints = crate::caller::hints(&u.face, &theirs, &u.items).map_err(|e| format!("{}: {e}", u.file))?;
-            let MachineCode { lib, printed, loading } = prepared.take(&prover, &u.name, &code, &deps2, &hints)
+            let MachineCode { lib, printed, loading, pending } = prepared.take(&prover, &u.name, &code, &deps2, &hints)
                 .map_err(|e| explain(&u.name, &u.file, "code", &e, &HashMap::new()))?;
+            if let Some(image) = pending {
+                if selected != Some(u.name.as_str()) || parallel.replace(image).is_some() {
+                    return Err("ambiguous proof target".into());
+                }
+            }
             deps2.extend(loading);
             deps2.push(lib.clone());
             codes.insert(u.name.clone(), lib);
@@ -3099,7 +3238,10 @@ fn compile(
                     let made = match plain {
                         true => {
                             crate::sepgen::sepev::set(evs);
-                            let r = crate::sepgen::caller(&out, &u.name, &printed, &t);
+                            let r = match windows.as_ref() {
+                                Some(w) => crate::sepgen::guarded(&out, &u.name, &printed, &t, w.window(&u.name)),
+                                None => crate::sepgen::caller(&out, &u.name, &printed, &t),
+                            };
                             crate::sepgen::sepev::set(None);
                             r
                         }
@@ -3158,6 +3300,14 @@ fn compile(
             text = finish(text);
             retry = retry.map(finish);
         }
+        if let Some(w) = &windows {
+            if !retry.driven || !text.contains("apply tri_fn_r ") {
+                return Err(format!("{}: read_windows needs a framed separation proof", u.file));
+            }
+            deps2.extend(guarded.clone());
+            text = w.contracts(text);
+            alt = None;
+        }
         if u.trusted {
             alt = None;
         }
@@ -3172,7 +3322,7 @@ fn compile(
             }
             false => text,
         };
-        let text = if selected.is_some() && !u.trusted && retry.rules > 0 && std::env::var("PEL_EDIT_RULES").as_deref() != Ok("0") {
+        let text = if windows.is_none() && selected.is_some() && !u.trusted && retry.rules > 0 && std::env::var("PEL_EDIT_RULES").as_deref() != Ok("0") {
             let (rules, rest) = text.split_at(retry.rules);
             let name = format!("{}_rules", u.name);
             let thy = out.join(format!("{name}.thy"));
@@ -3192,8 +3342,10 @@ fn compile(
             text
         };
         if let Some(req) = request.as_mut().filter(|r| r.name == u.name && r.project.is_some()) {
-            if !u.trusted && fast() && prover.worker.enabled("PEL_EDIT_OPERANDS") {
-                instance = edit::operands::prepare(req.operands, &u.name, &out, &text);
+            if !u.trusted && (parallel.is_some() || fast()) && prover.worker.enabled("PEL_EDIT_OPERANDS") {
+                let preview = parallel.as_ref().map(|image| image.printed.as_str());
+                instance = fast().then(|| edit::operands::prepare(req.operands, &u.name, &out, &text, preview)).flatten()
+                    .or_else(|| edit::operands::concrete(&u.name, preview?, &text));
             }
         }
         let thy = out.join(format!("{}_body.thy", u.name));
@@ -3205,7 +3357,33 @@ fn compile(
     }
     crate::profile::mark("code");
     if let Some(req) = request.as_mut() {
-        req.stage(&codes)?;
+        if let Some(image) = parallel {
+            let mut installer = prover.clone();
+            installer.worker = prover.worker.auxiliary();
+            let (_, _, _, uses, _, _) = jobs.iter().find(|(n, ..)| n == &image.name).ok_or("missing parallel proof")?;
+            let hint = std::thread::scope(|scope| {
+                let job = instance.as_ref().map(|i| scope.spawn(|| i.establish(&prover, uses, None)));
+                let installed = installer.run(&format!("{}_code", image.name), &image.deps, &image.source, &[], &image.purpose)
+                    .and_then(|lib| read(&lib.with_extension("out")));
+                if !installed.as_ref().is_ok_and(|text| text.starts_with(&image.printed)) {
+                    *req.retry = true;
+                    *req.operands = None;
+                    return Err(installed.err().unwrap_or_else(|| "the proof of the machine code differs from the instruction proposal".to_string()));
+                }
+                req.stage(&codes)?;
+                Ok(job.map(|handle| handle.join().unwrap_or_else(|_| Err("proof thread failed".into()))))
+            })?;
+            if let Some(Err(reason)) = hint {
+                if std::env::var_os("PEL_TRACE").is_some() {
+                    eprintln!("overlapping instruction proof: {}", reason.lines().next().unwrap_or_default());
+                }
+                if let Some(i) = instance.take() {
+                    i.reject();
+                }
+            }
+        } else {
+            req.stage(&codes)?;
+        }
     }
     if GOAL.lock().map_err(|e| e.to_string())?.take().is_some() {
         println!("wrote the accepted theorem of each function to {}", out.join("NAME.door.thy").display());
@@ -3417,6 +3595,7 @@ fn compile(
             faces.get(name).ok_or("missing function interface")?,
             codes.get(name).ok_or("missing function code")?,
             &unit.calls,
+            &keys,
         );
     }
     let build = build.ok_or("no build requested")?;
@@ -3460,7 +3639,7 @@ fn compile(
             None
         }
     });
-    let modular::Plan { text, batches } = modular::link_project(&main.face, &graph, &claims, implementation).map_err(|e| format!("main.pel: {e}"))?;
+    let modular::Plan { text, batches } = modular::link_project(&main.face, &graph, &claims, implementation, windows.as_ref()).map_err(|e| format!("main.pel: {e}"))?;
     let thy = out.join("program.thy");
     crate::pool::write_generated(&thy, &text).map_err(|e| e.to_string())?;
     let mut all = base.clone();
@@ -3479,6 +3658,7 @@ fn compile(
             all.extend(lab.libs(&needs("evlogic")).into_iter().chain([lab.one("evlogic")]).filter(|l| !all.contains(l)).collect::<Vec<_>>());
         }
     }
+    all.extend(guarded);
     all.extend(rules.written);
     all.extend(rules.instructions.into_values().flatten());
     all.extend(rules.stores);
@@ -3620,9 +3800,13 @@ fn compile(
         }
     }
     println!("theorem: {entry_claim} in {}", out.join("program.thy").display());
+    if windows.is_some() {
+        println!("read window: {} in {}", if buffer { "buffer_read_code" } else { "program_read_code" }, out.join("program.thy").display());
+    }
     let need = text.split("stack R W r ").nth(1).map(|t| t.chars().take_while(|c| c.is_ascii_digit()).collect::<String>());
     let served = matches!(split, crate::exe::Shape::Split | crate::exe::Shape::Arena);
     let mut result = Program {
+        read_window: windows.as_ref().map(|w| w.window("main").external.as_str()),
         code: &code, x86: None, x86_stack: None, shape: split, buffer, events: false, traces: false, serves: false, step_limit,
         trusted: assumed.iter().map(|(n, _, _)| n.clone()).collect(),
         given: foreign.iter().map(|(n, _)| n.clone()).collect(),
@@ -4479,6 +4663,7 @@ fn events(prover: &Prover, root: &Path, out: &Path, mixed: &[String], mut all: V
         return Err("the proved start code is not the start code in the Linux file".into());
     }
     build.finish(root, facts, Program {
+        read_window: None,
         code: &code, x86: None, x86_stack: None, shape: split, buffer: false, events: true, traces: true, serves: false, step_limit: None,
         trusted: vec![], given: foreign.iter().map(|(n, _)| n.clone()).collect(),
     })?;

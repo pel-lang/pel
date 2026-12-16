@@ -6,6 +6,7 @@ use super::sepregs::at as lab;
 
 #[derive(Default)]
 struct Drv {
+    guarded: bool,
     owner: usize,
     code: pel_hol::term::FxMap<Term, Term>,
     rules: std::rc::Rc<std::cell::RefCell<super::sep::Equations>>,
@@ -179,10 +180,17 @@ pub(super) fn obs() -> bool {
     OBS.with(|o| o.borrow().0)
 }
 
+pub(super) fn guarded() -> bool {
+    DRV.with_borrow(|stack| stack.last().is_some_and(|d| d.guarded))
+}
+
 pub(super) fn on(name: &str) -> String {
-    match obs() {
-        true => format!("{name}_o"),
-        false => name.to_string(),
+    if obs() {
+        format!("{name}_o")
+    } else if guarded() {
+        format!("{name}_r")
+    } else {
+        name.to_string()
     }
 }
 
@@ -425,7 +433,7 @@ fn drv() -> std::rc::Rc<Drv> {
 }
 
 const UPD: &str = "UPDATE_def, kregs_def, clob_def";
-const LE: &str = "arith | { diffs; arith } | { simp [UPDATE_def, kregs_def, clob_def]; arith } | { simp [UPDATE_def, kregs_def, clob_def]; diffs; arith }";
+const LE: &str = "arith | { diffs; arith } | { simp [UPDATE_def, kregs_def, clob_def]; arith } | { simp [UPDATE_def, kregs_def, clob_def]; diffs; arith } | { diffs; close }";
 const PULL: &str = "{ simp [pcount_def] } | { simp [pnth_def, pdel_def] } | { simp [pnth_def] } | { simp [pdel_def] }";
 
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -967,6 +975,33 @@ fn select(i: usize, m: usize, inner: &str) -> String {
         (1, _) => inner.to_string(),
         (_, 0) => format!("left; split {{ simp [{UPD}] }} {{ {inner} }}"),
         _ => format!("right; split {{ simp [{UPD}] }} {{ {} }}", select(i - 1, m - 1, inner)),
+    }
+}
+
+fn descriptor_slot(address: &Term) -> Option<(u128, u128)> {
+    let (plus, parts) = strip_app(address);
+    let [base, offset] = parts.as_slice() else { return None };
+    let offset = crate::arith::dest_numeral(offset)?;
+    if !is_const(&plus, "+") || offset % 8 != 0 {
+        return None;
+    }
+    let (_, args) = strip_app(base);
+    let [index] = args.as_slice() else { return None };
+    Some((crate::arith::dest_numeral(index)?, offset / 8))
+}
+
+fn descriptor_lengths(t: &Term, out: &mut Vec<(u128, u128)>) {
+    match t.kind() {
+        Kind::App(f, x) => {
+            if matches!(f.kind(), Kind::App(g, _) if matches!(g.kind(), Kind::App(c, _) if is_const(c, "load"))) {
+                out.extend(descriptor_slot(x));
+                return;
+            }
+            descriptor_lengths(f, out);
+            descriptor_lengths(x, out);
+        }
+        Kind::Abs(_, b) => descriptor_lengths(b, out),
+        _ => {}
     }
 }
 
@@ -1585,7 +1620,12 @@ impl Context {
         loop {
             let (h, a) = strip_app(&t);
             if is_const(&h, "UPDATE") && a.len() == 3 {
-                out += &format!("apply abi_on_put {{ {{ {put} }} }}\n");
+                match crate::arith::dest_numeral(&a[1]) {
+                    Some(d @ (0..16 | 64..192)) if crate::request::search().open => {
+                        out += &format!("abi_temp \"{d}\"\n");
+                    }
+                    _ => out += &format!("apply abi_on_put {{ {{ {put} }} }}\n"),
+                }
                 t = a[0].clone();
             } else if is_const(&h, "kregs") && a.len() == 2 {
                 out += "apply abi_on_kregs\n";
@@ -1670,8 +1710,7 @@ impl Context {
         let Some((s, rest)) = steps.split_first() else { return k(g) };
         let args: Vec<Arg> = s.args.iter().map(|a| Arg::Str(a.clone())).collect();
         lab(None, &s.lemma, || {
-        let th = self.special(g, self.lookup(g, &on(&s.lemma))?, &args).map_err(|e| format!("sep: {what}: {} {}: {e}", s.lemma, s.args.join(" | ")))?;
-        self.apply(g, &th, false, &mut |sub| match tri_core(&sub.concl) {
+        self.apply_named(g, &on(&s.lemma), &args, &mut |sub| match tri_core(&sub.concl) {
             true if tri_parts(&sub.concl).is_some() => self.steps(sub, rest, what, k),
             true => self.seq_k(sub, "intro", &mut |s2| self.steps(s2, rest, what, k)),
             false if dry() => fake(&sub.concl),
@@ -1757,6 +1796,7 @@ impl Context {
             }
         }
         DRV.with(|d| d.borrow_mut().push(std::rc::Rc::new(Drv {
+            guarded: super::sep::read_bound(&g.concl).is_some(),
             code, name: name.clone(), sp, loops, saved, arrays, marks, check_asserts, lemmas, joins, rets,
             owner: std::ptr::from_ref(self) as usize, back: Default::default(), rules: Default::default(),
         })));
@@ -2286,6 +2326,10 @@ impl Context {
             Some((_, oy)) => {
                 vars.push(format!("(ob{n}:seq)"));
                 format!("tro {} ob{n} {}", wrap(&show(&f)), wrap(&show(&oy)))
+            }
+            None if guarded() => {
+                let bound = super::sep::read_bound(&g.concl).ok_or("missing read bound")?;
+                format!("rtri {} {}", wrap(&show(&f)), wrap(&show(&bound)))
             }
             None => format!("tri {}", wrap(&show(&f))),
         };
@@ -3591,7 +3635,18 @@ impl Context {
                     ml = Some(za[1].clone());
                     return Some((a[2].clone(), a[3].clone(), za[0].clone()));
                 }
-                (is_const(&h, "meets") && a.len() == 5 && a[0] == f && a[1] == qc).then(|| (a[2].clone(), a[3].clone(), a[4].clone()))
+                if !is_const(&h, "meets") || a.len() != 5 || a[0] != f || a[1] != qc {
+                    return None;
+                }
+                if guarded() {
+                    let (zh, za) = strip_app(&a[4]);
+                    if !is_const(&zh, "rmask") || za.len() != 2 {
+                        return None;
+                    }
+                    ml = Some(za[0].clone());
+                    return Some((a[2].clone(), a[3].clone(), za[1].clone()));
+                }
+                Some((a[2].clone(), a[3].clone(), a[4].clone()))
             })
             .ok_or_else(|| format!("sep: at {here}: no contract is known for the code at {}", show(&qc)))?;
         let mut zs = vec![];
@@ -3738,6 +3793,26 @@ impl Context {
             false => format!("?{}. ", os.join(" ")),
         };
         let post = format!("\\v zs. {ex}zs = {} /\\ {}", list_text(&zl), posts.iter().map(|p| format!("({p})")).collect::<Vec<_>>().join(" /\\ "));
+        let window = if guarded() {
+            let mut fields = Vec::new();
+            if let Some(th) = self.thms.get(&format!("pel_{c}_window_def")) {
+                descriptor_lengths(th.concl(), &mut fields);
+            }
+            let mut setup = String::from("intro1; intro1\n");
+            for (i, (base, slot)) in fields.iter().enumerate() {
+                let j = chain.iter().position(|x| reg(&x.1) == Some(*base)).ok_or("sep: missing read window header")?;
+                let pt = &mine[j];
+                let (a, n, seq) = (&pt.base, &pt.len, &pt.seq);
+                let b = wrap(a);
+                let full = format!("pcat ({}) ({})",list_text(&ys),list_text(&ws));
+                setup += &format!("have held{i} \"load 8 heap ({b} + 8 * {slot}) = sq_at {} {slot}\" {{ apply rheld_word \"{full}\" \"{j}\" \"{a}\" \"{n}\" \"{seq}\" \"{slot}\" \"U\" \"V\" \"heap\" >> {{ assumption | {{ simp [pcat_def, pnth_def] }} | arith }} }}\n",wrap(seq));
+                setup += &format!("have value{i} \"load 8 heap ({b} + {}) = sq_at {} {slot}\" {{ revert held{i}; simp [] }}\n", slot * 8, wrap(seq));
+            }
+            let rewrite = (0..fields.len()).map(|i| format!("value{i}, ")).collect::<String>();
+            format!("{setup}simp [rlive_def, rpick_def, pel_{c}_window_def, {rewrite}{UPD}]; intro1; take \"allowed\"; cases allowed >> {{ diffs; arith }}")
+        } else {
+            String::new()
+        };
         let mut args: Vec<String> = vec![];
         for y in &mine {
             args.extend([y.base.clone(), y.len.clone(), y.seq.clone()]);
@@ -3828,8 +3903,7 @@ impl Context {
         let _ = stack;
         self.steps(g, &pre, &what, &mut |g1| lab(None, "callrule", || {
             let cargs: Vec<Arg> = call.args.iter().map(|a| Arg::Str(a.clone())).collect();
-            let th = self.special(g1, self.lookup(g1, &on("cs_callp"))?, &cargs).map_err(|e| format!("sep: {what}: the call rule: {e}"))?;
-            self.apply(g1, &th, false, &mut |sub| {
+            self.apply_named(g1, &on("cs_callp"), &cargs, &mut |sub| {
                 if tri_core(&sub.concl) {
                     return lab(None, "intro", || self.seq_k(sub, &intro, &mut |s2| lab(None, "chain", || self.dr_add(s2, self.dr_chain(s2), &mut |s4| lab(None, "back", || self.steps(s4, &back, &what, &mut |s3| lab(None, "go", || self.dr_go(s3, k)))))))).map_err(|e| if e.starts_with("sep:") { e } else { format!("sep: {what}: after the call: {e}") });
                 }
@@ -3838,6 +3912,10 @@ impl Context {
                 }
                 if self.instruction_premise(&sub.concl) {
                     return Thm::assume(&sub.concl);
+                }
+                if guarded() && has_const(&sub.concl, "rlive") {
+                    return self.lscript(sub, &sub.concl, &window)
+                        .map_err(|e| format!("callee read outside the accessible area: {e}"));
                 }
                 let holds = open_quant("!", &sub.concl).is_some_and(|(_, b)| dest_binary("==>", &b).is_some_and(|(a, _)| is_const(&strip_app(&a).0, "holds")));
                 match holds {

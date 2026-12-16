@@ -17,6 +17,7 @@ python3 -I -B hol/test_boundary.py
 python3 -I -B hol/test_sampling.py
 python3 -I -B hol/test_editloop.py
 python3 -I -B hol/test_edit_defaults.py
+python3 -I -B hol/test_edit_overlap.py
 python3 -I -B hol/test_loopmix.py
 python3 -I -B hol/test_frames.py
 python3 -I -B hol/test_library.py
@@ -24,6 +25,10 @@ python3 -I -B hol/test_resize.py
 python3 -I -B hol/test_ownership.py
 python3 -I -B hol/test_fields.py
 python3 -I -B hol/test_arenas.py
+python3 -I -B hol/test_vectors.py
+python3 -I -B hol/test_modules.py
+python3 -I -B hol/test_units.py
+python3 -I -B hol/test_windows.py
 python3 -I -B hol/test_access.py
 
 modules_and_cpu() {

@@ -10,6 +10,7 @@ mod protocol;
 #[derive(Clone, Default)]
 pub(super) struct Service {
     pool: Option<Arc<Mutex<Option<Worker>>>>,
+    auxiliary: Option<Arc<Mutex<Option<Worker>>>>,
     pub on_code: bool,
     pub snapshot: bool,
     pipeline: bool,
@@ -150,6 +151,7 @@ impl Service {
         match std::env::var("PEL_EDIT_PROVER").as_deref() {
             Err(std::env::VarError::NotPresent) | Ok("worker") => Ok(Self {
                 pool: Some(Default::default()),
+                auxiliary: Some(Default::default()),
                 on_code,
                 snapshot: snapshot && !crate::proof_cache::isolated()
                     && std::env::var("PEL_FRESH").as_deref() != Ok("1")
@@ -159,6 +161,10 @@ impl Service {
             Ok("process") => Ok(Self::default()),
             _ => Err("PEL_EDIT_PROVER must be worker or process".to_string()),
         }
+    }
+
+    pub(super) fn auxiliary(&self) -> Self {
+        Self { pool: self.auxiliary.clone(), snapshot: self.snapshot, ..Self::default() }
     }
 
     pub fn prepare(&self, name: &str, count: usize) -> Res<usize> {

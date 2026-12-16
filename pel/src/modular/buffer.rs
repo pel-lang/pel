@@ -1,6 +1,7 @@
 use super::{FnDef, Res, Signature, Type};
 use crate::syntax::descriptor::{header, storage};
 use std::fmt::Write;
+use crate::project::reading::Window;
 
 #[derive(Clone, Copy)]
 struct Span {
@@ -179,10 +180,17 @@ qed
 "#)
     }
 
-    fn link(&self, need: usize, pre: &str, written: &str, preserved: &str, values: &str) -> String {
+    fn link(&self, need: usize, pre: &str, written: &str, preserved: &str, values: &str, window: Option<&Window>) -> String {
         let size = 4 * self.steps.len();
         let r = "(buffer_regs r h)";
         let mut setup = String::new();
+        let mut pre = pre.to_owned();
+        let (proof, intro, discharge) = if let Some(window) = window {
+            pre = format!("(!a. {} {r} h a ==> R a) /\\\n  {}", window.external, pre.replace("==> R ", "==> cup R W "));
+            ("read_code", "intro; simp_at h7 []", "{ assumption | { simp []; assumption } }")
+        } else {
+            ("machine_code", "intro", "assumption")
+        };
         writeln!(setup, "  have al0 \"aligned (p + 4)\" {{ apply aligned_next; assumption }}").unwrap();
         for k in 1..self.steps.len() {
             let (at, next) = (k * 4, (k + 1) * 4);
@@ -190,6 +198,13 @@ qed
         }
         for span in &self.spans {
             let (b, index, length, n) = (span.from, span.reg, span.reg + 1, span.words);
+            if window.is_some() {
+                pre = format!("{pre} /\\\n  (!q. r {b} <= q /\\ q < r {b} + 8 * {n} ==> R q)");
+                writeln!(setup, r#"  have upper{b} "{r} {index} + 8 * {r} {length} < WORD" {{ assumption }}
+  simp_at upper{b} [buffer_regs_def, UPDATE_def]
+  have bound{b} "r {b} + 8 * {n} < WORD" {{ arith }}"#).unwrap();
+                continue;
+            }
             writeln!(setup, r#"  have upper{b} "{r} {index} + 8 * {r} {length} < WORD" {{ assumption }}
   have access{b} "!x. {r} {index} <= x /\ x < {r} {index} + 8 * {r} {length} ==> R x /\ W x /\ ~({r} 31 <= x + {need} /\ x < {r} 31)" {{ assumption }}
   simp_at upper{b} [buffer_regs_def, UPDATE_def]
@@ -200,19 +215,14 @@ qed
       cases inside; use access{b} "q"; assumption }}"#).unwrap();
         }
         format!(r#"
-evaluate buffer_machine buffer_made = join buffer_stub program_machine
-  [buffer_stub_def, program_machine_def];
-
-evaluate buffer_size buffer_sized = blen buffer_machine [buffer_machine_def];
-
-theorem buffer_machine_code: !R W h p r z w nf vf.
+theorem buffer_{proof}: !R W h p r z w nf vf.
   loaded buffer_machine h p /\ aligned p /\ p + buffer_size < WORD /\ untouched W p (p + buffer_size) /\
   fine r h /\ stack R W r {need} /\
   {pre} ==>
   ?k z1 w1 h1 nf1 vf1. runs R W (Mach r z w p h nf vf) (Mach k z1 w1 (r 30) h1 nf1 vf1) /\
     {written} /\ abi k r /\ {preserved}
 proof
-  intro
+  {intro}
   have image "loaded (join buffer_stub program_machine) h p" {{ rewrite [buffer_made]; assumption }}
   unfold_at image [loaded_join, buffer_bytes]
   have sizeb "buffer_size = {size} + program_size" {{ simp [buffer_size_def, program_size_def] }}
@@ -227,7 +237,7 @@ proof
   have stackb "stack R W {r} {need}" {{ apply stack_same "r" >> assumption }}
   have fineb "fine {r} h" {{ apply buffer_fine; assumption }}
   obtain "?k z1 w1 h1 nf1 vf1. runs R W (Mach {r} z w (p + {size}) h nf vf) (Mach k z1 w1 ({r} 30) h1 nf1 vf1) /\ {written} /\ abi k {r} /\ {preserved}"
-    {{ apply program_machine_code >> assumption }}
+    {{ apply program_{proof} >> {discharge} }}
   exists "k" "z1" "w1" "h1" "nf1" "vf1"
   split
   {{ have body "runs R W (Mach {r} z w (p + {size}) h nf vf) (Mach k z1 w1 ({r} 30) h1 nf1 vf1)" {{ assumption }}
@@ -255,10 +265,20 @@ fn map_regs(s: &str) -> String {
     out
 }
 
-pub(super) fn entry(f: &FnDef, g: &Signature, need: usize, pre: &[String], actual: &str) -> Res<String> {
+pub(super) fn entry(f: &FnDef, g: &Signature, need: usize, pre: &[String], actual: &str, window: Option<&Window>) -> Res<String> {
     let steps = Entry::read(f)?;
     let outputs = super::outputs::Outputs::new(g, need);
     let written = outputs.goal(f, actual, "(k 0)")?;
     let requires = map_regs(&pre.join(" /\\\n  "));
-    Ok(steps.prefix() + &steps.link(need, &requires, &map_regs(&written), &map_regs(&outputs.frame), &outputs.values))
+    let mut out = steps.prefix();
+    out += r#"
+evaluate buffer_machine buffer_made = join buffer_stub program_machine
+  [buffer_stub_def, program_machine_def];
+
+evaluate buffer_size buffer_sized = blen buffer_machine [buffer_machine_def];
+"#;
+    for allowed in std::iter::once(None).chain(window.map(Some)) {
+        out += &steps.link(need, &requires, &map_regs(&written), &map_regs(&outputs.frame), &outputs.values, allowed);
+    }
+    Ok(out)
 }

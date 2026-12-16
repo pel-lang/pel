@@ -1,0 +1,19 @@
+{
+  "name": "partread",
+  "version": "1.0.0",
+  "dependencies": [
+    {
+      "name": "cutproof",
+      "version": "1.0.0",
+      "path": "../cutproof"
+    },
+    {
+      "name": "elements",
+      "version": "1.0.0",
+      "path": "../elements"
+    }
+  ],
+  "files": [
+    "peek.pel"
+  ]
+}

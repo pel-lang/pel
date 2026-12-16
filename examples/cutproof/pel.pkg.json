@@ -1,0 +1,10 @@
+{
+  "name": "cutproof",
+  "version": "1.0.0",
+  "files": [
+    "parts.peli",
+    "split.peli",
+    "sequence.peli",
+    "peek.peli"
+  ]
+}

@@ -140,6 +140,7 @@ pub struct FnDef {
     pub body: Option<Vec<Stmt>>,
     pub names: Vec<(String, usize)>,
     pub checks: Vec<(u32, Check)>,
+    pub(crate) storage_paths: Vec<(String, String)>,
     pub(crate) signed_abi: Option<crate::signed::Signature>,
     pub free: Vec<(String, Option<Expr>)>,
 }
@@ -839,6 +840,16 @@ fn fold(e: &Expr) -> Option<i128> {
     }
 }
 
+pub(crate) fn shared_layouts() -> String {
+    LAYOUTS.with(|t| layout::catalog(&t.borrow()))
+}
+
+pub(crate) fn declares_interface(src: &str) -> bool {
+    lex(src).is_ok_and(|tokens| tokens.windows(2).any(|pair| {
+        matches!(pair, [(Tok::Id(a), _), (Tok::Id(b), _)] if a == "trust" && b == "fn")
+    }))
+}
+
 pub(crate) fn uses_reader(src: &str) -> bool {
     uses_method(src, "read")
 }
@@ -1435,6 +1446,8 @@ impl Parser {
                 *expr = records.contract(expr)?;
             }
         }
+        let storage_paths = records.values.iter().flat_map(|r| &r.fields)
+            .filter_map(|f| f.storage.as_ref().map(|s| (s.clone(), f.path.clone()))).collect();
         let lent = if allocated.is_some() {
             allocated
         } else {
@@ -1527,6 +1540,7 @@ impl Parser {
             body,
             names,
             checks: vec![],
+            storage_paths,
             signed_abi: None,
             free,
         })
@@ -1942,6 +1956,12 @@ impl Parser {
                     self.need("(")?;
                     self.need(")")?;
                     e = Expr { line, kind: ExprKind::Call("#present".into(), vec![e]) };
+                } else if self.method("seq") || self.method("keeps_spare") {
+                    let op = if self.method("seq") { "#prefix" } else { "#keeps_spare" };
+                    self.next();
+                    self.need("(")?;
+                    self.need(")")?;
+                    e = Expr { line, kind: ExprKind::Call(op.into(), vec![e]) };
                 } else if self.method("capacity") {
                     self.next();
                     self.need("(")?;
@@ -1960,14 +1980,15 @@ impl Parser {
                         ExprKind::Old(x) if self.owned(x) => Expr { line, kind: ExprKind::Var(own::length(x)) },
                         _ => Expr { line, kind: ExprKind::Len(Box::new(e)) },
                     };
-                } else if self.method("put") {
+                } else if self.method("put") || self.method("sub") {
+                    let op = if self.method("put") { "#put" } else { "#sub" };
                     self.next();
                     self.need("(")?;
                     let i = self.expr()?;
                     self.need(",")?;
                     let x = self.expr()?;
                     self.need(")")?;
-                    e = Expr { line, kind: ExprKind::Call("#put".into(), vec![e, i, x]) };
+                    e = Expr { line, kind: ExprKind::Call(op.into(), vec![e, i, x]) };
                 } else if let Some((_, name)) = made {
                     self.next();
                     self.need("(")?;

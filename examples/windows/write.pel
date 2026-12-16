@@ -1,0 +1,14 @@
+struct Cells { items: own [u64] }
+pub fn write(v: &mut Cells, i: usize, x: usize) -> (r: usize)
+    ensures
+        r == v.items.len(),
+        v.items.len() == old(v.items).len(),
+        i < v.items.len() ==> v.items.seq() == old(v.items).seq().put(i, x),
+        i >= v.items.len() ==> v.items.seq() == old(v.items).seq(),
+        v.items.keeps_spare()
+{
+    let b = move v.items;
+    vec_set::<u64>(&mut own b, i, x as u64);
+    v.items = move b;
+    return v.items.len();
+}

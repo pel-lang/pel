@@ -1599,8 +1599,11 @@ pub(crate) fn lemma(f: &FnDef, defs: &str, known: &[&[Item]]) -> Res<String> {
     f.requires.iter().chain(&f.ensures).for_each(&see);
     each(f.body.as_deref().unwrap_or(&[]), &see);
     let named = named.into_inner();
-    let defs = defs.split(", ").filter(|d| named.iter().any(|n| n == d)).collect::<Vec<_>>().join(", ");
+    let updates = COMPACT_UPDATES.load(std::sync::atomic::Ordering::Relaxed) && named.iter().any(|n| n == "spec_#put_def");
+    let defs = defs.split(", ").filter(|d| named.iter().any(|n| n == d))
+        .chain(updates.then_some("sq_put_def")).collect::<Vec<_>>().join(", ");
     let close = format!("{{ close }} | {{ decide }} | {{ exhibit >> {{ {{ close }} | {{ decide }} | {{ auto 300 [] }} }} }} | {{ auto 300 [] }} | {{ simp [{defs}] }} | {{ meson 20000 }} | {{ auto 300 [{defs}] }}");
+    #[derive(Clone)]
     struct Ctx<'a> {
         me: &'a FnDef,
         by: Option<String>,
@@ -1608,7 +1611,16 @@ pub(crate) fn lemma(f: &FnDef, defs: &str, known: &[&[Item]]) -> Res<String> {
         scope: &'a Scope,
         outer: &'a Scope,
         close: String,
+        opened: Vec<String>,
         parts: Option<Vec<String>>,
+    }
+    impl Ctx<'_> {
+        fn finish(&self) -> String {
+            if self.opened.is_empty() {
+                return self.close.clone();
+            }
+            format!("{{ auto 300 [{}] }} | {{ {} }}", self.opened.join(", "), self.close)
+        }
     }
     fn pass(c: &Ctx, line: u32, params: &[(String, Type)], args: &[Expr], first: Option<&str>) -> Res<(String, String)> {
         if args.len() != params.len() {
@@ -1629,15 +1641,15 @@ pub(crate) fn lemma(f: &FnDef, defs: &str, known: &[&[Item]]) -> Res<String> {
         Ok((head, rest))
     }
     fn steps(c: &Ctx, body: &[Stmt], n: &mut usize) -> Res<String> {
-        let Some((first, rest)) = body.split_first() else { return Ok(c.close.clone()) };
+        let Some((first, rest)) = body.split_first() else { return Ok(c.finish()) };
         *n += 1;
         let i = *n;
         match &first.kind {
-            StmtKind::Assert(e) => Ok(format!("have a{i} \"{}\" {{ {{ {} }} }}\n  {}", spec(e, c.scope, false)?, c.close, steps(c, rest, n)?)),
+            StmtKind::Assert(e) => Ok(format!("have a{i} \"{}\" {{ {{ {} }} }}\n  {}", spec(e, c.scope, false)?, c.finish(), steps(c, rest, n)?)),
             StmtKind::Let(_, x, _, e) if picked(e) => {
                 let ExprKind::Quant(_, _, lo, _, body) = &e.kind else { return no(first.line, "this choose") };
                 let some = Expr { line: e.line, kind: ExprKind::Quant(false, x.clone(), lo.clone(), Box::new(Expr { line: e.line, kind: ExprKind::Num(0) }), body.clone()) };
-                Ok(format!("have e{i} \"{}\" {{ {{ {} }} }}\n  pick e{i}\n  {}", spec(&some, c.scope, false)?, c.close, steps(c, rest, n)?))
+                Ok(format!("have e{i} \"{}\" {{ {{ {} }} }}\n  pick e{i}\n  {}", spec(&some, c.scope, false)?, c.finish(), steps(c, rest, n)?))
             }
             StmtKind::If(q, a, b) => {
                 let (mut yes, mut other) = (a.clone(), b.clone());
@@ -1665,7 +1677,7 @@ pub(crate) fn lemma(f: &FnDef, defs: &str, known: &[&[Item]]) -> Res<String> {
                 let less = format!("{} < v_{by}", spec(&args[at.min(args.len() - 1)], c.scope, false)?);
                 let (head, list) = pass(c, first.line, &c.me.params, args, Some(by))?;
                 let more = if list.is_empty() { String::new() } else { format!("\n  note c{i} r{i}{list}") };
-                Ok(format!("have d{i} \"{less}\" {{ {{ arith }} | {} }}\n  note r{i} h1{head}{more}\n  {}", c.close, steps(c, rest, n)?))
+                Ok(format!("have d{i} \"{less}\" {{ {{ arith }} | {} }}\n  note r{i} h1{head}{more}\n  {}", c.finish(), steps(c, rest, n)?))
             }
             StmtKind::Call(g, args) if c.me.names.iter().any(|n| n.0 == *g) => {
                 let at = c.me.names.iter().find(|n| n.0 == *g).map(|n| n.1).unwrap_or(0);
@@ -1687,7 +1699,15 @@ pub(crate) fn lemma(f: &FnDef, defs: &str, known: &[&[Item]]) -> Res<String> {
                 });
                 if let Some(d) = opened {
                     let (_, list) = pass(c, first.line, &d.params, args, None)?;
-                    return Ok(format!("note u{i} spec_{g}_def{list}\n  {}", steps(c, rest, n)?));
+                    let mut next;
+                    let scope = if d.opaque && d.measure.is_none() {
+                        next = c.clone();
+                        next.opened.push(format!("u{i}"));
+                        &next
+                    } else {
+                        c
+                    };
+                    return Ok(format!("note u{i} spec_{g}_def{list}\n  {}", steps(scope, rest, n)?));
                 }
                 let Some(d) = found else { return no(first.line, &format!("a call to {g}, which is not an earlier proof fn or spec fn")) };
                 let first_one = induction_on(d);
@@ -1756,7 +1776,7 @@ pub(crate) fn lemma(f: &FnDef, defs: &str, known: &[&[Item]]) -> Res<String> {
                     _ if !own => close.clone(),
                     k => format!("clear {} >> {{ {close} }}", (1..=k).map(|j| format!("h{j}")).collect::<Vec<_>>().join(" ")),
                 };
-                let c = Ctx { me: f, by: by.clone(), known, scope: &here, outer: &scope, close: bare, parts: Some(parts) };
+                let c = Ctx { me: f, by: by.clone(), known, scope: &here, outer: &scope, opened: Vec::new(), close: bare, parts: Some(parts) };
                 let intro = match names.is_empty() {
                     true => "intro".to_string(),
                     false => format!("intro_as {}; intro", names.join(" ")),
@@ -1771,7 +1791,7 @@ pub(crate) fn lemma(f: &FnDef, defs: &str, known: &[&[Item]]) -> Res<String> {
                 Some(_) if own => format!("clear h1 >> {{ {close} }}"),
                 _ => close,
             };
-            let c = Ctx { me: f, by: by.clone(), known, scope: &inner, outer: &scope, close, parts: None };
+            let c = Ctx { me: f, by: by.clone(), known, scope: &inner, outer: &scope, opened: Vec::new(), close, parts: None };
             let body = steps(&c, f.body.as_deref().unwrap_or(&[]), &mut 0)?;
             let open = match &by {
                 Some(n) => format!("apply wf_induct\n  intro_as v_{n}; intro"),
@@ -1829,6 +1849,7 @@ pub(crate) fn opening(d: &SpecDef) -> FnDef {
         body: None,
         names: vec![],
         checks: vec![],
+        storage_paths: vec![],
         signed_abi: None,
         free: vec![],
     }

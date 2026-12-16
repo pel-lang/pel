@@ -434,9 +434,21 @@ pub(crate) struct Parsed {
 
 pub(crate) fn parsed(text: &str) -> Res<std::rc::Rc<Parsed>> {
     thread_local! {
+        static LAST: std::cell::RefCell<Option<(std::sync::Arc<str>, std::rc::Rc<Parsed>)>> = const { std::cell::RefCell::new(None) };
         static PARSED: std::cell::RefCell<std::collections::HashMap<std::sync::Arc<str>, std::rc::Rc<Parsed>>> = Default::default();
     }
-    if let Some(c) = PARSED.with(|p| p.borrow().get(text).cloned()) {
+    if text.len() >= 1024 {
+        if let Some(found) = LAST.with_borrow(|p| p.as_ref().filter(|(source, _)| source.as_ref() == text).map(|(_, c)| c.clone())) {
+            return Ok(found);
+        }
+    }
+    if let Some(c) = PARSED.with_borrow(|p| {
+        let (s, c) = p.get_key_value(text)?;
+        if s.len() >= 1024 {
+            LAST.replace(Some((s.clone(), c.clone())));
+        }
+        Some(c.clone())
+    }) {
         return Ok(c);
     }
     let (source, commands) = scripts::parse(text)?;
@@ -445,6 +457,10 @@ pub(crate) fn parsed(text: &str) -> Res<std::rc::Rc<Parsed>> {
         let mut p = p.borrow_mut();
         if p.len() > 500 {
             p.clear();
+            LAST.take();
+        }
+        if source.len() >= 1024 {
+            LAST.replace(Some((source.clone(), cmds.clone())));
         }
         p.insert(source, cmds.clone());
     });
@@ -712,9 +728,16 @@ impl Goal {
     }
 }
 
+#[derive(Default)]
+struct ProofCache {
+    terms: crate::syntax::ProofTerms,
+    temporary: pel_hol::term::FxMap<u8, Thm>,
+}
+
 pub struct Context {
     pub thms: BTreeMap<String, Thm>,
     simpset: Vec<Thm>,
+    proof: std::cell::RefCell<Option<ProofCache>>,
     pub failed: std::cell::RefCell<Vec<(Term, Vec<Term>)>>,
     pub run_defs: std::cell::RefCell<Vec<String>>,
     congruence: std::cell::RefCell<Option<(Thm, Thm)>>,
@@ -725,7 +748,7 @@ pub struct Context {
 impl Context {
     pub fn new() -> Res<Context> {
         let simpset = basic_rules()?.iter().map(pel_hol::trace::seal).collect::<Res<_>>()?;
-        Ok(Context { thms: BTreeMap::new(), simpset, failed: Default::default(), run_defs: Default::default(), instructions: Default::default(), congruence: Default::default(), base: Default::default() })
+        Ok(Context { thms: BTreeMap::new(), simpset, proof: Default::default(), failed: Default::default(), run_defs: Default::default(), instructions: Default::default(), congruence: Default::default(), base: Default::default() })
     }
 
     pub fn prove(&self, t: &Term, cmds: &[Cmd]) -> Res<Thm> {
@@ -738,7 +761,11 @@ impl Context {
             };
         }
         let goal = Goal { asms: Default::default(), concl: t.clone() };
-        let th = assumptions::scoped(|| self.whole(&goal, cmds))?;
+        let cache = (crate::request::search().open && crate::request::compact_labels()).then(ProofCache::default);
+        let saved = self.proof.replace(cache);
+        let outcome = assumptions::scoped(|| self.whole(&goal, cmds));
+        self.proof.replace(saved);
+        let th = outcome?;
         crate::labels::refused()?;
         match th.hyps().is_empty() && th.concl() == t {
             true => Ok(th),
@@ -1020,7 +1047,18 @@ impl Context {
                     self.step(g, b, k).inspect(|_| took(*id, 1, a, b, g)).inspect_err(|_| crate::cert::reset(m)).map_err(|eb| joined(eb, ea, bare, a, g))
                 })
             }
-            Cmd::Block(b) => self.run(g, b).and_then(|t| pel_hol::trace::seal(&t)),
+            Cmd::Block(b) => {
+                let before = pel_hol::thm::made();
+                self.run(g, b).and_then(|th| {
+                    if crate::request::search().open && crate::request::compact_labels()
+                        && pel_hol::thm::made() - before < 512 && pel_hol::node_bytes() < 160 << 20
+                    {
+                        Ok(th)
+                    } else {
+                        pel_hol::trace::seal(&th)
+                    }
+                })
+            }
             Cmd::Label(text, b) if crate::labels::on() && !crate::labels::pass() => crate::labels::visit(text, g, b, None, &self.thms, &mut |given| match given {
                 Some(cmds) => self.run(g, cmds),
                 None => self.step(g, cmd, k),
@@ -1336,7 +1374,14 @@ impl Context {
     }
 
     fn parse(&self, g: &Goal, text: &str, want: Option<&Type>) -> Res<Term> {
-        term_in(&format!("({text})"), &g.free(), want)
+        self.parse_bound(text, &g.free(), want)
+    }
+
+    fn parse_bound(&self, text: &str, context: &[Term], want: Option<&Type>) -> Res<Term> {
+        match self.proof.borrow_mut().as_mut() {
+            Some(cache) => cache.terms.parse(text, context, want),
+            None => term_in(&format!("({text})"), context, want),
+        }
     }
 
     pub fn add(&self, g: &Goal, name: Option<&str>, th: &Thm, k: Next) -> Res<Thm> {
@@ -3012,8 +3057,7 @@ impl Context {
                 self.apply(g, &th, false, k)
             }
             ("apply", [Arg::Id(n), rest @ ..]) => {
-                let th = self.special(g, self.lookup(g, n)?, rest)?;
-                self.apply(g, &th, false, k)
+                self.apply_named(g, n, rest, k)
             }
             ("revert", [Arg::Id(n)]) => {
                 let at = g.asms.iter().position(|(m, _)| m == n).ok_or("unknown assumption")?;
@@ -3054,6 +3098,7 @@ impl Context {
             ("norms", []) => self.norms(g, 0, k),
             ("cells", []) => self.norms(g, 1, k),
             ("normsq", []) => self.norms(g, 2, k),
+            ("abi_temp", [Arg::Str(d)]) => self.abi_temp(g, d, k),
             ("regs", []) => self.regs(g, k),
             ("clash", []) => self.clash(g),
             ("resolve_guard", []) => self.resolve_guard(g),
