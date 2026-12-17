@@ -1,0 +1,10 @@
+pub fn pushitem(s: &mut [u8], n: usize, value: &[u8]) -> (r: usize)
+    requires n * Item_Row::size() <= s.len(), value.len() == Item_Row::size()
+    ensures
+        n * Item_Row::size() + Item_Row::size() <= s.len() ==> r == n + 1,
+        n * Item_Row::size() + Item_Row::size() > s.len() ==> r == n,
+        forall j in n * Item_Row::size()..r * Item_Row::size(): s[j] == value[j - n * Item_Row::size()],
+        forall j in 0..s.len(): j < n * Item_Row::size() || j >= r * Item_Row::size() ==> s[j] == old(s)[j]
+{
+    return slot_push::<Item_Row>(s, n, value);
+}

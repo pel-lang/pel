@@ -70,12 +70,15 @@ def profile(path, log):
                 failed_attempts=[n for n, s in bodies if s in ("failed", "timeout")])
 
 
-def replay_summary(text, crosscheck):
+def replay_summary(text, crosscheck, complete=False):
     line = text.strip().splitlines()[-1]
     match = re.fullmatch(r"checked: (\d+) traces, (\d+) inferences, \d+ bytes by check.go; "
                          r"(\d+) traces, (\d+) inferences, \d+ bytes by check.py; unchecked: 0", line)
     require(match and min(int(x) for x in match.groups()[:4 if crosscheck else 2]) > 0,
             "incomplete independent replay")
+    if complete:
+        counts = re.findall(r"(\d+) traces, (\d+) inferences, (\d+) bytes", line)
+        require(len(counts) == 2 and counts[0] == counts[1] and int(counts[0][2]) > 0, "whole-project replays differ")
     return line
 
 
@@ -96,6 +99,8 @@ def check(work, tools, jobs, result, strict=False, idle=None):
     result["tools"] = {p: sha(tools / p) for p in ("pel", "pel-prover", "pel-check")}
     env = {k: v for k, v in os.environ.items() if not k.startswith("PEL_")}
     env.update(PEL_CACHE=str(work / "cache"), PEL_JOBS=str(jobs))
+    if "reuse_regs" in result:
+        env["PEL_REUSE_REGS"] = result["reuse_regs"]
 
     def run(name, *cmd, reject=None, **settings):
         if idle is not None:
@@ -214,7 +219,9 @@ def check(work, tools, jobs, result, strict=False, idle=None):
     images = result["images"] = {"original": measure_image("original")}
     replay = (*PY, "hol/checkall.py", "--go", tools / "pel-check", "--jobs", str(min(2, jobs)),
               "--image", build / "program.holproof", "program_machine", build / "program.bin")
-    result["replay"] = replay_summary(run("replay", *replay, "--py", "in_env_body", "--log", work / "replay", build), True)
+    all_proofs = result.get("crosscheck_all", False)
+    selected = "all" if all_proofs else "in_env_body"
+    result["replay"] = replay_summary(run("replay", *replay, "--py", selected, "--log", work / "replay", build), True, all_proofs)
     source = project / "get.pel"
     text = source.read_text()
     before = """    if i >= h.len() {
@@ -279,6 +286,8 @@ def check(work, tools, jobs, result, strict=False, idle=None):
 
 
 def compare(before, after):
+    for k in ("crosscheck_all", "reuse_regs"):
+        require(before.get(k) == after.get(k), f"scale setting {k} differs")
     require(before["passed"] and before["jobs"] == after["jobs"] and before["sources"] == after["sources"],
             "reference is incomplete or uses different inputs")
     for phase in ("original", "edited", "restored"):
@@ -296,6 +305,8 @@ def main():
     parser.add_argument("--bin", type=Path, default=ROOT / "target/release")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--strict", action="store_true")
+    parser.add_argument("--reuse-regs", choices=("0", "1", "2", "3", "4"))
+    parser.add_argument("--crosscheck-all", action="store_true", help="also replay every original trace with Python")
     parser.add_argument("--against", type=Path)
     parser.add_argument("--budget", type=Path, nargs="?", const=ROOT / "hol/scale.json")
     scratch = runpy.run_path(str(ROOT / "hol/benchwork.py"))
@@ -311,6 +322,10 @@ def main():
     result = dict(passed=False, seconds={}, jobs=args.jobs, strict=args.strict, schema="pel-scale-3" if args.strict else "pel-scale-1",
                   python_checker=sha(ROOT / "hol/check.py"),
                   replay_tools={name: sha(ROOT / "hol" / name) for name in ("check.py", "checkall.py", "guard.py")})
+    if args.crosscheck_all:
+        result["crosscheck_all"] = True
+    if args.reuse_regs is not None:
+        result["reuse_regs"] = args.reuse_regs
     workspace = scratch["workspace"]
     try:
         with workspace(work, result, args.compact) as temp:

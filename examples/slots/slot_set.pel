@@ -1,0 +1,10 @@
+pub fn slot_set<T>(s: &mut [u8], i: usize, value: &[u8]) -> (r: usize)
+    requires i * T::size() + T::size() <= s.len(), value.len() == T::size()
+    ensures
+        r == T::size(),
+        forall j in 0..T::size(): s[i * T::size() + j] == value[j],
+        forall j in 0..s.len(): j < i * T::size() || j >= i * T::size() + T::size() ==> s[j] == old(s)[j]
+{
+    let at = i * T::size();
+    return copy_from::<u8>(value, 0, s, at, T::size());
+}

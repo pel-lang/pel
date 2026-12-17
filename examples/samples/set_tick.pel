@@ -1,0 +1,9 @@
+pub fn set_tick(data: &mut [u8], at: usize, row: usize, x: i32) -> (end: usize)
+    requires at % Batch::align() == 0, at + Batch::size() <= data.len(),
+        row < Batch::count(readings)
+    ensures end == at + Batch::size(),
+        data == Batch::updated(old(data), at, readings.tick, row, x)
+{
+    Batch::write(data, at, readings.tick, row, x);
+    return at + Batch::size();
+}

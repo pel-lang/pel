@@ -1,0 +1,10 @@
+pub fn different(x: usize, limit: usize) -> (r: usize)
+    requires limit <= 255
+    ensures x == limit ==> r == x / 256,
+            x != limit ==> r == 1
+{
+    if x == limit {
+        return x / 256;
+    }
+    return 1;
+}

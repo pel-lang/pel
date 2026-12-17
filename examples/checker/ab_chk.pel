@@ -1,28 +1,36 @@
 pub fn ab_chk(o: &[u64], h: &mut [u64], x: u32, hy: u32) -> (r: u32)
     ensures
         h.len() == old(h).len(),
-        hp(old(h)) && mm_low(old(h)) && x < old(h)[0] && old(h)[8192 + 4 * x] % 8 == 1 && ob(o) && hy_ok(o, hy) ==>
+        valid: hp(old(h)) && mm_low(old(h)) && x < old(h)[0] && old(h)[8192 + 4 * x] % 8 == 1 && ob(o) && hy_ok(o, hy) ==>
             hp(h) && hp_le(old(h), h) && mm_low(h) && (r == 0 ==> nol(o, h, hy, x))
     free r, h
 {
-    hp_refl(h);
+    under valid {
+        hp_refl(h);
+    }
     let g = ab_open(h, x);
     if g == 0 {
         return 1;
     }
-    assert os(h);
-    assert xvar(h);
-    assert at8(h, x);
+    under valid {
+        assert os(h);
+        assert xvar(h);
+        assert at8(h, x);
+    }
     let occ = hy_occ(o, h, hy);
-    top_chain(old(h), h, x);
-    assert hp_le(old(h), h);
-    assert at8(h, x);
-    os_hp(h);
-    os_low(h);
+    under valid {
+        top_chain(old(h), h, x);
+        assert hp_le(old(h), h);
+        assert at8(h, x);
+        os_hp(h);
+        os_low(h);
+    }
     if occ != 0 {
         return 1;
     }
-    hp_tmv(old(h), h, x);
-    ol_nol(o, h, hy, x);
+    under valid {
+        hp_tmv(old(h), h, x);
+        ol_nol(o, h, hy, x);
+    }
     return 0;
 }

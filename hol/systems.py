@@ -109,7 +109,9 @@ class Suite:
         if reject and result.returncode == 1 and reject in detail:
             record["rejection"] = reject
             return result.stdout
-        raise ValueError(f"unexpected status {result.returncode} for {cmd}, expected {reject or 'success'}\n{detail[-5000:]}")
+        if len(detail) > 5000:
+            detail = detail[:2200] + "\n...\n" + detail[-2800:]
+        raise ValueError(f"unexpected status {result.returncode} for {cmd}, expected {reject or 'success'}\n{detail}")
 
     def link(self, src, kit, name, out, rust=None, flags=(), arch="arm64"):
         mac = kit / ("macos-" + arch)
@@ -212,6 +214,33 @@ class Suite:
         if self.installation:
             self.builds.append((project.name, serve, policy, receipt, (project / "approved.lock").read_bytes(),
                                 (project / "approved.text").read_bytes(), label))
+
+    def finish_phase(self):
+        used = set()
+
+        def keep(items):
+            if isinstance(items, Path):
+                used.add(items.resolve())
+            elif isinstance(items, dict):
+                for key, value in items.items():
+                    if key == "path" and isinstance(value, str):
+                        keep(Path(value))
+                    else:
+                        keep(value)
+            elif isinstance(items, (list, tuple)):
+                for value in items:
+                    keep(value)
+
+        keep((self.guests, self.receivers, self.services, self.regions, self.atomics, self.builds))
+        for folder, children, _ in os.walk(self.work, topdown=True):
+            for name in children.copy():
+                path = Path(folder) / name
+                resolved = path.resolve()
+                if resolved in used:
+                    children.remove(name)
+                elif not path.is_symlink() and not any(p.is_relative_to(resolved) for p in used):
+                    children.remove(name)
+                    shutil.rmtree(path)
 
     def linux(self):
         if self.kernel and self.guests:
@@ -1923,6 +1952,51 @@ PHASES["nested"] = runpy.run_path(str(ROOT / "hol/nestedcheck.py"), init_globals
 PHASES["variants"] = runpy.run_path(str(ROOT / "hol/variantcheck.py"), init_globals={
     "record_library": RECORDS["record_library"]
 })["variants"]
+PHASES["lean"] = runpy.run_path(str(ROOT / "hol/leancheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["lean"]
+PHASES["guidance"] = runpy.run_path(str(ROOT / "hol/guidancecheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["guidance"]
+PHASES["spans"] = runpy.run_path(str(ROOT / "hol/windowcheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["spans"]
+PHASES["mutable"] = runpy.run_path(str(ROOT / "hol/mutablecheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["mutable"]
+PHASES["lanes"] = runpy.run_path(str(ROOT / "hol/lanecheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["lanes"]
+PHASES["returns"] = runpy.run_path(str(ROOT / "hol/returncheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["returns"]
+PHASES["slots"] = runpy.run_path(str(ROOT / "hol/slotcheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["slots"]
+PHASES["remap"] = runpy.run_path(str(ROOT / "hol/mapcheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["remap"]
+PHASES["narrow"] = runpy.run_path(str(ROOT / "hol/conversioncheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["conversions"]
+PHASES["samples"] = runpy.run_path(str(ROOT / "hol/samplecheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["samples"]
+PHASES["decisions"] = runpy.run_path(str(ROOT / "hol/decisioncheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["decisions"]
+PHASES["forwarding"] = runpy.run_path(str(ROOT / "hol/forwardcheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["forwarding"]
+PHASES["transfers"] = runpy.run_path(str(ROOT / "hol/transfercheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["transfers"]
+PHASES["grouped"] = runpy.run_path(str(ROOT / "hol/groupcheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["grouped"]
+PHASES["equations"] = runpy.run_path(str(ROOT / "hol/equationcheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["equations"]
 FEATURES = dict(LANGUAGE["FEATURES"], region=REGIONS["region_loop"], calls=CALLS["call_loop"],
                 transitions=ATOMICS["transitions"], atomic=ATOMICS["atomic_loop"], codegen=CODEGEN["codegen_loop"],
                 integer=CODEGEN["integer_loop"], loop=CODEGEN["rotation_loop"], compose=CODEGEN["composition_loop"],
@@ -1983,6 +2057,7 @@ def main():
                 print(f"Failed {name} after {time.monotonic() - then:.3f}s\n{str(exc)[:1200]}", file=sys.stderr, flush=True)
                 raise
             elapsed = round(time.monotonic() - then, 3)
+            local.finish_phase()
             data["elapsed_seconds"] = elapsed
             print(f"Passed {name} in {elapsed}s", flush=True)
             return name, data, local

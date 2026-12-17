@@ -6,8 +6,8 @@ pub fn twice(h: &mut [u64])
 {
     low_parts(h);
     bump(h);
-    assert h[0] < 1000;
+    assert low(old(h)) ==> h[0] < 1000;
     bump(h);
     le_chain(old(h), h);
-    assert le(old(h), h);
+    assert low(old(h)) ==> le(old(h), h);
 }

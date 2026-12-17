@@ -1,7 +1,14 @@
 use super::{leaders, squeeze, Ins, Leaf};
 
+mod lanes;
+mod narrow;
+pub(super) use narrow::{narrow, signed_load, stored, truncated};
+pub(super) mod maps;
+mod select;
 mod pack;
 mod store;
+mod transfer;
+pub(super) use transfer::lower as transfer;
 
 const FLAGS: u32 = 1 << 16;
 
@@ -18,7 +25,7 @@ fn mask(regs: &[u128]) -> u32 {
 }
 
 fn flags(op: &str) -> bool {
-    matches!(op, "Beq" | "Bne" | "Blo" | "Bhs" | "CsetEq" | "CsetLo" | "Csel")
+    matches!(op, "Beq" | "Bne" | "Blo" | "Bhs" | "CsetEq" | "CsetLo" | "Csel" | "Csinc")
 }
 
 struct Flow {
@@ -99,6 +106,7 @@ fn simple(ins: &Ins) -> bool {
         "Mov"
             | "Movz"
             | "Movwide"
+            | "Movnot"
             | "Madd"
             | "Add"
             | "Sub"
@@ -112,11 +120,14 @@ fn simple(ins: &Ins) -> bool {
             | "Lsli"
             | "Lsri"
             | "Low"
+            | "Sxt"
+            | "Addiw"
+            | "Subiw"
             | "Addw"
             | "Lsr8"
             | "CsetEq"
             | "CsetLo"
-            | "Csel"
+            | "Csel" | "Csinc"
     )
 }
 
@@ -592,11 +603,22 @@ fn inverse(code: &mut Vec<Ins>) -> bool {
 
 type State = [Option<u64>; 16];
 
+pub(super) fn immediate(ins: &Ins) -> Option<u64> {
+    match (ins.op.as_str(), ins.a.as_slice()) {
+        ("Movz", [_, k]) if *k < 65536 => Some(*k as u64),
+        ("Movwide", [_, hw, k]) if *hw < 4 && *k < 65536 => Some((*k as u64) << (16 * hw)),
+        ("Movnot", [_, sf, hw, k]) if *sf < 2 && *hw < 2 + 2 * sf && *k < 65536 => {
+            let mask = if *sf == 0 { u32::MAX as u64 } else { u64::MAX };
+            Some(mask ^ ((*k as u64) << (16 * hw)))
+        }
+        _ => None,
+    }
+}
+
 fn constant(ins: &Ins, known: &State) -> Option<u64> {
     let get = |i: usize| known[ins.a[i] as usize];
     Some(match ins.op.as_str() {
-        "Movz" => ins.a[1].try_into().ok()?,
-        "Movwide" => (ins.a[2] as u64) << (16 * ins.a[1]),
+        "Movz" | "Movwide" | "Movnot" => immediate(ins)?,
         "Madd" => get(1)?.wrapping_mul(get(2)?).wrapping_add(get(3)?),
         "Mov" => get(1)?,
         "Add" => get(1)?.wrapping_add(get(2)?),
@@ -656,7 +678,7 @@ fn multiply_add(code: &mut Vec<Ins>, keep: u16) -> bool {
 }
 
 fn materialize(ins: &mut Ins, value: u64, integer: bool) -> bool {
-    if matches!(ins.op.as_str(), "Mov" | "Movz" | "Movwide") {
+    if matches!(ins.op.as_str(), "Mov" | "Movz" | "Movwide" | "Movnot") {
         return false;
     }
     if let Ok(literal) = u16::try_from(value) {
@@ -673,6 +695,55 @@ fn materialize(ins: &mut Ins, value: u64, integer: bool) -> bool {
         }
     }
     false
+}
+
+pub(super) fn materialize_word(ins: &mut Ins, value: u64) -> bool {
+    if materialize(ins, value, true) {
+        return true;
+    }
+    if matches!(ins.op.as_str(), "Mov" | "Movz" | "Movwide" | "Movnot") {
+        return false;
+    }
+    let sf = u128::from(value > u32::MAX as u64);
+    let complement = if sf == 0 { value ^ u32::MAX as u64 } else { !value };
+    let half = if complement == 0 { 0 } else { complement.trailing_zeros() / 16 };
+    let Ok(literal) = u16::try_from(complement >> (16 * half)) else { return false };
+    ins.op = "Movnot".into();
+    ins.a = vec![ins.a[0], sf, half.into(), literal.into()];
+    true
+}
+
+pub(super) fn local_constants(code: &mut [Ins]) -> bool {
+    let lead = crate::leaders(code);
+    let mut known = [None; 16];
+    let mut changed = false;
+    for (i, ins) in code.iter_mut().enumerate() {
+        if lead[i] {
+            known.fill(None);
+        }
+        if ins.fixed || ins.mark || ins.jumps() || ins.op == "Blr" {
+            known.fill(None);
+            continue;
+        }
+        let Some((defs, uses, _)) = crate::shape(&ins.op) else {
+            known.fill(None);
+            continue;
+        };
+        if defs == [0] && ins.a[0] < 16 && uses.iter().all(|&j| ins.a[j] < 16) {
+            let value = constant(ins, &known);
+            known[ins.a[0] as usize] = value;
+            if let Some(n) = value {
+                changed |= materialize_word(ins, n);
+            }
+        } else {
+            for &j in defs {
+                if let Some(slot) = known.get_mut(ins.a[j] as usize) {
+                    *slot = None;
+                }
+            }
+        }
+    }
+    changed
 }
 
 fn constants(code: &mut Vec<Ins>, integer: bool) -> bool {
@@ -739,8 +810,57 @@ fn ineligible(code: &[Ins]) -> bool {
         })
 }
 
+pub(super) fn select(code: &mut Vec<Ins>, bytes: u16, keep: u16) -> bool {
+    bytes != 0 && !ineligible(code) && select::lower(code, bytes, keep)
+}
+
+pub(super) fn lanes(code: &mut Vec<Ins>, bytes: u16, keep: u16) -> bool {
+    lanes::expand(code, bytes, keep)
+}
+
 pub(super) fn stores(code: &mut Vec<Ins>, writable: u16, keep: u16) -> bool {
     !ineligible(code) && store::lower(code, writable, keep)
+}
+
+pub(super) fn write_region(code: &mut Vec<Ins>, base: usize) -> bool {
+    let first = code.iter().position(|ins| !ins.mark).unwrap_or(code.len());
+    let Some(last) = code.iter().rposition(|ins| ins.op == "Strb") else { return false };
+    if base >= 7 || first >= last || ineligible(&code[first..])
+        || code[first..].iter().any(|ins| ins.to.is_some())
+        || code[first..last].iter().any(|ins| ins.defs().contains(&(base as u128)))
+    {
+        return false;
+    }
+    let mut body = code.split_off(first);
+    let changed = store::lower(&mut body, 1 << base, 0);
+    code.append(&mut body);
+    changed
+}
+
+pub(super) fn read_span(code: &mut Vec<Ins>, span: super::ReadSpan) -> bool {
+    let first = code.iter().position(|ins| !ins.mark).unwrap_or(code.len());
+    if span.base >= 8 || ineligible(&code[first..]) || code[first..].iter().any(|ins| ins.to.is_some()) {
+        return false;
+    }
+    let mut body = code.split_off(first);
+    let changed = pack::read_span(&mut body, span);
+    code.append(&mut body);
+    changed
+}
+
+pub(super) fn grouped(code: &mut Vec<Ins>, shared: u16, keep: u16) -> bool {
+    let start = code.iter().position(|ins| !ins.mark).unwrap_or(code.len());
+    if shared == 0 || ineligible(&code[start..]) || code.iter().enumerate().any(|(i, ins)| ins.to.is_some_and(|t| start != 0 || t <= i)) {
+        return false;
+    }
+    let mut body = code.split_off(start);
+    let changed = pack::lower(&mut body, shared, keep);
+    if changed {
+        crate::frames::return_value(&mut body);
+        pack::addresses(&mut body, keep);
+    }
+    code.append(&mut body);
+    changed
 }
 
 pub(super) fn packed(code: &mut Vec<Ins>, shared: u16, keep: u16) -> bool {

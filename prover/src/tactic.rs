@@ -738,6 +738,7 @@ pub struct Context {
     pub thms: BTreeMap<String, Thm>,
     simpset: Vec<Thm>,
     proof: std::cell::RefCell<Option<ProofCache>>,
+    marks: std::cell::RefCell<sepmark::Marks>,
     pub failed: std::cell::RefCell<Vec<(Term, Vec<Term>)>>,
     pub run_defs: std::cell::RefCell<Vec<String>>,
     congruence: std::cell::RefCell<Option<(Thm, Thm)>>,
@@ -748,7 +749,7 @@ pub struct Context {
 impl Context {
     pub fn new() -> Res<Context> {
         let simpset = basic_rules()?.iter().map(pel_hol::trace::seal).collect::<Res<_>>()?;
-        Ok(Context { thms: BTreeMap::new(), simpset, proof: Default::default(), failed: Default::default(), run_defs: Default::default(), instructions: Default::default(), congruence: Default::default(), base: Default::default() })
+        Ok(Context { thms: BTreeMap::new(), simpset, proof: Default::default(), marks: Default::default(), failed: Default::default(), run_defs: Default::default(), instructions: Default::default(), congruence: Default::default(), base: Default::default() })
     }
 
     pub fn prove(&self, t: &Term, cmds: &[Cmd]) -> Res<Thm> {
@@ -763,7 +764,9 @@ impl Context {
         let goal = Goal { asms: Default::default(), concl: t.clone() };
         let cache = (crate::request::search().open && crate::request::compact_labels()).then(ProofCache::default);
         let saved = self.proof.replace(cache);
+        let previous = self.marks.take();
         let outcome = assumptions::scoped(|| self.whole(&goal, cmds));
+        self.marks.replace(previous);
         self.proof.replace(saved);
         let th = outcome?;
         crate::labels::refused()?;
@@ -3419,7 +3422,18 @@ impl Context {
             ("simp" | "unfold" | "rewrite", args) => {
                 let names = list(args);
                 let eq = match name == "simp" {
-                    true => crate::cert::rewrote(g, &mut |g| self.simplifier(g, &names, true, true)?.conv(&g.concl), &names)?,
+                    true => crate::cert::rewrote(g, &mut |g| {
+                        let result = self.simplifier(g, &names, true, true)?.conv(&g.concl);
+                        match result {
+                            Err(e) if !names.is_empty() && Simp::cycle(&e) => {
+                                match self.simplifier(g, &names, true, false)?.conv(&g.concl) {
+                                    Ok(th) if rhs(&th)? != g.concl => Ok(th),
+                                    _ => Err(e),
+                                }
+                            }
+                            other => other,
+                        }
+                    }, &names)?,
                     false => self.simplifier(g, &names, false, false)?.conv(&g.concl)?,
                 };
                 let new = rhs(&eq)?;
@@ -4804,6 +4818,26 @@ fn differences_keep_left_to_right_order_and_skip_bound_operands() -> Res<()> {
     collect_diffs(&expr, &mut out);
     collect_diffs(&c, &mut out);
     assert_eq!(out, [b, a, c]);
+    Ok(())
+}
+
+#[test]
+fn explicit_simplification_survives_unrelated_cyclic_hypotheses() -> Res<()> {
+    let ctx = Context::new()?;
+    let fact = term("(z:'a) = x")?;
+    let mut g = Goal { asms: Default::default(), concl: term("(f:'a -> 'a) z = f x")? };
+    g.asms.push(("alias".to_string(), fact.clone()));
+    g.asms.push(("one".to_string(), term("(x:'a) = (f:'a -> 'a) y")?));
+    g.asms.push(("two".to_string(), term("(y:'a) = (f:'a -> 'a) x")?));
+    let e = ctx.simplifier(&g, &["alias".into()], true, true)?.conv(&g.concl).err().ok_or("expected cycle")?;
+    assert!(Simp::cycle(&e));
+    let th = ctx.script(&g, &g.concl, "simp [alias]")?;
+    assert_eq!(th.concl(), &g.concl);
+    assert_eq!(th.hyps().len(), 1);
+    assert!(th.hyps().contains(&fact));
+    assert!(ctx.script(&g, &term("(f:'a -> 'a) z = f y")?, "simp [alias]").is_err());
+    assert!(ctx.script(&g, &g.concl, "simp [alias, one, two]").is_err());
+    assert!(ctx.script(&g, &g.concl, "simp [missing]").is_err());
     Ok(())
 }
 

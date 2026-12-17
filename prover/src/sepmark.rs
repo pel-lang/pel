@@ -1,8 +1,19 @@
 use super::*;
 use crate::syntax::strip_app;
 
-thread_local! {
-    static MARKS: std::cell::RefCell<std::collections::HashMap<u64, Res<Thm>>> = std::cell::RefCell::new(Default::default());
+#[derive(Default)]
+pub(super) struct Marks(pel_hol::term::FxMap<(Term, Assumptions), Thm>);
+
+impl Marks {
+    fn add(&mut self, key: (Term, Assumptions), th: &Thm) {
+        if key.0 != *th.concl() {
+            return;
+        }
+        if self.0.len() >= 512 {
+            self.0.clear();
+        }
+        self.0.insert(key, th.clone());
+    }
 }
 
 impl Context {
@@ -53,21 +64,14 @@ impl Context {
                 continue;
             }
             let goal = binary("/\\", &Term::eq(&m[1], &m[1])?, &fact)?;
-            let key = {
-                use std::hash::{Hash, Hasher};
-                let mut h = std::collections::hash_map::DefaultHasher::new();
-                show(&goal).hash(&mut h);
-                for (_, a) in &g.asms {
-                    show(a).hash(&mut h);
-                }
-                h.finish()
-            };
-            let th = match MARKS.with(|c| c.borrow().get(&key).cloned()) {
-                Some(r) => r?,
+            let key = (fact.clone(), g.asms.clone());
+            let cached = self.marks.borrow().0.get(&key).cloned();
+            let th = match cached {
+                Some(th) => th,
                 None => {
-                    let r = k(&g.to(&goal)).and_then(|t| conjunct2(&t));
-                    MARKS.with(|c| c.borrow_mut().insert(key, r.clone()));
-                    r?
+                    let th = conjunct2(&k(&g.to(&goal))?)?;
+                    self.marks.borrow_mut().add(key, &th);
+                    th
                 }
             };
             let mut th = th;
@@ -256,7 +260,7 @@ impl Context {
         for d in defs {
             thms.push(self.lookup(g, d)?);
         }
-        let heads: Vec<String> = defs.iter().map(|d| d.trim_end_matches("_def").to_string()).collect();
+        let heads: std::collections::HashSet<_> = defs.iter().map(|d| d.trim_end_matches("_def")).collect();
         let unfold = Simp::new(&thms)?;
         let mut parts = vec![];
         let mut facts: Vec<Thm> = vec![];
@@ -378,9 +382,9 @@ fn has_sq_of(t: &Term) -> bool {
     }
 }
 
-fn mentions(t: &Term, heads: &[String]) -> bool {
+fn mentions(t: &Term, heads: &std::collections::HashSet<&str>) -> bool {
     match t.kind() {
-        Kind::Const(c) => heads.iter().any(|h| *h == c.to_string()),
+        Kind::Const(c) => heads.contains(c.as_ref()),
         Kind::App(f, x) => mentions(f, heads) || mentions(x, heads),
         Kind::Abs(_, b) => mentions(b, heads),
         _ => false,
@@ -442,5 +446,30 @@ fn reg_terms(t: &Term, r: &Term, out: &mut Vec<Term>) {
         }
         Kind::Abs(_, b) => reg_terms(b, r, out),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mark_proofs_require_the_same_typed_fact_and_assumptions() -> Res<()> {
+        let x = Term::var("x", Type::bool())?;
+        let y = Term::var("x", Type::fun(Type::bool(), Type::bool()))?;
+        let p = Term::eq(&x, &x)?;
+        let q = Term::eq(&y, &y)?;
+        let before: Assumptions = vec![("h".into(), p.clone())].into();
+        let after: Assumptions = vec![("h".into(), q.clone())].into();
+        let wrong = (q.clone(), before.clone());
+        let prior = (p.clone(), before.clone());
+        let proof = Thm::assume(&p)?;
+        let mut marks = Marks::default();
+        marks.add(wrong.clone(), &proof);
+        marks.add(prior.clone(), &proof);
+        assert!(marks.0.get(&prior).is_some_and(|th| th.concl() == &p));
+        assert!(!marks.0.contains_key(&wrong));
+        assert!(!marks.0.contains_key(&(p, after)));
+        Ok(())
     }
 }

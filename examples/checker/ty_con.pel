@@ -1,7 +1,7 @@
 pub fn ty_con(h: &mut [u64], name: u32, n: u32, a: u32, b: u32) -> (r: u32)
     ensures
         h.len() == old(h).len(),
-        8192 <= h.len() && ty_inv(old(h)) && (n >= 1 ==> a < old(h)[1] || a == NONE) && (n >= 2 ==> b < old(h)[1] || b == NONE) ==>
+        valid: 8192 <= h.len() && ty_inv(old(h)) && (n >= 1 ==> a < old(h)[1] || a == NONE) && (n >= 2 ==> b < old(h)[1] || b == NONE) ==>
             ty_inv(h) && old(h)[1] <= h[1] && ty_same(old(h), h) &&
             (r != NONE ==> r < h[1] && n <= 2 && a != NONE && b != NONE) &&
             (r != NONE && n == 0 ==> tyv(h, r) == Ty::C0(name)) &&
@@ -10,8 +10,10 @@ pub fn ty_con(h: &mut [u64], name: u32, n: u32, a: u32, b: u32) -> (r: u32)
             (hp(old(h)) ==> hp(h) && hp_le(old(h), h) && h[0] == old(h)[0] && mm_keep(old(h), h))
     free r, h
 {
-    hp_refl(h);
-    ty_top(h);
+    under valid {
+        hp_refl(h);
+        ty_top(h);
+    }
     if name >= MAXNM {
         return NONE;
     }
@@ -24,24 +26,32 @@ pub fn ty_con(h: &mut [u64], name: u32, n: u32, a: u32, b: u32) -> (r: u32)
     if b == NONE {
         return NONE;
     }
-    ty_top(h);
+    under valid {
+        ty_top(h);
+    }
     if n == 0 {
         let r = ty_mk(h, 2, name, 0, 0);
-        ty_v2(h, r, name);
-        hp_ty_imp(old(h), h);
+        under valid {
+            ty_v2(h, r, name);
+            hp_ty_imp(old(h), h);
+        }
         return r;
     }
     if n == 1 {
         let r = ty_mk(h, 3, name, a, 0);
-        ty_v3(h, r, name, a);
-        ty_frame(old(h), h, a);
-        hp_ty_imp(old(h), h);
+        under valid {
+            ty_v3(h, r, name, a);
+            ty_frame(old(h), h, a);
+            hp_ty_imp(old(h), h);
+        }
         return r;
     }
     let r = ty_mk(h, 4, name, a, b);
-    ty_v4(h, r, name, a, b);
-    ty_frame(old(h), h, a);
-    ty_frame(old(h), h, b);
-    hp_ty_imp(old(h), h);
+    under valid {
+        ty_v4(h, r, name, a, b);
+        ty_frame(old(h), h, a);
+        ty_frame(old(h), h, b);
+        hp_ty_imp(old(h), h);
+    }
     return r;
 }

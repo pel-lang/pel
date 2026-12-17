@@ -1,0 +1,6 @@
+pub fn keyitem(s: &[u8], at: usize) -> (r: usize)
+    requires at % Item_Row::align() == 0, at + Item_Row::size() <= s.len()
+    ensures r == Item_Row::read(s, at, key)
+{
+    return slot_key::<Item_Row>(s, at);
+}

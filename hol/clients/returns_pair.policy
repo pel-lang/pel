@@ -1,0 +1,26 @@
+{
+  "format": "pel-arm64-function-1",
+  "output": "",
+  "parameters": [
+    "usize",
+    "usize"
+  ],
+  "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+  "contract_sha256": "5f3ce9294f49f12cb4cc2b0ac714e50e30de49f6b80708e760b9654e8848d06a",
+  "theorem_sha256": {
+    "pel_main_unique": "4c4d785524112c2c12731e44e2cae932c8775c88ee65e774523fb657aaa5eec1",
+    "program_machine_code": "a9fc0dedf05543341c9d81d60b4c04148b6e24d67578e42f4873bd9145bfb515",
+    "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+  },
+  "definitions_sha256": "c55668b986a51ed256c66e30346c39ed3db468180fb8412969681fb7b51b78c8",
+  "stack_bytes": 192,
+  "axioms": [
+    "eta",
+    "infinity",
+    "select"
+  ],
+  "review": {
+    "pel_main_ensures": "(\\x0. (\\x1. (\\x2. ((x2 = ((MOD x0 256) + (MOD x1 256))) /\\ (x2 < 511)))))",
+    "pel_main_requires": "(\\x0. (\\x1. T))"
+  }
+}

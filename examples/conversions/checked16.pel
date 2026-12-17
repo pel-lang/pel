@@ -1,0 +1,7 @@
+pub fn checked16(x: i32) -> (r: i32)
+    requires -32768 <= x, x < 32768
+    ensures r == x
+{
+    let v: i16 = x;
+    return v;
+}

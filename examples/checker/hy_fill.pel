@@ -1,14 +1,18 @@
 pub fn hy_fill(o: &mut [u64], p: u32, t: u32, top: u32) -> (r: u32)
     ensures
         o.len() == old(o).len(),
-        mg_pre(old(o), p, p, top) ==> fl(old(o), o, p, top, old(o)[p], r, t, 1)
+        valid: mg_pre(old(o), p, p, top) ==> fl(old(o), o, p, top, old(o)[p], r, t, 1)
     free r, o
 {
-    fl_start(o, p, top, t);
-    mg_start(o, p, p, top);
-    mg_rd(o, o, p, p, top, 0, 0, 0);
+    under valid {
+        fl_start(o, p, top, t);
+        mg_start(o, p, p, top);
+        mg_rd(o, o, p, p, top, 0, 0, 0);
+    }
     let n = hy_len(o, p);
-    assert n == o[p];
+    under valid {
+        assert n == o[p];
+    }
     let mut i: u32 = 0;
     let mut k: u32 = 0;
     let mut done: u32 = 0;
@@ -18,21 +22,29 @@ pub fn hy_fill(o: &mut [u64], p: u32, t: u32, top: u32) -> (r: u32)
             mg_pre(old(o), p, p, top) ==> n == old(o)[p] && fl(old(o), o, p, top, i, k, t, done)
         decreases 2 * (n - i) + (1 - done)
     {
-        fl_non(old(o), o, p, top, i, k, t, done);
-        fl_rd(old(o), o, p, top, i, k, t, done);
+        under valid {
+            fl_non(old(o), o, p, top, i, k, t, done);
+            fl_rd(old(o), o, p, top, i, k, t, done);
+        }
         if k == NONE {
             return NONE;
         }
         let x = hy_at(o, p, i);
-        assert x == old(o)[p + 1 + i];
+        under valid {
+            assert x == old(o)[p + 1 + i];
+        }
         if done == 0 && t < x {
-            assert fl(old(o), o, p, top, i, k, t, 0);
+            under valid {
+                assert fl(old(o), o, p, top, i, k, t, 0);
+            }
             let k2 = hy_push(o, top, k, t);
             if k2 == NONE {
                 return NONE;
             }
-            flt_chain(old(o), o, p, top, i, k, t);
-            assert fl(old(o), o, p, top, i, k + 1, t, 1);
+            under valid {
+                flt_chain(old(o), o, p, top, i, k, t);
+                assert fl(old(o), o, p, top, i, k + 1, t, 1);
+            }
             k = k2;
             done = 1;
         } else {
@@ -40,24 +52,32 @@ pub fn hy_fill(o: &mut [u64], p: u32, t: u32, top: u32) -> (r: u32)
             if k2 == NONE {
                 return NONE;
             }
-            flx_chain(old(o), o, p, top, i, k, t, done, x);
-            assert fl(old(o), o, p, top, i + 1, k + 1, t, done);
+            under valid {
+                flx_chain(old(o), o, p, top, i, k, t, done, x);
+                assert fl(old(o), o, p, top, i + 1, k + 1, t, done);
+            }
             k = k2;
             i = i + 1;
         }
     }
-    fl_non(old(o), o, p, top, i, k, t, done);
+    under valid {
+        fl_non(old(o), o, p, top, i, k, t, done);
+    }
     if k == NONE {
         return NONE;
     }
     if done == 0 {
-        assert fl(old(o), o, p, top, i, k, t, 0);
+        under valid {
+            assert fl(old(o), o, p, top, i, k, t, 0);
+        }
         let k2 = hy_push(o, top, k, t);
         if k2 == NONE {
             return NONE;
         }
-        flt_chain(old(o), o, p, top, i, k, t);
-        assert fl(old(o), o, p, top, i, k + 1, t, 1);
+        under valid {
+            flt_chain(old(o), o, p, top, i, k, t);
+            assert fl(old(o), o, p, top, i, k + 1, t, 1);
+        }
         return k2;
     }
     return k;

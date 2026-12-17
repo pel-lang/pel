@@ -9,6 +9,7 @@ use std::collections::HashMap;
 
 pub mod exact;
 mod tableaux;
+mod residues;
 pub use tableaux::Tableaux;
 
 #[cfg(test)]
@@ -409,6 +410,7 @@ pub fn held() -> (usize, usize, usize) {
 }
 
 pub fn forget() {
+    crate::compute::forget_closed();
     SUPPORTED.with_borrow_mut(|bank| bank.proofs.clear());
     NUMERALS.with_borrow_mut(|m| m.clear());
     UNDIVIDED.with_borrow_mut(|m| m.clear());
@@ -794,7 +796,31 @@ fn index_value(point: &mut FxMap<Term, i128>, t: &Term, depth: usize) -> Option<
     Some(v)
 }
 
-fn natural_assignment(k: &Known, lp: &Lp) -> Option<FxMap<Term, i128>> {
+type Assignment = FxMap<Term, i128>;
+
+struct Prefix {
+    lp: Lp,
+    evaluated: RefCell<Option<(usize, Option<Assignment>)>>,
+}
+
+impl Prefix {
+    fn new(lp: Lp) -> Self {
+        Self { lp, evaluated: RefCell::new(None) }
+    }
+
+    fn evaluate(&self, n: usize) -> Option<Assignment> {
+        if let Some((_, value)) = self.evaluated.borrow().as_ref().filter(|(m, _)| *m == n) {
+            return value.clone();
+        }
+        let value = natural_assignment(self.lp.inputs.get(..n)?, &self.lp);
+        if value.as_ref().is_none_or(|p| p.len() <= 1024) {
+            self.evaluated.replace(Some((n, value.clone())));
+        }
+        value
+    }
+}
+
+fn natural_assignment(bounds: &[Thm], lp: &Lp) -> Option<Assignment> {
     let mut point = FxMap::default();
     for (x, v) in lp.point() {
         if v.d != 1 || v.n < 0 {
@@ -803,12 +829,17 @@ fn natural_assignment(k: &Known, lp: &Lp) -> Option<FxMap<Term, i128>> {
         point.insert(x, v.n);
     }
     let mut value = |x: &Term| index_value(&mut point, x, 128);
-    for th in &k.all {
+    for th in bounds {
         let (a, b) = dest_binary("<=", th.concl())?;
         if value(&a)? > value(&b)? {
             return None;
         }
     }
+    Some(point)
+}
+
+fn consistent(k: &Known, mut point: Assignment) -> Option<Assignment> {
+    let mut value = |x: &Term| index_value(&mut point, x, 128);
     for (_, _, th) in &k.nes {
         let neq = dest_unary("~", th.concl())?;
         let (a, b) = neq.dest_eq()?;
@@ -819,11 +850,11 @@ fn natural_assignment(k: &Known, lp: &Lp) -> Option<FxMap<Term, i128>> {
     Some(point)
 }
 
-fn local_points(k: &Known) -> impl Iterator<Item = FxMap<Term, i128>> + '_ {
-    let states: Vec<_> = PREFIX.with(|p| p.borrow().values().flatten().filter(|lp| {
-        lp.inputs.get(..k.all.len()).is_some_and(|xs| same_facts(xs, &k.all))
+fn local_points(k: &Known) -> impl Iterator<Item = Assignment> + '_ {
+    let states: Vec<_> = PREFIX.with(|p| p.borrow().values().flatten().filter(|prefix| {
+        prefix.lp.inputs.get(..k.all.len()).is_some_and(|xs| same_facts(xs, &k.all))
     }).take(12).cloned().collect());
-    states.into_iter().filter_map(move |st| natural_assignment(k, &st))
+    states.into_iter().filter_map(move |st| consistent(k, st.evaluate(k.all.len())?))
 }
 
 pub(crate) fn apart_possible(facts: &[Thm]) -> bool {
@@ -960,7 +991,7 @@ impl Lp {
 }
 
 thread_local! {
-    static PREFIX: RefCell<HashMap<u64, Vec<std::rc::Rc<Lp>>, pel_hol::term::FxBuild>> = RefCell::new(Default::default());
+    static PREFIX: RefCell<HashMap<u64, Vec<std::rc::Rc<Prefix>>, pel_hol::term::FxBuild>> = RefCell::new(Default::default());
 }
 
 fn prefix_hashes(facts: &[Thm]) -> Vec<u64> {
@@ -975,9 +1006,9 @@ fn prefix_hashes(facts: &[Thm]) -> Vec<u64> {
     out
 }
 
-fn prefix_get(h: u64, facts: &[Thm]) -> Option<std::rc::Rc<Lp>> {
+fn prefix_get(h: u64, facts: &[Thm]) -> Option<Lp> {
     PREFIX.with(|p| {
-        p.borrow().get(&h)?.iter().find(|s| same_facts(&s.inputs, facts)).cloned()
+        p.borrow().get(&h)?.iter().find(|s| same_facts(&s.lp.inputs, facts)).map(|s| s.lp.clone())
     })
 }
 
@@ -987,7 +1018,7 @@ fn prefix_put(h: u64, st: Lp) {
         if p.len() > cap(90) {
             p.clear();
         }
-        p.entry(h).or_default().push(std::rc::Rc::new(st));
+        p.entry(h).or_default().push(std::rc::Rc::new(Prefix::new(st)));
     });
 }
 
@@ -997,7 +1028,7 @@ fn rational_do(facts: &[Thm], hs: &[u64], need_point: bool) -> Rational {
     let (m, mut st) = match found {
         Some((m, s)) => {
             crate::stats::count("arith prefix hit");
-            (m, (*s).clone())
+            (m, s)
         }
         None if n >= 2 => {
             crate::stats::count("arith prefix miss");
@@ -2597,7 +2628,8 @@ fn linear(goal: &Term, facts: &[Thm], deep: u8) -> Res<Thm> {
         return Err("arith cannot prove this".into());
     }
     let before = (crate::auto::work(), crate::derive::counter());
-    let r = linear_do(goal, facts, deep).or_else(|err| difference(goal, facts, deep).ok_or(err));
+    let r = linear_do(goal, facts, deep).or_else(|err| difference(goal, facts, deep)
+        .or_else(|| small_division(goal, facts, deep)).or_else(|| residues::prove(goal, facts, deep)).ok_or(err));
     if let Some(key) = trial {
         let failure = (r.as_ref().is_err_and(|e| e == "arith cannot prove this") && !crate::auto::late())
             .then(|| (crate::auto::work() - before.0, crate::derive::counter() - before.1));
@@ -2610,6 +2642,51 @@ fn linear(goal: &Term, facts: &[Thm], deep: u8) -> Res<Thm> {
     }
     LINEAR.with(|m| m.borrow_mut().put(h, facts, x, r.clone(), cap(1_500)));
     r
+}
+
+fn small_division(goal: &Term, facts: &[Thm], deep: u8) -> Option<Thm> {
+    let (l, r) = goal.dest_eq()?;
+    if *l.ty() != num() {
+        return None;
+    }
+    for (term, value, reverse) in [(l, r, false), (r, l, true)] {
+        let (a, b, q, rule) = if let Some((a, b)) = dest_binary("DIV", term) {
+            if dest_numeral(value).is_none() {
+                continue;
+            }
+            (a, b, value.clone(), "arith_div")
+        } else if let Some((a, b)) = dest_binary("MOD", term) {
+            if &a != value {
+                continue;
+            }
+            (a, b, mk_numeral(0).ok()?, "arith_mod")
+        } else {
+            continue;
+        };
+        let (r, sum) = if dest_numeral(&q) == Some(0) {
+            let expression = op("+", &op("*", &q, &b).ok()?, &a).ok()?;
+            let proof = linear_do(&Term::eq(&expression, &a).ok()?, &[], 0).ok()?;
+            (a.clone(), proof)
+        } else {
+            let product = op("*", &q, &b).ok()?;
+            let premise = binary("<=", &product, &a).ok()?;
+            let proof = linear_do(&premise, facts, deep).ok()?;
+            let diff = with("arith_diff_ge", &[&a, &product]).ok()?;
+            let sum = sym(&mp(&diff, &proof).ok()?).ok()?;
+            (op("DIFF", &a, &product).ok()?, sum)
+        };
+        let size = binary("<", &r, &b).ok()?;
+        let mut extended = facts.to_vec();
+        extended.push(sum.clone());
+        let small = linear_do(&size, &extended, deep).ok()?;
+        let step = with(rule, &[&a, &b, &q, &r]).ok()?;
+        let result = mp(&mp(&step, &sum).ok()?, &small).ok()?;
+        let result = if reverse { sym(&result).ok()? } else { result };
+        if result.concl() == goal {
+            return Some(result);
+        }
+    }
+    None
 }
 
 fn difference(goal: &Term, facts: &[Thm], deep: u8) -> Option<Thm> {

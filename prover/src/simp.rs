@@ -476,6 +476,7 @@ thread_local! {
 }
 
 const SEAL_AFTER: u32 = 1000;
+const CYCLE: &str = "simp: the rewrite rules turn ";
 
 type Head = (Name, usize);
 
@@ -702,6 +703,10 @@ pub struct Simp {
 }
 
 impl Simp {
+    pub fn cycle(error: &str) -> bool {
+        error.starts_with(CYCLE)
+    }
+
     pub fn new(thms: &[Thm]) -> Res<Simp> {
         Simp::over(thms, &[])
     }
@@ -842,7 +847,7 @@ impl Simp {
     fn fresh_norm(&self, t: &Term) -> Res<Option<Thm>> {
         if !CHAIN.with(|c| c.borrow_mut().insert(t.clone())) {
             let shown: String = crate::syntax::show(t).chars().take(200).collect();
-            return Err(format!("simp: the rewrite rules turn {shown} back into a term that holds it (a hypothesis or a [simp] rule rewrites in a circle)"));
+            return Err(format!("{CYCLE}{shown} back into a term that holds it (a hypothesis or a [simp] rule rewrites in a circle)"));
         }
         let th = self.fresh_reduce(t);
         CHAIN.with(|c| c.borrow_mut().remove(t));

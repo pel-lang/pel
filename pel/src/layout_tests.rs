@@ -35,7 +35,9 @@ fn invalid_layouts() {
     for src in [
         "layout R {}",
         "layout R { p: u32, p: u32 }",
-        "layout R { p: i32 }",
+        "layout R { p: i64 }",
+        "layout R { p: i8be }",
+        "layout R { p: i64le }",
         "layout R { p: [u64; 0] }",
         "layout R { p: [u64; 2305843009213693952] }",
         "layout R { p: [u8; 18446744073709551615], y: u8 }",

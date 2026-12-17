@@ -1,0 +1,5 @@
+pub fn reduce(x: usize) -> (r: usize)
+    ensures r == x % 256, r < 256
+{
+    return x % 256;
+}

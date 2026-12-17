@@ -1,0 +1,2055 @@
+{
+  "commands": [
+    {
+      "name": "build samples-test",
+      "phase": "samples",
+      "seconds": 10.005,
+      "status": 0
+    },
+    {
+      "name": "samples layout",
+      "phase": "samples",
+      "seconds": 0.004,
+      "status": 0
+    },
+    {
+      "name": "samples guided",
+      "phase": "samples",
+      "seconds": 5.997,
+      "status": 0
+    },
+    {
+      "name": "samples repeat",
+      "phase": "samples",
+      "seconds": 4.558,
+      "status": 0
+    },
+    {
+      "name": "cc",
+      "phase": "samples",
+      "seconds": 0.064,
+      "status": 0
+    },
+    {
+      "name": "native",
+      "phase": "samples",
+      "seconds": 0.334,
+      "status": 0
+    },
+    {
+      "name": "rustc",
+      "phase": "samples",
+      "seconds": 0.104,
+      "status": 0
+    },
+    {
+      "name": "rust",
+      "phase": "samples",
+      "seconds": 0.337,
+      "status": 0
+    },
+    {
+      "name": "rustc",
+      "phase": "samples",
+      "seconds": 0.018,
+      "status": 0
+    },
+    {
+      "name": "cc",
+      "phase": "samples",
+      "seconds": 0.041,
+      "status": 0
+    },
+    {
+      "name": "rust-lld",
+      "phase": "samples",
+      "seconds": 0.018,
+      "status": 0
+    },
+    {
+      "name": "rustc",
+      "phase": "samples",
+      "seconds": 0.092,
+      "status": 0
+    },
+    {
+      "name": "replay",
+      "phase": "samples",
+      "seconds": 2.987,
+      "status": 0
+    },
+    {
+      "name": "python3",
+      "phase": "samples",
+      "seconds": 0.128,
+      "status": 0
+    },
+    {
+      "name": "python3",
+      "phase": "samples",
+      "seconds": 0.582,
+      "status": 0
+    },
+    {
+      "name": "replay samples-test functions",
+      "phase": "samples",
+      "seconds": 14.765,
+      "status": 0
+    },
+    {
+      "name": "samples edit initial",
+      "phase": "samples",
+      "seconds": 0.071,
+      "status": 0
+    },
+    {
+      "name": "samples approve",
+      "phase": "samples",
+      "seconds": 0.021,
+      "status": 0
+    },
+    {
+      "name": "samples lock endian",
+      "phase": "samples",
+      "rejection": "main: ensures (pel_main_ensures) changed",
+      "seconds": 0.021,
+      "status": 1
+    },
+    {
+      "name": "samples stale endian",
+      "phase": "samples",
+      "rejection": "no successful build receipt",
+      "seconds": 0.003,
+      "status": 1
+    },
+    {
+      "name": "samples edit endian",
+      "phase": "samples",
+      "seconds": 0.368,
+      "status": 0
+    },
+    {
+      "name": "samples lock signedness",
+      "phase": "samples",
+      "rejection": "main: ensures (pel_main_ensures) changed",
+      "seconds": 0.022,
+      "status": 1
+    },
+    {
+      "name": "samples stale signedness",
+      "phase": "samples",
+      "rejection": "no successful build receipt",
+      "seconds": 0.003,
+      "status": 1
+    },
+    {
+      "name": "samples edit signedness",
+      "phase": "samples",
+      "seconds": 0.359,
+      "status": 0
+    },
+    {
+      "name": "samples lock width",
+      "phase": "samples",
+      "rejection": "main: ensures (pel_main_ensures) changed",
+      "seconds": 0.022,
+      "status": 1
+    },
+    {
+      "name": "samples stale width",
+      "phase": "samples",
+      "rejection": "no successful build receipt",
+      "seconds": 0.003,
+      "status": 1
+    },
+    {
+      "name": "samples edit width",
+      "phase": "samples",
+      "seconds": 0.394,
+      "status": 0
+    },
+    {
+      "name": "samples edit restore",
+      "phase": "samples",
+      "seconds": 0.071,
+      "status": 0
+    },
+    {
+      "name": "samples source below-byte",
+      "phase": "samples",
+      "rejection": "range of i8 before assignment",
+      "seconds": 0.264,
+      "status": 1
+    },
+    {
+      "name": "samples source above-byte",
+      "phase": "samples",
+      "rejection": "range of i8 before assignment",
+      "seconds": 0.271,
+      "status": 1
+    },
+    {
+      "name": "samples source below-half",
+      "phase": "samples",
+      "rejection": "range of i16 before assignment",
+      "seconds": 0.268,
+      "status": 1
+    },
+    {
+      "name": "samples source above-half",
+      "phase": "samples",
+      "rejection": "range of i16 before assignment",
+      "seconds": 0.293,
+      "status": 1
+    },
+    {
+      "name": "samples source column",
+      "phase": "samples",
+      "rejection": "this is asserted here",
+      "seconds": 0.263,
+      "status": 1
+    },
+    {
+      "name": "samples source row",
+      "phase": "samples",
+      "rejection": "this is asserted here",
+      "seconds": 0.272,
+      "status": 1
+    },
+    {
+      "name": "samples source align",
+      "phase": "samples",
+      "rejection": "this is asserted here",
+      "seconds": 0.284,
+      "status": 1
+    },
+    {
+      "name": "samples source tail",
+      "phase": "samples",
+      "rejection": "this is asserted here",
+      "seconds": 0.242,
+      "status": 1
+    },
+    {
+      "name": "samples source read",
+      "phase": "samples",
+      "rejection": "cannot prove a permitted read",
+      "seconds": 0.691,
+      "status": 1
+    },
+    {
+      "name": "samples source adjacent",
+      "phase": "samples",
+      "rejection": "cannot prove a permitted read",
+      "seconds": 1.062,
+      "status": 1
+    },
+    {
+      "name": "samples source upper-bits",
+      "phase": "samples",
+      "rejection": "expected a scalar parameter or constant, got x",
+      "seconds": 0.007,
+      "status": 1
+    },
+    {
+      "name": "samples source signed-base",
+      "phase": "samples",
+      "rejection": "expected a scalar parameter or constant, got x",
+      "seconds": 0.007,
+      "status": 1
+    },
+    {
+      "name": "samples source signed-index",
+      "phase": "samples",
+      "rejection": "expected a scalar parameter or constant, got x",
+      "seconds": 0.006,
+      "status": 1
+    },
+    {
+      "name": "samples source unsigned",
+      "phase": "samples",
+      "rejection": "i32 and unsigned values require an explicit conversion",
+      "seconds": 0.006,
+      "status": 1
+    },
+    {
+      "name": "samples source width",
+      "phase": "samples",
+      "rejection": "the postcondition does not follow at the return",
+      "seconds": 2.266,
+      "status": 1
+    },
+    {
+      "name": "samples code extend",
+      "phase": "samples",
+      "seconds": 0.042,
+      "status": 0
+    },
+    {
+      "name": "samples reject extend",
+      "phase": "samples",
+      "rejection": "the postcondition does not follow at the return",
+      "seconds": 0.144,
+      "status": 1
+    },
+    {
+      "name": "samples code half",
+      "phase": "samples",
+      "seconds": 0.047,
+      "status": 0
+    },
+    {
+      "name": "samples reject half",
+      "phase": "samples",
+      "rejection": "the postcondition does not follow at the return",
+      "seconds": 0.339,
+      "status": 1
+    },
+    {
+      "name": "samples code wide",
+      "phase": "samples",
+      "seconds": 0.044,
+      "status": 0
+    },
+    {
+      "name": "samples reject wide",
+      "phase": "samples",
+      "rejection": "cannot prove a permitted read",
+      "seconds": 0.044,
+      "status": 1
+    },
+    {
+      "name": "samples code endian",
+      "phase": "samples",
+      "seconds": 0.043,
+      "status": 0
+    },
+    {
+      "name": "samples reject endian",
+      "phase": "samples",
+      "rejection": "the postcondition does not follow at the return",
+      "seconds": 0.254,
+      "status": 1
+    },
+    {
+      "name": "samples code stride",
+      "phase": "samples",
+      "seconds": 0.049,
+      "status": 0
+    },
+    {
+      "name": "samples reject stride",
+      "phase": "samples",
+      "rejection": "cannot prove a permitted read",
+      "seconds": 0.051,
+      "status": 1
+    },
+    {
+      "name": "samples code offset",
+      "phase": "samples",
+      "seconds": 0.044,
+      "status": 0
+    },
+    {
+      "name": "samples reject offset",
+      "phase": "samples",
+      "rejection": "cannot prove a permitted read",
+      "seconds": 0.048,
+      "status": 1
+    },
+    {
+      "name": "samples code byte",
+      "phase": "samples",
+      "seconds": 0.043,
+      "status": 0
+    },
+    {
+      "name": "samples reject byte",
+      "phase": "samples",
+      "rejection": "the postcondition does not follow at the return",
+      "seconds": 0.306,
+      "status": 1
+    },
+    {
+      "name": "samples code store",
+      "phase": "samples",
+      "seconds": 0.045,
+      "status": 0
+    },
+    {
+      "name": "samples reject store",
+      "phase": "samples",
+      "rejection": "the postcondition does not follow at the return",
+      "seconds": 1.299,
+      "status": 1
+    },
+    {
+      "name": "samples code truncate",
+      "phase": "samples",
+      "seconds": 0.044,
+      "status": 0
+    },
+    {
+      "name": "samples reject truncate",
+      "phase": "samples",
+      "rejection": "the postcondition does not follow at the return",
+      "seconds": 1.093,
+      "status": 1
+    }
+  ],
+  "linux": [
+    "samples-test-host",
+    "samples-test-host-rust",
+    "conversions-test-host",
+    "conversions-test-host-rust",
+    "conversions-test-x86",
+    "conversions-test-x86-rust",
+    "netword",
+    "netword-rust",
+    "signed-arm64",
+    "signed-arm64-rust",
+    "signed-x86_64",
+    "signed-x86_64-rust"
+  ],
+  "linux_receivers": [
+    {
+      "exports": 14,
+      "images": [
+        "374e0ed00fb808d868b02bb3325fcfb55604612ee68cd43f504ccfd53b83b71e",
+        "96540f95a64ac2d5e93a71d0f2b810eaf5426081aeacfaa721cd91c5912312c4",
+        "d05f901bce77a9952bd27e40237af27fb24817b1f03ff233ddb0c2a39c6ed219",
+        "124bf377c6c254b58cd8d071679fb1bb7749dd5f7cecefc82c8c730becbb331d"
+      ],
+      "linked": 4,
+      "name": "samples",
+      "phase": "samples",
+      "policy_sha256": "529233ed6442cb2e2e6fffaa8a0cdeaa09a22e7a0e081dfc001c769e3de48b86"
+    },
+    {
+      "exports": 14,
+      "images": [
+        "38f80af87bb4e532b7e5e549e8f4145bb7280825a3899f6403e36de7617c9113",
+        "f284cddb4c067f2f99a9b0e36b6dca986360977d02bc6ac285172f5285a8181e",
+        "e9d0b5b2f72cf0cfb46aae57382d1a8cc175b5015f577f33bcaa1f5e29e126e8",
+        "4fdae3bd821332718d5c488156f2ccb19da6e9293cc803b0afb2eaca57d8942f",
+        "763b0cfc10fba5d5429613d20d2dfdcc66c24e261f2e5a9a991eafe0778d0b0b",
+        "6f519a5144e600895aaa02516ed3de991da895ad36af9625e99c513653d230f8",
+        "3ef0c23eb0ba192e13b5a33ad73c74b1ce9d7433e26462fca16281b7f3d6ee66",
+        "2d9fa470bc91bf9566f74f91eead14e6387b5329adf01825e0fa5169d1c8c54f"
+      ],
+      "linked": 8,
+      "name": "conversions",
+      "phase": "narrow",
+      "policy_sha256": "f04be18a9afeb7be14e6157f78baf0363b59c666382f8f36acb33e5937585fd4"
+    },
+    {
+      "exports": 8,
+      "images": [
+        "270584ca2ea552c00788c068b4660a3d80b47e533017b94ec428b7804ed3df6e",
+        "0923fb4855e824e671736f5f3d8e39e3a2ac7f778dd629de0b37823c6cf99c83",
+        "7f001e258527720c0cc8c7310b572c1bdf8122e8c94bdbd7b97101eb377fe757",
+        "1ff7c6409b95794d22d713f2429ecf3a7bb9bb19aae07560201083af41cae73d"
+      ],
+      "linked": 4,
+      "name": "netword",
+      "phase": "conversions",
+      "policy_sha256": "3fdc0c779488455dd6d1837f08c816001b256ca0f45bc9021323359d5115d620"
+    },
+    {
+      "exports": 12,
+      "images": [
+        "4f51184654b8a2292d6a94735015f0b600861214c5631bba9a6f21c9d8e793d1",
+        "57701cd7f34fa87bca593cb92f52dc62e249c41703b0a809853cc5646791c0ba",
+        "49d6502b84e45e58492ff60e6634b2414b0fba122bc628ba437db81075053e93",
+        "37f19b5574886d91a591e43b2e9efa318648b053f036a59c7aea3fdbee2e7067",
+        "a9dfa30537bbf4cece3a27f8a219cfff246ab805322c9aaec427eb85ed7135fc",
+        "df6caaa6037fa798e8a76ec25e0a1271b52546ea928b7a97ee1003eff0e1e0e6",
+        "81216b7608f7324de1032e8bf9760dce1d3e1c40ebb29f23ddc5603b5f0eaa73",
+        "66361ab21d389ac9e2015d14c6c128f6f424cb3e20414087d92a60cccc42774c"
+      ],
+      "linked": 8,
+      "name": "signed32",
+      "phase": "signed",
+      "policy_sha256": "5e8054029bcabbc0df2e1eaf855e901331ecbd43f3d8de2cf7b12d00858e898a"
+    }
+  ],
+  "receiver_log": "PEL LINUX CHECKED /libraries-0 4\nPEL LINUX CHECKED /libraries-1 8\nPEL LINUX CHECKED /libraries-2 4\nPEL LINUX CHECKED /libraries-3 8\nPEL LINUX LIBRARIES 4\nPEL LINUX ROSETTA conversions-test-x86\nPEL LINUX ROSETTA conversions-test-x86-rust\nPEL LINUX ROSETTA signed-x86_64\nPEL LINUX ROSETTA signed-x86_64-rust\nPEL LINUX PASS 12",
+  "samples": {
+    "after": {
+      "samples_get_code": "4a1c00910068ea38c0035fd6",
+      "samples_get_delta": "4a0c009100686ab8c0035fd6",
+      "samples_get_shift": "4a2000910a686ab84009c05ac0035fd6",
+      "samples_get_temp": "4a0400910a686a784a05c05a403d0013c0035fd6",
+      "samples_get_tick": "8c0180d26b7c0c9b4a000b8b4a31009100686ab8c0035fd6",
+      "samples_get_value": "8c0180d26b7c0c9b4a000b8b8bf87fd34a010b8b4a1900910068ea78c0035fd6",
+      "samples_set_code": "4a1c009103682a3840340091c0035fd6",
+      "samples_set_delta": "4a0c009103682ab840340091c0035fd6",
+      "samples_set_shift": "4a2000916b08c05a0b682ab840340091c0035fd6",
+      "samples_set_temp": "4a0400916b04c05a0b682a7840340091c0035fd6",
+      "samples_set_tick": "8c0180d26b7c0c9b4a000b8b4b31009104682bb840700091c0035fd6",
+      "samples_set_value": "8c0180d26b7c0c9b4a000b8b8bf87fd34a010b8b4b19009105682b7840700091c0035fd6",
+      "samples_wrap_code": "4a1c009103682a3840340091c0035fd6",
+      "samples_wrap_temp": "4a0400916b04c05a0b682a7840340091c0035fd6"
+    },
+    "baseline": {
+      "samples_get_code": "68e98ded538453b5c230eddeaa882d673c9728f82163af5813801010a3798688",
+      "samples_get_delta": "cc2226be444355d2478b55d382aaac526b2b9783d4bc724d82f5c02f43600a3c",
+      "samples_get_shift": "47540abc6cf8b4ef3227938bdcd8e9ad33a733183f6657c2691ff34977d3dc54",
+      "samples_get_temp": "06af21f6a1691663b2a6c5df2d122c9cb92214d618ca18026e741f50e5b8ca01",
+      "samples_get_tick": "d5fd4533c4f746458fa2f9f8d0f1dabf305ba3bc7b4977418df8520f5dc48fbf",
+      "samples_get_value": "b2f7dd127293ff5d89be44ff288204f5965a532ebba597c50a008b63e2094fd8",
+      "samples_set_code": "89b0cea7bde7fef414b054827309621bd63ae72bb71bef7508187c34cdfc85de",
+      "samples_set_delta": "84162c9af30d8699e0a1ce04f4c794ae3b432de73b23203ec9a2763bb1e33c77",
+      "samples_set_shift": "28bddac5574f493971d68183bfd6fcb1e6c79800a91cc820edfc63959faf45a0",
+      "samples_set_temp": "d4fcd74f52279604b6f0b2b65bcf9ce4d9f2aa440deb6a4f5a0088b513a99b56",
+      "samples_set_tick": "af55aed81d804735f83b24e17381e19eb8bf9cd992e8740085551ff1cb11273f",
+      "samples_set_value": "3ebef88fab6b7ccc005b80b86fda281954bbb30156d98f37a20689419d10aa31",
+      "samples_wrap_code": "4c0230778fc8c0a33865f0982d24a1e93006aecc5dc547ca225a839b65fe1e3f",
+      "samples_wrap_temp": "f197a80581a9d3485f78ed2720f1b1c35d08ba53ddbf3171713801fd4d2edaef"
+    },
+    "before": {
+      "samples_get_code": "4a1c00910068ea38c0035fd6",
+      "samples_get_delta": "4a0c009100686ab8c0035fd6",
+      "samples_get_shift": "4a2000910a686ab84009c05ac0035fd6",
+      "samples_get_temp": "4a0400910a686a784a05c05a403d0013c0035fd6",
+      "samples_get_tick": "8c0180d26b7c0c9b4a000b8b4a31009100686ab8c0035fd6",
+      "samples_get_value": "8c0180d26b7c0c9b4a000b8b8bf87fd34a010b8b4a1900910068ea78c0035fd6",
+      "samples_set_code": "4a1c00916b1c40d30b682a3840340091c0035fd6",
+      "samples_set_delta": "4a0c00916b7c40d30b682a384c0500916dfd48d30d682c384c0900916dfd50d30d682c384a0d00916bfd58d30b682a3840340091c0035fd6",
+      "samples_set_shift": "4a2000916b7c40d36cfd58d30c682a384c0500916dfd50d30d682c384c0900916dfd48d30d682c384a0d00910b682a3840340091c0035fd6",
+      "samples_set_temp": "4a0400916b3c40d36cfd48d30c682a384a0500910b682a3840340091c0035fd6",
+      "samples_set_tick": "8c0180d26b7c0c9b4a000b8b4a3100918b7c40d30b682a384c0500916dfd48d30d682c384c0900916dfd50d30d682c384a0d00916bfd58d30b682a3840700091c0035fd6",
+      "samples_set_value": "8c0180d26b7c0c9b4a000b8b8bf87fd34a010b8b4a190091ab3c40d30b682a384a0500916bfd48d30b682a3840700091c0035fd6",
+      "samples_wrap_code": "6a1c40d34a0102914a1d40d3eb0f80d20c0082d26b7d0c9b6bfd3f916bcd74d36b013e9145010b8b4a1c0091ab1c40d30b682a3840340091c0035fd6",
+      "samples_wrap_temp": "6a3c40d30b0090d24a010b8b4a3d40d3eb0f80d20c0082d26b7d0c9b6be13f916bcd74d345010b8b4a040091ab3c40d36cfd48d30c682a384a0500910b682a3840340091c0035fd6"
+    },
+    "bounds": {
+      "samples_get_code": {
+        "closed": [
+          "lemma pel_main_bound_read_0_1_af61f8dcc17e17ef07749555206e7cdb185fe84723cbd863afd80253704bec6b 0 88"
+        ],
+        "exports": [
+          "fact pel_main_bound_read_0_1_af61f8dcc17e17ef07749555206e7cdb185fe84723cbd863afd80253704bec6b false 88"
+        ],
+        "face": "define pel_main_requires (s_data:seq) (v_at:num) =\n  ((v_at + 13) <= (sq_len s_data));\n\ndefine pel_main_ensures (s_data:seq) (v_at:num) (v_r:num) =\n  ((MOD ((MOD v_r 4294967296) + 2147483648) 4294967296) = ((MOD ((MOD ((sq_at s_data) (v_at + 7)) 256) + 128) 256) + 2147483520)) /\\ (v_r < 4294967296);\n\ndefine pel_main_writes = \\r p. owned (UPDATE (\\y. Dead) 0 Shared) (lens r) r p;\n\ndefine pel_main_call (s_data:seq) (v_at:num) (Q:num -> bool) =\n  contract (pel_main_requires s_data v_at) (\\v. pel_main_ensures s_data v_at v) Q;\n\ndefine pel_main_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (Q:num -> (num -> num) -> bool) =\n  ?s_data. sq_len s_data = r 1 /\\ reads U h (r 0) (r 1) (sq_at s_data) /\\ r 1 < 9223372036854775808 /\\\n    pel_main_call s_data (r 2) (\\v. !h1. Q v h1);\n\ntheorem pel_main_spec_grows: grows pel_main_spec\nproof\n  unfold [grows_def]; intro\n  have t \"pel_main_spec U V r h Q\" { assumption }; unfold_at t [pel_main_spec_def]\n  unfold [pel_main_spec_def]\n  exists \"s_data\"\n  conjs >> { assumption | { apply reads_grow \"U\" >> assumption } | { apply readq_grow \"U\" >> assumption } | { intro1; intro; auto } }\nqed\n\ntheorem pel_main_reads_only: !r q. ~pel_main_writes r q\nproof\n  intro1; intro1; unfold [pel_main_writes_def]; apply owned_none; apply no_unique_add; intro1; simp\nqed\n\n",
+        "proof": "d02f309f536e92f708bf44b67b52c03927e80015c707b6d4e8595b998e5386ff",
+        "script": "\ntheorem pel_main_bound_read_0_1_af61f8dcc17e17ef07749555206e7cdb185fe84723cbd863afd80253704bec6b: ! (s_data:seq) (v_at:num) (r:num -> num) (h:num -> num) j. pel_main_requires s_data v_at ==> r 1 = sq_len s_data ==> r 2 = v_at ==> j < 1 ==> (\\(r:num -> num) (h:num -> num) p. r 0 <= p /\\ p < r 0 + r 1 /\\ r 0 + (r 2 + 7) <= p /\\ p < r 0 + (r 2 + 8) /\\ r 2 + 13 <= r 1) r h (r 0 + (r 2 + 7) + j)\nproof\n  intro; have pre \"pel_main_requires s_data v_at\" { assumption }; unfold_at pre [pel_main_requires_def]; have reg1 \"r 1 = sq_len s_data\" { assumption }; have reg2 \"r 2 = v_at\" { assumption }; simp [reg1, reg2]; conjs >> arith\nqed\n"
+      },
+      "samples_get_delta": {
+        "closed": [
+          "lemma pel_main_bound_read_0_4_61f7df9eca8d49066e4cd758f20577adb9de9de776515a21739ef5f07ef25991 0 87"
+        ],
+        "exports": [
+          "fact pel_main_bound_read_0_4_61f7df9eca8d49066e4cd758f20577adb9de9de776515a21739ef5f07ef25991 false 87"
+        ],
+        "face": "define pel_main_requires (s_data:seq) (v_at:num) =\n  ((v_at + 13) <= (sq_len s_data));\n\ndefine pel_main_ensures (s_data:seq) (v_at:num) (v_r:num) =\n  ((MOD ((MOD v_r 4294967296) + 2147483648) 4294967296) = (MOD ((MOD ((((((((sq_at s_data) ((v_at + 3) + 3)) * 256) + ((sq_at s_data) ((v_at + 3) + 2))) * 256) + ((sq_at s_data) ((v_at + 3) + 1))) * 256) + ((sq_at s_data) (v_at + 3))) 4294967296) + 2147483648) 4294967296)) /\\ (v_r < 4294967296);\n\ndefine pel_main_writes = \\r p. owned (UPDATE (\\y. Dead) 0 Shared) (lens r) r p;\n\ndefine pel_main_call (s_data:seq) (v_at:num) (Q:num -> bool) =\n  contract (pel_main_requires s_data v_at) (\\v. pel_main_ensures s_data v_at v) Q;\n\ndefine pel_main_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (Q:num -> (num -> num) -> bool) =\n  ?s_data. sq_len s_data = r 1 /\\ reads U h (r 0) (r 1) (sq_at s_data) /\\ r 1 < 9223372036854775808 /\\\n    pel_main_call s_data (r 2) (\\v. !h1. Q v h1);\n\ntheorem pel_main_spec_grows: grows pel_main_spec\nproof\n  unfold [grows_def]; intro\n  have t \"pel_main_spec U V r h Q\" { assumption }; unfold_at t [pel_main_spec_def]\n  unfold [pel_main_spec_def]\n  exists \"s_data\"\n  conjs >> { assumption | { apply reads_grow \"U\" >> assumption } | { apply readq_grow \"U\" >> assumption } | { intro1; intro; auto } }\nqed\n\ntheorem pel_main_reads_only: !r q. ~pel_main_writes r q\nproof\n  intro1; intro1; unfold [pel_main_writes_def]; apply owned_none; apply no_unique_add; intro1; simp\nqed\n\n",
+        "proof": "3a6e5d83929108983b36d006943db6bc7a3e48f243ee839030d5b4558479ddc8",
+        "script": "\ntheorem pel_main_bound_read_0_4_61f7df9eca8d49066e4cd758f20577adb9de9de776515a21739ef5f07ef25991: ! (s_data:seq) (v_at:num) (r:num -> num) (h:num -> num) j. pel_main_requires s_data v_at ==> r 1 = sq_len s_data ==> r 2 = v_at ==> j < 4 ==> (\\(r:num -> num) (h:num -> num) p. r 0 <= p /\\ p < r 0 + r 1 /\\ r 0 + (r 2 + 3) <= p /\\ p < r 0 + (r 2 + 7) /\\ r 2 + 13 <= r 1) r h (r 0 + (r 2 + 3) + j)\nproof\n  intro; have pre \"pel_main_requires s_data v_at\" { assumption }; unfold_at pre [pel_main_requires_def]; have reg1 \"r 1 = sq_len s_data\" { assumption }; have reg2 \"r 2 = v_at\" { assumption }; simp [reg1, reg2]; conjs >> arith\nqed\n"
+      },
+      "samples_get_shift": {
+        "closed": [
+          "lemma pel_main_bound_read_0_4_ca903acecb1f3dd012775525fd75f39ecb1cab10b660e979c5f4eed9d19d6a71 0 88"
+        ],
+        "exports": [
+          "fact pel_main_bound_read_0_4_ca903acecb1f3dd012775525fd75f39ecb1cab10b660e979c5f4eed9d19d6a71 false 88"
+        ],
+        "face": "define pel_main_requires (s_data:seq) (v_at:num) =\n  ((v_at + 13) <= (sq_len s_data));\n\ndefine pel_main_ensures (s_data:seq) (v_at:num) (v_r:num) =\n  ((MOD ((MOD v_r 4294967296) + 2147483648) 4294967296) = (MOD ((MOD ((((((((sq_at s_data) (v_at + 8)) * 256) + ((sq_at s_data) ((v_at + 8) + 1))) * 256) + ((sq_at s_data) ((v_at + 8) + 2))) * 256) + ((sq_at s_data) ((v_at + 8) + 3))) 4294967296) + 2147483648) 4294967296)) /\\ (v_r < 4294967296);\n\ndefine pel_main_writes = \\r p. owned (UPDATE (\\y. Dead) 0 Shared) (lens r) r p;\n\ndefine pel_main_call (s_data:seq) (v_at:num) (Q:num -> bool) =\n  contract (pel_main_requires s_data v_at) (\\v. pel_main_ensures s_data v_at v) Q;\n\ndefine pel_main_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (Q:num -> (num -> num) -> bool) =\n  ?s_data. sq_len s_data = r 1 /\\ reads U h (r 0) (r 1) (sq_at s_data) /\\ r 1 < 9223372036854775808 /\\\n    pel_main_call s_data (r 2) (\\v. !h1. Q v h1);\n\ntheorem pel_main_spec_grows: grows pel_main_spec\nproof\n  unfold [grows_def]; intro\n  have t \"pel_main_spec U V r h Q\" { assumption }; unfold_at t [pel_main_spec_def]\n  unfold [pel_main_spec_def]\n  exists \"s_data\"\n  conjs >> { assumption | { apply reads_grow \"U\" >> assumption } | { apply readq_grow \"U\" >> assumption } | { intro1; intro; auto } }\nqed\n\ntheorem pel_main_reads_only: !r q. ~pel_main_writes r q\nproof\n  intro1; intro1; unfold [pel_main_writes_def]; apply owned_none; apply no_unique_add; intro1; simp\nqed\n\n",
+        "proof": "e8369f4c8da442d20d2510e3e66a50b24e6983d145f4e2b13192c61fd46cad22",
+        "script": "\ntheorem pel_main_bound_read_0_4_ca903acecb1f3dd012775525fd75f39ecb1cab10b660e979c5f4eed9d19d6a71: ! (s_data:seq) (v_at:num) (r:num -> num) (h:num -> num) j. pel_main_requires s_data v_at ==> r 1 = sq_len s_data ==> r 2 = v_at ==> j < 4 ==> (\\(r:num -> num) (h:num -> num) p. r 0 <= p /\\ p < r 0 + r 1 /\\ r 0 + (r 2 + 8) <= p /\\ p < r 0 + (r 2 + 12) /\\ r 2 + 13 <= r 1) r h (r 0 + (r 2 + 8) + j)\nproof\n  intro; have pre \"pel_main_requires s_data v_at\" { assumption }; unfold_at pre [pel_main_requires_def]; have reg1 \"r 1 = sq_len s_data\" { assumption }; have reg2 \"r 2 = v_at\" { assumption }; simp [reg1, reg2]; conjs >> arith\nqed\n"
+      },
+      "samples_get_temp": {
+        "closed": [
+          "lemma pel_main_bound_read_0_2_738bb0f8a3b4b347c397d9cdd803f75b7a075becbfc68c371644679e40eb31de 0 85"
+        ],
+        "exports": [
+          "fact pel_main_bound_read_0_2_738bb0f8a3b4b347c397d9cdd803f75b7a075becbfc68c371644679e40eb31de false 85"
+        ],
+        "face": "define pel_main_requires (s_data:seq) (v_at:num) =\n  ((v_at + 13) <= (sq_len s_data));\n\ndefine pel_main_ensures (s_data:seq) (v_at:num) (v_r:num) =\n  ((MOD ((MOD v_r 4294967296) + 2147483648) 4294967296) = ((MOD ((MOD ((((sq_at s_data) (v_at + 1)) * 256) + ((sq_at s_data) ((v_at + 1) + 1))) 65536) + 32768) 65536) + 2147450880)) /\\ (v_r < 4294967296);\n\ndefine pel_main_writes = \\r p. owned (UPDATE (\\y. Dead) 0 Shared) (lens r) r p;\n\ndefine pel_main_call (s_data:seq) (v_at:num) (Q:num -> bool) =\n  contract (pel_main_requires s_data v_at) (\\v. pel_main_ensures s_data v_at v) Q;\n\ndefine pel_main_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (Q:num -> (num -> num) -> bool) =\n  ?s_data. sq_len s_data = r 1 /\\ reads U h (r 0) (r 1) (sq_at s_data) /\\ r 1 < 9223372036854775808 /\\\n    pel_main_call s_data (r 2) (\\v. !h1. Q v h1);\n\ntheorem pel_main_spec_grows: grows pel_main_spec\nproof\n  unfold [grows_def]; intro\n  have t \"pel_main_spec U V r h Q\" { assumption }; unfold_at t [pel_main_spec_def]\n  unfold [pel_main_spec_def]\n  exists \"s_data\"\n  conjs >> { assumption | { apply reads_grow \"U\" >> assumption } | { apply readq_grow \"U\" >> assumption } | { intro1; intro; auto } }\nqed\n\ntheorem pel_main_reads_only: !r q. ~pel_main_writes r q\nproof\n  intro1; intro1; unfold [pel_main_writes_def]; apply owned_none; apply no_unique_add; intro1; simp\nqed\n\n",
+        "proof": "ebfe8c80fd76676d8cb5fb066a66d8542f17a475813eee3401102922f1e55e3c",
+        "script": "\ntheorem pel_main_bound_read_0_2_738bb0f8a3b4b347c397d9cdd803f75b7a075becbfc68c371644679e40eb31de: ! (s_data:seq) (v_at:num) (r:num -> num) (h:num -> num) j. pel_main_requires s_data v_at ==> r 1 = sq_len s_data ==> r 2 = v_at ==> j < 2 ==> (\\(r:num -> num) (h:num -> num) p. r 0 <= p /\\ p < r 0 + r 1 /\\ r 0 + (r 2 + 1) <= p /\\ p < r 0 + (r 2 + 3) /\\ r 2 + 13 <= r 1) r h (r 0 + (r 2 + 1) + j)\nproof\n  intro; have pre \"pel_main_requires s_data v_at\" { assumption }; unfold_at pre [pel_main_requires_def]; have reg1 \"r 1 = sq_len s_data\" { assumption }; have reg2 \"r 2 = v_at\" { assumption }; simp [reg1, reg2]; conjs >> arith\nqed\n"
+      },
+      "samples_get_tick": {
+        "closed": [
+          "lemma pel_main_bound_3_31c6137d467d9e42173a368a09ba26bc2780e6dcb08b30fc0c5eb45900f7cb17 0 23",
+          "lemma pel_main_bound_read_0_4_a055aab0afa9eb107dae1352fd95f34007fa010b33ecaf4581c61f8c1de95b82 0 116"
+        ],
+        "exports": [
+          "fact pel_main_bound_3_31c6137d467d9e42173a368a09ba26bc2780e6dcb08b30fc0c5eb45900f7cb17 false 23",
+          "fact pel_main_bound_read_0_4_a055aab0afa9eb107dae1352fd95f34007fa010b33ecaf4581c61f8c1de95b82 false 129"
+        ],
+        "face": "define pel_main_requires (s_data:seq) (v_at:num) (v_row:num) =\n  ((MOD v_at 4) = 0) /\\ ((v_at + 28) <= (sq_len s_data)) /\\ (v_row < 2);\n\ndefine pel_main_ensures (s_data:seq) (v_at:num) (v_row:num) (v_r:num) =\n  ((MOD ((MOD v_r 4294967296) + 2147483648) 4294967296) = (MOD ((MOD ((((((((sq_at s_data) (((v_at + (v_row * 12)) + 12) + 3)) * 256) + ((sq_at s_data) (((v_at + (v_row * 12)) + 12) + 2))) * 256) + ((sq_at s_data) (((v_at + (v_row * 12)) + 12) + 1))) * 256) + ((sq_at s_data) ((v_at + (v_row * 12)) + 12))) 4294967296) + 2147483648) 4294967296)) /\\ (v_r < 4294967296);\n\ndefine pel_main_writes = \\r p. owned (UPDATE (\\y. Dead) 0 Shared) (lens r) r p;\n\ndefine pel_main_call (s_data:seq) (v_at:num) (v_row:num) (Q:num -> bool) =\n  contract (pel_main_requires s_data v_at v_row) (\\v. pel_main_ensures s_data v_at v_row v) Q;\n\ndefine pel_main_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (Q:num -> (num -> num) -> bool) =\n  ?s_data. sq_len s_data = r 1 /\\ reads U h (r 0) (r 1) (sq_at s_data) /\\ r 1 < 9223372036854775808 /\\\n    pel_main_call s_data (r 2) (r 3) (\\v. !h1. Q v h1);\n\ntheorem pel_main_spec_grows: grows pel_main_spec\nproof\n  unfold [grows_def]; intro\n  have t \"pel_main_spec U V r h Q\" { assumption }; unfold_at t [pel_main_spec_def]\n  unfold [pel_main_spec_def]\n  exists \"s_data\"\n  conjs >> { assumption | { apply reads_grow \"U\" >> assumption } | { apply readq_grow \"U\" >> assumption } | { intro1; intro; auto } }\nqed\n\ntheorem pel_main_reads_only: !r q. ~pel_main_writes r q\nproof\n  intro1; intro1; unfold [pel_main_writes_def]; apply owned_none; apply no_unique_add; intro1; simp\nqed\n\n",
+        "proof": "9deda1caa512831d225f0933be5df31c75edf3ea024963d333a88ba0bfa92b8c",
+        "script": "\ntheorem pel_main_bound_3_31c6137d467d9e42173a368a09ba26bc2780e6dcb08b30fc0c5eb45900f7cb17: ! (s_data:seq) (v_at:num) (v_row:num). pel_main_requires s_data v_at v_row ==> v_row <= 1\nproof\n  intro; have pre \"pel_main_requires s_data v_at v_row\" { assumption }; unfold_at pre [pel_main_requires_def]; arith\nqed\n\ntheorem pel_main_bound_read_0_4_a055aab0afa9eb107dae1352fd95f34007fa010b33ecaf4581c61f8c1de95b82: ! (s_data:seq) (v_at:num) (v_row:num) (r:num -> num) (h:num -> num) j. pel_main_requires s_data v_at v_row ==> r 1 = sq_len s_data ==> r 2 = v_at ==> r 3 = v_row ==> j < 4 ==> (\\(r:num -> num) (h:num -> num) p. r 0 <= p /\\ p < r 0 + r 1 /\\ r 0 + (r 2 + 12 * r 3 + 12) <= p /\\ p < r 0 + (r 2 + 12 * r 3 + 16) /\\ r 2 + 28 <= r 1 /\\ MOD (r 2) 4 = 0 /\\ r 3 < 2) r h (r 0 + (r 2 + 12 * r 3 + 12) + j)\nproof\n  intro; have pre \"pel_main_requires s_data v_at v_row\" { assumption }; unfold_at pre [pel_main_requires_def]; have reg1 \"r 1 = sq_len s_data\" { assumption }; have reg2 \"r 2 = v_at\" { assumption }; have reg3 \"r 3 = v_row\" { assumption }; simp [reg1, reg2, reg3]; conjs >> arith\nqed\n"
+      },
+      "samples_get_value": {
+        "closed": [
+          "lemma pel_main_bound_4_dd9a23da1c12d1eafe501c20238b54babbbf72e61915830dd96cdc06a74909ac 0 29",
+          "lemma pel_main_bound_3_0c7dd0a7b46757c753eba5cfcd8137bfdea09ba836b3b458805b1dcc7971a55f 0 27",
+          "lemma pel_main_bound_read_0_2_8e266400b09944047ae2057f1b9f154e29a9b093a7a52f8151e8a0aa9dae5158 0 132"
+        ],
+        "exports": [
+          "fact pel_main_bound_4_dd9a23da1c12d1eafe501c20238b54babbbf72e61915830dd96cdc06a74909ac false 29",
+          "fact pel_main_bound_3_0c7dd0a7b46757c753eba5cfcd8137bfdea09ba836b3b458805b1dcc7971a55f false 40",
+          "fact pel_main_bound_read_0_2_8e266400b09944047ae2057f1b9f154e29a9b093a7a52f8151e8a0aa9dae5158 false 159"
+        ],
+        "face": "define pel_main_requires (s_data:seq) (v_at:num) (v_row:num) (v_col:num) =\n  ((MOD v_at 4) = 0) /\\ ((v_at + 28) <= (sq_len s_data)) /\\ (v_row < 2) /\\ (v_col < 3);\n\ndefine pel_main_ensures (s_data:seq) (v_at:num) (v_row:num) (v_col:num) (v_r:num) =\n  ((MOD ((MOD v_r 4294967296) + 2147483648) 4294967296) = ((MOD ((MOD ((((sq_at s_data) ((((v_at + (v_row * 12)) + (v_col * 2)) + 6) + 1)) * 256) + ((sq_at s_data) (((v_at + (v_row * 12)) + (v_col * 2)) + 6))) 65536) + 32768) 65536) + 2147450880)) /\\ (v_r < 4294967296);\n\ndefine pel_main_writes = \\r p. owned (UPDATE (\\y. Dead) 0 Shared) (lens r) r p;\n\ndefine pel_main_call (s_data:seq) (v_at:num) (v_row:num) (v_col:num) (Q:num -> bool) =\n  contract (pel_main_requires s_data v_at v_row v_col) (\\v. pel_main_ensures s_data v_at v_row v_col v) Q;\n\ndefine pel_main_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (Q:num -> (num -> num) -> bool) =\n  ?s_data. sq_len s_data = r 1 /\\ reads U h (r 0) (r 1) (sq_at s_data) /\\ r 1 < 9223372036854775808 /\\\n    pel_main_call s_data (r 2) (r 3) (r 4) (\\v. !h1. Q v h1);\n\ntheorem pel_main_spec_grows: grows pel_main_spec\nproof\n  unfold [grows_def]; intro\n  have t \"pel_main_spec U V r h Q\" { assumption }; unfold_at t [pel_main_spec_def]\n  unfold [pel_main_spec_def]\n  exists \"s_data\"\n  conjs >> { assumption | { apply reads_grow \"U\" >> assumption } | { apply readq_grow \"U\" >> assumption } | { intro1; intro; auto } }\nqed\n\ntheorem pel_main_reads_only: !r q. ~pel_main_writes r q\nproof\n  intro1; intro1; unfold [pel_main_writes_def]; apply owned_none; apply no_unique_add; intro1; simp\nqed\n\n",
+        "proof": "a692e176ba974b53f9378671ab6fdc4193895f0f1de2474008477c88a65b2744",
+        "script": "\ntheorem pel_main_bound_4_dd9a23da1c12d1eafe501c20238b54babbbf72e61915830dd96cdc06a74909ac: ! (s_data:seq) (v_at:num) (v_row:num) (v_col:num). pel_main_requires s_data v_at v_row v_col ==> v_col <= 2\nproof\n  intro; have pre \"pel_main_requires s_data v_at v_row v_col\" { assumption }; unfold_at pre [pel_main_requires_def]; arith\nqed\n\ntheorem pel_main_bound_3_0c7dd0a7b46757c753eba5cfcd8137bfdea09ba836b3b458805b1dcc7971a55f: ! (s_data:seq) (v_at:num) (v_row:num) (v_col:num). pel_main_requires s_data v_at v_row v_col ==> v_row <= 1\nproof\n  intro; have pre \"pel_main_requires s_data v_at v_row v_col\" { assumption }; unfold_at pre [pel_main_requires_def]; arith\nqed\n\ntheorem pel_main_bound_read_0_2_8e266400b09944047ae2057f1b9f154e29a9b093a7a52f8151e8a0aa9dae5158: ! (s_data:seq) (v_at:num) (v_row:num) (v_col:num) (r:num -> num) (h:num -> num) j. pel_main_requires s_data v_at v_row v_col ==> r 1 = sq_len s_data ==> r 2 = v_at ==> r 3 = v_row ==> r 4 = v_col ==> j < 2 ==> (\\(r:num -> num) (h:num -> num) p. r 0 <= p /\\ p < r 0 + r 1 /\\ r 0 + (r 2 + 12 * r 3 + 2 * r 4 + 6) <= p /\\ p < r 0 + (r 2 + 12 * r 3 + 2 * r 4 + 8) /\\ r 2 + 28 <= r 1 /\\ MOD (r 2) 4 = 0 /\\ r 3 < 2 /\\ r 4 < 3) r h (r 0 + (r 2 + 12 * r 3 + 2 * r 4 + 6) + j)\nproof\n  intro; have pre \"pel_main_requires s_data v_at v_row v_col\" { assumption }; unfold_at pre [pel_main_requires_def]; have reg1 \"r 1 = sq_len s_data\" { assumption }; have reg2 \"r 2 = v_at\" { assumption }; have reg3 \"r 3 = v_row\" { assumption }; have reg4 \"r 4 = v_col\" { assumption }; simp [reg1, reg2, reg3, reg4]; conjs >> arith\nqed\n"
+      },
+      "samples_set_code": {
+        "closed": [
+          "lemma pel_main_bound_write_0_b92587815a31633c59c420cac2121d4f8f646a4327104306e13af549e301f8d6 0 24"
+        ],
+        "exports": [
+          "fact pel_main_bound_write_0_b92587815a31633c59c420cac2121d4f8f646a4327104306e13af549e301f8d6 false 24"
+        ],
+        "face": "define pel_main_requires (s_data:seq) (v_at:num) (v_x:num) =\n  ((v_at + 13) <= (sq_len s_data)) /\\ (2147483520 <= (MOD ((MOD v_x 4294967296) + 2147483648) 4294967296)) /\\ ((MOD ((MOD v_x 4294967296) + 2147483648) 4294967296) < 2147483776);\n\ndefine pel_main_ensures (s_data:seq) (v_at:num) (v_x:num) (t_data:seq) (v_end:num) =\n  (v_end = (v_at + 13)) /\\ (t_data = (sq_put s_data (v_at + 7) (MOD (MOD (MOD v_x 4294967296) 256) 256)));\n\ndefine pel_main_writes = \\r p. owned (UPDATE (\\y. Dead) 0 Unique) (lens r) r p;\n\ntheorem pel_main_writes_low: !r1 r2 q. (!j. j < 7 ==> r1 j = r2 j) /\\ pel_main_writes r1 q ==> pel_main_writes r2 q\nproof\n  intro1; intro1; intro1; intro\n  have ag \"!j. j < 7 ==> (r1:num -> num) j = r2 j\" { assumption }\n  have w \"pel_main_writes r1 q\" { assumption }\n  unfold_at w [pel_main_writes_def, owned_def]\n  have only \"!y. (UPDATE (\\y. Dead) 0 Unique) y = Unique ==> y = 0\" { apply only_one }\n  have xu \"x = 0\" { apply only; assumption }\n  have e0 \"(r1:num -> num) 0 = r2 0\" { apply ag; simp }\n  have e1 \"(r1:num -> num) 1 = r2 1\" { apply ag; simp }\n  have il \"i < (r2:num -> num) 1\" { have t \"i < lens r1 x\" { assumption }; simp_at t [lens_def, xu]; assumption }\n  have qe \"q = (r1:num -> num) x + i\" { assumption }\n  unfold [pel_main_writes_def, owned_def]; exists \"x\" \"i\"; conjs\n  { assumption }\n  { unfold [lens_def]; rewrite [xu]; simp; assumption }\n  { rewrite [qe, xu, e0] }\nqed\n\ndefine pel_main_call (s_data:seq) (v_at:num) (v_x:num) (Q:num -> seq -> bool) =\n  contract_sq (pel_main_requires s_data v_at v_x) (\\w v. pel_main_ensures s_data v_at v_x w v) Q;\n\ndefine pel_main_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (Q:num -> (num -> num) -> bool) =\n  ?s_data. sq_len s_data = r 1 /\\ reads U h (r 0) (r 1) (sq_at s_data) /\\ r 1 < 9223372036854775808 /\\ (!i. i < r 1 ==> V (r 0 + i)) /\\\n    pel_main_call s_data (r 2) (r 3) (\\v w. !h1. sq_len w = r 1 /\\ (!i. i < r 1 ==> h1 (r 0 + i) = sq_at w i) ==> Q v h1);\n\ntheorem pel_main_spec_grows: grows pel_main_spec\nproof\n  unfold [grows_def]; intro\n  have t \"pel_main_spec U V r h Q\" { assumption }; unfold_at t [pel_main_spec_def]\n  unfold [pel_main_spec_def]\n  exists \"s_data\"\n  conjs >> { assumption | { apply reads_grow \"U\" >> assumption } | { apply readq_grow \"U\" >> assumption } | { intro1; intro; auto } }\nqed\n\n",
+        "proof": "507beaa6b16ce9aad07a553fb7ef648b0eefb449b858d93810400e82abbe333c",
+        "script": "\ntheorem pel_main_bound_write_0_b92587815a31633c59c420cac2121d4f8f646a4327104306e13af549e301f8d6: !r i. i < r 1 ==> pel_main_writes r (r 0 + i)\nproof\n  intro\n  rewrite [pel_main_writes_def]\n  apply owned_take \"UPDATE (\\y. Dead) 0 Unique\" \"lens r\" \"r\" \"0\" >> { { simp [UPDATE_def] } | arith | { simp [lens_def]; arith } }\nqed\n"
+      },
+      "samples_set_delta": {
+        "closed": [
+          "lemma pel_main_bound_write_0_a36535e33510d0318b8e9630851581b63fd344027d3bdd440a74fce8f9d69ec6 0 24"
+        ],
+        "exports": [
+          "fact pel_main_bound_write_0_a36535e33510d0318b8e9630851581b63fd344027d3bdd440a74fce8f9d69ec6 false 24"
+        ],
+        "face": "define pel_main_requires (s_data:seq) (v_at:num) (v_x:num) =\n  ((v_at + 13) <= (sq_len s_data));\n\ndefine pel_main_ensures (s_data:seq) (v_at:num) (v_x:num) (t_data:seq) (v_end:num) =\n  (v_end = (v_at + 13)) /\\ (t_data = (sq_put (sq_put (sq_put (sq_put s_data (v_at + 3) (MOD (MOD ((MOD ((MOD v_x 4294967296) + 2147483648) 4294967296) + 2147483648) 4294967296) 256)) ((v_at + 3) + 1) (MOD (DIV (MOD ((MOD ((MOD v_x 4294967296) + 2147483648) 4294967296) + 2147483648) 4294967296) 256) 256)) ((v_at + 3) + 2) (MOD (DIV (MOD ((MOD ((MOD v_x 4294967296) + 2147483648) 4294967296) + 2147483648) 4294967296) 65536) 256)) ((v_at + 3) + 3) (MOD (DIV (MOD ((MOD ((MOD v_x 4294967296) + 2147483648) 4294967296) + 2147483648) 4294967296) 16777216) 256)));\n\ndefine pel_main_writes = \\r p. owned (UPDATE (\\y. Dead) 0 Unique) (lens r) r p;\n\ntheorem pel_main_writes_low: !r1 r2 q. (!j. j < 7 ==> r1 j = r2 j) /\\ pel_main_writes r1 q ==> pel_main_writes r2 q\nproof\n  intro1; intro1; intro1; intro\n  have ag \"!j. j < 7 ==> (r1:num -> num) j = r2 j\" { assumption }\n  have w \"pel_main_writes r1 q\" { assumption }\n  unfold_at w [pel_main_writes_def, owned_def]\n  have only \"!y. (UPDATE (\\y. Dead) 0 Unique) y = Unique ==> y = 0\" { apply only_one }\n  have xu \"x = 0\" { apply only; assumption }\n  have e0 \"(r1:num -> num) 0 = r2 0\" { apply ag; simp }\n  have e1 \"(r1:num -> num) 1 = r2 1\" { apply ag; simp }\n  have il \"i < (r2:num -> num) 1\" { have t \"i < lens r1 x\" { assumption }; simp_at t [lens_def, xu]; assumption }\n  have qe \"q = (r1:num -> num) x + i\" { assumption }\n  unfold [pel_main_writes_def, owned_def]; exists \"x\" \"i\"; conjs\n  { assumption }\n  { unfold [lens_def]; rewrite [xu]; simp; assumption }\n  { rewrite [qe, xu, e0] }\nqed\n\ndefine pel_main_call (s_data:seq) (v_at:num) (v_x:num) (Q:num -> seq -> bool) =\n  contract_sq (pel_main_requires s_data v_at v_x) (\\w v. pel_main_ensures s_data v_at v_x w v) Q;\n\ndefine pel_main_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (Q:num -> (num -> num) -> bool) =\n  ?s_data. sq_len s_data = r 1 /\\ reads U h (r 0) (r 1) (sq_at s_data) /\\ r 1 < 9223372036854775808 /\\ (!i. i < r 1 ==> V (r 0 + i)) /\\\n    pel_main_call s_data (r 2) (r 3) (\\v w. !h1. sq_len w = r 1 /\\ (!i. i < r 1 ==> h1 (r 0 + i) = sq_at w i) ==> Q v h1);\n\ntheorem pel_main_spec_grows: grows pel_main_spec\nproof\n  unfold [grows_def]; intro\n  have t \"pel_main_spec U V r h Q\" { assumption }; unfold_at t [pel_main_spec_def]\n  unfold [pel_main_spec_def]\n  exists \"s_data\"\n  conjs >> { assumption | { apply reads_grow \"U\" >> assumption } | { apply readq_grow \"U\" >> assumption } | { intro1; intro; auto } }\nqed\n\n",
+        "proof": "f14ee2d4d2e1a04efd1f0237fa24ffc7d870f611035c2e585961d028ae2e0049",
+        "script": "\ntheorem pel_main_bound_write_0_a36535e33510d0318b8e9630851581b63fd344027d3bdd440a74fce8f9d69ec6: !r i. i < r 1 ==> pel_main_writes r (r 0 + i)\nproof\n  intro\n  rewrite [pel_main_writes_def]\n  apply owned_take \"UPDATE (\\y. Dead) 0 Unique\" \"lens r\" \"r\" \"0\" >> { { simp [UPDATE_def] } | arith | { simp [lens_def]; arith } }\nqed\n"
+      },
+      "samples_set_shift": {
+        "closed": [
+          "lemma pel_main_bound_write_0_e61d4ac19a024e13a8ddc3d8caab157ec492e95b6cd5eaa9a296eb482523d9ba 0 24"
+        ],
+        "exports": [
+          "fact pel_main_bound_write_0_e61d4ac19a024e13a8ddc3d8caab157ec492e95b6cd5eaa9a296eb482523d9ba false 24"
+        ],
+        "face": "define pel_main_requires (s_data:seq) (v_at:num) (v_x:num) =\n  ((v_at + 13) <= (sq_len s_data));\n\ndefine pel_main_ensures (s_data:seq) (v_at:num) (v_x:num) (t_data:seq) (v_end:num) =\n  (v_end = (v_at + 13)) /\\ (t_data = (sq_put (sq_put (sq_put (sq_put s_data (v_at + 8) (MOD (DIV (MOD ((MOD ((MOD v_x 4294967296) + 2147483648) 4294967296) + 2147483648) 4294967296) 16777216) 256)) ((v_at + 8) + 1) (MOD (DIV (MOD ((MOD ((MOD v_x 4294967296) + 2147483648) 4294967296) + 2147483648) 4294967296) 65536) 256)) ((v_at + 8) + 2) (MOD (DIV (MOD ((MOD ((MOD v_x 4294967296) + 2147483648) 4294967296) + 2147483648) 4294967296) 256) 256)) ((v_at + 8) + 3) (MOD (MOD ((MOD ((MOD v_x 4294967296) + 2147483648) 4294967296) + 2147483648) 4294967296) 256)));\n\ndefine pel_main_writes = \\r p. owned (UPDATE (\\y. Dead) 0 Unique) (lens r) r p;\n\ntheorem pel_main_writes_low: !r1 r2 q. (!j. j < 7 ==> r1 j = r2 j) /\\ pel_main_writes r1 q ==> pel_main_writes r2 q\nproof\n  intro1; intro1; intro1; intro\n  have ag \"!j. j < 7 ==> (r1:num -> num) j = r2 j\" { assumption }\n  have w \"pel_main_writes r1 q\" { assumption }\n  unfold_at w [pel_main_writes_def, owned_def]\n  have only \"!y. (UPDATE (\\y. Dead) 0 Unique) y = Unique ==> y = 0\" { apply only_one }\n  have xu \"x = 0\" { apply only; assumption }\n  have e0 \"(r1:num -> num) 0 = r2 0\" { apply ag; simp }\n  have e1 \"(r1:num -> num) 1 = r2 1\" { apply ag; simp }\n  have il \"i < (r2:num -> num) 1\" { have t \"i < lens r1 x\" { assumption }; simp_at t [lens_def, xu]; assumption }\n  have qe \"q = (r1:num -> num) x + i\" { assumption }\n  unfold [pel_main_writes_def, owned_def]; exists \"x\" \"i\"; conjs\n  { assumption }\n  { unfold [lens_def]; rewrite [xu]; simp; assumption }\n  { rewrite [qe, xu, e0] }\nqed\n\ndefine pel_main_call (s_data:seq) (v_at:num) (v_x:num) (Q:num -> seq -> bool) =\n  contract_sq (pel_main_requires s_data v_at v_x) (\\w v. pel_main_ensures s_data v_at v_x w v) Q;\n\ndefine pel_main_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (Q:num -> (num -> num) -> bool) =\n  ?s_data. sq_len s_data = r 1 /\\ reads U h (r 0) (r 1) (sq_at s_data) /\\ r 1 < 9223372036854775808 /\\ (!i. i < r 1 ==> V (r 0 + i)) /\\\n    pel_main_call s_data (r 2) (r 3) (\\v w. !h1. sq_len w = r 1 /\\ (!i. i < r 1 ==> h1 (r 0 + i) = sq_at w i) ==> Q v h1);\n\ntheorem pel_main_spec_grows: grows pel_main_spec\nproof\n  unfold [grows_def]; intro\n  have t \"pel_main_spec U V r h Q\" { assumption }; unfold_at t [pel_main_spec_def]\n  unfold [pel_main_spec_def]\n  exists \"s_data\"\n  conjs >> { assumption | { apply reads_grow \"U\" >> assumption } | { apply readq_grow \"U\" >> assumption } | { intro1; intro; auto } }\nqed\n\n",
+        "proof": "4895499aca69d688b8a64bb0565a730f7e7924a59471888358dc43ebf8d17774",
+        "script": "\ntheorem pel_main_bound_write_0_e61d4ac19a024e13a8ddc3d8caab157ec492e95b6cd5eaa9a296eb482523d9ba: !r i. i < r 1 ==> pel_main_writes r (r 0 + i)\nproof\n  intro\n  rewrite [pel_main_writes_def]\n  apply owned_take \"UPDATE (\\y. Dead) 0 Unique\" \"lens r\" \"r\" \"0\" >> { { simp [UPDATE_def] } | arith | { simp [lens_def]; arith } }\nqed\n"
+      },
+      "samples_set_temp": {
+        "closed": [
+          "lemma pel_main_bound_write_0_0bc66fca73d5227f4d3abf82b04c3249a74e3418dc37507e8d9586e9606ee506 0 24"
+        ],
+        "exports": [
+          "fact pel_main_bound_write_0_0bc66fca73d5227f4d3abf82b04c3249a74e3418dc37507e8d9586e9606ee506 false 24"
+        ],
+        "face": "define pel_main_requires (s_data:seq) (v_at:num) (v_x:num) =\n  ((v_at + 13) <= (sq_len s_data)) /\\ (2147450880 <= (MOD ((MOD v_x 4294967296) + 2147483648) 4294967296)) /\\ ((MOD ((MOD v_x 4294967296) + 2147483648) 4294967296) < 2147516416);\n\ndefine pel_main_ensures (s_data:seq) (v_at:num) (v_x:num) (t_data:seq) (v_end:num) =\n  (v_end = (v_at + 13)) /\\ (t_data = (sq_put (sq_put s_data (v_at + 1) (MOD (DIV (MOD (MOD v_x 4294967296) 65536) 256) 256)) ((v_at + 1) + 1) (MOD (MOD (MOD v_x 4294967296) 65536) 256)));\n\ndefine pel_main_writes = \\r p. owned (UPDATE (\\y. Dead) 0 Unique) (lens r) r p;\n\ntheorem pel_main_writes_low: !r1 r2 q. (!j. j < 7 ==> r1 j = r2 j) /\\ pel_main_writes r1 q ==> pel_main_writes r2 q\nproof\n  intro1; intro1; intro1; intro\n  have ag \"!j. j < 7 ==> (r1:num -> num) j = r2 j\" { assumption }\n  have w \"pel_main_writes r1 q\" { assumption }\n  unfold_at w [pel_main_writes_def, owned_def]\n  have only \"!y. (UPDATE (\\y. Dead) 0 Unique) y = Unique ==> y = 0\" { apply only_one }\n  have xu \"x = 0\" { apply only; assumption }\n  have e0 \"(r1:num -> num) 0 = r2 0\" { apply ag; simp }\n  have e1 \"(r1:num -> num) 1 = r2 1\" { apply ag; simp }\n  have il \"i < (r2:num -> num) 1\" { have t \"i < lens r1 x\" { assumption }; simp_at t [lens_def, xu]; assumption }\n  have qe \"q = (r1:num -> num) x + i\" { assumption }\n  unfold [pel_main_writes_def, owned_def]; exists \"x\" \"i\"; conjs\n  { assumption }\n  { unfold [lens_def]; rewrite [xu]; simp; assumption }\n  { rewrite [qe, xu, e0] }\nqed\n\ndefine pel_main_call (s_data:seq) (v_at:num) (v_x:num) (Q:num -> seq -> bool) =\n  contract_sq (pel_main_requires s_data v_at v_x) (\\w v. pel_main_ensures s_data v_at v_x w v) Q;\n\ndefine pel_main_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (Q:num -> (num -> num) -> bool) =\n  ?s_data. sq_len s_data = r 1 /\\ reads U h (r 0) (r 1) (sq_at s_data) /\\ r 1 < 9223372036854775808 /\\ (!i. i < r 1 ==> V (r 0 + i)) /\\\n    pel_main_call s_data (r 2) (r 3) (\\v w. !h1. sq_len w = r 1 /\\ (!i. i < r 1 ==> h1 (r 0 + i) = sq_at w i) ==> Q v h1);\n\ntheorem pel_main_spec_grows: grows pel_main_spec\nproof\n  unfold [grows_def]; intro\n  have t \"pel_main_spec U V r h Q\" { assumption }; unfold_at t [pel_main_spec_def]\n  unfold [pel_main_spec_def]\n  exists \"s_data\"\n  conjs >> { assumption | { apply reads_grow \"U\" >> assumption } | { apply readq_grow \"U\" >> assumption } | { intro1; intro; auto } }\nqed\n\n",
+        "proof": "f0f091a9d3b2590d46a1af8ea32e7619e17048dfe5071fede94273733f3281d2",
+        "script": "\ntheorem pel_main_bound_write_0_0bc66fca73d5227f4d3abf82b04c3249a74e3418dc37507e8d9586e9606ee506: !r i. i < r 1 ==> pel_main_writes r (r 0 + i)\nproof\n  intro\n  rewrite [pel_main_writes_def]\n  apply owned_take \"UPDATE (\\y. Dead) 0 Unique\" \"lens r\" \"r\" \"0\" >> { { simp [UPDATE_def] } | arith | { simp [lens_def]; arith } }\nqed\n"
+      },
+      "samples_set_tick": {
+        "closed": [
+          "lemma pel_main_bound_3_f7b7b62f7ad150c6367f5f0be06b4453d58b1b9c115df63710f2f8c41979deb4 0 27",
+          "lemma pel_main_bound_write_0_53ce72fbb08b6285a8981ec17a3a3f8afd7f19a3df119e2a06abf9c13a4e2b85 0 24"
+        ],
+        "exports": [
+          "fact pel_main_bound_3_f7b7b62f7ad150c6367f5f0be06b4453d58b1b9c115df63710f2f8c41979deb4 false 27",
+          "fact pel_main_bound_write_0_53ce72fbb08b6285a8981ec17a3a3f8afd7f19a3df119e2a06abf9c13a4e2b85 false 45"
+        ],
+        "face": "define pel_main_requires (s_data:seq) (v_at:num) (v_row:num) (v_x:num) =\n  ((MOD v_at 4) = 0) /\\ ((v_at + 28) <= (sq_len s_data)) /\\ (v_row < 2);\n\ndefine pel_main_ensures (s_data:seq) (v_at:num) (v_row:num) (v_x:num) (t_data:seq) (v_end:num) =\n  (v_end = (v_at + 28)) /\\ (t_data = (sq_put (sq_put (sq_put (sq_put s_data ((v_at + (v_row * 12)) + 12) (MOD (MOD ((MOD ((MOD v_x 4294967296) + 2147483648) 4294967296) + 2147483648) 4294967296) 256)) (((v_at + (v_row * 12)) + 12) + 1) (MOD (DIV (MOD ((MOD ((MOD v_x 4294967296) + 2147483648) 4294967296) + 2147483648) 4294967296) 256) 256)) (((v_at + (v_row * 12)) + 12) + 2) (MOD (DIV (MOD ((MOD ((MOD v_x 4294967296) + 2147483648) 4294967296) + 2147483648) 4294967296) 65536) 256)) (((v_at + (v_row * 12)) + 12) + 3) (MOD (DIV (MOD ((MOD ((MOD v_x 4294967296) + 2147483648) 4294967296) + 2147483648) 4294967296) 16777216) 256)));\n\ndefine pel_main_writes = \\r p. owned (UPDATE (\\y. Dead) 0 Unique) (lens r) r p;\n\ntheorem pel_main_writes_low: !r1 r2 q. (!j. j < 7 ==> r1 j = r2 j) /\\ pel_main_writes r1 q ==> pel_main_writes r2 q\nproof\n  intro1; intro1; intro1; intro\n  have ag \"!j. j < 7 ==> (r1:num -> num) j = r2 j\" { assumption }\n  have w \"pel_main_writes r1 q\" { assumption }\n  unfold_at w [pel_main_writes_def, owned_def]\n  have only \"!y. (UPDATE (\\y. Dead) 0 Unique) y = Unique ==> y = 0\" { apply only_one }\n  have xu \"x = 0\" { apply only; assumption }\n  have e0 \"(r1:num -> num) 0 = r2 0\" { apply ag; simp }\n  have e1 \"(r1:num -> num) 1 = r2 1\" { apply ag; simp }\n  have il \"i < (r2:num -> num) 1\" { have t \"i < lens r1 x\" { assumption }; simp_at t [lens_def, xu]; assumption }\n  have qe \"q = (r1:num -> num) x + i\" { assumption }\n  unfold [pel_main_writes_def, owned_def]; exists \"x\" \"i\"; conjs\n  { assumption }\n  { unfold [lens_def]; rewrite [xu]; simp; assumption }\n  { rewrite [qe, xu, e0] }\nqed\n\ndefine pel_main_call (s_data:seq) (v_at:num) (v_row:num) (v_x:num) (Q:num -> seq -> bool) =\n  contract_sq (pel_main_requires s_data v_at v_row v_x) (\\w v. pel_main_ensures s_data v_at v_row v_x w v) Q;\n\ndefine pel_main_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (Q:num -> (num -> num) -> bool) =\n  ?s_data. sq_len s_data = r 1 /\\ reads U h (r 0) (r 1) (sq_at s_data) /\\ r 1 < 9223372036854775808 /\\ (!i. i < r 1 ==> V (r 0 + i)) /\\\n    pel_main_call s_data (r 2) (r 3) (r 4) (\\v w. !h1. sq_len w = r 1 /\\ (!i. i < r 1 ==> h1 (r 0 + i) = sq_at w i) ==> Q v h1);\n\ntheorem pel_main_spec_grows: grows pel_main_spec\nproof\n  unfold [grows_def]; intro\n  have t \"pel_main_spec U V r h Q\" { assumption }; unfold_at t [pel_main_spec_def]\n  unfold [pel_main_spec_def]\n  exists \"s_data\"\n  conjs >> { assumption | { apply reads_grow \"U\" >> assumption } | { apply readq_grow \"U\" >> assumption } | { intro1; intro; auto } }\nqed\n\n",
+        "proof": "b97aab607631cb5040e5dd88b24736880d0c2642975a38ac899801bb2067ef4d",
+        "script": "\ntheorem pel_main_bound_3_f7b7b62f7ad150c6367f5f0be06b4453d58b1b9c115df63710f2f8c41979deb4: ! (s_data:seq) (v_at:num) (v_row:num) (v_x:num). pel_main_requires s_data v_at v_row v_x ==> v_row <= 1\nproof\n  intro; have pre \"pel_main_requires s_data v_at v_row v_x\" { assumption }; unfold_at pre [pel_main_requires_def]; arith\nqed\n\ntheorem pel_main_bound_write_0_53ce72fbb08b6285a8981ec17a3a3f8afd7f19a3df119e2a06abf9c13a4e2b85: !r i. i < r 1 ==> pel_main_writes r (r 0 + i)\nproof\n  intro\n  rewrite [pel_main_writes_def]\n  apply owned_take \"UPDATE (\\y. Dead) 0 Unique\" \"lens r\" \"r\" \"0\" >> { { simp [UPDATE_def] } | arith | { simp [lens_def]; arith } }\nqed\n"
+      },
+      "samples_set_value": {
+        "closed": [
+          "lemma pel_main_bound_4_b0253f1bb519498139a852105ced39efb37122de63bbaeeb4f216923b07363f3 0 33",
+          "lemma pel_main_bound_3_5eb219a145680bb8e226d8033026fd887b706e1b36752e73d8a4db6ec5f6f503 0 31",
+          "lemma pel_main_bound_write_0_01af7a04cac956a6e91c2e3913e6436eb6b61b16365cfeb274f632e64b5816b9 0 24"
+        ],
+        "exports": [
+          "fact pel_main_bound_4_b0253f1bb519498139a852105ced39efb37122de63bbaeeb4f216923b07363f3 false 33",
+          "fact pel_main_bound_3_5eb219a145680bb8e226d8033026fd887b706e1b36752e73d8a4db6ec5f6f503 false 46",
+          "fact pel_main_bound_write_0_01af7a04cac956a6e91c2e3913e6436eb6b61b16365cfeb274f632e64b5816b9 false 64"
+        ],
+        "face": "define pel_main_requires (s_data:seq) (v_at:num) (v_row:num) (v_col:num) (v_x:num) =\n  ((MOD v_at 4) = 0) /\\ ((v_at + 28) <= (sq_len s_data)) /\\ (v_row < 2) /\\ (v_col < 3) /\\ (2147450880 <= (MOD ((MOD v_x 4294967296) + 2147483648) 4294967296)) /\\ ((MOD ((MOD v_x 4294967296) + 2147483648) 4294967296) < 2147516416);\n\ndefine pel_main_ensures (s_data:seq) (v_at:num) (v_row:num) (v_col:num) (v_x:num) (t_data:seq) (v_end:num) =\n  (v_end = (v_at + 28)) /\\ (t_data = (sq_put (sq_put s_data (((v_at + (v_row * 12)) + (v_col * 2)) + 6) (MOD (MOD (MOD v_x 4294967296) 65536) 256)) ((((v_at + (v_row * 12)) + (v_col * 2)) + 6) + 1) (MOD (DIV (MOD (MOD v_x 4294967296) 65536) 256) 256)));\n\ndefine pel_main_writes = \\r p. owned (UPDATE (\\y. Dead) 0 Unique) (lens r) r p;\n\ntheorem pel_main_writes_low: !r1 r2 q. (!j. j < 7 ==> r1 j = r2 j) /\\ pel_main_writes r1 q ==> pel_main_writes r2 q\nproof\n  intro1; intro1; intro1; intro\n  have ag \"!j. j < 7 ==> (r1:num -> num) j = r2 j\" { assumption }\n  have w \"pel_main_writes r1 q\" { assumption }\n  unfold_at w [pel_main_writes_def, owned_def]\n  have only \"!y. (UPDATE (\\y. Dead) 0 Unique) y = Unique ==> y = 0\" { apply only_one }\n  have xu \"x = 0\" { apply only; assumption }\n  have e0 \"(r1:num -> num) 0 = r2 0\" { apply ag; simp }\n  have e1 \"(r1:num -> num) 1 = r2 1\" { apply ag; simp }\n  have il \"i < (r2:num -> num) 1\" { have t \"i < lens r1 x\" { assumption }; simp_at t [lens_def, xu]; assumption }\n  have qe \"q = (r1:num -> num) x + i\" { assumption }\n  unfold [pel_main_writes_def, owned_def]; exists \"x\" \"i\"; conjs\n  { assumption }\n  { unfold [lens_def]; rewrite [xu]; simp; assumption }\n  { rewrite [qe, xu, e0] }\nqed\n\ndefine pel_main_call (s_data:seq) (v_at:num) (v_row:num) (v_col:num) (v_x:num) (Q:num -> seq -> bool) =\n  contract_sq (pel_main_requires s_data v_at v_row v_col v_x) (\\w v. pel_main_ensures s_data v_at v_row v_col v_x w v) Q;\n\ndefine pel_main_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (Q:num -> (num -> num) -> bool) =\n  ?s_data. sq_len s_data = r 1 /\\ reads U h (r 0) (r 1) (sq_at s_data) /\\ r 1 < 9223372036854775808 /\\ (!i. i < r 1 ==> V (r 0 + i)) /\\\n    pel_main_call s_data (r 2) (r 3) (r 4) (r 5) (\\v w. !h1. sq_len w = r 1 /\\ (!i. i < r 1 ==> h1 (r 0 + i) = sq_at w i) ==> Q v h1);\n\ntheorem pel_main_spec_grows: grows pel_main_spec\nproof\n  unfold [grows_def]; intro\n  have t \"pel_main_spec U V r h Q\" { assumption }; unfold_at t [pel_main_spec_def]\n  unfold [pel_main_spec_def]\n  exists \"s_data\"\n  conjs >> { assumption | { apply reads_grow \"U\" >> assumption } | { apply readq_grow \"U\" >> assumption } | { intro1; intro; auto } }\nqed\n\n",
+        "proof": "f1a08f799d802c6c09a487c56968eb7919c934364c23c2f97b2d311096b2454c",
+        "script": "\ntheorem pel_main_bound_4_b0253f1bb519498139a852105ced39efb37122de63bbaeeb4f216923b07363f3: ! (s_data:seq) (v_at:num) (v_row:num) (v_col:num) (v_x:num). pel_main_requires s_data v_at v_row v_col v_x ==> v_col <= 2\nproof\n  intro; have pre \"pel_main_requires s_data v_at v_row v_col v_x\" { assumption }; unfold_at pre [pel_main_requires_def]; arith\nqed\n\ntheorem pel_main_bound_3_5eb219a145680bb8e226d8033026fd887b706e1b36752e73d8a4db6ec5f6f503: ! (s_data:seq) (v_at:num) (v_row:num) (v_col:num) (v_x:num). pel_main_requires s_data v_at v_row v_col v_x ==> v_row <= 1\nproof\n  intro; have pre \"pel_main_requires s_data v_at v_row v_col v_x\" { assumption }; unfold_at pre [pel_main_requires_def]; arith\nqed\n\ntheorem pel_main_bound_write_0_01af7a04cac956a6e91c2e3913e6436eb6b61b16365cfeb274f632e64b5816b9: !r i. i < r 1 ==> pel_main_writes r (r 0 + i)\nproof\n  intro\n  rewrite [pel_main_writes_def]\n  apply owned_take \"UPDATE (\\y. Dead) 0 Unique\" \"lens r\" \"r\" \"0\" >> { { simp [UPDATE_def] } | arith | { simp [lens_def]; arith } }\nqed\n"
+      },
+      "samples_wrap_code": {
+        "closed": [
+          "lemma pel_main_bound_write_0_a37b55850be24b2d9e34a218b66ef853905430bc11dbcc412fa3a9d2e7270026 0 24"
+        ],
+        "exports": [
+          "fact pel_main_bound_write_0_a37b55850be24b2d9e34a218b66ef853905430bc11dbcc412fa3a9d2e7270026 false 24"
+        ],
+        "face": "define pel_main_requires (s_data:seq) (v_at:num) (v_x:num) =\n  ((v_at + 13) <= (sq_len s_data));\n\ndefine pel_main_ensures (s_data:seq) (v_at:num) (v_x:num) (t_data:seq) (v_end:num) =\n  (v_end = (v_at + 13)) /\\ (t_data = (sq_put s_data (v_at + 7) (MOD (MOD ((MOD ((MOD (MOD v_x 4294967296) 256) + 128) 256) + 2147483520) 256) 256)));\n\ndefine pel_main_writes = \\r p. owned (UPDATE (\\y. Dead) 0 Unique) (lens r) r p;\n\ntheorem pel_main_writes_low: !r1 r2 q. (!j. j < 7 ==> r1 j = r2 j) /\\ pel_main_writes r1 q ==> pel_main_writes r2 q\nproof\n  intro1; intro1; intro1; intro\n  have ag \"!j. j < 7 ==> (r1:num -> num) j = r2 j\" { assumption }\n  have w \"pel_main_writes r1 q\" { assumption }\n  unfold_at w [pel_main_writes_def, owned_def]\n  have only \"!y. (UPDATE (\\y. Dead) 0 Unique) y = Unique ==> y = 0\" { apply only_one }\n  have xu \"x = 0\" { apply only; assumption }\n  have e0 \"(r1:num -> num) 0 = r2 0\" { apply ag; simp }\n  have e1 \"(r1:num -> num) 1 = r2 1\" { apply ag; simp }\n  have il \"i < (r2:num -> num) 1\" { have t \"i < lens r1 x\" { assumption }; simp_at t [lens_def, xu]; assumption }\n  have qe \"q = (r1:num -> num) x + i\" { assumption }\n  unfold [pel_main_writes_def, owned_def]; exists \"x\" \"i\"; conjs\n  { assumption }\n  { unfold [lens_def]; rewrite [xu]; simp; assumption }\n  { rewrite [qe, xu, e0] }\nqed\n\ndefine pel_main_call (s_data:seq) (v_at:num) (v_x:num) (Q:num -> seq -> bool) =\n  contract_sq (pel_main_requires s_data v_at v_x) (\\w v. pel_main_ensures s_data v_at v_x w v) Q;\n\ndefine pel_main_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (Q:num -> (num -> num) -> bool) =\n  ?s_data. sq_len s_data = r 1 /\\ reads U h (r 0) (r 1) (sq_at s_data) /\\ r 1 < 9223372036854775808 /\\ (!i. i < r 1 ==> V (r 0 + i)) /\\\n    pel_main_call s_data (r 2) (r 3) (\\v w. !h1. sq_len w = r 1 /\\ (!i. i < r 1 ==> h1 (r 0 + i) = sq_at w i) ==> Q v h1);\n\ntheorem pel_main_spec_grows: grows pel_main_spec\nproof\n  unfold [grows_def]; intro\n  have t \"pel_main_spec U V r h Q\" { assumption }; unfold_at t [pel_main_spec_def]\n  unfold [pel_main_spec_def]\n  exists \"s_data\"\n  conjs >> { assumption | { apply reads_grow \"U\" >> assumption } | { apply readq_grow \"U\" >> assumption } | { intro1; intro; auto } }\nqed\n\n",
+        "proof": "15e6de61f383f69ba7c77c994fdf09235f4b709384ff6afd9ab1ff5489ec5c67",
+        "script": "\ntheorem pel_main_bound_write_0_a37b55850be24b2d9e34a218b66ef853905430bc11dbcc412fa3a9d2e7270026: !r i. i < r 1 ==> pel_main_writes r (r 0 + i)\nproof\n  intro\n  rewrite [pel_main_writes_def]\n  apply owned_take \"UPDATE (\\y. Dead) 0 Unique\" \"lens r\" \"r\" \"0\" >> { { simp [UPDATE_def] } | arith | { simp [lens_def]; arith } }\nqed\n"
+      },
+      "samples_wrap_temp": {
+        "closed": [
+          "lemma pel_main_bound_write_0_d19935ab0ad663a1b94bec65ba2bcbc687bf7a7883727802cbc2521568d34824 0 24"
+        ],
+        "exports": [
+          "fact pel_main_bound_write_0_d19935ab0ad663a1b94bec65ba2bcbc687bf7a7883727802cbc2521568d34824 false 24"
+        ],
+        "face": "define pel_main_requires (s_data:seq) (v_at:num) (v_x:num) =\n  ((v_at + 13) <= (sq_len s_data));\n\ndefine pel_main_ensures (s_data:seq) (v_at:num) (v_x:num) (t_data:seq) (v_end:num) =\n  (v_end = (v_at + 13)) /\\ (t_data = (sq_put (sq_put s_data (v_at + 1) (MOD (DIV (MOD ((MOD ((MOD (MOD v_x 4294967296) 65536) + 32768) 65536) + 2147450880) 65536) 256) 256)) ((v_at + 1) + 1) (MOD (MOD ((MOD ((MOD (MOD v_x 4294967296) 65536) + 32768) 65536) + 2147450880) 65536) 256)));\n\ndefine pel_main_writes = \\r p. owned (UPDATE (\\y. Dead) 0 Unique) (lens r) r p;\n\ntheorem pel_main_writes_low: !r1 r2 q. (!j. j < 7 ==> r1 j = r2 j) /\\ pel_main_writes r1 q ==> pel_main_writes r2 q\nproof\n  intro1; intro1; intro1; intro\n  have ag \"!j. j < 7 ==> (r1:num -> num) j = r2 j\" { assumption }\n  have w \"pel_main_writes r1 q\" { assumption }\n  unfold_at w [pel_main_writes_def, owned_def]\n  have only \"!y. (UPDATE (\\y. Dead) 0 Unique) y = Unique ==> y = 0\" { apply only_one }\n  have xu \"x = 0\" { apply only; assumption }\n  have e0 \"(r1:num -> num) 0 = r2 0\" { apply ag; simp }\n  have e1 \"(r1:num -> num) 1 = r2 1\" { apply ag; simp }\n  have il \"i < (r2:num -> num) 1\" { have t \"i < lens r1 x\" { assumption }; simp_at t [lens_def, xu]; assumption }\n  have qe \"q = (r1:num -> num) x + i\" { assumption }\n  unfold [pel_main_writes_def, owned_def]; exists \"x\" \"i\"; conjs\n  { assumption }\n  { unfold [lens_def]; rewrite [xu]; simp; assumption }\n  { rewrite [qe, xu, e0] }\nqed\n\ndefine pel_main_call (s_data:seq) (v_at:num) (v_x:num) (Q:num -> seq -> bool) =\n  contract_sq (pel_main_requires s_data v_at v_x) (\\w v. pel_main_ensures s_data v_at v_x w v) Q;\n\ndefine pel_main_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (Q:num -> (num -> num) -> bool) =\n  ?s_data. sq_len s_data = r 1 /\\ reads U h (r 0) (r 1) (sq_at s_data) /\\ r 1 < 9223372036854775808 /\\ (!i. i < r 1 ==> V (r 0 + i)) /\\\n    pel_main_call s_data (r 2) (r 3) (\\v w. !h1. sq_len w = r 1 /\\ (!i. i < r 1 ==> h1 (r 0 + i) = sq_at w i) ==> Q v h1);\n\ntheorem pel_main_spec_grows: grows pel_main_spec\nproof\n  unfold [grows_def]; intro\n  have t \"pel_main_spec U V r h Q\" { assumption }; unfold_at t [pel_main_spec_def]\n  unfold [pel_main_spec_def]\n  exists \"s_data\"\n  conjs >> { assumption | { apply reads_grow \"U\" >> assumption } | { apply readq_grow \"U\" >> assumption } | { intro1; intro; auto } }\nqed\n\n",
+        "proof": "bb3bdb4db35c68587fd839e2ef326407291ad0a2a997f97201307cc08bcebde4",
+        "script": "\ntheorem pel_main_bound_write_0_d19935ab0ad663a1b94bec65ba2bcbc687bf7a7883727802cbc2521568d34824: !r i. i < r 1 ==> pel_main_writes r (r 0 + i)\nproof\n  intro\n  rewrite [pel_main_writes_def]\n  apply owned_take \"UPDATE (\\y. Dead) 0 Unique\" \"lens r\" \"r\" \"0\" >> { { simp [UPDATE_def] } | arith | { simp [lens_def]; arith } }\nqed\n"
+      }
+    },
+    "builds": [
+      {
+        "code": {
+          "samples_get_code": "68e98ded538453b5c230eddeaa882d673c9728f82163af5813801010a3798688",
+          "samples_get_delta": "cc2226be444355d2478b55d382aaac526b2b9783d4bc724d82f5c02f43600a3c",
+          "samples_get_shift": "47540abc6cf8b4ef3227938bdcd8e9ad33a733183f6657c2691ff34977d3dc54",
+          "samples_get_temp": "06af21f6a1691663b2a6c5df2d122c9cb92214d618ca18026e741f50e5b8ca01",
+          "samples_get_tick": "d5fd4533c4f746458fa2f9f8d0f1dabf305ba3bc7b4977418df8520f5dc48fbf",
+          "samples_get_value": "b2f7dd127293ff5d89be44ff288204f5965a532ebba597c50a008b63e2094fd8",
+          "samples_set_code": "fe94969adb34088a68a463e712f2ff3da1cf9028e7100b419be53ea619a15dcf",
+          "samples_set_delta": "61622fd00df3dd74a737ce71144f3a6af77a3cb2c34b9dfa101de8570e5c2305",
+          "samples_set_shift": "444d3265d324dbf3d3221d10fb4d83a934a887c559ada64f15289e8ce56f60bd",
+          "samples_set_temp": "aefb1f655e6b066fcd89584eaf34a4257433a0e58fee488ceb6e155de76bc118",
+          "samples_set_tick": "1c98bdb456fbbaecc602b81776c8ca18340251018b8006a54860761d36af8c80",
+          "samples_set_value": "4773e2de0fa9fefabcf6a5d47ed2b31e1d648d5f66fa5bfec4d8cf967fc80cae",
+          "samples_wrap_code": "fe94969adb34088a68a463e712f2ff3da1cf9028e7100b419be53ea619a15dcf",
+          "samples_wrap_temp": "aefb1f655e6b066fcd89584eaf34a4257433a0e58fee488ceb6e155de76bc118"
+        },
+        "work": {
+          "samples_get_code": {
+            "bytes": 1238185,
+            "regenerated": [],
+            "reused": [
+              "main_body",
+              "main_code",
+              "main_face",
+              "main_facts",
+              "main_ranges",
+              "main_shape",
+              "program",
+              "vocab_digits"
+            ]
+          },
+          "samples_get_delta": {
+            "bytes": 1220673,
+            "regenerated": [],
+            "reused": [
+              "main_body",
+              "main_code",
+              "main_face",
+              "main_facts",
+              "main_ranges",
+              "main_shape",
+              "program",
+              "vocab_digits"
+            ]
+          },
+          "samples_get_shift": {
+            "bytes": 1244413,
+            "regenerated": [],
+            "reused": [
+              "main_body",
+              "main_code",
+              "main_face",
+              "main_facts",
+              "main_ranges",
+              "main_shape",
+              "program",
+              "vocab_digits"
+            ]
+          },
+          "samples_get_temp": {
+            "bytes": 1315796,
+            "regenerated": [],
+            "reused": [
+              "main_body",
+              "main_code",
+              "main_face",
+              "main_facts",
+              "main_ranges",
+              "main_shape",
+              "program",
+              "vocab_digits"
+            ]
+          },
+          "samples_get_tick": {
+            "bytes": 1351928,
+            "regenerated": [],
+            "reused": [
+              "main_body",
+              "main_code",
+              "main_face",
+              "main_facts",
+              "main_ranges",
+              "main_shape",
+              "program",
+              "vocab_digits"
+            ]
+          },
+          "samples_get_value": {
+            "bytes": 1542297,
+            "regenerated": [],
+            "reused": [
+              "main_body",
+              "main_code",
+              "main_face",
+              "main_facts",
+              "main_ranges",
+              "main_shape",
+              "program",
+              "vocab_digits"
+            ]
+          },
+          "samples_set_code": {
+            "bytes": 1228880,
+            "regenerated": [
+              "main_body",
+              "main_code",
+              "main_facts",
+              "main_ranges",
+              "program"
+            ],
+            "reused": [
+              "main_face",
+              "main_shape",
+              "vocab_digits"
+            ]
+          },
+          "samples_set_delta": {
+            "bytes": 1536703,
+            "regenerated": [
+              "main_body",
+              "main_code",
+              "main_facts",
+              "main_ranges",
+              "program"
+            ],
+            "reused": [
+              "main_face",
+              "main_shape",
+              "vocab_digits"
+            ]
+          },
+          "samples_set_shift": {
+            "bytes": 1562187,
+            "regenerated": [
+              "main_body",
+              "main_code",
+              "main_facts",
+              "main_ranges",
+              "program"
+            ],
+            "reused": [
+              "main_face",
+              "main_shape",
+              "vocab_digits"
+            ]
+          },
+          "samples_set_temp": {
+            "bytes": 1332613,
+            "regenerated": [
+              "main_body",
+              "main_code",
+              "main_facts",
+              "main_ranges",
+              "program"
+            ],
+            "reused": [
+              "main_face",
+              "main_shape",
+              "vocab_digits"
+            ]
+          },
+          "samples_set_tick": {
+            "bytes": 1651019,
+            "regenerated": [
+              "main_body",
+              "main_code",
+              "main_facts",
+              "main_ranges",
+              "program"
+            ],
+            "reused": [
+              "main_face",
+              "main_shape",
+              "vocab_digits"
+            ]
+          },
+          "samples_set_value": {
+            "bytes": 1563265,
+            "regenerated": [
+              "main_body",
+              "main_code",
+              "main_facts",
+              "main_ranges",
+              "program"
+            ],
+            "reused": [
+              "main_face",
+              "main_shape",
+              "vocab_digits"
+            ]
+          },
+          "samples_wrap_code": {
+            "bytes": 1236222,
+            "regenerated": [
+              "main_body",
+              "main_code",
+              "main_facts",
+              "main_ranges",
+              "program"
+            ],
+            "reused": [
+              "main_face",
+              "main_shape",
+              "vocab_digits"
+            ]
+          },
+          "samples_wrap_temp": {
+            "bytes": 1362620,
+            "regenerated": [
+              "main_body",
+              "main_code",
+              "main_facts",
+              "main_ranges",
+              "program"
+            ],
+            "reused": [
+              "main_face",
+              "main_shape",
+              "vocab_digits"
+            ]
+          }
+        }
+      },
+      {
+        "code": {
+          "samples_get_code": "68e98ded538453b5c230eddeaa882d673c9728f82163af5813801010a3798688",
+          "samples_get_delta": "cc2226be444355d2478b55d382aaac526b2b9783d4bc724d82f5c02f43600a3c",
+          "samples_get_shift": "47540abc6cf8b4ef3227938bdcd8e9ad33a733183f6657c2691ff34977d3dc54",
+          "samples_get_temp": "06af21f6a1691663b2a6c5df2d122c9cb92214d618ca18026e741f50e5b8ca01",
+          "samples_get_tick": "d5fd4533c4f746458fa2f9f8d0f1dabf305ba3bc7b4977418df8520f5dc48fbf",
+          "samples_get_value": "b2f7dd127293ff5d89be44ff288204f5965a532ebba597c50a008b63e2094fd8",
+          "samples_set_code": "fe94969adb34088a68a463e712f2ff3da1cf9028e7100b419be53ea619a15dcf",
+          "samples_set_delta": "61622fd00df3dd74a737ce71144f3a6af77a3cb2c34b9dfa101de8570e5c2305",
+          "samples_set_shift": "444d3265d324dbf3d3221d10fb4d83a934a887c559ada64f15289e8ce56f60bd",
+          "samples_set_temp": "aefb1f655e6b066fcd89584eaf34a4257433a0e58fee488ceb6e155de76bc118",
+          "samples_set_tick": "1c98bdb456fbbaecc602b81776c8ca18340251018b8006a54860761d36af8c80",
+          "samples_set_value": "4773e2de0fa9fefabcf6a5d47ed2b31e1d648d5f66fa5bfec4d8cf967fc80cae",
+          "samples_wrap_code": "fe94969adb34088a68a463e712f2ff3da1cf9028e7100b419be53ea619a15dcf",
+          "samples_wrap_temp": "aefb1f655e6b066fcd89584eaf34a4257433a0e58fee488ceb6e155de76bc118"
+        },
+        "work": {
+          "samples_get_code": {
+            "bytes": 1238185,
+            "regenerated": [],
+            "reused": [
+              "main_body",
+              "main_code",
+              "main_face",
+              "main_facts",
+              "main_ranges",
+              "main_shape",
+              "program",
+              "vocab_digits"
+            ]
+          },
+          "samples_get_delta": {
+            "bytes": 1220673,
+            "regenerated": [],
+            "reused": [
+              "main_body",
+              "main_code",
+              "main_face",
+              "main_facts",
+              "main_ranges",
+              "main_shape",
+              "program",
+              "vocab_digits"
+            ]
+          },
+          "samples_get_shift": {
+            "bytes": 1244413,
+            "regenerated": [],
+            "reused": [
+              "main_body",
+              "main_code",
+              "main_face",
+              "main_facts",
+              "main_ranges",
+              "main_shape",
+              "program",
+              "vocab_digits"
+            ]
+          },
+          "samples_get_temp": {
+            "bytes": 1315796,
+            "regenerated": [],
+            "reused": [
+              "main_body",
+              "main_code",
+              "main_face",
+              "main_facts",
+              "main_ranges",
+              "main_shape",
+              "program",
+              "vocab_digits"
+            ]
+          },
+          "samples_get_tick": {
+            "bytes": 1351928,
+            "regenerated": [],
+            "reused": [
+              "main_body",
+              "main_code",
+              "main_face",
+              "main_facts",
+              "main_ranges",
+              "main_shape",
+              "program",
+              "vocab_digits"
+            ]
+          },
+          "samples_get_value": {
+            "bytes": 1542297,
+            "regenerated": [],
+            "reused": [
+              "main_body",
+              "main_code",
+              "main_face",
+              "main_facts",
+              "main_ranges",
+              "main_shape",
+              "program",
+              "vocab_digits"
+            ]
+          },
+          "samples_set_code": {
+            "bytes": 1228880,
+            "regenerated": [],
+            "reused": [
+              "main_body",
+              "main_code",
+              "main_face",
+              "main_facts",
+              "main_ranges",
+              "main_shape",
+              "program",
+              "vocab_digits"
+            ]
+          },
+          "samples_set_delta": {
+            "bytes": 1536703,
+            "regenerated": [],
+            "reused": [
+              "main_body",
+              "main_code",
+              "main_face",
+              "main_facts",
+              "main_ranges",
+              "main_shape",
+              "program",
+              "vocab_digits"
+            ]
+          },
+          "samples_set_shift": {
+            "bytes": 1562187,
+            "regenerated": [],
+            "reused": [
+              "main_body",
+              "main_code",
+              "main_face",
+              "main_facts",
+              "main_ranges",
+              "main_shape",
+              "program",
+              "vocab_digits"
+            ]
+          },
+          "samples_set_temp": {
+            "bytes": 1332613,
+            "regenerated": [],
+            "reused": [
+              "main_body",
+              "main_code",
+              "main_face",
+              "main_facts",
+              "main_ranges",
+              "main_shape",
+              "program",
+              "vocab_digits"
+            ]
+          },
+          "samples_set_tick": {
+            "bytes": 1651019,
+            "regenerated": [],
+            "reused": [
+              "main_body",
+              "main_code",
+              "main_face",
+              "main_facts",
+              "main_ranges",
+              "main_shape",
+              "program",
+              "vocab_digits"
+            ]
+          },
+          "samples_set_value": {
+            "bytes": 1563265,
+            "regenerated": [],
+            "reused": [
+              "main_body",
+              "main_code",
+              "main_face",
+              "main_facts",
+              "main_ranges",
+              "main_shape",
+              "program",
+              "vocab_digits"
+            ]
+          },
+          "samples_wrap_code": {
+            "bytes": 1236222,
+            "regenerated": [],
+            "reused": [
+              "main_body",
+              "main_code",
+              "main_face",
+              "main_facts",
+              "main_ranges",
+              "main_shape",
+              "program",
+              "vocab_digits"
+            ]
+          },
+          "samples_wrap_temp": {
+            "bytes": 1362620,
+            "regenerated": [],
+            "reused": [
+              "main_body",
+              "main_code",
+              "main_face",
+              "main_facts",
+              "main_ranges",
+              "main_shape",
+              "program",
+              "vocab_digits"
+            ]
+          }
+        }
+      }
+    ],
+    "cases": 65536,
+    "changes": {
+      "byte": "8d06dd48b7b219334fc0cbfc56ac7890de0761bd910c717c90ba7399d7377e94",
+      "endian": "6819391d87de21385502f0ef76108cf27be9c5127621d5253260d67dab0ee204",
+      "extend": "01000f638f01176fa378c65b8b63b67c73dc53e16b7d013c0eada475f47d4c91",
+      "half": "4b0c3c3489897f01b30bc5c03a8c6cea385f2918fc3869cd646e0897c82393f4",
+      "offset": "38e090a4825daad40fca7cc3b47d9a5cdfc339cf45c2d71b2be5ad5304396eb9",
+      "store": "1e2db69c6afa6b84ada74a664362b101c8e3916990f5aef8435788a968fba563",
+      "stride": "957cf12e7cedc8855d3c9cb68bed7a4a59c103890f32653ab7e02f7263660129",
+      "truncate": "3091dc155b23670bec8036880b4efca25809da970f634a13dc78cec75b702382",
+      "wide": "a356af3fab2a1e0832a682c4ccd0b2a710b872d31e74fb27afe7fbf6ab98d758"
+    },
+    "code": {
+      "samples_get_code": "68e98ded538453b5c230eddeaa882d673c9728f82163af5813801010a3798688",
+      "samples_get_delta": "cc2226be444355d2478b55d382aaac526b2b9783d4bc724d82f5c02f43600a3c",
+      "samples_get_shift": "47540abc6cf8b4ef3227938bdcd8e9ad33a733183f6657c2691ff34977d3dc54",
+      "samples_get_temp": "06af21f6a1691663b2a6c5df2d122c9cb92214d618ca18026e741f50e5b8ca01",
+      "samples_get_tick": "d5fd4533c4f746458fa2f9f8d0f1dabf305ba3bc7b4977418df8520f5dc48fbf",
+      "samples_get_value": "b2f7dd127293ff5d89be44ff288204f5965a532ebba597c50a008b63e2094fd8",
+      "samples_set_code": "fe94969adb34088a68a463e712f2ff3da1cf9028e7100b419be53ea619a15dcf",
+      "samples_set_delta": "61622fd00df3dd74a737ce71144f3a6af77a3cb2c34b9dfa101de8570e5c2305",
+      "samples_set_shift": "444d3265d324dbf3d3221d10fb4d83a934a887c559ada64f15289e8ce56f60bd",
+      "samples_set_temp": "aefb1f655e6b066fcd89584eaf34a4257433a0e58fee488ceb6e155de76bc118",
+      "samples_set_tick": "1c98bdb456fbbaecc602b81776c8ca18340251018b8006a54860761d36af8c80",
+      "samples_set_value": "4773e2de0fa9fefabcf6a5d47ed2b31e1d648d5f66fa5bfec4d8cf967fc80cae",
+      "samples_wrap_code": "fe94969adb34088a68a463e712f2ff3da1cf9028e7100b419be53ea619a15dcf",
+      "samples_wrap_temp": "aefb1f655e6b066fcd89584eaf34a4257433a0e58fee488ceb6e155de76bc118"
+    },
+    "edits": {
+      "endian": {
+        "code": "4a0400910068ea78c0035fd6",
+        "proofs": {
+          "main_body": "9c70277eccb933f9421abd89d1d7cf91ba63d49bab354d8f9efe63394b0fb385",
+          "main_code": "2b575cde3b8311c5fe1fa41ed71767ae71d595c4fb7c1bd0c47d0d6d5c76d761",
+          "main_face": "3e058da8947c762076c3394a0a4645ef23a74a05edab4ed17bd92d67ec71f05f",
+          "main_facts": "6c3371cccd9a4627de9a9d4135f1d6b0721d917f3c8d562ab8fcb8cd901b2c9a",
+          "main_ranges": "1e1d9e5297cc522c67618923c063292672d33e53f5082b10600517177cc054ce",
+          "main_shape": "684713057f53af1b50f92cd30b5211664df43ee2ac15ed7c1ae95ee39497dfd1",
+          "program": "9c3835677d0a4046fec4f87e77fe07b292ac3ddd105998281bbd8057143f72bc",
+          "vocab_digits": "57fe1cbe1a0213461fe1a8dca152d08fb1a5ec08d04a0ba7d3a800e93d131a27"
+        },
+        "source": "ca3d29bdbfee2a1d485972f7f1d9022a742ede81a1526220907fe24203e8d6a4"
+      },
+      "initial": {
+        "code": "4a0400910a686a784a05c05a403d0013c0035fd6",
+        "proofs": {
+          "main_body": "d6999ecf588c1b22cc4e374098e517511c5cbc19fefbd8ba8a9478685af0491a",
+          "main_code": "1b1e129ad662f7a70cea0c38749baabcf58d9cb8dd0495e79cb23746530d7205",
+          "main_face": "5fc2308e19916682df139d4608cdad151f191566ed45a1dd9a9778165c6b6d35",
+          "main_facts": "50d3a8144d138a7603a0e258d735c15ab286fc9283fc98af1574d60051dc7939",
+          "main_ranges": "ebfe8c80fd76676d8cb5fb066a66d8542f17a475813eee3401102922f1e55e3c",
+          "main_shape": "684713057f53af1b50f92cd30b5211664df43ee2ac15ed7c1ae95ee39497dfd1",
+          "program": "ad441b6e1b790705944ead14bbad892c0267b217dda377a6460e82f2d3613214",
+          "vocab_digits": "57fe1cbe1a0213461fe1a8dca152d08fb1a5ec08d04a0ba7d3a800e93d131a27"
+        },
+        "source": "cac10f87387590ddc05e2ff6aa450b62a7fe05df71bd7399784f88087094f6e2"
+      },
+      "restore": {
+        "code": "4a0400910a686a784a05c05a403d0013c0035fd6",
+        "proofs": {
+          "main_body": "d6999ecf588c1b22cc4e374098e517511c5cbc19fefbd8ba8a9478685af0491a",
+          "main_code": "1b1e129ad662f7a70cea0c38749baabcf58d9cb8dd0495e79cb23746530d7205",
+          "main_face": "5fc2308e19916682df139d4608cdad151f191566ed45a1dd9a9778165c6b6d35",
+          "main_facts": "50d3a8144d138a7603a0e258d735c15ab286fc9283fc98af1574d60051dc7939",
+          "main_ranges": "ebfe8c80fd76676d8cb5fb066a66d8542f17a475813eee3401102922f1e55e3c",
+          "main_shape": "684713057f53af1b50f92cd30b5211664df43ee2ac15ed7c1ae95ee39497dfd1",
+          "program": "ad441b6e1b790705944ead14bbad892c0267b217dda377a6460e82f2d3613214",
+          "vocab_digits": "57fe1cbe1a0213461fe1a8dca152d08fb1a5ec08d04a0ba7d3a800e93d131a27"
+        },
+        "source": "cac10f87387590ddc05e2ff6aa450b62a7fe05df71bd7399784f88087094f6e2"
+      },
+      "signedness": {
+        "code": "4a0400910a686a784005c05ac0035fd6",
+        "proofs": {
+          "main_body": "b7f9959e45154b36b9db96c32c1f1389db743b0a90f5cd10a64906aea99dce9e",
+          "main_code": "48cee3afab17141243feb486a9f898d997fc37af16c19bbadb77a813234de583",
+          "main_face": "43e3f02ae7d2de4824c626374ef3bd0107f310b7da558419cb54df24405e95bc",
+          "main_facts": "1bcfdef07e88923ab77ccdd4e023a8fee29df3a80e52e6b4b912c9ec9549ffcf",
+          "main_ranges": "69bb3d36576b63aa78c0c5e0bfdfda0c084f2f6dd36d4faea7222c75f30234ba",
+          "main_shape": "684713057f53af1b50f92cd30b5211664df43ee2ac15ed7c1ae95ee39497dfd1",
+          "program": "2a1ba7f78082dbd2984520c9a8180c8064ebff1e685bbcdc68ae125f1fd2276d",
+          "vocab_digits": "57fe1cbe1a0213461fe1a8dca152d08fb1a5ec08d04a0ba7d3a800e93d131a27"
+        },
+        "source": "6332793f297d6103b471b5fc44efc9df71749d45287daac48de545badd5dedc9"
+      },
+      "width": {
+        "code": "4a0400910a686ab84009c05ac0035fd6",
+        "proofs": {
+          "main_body": "3ae1f320cb2517a47bfc8d4a015e9efe876f525ea2b2d20898b8228c2a1e1f45",
+          "main_code": "a9891b73daa8b2bf4ef5f354f3c9ca01000a04f607afd19f2f98201691237c72",
+          "main_face": "34273757d40efb41e93ba64e89c14ca7fd52fa76ace3a32e887657d5202f729d",
+          "main_facts": "870b5c26a56f3f2b27389624a9d58c94a886be947ddd5354f4a2c33902641073",
+          "main_ranges": "18a12ffa836483f0f4607b596bd14bc9804ab35b1520b12a20891c3530cfd15f",
+          "main_shape": "fea8cff8ddfd02fc55e0ca2829ab23e862283dadab60490db87b08b264c97603",
+          "program": "6df049e9dfbb522aad0e54dbd1d25529a87d5df80a6af0412d01679292e352d0",
+          "vocab_digits": "57fe1cbe1a0213461fe1a8dca152d08fb1a5ec08d04a0ba7d3a800e93d131a27"
+        },
+        "source": "f93266d90d967391a89347945bc179a7681b59e41e6f2a2bbdecf966ff6332a3"
+      }
+    },
+    "elapsed_seconds": 51.667,
+    "exports": {
+      "samples_get_code": {
+        "checked_theorems": [
+          "pel_main_unique",
+          "program_i32",
+          "program_machine_code",
+          "program_read_code",
+          "program_read_window",
+          "program_sized"
+        ],
+        "function_sha256": "68e98ded538453b5c230eddeaa882d673c9728f82163af5813801010a3798688",
+        "inference_steps": 2489473,
+        "policy_sha256": "d347c7e3ed90574f80e22f02b70a485f76d9df6fdba8a4b3710c28c516dc55c3",
+        "proofs": 34,
+        "shared_model_proofs": 0,
+        "stack_bytes": 0,
+        "target": "pel-arm64-function-1",
+        "verified": true
+      },
+      "samples_get_delta": {
+        "checked_theorems": [
+          "pel_main_unique",
+          "program_i32",
+          "program_machine_code",
+          "program_read_code",
+          "program_read_window",
+          "program_sized"
+        ],
+        "function_sha256": "cc2226be444355d2478b55d382aaac526b2b9783d4bc724d82f5c02f43600a3c",
+        "inference_steps": 2461252,
+        "policy_sha256": "e3f8f2c4c0439f8c51dde3d468d70abadbd99ea47ee5e3e0325fe5444065975d",
+        "proofs": 33,
+        "shared_model_proofs": 23,
+        "stack_bytes": 0,
+        "target": "pel-arm64-function-1",
+        "verified": true
+      },
+      "samples_get_shift": {
+        "checked_theorems": [
+          "pel_main_unique",
+          "program_i32",
+          "program_machine_code",
+          "program_read_code",
+          "program_read_window",
+          "program_sized"
+        ],
+        "function_sha256": "47540abc6cf8b4ef3227938bdcd8e9ad33a733183f6657c2691ff34977d3dc54",
+        "inference_steps": 2461667,
+        "policy_sha256": "3c82bfae814c8dedd3056d5f6852899372c056be427ae549b08a0daf25be1802",
+        "proofs": 33,
+        "shared_model_proofs": 23,
+        "stack_bytes": 0,
+        "target": "pel-arm64-function-1",
+        "verified": true
+      },
+      "samples_get_temp": {
+        "checked_theorems": [
+          "pel_main_unique",
+          "program_i32",
+          "program_machine_code",
+          "program_read_code",
+          "program_read_window",
+          "program_sized"
+        ],
+        "function_sha256": "06af21f6a1691663b2a6c5df2d122c9cb92214d618ca18026e741f50e5b8ca01",
+        "inference_steps": 2494504,
+        "policy_sha256": "304295a59a9cd76a2a2f1df3c9673810b478b1c664ca9e6f9eab63300f1df2cf",
+        "proofs": 36,
+        "shared_model_proofs": 23,
+        "stack_bytes": 0,
+        "target": "pel-arm64-function-1",
+        "verified": true
+      },
+      "samples_get_tick": {
+        "checked_theorems": [
+          "pel_main_unique",
+          "program_i32",
+          "program_machine_code",
+          "program_read_code",
+          "program_read_window",
+          "program_sized"
+        ],
+        "function_sha256": "d5fd4533c4f746458fa2f9f8d0f1dabf305ba3bc7b4977418df8520f5dc48fbf",
+        "inference_steps": 2464961,
+        "policy_sha256": "0f2409651670bc4b2f0e47fa5e68d502bab9055724ffbf14b2f0479fcf4e9bb6",
+        "proofs": 33,
+        "shared_model_proofs": 23,
+        "stack_bytes": 0,
+        "target": "pel-arm64-function-1",
+        "verified": true
+      },
+      "samples_get_value": {
+        "checked_theorems": [
+          "pel_main_unique",
+          "program_i32",
+          "program_machine_code",
+          "program_read_code",
+          "program_read_window",
+          "program_sized"
+        ],
+        "function_sha256": "b2f7dd127293ff5d89be44ff288204f5965a532ebba597c50a008b63e2094fd8",
+        "inference_steps": 2497676,
+        "policy_sha256": "34e1e0b16b92f979a688e8350c0480245a70b81274a15737ac54a9ae0574ac06",
+        "proofs": 34,
+        "shared_model_proofs": 23,
+        "stack_bytes": 0,
+        "target": "pel-arm64-function-1",
+        "verified": true
+      },
+      "samples_set_code": {
+        "checked_theorems": [
+          "pel_main_unique",
+          "pel_main_unique_data",
+          "program_i32",
+          "program_machine_code",
+          "program_read_code",
+          "program_read_window",
+          "program_sized"
+        ],
+        "function_sha256": "fe94969adb34088a68a463e712f2ff3da1cf9028e7100b419be53ea619a15dcf",
+        "inference_steps": 2400783,
+        "policy_sha256": "8a914da64a8004f08507354bcf465f681f3d2ff7c8ed63b203873756bba02521",
+        "proofs": 31,
+        "shared_model_proofs": 23,
+        "stack_bytes": 0,
+        "target": "pel-arm64-function-1",
+        "verified": true
+      },
+      "samples_set_delta": {
+        "checked_theorems": [
+          "pel_main_unique",
+          "pel_main_unique_data",
+          "program_i32",
+          "program_machine_code",
+          "program_read_code",
+          "program_read_window",
+          "program_sized"
+        ],
+        "function_sha256": "61622fd00df3dd74a737ce71144f3a6af77a3cb2c34b9dfa101de8570e5c2305",
+        "inference_steps": 2542803,
+        "policy_sha256": "274897451fca39e1cdee80cc911ad97b46e54367049446015a8805ded4b40712",
+        "proofs": 36,
+        "shared_model_proofs": 23,
+        "stack_bytes": 0,
+        "target": "pel-arm64-function-1",
+        "verified": true
+      },
+      "samples_set_shift": {
+        "checked_theorems": [
+          "pel_main_unique",
+          "pel_main_unique_data",
+          "program_i32",
+          "program_machine_code",
+          "program_read_code",
+          "program_read_window",
+          "program_sized"
+        ],
+        "function_sha256": "444d3265d324dbf3d3221d10fb4d83a934a887c559ada64f15289e8ce56f60bd",
+        "inference_steps": 2543479,
+        "policy_sha256": "fda8cea7a758aeebef66abdcddb15006f58855a1769ae80969ddc91a7670317f",
+        "proofs": 36,
+        "shared_model_proofs": 23,
+        "stack_bytes": 0,
+        "target": "pel-arm64-function-1",
+        "verified": true
+      },
+      "samples_set_temp": {
+        "checked_theorems": [
+          "pel_main_unique",
+          "pel_main_unique_data",
+          "program_i32",
+          "program_machine_code",
+          "program_read_code",
+          "program_read_window",
+          "program_sized"
+        ],
+        "function_sha256": "aefb1f655e6b066fcd89584eaf34a4257433a0e58fee488ceb6e155de76bc118",
+        "inference_steps": 2533710,
+        "policy_sha256": "94044db7595073087cdaa18fb11292b2de2a4a662973555992c924efbb9b758b",
+        "proofs": 36,
+        "shared_model_proofs": 23,
+        "stack_bytes": 0,
+        "target": "pel-arm64-function-1",
+        "verified": true
+      },
+      "samples_set_tick": {
+        "checked_theorems": [
+          "pel_main_unique",
+          "pel_main_unique_data",
+          "program_i32",
+          "program_machine_code",
+          "program_read_code",
+          "program_read_window",
+          "program_sized"
+        ],
+        "function_sha256": "1c98bdb456fbbaecc602b81776c8ca18340251018b8006a54860761d36af8c80",
+        "inference_steps": 2545951,
+        "policy_sha256": "c330097083fb5d39d157596740727171dd8e933b210f72f5f6dffb757e5d0891",
+        "proofs": 36,
+        "shared_model_proofs": 23,
+        "stack_bytes": 0,
+        "target": "pel-arm64-function-1",
+        "verified": true
+      },
+      "samples_set_value": {
+        "checked_theorems": [
+          "pel_main_unique",
+          "pel_main_unique_data",
+          "program_i32",
+          "program_machine_code",
+          "program_read_code",
+          "program_read_window",
+          "program_sized"
+        ],
+        "function_sha256": "4773e2de0fa9fefabcf6a5d47ed2b31e1d648d5f66fa5bfec4d8cf967fc80cae",
+        "inference_steps": 2539270,
+        "policy_sha256": "00823445751bec870898158767ca963af20e4cbeeea5edb2ebaceb9fdd85d6e5",
+        "proofs": 36,
+        "shared_model_proofs": 23,
+        "stack_bytes": 0,
+        "target": "pel-arm64-function-1",
+        "verified": true
+      },
+      "samples_wrap_code": {
+        "checked_theorems": [
+          "pel_main_unique",
+          "pel_main_unique_data",
+          "program_i32",
+          "program_machine_code",
+          "program_read_code",
+          "program_read_window",
+          "program_sized"
+        ],
+        "function_sha256": "fe94969adb34088a68a463e712f2ff3da1cf9028e7100b419be53ea619a15dcf",
+        "inference_steps": 2401148,
+        "policy_sha256": "b642ad998b0b43f7c46e67ac80975e8c70770e0474ad64c8c01e90654e9d43e2",
+        "proofs": 31,
+        "shared_model_proofs": 23,
+        "stack_bytes": 0,
+        "target": "pel-arm64-function-1",
+        "verified": true
+      },
+      "samples_wrap_temp": {
+        "checked_theorems": [
+          "pel_main_unique",
+          "pel_main_unique_data",
+          "program_i32",
+          "program_machine_code",
+          "program_read_code",
+          "program_read_window",
+          "program_sized"
+        ],
+        "function_sha256": "aefb1f655e6b066fcd89584eaf34a4257433a0e58fee488ceb6e155de76bc118",
+        "inference_steps": 2535069,
+        "policy_sha256": "96b608c7931191eaf715a158d0cafbb9ee7c179159e9529ddb79d578584e0162",
+        "proofs": 36,
+        "shared_model_proofs": 23,
+        "stack_bytes": 0,
+        "target": "pel-arm64-function-1",
+        "verified": true
+      }
+    },
+    "functions": {
+      "samples_get_code": {
+        "bodies": {
+          "main_body": 466946
+        },
+        "bytes": 12,
+        "proofs": {
+          "main_body": "14c79b9ae1adb221d5eb791a4811c81c7bdd64288362178fb6ad35fa309e185e",
+          "main_code": "2cc1f9b437454a4dc9650e3eaf8a8fab956e79f4fd2eb472ed51070481e94ec0",
+          "main_face": "0689a5c3ea297979c073d798860ad2b32721955d670cf7e2ccdb00d03ce0d4b9",
+          "main_facts": "5d84cf0aaa085776da8a5780d5f338183c83688e2bb3c82fa0d28d2ff5fd0211",
+          "main_ranges": "d02f309f536e92f708bf44b67b52c03927e80015c707b6d4e8595b998e5386ff",
+          "main_shape": "247028d586897b5eb42af1fa1ac7fab43facacaa763d7d757ca95ff623613995",
+          "program": "c629a8970b6e657ebe7b4d2a53875e7dc96747dd01292913b296528efac03ff2",
+          "vocab_digits": "57fe1cbe1a0213461fe1a8dca152d08fb1a5ec08d04a0ba7d3a800e93d131a27"
+        }
+      },
+      "samples_get_delta": {
+        "bodies": {
+          "main_body": 462510
+        },
+        "bytes": 12,
+        "proofs": {
+          "main_body": "07a5aa06bf09c11e31920dcf4b595bca770998ed8ff6b6dfda1c73650f7f947f",
+          "main_code": "acb410b0eadca16248f966a39fd3479253de4c0f0f6b13a4454604377706e3ae",
+          "main_face": "d3d11f64b109806082cae0fa0b11eb5b9c48f74bba926cb82c1e9e9a303e1b98",
+          "main_facts": "765a84c1137e160047bc5e26521339bd725123192399c8056fe41c86c4e86e4c",
+          "main_ranges": "3a6e5d83929108983b36d006943db6bc7a3e48f243ee839030d5b4558479ddc8",
+          "main_shape": "0ff6f392297ccf4a7e6817473d0d16b0d3b121fdcc84cde6dbf0824ba0437baf",
+          "program": "2c571318a0d6278ede5cb487cd091f709f62aac94e72455ebddf4befb7675baa",
+          "vocab_digits": "57fe1cbe1a0213461fe1a8dca152d08fb1a5ec08d04a0ba7d3a800e93d131a27"
+        }
+      },
+      "samples_get_shift": {
+        "bodies": {
+          "main_body": 483530
+        },
+        "bytes": 16,
+        "proofs": {
+          "main_body": "9cb76882fd6817887c0ce13896862d118a701ee673675083173a9bf6f9e05757",
+          "main_code": "329ab11eaa50c03205e0dd8dd47fcc24c48ff25f6341117146c0cc9bc9a080f0",
+          "main_face": "e5cdf1020213d1407e5a7d6a81a9143c11c662c280abf8e3497217d7e4189485",
+          "main_facts": "009b22907c7929c981a0cd2efeed6b8564e63283dd7e5ce7eeac3e738caef3bb",
+          "main_ranges": "e8369f4c8da442d20d2510e3e66a50b24e6983d145f4e2b13192c61fd46cad22",
+          "main_shape": "e4879fc8b69b3d783b19d5c963df1a382b95501d3ba44215294e3a2bd3b73384",
+          "program": "7d59471ef9f866c5dbd6cbfd82b2e9c0184bf7bb46fcfa95972c842406239fc5",
+          "vocab_digits": "57fe1cbe1a0213461fe1a8dca152d08fb1a5ec08d04a0ba7d3a800e93d131a27"
+        }
+      },
+      "samples_get_temp": {
+        "bodies": {
+          "main_body": 537868
+        },
+        "bytes": 20,
+        "proofs": {
+          "main_body": "d6999ecf588c1b22cc4e374098e517511c5cbc19fefbd8ba8a9478685af0491a",
+          "main_code": "1b1e129ad662f7a70cea0c38749baabcf58d9cb8dd0495e79cb23746530d7205",
+          "main_face": "5fc2308e19916682df139d4608cdad151f191566ed45a1dd9a9778165c6b6d35",
+          "main_facts": "50d3a8144d138a7603a0e258d735c15ab286fc9283fc98af1574d60051dc7939",
+          "main_ranges": "ebfe8c80fd76676d8cb5fb066a66d8542f17a475813eee3401102922f1e55e3c",
+          "main_shape": "684713057f53af1b50f92cd30b5211664df43ee2ac15ed7c1ae95ee39497dfd1",
+          "program": "ad441b6e1b790705944ead14bbad892c0267b217dda377a6460e82f2d3613214",
+          "vocab_digits": "57fe1cbe1a0213461fe1a8dca152d08fb1a5ec08d04a0ba7d3a800e93d131a27"
+        }
+      },
+      "samples_get_tick": {
+        "bodies": {
+          "main_body": 551862
+        },
+        "bytes": 24,
+        "proofs": {
+          "main_body": "6d5f2c9e0bb7dfc3a991622c32f8de0bf84681010cf4f3f642e8d607c43ffb59",
+          "main_code": "28cd2811fbda29a7cd9e30b6f08b9c12347ed23c09f6a24ed77eb71244269de4",
+          "main_face": "7908fea1f0081795b66c894362f73160adb57e8dffeeca1719c2deb2e4c5339e",
+          "main_facts": "e741e5a389836000a0afdb989da20be6178c7d6b7c68b9dfda7a46a2428b47e5",
+          "main_ranges": "9deda1caa512831d225f0933be5df31c75edf3ea024963d333a88ba0bfa92b8c",
+          "main_shape": "d464117e5ec394e755f1cf94d744a2c23f31415169327cb222bdbb1cf22c616a",
+          "program": "4024630a5ce752b165bc27f882b2bf60d4485ecaa6262a3afbf5629761753f7a",
+          "vocab_digits": "57fe1cbe1a0213461fe1a8dca152d08fb1a5ec08d04a0ba7d3a800e93d131a27"
+        }
+      },
+      "samples_get_value": {
+        "bodies": {
+          "main_body": 658522
+        },
+        "bytes": 32,
+        "proofs": {
+          "main_body": "9d2746c257cb89cf309ef2b198272b2d0bb5935e74dfb9afa7a3d410193e050b",
+          "main_code": "c8d1d7cab9157759d9f77c2129d94c3cf6e86dbc1a88a9cf2a061086a07002ab",
+          "main_face": "abd7401c6fdbc252f890c2bae340bd87913cc976a03fee7c564bbd5e92a02300",
+          "main_facts": "fb3d2f2a5d08dc52ce2dcba9af57d0c3475bde2625f4f0eb7b042a6537729ac1",
+          "main_ranges": "a692e176ba974b53f9378671ab6fdc4193895f0f1de2474008477c88a65b2744",
+          "main_shape": "c49964ea346659f2d40b9ca83bad5815d3979d63b050df70d273c175dffcd0a1",
+          "program": "973453b18a60539a9d6f66889ac2f2c7bc9fe0805334c76b5d0df4a1c2487040",
+          "vocab_digits": "57fe1cbe1a0213461fe1a8dca152d08fb1a5ec08d04a0ba7d3a800e93d131a27"
+        }
+      },
+      "samples_set_code": {
+        "bodies": {
+          "main_body": 404640
+        },
+        "bytes": 16,
+        "proofs": {
+          "main_body": "85c4f3b19753f2745a176447b01267873d6cd8e593d0801a19c80719b82d5e7f",
+          "main_code": "56a53078db624f672ad1891f71e6fe65c0fcaef5c8f53b0113c5fb0669c312aa",
+          "main_face": "536e934b259484453664364d9dc9ab6f4f76e49b14369b2866cc3ede2c6174c8",
+          "main_facts": "a196d2372a72f908118b3fc10f12dab7a0c8113f3df34d51d87722cc7c85a042",
+          "main_ranges": "507beaa6b16ce9aad07a553fb7ef648b0eefb449b858d93810400e82abbe333c",
+          "main_shape": "b531e1e46e8d871266cceac0141ff600bcc10a14007550bb89440be2af1574e4",
+          "program": "83abbe18ebbd2897d3489109faab569437694f0a2f4bcf3b3798528caa056896",
+          "vocab_digits": "57fe1cbe1a0213461fe1a8dca152d08fb1a5ec08d04a0ba7d3a800e93d131a27"
+        }
+      },
+      "samples_set_delta": {
+        "bodies": {
+          "main_body": 710556
+        },
+        "bytes": 16,
+        "proofs": {
+          "main_body": "b790f1ac8b50c9d22aa4cccda7f211bbad91e47ba82a3b81c89072418120ed4c",
+          "main_code": "8959d0b2a599db7b9f6041ac64783ad4c8922f2a59e62985b6873124d8b2d152",
+          "main_face": "98a5cfa251ac07bbd3e5502be7eca1be6ac958420f7a669b518b381498fa4876",
+          "main_facts": "336cceba384ee6b5f5fb4e4e08aee568e0de1d6afcc37a222b863eb96cbc2381",
+          "main_ranges": "f14ee2d4d2e1a04efd1f0237fa24ffc7d870f611035c2e585961d028ae2e0049",
+          "main_shape": "b531e1e46e8d871266cceac0141ff600bcc10a14007550bb89440be2af1574e4",
+          "program": "f7769c5499f5fcdb5fb0edb4336bec9f1b2abdcee7700837d2286138146aca22",
+          "vocab_digits": "57fe1cbe1a0213461fe1a8dca152d08fb1a5ec08d04a0ba7d3a800e93d131a27"
+        }
+      },
+      "samples_set_shift": {
+        "bodies": {
+          "main_body": 733651
+        },
+        "bytes": 20,
+        "proofs": {
+          "main_body": "d67225edf527d2e382d304b902ff2590c44f847d540874ee63b87d4aefe260aa",
+          "main_code": "c6b80eb10f72cb4e13bdfc53b4d96237c476d41f5804e7973db5da41697f8863",
+          "main_face": "57b91c0ef536928365b12b436bab02c45b60dfb582a4fa02177fae5ab8cdc863",
+          "main_facts": "b993ac0a8981a8aa71adc97f77bcf0e051779a4e07e2419acd3590dcd21d3e6c",
+          "main_ranges": "4895499aca69d688b8a64bb0565a730f7e7924a59471888358dc43ebf8d17774",
+          "main_shape": "b531e1e46e8d871266cceac0141ff600bcc10a14007550bb89440be2af1574e4",
+          "program": "6e5374417265fa712afc286cf3e7a0085043c1c1e6821b3a049c5eb45f0276c3",
+          "vocab_digits": "57fe1cbe1a0213461fe1a8dca152d08fb1a5ec08d04a0ba7d3a800e93d131a27"
+        }
+      },
+      "samples_set_temp": {
+        "bodies": {
+          "main_body": 501461
+        },
+        "bytes": 20,
+        "proofs": {
+          "main_body": "d36db797af9bfc4c5d72c230a0745baec111b4c5c1389893fb508855689ff4bc",
+          "main_code": "7e3159a343122e934de13316873aec12ab2bfb0cc795ec31057c2b6c0cd4c20d",
+          "main_face": "440edccce5951d98ce6f6d63429ecc68cdb9e4cd1064e7f252a943eb417e4f8a",
+          "main_facts": "dbad0e4aae30feae465bb66e147f5e412bf8d5a74b23150a96c99e7719c7a798",
+          "main_ranges": "f0f091a9d3b2590d46a1af8ea32e7619e17048dfe5071fede94273733f3281d2",
+          "main_shape": "b531e1e46e8d871266cceac0141ff600bcc10a14007550bb89440be2af1574e4",
+          "program": "f07140a87f83d37cc14a2f0c5abc75f0d461aa40c34da9c74c383bcf50b162f0",
+          "vocab_digits": "57fe1cbe1a0213461fe1a8dca152d08fb1a5ec08d04a0ba7d3a800e93d131a27"
+        }
+      },
+      "samples_set_tick": {
+        "bodies": {
+          "main_body": 793692
+        },
+        "bytes": 28,
+        "proofs": {
+          "main_body": "f8f4c9a0d6a8b4c6d87db1475fdc63c6e6181755dea53f5c29edf03d2e9cd6bf",
+          "main_code": "a5c82176b9b6a7d60f6937111213959c46a742527439026bc484253368ad7d11",
+          "main_face": "484f67f7b84bae797920fcfea522f5f10795f8fe0b8034cdaed33b94f1eba15d",
+          "main_facts": "344293f482f492edacc66709b9b9580bfef5cf78609b04133eb399256bbb7597",
+          "main_ranges": "b97aab607631cb5040e5dd88b24736880d0c2642975a38ac899801bb2067ef4d",
+          "main_shape": "be93d9ef365c72554742e18474fdfed6e2b5af4cde3f12f76884e59ba88b91e7",
+          "program": "8188065aeb6ad84b68e56a7ddb47f3ffe26007cf207422d937fe59b9d5762262",
+          "vocab_digits": "57fe1cbe1a0213461fe1a8dca152d08fb1a5ec08d04a0ba7d3a800e93d131a27"
+        }
+      },
+      "samples_set_value": {
+        "bodies": {
+          "main_body": 627326
+        },
+        "bytes": 36,
+        "proofs": {
+          "main_body": "1ad51a9a12fdba5fe3c7d3cbe979282f36645e8d14c2217ca06462475d98d65a",
+          "main_code": "930e587b52c6ababae7c85796a9f54e5ec227e8bfccab49ee0e22b256da46e25",
+          "main_face": "55ce95ba51efc58eb37deeac0254a8bf19ebd1c6733646bb0d384611ab567725",
+          "main_facts": "e980dfce1a291f07d9240cc52a53771b966f0636035ce7772633d22be95453e7",
+          "main_ranges": "f1a08f799d802c6c09a487c56968eb7919c934364c23c2f97b2d311096b2454c",
+          "main_shape": "e85a1ffb7b4399430e26bac9016f611571f8e8418a605b040183224973db8d6d",
+          "program": "9d113129f78036c4791c720bfd08f17247211dbffdfb59ecad6216f21e83aa0e",
+          "vocab_digits": "57fe1cbe1a0213461fe1a8dca152d08fb1a5ec08d04a0ba7d3a800e93d131a27"
+        }
+      },
+      "samples_wrap_code": {
+        "bodies": {
+          "main_body": 414046
+        },
+        "bytes": 16,
+        "proofs": {
+          "main_body": "3ddd85dec7de8e378e713cfd6ebf75f269e349b6ff229ca25a3c795d693b1ac9",
+          "main_code": "fc319a7b85382f192aefbf5ec9994791a5197ce258430ceec12aa7522181db55",
+          "main_face": "fd015dce70abcca8e8019cf2b556dd20d5fde7e5dcf20243b23869bbb5feca84",
+          "main_facts": "f2f503b1d1024da3d045163abdf7477572dcb1f9fcb4805e2ab12a94a5b1ec3d",
+          "main_ranges": "15e6de61f383f69ba7c77c994fdf09235f4b709384ff6afd9ab1ff5489ec5c67",
+          "main_shape": "b531e1e46e8d871266cceac0141ff600bcc10a14007550bb89440be2af1574e4",
+          "program": "70c8ef3b4e536ed80e51e053cef0ab5b6a8b19744741fe59a55ae6e7d1d2253d",
+          "vocab_digits": "57fe1cbe1a0213461fe1a8dca152d08fb1a5ec08d04a0ba7d3a800e93d131a27"
+        }
+      },
+      "samples_wrap_temp": {
+        "bodies": {
+          "main_body": 534771
+        },
+        "bytes": 20,
+        "proofs": {
+          "main_body": "31dba3a4cde5ca138097074d8aa1dd19e26d2c1b1eb6894105cec96420315469",
+          "main_code": "64325b0fdf667c6eba437d50527d3e0bb48899963627083e2ad7e3a715586124",
+          "main_face": "764a9848ed1af187617ed0bc0f6ae8ececa553699535c18464c9bd65f78254de",
+          "main_facts": "b3e1284e734d304cfe6b7a3c1dc450582dc27225284cd07913efe936cb896081",
+          "main_ranges": "bb3bdb4db35c68587fd839e2ef326407291ad0a2a997f97201307cc08bcebde4",
+          "main_shape": "b531e1e46e8d871266cceac0141ff600bcc10a14007550bb89440be2af1574e4",
+          "program": "44739972cd6091c5f76ec73905177c673aa82ec80288d7f909cc10e51fb55e30",
+          "vocab_digits": "57fe1cbe1a0213461fe1a8dca152d08fb1a5ec08d04a0ba7d3a800e93d131a27"
+        }
+      }
+    },
+    "imports": {
+      "samples_get_code": [
+        "signedreads",
+        "windowsteps"
+      ],
+      "samples_get_delta": [
+        "windowsteps"
+      ],
+      "samples_get_shift": [
+        "windowsteps"
+      ],
+      "samples_get_temp": [
+        "narrowguard",
+        "windowsteps"
+      ],
+      "samples_get_tick": [
+        "windowsteps"
+      ],
+      "samples_get_value": [
+        "signedreads",
+        "windowsteps"
+      ],
+      "samples_set_code": [],
+      "samples_set_delta": [
+        "writesteps"
+      ],
+      "samples_set_shift": [
+        "writesteps"
+      ],
+      "samples_set_temp": [
+        "writesteps"
+      ],
+      "samples_set_tick": [
+        "writesteps"
+      ],
+      "samples_set_value": [
+        "writesteps"
+      ],
+      "samples_wrap_code": [],
+      "samples_wrap_temp": [
+        "writesteps"
+      ]
+    },
+    "independent": "checked: 145 traces, 3187032 inferences, 106441990 bytes by check.go; 145 traces, 3187032 inferences, 106441990 bytes by check.py; unchecked: 0",
+    "invalid": {
+      "above-byte": "e6a24a8fc84478d751fe02b4fd338f10cf2acbb7908e7a469e1130f73bd04e3b",
+      "above-half": "d8ccc9a2066d9834f2405baf346e1fb8205991b5c5f2d4af84173f69a9758f17",
+      "adjacent": "7968c84a31e9610d9042c594c4d8c1c01ac6e87efff64f5c70c44871e52b6e1e",
+      "align": "cd0ac7c7a1691ad372cc5269d7cf4ca00a1c0747eccf79ac3979eca003e39fcc",
+      "below-byte": "0345c4525ba509b097162d4fa3757799be34de708de799ed02aafd77e5784791",
+      "below-half": "230f6a6f149c2924504e478d095b855328ee8945ef6665272c85bac614556e54",
+      "column": "fcc10079ec3f2fa8942b5c689bbc4042b27f1c4bb512d1baa886124ef2cf1817",
+      "read": "a3c2199bac493098d3abe9901d6681a04cb3e479a4070168b6e14c779415f4cd",
+      "row": "1af35d0bc95f5e180fc68f4c2f150a3057e5a67c50c26145c4b066009433160e",
+      "signed-base": "65b092aa7e56800dbdd87111ded0642dadc2281b3ec688c2c375f644a6170f99",
+      "signed-index": "e655076aa0ccdc4bbad482e2a6b19cea1ad463616474cc0906fdd1485168b43c",
+      "tail": "f079e12c426dfe93cab38e4da793a4c7d4e4b48c8bbb2439149c8e940ee4d4a6",
+      "unsigned": "b88ecea29a6fcefd270d90aaaf1336a13da377457beffa1d8168fc49ec19c7c5",
+      "upper-bits": "2621d19ba60d937d572c3d0039e0b87cc3e994823dfa8f2f67533573f697361c",
+      "width": "e073d46f04e5222e74709c7dd2d85bd4083697040d16aa84240e0d695ba06f5c"
+    },
+    "layout": {
+      "layouts": [
+        {
+          "align": 4,
+          "fields": [
+            {
+              "bytes": 1,
+              "count": null,
+              "name": "revision",
+              "offset": 0,
+              "order": "byte",
+              "stride": 1,
+              "type": "u8"
+            },
+            {
+              "bytes": 24,
+              "count": 2,
+              "name": "readings",
+              "offset": 4,
+              "order": "layout",
+              "stride": 12,
+              "type": "Sensor"
+            }
+          ],
+          "name": "Batch",
+          "packed": false,
+          "size": 28
+        },
+        {
+          "align": 1,
+          "fields": [
+            {
+              "bytes": 1,
+              "count": null,
+              "name": "tag",
+              "offset": 0,
+              "order": "byte",
+              "stride": 1,
+              "type": "u8"
+            },
+            {
+              "bytes": 2,
+              "count": null,
+              "name": "temp",
+              "offset": 1,
+              "order": "big",
+              "stride": 2,
+              "type": "i16be"
+            },
+            {
+              "bytes": 4,
+              "count": null,
+              "name": "delta",
+              "offset": 3,
+              "order": "little",
+              "stride": 4,
+              "type": "i32le"
+            },
+            {
+              "bytes": 1,
+              "count": null,
+              "name": "code",
+              "offset": 7,
+              "order": "byte",
+              "stride": 1,
+              "type": "i8"
+            },
+            {
+              "bytes": 4,
+              "count": null,
+              "name": "shift",
+              "offset": 8,
+              "order": "big",
+              "stride": 4,
+              "type": "i32be"
+            },
+            {
+              "bytes": 1,
+              "count": null,
+              "name": "tail",
+              "offset": 12,
+              "order": "byte",
+              "stride": 1,
+              "type": "u8"
+            }
+          ],
+          "name": "Sample",
+          "packed": true,
+          "size": 13
+        },
+        {
+          "align": 4,
+          "fields": [
+            {
+              "bytes": 1,
+              "count": null,
+              "name": "kind",
+              "offset": 0,
+              "order": "byte",
+              "stride": 1,
+              "type": "u8"
+            },
+            {
+              "bytes": 6,
+              "count": 3,
+              "name": "values",
+              "offset": 2,
+              "order": "little",
+              "stride": 2,
+              "type": "i16"
+            },
+            {
+              "bytes": 4,
+              "count": null,
+              "name": "tick",
+              "offset": 8,
+              "order": "little",
+              "stride": 4,
+              "type": "i32"
+            }
+          ],
+          "name": "Sensor",
+          "packed": false,
+          "size": 12
+        }
+      ],
+      "schema": "pel-layout-1"
+    },
+    "linked": [
+      {
+        "platform": "macos-arm64",
+        "sha256": "374e0ed00fb808d868b02bb3325fcfb55604612ee68cd43f504ccfd53b83b71e"
+      },
+      {
+        "platform": "macos-arm64",
+        "sha256": "96540f95a64ac2d5e93a71d0f2b810eaf5426081aeacfaa721cd91c5912312c4"
+      },
+      {
+        "platform": "linux-arm64",
+        "sha256": "d05f901bce77a9952bd27e40237af27fb24817b1f03ff233ddb0c2a39c6ed219"
+      },
+      {
+        "platform": "linux-arm64",
+        "sha256": "124bf377c6c254b58cd8d071679fb1bb7749dd5f7cecefc82c8c730becbb331d"
+      }
+    ],
+    "original": {
+      "samples_get_code": {
+        "closed": [
+          "lemma pel_main_bound_read_0_1_af61f8dcc17e17ef07749555206e7cdb185fe84723cbd863afd80253704bec6b 0 88"
+        ],
+        "exports": [
+          "fact pel_main_bound_read_0_1_af61f8dcc17e17ef07749555206e7cdb185fe84723cbd863afd80253704bec6b false 88"
+        ],
+        "face": "define pel_main_requires (s_data:seq) (v_at:num) =\n  ((v_at + 13) <= (sq_len s_data));\n\ndefine pel_main_ensures (s_data:seq) (v_at:num) (v_r:num) =\n  ((MOD ((MOD v_r 4294967296) + 2147483648) 4294967296) = ((MOD ((MOD ((sq_at s_data) (v_at + 7)) 256) + 128) 256) + 2147483520)) /\\ (v_r < 4294967296);\n\ndefine pel_main_writes = \\r p. owned (UPDATE (\\y. Dead) 0 Shared) (lens r) r p;\n\ndefine pel_main_call (s_data:seq) (v_at:num) (Q:num -> bool) =\n  contract (pel_main_requires s_data v_at) (\\v. pel_main_ensures s_data v_at v) Q;\n\ndefine pel_main_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (Q:num -> (num -> num) -> bool) =\n  ?s_data. sq_len s_data = r 1 /\\ reads U h (r 0) (r 1) (sq_at s_data) /\\ r 1 < 9223372036854775808 /\\\n    pel_main_call s_data (r 2) (\\v. !h1. Q v h1);\n\ntheorem pel_main_spec_grows: grows pel_main_spec\nproof\n  unfold [grows_def]; intro\n  have t \"pel_main_spec U V r h Q\" { assumption }; unfold_at t [pel_main_spec_def]\n  unfold [pel_main_spec_def]\n  exists \"s_data\"\n  conjs >> { assumption | { apply reads_grow \"U\" >> assumption } | { apply readq_grow \"U\" >> assumption } | { intro1; intro; auto } }\nqed\n\ntheorem pel_main_reads_only: !r q. ~pel_main_writes r q\nproof\n  intro1; intro1; unfold [pel_main_writes_def]; apply owned_none; apply no_unique_add; intro1; simp\nqed\n\n",
+        "proof": "d02f309f536e92f708bf44b67b52c03927e80015c707b6d4e8595b998e5386ff",
+        "script": "\ntheorem pel_main_bound_read_0_1_af61f8dcc17e17ef07749555206e7cdb185fe84723cbd863afd80253704bec6b: ! (s_data:seq) (v_at:num) (r:num -> num) (h:num -> num) j. pel_main_requires s_data v_at ==> r 1 = sq_len s_data ==> r 2 = v_at ==> j < 1 ==> (\\(r:num -> num) (h:num -> num) p. r 0 <= p /\\ p < r 0 + r 1 /\\ r 0 + (r 2 + 7) <= p /\\ p < r 0 + (r 2 + 8) /\\ r 2 + 13 <= r 1) r h (r 0 + (r 2 + 7) + j)\nproof\n  intro; have pre \"pel_main_requires s_data v_at\" { assumption }; unfold_at pre [pel_main_requires_def]; have reg1 \"r 1 = sq_len s_data\" { assumption }; have reg2 \"r 2 = v_at\" { assumption }; simp [reg1, reg2]; conjs >> arith\nqed\n"
+      },
+      "samples_get_delta": {
+        "closed": [
+          "lemma pel_main_bound_read_0_4_61f7df9eca8d49066e4cd758f20577adb9de9de776515a21739ef5f07ef25991 0 87"
+        ],
+        "exports": [
+          "fact pel_main_bound_read_0_4_61f7df9eca8d49066e4cd758f20577adb9de9de776515a21739ef5f07ef25991 false 87"
+        ],
+        "face": "define pel_main_requires (s_data:seq) (v_at:num) =\n  ((v_at + 13) <= (sq_len s_data));\n\ndefine pel_main_ensures (s_data:seq) (v_at:num) (v_r:num) =\n  ((MOD ((MOD v_r 4294967296) + 2147483648) 4294967296) = (MOD ((MOD ((((((((sq_at s_data) ((v_at + 3) + 3)) * 256) + ((sq_at s_data) ((v_at + 3) + 2))) * 256) + ((sq_at s_data) ((v_at + 3) + 1))) * 256) + ((sq_at s_data) (v_at + 3))) 4294967296) + 2147483648) 4294967296)) /\\ (v_r < 4294967296);\n\ndefine pel_main_writes = \\r p. owned (UPDATE (\\y. Dead) 0 Shared) (lens r) r p;\n\ndefine pel_main_call (s_data:seq) (v_at:num) (Q:num -> bool) =\n  contract (pel_main_requires s_data v_at) (\\v. pel_main_ensures s_data v_at v) Q;\n\ndefine pel_main_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (Q:num -> (num -> num) -> bool) =\n  ?s_data. sq_len s_data = r 1 /\\ reads U h (r 0) (r 1) (sq_at s_data) /\\ r 1 < 9223372036854775808 /\\\n    pel_main_call s_data (r 2) (\\v. !h1. Q v h1);\n\ntheorem pel_main_spec_grows: grows pel_main_spec\nproof\n  unfold [grows_def]; intro\n  have t \"pel_main_spec U V r h Q\" { assumption }; unfold_at t [pel_main_spec_def]\n  unfold [pel_main_spec_def]\n  exists \"s_data\"\n  conjs >> { assumption | { apply reads_grow \"U\" >> assumption } | { apply readq_grow \"U\" >> assumption } | { intro1; intro; auto } }\nqed\n\ntheorem pel_main_reads_only: !r q. ~pel_main_writes r q\nproof\n  intro1; intro1; unfold [pel_main_writes_def]; apply owned_none; apply no_unique_add; intro1; simp\nqed\n\n",
+        "proof": "3a6e5d83929108983b36d006943db6bc7a3e48f243ee839030d5b4558479ddc8",
+        "script": "\ntheorem pel_main_bound_read_0_4_61f7df9eca8d49066e4cd758f20577adb9de9de776515a21739ef5f07ef25991: ! (s_data:seq) (v_at:num) (r:num -> num) (h:num -> num) j. pel_main_requires s_data v_at ==> r 1 = sq_len s_data ==> r 2 = v_at ==> j < 4 ==> (\\(r:num -> num) (h:num -> num) p. r 0 <= p /\\ p < r 0 + r 1 /\\ r 0 + (r 2 + 3) <= p /\\ p < r 0 + (r 2 + 7) /\\ r 2 + 13 <= r 1) r h (r 0 + (r 2 + 3) + j)\nproof\n  intro; have pre \"pel_main_requires s_data v_at\" { assumption }; unfold_at pre [pel_main_requires_def]; have reg1 \"r 1 = sq_len s_data\" { assumption }; have reg2 \"r 2 = v_at\" { assumption }; simp [reg1, reg2]; conjs >> arith\nqed\n"
+      },
+      "samples_get_shift": {
+        "closed": [
+          "lemma pel_main_bound_read_0_4_ca903acecb1f3dd012775525fd75f39ecb1cab10b660e979c5f4eed9d19d6a71 0 88"
+        ],
+        "exports": [
+          "fact pel_main_bound_read_0_4_ca903acecb1f3dd012775525fd75f39ecb1cab10b660e979c5f4eed9d19d6a71 false 88"
+        ],
+        "face": "define pel_main_requires (s_data:seq) (v_at:num) =\n  ((v_at + 13) <= (sq_len s_data));\n\ndefine pel_main_ensures (s_data:seq) (v_at:num) (v_r:num) =\n  ((MOD ((MOD v_r 4294967296) + 2147483648) 4294967296) = (MOD ((MOD ((((((((sq_at s_data) (v_at + 8)) * 256) + ((sq_at s_data) ((v_at + 8) + 1))) * 256) + ((sq_at s_data) ((v_at + 8) + 2))) * 256) + ((sq_at s_data) ((v_at + 8) + 3))) 4294967296) + 2147483648) 4294967296)) /\\ (v_r < 4294967296);\n\ndefine pel_main_writes = \\r p. owned (UPDATE (\\y. Dead) 0 Shared) (lens r) r p;\n\ndefine pel_main_call (s_data:seq) (v_at:num) (Q:num -> bool) =\n  contract (pel_main_requires s_data v_at) (\\v. pel_main_ensures s_data v_at v) Q;\n\ndefine pel_main_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (Q:num -> (num -> num) -> bool) =\n  ?s_data. sq_len s_data = r 1 /\\ reads U h (r 0) (r 1) (sq_at s_data) /\\ r 1 < 9223372036854775808 /\\\n    pel_main_call s_data (r 2) (\\v. !h1. Q v h1);\n\ntheorem pel_main_spec_grows: grows pel_main_spec\nproof\n  unfold [grows_def]; intro\n  have t \"pel_main_spec U V r h Q\" { assumption }; unfold_at t [pel_main_spec_def]\n  unfold [pel_main_spec_def]\n  exists \"s_data\"\n  conjs >> { assumption | { apply reads_grow \"U\" >> assumption } | { apply readq_grow \"U\" >> assumption } | { intro1; intro; auto } }\nqed\n\ntheorem pel_main_reads_only: !r q. ~pel_main_writes r q\nproof\n  intro1; intro1; unfold [pel_main_writes_def]; apply owned_none; apply no_unique_add; intro1; simp\nqed\n\n",
+        "proof": "e8369f4c8da442d20d2510e3e66a50b24e6983d145f4e2b13192c61fd46cad22",
+        "script": "\ntheorem pel_main_bound_read_0_4_ca903acecb1f3dd012775525fd75f39ecb1cab10b660e979c5f4eed9d19d6a71: ! (s_data:seq) (v_at:num) (r:num -> num) (h:num -> num) j. pel_main_requires s_data v_at ==> r 1 = sq_len s_data ==> r 2 = v_at ==> j < 4 ==> (\\(r:num -> num) (h:num -> num) p. r 0 <= p /\\ p < r 0 + r 1 /\\ r 0 + (r 2 + 8) <= p /\\ p < r 0 + (r 2 + 12) /\\ r 2 + 13 <= r 1) r h (r 0 + (r 2 + 8) + j)\nproof\n  intro; have pre \"pel_main_requires s_data v_at\" { assumption }; unfold_at pre [pel_main_requires_def]; have reg1 \"r 1 = sq_len s_data\" { assumption }; have reg2 \"r 2 = v_at\" { assumption }; simp [reg1, reg2]; conjs >> arith\nqed\n"
+      },
+      "samples_get_temp": {
+        "closed": [
+          "lemma pel_main_bound_read_0_2_738bb0f8a3b4b347c397d9cdd803f75b7a075becbfc68c371644679e40eb31de 0 85"
+        ],
+        "exports": [
+          "fact pel_main_bound_read_0_2_738bb0f8a3b4b347c397d9cdd803f75b7a075becbfc68c371644679e40eb31de false 85"
+        ],
+        "face": "define pel_main_requires (s_data:seq) (v_at:num) =\n  ((v_at + 13) <= (sq_len s_data));\n\ndefine pel_main_ensures (s_data:seq) (v_at:num) (v_r:num) =\n  ((MOD ((MOD v_r 4294967296) + 2147483648) 4294967296) = ((MOD ((MOD ((((sq_at s_data) (v_at + 1)) * 256) + ((sq_at s_data) ((v_at + 1) + 1))) 65536) + 32768) 65536) + 2147450880)) /\\ (v_r < 4294967296);\n\ndefine pel_main_writes = \\r p. owned (UPDATE (\\y. Dead) 0 Shared) (lens r) r p;\n\ndefine pel_main_call (s_data:seq) (v_at:num) (Q:num -> bool) =\n  contract (pel_main_requires s_data v_at) (\\v. pel_main_ensures s_data v_at v) Q;\n\ndefine pel_main_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (Q:num -> (num -> num) -> bool) =\n  ?s_data. sq_len s_data = r 1 /\\ reads U h (r 0) (r 1) (sq_at s_data) /\\ r 1 < 9223372036854775808 /\\\n    pel_main_call s_data (r 2) (\\v. !h1. Q v h1);\n\ntheorem pel_main_spec_grows: grows pel_main_spec\nproof\n  unfold [grows_def]; intro\n  have t \"pel_main_spec U V r h Q\" { assumption }; unfold_at t [pel_main_spec_def]\n  unfold [pel_main_spec_def]\n  exists \"s_data\"\n  conjs >> { assumption | { apply reads_grow \"U\" >> assumption } | { apply readq_grow \"U\" >> assumption } | { intro1; intro; auto } }\nqed\n\ntheorem pel_main_reads_only: !r q. ~pel_main_writes r q\nproof\n  intro1; intro1; unfold [pel_main_writes_def]; apply owned_none; apply no_unique_add; intro1; simp\nqed\n\n",
+        "proof": "ebfe8c80fd76676d8cb5fb066a66d8542f17a475813eee3401102922f1e55e3c",
+        "script": "\ntheorem pel_main_bound_read_0_2_738bb0f8a3b4b347c397d9cdd803f75b7a075becbfc68c371644679e40eb31de: ! (s_data:seq) (v_at:num) (r:num -> num) (h:num -> num) j. pel_main_requires s_data v_at ==> r 1 = sq_len s_data ==> r 2 = v_at ==> j < 2 ==> (\\(r:num -> num) (h:num -> num) p. r 0 <= p /\\ p < r 0 + r 1 /\\ r 0 + (r 2 + 1) <= p /\\ p < r 0 + (r 2 + 3) /\\ r 2 + 13 <= r 1) r h (r 0 + (r 2 + 1) + j)\nproof\n  intro; have pre \"pel_main_requires s_data v_at\" { assumption }; unfold_at pre [pel_main_requires_def]; have reg1 \"r 1 = sq_len s_data\" { assumption }; have reg2 \"r 2 = v_at\" { assumption }; simp [reg1, reg2]; conjs >> arith\nqed\n"
+      },
+      "samples_get_tick": {
+        "closed": [
+          "lemma pel_main_bound_3_31c6137d467d9e42173a368a09ba26bc2780e6dcb08b30fc0c5eb45900f7cb17 0 23",
+          "lemma pel_main_bound_read_0_4_a055aab0afa9eb107dae1352fd95f34007fa010b33ecaf4581c61f8c1de95b82 0 116"
+        ],
+        "exports": [
+          "fact pel_main_bound_3_31c6137d467d9e42173a368a09ba26bc2780e6dcb08b30fc0c5eb45900f7cb17 false 23",
+          "fact pel_main_bound_read_0_4_a055aab0afa9eb107dae1352fd95f34007fa010b33ecaf4581c61f8c1de95b82 false 129"
+        ],
+        "face": "define pel_main_requires (s_data:seq) (v_at:num) (v_row:num) =\n  ((MOD v_at 4) = 0) /\\ ((v_at + 28) <= (sq_len s_data)) /\\ (v_row < 2);\n\ndefine pel_main_ensures (s_data:seq) (v_at:num) (v_row:num) (v_r:num) =\n  ((MOD ((MOD v_r 4294967296) + 2147483648) 4294967296) = (MOD ((MOD ((((((((sq_at s_data) (((v_at + (v_row * 12)) + 12) + 3)) * 256) + ((sq_at s_data) (((v_at + (v_row * 12)) + 12) + 2))) * 256) + ((sq_at s_data) (((v_at + (v_row * 12)) + 12) + 1))) * 256) + ((sq_at s_data) ((v_at + (v_row * 12)) + 12))) 4294967296) + 2147483648) 4294967296)) /\\ (v_r < 4294967296);\n\ndefine pel_main_writes = \\r p. owned (UPDATE (\\y. Dead) 0 Shared) (lens r) r p;\n\ndefine pel_main_call (s_data:seq) (v_at:num) (v_row:num) (Q:num -> bool) =\n  contract (pel_main_requires s_data v_at v_row) (\\v. pel_main_ensures s_data v_at v_row v) Q;\n\ndefine pel_main_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (Q:num -> (num -> num) -> bool) =\n  ?s_data. sq_len s_data = r 1 /\\ reads U h (r 0) (r 1) (sq_at s_data) /\\ r 1 < 9223372036854775808 /\\\n    pel_main_call s_data (r 2) (r 3) (\\v. !h1. Q v h1);\n\ntheorem pel_main_spec_grows: grows pel_main_spec\nproof\n  unfold [grows_def]; intro\n  have t \"pel_main_spec U V r h Q\" { assumption }; unfold_at t [pel_main_spec_def]\n  unfold [pel_main_spec_def]\n  exists \"s_data\"\n  conjs >> { assumption | { apply reads_grow \"U\" >> assumption } | { apply readq_grow \"U\" >> assumption } | { intro1; intro; auto } }\nqed\n\ntheorem pel_main_reads_only: !r q. ~pel_main_writes r q\nproof\n  intro1; intro1; unfold [pel_main_writes_def]; apply owned_none; apply no_unique_add; intro1; simp\nqed\n\n",
+        "proof": "9deda1caa512831d225f0933be5df31c75edf3ea024963d333a88ba0bfa92b8c",
+        "script": "\ntheorem pel_main_bound_3_31c6137d467d9e42173a368a09ba26bc2780e6dcb08b30fc0c5eb45900f7cb17: ! (s_data:seq) (v_at:num) (v_row:num). pel_main_requires s_data v_at v_row ==> v_row <= 1\nproof\n  intro; have pre \"pel_main_requires s_data v_at v_row\" { assumption }; unfold_at pre [pel_main_requires_def]; arith\nqed\n\ntheorem pel_main_bound_read_0_4_a055aab0afa9eb107dae1352fd95f34007fa010b33ecaf4581c61f8c1de95b82: ! (s_data:seq) (v_at:num) (v_row:num) (r:num -> num) (h:num -> num) j. pel_main_requires s_data v_at v_row ==> r 1 = sq_len s_data ==> r 2 = v_at ==> r 3 = v_row ==> j < 4 ==> (\\(r:num -> num) (h:num -> num) p. r 0 <= p /\\ p < r 0 + r 1 /\\ r 0 + (r 2 + 12 * r 3 + 12) <= p /\\ p < r 0 + (r 2 + 12 * r 3 + 16) /\\ r 2 + 28 <= r 1 /\\ MOD (r 2) 4 = 0 /\\ r 3 < 2) r h (r 0 + (r 2 + 12 * r 3 + 12) + j)\nproof\n  intro; have pre \"pel_main_requires s_data v_at v_row\" { assumption }; unfold_at pre [pel_main_requires_def]; have reg1 \"r 1 = sq_len s_data\" { assumption }; have reg2 \"r 2 = v_at\" { assumption }; have reg3 \"r 3 = v_row\" { assumption }; simp [reg1, reg2, reg3]; conjs >> arith\nqed\n"
+      },
+      "samples_get_value": {
+        "closed": [
+          "lemma pel_main_bound_4_dd9a23da1c12d1eafe501c20238b54babbbf72e61915830dd96cdc06a74909ac 0 29",
+          "lemma pel_main_bound_3_0c7dd0a7b46757c753eba5cfcd8137bfdea09ba836b3b458805b1dcc7971a55f 0 27",
+          "lemma pel_main_bound_read_0_2_8e266400b09944047ae2057f1b9f154e29a9b093a7a52f8151e8a0aa9dae5158 0 132"
+        ],
+        "exports": [
+          "fact pel_main_bound_4_dd9a23da1c12d1eafe501c20238b54babbbf72e61915830dd96cdc06a74909ac false 29",
+          "fact pel_main_bound_3_0c7dd0a7b46757c753eba5cfcd8137bfdea09ba836b3b458805b1dcc7971a55f false 40",
+          "fact pel_main_bound_read_0_2_8e266400b09944047ae2057f1b9f154e29a9b093a7a52f8151e8a0aa9dae5158 false 159"
+        ],
+        "face": "define pel_main_requires (s_data:seq) (v_at:num) (v_row:num) (v_col:num) =\n  ((MOD v_at 4) = 0) /\\ ((v_at + 28) <= (sq_len s_data)) /\\ (v_row < 2) /\\ (v_col < 3);\n\ndefine pel_main_ensures (s_data:seq) (v_at:num) (v_row:num) (v_col:num) (v_r:num) =\n  ((MOD ((MOD v_r 4294967296) + 2147483648) 4294967296) = ((MOD ((MOD ((((sq_at s_data) ((((v_at + (v_row * 12)) + (v_col * 2)) + 6) + 1)) * 256) + ((sq_at s_data) (((v_at + (v_row * 12)) + (v_col * 2)) + 6))) 65536) + 32768) 65536) + 2147450880)) /\\ (v_r < 4294967296);\n\ndefine pel_main_writes = \\r p. owned (UPDATE (\\y. Dead) 0 Shared) (lens r) r p;\n\ndefine pel_main_call (s_data:seq) (v_at:num) (v_row:num) (v_col:num) (Q:num -> bool) =\n  contract (pel_main_requires s_data v_at v_row v_col) (\\v. pel_main_ensures s_data v_at v_row v_col v) Q;\n\ndefine pel_main_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (Q:num -> (num -> num) -> bool) =\n  ?s_data. sq_len s_data = r 1 /\\ reads U h (r 0) (r 1) (sq_at s_data) /\\ r 1 < 9223372036854775808 /\\\n    pel_main_call s_data (r 2) (r 3) (r 4) (\\v. !h1. Q v h1);\n\ntheorem pel_main_spec_grows: grows pel_main_spec\nproof\n  unfold [grows_def]; intro\n  have t \"pel_main_spec U V r h Q\" { assumption }; unfold_at t [pel_main_spec_def]\n  unfold [pel_main_spec_def]\n  exists \"s_data\"\n  conjs >> { assumption | { apply reads_grow \"U\" >> assumption } | { apply readq_grow \"U\" >> assumption } | { intro1; intro; auto } }\nqed\n\ntheorem pel_main_reads_only: !r q. ~pel_main_writes r q\nproof\n  intro1; intro1; unfold [pel_main_writes_def]; apply owned_none; apply no_unique_add; intro1; simp\nqed\n\n",
+        "proof": "a692e176ba974b53f9378671ab6fdc4193895f0f1de2474008477c88a65b2744",
+        "script": "\ntheorem pel_main_bound_4_dd9a23da1c12d1eafe501c20238b54babbbf72e61915830dd96cdc06a74909ac: ! (s_data:seq) (v_at:num) (v_row:num) (v_col:num). pel_main_requires s_data v_at v_row v_col ==> v_col <= 2\nproof\n  intro; have pre \"pel_main_requires s_data v_at v_row v_col\" { assumption }; unfold_at pre [pel_main_requires_def]; arith\nqed\n\ntheorem pel_main_bound_3_0c7dd0a7b46757c753eba5cfcd8137bfdea09ba836b3b458805b1dcc7971a55f: ! (s_data:seq) (v_at:num) (v_row:num) (v_col:num). pel_main_requires s_data v_at v_row v_col ==> v_row <= 1\nproof\n  intro; have pre \"pel_main_requires s_data v_at v_row v_col\" { assumption }; unfold_at pre [pel_main_requires_def]; arith\nqed\n\ntheorem pel_main_bound_read_0_2_8e266400b09944047ae2057f1b9f154e29a9b093a7a52f8151e8a0aa9dae5158: ! (s_data:seq) (v_at:num) (v_row:num) (v_col:num) (r:num -> num) (h:num -> num) j. pel_main_requires s_data v_at v_row v_col ==> r 1 = sq_len s_data ==> r 2 = v_at ==> r 3 = v_row ==> r 4 = v_col ==> j < 2 ==> (\\(r:num -> num) (h:num -> num) p. r 0 <= p /\\ p < r 0 + r 1 /\\ r 0 + (r 2 + 12 * r 3 + 2 * r 4 + 6) <= p /\\ p < r 0 + (r 2 + 12 * r 3 + 2 * r 4 + 8) /\\ r 2 + 28 <= r 1 /\\ MOD (r 2) 4 = 0 /\\ r 3 < 2 /\\ r 4 < 3) r h (r 0 + (r 2 + 12 * r 3 + 2 * r 4 + 6) + j)\nproof\n  intro; have pre \"pel_main_requires s_data v_at v_row v_col\" { assumption }; unfold_at pre [pel_main_requires_def]; have reg1 \"r 1 = sq_len s_data\" { assumption }; have reg2 \"r 2 = v_at\" { assumption }; have reg3 \"r 3 = v_row\" { assumption }; have reg4 \"r 4 = v_col\" { assumption }; simp [reg1, reg2, reg3, reg4]; conjs >> arith\nqed\n"
+      },
+      "samples_set_code": {
+        "face": "define pel_main_requires (s_data:seq) (v_at:num) (v_x:num) =\n  ((v_at + 13) <= (sq_len s_data)) /\\ (2147483520 <= (MOD ((MOD v_x 4294967296) + 2147483648) 4294967296)) /\\ ((MOD ((MOD v_x 4294967296) + 2147483648) 4294967296) < 2147483776);\n\ndefine pel_main_ensures (s_data:seq) (v_at:num) (v_x:num) (t_data:seq) (v_end:num) =\n  (v_end = (v_at + 13)) /\\ (t_data = (sq_put s_data (v_at + 7) (MOD (MOD (MOD v_x 4294967296) 256) 256)));\n\ndefine pel_main_writes = \\r p. owned (UPDATE (\\y. Dead) 0 Unique) (lens r) r p;\n\ntheorem pel_main_writes_low: !r1 r2 q. (!j. j < 7 ==> r1 j = r2 j) /\\ pel_main_writes r1 q ==> pel_main_writes r2 q\nproof\n  intro1; intro1; intro1; intro\n  have ag \"!j. j < 7 ==> (r1:num -> num) j = r2 j\" { assumption }\n  have w \"pel_main_writes r1 q\" { assumption }\n  unfold_at w [pel_main_writes_def, owned_def]\n  have only \"!y. (UPDATE (\\y. Dead) 0 Unique) y = Unique ==> y = 0\" { apply only_one }\n  have xu \"x = 0\" { apply only; assumption }\n  have e0 \"(r1:num -> num) 0 = r2 0\" { apply ag; simp }\n  have e1 \"(r1:num -> num) 1 = r2 1\" { apply ag; simp }\n  have il \"i < (r2:num -> num) 1\" { have t \"i < lens r1 x\" { assumption }; simp_at t [lens_def, xu]; assumption }\n  have qe \"q = (r1:num -> num) x + i\" { assumption }\n  unfold [pel_main_writes_def, owned_def]; exists \"x\" \"i\"; conjs\n  { assumption }\n  { unfold [lens_def]; rewrite [xu]; simp; assumption }\n  { rewrite [qe, xu, e0] }\nqed\n\ndefine pel_main_call (s_data:seq) (v_at:num) (v_x:num) (Q:num -> seq -> bool) =\n  contract_sq (pel_main_requires s_data v_at v_x) (\\w v. pel_main_ensures s_data v_at v_x w v) Q;\n\ndefine pel_main_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (Q:num -> (num -> num) -> bool) =\n  ?s_data. sq_len s_data = r 1 /\\ reads U h (r 0) (r 1) (sq_at s_data) /\\ r 1 < 9223372036854775808 /\\ (!i. i < r 1 ==> V (r 0 + i)) /\\\n    pel_main_call s_data (r 2) (r 3) (\\v w. !h1. sq_len w = r 1 /\\ (!i. i < r 1 ==> h1 (r 0 + i) = sq_at w i) ==> Q v h1);\n\ntheorem pel_main_spec_grows: grows pel_main_spec\nproof\n  unfold [grows_def]; intro\n  have t \"pel_main_spec U V r h Q\" { assumption }; unfold_at t [pel_main_spec_def]\n  unfold [pel_main_spec_def]\n  exists \"s_data\"\n  conjs >> { assumption | { apply reads_grow \"U\" >> assumption } | { apply readq_grow \"U\" >> assumption } | { intro1; intro; auto } }\nqed\n\n"
+      },
+      "samples_set_delta": {
+        "face": "define pel_main_requires (s_data:seq) (v_at:num) (v_x:num) =\n  ((v_at + 13) <= (sq_len s_data));\n\ndefine pel_main_ensures (s_data:seq) (v_at:num) (v_x:num) (t_data:seq) (v_end:num) =\n  (v_end = (v_at + 13)) /\\ (t_data = (sq_put (sq_put (sq_put (sq_put s_data (v_at + 3) (MOD (MOD ((MOD ((MOD v_x 4294967296) + 2147483648) 4294967296) + 2147483648) 4294967296) 256)) ((v_at + 3) + 1) (MOD (DIV (MOD ((MOD ((MOD v_x 4294967296) + 2147483648) 4294967296) + 2147483648) 4294967296) 256) 256)) ((v_at + 3) + 2) (MOD (DIV (MOD ((MOD ((MOD v_x 4294967296) + 2147483648) 4294967296) + 2147483648) 4294967296) 65536) 256)) ((v_at + 3) + 3) (MOD (DIV (MOD ((MOD ((MOD v_x 4294967296) + 2147483648) 4294967296) + 2147483648) 4294967296) 16777216) 256)));\n\ndefine pel_main_writes = \\r p. owned (UPDATE (\\y. Dead) 0 Unique) (lens r) r p;\n\ntheorem pel_main_writes_low: !r1 r2 q. (!j. j < 7 ==> r1 j = r2 j) /\\ pel_main_writes r1 q ==> pel_main_writes r2 q\nproof\n  intro1; intro1; intro1; intro\n  have ag \"!j. j < 7 ==> (r1:num -> num) j = r2 j\" { assumption }\n  have w \"pel_main_writes r1 q\" { assumption }\n  unfold_at w [pel_main_writes_def, owned_def]\n  have only \"!y. (UPDATE (\\y. Dead) 0 Unique) y = Unique ==> y = 0\" { apply only_one }\n  have xu \"x = 0\" { apply only; assumption }\n  have e0 \"(r1:num -> num) 0 = r2 0\" { apply ag; simp }\n  have e1 \"(r1:num -> num) 1 = r2 1\" { apply ag; simp }\n  have il \"i < (r2:num -> num) 1\" { have t \"i < lens r1 x\" { assumption }; simp_at t [lens_def, xu]; assumption }\n  have qe \"q = (r1:num -> num) x + i\" { assumption }\n  unfold [pel_main_writes_def, owned_def]; exists \"x\" \"i\"; conjs\n  { assumption }\n  { unfold [lens_def]; rewrite [xu]; simp; assumption }\n  { rewrite [qe, xu, e0] }\nqed\n\ndefine pel_main_call (s_data:seq) (v_at:num) (v_x:num) (Q:num -> seq -> bool) =\n  contract_sq (pel_main_requires s_data v_at v_x) (\\w v. pel_main_ensures s_data v_at v_x w v) Q;\n\ndefine pel_main_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (Q:num -> (num -> num) -> bool) =\n  ?s_data. sq_len s_data = r 1 /\\ reads U h (r 0) (r 1) (sq_at s_data) /\\ r 1 < 9223372036854775808 /\\ (!i. i < r 1 ==> V (r 0 + i)) /\\\n    pel_main_call s_data (r 2) (r 3) (\\v w. !h1. sq_len w = r 1 /\\ (!i. i < r 1 ==> h1 (r 0 + i) = sq_at w i) ==> Q v h1);\n\ntheorem pel_main_spec_grows: grows pel_main_spec\nproof\n  unfold [grows_def]; intro\n  have t \"pel_main_spec U V r h Q\" { assumption }; unfold_at t [pel_main_spec_def]\n  unfold [pel_main_spec_def]\n  exists \"s_data\"\n  conjs >> { assumption | { apply reads_grow \"U\" >> assumption } | { apply readq_grow \"U\" >> assumption } | { intro1; intro; auto } }\nqed\n\n"
+      },
+      "samples_set_shift": {
+        "face": "define pel_main_requires (s_data:seq) (v_at:num) (v_x:num) =\n  ((v_at + 13) <= (sq_len s_data));\n\ndefine pel_main_ensures (s_data:seq) (v_at:num) (v_x:num) (t_data:seq) (v_end:num) =\n  (v_end = (v_at + 13)) /\\ (t_data = (sq_put (sq_put (sq_put (sq_put s_data (v_at + 8) (MOD (DIV (MOD ((MOD ((MOD v_x 4294967296) + 2147483648) 4294967296) + 2147483648) 4294967296) 16777216) 256)) ((v_at + 8) + 1) (MOD (DIV (MOD ((MOD ((MOD v_x 4294967296) + 2147483648) 4294967296) + 2147483648) 4294967296) 65536) 256)) ((v_at + 8) + 2) (MOD (DIV (MOD ((MOD ((MOD v_x 4294967296) + 2147483648) 4294967296) + 2147483648) 4294967296) 256) 256)) ((v_at + 8) + 3) (MOD (MOD ((MOD ((MOD v_x 4294967296) + 2147483648) 4294967296) + 2147483648) 4294967296) 256)));\n\ndefine pel_main_writes = \\r p. owned (UPDATE (\\y. Dead) 0 Unique) (lens r) r p;\n\ntheorem pel_main_writes_low: !r1 r2 q. (!j. j < 7 ==> r1 j = r2 j) /\\ pel_main_writes r1 q ==> pel_main_writes r2 q\nproof\n  intro1; intro1; intro1; intro\n  have ag \"!j. j < 7 ==> (r1:num -> num) j = r2 j\" { assumption }\n  have w \"pel_main_writes r1 q\" { assumption }\n  unfold_at w [pel_main_writes_def, owned_def]\n  have only \"!y. (UPDATE (\\y. Dead) 0 Unique) y = Unique ==> y = 0\" { apply only_one }\n  have xu \"x = 0\" { apply only; assumption }\n  have e0 \"(r1:num -> num) 0 = r2 0\" { apply ag; simp }\n  have e1 \"(r1:num -> num) 1 = r2 1\" { apply ag; simp }\n  have il \"i < (r2:num -> num) 1\" { have t \"i < lens r1 x\" { assumption }; simp_at t [lens_def, xu]; assumption }\n  have qe \"q = (r1:num -> num) x + i\" { assumption }\n  unfold [pel_main_writes_def, owned_def]; exists \"x\" \"i\"; conjs\n  { assumption }\n  { unfold [lens_def]; rewrite [xu]; simp; assumption }\n  { rewrite [qe, xu, e0] }\nqed\n\ndefine pel_main_call (s_data:seq) (v_at:num) (v_x:num) (Q:num -> seq -> bool) =\n  contract_sq (pel_main_requires s_data v_at v_x) (\\w v. pel_main_ensures s_data v_at v_x w v) Q;\n\ndefine pel_main_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (Q:num -> (num -> num) -> bool) =\n  ?s_data. sq_len s_data = r 1 /\\ reads U h (r 0) (r 1) (sq_at s_data) /\\ r 1 < 9223372036854775808 /\\ (!i. i < r 1 ==> V (r 0 + i)) /\\\n    pel_main_call s_data (r 2) (r 3) (\\v w. !h1. sq_len w = r 1 /\\ (!i. i < r 1 ==> h1 (r 0 + i) = sq_at w i) ==> Q v h1);\n\ntheorem pel_main_spec_grows: grows pel_main_spec\nproof\n  unfold [grows_def]; intro\n  have t \"pel_main_spec U V r h Q\" { assumption }; unfold_at t [pel_main_spec_def]\n  unfold [pel_main_spec_def]\n  exists \"s_data\"\n  conjs >> { assumption | { apply reads_grow \"U\" >> assumption } | { apply readq_grow \"U\" >> assumption } | { intro1; intro; auto } }\nqed\n\n"
+      },
+      "samples_set_temp": {
+        "face": "define pel_main_requires (s_data:seq) (v_at:num) (v_x:num) =\n  ((v_at + 13) <= (sq_len s_data)) /\\ (2147450880 <= (MOD ((MOD v_x 4294967296) + 2147483648) 4294967296)) /\\ ((MOD ((MOD v_x 4294967296) + 2147483648) 4294967296) < 2147516416);\n\ndefine pel_main_ensures (s_data:seq) (v_at:num) (v_x:num) (t_data:seq) (v_end:num) =\n  (v_end = (v_at + 13)) /\\ (t_data = (sq_put (sq_put s_data (v_at + 1) (MOD (DIV (MOD (MOD v_x 4294967296) 65536) 256) 256)) ((v_at + 1) + 1) (MOD (MOD (MOD v_x 4294967296) 65536) 256)));\n\ndefine pel_main_writes = \\r p. owned (UPDATE (\\y. Dead) 0 Unique) (lens r) r p;\n\ntheorem pel_main_writes_low: !r1 r2 q. (!j. j < 7 ==> r1 j = r2 j) /\\ pel_main_writes r1 q ==> pel_main_writes r2 q\nproof\n  intro1; intro1; intro1; intro\n  have ag \"!j. j < 7 ==> (r1:num -> num) j = r2 j\" { assumption }\n  have w \"pel_main_writes r1 q\" { assumption }\n  unfold_at w [pel_main_writes_def, owned_def]\n  have only \"!y. (UPDATE (\\y. Dead) 0 Unique) y = Unique ==> y = 0\" { apply only_one }\n  have xu \"x = 0\" { apply only; assumption }\n  have e0 \"(r1:num -> num) 0 = r2 0\" { apply ag; simp }\n  have e1 \"(r1:num -> num) 1 = r2 1\" { apply ag; simp }\n  have il \"i < (r2:num -> num) 1\" { have t \"i < lens r1 x\" { assumption }; simp_at t [lens_def, xu]; assumption }\n  have qe \"q = (r1:num -> num) x + i\" { assumption }\n  unfold [pel_main_writes_def, owned_def]; exists \"x\" \"i\"; conjs\n  { assumption }\n  { unfold [lens_def]; rewrite [xu]; simp; assumption }\n  { rewrite [qe, xu, e0] }\nqed\n\ndefine pel_main_call (s_data:seq) (v_at:num) (v_x:num) (Q:num -> seq -> bool) =\n  contract_sq (pel_main_requires s_data v_at v_x) (\\w v. pel_main_ensures s_data v_at v_x w v) Q;\n\ndefine pel_main_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (Q:num -> (num -> num) -> bool) =\n  ?s_data. sq_len s_data = r 1 /\\ reads U h (r 0) (r 1) (sq_at s_data) /\\ r 1 < 9223372036854775808 /\\ (!i. i < r 1 ==> V (r 0 + i)) /\\\n    pel_main_call s_data (r 2) (r 3) (\\v w. !h1. sq_len w = r 1 /\\ (!i. i < r 1 ==> h1 (r 0 + i) = sq_at w i) ==> Q v h1);\n\ntheorem pel_main_spec_grows: grows pel_main_spec\nproof\n  unfold [grows_def]; intro\n  have t \"pel_main_spec U V r h Q\" { assumption }; unfold_at t [pel_main_spec_def]\n  unfold [pel_main_spec_def]\n  exists \"s_data\"\n  conjs >> { assumption | { apply reads_grow \"U\" >> assumption } | { apply readq_grow \"U\" >> assumption } | { intro1; intro; auto } }\nqed\n\n"
+      },
+      "samples_set_tick": {
+        "closed": [
+          "lemma pel_main_bound_3_f7b7b62f7ad150c6367f5f0be06b4453d58b1b9c115df63710f2f8c41979deb4 0 27"
+        ],
+        "exports": [
+          "fact pel_main_bound_3_f7b7b62f7ad150c6367f5f0be06b4453d58b1b9c115df63710f2f8c41979deb4 false 27"
+        ],
+        "face": "define pel_main_requires (s_data:seq) (v_at:num) (v_row:num) (v_x:num) =\n  ((MOD v_at 4) = 0) /\\ ((v_at + 28) <= (sq_len s_data)) /\\ (v_row < 2);\n\ndefine pel_main_ensures (s_data:seq) (v_at:num) (v_row:num) (v_x:num) (t_data:seq) (v_end:num) =\n  (v_end = (v_at + 28)) /\\ (t_data = (sq_put (sq_put (sq_put (sq_put s_data ((v_at + (v_row * 12)) + 12) (MOD (MOD ((MOD ((MOD v_x 4294967296) + 2147483648) 4294967296) + 2147483648) 4294967296) 256)) (((v_at + (v_row * 12)) + 12) + 1) (MOD (DIV (MOD ((MOD ((MOD v_x 4294967296) + 2147483648) 4294967296) + 2147483648) 4294967296) 256) 256)) (((v_at + (v_row * 12)) + 12) + 2) (MOD (DIV (MOD ((MOD ((MOD v_x 4294967296) + 2147483648) 4294967296) + 2147483648) 4294967296) 65536) 256)) (((v_at + (v_row * 12)) + 12) + 3) (MOD (DIV (MOD ((MOD ((MOD v_x 4294967296) + 2147483648) 4294967296) + 2147483648) 4294967296) 16777216) 256)));\n\ndefine pel_main_writes = \\r p. owned (UPDATE (\\y. Dead) 0 Unique) (lens r) r p;\n\ntheorem pel_main_writes_low: !r1 r2 q. (!j. j < 7 ==> r1 j = r2 j) /\\ pel_main_writes r1 q ==> pel_main_writes r2 q\nproof\n  intro1; intro1; intro1; intro\n  have ag \"!j. j < 7 ==> (r1:num -> num) j = r2 j\" { assumption }\n  have w \"pel_main_writes r1 q\" { assumption }\n  unfold_at w [pel_main_writes_def, owned_def]\n  have only \"!y. (UPDATE (\\y. Dead) 0 Unique) y = Unique ==> y = 0\" { apply only_one }\n  have xu \"x = 0\" { apply only; assumption }\n  have e0 \"(r1:num -> num) 0 = r2 0\" { apply ag; simp }\n  have e1 \"(r1:num -> num) 1 = r2 1\" { apply ag; simp }\n  have il \"i < (r2:num -> num) 1\" { have t \"i < lens r1 x\" { assumption }; simp_at t [lens_def, xu]; assumption }\n  have qe \"q = (r1:num -> num) x + i\" { assumption }\n  unfold [pel_main_writes_def, owned_def]; exists \"x\" \"i\"; conjs\n  { assumption }\n  { unfold [lens_def]; rewrite [xu]; simp; assumption }\n  { rewrite [qe, xu, e0] }\nqed\n\ndefine pel_main_call (s_data:seq) (v_at:num) (v_row:num) (v_x:num) (Q:num -> seq -> bool) =\n  contract_sq (pel_main_requires s_data v_at v_row v_x) (\\w v. pel_main_ensures s_data v_at v_row v_x w v) Q;\n\ndefine pel_main_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (Q:num -> (num -> num) -> bool) =\n  ?s_data. sq_len s_data = r 1 /\\ reads U h (r 0) (r 1) (sq_at s_data) /\\ r 1 < 9223372036854775808 /\\ (!i. i < r 1 ==> V (r 0 + i)) /\\\n    pel_main_call s_data (r 2) (r 3) (r 4) (\\v w. !h1. sq_len w = r 1 /\\ (!i. i < r 1 ==> h1 (r 0 + i) = sq_at w i) ==> Q v h1);\n\ntheorem pel_main_spec_grows: grows pel_main_spec\nproof\n  unfold [grows_def]; intro\n  have t \"pel_main_spec U V r h Q\" { assumption }; unfold_at t [pel_main_spec_def]\n  unfold [pel_main_spec_def]\n  exists \"s_data\"\n  conjs >> { assumption | { apply reads_grow \"U\" >> assumption } | { apply readq_grow \"U\" >> assumption } | { intro1; intro; auto } }\nqed\n\n",
+        "proof": "b31e13b59cb1e561cf503c684c15e4252d93fb1a29c4dd6dc50b22421109788a",
+        "script": "\ntheorem pel_main_bound_3_f7b7b62f7ad150c6367f5f0be06b4453d58b1b9c115df63710f2f8c41979deb4: ! (s_data:seq) (v_at:num) (v_row:num) (v_x:num). pel_main_requires s_data v_at v_row v_x ==> v_row <= 1\nproof\n  intro; have pre \"pel_main_requires s_data v_at v_row v_x\" { assumption }; unfold_at pre [pel_main_requires_def]; arith\nqed\n"
+      },
+      "samples_set_value": {
+        "closed": [
+          "lemma pel_main_bound_4_b0253f1bb519498139a852105ced39efb37122de63bbaeeb4f216923b07363f3 0 33",
+          "lemma pel_main_bound_3_5eb219a145680bb8e226d8033026fd887b706e1b36752e73d8a4db6ec5f6f503 0 31"
+        ],
+        "exports": [
+          "fact pel_main_bound_4_b0253f1bb519498139a852105ced39efb37122de63bbaeeb4f216923b07363f3 false 33",
+          "fact pel_main_bound_3_5eb219a145680bb8e226d8033026fd887b706e1b36752e73d8a4db6ec5f6f503 false 46"
+        ],
+        "face": "define pel_main_requires (s_data:seq) (v_at:num) (v_row:num) (v_col:num) (v_x:num) =\n  ((MOD v_at 4) = 0) /\\ ((v_at + 28) <= (sq_len s_data)) /\\ (v_row < 2) /\\ (v_col < 3) /\\ (2147450880 <= (MOD ((MOD v_x 4294967296) + 2147483648) 4294967296)) /\\ ((MOD ((MOD v_x 4294967296) + 2147483648) 4294967296) < 2147516416);\n\ndefine pel_main_ensures (s_data:seq) (v_at:num) (v_row:num) (v_col:num) (v_x:num) (t_data:seq) (v_end:num) =\n  (v_end = (v_at + 28)) /\\ (t_data = (sq_put (sq_put s_data (((v_at + (v_row * 12)) + (v_col * 2)) + 6) (MOD (MOD (MOD v_x 4294967296) 65536) 256)) ((((v_at + (v_row * 12)) + (v_col * 2)) + 6) + 1) (MOD (DIV (MOD (MOD v_x 4294967296) 65536) 256) 256)));\n\ndefine pel_main_writes = \\r p. owned (UPDATE (\\y. Dead) 0 Unique) (lens r) r p;\n\ntheorem pel_main_writes_low: !r1 r2 q. (!j. j < 7 ==> r1 j = r2 j) /\\ pel_main_writes r1 q ==> pel_main_writes r2 q\nproof\n  intro1; intro1; intro1; intro\n  have ag \"!j. j < 7 ==> (r1:num -> num) j = r2 j\" { assumption }\n  have w \"pel_main_writes r1 q\" { assumption }\n  unfold_at w [pel_main_writes_def, owned_def]\n  have only \"!y. (UPDATE (\\y. Dead) 0 Unique) y = Unique ==> y = 0\" { apply only_one }\n  have xu \"x = 0\" { apply only; assumption }\n  have e0 \"(r1:num -> num) 0 = r2 0\" { apply ag; simp }\n  have e1 \"(r1:num -> num) 1 = r2 1\" { apply ag; simp }\n  have il \"i < (r2:num -> num) 1\" { have t \"i < lens r1 x\" { assumption }; simp_at t [lens_def, xu]; assumption }\n  have qe \"q = (r1:num -> num) x + i\" { assumption }\n  unfold [pel_main_writes_def, owned_def]; exists \"x\" \"i\"; conjs\n  { assumption }\n  { unfold [lens_def]; rewrite [xu]; simp; assumption }\n  { rewrite [qe, xu, e0] }\nqed\n\ndefine pel_main_call (s_data:seq) (v_at:num) (v_row:num) (v_col:num) (v_x:num) (Q:num -> seq -> bool) =\n  contract_sq (pel_main_requires s_data v_at v_row v_col v_x) (\\w v. pel_main_ensures s_data v_at v_row v_col v_x w v) Q;\n\ndefine pel_main_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (Q:num -> (num -> num) -> bool) =\n  ?s_data. sq_len s_data = r 1 /\\ reads U h (r 0) (r 1) (sq_at s_data) /\\ r 1 < 9223372036854775808 /\\ (!i. i < r 1 ==> V (r 0 + i)) /\\\n    pel_main_call s_data (r 2) (r 3) (r 4) (r 5) (\\v w. !h1. sq_len w = r 1 /\\ (!i. i < r 1 ==> h1 (r 0 + i) = sq_at w i) ==> Q v h1);\n\ntheorem pel_main_spec_grows: grows pel_main_spec\nproof\n  unfold [grows_def]; intro\n  have t \"pel_main_spec U V r h Q\" { assumption }; unfold_at t [pel_main_spec_def]\n  unfold [pel_main_spec_def]\n  exists \"s_data\"\n  conjs >> { assumption | { apply reads_grow \"U\" >> assumption } | { apply readq_grow \"U\" >> assumption } | { intro1; intro; auto } }\nqed\n\n",
+        "proof": "c0a62bc80fab14c345ec99b059380b452e9e8167c4dda5d481bb8a740e0ad458",
+        "script": "\ntheorem pel_main_bound_4_b0253f1bb519498139a852105ced39efb37122de63bbaeeb4f216923b07363f3: ! (s_data:seq) (v_at:num) (v_row:num) (v_col:num) (v_x:num). pel_main_requires s_data v_at v_row v_col v_x ==> v_col <= 2\nproof\n  intro; have pre \"pel_main_requires s_data v_at v_row v_col v_x\" { assumption }; unfold_at pre [pel_main_requires_def]; arith\nqed\n\ntheorem pel_main_bound_3_5eb219a145680bb8e226d8033026fd887b706e1b36752e73d8a4db6ec5f6f503: ! (s_data:seq) (v_at:num) (v_row:num) (v_col:num) (v_x:num). pel_main_requires s_data v_at v_row v_col v_x ==> v_row <= 1\nproof\n  intro; have pre \"pel_main_requires s_data v_at v_row v_col v_x\" { assumption }; unfold_at pre [pel_main_requires_def]; arith\nqed\n"
+      },
+      "samples_wrap_code": {
+        "face": "define pel_main_requires (s_data:seq) (v_at:num) (v_x:num) =\n  ((v_at + 13) <= (sq_len s_data));\n\ndefine pel_main_ensures (s_data:seq) (v_at:num) (v_x:num) (t_data:seq) (v_end:num) =\n  (v_end = (v_at + 13)) /\\ (t_data = (sq_put s_data (v_at + 7) (MOD (MOD ((MOD ((MOD (MOD v_x 4294967296) 256) + 128) 256) + 2147483520) 256) 256)));\n\ndefine pel_main_writes = \\r p. owned (UPDATE (\\y. Dead) 0 Unique) (lens r) r p;\n\ntheorem pel_main_writes_low: !r1 r2 q. (!j. j < 7 ==> r1 j = r2 j) /\\ pel_main_writes r1 q ==> pel_main_writes r2 q\nproof\n  intro1; intro1; intro1; intro\n  have ag \"!j. j < 7 ==> (r1:num -> num) j = r2 j\" { assumption }\n  have w \"pel_main_writes r1 q\" { assumption }\n  unfold_at w [pel_main_writes_def, owned_def]\n  have only \"!y. (UPDATE (\\y. Dead) 0 Unique) y = Unique ==> y = 0\" { apply only_one }\n  have xu \"x = 0\" { apply only; assumption }\n  have e0 \"(r1:num -> num) 0 = r2 0\" { apply ag; simp }\n  have e1 \"(r1:num -> num) 1 = r2 1\" { apply ag; simp }\n  have il \"i < (r2:num -> num) 1\" { have t \"i < lens r1 x\" { assumption }; simp_at t [lens_def, xu]; assumption }\n  have qe \"q = (r1:num -> num) x + i\" { assumption }\n  unfold [pel_main_writes_def, owned_def]; exists \"x\" \"i\"; conjs\n  { assumption }\n  { unfold [lens_def]; rewrite [xu]; simp; assumption }\n  { rewrite [qe, xu, e0] }\nqed\n\ndefine pel_main_call (s_data:seq) (v_at:num) (v_x:num) (Q:num -> seq -> bool) =\n  contract_sq (pel_main_requires s_data v_at v_x) (\\w v. pel_main_ensures s_data v_at v_x w v) Q;\n\ndefine pel_main_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (Q:num -> (num -> num) -> bool) =\n  ?s_data. sq_len s_data = r 1 /\\ reads U h (r 0) (r 1) (sq_at s_data) /\\ r 1 < 9223372036854775808 /\\ (!i. i < r 1 ==> V (r 0 + i)) /\\\n    pel_main_call s_data (r 2) (r 3) (\\v w. !h1. sq_len w = r 1 /\\ (!i. i < r 1 ==> h1 (r 0 + i) = sq_at w i) ==> Q v h1);\n\ntheorem pel_main_spec_grows: grows pel_main_spec\nproof\n  unfold [grows_def]; intro\n  have t \"pel_main_spec U V r h Q\" { assumption }; unfold_at t [pel_main_spec_def]\n  unfold [pel_main_spec_def]\n  exists \"s_data\"\n  conjs >> { assumption | { apply reads_grow \"U\" >> assumption } | { apply readq_grow \"U\" >> assumption } | { intro1; intro; auto } }\nqed\n\n"
+      },
+      "samples_wrap_temp": {
+        "face": "define pel_main_requires (s_data:seq) (v_at:num) (v_x:num) =\n  ((v_at + 13) <= (sq_len s_data));\n\ndefine pel_main_ensures (s_data:seq) (v_at:num) (v_x:num) (t_data:seq) (v_end:num) =\n  (v_end = (v_at + 13)) /\\ (t_data = (sq_put (sq_put s_data (v_at + 1) (MOD (DIV (MOD ((MOD ((MOD (MOD v_x 4294967296) 65536) + 32768) 65536) + 2147450880) 65536) 256) 256)) ((v_at + 1) + 1) (MOD (MOD ((MOD ((MOD (MOD v_x 4294967296) 65536) + 32768) 65536) + 2147450880) 65536) 256)));\n\ndefine pel_main_writes = \\r p. owned (UPDATE (\\y. Dead) 0 Unique) (lens r) r p;\n\ntheorem pel_main_writes_low: !r1 r2 q. (!j. j < 7 ==> r1 j = r2 j) /\\ pel_main_writes r1 q ==> pel_main_writes r2 q\nproof\n  intro1; intro1; intro1; intro\n  have ag \"!j. j < 7 ==> (r1:num -> num) j = r2 j\" { assumption }\n  have w \"pel_main_writes r1 q\" { assumption }\n  unfold_at w [pel_main_writes_def, owned_def]\n  have only \"!y. (UPDATE (\\y. Dead) 0 Unique) y = Unique ==> y = 0\" { apply only_one }\n  have xu \"x = 0\" { apply only; assumption }\n  have e0 \"(r1:num -> num) 0 = r2 0\" { apply ag; simp }\n  have e1 \"(r1:num -> num) 1 = r2 1\" { apply ag; simp }\n  have il \"i < (r2:num -> num) 1\" { have t \"i < lens r1 x\" { assumption }; simp_at t [lens_def, xu]; assumption }\n  have qe \"q = (r1:num -> num) x + i\" { assumption }\n  unfold [pel_main_writes_def, owned_def]; exists \"x\" \"i\"; conjs\n  { assumption }\n  { unfold [lens_def]; rewrite [xu]; simp; assumption }\n  { rewrite [qe, xu, e0] }\nqed\n\ndefine pel_main_call (s_data:seq) (v_at:num) (v_x:num) (Q:num -> seq -> bool) =\n  contract_sq (pel_main_requires s_data v_at v_x) (\\w v. pel_main_ensures s_data v_at v_x w v) Q;\n\ndefine pel_main_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (Q:num -> (num -> num) -> bool) =\n  ?s_data. sq_len s_data = r 1 /\\ reads U h (r 0) (r 1) (sq_at s_data) /\\ r 1 < 9223372036854775808 /\\ (!i. i < r 1 ==> V (r 0 + i)) /\\\n    pel_main_call s_data (r 2) (r 3) (\\v w. !h1. sq_len w = r 1 /\\ (!i. i < r 1 ==> h1 (r 0 + i) = sq_at w i) ==> Q v h1);\n\ntheorem pel_main_spec_grows: grows pel_main_spec\nproof\n  unfold [grows_def]; intro\n  have t \"pel_main_spec U V r h Q\" { assumption }; unfold_at t [pel_main_spec_def]\n  unfold [pel_main_spec_def]\n  exists \"s_data\"\n  conjs >> { assumption | { apply reads_grow \"U\" >> assumption } | { apply readq_grow \"U\" >> assumption } | { intro1; intro; auto } }\nqed\n\n"
+      }
+    },
+    "policy_sha256": "529233ed6442cb2e2e6fffaa8a0cdeaa09a22e7a0e081dfc001c769e3de48b86",
+    "proof_sets": {
+      "go": "a5f7cf94012dabd370f2bcdb546ddbc408d2ad4a27d0c95cce10a1937a4b6e11",
+      "py": "a5f7cf94012dabd370f2bcdb546ddbc408d2ad4a27d0c95cce10a1937a4b6e11"
+    },
+    "translations": 2383
+  }
+}

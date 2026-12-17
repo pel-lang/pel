@@ -126,12 +126,15 @@ pub fn caller(out: &Path, name: &str, printed: &str, old: &str) -> Res<(String, 
     if plain.contains("specd") {
         return Err("sep: a callee contract at another depth".into());
     }
-    let (text, retries) = crate::sepgen::caller(out, name, printed, &format!("{plain}\nproof"))?;
+    let (text, mut retries) = crate::sepgen::caller(out, name, printed, &format!("{plain}\nproof"))?;
     let mut defs = String::new();
     for x in &cyc {
         defs += &dspec(out, name, x)?;
     }
     let tail = old[at..].split_once("\nqed\n").map(|(_, t)| t.trim_start()).unwrap_or_default().to_string();
+    if !retries.rules.is_empty() {
+        retries.rules = format!("{defs}{}", redo(name, &cyc, &retries.rules));
+    }
     let name = name.to_string();
     let fix = move |t: String| {
         format!("{defs}{}\n\n{tail}", redo(&name, &cyc, &t.replacen(&plain, &head, 1)).trim_end())

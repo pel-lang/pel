@@ -287,9 +287,71 @@ type nameKey struct {
 
 type slot struct{ i, ty int }
 
+var slotSpace [1 << 16]slot
+var usedSlots int
+
+func looseSlots(size int) []slot {
+	if size == 0 {
+		return nil
+	}
+	if size > len(slotSpace)-usedSlots {
+		return make([]slot, 0, size)
+	}
+	start := usedSlots
+	usedSlots += size
+	return slotSpace[start:start:usedSlots]
+}
+
 var items []node
 
 type index map[[2]int]int
+
+type termEntry struct {
+	generation uint64
+	id         int
+}
+
+const (
+	termBits   = 15
+	termSlots  = 1 << termBits
+	termProbes = 6
+)
+
+var termTable [termSlots]termEntry
+var termGeneration uint64 = 1
+
+func termBucket(kind byte, a, b int) int {
+	key := uint64(a)*0x9e3779b97f4a7c15 ^ uint64(b)*0xbf58476d1ce4e5b9 ^ uint64(kind)*0x94d049bb133111eb
+	return int(key >> (64 - termBits))
+}
+
+func termLookup(kind byte, a, b int) (int, bool) {
+	start := termBucket(kind, a, b)
+	for step := 0; step < termProbes; step++ {
+		cell := termTable[(start+step)&(termSlots-1)]
+		if cell.generation != termGeneration {
+			return 0, false
+		}
+		item := items[cell.id]
+		if item.kind == kind && item.a == a && item.b == b {
+			return cell.id, true
+		}
+	}
+	n, ok := plainIndex[kind][[2]int{a, b}]
+	return n, ok
+}
+
+func indexTerm(item node, n int) {
+	start := termBucket(item.kind, item.a, item.b)
+	for step := 0; step < termProbes; step++ {
+		cell := &termTable[(start+step)&(termSlots-1)]
+		if cell.generation != termGeneration {
+			*cell = termEntry{termGeneration, n}
+			return
+		}
+	}
+	plainIndex[item.kind][[2]int{item.a, item.b}] = n
+}
 
 var plainIndex = [...]index{'a': {}, 'b': {}, 'l': {}}
 var nameIndex = map[nameKey]int{}
@@ -299,6 +361,13 @@ var termFree [][]int
 var characteristicTerms map[int]int
 
 func clearTerms() {
+	usedSlots = 0
+	termGeneration++
+	if termGeneration == 0 {
+		clear(termTable[:])
+		termGeneration = 1
+	}
+
 	if cap(frozenIDs.index) > 500000 || cap(frozenIDs.order) > 500000 {
 		frozenIDs = numbering{}
 	}
@@ -326,8 +395,7 @@ func find(item node) (int, bool) {
 		n, ok := nameIndex[nameKey{item.kind, item.name, item.b}]
 		return n, ok
 	}
-	n, ok := plainIndex[item.kind][[2]int{item.a, item.b}]
-	return n, ok
+	return termLookup(item.kind, item.a, item.b)
 }
 
 func put(item node, ty int, loose []slot, free []int) int {
@@ -342,7 +410,7 @@ func put(item node, ty int, loose []slot, free []int) int {
 	if item.kind == 'v' || item.kind == 'c' {
 		nameIndex[nameKey{item.kind, item.name, item.b}] = n
 	} else {
-		plainIndex[item.kind][[2]int{item.a, item.b}] = n
+		indexTerm(item, n)
 	}
 	items = append(items, item)
 	termType = append(termType, ty)
@@ -377,7 +445,7 @@ func bound(i, ty int) int {
 	if n, ok := find(item); ok {
 		return n
 	}
-	return put(item, ty, []slot{{i, ty}}, nil)
+	return put(item, ty, append(looseSlots(1), slot{i, ty}), nil)
 }
 
 func subset(a, b []int) bool {
@@ -474,7 +542,7 @@ func looseAt(t, i int) (int, bool) {
 }
 
 func app(f, x int) int {
-	if n, ok := plainIndex['a'][[2]int{f, x}]; ok {
+	if n, ok := termLookup('a', f, x); ok {
 		return n
 	}
 	a, r := destFun(termType[f])
@@ -485,7 +553,7 @@ func app(f, x int) int {
 		if len(lf) == 0 {
 			loose = lx
 		} else {
-			loose = make([]slot, 0, len(lf)+len(lx))
+			loose = looseSlots(len(lf) + len(lx))
 			i, j := 0, 0
 			for i < len(lf) && j < len(lx) {
 				switch {
@@ -510,7 +578,7 @@ func app(f, x int) int {
 }
 
 func lam(ty, body int) int {
-	if n, ok := plainIndex['l'][[2]int{ty, body}]; ok {
+	if n, ok := termLookup('l', ty, body); ok {
 		return n
 	}
 	a, r := destFun(ty)
@@ -518,7 +586,7 @@ func lam(ty, body int) int {
 	if t, ok := looseAt(body, 0); ok {
 		need(t == a, "a bound variable has the wrong type")
 	}
-	var loose []slot
+	loose := looseSlots(len(termLoose[body]))
 	for _, s := range termLoose[body] {
 		if s.i > 0 {
 			loose = append(loose, slot{s.i - 1, s.ty})
@@ -589,7 +657,11 @@ func freeze(roots ...int) frozen {
 }
 
 func thaw(f frozen) []int {
-	made := make([]int, 0, len(f.nodes))
+	var local [64]int
+	made := local[:0]
+	if len(f.nodes) > len(local) {
+		made = make([]int, 0, len(f.nodes))
+	}
 	for _, n := range f.nodes {
 		switch n.kind {
 		case 'a':
@@ -668,11 +740,12 @@ func rebuild(t int, leaf func(t, depth int) int, skip func(t, depth int) bool) i
 	if skip(t, 0) {
 		return t
 	}
-	r := rebuilder{leaf, skip, rewriteTables.Get().(map[[2]int]int)}
+	memo := rewriteTables.Get().(map[[2]int]int)
+	r := rebuilder{leaf, skip, memo}
 	out := r.run(t, 0)
-	if len(r.memo) <= 4096 {
-		clear(r.memo)
-		rewriteTables.Put(r.memo)
+	if len(memo) <= 4096 {
+		clear(memo)
+		rewriteTables.Put(memo)
 	}
 	return out
 }
@@ -1031,12 +1104,16 @@ func step(rule string, args []string, thms []thm, typeIds, termIds []int) thm {
 		return assertion(nil, axiom(args[0]))
 	case "NAMED":
 		d, ok := named[args[0]]
-		need(ok, args[0]+" is not proved in an earlier file")
+		if !ok {
+			panic(Bad{args[0] + " is not proved in an earlier file"})
+		}
 		return assertion(nil, thaw(d)[0])
 	case "SEALED":
 		id := num(args[0])
 		d, ok := sealed[id]
-		need(ok || everSealed.get(id) == 0, "sealed theorem "+args[0]+" is used after the last use the first pass saw (the file changed while it was read)")
+		if !ok && everSealed.get(id) != 0 {
+			panic(Bad{"sealed theorem " + args[0] + " is used after the last use the first pass saw (the file changed while it was read)"})
+		}
 		need(ok, "unknown sealed theorem")
 		if lastUse.get(id) == block+1 {
 			dropAfter = append(dropAfter, id)

@@ -24,6 +24,51 @@ pub(super) fn call_entries(code: &[Ins], starts: &[usize]) -> Option<Vec<bool>> 
     Some(entry)
 }
 
+pub(super) fn stable(
+    code: &[Ins],
+    starts: &[usize],
+    inside: &[bool],
+    defs: &[u16],
+    params: u16,
+    kept: impl Fn(usize) -> u16,
+) -> u16 {
+    if starts.len() < 2 || !super::slots::standard(code) {
+        return 0;
+    }
+    let tail = code.len() - 14;
+    let (mut seen, mut repeat) = (0, 0);
+    for &s in starts {
+        repeat |= seen & kept(s);
+        seen |= kept(s);
+    }
+    let mut mask = params & 255 & repeat;
+    for i in 14..tail {
+        let ins = &code[i];
+        if ins.to.is_some_and(|t| !(14..tail).contains(&t)) || ins.op == "Ret" {
+            return 0;
+        }
+        if inside[i] || ins.mark {
+            mask &= !defs[i];
+            continue;
+        }
+        if ins.op == "Spadd" && ins.a[0] < 10 {
+            mask &= !defs[i];
+            continue;
+        }
+        let Some((d, u, _)) = super::shape(&ins.op) else { return 0 };
+        if ins.fixed || d.iter().chain(u).any(|&k| (19..29).contains(&ins.a[k])) {
+            return 0;
+        }
+        if !(i + 1 == tail && ins.op == "Mov" && ins.a[0] == 0) {
+            mask &= !defs[i];
+        }
+    }
+    if code[tail - 1].op != "Mov" || code[tail - 1].a[0] != 0 {
+        mask &= !1;
+    }
+    mask
+}
+
 pub(super) fn unaffected(ins: &Ins, mut mirrors: u16) -> u16 {
     if ins.fixed || matches!(ins.op.as_str(), "Branch" | "Ret") {
         return 0;
@@ -49,6 +94,65 @@ pub(super) fn delayed(code: &[Ins], entry: &[bool], start: usize, next: usize, m
         mask = unaffected(ins, mask) & !low(&ins.uses());
     }
     mask
+}
+
+pub(super) struct Across {
+    pub(super) saved: Vec<u16>,
+    pub(super) later: Vec<u16>,
+}
+
+pub(super) fn across(
+    code: &[Ins],
+    starts: &[usize],
+    uses: &[u16],
+    kept: impl Fn(usize) -> u16,
+    next: impl Fn(usize) -> Vec<usize>,
+) -> Across {
+    let n = code.len();
+    let mut entry = vec![None; n + 1];
+    let mut calls = vec![None; n];
+    entry[0] = Some(0);
+    for &i in starts {
+        calls[i] = Some(kept(i));
+    }
+    for (i, ins) in code.iter().enumerate() {
+        if let Some(t) = ins.to.filter(|&t| t <= i && ins.op != "Adr") {
+            entry[t] = Some(0);
+        }
+    }
+    let mut i = 0;
+    while i < n {
+        let end = if calls[i].is_some() { i + 30 } else { i };
+        if let Some(incoming) = entry[i] {
+            let out = match calls[i] {
+                Some(mask) => mask,
+                None if code[i].op == "Branch" => incoming,
+                None => unaffected(&code[i], incoming),
+            };
+            for succ in next(end).into_iter().filter(|&j| j > end) {
+                entry[succ] = Some(entry[succ].map_or(out, |known| known & out));
+            }
+        }
+        i = end + 1;
+    }
+    let saved: Vec<_> = entry.into_iter().map(Option::unwrap_or_default).collect();
+    let mut later = vec![0; n + 1];
+    for i in (0..n).rev() {
+        let valid = saved[i] & !uses[i];
+        if valid == 0 {
+            continue;
+        }
+        if let Some(mask) = calls[i] {
+            later[i] = valid & mask;
+        } else if !code[i].fixed && code[i].op != "Ret" {
+            let pass = if code[i].op == "Branch" { valid } else { unaffected(&code[i], valid) };
+            let mut successors = next(i).into_iter();
+            if let Some(first) = successors.next() {
+                later[i] = successors.fold(pass & later[first], |mask, j| mask & later[j]);
+            }
+        }
+    }
+    Across { saved, later }
 }
 
 pub(super) fn forward_loads(code: &mut Vec<Ins>) -> bool {
@@ -77,7 +181,7 @@ pub(super) fn forward_loads(code: &mut Vec<Ins>) -> bool {
                 constant = Some(x);
             }
             ("Mov", &[_, from]) => constant = read(from),
-            ("Strq", &[value, base, idx]) if value < 16 && base < 16 => {
+            ("Strq", &[value, base, idx]) if value < 16 && base < 29 => {
                 if let Some(index) = read(idx) {
                     slots.retain(|&(b, k, _)| b == base && k != index);
                     if slots.len() < 64 {
@@ -87,7 +191,7 @@ pub(super) fn forward_loads(code: &mut Vec<Ins>) -> bool {
                     slots.clear();
                 }
             }
-            ("Ldrq", &[to, base, idx]) if to < 16 && base < 16 && to != base => {
+            ("Ldrq", &[to, base, idx]) if to < 16 && base < 29 && to != base => {
                 if let Some(index) = read(idx) {
                     match slots.iter().find(|&&(b, k, _)| b == base && k == index) {
                         Some(&(_, _, from)) if from == to => {
@@ -104,7 +208,7 @@ pub(super) fn forward_loads(code: &mut Vec<Ins>) -> bool {
                     }
                 }
             }
-            ("Movz" | "Movwide" | "Csel" | "Madd" | "Lsr8" | "Add" | "Sub" | "Mul" | "Udiv"
+            ("Movz" | "Movwide" | "Csel" | "Csinc" | "Madd" | "Lsr8" | "Add" | "Sub" | "Mul" | "Udiv"
             | "Andx" | "Orr" | "Eor" | "Addi" | "Subi" | "Lsli" | "Lsri" | "Low" | "Addw"
             | "Cmp" | "CsetEq" | "CsetLo" | "Ldrb" | "Ldrq" | "Fad" | "Fml" | "Fmd" | "Fmx", _) => {}
             _ => {
@@ -112,8 +216,10 @@ pub(super) fn forward_loads(code: &mut Vec<Ins>) -> bool {
                 known.fill(None);
             }
         }
-        for r in ins.defs().into_iter().filter(|&r| r < 16) {
-            known[r as usize] = constant;
+        for r in ins.defs() {
+            if r < 16 {
+                known[r as usize] = constant;
+            }
             slots.retain(|&(b, _, v)| b != r && v != r);
         }
         if let Some(s) = loaded.filter(|_| slots.len() < 64) {
@@ -126,7 +232,7 @@ pub(super) fn forward_loads(code: &mut Vec<Ins>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{calls, read, render, Hints};
+    use crate::{calls, read, render, CallMode, Hints};
 
     fn ins(text: &str) -> Vec<Ins> {
         read(&text.split("; ").map(str::to_owned).collect::<Vec<_>>()).unwrap()
@@ -236,12 +342,25 @@ mod tests {
         let mut trace = Vec::new();
         let mut pc = 0;
         let mut result = 40;
+        let mut stack = [0u64; 12];
+        let mut scratch = [0u64; 8];
+        let mut frame = false;
         while let Some(ins) = code.get(pc) {
             let x = |i: usize| ins.a[i] as usize;
             match ins.op.as_str() {
                 "Mov" => r[x(0)] = r[x(1)],
                 "Movz" => r[x(0)] = ins.a[1] as u64,
                 "Add" => r[x(0)] = r[x(1)].wrapping_add(r[x(2)]),
+                "Subi" => r[x(0)] = r[x(1)].wrapping_sub(x(2) as u64),
+                "Spadd" => r[x(0)] = 512 + x(1) as u64,
+                "Ldrq" => {
+                    assert_eq!(r[x(1)], 608);
+                    r[x(0)] = scratch[r[x(2)] as usize];
+                }
+                "Strq" => {
+                    assert_eq!(r[x(1)], 608);
+                    scratch[r[x(2)] as usize] = r[x(0)];
+                }
                 "Blr" => {
                     trace.extend_from_slice(&r[..3]);
                     result += 1;
@@ -249,12 +368,27 @@ mod tests {
                         r[j] = result * 100 + j as u64;
                     }
                 }
+                "Branch" => {
+                    pc = ins.to.unwrap();
+                    continue;
+                }
                 "Cbz" if r[x(0)] == 0 => {
                     pc = ins.to.unwrap();
                     continue;
                 }
                 "Cbz" => {}
-                "Ret" => { trace.push(r[0]); break; }
+                "Subsp" => frame = true,
+                "Addsp" => {}
+                "Strx" => stack[x(1) / 8] = r[x(0)],
+                "Ldrx" => r[x(0)] = stack[x(1) / 8],
+                "Adr" => r[x(0)] = 1024,
+                "Ret" => {
+                    trace.push(r[0]);
+                    if frame {
+                        trace.extend_from_slice(&r[19..]);
+                    }
+                    break;
+                }
                 op => panic!("{op}"),
             }
             pc += 1;
@@ -280,6 +414,218 @@ mod tests {
                     let expected = execute(&code);
                     assert!(calls(&mut code, &hints, true));
                     assert_eq!(execute(&code), expected, "{i} {j} {k}");
+                    let mut shared = read(&list).unwrap();
+                    let flow = Hints { params: 1023, args: vec![7; 3], call_mode: CallMode::Joins, ..Default::default() };
+                    assert!(calls(&mut shared, &flow, true));
+                    assert_eq!(execute(&shared), expected, "shared {i} {j} {k}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_preserved_values_cross_both_sides_of_a_branch() {
+        for condition in [0, 1] {
+            for written in 0..10 {
+                for read_by in 0..10 {
+                    for argument in 0..10 {
+                        let mut list = call(&[0, 1, 2], 8);
+                        list.push(format!("Movz 9 {condition}"));
+                        list.push("Cbz 9 12".into());
+                        list.push(format!("Mov {written} {read_by}"));
+                        list.push("Branch 8".into());
+                        list.push("Movz 7 38".into());
+                        list.extend(call(&[8, 7, argument], 5));
+                        list.extend((1..10).map(|n| format!("Add 0 0 {n}")));
+                        list.push("Ret".into());
+                        let mut code = read(&list).unwrap();
+                        let expected = execute(&code);
+                        let mut control = code.clone();
+                        let mut hints = Hints { params: 1023, args: vec![7; 2], ..Default::default() };
+                        assert!(calls(&mut control, &hints, true));
+                        hints.call_mode = CallMode::Joins;
+                        assert!(calls(&mut code, &hints, true));
+                        assert!(code.len() < control.len());
+                        assert_eq!(execute(&code), expected, "{condition} {written} {read_by} {argument}");
+                    }
+                }
+            }
+        }
+    }
+
+    fn framed(body: Vec<String>) -> Vec<Ins> {
+        let mut list = vec!["Subsp 96".to_string()];
+        let saves = |op: &str| (0..12).map(move |j| format!("{op} {} {}", 19 + j, j * 8)).collect::<Vec<String>>();
+        list.extend(saves("Strx"));
+        list.push(format!("Adr 29 {}", (body.len() + 15) * 4));
+        list.extend(body);
+        list.extend(saves("Ldrx"));
+        list.push("Addsp 96".into());
+        list.push("Ret".into());
+        read(&list).unwrap()
+    }
+
+    #[test]
+    fn stable_arguments_survive_moves_returns_joins_and_caller_clobbers() {
+        let hints = Hints { call_mode: CallMode::Parameters, params: 1023, ghost: 255, args: vec![7; 3], ..Default::default() };
+        for bit in 0..2 {
+            for i in 0..10 {
+                for j in 0..10 {
+                    for k in 0..10 {
+                        let mut list = call(&[i, j, k], i);
+                        list.push(format!("Movz 9 {bit}"));
+                        list.push("Cbz 9 8".into());
+                        list.push(format!("Mov {k} {j}"));
+                        list.extend(call(&[j, i, k], j));
+                        list.push(format!("Mov 9 {i}"));
+                        list.extend(call(&[k, j, i], k));
+                        list.extend((0..9).map(|n| format!("Add 9 9 {n}")));
+                        list.push("Mov 0 9".into());
+                        let mut code = framed(list);
+                        let expected = execute(&code);
+                        assert!(calls(&mut code, &hints, true));
+                        crate::frame(&mut code);
+                        assert!(code.iter().any(|ins| ins.op == "Mov" && (19..29).contains(&ins.a[0])));
+                        assert!(!code.iter().any(|ins| ins.op == "Mov" && ins.a == [10, 0]));
+                        assert_eq!(execute(&code), expected, "{bit} {i} {j} {k}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reserved_registers_need_a_complete_frame_and_immutable_parameters() {
+        let mut list = call(&[0, 1, 2], 3);
+        list.push("Mov 1 2".into());
+        list.extend(call(&[1, 2, 0], 4));
+        list.push("Mov 0 4".into());
+        let code = framed(list);
+        let mut defs = vec![0; code.len()];
+        let starts = crate::blocks(&code);
+        let mut inside = vec![false; code.len()];
+        for &i in &starts {
+            inside[i..i + 31].fill(true);
+            defs[i] = 1 << code[i + 30].a[0];
+        }
+        defs[45] = 2;
+        defs[77] = 1;
+        let mask = |ins: &[Ins]| stable(ins, &starts, &inside, &defs, 255, |_| 255);
+        assert_eq!(mask(&code), 255 & !26);
+        for (pos, op) in [(1, "Strx 20 0"), (78, "Ldrx 20 0"), (45, "Mov 20 2"),
+            (45, "Add 1 2 23"), (45, "Ret"), (45, "Ldrx 0 0"), (45, "Branch 0")] {
+            let mut broken = code.clone();
+            broken[pos] = ins(op).remove(0);
+            assert_eq!(mask(&broken), 0, "{op}");
+        }
+        let mut missing = code.clone();
+        missing[77] = ins("Movz 2 0").remove(0);
+        assert_eq!(mask(&missing) & 1, 0);
+    }
+
+    fn scratch(mut body: Vec<String>) -> Vec<String> {
+        body.insert(0, "Spadd 6 96".into());
+        body.push("Mov 0 4".into());
+        let mut code = framed(body);
+        let end = code.len() - 2;
+        code[0].a[0] = 160;
+        code[end].a[0] = 160;
+        render(&code, true)
+    }
+
+    fn reduce(list: &[String], cells: Option<(usize, usize)>) -> (Vec<Ins>, Vec<(usize, usize)>) {
+        let before = read(list).unwrap();
+        let count = crate::blocks(&before).len();
+        let hints = Hints {
+            params: if cells.is_some() { 127 } else { 1023 }, ghost: 63, call_mode: CallMode::Allocate,
+            cells, args: vec![7; count], ..Default::default()
+        };
+        let passes = crate::Passes { wide: false, reuse: true, fused: 0, forward: false, share_values: false };
+        let allocated = crate::allocate(list, &hints, crate::Level::Flow, passes).unwrap();
+        let after = read(&allocated.plain).unwrap();
+        assert_eq!(execute(&before), execute(&after));
+        (after, allocated.homes.cells)
+    }
+
+    #[test]
+    fn promote_private_cells_across_calls_joins_and_loops() {
+        for n in 1..5 {
+            for x in 0..6 {
+                for y in 0..6 {
+                    for z in 0..6 {
+                        let mut list = vec![format!("Movz 5 {n}")];
+                        for k in 0..5 {
+                            list.push(format!("Movz 10 {k}"));
+                            list.push(format!("Strq {k} 6 10"));
+                        }
+                        let head = list.len();
+                        list.push(format!("Movz 10 {}", x % 5));
+                        list.push("Ldrq 7 6 10".into());
+                        list.extend(call(&[x, 7, y], 8));
+                        list.push(format!("Movz 9 {}", x % 2));
+                        list.push("Cbz 9 12".into());
+                        list.push(format!("Movz 10 {}", y % 5));
+                        list.push("Strq 8 6 10".into());
+                        list.push(format!("Movz 10 {}", z % 5));
+                        list.push("Ldrq 7 6 10".into());
+                        list.extend(call(&[8, 7, z], 4));
+                        list.push("Subi 5 5 1".into());
+                        list.push("Cbz 5 8".into());
+                        list.push(format!("Branch {}", (1u128 << 64) - (list.len() - head) as u128 * 4));
+                        for k in 0..5 {
+                            list.push(format!("Movz 10 {k}"));
+                            list.push("Ldrq 9 6 10".into());
+                            list.push("Add 4 4 9".into());
+                        }
+                        let (_, homes) = reduce(&scratch(list), Some((6, 5)));
+                        assert!(!homes.is_empty());
+                        assert!(homes.iter().all(|&(k, r)| k < 5 && (19..29).contains(&r)));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn partial_initialization_and_escapes_keep_stack_storage() {
+        let mut body = vec!["Movz 10 0".into(), "Strq 0 6 10".into()];
+        body.extend(call(&[0, 1, 2], 7));
+        body.push("Movz 10 0".into());
+        body.push("Ldrq 4 6 10".into());
+        let map = |items: Vec<String>| reduce(&scratch(items), Some((6, 1))).1;
+        assert_eq!(map(body.clone()).len(), 1);
+        let mut indirect = body.clone();
+        indirect.insert(1, "Cbz 2 4".into());
+        assert!(map(indirect).is_empty());
+        let mut skipped = body.clone();
+        skipped.insert(1, "Cbz 2 8".into());
+        assert!(map(skipped).is_empty());
+        let mut alias = body.clone();
+        alias.insert(1, "Mov 8 6".into());
+        assert!(map(alias).is_empty());
+        let mut passed = body.clone();
+        passed[12] = "Mov 0 25".into();
+        assert!(map(passed).is_empty());
+        assert!(reduce(&scratch(body), Some((6, 9))).1.is_empty());
+    }
+
+    #[test]
+    fn copy_sources_and_constants_have_precise_lifetimes() {
+        for a in 0..10 {
+            for b in 0..10 {
+                for c in 0..10 {
+                    let mut body = vec![
+                        format!("Movz {a} 52"), format!("Mov {b} {a}"), format!("Movz {a} 17"),
+                        format!("Mov {c} {b}"), format!("Movz {b} 93"),
+                    ];
+                    body.extend(call(&[c, b, a], c));
+                    body.push(format!("Mov {b} {c}"));
+                    body.push(format!("Movz {a} 0"));
+                    body.extend(call(&[a, c, b], 8));
+                    body.push(format!("Add 4 8 {b}"));
+                    body.push("Mov 0 4".into());
+                    let list = render(&framed(body), true);
+                    reduce(&list, None);
                 }
             }
         }

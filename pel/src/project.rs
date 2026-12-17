@@ -10,6 +10,8 @@ use std::process::Command;
 #[path = "batches.rs"]
 mod batches;
 mod callgraph;
+mod guidance;
+mod mapmodel;
 pub(crate) mod reading;
 mod entry;
 mod inline;
@@ -164,6 +166,7 @@ struct PendingImage {
 }
 
 struct MachineCode {
+    homes: pel_optimizer::Homes,
     pending: Option<PendingImage>,
     lib: PathBuf,
     printed: String,
@@ -330,7 +333,10 @@ impl Prover {
             }
         };
         crate::profile::proposal(name, selection, input.len());
-        let optimized = crate::opt::shorter(code, name, &input, hints, self.timing);
+        let (optimized, homes) = match crate::opt::shorter(code, name, &input, hints, self.timing) {
+            Some((text, homes)) => (Some(text), homes),
+            None => (None, pel_optimizer::Homes::default()),
+        };
         if let Some(text) = optimized.as_deref().or_else(|| preview.as_ref().map(|_| code)) {
             let thy = self.out.join(format!("{name}_code.thy"));
             let offered = if self.worker.handles(&format!("{name}_code")) && self.worker.enabled("PEL_EDIT_IMAGE") {
@@ -362,13 +368,13 @@ impl Prover {
             if let Some((_, _, lib, _)) = draft_files {
                 let _ = crate::pool::remove_if_present(&lib.with_extension("holproof"));
             }
-            return Ok(MachineCode { pending, lib: shorter, printed, loading: auxiliary });
+            return Ok(MachineCode { homes, pending, lib: shorter, printed, loading: auxiliary });
         }
         let (key, draft, lib, printed) = draft_files.ok_or("missing original machine code")?;
         if !lib.with_extension("holproof").metadata().is_ok_and(|m| m.len() > 0) {
             self.run(&key, deps, &draft, &[], &what)?;
         }
-        Ok(MachineCode { pending: None, lib, printed, loading: None })
+        Ok(MachineCode { homes, pending: None, lib, printed, loading: None })
     }
 
     fn run_limited(&self, name: &str, uses: &[PathBuf], thy: &Path, extra: &[String], what: &str, limit: Option<u64>) -> Res<PathBuf> {
@@ -672,9 +678,13 @@ fn forget(dir: &Path, user: &str) {
 }
 
 fn sweep(out: &Path) {
+    let used = std::cell::OnceCell::new();
     let Ok(entries) = std::fs::read_dir(out) else { return };
     for e in entries.flatten() {
         let path = e.path();
+        if path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with("_ranges.thy") || n.ends_with("_result.thy")) {
+            guidance::sweep(&path, &used);
+        }
         if path.extension().is_some_and(|x| x == "stale") {
             if let Some(user) = path.file_stem().map(|s| s.to_string_lossy().to_string()) {
                 forget(out, &user);
@@ -1036,9 +1046,91 @@ struct InstructionRules {
     stores: Option<PathBuf>,
 }
 
+fn narrow_instructions(code: &str) -> bool {
+    code.contains("Ext (Bfm 0 0 ") || code.contains("Ext (AddI 0 ")
+}
+
 impl InstructionRules {
-    fn include(&mut self, lab: &Model, prover: &Prover, printed: &str, updates: bool, deps: &mut Vec<PathBuf>) -> Res<()> {
-        let store = ["Ext (Ldsr 1 0 ", "Ext (Ldsr 2 0 ", "Ext (Ldsr 3 0 "].iter().any(|tag| printed.contains(tag));
+    fn read_steps(&mut self, lab: &Model, prover: &Prover, guards: &Path) -> Res<PathBuf> {
+        if !self.instructions.contains_key("windowsteps") {
+            let mut uses = lab.libs(&needs("closing"));
+            uses.push(lab.one("closing"));
+            uses.push(guards.to_owned());
+            uses.extend(self.instructions["packed"].iter().cloned());
+            let file = lab.extend_with(prover, "windowsteps", uses, include_str!("../../prover/theories/windowsteps.thy"), "ARM64 reads within a proved interval")?;
+            self.instructions.insert("windowsteps", vec![file]);
+        }
+        Ok(self.instructions["windowsteps"][0].clone())
+    }
+
+    fn write_deps(&self, lab: &Model, guards: &Path) -> Vec<PathBuf> {
+        let mut uses = lab.libs(&needs("closing"));
+        uses.push(lab.one("closing"));
+        uses.push(guards.to_owned());
+        uses.extend(self.written.iter().cloned());
+        uses.extend(self.instructions["packed"].iter().cloned());
+        uses.extend(self.stores.iter().cloned());
+        uses.extend(self.instructions["packedsteps"].iter().cloned());
+        uses
+    }
+
+    fn write_steps(&mut self, lab: &Model, prover: &Prover, guards: &Path) -> Res<PathBuf> {
+        if !self.instructions.contains_key("writesteps") {
+            let uses = self.write_deps(lab, guards);
+            let file = lab.extend_with(prover, "writesteps", uses, include_str!("../../prover/theories/writesteps.thy"), "ARM64 writes to a proved mutable region")?;
+            self.instructions.insert("writesteps", vec![file]);
+        }
+        Ok(self.instructions["writesteps"][0].clone())
+    }
+
+    fn grouped_load(printed: &str) -> bool {
+        ["Ext (Ldsr 1 1 ", "Ext (Ldsr 2 1 ", "Ext (Ldsr 3 1 ",
+         "Ext (Ldst 1 1 ", "Ext (Ldst 2 1 ", "Ext (Ldst 3 1 "].iter().any(|op| printed.contains(op))
+    }
+
+    fn packed_store(printed: &str) -> bool {
+        ["Ext (Ldsr 1 0 ", "Ext (Ldsr 2 0 ", "Ext (Ldsr 3 0 ",
+         "Ext (Ldst 1 0 ", "Ext (Ldst 2 0 ", "Ext (Ldst 3 0 "].iter().any(|op| printed.contains(op))
+    }
+
+    fn loads(&mut self, lab: &Model, prover: &Prover) -> Res<Vec<PathBuf>> {
+        if !self.instructions.contains_key("loadsteps") {
+            let mut before = needs("closing");
+            before.push("closing");
+            let guards = lab.extend(prover, "guards", &before, include_str!("../../prover/theories/guards.thy"), "ARM64 read permissions")?;
+            let load = self.read_steps(lab, prover, &guards)?;
+            let mut uses = lab.libs(&before);
+            uses.push(guards.clone());
+            uses.extend(self.instructions["packed"].iter().cloned());
+            uses.push(load.clone());
+            let file = lab.extend_with(prover, "loadsteps", uses, include_str!("../../prover/theories/loadsteps.thy"), "ARM64 reads within owned slices")?;
+            self.instructions.insert("loadsteps", vec![guards, load, file]);
+        }
+        Ok(self.instructions["loadsteps"].clone())
+    }
+
+    fn transfers(&mut self, lab: &Model, prover: &Prover, deps: &mut Vec<PathBuf>) -> Res<()> {
+        if !self.instructions.contains_key("transfersteps") {
+            if !self.instructions.contains_key("packedsteps") {
+                return Err("missing byte transfer dependencies".into());
+            }
+            let mut reads = self.loads(lab, prover)?;
+            let guards = &reads[0];
+            let store = self.write_steps(lab, prover, guards)?;
+            let mut uses = self.write_deps(lab, guards);
+            uses.extend(self.instructions.get("withinsteps").ok_or("missing conditional transfer rules")?.iter().cloned());
+            uses.extend_from_slice(&reads[1..]);
+            uses.push(store.clone());
+            let file = lab.extend_with(prover, "transfersteps", uses, include_str!("../../prover/theories/transfersteps.thy"), "ARM64 block transfers")?;
+            reads.extend([store, file]);
+            self.instructions.insert("transfersteps", reads);
+        }
+        deps.extend(self.instructions["transfersteps"].iter().cloned());
+        Ok(())
+    }
+
+    fn include(&mut self, lab: &Model, prover: &Prover, printed: &str, updates: bool, region: bool, groups: bool, deps: &mut Vec<PathBuf>) -> Res<()> {
+        let store = printed.contains("Vstore ") || Self::packed_store(printed);
         if updates || store {
             if self.written.is_none() {
                 let mut uses = quiet();
@@ -1059,7 +1151,17 @@ impl InstructionRules {
                 None,
             ),
             (
-                printed.contains("Ext (Dp3 ") || printed.contains("Ext (Movw "),
+                narrow_instructions(printed),
+                ("narrowops", include_str!("../../prover/theories/narrowops.thy")),
+                Some(("narrowsteps", include_str!("../../prover/theories/narrowsteps.thy"))),
+            ),
+            (
+                printed.contains("Ext (Movw 0 0 ") || printed.contains("Ext (Movw 1 0 "),
+                ("maskops", include_str!("../../prover/theories/maskops.thy")),
+                Some(("masksteps", include_str!("../../prover/theories/masksteps.thy"))),
+            ),
+            (
+                printed.contains("Ext (Dp3 ") || printed.contains("Ext (Movw 1 2 "),
                 ("integerops", include_str!("../../prover/theories/integerops.thy")),
                 Some(("integersteps", include_str!("../../prover/theories/integersteps.thy"))),
             ),
@@ -1074,7 +1176,7 @@ impl InstructionRules {
                 Some(("choicesteps", include_str!("../../prover/theories/choicesteps.thy"))),
             ),
             (
-                printed.contains("Ext (Ldsr ") || printed.contains("Ext (Dp1 "),
+                printed.contains("Vstore ") || printed.contains("Ext (Ldsr ") || printed.contains("Ext (Ldst ") || printed.contains("Ext (Dp1 "),
                 ("packed", include_str!("../../prover/theories/packed.thy")),
                 None,
             ),
@@ -1112,7 +1214,7 @@ impl InstructionRules {
                     self.instructions.insert("packedsteps", vec![file]);
                 }
                 deps.extend(self.instructions["packedsteps"].iter().cloned());
-                if crate::opt::sep_within() {
+                if !region && crate::opt::sep_within() {
                     if !self.instructions.contains_key("withinsteps") {
                         let uses = lab.libs(&needs("pieces"));
                         let file = lab.extend_with(prover, "withinsteps", uses, include_str!("../../prover/theories/withinsteps.thy"), "overlapping byte copy rules")?;
@@ -1151,6 +1253,19 @@ impl InstructionRules {
                 deps.extend(reverse.iter().cloned());
             }
         }
+        if groups {
+            deps.extend(self.loads(lab, prover)?);
+            if printed.contains("Ext (Dp1 ") {
+                if !self.instructions.contains_key("flipsteps") {
+                    let mut uses = lab.libs(&needs("closing"));
+                    uses.push(lab.one("closing"));
+                    uses.extend(self.instructions["packed"].iter().cloned());
+                    let file = lab.extend_with(prover, "flipsteps", uses, include_str!("../../prover/theories/flipsteps.thy"), "ARM64 byte reversal")?;
+                    self.instructions.insert("flipsteps", vec![file]);
+                }
+                deps.extend(self.instructions["flipsteps"].iter().cloned());
+            }
+        }
         Ok(())
     }
 }
@@ -1178,7 +1293,7 @@ fn model_files(parts: &[&str]) -> Vec<String> {
     files
 }
 
-fn model(prover: &Prover, requested: &[&str]) -> Res<Model> {
+fn model(prover: &Prover, requested: &[&str], theories: &mapmodel::Theories) -> Res<Model> {
     let all = names();
     let done = |dir: &Path| Model(all.iter().map(|n| (*n, dir.join(format!("{n}.lib")))).collect());
     if let Ok(dir) = std::env::var("PEL_MODEL") {
@@ -1187,15 +1302,7 @@ fn model(prover: &Prover, requested: &[&str]) -> Res<Model> {
         }
     }
     let names = model_parts(requested);
-    static THEORIES: std::sync::LazyLock<[u8; 32]> = std::sync::LazyLock::new(|| {
-        let mut hash = crate::digest::Hash::new();
-        for (name, text) in MODEL {
-            hash.field(name.as_bytes());
-            hash.field(text.as_bytes());
-        }
-        hash.finish()
-    });
-    let key = Key::new(&prover.exe, "model", &[b"library format 3", &*THEORIES], &[])?;
+    let key = Key::new(&prover.exe, "model", &[b"library format 3", &theories.digest], &[])?;
     let dir = cache_root().join(format!("model-{}", key.full));
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let dir = dir.canonicalize().map_err(|e| e.to_string())?;
@@ -1216,13 +1323,13 @@ fn model(prover: &Prover, requested: &[&str]) -> Res<Model> {
         return Ok(done(&dir));
     }
     println!("building the machine model once (a few minutes) in {}", dir.display());
-    for (name, text) in MODEL {
-        std::fs::write(dir.join(format!("{name}.thy")), text).map_err(|e| e.to_string())?;
+    for (name, text) in &theories.texts {
+        std::fs::write(dir.join(format!("{name}.thy")), text.as_bytes()).map_err(|e| e.to_string())?;
     }
     let p = Prover::new(prover.exe.clone(), dir.clone(), false);
     let first = ["bool", "num", "tree", "arith", "pel", "borrow", "seq", "specs"];
     let base: Vec<String> = first.iter().map(|n| format!("{n}.thy")).collect();
-    let base_text: Vec<_> = MODEL[..first.len()].iter().map(|(_, t)| t.as_bytes()).collect();
+    let base_text: Vec<_> = theories.texts[..first.len()].iter().map(|(_, t)| t.as_bytes()).collect();
     let base_key = Key::new(&prover.exe, "base", &base_text, &[])?;
     let base_files = Products::new("base", vec![], true);
     let mut older: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(cache_root())
@@ -1887,8 +1994,29 @@ fn compile(
     dir: &str,
     build: Option<evidence::Build>,
     approving: Option<(Option<bool>, crate::approve::Decision<'_>)>,
+    request: Option<edit::Request<'_>>,
+    assembly: Option<&units::Plan>,
+) -> Res<()> {
+    let guided = assembly.is_none() && crate::opt::facts::Facts::read()? != crate::opt::facts::Facts::Off;
+    let retry = guided && !fast() && request.is_none() && build.is_some() && std::env::var_os("PEL_NO_SEARCH").is_none();
+    let original = if retry { build.clone() } else { None };
+    let mut fallback = false;
+    let result = compile_pass(dir, build, approving, request, assembly, guided, retry.then_some(&mut fallback));
+    if fallback && result.is_err() {
+        println!("  could not prove the optimized body, trying again without input bounds");
+        return compile_pass(dir, original, approving, None, None, false, None);
+    }
+    result
+}
+
+fn compile_pass(
+    dir: &str,
+    build: Option<evidence::Build>,
+    approving: Option<(Option<bool>, crate::approve::Decision<'_>)>,
     mut request: Option<edit::Request<'_>>,
     assembly: Option<&units::Plan>,
+    guided: bool,
+    fallback: Option<&mut bool>,
 ) -> Res<()> {
     let selected = request.as_ref().map(|r| r.name);
     let detached = assembly.is_some() || request.as_ref().is_some_and(|r| r.detached);
@@ -1941,7 +2069,11 @@ fn compile(
     prover.timing = crate::exe::timing_requested(root)?;
     let approval = selected.is_none() || std::env::var_os("PEL_APPROVED").is_some()
         || root.join(crate::approve::LOCK).try_exists().map_err(|e| e.to_string())?;
-    let read_windows = reading::requested(root)?;
+    let (read_windows, maps) = match std::fs::read_to_string(root.join("pel.toml")) {
+        Ok(t) => (reading::config(&t)?, mapmodel::requested(&t)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (None, false),
+        Err(e) => return Err(format!("pel.toml: {e}")),
+    };
     if read_windows.is_some() && (!function || detached || assembly.is_some() || x86 || prover.timing || law.is_some()
         || crate::counted::step_limit(root)?.is_some() || !crate::sepgen::chosen() || std::env::var("PEL_LEAF").as_deref() != Ok("drive")
         || std::env::var_os("PEL_LINK").is_some() || std::env::var_os("PEL_LOGIC_ONLY").is_some() || GOAL.lock().map_err(|e| e.to_string())?.is_some()) {
@@ -2039,7 +2171,21 @@ fn compile(
         }
         files
     };
-    let vocab_items: Vec<Item> = vocab_files.iter().flat_map(|f| f.2.iter().cloned()).collect();
+    let parsed = prepared.as_mut().filter(|_| reused).and_then(|p| p.parsed.take());
+    let (vocab_items, lemmas, mut known, definitions) = if let Some(p) = parsed {
+        (p.items, p.lemmas, p.known, p.definitions)
+    } else {
+        let vocab_items: Vec<Item> = vocab_files.iter().flat_map(|f| f.2.iter().cloned()).collect();
+        let lemmas: Vec<syntax::FnDef> = vocab_items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Fn(f) => Some(f.clone()),
+                Item::Spec(d) if d.measure.is_none() && !d.opaque => Some(crate::lower::opening(d)),
+                _ => None,
+            })
+            .collect();
+        (vocab_items, lemmas, Vec::new(), None)
+    };
     crate::lower::set_vocab(&vocab_items);
     let spec_names: Vec<String> = vocab_items
         .iter()
@@ -2141,14 +2287,6 @@ fn compile(
         units.push(u);
         Ok(())
     }
-    let lemmas: Vec<syntax::FnDef> = vocab_items
-        .iter()
-        .filter_map(|i| match i {
-            Item::Fn(f) => Some(f.clone()),
-            Item::Spec(d) if d.measure.is_none() && !d.opaque => Some(crate::lower::opening(d)),
-            _ => None,
-        })
-        .collect();
     visit(start, &sources, &spec_names, &lemmas, &mut units, &mut order, &mut std::collections::HashSet::new(), resumed.as_ref(), detached, assembly)?;
     if let Some(name) = selected {
         let unit = units.iter().find(|u| u.name == name).ok_or_else(|| format!("{dir} has no function {name} in the selected project"))?;
@@ -2166,25 +2304,36 @@ fn compile(
         return Err("pel.toml: read_windows does not support event functions".into());
     }
     let windows = read_windows.as_ref().map(|rules| reading::Windows::new(&units, rules)).transpose()?;
-    let combine = windows.is_none() && assembly.is_none() && approval && function
+    let eligible = windows.is_none() && assembly.is_none() && approval && function
         && !x86
         && !prover.timing
         && law.is_none()
         && !sources.keys().any(|n| n.split('.').next() == Some(inline::NAME))
         && !spec_names.iter().any(|n| n == inline::NAME)
-        && (std::env::var_os("PEL_OPT").is_none() || matches!(std::env::var("PEL_OPT").as_deref(), Ok("inline" | "packed" | "stores" | "ranges" | "bulk" | "copies" | "registers" | "values")))
+        && (std::env::var_os("PEL_OPT").is_none() || matches!(std::env::var("PEL_OPT").as_deref(), Ok("inline" | "packed" | "stores" | "ranges" | "bulk" | "copies" | "registers" | "values" | "lean" | "guided")))
         && std::env::var_os("PEL_LOGIC").is_none()
         && std::env::var_os("PEL_LINK").is_none()
         && !root.join(format!("{}.labels", inline::NAME)).exists()
         && !units.iter().any(|u| root.join(format!("{}.labels", u.name)).exists())
-        && std::env::var("PEL_LEAF").as_deref() != Ok("drive")
         && crate::freedom::exact_mode(root)?.is_none()
         && GOAL.lock().map_err(|e| e.to_string())?.is_none();
-    let mut inlined = if combine {
-        inline::append(&mut units, &mut order, &vocab_items)
+    let combine = eligible && std::env::var("PEL_LEAF").as_deref() != Ok("drive");
+    let settings = crate::opt::facts::Facts::read()?;
+    let synthesize = eligible && guided && (settings.transfer() || settings == crate::opt::facts::Facts::Equation)
+        && !detached && selected.is_none() && crate::sepgen::chosen()
+        && units.iter().all(|u| public(&u.face).first().is_some_and(|f| f.reads.is_none() && f.conv.is_none() && f.signed_abi.is_none()));
+    let fixed = synthesize && settings.transfer();
+    let mut inlined = if fixed {
+        inline::append(&mut units, &mut order, &vocab_items, inline::Strategy::Transfer)
+    } else if synthesize && settings == crate::opt::facts::Facts::Equation {
+        inline::append(&mut units, &mut order, &vocab_items, inline::Strategy::Equation)
     } else {
         None
     };
+    let synthesized = inlined.is_some();
+    if !synthesized && combine {
+        inlined = inline::append(&mut units, &mut order, &vocab_items, inline::Strategy::Expand);
+    }
     prover.track_checks(&units);
     crate::profile::mark("units");
     if !function && units.iter().any(|u| public(&u.items).iter().any(|f| f.signed_abi.is_some())) {
@@ -2318,11 +2467,16 @@ fn compile(
         }
     }
     let prepared = prepared.filter(|p| (reused || p.files == vocab_files) && p.frames == crate::lower::framed_names());
-    let mut known: Vec<Item> = vec![];
     if prepared.is_some() {
+        if let Some(cache) = definitions {
+            cache.install();
+        }
         crate::profile::mark("known");
-        known.clone_from(&vocab_items);
+        if known.is_empty() {
+            known.clone_from(&vocab_items);
+        }
     } else {
+        known.clear();
         for (_, path, items) in &vocab_files {
             crate::spectype::check(&known, items).map_err(|e| format!("{path}: {e}"))?;
             known.extend(items.iter().cloned());
@@ -2341,7 +2495,7 @@ fn compile(
     }
     drop(by_name);
     crate::profile::mark("types");
-    let calls = callgraph::Graph::build(&mut units, &order)?;
+    let calls = callgraph::Graph::build(&mut units, &order, selected.is_some())?;
     if let Some((path, text)) = sources.get("main.tests").filter(|_| start == "main") {
         let found = crate::contract::cases(text).map_err(|e| format!("{path}: {e}"))?;
         let main = units.iter().find(|u| u.name == "main").ok_or("no main")?;
@@ -2437,7 +2591,7 @@ fn compile(
         && sources.iter().filter(|(k, _)| k.ends_with(".peli")).map(|(_, (_, t))| t.len()).sum::<usize>() <= 1 << 20
         && vocab_texts.iter().map(String::len).sum::<usize>() <= 8 << 20;
     let retained = retain.then_some(interfaces);
-    drop(known);
+    known.truncate(vocab_items.len());
     crate::profile::mark("interfaces");
     let results = units.iter().filter_map(|u| {
         let f = public(&u.face).first().copied()?;
@@ -2459,7 +2613,15 @@ fn compile(
         Some((Some(all), _)) => all,
         _ => crate::approve::mode(root)?.unwrap_or(false),
     };
-    let mut texts: Vec<(String, String)> = MODEL.iter().map(|(n, t)| (format!("base:{n}"), t.to_string())).collect();
+    if maps && (!function || read_windows.is_some() || detached || assembly.is_some() || x86 || prover.timing || law.is_some()
+        || step_limit.is_some() || !crate::sepgen::chosen() || !ev.is_empty()
+        || units.iter().any(|u| u.given.is_some() || u.trusted)
+        || std::env::var_os("PEL_MODEL").is_some() || std::env::var_os("PEL_LINK").is_some()
+        || std::env::var_os("PEL_LOGIC_ONLY").is_some()) {
+        return Err("arm_model = neon-map-1 requires a compiled driver ARM64 function without a timing claim or external model".into());
+    }
+    let theories = mapmodel::get(maps)?;
+    let mut texts: Vec<(String, String)> = theories.texts.iter().map(|(n, t)| (format!("base:{n}"), t.to_string())).collect();
     for ((name, _, _), t) in vocab_files.iter().zip(&vocab_texts) {
         texts.push((format!("vocab:{name}"), t.clone()));
     }
@@ -2507,6 +2669,9 @@ fn compile(
         }
         if u.name == "main" && function {
             extra.push(("target".to_string(), function_abi(f)?));
+            if maps {
+                extra.push(("arm_model".to_string(), format!("arm_model = \"neon-map-1\" sha256 {}", pel_digest::hex(&theories.digest))));
+            }
             if x86 {
                 extra.push(("x86_64".to_string(), "x86_64 = true".to_string()));
                 if let Some(depth) = portable.as_ref().and_then(|image| image.stack) {
@@ -2600,7 +2765,7 @@ fn compile(
     if reflecting {
         requested.push("reflect");
     }
-    let lab = model(&prover, &requested)?;
+    let lab = model(&prover, &requested, theories)?;
     crate::profile::mark("model");
     let mut uses = match ev.is_empty() {
         true => lab.libs(&quiet()),
@@ -2671,11 +2836,33 @@ fn compile(
             }
         }
     }
+    let projection = imports.as_ref().map(|_| {
+        let mut start = 0;
+        let mut selected = Vec::with_capacity(module_indices.len());
+        for (name, _, items) in &vocab_files {
+            let end = start + items.len();
+            if needed(name) {
+                selected.push(&vocab_items[start..end]);
+            }
+            start = end;
+        }
+        selected
+    });
+    let set_specs = |u: &Unit| {
+        if let Some(sets) = &projection {
+            let mut sets = sets.clone();
+            sets.extend([u.face.as_slice(), u.items.as_slice()]);
+            crate::sepgen::set_specs(&sets);
+        } else {
+            crate::sepgen::set_specs(&[vocab_items.as_slice(), &u.face, &u.items]);
+        }
+    };
     if let (Some(interfaces), Some(req)) = (retained, request.as_mut()) {
         if !ready && vocabulary.is_some() && probe() != vocabulary {
             vocabulary = None;
         }
         *req.prepared = Some(edit::Prepared {
+            parsed: None,
             declarations: frozen, files: vocab_files, texts: vocab_texts, frames: crate::lower::framed_names(), interfaces, vocabulary,
         });
     }
@@ -2702,12 +2889,25 @@ fn compile(
     let mut doors: HashMap<String, Vec<(String, usize, usize)>> = HashMap::new();
     let mut raw: HashMap<String, String> = HashMap::new();
     let entry = entry::Entry::for_target(target);
-    let public_deps = detached.then(|| vec![vec![]; units.len()]);
+    let ordinary = ev.is_empty() && crate::sepgen::chosen() && std::env::var_os("PEL_LINK").is_none();
+    let exported = guided && settings.exports() && ordinary;
+    let independent = detached || ordinary && !focused && !prover.timing
+        && std::env::var("PEL_OPT").as_deref() == Ok("guided")
+        && units.iter().all(|u| matches!(u.face.as_slice(), [Item::Fn(_)]));
+    let public_deps = independent.then(|| vec![vec![]; units.len()]);
+    let plain_faces = independent && !detached && vocab_items.iter().all(|item| matches!(item, Item::Spec(_)))
+        && face_texts.iter().chain(&shape_texts).all(|text| crate::vocab::independent(text));
+    let face_base = if plain_faces { &uses } else { &base };
     let (faces, valued, extension) = warm::faces(&prover, &warm::Faces {
         extension: entry.as_ref().map(|e| (e, &lab)),
         units: &units, belows: public_deps.as_ref().unwrap_or(&belows), texts: &face_texts,
-        shapes: &shape_texts, base: &base, sep: &[lab.one("sep"), lab.one("layout")], values: &value_libs,
+        shapes: &shape_texts, base: face_base, sep: &[lab.one("sep"), lab.one("layout")], values: &value_libs,
     })?;
+    let proved = if guided && !prover.timing && (!detached || exported && windows.is_none()) {
+        guidance::prove(&prover, &units, &face_texts, &faces, face_base, selected, windows.as_ref(), exported, settings.memory())
+    } else {
+        HashMap::new()
+    };
     crate::profile::mark("faces");
     if let Some(plan) = assembly {
         return plan.link(&prover, &lab, &requested, &units, &vocab_libs, &value_libs, &vocab_items, build.ok_or("missing unit link target")?);
@@ -2751,7 +2951,49 @@ fn compile(
     }).collect();
     let driver = std::env::var("PEL_LEAF").as_deref() == Ok("drive");
     let plain_std = crate::opt::wide_homes() || std::env::var("PEL_STD_LEAF").as_deref() == Ok("1");
-    let prefer_frame = |u: &Unit| (driver && !(plain_std && u.file.starts_with("std/"))) || (crate::sepgen::chosen() && ranges.contains_key(u.name.as_str()));
+    let scans = settings.scans() && !prover.timing && !detached && windows.is_none() && crate::sepgen::chosen();
+    let vectors = guided && scans && settings.lanes();
+    let stores = guided && settings.select();
+    let scan_signature = |u: &Unit| {
+        scans && u.calls.is_empty() && !u.again && !u.trusted && u.given.is_none() && u.back.is_none()
+            && u.cycle.is_empty()
+            && crate::modular::declared(&u.face).is_ok_and(|f| {
+                use crate::syntax::Type;
+                f.reads.is_none() && f.signed_abi.is_none()
+                    && f.params.iter().any(|(_, t)| matches!(t, Type::Slice(false, elem, _) if elem == "u8"))
+                    && f.params.iter().all(|(_, t)| match t {
+                        Type::Name(n, None) => n == "usize",
+                        Type::Slice(mutable, elem, _) => elem == "u8" && (!mutable || stores || settings == crate::opt::facts::Facts::Scalar),
+                        _ => false,
+                    })
+            })
+    };
+    let scan = |u: &Unit| !ranges.contains_key(u.name.as_str()) && scan_signature(u);
+    let group_reads = |u: &Unit| -> u16 {
+        if !fixed || settings != crate::opt::facts::Facts::Auto || !scan_signature(u) {
+            return 0;
+        }
+        let Some(f) = public(&u.items).first().copied() else { return 0 };
+        let Some(body) = f.body.as_deref() else { return 0 };
+        let start = body.iter().take_while(|s| matches!(s.kind, StmtKind::Assert(_))).count();
+        if crate::flow::has(&body[start..], &|s| !matches!(s.kind, StmtKind::Let(..) | StmtKind::Assign(..) | StmtKind::If(..) | StmtKind::Return(_)))
+            || !f.checks.iter().all(|(_, check)| matches!(check, syntax::Check::Layout(_)))
+        {
+            return 0;
+        }
+        let Ok(signature) = crate::lower::signature(f) else { return 0 };
+        if !signature.unique.is_empty() { return 0; }
+        signature.shared.iter().filter(|&&r| r < 16 && !signature.wide.contains(&r)).fold(0, |mask, &r| mask | 1 << r)
+    };
+    let mut widened = std::collections::HashSet::new();
+    let prefer_frame = |u: &Unit| (driver && !(synthesized && u.generated) && !scan(u) && !(plain_std && u.file.starts_with("std/"))) || (crate::sepgen::chosen() && ranges.contains_key(u.name.as_str()));
+    let direct_return = std::env::var("PEL_OPT").as_deref() == Ok("guided");
+    let omit_frame = |u: &Unit| {
+        matches!(std::env::var("PEL_OPT").as_deref(), Ok("lean" | "guided"))
+            && ev.is_empty() && u.calls.is_empty() && u.cycle.is_empty() && u.back.is_none()
+            && !u.again && !u.trusted && u.given.is_none() && crate::sepgen::chosen()
+            && crate::sepgen::drive_on() && std::env::var_os("PEL_LINK").is_none()
+    };
     let mut tools: Vec<PathBuf> = vec![];
     if ev.is_empty() {
         tools.extend(lab.libs(&["sep", "layout", "count", "ends", "conv", "meets2", "links"]));
@@ -2771,7 +3013,7 @@ fn compile(
     } else {
         None
     };
-    let mut theirs = vec![vocab_items.clone()];
+    let mut theirs = vec![known];
     let mut prepared = warm::Codes::default();
     if selected.is_none() && ev.is_empty() && GOAL.lock().map_err(|e| e.to_string())?.is_none() {
         let mut list = vec![];
@@ -2792,11 +3034,26 @@ fn compile(
                 false if !framed && !crate::caller::supported(&u.face, &theirs, &u.items) => continue,
                 false => crate::caller::code(&u.face, &theirs, &u.items).and_then(|c| crate::caller::hints(&u.face, &theirs, &u.items).map(|h| (c, h))),
             };
-            let Ok((text, hints)) = made else { continue };
+            let Ok((text, mut hints)) = made else { continue };
+            hints.omit_frame = framed && omit_frame(u);
+            hints.direct_return = direct_return;
+            hints.transfer_bytes = fixed && !framed && (!synthesized || u.generated);
+            hints.grouped_reads = group_reads(u);
+            if !framed && (stores || vectors) && scan(u) {
+                if stores { hints.select_bytes = hints.writable_bytes; }
+                if vectors && hints.writable_bytes == 0 { hints.vector_bytes = hints.shared_bytes; }
+                if maps && stores { hints.map_bytes = hints.shared_copy; }
+            }
+            if let Some(facts) = proved.get(&u.name) {
+                facts.apply(&mut hints);
+            }
             let mut deps = base.clone();
             deps.extend(below.iter().map(|&j| &order[j]).filter(|n| **n != u.name).map(|n| faces[n].clone()));
             deps.push(faces[&u.name].clone());
             deps.extend(tools.iter().cloned());
+            if let Some(facts) = proved.get(&u.name) {
+                deps.extend_from_slice(&facts.libraries);
+            }
             list.push(warm::Code { name: u.name.clone(), deps, text, hints });
         }
         crate::caller::set_cycle(None);
@@ -2830,21 +3087,22 @@ fn compile(
             }
         }
         let mut deps2 = deps.clone();
+        let mut signed_reads = false;
         deps2.push(lib);
         deps2.extend(tools.iter().cloned());
+        if let Some(facts) = proved.get(&u.name) {
+            deps2.extend_from_slice(&facts.libraries);
+        }
         let _ = crate::lower::take_names();
         let flags: Vec<(String, bool)> = u.calls.iter().map(|c| (c.clone(), ev.contains(c))).collect();
         let conv_of = |c: &String| units.iter().find(|x| x.name == *c).and_then(|x| public(&x.items).first().and_then(|g| g.conv.clone()));
         let kid_conv: Vec<(String, String)> = u.calls.iter().filter_map(|c| conv_of(c).map(|k| (c.clone(), k))).collect();
         let cannot = || format!("{}: the machine-level proof cannot handle {} yet", u.file, u.name);
         let lone = u.calls.is_empty() && !u.again;
-        let framed = lone
+        let mut framed = lone
             && u.given.is_none()
             && (prefer_frame(u) || !crate::direct::supported(&u.face, &u.items, &vocab_items))
             && crate::caller::framed(&u.face, std::slice::from_ref(&vocab_items), &u.items);
-        if framed {
-            framed_leaves.push(u.name.clone());
-        }
         let wanted = GOAL.lock().map_err(|e| e.to_string())?.clone();
         if wanted.as_deref() == Some(u.name.as_str()) || wanted.as_deref() == Some("--all") {
             let looped = u.again || !u.cycle.is_empty() || u.back.is_some();
@@ -3112,8 +3370,21 @@ fn compile(
                 modular::leaf(&u.face, &u.items, &vocab_items).map_err(|e| format!("{}: {e}", u.file))?;
                 return Err(cannot());
             }
-            let (code, hints, plans) = crate::direct::leaf_plan(&u.face, &u.items, &vocab_items).map_err(|e| format!("{}: {e}", u.file))?;
-            let MachineCode { lib, printed, loading, pending } = prepared.take(&prover, &u.name, &code, &deps2, &hints)
+            let (code, mut hints, plans) = crate::direct::leaf_plan(&u.face, &u.items, &vocab_items).map_err(|e| format!("{}: {e}", u.file))?;
+            hints.transfer_bytes = fixed && (!synthesized || u.generated);
+            hints.grouped_reads = group_reads(u);
+            if (stores || vectors) && scan(u) {
+                if stores {
+                    hints.select_bytes = hints.writable_bytes;
+                    if hints.select_bytes != 0 { widened.insert(u.name.clone()); }
+                }
+                if vectors && hints.writable_bytes == 0 { hints.vector_bytes = hints.shared_bytes; }
+                if maps && stores { hints.map_bytes = hints.shared_copy; }
+            }
+            if let Some(facts) = proved.get(&u.name) {
+                facts.apply(&mut hints);
+            }
+            let MachineCode { lib, printed, loading, pending, homes: _ } = prepared.take(&prover, &u.name, &code, &deps2, &hints)
                 .map_err(|e| explain(&u.name, &u.file, "code", &e, &HashMap::new()))?;
             if let Some(image) = pending {
                 if selected != Some(u.name.as_str()) || parallel.replace(image).is_some() {
@@ -3126,17 +3397,51 @@ fn compile(
             if let Some(ob) = linked.get(&u.name) {
                 deps2.push(ob.clone());
             }
-            rules.include(&lab, &prover, &printed, crate::direct::updates(f), &mut deps2)?;
+            let grouped = hints.grouped_reads != 0 && InstructionRules::grouped_load(&printed);
+            rules.include(&lab, &prover, &printed, crate::direct::updates(f), false, grouped, &mut deps2)?;
+            let transfer_steps = hints.transfer_bytes && InstructionRules::packed_store(&printed);
+            if transfer_steps {
+                widened.insert(u.name.clone());
+                rules.transfers(&lab, &prover, &mut deps2)?;
+            }
+            if grouped { widened.insert(u.name.clone()); }
+            if (hints.vector_bytes != 0 || hints.map_bytes != 0) && printed.contains("Vector (") {
+                widened.insert(u.name.clone());
+                if !rules.instructions.contains_key("lanesteps") {
+                    let mut uses = lab.libs(&needs("closing"));
+                    uses.push(lab.one("closing"));
+                    let source = concat!(include_str!("../../prover/theories/minv.thy"), "\n", include_str!("../../prover/theories/lanesteps.thy"));
+                    let file = lab.extend_with(&prover, "lanesteps", uses, source, "ARM64 vector scan rules")?;
+                    rules.instructions.insert("lanesteps", vec![file]);
+                }
+                deps2.extend(rules.instructions["lanesteps"].iter().cloned());
+                if printed.contains("Vstore ") {
+                    if !maps { return Err("vector stores require the maps model".into()); }
+                    if !rules.instructions.contains_key("mapsteps") {
+                        let mut uses = lab.libs(&needs("closing"));
+                        uses.push(lab.one("closing"));
+                        uses.extend(rules.written.iter().cloned());
+                        uses.extend(rules.instructions.get("packed").ok_or("missing packed access rules")?.iter().cloned());
+                        uses.extend(rules.stores.iter().cloned());
+                        uses.extend(rules.instructions.get("packedsteps").ok_or("missing separation rules")?.iter().cloned());
+                        uses.extend(rules.instructions["lanesteps"].iter().cloned());
+                        let source = concat!(include_str!("../../prover/theories/maps/splice.thy"), "\n", include_str!("../../prover/theories/maps/steps.thy"));
+                        let file = lab.extend_with(&prover, "mapsteps", uses, source, "ARM64 vector map rules")?;
+                        rules.instructions.insert("mapsteps", vec![file]);
+                    }
+                    deps2.extend(rules.instructions["mapsteps"].iter().cloned());
+                }
+            }
             match crate::sepgen::chosen() {
                 true => {
                     let old = crate::direct::proof(&u.face, &u.items, &vocab_items, &printed);
-                    crate::sepgen::set_specs(&[&vocab_items, &u.face, &u.items]);
-                    match crate::sepgen::leaf_proof(&out, &u.name, &printed, &plans) {
+                    set_specs(u);
+                    match crate::sepgen::leaf_proof(&out, &u.name, &printed, &plans, transfer_steps) {
                         Ok(t) => {
                             if !eager_reflect && crate::sepgen::reflects(&printed, &u.name)? {
                                 if !reflecting {
                                     requested.push("reflect");
-                                    model(&prover, &requested)?;
+                                    model(&prover, &requested, theories)?;
                                     reflecting = true;
                                 }
                                 let at = deps2.iter().position(|p| *p == lab.one("closing")).unwrap_or(deps2.len());
@@ -3179,9 +3484,18 @@ fn compile(
                 code = format!("define pel_{}_{k}_qcall{list} (Q:{qty} -> bool) = T;\n\n{}", u.name, code.replace(&format!("pel_{k}_call "), &format!("pel_{}_{k}_qcall ", u.name)));
             }
             areas.insert(u.name.clone(), crate::lower::area(&crate::lower::peek_array()));
-            let hints = crate::caller::hints(&u.face, &theirs, &u.items).map_err(|e| format!("{}: {e}", u.file))?;
-            let MachineCode { lib, printed, loading, pending } = prepared.take(&prover, &u.name, &code, &deps2, &hints)
+            let mut hints = crate::caller::hints(&u.face, &theirs, &u.items).map_err(|e| format!("{}: {e}", u.file))?;
+            hints.grouped_reads = group_reads(u);
+            hints.omit_frame = framed && omit_frame(u);
+            hints.direct_return = direct_return;
+            if let Some(facts) = proved.get(&u.name) {
+                facts.apply(&mut hints);
+            }
+            let MachineCode { lib, printed, loading, pending, homes } = prepared.take(&prover, &u.name, &code, &deps2, &hints)
                 .map_err(|e| explain(&u.name, &u.file, "code", &e, &HashMap::new()))?;
+            if hints.omit_frame && !printed.contains("Subsp ") {
+                framed = false;
+            }
             if let Some(image) = pending {
                 if selected != Some(u.name.as_str()) || parallel.replace(image).is_some() {
                     return Err("ambiguous proof target".into());
@@ -3193,8 +3507,12 @@ fn compile(
             if let Some(ob) = linked.get(&u.name) {
                 deps2.push(ob.clone());
             }
-            if printed.contains("Ext (Bcond 0 ") {
-                rules.include(&lab, &prover, &printed, false, &mut deps2)?;
+            signed_reads = printed.contains("Ext (Ldsr 0 3 ") || printed.contains("Ext (Ldsr 1 3 ");
+            let grouped = hints.grouped_reads != 0 && hints.read_span.is_none() && InstructionRules::grouped_load(&printed);
+            if grouped { widened.insert(u.name.clone()); }
+            if grouped || printed.contains("Ext (Bcond 0 ") || printed.contains("Ext (Movw ") || printed.contains("Ext (Csel ") || narrow_instructions(&printed) || windows.is_some() && printed.contains("Ext (Ldsr ") {
+                let region = proved.get(&u.name).is_some_and(|p| p.write_base.is_some());
+                rules.include(&lab, &prover, &printed, false, region, grouped, &mut deps2)?;
             }
             let reads = match ev.contains(&u.name) {
                 false => None,
@@ -3229,7 +3547,7 @@ fn compile(
             let prepare = if deferred { crate::caller::outline } else { crate::caller::proof };
             let made = prepare(&u.face, &theirs, &u.items, &vocab_items, &printed).map(|t| crate::steer::scripts(&t));
             crate::caller::set_reads(None);
-            crate::sepgen::set_specs(&[&vocab_items, &u.face, &u.items]);
+            set_specs(u);
             match (made, crate::sepgen::chosen()) {
                 (Ok(t), true) => {
                     let mut more = value_libs.clone();
@@ -3240,7 +3558,7 @@ fn compile(
                             crate::sepgen::sepev::set(evs);
                             let r = match windows.as_ref() {
                                 Some(w) => crate::sepgen::guarded(&out, &u.name, &printed, &t, w.window(&u.name)),
-                                None => crate::sepgen::caller(&out, &u.name, &printed, &t),
+                                None => crate::sepgen::allocated_caller(&out, &u.name, &printed, &t, &homes),
                             };
                             crate::sepgen::sepev::set(None);
                             r
@@ -3283,6 +3601,9 @@ fn compile(
                 (made, _) => made,
             }
         };
+        if framed {
+            framed_leaves.push(u.name.clone());
+        }
         let names = registers(f);
         let mut text = text.map_err(|e| format!("{}: {e}", u.file))?;
         if u.given.is_none() && !(u.again || !u.cycle.is_empty() || u.back.is_some()) {
@@ -3305,6 +3626,36 @@ fn compile(
                 return Err(format!("{}: read_windows needs a framed separation proof", u.file));
             }
             deps2.extend(guarded.clone());
+            if let Some(narrow) = rules.instructions.get("narrowops").filter(|p| p.iter().any(|x| deps2.contains(x))) {
+                if !rules.instructions.contains_key("narrowguard") {
+                    let mut uses = lab.libs(&needs("closing"));
+                    uses.push(lab.one("closing"));
+                    uses.extend(guarded.iter().cloned());
+                    uses.extend(narrow.iter().cloned());
+                    let file = lab.extend_with(&prover, "narrowguard", uses, include_str!("../../prover/theories/narrowguard.thy"), "ARM64 signed operations within read windows")?;
+                    rules.instructions.insert("narrowguard", vec![file]);
+                }
+                deps2.extend(rules.instructions["narrowguard"].iter().cloned());
+            }
+            let writes = proved.get(&u.name).is_some_and(|p| p.write_base.is_some());
+            if !writes && rules.instructions.get("packed").is_some_and(|p| p.iter().any(|x| deps2.contains(x))) {
+                deps2.push(rules.read_steps(&lab, &prover, guarded.as_deref().ok_or("missing read permissions")?)?);
+                if signed_reads {
+                    if !rules.instructions.contains_key("signedreads") {
+                        let mut uses = lab.libs(&needs("closing"));
+                        uses.push(lab.one("closing"));
+                        uses.extend(guarded.iter().cloned());
+                        uses.extend(rules.instructions["packed"].iter().cloned());
+                        uses.extend(rules.instructions["windowsteps"].iter().cloned());
+                        let file = lab.extend_with(&prover, "signedreads", uses, include_str!("../../prover/theories/signedreads.thy"), "ARM64 signed loads within a proved interval")?;
+                        rules.instructions.insert("signedreads", vec![file]);
+                    }
+                    deps2.extend(rules.instructions["signedreads"].iter().cloned());
+                }
+            }
+            if writes && rules.instructions.get("packedsteps").is_some_and(|p| p.iter().any(|x| deps2.contains(x))) {
+                deps2.push(rules.write_steps(&lab, &prover, guarded.as_deref().ok_or("missing write permissions")?)?);
+            }
             text = w.contracts(text);
             alt = None;
         }
@@ -3322,17 +3673,16 @@ fn compile(
             }
             false => text,
         };
-        let text = if windows.is_none() && selected.is_some() && !u.trusted && retry.rules > 0 && std::env::var("PEL_EDIT_RULES").as_deref() != Ok("0") {
-            let (rules, rest) = text.split_at(retry.rules);
+        let share = windows.is_none() && selected.is_some() && !u.trusted && std::env::var("PEL_EDIT_RULES").as_deref() != Ok("0");
+        let text = if let Some((prefix, rest)) = share.then(|| retry.separate(&text)).flatten() {
             let name = format!("{}_rules", u.name);
             let thy = out.join(format!("{name}.thy"));
-            crate::pool::write_generated(&thy, rules).map_err(|e| e.to_string())?;
+            crate::pool::write_generated(&thy, &prefix).map_err(|e| e.to_string())?;
             let code = codes.get(&u.name).ok_or("missing code for call rules")?;
             let loading = out.join(format!("{}_loading.lib", u.name));
             let shared: Vec<_> = deps2.iter().filter(|p| *p != code && **p != loading).cloned().collect();
             let lib = prover.run(&name, &shared, &thy, &[], &format!("call rules for {}", u.name))?;
             deps2.push(lib);
-            let prefix = rules.to_string();
             retry = retry.map(move |script| match script.strip_prefix(&prefix) {
                 Some(body) => body.to_string(),
                 None => script,
@@ -3411,6 +3761,7 @@ fn compile(
                     let prover = &prover;
                     let instance = instance.as_ref().filter(|p| p.matches(name));
                     let (work, vocab) = (&work, &vocab_items);
+                    let try_plain = fallback.is_some() && (proved.contains_key(name) || widened.contains(name));
                     let bounds = ranges.get(name.as_str()).copied().unwrap_or_default();
                     let label = match assumed.iter().any(|a| &a.0 == name) {
                         true => format!("the size of the code of {name} (trusted: the contract is assumed)"),
@@ -3457,6 +3808,7 @@ fn compile(
                         }
                         match (got, alt) {
                             (Err(e), _) if e.contains("[given: ") => Err(e),
+                            (Err(e), _) if try_plain => Err(e),
                             (Err(e), Some(_)) if fast() && (e.contains("another function failed first") || std::env::var_os("PEL_NO_SEARCH").is_some()) => Err(e),
                             (Err(e), Some(_)) if fast() => {
                                 let why = sep_why(name, &e, names, bounds);
@@ -3513,10 +3865,15 @@ fn compile(
         out
     });
     crate::profile::mark("bodies");
+    if let Some(retry) = fallback {
+        let mut failures = results.iter().zip(&jobs).filter(|(_, job)| !synthesized || !job.0.eq(inline::NAME)).filter_map(|(result, job)| result.as_ref().err().map(|e| (&job.0, e))).peekable();
+        if failures.peek().is_some() && failures.all(|(name, e)| (proved.contains_key(name) || widened.contains(name)) && !e.contains("[given: ")) {
+            *retry = true;
+            return Err("the optimized body did not verify".into());
+        }
+    }
     if inlined.is_some()
-        && !fast()
-        && std::env::var_os("PEL_OPT").is_none()
-        && std::env::var_os("PEL_NO_SEARCH").is_none()
+        && (synthesized || !fast() && std::env::var_os("PEL_OPT").is_none() && std::env::var_os("PEL_NO_SEARCH").is_none())
         && jobs.last().is_some_and(|j| Some(j.0.as_str()) == inlined)
         && results.last().is_some_and(Result::is_err)
         && results.iter().rev().skip(1).all(Result::is_ok)
@@ -3526,6 +3883,8 @@ fn compile(
         jobs.pop();
         results.pop();
         units.retain(|u| !u.generated);
+        face_texts.truncate(units.len());
+        shape_texts.truncate(units.len());
         order.retain(|n| n != inline::NAME);
         inline::clear(&prover);
     }
@@ -3537,6 +3896,9 @@ fn compile(
         if let Some((name, file, e)) = first {
             if e.contains("[given: ") {
                 return Err(crate::label::failure(root, &out, name, file, &e).unwrap_or(e));
+            }
+            if let Some(note) = ranges.get(name.as_str()).and_then(|bounds| assertion_note(&e, bounds)) {
+                return Err(format!("{e}\n  {file}: {note}"));
             }
             if selected.is_some() {
                 return Err(e);
@@ -3557,10 +3919,7 @@ fn compile(
         let lib = match (lib, direct) {
             (Err(e), true) => {
                 if let Some(bounds) = ranges.get(name.as_str()) {
-                    if let Some(msg) = e.lines().find_map(|s| {
-                        let n = s.trim().strip_prefix("where: line ")?.strip_suffix(": this assert")?.parse().ok()?;
-                        range_note(n, bounds)
-                    }) {
+                    if let Some(msg) = assertion_note(&e, bounds) {
                         return Err(format!("{file}: {msg}"));
                     }
                 }
@@ -3588,6 +3947,12 @@ fn compile(
         return Err(format!("PEL_OLD=0: {} function(s) have no proof on the new path:\n  {}", refused.len(), refused.join("\n  ")));
     }
     if let Some(r) = request {
+        if let Some(p) = r.prepared.as_mut().filter(|p| p.declarations.is_some()) {
+            p.parsed = Some(edit::Parsed {
+                definitions: crate::lower::Definitions::take(&vocab_items),
+                items: vocab_items, lemmas, known: std::mem::take(&mut theirs[0]),
+            });
+        }
         let unit = units.iter().find(|u| u.name == r.name).ok_or("missing requested function")?;
         let name = r.name;
         return r.finish(
@@ -3627,9 +3992,13 @@ fn compile(
     modular::measure(&out, &units.iter().filter(|u| u.given.is_none() && !u.trusted).map(|u| u.name.clone()).collect::<Vec<_>>());
     let main = units.iter().find(|u| u.name == "main").ok_or("no main")?;
     let implementation = inlined.or_else(|| {
-        if combine && claims.is_empty() && (std::env::var_os("PEL_OPT").is_none() || matches!(std::env::var("PEL_OPT").as_deref(), Ok("ranges" | "bulk" | "copies" | "registers" | "values"))) {
+        (eligible && guided && ordinary && settings.forward() && claims.is_empty())
+            .then(|| inline::framed(&units, &face_texts, &shape_texts, &graph))
+            .flatten()
+    }).or_else(|| {
+        if combine && claims.is_empty() && (std::env::var_os("PEL_OPT").is_none() || matches!(std::env::var("PEL_OPT").as_deref(), Ok("ranges" | "bulk" | "copies" | "registers" | "values" | "lean" | "guided"))) {
             inline::forward(&units, &face_texts, &shape_texts, &graph).or_else(|| {
-                if matches!(std::env::var("PEL_OPT").as_deref(), Ok("bulk" | "copies" | "registers" | "values")) {
+                if matches!(std::env::var("PEL_OPT").as_deref(), Ok("bulk" | "copies" | "registers" | "values" | "lean" | "guided")) {
                     inline::candidate(&units, &face_texts, &shape_texts, &graph, true)
                 } else {
                     None
@@ -3665,7 +4034,15 @@ fn compile(
     for name in &order {
         all.push(faces[name].clone());
     }
+    let mut included = std::collections::HashSet::new();
     for name in &order {
+        if let Some(facts) = proved.get(name) {
+            for key in &facts.libraries {
+                if included.insert(key) {
+                    all.push(key.clone());
+                }
+            }
+        }
         if let Some(code) = codes.get(name) {
             all.push(code.clone());
         }
@@ -4737,6 +5114,13 @@ fn product(line: &str) -> bool {
     (2..c.len().saturating_sub(2)).any(|i| c[i] == '*' && c[i - 1] == ' ' && c[i + 1] == ' ' && (c[i - 2].is_alphabetic() || c[i - 2] == ')') && (c[i + 2].is_alphabetic() || c[i + 2] == '('))
 }
 
+fn assertion_note(error: &str, checks: &[(u32, syntax::Check)]) -> Option<String> {
+    error.lines().find_map(|s| {
+        let n = s.trim().strip_prefix("where: line ")?.strip_suffix(": this assert")?.parse().ok()?;
+        range_note(n, checks)
+    })
+}
+
 fn range_note(line: u32, checks: &[(u32, syntax::Check)]) -> Option<String> {
     use syntax::Check;
     let mut signed = Vec::new();
@@ -4744,6 +5128,7 @@ fn range_note(line: u32, checks: &[(u32, syntax::Check)]) -> Option<String> {
     for (_, c) in checks.iter().filter(|(n, _)| *n == line) {
         match c {
             Check::Signed(op) => signed.push(*op),
+            Check::SignedFit(name) => conditions.push(format!("the range of {name} before assignment")),
             Check::Bounds(x) => conditions.push(format!("the bounds of {x}")),
             Check::Layout(x) => conditions.push(x.clone()),
             Check::Separate(x, y) => conditions.push(format!("non-overlap of {x} and the live borrow {y}")),

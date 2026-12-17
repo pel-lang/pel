@@ -1,0 +1,7 @@
+pub fn bits8(x: usize) -> (r: usize)
+    ensures x % 256 < 128 ==> r == x % 256,
+            128 <= x % 256 ==> r + 256 == x % 256 + 4294967296
+{
+    let a: i8 = x as i8;
+    return (a as u32) as usize;
+}

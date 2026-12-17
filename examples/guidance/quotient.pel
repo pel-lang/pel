@@ -1,0 +1,6 @@
+pub fn quotient(x: usize, d: usize) -> (r: usize)
+    requires x < 1024, 1024 <= d
+    ensures r == x / d
+{
+    return x / d;
+}

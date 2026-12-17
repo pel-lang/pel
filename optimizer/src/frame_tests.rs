@@ -67,3 +67,46 @@ fn every_integer_operand_can_block_frame_compaction() {
     assert!(frame(&mut target));
     assert_eq!(render(&target, true)[6], "Cbz 4 8");
 }
+
+fn wrapped_leaf(ops: &[&str]) -> Vec<Ins> {
+    let header = format!("Subsp 96; Strx 29 0; Strx 30 8; Adr 29 {}", 4 * (ops.len() + 6));
+    let footer = "Mov 0 3; Ldrx 29 0; Ldrx 30 8; Addsp 96; Ret";
+    let list = header.split("; ").chain(ops.iter().copied()).chain(footer.split("; ")).map(str::to_owned).collect::<Vec<_>>();
+    read(&list).unwrap()
+}
+
+#[test]
+fn simple_leaf_keeps_control_flow_and_proof_markers() {
+    let ops = ["Cbz 0 24", "Movz 10 64001", "Mov 9 10", "Ldrb 3 0 2", "Branch 8", "Movz 3 255"];
+    let mut code = wrapped_leaf(&ops);
+    assert!(super::frames::omit(&mut code));
+    let marked: Vec<_> = ops.into_iter().chain(["Mov 0 3", "Ret"]).collect();
+    assert_eq!(render(&code, true), marked);
+    assert_eq!(render(&code, false), ["Cbz 0 16", "Ldrb 3 0 2", "Branch 8", "Movz 3 255", "Mov 0 3", "Ret"]);
+    assert!(!super::frames::omit(&mut code));
+}
+
+#[test]
+fn keep_frame_for_other_registers_or_unsafe_control_flow() {
+    for op in [
+        "Mov 3 29", "Mov 30 4", "Addi 3 31 8", "Ldrb 3 19 7", "Strq 18 0 1",
+        "Subsp 16", "Addsp 16", "Spadd 3 96", "Strx 3 0", "Ldrx 3 0", "Blr 29",
+        "Adr 3 4", "Fmx 3 1", "Ret", "Branch 0", "Cbz 0 8", "Bne 12", "Branch 20", "Bhs 18446744073709551612",
+    ] {
+        let mut code = wrapped_leaf(&[op]);
+        let before = render(&code, true);
+        assert!(!super::frames::omit(&mut code), "{op}");
+        assert_eq!(render(&code, true), before);
+    }
+}
+
+#[test]
+fn require_matching_frame_and_return() {
+    for (i, replacement) in [(0, "Subsp 112"), (1, "Strx 20 0"), (2, "Strx 30 16"), (3, "Adr 29 4"),
+                             (5, "Mov 1 3"), (6, "Ldrx 29 8"), (7, "Ldrx 29 8"), (8, "Addsp 80"), (9, "Mov 1 1")] {
+        let mut text = render(&wrapped_leaf(&["Movz 3 42"]), true);
+        text[i] = replacement.into();
+        let mut code = read(&text).unwrap();
+        assert!(!super::frames::omit(&mut code), "{replacement}");
+    }
+}

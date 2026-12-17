@@ -14,7 +14,15 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
+pub(super) struct Parsed {
+    pub items: Vec<crate::syntax::Item>,
+    pub lemmas: Vec<crate::syntax::FnDef>,
+    pub known: Vec<crate::syntax::Item>,
+    pub definitions: Option<crate::lower::Definitions>,
+}
+
 pub(super) struct Prepared {
+    pub parsed: Option<Parsed>,
     pub declarations: Option<crate::syntax::Declarations>,
     pub files: Vec<(String, String, Vec<crate::syntax::Item>)>,
     pub texts: Vec<String>,
@@ -265,7 +273,7 @@ fn tools() -> Res<Vec<crate::pool::Version>> {
 
 struct Workspace {
     private: PathBuf,
-    lock: std::fs::File,
+    lock: evidence::ProjectLock,
     temporary: bool,
 }
 

@@ -57,10 +57,15 @@ impl Program {
     }
 }
 
+struct Arithmetic {
+    code: Rc<Code>,
+    values: RefCell<pel_hol::term::FxMap<Term, Thm>>,
+}
+
 thread_local! {
     static GIVEN: RefCell<Vec<Thm>> = const { RefCell::new(vec![]) };
     static OPENED: RefCell<Vec<Thm>> = const { RefCell::new(vec![]) };
-    static ARITH: RefCell<Option<Option<Rc<Code>>>> = const { RefCell::new(None) };
+    static ARITH: RefCell<Option<Option<Rc<Arithmetic>>>> = const { RefCell::new(None) };
     static CODES: RefCell<HashMap<Vec<String>, Program>> = RefCell::new(HashMap::new());
     static CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -122,7 +127,7 @@ fn named(th: &Thm) -> Res<Thm> {
     }
 }
 
-fn arith() -> Option<Rc<Code>> {
+fn arith() -> Option<Rc<Arithmetic>> {
     if current() {
         if let Some(code) = ARITH.with(|a| a.borrow().clone()) {
             return code;
@@ -135,7 +140,7 @@ fn arith() -> Option<Rc<Code>> {
             eprintln!("{e}");
         }
     }
-    let code = code.ok().map(Rc::new);
+    let code = code.ok().map(|code| Rc::new(Arithmetic { code: Rc::new(code), values: Default::default() }));
     ARITH.with(|a| *a.borrow_mut() = Some(code.clone()));
     code
 }
@@ -145,34 +150,51 @@ fn run(code: &Rc<Code>, t: &Term) -> Res<Thm> {
     Thm::compute(code, t)
 }
 
+pub(crate) fn forget_closed() {
+    ARITH.with_borrow(|a| {
+        if let Some(Some(program)) = a {
+            program.values.borrow_mut().clear();
+        }
+    });
+}
+
 pub fn numbers(t: &Term) -> Option<Thm> {
     if !on() {
         return None;
     }
-    let code = arith()?;
-    if !crate::stats::on() {
-        return run(&code, t).ok();
+    let program = arith()?;
+    if let Some(th) = program.values.borrow().get(t) {
+        crate::stats::count("compute numbers cached");
+        return Some(th.clone());
     }
-    let start = std::time::Instant::now();
-    let th = run(&code, t).ok();
-    crate::stats::add("compute numbers", start.elapsed());
-    th
+    let start = crate::stats::on().then(std::time::Instant::now);
+    let th = run(&program.code, t).ok();
+    if let Some(start) = start {
+        crate::stats::add("compute numbers", start.elapsed());
+    }
+    let th = th?;
+    let mut values = program.values.borrow_mut();
+    if values.len() >= 4096 {
+        values.clear();
+    }
+    values.insert(t.clone(), th.clone());
+    Some(th)
 }
 
 pub fn closed(t: &Term) -> Option<Thm> {
-    let (head, args) = crate::syntax::strip_app(t);
-    let Kind::Const(name) = head.kind() else { return None };
-    let known = match args.len() {
-        1 => &**name == "SUC",
-        2 => ["+", "*", "<", "<=", "=", "DIV", "MOD", "DIFF"].contains(&&**name),
-        _ => false,
-    };
-    if !known || args.iter().any(|a| !matches!(numeral(a), Ok(Some(_)))) {
-        return None;
+    let Kind::App(f, b) = t.kind() else { return None };
+    match f.kind() {
+        Kind::Const(name) if &**name == "SUC" => {}
+        Kind::App(head, a) => {
+            let Kind::Const(name) = head.kind() else { return None };
+            if !matches!(&**name, "+" | "*" | "<" | "<=" | "=" | "DIV" | "MOD" | "DIFF")
+                || (&**name == "=" && a == b) || !matches!(numeral(a), Ok(Some(_))) {
+                return None;
+            }
+        }
+        _ => return None,
     }
-    if &**name == "=" && args[0] == args[1] {
-        return None;
-    }
+    numeral(b).ok()??;
     numbers(t)
 }
 

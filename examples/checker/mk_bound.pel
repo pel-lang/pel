@@ -1,12 +1,14 @@
 pub fn mk_bound(h: &mut [u64], i: u32, ty: u32) -> (r: u32)
     ensures
         h.len() == old(h).len(),
-        hp(old(h)) && (ty < old(h)[1] || ty == NONE) ==>
+        valid: hp(old(h)) && (ty < old(h)[1] || ty == NONE) ==>
             hp(h) && hp_le(old(h), h) && mm_keep(old(h), h) && (r != NONE ==> ty != NONE && r < h[0] && tmv(h, r) == Tm::Bnd(i, tyv(old(h), ty)))
     free r, h
 {
-    hp_parts(h);
-    hp_refl(h);
+    under valid {
+        hp_parts(h);
+        hp_refl(h);
+    }
     if ty == NONE {
         return NONE;
     }
@@ -14,6 +16,8 @@ pub fn mk_bound(h: &mut [u64], i: u32, ty: u32) -> (r: u32)
         return NONE;
     }
     let r = tm_put(h, 3 + 16 * (i + 1), i, 0, ty);
-    put_leaf(old(h), h, r, 3 + 16 * (i + 1), i, ty);
+    under valid {
+        put_leaf(old(h), h, r, 3 + 16 * (i + 1), i, ty);
+    }
     return r;
 }

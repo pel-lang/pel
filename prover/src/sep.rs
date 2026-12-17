@@ -92,6 +92,82 @@ fn offset(x: &Term, base: &Term, extra: i128) -> Option<i128> {
     (a == b && d >= 0).then_some(d)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WindowOp {
+    Read(usize),
+    Signed(usize),
+    Write(usize),
+    Reverse(usize),
+    Flip(usize),
+}
+
+fn window_op(head: &Term, fields: &[Term], writes: bool) -> Option<WindowOp> {
+    let n = crate::arith::dest_numeral;
+    if is_const(head, "Ldsr") && fields.len() == 7
+        && n(&fields[5]) == Some(3) && n(&fields[6]) == Some(0) {
+        match (n(&fields[0])?, n(&fields[1])?) {
+            (size @ 1..=3, 1) => Some(WindowOp::Read(1 << size)),
+            (size @ 0..=1, 3) if !writes => Some(WindowOp::Signed(1 << size)),
+            (size @ 1..=3, 0) if writes => Some(WindowOp::Write(1 << size)),
+            _ => None,
+        }
+    } else if is_const(head, "Dp1") && fields.len() == 4 {
+        match (n(&fields[0])?, n(&fields[1])?) {
+            (0, 1) => Some(WindowOp::Flip(2)),
+            (0, 2) => Some(WindowOp::Flip(4)),
+            (1, 3) => Some(WindowOp::Flip(8)),
+            _ => None,
+        }
+    } else {
+        None
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Addressing {
+    Register,
+    Scaled,
+    Immediate,
+}
+
+impl Addressing {
+    fn suffix(self) -> &'static str {
+        match self {
+            Self::Register => "",
+            Self::Scaled => "_scaled",
+            Self::Immediate => "_imm",
+        }
+    }
+}
+
+fn transfer_op(head: &Term, fields: &[Term]) -> Option<(WindowOp, Addressing)> {
+    let num = crate::arith::dest_numeral;
+    let size @ 1..=3 = num(fields.first()?)? else { return None };
+    let width = 1 << size;
+    let op = match num(fields.get(1)?)? {
+        0 => WindowOp::Write(width),
+        1 => WindowOp::Read(width),
+        _ => return None,
+    };
+    let mode = match fields {
+        [_, _, t, b, x, ext, sh] if is_const(head, "Ldsr") && num(t)? < 31 && num(b)? < 31
+            && num(x)? < 31 && num(ext)? == 3 => match num(sh)? {
+            0 => Addressing::Register,
+            1 => Addressing::Scaled,
+            _ => return None,
+        },
+        [_, _, t, b, am, off] if is_const(head, "Ldst") && num(t)? < 31 && num(b)? < 31 && num(am)? == 0 => {
+            let offset = num(off)?;
+            if offset % width as u128 != 0 || offset / width as u128 >= 4096 {
+                return None;
+            }
+            Addressing::Immediate
+        }
+        _ => return None,
+    };
+    Some((op, mode))
+}
+
 fn packed_bytes(head: &Term, fields: &[Term]) -> Option<bool> {
     let f: Vec<Option<u128>> = fields.iter().map(crate::arith::dest_numeral).collect();
     if !is_const(head, "Ldsr") || f.len() != 7 || f[0] != Some(3) || f[5] != Some(3) || f[6] != Some(0) {
@@ -440,6 +516,21 @@ impl Context {
         Ok(active)
     }
 
+    fn stored_subtraction(&self, g: &Goal, value: &Term) -> Option<Thm> {
+        let (x, y) = dest_binary("WSUB", value)?;
+        let (wider, facts) = self.reads_goal(g, &x);
+        let mut change = spec(&y, &spec(&x, self.thms.get("wsub_diff")?).ok()?).ok()?;
+        for _ in 0..2 {
+            let (bound, _) = dest_binary("==>", change.concl())?;
+            let proof = self.script(&wider, &bound, "{ assumption | arith | arith [WORD_def] }").ok()?;
+            change = mp(&change, &proof).ok()?;
+        }
+        for fact in &facts {
+            change = prove_hyp(fact, &change).ok()?;
+        }
+        Some(change)
+    }
+
     pub(super) fn sx_simp(&self, g: &Goal, defs: &[String], t: &Term) -> Res<Thm> {
         super::sepregs::at(None, "sx_simp", || self.sx_simp_at(g, defs, t))
     }
@@ -550,15 +641,67 @@ impl Context {
         }
         let inst = |m: &Match, t: &Term| -> Res<Term> { Ok(m.instantiate(&Thm::assume(t)?)?.concl().clone()) };
         let mut lemma = super::sepdrive::on(&format!("cs_{}", name.to_lowercase()));
-        if name.as_ref() == "Ext" && args.len() == 1 {
+        let mut window = None;
+        let mut addressing = Addressing::Register;
+        if name.as_ref() == "Vector" && args.len() == 1 {
             let (head, fields) = strip_app(&args[0]);
-            if is_const(&head, "Bcond") && fields.first().and_then(crate::arith::dest_numeral) == Some(0) {
+            let rule = match head.kind() {
+                Kind::Const(n) if n.as_ref() == "Vldr" && fields.len() == 4 => {
+                    if self.thms.contains_key("cs_vload_part") { "cs_vload_part" } else { "cs_vload" }
+                }
+                Kind::Const(n) if n.as_ref() == "Vceq" => "cs_vceq",
+                Kind::Const(n) if n.as_ref() == "Vmin" => "cs_vmin",
+                Kind::Const(n) if n.as_ref() == "Vminv" => "cs_vminv",
+                Kind::Const(n) if n.as_ref() == "Vmov" => "cs_vmov",
+                _ => return Err("symex: unsupported vector instruction".into()),
+            };
+            lemma = super::sepdrive::on(rule);
+        } else if name.as_ref() == "Ext" && args.len() == 1 {
+            let (head, fields) = strip_app(&args[0]);
+            if super::sepdrive::guarded() {
+                let writes = self.thms.contains_key("cs_write2_r");
+                window = match window_op(&head, &fields, writes) {
+                    Some(WindowOp::Flip(n)) if writes => Some(WindowOp::Reverse(n)),
+                    op => op,
+                };
+            } else if self.thms.contains_key("transfer_tri") {
+                if let Some((op, mode)) = transfer_op(&head, &fields) {
+                    window = Some(op);
+                    addressing = mode;
+                } else if self.thms.contains_key("cs_flip2") {
+                    window = window_op(&head, &fields, false).filter(|op| matches!(op, WindowOp::Flip(_)));
+                }
+            }
+            if let Some(op) = window {
+                lemma = super::sepdrive::on(&match op {
+                    WindowOp::Read(n) => format!("cs_read{n}{}", addressing.suffix()),
+                    WindowOp::Signed(n) => format!("cs_signed{n}"),
+                    WindowOp::Write(n) => format!("cs_write{n}{}", addressing.suffix()),
+                    WindowOp::Reverse(n) => format!("cs_reverse{n}"),
+                    WindowOp::Flip(n) => format!("cs_flip{n}"),
+                });
+            } else if is_const(&head, "Bcond") && fields.first().and_then(crate::arith::dest_numeral) == Some(0) {
                 lemma = super::sepdrive::on("cs_beq");
+            } else if is_const(&head, "Bfm") && fields.len() == 6 && [0, 1, 4].iter().all(|&i| crate::arith::dest_numeral(&fields[i]) == Some(0)) {
+                if let Some(bit @ (7 | 15)) = crate::arith::dest_numeral(&fields[5]) {
+                    lemma = super::sepdrive::on(&format!("cs_sxt_{bit}"));
+                }
+            } else if is_const(&head, "AddI") && fields.len() == 6 && [0, 2].iter().all(|&i| crate::arith::dest_numeral(&fields[i]) == Some(0)) {
+                if let Some(op @ (0 | 1)) = crate::arith::dest_numeral(&fields[1]) {
+                    lemma = super::sepdrive::on(if op == 0 { "cs_addiw" } else { "cs_subiw" });
+                }
             } else if is_const(&head, "Dp3") {
                 lemma = super::sepdrive::on("cs_madd");
             } else if is_const(&head, "Movw") {
-                if let Some(hw @ 1..=3) = fields.get(3).and_then(crate::arith::dest_numeral) {
-                    lemma = super::sepdrive::on(&format!("cs_wide_{hw}"));
+                if let [size, op, _, half, _] = fields.as_slice() {
+                    let number = crate::arith::dest_numeral;
+                    match (number(size), number(op), number(half)) {
+                        (Some(1), Some(2), Some(hw @ 1..=3)) => lemma = super::sepdrive::on(&format!("cs_wide_{hw}")),
+                        (Some(sf @ 0..=1), Some(0), Some(hw)) if hw < 2 + 2 * sf => {
+                            lemma = super::sepdrive::on(&format!("cs_inverse_{sf}_{hw}"));
+                        }
+                        _ => {}
+                    }
                 }
             } else if let Some(load) = packed_bytes(&head, &fields).filter(|_| self.thms.contains_key("cs_store8")) {
                 lemma = super::sepdrive::on(if load { "cs_packed8" } else { "cs_store8" });
@@ -613,9 +756,26 @@ impl Context {
         }
         let mut kind = name.as_ref();
         let mut ext_fields = vec![];
-        if kind == "Ext" && args.len() == 1 {
+        if kind == "Vector" && (lemma == "cs_vload" || lemma == "cs_vload_part") {
+            kind = "LdrVector";
+            ext_fields = strip_app(&args[0]).1;
+        } else if kind == "Ext" && args.len() == 1 {
             let (head, fields) = strip_app(&args[0]);
-            if let Some(load) = packed_bytes(&head, &fields).filter(|_| lemma.starts_with("cs_packed8") || lemma.starts_with("cs_store8")) {
+            if let Some(WindowOp::Read(_) | WindowOp::Signed(_)) = window {
+                kind = "Ldr8";
+                ext_fields = fields;
+            } else if let Some(WindowOp::Write(_)) = window {
+                kind = "Str8";
+                ext_fields = fields;
+            } else if let Some(WindowOp::Flip(width)) = window {
+                let r = vars.iter().find(|v| base_name(v) == "r").and_then(|v| m.get(v)).cloned().ok_or("symex: no registers")?;
+                let value = rhs(&self.sx_simp(g, defs, &Term::app(&r, &fields[3])?)?)?;
+                let bytes = little_endian(&value, width).ok_or_else(|| format!("symex: no {width}-byte value for {} at {}", show(&ins), show(&pc)))?;
+                for (j, byte) in bytes.into_iter().enumerate() {
+                    let x = vars.iter().find(|x| base_name(x) == format!("b{j}")).ok_or("symex: rule variables")?;
+                    m.terms.push((x.clone(), byte));
+                }
+            } else if let Some(load) = packed_bytes(&head, &fields).filter(|_| lemma.starts_with("cs_packed8") || lemma.starts_with("cs_store8")) {
                 kind = if load { "Ldr8" } else { "Str8" };
                 ext_fields = fields;
             } else if let Some(pair) = paired(&head, &fields).filter(|_| ["cs_elem", "cs_ldp", "cs_stp"].iter().any(|l| lemma.starts_with(l))) {
@@ -662,7 +822,8 @@ impl Context {
                 m.terms.push((x.clone(), v));
             }
         }
-        if ["Ldrb", "Strb", "Ldrq", "Strq", "Ldrx", "Strx", "Ldr8", "Str8"].contains(&kind) {
+        let mut stored = None;
+        if ["Ldrb", "Strb", "Ldrq", "Strq", "Ldrx", "Strx", "Ldr8", "Str8", "LdrVector", "Vstore"].contains(&kind) {
             let r = vars.iter().find(|v| base_name(v) == "r").and_then(|v| m.get(v)).cloned().ok_or("symex: no registers")?;
             let reg = |i: &Term| -> Res<Term> {
                 let v = rhs(&self.sx_simp(g, defs, &Term::app(&r, i)?)?)?;
@@ -673,13 +834,33 @@ impl Context {
                 }
             };
             let wide = kind.ends_with('q') || kind.ends_with('x');
-            let span = if ext_fields.is_empty() { 1 } else { 8 };
+            let span = match window {
+                Some(WindowOp::Read(width) | WindowOp::Signed(width) | WindowOp::Write(width)) => width as u128,
+                _ if matches!(kind, "LdrVector" | "Vstore") => {
+                    let fields = if kind == "Vstore" { &args } else { &ext_fields };
+                    match fields.first().and_then(crate::arith::dest_numeral) {
+                        Some(size @ (8 | 16)) if fields.len() == 4 => size,
+                        _ => return Err("symex: invalid vector access".into()),
+                    }
+                }
+                _ if ext_fields.is_empty() => 1,
+                _ => 8,
+            };
             let (base, idx) = match kind {
                 "Ldrx" | "Strx" => {
                     let o = crate::arith::dest_numeral(&args[1]).ok_or("symex: stack offset")?;
                     (reg(&crate::arith::mk_numeral(31)?)?, crate::arith::mk_numeral(o)?)
                 }
-                "Ldr8" | "Str8" => (reg(&ext_fields[3])?, reg(&ext_fields[4])?),
+                "Vstore" => (reg(&args[2])?, reg(&args[3])?),
+                "LdrVector" => (reg(&ext_fields[2])?, reg(&ext_fields[3])?),
+                "Ldr8" | "Str8" => {
+                    let idx = match addressing {
+                        Addressing::Register => reg(&ext_fields[4])?,
+                        Addressing::Scaled => num_op("*", &reg(&ext_fields[4])?, &crate::arith::mk_numeral(span)?)?,
+                        Addressing::Immediate => ext_fields[5].clone(),
+                    };
+                    (reg(&ext_fields[3])?, idx)
+                }
                 _ => (reg(&args[1])?, reg(&args[2])?),
             };
             let (_, mv) = strip_app(&mem);
@@ -732,9 +913,15 @@ impl Context {
                 let x = vars.iter().find(|x| base_name(x) == *n).ok_or("symex: rule variables")?;
                 m.terms.push((x.clone(), v));
             }
-            if kind == "Str8" {
+            if kind == "Strb" && self.thms.contains_key("cs_cmp_sel") {
+                let value = rhs(&self.sx_simp(g, defs, &Term::app(&r, &args[0])?)?)?;
+                stored = self.stored_subtraction(g, &value);
+            }
+            if kind == "Str8" && vars.iter().any(|v| base_name(v) == "v0") {
                 let value = rhs(&self.sx_simp(g, defs, &Term::app(&r, &ext_fields[2])?)?)?;
-                let bytes = little_endian(&value, 8).ok_or_else(|| format!("symex: the value of an 8-byte store at {} is not 8 known bytes: {}", show(&pc), show(&value)))?;
+                let width = span as usize;
+                let article = if width == 8 { "an" } else { "a" };
+                let bytes = little_endian(&value, width).ok_or_else(|| format!("symex: the value of {article} {width}-byte store at {} is not {width} known bytes: {}", show(&pc), show(&value)))?;
                 for (j, b) in bytes.into_iter().enumerate() {
                     let x = vars.iter().find(|x| base_name(x) == format!("v{j}")).ok_or("symex: rule variables")?;
                     m.terms.push((x.clone(), b));
@@ -767,8 +954,15 @@ impl Context {
             }
             let pi = inst(&m, p)?;
             let lt = pi.dest_eq().ok_or("symex: premise")?.0.clone();
-            let v = self.sx_value(g, defs, &pc, &lt)?;
-            m.terms.push((x.clone(), v));
+            if let Some(change) = stored.as_ref().filter(|_| base_name(x) == "ys") {
+                let initial = self.sx_simp(g, defs, &lt)?;
+                let step = Simp::new(std::slice::from_ref(change))?.conv(&rhs(&initial)?)?;
+                m.terms.push((x.clone(), rhs(&step)?));
+                ready.push(Thm::trans(&initial, &step)?);
+            } else {
+                let v = self.sx_value(g, defs, &pc, &lt)?;
+                m.terms.push((x.clone(), v));
+            }
         }
         if let Some(open) = &rule.open {
             if let Some((mut th, goals)) = open.specialize(&m, &g.concl)? {
@@ -1784,6 +1978,50 @@ mod tests {
             assert_eq!(packed_bytes(&head, &fields(bad)?), None);
         }
         assert_eq!(packed_bytes(&ldsr, &fields([3, 1, 11, 0, 11, 3, 0])?), None);
+        for size in 0..4 {
+            let op = fields([size, 3, 0, 0, 10, 3, 0])?;
+            assert_eq!(super::window_op(&head, &op, false), (size < 2).then_some(super::WindowOp::Signed(1 << size)));
+            assert_eq!(super::window_op(&head, &op, true), None);
+        }
+        for size in 1..=3 {
+            let read = fields([size, 1, 11, 0, 10, 3, 0])?;
+            let store = fields([size, 0, 11, 3, 10, 3, 0])?;
+            assert_eq!(super::window_op(&head, &read, true), Some(super::WindowOp::Read(1 << size)));
+            assert_eq!(super::window_op(&head, &store, true), Some(super::WindowOp::Write(1 << size)));
+            assert_eq!(super::window_op(&head, &store, false), None);
+            assert_eq!(super::window_op(&ldsr, &read, true), None);
+            for bad in [[size, 1, 11, 0, 10, 2, 0], [size, 2, 11, 0, 10, 3, 0], [size, 1, 11, 0, 10, 3, 1]] {
+                assert_eq!(super::window_op(&head, &fields(bad)?, true), None);
+            }
+        }
+        define("Ldst", &mk_numeral(0)?)?;
+        let imm = Term::constant("Ldst", num())?;
+        for size in 1..=3 {
+            let width = 1 << size;
+            for kd in 0..=1 {
+                let op = if kd == 0 { super::WindowOp::Write(width) } else { super::WindowOp::Read(width) };
+                for sh in 0..=2 {
+                    let mode = match sh {
+                        0 => Some(super::Addressing::Register),
+                        1 => Some(super::Addressing::Scaled),
+                        _ => None,
+                    };
+                    let code = fields([size, kd, 11, 0, 2, 3, sh])?;
+                    assert_eq!(super::transfer_op(&head, &code), mode.map(|m| (op, m)));
+                    assert_eq!(super::transfer_op(&ldsr, &code), None);
+                }
+                for off in [0, 1, 4095 << size, 4096 << size] {
+                    let code = fields([size, kd, 11, 0, 0, off, 0])?;
+                    let valid = off == 0 || off == 4095 << size;
+                    assert_eq!(super::transfer_op(&imm, &code[..6]), valid.then_some((op, super::Addressing::Immediate)));
+                    assert_eq!(super::transfer_op(&imm, &code), None);
+                }
+                for bad in [[size, kd, 31, 0, 2, 3, 1], [size, kd, 1, 31, 2, 3, 1], [size, kd, 11, 0, 31, 3, 1],
+                            [size, kd, 11, 0, 2, 2, 1], [size, 2, 11, 0, 2, 3, 1], [0, kd, 11, 0, 2, 3, 1]] {
+                    assert_eq!(super::transfer_op(&head, &fields(bad)?), None);
+                }
+            }
+        }
         let bytes: Vec<Term> = (0..8).map(|k| Term::var(&format!("b{k}"), num())).collect::<Res<_>>()?;
         let mut sum = bytes[7].clone();
         for b in bytes[..7].iter().rev() {

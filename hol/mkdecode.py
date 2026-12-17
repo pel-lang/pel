@@ -149,6 +149,9 @@ def lemma(kind):
                     if not lo <= want <= hi:
                         how = ("simp", "" if lo == hi else "; arith")
                         break
+                    if len(val.terms) == 1 and (want - lo) % next(iter(val.terms.values())):
+                        how = ("simp", "; arith")
+                        break
                 if t[0] == "DIV" and t[1] == "w":
                     k = int(t[2])
                     lo, hi = kind.lin.range(tops)
@@ -298,7 +301,29 @@ KINDS += [
     offset("Bhs", 1409286146, 19, 262144, 18446744073707454464, False, 32),
 ]
 
+def maps():
+    offset = next(i for i, (c, _) in enumerate(TESTS) if c.startswith("w = 3596551104"))
+    more = open("prover/theories/maps/decode.thy").read().splitlines()
+    before = TESTS[:]
+    try:
+        TESTS[offset + 1:offset + 1] = [re.fullmatch("  if (.*?) then (.*) else", line).groups() for line in more]
+        kinds = [
+            plain("Vimm8", 0x4F00E400, [("d", 1, 5), ("n", 32, 5), ("m", 65536, 3)]),
+            plain("Vadd8", 0x4E208400, R3()),
+            plain("Vge8", 0x6E203C00, R3()),
+            plain("Vstore", 0xFC206800, R3(), "nm", head="Vstore 8 d n m", find=r"Vstore 8 ", label="vstore8", wtac="simp; "),
+            plain("Vstore", 0x3CA06800, R3(), "nm", head="Vstore 16 d n m", find=r"Vstore 16 ", label="vstore16", wtac="simp; "),
+            plain("Vdup8", 0x4E010C00, [("d", 1, 5), ("n", 32, 5)], "n"),
+        ]
+        return "\n".join(lemma(k) for k in kinds)
+    finally:
+        TESTS[:] = before
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--maps"]:
+        print(maps(), end="")
+        sys.exit(0)
     pick = sys.argv[1:] or [k.name for k in KINDS]
     tail = "theorem dec_by: !w x. w = encode x /\\ decode (encode x) = x ==> decode w = x\nproof intro; rewrite [h1]; assumption qed\n"
     print(HEAD + "".join(lemma(k) + "\n" for k in KINDS if k.name in pick or k.label in pick) + (tail if not sys.argv[1:] else ""), end="")

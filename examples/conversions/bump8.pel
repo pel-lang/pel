@@ -1,0 +1,8 @@
+pub fn bump8(x: i32) -> (r: i32)
+    requires -128 <= x, x < 127
+    ensures r == x + 1
+{
+    let mut a: i8 = x;
+    a = a + 1;
+    return a;
+}

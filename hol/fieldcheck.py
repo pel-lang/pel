@@ -24,6 +24,31 @@ def canonical(obj):
     return (json.dumps(obj, indent=2, ensure_ascii=False) + "\n").encode()
 
 
+def reject_instructions(s, roots, prefix, changes):
+    records = {}
+    for label, (name, old, new, why) in changes.items():
+        folder = roots[prefix + "_" + name]
+        path = s.work / ("modified " + label)
+        path.mkdir()
+        lib = path / "main_code.lib"
+        original = (folder / "main_code.thy").read_text()
+        code = original.split("define pel_main_marked")[0]
+        require(code.count(old) == 1, "unknown instruction to challenge")
+        (path / "main_code.thy").write_text(original.replace(old, new))
+        for key in ("main_code", "main_body"):
+            deps = (folder / (key + ".uses")).read_text().splitlines()
+            args = [arg for p in deps for arg in ("--use", lib if Path(p).name == "main_code.lib" else p)]
+            if key == "main_code":
+                s.run(s.bin / "pel-prover", *args, "--save", lib, path / "main_code.thy",
+                      "--export", path / "main_code.holproof", name=prefix + " code " + label)
+            else:
+                require(sum(Path(p).name == "main_code.lib" for p in deps) == 1, "missing code import")
+                s.run(s.bin / "pel-prover", *args, folder / "main_body.thy", "--export", path / "main_body.holproof",
+                      name=prefix + " reject " + label, reject=why)
+        records[label] = sha(path / "main_code.holproof")
+    return records
+
+
 def changed_code(code):
     require(len(code) > 20 and len(code) % 4 == 0, "expected ARM64 record image")
     words = [int.from_bytes(code[i:i + 4], "little") for i in range(0, len(code), 4)]
@@ -197,15 +222,18 @@ def record_library(s, project, phase, whole=False, fixed=False, slices=False, mo
     return record_project(s, app, kit, policy, built, phase, phase, whole, fixed, slices)
 
 
-def record_project(s, app, kit, policy, built, phase, tag, whole=False, fixed=False, slices=False):
-    abi = "arm64-registers-1" if slices else "arm64-records-1"
+def record_project(s, app, kit, policy, built, phase, tag, whole=False, fixed=False, slices=False, approval=None, dual=False):
+    require(not dual or slices, "dual replay requires the register ABI")
+    abi = "arm64-x86_64-registers-1" if dual else "arm64-registers-1" if slices else "arm64-records-1"
     constant = "program_machine" if slices else "buffer_machine"
-    require(sha(policy) == sha(CLIENTS / (phase + ".policy")), "record policy differs from the retained version")
+    require(sha(policy) == sha(CLIENTS / ((approval or phase) + ".policy")), "record policy differs from the retained version")
     manifest = json.loads((app / "pel.lib.json").read_bytes())
     entries = json.loads(policy.read_bytes())["exports"]
     names = {phase + "_" + k for k in manifest["exports"]}
     require(entries.keys() == names == built["code"].keys() and manifest["name"] == phase, "wrong record library exports")
     hosts = s.link(CLIENTS / (phase + ".c"), kit, phase, tag + "-host", CLIENTS / (phase + ".rs"))
+    if dual:
+        hosts += s.link(CLIENTS / (phase + ".c"), kit, phase, tag + "-x86", CLIENTS / (phase + ".rs"), arch="x86_64")
     checked = s.verify(kit, policy, hosts)
     require(checked["body_sha256"] == built["code"] and checked["abi"] == abi, "wrong record receipt")
     roots = {phase + "_" + p.parent.name: p for p in sorted(app.glob("build/library-1/*/*/build"))}
@@ -221,10 +249,20 @@ def record_project(s, app, kit, policy, built, phase, tag, whole=False, fixed=Fa
                 and sha(image) == built["code"][symbol] and report["linked_bytes"] == size, "unbound record proof " + symbol)
         functions[symbol] = dict(bytes=size, proofs={p.stem: sha(p) for p in folder.glob("*.holproof")},
                                  bodies={p.stem: p.stat().st_size for p in folder.glob("*_body.holproof")})
+        if dual:
+            alt = image.with_suffix(".x86_64")
+            targets = [{"target": cpu + "-function", "file": p.name, "sha256": sha(p), "entry_theorem": label}
+                       for cpu, p, label in (("arm64", image, "program_machine_code"), ("x86_64", alt, "xprogram_machine_code"))]
+            require(targets == report["targets"] and checked["x86_64_body_sha256"][symbol] == sha(alt),
+                    "unbound x86-64 image " + symbol)
+            functions[symbol]["x86_image"] = [alt.stat().st_size, sha(alt)]
     translations = dual_translations(s, app, len(names))
     targets = sorted(roots.values())
     bindings = [arg for root in targets for arg in
                 ("--image", root / "program.holproof", constant, root / root.parent.name)]
+    if dual:
+        bindings += [arg for root in targets for arg in
+                     ("--image", root / "xprogram.holproof", "xprogram_machine", root / (root.parent.name + ".x86_64"))]
     logs = s.work / ("independent-" + tag)
     script = s.share / "hol/checkall.py"
     replay = s.run(sys.executable, "-IB", script, "--go", s.bin / "pel-check", "--py", "all",
@@ -243,16 +281,24 @@ def fields(s):
                 invalid=bad_programs(s), images=reject_images(s, roots["fields_line_clear"]))
 
 
-def checked_record_proofs(root, data, phase, project, minimum, whole=False, slices=False):
-    abi = "arm64-registers-1" if slices else "arm64-records-1"
-    stored = root / "hol/clients" / (phase + ".policy")
+def checked_record_proofs(root, data, phase, project, minimum, whole=False, slices=False, approval=None, scalar=False, shared=None, stack=None, buffers=None, dual=None):
+    abi = "arm64-x86_64-registers-1" if dual is not None else "arm64-registers-1" if slices or scalar else "arm64-records-1"
+    target = "pel-arm64-x86_64-function-1" if dual is not None else "pel-arm64-function-1"
+    stored = root / "hol/clients" / ((approval or phase) + ".policy")
     raw = stored.read_bytes()
     policy = json.loads(raw)
     entries = policy["exports"]
     hex256 = re.compile(r"[0-9a-f]{64}").fullmatch
     require(canonical(policy) == raw and data["policy_sha256"] == digest(raw) and policy["abi"] == abi,
             "wrong record approval")
-    names = {phase + "_" + n for n in json.loads((root / "examples" / project / "pel.lib.json").read_bytes())["exports"]}
+    exports = json.loads((root / "examples" / project / "pel.lib.json").read_bytes())["exports"]
+    if shared is not None:
+        require(slices and not scalar and shared and set(exports) <= shared.keys(), "unexpected shared subset")
+        exports = shared
+    names = {phase + "_" + n for n in exports}
+    if buffers is not None:
+        require(slices and shared is None and not scalar and names <= buffers.keys(), "unexpected buffer subset")
+        names = set(buffers)
     require(len(names) >= minimum and names == entries.keys() == data["code"].keys() == data["functions"].keys() == data["exports"].keys()
             and all(hex256(v) for v in data["code"].values()), "missing owner record function")
     units, sizes = {}, {}
@@ -260,7 +306,37 @@ def checked_record_proofs(root, data, phase, project, minimum, whole=False, slic
         checked, info = data["exports"][name], data["functions"][name]
         claims = set(entry["theorem_sha256"])
         wanted = {"program_machine_code", "program_sized", "pel_main_unique"}
-        if slices:
+        parameters = entry.get("parameters")
+        if dual is not None:
+            require(names == dual.keys() and not scalar and not slices and shared is None and buffers is None, "wrong dual targets")
+            args, result = dual[name]
+            wanted.update(("xprogram_machine_code", "xprogram_sized"))
+            if "i32" in args or result == "i32":
+                wanted.add("program_i32")
+            size, image = info["x86_image"]
+            require(type(size) is int and size > 0 and hex256(image) and checked["x86_64_sha256"] == image
+                    and not entry.get("records") and not entry.get("output") and entry["parameters"] == args
+                    and entry.get("result", "usize") == result and entry["stack_bytes"] == 0
+                    and "xprogram" in info["proofs"] and wanted == claims, "unexpected dual signature or image")
+        elif scalar:
+            require(not slices and not entry.get("records") and "read_window" not in entry and not entry["output"]
+                    and entry["parameters"] and all(x == "usize" for x in entry["parameters"])
+                    and entry["stack_bytes"] == (0 if stack is None else stack[name]) and wanted == claims,
+                    "unexpected scalar signature")
+        elif buffers is not None:
+            params, output, frame = buffers[name]
+            if "parameters" not in entry:
+                parameters = ["&[u8]", "&mut [u8]"]
+            extra = {"pel_main_unique_" + output} if output else set()
+            require(slices and not entry.get("records") and "read_window" not in entry
+                    and parameters == params and entry["stack_bytes"] == frame and entry["output"] == output
+                    and wanted | extra == claims, "unexpected byte buffer signature")
+        elif shared is not None:
+            params = shared[name.removeprefix(phase + "_")]
+            require(not entry.get("records") and "read_window" not in entry and not entry["output"]
+                    and "&[u8]" in params and entry["parameters"] == params
+                    and entry["stack_bytes"] == 0 and wanted == claims, "unexpected shared byte signature")
+        elif slices:
             wanted.update(("program_read_window", "program_read_code"))
             require(not entry.get("records") and entry["read_window"], "unbound slice reads")
         else:
@@ -268,8 +344,8 @@ def checked_record_proofs(root, data, phase, project, minimum, whole=False, slic
             require(entry["records"], "missing owner record")
         outputs = entry["output"].split(",") if entry["output"] else []
         expected = {"pel_main_unique_" + x + ("_kept" if not complete(whole, name) and x.startswith("pel__field_") else "") for x in outputs}
-        require(len(outputs) == sum(t.startswith("&mut ") for t in entry["parameters"])
-                and checked["verified"] is True and checked["target"] == entry["format"] == "pel-arm64-function-1"
+        require(len(outputs) == sum(t.startswith("&mut ") for t in parameters)
+                and checked["verified"] is True and checked["target"] == entry["format"] == target
                 and checked["policy_sha256"] == digest(canonical(entry)) and checked["function_sha256"] == data["code"][name]
                 and checked["stack_bytes"] == entry["stack_bytes"] and checked["inference_steps"] > 0
                 and checked["proofs"] > checked["shared_model_proofs"] >= 0 and sorted(checked["checked_theorems"]) == sorted(claims)
@@ -282,6 +358,8 @@ def checked_record_proofs(root, data, phase, project, minimum, whole=False, slic
                 and all(type(v) is int and v > 0 and sizes.setdefault(proofs[k], v) == v for k, v in bodies.items()),
                 "wrong record proof inventory for " + name)
         units[name] = dict(proofs=proofs, bodies=bodies, image=[info["bytes"], data["code"][name]])
+        if dual is not None:
+            units[name]["x86_image"] = info["x86_image"]
     evidence = digest(json.dumps(units, sort_keys=True, separators=(",", ":")).encode())
     require(data["proof_sets"] == {"go": evidence, "py": evidence}, "different replay sets for records")
     runpy.run_path(str(root / "hol/loopbudget.py"))["check_replay"](phase, data["independent"], "all")

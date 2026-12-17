@@ -16,6 +16,20 @@ class Nested(unittest.TestCase):
     def verify(self, data):
         return check["release_nested"](ROOT, data, data["receiver_log"])
 
+    def test_receiver_belongs_to_phase(self):
+        data = copy.deepcopy(self.report)
+        guests = data["linux_receivers"]
+        own = next(r for r in guests if r["phase"] == "nested" and r["name"] == "nested")
+        guests.extend(dict(own, phase=phase) for phase in ("lean", "spans", "mutable"))
+        self.verify(data)
+        guests.append(dict(own))
+        with self.assertRaises(ValueError):
+            self.verify(data)
+        guests.pop()
+        own["phase"] = "spans"
+        with self.assertRaises(ValueError):
+            self.verify(data)
+
     def test_coverage(self):
         row = self.verify(self.report)
         self.assertEqual(row["layouts"], 19)

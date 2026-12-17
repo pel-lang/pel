@@ -3,7 +3,7 @@ pub const DECODE: &str = "apply load_word { compute [decode_def, reg_def, sext_d
 use crate::syntax::{Expr, ExprKind, FnDef, Item, SpecDef, Stmt, StmtKind, Type};
 use crate::Res;
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
 pub(crate) static COMPACT_UPDATES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -17,6 +17,7 @@ pub(crate) enum Place {
     Local(usize),
     Cell(usize, usize),
     Value(String),
+    Chain(String),
     Truth(usize),
     Logic,
 }
@@ -349,7 +350,7 @@ pub(crate) fn join(parts: &[String], op: &str, empty: &str) -> String {
 pub(crate) fn assertion(e: &Expr, scope: &Scope) -> Res<String> {
     let mut inner = scope.clone();
     for place in inner.values_mut() {
-        if let Place::Value(text) = place {
+        if let Place::Value(text) | Place::Chain(text) = place {
             *place = Place::Value(format!("(aval {text} s l a)"));
         }
     }
@@ -363,7 +364,7 @@ fn binder(x: &str, scope: &Scope) -> (String, Place) {
     let taken = |v: &str| {
         scope.iter().any(|(k, p)| {
             let text = match p {
-                Place::Value(t) | Place::Slice(_, t) | Place::Unique(_, t) => t.clone(),
+                Place::Value(t) | Place::Chain(t) | Place::Slice(_, t) | Place::Unique(_, t) => t.clone(),
                 _ => format!("v_{k}"),
             };
             text.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '\'')).any(|w| w == v)
@@ -388,7 +389,7 @@ pub(crate) fn spec(e: &Expr, scope: &Scope, measure: bool) -> Res<String> {
             Some(Place::Cell(b, k)) => format!("((a {b}) {k})"),
             Some(Place::Truth(n)) => format!("(s {n} = 1)"),
             Some(Place::Param(_) | Place::Logic) => format!("v_{x}"),
-            Some(Place::Value(text)) => text.clone(),
+            Some(Place::Value(text) | Place::Chain(text)) => text.clone(),
             Some(Place::Slice(..) | Place::Unique(..)) => {
                 let view = slice(e, scope)?;
                 whole(&sq_len(&view.name), &view.text)
@@ -817,7 +818,7 @@ pub(crate) fn number(e: &Expr, scope: &Scope) -> Res<String> {
             Some(Place::Param(n) | Place::Local(n) | Place::Copy(n, _)) => format!("(Var {n})"),
             Some(Place::Literal(n)) => literal(*n),
             Some(Place::Cell(b, k)) => format!("(Readq {b} (Lit {k}))"),
-            Some(Place::Value(text)) => text.clone(),
+            Some(Place::Value(text) | Place::Chain(text)) => text.clone(),
             _ => return no(e.line, x),
         },
         ExprKind::Len(x) => format!("(Len {})", current(x, scope)?),
@@ -946,6 +947,34 @@ fn copied(e: &Expr, scope: &Scope) -> Option<Place> {
         },
         _ => None,
     }
+}
+
+fn scalar_uses(e: &Expr, name: &str) -> Option<usize> {
+    match &e.kind {
+        ExprKind::Num(_) => Some(0),
+        ExprKind::Var(x) => Some(usize::from(x == name)),
+        ExprKind::Cast(a, _) => scalar_uses(a, name),
+        ExprKind::Bin("+" | "-" | "*", a, b) => Some(scalar_uses(a, name)? + scalar_uses(b, name)?),
+        _ => None,
+    }
+}
+
+fn scalar_chain(name: &str, init: &Expr, rest: &[Stmt]) -> bool {
+    let Some((last, before)) = rest.split_last() else { return false };
+    if !matches!(&last.kind, StmtKind::Return(value) if scalar_uses(value, name) == Some(1))
+        || scalar_uses(init, name) != Some(0)
+    {
+        return false;
+    }
+    let mut stores = 0;
+    for stmt in before {
+        match &stmt.kind {
+            StmtKind::Assign(x, value) if x == name && scalar_uses(value, name) == Some(1) => stores += 1,
+            StmtKind::Assert(_) => {}
+            _ => return false,
+        }
+    }
+    (1..=8).contains(&stores)
 }
 
 fn steady(s: &Stmt) -> bool {
@@ -1149,12 +1178,14 @@ impl Lower<'_> {
                 }
                 let (mut code, value) = self.value(e)?;
                 let stable = if !mutable && code.is_empty() && !crate::signed::checked(e) {
-                    copied(e, &self.scope).filter(|_| matches!(std::env::var("PEL_OPT").as_deref(), Ok("copies" | "registers" | "values")))
+                    copied(e, &self.scope).filter(|_| matches!(std::env::var("PEL_OPT").as_deref(), Ok("copies" | "registers" | "values" | "lean" | "guided")))
                 } else {
                     None
                 };
                 if let Some(place) = stable {
                     self.scope.insert(x.clone(), place);
+                } else if *mutable && code.is_empty() && self.nest == 0 && std::env::var("PEL_OPT").as_deref() == Ok("guided") && scalar_chain(x, e, rest) {
+                    self.scope.insert(x.clone(), Place::Chain(value));
                 } else if !mutable && rest.iter().all(steady) && !crate::signed::checked(e) {
                     self.scope.insert(x.clone(), Place::Value(value));
                 } else if let Some((b, k)) = self.cell() {
@@ -1172,6 +1203,11 @@ impl Lower<'_> {
                 })
             }
             StmtKind::Assign(x, e) => match self.scope.get(x) {
+                Some(Place::Chain(_)) => {
+                    let value = number(e, &self.scope)?;
+                    self.scope.insert(x.clone(), Place::Chain(value));
+                    String::new()
+                }
                 Some(Place::Local(n)) => format!("(Assign {n} {})", number(e, &self.scope)?),
                 Some(Place::Cell(b, k)) => format!("(Writeq {b} (Lit {k}) {})", number(e, &self.scope)?),
                 _ => return no(s.line, "this assignment"),
@@ -1950,22 +1986,86 @@ pub(crate) fn lemmas_marked(name: &str) -> Vec<String> {
 }
 
 pub(crate) fn lemma_calls(items: &mut [Item], lemmas: &[FnDef]) -> Res<()> {
-    fn go(body: &mut [Stmt], lemmas: &[FnDef], name: &str) -> Res<()> {
+    fn entry(name: &str, label: &str, line: u32, clauses: &[Expr], inputs: &[(String, Type)]) -> Res<Expr> {
+        let mut choices = clauses.iter().enumerate().filter(|(i, _)| {
+            crate::syntax::label(name, "ensures", 0, i + 1).as_deref() == Some(label)
+        });
+        let Some((_, Expr { kind: ExprKind::Bin("==>", guard, _), .. })) = choices.next() else {
+            return Err(format!("line {line}: under needs a named implication in ensures, got {label}"));
+        };
+        if choices.next().is_some() {
+            return Err(format!("line {line}: ambiguous postcondition {label}"));
+        }
+        let param = |var: &str| inputs.iter().find(|(p, _)| p == var).map(|(_, t)| t);
+        let guard = rebuild(guard, &|e| {
+            let ExprKind::Len(x) = &e.kind else { return None };
+            let ExprKind::Var(v) = &x.kind else { return None };
+            if !matches!(param(v), Some(Type::Slice(true, ..))) {
+                return None;
+            }
+            let old = Expr { line: x.line, kind: ExprKind::Old(v.clone()) };
+            Some(Expr { line: e.line, kind: ExprKind::Len(Box::new(old)) })
+        });
+        fn stable(e: &Expr, inputs: &[(String, Type)], bound: &[&str]) -> bool {
+            let input = |v: &str| bound.contains(&v) || inputs.iter().any(|(p, t)| p == v && !matches!(t, Type::Slice(true, ..)));
+            let go = |x: &Expr| stable(x, inputs, bound);
+            match &e.kind {
+                ExprKind::Num(_) | ExprKind::Bool(_) => true,
+                ExprKind::Var(v) => input(v),
+                ExprKind::Old(v) => inputs.iter().any(|(p, _)| p == v),
+                ExprKind::Part(v, a, b, _) => input(v) && go(a) && go(b),
+                ExprKind::Len(a) | ExprKind::Neg(a) | ExprKind::Cast(a, _) | ExprKind::Not(a) => go(a),
+                ExprKind::Bin(_, a, b) | ExprKind::Index(a, b) => go(a) && go(b),
+                ExprKind::Call(_, args) | ExprKind::Make(_, _, args) => args.iter().all(go),
+                ExprKind::If(t, a, b) => go(t) && go(a) && go(b),
+                ExprKind::Match(x, arms) => go(x) && arms.iter().all(|(pat, body)| {
+                    let mut inner = bound.to_vec();
+                    inner.extend(pat.binds.iter().map(String::as_str));
+                    stable(body, inputs, &inner)
+                }),
+                ExprKind::Quant(_, v, lo, hi, body) => {
+                    let mut inner = bound.to_vec();
+                    inner.push(v);
+                    go(lo) && go(hi) && stable(body, inputs, &inner)
+                }
+            }
+        }
+        if !stable(&guard, inputs, &[]) {
+            return Err(format!("line {line}: under {label} needs a condition on entry values, use old for mutable slices"));
+        }
+        Ok(guard)
+    }
+    fn go(body: &mut [Stmt], lemmas: &[FnDef], name: &str, clauses: &[Expr], inputs: &[(String, Type)]) -> Res<()> {
         for s in body {
+            let mut guard = None;
+            if let StmtKind::Call(g, args) = &mut s.kind {
+                if let Some((label, target)) = g.strip_prefix("#under:").and_then(|g| g.split_once(':')) {
+                    guard = Some(entry(name, label, s.line, clauses, inputs)?);
+                    s.kind = match target {
+                        "#assert" => StmtKind::Assert(args[0].clone()),
+                        f if lemmas.iter().any(|d| d.name == f) => StmtKind::Call(f.to_string(), std::mem::take(args)),
+                        _ => return Err(format!("line {}: under cannot call executable function {target}", s.line)),
+                    };
+                }
+            }
             match &mut s.kind {
                 StmtKind::If(_, a, b) => {
-                    go(a, lemmas, name)?;
-                    go(b, lemmas, name)?;
+                    go(a, lemmas, name, clauses, inputs)?;
+                    go(b, lemmas, name, clauses, inputs)?;
                 }
-                StmtKind::While(_, _, _, b) => go(b, lemmas, name)?,
+                StmtKind::While(_, _, _, b) => go(b, lemmas, name, clauses, inputs)?,
                 StmtKind::Match(_, arms) => {
                     for (_, b) in arms {
-                        go(b, lemmas, name)?;
+                        go(b, lemmas, name, clauses, inputs)?;
                     }
                 }
                 StmtKind::Call(g, args) => {
                     if let Some(d) = lemmas.iter().find(|d| d.name == *g) {
                         let fact = instance(d, args, s.line)?;
+                        let needed = match &fact.kind {
+                            ExprKind::Bin("==>", when, _) if guard.is_some() && !d.requires.is_empty() => Some(when.clone()),
+                            _ => None,
+                        };
                         let mut shape = vec![];
                         let first = induction_on(d);
                         let first = first.as_deref();
@@ -1993,6 +2093,9 @@ pub(crate) fn lemma_calls(items: &mut [Item], lemmas: &[FnDef]) -> Res<()> {
                             shape.push(Some("+".to_string()));
                         }
                         let row = (name.to_string(), s.line, if d.trusted { format!("={}", d.name) } else { d.name.clone() }, !d.requires.is_empty(), shape);
+                        if let Some(pre) = needed {
+                            fact = Expr { line: s.line, kind: ExprKind::Bin("&&", pre, Box::new(fact)) };
+                        }
                         s.kind = StmtKind::Assert(fact);
                         let mut list = CALLED.lock().unwrap_or_else(|e| e.into_inner());
                         if !list.contains(&row) {
@@ -2002,30 +2105,65 @@ pub(crate) fn lemma_calls(items: &mut [Item], lemmas: &[FnDef]) -> Res<()> {
                 }
                 _ => {}
             }
+            if let Some(when) = guard {
+                let StmtKind::Assert(fact) = &mut s.kind else { return no(s.line, "an unexpanded proof call") };
+                let yes = Expr { line: s.line, kind: ExprKind::Bool(true) };
+                let value = std::mem::replace(fact, yes.clone());
+                *fact = Expr { line: s.line, kind: ExprKind::If(Box::new(when), Box::new(value), Box::new(yes)) };
+            }
         }
         Ok(())
     }
     for item in items {
         if let Item::Fn(f) = item {
             if let (false, Some(body)) = (f.ghost, &mut f.body) {
-                go(body, lemmas, &f.name)?;
+                go(body, lemmas, &f.name, &f.ensures, &f.params)?;
             }
         }
     }
     Ok(())
 }
 
+type Rendered = HashMap<String, (SpecDef, bool, Arc<str>)>;
+
+pub(crate) struct Definitions {
+    types: Vec<crate::syntax::TypeDef>,
+    frames: Vec<String>,
+    rendered: Rendered,
+}
+
+impl Definitions {
+    pub(crate) fn take(items: &[Item]) -> Option<Self> {
+        let names: std::collections::HashSet<_> = items.iter().filter_map(|i| match i {
+            Item::Spec(d) => Some(d.name.as_str()),
+            _ => None,
+        }).collect();
+        let mut rendered = RENDERED.with_borrow_mut(std::mem::take);
+        rendered.retain(|k, _| names.contains(k.as_str()));
+        if rendered.is_empty() || rendered.values().map(|(_, _, s)| s.len()).sum::<usize>() > 8 << 20 {
+            return None;
+        }
+        Some(Self { types: crate::spectype::declared(), frames: framed_names(), rendered })
+    }
+
+    pub(crate) fn install(self) {
+        if self.types == crate::spectype::declared() && self.frames == framed_names() {
+            RENDERED.with_borrow_mut(|v| *v = self.rendered);
+        }
+    }
+}
+
 thread_local! {
-    static RENDERED: std::cell::RefCell<HashMap<String, (SpecDef, bool, Rc<str>)>> = std::cell::RefCell::default();
+    static RENDERED: std::cell::RefCell<Rendered> = std::cell::RefCell::default();
 }
 
 pub(crate) fn clear_specs() {
     RENDERED.with(|cache| cache.borrow_mut().clear());
 }
 
-pub(crate) fn spec_fn(d: &SpecDef) -> Res<Rc<str>> {
+pub(crate) fn spec_fn(d: &SpecDef) -> Res<Arc<str>> {
     if OPEN.with(|o| !o.borrow().is_empty()) {
-        return render_spec(d).map(Rc::from);
+        return render_spec(d).map(Arc::from);
     }
     let compact = COMPACT_UPDATES.load(std::sync::atomic::Ordering::Relaxed);
     RENDERED.with(|cache| {
@@ -2034,7 +2172,7 @@ pub(crate) fn spec_fn(d: &SpecDef) -> Res<Rc<str>> {
                 return Ok(text.clone());
             }
         }
-        let text: Rc<str> = render_spec(d)?.into();
+        let text: Arc<str> = render_spec(d)?.into();
         cache.borrow_mut().insert(d.name.clone(), (d.clone(), compact, text.clone()));
         Ok(text)
     })
@@ -2323,6 +2461,45 @@ pub(crate) fn function(items: &[Item], f: &FnDef, leaf: bool) -> Res<(String, Op
 }
 
 #[cfg(test)]
+mod guards {
+    use super::*;
+
+    fn check(clauses: &str, body: &str) -> Res<Vec<Item>> {
+        let code = format!("pub fn select(h: &mut [u64], x: usize) -> (r: usize) ensures {clauses} {{ under valid {{ {body} }} return x; }}");
+        let mut items = crate::syntax::parse(&code)?;
+        lemma_calls(&mut items, &[])?;
+        Ok(items)
+    }
+
+    #[test]
+    fn guards_are_explicit_and_local_to_the_current_source() -> Res<()> {
+        let source = "valid: h.len() == 1 && old(h)[0] == 0 ==> r == x";
+        let items = check(source, "assert x == x;")?;
+        let Item::Fn(f) = &items[0] else { panic!() };
+        let StmtKind::Assert(Expr { kind: ExprKind::If(guard, _, yes), .. }) = &f.body.as_ref().unwrap()[0].kind else { panic!() };
+        assert!(matches!(yes.kind, ExprKind::Bool(true)));
+        assert!(crate::value::walk(guard, &mut |e| !matches!(&e.kind, ExprKind::Var(v) if v == "h")));
+        check("valid: (forall i in 0..x: i < x) ==> r == x", "assert x == x;")?;
+        assert!(check("x == 0 ==> r == x", "assert x == 0;").unwrap_err().contains("named implication"));
+        assert!(check("valid: r == x", "assert x == x;").unwrap_err().contains("named implication"));
+        assert!(check("valid: x == 0 ==> r == x, valid: x == 1 ==> r == x", "assert x == x;").unwrap_err().contains("ambiguous"));
+        Ok(())
+    }
+
+    #[test]
+    fn guards_cannot_depend_on_results_or_mutate_the_program() {
+        for condition in ["r == 0", "h[0] == 1"] {
+            let expr = format!("valid: {condition} ==> r == x");
+            assert!(check(&expr, "assert x == 0;").unwrap_err().contains("entry values"));
+        }
+        let expr = "valid: x == 0 ==> r == x";
+        for statement in ["", "return 0;", "let k = x;", "h[0] = 0;", "run(x);"] {
+            assert!(check(expr, statement).is_err(), "{statement}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod homes {
     use super::*;
 
@@ -2404,5 +2581,55 @@ mod copies {
             assert!(copied(&var("x"), &scope).is_none());
         }
         assert!(copied(&expr(ExprKind::Call("f".into(), vec![])), &scope).is_none());
+    }
+}
+
+#[cfg(test)]
+mod definitions {
+    use super::*;
+
+    fn input() -> Res<Vec<Item>> {
+        crate::syntax::parse("spec fn beyond(x: nat) -> nat { x + 1 }")
+    }
+
+    fn first(items: &[Item]) -> Res<Arc<str>> {
+        let Item::Spec(d) = &items[0] else { panic!() };
+        spec_fn(d)
+    }
+
+    #[test]
+    fn exact_declarations_can_move_between_requests() -> Res<()> {
+        let items = input()?;
+        let one = first(&items)?;
+        let cache = Definitions::take(&items).unwrap();
+        assert!(Definitions::take(&items).is_none());
+        std::thread::spawn(move || {
+            cache.install();
+            assert!(Arc::ptr_eq(&one, &first(&items)?));
+            let other = crate::syntax::parse("spec fn beyond(x: nat) -> nat { x + 2 }")?;
+            assert_ne!(one, first(&other)?);
+            assert_eq!(one, first(&items)?);
+            Ok(())
+        }).join().unwrap()
+    }
+
+    #[test]
+    fn frames_types_and_local_names_limit_rendered_definitions() -> Res<()> {
+        let items = input()?;
+        let one = first(&items)?;
+        assert!(Definitions::take(&[]).is_none());
+        assert!(!Arc::ptr_eq(&one, &first(&items)?));
+        let cache = Definitions::take(&items).unwrap();
+        extend_framed(&["different".into()]);
+        cache.install();
+        assert!(Definitions::take(&items).is_none());
+        first(&items)?;
+        let cache = Definitions::take(&items).unwrap();
+        crate::spectype::declare(&crate::syntax::TypeDef {
+            line: 1, name: "Extra".into(), params: Vec::new(), variants: vec![("Z".into(), vec![])],
+        });
+        cache.install();
+        assert!(Definitions::take(&items).is_none());
+        Ok(())
     }
 }

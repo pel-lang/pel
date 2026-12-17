@@ -411,7 +411,7 @@ for x in span_digits parse_dec put_dec; do
   spawn direct leaf ${x}_a "$model digits ${x}_face" lib/$x.peli lib/$x.pel lib/digits.peli
 done
 neon_chain() {
-  prove neon "base arm machine" $t/neon.thy
+  prove neon "base arm machine" $t/minv.thy $t/neon.thy
   prove fast "base arm machine decoding neon" $t/fast.thy
   prove same_a2 "$model same_face neon fast" $t/fast_same.thy
   prove x86 "base arm machine" $t/x86.thy

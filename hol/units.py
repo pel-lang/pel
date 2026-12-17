@@ -21,7 +21,7 @@ SCHEMA = "pel-unit-1"
 AXIOMS = ["eta", "infinity", "select"]
 SUFFIXES = (".lib", ".holproof", ".thy")
 EXTENSIONS = frozenset((
-    "written", "repeat_byte", "ranges", "integerops", "integersteps", "branchops", "branchsteps",
+    "written", "repeat_byte", "ranges", "integerops", "integersteps", "maskops", "masksteps", "narrowops", "narrowsteps", "narrowguard", "signedreads", "branchops", "branchsteps",
     "choices", "choicesteps", "packed", "packedsteps", "stores", "bulk", "bulk_suffix"
 ))
 
@@ -69,8 +69,10 @@ def materialize(root, files):
         (root / key).write_bytes(content)
 
 
-def owned(name, key):
-    return key in EXTENSIONS or key in (name + "_body", name + "_code", name + "_rules")
+def owned(name, key, calls):
+    if key.endswith("_result"):
+        return key.removesuffix("_result") in calls
+    return key in EXTENSIONS or key in (name + "_body", name + "_code", name + "_ranges", name + "_rules")
 
 
 def collect(build, out, record, files):
@@ -83,7 +85,7 @@ def collect(build, out, record, files):
         if key in nodes or path.parent.name.startswith("model-"):
             return
         require(path.suffix == ".lib" and identifier(key), "invalid library in unit closure")
-        if not owned(name, key):
+        if not owned(name, key, record["calls"]):
             require(path.parent == build and (key.startswith("vocab_") or key.endswith(("_shape", "_face"))),
                     f"unsupported private proof {key}")
             dependencies[key] = digest(plain(path.with_suffix(".thy")))
@@ -125,11 +127,23 @@ def check_metadata(unit, public):
     declarations = unit["declarations"]
     require(type(nodes) is dict and type(declarations) is dict and all(identifier(k) for k in declarations)
             and all(k + "_face" in declarations for k in [name, *calls]), f"missing declaration for {name}")
+    for suffix in ("_body", "_code"):
+        item = nodes.get(name + suffix, {})
+        require(type(item) is dict and type(item.get("uses")) is list
+                and all(identifier(d) and (not d.endswith("_result") or d in nodes) for d in item["uses"]),
+                f"missing component proof in {name}")
     for key, node in nodes.items():
-        require(identifier(key) and owned(name, key) and set(node) == {"uses", "hashes"}
+        require(identifier(key) and owned(name, key, calls) and set(node) == {"uses", "hashes"}
                 and set(node["hashes"]) == set(SUFFIXES) and type(node["uses"]) is list
                 and all(map(identifier, node["uses"])) and len(set(node["uses"])) == len(node["uses"]),
                 f"bad proof in {name}")
+        if key.endswith("_result"):
+            supplier = key.removesuffix("_result")
+            require([d for d in node["uses"] if d.endswith("_face")] == [supplier + "_face"]
+                    and all(not dep.endswith(("_body", "_rules", "_code", "_result", "_ranges", "_shape"))
+                            for dep in node["uses"])
+                    and all(key in nodes[name + suffix]["uses"] for suffix in ("_body", "_code")),
+                    f"unbound result proof in {name}")
     checker = unit["checker"]
     require(set(checker) == {"OK", "Name", "Proof", "Face", "Machine", "Calls", "Evidence", "LocalStack", "Contract",
                              "Code", "Bytes", "Files", "Hits", "Steps", "Replayed", "Obligations", "ObligationHits",
@@ -178,7 +192,7 @@ def prepare(root, public, folders):
         rows.append(" ".join([name, str(unit["checker"]["LocalStack"]), *unit["calls"]]))
         nodes = unit["proofs"]
         for key, node in nodes.items():
-            require(key not in seen or (key in EXTENSIONS and node == seen[key]), f"conflicting proof {key}")
+            require(key not in seen or ((key in EXTENSIONS or key.endswith("_result")) and node == seen[key]), f"conflicting proof {key}")
             for suffix in SUFFIXES:
                 path = locations[name] / (key + suffix)
                 data = plain(path)

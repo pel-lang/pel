@@ -1,23 +1,29 @@
 pub fn ts_one(h: &mut [u64], t: u32, name: u32, ta: u32, a: u32) -> (r: u32)
     ensures
         h.len() == old(h).len(),
-        es(old(h)) && c1v(old(h), t, name, ta) && sb(old(h), a, ta) ==> es(h) && ex(old(h), h) && mm_keep(old(h), h) && (r != NONE ==> sb(h, r, t))
+        valid: es(old(h)) && c1v(old(h), t, name, ta) && sb(old(h), a, ta) ==> es(h) && ex(old(h), h) && mm_keep(old(h), h) && (r != NONE ==> sb(h, r, t))
     free r, h
 {
-    ex_refl(h);
-    keep_refl(h);
-    es_parts(h);
-    sb(h, a, ta);
+    under valid {
+        ex_refl(h);
+        keep_refl(h);
+        es_parts(h);
+        sb(h, a, ta);
+    }
     let r = ty_con(h, name, 1, a, 0);
-    ex_mk(old(h), h);
-    es_keep(old(h), h);
+    under valid {
+        ex_mk(old(h), h);
+        es_keep(old(h), h);
+    }
     if r == NONE {
         return NONE;
     }
-    c1_now(old(h), h, r, name, a);
-    assert c1v(h, r, name, a);
-    sb_keep(h, a, ta, old(h));
-    c1_keep(h, t, name, ta, old(h));
-    sb_one(h, r, t, name, ta, a);
+    under valid {
+        c1_now(old(h), h, r, name, a);
+        assert c1v(h, r, name, a);
+        sb_keep(h, a, ta, old(h));
+        c1_keep(h, t, name, ta, old(h));
+        sb_one(h, r, t, name, ta, a);
+    }
     return r;
 }

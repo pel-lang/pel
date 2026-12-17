@@ -16,6 +16,15 @@ impl Field {
         self.bytes / self.elements.unwrap_or(1)
     }
 
+    fn signed(&self) -> Option<(&'static str, &'static str)> {
+        match self.ty.as_str() {
+            "i8" => Some(("i8", "u8")),
+            "i16" | "i16be" | "i16le" => Some(("i16", "u16")),
+            "i32" | "i32be" | "i32le" => Some(("i32", "u32")),
+            _ => None,
+        }
+    }
+
     fn big_endian(&self) -> bool {
         self.ty.ends_with("be")
     }
@@ -56,9 +65,9 @@ pub(super) struct Access {
 
 fn width(ty: &str) -> Option<u64> {
     Some(match ty {
-        "u8" => 1,
-        "u16" | "u16le" | "u16be" => 2,
-        "u32" | "u32le" | "u32be" => 4,
+        "u8" | "i8" => 1,
+        "u16" | "u16le" | "u16be" | "i16" | "i16le" | "i16be" => 2,
+        "u32" | "u32le" | "u32be" | "i32" | "i32le" | "i32be" => 4,
         "u64" | "u64le" | "u64be" | "usize" => 8,
         _ => return None,
     })
@@ -336,6 +345,13 @@ impl Parser {
     pub(super) fn layout_member(&mut self, line: u32, name: String) -> Res<ExprKind> {
         let op = self.name()?;
         self.need("(")?;
+        if let Some(bytes) = width(&name) {
+            if op != "size" && op != "align" {
+                return Err(format!("line {line}: scalar {name} has no layout member {op}"));
+            }
+            self.need(")")?;
+            return Ok(ExprKind::Num(bytes as i128));
+        }
         if op == "size" || op == "align" {
             self.need(")")?;
             let layout = &self.layouts[&name];
@@ -639,15 +655,23 @@ impl Access {
             };
             cast(load, "usize")
         };
-        (1..stride).fold(byte(0), |n, i| {
+        let value = (1..stride).fold(byte(0), |n, i| {
             bin("+", bin("*", n, num(line, 256)), byte(i))
-        })
+        });
+        match self.field.signed() {
+            Some((signed, _)) => cast(value, signed),
+            None => value,
+        }
     }
 
     fn bytes(&self, args: &[Expr], value: Expr) -> Vec<(Expr, Expr)> {
         let pos = self.address(args);
         let line = pos.line;
         let stride = self.field.stride();
+        let value = match self.field.signed() {
+            Some((_, unsigned)) => cast(cast(value, unsigned), "usize"),
+            None => value,
+        };
         let mut bytes: Vec<_> = (0..stride)
             .map(|i| {
                 let digit = if self.field.big_endian() {
@@ -688,11 +712,12 @@ impl Access {
 #[derive(Clone)]
 struct Env<'a> {
     refs: &'a BTreeMap<String, Access>,
+    signed: &'a std::cell::Cell<bool>,
     bytes: BTreeMap<String, bool>,
 }
 
 impl<'a> Env<'a> {
-    fn new(refs: &'a BTreeMap<String, Access>, params: &[(String, Type)]) -> Self {
+    fn new(refs: &'a BTreeMap<String, Access>, params: &[(String, Type)], signed: &'a std::cell::Cell<bool>) -> Self {
         let mut bytes = BTreeMap::new();
         for (name, ty) in params {
             if let Type::Slice(write, elem, _) = ty {
@@ -701,7 +726,7 @@ impl<'a> Env<'a> {
                 }
             }
         }
-        Self { refs, bytes }
+        Self { refs, bytes, signed }
     }
 
     fn receiver(&self, e: &Expr, code: bool, write: bool) -> Res<String> {
@@ -766,6 +791,9 @@ impl<'a> Env<'a> {
                     guards.call |= code;
                     return Ok(());
                 };
+                if access.field.signed().is_some() {
+                    self.signed.set(true);
+                }
                 let name = self.receiver(&args[0], code, false)?;
                 if code {
                     access.guards(args, self.bytes[&name], guards)?;
@@ -860,12 +888,19 @@ impl<'a> Env<'a> {
                         };
                         let bytes = access.bytes(args, value.clone());
                         let source = args.pop().ok_or("layout: missing value")?;
+                        let ty = match access.field.signed() {
+                            Some((ty, _)) => {
+                                self.signed.set(true);
+                                ty
+                            }
+                            None => "usize",
+                        };
                         let init = Stmt {
                             line,
-                            kind: Let(false, temp, Some("usize".into()), source),
+                            kind: Let(false, temp, Some(ty.into()), source),
                         };
                         let mut range = None;
-                        if access.field.stride() < 8 {
+                        if ty == "usize" && access.field.stride() < 8 {
                             let bound = 1u64 << (8 * access.field.stride());
                             range = Some((
                                 bin("<", value, num(line, bound)),
@@ -913,14 +948,16 @@ impl<'a> Env<'a> {
     }
 }
 
-pub(super) fn lower(items: &mut [Item], references: &BTreeMap<String, Access>) -> Res<()> {
+pub(super) fn lower(items: &mut [Item], references: &BTreeMap<String, Access>) -> Res<BTreeSet<usize>> {
+    let mut users = BTreeSet::new();
     if references.is_empty() {
-        return Ok(());
+        return Ok(users);
     }
-    for item in items {
+    for (i, item) in items.iter_mut().enumerate() {
+        let signed = std::cell::Cell::new(false);
         match item {
             Item::Fn(f) => {
-                let env = Env::new(references, &f.params);
+                let env = Env::new(references, &f.params, &signed);
                 for e in f
                     .requires
                     .iter_mut()
@@ -944,7 +981,7 @@ pub(super) fn lower(items: &mut [Item], references: &BTreeMap<String, Access>) -
                 }
             }
             Item::Spec(s) => {
-                let env = Env::new(references, &s.params);
+                let env = Env::new(references, &s.params, &signed);
                 env.spec(&mut s.body)?;
                 if let Some(e) = &mut s.measure {
                     env.spec(e)?;
@@ -952,8 +989,11 @@ pub(super) fn lower(items: &mut [Item], references: &BTreeMap<String, Access>) -
             }
             _ => {}
         }
+        if signed.get() {
+            users.insert(i);
+        }
     }
-    Ok(())
+    Ok(users)
 }
 
 #[cfg(test)]

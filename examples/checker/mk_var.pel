@@ -1,16 +1,20 @@
 pub fn mk_var(h: &mut [u64], name: u32, ty: u32) -> (r: u32)
     ensures
         h.len() == old(h).len(),
-        hp(old(h)) && (ty < old(h)[1] || ty == NONE) ==>
+        valid: hp(old(h)) && (ty < old(h)[1] || ty == NONE) ==>
             hp(h) && hp_le(old(h), h) && mm_keep(old(h), h) && (r != NONE ==> ty != NONE && r < h[0] && tmv(h, r) == Tm::Var(name, tyv(old(h), ty)))
     free r, h
 {
-    hp_parts(h);
-    hp_refl(h);
+    under valid {
+        hp_parts(h);
+        hp_refl(h);
+    }
     if ty == NONE {
         return NONE;
     }
     let r = tm_put(h, 9, name, 0, ty);
-    put_leaf(old(h), h, r, 9, name, ty);
+    under valid {
+        put_leaf(old(h), h, r, 9, name, ty);
+    }
     return r;
 }

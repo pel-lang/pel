@@ -1,3 +1,16 @@
+pub(super) fn points(n: &str) -> String {
+    let byte = "{ intro; { alike_num | { apply transfer_byte { assumption }; alike_num } } }";
+    let outside = "{ repeat { apply transfer_other { arith } }; simp [] }";
+    let gap = "{ repeat { apply transfer_gap { arith } }; simp [] }";
+    format!(
+        "{{ unfold [pel_{n}_ensures_def, diff_cancel]; simp [UPDATE_def, sq_at_put_if, sq_len_put]; \
+         conjs >> {{ assumption | arith | {{ intro; repeat {{ apply transfer_point {{ arith }} {{ arith }} {byte}; intro }}; arith }} | \
+         {{ intro; repeat {{ apply transfer_equal {{ arith }} {byte}; intro }}; arith }} | \
+         {{ intro1; intro1; take \"gap\"; cases gap >> {{ {outside} | {gap} }} }} | \
+         {{ intro; {{ {outside} | {gap} }} }} }} }} | "
+    )
+}
+
 pub fn ens(n: &str, sp: &str, upd: &str) -> String {
     let defs = sp.trim_end().trim_end_matches(',').trim();
     let ad = match defs.is_empty() {

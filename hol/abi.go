@@ -858,7 +858,7 @@ func provedReadWindow(params functionParameters, owners []ownerRecord, records [
 			slices = append(slices, k)
 			pos += 2
 		} else {
-			scalar[reg(pos)] = true
+			scalar[reg(pos)] = ty == "usize"
 			pos++
 		}
 	}

@@ -1,0 +1,21 @@
+pub fn mark(src: &[u8], dst: &mut [u8]) -> (r: usize)
+    requires src.len() <= dst.len()
+    ensures
+        r == src.len(),
+        forall j in 0..src.len(): src[j] == 0 ==> dst[j] == 255,
+        forall j in 0..src.len(): src[j] != 0 ==> dst[j] == src[j],
+        forall j in src.len()..dst.len(): dst[j] == old(dst)[j]
+{
+    let mut i: usize = 0;
+    while i < src.len()
+        invariant
+            forall j in 0..i: src[j] == 0 ==> dst[j] == 255,
+            forall j in 0..i: src[j] != 0 ==> dst[j] == src[j],
+            forall j in src.len()..dst.len(): dst[j] == old(dst)[j]
+    {
+        let x = src[i];
+        if x == 0 { dst[i] = 255; } else { dst[i] = x; }
+        i = i + 1;
+    }
+    return src.len();
+}

@@ -1,0 +1,10 @@
+pub fn sorted(x: usize, a: usize, b: usize) -> (r: usize)
+    requires a < b
+    ensures x <= a ==> r == x / b,
+            x > a ==> r == 1
+{
+    if x <= a {
+        return x / b;
+    }
+    return 1;
+}

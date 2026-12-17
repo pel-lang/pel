@@ -354,7 +354,7 @@ impl File {
             && self.uses.contains("fn")
             && (interface || !self.uses.contains("trust"))
             && ![
-                "i32", "f64", "type", "const", "lemma", "spec", "opaque", "ghost", "import",
+                "i8", "i16", "i32", "f64", "type", "const", "lemma", "spec", "opaque", "ghost", "import",
                 "reads",
             ]
             .iter()
@@ -380,7 +380,7 @@ impl Project {
     pub(crate) fn declarations(&self, files: &[&String]) -> bool {
         files.iter().all(|key| self.files.get(*key).is_some_and(|(_, file)| {
             !file.shared && !file.external && !file.uses.iter().any(|w| {
-                matches!(w.as_str(), "i32" | "import") || w.starts_with("f64")
+                matches!(w.as_str(), "i8" | "i16" | "i32" | "import") || w.starts_with("f64")
             })
         }))
     }

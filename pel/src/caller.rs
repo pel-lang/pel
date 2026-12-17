@@ -247,7 +247,21 @@ pub fn hints(face: &[Item], theirs: &[Vec<Item>], items: &[Item]) -> Res<crate::
     if std::env::var("PEL_HINTS").is_ok() {
         eprintln!("hints {}: params {params:#b} ghost {ghost:#b} args {args:?}", f.name);
     }
-    Ok(crate::opt::Hints { params, ghost, args, ..Default::default() })
+    let targets = if !sites.is_empty() && crate::opt::facts::Facts::read()?.exports() {
+        sites.into_iter().map(|s| s.callee).collect()
+    } else {
+        Vec::new()
+    };
+    let call_mode = crate::opt::call_mode().unwrap_or_default();
+    let cells = if call_mode == pel_optimizer::CallMode::Allocate {
+        match (crate::lower::loose(), crate::lower::peek_array().as_slice()) {
+            (Some((b, _)), [(40, n, x, true)]) if x == "pel__cells" => Some((b, *n)),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    Ok(crate::opt::Hints { params, ghost, args, targets, call_mode, cells, ..Default::default() })
 }
 
 pub(crate) fn instrs(printed: &str) -> Vec<String> {
@@ -445,13 +459,24 @@ fn parse_leaf(printed: &str) -> Res<Body> {
     Ok(Body { instrs, calls: vec![], rets, heads, starts, tails, v: 0, base: 0, spills: vec![] })
 }
 
-fn parse_body(printed: &str) -> Res<Body> {
+fn parse_body(printed: &str, elided: bool, direct: bool, exits: usize, outline: bool) -> Res<Body> {
     let all = instrs(printed);
     let n = all.len();
     let cnt = all.iter().skip(1).take_while(|i| i.starts_with("Strx ")).count();
-    if n < 2 * cnt + 6 || !all[0].starts_with("Subsp ") || !all[cnt + 1].starts_with("Adr 29 ") || all[n - 1] != "Ret" || !all[n - 2].starts_with("Addsp ") {
-        return Err("direct: unexpected caller frame".into());
-    }
+    let (prefix, result) = if elided {
+        if n == 0 || all[n - 1] != "Ret" || cnt != 0 {
+            return Err("direct: unexpected leaf code".into());
+        }
+        let moved = n >= 2 && nums(&all[n - 2], "Mov").is_some_and(|a| a.len() == 2 && a[0] == 0);
+        (0, n - 1 - usize::from(moved))
+    } else {
+        if n < 2 * cnt + 5 + usize::from(!direct) || !all[0].starts_with("Subsp ") || !all[cnt + 1].starts_with("Adr 29 ") || all[n - 1] != "Ret" || !all[n - 2].starts_with("Addsp ") {
+            return Err("direct: unexpected caller frame".into());
+        }
+        let end = n - cnt - 2;
+        let moved = !direct || nums(&all[end - 1], "Mov").is_some_and(|a| a.len() == 2 && a[0] == 0);
+        (cnt + 2, end - usize::from(moved))
+    };
     let mut spills = vec![];
     for k in 0..cnt {
         let (s, l) = (nums(&all[1 + k], "Strx"), nums(&all[n - 2 - cnt + k], "Ldrx"));
@@ -460,12 +485,18 @@ fn parse_body(printed: &str) -> Res<Body> {
             _ => return Err("direct: unexpected caller frame".into()),
         }
     }
-    let base = 4 * (cnt + 2);
-    let mov0 = nums(&all[n - cnt - 3], "Mov").ok_or("direct: no result move")?;
-    if mov0.len() != 2 || mov0[0] != 0 {
-        return Err("direct: no result move".into());
-    }
-    let instrs: Vec<String> = all[cnt + 2..n - cnt - 3].to_vec();
+    let base = 4 * prefix;
+    let epilogue = if elided { n - 1 } else { n - cnt - 2 };
+    let v = if result == epilogue {
+        0
+    } else {
+        let mov0 = nums(&all[result], "Mov").ok_or("direct: no result move")?;
+        if mov0.len() != 2 || mov0[0] != 0 {
+            return Err("direct: no result move".into());
+        }
+        mov0[1] as usize
+    };
+    let instrs: Vec<String> = all[prefix..result].to_vec();
     let mut targets = vec![];
     for (i, ins) in instrs.iter().enumerate() {
         for head in ["Branch", "Cbz", "Beq", "Bne", "Blo", "Bhs"] {
@@ -482,7 +513,7 @@ fn parse_body(printed: &str) -> Res<Body> {
     let mut calls: Vec<Call> = vec![];
     let mut floor = 0;
     for i in 0..instrs.len() {
-        if instrs[i] != "Blr 29" {
+        if outline || instrs[i] != "Blr 29" {
             continue;
         }
         let (start, end, mut call) = call_at(&instrs, i, &targets)?;
@@ -515,7 +546,10 @@ fn parse_body(printed: &str) -> Res<Body> {
     }
     heads.sort();
     let tails = heads.iter().map(|h| jumps.iter().filter(|j| j.0 == *h).map(|j| j.1).max().unwrap_or(*h)).collect();
-    Ok(Body { instrs, calls, rets, starts: heads.clone(), heads, tails, v: mov0[1] as usize, base, spills })
+    if elided && result < n - 1 && rets.len() + 1 > exits {
+        return parse_leaf(printed);
+    }
+    Ok(Body { instrs, calls, rets, starts: heads.clone(), heads, tails, v, base, spills })
 }
 
 fn succs(b: &Body, at: usize) -> Res<Vec<usize>> {
@@ -3996,15 +4030,21 @@ fn assemble(face: &[Item], theirs: &[Vec<Item>], items: &[Item], known: &[Item],
         }
         fresh = matches!(e, Event::Call) || (fresh && matches!(e, Event::Assert));
     }
-    let body = parse_body(printed)?;
+    let elided = outline && sites.is_empty() && arrays.is_empty()
+        && matches!(std::env::var("PEL_OPT").as_deref(), Ok("lean" | "guided")) && !printed.contains("Subsp ");
+    let direct = outline && std::env::var("PEL_OPT").as_deref() == Ok("guided")
+        && crate::opt::facts::Facts::read()?.exports();
+    let allocated = outline && crate::opt::call_mode().is_some_and(|m| m >= pel_optimizer::CallMode::Parameters);
+    let body = parse_body(printed, elided, direct, ret_asserts.len(), allocated)?;
     if loops.len() != body.heads.len() {
         return Err(format!("direct: {} loops in the source and {} in the code", loops.len(), body.heads.len()));
     }
     if body.rets.len() + 1 > ret_asserts.len() {
         return Err(format!("direct: {} returns in the source and {} in the code", ret_asserts.len(), body.rets.len() + 1));
     }
-    if body.calls.len() != sites.len() {
-        return Err(format!("direct: {} calls in the source and {} in the code", sites.len(), body.calls.len()));
+    let count = if allocated { body.instrs.iter().filter(|i| *i == "Blr 29").count() } else { body.calls.len() };
+    if count != sites.len() {
+        return Err(format!("direct: {} calls in the source and {count} in the code", sites.len()));
     }
     let mut callees = vec![];
     for t in theirs.iter().filter(|t| t.iter().any(|i| matches!(i, Item::Fn(f) if !f.ghost))) {
@@ -4880,4 +4920,37 @@ mod tests {
         let local = super::bind_slice("((sq_at s_t) 0) = 1", "t", "4", false, Some(view));
         assert_eq!(local, format!("({view} 0) = 1"));
     }
+}
+
+#[cfg(test)]
+mod return_tests {
+    use super::*;
+
+    #[test]
+    fn conditional_join_at_the_result_move_is_not_an_early_return() {
+        let code = "Cons (Mov 4 1) (Cons (Movz 10 0) (Cons (Cmp 10 2) (Cons (Bhs 12) (Cons (Mov 4 0) (Cons (Branch 4) (Cons (Mov 0 4) (Cons Ret (Nil))))))))";
+        let single = parse_body(code, true, false, 1, false).unwrap();
+        assert!(single.rets.is_empty());
+        assert_eq!(single.v, 0);
+        assert_eq!(single.instrs.last().unwrap(), "Mov 0 4");
+        let multiple = parse_body(code, true, false, 2, false).unwrap();
+        assert_eq!(multiple.rets, [20]);
+        assert_eq!(multiple.v, 4);
+        assert_eq!(multiple.instrs.last().unwrap(), "Branch 4");
+        let direct = parse_body("Cons Ret (Nil)", true, false, 1, false).unwrap();
+        assert!(direct.rets.is_empty() && direct.instrs.is_empty() && direct.v == 0);
+    }
+    #[test]
+    fn call_can_return_in_place_in_an_outline() {
+        let code = "Cons (Subsp 96) (Cons (Strx 29 0) (Cons (Strx 30 8) (Cons (Adr 29 24) (Cons (Blr 29) (Cons (Ldrx 29 0) (Cons (Ldrx 30 8) (Cons (Addsp 96) (Cons Ret (Nil)))))))))";
+        let body = parse_body(code, false, true, 1, false).unwrap();
+        assert_eq!(body.v, 0);
+        assert_eq!(body.instrs, ["Blr 29"]);
+        assert_eq!(body.calls.len(), 1);
+        assert!(parse_body(code, false, false, 1, false).is_err());
+        for malformed in ["Ldrx 29 8", "Ldrx 30 0", "Ldrx 29 0 4", "Mov 0 29"] {
+            assert!(parse_body(&code.replace("Ldrx 29 0", malformed), false, true, 1, false).is_err());
+        }
+    }
+
 }

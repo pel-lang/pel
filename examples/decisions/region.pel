@@ -1,0 +1,6 @@
+pub fn region(x: usize) -> (r: usize)
+    requires 1099511627520 <= x, x < 1099511627776
+    ensures r == x / 256
+{
+    return x / 256;
+}

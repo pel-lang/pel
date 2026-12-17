@@ -2,51 +2,65 @@ pub fn it_fin(o: &mut [u64], h: &mut [u64], i: u32) -> (r: u32)
     ensures
         o.len() == old(o).len(),
         h.len() == old(h).len(),
-        rs(old(h)) && eg(old(o), old(h)) && i < old(o)[4] ==> rs(h) && rx(old(h), h) && ti(o, h)
+        valid: rs(old(h)) && eg(old(o), old(h)) && i < old(o)[4] ==> rs(h) && rx(old(h), h) && ti(o, h)
     free r, o, h
 {
-    rx_refl(h);
-    eg_ti(o, h);
-    tio2(o, h);
-    thm_rd(o, h, i);
+    under valid {
+        rx_refl(h);
+        eg_ti(o, h);
+        tio2(o, h);
+        thm_rd(o, h, i);
+    }
     let hy = th_h(o, i);
     let c = th_c(o, i);
-    thm_is(o, i, hy, c);
-    assert thm_is(o, i, hy, c);
-    assert hy_ok(o, hy);
-    assert c < h[0];
+    under valid {
+        thm_is(o, i, hy, c);
+        assert thm_is(o, i, hy, c);
+        assert hy_ok(o, hy);
+        assert c < h[0];
+    }
     let m = map_ty(o, h, hy);
-    eg_ti(o, h);
-    assert ti(o, h);
+    under valid {
+        eg_ti(o, h);
+        assert ti(o, h);
+    }
     if m == NONE {
         return 0;
     }
-    rx_idx(old(h), h, c);
-    assert c < h[0];
+    under valid {
+        rx_idx(old(h), h, c);
+        assert c < h[0];
+    }
     let e = rb_ty(h, c, FUEL);
-    rx_chain(old(h), h);
-    assert rx(old(h), h);
-    eg_lec(o, h);
-    assert eg(o, h);
-    eg_ti(o, h);
-    assert ti(o, h);
+    under valid {
+        rx_chain(old(h), h);
+        assert rx(old(h), h);
+        eg_lec(o, h);
+        assert eg(o, h);
+        eg_ti(o, h);
+        assert ti(o, h);
+    }
     if e == NONE {
         return 0;
     }
-    ml_hc(old(o), o, h, hy, m, old(o)[hy]);
-    assert ml(old(o), o, h, hy, m, old(o)[hy]);
-    mls_src(old(o), o, h, hy, m);
-    assert mls(o, h, hy, m);
-    ext_thm(old(o), o, i, hy, c);
-    assert thm_is(o, i, hy, c);
-    rx_refl(h);
-    assert rt(h, e, c);
-    assert hy_ok(o, m);
-    tio2(o, h);
+    under valid {
+        ml_hc(old(o), o, h, hy, m, old(o)[hy]);
+        assert ml(old(o), o, h, hy, m, old(o)[hy]);
+        mls_src(old(o), o, h, hy, m);
+        assert mls(o, h, hy, m);
+        ext_thm(old(o), o, i, hy, c);
+        assert thm_is(o, i, hy, c);
+        rx_refl(h);
+        assert rt(h, e, c);
+        assert hy_ok(o, m);
+        tio2(o, h);
+    }
     let r = th_add(o, m, e);
     if r == 1 {
-        ity_c(o, h, i, hy, m, c, e);
-        assert ti(o, h);
+        under valid {
+            ity_c(o, h, i, hy, m, c, e);
+            assert ti(o, h);
+        }
         return 1;
     }
     return 0;

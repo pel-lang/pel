@@ -259,7 +259,7 @@ def release_nested(root, system, logs):
         previous = chosen
     require(data["controls"].keys() == set(CONTROL) and len(controls) == len(CONTROL)
             and all(re.fullmatch("[a-f0-9]{64}", h) and h != "0"*64 for h in controls), "missing nested control")
-    guests = [(i, r) for i, r in enumerate(system["linux_receivers"]) if r["name"] == "nested"]
+    guests = [(i, r) for i, r in enumerate(system["linux_receivers"]) if r["name"] == "nested" and r["phase"] == "nested"]
     require(len(guests) == 2, "incomplete nested Linux receivers")
     hashes = set()
     for version, tag in ((data, "nested"), (values, "nested-values")):

@@ -208,3 +208,91 @@ pub(super) fn lower(code: &mut Vec<Ins>) -> bool {
     ];
     true
 }
+
+fn return_choice(code: &[Ins], keep: u16) -> Option<Vec<Ins>> {
+    let first = code.iter().position(|s| s.op == "Cmp")?;
+    let (prefix, region) = code.split_at(first);
+    let [cmp, test, fall, skip, taken, tail @ ..] = region else { return None };
+    if !prefix.iter().all(|s| super::leaf::immediate(s).is_some() && s.a[0] < 16)
+        || test.to != Some(first + 4) || skip.op != "Branch" || skip.to != Some(first + 5)
+        || code.last()?.op != "Ret" || code.iter().any(|i| i.fixed || i.mark)
+    {
+        return None;
+    }
+    let dest = *fall.a.first()?;
+    if taken.a.first() != Some(&dest) || dest >= 16 || keep & (1 << dest) != 0 {
+        return None;
+    }
+    match tail {
+        [_] if dest == 0 => {}
+        [out, _] if out.op == "Mov" && out.a == [0, dest] => {}
+        _ => return None,
+    }
+    let (cc, yes, no) = match test.op.as_str() {
+        "Bhs" => (2, taken, fall),
+        "Blo" => (2, fall, taken),
+        "Beq" => (0, taken, fall),
+        "Bne" => (0, fall, taken),
+        _ => return None,
+    };
+    let mut used = keep;
+    for r in [cmp, yes, no].into_iter().flat_map(Ins::uses) {
+        if r >= 16 {
+            return None;
+        }
+        used |= 1 << r;
+    }
+    let mut spare = (10..16).filter(|r| used & (1 << r) == 0);
+    let mut out = prefix.to_vec();
+    let mut arm = |ins: &Ins| {
+        if ins.op == "Mov" {
+            return (ins.a[1] < 16).then_some(ins.a[1]);
+        }
+        match super::leaf::immediate(ins) {
+            Some(0) => return Some(31),
+            Some(_) => {}
+            None if matches!(ins.op.as_str(), "Add" | "Sub" | "Addi" | "Subi" | "Lsr8" | "Low" | "Lsli" | "Lsri" | "Andx" | "Eor" | "Orr") => {}
+            None => return None,
+        }
+        let r = spare.next()?;
+        let mut load = ins.clone();
+        load.a[0] = r;
+        out.push(load);
+        Some(r)
+    };
+    let literal = super::leaf::immediate;
+    let increment = |ins: &Ins| match (ins.op.as_str(), ins.a.as_slice()) {
+        ("Addi", [_, r, 1]) => Some(*r),
+        _ if literal(ins) == Some(1) => Some(31),
+        _ => None,
+    };
+    let mut result = cmp.clone();
+    match (cc, literal(yes), literal(no)) {
+        (2, Some(0), Some(1)) | (0, Some(1), Some(0)) => {
+            result.op = if cc == 2 { "CsetLo" } else { "CsetEq" }.into();
+            result.a = vec![0];
+        }
+        _ if increment(yes).is_some() => {
+            result.op = "Csinc".into();
+            result.a = vec![0, arm(no)?, increment(yes)?, cc ^ 1];
+        }
+        _ if increment(no).is_some() => {
+            result.op = "Csinc".into();
+            result.a = vec![0, arm(yes)?, increment(no)?, cc];
+        }
+        _ => {
+            result.op = "Csel".into();
+            result.a = vec![0, arm(yes)?, arm(no)?, cc];
+        }
+    }
+    out.extend([cmp.clone(), result, code.last()?.clone()]);
+    (out.len() < code.len()).then_some(out)
+}
+
+pub(super) fn conditional_return(code: &mut Vec<Ins>, keep: u16) -> bool {
+    if let Some(shorter) = return_choice(code, keep) {
+        *code = shorter;
+        return true;
+    }
+    false
+}

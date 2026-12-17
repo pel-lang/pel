@@ -1,0 +1,10 @@
+{
+  "name": "returns",
+  "version": "1.0.0",
+  "exports": [
+    "reduce",
+    "narrow",
+    "bucket",
+    "pair"
+  ]
+}

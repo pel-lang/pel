@@ -72,9 +72,18 @@ fn argument(out: &mut String, value: usize) {
 }
 
 #[derive(Hash, PartialEq, Eq)]
-enum Indices {
-    Unary(Op, u32),
-    Binary(Op, u32, u32),
+struct Indices(u64);
+
+impl Indices {
+    #[inline]
+    fn packed(op: Op, a: usize, b: usize, binary: bool) -> Option<Self> {
+        if (a | b) >= 1 << 29 || (op as u64) >= 32 {
+            return None;
+        }
+        let key = ((op as u64) << 59) | (u64::from(binary) << 58)
+            | ((a as u64) << 29) | (b as u64);
+        Some(Self(key.wrapping_mul(0x9e3779b97f4a7c15).rotate_left(32)))
+    }
 }
 
 #[derive(Default)]
@@ -110,8 +119,8 @@ impl Rows {
 impl Row {
     fn indices(&self) -> Option<Indices> {
         match *self {
-            Self::Unary(op, a) => Some(Indices::Unary(op, a.try_into().ok()?)),
-            Self::Binary(op, a, b) => Some(Indices::Binary(op, a.try_into().ok()?, b.try_into().ok()?)),
+            Self::Unary(op, a) => Indices::packed(op, a, 0, false),
+            Self::Binary(op, a, b) => Indices::packed(op, a, b, true),
             _ => None,
         }
     }
@@ -153,13 +162,41 @@ impl Row {
 }
 
 #[derive(Default)]
+struct Pointers(FxMap<usize, usize>);
+
+impl Pointers {
+    #[inline]
+    fn index(t: *const ()) -> usize {
+        (t as usize).wrapping_mul(0x9e3779b97f4a7c15_u64 as usize).rotate_right(usize::BITS / 2)
+    }
+
+    #[inline]
+    fn get(&self, t: &*const ()) -> Option<&usize> {
+        self.0.get(&Self::index(*t))
+    }
+
+    #[inline]
+    fn insert(&mut self, t: *const (), value: usize) {
+        self.0.insert(Self::index(t), value);
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    fn capacity(&self) -> usize {
+        self.0.capacity()
+    }
+}
+
+#[derive(Default)]
 struct Writer {
     out: String,
     text: String,
     types: FxMap<Type, usize>,
-    terms: FxMap<*const (), usize>,
+    terms: Pointers,
     shapes: Rows,
-    thms: FxMap<*const (), usize>,
+    thms: Pointers,
     steps: Rows,
     uses: BTreeSet<usize>,
     reads: Vec<(char, Name)>,
@@ -650,6 +687,55 @@ pub fn new_bytes(result: &Thm) -> usize {
 mod tests {
     use super::*;
     use crate::thm::define;
+
+    #[test]
+    fn packed_references_separate_opcodes_arity_and_wide_operands() {
+        let mut rows = Rows::default();
+        let mut text = String::new();
+        let mut expected = String::new();
+        let boundary = 1usize << 29;
+        let values = [0, 1, 2, boundary - 2, boundary - 1, boundary, boundary + 1, usize::MAX];
+        let ops = [
+            Op::Var, Op::Const, Op::Bound, Op::App, Op::Lam, Op::Refl, Op::Trans,
+            Op::Comb, Op::Abs, Op::Beta, Op::Assume, Op::EqMp, Op::Deduct, Op::Sealed,
+        ];
+        for round in 0..2 {
+            let mut index = 0;
+            for op in ops {
+                for a in values {
+                    for b in std::iter::once(None).chain(values.map(Some)) {
+                        let row = b.map_or(Row::Unary(op, a), |b| Row::Binary(op, a, b));
+                        assert_eq!(row.indices().is_some(), a < boundary && b.unwrap_or(0) < boundary);
+                        if round == 0 {
+                            row.emit(&mut expected, index);
+                        }
+                        assert_eq!(row.intern(&mut rows, &mut text), index);
+                        index += 1;
+                    }
+                }
+            }
+            assert_eq!(rows.len(), index);
+            assert_eq!(text, expected);
+        }
+    }
+
+    #[test]
+    fn pointer_indices_distinguish_aligned_allocations_and_reset() {
+        let terms = vec![[0u64; 8]; 8192];
+        let mut ids = Pointers::default();
+        for pass in 0..2 {
+            for (n, node) in terms.iter().enumerate() {
+                let p = node.as_ptr().cast();
+                assert_eq!(ids.get(&p), None);
+                ids.insert(p, n + pass);
+            }
+            for (n, node) in terms.iter().enumerate().rev() {
+                let p = node.as_ptr().cast();
+                assert_eq!(ids.get(&p), Some(&(n + pass)));
+            }
+            ids.clear();
+        }
+    }
 
     #[test]
     fn numeric_rows_use_the_same_ids_as_text_and_wide_values() {

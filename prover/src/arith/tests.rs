@@ -333,10 +333,10 @@ fn natural_points_match_all_bounds_and_disequalities() -> Res<()> {
     for a in 0..8 {
         for b in 0..8 {
             let point = assignment(&x, &y, a, b, 1);
-            assert_eq!(natural_assignment(&k, &point).is_some(), a < b);
+            assert_eq!(natural_assignment(&k.all, &point).and_then(|p| consistent(&k, p)).is_some(), a < b);
         }
     }
-    assert!(natural_assignment(&k, &assignment(&x, &y, 1, 2, 2)).is_none());
+    assert!(natural_assignment(&k.all, &assignment(&x, &y, 1, 2, 2)).is_none());
     Ok(())
 }
 
@@ -396,5 +396,34 @@ fn witnesses_follow_the_active_hypotheses() -> Res<()> {
     assert!(separate(&[Thm::assume(&binary("<=", &y, &x)?)?], &reads).is_empty());
     forget();
     assert!(separate(facts, &reads).is_empty());
+    Ok(())
+}
+
+#[test]
+fn prefix_assignments_recheck_the_bound_count_and_each_new_disequality() -> Res<()> {
+    model()?;
+    let x = Term::var("x", num())?;
+    let y = Term::var("y", num())?;
+    let lower = Thm::assume(&binary("<=", &x, &y)?)?;
+    let upper = Thm::assume(&binary("<=", &y, &x)?)?;
+    let mut lp = assignment(&x, &y, 1, 2, 1);
+    lp.inputs.extend([lower.clone(), upper]);
+    let prefix = Prefix::new(lp);
+    let value = prefix.evaluate(1).unwrap();
+    assert_eq!(prefix.evaluate(1), Some(value.clone()));
+    assert!(prefix.evaluate(2).is_none());
+    assert!(prefix.evaluate(2).is_none());
+    assert_eq!(prefix.evaluate(1), Some(value));
+    assert!(prefix.evaluate(3).is_none());
+    let mut same = assignment(&x, &y, 2, 2, 1);
+    same.inputs.push(lower.clone());
+    prefix_put(3, same);
+    let ne = Thm::assume(&unary("~", &Term::eq(&x, &y)?)?)?;
+    let possible = known(std::slice::from_ref(&lower), 1, true)?;
+    let impossible = known(&[lower, ne], 1, true)?;
+    assert_eq!(local_points(&possible).count(), 1);
+    assert_eq!(local_points(&impossible).count(), 0);
+    assert_eq!(local_points(&possible).count(), 1);
+    forget();
     Ok(())
 }

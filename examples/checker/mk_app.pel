@@ -1,16 +1,20 @@
 pub fn mk_app(h: &mut [u64], f: u32, x: u32) -> (r: u32)
     ensures
         h.len() == old(h).len(),
-        hp(old(h)) && (f < old(h)[0] || f == NONE) && (x < old(h)[0] || x == NONE) ==>
+        valid: hp(old(h)) && (f < old(h)[0] || f == NONE) && (x < old(h)[0] || x == NONE) ==>
             hp(h) && hp_le(old(h), h) && mm_keep(old(h), h) && (r != NONE ==> f != NONE && x != NONE && r < h[0] && tmv(h, r) == Tm::App(tmv(old(h), f), tmv(old(h), x)) && app_is(h, r, f, x))
     free r, h
 {
-    hp_parts(h);
-    hp_refl(h);
+    under valid {
+        hp_parts(h);
+        hp_refl(h);
+    }
     if f == NONE {
         return NONE;
     }
-    app_ty(h, f);
+    under valid {
+        app_ty(h, f);
+    }
     if x == NONE {
         return NONE;
     }
@@ -42,18 +46,24 @@ pub fn mk_app(h: &mut [u64], f: u32, x: u32) -> (r: u32)
     }
     let rt = ty_b(h, ft);
     let fr = (ff + fx + 1) / 2;
-    c0_app(fr, lx);
-    c0_app(fr, lf);
-    c0_bits(fr, lx);
-    c0_bits(fr, lf);
+    under valid {
+        c0_app(fr, lx);
+        c0_app(fr, lf);
+        c0_bits(fr, lx);
+        c0_bits(fr, lf);
+    }
     if lx > lf {
         let r = tm_put(h, 4 + 8 * fr + 16 * lx, f, x, rt);
-        put_app(old(h), h, r, 4 + 8 * fr + 16 * lx, f, x, rt);
-        app_now(old(h), h, r, f, x);
+        under valid {
+            put_app(old(h), h, r, 4 + 8 * fr + 16 * lx, f, x, rt);
+            app_now(old(h), h, r, f, x);
+        }
         return r;
     }
     let r = tm_put(h, 4 + 8 * fr + 16 * lf, f, x, rt);
-    put_app(old(h), h, r, 4 + 8 * fr + 16 * lf, f, x, rt);
-    app_now(old(h), h, r, f, x);
+    under valid {
+        put_app(old(h), h, r, 4 + 8 * fr + 16 * lf, f, x, rt);
+        app_now(old(h), h, r, f, x);
+    }
     return r;
 }

@@ -1,34 +1,46 @@
 pub fn at_var(h: &mut [u64], t: u32, d: u32) -> (r: u32)
     ensures
         h.len() == old(h).len(),
-        ax(old(h)) && xvar(old(h)) && t < old(h)[0] && old(h)[8192 + 4 * t] % 8 == 1 ==>
+        valid: ax(old(h)) && xvar(old(h)) && t < old(h)[0] && old(h)[8192 + 4 * t] % 8 == 1 ==>
             ax(h) && bx(old(h), h) && (r != NONE ==> ars(h, r, t, d))
     free r, h
 {
-    ax_hp(h);
-    abx_refl(h);
-    hp_parts(h);
+    under valid {
+        ax_hp(h);
+        abx_refl(h);
+        hp_parts(h);
+    }
     let x = get(h, 8);
     if t == x {
-        tm_at(h, t);
-        tm_ok(h, t);
+        under valid {
+            tm_at(h, t);
+            tm_ok(h, t);
+        }
         let vt = tm_ty(h, t);
-        assert vt < h[1];
+        under valid {
+            assert vt < h[1];
+        }
         let r = mk_bound(h, d, vt);
-        amk_chain(h);
-        assert ax(h);
-        assert bx(old(h), h);
+        under valid {
+            amk_chain(h);
+            assert ax(h);
+            assert bx(old(h), h);
+        }
         if r == NONE {
             return NONE;
         }
-        bnd_now(old(h), h, r, d, vt);
-        assert bnd_is(h, r, d, vt);
-        idx_keep(old(h), h, t);
-        bx_ctx(old(h), h);
-        ax_hp(h);
-        abs_hitx(h, r, t, d);
+        under valid {
+            bnd_now(old(h), h, r, d, vt);
+            assert bnd_is(h, r, d, vt);
+            idx_keep(old(h), h, t);
+            bx_ctx(old(h), h);
+            ax_hp(h);
+            abs_hitx(h, r, t, d);
+        }
         return r;
     }
-    abs_missx(h, t, d);
+    under valid {
+        abs_missx(h, t, d);
+    }
     return t;
 }

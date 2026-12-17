@@ -1,0 +1,10 @@
+pub fn after(x: usize, bound: usize) -> (r: usize)
+    requires x < 4096, bound <= 249
+    ensures x <= bound ==> r == (x + 6) % 256,
+            x > bound ==> r == x / 256
+{
+    if x <= bound {
+        return (x + 6) % 256;
+    }
+    return x / 256;
+}

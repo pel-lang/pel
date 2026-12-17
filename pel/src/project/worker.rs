@@ -62,13 +62,24 @@ fn frame(command: &Command) -> Res<Vec<String>> {
     Ok(fields)
 }
 
+fn launch(program: &std::ffi::OsStr, pipeline: bool, compact: bool) -> Command {
+    let mut child = Command::new(program);
+    child.arg("--worker").args(pipeline.then_some("--pipeline"))
+        .stdin(Stdio::piped()).stdout(Stdio::piped());
+    if compact {
+        child.env("MallocNanoZone", "0").env("MallocMaxMagazines", "1");
+    }
+    child
+}
+
+fn compact_worker(macos: bool, configured: impl Fn(&str) -> bool) -> bool {
+    macos && !["MallocNanoZone", "MallocMaxMagazines", "MallocSpaceEfficient"].into_iter().any(configured)
+}
+
 impl Worker {
     fn start(program: &std::ffi::OsStr, pipeline: bool) -> Res<Self> {
-        let child = Command::new(program)
-            .arg("--worker")
-            .args(pipeline.then_some("--pipeline"))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
+        let compact = compact_worker(cfg!(target_os = "macos"), |key| std::env::var_os(key).is_some());
+        let child = launch(program, pipeline, compact)
             .spawn()
             .map_err(|e| format!("could not start pel-prover: {e}"))?;
         let (jobs, requests) = mpsc::channel::<Job>();
@@ -257,6 +268,29 @@ mod tests {
             for (bit, key) in Search::OPTIONS.iter().enumerate() {
                 assert!(fields.contains(&format!("{key}={}", (mask >> bit) & 1)));
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod allocator_tests {
+    use super::*;
+
+    #[test]
+    fn defaults_only_for_unconfigured_macos_workers() {
+        assert!(compact_worker(true, |_| false));
+        assert!(!compact_worker(false, |_| false));
+        for name in ["MallocNanoZone", "MallocMaxMagazines", "MallocSpaceEfficient"] {
+            assert!(!compact_worker(true, |key| key == name));
+        }
+        for pipeline in [true, false] {
+            let program = std::ffi::OsStr::new("pel-prover");
+            let standard = launch(program, pipeline, false);
+            let compact = launch(program, pipeline, true);
+            assert!(standard.get_args().eq(compact.get_args()));
+            assert!(standard.get_envs().next().is_none());
+            let vars: Vec<_> = compact.get_envs().map(|(k, v)| (k.to_str().unwrap(), v.unwrap().to_str().unwrap())).collect();
+            assert_eq!(vars, [("MallocMaxMagazines", "1"), ("MallocNanoZone", "0")]);
         }
     }
 }

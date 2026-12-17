@@ -2390,16 +2390,30 @@ pub(crate) fn link_project(face: &[Item], graph: &HashMap<&str, Component>, clai
     let compact = claims.is_empty() && flat::enabled() && graph.iter().all(|(n, entry)| {
         !entry.cycle && !entry.events && entry.convention.is_none() && flat::measured(n)
     });
-    fn original_bound(node: &Node) -> usize {
-        if !node.framed && node.kids.is_empty() {
-            return 0;
+    fn original_bound<'a>(
+        name: &'a str,
+        graph: &'a HashMap<&str, Component>,
+        memo: &mut HashMap<&'a str, Option<usize>>,
+    ) -> Res<usize> {
+        if let Some(value) = memo.get(name) {
+            return value.ok_or_else(|| "cyclic forwarding path".into());
         }
-        96 + node.area + node.kids.iter().map(original_bound).max().unwrap_or_default()
+        memo.insert(name, None);
+        let node = graph.get(name).ok_or_else(|| format!("unknown link component {name}"))?;
+        let mut bound = 0;
+        if node.frame.is_some() || !node.calls.is_empty() {
+            for child in &node.calls {
+                bound = bound.max(original_bound(child, graph, memo)?);
+            }
+            bound = bound.checked_add(96).and_then(|n| n.checked_add(node.frame.unwrap_or(0)))
+                .ok_or("forwarded stack bound overflow")?;
+        }
+        memo.insert(name, Some(bound));
+        Ok(bound)
     }
 
     let retained = if inlined.is_some() {
-        let original = expand("main", graph, &mut std::collections::HashSet::new(), false)?;
-        Some(original_bound(&original))
+        Some(original_bound("main", graph, &mut HashMap::new())?)
     } else {
         None
     };
@@ -2410,6 +2424,17 @@ pub(crate) fn link_project(face: &[Item], graph: &HashMap<&str, Component>, clai
 
 pub fn link(face: &[Item], label: &str, parts: &[&str], claims: &[(String, String)]) -> Res<String> {
     Ok(assemble(face, label, tree(parts)?, claims, false, None, None)?.text)
+}
+
+pub(super) fn byte_guard(f: &FnDef) -> Option<usize> {
+    let (name, Type::Name(ty, None)) = f.params.last()? else { return None };
+    if !matches!(ty.as_str(), "usize" | "u64") || f.requires.len() < 2 {
+        return None;
+    }
+    f.requires.iter().position(|e| {
+        matches!(&e.kind, ExprKind::Bin("<", a, b)
+            if matches!(&a.kind, ExprKind::Var(x) if x == name) && matches!(&b.kind, ExprKind::Num(256)))
+    })
 }
 
 fn assemble(face: &[Item], label: &str, root: Node, claims: &[(String, String)], split: bool, retained: Option<usize>, windows: Option<&crate::project::reading::Windows>) -> Res<Plan> {
@@ -2473,24 +2498,39 @@ fn assemble(face: &[Item], label: &str, root: Node, claims: &[(String, String)],
         );
     }
     let (depth, need) = if let Some(bound) = retained {
-        if need != 0 || !claims.is_empty() {
-            return Err("link: expected an entry without a frame or assumptions".into());
+        if need > bound || !claims.is_empty() {
+            return Err("link: expected a forwarded entry within the declared stack limit and without assumptions".into());
         }
         let physical = &root.spec;
         let logical = &f.name;
-        let defs = format!("pel_{physical}_spec_def, pel_{logical}_spec_def, pel_{physical}_call_def, pel_{logical}_call_def, \
-                            pel_{physical}_requires_def, pel_{logical}_requires_def, pel_{physical}_ensures_def, pel_{logical}_ensures_def");
-        let equal = format!("{{ simp [{defs}] }} | {{ have assoc \"!(pp:bool) qq tt. (pp /\\ qq) /\\ tt <=> pp /\\ qq /\\ tt\" {{ auto }}; \
-                             simp [{defs}, contract_def, contract_sq_def, contract_sqn_def, assoc] }}");
+        let specs = format!("pel_{physical}_spec_def, pel_{logical}_spec_def, pel_{physical}_call_def, pel_{logical}_call_def");
+        let pre = format!("pel_{physical}_requires_def, pel_{logical}_requires_def");
+        let post = format!("pel_{physical}_ensures_def, pel_{logical}_ensures_def");
+        let defs = format!("{specs}, {pre}, {post}");
+        let assoc = "have assoc \"!(pp:bool) qq tt. (pp /\\ qq) /\\ tt <=> pp /\\ qq /\\ tt\" { auto }";
+        let mut equal = format!("{{ simp [{defs}] }} | {{ {assoc}; simp [{defs}, contract_def, contract_sq_def, contract_sqn_def, assoc] }}");
+        if byte_guard(f).is_some_and(|at| at > 0) {
+            let args = g.args.join(" ");
+            let last = g.args.last().ok_or("missing guarded byte")?;
+            let intro = "intro1; ".repeat(g.args.len());
+            equal += &format!(" | {{ have convert \"!{args}. pel_{logical}_requires {args} <=> {last} < 256 /\\ pel_{physical}_requires {args}\" \
+                               {{ {intro}unfold [{pre}]; auto }}; {assoc}; \
+                               simp [{specs}, convert, {post}, contract_def, contract_sq_def, contract_sqn_def, assoc] }}");
+        }
+        let (depth_fact, normalize) = if depth == need.to_string() {
+            (String::new(), "")
+        } else {
+            (format!("  have implementation_depth \"{depth} = {need}\" {{ simp }}\n"), "implementation_depth, ")
+        };
         out += &format!(
-            "  have implementation \"meets2 (arm {code}) arm_std ({depth}) pel_{physical}_writes quiet (lift_z pel_{physical}_spec) p\" {{ assumption }}\n  \
+            "{depth_fact}  have implementation \"meets2 (arm {code}) arm_std ({depth}) pel_{physical}_writes quiet (lift_z pel_{physical}_spec) p\" {{ assumption }}\n  \
              have ww \"pel_{physical}_writes = pel_{logical}_writes\" {{ simp [pel_{physical}_writes_def, pel_{logical}_writes_def] }}\n  \
              have ff \"pel_{physical}_spec = pel_{logical}_spec\" {{ ext; ext; ext; ext; ext; {{ {equal} }} }}\n  \
-             unfold_at implementation [ww, ff]; assumption\nqed\n\n\
+             unfold_at implementation [{normalize}ww, ff]; assumption\nqed\n\n\
              theorem {label}_contract: !h p. aligned p /\\ loaded {label}_machine h p /\\ p + {label}_size < WORD ==>\n  \
              meets2 (arm {code}) arm_std {bound} {wr} quiet (lift_z pel_{logical}_spec) p\nproof\n  intro\n  \
              have \"meets2 (arm {code}) arm_std {bound} {wr} quiet (lift_z pel_{logical}_spec) p\"\n    \
-             {{ apply deeper2 \"{code}\" \"p\" \"0\" >> {{ {{ apply {label}_leaf_contract >> assumption }} | arith | apply pel_{logical}_spec_grows }} }}\n"
+             {{ apply deeper2 \"{code}\" \"p\" \"{need}\" >> {{ {{ apply {label}_leaf_contract >> assumption }} | arith | apply pel_{logical}_spec_grows }} }}\n"
         );
         (bound.to_string(), bound)
     } else {

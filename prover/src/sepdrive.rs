@@ -16,7 +16,6 @@ struct Drv {
     saved: Option<String>,
     arrays: Vec<(u128, i128, i128)>,
     marks: Vec<(u128, usize, Term, bool)>,
-    check_asserts: bool,
     lemmas: Vec<String>,
     joins: Vec<(u128, u128)>,
     rets: Vec<u128>,
@@ -86,7 +85,6 @@ thread_local! {
     static SPLITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static NOJ: std::cell::RefCell<Vec<u128>> = const { std::cell::RefCell::new(vec![]) };
     static RETFAIL: std::cell::RefCell<Option<(u128, String)>> = const { std::cell::RefCell::new(None) };
-    static REFUTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 pub(super) fn dry() -> bool {
@@ -1020,10 +1018,27 @@ fn all_true(p: &Term) -> Res<Thm> {
     }
 }
 
-fn lemma_shape(fact: &Term) -> bool {
-    let mut cs = vec![];
-    super::sep::conj_parts(fact, &mut cs);
-    cs.first().is_some_and(|c| c.dest_eq().is_some_and(|(a, b)| a == b))
+#[derive(Clone, Copy, PartialEq)]
+enum MarkPhase {
+    Basic,
+    Close,
+    Full,
+}
+
+fn mark_lemma(name: &str, specs: &str, phase: MarkPhase) -> String {
+    let expand = match phase {
+        MarkPhase::Basic => String::new(),
+        MarkPhase::Close => format!(" | {{ unfold [{specs}]; assumption }}"),
+        MarkPhase::Full => format!(" | {{ unfold [{specs}]; assumption }} | {{ focus [h]; brief {{ auto [sq_at_put_if, sq_len_put, {specs}] }} }}"),
+    };
+    let close = if phase == MarkPhase::Basic { "" } else { " | close" };
+    format!(concat!(
+        "{{ apply lemma_{name} }} | ",
+        "{{ intro; apply lemma_{name} >> {{ assumption | arith | {{ simp [] }} | ",
+        "{{ conjs >> {{ assumption | arith | hfrw | {{ simp [] }} }} }}{expand} }} }} | ",
+        "{{ intro1; apply lemma_{name} >> {{ assumption | arith | {{ simp [sq_len_put] }} | ",
+        "{{ conjs >> {{ assumption | arith | hfrw | {{ simp [sq_len_put] }}{close} }} }}{close} }} }} | "
+    ), name = name, expand = expand, close = close)
 }
 
 impl Context {
@@ -1645,10 +1660,11 @@ impl Context {
     }
 
     fn each(&self) -> String {
-        self.each_with(true)
+        self.each_with(MarkPhase::Full)
     }
 
-    fn each_with(&self, search: bool) -> String {
+    fn each_with(&self, phase: MarkPhase) -> String {
+        let search = phase == MarkPhase::Full;
         let d = drv();
         let sp = d.sp.trim_end().trim_end_matches(',').trim().to_string();
         let up = format!("{UPD}, sq_at_put_if, sq_len_put");
@@ -1669,7 +1685,12 @@ impl Context {
         };
         let quick = format!("assumption | {{ simp [] }} | {tail} | {{ simp [{up}]; {{ {tail} }} }}{nm}");
         let auto = if search { format!(" | brief {{ auto [{sp}] }}") } else { String::new() };
-        let all = format!("{{ intro; conjs >> {{ {quick} | insts | frames | {{ cross [{sp}]; once {{ wordsr [] }}; close }}{auto} }} }}");
+        let first = phase == MarkPhase::Basic;
+        let all = if first {
+            format!("{{ intro; conjs >> {{ {quick} | insts | frames }} }}")
+        } else {
+            format!("{{ intro; conjs >> {{ {quick} | insts | frames | {{ cross [{sp}]; once {{ wordsr [] }}; close }}{auto} }} }}")
+        };
         let open = match sp.is_empty() {
             true => String::new(),
             false => format!(" | {{ unfold [{sp}]; once {{ simp [{up}] }}; conjs >> {{ {quick} | {all} }} }}"),
@@ -1690,7 +1711,8 @@ impl Context {
             false => format!(" | {{ focus [h]; unfold [{sp}]; rewrite [sq_put_fold]; simp [sq_at_put_if, sq_len_put]; {{ {{ ifs; simp [] }} | {{ simp [] }} }} }} | {{ intro; bound }}"),
         };
         let focus = if search { format!(" | {{ focus [h]; brief {{ auto [{sp}] }} }}") } else { String::new() };
-        format!("assumption{sq} | {quick} | frames | {{ intro; arith }}{ca}{open} | {all} | close{focus}")
+        let close = if first { "" } else { " | close" };
+        format!("assumption{sq} | {quick} | frames | {{ intro; arith }}{ca}{open} | {all}{close}{focus}")
     }
 
     fn dr_which(&self, g: &Goal, goal: &Term, open: &str) -> Option<String> {
@@ -1782,7 +1804,6 @@ impl Context {
         if watched {
             joins.clear();
         }
-        let check_asserts = args.iter().any(|a| matches!(a, Arg::Str(s) if s == "check_asserts"));
         let mut code = pel_hol::term::FxMap::default();
         if !watched && crate::fragments::defer_implications()
             && crate::request::search().codemap
@@ -1797,7 +1818,7 @@ impl Context {
         }
         DRV.with(|d| d.borrow_mut().push(std::rc::Rc::new(Drv {
             guarded: super::sep::read_bound(&g.concl).is_some(),
-            code, name: name.clone(), sp, loops, saved, arrays, marks, check_asserts, lemmas, joins, rets,
+            code, name: name.clone(), sp, loops, saved, arrays, marks, lemmas, joins, rets,
             owner: std::ptr::from_ref(self) as usize, back: Default::default(), rules: Default::default(),
         })));
         let before = NOJ.with(|x| std::mem::take(&mut *x.borrow_mut()));
@@ -1847,6 +1868,17 @@ impl Context {
         out
     }
 
+    fn dr_guard_cases(&self, g: &Goal, guard: &Term, k: Next) -> Res<Thm> {
+        let mut branch = g.clone();
+        let name = g.new_name();
+        branch.asms.push((name.clone(), guard.clone()));
+        let yes = k(&branch)?;
+        branch.asms.pop();
+        branch.asms.push((name, unary("~", guard)?));
+        let no = k(&branch)?;
+        disj_cases(&em(guard)?, &yes, &no)
+    }
+
     fn dr_cases(&self, g: &Goal, given: &[Term], k: Next) -> Res<Thm> {
         let Some((a, rest)) = given.split_first() else { return self.dr_go(g, k) };
         if g.asms.iter().any(|(_, t)| t == a) {
@@ -1854,12 +1886,7 @@ impl Context {
         }
         let no = unary("~", a)?;
         self.cases(g, &em(a)?, &mut |sub| match sub.asms.iter().any(|(_, t)| *t == no) {
-            true => {
-                REFUTED.with(|x| x.set(x.get() + 1));
-                let r = self.dr_cases(sub, rest, k);
-                REFUTED.with(|x| x.set(x.get() - 1));
-                r
-            }
+            true => self.dr_cases(sub, rest, k),
             false => {
                 let parts = conjuncts(&Thm::assume(a)?)?;
                 self.dr_add(sub, parts, &mut |s2| self.dr_add(s2, self.dr_opened(s2), &mut |s3| self.dr_cases(s3, rest, k)))
@@ -1939,22 +1966,48 @@ impl Context {
         let none = Goal { asms: Default::default(), concl: g.concl.clone() };
         let fold = |t: &Term| -> Option<Thm> { self.simplifier(&none, &["sq_put_fold".to_string()], false, false).and_then(|s| s.conv(t)).ok().filter(|e| rhs(e).is_ok_and(|x| x != *t && !is_const(&x, "T"))) };
         let sp = d.sp.trim_end().trim_end_matches(',').trim().to_string();
+        let staged = super::pruning();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut early = String::new();
+        let mut middle = String::new();
         let mut lemmas = String::new();
         let mut decisions = String::new();
         for l in &d.lemmas {
             let l = l.trim_end_matches('~');
+            if staged && !seen.insert(l) {
+                continue;
+            }
             match l.strip_prefix('=') {
                 Some(x) => {
-                    lemmas += &format!("{{ simp [spec_{x}_def] }} | {{ unfold [spec_{x}_def]; arith }} | ");
+                    let def = format!("{{ simp [spec_{x}_def] }} | {{ unfold [spec_{x}_def]; arith }} | ");
+                    if staged {
+                        early += &def;
+                        middle += &def;
+                    }
+                    lemmas += &def;
                     decisions += &format!(" | {{ unfold [spec_{x}_def]; decide }}");
                 }
-                None => lemmas += &format!("{{ apply lemma_{l} }} | {{ intro; apply lemma_{l} >> {{ assumption | arith | {{ simp [] }} | {{ conjs >> {{ assumption | arith | hfrw | {{ simp [] }} }} }} | {{ unfold [{sp}]; assumption }} | {{ focus [h]; brief {{ auto [sq_at_put_if, sq_len_put, {sp}] }} }} }} }} | {{ intro1; apply lemma_{l} >> {{ assumption | arith | {{ simp [sq_len_put] }} | {{ conjs >> {{ assumption | arith | {{ simp [sq_len_put] }} | {{ simp_all []; assumption }} | close }} }} | close }} }} | "),
+                None => {
+                    if staged {
+                        early += &mark_lemma(l, &sp, MarkPhase::Basic);
+                        middle += &mark_lemma(l, &sp, MarkPhase::Close);
+                    }
+                    lemmas += &mark_lemma(l, &sp, MarkPhase::Full);
+                }
             }
         }
-        let each = format!("assumption | arith | hfrw | {{ hfrw; arith }} | {lemmas}{}", self.each_with(false));
+        let (initial, phase) = if staged { (&early, MarkPhase::Basic) } else { (&lemmas, MarkPhase::Close) };
+        let each = format!("assumption | arith | hfrw | {{ hfrw; arith }} | {initial}{}", self.each_with(phase));
+        let direct = format!("{{ conjs >> {{ {each} }} }} | {{ {each} }}");
         let last = format!("{lemmas}{}{decisions}", self.each());
         let deep = self.deep();
-        let proof = format!("{{ conjs >> {{ {each} }} }} | {{ {each} }} | {{ conjs >> {{ {deep} }} }} | {{ conjs >> {{ {last} }} }} | {{ {last} }}");
+        let mut proof = format!("{direct} | {{ conjs >> {{ {deep} }} }}");
+        if staged {
+            middle += &self.each_with(MarkPhase::Close);
+            proof += &format!(" | {{ conjs >> {{ {middle} }} }} | {{ {middle} }}");
+        }
+        proof += &format!(" | {{ conjs >> {{ {last} }} }} | {{ {last} }}");
+        let optional = staged && !assume && d.lemmas.iter().all(|l| l.ends_with('~'));
         let mut sub = g.clone();
         let mut made: Vec<Thm> = vec![];
         for (_, j, lam, _) in d.marks.iter().filter(|m| live(m)) {
@@ -1985,23 +2038,57 @@ impl Context {
                     fact = replace_sub(&fact, l, v)?;
                 }
             }
+            let (head, arms) = strip_app(&fact);
+            if is_const(&head, "COND") && arms.len() == 3 && is_const(&arms[2], "T") {
+                let guard = &arms[0];
+                let no = unary("~", guard)?;
+                fn known(g: &Goal, t: &Term) -> bool {
+                    is_const(t, "T") || g.asms.iter().any(|(_, a)| a == t)
+                        || dest_binary("/\\", t).is_some_and(|(l, r)| known(g, &l) && known(g, &r))
+                }
+                if known(&sub, guard) {
+                    fact = arms[1].clone();
+                } else if sub.asms.iter().any(|(_, cond)| cond == &no) {
+                    let eq = eqf_intro(&Thm::assume(&no)?)?;
+                    let first = ap_thm(&ap_thm(&ap_term(&head, &eq)?, &arms[1])?, &arms[2])?;
+                    let reduce = self.thms.get("cond_false").ok_or("missing cond_false theorem")?;
+                    let (variable, _) = open_quant("!", reduce.concl()).ok_or("bad cond_false theorem")?;
+                    let mut types = vec![];
+                    if !variable.ty().matches(arms[1].ty(), &mut types) {
+                        return Err("bad conditional assertion type".into());
+                    }
+                    let rule = spec(&arms[2], &spec(&arms[1], &Thm::inst_type(&types, reduce)?)?)?;
+                    let checked = eqt_elim(&Thm::trans(&first, &rule)?)?;
+                    let name = format!("hf{n}x{j}");
+                    sub.asms.push((name, checked.concl().clone()));
+                    made.push(checked);
+                    continue;
+                } else {
+                    return self.dr_guard_cases(g, guard, &mut |branch| {
+                        if let Some(th) = self.dr_mark_in(branch, defs, n, back, k)? {
+                            return Ok(th);
+                        }
+                        match back {
+                            Some(cut) => self.dr_back(branch, defs, cut, n, true),
+                            None => {
+                                SKIP.with(|x| x.set(Some(n)));
+                                self.sx(branch, defs, true, k)
+                            }
+                        }
+                    }).map(Some);
+                }
+            }
             if is_const(&fact, "T") || sub.asms.iter().any(|(_, x)| *x == fact) {
                 continue;
             }
-            let hint = !d.check_asserts && REFUTED.with(|x| x.get()) > 0 && !lemma_shape(&fact);
-            if assume && hint {
-                continue;
-            }
-            let script = if hint { "{ assumption | hfrw | arith | { hfrw; arith } | frames }" } else { &proof };
             let occurrence = d.marks.iter().filter(|m| m.0 == n && m.1 < *j).count();
             let line = crate::labels::line_of(n, 'a', occurrence);
             let label = line.map(|l| format!("line {l}: this assert")).unwrap_or_else(|| format!("this assert at q + {n}"));
             let th = match assume {
                 true => fake(&fact)?,
-                false => match self.oblige_as(&sub, &fact, script, &label) {
+                false => match self.oblige_as(&sub, &fact, &proof, &label) {
                     Ok(th) => th,
                     Err(e) if e.contains("[given: ") => return Err(e),
-                    Err(_) if hint => continue,
                     Err(e) => {
                         let which = self.dr_which(&sub, &fact, "").unwrap_or_else(|| show(&fact).chars().take(600).collect::<String>());
                         return Err(format!("sep: at {here}: this is asserted here and does not follow from what is known\n  condition: {which}\n  where: {label}\n  {e}"));
@@ -2036,11 +2123,11 @@ impl Context {
                 continue;
             };
             let called = conjuncts(&th)?.first().is_some_and(|c| c.concl().dest_eq().is_some_and(|(a, b)| a == b));
-            if called && REFUTED.with(|x| x.get()) > 0 {
-                continue;
-            }
+            let known = || d.lemmas.iter().filter_map(|l| l.strip_suffix('~')).any(|l| self.script(&sub, last.concl(), &format!("{{ apply lemma_{l} }} | {{ intro; apply lemma_{l} >> {{ assumption | arith | {{ simp [] }} | {{ conjs >> {{ assumption | arith | hfrw | {{ simp [] }} }} }} }} }} | {{ intro1; apply lemma_{l} >> {{ assumption | arith | {{ simp [sq_len_put] }} | {{ conjs >> {{ assumption | arith | hfrw | {{ simp [sq_len_put] }} | close }} }} | close }} }}")).is_ok());
+            let derived = optional && called && known();
             let tried = match (assume, called) {
                 (true, true) => fake(&pre),
+                _ if derived => self.lscript(&sub, &pre, &direct),
                 (true, false) => Err(String::new()),
                 _ => self.lscript(&sub, &pre, &proof),
             };
@@ -2048,7 +2135,7 @@ impl Context {
                 Ok(pt) => pt,
                 Err(e) if e.contains("[given: ") => return Err(e),
                 Err(_) if assume => continue,
-                Err(_) if called && d.lemmas.iter().filter_map(|l| l.strip_suffix('~')).any(|l| self.script(&sub, last.concl(), &format!("{{ apply lemma_{l} }} | {{ intro; apply lemma_{l} >> {{ assumption | arith | {{ simp [] }} | {{ conjs >> {{ assumption | arith | hfrw | {{ simp [] }} }} }} }} }} | {{ intro1; apply lemma_{l} >> {{ assumption | arith | {{ simp [sq_len_put] }} | {{ conjs >> {{ assumption | arith | hfrw | {{ simp [sq_len_put] }} | close }} }} | close }} }}")).is_ok()) => {
+                Err(_) if called && (derived || known()) => {
                     if !sub.asms.iter().any(|(_, x)| x == last.concl()) {
                         sub.asms.push((format!("{name}i"), last.concl().clone()));
                         made.push(last);
@@ -4107,4 +4194,27 @@ fn instruction_index_separates_contexts_and_exact_machine_facts() -> Res<()> {
     DRV.with_borrow_mut(|stack| stack.pop());
     assert_eq!(source.instruction_at(&input, &at), None);
     Ok(())
+}
+
+#[cfg(test)]
+mod mark_tests {
+    use super::*;
+
+    #[test]
+    fn lemma_phases_keep_the_full_search_available() {
+        let first = mark_lemma("assoc", "spec_f_def", MarkPhase::Basic);
+        let middle = mark_lemma("assoc", "spec_f_def", MarkPhase::Close);
+        let full = mark_lemma("assoc", "spec_f_def", MarkPhase::Full);
+        for rule in ["apply lemma_assoc", "intro1", "hfrw", "sq_len_put"] {
+            assert!(first.contains(rule) && full.contains(rule));
+        }
+        for rule in ["close", "unfold [spec_f_def]", "brief { auto"] {
+            assert!(!first.contains(rule) && full.contains(rule));
+        }
+        assert!(middle.contains("close") && middle.contains("unfold [spec_f_def]"));
+        assert!(!middle.contains("brief { auto"));
+        assert!(parsed(&(first + "assumption")).is_ok());
+        assert!(parsed(&(middle + "assumption")).is_ok());
+        assert!(parsed(&(full + "assumption")).is_ok());
+    }
 }

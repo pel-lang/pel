@@ -185,7 +185,7 @@ fn place(p: &Place) -> (String, String) {
         Place::Truth(n) => (format!("$R {n}"), format!("register {n}, 0 or 1")),
         Place::Cell(b, j) => (format!("load 8 $H ($R {b} + {})", 8 * j), format!("stack cell {j}: 8 bytes at register {b} + {}", 8 * j)),
         Place::Slice(n, _) | Place::Unique(n, _) => (format!("r {n}"), format!("a slice: address r {n}, length r {}, byte i at $H (r {n} + i)", n + 1)),
-        Place::Value(v) => (v.clone(), "a value known at this point".to_string()),
+        Place::Value(v) | Place::Chain(v) => (v.clone(), "a value known at this point".to_string()),
         Place::Logic => (String::new(), "a value of the logic only".to_string()),
     }
 }

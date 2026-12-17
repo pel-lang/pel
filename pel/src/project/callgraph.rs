@@ -67,12 +67,42 @@ fn inner_cycles(edges: &[Vec<usize>], roots: &[usize]) -> Vec<bool> {
         .collect()
 }
 
+fn choose_roots(edges: &[Vec<usize>], again: &[bool], editing: bool) -> (Vec<usize>, Vec<bool>) {
+    let mut roots = components(edges, &vec![false; edges.len()]);
+    let mut possible = Vec::new();
+    loop {
+        let mut inner = inner_cycles(edges, &roots);
+        for (i, bad) in inner.iter_mut().enumerate() {
+            *bad |= i != roots[i] && again[i];
+        }
+        if !editing || !inner.contains(&true) {
+            return (roots, inner);
+        }
+        possible.resize(edges.len(), true);
+        let mut next = vec![None; edges.len()];
+        for (i, left) in possible.iter_mut().enumerate() {
+            *left &= inner[i];
+            if *left {
+                next[roots[i]] = Some(i);
+            }
+        }
+        if next.iter().all(Option::is_none) {
+            return (roots, inner);
+        }
+        for r in &mut roots {
+            if let Some(candidate) = next[*r] {
+                *r = candidate;
+            }
+        }
+    }
+}
+
 pub(super) struct Graph {
     calls: Vec<Vec<usize>>,
 }
 
 impl Graph {
-    pub(super) fn build(units: &mut [Unit], order: &[String]) -> Res<Self> {
+    pub(super) fn build(units: &mut [Unit], order: &[String], editing: bool) -> Res<Self> {
         if !order.iter().eq(units.iter().map(|u| &u.name)) {
             return Err("function order differs from the call graph".into());
         }
@@ -91,8 +121,8 @@ impl Graph {
                     .collect::<Res<Vec<_>>>()
             })
             .collect::<Res<Vec<_>>>()?;
-        let roots = components(&calls, &vec![false; units.len()]);
-        let inner = inner_cycles(&calls, &roots);
+        let again: Vec<_> = units.iter().map(|u| u.again).collect();
+        let (roots, inner) = choose_roots(&calls, &again, editing);
         for (i, u) in units.iter_mut().enumerate() {
             let r = roots[i];
             u.cycle = calls[i]
@@ -108,7 +138,7 @@ impl Graph {
                 continue;
             }
             let root = &order[r];
-            if u.again || inner[i] {
+            if inner[i] {
                 return Err(format!(
                     "{}: {} and {} call each other in a way that is not supported yet\n  hint: every way around must pass through {}",
                     u.file, root, u.name, root
@@ -135,11 +165,8 @@ impl Graph {
             return false;
         };
         units[last].name == name
-            && !units[last].again
             && units[last].cycle.is_empty()
-            && self.calls[last].iter().all(|&i| {
-                !units[i].again && units[i].cycle.is_empty()
-            })
+            && self.calls[last].iter().all(|&i| units[i].cycle.is_empty())
             && units.iter().all(|u| {
                 !u.trusted && u.given.is_none()
                     && matches!(u.face.as_slice(), [super::Item::Fn(f)] if !f.ghost && f.name == u.name)
@@ -228,6 +255,39 @@ mod tests {
                 assert_eq!(roots[i], root);
                 assert_eq!(inner[i], i != root && reach(&graph.calls, root)[i][i]);
                 assert!(below[i].iter().copied().eq((0..n).filter(|&j| paths[i][j])));
+            }
+        }
+    }
+
+    #[test]
+    fn selected_entries_find_exactly_the_cycles_with_a_common_pivot() {
+        let n = 4;
+        for bits in 0..1u32 << (n * n) {
+            let edges: Vec<Vec<_>> = (0..n)
+                .map(|i| (0..n).filter(|j| bits & (1 << (i * n + j)) != 0).collect())
+                .collect();
+            let self_calls: Vec<_> = (0..n).map(|i| edges[i].contains(&i)).collect();
+            let calls: Vec<Vec<_>> = (0..n)
+                .map(|i| edges[i].iter().copied().filter(|&j| j != i).collect())
+                .collect();
+            let groups = components(&calls, &[false; 4]);
+            let (original, fixed) = choose_roots(&calls, &self_calls, false);
+            let (roots, bad) = choose_roots(&calls, &self_calls, true);
+            let removed: Vec<_> = (0..n).map(|r| reach(&edges, r)).collect();
+            assert_eq!(original, groups);
+            for i in 0..n {
+                let group = || (0..n).filter(|&j| groups[i] == groups[j]);
+                assert!(group().all(|j| roots[i] == roots[j]));
+                assert!(group().any(|r| r == roots[i]));
+                assert_eq!(fixed[i], removed[groups[i]][i][i]);
+                assert_eq!(bad[i], removed[roots[i]][i][i]);
+                assert_eq!(
+                    group().all(|j| !bad[j]),
+                    group().any(|r| group().all(|j| !removed[r][j][j]))
+                );
+                if group().all(|j| !fixed[j]) {
+                    assert_eq!(roots[i], original[i]);
+                }
             }
         }
     }

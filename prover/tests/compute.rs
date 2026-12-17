@@ -308,6 +308,27 @@ fn random_terms_agree_with_inference() {
 }
 
 #[test]
+fn repeated_arithmetic_needs_the_same_term_and_current_basis() {
+    use pel_prover::compute::{calls, closed, register};
+    let _s = base();
+    pel_prover::memo::empty();
+    let sum = |x| op("+", &[&mk_numeral(97).unwrap(), &mk_numeral(x).unwrap()]);
+    let before = calls();
+    let first = closed(&sum(14)).unwrap();
+    assert_eq!(dest_numeral(&rhs(&first).unwrap()), Some(111));
+    assert_eq!(closed(&sum(14)).unwrap().concl(), first.concl());
+    assert_eq!(calls(), before + 1);
+    assert!(without(|| closed(&sum(14))).is_none());
+    assert_eq!(dest_numeral(&rhs(&closed(&sum(15)).unwrap()).unwrap()), Some(112));
+    assert_eq!(calls(), before + 2);
+    pel_prover::memo::empty();
+    assert_eq!(closed(&sum(14)).unwrap().concl(), first.concl());
+    assert_eq!(calls(), before + 3);
+    register("arith_suc_0", &Thm::refl(&mk_numeral(87).unwrap()).unwrap());
+    assert!(closed(&sum(14)).is_none());
+}
+
+#[test]
 fn the_switch_turns_it_off() {
     let _s = base();
     let t = op("+", &[&mk_numeral(2).unwrap(), &mk_numeral(3).unwrap()]);

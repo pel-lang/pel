@@ -1,38 +1,46 @@
 pub fn ry_app(h: &mut [u64], t: u32, f: u32, y: u32) -> (r: u32)
     ensures
         h.len() == old(h).len(),
-        rs(old(h)) && t < old(h)[0] && old(h)[8192 + 4 * t] % 8 == 4 &&
+        valid: rs(old(h)) && t < old(h)[0] && old(h)[8192 + 4 * t] % 8 == 4 &&
         rt(old(h), f, old(h)[8193 + 4 * t]) && rt(old(h), y, old(h)[8194 + 4 * t]) ==>
             rs(h) && rx(old(h), h) && (r != NONE ==> rt(h, r, t))
     free r, h
 {
-    rx_refl(h);
-    rt(h, f, h[8193 + 4 * t]);
-    rt(h, y, h[8194 + 4 * t]);
-    assert f < h[0];
-    assert y < h[0];
+    under valid {
+        rx_refl(h);
+        rt(h, f, h[8193 + 4 * t]);
+        rt(h, y, h[8194 + 4 * t]);
+        assert f < h[0];
+        assert y < h[0];
+    }
     let e = mk_app(h, f, y);
-    rmk_chain(h);
-    assert rs(h);
-    assert rx(old(h), h);
+    under valid {
+        rmk_chain(h);
+        assert rs(h);
+        assert rx(old(h), h);
+    }
     if e == NONE {
         return NONE;
     }
-    assert app_is(h, e, f, y);
-    rt_keep(h, f, old(h)[8193 + 4 * t], old(h));
-    rt_keep(h, y, old(h)[8194 + 4 * t], old(h));
-    rx_idx(old(h), h, t);
-    rx_refl(h);
-    rt_ap(h, e, t, f, y);
-    assert rt(h, e, t);
-    assert 250112 <= h.len();
-    assert hp(h);
+    under valid {
+        assert app_is(h, e, f, y);
+        rt_keep(h, f, old(h)[8193 + 4 * t], old(h));
+        rt_keep(h, y, old(h)[8194 + 4 * t], old(h));
+        rx_idx(old(h), h, t);
+        rx_refl(h);
+        rt_ap(h, e, t, f, y);
+        assert rt(h, e, t);
+        assert 250112 <= h.len();
+        assert hp(h);
+    }
     mm_set(h, t, e);
-    rput_chain(h, (t * 7 + 0 * 1031) % 4096, t, 0, e);
-    assert rs(h);
-    rx_chain(old(h), h);
-    assert rx(old(h), h);
-    rt_chain(h, e, t);
-    assert rt(h, e, t);
+    under valid {
+        rput_chain(h, (t * 7 + 0 * 1031) % 4096, t, 0, e);
+        assert rs(h);
+        rx_chain(old(h), h);
+        assert rx(old(h), h);
+        rt_chain(h, e, t);
+        assert rt(h, e, t);
+    }
     return e;
 }

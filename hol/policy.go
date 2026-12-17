@@ -430,7 +430,7 @@ func checkedPolicy(image []byte, output string, axioms map[string]bool, requeste
 	_, bound := named["program_read_window"]
 	need(inner == bound && outer == (inner && buffer), "incomplete machine read window proof")
 	if inner {
-		need(requested.function && !requested.abstract && len(requested.x86) == 0 && !requested.limit && !requested.observations && result == "", "read windows require an unsigned ARM64 function")
+		need(requested.function && !requested.abstract && len(requested.x86) == 0 && !requested.limit && !requested.observations, "read windows require a concrete ARM64 function")
 		p.ReadWindow = provedReadWindow(parameters.types(), owners, records, stack)
 		modelNames = append(modelNames, "cup", "rmask")
 		claims = append(claims, "program_read_code", "program_read_window")

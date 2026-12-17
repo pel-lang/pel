@@ -2,13 +2,15 @@ pub fn ty_subst(h: &mut [u64], t: u32, fuel: u32) -> (r: u32)
     requires fuel <= FUEL
     ensures
         h.len() == old(h).len(),
-        es(old(h)) && t < old(h)[1] ==> es(h) && ex(old(h), h) && mm_keep(old(h), h) && (r != NONE ==> sb(h, r, t))
+        valid: es(old(h)) && t < old(h)[1] ==> es(h) && ex(old(h), h) && mm_keep(old(h), h) && (r != NONE ==> sb(h, r, t))
     free r, h
     decreases fuel
 {
-    ex_refl(h);
-    keep_refl(h);
-    es_parts(h);
+    under valid {
+        ex_refl(h);
+        keep_refl(h);
+        es_parts(h);
+    }
     if fuel == 0 {
         return NONE;
     }
@@ -17,70 +19,92 @@ pub fn ty_subst(h: &mut [u64], t: u32, fuel: u32) -> (r: u32)
     if kind == 1 {
         let x = env_find(h, name);
         if x == NONE {
-            sb_var0(h, t);
+            under valid {
+                sb_var0(h, t);
+            }
             return t;
         }
-        sb_var(h, t, x);
+        under valid {
+            sb_var(h, t, x);
+        }
         return x;
     }
     if kind == 2 {
-        sb_con(h, t);
+        under valid {
+            sb_con(h, t);
+        }
         return t;
     }
     let ta = ty_a(h, t);
     if kind == 3 {
-        row_one(h, t);
-        assert c1v(h, t, name, ta);
-        c1v(h, t, name, ta);
-        assert ta < h[1];
+        under valid {
+            row_one(h, t);
+            assert c1v(h, t, name, ta);
+            c1v(h, t, name, ta);
+            assert ta < h[1];
+        }
         let a = ty_subst(h, ta, fuel - 1);
         if a == NONE {
             return NONE;
         }
-        c1_chain(h, t, name, ta);
-        assert c1v(h, t, name, ta);
-        assert sb(h, a, ta);
+        under valid {
+            c1_chain(h, t, name, ta);
+            assert c1v(h, t, name, ta);
+            assert sb(h, a, ta);
+        }
         let r = ts_one(h, t, name, ta, a);
-        ex_chain(old(h), h);
-        assert ex(old(h), h);
-        keep_chain(old(h), h);
-        assert mm_keep(old(h), h);
+        under valid {
+            ex_chain(old(h), h);
+            assert ex(old(h), h);
+            keep_chain(old(h), h);
+            assert mm_keep(old(h), h);
+        }
         return r;
     }
     let tb = ty_b(h, t);
-    row_two(h, t);
-    assert c2v(h, t, name, ta, tb);
-    c2v(h, t, name, ta, tb);
-    assert ta < h[1];
-    assert tb < h[1];
+    under valid {
+        row_two(h, t);
+        assert c2v(h, t, name, ta, tb);
+        c2v(h, t, name, ta, tb);
+        assert ta < h[1];
+        assert tb < h[1];
+    }
     let a = ty_subst(h, ta, fuel - 1);
     if a == NONE {
         return NONE;
     }
-    c2_chain(h, t, name, ta, tb);
-    assert c2v(h, t, name, ta, tb);
-    assert sb(h, a, ta);
-    c2v(h, t, name, ta, tb);
-    assert tb < h[1];
+    under valid {
+        c2_chain(h, t, name, ta, tb);
+        assert c2v(h, t, name, ta, tb);
+        assert sb(h, a, ta);
+        c2v(h, t, name, ta, tb);
+        assert tb < h[1];
+    }
     let b = ty_subst(h, tb, fuel - 1);
-    ex_chain(old(h), h);
-    assert ex(old(h), h);
-    keep_chain(old(h), h);
-    assert mm_keep(old(h), h);
+    under valid {
+        ex_chain(old(h), h);
+        assert ex(old(h), h);
+        keep_chain(old(h), h);
+        assert mm_keep(old(h), h);
+    }
     if b == NONE {
         return NONE;
     }
-    sb_chain(h, a, ta);
-    assert sb(h, a, ta);
-    c2_chain(h, t, name, ta, tb);
-    assert c2v(h, t, name, ta, tb);
-    assert sb(h, b, tb);
-    c2_nm(h, t, name, ta, tb);
-    assert c2v(h, t, h[17 + 4 * t], ta, tb);
+    under valid {
+        sb_chain(h, a, ta);
+        assert sb(h, a, ta);
+        c2_chain(h, t, name, ta, tb);
+        assert c2v(h, t, name, ta, tb);
+        assert sb(h, b, tb);
+        c2_nm(h, t, name, ta, tb);
+        assert c2v(h, t, h[17 + 4 * t], ta, tb);
+    }
     let r = ts_two(h, t, ta, tb, a, b);
-    ex_chain(old(h), h);
-    assert ex(old(h), h);
-    keep_chain(old(h), h);
-    assert mm_keep(old(h), h);
+    under valid {
+        ex_chain(old(h), h);
+        assert ex(old(h), h);
+        keep_chain(old(h), h);
+        assert mm_keep(old(h), h);
+    }
     return r;
 }

@@ -280,12 +280,12 @@ class Source:
             self.need(':')
             array = self.eat('[')
             ty = self.name()
-            match = re.fullmatch(r'u(16|32|64)(le|be)?', ty)
+            match = re.fullmatch(r'[iu](16|32|64)(le|be)?', ty) if not ty.startswith('i64') else None
             nested = self.consts.get(('layout', ty))
             if match:
                 unit = int(match[1]) // 8
-            elif ty in ('u8', 'usize'):
-                unit = 1 if ty == 'u8' else 8
+            elif ty in ('u8', 'i8', 'usize'):
+                unit = 8 if ty == 'usize' else 1
             elif nested is not None and name != ty:
                 unit = nested['size']
             else:
@@ -389,15 +389,18 @@ class Source:
         origin = advance(pos, offset)
         positions = [advance(origin, j) for j in range(step)]
         significant = positions if field['order'] == 'big' else positions[::-1]
+        signed = field['type'].startswith('i')
         if op == 'read':
             self.need(')')
             value = ('idx', data, significant[0])
             for byte in significant[1:]:
                 value = ('bin', '+', ('bin', '*', value, ('num', 256)), ('idx', data, byte))
-            return value
+            return ('cast', value, 'i' + str(8 * step)) if signed else value
         self.need(',')
         value = self.expr()
         self.need(')')
+        if signed:
+            value = ('cast', value, 'u' + str(8 * step))
         for pos in positions:
             divisor = 256 ** (step - significant.index(pos) - 1)
             part = value if divisor == 1 else ('bin', '/', value, ('num', divisor))
@@ -481,6 +484,14 @@ class Source:
             name += '::' + self.name()
         if self.eat('::'):
             variant = self.name()
+            name = self.types.get(name, name)
+            widths = {'u8': 1, 'u16': 2, 'u32': 4, 'u64': 8, 'usize': 8}
+            if name in widths:
+                if variant not in ('size', 'align'):
+                    raise No('unknown scalar layout operation ' + name + '::' + variant)
+                self.need('(')
+                self.need(')')
+                return ('num', widths[name])
             if ('layout', name) in self.consts:
                 return self.layout_member(self.consts[('layout', name)], variant)
             args = self.list(')', self.expr) if self.eat('(') else []
@@ -1404,7 +1415,7 @@ def signed(e, ctx):
     if e[0] in ('var', 'old'):
         return type_of(e[1], ctx) == 'i32'
     if e[0] == 'cast':
-        return e[2] == 'i32'
+        return e[2] in ('i8', 'i16', 'i32')
     if e[0] == 'neg':
         return True
     if e[0] == 'if':
@@ -1437,6 +1448,12 @@ def signed_encoding(e, ctx):
         bits = ('bin', '%', norm(e, ctx), modulus)
         return ('bin', '%', ('bin', '+', bits, ('num', I32_BIAS)), modulus)
     return norm(e, ctx)
+
+
+def low_source(e, ctx):
+    if e[0] in ('var', 'old') and (e[1] in ctx.get('wire', ()) or e[1] == ctx.get('signed_return')):
+        return ('bin', '%', norm(e, ctx), ('num', LIMITS['u32']))
+    return signed_encoding(e, ctx) if signed(e, ctx) else norm(e, ctx)
 
 
 def signed_comparison(op, a, b, ctx):
@@ -1548,6 +1565,16 @@ def norm(e, ctx):
     if kind == 'not':
         return ('not', go(e[1]))
     if kind == 'cast':
+        if e[2] in ('i8', 'i16'):
+            width = int(e[2][1:])
+            half = 1 << (width - 1)
+            modulus = ('num', half * 2)
+            source = low_source(e[1], ctx)
+            raw = ('bin', '%', source, modulus)
+            low = ('bin', '%', ('bin', '+', raw, ('num', half)), modulus)
+            return ('bin', '+', low, ('num', I32_BIAS - half))
+        if e[2] in ('u8', 'u16') and signed(e[1], ctx):
+            return ('bin', '%', low_source(e[1], ctx), ('num', LIMITS[e[2]]))
         if e[2] == 'i32' or (e[2] == 'u32' and signed(e[1], ctx)):
             if e[2] == 'i32' and signed(e[1], ctx):
                 return signed_encoding(e[1], ctx)
@@ -2317,13 +2344,19 @@ def instances(bodies, fns, structs):
         types = dict(zip(formal, args))
         key = name
         if args:
-            if any(ty not in ('u8', 'u16', 'u32', 'u64', 'usize') for ty in args):
-                raise No('invalid type arguments for ' + name)
             spec = fns[name].get('template')
             if not spec or len(spec[0]) != len(args):
                 raise No('cannot read the generic contract of ' + name)
             params, toks, consts = spec
-            key = name + '__pel_' + '_'.join(args)
+            encoded = []
+            for ty in args:
+                if ty in ('u8', 'u16', 'u32', 'u64', 'usize'):
+                    encoded.append(ty)
+                elif ('layout', ty) in consts:
+                    encoded.append('l' + ty.encode('ascii').hex())
+                else:
+                    raise No('invalid type arguments for ' + name)
+            key = name + '__pel_' + '_'.join(encoded)
             fns[key] = header(Source(toks, consts, structs, dict(zip(params, args))))
             generated.add(key)
         for template, elem in sorted(resize_transfers(body, fns[key].get('params', ()), types, fns[key].get('arenas', {}))):
@@ -2372,7 +2405,8 @@ def instance_layout(build, name, f):
 
 
 def check_instances(build, fns, structs, bodies, found):
-    suffix = r'\w+__pel_(?:usize|u8|u16|u32|u64)(?:_(?:usize|u8|u16|u32|u64))*'
+    ty = r'(?:usize|u8|u16|u32|u64|l(?:[a-f0-9]{2})+)'
+    suffix = r'\w+__pel_' + ty + '(?:_' + ty + ')*'
     compiled = {name for name in found if re.fullmatch(suffix, name)}
     if not compiled and not any(params for params, _ in bodies.values()):
         return
@@ -2388,9 +2422,21 @@ def check_instances(build, fns, structs, bodies, found):
                     scripts.append(os.path.join(build, name[:-4] + '.thy'))
         linked = {match for script in scripts
                   for match in re.findall(r'\bpel_(' + suffix + r')_machine\b', Path(script).read_text())}
-        if required != linked:
+        machines = set(re.findall(r'\bpel_(\w+)_machine\b', Path(program).read_text()))
+        if required and not linked and 'combined_entry' in machines:
+            if not (len(scripts) == 1 and os.path.isfile(listing)
+                    and machines == {'combined_entry'}
+                    and entry_contract(build, found)):
+                raise No('missing specialized entry proof')
+            uses = [os.path.basename(line.strip()) for line in Path(listing).read_text().splitlines()]
+            source = {x.removesuffix('_body.lib') for x in uses if re.fullmatch(suffix + '_body.lib', x)}
+            if source != required:
+                raise No('concrete proofs differ from calls: ' + ', '.join(sorted(source ^ required)))
+            if not specialized_signature(fns):
+                raise No('expected a byte transfer entry')
+        elif required != linked:
             raise No('linked type instances differ from calls: ' + ', '.join(sorted(required ^ linked)))
-        for name in compiled - linked:
+        for name in compiled - required:
             del found[name]
     if not required <= compiled:
         raise No('missing concrete contracts: ' + ', '.join(sorted(required - compiled)))
@@ -2407,23 +2453,32 @@ def byte_argument(found, fns, name, face, shape):
         return False
     x, ty = params[-1]
     guard = ('bin', '<', ('var', x), ('num', 256))
+    requires = list(caller.get('requires', ()))
+    if guard not in requires:
+        return False
+    at = requires.index(guard)
+    requires.pop(at)
     if (ty not in ('usize', 'u64') or body.get('params') != [*params[:-1], (x, 'u8')]
-            or not body.get('requires') or caller.get('requires') != [guard, *body['requires']]
+            or not body.get('requires') or requires != body['requires']
             or any(caller.get(k) != body.get(k) for k in ('result', 'ensures', 'extra', 'measure'))):
         return False
     expected = found[name].copy()
     if 'requires' not in expected:
         return False
     args, claim = expected['requires']
-    prefix = f'(v_{x} < 256) /\\ '
-    expected['requires'] = args, prefix + claim
+    parts = top_clauses(claim)
+    if len(parts) != len(requires):
+        return False
+    parts.insert(at, f'(v_{x} < 256)')
+    guarded = ' /\\ '.join(parts)
+    expected['requires'] = args, guarded
     if expected != found['main']:
         return False
     reg = sum(2 if t.startswith('&') else 1 for _, t in params[:-1])
     marker = f' r {reg} < 256 /\\\n    pel_main_call '
-    if face[1].count('\n  ' + prefix) != 1:
+    if face[1].count('\n  ' + guarded + ';') != 1:
         return False
-    face = face[0], face[1].replace('\n  ' + prefix, '\n  ')
+    face = face[0], face[1].replace('\n  ' + guarded + ';', '\n  ' + claim + ';')
     for physical, logical in (face, shape):
         if physical.count(marker) != 1:
             return False
@@ -2456,23 +2511,141 @@ def entry_contract(build, found, name='combined_entry', fns=None):
         return False
 
 
+def forwarded_depth(build, program, name, expr):
+    code = '(within p (p + program_size) (fetch h))'
+    prefix = '  meets2 (arm ' + code + ') arm_std '
+    suffix = ' pel_main_writes quiet (lift_z pel_main_spec) p'
+    def depth(lemma):
+        rows = re.findall(r'^theorem program_' + lemma + r': [^\n]*\n' + re.escape(prefix)
+                          + r'([0-9]{1,20})' + re.escape(suffix) + r'\nproof$', program, re.M)
+        return int(rows[0]) if len(rows) == 1 else -1
+    need = depth('leaf_contract')
+    bound = depth('contract')
+    if need != sum(map(int, expr.split(' + '))) or need % 16 or bound % 16:
+        return False
+    if f'apply deeper2 "{code}" "p" "{need}"' not in program:
+        return False
+    if str(need) == expr:
+        if 'unfold_at implementation [ww, ff]' not in program:
+            return False
+    elif (f'have implementation_depth "{expr} = {need}"' not in program
+          or 'unfold_at implementation [implementation_depth, ww, ff]' not in program):
+        return False
+    if need == 0:
+        return bound >= 96
+    try:
+        wrapper = Path(build, 'main_body.thy').read_text()
+    except OSError:
+        return False
+    dep = f'  meets2 (arm f) arm_std n pel_{name}_writes quiet (lift_z pel_{name}_spec) (q + pel_main_size) ==>'
+    size = re.findall(r'^theorem pel_main_accepted: [^\n]*\n' + re.escape(dep)
+                      + r'\n  meets2 \(arm f\) arm_std \(n \+ (96(?: \+ [0-9]{1,20})?)\)'
+                      + r' pel_main_writes quiet \(lift_z pel_main_spec\) q\nproof$', wrapper, re.M)
+    return len(size) == 1 and bound == need + sum(map(int, size[0].split(' + ')))
+
+
+def specialized_signature(fns):
+    return any('[' in ty for _, ty in fns.get('main', {}).get('params', ()))
+
+
+def specialized_stack(build, program, found, scalar=False):
+    listing = Path(build, 'program.uses')
+    if not listing.is_file():
+        raise No('missing specialized proof list')
+    paths = [Path(x) for x in listing.read_text().splitlines()]
+    bodies = {x.name[:-9] for x in paths if re.fullmatch(r'\w+_body\.lib', x.name)}
+    if not {'main', 'combined_entry'} <= bodies or not bodies <= found.keys():
+        raise No('missing specialized source body')
+    if any(re.fullmatch(r'program_pack\d+\.lib', x.name) for x in paths):
+        raise No('unexpected pack in specialized proof')
+    roots = {x.parent for x in paths if x.name == 'main_body.lib'}
+    if len(roots) != 1:
+        raise No('ambiguous specialized proof root')
+    root = roots.pop()
+    entry = Path(build, 'combined_entry_body.thy')
+    legacy = (scalar and entry.is_file()
+              and entry.read_text().startswith('theorem pel_combined_entry_pro: ')
+              and not any(x.name.endswith('_shape.lib') for x in paths))
+    parts = ('body', 'code', 'face') if legacy else ('body', 'code', 'shape', 'face')
+    for name in bodies:
+        for part in parts:
+            key = f'{name}_{part}'
+            if ([x for x in paths if x.name == key + '.lib'] != [root / (key + '.lib')]
+                    or not all(Path(build, key + ext).is_file() for ext in ('.thy', '.holproof'))):
+                raise No('missing entry dependency ' + key)
+
+    def pick(names, op, field):
+        values = ['pel_' + name + '_' + field for name in names]
+        return ''.join('(' + op + ' ' + v + ' ' for v in values[:-1]) + values[-1] + ')' * (len(values) - 1)
+
+    costs = {}
+    stack = [('main', False)]
+    visiting = set()
+    while stack:
+        unit, done = stack.pop()
+        if unit in costs:
+            continue
+        if done:
+            frame, children = done
+            costs[unit] = frame + max((costs[c] for c in children), default=0)
+            visiting.remove(unit)
+            continue
+        if unit not in bodies or unit == 'combined_entry' or unit in visiting:
+            raise No('invalid specialized call graph')
+        visiting.add(unit)
+        script = Path(build, unit + '_body.thy').read_text()
+        stem = 'pel_' + unit
+        rows = re.findall(r'^theorem ' + stem + r'_accepted: !f q n\. [^\n]*\n'
+                          r'(?:  meets2 \(arm f\) arm_std n ([^\n]+) \(q \+ ' + stem + r'_size\) ==>\n)?'
+                          r'  meets2 \(arm f\) arm_std (n|\(n \+ 96(?: \+ [0-9]{1,20})?\)) '
+                          + stem + r'_writes quiet \(lift_z ' + stem + r'_spec\) q\nproof$', script, re.M)
+        if len(rows) != 1:
+            raise No('expected a unique specialized source theorem for ' + unit)
+        deps, amount = rows[0]
+        children = re.findall(r'\bpel_(\w+)_writes\b', deps)
+        if deps and (not children or amount == 'n' or deps != pick(children, 'pickm', 'writes') +
+                     ' quiet (lift_z ' + pick(children, 'pick', 'spec') + ')'):
+            raise No('invalid specialized source premise')
+        frame = sum(int(n) for n in re.findall('[0-9]+', amount))
+        if frame % 16:
+            raise No('unaligned specialized source frame')
+        stack.append((unit, (frame, children)))
+        stack.extend((child, False) for child in children)
+    if not costs['main'] or not re.search(r'^  meets2 \(arm \(within p \(p \+ program_size\) \(fetch h\)\)\) arm_std '
+                                          + str(costs['main']) + r' pel_main_writes quiet \(lift_z pel_main_spec\) p\nproof$',
+                                          program, re.M):
+        raise No('wrong retained source stack bound')
+    return costs.keys()
+
+
 def check_forwarding(build, found, fns):
     file = os.path.join(build, 'program.thy')
     if not os.path.isfile(file):
         return
     with open(file) as source:
         program = source.read()
-    if 'theorem program_leaf_contract:' not in program and 'unfold_at implementation [ww, ff]' not in program:
+    if 'theorem program_leaf_contract:' not in program and 'unfold_at implementation [' not in program:
         return
     linked = set(re.findall(r'\bpel_(\w+)_machine\b', program))
-    if linked == {'combined_entry'}:
-        return
-    if len(linked) != 1:
+    selected = re.findall(r'^  have implementation "meets2 \(arm \(within p \(p \+ program_size\) \(fetch h\)\)\) '
+                          r'arm_std \(([0-9]{1,20}(?: \+ [0-9]{1,20})*)\) pel_(\w+)_writes quiet '
+                          r'\(lift_z pel_\2_spec\) p" \{ assumption \}$', program, re.M)
+    if len(selected) != 1:
         raise No('expected a unique entry implementation')
-    name, = linked
-    if (name == 'main' or name not in found or not entry_contract(build, found, name, fns)
-            or 'arm_std 0 pel_main_writes quiet (lift_z pel_main_spec) p' not in program
-            or 'unfold_at implementation [ww, ff]' not in program):
+    expr, name = selected[0]
+    if name == 'combined_entry':
+        if not entry_contract(build, found):
+            raise No('combined_entry: implementation contract differs from main')
+        if expr != '0' or linked != {name} or not forwarded_depth(build, program, name, expr):
+            raise No('wrong specialized stack proof')
+        reached = specialized_stack(build, program, found, scalar=not specialized_signature(fns))
+        if any('__pel_' in key and key not in reached for key in found):
+            raise No('specialized source does not reach all concrete instances')
+        return
+    if ('main' in linked or name not in linked or name not in found
+            or not entry_contract(build, found, name, fns)
+            or not forwarded_depth(build, program, name, expr)
+            or expr == '0' and len(linked) != 1):
         raise No('forwarded entry does not preserve the contract of main')
 
 

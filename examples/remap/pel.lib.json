@@ -1,0 +1,5 @@
+{
+  "name": "remap",
+  "version": "1.0.0",
+  "exports": ["scale", "mark", "clip"]
+}

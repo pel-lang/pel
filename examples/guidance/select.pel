@@ -1,0 +1,11 @@
+pub fn select(x: usize, y: usize, flag: usize) -> (r: usize)
+    requires x < 32, y <= 31
+    ensures flag == 0 ==> r == y % 32,
+            0 < flag ==> r == x % 32
+{
+    let mut n = y;
+    if 0 < flag {
+        n = x;
+    }
+    return n % 32;
+}

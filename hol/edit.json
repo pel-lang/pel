@@ -4,7 +4,7 @@
   "edits": 20,
   "fixtures": {
     "checker": {
-      "inputs": "aa63c13ca3b4250e9f04da2d098f8809387f6f31ad7d9fc2a36bb863911c7c83",
+      "inputs": "7c128c9827893bcb0b9c84f88518f596a97f0b6559e3232d95b49db302a74aad",
       "limits": {
         "wall_p50_s": 0.45,
         "wall_p95_s": 0.5,

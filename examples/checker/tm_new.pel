@@ -1,7 +1,7 @@
 pub fn tm_new(h: &mut [u64], k: u32, c0: u32, a: u32, b: u32, ty: u32) -> (r: u32)
     ensures
         h.len() == old(h).len(),
-        tm_inv(old(h)) && k < 65536 &&
+        valid: tm_inv(old(h)) && k < 65536 &&
         old(h)[168192 + (hs(c0, a, b, ty) + k) % 65536] == 0 &&
         (forall e in 0..k: old(h)[168192 + (hs(c0, a, b, ty) + e) % 65536] != 0) &&
         (forall t in 0..old(h)[0]: !is_row(old(h), t, c0, a, b, ty)) ==>
@@ -10,10 +10,12 @@ pub fn tm_new(h: &mut [u64], k: u32, c0: u32, a: u32, b: u32, ty: u32) -> (r: u3
             (r != NONE ==> forall t in 0..old(h)[0]: is_row(old(h), t, c0, a, b, ty) ==> r == t)
     free r, h
 {
-    inv_size(h);
-    kept_refl(h);
-    out_refl(h);
-    added_none(h, c0, a, b, ty);
+    under valid {
+        inv_size(h);
+        kept_refl(h);
+        out_refl(h);
+        added_none(h, c0, a, b, ty);
+    }
     let n = get(h, 0);
     if n >= MAXTM {
         return NONE;
@@ -22,13 +24,15 @@ pub fn tm_new(h: &mut [u64], k: u32, c0: u32, a: u32, b: u32, ty: u32) -> (r: u3
     let at = HSB + (slot as usize + k as usize) % HSN;
     tm_row(h, n, c0, a, b, ty);
     put(h, at, n + 1);
-    pack_a(old(h), n, k, c0, a, b, ty);
-    pack_b(old(h), n, k, c0, a, b, ty);
-    pack_c(old(h), h, n, k, c0, a, b, ty);
-    pack_d(old(h), h, n, k, c0, a, b, ty);
-    pack_o(old(h), h);
-    grow2(old(h), h, n, k, c0, a, b, ty);
-    is_row(h, n, c0, a, b, ty);
-    added_one(old(h), h, n, c0, a, b, ty);
+    under valid {
+        pack_a(old(h), n, k, c0, a, b, ty);
+        pack_b(old(h), n, k, c0, a, b, ty);
+        pack_c(old(h), h, n, k, c0, a, b, ty);
+        pack_d(old(h), h, n, k, c0, a, b, ty);
+        pack_o(old(h), h);
+        grow2(old(h), h, n, k, c0, a, b, ty);
+        is_row(h, n, c0, a, b, ty);
+        added_one(old(h), h, n, c0, a, b, ty);
+    }
     return n;
 }

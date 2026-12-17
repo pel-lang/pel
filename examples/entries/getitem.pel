@@ -1,0 +1,9 @@
+pub fn getitem(s: &[u8], i: usize, out: &mut [u8]) -> (r: usize)
+    requires i * Item_Row::size() + Item_Row::size() <= s.len(), Item_Row::size() <= out.len()
+    ensures
+        r == Item_Row::size(),
+        forall j in 0..Item_Row::size(): out[j] == s[i * Item_Row::size() + j],
+        forall j in Item_Row::size()..out.len(): out[j] == old(out)[j]
+{
+    return slot_get::<Item_Row>(s, i, out);
+}

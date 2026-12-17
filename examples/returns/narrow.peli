@@ -1,0 +1,2 @@
+pub trust fn narrow(x: usize) -> (r: usize)
+    ensures r == x % 256, r < 256;

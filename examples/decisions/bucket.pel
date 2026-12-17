@@ -1,0 +1,9 @@
+pub fn bucket(x: usize, min: usize) -> (r: usize)
+    requires x < 256, 256 <= min
+    ensures x < min ==> r == x % 256, x >= min ==> r == min
+{
+    if x < min {
+        return x % 256;
+    }
+    return min;
+}

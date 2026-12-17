@@ -1,0 +1,22 @@
+{
+  "name": "decisions",
+  "version": "1.0.0",
+  "exports": [
+    "index",
+    "index_edge",
+    "within",
+    "within_edge",
+    "sorted",
+    "clamped",
+    "equal",
+    "lower",
+    "after",
+    "nonzero",
+    "bucket",
+    "bump",
+    "different",
+    "region",
+    "region_edge",
+    "fixed"
+  ]
+}

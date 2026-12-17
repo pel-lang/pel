@@ -1,0 +1,6 @@
+pub fn keywire(s: &[u8], at: usize) -> (r: usize)
+    requires at % Wire::align() == 0, at + Wire::size() <= s.len()
+    ensures r == Wire::read(s, at, key)
+{
+    return slot_key::<Wire>(s, at);
+}

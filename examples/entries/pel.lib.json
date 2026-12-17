@@ -1,0 +1,21 @@
+{
+  "name": "entries",
+  "version": "1.0.0",
+  "dependencies": [
+    {
+      "name": "slots",
+      "version": "1.0.0",
+      "path": "../slots"
+    }
+  ],
+  "exports": [
+    "pushitem",
+    "getitem",
+    "setitem",
+    "keyitem",
+    "pushwire",
+    "getwire",
+    "setwire",
+    "keywire"
+  ]
+}

@@ -18,6 +18,73 @@ fn displacement(s: &str, bits: u32) -> Option<u32> {
         .then_some(words as u32 & ((1 << bits) - 1))
 }
 
+fn extended(text: &str) -> Option<u32> {
+    let raw = text.strip_prefix("Ext (")?.strip_suffix(')')?;
+    let args = raw.split(' ').take(10).collect::<Vec<_>>();
+    let reg = |s: &str| field(s, 5).filter(|r| *r < 31);
+    let pair = |d, n| Some(reg(d)? | (reg(n)? << 5));
+    Some(match args.as_slice() {
+        ["Movw", sf, op @ ("0" | "2"), d, half, value] => {
+            let width = field(sf, 1)?;
+            let hw = field(half, width + 1)?;
+            0x1280_0000 | (width << 31) | (field(op, 2)? << 29) | (hw << 21)
+                | (field(value, 16)? << 5) | reg(d)?
+        }
+        ["Bcond", "0", bytes] => 0x5400_0000 | (displacement(bytes, 19)? << 5),
+        ["Dp3", "1", "0", "0", d, n, m, a] => {
+            0x9b00_0000 | pair(d, n)? | (reg(a)? << 10) | (reg(m)? << 16)
+        }
+        ["Csel", "1", "0", inc, d, n, m, c] => {
+            let cond = field(c, 4).filter(|c| *c < 14)?;
+            0x9a80_0000 | reg(d)? | (field(n, 5)? << 5) | (field(inc, 1)? << 10)
+                | (cond << 12) | (field(m, 5)? << 16)
+        }
+        ["AddI", "0", sub, "0", d, n, k] => {
+            0x1100_0000 | (field(sub, 1)? << 30) | pair(d, n)? | (field(k, 12)? << 10)
+        }
+        ["AddR", "1", sub, "0", "0", d, n, m, k] => {
+            0x8b00_0000 | (field(sub, 1)? << 30) | pair(d, n)? | (reg(m)? << 16) | (field(k, 6)? << 10)
+        }
+        ["Bfm", "0", "0", d, n, "0", last @ ("7" | "15")] => {
+            0x1300_0000 | pair(d, n)? | (field(last, 5)? << 10)
+        }
+        ["Dp1", sf, kind, d, n] => {
+            let op = match (*sf, *kind) {
+                ("0", "1") => 0x5ac0_0400,
+                ("0", "2") => 0x5ac0_0800,
+                ("1", "3") => 0xdac0_0c00,
+                _ => return None,
+            };
+            op | pair(d, n)?
+        }
+        ["LogI", "1", "1", d, "31", "0", "0", "48"] => 0xb200_c3e0 | reg(d)?,
+        ["Ldst", size, load, t, b, "0", bytes] => {
+            let size = field(size, 2)?;
+            let bytes = field(bytes, size + 12)?;
+            if bytes % (1 << size) != 0 {
+                return None;
+            }
+            0x3900_0000 | (size << 30) | (field(load, 1)? << 22) | ((bytes >> size) << 10) | pair(t, b)?
+        }
+        ["Ldsr", size, op, t, b, x, "3", scale] => {
+            let size = field(size, 2)?;
+            let op = field(op, 2)?;
+            if op > 1 && !(op == 3 && size <= 1) {
+                return None;
+            }
+            0x3820_6800 | (size << 30) | (op << 22) | (reg(x)? << 16)
+                | (field(scale, 1)? << 12) | pair(t, b)?
+        }
+        ["Ldp", "2", load, t, u, b, "0", "0"] => {
+            if load == &"1" && t == u {
+                return None;
+            }
+            0xa900_0000 | (field(load, 1)? << 22) | pair(t, b)? | (reg(u)? << 10)
+        }
+        _ => return None,
+    })
+}
+
 pub(crate) fn encode(text: &str) -> Option<u32> {
     let reg = |s: &str| field(s, 5).filter(|r| *r < 31);
     let mut parts = text.split(' ');
@@ -25,6 +92,18 @@ pub(crate) fn encode(text: &str) -> Option<u32> {
     let mut arg = || parts.next();
     let bits = match op {
         "Ret" => 0xd65f_03c0,
+        "Ext" => return extended(text),
+        "Low" | "Lsli" | "Lsri" => {
+            let regs = reg(arg()?)? | (reg(arg()?)? << 5);
+            let k = field(arg()?, 7)?;
+            let (r, s) = match op {
+                "Low" if (1..=64).contains(&k) => (0, k - 1),
+                "Lsli" if (1..64).contains(&k) => (64 - k, 63 - k),
+                "Lsri" if k < 64 => (k, 63),
+                _ => return None,
+            };
+            0xd340_0000 | (r << 16) | (s << 10) | regs
+        }
         "Movz" => 0xd280_0000 | reg(arg()?)? | (field(arg()?, 16)? << 5),
         "Mov" => 0xaa00_03e0 | reg(arg()?)? | (reg(arg()?)? << 16),
         "Lsr8" => 0xd348_fc00 | reg(arg()?)? | (reg(arg()?)? << 5),
@@ -82,6 +161,7 @@ pub(crate) fn encode(text: &str) -> Option<u32> {
         _ => {
             let base = match op {
                 "Add" => 0x8b00_0000,
+                "Addw" => 0x0b00_0000,
                 "Sub" => 0xcb00_0000,
                 "Mul" => 0x9b00_7c00,
                 "Udiv" => 0x9ac0_0800,
@@ -305,3 +385,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "image_words.rs"]
+mod image_words;

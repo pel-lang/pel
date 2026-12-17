@@ -3,15 +3,62 @@ import hashlib
 import json
 from pathlib import Path
 import runpy
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 
-HERE = Path(__file__).resolve().parent
+HERE = runpy.run_path(str(Path(__file__).with_name("edithistory.py")))["replay_root"]() / "hol"
 budget = runpy.run_path(str(HERE / "editbudget.py"))
 assess = budget["assess"]
 record = json.loads((HERE.parent / "experiments/devloop/edit-m88.json").read_bytes())
 limits = json.loads((HERE / "edit.json").read_bytes())
+
+
+class CheckerSnapshot(unittest.TestCase):
+    def test_archived_edits_and_live_budget_use_their_own_inputs(self):
+        source = Path(__file__).resolve().parent
+        current = runpy.run_path(str(source / "editbudget.py"))
+        active = json.loads((source / "edit.json").read_bytes())
+        for key in current["FIXTURES"]:
+            with self.subTest(key=key):
+                inputs = current["workload"](key, active["edits"])[3]
+                self.assertEqual(inputs, active["fixtures"][key]["inputs"])
+                if key == "checker":
+                    self.assertNotEqual(inputs, limits["fixtures"][key]["inputs"])
+        self.assertEqual(active["fixtures"]["checker"]["limits"], limits["fixtures"]["checker"]["limits"])
+
+    def test_new_checker_with_the_original_limits_and_new_fingerprint(self):
+        source = Path(__file__).resolve().parent
+        check = runpy.run_path(str(source / "editbudget.py"))["assess"]
+        config = (source / "edit.json").read_bytes()
+        data = json.loads((source.parent / "experiments/devloop/edit-guards-m109.json").read_bytes())
+        verdict = check(data, json.loads(config))
+        self.assertTrue(data["passed"] and verdict["passed"])
+        self.assertEqual(data["budget"], dict(verdict, sha256=hashlib.sha256(config).hexdigest()))
+        old = deepcopy(data)
+        old["trials"]["checker"]["files"] = record["trials"]["checker"]["files"]
+        with self.assertRaises(ValueError):
+            check(old, json.loads(config))
+
+    def test_missing_changed_and_extra_input_and_budget_are_rejected(self):
+        script = runpy.run_path(str(Path(__file__).with_name("edithistory.py")))
+        data = json.loads((HERE.parent / "experiments/devloop/checker-source-m88.json").read_bytes())
+        for which in ("missing", "changed", "extra", "budget"):
+            sample = deepcopy(data)
+            files = sample["files"]
+            if which == "missing":
+                del files["get.pel"]
+            if which == "changed":
+                files["tm_new.pel"] += " "
+            if which == "extra":
+                files["unexpected.pel"] = files["get.pel"]
+            if which == "budget":
+                sample["budget"] += " "
+            with self.subTest(which=which), TemporaryDirectory() as directory:
+                with self.assertRaises(ValueError):
+                    script["recorded_project"](Path(directory), sample, record)
+                self.assertFalse(list(Path(directory).iterdir()))
 
 
 class GraphCost(unittest.TestCase):

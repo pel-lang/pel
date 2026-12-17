@@ -5,7 +5,7 @@ import runpy
 import unittest
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = runpy.run_path(str(Path(__file__).with_name("edithistory.py")))["replay_root"]()
 KIT = ROOT / "benchmarks/editloop"
 ARCHIVE = ROOT / "experiments/devloop"
 budgets = runpy.run_path(str(KIT / "budget.py"))

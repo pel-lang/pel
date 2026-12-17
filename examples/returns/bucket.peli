@@ -1,0 +1,2 @@
+pub trust fn bucket(x: usize) -> (r: usize)
+    ensures r == 0;

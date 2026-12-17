@@ -1,0 +1,6 @@
+pub fn prev16(x: usize) -> (r: i32)
+    ensures r == ((x + 65535) as i16)
+{
+    let a = x as i16;
+    return (a - 1) as i16;
+}

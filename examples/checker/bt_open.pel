@@ -1,27 +1,33 @@
 pub fn bt_open(h: &mut [u64], x: u32) -> (r: u32)
     ensures
         h.len() == old(h).len(),
-        hp(old(h)) && mm_low(old(h)) && x < old(h)[0] && below(tmv(old(h), x), 0) ==>
+        valid: hp(old(h)) && mm_low(old(h)) && x < old(h)[0] && below(tmv(old(h), x), 0) ==>
             hp(h) && hp_le(old(h), h) && mm_low(h) && h[0] == old(h)[0] &&
             (r != 0 ==> bs(h) && at8(h, x) && below(tmv(h, h[8]), 0))
     free r, h
 {
-    hp_refl(h);
-    hp_parts(h);
+    under valid {
+        hp_refl(h);
+        hp_parts(h);
+    }
     let g = mm_new(h);
     if g == 0 {
         return 0;
     }
-    assert gen_up(old(h), h);
+    under valid {
+        assert gen_up(old(h), h);
+    }
     hset(h, 8, x);
-    side_chain(old(h), h);
-    assert hp(h);
-    assert hp_le(old(h), h);
-    fresh_chain(old(h), h, x);
-    assert bs(h);
-    wr8_chain(h, x);
-    assert at8(h, x);
-    ctx_new(old(h), h, x);
-    bs_low(h);
+    under valid {
+        side_chain(old(h), h);
+        assert hp(h);
+        assert hp_le(old(h), h);
+        fresh_chain(old(h), h, x);
+        assert bs(h);
+        wr8_chain(h, x);
+        assert at8(h, x);
+        ctx_new(old(h), h, x);
+        bs_low(h);
+    }
     return 1;
 }

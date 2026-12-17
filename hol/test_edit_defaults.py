@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = runpy.run_path(str(Path(__file__).with_name("edithistory.py")))["replay_root"]()
 ARCHIVE = ROOT / "experiments/devloop"
 
 

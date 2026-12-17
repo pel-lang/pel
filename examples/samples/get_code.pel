@@ -1,0 +1,6 @@
+pub fn get_code(data: &[u8], at: usize) -> (r: i32)
+    requires at + Sample::size() <= data.len()
+    ensures r == Sample::read(data, at, code)
+{
+    return Sample::read(data, at, code);
+}

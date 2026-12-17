@@ -1,0 +1,6 @@
+pub fn next8(x: usize) -> (r: i32)
+    ensures r == ((x + 1) as i8)
+{
+    let a = x as i8;
+    return (a + 1) as i8;
+}

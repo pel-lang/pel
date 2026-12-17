@@ -1,4 +1,5 @@
 pub(crate) mod image;
+pub(crate) mod facts;
 
 use pel_optimizer::{optimize, Level};
 pub use pel_optimizer::{choice, decode_extended, registers, rotated, Choice, Hints, Leaf};
@@ -45,7 +46,18 @@ pub(crate) fn sep_within() -> bool {
 }
 
 pub(crate) fn wide_homes() -> bool {
-    matches!(std::env::var("PEL_OPT").as_deref(), Ok("registers" | "values"))
+    matches!(std::env::var("PEL_OPT").as_deref(), Ok("registers" | "values" | "lean" | "guided"))
+}
+
+pub(crate) fn call_mode() -> Option<pel_optimizer::CallMode> {
+    use pel_optimizer::CallMode;
+    match std::env::var("PEL_REUSE_REGS").as_deref() {
+        Ok("1") => Some(CallMode::Local),
+        Ok("2") => Some(CallMode::Joins),
+        Ok("3") => Some(CallMode::Parameters),
+        Ok("4") => Some(CallMode::Allocate),
+        _ => None,
+    }
 }
 
 pub(crate) fn shorter(
@@ -54,7 +66,7 @@ pub(crate) fn shorter(
     input: &[String],
     hints: &Hints,
     timing: bool,
-) -> Option<String> {
+) -> Option<(String, pel_optimizer::Homes)> {
     if input.is_empty() || std::env::var("PEL_OPT").is_ok_and(|v| v == "0") {
         return None;
     }
@@ -63,22 +75,22 @@ pub(crate) fn shorter(
         Ok("basic") => Level::Basic,
         Ok("flow") => Level::Flow,
         Ok("integer") if crate::sepgen::chosen() && !hints.scalar => Level::Flow,
-        Ok("bulk" | "copies" | "registers" | "values") if sep_bulk() && crate::sepgen::chosen() && !hints.scalar && hints.leaf.is_some() => Level::FlowBulk,
+        Ok("bulk" | "copies" | "registers" | "values" | "lean" | "guided") if sep_bulk() && crate::sepgen::chosen() && !hints.scalar && hints.leaf.is_some() => Level::FlowBulk,
         _ if crate::sepgen::chosen() && !hints.scalar => Level::FlowLoop,
         _ if crate::sepgen::chosen() => Level::Integer,
         Ok("integer") => Level::Integer,
         Ok("inline" | "loop") => Level::Loop,
         Ok("packed") => Level::Packed,
-        Ok("bulk" | "copies" | "registers" | "values") => Level::Bulk,
+        Ok("bulk" | "copies" | "registers" | "values" | "lean" | "guided") => Level::Bulk,
         _ => Level::Stores,
     };
-    let reuse = !timing && crate::sepgen::chosen() && std::env::var("PEL_REUSE_REGS").as_deref() == Ok("1");
+    let reuse = !timing && crate::sepgen::chosen() && call_mode().is_some();
     pel_optimizer::sep_within(!timing && sep_within());
     pel_optimizer::quiet_marks(!timing && (wide_homes() || std::env::var("PEL_MARKS").as_deref() == Ok("quiet")));
     let forward = !timing && std::env::var("PEL_FORWARD").as_deref() == Ok("1");
     let fused = match std::env::var("PEL_FUSE").as_deref() {
         Ok("1") if !timing => 1,
-        Err(_) if !timing && wide_homes() => 1,
+        Err(_) if !timing && (wide_homes() || reuse && hints.call_mode == pel_optimizer::CallMode::Allocate) => 1,
         Ok("2") if !timing => 2,
         _ => 0,
     };
@@ -87,15 +99,16 @@ pub(crate) fn shorter(
         reuse,
         fused,
         forward,
-        share_values: !timing && std::env::var("PEL_OPT").as_deref() == Ok("values"),
+        share_values: !timing && matches!(std::env::var("PEL_OPT").as_deref(), Ok("values" | "lean" | "guided")),
     };
-    let choose = |pass| pel_optimizer::optimize_with(input, hints, pass, passes);
+    let choose = |pass| pel_optimizer::allocate(input, hints, pass, passes);
     let pair = choose(level)?;
-    let (plain, marked) = if matches!(level, Level::Integer | Level::FlowLoop | Level::FlowBulk)
+    let pel_optimizer::Allocation { plain, marked, homes } = if matches!(level, Level::Integer | Level::FlowLoop | Level::FlowBulk)
         && crate::sepgen::chosen()
         && crate::reflectgen::on()
-        && pair.0.len() >= crate::reflectgen::min()
-        && (pair.0.iter().any(|op| op.starts_with("Ext ")) || rotated(&pair.0).is_some())
+        && !pair.plain.iter().any(|op| op.starts_with("Vstore "))
+        && pair.plain.len() >= crate::reflectgen::min()
+        && (pair.plain.iter().any(|op| op.starts_with("Ext ")) || rotated(&pair.plain).is_some())
     {
         choose(Level::Flow)?
     } else {
@@ -116,7 +129,7 @@ pub(crate) fn shorter(
             }
         })
         .collect();
-    Some(blocks.join("\n\n"))
+    Some((blocks.join("\n\n"), homes))
 }
 
 pub(crate) fn preview(code: &str, name: &str) -> Option<String> {

@@ -225,7 +225,7 @@ def release_variants(root, system, logs):
             and not controls.intersection(data["code"].values()) and len(set(linked)) == len(linked) == 4
             and sorted(row["platform"] for row in data["linked"]) == ["linux-arm64"]*2 + ["macos-arm64"]*2
             and all(re.fullmatch("[0-9a-f]{64}", h) and h != "0"*64 for h in controls.union(linked)), "missing variant images")
-    receivers = [(i, r) for i, r in enumerate(system["linux_receivers"]) if r["name"] == "variants"]
+    receivers = [(i, r) for i, r in enumerate(system["linux_receivers"]) if r["name"] == "variants" and r["phase"] == "variants"]
     require(len(receivers) == 1 and {"variants-host", "variants-host-rust"} <= set(system["linux"])
             and all(r["phase"] == "variants" and r["policy_sha256"] == data["policy_sha256"] and r["exports"] == len(entries)
                     and r["linked"] == 4 and r["images"] == linked and f"PEL LINUX CHECKED /libraries-{i} 4" in logs.splitlines()

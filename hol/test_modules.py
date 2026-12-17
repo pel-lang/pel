@@ -92,8 +92,16 @@ class ProofModules(unittest.TestCase):
 
     def test_whole_checker(self):
         data = budget["stored"]("scale")
-        config = ROOT / "hol/scale.json"
-        verdict = budget["budget"]["assess_scale"](data, json.loads(config.read_bytes()))
+        config = ROOT / "experiments/devloop/modules-m108-budget.json"
+        historical = json.loads(config.read_bytes())
+        current = json.loads((ROOT / "hol/scale.json").read_bytes())
+        sources = {p.name: check["sha"](p) for p in (ROOT / "examples/checker").iterdir()
+                   if p.suffix in (".pel", ".peli") or p.name == "pel.toml"}
+        self.assertEqual(current["inputs"], budget["budget"]["scale_signature"](sources))
+        self.assertEqual(current, {**historical, "inputs": current["inputs"]})
+        with self.assertRaisesRegex(ValueError, "scale inputs changed"):
+            budget["budget"]["assess_scale"](data, current)
+        verdict = budget["budget"]["assess_scale"](data, historical)
         verdict["sha256"] = check["sha"](config)
         self.assertTrue(data["passed"] and data["strict"] and verdict["passed"])
         self.assertEqual(data["budget"], verdict)

@@ -102,5 +102,34 @@ class StagedApproval(unittest.TestCase):
             self.assertIsNone(retained_build(self.app, "pel", run))
 
 
+class PhaseStorage(unittest.TestCase):
+    def test_only_temporary_phase_directories_unused_by_linux_are_retired(self):
+        suite = runpy.run_path(str(Path(__file__).with_name("systems.py")))["Suite"]
+        with TemporaryDirectory() as tmp:
+            item = suite.__new__(suite)
+            root = Path(tmp)
+            item.work = root / "phase"
+            kit = item.work / "library/kit"
+            guest = item.work / "target/linux/app"
+            linked = item.work / "clients/arm/client"
+            unused = item.work / "library/build"
+            outside = root / "source"
+            for folder in (kit / "proofs", guest.parent, linked.parent, unused, outside):
+                folder.mkdir(parents=True)
+            (unused / "release").touch()
+            (kit / "proofs/body").touch()
+            (outside / "file").touch()
+            (unused / "source").symlink_to(outside, target_is_directory=True)
+            guest.touch()
+            linked.touch()
+            item.guests = [("case", guest, b"", b"", False)]
+            item.receivers = [(kit, item.work / "policy", {"linked": [{"path": str(linked)}]})]
+            item.services = item.atomics = item.regions = item.builds = []
+            item.finish_phase()
+            self.assertFalse(unused.exists())
+            for path in (kit / "proofs/body", guest, linked, outside / "file"):
+                self.assertTrue(path.is_file(), path)
+
+
 if __name__ == "__main__":
     unittest.main()

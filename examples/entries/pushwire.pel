@@ -1,0 +1,10 @@
+pub fn pushwire(s: &mut [u8], n: usize, value: &[u8]) -> (r: usize)
+    requires n * Wire::size() <= s.len(), value.len() == Wire::size()
+    ensures
+        n * Wire::size() + Wire::size() <= s.len() ==> r == n + 1,
+        n * Wire::size() + Wire::size() > s.len() ==> r == n,
+        forall j in n * Wire::size()..r * Wire::size(): s[j] == value[j - n * Wire::size()],
+        forall j in 0..s.len(): j < n * Wire::size() || j >= r * Wire::size() ==> s[j] == old(s)[j]
+{
+    return slot_push::<Wire>(s, n, value);
+}

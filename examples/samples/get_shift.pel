@@ -1,0 +1,6 @@
+pub fn get_shift(data: &[u8], at: usize) -> (r: i32)
+    requires at + Sample::size() <= data.len()
+    ensures r == Sample::read(data, at, shift)
+{
+    return Sample::read(data, at, shift);
+}

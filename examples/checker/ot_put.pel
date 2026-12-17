@@ -1,16 +1,20 @@
 pub fn ot_put(h: &mut [u64], t: u32) -> (r: u32)
     ensures
         h.len() == old(h).len(),
-        os(old(h)) && nocc(old(h), t) ==> os(h) && bx(old(h), h) && nocc(h, t)
+        valid: os(old(h)) && nocc(old(h), t) ==> os(h) && bx(old(h), h) && nocc(h, t)
     free r, h
 {
-    os_hp(h);
-    obx_refl(h);
+    under valid {
+        os_hp(h);
+        obx_refl(h);
+    }
     mm_put(h, t, 0, 0);
-    oput_chain(h, (t * 7 + 0 * 1031) % 4096, t);
-    assert os(h);
-    assert bx(old(h), h);
-    nocc_chain(h, t);
-    assert nocc(h, t);
+    under valid {
+        oput_chain(h, (t * 7 + 0 * 1031) % 4096, t);
+        assert os(h);
+        assert bx(old(h), h);
+        nocc_chain(h, t);
+        assert nocc(h, t);
+    }
     return 0;
 }

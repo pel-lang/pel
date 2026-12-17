@@ -385,10 +385,15 @@ pub(super) fn nested(cs: &[Cut], close: &str, ends: &[usize]) -> String {
 
 fn one(cs: &[Cut], close: &str, ends: &[usize], heads: &[usize], k: usize, up: Option<usize>) -> String {
     let c = &cs[k];
+    let (prepare, solve) = c.lanes.as_ref().map_or(("", close), |proof| (proof.prepare.as_str(), proof.solve.as_str()));
     let cj = match up {
         Some(p) => format!("{} /\\ {} <= mw{p}", c.j, cs[p].mes),
         None => c.j.clone(),
     };
+    if c.transit {
+        return format!("have cutl{k} \"!(r1:num -> num) z1 c1 {}. {cj} ==> {}\" {{ intro\n    {}{prepare}symex >> {{ {solve} }} }}\n  ",
+            c.ts, c.goal, crate::sepclose::loop_words(&cj));
+    }
     let body = format!("{} ==> {} = mw{k} ==> {}", cj, c.mes, c.goal);
     let mut inner = String::new();
     for j in (0..cs.len()).rev().filter(|j| parent(heads, ends, *j) == Some(k)) {
@@ -400,7 +405,7 @@ fn one(cs: &[Cut], close: &str, ends: &[usize], heads: &[usize], k: usize, up: O
          intro_as \"mw{k}\"; take \"ih{k}\"\n    \
          have cut{k} \"!(r1:num -> num) z1 c1 {ts}. {j} ==> {mes} < mw{k} ==> {goal}\" {{ intro; apply ih{k} \"{mes}\" >> {{ assumption | arith | simp | {{ focus [h]; auto }} }} }}\n    \
          {inner}intro\n    \
-         {lw}symex >> {{ {close} }} }}\n  \
+         {lw}{prepare}symex >> {{ {solve} }} }}\n  \
          have cutl{k} \"!(r1:num -> num) z1 c1 {ts}. {j} ==> {goal}\" {{ intro; apply lp{k} \"{mes}\" >> {{ assumption | arith | simp | {{ focus [h]; auto }} }} }}\n  ",
         lw = crate::sepclose::loop_words(&format!("{} {}", c.j, c.mes)),
         ts = c.ts,

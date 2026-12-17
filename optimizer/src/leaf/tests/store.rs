@@ -95,7 +95,11 @@ fn preserve_liveness_aliases_and_intervening_operations() {
 
 #[test]
 fn encode_only_supported_stores_and_relocate_branches() {
+    let scaled = ["Ext (Ldsr 2 0 1 2 3 3 1)".to_string()];
+    assert_eq!(render(&read(&scaled).unwrap(), false), scaled);
     for bad in [
+        "ScaledStore 1 2 3 2",
+        "OffsetStore 1 2 0 2",
         "Store 1 2 3 1",
         "Ext (Ldsr 0 0 1 2 3 3 0)",
         "Ext (Ldsr 4 0 1 2 3 3 0)",
@@ -103,7 +107,7 @@ fn encode_only_supported_stores_and_relocate_branches() {
         "Ext (Ldsr 2 0 1 31 3 3 0)",
         "Ext (Ldsr 2 0 1 2 31 3 0)",
         "Ext (Ldsr 2 0 1 2 3 2 0)",
-        "Ext (Ldsr 2 0 1 2 3 3 1)",
+        "Ext (Ldsr 2 0 1 2 3 3 2)",
     ] {
         assert!(read(&[bad.into()]).is_none(), "{bad}");
     }
@@ -126,5 +130,53 @@ fn encode_only_supported_stores_and_relocate_branches() {
     for level in [Level::Basic, Level::Flow, Level::Integer, Level::Loop, Level::Packed] {
         let out = optimize(&list, &hints, level, false).map_or_else(|| list.clone(), |pair| pair.0);
         assert!(!out.iter().any(|line| line.contains("Ldsr")));
+    }
+}
+
+#[test]
+fn writes_retain_the_proved_base_and_do_not_cross_exits() {
+    for width in [2, 4, 8] {
+        for big in [false, true] {
+            let mut list = writes(width, big, false, 5, false);
+            list.insert(0, "Mov 9 10".into());
+            list.insert(0, "Movz 10 64000".into());
+            let mut merged = read(&list).unwrap();
+            assert!(super::super::write_region(&mut merged, 0));
+            assert_eq!(render(&merged, true)[..2], list[..2]);
+            for base in [1, 2, 7, 8, 16, usize::MAX] {
+                let mut code = read(&list).unwrap();
+                assert!(!super::super::write_region(&mut code, base));
+                assert_eq!(render(&code, true), list);
+            }
+            for extra in ["Mov 0 4", "Addi 0 0 1", "Ldrb 0 4 2", "Branch 4"] {
+                list.insert(2, extra.into());
+                let mut code = read(&list).unwrap();
+                assert!(!super::super::write_region(&mut code, 0), "{extra}");
+                list.remove(2);
+            }
+        }
+    }
+}
+
+#[test]
+fn proved_access_may_start_on_a_nonzero_register() {
+    let mut seed = 0x5fa752cb319e6dda;
+    for base in [1, 4, 5, 6] {
+        for width in [2, 4, 8] {
+            for big in [false, true] {
+                let input = writes(width, big, false, 31, false)
+                    .iter()
+                    .map(|x| x.replace("Strb 11 0", &format!("Strb 11 {base}")))
+                    .collect::<Vec<_>>();
+                let original = read(&input).unwrap();
+                let mut code = original.clone();
+                assert!(super::super::write_region(&mut code, base));
+                assert_eq!(code.iter().filter(|ins| ins.op == "Store").count(), 1);
+                for _ in 0..128 {
+                    let regs = inputs(&mut seed);
+                    assert_eq!(run(&original, regs, seed), run(&code, regs, seed));
+                }
+            }
+        }
     }
 }

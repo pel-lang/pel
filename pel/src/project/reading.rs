@@ -2,9 +2,9 @@ use super::{modular, Unit};
 use crate::lower::{self, Place, Signature};
 use crate::syntax::{descriptor, instance, own, FnDef};
 use crate::Res;
+use pel_optimizer::{Offset, ReadSpan};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
-use std::path::Path;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Rule {
@@ -12,7 +12,7 @@ pub(super) enum Rule {
     Field { layout: String, path: String, args: Vec<String> },
 }
 
-type Rules = BTreeMap<(String, String), Rule>;
+pub(super) type Rules = BTreeMap<(String, String), Rule>;
 
 fn ident(s: &str) -> bool {
     s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
@@ -27,6 +27,20 @@ struct Bounds {
     hi: String,
     guard: String,
     tags: Vec<(String, u8)>,
+    span: Option<ReadSpan>,
+}
+
+impl Bounds {
+    fn new(lo: &str, hi: &str, g: &Signature, base: usize, guard: String, tags: Vec<(String, u8)>) -> Res<Self> {
+        let (lo, start) = resolve(lo, g)?;
+        let (hi, end) = resolve(hi, g)?;
+        let span = start.zip(end).and_then(|(start, end)| {
+            let bytes = usize::try_from(end.constant.checked_sub(start.constant)?).ok()?;
+            (start.coefficients == end.coefficients && matches!(bytes, 1 | 2 | 4 | 8)
+                && tags.is_empty() && base < 8).then_some(ReadSpan {base, start, bytes})
+        });
+        Ok(Self {lo, hi, guard, tags, span})
+    }
 }
 
 impl Rule {
@@ -48,12 +62,7 @@ impl Rule {
 
     fn bounds(&self, g: &Signature, wide: bool, base: usize) -> Res<Bounds> {
         match self {
-            Self::Range(lo, hi) => Ok(Bounds {
-                lo: bound(lo, g)?,
-                hi: bound(hi, g)?,
-                guard: String::new(),
-                tags: Vec::new(),
-            }),
+            Self::Range(lo, hi) => Bounds::new(lo, hi, g, base, String::new(), vec![]),
             Self::Field { layout, path, args } => {
                 if wide {
                     return Err("read_windows: field ranges require a byte slice".into());
@@ -100,18 +109,13 @@ impl Rule {
                 }
                 let start = terms.join("+");
                 let end = field.offset + field.width;
-                Ok(Bounds {
-                    lo: bound(&format!("{start}+{}", field.offset), g)?,
-                    hi: bound(&format!("{start}+{end}"), g)?,
-                    guard,
-                    tags,
-                })
+                Bounds::new(&format!("{start}+{}", field.offset), &format!("{start}+{end}"), g, base, guard, tags)
             }
         }
     }
 }
 
-fn config(text: &str) -> Res<Option<Rules>> {
+pub(super) fn config(text: &str) -> Res<Option<Rules>> {
     let mut result = None;
     for (line, raw) in text.lines().enumerate() {
         let entry = raw.split('#').next().unwrap_or("").trim();
@@ -150,15 +154,12 @@ fn config(text: &str) -> Res<Option<Rules>> {
     Ok(result)
 }
 
-pub(super) fn requested(root: &Path) -> Res<Option<Rules>> {
-    match std::fs::read_to_string(root.join("pel.toml")) {
-        Ok(text) => config(&text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("pel.toml: {e}")),
-    }
+fn bound(v: &str, g: &Signature) -> Res<String> {
+    Ok(resolve(v, g)?.0)
 }
 
-fn bound(v: &str, g: &Signature) -> Res<String> {
+fn resolve(v: &str, g: &Signature) -> Res<(String, Option<Offset>)> {
+    let mut offset = Some(Offset::default());
     if v.split('+').count() > 32 {
         return Err("read_windows: expected at most 32 terms per bound".into());
     }
@@ -169,17 +170,29 @@ fn bound(v: &str, g: &Signature) -> Res<String> {
         let factor = if scale.is_empty() { String::new() } else { format!("{scale} * ") };
         match (t.parse::<u64>(), g.before.get(t)) {
             (Ok(n), _) => constant = constant.checked_add(n).ok_or("read_windows: constant bound exceeds u64")?,
-            (_, Some(Place::Param(k))) if !t.starts_with("pel__") => terms.push(format!("{factor}r {k}")),
+            (_, Some(Place::Param(k))) if !t.starts_with("pel__") => {
+                terms.push(format!("{factor}r {k}"));
+                offset = offset.and_then(|mut offset| {
+                    let coefficient = offset.coefficients.get_mut(*k)?;
+                    let n = if scale.is_empty() { 1 } else { scale.parse::<u64>().ok()? };
+                    *coefficient = coefficient.checked_add(n)?;
+                    Some(offset)
+                });
+            }
             _ => return Err(format!("read_windows: expected a scalar parameter or constant, got {t}")),
         }
     }
     if constant > 0 || terms.is_empty() {
         terms.push(constant.to_string());
     }
-    Ok(match terms.len() {
+    if let Some(offset) = &mut offset {
+        offset.constant = constant;
+    }
+    let text = match terms.len() {
         1 => terms.remove(0),
         _ => format!("({})", terms.join(" + ")),
-    })
+    };
+    Ok((text, offset))
 }
 
 #[derive(Default)]
@@ -205,6 +218,7 @@ struct Region {
 
 pub(crate) struct Window {
     pub(crate) external: String,
+    pub(super) read_span: Option<(ReadSpan, String)>,
     internal: String,
     regions: Vec<Region>,
     headers: Vec<Header>,
@@ -213,16 +227,27 @@ pub(crate) struct Window {
 
 impl Window {
     fn new(f: &FnDef, rules: &Rules, used: &mut BTreeSet<(String, String)>) -> Res<Self> {
-        let g = lower::signature(f)?;
+        let mut g = lower::signature(f)?;
+        if let Some(abi) = &f.signed_abi {
+            if abi.args.len() != f.params.len() {
+                return Err("read_windows: inconsistent signed signature".into());
+            }
+            for ((name, _), signed) in f.params.iter().zip(&abi.args) {
+                if *signed {
+                    g.before.remove(name);
+                }
+            }
+        }
         let mut regions = Vec::new();
         let mut headers = Vec::new();
         let mut tags = Vec::new();
+        let mut read_span = None;
         let mut descriptors = BTreeMap::new();
         let mut clauses = vec![];
         let mut reduced = vec![];
         for (arg, _) in &f.params {
-            let base = match g.before[arg] {
-                Place::Slice(n, _) | Place::Unique(n, _) => n,
+            let base = match g.before.get(arg) {
+                Some(Place::Slice(n, _) | Place::Unique(n, _)) => *n,
                 _ => continue,
             };
             let wide = g.wide.contains(&base);
@@ -251,7 +276,11 @@ impl Window {
                 let key = (instance::template(&f.name).to_string(), path.to_string());
                 if let Some(rule) = rules.get(&key) {
                     used.insert(key);
-                    let Bounds { lo, hi, guard, tags: tests } = rule.bounds(&g, wide, base)?;
+                    let Bounds { lo, hi, guard, tags: tests, span } = rule.bounds(&g, wide, base)?;
+                    if !wide && g.shared.as_slice() == [base] && g.unique.is_empty() {
+                        read_span = span.filter(|fact| fact.bytes > 1 || f.signed_abi.as_ref().is_some_and(|abi| abi.returns))
+                            .map(|fact| (fact, lo.clone()));
+                    }
                     let reduce = |b: &str| match b.parse::<u64>() {
                         Ok(n) if wide => (8 * u128::from(n)).to_string(),
                         _ => format!("{size}{b}"),
@@ -285,7 +314,7 @@ impl Window {
             let seq = &regions[tag.index].seq;
             internal = internal.replace(&format!("h (r {} + {})", tag.base, tag.offset), &format!("sq_at {seq} ({})", tag.offset));
         }
-        Ok(Window { external, internal, regions, headers, tags })
+        Ok(Window { external, read_span, internal, regions, headers, tags })
     }
 
     pub(crate) fn frame(&self, words: usize) -> String {
@@ -351,8 +380,8 @@ impl Windows {
         let mut used = BTreeSet::new();
         for u in units {
             let f = modular::declared(&u.face)?;
-            if u.trusted || u.given.is_some() || u.again || !u.cycle.is_empty() || u.back.is_some() || f.signed_abi.is_some() {
-                return Err(format!("{}: read_windows requires nonrecursive compiled unsigned functions", u.file));
+            if u.trusted || u.given.is_some() || u.again || !u.cycle.is_empty() || u.back.is_some() {
+                return Err(format!("{}: read_windows requires nonrecursive compiled functions", u.file));
             }
             windows.insert(u.name.clone(), Window::new(f, rules, &mut used).map_err(|e| format!("{}: {e}", u.file))?);
         }

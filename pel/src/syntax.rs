@@ -113,6 +113,7 @@ pub struct SpecDef {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Check {
     Signed(&'static str),
+    SignedFit(&'static str),
     Bounds(String),
     Separate(String, String),
     Layout(String),
@@ -888,13 +889,13 @@ pub(crate) fn parse_as(src: &str, name: &str) -> Res<Vec<Item>> {
             spans.push(start..p.pos);
         }
     }
-    layout::lower(&mut items, &p.accesses)?;
+    let signed_fields = layout::lower(&mut items, &p.accesses)?;
     let mut items = crate::floats::erase(items)?;
     crate::hoist::run(&mut items);
     crate::signed::lower(&mut items, |i, is_signed| {
         let toks = &p.toks[spans[i].clone()];
-        toks.iter().enumerate().any(|(j, (tok, _))| match tok {
-            Tok::Id(t) if t == "i32" => true,
+        signed_fields.contains(&i) || toks.iter().enumerate().any(|(j, (tok, _))| match tok {
+            Tok::Id(t) if matches!(t.as_str(), "i8" | "i16" | "i32") => true,
             Tok::Id(t) if matches!(toks.get(j + 1), Some((Tok::Sym("("), _))) => is_signed(t),
             _ => false,
         })
@@ -1040,8 +1041,8 @@ impl Parser {
         self.life_arg()?;
         self.need("{")?;
         let fields = self.list("}", Self::record_field)?;
-        if fields.iter().any(|(_, t)| matches!(t, Type::Name(n, _) if n == "i32")) {
-            return Err(format!("line {line}: i32 fields are not supported yet"));
+        if fields.iter().any(|(_, t)| matches!(t, Type::Name(n, _) if matches!(n.as_str(), "i8" | "i16" | "i32"))) {
+            return Err(format!("line {line}: use a layout for signed fields"));
         }
         self.coded(line, fields.iter().map(|f| &f.1), &format!("a field of the struct {name}"))?;
         if self.structs.iter().any(|d| d.0 == name && d.1 == fields) {
@@ -1067,8 +1068,8 @@ impl Parser {
         self.need("const")?;
         let name = self.name()?;
         self.need(":")?;
-        if self.scalar()? == "i32" {
-            return Err(format!("line {line}: use a typed let binding for an i32 constant"));
+        if matches!(self.scalar()?.as_str(), "i8" | "i16" | "i32") {
+            return Err(format!("line {line}: use a typed let binding for a signed constant"));
         }
         self.need("=")?;
         let e = self.expr()?;
@@ -1175,8 +1176,8 @@ impl Parser {
         }
         self.need("[")?;
         let elem = self.scalar()?;
-        if elem == "i32" {
-            return self.fail("a supported slice element type (i32 is scalar only)");
+        if matches!(elem.as_str(), "i8" | "i16" | "i32") {
+            return self.fail("a supported slice element type (signed integers require scalar or layout access)");
         }
         self.need("]")?;
         if self.structs.iter().any(|d| d.0 == elem) {
@@ -1246,8 +1247,8 @@ impl Parser {
                 let fields = if p.eat("(") { p.list(")", Self::full_type)? } else { vec![] };
                 Ok((name, fields))
             })?;
-            if variants.iter().flat_map(|v| &v.1).any(|t| matches!(t, Type::Name(n, _) if n == "i32")) {
-                return Err(format!("line {line}: i32 fields are not supported yet"));
+            if variants.iter().flat_map(|v| &v.1).any(|t| matches!(t, Type::Name(n, _) if matches!(n.as_str(), "i8" | "i16" | "i32"))) {
+                return Err(format!("line {line}: use a layout for signed fields"));
             }
             self.coded(line, variants.iter().flat_map(|v| v.1.iter()), &format!("a value of the enum {name}"))?;
             let def = EnumDef { line, name, life, variants };
@@ -1266,7 +1267,7 @@ impl Parser {
         if self.eat("spec") {
             if !opaque && self.eat("type") {
                 let name = self.name()?;
-                if ["nat", "int", "u8", "u16", "u32", "u64", "usize", "i32"].contains(&name.as_str()) || self.layouts.contains_key(&name) || self.structs.iter().any(|d| d.0 == name) {
+                if ["nat", "int", "u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32"].contains(&name.as_str()) || self.layouts.contains_key(&name) || self.structs.iter().any(|d| d.0 == name) {
                     return Err(format!("line {line}: the name {name} is already a type, so it cannot name a spec type"));
                 }
                 let params = self.type_params()?;
@@ -1316,6 +1317,7 @@ impl Parser {
             self.executable(line, name)?
         };
         OWNER.with(|o| *o.borrow_mut() = name.clone());
+        LABELS.with_borrow_mut(|all| all.retain(|(f, _, _, _), _| f != &name));
         self.need("(")?;
         self.owned.clear();
         let mut params = self.list(")", Self::fn_param)?;
@@ -1552,7 +1554,26 @@ impl Parser {
         self.need("{")?;
         let mut out = vec![];
         while !self.eat("}") {
-            out.push(self.stmt()?);
+            if self.at("under") && matches!(self.toks.get(self.pos + 1), Some((Tok::Id(_), _))) {
+                self.next();
+                let label = self.name()?;
+                self.need("{")?;
+                if self.at("}") {
+                    return self.fail("under needs an assertion or a proof call");
+                }
+                while !self.eat("}") {
+                    let line = self.line();
+                    let (target, args) = match self.stmt_kind()? {
+                        StmtKind::Assert(e) => ("#assert".into(), vec![e]),
+                        StmtKind::Call(name, args) if !name.starts_with('#') => (name, args),
+                        _ => return self.fail("under accepts only assertions and calls of proof or spec functions"),
+                    };
+                    let mark = StmtKind::Call(format!("#under:{label}:{target}"), args);
+                    out.push(arena::Source::Code(line, mark));
+                }
+            } else {
+                out.push(self.stmt()?);
+            }
         }
         Ok(out)
     }
@@ -2105,12 +2126,15 @@ impl Parser {
             let name = self.path()?;
             if self.is_call() {
                 self.invocation(line, name)?
-            } else if self.layouts.contains_key(&name) && self.eat("::") {
-                self.layout_member(line, name)?
             } else if self.eat("::") {
-                let variant = self.name()?;
-                let args = if self.eat("(") { self.list(")", Self::expr)? } else { vec![] };
-                ExprKind::Make(name, variant, args)
+                let ty = self.instance.resolve(&name).unwrap_or(name);
+                if self.layouts.contains_key(&ty) || crate::lower::limit(&ty).is_some() {
+                    self.layout_member(line, ty)?
+                } else {
+                    let variant = self.name()?;
+                    let args = if self.eat("(") { self.list(")", Self::expr)? } else { vec![] };
+                    ExprKind::Make(ty, variant, args)
+                }
             } else if self.at("{") && self.structs.iter().any(|d| d.0 == name) {
                 self.next();
                 let given = self.list("}", |p| {

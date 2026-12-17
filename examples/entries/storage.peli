@@ -1,0 +1,10 @@
+layout Item_Row align(8) {
+    kind: u8,
+    key: u32,
+    weight: u16,
+}
+
+layout packed Wire {
+    kind: u8,
+    key: u32be,
+}

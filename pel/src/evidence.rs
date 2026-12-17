@@ -244,7 +244,22 @@ fn scan(
     Ok(digest(hashes.join("\n").as_bytes()))
 }
 
-pub(crate) fn lock(root: &Path) -> Res<File> {
+#[derive(Debug)]
+pub(crate) struct ProjectLock(File);
+
+impl ProjectLock {
+    pub(crate) fn metadata(&self) -> std::io::Result<fs::Metadata> {
+        self.0.metadata()
+    }
+}
+
+impl Drop for ProjectLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+pub(crate) fn lock(root: &Path) -> Res<ProjectLock> {
     if !root.is_dir() {
         return Err(format!(
             "expected a project directory at {}",
@@ -265,12 +280,14 @@ pub(crate) fn lock(root: &Path) -> Res<File> {
             root.display()
         )
     })?;
+    let guard = ProjectLock(f);
     if out.join(STAGE).try_exists().map_err(|e| e.to_string())? {
         Publication::new(root)?.recover()?;
     }
-    Ok(f)
+    Ok(guard)
 }
 
+#[derive(Clone)]
 pub(crate) struct Build {
     pub target: Target,
     original: String,
@@ -1125,6 +1142,21 @@ mod tests {
             assert_eq!(remaining, inputs_read);
             fs::write(&source, [0xff]).unwrap();
             assert!(index.snapshot(root).is_err());
+        });
+    }
+
+    #[test]
+    fn project_lock_ends_even_while_a_duplicate_descriptor_survives() {
+        fixture("duplicate", |root, _, _| {
+            let first = lock(root).unwrap();
+            let duplicate = first.0.try_clone().unwrap();
+            assert!(lock(root).is_err());
+            drop(first);
+            let second = lock(root).unwrap();
+            drop(duplicate);
+            assert!(lock(root).is_err());
+            drop(second);
+            assert!(lock(root).is_ok());
         });
     }
 

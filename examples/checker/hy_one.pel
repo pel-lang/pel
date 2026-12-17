@@ -1,13 +1,17 @@
 pub fn hy_one(o: &mut [u64], t: u32) -> (r: u32)
     ensures
         o.len() == old(o).len(),
-        ob(old(o)) ==> hy_ext(old(o), o) && (r != NONE ==> one_at(o, r, t))
+        valid: ob(old(o)) ==> hy_ext(old(o), o) && (r != NONE ==> one_at(o, r, t))
     free r, o
 {
-    ob(o);
-    ext_refl(o);
+    under valid {
+        ob(o);
+        ext_refl(o);
+    }
     let top = get(o, 5);
-    assert top == o[5];
+    under valid {
+        assert top == o[5];
+    }
     if top + 2 >= HPE {
         return NONE;
     }

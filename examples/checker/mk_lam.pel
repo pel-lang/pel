@@ -1,13 +1,15 @@
 pub fn mk_lam(h: &mut [u64], ty: u32, body: u32) -> (r: u32)
     ensures
         h.len() == old(h).len(),
-        hp(old(h)) && (ty < old(h)[1] || ty == NONE) && (body < old(h)[0] || body == NONE) && lam_okn(old(h), ty, body) ==>
+        valid: hp(old(h)) && (ty < old(h)[1] || ty == NONE) && (body < old(h)[0] || body == NONE) && lam_okn(old(h), ty, body) ==>
             hp(h) && hp_le(old(h), h) && mm_keep(old(h), h) && (r != NONE ==> ty != NONE && body != NONE && r < h[0] && tmv(h, r) == Tm::Lam(tyv(old(h), ty), tmv(old(h), body)) && lam_is(h, r, ty, body))
     free r, h
 {
-    hp_parts(h);
-    hp_refl(h);
-    lam_okn(h, ty, body);
+    under valid {
+        hp_parts(h);
+        hp_refl(h);
+        lam_okn(h, ty, body);
+    }
     if ty == NONE {
         return NONE;
     }
@@ -23,16 +25,24 @@ pub fn mk_lam(h: &mut [u64], ty: u32, body: u32) -> (r: u32)
         return NONE;
     }
     if lb > 0 {
-        c0_app(fb, lb - 1);
-        c0_bits(fb, lb - 1);
+        under valid {
+            c0_app(fb, lb - 1);
+            c0_bits(fb, lb - 1);
+        }
         let r = tm_put(h, 5 + 8 * fb + 16 * (lb - 1), 0, body, ty);
-        put_lam(old(h), h, r, 5 + 8 * fb + 16 * (lb - 1), body, ty);
-        lam_now(old(h), h, r, ty, body);
+        under valid {
+            put_lam(old(h), h, r, 5 + 8 * fb + 16 * (lb - 1), body, ty);
+            lam_now(old(h), h, r, ty, body);
+        }
         return r;
     }
-    c0_bits(fb, 0);
+    under valid {
+        c0_bits(fb, 0);
+    }
     let r = tm_put(h, 5 + 8 * fb, 0, body, ty);
-    put_lam(old(h), h, r, 5 + 8 * fb, body, ty);
-    lam_now(old(h), h, r, ty, body);
+    under valid {
+        put_lam(old(h), h, r, 5 + 8 * fb, body, ty);
+        lam_now(old(h), h, r, ty, body);
+    }
     return r;
 }

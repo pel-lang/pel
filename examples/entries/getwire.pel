@@ -1,0 +1,9 @@
+pub fn getwire(s: &[u8], i: usize, out: &mut [u8]) -> (r: usize)
+    requires i * Wire::size() + Wire::size() <= s.len(), Wire::size() <= out.len()
+    ensures
+        r == Wire::size(),
+        forall j in 0..Wire::size(): out[j] == s[i * Wire::size() + j],
+        forall j in Wire::size()..out.len(): out[j] == old(out)[j]
+{
+    return slot_get::<Wire>(s, i, out);
+}

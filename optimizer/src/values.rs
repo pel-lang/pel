@@ -9,6 +9,7 @@ fn eligible(ins: &Ins) -> bool {
             ins.op.as_str(),
             "Movz"
                 | "Movwide"
+                | "Movnot"
                 | "Mov"
                 | "Add"
                 | "Sub"

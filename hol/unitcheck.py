@@ -54,7 +54,7 @@ def produce(s, api, name, relative, tag):
     return obj
 
 
-def link(s, api, tag, parts, policy):
+def link(s, api, tag, parts, policy, symbol=None):
     cmd = (s.pel, "build", "--units", api, *parts, "--policy", policy)
     dest = s.work / ("linked " + tag)
     data = json.loads(s.run(*cmd, "-o", dest, name="link " + tag, env={"PEL_CACHE": str(s.work / "link cache")}))
@@ -69,7 +69,7 @@ def link(s, api, tag, parts, policy):
         require(item["proof"] == unit["checker"]["Proof"] and item["code"] == unit["checker"]["Code"]
                 and item["producer_inputs"] == unit["inputs"] and item["calls"] == unit["calls"]
                 and item["unit"] == sha(part / "unit.json"), "unit changed during link")
-    verify = (s.verifier, dest / "program.pelproof", "--policy", policy, "--symbol", SYMBOLS[tag])
+    verify = (s.verifier, dest / "program.pelproof", "--policy", policy, "--symbol", symbol or SYMBOLS[tag])
     objects = []
     for fmt in ("mach-object", "object"):
         obj = dest / (fmt + ".o")
@@ -82,28 +82,38 @@ def link(s, api, tag, parts, policy):
     return data, verify, objects
 
 
-def clients(s, objects):
+def clients(s, objects, label="units"):
     src = s.share / "hol/clients"
     mac, linux = zip(*objects)
     sysroot = Path(s.run(*s.rustc, "--print", "sysroot").decode().strip())
     linker = sysroot / "lib/rustlib/aarch64-apple-darwin/bin/rust-lld"
     libs = {"DYLD_LIBRARY_PATH": str(sysroot / "lib")}
-    c, rust, guest, static = [s.work / n for n in ("units-host-c", "units-host-rust", "units-c", "units-rust")]
+    c, rust, guest, static = [s.work / n for n in (f"{label}-host-c", f"{label}-host-rust", f"{label}-c", f"{label}-rust")]
     flags = ["-std=c17", "-Wall", "-Wextra", "-Werror", "-O2", "-I", s.share / "lib"]
-    s.run("cc", "-arch", "arm64", *flags, src / "units.c", *mac, "-o", c)
-    s.run(c, name="units C")
+    s.run("cc", "-arch", "arm64", *flags, src / f"{label}.c", *mac, "-o", c)
+    s.run(c, name=f"{label} C")
     obj = guest.with_suffix(".o")
     s.run("cc", "-target", "aarch64-linux-gnu", *flags, "-DPEL_FREESTANDING", "-ffreestanding",
-          "-fno-stack-protector", "-c", src / "units.c", "-o", obj)
+          "-fno-stack-protector", "-c", src / f"{label}.c", "-o", obj)
     s.run(linker, "-flavor", "gnu", "-m", "aarch64elf", "-static", "--fatal-warnings", "-o", guest, obj, *linux, env=libs)
     for target, out, paths, extra in (("aarch64-apple-darwin", rust, mac, ()),
                                       ("aarch64-unknown-linux-musl", static, linux, ("-C", f"linker={linker}"))):
         args = [arg for path in paths for arg in ("-C", f"link-arg={path}")]
         s.run(*s.rustc, "--edition", "2021", "-D", "warnings", "-O", "--target", target,
-              *extra, *args, src / "units.rs", "-o", out, env=libs)
-    s.run(rust, name="units Rust")
+              *extra, *args, src / f"{label}.rs", "-o", out, env=libs)
+    s.run(rust, name=f"{label} Rust")
     s.guests.extend([(guest.name, guest, b"", b"", False), (static.name, static, b"", b"", False)])
     return [c, rust, guest, static]
+
+
+def check_hosts(s, hosts, commands, reports):
+    flags = [v for host in hosts for v in ("--linked", host)]
+    for tag, cmd in commands.items():
+        raw = json.loads(s.run(*cmd, *flags, "--json", env={"PATH": "/no-tools"}, name="linked units " + tag))
+        links = raw.pop("linked")
+        require(raw == reports[tag]["receipt"] and [v["sha256"] for v in links] == [sha(p) for p in hosts],
+                "different machine bytes in linked callers")
+        reports[tag]["linked_hosts"] = [dict(platform=v["platform"], sha256=v["sha256"]) for v in links]
 
 
 def positive(s):
@@ -134,13 +144,7 @@ def positive(s):
         objects.append(files)
     require(saved == {k: contents(v) for k, v in obj.items()}, "unit link modified a proof object")
     hosts = clients(s, objects)
-    flags = [v for host in hosts for v in ("--linked", host)]
-    for tag, cmd in commands.items():
-        raw = json.loads(s.run(*cmd, *flags, "--json", env={"PATH": "/no-tools"}, name="linked units " + tag))
-        links = raw.pop("linked")
-        require(raw == reports[tag]["receipt"] and [v["sha256"] for v in links] == [sha(p) for p in hosts],
-                "different machine bytes in linked callers")
-        reports[tag]["linked_hosts"] = [dict(platform=v["platform"], sha256=v["sha256"]) for v in links]
+    check_hosts(s, hosts, commands, reports)
     return reports, stack, packet, obj, commands, hosts
 
 
@@ -305,16 +309,18 @@ def digest(value):
     return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value) and value != "0"*64
 
 
-def verify_link(root, tag, report):
-    graph = PACKET if tag == "packet" else STACK
-    policy = root / "hol/clients" / ("unit_packet.policy" if tag == "packet" else "unit_stack.policy")
+def verify_link(root, tag, report, *, graph=None, policy=None, symbol=None):
+    if graph is None:
+        graph = PACKET if tag == "packet" else STACK
+    if policy is None:
+        policy = root / "hol/clients" / ("unit_packet.policy" if tag == "packet" else "unit_stack.policy")
     contract = json.loads(policy.read_bytes())
     receipt = report["receipt"]
     require(report["schema"] == "pel-linked-units-1" and report["linked"] is True and report["assumptions"] == []
             and report["policy"] == receipt["policy_sha256"] == sha(policy)
             and report["image"] == receipt["function_sha256"] and digest(report["image"])
             and report["bytes"] > 0 and report["bytes"] % 4 == 0, "incomplete separate link")
-    require(receipt["verified"] is True and receipt["symbol"] == SYMBOLS[tag] and
+    require(receipt["verified"] is True and receipt["symbol"] == (symbol or SYMBOLS[tag]) and
             receipt["target"] == contract["format"] == "pel-arm64-function-1"
             and receipt["shared_model_proofs"] == 0 and receipt["stack_bytes"] == contract["stack_bytes"]
             and receipt["checked_theorems"] == sorted(THEOREMS) and contract["axioms"] == ["eta", "infinity", "select"],

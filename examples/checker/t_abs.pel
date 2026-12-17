@@ -1,12 +1,14 @@
 pub fn t_abs(h: &mut [u64], x: u32, body: u32) -> (r: u32)
     ensures
         h.len() == old(h).len(),
-        hp(old(h)) && mm_low(old(h)) && x < old(h)[0] && old(h)[8192 + 4 * x] % 8 == 1 && body < old(h)[0] ==>
+        valid: hp(old(h)) && mm_low(old(h)) && x < old(h)[0] && old(h)[8192 + 4 * x] % 8 == 1 && body < old(h)[0] ==>
             hp(h) && hp_le(old(h), h) && mm_low(h) && (r != NONE ==> lam_of(h, r, x, body))
     free r, h
 {
-    hp_refl(h);
-    hp_parts(h);
+    under valid {
+        hp_refl(h);
+        hp_parts(h);
+    }
     if x == NONE {
         return NONE;
     }
@@ -21,32 +23,40 @@ pub fn t_abs(h: &mut [u64], x: u32, body: u32) -> (r: u32)
     if g == 0 {
         return NONE;
     }
-    assert ax(h);
-    assert xvar(h);
-    assert at8(h, x);
-    assert body < h[0];
+    under valid {
+        assert ax(h);
+        assert xvar(h);
+        assert at8(h, x);
+        assert body < h[0];
+    }
     let b = rb_abs(h, body, 0, FUEL);
-    top_chain(old(h), h, x);
-    assert hp_le(old(h), h);
-    assert at8(h, x);
-    ax_hp(h);
-    ax_low(h);
+    under valid {
+        top_chain(old(h), h, x);
+        assert hp_le(old(h), h);
+        assert at8(h, x);
+        ax_hp(h);
+        ax_low(h);
+    }
     if b == NONE {
         return NONE;
     }
-    assert ars(h, b, body, 0);
-    hp_tmv(old(h), h, x);
-    hp_tmv(old(h), h, body);
-    hp_cells(old(h), h, x);
-    hp_cells(old(h), h, body);
-    ars_avr(h, b, body, x);
-    assert avr(h, b, body, x);
-    assert h[8192 + 4 * x] % 8 == 1;
-    assert h[8192 + 4 * body] / 16 == 0;
+    under valid {
+        assert ars(h, b, body, 0);
+        hp_tmv(old(h), h, x);
+        hp_tmv(old(h), h, body);
+        hp_cells(old(h), h, x);
+        hp_cells(old(h), h, body);
+        ars_avr(h, b, body, x);
+        assert avr(h, b, body, x);
+        assert h[8192 + 4 * x] % 8 == 1;
+        assert h[8192 + 4 * body] / 16 == 0;
+    }
     let l = at_fin(h, x, body, b);
-    hp_chain(old(h), h);
-    assert hp_le(old(h), h);
-    low_chain(h);
-    assert mm_low(h);
+    under valid {
+        hp_chain(old(h), h);
+        assert hp_le(old(h), h);
+        low_chain(h);
+        assert mm_low(h);
+    }
     return l;
 }

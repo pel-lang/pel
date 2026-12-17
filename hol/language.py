@@ -53,6 +53,91 @@ def function(body, *, params="s: &mut [u8]", requires="s.len() >= 8", ensures="r
     return header + "{\n" + textwrap.indent(textwrap.dedent(body).strip(), "    ") + "\n}\n"
 
 
+def guarded_assertions(s):
+    text = """pub fn main(s: &mut [u64], x: usize) -> (r: usize)
+    ensures
+        zero(x) ==> r == 0,
+        r == x, s == old(s)
+{
+    zero(x);
+    if x == 0 { return 0; }
+    assert x != 0;
+    return x;
+}
+"""
+    good = {"branch": text, "nested": text.replace("assert x != 0;", "if x > 1 { assert x != 0; return x; }"),
+            "loop": text.replace("assert x != 0;", """let mut i: usize = 0;
+    while i < x
+        invariant i <= x
+        decreases x - i
+    {
+        assert x != 0;
+        i = i + 1;
+    }""")}
+    checked = {}
+    for key, source in good.items():
+        app = project(s, "guarded_" + key, source, {"gate.peli": "spec fn zero(x: nat) -> bool { x == 0 }"}, dual=False)
+        settings = dict(PEL_OPT="guided", PEL_FACTS="auto")
+        build(s, app, env=settings)
+        binary = app / "build/program.bin"
+        checked[key] = sha(binary)
+        before = (app / "main.pel").read_text()
+        (app / "main.pel").write_text(before.replace("assert x != 0;", "assert x == 0;"))
+        build(s, app, env=settings, reject="this is asserted here and does not follow")
+        if key == "branch":
+            build(s, app, env=dict(settings, PEL_FAST="0"), fast=False, reject="this is asserted here and does not follow")
+        (app / "main.pel").write_text(before)
+        build(s, app, env=settings)
+        require(sha(binary) == checked[key], "changing a local assertion changed the restored program")
+    gate = """spec fn zero(x: nat) -> bool { x == 0 }
+proof fn correct(x: nat)
+    requires x == 0
+    ensures zero(x)
+{
+    zero(x);
+}
+"""
+    source = text.replace("zero(x) ==> r == 0", "valid: (zero(x) && x == 0) ==> r == x").replace(
+        "if x == 0 { return 0; }", """if x == 0 {
+        under valid { assert x == 0; correct(x); }
+        return 0;
+    }
+    under valid { assert x == 0; correct(x); }""")
+    app = project(s, "guarded_named", source, {"gate.peli": gate}, dual=False)
+    forks = dict(settings, PEL_GIVEN="0")
+    build(s, app, env=forks)
+    binary = app / "build/program.bin"
+    checked["named"] = sha(binary)
+    require(checked["named"] == checked["branch"], "a proof block changed the code")
+    bad = "this is asserted here and does not follow"
+    changes = [
+        ("assert x == 0;", "assert x != 0;", bad),
+        ("correct(x);", "correct(1);", bad),
+        ("zero(x) && x == 0", "zero(x) || x == 1", bad),
+        ("assert x != 0;", "assert x == 0;", bad),
+        ("valid: ", "", "under needs a named implication"),
+        ("zero(x) && x == 0", "zero(r)", "needs a condition on entry values"),
+        ("zero(x) && x == 0", "s == old(s)", "needs a condition on entry values"),
+        ("assert x == 0;", "return 0;", "under accepts only assertions"),
+    ]
+    for old, new, rejection in changes:
+        require(old in source, "missing guard mutation")
+        (app / "main.pel").write_text(source.replace(old, new, 1))
+        build(s, app, env=forks, reject=rejection)
+    (app / "main.pel").write_text(source)
+    build(s, app, env=settings)
+    require(sha(binary) == checked["named"], "conditional assertion restore changed the program")
+    folders = [s.work / ("guarded_" + key) / "build" for key in checked]
+    log = s.run(sys.executable, "-I", "-B", s.share / "hol/checkall.py", "--go", s.bin / "pel-check",
+                "--py", "all", "--jobs", "2", "--log", s.work / "assertions-replay", *folders,
+                name="independent assertion replay")
+    result = log.decode().strip().splitlines()[-1]
+    fields = result.removeprefix("checked: ").split("; ")
+    require(len(fields) == 3 and fields[0].split(" by ")[0] == fields[1].split(" by ")[0]
+            and result.endswith("unchecked: 0"), "guarded assertion checkers disagree")
+    return dict(code=checked, independent=result)
+
+
 def loans(s):
     swap = function("""
         let p = &mut s[i..i + 1];
@@ -172,7 +257,7 @@ def loans(s):
         (app / "main.pel").write_text(read)
         build(s, app, fast=False)
         require(sha(binary) == cache[path], f"changed code after restoring {path} bounds")
-    return dict(valid=list(valid), rejected=list(errors), proofs=proofs, restored=cache)
+    return dict(valid=list(valid), rejected=list(errors), proofs=proofs, restored=cache, assertions=guarded_assertions(s))
 
 
 

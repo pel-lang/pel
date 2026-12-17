@@ -1247,3 +1247,115 @@ func TestPreviewCannotPublishOrSurviveChangedInputs(t *testing.T) {
 		t.Fatal("symbolic link followed")
 	}
 }
+
+func TestTermCollisionsAndGenerationRollover(t *testing.T) {
+	clearTerms()
+	defer clearTerms()
+	var indices []int
+	for n := 0; n < termSlots*100 && len(indices) < termProbes+3; n++ {
+		if termBucket('b', n, BOOL) == termSlots-1 {
+			indices = append(indices, n)
+		}
+	}
+	if len(indices) != termProbes+3 {
+		t.Fatal("insufficient collisions")
+	}
+	for i, n := range indices {
+		if got := bound(n, BOOL); got != i {
+			t.Fatalf("collision for %d mapped to %d", n, got)
+		}
+	}
+	if len(plainIndex['b']) != 3 {
+		t.Fatal("unused secondary index")
+	}
+	for i, n := range indices {
+		if bound(n, BOOL) != i || bound(n, IND) == i {
+			t.Fatal("lost a bound variable or confused its type")
+		}
+		if _, ok := termLookup('l', n, BOOL); ok {
+			t.Fatal("crossed term kinds")
+		}
+	}
+	clearTerms()
+	for _, n := range indices {
+		if _, ok := termLookup('b', n, BOOL); ok {
+			t.Fatal("retained variable after reset")
+		}
+	}
+	termGeneration = ^uint64(0)
+	bound(0, BOOL)
+	termTable[termBucket('b', 1, IND)] = termEntry{1, 99}
+	clearTerms()
+	if termGeneration != 1 {
+		t.Fatal("invalid generation after rollover")
+	}
+	for _, pair := range [][2]int{{0, BOOL}, {1, IND}} {
+		if _, ok := termLookup('b', pair[0], pair[1]); ok {
+			t.Fatal("retained an old generation")
+		}
+	}
+}
+
+func TestTemporarySlotsStayDisjoint(t *testing.T) {
+	clearTerms()
+	defer clearTerms()
+	a := append(looseSlots(2), slot{3, IND})
+	b := append(looseSlots(1), slot{4, BOOL})
+	if cap(a) != 2 || cap(b) != 1 {
+		t.Fatal("unbounded capacity")
+	}
+	a = append(a, slot{2, BOOL}, slot{1, IND})
+	if b[0] != (slot{4, BOOL}) {
+		t.Fatal("an adjacent reservation was overwritten")
+	}
+	looseSlots(len(slotSpace) - usedSlots)
+	x := bound(1, BOOL)
+	y := bound(0, BOOL)
+	z := mkEq(x, y)
+	abstracted := lam(fun(BOOL, BOOL), z)
+	if usedSlots != len(slotSpace) || !slices.Equal(termLoose[z], []slot{{0, BOOL}, {1, BOOL}}) || !slices.Equal(termLoose[abstracted], []slot{{0, BOOL}}) {
+		t.Fatal("incorrect slots after overflow")
+	}
+	wrong := bound(0, fun(BOOL, BOOL))
+	rejectTerm(t, func() { app(wrong, y) })
+	rejectTerm(t, func() { lam(fun(IND, BOOL), y) })
+	f := freeze(abstracted)
+	clearTerms()
+	if usedSlots != 0 {
+		t.Fatal("storage was not released")
+	}
+	bound(0, IND)
+	n := thaw(f)[0]
+	if !slices.Equal(termLoose[n], []slot{{0, BOOL}}) {
+		t.Fatal("a sealed term depended on temporary slots")
+	}
+	rejectTerm(t, func() { closed(n) })
+	closed(lam(fun(BOOL, termType[n]), n))
+}
+
+func TestThawAcrossScratchSizes(t *testing.T) {
+	clearTerms()
+	defer clearTerms()
+	for _, count := range []int{1, 60, 61, 62, 63, 64, 65, 256} {
+		clearTerms()
+		f := mkVar("f", fun(BOOL, BOOL))
+		x := mkVar("x", BOOL)
+		cur := x
+		for i := 0; i < count; i++ {
+			cur = app(f, cur)
+		}
+		frozen := freeze(cur, f, x)
+		clearTerms()
+		fresh := thaw(frozen)
+		if items[fresh[1]].name != "f" || items[fresh[2]].name != "x" {
+			t.Fatal("missing symbol in restored term")
+		}
+		cur = fresh[2]
+		for i := 0; i < count; i++ {
+			cur = app(fresh[1], cur)
+		}
+		if cur != fresh[0] {
+			t.Fatal("restored term changed")
+		}
+	}
+}

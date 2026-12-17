@@ -1,6 +1,6 @@
 use super::{sep_within_on, temp, Hints, Ins};
 
-fn plain(op: &str, a: &[u128]) -> Ins {
+pub(crate) fn plain(op: &str, a: &[u128]) -> Ins {
     Ins {
         op: op.into(),
         a: a.to_vec(),
@@ -10,7 +10,7 @@ fn plain(op: &str, a: &[u128]) -> Ins {
     }
 }
 
-fn jump(op: &str, to: usize) -> Ins {
+pub(crate) fn jump(op: &str, to: usize) -> Ins {
     Ins {
         to: Some(to),
         ..plain(op, &[])

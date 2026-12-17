@@ -2,11 +2,13 @@ pub fn r_assume(o: &mut [u64], h: &mut [u64]) -> (r: u32)
     ensures
         o.len() == old(o).len(),
         h.len() == old(h).len(),
-        hp(old(h)) && ti(old(o), old(h)) ==> hp(h) && hp_le(old(h), h) && mm_keep(old(h), h) && ti(o, h)
+        valid: hp(old(h)) && ti(old(o), old(h)) ==> hp(h) && hp_le(old(h), h) && mm_keep(old(h), h) && ti(o, h)
     free r, o, h
 {
-    hp_refl(h);
-    ti_ob(o, h);
+    under valid {
+        hp_refl(h);
+        ti_ob(o, h);
+    }
     let n = get(o, 9);
     if n != 1 {
         return 0;
@@ -16,44 +18,58 @@ pub fn r_assume(o: &mut [u64], h: &mut [u64]) -> (r: u32)
     if t == NONE {
         return 0;
     }
-    ti_mid(o, h, i);
-    assert t == o[53376 + i];
-    assert t < h[0];
-    mid_is(o, i, t);
-    hp_parts(h);
+    under valid {
+        ti_mid(o, h, i);
+        assert t == o[53376 + i];
+        assert t < h[0];
+        mid_is(o, i, t);
+        hp_parts(h);
+    }
     let lo = tm_loose(h, t);
     if lo != 0 {
         return 0;
     }
     let ty = tm_ty(h, t);
-    app_ty(h, t);
+    under valid {
+        app_ty(h, t);
+    }
     let bo = ty_bool(h);
-    ti_le(old(o), old(h), h);
+    under valid {
+        ti_le(old(o), old(h), h);
+    }
     if ty != bo {
         return 0;
     }
-    hp_tyv(old(h), h, ty);
-    hp_parts(h);
-    hp_cells(old(h), h, t);
-    assert bo != NONE;
-    assert tyv(h, bo) == Ty::C0(0);
-    assert h[8195 + 4 * t] == bo;
-    assert tyv(h, h[8195 + 4 * t]) == Ty::C0(0);
-    assert h[8192 + 4 * t] / 16 == 0;
+    under valid {
+        hp_tyv(old(h), h, ty);
+        hp_parts(h);
+        hp_cells(old(h), h, t);
+        assert bo != NONE;
+        assert tyv(h, bo) == Ty::C0(0);
+        assert h[8195 + 4 * t] == bo;
+        assert tyv(h, h[8195 + 4 * t]) == Ty::C0(0);
+        assert h[8192 + 4 * t] / 16 == 0;
+    }
     let hy = hy_one(o, t);
-    ti_ext(old(o), h, o);
-    assert ti(o, h);
-    ext_mid(old(o), o, i, t);
-    assert mid_is(o, i, t);
-    ti_ob(o, h);
+    under valid {
+        ti_ext(old(o), h, o);
+        assert ti(o, h);
+        ext_mid(old(o), o, i, t);
+        assert mid_is(o, i, t);
+        ti_ob(o, h);
+    }
     if hy == NONE {
         return 0;
     }
-    assert one_at(o, hy, t);
+    under valid {
+        assert one_at(o, hy, t);
+    }
     let r = th_add(o, hy, t);
     if r == 1 {
-        asm_chain(h, o, i, t, hy);
-        assert ti(o, h);
+        under valid {
+            asm_chain(h, o, i, t, hy);
+            assert ti(o, h);
+        }
         return 1;
     }
     return 0;

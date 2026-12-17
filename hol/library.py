@@ -306,8 +306,11 @@ def build_environment(source, fast):
     env.setdefault("PEL_JOBS", "2")
     if "PEL_OPT" in source:
         mode = source["PEL_OPT"]
-        require(mode in ("basic", "flow", "integer", "loop", "inline", "packed", "stores", "ranges", "bulk", "copies", "registers", "values", "0"), f"unknown library optimization mode {mode!r}")
+        require(mode in ("basic", "flow", "integer", "loop", "inline", "packed", "stores", "ranges", "bulk", "copies", "registers", "values", "lean", "guided", "0"), f"unknown library optimization mode {mode!r}")
         env["PEL_OPT"] = mode
+        if mode == "guided" and "PEL_FACTS" in source:
+            require(source["PEL_FACTS"] in ("0", "1", "memory", "scalar", "lanes", "select", "exports", "forward", "transfer", "auto", "equation"), "unknown PEL_FACTS")
+            env["PEL_FACTS"] = source["PEL_FACTS"]
     if fast:
         env["PEL_FAST"] = "1"
     return env

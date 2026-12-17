@@ -1,0 +1,20 @@
+{
+  "name": "conversions",
+  "version": "1.0.0",
+  "exports": [
+    "extend8",
+    "extend16",
+    "bits8",
+    "bits16",
+    "low8",
+    "low16",
+    "plus8",
+    "minus16",
+    "next8",
+    "prev16",
+    "checked8",
+    "checked16",
+    "bump8",
+    "bump16"
+  ]
+}

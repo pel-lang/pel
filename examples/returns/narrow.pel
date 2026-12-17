@@ -1,0 +1,6 @@
+pub fn narrow(x: usize) -> (r: usize)
+    ensures r == x % 256, r < 256
+{
+    let result = reduce(x);
+    return result % 256;
+}

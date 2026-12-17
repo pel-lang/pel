@@ -1,0 +1,10 @@
+pub fn equal(x: usize, y: usize) -> (r: usize)
+    requires y < 256
+    ensures x == y ==> r == x % 256,
+            x != y ==> r == 0
+{
+    if x == y {
+        return x % 256;
+    }
+    return 0;
+}

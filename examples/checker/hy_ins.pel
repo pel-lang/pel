@@ -1,37 +1,49 @@
 pub fn hy_ins(o: &mut [u64], p: u32, t: u32) -> (r: u32)
     ensures
         o.len() == old(o).len(),
-        ob(old(o)) && okn(old(o), p) ==>
+        valid: ob(old(o)) && okn(old(o), p) ==>
             hy_ext(old(o), o) && (r != NONE ==> p != NONE && t != NONE && hy_ok(o, r) && hy_sub(o, p, r) && has(o, r, o[r], t))
     free r, o
 {
-    ob(o);
-    okn(o, p);
-    ext_refl(o);
+    under valid {
+        ob(o);
+        okn(o, p);
+        ext_refl(o);
+    }
     if p == NONE {
         return NONE;
     }
     if t == NONE {
         return NONE;
     }
-    sub_refl(o, p);
+    under valid {
+        sub_refl(o, p);
+    }
     let hs = hy_has(o, p, t);
     if hs == 1 {
         return p;
     }
-    hy_ok(o, p);
+    under valid {
+        hy_ok(o, p);
+    }
     let top = get(o, 5);
-    assert top == o[5];
-    mg_pre(o, p, p, top);
-    assert mg_pre(o, p, p, top);
+    under valid {
+        assert top == o[5];
+        mg_pre(o, p, p, top);
+        assert mg_pre(o, p, p, top);
+    }
     let k = hy_fill(o, p, t, top);
-    fl_ext(old(o), o, p, top, old(o)[p], k, t, 1);
-    assert hy_ext(old(o), o);
+    under valid {
+        fl_ext(old(o), o, p, top, old(o)[p], k, t, 1);
+        assert hy_ext(old(o), o);
+    }
     let r = hy_close(o, top, k);
     if r == NONE {
         return NONE;
     }
-    fi_chain(old(o), o, p, top, k, t);
-    assert hy_ok(o, top);
+    under valid {
+        fi_chain(old(o), o, p, top, k, t);
+        assert hy_ok(o, top);
+    }
     return r;
 }

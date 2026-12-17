@@ -2,11 +2,13 @@ pub fn r_abs(o: &mut [u64], h: &mut [u64]) -> (r: u32)
     ensures
         o.len() == old(o).len(),
         h.len() == old(h).len(),
-        hp(old(h)) && mm_low(old(h)) && ti(old(o), old(h)) ==> hp(h) && hp_le(old(h), h) && mm_low(h) && ti(o, h)
+        valid: hp(old(h)) && mm_low(old(h)) && ti(old(o), old(h)) ==> hp(h) && hp_le(old(h), h) && mm_low(h) && ti(o, h)
     free r, o, h
 {
-    hp_refl(h);
-    ti_ob(o, h);
+    under valid {
+        hp_refl(h);
+        ti_ob(o, h);
+    }
     let n = get(o, 9);
     if n != 2 {
         return 0;
@@ -16,63 +18,81 @@ pub fn r_abs(o: &mut [u64], h: &mut [u64]) -> (r: u32)
     if x == NONE {
         return 0;
     }
-    ti_mid(o, h, ix);
-    assert x == o[53376 + ix];
-    assert x < h[0];
+    under valid {
+        ti_mid(o, h, ix);
+        assert x == o[53376 + ix];
+        assert x < h[0];
+    }
     let i = arg(o, 1);
     let ok = th_ok(o, i);
     if ok == 0 {
         return 0;
     }
-    assert i < o[4];
-    ti_row(o, h, i);
-    hp_parts(h);
+    under valid {
+        assert i < o[4];
+        ti_row(o, h, i);
+        hp_parts(h);
+    }
     let kx = tm_kind(h, x);
     if kx != 1 {
         return 0;
     }
     let hy = th_h(o, i);
     let c = th_c(o, i);
-    assert hy == o[69760 + 2 * i];
-    assert c == o[69761 + 2 * i];
-    assert c < h[0];
-    assert hy_ok(o, hy);
-    thm_is(o, i, hy, c);
-    assert thm_is(o, i, hy, c);
+    under valid {
+        assert hy == o[69760 + 2 * i];
+        assert c == o[69761 + 2 * i];
+        assert c < h[0];
+        assert hy_ok(o, hy);
+        thm_is(o, i, hy, c);
+        assert thm_is(o, i, hy, c);
+    }
     let a = eq_l(h, c);
     if a == NONE {
         return 0;
     }
-    assert eqn_row(h, c);
-    eq_shape(h, c);
+    under valid {
+        assert eqn_row(h, c);
+        eq_shape(h, c);
+    }
     let b = tm_b(h, c);
-    assert a < h[0];
-    assert b < h[0];
+    under valid {
+        assert a < h[0];
+        assert b < h[0];
+    }
     let occ = ab_chk(o, h, x, hy);
-    ti_le(old(o), old(h), h);
+    under valid {
+        ti_le(old(o), old(h), h);
+    }
     if occ != 0 {
         return 0;
     }
-    assert nol(o, h, hy, x);
-    hp_cells(old(h), h, x);
-    hp_tmv(old(h), h, x);
-    hp_tmv(old(h), h, a);
-    hp_tmv(old(h), h, b);
-    assert x < h[0];
-    assert h[8192 + 4 * x] % 8 == 1;
-    assert a < h[0];
-    assert b < h[0];
+    under valid {
+        assert nol(o, h, hy, x);
+        hp_cells(old(h), h, x);
+        hp_tmv(old(h), h, x);
+        hp_tmv(old(h), h, a);
+        hp_tmv(old(h), h, b);
+        assert x < h[0];
+        assert h[8192 + 4 * x] % 8 == 1;
+        assert a < h[0];
+        assert b < h[0];
+    }
     let e = ab_eq(h, x, a, b);
-    hp_chain(old(h), h);
-    assert hp_le(old(h), h);
-    ti_le(old(o), old(h), h);
-    nol_chain(o, h, hy, x);
-    assert nol(o, h, hy, x);
+    under valid {
+        hp_chain(old(h), h);
+        assert hp_le(old(h), h);
+        ti_le(old(o), old(h), h);
+        nol_chain(o, h, hy, x);
+        assert nol(o, h, hy, x);
+    }
     let r = th_add(o, hy, e);
     if r == 1 {
-        assert e != NONE;
-        assert abq(h, e, x, a, b);
-        abs_ok(old(o), old(h), o, h, ix, x, i, hy, c, a, b, e);
+        under valid {
+            assert e != NONE;
+            assert abq(h, e, x, a, b);
+            abs_ok(old(o), old(h), o, h, ix, x, i, hy, c, a, b, e);
+        }
         return 1;
     }
     return 0;

@@ -1,30 +1,38 @@
 pub fn ts_two(h: &mut [u64], t: u32, ta: u32, tb: u32, a: u32, b: u32) -> (r: u32)
     ensures
         h.len() == old(h).len(),
-        es(old(h)) && c2v(old(h), t, old(h)[17 + 4 * t], ta, tb) && sb(old(h), a, ta) && sb(old(h), b, tb) ==>
+        valid: es(old(h)) && c2v(old(h), t, old(h)[17 + 4 * t], ta, tb) && sb(old(h), a, ta) && sb(old(h), b, tb) ==>
             es(h) && ex(old(h), h) && mm_keep(old(h), h) && (r != NONE ==> sb(h, r, t))
     free r, h
 {
-    ex_refl(h);
-    keep_refl(h);
-    es_parts(h);
-    sb(h, a, ta);
-    sb(h, b, tb);
-    c2v(h, t, h[17 + 4 * t], ta, tb);
+    under valid {
+        ex_refl(h);
+        keep_refl(h);
+        es_parts(h);
+        sb(h, a, ta);
+        sb(h, b, tb);
+        c2v(h, t, h[17 + 4 * t], ta, tb);
+    }
     let name = ty_name(h, t);
-    assert c2v(h, t, name, ta, tb);
+    under valid {
+        assert c2v(h, t, name, ta, tb);
+    }
     let r = ty_con(h, name, 2, a, b);
-    ex_mk(old(h), h);
-    es_keep(old(h), h);
+    under valid {
+        ex_mk(old(h), h);
+        es_keep(old(h), h);
+    }
     if r == NONE {
         return NONE;
     }
-    c2_now(old(h), h, r, name, a, b);
-    assert c2v(h, r, name, a, b);
-    sb_keep(h, a, ta, old(h));
-    sb_keep(h, b, tb, old(h));
-    c2_keep(h, t, name, ta, tb, old(h));
-    assert c2v(h, t, name, ta, tb);
-    sb_two(h, r, t, name, ta, tb, a, b);
+    under valid {
+        c2_now(old(h), h, r, name, a, b);
+        assert c2v(h, r, name, a, b);
+        sb_keep(h, a, ta, old(h));
+        sb_keep(h, b, tb, old(h));
+        c2_keep(h, t, name, ta, tb, old(h));
+        assert c2v(h, t, name, ta, tb);
+        sb_two(h, r, t, name, ta, tb, a, b);
+    }
     return r;
 }

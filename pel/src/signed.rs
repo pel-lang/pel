@@ -59,6 +59,60 @@ fn no<T>(line: u32, reason: &str) -> Res<T> {
     Err(format!("line {line}: {reason}"))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Narrow {
+    Byte,
+    Half,
+}
+
+impl Narrow {
+    fn named(name: &str) -> Option<Self> {
+        match name {
+            "i8" => Some(Self::Byte),
+            "i16" => Some(Self::Half),
+            _ => None,
+        }
+    }
+
+    fn fields(self) -> (&'static str, &'static str, i128) {
+        match self {
+            Self::Byte => ("i8", "u8", 128),
+            Self::Half => ("i16", "u16", 32768),
+        }
+    }
+
+    fn encode(self, x: Expr, spec: bool) -> Expr {
+        let line = x.line;
+        let (_, unsigned, half) = self.fields();
+        let bits = cast(cast(x, unsigned), "usize");
+        let shifted = cast(bin("+", bits, num(line, half)), unsigned);
+        let value = bin("+", cast(shifted, "usize"), num(line, BIAS - half));
+        if spec { value } else { cast(value, "u32!") }
+    }
+
+    fn inferred(e: &Expr, widths: &HashMap<String, Self>) -> Option<Self> {
+        match &e.kind {
+            E::Var(n) | E::Old(n) => widths.get(n).copied(),
+            E::Cast(_, ty) => Self::named(ty),
+            E::If(_, a, b) => {
+                let width = Self::inferred(a, widths)?;
+                (Self::inferred(b, widths) == Some(width)).then_some(width)
+            }
+            _ => None,
+        }
+    }
+
+    fn fit(self, value: Expr) -> Expr {
+        let (_, _, half) = self.fields();
+        let line = value.line;
+        bin("&&", bin("<=", num(line, BIAS - half), value.clone()), bin("<", value, num(line, BIAS + half)))
+    }
+}
+
+fn narrow(t: &Type) -> bool {
+    matches!(t, Type::Name(n, _) if Narrow::named(n).is_some())
+}
+
 fn scalar(t: &Type) -> bool {
     matches!(t, Type::Name(n, None) if n == "i32")
 }
@@ -83,6 +137,13 @@ pub(crate) fn note(items: &[Item]) -> Res<()> {
                 Item::Spec(d) => (&d.name, d.line, &d.params, d.result == "i32"),
                 _ => continue,
             };
+            if args.iter().any(|(_,t)| narrow(t)) || match item {
+                Item::Fn(f) => f.result.as_ref().is_some_and(|(_,t)| narrow(t)),
+                Item::Spec(d) => Narrow::named(&d.result).is_some(),
+                _ => false,
+            } {
+                return no(line,"i8 and i16 are local values, use i32 or unsigned bits at a function boundary");
+            }
             let sig = Signature {
                 args: args.iter().map(|(_, t)| scalar(t)).collect(),
                 returns,
@@ -200,7 +261,7 @@ impl Pass<'_> {
         match &e.kind {
             E::Var(x) | E::Old(x) => env.contains(x),
             E::Call(f, _) => self.signatures.get(f).is_some_and(|s| s.returns),
-            E::Cast(_, t) => t == "i32",
+            E::Cast(_, t) => t == "i32" || Narrow::named(t).is_some(),
             E::Neg(a) => literal(a).is_some() || self.signed(a, env),
             E::Bin("+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" | ">>" | "<<", a, b) => {
                 self.signed(a, env) || self.signed(b, env)
@@ -297,6 +358,15 @@ impl Pass<'_> {
         }
     }
 
+    fn low_source(&mut self, e: &Expr, env: &Env) -> Res<Expr> {
+        if let E::Var(n) | E::Old(n) = &e.kind {
+            if env.contains(n) && (self.wire.contains(n) || self.result.as_ref() == Some(n)) {
+                return Ok(if self.spec { cast(e.clone(), "u32") } else { e.clone() });
+            }
+        }
+        self.expr(e, env, self.signed(e, env))
+    }
+
     fn expr(&mut self, e: &Expr, env: &Env, want: bool) -> Res<Expr> {
         let line = e.line;
         let make = |kind| Expr { line, kind };
@@ -318,6 +388,10 @@ impl Pass<'_> {
                 return Ok(if self.spec { v } else { cast(v, "u32!") });
             }
             if let E::Cast(src, ty) = &e.kind {
+                if let Some(width) = Narrow::named(ty) {
+                    let bits = self.low_source(src, env)?;
+                    return Ok(width.encode(bits, self.spec));
+                }
                 if ty == "i32" {
                     if self.signed(src, env) {
                         return self.expr(src, env, true);
@@ -355,8 +429,14 @@ impl Pass<'_> {
         Ok(match &e.kind {
             E::Num(_) | E::Bool(_) | E::Var(_) | E::Old(_) => e.clone(),
             E::Cast(a, t) if self.signed(a, env) => {
+                if matches!(t.as_str(), "u8" | "u16") {
+                    return Ok(cast(self.low_source(a, env)?, t));
+                }
                 if t != "u32" {
                     return no(line, "use `as u32` for the two's complement bits of an i32");
+                }
+                if !self.spec && matches!(&a.kind, E::Var(n) if self.wire.contains(n) && env.contains(n)) {
+                    return Ok(cast((**a).clone(), "u32"));
                 }
                 rotate(self.expr(a, env, true)?)
             }
@@ -442,25 +522,55 @@ impl Pass<'_> {
         .expr(e, env, false)
     }
 
-    fn block(&mut self, body: &mut Vec<Stmt>, mut env: Env, out: bool) -> Res<()> {
+    fn block(&mut self, body: &mut Vec<Stmt>, mut env: Env, mut widths: HashMap<String, Narrow>, out: bool) -> Res<()> {
+        let outer = self.wire.clone();
         for mut stmt in std::mem::take(body) {
             let line = stmt.line;
+            let mut post = None;
             match &mut stmt.kind {
-                S::Let(_, name, ty, value) => {
+                S::Let(mutable, name, ty, value) => {
+                    let target = match ty {
+                        Some(t) => Narrow::named(t),
+                        None => Narrow::inferred(value, &widths),
+                    };
+                    if let Some(w) = target {
+                        if Narrow::inferred(value, &widths) != target {
+                            post = Some((name.clone(), w));
+                        }
+                        widths.insert(name.clone(), w);
+                    } else {
+                        widths.remove(name);
+                    }
                     let signed = ty
                         .as_ref()
-                        .map_or_else(|| self.signed(value, &env), |t| t == "i32");
-                    *value = self.expr(value, &env, signed)?;
-                    if signed {
-                        if ty.is_some() {
-                            *ty = Some("u32".to_string());
-                        }
+                        .map_or_else(|| self.signed(value, &env), |t| t == "i32" || target.is_some());
+                    if signed && !*mutable
+                        && matches!(&value.kind, E::Var(n) if self.wire.contains(n) && env.contains(n))
+                        && std::env::var("PEL_OPT").as_deref() == Ok("guided")
+                    {
+                        *ty = Some("usize".into());
+                        self.wire.insert(name.clone());
                         env.insert(name.clone());
                     } else {
-                        env.remove(name);
+                        *value = self.expr(value, &env, signed)?;
+                        if signed {
+                            if ty.is_some() {
+                                *ty = Some("u32".to_string());
+                            }
+                            env.insert(name.clone());
+                        } else {
+                            env.remove(name);
+                        }
                     }
                 }
-                S::Assign(name, value) => *value = self.expr(value, &env, env.contains(name))?,
+                S::Assign(name, value) => {
+                    if let Some(&w) = widths.get(name) {
+                        if Narrow::inferred(value, &widths) != Some(w) {
+                            post = Some((name.clone(), w));
+                        }
+                    }
+                    *value = self.expr(value, &env, env.contains(name))?;
+                }
                 S::Store(_, index, value) => {
                     *index = self.expr(index, &env, false)?;
                     *value = self.expr(value, &env, false)?;
@@ -477,8 +587,8 @@ impl Pass<'_> {
                 S::If(test, a, b) => {
                     *test = self.expr(test, &env, false)?;
                     let checks = std::mem::take(&mut self.checks);
-                    self.block(a, env.clone(), out)?;
-                    self.block(b, env.clone(), out)?;
+                    self.block(a, env.clone(), widths.clone(), out)?;
+                    self.block(b, env.clone(), widths.clone(), out)?;
                     self.checks = checks;
                 }
                 S::While(test, inv, measure, block) => {
@@ -488,10 +598,11 @@ impl Pass<'_> {
                     *measure = self.fact(measure, &env)?;
                     *test = self.expr(test, &env, false)?;
                     inv.append(&mut self.checks);
-                    self.block(block, env.clone(), out)?;
+                    self.block(block, env.clone(), widths.clone(), out)?;
                 }
                 S::Assert(e) => *e = self.fact(e, &env)?,
                 S::Array(name, ..) => {
+                    widths.remove(name);
                     env.remove(name);
                 }
                 S::Match(..) => return no(line, "i32 does not support matching yet"),
@@ -502,7 +613,13 @@ impl Pass<'_> {
                 kind: S::Assert(e),
             }));
             body.push(stmt);
+            if let Some((name, width)) = post {
+                self.origins.push((line, crate::syntax::Check::SignedFit(width.fields().0)));
+                let value = self.expr(&Expr { line, kind: E::Var(name) }, &env, true)?;
+                body.push(Stmt { line, kind: S::Assert(width.fit(value)) });
+            }
         }
+        self.wire = outer;
         Ok(())
     }
 
@@ -565,9 +682,9 @@ impl Pass<'_> {
         }
         self.result = None;
         if let Some(body) = &mut f.body {
-            self.block(body, env, returns)?;
+            self.block(body, env, HashMap::new(), returns)?;
         }
-        f.checks = std::mem::take(&mut self.origins);
+        f.checks.append(&mut self.origins);
         self.wire.clear();
         self.entry = false;
         Ok(())

@@ -1,0 +1,9 @@
+pub fn nonzero(x: usize, y: usize) -> (r: usize)
+    requires 1 <= y
+    ensures y != 0 ==> r == x / y, y == 0 ==> r == 0
+{
+    if y == 0 {
+        return 0;
+    }
+    return x / y;
+}

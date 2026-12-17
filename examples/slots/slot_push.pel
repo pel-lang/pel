@@ -1,0 +1,14 @@
+pub fn slot_push<T>(s: &mut [u8], n: usize, value: &[u8]) -> (r: usize)
+    requires n * T::size() <= s.len(), value.len() == T::size()
+    ensures
+        n * T::size() + T::size() <= s.len() ==> r == n + 1,
+        n * T::size() + T::size() > s.len() ==> r == n,
+        forall j in n * T::size()..r * T::size(): s[j] == value[j - n * T::size()],
+        forall j in 0..s.len(): j < n * T::size() || j >= r * T::size() ==> s[j] == old(s)[j]
+{
+    let start = n * T::size();
+    with mut b = s.buffer(start, s.len()) {
+        if b.try_extend(value) { return n + 1; }
+        return n;
+    } else { return n; }
+}

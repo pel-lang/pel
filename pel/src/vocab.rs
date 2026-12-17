@@ -64,6 +64,24 @@ fn dependencies(files: &[File], texts: &HashMap<String, (String, String)>) -> Ve
     needs
 }
 
+fn theory_names(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|token| token.starts_with("lemma_") || token.starts_with("spec_"))
+}
+
+pub(crate) fn independent(text: &str) -> bool {
+    theory_names(text).next().is_none()
+}
+
+#[cfg(test)]
+#[test]
+fn public_definition_dependencies() {
+    assert!(independent("pel_sum_spec_def pel_sum_spec_grows"));
+    for text in ["(spec_size a)", "(lemma_arith)", "x=spec_n__pel_u32 y", "[lemma_t1_def]"] {
+        assert!(!independent(text));
+    }
+}
+
 pub(crate) struct Imports {
     pub paths: Vec<Vec<usize>>,
     pub levels: Vec<Vec<usize>>,
@@ -77,10 +95,7 @@ pub(crate) fn imports(files: &[File], theories: &[String], selected: &[usize]) -
     let mut declarations = std::collections::BTreeSet::new();
     for (i, &file) in selected.iter().enumerate() {
         let mut direct = declarations.clone();
-        for token in theories[file].split(|c: char| !(c.is_alphanumeric() || c == '_')) {
-            if !token.starts_with("lemma_") && !token.starts_with("spec_") {
-                continue;
-            }
+        for token in theory_names(&theories[file]) {
             let mut name = token;
             while let Some((stem, _)) = name.rsplit_once('_') {
                 if let Some(&provider) = symbols.get(name) {

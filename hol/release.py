@@ -428,7 +428,7 @@ def compose_results(system, logs):
                 cmd.get("rejection") for cmd in system["commands"] if cmd["name"] == "replay"}
             and {"wrong entry combined_entry_face.thy", "wrong entry program.thy"} <= {
                 cmd["name"] for cmd in system["commands"]
-                if cmd.get("rejection") == "combined_entry: no such function in the source"}
+                if cmd.get("rejection") == "combined_entry: implementation contract differs from main"}
             and edits["changed"].keys() == {"arm64-function"}
             and re.fullmatch("[0-9a-f]{64}", edits["changed"]["arm64-function"])
             and edits["changed"] not in (edits["loop"], edits["inlined"])
@@ -923,7 +923,7 @@ def batch_results(system, logs):
     require(isinstance(sibling, dict), "missing sibling buffer verification")
     ops = ("prefix", "suffix", "on_failure")
     result["sibling"] = owned_library_results(dict(system, sibling=sibling), logs, "sibling", ops,
-                                                2180, 16384, {}, "append_", set(), set(), False)
+                                                2180, 16384, {}, "append_", set(), set(), False, phase="batch")
     check = runpy.run_path(str(ROOT / "hol/loopbudget.py"))["check_replay"]
     check("sibling operations", sibling["independent"], "all")
     return append_results(system, "batch", "buf_join", "gather", "gather64", result, entry="join8")
@@ -1004,11 +1004,11 @@ def append_results(system, label, routine, paired, companion, result, entry="app
 
 
 def owned_library_results(system, logs, label, operations, translations, c_cases, errors, prefix, local, guarded, steps,
-                          routines=None, copy="copy_from"):
+                          routines=None, copy="copy_from", phase=None):
     r = system[label]
     policy = ROOT / "hol/clients" / (label + ".policy")
     entries = json.loads(policy.read_bytes())["exports"]
-    receivers = [(i, h) for i, h in enumerate(system["linux_receivers"]) if h["name"] == label]
+    receivers = [(i, h) for i, h in enumerate(system["linux_receivers"]) if h["name"] == label and h.get("phase") == (phase or label)]
     names = {f"{label}_{op}{width}" for op in operations for width in (8, 64)}
     require(len(receivers) == 1 and r["policy_sha256"] == sha(policy)
             and names == r["functions"].keys() == r["exports"].keys() == entries.keys()
@@ -1128,7 +1128,7 @@ def owned_results(system, logs, label, operations, translations, c_cases, errors
 
 def systems_result(system, logs):
     phases = ["library", "registers", "portability", "conversions", "signed", "loops", "buffers", "wordbuf", "slices",
-              "paired", "packet", "ownership", "abstraction", "streams", "packages", "modules", "storage", "actors", "services", "files", "loans", "allocations", "generics", "owners", "layouts", "readers", "regions", "calls", "atomics", "codegen", "integer", "loop", "compose", "packed", "stores", "ranges", "bulk", "resize", "vector", "sequence", "reserve", "batch", "within", "homes", "handoff", "fields", "arenas", "vectors", "vecuse", "partitions", "units", "windows", "nested", "variants"]
+              "paired", "packet", "ownership", "abstraction", "streams", "packages", "modules", "storage", "actors", "services", "files", "loans", "allocations", "generics", "owners", "layouts", "readers", "regions", "calls", "atomics", "codegen", "integer", "loop", "compose", "packed", "stores", "ranges", "bulk", "resize", "vector", "sequence", "reserve", "batch", "within", "homes", "handoff", "fields", "arenas", "vectors", "vecuse", "partitions", "units", "windows", "nested", "variants", "lean", "guidance", "spans", "mutable", "lanes", "returns", "slots", "remap", "narrow", "samples", "decisions", "forwarding", "transfers", "grouped", "equations"]
     require(all(f"Passed {name} in " in logs and name in system for name in phases), "incomplete systems phases")
     reports = system["linux_receivers"]
     cases = set(system["linux"])
@@ -1143,6 +1143,17 @@ def systems_result(system, logs):
             and "pel_main_unique_s" in loans["proofs"]["swap"]["checked_theorems"]
             and sum(c.get("rejection", "").endswith("bounds of p") for c in system["commands"]
                     if c["name"].startswith("build cache_")) == 2, "incomplete slice borrow checks")
+    require(set(loans["assertions"]["code"]) == {"branch", "nested", "loop", "named"}
+            and all(re.fullmatch("[0-9a-f]{64}", h) for h in loans["assertions"]["code"].values())
+            and re.fullmatch(r"checked: ([1-9][0-9]* traces, [1-9][0-9]* inferences, [1-9][0-9]* bytes) by check\.go; \1 by check\.py; unchecked: 0",
+                             loans["assertions"]["independent"])
+            and sorted(c["name"] for c in system["commands"] if c.get("rejection") == "this is asserted here and does not follow")
+            == ["build guarded_branch"] * 2 + ["build guarded_loop"] + ["build guarded_named"] * 4 + ["build guarded_nested"]
+            and loans["assertions"]["code"]["named"] == loans["assertions"]["code"]["branch"]
+            and sorted(c["rejection"] for c in system["commands"] if c["name"] == "build guarded_named"
+                       and c.get("rejection") and c["rejection"] != "this is asserted here and does not follow")
+            == ["needs a condition on entry values"] * 2 + ["under accepts only assertions", "under needs a named implication"],
+            "incomplete guarded assertion checks")
     arena = system["allocations"]
     require(len(arena["linked"]) == 8 and arena["c_triples"] == 42768 and arena["rust_cases"] == 65536
             and arena["rejected_translations"] >= 600 and len(arena["valid"]) >= 4
@@ -1351,6 +1362,21 @@ def systems_result(system, logs):
     units = runpy.run_path(str(ROOT / "hol/unitcheck.py"))["release_units"](ROOT, system, logs)
     windows = runpy.run_path(str(ROOT / "hol/readcheck.py"))["release_windows"](ROOT, system, logs)
     nested = runpy.run_path(str(ROOT / "hol/nestedcheck.py"))["release_nested"](ROOT, system, logs)
+    lean = runpy.run_path(str(ROOT / "hol/leancheck.py"))["release_lean"](ROOT, system, logs)
+    guidance = runpy.run_path(str(ROOT / "hol/guidancecheck.py"))["release_guidance"](ROOT, system, logs)
+    spans = runpy.run_path(str(ROOT / "hol/windowcheck.py"))["release_spans"](ROOT, system, logs)
+    mutable = runpy.run_path(str(ROOT / "hol/mutablecheck.py"))["release_mutable"](ROOT, system, logs)
+    remap = runpy.run_path(str(ROOT / "hol/mapcheck.py"))["release_remap"](ROOT, system, logs)
+    narrow = runpy.run_path(str(ROOT / "hol/conversioncheck.py"))["release_conversions"](ROOT, system, logs)
+    forwarding = runpy.run_path(str(ROOT / "hol/forwardcheck.py"))["release_forwarding"](ROOT, system, logs)
+    grouped = runpy.run_path(str(ROOT / "hol/groupcheck.py"))["release_grouped"](ROOT, system, logs)
+    equations = runpy.run_path(str(ROOT / "hol/equationcheck.py"))["release_equations"](ROOT, system, logs)
+    transfers = runpy.run_path(str(ROOT / "hol/transfercheck.py"))["release_transfers"](ROOT, system, logs)
+    decisions = runpy.run_path(str(ROOT / "hol/decisioncheck.py"))["release_decisions"](ROOT, system, logs)
+    samples = runpy.run_path(str(ROOT / "hol/samplecheck.py"))["release_samples"](ROOT, system, logs)
+    slots = runpy.run_path(str(ROOT / "hol/slotcheck.py"))["release_slots"](ROOT, system, logs)
+    return_facts = runpy.run_path(str(ROOT / "hol/returncheck.py"))["release_returns"](ROOT, system, logs)
+    scans = runpy.run_path(str(ROOT / "hol/lanecheck.py"))["release_lanes"](ROOT, system, logs)
     variants = runpy.run_path(str(ROOT / "hol/variantcheck.py"))["release_variants"](ROOT, system, logs)
     readers = system["readers"]
     entry = {"program_contract", "program_sized", "program_traces", "linux_made", "linux_sized",
@@ -1426,7 +1452,7 @@ def systems_result(system, logs):
                 roundtrip_bytes=modules["bytes_per_stream"], file_executions=file["executions"], file_proofs=disk["proofs"],
                 file_inferences=disk["inference_steps"], file_byte_cuts=file["byte_cuts"],
                 calls=calls, regions=regions, atomics=atomics, codegen=codegen, integer=integer, loop=loops_checked, compose=composed, packed=packed_reads,
-                stores=packed_writes, ranges=ranges, bulk=bulk, resize=resized, vector=vector, sequence=sequence, reserve=reserve, batch=batch, within=within, homes=homes, handoff=handoff, fields=fields, arenas=arenas, vectors=vectors, units=units, partitions=partitions, windows=windows, nested=nested, variants=variants,
+                stores=packed_writes, ranges=ranges, bulk=bulk, resize=resized, vector=vector, sequence=sequence, reserve=reserve, batch=batch, within=within, homes=homes, handoff=handoff, fields=fields, arenas=arenas, vectors=vectors, units=units, partitions=partitions, windows=windows, nested=nested, variants=variants, lean=lean, guidance=guidance, spans=spans, mutable=mutable, lanes=scans, returns=return_facts, slots=slots, remap=remap, narrow=narrow, samples=samples, decisions=decisions, forwarding=forwarding, transfers=transfers, grouped=grouped, equations=equations,
                 stream_executions=readers["executions"], rejected_stream_translations=readers["translations"],
                 exports=exports, linked=linked, rejection_checks=sum("rejection" in r for r in system["commands"]),
                 recovery_cuts=system["storage"]["interruption_points"],

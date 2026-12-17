@@ -16,6 +16,20 @@ class Variants(unittest.TestCase):
     def check(self, report):
         return checks["release_variants"](ROOT, report, report["receiver_log"])
 
+    def test_receiver_belongs_to_phase(self):
+        data = copy.deepcopy(self.report)
+        guests = data["linux_receivers"]
+        own = next(r for r in guests if r["phase"] == "variants" and r["name"] == "variants")
+        guests.extend(dict(own, phase=phase) for phase in ("lean", "spans", "mutable"))
+        self.check(data)
+        guests.append(dict(own))
+        with self.assertRaises(ValueError):
+            self.check(data)
+        guests.pop()
+        own["phase"] = "spans"
+        with self.assertRaises(ValueError):
+            self.check(data)
+
     def test_coverage(self):
         row = self.check(self.report)
         self.assertEqual((row["exports"], row["layouts"], row["linked"]), (6, 28, 4))

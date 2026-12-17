@@ -103,8 +103,8 @@ fn emit(tree: &Tree, sense: bool, to: usize, skip: usize, code: &mut [Ins], gone
     }
 }
 
-fn flagged(code: &[Ins]) -> Vec<bool> {
-    let reads = |ins: &Ins| free(ins) && matches!(ins.op.as_str(), "Beq" | "Bne" | "Blo" | "Bhs" | "CsetEq" | "CsetLo" | "Csel" | "Cmpsel");
+pub(super) fn flagged(code: &[Ins]) -> Vec<bool> {
+    let reads = |ins: &Ins| free(ins) && matches!(ins.op.as_str(), "Beq" | "Bne" | "Blo" | "Bhs" | "CsetEq" | "CsetLo" | "Csel" | "Csinc" | "Cmpsel");
     let mut before = vec![false; code.len() + 1];
     let mut after = vec![false; code.len()];
     loop {

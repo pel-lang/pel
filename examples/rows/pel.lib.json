@@ -1,0 +1,19 @@
+{
+  "name": "rows",
+  "version": "1.0.0",
+  "dependencies": [
+    {
+      "name": "slots",
+      "version": "1.0.0",
+      "path": "../slots"
+    }
+  ],
+  "exports": [
+    "push16",
+    "get16",
+    "set16",
+    "push32",
+    "get32",
+    "set32"
+  ]
+}

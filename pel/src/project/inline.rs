@@ -2,6 +2,9 @@ use super::{public, Unit};
 use crate::syntax::{Expr, ExprKind, FnDef, Item, Stmt, StmtKind, Type};
 use std::collections::HashMap;
 
+mod equation;
+mod transfer;
+
 pub(super) const NAME: &str = "combined_entry";
 const MAX_OPS: usize = 24;
 const MAX_CALLS: usize = 16;
@@ -27,7 +30,7 @@ fn scalar(t: &Type) -> bool {
     matches!(t, Type::Name(name, None) if name == "usize")
 }
 
-fn ordinary(f: &FnDef) -> bool {
+fn ordinary(f: &FnDef, verified_body: bool) -> bool {
     f.public
         && !f.ghost
         && (!f.trusted || f.body.is_none())
@@ -40,13 +43,13 @@ fn ordinary(f: &FnDef) -> bool {
         && f.stack.is_none()
         && f.measure.is_none()
         && f.within.is_none()
-        && f.checks.is_empty()
+        && (verified_body || f.checks.is_empty())
         && f.uses.is_empty()
         && f.params.len() <= 8
 }
 
 fn eligible(f: &FnDef) -> bool {
-    ordinary(f)
+    ordinary(f, false)
         && f.params.iter().all(|(_, ty)| scalar(ty))
         && f.result.as_ref().is_some_and(|(_, ty)| scalar(ty))
 }
@@ -194,24 +197,17 @@ fn forwards(f: &FnDef, target: &FnDef, narrow: bool) -> Option<()> {
         .then_some(())
 }
 
-fn byte_face(unit: &Unit) -> Option<(String, String)> {
+fn byte_face(unit: &Unit, reorder: bool) -> Option<(String, String)> {
     let mut face = unit.face.clone();
     let [Item::Fn(f)] = &mut face[..] else {
         return None;
     };
-    let (name, ty) = f.params.last_mut()?;
-    let ExprKind::Bin("<", a, limit) = &f.requires.first()?.kind else {
-        return None;
-    };
-    if !matches!(&a.kind, ExprKind::Var(x) if x == name)
-        || !matches!(&limit.kind, ExprKind::Num(256))
-        || !matches!(ty, Type::Name(src, None) if matches!(src.as_str(), "usize" | "u64"))
-        || f.requires.len() < 2
-    {
+    let at = crate::modular::byte_guard(f)?;
+    if !reorder && at != 0 {
         return None;
     }
-    f.requires.remove(0);
-    *ty = Type::Name("u8".into(), None);
+    f.requires.remove(at);
+    f.params.last_mut()?.1 = Type::Name("u8".into(), None);
     let item = crate::modular::interface(&face, &[]).ok()?;
     let layout = crate::modular::shape(&face, &item).ok()?;
     Some((item, layout))
@@ -233,25 +229,63 @@ pub(super) fn candidate<'a>(
     graph: &HashMap<&str, crate::modular::Component>,
     narrow: bool,
 ) -> Option<&'a str> {
-    let [leaf, main] = units else {
+    let [leaf, _] = units else { return None };
+    if !leaf.calls.is_empty() || graph.get(leaf.name.as_str())?.frame.is_some() {
         return None;
-    };
-    if main.name != "main"
-        || main.calls.as_slice() != [leaf.name.as_str()]
-        || !leaf.calls.is_empty()
-        || graph.get(leaf.name.as_str())?.frame.is_some()
+    }
+    same_entry(units, faces, shapes, graph, narrow, false)
+}
+
+pub(super) fn framed<'a>(
+    units: &'a [Unit],
+    faces: &[String],
+    shapes: &[String],
+    graph: &HashMap<&str, crate::modular::Component>,
+) -> Option<&'a str> {
+    if graph.len() != units.len()
+        || units.iter().any(|u| {
+            !concrete(u)
+                || graph
+                    .get(u.name.as_str())
+                    .is_none_or(|c| c.calls != u.calls)
+                || u.calls.iter().any(|n| !graph.contains_key(n.as_str()))
+        })
+        || graph
+            .values()
+            .any(|c| c.depth != 0 || c.cycle || c.events || c.convention.is_some())
     {
         return None;
     }
-    for u in units {
+    same_entry(units, faces, shapes, graph, false, true)
+        .or_else(|| same_entry(units, faces, shapes, graph, true, true))
+}
+
+fn same_entry<'a>(
+    units: &'a [Unit],
+    faces: &[String],
+    shapes: &[String],
+    graph: &HashMap<&str, crate::modular::Component>,
+    narrow: bool,
+    framed: bool,
+) -> Option<&'a str> {
+    let (main, rest) = units.split_last()?;
+    let [name] = main.calls.as_slice() else {
+        return None;
+    };
+    if main.name != "main" || faces.len() != units.len() || shapes.len() != units.len() {
+        return None;
+    }
+    let at = rest.iter().position(|u| u.name == *name)?;
+    let leaf = &rest[at];
+    for u in [leaf, main] {
         let info = graph.get(u.name.as_str())?;
         if !concrete(u)
             || info.cycle
             || info.depth != 0
             || info.events
             || info.convention.is_some()
-            || !ordinary(public(&u.items).first()?)
-            || !ordinary(public(&u.face).first()?)
+            || !ordinary(public(&u.items).first()?, framed && u.name != "main")
+            || !ordinary(public(&u.face).first()?, framed && u.name != "main")
         {
             return None;
         }
@@ -262,10 +296,8 @@ pub(super) fn candidate<'a>(
         narrow,
     )?;
     let prefix = format!("pel_{}_", leaf.name);
-    let [physical, logical] = faces else {
-        return None;
-    };
-    let [layout, shape] = shapes else { return None };
+    let (physical, logical) = (&faces[at], faces.last()?);
+    let (layout, shape) = (&shapes[at], shapes.last()?);
     let adjusted;
     let (target, region) = if narrow {
         if !super::values(main).ok()?.is_empty()
@@ -275,7 +307,7 @@ pub(super) fn candidate<'a>(
         {
             return None;
         }
-        adjusted = byte_face(main)?;
+        adjusted = byte_face(main, framed)?;
         (&adjusted.0, &adjusted.1)
     } else {
         (logical, shape)
@@ -352,12 +384,23 @@ fn expand(units: &[Unit]) -> Option<Unit> {
     Some(unit)
 }
 
+pub(super) enum Strategy {
+    Expand,
+    Transfer,
+    Equation,
+}
+
 pub(super) fn append(
     units: &mut Vec<Unit>,
     order: &mut Vec<String>,
     vocab: &[Item],
+    strategy: Strategy,
 ) -> Option<&'static str> {
-    let entry = expand(units)?;
+    let entry = match strategy {
+        Strategy::Expand => expand(units)?,
+        Strategy::Transfer => transfer::propose(units)?,
+        Strategy::Equation => equation::propose(units)?,
+    };
     if !crate::direct::supported(&entry.face, &entry.items, vocab) {
         return None;
     }
@@ -372,7 +415,9 @@ pub(super) fn clear(prover: &super::Prover) {
         prover.forget_users(&format!("{NAME}_face"));
         for kind in ["body", "code", "face", "facts", "shape", "steps"] {
             super::forget(out, &format!("{NAME}_{kind}"));
-            let _ = std::fs::remove_file(out.join(format!("{NAME}_{kind}.thy")));
+            for suffix in ["thy", "holproof.part"] {
+                let _ = std::fs::remove_file(out.join(format!("{NAME}_{kind}.{suffix}")));
+            }
         }
         let _ = std::fs::remove_file(out.join(format!("{NAME}.freedom.json")));
     }
@@ -521,16 +566,19 @@ mod tests {
             "let value = assign(s, src, i, n); s[i] = 0; return value;",
         ] {
             assert!(
-                forward(&pair(call), &interface, &layout, &graph).is_none(),
+                forward(&pair(call), &interface, &layout, &graph).is_none()
+                    && framed(&pair(call), &interface, &layout, &graph).is_none(),
                 "{call}"
             );
         }
         let mut other = layout.clone();
         other[0].push('x');
         assert!(forward(&valid, &interface, &other, &graph).is_none());
+        assert!(framed(&valid, &interface, &other, &graph).is_none());
         let mut contract = interface.clone();
         contract[1].push('x');
         assert!(forward(&valid, &contract, &layout, &graph).is_none());
+        assert!(framed(&valid, &contract, &layout, &graph).is_none());
         for n in 0..6 {
             let mut modified = valid.clone();
             match n {
@@ -542,12 +590,71 @@ mod tests {
                 _ => modified[0].back = Some("main".into()),
             }
             assert!(forward(&modified, &interface, &layout, &graph).is_none());
+            assert!(framed(&modified, &interface, &layout, &graph).is_none());
         }
         graph.get_mut("assign").unwrap().frame = Some(0);
         assert!(forward(&valid, &interface, &layout, &graph).is_none());
+        assert_eq!(framed(&valid, &interface, &layout, &graph), Some("assign"));
+        graph.get_mut("assign").unwrap().frame = Some(32);
+        assert_eq!(framed(&valid, &interface, &layout, &graph), Some("assign"));
         graph.get_mut("assign").unwrap().frame = None;
         graph.get_mut("main").unwrap().events = true;
+        assert!(framed(&valid, &interface, &layout, &graph).is_none());
         assert!(forward(&valid, &interface, &layout, &graph).is_none());
+    }
+
+    #[test]
+    fn framed_dependencies_require_replayable_calls() {
+        let units = [
+            make("add", "return a + b;"),
+            make("call", "return add(a, b);"),
+            make("main", "return call(a, b);"),
+        ];
+        let faces = units
+            .each_ref()
+            .map(|u| crate::modular::interface(&u.face, &[]).unwrap());
+        let shapes = [0, 1, 2].map(|i| crate::modular::shape(&units[i].face, &faces[i]).unwrap());
+        let mut graph = HashMap::from_iter(units.iter().map(|u| {
+            (
+                u.name.as_str(),
+                crate::modular::Component {
+                    calls: u.calls.clone(),
+                    frame: (u.name == "add").then_some(32),
+                    depth: 0,
+                    cycle: false,
+                    events: false,
+                    convention: None,
+                },
+            )
+        }));
+        assert_eq!(framed(&units, &faces, &shapes, &graph), Some("call"));
+        assert!(forward(&units, &faces, &shapes, &graph).is_none());
+        for n in 0..7 {
+            let mut altered = units.clone();
+            match n {
+                0 => altered[0].given = Some("machine".into()),
+                1 => altered[0].trusted = true,
+                2 => altered[0].again = true,
+                3 => altered[0].generated = true,
+                4 => altered[0].calls.push("unknown".into()),
+                5 => altered[0].back = Some("main".into()),
+                _ => altered[0].cycle.push("add".into()),
+            }
+            assert!(framed(&altered, &faces, &shapes, &graph).is_none());
+        }
+        for n in 0..5 {
+            let info = graph.get_mut("add").unwrap();
+            info.events = n == 0;
+            info.cycle = n == 1;
+            info.depth = usize::from(n == 2);
+            info.convention = (n == 3).then(|| "other".to_owned());
+            if n == 4 {
+                info.calls.push("missing".to_owned());
+            }
+            assert!(framed(&units, &faces, &shapes, &graph).is_none());
+        }
+        graph.remove("add");
+        assert!(framed(&units, &faces, &shapes, &graph).is_none());
     }
 
     #[test]
@@ -597,7 +704,14 @@ mod tests {
             let mut wrong = shapes.clone();
             wrong[1].push_str("extra");
             assert!(candidate(&units, &faces, &wrong, &graph, true).is_none());
-            candidate(&units, &faces, &shapes, &graph, true) == Some("put")
+            let before = candidate(&units, &faces, &shapes, &graph, true);
+            let after = framed(&units, &faces, &shapes, &graph);
+            if guard == "i < dst.len(), v < 256" {
+                assert!(before.is_none());
+            } else {
+                assert_eq!(before, after);
+            }
+            after == Some("put")
         }
 
         let guard = "v < 256, i < dst.len()";
@@ -605,6 +719,7 @@ mod tests {
         let result = "r == i, dst[i] == v";
         for ty in ["usize", "u64"] {
             assert!(forwarded(guard, expr, ty, result));
+            assert!(forwarded("i < dst.len(), v < 256", expr, ty, result));
             for wrong in [
                 "i < dst.len()",
                 "v <= 256, i < dst.len()",

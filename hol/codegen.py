@@ -488,7 +488,7 @@ def composition_inspect(s, mode, roots):
             try:
                 path.write_text(original.replace(target, change, 1))
                 s.run(sys.executable, "-I", "-B", s.share / "hol/roundtrip.py", "--quiet", folder.parent, folder,
-                      reject="combined_entry: no such function in the source", name="wrong entry " + file)
+                      reject="combined_entry: implementation contract differs from main", name="wrong entry " + file)
             finally:
                 path.write_text(original)
     return dict(locks=locks, images=images)
@@ -1410,6 +1410,8 @@ def proof_sets(checker, logs, roots, functions, images, constant="program_machin
     for name, info in functions.items():
         if "bodies" in info:
             expected[name]["bodies"] = info["bodies"]
+        if "x86_image" in info:
+            expected[name]["x86_image"] = info["x86_image"]
     require(len(sources) == len(expected) and set(sources.values()) == expected.keys() == images.keys(), "ambiguous proof roots")
     digests = {}
     for implementation in ("go", "py"):
@@ -1419,9 +1421,9 @@ def proof_sets(checker, logs, roots, functions, images, constant="program_machin
             with path.open() as lines:
                 for line in lines:
                     if line.startswith("image "):
-                        match = re.fullmatch("image " + re.escape(constant) + r" (\d+) ([a-f0-9]{64})(?: binding \d+)?", line.rstrip("\n"))
+                        match = re.fullmatch("image (" + re.escape(constant) + r"|xprogram_machine) (\d+) ([a-f0-9]{64})(?: binding \d+)?", line.rstrip("\n"))
                         require(pending is None and match, "ambiguous image from " + implementation)
-                        pending = [int(match[1]), match[2]]
+                        pending = (match[1] == "xprogram_machine", [int(match[2]), match[3]])
                         continue
                     match = pattern.fullmatch(line.rstrip("\n"))
                     if not match:
@@ -1430,8 +1432,11 @@ def proof_sets(checker, logs, roots, functions, images, constant="program_machin
                     file = Path(match[1])
                     name = sources.get(file.parent.resolve())
                     if pending is not None:
-                        require(name is not None and file.name == "program.holproof"
-                                and actual[name].setdefault("image", pending) == pending,
+                        x86, bound = pending
+                        key = "x86_image" if x86 else "image"
+                        require(name is not None and key in expected[name]
+                                and file.name == ("xprogram.holproof" if x86 else "program.holproof")
+                                and actual[name].setdefault(key, bound) == bound,
                                 "wrong image attribution from " + implementation)
                         pending = None
                     if name is not None:

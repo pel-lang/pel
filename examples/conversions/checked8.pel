@@ -1,0 +1,7 @@
+pub fn checked8(x: i32) -> (r: i32)
+    requires -128 <= x, x < 128
+    ensures r == x
+{
+    let v: i8 = x;
+    return v;
+}

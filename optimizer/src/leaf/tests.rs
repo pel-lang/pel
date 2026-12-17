@@ -1,7 +1,12 @@
 use super::super::{read, render, Ins, Leaf};
 
 mod bulk;
+mod lanes;
+mod maps;
+mod narrow;
+mod select;
 mod pack;
+mod paths;
 mod store;
 mod values;
 
@@ -11,7 +16,12 @@ struct Trace {
     visits: Vec<(u64, Option<u64>)>,
 }
 
-fn run(code: &[Ins], mut reg: [u64; 16], bits: u64) -> Trace {
+fn run(code: &[Ins], reg: [u64; 16], bits: u64) -> Trace {
+    run_memory(code, reg, bits, |addr| (addr ^ bits) as u8)
+}
+
+fn run_memory(code: &[Ins], mut reg: [u64; 16], bits: u64, load: impl Fn(u64) -> u8) -> Trace {
+    let mut vector = [[0u8; 16]; 8];
     let mut pc = 0usize;
     let mut visits = vec![];
     let mut equal = bits & 1 != 0;
@@ -34,9 +44,21 @@ fn run(code: &[Ins], mut reg: [u64; 16], bits: u64) -> Trace {
             "Movz" => reg[dest] = a[1] as u64,
             "ByteOnes" => reg[dest] = 0x0101010101010101,
             "Movwide" => reg[dest] = (a[2] as u64) << (16 * a[1]),
+            "Movnot" => {
+                let bits = 32u32 << (a[1] as u32);
+                reg[dest] = ((1u128 << bits) - 1 - (a[3] << (16 * a[2]))) as u64;
+            }
             "Madd" => reg[dest] = get(1).wrapping_mul(get(2)).wrapping_add(get(3)),
             "Mov" => reg[dest] = get(1),
             "Add" => reg[dest] = get(1).wrapping_add(get(2)),
+            "Addw" => reg[dest] = get(1).wrapping_add(get(2)) & u32::MAX as u64,
+            "Addiw" => reg[dest] = get(1).wrapping_add(a[2] as u64) & u32::MAX as u64,
+            "Subiw" => reg[dest] = get(1).wrapping_sub(a[2] as u64) & u32::MAX as u64,
+            "Sxt" => reg[dest] = match a[2] {
+                8 => get(1) as i8 as u32 as u64,
+                16 => get(1) as i16 as u32 as u64,
+                _ => unreachable!(),
+            },
             "Sub" => reg[dest] = get(1).wrapping_sub(get(2)),
             "Mul" => reg[dest] = get(1).wrapping_mul(get(2)),
             "Andx" => reg[dest] = get(1) & get(2),
@@ -50,14 +72,18 @@ fn run(code: &[Ins], mut reg: [u64; 16], bits: u64) -> Trace {
                 lower = get(0) < get(1);
                 signed = get(0) as i64 >= get(1) as i64;
             }
-            "Csel" => {
+            "Csel" | "Csinc" => {
                 let select = match a[3] {
                     0 => equal,
+                    1 => !equal,
                     2 => !lower,
+                    3 => lower,
                     10 => signed,
                     _ => unreachable!(),
                 };
-                reg[dest] = get(if select { 1 } else { 2 });
+                let arg = if select { 1 } else { 2 };
+                let v = if a[arg] == 31 { 0 } else { get(arg) };
+                reg[dest] = v.wrapping_add(u64::from(op == "Csinc" && !select));
             }
             "CsetEq" => reg[dest] = u64::from(equal),
             "CsetLo" => reg[dest] = u64::from(lower),
@@ -71,8 +97,13 @@ fn run(code: &[Ins], mut reg: [u64; 16], bits: u64) -> Trace {
                     visits.push((start.wrapping_add(i as u64), Some(u64::from(v))));
                 }
             }
-            "Packed" => {
-                let start = get(1).wrapping_add(get(2));
+            "Packed" | "SignedLoad" | "ScaledLoad" | "OffsetLoad" => {
+                let index = match op {
+                    "ScaledLoad" => get(2) << a[3],
+                    "OffsetLoad" => a[2] as u64,
+                    _ => get(2),
+                };
+                let start = get(1).wrapping_add(index);
                 let mut bytes = [0u8; 8];
                 for (i, byte) in bytes.iter_mut().take(1 << a[3]).enumerate() {
                     let address = start.wrapping_add(i as u64);
@@ -80,10 +111,15 @@ fn run(code: &[Ins], mut reg: [u64; 16], bits: u64) -> Trace {
                         .iter()
                         .rev()
                         .find_map(|&(at, v)| if address == at { v } else { None });
-                    *byte = value.unwrap_or(address ^ bits) as u8;
+                    *byte = value.map_or_else(|| load(address), |v| v as u8);
                     visits.push((address, None));
                 }
-                reg[dest] = u64::from_le_bytes(bytes);
+                reg[dest] = match (op, a[3]) {
+                    ("SignedLoad", 0) => bytes[0] as i8 as u32 as u64,
+                    ("SignedLoad", 1) => i16::from_le_bytes([bytes[0], bytes[1]]) as u32 as u64,
+                    ("SignedLoad", _) => unreachable!(),
+                    _ => u64::from_le_bytes(bytes),
+                };
             }
             "Rev" => {
                 reg[dest] = match a[2] {
@@ -105,7 +141,7 @@ fn run(code: &[Ins], mut reg: [u64; 16], bits: u64) -> Trace {
                             .iter()
                             .rev()
                             .find_map(|&(at, v)| if address == at { v } else { None });
-                        *byte = value.unwrap_or(address ^ bits) as u8;
+                        *byte = value.map_or_else(|| load(address), |v| v as u8);
                         visits.push((address, None));
                     }
                     reg[a[k as usize] as usize] = u64::from_le_bytes(bytes);
@@ -122,13 +158,53 @@ fn run(code: &[Ins], mut reg: [u64; 16], bits: u64) -> Trace {
                 }
             }
             "Elem" => reg[dest] = get(1).wrapping_add(get(2).wrapping_mul(8)),
+            "Vldr" => {
+                assert!(matches!(a[0], 8 | 16));
+                vector[a[1] as usize] = [0; 16];
+                let base = get(2).wrapping_add(get(3));
+                for (i, v) in vector[a[1] as usize].iter_mut().take(a[0] as usize).enumerate() {
+                    let addr = base.wrapping_add(i as u64);
+                    *v = load(addr);
+                    visits.push((addr, None));
+                }
+            }
+            "Vdup8" => vector[dest] = [get(1) as u8; 16],
+            "Vimm8" => vector[dest] = [(a[1] + 32 * a[2]) as u8; 16],
+            "Vstore" => {
+                let base = get(2).wrapping_add(get(3));
+                for (i, v) in vector[a[1] as usize].iter().take(a[0] as usize).enumerate() {
+                    visits.push((base.wrapping_add(i as u64), Some(u64::from(*v))));
+                }
+            }
+            "Vge8" => {
+                let [x, y] = [vector[a[1] as usize], vector[a[2] as usize]];
+                vector[dest] = std::array::from_fn(|j| if x[j] >= y[j] { 255 } else { 0 });
+            }
+            "Vadd8" => {
+                let [x, y] = [vector[a[1] as usize], vector[a[2] as usize]];
+                vector[dest] = std::array::from_fn(|j| x[j].wrapping_add(y[j]));
+            }
+            "Vceq" => {
+                let [x, y] = [vector[a[1] as usize], vector[a[2] as usize]];
+                vector[dest] = std::array::from_fn(|j| if x[j] == y[j] { 255 } else { 0 });
+            }
+            "Vmin" => {
+                let [x, y] = [vector[a[1] as usize], vector[a[2] as usize]];
+                vector[dest] = std::array::from_fn(|j| x[j].min(y[j]));
+            }
+            "Vminv" => {
+                let min = *vector[a[1] as usize].iter().min().unwrap();
+                vector[dest] = [0; 16];
+                vector[dest][0] = min;
+            }
+            "Vmov" => reg[dest] = u64::from(vector[a[1] as usize][0]),
             "Ldrb" => {
                 let addr = get(1).wrapping_add(get(2));
                 let value = visits
                     .iter()
                     .rev()
                     .find_map(|&(at, v)| if addr == at { v } else { None });
-                reg[dest] = value.unwrap_or((addr ^ bits) & 255);
+                reg[dest] = value.unwrap_or_else(|| u64::from(load(addr)));
                 visits.push((addr, None));
             }
             "Strb" => visits.push((get(1).wrapping_add(get(2)), Some(get(0) & 255))),
@@ -624,8 +700,14 @@ fn do_not_discard_observable_effects_or_rare_inputs() {
     for inst in [
         "Csel 0 1 2 2",
         "Ext (Csel 1 0 0 0 1 2 3)",
-        "Ext (Csel 1 0 1 0 1 2 2)",
-        "Ext (Csel 1 0 0 0 31 1 0)",
+        "Ext (Csel 1 0 2 0 1 2 2)",
+        "Ext (Csel 1 0 1 0 31 31 1)",
+        "Ext (Csel 1 0 1 0 31 31 2)",
+        "Ext (Csel 1 0 1 0 1 2 4)",
+        "Csinc 0 1 2 2",
+        "Ext (Csel 1 0 0 0 32 1 0)",
+        "Ext (Csel 1 0 0 0 1 32 2)",
+        "Ext (Csel 1 0 0 31 1 2 0)",
     ] {
         assert!(read(&[inst.to_owned()]).is_none());
     }
@@ -892,4 +974,63 @@ fn retain_an_exit_with_another_entry() {
     assert!(!rotate::fold_exits(&mut code));
     code[4].to = Some(7);
     assert!(rotate::fold_exits(&mut code));
+}
+
+#[test]
+fn all_inverted_halfwords_round_trip_as_constants() {
+    for sf in 0..=1u128 {
+        let mask = (1u128 << (32 << sf)) - 1;
+        for hw in 0..(2 + 2 * sf) {
+            let mut candidate = parse("Add 7 2 3").pop().unwrap();
+            for k in 0..65536u128 {
+                let v = (mask - (k << (16 * hw))) as u64;
+                candidate.op.clear();
+                candidate.op.push_str("Add");
+                assert!(super::materialize_word(&mut candidate, v));
+                assert_eq!(candidate.a[0], 7);
+                assert_eq!(super::immediate(&candidate), Some(v));
+            }
+            for d in 0..31 {
+                for k in [0, 1, 127, 0x8000, 0xfffe, 0xffff] {
+                    let s = format!("Ext (Movw {sf} 0 {d} {hw} {k})");
+                    let ops = parse(&s);
+                    assert_eq!(super::immediate(&ops[0]), Some((mask - (k << (16 * hw))) as u64));
+                    assert_eq!(render(&ops, true), [s]);
+                }
+            }
+        }
+    }
+    for s in [
+        "Ext (Movw 0 0 1 2 3)",
+        "Ext (Movw 1 0 0 4 0)",
+        "Ext (Movw 1 0 1 3 65536)",
+        "Ext (Movw 2 0 1 3 7)",
+        "Ext (Movw 0 0 31 1 8)",
+        "Movnot 0 0 0 0",
+    ] {
+        assert!(read(&[s.into()]).is_none());
+    }
+}
+
+#[test]
+fn local_literal_folding_stops_at_control_flow_and_definitions() {
+    for fence in ["Cmp 0 2; Bne 8; Mov 3 1", "Ldrq 3 0 1", "Blr 29", "Mov 3 20", "Movz 10 64000; Mov 9 10"] {
+        let mut code = parse(&format!("Movz 3 4096; {fence}; Mul 0 3 3; Ret"));
+        assert!(!super::local_constants(&mut code), "{fence}");
+    }
+    let mut seed = 141;
+    for literal in [1, 7, 255, 256, 4095, 8192, 65535] {
+        for add in [0, 7, 4095] {
+            let original = parse(&format!(
+                "Movz 2 {literal}; Movz 3 4096; Mul 2 2 3; Addi 2 2 {add}; Mul 2 2 3; Addi 0 2 {add}; Ret"
+            ));
+            let mut code = original.clone();
+            super::local_constants(&mut code);
+            let after = read(&render(&code, true)).unwrap();
+            for _ in 0..12 {
+                let reg = inputs(&mut seed);
+                assert_eq!(run(&original, reg, seed), run(&after, reg, seed));
+            }
+        }
+    }
 }

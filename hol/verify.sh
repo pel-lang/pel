@@ -18,6 +18,7 @@ python3 -I -B hol/test_sampling.py
 python3 -I -B hol/test_editloop.py
 python3 -I -B hol/test_edit_defaults.py
 python3 -I -B hol/test_edit_overlap.py
+python3 -I -B hol/test_replay_compare.py
 python3 -I -B hol/test_loopmix.py
 python3 -I -B hol/test_frames.py
 python3 -I -B hol/test_library.py
@@ -31,7 +32,26 @@ python3 -I -B hol/test_units.py
 python3 -I -B hol/test_windows.py
 python3 -I -B hol/test_nested.py
 python3 -I -B hol/test_variants.py
+python3 -I -B hol/test_lean.py
+python3 -I -B hol/test_guidance.py
+python3 -I -B hol/test_spans.py
+python3 -I -B hol/test_mutable.py
+python3 -I -B hol/test_lanes.py
+python3 -I -B hol/test_returns.py
+python3 -I -B hol/test_slots.py
+python3 -I -B hol/test_remap.py
+python3 -I -B hol/test_conversions.py
+python3 -I -B hol/test_samples.py
+python3 -I -B hol/test_decisions.py
+python3 -I -B hol/test_recursive_edits.py
+python3 -I -B hol/test_forwarding.py
+python3 -I -B hol/test_transfers.py
 python3 -I -B hol/test_access.py
+python3 -I -B hol/test_equations.py
+python3 -I -B hol/test_grouped.py
+python3 -I -B hol/test_guided_runtime.py
+python3 -I -B hol/test_motion.py
+python3 -I -B hol/test_worker_memory.py
 
 modules_and_cpu() {
   sh hol/modules.sh > build/modules.log 2>&1 || { cat build/modules.log; exit 1; }

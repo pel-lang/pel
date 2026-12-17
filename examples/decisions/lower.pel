@@ -1,0 +1,10 @@
+pub fn lower(x: usize, base: usize) -> (r: usize)
+    requires x < 512, 256 <= base
+    ensures base <= x ==> r == (x - base) % 256,
+            base > x ==> r == 0
+{
+    if base <= x {
+        return (x - base) % 256;
+    }
+    return 0;
+}

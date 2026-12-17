@@ -1,0 +1,1548 @@
+{
+  "commands": [
+    {
+      "name": "build lean-nested",
+      "phase": "lean",
+      "seconds": 5.232,
+      "status": 0
+    },
+    {
+      "name": "lean-nested lean 0",
+      "phase": "lean",
+      "seconds": 6.604,
+      "status": 0
+    },
+    {
+      "name": "lean-nested lean 1",
+      "phase": "lean",
+      "seconds": 3.62,
+      "status": 0
+    },
+    {
+      "name": "lean-nested values 2",
+      "phase": "lean",
+      "seconds": 7.426,
+      "status": 0
+    },
+    {
+      "name": "lean-nested lean 3",
+      "phase": "lean",
+      "seconds": 6.638,
+      "status": 0
+    },
+    {
+      "name": "cc",
+      "phase": "lean",
+      "seconds": 0.123,
+      "status": 0
+    },
+    {
+      "name": "native",
+      "phase": "lean",
+      "seconds": 0.371,
+      "status": 0
+    },
+    {
+      "name": "rustc",
+      "phase": "lean",
+      "seconds": 0.628,
+      "status": 0
+    },
+    {
+      "name": "rust",
+      "phase": "lean",
+      "seconds": 0.419,
+      "status": 0
+    },
+    {
+      "name": "rustc",
+      "phase": "lean",
+      "seconds": 0.067,
+      "status": 0
+    },
+    {
+      "name": "cc",
+      "phase": "lean",
+      "seconds": 0.191,
+      "status": 0
+    },
+    {
+      "name": "rust-lld",
+      "phase": "lean",
+      "seconds": 0.189,
+      "status": 0
+    },
+    {
+      "name": "rustc",
+      "phase": "lean",
+      "seconds": 0.508,
+      "status": 0
+    },
+    {
+      "name": "replay",
+      "phase": "lean",
+      "seconds": 3.669,
+      "status": 0
+    },
+    {
+      "name": "python3",
+      "phase": "lean",
+      "seconds": 0.11,
+      "status": 0
+    },
+    {
+      "name": "python3",
+      "phase": "lean",
+      "seconds": 0.325,
+      "status": 0
+    },
+    {
+      "name": "replay lean-nested functions",
+      "phase": "lean",
+      "seconds": 18.253,
+      "status": 0
+    },
+    {
+      "name": "lean-nested old policy",
+      "phase": "lean",
+      "rejection": "stack requirement differs from policy",
+      "seconds": 2.227,
+      "status": 1
+    },
+    {
+      "name": "lean-nested new policy",
+      "phase": "lean",
+      "rejection": "stack requirement differs from policy",
+      "seconds": 2.225,
+      "status": 1
+    },
+    {
+      "name": "build lean-variants",
+      "phase": "lean",
+      "seconds": 4.232,
+      "status": 0
+    },
+    {
+      "name": "lean-variants lean 0",
+      "phase": "lean",
+      "seconds": 4.683,
+      "status": 0
+    },
+    {
+      "name": "lean-variants lean 1",
+      "phase": "lean",
+      "seconds": 3.508,
+      "status": 0
+    },
+    {
+      "name": "lean-variants values 2",
+      "phase": "lean",
+      "seconds": 3.891,
+      "status": 0
+    },
+    {
+      "name": "lean-variants lean 3",
+      "phase": "lean",
+      "seconds": 4.006,
+      "status": 0
+    },
+    {
+      "name": "cc",
+      "phase": "lean",
+      "seconds": 0.067,
+      "status": 0
+    },
+    {
+      "name": "native",
+      "phase": "lean",
+      "seconds": 0.333,
+      "status": 0
+    },
+    {
+      "name": "rustc",
+      "phase": "lean",
+      "seconds": 0.127,
+      "status": 0
+    },
+    {
+      "name": "rust",
+      "phase": "lean",
+      "seconds": 0.331,
+      "status": 0
+    },
+    {
+      "name": "rustc",
+      "phase": "lean",
+      "seconds": 0.022,
+      "status": 0
+    },
+    {
+      "name": "cc",
+      "phase": "lean",
+      "seconds": 0.037,
+      "status": 0
+    },
+    {
+      "name": "rust-lld",
+      "phase": "lean",
+      "seconds": 0.014,
+      "status": 0
+    },
+    {
+      "name": "rustc",
+      "phase": "lean",
+      "seconds": 0.106,
+      "status": 0
+    },
+    {
+      "name": "replay",
+      "phase": "lean",
+      "seconds": 2.345,
+      "status": 0
+    },
+    {
+      "name": "python3",
+      "phase": "lean",
+      "seconds": 0.078,
+      "status": 0
+    },
+    {
+      "name": "python3",
+      "phase": "lean",
+      "seconds": 0.222,
+      "status": 0
+    },
+    {
+      "name": "replay lean-variants functions",
+      "phase": "lean",
+      "seconds": 15.86,
+      "status": 0
+    },
+    {
+      "name": "lean-variants old policy",
+      "phase": "lean",
+      "rejection": "stack requirement differs from policy",
+      "seconds": 2.617,
+      "status": 1
+    },
+    {
+      "name": "lean-variants new policy",
+      "phase": "lean",
+      "rejection": "stack requirement differs from policy",
+      "seconds": 2.64,
+      "status": 1
+    }
+  ],
+  "features": {},
+  "lean": {
+    "elapsed_seconds": 103.999,
+    "nested": {
+      "before": {
+        "nested_get_id": "6dd43b96b6a1a0547da424586de95ad2eb168f229eb8bb208b818119da3b00cd",
+        "nested_get_kind": "57b2af0f133f153637fc7a6565731832d90af97b679226d1389bbec7c4db3ca7",
+        "nested_get_value": "d477cc0f2565cf2b43d7c60f2249d05dd52ab40f78a3e640ded076326cc413fd",
+        "nested_set_id": "4a791058b074371197e304c21915134aaa149bb136440f74f95f696db4897d5d",
+        "nested_set_kind": "adad563dbc908edb9c5df1c08fdf6ea875a8b45788106750cf04409a215e8ff3",
+        "nested_set_value": "5a99ab34669f639208fcd473ea3e143328183ce597c8db12c6f8fe71b03462c5"
+      },
+      "bodies": {
+        "nested_get_id": "ff8301d1fd0300f9fe0700f9fd0200102c0180d26b7c0c9b4a000b8b4a0900910b686a386bdd78d34c0500910c686c386b010c8b6bdd78d34c0900910c686c386b010c8b6bdd78d34a0d00910a686a3864010a8be00304aafd0340f9fe0740f9ff830191c0035fd6",
+        "nested_get_kind": "ff8301d1fd0300f9fe0700f9bd0100100c0a80d26b7c0c9b4a000b8b8bec7cd34a010b8b4a41009105686a38e00305aafd0340f9fe0740f9ff830191c0035fd6",
+        "nested_get_value": "ff8301d1fd0300f9fe0700f91d0200106bec7cd34a000b8b8bf87fd34a010b8b4a2900914b0500910b686b386bdd78d30a686a3865010a8be00305aafd0340f9fe0740f9ff830191c0035fd6",
+        "nested_set_id": "ff8301d1fd0300f9fe0700f9bd0200102c0180d26b7c0c9b4a000b8b4a0900918bfc58d30b682a384b0500918cfc50d30c682b384b0900918cfc48d30c682b384a0d009104682a3845800091e00305aafd0340f9fe0740f9ff830191c0035fd6",
+        "nested_set_kind": "ff8301d1fd0300f9fe0700f9dd0100100c0a80d26b7c0c9b4a000b8b8bec7cd34a010b8b4a41009105682a3846c00291e00306aafd0340f9fe0740f9ff830191c0035fd6",
+        "nested_set_value": "ff8301d1fd0300f9fe0700f91d0200106bec7cd34a000b8b8bf87fd34a010b8b4a29009105682a384a050091abfc48d30b682a3846400191e00306aafd0340f9fe0740f9ff830191c0035fd6"
+      },
+      "builds": [
+        {
+          "code": {
+            "nested_get_id": "a9e3b428a126fb6c30bfd22bdd808d2ed454044c1600bf2b1c870e4610ba4d65",
+            "nested_get_kind": "f2a1b00fbb2c2f0e328206601767611700ad8a4d443256a3656a7a9750c2e8f0",
+            "nested_get_value": "49e5c6d03765582776b915f2148f78067a059b148dc8fad2edea2e88d66df7a3",
+            "nested_set_id": "b3f80662bfb6d31d0b83de5c88b822a0386c12dd50b0a1a7e5b5c9686a2aeffe",
+            "nested_set_kind": "84f125cf845ee2a885abeb7468186fb1a6e852a5ae3af43e76258e63f621bf84",
+            "nested_set_value": "199d571e4e92a6b97878c1331cfda446bdd5e83741d2ec3b65d66f54611af5cb"
+          },
+          "mode": "lean",
+          "work": {
+            "nested_get_id": {
+              "bytes": 1410959,
+              "regenerated": [
+                "main_body",
+                "main_code",
+                "main_facts",
+                "program"
+              ],
+              "reused": [
+                "main_face",
+                "main_shape",
+                "vocab_digits"
+              ]
+            },
+            "nested_get_kind": {
+              "bytes": 1161760,
+              "regenerated": [
+                "main_body",
+                "main_code",
+                "main_facts",
+                "program"
+              ],
+              "reused": [
+                "main_face",
+                "main_shape",
+                "vocab_digits"
+              ]
+            },
+            "nested_get_value": {
+              "bytes": 1232189,
+              "regenerated": [
+                "main_body",
+                "main_code",
+                "main_facts",
+                "program"
+              ],
+              "reused": [
+                "main_face",
+                "main_shape",
+                "vocab_digits"
+              ]
+            },
+            "nested_set_id": {
+              "bytes": 1462412,
+              "regenerated": [
+                "main_body",
+                "main_code",
+                "main_facts",
+                "program"
+              ],
+              "reused": [
+                "main_face",
+                "main_shape",
+                "vocab_digits"
+              ]
+            },
+            "nested_set_kind": {
+              "bytes": 1383344,
+              "regenerated": [
+                "main_body",
+                "main_code",
+                "main_facts",
+                "program"
+              ],
+              "reused": [
+                "main_face",
+                "main_shape",
+                "vocab_digits"
+              ]
+            },
+            "nested_set_value": {
+              "bytes": 1391538,
+              "regenerated": [
+                "main_body",
+                "main_code",
+                "main_facts",
+                "program"
+              ],
+              "reused": [
+                "main_face",
+                "main_shape",
+                "vocab_digits"
+              ]
+            }
+          }
+        },
+        {
+          "code": {
+            "nested_get_id": "a9e3b428a126fb6c30bfd22bdd808d2ed454044c1600bf2b1c870e4610ba4d65",
+            "nested_get_kind": "f2a1b00fbb2c2f0e328206601767611700ad8a4d443256a3656a7a9750c2e8f0",
+            "nested_get_value": "49e5c6d03765582776b915f2148f78067a059b148dc8fad2edea2e88d66df7a3",
+            "nested_set_id": "b3f80662bfb6d31d0b83de5c88b822a0386c12dd50b0a1a7e5b5c9686a2aeffe",
+            "nested_set_kind": "84f125cf845ee2a885abeb7468186fb1a6e852a5ae3af43e76258e63f621bf84",
+            "nested_set_value": "199d571e4e92a6b97878c1331cfda446bdd5e83741d2ec3b65d66f54611af5cb"
+          },
+          "mode": "lean",
+          "work": {
+            "nested_get_id": {
+              "bytes": 1410959,
+              "regenerated": [],
+              "reused": [
+                "main_body",
+                "main_code",
+                "main_face",
+                "main_facts",
+                "main_shape",
+                "program",
+                "vocab_digits"
+              ]
+            },
+            "nested_get_kind": {
+              "bytes": 1161760,
+              "regenerated": [],
+              "reused": [
+                "main_body",
+                "main_code",
+                "main_face",
+                "main_facts",
+                "main_shape",
+                "program",
+                "vocab_digits"
+              ]
+            },
+            "nested_get_value": {
+              "bytes": 1232189,
+              "regenerated": [],
+              "reused": [
+                "main_body",
+                "main_code",
+                "main_face",
+                "main_facts",
+                "main_shape",
+                "program",
+                "vocab_digits"
+              ]
+            },
+            "nested_set_id": {
+              "bytes": 1462412,
+              "regenerated": [],
+              "reused": [
+                "main_body",
+                "main_code",
+                "main_face",
+                "main_facts",
+                "main_shape",
+                "program",
+                "vocab_digits"
+              ]
+            },
+            "nested_set_kind": {
+              "bytes": 1383344,
+              "regenerated": [],
+              "reused": [
+                "main_body",
+                "main_code",
+                "main_face",
+                "main_facts",
+                "main_shape",
+                "program",
+                "vocab_digits"
+              ]
+            },
+            "nested_set_value": {
+              "bytes": 1391538,
+              "regenerated": [],
+              "reused": [
+                "main_body",
+                "main_code",
+                "main_face",
+                "main_facts",
+                "main_shape",
+                "program",
+                "vocab_digits"
+              ]
+            }
+          }
+        },
+        {
+          "code": {
+            "nested_get_id": "6dd43b96b6a1a0547da424586de95ad2eb168f229eb8bb208b818119da3b00cd",
+            "nested_get_kind": "57b2af0f133f153637fc7a6565731832d90af97b679226d1389bbec7c4db3ca7",
+            "nested_get_value": "d477cc0f2565cf2b43d7c60f2249d05dd52ab40f78a3e640ded076326cc413fd",
+            "nested_set_id": "4a791058b074371197e304c21915134aaa149bb136440f74f95f696db4897d5d",
+            "nested_set_kind": "adad563dbc908edb9c5df1c08fdf6ea875a8b45788106750cf04409a215e8ff3",
+            "nested_set_value": "5a99ab34669f639208fcd473ea3e143328183ce597c8db12c6f8fe71b03462c5"
+          },
+          "mode": "values",
+          "work": {
+            "nested_get_id": {
+              "bytes": 1694997,
+              "regenerated": [
+                "main_body",
+                "main_code",
+                "main_facts",
+                "program"
+              ],
+              "reused": [
+                "main_face",
+                "main_shape",
+                "vocab_digits"
+              ]
+            },
+            "nested_get_kind": {
+              "bytes": 1444383,
+              "regenerated": [
+                "main_body",
+                "main_code",
+                "main_facts",
+                "program"
+              ],
+              "reused": [
+                "main_face",
+                "main_shape",
+                "vocab_digits"
+              ]
+            },
+            "nested_get_value": {
+              "bytes": 1509093,
+              "regenerated": [
+                "main_body",
+                "main_code",
+                "main_facts",
+                "program"
+              ],
+              "reused": [
+                "main_face",
+                "main_shape",
+                "vocab_digits"
+              ]
+            },
+            "nested_set_id": {
+              "bytes": 1707619,
+              "regenerated": [
+                "main_body",
+                "main_code",
+                "main_facts",
+                "program"
+              ],
+              "reused": [
+                "main_face",
+                "main_shape",
+                "vocab_digits"
+              ]
+            },
+            "nested_set_kind": {
+              "bytes": 1659013,
+              "regenerated": [
+                "main_body",
+                "main_code",
+                "main_facts",
+                "program"
+              ],
+              "reused": [
+                "main_face",
+                "main_shape",
+                "vocab_digits"
+              ]
+            },
+            "nested_set_value": {
+              "bytes": 1691417,
+              "regenerated": [
+                "main_body",
+                "main_code",
+                "main_facts",
+                "program"
+              ],
+              "reused": [
+                "main_face",
+                "main_shape",
+                "vocab_digits"
+              ]
+            }
+          }
+        },
+        {
+          "code": {
+            "nested_get_id": "a9e3b428a126fb6c30bfd22bdd808d2ed454044c1600bf2b1c870e4610ba4d65",
+            "nested_get_kind": "f2a1b00fbb2c2f0e328206601767611700ad8a4d443256a3656a7a9750c2e8f0",
+            "nested_get_value": "49e5c6d03765582776b915f2148f78067a059b148dc8fad2edea2e88d66df7a3",
+            "nested_set_id": "b3f80662bfb6d31d0b83de5c88b822a0386c12dd50b0a1a7e5b5c9686a2aeffe",
+            "nested_set_kind": "84f125cf845ee2a885abeb7468186fb1a6e852a5ae3af43e76258e63f621bf84",
+            "nested_set_value": "199d571e4e92a6b97878c1331cfda446bdd5e83741d2ec3b65d66f54611af5cb"
+          },
+          "mode": "lean",
+          "work": {
+            "nested_get_id": {
+              "bytes": 1410959,
+              "regenerated": [
+                "main_body",
+                "main_code",
+                "main_facts",
+                "program"
+              ],
+              "reused": [
+                "main_face",
+                "main_shape",
+                "vocab_digits"
+              ]
+            },
+            "nested_get_kind": {
+              "bytes": 1161760,
+              "regenerated": [
+                "main_body",
+                "main_code",
+                "main_facts",
+                "program"
+              ],
+              "reused": [
+                "main_face",
+                "main_shape",
+                "vocab_digits"
+              ]
+            },
+            "nested_get_value": {
+              "bytes": 1232189,
+              "regenerated": [
+                "main_body",
+                "main_code",
+                "main_facts",
+                "program"
+              ],
+              "reused": [
+                "main_face",
+                "main_shape",
+                "vocab_digits"
+              ]
+            },
+            "nested_set_id": {
+              "bytes": 1462412,
+              "regenerated": [
+                "main_body",
+                "main_code",
+                "main_facts",
+                "program"
+              ],
+              "reused": [
+                "main_face",
+                "main_shape",
+                "vocab_digits"
+              ]
+            },
+            "nested_set_kind": {
+              "bytes": 1383344,
+              "regenerated": [
+                "main_body",
+                "main_code",
+                "main_facts",
+                "program"
+              ],
+              "reused": [
+                "main_face",
+                "main_shape",
+                "vocab_digits"
+              ]
+            },
+            "nested_set_value": {
+              "bytes": 1391538,
+              "regenerated": [
+                "main_body",
+                "main_code",
+                "main_facts",
+                "program"
+              ],
+              "reused": [
+                "main_face",
+                "main_shape",
+                "vocab_digits"
+              ]
+            }
+          }
+        }
+      ],
+      "code": {
+        "nested_get_id": "a9e3b428a126fb6c30bfd22bdd808d2ed454044c1600bf2b1c870e4610ba4d65",
+        "nested_get_kind": "f2a1b00fbb2c2f0e328206601767611700ad8a4d443256a3656a7a9750c2e8f0",
+        "nested_get_value": "49e5c6d03765582776b915f2148f78067a059b148dc8fad2edea2e88d66df7a3",
+        "nested_set_id": "b3f80662bfb6d31d0b83de5c88b822a0386c12dd50b0a1a7e5b5c9686a2aeffe",
+        "nested_set_kind": "84f125cf845ee2a885abeb7468186fb1a6e852a5ae3af43e76258e63f621bf84",
+        "nested_set_value": "199d571e4e92a6b97878c1331cfda446bdd5e83741d2ec3b65d66f54611af5cb"
+      },
+      "exports": {
+        "nested_get_id": {
+          "checked_theorems": [
+            "pel_main_unique",
+            "program_machine_code",
+            "program_read_code",
+            "program_read_window",
+            "program_sized"
+          ],
+          "function_sha256": "a9e3b428a126fb6c30bfd22bdd808d2ed454044c1600bf2b1c870e4610ba4d65",
+          "inference_steps": 2406593,
+          "policy_sha256": "72cac9ae4afe5d1b4db17282123595cf2494051c450a14c206149d59f7652e6b",
+          "proofs": 30,
+          "shared_model_proofs": 0,
+          "stack_bytes": 0,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        },
+        "nested_get_kind": {
+          "checked_theorems": [
+            "pel_main_unique",
+            "program_machine_code",
+            "program_read_code",
+            "program_read_window",
+            "program_sized"
+          ],
+          "function_sha256": "f2a1b00fbb2c2f0e328206601767611700ad8a4d443256a3656a7a9750c2e8f0",
+          "inference_steps": 2396640,
+          "policy_sha256": "ae2d146f22766b9f018faf17d1a6691b6f2aa3ae25df0d623ae1882b862c5bfc",
+          "proofs": 30,
+          "shared_model_proofs": 23,
+          "stack_bytes": 0,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        },
+        "nested_get_value": {
+          "checked_theorems": [
+            "pel_main_unique",
+            "program_machine_code",
+            "program_read_code",
+            "program_read_window",
+            "program_sized"
+          ],
+          "function_sha256": "49e5c6d03765582776b915f2148f78067a059b148dc8fad2edea2e88d66df7a3",
+          "inference_steps": 2400367,
+          "policy_sha256": "5707b229282ef240c0897888d81d88cf78282bad99f4dc371dd900d77de3e801",
+          "proofs": 30,
+          "shared_model_proofs": 23,
+          "stack_bytes": 0,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        },
+        "nested_set_id": {
+          "checked_theorems": [
+            "pel_main_unique",
+            "pel_main_unique_data",
+            "program_machine_code",
+            "program_read_code",
+            "program_read_window",
+            "program_sized"
+          ],
+          "function_sha256": "b3f80662bfb6d31d0b83de5c88b822a0386c12dd50b0a1a7e5b5c9686a2aeffe",
+          "inference_steps": 2405665,
+          "policy_sha256": "1f1fdd06652a0e73925adf0bc3a71b5f36f5c612af93f7b62030b1ea3da75a2c",
+          "proofs": 30,
+          "shared_model_proofs": 23,
+          "stack_bytes": 0,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        },
+        "nested_set_kind": {
+          "checked_theorems": [
+            "pel_main_unique",
+            "pel_main_unique_data",
+            "program_machine_code",
+            "program_read_code",
+            "program_read_window",
+            "program_sized"
+          ],
+          "function_sha256": "84f125cf845ee2a885abeb7468186fb1a6e852a5ae3af43e76258e63f621bf84",
+          "inference_steps": 2403210,
+          "policy_sha256": "6f69bcdb3aa1fc0837abd7fed8ab118ccf0bc894a1265ff9b8e845435663e30a",
+          "proofs": 30,
+          "shared_model_proofs": 23,
+          "stack_bytes": 0,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        },
+        "nested_set_value": {
+          "checked_theorems": [
+            "pel_main_unique",
+            "pel_main_unique_data",
+            "program_machine_code",
+            "program_read_code",
+            "program_read_window",
+            "program_sized"
+          ],
+          "function_sha256": "199d571e4e92a6b97878c1331cfda446bdd5e83741d2ec3b65d66f54611af5cb",
+          "inference_steps": 2404222,
+          "policy_sha256": "863ae18fdf837de4112628ac4a556b9c3c01a062d8dfc613b7bfc283298948f0",
+          "proofs": 30,
+          "shared_model_proofs": 23,
+          "stack_bytes": 0,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        }
+      },
+      "functions": {
+        "nested_get_id": {
+          "bodies": {
+            "main_body": 723825
+          },
+          "bytes": 76,
+          "proofs": {
+            "main_body": "47643363e958597e9b60e680d4808662377fb688d876f11050ae6709d4209b21",
+            "main_code": "d0e32394706e6b698e3df5768e84ca086486121c879e515f689b70899af41c36",
+            "main_face": "e464ab205dccf3ef2b774592b397bc2af3c49b26850e7ad08309778d9cf3d300",
+            "main_facts": "c2ffa06c83ad69d2609f7f829fd3c3508152568001bd66957f2be0d9fac23af1",
+            "main_shape": "26fcc402278068b2cd48bd646e64f609d4a3a01bc804b56edd1e85dfc137d050",
+            "program": "3d063cc22173cf0364bdb5f58c4215ca6a44ae4544b3e110c458ebf07da147bb",
+            "vocab_digits": "57fe1cbe1a0213461fe1a8dca152d08fb1a5ec08d04a0ba7d3a800e93d131a27"
+          }
+        },
+        "nested_get_kind": {
+          "bodies": {
+            "main_body": 490297
+          },
+          "bytes": 36,
+          "proofs": {
+            "main_body": "c792b9c783a5990316afc1995da866092d6f35bbbdbfd7beae0100f4db8630b0",
+            "main_code": "55a223bef6b51308083e1e2bf1c91a8d54192e547dbdf3a05dc7b61b3cd10f83",
+            "main_face": "eebfccdf6b822722d41a149dd7404f0ba7b98e0924dbecd7fad490718f328419",
+            "main_facts": "5105a7b40106e62c789336e0b914d726669ca11bb323f8b6369ccb71a0345f86",
+            "main_shape": "c3fb06b4e1cf89d41f0b514d6cbda184d40fc53148a775738fb40eeab6ded378",
+            "program": "6b713d2fc86c7d820b4529a268222284d47cf677accabfb309fa376d25e1223a",
+            "vocab_digits": "57fe1cbe1a0213461fe1a8dca152d08fb1a5ec08d04a0ba7d3a800e93d131a27"
+          }
+        },
+        "nested_get_value": {
+          "bodies": {
+            "main_body": 571406
+          },
+          "bytes": 48,
+          "proofs": {
+            "main_body": "ab0ac6b4d282f54c8edf935c71d9fbda1418f2da47cf0edc1e45919da64b7296",
+            "main_code": "60779b178d29c53204fefac954dbf5983a3de208d895b27515ee3a6504487c8b",
+            "main_face": "995211f7c8d6b6004e5a257bdc3931789d707b85e4b0bc070a987f2014a4b64c",
+            "main_facts": "12e81ba1b17ee93d561d78b4ae3f45129c95d79d3b0dd930ed20573c119f3219",
+            "main_shape": "4b096f302046a00f2d95749ea59381494defdcb77e58d6690f26bf432991d32c",
+            "program": "77296ab732ccd0fd8d3354da31ed76009e1c8a728a751ea752af270fef0d4d69",
+            "vocab_digits": "57fe1cbe1a0213461fe1a8dca152d08fb1a5ec08d04a0ba7d3a800e93d131a27"
+          }
+        },
+        "nested_set_id": {
+          "bodies": {
+            "main_body": 605726
+          },
+          "bytes": 68,
+          "proofs": {
+            "main_body": "a494fcd6ec9b975cf19865eeaca703c50e41ee31a8319fd722a9757f2389bbc9",
+            "main_code": "bec18b2e0b22e09a7ccf2d6d00ee291d344656a0028af545eed6ecc7d372a734",
+            "main_face": "bd461f7b84e80e51553fe088a09d4b6343301fa8a5f62a177caa51fb82c405f4",
+            "main_facts": "dfc4b0f1304cae0ab7f6500b4f7a918f1f875565b811cbe6947663bb4b392db3",
+            "main_shape": "d6fe7ce48a4bad623fc83b63625ba49ce4c785372633561709aae66308ac105a",
+            "program": "b27fea6ac443a43351bbc28e66e87a3d99b4297a69a417c10e88f8dafe800f39",
+            "vocab_digits": "57fe1cbe1a0213461fe1a8dca152d08fb1a5ec08d04a0ba7d3a800e93d131a27"
+          }
+        },
+        "nested_set_kind": {
+          "bodies": {
+            "main_body": 537505
+          },
+          "bytes": 40,
+          "proofs": {
+            "main_body": "d09fda655875943f9d37c30139dc9c82a69bf43846c88a2eef42ef239f0b0978",
+            "main_code": "8a319dea909dc46f718adbf933d4f112a027eaaaffbdf565976f4bdab6b39898",
+            "main_face": "a724f77010daaa4a6659e466344e9f9a11a796a0528752c18ad7e6002172d47c",
+            "main_facts": "082a38e968950c933685a43468777926ba760f5b521b3cebf0fa608e70969c83",
+            "main_shape": "76ab5c3b82dda16f3e65106a8a969545f6a9d5dbb10827432e0983bbd8a376d9",
+            "program": "fe1652db7eb1797333610ffd554f296805a5f1877b735bd9276f4f7e82bac73d",
+            "vocab_digits": "57fe1cbe1a0213461fe1a8dca152d08fb1a5ec08d04a0ba7d3a800e93d131a27"
+          }
+        },
+        "nested_set_value": {
+          "bodies": {
+            "main_body": 559380
+          },
+          "bytes": 48,
+          "proofs": {
+            "main_body": "5e0e3809283269b4c4d9142ea3f7bb29b864148dd50d06ea27ec1362696c7155",
+            "main_code": "b7fa9014ca8f767fe13dec4251299a8f6fb70474ef255b8429c7496cb3567735",
+            "main_face": "5620de840c95e1879d1aad040ac2bdbb51657c6929bab34b4d38dc4b4dcae0c3",
+            "main_facts": "40578f87268db8f85a43b06aee2d0f77bdbffe1f90afec186519c7797678f10f",
+            "main_shape": "76ab5c3b82dda16f3e65106a8a969545f6a9d5dbb10827432e0983bbd8a376d9",
+            "program": "858207f8a37874586cd082cfa7d248cfffee098dabac579ea13c4e2d3f0af088",
+            "vocab_digits": "57fe1cbe1a0213461fe1a8dca152d08fb1a5ec08d04a0ba7d3a800e93d131a27"
+          }
+        }
+      },
+      "independent": "checked: 65 traces, 2599072 inferences, 87903823 bytes by check.go; 65 traces, 2599072 inferences, 87903823 bytes by check.py; unchecked: 0",
+      "linked": [
+        {
+          "platform": "macos-arm64",
+          "sha256": "53d1fda84c25a0443f3b9873eda3c0db92560c443352d1f2e82419eb9729ad6f"
+        },
+        {
+          "platform": "macos-arm64",
+          "sha256": "1d0388d3789b2232793e59929be5f8c0dd9b22998c43f77fc65e12dd9e0f8a08"
+        },
+        {
+          "platform": "linux-arm64",
+          "sha256": "9b1c937b0858a867decd293d1144aecd7462a5aed72bb87c4fc024d8e09984dd"
+        },
+        {
+          "platform": "linux-arm64",
+          "sha256": "f1c7931f1366886b5abe5172f6d24e3a1fe7f5b7d9fbf39cd0f1f8d3762601c9"
+        }
+      ],
+      "policy_sha256": "536f2830d110f91f7510117ba766bae5db0972bd88b1005e31bbc5d413d49615",
+      "proof_sets": {
+        "go": "8dcec352960567671ef0826fb3aa8ce33805346b79b44705835c921403114da3",
+        "py": "8dcec352960567671ef0826fb3aa8ce33805346b79b44705835c921403114da3"
+      },
+      "translations": 994
+    },
+    "variants": {
+      "before": {
+        "variants_assign": "f98139cefc1201758e5ca0f9bed3900fb9c4fee8eb0c77bac3d901063078e460",
+        "variants_code": "daec514125a98b64aa4c829b30360953425e32ec41f21fc03c0f837adbe1e718",
+        "variants_count": "64e4d8834264a1d34e7544ca8200de67e395fed4574b5503a73041ecff455390",
+        "variants_select": "15d4550cbfd59a4bfd2aa6c789566747d1f005e0742a3e626bf3a5454ae88958",
+        "variants_set_count": "773d2ebe461189e5f3ec169d115235e2a2615494025c939db65f3af964cb9622",
+        "variants_status": "78adbd4e3416e9d6d8a8dae4fe6b617fa8a00c1f22c5d5d0e7c4a8c3b735583d"
+      },
+      "bodies": {
+        "variants_assign": "ff8301d1fd0300f9fe0700f9bd0200104a1400916bfc58d30b682a384b0500916cfc50d30c682b384b0900916cfc48d30c682b384a0d009103682a384a0400914b0580d20b682a3844240091e00304aafd0340f9fe0740f9ff830191c0035fd6",
+        "variants_code": "ff8301d1fd0300f9fe0700f99d0200106bf07dd34a000b8b4a1100910a686a38eb1f80d25f010bebe10000546bf07dd34a000b8b4a01048b4a21009105686a3802000014052080d2e00305aafd0340f9fe0740f9ff830191c0035fd6",
+        "variants_count": "ff8301d1fd0300f9fe0700f99d0200100a686238eb0080d25f010beb010100544a1000914b0500910b686b386bdd78d30a686a3863010a8b040000140a0280d20b0082d2437d0b9be00303aafd0340f9fe0740f9ff830191c0035fd6",
+        "variants_select": "ff8301d1fd0300f9fe0700f9dd0100104a10009103682a384a0500916bfc48d30b682a38eb0080d20b68223844200091e00304aafd0340f9fe0740f9ff830191c0035fd6",
+        "variants_set_count": "ff8301d1fd0300f9fe0700f99d0100104a10009103682a384a0500916bfc48d30b682a3844200091e00304aafd0340f9fe0740f9ff830191c0035fd6",
+        "variants_status": "ff8301d1fd0300f9fe0700f9bd0200100a6862384b0080d25f010beb60000054232080d20a0000144a0400910a686a380b0080d25f010beb60000054032080d2030000144a14009103686a38e00303aafd0340f9fe0740f9ff830191c0035fd6"
+      },
+      "builds": [
+        {
+          "code": {
+            "variants_assign": "70080230047c4e08bf76b7eac09812a26cc5de6468107b674ded84bc3a20004b",
+            "variants_code": "420ade47883891d61cf8e8fcbedd3755741946b151c4336eb2f6cdbdb1565eae",
+            "variants_count": "f4bf624c72593823d816fc624ff960f6b9ad2104490c0012151973f6639efe12",
+            "variants_select": "b09fc3e1074141fb2e7cc14a7ffda323c063e7fc10576282b8803bfdfb1ca17d",
+            "variants_set_count": "3aaae4896bc731f1f417b86e59fc2ada47a032a5bb098315ccb5513924d35500",
+            "variants_status": "fa6cef9adc017ea6617ee293f0eb818a7f63121c6e210eb3bf3f5ee3ff118207"
+          },
+          "mode": "lean",
+          "work": {
+            "variants_assign": {
+              "bytes": 1403419,
+              "regenerated": [
+                "main_body",
+                "main_code",
+                "main_facts",
+                "program"
+              ],
+              "reused": [
+                "main_face",
+                "main_shape",
+                "vocab_digits"
+              ]
+            },
+            "variants_code": {
+              "bytes": 1422847,
+              "regenerated": [
+                "main_body",
+                "main_code",
+                "main_facts",
+                "program"
+              ],
+              "reused": [
+                "main_face",
+                "main_shape",
+                "vocab_digits"
+              ]
+            },
+            "variants_count": {
+              "bytes": 1284256,
+              "regenerated": [
+                "main_body",
+                "main_code",
+                "main_facts",
+                "program"
+              ],
+              "reused": [
+                "main_face",
+                "main_shape",
+                "vocab_digits"
+              ]
+            },
+            "variants_select": {
+              "bytes": 1232563,
+              "regenerated": [
+                "main_body",
+                "main_code",
+                "main_facts",
+                "program"
+              ],
+              "reused": [
+                "main_face",
+                "main_shape",
+                "vocab_digits"
+              ]
+            },
+            "variants_set_count": {
+              "bytes": 1201655,
+              "regenerated": [
+                "main_body",
+                "main_code",
+                "main_facts",
+                "program"
+              ],
+              "reused": [
+                "main_face",
+                "main_shape",
+                "vocab_digits"
+              ]
+            },
+            "variants_status": {
+              "bytes": 1238044,
+              "regenerated": [
+                "main_body",
+                "main_code",
+                "main_facts",
+                "program"
+              ],
+              "reused": [
+                "main_face",
+                "main_shape",
+                "vocab_digits"
+              ]
+            }
+          }
+        },
+        {
+          "code": {
+            "variants_assign": "70080230047c4e08bf76b7eac09812a26cc5de6468107b674ded84bc3a20004b",
+            "variants_code": "420ade47883891d61cf8e8fcbedd3755741946b151c4336eb2f6cdbdb1565eae",
+            "variants_count": "f4bf624c72593823d816fc624ff960f6b9ad2104490c0012151973f6639efe12",
+            "variants_select": "b09fc3e1074141fb2e7cc14a7ffda323c063e7fc10576282b8803bfdfb1ca17d",
+            "variants_set_count": "3aaae4896bc731f1f417b86e59fc2ada47a032a5bb098315ccb5513924d35500",
+            "variants_status": "fa6cef9adc017ea6617ee293f0eb818a7f63121c6e210eb3bf3f5ee3ff118207"
+          },
+          "mode": "lean",
+          "work": {
+            "variants_assign": {
+              "bytes": 1403419,
+              "regenerated": [],
+              "reused": [
+                "main_body",
+                "main_code",
+                "main_face",
+                "main_facts",
+                "main_shape",
+                "program",
+                "vocab_digits"
+              ]
+            },
+            "variants_code": {
+              "bytes": 1422847,
+              "regenerated": [],
+              "reused": [
+                "main_body",
+                "main_code",
+                "main_face",
+                "main_facts",
+                "main_shape",
+                "program",
+                "vocab_digits"
+              ]
+            },
+            "variants_count": {
+              "bytes": 1284256,
+              "regenerated": [],
+              "reused": [
+                "main_body",
+                "main_code",
+                "main_face",
+                "main_facts",
+                "main_shape",
+                "program",
+                "vocab_digits"
+              ]
+            },
+            "variants_select": {
+              "bytes": 1232563,
+              "regenerated": [],
+              "reused": [
+                "main_body",
+                "main_code",
+                "main_face",
+                "main_facts",
+                "main_shape",
+                "program",
+                "vocab_digits"
+              ]
+            },
+            "variants_set_count": {
+              "bytes": 1201655,
+              "regenerated": [],
+              "reused": [
+                "main_body",
+                "main_code",
+                "main_face",
+                "main_facts",
+                "main_shape",
+                "program",
+                "vocab_digits"
+              ]
+            },
+            "variants_status": {
+              "bytes": 1238044,
+              "regenerated": [],
+              "reused": [
+                "main_body",
+                "main_code",
+                "main_face",
+                "main_facts",
+                "main_shape",
+                "program",
+                "vocab_digits"
+              ]
+            }
+          }
+        },
+        {
+          "code": {
+            "variants_assign": "f98139cefc1201758e5ca0f9bed3900fb9c4fee8eb0c77bac3d901063078e460",
+            "variants_code": "daec514125a98b64aa4c829b30360953425e32ec41f21fc03c0f837adbe1e718",
+            "variants_count": "64e4d8834264a1d34e7544ca8200de67e395fed4574b5503a73041ecff455390",
+            "variants_select": "15d4550cbfd59a4bfd2aa6c789566747d1f005e0742a3e626bf3a5454ae88958",
+            "variants_set_count": "773d2ebe461189e5f3ec169d115235e2a2615494025c939db65f3af964cb9622",
+            "variants_status": "78adbd4e3416e9d6d8a8dae4fe6b617fa8a00c1f22c5d5d0e7c4a8c3b735583d"
+          },
+          "mode": "values",
+          "work": {
+            "variants_assign": {
+              "bytes": 1648884,
+              "regenerated": [
+                "main_body",
+                "main_code",
+                "main_facts",
+                "program"
+              ],
+              "reused": [
+                "main_face",
+                "main_shape",
+                "vocab_digits"
+              ]
+            },
+            "variants_code": {
+              "bytes": 1768732,
+              "regenerated": [
+                "main_body",
+                "main_code",
+                "main_facts",
+                "program"
+              ],
+              "reused": [
+                "main_face",
+                "main_shape",
+                "vocab_digits"
+              ]
+            },
+            "variants_count": {
+              "bytes": 1634995,
+              "regenerated": [
+                "main_body",
+                "main_code",
+                "main_facts",
+                "program"
+              ],
+              "reused": [
+                "main_face",
+                "main_shape",
+                "vocab_digits"
+              ]
+            },
+            "variants_select": {
+              "bytes": 1509075,
+              "regenerated": [
+                "main_body",
+                "main_code",
+                "main_facts",
+                "program"
+              ],
+              "reused": [
+                "main_face",
+                "main_shape",
+                "vocab_digits"
+              ]
+            },
+            "variants_set_count": {
+              "bytes": 1475171,
+              "regenerated": [
+                "main_body",
+                "main_code",
+                "main_facts",
+                "program"
+              ],
+              "reused": [
+                "main_face",
+                "main_shape",
+                "vocab_digits"
+              ]
+            },
+            "variants_status": {
+              "bytes": 1650424,
+              "regenerated": [
+                "main_body",
+                "main_code",
+                "main_facts",
+                "program"
+              ],
+              "reused": [
+                "main_face",
+                "main_shape",
+                "vocab_digits"
+              ]
+            }
+          }
+        },
+        {
+          "code": {
+            "variants_assign": "70080230047c4e08bf76b7eac09812a26cc5de6468107b674ded84bc3a20004b",
+            "variants_code": "420ade47883891d61cf8e8fcbedd3755741946b151c4336eb2f6cdbdb1565eae",
+            "variants_count": "f4bf624c72593823d816fc624ff960f6b9ad2104490c0012151973f6639efe12",
+            "variants_select": "b09fc3e1074141fb2e7cc14a7ffda323c063e7fc10576282b8803bfdfb1ca17d",
+            "variants_set_count": "3aaae4896bc731f1f417b86e59fc2ada47a032a5bb098315ccb5513924d35500",
+            "variants_status": "fa6cef9adc017ea6617ee293f0eb818a7f63121c6e210eb3bf3f5ee3ff118207"
+          },
+          "mode": "lean",
+          "work": {
+            "variants_assign": {
+              "bytes": 1403419,
+              "regenerated": [
+                "main_body",
+                "main_code",
+                "main_facts",
+                "program"
+              ],
+              "reused": [
+                "main_face",
+                "main_shape",
+                "vocab_digits"
+              ]
+            },
+            "variants_code": {
+              "bytes": 1422847,
+              "regenerated": [
+                "main_body",
+                "main_code",
+                "main_facts",
+                "program"
+              ],
+              "reused": [
+                "main_face",
+                "main_shape",
+                "vocab_digits"
+              ]
+            },
+            "variants_count": {
+              "bytes": 1284256,
+              "regenerated": [
+                "main_body",
+                "main_code",
+                "main_facts",
+                "program"
+              ],
+              "reused": [
+                "main_face",
+                "main_shape",
+                "vocab_digits"
+              ]
+            },
+            "variants_select": {
+              "bytes": 1232563,
+              "regenerated": [
+                "main_body",
+                "main_code",
+                "main_facts",
+                "program"
+              ],
+              "reused": [
+                "main_face",
+                "main_shape",
+                "vocab_digits"
+              ]
+            },
+            "variants_set_count": {
+              "bytes": 1201655,
+              "regenerated": [
+                "main_body",
+                "main_code",
+                "main_facts",
+                "program"
+              ],
+              "reused": [
+                "main_face",
+                "main_shape",
+                "vocab_digits"
+              ]
+            },
+            "variants_status": {
+              "bytes": 1238044,
+              "regenerated": [
+                "main_body",
+                "main_code",
+                "main_facts",
+                "program"
+              ],
+              "reused": [
+                "main_face",
+                "main_shape",
+                "vocab_digits"
+              ]
+            }
+          }
+        }
+      ],
+      "code": {
+        "variants_assign": "70080230047c4e08bf76b7eac09812a26cc5de6468107b674ded84bc3a20004b",
+        "variants_code": "420ade47883891d61cf8e8fcbedd3755741946b151c4336eb2f6cdbdb1565eae",
+        "variants_count": "f4bf624c72593823d816fc624ff960f6b9ad2104490c0012151973f6639efe12",
+        "variants_select": "b09fc3e1074141fb2e7cc14a7ffda323c063e7fc10576282b8803bfdfb1ca17d",
+        "variants_set_count": "3aaae4896bc731f1f417b86e59fc2ada47a032a5bb098315ccb5513924d35500",
+        "variants_status": "fa6cef9adc017ea6617ee293f0eb818a7f63121c6e210eb3bf3f5ee3ff118207"
+      },
+      "exports": {
+        "variants_assign": {
+          "checked_theorems": [
+            "pel_main_unique",
+            "pel_main_unique_data",
+            "program_machine_code",
+            "program_read_code",
+            "program_read_window",
+            "program_sized"
+          ],
+          "function_sha256": "70080230047c4e08bf76b7eac09812a26cc5de6468107b674ded84bc3a20004b",
+          "inference_steps": 2404049,
+          "policy_sha256": "51687508fb0ad3e089b70f5d09cfdcc488f5dc7da631e0376543cf490e7490ca",
+          "proofs": 30,
+          "shared_model_proofs": 0,
+          "stack_bytes": 0,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        },
+        "variants_code": {
+          "checked_theorems": [
+            "pel_main_unique",
+            "program_machine_code",
+            "program_read_code",
+            "program_read_window",
+            "program_sized"
+          ],
+          "function_sha256": "420ade47883891d61cf8e8fcbedd3755741946b151c4336eb2f6cdbdb1565eae",
+          "inference_steps": 2407508,
+          "policy_sha256": "76bf8ae1f102cb3ee2b5d59ce89804199b9986ebbfc03f548ada1ac5a9bcb6fe",
+          "proofs": 30,
+          "shared_model_proofs": 23,
+          "stack_bytes": 0,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        },
+        "variants_count": {
+          "checked_theorems": [
+            "pel_main_unique",
+            "program_machine_code",
+            "program_read_code",
+            "program_read_window",
+            "program_sized"
+          ],
+          "function_sha256": "f4bf624c72593823d816fc624ff960f6b9ad2104490c0012151973f6639efe12",
+          "inference_steps": 2401076,
+          "policy_sha256": "5b30fbeda54d3992d0b8e41ef1eb0283a406d6157bad0c11a278f78597d87f24",
+          "proofs": 30,
+          "shared_model_proofs": 23,
+          "stack_bytes": 0,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        },
+        "variants_select": {
+          "checked_theorems": [
+            "pel_main_unique",
+            "pel_main_unique_data",
+            "program_machine_code",
+            "program_read_code",
+            "program_read_window",
+            "program_sized"
+          ],
+          "function_sha256": "b09fc3e1074141fb2e7cc14a7ffda323c063e7fc10576282b8803bfdfb1ca17d",
+          "inference_steps": 2400035,
+          "policy_sha256": "ce704b282d1ca28498bf5caeb92f296cf66f67c343b506def0e44475bff50f0d",
+          "proofs": 30,
+          "shared_model_proofs": 23,
+          "stack_bytes": 0,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        },
+        "variants_set_count": {
+          "checked_theorems": [
+            "pel_main_unique",
+            "pel_main_unique_data",
+            "program_machine_code",
+            "program_read_code",
+            "program_read_window",
+            "program_sized"
+          ],
+          "function_sha256": "3aaae4896bc731f1f417b86e59fc2ada47a032a5bb098315ccb5513924d35500",
+          "inference_steps": 2399080,
+          "policy_sha256": "8c34cd81d87b803464a95d920d6c813cac54b6bd3591291d40f52be29b246367",
+          "proofs": 30,
+          "shared_model_proofs": 23,
+          "stack_bytes": 0,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        },
+        "variants_status": {
+          "checked_theorems": [
+            "pel_main_unique",
+            "program_machine_code",
+            "program_read_code",
+            "program_read_window",
+            "program_sized"
+          ],
+          "function_sha256": "fa6cef9adc017ea6617ee293f0eb818a7f63121c6e210eb3bf3f5ee3ff118207",
+          "inference_steps": 2405171,
+          "policy_sha256": "cb7698fbed86f2ffc98b8ecc51a3dab3a8e03e4e6ff75a1525b80d502f29ccf7",
+          "proofs": 32,
+          "shared_model_proofs": 23,
+          "stack_bytes": 0,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        }
+      },
+      "functions": {
+        "variants_assign": {
+          "bodies": {
+            "main_body": 553801
+          },
+          "bytes": 68,
+          "proofs": {
+            "main_body": "08c2c54ab985c4e70f121e058833ad04f0b5239116b28d42cea10ad6acbd5b37",
+            "main_code": "ac2506b1fc42ba37c654446666bf5057273939285de0bb79415430557085d03c",
+            "main_face": "a25fda61be147ccab4e44f51e2bfa148f4527b3f17018e7021288483bd6f83cf",
+            "main_facts": "e68703eb8abcd2673e0b2dc34e2c0833bf3498a81aa9cb14f156e39445242d6d",
+            "main_shape": "cdebfc5038ed60f1982e860af95359b55b369f10e7a05458c2d281caf9fa7d60",
+            "program": "71852268f25451503d92b83fb69d421445b9305a4707de8e252f35a13309a58e",
+            "vocab_digits": "57fe1cbe1a0213461fe1a8dca152d08fb1a5ec08d04a0ba7d3a800e93d131a27"
+          }
+        },
+        "variants_code": {
+          "bodies": {
+            "main_body": 651390
+          },
+          "bytes": 64,
+          "proofs": {
+            "main_body": "c674d51d870b3e066611e4b01cb07fb2d80c8ed175167cacf1447b1e1630ba2f",
+            "main_code": "7a328910cebb02e841e75c267eee9562855487b8cbe6e918955506ca33f0a787",
+            "main_face": "85e6034a5c7a340e8f412981ab4ffdadd3ed80c5a7beb7d5e39f0befe82c8eb6",
+            "main_facts": "af18424cd817e3a701a804cd80ea39ba6ab17c3cecf6234ec96b1c9bb5d4171d",
+            "main_shape": "4c7871b272b6578e4904c213d5cf952403a1bcd1a16428cce906c977b2480705",
+            "program": "dd77f4a1e217ab67af6833e49bfe13c186c6f9e5cca929f9fc90e0e3988401ea",
+            "vocab_digits": "57fe1cbe1a0213461fe1a8dca152d08fb1a5ec08d04a0ba7d3a800e93d131a27"
+          }
+        },
+        "variants_count": {
+          "bodies": {
+            "main_body": 594432
+          },
+          "bytes": 64,
+          "proofs": {
+            "main_body": "34883d1f9fe00298848177c6776109b3a24506692239824be7f6a65218ac1c4a",
+            "main_code": "e135bb6cad89c20f873e429d21dbff7d60a9990fe7bedbb2fa98da102f9285ea",
+            "main_face": "4caa034becfb33be09dd2c4cb3241c71899b06dd5af32506514f6d6a097b6c13",
+            "main_facts": "db6877fdb05cb32f7208bb3c61c3a45b3ccc798e301915f9253f9821d68ddaeb",
+            "main_shape": "0cc42850214d0bb8427c133d5e70172240b85160626faa36abb6074e08fc111a",
+            "program": "a58cb1125ab4d5871a1b7b611661c1211ba50f2f624e32b829aeba7d200be3f4",
+            "vocab_digits": "57fe1cbe1a0213461fe1a8dca152d08fb1a5ec08d04a0ba7d3a800e93d131a27"
+          }
+        },
+        "variants_select": {
+          "bodies": {
+            "main_body": 452361
+          },
+          "bytes": 40,
+          "proofs": {
+            "main_body": "73b4648adfb4f15f98bc36122248c27066576019136c94ea9f11f54ee12d9a15",
+            "main_code": "0a21dfd8bf6a76e4d4d01996f276d9c54053d943c3df27f7c816536d3a768e5a",
+            "main_face": "be988a2232864005cff291044d5beafcda3e37f536fd9e68812c99ed3769793f",
+            "main_facts": "042ad60b34489b3cdb675469827f8609c6a40902c08e82e58982f53a360d86d6",
+            "main_shape": "cdebfc5038ed60f1982e860af95359b55b369f10e7a05458c2d281caf9fa7d60",
+            "program": "dc99d4350c0e988a251bb48d8bfa1ba6d76f1a59d72825168a4af03e4b4e289a",
+            "vocab_digits": "57fe1cbe1a0213461fe1a8dca152d08fb1a5ec08d04a0ba7d3a800e93d131a27"
+          }
+        },
+        "variants_set_count": {
+          "bodies": {
+            "main_body": 427025
+          },
+          "bytes": 32,
+          "proofs": {
+            "main_body": "5819db50a8f635016830f10e0fd8c9e8b1fc69350289e58889db2f882a8e924c",
+            "main_code": "2ac3ab08f5781eefede178c3f7e6e561dd5e1a1dab88aea6e5d0562a42efa493",
+            "main_face": "cbdd749680a16b79e26f9d13e264ccb0fd1c27fc524afad52f2dce3179d4fb37",
+            "main_facts": "8b9a28322b8aa744d6f7bb06606b9802acad7ec4722e43499d4d74de3453d69a",
+            "main_shape": "cdebfc5038ed60f1982e860af95359b55b369f10e7a05458c2d281caf9fa7d60",
+            "program": "5dbaff3e8a447975746aa6c1db2994b4524f0976d4769a775530357f53da10ac",
+            "vocab_digits": "57fe1cbe1a0213461fe1a8dca152d08fb1a5ec08d04a0ba7d3a800e93d131a27"
+          }
+        },
+        "variants_status": {
+          "bodies": {
+            "main_body": 584474
+          },
+          "bytes": 68,
+          "proofs": {
+            "main_body": "abeb5fcb931ff0039e1ddb96f6f8d3806c33bc7ae12d935b27978c5bf311e208",
+            "main_code": "932ededddb0f444eeb1ca9fb53f0cecdc3f6c17a4284e9b8b3ca5b8c9c99d0d9",
+            "main_face": "71ce4fefbc7ddac861cae429b5306aecb855ce7f22c960e9f4ab459570354474",
+            "main_facts": "545d6625bf25f4f67017b07e368e071acc07b483351fc47a654d467cebc6391f",
+            "main_shape": "cedff4c382d193d7cd67ca7b2bae8d999874af5f4c2caea5233bac9236d2c644",
+            "program": "3a8ae16328c50909b34e4d540b773e02b5ca577e18a8f3c8a5542000d5b55600",
+            "vocab_digits": "57fe1cbe1a0213461fe1a8dca152d08fb1a5ec08d04a0ba7d3a800e93d131a27"
+          }
+        }
+      },
+      "independent": "checked: 67 traces, 2599294 inferences, 87844130 bytes by check.go; 67 traces, 2599294 inferences, 87844130 bytes by check.py; unchecked: 0",
+      "linked": [
+        {
+          "platform": "macos-arm64",
+          "sha256": "89226a1e0863a7bf2240c9167e3c0a2eb1b67ca69f5b13ad352b94912a2ea726"
+        },
+        {
+          "platform": "macos-arm64",
+          "sha256": "32e1a65bc15a9ff12d5bce43c2226ac039c887a36cdb5c8f9d008a52b12420e3"
+        },
+        {
+          "platform": "linux-arm64",
+          "sha256": "f207d1e73de0c9ed7b4181aeec53844a5ef405d3d124799faa17dc7df23458c0"
+        },
+        {
+          "platform": "linux-arm64",
+          "sha256": "ee54763502803aa9ef6df4a28c4fca8ed6112259b3bc6f5c311f8d830499054d"
+        }
+      ],
+      "policy_sha256": "f65114bad89d15863eeeaddc7d781dd519b519807dceb52e1b90d8aa1108b047",
+      "proof_sets": {
+        "go": "6e0d500c08686eecc43eb96c3c5f728dd4e9f1d9f8e3765a02f320e5f55c86dd",
+        "py": "6e0d500c08686eecc43eb96c3c5f728dd4e9f1d9f8e3765a02f320e5f55c86dd"
+      },
+      "translations": 912
+    }
+  },
+  "linux": [
+    "lean-nested-host",
+    "lean-nested-host-rust",
+    "lean-variants-host",
+    "lean-variants-host-rust"
+  ],
+  "linux_atomics": [],
+  "linux_builds": {},
+  "linux_receivers": [
+    {
+      "exports": 6,
+      "images": [
+        "53d1fda84c25a0443f3b9873eda3c0db92560c443352d1f2e82419eb9729ad6f",
+        "1d0388d3789b2232793e59929be5f8c0dd9b22998c43f77fc65e12dd9e0f8a08",
+        "9b1c937b0858a867decd293d1144aecd7462a5aed72bb87c4fc024d8e09984dd",
+        "f1c7931f1366886b5abe5172f6d24e3a1fe7f5b7d9fbf39cd0f1f8d3762601c9"
+      ],
+      "linked": 4,
+      "name": "nested",
+      "phase": "lean",
+      "policy_sha256": "536f2830d110f91f7510117ba766bae5db0972bd88b1005e31bbc5d413d49615"
+    },
+    {
+      "exports": 6,
+      "images": [
+        "89226a1e0863a7bf2240c9167e3c0a2eb1b67ca69f5b13ad352b94912a2ea726",
+        "32e1a65bc15a9ff12d5bce43c2226ac039c887a36cdb5c8f9d008a52b12420e3",
+        "f207d1e73de0c9ed7b4181aeec53844a5ef405d3d124799faa17dc7df23458c0",
+        "ee54763502803aa9ef6df4a28c4fca8ed6112259b3bc6f5c311f8d830499054d"
+      ],
+      "linked": 4,
+      "name": "variants",
+      "phase": "lean",
+      "policy_sha256": "f65114bad89d15863eeeaddc7d781dd519b519807dceb52e1b90d8aa1108b047"
+    }
+  ],
+  "linux_regions": [],
+  "linux_services": [],
+  "receiver_log": "PEL LINUX CHECKED /libraries-0 4\nPEL LINUX CHECKED /libraries-1 4\nPEL LINUX LIBRARIES 2\nPEL LINUX PASS 4",
+  "seconds": 111.509
+}
