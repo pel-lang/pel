@@ -46,14 +46,20 @@ the target system.
 
 ## Try it
 
-This walkthrough uses macOS on Apple silicon, the Xcode Command Line Tools,
-Rust, Go and Python 3.10 or later. Start at the repository root and choose
-an installation directory that does not yet exist.
+Install the macOS preview on Apple silicon.
+The installer checks a pinned SHA-256 digest. Apple has not notarized
+this preview. See [installation](docs/install.md) for source builds,
+updates and removal.
 
 ```sh
-tools="$PWD/build/pel-tools"
-sh hol/install.sh "$tools"
-export PATH="$tools/bin:$PATH"
+curl -fsSL https://pel.sh/install | sh
+export PATH="$HOME/.pel/current/bin:$PATH"
+```
+
+Build and run a program that converts ASCII text to uppercase.
+
+```sh
+tools="$HOME/.pel/current"
 cd "$(mktemp -d)"
 cp -R "$tools/share/pel/examples/upcase" hello
 pel build hello
@@ -67,6 +73,7 @@ covers the compiled function. On Linux ARM64 it also covers the entry code
 and the program's calls to `read`, `write` and `exit`.
 
 Continue in the same shell to [verify the Linux executable independently](docs/delivery.md).
+Creating the policy requires Python 3.10 or later.
 
 ## Documentation
 

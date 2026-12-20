@@ -617,7 +617,7 @@ def install(work, *, timing=True):
     def call(*args, **kwargs):
         return run(*args, cwd=work, env=env, **kwargs)
     assert "pel policy" in call("pel", "--help")
-    assert "pel 0.1.0" in call("pel", "--version")
+    assert call("pel", "--version").strip() == "pel 0.1.1"
     assert "policy" in call("pel-verify", "--help")
     assert "pel-hol-3" in call("pel-verify", "--version")
     assert "pel-hol-3" in call("pel-check", "--version")

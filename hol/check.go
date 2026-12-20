@@ -1415,6 +1415,7 @@ func releaseBuffer(in *bufio.Reader) {
 }
 
 const localWindow = 8 << 20
+const toolVersion = "0.1.1"
 const proofHeader = "pel-hol-3\n"
 
 func scopeLine(text string, b int32) int32 {
@@ -3091,7 +3092,7 @@ func run(args []string) {
 			fmt.Println("pel-check PROOF.holproof ... [CONSTANT OUT] ...\npel-check --graph LIST [--image PROOF CONSTANT FILE] ...\npel-check --edit")
 			return
 		case "--version", "-V":
-			fmt.Println("pel-check 0.1.0  pel-hol-3")
+			fmt.Println("pel-check " + toolVersion + "  pel-hol-3")
 			return
 		}
 	}

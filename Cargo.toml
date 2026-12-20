@@ -2,6 +2,9 @@
 members = ["pel", "hol", "prover", "digest", "optimizer"]
 resolver = "2"
 
+[workspace.package]
+version = "0.1.1"
+
 [profile.dev]
 opt-level = 2
 overflow-checks = true

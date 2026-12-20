@@ -694,7 +694,7 @@ func delivery(args []string) {
 			fmt.Println(deliveryHelp)
 			return
 		case "--version", "-V":
-			fmt.Println("pel-verify 0.1.0  pel-hol-3  " + policyFormat)
+			fmt.Println("pel-verify " + toolVersion + "  pel-hol-3  " + policyFormat)
 			return
 		}
 	}
