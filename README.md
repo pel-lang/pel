@@ -1,17 +1,17 @@
 # Pel
 
-Pel is an experimental systems programming language. Its compiler uses
-function contracts to optimize native code and produces machine-checkable
-proofs that the resulting instructions satisfy those contracts.
+[Pel](https://pel-lang.org) is an experimental systems programming language
+with proof-carrying binaries.
 
-This preview focuses on batch programs with inputs shorter than 1 MiB.
-For these programs, recipients can verify the Linux ARM64 executable
-without obtaining the source code or trusting the compiler.
+The goal is to let the compiler optimize aggressively without asking you
+to trust it.
+
+A function’s contract describes its inputs, its return value, and the
+memory it may change. Pel uses these facts to remove unnecessary
+instructions, then proves that the machine code satisfies the contract.
+You can [check the proof independently](#check-the-binary).
 
 ## Contracts and optimization
-
-In [`index`](examples/decisions/index.pel), `requires` states what the caller
-must establish and `ensures` specifies the return value `r`.
 
 ```pel
 pub fn index(x: usize, limit: usize) -> (r: usize)
@@ -26,37 +26,27 @@ pub fn index(x: usize, limit: usize) -> (r: usize)
 }
 ```
 
-In the first branch, `x < limit` and `limit <= 256` imply `x % 256 == x`.
-With `PEL_OPT=guided`, Pel eliminates the remainder operation. In
-[`index_edge`](examples/decisions/index_edge.pel), the weaker precondition
-`limit <= 257` rules out this optimization. For `x = 256` and `limit = 257`,
-the function must return zero.
+In [this function](examples/decisions/index.pel), the caller promises
+`limit <= 256`. Inside the `if`, the largest possible `x` is 255. With
+`PEL_OPT=guided`, Pel drops `% 256` and returns `x` directly. The whole
+function compiles to [three ARM64 instructions](https://pel-lang.org/#arm64).
 
-## Independent verification
-
-Pel bundles the executable with its proofs. The recipient keeps a separate
-policy specifying the approved contract, machine model, axioms and resource
-bounds. The standalone verifier, `pel-verify`, checks the proofs against
-that policy and the exact bytes of the executable. Different implementations
-can satisfy the same policy, each with its own proof.
-
-The recipient must trust the verifier and the approved axioms, review the
-contract and check that the [execution model](docs/executables.md) matches
-the target system.
+[Raise the bound to 257](examples/decisions/index_edge.pel) and that
+optimization would be wrong in exactly one case. When `x = 256` and
+`limit = 257`, the result must be zero.
 
 ## Try it
 
-Install the macOS preview on Apple silicon.
-The installer checks a pinned SHA-256 digest. Apple has not notarized
-this preview. See [installation](docs/install.md) for source builds,
-updates and removal.
+The [preview](docs/install.md) runs on Apple silicon with macOS 13 or later.
+The [installer](https://pel.sh/install) checks a pinned SHA-256 digest.
+This build is not notarized.
 
 ```sh
 curl -fsSL https://pel.sh/install | sh
 export PATH="$HOME/.pel/current/bin:$PATH"
 ```
 
-Build and run a program that converts ASCII text to uppercase.
+Build [`upcase`](examples/upcase/main.pel) in a fresh directory.
 
 ```sh
 tools="$HOME/.pel/current"
@@ -67,22 +57,21 @@ printf 'Hello, Pel!\n' | hello/build/hello
 pel report hello
 ```
 
-The [`upcase` example](examples/upcase/main.pel) prints `HELLO, PEL!`.
-`pel report` lists the claims proved for each target. On macOS the proof
-covers the compiled function. On Linux ARM64 it also covers the entry code
-and the program's calls to `read`, `write` and `exit`.
+The program prints `HELLO, PEL!`. The report shows
+[what Pel proved](docs/executables.md) for each target. The preview
+covers batch programs with inputs under 1 MiB.
 
-Continue in the same shell to [verify the Linux executable independently](docs/delivery.md).
-Creating the policy requires Python 3.10 or later.
+## Check the binary
 
-## Documentation
+The standalone verifier, `pel-verify`, checks the exact bytes of the Linux
+ARM64 executable against a policy you keep separately. It runs without
+the source code or the compiler.
 
-- [Language guide](docs/language.md)
-- [Tutorial on loop invariants](docs/tutorial.md)
-- [Examples](examples)
-- [Testing and reporting issues](CONTRIBUTING.md)
+[Verify the example](docs/delivery.md) in the same shell, then try changing
+one bit in the executable. Creating the policy requires Python 3.10 or later.
 
-## License
+---
 
-Pel is available under the [MIT license](LICENSE). See the
-[third-party notices](docs/notices.md) for the examples and proof tools.
+[Language guide](docs/language.md) · [Tutorial](docs/tutorial.md) ·
+[Examples](examples) · [Report a bug](CONTRIBUTING.md) ·
+[MIT](LICENSE) · [Notices](docs/notices.md)

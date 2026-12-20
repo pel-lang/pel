@@ -15,7 +15,7 @@ contact in an issue and leave out the reproducer and any sensitive details.
 
 ## Running the preview checks
 
-On Apple silicon with the [build tools](README.md#try-it) installed, run
+On Apple silicon with the [build tools](docs/install.md#build-from-source) installed, run
 these commands at the repository root.
 
 ```sh
