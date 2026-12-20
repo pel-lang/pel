@@ -1,32 +1,54 @@
 # Pel
 
-Pel is an experimental systems programming language that produces native code
-and machine-checkable proofs.
+Pel is an experimental systems programming language. Its compiler uses
+function contracts to optimize native code and produces machine-checkable
+proofs that the resulting instructions satisfy those contracts.
 
-## Design goals
+This preview focuses on batch programs with inputs shorter than 1 MiB.
+For these programs, recipients can verify the Linux ARM64 executable
+without obtaining the source code or trusting the compiler.
 
-- **Extreme optimization.** Use [bounds from contracts](examples/decisions/index.pel) to eliminate redundant operations.
-- **Machine-code correctness.** Prove that the instructions you ship satisfy your contract.
-- **Independent verification.** [Check a binary](docs/delivery.md) without trusting the compiler.
+## Contracts and optimization
 
-## A contract in practice
-
-The [upcase](examples/upcase/main.pel) program converts ASCII lowercase letters
-to uppercase. This clause relates every lowercase input byte to its output byte.
+In [`index`](examples/decisions/index.pel), `requires` states what the caller
+must establish and `ensures` specifies the return value `r`.
 
 ```pel
-forall j in 0..input.len(): lower(input[j]) ==> out[j] + 32 == input[j],
+pub fn index(x: usize, limit: usize) -> (r: usize)
+    requires limit <= 256
+    ensures x < limit ==> r == x % 256,
+            x >= limit ==> r == 0
+{
+    if x < limit {
+        return x % 256;
+    }
+    return 0;
+}
 ```
 
-The rest of the contract fixes the length, preserves other bytes and leaves
-the unused output buffer untouched. Change the subtraction in the implementation
-from `32` to `31` and the proof fails.
+In the first branch, `x < limit` and `limit <= 256` imply `x % 256 == x`.
+With `PEL_OPT=guided`, Pel eliminates the remainder operation. In
+[`index_edge`](examples/decisions/index_edge.pel), the weaker precondition
+`limit <= 257` rules out this optimization. For `x = 256` and `limit = 257`,
+the function must return zero.
+
+## Independent verification
+
+Pel bundles the executable with its proofs. The recipient keeps a separate
+policy specifying the approved contract, machine model, axioms and resource
+bounds. The standalone verifier, `pel-verify`, checks the proofs against
+that policy and the exact bytes of the executable. Different implementations
+can satisfy the same policy, each with its own proof.
+
+The recipient must trust the verifier and the approved axioms, review the
+contract and check that the [execution model](docs/executables.md) matches
+the target system.
 
 ## Try it
 
-This walkthrough uses macOS on Apple silicon, the command line tools, Rust,
-Go and Python 3.10 or newer. Start at the repository root. Choose a new
-installation directory and keep the same shell for the following steps.
+This walkthrough uses macOS on Apple silicon, the Xcode Command Line Tools,
+Rust, Go and Python 3.10 or later. Start at the repository root and choose
+an installation directory that does not yet exist.
 
 ```sh
 tools="$PWD/build/pel-tools"
@@ -39,29 +61,21 @@ printf 'Hello, Pel!\n' | hello/build/hello
 pel report hello
 ```
 
-Expect `HELLO, PEL!`. The first build proves and caches the machine model.
-The report shows which parts of each executable the proof covers. The local
-run uses the macOS executable. Its startup code is outside the proof.
+The [`upcase` example](examples/upcase/main.pel) prints `HELLO, PEL!`.
+`pel report` lists the claims proved for each target. On macOS the proof
+covers the compiled function. On Linux ARM64 it also covers the entry code
+and the program's calls to `read`, `write` and `exit`.
 
-## Check the Linux executable
+Continue in the same shell to [verify the Linux executable independently](docs/delivery.md).
 
-[Review the contract and check the bundle](docs/delivery.md) to verify the
-Linux ARM64 program from its first instruction. You need a standalone
-verifier, a policy you reviewed and kept, and the bundle. The compiler and
-source can stay on the producer's machine.
+## Documentation
 
-This preview focuses on batch programs with input shorter than 1 MiB.
-The language, model and bundle formats can change. Review the
-[assumptions and limits](docs/executables.md) before relying on a result.
+- [Language guide](docs/language.md)
+- [Tutorial on loop invariants](docs/tutorial.md)
+- [Examples](examples)
+- [Testing and reporting issues](CONTRIBUTING.md)
 
-## Explore the language
+## License
 
-- [Write a byte-reversal program and prove its loop invariant](docs/tutorial.md)
-- [Read the language guide](docs/language.md)
-- [Browse the examples](examples)
-
-## Project
-
-Bug reports are welcome. See [how to report an issue](CONTRIBUTING.md).
-Pel uses the [MIT license](LICENSE). See [third-party notices](docs/notices.md)
-for the examples and proof tools.
+Pel is available under the [MIT license](LICENSE). See the
+[third-party notices](docs/notices.md) for the examples and proof tools.
