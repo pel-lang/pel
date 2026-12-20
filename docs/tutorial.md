@@ -1,7 +1,7 @@
 # Prove a byte-reversal program
 
 Start in a fresh directory with `pel` on your path, as in the [installation
-instructions](../README.md#try-it). This example reverses bytes. Reversing
+instructions](../README.md#installation). This example reverses bytes. Reversing
 the bytes of a multi-byte character can produce invalid UTF-8.
 
 ## State the result

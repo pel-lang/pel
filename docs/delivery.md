@@ -1,6 +1,7 @@
 # Check a Linux program independently
 
-Continue in the shell and working directory from [Try it](../README.md#try-it).
+Continue in the shell and working directory from
+[Getting started](../README.md#getting-started).
 The producer needs Python 3.10 or later and the `hello` project.
 The reviewer decides which contract and machine model to accept. A recipient
 checks candidates against the policy that the reviewer retained. Here you

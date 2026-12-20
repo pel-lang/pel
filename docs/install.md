@@ -44,7 +44,8 @@ sh hol/install.sh "$tools"
 export PATH="$tools/bin:$PATH"
 ```
 
-Continue at `cd "$(mktemp -d)"` in [Try it](../README.md#try-it).
+Continue at `cd "$(mktemp -d)"` in
+[Getting started](../README.md#getting-started).
 
 ## Uninstall
 
