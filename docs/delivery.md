@@ -1,40 +1,92 @@
-# Deliver a checked program or library
+# Check a Linux program independently
 
-A reviewer keeps a policy. A producer can then send different implementations.
-The receiver checks each candidate against that same policy, including the
-definitions behind the theorems and the bytes that will run. This workflow does
-not require the receiver to build Pel or trust a producer's build receipt.
+Continue in the shell and working directory from [Try it](../README.md#try-it).
+The producer has the `hello` project. The reviewer decides which contract and
+machine model to accept. A recipient checks candidates against the policy
+that the reviewer retained. Here you will play all three roles locally.
 
-## Produce and receive
+## Review the contract
 
-The producer runs the following after building under the approved contract.
+```sh
+cat hello/main.pel
+pel review hello --json > proposal.json
+cat proposal.json
+```
+
+For `hello`, check how the contract treats ASCII lowercase letters, all other
+bytes, the result length and the unused tail. Inspect the definitions, trusted
+assumptions, allowed changes and resource bounds. Check the
+[execution model](executables.md) against the target environment.
+
+Run the next block only after review. At the prompt enter the value of
+`proposed_lock_sha256` from the proposal you inspected.
+
+```sh
+printf 'Reviewed SHA-256 > '
+read -r reviewed
+pel approve hello --expect "$reviewed"
+PEL_APPROVED=1 pel build hello
+pel policy hello -o reviewed.json
+cat reviewed.json
+```
+
+The lock records a local approval. Inspect the policy, especially the model,
+axioms, output name, approved theorems and stack bounds. Keep a trusted copy
+away from the producer. Anyone who can silently replace your policy can
+change what you accept.
+
+## Verify the delivered bytes
+
+The producer bundles the Linux ELF and its proofs. In this exercise a new
+directory holds just the three inputs needed by the recipient.
 
 ```sh
 pel pack hello -o hello.pack
+mkdir receiver
+cp "$tools/bin/pel-verify" reviewed.json hello.pack receiver/
+(
+  cd receiver
+  env -i PATH=/nonexistent HOME="$PWD" ./pel-verify hello.pack --policy reviewed.json --extract checked.elf --json
+)
+cmp receiver/checked.elf hello/build/hello.linux
 ```
 
-Packing collects the ELF and proof files. Verification is still pending.
-For the receiver, copy just the candidate and use an independently obtained
-verifier and the previously retained policy. On macOS use `bin/pel-verify`.
-On Linux ARM64 use `share/pel/linux-arm64/pel-verify` from the installation.
-The latter is a static Linux binary. Neither needs Pel, a prover, Python, the
-project sources or the producer's cache.
+The verifier should exit successfully with `"verified": true`. The last command
+should print nothing. The verified ELF targets Linux ARM64. Use a new file
+name for every extraction. When accepting a real delivery, obtain the verifier
+independently and use your own retained policy. Check the target, the policy
+and ELF digests and `checked_theorems` in the receipt.
+
+## Try two failures
+
+Change the implementation while keeping the contract. Use a fresh project
+to distinguish the result from any previous build.
 
 ```sh
-pel-verify hello.pack --policy reviewed.json --extract checked.elf --json
+cp -R "$tools/share/pel/examples/upcase" wrongcase
+sed 's/out\[i\] = c - 32;/out[i] = c - 31;/' hello/main.pel > wrongcase/main.pel
+pel build wrongcase --json
 ```
 
-Only a successful check writes `checked.elf`. Output paths must be new. Check
-the exit status, `verified`, `elf_sha256`, `policy_sha256` and `checked_theorems`.
-On Linux ARM64 the checked file can now be run with
-`printf 'Hello, Pel!\n' | ./checked.elf`. To compare a file that arrived
-separately, use `--elf path/to/file`. For the local exercise use the following.
+The last command should fail at the loop invariant. For input `a`, the
+assignment would write `B` instead of `A`.
+
+Next, change the last byte of a copy of the verified file. Keep the original
+proof bundle and policy.
 
 ```sh
-pel verify hello.pack --policy reviewed.json --elf hello/build/hello.linux
+(
+  cd receiver
+  python3 - <<'PY'
+from pathlib import Path
+data = bytearray(Path("checked.elf").read_bytes())
+data[-1] ^= 1
+Path("changed.elf").write_bytes(data)
+PY
+  env -i PATH=/nonexistent HOME="$PWD" ./pel-verify hello.pack --policy reviewed.json --elf changed.elf --json
+)
 ```
 
-A different policy, a failed proof, an incomplete graph, or an ELF that differs
-from the checked image ends the check with a nonzero status. Keep the failed
-candidate separate. Do not replace a retained policy just to make a candidate
-pass. An updated requirement needs an explicit review.
+Expect a nonzero exit status and `supplied ELF differs from the bundle`.
+A new implementation can be accepted under the same policy if its own proofs
+satisfy that policy. A different contract or model calls for a fresh review.

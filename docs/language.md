@@ -1,0 +1,66 @@
+# Reading a Pel project
+
+A project groups functions, contracts and proof inputs in one directory.
+Start with [reverse](../examples/reverse) for a loop or
+[upcase](../examples/upcase) for a named predicate.
+
+## Files
+
+| File | Role |
+| --- | --- |
+| `name.pel` | Function body and any local specifications |
+| `name.peli` | Public interface, including the function contract when it is separate |
+| `name.hints` | Loop invariants and termination measures kept outside the function body |
+| `name.steps` | Instructions that guide proof search |
+| `main.tests` | Example inputs and expected outputs for checking the contract |
+| `approved.lock` and `approved.text` | The local approval record and its readable form |
+
+An interface can also supply shared definitions. For example,
+[lists.peli](../examples/generic/lists.peli) defines a generic list and
+operations on it.
+
+## Inputs and results
+
+A parameter of type `&[u8]` is a read-only byte slice. A parameter of type
+`&mut [u8]` allows writes subject to the contract. `s.len()` is the number of
+elements in the slice. In `-> (r: usize)`, the name `r` lets the contract
+refer to the returned value.
+
+A `requires` clause describes what callers must establish. Each `ensures`
+clause must hold when the function returns. Here are three phrases from
+the [reversal example](../examples/reverse/main.pel).
+
+| Expression | Meaning |
+| --- | --- |
+| `input.len() <= out.len()` | The input fits in the output buffer. |
+| `r == input.len()` | The returned length equals the input length. |
+| `forall j in input.len()..out.len(): out[j] == old(out)[j]` | Every unused output byte retains its entry value. |
+
+Ranges exclude the upper endpoint. An empty range contributes no cases.
+A `spec fn` gives a name to part of a specification, such as the ASCII
+predicate in `upcase`. The implication `a ==> b` requires `b` whenever `a`
+holds.
+
+## Loops and proof guidance
+
+A loop invariant describes the state before an iteration. Pel needs to
+establish it at entry and preserve it across the body. A `decreases`
+expression supplies a measure of progress when the prover needs one.
+The [tutorial](tutorial.md) shows the relationship between a loop and
+its invariant.
+
+If a proof fails, use `pel build DIR --json` to locate the obligation.
+Look at the index bounds, possible aliases and what previous calls guarantee.
+If the code is correct, a stronger invariant or a small proof step may
+supply a missing fact. Changing the contract also changes the obligation
+that a recipient is being asked to approve.
+
+## Larger examples
+
+- [Records](../examples/records) uses nested structures and tagged values.
+- [Buffer handoff](../examples/handoff) passes owned storage across functions.
+- [Arenas](../examples/arenas) manages space inside a caller-provided region.
+- [Vectors](../examples/vectors) exercises generic operations on resizable data.
+
+These examples explore additional language features. Check the target and
+assumptions for each build before applying the [batch execution model](executables.md).

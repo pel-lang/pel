@@ -3,3 +3,6 @@ build
 /examples/*/build
 *.holproof
 .DS_Store
+__pycache__/
+*.py[cod]
+.ruff_cache/
