@@ -1,13 +1,18 @@
 # Pel
 
-Pel is an experimental systems language. You write a function and its contract.
-The compiler produces machine code and a proof that the generated instructions
-meet the contract. A recipient can check a Linux ARM64 executable against a
-policy they kept, using a standalone verifier.
+Pel is an experimental systems programming language that produces native code
+and machine-checkable proofs.
 
-For example, [upcase](examples/upcase/main.pel) converts ASCII lowercase
-letters to uppercase. This clause relates every lowercase input byte to its
-output byte.
+## Design goals
+
+- **Extreme optimization.** Use [bounds from contracts](examples/decisions/index.pel) to eliminate redundant operations.
+- **Machine-code correctness.** Prove that the instructions you ship satisfy your contract.
+- **Independent verification.** [Check a binary](docs/delivery.md) without trusting the compiler.
+
+## A contract in practice
+
+The [upcase](examples/upcase/main.pel) program converts ASCII lowercase letters
+to uppercase. This clause relates every lowercase input byte to its output byte.
 
 ```pel
 forall j in 0..input.len(): lower(input[j]) ==> out[j] + 32 == input[j],
@@ -41,9 +46,9 @@ run uses the macOS executable. Its startup code is outside the proof.
 ## Check the Linux executable
 
 [Review the contract and check the bundle](docs/delivery.md) to verify the
-Linux ARM64 program from its first instruction. The recipient needs the
-verifier, a reviewed policy and the bundle. The compiler and source can stay
-on the producer's machine.
+Linux ARM64 program from its first instruction. You need a standalone
+verifier, a policy you reviewed and kept, and the bundle. The compiler and
+source can stay on the producer's machine.
 
 This preview focuses on batch programs with input shorter than 1 MiB.
 The language, model and bundle formats can change. Review the
