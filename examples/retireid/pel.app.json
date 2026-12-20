@@ -1,0 +1,12 @@
+{
+  "name": "retireid",
+  "entry": "main.pel",
+  "target": "region64",
+  "dependencies": [
+    {
+      "name": "handles",
+      "version": "1.0.0",
+      "path": "../handles"
+    }
+  ]
+}

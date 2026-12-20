@@ -1,0 +1,12 @@
+pub fn drop(v: &mut [u64], tags: &mut [u64]) -> (r: usize)
+    requires v.len() == 4
+    ensures
+        current(old(tags), old(v)[0], old(v)[1], old(v)[2]) ==> r == 1,
+        !current(old(tags), old(v)[0], old(v)[1], old(v)[2]) ==> r == 0 && tags == old(tags) && v == old(v),
+        r == 1 ==> v[0] == 0 && v[1] == 0 && v[2] == 0 && v[3] == 0,
+        r == 1 ==> old(v)[0] > 0 && old(v)[1] > 0 && old(v)[0] + old(v)[1] <= tags.len(),
+        forall j in 0..old(v)[1]: r == 1 ==> tags[old(v)[0] + j] == 0,
+        forall j in 0..tags.len(): j < old(v)[0] || j >= old(v)[0] + old(v)[1] ==> tags[j] == old(tags)[j]
+{
+    return vec_drop(v, tags);
+}

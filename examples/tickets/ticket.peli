@@ -1,0 +1,16 @@
+spec fn transferable(tags: &[u64], p: nat, n: nat, id: nat) -> bool {
+    tags[0] != 18446744073709551615 && current(tags, p, n, id)
+}
+
+proof fn fresh_ticket(a: &[u64], b: &[u64], p: nat, n: nat, id: nat)
+    requires bounded_tags(a), current(a, p, n, id), changed(a, b, p, n, p, n)
+    ensures current(b, p, n, a[0] + 1), !current(b, p, n, id), id < a[0] + 1
+{
+    current(a, p, n, id);
+    changed(a, b, p, n, p, n);
+    issued(a, b, p, n, p, n);
+    new_cell(a, b, p, n, p, n, p);
+    assert a[p] == id;
+    assert b[p] != id;
+    mismatch(b, p, n, id, p);
+}

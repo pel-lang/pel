@@ -1379,9 +1379,10 @@ fn call(cx: &Ctx, pc: usize, regs: Vec<Val>, list: Vec<Pt>) -> Res<String> {
     }
     let site = cx.sites.get();
     cx.sites.set(site + 1);
+    let selector = if cx.z.starts_with("(pick8 ") { 8 } else { 7 };
     let idx = match cx.callees.len() {
         1 => 0,
-        _ => match regs[7] {
+        _ => match regs[selector] {
             Val::Num(k) => k as usize,
             _ => return Err("sep: cannot tell which function is called".into()),
         },
@@ -1517,6 +1518,9 @@ fn call(cx: &Ctx, pc: usize, regs: Vec<Val>, list: Vec<Pt>) -> Res<String> {
     );
     for (k, y, rest) in pulls.iter().rev() {
         text = format!("{{ apply cs_pull \"{k}\" \"{y}\" \"{rest}\" >> {{ {{ simp [pcount_def] }} | {{ simp [pnth_def, pdel_def] }} | {text} }} }}");
+    }
+    if selector == 8 {
+        text = text.replace("pick_def", "pick8_def").replace("pickm_def", "pickm8_def");
     }
     Ok(crate::sepsub::wrap_all(&named_args, &crate::sepsub::wrap_all(&named, &crate::sepsub::wrap_all(&pre, &text))))
 }
@@ -1916,7 +1920,7 @@ fn caller_with(out: &Path, name: &str, printed: &str, old: &str, join: bool) -> 
         }))
         .collect();
     let uses = |regs: &[Val]| -> Vec<(Val, Val, bool)> {
-        let idx = match (callees.len(), &regs[7]) {
+        let idx = match (callees.len(), &regs[if z.starts_with("(pick8 ") { 8 } else { 7 }]) {
             (1, _) => 0,
             (_, Val::Num(k)) => *k as usize,
             _ => return vec![],
@@ -2120,7 +2124,7 @@ fn caller_drive(out: &Path, name: &str, printed: &str, old: &str, window: Option
         }))
         .collect();
     let uses = |regs: &[Val]| -> Vec<(Val, Val, bool)> {
-        let idx = match (callees.len(), &regs[7]) {
+        let idx = match (callees.len(), &regs[if z.starts_with("(pick8 ") { 8 } else { 7 }]) {
             (1, _) => 0,
             (_, Val::Num(k)) => *k as usize,
             _ => return vec![],

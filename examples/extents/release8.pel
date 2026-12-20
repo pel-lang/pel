@@ -1,0 +1,10 @@
+pub fn release8(tags: &mut [u64], p: usize, count: usize, id: usize) -> (r: usize)
+    ensures
+        current(old(tags), p, spans(count, 64), id) ==> r == 1,
+        !current(old(tags), p, spans(count, 64), id) ==> r == 0 && tags == old(tags),
+        r == 1 ==> p > 0 && spans(count, 64) > 0 && p + spans(count, 64) <= tags.len(),
+        forall j in 0..spans(count, 64): r == 1 ==> tags[p + j] == 0,
+        forall j in 0..tags.len(): j < p || j >= p + spans(count, 64) ==> tags[j] == old(tags)[j]
+{
+    return release_span::<u8>(tags, p, count, id);
+}

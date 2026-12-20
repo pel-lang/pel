@@ -1,0 +1,10 @@
+pub fn scratch(x: usize) -> (r: usize)
+    requires x < 4294967296
+    ensures r == x % 256
+{
+    let mut buf: [u8; 32];
+    let entries = Item_Row::view(&mut buf[0..32]);
+    Item_Row::set(entries, 1, key, x);
+    let bytes = Item_Row::bytes(&entries[1..2]);
+    return bytes[4] as usize;
+}

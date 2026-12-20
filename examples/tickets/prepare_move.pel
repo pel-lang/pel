@@ -1,0 +1,23 @@
+pub fn prepare_move<T>(b: own [u64], tags: &mut [u64], occupied: usize) -> (r: Result<own b, usize>)
+    requires b.len() == 3, bounded_tags(tags)
+    ensures
+        bounded_tags(tags), r.len() == 3, r.keeps_spare(),
+        occupied != 0 ==> !r.is_ok() && r.error() == 1,
+        occupied == 0 && !transferable(old(tags), b.seq()[0], spans(b.seq()[1], 64 / T::size()), b.seq()[2]) ==> !r.is_ok() && r.error() == 2,
+        !r.is_ok() ==> tags == old(tags) && r.seq() == b.seq(),
+        occupied == 0 && transferable(old(tags), b.seq()[0], spans(b.seq()[1], 64 / T::size()), b.seq()[2]) ==> r.is_ok(),
+        r.is_ok() ==> r.seq() == b.seq().put(2, old(tags)[0] + 1) && tags[0] == old(tags)[0] + 1,
+        r.seq()[0] == b.seq()[0], r.seq()[1] == b.seq()[1],
+        r.is_ok() ==> r.seq()[2] == old(tags)[0] + 1,
+        !r.is_ok() ==> r.seq()[2] == b.seq()[2],
+        r.is_ok() ==> current(tags, b.seq()[0], spans(b.seq()[1], 64 / T::size()), tags[0]) && !current(tags, b.seq()[0], spans(b.seq()[1], 64 / T::size()), b.seq()[2]),
+        forall j in 0..spans(b.seq()[1], 64 / T::size()): r.is_ok() ==> tags[b.seq()[0] + j] == old(tags)[0] + 1,
+        forall j in 1..tags.len(): j < b.seq()[0] || j >= b.seq()[0] + spans(b.seq()[1], 64 / T::size()) ==> tags[j] == old(tags)[j]
+{
+    if occupied != 0 { return Err(b, 1); }
+    let units = span_count::<T>(b[1] as usize);
+    let fresh = reissue(tags, b[0] as usize, units, b[2] as usize);
+    if fresh == 0 { return Err(b, 2); }
+    b[2] = fresh as u64;
+    return Ok(b);
+}

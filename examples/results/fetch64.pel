@@ -1,0 +1,11 @@
+pub fn fetch64(data: &[u64], index: usize, reason: usize, out: &mut [u64]) -> (r: usize)
+    requires out.len() == 1
+    ensures
+        index < data.len() ==> r == 1 && out[0] == data[index],
+        index >= data.len() ==> r == 0 && out[0] == reason
+{
+    match get_at::<u64>(data, index, reason) {
+        Ok(value) => { out[0] = value as u64; return 1; }
+        Err(code) => { out[0] = code as u64; return 0; }
+    }
+}

@@ -1,0 +1,30 @@
+pub fn main(area: &mut [u64], previous: usize, requested: usize, count: usize) -> (r: usize)
+    requires area.len() <= 35184372088832, previous < 8 * area.len() + 8
+    ensures
+        planned(old(area), previous / 16, area.len() / 2, count, r),
+        r <= area.len() / 2,
+        r != 0 ==> count > 0 && r + count <= area.len() / 2,
+        previous >= 16 && r == 0 ==> area[0] == old(area)[0],
+        previous >= 16 && r != 0 ==> area[0] == old(area)[0] + 1,
+        previous < 16 && area.len() >= 2 && r == 0 ==> area[0] == 0,
+        previous < 16 && r != 0 ==> area[0] == 1,
+        forall j in 1..previous / 16: r != 0 && r <= j && j < r + count ==> old(area)[j] == 0,
+        forall j in 0..count: r != 0 ==> area[r + j] == area[0],
+        forall j in 1..previous / 16: r == 0 || j < r || j >= r + count ==> area[j] == old(area)[j],
+        forall j in previous / 16..area.len() / 2: j != 0 && (r == 0 || j < r || j >= r + count) ==> area[j] == 0,
+        forall j in 0..previous / 16: area[area.len() / 2 + j] == old(area)[previous / 16 + j],
+        forall j in previous / 16..area.len() / 2: area[area.len() / 2 + j] == 0,
+        forall j in area.len() / 2 + area.len() / 2..area.len(): area[j] == old(area)[j]
+{
+    let old_len = previous / 16;
+    let n = area.len() / 2;
+    let p = plan_pair(area, old_len, n, count);
+    grow_pair::<u64>(area, old_len, n, 0 as u64);
+    if p == 0 {
+        return 0;
+    }
+    let id = area[0] + 1;
+    fill_range::<u64>(area, p, count, id);
+    area[0] = id;
+    return p;
+}

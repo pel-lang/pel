@@ -15,11 +15,19 @@ The [example index](../examples/README.md) groups projects by task.
 | `name.hints` | Loop invariants and termination measures kept outside the function body |
 | `name.steps` | Instructions that guide proof search |
 | `main.tests` | Example inputs and expected outputs for checking the contract |
+| `pel.pkg.json` | Source files and dependencies of a reusable package |
+| `pel.lib.json` | Library exports and dependencies |
+| `pel.app.json` | Application entry point, target and dependencies |
 | `approved.lock` and `approved.text` | The local approval record and its readable form |
 
 An interface can also supply shared definitions. For example,
 [lists.peli](../examples/generic/lists.peli) defines a generic list and
 operations on it.
+
+The [views library](../examples/views/pel.lib.json) depends on the
+[borrows package](../examples/borrows/pel.pkg.json). Keep the two
+directories next to each other when copying the example. The
+[storage guide](storage.md) explains how to build and verify the library.
 
 ## Inputs and results
 

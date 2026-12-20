@@ -235,3 +235,11 @@ qed
 
 theorem none2: !f q. meets2 (arm f) arm_std 0 none_writes quiet (lift_z none_spec) q
 proof intro; apply lift2; apply meets_none qed
+
+theorem pick8_lifted: !f q s n M1 M2 Z Y.
+  selector8 s f q /\ q + 12 + s < WORD /\
+  meets2 (arm f) arm_std n M1 quiet (lift_z Z) (q + 12) /\ meets2 (arm f) arm_std n M2 quiet (lift_z Y) (q + 12 + s) ==>
+  meets2 (arm f) arm_std n (pickm8 M1 M2) quiet (lift_z (pick8 Z Y)) q
+proof
+  intro; apply lift2; apply pick8_meets "f" "q" "s" >> { assumption | { apply low2; assumption } }
+qed

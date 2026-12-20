@@ -1,0 +1,8 @@
+pub fn length(s: &[u8], start: usize, count: usize) -> (r: usize)
+    requires start + count <= s.len()
+    ensures r == count
+{
+    let rest = tail(s, start);
+    let block = prefix(rest, count);
+    return block.len();
+}

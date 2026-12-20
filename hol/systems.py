@@ -57,6 +57,7 @@ class Suite:
         self.installation = getattr(args, "producer", None)
         self.builds = []
         self.produced = {}
+        self.profiles = {}
         self.crosscheck = getattr(args, "receiver", False)
         self.commands = []
         self.features = {}
@@ -113,7 +114,7 @@ class Suite:
             detail = detail[:2200] + "\n...\n" + detail[-2800:]
         raise ValueError(f"unexpected status {result.returncode} for {cmd}, expected {reject or 'success'}\n{detail}")
 
-    def link(self, src, kit, name, out, rust=None, flags=(), arch="arm64"):
+    def link(self, src, kit, name, out, rust=None, flags=(), arch="arm64", rust_flags=()):
         mac = kit / ("macos-" + arch)
         linux = kit / ("linux-" + arch)
         cpu, machine, mode = ("x86_64", "elf_x86_64", "rosetta") if arch == "x86_64" else ("aarch64", "aarch64elf", False)
@@ -129,7 +130,7 @@ class Suite:
         hosts = [native]
         if rust:
             binary = directory / "rust"
-            self.run(*self.rustc, "--edition", "2021", "-D", "warnings", "-O", "--target", cpu + "-apple-darwin",
+            self.run(*self.rustc, "--edition", "2021", "-D", "warnings", "-O", *rust_flags, "--target", cpu + "-apple-darwin",
                      "-L", mac, rust, "-o", binary,
                      env={"PEL_BINDINGS": str(kit / (name + ".rs"))})
             self.run(binary)
@@ -139,13 +140,14 @@ class Suite:
         self.run("cc", "-target", cpu + "-linux-gnu", *common, "-DPEL_FREESTANDING", "-ffreestanding",
                  "-fno-stack-protector", "-c",
                  src, "-o", obj)
-        self.run(linker, "-flavor", "gnu", "-m", machine, "-static", "--fatal-warnings", "-o", guest, obj,
+        link_flags = ["--no-relax"] if arch == "x86_64" else []
+        self.run(linker, "-flavor", "gnu", "-m", machine, "-static", *link_flags, "--fatal-warnings", "-o", guest, obj,
                  linux / archive, env={"DYLD_LIBRARY_PATH": str(sysroot / "lib")})
         hosts.append(guest)
         self.guests.append((out, guest, b"", b"", mode))
         if rust:
             binary = directory / "rust-linux"
-            self.run(*self.rustc, "--edition", "2021", "-D", "warnings", "-O", "--target", cpu + "-unknown-linux-musl",
+            self.run(*self.rustc, "--edition", "2021", "-D", "warnings", "-O", *rust_flags, "--target", cpu + "-unknown-linux-musl",
                      "-C", f"linker={linker}", "-L", linux, rust, "-o", binary,
                      env={"PEL_BINDINGS": str(kit / (name + ".rs")), "DYLD_LIBRARY_PATH": str(sysroot / "lib")})
             hosts.append(binary)
@@ -249,6 +251,10 @@ class Suite:
             text = vm["test"](self.kernel, self.guests, verifier=receiver, libraries=self.receivers, services=self.services,
                               installation=self.installation, builds=self.builds, regions=self.regions, atomics=self.atomics)
             for line in text.splitlines():
+                if line.startswith("PEL LINUX PROFILE "):
+                    _, _, _, name, elapsed, cpu, peak = line.split()
+                    require(name not in self.profiles, "duplicate Linux profile " + name)
+                    self.profiles[name] = dict(wall_ns=int(elapsed), cpu_ns=int(cpu), peak_kib=int(peak))
                 if line.startswith("PEL LINUX PRODUCED "):
                     _, _, _, name, first, warm, digest = line.split()
                     self.produced[name] = dict(build_ms=int(first), rebuild_ms=int(warm), receipt_sha256=digest)
@@ -1997,6 +2003,77 @@ PHASES["grouped"] = runpy.run_path(str(ROOT / "hol/groupcheck.py"), init_globals
 PHASES["equations"] = runpy.run_path(str(ROOT / "hol/equationcheck.py"), init_globals={
     "record_project": RECORDS["record_project"]
 })["equations"]
+PHASES["views"] = runpy.run_path(str(ROOT / "hol/viewcheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["views"]
+PHASES["fieldviews"] = runpy.run_path(str(ROOT / "hol/fieldviewcheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["fieldviews"]
+PHASES["outcomes"] = runpy.run_path(str(ROOT / "hol/outcomecheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["outcomes"]
+PHASES["scoped"] = runpy.run_path(str(ROOT / "hol/scopedcheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["scoped"]
+PHASES["dispatch"] = runpy.run_path(str(ROOT / "hol/dispatchcheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["dispatch"]
+PHASES["heap"] = runpy.run_path(str(ROOT / "hol/heapcheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["heap"]
+PHASES["gvec"] = runpy.run_path(str(ROOT / "hol/gveccheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["gvec"]
+PHASES["utext"] = runpy.run_path(str(ROOT / "hol/utextcheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["utext"]
+PHASES["collections"] = runpy.run_path(str(ROOT / "hol/collectionscheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["collections"]
+PHASES["propagate"] = runpy.run_path(str(ROOT / "hol/propagatecheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["propagate"]
+PHASES["tableview"] = runpy.run_path(str(ROOT / "hol/tableviewcheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["tableview"]
+PHASES["wordvalues"] = runpy.run_path(str(ROOT / "hol/wordvaluescheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["wordvalues"]
+PHASES["placement"] = runpy.run_path(str(ROOT / "hol/placementcheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["placement"]
+PHASES["cursors"] = runpy.run_path(str(ROOT / "hol/cursorscheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["cursors"]
+PHASES["guards"] = runpy.run_path(str(ROOT / "hol/guardscheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["guards"]
+PHASES["extents"] = runpy.run_path(str(ROOT / "hol/extentscheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["extents"]
+PHASES["ownedslots"] = runpy.run_path(str(ROOT / "hol/ownedslotscheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["ownedslots"]
+PHASES["results"] = runpy.run_path(str(ROOT / "hol/resultscheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["results"]
+PHASES["trycollect"] = runpy.run_path(str(ROOT / "hol/trycollectcheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["trycollect"]
+PHASES["stackargs"] = runpy.run_path(str(ROOT / "hol/stackargscheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["stackargs"]
+PHASES["bloblib"] = runpy.run_path(str(ROOT / "hol/bloblibcheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["bloblib"]
+PHASES["fifo"] = runpy.run_path(str(ROOT / "hol/fifocheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["fifo"]
+PHASES["windowsafe"] = runpy.run_path(str(ROOT / "hol/windowsafecheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["windowsafe"]
+PHASES["mapped"] = runpy.run_path(str(ROOT / "hol/mappedcheck.py"))["mapped"]
+PHASES["queue"] = runpy.run_path(str(ROOT / "hol/queuecheck.py"))["queue"]
 FEATURES = dict(LANGUAGE["FEATURES"], region=REGIONS["region_loop"], calls=CALLS["call_loop"],
                 transitions=ATOMICS["transitions"], atomic=ATOMICS["atomic_loop"], codegen=CODEGEN["codegen_loop"],
                 integer=CODEGEN["integer_loop"], loop=CODEGEN["rotation_loop"], compose=CODEGEN["composition_loop"],
@@ -2081,8 +2158,9 @@ def main():
         report["features"] = suite.features
         report["linux"] = suite.linux()
         report["linux_builds"] = suite.produced
+        report["linux_profiles"] = suite.profiles
         report["linux_atomics"] = [r for _, _, r, _ in suite.atomics]
-        report["linux_regions"] = [r for _, _, r, _ in suite.regions]
+        report["linux_regions"] = [REGIONS["reported_receipt"](r) for _, _, r, _ in suite.regions]
         report["linux_services"] = [r for _, _, _, r, _ in suite.services]
         report["linux_receivers"] = [dict(name=r["name"], phase=p, policy_sha256=r["policy_sha256"],
                                            exports=len(r["exports"]), linked=len(r["linked"]),

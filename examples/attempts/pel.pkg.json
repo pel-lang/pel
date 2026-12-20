@@ -1,0 +1,15 @@
+{
+  "name": "attempts",
+  "version": "1.0.0",
+  "dependencies": [
+    {
+      "name": "fallible",
+      "version": "1.0.0",
+      "path": "../fallible"
+    }
+  ],
+  "files": [
+    "append_pair.pel",
+    "staged.pel"
+  ]
+}

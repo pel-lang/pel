@@ -590,6 +590,7 @@ pub(crate) fn lowered_leaf(face: &[Item], items: &[Item], known: &[Item]) -> Res
 
 #[derive(Clone, Debug)]
 pub(crate) struct CallSite {
+    pub(crate) extended: bool,
     pub(crate) callee: String,
     pub(crate) k: usize,
     pub(crate) n: usize,
@@ -646,6 +647,27 @@ struct Outer<'a> {
     sites: Vec<Site>,
     exit: String,
     fb: Option<usize>,
+    descending: bool,
+}
+
+fn check_staged(assignments: &[String], line: u32) -> Res<()> {
+    let mut ceiling = 16;
+    for assignment in assignments {
+        let Some((dst, expr)) = assignment.strip_prefix("(Assign ").and_then(|s| s.strip_suffix(')')).and_then(|s| s.split_once(' ')) else {
+            return Err(format!("line {line}: unexpected call setup"));
+        };
+        let dst = dst.parse::<usize>().map_err(|_| format!("line {line}: invalid argument register"))?;
+        if dst >= 10 {
+            if dst >= ceiling {
+                return Err(format!("line {line}: overlapping argument registers"));
+            }
+            ceiling = dst;
+        }
+        if ceiling < 10 + crate::lower::height(expr).max(2) {
+            return Err(format!("line {line}: there are not enough registers for the arguments"));
+        }
+    }
+    Ok(())
 }
 
 fn loop_returns(body: &[Stmt]) -> bool {
@@ -694,8 +716,9 @@ impl Outer<'_> {
             false => args,
         };
         let many = self.imports.len() > 1;
-        if many && theirs.next > 7 {
-            return no(e.line, "a library function with more than 7 argument registers");
+        let extended = many && self.imports.iter().any(|(_, g)| g.next == 8);
+        if theirs.next > 8 {
+            return no(e.line, "a library function with more than 8 argument registers");
         }
         let mut site = Site {
             call: String::new(),
@@ -710,12 +733,21 @@ impl Outer<'_> {
         let (mut values, mut bounds, mut before) = (vec![], vec![], vec![]);
         let mut parts: Vec<Option<(String, String)>> = vec![];
         let mut upart: Option<(String, String)> = None;
+        let mut next = 16usize;
+        let mut temp = |lower: &mut Lower<'_>, line: u32| {
+            if self.descending && next > 12 {
+                next -= 1;
+                Ok(next)
+            } else {
+                lower.arg_temp(line)
+            }
+        };
         let duo = theirs.unique.len() >= 2;
         let free = self.lower.next;
         if args.len() != import.params.len() {
             return no(e.line, "this call");
         }
-        if self.lower.deep {
+        if self.lower.deep && !self.descending {
             let mut h = 2;
             for arg in args {
                 h = h.max(match &arg.kind {
@@ -728,7 +760,7 @@ impl Outer<'_> {
             }
             self.lower.wide = Some(10 + h);
         }
-        let mut spare = (!many && duo && theirs.wide.iter().any(|j| theirs.unique.contains(j))).then_some(self.lower.result);
+        let mut spare = ((!many || extended) && duo && theirs.wide.iter().any(|j| theirs.unique.contains(j))).then_some(self.lower.result);
         for ((x, ty), arg) in import.params.iter().zip(args) {
             let x0 = x;
             match &theirs.before[x] {
@@ -782,7 +814,7 @@ impl Outer<'_> {
                         (true, _) => from,
                         (false, Some(fb)) if wide => fb,
                         _ => {
-                            let pr = self.lower.arg_temp(arg.line)?;
+                            let pr = temp(&mut self.lower, arg.line)?;
                             match wide {
                                 true => before.push(format!("(Assign {pr} (Plus {base} (Times (Lit 8) {lo_c})))")),
                                 false => before.push(format!("(Assign {pr} (Plus {base} {lo_c}))")),
@@ -806,12 +838,12 @@ impl Outer<'_> {
                         (_, Some(reg)) => reg,
                         _ if same.is_some() => same.unwrap_or_default(),
                         _ if wide && low && hi_c.starts_with("(Lit ") => {
-                            let lr = self.lower.arg_temp(arg.line)?;
+                            let lr = temp(&mut self.lower, arg.line)?;
                             before.push(format!("(Assign {lr} {hi_c})"));
                             lr
                         }
                         _ => {
-                            let lr = self.lower.arg_temp(arg.line)?;
+                            let lr = temp(&mut self.lower, arg.line)?;
                             before.push(format!("(Assign {lr} (Minus {hi_c} {lo_c}))"));
                             lr
                         }
@@ -864,7 +896,7 @@ impl Outer<'_> {
                         pr = match (off, spare.take()) {
                             (0, _) => fb,
                             (_, Some(reg)) => reg,
-                            _ => self.lower.arg_temp(arg.line)?,
+                            _ => temp(&mut self.lower, arg.line)?,
                         };
                         if off > 0 {
                             before.push(format!("(Assign {pr} (Plus (Var {fb}) (Lit {off})))"));
@@ -876,7 +908,7 @@ impl Outer<'_> {
                         }) {
                             Some(tmp) => tmp,
                             None => {
-                                let tmp = self.lower.arg_temp(arg.line)?;
+                                let tmp = temp(&mut self.lower, arg.line)?;
                                 before.push(format!("(Assign {tmp} {text})"));
                                 tmp
                             }
@@ -896,7 +928,7 @@ impl Outer<'_> {
                         }) {
                             Some(tmp) => tmp,
                             None => {
-                                let tmp = self.lower.arg_temp(arg.line)?;
+                                let tmp = temp(&mut self.lower, arg.line)?;
                                 before.push(format!("(Assign {tmp} {text})"));
                                 tmp
                             }
@@ -919,7 +951,7 @@ impl Outer<'_> {
                 return Err(format!("line {}: the same slice is passed as both & and &mut", e.line));
             }
         }
-        if many {
+        if many && !extended {
             let sel = self.lower.result;
             site.map = format!("(UPDATE {} 7 {sel})", site.map);
             bounds.insert(0, format!("s {sel} = {k} /\\ "));
@@ -951,6 +983,9 @@ impl Outer<'_> {
             Some((_, from)) => format!("(\\v w. Q v (UPDATE a {from} (sq_at w)))"),
             None => "(\\v. Q v a)".to_string(),
         };
+        if self.descending {
+            check_staged(&before, e.line)?;
+        }
         site.call = format!("pel_{}_call {} {then}", import.name, values.join(" "));
         site.z = format!("{}{}", bounds.concat(), site.call);
         let mut text = format!("(Invoke (\\s l a Q. {}) {} {to})", site.z, site.map);
@@ -959,12 +994,13 @@ impl Outer<'_> {
         }
         self.lower.next = free;
         self.lower.wide = None;
-        if many {
+        if many && !extended {
             text = format!("(Then (Run (Assign {} (Lit {k})))\n  {text})", self.lower.result);
         }
         event(Event::Call);
         SITES.with(|n| {
             n.borrow_mut().push(CallSite {
+                extended,
                 callee: import.name.clone(),
                 k,
                 n: self.imports.len(),
@@ -978,7 +1014,7 @@ impl Outer<'_> {
                     .iter()
                     .flat_map(|(j, _)| [*j, j + 1])
                     .chain(site.numbers.iter().map(|(j, _)| *j))
-                    .chain(many.then_some(7))
+                    .chain((many && !extended).then_some(7))
                     .collect(),
             })
         });
@@ -1031,20 +1067,21 @@ impl Outer<'_> {
                             });
                         }
                     }
-                    if kind(callee)? != "bool" {
+                    let truth = kind(callee)? == "bool";
+                    if !truth || self.lower.deep {
                         if let Some((b, k)) = self.lower.cell() {
                             let free = self.lower.next;
                             let to = self.temp(first.line)?;
                             let call = self.invoke(e, args, to)?;
                             self.lower.next = free;
-                            self.lower.scope.insert(x.clone(), Place::Cell(b, k));
+                            self.lower.scope.insert(x.clone(), if truth { Place::TruthCell(b, k) } else { Place::Cell(b, k) });
                             return Ok(format!("(Then {call}\n  (Then (Run (Writeq {b} (Lit {k}) (Var {to})))\n  {}))", self.block(rest, known)?));
                         }
                     }
                     let to = self.lower.fresh(first.line)?;
                     crate::lower::named(to, x);
                     let call = self.invoke(e, args, to)?;
-                    let place = if kind(callee)? == "bool" { Place::Truth(to) } else { Place::Local(to) };
+                    let place = if truth { Place::Truth(to) } else { Place::Local(to) };
                     self.lower.scope.insert(x.clone(), place);
                     return Ok(format!("(Then {call}\n  {})", self.block(rest, known)?));
                 }
@@ -1253,13 +1290,18 @@ pub fn caller(face: &[Item], theirs: &[Vec<Item>], items: &[Item]) -> Res<String
                         }
                     }
                     let mut temps = 0;
+                    let mut mode = 3;
                     loop {
                         reset();
-                        match lowered(face, theirs, items, 3, temps) {
+                        match lowered(face, theirs, items, mode, temps) {
                             Err(e) if e.starts_with("pel: temps ") => match e[11..].parse::<usize>() {
                                 Ok(n) if n > temps => temps = n,
                                 _ => return Err(e),
                             },
+                            Err(e) if mode == 3 && short(&e) => {
+                                mode = 4;
+                                temps = 0;
+                            }
                             other => return other,
                         }
                     }
@@ -1502,7 +1544,7 @@ fn lets(body: &[Stmt]) -> usize {
 }
 
 fn lowered(face: &[Item], theirs: &[Vec<Item>], items: &[Item], mode: u8, temps: usize) -> Res<String> {
-    let (spill, loose, deep) = (mode >= 1, mode >= 2, mode == 3);
+    let (spill, loose, deep) = (mode >= 1, mode >= 2, mode >= 3);
     crate::lower::set_loose(None);
     let _ = (crate::lower::take_heads(), crate::lower::take_points());
     let _ = crate::lower::take_array();
@@ -1544,7 +1586,7 @@ fn lowered(face: &[Item], theirs: &[Vec<Item>], items: &[Item], mode: u8, temps:
     };
     let outs: String = mutables(f, &g).iter().map(|(n, x)| format!(" (sq_of {} (a {n}))", crate::lower::sq_len(x))).collect();
     let exit = post(f, &format!("{}{outs}", g.args.join(" ")), &format!("(s {reg})"))?;
-    let mut outer = Outer { lower, splits, imports, sites: vec![], exit, fb: None };
+    let mut outer = Outer { lower, splits, imports, sites: vec![], exit, fb: None, descending: mode == 4 };
     outer.lower.fresh(f.line)?;
     if loop_returns(&body) && !deep {
         outer.lower.done = Some(outer.lower.fresh(f.line)?);
@@ -1552,10 +1594,11 @@ fn lowered(face: &[Item], theirs: &[Vec<Item>], items: &[Item], mode: u8, temps:
     let mut room = None;
     let mut spare = vec![];
     let mut entry: Vec<String> = vec![];
+    let mut donated = 0;
     if loose {
         outer.fb = Some(outer.lower.fresh(f.line)?);
         crate::lower::set_loose(Some((outer.fb.unwrap_or(0), vec![])));
-        spare = (0..temps).map(|i| 9 - i).collect();
+        spare = (0..temps.min(9 - reg - 1)).map(|i| 9 - i).collect();
         let held: Vec<(String, usize)> = match deep {
             true => f.params.iter().filter_map(|(x, _)| match g.inside.get(x) {
                 Some(Place::Param(n)) => Some((x.clone(), *n)),
@@ -1563,6 +1606,9 @@ fn lowered(face: &[Item], theirs: &[Vec<Item>], items: &[Item], mode: u8, temps:
             }).collect(),
             false => vec![],
         };
+        if temps > spare.len() + held.len() {
+            return Err(format!("line {}: there are not enough registers for {temps} temporaries", f.line));
+        }
         let cap = (lets(&body) + held.len()).clamp(1, 380);
         if !crate::lower::array(40, cap, "pel__cells", true) {
             return no(f.line, "more than 3072 bytes of stack arrays");
@@ -1579,7 +1625,10 @@ fn lowered(face: &[Item], theirs: &[Vec<Item>], items: &[Item], mode: u8, temps:
             entry.push(format!("(Writeq 40 (Lit {k}) (Var {n}))"));
         }
         if deep {
-            outer.lower.pool = Some((outer.lower.next, held.iter().map(|h| h.1).collect()));
+            let mut names: Vec<_> = held.iter().map(|h| h.1).collect();
+            donated = (temps - spare.len()).min(names.len());
+            spare.extend(names.drain(names.len() - donated..));
+            outer.lower.pool = Some((outer.lower.next, names));
             if loop_returns(&body) {
                 outer.lower.done = Some(outer.lower.fresh(f.line)?);
             }
@@ -1607,7 +1656,7 @@ fn lowered(face: &[Item], theirs: &[Vec<Item>], items: &[Item], mode: u8, temps:
     if let Some(fb) = outer.fb {
         code = loosen(&code, fb, &spare)?;
         let top = crate::lower::top_name().unwrap_or(fb).max(fb);
-        if top + temps >= 10 {
+        if top + temps - donated >= 10 {
             return Err(format!("line {}: there are not enough registers", f.line));
         }
     }
@@ -1664,6 +1713,7 @@ fn lowered(face: &[Item], theirs: &[Vec<Item>], items: &[Item], mode: u8, temps:
 
 #[derive(Clone)]
 struct Node {
+    eight_args: bool,
     module: String,
     spec: String,
     area: usize,
@@ -1673,6 +1723,12 @@ struct Node {
     conv: Option<String>,
     kids: Vec<Node>,
     framed: bool,
+}
+
+impl Node {
+    fn extended_selector(&self) -> bool {
+        self.kids.len() > 1 && self.kids.iter().any(|kid| kid.eight_args)
+    }
 }
 
 fn conv_of(spec: &str) -> (&str, Option<String>) {
@@ -1708,7 +1764,7 @@ fn tree_parse(text: &str) -> Res<(Node, &str)> {
     let (spec, conv) = conv_of(spec);
     let framed = spec.contains('+');
     let (spec, area, deep, cyc, ev) = area_of(spec);
-    let mut node = Node { module: module.into(), spec, area, deep, cyc, ev, conv, kids: vec![], framed };
+    let mut node = Node { eight_args: false, module: module.into(), spec, area, deep, cyc, ev, conv, kids: vec![], framed };
     if let Some(inner) = rest.strip_prefix('(') {
         rest = inner;
         loop {
@@ -1744,7 +1800,7 @@ fn tree(parts: &[&str]) -> Res<Node> {
         let (spec, conv) = conv_of(spec);
         let framed = spec.contains('+');
         let (spec, area, deep, cyc, ev) = area_of(spec);
-        nodes.push(Node { module: module.into(), spec, area, deep, cyc, ev, conv, kids, framed });
+        nodes.push(Node { eight_args: false, module: module.into(), spec, area, deep, cyc, ev, conv, kids, framed });
     }
     nodes.pop().ok_or_else(|| "there is nothing to link".into())
 }
@@ -1798,14 +1854,15 @@ impl Layout {
         at
     }
 
-    fn selector(&mut self, kid: &Node) -> (String, String) {
+    fn selector(&mut self, kid: &Node, extended: bool) -> (String, String) {
+        let slot = if extended { 8 } else { 7 };
         let code = self.code.clone();
         let k = self.sels;
         self.sels += 1;
         let label = self.label.clone();
         let sz = Layout::size(kid);
         self.defs += &format!(
-            "define {label}_c{k} = Cons (Cbz 7 12) (Cons (Subi 7 7 1) (Cons (Branch (4 + ({sz}))) Nil));\n\n\
+            "define {label}_c{k} = Cons (Cbz {slot} 12) (Cons (Subi {slot} {slot} 1) (Cons (Branch (4 + ({sz}))) Nil));\n\n\
              compute {label}_s{k} = assemble {label}_c{k} [{label}_c{k}_def, Low_def, Lsri_def, Lsli_def, Addw_def, Fmd_def, Fmx_def, Fad_def, Fml_def, {}split_word_def];\n\n\
              theorem {label}_s{k}_bytes: blen {label}_s{k} = 12\nproof simp [{label}_s{k}_def] qed\n\n\
              theorem {label}_s{k}_installed: !mem p. aligned p /\\ loaded {label}_s{k} mem p ==> \
@@ -1822,7 +1879,7 @@ impl Layout {
         self.proof += &format!(
             "  have \"installed {label}_c{k} {code} ({at})\"\n    \
              {{ apply installed_within {{ apply {label}_s{k}_installed >> assumption }} {{ arith }} {{ simp [{label}_c{k}_def]; arith }} }}\n  \
-             have \"installed (Cons (Cbz 7 12) (Cons (Subi 7 7 1) (Cons (Branch (4 + ({sz}))) Nil))) {code} ({at})\"\n    \
+             have \"installed (Cons (Cbz {slot} 12) (Cons (Subi {slot} {slot} 1) (Cons (Branch (4 + ({sz}))) Nil))) {code} ({at})\"\n    \
              {{ have t \"installed {label}_c{k} {code} ({at})\" {{ assumption }}; unfold_at t [{label}_c{k}_def]; assumption }}\n  \
              have \"aligned ({at} + 4)\" {{ apply aligned_next; assumption }}\n  \
              have \"aligned ({at} + 4 + 4)\" {{ apply aligned_next; assumption }}\n  \
@@ -1850,7 +1907,7 @@ impl Layout {
         let mut extra = 0;
         let mut snippets: Vec<Option<(String, String)>> = vec![];
         for kid in &node.kids {
-            let (sel_at, sz) = self.selector(kid);
+            let (sel_at, sz) = self.selector(kid, false);
             let kid_at = self.pos.clone();
             if kid.cyc {
                 let (snippet, frame, fr, floor) = self.lay_cyc(kid, root_at, root, &v, level + 1)?;
@@ -2062,7 +2119,7 @@ impl Layout {
             [] => Err("no callee".into()),
             [k] => self.lay_ev(k, want),
             [k, rest @ ..] => {
-                let (at, sz) = self.selector(k);
+                let (at, sz) = self.selector(k, false);
                 let code = self.code.clone();
                 let (m1, z1) = self.lay_ev(k, want)?;
                 let next = self.pos.clone();
@@ -2126,7 +2183,7 @@ impl Layout {
             let mut extra = 0;
             let mut snippets: Vec<Option<(String, String)>> = vec![];
             for kid in &node.kids {
-                let (sel_at, sz) = self.selector(kid);
+                let (sel_at, sz) = self.selector(kid, false);
                 let kid_at = self.pos.clone();
                 if kid.cyc {
                     let (snippet, frame, fr, floor) = self.lay_cyc(kid, &at, node, "d", 1)?;
@@ -2268,10 +2325,16 @@ impl Layout {
             depth = Some((d, n));
         } else {
             let count = node.kids.len();
+            let extended = node.extended_selector();
+            let (pick, mask, select, rule) = if extended {
+                ("pick8", "pickm8", "selector8", "pick8_lifted")
+            } else {
+                ("pick", "pickm", "selector", "pick2_lifted")
+            };
             let mut sels = vec![];
             let mut depths: Vec<(String, usize)> = vec![];
             for (i, kid) in node.kids.iter().enumerate() {
-                let sel = if i + 1 < count { Some(self.selector(kid)) } else { None };
+                let sel = if i + 1 < count { Some(self.selector(kid, extended)) } else { None };
                 let kid_at = self.pos.clone();
                 let got = self.lay(kid)?;
                 if depth.as_ref().map_or(true, |d: &(String, usize)| got.1 > d.1) {
@@ -2298,12 +2361,12 @@ impl Layout {
                     "  have \"{n2} {ym} quiet (lift_z {y}) ({at} + 12 + ({sz}))\"\n    \
                      {{ assumption | {{ have e \"{at} + 12 + ({sz}) = {y_at}\" {{ arith }}; rewrite [e]; assumption }} | {{ have e \"{at} + 12 + ({sz}) = {y_at}\" {{ arith }}; rewrite [e]; simp_all []; assumption }} }}\n  \
                      have \"{n2} {kw} quiet (lift_z {kspec}) ({at} + 12)\" {{ assumption | {{ have e \"{at} + 12 = {kid_at}\" {{ arith }}; rewrite [e]; assumption }} | {{ have e \"{at} + 12 = {kid_at}\" {{ arith }}; rewrite [e]; simp_all []; assumption }} }}\n  \
-                     have \"{n2} (pickm {kw} {ym}) quiet (lift_z (pick {kspec} {y})) ({at})\"\n    \
-                     {{ have t \"selector ({sz}) {code} ({at})\" {{ unfold [selector_def]; assumption }}\n      \
-                     apply pick2_lifted \"{code}\" \"{at}\" \"{sz}\" >> {{ assumption | arith }} }}\n"
+                     have \"{n2} ({mask} {kw} {ym}) quiet (lift_z ({pick} {kspec} {y})) ({at})\"\n    \
+                     {{ have t \"{select} ({sz}) {code} ({at})\" {{ unfold [{select}_def]; assumption }}\n      \
+                     apply {rule} \"{code}\" \"{at}\" \"{sz}\" >> {{ assumption | arith }} }}\n"
                 );
-                y = format!("(pick {kspec} {y})");
-                ym = format!("(pickm {kw} {ym})");
+                y = format!("({pick} {kspec} {y})");
+                ym = format!("({mask} {kw} {ym})");
                 y_at = at;
             }
         }
@@ -2341,6 +2404,7 @@ pub fn link_modules(face: &[Item], label: &str, parts: &[&str]) -> Res<String> {
         let calls: Vec<(String, bool)> = node.kids.iter().map(|k| (k.spec.clone(), false)).collect();
         let kid_conv = node.kids.iter().find_map(|k| k.conv.clone());
         let stated = crate::direct::Stated {
+            extended: node.extended_selector(),
             name: &node.spec,
             module: Some(&node.module),
             ev: false,
@@ -2358,7 +2422,12 @@ pub fn link_modules(face: &[Item], label: &str, parts: &[&str]) -> Res<String> {
     Ok(out + &link(face, label, parts, &[])?)
 }
 
+pub(crate) fn eight_args(face: &[Item]) -> bool {
+    declared(face).and_then(signature).is_ok_and(|g| g.next == 8)
+}
+
 pub(crate) struct Component {
+    pub eight_args: bool,
     pub calls: Vec<String>,
     pub frame: Option<usize>,
     pub depth: usize,
@@ -2382,6 +2451,7 @@ pub(crate) fn link_project(face: &[Item], graph: &HashMap<&str, Component>, clai
             }
         }
         Ok(Node {
+            eight_args: entry.eight_args,
             module: format!("pel_{name}"), spec: name.to_string(), area: entry.frame.unwrap_or_default(), deep: entry.depth,
             cyc: entry.cycle, ev: entry.events, conv: entry.convention.as_ref().map(|c| format!("({c})")), kids, framed: entry.frame.is_some(),
         })
@@ -2509,13 +2579,19 @@ fn assemble(face: &[Item], label: &str, root: Node, claims: &[(String, String)],
         let defs = format!("{specs}, {pre}, {post}");
         let assoc = "have assoc \"!(pp:bool) qq tt. (pp /\\ qq) /\\ tt <=> pp /\\ qq /\\ tt\" { auto }";
         let mut equal = format!("{{ simp [{defs}] }} | {{ {assoc}; simp [{defs}, contract_def, contract_sq_def, contract_sqn_def, assoc] }}");
-        if byte_guard(f).is_some_and(|at| at > 0) {
+        if byte_guard(f).is_some_and(|at| at > 0 || g.shared.len() + g.unique.len() > 1) {
             let args = g.args.join(" ");
             let last = g.args.last().ok_or("missing guarded byte")?;
             let intro = "intro1; ".repeat(g.args.len());
+            let rules = format!("{specs}, convert, {post}, contract_def, contract_sq_def, contract_sqn_def, assoc");
+            let convert = if g.shared.len() + g.unique.len() > 1 {
+                format!("{{ simp [{rules}] | {{ have slide \"!(pp:bool) qq rr. pp /\\ qq /\\ rr <=> qq /\\ pp /\\ rr\" {{ auto }}; simp [{rules}, slide] }} }}")
+            } else {
+                format!("simp [{rules}]")
+            };
             equal += &format!(" | {{ have convert \"!{args}. pel_{logical}_requires {args} <=> {last} < 256 /\\ pel_{physical}_requires {args}\" \
                                {{ {intro}unfold [{pre}]; auto }}; {assoc}; \
-                               simp [{specs}, convert, {post}, contract_def, contract_sq_def, contract_sqn_def, assoc] }}");
+                               {convert} }}");
         }
         let (depth_fact, normalize) = if depth == need.to_string() {
             (String::new(), "")
@@ -2876,4 +2952,34 @@ pub fn shape(items: &[Item], face: &str) -> Res<String> {
     };
     out += &format!("theorem {name}_writes_feet: !r p{seqs}. {name}_writes r p ==> feet_d ({name}_pieces r{seqs}) p\nproof\n  intro\n  {how}\nqed\n\n");
     Ok(out)
+}
+
+#[cfg(test)]
+mod staged_tests {
+    use super::*;
+
+    #[test]
+    fn setup_releases_scratch_space_after_each_assignment() {
+        let deep = "(Plus (Var 3) (Times (Lit 8) (Minus (Readq 0 (Lit 0)) (Lit 1))))";
+        let mut code = vec![format!("(Assign 15 {deep})"), "(Assign 14 (Lit 4))".into(),
+                            "(Assign 13 (Lit 0))".into(), "(Assign 12 (Readq 40 (Lit 0)))".into()];
+        assert!(check_staged(&code, 1).is_ok());
+        code[3] = format!("(Assign 12 {deep})");
+        assert!(check_staged(&code, 1).unwrap_err().contains("not enough registers"));
+        code[3] = "(Assign 12 (Lit 1))".into();
+        code.push(format!("(Assign 8 {deep})"));
+        assert!(check_staged(&code, 1).is_err());
+    }
+
+    #[test]
+    fn setup_respects_the_call_boundary() {
+        for r in [16, 17, 31, 11, 10] {
+            assert!(check_staged(&[format!("(Assign {r} (Lit 1))")], 1).is_err());
+        }
+        for r in [13, 14, 15] {
+            let code = ["(Assign 13 (Lit 1))".into(), format!("(Assign {r} (Lit 2))")];
+            assert!(check_staged(&code, 1).is_err());
+        }
+        assert!(check_staged(&["(Store 0 (Lit 1))".into()], 1).is_err());
+    }
 }

@@ -1,0 +1,26 @@
+{
+  "name": "ownedslots",
+  "version": "1.0.0",
+  "dependencies": [
+    {
+      "name": "tickets",
+      "version": "1.0.0",
+      "path": "../tickets"
+    }
+  ],
+  "exports": [
+    "close_slot64",
+    "close_slot8",
+    "move_slot64",
+    "move_slot8",
+    "open_slot64",
+    "open_slot8",
+    "read_slot64",
+    "read_slot8",
+    "refresh",
+    "transfer64",
+    "transfer8",
+    "write_slot64",
+    "write_slot8"
+  ]
+}

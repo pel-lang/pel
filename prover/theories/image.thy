@@ -70,24 +70,24 @@ proof
   { assumption }
 qed
 
-define pick (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) (Y:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) U V (r:num -> num) h Q =
-  (r 7 = 0 /\ Z U V r h Q) \/ (~(r 7 = 0) /\ Y U V (UPDATE r 7 (DIFF (r 7) 1)) h Q);
+define route_spec selr (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) (Y:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) U V (r:num -> num) h Q =
+  (r selr = 0 /\ Z U V r h Q) \/ (~(r selr = 0) /\ Y U V (UPDATE r selr (DIFF (r selr) 1)) h Q);
 
-define pickm (A:(num -> num) -> num -> bool) (B:(num -> num) -> num -> bool) (r:num -> num) q =
-  (r 7 = 0 /\ A r q) \/ (~(r 7 = 0) /\ B (UPDATE r 7 (DIFF (r 7) 1)) q);
+define route_writes selr (A:(num -> num) -> num -> bool) (B:(num -> num) -> num -> bool) (r:num -> num) q =
+  (r selr = 0 /\ A r q) \/ (~(r selr = 0) /\ B (UPDATE r selr (DIFF (r selr) 1)) q);
 
-define selector s f q = installed (Cons (Cbz 7 12) (Cons (Subi 7 7 1) (Cons (Branch (4 + s)) Nil))) f q;
+define route_code selr s f q = installed (Cons (Cbz selr 12) (Cons (Subi selr selr 1) (Cons (Branch (4 + s)) Nil))) f q;
 
-theorem pick_meets: !f q s n A B Z Y.
-  selector s f q /\ q + 12 + s < WORD /\
-  meets f (q + 12) n A Z /\ meets f (q + 12 + s) n B Y ==> meets f q n (pickm A B) (pick Z Y)
+theorem route_meets: !selr f q s n A B Z Y. selr < 16 /\
+  route_code selr s f q /\ q + 12 + s < WORD /\
+  meets f (q + 12) n A Z /\ meets f (q + 12 + s) n B Y ==> meets f q n (route_writes selr A B) (route_spec selr Z Y)
 proof
   intro
-  have code "selector s f q" { assumption }
-  unfold_at code [selector_def, installed_def]
-  have i1 "f q = Cbz 7 12" { assumption }
+  have code "route_code selr s f q" { assumption }
+  unfold_at code [route_code_def, installed_def]
+  have i1 "f q = Cbz selr 12" { assumption }
   have e2 "q + 4 + 4 = q + 8" { arith }
-  have i2 "f (q + 4) = Subi 7 7 1" { assumption }
+  have i2 "f (q + 4) = Subi selr selr 1" { assumption }
   have i3a "f (q + 4 + 4) = Branch (4 + s)" { assumption }
   unfold_at i3a [e2]
   have i3 "f (q + 8) = Branch (4 + s)" { assumption }
@@ -101,13 +101,13 @@ proof
   unfold [meets_def]; intro
   have fn "fine r h" { assumption }
   have st "stack R W r n" { assumption }
-  have pk "pick Z Y (safe R r n) (safe W r n) r h Q" { assumption }
-  unfold_at pk [pick_def]
-  have either "(r 7 = 0 /\ Z (safe R r n) (safe W r n) r h Q) \/ (~(r 7 = 0) /\ Y (safe R r n) (safe W r n) (UPDATE r 7 (DIFF (r 7) 1)) h Q)" { assumption }
+  have pk "route_spec selr Z Y (safe R r n) (safe W r n) r h Q" { assumption }
+  unfold_at pk [route_spec_def]
+  have either "(r selr = 0 /\ Z (safe R r n) (safe W r n) r h Q) \/ (~(r selr = 0) /\ Y (safe R r n) (safe W r n) (UPDATE r selr (DIFF (r selr) 1)) h Q)" { assumption }
   have words "!y. (r:num -> num) y < WORD" { unfold_at fn [fine_def]; assumption }
-  note r7 words "7"
-  cases "r 7 = 0"
-  { have zero "r 7 = 0" { assumption }
+  note source words "selr"
+  cases "r selr = 0"
+  { have zero "r selr = 0" { assumption }
     have zz "Z (safe R r n) (safe W r n) r h Q" { cases either { assumption } { absurd } }
     obtain "?k z1 c1 h1 nf1 vf1. reaches f R W (Mach r z c (q + 12) h nf vf) (Mach k z1 c1 (r 30) h1 nf1 vf1) /\ Q (k 0) h1 /\ abi k r /\ (!p. ~(r 31 <= p + n /\ p < r 31) /\ ~(A:(num -> num) -> num -> bool) r p ==> h1 p = h p)"
       { apply cz >> assumption }
@@ -118,23 +118,23 @@ proof
     { assumption } { assumption }
     { intro1; intro1; apply mem
       { assumption }
-      { intro; have no "~pickm A B r p" { assumption }; simp_at no [pickm_def, zero] } } }
-  { have nf "~(r 7 = 0)" { assumption }
-    have yy "Y (safe R r n) (safe W r n) (UPDATE r 7 (DIFF (r 7) 1)) h Q" { cases either { absurd } { assumption } }
-    have one "1 <= r 7" { note zo zero_or_more "r 7"; cases zo { absurd } { assumption } }
-    note dd diff_spec "r 7" "1"
-    have sub "WSUB (r 7) 1 = DIFF (r 7) 1" { apply wsub_small { arith } { assumption } }
-    obtain "?u. u = UPDATE r 7 (DIFF (r 7) 1)" { exists "UPDATE r 7 (DIFF (r 7) 1)"; simp }
-    have ud "u = UPDATE r 7 (DIFF (r 7) 1)" { assumption }
-    have back "UPDATE r 7 (DIFF (r 7) 1) = u" { rewrite [ud] }
+      { intro; have no "~route_writes selr A B r p" { assumption }; simp_at no [route_writes_def, zero] } } }
+  { have nf "~(r selr = 0)" { assumption }
+    have yy "Y (safe R r n) (safe W r n) (UPDATE r selr (DIFF (r selr) 1)) h Q" { cases either { absurd } { assumption } }
+    have one "1 <= r selr" { note zo zero_or_more "r selr"; cases zo { absurd } { assumption } }
+    note dd diff_spec "r selr" "1"
+    have sub "WSUB (r selr) 1 = DIFF (r selr) 1" { apply wsub_small { arith } { assumption } }
+    obtain "?u. u = UPDATE r selr (DIFF (r selr) 1)" { exists "UPDATE r selr (DIFF (r selr) 1)"; simp }
+    have ud "u = UPDATE r selr (DIFF (r selr) 1)" { assumption }
+    have back "UPDATE r selr (DIFF (r selr) 1) = u" { rewrite [ud] }
     unfold_at yy [back]
-    have uo "!y. ~(y = 7) ==> u y = r y" { intro; rewrite [ud]; apply update_same; assumption }
-    have u31 "u 31 = r 31" { apply uo; simp }
-    have u30 "u 30 = r 30" { apply uo; simp }
+    have uo "!y. ~(y = selr) ==> u y = r y" { intro; rewrite [ud]; apply update_same; assumption }
+    have u31 "u 31 = r 31" { apply uo; arith }
+    have u30 "u 30 = r 30" { apply uo; arith }
     have fu "fine u h"
       { unfold_at fn [fine_def]; unfold [fine_def]; split
-        { intro; cases "y = 7"
-          { have e "y = 7" { assumption }; rewrite [e, ud, update_at]; arith }
+        { intro; cases "y = selr"
+          { have e "y = selr" { assumption }; rewrite [e, ud, update_at]; arith }
           { note e uo "y"; rewrite [e]; apply words } }
         { assumption } }
     have su "stack R W u n" { unfold_at st [stack_def]; unfold [stack_def, u31]; conjs >> assumption }
@@ -154,7 +154,7 @@ proof
     have mem2 "!p. ~(r 31 <= p + n /\ p < r 31) /\ ~(B:(num -> num) -> num -> bool) u p ==> h1 p = h p" { assumption }
     exists "k" "z1" "c1" "h1" "nf1" "vf1"; conjs
     { apply reaches_rule2; rewrite [step_def, i1, go_def, cond_false, w1]
-      have no "r 7 = 0 <=> F" { split { intro; absurd } { intro; absurd } }
+      have no "r selr = 0 <=> F" { split { intro; absurd } { intro; absurd } }
       rewrite [no, cond_false]
       apply reaches_rule2; rewrite [step_def, i2, go_def, sub, back, w2]
       apply reaches_rule2; rewrite [step_def, i3, go_def, w3]
@@ -169,7 +169,45 @@ proof
       rewrite [e, f] }
     { intro1; intro1; apply mem2
       { assumption }
-      { intro; have no "~pickm A B r p" { assumption }; have yes "pickm A B r p" { unfold [pickm_def]; right; split { assumption } { rewrite [back]; assumption } }; absurd } } }
+      { intro; have no "~route_writes selr A B r p" { assumption }; have yes "route_writes selr A B r p" { unfold [route_writes_def]; right; split { assumption } { rewrite [back]; assumption } }; absurd } } }
+qed
+
+define pick (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) (Y:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) U V (r:num -> num) h Q =
+  (r 7 = 0 /\ Z U V r h Q) \/ (~(r 7 = 0) /\ Y U V (UPDATE r 7 (DIFF (r 7) 1)) h Q);
+
+define pickm (A:(num -> num) -> num -> bool) (B:(num -> num) -> num -> bool) (r:num -> num) q =
+  (r 7 = 0 /\ A r q) \/ (~(r 7 = 0) /\ B (UPDATE r 7 (DIFF (r 7) 1)) q);
+
+define selector s f q = installed (Cons (Cbz 7 12) (Cons (Subi 7 7 1) (Cons (Branch (4 + s)) Nil))) f q;
+
+theorem pick_meets: !f q s n A B Z Y.
+  selector s f q /\ q + 12 + s < WORD /\
+  meets f (q + 12) n A Z /\ meets f (q + 12 + s) n B Y ==> meets f q n (pickm A B) (pick Z Y)
+proof
+  intro
+  have z "pick Z Y = route_spec 7 Z Y" { ext; ext; ext; ext; ext; simp [pick_def, route_spec_def] }
+  have m "pickm A B = route_writes 7 A B" { ext; ext; simp [pickm_def, route_writes_def] }
+  rewrite [m, z]
+  apply route_meets "7" "f" "q" "s" >> { assumption | simp | { unfold [route_code_def]; have i "selector s f q" { assumption }; unfold_at i [selector_def]; assumption } }
+qed
+
+define pick8 (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) (Y:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> (num -> (num -> num) -> bool) -> bool) U V (r:num -> num) h Q =
+  (r 8 = 0 /\ Z U V r h Q) \/ (~(r 8 = 0) /\ Y U V (UPDATE r 8 (DIFF (r 8) 1)) h Q);
+
+define pickm8 (A:(num -> num) -> num -> bool) (B:(num -> num) -> num -> bool) (r:num -> num) q =
+  (r 8 = 0 /\ A r q) \/ (~(r 8 = 0) /\ B (UPDATE r 8 (DIFF (r 8) 1)) q);
+
+define selector8 s f q = installed (Cons (Cbz 8 12) (Cons (Subi 8 8 1) (Cons (Branch (4 + s)) Nil))) f q;
+
+theorem pick8_meets: !f q s n A B Z Y.
+  selector8 s f q /\ q + 12 + s < WORD /\
+  meets f (q + 12) n A Z /\ meets f (q + 12 + s) n B Y ==> meets f q n (pickm8 A B) (pick8 Z Y)
+proof
+  intro
+  have z "pick8 Z Y = route_spec 8 Z Y" { ext; ext; ext; ext; ext; simp [pick8_def, route_spec_def] }
+  have m "pickm8 A B = route_writes 8 A B" { ext; ext; simp [pickm8_def, route_writes_def] }
+  rewrite [m, z]
+  apply route_meets "8" "f" "q" "s" >> { assumption | simp | { unfold [route_code_def]; have i "selector8 s f q" { assumption }; unfold_at i [selector8_def]; assumption } }
 qed
 
 theorem meets_runs_ro: !R W h p e n M Z r z w Q nf vf.

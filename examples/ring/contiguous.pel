@@ -1,0 +1,11 @@
+pub fn contiguous(cap: usize, head: usize, count: usize, limit: usize) -> (r: usize)
+    requires head <= cap
+    ensures
+        r <= cap - head, r <= count, r <= limit,
+        r == count || r == cap - head || r == limit
+{
+    let room = cap - head;
+    if count <= room && count <= limit { return count; }
+    if room <= limit { return room; }
+    return limit;
+}

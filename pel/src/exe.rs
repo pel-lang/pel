@@ -41,6 +41,7 @@ pub enum Target {
     Executable,
     Stream,
     Region,
+    WordRegion,
     Atomic,
     Function,
     File,
@@ -67,8 +68,9 @@ pub fn target(root: &std::path::Path) -> Result<Target, String> {
             "\"file\"" => Target::File,
             "\"stream\"" => Target::Stream,
             "\"region\"" => Target::Region,
+            "\"region64\"" => Target::WordRegion,
             "\"atomic\"" => Target::Atomic,
-            _ => return Err(format!("pel.toml:{}: expected target = \"function\", \"executable\", \"file\", \"stream\", \"region\" or \"atomic\"", i + 1)),
+            _ => return Err(format!("pel.toml:{}: expected target = \"function\", \"executable\", \"file\", \"stream\", \"region\", \"region64\" or \"atomic\"", i + 1)),
         });
     }
     Ok(target.unwrap_or(Target::Executable))

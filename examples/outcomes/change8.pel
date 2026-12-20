@@ -1,0 +1,12 @@
+pub fn change8(data: &mut [u8], at: usize, item: usize) -> (r: usize)
+    requires item < 256
+    ensures
+        at < data.len() ==> r == data.len() && data == old(data).put(at, item),
+        at >= data.len() ==> r == at && data == old(data)
+{
+    let mut b = data.adopt(data.len());
+    match update::<u8>(move b, at, item as u8) {
+        Ok(c) => { return c.len(); }
+        Err(d, code) => { return code; }
+    }
+}

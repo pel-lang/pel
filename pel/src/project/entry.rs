@@ -5,7 +5,7 @@ use std::path::PathBuf;
 pub(super) struct Entry {
     pub name: &'static str,
     pub label: &'static str,
-    model: &'static str,
+    model: std::borrow::Cow<'static, str>,
     extension: &'static str,
     description: &'static str,
     source: &'static str,
@@ -27,30 +27,38 @@ impl Entry {
                     include_str!("../../../prover/theories/lserun.thy"),
                     include_str!("../../../prover/theories/lseupdate.thy"),
                     include_str!("../../../prover/theories/lseproof.thy"),
-                ),
+                ).into(),
                 extension: "lse",
                 description: "ARM64 LSE and finite interference",
                 source: include_str!("../atomicentry.thy"),
                 prefix: 92,
                 frame: 48,
             }),
-            Target::Region => Some(Self {
-                name: "region",
-                label: "Linux ARM64 region function",
-                model: concat!(
+            Target::Region | Target::WordRegion => {
+                let words = target == Target::WordRegion;
+                let base = concat!(
                     include_str!("../../../prover/theories/svc.thy"),
                     include_str!("../../../prover/theories/place.thy"),
                     include_str!("../../../prover/theories/vm.thy"),
                     include_str!("../../../prover/theories/pages.thy"),
                     include_str!("../../../prover/theories/region.thy"),
                     include_str!("../../../prover/theories/regionlink.thy"),
-                ),
-                extension: "region",
-                description: "the Linux region allocator and callback",
-                source: include_str!("../regionentry.thy"),
-                prefix: 276,
-                frame: 0,
-            }),
+                );
+                Some(Self {
+                    name: "region",
+                    label: if words { "Linux ARM64 word region function" } else { "Linux ARM64 region function" },
+                    model: if words {
+                        [base, include_str!("../../../prover/theories/regionwords.thy")].concat().into()
+                    } else {
+                        base.into()
+                    },
+                    extension: "region",
+                    description: "the Linux region allocator and callback",
+                    source: if words { include_str!("../wordregionentry.thy") } else { include_str!("../regionentry.thy") },
+                    prefix: if words { 284 } else { 276 },
+                    frame: 0,
+                })
+            }
             _ => None,
         }
     }
@@ -62,7 +70,7 @@ impl Entry {
     }
 
     pub fn prepare(&self, prover: &Prover, lab: &Model) -> Res<PathBuf> {
-        lab.extend(prover, self.extension, &self.deps(), self.model, self.description)
+        lab.extend(prover, self.extension, &self.deps(), &self.model, self.description)
     }
 
     pub fn libraries(&self, lab: &Model, extension: PathBuf) -> Vec<PathBuf> {

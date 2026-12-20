@@ -1,0 +1,21 @@
+{
+  "name": "mappedblocks",
+  "version": "1.0.0",
+  "dependencies": [
+    {
+      "name": "handles",
+      "version": "1.0.0",
+      "path": "../handles"
+    },
+    {
+      "name": "columns",
+      "version": "1.0.0",
+      "path": "../columns"
+    }
+  ],
+  "files": [
+    "plan.peli",
+    "clear_id.pel",
+    "plan_pair.pel"
+  ]
+}

@@ -1,0 +1,13 @@
+pub fn put64(tags: &mut [u64], keys: &mut [u64], data: &mut [u64], key: usize, value: usize) -> (r: usize)
+    requires 0 < tags.len(), tags.len() <= keys.len(), tags.len() <= data.len()
+    ensures
+        entry(old(tags), old(keys), key, r),
+        r == 0 ==> tags == old(tags) && keys == old(keys) && data == old(data),
+        r != 0 ==> r < tags.len() && keys == old(keys).put(r, key) && data == old(data).put(r, value),
+        r != 0 && old(tags)[r] != 0 ==> tags == old(tags) && old(keys)[r] == key &&
+            tags[0] == old(tags)[0] && tags[r] == old(tags)[r],
+        r != 0 && old(tags)[r] == 0 ==> tags[0] == old(tags)[0] + 1 && tags[r] == tags[0],
+        forall j in 1..tags.len(): j != r ==> tags[j] == old(tags)[j]
+{
+    return cell_put::<u64>(tags, keys, data, key, value as u64);
+}

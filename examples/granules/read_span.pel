@@ -1,0 +1,14 @@
+pub fn read_span<T>(tags: &[u64], data: &[T], id: usize, index: usize, absent: usize) -> (r: usize)
+    ensures
+        id != 0 && index < data.len() && 1 + index / (64 / T::size()) < tags.len() && tags[1 + index / (64 / T::size())] == id ==> r == data[index],
+        id == 0 || index >= data.len() || 1 + index / (64 / T::size()) >= tags.len() || tags[1 + index / (64 / T::size())] != id ==> r == absent
+{
+    let slot = 1 + index / (64 / T::size());
+    if id == 0 || index >= data.len() || slot >= tags.len() {
+        return absent;
+    }
+    if tags[slot] != id {
+        return absent;
+    }
+    return data[index] as usize;
+}

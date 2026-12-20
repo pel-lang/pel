@@ -1,0 +1,27 @@
+pub fn cell_target(nodes: &[u64], edges: &[u64], pairs: &[u64], slot: usize, id: usize) -> (r: usize)
+    requires 0 < nodes.len(), edges.len() + edges.len() <= pairs.len()
+    ensures
+        visible(nodes, edges, pairs, slot, id) ==> r != 0 && r == pairs[slot + slot + 1],
+        !visible(nodes, edges, pairs, slot, id) ==> r == 0
+{
+    if slot == 0 || slot >= edges.len() || id == 0 {
+        visible(nodes, edges, pairs, slot, id);
+        return 0;
+    }
+    if edges[slot] != id {
+        visible(nodes, edges, pairs, slot, id);
+        return 0;
+    }
+    let pos = slot + slot;
+    let src = pairs[pos] as usize;
+    let dst = pairs[pos + 1] as usize;
+    let a = cell_resolve(nodes, src);
+    let b = cell_resolve(nodes, dst);
+    endpoints(nodes, src, dst, a, b);
+    visible(nodes, edges, pairs, slot, id);
+    if a == 0 || b == 0 {
+        return 0;
+    }
+    assert dst != 0;
+    return dst;
+}

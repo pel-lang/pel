@@ -247,6 +247,11 @@ pub fn hints(face: &[Item], theirs: &[Vec<Item>], items: &[Item]) -> Res<crate::
     if std::env::var("PEL_HINTS").is_ok() {
         eprintln!("hints {}: params {params:#b} ghost {ghost:#b} args {args:?}", f.name);
     }
+    let selectors = if sites.iter().any(|s| s.extended) {
+        sites.iter().map(|s| u16::try_from(s.k).map_err(|_| "too many library targets".to_string())).collect::<Res<Vec<_>>>()?
+    } else {
+        Vec::new()
+    };
     let targets = if !sites.is_empty() && crate::opt::facts::Facts::read()?.exports() {
         sites.into_iter().map(|s| s.callee).collect()
     } else {
@@ -261,7 +266,7 @@ pub fn hints(face: &[Item], theirs: &[Vec<Item>], items: &[Item]) -> Res<crate::
     } else {
         None
     };
-    Ok(crate::opt::Hints { params, ghost, args, targets, call_mode, cells, ..Default::default() })
+    Ok(crate::opt::Hints { params, ghost, args, targets, call_mode, cells, selectors, ..Default::default() })
 }
 
 pub(crate) fn instrs(printed: &str) -> Vec<String> {
@@ -2883,6 +2888,13 @@ impl Ctx<'_> {
         }
         let clist: String = (0..8).map(|j| format!("c{j}_{n}")).collect::<Vec<_>>().join(", ");
                 let take = |from: usize| {
+                    if self.owners.iter().any(|u| self.wide.contains(u)) && self.owners.contains(&from) {
+                        let pick = self.pick_owner(from);
+                        return match self.area {
+                            0 => format!(" | {{ intro; have ow \"{}\" {{ {pick}split >> {{ assumption | arith }} }}; absurd }}", self.owns),
+                            a => format!(" | {{ intro; have ow \"{} \\/ (sp + 96 <= x /\\ x < sp + 96 + {a})\" {{ left; {pick}split >> {{ assumption | arith }} }}; absurd }}", self.owns),
+                        };
+                    }
                     format!(
                         " | {{ intro; have ow \"owned {p} (lens r) r x\" {{ apply owned_take \"{p}\" \"lens r\" \"r\" \"{from}\" \"x\" >> {{ simp [UPDATE_def] | {{ rewrite [lens{from}]; arith }} | arith }} }}; absurd }}",
                         p = self.perms
@@ -3881,7 +3893,7 @@ fn tidy(text: &str) -> String {
         match (cut, name) {
             (Some(j), Some(name)) => {
                 out += name;
-                rest = &body[j + 8 + name.len() + 3..];
+                rest = &body[j + " (sq_at ".len() + name.len() + "))".len()..];
             }
             _ => {
                 out += "(sq_of ";
@@ -4034,7 +4046,8 @@ fn assemble(face: &[Item], theirs: &[Vec<Item>], items: &[Item], known: &[Item],
         && matches!(std::env::var("PEL_OPT").as_deref(), Ok("lean" | "guided")) && !printed.contains("Subsp ");
     let direct = outline && std::env::var("PEL_OPT").as_deref() == Ok("guided")
         && crate::opt::facts::Facts::read()?.exports();
-    let allocated = outline && crate::opt::call_mode().is_some_and(|m| m >= pel_optimizer::CallMode::Parameters);
+    let extended = sites.iter().any(|s| s.extended);
+    let allocated = outline && (extended || crate::opt::call_mode().is_some_and(|m| m >= pel_optimizer::CallMode::Parameters));
     let body = parse_body(printed, elided, direct, ret_asserts.len(), allocated)?;
     if loops.len() != body.heads.len() {
         return Err(format!("direct: {} loops in the source and {} in the code", loops.len(), body.heads.len()));
@@ -4058,7 +4071,11 @@ fn assemble(face: &[Item], theirs: &[Vec<Item>], items: &[Item], known: &[Item],
     }
     let writes: Vec<String> = callees.iter().map(|(c, _)| format!("pel_{}_writes", c.name)).collect();
     let specs: Vec<String> = callees.iter().map(|(c, _)| format!("pel_{}_spec", c.name)).collect();
-    let (m, z) = (fold_pickm(&writes), fold_pick(&specs));
+    let (m, z) = if extended {
+        (crate::direct::fold(&writes, "pickm8"), crate::direct::fold(&specs, "pick8"))
+    } else {
+        (fold_pickm(&writes), fold_pick(&specs))
+    };
     let size = 4 * body.instrs.len();
     let end = body.base + size;
     let v = body.v;
@@ -4889,6 +4906,13 @@ fn peel(t: &str) -> Option<(String, String)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sequence_folding_keeps_argument_boundaries() {
+        let arg = "(sq_of (r 1) (sq_at s_table))";
+        assert_eq!(super::tidy(&format!("(predicate {arg} 0 {arg})")), "(predicate s_table 0 s_table)");
+        assert_eq!(super::tidy(arg), "s_table");
+    }
+
     #[test]
     fn only_prefix_assertions_die_at_an_unconditional_tail_call() {
         let face = crate::syntax::parse("pub trust fn caller(x: usize) -> (r: usize) ensures r == x;").unwrap();

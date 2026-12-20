@@ -1,0 +1,17 @@
+{
+  "name": "fieldviews",
+  "version": "1.0.0",
+  "dependencies": [
+    {
+      "name": "borrows",
+      "version": "1.0.0",
+      "path": "../borrows"
+    }
+  ],
+  "exports": [
+    "write",
+    "key",
+    "pair",
+    "rotate"
+  ]
+}

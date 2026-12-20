@@ -1,0 +1,18 @@
+pub fn main(tags: &mut [u64], previous: usize, requested: usize, count: usize) -> (r: usize)
+    requires tags.len() <= 35184372088832
+    ensures
+        chosen_run(old(tags), count, r),
+        r <= tags.len(),
+        r == 0 ==> tags == old(tags),
+        r != 0 ==> count > 0 && r + count <= tags.len() && tags[0] == old(tags)[0] + 1,
+        forall j in 1..tags.len(): r != 0 && r <= j && j < r + count ==> old(tags)[j] == 0,
+        forall j in 0..count: r != 0 ==> tags[r + j] == old(tags)[0] + 1,
+        forall j in 1..tags.len(): j < r || j >= r + count ==> tags[j] == old(tags)[j]
+{
+    if tags.len() == 0 {
+        search_result(tags, 0, 0, count, 0);
+        chosen_run(tags, count, 0);
+        return 0;
+    }
+    return claim(tags, count);
+}

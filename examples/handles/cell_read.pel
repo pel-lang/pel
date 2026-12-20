@@ -1,0 +1,8 @@
+pub fn cell_read<T>(tags: &[u64], data: &[T], slot: usize, id: usize, absent: usize) -> (r: usize)
+    requires tags.len() <= data.len()
+    ensures
+        id != 0 && slot > 0 && slot < tags.len() && tags[slot] == id ==> r == data[slot],
+        id == 0 || slot == 0 || slot >= tags.len() || tags[slot] != id ==> r == absent
+{
+    return read_block::<T>(tags, data, id, slot, absent);
+}

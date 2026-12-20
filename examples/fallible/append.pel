@@ -1,0 +1,11 @@
+pub fn append<T>(b: own [T], x: T, reason: usize) -> (r: Result<own b, usize>)
+    ensures
+        r.is_ok() ==> b.len() < b.capacity() && r.len() == b.len() + 1 &&
+            r.seq() == b.seq().push(x),
+        !r.is_ok() ==> b.len() == b.capacity() && r.len() == b.len() &&
+            r.seq() == b.seq() && r.error() == reason,
+        r.keeps_spare()
+{
+    if b.try_push(x) { return Ok(b); }
+    return Err(b, reason);
+}

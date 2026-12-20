@@ -10,6 +10,8 @@ mod choice;
 mod copies;
 #[cfg(test)]
 mod frame_tests;
+#[cfg(test)]
+mod dispatch_tests;
 mod fuse;
 #[cfg(test)]
 mod within_tests;
@@ -627,6 +629,7 @@ pub struct Hints {
     pub call_mode: CallMode,
     pub cells: Option<(usize, usize)>,
     pub args: Vec<u8>,
+    pub selectors: Vec<u16>,
 }
 
 fn low(list: &[u128]) -> u16 {
@@ -969,6 +972,42 @@ pub struct Allocation {
     pub homes: Homes,
 }
 
+fn route(code: &mut Vec<Ins>, selectors: &[u16]) -> Option<()> {
+    if selectors.is_empty() {
+        return Some(());
+    }
+    let mut sites = selectors.iter();
+    let mut positions = Vec::with_capacity(code.len() + 1);
+    let mut output = Vec::with_capacity(code.len() + selectors.len());
+    for ins in code.drain(..) {
+        positions.push(output.len());
+        if ins.op == "Blr" {
+            if ins.a != [29] {
+                return None;
+            }
+            output.push(Ins { op: "Movz".into(), a: vec![8, u128::from(*sites.next()?)], to: None, fixed: true, mark: false });
+        }
+        output.push(ins);
+    }
+    if sites.next().is_some() {
+        return None;
+    }
+    positions.push(output.len());
+    for ins in &mut output {
+        if let Some(index) = ins.to.as_mut() {
+            *index = *positions.get(*index)?;
+        }
+    }
+    *code = output;
+    Some(())
+}
+
+pub fn routed(list: &[String], selectors: &[u16]) -> Option<Allocation> {
+    let mut code = read(list)?;
+    route(&mut code, selectors)?;
+    Some(Allocation { plain: render(&code, false), marked: render(&code, true), homes: Homes::default() })
+}
+
 pub fn allocate(list: &[String], hints: &Hints, level: Level, passes: Passes) -> Option<Allocation> {
     let mut homes = Homes::default();
     let Passes { wide, reuse, fused, forward, share_values } = passes;
@@ -978,6 +1017,7 @@ pub fn allocate(list: &[String], hints: &Hints, level: Level, passes: Passes) ->
     }
     let cells = reuse.then(|| slots::private(&code, hints)).flatten();
     let mut any = arrange(&mut code, hints, reuse, &mut homes);
+    route(&mut code, &hints.selectors)?;
     let reduce = reuse && hints.call_mode == CallMode::Allocate && any && slots::standard(&code);
     if !reduce {
         any |= frame(&mut code);

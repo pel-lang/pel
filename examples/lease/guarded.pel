@@ -1,0 +1,22 @@
+pub fn guarded<T>(b: own [T], tags: &mut [u64], at: usize) -> (r: Result<own b, usize>)
+    requires bounded_tags(tags)
+    ensures
+        r.len() == b.len(),
+        chosen_run(old(tags), 1, 0) ==> !r.is_ok() && r.error() == 18446744073709551615 && tags == old(tags),
+        !chosen_run(old(tags), 1, 0) ==> tags[0] == old(tags)[0] + 1,
+        !chosen_run(old(tags), 1, 0) && at < b.len() ==> r.is_ok() && r.seq() == b.seq().put(at, 0),
+        !chosen_run(old(tags), 1, 0) && at >= b.len() ==> !r.is_ok() && r.error() == at,
+        !r.is_ok() ==> r.seq() == b.seq(),
+        r.keeps_spare(),
+        forall j in 1..tags.len(): tags[j] == old(tags)[j]
+{
+    bounded_tags(tags);
+    let p = claim(tags, 1);
+    out_of_space(old(tags), 1, p);
+    if p == 0 { return Err(b, 18446744073709551615); }
+    assert changed(old(tags), tags, 0, 0, p, 1);
+    issued(old(tags), tags, 0, 0, p, 1);
+    defer dispose(&mut tags, p, 1, tags[0] as usize) == 1;
+    let next = update::<T>(move b, at, 0)?;
+    return Ok(next);
+}

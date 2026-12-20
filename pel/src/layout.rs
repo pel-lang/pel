@@ -63,7 +63,7 @@ pub(super) struct Access {
     temporary: String,
 }
 
-fn width(ty: &str) -> Option<u64> {
+pub(super) fn width(ty: &str) -> Option<u64> {
     Some(match ty {
         "u8" | "i8" => 1,
         "u16" | "u16le" | "u16be" | "i16" | "i16le" | "i16be" => 2,
@@ -361,10 +361,20 @@ impl Parser {
                 layout.align
             } as i128));
         }
+        if matches!(op.as_str(), "view" | "bytes") {
+            self.record_views = true;
+            let part = self.expr()?;
+            self.need(")")?;
+            if !matches!(part.kind, ExprKind::Part(..)) {
+                return Err(format!("line {line}: {name}::{op} needs a borrowed range"));
+            }
+            return Ok(ExprKind::Call(format!("#{op}:{name}"), vec![part]));
+        }
+        let indexed = matches!(op.as_str(), "get" | "set" | "select");
         let action = match op.as_str() {
-            "read" => Some(Action::Read),
-            "write" => Some(Action::Write),
-            "init" => Some(Action::Init),
+            "read" | "get" => Some(Action::Read),
+            "write" | "set" => Some(Action::Write),
+            "init" | "select" => Some(Action::Init),
             "initialized" => Some(Action::Initialized),
             "updated" => Some(Action::Updated),
             "offset" | "width" | "count" | "stride" | "tag" => None,
@@ -431,7 +441,8 @@ impl Parser {
         }
         self.need(")")?;
         let temporary = self.allocation_local("field", true);
-        let tag = format!("#layout{}", self.accesses.len());
+        let operation = if indexed { "#record" } else { "#layout" };
+        let tag = format!("{operation}{}", self.accesses.len());
         let layout = &self.layouts[&name];
         self.accesses.insert(
             tag.clone(),
@@ -714,10 +725,11 @@ struct Env<'a> {
     refs: &'a BTreeMap<String, Access>,
     signed: &'a std::cell::Cell<bool>,
     bytes: BTreeMap<String, bool>,
+    records: records::Scope<'a>,
 }
 
 impl<'a> Env<'a> {
-    fn new(refs: &'a BTreeMap<String, Access>, params: &[(String, Type)], signed: &'a std::cell::Cell<bool>) -> Self {
+    fn new(refs: &'a BTreeMap<String, Access>, params: &[(String, Type)], signed: &'a std::cell::Cell<bool>, layouts: Option<&'a Layouts>) -> Self {
         let mut bytes = BTreeMap::new();
         for (name, ty) in params {
             if let Type::Slice(write, elem, _) = ty {
@@ -726,7 +738,7 @@ impl<'a> Env<'a> {
                 }
             }
         }
-        Self { refs, bytes, signed }
+        Self { refs, bytes, signed, records: records::Scope::new(layouts) }
     }
 
     fn receiver(&self, e: &Expr, code: bool, write: bool) -> Res<String> {
@@ -761,9 +773,22 @@ impl<'a> Env<'a> {
         use ExprKind::*;
         let mut visit = |arg: &mut Expr| self.expr(arg, code, guards);
         match &mut e.kind {
-            Var(_) | Num(_) | Bool(_) | Old(_) => (),
-            Len(x) | Not(x) | Neg(x) | Cast(x, _) => visit(x)?,
-            Index(x, y) | Bin(_, x, y) | Part(_, x, y, _) => {
+            Var(n) | Old(n) => self.records.raw(e.line, n)?,
+            Num(_) | Bool(_) => (),
+            Len(x) => {
+                if let Some(width) = self.records.width(x) {
+                    *e = bin("/", e.clone(), num(e.line, width));
+                } else {
+                    visit(x)?;
+                }
+            }
+            Not(x) | Neg(x) | Cast(x, _) => visit(x)?,
+            Part(n, x, y, _) => {
+                self.records.raw(e.line, n)?;
+                visit(x)?;
+                visit(y)?;
+            }
+            Index(x, y) | Bin(_, x, y) => {
                 visit(x)?;
                 visit(y)?;
             }
@@ -784,9 +809,7 @@ impl<'a> Env<'a> {
                 }
             }
             Call(tag, args) => {
-                for arg in &mut *args {
-                    visit(arg)?;
-                }
+                self.arguments(tag, args, code, guards)?;
                 let Some(access) = self.refs.get(tag) else {
                     guards.call |= code;
                     return Ok(());
@@ -817,6 +840,7 @@ impl<'a> Env<'a> {
     }
 
     fn bind(&mut self, name: &str, element: Option<bool>) {
+        self.records.forget(name);
         if let Some(write) = element {
             self.bytes.insert(name.into(), write);
         } else {
@@ -832,19 +856,13 @@ impl<'a> Env<'a> {
             let mut guards = Obligations::default();
             let mut stores = None;
             match &mut stmt.kind {
-                Let(_, name, _, expr) => {
-                    env.expr(expr, true, &mut guards)?;
-                    let storage = match &expr.kind {
-                        ExprKind::Part(p, _, _, write) => env.bytes.get(p).map(|m| *m && *write),
-                        _ => None,
-                    };
-                    env.bind(name, storage);
-                }
+                Let(_, name, ty, expr) => env.binding(name, ty, expr, &mut guards)?,
                 Array(name, _, wide) => env.bind(name, (!*wide).then_some(true)),
                 Assign(_, e) | Return(e) => env.expr(e, true, &mut guards)?,
                 Assert(e) => env.spec(e)?,
                 ReturnUnit | Break => (),
-                Store(_, i, e) => {
+                Store(name, i, e) => {
+                    env.records.raw(line, name)?;
                     env.expr(i, true, &mut guards)?;
                     env.expr(e, true, &mut guards)?;
                 }
@@ -872,9 +890,7 @@ impl<'a> Env<'a> {
                     }
                 }
                 Call(tag, args) => {
-                    for e in &mut *args {
-                        env.expr(e, true, &mut guards)?;
-                    }
+                    env.arguments(tag, args, true, &mut guards)?;
                     if let Some(access) = self.refs.get(tag) {
                         if !matches!(access.action, Action::Write | Action::Init) {
                             return Err(format!("line {line}: layout expression has no effect"));
@@ -948,16 +964,20 @@ impl<'a> Env<'a> {
     }
 }
 
-pub(super) fn lower(items: &mut [Item], references: &BTreeMap<String, Access>) -> Res<BTreeSet<usize>> {
+#[path = "record_views.rs"]
+mod records;
+pub(super) use records::borrow_binding;
+
+pub(super) fn lower(items: &mut [Item], references: &BTreeMap<String, Access>, layouts: Option<&Layouts>) -> Res<BTreeSet<usize>> {
     let mut users = BTreeSet::new();
-    if references.is_empty() {
+    if references.is_empty() && layouts.is_none() {
         return Ok(users);
     }
     for (i, item) in items.iter_mut().enumerate() {
         let signed = std::cell::Cell::new(false);
         match item {
             Item::Fn(f) => {
-                let env = Env::new(references, &f.params, &signed);
+                let env = Env::new(references, &f.params, &signed, layouts);
                 for e in f
                     .requires
                     .iter_mut()
@@ -981,7 +1001,7 @@ pub(super) fn lower(items: &mut [Item], references: &BTreeMap<String, Access>) -
                 }
             }
             Item::Spec(s) => {
-                let env = Env::new(references, &s.params, &signed);
+                let env = Env::new(references, &s.params, &signed, layouts);
                 env.spec(&mut s.body)?;
                 if let Some(e) = &mut s.measure {
                     env.spec(e)?;

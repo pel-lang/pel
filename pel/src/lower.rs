@@ -16,6 +16,7 @@ pub(crate) enum Place {
     Literal(i128),
     Local(usize),
     Cell(usize, usize),
+    TruthCell(usize, usize),
     Value(String),
     Chain(String),
     Truth(usize),
@@ -388,6 +389,7 @@ pub(crate) fn spec(e: &Expr, scope: &Scope, measure: bool) -> Res<String> {
             Some(Place::Literal(n)) => n.to_string(),
             Some(Place::Cell(b, k)) => format!("((a {b}) {k})"),
             Some(Place::Truth(n)) => format!("(s {n} = 1)"),
+            Some(Place::TruthCell(b, k)) => format!("((a {b}) {k} = 1)"),
             Some(Place::Param(_) | Place::Logic) => format!("v_{x}"),
             Some(Place::Value(text) | Place::Chain(text)) => text.clone(),
             Some(Place::Slice(..) | Place::Unique(..)) => {
@@ -885,6 +887,7 @@ pub(crate) fn test(e: &Expr, scope: &Scope) -> Res<String> {
         ExprKind::Bool(b) => format!("(Equal (Lit 0) (Lit {}))", u8::from(!b)),
         ExprKind::Var(x) => match scope.get(x) {
             Some(Place::Truth(n)) => format!("(Equal (Var {n}) (Lit 1))"),
+            Some(Place::TruthCell(b, k)) => format!("(Equal (Readq {b} (Lit {k})) (Lit 1))"),
             _ => return no(e.line, x),
         },
         ExprKind::Not(x) => format!("(Not {})", go(x)?),
@@ -1666,7 +1669,10 @@ pub(crate) fn lemma(f: &FnDef, defs: &str, known: &[&[Item]]) -> Res<String> {
         for ((x, ty), e) in params.iter().zip(args) {
             let text = match (ty, &e.kind) {
                 (Type::Slice(..), ExprKind::Var(v)) if matches!(c.scope.get(v), Some(Place::Slice(..))) => format!(" \"s_{v}\""),
-                (Type::Slice(..), _) => return no(line, "a slice argument that is not a parameter"),
+                (Type::Slice(false, _, _), ExprKind::Call(op, _)) if op == "#sub" => {
+                    format!(" \"{}\"", spec(e, c.scope, false)?)
+                }
+                (Type::Slice(..), _) => return no(line, "a slice argument that is not a parameter or a shared range"),
                 _ => format!(" \"{}\"", spec(e, c.scope, false)?),
             };
             match first == Some(x.as_str()) {
@@ -1886,6 +1892,7 @@ pub(crate) fn opening(d: &SpecDef) -> FnDef {
         names: vec![],
         checks: vec![],
         storage_paths: vec![],
+        call_refs: vec![],
         signed_abi: None,
         free: vec![],
     }

@@ -1,0 +1,12 @@
+pub fn roundtrip(src: &[u8]) -> (r: usize)
+    requires src.len() >= 12
+    ensures r == 13*(src[0]+src[1]+src[2]+src[3]+src[4]+src[5]+src[6]+src[7]+src[8]+src[9]+src[10]+src[11])
+{
+    let a = weighted(src[0] as usize, src[1] as usize, src[2] as usize, src[3] as usize,
+        src[4] as usize, src[5] as usize, src[6] as usize, src[7] as usize,
+        src[8] as usize, src[9] as usize, src[10] as usize, src[11] as usize);
+    let b = weighted(src[11] as usize, src[10] as usize, src[9] as usize, src[8] as usize,
+        src[7] as usize, src[6] as usize, src[5] as usize, src[4] as usize,
+        src[3] as usize, src[2] as usize, src[1] as usize, src[0] as usize);
+    return a + b;
+}

@@ -1,0 +1,10 @@
+pub fn text_step(s: &[u8], at: usize) -> (r: usize)
+    ensures
+        at >= s.len() ==> r == 0,
+        at < s.len() ==> r == char_len(s, at) && at + r <= s.len()
+{
+    if at >= s.len() {
+        return 0;
+    }
+    return width(s, at);
+}

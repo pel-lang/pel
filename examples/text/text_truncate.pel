@@ -1,0 +1,25 @@
+pub fn text_truncate(v: &mut [u64], tags: &[u64], data: &[u8], count: usize) -> (r: usize)
+    requires v.len() == 4, v[3] <= v[1], tags.len() <= data.len()
+    ensures
+        count <= old(v)[3] && current(tags, old(v)[0], old(v)[1], old(v)[2]) &&
+            utf8(data[old(v)[0]..old(v)[0] + count]) ==>
+            r == 1 && v == old(v).put(3, count),
+        count > old(v)[3] || !current(tags, old(v)[0], old(v)[1], old(v)[2]) ||
+            !utf8(data[old(v)[0]..old(v)[0] + count]) ==> r == 0 && v == old(v)
+{
+    if count > v[3] {
+        return 0;
+    }
+    let p = v[0];
+    let live = inspect(tags, p, v[1], v[2]);
+    if live == 0 {
+        return 0;
+    }
+    assert live == 1;
+    let ok = text_validated(data, p, count);
+    if ok == 0 {
+        return 0;
+    }
+    v[3] = count;
+    return 1;
+}

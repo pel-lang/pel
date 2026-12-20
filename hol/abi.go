@@ -110,7 +110,7 @@ func provedParameters(stack uint64) *functionParameters {
 		params[i] = "&mut " + params[i][1:]
 		post = pair[1]
 	}
-	need(params.outputs() == n && machineClaim(params, stack) == th, "function ABI differs from program_machine_code")
+	need(params.outputs() == n && machineClaim(params, stack, abiHead(post, "/\\")) == th, "function ABI differs from program_machine_code")
 	if slices.Equal(params, (*functionParameters)(nil).types()) {
 		return nil
 	}
@@ -217,8 +217,8 @@ func (s sliceRegion) read(h, i int) int {
 	return app(h, abiTerm("+", s.ptr, i))
 }
 
-func machineClaim(params functionParameters, stack uint64) int {
-	return entryClaim(params, stack, false)
+func machineClaim(params functionParameters, stack uint64, bound bool) int {
+	return permissionResult(params, stack, false, nil, -1, bound)
 }
 
 func entryClaim(params functionParameters, stack uint64, record bool) int {
@@ -226,6 +226,10 @@ func entryClaim(params functionParameters, stack uint64, record bool) int {
 }
 
 func permissionClaim(params functionParameters, stack uint64, record bool, records []bufferRecord, window int) int {
+	return permissionResult(params, stack, record, records, window, false)
+}
+
+func permissionResult(params functionParameters, stack uint64, record bool, records []bufferRecord, window int, bound bool) int {
 	num := ta("num")
 	mem, perm := fun(num, num), fun(num, BOOL)
 	R, W := mkVar("R", perm), mkVar("W", perm)
@@ -304,7 +308,11 @@ func permissionClaim(params functionParameters, stack uint64, record bool, recor
 		pre = append(pre, descriptorReads(params, records, R, r)...)
 	}
 	args := append(slices.Concat(inputs, outputs), app(k, abiNumber(0)))
-	written = append(written, abiTerm("pel_main_ensures", args...))
+	ensures := abiTerm("pel_main_ensures", args...)
+	if bound {
+		ensures = abiAll(ensures, op("<", app(k, abiNumber(0)), word))
+	}
+	written = append(written, ensures)
 	start := abiTerm("Mach", r, z, w, p, h, nf, vf)
 	finish := abiTerm("Mach", k, z1, w1, app(r, abiNumber(30)), h1, nf1, vf1)
 	preserved := forall(x, op("==>", abiAll(unchanged...), mkEq(app(h1, x), app(h, x))))
@@ -349,12 +357,16 @@ func (params *functionParameters) uniqueness(output, state string, observations 
 		need(thaw(theorem(name))[0] == expected, "unexpected uniqueness claim for "+name)
 		claims = append(claims, name)
 	}
-	check("pel_main_unique", mkEq(ra, rb))
+	prefix := "pel_main_unique"
+	if _, ok := named["pel_main_register_unique"]; ok {
+		prefix = "pel_main_register_unique"
+	}
+	check(prefix, mkEq(ra, rb))
 	j := mkVar("j", num)
 	for i, name := range names {
 		need(word.MatchString(name) && (i == 0 || name != names[0]), "invalid function output name")
 		same := mkEq(abiTerm("sq_at", a[i], j), abiTerm("sq_at", b[i], j))
-		check("pel_main_unique_"+name, forall(j, op("==>", op("<", j, abiTerm("sq_len", owners[i])), same)))
+		check(prefix+"_"+name, forall(j, op("==>", op("<", j, abiTerm("sq_len", owners[i])), same)))
 	}
 	return claims
 }
@@ -516,7 +528,7 @@ func streamBindings() []int {
 	return obs
 }
 
-func regionEntry(stack uint64) int {
+func regionEntry(stack uint64, words bool) int {
 	num := ta("num")
 	mem, perm := fun(num, num), fun(num, BOOL)
 	R, W := mkVar("R", perm), mkVar("W", perm)
@@ -531,7 +543,11 @@ func regionEntry(stack uint64) int {
 	pre := abiAll(abiTerm("loaded", abiTerm("region_machine"), h, p), abiTerm("aligned", p),
 		op("<", end, abiTerm("WORD")), text, abiTerm("fine", r, h), abiTerm("stack", R, W, r, frame), owner)
 	start := abiTerm("Mach", r, z, c, p, h, nf, vf)
-	post := abiTerm("region_post", R, W, frame, abiTerm("pel_main_ensures"), r, h, a, n, t)
+	effect := abiTerm("pel_main_ensures")
+	if words {
+		effect = abiTerm("region_words_post", effect)
+	}
+	post := abiTerm("region_post", R, W, frame, effect, r, h, a, n, t)
 	run := abiTerm("vm_ends", R, W, start, abiTerm("Mapping", a, n, t), post)
 	return abiBind("!", []int{R, W, h, p, r, z, c, nf, vf, a, n, t}, op("==>", pre, run))
 }

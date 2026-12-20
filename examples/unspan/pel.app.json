@@ -1,0 +1,22 @@
+{
+  "name": "unspan",
+  "entry": "main.pel",
+  "target": "region64",
+  "dependencies": [
+    {
+      "name": "mappedblocks",
+      "version": "1.0.0",
+      "path": "../mappedblocks"
+    },
+    {
+      "name": "granules",
+      "version": "1.0.0",
+      "path": "../granules"
+    },
+    {
+      "name": "planes",
+      "version": "1.0.0",
+      "path": "../planes"
+    }
+  ]
+}

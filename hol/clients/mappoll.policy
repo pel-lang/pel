@@ -1,0 +1,38 @@
+{
+  "format": "pel-linux-arm64-region64-1",
+  "output": "area",
+  "parameters": [
+    "&mut [u64]",
+    "usize",
+    "usize",
+    "usize"
+  ],
+  "model_sha256": "1e5543d33c55f2dc6e42766fb774e69dd27ad1d4ca1196db2cf02a54739ec449",
+  "contract_sha256": "b169fbcdff15e5a294348160bcd365586d25dc9217b79ad855c651cb55939b3d",
+  "theorem_sha256": {
+    "pel_main_unique": "a3bd6bbab126064a98eca51019ed66f59cfc2cf164488ff7df75547ac1694224",
+    "pel_main_unique_area": "04c05e3d494f53a8cf602756e83b8ba5c90062a5b650e472990871f3b9f1ff2d",
+    "program_machine_code": "9c63fca095c9f01fd632147d6a4b2650a5ed58f706043ed2592f61b242e28b3a",
+    "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da",
+    "region_machine_code": "60c54b7b5a90dd32d77cf549916cb44e9644f6ce01dff2d7ebf53a7214b5ac35",
+    "region_made": "b761cd8ba716ec221034bbc74711704cfb3d187500c438ba2c948a92728b8417",
+    "region_requires": "d9c5cd03c2101ece4810d7b8fb738558ad18a06c0df7dcc4a90e57b316ec068d",
+    "region_result": "b0f6b7736f51b9d7ee19a1c3b730fd138d4eaafb8a69da8dc8a4a02d255627cb",
+    "region_sized": "d72b877fc74b0271848bf0075fa434ee9998757629d9dce20aec07da449c53b2",
+    "region_word_adapter": "49e78642df08b367dcbcf3e30b810bd1f4d5df1a694a41c31d0d1cd31ae1d1e8",
+    "region_word_gate": "d35b8400bc0826fe0cb8ecaf9c0ab42d3b71d810ba9c91ced3cb0dfa2ae9bf24",
+    "region_word_loaded": "155ac82fee0ea864508bc166b5e63aaabf497080e487438da5f5f5ca41908467",
+    "vm_machine_code": "9d281942847e88923fa3210bda4bcd88c71e5984e5090ee4ec020823cc3058ea"
+  },
+  "definitions_sha256": "211d1e96871b47d0fa1be29f2a78886475bc7dd95fd18a4f8862dbcdf2080067",
+  "stack_bytes": 288,
+  "axioms": [
+    "eta",
+    "infinity",
+    "select"
+  ],
+  "review": {
+    "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (\\x5. ((x5 <= 2) /\\ (((((((x1 < 32) \\/ ((sq_len x0) <= 4)) \\/ (~ ((sq_at x0 2) = (DIFF (sq_len x0) 4)))) \\/ ((DIFF (sq_len x0) 4) <= (sq_at x0 0))) \\/ ((DIFF (sq_len x0) 4) < (sq_at x0 1))) ==> (x5 = 2)) /\\ (((((((32 <= x1) /\\ (4 < (sq_len x0))) /\\ ((sq_at x0 2) = (DIFF (sq_len x0) 4))) /\\ ((sq_at x0 0) < (DIFF (sq_len x0) 4))) /\\ ((sq_at x0 1) <= (DIFF (sq_len x0) 4))) ==> (x5 = (COND ((sq_at x0 1) = 0) 0 1))) /\\ (((~ (x5 = 1)) ==> (x4 = x0)) /\\ ((((x5 = 1) /\\ (((sq_at x0 0) + 1) < (DIFF (sq_len x0) 4))) ==> (x4 = (sq_put (sq_put (sq_put x0 0 ((sq_at x0 0) + 1)) 1 (DIFF (sq_at x0 1) 1)) 3 (sq_at x0 (4 + (sq_at x0 0)))))) /\\ (((x5 = 1) /\\ (((sq_at x0 0) + 1) = (DIFF (sq_len x0) 4))) ==> (x4 = (sq_put (sq_put (sq_put x0 0 0) 1 (DIFF (sq_at x0 1) 1)) 3 (sq_at x0 (4 + (sq_at x0 0)))))))))))))))))",
+    "pel_main_requires": "(\\x0. (\\x1. (\\x2. (\\x3. (((sq_len x0) <= 35184372088832) /\\ (x1 < ((8 * (sq_len x0)) + 8)))))))"
+  }
+}

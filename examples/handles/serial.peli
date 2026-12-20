@@ -1,0 +1,22 @@
+spec fn head_slot(tags: &[u64], p: nat) -> bool {
+    (p != 0 ==> p < tags.len() && tags[p] != 0) &&
+        (forall j in 1..tags.len(): tags[j] != 0 ==>
+            p != 0 && tags[p] <= tags[j] && (tags[p] == tags[j] ==> p <= j))
+}
+
+proof fn unique_head(tags: &[u64], a: nat, b: nat)
+    requires head_slot(tags, a), head_slot(tags, b)
+    ensures a == b
+{
+    head_slot(tags, a);
+    head_slot(tags, b);
+    if a != 0 {
+        assert b != 0 && tags[b] <= tags[a];
+        assert tags[a] <= tags[b];
+        assert tags[a] == tags[b];
+        assert a <= b && b <= a;
+    }
+    if b != 0 {
+        assert a != 0;
+    }
+}

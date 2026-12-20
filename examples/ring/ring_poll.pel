@@ -1,0 +1,17 @@
+pub fn ring_poll<T>(state: &mut [u64], data: &[T]) -> (r: Result<T, usize>)
+    requires state.len() == 2, state[0] <= data.len(), data.len() != 0 ==> state[0] < data.len(), state[1] != 0 ==> state[0] < data.len(), state[1] <= data.len()
+    ensures
+        old(state)[1] == 0 ==> !r.is_ok() && r.error() == 1 && state == old(state),
+        old(state)[1] != 0 ==> r.is_ok() && r.value() == data[old(state)[0]] && state[1] == old(state)[1] - 1,
+        old(state)[1] != 0 && old(state)[0] + 1 < data.len() ==> state == old(state).put(0, old(state)[0] + 1).put(1, old(state)[1] - 1),
+        old(state)[1] != 0 && old(state)[0] + 1 == data.len() ==> state == old(state).put(0, 0).put(1, old(state)[1] - 1)
+{
+    let n = state[1] as usize;
+    if n == 0 { return Err(1); }
+    let at = state[0] as usize;
+    let first = data[at];
+    let next = advance_index(data.len(), at, 1);
+    state[0] = next as u64;
+    state[1] = (n - 1) as u64;
+    return Ok(first);
+}

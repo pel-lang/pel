@@ -1,0 +1,12 @@
+{
+  "name": "mapped",
+  "entry": "main.pel",
+  "target": "region64",
+  "dependencies": [
+    {
+      "name": "blocks",
+      "version": "1.0.0",
+      "path": "../blocks"
+    }
+  ]
+}

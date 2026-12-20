@@ -19,7 +19,7 @@ type test struct {
 	Name, Binary, InputFile, Pipe            string
 	Input, Output                            []byte
 	Failure, Terminal, Socket, Quota, Rounds bool
-	Full, ReadError, Rosetta                 bool
+	Full, ReadError, Rosetta, Profile        bool
 	Handled, WouldBlock, WriteError          bool
 	File                                     *fileTest
 }
@@ -200,6 +200,7 @@ func fileProgram(cmd *exec.Cmd, t test) {
 }
 
 func check(t test) {
+	start := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "/"+t.Binary)
@@ -291,6 +292,11 @@ func check(t test) {
 	}
 	if err != nil || t.Failure || !bytes.Equal(stdout, t.Output) {
 		panic(fmt.Sprintf("%s returned %v and %d bytes (%x), expected %d bytes (%x)", t.Name, err, len(stdout), stdout[:min(len(stdout), 24)], len(t.Output), t.Output[:min(len(t.Output), 24)]))
+	}
+	if t.Profile {
+		usage := cmd.ProcessState.SysUsage().(*syscall.Rusage)
+		cpu := cmd.ProcessState.UserTime() + cmd.ProcessState.SystemTime()
+		fmt.Printf("PEL LINUX PROFILE %s %d %d %d\n", t.Name, time.Since(start).Nanoseconds(), cpu.Nanoseconds(), usage.Maxrss)
 	}
 }
 

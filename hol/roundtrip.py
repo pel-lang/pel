@@ -41,7 +41,7 @@ def lex(src):
                 j += 1
             name = src[i:j]
             if name in ('pel__entry_cursor', 'pel__outside') or re.match(
-                    r'pel__(?:record|field|view|own|len|new|give|made|cap|used|allocated|lend|move|make|receive)_', name):
+                    r'pel__(?:record|field|view|own|len|new|give|made|cap|used|allocated|lend|move|make|receive|origin|outcome|arguments|cleanup)_', name):
                 raise No('reserved ownership name')
             out.append(('id', name))
             i = j
@@ -704,7 +704,7 @@ def read_source(texts, bodies=None):
             if s.at('fn') and s.peek(1)[0] == 'id' and s.peek(2)[1] in ('(', '<'):
                 kinds = []
                 k = s.p - 1
-                while k >= 0 and toks[k][0] == 'id' and toks[k][1] in ('pub', 'trust', 'spec', 'proof', 'ghost', 'open', 'opaque', 'extern'):
+                while k >= 0 and toks[k][0] == 'id' and toks[k][1] in ('pub', 'trust', 'spec', 'proof', 'ghost', 'open', 'opaque', 'extern', 'view'):
                     kinds.append(toks[k][1])
                     k -= 1
                 s.p += 1
@@ -722,7 +722,7 @@ def read_source(texts, bodies=None):
                     SPECS.setdefault(id(fns), {})[name] = f
                     continue
                 try:
-                    f = header(s)
+                    f = header(s, 'view' in kinds)
                     f['kinds'] = kinds
                     if 'spec' not in kinds and 'proof' not in kinds:
                         if bodies is not None:
@@ -838,10 +838,13 @@ def owner_records(structs, params, requires, ensures, arenas):
     return flat, before + lower(requires, False), lower(ensures, True) + after
 
 
-def header(s):
+def header(s, view=False):
+    formals = set()
     if s.eat('<'):
         depth = 1
         while depth > 0:
+            if depth == 1 and s.peek()[0] == 'id' and s.peek()[1] not in s.types:
+                formals.add(s.peek()[1])
             if s.peek()[0] == 'end':
                 raise No('unterminated parameter list')
             depth += s.at('<')
@@ -916,6 +919,58 @@ def header(s):
     params, requires, ensures = owner_records(s.structs, params, requires, ensures, arenas)
     owners = [(i, x, m[1]) for i, (x, ty) in enumerate(params) if (m := re.fullmatch(r'&mutown\[(u8|u64)\]', ty.replace(' ', '')))]
     taken = [(i, x, m[1]) for i, (x, ty) in enumerate(params) if (m := re.fullmatch(r'own\[(\w+)\]', ty.replace(' ', '')))]
+    outcome = result and re.fullmatch(r'Result\s*<\s*own\s+(\w+)\s*,\s*usize\s*>', result[1])
+    scalar = result and re.fullmatch(r'Result\s*<\s*(\w+)\s*,\s*usize\s*>', result[1])
+    borrowed = view and result and re.fullmatch(r"Result\s*<\s*(&\s*(?:'\w+\s*)?(?:mut\s*)?\[\s*\w+\s*\])\s*,\s*usize\s*>", result[1])
+    if borrowed:
+        result = result[0], borrowed[1]
+    if scalar and scalar[1] not in {'u8', 'u64', 'usize'} | formals:
+        raise No('unsupported scalar Result type')
+    if result and re.match(r'Result\s*<', result[1]) and not (outcome or scalar):
+        raise No('unsupported Result payload or error type')
+    if outcome or scalar:
+        name = result[0]
+        if not name or any(x == name for x, _ in params):
+            raise No('a Result needs a distinct name')
+        if outcome and (len(taken) != 1 or taken[0][1] != outcome[1]):
+            raise No('an ownership result must return the owner taken by value')
+        if scalar and (owners or taken):
+            raise No('a scalar Result cannot carry an owner')
+        slot = ('var', 'pel__outcome_status' if outcome else 'pel__outcome_payload')
+        zero, one = ('num', 0), ('num', 1)
+        tag, code = ('idx', slot, zero), ('idx', slot, one)
+        ok = ('bin', '==', tag, zero)
+
+        def reads_result(e):
+            return e == ('var', name) or isinstance(e, (list, tuple)) and any(map(reads_result, e))
+
+        if reads_result([requires, extra, measure]):
+            raise No('a Result can only be observed in ensures')
+
+        def metadata(e):
+            if isinstance(e, list):
+                return [metadata(v) for v in e]
+            if not isinstance(e, tuple):
+                return e
+            if scalar and e == ('var', name):
+                raise No('a scalar Result must be observed through its fields')
+            if e[0] == 'call' and e[1] in ('#m.is_ok', '#m.error', '#m.value'):
+                if e[2] != [('var', name)]:
+                    raise No('result observations must refer to the returned value')
+                if e[1] == '#m.value':
+                    if not scalar:
+                        raise No('expected a scalar Result')
+                    return ('var', name)
+                return ok if e[1] == '#m.is_ok' else code
+            return tuple(map(metadata, e))
+
+        result = name, 'own ' + outcome[1] if outcome else scalar[1]
+        params.append((slot[1], '& mut [ u64 ]'))
+        requires.append(('bin', '==', ('len', slot), ('num', 2)))
+        ensures = metadata(ensures)
+        ensures.extend([('bin', '<=', tag, one), ('bin', '==>', ok, ('bin', '==', code, zero))])
+        if scalar:
+            ensures.append(('bin', '==>', ('not', ok), ('bin', '==', ('var', name), zero)))
     giving = result[1].split() if result and result[0] else []
     giving = (result[0], giving[1]) if len(giving) == 2 and giving[0] == 'own' else None
     if len(owners) + len(taken) + (1 if giving and not any(x == giving[1] for _, x, _ in taken) else 0) > 1:
@@ -954,6 +1009,8 @@ def header(s):
         requires = [owned(e, b, False) for e in requires] + [('bin', '<=', ('var', length), ('len', ('var', store)))]
         ensures = [owned(e, b, True, new) for e in ensures] + [('bin', '<=', ('var', new), ('len', ('var', store)))]
     info = {'params': params, 'result': result, 'requires': requires, 'ensures': ensures, 'extra': extra, 'measure': measure}
+    if borrowed:
+        info['fallible_view'] = True
     if arenas:
         info['arenas'] = {x: data for x, (_, data) in arenas.items()}
     return info
@@ -1252,12 +1309,24 @@ def bare(x):
     return x.rstrip("'")
 
 
+def pattern_context(ctx, variables, fresh, kinds):
+    if len(set(variables)) != len(variables):
+        raise No('logic: repeated name in a case pattern')
+    scope = dict(ctx.get('pattern', {}))
+    scope.update(zip(variables, fresh))
+    types = dict(ctx['types'])
+    types.update(zip(fresh, kinds))
+    return dict(ctx, pattern=scope, types=types, depth=ctx['depth'] + 1)
+
+
 def back(t, ctx):
     go = lambda u: back(u, ctx)
     kind = t[0]
     if kind == 'num':
         return t
     if kind == 'id':
+        if t[1] in ctx.get('pattern', {}):
+            return ('var', ctx['pattern'][t[1]])
         v = bare(t[1])
         if v == 'T':
             return ('bool', True)
@@ -1291,6 +1360,9 @@ def back(t, ctx):
         return ('bin', INFIX[t[1]], go(t[2]), go(t[3]))
     if kind == 'bind':
         q, names, body = t[1], t[2], t[3]
+        if ctx.get('pattern'):
+            bound = {n for n, _ in names}
+            ctx = dict(ctx, pattern={n: value for n, value in ctx['pattern'].items() if n not in bound})
         if q == '\\':
             return ('lam', [bare(n)[2:] if n.startswith('v_') else n for n, _ in names], go(body))
         if len(names) != 1:
@@ -1328,20 +1400,21 @@ def back(t, ctx):
             if h.startswith('spec_') and h.endswith('_case') and h[5:-5] in ctx['enums'] and len(args) == 1 + len(ctx['enums'][h[5:-5]]):
                 arms = []
                 scrut = go(args[0])
-                ctx['depth'] += 1
                 for (variant, kinds), arm in zip(ctx['enums'][h[5:-5]], args[1:]):
-                    names, fresh = {}, []
+                    names, fresh = [], []
                     if kinds:
                         if arm[0] != 'bind' or arm[1] != '\\' or len(arm[2]) != len(kinds):
                             raise No('logic: an arm of %s without its %d names' % (variant, len(kinds)))
                         for k, (n, _) in enumerate(arm[2]):
-                            fresh.append('_%d_%d' % (ctx['depth'], k))
-                            names[bare(n)[2:] if n.startswith('v_') else n] = fresh[-1]
-                            ctx['types'][fresh[-1]] = kinds[k]
+                            fresh.append('_%d_%d' % (ctx['depth'] + 1, k))
+                            names.append(n)
                         arm = arm[3]
-                    arms.append((variant, fresh, rename(go(arm), names)))
-                ctx['depth'] -= 1
+                    arms.append((variant, fresh, back(arm, pattern_context(ctx, names, fresh, kinds))))
                 return ('match', scrut, arms)
+            if h.startswith('dec_') and h[4:] in ctx['structs'] and args and ctx.get('result') and ctx.get('after'):
+                x, ty = ctx['result']
+                if ty == h[4:] and x and [go(a) for a in args] == packed(x, ty, ctx):
+                    return ('var', x)
             if h.startswith('dec_') and h[4:] in ctx['enums'] and args:
                 given = [go(a) for a in args]
                 for x, ty in ctx['types'].items():
@@ -1352,7 +1425,7 @@ def back(t, ctx):
                     for f, _ in fields:
                         if h == 'spec_%s_%s' % (name, f):
                             inner = go(args[0])
-                            if inner[0] in ('var', 'old'):
+                            if inner[0] in ('var', 'old') and named(type_of(inner[1], ctx)) == name:
                                 return (inner[0], inner[1] + '.' + f)
             if h.startswith('spec_'):
                 return ('call', h[5:], [go(a) for a in args])
@@ -1674,6 +1747,11 @@ def implied(part, ctx):
 
 
 def places(name, ctx):
+    if name in ctx['structs']:
+        fields = ctx['structs'][name]
+        if any(ty not in LIMITS and ty not in ("u64", "usize") for _, ty in fields):
+            return []
+        return [(LIMITS.get(t, 1 << 64) - 1).bit_length() for _, t in fields]
     variants = ctx['enums'][name]
     bits = [max(1, (len(variants) - 1).bit_length())]
     k = 0
@@ -1694,7 +1772,7 @@ def places(name, ctx):
 
 def packed(x, name, ctx):
     bits = places(name, ctx)
-    if sum(bits) > 64:
+    if not bits or sum(bits) > 64:
         return None
     out, at = [], 0
     for j, b in enumerate(bits):
@@ -2027,14 +2105,13 @@ def spec_one(name, f, plain, rules, structs, enums):
                 left = tree[2]
                 args = left[2] if left[0] == 'app' else []
                 pat = args[at] if at < len(args) else None
-                names = {}
                 given = pat[2] if pat and pat[0] == 'app' else []
                 if len(given) != len(kinds):
                     raise No('logic: the rule for %s binds %d names' % (variant, len(given)))
-                for k, g in enumerate(given):
-                    names[bare(g[1])[2:]] = fresh[k]
-                    ctx['types'][fresh[k]] = kinds[k]
-                b = lenless(unnot(rename(back(tree[3], ctx), names)))
+                if any(g[0] != 'id' for g in given):
+                    raise No('logic: expected case pattern variables')
+                scope = pattern_context(ctx, [g[1] for g in given], fresh, kinds)
+                b = lenless(unnot(back(tree[3], scope)))
                 a = lenless(unnot(arm))
                 if a == b:
                     same += 1
@@ -2330,6 +2407,52 @@ def resize_transfers(body, params, types, arenas):
     return transfers
 
 
+def inline_view(name, f, body, types):
+    def slice_type(ty):
+        parts = ty.split()
+        if len(parts) < 4 or parts[0] != '&' or parts[-3] != '[' or parts[-1] != ']':
+            raise No('invalid slice type in view ' + name)
+        elem = types.get(parts[-2], parts[-2])
+        if elem not in ('u8', 'u64'):
+            raise No('unsupported view element in ' + name)
+        region = parts[1] if parts[1].startswith("'") else None
+        return region, 'mut' in parts, elem
+
+    source = Source(body, {}, {})
+    checked = f.get("fallible_view", False)
+    if checked:
+        source.need("if")
+        source.expr()
+        for token in ("{", "return", "Err", "("):
+            source.need(token)
+        source.expr()
+        for token in (")", ";", "}"):
+            source.need(token)
+    source.need("return")
+    if checked:
+        source.need("Ok")
+        source.need("(")
+    source.need('&')
+    write = source.eat('mut')
+    origin = source.name()
+    source.need('[')
+    source.expr()
+    source.need('..')
+    source.expr()
+    source.need(']')
+    if checked:
+        source.need(")")
+    source.need(';')
+    params = dict(f['params'])
+    if source.p != len(body) or origin not in params or not f['result']:
+        raise No('missing returned range in ' + name)
+    region, mutable, elem = slice_type(params[origin])
+    lifetime, writable, result = slice_type(f['result'][1])
+    if (lifetime and lifetime != region or not lifetime and sum(t.startswith('&') for t in params.values()) != 1
+            or writable != write or write and not mutable or result != elem):
+        raise No('incompatible view signature in ' + name)
+
+
 def instances(bodies, fns, structs):
     reached, requests = set(), [('main', ())]
     generated = set()
@@ -2342,6 +2465,9 @@ def instances(bodies, fns, structs):
         if len(args) != len(formal):
             raise No('wrong number of type arguments for ' + name)
         types = dict(zip(formal, args))
+        if 'view' in fns[name].get('kinds', ()):
+            inline_view(name, fns[name], body, types)
+            continue
         key = name
         if args:
             spec = fns[name].get('template')
@@ -2404,11 +2530,70 @@ def instance_layout(build, name, f):
         raise No(f'{name} slice layout differs from its concrete types: {actual} vs {layout}')
 
 
+def argument_block(name, f):
+    params = f.get('params', [])
+    if name == 'main' or 'trust' in f.get('kinds', ()):
+        return False
+    indices = []
+    slots = 0
+    for i, (param, t) in enumerate(params):
+        if param.startswith('pel__own_'):
+            indices.clear()
+        t = t.replace(' ', '')
+        if t in ('usize', 'u64', 'u8', 'u16', 'u32'):
+            indices.append(i)
+            slots += 1
+        elif re.fullmatch(r'&(?:mut)?\[(?:u8|u64)\]', t):
+            slots += 2
+        else:
+            return False
+    count = slots - 6
+    if slots <= 8 or count > len(indices) or count > 256:
+        return False
+    indices = indices[-count:]
+    block = 'pel__arguments_words'
+    mapping, limits = {}, []
+    for j, i in enumerate(indices):
+        var, ty = params[i]
+        word = ('idx', ('var', block), ('num', j))
+        if ty in ('u8', 'u16', 'u32'):
+            limits.append(('bin', '<', word, ('num', LIMITS[ty])))
+            word = ('cast', word, ty)
+        mapping[var] = word
+
+    def read(e, active=mapping):
+        if isinstance(e, list):
+            return [read(x, active) for x in e]
+        if not isinstance(e, tuple) or not e:
+            return e
+        if e[0] in ('var', 'old') and e[1] in active:
+            return active[e[1]]
+        if e[0] == 'quant':
+            inner = {x: v for x, v in active.items() if x != e[2]}
+            return (*e[:3], read(e[3], active), read(e[4], active), read(e[5], inner))
+        return tuple(read(x, active) for x in e)
+
+    f['params'] = [p for i, p in enumerate(params) if i not in indices]
+    f['params'].insert(indices[0], (block, '& [ u64 ]'))
+    for key in ('requires', 'ensures', 'extra', 'measure'):
+        f[key] = read(f[key])
+    f['requires'].append(('bin', '==', ('len', ('var', block)), ('num', len(indices))))
+    f['requires'].extend(limits)
+    return True
+
+
+def argument_blocks(build, fns, found):
+    for name in sorted(found.keys() & fns.keys()):
+        if argument_block(name, fns[name]):
+            instance_layout(build, name, fns[name])
+
+
 def check_instances(build, fns, structs, bodies, found):
     ty = r'(?:usize|u8|u16|u32|u64|l(?:[a-f0-9]{2})+)'
     suffix = r'\w+__pel_' + ty + '(?:_' + ty + ')*'
     compiled = {name for name in found if re.fullmatch(suffix, name)}
     if not compiled and not any(params for params, _ in bodies.values()):
+        argument_blocks(build, fns, found)
         return
     required = instances(bodies, fns, structs)
     program = os.path.join(build, 'program.thy')
@@ -2440,6 +2625,7 @@ def check_instances(build, fns, structs, bodies, found):
             del found[name]
     if not required <= compiled:
         raise No('missing concrete contracts: ' + ', '.join(sorted(required - compiled)))
+    argument_blocks(build, fns, found)
     for name in sorted(required):
         instance_layout(build, name, fns[name])
 
@@ -2475,15 +2661,16 @@ def byte_argument(found, fns, name, face, shape):
     if expected != found['main']:
         return False
     reg = sum(2 if t.startswith('&') else 1 for _, t in params[:-1])
-    marker = f' r {reg} < 256 /\\\n    pel_main_call '
+    guard_text = f' r {reg} < 256 /\\'
+    span = r'(?:8 \* )?r [0-7]'
+    split = rf' \(!i j\. i < {span} ==> j < {span} ==> ~\(r [0-7] \+ i = r [0-7] \+ j\)\) /\\'
+    marker = re.compile(re.escape(guard_text) + rf'(?=(?:{split})*\n    pel_main_call )')
     if face[1].count('\n  ' + guarded + ';') != 1:
         return False
     face = face[0], face[1].replace('\n  ' + guarded + ';', '\n  ' + claim + ';')
     for physical, logical in (face, shape):
-        if physical.count(marker) != 1:
-            return False
-        actual = physical.replace(marker, '\n    pel_main_call ')
-        if actual != logical:
+        actual, substitutions = marker.subn('', physical)
+        if substitutions != 1 or actual != logical:
             return False
     return True
 
@@ -2603,8 +2790,9 @@ def specialized_stack(build, program, found, scalar=False):
             raise No('expected a unique specialized source theorem for ' + unit)
         deps, amount = rows[0]
         children = re.findall(r'\bpel_(\w+)_writes\b', deps)
-        if deps and (not children or amount == 'n' or deps != pick(children, 'pickm', 'writes') +
-                     ' quiet (lift_z ' + pick(children, 'pick', 'spec') + ')'):
+        if deps and (not children or amount == 'n' or not any(
+                deps == pick(children, 'pickm' + suffix, 'writes') +
+                ' quiet (lift_z ' + pick(children, 'pick' + suffix, 'spec') + ')' for suffix in ('', '8'))):
             raise No('invalid specialized source premise')
         frame = sum(int(n) for n in re.findall('[0-9]+', amount))
         if frame % 16:

@@ -22,8 +22,8 @@ parse = L["parse"]
 
 def program_sources(root, spec):
     required = {"name", "entry", "dependencies", "target"}
-    require(required <= set(spec) <= required | {"theories"} and spec["target"] in ("batch", "serve", "file"),
-            "expected a Pel application target of batch, serve or file")
+    require(required <= set(spec) <= required | {"theories", "providers"} and spec["target"] in ("batch", "serve", "file", "region", "region64"),
+            "expected a Pel application target of batch, serve, file, region or region64")
     require(not any((root / name).exists() for name in ("pel.lib.json", "pel.pkg.json")),
             "ambiguous application manifests")
     theories = spec.get("theories", [])
@@ -148,7 +148,9 @@ def program(args, root, expected, out, start):
     name = spec["name"]
     target = spec["target"]
     formats = {"batch": ["pel-linux-arm64-split-1"], "file": ["pel-linux-arm64-file-1"],
+               "region": ["pel-linux-arm64-region-1"], "region64": ["pel-linux-arm64-region64-1"],
                "serve": ["pel-linux-arm64-serve-1", "pel-linux-arm64-serve-state-1"]}
+    region = target in ("region", "region64")
     serve = ["--serve"] if target == "serve" else []
     filename = name + ".json"
     drafting = args.action == "policy"
@@ -162,12 +164,10 @@ def program(args, root, expected, out, start):
     require(not out.resolve().is_relative_to(work), "output must be outside the program cache")
     work.mkdir(parents=True, exist_ok=True)
     out.parent.mkdir(parents=True, exist_ok=True)
-    env = {k: v for k, v in os.environ.items() if not k.startswith("PEL_") or k in ("PEL_CACHE", "PEL_JOBS")}
-    if "PEL_CACHE" in env:
-        env["PEL_CACHE"] = str(Path(env["PEL_CACHE"]).resolve())
+    source_env = os.environ if region else {k: v for k, v in os.environ.items()
+                                            if not k.startswith("PEL_") or k in ("PEL_CACHE", "PEL_JOBS")}
+    env = L["build_environment"](source_env, args.fast)
     env["PEL_JOBS"] = str(args.jobs)
-    if args.fast:
-        env["PEL_FAST"] = "1"
     require(not (work / ".lock").is_symlink(), "use a local program lock")
     with (work / ".lock").open("a") as lock, tempfile.TemporaryDirectory(prefix=".pel-program-", dir=out.parent) as tmp:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -197,22 +197,31 @@ def program(args, root, expected, out, start):
         else:
             file.write_bytes(retained)
             bundle = result / (name + ".pack")
-            exe = result / "linux-arm64" / name
-            exe.parent.mkdir()
-            suffix = ".serve" if serve else ".linux"
+            output = result / "linux-arm64" / (name + ".o" if region else name)
+            output.parent.mkdir()
+            suffix = "" if region else ".serve" if serve else ".linux"
             image = staged / "build" / (name + suffix)
             call("pack", "-o", bundle, *serve)
-            command = [args.pel.with_name("pel-verify"), bundle, "--policy", file, "--elf", image,
-                       "--extract", exe, "--json"]
+            command = [args.pel.with_name("pel-verify"), bundle, "--policy", file, "--json"]
+            if region:
+                command.extend(["--symbol", "pel_" + name, "--object", output])
+            else:
+                command.extend(["--elf", image, "--extract", output])
             checked = parse(run(command, work, args.timeout, dict(env, PATH="/no-tools")))
             require(checked["verified"] and checked["target"] in formats[target]
                     and checked["policy_sha256"] == digest(retained)
-                    and checked["elf_sha256"] == digest(exe.read_bytes()) == digest(image.read_bytes())
                     and ("pel_public_law" in checked["checked_theorems"]) == ("main.law" in files),
                     "program replay differs from build")
+            actual = digest(output.read_bytes())
+            if region:
+                require(checked["symbol"] == "pel_" + name and checked["function_sha256"] == digest(image.read_bytes())
+                        and checked["object_sha256"] == actual, "region object differs from build")
+                report["objects"] = {"linux-arm64": actual}
+            else:
+                require(checked["elf_sha256"] == actual == digest(image.read_bytes()), "ELF differs from build")
+                report["executables"] = {"linux-arm64": actual}
             require(source.read_bytes() == retained, "application policy changed during build")
-            report.update(verified=True, verification=checked, proof_bundle_bytes=bundle.stat().st_size,
-                          executables={"linux-arm64": checked["elf_sha256"]})
+            report.update(verified=True, verification=checked, proof_bundle_bytes=bundle.stat().st_size)
         report.update(policy_sha256=digest(file.read_bytes()), elapsed_seconds=round(time.monotonic() - start, 3))
         require(read_app(root) == expected, "application inputs changed during build")
         require(not os.path.lexists(out), "output path already exists")

@@ -1,0 +1,10 @@
+pub fn offer64(state: &mut [u64], data: &mut [u64], value: usize) -> (r: usize)
+    requires state.len() == 2, state[0] <= data.len(), data.len() != 0 ==> state[0] < data.len(), state[1] != 0 ==> state[0] < data.len(), state[1] <= data.len()
+    ensures
+        old(state)[1] == data.len() ==> r == 0 && state == old(state) && data == old(data),
+        old(state)[1] < data.len() ==> r == 1 && state == old(state).put(1, old(state)[1] + 1),
+        r == 1 && old(state)[1] < data.len() - old(state)[0] ==> data == old(data).put(old(state)[0] + old(state)[1], value),
+        r == 1 && old(state)[1] >= data.len() - old(state)[0] ==> data == old(data).put(old(state)[1] - (data.len() - old(state)[0]), value)
+{
+    return ring_offer::<u64>(state, data, value as u64);
+}

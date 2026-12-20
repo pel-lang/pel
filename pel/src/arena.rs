@@ -2,6 +2,10 @@ use super::{Expr, ExprKind, Parser, Res, Stmt, StmtKind, Tok, Type};
 use super::own::Pass;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "cleanup.rs"]
+mod cleanup;
+#[path = "outcome.rs"]
+mod outcome;
 #[path = "placement.rs"]
 mod placement;
 #[path = "descriptor_body.rs"]
@@ -26,8 +30,11 @@ pub(super) enum Source {
     Reserve(Box<Allocation>, Request, bool),
     Update(Box<Update>),
     Move(u32, String, String, String),
+    Propagate(u32, String, Expr),
     Adopt(u32, String, String, Expr, bool, String),
     Free(u32, String, String),
+    Defer(u32, String, String),
+    Cleanup(Box<cleanup::Pending>),
     Mark(u32, String, String),
     Reset(u32, String, String),
     Reader(u32, String),
@@ -96,6 +103,20 @@ impl Parser {
 
     pub(super) fn resource(&mut self) -> Res<Option<Source>> {
         let line = self.line();
+        if self.at("defer") && self.ahead(2, &[".", "free", "("]) {
+            self.need("defer")?;
+            let pool = self.name()?;
+            self.need(".")?;
+            self.need("free")?;
+            self.need("(")?;
+            let owner = self.name()?;
+            self.need(")")?;
+            self.need(";")?;
+            return Ok(Some(Source::Defer(line, pool, owner)));
+        }
+        if self.at("defer") && (self.ahead(2, &["("]) || self.ahead(2, &["::", "<"])) {
+            return self.deferred_call().map(Some);
+        }
         if self.at("if") && self.ahead(2, &[".", "try_reserve", "(", "&", "mut", "own"]) {
             self.need("if")?;
             let pool = self.name()?;
@@ -400,6 +421,9 @@ impl Owner {
 
 #[derive(Default, Clone)]
 struct State {
+    outcomes: crate::tags::OutcomeNames,
+    scalar_outcomes: BTreeMap<String, (u32, String)>,
+    origins: super::origins::Parents,
     records: super::descriptor::Records,
     views: descriptor_body::Views,
     marks: BTreeMap<String, bump::Mark>,
@@ -412,6 +436,9 @@ struct State {
     readers: BTreeSet<String>,
     spent: BTreeMap<String, &'static str>,
     loop_entry: Vec<String>,
+    deferred: Vec<cleanup::Release>,
+    loop_keep: usize,
+    result_type: Option<String>,
     param: Option<String>,
     give: Option<(String, String)>,
     whole: BTreeSet<String>,
@@ -453,6 +480,24 @@ impl State {
             }
         }
         Ok(())
+    }
+
+    fn owner_invariant(&self, e: &Expr) -> Res<Expr> {
+        super::own::map(e, &mut |part| {
+            let ExprKind::Call(op, args) = &part.kind else { return Ok(None) };
+            if op != "#keeps_spare" {
+                return Ok(None);
+            }
+            let [Expr { kind: ExprKind::Var(b), .. }] = args.as_slice() else {
+                return Err(format!("line {}: keeps_spare() needs a buffer name", part.line));
+            };
+            let owner = self.owners.iter().find(|o| &o.name == b
+                && super::own::param_owner(&o.pool).is_some() && matches!(o.start.kind, ExprKind::Num(0))
+                && !o.relocatable && o.length.is_some() && (self.whole.contains(&o.end) || self.param.as_ref() == Some(b)))
+                .ok_or_else(|| format!("line {}: {b} must own the entire incoming buffer", part.line))?;
+            let length = var(part.line, owner.length.as_deref().unwrap());
+            Ok(Some(super::own::keeps_spare(part.line, &owner.pool, length)))
+        })
     }
 
     fn check(&self, e: &Expr) -> Res<()> {
@@ -497,6 +542,7 @@ impl State {
     }
 
     fn bind(&mut self, line: u32, x: &str, from: Option<&str>) -> Res<()> {
+        self.unreserved(line, x)?;
         if self.marks.contains_key(x) || self.records.record(x).is_some() {
             return Err(format!("line {line}: cannot rebind {x}"));
         }
@@ -515,6 +561,7 @@ impl State {
         }
         self.bound.insert(x.into());
         self.elements.remove(x);
+        self.scalar_outcomes.remove(x);
         if let Some(parent) = from {
             self.parents.insert(x.into(), self.path(parent));
         } else {
@@ -589,6 +636,7 @@ impl State {
         out: &mut Vec<Stmt>,
     ) -> Res<(usize, Owner)> {
         self.access(line, x)?;
+        self.transferable(line, x)?;
         if self.param.as_deref() == Some(x) {
             return Err(format!("line {line}: cannot give away the borrowed owner {x}; it goes back to the caller"));
         }
@@ -936,12 +984,21 @@ impl State {
 
     fn sequence(&mut self, body: Vec<Source>, out: &mut Vec<Stmt>, end: Option<u32>) -> Res<bool> {
         let mut falls = true;
+        let keep = self.deferred.len();
         let mut rest = body.into_iter();
         while let Some(mut source) = rest.next() {
             if self.fields(&mut source, out)? {
                 continue;
             }
-            falls &= match source {
+            let leaving_loop = match &source {
+                Source::Code(_, StmtKind::Break) => true,
+                Source::Code(_, StmtKind::Call(f, _)) => f == "#continue",
+                _ => false,
+            };
+            if leaving_loop {
+                self.cleanup(self.loop_keep, out)?;
+            }
+            let live = match source {
                 Source::Update(change) => self.update(*change, out)?,
                 Source::Reserve(a, Request::Local(at), mutable) => self.local_arena(*a, at, mutable, out)?,
                 Source::Reserve(a, from, mutable) => {
@@ -1036,12 +1093,15 @@ impl State {
                     true
                 }
                 Source::Free(line, pool, name) => {
-                    self.access(line, &pool)?;
-                    if self.records.arena(&pool).is_some() {
-                        self.pop_arena(line, &pool, &name, out)?;
-                    } else {
-                        self.consume(line, &name, Some(&pool), out)?;
-                    }
+                    self.free(line, &pool, &name, out)?;
+                    true
+                }
+                Source::Cleanup(pending) => {
+                    self.schedule(*pending, out)?;
+                    true
+                }
+                Source::Defer(line, pool, name) => {
+                    self.defer(line, pool, name)?;
                     true
                 }
                 Source::Code(line, StmtKind::Call(f, args)) if args.iter().any(|a| lent(a).is_some()) => {
@@ -1061,6 +1121,42 @@ impl State {
                 {
                     self.pass(line, c, f, args, out)?;
                     true
+                }
+                Source::Propagate(line, name, Expr { kind: ExprKind::Call(f, args), .. }) if self.origins.checked(&f) => {
+                    self.propagate_view(line, name, &f, args, out)?;
+                    true
+                }
+                Source::Code(line, StmtKind::Match(Expr { kind: ExprKind::Call(f, args), .. }, arms)) if self.origins.checked(&f) => {
+                    self.match_view(line, &f, args, arms, out)?
+                }
+                Source::Propagate(line, name, call) if self.bound.contains(super::own::VALUE_STATUS) => {
+                    self.propagate_value(line, name, call, out)?;
+                    true
+                }
+                Source::Propagate(line, name, call) => {
+                    self.propagate(line, name, call, out)?;
+                    true
+                }
+                Source::Code(line, StmtKind::Match(Expr { kind: ExprKind::Call(f, args), .. }, arms))
+                    if args.iter().any(|a| matches!(marked(a), Some((Pass::Move, _)))) =>
+                {
+                    self.match_result(line, f, args, arms, out)?
+                }
+                Source::Code(line, StmtKind::Match(Expr { kind: ExprKind::Call(f, args), .. }, arms))
+                    if outcome::value_patterns(&arms, &self.outcomes) =>
+                {
+                    self.match_value(line, f, args, arms, out)?
+                }
+                Source::Code(line, StmtKind::Return(e)) if self.bound.contains(super::own::VALUE_STATUS) => {
+                    self.return_value(line, &e, out)?;
+                    false
+                }
+                Source::Code(line, StmtKind::ReturnUnit) if self.bound.contains(super::own::VALUE_STATUS) => {
+                    return Err(format!("line {line}: return Ok(value) or Err(code)"));
+                }
+                Source::Code(line, StmtKind::Return(e)) if self.give.is_some() && self.bound.contains(super::own::STATUS) => {
+                    self.return_result(line, &e, out)?;
+                    false
                 }
                 Source::Code(line, StmtKind::Return(e)) if self.give.is_some() => {
                     self.give_back(line, &e, out)?;
@@ -1083,6 +1179,13 @@ impl State {
                     live
                 }
             };
+            if !live {
+                self.cleanup_return(out)?;
+            }
+            falls &= live;
+        }
+        if falls {
+            self.cleanup(keep, out)?;
         }
         Ok(falls)
     }
@@ -1094,11 +1197,21 @@ impl State {
             Let(m, x, ty, mut e) => {
                 self.input(&mut e)?;
                 self.scalar_value(line, &e)?;
-                let parent = match &e.kind {
-                    ExprKind::Part(name, ..) => Some(name.as_str()),
-                    _ => None,
+                let (parent, lenders) = match &e.kind {
+                    ExprKind::Part(name, ..) => (Some(name.as_str()), Vec::new()),
+                    ExprKind::Call(name, args) => self.origins.parents(name, args),
+                    _ => (None, Vec::new()),
                 };
                 self.bind(line, &x, parent)?;
+                for lender in lenders {
+                    let path = self.path(lender);
+                    let parents = self.parents.entry(x.clone()).or_default();
+                    for base in path {
+                        if !parents.contains(&base) {
+                            parents.push(base);
+                        }
+                    }
+                }
                 Let(m, x, ty, e)
             }
             Assign(x, mut e) => {
@@ -1132,9 +1245,13 @@ impl State {
             While(c, mut invs, m, b) => {
                 self.check(&c)?;
                 self.check(&m)?;
-                for e in &invs {
+                for e in &mut invs {
                     self.check(e)?;
+                    if self.give.is_some() || self.param.is_some() {
+                        *e = self.owner_invariant(e)?;
+                    }
                 }
+                self.records.loop_invariants(line, &mut invs);
                 let changed = changes_storage(&b);
                 for owner in self.owners.iter().filter(|o| o.relocatable) {
                     if self.prefixes.contains(&owner.end) {
@@ -1165,6 +1282,7 @@ impl State {
                 }
                 let mut inner = self.clone();
                 inner.enter_fields();
+                inner.loop_keep = inner.deferred.len();
                 inner.loop_entry = self.owners.iter().map(|o| &o.name).chain(&self.readers).chain(self.marks.keys()).cloned().collect();
                 let mut body = vec![];
                 if inner.block(b, &mut body)? {
@@ -1260,6 +1378,21 @@ impl State {
         Ok(var(line, used))
     }
 
+    fn storage_argument(&self, line: u32, owner: &Owner, out: &mut Vec<Stmt>) -> Res<Expr> {
+        let mut args = vec![var(line, &owner.name)];
+        if !owner.relocatable && matches!(owner.start.kind, ExprKind::Num(0))
+            && self.whole.contains(&owner.end) && self.elements.contains_key(&owner.pool)
+            && crate::opt::facts::Facts::read()? == crate::opt::facts::Facts::Auto
+        {
+            let base = var(line, &owner.pool);
+            let length = Expr { line, kind: ExprKind::Len(Box::new(base.clone())) };
+            let exact = bin(line, "==", length, var(line, &owner.end));
+            out.push(Stmt { line, kind: StmtKind::Assert(exact) });
+            args.push(base);
+        }
+        Ok(Expr { line, kind: ExprKind::Call("#store".into(), args) })
+    }
+
     fn lend(&mut self, line: u32, f: String, args: Vec<Expr>, out: &mut Vec<Stmt>, tail: Option<u32>) -> Res<bool> {
         if let Some((how, x)) = args.iter().filter_map(marked).find(|(how, _)| *how != Pass::Lend) {
             let what = if how == Pass::Move { format!("move {x}") } else { format!("own {x}[..]") };
@@ -1295,7 +1428,7 @@ impl State {
         }
         let local = super::own::pass_local(Pass::Lend, k, &b, at);
         let mut call = args;
-        call[k] = Expr { line, kind: ExprKind::Call("#store".into(), vec![var(line, &b)]) };
+        call[k] = self.storage_argument(line, &owner, out)?;
         call.insert(k + 1, var(line, &used));
         out.push(Stmt { line, kind: StmtKind::Call("#update".into(), vec![var(line, &b)]) });
         out.push(scalar(line, local.clone(), Expr { line, kind: ExprKind::Call(f, call) }));
@@ -1326,6 +1459,7 @@ impl State {
         self.access(line, x)?;
         let owner = self.owners.iter().find(|o| &o.name == x)
             .ok_or_else(|| format!("line {line}: {x} is not an owner; return the owner of {what}"))?;
+        self.transferable(line, x)?;
         let whole = owner.pool == pool && matches!(owner.start.kind, ExprKind::Num(0)) && self.whole.contains(&owner.end) && !owner.relocatable;
         if !whole {
             return Err(format!("line {line}: {x} holds other storage than {what}; return the owner of {what}"));
@@ -1396,13 +1530,18 @@ impl State {
         let mut call = args.clone();
         if how == Pass::Move {
             let owner = self.owners.iter().find(|o| o.name == x).cloned()
-                .ok_or_else(|| format!("line {line}: {x} is not an owner, so it cannot be moved into {name}"))?;
+                .ok_or_else(|| match self.scalar_outcomes.get(&x) {
+                    Some((at, producer)) => format!(
+                        "line {line}: {x} is not an owner, so it cannot be moved into {name}. The call to {producer} on line {at} transferred no owner. An owning outcome call needs one moved owner"
+                    ),
+                    None => format!("line {line}: {x} is not an owner, so it cannot be moved into {name}"),
+                })?;
             let used = match (&owner.length, owner.mutable) {
                 (Some(n), true) => n.clone(),
                 _ => return Err(format!("line {line}: moving {x} needs a mutable buffer owner, declare it with `with mut`")),
             };
             self.no_children(line, &x)?;
-            call[k] = Expr { line, kind: ExprKind::Call("#store".into(), vec![var(line, &x)]) };
+            call[k] = self.storage_argument(line, &owner, out)?;
             call.insert(k + 1, var(line, &used));
             out.push(Stmt { line, kind: StmtKind::Call("#update".into(), vec![var(line, &x)]) });
             out.push(scalar(line, local.clone(), Expr { line, kind: ExprKind::Call(f, call) }));
@@ -1453,9 +1592,13 @@ impl State {
     }
 }
 
-pub(super) fn lower(body: Vec<Source>, params: &[(String, Type)], owner: Option<&super::own::Owned>, line: u32, records: super::descriptor::Records) -> Res<Vec<Stmt>> {
+pub(super) fn lower(body: Vec<Source>, params: &[(String, Type)], owner: Option<&super::own::Owned>, line: u32, records: super::descriptor::Records, origins: &super::origins::Parents, result: Option<&(String, Type)>, outcomes: crate::tags::OutcomeNames) -> Res<Vec<Stmt>> {
     use super::own::{self, Owned};
-    let mut state = State { records, ..State::default() };
+    let result_type = match result {
+        Some((_, Type::Name(name, _))) => Some(name.clone()),
+        _ => None,
+    };
+    let mut state = State { records, result_type, outcomes, origins: origins.clone(), ..State::default() };
     state
         .bound
         .extend(params.iter().map(|(name, _)| name.clone()));
@@ -1503,6 +1646,9 @@ pub(super) fn lower(body: Vec<Source>, params: &[(String, Type)], owner: Option<
     let falls = state.sequence(body, &mut out, Some(line))?;
     if falls {
         state.records.complete(line)?;
+    }
+    if falls && state.bound.contains(own::VALUE_STATUS) {
+        return Err(format!("line {line}: a scalar Result needs a return on every path"));
     }
     if falls && state.give.is_some() {
         return Err(state.must_return(line));

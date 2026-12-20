@@ -72,7 +72,8 @@ class Windows(unittest.TestCase):
                     self.verify(data)
 
     def test_library_entry(self):
-        _, exports, files, _, _, rules = library["library_inputs"](ROOT / "examples/windows")
+        _, exports, files, _, _, rules, values = library["library_inputs"](ROOT / "examples/windows")
+        self.assertIsNone(values)
         for name in exports:
             staged = library["project_files"](files, name, rules)["pel.toml"]
             self.assertIn(b'"main.v.items[', staged)

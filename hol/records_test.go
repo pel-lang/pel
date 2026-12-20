@@ -144,3 +144,90 @@ func TestDiscriminatedWindows(t *testing.T) {
 	}
 	ownerRejected(t, "too many nested", func() { check(whole) })
 }
+
+func sampleValues() libraryPolicy {
+	params := functionParameters{"&[u8]", "usize", "usize"}
+	fn := policy{Format: portableFormat, X86: "test", Parameters: &params}
+	sig := valueSignature{[]string{"&[u8]", "Bounds"}, "Result"}
+	return libraryPolicy{Name: "sample", Exports: map[string]policy{"sample_first": fn, "sample_last": fn},
+		Values: &valueInterface{
+			Types: map[string][]valueField{
+				"Bounds": {{"lo", "usize"}, {"hi", "usize"}},
+				"Result": {{"a", "u8"}, {"b", "u8"}, {"reason", "u16"}, {"count", "u32"}},
+			},
+			Functions: map[string]valueSignature{"first": sig, "last": sig},
+			Callbacks: map[string][]string{"Seek": {"last", "first"}},
+		}}
+}
+
+func TestValueLayoutBindings(t *testing.T) {
+	p := sampleValues()
+	if p.abi() != portableValuesABI {
+		t.Fatal("lost second target")
+	}
+	v := p.Values.shape("Result")
+	if v.size != 8 || v.align != 4 || v.fields[2].word != 2 || v.fields[3].word != 4 {
+		t.Fatalf("unexpected layout %+v", v)
+	}
+	var c, r strings.Builder
+	p.valueBindings(&c, &r)
+	p.callbackBindings(&c, &r)
+	if !strings.Contains(c.String(), "case 0: return sample_last;") || !strings.Contains(r.String(), "0 => ::core::option::Option::Some(sample_last)") ||
+		!strings.Contains(c.String(), "offsetof(Pel_sample_Value_Result, field_count) == 4") ||
+		!strings.Contains(r.String(), "offset_of!(PelValueBounds, field_hi) == 8") {
+		t.Fatal("wrong value interface")
+	}
+	for k, e := range p.Exports {
+		e.X86 = ""
+		e.Format = functionFormat
+		p.Exports[k] = e
+	}
+	if p.abi() != valuesABI {
+		t.Fatal("wrong single target")
+	}
+}
+
+func TestValueInterfaceRejections(t *testing.T) {
+	for _, tc := range []struct {
+		reason string
+		change func(v *valueInterface)
+	}{
+		{"implicit padding", func(v *valueInterface) { v.Types["Result"][1].Type = "u32" }},
+		{"unknown value type", func(v *valueInterface) { delete(v.Types, "Result") }},
+		{"unused value type", func(v *valueInterface) { v.Types["Extra"] = v.Types["Result"] }},
+		{"parameters need word fields", func(v *valueInterface) { v.Types["Bounds"][1].Type = "u64" }},
+		{"duplicate value field", func(v *valueInterface) { v.Types["Result"][1].Name = "a" }},
+		{"parameters differ", func(v *valueInterface) { v.Functions["first"].Parameters[0] = "&mut [u8]" }},
+		{"result must fill one register", func(v *valueInterface) { v.Functions["first"] = valueSignature{[]string{"&[u8]", "Bounds"}, "Bounds"} }},
+		{"incompatible callback", func(v *valueInterface) { v.Callbacks["Seek"][1] = "last" }},
+		{"incompatible callback", func(v *valueInterface) { v.Callbacks["Seek"][0] = "elsewhere" }},
+		{"invalid callback family", func(v *valueInterface) { v.Callbacks["Seek"] = []string{} }},
+		{"invalid callback family", func(v *valueInterface) { v.Callbacks["not_a_type"] = []string{"first"} }},
+		{"invalid value interface size", func(v *valueInterface) { delete(v.Functions, "last") }},
+	} {
+		p := sampleValues()
+		tc.change(p.Values)
+		ownerRejected(t, tc.reason, func() { p.abi() })
+	}
+}
+
+func TestValueCountLimit(t *testing.T) {
+	p := sampleValues()
+	params := functionParameters{"usize", "usize", "usize", "usize", "usize", "usize", "usize", "usize"}
+	for k, e := range p.Exports {
+		e.Parameters = &params
+		p.Exports[k] = e
+	}
+	for k := range p.Values.Functions {
+		p.Values.Functions[k] = valueSignature{[]string{"Bounds", "Bounds", "Bounds", "Bounds"}, "Result"}
+	}
+	ownerRejected(t, "parameters differ", func() { p.abi() })
+	for k, e := range p.Exports {
+		e.X86 = ""
+		e.Format = functionFormat
+		p.Exports[k] = e
+	}
+	if p.abi() != valuesABI {
+		t.Fatal("should fit exactly on ARM64")
+	}
+}

@@ -1,0 +1,10 @@
+pub fn cell_change<T>(tags: &[u64], data: &mut [T], slot: usize, id: usize, value: T) -> (r: usize)
+    requires tags.len() <= data.len()
+    ensures
+        id != 0 && slot > 0 && slot < tags.len() && tags[slot] == id ==>
+            r == 1 && data == old(data).put(slot, value),
+        id == 0 || slot == 0 || slot >= tags.len() || tags[slot] != id ==>
+            r == 0 && data == old(data)
+{
+    return write_block::<T>(tags, data, id, slot, value);
+}

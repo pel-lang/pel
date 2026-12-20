@@ -1,0 +1,6 @@
+pub fn nested8(data: &mut [u8], at: usize, x: usize, y: usize) -> (r: usize)
+    requires at < data.len(), x < 256, y < 256
+    ensures data == old(data), r == y
+{
+    return scoped_store::<u8>(data, at, x as u8, y as u8);
+}

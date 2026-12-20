@@ -1,0 +1,8 @@
+pub fn check8(tags: &[u64], p: usize, count: usize, id: usize) -> (r: usize)
+    ensures
+        current(tags, p, spans(count, 64), id) ==> r == 1,
+        !current(tags, p, spans(count, 64), id) ==> r == 0,
+        r == 1 ==> p > 0 && spans(count, 64) > 0 && p + spans(count, 64) <= tags.len()
+{
+    return check_span::<u8>(tags, p, count, id);
+}

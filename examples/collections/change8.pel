@@ -1,0 +1,10 @@
+pub fn change8(tags: &[u64], data: &mut [u8], slot: usize, id: usize, value: usize) -> (r: usize)
+    requires value < 256, tags.len() <= data.len()
+    ensures
+        id != 0 && slot > 0 && slot < tags.len() && tags[slot] == id ==>
+            r == 1 && data == old(data).put(slot, value),
+        id == 0 || slot == 0 || slot >= tags.len() || tags[slot] != id ==>
+            r == 0 && data == old(data)
+{
+    return cell_change::<u8>(tags, data, slot, id, value as u8);
+}

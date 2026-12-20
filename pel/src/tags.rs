@@ -14,6 +14,10 @@ thread_local! {
     static ENUMS: std::cell::RefCell<Vec<Tagged>> = const { std::cell::RefCell::new(vec![]) };
 }
 
+pub(crate) fn reset() {
+    ENUMS.with_borrow_mut(Vec::clear);
+}
+
 pub fn declare(d: &EnumDef) -> Res<(String, Vec<(String, Type)>)> {
     let n = d.variants.len();
     if n == 0 || n > 255 {
@@ -71,6 +75,31 @@ fn tag(n: usize) -> String {
 
 fn slot(j: usize) -> String {
     format!("pel__p{j}")
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct OutcomeNames {
+    bare: bool,
+    qualified: bool,
+}
+
+impl OutcomeNames {
+    pub(crate) fn in_scope(structs: &crate::flat::Structs) -> Self {
+        let mut names = Self::default();
+        ENUMS.with_borrow(|enums| {
+            for t in enums {
+                if structs.iter().any(|(s, fields)| s == &t.name && fields.first().is_some_and(|(f, _)| limit(f).is_some())) {
+                    names.bare |= t.variants.iter().all(|v| matches!(v.0.as_str(), "Ok" | "Err"));
+                    names.qualified |= t.name == "Result";
+                }
+            }
+        });
+        names
+    }
+
+    pub(crate) fn user_defined(&self, qualified: bool) -> bool {
+        if qualified { self.qualified } else { self.bare }
+    }
 }
 
 pub fn arities(name: &str) -> Option<Vec<usize>> {

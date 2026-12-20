@@ -1,0 +1,16 @@
+pub fn append64(data: &mut [u64], size: &mut [u64], src: &[u64], lo: usize, hi: usize) -> (r: usize)
+    requires size.len() == 1, size[0] <= data.len()
+    ensures
+        lo > hi || hi > src.len() ==> r == 1 && size[0] == old(size)[0],
+        lo <= hi && hi <= src.len() && old(size)[0] + (hi - lo) <= data.len() ==> r == 0 && size[0] == old(size)[0] + (hi - lo),
+        lo <= hi && hi <= src.len() && old(size)[0] + (hi - lo) > data.len() ==> r == 2 && size[0] == data.len(),
+        size[0] <= data.len() && old(size)[0] <= size[0],
+        forall j in old(size)[0]..size[0]: data[j] == src[lo + (j - old(size)[0])],
+        forall j in 0..data.len(): j < old(size)[0] || j >= size[0] ==> data[j] == old(data)[j]
+{
+    let mut b = data.adopt(size[0] as usize);
+    match append_window::<u64>(move b, src, lo, hi) {
+        Ok(c) => { size[0] = c.len() as u64; return 0; }
+        Err(d, code) => { size[0] = d.len() as u64; return code; }
+    }
+}

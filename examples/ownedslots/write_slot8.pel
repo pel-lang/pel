@@ -1,0 +1,9 @@
+pub fn write_slot8(v: &[u64], tags: &[u64], data: &mut [u8], index: usize, x: usize) -> (r: usize)
+    requires x < 256, v.len() == 3, tags.len() >= 1, (tags.len() - 1) * (64) <= data.len()
+    ensures
+        index >= v[1] || !current(tags, v[0], spans(v[1], 64), v[2]) ==> r == 0 && data == old(data),
+        index < v[1] && current(tags, v[0], spans(v[1], 64), v[2]) ==> r == 1,
+        r == 1 ==> data == old(data).put((v[0] - 1) * (64) + index, x)
+{
+    return write_slot::<u8>(v, tags, data, index, x as u8);
+}

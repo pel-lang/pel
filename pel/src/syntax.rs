@@ -10,9 +10,9 @@ enum Tok {
     End,
 }
 
-const SYMBOLS: [&str; 37] = [
+const SYMBOLS: [&str; 38] = [
     "<==>", "==>", "<<", ">>", "^", "&&", "||", "==", "!=", "<=", ">=", "->", "=>", "::", "..", "(", ")", "{", "}",
-    "[", "]", "<", ">", "+", "-", "*", "/", "%", "!", "=", ",", ";", ":", "&", ".", "|", "_",
+    "[", "]", "<", ">", "+", "-", "*", "/", "%", "!", "=", ",", ";", ":", "&", ".", "|", "_", "?",
 ];
 
 const KEYWORDS: [&str; 29] = [
@@ -120,6 +120,41 @@ pub enum Check {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CallRef {
+    pub line: u32,
+    pub function: String,
+    pub index: usize,
+    pub position: usize,
+    pub argument: String,
+    pub write: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Passing {
+    Value,
+    Slice(bool),
+}
+
+impl CallRef {
+    pub(crate) fn check(&self, expected: Passing) -> Res<()> {
+        if expected == Passing::Slice(self.write) {
+            return Ok(());
+        }
+        let (kind, prefix) = match expected {
+            Passing::Value => ("a value", ""),
+            Passing::Slice(false) => ("&", "&"),
+            Passing::Slice(true) => ("&mut", "&mut "),
+        };
+        Err(format!("line {}: {} takes argument {} as {kind}; write {prefix}{}", self.line, self.function, self.position, self.argument))
+    }
+}
+
+pub(crate) fn written_ref(refs: &[CallRef], f: &str, index: usize, line: u32, x: &str) -> Option<bool> {
+    refs.iter().filter(|r| r.line == line && r.function == f && r.index == index && r.argument == x)
+        .map(|r| r.write).reduce(|a, b| a || b)
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct FnDef {
     pub line: u32,
     pub name: String,
@@ -142,6 +177,7 @@ pub struct FnDef {
     pub names: Vec<(String, usize)>,
     pub checks: Vec<(u32, Check)>,
     pub(crate) storage_paths: Vec<(String, String)>,
+    pub(crate) call_refs: Vec<CallRef>,
     pub(crate) signed_abi: Option<crate::signed::Signature>,
     pub free: Vec<(String, Option<Expr>)>,
 }
@@ -184,7 +220,7 @@ fn lex(src: &str) -> Res<Vec<(Tok, u32)>> {
                 if text.starts_with("pel__record_") || text.starts_with("pel__field_") || text.starts_with("pel__view_") {
                     return Err(format!("line {line}: {text} is reserved for owner records"));
                 }
-                if own::internal(text) {
+                if text.starts_with("pel__origin_") || own::internal(text) {
                     return Err(format!("line {line}: {text} is reserved for ownership"));
                 }
                 let digits = |t: &str| t.len() - t.trim_start_matches(|c: char| c.is_ascii_digit()).len();
@@ -283,8 +319,14 @@ fn nested(e: &Expr, names: &[(String, String)]) -> Expr {
 mod arena;
 #[path = "descriptor.rs"]
 pub(crate) mod descriptor;
+#[path = "initialized.rs"]
+mod initialized;
 #[path = "layout.rs"]
 mod layout;
+#[path = "origins.rs"]
+mod origins;
+#[path = "iteration.rs"]
+mod iteration;
 #[path = "own.rs"]
 pub(crate) mod own;
 pub use layout::describe as describe_layouts;
@@ -348,8 +390,10 @@ fn tokens(src: &str) -> Res<Tokens> {
 }
 
 struct Parser {
+    origins: origins::Parents,
     instance: instance::Instance,
     layouts: layout::Layouts,
+    record_views: bool,
     declared_layouts: std::collections::BTreeSet<String>,
     accesses: std::collections::BTreeMap<String, layout::Access>,
     toks: Tokens,
@@ -359,6 +403,9 @@ struct Parser {
     consts: Vec<(String, i128)>,
     owned: Vec<(String, String, u32, bool)>,
     owner_result: Option<(String, String, u32)>,
+    value_result: Option<String>,
+    call_refs: Vec<CallRef>,
+    record_arguments: std::collections::BTreeMap<String, usize>,
 }
 
 pub struct Hint {
@@ -733,17 +780,22 @@ pub fn with_hints(items: &mut [Item], hints: &[Hint]) -> Res<()> {
 
 thread_local! {
     static LAYOUTS: std::cell::RefCell<layout::Layouts> = const { std::cell::RefCell::new(layout::Layouts::new()) };
+    static VIEWS: std::cell::RefCell<origins::Views> = const { std::cell::RefCell::new(origins::Views::new()) };
     static SHARED: std::cell::RefCell<crate::flat::Structs> = const { std::cell::RefCell::new(vec![]) };
     static CONSTS: std::cell::RefCell<Vec<(String, i128)>> = const { std::cell::RefCell::new(vec![]) };
 }
 
 pub(crate) fn reset_shared() {
+    crate::tags::reset();
+    crate::flat::reset();
     LAYOUTS.with(|t| t.borrow_mut().clear());
     SHARED.with(|t| t.borrow_mut().clear());
+    VIEWS.with_borrow_mut(origins::Views::clear);
     CONSTS.with(|t| t.borrow_mut().clear());
 }
 
 pub(crate) struct Declarations {
+    views: origins::Views,
     constants: Vec<(String, i128)>,
     types: Vec<TypeDef>,
     specs: crate::poly::Signatures,
@@ -763,6 +815,7 @@ impl Declarations {
             all.iter().filter(|(key, _)| names.contains(&key.0)).map(|(k, v)| (k.clone(), v.clone())).collect()
         });
         Self {
+            views: VIEWS.with_borrow(Clone::clone),
             constants: CONSTS.with_borrow(Clone::clone),
             types: crate::spectype::declared(),
             specs: crate::poly::signatures(),
@@ -771,6 +824,7 @@ impl Declarations {
     }
 
     pub(crate) fn install(&self, files: &[(String, String, Vec<Item>)]) {
+        VIEWS.with_borrow_mut(|v| v.clone_from(&self.views));
         CONSTS.with_borrow_mut(|c| c.clone_from(&self.constants));
         LABELS.with_borrow_mut(|l| l.clone_from(&self.labels));
         crate::spectype::restore(&self.types);
@@ -785,6 +839,7 @@ fn share(src: &str) -> Res<()> {
     let mut p = Parser::new(src)?;
     p.consts = CONSTS.with(|c| c.borrow().clone());
     p.structs = SHARED.with(|t| t.borrow().clone());
+    let mut views = VIEWS.with_borrow(Clone::clone);
     crate::poly::lenient(|| {
         let mut seen = vec![];
         while *p.peek() != Tok::End {
@@ -794,6 +849,8 @@ fn share(src: &str) -> Res<()> {
                 p.record()?;
             } else if p.at("const") {
                 p.constant()?;
+            } else if p.eat("view") {
+                p.view(&mut views)?;
             } else {
                 seen.push(p.item()?);
             }
@@ -802,6 +859,7 @@ fn share(src: &str) -> Res<()> {
         crate::floats::note(&seen);
         Ok::<(), String>(())
     })?;
+    VIEWS.with_borrow_mut(|v| *v = views);
     LAYOUTS.with(|t| *t.borrow_mut() = p.layouts);
     CONSTS.with(|t| *t.borrow_mut() = p.consts);
     SHARED.with(|t| *t.borrow_mut() = p.structs);
@@ -867,7 +925,6 @@ pub fn parse(src: &str) -> Res<Vec<Item>> {
 }
 
 pub(crate) fn parse_as(src: &str, name: &str) -> Res<Vec<Item>> {
-    REFS.with(|r| r.borrow_mut().clear());
     let shared = SHARED.with(|s| s.borrow().clone());
     let consts = CONSTS.with(|c| c.borrow().clone());
     let mut p = Parser::new(src)?;
@@ -876,6 +933,7 @@ pub(crate) fn parse_as(src: &str, name: &str) -> Res<Vec<Item>> {
     p.instance = instance::Instance::new(name);
     let mut items = vec![];
     let mut spans = vec![];
+    let mut views = origins::Views::new();
     while *p.peek() != Tok::End {
         if p.at("layout") {
             p.layout()?;
@@ -883,13 +941,30 @@ pub(crate) fn parse_as(src: &str, name: &str) -> Res<Vec<Item>> {
             p.record()?;
         } else if p.at("const") {
             p.constant()?;
+        } else if p.eat("view") {
+            if items.iter().any(|i| matches!(i, Item::Fn(f) if !f.ghost && f.body.is_some())) {
+                return Err(format!("line {}: declare views before executable bodies", p.line()));
+            }
+            p.view(&mut views)?;
         } else {
             let start = p.pos;
             items.push(p.item()?);
             spans.push(start..p.pos);
         }
     }
-    let signed_fields = layout::lower(&mut items, &p.accesses)?;
+    VIEWS.with_borrow(|shared| {
+        if views.is_empty() {
+            return origins::lower(&mut items, shared);
+        }
+        for (id, view) in shared {
+            if views.insert(id.clone(), view.clone()).is_some_and(|other| &other != view || !name.is_empty()) {
+                return Err(format!("duplicate view {id}"));
+            }
+        }
+        origins::lower(&mut items, &views)
+    })?;
+    let arrays = p.record_views.then(|| initialized::collect(&items));
+    let signed_fields = layout::lower(&mut items, &p.accesses, p.record_views.then_some(&p.layouts))?;
     let mut items = crate::floats::erase(items)?;
     crate::hoist::run(&mut items);
     crate::signed::lower(&mut items, |i, is_signed| {
@@ -902,6 +977,9 @@ pub(crate) fn parse_as(src: &str, name: &str) -> Res<Vec<Item>> {
     })?;
     crate::flow::desugar(&mut items)?;
     let items = crate::alias::lower(items)?;
+    if let Some(plans) = arrays {
+        initialized::check(&items, &plans)?;
+    }
     crate::value::keep(&items, &p.structs);
     crate::flat::flatten(crate::flat::unit(crate::tags::lower(items)?), &p.structs)
 }
@@ -909,10 +987,12 @@ pub(crate) fn parse_as(src: &str, name: &str) -> Res<Vec<Item>> {
 impl Parser {
     fn new(src: &str) -> Res<Self> {
         Ok(Self {
+            origins: VIEWS.with_borrow(origins::Parents::shared),
             instance: Default::default(), toks: tokens(src)?, pos: 0,
             layouts: LAYOUTS.with(|t| t.borrow().clone()),
-            declared_layouts: Default::default(), accesses: Default::default(),
-            imports: vec![], structs: vec![], consts: vec![], owned: vec![], owner_result: None,
+            record_views: false, declared_layouts: Default::default(), accesses: Default::default(),
+            imports: vec![], structs: vec![], consts: vec![], owned: vec![], owner_result: None, value_result: None,
+            call_refs: vec![], record_arguments: Default::default(),
         })
     }
 
@@ -1225,6 +1305,7 @@ impl Parser {
     }
 
     fn item(&mut self) -> Res<Item> {
+        self.call_refs.clear();
         let line = self.line();
         if self.eat("import") {
             let name = self.name()?;
@@ -1326,12 +1407,44 @@ impl Parser {
         }
         let mut result = None;
         self.owner_result = None;
+        let mut fallible = false;
         if self.eat("->") {
             self.need("(")?;
             let at = self.line();
             let name = self.name()?;
             self.need(":")?;
-            if self.at("own") && matches!(self.toks.get(self.pos + 1).map(|t| &t.0), Some(Tok::Id(_))) {
+            if self.ahead(0, &["Result", "<", "own"]) {
+                if ghost {
+                    return Err(format!("line {line}: a proof fn cannot return an owner"));
+                }
+                self.next();
+                self.need("<")?;
+                self.need("own")?;
+                let of = self.name()?;
+                self.need(",")?;
+                self.need("usize")?;
+                self.need(">")?;
+                if !self.owned.iter().any(|(owner, _, _, taken)| *taken && owner == &of) {
+                    return Err(format!("line {line}: a Result needs the owner {of} by value"));
+                }
+                self.owner_result = Some((name, of, at));
+                fallible = true;
+            } else if self.ahead(0, &["Result", "<"]) {
+                if ghost || trusted || !self.owned.is_empty() {
+                    return Err(format!("line {line}: a scalar Result needs an executable function without an owner parameter"));
+                }
+                self.next();
+                self.need("<")?;
+                let ty = self.scalar()?;
+                if !matches!(ty.as_str(), "usize" | "u8" | "u64") {
+                    return Err(format!("line {line}: a Result payload must be usize, u8 or u64"));
+                }
+                self.need(",")?;
+                self.need("usize")?;
+                self.need(">")?;
+                self.value_result = Some(name.clone());
+                result = Some((name, Type::Name(ty, None)));
+            } else if self.at("own") && matches!(self.toks.get(self.pos + 1).map(|t| &t.0), Some(Tok::Id(_))) {
                 self.next();
                 let of = self.name()?;
                 if ghost {
@@ -1428,6 +1541,14 @@ impl Parser {
                 break;
             }
         }
+        if fallible {
+            own::outcome(line, &self.owner_result.as_ref().unwrap().0, own::STATUS, &mut params, &mut requires, &mut ensures)?;
+        } else if let Some(name) = &self.value_result {
+            if self.at("=") || params.iter().any(|(param, _)| param == name) {
+                return Err(format!("line {line}: a scalar Result needs a separate result name and a function body"));
+            }
+            own::outcome(line, name, own::VALUE_STATUS, &mut params, &mut requires, &mut ensures)?;
+        }
         let records = descriptor::Records::expand(line, &self.structs, &mut params, &result, &mut requires, &mut ensures)?;
         let allocated = match &self.owner_result {
             Some((b, a, at)) if records.arena(a).is_some() => {
@@ -1516,10 +1637,16 @@ impl Parser {
             given = Some(file);
             Some(vec![Stmt { line, kind: StmtKind::Return(Expr { line, kind: ExprKind::Num(0) }) }])
         } else {
-            Some(arena::lower(self.block()?, &params, lent.as_ref(), line, records)?)
+            self.record_arguments = records.values.iter().map(|r| {
+                (r.name.clone(), r.fields.iter().filter(|field| field.storage.is_some()).count())
+            }).collect();
+            let body = self.block()?;
+            self.record_arguments.clear();
+            Some(arena::lower(body, &params, lent.as_ref(), line, records, &self.origins, result.as_ref(), crate::tags::OutcomeNames::in_scope(&self.structs))?)
         };
         self.owned.clear();
         self.owner_result = None;
+        self.value_result = None;
         TPARAMS.with(|t| t.borrow_mut().clear());
         self.instance.leave();
         crate::poly::fn_item(FnDef {
@@ -1544,6 +1671,7 @@ impl Parser {
             names,
             checks: vec![],
             storage_paths,
+            call_refs: std::mem::take(&mut self.call_refs),
             signed_abi: None,
             free,
         })
@@ -1554,7 +1682,9 @@ impl Parser {
         self.need("{")?;
         let mut out = vec![];
         while !self.eat("}") {
-            if self.at("under") && matches!(self.toks.get(self.pos + 1), Some((Tok::Id(_), _))) {
+            if self.ahead(0, &["for", "("]) && self.ahead(5, &[")", "in"]) {
+                self.iterate(&mut out)?;
+            } else if self.at("under") && matches!(self.toks.get(self.pos + 1), Some((Tok::Id(_), _))) {
                 self.next();
                 let label = self.name()?;
                 self.need("{")?;
@@ -1709,10 +1839,7 @@ impl Parser {
         if let Some(op) = self.resource()? {
             return Ok(op);
         }
-        Ok(arena::Source::Code(self.line(), self.stmt_kind()?))
-    }
-
-    fn stmt_kind(&mut self) -> Res<StmtKind<arena::Source>> {
+        let start = self.line();
         if self.eat("let") {
             let mutable = self.eat("mut");
             let name = self.fresh()?;
@@ -1730,21 +1857,33 @@ impl Parser {
                             Ok(StmtKind::Array(name, n as usize, true))
                         }
                         _ => self.fail("an array of structs with a fixed size"),
-                    };
+                    }.map(|kind| arena::Source::Code(start, kind));
                 }
                 crate::flat::array(line, &name, "", 0);
                 return match (elem.as_str(), &size.kind) {
                     ("u8", ExprKind::Num(n)) if *n > 0 && *n <= 4000 => Ok(StmtKind::Array(name, *n as usize, false)),
                     ("u64", ExprKind::Num(n)) if *n > 0 && *n <= 500 => Ok(StmtKind::Array(name, *n as usize, true)),
                     _ => self.fail("a u8 or u64 array with a fixed size"),
-                };
+                }.map(|kind| arena::Source::Code(start, kind));
             }
             let ty = if self.at("=") { None } else { Some(self.scalar()?) };
             self.need("=")?;
             let e = self.expr()?;
+            if self.eat("?") {
+                self.need(";")?;
+                if mutable || ty.is_some() || !matches!(e.kind, ExprKind::Call(..)) {
+                    return Err(format!("line {start}: use let owner = call(move value)?;"));
+                }
+                return Ok(arena::Source::Propagate(start, name, e));
+            }
             self.need(";")?;
-            return Ok(StmtKind::Let(mutable, name, ty, e));
+            let (ty, e) = layout::borrow_binding(mutable, ty, e)?;
+            return Ok(arena::Source::Code(start, StmtKind::Let(mutable, name, ty, e)));
         }
+        Ok(arena::Source::Code(start, self.stmt_kind()?))
+    }
+
+    fn stmt_kind(&mut self) -> Res<StmtKind<arena::Source>> {
         if self.eat("if") {
             let c = self.expr()?;
             let (yes, no) = self.branches()?;
@@ -1973,6 +2112,20 @@ impl Parser {
                     self.need("(")?;
                     self.need(")")?;
                     e = Expr { line, kind: ExprKind::Var(crate::observation::COUNT.into()) };
+                } else if (self.method("is_ok") || self.method("error") || self.method("value"))
+                    && matches!(&e.kind, ExprKind::Var(x) if Some(x) == self.value_result.as_ref())
+                {
+                    let op = if self.method("is_ok") { "#success" } else if self.method("value") { "#payload" } else { "#error_code" };
+                    self.next();
+                    self.need("(")?;
+                    self.need(")")?;
+                    e = Expr { line, kind: ExprKind::Call(op.into(), vec![e]) };
+                } else if (self.method("is_ok") || self.method("error")) && matches!((&e.kind, &self.owner_result), (ExprKind::Var(x), Some((b, _, _))) if x == b) {
+                    let op = if self.method("is_ok") { "#success" } else { "#error_code" };
+                    self.next();
+                    self.need("(")?;
+                    self.need(")")?;
+                    e = Expr { line, kind: ExprKind::Call(op.into(), vec![e]) };
                 } else if self.method("is_some") && matches!((&e.kind, &self.owner_result), (ExprKind::Var(x), Some((b, _, _))) if x == b) {
                     self.next();
                     self.need("(")?;
@@ -2068,7 +2221,6 @@ impl Parser {
             }
             let x = self.dotted()?;
             if !self.at("[") {
-                REFS.with(|r| r.borrow_mut().push((line, x.clone(), unique)));
                 return Ok(Expr { line, kind: ExprKind::Var(x) });
             }
             self.need("[")?;
@@ -2189,6 +2341,10 @@ impl Parser {
             let hi = self.binary(3)?;
             range = Some((x, lo, hi));
         }
+        self.loop_body(at, range, vec![]).map(Some)
+    }
+
+    fn loop_body(&mut self, at: u32, range: Option<(String, Expr, Expr)>, mut body: Vec<arena::Source>) -> Res<StmtKind<arena::Source>> {
         let mut invs = vec![];
         while self.eat("invariant") {
             let more = self.named("invariant", at, invs.len())?;
@@ -2203,26 +2359,17 @@ impl Parser {
             }
             false => Expr { line, kind: ExprKind::Num(-1) },
         };
-        let body = self.block()?;
+        body.extend(self.block()?);
         let Some((x, lo, hi)) = range else {
-            return Ok(Some(StmtKind::While(Expr { line: at, kind: ExprKind::Bool(true) }, invs, m, body)));
+            return Ok(StmtKind::While(Expr { line: at, kind: ExprKind::Bool(true) }, invs, m, body));
         };
         let i = Expr { line: at, kind: ExprKind::Var(x.clone()) };
         let cond = Expr { line: at, kind: ExprKind::Bin("<", Box::new(i.clone()), Box::new(hi.clone())) };
         let inner = arena::Source::Code(at, StmtKind::While(cond, invs, m, body));
         let mark = Expr { line: at, kind: ExprKind::Call("#for".into(), vec![i, lo, hi]) };
-        Ok(Some(StmtKind::If(mark, vec![inner], vec![])))
+        Ok(StmtKind::If(mark, vec![inner], vec![]))
     }
 }
-
-thread_local! {
-    static REFS: std::cell::RefCell<Vec<(u32, String, bool)>> = const { std::cell::RefCell::new(vec![]) };
-}
-
-pub(crate) fn written_ref(line: u32, x: &str) -> Option<bool> {
-    REFS.with(|r| r.borrow().iter().rev().find(|(l, y, _)| *l == line && y == x).map(|t| t.2))
-}
-
 
 #[cfg(test)]
 mod cached_input_tests {
@@ -2294,3 +2441,15 @@ mod cached_input_tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "field_range_tests.rs"]
+mod field_range_tests;
+
+#[cfg(test)]
+#[path = "outcome_tests.rs"]
+mod outcome_tests;
+
+#[cfg(test)]
+#[path = "record_view_tests.rs"]
+mod record_view_tests;

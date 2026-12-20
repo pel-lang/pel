@@ -109,6 +109,22 @@ class ProofModules(unittest.TestCase):
         self.assertEqual(data["tools"], {k: v for k, v in self.parallel["tools"].items() if k != "pel-verify"})
         self.assertEqual(data["replay_tools"], self.parallel["replay_tools"])
 
+    def test_current_checker_after_conditional_proofs(self):
+        data = json.loads((ROOT / "experiments/devloop/scale-systems-m113.json").read_bytes())
+        config = ROOT / "hol/scale.json"
+        verdict = budget["budget"]["assess_scale"](data, json.loads(config.read_bytes()))
+        self.assertTrue(data["passed"] and data["strict"] and verdict["passed"])
+        self.assertEqual(data["budget"], {**verdict, "sha256": check["sha"](config)})
+        self.assertFalse(data["profiles"]["cold"]["failed_attempts"])
+        for name in ("warm", "restore"):
+            row = data["profiles"][name]
+            self.assertEqual(row["proof_hits"], row["proof_requests"])
+            self.assertEqual(row["auxiliary_hits"], row["auxiliary_requests"])
+            self.assertEqual(row["prover_processes"], 0)
+        data["sources"]["mk_app.pel"] = WRONG
+        with self.assertRaisesRegex(ValueError, "scale inputs changed"):
+            budget["budget"]["assess_scale"](data, json.loads(config.read_bytes()))
+
     def test_restored_replay(self):
         data = budget["stored"]("replay")
         scale = budget["stored"]("scale")

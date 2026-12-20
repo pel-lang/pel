@@ -1,0 +1,21 @@
+pub fn two64(data: &mut [u64], size: &mut [u64], src: &[u64], first: usize) -> (r: usize)
+    requires size.len() == 1, size[0] <= data.len()
+    ensures
+        first >= src.len() ==> r == 1 && size[0] == old(size)[0],
+        first < src.len() && old(size)[0] == data.len() ==> r == 2 && size[0] == old(size)[0],
+        first < src.len() && old(size)[0] < data.len() && first + 1 >= src.len() ==> r == 3 && size[0] == old(size)[0] + 1,
+        first < src.len() && old(size)[0] + 1 == data.len() && first + 1 < src.len() ==> r == 4 && size[0] == old(size)[0] + 1,
+        first < src.len() && old(size)[0] + 2 <= data.len() && first + 1 < src.len() ==> r == 0 && size[0] == old(size)[0] + 2,
+        size[0] <= data.len(),
+        first < src.len() && old(size)[0] < data.len() ==> data[old(size)[0]] == src[first],
+        first >= src.len() && old(size)[0] < data.len() ==> data[old(size)[0]] == old(data)[old(size)[0]],
+        first + 1 < src.len() && old(size)[0] + 1 < data.len() ==> data[old(size)[0] + 1] == src[first + 1],
+        first + 1 >= src.len() && old(size)[0] + 1 < data.len() ==> data[old(size)[0] + 1] == old(data)[old(size)[0] + 1],
+        forall i in 0..data.len(): i != old(size)[0] && i != old(size)[0] + 1 ==> data[i] == old(data)[i]
+{
+    let mut b = data.adopt(size[0] as usize);
+    match gather_two::<u64>(move b, src, first) {
+        Ok(c) => { size[0] = c.len() as u64; return 0; }
+        Err(d, code) => { size[0] = d.len() as u64; return code; }
+    }
+}

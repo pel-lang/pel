@@ -1,0 +1,7 @@
+pub fn read64(tags: &[u64], data: &[u64], id: usize, index: usize, absent: usize) -> (r: usize)
+    ensures
+        id != 0 && index < data.len() && 1 + index / 8 < tags.len() && tags[1 + index / 8] == id ==> r == data[index],
+        id == 0 || index >= data.len() || 1 + index / 8 >= tags.len() || tags[1 + index / 8] != id ==> r == absent
+{
+    return read_span::<u64>(tags, data, id, index, absent);
+}

@@ -1,0 +1,9 @@
+pub fn detach(tags: &mut [u64], slot: usize, id: usize) -> (r: usize)
+    ensures
+        slot > 0 && slot < tags.len() && id != 0 && old(tags)[slot] == id ==>
+            r == 1 && tags == old(tags).put(slot, 0),
+        slot == 0 || slot >= tags.len() || id == 0 || old(tags)[slot] != id ==>
+            r == 0 && tags == old(tags)
+{
+    return cell_detach(tags, slot, id);
+}

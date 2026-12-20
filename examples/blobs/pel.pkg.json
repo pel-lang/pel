@@ -1,0 +1,18 @@
+{
+  "name": "blobs",
+  "version": "1.0.0",
+  "dependencies": [
+    {
+      "name": "tickets",
+      "version": "1.0.0",
+      "path": "../tickets"
+    }
+  ],
+  "files": [
+    "load_blob.pel",
+    "replace_run.pel",
+    "save_blob.pel",
+    "selection.peli",
+    "take_blob.pel"
+  ]
+}

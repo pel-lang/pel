@@ -1,0 +1,10 @@
+pub fn write8(tags: &[u64], data: &mut [u8], id: usize, index: usize, value: usize) -> (r: usize)
+    requires value < 256
+    ensures
+        id != 0 && index < data.len() && 1 + index / 64 < tags.len() && tags[1 + index / 64] == id ==>
+            r == 1 && data == old(data).put(index, value),
+        id == 0 || index >= data.len() || 1 + index / 64 >= tags.len() || tags[1 + index / 64] != id ==>
+            r == 0 && data == old(data)
+{
+    return write_span::<u8>(tags, data, id, index, value as u8);
+}

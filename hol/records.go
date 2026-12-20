@@ -367,6 +367,10 @@ type bindingField struct {
 }
 
 func recordBinding(header, rust *strings.Builder, cName, rsName, assertion string, words int, fields []bindingField) {
+	aggregateBinding(header, rust, cName, rsName, assertion, words*8, 8, fields)
+}
+
+func aggregateBinding(header, rust *strings.Builder, cName, rsName, assertion string, bytes, unit int, fields []bindingField) {
 	header.WriteString("typedef struct {\n")
 	fmt.Fprintf(rust, "#[repr(C)]\npub struct %s {\n", rsName)
 	for _, f := range fields {
@@ -375,11 +379,11 @@ func recordBinding(header, rust *strings.Builder, cName, rsName, assertion strin
 	}
 	fmt.Fprintf(header, "} %s;\n", cName)
 	rust.WriteString("}\nconst _: () = {\n")
-	fmt.Fprintf(header, "%s(sizeof(%s) == %d, \"Pel size\");\n", assertion, cName, words*8)
-	fmt.Fprintf(rust, "    assert!(::core::mem::size_of::<%s>() == %d);\n", rsName, words*8)
+	fmt.Fprintf(header, "%s(sizeof(%s) == %d, \"Pel size\");\n", assertion, cName, bytes)
+	fmt.Fprintf(rust, "    assert!(::core::mem::size_of::<%s>() == %d);\n", rsName, bytes)
 	for _, f := range fields {
-		fmt.Fprintf(header, "%s(offsetof(%s, %s) == %d, \"Pel offset\");\n", assertion, cName, f.name, f.word*8)
-		fmt.Fprintf(rust, "    assert!(::core::mem::offset_of!(%s, %s) == %d);\n", rsName, f.name, f.word*8)
+		fmt.Fprintf(header, "%s(offsetof(%s, %s) == %d, \"Pel offset\");\n", assertion, cName, f.name, f.word*unit)
+		fmt.Fprintf(rust, "    assert!(::core::mem::offset_of!(%s, %s) == %d);\n", rsName, f.name, f.word*unit)
 	}
 	rust.WriteString("};\n")
 }
@@ -423,4 +427,197 @@ func (p libraryPolicy) recordBindings(header, rust *strings.Builder) {
 		recordBinding(header, rust, rec.cType(p.Name), rec.rustType(), assertion, rec.Words, fields)
 	}
 	fmt.Fprintf(header, "#undef %s\n", assertion)
+}
+
+type valueField struct {
+	Name string `json:"name"`
+	Type string `json:"type"`
+}
+
+type valueSignature struct {
+	Parameters []string `json:"parameters"`
+	Result     string   `json:"result"`
+}
+
+type valueInterface struct {
+	Types     map[string][]valueField   `json:"types"`
+	Functions map[string]valueSignature `json:"functions"`
+	Callbacks map[string][]string       `json:"callbacks,omitempty"`
+}
+
+type valueShape struct {
+	size, align int
+	fields      []bindingField
+}
+
+var valueName = regexp.MustCompile(`^[A-Z][A-Za-z0-9]{0,39}$`)
+
+func (v *valueInterface) shape(name string) valueShape {
+	fields, ok := v.Types[name]
+	need(valueName.MatchString(name) && ok && len(fields) > 0 && len(fields) <= 16, "unknown value type or invalid field count")
+	var result valueShape
+	seen := map[string]bool{}
+	for _, f := range fields {
+		need(validIdentifier(f.Name) && !seen[f.Name], "invalid or duplicate value field")
+		seen[f.Name] = true
+		w := map[string]int{"u8": 1, "u16": 2, "u32": 4, "u64": 8, "usize": 8}[f.Type]
+		need(w != 0 && result.size%w == 0, "unsupported value field type or implicit padding")
+		c := fmt.Sprintf("uint%d_t", w*8)
+		if f.Type == "usize" {
+			c = "size_t"
+		}
+		result.fields = append(result.fields, bindingField{"field_" + f.Name, c, f.Type, result.size})
+		result.size += w
+		if result.align < w {
+			result.align = w
+		}
+	}
+	need(result.size == 8 || result.size == 16, "a value must fill one or two registers without padding")
+	return result
+}
+
+func (p libraryPolicy) checkValues(dual bool) {
+	v := p.Values
+	need(len(v.Types) > 0 && len(v.Types) <= 64 && len(v.Functions) == len(p.Exports) && len(v.Callbacks) <= 64, "invalid value interface size")
+	used := map[string]bool{}
+	for name, sig := range v.Functions {
+		export, ok := p.Exports[p.Name+"_"+name]
+		need(ok && validIdentifier(name) && (export.Format == functionFormat || export.Format == portableFormat) &&
+			len(export.Records) == 0 && len(export.Owners) == 0 && sig.Parameters != nil && len(sig.Parameters) <= 8, "value signature needs a concrete plain function")
+		var params functionParameters
+		regs := 0
+		for _, t := range sig.Parameters {
+			switch t {
+			case "i32", "usize":
+				regs++
+				params = append(params, t)
+			case "&[u8]", "&mut [u8]", "&[u64]", "&mut [u64]":
+				regs += 2
+				params = append(params, t)
+			default:
+				used[t] = true
+				words := v.shape(t).size / 8
+				for _, field := range v.Types[t] {
+					need(field.Type == "usize", "value parameters need word fields")
+				}
+				for i := 0; i < words; i++ {
+					params = append(params, "usize")
+				}
+				regs += words
+			}
+		}
+		need(regs <= 8 && (!dual || regs <= 6) && slices.Equal(params, export.Parameters.types()), "value parameters differ from proved registers")
+		result := sig.Result
+		if result != "i32" && result != "usize" {
+			need(v.shape(result).size == 8, "value result must fill one register")
+			used[result] = true
+			result = "usize"
+		}
+		need((result == "usize" && export.Result == "") || result == export.Result, "value result differs from proved register")
+	}
+	need(len(used) == len(v.Types), "unused value type")
+	for name, targets := range v.Callbacks {
+		need(valueName.MatchString(name) && len(targets) > 0 && len(targets) <= len(p.Exports), "invalid callback family")
+		first := v.Functions[targets[0]]
+		seen := map[string]bool{}
+		for _, target := range targets {
+			sig, ok := v.Functions[target]
+			need(ok && !seen[target] && sig.Result == first.Result && slices.Equal(sig.Parameters, first.Parameters), "unknown, duplicate or incompatible callback")
+			seen[target] = true
+		}
+	}
+}
+
+func (p libraryPolicy) valueType(name string) (string, string) {
+	switch name {
+	case "usize":
+		return "size_t", "usize"
+	case "i32":
+		return "int32_t", "i32"
+	}
+	return "Pel_" + p.Name + "_Value_" + name, "PelValue" + name
+}
+
+type valueDecl struct {
+	cArgs, rustArgs, rustTypes, cReturn, rustReturn string
+}
+
+func (p libraryPolicy) valueDeclaration(name string) valueDecl {
+	sig := p.Values.Functions[name]
+	var c, r, types []string
+	for i, t := range sig.Parameters {
+		if strings.HasPrefix(t, "&") {
+			qual, ptr := "const ", "const"
+			if strings.HasPrefix(t, "&mut ") {
+				qual, ptr = "", "mut"
+			}
+			bits := "8"
+			if strings.HasSuffix(t, "[u64]") {
+				bits = "64"
+			}
+			c = append(c, fmt.Sprintf("%suint%s_t *a%d, size_t n%d", qual, bits, i, i))
+			r = append(r, fmt.Sprintf("a%d: *%s u%s, n%d: usize", i, ptr, bits, i))
+			types = append(types, "*"+ptr+" u"+bits, "usize")
+		} else {
+			cname, rname := p.valueType(t)
+			c = append(c, fmt.Sprintf("%s a%d", cname, i))
+			r = append(r, fmt.Sprintf("a%d: %s", i, rname))
+			types = append(types, rname)
+		}
+	}
+	if len(c) == 0 {
+		c = append(c, "void")
+	}
+	cr, rr := p.valueType(sig.Result)
+	return valueDecl{strings.Join(c, ", "), strings.Join(r, ", "), strings.Join(types, ", "), cr, rr}
+}
+
+func (p libraryPolicy) valueBindings(header, rust *strings.Builder) {
+	if p.Values == nil {
+		return
+	}
+	var names []string
+	for n := range p.Values.Types {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	assertion := "PEL_" + strings.ToUpper(p.Name) + "_LAYOUT"
+	header.WriteString("#if !defined(__BYTE_ORDER__) || __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__\n#error Pel values require little endian\n#endif\n")
+	fmt.Fprintf(header, "#ifdef __cplusplus\n#define %s static_assert\n#else\n#define %s _Static_assert\n#endif\n", assertion, assertion)
+	fmt.Fprintf(header, "%s(sizeof(size_t) == 8, \"Pel word size\");\n", assertion)
+	rust.WriteString("#[cfg(not(all(target_pointer_width = \"64\", target_endian = \"little\")))]\ncompile_error!(\"Pel values require 64-bit little endian\");\n")
+	for _, name := range names {
+		cn, rn := p.valueType(name)
+		shape := p.Values.shape(name)
+		rust.WriteString("#[derive(Clone, Copy)]\n")
+		aggregateBinding(header, rust, cn, rn, assertion, shape.size, 1, shape.fields)
+		fmt.Fprintf(header, "#ifdef __cplusplus\n%s(alignof(%s) == %d, \"Pel alignment\");\n#else\n%s(_Alignof(%s) == %d, \"Pel alignment\");\n#endif\n", assertion, cn, shape.align, assertion, cn, shape.align)
+		fmt.Fprintf(rust, "const _: () = assert!(::core::mem::align_of::<%s>() == %d);\n", rn, shape.align)
+	}
+	fmt.Fprintf(header, "#undef %s\n", assertion)
+}
+
+func (p libraryPolicy) callbackBindings(header, rust *strings.Builder) {
+	if p.Values == nil {
+		return
+	}
+	var names []string
+	for name := range p.Values.Callbacks {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		entries := p.Values.Callbacks[name]
+		d := p.valueDeclaration(entries[0])
+		cn := "Pel_" + p.Name + "_Callback_" + name
+		rn := "PelCallback" + name
+		fmt.Fprintf(header, "typedef %s (*%s)(%s);\nstatic inline %s %s_get(size_t index) {\n    switch (index) {\n", d.cReturn, cn, d.cArgs, cn, cn)
+		fmt.Fprintf(rust, "pub type %s = unsafe extern \"C\" fn(%s) -> %s;\npub struct PelTable%s;\nimpl PelTable%s {\n    pub fn get(index: usize) -> ::core::option::Option<%s> {\n        match index {\n", rn, d.rustTypes, d.rustReturn, name, name, rn)
+		for i, target := range entries {
+			fmt.Fprintf(header, "        case %d: return %s_%s;\n", i, p.Name, target)
+			fmt.Fprintf(rust, "            %d => ::core::option::Option::Some(%s_%s),\n", i, p.Name, target)
+		}
+		fmt.Fprintf(header, "        default: return (%s)0;\n    }\n}\n", cn)
+		rust.WriteString("            _ => ::core::option::Option::None,\n        }\n    }\n}\n")
+	}
 }

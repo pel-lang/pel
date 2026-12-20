@@ -1,0 +1,10 @@
+pub fn put_at<T>(data: &mut [T], index: usize, x: T, reason: usize) -> (r: Result<T, usize>)
+    ensures
+        index < data.len() ==> r.is_ok() && r.value() == old(data)[index] && data == old(data).put(index, x),
+        index >= data.len() ==> !r.is_ok() && r.error() == reason && data == old(data)
+{
+    if index >= data.len() { return Err(reason); }
+    let previous = data[index];
+    data[index] = x;
+    return Ok(previous);
+}

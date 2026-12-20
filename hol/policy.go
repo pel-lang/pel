@@ -19,6 +19,7 @@ const stateFormat = "pel-linux-arm64-serve-state-1"
 const fileFormat = "pel-linux-arm64-file-1"
 const atomicFormat = "pel-arm64-lse-atomic-1"
 const regionFormat = "pel-linux-arm64-region-1"
+const wordRegionFormat = "pel-linux-arm64-region64-1"
 const streamFormat = "pel-linux-arm64-stream-1"
 const functionFormat = "pel-arm64-function-1"
 const portableFormat = "pel-arm64-x86_64-function-1"
@@ -364,13 +365,25 @@ func checkedPolicy(image []byte, output string, axioms map[string]bool, requeste
 			len(requested.x86) == 0 && !requested.function && !requested.file && !requested.stream && !requested.serve,
 			"incompatible region claims")
 		format, machine, entry = regionFormat, "region", "region_machine_code"
-		need(parameters.approval(result) == "ARM64 function (&mut [u8], usize, usize, usize) -> usize", "unexpected region callback")
-		need(len(image) > 276 && len(image)%4 == 0 && natural(definition("region_size")) == uint64(len(image)) &&
-			natural(definition("program_size")) == uint64(len(image)-276), "unexpected Linux region size")
+		signature := parameters.approval(result)
+		words := signature == "ARM64 function (&mut [u64], usize, usize, usize) -> usize"
+		need(words || signature == "ARM64 function (&mut [u8], usize, usize, usize) -> usize", "unexpected region callback")
+		prefix := 276
+		if words {
+			format = wordRegionFormat
+			prefix += 8
+			modelNames = append(modelNames, "region_words", "region_words_post", "region_word_bounds")
+			claims = append(claims, "region_word_loaded", "region_word_adapter", "region_word_gate")
+		}
+		need(len(image) > prefix && len(image)%4 == 0 && natural(definition("region_size")) == uint64(len(image)) &&
+			natural(definition("program_size")) == uint64(len(image)-prefix), "unexpected Linux region size")
 		need(bytes.Equal(byteList("region_machine"), image) && bytes.Equal(byteList("region_stub"), image[:156]) &&
-			bytes.Equal(byteList("vm_machine"), image[156:276]) && bytes.Equal(byteList("program_machine"), image[276:]),
+			bytes.Equal(byteList("vm_machine"), image[156:276]) && bytes.Equal(byteList("program_machine"), image[prefix:]),
 			"region entry, allocator or callback differs from proved machine code")
-		need(thaw(theorem(entry))[0] == regionEntry(stack), "unexpected region entry point or callback")
+		if words {
+			need(bytes.Equal(byteList("region_word_stub"), image[276:prefix]), "word region adapter differs from proved machine code")
+		}
+		need(thaw(theorem(entry))[0] == regionEntry(stack, words), "unexpected region entry point or callback")
 		modelNames = append(modelNames, "vm_step", "vm_live", "vm_ends", "vm_post", "region_owner", "region_post", "region_limit")
 		claims = append(claims, "vm_machine_code", "region_made", "region_sized", "region_requires", "region_result", entry)
 	} else if buffer {

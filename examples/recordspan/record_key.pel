@@ -1,0 +1,7 @@
+pub fn record_key<T>(s: &[u8], i: usize) -> (r: usize)
+    requires s.len() % T::size() == 0, i * T::size() + T::size() <= s.len()
+    ensures r == T::read(s, i * T::size(), key)
+{
+    let rows = T::view(&s[0..s.len()]);
+    return T::get(rows, i, key);
+}

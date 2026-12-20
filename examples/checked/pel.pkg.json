@@ -1,0 +1,9 @@
+{
+  "name": "checked",
+  "version": "1.0.0",
+  "files": [
+    "copy_at.pel",
+    "get_at.pel",
+    "put_at.pel"
+  ]
+}

@@ -1,0 +1,11 @@
+pub fn enqueue64(tags: &mut [u64], data: &mut [u64], value: usize) -> (r: usize)
+    requires 0 < tags.len(), tags.len() <= data.len()
+    ensures
+        chosen_run(old(tags), 1, r),
+        r == 0 ==> tags == old(tags) && data == old(data),
+        r != 0 ==> r < tags.len() && old(tags)[r] == 0 && tags[0] == old(tags)[0] + 1 &&
+            tags[r] == tags[0] && data == old(data).put(r, value),
+        forall j in 1..tags.len(): j != r ==> tags[j] == old(tags)[j]
+{
+    return cell_enqueue::<u64>(tags, data, value as u64);
+}

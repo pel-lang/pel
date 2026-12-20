@@ -1,0 +1,54 @@
+pub fn text_join(v: &mut [u64], tags: &mut [u64], data: &mut [u8], src: &[u8]) -> (r: usize)
+    requires
+        v.len() == 4, tags.len() >= 1, tags.len() <= data.len(),
+        v[3] <= v[1], v[3] + src.len() <= 18446744073709551615
+    ensures
+        joined(old(tags), old(v), old(data), src, r),
+        r != 0 ==> utf8(data[r..r + old(v)[3] + src.len()]),
+        r == 0 ==> tags == old(tags) && v == old(v) && data == old(data),
+        r != 0 ==> v[0] == r && v[3] == old(v)[3] + src.len() && v[3] <= v[1] && r + v[1] <= tags.len(),
+        old(v)[3] + src.len() <= old(v)[1] ==> tags == old(tags) && v[1] == old(v)[1] && v[2] == old(v)[2],
+        r != 0 && old(v)[3] + src.len() > old(v)[1] ==>
+            v[1] == old(v)[3] + src.len() && tags[0] == old(tags)[0] + 1 && v[2] == tags[0],
+        forall j in 1..tags.len(): r != 0 && r <= j && j < r + v[1] && old(v)[3] + src.len() > old(v)[1] ==>
+            old(tags)[j] == 0 || (old(v)[0] <= j && j < old(v)[0] + old(v)[1]),
+        forall j in 0..old(v)[3] + src.len(): r != 0 && old(v)[3] + src.len() > old(v)[1] ==> tags[r + j] == old(tags)[0] + 1,
+        forall j in 0..old(v)[1]: r != 0 && old(v)[3] + src.len() > old(v)[1] &&
+            (old(v)[0] + j < r || old(v)[0] + j >= r + v[1]) ==> tags[old(v)[0] + j] == 0,
+        forall j in 1..tags.len(): (j < r || j >= r + v[1]) &&
+            (j < old(v)[0] || j >= old(v)[0] + old(v)[1]) ==> tags[j] == old(tags)[j],
+        forall j in 0..old(v)[3]: r != 0 ==> data[r + j] == old(data)[old(v)[0] + j],
+        forall j in 0..src.len(): r != 0 ==> data[r + old(v)[3] + j] == src[j],
+        forall j in 0..data.len(): j < r || j >= r + old(v)[3] + src.len() ==> data[j] == old(data)[j]
+{
+    let p = v[0];
+    let size = v[1];
+    let live = inspect(tags, p, size, v[2]);
+    if live == 0 {
+        joined(tags, v, data, src, 0);
+        return 0;
+    }
+    assert live == 1;
+    assert current(tags, p, size, v[2]);
+    let before = text_validated(data, p, v[3]);
+    if before == 0 {
+        joined(tags, v, data, src, 0);
+        return 0;
+    }
+    assert utf8(data[p..p + v[3]]);
+    let ok = valid(src);
+    if !ok {
+        joined(tags, v, data, src, 0);
+        return 0;
+    }
+    let q = vec_extend::<u8>(v, tags, data, src);
+    joined(old(tags), old(v), old(data), src, q);
+    assert joined(old(tags), old(v), old(data), src, q);
+    if q == 0 {
+        return 0;
+    }
+    assert p + old(v)[3] <= data.len();
+    assert q + old(v)[3] + src.len() <= data.len();
+    append_utf8(old(data), data, src, p, q, old(v)[3]);
+    return q;
+}

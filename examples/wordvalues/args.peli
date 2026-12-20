@@ -1,0 +1,2 @@
+struct Window { start: usize, limit: usize }
+struct Reply { value: u32, status: u32 }

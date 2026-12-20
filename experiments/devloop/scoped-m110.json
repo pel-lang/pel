@@ -1,0 +1,491 @@
+{
+  "commands": [
+    {
+      "name": "build scoped",
+      "phase": "scoped",
+      "seconds": 21.319,
+      "status": 0
+    },
+    {
+      "name": "cc",
+      "phase": "scoped",
+      "seconds": 0.067,
+      "status": 0
+    },
+    {
+      "name": "native",
+      "phase": "scoped",
+      "seconds": 0.343,
+      "status": 0
+    },
+    {
+      "name": "rustc",
+      "phase": "scoped",
+      "seconds": 0.127,
+      "status": 0
+    },
+    {
+      "name": "rust",
+      "phase": "scoped",
+      "seconds": 0.402,
+      "status": 0
+    },
+    {
+      "name": "rustc",
+      "phase": "scoped",
+      "seconds": 0.021,
+      "status": 0
+    },
+    {
+      "name": "cc",
+      "phase": "scoped",
+      "seconds": 0.037,
+      "status": 0
+    },
+    {
+      "name": "rust-lld",
+      "phase": "scoped",
+      "seconds": 0.014,
+      "status": 0
+    },
+    {
+      "name": "rustc",
+      "phase": "scoped",
+      "seconds": 0.113,
+      "status": 0
+    },
+    {
+      "name": "replay",
+      "phase": "scoped",
+      "seconds": 2.232,
+      "status": 0
+    },
+    {
+      "name": "python3",
+      "phase": "scoped",
+      "seconds": 0.07,
+      "status": 0
+    },
+    {
+      "name": "python3",
+      "phase": "scoped",
+      "seconds": 0.346,
+      "status": 0
+    },
+    {
+      "name": "replay scoped functions",
+      "phase": "scoped",
+      "seconds": 14.732,
+      "status": 0
+    },
+    {
+      "name": "scoped source twice",
+      "phase": "scoped",
+      "rejection": "scheduled for release",
+      "seconds": 0.011,
+      "status": 1
+    },
+    {
+      "name": "scoped source manual",
+      "phase": "scoped",
+      "rejection": "scheduled for release",
+      "seconds": 0.006,
+      "status": 1
+    },
+    {
+      "name": "scoped source transfer",
+      "phase": "scoped",
+      "rejection": "scheduled for release",
+      "seconds": 0.006,
+      "status": 1
+    },
+    {
+      "name": "scoped source moved",
+      "phase": "scoped",
+      "rejection": "was moved",
+      "seconds": 0.005,
+      "status": 1
+    },
+    {
+      "name": "scoped source freed",
+      "phase": "scoped",
+      "rejection": "was freed",
+      "seconds": 0.006,
+      "status": 1
+    },
+    {
+      "name": "scoped source unknown",
+      "phase": "scoped",
+      "rejection": "not an allocation of a",
+      "seconds": 0.006,
+      "status": 1
+    },
+    {
+      "name": "scoped source branch",
+      "phase": "scoped",
+      "rejection": "inconsistent",
+      "seconds": 0.006,
+      "status": 1
+    },
+    {
+      "name": "scoped source order",
+      "phase": "scoped",
+      "rejection": "free the last allocation",
+      "seconds": 0.006,
+      "status": 1
+    },
+    {
+      "name": "scoped source loop",
+      "phase": "scoped",
+      "rejection": "preserve ownership",
+      "seconds": 0.006,
+      "status": 1
+    },
+    {
+      "name": "scoped source capture",
+      "phase": "scoped",
+      "rejection": "reserved",
+      "seconds": 0.005,
+      "status": 1
+    },
+    {
+      "name": "scoped source escape",
+      "phase": "scoped",
+      "rejection": "scheduled for release",
+      "seconds": 0.006,
+      "status": 1
+    },
+    {
+      "name": "scoped write_pointer",
+      "phase": "scoped",
+      "rejection": "buffer_machine differs from ",
+      "seconds": 11.22,
+      "status": 1
+    },
+    {
+      "name": "scoped write_capacity",
+      "phase": "scoped",
+      "rejection": "buffer_machine differs from ",
+      "seconds": 13.145,
+      "status": 1
+    },
+    {
+      "name": "scoped skip_length",
+      "phase": "scoped",
+      "rejection": "buffer_machine differs from ",
+      "seconds": 14.332,
+      "status": 1
+    },
+    {
+      "name": "scoped swap_loads",
+      "phase": "scoped",
+      "rejection": "buffer_machine differs from ",
+      "seconds": 16.332,
+      "status": 1
+    }
+  ],
+  "linux": [
+    "view-host",
+    "view-host-rust",
+    "field-views-host",
+    "field-views-host-rust",
+    "outcome-host",
+    "outcome-host-rust",
+    "scoped-host",
+    "scoped-host-rust"
+  ],
+  "linux_receivers": [
+    {
+      "exports": 6,
+      "images": [
+        "a8a65da250308204378c41a4946278a21ad4c18f8dcbc3db82aa3dddfaa51978",
+        "c3a6bc651b4609d91423d35f17752c86d2f7b7c4f62ee46def6e18ab61293519",
+        "609c7d46501e6fb35bb226e278e6a8cd6102dd23e05a1b2411975ed7047a7c94",
+        "be1422125808738a7044c71f52884968bb7eb2a5b2b45df0e6a4df3c151b8a29"
+      ],
+      "linked": 4,
+      "name": "views",
+      "phase": "views",
+      "policy_sha256": "960f3f8346b417982423e12f1c3fad9b71453cac518a5e411b1deb54213b5770"
+    },
+    {
+      "exports": 4,
+      "images": [
+        "051b54cb4c05fbd7bcce3f28e06571d4ab0fea9b6a4882cf9ecef45649015bf0",
+        "b22f375dbdf1d3d9880ccd01138149322250a990306a68fd23b0553681d5d575",
+        "c9d1a88cccfaa313e431dd59e2137cb28d0ad0f31fe68cc44aa56bf7c77f45c3",
+        "4f38b03930e2c362d321637a7ebb05a76df4c73e27e933b8520f29c6f339911a"
+      ],
+      "linked": 4,
+      "name": "fieldviews",
+      "phase": "fieldviews",
+      "policy_sha256": "1fa0ba7261ea4b1bce69351285a387c96efcf4c1912a78d11584a78d34b5e9dc"
+    },
+    {
+      "exports": 3,
+      "images": [
+        "cf6bd75e80d2de6e359abe32aef5d8527bf4498def40018d76804f29f1f210e1",
+        "08cefef07470b679bddc67e0d4f752085f9cc20c06aa69a1f8d672f8c80c395c",
+        "9e566c988c52a6a18806f6d7858e5d3f2fdab425bd679bec4282c632ed0b7043",
+        "bbfe17402c5bf02404a1c68ab307499c16ac244d75f6d4c9e6314c89f987478f"
+      ],
+      "linked": 4,
+      "name": "outcomes",
+      "phase": "outcomes",
+      "policy_sha256": "d0f152f106022973c2ec088bce9341c86e1badc80b37576bb4bfe2c3e7c46218"
+    },
+    {
+      "exports": 4,
+      "images": [
+        "cf05b2f519b53075c4864e055487e6ae51c8cf6424b398454134a45a5b50c5ce",
+        "b6dab113505df20209e6a74ddaed3b3bf5873a03d4236ad01e2255124c721662",
+        "1c650492fa5ef1f46b40a55ea6492f51796e56c6cfeb3d98e22ff62d3da75344",
+        "64c122ff4ebb5e38c40546f95701954f1a502a6e68a890164aa91c9205af1adf"
+      ],
+      "linked": 4,
+      "name": "scoped",
+      "phase": "scoped",
+      "policy_sha256": "c8b64ed85edecad67836c9edafa46be254d545b59714116d8e12c926e80a85ab"
+    }
+  ],
+  "receiver_log": "PEL LINUX CHECKED /libraries-0 4\nPEL LINUX CHECKED /libraries-1 4\nPEL LINUX CHECKED /libraries-2 4\nPEL LINUX CHECKED /libraries-3 4\nPEL LINUX LIBRARIES 4\nPEL LINUX PASS 8",
+  "scoped": {
+    "elapsed_seconds": 94.954,
+    "images": {
+      "original": "e50302aae40301aa610080d2020080d2027862f8430080d2037863f8ff8301d1f30300f9fd0700f9fe0b00f97d050010070080d2080080d20b0080d21f010bebea179f9aff0004ebeb279f9a4a010b8b4b0080d25f010beb210300542a0080d209786af84a0080d20a786af84a0109cb2b0080d25f010bebe3010054330500912a0080d213782af8ff0005eba10000542a0080d209782af8280080d2050000146b0209cbe7000b8b2a0080d209782af802000014280080d2e0ffff17e60307aae00306aaf30340f9fd0740f9fe0b40f9ff830191c0035fd6",
+      "rejected": {
+        "skip_length": "e7880cc30fa4c3b5dc4bf819ba2f08c3ca4ae80339179842f6669d3b93ec238c",
+        "swap_loads": "232a424ea89b318ba268ef23ef6e63b66f3c3edfd4a112b0f2ba8946ec4f44be",
+        "write_capacity": "d89f799df023ada2f951df06dbe1361fd7b8ebbe8696be4fa41c31e9572accf0",
+        "write_pointer": "3f519a4b28c0621e8e0b121b258c1de0e674bb19f032c05fa90152fb0493ea07"
+      }
+    },
+    "invalid": {
+      "branch": "inconsistent",
+      "capture": "reserved",
+      "escape": "scheduled for release",
+      "freed": "was freed",
+      "loop": "preserve ownership",
+      "manual": "scheduled for release",
+      "moved": "was moved",
+      "order": "free the last allocation",
+      "transfer": "scheduled for release",
+      "twice": "scheduled for release",
+      "unknown": "not an allocation of a"
+    },
+    "package": {
+      "append.pel": "c14090e3357077aede02ff988727ac5d9e04ea937df0c8be36ccdcf71d26487f",
+      "pel.pkg.json": "72f3c66c494995fe3c5c227568cbf73334030db1cadad0cebebf91c5afb7a4d8",
+      "put_or_append.pel": "35659db7fdeb236934f08def2cd971443c899428eddacf5f0a291f54449a7573",
+      "update.pel": "ccd2e335628be28b8e427acad52cfd98c6f706125126d13b31c3b5e6a1c86f23"
+    },
+    "verified": {
+      "code": {
+        "scoped_dispatch": "56e9be15b91033ac94bea5e2f93421e7e1c56e74e56dab35369dd788804a0f06",
+        "scoped_pair": "a4d4958349220245cb43f06d6d6be14b92695648ad7d955c320e38c3d834b0a9",
+        "scoped_peek64": "203e64155b9636195ae0f6ff7dbc62b4c70d1fceb742d3ce358c9a1be8d18636",
+        "scoped_repeat": "7ac1973e791c8b35d9577082d5307ea4fc112bd70c834991ec28132fbee8da27"
+      },
+      "exports": {
+        "scoped_dispatch": {
+          "checked_theorems": [
+            "buffer_bytes",
+            "buffer_compiled",
+            "buffer_fine",
+            "buffer_installed",
+            "buffer_keeps",
+            "buffer_machine_code",
+            "buffer_made",
+            "buffer_sized",
+            "buffer_step",
+            "pel_main_unique",
+            "pel_main_unique_pel__field_0_0_storage",
+            "pel_main_unique_pel__record_3_0_10_PelArenaU8_b_7_storage",
+            "program_machine_code",
+            "program_sized"
+          ],
+          "function_sha256": "56e9be15b91033ac94bea5e2f93421e7e1c56e74e56dab35369dd788804a0f06",
+          "inference_steps": 2487503,
+          "policy_sha256": "d98f644108fb436770d3bec0fb85300d63030eefcc61296084d2ccfaf780307e",
+          "proofs": 34,
+          "shared_model_proofs": 0,
+          "stack_bytes": 208,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        },
+        "scoped_pair": {
+          "checked_theorems": [
+            "buffer_bytes",
+            "buffer_compiled",
+            "buffer_fine",
+            "buffer_installed",
+            "buffer_keeps",
+            "buffer_machine_code",
+            "buffer_made",
+            "buffer_sized",
+            "buffer_step",
+            "pel_main_unique",
+            "pel_main_unique_pel__field_0_0_storage",
+            "pel_main_unique_pel__record_3_0_10_PelArenaU8_b_7_storage",
+            "program_machine_code",
+            "program_sized"
+          ],
+          "function_sha256": "a4d4958349220245cb43f06d6d6be14b92695648ad7d955c320e38c3d834b0a9",
+          "inference_steps": 2321466,
+          "policy_sha256": "ce64498b4053a66aa6724859b26a272d717f1aff7d3d71c6e1622d488bf203c7",
+          "proofs": 29,
+          "shared_model_proofs": 22,
+          "stack_bytes": 96,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        },
+        "scoped_peek64": {
+          "checked_theorems": [
+            "buffer_bytes",
+            "buffer_compiled",
+            "buffer_fine",
+            "buffer_installed",
+            "buffer_keeps",
+            "buffer_machine_code",
+            "buffer_made",
+            "buffer_sized",
+            "buffer_step",
+            "pel_main_unique",
+            "pel_main_unique_pel__field_0_0_storage",
+            "pel_main_unique_pel__record_3_0_11_PelArenaU64_w_7_storage",
+            "program_machine_code",
+            "program_sized"
+          ],
+          "function_sha256": "203e64155b9636195ae0f6ff7dbc62b4c70d1fceb742d3ce358c9a1be8d18636",
+          "inference_steps": 2300169,
+          "policy_sha256": "7fc9cc3aa923a1aca34fa779644dabf15593762a85c7c62a620272de8d155c85",
+          "proofs": 29,
+          "shared_model_proofs": 22,
+          "stack_bytes": 0,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        },
+        "scoped_repeat": {
+          "checked_theorems": [
+            "buffer_bytes",
+            "buffer_compiled",
+            "buffer_fine",
+            "buffer_installed",
+            "buffer_keeps",
+            "buffer_machine_code",
+            "buffer_made",
+            "buffer_sized",
+            "buffer_step",
+            "pel_main_unique",
+            "pel_main_unique_pel__field_0_0_storage",
+            "pel_main_unique_pel__record_3_0_10_PelArenaU8_b_7_storage",
+            "program_machine_code",
+            "program_sized"
+          ],
+          "function_sha256": "7ac1973e791c8b35d9577082d5307ea4fc112bd70c834991ec28132fbee8da27",
+          "inference_steps": 2361180,
+          "policy_sha256": "dbb5558acdcc6496104e7f53ab44195759ee4c1bb0cd7737edb7fb7ada2dee45",
+          "proofs": 29,
+          "shared_model_proofs": 22,
+          "stack_bytes": 96,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        }
+      },
+      "functions": {
+        "scoped_dispatch": {
+          "bodies": {
+            "main_body": 4796377,
+            "update__pel_u8_body": 761842
+          },
+          "bytes": 616,
+          "proofs": {
+            "main_body": "615c1375c5732f6e1ceae1bc5a174dac964dde6e972bb4eb982d840538dd6859",
+            "main_code": "b215d936b59b00d111985ef850f2a5f32d6a5f40e125d85f0497991a67ee6cd7",
+            "main_face": "f0b0e3dbd48a49e5f26f632d5dc524949acbc6a470f0188601bea57b5b54ca04",
+            "main_facts": "27452733c60d9d1dedd8767659f608d56e1552665552028d0bb1287b609812c9",
+            "main_ranges": "a1a99a515e8263ce9ad4577a012d1068ddc954967eb1cb4b16c402d048d58493",
+            "main_shape": "c2cad91461135bbde28777af3baea59ed959d9ab8af9307e59f65c34d7992302",
+            "program": "05ff2afc37ca6a8c104a7e9e8a1e10980bb8327dcc67290f8be28c0bd34b4f81",
+            "update__pel_u8_body": "f767533e923a577bc44ed738e9e43c6a0f92d608260ffd3467d24741db2bcdf4",
+            "update__pel_u8_code": "8941bd85f22b863256420c99e70b6a7ae7f4894cd3a43c6cd658493e364b65d8",
+            "update__pel_u8_face": "f05300d3ce6d2135d269f030f95123e89f36659632d5a0270eb2a6e520845a6c",
+            "update__pel_u8_facts": "a7e78313f7efd670c1a06b60e3bc862f66204c0399edc8ee3284e32215d6982a",
+            "update__pel_u8_shape": "4fc38ed7a8c2b25205fcec677b388faaa3146a2b562b9082bbd4325101fd1709",
+            "vocab_digits": "57fe1cbe1a0213461fe1a8dca152d08fb1a5ec08d04a0ba7d3a800e93d131a27"
+          }
+        },
+        "scoped_pair": {
+          "bodies": {
+            "main_body": 1438443
+          },
+          "bytes": 212,
+          "proofs": {
+            "main_body": "4f640c5eb83c50c9e23fc253ece3424037282d59d5de1b92a75f96fa1807b12f",
+            "main_code": "ae589059c6e35697737f6778d9d1676ae26d00f90e160b73ade013cd70159a5f",
+            "main_face": "abe112f19ed9a33cc4b9e5c860ff037cbaa31199fe80186ba9995e84991d6c39",
+            "main_facts": "657a3eb35a70d2062fe08dac61b3b5a30e8aaad5a2033c9e85bddef5eb66039f",
+            "main_shape": "b92ff720505b19d91945b5e19f0b9736781feac6de851e583509f0d4f6fc17eb",
+            "program": "5423f772586cde926b006cf53e2b69d8d0c66b4cf8f2214b33eba96796727501",
+            "vocab_digits": "57fe1cbe1a0213461fe1a8dca152d08fb1a5ec08d04a0ba7d3a800e93d131a27"
+          }
+        },
+        "scoped_peek64": {
+          "bodies": {
+            "main_body": 849670
+          },
+          "bytes": 176,
+          "proofs": {
+            "main_body": "334972c8782b6bbb017f5b3ed18c0fd40f2d0e649edd6b1127043bb36fc9b9a6",
+            "main_code": "af90148a44a412369c5270f41294e5a758c06db6a14e1eb86fa96d6d6a45c753",
+            "main_face": "310d84d7599f66ae4e7409a8da4a6c9258d8dac7daabe3ddf4513411a4506c97",
+            "main_facts": "872771edb0fe2426a916db47197733b9cfd4917c3623f7e159cb06ec02970bdd",
+            "main_shape": "3e7fbbc0e03024179580c898a2cb80ce274d31cd5d8aeff5a3290f7207665ee9",
+            "program": "4a07ec19335abd0f437d9889f323a20027962a5c7a43333a756671ea4bcbb571",
+            "vocab_digits": "57fe1cbe1a0213461fe1a8dca152d08fb1a5ec08d04a0ba7d3a800e93d131a27"
+          }
+        },
+        "scoped_repeat": {
+          "bodies": {
+            "main_body": 2646793
+          },
+          "bytes": 216,
+          "proofs": {
+            "main_body": "432f7b0413ae240edd019bfc0ae0d0ebad6d198175e09fa7d7ac18e220fdf9d8",
+            "main_code": "04ebbd39cad5c2e81d329393d05abbf62ea7eefba85bb5cf8c34ced680aeca9b",
+            "main_face": "b25b529ebbeda6256d6759235ad09939c74dac923c7f15e7dcfe9182fdb92d6f",
+            "main_facts": "9cfdba8ccf3e71486fd593e924dc8f0a1d5e20a9ef35518b9f5d19daa91d56cb",
+            "main_shape": "c2cad91461135bbde28777af3baea59ed959d9ab8af9307e59f65c34d7992302",
+            "program": "03323c2fdbfa1102214a94a9889d9a486e57704c2ee49acb4e00d3a4f9c8e1a6",
+            "vocab_digits": "57fe1cbe1a0213461fe1a8dca152d08fb1a5ec08d04a0ba7d3a800e93d131a27"
+          }
+        }
+      },
+      "independent": "checked: 56 traces, 2805640 inferences, 91280225 bytes by check.go; 56 traces, 2805640 inferences, 91280225 bytes by check.py; unchecked: 0",
+      "linked": [
+        {
+          "platform": "macos-arm64",
+          "sha256": "cf05b2f519b53075c4864e055487e6ae51c8cf6424b398454134a45a5b50c5ce"
+        },
+        {
+          "platform": "macos-arm64",
+          "sha256": "b6dab113505df20209e6a74ddaed3b3bf5873a03d4236ad01e2255124c721662"
+        },
+        {
+          "platform": "linux-arm64",
+          "sha256": "1c650492fa5ef1f46b40a55ea6492f51796e56c6cfeb3d98e22ff62d3da75344"
+        },
+        {
+          "platform": "linux-arm64",
+          "sha256": "64c122ff4ebb5e38c40546f95701954f1a502a6e68a890164aa91c9205af1adf"
+        }
+      ],
+      "policy_sha256": "c8b64ed85edecad67836c9edafa46be254d545b59714116d8e12c926e80a85ab",
+      "proof_sets": {
+        "go": "42413f4eecb87299c06e15215d4d54df41270904030008d816b4761171087a36",
+        "py": "42413f4eecb87299c06e15215d4d54df41270904030008d816b4761171087a36"
+      },
+      "translations": 956
+    }
+  }
+}

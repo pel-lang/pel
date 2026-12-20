@@ -1,0 +1,22 @@
+pub fn try_claim(tags: &mut [u64], count: usize) -> (r: Result<usize, usize>)
+    requires bounded_tags(tags)
+    ensures
+        bounded_tags(tags),
+        chosen_run(old(tags), count, r.value()),
+        chosen_run(old(tags), count, 0) ==> !r.is_ok() && r.error() == 18446744073709551615 && tags == old(tags),
+        !chosen_run(old(tags), count, 0) ==> r.is_ok(),
+        r.is_ok() ==> current(tags, r.value(), count, tags[0]),
+        r.is_ok() ==> count > 0 && r.value() + count <= tags.len() && tags[0] == old(tags)[0] + 1,
+        forall j in 1..tags.len(): r.is_ok() && r.value() <= j && j < r.value() + count ==> old(tags)[j] == 0,
+        forall j in 0..count: r.is_ok() ==> tags[r.value() + j] == old(tags)[0] + 1,
+        forall j in 1..tags.len(): j < r.value() || j >= r.value() + count ==> tags[j] == old(tags)[j]
+{
+    bounded_tags(tags);
+    let p = claim(tags, count);
+    out_of_space(old(tags), count, p);
+    if p == 0 { return Err(18446744073709551615); }
+    assert changed(old(tags), tags, 0, 0, p, count);
+    issued(old(tags), tags, 0, 0, p, count);
+    remains_bounded(old(tags), tags, 0, 0, p, count);
+    return Ok(p);
+}

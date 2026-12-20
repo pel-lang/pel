@@ -1,0 +1,19 @@
+{
+  "name": "views",
+  "version": "1.0.0",
+  "dependencies": [
+    {
+      "name": "borrows",
+      "version": "1.0.0",
+      "path": "../borrows"
+    }
+  ],
+  "exports": [
+    "extract",
+    "limit",
+    "put16",
+    "replace",
+    "patch",
+    "length"
+  ]
+}

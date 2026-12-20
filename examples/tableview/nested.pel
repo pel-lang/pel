@@ -1,0 +1,8 @@
+pub fn nested(s: &[u8], at: usize) -> (r: usize)
+    requires at % 8 == 0, at + 16 <= s.len()
+    ensures r == Item_Row::read(s, at, key)
+{
+    let part = &s[at..s.len()];
+    let entries = Item_Row::view(&part[0..16]);
+    return Item_Row::get(entries, 0, key);
+}

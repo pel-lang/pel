@@ -1,0 +1,6 @@
+pub fn countitem(s: &[u8], begin: usize, end: usize) -> (r: usize)
+    requires begin <= end, end <= s.len(), begin % Item_Row::align() == 0, (end - begin) % Item_Row::size() == 0
+    ensures r == (end - begin) / Item_Row::size()
+{
+    return record_count::<Item_Row>(s, begin, end);
+}

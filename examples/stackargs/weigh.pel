@@ -1,0 +1,9 @@
+pub fn weigh(src: &[u8]) -> (r: usize)
+    requires src.len() >= 12
+    ensures r == src[0] + 2*src[1] + 3*src[2] + 4*src[3] + 5*src[4] + 6*src[5] +
+        7*src[6] + 8*src[7] + 9*src[8] + 10*src[9] + 11*src[10] + 12*src[11]
+{
+    return weighted(src[0] as usize, src[1] as usize, src[2] as usize, src[3] as usize,
+        src[4] as usize, src[5] as usize, src[6] as usize, src[7] as usize,
+        src[8] as usize, src[9] as usize, src[10] as usize, src[11] as usize);
+}

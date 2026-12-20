@@ -1,0 +1,21 @@
+{
+  "name": "cursors",
+  "version": "1.0.0",
+  "dependencies": [
+    {
+      "name": "iteration",
+      "version": "1.0.0",
+      "path": "../iteration"
+    }
+  ],
+  "exports": [
+    "drain64",
+    "drain8",
+    "index64",
+    "index8",
+    "overwrite64",
+    "overwrite8",
+    "position64",
+    "position8"
+  ]
+}

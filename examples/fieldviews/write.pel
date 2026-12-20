@@ -1,0 +1,16 @@
+struct Buffer { data: own [u8] }
+
+pub fn write(x: &mut Buffer, at: usize, value: usize) -> (r: usize)
+    requires at < x.data.len(), value < 256
+    ensures
+        r == old(x.data).seq()[at],
+        x.data.len() == old(x.data).len(),
+        x.data.seq() == old(x.data).seq().put(at, value),
+        x.data.keeps_spare()
+{
+    let bytes = &mut x.data[0..x.data.len()];
+    let dst = target(bytes, at, 1);
+    let previous = dst[0];
+    dst[0] = value as u8;
+    return previous as usize;
+}

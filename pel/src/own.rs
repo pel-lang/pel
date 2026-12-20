@@ -4,7 +4,7 @@ pub(super) fn internal(name: &str) -> bool {
     let Some(rest) = name.strip_prefix("pel__") else { return false };
     matches!(rest, "entry_cursor" | "outside") ||
         rest.split_once('_').is_some_and(|(kind, _)| matches!(kind,
-            "own" | "len" | "new" | "give" | "made" | "cap" | "used" | "allocated" | "lend" | "move" | "make" | "receive"))
+            "own" | "len" | "new" | "give" | "made" | "cap" | "used" | "allocated" | "lend" | "move" | "make" | "receive" | "outcome" | "arguments" | "cleanup"))
 }
 
 pub(super) fn store(b: &str) -> String {
@@ -210,7 +210,7 @@ fn mentions(e: &Expr, v: &str) -> bool {
     seen.iter().any(|x| x == v)
 }
 
-fn same_index(a: &Expr, b: &Expr) -> bool {
+pub(super) fn same_index(a: &Expr, b: &Expr) -> bool {
     use ExprKind::*;
     let args = |x: &[Expr], y: &[Expr]| x.len() == y.len() && x.iter().zip(y).all(|(u, v)| same_index(u, v));
     match (&a.kind, &b.kind) {
@@ -484,4 +484,49 @@ pub(super) fn expand(declared: Declared, sig: Signature) -> Res<Option<Owned>> {
     sig.ensures.push(bin(line, "<=", var(line, &result), len(line, &store(b))));
     sig.free.push((store(b), Some(var(line, &result))));
     Ok(Some(if taken { Owned::Taken(b.into()) } else { Owned::Borrowed(b.into()) }))
+}
+
+pub(crate) const STATUS: &str = "pel__outcome_status";
+
+pub(crate) const VALUE_STATUS: &str = "pel__outcome_payload";
+
+pub(super) fn outcome(line: u32, result: &str, status: &str, params: &mut Vec<(String, Type)>, requires: &mut Vec<Expr>, ensures: &mut Vec<Expr>) -> Res<()> {
+    let number = |n| Expr { line, kind: ExprKind::Num(n) };
+    let word = |i| Expr { line, kind: ExprKind::Index(Box::new(var(line, status)), Box::new(number(i))) };
+    let ok = || bin(line, "==", word(0), number(0));
+    for fact in &mut *ensures {
+        *fact = map(fact, &mut |part| match &part.kind {
+            ExprKind::Call(op, args) if matches!(op.as_str(), "#success" | "#error_code" | "#payload") => {
+                if !matches!(args.as_slice(), [Expr { kind: ExprKind::Var(x), .. }] if x == result) {
+                    return Err(format!("line {line}: the outcome belongs to {result}"));
+                }
+                Ok(Some(match op.as_str() {
+                    "#success" => ok(),
+                    "#payload" => var(line, result),
+                    _ => word(1),
+                }))
+            }
+            ExprKind::Var(x) | ExprKind::Old(x) if status == VALUE_STATUS && x == result => {
+                Err(format!("line {line}: inspect {result} using is_ok(), value() or error()"))
+            }
+            _ => Ok(None),
+        })?;
+    }
+    params.push((status.into(), Type::Slice(true, "u64".into(), None)));
+    requires.push(bin(line, "==", len(line, status), number(2)));
+    ensures.push(bin(line, "<=", word(0), number(1)));
+    ensures.push(bin(line, "==>", ok(), bin(line, "==", word(1), number(0))));
+    if status == VALUE_STATUS {
+        ensures.push(bin(line, "==>", bin(line, "!=", word(0), number(0)), bin(line, "==", var(line, result), number(0))));
+    }
+    Ok(())
+}
+
+pub(crate) fn result_arg(e: &Expr, transfer: bool) -> Option<&'static str> {
+    match &e.kind {
+        ExprKind::Var(x) if x == STATUS && !transfer => Some(VALUE_STATUS),
+        ExprKind::Var(x) if x == STATUS || x.starts_with("pel__outcome_slot_") => Some(STATUS),
+        ExprKind::Var(x) if x == VALUE_STATUS || x.starts_with("pel__outcome_word_") => Some(VALUE_STATUS),
+        _ => None,
+    }
 }

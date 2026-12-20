@@ -1,0 +1,7 @@
+pub fn weighted(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize, i: usize, j: usize, k: usize, l: usize) -> (r: usize)
+    requires a <= 255, b <= 255, c <= 255, d <= 255, e <= 255, f <= 255,
+        g <= 255, h <= 255, i <= 255, j <= 255, k <= 255, l <= 255
+    ensures r == a + 2*b + 3*c + 4*d + 5*e + 6*f + 7*g + 8*h + 9*i + 10*j + 11*k + 12*l
+{
+    return a + 2*b + 3*c + 4*d + 5*e + 6*f + 7*g + 8*h + 9*i + 10*j + 11*k + 12*l;
+}

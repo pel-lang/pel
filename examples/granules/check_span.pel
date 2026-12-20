@@ -1,0 +1,9 @@
+pub fn check_span<T>(tags: &[u64], p: usize, count: usize, id: usize) -> (r: usize)
+    ensures
+        current(tags, p, spans(count, (64 / T::size())), id) ==> r == 1,
+        !current(tags, p, spans(count, (64 / T::size())), id) ==> r == 0,
+        r == 1 ==> p > 0 && spans(count, (64 / T::size())) > 0 && p + spans(count, (64 / T::size())) <= tags.len()
+{
+    let units = span_count::<T>(count);
+    return inspect(tags, p, units, id);
+}

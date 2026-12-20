@@ -1,4 +1,4 @@
-use crate::syntax::{Expr, ExprKind, FnDef, Item, SpecDef, Stmt, StmtKind, Type};
+use crate::syntax::{Expr, ExprKind, FnDef, Item, Passing, SpecDef, Stmt, StmtKind, Type};
 use crate::Res;
 use std::collections::HashMap;
 
@@ -8,9 +8,17 @@ type Env = HashMap<String, String>;
 thread_local! {
     static SHOWN: std::cell::RefCell<HashMap<String, String>> = std::cell::RefCell::new(HashMap::new());
     static SHAPES: std::cell::RefCell<HashMap<String, Vec<Option<String>>>> = std::cell::RefCell::new(HashMap::new());
-    static MUTS: std::cell::RefCell<HashMap<String, Vec<bool>>> = std::cell::RefCell::new(HashMap::new());
+    static MODES: std::cell::RefCell<HashMap<String, Vec<Passing>>> = std::cell::RefCell::new(HashMap::new());
     static RETURNS: std::cell::RefCell<HashMap<String, String>> = std::cell::RefCell::new(HashMap::new());
     static ARRAYS: std::cell::RefCell<HashMap<(u32, String), (String, usize)>> = std::cell::RefCell::new(HashMap::new());
+}
+
+pub(crate) fn reset() {
+    SHOWN.with_borrow_mut(HashMap::clear);
+    SHAPES.with_borrow_mut(HashMap::clear);
+    MODES.with_borrow_mut(HashMap::clear);
+    RETURNS.with_borrow_mut(HashMap::clear);
+    ARRAYS.with_borrow_mut(HashMap::clear);
 }
 
 pub fn array(line: u32, name: &str, elem: &str, n: usize) {
@@ -37,7 +45,7 @@ enum Found {
 struct Flat<'a> {
     structs: &'a Structs,
     shapes: HashMap<String, Vec<Option<String>>>,
-    muts: HashMap<String, Vec<bool>>,
+    modes: HashMap<String, Vec<Passing>>,
     memory: std::cell::RefCell<Vec<String>>,
     returns: HashMap<String, String>,
     ret: std::cell::RefCell<Option<(String, String)>>,
@@ -93,7 +101,7 @@ pub fn flatten(items: Vec<Item>, structs: &Structs) -> Res<Vec<Item>> {
     if structs.is_empty() {
         return Ok(items);
     }
-    let mut flat = Flat { structs, shapes: HashMap::new(), muts: HashMap::new(), memory: Default::default(), returns: HashMap::new(), ret: Default::default(), logic: Default::default(), alias: Default::default(), temps: Default::default() };
+    let mut flat = Flat { structs, shapes: HashMap::new(), modes: HashMap::new(), memory: Default::default(), returns: HashMap::new(), ret: Default::default(), logic: Default::default(), alias: Default::default(), temps: Default::default() };
     for item in &items {
         let Item::Fn(f) = item else { continue };
         let Some((_, Type::Name(t, _))) = &f.result else { continue };
@@ -109,10 +117,13 @@ pub fn flatten(items: Vec<Item>, structs: &Structs) -> Res<Vec<Item>> {
             _ => continue,
         };
         flat.shapes.insert(name.clone(), params.iter().map(|(_, t)| flat.named(t)).collect());
-        let muts: Vec<bool> = params.iter().map(|(_, t)| matches!(t, Type::Slice(true, ..))).collect();
-        MUTS.with(|all| all.borrow_mut().insert(name.clone(), muts));
+        let modes = params.iter().map(|(_, t)| match t {
+            Type::Slice(write, ..) => Passing::Slice(*write),
+            Type::Name(..) => Passing::Value,
+        }).collect();
+        MODES.with_borrow_mut(|all| all.insert(name.clone(), modes));
     }
-    flat.muts = MUTS.with(|all| all.borrow().clone());
+    flat.modes = MODES.with_borrow(Clone::clone);
     SHAPES.with(|all| {
         let mut all = all.borrow_mut();
         for (name, shape) in &flat.shapes {
@@ -531,7 +542,7 @@ impl Flat<'_> {
                 *n += 1;
                 out.push(Stmt { line, kind: StmtKind::Let(true, tmp.clone(), Some(want.to_string()), arg.clone()) });
                 list[i] = Expr { line: arg.line, kind: ExprKind::Var(tmp.clone()) };
-                if self.muts.get(&f).and_then(|m| m.get(i)).copied().unwrap_or(false) {
+                if self.modes.get(&f).and_then(|m| m.get(i)) == Some(&Passing::Slice(true)) {
                     after.push(Stmt { line, kind: StmtKind::Store(a.clone(), (**at).clone(), Expr { line, kind: ExprKind::Var(tmp) }) });
                 }
             }
@@ -633,6 +644,13 @@ impl Flat<'_> {
         self.alias.borrow_mut().clear();
         let mut env = Env::new();
         let mut f = f;
+        for reference in std::mem::take(&mut f.call_refs) {
+            if let Some(&mode) = self.modes.get(&reference.function).and_then(|m| m.get(reference.index)) {
+                reference.check(mode)?;
+            } else {
+                f.call_refs.push(reference);
+            }
+        }
         let mut ret = None;
         if let Some((x, t)) = &f.result {
             if let Some(s) = self.named(t) {
@@ -900,13 +918,6 @@ impl Flat<'_> {
         }
         let mut out = vec![];
         for (i, arg) in args.iter().enumerate() {
-            if let (ExprKind::Var(x), Some(want)) = (&arg.kind, self.muts.get(f).and_then(|m| m.get(i))) {
-                match crate::syntax::written_ref(arg.line, x) {
-                    Some(false) if *want => return Err(format!("line {}: {f} takes argument {} as &mut; write &mut {x}", arg.line, i + 1)),
-                    Some(true) if !*want => return Err(format!("line {}: {f} takes argument {} as &, not &mut; write &{x}", arg.line, i + 1)),
-                    _ => {}
-                }
-            }
             if let Some(want) = shape.and_then(|s| s[i].as_ref()).filter(|w| w.starts_with('[')) {
                 let ExprKind::Var(x) = &arg.kind else {
                     return Err(format!("line {}: argument {} of {f} needs a slice or an array of structs", arg.line, i + 1));

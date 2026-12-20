@@ -1,0 +1,28 @@
+spec fn planned(area: &[u64], before: nat, after: nat, count: nat, p: nat) -> bool {
+    (before > 0 && area[0] == 18446744073709551615 ==> p == 0) &&
+        (before == 0 || area[0] != 18446744073709551615 ==>
+            search_result(area[0..0 + after], before, after, count, p))
+}
+
+proof fn unique_plan(area: &[u64], before: nat, after: nat, count: nat, p: nat, q: nat)
+    requires planned(area, before, after, count, p), planned(area, before, after, count, q)
+    ensures p == q
+{
+    planned(area, before, after, count, p);
+    planned(area, before, after, count, q);
+    if before > 0 && area[0] == 18446744073709551615 {
+        assert p == 0;
+    } else {
+        unique_search(area[0..0 + after], before, after, count, p, q);
+    }
+}
+
+proof fn planned_bounds(area: &[u64], before: nat, after: nat, count: nat, p: nat)
+    requires planned(area, before, after, count, p), p != 0
+    ensures count != 0, p + count <= after,
+        forall j in p..p + count: j < before ==> area[j] == 0
+{
+    planned(area, before, after, count, p);
+    search_result(area[0..0 + after], before, after, count, p);
+    fits_run(area[0..0 + after], before, after, p, count);
+}

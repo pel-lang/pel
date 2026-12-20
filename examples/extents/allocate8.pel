@@ -1,0 +1,13 @@
+pub fn allocate8(tags: &mut [u64], count: usize) -> (r: usize)
+    requires tags.len() >= 1
+    ensures
+        chosen_run(old(tags), spans(count, 64), r),
+        r == 0 ==> tags == old(tags),
+        r != 0 ==> spans(count, 64) > 0 && r + spans(count, 64) <= tags.len() && tags[0] == old(tags)[0] + 1,
+        forall j in 1..tags.len(): r != 0 && r <= j && j < r + spans(count, 64) ==>
+            old(tags)[j] == 0,
+        forall j in 0..spans(count, 64): r != 0 ==> tags[r + j] == old(tags)[0] + 1,
+        forall j in 1..tags.len(): j < r || j >= r + spans(count, 64) ==> tags[j] == old(tags)[j]
+{
+    return acquire_span::<u8>(tags, count);
+}

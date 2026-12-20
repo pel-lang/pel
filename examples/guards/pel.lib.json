@@ -1,0 +1,20 @@
+{
+  "name": "guards",
+  "version": "1.0.0",
+  "dependencies": [
+    {
+      "name": "lease",
+      "version": "1.0.0",
+      "path": "../lease"
+    }
+  ],
+  "exports": [
+    "clear64",
+    "clear8",
+    "nested64",
+    "nested8",
+    "reserve_once",
+    "walk64",
+    "walk8"
+  ]
+}

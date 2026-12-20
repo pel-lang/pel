@@ -1,0 +1,17 @@
+pub fn writele(s: &mut [u8], w: Window, x: usize) -> (r: Reply)
+    ensures
+        x >= 65536 ==> r.status == 2 && r.value == 0 && s == old(s),
+        x < 65536 && (w.start + 2 > w.limit || w.limit > s.len()) ==>
+            r.status == 1 && r.value == 0 && s == old(s),
+        x < 65536 && w.start + 2 <= w.limit && w.limit <= s.len() ==>
+            r.status == 0 && r.value == 2 &&
+            s == old(s).put(w.start, x as u8).put(w.start + 1, (x / 256) as u8)
+{
+    if x >= 65536 { return Reply { value: 0, status: 2 }; }
+    if w.limit > s.len() { return Reply { value: 0, status: 1 }; }
+    if w.start > w.limit { return Reply { value: 0, status: 1 }; }
+    if w.limit - w.start < 2 { return Reply { value: 0, status: 1 }; }
+    s[w.start] = x as u8;
+    s[w.start + 1] = (x / 256) as u8;
+    return Reply { value: 2, status: 0 };
+}

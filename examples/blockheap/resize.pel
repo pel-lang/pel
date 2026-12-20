@@ -1,0 +1,16 @@
+pub fn resize(tags: &mut [u64], p: usize, size: usize, id: usize, count: usize) -> (r: usize)
+    requires tags.len() >= 1
+    ensures
+        renewed(old(tags), p, size, id, count, r),
+        r == 0 ==> tags == old(tags),
+        r != 0 ==> p > 0 && size > 0 && p + size <= tags.len(),
+        r != 0 ==> count > 0 && r + count <= tags.len() && tags[0] == old(tags)[0] + 1,
+        forall j in 1..tags.len(): r != 0 && r <= j && j < r + count ==>
+            old(tags)[j] == 0 || (p <= j && j < p + size),
+        forall j in 0..count: r != 0 ==> tags[r + j] == old(tags)[0] + 1,
+        forall j in 0..size: r != 0 && (p + j < r || p + j >= r + count) ==> tags[p + j] == 0,
+        forall j in 1..tags.len(): (j < r || j >= r + count) &&
+            (j < p || j >= p + size) ==> tags[j] == old(tags)[j]
+{
+    return renew(tags, p, size, id, count);
+}

@@ -1972,6 +1972,31 @@ impl Context {
                 }
                 if let Some(done) = search(&need, &have, &vars, &m, &mut 20_000) {
                     m = done;
+                } else {
+                    let mut fuel = 4000usize;
+                    let mut partial = m.clone();
+                    for premise in need.iter().take(128) {
+                        if fuel == 0 || vars.iter().all(|v| partial.get(v).is_some()) {
+                            break;
+                        }
+                        if !vars.iter().any(|v| partial.get(v).is_none() && premise.has_free(v)) {
+                            continue;
+                        }
+                        for known in have.iter().rev() {
+                            if fuel == 0 {
+                                break;
+                            }
+                            fuel -= 1;
+                            let mut more = partial.clone();
+                            if match_term(premise, known, &vars, &mut vec![], &mut more) && more.types == m.types {
+                                partial = more;
+                                break;
+                            }
+                        }
+                    }
+                    if vars.iter().all(|v| partial.get(v).is_some()) {
+                        m = partial;
+                    }
                 }
             }
             let bound = steps.iter().flatten().all(|v| m.get(v).is_some());
@@ -3095,6 +3120,7 @@ impl Context {
                 sepregs::tally("rc drive", from);
                 th
             }
+            ("slice_reads", []) => self.slice_reads(g),
             ("sep_close", [Arg::List(names)]) => self.sep_close(g, names),
             ("insts", []) => self.insts(g),
             ("frames", []) => self.frames(g),
@@ -4918,5 +4944,44 @@ mod order_tests {
         assert_eq!(joined("the address is not known".into(), "first".into(), false, &a, &g), "first");
         assert!(joined("the address is not known".into(), "first".into(), true, &a, &g).starts_with("first\n"));
         assert!(stops("out of time") && !stops("its own budget ran out: out of time") && stops("x [given: y]"));
+    }
+}
+
+#[cfg(test)]
+mod given {
+    use super::*;
+
+    #[test]
+    fn partial_inference_still_proves_each_premise() -> Res<()> {
+        let ctx = Context::new()?;
+        let x = Term::var("x", Type::bool())?;
+        let y = Term::var("y", Type::bool())?;
+        let a = Term::var("a", Type::bool())?;
+        let b = Term::var("b", Type::bool())?;
+        let first = Term::eq(&y, &x)?;
+        let second = Term::eq(&y, &y)?;
+        let body = disch(&first, &disch(&second, &Thm::refl(&x)?)?)?;
+        let lemma = gen(&x, &gen(&y, &body)?)?;
+        let known = Term::eq(&b, &a)?;
+        let g = Goal { asms: vec![("given".into(), known.clone())].into(), concl: Term::eq(&a, &a)? };
+        let mut goals = Vec::new();
+        let th = ctx.apply(&g, &lemma, true, &mut |sub| {
+            goals.push(sub.concl.clone());
+            if sub.concl == known {
+                Thm::assume(&known)
+            } else if sub.concl == Term::eq(&b, &b)? {
+                Thm::refl(&b)
+            } else {
+                Err("unexpected premise".into())
+            }
+        })?;
+        assert_eq!(goals, [known.clone(), Term::eq(&b, &b)?]);
+        assert_eq!(th.concl(), &g.concl);
+        assert!(ctx.apply(&g, &lemma, true, &mut |sub| {
+            if sub.concl == known { Thm::assume(&known) } else { Err("missing proof".into()) }
+        }).is_err());
+        let empty = Goal { asms: Default::default(), concl: g.concl.clone() };
+        assert!(ctx.apply(&empty, &lemma, true, &mut |_| panic!()).is_err());
+        Ok(())
     }
 }

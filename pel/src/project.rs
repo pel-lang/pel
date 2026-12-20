@@ -9,6 +9,8 @@ use std::process::Command;
 
 #[path = "batches.rs"]
 mod batches;
+mod arguments;
+pub(crate) use arguments::WORDS as ARGUMENT_WORDS;
 mod callgraph;
 mod guidance;
 mod mapmodel;
@@ -335,6 +337,7 @@ impl Prover {
         crate::profile::proposal(name, selection, input.len());
         let (optimized, homes) = match crate::opt::shorter(code, name, &input, hints, self.timing) {
             Some((text, homes)) => (Some(text), homes),
+            None if !hints.selectors.is_empty() => return Err(format!("{name}: cannot lower the eight-register call sequence")),
             None => (None, pel_optimizer::Homes::default()),
         };
         if let Some(text) = optimized.as_deref().or_else(|| preview.as_ref().map(|_| code)) {
@@ -1783,8 +1786,8 @@ fn explain(unit: &str, file: &str, step: &str, text: &str, names: &HashMap<usize
 }
 
 fn function_abi(f: &FnDef) -> Res<String> {
-    if f.conv.is_some() || !matches!(&f.result, Some((_, Type::Name(t, None))) if t == "usize") {
-        return Err("the ARM64 function target needs a usize or i32 result and the standard convention".into());
+    if f.conv.is_some() || !matches!(&f.result, Some((_, Type::Name(t, None))) if t == "usize" || t == "u64") {
+        return Err("the ARM64 function target needs a usize, u64 or i32 result and the standard convention".into());
     }
     if f.signed_abi.as_ref().is_some_and(|s| s.args.len() != f.params.len()) {
         return Err("i32 entry points need scalar or slice parameters".into());
@@ -2030,7 +2033,8 @@ fn compile_pass(
     let function = target == crate::exe::Target::Function;
     let file_target = target == crate::exe::Target::File;
     let stream = target == crate::exe::Target::Stream;
-    let region = target == crate::exe::Target::Region;
+    let region_words = target == crate::exe::Target::WordRegion;
+    let region = target == crate::exe::Target::Region || region_words;
     let atomic = target == crate::exe::Target::Atomic;
     let (x86, xcalls) = crate::x86::requested(root)?;
     if x86 && !function {
@@ -2370,11 +2374,12 @@ fn compile_pass(
     if region {
         let main = units.iter().find(|u| u.name == "main").ok_or("no main")?;
         let f = public(&main.items)[0];
+        let element = if region_words { "u64" } else { "u8" };
         if !ev.is_empty() || units.iter().any(|u| u.trusted)
-            || !matches!(f.params.as_slice(), [(_, Type::Slice(true, t, _)), (_, Type::Name(a, _)), (_, Type::Name(b, _)), (_, Type::Name(c, _))] if t == "u8" && a == "usize" && b == "usize" && c == "usize")
+            || !matches!(f.params.as_slice(), [(_, Type::Slice(true, t, _)), (_, Type::Name(a, _)), (_, Type::Name(b, _)), (_, Type::Name(c, _))] if t == element && a == "usize" && b == "usize" && c == "usize")
             || !matches!(&f.result, Some((_, Type::Name(t, _))) if t == "usize")
         {
-            return Err("the region target needs main(&mut [u8], usize, usize, usize) -> usize without reads or trust".into());
+            return Err(format!("the region target needs main(&mut [{element}], usize, usize, usize) -> usize without reads or trust"));
         }
         if law.is_some() || crate::exe::timing_requested(root)? || crate::freedom::exact_mode(root)?.is_some() {
             return Err("the region target requires exact concrete contracts and does not support a timing claim".into());
@@ -2538,6 +2543,7 @@ fn compile_pass(
         return Err("contract scope changed during local checking".into());
     }
     let mut interfaces = previous.unwrap_or_else(|| Interfaces::new(&vocab_items));
+    arguments::lower(&mut units, &calls, &mut interfaces)?;
     let belows = if focused {
         for (i, u) in units.iter().enumerate().filter(|(_, u)| resumed.is_none() || u.name == start) {
             interfaces.check(&calls.callees(i, &units), &u.items).map_err(|e| format!("{}: {e}", u.file))?;
@@ -2684,7 +2690,12 @@ fn compile_pass(
             extra.push(("target".to_string(), "ARM64 LSE atomic v1 (shared aligned u64 pointer, action, argument) -> prior usize, acquire load, acquire-release compare exchange, 48-byte frame plus callback (usize, usize, usize) -> usize, finite interference".to_string()));
         }
         if u.name == "main" && region {
-            extra.push(("target".to_string(), "Linux ARM64 region v1 (owner pointer, requested bytes, argument) -> usize, callback (&mut [u8], previous, requested, argument), 65536-byte blocks, request < 2^48, failure = 2^64-1".to_string()));
+            let target = if region_words {
+                "Linux ARM64 region64 v1 (owner pointer, requested bytes, argument) -> usize, callback (&mut [u64], previous bytes, requested bytes, argument), 65536-byte blocks, request < 2^48, failure = 2^64-1"
+            } else {
+                "Linux ARM64 region v1 (owner pointer, requested bytes, argument) -> usize, callback (&mut [u8], previous, requested, argument), 65536-byte blocks, request < 2^48, failure = 2^64-1"
+            };
+            extra.push(("target".to_string(), target.to_string()));
         }
         if u.name == "main" && stream {
             extra.push(("target".to_string(), "Linux ARM64 stream v1 (stdin 0, stdout 1, 1048576-byte output, no initial read)".to_string()));
@@ -3094,6 +3105,7 @@ fn compile_pass(
             deps2.extend_from_slice(&facts.libraries);
         }
         let _ = crate::lower::take_names();
+        let extended = callees.len() > 1 && callees.iter().any(|c| modular::eight_args(&c.face));
         let flags: Vec<(String, bool)> = u.calls.iter().map(|c| (c.clone(), ev.contains(c))).collect();
         let conv_of = |c: &String| units.iter().find(|x| x.name == *c).and_then(|x| public(&x.items).first().and_then(|g| g.conv.clone()));
         let kid_conv: Vec<(String, String)> = u.calls.iter().filter_map(|c| conv_of(c).map(|k| (c.clone(), k))).collect();
@@ -3119,6 +3131,7 @@ fn compile_pass(
             };
             let given = u.given.is_some() && !ev.contains(&u.name);
             let stated = crate::direct::Stated {
+                extended,
                 name: &u.name,
                 module: None,
                 ev: ev.contains(&u.name),
@@ -3211,7 +3224,7 @@ fn compile_pass(
                 Some(s) => return Err(format!("{}: `stack {s}`: the stack of a function that calls is 96 bytes or more, a multiple of 16", u.file)),
             };
             areas.insert(n.clone(), area);
-            let stated = crate::direct::Stated { name: n, module: None, ev: true, calls: &flags, framed: false, conv: None, kid_conv: None, area, by: crate::direct::By::Given };
+            let stated = crate::direct::Stated { extended, name: n, module: None, ev: true, calls: &flags, framed: false, conv: None, kid_conv: None, area, by: crate::direct::By::Given };
             Ok::<String, String>(format!(
                 "{rest}\n\ntheorem pel_{n}_bytes: blen pel_{n}_machine = pel_{n}_size\nproof simp [blen_block, pel_{n}_machine_def, pel_{n}_size_def] qed\n\n{}",
                 crate::direct::accepted(&stated)
@@ -3344,6 +3357,7 @@ fn compile_pass(
                 None => crate::direct::By::Lift,
             };
             let stated = crate::direct::Stated {
+                extended,
                 name: &u.name,
                 module: None,
                 ev: false,
@@ -3612,7 +3626,7 @@ fn compile_pass(
                 false => crate::direct::By::Lift,
             };
             let area = areas.get(&u.name).copied().unwrap_or(0);
-            let stated = crate::direct::Stated { name: &u.name, module: None, ev: ev.contains(&u.name), calls: &flags, framed, conv: None, kid_conv: None, area, by };
+            let stated = crate::direct::Stated { extended, name: &u.name, module: None, ev: ev.contains(&u.name), calls: &flags, framed, conv: None, kid_conv: None, area, by };
             let tail = crate::direct::accepted(&stated);
             if let Some(other) = &mut alt {
                 other.append(&tail);
@@ -3984,6 +3998,7 @@ fn compile_pass(
             0
         };
         graph.insert(u.name.as_str(), modular::Component {
+            eight_args: modular::eight_args(&u.face),
             calls, frame: (u.area > 0 || framed_leaves.contains(&u.name)).then_some(u.area), depth, cycle: u.back.is_some(),
             events: ev.contains(&u.name), convention: public(&u.items).first().and_then(|f| f.conv.clone()),
         });
@@ -4585,6 +4600,7 @@ fn freedom(root: &Path, prover: &Prover, units: &[Unit], jobs: &[(String, String
         }
         uses.insert(name.clone(), deps.clone());
         let face = read(&prover.out.join(format!("{name}_face.thy")))?;
+        let f = checked_contract(u);
         list.push(crate::freedom::Job {
             name: name.clone(),
             file: u.contract.clone(),
@@ -4593,7 +4609,10 @@ fn freedom(root: &Path, prover: &Prover, units: &[Unit], jobs: &[(String, String
                 (_, true) => "given fn",
                 _ => "compiled fn",
             },
-            f: checked_contract(u),
+            relations: crate::freedom::relations(&f, &[vocab, &u.face, &u.items]),
+            registers: name == "main" && matches!(crate::exe::target(root)?, crate::exe::Target::Function)
+                && crate::syntax::descriptor::tag(&f.params).is_empty(),
+            f,
             reqdefs: crate::sepgen::contract_specs(&[vocab, &u.face, &u.items], &face, name),
             face,
             shape: std::fs::read_to_string(prover.out.join(format!("{name}_shape.thy"))).unwrap_or_default(),
