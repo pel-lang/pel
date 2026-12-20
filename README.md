@@ -59,3 +59,9 @@ The language, model and bundle formats can change. Review the
 - [Write a byte-reversal program and prove its loop invariant](docs/tutorial.md)
 - [Read the language guide](docs/language.md)
 - [Browse the examples](examples)
+
+## Project
+
+Bug reports are welcome. See [how to report an issue](CONTRIBUTING.md).
+Pel uses the [MIT license](LICENSE). See [third-party notices](docs/notices.md)
+for the examples and proof tools.

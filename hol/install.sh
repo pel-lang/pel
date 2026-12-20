@@ -64,6 +64,7 @@ cp hol/clients/*.c hol/clients/*.rs hol/clients/*.s hol/clients/*.h hol/clients/
 cp hol/linux/boot.swift hol/linux/init.go "$share/hol/linux/"
 cp prover/theories/obs.thy prover/theories/obsgiven.thy prover/theories/lsehistory.thy "$share/prover/theories/"
 cp lib/*.pel lib/*.peli lib/*.steps lib/*.thy lib/*.h "$share/lib/"
+cp LICENSE "$share/"
 cp docs/*.md "$share/docs/"
 for tree in experiments/ga-trial experiments/ga-revisions experiments/ga-measurements experiments/devloop; do
   for file in "$tree"/*.json "$tree"/*.lock "$tree"/*.py "$tree"/*/main.pel "$tree"/*/main.peli; do

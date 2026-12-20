@@ -119,10 +119,19 @@ def variant(s, regular, original, policy):
     verified, _, _, _ = record_project(s, app, kit, policy, built, "nested", "nested-values", whole=True, slices=True)
     for name, (file, artifact) in MIXED.items():
         mixed = s.work / name.replace(" ", "-")
-        shutil.copytree(kit, mixed)
-        shutil.copy2(original / file, mixed / file)
-        s.run(s.verifier, "--library", mixed, "--policy", policy, "--json", env={"PATH": "/no-tools"},
-              reject="library artifact differs: " + artifact, name="nested " + name)
+        if file.startswith("proofs/"):
+            shutil.copytree(kit / "proofs", mixed / "proofs")
+            shutil.copy2(original / file, mixed / file)
+            s.run(s.verifier, "--assemble-library", mixed, "--policy", policy, env={"PATH": "/no-tools"},
+                  name="nested mixed proof control")
+            shutil.copy2(kit / artifact, mixed / artifact)
+        else:
+            shutil.copytree(kit, mixed)
+            shutil.copy2(original / file, mixed / file)
+        reason = "library artifact differs: " + artifact
+        rejected = json.loads(s.run(s.verifier, "--library", mixed, "--policy", policy, "--json",
+                                    env={"PATH": "/no-tools"}, reject=reason, name="nested " + name))
+        require(rejected["verified"] is False and rejected["error"] == reason, "wrong rejection for " + name)
     return verified, counts
 
 

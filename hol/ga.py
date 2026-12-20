@@ -597,7 +597,7 @@ def limits(work):
     assert not json.loads(run(verifier, "--unknown", "--json", error="pel-verify BUNDLE"))["verified"]
 
 
-def install(work):
+def install(work, *, timing=True):
     import hashlib
     if os.environ.get("PEL_REQUIRE_LINUX") == "1" and not os.environ.get("PEL_LINUX_KERNEL"):
         raise SystemExit("set PEL_LINUX_KERNEL to run the standalone Linux receiver")
@@ -612,6 +612,8 @@ def install(work):
     env = dict(ENV, HOME=str(home), PATH=str(tools) + os.pathsep + ENV["PATH"])
     env.pop("PEL_CACHE")
     assert "OK" in run("shasum", "-a", "256", "-c", "SHA256SUMS", env=env, cwd=moved)
+    for name in ("LICENSE", "docs/notices.md"):
+        assert (moved / "share/pel" / name).read_bytes() == (ROOT / name).read_bytes()
     def call(*args, **kwargs):
         return run(*args, cwd=work, env=env, **kwargs)
     assert "pel policy" in call("pel", "--help")
@@ -635,6 +637,18 @@ def install(work):
     call("pel", "pack", "hello", "-o", "hello.pack")
     result = json.loads(call("pel-verify", "hello.pack", "--policy", "review.json", "--extract", "checked.elf", "--json"))
     assert result["verified"] and (work / "checked.elf").read_bytes() == (p / "build/hello.linux").read_bytes()
+    changed = bytearray((work / "checked.elf").read_bytes())
+    changed[-1] ^= 1
+    (work / "changed.elf").write_bytes(changed)
+    rejected = json.loads(call("pel-verify", "hello.pack", "--policy", "review.json", "--elf", "changed.elf",
+                               "--json", error="supplied ELF differs from the bundle"))
+    assert rejected["verified"] is False
+    wrong = shutil.copytree(examples / "upcase", work / "wrongcase")
+    source = wrong / "main.pel"
+    source.write_text(source.read_text().replace("out[i] = c - 32;", "out[i] = c - 31;"))
+    failed = json.loads(call("pel", "build", "wrongcase", "--json", error="could not prove"))
+    assert failed["error"]["kind"] == "proof" and failed["failed_goals"]
+    assert not (wrong / "build/wrongcase.linux").exists()
     if os.environ.get("PEL_LINUX_KERNEL"):
         linux = run(sys.executable, "-I", "-B", ROOT / "hol/linux.py", "--kernel", os.environ["PEL_LINUX_KERNEL"],
                     "--receiver", moved / "share/pel/linux-arm64/pel-verify", work / "hello.pack", work / "review.json")
@@ -642,6 +656,8 @@ def install(work):
         print(linux.strip(), flush=True)
     else:
         print("Linux receiver skipped. Set PEL_LINUX_KERNEL to include it.", flush=True)
+    if not timing:
+        return
     p = shutil.copytree(examples / "chacha20", work / "timing project")
     b = p / "build"
     first = run("pel", "build", p, cwd=work, env=dict(env, PEL_FAST="1"))
@@ -671,6 +687,11 @@ def install(work):
     p = shutil.copytree(examples / "chacha20", work / "incomplete")
     call("pel", "build", p, error="ct.py is not found")
     assert not list((p / "build").glob("*.thy"))
+
+
+def preview(work):
+    install(work, timing=False)
+    delivery(work)
 
 
 def producers(work):
@@ -796,9 +817,10 @@ PHASES = {"exact": exact, "evidence": evidence, "delivery": delivery, "install":
 
 def main():
     parser = argparse.ArgumentParser(description="Check release milestones in scratch directories.")
-    parser.add_argument("phase", choices=list(PHASES) + ["revisions", "all"], default="all", nargs="?")
+    parser.add_argument("phase", choices=list(PHASES) + ["preview", "revisions", "all"], default="all", nargs="?")
     args = parser.parse_args()
-    for name, phase in PHASES.items():
+    phases = {"preview": preview} if args.phase == "preview" else PHASES
+    for name, phase in phases.items():
         if args.phase in ("all", name) or (name == "trial" and args.phase == "revisions"):
             with tempfile.TemporaryDirectory(prefix="pel-" + name + "-") as tmp:
                 work = Path(tmp).resolve()

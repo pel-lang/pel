@@ -124,6 +124,15 @@ class Nested(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.verify(data)
 
+    def test_mixed_kits_must_identify_the_affected_archive(self):
+        for role, wrong_target in (("old pack", "linux"), ("old archive", "macos")):
+            with self.subTest(role=role):
+                data = copy.deepcopy(self.report)
+                command = next(c for c in data["commands"] if c["name"] == "nested " + role)
+                command["rejection"] = f"library artifact differs: {wrong_target}-arm64/libnested.a"
+                with self.assertRaisesRegex(ValueError, "incomplete nested controls"):
+                    self.verify(data)
+
     def test_independent_receiver_evidence(self):
         for mutation in ("receiver", "hash", "image", "log", "host"):
             with self.subTest(mutation=mutation):

@@ -2,6 +2,7 @@
 name = "pel-prover"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
 
 [dependencies]
 pel-hol = { path = "../hol" }
