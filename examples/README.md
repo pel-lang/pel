@@ -1,0 +1,65 @@
+# Pel examples
+
+Start with [first](first/main.pel) for a bounds check, [mask](mask/main.pel)
+for a loop or [trim](trim/main.pel) for a variable-length result.
+The [language reference](../docs/reference.md) explains the contracts.
+
+## Programs
+
+Run from the repository root with [Pel installed](../docs/install.md).
+
+```sh
+pel build examples/mask
+printf 'Room 42\n' | examples/mask/build/mask
+pel report examples/mask
+```
+
+The program prints `Room **`. The report describes the proof for each target.
+
+| Task | Source |
+| --- | --- |
+| Read the first byte safely, even on empty input | [first](first/main.pel) |
+| Replace ASCII digits and preserve all other bytes | [mask](mask/main.pel) |
+| Skip leading spaces and tabs, then copy the remaining bytes | [trim](trim/main.pel) |
+| Separate a loop from its proof hints | [reverse](reverse/main.pel) and [invariants](reverse/main.hints) |
+| Use a predicate in a contract and a loop | [upcase](upcase/main.pel) and [proof steps](upcase/main.steps) |
+| Stop at the first tab | [firsttab](firsttab/main.pel) and [interface](firsttab/main.peli) |
+| Pass records to functions and match a tagged value | [records](records/main.pel), [types](records/types.peli) and [match](records/step.pel) |
+
+## Functions and libraries
+
+These examples show individual functions in their project context. A
+directory with `pel.lib.json` exports a library. The following
+commands build the `decisions` library and verify its exports against a
+local policy. Review the policy before relying on it.
+
+```sh
+work="$(mktemp -d)"
+pel policy --lib examples/decisions -o "$work/policy.json"
+pel build --lib examples/decisions --policy "$work/policy.json" -o "$work/library"
+pel verify --library "$work/library" --policy "$work/policy.json"
+```
+
+| Task | Source |
+| --- | --- |
+| Call a function through a separate contract | [read_next](calllib/read_next.pel) and [get_word](calllib/get_word.peli) |
+| Compare a range check with an explicit cast | [checked8](conversions/checked8.pel) and [low8](conversions/low8.pel) |
+| Read a tagged field in a binary layout | [layout](variants/storage.peli) and [code](variants/code.pel) |
+| Transfer an owned buffer across calls | [chain8](handoff/chain8.pel) and [append8](handoff/append8.pel) |
+| Lend a buffer to a generic operation | [push8](vectors/push8.pel) |
+| Handle allocation failure and release storage | [take](arenas/take.pel) and [roundtrip](arenas/roundtrip.pel) |
+
+## Proofs and optimization
+
+- [Generic lists](generic/lists.peli) and [lemmas](generic/lists_lemmas.peli)
+  show how proofs call other proofs.
+- [Index](decisions/index.pel) and [index_edge](decisions/index_edge.pel)
+  differ in one bound. Compare the [generated instructions](https://pel-lang.org/#arm64).
+- [Exact copy](exact_copy/copy.pel) and [word copy](wordcopy/copy.pel)
+  share a byte-copying contract. The [handwritten ARM64 version](wordcopy/copy.code)
+  also specifies a step bound.
+
+Some directories contain deliberate errors. For example,
+[after_move](handoff_bad/after_move.pel) uses an owner after transferring
+it. The [expected diagnostics](handoff_bad/expected.tsv) explain each
+rejection in that group.

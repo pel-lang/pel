@@ -2,6 +2,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -597,6 +598,43 @@ def limits(work):
     assert not json.loads(run(verifier, "--unknown", "--json", error="pel-verify BUNDLE"))["verified"]
 
 
+def reference_examples(work, tools, env):
+    share = tools.parent / "share/pel"
+    digits = bytes.maketrans(b"0123456789", b"*" * 10)
+    examples = {
+        "first": lambda data: data[:1] if data.startswith(b"#") else b"",
+        "mask": lambda data: data.translate(digits),
+        "trim": lambda data: data.lstrip(b" \t"),
+    }
+    inputs = (b"", b"#", b"##", b" \t ", b" \t Pel\n", b"Room 42\n", b"\n0 \t", bytes(range(256)))
+    sources = []
+    for name, expected in examples.items():
+        p = shutil.copytree(share / "examples" / name, work / name)
+        sources.append(" ".join((p / "main.pel").read_text().split()))
+        report = approved(p, tools / "pel", env)
+        assert report["main_fixed"] and report["exact"] and not report["free"], name
+        assert not report["assumptions"] and not report["given"], name
+        exe = p / "build" / name
+        for data in inputs:
+            output = subprocess.check_output([exe], input=data, env=env, timeout=5)
+            assert output == expected(data), (name, data, output)
+        policy = work / f"{name}.json"
+        bundle = work / f"{name}.pack"
+        run(tools / "pel", "policy", p, "-o", policy, env=env)
+        run(tools / "pel", "pack", p, "-o", bundle, env=env)
+        receipt = json.loads(run(tools / "pel-verify", bundle, "--policy", policy, "--elf",
+                                 exe.with_suffix(".linux"), "--json", env={"PATH": "/nonexistent"}))
+        assert receipt["verified"], name
+        assert {"program_machine_code", "program_traces"} <= set(receipt["checked_theorems"]), name
+
+    doc = (share / "docs/reference.md").read_text()
+    snippets = re.findall(r"^```pel\n(.*?)^```$", doc, re.MULTILINE | re.DOTALL)
+    assert snippets, "missing Pel examples in docs/reference.md"
+    for snippet in snippets:
+        assert any(" ".join(snippet.split()) in source for source in sources), snippet
+    print("Language reference examples passed", flush=True)
+
+
 def install(work, *, timing=True):
     import hashlib
     if os.environ.get("PEL_REQUIRE_LINUX") == "1" and not os.environ.get("PEL_LINUX_KERNEL"):
@@ -649,6 +687,7 @@ def install(work, *, timing=True):
     failed = json.loads(call("pel", "build", "wrongcase", "--json", error="could not prove"))
     assert failed["error"]["kind"] == "proof" and failed["failed_goals"]
     assert not (wrong / "build/wrongcase.linux").exists()
+    reference_examples(work / "reference", tools, env)
     if os.environ.get("PEL_LINUX_KERNEL"):
         linux = run(sys.executable, "-I", "-B", ROOT / "hol/linux.py", "--kernel", os.environ["PEL_LINUX_KERNEL"],
                     "--receiver", moved / "share/pel/linux-arm64/pel-verify", work / "hello.pack", work / "review.json")

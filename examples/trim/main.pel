@@ -1,0 +1,41 @@
+spec fn blank(c: nat) -> bool {
+    c == 32 || c == 9
+}
+
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires input.len() <= out.len()
+    ensures
+        r <= input.len(),
+        forall j in 0..input.len() - r: blank(input[j]),
+        r > 0 ==> !blank(input[input.len() - r]),
+        forall j in 0..r: out[j] == input[input.len() - r + j],
+        forall j in r..out.len(): out[j] == old(out)[j],
+{
+    let n = input.len();
+    let mut start: usize = 0;
+    while start < n
+        invariant
+            start <= n,
+            forall j in 0..start: blank(input[j]),
+            forall j in 0..out.len(): out[j] == old(out)[j],
+        decreases n - start
+    {
+        if input[start] == 32 || input[start] == 9 {
+            start = start + 1;
+        } else {
+            break;
+        }
+    }
+    let size = n - start;
+    let mut i: usize = 0;
+    while i < size
+        invariant
+            i <= size,
+            forall j in 0..i: out[j] == input[start + j],
+            forall j in size..out.len(): out[j] == old(out)[j],
+    {
+        out[i] = input[start + i];
+        i = i + 1;
+    }
+    return size;
+}

@@ -74,15 +74,17 @@ for tree in experiments/ga-trial experiments/ga-revisions experiments/ga-measure
     fi
   done
 done
-for name in checker hilbert upcase count kvwire filekv readframe readstats readpair readtally regiontouch regionfill regioncopy regionarena atomicfifo atomicrefs firsttab copy exact_copy wordcopy given_signed given_ext chacha20 byteslib wordlib portlib netword signedlib scanlib probes remap conversions samples decisions bufferlib wordbuf slicelib pairbuf packetlib scratch owned recordlib calllib branchlib integerlib looplib composelib packedlib storeslib rangeslib bytefill rangebuf resizelib vectorlib sequencelib reservelib batchlib siblinglib withinlib handoff handoff_bad owner_fields arenas vec vectors vecuse windows nested variants guidance returns returns_alt slots rows entries partread partview cutproof units units/entry units/public units/sequence stackread ringread elements searchlib editlib deltaencode deltadecode delta scanwire slotpool orderedmap hashmap mapapi stream ledgercli ledgerservice journal kv mailbox mailrelay; do
+for name in first mask trim reverse records generic \
+            checker hilbert upcase count kvwire filekv readframe readstats readpair readtally regiontouch regionfill regioncopy regionarena atomicfifo atomicrefs firsttab copy exact_copy wordcopy given_signed given_ext chacha20 byteslib wordlib portlib netword signedlib scanlib probes remap conversions samples decisions bufferlib wordbuf slicelib pairbuf packetlib scratch owned recordlib calllib branchlib integerlib looplib composelib packedlib storeslib rangeslib bytefill rangebuf resizelib vectorlib sequencelib reservelib batchlib siblinglib withinlib handoff handoff_bad owner_fields arenas vec vectors vecuse windows nested variants guidance returns returns_alt slots rows entries partread partview cutproof units units/entry units/public units/sequence stackread ringread elements searchlib editlib deltaencode deltadecode delta scanwire slotpool orderedmap hashmap mapapi stream ledgercli ledgerservice journal kv mailbox mailrelay; do
   mkdir -p "$share/examples/$name"
-  for source in "examples/$name"/*.pel "examples/$name"/*.peli "examples/$name"/*.steps \
+  for source in "examples/$name"/*.pel "examples/$name"/*.peli "examples/$name"/*.hints "examples/$name"/*.steps \
                 "examples/$name"/*.code "examples/$name"/*.proof "examples/$name"/*.lemmas "examples/$name"/pel.toml \
                 "examples/$name"/pel.lib.json "examples/$name"/*.law "examples/$name"/*.thy "examples/$name"/pel.pkg.json \
                 "examples/$name"/pel.app.json "examples/$name"/entry.c; do
     if [ -f "$source" ]; then cp "$source" "$share/examples/$name/"; fi
   done
 done
+cp examples/README.md "$share/examples/"
 cp examples/handoff_bad/expected.tsv examples/handoff_bad/x86.toml "$share/examples/handoff_bad/"
 (
   cd "$stage"

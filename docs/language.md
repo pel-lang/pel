@@ -3,6 +3,8 @@
 A project groups functions, contracts and proof inputs in one directory.
 Start with [reverse](../examples/reverse) for a loop or
 [upcase](../examples/upcase) for a named predicate.
+The [language reference](reference.md) covers syntax and proof obligations.
+The [example index](../examples/README.md) groups projects by task.
 
 ## Files
 

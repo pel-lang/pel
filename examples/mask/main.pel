@@ -1,0 +1,29 @@
+spec fn digit(c: nat) -> bool {
+    48 <= c && c <= 57
+}
+
+pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
+    requires input.len() <= out.len()
+    ensures
+        r == input.len(),
+        forall j in 0..r: digit(input[j]) ==> out[j] == 42,
+        forall j in 0..r: !digit(input[j]) ==> out[j] == input[j],
+        forall j in r..out.len(): out[j] == old(out)[j],
+{
+    let mut i: usize = 0;
+    while i < input.len()
+        invariant
+            forall j in 0..i: digit(input[j]) ==> out[j] == 42,
+            forall j in 0..i: !digit(input[j]) ==> out[j] == input[j],
+            forall j in input.len()..out.len(): out[j] == old(out)[j],
+    {
+        let c = input[i];
+        if 48 <= c && c <= 57 {
+            out[i] = 42;
+        } else {
+            out[i] = c;
+        }
+        i = i + 1;
+    }
+    return input.len();
+}

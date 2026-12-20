@@ -4,7 +4,8 @@
 with [proof-carrying binaries](docs/executables.md). The compiler uses
 function contracts to guide [optimization](https://pel-lang.org/#optimization).
 
-[Language guide](docs/language.md) · [Tutorial](docs/tutorial.md) · [Examples](examples)
+[Language guide](docs/language.md) · [Tutorial](docs/tutorial.md) ·
+[Reference](docs/reference.md) · [Examples](examples/README.md)
 
 ## Installation
 
