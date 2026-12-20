@@ -1,15 +1,8 @@
 # Pel
 
 [Pel](https://pel-lang.org) is an experimental systems programming language
-with proof-carrying binaries.
-
-The goal is to let the compiler optimize aggressively without asking you
-to trust it.
-
-A function’s contract describes its inputs, its return value, and the
-memory it may change. Pel uses these facts to remove unnecessary
-instructions, then proves that the machine code satisfies the contract.
-You can [check the proof independently](#check-the-binary).
+with [proof-carrying binaries](#check-the-binary). The compiler uses
+function contracts to guide optimization.
 
 ## Contracts and optimization
 
@@ -26,14 +19,22 @@ pub fn index(x: usize, limit: usize) -> (r: usize)
 }
 ```
 
-In [this function](examples/decisions/index.pel), the caller promises
-`limit <= 256`. Inside the `if`, the largest possible `x` is 255. With
-`PEL_OPT=guided`, Pel drops `% 256` and returns `x` directly. The whole
-function compiles to [three ARM64 instructions](https://pel-lang.org/#arm64).
+The precondition `limit <= 256` guarantees that `x` is at most 255
+inside the `if`. With `PEL_OPT=guided`, Pel drops `% 256` and compiles
+[the function](examples/decisions/index.pel) to three ARM64 instructions.
 
-[Raise the bound to 257](examples/decisions/index_edge.pel) and that
-optimization would be wrong in exactly one case. When `x = 256` and
-`limit = 257`, the result must be zero.
+With [a bound of 257](examples/decisions/index_edge.pel), the same function
+body compiles to [seven instructions](https://pel-lang.org/#arm64).
+When `x = 256` and `limit = 257`, the function must return zero.
+
+## Two ways to copy bytes
+
+The [Pel loop](examples/exact_copy/copy.pel) copies one byte at a time.
+The [handwritten ARM64 loop](examples/wordcopy) copies eight at a time,
+then copies any remaining bytes individually.
+
+Each Linux binary has its own proof. `pel-verify` checks both against
+[the same policy](https://github.com/pel-lang/pel/blob/v0.1.1/hol/ga.py#L737-L749).
 
 ## Try it
 
@@ -73,5 +74,5 @@ one bit in the executable. Creating the policy requires Python 3.10 or later.
 ---
 
 [Language guide](docs/language.md) · [Tutorial](docs/tutorial.md) ·
-[Examples](examples) · [Report a bug](CONTRIBUTING.md) ·
+[Examples](examples) · [Contributing](CONTRIBUTING.md) ·
 [MIT](LICENSE) · [Notices](docs/notices.md)

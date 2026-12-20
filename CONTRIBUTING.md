@@ -1,29 +1,27 @@
-# Reporting an issue
+# Contributing to Pel
 
-We welcome [bug reports and documentation feedback](https://github.com/pel-lang/pel/issues).
-During the preview we are not accepting pull requests.
+[Bug reports](https://github.com/pel-lang/pel/issues) and
+[pull requests](https://github.com/pel-lang/pel/pulls) are welcome.
+For code changes, tell us why you made the change and how you tested it.
 
-Include the commit or release, the host and target, the smallest example you
-can share, the commands you ran, and the expected and actual results.
-For a failed proof, include the relevant `failed_goals` from
-`pel build DIR --json` and any invariants or hints the example needs.
-Remove private paths and data before posting.
+If the verifier appears to accept an invalid proof or the wrong executable,
+keep the bundle, policy and verification receipt. Ask for a private contact
+in an issue without posting the reproducer or sensitive details.
 
-If a verifier appears to accept an invalid proof or a different executable,
-keep the original bundle, policy and verification receipt. Request a private
-contact in an issue and leave out the reproducer and any sensitive details.
+For other bugs, include a small example, your Pel version, host and target,
+the commands you ran, and the expected and actual results. For failed proofs,
+include the relevant `failed_goals` from `pel build DIR --json`. Remove
+private paths and data before posting.
 
-## Running the preview checks
+## Local checks
 
-On Apple silicon with the [build tools](docs/install.md#build-from-source) installed, run
-these commands at the repository root.
+On Apple silicon, install the [build tools](docs/install.md#build-from-source)
+and run these commands from the repository root.
 
 ```sh
 cargo test --workspace --release --locked
 python3 -IB hol/ga.py preview
 ```
 
-The second command installs Pel in a temporary directory, runs the example
-and checks two implementations against one policy. It also checks that an
-incorrect implementation and a modified executable are rejected. The Linux
-ELF is verified on macOS. Running it in a Linux guest is optional.
+The preview checks verify two Linux executables against the same policy
+on macOS. They also test rejection of incorrect code and modified binaries.
