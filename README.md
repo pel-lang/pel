@@ -35,6 +35,19 @@ The program prints `HELLO, PEL!`. The report shows what Pel proved for
 each target. You can [verify the Linux ARM64 binary](docs/delivery.md)
 without the compiler.
 
+## Related work
+
+Pel builds on [proof-carrying code](https://homes.cs.washington.edu/~mernst/teaching/6.893/readings/necula-popl97.pdf)
+(Necula, 1997) and [certifying compilers](https://people.eecs.berkeley.edu/~necula/Papers/certcomp_pldi98.pdf)
+(Necula and Lee, 1998). Its verifier can check
+[compiled and handwritten code](https://pel-lang.org/#copy)
+against the same contract.
+
+[STOKE](https://arxiv.org/abs/1211.0557) searches for faster x86-64 code.
+For LLVM IR, [Souper](https://arxiv.org/abs/1711.04422) synthesizes optimizations
+and [Alive2](https://users.cs.utah.edu/~regehr/alive2-pldi21.pdf) performs bounded
+[translation validation](https://link.springer.com/chapter/10.1007/BFb0054170).
+
 ---
 
 [Contributing](CONTRIBUTING.md) · [MIT](LICENSE) · [Notices](docs/notices.md)
