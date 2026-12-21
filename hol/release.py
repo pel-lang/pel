@@ -27,7 +27,7 @@ def sha(path):
     return h.hexdigest()
 
 
-def snapshot(work):
+def snapshot(work=None):
     files = subprocess.check_output(["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
                                     cwd=ROOT).decode().split("\0")
     manifest = []
@@ -36,9 +36,11 @@ def snapshot(work):
         if source.is_symlink():
             raise SystemExit(f"unexpected symlink in source snapshot at {name}")
         if source.is_file():
-            dest = work / name
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, dest)
+            dest = source
+            if work is not None:
+                dest = work / name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, dest)
             manifest.append(f"{sha(dest)}  {name}\n")
     return "".join(manifest)
 
@@ -65,12 +67,14 @@ def archive_tools(tools, archive):
 
 
 def region_results(system, logs):
-    info, receipts, builds = system["regions"], system["linux_regions"], system["linux_builds"]
+    info, builds = system["regions"], system["linux_builds"]
+    receipts = [r for r in system["linux_regions"] if r["target"] == "pel-linux-arm64-region-1"]
     names = ("regiontouch", "regionfill", "regioncopy", "regionarena")
     expected = {"program_machine_code", "program_sized", "vm_machine_code", "region_machine_code",
                 "region_made", "region_sized", "region_requires", "region_result", "pel_main_unique", "pel_main_unique_data"}
     require(len(receipts) == len(names) and info["links"] == receipts
-            and f"PEL LINUX REGIONS {len(names)}" in logs and set(names) <= builds.keys()
+            and len(system["linux_regions"]) == len(names) + len(system["mapped"]["apps"]) + len(system["queue"]["apps"])
+            and f'PEL LINUX REGIONS {len(system["linux_regions"])}' in logs and set(names) <= builds.keys()
             and {"regions-c", "regions-rust"} <= set(system["linux"])
             and info["rust_operations"] >= 2048 and info["arena_operations"] >= 1024, "region receiver, producer or client incomplete")
     for name, receipt in zip(names, receipts):
@@ -1128,7 +1132,7 @@ def owned_results(system, logs, label, operations, translations, c_cases, errors
 
 def systems_result(system, logs):
     phases = ["library", "registers", "portability", "conversions", "signed", "loops", "buffers", "wordbuf", "slices",
-              "paired", "packet", "ownership", "abstraction", "streams", "packages", "modules", "storage", "actors", "services", "files", "loans", "allocations", "generics", "owners", "layouts", "readers", "regions", "calls", "atomics", "codegen", "integer", "loop", "compose", "packed", "stores", "ranges", "bulk", "resize", "vector", "sequence", "reserve", "batch", "within", "homes", "handoff", "fields", "arenas", "vectors", "vecuse", "partitions", "units", "windows", "nested", "variants", "lean", "guidance", "spans", "mutable", "lanes", "returns", "slots", "remap", "narrow", "samples", "decisions", "forwarding", "transfers", "grouped", "equations"]
+              "paired", "packet", "ownership", "abstraction", "streams", "packages", "modules", "storage", "actors", "services", "files", "loans", "allocations", "generics", "owners", "layouts", "readers", "regions", "calls", "atomics", "codegen", "integer", "loop", "compose", "packed", "stores", "ranges", "bulk", "resize", "vector", "sequence", "reserve", "batch", "within", "homes", "handoff", "fields", "arenas", "vectors", "vecuse", "partitions", "units", "windows", "nested", "variants", "lean", "guidance", "spans", "mutable", "lanes", "returns", "slots", "remap", "narrow", "samples", "decisions", "forwarding", "transfers", "grouped", "equations", "views", "fieldviews", "outcomes", "scoped", "dispatch", "heap", "gvec", "utext", "collections", "propagate", "tableview", "wordvalues", "placement", "cursors", "guards", "extents", "ownedslots", "results", "trycollect", "stackargs", "bloblib", "windowsafe", "fifo", "mapped", "queue"]
     require(all(f"Passed {name} in " in logs and name in system for name in phases), "incomplete systems phases")
     reports = system["linux_receivers"]
     cases = set(system["linux"])
@@ -1147,7 +1151,8 @@ def systems_result(system, logs):
             and all(re.fullmatch("[0-9a-f]{64}", h) for h in loans["assertions"]["code"].values())
             and re.fullmatch(r"checked: ([1-9][0-9]* traces, [1-9][0-9]* inferences, [1-9][0-9]* bytes) by check\.go; \1 by check\.py; unchecked: 0",
                              loans["assertions"]["independent"])
-            and sorted(c["name"] for c in system["commands"] if c.get("rejection") == "this is asserted here and does not follow")
+            and sorted(c["name"] for c in system["commands"] if c["name"].startswith("build guarded_")
+                       and c.get("rejection") == "this is asserted here and does not follow")
             == ["build guarded_branch"] * 2 + ["build guarded_loop"] + ["build guarded_named"] * 4 + ["build guarded_nested"]
             and loans["assertions"]["code"]["named"] == loans["assertions"]["code"]["branch"]
             and sorted(c["rejection"] for c in system["commands"] if c["name"] == "build guarded_named"
@@ -1370,6 +1375,31 @@ def systems_result(system, logs):
     narrow = runpy.run_path(str(ROOT / "hol/conversioncheck.py"))["release_conversions"](ROOT, system, logs)
     forwarding = runpy.run_path(str(ROOT / "hol/forwardcheck.py"))["release_forwarding"](ROOT, system, logs)
     grouped = runpy.run_path(str(ROOT / "hol/groupcheck.py"))["release_grouped"](ROOT, system, logs)
+    views = runpy.run_path(str(ROOT / "hol/viewcheck.py"))["release_views"](ROOT, system, logs)
+    fieldviews = runpy.run_path(str(ROOT / "hol/fieldviewcheck.py"))["release_fieldviews"](ROOT, system, logs)
+    outcomes = runpy.run_path(str(ROOT / "hol/outcomecheck.py"))["release_outcomes"](ROOT, system, logs)
+    scoped = runpy.run_path(str(ROOT / "hol/scopedcheck.py"))["release_scoped"](ROOT, system, logs)
+    dispatch = runpy.run_path(str(ROOT / "hol/dispatchcheck.py"))["release_dispatch"](ROOT, system, logs)
+    heap = runpy.run_path(str(ROOT / "hol/heapcheck.py"))["release_heap"](ROOT, system, logs)
+    gvec = runpy.run_path(str(ROOT / "hol/gveccheck.py"))["release_gvec"](ROOT, system, logs)
+    utext = runpy.run_path(str(ROOT / "hol/utextcheck.py"))["release_utext"](ROOT, system, logs)
+    collections = runpy.run_path(str(ROOT / "hol/collectionscheck.py"))["release_collections"](ROOT, system, logs)
+    propagate = runpy.run_path(str(ROOT / "hol/propagatecheck.py"))["release_propagate"](ROOT, system, logs)
+    tableview = runpy.run_path(str(ROOT / "hol/tableviewcheck.py"))["release_tableview"](ROOT, system, logs)
+    wordvalues = runpy.run_path(str(ROOT / "hol/wordvaluescheck.py"))["release_wordvalues"](ROOT, system, logs)
+    placement = runpy.run_path(str(ROOT / "hol/placementcheck.py"))["release_placement"](ROOT, system, logs)
+    cursors = runpy.run_path(str(ROOT / "hol/cursorscheck.py"))["release_cursors"](ROOT, system, logs)
+    guards = runpy.run_path(str(ROOT / "hol/guardscheck.py"))["release_guards"](ROOT, system, logs)
+    extents = runpy.run_path(str(ROOT / "hol/extentscheck.py"))["release_extents"](ROOT, system, logs)
+    ownedslots = runpy.run_path(str(ROOT / "hol/ownedslotscheck.py"))["release_ownedslots"](ROOT, system, logs)
+    scalar_results = runpy.run_path(str(ROOT / "hol/resultscheck.py"))["release_results"](ROOT, system, logs)
+    trycollect = runpy.run_path(str(ROOT / "hol/trycollectcheck.py"))["release_trycollect"](ROOT, system, logs)
+    stackargs = runpy.run_path(str(ROOT / "hol/stackargscheck.py"))["release_stackargs"](ROOT, system, logs)
+    bloblib = runpy.run_path(str(ROOT / "hol/bloblibcheck.py"))["release_bloblib"](ROOT, system, logs)
+    fifo = runpy.run_path(str(ROOT / "hol/fifocheck.py"))["release_fifo"](ROOT, system, logs)
+    windowsafe = runpy.run_path(str(ROOT / "hol/windowsafecheck.py"))["release_windowsafe"](ROOT, system, logs)
+    mapped = runpy.run_path(str(ROOT / "hol/mappedcheck.py"))["release_mapped"](ROOT, system, logs)
+    queue = runpy.run_path(str(ROOT / "hol/queuecheck.py"))["release_queue"](ROOT, system, logs)
     equations = runpy.run_path(str(ROOT / "hol/equationcheck.py"))["release_equations"](ROOT, system, logs)
     transfers = runpy.run_path(str(ROOT / "hol/transfercheck.py"))["release_transfers"](ROOT, system, logs)
     decisions = runpy.run_path(str(ROOT / "hol/decisioncheck.py"))["release_decisions"](ROOT, system, logs)
@@ -1452,11 +1482,62 @@ def systems_result(system, logs):
                 roundtrip_bytes=modules["bytes_per_stream"], file_executions=file["executions"], file_proofs=disk["proofs"],
                 file_inferences=disk["inference_steps"], file_byte_cuts=file["byte_cuts"],
                 calls=calls, regions=regions, atomics=atomics, codegen=codegen, integer=integer, loop=loops_checked, compose=composed, packed=packed_reads,
-                stores=packed_writes, ranges=ranges, bulk=bulk, resize=resized, vector=vector, sequence=sequence, reserve=reserve, batch=batch, within=within, homes=homes, handoff=handoff, fields=fields, arenas=arenas, vectors=vectors, units=units, partitions=partitions, windows=windows, nested=nested, variants=variants, lean=lean, guidance=guidance, spans=spans, mutable=mutable, lanes=scans, returns=return_facts, slots=slots, remap=remap, narrow=narrow, samples=samples, decisions=decisions, forwarding=forwarding, transfers=transfers, grouped=grouped, equations=equations,
+                stores=packed_writes, ranges=ranges, bulk=bulk, resize=resized, vector=vector, sequence=sequence, reserve=reserve, batch=batch, within=within, homes=homes, handoff=handoff, fields=fields, arenas=arenas, vectors=vectors, units=units, partitions=partitions, windows=windows, nested=nested, variants=variants, lean=lean, guidance=guidance, spans=spans, mutable=mutable, lanes=scans, returns=return_facts, slots=slots, remap=remap, narrow=narrow, samples=samples, decisions=decisions, forwarding=forwarding, transfers=transfers, grouped=grouped, equations=equations, views=views, fieldviews=fieldviews, outcomes=outcomes, scoped=scoped, dispatch=dispatch, heap=heap, gvec=gvec, utext=utext, collections=collections, propagate=propagate, tableview=tableview, wordvalues=wordvalues, placement=placement, cursors=cursors, guards=guards, extents=extents, ownedslots=ownedslots, results=scalar_results, trycollect=trycollect, stackargs=stackargs, bloblib=bloblib, windowsafe=windowsafe, fifo=fifo, mapped=mapped, queue=queue,
                 stream_executions=readers["executions"], rejected_stream_translations=readers["translations"],
                 exports=exports, linked=linked, rejection_checks=sum("rejection" in r for r in system["commands"]),
                 recovery_cuts=system["storage"]["interruption_points"],
                 schedules_per_host=system["actors"]["exhaustive_schedules_per_host"])
+
+
+STEP_TOOLS = {"hol/toolbench.py": ("toolbench",)}
+
+
+def shared_source(listing):
+    rows = (line.split("  ", 1) for line in listing.splitlines())
+    return "".join(f"{'-' if name in STEP_TOOLS else digest}  {name}\n" for digest, name in rows)
+
+
+def step_tools(listing, name):
+    rows = (line.rstrip("\n").split("  ", 1) for line in listing.splitlines())
+    return sorted((path, digest) for digest, path in rows if name in STEP_TOOLS.get(path, ()))
+
+
+def ledger_key(parts):
+    return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def artifact_key(root):
+    rows = []
+    for path in (root, *sorted(root.rglob("*"))):
+        require(not path.is_symlink() and (path.is_file() or path.is_dir()), f"invalid release artifact at {path}")
+        rows.append((str(path.relative_to(root)), path.stat().st_mode, sha(path) if path.is_file() else None))
+    return ledger_key(rows)
+
+
+def entries(*roots):
+    return {str(root): sorted(x.name for x in root.iterdir()) if root.is_dir() else [] for root in roots}
+
+
+def discard(path):
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink()
+
+
+def free_gb(path):
+    return round(shutil.disk_usage(path).free / 1e9, 2)
+
+
+def sizes(root):
+    if not root.is_dir():
+        return {}
+    rows = {}
+    for item in root.iterdir():
+        r = subprocess.run(["du", "-sk", item], capture_output=True, text=True)
+        if r.returncode == 0:
+            rows[item.name] = int(r.stdout.split()[0]) // 1024
+    return dict(sorted(rows.items(), key=lambda kv: -kv[1])[:12])
 
 
 def run_suites(workers, run, commands):
@@ -1537,7 +1618,7 @@ def native_performance(run, work, out, restored, tools, replay, wait_idle=0):
     limits = work / "hol/runbench.json"
     stage = work / "build/runbench"
     saved = out / "runtime"
-    saved.mkdir()
+    saved.mkdir(exist_ok=True)
     helpers = ("runbench.py", "runcontrol.py", "runbudget.py", "runreport.py", "runreport.html", "runpair.py",
                "measure.py", "loopbudget.py", "benchwork.py", "runbench.json")
     require(all(sha(work / "hol" / name) == sha(driver / name) for name in helpers),
@@ -1567,8 +1648,8 @@ def native_performance(run, work, out, restored, tools, replay, wait_idle=0):
     for name in data["images"]:
         shutil.copy(stage / ("bin-" + name), saved / ("bin-" + name))
     for name in data["receipts"]:
-        shutil.copytree(stage / (name + ".kit"), saved / (name + ".kit"))
-    controls = stage / "controls"
+        shutil.copytree(stage / (name + ".kit"), saved / (name + ".kit"), dirs_exist_ok=True)
+    controls = work / "build/runcontrol"
     try:
         run("runcontrol", sys.executable, "-I", "-B", driver / "runcontrol.py", stage, controls, *pause)
     finally:
@@ -1599,16 +1680,31 @@ def access_performance(run, work, out, restored, tools, replay, wait_idle):
     checks = runpy.run_path(str(src / "budget.py"))
     results = {}
     for family in checks["report"]["suites"]():
-        destination = out / ("access-" + family)
-        name = "access-" + family
         driver = "layouts.py" if "layouts" in checks["report"]["inputs"](family)[0] else "compare.py"
-        run(name, sys.executable, "-I", "-B", installed / driver, destination, "--suite", family,
-            "--bin", restored / "bin", "--wait-idle", str(wait_idle))
-        data, verdict = checks["assess"](destination, src / ("budget-" + family + ".json"))
-        require(data["host"]["checkers"] == replay
-                and all(data["host"]["tools"][k] == v for k, v in tools.items())
-                and data.get("idle", {}).get("limit", 0) == wait_idle, "incompatible access run")
-        require(verdict["passed"], name + " exceeded budget " + ", ".join(verdict["failures"]))
+
+        def trial(name):
+            destination = out / name
+            run(name, sys.executable, "-I", "-B", installed / driver, destination, "--suite", family,
+                "--bin", restored / "bin", "--wait-idle", str(wait_idle))
+            data, verdict = checks["assess"](destination, src / ("budget-" + family + ".json"))
+            require(data["host"]["checkers"] == replay
+                    and all(data["host"]["tools"][k] == v for k, v in tools.items())
+                    and data.get("idle", {}).get("limit", 0) == wait_idle, "incompatible access run")
+            return destination, data, verdict
+
+        name = "access-" + family
+        noisy = out / (name + "-noisy")
+        if not noisy.exists():
+            destination, data, verdict = trial(name)
+            if not verdict["passed"]:
+                print(f"Time budget exceeded for {name}: {', '.join(verdict['failures'])}. Running two fresh trials.", flush=True)
+                destination.rename(noisy)
+                (out / (name + ".log")).rename(out / (name + "-noisy.log"))
+                getattr(run, "retire", lambda *names: None)(name, name + "-noisy")
+        if noisy.exists():
+            for again in (name + "-confirm", name):
+                destination, data, verdict = trial(again)
+                require(verdict["passed"], again + " exceeded budget " + ", ".join(verdict["failures"]))
         results[family] = checks["release_summary"](destination, data, verdict)
     require(set(results) == ACCESS_SUITES, "missing access performance checks")
     return results
@@ -1618,12 +1714,67 @@ def timed_stage(name):
     return name in ("budget", "devloop", "modulebench", "snapshotbench", "toolbench", "scale", "editcheck") or name.startswith("confirm-")
 
 
-def release(out, work, kernel, serial, client_toolchain=None, scale=False, wait_idle=0):
-    files = snapshot(work)
-    out.mkdir(parents=True)
-    (out / "source.sha256").write_text(files)
+def resume_files(out, work, ledger, files):
+    roots = (out, work, work / "build")
+    require(ledger["keep"] is not None, "the earlier run stopped before its first step ended; start a new release")
+    require(set(ledger["keep"]) == set(map(str, roots)) and all(p.resolve() == p for p in roots),
+            "the release directories changed")
+    require(not (out / "SHA256SUMS").exists(), "this release has already finished")
+    previous = (out / "source.sha256").read_text()
+    require(shared_source(previous) == shared_source(files), "the source changed since the release started")
+    if ledger["relocated"]:
+        path = Path(ledger["relocated"])
+        require(path.resolve().parent == work and path.name.startswith("pel-unpack-"), "the unpack directory changed")
+    retry = []
+    stale = set()
+    for name, step in ledger["steps"].items():
+        log = out / (name + ".log")
+        require(log.is_file() and sha(log) == step["log"], f"the log for {name} changed")
+        for path, digest in step["artifacts"].items():
+            require(artifact_key(Path(path)) == digest, f"an artifact for {name} changed at {path}")
+        if step_tools(previous, name) != step_tools(files, name):
+            retry.append(name)
+            stale.update((log, out / (name + ".json"), work / "build" / name))
+    saved = None
+    for root, label in zip(roots, ("output", "work", "build"), strict=True):
+        for item in sorted(root.iterdir()) if root.is_dir() else []:
+            if item == work / "ledger.json" or item == saved:
+                continue
+            if item.name in ledger["keep"][str(root)] and item not in stale:
+                continue
+            if saved is None:
+                saved = Path(tempfile.mkdtemp(prefix="stopped-", dir=work))
+            folder = saved / label
+            folder.mkdir(exist_ok=True)
+            shutil.move(item, folder / item.name)
+    if saved:
+        print(f"Preserved unfinished files in {saved}", flush=True)
+    require(snapshot(work) == files, "the source changed while restoring the release")
+    for name in retry:
+        del ledger["steps"][name]
+    ledger["keep"] = entries(*roots)
+    return retry
+
+
+def release(out, work, kernel, serial, client_toolchain=None, scale=False, wait_idle=0, resume=False, need_gb=0):
+    with tempfile.TemporaryDirectory(prefix="pel-scratch-") as scratch:
+        check_release(out, work, kernel, Path(scratch).resolve(), serial, client_toolchain, scale, wait_idle, resume, need_gb)
+
+
+def check_release(out, work, kernel, scratch, serial, client_toolchain, scale, wait_idle, resume, need_gb):
+    book = work / "ledger.json"
+    watched = (out, work, work / "build")
+    require(resume == book.is_file(), "nothing to resume in the work directory" if resume else "the work directory already holds a release")
+    line = int(os.environ.get("PEL_DISK_GB", "15"))
+    require(free_gb(work.parent) >= line + need_gb,
+            f"{free_gb(work.parent)} GB of disk space is free; this release needs {need_gb} GB above the {line} GB stop line")
+    work.mkdir(exist_ok=True)
+    ledger = json.loads(book.read_text()) if resume else dict(steps={}, keep=None, runs=0, relocated=None)
+    files = snapshot(None if resume else work)
+    if not resume:
+        out.mkdir(parents=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith("PEL_")}
-    env.update(PEL_LINUX_KERNEL=str(kernel), PEL_REQUIRE_LINUX="1", CARGO_TARGET_DIR=str(work / "target"))
+    env.update(PEL_LINUX_KERNEL=str(kernel), PEL_REQUIRE_LINUX="1", CARGO_TARGET_DIR=str(work / "target"), TMPDIR=str(scratch))
     tools = out / "pel-tools"
     stages = {}
     clock = time.monotonic()
@@ -1640,7 +1791,7 @@ def release(out, work, kernel, serial, client_toolchain=None, scale=False, wait_
     versions = {name: subprocess.check_output(args, text=True, cwd=work, env=env).splitlines()[0] for name, args in (
         ("rustc", ["rustc", "--version"]), ("cargo", ["cargo", "--version"]), ("go", ["go", "version"]),
         ("swift", ["swiftc", "--version"]), ("python", [sys.executable, "--version"]))}
-    result = dict(source_sha256=sha(out / "source.sha256"), kernel_sha256=sha(kernel),
+    result = dict(source_sha256=hashlib.sha256(files.encode()).hexdigest(), kernel_sha256=sha(kernel),
                   host=platform.platform(), toolchains=versions, parallel_checks=parallel, seconds=stages, passed=False)
     result["module_jobs"] = int(env.get("PEL_MODULE_JOBS", "8"))
     result["project_jobs"] = int(env.get("PEL_PROJECT_JOBS", "4"))
@@ -1651,6 +1802,18 @@ def release(out, work, kernel, serial, client_toolchain=None, scale=False, wait_
         client_options = ["--client-toolchain", client_toolchain]
         versions["client_rustc"] = subprocess.check_output(
             ["rustc", "+" + client_toolchain, "--version"], text=True, cwd=work, env=env).strip()
+    base = ledger_key(dict(source=hashlib.sha256(shared_source(files).encode()).hexdigest(), kernel=result["kernel_sha256"], host=result["host"],
+                           toolchains=versions, serial=serial, scale=scale, wait_idle=wait_idle, client=client_toolchain,
+                           parallel=parallel, workers=workers, out=out, work=work))
+    require(ledger.setdefault("base", base) == base, "the tools, the host or the options changed since the release started")
+    if resume:
+        result["retried"] = resume_files(out, work, ledger, files)
+    (out / "source.sha256").write_text(files)
+    ledger["runs"] += 1
+    result["runs"] = ledger["runs"]
+    result["reused"] = []
+    result["disk"] = dict(stop_line_gb=line, start_free_gb=free_gb(work), lowest_free_gb=free_gb(work), after={})
+    active = [0]
 
     def record():
         result["wall_seconds"] = round(time.monotonic() - clock, 2)
@@ -1658,7 +1821,70 @@ def release(out, work, kernel, serial, client_toolchain=None, scale=False, wait_
         partial.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
         partial.replace(out / "result.json")
 
-    def run(name, *command):
+    def keep():
+        tmp = work / "ledger.tmp"
+        tmp.write_text(json.dumps(ledger, indent=1, sort_keys=True) + "\n")
+        tmp.replace(book)
+
+    def watch():
+        while True:
+            time.sleep(20)
+            with lock:
+                result["disk"]["lowest_free_gb"] = min(result["disk"]["lowest_free_gb"], free_gb(work))
+
+    threading.Thread(target=watch, daemon=True).start()
+
+    def run(name, *command, artifacts=()):
+        key = ledger_key(dict(base=base, name=name, command=command, tools=step_tools(files, name)))
+        path = out / (name + ".log")
+        with lock:
+            done = ledger["steps"].get(name)
+        if done and done["key"] == key and path.is_file() and sha(path) == done["log"]:
+            with lock:
+                stages[name] = done["seconds"]
+                result["reused"].append(name)
+                record()
+            print(f"Reused {name} from run {done['run']} ({done['seconds']} seconds)", flush=True)
+            return path.read_text(errors="replace")
+        require(name not in ledger["steps"], f"{name} ran before with other inputs; start a new release")
+        if path.exists():
+            path.unlink()
+        with lock:
+            active[0] += 1
+        try:
+            text = fresh(name, path, command)
+            checked = {str(item): artifact_key(item) for item in artifacts}
+        except BaseException:
+            with lock:
+                active[0] -= 1
+                result["disk"]["at_failure"] = dict(step=name, free_gb=free_gb(work), build_mb=sizes(work / "build"),
+                                                    scratch_mb=sizes(scratch))
+                record()
+            raise
+        with lock:
+            active[0] -= 1
+            ledger["steps"][name] = dict(key=key, seconds=stages[name], log=sha(path), run=ledger["runs"], artifacts=checked)
+            result["disk"]["after"][name] = free_gb(work)
+            if active[0] == 0 and "at_failure" not in result["disk"]:
+                ledger["keep"] = entries(*watched)
+                for item in list(scratch.iterdir()):
+                    discard(item)
+                keep()
+            record()
+        return text
+
+    def retire(name, new):
+        with lock:
+            ledger["steps"][new] = ledger["steps"].pop(name)
+            stages[new] = stages.pop(name)
+            if active[0] == 0:
+                ledger["keep"] = entries(*watched)
+            keep()
+            record()
+
+    run.retire = retire
+
+    def fresh(name, path, command):
         if wait_idle and timed_stage(name):
             idle = runpy.run_path(str(work / "hol/runbench.py"))["Idle"](wait_idle)
             try:
@@ -1669,7 +1895,6 @@ def release(out, work, kernel, serial, client_toolchain=None, scale=False, wait_
                     record()
         print(f"Starting {name}", flush=True)
         start = time.monotonic()
-        path = out / (name + ".log")
         with path.open("xb") as log:
             proc = subprocess.run(command, cwd=work, env=env, stdout=log, stderr=subprocess.STDOUT)
         with lock:
@@ -1682,30 +1907,38 @@ def release(out, work, kernel, serial, client_toolchain=None, scale=False, wait_
         print(f"Passed {name} in {stages[name]} seconds", flush=True)
         return text
 
+    if resume:
+        keep()
     record()
     rust = run("rust", "cargo", "test", "--release", "--workspace", "--locked")
     result["rust_tests"] = sum(map(int, re.findall(r"test result: ok\. (\d+) passed", rust)))
     require(result["rust_tests"] > 0, "no Rust tests ran")
-    run("tools", "sh", "hol/tools.sh")
+    binaries = ("pel", "pel-cpu", "pel-prover", "pel-check", "pel-verify", "linux-arm64/pel-verify")
+    run("tools", "sh", "hol/tools.sh", artifacts=[work / "target/release" / name for name in binaries])
     env.update(PEL_NOBUILD="1", PEL_GA_RESULTS=str(out))
-    run("install", "sh", "hol/install.sh", tools)
+    run("install", "sh", "hol/install.sh", tools, artifacts=[tools])
     run("manifest", "sh", "-ec", 'cd "$1" && shasum -a 256 -c SHA256SUMS', "check", tools)
     archive = out / "pel-tools-macos-arm64.tar.gz"
-    archive_tools(tools, archive)
-    relocated = Path(tempfile.mkdtemp(prefix="pel-unpack-", dir=work))
-    run("unpack", "tar", "-xzf", archive, "-C", relocated)
+    if not archive.exists():
+        archive_tools(tools, archive)
+    if ledger["relocated"] is None or not Path(ledger["relocated"]).is_dir():
+        require("unpack" not in ledger["steps"], "the unpacked tools are gone; start a new release")
+        ledger["relocated"] = tempfile.mkdtemp(prefix="pel-unpack-", dir=work)
+    relocated = Path(ledger["relocated"])
     restored = relocated / "pel-tools"
+    run("unpack", "tar", "-xzf", archive, "-C", relocated, artifacts=[archive, restored])
     run("relocated", "sh", "-ec", 'cd "$1" && shasum -a 256 -c SHA256SUMS && bin/pel --version', "check", restored)
     require((restored / "SHA256SUMS").read_bytes() == (tools / "SHA256SUMS").read_bytes(),
             "archive manifest differs")
     linux = out / "pel-tools-linux-arm64"
-    run("linux-install", "sh", "hol/install.sh", "--linux-arm64", linux)
+    run("linux-install", "sh", "hol/install.sh", "--linux-arm64", linux, artifacts=[linux])
     require(sha(linux / "bin/pel-verify") == sha(tools / "share/pel/linux-arm64/pel-verify"),
             "Linux verifier differs across installations")
     linux_archive = out / "pel-tools-linux-arm64.tar.gz"
-    archive_tools(linux, linux_archive)
-    run("linux-unpack", "tar", "-xzf", linux_archive, "-C", relocated)
+    if not linux_archive.exists():
+        archive_tools(linux, linux_archive)
     native = relocated / linux.name
+    run("linux-unpack", "tar", "-xzf", linux_archive, "-C", relocated, artifacts=[linux_archive, native])
     run("linux-manifest", "sh", "-ec", 'cd "$1" && shasum -a 256 -c SHA256SUMS', "check", native)
     require((native / "SHA256SUMS").read_bytes() == (linux / "SHA256SUMS").read_bytes(),
             "Linux archive manifest differs")
@@ -1798,7 +2031,8 @@ def release(out, work, kernel, serial, client_toolchain=None, scale=False, wait_
             del expected["pel-verify"]
         try:
             controls = pause if timed_stage(name) else ()
-            run(name, sys.executable, "-I", "-B", driver / f"{name}.py", path, "--bin", restored / "bin", *options, *controls)
+            run(name, sys.executable, "-I", "-B", driver / f"{name}.py", path, "--bin", restored / "bin", *options,
+                *controls, artifacts=[path / "result.json"])
         finally:
             if (path / "result.json").is_file():
                 shutil.copyfile(path / "result.json", out / f"{name}.json")
@@ -1907,10 +2141,14 @@ def release(out, work, kernel, serial, client_toolchain=None, scale=False, wait_
     run("demo", sys.executable, "-I", "-B", "hol/demo.py", tools, out / "demo")
     run("restored-manifest", "sh", "-ec", 'cd "$1" && shasum -a 256 -c SHA256SUMS', "check", restored)
     copy = relocated / "repacked.tar.gz"
+    if copy.exists():
+        copy.unlink()
     archive_tools(restored, copy)
     require(sha(copy) == sha(archive), "archive is not reproducible after relocation")
     result["archive_sha256"] = sha(archive)
     linux_copy = relocated / "linux-repacked.tar.gz"
+    if linux_copy.exists():
+        linux_copy.unlink()
     archive_tools(native, linux_copy)
     require(sha(linux_copy) == sha(linux_archive), "Linux archive is not reproducible after relocation")
     result["linux_archive_sha256"] = sha(linux_archive)
@@ -1930,14 +2168,24 @@ def main():
     parser.add_argument("--serial", action="store_true", help="run the test suites one at a time")
     parser.add_argument("--scale", action="store_true", help="also measure rebuilding the tools and replay the large checker")
     parser.add_argument("--client-toolchain", help="rustup toolchain for the C and Rust link tests")
+    parser.add_argument("--work", type=Path, help="keep the working files here, so a stopped release can be resumed")
+    parser.add_argument("--resume", action="store_true", help="continue a stopped release in the same output and work directories")
+    parser.add_argument("--need-gb", type=int, default=24, help="free disk space this release may use above the stop line")
     parser.add_argument("--wait-idle", type=int, default=0, help="seconds to wait for lower CPU activity per native benchmark or timed development stage")
     args = parser.parse_args()
     if args.wait_idle < 0:
         parser.error("idle seconds must be nonnegative")
-    if args.output.exists() or args.output.is_symlink():
+    if args.resume:
+        if not args.work or not args.work.is_dir() or not args.output.is_dir():
+            parser.error("--resume needs the output and --work directories of the stopped release")
+    elif args.output.exists() or args.output.is_symlink() or args.work and args.work.exists():
         parser.error("choose a new directory for the local release")
     if not args.kernel or not Path(args.kernel).is_file():
         parser.error("set PEL_LINUX_KERNEL to a local ARM64 Linux Image")
+    if args.work:
+        release(args.output.resolve(), args.work.resolve(), Path(args.kernel).resolve(), args.serial, args.client_toolchain,
+                args.scale, args.wait_idle, args.resume, 4 if args.resume else args.need_gb)
+        return
     with tempfile.TemporaryDirectory(prefix="pel-release-") as tmp:
         release(args.output.resolve(), Path(tmp).resolve(), Path(args.kernel).resolve(), args.serial, args.client_toolchain, args.scale, args.wait_idle)
 

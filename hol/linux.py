@@ -39,7 +39,7 @@ def link_plan(disk, files, binaries, verifier, libraries, group="libraries"):
         if group in ("regions", "atomics"):
             kit, policy, result, model = entry
             files[directory] = kit.read_bytes()
-            if model not in models:
+            if model is not None and model not in models:
                 models[model] = directory + ".model"
                 files[models[model]] = model.read_bytes()
         else:
@@ -150,7 +150,7 @@ def test(kernel, cases, receiver=None, runner=None, verifier=None, libraries=(),
                              Handled=terminal == "handled-error", WouldBlock=terminal == "would-block",
                              WriteError=terminal == "write-error", Rosetta=terminal == "rosetta", Pipe=pipe,
                              Input=base64.b64encode(source).decode(), Output=base64.b64encode(expected or b"").decode(),
-                             File=descriptor))
+                             Profile=terminal == "profile", File=descriptor))
         if not plan:
             raise ValueError("empty Linux test plan")
         files["tests.json"] = json.dumps(plan).encode()

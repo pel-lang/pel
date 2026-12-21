@@ -49,6 +49,19 @@ pel verify --library "$work/library" --policy "$work/policy.json"
 | Lend a buffer to a generic operation | [push8](vectors/push8.pel) |
 | Handle allocation failure and release storage | [take](arenas/take.pel) and [roundtrip](arenas/roundtrip.pel) |
 
+## Storage in the source build
+
+The [storage guide](../docs/storage.md) walks through the contracts and
+shows how to verify the `views` library.
+
+| Task | Source |
+| --- | --- |
+| Return a borrowed slice | [parts](borrows/parts.peli), [extract](views/extract.pel) and [put16](views/put16.pel) |
+| Propagate a range error before writing | [checked ranges](checkedviews/range.peli) and [copy_window](checkedviews/copy_window.pel) |
+| Recover an owner on either result and release it | [update](fallible/update.pel) and [dispatch](scoped/dispatch.pel) |
+| Grow a buffer while preserving its contents | [relocate](blocks/relocate.pel) and [vec_push](growth/vec_push.pel) |
+| Use a ring buffer in a mapped region | [expand8](fifo/expand8.pel) and [mapqueue](mapqueue/main.pel) |
+
 ## Proofs and optimization
 
 - [Generic lists](generic/lists.peli) and [lemmas](generic/lists_lemmas.peli)

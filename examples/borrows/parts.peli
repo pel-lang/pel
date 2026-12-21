@@ -1,0 +1,34 @@
+view fn tail(s: &'a [u8], at: usize) -> (p: &'a [u8])
+    requires at <= s.len()
+    ensures p.len() == s.len() - at
+{
+    return &s[at..s.len()];
+}
+
+view fn prefix(s: &'a [u8], n: usize) -> (p: &'a [u8])
+    requires n <= s.len()
+    ensures p.len() == n
+{
+    return &s[0..n];
+}
+
+view fn matching(s: &'a [u8], other: &'b [u8]) -> (p: &'a [u8])
+    requires other.len() <= s.len()
+    ensures p.len() == other.len()
+{
+    return &s[0..other.len()];
+}
+
+view fn target(s: &'a mut [u8], at: usize, count: usize) -> (p: &'a mut [u8])
+    requires at + count <= s.len()
+    ensures p.len() == count
+{
+    return &mut s[at..at + count];
+}
+
+view fn words(s: &'a mut [u64], lo: usize, hi: usize) -> (p: &'a mut [u64])
+    requires lo <= hi, hi <= s.len()
+    ensures p.len() == hi - lo
+{
+    return &mut s[lo..hi];
+}

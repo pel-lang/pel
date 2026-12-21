@@ -1,0 +1,15 @@
+pub fn ring_offer<T>(state: &mut [u64], data: &mut [T], value: T) -> (r: usize)
+    requires state.len() == 2, state[0] <= data.len(), data.len() != 0 ==> state[0] < data.len(), state[1] != 0 ==> state[0] < data.len(), state[1] <= data.len()
+    ensures
+        old(state)[1] == data.len() ==> r == 0 && state == old(state) && data == old(data),
+        old(state)[1] < data.len() ==> r == 1 && state == old(state).put(1, old(state)[1] + 1),
+        r == 1 && old(state)[1] < data.len() - old(state)[0] ==> data == old(data).put(old(state)[0] + old(state)[1], value),
+        r == 1 && old(state)[1] >= data.len() - old(state)[0] ==> data == old(data).put(old(state)[1] - (data.len() - old(state)[0]), value)
+{
+    let n = state[1] as usize;
+    if n == data.len() { return 0; }
+    let slot = advance_index(data.len(), state[0] as usize, n);
+    data[slot] = value;
+    state[1] = (n + 1) as u64;
+    return 1;
+}

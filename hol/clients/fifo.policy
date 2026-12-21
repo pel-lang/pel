@@ -1,0 +1,239 @@
+{
+  "format": "pel-library-1",
+  "abi": "arm64-registers-1",
+  "name": "fifo",
+  "exports": {
+    "fifo_drain64": {
+      "format": "pel-arm64-function-1",
+      "output": "state,dst",
+      "parameters": [
+        "&mut [u64]",
+        "&[u64]",
+        "&mut [u64]"
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "2127db5fc0ea79b52fe6331ad2d9d36187eeedcbca5a4d3ae4e340ed7b841795",
+      "theorem_sha256": {
+        "pel_main_unique": "25025e9d0c77717ed4a46032e63e98065fe56d0dfc1c85f09d6f82576699f3ea",
+        "pel_main_unique_dst": "be3ea71fbc036fce6e1a432f08fc78352adb3b036bd693295ea6db3dfbff17b0",
+        "pel_main_unique_state": "a1a7000246ae0fbb2a90e1c1fa23a1e9daf526aba2a840910d57134b93b9e4a1",
+        "program_machine_code": "d4716f6e133bf3d64c0efd0a61a59eb4761e3f056f0a6d9103d04f6bc79c0783",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "7b60a40fd90048adb10f65480de95190b21ed38afae025abbd3aef65d4179cf8",
+      "stack_bytes": 240,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (\\x5. ((x5 <= (sq_at x0 1)) /\\ ((x5 <= (DIFF (sq_len x1) (sq_at x0 0))) /\\ ((x5 <= (sq_len x2)) /\\ ((((x5 = (sq_at x0 1)) \\/ (x5 = (DIFF (sq_len x1) (sq_at x0 0)))) \\/ (x5 = (sq_len x2))) /\\ (((x5 = 0) ==> ((x3 = x0) /\\ (x4 = x2))) /\\ (((~ (x5 = 0)) ==> (x3 = (sq_put (sq_put x0 0 (COND (((sq_at x0 0) + x5) < (sq_len x1)) ((sq_at x0 0) + x5) 0)) 1 (DIFF (sq_at x0 1) x5)))) /\\ ((!x6. (((0 <= x6) /\\ (x6 < x5)) ==> ((sq_at x4 x6) = (sq_at x1 ((sq_at x0 0) + x6))))) /\\ (!x6. (((x5 <= x6) /\\ (x6 < (sq_len x2))) ==> ((sq_at x4 x6) = (sq_at x2 x6)))))))))))))))))",
+        "pel_main_requires": "(\\x0. (\\x1. (\\x2. (((sq_len x0) = 2) /\\ (((sq_at x0 0) <= (sq_len x1)) /\\ (((~ ((sq_len x1) = 0)) ==> ((sq_at x0 0) < (sq_len x1))) /\\ (((~ ((sq_at x0 1) = 0)) ==> ((sq_at x0 0) < (sq_len x1))) /\\ ((sq_at x0 1) <= (sq_len x1)))))))))"
+      }
+    },
+    "fifo_drain8": {
+      "format": "pel-arm64-function-1",
+      "output": "state,dst",
+      "parameters": [
+        "&mut [u64]",
+        "&[u8]",
+        "&mut [u8]"
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "90bcffea754f6e50faeffd5de2e079fa84e2b2f16dc12ecd904ef396fdaab060",
+      "theorem_sha256": {
+        "pel_main_unique": "25025e9d0c77717ed4a46032e63e98065fe56d0dfc1c85f09d6f82576699f3ea",
+        "pel_main_unique_dst": "be3ea71fbc036fce6e1a432f08fc78352adb3b036bd693295ea6db3dfbff17b0",
+        "pel_main_unique_state": "a1a7000246ae0fbb2a90e1c1fa23a1e9daf526aba2a840910d57134b93b9e4a1",
+        "program_machine_code": "d3fa19ddd114df597a8e2ad854eed1457021e16bf49c7278d084f9bdbc331991",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "3a9810c37a76ffd8d9594309a0d75ae4f982be7ed785dfa36e73aae2a16d1c02",
+      "stack_bytes": 240,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (\\x5. ((x5 <= (sq_at x0 1)) /\\ ((x5 <= (DIFF (sq_len x1) (sq_at x0 0))) /\\ ((x5 <= (sq_len x2)) /\\ ((((x5 = (sq_at x0 1)) \\/ (x5 = (DIFF (sq_len x1) (sq_at x0 0)))) \\/ (x5 = (sq_len x2))) /\\ (((x5 = 0) ==> ((x3 = x0) /\\ (x4 = x2))) /\\ (((~ (x5 = 0)) ==> (x3 = (sq_put (sq_put x0 0 (COND (((sq_at x0 0) + x5) < (sq_len x1)) ((sq_at x0 0) + x5) 0)) 1 (DIFF (sq_at x0 1) x5)))) /\\ ((!x6. (((0 <= x6) /\\ (x6 < x5)) ==> ((sq_at x4 x6) = (sq_at x1 ((sq_at x0 0) + x6))))) /\\ (!x6. (((x5 <= x6) /\\ (x6 < (sq_len x2))) ==> ((sq_at x4 x6) = (sq_at x2 x6)))))))))))))))))",
+        "pel_main_requires": "(\\x0. (\\x1. (\\x2. (((sq_len x0) = 2) /\\ (((sq_at x0 0) <= (sq_len x1)) /\\ (((~ ((sq_len x1) = 0)) ==> ((sq_at x0 0) < (sq_len x1))) /\\ (((~ ((sq_at x0 1) = 0)) ==> ((sq_at x0 0) < (sq_len x1))) /\\ ((sq_at x0 1) <= (sq_len x1)))))))))"
+      }
+    },
+    "fifo_expand64": {
+      "format": "pel-arm64-function-1",
+      "output": "state,data",
+      "parameters": [
+        "&mut [u64]",
+        "&mut [u64]",
+        "usize"
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "68449151f10004f09cbdc903ecd1f4eeaa9303223af92a9f38a608341c2e44bd",
+      "theorem_sha256": {
+        "pel_main_unique": "50b6d5419a540037cc3c3555c403b648224a652a9d49cb5fe2204b69a78133d0",
+        "pel_main_unique_data": "91d4672565a57818649c26f63e1f2af968ab1b4c22d6d89f37499817932930b5",
+        "pel_main_unique_state": "42f98ca8964ef6b8e57e3afc81bd6e007dbaac47e865c2f747a772e003850c91",
+        "program_machine_code": "fe3359fca705ba5ff0785239bb70b1532e8a0aec066abd26ba7674744b4cd76e",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "d578d25b210020f3718dab8c01d18b2434e914f8470e89846c6110751a58831d",
+      "stack_bytes": 224,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (\\x5. ((x5 = (sq_len x1)) /\\ (((sq_at x3 1) = (sq_at x0 1)) /\\ (((((sq_at x0 1) <= (DIFF x2 (sq_at x0 0))) \\/ (x2 = (sq_len x1))) ==> ((x3 = x0) /\\ (x4 = x1))) /\\ (((((DIFF x2 (sq_at x0 0)) < (sq_at x0 1)) /\\ (x2 < (sq_len x1))) ==> (x3 = (sq_put x0 0 (DIFF (sq_len x1) (DIFF x2 (sq_at x0 0)))))) /\\ ((!x6. (((0 <= x6) /\\ (x6 < (DIFF x2 (sq_at x0 0)))) ==> ((((DIFF x2 (sq_at x0 0)) < (sq_at x0 1)) /\\ (x2 < (sq_len x1))) ==> ((sq_at x4 ((DIFF (sq_len x1) (DIFF x2 (sq_at x0 0))) + x6)) = (sq_at x1 ((sq_at x0 0) + x6)))))) /\\ (!x6. (((0 <= x6) /\\ (x6 < (DIFF (sq_len x1) (DIFF x2 (sq_at x0 0))))) ==> ((sq_at x4 x6) = (sq_at x1 x6)))))))))))))))",
+        "pel_main_requires": "(\\x0. (\\x1. (\\x2. (((sq_len x0) = 2) /\\ (((sq_at x0 0) <= x2) /\\ (((~ (x2 = 0)) ==> ((sq_at x0 0) < x2)) /\\ (((sq_at x0 1) <= x2) /\\ (x2 <= (sq_len x1)))))))))"
+      }
+    },
+    "fifo_expand8": {
+      "format": "pel-arm64-function-1",
+      "output": "state,data",
+      "parameters": [
+        "&mut [u64]",
+        "&mut [u8]",
+        "usize"
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "1d4033e6f43955f4adc1e7d8bc9e8c333c4bee35ae0d1a971e752f5e92966cc0",
+      "theorem_sha256": {
+        "pel_main_unique": "50b6d5419a540037cc3c3555c403b648224a652a9d49cb5fe2204b69a78133d0",
+        "pel_main_unique_data": "91d4672565a57818649c26f63e1f2af968ab1b4c22d6d89f37499817932930b5",
+        "pel_main_unique_state": "42f98ca8964ef6b8e57e3afc81bd6e007dbaac47e865c2f747a772e003850c91",
+        "program_machine_code": "ff06dcf20079b0bfb96ea739c5184901a60cb7622746ee13d5a128c670962e78",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "ead1180f5cdfc2090a70259655c4707cffa197ade41e14efeaacdc49cb52344a",
+      "stack_bytes": 224,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (\\x5. ((x5 = (sq_len x1)) /\\ (((sq_at x3 1) = (sq_at x0 1)) /\\ (((((sq_at x0 1) <= (DIFF x2 (sq_at x0 0))) \\/ (x2 = (sq_len x1))) ==> ((x3 = x0) /\\ (x4 = x1))) /\\ (((((DIFF x2 (sq_at x0 0)) < (sq_at x0 1)) /\\ (x2 < (sq_len x1))) ==> (x3 = (sq_put x0 0 (DIFF (sq_len x1) (DIFF x2 (sq_at x0 0)))))) /\\ ((!x6. (((0 <= x6) /\\ (x6 < (DIFF x2 (sq_at x0 0)))) ==> ((((DIFF x2 (sq_at x0 0)) < (sq_at x0 1)) /\\ (x2 < (sq_len x1))) ==> ((sq_at x4 ((DIFF (sq_len x1) (DIFF x2 (sq_at x0 0))) + x6)) = (sq_at x1 ((sq_at x0 0) + x6)))))) /\\ (!x6. (((0 <= x6) /\\ (x6 < (DIFF (sq_len x1) (DIFF x2 (sq_at x0 0))))) ==> ((sq_at x4 x6) = (sq_at x1 x6)))))))))))))))",
+        "pel_main_requires": "(\\x0. (\\x1. (\\x2. (((sq_len x0) = 2) /\\ (((sq_at x0 0) <= x2) /\\ (((~ (x2 = 0)) ==> ((sq_at x0 0) < x2)) /\\ (((sq_at x0 1) <= x2) /\\ (x2 <= (sq_len x1)))))))))"
+      }
+    },
+    "fifo_offer64": {
+      "format": "pel-arm64-function-1",
+      "output": "state,data",
+      "parameters": [
+        "&mut [u64]",
+        "&mut [u64]",
+        "usize"
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "6a684826c5f20d3cd6cef3a2e31720630bf057acc2a54cdd08b167c8e2c3c7a9",
+      "theorem_sha256": {
+        "pel_main_unique": "50b6d5419a540037cc3c3555c403b648224a652a9d49cb5fe2204b69a78133d0",
+        "pel_main_unique_data": "91d4672565a57818649c26f63e1f2af968ab1b4c22d6d89f37499817932930b5",
+        "pel_main_unique_state": "42f98ca8964ef6b8e57e3afc81bd6e007dbaac47e865c2f747a772e003850c91",
+        "program_machine_code": "5b3f4148999bfcef0b10c9bf7f4aa3480a20fb2e6d18ad6515e5f790d520bc9b",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "53aa983806c32ca0fe25d23f63b20203f87753e5ddc33399f02872579e31658f",
+      "stack_bytes": 192,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (\\x5. ((((sq_at x0 1) = (sq_len x1)) ==> (((x5 = 0) /\\ (x3 = x0)) /\\ (x4 = x1))) /\\ ((((sq_at x0 1) < (sq_len x1)) ==> ((x5 = 1) /\\ (x3 = (sq_put x0 1 ((sq_at x0 1) + 1))))) /\\ ((((x5 = 1) /\\ ((sq_at x0 1) < (DIFF (sq_len x1) (sq_at x0 0)))) ==> (x4 = (sq_put x1 ((sq_at x0 0) + (sq_at x0 1)) x2))) /\\ (((x5 = 1) /\\ ((DIFF (sq_len x1) (sq_at x0 0)) <= (sq_at x0 1))) ==> (x4 = (sq_put x1 (DIFF (sq_at x0 1) (DIFF (sq_len x1) (sq_at x0 0))) x2))))))))))))",
+        "pel_main_requires": "(\\x0. (\\x1. (\\x2. (((sq_len x0) = 2) /\\ (((sq_at x0 0) <= (sq_len x1)) /\\ (((~ ((sq_len x1) = 0)) ==> ((sq_at x0 0) < (sq_len x1))) /\\ (((~ ((sq_at x0 1) = 0)) ==> ((sq_at x0 0) < (sq_len x1))) /\\ ((sq_at x0 1) <= (sq_len x1)))))))))"
+      }
+    },
+    "fifo_offer8": {
+      "format": "pel-arm64-function-1",
+      "output": "state,data",
+      "parameters": [
+        "&mut [u64]",
+        "&mut [u8]",
+        "usize"
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "6528a5af6aea61b047eaa8cfde1457de937b71ea7cddd1d304717da7f7e964c7",
+      "theorem_sha256": {
+        "pel_main_unique": "50b6d5419a540037cc3c3555c403b648224a652a9d49cb5fe2204b69a78133d0",
+        "pel_main_unique_data": "91d4672565a57818649c26f63e1f2af968ab1b4c22d6d89f37499817932930b5",
+        "pel_main_unique_state": "42f98ca8964ef6b8e57e3afc81bd6e007dbaac47e865c2f747a772e003850c91",
+        "program_machine_code": "e320b9474efd1e85160178c49c5aa7bfa4982e16cfa2cf106a5e3f1efe4cc5b0",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "b563a5666edee35ef7b038f816fccd841e11a2fbef47b9b03ec95025c4022282",
+      "stack_bytes": 192,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (\\x5. ((((sq_at x0 1) = (sq_len x1)) ==> (((x5 = 0) /\\ (x3 = x0)) /\\ (x4 = x1))) /\\ ((((sq_at x0 1) < (sq_len x1)) ==> ((x5 = 1) /\\ (x3 = (sq_put x0 1 ((sq_at x0 1) + 1))))) /\\ ((((x5 = 1) /\\ ((sq_at x0 1) < (DIFF (sq_len x1) (sq_at x0 0)))) ==> (x4 = (sq_put x1 ((sq_at x0 0) + (sq_at x0 1)) x2))) /\\ (((x5 = 1) /\\ ((DIFF (sq_len x1) (sq_at x0 0)) <= (sq_at x0 1))) ==> (x4 = (sq_put x1 (DIFF (sq_at x0 1) (DIFF (sq_len x1) (sq_at x0 0))) x2))))))))))))",
+        "pel_main_requires": "(\\x0. (\\x1. (\\x2. ((x2 < 256) /\\ (((sq_len x0) = 2) /\\ (((sq_at x0 0) <= (sq_len x1)) /\\ (((~ ((sq_len x1) = 0)) ==> ((sq_at x0 0) < (sq_len x1))) /\\ (((~ ((sq_at x0 1) = 0)) ==> ((sq_at x0 0) < (sq_len x1))) /\\ ((sq_at x0 1) <= (sq_len x1))))))))))"
+      }
+    },
+    "fifo_poll64": {
+      "format": "pel-arm64-function-1",
+      "output": "state,out",
+      "parameters": [
+        "&mut [u64]",
+        "&[u64]",
+        "&mut [u64]"
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "e0629bb375338edc180e123c54d415a4c0fd2266d503814f6973b348de92558e",
+      "theorem_sha256": {
+        "pel_main_unique": "25025e9d0c77717ed4a46032e63e98065fe56d0dfc1c85f09d6f82576699f3ea",
+        "pel_main_unique_out": "be3ea71fbc036fce6e1a432f08fc78352adb3b036bd693295ea6db3dfbff17b0",
+        "pel_main_unique_state": "a1a7000246ae0fbb2a90e1c1fa23a1e9daf526aba2a840910d57134b93b9e4a1",
+        "program_machine_code": "f2cd98cdfaa89065b3513f4ae767b86d2d698d6aca2968b6e5c498f661a2292c",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "c06de369de4aa2ba6dc3f7b097c334b9a1d914a692bd84405affe62718235fba",
+      "stack_bytes": 288,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (\\x5. ((((sq_at x0 1) = 0) ==> (((x5 = 0) /\\ (x4 = x2)) /\\ (x3 = x0))) /\\ (((~ ((sq_at x0 1) = 0)) ==> (((x5 = 1) /\\ ((sq_at x4 0) = (sq_at x1 (sq_at x0 0)))) /\\ ((sq_at x3 1) = (DIFF (sq_at x0 1) 1)))) /\\ ((((~ ((sq_at x0 1) = 0)) /\\ (((sq_at x0 0) + 1) < (sq_len x1))) ==> (x3 = (sq_put (sq_put x0 0 ((sq_at x0 0) + 1)) 1 (DIFF (sq_at x0 1) 1)))) /\\ (((~ ((sq_at x0 1) = 0)) /\\ (((sq_at x0 0) + 1) = (sq_len x1))) ==> (x3 = (sq_put (sq_put x0 0 0) 1 (DIFF (sq_at x0 1) 1)))))))))))))",
+        "pel_main_requires": "(\\x0. (\\x1. (\\x2. (((sq_len x2) = 1) /\\ (((sq_len x0) = 2) /\\ (((sq_at x0 0) <= (sq_len x1)) /\\ (((~ ((sq_len x1) = 0)) ==> ((sq_at x0 0) < (sq_len x1))) /\\ (((~ ((sq_at x0 1) = 0)) ==> ((sq_at x0 0) < (sq_len x1))) /\\ ((sq_at x0 1) <= (sq_len x1))))))))))"
+      }
+    },
+    "fifo_poll8": {
+      "format": "pel-arm64-function-1",
+      "output": "state,out",
+      "parameters": [
+        "&mut [u64]",
+        "&[u8]",
+        "&mut [u8]"
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "7d9a11daa699f1a934c500f5f622a55b156db87ae7acec001e08a30ec5a811f2",
+      "theorem_sha256": {
+        "pel_main_unique": "25025e9d0c77717ed4a46032e63e98065fe56d0dfc1c85f09d6f82576699f3ea",
+        "pel_main_unique_out": "be3ea71fbc036fce6e1a432f08fc78352adb3b036bd693295ea6db3dfbff17b0",
+        "pel_main_unique_state": "a1a7000246ae0fbb2a90e1c1fa23a1e9daf526aba2a840910d57134b93b9e4a1",
+        "program_machine_code": "ed8b1ddcd77895b4b7b4718434630cc1a91cc18bae7ddb041508015c8a561d04",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "fdaed68b99bedf8ce73737f7d17d1b073cc3b16a3abaf95c56b31c9b8ee49fd2",
+      "stack_bytes": 288,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (\\x5. ((((sq_at x0 1) = 0) ==> (((x5 = 0) /\\ (x4 = x2)) /\\ (x3 = x0))) /\\ (((~ ((sq_at x0 1) = 0)) ==> (((x5 = 1) /\\ ((sq_at x4 0) = (sq_at x1 (sq_at x0 0)))) /\\ ((sq_at x3 1) = (DIFF (sq_at x0 1) 1)))) /\\ ((((~ ((sq_at x0 1) = 0)) /\\ (((sq_at x0 0) + 1) < (sq_len x1))) ==> (x3 = (sq_put (sq_put x0 0 ((sq_at x0 0) + 1)) 1 (DIFF (sq_at x0 1) 1)))) /\\ (((~ ((sq_at x0 1) = 0)) /\\ (((sq_at x0 0) + 1) = (sq_len x1))) ==> (x3 = (sq_put (sq_put x0 0 0) 1 (DIFF (sq_at x0 1) 1)))))))))))))",
+        "pel_main_requires": "(\\x0. (\\x1. (\\x2. (((sq_len x2) = 1) /\\ (((sq_len x0) = 2) /\\ (((sq_at x0 0) <= (sq_len x1)) /\\ (((~ ((sq_len x1) = 0)) ==> ((sq_at x0 0) < (sq_len x1))) /\\ (((~ ((sq_at x0 1) = 0)) ==> ((sq_at x0 0) < (sq_len x1))) /\\ ((sq_at x0 1) <= (sq_len x1))))))))))"
+      }
+    }
+  }
+}

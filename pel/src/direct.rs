@@ -893,6 +893,7 @@ pub enum By {
 }
 
 pub struct Stated<'a> {
+    pub extended: bool,
     pub name: &'a str,
     pub module: Option<&'a str>,
     pub ev: bool,
@@ -904,7 +905,7 @@ pub struct Stated<'a> {
     pub by: By,
 }
 
-fn fold(list: &[String], op: &str) -> String {
+pub(crate) fn fold(list: &[String], op: &str) -> String {
     match list {
         [] => String::new(),
         [one] => one.clone(),
@@ -938,8 +939,8 @@ pub fn statement(s: &Stated) -> String {
         false => format!(
             " /\\\n  meets2 (arm f) {} n {} quiet (lift_z {}) (q + {m}_size)",
             s.kid_conv.map_or("arm_std".to_string(), |c| format!("({c})")),
-            fold(&writes, "pickm"),
-            fold(&specs, "pick")
+            fold(&writes, if s.extended { "pickm8" } else { "pickm" }),
+            fold(&specs, if s.extended { "pick8" } else { "pick" })
         ),
     };
     format!(

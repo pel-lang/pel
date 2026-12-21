@@ -1,0 +1,23 @@
+pub fn ring_expand<T>(state: &mut [u64], data: &mut [T], before: usize) -> (r: usize)
+    requires
+        state.len() == 2, state[0] <= before, before != 0 ==> state[0] < before,
+        state[1] <= before, before <= data.len()
+    ensures
+        r == data.len(),
+        state[1] == old(state)[1],
+        old(state)[1] <= before - old(state)[0] || before == data.len() ==> state == old(state) && data == old(data),
+        old(state)[1] > before - old(state)[0] && before < data.len() ==>
+            state == old(state).put(0, data.len() - (before - old(state)[0])),
+        forall j in 0..before - old(state)[0]: old(state)[1] > before - old(state)[0] && before < data.len() ==>
+            data[data.len() - (before - old(state)[0]) + j] == old(data)[old(state)[0] + j],
+        forall j in 0..data.len() - (before - old(state)[0]): data[j] == old(data)[j]
+{
+    let head = state[0] as usize;
+    let n = state[1] as usize;
+    let room = before - head;
+    if n <= room || before == data.len() { return data.len(); }
+    let to = data.len() - room;
+    copy_within::<T>(data, head, to, room);
+    state[0] = to as u64;
+    return data.len();
+}

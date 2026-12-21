@@ -1,0 +1,25 @@
+pub fn repeat(a: &mut arena [u8], n: usize, stop: usize) -> (r: usize)
+    ensures a.len() == old(a).len(),
+        a.len() == a.capacity() ==> r == 0,
+        a.len() < a.capacity() && stop < n ==> r == stop,
+        a.len() < a.capacity() && n <= stop ==> r == n,
+        forall j in 0..a.capacity(): a[j] == old(a)[j]
+{
+    let mut i: usize = 0;
+    while i < n
+        invariant i <= n, i <= stop, a.len() == old(a).len(),
+            a.len() == a.capacity() ==> i == 0,
+            forall j in 0..a.capacity(): a[j] == old(a)[j]
+        decreases n - i
+    {
+        with b = a.alloc(0, 1) {
+            defer a.free(b);
+            if i == stop { break; }
+            i = i + b.capacity();
+            continue;
+        } else {
+            break;
+        }
+    }
+    return i;
+}

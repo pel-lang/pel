@@ -1,0 +1,20 @@
+view fn checked_range<T>(s: &'a [T], lo: usize, hi: usize, code: usize) -> (part: Result<&'a [T], usize>)
+    ensures part.len() == hi - lo
+{
+    if lo > hi || hi > s.len() { return Err(code); }
+    return Ok(&s[lo..hi]);
+}
+
+view fn checked_target<T>(s: &'a mut [T], lo: usize, hi: usize, code: usize) -> (part: Result<&'a mut [T], usize>)
+    ensures part.len() == hi - lo
+{
+    if lo > hi || hi > s.len() { return Err(code); }
+    return Ok(&mut s[lo..hi]);
+}
+
+view fn checked_space<T>(dst: &'a mut [T], at: usize, count: usize, code: usize) -> (part: Result<&'a mut [T], usize>)
+    ensures part.len() == count
+{
+    if at > dst.len() || count > dst.len() - at { return Err(code); }
+    return Ok(&mut dst[at..at + count]);
+}

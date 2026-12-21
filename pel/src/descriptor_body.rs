@@ -12,12 +12,17 @@ pub(super) struct Views {
 }
 
 impl Views {
+    fn id(&self) -> usize {
+        let id = self.next.get();
+        self.next.set(id + 1);
+        id
+    }
+
     fn fresh(&self, line: u32, f: &Field, old: bool, out: &mut Vec<Stmt>) -> Res<Expr> {
         if old {
             return Err(format!("line {line}: read old({}) in a contract or invariant", f.path));
         }
-        let id = self.next.get();
-        self.next.set(id + 1);
+        let id = self.id();
         let used = format!("pel__view_{id}_used");
         let view = format!("pel__view_{id}");
         out.push(scalar(line, used.clone(), f.word(line, 1, false)));
@@ -46,6 +51,7 @@ impl State {
         if !self.records.empty.insert(path.to_string()) {
             return Err(format!("line {line}: {path} is empty after move"));
         }
+        out.push(Stmt { line, kind: StmtKind::Call("#take_field".into(), vec![var(line, &pool)]) });
         self.adopt(line, name.to_owned(), pool, field.word(line, 1, false), true, scratch, out)
     }
 
@@ -71,6 +77,33 @@ impl State {
         Ok(())
     }
 
+    fn field_range(&self, e: &mut Expr, out: &mut Vec<Stmt>) -> Res<bool> {
+        let line = e.line;
+        let ExprKind::Part(path, lo, hi, _) = &mut e.kind else { return Ok(false) };
+        let Some(field) = self.records.field(path) else { return Ok(false) };
+        if field.arena() || field.storage.is_none() {
+            return Err(format!("line {line}: {path} is not an owned buffer field"));
+        }
+        if self.records.empty.contains(path) {
+            return Err(format!("line {line}: {path} is empty after move"));
+        }
+        for bound in [&mut **lo, &mut **hi] {
+            let value = self.records.expression(bound, &mut |a, f, old| self.views.fresh(a.line, f, old, out), true)?;
+            self.scalar_value(line, &value)?;
+            if matches!(value.kind, ExprKind::Num(_) | ExprKind::Var(_)) {
+                *bound = value;
+            } else {
+                let name = format!("pel__view_{}_bound", self.views.id());
+                out.push(scalar(line, name.clone(), value));
+                *bound = var(line, &name);
+            }
+        }
+        let fits = bin(line, "<=", (**hi).clone(), field.word(line, 1, false));
+        out.push(Stmt { line, kind: StmtKind::Assert(fits) });
+        *path = field.storage.clone().unwrap();
+        Ok(true)
+    }
+
     pub(super) fn fields(&mut self, source: &mut Source, out: &mut Vec<Stmt>) -> Res<bool> {
         if let Source::Reserve(a, Request::Receive(_), _) = source {
             let ExprKind::Call(_, args) = &a.request.kind else {
@@ -88,6 +121,11 @@ impl State {
         if self.records.values.is_empty() {
             return Ok(false);
         }
+        if let Source::Code(_, StmtKind::Let(_, _, _, e)) = source {
+            if self.field_range(e, out)? {
+                return Ok(false);
+            }
+        }
         let records = &self.records;
         let mut access = |e: &Expr, f: &Field, old| self.views.fresh(e.line, f, old, out);
         let mut replace = |e: &mut Expr| -> Res<()> {
@@ -102,7 +140,14 @@ impl State {
                 self.take_field(*line, name, path, scratch, out)?;
                 return Ok(true);
             }
-            Source::Adopt(_, _, _, e, ..) => replace(e)?,
+            Source::Cleanup(pending) => {
+                for (reference, arg) in &mut pending.args {
+                    if !*reference {
+                        replace(arg)?;
+                    }
+                }
+            }
+            Source::Adopt(_, _, _, e, ..) | Source::Propagate(_, _, e) => replace(e)?,
             Source::Reserve(a, step, _) => {
                 replace(&mut a.request)?;
                 match step {

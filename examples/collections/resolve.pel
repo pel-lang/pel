@@ -1,0 +1,8 @@
+pub fn resolve(tags: &[u64], id: usize) -> (r: usize)
+    requires 0 < tags.len()
+    ensures
+        resolved(tags, id, r),
+        r != 0 ==> r < tags.len() && id != 0 && tags[r] == id
+{
+    return cell_resolve(tags, id);
+}

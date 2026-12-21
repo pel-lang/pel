@@ -67,7 +67,8 @@ pub(crate) fn shorter(
     hints: &Hints,
     timing: bool,
 ) -> Option<(String, pel_optimizer::Homes)> {
-    if input.is_empty() || std::env::var("PEL_OPT").is_ok_and(|v| v == "0") {
+    let plain = std::env::var("PEL_OPT").is_ok_and(|v| v == "0");
+    if input.is_empty() || plain && hints.selectors.is_empty() {
         return None;
     }
     let level = match std::env::var("PEL_OPT").as_deref() {
@@ -101,7 +102,17 @@ pub(crate) fn shorter(
         forward,
         share_values: !timing && matches!(std::env::var("PEL_OPT").as_deref(), Ok("values" | "lean" | "guided")),
     };
-    let choose = |pass| pel_optimizer::allocate(input, hints, pass, passes);
+    let choose = |pass| {
+        if !plain {
+            if let Some(allocation) = pel_optimizer::allocate(input, hints, pass, passes) {
+                return Some(allocation);
+            }
+        }
+        if hints.selectors.is_empty() {
+            return None;
+        }
+        pel_optimizer::routed(input, &hints.selectors)
+    };
     let pair = choose(level)?;
     let pel_optimizer::Allocation { plain, marked, homes } = if matches!(level, Level::Integer | Level::FlowLoop | Level::FlowBulk)
         && crate::sepgen::chosen()

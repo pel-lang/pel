@@ -1,0 +1,27 @@
+proof fn empty_slot(a: &[u64], b: &[u64], p: nat, count: nat, j: nat)
+    requires cleared(a, b, p, count)
+    ensures p <= j && j < p + count ==> b[j] == 0
+{
+    cleared(a, b, p, count);
+    if p <= j && j < p + count {
+        assert p + (j - p) == j;
+        assert j - p < count;
+        assert b[p + (j - p)] == 0;
+    }
+}
+
+proof fn empty_slots(a: &[u64], b: &[u64], p: nat, count: nat)
+    requires cleared(a, b, p, count)
+    ensures forall j in 0..b.len(): p <= j && j < p + count ==> b[j] == 0
+{
+    empty_slot(a, b, p, count);
+}
+
+proof fn out_of_space(a: &[u64], count: nat, p: nat)
+    requires chosen_run(a, count, p)
+    ensures (p == 0) == chosen_run(a, count, 0)
+{
+    if chosen_run(a, count, 0) {
+        unique_choice(a, count, p, 0);
+    }
+}

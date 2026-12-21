@@ -1,0 +1,14 @@
+pub fn append_pair<T>(b: own [T], first: T, last: T, partial: usize) -> (r: Result<own b, usize>)
+    ensures
+        r.is_ok() ==> b.len() + 2 <= b.capacity() && r.len() == b.len() + 2 &&
+            r.seq() == b.seq().push(first).push(last),
+        !r.is_ok() && b.len() == b.capacity() ==> r.len() == b.len() &&
+            r.seq() == b.seq() && r.error() == 0,
+        !r.is_ok() && b.len() != b.capacity() ==> b.len() + 1 == b.capacity() &&
+            r.len() == b.capacity() && r.seq() == b.seq().push(first) && r.error() == partial,
+        r.keeps_spare()
+{
+    let next = append::<T>(move b, first, 0)?;
+    let done = append::<T>(move next, last, partial)?;
+    return Ok(done);
+}

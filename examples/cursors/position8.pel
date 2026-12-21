@@ -1,0 +1,9 @@
+pub fn position8(v: &[u64], tags: &[u64], data: &[u8], x: usize) -> (r: usize)
+    requires v.len() == 4, v[3] <= v[1], tags.len() <= data.len()
+    ensures
+        r <= v[3],
+        r < v[3] ==> current(tags, v[0], v[1], v[2]) && data[v[0] + r] == x,
+        forall j in 0..r: current(tags, v[0], v[1], v[2]) ==> data[v[0] + j] != x
+{
+    return position::<u8>(v, tags, data, x);
+}

@@ -1,0 +1,14 @@
+pub fn acquire_span<T>(tags: &mut [u64], count: usize) -> (r: usize)
+    requires tags.len() >= 1
+    ensures
+        chosen_run(old(tags), spans(count, (64 / T::size())), r),
+        r == 0 ==> tags == old(tags),
+        r != 0 ==> spans(count, (64 / T::size())) > 0 && r + spans(count, (64 / T::size())) <= tags.len() && tags[0] == old(tags)[0] + 1,
+        forall j in 1..tags.len(): r != 0 && r <= j && j < r + spans(count, (64 / T::size())) ==>
+            old(tags)[j] == 0,
+        forall j in 0..spans(count, (64 / T::size())): r != 0 ==> tags[r + j] == old(tags)[0] + 1,
+        forall j in 1..tags.len(): j < r || j >= r + spans(count, (64 / T::size())) ==> tags[j] == old(tags)[j]
+{
+    let units = span_count::<T>(count);
+    return claim(tags, units);
+}

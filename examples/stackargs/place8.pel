@@ -1,0 +1,8 @@
+pub fn place8(data: &mut [u8], a: &[u8], b: &[u8], i: usize, j: usize) -> (r: usize)
+    requires data.len() >= 2, i < a.len(), j < b.len()
+    ensures
+        r == data.len() - 1,
+        data == old(data).put(0, a[i]).put(data.len() - 1, b[j])
+{
+    return place_pair::<u8>(a, i, data, 0, b, j, data.len() - 1);
+}

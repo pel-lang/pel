@@ -1,0 +1,24 @@
+pub fn save64(v: &mut [u64], tags: &mut [u64], data: &mut [u64], src: &[u64]) -> (r: usize)
+    requires v.len() == 3, bounded_tags(tags), v[0] == 0 ==> v[1] == 0 && v[2] == 0,
+        (tags.len() - 1) * (8) <= data.len()
+    ensures
+        replacement(old(tags), old(v)[0], spans(old(v)[1], 8), old(v)[2], spans(src.len(), 8), r),
+        bounded_tags(tags),
+        r == 0 ==> data == old(data) && v == old(v) && tags == old(tags),
+        r != 0 ==> current(tags, r, spans(src.len(), 8), tags[0]),
+        r != 0 ==> src.len() > 0 && r + spans(src.len(), 8) <= tags.len() && tags[0] == old(tags)[0] + 1,
+        r != 0 && old(v)[0] != 0 ==> current(old(tags), old(v)[0], spans(old(v)[1], 8), old(v)[2]),
+        r != 0 ==> v[0] == r && v[1] == src.len() && v[2] == tags[0],
+        forall j in 1..tags.len(): r != 0 && r <= j && j < r + spans(src.len(), 8) ==>
+            old(tags)[j] == 0 || (old(v)[0] <= j && j < old(v)[0] + spans(old(v)[1], 8)),
+        forall j in 0..spans(src.len(), 8): r != 0 ==> tags[r + j] == old(tags)[0] + 1,
+        forall j in 0..spans(old(v)[1], 8): r != 0 &&
+            (old(v)[0] + j < r || old(v)[0] + j >= r + spans(src.len(), 8)) ==> tags[old(v)[0] + j] == 0,
+        forall j in 1..tags.len(): (j < r || j >= r + spans(src.len(), 8)) &&
+            (j < old(v)[0] || j >= old(v)[0] + spans(old(v)[1], 8)) ==> tags[j] == old(tags)[j],
+        forall j in 0..src.len(): r != 0 ==> data[(r - 1) * (8) + j] == src[j],
+        forall j in 0..data.len(): j < (r - 1) * (8) ||
+            j >= (r - 1) * (8) + src.len() ==> data[j] == old(data)[j]
+{
+    return save_blob::<u64>(v, tags, data, src);
+}

@@ -638,6 +638,20 @@ impl Elab {
             body: Body::Trusted,
         });
         if let Some(body) = &d.body {
+            for reference in &d.call_refs {
+                let name = &reference.function;
+                let Some(&id) = self.funcs.get(name) else { continue };
+                let callee = &self.module.funcs[id as usize];
+                let index = reference.index;
+                if index < callee.params as usize {
+                    use crate::syntax::Passing;
+                    reference.check(match callee.slots[index].1 {
+                        Slot::MutSlice(_) => Passing::Slice(true),
+                        Slot::Slice(_) => Passing::Slice(false),
+                        Slot::Int(_) => Passing::Value,
+                    })?;
+                }
+            }
             let body = self.block(&scope, body, &result)?;
             let func = &mut self.module.funcs[index as usize];
             func.body = Body::Code(body);
@@ -911,6 +925,20 @@ impl Elab {
         let name = crate::syntax::instance::template(f);
         let result = callee.slots.get(callee.params as usize).filter(|_| callee.results > 0).map(|s| s.0.clone()).unwrap_or_default();
         let takes = crate::syntax::own::takes(&result);
+        use crate::syntax::own::{STATUS, VALUE_STATUS};
+        let tagged = slots.last().map(|s| s.0.as_str()).filter(|s| matches!(*s, STATUS | VALUE_STATUS));
+        let matched = args.last().and_then(|e| crate::syntax::own::result_arg(e, self.lending.is_some()));
+        if tagged != matched {
+            return err(line, if tagged == Some(VALUE_STATUS) {
+                format!("match the scalar Result from {name} or propagate its error")
+            } else if matched == Some(VALUE_STATUS) {
+                format!("{name} does not return a scalar Result")
+            } else if tagged.is_some() {
+                format!("match the returned owner and error from {name}")
+            } else {
+                format!("{name} does not return a Result with an owner")
+            });
+        }
         if result.starts_with("pel__allocated_") && self.lending.is_none() {
             return err(line, format!("{name} returns an allocation, use with and an else block"));
         }
@@ -1019,6 +1047,9 @@ impl Elab {
                 StmtKind::Store(name, i, e) => {
                     let target = ast::Expr { line, kind: ExprKind::Var(name.clone()) };
                     let (a, want) = self.array(&scope, &target)?;
+                    if !matches!(self.slots[a as usize].1, Slot::MutSlice(_)) {
+                        return err(line, format!("cannot write through the read-only slice {name}"));
+                    }
                     let (i, it) = self.expr(&scope, i, Some(self.size()))?;
                     let (x, got) = self.expr(&scope, e, Some(want))?;
                     if it != self.size() || got != want {
@@ -1113,6 +1144,22 @@ impl Elab {
                         for ((_, slot), a) in slots.iter().zip(args) {
                             out.push(match slot {
                                 Slot::Int(_) => Arg::Int(self.term(&scope, a)?),
+                                _ if self.ghost && self.typing => {
+                                    let source = match &a.kind {
+                                        ExprKind::Call(op, args) if op == "#sub" => {
+                                            let [base, lo, hi] = args.as_slice() else { return err(line, "expected a slice and two bounds") };
+                                            self.term(&scope, lo)?;
+                                            self.term(&scope, hi)?;
+                                            base
+                                        }
+                                        _ => a,
+                                    };
+                                    let (cell, element) = self.array(&scope, source)?;
+                                    if !matches!(slot, Slot::Slice(t) if *t == element) {
+                                        return err(line, "the proof range must preserve its element type");
+                                    }
+                                    Arg::Arr(cell)
+                                }
                                 _ => Arg::Arr(self.array(&scope, a)?.0),
                             });
                         }
@@ -1123,5 +1170,35 @@ impl Elab {
             out.push(core::Stmt { line, kind });
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod proof_ranges {
+    use crate::{elab, spectype, syntax, Res};
+
+    fn check(source: &str, expr: &str) -> Res<()> {
+        let items = syntax::parse(&format!(
+            "proof fn part(s: &[u8]) ensures s.len() == s.len() {{}}
+             proof fn outer(a: &[{source}], lo: nat, hi: nat, flag: bool)
+                 ensures lo == lo {{ part({expr}); }}"
+        ))?;
+        elab::check("ranges", &spectype::check(&[], &items)?)
+    }
+
+    #[test]
+    fn preserves_ghost_range_types() -> Res<()> {
+        check("u8", "a[lo..hi]")?;
+        check("u8", "a[lo..lo]")?;
+        for (ty, arg, expected) in [
+            ("u64", "a[lo..hi]", "element type"),
+            ("u8", "a[flag..hi]", "range start"),
+            ("u8", "a[lo..flag]", "range end"),
+            ("u8", "a[lo..hi][0..0]", "named slice"),
+        ] {
+            let err = check(ty, arg).unwrap_err();
+            assert!(err.contains(expected), "{arg}: {err}");
+        }
+        Ok(())
     }
 }

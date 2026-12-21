@@ -1,0 +1,25 @@
+{
+  "name": "stackargs",
+  "version": "1.0.0",
+  "dependencies": [
+    {
+      "name": "checked",
+      "version": "1.0.0",
+      "path": "../checked"
+    },
+    {
+      "name": "fallible",
+      "version": "1.0.0",
+      "path": "../fallible"
+    }
+  ],
+  "exports": [
+    "choose64",
+    "choose8",
+    "flags",
+    "place64",
+    "place8",
+    "roundtrip",
+    "weigh"
+  ]
+}

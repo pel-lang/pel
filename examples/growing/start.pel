@@ -1,0 +1,13 @@
+pub fn start(v: &mut [u64], tags: &mut [u64], count: usize) -> (r: usize)
+    requires v.len() == 4, tags.len() >= 1, v[0] == 0, v[1] == 0, v[2] == 0, v[3] == 0
+    ensures
+        chosen_run(old(tags), count, r),
+        r == 0 ==> tags == old(tags) && v == old(v),
+        r != 0 ==> count > 0 && r + count <= tags.len() && tags[0] == old(tags)[0] + 1,
+        r != 0 ==> v[0] == r && v[1] == count && v[2] == tags[0] && v[3] == 0,
+        forall j in 1..tags.len(): r != 0 && r <= j && j < r + count ==> old(tags)[j] == 0,
+        forall j in 0..count: r != 0 ==> tags[r + j] == old(tags)[0] + 1,
+        forall j in 1..tags.len(): j < r || j >= r + count ==> tags[j] == old(tags)[j]
+{
+    return vec_start(v, tags, count);
+}

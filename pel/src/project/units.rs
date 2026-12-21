@@ -116,6 +116,7 @@ impl Plan {
             graph.insert(
                 name.as_str(),
                 modular::Component {
+                    eight_args: modular::eight_args(&unit.face),
                     calls: claim.calls.clone(),
                     frame: claim.stack.checked_sub(96),
                     depth: 0,

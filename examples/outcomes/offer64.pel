@@ -1,0 +1,13 @@
+pub fn offer64(data: &mut [u64], n: usize, value: usize, reason: usize) -> (r: usize)
+    requires n <= data.len()
+    ensures
+        n < data.len() ==> r == n + 1 && data[n] == value,
+        n == data.len() ==> r == reason && data == old(data),
+        forall j in 0..data.len(): j != n ==> data[j] == old(data)[j]
+{
+    let mut b = data.adopt(n);
+    match append::<u64>(move b, value as u64, reason) {
+        Ok(c) => { return c.len(); }
+        Err(d, code) => { return code; }
+    }
+}

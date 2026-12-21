@@ -1,0 +1,17 @@
+{
+  "name": "trycollect",
+  "version": "1.0.0",
+  "dependencies": [
+    {
+      "name": "combine",
+      "version": "1.0.0",
+      "path": "../combine"
+    }
+  ],
+  "exports": [
+    "extend64",
+    "extend8",
+    "two64",
+    "two8"
+  ]
+}

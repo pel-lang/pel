@@ -1,0 +1,14 @@
+pub fn index8(v: &[u64], tags: &[u64], data: &[u8], i: usize, absent: usize) -> (r: usize)
+    requires v.len() == 4, v[3] <= v[1], tags.len() <= data.len()
+    ensures
+        current(tags, v[0], v[1], v[2]) && i < v[3] ==> r == data[v[0] + i],
+        !current(tags, v[0], v[1], v[2]) || i >= v[3] ==> r == absent
+{
+    let ok = inspect(tags, v[0], v[1], v[2]);
+    if ok != 1 { return absent; }
+    assert current(tags, v[0], v[1], v[2]);
+    current(tags, v[0], v[1], v[2]);
+    let items = elements::<u8>(v, tags, data);
+    if i >= items.len() { return absent; }
+    return items[i] as usize;
+}

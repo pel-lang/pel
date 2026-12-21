@@ -1,0 +1,21 @@
+{
+  "name": "fifo",
+  "version": "1.0.0",
+  "dependencies": [
+    {
+      "name": "ring",
+      "version": "1.0.0",
+      "path": "../ring"
+    }
+  ],
+  "exports": [
+    "drain64",
+    "drain8",
+    "expand64",
+    "expand8",
+    "offer64",
+    "offer8",
+    "poll64",
+    "poll8"
+  ]
+}

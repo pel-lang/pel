@@ -1,0 +1,24 @@
+pub fn consume_first<T>(v: &mut [u64], tags: &mut [u64], data: &[T], empty: usize) -> (r: usize)
+    requires v.len() == 4, v[3] <= v[1], tags.len() <= data.len()
+    ensures
+        !current(old(tags), old(v)[0], old(v)[1], old(v)[2]) ==> r == empty && v == old(v) && tags == old(tags),
+        current(old(tags), old(v)[0], old(v)[1], old(v)[2]) ==> forall j in 0..v.len(): v[j] == 0,
+        current(old(tags), old(v)[0], old(v)[1], old(v)[2]) && old(v)[3] > 0 ==> r == data[old(v)[0]],
+        old(v)[3] == 0 ==> r == empty,
+        forall j in 0..old(v)[1]: current(old(tags), old(v)[0], old(v)[1], old(v)[2]) ==> tags[old(v)[0] + j] == 0,
+        forall j in 0..tags.len(): j < old(v)[0] || j >= old(v)[0] + old(v)[1] ==> tags[j] == old(tags)[j]
+{
+    let valid = inspect(tags, v[0], v[1], v[2]);
+    if valid != 1 { return empty; }
+    assert current(tags, v[0], v[1], v[2]);
+    current(tags, v[0], v[1], v[2]);
+    let items = elements::<T>(v, tags, data);
+    let part = &items[0..items.len()];
+    let mut first: usize = empty;
+    if part.len() > 0 {
+        first = part[0] as usize;
+    }
+    let released = vec_drop(v, tags);
+    assert released == 1;
+    return first;
+}

@@ -1,0 +1,25 @@
+{
+  "name": "tickets",
+  "version": "1.0.0",
+  "dependencies": [
+    {
+      "name": "granules",
+      "version": "1.0.0",
+      "path": "../granules"
+    }
+  ],
+  "files": [
+    "ticket.peli",
+    "window.peli",
+    "close_slot.pel",
+    "exchange_id.pel",
+    "expire.pel",
+    "move_slot.pel",
+    "open_slot.pel",
+    "prepare_move.pel",
+    "read_slot.pel",
+    "reissue.pel",
+    "transfer.pel",
+    "write_slot.pel"
+  ]
+}

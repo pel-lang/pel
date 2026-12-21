@@ -1,0 +1,35 @@
+pub fn save_blob<T>(v: &mut [u64], tags: &mut [u64], data: &mut [T], src: &[T]) -> (r: usize)
+    requires v.len() == 3, bounded_tags(tags), v[0] == 0 ==> v[1] == 0 && v[2] == 0,
+        (tags.len() - 1) * (64 / T::size()) <= data.len()
+    ensures
+        replacement(old(tags), old(v)[0], spans(old(v)[1], 64 / T::size()), old(v)[2], spans(src.len(), 64 / T::size()), r),
+        bounded_tags(tags),
+        r == 0 ==> data == old(data) && v == old(v) && tags == old(tags),
+        r != 0 ==> current(tags, r, spans(src.len(), 64 / T::size()), tags[0]),
+        r != 0 ==> src.len() > 0 && r + spans(src.len(), 64 / T::size()) <= tags.len() && tags[0] == old(tags)[0] + 1,
+        r != 0 && old(v)[0] != 0 ==> current(old(tags), old(v)[0], spans(old(v)[1], 64 / T::size()), old(v)[2]),
+        r != 0 ==> v[0] == r && v[1] == src.len() && v[2] == tags[0],
+        forall j in 1..tags.len(): r != 0 && r <= j && j < r + spans(src.len(), 64 / T::size()) ==>
+            old(tags)[j] == 0 || (old(v)[0] <= j && j < old(v)[0] + spans(old(v)[1], 64 / T::size())),
+        forall j in 0..spans(src.len(), 64 / T::size()): r != 0 ==> tags[r + j] == old(tags)[0] + 1,
+        forall j in 0..spans(old(v)[1], 64 / T::size()): r != 0 &&
+            (old(v)[0] + j < r || old(v)[0] + j >= r + spans(src.len(), 64 / T::size())) ==> tags[old(v)[0] + j] == 0,
+        forall j in 1..tags.len(): (j < r || j >= r + spans(src.len(), 64 / T::size())) &&
+            (j < old(v)[0] || j >= old(v)[0] + spans(old(v)[1], 64 / T::size())) ==> tags[j] == old(tags)[j],
+        forall j in 0..src.len(): r != 0 ==> data[(r - 1) * (64 / T::size()) + j] == src[j],
+        forall j in 0..data.len(): j < (r - 1) * (64 / T::size()) ||
+            j >= (r - 1) * (64 / T::size()) + src.len() ==> data[j] == old(data)[j]
+{
+    bounded_tags(tags);
+    let before = span_count::<T>(v[1] as usize);
+    let need = span_count::<T>(src.len());
+    let q = replace_run(tags, v[0] as usize, before, v[2] as usize, need);
+    if q == 0 { return 0; }
+    let to = (q - 1) * (64 / T::size());
+    assert to + src.len() <= data.len();
+    copy_from::<T>(src, 0, data, to, src.len());
+    v[0] = q as u64;
+    v[1] = src.len() as u64;
+    v[2] = tags[0];
+    return q;
+}

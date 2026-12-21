@@ -1,0 +1,6 @@
+pub fn keyitem(s: &[u8], i: usize) -> (r: usize)
+    requires s.len() % Item_Row::size() == 0, i * Item_Row::size() + Item_Row::size() <= s.len()
+    ensures r == Item_Row::read(s, i * Item_Row::size(), key)
+{
+    return record_key::<Item_Row>(s, i);
+}

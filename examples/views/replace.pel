@@ -1,0 +1,10 @@
+pub fn replace(s: &mut [u64], at: usize, value: usize) -> (r: usize)
+    requires at < s.len()
+    ensures r == old(s)[at], s == old(s).put(at, value)
+{
+    let rest = words(s, at, s.len());
+    let first = words(rest, 0, 1);
+    let before = first[0];
+    first[0] = value as u64;
+    return before as usize;
+}

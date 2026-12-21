@@ -1,0 +1,8 @@
+pub fn swapitem(s: &mut [u8], i: usize, key: usize) -> (r: usize)
+    requires s.len() % Item_Row::size() == 0, i * Item_Row::size() + Item_Row::size() <= s.len(), key < 4294967296
+    ensures
+        r == Item_Row::read(old(s), i * Item_Row::size(), key),
+        s == Item_Row::updated(old(s), i * Item_Row::size(), key, key)
+{
+    return record_swap::<Item_Row>(s, i, key);
+}

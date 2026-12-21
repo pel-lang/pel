@@ -183,8 +183,15 @@ func localProject(root string, serve bool) (packageFiles, string, *uint64) {
 		need(r.Stack != nil && r.Timing == nil && r.StepLimit == nil, "expected an atomic stack bound without a timing or step claim")
 		target, entry, suffix = "arm64-lse-atomic", "atomic_machine_code", ""
 	} else if pack.region {
-		need(strings.Contains(string(lock), "\nmain.target "+sum([]byte("Linux ARM64 region v1 (owner pointer, requested bytes, argument) -> usize, callback (&mut [u8], previous, requested, argument), 65536-byte blocks, request < 2^48, failure = 2^64-1"))+"\n"), "region target differs from approval")
-		target, entry, suffix = "linux-arm64-region", "region_machine_code", ""
+		ordinary := sum([]byte("Linux ARM64 region v1 (owner pointer, requested bytes, argument) -> usize, callback (&mut [u8], previous, requested, argument), 65536-byte blocks, request < 2^48, failure = 2^64-1"))
+		words := sum([]byte("Linux ARM64 region64 v1 (owner pointer, requested bytes, argument) -> usize, callback (&mut [u64], previous bytes, requested bytes, argument), 65536-byte blocks, request < 2^48, failure = 2^64-1"))
+		need(strings.Count(string(lock), "\nmain.target ") == 1, "expected a single approved region target")
+		target, entry, suffix, pack.target = "linux-arm64-region", "region_machine_code", "", regionFormat
+		if strings.Contains(string(lock), "\nmain.target "+words+"\n") {
+			target, pack.target = "linux-arm64-region64", wordRegionFormat
+		} else {
+			need(strings.Contains(string(lock), "\nmain.target "+ordinary+"\n"), "region target differs from approval")
+		}
 	} else if pack.stream {
 		need(strings.Contains(string(lock), "\nmain.target "+sum([]byte("Linux ARM64 stream v1 (stdin 0, stdout 1, 1048576-byte output, no initial read)"))+"\n"), "stream target differs from approval")
 		target = "linux-arm64-stream"
@@ -600,6 +607,9 @@ func (pack packageFiles) localPolicy(output string, bound *uint64, pinSteps, abs
 	if pack.ownerLock != "" {
 		need(len(p.Owners) == 1 && pack.ownerLock == sum([]byte(ownerText(p.Owners[0]))), "owner record differs from approval")
 	}
+	if pack.region {
+		need(pack.target == p.Format, "proved region callback differs from approval")
+	}
 	if pack.function {
 		need(pack.buffer == (len(p.Records) > 0), "wrong approved record entry")
 		need(pack.target == sum([]byte(p.functionApproval())), "proved function ABI differs from approval")
@@ -619,7 +629,7 @@ func readPolicy(path string) policy {
 	b := readFile(path)
 	var p policy
 	must(json.Unmarshal(b, &p))
-	need((p.Format == policyFormat || p.Format == functionFormat || p.Format == portableFormat || p.Format == serviceFormat || p.Format == stateFormat || p.Format == fileFormat || p.Format == streamFormat || p.Format == regionFormat || p.Format == atomicFormat) && (p.Format == stateFormat || p.Format == fileFormat) == (p.State != "") && (p.Format == portableFormat) == (p.X86 != "") && bytes.Equal(b, encoded(p)), "expected a canonical Pel policy file")
+	need((p.Format == policyFormat || p.Format == functionFormat || p.Format == portableFormat || p.Format == serviceFormat || p.Format == stateFormat || p.Format == fileFormat || p.Format == streamFormat || p.Format == regionFormat || p.Format == wordRegionFormat || p.Format == atomicFormat) && (p.Format == stateFormat || p.Format == fileFormat) == (p.State != "") && (p.Format == portableFormat) == (p.X86 != "") && bytes.Equal(b, encoded(p)), "expected a canonical Pel policy file")
 	return p
 }
 
@@ -657,7 +667,7 @@ func verifyOne(path string, expected policy, cache *modelReplay, model archiveMo
 	pack := unpack(path, dir, model)
 	need(pack.function == (expected.Format == functionFormat || expected.Format == portableFormat || expected.Format == abstractFormat), "bundle target differs from policy")
 	need((pack.x86 != nil) == (expected.X86 != ""), "x86-64 target differs from policy")
-	need(pack.region == (expected.Format == regionFormat), "bundle target differs from policy")
+	need(pack.region == (expected.Format == regionFormat || expected.Format == wordRegionFormat), "bundle target differs from policy")
 	need(pack.atomic == (expected.Format == atomicFormat), "bundle target differs from policy")
 	function := pack.function && expected.Format == functionFormat
 	need(link.symbol == "" || pack.region || pack.atomic || function, "expected an ARM64 function, region or atomic bundle for --symbol")
@@ -844,7 +854,7 @@ func delivery(args []string) {
 			if result.Symbol != "" {
 				fmt.Printf("Atomic symbol %s, checked %d linked callers.\n", result.Symbol, len(result.Linked))
 			}
-		} else if result.Target == regionFormat {
+		} else if result.Target == regionFormat || result.Target == wordRegionFormat {
 			target, label, hash = "Linux ARM64 region", "Function", result.Function
 			if result.Symbol != "" {
 				fmt.Printf("Region symbol %s, checked %d linked callers.\n", result.Symbol, len(result.Linked))

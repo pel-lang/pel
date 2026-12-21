@@ -1,0 +1,77 @@
+proof fn unique_choice(tags: &[u64], count: nat, p: nat, q: nat)
+    requires chosen_run(tags, count, p), chosen_run(tags, count, q)
+    ensures p == q
+{
+    chosen_run(tags, count, p);
+    chosen_run(tags, count, q);
+    if tags[0] != 18446744073709551615 {
+        unique_search(tags, 0, 0, count, p, q);
+    }
+}
+
+proof fn found_gap(tags: &[u64], count: nat, p: nat)
+    requires search_result(tags, 0, 0, count, p), p != 0
+    ensures
+        count > 0, p + count <= tags.len(),
+        forall j in p..p + count: tags[j] == 0
+{
+    search_result(tags, 0, 0, count, p);
+    fits_run(tags, 0, 0, p, count);
+}
+
+proof fn mismatch(tags: &[u64], p: nat, count: nat, id: nat, i: nat)
+    requires p <= i, i < p + count, tags[i] != id
+    ensures !current(tags, p, count, id)
+{
+    current(tags, p, count, id);
+    if current(tags, p, count, id) {
+        assert tags[i] == id;
+    }
+}
+
+proof fn bad_span(tags: &[u64], p: nat, count: nat, id: nat)
+    requires p == 0 || count == 0 || id == 0 || p + count > tags.len() || id > tags[0]
+    ensures !current(tags, p, count, id)
+{
+    current(tags, p, count, id);
+}
+
+proof fn partial_span(tags: &[u64], p: nat, count: nat, id: nat)
+    requires (p > 1 && tags[p - 1] == id) ||
+        (p + count < tags.len() && tags[p + count] == id)
+    ensures !current(tags, p, count, id)
+{
+    current(tags, p, count, id);
+}
+
+proof fn checked_span(tags: &[u64], p: nat, count: nat, id: nat, end: nat)
+    requires
+        0 < p, 0 < count, p + count == end, end <= tags.len(), 0 < id, id <= tags[0],
+        p > 1 ==> tags[p - 1] != id,
+        end < tags.len() ==> tags[end] != id,
+        forall j in p..end: tags[j] == id
+    ensures current(tags, p, count, id)
+{
+    current(tags, p, count, id);
+}
+
+proof fn unique_renewal(tags: &[u64], p: nat, size: nat, id: nat, count: nat, a: nat, b: nat)
+    requires renewed(tags, p, size, id, count, a), renewed(tags, p, size, id, count, b)
+    ensures a == b
+{
+    renewed(tags, p, size, id, count, a);
+    renewed(tags, p, size, id, count, b);
+    if current(tags, p, size, id) && tags[0] != 18446744073709551615 {
+        unique_search(tags, p, p + size, count, a, b);
+    }
+}
+
+proof fn new_span(tags: &[u64], p: nat, size: nat, count: nat, q: nat)
+    requires search_result(tags, p, p + size, count, q), q != 0
+    ensures
+        count > 0, q + count <= tags.len(),
+        forall j in q..q + count: tags[j] == 0 || (p <= j && j < p + size)
+{
+    search_result(tags, p, p + size, count, q);
+    fits_run(tags, p, p + size, q, count);
+}

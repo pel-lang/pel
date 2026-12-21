@@ -1,0 +1,23 @@
+{
+  "name": "bloblib",
+  "version": "1.0.0",
+  "dependencies": [
+    {
+      "name": "blobs",
+      "version": "1.0.0",
+      "path": "../blobs"
+    }
+  ],
+  "exports": [
+    "erase64",
+    "erase8",
+    "load64",
+    "load8",
+    "save64",
+    "save8",
+    "shift64",
+    "shift8",
+    "take64",
+    "take8"
+  ]
+}

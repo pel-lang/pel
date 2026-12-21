@@ -1,0 +1,21 @@
+view fn slot_items<T>(v: &'a [u64], tags: &'a [u64], data: &'a [T], units: usize) -> (items: &'a [T])
+    requires
+        v.len() == 3, (v[0] as usize) > 0, (v[0] as usize) + units <= tags.len(),
+        current(tags, v[0] as usize, units, v[2] as usize),
+        (v[1] as usize) <= units * (64 / T::size()),
+        (tags.len() - 1) * (64 / T::size()) <= data.len()
+    ensures items.len() == (v[1] as usize)
+{
+    return &data[((v[0] as usize) - 1) * (64 / T::size())..((v[0] as usize) - 1) * (64 / T::size()) + (v[1] as usize)];
+}
+
+view fn slot_items_mut<T>(v: &'a [u64], tags: &'a [u64], data: &'a mut [T], units: usize) -> (items: &'a mut [T])
+    requires
+        v.len() == 3, (v[0] as usize) > 0, (v[0] as usize) + units <= tags.len(),
+        current(tags, v[0] as usize, units, v[2] as usize),
+        (v[1] as usize) <= units * (64 / T::size()),
+        (tags.len() - 1) * (64 / T::size()) <= data.len()
+    ensures items.len() == (v[1] as usize)
+{
+    return &mut data[((v[0] as usize) - 1) * (64 / T::size())..((v[0] as usize) - 1) * (64 / T::size()) + (v[1] as usize)];
+}

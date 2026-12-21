@@ -676,7 +676,19 @@ impl<'a> Check<'a> {
                         self.walk(&at(line, ExprKind::Call(g.clone(), args.clone())))?;
                     }
                     for (i, a) in args.iter().enumerate() {
-                        let (t, x) = self.walk(a)?;
+                        let (t, x) = match &a.kind {
+                            ExprKind::Call(op, args) if op == "#sub" && target.is_some() => {
+                                let [base, lo, hi] = args.as_slice() else { return Err(format!("line {}: expected a slice and two bounds", a.line)) };
+                                self.want(base, &Ty::Slice, "proof range source")?;
+                                if !matches!(base.kind, ExprKind::Var(..) | ExprKind::Old(..)) {
+                                    return Err(format!("line {}: a proof range needs a named slice", a.line));
+                                }
+                                let lo = self.want(lo, &Ty::Nat, "proof range start")?;
+                                let hi = self.want(hi, &Ty::Nat, "proof range end")?;
+                                (Ty::Slice, at(a.line, ExprKind::Call(op.clone(), vec![base.clone(), lo, hi])))
+                            }
+                            _ => self.walk(a)?,
+                        };
                         if let Some((p, want)) = target.and_then(|d| d.params.get(i)) {
                             let want = self.ty(want);
                             if !fits(&t, &want) {

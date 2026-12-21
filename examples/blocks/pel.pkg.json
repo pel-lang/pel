@@ -1,0 +1,23 @@
+{
+  "name": "blocks",
+  "version": "1.0.0",
+  "files": [
+    "tokens.peli",
+    "ledger.peli",
+    "advance.peli",
+    "claim.pel",
+    "inspect.pel",
+    "read_block.pel",
+    "relocate.pel",
+    "renew.pel",
+    "retire.pel",
+    "write_block.pel"
+  ],
+  "dependencies": [
+    {
+      "name": "placement",
+      "version": "1.0.0",
+      "path": "../firstfit"
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+pub fn limit(s: &[u8], key: &[u8]) -> (r: usize)
+    requires 0 < key.len(), key.len() <= s.len()
+    ensures r == s[key.len() - 1]
+{
+    let part = matching(s, key);
+    return part[part.len() - 1] as usize;
+}

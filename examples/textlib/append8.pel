@@ -1,0 +1,24 @@
+pub fn append8(v: &mut [u64], tags: &mut [u64], data: &mut [u8], src: &[u8]) -> (r: usize)
+    requires
+        v.len() == 4, tags.len() >= 1, tags.len() <= data.len(),
+        v[3] <= v[1], v[3] + src.len() <= 18446744073709551615
+    ensures
+        extension(old(tags), old(v), src.len(), r),
+        r == 0 ==> tags == old(tags) && v == old(v) && data == old(data),
+        r != 0 ==> v[0] == r && v[3] == old(v)[3] + src.len() && v[3] <= v[1] && r + v[1] <= tags.len(),
+        old(v)[3] + src.len() <= old(v)[1] ==> tags == old(tags) && v[1] == old(v)[1] && v[2] == old(v)[2],
+        r != 0 && old(v)[3] + src.len() > old(v)[1] ==>
+            v[1] == old(v)[3] + src.len() && tags[0] == old(tags)[0] + 1 && v[2] == tags[0],
+        forall j in 1..tags.len(): r != 0 && r <= j && j < r + v[1] && old(v)[3] + src.len() > old(v)[1] ==>
+            old(tags)[j] == 0 || (old(v)[0] <= j && j < old(v)[0] + old(v)[1]),
+        forall j in 0..old(v)[3] + src.len(): r != 0 && old(v)[3] + src.len() > old(v)[1] ==> tags[r + j] == old(tags)[0] + 1,
+        forall j in 0..old(v)[1]: r != 0 && old(v)[3] + src.len() > old(v)[1] &&
+            (old(v)[0] + j < r || old(v)[0] + j >= r + v[1]) ==> tags[old(v)[0] + j] == 0,
+        forall j in 1..tags.len(): (j < r || j >= r + v[1]) &&
+            (j < old(v)[0] || j >= old(v)[0] + old(v)[1]) ==> tags[j] == old(tags)[j],
+        forall j in 0..old(v)[3]: r != 0 ==> data[r + j] == old(data)[old(v)[0] + j],
+        forall j in 0..src.len(): r != 0 ==> data[r + old(v)[3] + j] == src[j],
+        forall j in 0..data.len(): j < r || j >= r + old(v)[3] + src.len() ==> data[j] == old(data)[j]
+{
+    return vec_extend::<u8>(v, tags, data, src);
+}

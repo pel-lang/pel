@@ -1,0 +1,32 @@
+spec fn push_result(tags: &[u64], v: &[u64], r: nat) -> bool {
+    (v[3] == v[1] ==> renewed(tags, v[0], v[1], v[2], v[1] + v[1], r)) &&
+    (v[3] != v[1] && tags[v[0] + v[3]] == v[2] ==> r == v[0]) &&
+    (v[3] != v[1] && tags[v[0] + v[3]] != v[2] ==> r == 0)
+}
+
+proof fn unique_push(tags: &[u64], v: &[u64], a: nat, b: nat)
+    requires push_result(tags, v, a), push_result(tags, v, b)
+    ensures a == b
+{
+    push_result(tags, v, a);
+    push_result(tags, v, b);
+    if v[3] == v[1] {
+        unique_renewal(tags, v[0], v[1], v[2], v[1] + v[1], a, b);
+    }
+}
+
+spec fn insert_result(tags: &[u64], v: &[u64], index: nat, r: nat) -> bool {
+    ((index > v[3] || !current(tags, v[0], v[1], v[2])) ==> r == 0) &&
+    (index <= v[3] && current(tags, v[0], v[1], v[2]) ==> push_result(tags, v, r))
+}
+
+proof fn unique_insert(tags: &[u64], v: &[u64], index: nat, a: nat, b: nat)
+    requires insert_result(tags, v, index, a), insert_result(tags, v, index, b)
+    ensures a == b
+{
+    insert_result(tags, v, index, a);
+    insert_result(tags, v, index, b);
+    if index <= v[3] && current(tags, v[0], v[1], v[2]) {
+        unique_push(tags, v, a, b);
+    }
+}

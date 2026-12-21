@@ -20,12 +20,15 @@ const libraryABI = "arm64-split-u8-1"
 const registerABI = "arm64-registers-1"
 const recordABI = "arm64-records-1"
 const portableABI = "arm64-x86_64-registers-1"
+const valuesABI = "arm64-values-1"
+const portableValuesABI = "arm64-x86_64-values-1"
 
 type libraryPolicy struct {
 	Format  string            `json:"format"`
 	ABI     string            `json:"abi"`
 	Name    string            `json:"name"`
 	Exports map[string]policy `json:"exports"`
+	Values  *valueInterface   `json:"values,omitempty"`
 }
 
 type libraryResult struct {
@@ -42,6 +45,7 @@ type libraryResult struct {
 	Representation string                  `json:"representation_sha256,omitempty"`
 	Protocol       string                  `json:"protocol_export,omitempty"`
 	Contracts      map[string]string       `json:"protocol_contracts_sha256,omitempty"`
+	Values         string                  `json:"values_sha256,omitempty"`
 }
 
 func (p libraryPolicy) abi() string {
@@ -59,12 +63,19 @@ func (p libraryPolicy) abi() string {
 		}
 	}
 	if len(p.recordTypes()) != 0 {
-		need(dual == 0, "owner records require ARM64")
+		need(dual == 0 && p.Values == nil, "owner records require ARM64")
 		return recordABI
 	}
 	if dual > 0 {
 		need(dual == len(p.Exports), "all exports must support the same architectures")
-		return portableABI
+		abi = portableABI
+	}
+	if p.Values != nil {
+		p.checkValues(dual > 0)
+		if dual > 0 {
+			return portableValuesABI
+		}
+		return valuesABI
 	}
 	return abi
 }
@@ -137,6 +148,7 @@ func libraryOutputs(p libraryPolicy, codes, x86 []exportCode) map[string][]byte 
 	guard := "PEL_" + strings.ToUpper(name) + "_H"
 	fmt.Fprintf(&header, "#ifndef %s\n#define %s\n#include <stddef.h>\n#include <stdint.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n", guard, guard)
 	p.recordBindings(&header, &rust)
+	p.valueBindings(&header, &rust)
 	fmt.Fprintf(&rust, "#[link(name = \"%s\", kind = \"static\")]\nunsafe extern \"C\" {\n", name)
 	for _, c := range codes {
 		export := p.Exports[c.name]
@@ -145,11 +157,17 @@ func libraryOutputs(p libraryPolicy, codes, x86 []exportCode) map[string][]byte 
 		if export.Result == "i32" {
 			cType, rustType = "int32_t", "i32"
 		}
+		if p.Values != nil {
+			decl := p.valueDeclaration(strings.TrimPrefix(c.name, p.Name+"_"))
+			cParams, rustParams = decl.cArgs, decl.rustArgs
+			cType, rustType = decl.cReturn, decl.rustReturn
+		}
 		fmt.Fprintf(&header, "%s %s(%s);\n", cType, c.name, cParams)
 		fmt.Fprintf(&rust, "    pub fn %s(%s) -> %s;\n", c.name, rustParams, rustType)
 	}
-	header.WriteString("#ifdef __cplusplus\n}\n#endif\n#endif\n")
 	rust.WriteString("}\n")
+	p.callbackBindings(&header, &rust)
+	header.WriteString("#ifdef __cplusplus\n}\n#endif\n#endif\n")
 	archive := "lib" + name + ".a"
 	files := map[string][]byte{
 		name + ".h": []byte(header.String()), name + ".rs": []byte(rust.String()),
@@ -235,8 +253,18 @@ func (c *protocolCheck) check() {
 }
 
 func draftLibrary(args []string, abstract bool) {
-	need(len(args) >= 2 && len(args) <= 65 && validIdentifier(args[0]), "invalid library draft")
-	p := libraryPolicy{libraryFormat, libraryABI, args[0], map[string]policy{}}
+	need(len(args) >= 2 && validIdentifier(args[0]), "invalid library draft")
+	p := libraryPolicy{Format: libraryFormat, ABI: libraryABI, Name: args[0], Exports: map[string]policy{}}
+	if args[1] == "--values" {
+		need(!abstract && len(args) >= 4, "expected a concrete value interface")
+		data := readFile(args[2])
+		dec := json.NewDecoder(bytes.NewReader(data))
+		dec.DisallowUnknownFields()
+		must(dec.Decode(&p.Values))
+		need(p.Values != nil && dec.Decode(new(any)) == io.EOF, "invalid value interface")
+		args = args[2:]
+	}
+	need(len(args) <= 65, "invalid library draft")
 	cache := &modelReplay{}
 	representation := ""
 	var protocol protocolCheck
@@ -356,6 +384,9 @@ func verifyLibrary(args []string) {
 	report := libraryResult{
 		Format: libraryFormat, ABI: reviewed.ABI, Name: reviewed.Name, Policy: sum(data),
 		Exports: map[string]replayResult{}, Code: map[string]string{}, Files: map[string]string{},
+	}
+	if reviewed.Values != nil {
+		report.Values = sum(encoded(reviewed.Values))
 	}
 	temp, err := os.MkdirTemp("", "pel-library-")
 	must(err)

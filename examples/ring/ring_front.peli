@@ -1,0 +1,8 @@
+view fn ring_front<T>(state: &'q [u64], data: &'q [T], count: usize) -> (items: &'q [T])
+    requires
+        state.len() == 2, (state[0] as usize) <= data.len(),
+        count <= (state[1] as usize), count <= data.len() - (state[0] as usize)
+    ensures items.len() == count
+{
+    return &data[(state[0] as usize)..(state[0] as usize) + count];
+}

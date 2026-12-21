@@ -1,0 +1,20 @@
+struct Table { keys: own [u64], data: own [u8] }
+
+pub fn pair(x: &mut Table, at: usize, value: usize) -> (r: usize)
+    requires at < x.keys.len(), at < x.data.len(), value < 256
+    ensures
+        r == old(x.keys).seq()[at],
+        x.keys.len() == old(x.keys).len(),
+        x.keys.seq() == old(x.keys).seq().put(at, value),
+        x.keys.keeps_spare(),
+        x.data.len() == old(x.data).len(),
+        x.data.seq() == old(x.data).seq().put(at, value),
+        x.data.keeps_spare()
+{
+    let key = &mut x.keys[at..at + 1];
+    let byte = &mut x.data[at..at + 1];
+    let previous = key[0];
+    key[0] = value as u64;
+    byte[0] = value as u8;
+    return previous as usize;
+}

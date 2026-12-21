@@ -1,0 +1,29 @@
+{
+  "name": "handles",
+  "version": "1.0.0",
+  "dependencies": [
+    {
+      "name": "blocks",
+      "version": "1.0.0",
+      "path": "../blocks"
+    }
+  ],
+  "files": [
+    "binding.peli",
+    "cell_change.pel",
+    "cell_connect.pel",
+    "cell_dequeue.pel",
+    "cell_detach.pel",
+    "cell_enqueue.pel",
+    "cell_erase.pel",
+    "cell_find.pel",
+    "cell_front.pel",
+    "cell_prune.pel",
+    "cell_put.pel",
+    "cell_read.pel",
+    "cell_resolve.pel",
+    "cell_target.pel",
+    "endpoints.peli",
+    "serial.peli"
+  ]
+}

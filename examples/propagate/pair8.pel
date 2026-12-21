@@ -1,0 +1,16 @@
+pub fn pair8(data: &mut [u8], n: usize, x: usize, y: usize, partial: usize) -> (r: usize)
+    requires n <= data.len(), x < 256, y < 256
+    ensures
+        n == data.len() ==> r == 0,
+        n + 1 == data.len() ==> r == partial,
+        n + 2 <= data.len() ==> r == n + 2,
+        n < data.len() ==> data[n] == x,
+        n + 1 < data.len() ==> data[n + 1] == y,
+        forall i in 0..data.len(): i != n && i != n + 1 ==> data[i] == old(data)[i]
+{
+    let mut b = data.adopt(n);
+    match append_pair::<u8>(move b, x as u8, y as u8, partial) {
+        Ok(c) => { return c.len(); }
+        Err(d, code) => { return code; }
+    }
+}

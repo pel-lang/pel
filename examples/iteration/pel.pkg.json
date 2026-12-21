@@ -1,0 +1,17 @@
+{
+  "name": "iteration",
+  "version": "1.0.0",
+  "files": [
+    "elements.peli",
+    "position.pel",
+    "overwrite.pel",
+    "consume_first.pel"
+  ],
+  "dependencies": [
+    {
+      "name": "growth",
+      "version": "1.0.0",
+      "path": "../growth"
+    }
+  ]
+}

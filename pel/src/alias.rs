@@ -14,14 +14,18 @@ struct Alias {
     lo: Expr,
     hi: Expr,
     reserved: Option<Expr>,
+    extent: Option<Expr>,
+    lenders: BTreeSet<String>,
 }
 
 #[derive(Clone, Default)]
 struct Env {
+    refs: std::rc::Rc<[crate::syntax::CallRef]>,
     parts: Vec<Alias>,
     muts: Vec<String>,
     shared: BTreeSet<String>,
     inactive: BTreeSet<String>,
+    has_lenders: bool,
 }
 
 fn bin(line: u32, op: &'static str, a: Expr, b: Expr) -> Expr {
@@ -127,17 +131,24 @@ impl Env {
                 });
             }
             ExprKind::Call(f, args) if f == "#store" => {
-                let [Expr { kind: ExprKind::Var(x), .. }] = args.as_slice() else {
+                let [Expr { kind: ExprKind::Var(x), .. }, direct @ ..] = args.as_slice() else {
                     return Err(format!("line {line}: a loan needs an owner name"));
                 };
                 self.visible(line, x)?;
                 let p = self.find(x).filter(|p| p.write).ok_or_else(|| format!("line {line}: missing storage for {x}"))?;
                 let end = p.reserved.as_ref().ok_or_else(|| format!("line {line}: {x} is not a buffer"))?;
-                ExprKind::Part(p.base.clone(), Box::new(p.lo.clone()), Box::new(end.clone()), true)
+                match direct {
+                    [] => ExprKind::Part(p.base.clone(), Box::new(p.lo.clone()), Box::new(end.clone()), true),
+                    [Expr { kind: ExprKind::Var(base), .. }] if *base == p.base && matches!(p.lo.kind, ExprKind::Num(0)) && self.find(base).is_none() => ExprKind::Var(base.clone()),
+                    _ => return Err(format!("line {line}: {x} does not cover its storage")),
+                }
             }
             ExprKind::Len(a) => match &a.kind {
                 ExprKind::Var(x) if self.find(x).is_some() => {
                     let p = self.find(x).ok_or("alias")?;
+                    if let Some(e) = &p.extent {
+                        return Ok(e.clone());
+                    }
                     return Ok(match &p.lo.kind {
                         ExprKind::Num(0) => p.hi.clone(),
                         _ => bin(line, "-", p.hi.clone(), p.lo.clone()),
@@ -173,7 +184,7 @@ impl Env {
             ExprKind::Neg(a) => ExprKind::Neg(self.boxed(a)?),
             ExprKind::Cast(a, t) => ExprKind::Cast(self.boxed(a)?, t.clone()),
             ExprKind::Bin(op, a, b) => ExprKind::Bin(*op, self.boxed(a)?, self.boxed(b)?),
-            ExprKind::Call(f, args) => ExprKind::Call(f.clone(), self.args(args)?),
+            ExprKind::Call(f, args) => ExprKind::Call(f.clone(), self.args(f, args)?),
             ExprKind::Make(a, b, args) => ExprKind::Make(a.clone(), b.clone(), self.list(args)?),
             ExprKind::If(a, b, c) => ExprKind::If(self.boxed(a)?, self.boxed(b)?, self.boxed(c)?),
             ExprKind::Match(a, arms) => {
@@ -198,17 +209,71 @@ impl Env {
         Ok(Expr { line, kind })
     }
 
-    fn args(&self, args: &[Expr]) -> Res<Vec<Expr>> {
-        args.iter()
-            .map(|a| match &a.kind {
+    fn args(&self, f: &str, args: &[Expr]) -> Res<Vec<Expr>> {
+        args.iter().enumerate()
+            .map(|(i, a)| match &a.kind {
                 ExprKind::Var(x) if self.find(x).is_some() => {
                     let p = self.find(x).ok_or("alias")?;
-                    let write = p.write && crate::syntax::written_ref(a.line, x) != Some(false);
+                    let write = p.write && crate::syntax::written_ref(&self.refs, f, i, a.line, x) != Some(false);
                     Ok(Expr { line: a.line, kind: ExprKind::Part(p.base.clone(), Box::new(p.lo.clone()), Box::new(p.hi.clone()), write) })
                 }
                 _ => self.expr(a),
             })
             .collect()
+    }
+
+    fn remember_length(&mut self, name: &str, fact: &Expr) -> Res<()> {
+        let ExprKind::Bin("==", x, y) = &fact.kind else { return Ok(()) };
+        let refers = |term: &Expr| matches!(&term.kind, ExprKind::Len(a) if matches!(&a.kind, ExprKind::Var(n) if n == name));
+        let value = match (refers(x), refers(y)) {
+            (true, false) => self.expr(y)?,
+            (false, true) => self.expr(x)?,
+            _ => return Ok(()),
+        };
+        if !matches!(value.kind, ExprKind::Var(_) | ExprKind::Len(_) | ExprKind::Num(_)) || !loans::stable(&value) {
+            return Ok(());
+        }
+        let Some(part) = self.parts.last_mut().filter(|p| p.name == name && p.reserved.is_none() && p.extent.is_none()) else {
+            return Ok(());
+        };
+        let mut dependencies = part.parents.clone();
+        names(&part.lo, &mut dependencies);
+        names(&part.hi, &mut dependencies);
+        let mut seen = vec![];
+        names(&value, &mut seen);
+        if seen.iter().all(|v| dependencies.contains(v) && !self.muts.contains(v)) {
+            part.extent = Some(value);
+        }
+        Ok(())
+    }
+
+    fn extend_live<'a>(&self, live: &'a crate::liveness::Live) -> std::borrow::Cow<'a, crate::liveness::Live> {
+        let mut set = std::borrow::Cow::Borrowed(live);
+        if self.has_lenders {
+            for part in &self.parts {
+                if !part.lenders.is_empty() && live.contains(&part.name) {
+                    set.to_mut().extend(part.lenders.iter().cloned());
+                }
+            }
+        }
+        set
+    }
+
+    fn keep(&mut self, line: u32, args: &[Expr]) -> Res<()> {
+        let invalid = || format!("line {line}: invalid view lifetime");
+        let [result, rest @ ..] = args else { return Err(invalid()) };
+        let mut seen = BTreeSet::new();
+        for arg in rest {
+            let ExprKind::Var(name) = &arg.kind else { return Err(invalid()) };
+            let loan = self.find(name).filter(|p| !p.write).ok_or_else(invalid)?;
+            seen.extend(loan.lenders.iter().cloned());
+            seen.insert(name.clone());
+        }
+        let ExprKind::Var(name) = &result.kind else { return Err(invalid()) };
+        let result = self.parts.last_mut().filter(|p| p.name == *name).ok_or_else(invalid)?;
+        result.lenders.extend(seen);
+        self.has_lenders = true;
+        Ok(())
     }
 
     fn block(&self, body: &[Stmt], after: &crate::liveness::Live, checks: &mut Vec<(u32, Check)>) -> Res<Vec<Stmt>> {
@@ -217,7 +282,35 @@ impl Env {
         let live = crate::liveness::loans(body, after);
         for (pos, s) in body.iter().enumerate() {
             let line = s.line;
+            let entered = env.extend_live(&live[pos]);
+            let leaving = env.extend_live(&live[pos + 1]);
+            let next = leaving.as_ref();
             if let StmtKind::Call(op, args) = &s.kind {
+                if op == "#view_lenders" {
+                    env.keep(line, args)?;
+                    continue;
+                }
+                if op == "#view_fact" {
+                    let [Expr { kind: ExprKind::Var(name), .. }, fact] = args.as_slice() else {
+                        return Err(format!("line {line}: invalid view guarantee"));
+                    };
+                    let asserted = env.expr(fact)?;
+                    checks.push((line, Check::Bounds(name.clone())));
+                    out.push(Stmt { line, kind: StmtKind::Assert(asserted) });
+                    if crate::opt::facts::Facts::read()? == crate::opt::facts::Facts::Auto {
+                        env.remember_length(name, fact)?;
+                    }
+                    continue;
+                }
+                if op == "#take_field" {
+                    let [Expr { kind: ExprKind::Var(storage), .. }] = args.as_slice() else {
+                        return Err(format!("line {line}: invalid field transfer"));
+                    };
+                    if let Some(p) = env.parts.iter().find(|p| p.parents.contains(storage) && next.contains(&p.name)) {
+                        return Err(format!("line {line}: cannot move an owner field while part {} is live", p.name));
+                    }
+                    continue;
+                }
                 if op == "#retire" {
                     continue;
                 }
@@ -229,7 +322,7 @@ impl Env {
                     if buffer.is_none() {
                         return Err(format!("line {line}: missing storage for {owner}"));
                     }
-                    if let Some(loan) = env.parts.iter().find(|p| p.parents.contains(owner) && live[pos + 1].contains(&p.name)) {
+                    if let Some(loan) = env.parts.iter().find(|p| p.parents.contains(owner) && next.contains(&p.name)) {
                         return Err(format!("line {line}: cannot update {owner} while part {} is live", loan.name));
                     }
                     continue;
@@ -242,7 +335,7 @@ impl Env {
                     if owner.is_none() {
                         return Err(format!("line {line}: invalid buffer storage for {name}"));
                     }
-                    for (fact, reason) in env.reservation(line, &live[pos], name, from, lo, hi)? {
+                    for (fact, reason) in env.reservation(line, &entered, name, from, lo, hi)? {
                         checks.push((line, reason));
                         out.push(Stmt { line, kind: StmtKind::Assert(fact) });
                     }
@@ -278,12 +371,12 @@ impl Env {
                     let fits = bin(line, "<=", bound.clone(), p.hi.clone());
                     checks.push((line, Check::Bounds(name.clone())));
                     out.push(Stmt { line, kind: StmtKind::Assert(fits) });
+                    p.extent = None;
                     p.reserved = Some(std::mem::replace(&mut p.hi, bound));
                     continue;
                 }
             }
-            let next = &live[pos + 1];
-            let required = env.obligations(s, &live[pos], next)?;
+            let required = env.obligations(s, &entered, next)?;
             let mut loop_checks = vec![];
             for (fact, reason) in required {
                 checks.push((fact.line, reason));
@@ -319,7 +412,8 @@ impl Env {
                         };
                         parents.push(from.clone());
                         env.bind(line, x)?;
-                        env.parts.push(Alias { name: x.clone(), base, parents, write: *write, lo, hi, reserved: None });
+                        let lenders = env.find(from).map(|p| p.lenders.clone()).unwrap_or_default();
+                        env.parts.push(Alias { name: x.clone(), base, parents, write: *write, lo, hi, reserved: None, extent: None, lenders });
                         continue;
                     }
                     let e = env.expr(e)?;
@@ -354,7 +448,7 @@ impl Env {
                 StmtKind::While(c, invs, m, b) => {
                     let mut invs = env.list(invs)?;
                     invs.extend(loop_checks);
-                    StmtKind::While(env.expr(c)?, invs, env.expr(m)?, env.block(b, &live[pos], checks)?)
+                    StmtKind::While(env.expr(c)?, invs, env.expr(m)?, env.block(b, &entered, checks)?)
                 }
                 StmtKind::Match(e, arms) => {
                     let arms: Res<Vec<_>> = arms.iter().map(|(p, b)| {
@@ -368,7 +462,7 @@ impl Env {
                 }
                 StmtKind::Return(e) => StmtKind::Return(env.expr(e)?),
                 StmtKind::Assert(e) => StmtKind::Assert(env.expr(e)?),
-                StmtKind::Call(f, args) => StmtKind::Call(f.clone(), env.args(args)?),
+                StmtKind::Call(f, args) => StmtKind::Call(f.clone(), env.args(f, args)?),
                 StmtKind::ReturnUnit => StmtKind::ReturnUnit,
                 StmtKind::Break => StmtKind::Break,
             };
@@ -406,6 +500,7 @@ pub fn lower(items: Vec<Item>) -> Res<Vec<Item>> {
                 if env.inactive.is_empty() {
                     return Ok(Item::Fn(f));
                 }
+                env.refs = f.call_refs.as_slice().into();
                 for (name, ty) in &f.params {
                     env.inactive.remove(name);
                     if matches!(ty, Type::Slice(false, _, _)) {

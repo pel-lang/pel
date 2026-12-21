@@ -1,0 +1,9 @@
+pub fn erase(tags: &mut [u64], keys: &[u64], key: usize) -> (r: usize)
+    requires 0 < tags.len(), tags.len() <= keys.len()
+    ensures
+        binding(old(tags), keys, key, r),
+        r == 0 ==> tags == old(tags),
+        r != 0 ==> r < tags.len() && tags == old(tags).put(r, 0)
+{
+    return cell_erase(tags, keys, key);
+}

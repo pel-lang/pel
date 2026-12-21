@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -13,7 +14,7 @@ import time
 
 FORMAT = "pel-library-1"
 STAGED_APPROVALS = True
-ABIS = ("arm64-split-u8-1", "arm64-registers-1", "arm64-x86_64-registers-1", "arm64-records-1")
+ABIS = ("arm64-split-u8-1", "arm64-registers-1", "arm64-x86_64-registers-1", "arm64-records-1", "arm64-values-1", "arm64-x86_64-values-1")
 SOURCE = {".pel", ".peli", ".steps", ".labels", ".hints", ".proof", ".code", ".lemmas", ".thy", ".tests", ".law"}
 
 
@@ -74,7 +75,7 @@ def manifest(root, library):
     required = {"name", "exports"} if library else {"name", "files", "version"}
     allowed = required | {"dependencies"}
     if library:
-        allowed.update(["version", "abstract", "read_windows"])
+        allowed.update(["version", "abstract", "read_windows", "values", "providers"])
     require(isinstance(spec, dict) and required <= set(spec) <= allowed, f"invalid {path.name} at {root}")
     require(identifier(spec["name"]), "expected a lowercase package or library name")
     if "version" in spec:
@@ -85,6 +86,15 @@ def manifest(root, library):
         require(isinstance(exports, list) and 1 <= len(exports) <= 64 and all(identifier(x) for x in exports),
                 "expected one to 64 lowercase export names")
         require("main" not in exports and len(set(exports)) == len(exports), "duplicate or reserved export")
+        if "values" in spec:
+            interface = spec["values"]
+            require(not spec.get("abstract") and isinstance(interface, dict) and set(interface) <= {"callbacks"},
+                    "values needs a concrete library and optional callbacks")
+            if "callbacks" in interface:
+                tables = interface["callbacks"]
+                require(isinstance(tables, dict) and tables and all(
+                    isinstance(ids, list) and ids and all(isinstance(k, str) and k in exports for k in ids)
+                    and len(set(ids)) == len(ids) for ids in tables.values()), "invalid callback target list")
         if "read_windows" in spec:
             windows = spec["read_windows"]
             require(not spec.get("abstract") and isinstance(windows, dict) and set(windows) == set(exports),
@@ -108,6 +118,7 @@ def collect(root, program=None):
     graph = {}
     locations = {}
     visiting = set()
+    providers = {}
 
     def visit(folder, ref=None):
         require(folder not in visiting, f"dependency cycle at {folder}")
@@ -123,6 +134,15 @@ def collect(root, program=None):
             require(not (library and (folder / "pel.pkg.json").exists()), f"ambiguous manifests at {folder}")
             spec, own, manifest_sha = manifest(folder, library)
         name = spec["name"]
+        if "providers" in spec:
+            selected = spec["providers"]
+            require(ref is None and isinstance(selected, list) and 1 <= len(selected) <= 64,
+                    "providers must be a nonempty list at the project root")
+            for provider in selected:
+                dependency(provider, name)
+                key = provider["name"]
+                require(key != name and key not in providers, f"invalid or duplicate provider {key}")
+                providers[key] = provider
         if ref:
             require((name, spec.get("version")) == (ref["name"], ref["version"]),
                     f"package name or version mismatch for {ref['name']}")
@@ -136,7 +156,14 @@ def collect(root, program=None):
             dependency(dep, name)
             require(dep["name"] not in edges, f"duplicate dependency {dep['name']}")
             edges.append(dep["name"])
-            visit((folder / dep["path"]).resolve(strict=True), dep)
+            choice = providers.get(dep["name"])
+            if choice:
+                require(choice["version"] == dep["version"], f"provider version mismatch for {dep['name']}")
+                target = (root / choice["path"]).resolve(strict=True)
+                require((target / "pel.pkg.json").is_file(), f"expected a package provider for {dep['name']}")
+            else:
+                target = (folder / dep["path"]).resolve(strict=True)
+            visit(target, dep)
         visiting.remove(folder)
         for filename, blob in own.items():
             require(filename not in files, f"duplicate package source {filename}")
@@ -149,11 +176,50 @@ def collect(root, program=None):
         return spec
 
     spec = visit(root)
+    require(providers.keys() <= graph.keys(), "unused package provider")
     return spec, files, graph
 
 
 def inputs(root):
     return library_inputs(root)[:5]
+
+
+def value_interface(files, exports, options):
+    if options is None:
+        return None
+    reader = runpy.run_path(str(Path(__file__).with_name("roundtrip.py")))
+    try:
+        fns, structs, _ = reader["read_source"]([blob.decode() for k, blob in files.items() if k.endswith((".pel", ".peli"))])
+    except reader["No"] as exc:
+        raise ValueError(f"cannot read value interface: {exc}") from exc
+    types, functions = {}, {}
+
+    def entry(ty, result):
+        if ty in structs:
+            fields = structs[ty]
+            require(fields and all(t in (("u8", "u16", "u32", "u64", "usize") if result else ("usize",))
+                                   for _, t in fields), "value inputs use word fields and results use unsigned fields")
+            types[ty] = [dict(name=k, type=t) for k, t in fields]
+            return ty
+        if result and ty == "u64":
+            return "usize"
+        if ty in ("usize", "i32"):
+            return ty
+        form = ty.replace(" ", "").replace("&mut[", "&mut [")
+        require(not result and form in ("&[u8]", "&mut [u8]", "&[u64]", "&mut [u64]"),
+                "unsupported value interface type " + ty)
+        return form
+
+    for export in exports:
+        f = fns.get(export)
+        require(f and not f.get("error") and f.get("result") and "pub" in f.get("kinds", []),
+                "missing public signature of " + export)
+        functions[export] = dict(parameters=[entry(t, False) for _, t in f["params"]],
+                                 result=entry(f["result"][1], True))
+    require(types, "expected a structure in the value interface")
+    for entries in options.get("callbacks", {}).values():
+        require(all(functions[k] == functions[entries[0]] for k in entries), "incompatible callback signatures")
+    return dict(types=types, functions=functions, **options)
 
 
 def library_inputs(root):
@@ -170,7 +236,7 @@ def library_inputs(root):
             require(export in exports and export + ".law" in files, f"no checked export for {filename}")
     if "laws.thy" in files or "public.thy" in files or abstract:
         require(all(x + ".law" in files for x in exports), "shared or abstract laws require a .law per export")
-    return spec["name"], exports, files, abstract, graph, spec.get("read_windows")
+    return spec["name"], exports, files, abstract, graph, spec.get("read_windows"), value_interface(files, exports, spec.get("values"))
 
 
 def proof_files(app):
@@ -318,7 +384,7 @@ def build_environment(source, fast):
 
 def execute(args, root, out, work):
     start = time.monotonic()
-    name, exports, files, abstract, graph, windows = library_inputs(root)
+    name, exports, files, abstract, graph, windows, values = library_inputs(root)
     symbols = [name + "_" + x for x in exports]
     protocols = [k.removesuffix(".protocol.thy") for k in files if k.endswith(".protocol.thy")]
     require(len(protocols) <= 1, "expected at most one library protocol")
@@ -332,7 +398,7 @@ def execute(args, root, out, work):
         retained = args.policy.read_bytes()
         p = parse(retained)
         require(isinstance(p, dict) and p.get("format") == FORMAT and p.get("abi") in ABIS and p.get("name") == name
-                and isinstance(p.get("exports"), dict) and list(p["exports"]) == symbols
+                and p.get("values") == values and isinstance(p.get("exports"), dict) and list(p["exports"]) == symbols
                 and all(isinstance(e, dict) and (e.get("format") == "pel-arm64-abstract-1") == abstract
                         for e in p["exports"].values()),
                 "library name, ABI or export set differs from policy")
@@ -392,7 +458,7 @@ def execute(args, root, out, work):
             folder = Path(tmp)
 
             def stable():
-                require(library_inputs(root) == (name, exports, files, abstract, graph, windows), "library inputs changed during build")
+                require(library_inputs(root) == (name, exports, files, abstract, graph, windows, values), "library inputs changed during build")
                 require(not os.path.lexists(out), "output path already exists")
 
             if args.action == "policy":
@@ -402,8 +468,15 @@ def execute(args, root, out, work):
 
                 apps = [app for app, _ in projects]
                 list(pool.map(compare, apps))
-                payload = call(verifier, "--draft-abstract" if abstract else "--draft-library", name, *apps)
-                entries = parse(payload)["exports"]
+                extra = []
+                if values is not None:
+                    request = folder / "values.json"
+                    request.write_text(json.dumps(values, sort_keys=True))
+                    extra = ["--values", request]
+                payload = call(verifier, "--draft-abstract" if abstract else "--draft-library", name, *extra, *apps)
+                draft = parse(payload)
+                require(draft.get("values") == values, "value interface differs from requested declarations")
+                entries = draft["exports"]
                 require(list(entries) == symbols, "unexpected policy exports")
                 require([k for k, entry in entries.items() if entry.get("protocol")] ==
                         ([name + "_" + protocol] if protocol else []), "protocol differs from project")
@@ -437,7 +510,7 @@ def execute(args, root, out, work):
     elif args.action == "policy":
         print(f"Review {out} and retain it separately. SHA256 {result['policy_sha256']}")
     else:
-        targets = "ARM64 and x86-64" if result["abi"] == "arm64-x86_64-registers-1" else "ARM64"
+        targets = "ARM64 and x86-64" if result["abi"] in ("arm64-x86_64-registers-1", "arm64-x86_64-values-1") else "ARM64"
         print(f"Verified {len(symbols)} exports for macOS and Linux {targets} in {out}")
 
 

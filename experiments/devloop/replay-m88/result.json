@@ -21,21 +21,21 @@
   },
   "source": {
     "before": {
-      "check.go": "d185b71075e8cdc9a9d3973a0b521dad7caf585faf3c1e00d0afc3b7b27766fe",
-      "policy.go": "4bb5a4a48236066ead409a5eaa62ff8acc95c0f6a5ae97af4a929b720eaab51a",
-      "abi.go": "a87f4f598d4cde24e8ca6b4c178fe28b081f85c551c8c42419cb77fb6918ae86",
-      "records.go": "5bc51935818f4afcb9976009ab3720a7162b19ee6175c703f9cba29dce567fed",
-      "delivery.go": "3dbbfb562ece4ea2afe7599617d308b6203772578ef922964c4392d548f93471",
-      "library.go": "17945f9f06c05e07f9d69dcccd07ee93dacdf8a83443a959771c5d4fc08cb9f2",
+      "check.go": "1776af7115f9a725f53325be431ee01310a8cb2c0da8be659aee0d018a7b80ab",
+      "policy.go": "28cccbeee61f335f10e03ab21c9d53ed916a361a1a45d3b8af80fba503819df5",
+      "abi.go": "7ea90e1d7a8eb9969ea7d26ac5799cb791c3fb7285e6059ece4a4c19c03be751",
+      "records.go": "770796b0b0f5fd4feae5840c168b4b902108010a83fc3aa3e3e31de2796f85c5",
+      "delivery.go": "1871a6197a2baac34ab00f58a447647535a0a4212d4feba197842e293cd89f12",
+      "library.go": "74e319accfa88bc16511d90697085ae948cee3bf87c19fe66d23c0d732ab0578",
       "artifact.go": "459c4ad361edb3792a71d696d526178bd4ab0881cb9bbeb6bd4e94d0e8917476"
     },
     "after": {
-      "check.go": "0875c20c645194bdcfc7d4477dd98650306402f993cffff3fa2c0367da97a388",
-      "policy.go": "4bb5a4a48236066ead409a5eaa62ff8acc95c0f6a5ae97af4a929b720eaab51a",
-      "abi.go": "a87f4f598d4cde24e8ca6b4c178fe28b081f85c551c8c42419cb77fb6918ae86",
-      "records.go": "5bc51935818f4afcb9976009ab3720a7162b19ee6175c703f9cba29dce567fed",
-      "delivery.go": "3dbbfb562ece4ea2afe7599617d308b6203772578ef922964c4392d548f93471",
-      "library.go": "17945f9f06c05e07f9d69dcccd07ee93dacdf8a83443a959771c5d4fc08cb9f2",
+      "check.go": "79c29091d273c125c840888d94a8fa36e7544f66901354a7abf90ccfb3074287",
+      "policy.go": "28cccbeee61f335f10e03ab21c9d53ed916a361a1a45d3b8af80fba503819df5",
+      "abi.go": "7ea90e1d7a8eb9969ea7d26ac5799cb791c3fb7285e6059ece4a4c19c03be751",
+      "records.go": "770796b0b0f5fd4feae5840c168b4b902108010a83fc3aa3e3e31de2796f85c5",
+      "delivery.go": "1871a6197a2baac34ab00f58a447647535a0a4212d4feba197842e293cd89f12",
+      "library.go": "74e319accfa88bc16511d90697085ae948cee3bf87c19fe66d23c0d732ab0578",
       "artifact.go": "459c4ad361edb3792a71d696d526178bd4ab0881cb9bbeb6bd4e94d0e8917476"
     }
   },
@@ -46,13 +46,13 @@
         "macos-arm64/libnested.a": "c0bc4a6d72fc52a010eb8e13fb2ef8788920effd5bd7636e018f25c562c76af6",
         "nested.h": "f07f9206d9b679f642a35ee9e2b8f0b92e6a621eb60a370e8a6669dc99b11472",
         "nested.rs": "137b5081b68f3eb53e913612df9c920a97b7393d714eadc7501ece99038366b0",
-        "proofs/nested_get_id.pack": "dc8ab73dff68b78e1c968d436c9a6ba9013eb2851798a5261521249e0dea66cd",
-        "proofs/nested_get_kind.pack": "571f029a62a94abcd139e51a4f20b12e74a6c8e74ce7f07c87c21e722b3ebd23",
-        "proofs/nested_get_value.pack": "c92865daace811302ee84523f17afd91a7c91d378be9d9abbb52e62977cd8ce6",
-        "proofs/nested_set_id.pack": "cacba900fd2f7513f87ae60c495d6630878d66690fc77b77493e24833ac8ffb0",
-        "proofs/nested_set_kind.pack": "d99546d64b8556077c07026657b287a31dc9ba221bed6f3a5342a7c3d85a5087",
-        "proofs/nested_set_value.pack": "db392c30a1ea9e0c8cee3fca8018cc931612a0bf5c46be3599e3529bd4bb8c13",
-        "proofs/shared.model": "2e1cb8187f009f05e9be4824b9c1d33a8a1c10cb7f423da8c780bf26879318fa"
+        "proofs/nested_get_id.pack": "3e2fa84d91dd37ab1c1ed2874ed9003cc6124a1669e27f9d7ac5bc8b19188458",
+        "proofs/nested_get_kind.pack": "3a9a500d672e1d8cea04542cdf6d0092d319199705b04728d9dc1cdf03bce67c",
+        "proofs/nested_get_value.pack": "35207d6d214ac0a8164e7facb4bb4075afc1fe51d634d0a5305d4b2454b5dcaa",
+        "proofs/nested_set_id.pack": "f9ea153927ee420a5ad3470210e457179add5d2beecd9e6f42150dac71146f87",
+        "proofs/nested_set_kind.pack": "9d2772af520c1afe256c5e7c5ab5e143d0df39e7143bdcb5adb01cd414d96d4c",
+        "proofs/nested_set_value.pack": "6a418a9a48d777ed179135b218e32715e92b9dcab4db616c199552bfbc60d17b",
+        "proofs/shared.model": "027fc60876819212d282549efa2ec16e780903027c48ccb0205158ff39cf999b"
       },
       "policy": "ef900b18cef674c74d33d58eab0bcdea2111c6b3c4f3c38232a4454abf928540",
       "accepted": {
@@ -252,7 +252,7 @@
           }
         }
       },
-      "receipt": "4f5fd0e5acd1b2f6013ac2aedccc2ad7a572496bcfcbf1243447947c64935e8a",
+      "receipt": "2f5be126a5cce33f7bb79e8feb9bf6827b20607efe82b031ee5df242cbd8a1c7",
       "result": {
         "verified": true,
         "format": "pel-library-1",
@@ -266,7 +266,7 @@
             "policy_sha256": "561cce51e9e5ba42fb33c566450fc2dc126035d3b8a4352fe4fb781f2efc5a81",
             "function_sha256": "6dd43b96b6a1a0547da424586de95ad2eb168f229eb8bb208b818119da3b00cd",
             "proofs": 30,
-            "inference_steps": 2416185,
+            "inference_steps": 2418543,
             "shared_model_proofs": 0,
             "stack_bytes": 96,
             "checked_theorems": [
@@ -283,7 +283,7 @@
             "policy_sha256": "4dca0b30ae3a364c0a2c9cba51e25a645c743e1b0981ce57f3bffaa7a6a9d01c",
             "function_sha256": "57b2af0f133f153637fc7a6565731832d90af97b679226d1389bbec7c4db3ca7",
             "proofs": 30,
-            "inference_steps": 2406142,
+            "inference_steps": 2408500,
             "shared_model_proofs": 23,
             "stack_bytes": 96,
             "checked_theorems": [
@@ -300,7 +300,7 @@
             "policy_sha256": "4e9118d09cae1273d63ba05dfbd6006c26da297e7fd8878ff8b7a95e13db9dfb",
             "function_sha256": "d477cc0f2565cf2b43d7c60f2249d05dd52ab40f78a3e640ded076326cc413fd",
             "proofs": 30,
-            "inference_steps": 2409056,
+            "inference_steps": 2411414,
             "shared_model_proofs": 23,
             "stack_bytes": 96,
             "checked_theorems": [
@@ -317,7 +317,7 @@
             "policy_sha256": "cce7ecaed48f7ebcd6b75fb234f1d8cad022305e8c389f912b28970b94d969e2",
             "function_sha256": "4a791058b074371197e304c21915134aaa149bb136440f74f95f696db4897d5d",
             "proofs": 30,
-            "inference_steps": 2414035,
+            "inference_steps": 2416393,
             "shared_model_proofs": 23,
             "stack_bytes": 96,
             "checked_theorems": [
@@ -335,7 +335,7 @@
             "policy_sha256": "1441875bf5157d7bd51adc40733e170128fb96c743c1bf6eca44eddba8880cd9",
             "function_sha256": "adad563dbc908edb9c5df1c08fdf6ea875a8b45788106750cf04409a215e8ff3",
             "proofs": 30,
-            "inference_steps": 2412446,
+            "inference_steps": 2414804,
             "shared_model_proofs": 23,
             "stack_bytes": 96,
             "checked_theorems": [
@@ -353,7 +353,7 @@
             "policy_sha256": "3f3baa4f2c8fff54df256f795113255aa6fd3cd8d8cc41999555e41bbbc5e6e9",
             "function_sha256": "5a99ab34669f639208fcd473ea3e143328183ce597c8db12c6f8fe71b03462c5",
             "proofs": 30,
-            "inference_steps": 2413608,
+            "inference_steps": 2415966,
             "shared_model_proofs": 23,
             "stack_bytes": 96,
             "checked_theorems": [
@@ -386,27 +386,27 @@
       "files": {
         "linux-arm64/libvectors.a": "9ff93dd9612facc12d9273710a588b96428638f495631a72b00a9f2b4fbcdf84",
         "macos-arm64/libvectors.a": "13f8d891c627af957ffae668015188830739a5cd8f42364a9d43b52fac2485d2",
-        "proofs/shared.model": "11f64ee6c3ef52f782c1a3fac7f5447fc56e46585e8f6dd3806870cba90ea6e4",
-        "proofs/vectors_clear64.pack": "9637d2a20a6e098a4fa5f68f85d0dee645a21717722a5a7baac7ecdba361ee7d",
-        "proofs/vectors_clear8.pack": "1f1c693727b1b5179c995406d6d97e9a1bcaf4fdb024da9487336b408cc53df7",
-        "proofs/vectors_extend64.pack": "34b96a6b68f6bfbd4de8cd80fa726a72e376fc5a3a2a36e1daaa13ffbe3b61b3",
-        "proofs/vectors_extend8.pack": "7727b771a6f76072a92bbb41dca6c87876b0411327e382f2a9762143ac192d6b",
-        "proofs/vectors_get64.pack": "65c3a678a1024d6e6596909e28b76699ed7f4519bebe698b0703929927982869",
-        "proofs/vectors_get8.pack": "7ce80a6581b1509058c80f73cd8d88184ad2cb35e7b0c79b086edbdd68aa8f51",
-        "proofs/vectors_insert64.pack": "e9a590dff63ba69674e4b16048bba0ed565c06d4898a20edf4dcc97485bf3e0f",
-        "proofs/vectors_insert8.pack": "2d19cd9182688346dc2160920904c38abca83b2e6377f849443a3c13ee8ab5ef",
-        "proofs/vectors_pop64.pack": "24a47d67822a4366b695730709e552393fe505ed581efd3892561afcf1bbae7e",
-        "proofs/vectors_pop8.pack": "424428d3aa9c501a60e9f8e7f44c069184457dfcc9fd65e1cc22d0421129d5ee",
-        "proofs/vectors_push64.pack": "fefb52b4e734230c7314caadcd5aef2bce8bf021a32475bbc0cfbee12ee5b39d",
-        "proofs/vectors_push8.pack": "d868246e8cfe4dbe820bb9e39a56359448f14d63170df9c966329a92a5c78e60",
-        "proofs/vectors_remove64.pack": "f2facba1e255b5ed77033ff173acea60551f103f38fdd3f65f87a4c147da476d",
-        "proofs/vectors_remove8.pack": "927fed758c42e8563fb532094f8cc21d4855e9003e7b41f20941f4fdaa27f621",
-        "proofs/vectors_reserve64.pack": "8ca5a15741c43abcdf1ff98216ffb79404394b80dd938e592ccf7d0ba8fe72f8",
-        "proofs/vectors_reserve8.pack": "bac3bf7cb977b492679e78ac979de3f65a2f016832083cf715e1df8864cdd4ee",
-        "proofs/vectors_set64.pack": "f88ee7367cccbdfac82366fdf4631f5d9932f6c11ef8328a9e64669757597610",
-        "proofs/vectors_set8.pack": "e1e9f6922c4899926d3b2cfaf0a930abeb09d81083f51ca3582d83b54e41d773",
-        "proofs/vectors_truncate64.pack": "00f116fd53aba4d7944be92756ae03e6bd0db39ee8a39f16d09b19de8d6c06cb",
-        "proofs/vectors_truncate8.pack": "2eeac8d89c8f849de6b15e3317a07ad3bcf473f204256d34acfd4c9004acfef6",
+        "proofs/shared.model": "4adc6c114cdf9ff4a2adafa5be0c3e0a2e799ed1aa850a4c349faa330051d6cc",
+        "proofs/vectors_clear64.pack": "a2e8f0e404eb39146063017f6a2d53c1108d1d7d409366d527f4f89754708996",
+        "proofs/vectors_clear8.pack": "aa83da813a45e28a872309ecfe24648fea3e2a59d1100b629988a06ff4e79a22",
+        "proofs/vectors_extend64.pack": "7aa7a7ae753b8da9733b9c2c1235cd0b296f036a1d0a4671993454a05d4ef147",
+        "proofs/vectors_extend8.pack": "115a1f76d549434bc659eb924cd5fe2e55ebde7d2996f6f8742c0035e350977e",
+        "proofs/vectors_get64.pack": "d1fed0737d8fca5e5210748a451cb5c1fa83448af6078e1c76088191a2f18e67",
+        "proofs/vectors_get8.pack": "38a69efa5b47e26fde12798e3fe1d72dfe3441c911ccb15380b0ff76c0e33f2e",
+        "proofs/vectors_insert64.pack": "8523eda3d9f3e8b244798a882eb7e99457ba1446d71b56316f32ce59e7bf7d90",
+        "proofs/vectors_insert8.pack": "27ab00b01b8629b6e9f9868553808d30c8478b2a28c00f89e65b2f8786b9a7d7",
+        "proofs/vectors_pop64.pack": "073d393a2f0d208b8fd422f084b73dcf21d511843a7054b4289c8a2203977727",
+        "proofs/vectors_pop8.pack": "489c3aabe650c705f81a11efeef82bcca78424196b929f11497c814e6995fa0c",
+        "proofs/vectors_push64.pack": "88370a603b47ce1a0bff09622db0a0be0bfe1d60e93646576abf80866f1d9aa5",
+        "proofs/vectors_push8.pack": "c5fbe6766797a419ed764f64d28940074332cd473b5fd51a7dce7f4861674b5e",
+        "proofs/vectors_remove64.pack": "1be1b3349db249ded7ab669f971388b65f67802c97ee0a88eab795ec10235c71",
+        "proofs/vectors_remove8.pack": "dd610584bb96b708e5777423ebee0a90ae9934ea52d09d8bd3d48380d32efecf",
+        "proofs/vectors_reserve64.pack": "bd2f5e67a3d09f8aca965c82d0bd99cedf03cb1ad2c51190a80ff0a39fe0d11a",
+        "proofs/vectors_reserve8.pack": "505d7960292fa2b38d8e8f62eb98f52d66bd30dd8a78e7639d6cacbd3b5e89b1",
+        "proofs/vectors_set64.pack": "9d6cc9f449afefb889e22927db799e3863ea2d0115745f420aef5a038253a80c",
+        "proofs/vectors_set8.pack": "7a25b73e7c514d895235c17ca6ca9af4634ff3bda1eedb4baff053e3d06e2f22",
+        "proofs/vectors_truncate64.pack": "263bdf7863c27e0b987723fed78cc1b270f03c0f6a7808483482e0870ed695c1",
+        "proofs/vectors_truncate8.pack": "930e8e37458024e0d86770c0a819d403ecf1a14a24ee1f2cdae0bf2fb0944310",
         "vectors.h": "c0ed4da0561aef141d230ebc9ac2bebc831e278e3459446434c840aab77fbea7",
         "vectors.rs": "76d2935019da294f8203eadaa77f68ca02f5591bb0eae90435466194e009739c"
       },
@@ -1496,7 +1496,7 @@
           }
         }
       },
-      "receipt": "c08ed836aff7038efb03867a59f52e55ec12319ea7f8c114b6d12b21eac0aace",
+      "receipt": "c02e5dc9f8b5995f1f991fb34349c175beb602fcbe17a47eda6080db9a2139a1",
       "result": {
         "verified": true,
         "format": "pel-library-1",
@@ -1510,7 +1510,7 @@
             "policy_sha256": "4e2346cac1ad473ce93a4da1a3cf23f88010914923bced8196797f0f70c9934b",
             "function_sha256": "5bd70e47b14dd17c0f4077978d55abdaa80e83353c4fd9e3a0826b189f212c88",
             "proofs": 33,
-            "inference_steps": 2341987,
+            "inference_steps": 2344345,
             "shared_model_proofs": 0,
             "stack_bytes": 192,
             "checked_theorems": [
@@ -1536,7 +1536,7 @@
             "policy_sha256": "58f0c0ab88a3a1a4c855cc5b084283906ced7287fa98b94543d6f07c613feb19",
             "function_sha256": "5bd70e47b14dd17c0f4077978d55abdaa80e83353c4fd9e3a0826b189f212c88",
             "proofs": 33,
-            "inference_steps": 2344337,
+            "inference_steps": 2346694,
             "shared_model_proofs": 22,
             "stack_bytes": 192,
             "checked_theorems": [
@@ -1562,7 +1562,7 @@
             "policy_sha256": "78b94d06674243c1c5f7ec05f9bf0fae53d163980f0329b9ce519ca7e9bbc8ef",
             "function_sha256": "75480f54388b42d1c6524aba0ac291393f2a18677493c4150d198842ccc71eb6",
             "proofs": 37,
-            "inference_steps": 2498137,
+            "inference_steps": 2499674,
             "shared_model_proofs": 22,
             "stack_bytes": 336,
             "checked_theorems": [
@@ -1588,7 +1588,7 @@
             "policy_sha256": "dfb83f59bac1664d7c02bebbc1e5c75b44137a7c0fed09cdc993e23d40a5eae2",
             "function_sha256": "c4f4dd3f379324184b5d35a4824558fc901a10e137f670b602d07d22d9c8a860",
             "proofs": 37,
-            "inference_steps": 2502916,
+            "inference_steps": 2505274,
             "shared_model_proofs": 22,
             "stack_bytes": 336,
             "checked_theorems": [
@@ -1614,7 +1614,7 @@
             "policy_sha256": "42e72e80d5df946a0d15c2e4ea5c759768e3dcfb9b83122c2b231e858336dc69",
             "function_sha256": "0eacdc68b4272f2ebb1f903dcca7827d41621c154c084c46b6a083a157a3524d",
             "proofs": 33,
-            "inference_steps": 2397530,
+            "inference_steps": 2398708,
             "shared_model_proofs": 22,
             "stack_bytes": 224,
             "checked_theorems": [
@@ -1641,7 +1641,7 @@
             "policy_sha256": "fde609bddb9a062cfee1184dfd9d2f6727d35df393005019bd4daa66aa331a00",
             "function_sha256": "c347dbde048565a02e76667658c4812bb5312d9f88bb7e0b7340c6ef04ce7398",
             "proofs": 33,
-            "inference_steps": 2400398,
+            "inference_steps": 2402757,
             "shared_model_proofs": 22,
             "stack_bytes": 224,
             "checked_theorems": [
@@ -1668,7 +1668,7 @@
             "policy_sha256": "505b8323b68f56c27749b401dfb7be2fa10986a6e99c8ef871eeb3a59b611915",
             "function_sha256": "35072bf1fc68160fad06814fc432a2d8977079b7fe4ed3e3bab0d0be52f085ad",
             "proofs": 37,
-            "inference_steps": 2548605,
+            "inference_steps": 2549899,
             "shared_model_proofs": 22,
             "stack_bytes": 336,
             "checked_theorems": [
@@ -1694,7 +1694,7 @@
             "policy_sha256": "f60b5f2fea49b2c7a7445245ea4c15157b53c04387f7411bd8bb8241b9531045",
             "function_sha256": "9e22dd5efa0a6670ad8a03e84639b670d0e771400b585431bc21fce4b8a8f732",
             "proofs": 37,
-            "inference_steps": 2599453,
+            "inference_steps": 2601727,
             "shared_model_proofs": 22,
             "stack_bytes": 384,
             "checked_theorems": [
@@ -1720,7 +1720,7 @@
             "policy_sha256": "73ad68ca15f302e816f53762101d22c60535a70c22f6461d944b8b34c1632c0f",
             "function_sha256": "a5a8e32f69a2666a19a5912b8b28962233d633af528fc88377013cd06a499f98",
             "proofs": 33,
-            "inference_steps": 2388608,
+            "inference_steps": 2390967,
             "shared_model_proofs": 22,
             "stack_bytes": 192,
             "checked_theorems": [
@@ -1747,7 +1747,7 @@
             "policy_sha256": "4071e56381c16c457694f21cc0cce9b1eabaaf7b92b0e32712d9fc3257893cd9",
             "function_sha256": "322d1c17ac19472041791dfe486e431839c005a8733f22311fa89c1408e9f692",
             "proofs": 33,
-            "inference_steps": 2396156,
+            "inference_steps": 2398516,
             "shared_model_proofs": 22,
             "stack_bytes": 192,
             "checked_theorems": [
@@ -1774,7 +1774,7 @@
             "policy_sha256": "b4d485c116113b8ecd46f61b176bdd4185c5457ce6a37db2fae9d3d21f6c9bc9",
             "function_sha256": "2264d212bf8866347a169831913283fc662dd6c615a84b3594b39453e4c785c4",
             "proofs": 33,
-            "inference_steps": 2375330,
+            "inference_steps": 2377688,
             "shared_model_proofs": 22,
             "stack_bytes": 192,
             "checked_theorems": [
@@ -1800,7 +1800,7 @@
             "policy_sha256": "a4eee8b476fd7a0b029b4a2a84f12ddf2dc376ab8dd3b264174c735078786575",
             "function_sha256": "a6ff21c2caffa610131f584ed171db3a9c55c897af1a99e99cf626bc2f8a023e",
             "proofs": 33,
-            "inference_steps": 2379929,
+            "inference_steps": 2382288,
             "shared_model_proofs": 22,
             "stack_bytes": 192,
             "checked_theorems": [
@@ -1826,7 +1826,7 @@
             "policy_sha256": "7f6907303d9aae860e45ca4cd139d8c906e862e2afce6932b56d52e7576cbfd5",
             "function_sha256": "6a3ff806a3b48d624511d748288f9f41c4ba7b9cb2271d2fc17dfdb4e3c5e105",
             "proofs": 37,
-            "inference_steps": 2593242,
+            "inference_steps": 2591675,
             "shared_model_proofs": 22,
             "stack_bytes": 384,
             "checked_theorems": [
@@ -1853,7 +1853,7 @@
             "policy_sha256": "cec8bae20b35cf64c4ddf601c93383e4b7462d2221ea20455809a7b1c1526bff",
             "function_sha256": "71d6700085bdf6ab0e6f7a0591e48c3b639bc6f0c167d5cddfcc93c0e24bc2af",
             "proofs": 37,
-            "inference_steps": 2598995,
+            "inference_steps": 2601297,
             "shared_model_proofs": 22,
             "stack_bytes": 384,
             "checked_theorems": [
@@ -1880,7 +1880,7 @@
             "policy_sha256": "ec063ec1ebe40d8195df54831cc7667309f924a609318d2e2a5e45f627bdbecb",
             "function_sha256": "1bf67c0a6fa9cb0985a035e2347c1df5aa3be589c9ebd63e61a3252182aa8ba6",
             "proofs": 37,
-            "inference_steps": 2646138,
+            "inference_steps": 2648935,
             "shared_model_proofs": 22,
             "stack_bytes": 416,
             "checked_theorems": [
@@ -1906,7 +1906,7 @@
             "policy_sha256": "128af287051c8dfafbb9deb22bcee312ead793a9796bb3cea30fadb7e9fe4871",
             "function_sha256": "24849a8bcb3682b373957f10e996a55039ee476535ff0a2f9f29ffff84bada6c",
             "proofs": 37,
-            "inference_steps": 2650924,
+            "inference_steps": 2653769,
             "shared_model_proofs": 22,
             "stack_bytes": 416,
             "checked_theorems": [
@@ -1932,7 +1932,7 @@
             "policy_sha256": "0f9e428ccd7552f55ceb856874a4982ca56e41a0f3cad3f5c9d26dc9a7202a52",
             "function_sha256": "5f9a761c8cca5592fbb93cffe4bacea5f72f4d8b5fd4e62e01a2e05053b48825",
             "proofs": 33,
-            "inference_steps": 2359062,
+            "inference_steps": 2361420,
             "shared_model_proofs": 22,
             "stack_bytes": 192,
             "checked_theorems": [
@@ -1958,7 +1958,7 @@
             "policy_sha256": "cd8031b7027258d332d050c1d8d904a282ad4da6df987048636f7b30f476b14c",
             "function_sha256": "c2edfb31573d95581e240171ba17437e713fc1bc5f7a92509d71a9f808cf389d",
             "proofs": 33,
-            "inference_steps": 2394320,
+            "inference_steps": 2396678,
             "shared_model_proofs": 22,
             "stack_bytes": 240,
             "checked_theorems": [
@@ -1984,7 +1984,7 @@
             "policy_sha256": "b2ae19a854b102fcd77edb0de11de255b606ff42c5bb24e34656d3d3629ee41e",
             "function_sha256": "9ff860a96c5cbe2bf16c02ff98eefab603764b5c65b4dcef3513a3922b1177e1",
             "proofs": 33,
-            "inference_steps": 2361724,
+            "inference_steps": 2364082,
             "shared_model_proofs": 22,
             "stack_bytes": 192,
             "checked_theorems": [
@@ -2010,7 +2010,7 @@
             "policy_sha256": "e794864f1f3139b5cec0aa20c2e745d40b5810b78b20199d93c8a63f45e7b2a5",
             "function_sha256": "9ff860a96c5cbe2bf16c02ff98eefab603764b5c65b4dcef3513a3922b1177e1",
             "proofs": 33,
-            "inference_steps": 2364077,
+            "inference_steps": 2366435,
             "shared_model_proofs": 22,
             "stack_bytes": 192,
             "checked_theorems": [
@@ -2067,18 +2067,18 @@
         "bench.rs": "36255cd527dfd29cebdefa61c7ffdf4e82e2fa5d10f0c9fde39f4dae3baffdeb",
         "linux-arm64/libbench.a": "9d2d01471ca8030ff46521de4ed75b3fde44bb21dbb7183e254c4bc1c6154c9b",
         "macos-arm64/libbench.a": "49904f64d6d99208c2b3097b07734843a5b95bb4fd53d0a61e5cd538199de0af",
-        "proofs/bench_common_prefix.pack": "683bed743d049c63f6bb1abb0f2e5d1ba73d1a716d38ef3a2f6d06a643bf1930",
-        "proofs/bench_copy.pack": "2dbb1d1e12c9a7614c9f2a5580b5599d3e55dd3a450c156f82b413aed99b908b",
-        "proofs/bench_fill.pack": "cc54c7a1aa1bf368e0f9f9037baa8b64be6ca84190b074ff09d6906dced5d6ec",
-        "proofs/bench_find_byte.pack": "2df56f136ee9bc0ca567b43b1bb7a1b9756f53898374c43369182b7294a7fb49",
-        "proofs/bench_madd.pack": "35b06ed2e8dcd44d723933829d6787f2b535070acee5fb81ce84d35cd89dc1e6",
-        "proofs/bench_read32.pack": "5b30e1115645eae7455f35b42790c024189bf624dad8ff8f920792e9fcc2a555",
-        "proofs/bench_reverse.pack": "2276c5376de0bb6808b1fc7eab9b65997b8a428cfc2a3bafd7923c2d9adb98c4",
-        "proofs/bench_smax.pack": "cb6e05b29468db615cc0369ca7447ad37168de58b075a3b78c87ebc72fc092ac",
-        "proofs/bench_sum_bytes.pack": "dc80f9621cd70d8c7fc530c22780d8912a81d0c3177d356c2270f3da35d1b5d8",
-        "proofs/bench_sum_six.pack": "eb98a8aabea7caeba20f5f788674264a1c50c889cde67dc6a1903b0a6bdcc5e1",
-        "proofs/bench_upper.pack": "bf0e5122b6d28cbb37a34480fe2427acfe09103981e743257e847617e42b938b",
-        "proofs/shared.model": "99a0ef5090df192e9f4607c69beb1bcc2c306475f6b17b54aaea024dc0574cca"
+        "proofs/bench_common_prefix.pack": "ff86b7fed9e441da49c8839b833aa3b9931a86464aae648940f4a7965671a99a",
+        "proofs/bench_copy.pack": "82e54d7ff3a5a640633bda2e7b5e8af259dd21ae13224acce9688d5e4fadbd48",
+        "proofs/bench_fill.pack": "52c6b5dab932d766cfdf742b49841d1820a63447526c7b8d1dae0bf7dfbf95aa",
+        "proofs/bench_find_byte.pack": "df0a745e0d867d8631734d6ff4b1599a259be52862102326ba22c7ddb37ee204",
+        "proofs/bench_madd.pack": "749884da24256f7dd7e9ef443363581f9113ed55b75ba2f484434c9558c499f3",
+        "proofs/bench_read32.pack": "08b364fa1e41eaeef0b640cc25ea7944f5316e260e5e58929df785380b131c5a",
+        "proofs/bench_reverse.pack": "96a2352a72cedf5baf070bf8a922c06fc462b192b36228499e5dde01c0f44523",
+        "proofs/bench_smax.pack": "76c43fc5ccc4237e44a994d07782b6ea643a08778187ba77778a9ccb62cccb7c",
+        "proofs/bench_sum_bytes.pack": "37e60f091369ddb2b1ea9d3a953795ad96e1c6c5a5fff0c6311d3bc534790fba",
+        "proofs/bench_sum_six.pack": "d3c01ab6781b70ba4b79fcb0d16afd3bff13867431372bd92684a9173275c6a4",
+        "proofs/bench_upper.pack": "99e1bee54e330db93fa6198b5cb8bc274b1dda1a1817c1380a97517a3abef669",
+        "proofs/shared.model": "8b3020e468830dbc8681aa6869a9ce66885acae9fc59802cfd0e5ccce2ed3057"
       },
       "policy": "ef013fdd490f63c3a0621378a31092aad39c4aa871511f8914c768640a5f158f",
       "accepted": {
@@ -2378,7 +2378,7 @@
           }
         }
       },
-      "receipt": "ae23187d8f35da78aa7d81bd73525232e149e34147d0741d8bf371b9b7f9fcc8",
+      "receipt": "c8df1aea50bb7897f070748d2cef15075a63040cfe15734036a174eab61fe4e3",
       "result": {
         "verified": true,
         "format": "pel-library-1",
@@ -2392,7 +2392,7 @@
             "policy_sha256": "7421dc1bee5e33642bf3ce477d99a2362695f28a59af9e03e2bc95cfc03ada78",
             "function_sha256": "f45ea27a0c2252b7aa443e22c5d2f077563d3c0f53ccec299b465a5093507540",
             "proofs": 28,
-            "inference_steps": 1917933,
+            "inference_steps": 1920291,
             "shared_model_proofs": 0,
             "stack_bytes": 0,
             "checked_theorems": [
@@ -2407,7 +2407,7 @@
             "policy_sha256": "a018821d468228895bb57f34d0875e6d7bca44a43e5f49a0a8e53511e7ce7302",
             "function_sha256": "6e2899a7a99cd37a5e17daa1a9434f88818a80a949485d0ece75f788b83d5702",
             "proofs": 28,
-            "inference_steps": 1916166,
+            "inference_steps": 1918524,
             "shared_model_proofs": 19,
             "stack_bytes": 0,
             "checked_theorems": [
@@ -2423,7 +2423,7 @@
             "policy_sha256": "f732278c3390789bf11d3b6e3ea334bd2451e5737e786ccdb8af53e6a513aa54",
             "function_sha256": "6d0af732c56300e51ea332281bc36bea4d15697d342c89337d1a6b16b5ebd905",
             "proofs": 28,
-            "inference_steps": 1909074,
+            "inference_steps": 1911432,
             "shared_model_proofs": 19,
             "stack_bytes": 0,
             "checked_theorems": [
@@ -2439,7 +2439,7 @@
             "policy_sha256": "68094c1eef646f830086f8e024110afefb81d56ecab1d7229958c308596dc8b1",
             "function_sha256": "e1d8be910ba14875aa776803780ccf6b07cf9605d8fd2b7c079edbfc91b089c5",
             "proofs": 29,
-            "inference_steps": 1904675,
+            "inference_steps": 1907033,
             "shared_model_proofs": 19,
             "stack_bytes": 0,
             "checked_theorems": [
@@ -2454,7 +2454,7 @@
             "policy_sha256": "48119cab935baf095437e3ffaa51d97ddf7991e3f256e5e6e5fcca22fe93cbc1",
             "function_sha256": "631cbd087296eff52dfc209a7fa451d71226c0e5ef25227b40085e5acb1e4df0",
             "proofs": 29,
-            "inference_steps": 1889852,
+            "inference_steps": 1892210,
             "shared_model_proofs": 19,
             "stack_bytes": 0,
             "checked_theorems": [
@@ -2469,7 +2469,7 @@
             "policy_sha256": "5b642e0d31a728d6fdba93bc9db39289ec51c5383578e979273b8cab127e5faa",
             "function_sha256": "4df3c4da9aa61862ebc4f624650132918db4744fefbee3addb98af544a846e76",
             "proofs": 29,
-            "inference_steps": 1939837,
+            "inference_steps": 1942195,
             "shared_model_proofs": 19,
             "stack_bytes": 0,
             "checked_theorems": [
@@ -2484,7 +2484,7 @@
             "policy_sha256": "f87215db575f1f82319648c34ad5b7937cda30c7a06d6bb073421fb9d167fccc",
             "function_sha256": "e6a3f88bba7dd2db4766b4589dfdf86e495c57a30f0b750f4b9328cdbe59dbf9",
             "proofs": 28,
-            "inference_steps": 1953794,
+            "inference_steps": 1956152,
             "shared_model_proofs": 19,
             "stack_bytes": 0,
             "checked_theorems": [
@@ -2500,7 +2500,7 @@
             "policy_sha256": "08ad353eae499c35f2cca5ac40a31e02a01e298df9ae008f7b6dbe0006e5b1a7",
             "function_sha256": "bfecd4a6475c08a7559130c4165a410705334b1c5d63c715d5fd0951250780b7",
             "proofs": 29,
-            "inference_steps": 1901031,
+            "inference_steps": 1903389,
             "shared_model_proofs": 19,
             "stack_bytes": 0,
             "checked_theorems": [
@@ -2515,7 +2515,7 @@
             "policy_sha256": "f2ad1c818815760b8f7fc02772b1ecd66166aadc322ec9e8192a72e010901628",
             "function_sha256": "769a0442f1375cc74d598afde6b22984cd34c1601e605c2d6384be22147b6f10",
             "proofs": 28,
-            "inference_steps": 1898321,
+            "inference_steps": 1900679,
             "shared_model_proofs": 19,
             "stack_bytes": 0,
             "checked_theorems": [
@@ -2530,7 +2530,7 @@
             "policy_sha256": "525493498eb9d6dd9ad2d1003d3db95bf95cd2048095af217818f71399b03138",
             "function_sha256": "3a8b4d810995d5536f24edb2a5d5ab4834f4e50c9e8dd72f9bf4df3a94b73186",
             "proofs": 36,
-            "inference_steps": 1926927,
+            "inference_steps": 1929285,
             "shared_model_proofs": 19,
             "stack_bytes": 192,
             "checked_theorems": [
@@ -2545,7 +2545,7 @@
             "policy_sha256": "98f4351c808d6849540393267af5c3ae3bdb5244a396eea2db6717a0bf257af6",
             "function_sha256": "35076e4acdf36f9e9c40594c51de29766c0efb98a6c0cf05620ce80871da9dca",
             "proofs": 29,
-            "inference_steps": 1963149,
+            "inference_steps": 1965509,
             "shared_model_proofs": 19,
             "stack_bytes": 0,
             "checked_theorems": [
@@ -2583,10 +2583,10 @@
         "bench.rs": "5ff32ea415ab37eba24e836e5999e1c0ae08affb8ab21142b42c1d6b72312bb0",
         "linux-arm64/libbench.a": "3ca0961bfbb7e9905a3ee011a5dda5c670ecf8de350e57ccc770a0810fdd318a",
         "macos-arm64/libbench.a": "f0864391d1310bac029b39af7680b088a9fd3280a30dfd3950f78a8c9946ece1",
-        "proofs/bench_copy.pack": "01deaf8dd843172c34d0826793f008262d9ee4dd11b17e2878554cccf92d086f",
-        "proofs/bench_madd.pack": "98d0b1ee142abd1e074ed61bf4007209db834185184fba1606efebeb5f7f73e7",
-        "proofs/bench_smax.pack": "92183dc046c49b20eb873bd1e2340f879ac1aaf516d47472fc2fab31dde1a621",
-        "proofs/shared.model": "99a0ef5090df192e9f4607c69beb1bcc2c306475f6b17b54aaea024dc0574cca"
+        "proofs/bench_copy.pack": "53ef2fafc9f504f9148464cb87c0519ceab3dc41e2ec477404222dd7a302a548",
+        "proofs/bench_madd.pack": "5af10c71784634eafeedbea75c76996924372fa6bfa1a8b993354e6a4e1611ab",
+        "proofs/bench_smax.pack": "0e4a9818ae355def8f9d9c0a3d623e9b73d00e15095a7fb1c5e8c542ad2daea6",
+        "proofs/shared.model": "8b3020e468830dbc8681aa6869a9ce66885acae9fc59802cfd0e5ccce2ed3057"
       },
       "policy": "e7213c2fc977dcadbb46ed5507ac2550f1acccae2634a7b1fc54b27ba85d340a",
       "accepted": {
@@ -2672,7 +2672,7 @@
           }
         }
       },
-      "receipt": "88832c86ba78a21fe0591dcfba911e378134bf43ca9deef04f379d5d0bce70d2",
+      "receipt": "ff75e4ce3fbc73d5c613719a488c991a7989f7c86cef9e57a41a0c1906bf17d4",
       "result": {
         "verified": true,
         "format": "pel-library-1",
@@ -2686,7 +2686,7 @@
             "policy_sha256": "a018821d468228895bb57f34d0875e6d7bca44a43e5f49a0a8e53511e7ce7302",
             "function_sha256": "6e43d01599011c706e80e638ab135d6b046ccb11b9a198d37dd453a161d74221",
             "proofs": 26,
-            "inference_steps": 1922448,
+            "inference_steps": 1924806,
             "shared_model_proofs": 0,
             "stack_bytes": 0,
             "checked_theorems": [
@@ -2702,7 +2702,7 @@
             "policy_sha256": "48119cab935baf095437e3ffaa51d97ddf7991e3f256e5e6e5fcca22fe93cbc1",
             "function_sha256": "631cbd087296eff52dfc209a7fa451d71226c0e5ef25227b40085e5acb1e4df0",
             "proofs": 26,
-            "inference_steps": 1870749,
+            "inference_steps": 1873107,
             "shared_model_proofs": 19,
             "stack_bytes": 0,
             "checked_theorems": [
@@ -2717,7 +2717,7 @@
             "policy_sha256": "08ad353eae499c35f2cca5ac40a31e02a01e298df9ae008f7b6dbe0006e5b1a7",
             "function_sha256": "bfecd4a6475c08a7559130c4165a410705334b1c5d63c715d5fd0951250780b7",
             "proofs": 26,
-            "inference_steps": 1884020,
+            "inference_steps": 1886378,
             "shared_model_proofs": 19,
             "stack_bytes": 0,
             "checked_theorems": [
@@ -2746,23 +2746,23 @@
       "label": "0/compiled/before",
       "case": "compiled",
       "tool": "before",
-      "verifier": "ece03acf3a546e5e8b46174a628e2f1fd034d2dc135d1d55b4782a2c2e464e53",
-      "receipt": "ae23187d8f35da78aa7d81bd73525232e149e34147d0741d8bf371b9b7f9fcc8",
+      "verifier": "6728154ac97ad84089bb6aaf99c819e247aaff9cae29df2b5ecaaa160e97d2a1",
+      "receipt": "c8df1aea50bb7897f070748d2cef15075a63040cfe15734036a174eab61fe4e3",
       "cost": {
         "status": 0,
-        "wall_s": 2.601937,
-        "cpu_s": 2.298001,
-        "user_s": 2.18475,
-        "system_s": 0.113251,
-        "samples": 111,
+        "wall_s": 2.578965,
+        "cpu_s": 2.228345,
+        "user_s": 2.137224,
+        "system_s": 0.091121,
+        "samples": 110,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 103.0,
-        "maxrss_mib": 103.0,
-        "peak_mib": 103.0,
+        "group_rss_mib": 97.406,
+        "maxrss_mib": 97.422,
+        "peak_mib": 97.422,
         "load": [
-          23.79833984375,
-          14.47265625,
-          10.796875
+          11.7060546875,
+          19.0810546875,
+          28.38525390625
         ]
       }
     },
@@ -2770,23 +2770,23 @@
       "label": "0/compiled/after",
       "case": "compiled",
       "tool": "after",
-      "verifier": "e4f82406f7cfea58de4cf164d6d58c261ed642fb42bcbc6ae62b1b6d7dccee2f",
-      "receipt": "ae23187d8f35da78aa7d81bd73525232e149e34147d0741d8bf371b9b7f9fcc8",
+      "verifier": "5274c757429f618b3e48d0b34c59ba87f36afe07958fb37906302c084d4e3e4a",
+      "receipt": "c8df1aea50bb7897f070748d2cef15075a63040cfe15734036a174eab61fe4e3",
       "cost": {
         "status": 0,
-        "wall_s": 2.330819,
-        "cpu_s": 2.005115,
-        "user_s": 1.912789,
-        "system_s": 0.092326,
-        "samples": 99,
+        "wall_s": 2.3613,
+        "cpu_s": 2.032284,
+        "user_s": 1.923829,
+        "system_s": 0.108455,
+        "samples": 101,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 92.328,
-        "maxrss_mib": 92.328,
-        "peak_mib": 92.328,
+        "group_rss_mib": 89.953,
+        "maxrss_mib": 89.953,
+        "peak_mib": 89.953,
         "load": [
-          22.373046875,
-          14.33154296875,
-          10.7685546875
+          10.9951171875,
+          18.68359375,
+          28.13525390625
         ]
       }
     },
@@ -2794,23 +2794,23 @@
       "label": "0/hand/after",
       "case": "hand",
       "tool": "after",
-      "verifier": "e4f82406f7cfea58de4cf164d6d58c261ed642fb42bcbc6ae62b1b6d7dccee2f",
-      "receipt": "88832c86ba78a21fe0591dcfba911e378134bf43ca9deef04f379d5d0bce70d2",
+      "verifier": "5274c757429f618b3e48d0b34c59ba87f36afe07958fb37906302c084d4e3e4a",
+      "receipt": "ff75e4ce3fbc73d5c613719a488c991a7989f7c86cef9e57a41a0c1906bf17d4",
       "cost": {
         "status": 0,
-        "wall_s": 1.38778,
-        "cpu_s": 1.419504,
-        "user_s": 1.365876,
-        "system_s": 0.053628,
-        "samples": 60,
+        "wall_s": 1.4031,
+        "cpu_s": 1.430656,
+        "user_s": 1.372262,
+        "system_s": 0.058394,
+        "samples": 61,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 83.828,
-        "maxrss_mib": 83.891,
-        "peak_mib": 83.891,
+        "group_rss_mib": 89.016,
+        "maxrss_mib": 89.016,
+        "peak_mib": 89.016,
         "load": [
-          22.373046875,
-          14.33154296875,
-          10.7685546875
+          11.0751953125,
+          18.572265625,
+          28.04052734375
         ]
       }
     },
@@ -2818,23 +2818,23 @@
       "label": "0/hand/before",
       "case": "hand",
       "tool": "before",
-      "verifier": "ece03acf3a546e5e8b46174a628e2f1fd034d2dc135d1d55b4782a2c2e464e53",
-      "receipt": "88832c86ba78a21fe0591dcfba911e378134bf43ca9deef04f379d5d0bce70d2",
+      "verifier": "6728154ac97ad84089bb6aaf99c819e247aaff9cae29df2b5ecaaa160e97d2a1",
+      "receipt": "ff75e4ce3fbc73d5c613719a488c991a7989f7c86cef9e57a41a0c1906bf17d4",
       "cost": {
         "status": 0,
-        "wall_s": 1.542303,
-        "cpu_s": 1.601235,
-        "user_s": 1.543333,
-        "system_s": 0.057902,
-        "samples": 66,
+        "wall_s": 1.586526,
+        "cpu_s": 1.633963,
+        "user_s": 1.568978,
+        "system_s": 0.064985,
+        "samples": 68,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 96.047,
-        "maxrss_mib": 96.141,
-        "peak_mib": 96.141,
+        "group_rss_mib": 95.062,
+        "maxrss_mib": 95.125,
+        "peak_mib": 95.125,
         "load": [
-          22.373046875,
-          14.33154296875,
-          10.7685546875
+          10.26806640625,
+          18.2802734375,
+          27.8818359375
         ]
       }
     },
@@ -2842,23 +2842,23 @@
       "label": "0/nested/before",
       "case": "nested",
       "tool": "before",
-      "verifier": "ece03acf3a546e5e8b46174a628e2f1fd034d2dc135d1d55b4782a2c2e464e53",
-      "receipt": "4f5fd0e5acd1b2f6013ac2aedccc2ad7a572496bcfcbf1243447947c64935e8a",
+      "verifier": "6728154ac97ad84089bb6aaf99c819e247aaff9cae29df2b5ecaaa160e97d2a1",
+      "receipt": "2f5be126a5cce33f7bb79e8feb9bf6827b20607efe82b031ee5df242cbd8a1c7",
       "cost": {
         "status": 0,
-        "wall_s": 2.216661,
-        "cpu_s": 2.300281,
-        "user_s": 2.215433,
-        "system_s": 0.084848,
-        "samples": 94,
+        "wall_s": 2.226211,
+        "cpu_s": 2.296451,
+        "user_s": 2.205643,
+        "system_s": 0.090808,
+        "samples": 96,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 101.891,
-        "maxrss_mib": 101.906,
-        "peak_mib": 101.906,
+        "group_rss_mib": 104.625,
+        "maxrss_mib": 104.625,
+        "peak_mib": 104.625,
         "load": [
-          20.9013671875,
-          14.15966796875,
-          10.728515625
+          10.26806640625,
+          18.2802734375,
+          27.8818359375
         ]
       }
     },
@@ -2866,23 +2866,23 @@
       "label": "0/nested/after",
       "case": "nested",
       "tool": "after",
-      "verifier": "e4f82406f7cfea58de4cf164d6d58c261ed642fb42bcbc6ae62b1b6d7dccee2f",
-      "receipt": "4f5fd0e5acd1b2f6013ac2aedccc2ad7a572496bcfcbf1243447947c64935e8a",
+      "verifier": "5274c757429f618b3e48d0b34c59ba87f36afe07958fb37906302c084d4e3e4a",
+      "receipt": "2f5be126a5cce33f7bb79e8feb9bf6827b20607efe82b031ee5df242cbd8a1c7",
       "cost": {
         "status": 0,
-        "wall_s": 1.998026,
-        "cpu_s": 2.033225,
-        "user_s": 1.952769,
-        "system_s": 0.080456,
-        "samples": 85,
+        "wall_s": 2.038418,
+        "cpu_s": 2.075068,
+        "user_s": 1.988195,
+        "system_s": 0.086873,
+        "samples": 87,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 96.328,
-        "maxrss_mib": 96.375,
-        "peak_mib": 96.375,
+        "group_rss_mib": 97.172,
+        "maxrss_mib": 97.203,
+        "peak_mib": 97.203,
         "load": [
-          20.9013671875,
-          14.15966796875,
-          10.728515625
+          10.00634765625,
+          18.0927734375,
+          27.75927734375
         ]
       }
     },
@@ -2890,23 +2890,23 @@
       "label": "0/vectors/after",
       "case": "vectors",
       "tool": "after",
-      "verifier": "e4f82406f7cfea58de4cf164d6d58c261ed642fb42bcbc6ae62b1b6d7dccee2f",
-      "receipt": "c08ed836aff7038efb03867a59f52e55ec12319ea7f8c114b6d12b21eac0aace",
+      "verifier": "5274c757429f618b3e48d0b34c59ba87f36afe07958fb37906302c084d4e3e4a",
+      "receipt": "c02e5dc9f8b5995f1f991fb34349c175beb602fcbe17a47eda6080db9a2139a1",
       "cost": {
         "status": 0,
-        "wall_s": 5.046219,
-        "cpu_s": 5.14779,
-        "user_s": 4.935004,
-        "system_s": 0.212786,
-        "samples": 214,
+        "wall_s": 5.131523,
+        "cpu_s": 5.133107,
+        "user_s": 4.927542,
+        "system_s": 0.205565,
+        "samples": 219,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 105.141,
-        "maxrss_mib": 105.188,
-        "peak_mib": 105.188,
+        "group_rss_mib": 105.375,
+        "maxrss_mib": 105.375,
+        "peak_mib": 105.375,
         "load": [
-          20.9013671875,
-          14.15966796875,
-          10.728515625
+          10.00634765625,
+          18.0927734375,
+          27.75927734375
         ]
       }
     },
@@ -2914,23 +2914,23 @@
       "label": "0/vectors/before",
       "case": "vectors",
       "tool": "before",
-      "verifier": "ece03acf3a546e5e8b46174a628e2f1fd034d2dc135d1d55b4782a2c2e464e53",
-      "receipt": "c08ed836aff7038efb03867a59f52e55ec12319ea7f8c114b6d12b21eac0aace",
+      "verifier": "6728154ac97ad84089bb6aaf99c819e247aaff9cae29df2b5ecaaa160e97d2a1",
+      "receipt": "c02e5dc9f8b5995f1f991fb34349c175beb602fcbe17a47eda6080db9a2139a1",
       "cost": {
         "status": 0,
-        "wall_s": 5.726247,
-        "cpu_s": 5.917572,
-        "user_s": 5.686599,
-        "system_s": 0.230973,
+        "wall_s": 5.623782,
+        "cpu_s": 5.809206,
+        "user_s": 5.598865,
+        "system_s": 0.210341,
         "samples": 242,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 107.828,
-        "maxrss_mib": 107.828,
-        "peak_mib": 107.828,
+        "group_rss_mib": 106.516,
+        "maxrss_mib": 106.516,
+        "peak_mib": 106.516,
         "load": [
-          19.8681640625,
-          14.05712890625,
-          10.71240234375
+          9.76513671875,
+          17.908203125,
+          27.63720703125
         ]
       }
     },
@@ -2938,23 +2938,23 @@
       "label": "1/compiled/after",
       "case": "compiled",
       "tool": "after",
-      "verifier": "e4f82406f7cfea58de4cf164d6d58c261ed642fb42bcbc6ae62b1b6d7dccee2f",
-      "receipt": "ae23187d8f35da78aa7d81bd73525232e149e34147d0741d8bf371b9b7f9fcc8",
+      "verifier": "5274c757429f618b3e48d0b34c59ba87f36afe07958fb37906302c084d4e3e4a",
+      "receipt": "c8df1aea50bb7897f070748d2cef15075a63040cfe15734036a174eab61fe4e3",
       "cost": {
         "status": 0,
-        "wall_s": 2.006801,
-        "cpu_s": 2.047302,
-        "user_s": 1.95832,
-        "system_s": 0.088982,
-        "samples": 84,
+        "wall_s": 1.952914,
+        "cpu_s": 1.981085,
+        "user_s": 1.88725,
+        "system_s": 0.093835,
+        "samples": 83,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 87.391,
-        "maxrss_mib": 87.391,
-        "peak_mib": 87.391,
+        "group_rss_mib": 93.891,
+        "maxrss_mib": 93.891,
+        "peak_mib": 93.891,
         "load": [
-          17.802734375,
-          13.8076171875,
-          10.66259765625
+          9.28515625,
+          17.533203125,
+          27.39013671875
         ]
       }
     },
@@ -2962,23 +2962,23 @@
       "label": "1/compiled/before",
       "case": "compiled",
       "tool": "before",
-      "verifier": "ece03acf3a546e5e8b46174a628e2f1fd034d2dc135d1d55b4782a2c2e464e53",
-      "receipt": "ae23187d8f35da78aa7d81bd73525232e149e34147d0741d8bf371b9b7f9fcc8",
+      "verifier": "6728154ac97ad84089bb6aaf99c819e247aaff9cae29df2b5ecaaa160e97d2a1",
+      "receipt": "c8df1aea50bb7897f070748d2cef15075a63040cfe15734036a174eab61fe4e3",
       "cost": {
         "status": 0,
-        "wall_s": 2.177777,
-        "cpu_s": 2.254159,
-        "user_s": 2.153824,
-        "system_s": 0.100335,
-        "samples": 91,
+        "wall_s": 2.171126,
+        "cpu_s": 2.234247,
+        "user_s": 2.135737,
+        "system_s": 0.09851,
+        "samples": 93,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 93.672,
-        "maxrss_mib": 93.766,
-        "peak_mib": 93.766,
+        "group_rss_mib": 101.406,
+        "maxrss_mib": 101.406,
+        "peak_mib": 101.406,
         "load": [
-          17.802734375,
-          13.8076171875,
-          10.66259765625
+          7.68994140625,
+          16.23681640625,
+          26.5205078125
         ]
       }
     },
@@ -2986,23 +2986,23 @@
       "label": "1/hand/before",
       "case": "hand",
       "tool": "before",
-      "verifier": "ece03acf3a546e5e8b46174a628e2f1fd034d2dc135d1d55b4782a2c2e464e53",
-      "receipt": "88832c86ba78a21fe0591dcfba911e378134bf43ca9deef04f379d5d0bce70d2",
+      "verifier": "6728154ac97ad84089bb6aaf99c819e247aaff9cae29df2b5ecaaa160e97d2a1",
+      "receipt": "ff75e4ce3fbc73d5c613719a488c991a7989f7c86cef9e57a41a0c1906bf17d4",
       "cost": {
         "status": 0,
-        "wall_s": 1.591442,
-        "cpu_s": 1.648774,
-        "user_s": 1.579825,
-        "system_s": 0.068949,
-        "samples": 69,
+        "wall_s": 1.603404,
+        "cpu_s": 1.628361,
+        "user_s": 1.553547,
+        "system_s": 0.074814,
+        "samples": 68,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 95.531,
-        "maxrss_mib": 95.531,
-        "peak_mib": 95.531,
+        "group_rss_mib": 96.844,
+        "maxrss_mib": 96.891,
+        "peak_mib": 96.891,
         "load": [
-          16.697265625,
-          13.64453125,
-          10.62353515625
+          7.31396484375,
+          16.0166015625,
+          26.38232421875
         ]
       }
     },
@@ -3010,23 +3010,23 @@
       "label": "1/hand/after",
       "case": "hand",
       "tool": "after",
-      "verifier": "e4f82406f7cfea58de4cf164d6d58c261ed642fb42bcbc6ae62b1b6d7dccee2f",
-      "receipt": "88832c86ba78a21fe0591dcfba911e378134bf43ca9deef04f379d5d0bce70d2",
+      "verifier": "5274c757429f618b3e48d0b34c59ba87f36afe07958fb37906302c084d4e3e4a",
+      "receipt": "ff75e4ce3fbc73d5c613719a488c991a7989f7c86cef9e57a41a0c1906bf17d4",
       "cost": {
         "status": 0,
-        "wall_s": 1.418629,
-        "cpu_s": 1.444324,
-        "user_s": 1.385852,
-        "system_s": 0.058472,
-        "samples": 59,
+        "wall_s": 1.408063,
+        "cpu_s": 1.432361,
+        "user_s": 1.372398,
+        "system_s": 0.059963,
+        "samples": 60,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 81.719,
-        "maxrss_mib": 81.781,
-        "peak_mib": 81.781,
+        "group_rss_mib": 92.609,
+        "maxrss_mib": 92.641,
+        "peak_mib": 92.641,
         "load": [
-          16.697265625,
-          13.64453125,
-          10.62353515625
+          7.31396484375,
+          16.0166015625,
+          26.38232421875
         ]
       }
     },
@@ -3034,23 +3034,23 @@
       "label": "1/nested/after",
       "case": "nested",
       "tool": "after",
-      "verifier": "e4f82406f7cfea58de4cf164d6d58c261ed642fb42bcbc6ae62b1b6d7dccee2f",
-      "receipt": "4f5fd0e5acd1b2f6013ac2aedccc2ad7a572496bcfcbf1243447947c64935e8a",
+      "verifier": "5274c757429f618b3e48d0b34c59ba87f36afe07958fb37906302c084d4e3e4a",
+      "receipt": "2f5be126a5cce33f7bb79e8feb9bf6827b20607efe82b031ee5df242cbd8a1c7",
       "cost": {
         "status": 0,
-        "wall_s": 1.992383,
-        "cpu_s": 2.000124,
-        "user_s": 1.920276,
-        "system_s": 0.079848,
-        "samples": 84,
+        "wall_s": 1.991525,
+        "cpu_s": 2.016338,
+        "user_s": 1.934309,
+        "system_s": 0.082029,
+        "samples": 85,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 95.297,
-        "maxrss_mib": 95.375,
-        "peak_mib": 95.375,
+        "group_rss_mib": 97.078,
+        "maxrss_mib": 97.078,
+        "peak_mib": 97.078,
         "load": [
-          16.697265625,
-          13.64453125,
-          10.62353515625
+          7.31396484375,
+          16.0166015625,
+          26.38232421875
         ]
       }
     },
@@ -3058,23 +3058,23 @@
       "label": "1/nested/before",
       "case": "nested",
       "tool": "before",
-      "verifier": "ece03acf3a546e5e8b46174a628e2f1fd034d2dc135d1d55b4782a2c2e464e53",
-      "receipt": "4f5fd0e5acd1b2f6013ac2aedccc2ad7a572496bcfcbf1243447947c64935e8a",
+      "verifier": "6728154ac97ad84089bb6aaf99c819e247aaff9cae29df2b5ecaaa160e97d2a1",
+      "receipt": "2f5be126a5cce33f7bb79e8feb9bf6827b20607efe82b031ee5df242cbd8a1c7",
       "cost": {
         "status": 0,
-        "wall_s": 2.286249,
-        "cpu_s": 2.327603,
-        "user_s": 2.238392,
-        "system_s": 0.089211,
+        "wall_s": 2.306024,
+        "cpu_s": 2.322897,
+        "user_s": 2.232493,
+        "system_s": 0.090404,
         "samples": 98,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 102.562,
-        "maxrss_mib": 102.578,
-        "peak_mib": 102.578,
+        "group_rss_mib": 99.172,
+        "maxrss_mib": 99.234,
+        "peak_mib": 99.234,
         "load": [
-          15.84033203125,
-          13.517578125,
-          10.59619140625
+          7.04833984375,
+          15.81689453125,
+          26.2509765625
         ]
       }
     },
@@ -3082,23 +3082,23 @@
       "label": "1/vectors/before",
       "case": "vectors",
       "tool": "before",
-      "verifier": "ece03acf3a546e5e8b46174a628e2f1fd034d2dc135d1d55b4782a2c2e464e53",
-      "receipt": "c08ed836aff7038efb03867a59f52e55ec12319ea7f8c114b6d12b21eac0aace",
+      "verifier": "6728154ac97ad84089bb6aaf99c819e247aaff9cae29df2b5ecaaa160e97d2a1",
+      "receipt": "c02e5dc9f8b5995f1f991fb34349c175beb602fcbe17a47eda6080db9a2139a1",
       "cost": {
         "status": 0,
-        "wall_s": 5.738348,
-        "cpu_s": 5.872353,
-        "user_s": 5.659416,
-        "system_s": 0.212937,
-        "samples": 245,
+        "wall_s": 5.630215,
+        "cpu_s": 5.781975,
+        "user_s": 5.56934,
+        "system_s": 0.212635,
+        "samples": 241,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 107.875,
-        "maxrss_mib": 107.875,
-        "peak_mib": 107.875,
+        "group_rss_mib": 111.375,
+        "maxrss_mib": 111.375,
+        "peak_mib": 111.375,
         "load": [
-          15.84033203125,
-          13.517578125,
-          10.59619140625
+          7.04833984375,
+          15.81689453125,
+          26.2509765625
         ]
       }
     },
@@ -3106,23 +3106,23 @@
       "label": "1/vectors/after",
       "case": "vectors",
       "tool": "after",
-      "verifier": "e4f82406f7cfea58de4cf164d6d58c261ed642fb42bcbc6ae62b1b6d7dccee2f",
-      "receipt": "c08ed836aff7038efb03867a59f52e55ec12319ea7f8c114b6d12b21eac0aace",
+      "verifier": "5274c757429f618b3e48d0b34c59ba87f36afe07958fb37906302c084d4e3e4a",
+      "receipt": "c02e5dc9f8b5995f1f991fb34349c175beb602fcbe17a47eda6080db9a2139a1",
       "cost": {
         "status": 0,
-        "wall_s": 4.936464,
-        "cpu_s": 5.031195,
-        "user_s": 4.86398,
-        "system_s": 0.167215,
-        "samples": 209,
+        "wall_s": 5.115184,
+        "cpu_s": 5.132753,
+        "user_s": 4.916929,
+        "system_s": 0.215824,
+        "samples": 219,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 103.141,
-        "maxrss_mib": 103.188,
-        "peak_mib": 103.188,
+        "group_rss_mib": 111.781,
+        "maxrss_mib": 111.781,
+        "peak_mib": 111.781,
         "load": [
-          17.02880859375,
-          13.9755859375,
-          10.84423828125
+          6.80419921875,
+          15.62060546875,
+          26.1201171875
         ]
       }
     },
@@ -3130,23 +3130,23 @@
       "label": "2/hand/before",
       "case": "hand",
       "tool": "before",
-      "verifier": "ece03acf3a546e5e8b46174a628e2f1fd034d2dc135d1d55b4782a2c2e464e53",
-      "receipt": "88832c86ba78a21fe0591dcfba911e378134bf43ca9deef04f379d5d0bce70d2",
+      "verifier": "6728154ac97ad84089bb6aaf99c819e247aaff9cae29df2b5ecaaa160e97d2a1",
+      "receipt": "ff75e4ce3fbc73d5c613719a488c991a7989f7c86cef9e57a41a0c1906bf17d4",
       "cost": {
         "status": 0,
-        "wall_s": 1.552247,
-        "cpu_s": 1.602865,
-        "user_s": 1.547257,
-        "system_s": 0.055608,
+        "wall_s": 1.555664,
+        "cpu_s": 1.611692,
+        "user_s": 1.553535,
+        "system_s": 0.058157,
         "samples": 66,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 93.891,
-        "maxrss_mib": 93.938,
-        "peak_mib": 93.938,
+        "group_rss_mib": 102.125,
+        "maxrss_mib": 102.203,
+        "peak_mib": 102.203,
         "load": [
-          16.8662109375,
-          13.9921875,
-          10.8681640625
+          6.513671875,
+          15.26953125,
+          25.87255859375
         ]
       }
     },
@@ -3154,23 +3154,23 @@
       "label": "2/hand/after",
       "case": "hand",
       "tool": "after",
-      "verifier": "e4f82406f7cfea58de4cf164d6d58c261ed642fb42bcbc6ae62b1b6d7dccee2f",
-      "receipt": "88832c86ba78a21fe0591dcfba911e378134bf43ca9deef04f379d5d0bce70d2",
+      "verifier": "5274c757429f618b3e48d0b34c59ba87f36afe07958fb37906302c084d4e3e4a",
+      "receipt": "ff75e4ce3fbc73d5c613719a488c991a7989f7c86cef9e57a41a0c1906bf17d4",
       "cost": {
         "status": 0,
-        "wall_s": 1.444152,
-        "cpu_s": 1.456006,
-        "user_s": 1.400084,
-        "system_s": 0.055922,
-        "samples": 62,
+        "wall_s": 1.420224,
+        "cpu_s": 1.439616,
+        "user_s": 1.38446,
+        "system_s": 0.055156,
+        "samples": 61,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 84.422,
-        "maxrss_mib": 86.672,
-        "peak_mib": 86.672,
+        "group_rss_mib": 86.906,
+        "maxrss_mib": 86.906,
+        "peak_mib": 86.906,
         "load": [
-          16.8662109375,
-          13.9921875,
-          10.8681640625
+          6.513671875,
+          15.26953125,
+          25.87255859375
         ]
       }
     },
@@ -3178,23 +3178,23 @@
       "label": "2/nested/after",
       "case": "nested",
       "tool": "after",
-      "verifier": "e4f82406f7cfea58de4cf164d6d58c261ed642fb42bcbc6ae62b1b6d7dccee2f",
-      "receipt": "4f5fd0e5acd1b2f6013ac2aedccc2ad7a572496bcfcbf1243447947c64935e8a",
+      "verifier": "5274c757429f618b3e48d0b34c59ba87f36afe07958fb37906302c084d4e3e4a",
+      "receipt": "2f5be126a5cce33f7bb79e8feb9bf6827b20607efe82b031ee5df242cbd8a1c7",
       "cost": {
         "status": 0,
-        "wall_s": 2.020802,
-        "cpu_s": 2.062776,
-        "user_s": 1.985002,
-        "system_s": 0.077774,
+        "wall_s": 2.016212,
+        "cpu_s": 2.04913,
+        "user_s": 1.972111,
+        "system_s": 0.077019,
         "samples": 86,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 96.438,
-        "maxrss_mib": 97.875,
-        "peak_mib": 97.875,
+        "group_rss_mib": 101.469,
+        "maxrss_mib": 101.469,
+        "peak_mib": 101.469,
         "load": [
-          16.8662109375,
-          13.9921875,
-          10.8681640625
+          6.513671875,
+          15.26953125,
+          25.87255859375
         ]
       }
     },
@@ -3202,23 +3202,23 @@
       "label": "2/nested/before",
       "case": "nested",
       "tool": "before",
-      "verifier": "ece03acf3a546e5e8b46174a628e2f1fd034d2dc135d1d55b4782a2c2e464e53",
-      "receipt": "4f5fd0e5acd1b2f6013ac2aedccc2ad7a572496bcfcbf1243447947c64935e8a",
+      "verifier": "6728154ac97ad84089bb6aaf99c819e247aaff9cae29df2b5ecaaa160e97d2a1",
+      "receipt": "2f5be126a5cce33f7bb79e8feb9bf6827b20607efe82b031ee5df242cbd8a1c7",
       "cost": {
         "status": 0,
-        "wall_s": 2.232546,
-        "cpu_s": 2.309251,
-        "user_s": 2.231336,
-        "system_s": 0.077915,
-        "samples": 94,
+        "wall_s": 2.26233,
+        "cpu_s": 2.304632,
+        "user_s": 2.218358,
+        "system_s": 0.086274,
+        "samples": 98,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 100.688,
-        "maxrss_mib": 100.734,
-        "peak_mib": 100.734,
+        "group_rss_mib": 102.312,
+        "maxrss_mib": 102.312,
+        "peak_mib": 102.312,
         "load": [
-          15.91552734375,
-          13.8427734375,
-          10.83349609375
+          6.31201171875,
+          15.08203125,
+          25.744140625
         ]
       }
     },
@@ -3226,23 +3226,23 @@
       "label": "2/vectors/before",
       "case": "vectors",
       "tool": "before",
-      "verifier": "ece03acf3a546e5e8b46174a628e2f1fd034d2dc135d1d55b4782a2c2e464e53",
-      "receipt": "c08ed836aff7038efb03867a59f52e55ec12319ea7f8c114b6d12b21eac0aace",
+      "verifier": "6728154ac97ad84089bb6aaf99c819e247aaff9cae29df2b5ecaaa160e97d2a1",
+      "receipt": "c02e5dc9f8b5995f1f991fb34349c175beb602fcbe17a47eda6080db9a2139a1",
       "cost": {
         "status": 0,
-        "wall_s": 5.626036,
-        "cpu_s": 5.812915,
-        "user_s": 5.610576,
-        "system_s": 0.202339,
-        "samples": 239,
+        "wall_s": 5.664636,
+        "cpu_s": 5.826169,
+        "user_s": 5.624844,
+        "system_s": 0.201325,
+        "samples": 242,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 104.453,
-        "maxrss_mib": 104.469,
-        "peak_mib": 104.469,
+        "group_rss_mib": 105.156,
+        "maxrss_mib": 105.172,
+        "peak_mib": 105.172,
         "load": [
-          15.91552734375,
-          13.8427734375,
-          10.83349609375
+          6.31201171875,
+          15.08203125,
+          25.744140625
         ]
       }
     },
@@ -3250,23 +3250,23 @@
       "label": "2/vectors/after",
       "case": "vectors",
       "tool": "after",
-      "verifier": "e4f82406f7cfea58de4cf164d6d58c261ed642fb42bcbc6ae62b1b6d7dccee2f",
-      "receipt": "c08ed836aff7038efb03867a59f52e55ec12319ea7f8c114b6d12b21eac0aace",
+      "verifier": "5274c757429f618b3e48d0b34c59ba87f36afe07958fb37906302c084d4e3e4a",
+      "receipt": "c02e5dc9f8b5995f1f991fb34349c175beb602fcbe17a47eda6080db9a2139a1",
       "cost": {
         "status": 0,
-        "wall_s": 5.271417,
-        "cpu_s": 5.356314,
-        "user_s": 5.118505,
-        "system_s": 0.237809,
-        "samples": 224,
+        "wall_s": 5.096927,
+        "cpu_s": 5.09558,
+        "user_s": 4.884735,
+        "system_s": 0.210845,
+        "samples": 217,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 112.312,
-        "maxrss_mib": 112.312,
-        "peak_mib": 112.312,
+        "group_rss_mib": 108.156,
+        "maxrss_mib": 108.156,
+        "peak_mib": 108.156,
         "load": [
-          14.46435546875,
-          13.6005859375,
-          10.7822265625
+          6.20654296875,
+          14.91455078125,
+          25.62255859375
         ]
       }
     },
@@ -3274,23 +3274,23 @@
       "label": "2/compiled/after",
       "case": "compiled",
       "tool": "after",
-      "verifier": "e4f82406f7cfea58de4cf164d6d58c261ed642fb42bcbc6ae62b1b6d7dccee2f",
-      "receipt": "ae23187d8f35da78aa7d81bd73525232e149e34147d0741d8bf371b9b7f9fcc8",
+      "verifier": "5274c757429f618b3e48d0b34c59ba87f36afe07958fb37906302c084d4e3e4a",
+      "receipt": "c8df1aea50bb7897f070748d2cef15075a63040cfe15734036a174eab61fe4e3",
       "cost": {
         "status": 0,
-        "wall_s": 1.939364,
-        "cpu_s": 1.957902,
-        "user_s": 1.86459,
-        "system_s": 0.093312,
+        "wall_s": 1.947252,
+        "cpu_s": 1.971582,
+        "user_s": 1.891386,
+        "system_s": 0.080196,
         "samples": 82,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 93.0,
-        "maxrss_mib": 93.109,
-        "peak_mib": 93.109,
+        "group_rss_mib": 87.344,
+        "maxrss_mib": 87.391,
+        "peak_mib": 87.391,
         "load": [
-          13.7861328125,
-          13.47412109375,
-          10.75390625
+          6.02978515625,
+          14.73291015625,
+          25.49560546875
         ]
       }
     },
@@ -3298,23 +3298,23 @@
       "label": "2/compiled/before",
       "case": "compiled",
       "tool": "before",
-      "verifier": "ece03acf3a546e5e8b46174a628e2f1fd034d2dc135d1d55b4782a2c2e464e53",
-      "receipt": "ae23187d8f35da78aa7d81bd73525232e149e34147d0741d8bf371b9b7f9fcc8",
+      "verifier": "6728154ac97ad84089bb6aaf99c819e247aaff9cae29df2b5ecaaa160e97d2a1",
+      "receipt": "c8df1aea50bb7897f070748d2cef15075a63040cfe15734036a174eab61fe4e3",
       "cost": {
         "status": 0,
-        "wall_s": 2.134587,
-        "cpu_s": 2.211752,
-        "user_s": 2.120068,
-        "system_s": 0.091684,
-        "samples": 91,
+        "wall_s": 2.162038,
+        "cpu_s": 2.229401,
+        "user_s": 2.136029,
+        "system_s": 0.093372,
+        "samples": 93,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 98.828,
-        "maxrss_mib": 98.875,
-        "peak_mib": 98.875,
+        "group_rss_mib": 98.688,
+        "maxrss_mib": 98.688,
+        "peak_mib": 98.688,
         "load": [
-          13.7861328125,
-          13.47412109375,
-          10.75390625
+          5.787109375,
+          14.5380859375,
+          25.36376953125
         ]
       }
     },
@@ -3322,23 +3322,23 @@
       "label": "3/hand/after",
       "case": "hand",
       "tool": "after",
-      "verifier": "e4f82406f7cfea58de4cf164d6d58c261ed642fb42bcbc6ae62b1b6d7dccee2f",
-      "receipt": "88832c86ba78a21fe0591dcfba911e378134bf43ca9deef04f379d5d0bce70d2",
+      "verifier": "5274c757429f618b3e48d0b34c59ba87f36afe07958fb37906302c084d4e3e4a",
+      "receipt": "ff75e4ce3fbc73d5c613719a488c991a7989f7c86cef9e57a41a0c1906bf17d4",
       "cost": {
         "status": 0,
-        "wall_s": 1.375074,
-        "cpu_s": 1.396922,
-        "user_s": 1.342344,
-        "system_s": 0.054578,
-        "samples": 59,
+        "wall_s": 1.429229,
+        "cpu_s": 1.449883,
+        "user_s": 1.393837,
+        "system_s": 0.056046,
+        "samples": 62,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 88.484,
-        "maxrss_mib": 88.547,
-        "peak_mib": 88.547,
+        "group_rss_mib": 85.453,
+        "maxrss_mib": 85.453,
+        "peak_mib": 85.453,
         "load": [
-          13.7861328125,
-          13.47412109375,
-          10.75390625
+          5.787109375,
+          14.5380859375,
+          25.36376953125
         ]
       }
     },
@@ -3346,23 +3346,23 @@
       "label": "3/hand/before",
       "case": "hand",
       "tool": "before",
-      "verifier": "ece03acf3a546e5e8b46174a628e2f1fd034d2dc135d1d55b4782a2c2e464e53",
-      "receipt": "88832c86ba78a21fe0591dcfba911e378134bf43ca9deef04f379d5d0bce70d2",
+      "verifier": "6728154ac97ad84089bb6aaf99c819e247aaff9cae29df2b5ecaaa160e97d2a1",
+      "receipt": "ff75e4ce3fbc73d5c613719a488c991a7989f7c86cef9e57a41a0c1906bf17d4",
       "cost": {
         "status": 0,
-        "wall_s": 1.541495,
-        "cpu_s": 1.598163,
-        "user_s": 1.537513,
-        "system_s": 0.06065,
-        "samples": 67,
+        "wall_s": 1.570689,
+        "cpu_s": 1.616598,
+        "user_s": 1.550751,
+        "system_s": 0.065847,
+        "samples": 68,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 97.234,
-        "maxrss_mib": 97.312,
-        "peak_mib": 97.312,
+        "group_rss_mib": 94.484,
+        "maxrss_mib": 94.484,
+        "peak_mib": 94.484,
         "load": [
-          12.92236328125,
-          13.2998046875,
-          10.7080078125
+          5.787109375,
+          14.5380859375,
+          25.36376953125
         ]
       }
     },
@@ -3370,23 +3370,23 @@
       "label": "3/nested/before",
       "case": "nested",
       "tool": "before",
-      "verifier": "ece03acf3a546e5e8b46174a628e2f1fd034d2dc135d1d55b4782a2c2e464e53",
-      "receipt": "4f5fd0e5acd1b2f6013ac2aedccc2ad7a572496bcfcbf1243447947c64935e8a",
+      "verifier": "6728154ac97ad84089bb6aaf99c819e247aaff9cae29df2b5ecaaa160e97d2a1",
+      "receipt": "2f5be126a5cce33f7bb79e8feb9bf6827b20607efe82b031ee5df242cbd8a1c7",
       "cost": {
         "status": 0,
-        "wall_s": 2.248645,
-        "cpu_s": 2.328319,
-        "user_s": 2.22814,
-        "system_s": 0.100179,
+        "wall_s": 2.240516,
+        "cpu_s": 2.312349,
+        "user_s": 2.224237,
+        "system_s": 0.088112,
         "samples": 96,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 100.984,
-        "maxrss_mib": 100.984,
-        "peak_mib": 100.984,
+        "group_rss_mib": 101.469,
+        "maxrss_mib": 101.469,
+        "peak_mib": 101.469,
         "load": [
-          12.92236328125,
-          13.2998046875,
-          10.7080078125
+          5.6435546875,
+          14.36279296875,
+          25.23828125
         ]
       }
     },
@@ -3394,23 +3394,23 @@
       "label": "3/nested/after",
       "case": "nested",
       "tool": "after",
-      "verifier": "e4f82406f7cfea58de4cf164d6d58c261ed642fb42bcbc6ae62b1b6d7dccee2f",
-      "receipt": "4f5fd0e5acd1b2f6013ac2aedccc2ad7a572496bcfcbf1243447947c64935e8a",
+      "verifier": "5274c757429f618b3e48d0b34c59ba87f36afe07958fb37906302c084d4e3e4a",
+      "receipt": "2f5be126a5cce33f7bb79e8feb9bf6827b20607efe82b031ee5df242cbd8a1c7",
       "cost": {
         "status": 0,
-        "wall_s": 1.938751,
-        "cpu_s": 1.977161,
-        "user_s": 1.900042,
-        "system_s": 0.077119,
-        "samples": 84,
+        "wall_s": 2.00663,
+        "cpu_s": 2.036747,
+        "user_s": 1.95619,
+        "system_s": 0.080557,
+        "samples": 85,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 95.406,
-        "maxrss_mib": 95.406,
-        "peak_mib": 95.406,
+        "group_rss_mib": 95.031,
+        "maxrss_mib": 97.844,
+        "peak_mib": 97.844,
         "load": [
-          12.92236328125,
-          13.2998046875,
-          10.7080078125
+          5.6435546875,
+          14.36279296875,
+          25.23828125
         ]
       }
     },
@@ -3418,23 +3418,23 @@
       "label": "3/vectors/after",
       "case": "vectors",
       "tool": "after",
-      "verifier": "e4f82406f7cfea58de4cf164d6d58c261ed642fb42bcbc6ae62b1b6d7dccee2f",
-      "receipt": "c08ed836aff7038efb03867a59f52e55ec12319ea7f8c114b6d12b21eac0aace",
+      "verifier": "5274c757429f618b3e48d0b34c59ba87f36afe07958fb37906302c084d4e3e4a",
+      "receipt": "c02e5dc9f8b5995f1f991fb34349c175beb602fcbe17a47eda6080db9a2139a1",
       "cost": {
         "status": 0,
-        "wall_s": 4.979167,
-        "cpu_s": 5.064635,
-        "user_s": 4.871412,
-        "system_s": 0.193223,
-        "samples": 212,
+        "wall_s": 5.031027,
+        "cpu_s": 5.085059,
+        "user_s": 4.883874,
+        "system_s": 0.201185,
+        "samples": 214,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 111.891,
-        "maxrss_mib": 111.891,
-        "peak_mib": 111.891,
+        "group_rss_mib": 108.969,
+        "maxrss_mib": 108.969,
+        "peak_mib": 108.969,
         "load": [
-          12.44775390625,
-          13.19482421875,
-          10.68603515625
+          5.751953125,
+          14.240234375,
+          25.13134765625
         ]
       }
     },
@@ -3442,23 +3442,23 @@
       "label": "3/vectors/before",
       "case": "vectors",
       "tool": "before",
-      "verifier": "ece03acf3a546e5e8b46174a628e2f1fd034d2dc135d1d55b4782a2c2e464e53",
-      "receipt": "c08ed836aff7038efb03867a59f52e55ec12319ea7f8c114b6d12b21eac0aace",
+      "verifier": "6728154ac97ad84089bb6aaf99c819e247aaff9cae29df2b5ecaaa160e97d2a1",
+      "receipt": "c02e5dc9f8b5995f1f991fb34349c175beb602fcbe17a47eda6080db9a2139a1",
       "cost": {
         "status": 0,
-        "wall_s": 5.713659,
-        "cpu_s": 5.904735,
-        "user_s": 5.685476,
-        "system_s": 0.219259,
-        "samples": 242,
+        "wall_s": 5.652903,
+        "cpu_s": 5.803495,
+        "user_s": 5.586762,
+        "system_s": 0.216733,
+        "samples": 241,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 107.172,
-        "maxrss_mib": 107.172,
-        "peak_mib": 107.172,
+        "group_rss_mib": 109.594,
+        "maxrss_mib": 109.609,
+        "peak_mib": 109.609,
         "load": [
-          11.69091796875,
-          13.025390625,
-          10.640625
+          5.611328125,
+          14.06982421875,
+          25.00732421875
         ]
       }
     },
@@ -3466,23 +3466,23 @@
       "label": "3/compiled/before",
       "case": "compiled",
       "tool": "before",
-      "verifier": "ece03acf3a546e5e8b46174a628e2f1fd034d2dc135d1d55b4782a2c2e464e53",
-      "receipt": "ae23187d8f35da78aa7d81bd73525232e149e34147d0741d8bf371b9b7f9fcc8",
+      "verifier": "6728154ac97ad84089bb6aaf99c819e247aaff9cae29df2b5ecaaa160e97d2a1",
+      "receipt": "c8df1aea50bb7897f070748d2cef15075a63040cfe15734036a174eab61fe4e3",
       "cost": {
         "status": 0,
-        "wall_s": 2.244868,
-        "cpu_s": 2.31375,
-        "user_s": 2.20686,
-        "system_s": 0.10689,
-        "samples": 95,
+        "wall_s": 2.152373,
+        "cpu_s": 2.217475,
+        "user_s": 2.126037,
+        "system_s": 0.091438,
+        "samples": 91,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 98.562,
-        "maxrss_mib": 98.609,
-        "peak_mib": 98.609,
+        "group_rss_mib": 93.219,
+        "maxrss_mib": 93.266,
+        "peak_mib": 93.266,
         "load": [
-          11.07470703125,
-          12.87548828125,
-          10.6015625
+          6.44287109375,
+          14.1015625,
+          24.9541015625
         ]
       }
     },
@@ -3490,23 +3490,23 @@
       "label": "3/compiled/after",
       "case": "compiled",
       "tool": "after",
-      "verifier": "e4f82406f7cfea58de4cf164d6d58c261ed642fb42bcbc6ae62b1b6d7dccee2f",
-      "receipt": "ae23187d8f35da78aa7d81bd73525232e149e34147d0741d8bf371b9b7f9fcc8",
+      "verifier": "5274c757429f618b3e48d0b34c59ba87f36afe07958fb37906302c084d4e3e4a",
+      "receipt": "c8df1aea50bb7897f070748d2cef15075a63040cfe15734036a174eab61fe4e3",
       "cost": {
         "status": 0,
-        "wall_s": 2.000004,
-        "cpu_s": 2.037217,
-        "user_s": 1.925308,
-        "system_s": 0.111909,
+        "wall_s": 1.986489,
+        "cpu_s": 1.976076,
+        "user_s": 1.883954,
+        "system_s": 0.092122,
         "samples": 85,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 89.031,
-        "maxrss_mib": 89.031,
-        "peak_mib": 89.031,
+        "group_rss_mib": 88.906,
+        "maxrss_mib": 88.906,
+        "peak_mib": 88.906,
         "load": [
-          11.07470703125,
-          12.87548828125,
-          10.6015625
+          6.1669921875,
+          13.9169921875,
+          24.8251953125
         ]
       }
     },
@@ -3514,23 +3514,23 @@
       "label": "4/nested/before",
       "case": "nested",
       "tool": "before",
-      "verifier": "ece03acf3a546e5e8b46174a628e2f1fd034d2dc135d1d55b4782a2c2e464e53",
-      "receipt": "4f5fd0e5acd1b2f6013ac2aedccc2ad7a572496bcfcbf1243447947c64935e8a",
+      "verifier": "6728154ac97ad84089bb6aaf99c819e247aaff9cae29df2b5ecaaa160e97d2a1",
+      "receipt": "2f5be126a5cce33f7bb79e8feb9bf6827b20607efe82b031ee5df242cbd8a1c7",
       "cost": {
         "status": 0,
-        "wall_s": 2.293164,
-        "cpu_s": 2.365508,
-        "user_s": 2.27079,
-        "system_s": 0.094718,
-        "samples": 98,
+        "wall_s": 2.298671,
+        "cpu_s": 2.321676,
+        "user_s": 2.227642,
+        "system_s": 0.094034,
+        "samples": 99,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 97.594,
-        "maxrss_mib": 97.641,
-        "peak_mib": 97.641,
+        "group_rss_mib": 103.125,
+        "maxrss_mib": 103.125,
+        "peak_mib": 103.125,
         "load": [
-          10.587890625,
-          12.74462890625,
-          10.568359375
+          6.1669921875,
+          13.9169921875,
+          24.8251953125
         ]
       }
     },
@@ -3538,23 +3538,23 @@
       "label": "4/nested/after",
       "case": "nested",
       "tool": "after",
-      "verifier": "e4f82406f7cfea58de4cf164d6d58c261ed642fb42bcbc6ae62b1b6d7dccee2f",
-      "receipt": "4f5fd0e5acd1b2f6013ac2aedccc2ad7a572496bcfcbf1243447947c64935e8a",
+      "verifier": "5274c757429f618b3e48d0b34c59ba87f36afe07958fb37906302c084d4e3e4a",
+      "receipt": "2f5be126a5cce33f7bb79e8feb9bf6827b20607efe82b031ee5df242cbd8a1c7",
       "cost": {
         "status": 0,
-        "wall_s": 2.05486,
-        "cpu_s": 2.094457,
-        "user_s": 1.997034,
-        "system_s": 0.097423,
+        "wall_s": 2.050732,
+        "cpu_s": 2.032036,
+        "user_s": 1.947488,
+        "system_s": 0.084548,
         "samples": 87,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 96.281,
-        "maxrss_mib": 96.328,
-        "peak_mib": 96.328,
+        "group_rss_mib": 96.891,
+        "maxrss_mib": 96.938,
+        "peak_mib": 96.938,
         "load": [
-          10.587890625,
-          12.74462890625,
-          10.568359375
+          6.1669921875,
+          13.9169921875,
+          24.8251953125
         ]
       }
     },
@@ -3562,23 +3562,23 @@
       "label": "4/vectors/after",
       "case": "vectors",
       "tool": "after",
-      "verifier": "e4f82406f7cfea58de4cf164d6d58c261ed642fb42bcbc6ae62b1b6d7dccee2f",
-      "receipt": "c08ed836aff7038efb03867a59f52e55ec12319ea7f8c114b6d12b21eac0aace",
+      "verifier": "5274c757429f618b3e48d0b34c59ba87f36afe07958fb37906302c084d4e3e4a",
+      "receipt": "c02e5dc9f8b5995f1f991fb34349c175beb602fcbe17a47eda6080db9a2139a1",
       "cost": {
         "status": 0,
-        "wall_s": 5.120094,
-        "cpu_s": 5.2079,
-        "user_s": 4.986824,
-        "system_s": 0.221076,
-        "samples": 217,
+        "wall_s": 5.045304,
+        "cpu_s": 5.109395,
+        "user_s": 4.909247,
+        "system_s": 0.200148,
+        "samples": 215,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 111.062,
-        "maxrss_mib": 111.062,
-        "peak_mib": 111.062,
+        "group_rss_mib": 114.031,
+        "maxrss_mib": 114.031,
+        "peak_mib": 114.031,
         "load": [
-          10.06005859375,
-          12.59912109375,
-          10.52978515625
+          6.0732421875,
+          13.7685546875,
+          24.708984375
         ]
       }
     },
@@ -3586,23 +3586,23 @@
       "label": "4/vectors/before",
       "case": "vectors",
       "tool": "before",
-      "verifier": "ece03acf3a546e5e8b46174a628e2f1fd034d2dc135d1d55b4782a2c2e464e53",
-      "receipt": "c08ed836aff7038efb03867a59f52e55ec12319ea7f8c114b6d12b21eac0aace",
+      "verifier": "6728154ac97ad84089bb6aaf99c819e247aaff9cae29df2b5ecaaa160e97d2a1",
+      "receipt": "c02e5dc9f8b5995f1f991fb34349c175beb602fcbe17a47eda6080db9a2139a1",
       "cost": {
         "status": 0,
-        "wall_s": 5.698089,
-        "cpu_s": 5.860385,
-        "user_s": 5.636207,
-        "system_s": 0.224178,
-        "samples": 243,
+        "wall_s": 5.702513,
+        "cpu_s": 5.797605,
+        "user_s": 5.578591,
+        "system_s": 0.219014,
+        "samples": 242,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 105.312,
-        "maxrss_mib": 105.359,
-        "peak_mib": 105.359,
+        "group_rss_mib": 112.547,
+        "maxrss_mib": 112.578,
+        "peak_mib": 112.578,
         "load": [
-          9.65478515625,
-          12.47265625,
-          10.4970703125
+          6.06689453125,
+          13.63916015625,
+          24.59912109375
         ]
       }
     },
@@ -3610,23 +3610,23 @@
       "label": "4/compiled/before",
       "case": "compiled",
       "tool": "before",
-      "verifier": "ece03acf3a546e5e8b46174a628e2f1fd034d2dc135d1d55b4782a2c2e464e53",
-      "receipt": "ae23187d8f35da78aa7d81bd73525232e149e34147d0741d8bf371b9b7f9fcc8",
+      "verifier": "6728154ac97ad84089bb6aaf99c819e247aaff9cae29df2b5ecaaa160e97d2a1",
+      "receipt": "c8df1aea50bb7897f070748d2cef15075a63040cfe15734036a174eab61fe4e3",
       "cost": {
         "status": 0,
-        "wall_s": 2.16289,
-        "cpu_s": 2.22753,
-        "user_s": 2.144867,
-        "system_s": 0.082663,
-        "samples": 91,
+        "wall_s": 2.170668,
+        "cpu_s": 2.23091,
+        "user_s": 2.140524,
+        "system_s": 0.090386,
+        "samples": 93,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 97.891,
-        "maxrss_mib": 97.891,
-        "peak_mib": 97.891,
+        "group_rss_mib": 94.938,
+        "maxrss_mib": 94.953,
+        "peak_mib": 94.953,
         "load": [
-          9.12158203125,
-          12.31494140625,
-          10.453125
+          7.0107421875,
+          13.58642578125,
+          24.45166015625
         ]
       }
     },
@@ -3634,23 +3634,23 @@
       "label": "4/compiled/after",
       "case": "compiled",
       "tool": "after",
-      "verifier": "e4f82406f7cfea58de4cf164d6d58c261ed642fb42bcbc6ae62b1b6d7dccee2f",
-      "receipt": "ae23187d8f35da78aa7d81bd73525232e149e34147d0741d8bf371b9b7f9fcc8",
+      "verifier": "5274c757429f618b3e48d0b34c59ba87f36afe07958fb37906302c084d4e3e4a",
+      "receipt": "c8df1aea50bb7897f070748d2cef15075a63040cfe15734036a174eab61fe4e3",
       "cost": {
         "status": 0,
-        "wall_s": 1.971377,
-        "cpu_s": 2.003914,
-        "user_s": 1.914561,
-        "system_s": 0.089353,
+        "wall_s": 1.93455,
+        "cpu_s": 1.97483,
+        "user_s": 1.887706,
+        "system_s": 0.087124,
         "samples": 83,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 93.297,
-        "maxrss_mib": 93.344,
-        "peak_mib": 93.344,
+        "group_rss_mib": 93.938,
+        "maxrss_mib": 93.938,
+        "peak_mib": 93.938,
         "load": [
-          9.12158203125,
-          12.31494140625,
-          10.453125
+          6.689453125,
+          13.41064453125,
+          24.32568359375
         ]
       }
     },
@@ -3658,23 +3658,23 @@
       "label": "4/hand/after",
       "case": "hand",
       "tool": "after",
-      "verifier": "e4f82406f7cfea58de4cf164d6d58c261ed642fb42bcbc6ae62b1b6d7dccee2f",
-      "receipt": "88832c86ba78a21fe0591dcfba911e378134bf43ca9deef04f379d5d0bce70d2",
+      "verifier": "5274c757429f618b3e48d0b34c59ba87f36afe07958fb37906302c084d4e3e4a",
+      "receipt": "ff75e4ce3fbc73d5c613719a488c991a7989f7c86cef9e57a41a0c1906bf17d4",
       "cost": {
         "status": 0,
-        "wall_s": 1.638626,
-        "cpu_s": 1.522479,
-        "user_s": 1.457754,
-        "system_s": 0.064725,
-        "samples": 70,
+        "wall_s": 1.431299,
+        "cpu_s": 1.450953,
+        "user_s": 1.385099,
+        "system_s": 0.065854,
+        "samples": 61,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 93.891,
-        "maxrss_mib": 93.891,
-        "peak_mib": 93.891,
+        "group_rss_mib": 88.969,
+        "maxrss_mib": 88.969,
+        "peak_mib": 88.969,
         "load": [
-          8.95166015625,
-          12.2265625,
-          10.4326171875
+          6.4736328125,
+          13.25439453125,
+          24.20654296875
         ]
       }
     },
@@ -3682,23 +3682,23 @@
       "label": "4/hand/before",
       "case": "hand",
       "tool": "before",
-      "verifier": "ece03acf3a546e5e8b46174a628e2f1fd034d2dc135d1d55b4782a2c2e464e53",
-      "receipt": "88832c86ba78a21fe0591dcfba911e378134bf43ca9deef04f379d5d0bce70d2",
+      "verifier": "6728154ac97ad84089bb6aaf99c819e247aaff9cae29df2b5ecaaa160e97d2a1",
+      "receipt": "ff75e4ce3fbc73d5c613719a488c991a7989f7c86cef9e57a41a0c1906bf17d4",
       "cost": {
         "status": 0,
-        "wall_s": 1.576047,
-        "cpu_s": 1.631839,
-        "user_s": 1.568843,
-        "system_s": 0.062996,
+        "wall_s": 1.551766,
+        "cpu_s": 1.609209,
+        "user_s": 1.551617,
+        "system_s": 0.057592,
         "samples": 67,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 100.406,
-        "maxrss_mib": 100.469,
-        "peak_mib": 100.469,
+        "group_rss_mib": 99.672,
+        "maxrss_mib": 99.672,
+        "peak_mib": 99.672,
         "load": [
-          8.474609375,
-          12.0732421875,
-          10.388671875
+          6.35546875,
+          13.1171875,
+          24.09375
         ]
       }
     },
@@ -3706,23 +3706,23 @@
       "label": "5/nested/after",
       "case": "nested",
       "tool": "after",
-      "verifier": "e4f82406f7cfea58de4cf164d6d58c261ed642fb42bcbc6ae62b1b6d7dccee2f",
-      "receipt": "4f5fd0e5acd1b2f6013ac2aedccc2ad7a572496bcfcbf1243447947c64935e8a",
+      "verifier": "5274c757429f618b3e48d0b34c59ba87f36afe07958fb37906302c084d4e3e4a",
+      "receipt": "2f5be126a5cce33f7bb79e8feb9bf6827b20607efe82b031ee5df242cbd8a1c7",
       "cost": {
         "status": 0,
-        "wall_s": 1.988772,
-        "cpu_s": 2.027318,
-        "user_s": 1.945005,
-        "system_s": 0.082313,
-        "samples": 84,
+        "wall_s": 1.993909,
+        "cpu_s": 2.028686,
+        "user_s": 1.947611,
+        "system_s": 0.081075,
+        "samples": 85,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 96.109,
-        "maxrss_mib": 96.156,
-        "peak_mib": 96.156,
+        "group_rss_mib": 96.328,
+        "maxrss_mib": 96.375,
+        "peak_mib": 96.375,
         "load": [
-          8.474609375,
-          12.0732421875,
-          10.388671875
+          6.35546875,
+          13.1171875,
+          24.09375
         ]
       }
     },
@@ -3730,23 +3730,23 @@
       "label": "5/nested/before",
       "case": "nested",
       "tool": "before",
-      "verifier": "ece03acf3a546e5e8b46174a628e2f1fd034d2dc135d1d55b4782a2c2e464e53",
-      "receipt": "4f5fd0e5acd1b2f6013ac2aedccc2ad7a572496bcfcbf1243447947c64935e8a",
+      "verifier": "6728154ac97ad84089bb6aaf99c819e247aaff9cae29df2b5ecaaa160e97d2a1",
+      "receipt": "2f5be126a5cce33f7bb79e8feb9bf6827b20607efe82b031ee5df242cbd8a1c7",
       "cost": {
         "status": 0,
-        "wall_s": 2.400614,
-        "cpu_s": 2.369839,
-        "user_s": 2.275359,
-        "system_s": 0.09448,
-        "samples": 102,
+        "wall_s": 2.2682,
+        "cpu_s": 2.32818,
+        "user_s": 2.237499,
+        "system_s": 0.090681,
+        "samples": 96,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 98.734,
-        "maxrss_mib": 98.781,
-        "peak_mib": 98.781,
+        "group_rss_mib": 100.734,
+        "maxrss_mib": 100.734,
+        "peak_mib": 100.734,
         "load": [
-          8.474609375,
-          12.0732421875,
-          10.388671875
+          6.35546875,
+          13.1171875,
+          24.09375
         ]
       }
     },
@@ -3754,23 +3754,23 @@
       "label": "5/vectors/before",
       "case": "vectors",
       "tool": "before",
-      "verifier": "ece03acf3a546e5e8b46174a628e2f1fd034d2dc135d1d55b4782a2c2e464e53",
-      "receipt": "c08ed836aff7038efb03867a59f52e55ec12319ea7f8c114b6d12b21eac0aace",
+      "verifier": "6728154ac97ad84089bb6aaf99c819e247aaff9cae29df2b5ecaaa160e97d2a1",
+      "receipt": "c02e5dc9f8b5995f1f991fb34349c175beb602fcbe17a47eda6080db9a2139a1",
       "cost": {
         "status": 0,
-        "wall_s": 5.61044,
-        "cpu_s": 5.761056,
-        "user_s": 5.560672,
-        "system_s": 0.200384,
-        "samples": 240,
+        "wall_s": 5.621582,
+        "cpu_s": 5.807279,
+        "user_s": 5.586044,
+        "system_s": 0.221235,
+        "samples": 239,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 104.0,
-        "maxrss_mib": 104.0,
-        "peak_mib": 104.0,
+        "group_rss_mib": 108.031,
+        "maxrss_mib": 108.031,
+        "peak_mib": 108.031,
         "load": [
-          8.0361328125,
-          11.92236328125,
-          10.34521484375
+          6.65576171875,
+          12.9638671875,
+          23.91064453125
         ]
       }
     },
@@ -3778,23 +3778,23 @@
       "label": "5/vectors/after",
       "case": "vectors",
       "tool": "after",
-      "verifier": "e4f82406f7cfea58de4cf164d6d58c261ed642fb42bcbc6ae62b1b6d7dccee2f",
-      "receipt": "c08ed836aff7038efb03867a59f52e55ec12319ea7f8c114b6d12b21eac0aace",
+      "verifier": "5274c757429f618b3e48d0b34c59ba87f36afe07958fb37906302c084d4e3e4a",
+      "receipt": "c02e5dc9f8b5995f1f991fb34349c175beb602fcbe17a47eda6080db9a2139a1",
       "cost": {
         "status": 0,
-        "wall_s": 5.443695,
-        "cpu_s": 5.230238,
-        "user_s": 5.016035,
-        "system_s": 0.214203,
-        "samples": 229,
+        "wall_s": 5.004793,
+        "cpu_s": 5.080134,
+        "user_s": 4.875919,
+        "system_s": 0.204215,
+        "samples": 213,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 106.438,
-        "maxrss_mib": 106.438,
-        "peak_mib": 106.438,
+        "group_rss_mib": 105.0,
+        "maxrss_mib": 105.0,
+        "peak_mib": 105.0,
         "load": [
-          8.033203125,
-          11.85693359375,
-          10.3310546875
+          6.44287109375,
+          12.81494140625,
+          23.7939453125
         ]
       }
     },
@@ -3802,23 +3802,23 @@
       "label": "5/compiled/after",
       "case": "compiled",
       "tool": "after",
-      "verifier": "e4f82406f7cfea58de4cf164d6d58c261ed642fb42bcbc6ae62b1b6d7dccee2f",
-      "receipt": "ae23187d8f35da78aa7d81bd73525232e149e34147d0741d8bf371b9b7f9fcc8",
+      "verifier": "5274c757429f618b3e48d0b34c59ba87f36afe07958fb37906302c084d4e3e4a",
+      "receipt": "c8df1aea50bb7897f070748d2cef15075a63040cfe15734036a174eab61fe4e3",
       "cost": {
         "status": 0,
-        "wall_s": 1.957087,
-        "cpu_s": 1.96285,
-        "user_s": 1.873033,
-        "system_s": 0.089817,
-        "samples": 84,
+        "wall_s": 1.994507,
+        "cpu_s": 2.0145,
+        "user_s": 1.905084,
+        "system_s": 0.109416,
+        "samples": 85,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 93.922,
-        "maxrss_mib": 93.922,
-        "peak_mib": 93.922,
+        "group_rss_mib": 90.734,
+        "maxrss_mib": 90.781,
+        "peak_mib": 90.781,
         "load": [
-          10.3525390625,
-          12.27392578125,
-          10.4873046875
+          6.4072265625,
+          12.70166015625,
+          23.689453125
         ]
       }
     },
@@ -3826,23 +3826,23 @@
       "label": "5/compiled/before",
       "case": "compiled",
       "tool": "before",
-      "verifier": "ece03acf3a546e5e8b46174a628e2f1fd034d2dc135d1d55b4782a2c2e464e53",
-      "receipt": "ae23187d8f35da78aa7d81bd73525232e149e34147d0741d8bf371b9b7f9fcc8",
+      "verifier": "6728154ac97ad84089bb6aaf99c819e247aaff9cae29df2b5ecaaa160e97d2a1",
+      "receipt": "c8df1aea50bb7897f070748d2cef15075a63040cfe15734036a174eab61fe4e3",
       "cost": {
         "status": 0,
-        "wall_s": 2.127507,
-        "cpu_s": 2.186752,
-        "user_s": 2.098138,
-        "system_s": 0.088614,
-        "samples": 91,
+        "wall_s": 2.207061,
+        "cpu_s": 2.237975,
+        "user_s": 2.133298,
+        "system_s": 0.104677,
+        "samples": 94,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 98.25,
-        "maxrss_mib": 98.25,
-        "peak_mib": 98.25,
+        "group_rss_mib": 97.172,
+        "maxrss_mib": 97.172,
+        "peak_mib": 97.172,
         "load": [
-          9.923828125,
-          12.15283203125,
-          10.455078125
+          6.13427734375,
+          12.54052734375,
+          23.56787109375
         ]
       }
     },
@@ -3850,23 +3850,23 @@
       "label": "5/hand/before",
       "case": "hand",
       "tool": "before",
-      "verifier": "ece03acf3a546e5e8b46174a628e2f1fd034d2dc135d1d55b4782a2c2e464e53",
-      "receipt": "88832c86ba78a21fe0591dcfba911e378134bf43ca9deef04f379d5d0bce70d2",
+      "verifier": "6728154ac97ad84089bb6aaf99c819e247aaff9cae29df2b5ecaaa160e97d2a1",
+      "receipt": "ff75e4ce3fbc73d5c613719a488c991a7989f7c86cef9e57a41a0c1906bf17d4",
       "cost": {
         "status": 0,
-        "wall_s": 1.524087,
-        "cpu_s": 1.577591,
-        "user_s": 1.519836,
-        "system_s": 0.057755,
-        "samples": 65,
+        "wall_s": 1.568226,
+        "cpu_s": 1.621935,
+        "user_s": 1.561481,
+        "system_s": 0.060454,
+        "samples": 69,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 94.594,
-        "maxrss_mib": 94.625,
-        "peak_mib": 94.625,
+        "group_rss_mib": 92.875,
+        "maxrss_mib": 92.875,
+        "peak_mib": 92.875,
         "load": [
-          9.923828125,
-          12.15283203125,
-          10.455078125
+          6.13427734375,
+          12.54052734375,
+          23.56787109375
         ]
       }
     },
@@ -3874,201 +3874,443 @@
       "label": "5/hand/after",
       "case": "hand",
       "tool": "after",
-      "verifier": "e4f82406f7cfea58de4cf164d6d58c261ed642fb42bcbc6ae62b1b6d7dccee2f",
-      "receipt": "88832c86ba78a21fe0591dcfba911e378134bf43ca9deef04f379d5d0bce70d2",
+      "verifier": "5274c757429f618b3e48d0b34c59ba87f36afe07958fb37906302c084d4e3e4a",
+      "receipt": "ff75e4ce3fbc73d5c613719a488c991a7989f7c86cef9e57a41a0c1906bf17d4",
       "cost": {
         "status": 0,
-        "wall_s": 1.384396,
-        "cpu_s": 1.409678,
-        "user_s": 1.350223,
-        "system_s": 0.059455,
-        "samples": 59,
+        "wall_s": 1.422155,
+        "cpu_s": 1.452233,
+        "user_s": 1.39431,
+        "system_s": 0.057923,
+        "samples": 61,
         "sample_interval_s": 0.02,
-        "group_rss_mib": 92.047,
-        "maxrss_mib": 92.094,
-        "peak_mib": 92.094,
+        "group_rss_mib": 89.734,
+        "maxrss_mib": 89.828,
+        "peak_mib": 89.828,
         "load": [
-          9.923828125,
-          12.15283203125,
-          10.455078125
+          6.443359375,
+          12.498046875,
+          23.48828125
         ]
       }
     }
   ],
   "tools": {
-    "before": "ece03acf3a546e5e8b46174a628e2f1fd034d2dc135d1d55b4782a2c2e464e53",
-    "after": "e4f82406f7cfea58de4cf164d6d58c261ed642fb42bcbc6ae62b1b6d7dccee2f"
+    "before": "6728154ac97ad84089bb6aaf99c819e247aaff9cae29df2b5ecaaa160e97d2a1",
+    "after": "5274c757429f618b3e48d0b34c59ba87f36afe07958fb37906302c084d4e3e4a"
   },
   "idle": {
-    "limit": 3600,
-    "paused": 23,
+    "limit": 10800,
+    "paused": 265,
     "groups": {
       "0/compiled/before": [
-        0.21135714285714285
+        0.5773571428571428,
+        0.5250714285714286,
+        0.5382857142857143,
+        0.5658571428571428,
+        0.5637142857142857,
+        0.5632857142857143,
+        0.5328571428571428,
+        0.5112142857142857,
+        0.6351428571428571,
+        0.5347857142857142,
+        0.5808571428571428,
+        0.6671428571428571,
+        0.6926428571428572,
+        0.6668571428571429,
+        0.6770714285714285,
+        0.6912142857142858,
+        0.6639285714285714,
+        0.6687142857142857,
+        0.6774285714285714,
+        0.6847857142857143,
+        0.6895,
+        0.7270714285714286,
+        0.7384285714285714,
+        0.7029285714285715,
+        0.6737857142857142,
+        0.5550714285714285,
+        0.5972857142857143,
+        0.5583571428571429,
+        0.5809285714285713,
+        0.5735,
+        0.5462142857142857,
+        0.6070000000000001,
+        0.5885714285714285,
+        0.5776428571428571,
+        0.5405714285714286,
+        0.5803571428571429,
+        0.5467857142857143,
+        0.5612857142857143,
+        0.5536428571428572,
+        0.5162142857142857,
+        0.5288571428571428,
+        0.5212857142857142,
+        0.5350714285714286,
+        0.6479999999999999,
+        0.6630714285714285,
+        0.6657142857142857,
+        0.666,
+        0.6629285714285714,
+        0.6725714285714286,
+        0.6694285714285715,
+        0.6042142857142857,
+        0.5335714285714286,
+        0.5907857142857142,
+        0.5187142857142858,
+        0.5815,
+        0.5510714285714285,
+        0.5587142857142857,
+        0.5594285714285715,
+        0.5307142857142857,
+        0.5452142857142858,
+        0.5593571428571429,
+        0.6086428571428572,
+        0.6079285714285715,
+        0.5783571428571429,
+        0.5312142857142857,
+        0.5765714285714286,
+        0.5836428571428571,
+        0.616,
+        0.5919285714285715,
+        0.701,
+        0.6695714285714286,
+        0.6975714285714286,
+        0.6821428571428572,
+        0.6115,
+        0.7032857142857143,
+        0.7985714285714286,
+        0.7292857142857143,
+        0.7313571428571428,
+        0.6952142857142857,
+        0.7918571428571428,
+        0.6597857142857142,
+        0.6765,
+        0.6247142857142858,
+        0.6165,
+        0.6736428571428572,
+        0.6354285714285715,
+        0.6673571428571429,
+        0.6569285714285714,
+        0.5918571428571429,
+        0.594,
+        0.6574285714285714,
+        0.6427142857142857,
+        0.5891428571428571,
+        0.6242857142857143,
+        0.6569285714285714,
+        0.6854285714285715,
+        0.6255714285714286,
+        0.7347142857142857,
+        0.5858571428571429,
+        0.6310714285714286,
+        0.6242142857142857,
+        0.6384285714285713,
+        0.7134285714285714,
+        0.6917857142857143,
+        0.6644285714285715,
+        0.6859285714285714,
+        0.6204285714285714,
+        0.4649285714285714,
+        0.5366428571428571,
+        0.5250714285714286,
+        0.49128571428571427,
+        0.4857857142857143,
+        0.5018571428571429,
+        0.5172857142857142,
+        0.5095714285714286,
+        0.44971428571428573,
+        0.49042857142857144,
+        0.6835,
+        0.6276428571428572,
+        0.6249285714285714,
+        0.6480714285714286,
+        0.6763571428571429,
+        0.8310714285714286,
+        0.8310714285714286,
+        0.6055,
+        0.5497857142857142,
+        0.5472857142857143,
+        0.5704285714285714,
+        0.624,
+        0.5477142857142857,
+        0.5891428571428571,
+        0.5302142857142856,
+        0.5311428571428571,
+        0.5897857142857144,
+        0.5987857142857143,
+        0.637,
+        0.5015000000000001,
+        0.5670714285714286,
+        0.43207142857142855,
+        0.49792857142857144,
+        0.4443571428571429,
+        0.5285714285714286,
+        0.5155,
+        0.4222857142857143,
+        0.514,
+        0.6427142857142858,
+        0.7474285714285714,
+        0.6661428571428571,
+        0.7316428571428572,
+        0.5547142857142857,
+        0.5389285714285714,
+        0.7000714285714286,
+        0.7607142857142857,
+        0.5488571428571428,
+        0.6426428571428572,
+        0.6648571428571428,
+        0.6937142857142857,
+        0.6480714285714285,
+        0.5439285714285714,
+        0.5682142857142857,
+        0.5762142857142858,
+        0.5737857142857142,
+        0.41464285714285715,
+        0.37771428571428567,
+        0.5127142857142857,
+        0.45457142857142857,
+        0.3732142857142857,
+        0.38971428571428574,
+        0.33021428571428574,
+        0.3137857142857143,
+        0.2665,
+        0.29442857142857143,
+        0.2955,
+        0.34864285714285714,
+        0.35535714285714287,
+        0.3067142857142857,
+        0.3117142857142857,
+        0.29392857142857143,
+        0.2934285714285714,
+        0.27785714285714286,
+        0.2506428571428571,
+        0.2792857142857143,
+        0.3063571428571429,
+        0.26171428571428573,
+        0.3053571428571429,
+        0.3605714285714286,
+        0.3057142857142857,
+        0.21785714285714286
       ],
       "0/compiled/after": [
-        0.2280714285714286
+        0.2993571428571429,
+        0.3175,
+        0.3715714285714286,
+        0.37892857142857145,
+        0.37542857142857144,
+        0.3162857142857143,
+        0.3301428571428571,
+        0.48621428571428577,
+        0.2352142857142857
       ],
       "0/hand/after": [
-        0.20592857142857143
+        0.2790714285714286,
+        0.30907142857142855,
+        0.24578571428571427
       ],
       "0/hand/before": [
-        0.22285714285714286
+        0.25564285714285717,
+        0.24935714285714286
       ],
       "0/nested/before": [
-        0.10485714285714287
+        0.26849999999999996,
+        0.24321428571428572
       ],
       "0/nested/after": [
-        0.1475
+        0.22607142857142856
       ],
       "0/vectors/after": [
-        0.17350000000000002
+        0.3725714285714286,
+        0.24357142857142858
       ],
       "0/vectors/before": [
-        0.18071428571428572
+        0.2724285714285714,
+        0.23885714285714285
       ],
       "1/compiled/after": [
-        0.18592857142857144
+        0.25871428571428573,
+        0.25357142857142856,
+        0.31092857142857144,
+        0.23607142857142857
       ],
       "1/compiled/before": [
-        0.31307142857142856,
-        0.31342857142857145,
-        0.17757142857142857
+        0.3765714285714286,
+        0.4440714285714286,
+        0.37128571428571433,
+        0.5471428571428572,
+        0.3907857142857143,
+        0.2832142857142857,
+        0.2982142857142857,
+        0.31092857142857144,
+        0.3052142857142857,
+        0.3440714285714286,
+        0.32721428571428574,
+        0.33035714285714285,
+        0.27914285714285714,
+        0.2646428571428571,
+        0.2725,
+        0.2647857142857143,
+        0.269,
+        0.3,
+        0.3030714285714286,
+        0.2935,
+        0.31085714285714283,
+        0.28764285714285714,
+        0.3127142857142857,
+        0.3162857142857143,
+        0.3219285714285714,
+        0.30550000000000005,
+        0.30457142857142855,
+        0.2767142857142857,
+        0.2526428571428571,
+        0.3005,
+        0.2674285714285714,
+        0.25757142857142856,
+        0.234
       ],
       "1/hand/before": [
-        0.23285714285714285
+        0.2774285714285714,
+        0.24314285714285716
       ],
       "1/hand/after": [
-        0.16714285714285715
+        0.33214285714285713,
+        0.2312142857142857
       ],
       "1/nested/after": [
-        0.2282142857142857
+        0.22564285714285712
       ],
       "1/nested/before": [
-        0.16164285714285714
+        0.22664285714285715
       ],
       "1/vectors/before": [
-        0.23528571428571426
+        0.21564285714285716
       ],
       "1/vectors/after": [
-        0.5596428571428571,
-        0.38385714285714284,
-        0.36242857142857143,
-        0.2900714285714286,
-        0.2907857142857143,
-        0.3575714285714286,
-        0.31357142857142856,
-        0.2988571428571428,
-        0.2952142857142857,
-        0.2962142857142857,
-        0.3037142857142857,
-        0.32585714285714285,
-        0.29842857142857143,
-        0.3093571428571429,
-        0.2859285714285714,
-        0.20299999999999999
+        0.20950000000000002
       ],
       "2/hand/before": [
-        0.16335714285714284
+        0.26357142857142857,
+        0.24685714285714289
       ],
       "2/hand/after": [
-        0.2247142857142857
+        0.20764285714285713
       ],
       "2/nested/after": [
-        0.21814285714285714
+        0.1987857142857143
       ],
       "2/nested/before": [
-        0.19085714285714284
+        0.20814285714285716
       ],
       "2/vectors/before": [
-        0.3742857142857143,
-        0.22228571428571428
+        0.21428571428571427
       ],
       "2/vectors/after": [
-        0.3409285714285714,
-        0.1975
+        0.21835714285714286
       ],
       "2/compiled/after": [
-        0.1347142857142857
+        0.21228571428571427
       ],
       "2/compiled/before": [
-        0.17542857142857143
+        0.23442857142857143
       ],
       "3/hand/after": [
-        0.10992857142857143
+        0.2387142857142857
       ],
       "3/hand/before": [
-        0.10521428571428572
-      ],
-      "3/nested/before": [
-        0.11607142857142858
-      ],
-      "3/nested/after": [
-        0.23814285714285713
-      ],
-      "3/vectors/after": [
-        0.11314285714285714
-      ],
-      "3/vectors/before": [
-        0.10228571428571427
-      ],
-      "3/compiled/before": [
-        0.1794285714285714
-      ],
-      "3/compiled/after": [
-        0.1297142857142857
-      ],
-      "4/nested/before": [
-        0.17814285714285716
-      ],
-      "4/nested/after": [
-        0.2075
-      ],
-      "4/vectors/after": [
-        0.1982142857142857
-      ],
-      "4/vectors/before": [
-        0.11257142857142857
-      ],
-      "4/compiled/before": [
-        0.09757142857142857
-      ],
-      "4/compiled/after": [
-        0.2435
-      ],
-      "4/hand/after": [
-        0.2637142857142857,
-        0.2300714285714286
-      ],
-      "4/hand/before": [
-        0.3030714285714286,
-        0.26292857142857146,
-        0.1777142857142857
-      ],
-      "5/nested/after": [
-        0.2022857142857143
-      ],
-      "5/nested/before": [
-        0.09985714285714287
-      ],
-      "5/vectors/before": [
-        0.35742857142857143,
         0.21478571428571427
       ],
+      "3/nested/before": [
+        0.227
+      ],
+      "3/nested/after": [
+        0.21257142857142858
+      ],
+      "3/vectors/after": [
+        0.23314285714285712
+      ],
+      "3/vectors/before": [
+        0.26521428571428574,
+        0.21899999999999997
+      ],
+      "3/compiled/before": [
+        0.22799999999999998
+      ],
+      "3/compiled/after": [
+        0.253,
+        0.2225714285714286
+      ],
+      "4/nested/before": [
+        0.2337857142857143
+      ],
+      "4/nested/after": [
+        0.2230714285714286
+      ],
+      "4/vectors/after": [
+        0.23092857142857143
+      ],
+      "4/vectors/before": [
+        0.20971428571428574
+      ],
+      "4/compiled/before": [
+        0.2720714285714286,
+        0.27992857142857147,
+        0.27085714285714285,
+        0.27221428571428574,
+        0.2205
+      ],
+      "4/compiled/after": [
+        0.44307142857142856,
+        0.32542857142857146,
+        0.256,
+        0.34149999999999997,
+        0.33,
+        0.31028571428571433,
+        0.2275714285714286
+      ],
+      "4/hand/after": [
+        0.2350714285714286
+      ],
+      "4/hand/before": [
+        0.2577857142857143,
+        0.3417142857142857,
+        0.25107142857142856,
+        0.23285714285714285
+      ],
+      "5/nested/after": [
+        0.23971428571428574
+      ],
+      "5/nested/before": [
+        0.23685714285714282
+      ],
+      "5/vectors/before": [
+        0.26771428571428574,
+        0.2581428571428571,
+        0.3410714285714286,
+        0.23685714285714288
+      ],
       "5/vectors/after": [
-        0.10185714285714285
+        0.2523571428571429,
+        0.2592857142857143,
+        0.2275
       ],
       "5/compiled/after": [
-        0.126
+        0.23607142857142857
       ],
       "5/compiled/before": [
-        0.10285714285714286
+        0.2792857142857143,
+        0.2167142857142857
       ],
       "5/hand/before": [
-        0.10142857142857142
+        0.23900000000000002
       ],
       "5/hand/after": [
-        0.09842857142857143
+        0.3078571428571429,
+        0.3061428571428571,
+        0.26721428571428574,
+        0.3266428571428571,
+        0.2727857142857143,
+        0.23464285714285715
       ]
     }
   },
@@ -4076,101 +4318,101 @@
     "cases": {
       "nested": {
         "wall_s": {
-          "before": 2.2674469999999998,
-          "after": 1.9952045,
-          "ratio": 0.8837721967219101,
-          "low": 0.82844305665134,
-          "high": 0.9051558176180917
+          "before": 2.2652650000000003,
+          "after": 2.011421,
+          "ratio": 0.8916742493286661,
+          "low": 0.8636185052714109,
+          "high": 0.9156445637902247
         },
         "cpu_s": {
-          "before": 2.327961,
-          "after": 2.0302715,
-          "ratio": 0.8716046066444612,
-          "low": 0.8491796012487979,
-          "high": 0.893266258193674
+          "before": 2.3170125,
+          "after": 2.0343915,
+          "ratio": 0.8780291355490704,
+          "low": 0.8680272952266072,
+          "high": 0.9035977689051498
         },
         "peak_mib": {
-          "before": 100.859,
-          "after": 96.242,
-          "ratio": 0.9586714063589067,
-          "low": 0.9297802647741231,
-          "high": 0.9865527800821376
+          "before": 101.8905,
+          "after": 97.1405,
+          "ratio": 0.9605012112081857,
+          "low": 0.9290609318996416,
+          "high": 0.9917604973023691
         }
       },
       "vectors": {
         "wall_s": {
-          "before": 5.705874,
-          "after": 5.083156499999999,
-          "ratio": 0.8899035220715796,
-          "low": 0.8602587364865288,
-          "high": 0.9702795146191743
+          "before": 5.641559,
+          "after": 5.071115499999999,
+          "ratio": 0.8950310487019675,
+          "low": 0.8847509861003385,
+          "high": 0.9124683353657733
         },
         "cpu_s": {
-          "before": 5.866369000000001,
-          "after": 5.177845,
-          "ratio": 0.8792888282218654,
-          "low": 0.8567596328081776,
-          "high": 0.9214505975057264
+          "before": 5.805387,
+          "after": 5.1024875000000005,
+          "ratio": 0.8787502032970723,
+          "low": 0.874602161385981,
+          "high": 0.8877162215332997
         },
         "peak_mib": {
-          "before": 106.2655,
-          "after": 108.75,
-          "ratio": 1.0337371654909866,
-          "low": 0.9565515643105447,
-          "high": 1.075074902602686
+          "before": 108.82,
+          "after": 108.5625,
+          "ratio": 0.9989032028641671,
+          "low": 0.9719432385148706,
+          "high": 1.0283725706461797
         }
       },
       "compiled": {
         "wall_s": {
-          "before": 2.1703335,
-          "after": 1.9856905,
-          "ratio": 0.9099990039973076,
-          "low": 0.8909227624965033,
-          "high": 0.9214905842058209
+          "before": 2.170897,
+          "after": 1.9697015,
+          "ratio": 0.902174707617915,
+          "low": 0.8912233469144061,
+          "high": 0.9229297152491692
         },
         "cpu_s": {
-          "before": 2.2408444999999997,
-          "after": 2.0045145,
-          "ratio": 0.8914182613398705,
-          "low": 0.8725474880124072,
-          "high": 0.9082331814215413
+          "before": 2.2301555000000004,
+          "after": 1.9785805,
+          "ratio": 0.8889140647266933,
+          "low": 0.8843550352762916,
+          "high": 0.9120149707518361
         },
         "peak_mib": {
-          "before": 98.42949999999999,
-          "after": 92.7185,
-          "ratio": 0.9368477738636187,
-          "low": 0.8963883495145631,
-          "high": 0.9559491094147582
+          "before": 97.297,
+          "after": 90.367,
+          "ratio": 0.9300609920828957,
+          "low": 0.8855281290531777,
+          "high": 0.9893105009846976
         }
       },
       "hand": {
         "wall_s": {
-          "before": 1.547275,
-          "after": 1.4032045,
-          "ratio": 0.9040773450114696,
-          "low": 0.8914110599066758,
-          "high": 1.0397063031749687
+          "before": 1.5694575,
+          "after": 1.4211895,
+          "ratio": 0.9083967564809792,
+          "low": 0.8781710660569638,
+          "high": 0.922367805455204
         },
         "cpu_s": {
-          "before": 1.60205,
-          "after": 1.431914,
-          "ratio": 0.8900346980167628,
-          "low": 0.8740798028736744,
-          "high": 0.9329835847776649
+          "before": 1.6192665,
+          "after": 1.4447495,
+          "ratio": 0.8943016774922832,
+          "low": 0.8755742939099599,
+          "high": 0.901656031006538
         },
         "peak_mib": {
-          "before": 95.83600000000001,
-          "after": 87.6095,
-          "ratio": 0.916289999415155,
-          "low": 0.8560676638996766,
-          "high": 0.9732523117569352
+          "before": 96.00800000000001,
+          "after": 88.9925,
+          "ratio": 0.920098458514359,
+          "low": 0.850327289805583,
+          "high": 0.967192462987887
         }
       }
     },
     "ratio": {
-      "wall_s": 0.8968760790935216,
-      "cpu_s": 0.8830491650091662,
-      "peak_mib": 0.9603852251420445
+      "wall_s": 0.8992959490958793,
+      "cpu_s": 0.8849720349673231,
+      "peak_mib": 0.9519009579555581
     }
   }
 }

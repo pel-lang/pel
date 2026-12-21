@@ -1,0 +1,8 @@
+pub fn get_at<T>(data: &[T], index: usize, reason: usize) -> (r: Result<T, usize>)
+    ensures
+        index < data.len() ==> r.is_ok() && r.value() == data[index],
+        index >= data.len() ==> !r.is_ok() && r.error() == reason
+{
+    if index >= data.len() { return Err(reason); }
+    return Ok(data[index]);
+}

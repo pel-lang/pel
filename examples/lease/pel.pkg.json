@@ -1,0 +1,24 @@
+{
+  "name": "lease",
+  "version": "1.0.0",
+  "dependencies": [
+    {
+      "name": "blocks",
+      "version": "1.0.0",
+      "path": "../blocks"
+    },
+    {
+      "name": "fallible",
+      "version": "1.0.0",
+      "path": "../fallible"
+    }
+  ],
+  "files": [
+    "release.peli",
+    "dispose.pel",
+    "guarded.pel",
+    "restore.pel",
+    "scoped_store.pel",
+    "walk.pel"
+  ]
+}

@@ -1,4 +1,4 @@
-use super::{ExprKind, Parser, Res, Tok};
+use super::{Expr, ExprKind, Parser, Res, Tok};
 use crate::lower::limit;
 
 const MARK: &str = "__pel_";
@@ -138,7 +138,7 @@ impl Parser {
         Ok(specialize(&name, &args.join("_")))
     }
 
-    pub(super) fn invocation(&mut self, line: u32, mut name: String) -> Res<ExprKind> {
+    pub(super) fn callee(&mut self, line: u32, mut name: String) -> Res<String> {
         source_name(line, &name)?;
         if self.eat("::") {
             self.need("<")?;
@@ -163,7 +163,41 @@ impl Parser {
             }
         }
         self.need("(")?;
-        Ok(ExprKind::Call(name, self.list(")", Self::expr)?))
+        Ok(name)
+    }
+
+    pub(super) fn arguments<A>(&mut self, function: &str,
+        mut map: impl FnMut(bool, Expr) -> Res<A>) -> Res<Vec<A>> {
+        let mut index = 0;
+        let mut position = 0;
+        self.list(")", |p| {
+            position += 1;
+            let mut start = 0;
+            while p.ahead(start, &["("]) {
+                start += 1;
+            }
+            let reference = p.ahead(start, &["&"]);
+            let write = reference && p.ahead(start + 1, &["mut"]);
+            let arg = p.expr()?;
+            if let (true, ExprKind::Var(x)) = (reference, &arg.kind) {
+                p.call_refs.push(super::CallRef {
+                    line: arg.line, function: function.to_string(), index, position, argument: x.clone(), write,
+                });
+            }
+            index += 1;
+            index += match &arg.kind {
+                ExprKind::Var(x) => p.record_arguments.get(x).copied().unwrap_or_default(),
+                ExprKind::Call(f, _) if super::own::Pass::of_marker(f).is_some() => 1,
+                _ => 0,
+            };
+            map(reference, arg)
+        })
+    }
+
+    pub(super) fn invocation(&mut self, line: u32, name: String) -> Res<ExprKind> {
+        let name = self.callee(line, name)?;
+        let args = self.arguments(&name, |_, arg| Ok(arg))?;
+        Ok(ExprKind::Call(name, args))
     }
 
     pub(super) fn is_call(&self) -> bool {

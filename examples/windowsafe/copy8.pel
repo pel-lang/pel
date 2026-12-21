@@ -1,0 +1,14 @@
+pub fn copy8(src: &[u8], lo: usize, hi: usize, dst: &mut [u8], at: usize) -> (r: usize)
+    ensures
+        lo > hi || hi > src.len() ==> r == 1,
+        lo <= hi && hi <= src.len() && at + (hi - lo) > dst.len() ==> r == 2,
+        r != 0 ==> dst == old(dst),
+        lo <= hi && hi <= src.len() && at + (hi - lo) <= dst.len() ==> r == 0,
+        forall j in 0..hi - lo: r == 0 ==> dst[at + j] == src[lo + j],
+        forall j in 0..dst.len(): j < at || j >= at + (hi - lo) ==> dst[j] == old(dst)[j]
+{
+    match copy_window::<u8>(src, lo, hi, dst, at) {
+        Ok(n) => { return 0; }
+        Err(e) => { return e; }
+    }
+}

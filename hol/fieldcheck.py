@@ -222,18 +222,24 @@ def record_library(s, project, phase, whole=False, fixed=False, slices=False, mo
     return record_project(s, app, kit, policy, built, phase, phase, whole, fixed, slices)
 
 
-def record_project(s, app, kit, policy, built, phase, tag, whole=False, fixed=False, slices=False, approval=None, dual=False):
+def record_project(s, app, kit, policy, built, phase, tag, whole=False, fixed=False, slices=False, approval=None,
+                   dual=False, values=False, flags=(), rust_flags=()):
     require(not dual or slices, "dual replay requires the register ABI")
     abi = "arm64-x86_64-registers-1" if dual else "arm64-registers-1" if slices else "arm64-records-1"
+    if values:
+        require(dual and slices, "expected portable values")
+        abi = "arm64-x86_64-values-1"
     constant = "program_machine" if slices else "buffer_machine"
     require(sha(policy) == sha(CLIENTS / ((approval or phase) + ".policy")), "record policy differs from the retained version")
     manifest = json.loads((app / "pel.lib.json").read_bytes())
     entries = json.loads(policy.read_bytes())["exports"]
     names = {phase + "_" + k for k in manifest["exports"]}
     require(entries.keys() == names == built["code"].keys() and manifest["name"] == phase, "wrong record library exports")
-    hosts = s.link(CLIENTS / (phase + ".c"), kit, phase, tag + "-host", CLIENTS / (phase + ".rs"))
+    hosts = s.link(CLIENTS / (phase + ".c"), kit, phase, tag + "-host", CLIENTS / (phase + ".rs"),
+                   flags=flags, rust_flags=rust_flags)
     if dual:
-        hosts += s.link(CLIENTS / (phase + ".c"), kit, phase, tag + "-x86", CLIENTS / (phase + ".rs"), arch="x86_64")
+        hosts += s.link(CLIENTS / (phase + ".c"), kit, phase, tag + "-x86", CLIENTS / (phase + ".rs"),
+                        arch="x86_64", flags=flags, rust_flags=rust_flags)
     checked = s.verify(kit, policy, hosts)
     require(checked["body_sha256"] == built["code"] and checked["abi"] == abi, "wrong record receipt")
     roots = {phase + "_" + p.parent.name: p for p in sorted(app.glob("build/library-1/*/*/build"))}
@@ -272,6 +278,9 @@ def record_project(s, app, kit, policy, built, phase, tag, whole=False, fixed=Fa
     report = dict(policy_sha256=sha(policy), code=built["code"], functions=functions, exports=checked["exports"],
                   proof_sets=proofs, independent=replay, translations=translations,
                   linked=[dict(platform=x["platform"], sha256=x["sha256"]) for x in checked["linked"]])
+    if values:
+        report["values_sha256"] = checked["values_sha256"]
+        report["bindings"] = {key: checked["files_sha256"][key] for key in (phase + ".h", phase + ".rs")}
     return report, roots, kit, policy
 
 
@@ -281,8 +290,11 @@ def fields(s):
                 invalid=bad_programs(s), images=reject_images(s, roots["fields_line_clear"]))
 
 
-def checked_record_proofs(root, data, phase, project, minimum, whole=False, slices=False, approval=None, scalar=False, shared=None, stack=None, buffers=None, dual=None):
+def checked_record_proofs(root, data, phase, project, minimum, whole=False, slices=False, approval=None, scalar=False, shared=None, stack=None, buffers=None, dual=None, values=False):
     abi = "arm64-x86_64-registers-1" if dual is not None else "arm64-registers-1" if slices or scalar else "arm64-records-1"
+    if values:
+        require(dual is not None, "expected proofs for both value targets")
+        abi = "arm64-x86_64-values-1"
     target = "pel-arm64-x86_64-function-1" if dual is not None else "pel-arm64-function-1"
     stored = root / "hol/clients" / ((approval or phase) + ".policy")
     raw = stored.read_bytes()
@@ -305,18 +317,24 @@ def checked_record_proofs(root, data, phase, project, minimum, whole=False, slic
     for name, entry in entries.items():
         checked, info = data["exports"][name], data["functions"][name]
         claims = set(entry["theorem_sha256"])
-        wanted = {"program_machine_code", "program_sized", "pel_main_unique"}
+        unique = "pel_main_register_unique" if values else "pel_main_unique"
+        wanted = {"program_machine_code", "program_sized", unique}
         parameters = entry.get("parameters")
         if dual is not None:
             require(names == dual.keys() and not scalar and not slices and shared is None and buffers is None, "wrong dual targets")
-            args, result = dual[name]
+            if values:
+                args, result, frame, output = dual[name]
+                wanted.update(unique + "_" + n for n in output.split(",") if n)
+            else:
+                args, result = dual[name]
+                frame, output = 0, ""
             wanted.update(("xprogram_machine_code", "xprogram_sized"))
             if "i32" in args or result == "i32":
                 wanted.add("program_i32")
             size, image = info["x86_image"]
             require(type(size) is int and size > 0 and hex256(image) and checked["x86_64_sha256"] == image
-                    and not entry.get("records") and not entry.get("output") and entry["parameters"] == args
-                    and entry.get("result", "usize") == result and entry["stack_bytes"] == 0
+                    and not entry.get("records") and entry["output"] == output and entry["parameters"] == args
+                    and entry.get("result", "usize") == result and entry["stack_bytes"] == frame
                     and "xprogram" in info["proofs"] and wanted == claims, "unexpected dual signature or image")
         elif scalar:
             require(not slices and not entry.get("records") and "read_window" not in entry and not entry["output"]
@@ -327,7 +345,7 @@ def checked_record_proofs(root, data, phase, project, minimum, whole=False, slic
             params, output, frame = buffers[name]
             if "parameters" not in entry:
                 parameters = ["&[u8]", "&mut [u8]"]
-            extra = {"pel_main_unique_" + output} if output else set()
+            extra = {"pel_main_unique_" + name for name in output.split(",") if name}
             require(slices and not entry.get("records") and "read_window" not in entry
                     and parameters == params and entry["stack_bytes"] == frame and entry["output"] == output
                     and wanted | extra == claims, "unexpected byte buffer signature")
@@ -343,7 +361,7 @@ def checked_record_proofs(root, data, phase, project, minimum, whole=False, slic
             wanted.update(("buffer_machine_code", "buffer_installed", "buffer_keeps", "buffer_step", "buffer_made", "buffer_bytes"))
             require(entry["records"], "missing owner record")
         outputs = entry["output"].split(",") if entry["output"] else []
-        expected = {"pel_main_unique_" + x + ("_kept" if not complete(whole, name) and x.startswith("pel__field_") else "") for x in outputs}
+        expected = {unique + "_" + x + ("_kept" if not complete(whole, name) and x.startswith("pel__field_") else "") for x in outputs}
         require(len(outputs) == sum(t.startswith("&mut ") for t in parameters)
                 and checked["verified"] is True and checked["target"] == entry["format"] == target
                 and checked["policy_sha256"] == digest(canonical(entry)) and checked["function_sha256"] == data["code"][name]

@@ -1,0 +1,16 @@
+pub fn expand64(state: &mut [u64], data: &mut [u64], before: usize) -> (r: usize)
+    requires
+        state.len() == 2, state[0] <= before, before != 0 ==> state[0] < before,
+        state[1] <= before, before <= data.len()
+    ensures
+        r == data.len(),
+        state[1] == old(state)[1],
+        old(state)[1] <= before - old(state)[0] || before == data.len() ==> state == old(state) && data == old(data),
+        old(state)[1] > before - old(state)[0] && before < data.len() ==>
+            state == old(state).put(0, data.len() - (before - old(state)[0])),
+        forall j in 0..before - old(state)[0]: old(state)[1] > before - old(state)[0] && before < data.len() ==>
+            data[data.len() - (before - old(state)[0]) + j] == old(data)[old(state)[0] + j],
+        forall j in 0..data.len() - (before - old(state)[0]): data[j] == old(data)[j]
+{
+    return ring_expand::<u64>(state, data, before);
+}

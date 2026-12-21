@@ -1,0 +1,6 @@
+{
+  "name": "wordregion",
+  "entry": "main.pel",
+  "target": "region64",
+  "dependencies": []
+}

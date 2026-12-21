@@ -1,0 +1,30 @@
+pub fn move_slot<T>(book: &mut [u64], tags: &mut [u64], src: usize, dst: usize) -> (r: usize)
+    requires src + 3 <= book.len(), dst + 3 <= book.len(), src + 3 <= dst || dst + 3 <= src, bounded_tags(tags)
+    ensures
+        bounded_tags(tags),
+        old(book)[dst] != 0 ==> r == 1,
+        old(book)[dst] == 0 && !transferable(old(tags), old(book)[src], spans(old(book)[src + 1], 64 / T::size()), old(book)[src + 2]) ==> r == 2,
+        old(book)[dst] == 0 && transferable(old(tags), old(book)[src], spans(old(book)[src + 1], 64 / T::size()), old(book)[src + 2]) ==> r == 0,
+        r == 0 ==> current(tags, old(book)[src], spans(old(book)[src + 1], 64 / T::size()), tags[0]) && !current(tags, old(book)[src], spans(old(book)[src + 1], 64 / T::size()), old(book)[src + 2]),
+        r == 0 ==> tags[0] == old(tags)[0] + 1,
+        forall j in 0..spans(old(book)[src + 1], 64 / T::size()): r == 0 ==> tags[old(book)[src] + j] == old(tags)[0] + 1,
+        forall j in 1..tags.len(): j < old(book)[src] || j >= old(book)[src] + spans(old(book)[src + 1], 64 / T::size()) ==> tags[j] == old(tags)[j],
+        r != 0 ==> tags == old(tags) && book == old(book),
+        forall j in 0..book.len(): (j < src || j >= src + 3) && (j < dst || j >= dst + 3) ==> book[j] == old(book)[j],
+        r == 0 ==> book[src] == 0 && book[src + 1] == 0 && book[src + 2] == 0,
+        r == 0 ==> book[dst] == old(book)[src] && book[dst + 1] == old(book)[src + 1] && book[dst + 2] == old(tags)[0] + 1
+{
+    let a = &mut book[src..src + 3];
+    let b = &mut book[dst..dst + 3];
+    if b[0] != 0 { return 1; }
+    let units = span_count::<T>(a[1] as usize);
+    let fresh = reissue(tags, a[0] as usize, units, a[2] as usize);
+    if fresh == 0 { return 2; }
+    b[0] = a[0];
+    b[1] = a[1];
+    b[2] = fresh;
+    a[0] = 0;
+    a[1] = 0;
+    a[2] = 0;
+    return 0;
+}

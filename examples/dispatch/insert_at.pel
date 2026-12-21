@@ -1,0 +1,19 @@
+pub fn insert_at<T>(b: own [T], at: usize, x: T, reason: usize) -> (r: Result<own b, usize>)
+    ensures
+        at < b.len() ==> r.is_ok() && r.len() == b.len() && r.seq() == b.seq().put(at, x),
+        at >= b.len() && b.len() < b.capacity() ==> r.is_ok() && r.len() == b.len() + 1 &&
+            r.seq() == b.seq().push(x),
+        at >= b.len() && b.len() == b.capacity() ==> !r.is_ok() && r.len() == b.len() &&
+            r.seq() == b.seq() && r.error() == reason,
+        r.keeps_spare()
+{
+    match replace_at::<T>(move b, at, x, reason) {
+        Ok(c) => { return Ok(c); }
+        Err(d, why) => {
+            match append::<T>(move d, x, why) {
+                Ok(e) => { return Ok(e); }
+                Err(f, code) => { return Err(f, code); }
+            }
+        }
+    }
+}

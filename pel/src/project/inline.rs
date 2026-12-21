@@ -539,6 +539,7 @@ mod tests {
             (
                 u.name.as_str(),
                 crate::modular::Component {
+                    eight_args: false,
                     calls: u.calls.clone(),
                     frame: (u.name == "main").then_some(0),
                     depth: 0,
@@ -618,6 +619,7 @@ mod tests {
             (
                 u.name.as_str(),
                 crate::modular::Component {
+                    eight_args: false,
                     calls: u.calls.clone(),
                     frame: (u.name == "add").then_some(32),
                     depth: 0,
@@ -691,6 +693,7 @@ mod tests {
                 (
                     u.name.as_str(),
                     crate::modular::Component {
+                    eight_args: false,
                         calls: u.calls.clone(),
                         frame: (u.name == "main").then_some(0),
                         depth: 0,

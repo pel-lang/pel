@@ -1,0 +1,15 @@
+pub fn cell_dequeue<T>(tags: &mut [u64], data: &[T], out: &mut [T]) -> (r: usize)
+    requires 0 < tags.len(), tags.len() <= data.len(), out.len() >= 1
+    ensures
+        head_slot(old(tags), r),
+        r == 0 ==> tags == old(tags) && out == old(out),
+        r != 0 ==> r < tags.len() && tags == old(tags).put(r, 0) && out == old(out).put(0, data[r])
+{
+    let p = cell_front(tags);
+    if p == 0 {
+        return 0;
+    }
+    out[0] = data[p];
+    tags[p] = 0;
+    return p;
+}

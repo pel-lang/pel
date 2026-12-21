@@ -1,0 +1,12 @@
+{
+  "name": "dropmap",
+  "target": "region64",
+  "entry": "main.pel",
+  "dependencies": [
+    {
+      "name": "mappedblocks",
+      "version": "1.0.0",
+      "path": "../mappedblocks"
+    }
+  ]
+}

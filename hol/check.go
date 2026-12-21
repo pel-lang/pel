@@ -2024,14 +2024,21 @@ func editCallees(base string, writes, specs int, recursive bool) []string {
 			result = append(result, strings.TrimPrefix(prefix, "pel_"))
 		}
 	}
+	mask := ""
 	for {
 		head, pair := stripApp(writes)
-		if items[head].kind != 'c' || items[head].name != "pickm" {
+		if items[head].kind != 'c' || (items[head].name != "pickm" && items[head].name != "pickm8") {
 			names(writes, specs)
 			break
 		}
 		need(len(pair) == 2, "expected two write predicates")
-		other := editApp(specs, "pick", 2)
+		need(mask == "" || mask == items[head].name, "inconsistent dispatch selectors")
+		mask = items[head].name
+		choice := "pick"
+		if items[head].name == "pickm8" {
+			choice = "pick8"
+		}
+		other := editApp(specs, choice, 2)
 		names(pair[0], other[0])
 		writes, specs = pair[1], other[1]
 	}

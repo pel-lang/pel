@@ -33,7 +33,7 @@ def sources(root, dest):
     for crate in CRATES:
         paths.append(root / crate / "Cargo.toml")
         paths.extend((root / crate / "src").rglob("*"))
-    paths.extend((root / "prover/theories").glob("*.thy"))
+    paths.extend((root / "prover/theories").rglob("*.thy"))
     paths.extend((root / "lib").glob("*"))
     names = {}
     for path in sorted(paths):

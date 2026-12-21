@@ -85,6 +85,21 @@ impl Path {
         out
     }
 
+    fn after_call(&mut self, e: &Expr) {
+        if self.conds.is_empty() {
+            return;
+        }
+        let arguments = Self::of(e);
+        self.conds.retain(|fact| crate::value::walk(fact, &mut |term| match &term.kind {
+            ExprKind::Var(name) => !name.contains('.')
+                && !arguments.iter().any(|arg| touches(name, arg) || touches(arg, name))
+                && !self.lets.iter().any(|(x, _)| name == x),
+            ExprKind::Num(_) | ExprKind::Bool(_) | ExprKind::Bin(..) | ExprKind::Cast(..) |
+            ExprKind::Not(_) | ExprKind::Neg(_) => true,
+            _ => false,
+        }));
+    }
+
     fn after(&mut self, s: &Stmt) {
         let drop = |conds: &mut Vec<Expr>, x: &str| conds.retain(|c| Self::of(c).iter().all(|n| !touches(n, x)));
         match &s.kind {
@@ -92,23 +107,29 @@ impl Path {
                 drop(&mut self.conds, x);
                 self.lets.retain(|l| &l.0 != x);
                 if calling(e) {
-                    self.conds.clear();
+                    self.after_call(e);
                 }
             }
             StmtKind::Store(x, _, e) => {
                 drop(&mut self.conds, x);
                 if calling(e) {
-                    self.conds.clear();
+                    self.after_call(e);
                 }
             }
             StmtKind::Let(mutable, x, _, e) => {
                 let pure = !mutable && !calling(e);
                 self.lets.push((x.clone(), pure.then(|| e.clone())));
                 if calling(e) {
-                    self.conds.clear();
+                    self.after_call(e);
                 }
             }
             StmtKind::Assert(_) => {}
+            StmtKind::Call(marker, args) if marker == "#retire" => {
+                for x in args.iter().flat_map(Self::of) {
+                    drop(&mut self.conds, &x);
+                    self.lets.retain(|(name, _)| name != &x);
+                }
+            }
             _ => self.conds.clear(),
         }
     }

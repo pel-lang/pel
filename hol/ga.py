@@ -635,6 +635,37 @@ def reference_examples(work, tools, env):
     print("Language reference examples passed", flush=True)
 
 
+def storage_examples(work, tools, env):
+    share = tools.parent / "share/pel"
+    for name in ("borrows", "views"):
+        shutil.copytree(share / "examples" / name, work / "examples" / name)
+    doc = (share / "docs/storage.md").read_text()
+    parts = (work / "examples/borrows/parts.peli").read_text()
+    snippets = re.findall(r"^```pel\n(.*?)^```$", doc, re.MULTILINE | re.DOTALL)
+    assert snippets and all(snippet in parts for snippet in snippets)
+    views = work / "examples/views"
+    exports = {"views_" + name for name in json.loads((views / "pel.lib.json").read_bytes())["exports"]}
+    local = work / "views.policy"
+    run(tools / "pel", "policy", "--lib", views, "-o", local, env=env, cwd=work)
+    guided = dict(env, PEL_OPT="guided", PEL_FACTS="memory", PEL_FAST="1")
+    for name, policy, settings in (("views", local, env), ("optimized", share / "hol/clients/views.policy", guided)):
+        library = work / name
+        run(tools / "pel", "build", "--lib", views, "--policy", policy, "-o", library, env=settings, cwd=work)
+        result = json.loads(run(tools / "pel-verify", "--library", library, "--policy", policy, "--json",
+                                env={"PATH": "/nonexistent"}, cwd=work))
+        assert result["verified"] and result["exports"].keys() == exports
+        for entry in result["exports"].values():
+            assert entry["verified"] and "program_machine_code" in entry["checked_theorems"]
+    changed = json.loads(local.read_bytes())
+    changed["exports"]["views_extract"]["stack_bytes"] += 16
+    wrong = work / "changed.policy"
+    wrong.write_text(json.dumps(changed, indent=2) + "\n")
+    rejected = json.loads(run(tools / "pel-verify", "--library", work / "views", "--policy", wrong, "--json",
+                              env={"PATH": "/nonexistent"}, cwd=work, error="stack requirement differs from policy"))
+    assert rejected["verified"] is False
+    print("Storage guide examples passed", flush=True)
+
+
 def install(work, *, timing=True):
     import hashlib
     if os.environ.get("PEL_REQUIRE_LINUX") == "1" and not os.environ.get("PEL_LINUX_KERNEL"):
@@ -688,6 +719,7 @@ def install(work, *, timing=True):
     assert failed["error"]["kind"] == "proof" and failed["failed_goals"]
     assert not (wrong / "build/wrongcase.linux").exists()
     reference_examples(work / "reference", tools, env)
+    storage_examples(work / "storage", tools, env)
     if os.environ.get("PEL_LINUX_KERNEL"):
         linux = run(sys.executable, "-I", "-B", ROOT / "hol/linux.py", "--kernel", os.environ["PEL_LINUX_KERNEL"],
                     "--receiver", moved / "share/pel/linux-arm64/pel-verify", work / "hello.pack", work / "review.json")

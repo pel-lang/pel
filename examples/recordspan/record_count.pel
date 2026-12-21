@@ -1,0 +1,7 @@
+pub fn record_count<T>(s: &[u8], begin: usize, end: usize) -> (r: usize)
+    requires begin <= end, end <= s.len(), begin % T::align() == 0, (end - begin) % T::size() == 0
+    ensures r == (end - begin) / T::size()
+{
+    let rows = T::view(&s[begin..end]);
+    return rows.len();
+}

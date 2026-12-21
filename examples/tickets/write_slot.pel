@@ -1,0 +1,16 @@
+pub fn write_slot<T>(v: &[u64], tags: &[u64], data: &mut [T], index: usize, x: T) -> (r: usize)
+    requires v.len() == 3, tags.len() >= 1, (tags.len() - 1) * (64 / T::size()) <= data.len()
+    ensures
+        index >= v[1] || !current(tags, v[0], spans(v[1], 64 / T::size()), v[2]) ==> r == 0 && data == old(data),
+        index < v[1] && current(tags, v[0], spans(v[1], 64 / T::size()), v[2]) ==> r == 1,
+        r == 1 ==> data == old(data).put((v[0] - 1) * (64 / T::size()) + index, x)
+{
+    if index >= v[1] { return 0; }
+    let units = span_count::<T>(v[1]);
+    let ok = inspect(tags, v[0], units, v[2]);
+    if ok != 1 { return 0; }
+    assert current(tags, v[0], units, v[2]);
+    let items = slot_items_mut::<T>(v, tags, data, units);
+    items[index] = x;
+    return 1;
+}

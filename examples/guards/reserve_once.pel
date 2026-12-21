@@ -1,0 +1,16 @@
+pub fn reserve_once(tags: &mut [u64], count: usize) -> (r: usize)
+    requires bounded_tags(tags)
+    ensures
+        chosen_run(old(tags), count, r),
+        r == 0 ==> tags == old(tags),
+        r != 0 ==> tags[0] == old(tags)[0] + 1,
+        forall j in 1..tags.len(): tags[j] == old(tags)[j]
+{
+    bounded_tags(tags);
+    let p = claim(tags, count);
+    if p == 0 { return 0; }
+    assert changed(old(tags), tags, 0, 0, p, count);
+    issued(old(tags), tags, 0, 0, p, count);
+    defer dispose(&mut tags, p, count, tags[0] as usize) == 1;
+    return p;
+}

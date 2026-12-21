@@ -1,0 +1,15 @@
+{
+  "name": "extend",
+  "version": "1.0.0",
+  "dependencies": [
+    {
+      "name": "growth",
+      "version": "1.0.0",
+      "path": "../growth"
+    }
+  ],
+  "files": [
+    "extension.peli",
+    "vec_extend.pel"
+  ]
+}

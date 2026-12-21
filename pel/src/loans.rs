@@ -48,7 +48,19 @@ impl Access<'_> {
             let empty = bin(at, "==", lo.clone(), hi.clone());
             let other_empty = bin(at, "==", begin.clone(), end.clone());
             let apart = bin(at, "||", bin(at, "||", left, right), bin(at, "||", empty, other_empty));
-            self.out.push((apart, Check::Separate(source.into(), p.name.clone())));
+            let label = if p.name.starts_with("pel__origin_") {
+                let borrower = env.parts.iter().rev().find(|a| {
+                    self.live.contains(&a.name) && a.lenders.contains(&p.name) && !a.name.starts_with("pel__origin_")
+                });
+                match borrower {
+                    Some(active) => format!("{} holding {}", active.name, p.base),
+                    None if p.name.starts_with("pel__origin_range_") => format!("of {} during iteration", p.parents.last().unwrap_or(&p.base)),
+                    None => format!("of {}", p.base),
+                }
+            } else {
+                p.name.clone()
+            };
+            self.out.push((apart, Check::Separate(source.into(), label)));
         }
     }
 
@@ -87,11 +99,11 @@ impl Access<'_> {
         Ok(())
     }
 
-    fn args(&mut self, env: &Env, args: &[Expr]) -> Res<()> {
-        for arg in args {
+    fn args(&mut self, env: &Env, f: &str, args: &[Expr]) -> Res<()> {
+        for (i, arg) in args.iter().enumerate() {
             if let ExprKind::Var(x) = &arg.kind {
                 let p = env.find(x);
-                let write = crate::syntax::written_ref(arg.line, x).unwrap_or_else(|| {
+                let write = crate::syntax::written_ref(&env.refs, f, i, arg.line, x).unwrap_or_else(|| {
                     p.map_or_else(|| !env.shared.contains(x), |a| a.write)
                 });
                 if write && p.is_some_and(|a| !a.write) {
@@ -131,14 +143,15 @@ impl Access<'_> {
             }
             ExprKind::Call(f, _) if f == "#capacity" => {}
             ExprKind::Call(f, args) if f == "#store" => {
-                if let [Expr { kind: ExprKind::Var(x), .. }] = args.as_slice() {
+                if let [Expr { kind: ExprKind::Var(x), .. }, ..] = args.as_slice() {
                     if let Some(p) = env.find(x) {
                         let end = p.reserved.clone().unwrap_or_else(|| p.hi.clone());
                         self.separate(env, x, true, &p.lo.clone(), &end);
                     }
                 }
             }
-            ExprKind::Call(_, args) | ExprKind::Make(_, _, args) => self.args(env, args)?,
+            ExprKind::Call(f, args) => self.args(env, f, args)?,
+            ExprKind::Make(_, _, args) => self.args(env, "", args)?,
             ExprKind::If(c, a, b) => {
                 self.expr(env, c)?;
                 self.expr(env, a)?;
@@ -177,7 +190,7 @@ impl Env {
                 a.live = after;
                 a.index(self, x, i, true)?;
             }
-            StmtKind::Call(_, args) => a.args(self, args)?,
+            StmtKind::Call(f, args) => a.args(self, f, args)?,
             _ => {}
         }
         Ok(out)

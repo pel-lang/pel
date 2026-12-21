@@ -33,22 +33,31 @@ def prepare(s, name, model):
     return app, bundle, policy, obj, verify, receipt
 
 
-def clients(s, objects):
+def clients(s, objects, base="regions", expected=b"2048\n", profile=False):
     sysroot = Path(s.run(*s.rustc, "--print", "sysroot").decode().strip())
     linker = sysroot / "lib/rustlib/aarch64-apple-darwin/bin/rust-lld"
     env = {"DYLD_LIBRARY_PATH": str(sysroot / "lib")}
-    c, rust, obj = [s.work / name for name in ("regions-c", "regions-rust", "regions.o")]
+    c, rust, obj = [s.work / name for name in (base + "-c", base + "-rust", base + ".o")]
     src = s.share / "hol/clients"
     s.run("cc", "-target", "aarch64-linux-gnu", "-std=c17", "-Wall", "-Wextra", "-Werror", "-O2",
           "-I", s.share / "lib", "-DPEL_FREESTANDING", "-ffreestanding", "-fno-stack-protector",
-          "-c", src / "regions.c", "-o", obj)
+          "-c", src / (base + ".c"), "-o", obj)
     s.run(linker, "-flavor", "gnu", "-m", "aarch64elf", "-static", "-o", c, obj, *objects, env=env)
     flags = [arg for path in objects for arg in ("-C", f"link-arg={path}")]
     s.run(*s.rustc, "--edition", "2021", "-D", "warnings", "-O", "--target", "aarch64-unknown-linux-musl",
-          "-C", f"linker={linker}", *flags, src / "regions.rs", "-o", rust, env=env)
-    s.guests.append((c.name, c, b"", b"", False))
-    s.guests.append((rust.name, rust, b"", b"2048\n", False))
+          "-C", f"linker={linker}", *flags, src / (base + ".rs"), "-o", rust, env=env)
+    mode = "profile" if profile else False
+    s.guests.append((c.name, c, b"", b"", mode))
+    s.guests.append((rust.name, rust, b"", expected, mode))
     return [c, rust]
+
+
+def reported_links(links):
+    return [dict(item, path=Path(item["path"]).name) for item in links]
+
+
+def reported_receipt(receipt):
+    return dict(receipt, linked=reported_links(receipt["linked"]))
 
 
 def check_links(s, data, hosts, model):
@@ -60,7 +69,7 @@ def check_links(s, data, hosts, model):
     if s.crosscheck:
         s.regions.append((bundle, policy, got, model))
     s.reproduce(app, False, policy, got, hosts[0].name)
-    return got
+    return reported_receipt(got)
 
 
 def crosscheck(s, applications):

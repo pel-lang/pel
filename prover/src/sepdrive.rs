@@ -460,8 +460,15 @@ impl Lin {
         out.c += k * o.c;
         out
     }
-    fn scale(&self, k: i128) -> Lin {
-        Lin::num(0).add(self, k)
+    fn scaled(mut self, k: i128) -> Option<Lin> {
+        if k == 0 {
+            return Some(Lin::num(0));
+        }
+        self.c = self.c.checked_mul(k)?;
+        for (_, coefficient) in &mut self.atoms {
+            *coefficient = coefficient.checked_mul(k)?;
+        }
+        Some(self)
     }
     fn as_num(&self) -> Option<i128> {
         self.atoms.is_empty().then_some(self.c)
@@ -552,13 +559,18 @@ fn lin(t: &str) -> Lin {
         return terms.iter().fold(Lin::num(0), |acc, x| acc.add(&lin(x), 1));
     }
     let f = top_split(t, " * ");
-    if f.len() == 2 {
-        if let Ok(k) = f[0].parse::<i128>() {
-            return lin(f[1]).scale(k);
+    if f.len() >= 2 {
+        let mut scale = 1i128;
+        let mut variable = None;
+        for factor in f {
+            if let Ok(k) = factor.parse::<i128>() {
+                let Some(next) = scale.checked_mul(k) else { return Lin::atom(t) };
+                scale = next;
+            } else if variable.replace(factor).is_some() {
+                return Lin::atom(t);
+            }
         }
-        if let Ok(k) = f[1].parse::<i128>() {
-            return lin(f[0]).scale(k);
-        }
+        return variable.map_or_else(|| Lin::num(scale), |x| lin(x).scaled(scale).unwrap_or_else(|| Lin::atom(t)));
     }
     if let Ok(k) = t.parse::<i128>() {
         return Lin::num(k);
@@ -568,6 +580,34 @@ fn lin(t: &str) -> Lin {
 
 fn same(a: &str, b: &str) -> bool {
     a == b || lin(a) == lin(b)
+}
+
+fn segment_end(start: &str, len: &str) -> String {
+    let base = lin(start);
+    if let Some(n) = base.add(&lin(len), 1).as_num() {
+        return n.to_string();
+    }
+    let mut core = len.trim();
+    while core.starts_with('(') && close_of(core, 0) == Some(core.len() - 1) {
+        core = &core[1..core.len() - 1];
+    }
+    if let Some(diff) = core.strip_prefix("DIFF ") {
+        if let [end, offset] = top_split(diff, " ").as_slice() {
+            if same(start, offset) && lin(end).dominates(&base) {
+                return end.to_string();
+            }
+        }
+    }
+    format!("{} + {}", wrap(start), wrap(len))
+}
+
+#[test]
+fn segment_end_keeps_natural_subtraction() {
+    assert_eq!(segment_end("2", "9"), "11");
+    assert_eq!(segment_end("r 2", "(DIFF (r 2 + r 3) (r 2))"), "(r 2 + r 3)");
+    assert_eq!(segment_end("r 2", "DIFF (r 3) (r 2)"), "(r 2) + (DIFF (r 3) (r 2))");
+    assert_eq!(segment_end("4", "DIFF 2 4"), "4 + (DIFF 2 4)");
+    assert_eq!(segment_end("4", "DIFF 7 2"), "4 + (DIFF 7 2)");
 }
 
 #[derive(Clone, Debug)]
@@ -690,11 +730,7 @@ fn pick(list: &mut Vec<Pt>, wide: bool, mutable: bool, bt: &str, lt: &str, c: &s
     let (x, n, s) = (p.base.clone(), p.len.clone(), p.seq.clone());
     if wide {
         let a = off.text();
-        let sum = lin(lt).add(&off, 1);
-        let e = match sum.as_num() {
-            Some(v) => v.to_string(),
-            None => format!("{} + {}", wrap(&a), wrap(lt)),
-        };
+        let e = segment_end(&a, lt);
         let lemma = match p.kind.as_str() {
             "Wro" => WRO.with(|w| format!("{}wro_split3e", w.borrow())),
             _ => "cs_wmu_split3e".into(),
@@ -728,11 +764,7 @@ fn pick(list: &mut Vec<Pt>, wide: bool, mutable: bool, bt: &str, lt: &str, c: &s
         splits.push(Split { kind: p.kind.clone(), x, n, a, l: lt.to_string(), mid: bt.to_string(), right: right.base, orig: p });
         return Ok(list[0].clone());
     }
-    let sum = lin(&a).add(&lin(lt), 1);
-    let al = match sum.as_num() {
-        Some(v) => v.to_string(),
-        None => format!("{} + {}", wrap(&a), wrap(lt)),
-    };
+    let al = segment_end(&a, lt);
     pre.push(Step { lemma: format!("{lem}e"), args: vec![x.clone(), n.clone(), s.clone(), a.clone(), lt.to_string(), al.clone()], side: LE.into() });
     let mid = Pt { kind: p.kind.clone(), base: format!("{} + {}", wrap(&x), wrap(&a)), len: lt.to_string(), seq: format!("sq_sub {} {} {}", wrap(&s), wrap(&a), wrap(&al)) };
     let left = Pt { kind: p.kind.clone(), base: x.clone(), len: a.clone(), seq: format!("sq_sub {} 0 {}", wrap(&s), wrap(&a)) };
@@ -788,11 +820,7 @@ fn unsplit(list: &mut Vec<Pt>, splits: &[Split]) -> Res<Vec<Step>> {
             "Wro" => WRO.with(|w| format!("{}wro_join3", w.borrow())),
             _ => "cs_ro_join3".to_string(),
         };
-        let sum = lin(&sp.a).add(&lin(&sp.l), 1);
-        let al = match sum.as_num() {
-            Some(v) => v.to_string(),
-            None => format!("{} + {}", wrap(&sp.a), wrap(&sp.l)),
-        };
+        let al = segment_end(&sp.a, &sp.l);
         if list[0].seq == sub(&sp.a, &al) && list[1].seq == sub("0", &sp.a) && list[2].seq == sub(&al, &sp.orig.len) {
             pre.push(Step { lemma: format!("{lem}s"), args: vec![sp.x.clone(), sp.n.clone(), sp.orig.seq.clone(), sp.a.clone(), sp.l.clone(), al], side: format!("assumption | {LE}") });
             let _ = (list.remove(0), list.remove(0), list.remove(0));
@@ -1032,13 +1060,18 @@ fn mark_lemma(name: &str, specs: &str, phase: MarkPhase) -> String {
         MarkPhase::Full => format!(" | {{ unfold [{specs}]; assumption }} | {{ focus [h]; brief {{ auto [sq_at_put_if, sq_len_put, {specs}] }} }}"),
     };
     let close = if phase == MarkPhase::Basic { "" } else { " | close" };
+    let infer = match phase {
+        MarkPhase::Full => format!("{{ intro; apply_given lemma_{name} >> {{ assumption | arith | {{ conjs >> {{ assumption | arith | hfrw }} }} }} }} | "),
+        _ => String::new(),
+    };
     format!(concat!(
         "{{ apply lemma_{name} }} | ",
         "{{ intro; apply lemma_{name} >> {{ assumption | arith | {{ simp [] }} | ",
         "{{ conjs >> {{ assumption | arith | hfrw | {{ simp [] }} }} }}{expand} }} }} | ",
         "{{ intro1; apply lemma_{name} >> {{ assumption | arith | {{ simp [sq_len_put] }} | ",
-        "{{ conjs >> {{ assumption | arith | hfrw | {{ simp [sq_len_put] }}{close} }} }}{close} }} }} | "
-    ), name = name, expand = expand, close = close)
+        "{{ conjs >> {{ assumption | arith | hfrw | {{ simp [sq_len_put] }}{close} }} }}{close} }} }} | ",
+        "{infer}"
+    ), name = name, expand = expand, close = close, infer = infer)
 }
 
 impl Context {
@@ -1152,7 +1185,11 @@ impl Context {
                         }
                         return Err("premise not given".into());
                     }
-                    self.script(&sub, &p, "{ assumption | arith | { conjs >> { assumption | arith | { diffs; arith } } } }")
+                    let proof = self.script(&sub, &p, "{ assumption | arith | { conjs >> { assumption | arith | { diffs; arith } } } }");
+                    if proof.is_ok() || !has_const(&p, "sq_sub") || !small(&p, &mut 256) {
+                        return proof;
+                    }
+                    self.script(&sub, &p, "simp [sq_at_sub, sq_len_sub, arith_add_0l, diff_cancel, diff_cancel2]; conjs >> { assumption | arith | { diffs; arith } | { ifs >> { arith | { diffs; arith } } } }")
                 });
                 if let Ok(pt) = premise {
                     let Ok(th) = mp(&imp, &pt) else { continue };
@@ -1712,7 +1749,21 @@ impl Context {
         };
         let focus = if search { format!(" | {{ focus [h]; brief {{ auto [{sp}] }} }}") } else { String::new() };
         let close = if first { "" } else { " | close" };
-        format!("assumption{sq} | {quick} | frames | {{ intro; arith }}{ca}{open} | {all}{close}{focus}")
+        let views = if search { " | slice_reads" } else { "" };
+        format!("assumption{sq} | {quick} | frames | {{ intro; arith }}{ca}{open} | {all}{close}{focus}{views}")
+    }
+
+    pub(super) fn slice_reads(&self, g: &Goal) -> Res<Thm> {
+        if !has_const(&g.concl, "sq_at") || !has_const(&g.concl, "DIFF") ||
+            !g.asms.iter().rev().any(|(_, h)| has_const(h, "sq_sub")) {
+            return Err("slice_reads: no indexed subview".into());
+        }
+        let rule = r#"intro; have origin "!j. DIFF j 0 = j" { intro; apply arith_diff; arith }; simp_all [sq_at_sub, sq_len_sub, arith_add_0l, origin, diff_cancel, diff_cancel2]; brief { auto }"#;
+        let proof = self.script(g, &g.concl, rule);
+        if proof.is_ok() || dest_unary("!", &g.concl).is_none() {
+            return proof;
+        }
+        self.script(g, &g.concl, "each h; intro; simp_all [sq_at_sub, sq_len_sub, arith_add_0l, diff_cancel, diff_cancel2]; close")
     }
 
     fn dr_which(&self, g: &Goal, goal: &Term, open: &str) -> Option<String> {
@@ -3737,10 +3788,12 @@ impl Context {
             })
             .ok_or_else(|| format!("sep: at {here}: no contract is known for the code at {}", show(&qc)))?;
         let mut zs = vec![];
+        let extended = is_const(&strip_app(&mz).0, "pick8");
+        let selector = if extended { 8 } else { 7 };
         let mut t = mz.clone();
         loop {
             let (h, a) = strip_app(&t);
-            if is_const(&h, "pick") && a.len() == 2 {
+            if is_const(&h, if extended { "pick8" } else { "pick" }) && a.len() == 2 {
                 zs.push(a[0].clone());
                 t = a[1].clone();
             } else {
@@ -3750,7 +3803,7 @@ impl Context {
         }
         let idx = match zs.len() {
             1 => 0,
-            _ => crate::arith::dest_numeral(&self.dr_val(g, defs, &r, 7)?).ok_or_else(|| format!("sep: at {here}: cannot tell which function is called"))? as usize,
+            _ => crate::arith::dest_numeral(&self.dr_val(g, defs, &r, selector)?).ok_or_else(|| format!("sep: at {here}: cannot tell which function is called"))? as usize,
         };
         let c = zs.get(idx).and_then(spec_name).ok_or_else(|| format!("sep: at {here}: the callee is not known"))?;
         let writes: String = zs.iter().filter_map(spec_name).map(|n| format!("pel_{n}_writes_def, ")).collect();
@@ -3946,7 +3999,7 @@ impl Context {
         );
         let zalt = format!("repeat {{ rewrite [pcat_def] }}; intro; {}", match zs.len() {
             1 => use_.clone(),
-            m => format!("unfold [pick_def]; {}", select(idx, m, &use_)),
+            m => format!("unfold [{}]; {}", if extended { "pick8_def" } else { "pick_def" }, select(idx, m, &use_)),
         });
         let mut std = vec![
             "{ simp [pcat_def] }".to_string(),
@@ -3966,6 +4019,7 @@ impl Context {
         }
         std.push(format!("{{ intro1; take \"wq\"; simp_at wq [pickm_def, {writes}owned_def, lens_def, {UPD}, diff_cancel2]; simp [feet_d_def, foot_d_def, mutable_def, pbase_def, plen_def, rng_def, cup_def, nob_def, diff_cancel2]; {{ arith | {{ diffs; arith }} | casearith }} }}"));
         let std = format!("{{ {} }}", std.join(" | "));
+        let std = if extended { std.replace("pickm_def", "pickm8_def") } else { std };
         let (q, n) = super::sep::split_pc(&pc);
         let p1 = format!("{} + {}", show(&q), n + 4);
         let mut cargs = vec![list_text(&ys), list_text(&ws), post, show(&qc), show(&mn), show(&mm), show(&mz)];
@@ -4095,6 +4149,23 @@ fn word_offsets_preserve_every_symbolic_coefficient() {
     assert_eq!(delta("r 0"), Some(lin("0")));
     for addr in ["r 0 + i * 4", "r 0 + 8 * n + 1", "8 * n", "r 0 + n"] {
         assert_eq!(delta(addr), None);
+    }
+}
+
+#[test]
+fn word_offsets_compose_stride_and_element_size() {
+    let delta = |expr: &str| lin(expr).add(&lin("r 4"), -1).word_offset();
+    let shifted = lin("8 * DIFF (sq_at s_v 0) 1");
+    for addr in ["r 4 + DIFF (sq_at s_v 0) 1 * 8 * 8", "r 4 + 8 * DIFF (sq_at s_v 0) 1 * 8"] {
+        assert_eq!(delta(addr), Some(shifted.clone()));
+    }
+    assert_eq!(delta("r 4 + (i + j) * 2 * 4"), Some(lin("i + j")));
+    assert_eq!(delta("r 4 + 2 * 3 * 8"), Some(lin("6")));
+    assert_eq!(delta("r 4 + 2 * 3 * i"), None);
+    assert_eq!(delta("r 4 + 8 * i * k"), None);
+    assert_eq!(delta("r 1 + 8 * i * 8"), None);
+    for v in [format!("{} * 8 * i", i128::MAX), format!("8 * ({} * i)", i128::MAX)] {
+        assert_eq!(lin(&v), Lin::atom(&v));
     }
 }
 

@@ -1,0 +1,17 @@
+pub fn transfer8(src: &mut [u64], dst: &mut [u64], tags: &mut [u64]) -> (r: usize)
+    requires src.len() == 3, dst.len() == 3, bounded_tags(tags)
+    ensures
+        bounded_tags(tags),
+        old(dst)[0] != 0 ==> r == 1,
+        old(dst)[0] == 0 && !transferable(old(tags), old(src)[0], spans(old(src)[1], 64), old(src)[2]) ==> r == 2,
+        old(dst)[0] == 0 && transferable(old(tags), old(src)[0], spans(old(src)[1], 64), old(src)[2]) ==> r == 0,
+        r == 0 ==> current(tags, old(src)[0], spans(old(src)[1], 64), tags[0]) && !current(tags, old(src)[0], spans(old(src)[1], 64), old(src)[2]),
+        r == 0 ==> tags[0] == old(tags)[0] + 1,
+        forall j in 0..spans(old(src)[1], 64): r == 0 ==> tags[old(src)[0] + j] == old(tags)[0] + 1,
+        forall j in 1..tags.len(): j < old(src)[0] || j >= old(src)[0] + spans(old(src)[1], 64) ==> tags[j] == old(tags)[j],
+        r != 0 ==> tags == old(tags) && src == old(src) && dst == old(dst),
+        r == 0 ==> src[0] == 0 && src[1] == 0 && src[2] == 0,
+        r == 0 ==> dst[0] == old(src)[0] && dst[1] == old(src)[1] && dst[2] == old(tags)[0] + 1
+{
+    return transfer::<u8>(src, dst, tags);
+}

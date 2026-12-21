@@ -1,0 +1,24 @@
+pub fn plan_pair(area: &[u64], before: usize, after: usize, count: usize) -> (r: usize)
+    requires before <= after, after + after <= area.len()
+    ensures
+        planned(area, before, after, count, r),
+        r != 0 ==> count > 0 && r + count <= after,
+        before != 0 && r != 0 ==> area[0] != 18446744073709551615,
+        forall j in 1..before: r != 0 && r <= j && j < r + count ==> area[j] == 0
+{
+    if before > 0 {
+        if area[0] == 18446744073709551615 {
+            planned(area, before, after, count, 0);
+            return 0;
+        }
+    }
+    let tags = &area[0..after];
+    let p = find_run(tags, before, tags.len(), count);
+    planned(area, before, after, count, p);
+    assert planned(area, before, after, count, p);
+    if p == 0 {
+        return 0;
+    }
+    planned_bounds(area, before, after, count, p);
+    return p;
+}

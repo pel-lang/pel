@@ -1,0 +1,232 @@
+{
+  "format": "pel-library-1",
+  "abi": "arm64-registers-1",
+  "name": "utext",
+  "exports": {
+    "utext_append64": {
+      "format": "pel-arm64-function-1",
+      "output": "v,tags,data",
+      "parameters": [
+        "&mut [u64]",
+        "&mut [u64]",
+        "&mut [u64]",
+        "&[u64]"
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "9b5bb1aeeb4d9181aefdb8575fc58f48b0a0cbfcfe29c7f54de5aa3118c38106",
+      "theorem_sha256": {
+        "pel_main_unique": "944145d0d177118aa1096f60d5c5715285a390fb7a97f9b03be63680176cca62",
+        "pel_main_unique_data": "3d1e9b0e4b289c8779ef2bd40e359a03a4742868f148d5dead292c64d735e5aa",
+        "pel_main_unique_tags": "21997ec6377133c822fe4eca9bd4bbe3c2caf69846dbd478bc381926d3fb2b79",
+        "pel_main_unique_v": "bd8a722899011073bb5885b820d784f1bac3b5c5bc04b4af5571d34e2f8c0856",
+        "program_machine_code": "2b9861f71f2f7947c99a57accfbab2cb6242c8ca1ef3c534498173c82379b9d5",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "2d540df744b2e3eaf6eb55f01b458a509ebe5bd338added32ea2f86f3cf24c27",
+      "stack_bytes": 736,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (\\x5. (\\x6. (\\x7. ((spec_extension x1 x0 (sq_len x3) x7) /\\ (((x7 = 0) ==> (((x5 = x1) /\\ (x4 = x0)) /\\ (x6 = x2))) /\\ (((~ (x7 = 0)) ==> (((((sq_at x4 0) = x7) /\\ ((sq_at x4 3) = ((sq_at x0 3) + (sq_len x3)))) /\\ ((sq_at x4 3) <= (sq_at x4 1))) /\\ ((x7 + (sq_at x4 1)) <= (sq_len x1)))) /\\ (((((sq_at x0 3) + (sq_len x3)) <= (sq_at x0 1)) ==> (((x5 = x1) /\\ ((sq_at x4 1) = (sq_at x0 1))) /\\ ((sq_at x4 2) = (sq_at x0 2)))) /\\ ((((~ (x7 = 0)) /\\ ((sq_at x0 1) < ((sq_at x0 3) + (sq_len x3)))) ==> ((((sq_at x4 1) = ((sq_at x0 3) + (sq_len x3))) /\\ ((sq_at x5 0) = ((sq_at x1 0) + 1))) /\\ ((sq_at x4 2) = (sq_at x5 0)))) /\\ ((!x8. (((1 <= x8) /\\ (x8 < (sq_len x1))) ==> (((((~ (x7 = 0)) /\\ (x7 <= x8)) /\\ (x8 < (x7 + (sq_at x4 1)))) /\\ ((sq_at x0 1) < ((sq_at x0 3) + (sq_len x3)))) ==> (((sq_at x1 x8) = 0) \\/ (((sq_at x0 0) <= x8) /\\ (x8 < ((sq_at x0 0) + (sq_at x0 1)))))))) /\\ ((!x8. (((0 <= x8) /\\ (x8 < ((sq_at x0 3) + (sq_len x3)))) ==> (((~ (x7 = 0)) /\\ ((sq_at x0 1) < ((sq_at x0 3) + (sq_len x3)))) ==> ((sq_at x5 (x7 + x8)) = ((sq_at x1 0) + 1))))) /\\ ((!x8. (((0 <= x8) /\\ (x8 < (sq_at x0 1))) ==> ((((~ (x7 = 0)) /\\ ((sq_at x0 1) < ((sq_at x0 3) + (sq_len x3)))) /\\ ((((sq_at x0 0) + x8) < x7) \\/ ((x7 + (sq_at x4 1)) <= ((sq_at x0 0) + x8)))) ==> ((sq_at x5 ((sq_at x0 0) + x8)) = 0)))) /\\ ((!x8. (((1 <= x8) /\\ (x8 < (sq_len x1))) ==> ((((x8 < x7) \\/ ((x7 + (sq_at x4 1)) <= x8)) /\\ ((x8 < (sq_at x0 0)) \\/ (((sq_at x0 0) + (sq_at x0 1)) <= x8))) ==> ((sq_at x5 x8) = (sq_at x1 x8))))) /\\ ((!x8. (((0 <= x8) /\\ (x8 < (sq_at x0 3))) ==> ((~ (x7 = 0)) ==> ((sq_at x6 (x7 + x8)) = (sq_at x2 ((sq_at x0 0) + x8)))))) /\\ ((!x8. (((0 <= x8) /\\ (x8 < (sq_len x3))) ==> ((~ (x7 = 0)) ==> ((sq_at x6 ((x7 + (sq_at x0 3)) + x8)) = (sq_at x3 x8))))) /\\ (!x8. (((0 <= x8) /\\ (x8 < (sq_len x2))) ==> (((x8 < x7) \\/ (((x7 + (sq_at x0 3)) + (sq_len x3)) <= x8)) ==> ((sq_at x6 x8) = (sq_at x2 x8))))))))))))))))))))))))",
+        "pel_main_requires": "(\\x0. (\\x1. (\\x2. (\\x3. (((sq_len x0) = 4) /\\ ((1 <= (sq_len x1)) /\\ (((sq_len x1) <= (sq_len x2)) /\\ (((sq_at x0 3) <= (sq_at x0 1)) /\\ (((sq_at x0 3) + (sq_len x3)) <= 18446744073709551615)))))))))",
+        "spec_current": "(\\x0. (\\x1. (\\x2. (\\x3. ((((((((0 < x1) /\\ (0 < x2)) /\\ ((x1 + x2) <= (sq_len x0))) /\\ (0 < x3)) /\\ (x3 <= (sq_at x0 0))) /\\ ((1 < x1) ==> (~ ((sq_at x0 (DIFF x1 1)) = x3)))) /\\ (((x1 + x2) < (sq_len x0)) ==> (~ ((sq_at x0 (x1 + x2)) = x3)))) /\\ (!x4. (((x1 <= x4) /\\ (x4 < (x1 + x2))) ==> ((sq_at x0 x4) = x3))))))))",
+        "spec_extension": "(\\x0. (\\x1. (\\x2. (\\x3. (((((sq_at x1 1) < ((sq_at x1 3) + x2)) ==> (spec_renewed x0 (sq_at x1 0) (sq_at x1 1) (sq_at x1 2) ((sq_at x1 3) + x2) x3)) /\\ (((((sq_at x1 3) + x2) <= (sq_at x1 1)) /\\ (spec_current x0 (sq_at x1 0) (sq_at x1 1) (sq_at x1 2))) ==> (x3 = (sq_at x1 0)))) /\\ (((((sq_at x1 3) + x2) <= (sq_at x1 1)) /\\ (~ (spec_current x0 (sq_at x1 0) (sq_at x1 1) (sq_at x1 2)))) ==> (x3 = 0)))))))",
+        "spec_fits_run": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. ((((0 < x3) /\\ (0 < x4)) /\\ ((x3 + x4) <= (sq_len x0))) /\\ (!x5. (((x3 <= x5) /\\ (x5 < (x3 + x4))) ==> (((sq_at x0 x5) = 0) \\/ ((x1 <= x5) /\\ (x5 < x2)))))))))))",
+        "spec_renewed": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (\\x5. ((((~ (spec_current x0 x1 x2 x3)) \\/ ((sq_at x0 0) = 18446744073709551615)) ==> (x5 = 0)) /\\ (((spec_current x0 x1 x2 x3) /\\ (~ ((sq_at x0 0) = 18446744073709551615))) ==> (spec_search_result x0 x1 (x1 + x2) x4 x5)))))))))",
+        "spec_search_result": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (((~ (x4 = 0)) ==> (spec_fits_run x0 x1 x2 x4 x3)) /\\ (!x5. (((1 <= x5) /\\ (x5 < (sq_len x0))) ==> ((spec_fits_run x0 x1 x2 x5 x3) ==> ((~ (x4 = 0)) /\\ (x4 <= x5)))))))))))"
+      }
+    },
+    "utext_append8": {
+      "format": "pel-arm64-function-1",
+      "output": "v,tags,data",
+      "parameters": [
+        "&mut [u64]",
+        "&mut [u64]",
+        "&mut [u8]",
+        "&[u8]"
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "9e076b7cb26751f9aa92ae1804f4886f473e118ed000f9822a7f2cf7a6ea93d1",
+      "theorem_sha256": {
+        "pel_main_unique": "944145d0d177118aa1096f60d5c5715285a390fb7a97f9b03be63680176cca62",
+        "pel_main_unique_data": "3d1e9b0e4b289c8779ef2bd40e359a03a4742868f148d5dead292c64d735e5aa",
+        "pel_main_unique_tags": "21997ec6377133c822fe4eca9bd4bbe3c2caf69846dbd478bc381926d3fb2b79",
+        "pel_main_unique_v": "bd8a722899011073bb5885b820d784f1bac3b5c5bc04b4af5571d34e2f8c0856",
+        "program_machine_code": "5d6752a7e70b4b2ee29a78ab67c85dc64fffa5722af605ec4f4e838d52c4a1d3",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "df069094ff3490c5d75efc6f3359bf35aa2621fe99d6a793c2cea0750ef661f8",
+      "stack_bytes": 736,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (\\x5. (\\x6. (\\x7. ((spec_extension x1 x0 (sq_len x3) x7) /\\ (((x7 = 0) ==> (((x5 = x1) /\\ (x4 = x0)) /\\ (x6 = x2))) /\\ (((~ (x7 = 0)) ==> (((((sq_at x4 0) = x7) /\\ ((sq_at x4 3) = ((sq_at x0 3) + (sq_len x3)))) /\\ ((sq_at x4 3) <= (sq_at x4 1))) /\\ ((x7 + (sq_at x4 1)) <= (sq_len x1)))) /\\ (((((sq_at x0 3) + (sq_len x3)) <= (sq_at x0 1)) ==> (((x5 = x1) /\\ ((sq_at x4 1) = (sq_at x0 1))) /\\ ((sq_at x4 2) = (sq_at x0 2)))) /\\ ((((~ (x7 = 0)) /\\ ((sq_at x0 1) < ((sq_at x0 3) + (sq_len x3)))) ==> ((((sq_at x4 1) = ((sq_at x0 3) + (sq_len x3))) /\\ ((sq_at x5 0) = ((sq_at x1 0) + 1))) /\\ ((sq_at x4 2) = (sq_at x5 0)))) /\\ ((!x8. (((1 <= x8) /\\ (x8 < (sq_len x1))) ==> (((((~ (x7 = 0)) /\\ (x7 <= x8)) /\\ (x8 < (x7 + (sq_at x4 1)))) /\\ ((sq_at x0 1) < ((sq_at x0 3) + (sq_len x3)))) ==> (((sq_at x1 x8) = 0) \\/ (((sq_at x0 0) <= x8) /\\ (x8 < ((sq_at x0 0) + (sq_at x0 1)))))))) /\\ ((!x8. (((0 <= x8) /\\ (x8 < ((sq_at x0 3) + (sq_len x3)))) ==> (((~ (x7 = 0)) /\\ ((sq_at x0 1) < ((sq_at x0 3) + (sq_len x3)))) ==> ((sq_at x5 (x7 + x8)) = ((sq_at x1 0) + 1))))) /\\ ((!x8. (((0 <= x8) /\\ (x8 < (sq_at x0 1))) ==> ((((~ (x7 = 0)) /\\ ((sq_at x0 1) < ((sq_at x0 3) + (sq_len x3)))) /\\ ((((sq_at x0 0) + x8) < x7) \\/ ((x7 + (sq_at x4 1)) <= ((sq_at x0 0) + x8)))) ==> ((sq_at x5 ((sq_at x0 0) + x8)) = 0)))) /\\ ((!x8. (((1 <= x8) /\\ (x8 < (sq_len x1))) ==> ((((x8 < x7) \\/ ((x7 + (sq_at x4 1)) <= x8)) /\\ ((x8 < (sq_at x0 0)) \\/ (((sq_at x0 0) + (sq_at x0 1)) <= x8))) ==> ((sq_at x5 x8) = (sq_at x1 x8))))) /\\ ((!x8. (((0 <= x8) /\\ (x8 < (sq_at x0 3))) ==> ((~ (x7 = 0)) ==> ((sq_at x6 (x7 + x8)) = (sq_at x2 ((sq_at x0 0) + x8)))))) /\\ ((!x8. (((0 <= x8) /\\ (x8 < (sq_len x3))) ==> ((~ (x7 = 0)) ==> ((sq_at x6 ((x7 + (sq_at x0 3)) + x8)) = (sq_at x3 x8))))) /\\ (!x8. (((0 <= x8) /\\ (x8 < (sq_len x2))) ==> (((x8 < x7) \\/ (((x7 + (sq_at x0 3)) + (sq_len x3)) <= x8)) ==> ((sq_at x6 x8) = (sq_at x2 x8))))))))))))))))))))))))",
+        "pel_main_requires": "(\\x0. (\\x1. (\\x2. (\\x3. (((sq_len x0) = 4) /\\ ((1 <= (sq_len x1)) /\\ (((sq_len x1) <= (sq_len x2)) /\\ (((sq_at x0 3) <= (sq_at x0 1)) /\\ (((sq_at x0 3) + (sq_len x3)) <= 18446744073709551615)))))))))",
+        "spec_current": "(\\x0. (\\x1. (\\x2. (\\x3. ((((((((0 < x1) /\\ (0 < x2)) /\\ ((x1 + x2) <= (sq_len x0))) /\\ (0 < x3)) /\\ (x3 <= (sq_at x0 0))) /\\ ((1 < x1) ==> (~ ((sq_at x0 (DIFF x1 1)) = x3)))) /\\ (((x1 + x2) < (sq_len x0)) ==> (~ ((sq_at x0 (x1 + x2)) = x3)))) /\\ (!x4. (((x1 <= x4) /\\ (x4 < (x1 + x2))) ==> ((sq_at x0 x4) = x3))))))))",
+        "spec_extension": "(\\x0. (\\x1. (\\x2. (\\x3. (((((sq_at x1 1) < ((sq_at x1 3) + x2)) ==> (spec_renewed x0 (sq_at x1 0) (sq_at x1 1) (sq_at x1 2) ((sq_at x1 3) + x2) x3)) /\\ (((((sq_at x1 3) + x2) <= (sq_at x1 1)) /\\ (spec_current x0 (sq_at x1 0) (sq_at x1 1) (sq_at x1 2))) ==> (x3 = (sq_at x1 0)))) /\\ (((((sq_at x1 3) + x2) <= (sq_at x1 1)) /\\ (~ (spec_current x0 (sq_at x1 0) (sq_at x1 1) (sq_at x1 2)))) ==> (x3 = 0)))))))",
+        "spec_fits_run": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. ((((0 < x3) /\\ (0 < x4)) /\\ ((x3 + x4) <= (sq_len x0))) /\\ (!x5. (((x3 <= x5) /\\ (x5 < (x3 + x4))) ==> (((sq_at x0 x5) = 0) \\/ ((x1 <= x5) /\\ (x5 < x2)))))))))))",
+        "spec_renewed": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (\\x5. ((((~ (spec_current x0 x1 x2 x3)) \\/ ((sq_at x0 0) = 18446744073709551615)) ==> (x5 = 0)) /\\ (((spec_current x0 x1 x2 x3) /\\ (~ ((sq_at x0 0) = 18446744073709551615))) ==> (spec_search_result x0 x1 (x1 + x2) x4 x5)))))))))",
+        "spec_search_result": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (((~ (x4 = 0)) ==> (spec_fits_run x0 x1 x2 x4 x3)) /\\ (!x5. (((1 <= x5) /\\ (x5 < (sq_len x0))) ==> ((spec_fits_run x0 x1 x2 x5 x3) ==> ((~ (x4 = 0)) /\\ (x4 <= x5)))))))))))"
+      }
+    },
+    "utext_join": {
+      "format": "pel-arm64-function-1",
+      "output": "v,tags,data",
+      "parameters": [
+        "&mut [u64]",
+        "&mut [u64]",
+        "&mut [u8]",
+        "&[u8]"
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "313b251be512c1f5ad4524b960c7c0c6b8b9d6b784d4631fa6c0bcd7def6528d",
+      "theorem_sha256": {
+        "pel_main_unique": "944145d0d177118aa1096f60d5c5715285a390fb7a97f9b03be63680176cca62",
+        "pel_main_unique_data": "3d1e9b0e4b289c8779ef2bd40e359a03a4742868f148d5dead292c64d735e5aa",
+        "pel_main_unique_tags": "21997ec6377133c822fe4eca9bd4bbe3c2caf69846dbd478bc381926d3fb2b79",
+        "pel_main_unique_v": "bd8a722899011073bb5885b820d784f1bac3b5c5bc04b4af5571d34e2f8c0856",
+        "program_machine_code": "c163735f302aedd3352b279f2d0c6f257f9096998b8b82e3ce388fed1101948b",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "2954187acf6f511078f15873e25a342162e2114cbd077cb1b609699d405b4fb0",
+      "stack_bytes": 880,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (\\x5. (\\x6. (\\x7. ((spec_joined x1 x0 x2 x3 x7) /\\ (((~ (x7 = 0)) ==> (spec_utf8 (sq_sub x6 x7 ((x7 + (sq_at x0 3)) + (sq_len x3))))) /\\ (((x7 = 0) ==> (((x5 = x1) /\\ (x4 = x0)) /\\ (x6 = x2))) /\\ (((~ (x7 = 0)) ==> (((((sq_at x4 0) = x7) /\\ ((sq_at x4 3) = ((sq_at x0 3) + (sq_len x3)))) /\\ ((sq_at x4 3) <= (sq_at x4 1))) /\\ ((x7 + (sq_at x4 1)) <= (sq_len x1)))) /\\ (((((sq_at x0 3) + (sq_len x3)) <= (sq_at x0 1)) ==> (((x5 = x1) /\\ ((sq_at x4 1) = (sq_at x0 1))) /\\ ((sq_at x4 2) = (sq_at x0 2)))) /\\ ((((~ (x7 = 0)) /\\ ((sq_at x0 1) < ((sq_at x0 3) + (sq_len x3)))) ==> ((((sq_at x4 1) = ((sq_at x0 3) + (sq_len x3))) /\\ ((sq_at x5 0) = ((sq_at x1 0) + 1))) /\\ ((sq_at x4 2) = (sq_at x5 0)))) /\\ ((!x8. (((1 <= x8) /\\ (x8 < (sq_len x1))) ==> (((((~ (x7 = 0)) /\\ (x7 <= x8)) /\\ (x8 < (x7 + (sq_at x4 1)))) /\\ ((sq_at x0 1) < ((sq_at x0 3) + (sq_len x3)))) ==> (((sq_at x1 x8) = 0) \\/ (((sq_at x0 0) <= x8) /\\ (x8 < ((sq_at x0 0) + (sq_at x0 1)))))))) /\\ ((!x8. (((0 <= x8) /\\ (x8 < ((sq_at x0 3) + (sq_len x3)))) ==> (((~ (x7 = 0)) /\\ ((sq_at x0 1) < ((sq_at x0 3) + (sq_len x3)))) ==> ((sq_at x5 (x7 + x8)) = ((sq_at x1 0) + 1))))) /\\ ((!x8. (((0 <= x8) /\\ (x8 < (sq_at x0 1))) ==> ((((~ (x7 = 0)) /\\ ((sq_at x0 1) < ((sq_at x0 3) + (sq_len x3)))) /\\ ((((sq_at x0 0) + x8) < x7) \\/ ((x7 + (sq_at x4 1)) <= ((sq_at x0 0) + x8)))) ==> ((sq_at x5 ((sq_at x0 0) + x8)) = 0)))) /\\ ((!x8. (((1 <= x8) /\\ (x8 < (sq_len x1))) ==> ((((x8 < x7) \\/ ((x7 + (sq_at x4 1)) <= x8)) /\\ ((x8 < (sq_at x0 0)) \\/ (((sq_at x0 0) + (sq_at x0 1)) <= x8))) ==> ((sq_at x5 x8) = (sq_at x1 x8))))) /\\ ((!x8. (((0 <= x8) /\\ (x8 < (sq_at x0 3))) ==> ((~ (x7 = 0)) ==> ((sq_at x6 (x7 + x8)) = (sq_at x2 ((sq_at x0 0) + x8)))))) /\\ ((!x8. (((0 <= x8) /\\ (x8 < (sq_len x3))) ==> ((~ (x7 = 0)) ==> ((sq_at x6 ((x7 + (sq_at x0 3)) + x8)) = (sq_at x3 x8))))) /\\ (!x8. (((0 <= x8) /\\ (x8 < (sq_len x2))) ==> (((x8 < x7) \\/ (((x7 + (sq_at x0 3)) + (sq_len x3)) <= x8)) ==> ((sq_at x6 x8) = (sq_at x2 x8)))))))))))))))))))))))))",
+        "pel_main_requires": "(\\x0. (\\x1. (\\x2. (\\x3. (((sq_len x0) = 4) /\\ ((1 <= (sq_len x1)) /\\ (((sq_len x1) <= (sq_len x2)) /\\ (((sq_at x0 3) <= (sq_at x0 1)) /\\ (((sq_at x0 3) + (sq_len x3)) <= 18446744073709551615)))))))))",
+        "spec_char_len": "(\\x0. (\\x1. (COND ((x1 < (sq_len x0)) /\\ (spec_utf8_1 x0 x1)) 1 (COND (((x1 + 1) < (sq_len x0)) /\\ (spec_utf8_2 x0 x1)) 2 (COND (((x1 + 2) < (sq_len x0)) /\\ (spec_utf8_3 x0 x1)) 3 (COND (((x1 + 3) < (sq_len x0)) /\\ (spec_utf8_4 x0 x1)) 4 0))))))",
+        "spec_chars": "(\\x0. (\\x1. (\\x2. (spec_chars_raw x2 x0 x1))))",
+        "spec_chars_raw": "(@x0. ((!x1. (!x2. ((x0 0 x1 x2) = (COND (x2 = (sq_len x1)) 1 0)))) /\\ (!x1. (!x2. (!x3. ((x0 (SUC x1) x2 x3) = (COND (x3 = (sq_len x2)) 1 (COND (0 < (spec_char_len x2 x3)) (x0 x1 x2 (x3 + (spec_char_len x2 x3))) 0))))))))",
+        "spec_current": "(\\x0. (\\x1. (\\x2. (\\x3. ((((((((0 < x1) /\\ (0 < x2)) /\\ ((x1 + x2) <= (sq_len x0))) /\\ (0 < x3)) /\\ (x3 <= (sq_at x0 0))) /\\ ((1 < x1) ==> (~ ((sq_at x0 (DIFF x1 1)) = x3)))) /\\ (((x1 + x2) < (sq_len x0)) ==> (~ ((sq_at x0 (x1 + x2)) = x3)))) /\\ (!x4. (((x1 <= x4) /\\ (x4 < (x1 + x2))) ==> ((sq_at x0 x4) = x3))))))))",
+        "spec_extension": "(\\x0. (\\x1. (\\x2. (\\x3. (((((sq_at x1 1) < ((sq_at x1 3) + x2)) ==> (spec_renewed x0 (sq_at x1 0) (sq_at x1 1) (sq_at x1 2) ((sq_at x1 3) + x2) x3)) /\\ (((((sq_at x1 3) + x2) <= (sq_at x1 1)) /\\ (spec_current x0 (sq_at x1 0) (sq_at x1 1) (sq_at x1 2))) ==> (x3 = (sq_at x1 0)))) /\\ (((((sq_at x1 3) + x2) <= (sq_at x1 1)) /\\ (~ (spec_current x0 (sq_at x1 0) (sq_at x1 1) (sq_at x1 2)))) ==> (x3 = 0)))))))",
+        "spec_fits_run": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. ((((0 < x3) /\\ (0 < x4)) /\\ ((x3 + x4) <= (sq_len x0))) /\\ (!x5. (((x3 <= x5) /\\ (x5 < (x3 + x4))) ==> (((sq_at x0 x5) = 0) \\/ ((x1 <= x5) /\\ (x5 < x2)))))))))))",
+        "spec_joined": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (((((~ (spec_current x0 (sq_at x1 0) (sq_at x1 1) (sq_at x1 2))) \\/ (~ (spec_utf8 (sq_sub x2 (sq_at x1 0) ((sq_at x1 0) + (sq_at x1 3)))))) \\/ (~ (spec_utf8 x3))) ==> (x4 = 0)) /\\ ((((spec_current x0 (sq_at x1 0) (sq_at x1 1) (sq_at x1 2)) /\\ (spec_utf8 (sq_sub x2 (sq_at x1 0) ((sq_at x1 0) + (sq_at x1 3))))) /\\ (spec_utf8 x3)) ==> (spec_extension x0 x1 (sq_len x3) x4))))))))",
+        "spec_renewed": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (\\x5. ((((~ (spec_current x0 x1 x2 x3)) \\/ ((sq_at x0 0) = 18446744073709551615)) ==> (x5 = 0)) /\\ (((spec_current x0 x1 x2 x3) /\\ (~ ((sq_at x0 0) = 18446744073709551615))) ==> (spec_search_result x0 x1 (x1 + x2) x4 x5)))))))))",
+        "spec_search_result": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (((~ (x4 = 0)) ==> (spec_fits_run x0 x1 x2 x4 x3)) /\\ (!x5. (((1 <= x5) /\\ (x5 < (sq_len x0))) ==> ((spec_fits_run x0 x1 x2 x5 x3) ==> ((~ (x4 = 0)) /\\ (x4 <= x5)))))))))))",
+        "spec_tail": "(\\x0. ((128 <= x0) /\\ (x0 <= 191)))",
+        "spec_utf8": "(\\x0. ((spec_chars x0 0 (sq_len x0)) = 1))",
+        "spec_utf8_1": "(\\x0. (\\x1. ((sq_at x0 x1) <= 127)))",
+        "spec_utf8_2": "(\\x0. (\\x1. (((194 <= (sq_at x0 x1)) /\\ ((sq_at x0 x1) <= 223)) /\\ (spec_tail (sq_at x0 (x1 + 1))))))",
+        "spec_utf8_3": "(\\x0. (\\x1. ((((((((sq_at x0 x1) = 224) /\\ (160 <= (sq_at x0 (x1 + 1)))) /\\ ((sq_at x0 (x1 + 1)) <= 191)) /\\ (spec_tail (sq_at x0 (x1 + 2)))) \\/ ((((225 <= (sq_at x0 x1)) /\\ ((sq_at x0 x1) <= 236)) /\\ (spec_tail (sq_at x0 (x1 + 1)))) /\\ (spec_tail (sq_at x0 (x1 + 2))))) \\/ (((((sq_at x0 x1) = 237) /\\ (128 <= (sq_at x0 (x1 + 1)))) /\\ ((sq_at x0 (x1 + 1)) <= 159)) /\\ (spec_tail (sq_at x0 (x1 + 2))))) \\/ ((((238 <= (sq_at x0 x1)) /\\ ((sq_at x0 x1) <= 239)) /\\ (spec_tail (sq_at x0 (x1 + 1)))) /\\ (spec_tail (sq_at x0 (x1 + 2)))))))",
+        "spec_utf8_4": "(\\x0. (\\x1. ((((((((sq_at x0 x1) = 240) /\\ (144 <= (sq_at x0 (x1 + 1)))) /\\ ((sq_at x0 (x1 + 1)) <= 191)) /\\ (spec_tail (sq_at x0 (x1 + 2)))) /\\ (spec_tail (sq_at x0 (x1 + 3)))) \\/ (((((241 <= (sq_at x0 x1)) /\\ ((sq_at x0 x1) <= 243)) /\\ (spec_tail (sq_at x0 (x1 + 1)))) /\\ (spec_tail (sq_at x0 (x1 + 2)))) /\\ (spec_tail (sq_at x0 (x1 + 3))))) \\/ ((((((sq_at x0 x1) = 244) /\\ (128 <= (sq_at x0 (x1 + 1)))) /\\ ((sq_at x0 (x1 + 1)) <= 143)) /\\ (spec_tail (sq_at x0 (x1 + 2)))) /\\ (spec_tail (sq_at x0 (x1 + 3)))))))"
+      }
+    },
+    "utext_step": {
+      "format": "pel-arm64-function-1",
+      "output": "",
+      "parameters": [
+        "&[u8]",
+        "usize"
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "be8851dd88dce2a543f7b628bdea366bfa9f1b663e620bd4c830fb98265fb912",
+      "theorem_sha256": {
+        "pel_main_unique": "4e3eb50a3bc55771eebc2122b57cb765297980204e5739fe165544641416d272",
+        "program_machine_code": "af90daef6759b215d3d182d89733709d248d5e438c078653dfdfc961977d2164",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "fbe8ace8deae0df3c0baf200833b7c6e49ac7d6d40abf5ae3a3ed62b1efa5f86",
+      "stack_bytes": 192,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. ((((sq_len x0) <= x1) ==> (x2 = 0)) /\\ ((x1 < (sq_len x0)) ==> ((x2 = (spec_char_len x0 x1)) /\\ ((x1 + x2) <= (sq_len x0))))))))",
+        "pel_main_requires": "(\\x0. (\\x1. T))",
+        "spec_char_len": "(\\x0. (\\x1. (COND ((x1 < (sq_len x0)) /\\ (spec_utf8_1 x0 x1)) 1 (COND (((x1 + 1) < (sq_len x0)) /\\ (spec_utf8_2 x0 x1)) 2 (COND (((x1 + 2) < (sq_len x0)) /\\ (spec_utf8_3 x0 x1)) 3 (COND (((x1 + 3) < (sq_len x0)) /\\ (spec_utf8_4 x0 x1)) 4 0))))))",
+        "spec_tail": "(\\x0. ((128 <= x0) /\\ (x0 <= 191)))",
+        "spec_utf8_1": "(\\x0. (\\x1. ((sq_at x0 x1) <= 127)))",
+        "spec_utf8_2": "(\\x0. (\\x1. (((194 <= (sq_at x0 x1)) /\\ ((sq_at x0 x1) <= 223)) /\\ (spec_tail (sq_at x0 (x1 + 1))))))",
+        "spec_utf8_3": "(\\x0. (\\x1. ((((((((sq_at x0 x1) = 224) /\\ (160 <= (sq_at x0 (x1 + 1)))) /\\ ((sq_at x0 (x1 + 1)) <= 191)) /\\ (spec_tail (sq_at x0 (x1 + 2)))) \\/ ((((225 <= (sq_at x0 x1)) /\\ ((sq_at x0 x1) <= 236)) /\\ (spec_tail (sq_at x0 (x1 + 1)))) /\\ (spec_tail (sq_at x0 (x1 + 2))))) \\/ (((((sq_at x0 x1) = 237) /\\ (128 <= (sq_at x0 (x1 + 1)))) /\\ ((sq_at x0 (x1 + 1)) <= 159)) /\\ (spec_tail (sq_at x0 (x1 + 2))))) \\/ ((((238 <= (sq_at x0 x1)) /\\ ((sq_at x0 x1) <= 239)) /\\ (spec_tail (sq_at x0 (x1 + 1)))) /\\ (spec_tail (sq_at x0 (x1 + 2)))))))",
+        "spec_utf8_4": "(\\x0. (\\x1. ((((((((sq_at x0 x1) = 240) /\\ (144 <= (sq_at x0 (x1 + 1)))) /\\ ((sq_at x0 (x1 + 1)) <= 191)) /\\ (spec_tail (sq_at x0 (x1 + 2)))) /\\ (spec_tail (sq_at x0 (x1 + 3)))) \\/ (((((241 <= (sq_at x0 x1)) /\\ ((sq_at x0 x1) <= 243)) /\\ (spec_tail (sq_at x0 (x1 + 1)))) /\\ (spec_tail (sq_at x0 (x1 + 2)))) /\\ (spec_tail (sq_at x0 (x1 + 3))))) \\/ ((((((sq_at x0 x1) = 244) /\\ (128 <= (sq_at x0 (x1 + 1)))) /\\ ((sq_at x0 (x1 + 1)) <= 143)) /\\ (spec_tail (sq_at x0 (x1 + 2)))) /\\ (spec_tail (sq_at x0 (x1 + 3)))))))"
+      }
+    },
+    "utext_truncate": {
+      "format": "pel-arm64-function-1",
+      "output": "v",
+      "parameters": [
+        "&mut [u64]",
+        "&[u64]",
+        "&[u8]",
+        "usize"
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "0bc606ce2b7eeeb2e91c98d64d33bcf3bf9a1be746228fed39b875f889493dbb",
+      "theorem_sha256": {
+        "pel_main_unique": "a3195c8eece0dfae6ea568d2d33a52c1a4be8eb121f959682c92c10b87ee7e52",
+        "pel_main_unique_v": "f7333ead63096a7d0ec65641d409940b6b85244c81cfd786bf8055644658b3b4",
+        "program_machine_code": "f97ef4e2c7e28c59832aff7213d7e8f0e0882db1ed83255e8a841fd477ff7137",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "1a091cb648aed5e692cd6d371e1673ccb52ff9ff6e34dccac868781b2d22ca89",
+      "stack_bytes": 416,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (\\x3. (\\x4. (\\x5. (((((x3 <= (sq_at x0 3)) /\\ (spec_current x1 (sq_at x0 0) (sq_at x0 1) (sq_at x0 2))) /\\ (spec_utf8 (sq_sub x2 (sq_at x0 0) ((sq_at x0 0) + x3)))) ==> ((x5 = 1) /\\ (x4 = (sq_put x0 3 x3)))) /\\ (((((sq_at x0 3) < x3) \\/ (~ (spec_current x1 (sq_at x0 0) (sq_at x0 1) (sq_at x0 2)))) \\/ (~ (spec_utf8 (sq_sub x2 (sq_at x0 0) ((sq_at x0 0) + x3))))) ==> ((x5 = 0) /\\ (x4 = x0))))))))))",
+        "pel_main_requires": "(\\x0. (\\x1. (\\x2. (\\x3. (((sq_len x0) = 4) /\\ (((sq_at x0 3) <= (sq_at x0 1)) /\\ ((sq_len x1) <= (sq_len x2))))))))",
+        "spec_char_len": "(\\x0. (\\x1. (COND ((x1 < (sq_len x0)) /\\ (spec_utf8_1 x0 x1)) 1 (COND (((x1 + 1) < (sq_len x0)) /\\ (spec_utf8_2 x0 x1)) 2 (COND (((x1 + 2) < (sq_len x0)) /\\ (spec_utf8_3 x0 x1)) 3 (COND (((x1 + 3) < (sq_len x0)) /\\ (spec_utf8_4 x0 x1)) 4 0))))))",
+        "spec_chars": "(\\x0. (\\x1. (\\x2. (spec_chars_raw x2 x0 x1))))",
+        "spec_chars_raw": "(@x0. ((!x1. (!x2. ((x0 0 x1 x2) = (COND (x2 = (sq_len x1)) 1 0)))) /\\ (!x1. (!x2. (!x3. ((x0 (SUC x1) x2 x3) = (COND (x3 = (sq_len x2)) 1 (COND (0 < (spec_char_len x2 x3)) (x0 x1 x2 (x3 + (spec_char_len x2 x3))) 0))))))))",
+        "spec_current": "(\\x0. (\\x1. (\\x2. (\\x3. ((((((((0 < x1) /\\ (0 < x2)) /\\ ((x1 + x2) <= (sq_len x0))) /\\ (0 < x3)) /\\ (x3 <= (sq_at x0 0))) /\\ ((1 < x1) ==> (~ ((sq_at x0 (DIFF x1 1)) = x3)))) /\\ (((x1 + x2) < (sq_len x0)) ==> (~ ((sq_at x0 (x1 + x2)) = x3)))) /\\ (!x4. (((x1 <= x4) /\\ (x4 < (x1 + x2))) ==> ((sq_at x0 x4) = x3))))))))",
+        "spec_tail": "(\\x0. ((128 <= x0) /\\ (x0 <= 191)))",
+        "spec_utf8": "(\\x0. ((spec_chars x0 0 (sq_len x0)) = 1))",
+        "spec_utf8_1": "(\\x0. (\\x1. ((sq_at x0 x1) <= 127)))",
+        "spec_utf8_2": "(\\x0. (\\x1. (((194 <= (sq_at x0 x1)) /\\ ((sq_at x0 x1) <= 223)) /\\ (spec_tail (sq_at x0 (x1 + 1))))))",
+        "spec_utf8_3": "(\\x0. (\\x1. ((((((((sq_at x0 x1) = 224) /\\ (160 <= (sq_at x0 (x1 + 1)))) /\\ ((sq_at x0 (x1 + 1)) <= 191)) /\\ (spec_tail (sq_at x0 (x1 + 2)))) \\/ ((((225 <= (sq_at x0 x1)) /\\ ((sq_at x0 x1) <= 236)) /\\ (spec_tail (sq_at x0 (x1 + 1)))) /\\ (spec_tail (sq_at x0 (x1 + 2))))) \\/ (((((sq_at x0 x1) = 237) /\\ (128 <= (sq_at x0 (x1 + 1)))) /\\ ((sq_at x0 (x1 + 1)) <= 159)) /\\ (spec_tail (sq_at x0 (x1 + 2))))) \\/ ((((238 <= (sq_at x0 x1)) /\\ ((sq_at x0 x1) <= 239)) /\\ (spec_tail (sq_at x0 (x1 + 1)))) /\\ (spec_tail (sq_at x0 (x1 + 2)))))))",
+        "spec_utf8_4": "(\\x0. (\\x1. ((((((((sq_at x0 x1) = 240) /\\ (144 <= (sq_at x0 (x1 + 1)))) /\\ ((sq_at x0 (x1 + 1)) <= 191)) /\\ (spec_tail (sq_at x0 (x1 + 2)))) /\\ (spec_tail (sq_at x0 (x1 + 3)))) \\/ (((((241 <= (sq_at x0 x1)) /\\ ((sq_at x0 x1) <= 243)) /\\ (spec_tail (sq_at x0 (x1 + 1)))) /\\ (spec_tail (sq_at x0 (x1 + 2)))) /\\ (spec_tail (sq_at x0 (x1 + 3))))) \\/ ((((((sq_at x0 x1) = 244) /\\ (128 <= (sq_at x0 (x1 + 1)))) /\\ ((sq_at x0 (x1 + 1)) <= 143)) /\\ (spec_tail (sq_at x0 (x1 + 2)))) /\\ (spec_tail (sq_at x0 (x1 + 3)))))))"
+      }
+    },
+    "utext_validated": {
+      "format": "pel-arm64-function-1",
+      "output": "",
+      "parameters": [
+        "&[u8]",
+        "usize",
+        "usize"
+      ],
+      "model_sha256": "551f3ea52fd9f0c0211a3f145829607043173edd1423b51447929634a42d7376",
+      "contract_sha256": "7696428744756bad913ac18a3ddb5710557d88817712a07ff21ddface1f4b7dc",
+      "theorem_sha256": {
+        "pel_main_unique": "2c6478ba010f68b126ac279f3f1d69ffce6b7da04c7fd18e562cd0bfbad008a0",
+        "program_machine_code": "a41e82e8809a76551d0268e0e82233e55e41caaf56d3742454696620228abe7d",
+        "program_sized": "dee5ad3df931bea33daba311c243b3c402f9b264bd0268223d2cd3c8264078da"
+      },
+      "definitions_sha256": "3bf4b194d96b45adfba6cabef06456dc6bce639f7bfcfb95b3b7f340cd568e5c",
+      "stack_bytes": 288,
+      "axioms": [
+        "eta",
+        "infinity",
+        "select"
+      ],
+      "review": {
+        "pel_main_ensures": "(\\x0. (\\x1. (\\x2. (\\x3. (((spec_utf8 (sq_sub x0 x1 (x1 + x2))) ==> (x3 = 1)) /\\ ((~ (spec_utf8 (sq_sub x0 x1 (x1 + x2)))) ==> (x3 = 0)))))))",
+        "pel_main_requires": "(\\x0. (\\x1. (\\x2. ((x1 + x2) <= (sq_len x0)))))",
+        "spec_char_len": "(\\x0. (\\x1. (COND ((x1 < (sq_len x0)) /\\ (spec_utf8_1 x0 x1)) 1 (COND (((x1 + 1) < (sq_len x0)) /\\ (spec_utf8_2 x0 x1)) 2 (COND (((x1 + 2) < (sq_len x0)) /\\ (spec_utf8_3 x0 x1)) 3 (COND (((x1 + 3) < (sq_len x0)) /\\ (spec_utf8_4 x0 x1)) 4 0))))))",
+        "spec_chars": "(\\x0. (\\x1. (\\x2. (spec_chars_raw x2 x0 x1))))",
+        "spec_chars_raw": "(@x0. ((!x1. (!x2. ((x0 0 x1 x2) = (COND (x2 = (sq_len x1)) 1 0)))) /\\ (!x1. (!x2. (!x3. ((x0 (SUC x1) x2 x3) = (COND (x3 = (sq_len x2)) 1 (COND (0 < (spec_char_len x2 x3)) (x0 x1 x2 (x3 + (spec_char_len x2 x3))) 0))))))))",
+        "spec_tail": "(\\x0. ((128 <= x0) /\\ (x0 <= 191)))",
+        "spec_utf8": "(\\x0. ((spec_chars x0 0 (sq_len x0)) = 1))",
+        "spec_utf8_1": "(\\x0. (\\x1. ((sq_at x0 x1) <= 127)))",
+        "spec_utf8_2": "(\\x0. (\\x1. (((194 <= (sq_at x0 x1)) /\\ ((sq_at x0 x1) <= 223)) /\\ (spec_tail (sq_at x0 (x1 + 1))))))",
+        "spec_utf8_3": "(\\x0. (\\x1. ((((((((sq_at x0 x1) = 224) /\\ (160 <= (sq_at x0 (x1 + 1)))) /\\ ((sq_at x0 (x1 + 1)) <= 191)) /\\ (spec_tail (sq_at x0 (x1 + 2)))) \\/ ((((225 <= (sq_at x0 x1)) /\\ ((sq_at x0 x1) <= 236)) /\\ (spec_tail (sq_at x0 (x1 + 1)))) /\\ (spec_tail (sq_at x0 (x1 + 2))))) \\/ (((((sq_at x0 x1) = 237) /\\ (128 <= (sq_at x0 (x1 + 1)))) /\\ ((sq_at x0 (x1 + 1)) <= 159)) /\\ (spec_tail (sq_at x0 (x1 + 2))))) \\/ ((((238 <= (sq_at x0 x1)) /\\ ((sq_at x0 x1) <= 239)) /\\ (spec_tail (sq_at x0 (x1 + 1)))) /\\ (spec_tail (sq_at x0 (x1 + 2)))))))",
+        "spec_utf8_4": "(\\x0. (\\x1. ((((((((sq_at x0 x1) = 240) /\\ (144 <= (sq_at x0 (x1 + 1)))) /\\ ((sq_at x0 (x1 + 1)) <= 191)) /\\ (spec_tail (sq_at x0 (x1 + 2)))) /\\ (spec_tail (sq_at x0 (x1 + 3)))) \\/ (((((241 <= (sq_at x0 x1)) /\\ ((sq_at x0 x1) <= 243)) /\\ (spec_tail (sq_at x0 (x1 + 1)))) /\\ (spec_tail (sq_at x0 (x1 + 2)))) /\\ (spec_tail (sq_at x0 (x1 + 3))))) \\/ ((((((sq_at x0 x1) = 244) /\\ (128 <= (sq_at x0 (x1 + 1)))) /\\ ((sq_at x0 (x1 + 1)) <= 143)) /\\ (spec_tail (sq_at x0 (x1 + 2)))) /\\ (spec_tail (sq_at x0 (x1 + 3)))))))"
+      }
+    }
+  }
+}

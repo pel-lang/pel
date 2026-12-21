@@ -1,0 +1,20 @@
+pub fn vec_pop<T>(v: &mut [u64], tags: &[u64], data: &[T], absent: usize) -> (r: usize)
+    requires
+        v.len() == 4, v[0] > 0, v[2] > 0, v[3] <= v[1],
+        v[0] + v[1] <= tags.len(), tags.len() <= data.len()
+    ensures
+        old(v)[3] > 0 && tags[old(v)[0] + old(v)[3] - 1] == old(v)[2] ==>
+            r == data[old(v)[0] + old(v)[3] - 1] && v == old(v).put(3, old(v)[3] - 1),
+        old(v)[3] == 0 || tags[old(v)[0] + old(v)[3] - 1] != old(v)[2] ==> r == absent && v == old(v)
+{
+    let n = v[3];
+    if n == 0 {
+        return absent;
+    }
+    let i = v[0] + n - 1;
+    if tags[i] != v[2] {
+        return absent;
+    }
+    v[3] = n - 1;
+    return data[i] as usize;
+}

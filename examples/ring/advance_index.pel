@@ -1,0 +1,11 @@
+pub fn advance_index(cap: usize, at: usize, step: usize) -> (r: usize)
+    requires at < cap, step <= cap
+    ensures
+        r < cap,
+        step < cap - at ==> r == at + step,
+        step >= cap - at ==> r == step - (cap - at)
+{
+    let room = cap - at;
+    if step < room { return at + step; }
+    return step - room;
+}

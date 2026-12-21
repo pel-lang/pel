@@ -1,0 +1,23 @@
+{
+  "name": "wordvalues",
+  "version": "1.0.0",
+  "exports": [
+    "fits",
+    "readbe",
+    "readle",
+    "writebe",
+    "writele"
+  ],
+  "values": {
+    "callbacks": {
+      "Read": [
+        "readbe",
+        "readle"
+      ],
+      "Write": [
+        "writebe",
+        "writele"
+      ]
+    }
+  }
+}

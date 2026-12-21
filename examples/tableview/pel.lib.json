@@ -1,0 +1,24 @@
+{
+  "name": "tableview",
+  "version": "1.0.0",
+  "dependencies": [
+    {
+      "name": "recordspan",
+      "version": "1.0.0",
+      "path": "../recordspan"
+    }
+  ],
+  "exports": [
+    "keyitem",
+    "keywire",
+    "swapitem",
+    "swapwire",
+    "byteitem",
+    "bytewire",
+    "countitem",
+    "countwire",
+    "nested",
+    "scratch",
+    "select"
+  ]
+}

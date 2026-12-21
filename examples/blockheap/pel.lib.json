@@ -1,0 +1,24 @@
+{
+  "name": "heap",
+  "version": "1.0.0",
+  "dependencies": [
+    {
+      "name": "blocks",
+      "version": "1.0.0",
+      "path": "../blocks"
+    }
+  ],
+  "exports": [
+    "allocate",
+    "check",
+    "locate",
+    "read64",
+    "read8",
+    "release",
+    "resize",
+    "resize64",
+    "resize8",
+    "write64",
+    "write8"
+  ]
+}

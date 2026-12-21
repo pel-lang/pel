@@ -1,0 +1,10 @@
+pub fn change64(tags: &[u64], data: &mut [u64], slot: usize, id: usize, value: usize) -> (r: usize)
+    requires tags.len() <= data.len()
+    ensures
+        id != 0 && slot > 0 && slot < tags.len() && tags[slot] == id ==>
+            r == 1 && data == old(data).put(slot, value),
+        id == 0 || slot == 0 || slot >= tags.len() || tags[slot] != id ==>
+            r == 0 && data == old(data)
+{
+    return cell_change::<u64>(tags, data, slot, id, value as u64);
+}

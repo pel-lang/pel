@@ -304,7 +304,7 @@ pub(super) fn link(root: &Node, label: &str, plain: bool, split: bool) -> Res<Op
     let mut text = if batches.is_some() { String::new() } else { HELP.to_string() };
     let (mut machines, mut pieces, mut lens) = (String::new(), String::new(), String::new());
     let segmented = batches.is_some() && std::env::var("PEL_LINK_IMAGE").as_deref() != Ok("flat");
-    let mut sel_done = false;
+    let mut selectors = std::collections::BTreeMap::new();
     FARS.with(|f| *f.borrow_mut() = (label.to_string(), vec![]));
     for node in &post {
         let at = blocks.iter().position(|b| b.name == node.module).ok_or("link: a function has no block")?;
@@ -351,7 +351,11 @@ pub(super) fn link(root: &Node, label: &str, plain: bool, split: bool) -> Res<Op
         if offset(&lay.pos)? != blocks[at].size {
             return Err(format!("link: the block of {} has an unexpected size", node.spec));
         }
-        let sel = format!("{label}_sel");
+        let extended = node.extended_selector();
+        let sel_done = selectors.contains_key(&extended);
+        let sel = selectors.get(&extended).cloned().unwrap_or_else(|| {
+            if selectors.is_empty() { format!("{label}_sel") } else { format!("{label}_sel{}", if extended { 8 } else { 7 }) }
+        });
         let mut defs = String::new();
         for item in lay.defs.split("\n\n").filter(|i| !i.trim().is_empty()) {
             let own = [format!("define {bl}_c"), format!("compute {bl}_s"), format!("theorem {bl}_s")].iter().any(|h| item.starts_with(h.as_str()));
@@ -362,7 +366,7 @@ pub(super) fn link(root: &Node, label: &str, plain: bool, split: bool) -> Res<Op
             defs += "\n\n";
         }
         if lay.sels > 0 {
-            sel_done = true;
+            selectors.insert(extended, sel.clone());
         }
         let rename = |t: &str| -> String {
             let mut out = String::new();

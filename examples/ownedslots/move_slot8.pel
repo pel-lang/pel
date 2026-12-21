@@ -1,0 +1,18 @@
+pub fn move_slot8(book: &mut [u64], tags: &mut [u64], src: usize, dst: usize) -> (r: usize)
+    requires src + 3 <= book.len(), dst + 3 <= book.len(), src + 3 <= dst || dst + 3 <= src, bounded_tags(tags)
+    ensures
+        bounded_tags(tags),
+        old(book)[dst] != 0 ==> r == 1,
+        old(book)[dst] == 0 && !transferable(old(tags), old(book)[src], spans(old(book)[src + 1], 64), old(book)[src + 2]) ==> r == 2,
+        old(book)[dst] == 0 && transferable(old(tags), old(book)[src], spans(old(book)[src + 1], 64), old(book)[src + 2]) ==> r == 0,
+        r == 0 ==> current(tags, old(book)[src], spans(old(book)[src + 1], 64), tags[0]) && !current(tags, old(book)[src], spans(old(book)[src + 1], 64), old(book)[src + 2]),
+        r == 0 ==> tags[0] == old(tags)[0] + 1,
+        forall j in 0..spans(old(book)[src + 1], 64): r == 0 ==> tags[old(book)[src] + j] == old(tags)[0] + 1,
+        forall j in 1..tags.len(): j < old(book)[src] || j >= old(book)[src] + spans(old(book)[src + 1], 64) ==> tags[j] == old(tags)[j],
+        r != 0 ==> tags == old(tags) && book == old(book),
+        forall j in 0..book.len(): (j < src || j >= src + 3) && (j < dst || j >= dst + 3) ==> book[j] == old(book)[j],
+        r == 0 ==> book[src] == 0 && book[src + 1] == 0 && book[src + 2] == 0,
+        r == 0 ==> book[dst] == old(book)[src] && book[dst + 1] == old(book)[src + 1] && book[dst + 2] == old(tags)[0] + 1
+{
+    return move_slot::<u8>(book, tags, src, dst);
+}

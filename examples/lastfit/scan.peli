@@ -1,0 +1,117 @@
+spec fn latest(tags: &[u64], lo: nat, hi: nat, count: nat, end: nat) -> bool {
+    forall j in 1..tags.len(): fits_run(tags, lo, hi, j, count) ==> j + count <= end
+}
+
+spec fn search_result(tags: &[u64], lo: nat, hi: nat, count: nat, r: nat) -> bool {
+    (r != 0 ==> fits_run(tags, lo, hi, r, count)) &&
+        (forall p in 1..tags.len(): fits_run(tags, lo, hi, p, count) ==> r != 0 && p <= r)
+}
+
+proof fn inside_table(tags: &[u64], lo: nat, hi: nat, count: nat, p: nat)
+    ensures 1 <= p && p < tags.len() ==> fits_run(tags, lo, hi, p, count) ==> p + count <= tags.len()
+{
+    fits_run(tags, lo, hi, p, count);
+}
+
+proof fn start_search(tags: &[u64], lo: nat, hi: nat, count: nat)
+    ensures latest(tags, lo, hi, count, tags.len())
+{
+    latest(tags, lo, hi, count, tags.len());
+    inside_table(tags, lo, hi, count);
+}
+
+proof fn before_busy(tags: &[u64], lo: nat, hi: nat, end: nat, at: nat, count: nat, p: nat)
+    requires
+        at < end, end <= at + count, at < tags.len(), tags[at] != 0, at < lo || at >= hi,
+        forall j in 1..tags.len(): fits_run(tags, lo, hi, j, count) ==> j + count <= end
+    ensures
+        1 <= p && p < tags.len() ==> fits_run(tags, lo, hi, p, count) ==> p + count <= at
+{
+    if 1 <= p && p < tags.len() && fits_run(tags, lo, hi, p, count) {
+        assert p + count <= end;
+        fits_run(tags, lo, hi, p, count);
+        if at < p + count {
+            assert p <= at;
+            assert tags[at] == 0 || (lo <= at && at < hi);
+        }
+    }
+}
+
+proof fn skip_busy(tags: &[u64], lo: nat, hi: nat, end: nat, at: nat, count: nat)
+    requires
+        at < end, end <= at + count, at < tags.len(), tags[at] != 0, at < lo || at >= hi,
+        latest(tags, lo, hi, count, end)
+    ensures latest(tags, lo, hi, count, at)
+{
+    latest(tags, lo, hi, count, end);
+    latest(tags, lo, hi, count, at);
+    before_busy(tags, lo, hi, end, at, count);
+}
+
+proof fn too_short(tags: &[u64], lo: nat, hi: nat, count: nat, end: nat, p: nat)
+    requires count == 0 || end <= count, latest(tags, lo, hi, count, end)
+    ensures
+        1 <= p && p < tags.len() ==> fits_run(tags, lo, hi, p, count) ==> 0 != 0 && p <= 0
+{
+    if 1 <= p && p < tags.len() && fits_run(tags, lo, hi, p, count) {
+        latest(tags, lo, hi, count, end);
+        assert p + count <= end;
+        fits_run(tags, lo, hi, p, count);
+    }
+}
+
+proof fn no_run(tags: &[u64], lo: nat, hi: nat, count: nat, end: nat)
+    requires count == 0 || end <= count, latest(tags, lo, hi, count, end)
+    ensures search_result(tags, lo, hi, count, 0)
+{
+    search_result(tags, lo, hi, count, 0);
+    too_short(tags, lo, hi, count, end);
+}
+
+proof fn last_bound(tags: &[u64], lo: nat, hi: nat, count: nat, i: nat, end: nat, p: nat)
+    requires
+        1 <= i, i + count == end, latest(tags, lo, hi, count, end)
+    ensures
+        1 <= p && p < tags.len() ==> fits_run(tags, lo, hi, p, count) ==> i != 0 && p <= i
+{
+    latest(tags, lo, hi, count, end);
+    if 1 <= p && p < tags.len() && fits_run(tags, lo, hi, p, count) {
+        assert p + count <= end;
+    }
+}
+
+proof fn got_run(tags: &[u64], lo: nat, hi: nat, count: nat, i: nat, end: nat)
+    requires
+        1 <= i, count > 0, i + count == end, end <= tags.len(),
+        forall j in i..end: (tags[j] == 0 || (lo <= j && j < hi)),
+        latest(tags, lo, hi, count, end)
+    ensures search_result(tags, lo, hi, count, i)
+{
+    fits_run(tags, lo, hi, i, count);
+    search_result(tags, lo, hi, count, i);
+    last_bound(tags, lo, hi, count, i, end);
+}
+proof fn search_bound(tags: &[u64], lo: nat, hi: nat, count: nat, p: nat, q: nat)
+    requires search_result(tags, lo, hi, count, p), search_result(tags, lo, hi, count, q), q != 0
+    ensures p != 0, q <= p
+{
+    search_result(tags, lo, hi, count, p);
+    search_result(tags, lo, hi, count, q);
+    assert fits_run(tags, lo, hi, q, count);
+    fits_run(tags, lo, hi, q, count);
+    assert 1 <= q && q < tags.len();
+}
+
+proof fn unique_search(tags: &[u64], lo: nat, hi: nat, count: nat, p: nat, q: nat)
+    requires search_result(tags, lo, hi, count, p), search_result(tags, lo, hi, count, q)
+    ensures p == q
+{
+    if p != 0 {
+        search_bound(tags, lo, hi, count, q, p);
+        search_bound(tags, lo, hi, count, p, q);
+    } else {
+        if q != 0 {
+            search_bound(tags, lo, hi, count, p, q);
+        }
+    }
+}

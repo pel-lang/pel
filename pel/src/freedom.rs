@@ -10,7 +10,9 @@ pub struct Job {
     pub f: FnDef,
     pub face: String,
     pub reqdefs: String,
+    pub relations: Vec<Relation>,
     pub shape: String,
+    pub registers: bool,
     pub body: String,
     pub calls: Vec<String>,
     pub looped: bool,
@@ -81,13 +83,53 @@ fn lower(e: &Expr, result: Option<&str>, ins: &[(String, String)]) -> Option<Str
         ExprKind::Num(n) if *n >= 0 => n.to_string(),
         ExprKind::Var(x) if Some(x.as_str()) == result => format!("v_{x}_a"),
         ExprKind::Var(x) if ins.iter().any(|a| a.0 == format!("v_{x}")) => format!("v_{x}"),
+        ExprKind::Cast(value, ty) if ty == "usize" && matches!(&value.kind, ExprKind::Index(a, _) if matches!(&a.kind, ExprKind::Var(x) if x == crate::project::ARGUMENT_WORDS)) => lower(value, result, ins)?,
+        ExprKind::Index(a, i) => match &a.kind {
+            ExprKind::Var(x) if x == crate::project::ARGUMENT_WORDS && ins.iter().any(|a| a.0 == format!("s_{x}")) => {
+                format!("(sq_at s_{x} {})", lower(i, result, ins)?)
+            }
+            ExprKind::Old(x) if ins.iter().any(|a| a.0 == format!("s_{x}")) => {
+                format!("(sq_at s_{x} {})", lower(i, result, ins)?)
+            }
+            ExprKind::Call(name, args) if name == "#sub" => {
+                let [seq, start, _] = args.as_slice() else { return None };
+                let ExprKind::Old(x) = &seq.kind else { return None };
+                if !ins.iter().any(|a| a.0 == format!("s_{x}")) {
+                    return None;
+                }
+                let i = lower(i, result, ins)?;
+                if matches!(start.kind, ExprKind::Num(0)) {
+                    format!("(sq_at s_{x} {i})")
+                } else {
+                    format!("(sq_at s_{x} ({} + {i}))", lower(start, result, ins)?)
+                }
+            }
+            _ => return None,
+        },
         ExprKind::Len(s) => match &s.kind {
-            ExprKind::Var(x) if ins.iter().any(|a| a.0 == format!("s_{x}")) => format!("sq_len s_{x}"),
+            ExprKind::Var(x) if ins.iter().any(|a| a.0 == format!("s_{x}")) => format!("(sq_len s_{x})"),
             _ => return None,
         },
         ExprKind::Bin(op @ ("+" | "*"), a, b) => format!("({} {op} {})", lower(a, result, ins)?, lower(b, result, ins)?),
         ExprKind::Bin("-", a, b) => format!("(DIFF {} {})", lower(a, result, ins)?, lower(b, result, ins)?),
-        ExprKind::Bin("/", a, b) => format!("(DIV {} {})", lower(a, result, ins)?, lower(b, result, ins)?),
+        ExprKind::Bin("/", a, b) => match (&a.kind, &b.kind) {
+            (ExprKind::Num(n), ExprKind::Num(d)) if *n >= 0 && *d > 0 => (n / d).to_string(),
+            _ => format!("(DIV {} {})", lower(a, result, ins)?, lower(b, result, ins)?),
+        },
+        ExprKind::Call(f, args) if !f.is_empty() && f.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') => {
+            let mut term = format!("(spec_{f}");
+            for arg in args {
+                term.push(' ');
+                match &arg.kind {
+                    ExprKind::Old(x) if ins.iter().any(|a| a.0 == format!("s_{x}")) => {
+                        term.push_str(&format!("s_{x}"));
+                    }
+                    _ => term.push_str(&lower(arg, result, ins)?),
+                }
+            }
+            term.push(')');
+            term
+        }
         _ => return None,
     })
 }
@@ -237,7 +279,17 @@ struct Unique {
     shown: String,
 }
 
-fn output_offsets(f: &FnDef, owner: &str, ins: &[(String, String)]) -> Vec<String> {
+#[derive(Default)]
+struct OutputRanges {
+    offsets: Vec<String>,
+    widths: Vec<String>,
+    relative: Vec<String>,
+    ends: Vec<String>,
+    unchanged: Vec<String>,
+    cuts: Vec<String>,
+}
+
+fn output_ranges(f: &FnDef, owner: &str, ins: &[(String, String)]) -> OutputRanges {
     fn clauses<'a>(expr: &'a Expr, atoms: &mut Vec<&'a Expr>) {
         match &expr.kind {
             ExprKind::Bin("==>", _, body) => clauses(body, atoms),
@@ -248,13 +300,35 @@ fn output_offsets(f: &FnDef, owner: &str, ins: &[(String, String)]) -> Vec<Strin
             _ => atoms.push(expr),
         }
     }
-    let mut offsets = vec![];
+    let mut ranges = OutputRanges::default();
+    let OutputRanges { offsets, widths, relative, ends, unchanged, cuts } = &mut ranges;
     let mut conditions = vec![];
     for e in &f.ensures {
         clauses(e, &mut conditions);
+        let ExprKind::Bin("==>", guard, body) = &e.kind else { continue };
+        let ExprKind::Bin(op @ ("<" | "<=" | "==" | "!=" | ">=" | ">"), a, b) = &guard.kind else { continue };
+        let result = f.result.as_ref().map(|(r, _)| r.as_str());
+        let (Some(left), Some(right)) = (lower(a, result, ins), lower(b, result, ins)) else { continue };
+        let mut post = vec![];
+        clauses(body, &mut post);
+        if post.iter().any(|p| matches!(&p.kind, ExprKind::Bin("==", x, y)
+            if matches!((&x.kind, &y.kind), (ExprKind::Var(s), ExprKind::Old(t)) if s == owner && t == s))) {
+            let guard = match *op {
+                "==" => format!("{left} = {right}"),
+                "!=" => format!("~({left} = {right})"),
+                ">=" => format!("{right} <= {left}"),
+                ">" => format!("{right} < {left}"),
+                op => format!("{left} {op} {right}"),
+            };
+            if !unchanged.contains(&guard) {
+                unchanged.push(guard);
+            }
+        }
     }
+    let mut starts = vec![];
+    let mut stops = vec![];
     for e in conditions {
-        let ExprKind::Quant(true, key, _, _, prop) = &e.kind else { continue };
+        let ExprKind::Quant(true, key, lo, hi, prop) = &e.kind else { continue };
         let mut equalities = vec![];
         clauses(prop, &mut equalities);
         for equality in equalities {
@@ -264,18 +338,85 @@ fn output_offsets(f: &FnDef, owner: &str, ins: &[(String, String)]) -> Vec<Strin
                 if !matches!(&a.kind, ExprKind::Var(x) if x == owner) {
                     continue;
                 }
+                if matches!(&index.kind, ExprKind::Var(v) if v == key) {
+                    if let Some(start) = lower(lo, None, ins).filter(|s| s != "0") {
+                        starts.push(start);
+                    }
+                    if let Some(stop) = lower(hi, None, ins) {
+                        stops.push(stop);
+                    }
+                }
                 let ExprKind::Bin("+", i, j) = &index.kind else { continue };
                 for (var, step) in [(i, j), (j, i)] {
                     if matches!(&var.kind, ExprKind::Var(x) if x == key) && !mentions(step, key) {
-                        if let Some(s) = lower(step, None, ins).filter(|s| s != "0" && !offsets.contains(s)) {
-                            offsets.push(s);
+                        if matches!(&step.kind, ExprKind::Var(name) if f.result.as_ref().is_some_and(|(r, _)| r == name)) {
+                            if let Some(n) = lower(hi, None, ins).filter(|n| !widths.contains(n)) {
+                                widths.push(n);
+                            }
+                            crate::value::walk(prop, &mut |expr| {
+                                if let ExprKind::Bin("<", j, limit) = &expr.kind {
+                                    if matches!(&j.kind, ExprKind::Var(x) if x == key) {
+                                        if let Some(n) = lower(limit, None, ins).filter(|n| !widths.contains(n)) {
+                                            widths.push(n);
+                                        }
+                                    }
+                                }
+                                true
+                            });
+                        }
+                        if let Some((name, _)) = f.result.as_ref().filter(|(r, _)| {
+                            matches!(&step.kind, ExprKind::Bin("+" | "-" | "*" | "/", ..)) && mentions(step, r)
+                        }) {
+                            if let Some(s) = lower(step, Some(name), ins) {
+                                let base = subst(&s, &format!("v_{name}_a"), &format!("v_{name}_b"));
+                                if !relative.contains(&base) {
+                                    relative.push(base);
+                                }
+                            }
+                        }
+                        if let Some(s) = lower(step, None, ins).filter(|s| s != "0") {
+                            if let Some(width) = lower(hi, None, ins) {
+                                let end = format!("({s}) + ({width})");
+                                if !ends.contains(&end) {
+                                    ends.push(end);
+                                }
+                            }
+                            if !offsets.contains(&s) {
+                                offsets.push(s);
+                            }
                         }
                     }
                 }
             }
         }
     }
-    offsets
+    for start in starts {
+        if stops.contains(&start) && !cuts.contains(&start) {
+            cuts.push(start);
+        }
+    }
+    ranges
+}
+
+fn shifted_ranges(bases: &[String], finish: &str) -> String {
+    let shifted: String = bases.iter().map(|base| format!("each_at \"DIFF i ({base})\" h; ")).collect();
+    let mut compare = format!("{shifted}diffs; {finish}");
+    for base in bases.iter().rev().take(3) {
+        compare = format!("cases \"({base}) <= i\" >> {{ {compare} }}");
+    }
+    compare
+}
+
+fn update_depends_on(e: &Expr, owner: &str, result: &str) -> bool {
+    match &e.kind {
+        ExprKind::Bin("==", a, b) => {
+            let target = |x: &Expr| matches!(&x.kind, ExprKind::Var(v) if v == owner);
+            target(a) && mentions(b, result) || target(b) && mentions(a, result)
+        }
+        ExprKind::Bin("==>", _, b) => update_depends_on(b, owner, result),
+        ExprKind::Bin("&&", a, b) => update_depends_on(a, owner, result) || update_depends_on(b, owner, result),
+        _ => false,
+    }
 }
 
 fn output_cases(f: &FnDef, owner: &str, ins: &[(String, String)]) -> Option<String> {
@@ -302,9 +443,100 @@ fn output_cases(f: &FnDef, owner: &str, ins: &[(String, String)]) -> Option<Stri
     Some(cases)
 }
 
-fn uniques(j: &Job) -> Res<Vec<Unique>> {
+#[derive(Clone)]
+enum RelationInput {
+    Term(Box<Expr>),
+    First,
+    Second,
+    Parameter(String),
+}
+
+pub struct Relation {
+    lemma: String,
+    inputs: Vec<RelationInput>,
+}
+
+pub fn relations(f: &FnDef, scopes: &[&[crate::syntax::Item]]) -> Vec<Relation> {
+    let Some((result, _)) = &f.result else { return vec![] };
+    let mut matches = vec![];
+    for clause in &f.ensures {
+        let ExprKind::Call(spec, args) = &clause.kind else { continue };
+        for item in scopes.iter().flat_map(|s| s.iter()) {
+            let crate::syntax::Item::Fn(proof) = item else { continue };
+            if !proof.ghost || proof.trusted || proof.body.is_none() || proof.params.len() != args.len() + 1 {
+                continue;
+            }
+            let [first, second] = proof.requires.as_slice() else { continue };
+            let (ExprKind::Call(one, a), ExprKind::Call(two, b)) = (&first.kind, &second.kind) else { continue };
+            if one != spec || two != spec || a.len() != args.len() || b.len() != args.len() {
+                continue;
+            }
+            let [goal] = proof.ensures.as_slice() else { continue };
+            let ExprKind::Bin("==", left, right) = &goal.kind else { continue };
+            let (ExprKind::Var(x), ExprKind::Var(y)) = (&left.kind, &right.kind) else { continue };
+            let mut bind = HashMap::new();
+            if !args.iter().zip(a).zip(b).all(|((arg, a), b)| {
+                let (ExprKind::Var(u), ExprKind::Var(v)) = (&a.kind, &b.kind) else { return false };
+                match &arg.kind {
+                    ExprKind::Var(name) if name == result => u == x && v == y,
+                    ExprKind::Var(name) | ExprKind::Old(name) if u == v && u != x && u != y => {
+                        bind.insert(u, RelationInput::Parameter(name.clone())).is_none()
+                    }
+                    _ if u == v && u != x && u != y && !mentions(arg, result) => {
+                        bind.insert(u, RelationInput::Term(Box::new(arg.clone()))).is_none()
+                    }
+                    _ => false,
+                }
+            }) {
+                continue;
+            }
+            if x == y || bind.len() + 2 != proof.params.len() || matches.iter().any(|m: &Relation| m.lemma == proof.name) {
+                continue;
+            }
+            let inputs: Option<Vec<_>> = proof.params.iter().map(|(k, _)| match k {
+                k if k == x => Some(RelationInput::First),
+                k if k == y => Some(RelationInput::Second),
+                k => bind.get(k).cloned(),
+            }).collect();
+            if let Some(inputs) = inputs {
+                matches.push(Relation { lemma: proof.name.clone(), inputs });
+            }
+        }
+    }
+    matches
+}
+
+fn relation_term(e: &Expr, ins: &[(String, String)]) -> Option<String> {
+    match &e.kind {
+        ExprKind::Call(op, args) if op == "#sub" => {
+            let [source, start, end] = args.as_slice() else { return None };
+            let seq = relation_term(source, ins)?;
+            Some(format!("(sq_sub {seq} {} {})", lower(start, None, ins)?, lower(end, None, ins)?))
+        }
+        ExprKind::Old(x) if ins.iter().any(|a| a.0 == format!("s_{x}")) => Some(format!("s_{x}")),
+        _ => lower(e, None, ins),
+    }
+}
+
+fn relation_path(rel: &Relation, ins: &[(String, String)], result: &str) -> Option<String> {
+    let mut tactic = format!("apply_at lemma_{}", rel.lemma);
+    for p in &rel.inputs {
+        let name = match p {
+            RelationInput::Term(term) => relation_term(term, ins)?,
+            RelationInput::First => format!("{result}_a"),
+            RelationInput::Second => format!("{result}_b"),
+            RelationInput::Parameter(key) => ins.iter().find(|(n, _)| {
+                n.strip_prefix("v_") == Some(key) || n.strip_prefix("s_") == Some(key)
+            })?.0.clone(),
+        };
+        tactic += &format!(" \"{name}\"");
+    }
+    Some(format!("{tactic} >> assumption"))
+}
+
+fn uniques(j: &Job, flat: bool) -> Res<Vec<Unique>> {
     let name = &j.name;
-    let v = match j.shape.contains(&format!("define pel_{name}_vensures ")) {
+    let v = match !flat && j.shape.contains(&format!("define pel_{name}_vensures ")) {
         true => "v",
         false => "",
     };
@@ -361,6 +593,15 @@ fn uniques(j: &Job) -> Res<Vec<Unique>> {
         }));
         guarded += &format!(" | {{ unfold [{}]; {ones}guarded_unique }}", more.join(", "));
     }
+    if !v.is_empty() && body.contains("(dec_") {
+        let identifiers = body.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .filter(|s| !s.is_empty()).collect::<std::collections::BTreeSet<_>>();
+        let records = identifiers.iter().filter_map(|s| s.strip_prefix("dec_")).collect::<Vec<_>>();
+        let reductions = identifiers.iter().filter(|s| s.starts_with("dec_") ||
+                records.iter().any(|r| s.starts_with(&format!("spec_{r}_"))))
+            .map(|s| format!("unfold [{s}_def]")).collect::<Vec<_>>().join(" | ");
+        guarded += &format!(" | {{ unfold [{}]; repeat {{ {reductions} }}; intro; auto }}", defs.join(", "));
+    }
     let proof = |deep: bool| format!("  {{ {{ unfold [{d}]; {ones}{roles}each f; intro; close }}{guarded}{} | {{ unfold [{d}]; intro; close }} }}", if deep || typed || whole { split.as_str() } else { "" }, d = defs.join(", "));
     let make = |thm: String, goal: String| Claim { name: thm, stmt: format!("!{}.\n  {} ==>\n  {goal}", binders.join(" "), hyps.join(" ==>\n  ")), proof: proof(!goal.contains("sq_at")) };
     let alt = |x: &str| -> Option<String> {
@@ -408,7 +649,14 @@ fn uniques(j: &Job) -> Res<Vec<Unique>> {
         if let Some(a) = alt(x) {
             c.proof = format!("  {{ {}{a} }}", c.proof.trim());
         }
-        let offsets = output_offsets(&j.f, x, &ins);
+        let OutputRanges { offsets, widths, relative, ends, unchanged, cuts } = output_ranges(&j.f, x, &ins);
+        if body.contains("(spec_") && body.contains("==>") {
+            let args = offsets.iter().map(|s| format!(" \"{s}\"")).collect::<String>();
+            c.proof = format!(
+                "  {{ {} | {{ unfold [{}]; {ones}{{ {{ simp []; guarded_unique{args} }} | {{ guarded_unique{args} }} }} }} }}",
+                c.proof.trim(), defs.join(", ")
+            );
+        }
         if !offsets.is_empty() {
             if src.contains("==> (!") {
                 let args = offsets.iter().map(|s| format!(" \"{s}\"")).collect::<String>();
@@ -422,12 +670,23 @@ fn uniques(j: &Job) -> Res<Vec<Unique>> {
                 "  {{ {} | {{ unfold [{definitions}]; {ones}{roles}intro; each_at \"i\" f; {shifted}diffs; close }} | {{ unfold [{definitions}]; {ones}{roles}intro; {shifted}diffs; auto }} }}",
                 c.proof.trim(), definitions = defs.join(", ")
             );
+            let compare = shifted_ranges(&offsets, "close");
+            c.proof = format!(
+                "  {{ {} | {{ unfold [{}]; intro; each_at \"i\" h; {compare} }} }}", c.proof.trim(), defs.join(", ")
+            );
         }
+        let result_update = result.as_ref().and_then(|r| r.strip_prefix("v_"))
+            .is_some_and(|r| j.f.ensures.iter().any(|e| update_depends_on(e, x, r)));
         if let Some(r) = result.as_ref().filter(|r| {
             r.starts_with("v_") && outs.iter().any(|(n, t)| n == *r && t == "num")
-                && j.f.ensures.iter().any(|e| matches!(&e.kind,
-                    ExprKind::Quant(true, _, lo, hi, _) if mentions(lo, &r[2..]) || mentions(hi, &r[2..])))
+                && (result_update || j.f.ensures.iter().any(|e| matches!(&e.kind,
+                    ExprKind::Quant(true, _, lo, hi, _) if mentions(lo, &r[2..]) || mentions(hi, &r[2..]))))
         }) {
+            let finish = if result_update {
+                "{ { each h; intro; close } | { simp_all [same]; intro; auto } }"
+            } else {
+                "each h; intro; close"
+            };
             let args = args.iter().map(|(n, _)| format!("\"{n}\"")).collect::<Vec<_>>().join(" ");
             let intro = "intro1; ".repeat(binders.len() + hyps.len());
             let left = call("a");
@@ -435,9 +694,80 @@ fn uniques(j: &Job) -> Res<Vec<Unique>> {
             c.proof = format!(
                 "  {{ {} | {{ {intro}have same \"{r}_a = {r}_b\" {{ apply pel_{name}_unique {args} >> assumption }}; \
                 have left \"{left}\" {{ assumption }}; have right \"{right}\" {{ assumption }}; \
-                unfold_at left [pel_{name}_{v}ensures_def]; unfold_at right [pel_{name}_{v}ensures_def]; each h; intro; close }} }}",
+                unfold_at left [pel_{name}_{v}ensures_def]; unfold_at right [pel_{name}_{v}ensures_def]; {finish} }} }}",
                 c.proof.trim()
             );
+        }
+        if let Some(r) = result.as_ref().filter(|r| outs.iter().any(|(n, t)| n == *r && t == "num")) {
+            let mut proposals: Vec<_> = j.relations.iter().filter_map(|rel| relation_path(rel, &ins, r)).collect();
+            let points = output_cases(&j.f, x, &ins);
+            if proposals.is_empty() && (!offsets.is_empty() || points.is_some()) && body.contains(&format!("t_{x} = s_{x}")) {
+                proposals.push("auto".to_string());
+            }
+            for proposal in proposals {
+                let mut bases = offsets.clone();
+                bases.extend(relative.iter().cloned());
+                if !widths.is_empty() {
+                    bases.push(format!("{r}_b"));
+                }
+                let mut finish = "close".to_string();
+                for end in ends.iter().take(2) {
+                    finish = format!("cases \"i < {end}\" >> {{ {finish} }}");
+                }
+                for width in widths.iter().take(2) {
+                    finish = format!("cases \"i < {r}_b + ({width})\" >> {{ {finish} }}");
+                }
+                let mut compare = shifted_ranges(&bases, &finish);
+                if let Some(cases) = &points {
+                    compare = format!("{{ {compare} }} | {{ {cases} }}");
+                }
+                let agree = format!("have xy \"t_{x}_a = t_{x}_b\" {{ auto }}; rewrite [xy]");
+                let guarded = |mut branch: String, nonzero: bool| {
+                    for guard in unchanged.iter().take(2) {
+                        let guard = subst(guard, &format!("{r}_a"), &format!("{r}_b"));
+                        if nonzero && (guard == format!("{r}_b = 0") || guard == format!("0 = {r}_b")) {
+                            continue;
+                        }
+                        branch = format!("cases \"{guard}\" {{ {agree} }} {{ {branch} }}");
+                    }
+                    branch
+                };
+                compare = guarded(compare, true);
+                let update = if body.contains(&format!("t_{x} = (sq_put ")) {
+                    format!("{{ {agree} }} | ")
+                } else {
+                    String::new()
+                };
+                let compare = format!("have nz \"~({r}_b = 0)\" {{ arith }}; simp_all [same, nz]; {update}each_at \"i\" h; {{ {compare} }}");
+                c.proof = format!(
+                    "  {{ {} | {{ unfold [{}]; intro; have same \"{r}_a = {r}_b\" {{ {proposal} }}; cases \"{r}_a = 0\" >> {{ {{ {agree} }} | {{ {compare} }} }} }} }}",
+                    c.proof.trim(), defs.join(", ")
+                );
+                if !offsets.is_empty() {
+                    let compare = shifted_ranges(&bases, &format!("cases \"{r}_b = 0\" >> {{ close }}"));
+                    c.proof = format!(
+                        "  {{ {} | {{ unfold [{}]; intro; have same \"{r}_a = {r}_b\" {{ {proposal} }}; simp_all [same]; each_at \"i\" h; {compare} }} }}",
+                        c.proof.trim(), defs.join(", ")
+                    );
+                    if !unchanged.is_empty() {
+                        let compare = guarded(format!("each_at \"i\" h; {}", shifted_ranges(&bases, "close")), false);
+                        c.proof = format!(
+                            "  {{ {} | {{ unfold [{}]; intro; have same \"{r}_a = {r}_b\" {{ {proposal} }}; simp_all [same]; {compare} }} }}",
+                            c.proof.trim(), defs.join(", ")
+                        );
+                    }
+                    if !cuts.is_empty() {
+                        let mut partition = compare;
+                        for cut in cuts.iter().take(2) {
+                            partition = format!("cases \"({cut}) <= i\" >> {{ {partition} }}");
+                        }
+                        c.proof = format!(
+                            "  {{ {} | {{ unfold [{}]; intro; have same \"{r}_a = {r}_b\" {{ {proposal} }}; simp_all [same]; each_at \"i\" h; {partition} }} }}",
+                            c.proof.trim(), defs.join(", ")
+                        );
+                    }
+                }
+            }
         }
         if let Some(cases) = output_cases(&j.f, x, &ins) {
             c.proof = format!(
@@ -462,7 +792,13 @@ fn uniques(j: &Job) -> Res<Vec<Unique>> {
                 None => format!("pel_{name}_unique"),
                 Some(x) => format!("pel_{name}_unique_{x}"),
             };
-            out.push(Unique { owner, level: "all", claim: make(thm, goal), shown: String::new() });
+            let mut claim = make(thm, goal);
+            if owner.is_none() {
+                for proposal in j.relations.iter().filter_map(|rel| relation_path(rel, &ins, &o.0)) {
+                    claim.proof = format!("  {{ {{ unfold [{}]; intro; {proposal} }} | {} }}", defs.join(", "), claim.proof.trim());
+                }
+            }
+            out.push(Unique { owner, level: "all", claim, shown: String::new() });
             continue;
         }
         let x = o.0.trim_start_matches("t_").to_string();
@@ -839,15 +1175,30 @@ fn one(exe: &Path, out: &Path, j: &Job, totals: &HashMap<String, Result<u64, Str
     }
     let us = match j.kind {
         "trust fn" => vec![],
-        _ => uniques(j).map_err(|e| format!("{}: {e}", j.f.name))?,
+        _ => uniques(j, false).map_err(|e| format!("{}: {e}", j.f.name))?,
     };
     for u in &us {
         claims.push(Claim { name: u.claim.name.clone(), stmt: u.claim.stmt.clone(), proof: u.claim.proof.clone() });
+    }
+    let mut register_claims = vec![];
+    if j.registers && !us.is_empty() && j.f.free.is_empty()
+        && crate::project::arguments(&j.shape, &format!("pel_{n}_vensures"))
+            .is_some() {
+        let from = format!("pel_{n}_unique");
+        let to = format!("pel_{n}_register_unique");
+        for u in uniques(j, true)?.into_iter().filter(|u| u.level == "all") {
+            let name = u.claim.name.replacen(&from, &to, 1);
+            register_claims.push(name.clone());
+            claims.push(Claim { name, stmt: u.claim.stmt, proof: u.claim.proof.replace(&from, &to) });
+        }
     }
     let stmts: HashMap<String, String> = claims.iter().map(|c| (c.name.clone(), c.stmt.split_whitespace().collect::<Vec<_>>().join(" "))).collect();
     let (proved, failed) = prove(exe, out, n, &j.deps, claims)?;
     let ok = |t: &str| proved.iter().any(|p| p == t);
     let mut pinned: Vec<(String, String)> = vec![];
+    for name in register_claims.iter().filter(|s| ok(s)) {
+        pinned.push((format!("{n}.proved.{name}"), format!("exact ({name}: {})", stmts[name])));
+    }
     let mut missing = vec![];
     let mut fields = vec![format!("\"function\": {}", crate::project::quoted(n)), format!("\"kind\": {}", crate::project::quoted(j.kind))];
     fields.push(format!("\"face\": {}", crate::project::quoted(&hash(&j.face))));
@@ -1388,4 +1739,151 @@ fn place(j: &Job, title: &str, why: &str, fix: &str, free: &str) -> String {
         why,
         j.name
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::syntax::{parse, Item};
+
+    const FACT: &str = "proof fn determine(t: &[u64], pos: nat, n: nat, a: nat, b: nat)
+        requires mark(t, pos, n, a), mark(t, pos, n, b)
+        ensures a == b {}";
+
+    fn subject() -> FnDef {
+        let mut items = parse("pub fn adjust(t: &mut [u64], h: &mut [u64]) -> (r: usize)
+            ensures mark(old(t), old(h)[0], 17, r),
+                old(h)[0] < old(h)[1] ==> t == old(t),
+                forall i in 0..old(h)[1]: t[old(h)[0] + i] == 0
+            { return 0; }").unwrap();
+        let Item::Fn(f) = items.pop().unwrap() else { panic!() };
+        f
+    }
+
+    fn inputs() -> Vec<(String, String)> {
+        vec![("s_t".into(), "seq".into()), ("s_h".into(), "seq".into())]
+    }
+
+    #[test]
+    fn instantiate_uniqueness_from_input_fields_and_constants() {
+        let f = subject();
+        let items = parse(FACT).unwrap();
+        let found = relations(&f, &[&items, &items]);
+        assert_eq!(found.len(), 1);
+        let path = relation_path(&found[0], &inputs(), "v_r").unwrap();
+        assert!(path.contains(r#"lemma_determine "s_t" "(sq_at s_h 0)" "17" "v_r_a" "v_r_b""#));
+        assert!(relation_path(&found[0], &inputs()[..1], "v_r").is_none());
+        let ranges = output_ranges(&f, "t", &inputs());
+        assert_eq!(ranges.unchanged, ["(sq_at s_h 0) < (sq_at s_h 1)"]);
+        assert_eq!(ranges.offsets, ["(sq_at s_h 0)"]);
+        assert_eq!(ranges.ends, ["((sq_at s_h 0)) + ((sq_at s_h 1))"]);
+    }
+
+    #[test]
+    fn uniqueness_from_derived_input_lengths() {
+        let mut items = parse("pub fn op(t: &mut [u64], h: &[u64]) -> (r: usize)
+            ensures mark(old(t), h.len() / 2, t.len() - 1, r),
+                forall i in 0..h.len(): t[t.len() / 2 + i] == 0
+            { return 0; }").unwrap();
+        let Item::Fn(f) = items.pop().unwrap() else { panic!() };
+        let facts = parse(FACT).unwrap();
+        let rel = relations(&f, &[&facts]);
+        let path = relation_path(&rel[0], &inputs(), "v_r").unwrap();
+        assert!(path.contains(r#""(DIV (sq_len s_h) 2)" "(DIFF (sq_len s_t) 1)""#));
+        let ranges = output_ranges(&f, "t", &inputs());
+        assert_eq!(ranges.offsets, ["(DIV (sq_len s_t) 2)"]);
+    }
+
+    #[test]
+    fn output_equality_uses_the_result_on_either_side() {
+        let mut items = parse("pub fn change(t: &mut [u64], h: &mut [u64]) -> (r: usize)
+            ensures
+                r == 0 ==> t == old(t),
+                r != 0 ==> h == old(h) && t == old(t).put(0, r),
+                old(t).put(r, 0) == t,
+                t == old(t).put(0, r) ==> r != 0,
+                t[0] == r
+            { return 0; }").unwrap();
+        let Item::Fn(f) = items.pop().unwrap() else { panic!() };
+        let dependencies = |name| f.ensures.iter().map(|e| update_depends_on(e, name, "r")).collect::<Vec<_>>();
+        assert_eq!(dependencies("t"), [false, true, true, false, false]);
+        assert_eq!(dependencies("h"), [false; 5]);
+    }
+
+    #[test]
+    fn shifted_updates_can_be_guarded_by_the_result() {
+        let mut items = parse("pub fn move_to(t: &mut [u64], h: &mut [u64]) -> (r: usize)
+            ensures
+                r != 7 ==> t == old(t),
+                r == 7 ==> h == old(h),
+                forall j in 0..old(h)[1]: r == 7 ==> t[3 + old(h)[0] + j] == old(t)[j]
+            { return 0; }").unwrap();
+        let Item::Fn(f) = items.pop().unwrap() else { panic!() };
+        let moved = output_ranges(&f, "t", &inputs());
+        assert_eq!(moved.unchanged, ["~(v_r_a = 7)"]);
+        assert_eq!(moved.offsets, ["(3 + (sq_at s_h 0))"]);
+        assert_eq!(output_ranges(&f, "h", &inputs()).unchanged, ["v_r_a = 7"]);
+    }
+
+    #[test]
+    fn adjacent_direct_intervals_share_one_cut() {
+        let mut items = parse("pub fn merge(t: &mut [u64], h: &[u64]) -> (r: usize)
+            ensures
+                forall i in 1..h.len()/5: t[i] == old(t)[i],
+                forall j in h.len()/5..t.len()/3: t[j] == 0,
+                forall k in t.len()/3..t.len(): t[k+1] == 0,
+                forall j in h.len()/5..t.len()/3: t[j] == 0
+            { return 0; }").unwrap();
+        let Item::Fn(f) = items.pop().unwrap() else { panic!() };
+        assert_eq!(output_ranges(&f, "t", &inputs()).cuts, ["(DIV (sq_len s_h) 5)"]);
+        assert!(output_ranges(&f, "h", &inputs()).cuts.is_empty());
+    }
+
+    #[test]
+    fn instantiate_displacements_in_result_units() {
+        let mut items = parse("pub fn op(t: &mut [u64], h: &[u64]) -> (r: usize)
+            ensures forall i in 0..h.len(): r != 0 ==> t[(r - 1) * (32 / 4) + i] == h[i]
+            { return 0; }").unwrap();
+        let Item::Fn(f) = items.pop().unwrap() else { panic!() };
+        let ranges = output_ranges(&f, "t", &inputs());
+        assert_eq!(ranges.relative, ["((DIFF v_r_b 1) * 8)"]);
+        assert!(ranges.offsets.is_empty());
+    }
+
+    #[test]
+    fn instantiate_nested_specification_arguments() {
+        let facts = parse(FACT).unwrap();
+        for (expr, accepted) in [("width(old(h), chunks(h.len(), 64))", true), ("chunks(r, 64)", false), ("chunks(h[0], 64)", false)] {
+            let source = format!("pub fn op(t: &mut [u64], h: &mut [u64]) -> (r: usize)
+                ensures mark(old(t), {expr}, 17, r)
+                {{ return 0; }}");
+            let mut items = parse(&source).unwrap();
+            let Item::Fn(f) = items.pop().unwrap() else { panic!() };
+            let relations = relations(&f, &[&facts]);
+            let path = relations.first().and_then(|rel| relation_path(rel, &inputs(), "v_r"));
+            assert_eq!(path.is_some(), accepted, "{expr}");
+            if let Some(path) = path {
+                assert!(path.contains("(spec_width s_h (spec_chunks (sq_len s_h) 64))"));
+            }
+        }
+    }
+
+    #[test]
+    fn reject_nonfunctional_or_unchecked_relations() {
+        for change in [
+            FACT.replace("a == b", "a <= b"),
+            FACT.replace("a == b", "a == a"),
+            FACT.replace("pos, n, b", "n, pos, b"),
+            FACT.replace("n, b)", "n, a)"),
+            FACT.replace("mark(t, pos, n, b)", "other(t, pos, n, b)"),
+            FACT.replace("ensures", ", a > 0 ensures"),
+        ] {
+            let items = parse(&change).unwrap();
+            assert!(relations(&subject(), &[&items]).is_empty());
+        }
+        let mut items = parse(FACT).unwrap();
+        let Item::Fn(f) = &mut items[0] else { panic!() };
+        f.trusted = true;
+        assert!(relations(&subject(), &[&items]).is_empty());
+    }
 }

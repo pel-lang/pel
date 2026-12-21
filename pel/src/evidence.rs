@@ -670,7 +670,8 @@ impl Build {
             None if approval.is_some() => Some(digest(&bytes(&root.join(LOCK))?)),
             None => None,
         };
-        let region = self.target == Target::Region;
+        let words = self.target == Target::WordRegion;
+        let region = self.target == Target::Region || words;
         let atomic = self.target == Target::Atomic;
         let function = self.target == Target::Function || region || atomic;
         let file = self.target == Target::File;
@@ -728,7 +729,7 @@ impl Build {
             if atomic {
                 ("arm64-lse-atomic", Some("atomic_machine_code"))
             } else if region {
-                ("linux-arm64-region", Some("region_machine_code"))
+                (if words { "linux-arm64-region64" } else { "linux-arm64-region" }, Some("region_machine_code"))
             } else if function {
                 ("arm64-function", Some(if buffer { "buffer_machine_code" } else { "program_machine_code" }))
             } else {
@@ -800,7 +801,9 @@ impl Build {
             text += "Atomic entry   ARM64 LSE   aligned live u64   acquire read and acquire-release compare exchange\n";
             text += "Fixed result refers to the transition. Returns the word before the successful update. Termination requires finite interference.\n";
         }
-        if region {
+        if words {
+            text += "Region entry   Linux ARM64   u64 elements   byte counts   16-byte owner   65536-byte blocks   failure = 18446744073709551615\n";
+        } else if region {
             text += "Region entry   Linux ARM64   16-byte owner   65536-byte blocks   failure = 18446744073709551615\n";
             text += "Fixed results refer to the Pel callback. The OS chooses addresses and can refuse requests.\n";
         }

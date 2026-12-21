@@ -14,6 +14,7 @@ python3 -I -B hol/test_rebuild.py
 python3 -I -B hol/test_receiver.py
 python3 -I -B hol/test_candidate.py
 python3 -I -B hol/test_boundary.py
+python3 -I -B hol/test_ledger.py
 python3 -I -B hol/test_sampling.py
 python3 -I -B hol/test_editloop.py
 python3 -I -B hol/test_edit_defaults.py
@@ -37,6 +38,7 @@ python3 -I -B hol/test_guidance.py
 python3 -I -B hol/test_spans.py
 python3 -I -B hol/test_mutable.py
 python3 -I -B hol/test_lanes.py
+python3 -I -B hol/test_install.py
 python3 -I -B hol/test_returns.py
 python3 -I -B hol/test_slots.py
 python3 -I -B hol/test_remap.py
@@ -47,10 +49,36 @@ python3 -I -B hol/test_recursive_edits.py
 python3 -I -B hol/test_forwarding.py
 python3 -I -B hol/test_transfers.py
 python3 -I -B hol/test_access.py
+python3 -I -B hol/test_queue.py
+python3 -I -B hol/test_systems_runtime.py
+python3 -I -B hol/test_bloblib.py
+python3 -I -B hol/test_collections.py
+python3 -I -B hol/test_cursors.py
+python3 -I -B hol/test_dispatch.py
+python3 -I -B hol/test_distribution.py
 python3 -I -B hol/test_equations.py
+python3 -I -B hol/test_extents.py
+python3 -I -B hol/test_fieldviews.py
+python3 -I -B hol/test_fifo.py
 python3 -I -B hol/test_grouped.py
+python3 -I -B hol/test_guards.py
 python3 -I -B hol/test_guided_runtime.py
+python3 -I -B hol/test_gvec.py
+python3 -I -B hol/test_heap.py
+python3 -I -B hol/test_mapped.py
 python3 -I -B hol/test_motion.py
+python3 -I -B hol/test_outcomes.py
+python3 -I -B hol/test_ownedslots.py
+python3 -I -B hol/test_placement.py
+python3 -I -B hol/test_propagate.py
+python3 -I -B hol/test_results.py
+python3 -I -B hol/test_stackargs.py
+python3 -I -B hol/test_tableview.py
+python3 -I -B hol/test_trycollect.py
+python3 -I -B hol/test_utext.py
+python3 -I -B hol/test_views.py
+python3 -I -B hol/test_windowsafe.py
+python3 -I -B hol/test_wordvalues.py
 python3 -I -B hol/test_worker_memory.py
 
 modules_and_cpu() {

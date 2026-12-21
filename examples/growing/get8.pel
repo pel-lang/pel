@@ -1,0 +1,10 @@
+pub fn get8(v: &[u64], tags: &[u64], data: &[u8], index: usize, absent: usize) -> (r: usize)
+    requires
+        v.len() == 4, v[0] > 0, v[2] > 0, v[3] <= v[1],
+        v[0] + v[1] <= tags.len(), tags.len() <= data.len()
+    ensures
+        index < v[3] && tags[v[0] + index] == v[2] ==> r == data[v[0] + index],
+        index >= v[3] || tags[v[0] + index] != v[2] ==> r == absent
+{
+    return vec_get::<u8>(v, tags, data, index, absent);
+}

@@ -1,0 +1,12 @@
+pub fn main(data: &mut [u64], previous: usize, requested: usize, arg: usize) -> (r: usize)
+    requires data.len() <= 35184372088832
+    ensures
+        r == data.len(),
+        forall i in 0..data.len(): i != 0 ==> data[i] == old(data)[i],
+        data.len() != 0 ==> data[0] == arg
+{
+    if data.len() != 0 {
+        data[0] = arg as u64;
+    }
+    return data.len();
+}

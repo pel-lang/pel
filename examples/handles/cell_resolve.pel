@@ -1,0 +1,22 @@
+pub fn cell_resolve(tags: &[u64], id: usize) -> (r: usize)
+    requires 0 < tags.len()
+    ensures
+        resolved(tags, id, r),
+        r != 0 ==> r < tags.len() && id != 0 && tags[r] == id
+{
+    let mut i: usize = 1;
+    while i < tags.len()
+        invariant
+            1 <= i, i <= tags.len(),
+            forall j in 1..i: tags[j] != id || id == 0
+        decreases tags.len() - i
+    {
+        if tags[i] == id && id != 0 {
+            resolved(tags, id, i);
+            return i;
+        }
+        i = i + 1;
+    }
+    resolved(tags, id, 0);
+    return 0;
+}

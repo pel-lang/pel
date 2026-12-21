@@ -1,0 +1,16 @@
+{
+  "name": "propagate",
+  "version": "1.0.0",
+  "dependencies": [
+    {
+      "name": "attempts",
+      "version": "1.0.0",
+      "path": "../attempts"
+    }
+  ],
+  "exports": [
+    "consume",
+    "pair64",
+    "pair8"
+  ]
+}

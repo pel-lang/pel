@@ -274,6 +274,7 @@ impl State {
         let Some(owner) = self.owners.iter().find(|o| &o.name == name && f.storage.as_ref() == Some(&o.pool)) else {
             return Err(format!("line {line}: {name} was not allocated by {}", f.path));
         };
+        self.transferable(line, name)?;
         if owner.window {
             return Err(format!("line {line}: cannot return a borrowed arena buffer"));
         }

@@ -1,0 +1,17 @@
+spec fn replacement(tags: &[u64], p: nat, size: nat, id: nat, need: nat, q: nat) -> bool {
+    (p == 0 ==> chosen_run(tags, need, q)) &&
+        (p != 0 ==> renewed(tags, p, size, id, need, q))
+}
+
+proof fn unique_replacement(tags: &[u64], p: nat, size: nat, id: nat, need: nat, a: nat, b: nat)
+    requires replacement(tags, p, size, id, need, a), replacement(tags, p, size, id, need, b)
+    ensures a == b
+{
+    replacement(tags, p, size, id, need, a);
+    replacement(tags, p, size, id, need, b);
+    if p == 0 {
+        unique_choice(tags, need, a, b);
+    } else {
+        unique_renewal(tags, p, size, id, need, a, b);
+    }
+}

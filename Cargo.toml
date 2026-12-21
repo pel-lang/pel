@@ -16,6 +16,11 @@ overflow-checks = true
 inherits = "dev"
 debug = 0
 opt-level = 1
+lto = "off"
+codegen-units = 64
 
 [profile.iterate.package.pel-digest]
 opt-level = 3
+
+[profile.iterate.package.pel-hol]
+opt-level = 2

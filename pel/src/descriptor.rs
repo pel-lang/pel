@@ -266,6 +266,18 @@ impl Records {
         field
     }
 
+    pub fn loop_invariants(&self, line: u32, inv: &mut Vec<Expr>) {
+        for field in self.values.iter().flat_map(|record| &record.fields) {
+            let Some(storage) = &field.storage else { continue };
+            let cap = field.word(line, 2, false);
+            inv.push(bin(line, "==", cap.clone(), length(line, storage)));
+            inv.push(bin(line, "<=", field.word(line, 1, false), cap));
+            if !field.header.starts_with("pel__record_local_") {
+                inv.push(bin(line, "==", field.word(line, 0, false), field.word(line, 0, true)));
+            }
+        }
+    }
+
     pub fn arena(&self, name: &str) -> Option<&Field> {
         self.field(name).filter(|f| f.arena())
     }
@@ -402,6 +414,23 @@ mod tests {
         let mut items = parse(&format!("{def} pub fn main{body}"))?;
         let Item::Fn(f) = items.pop().unwrap() else { panic!() };
         Ok(f)
+    }
+
+    #[test]
+    fn written_references_follow_all_storage_arguments() -> Res<()> {
+        for (def, ty) in [(LINE, "Line"), (PAIR, "Pair")] {
+            let source = |input: &str| format!("{def}
+                pub fn read(x: &mut {ty}, src: &[u8]) -> (r: usize) {{ return src.len(); }}
+                pub fn main(x: &mut {ty}, src: &mut [u8]) -> (r: usize) {{
+                    let n = read(&mut x, {input});
+                    return n;
+                }}");
+            let items = parse(&source("&src"))?;
+            crate::elab::check("storage", &items)?;
+            let reason = parse(&source("&mut src")).unwrap_err();
+            assert!(reason.contains("read takes argument 2 as &; write &src"), "{reason}");
+        }
+        Ok(())
     }
 
     #[test]

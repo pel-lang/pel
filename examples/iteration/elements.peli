@@ -1,0 +1,21 @@
+view fn elements<T>(v: &'a [u64], tags: &'a [u64], data: &'a [T]) -> (items: &'a [T])
+    requires
+        v.len() == 4, (v[0] as usize) > 0, (v[2] as usize) > 0,
+        (v[3] as usize) <= (v[1] as usize),
+        (v[0] as usize) + (v[1] as usize) <= tags.len(), tags.len() <= data.len(),
+        current(tags, v[0] as usize, v[1] as usize, v[2] as usize)
+    ensures items.len() == (v[3] as usize)
+{
+    return &data[(v[0] as usize)..(v[0] as usize) + (v[3] as usize)];
+}
+
+view fn elements_mut<T>(v: &'a [u64], tags: &'a [u64], data: &'a mut [T]) -> (items: &'a mut [T])
+    requires
+        v.len() == 4, (v[0] as usize) > 0, (v[2] as usize) > 0,
+        (v[3] as usize) <= (v[1] as usize),
+        (v[0] as usize) + (v[1] as usize) <= tags.len(), tags.len() <= data.len(),
+        current(tags, v[0] as usize, v[1] as usize, v[2] as usize)
+    ensures items.len() == (v[3] as usize)
+{
+    return &mut data[(v[0] as usize)..(v[0] as usize) + (v[3] as usize)];
+}

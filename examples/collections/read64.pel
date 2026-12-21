@@ -1,0 +1,8 @@
+pub fn read64(tags: &[u64], data: &[u64], slot: usize, id: usize, absent: usize) -> (r: usize)
+    requires tags.len() <= data.len()
+    ensures
+        id != 0 && slot > 0 && slot < tags.len() && tags[slot] == id ==> r == data[slot],
+        id == 0 || slot == 0 || slot >= tags.len() || tags[slot] != id ==> r == absent
+{
+    return cell_read::<u64>(tags, data, slot, id, absent);
+}

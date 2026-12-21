@@ -404,7 +404,7 @@ impl Windows {
         for token in text.split_inclusive(|c: char| c != '_' && !c.is_ascii_alphanumeric()) {
             let word = token.trim_end_matches(|c: char| c != '_' && !c.is_ascii_alphanumeric());
             let masked = word.strip_prefix("pel_").and_then(|n| n.strip_suffix("_spec"))
-                .filter(|&name| last == "lift_z" || last == "pick" || last.ends_with("_spec") || last.strip_prefix("pel_").and_then(|n| n.strip_suffix("_writes")) == Some(name))
+                .filter(|&name| last == "lift_z" || last == "pick" || last == "pick8" || last.ends_with("_spec") || last.strip_prefix("pel_").and_then(|n| n.strip_suffix("_writes")) == Some(name))
                 .and_then(|name| self.0.get(name));
             if masked.is_some() {
                 let key = word.strip_suffix("_spec").unwrap();

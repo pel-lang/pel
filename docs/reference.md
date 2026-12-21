@@ -1,7 +1,7 @@
 # Pel language reference
 
-This reference covers the syntax used in the Pel 0.1.1 [examples](../examples/README.md).
-For a first program, follow the [tutorial](tutorial.md).
+For a first program, follow the [tutorial](tutorial.md). The
+[example index](../examples/README.md) groups projects by task.
 
 ## Entry point
 
@@ -157,6 +157,9 @@ and returns the new owner. [Push](../examples/vectors/push8.pel) moves an
 owner out of a field, lends it to `vec_push::<u8>` and restores the field.
 [Arena allocation](../examples/arenas/take.pel) handles success and failure
 with `with … else`.
+
+The [storage guide](storage.md) covers returned views, fallible ownership
+transfers, cleanup and dynamic collections in the source build.
 
 ## Reusing proofs
 

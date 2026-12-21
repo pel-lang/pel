@@ -1,0 +1,65 @@
+spec fn binding(tags: &[u64], keys: &[u64], key: nat, p: nat) -> bool {
+    (p != 0 ==> p < tags.len() && tags[p] != 0 && keys[p] == key) &&
+        (forall j in 1..tags.len(): tags[j] != 0 && keys[j] == key ==> p > 0 && p <= j)
+}
+
+proof fn unique_binding(tags: &[u64], keys: &[u64], key: nat, a: nat, b: nat)
+    requires binding(tags, keys, key, a), binding(tags, keys, key, b)
+    ensures a == b
+{
+    binding(tags, keys, key, a);
+    binding(tags, keys, key, b);
+    if a != 0 {
+        assert b > 0 && b <= a;
+    }
+    if b != 0 {
+        assert a > 0 && a <= b;
+    }
+}
+
+spec fn resolved(tags: &[u64], id: nat, p: nat) -> bool {
+    (p != 0 ==> p < tags.len() && id != 0 && tags[p] == id) &&
+        (forall j in 1..tags.len(): tags[j] == id && id != 0 ==> p > 0 && p <= j)
+}
+
+proof fn unique_resolved(tags: &[u64], id: nat, a: nat, b: nat)
+    requires resolved(tags, id, a), resolved(tags, id, b)
+    ensures a == b
+{
+    resolved(tags, id, a);
+    resolved(tags, id, b);
+    if a != 0 {
+        assert b > 0 && b <= a;
+    }
+    if b != 0 {
+        assert a > 0 && a <= b;
+    }
+}
+
+spec fn entry(tags: &[u64], keys: &[u64], key: nat, p: nat) -> bool {
+    (binding(tags, keys, key, 0) ==> chosen_run(tags, 1, p)) &&
+        (!binding(tags, keys, key, 0) ==> binding(tags, keys, key, p))
+}
+
+proof fn unique_entry(tags: &[u64], keys: &[u64], key: nat, a: nat, b: nat)
+    requires entry(tags, keys, key, a), entry(tags, keys, key, b)
+    ensures a == b
+{
+    entry(tags, keys, key, a);
+    entry(tags, keys, key, b);
+    if binding(tags, keys, key, 0) {
+        unique_choice(tags, 1, a, b);
+    } else {
+        unique_binding(tags, keys, key, a, b);
+    }
+}
+
+proof fn already_bound(tags: &[u64], keys: &[u64], key: nat, p: nat)
+    requires binding(tags, keys, key, p), p != 0
+    ensures entry(tags, keys, key, p)
+{
+    if binding(tags, keys, key, 0) {
+        unique_binding(tags, keys, key, p, 0);
+    }
+    entry(tags, keys, key, p);
+}

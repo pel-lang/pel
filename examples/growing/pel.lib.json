@@ -1,0 +1,27 @@
+{
+  "name": "gvec",
+  "version": "1.0.0",
+  "dependencies": [
+    {
+      "name": "growth",
+      "version": "1.0.0",
+      "path": "../growth"
+    }
+  ],
+  "exports": [
+    "drop",
+    "get64",
+    "get8",
+    "insert64",
+    "insert8",
+    "pop64",
+    "pop8",
+    "push64",
+    "push8",
+    "remove64",
+    "remove8",
+    "resize64",
+    "resize8",
+    "start"
+  ]
+}

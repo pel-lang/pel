@@ -1,0 +1,7 @@
+pub fn flags(src: &[u8], lo: usize, hi: usize) -> (r: usize)
+    requires src.len() >= 7, lo < 65536, hi < 4294967296
+    ensures r == src[0] + 2*src[1] + 3*src[2] + 4*src[3] + 5*src[4] + 6*src[5] + 7*src[6] + 8*lo + 9*hi
+{
+    return weigh_flags(src[0] as usize, src[1] as usize, src[2] as usize, src[3] as usize,
+        src[4] as usize, src[5] as usize, src[6], lo as u16, hi as u32);
+}
