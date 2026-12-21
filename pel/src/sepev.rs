@@ -589,7 +589,7 @@ fn io() -> bool {
     with(|e| e.io).unwrap_or(false)
 }
 
-fn sys() -> bool {
+pub(super) fn sys() -> bool {
     with(|e| e.sys).unwrap_or(false)
 }
 
@@ -1613,6 +1613,25 @@ pub(super) fn progress() -> Option<String> {
     ))
 }
 
+fn silent_views(caller: &[String], calls: &[(String, Vec<String>)]) -> (String, String) {
+    let mut facts = String::new();
+    let mut rules = String::new();
+    for (event, effects) in calls {
+        for (i, k) in caller.iter().enumerate() {
+            if effects.iter().any(|t| crate::observation::kinds_differ(t, k) == Some(false)) {
+                continue;
+            }
+            let name = format!("empty{event}k{i}");
+            facts.push_str(&format!("once {{ have {name} \"kseq {k} {event} = SNil\" {{ apply sq_len_zero_nil; rewrite [kseq_len]; assumption }} }}; "));
+            rules.push_str(&format!(", maybe_{name}"));
+        }
+    }
+    if !rules.is_empty() {
+        rules.push_str(", sq_nil_cat, sq_cat_nil");
+    }
+    (facts, rules)
+}
+
 pub(super) fn witness() -> Option<String> {
     if !on() {
         return None;
@@ -1681,14 +1700,31 @@ pub(super) fn witness() -> Option<String> {
     let counts = format!(" | {{ intro; simp_all [{upd}, eapp_nil_left, elen_app, ecount_app, wlen_app, wcount_app{kv}, diff_cancel]; paths 300 [al_mod_lt] }} | {{ simp_all [{upd}, eapp_nil_left, elen_app, ecount_app, wlen_app, wcount_app{kv}, diff_cancel]; paths 300 [al_mod_lt] }}");
     let counts = format!("{counts} | {{ simp [{upd}, eapp_nil_left]; intro; akin }} | {{ intro; akin }}");
     let rules = crate::sepgen::join_rules();
+    let mut direct = String::new();
     let counts = match rules.is_empty() {
         true => counts,
         false => {
+            let (empty, erase) = if sys() {
+                with(|e| silent_views(&e.frame.known, &e.theirs)).unwrap_or_default()
+            } else {
+                Default::default()
+            };
             let views = if sys() { ", sview_def, zview_def, kseq_app, anyseq_app" } else { "" };
-            let parts = format!("elen_join, wlen_join, gread_app, gwrote_app{views}");
-            let join = format!("{parts}, {}", rules.join(", "));
+            let parts = format!("elen_join, wlen_join, gread_app, gwrote_app{views}{erase}");
+            let laws = rules.join(", ");
+            let join = format!("{parts}, {laws}");
             let lengths = format!("gwrote_len, gread_len, diff_cancel, diff_none{kv}");
-            let counts = format!("{counts} | {{ once {{ intro }}; simp_all [{parts}]; once {{ substs }}; apply_true [{}] >> {{ assumption | {{ simp_all [gread_len, gwrote_len, {upd}, eapp_nil_left, diff_cancel]; {{ assumption | paths 300 [] }} }} }} }}", rules.join(", "));
+            let derive = if empty.is_empty() { "" } else { "once { fwd }; " };
+            let apply = format!("once {{ intro }}; simp_all [{parts}]; {derive}once {{ substs }}; apply_true [{laws}]");
+            if !empty.is_empty() {
+                facts.push_str(&empty);
+                if with(|e| !e.frame.orders.is_empty()).unwrap_or(false) {
+                    let project = "sview_def, scount_def, kseq_len";
+                    direct.push_str(&format!("{{ simp [{upd}, {project}, kcount_app, klen_app, kpre_app, kcount_nil, klen_nil, kpre_nil]; once {{ intro }}; simp_all [{project}]; once {{ fwd }}; ifcases >> {{ arith | {{ relevant; auto }} }} }} | "));
+                }
+                direct.push_str(&format!("{{ simp [{upd}]; {apply} >> assumption }} | "));
+            }
+            let counts = format!("{counts} | {{ {apply} >> {{ assumption | {{ simp_all [gread_len, gwrote_len, {upd}, eapp_nil_left, diff_cancel]; {{ assumption | paths 300 [] }} }} }} }}");
             let counts = format!("{counts} | {{ simp_all [{join}]; once {{ simp [{upd}, eapp_nil_left, diff_cancel] }}; once {{ intro }}; once {{ simp_all [{lengths}] }}; {{ simp [] | {{ hfrw; simp [] }} | {{ paths 300 [] }} }} }}");
             format!(
                 "{counts} | {{ intro; simp_all [{upd}, eapp_nil_left, diff_cancel, {still}gread_app, gwrote_app{kv}, {r}]; {{ paths 300 [al_mod_lt] | {{ wordsr []; paths 300 [al_mod_lt] }} }} }} | {{ simp_all [{upd}, eapp_nil_left, diff_cancel, {still}gread_app, gwrote_app{kv}, {r}]; {{ paths 300 [al_mod_lt] | {{ wordsr []; paths 300 [al_mod_lt] }} }} }}",
@@ -1701,7 +1737,7 @@ pub(super) fn witness() -> Option<String> {
         true => format!(" | {{ intro; simp [{upd}, gwrote_split{ks}, gread_split, wlen_app, wlen_def, elen_app, elen_def, gread_len, gwrote_len{kv}, sq_at_cat, sq_len_cat, sq_at_sub, sq_len_sub]; {{ {{ paths 300 [] }} | {{ brief {{ auto }} }} | {{ ifs; {{ {{ focus [h]; relevant; auto }} | {{ brief {{ auto }} }} }} }} }} }} | {{ intro; simp_all [{upd}, diff_cancel, gwrote_split{ks}, gread_split, wlen_app, elen_app, gread_len, gwrote_len{kv}]; {{ paths 300 [] }} }} | {{ intro; simp_all [{upd}, eapp_nil_left, diff_cancel, gwrote_split{ks}, gread_split, wlen_app, elen_app, gread_len, gwrote_len{kv}, sq_at_cat, sq_len_cat, sq_at_sub, sq_len_sub]; {{ {{ paths 300 [] }} | {{ ifcases >> {{ paths 300 [] }} }} | {{ paths 1200 [] }} }} }}"),
     };
     Some(format!(
-        "{{ {facts}exists \"{w}\"; clauses \"loop\" >> {{ {{ simp [{rw}eapp_assoc, eapp_def] }} | {{ simp [{eq}, {only}_def]; conjs >> {{ assumption | {{ apply ro_io1; assumption }} | {{ apply io_sys; assumption }} | {{ apply ro_sys; assumption }} }} }} | {{ simp [ecount_app, ecount_def, {upd}]; {{ arith | {{ diffs; arith }} }} }} | {{ simp [elen_app, elen_def, gread_len, {upd}]; {{ arith | {{ diffs; arith }} }} }} | {observed}{wrote}assumption | {{ simp [{upd}]; {{ arith | {{ diffs; arith }} }} }} | {{ simp [UPDATE_def, kregs_def, clob_def]; intro; simp [gread_split, elen_app, elen_def, gread_len, sq_at_cat, sq_len_cat, sq_at_sub, sq_len_sub, sq_at_put_if, sq_len_put]; {{ paths 300 [] }} }} | {{ intro; simp [{upd}, gread_split, elen_app, elen_def, gread_len, sq_at_cat, sq_len_cat, sq_at_sub, sq_len_sub]; brief {{ auto }} }}{wsplit}{counts}{fa} }} }}",
+        "{{ {facts}exists \"{w}\"; clauses \"loop\" >> {{ {direct}{{ simp [{rw}eapp_assoc, eapp_def] }} | {{ simp [{eq}, {only}_def]; conjs >> {{ assumption | {{ apply ro_io1; assumption }} | {{ apply io_sys; assumption }} | {{ apply ro_sys; assumption }} }} }} | {{ simp [ecount_app, ecount_def, {upd}]; {{ arith | {{ diffs; arith }} }} }} | {{ simp [elen_app, elen_def, gread_len, {upd}]; {{ arith | {{ diffs; arith }} }} }} | {observed}{wrote}assumption | {{ simp [{upd}]; {{ arith | {{ diffs; arith }} }} }} | {{ simp [UPDATE_def, kregs_def, clob_def]; intro; simp [gread_split, elen_app, elen_def, gread_len, sq_at_cat, sq_len_cat, sq_at_sub, sq_len_sub, sq_at_put_if, sq_len_put]; {{ paths 300 [] }} }} | {{ intro; simp [{upd}, gread_split, elen_app, elen_def, gread_len, sq_at_cat, sq_len_cat, sq_at_sub, sq_len_sub]; brief {{ auto }} }}{wsplit}{counts}{fa} }} }}",
         fa = match frame_alt() { f if f.is_empty() => f, f => format!(" | {f}") }
     ))
 }
@@ -1715,6 +1751,20 @@ mod tests {
         let src = format!("pub fn examine(xPELRESPELHERE: usize) -> (answer: usize) {views} {{ return xPELRESPELHERE; }}");
         let Item::Fn(f) = crate::syntax::lits(&src).unwrap().pop().unwrap() else { panic!() };
         f
+    }
+
+    #[test]
+    fn stream_joins_require_a_proved_empty_projection() {
+        let views = vec!["51".into(), "52".into(), "67".into(), "68".into()];
+        let calls = vec![("e1".into(), vec!["51".into(), "ANY4".into()]), ("e2".into(), vec!["67".into(), "68".into()])];
+        let (facts, rules) = silent_views(&views, &calls);
+        assert_eq!(facts.matches("apply sq_len_zero_nil; rewrite [kseq_len]; assumption").count(), 3);
+        assert!(facts.contains("kseq 67 e1 = SNil"));
+        assert!(facts.contains("kseq 51 e2 = SNil"));
+        assert!(facts.contains("kseq 52 e2 = SNil"));
+        assert_eq!(rules, ", maybe_emptye1k2, maybe_emptye2k0, maybe_emptye2k1, sq_nil_cat, sq_cat_nil");
+        let same = [("e3".into(), vec!["ANY3".into(), "ANY4".into()])];
+        assert_eq!(silent_views(&views, &same), Default::default());
     }
 
     #[test]

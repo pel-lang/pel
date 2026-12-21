@@ -24,6 +24,7 @@ type test struct {
 	Links                                    map[string]string
 	Dirs                                     []string
 	Args                                     []string
+	Endpoints                                []string
 	ExtraCheck                               []bool
 	Failure, Terminal, Socket, Quota, Rounds bool
 	Full, ReadError, Rosetta, Profile        bool
@@ -225,6 +226,10 @@ func check(t test) {
 		cmd = exec.CommandContext(ctx, "/rosetta/rosetta", "/"+t.Binary)
 	}
 	cmd.Dir = "/tmp"
+	if len(t.Endpoints) > 0 {
+		checkEndpoints(cmd, t)
+		return
+	}
 	if t.Quota || t.Full || t.File != nil && t.File.Mode == "quota" {
 		dir, err := os.MkdirTemp("/tmp", "quota")
 		must(err)
@@ -424,11 +429,11 @@ func verifyPlan(data []byte, label string) {
 }
 
 type production struct {
-	Project, Policy, Receipt, Symbol string
-	Linked                           []string
-	Lock, Review                     []byte
-	Serve                            bool
-	Sample                           test
+	Project, Source, Policy, Receipt, Symbol string
+	Linked                                   []string
+	Lock, Review                             []byte
+	Serve                                    bool
+	Sample                                   test
 }
 
 const linuxTools = "/Linux Pel"
@@ -455,7 +460,11 @@ func produce(p production) {
 	must(err)
 	defer os.RemoveAll(dir)
 	project := dir + "/" + p.Project
-	must(os.CopyFS(project, os.DirFS(linuxTools+"/share/pel/examples/"+p.Project)))
+	inputs := p.Source
+	if inputs == "" {
+		inputs = linuxTools + "/share/pel/examples/" + p.Project
+	}
+	must(os.CopyFS(project, os.DirFS(inputs)))
 	must(os.WriteFile(project+"/approved.lock", p.Lock, 0600))
 	must(os.WriteFile(project+"/approved.text", p.Review, 0600))
 	start := time.Now()

@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import runpy
 import shutil
 import stat
 import subprocess
@@ -36,7 +37,7 @@ def tools(work):
     subprocess.run(["swiftc", "-o", boot, ROOT / "linux/boot.swift"], check=True)
     subprocess.run(["codesign", "--force", "--sign", "-", "--entitlements", entitlements, boot],
                    check=True, stderr=subprocess.PIPE)
-    subprocess.run(["go", "build", "-trimpath", "-o", init, ROOT / "linux/init.go"], check=True,
+    subprocess.run(["go", "build", "-trimpath", "-o", init, ROOT / "linux/init.go", ROOT / "linux/endpoints.go"], check=True,
                    env=dict(os.environ, GOOS="linux", GOARCH="arm64", CGO_ENABLED="0"))
     return boot, init
 
@@ -112,7 +113,18 @@ def build_plan(disk, files, plan, installation, builds, binaries):
         checks[image] = hashlib.sha256(expected).hexdigest()
         files[f"build-{i}.policy"] = policy.read_bytes()
         files[f"build-{i}.json"] = expected
-        requests.append(dict(Project=project, Serve=serve, Symbol=symbol, Linked=[x["path"] for x in receipt.get("linked", [])],
+        source = ""
+        root = disk / "Linux Pel/share/pel/examples" / project
+        if (root / "pel.app.json").is_file() and not symbol:
+            spec, inputs, _, _, _ = runpy.run_path(str(ROOT / "application.py"))["read_app"](root)
+            if spec["name"] != project or spec["entry"] != "main.pel":
+                raise ValueError("unexpected Linux application")
+            staged = disk / f"build-{i}.sources"
+            staged.mkdir()
+            for name, data in inputs.items():
+                (staged / name).write_bytes(data)
+            source = "/" + staged.name
+        requests.append(dict(Project=project, Source=source, Serve=serve, Symbol=symbol, Linked=[x["path"] for x in receipt.get("linked", [])],
                              Policy=f"/build-{i}.policy", Receipt=f"/build-{i}.json",
                              Lock=base64.b64encode(lock).decode(), Review=base64.b64encode(review).decode(), Sample=sample))
     files["builds.json"] = json.dumps(requests).encode()
@@ -191,7 +203,12 @@ def test(kernel, cases, receiver=None, runner=None, verifier=None, libraries=(),
                 source_file = f"input-{len(plan)}"
                 files[source_file], source = source, b""
             descriptor = None
-            if isinstance(terminal, dict):
+            endpoints = []
+            if isinstance(terminal, dict) and "endpoints" in terminal:
+                endpoints = terminal["endpoints"]
+                if not endpoints:
+                    raise ValueError("missing endpoints")
+            elif isinstance(terminal, dict):
                 before = terminal["before"]
                 descriptor = dict(Before=base64.b64encode(before or b"").decode(), Resume=before is None,
                                   After=base64.b64encode(terminal["after"]).decode(), Status=terminal["status"],
@@ -202,7 +219,7 @@ def test(kernel, cases, receiver=None, runner=None, verifier=None, libraries=(),
                              Handled=terminal == "handled-error", WouldBlock=terminal == "would-block",
                              WriteError=terminal == "write-error", Rosetta=terminal == "rosetta", Pipe=pipe,
                              Input=base64.b64encode(source).decode(), Output=base64.b64encode(expected or b"").decode(),
-                             Profile=terminal == "profile", File=descriptor, ErrCheck=errors is not None,
+                             Profile=terminal == "profile", File=descriptor, Endpoints=endpoints, ErrCheck=errors is not None,
                              Errors=base64.b64encode(errors or b"").decode(),
                              Named={k: base64.b64encode(v).decode() for k, v in named.items()},
                              Made={k: base64.b64encode(v).decode() for k, v in made.items()}, Args=args, Links=links, Dirs=dirs,

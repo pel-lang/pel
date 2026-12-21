@@ -63,6 +63,38 @@ printf 'hello\n' > "$work/a"
 The [execution model](../docs/executables.md#command-results) explains
 the limits of the file and exit guarantees.
 
+### Partial writes
+
+[writecursor](writecursor/main.pel) writes the argument block, including
+the program name and NUL terminators, to descriptor 3. It makes a second
+attempt after a positive short write. Status 0 means the entire block
+was sent. Build it with `pel build examples/writecursor`. On Linux ARM64,
+run `./writecursor.linux hello 3>args.bin` from the output directory.
+
+### One decoder, two commands
+
+[recordio](recordio/pel.lib.json) exports a [one-byte step](recordio/frame_step.pel)
+and provides the same [decoder](recordio/frame_chunk.pel) and proofs to
+two [command applications](../docs/delivery.md#commands-with-dependencies).
+Each record starts with a one-byte length from 1 to 64 and a selector
+(NUL or LF), followed by that many payload bytes.
+The reply is one byte counting occurrences of the selector in the payload.
+For example, `03 0a 41 0a 0a` gives `02`.
+
+[recordfile](recordfile/main.pel) takes one path and writes the replies
+to stdout. It reads 4096 bytes at a time. Status 0 means a complete file,
+1 an I/O error, 2 invalid arguments, 3 a malformed record and 4 a truncated
+final record. Earlier replies can reach stdout before an error.
+
+[recordpair](recordpair/rounds.pel) takes two connected streams on
+descriptors 3 and 4. They share a 4096-byte buffer and keep separate
+decoder states across reads.
+The loop alternates between active peers. A blocking peer can stall
+the loop. A transfer error, including `EAGAIN`, ends that stream.
+Status 0 requires both streams to reach EOF between records. The
+[contract](recordpair/main.pel) also bounds each reply stream on failure.
+The parent supplies the descriptors and handles `SIGPIPE`.
+
 ## Functions and libraries
 
 These examples show individual functions in their project context. A

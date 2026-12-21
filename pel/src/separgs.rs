@@ -266,22 +266,29 @@ pub(crate) fn word(v: Val, a: &[u64], regs: &[Val], st: &[crate::sepsub::St]) ->
     LIST.with(|l| {
         let l = l.borrow();
         for p in l.iter().filter(|p| p.kind == "Wmu" || p.kind == "Wro") {
-            let Some(d) = bl.add(&parse(&p.base), -1).as_num() else { continue };
+            let base = parse(&p.base);
+            let Some(d) = bl.add(&base, -1).as_num() else { continue };
             let k = d / 8 + i;
-            if d < 0 || d % 8 != 0 || parse(&p.len).as_num().is_none_or(|n| k >= n) || p.seq.starts_with("written") {
+            let count = parse(&p.len).as_num();
+            let in_piece = match count {
+                Some(n) => k < n,
+                None => d == 0 && p.regs.is_some(),
+            };
+            if d < 0 || d % 8 != 0 || k < 0 || !in_piece || p.seq.starts_with("written") {
                 continue;
             }
             let hit = st.iter().any(|x| {
-                x.base.text().is_some_and(|t| {
-                    parse(&t).add(&parse(&p.base), -1).as_num().is_some_and(|e| {
-                        let inside = e >= 0 && e < 8 * parse(&p.len).as_num().unwrap_or(0);
-                        match (x.idx.text().and_then(|j| parse(&j).as_num()), x.wide) {
-                            (Some(j), true) => inside && (e + 8 * j - 8 * k).abs() < 8,
-                            (Some(j), false) => (0..8).contains(&(e + j - 8 * k)),
-                            (None, _) => inside,
-                        }
-                    })
-                })
+                let Some(t) = x.base.text() else { return true };
+                let store = parse(&t);
+                let Some(e) = store.add(&base, -1).as_num() else {
+                    let frame = regs.get(31).and_then(Val::text).and_then(|sp| store.add(&parse(&sp), -1).as_num());
+                    return count.is_none() && frame.is_none();
+                };
+                match (x.idx.text().and_then(|j| parse(&j).as_num()), x.wide) {
+                    (Some(j), true) => (e + 8 * j - 8 * k).abs() < 8,
+                    (Some(j), false) => (0..8).contains(&(e + j - 8 * k)),
+                    (None, _) => count.is_none_or(|n| e < 8 * n),
+                }
             });
             if hit {
                 return Val::Unk;
@@ -290,4 +297,57 @@ pub(crate) fn word(v: Val, a: &[u64], regs: &[Val], st: &[crate::sepsub::St]) ->
         }
         Val::Unk
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sepgen::Pt;
+    use crate::sepsub::St;
+
+    fn load(p: &Pt, base: Val, index: Val, stores: &[St]) -> Option<String> {
+        let mut regs: Vec<_> = (0..32).map(Val::Orig).collect();
+        regs[6] = base;
+        regs[7] = index;
+        set_list(std::slice::from_ref(p));
+        let value = word(Val::Unk, &[8, 6, 7], &regs, stores);
+        set_list(&[]);
+        value.text()
+    }
+
+    fn input() -> Pt {
+        Pt { kind: "Wmu".into(), base: "r 3".into(), len: "r 4".into(), seq: "s_w".into(), regs: Some((3, 4)) }
+    }
+
+    #[test]
+    fn word_arguments_preserve_fixed_indices_across_spills() {
+        let spill = St { base: Val::T("r 31 + 48".into()), idx: Val::Num(0), val: Val::Unk, wide: true };
+        for kind in ["Wmu", "Wro"] {
+            let p = Pt { kind: kind.into(), ..input() };
+            assert_eq!(load(&p, Val::Orig(3), Val::Num(2), std::slice::from_ref(&spill)).as_deref(), Some("sq_at s_w 2"));
+            assert!(load(&p, Val::Orig(3), Val::Unk, &[]).is_none());
+            assert!(load(&p, Val::T("r 3 + 8".into()), Val::Num(1), &[]).is_none());
+        }
+    }
+
+    #[test]
+    fn word_arguments_invalidate_overlapping_and_ambiguous_stores() {
+        let read = |base, idx, wide| load(&input(), Val::Orig(3), Val::Num(2), &[St { base, idx, wide, val: Val::Unk }]);
+        assert!(read(Val::Orig(3), Val::Num(2), true).is_none());
+        assert!(read(Val::Orig(3), Val::Num(23), false).is_none());
+        assert!(read(Val::Orig(3), Val::Unk, true).is_none());
+        assert!(read(Val::Unk, Val::Num(0), true).is_none());
+        assert!(read(Val::T("r 3 + r 7".into()), Val::Num(0), true).is_none());
+        assert_eq!(read(Val::Orig(3), Val::Num(24), false).as_deref(), Some("sq_at s_w 2"));
+        assert_eq!(read(Val::Orig(3), Val::Num(1), true).as_deref(), Some("sq_at s_w 2"));
+    }
+
+    #[test]
+    fn word_arguments_keep_unknown_fragments_and_fixed_limits() {
+        let check = |p| load(&p, Val::Orig(3), Val::Num(2), &[]);
+        assert!(check(Pt { regs: None, ..input() }).is_none());
+        assert!(check(Pt { seq: "written".into(), ..input() }).is_none());
+        assert!(check(Pt { len: "2".into(), ..input() }).is_none());
+        assert_eq!(check(Pt { len: "3".into(), ..input() }).as_deref(), Some("sq_at s_w 2"));
+    }
 }

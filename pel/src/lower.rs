@@ -256,11 +256,15 @@ pub(crate) fn record_loop(own: String, measure: String, ret: Option<(usize, usiz
     GHOSTS.with(|l| l.borrow_mut().push(ghost));
 }
 
-pub(crate) fn viewed(e: &Expr, scope: &Scope) -> bool {
+fn uses_view(e: &Expr, declared: impl Fn(&str) -> bool) -> bool {
     !crate::value::walk(e, &mut |x| match &x.kind {
-        ExprKind::Var(v) => !scope.contains_key(&format!("#view:{}", v.split('.').next().unwrap_or(v))),
+        ExprKind::Var(v) => !declared(v.split('.').next().unwrap_or(v)),
         _ => true,
     })
+}
+
+pub(crate) fn viewed(e: &Expr, scope: &Scope) -> bool {
+    uses_view(e, |name| scope.contains_key(&format!("#view:{name}")))
 }
 
 pub(crate) fn views(scope: &Scope, target: &mut Scope) -> Res<()> {
@@ -2489,7 +2493,7 @@ pub(crate) fn lemma_calls(items: &mut [Item], lemmas: &[FnDef]) -> Res<()> {
         }
         Ok(guard)
     }
-    fn go(body: &mut [Stmt], lemmas: &[FnDef], name: &str, clauses: &[Expr], inputs: &[(String, Type)]) -> Res<()> {
+    fn go(body: &mut [Stmt], lemmas: &[FnDef], name: &str, clauses: &[Expr], inputs: &[(String, Type)], views: &[(String, u8, String)]) -> Res<()> {
         for s in body {
             let mut guard = None;
             if let StmtKind::Call(g, args) = &mut s.kind {
@@ -2504,13 +2508,13 @@ pub(crate) fn lemma_calls(items: &mut [Item], lemmas: &[FnDef]) -> Res<()> {
             }
             match &mut s.kind {
                 StmtKind::If(_, a, b) => {
-                    go(a, lemmas, name, clauses, inputs)?;
-                    go(b, lemmas, name, clauses, inputs)?;
+                    go(a, lemmas, name, clauses, inputs, views)?;
+                    go(b, lemmas, name, clauses, inputs, views)?;
                 }
-                StmtKind::While(_, _, _, b) => go(b, lemmas, name, clauses, inputs)?,
+                StmtKind::While(_, _, _, b) => go(b, lemmas, name, clauses, inputs, views)?,
                 StmtKind::Match(_, arms) => {
                     for (_, b) in arms {
-                        go(b, lemmas, name, clauses, inputs)?;
+                        go(b, lemmas, name, clauses, inputs, views)?;
                     }
                 }
                 StmtKind::Call(g, args) => {
@@ -2538,7 +2542,8 @@ pub(crate) fn lemma_calls(items: &mut [Item], lemmas: &[FnDef]) -> Res<()> {
                         let mut fact = fact;
                         let slices = d.params.iter().any(|(_, ty)| matches!(ty, Type::Slice(..)));
                         let plain: Vec<&Expr> = params.iter().zip(args.iter()).filter(|((_, ty), _)| !matches!(ty, Type::Slice(..))).map(|(_, a)| a).collect();
-                        if slices && !d.trusted && !plain.is_empty() && !crate::observation::mentions(&fact) {
+                        if slices && !d.trusted && !plain.is_empty() && !crate::observation::mentions(&fact)
+                            && !uses_view(&fact, |v| views.iter().any(|(x, _, _)| x == v)) {
                             let line = s.line;
                             for a in plain.iter().rev() {
                                 let same = Expr { line, kind: ExprKind::Bin("==", Box::new((*a).clone()), Box::new((*a).clone())) };
@@ -2576,7 +2581,7 @@ pub(crate) fn lemma_calls(items: &mut [Item], lemmas: &[FnDef]) -> Res<()> {
     for item in items {
         if let Item::Fn(f) = item {
             if let (false, Some(body)) = (f.ghost, &mut f.body) {
-                go(body, lemmas, &f.name, &f.ensures, &f.params)?;
+                go(body, lemmas, &f.name, &f.ensures, &f.params, &f.views)?;
             }
         }
     }
@@ -3177,6 +3182,26 @@ mod arm_tests {
         let Item::Fn(f) = &items[1] else { panic!() };
         let proof = lemma(f, "", &[&items])?;
         assert!(proof.contains("lemma_measure \"(sq_cat s_a s_b)\""), "{proof}");
+        Ok(())
+    }
+
+    #[test]
+    fn an_instantiated_lemma_uses_the_callers_named_stream() -> Res<()> {
+        let src = "proof fn bound(bytes: &[u8], n: nat) ensures bytes.len() <= n {}
+            pub fn send(f: usize, n: usize) -> (r: usize)
+                writes file f as output
+            {
+                bound(output, n);
+                return n;
+            }";
+        let mut items = crate::syntax::lits(src)?;
+        let Item::Fn(d) = &items.remove(0) else { panic!() };
+        lemma_calls(&mut items, std::slice::from_ref(d))?;
+        let Item::Fn(f) = &items[0] else { panic!() };
+        let StmtKind::Assert(fact) = &f.body.as_ref().unwrap()[0].kind else { panic!() };
+        assert!(matches!(fact.kind, ExprKind::Bin("<=", ..)));
+        assert!(uses_view(fact, |v| v == "output"));
+        assert!(!uses_view(fact, |v| v == "out"));
         Ok(())
     }
 

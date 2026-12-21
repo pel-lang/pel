@@ -85,6 +85,34 @@ fn tries(name: &str) -> String {
     format!("conjs >> {{ assumption | {{ simp [] }} | arith | {lemmas}{{ unhold; focus [h]; intro; cross [{defs}]; once {{ wordsr [] }}; close }} | {{ unhold; focus [h]; auto [{defs}] }} | {{ unhold; focus [h]; auto [sq_at_put_if, sq_len_put, {defs}] }}{akin} }}")
 }
 
+fn local_views(text: String, pieces: &[super::Pt]) -> String {
+    let mut out = String::new();
+    let mut after = 0;
+    for (start, head) in text.match_indices("(sq_of ") {
+        let Some((n, rest)) = text[start + head.len()..].split_once(' ') else { continue };
+        let Some(rest) = rest.strip_prefix("(sq_at (pseq (pnth xs ") else { continue };
+        let Some((index, rest)) = rest.split_once("))))") else { continue };
+        let (Ok(n), Ok(i)) = (n.parse::<usize>(), index.parse::<usize>()) else { continue };
+        let Some(p) = i.checked_sub(1).and_then(|k| pieces.get(k)) else { continue };
+        if p.regs.is_some() || p.kind != "Mu" {
+            continue;
+        }
+        let Ok(capacity) = p.len.parse::<usize>() else { continue };
+        if n > capacity {
+            continue;
+        }
+        out.push_str(&text[after..start]);
+        let seq = format!("(pseq (pnth xs {i}))");
+        out += &if n == capacity { seq } else { format!("(sq_sub {seq} 0 {n})") };
+        after = text.len() - rest.len();
+    }
+    if after == 0 {
+        return text;
+    }
+    out.push_str(&text[after..]);
+    out
+}
+
 pub(super) fn wire(out: &Path, name: &str, printed: &str, text: &str, s: &Shape, cx: Option<&Ctx>) -> String {
     let text = unwrap(text);
     let text = text.as_str();
@@ -128,7 +156,10 @@ pub(super) fn wire(out: &Path, name: &str, printed: &str, text: &str, s: &Shape,
             'l' => s.pieces.iter().find(|p| p.base == n).map(|p| format!("sq_len {}", p.seq)),
             _ => mem(n, *pc),
         });
-        let mut t = t;
+        let mut t = match cx {
+            Some(cx) => local_views(t, &cx.fl.start),
+            None => t,
+        };
         for p in s.pieces.iter().filter(|p| p.mutable) {
             let head = format!("(sq_of (sq_len {}) (sq_at (pseq (pnth xs ", p.seq);
             while let Some(k) = t.find(&head) {
@@ -166,7 +197,11 @@ pub(super) fn wire(out: &Path, name: &str, printed: &str, text: &str, s: &Shape,
     if alts.is_empty() {
         return text.to_string();
     }
-    let each = "conjs >> { assumption | hfrw | arith | { hfrw; arith } }";
+    let each = if logged && super::sepev::sys() {
+        "conjs >> { assumption | hfrw | arith | { hfrw; arith } | { rewrite [sview_def, scount_def, kseq_len, sq_len_sub, diff_none]; { assumption | arith | { intro; intro; simp_all [sq_at_sub, sq_len_sub, diff_none]; { akin | auto } } } } }"
+    } else {
+        "conjs >> { assumption | hfrw | arith | { hfrw; arith } }"
+    };
     let ens = format!("rewrite [pel_{name}_ensures_def]; conjs >> {{ assumption | hfrw | arith | {{ hfrw; arith }} | {{ {each} }} }}");
     let alt = format!("hfrw | {{ {} }} | {{ {each} }} | {{ left; {each} }} | {{ right; {each} }} | {{ right; {ens} }} | {{ left; {ens} }} | ", alts.join(" | "));
     let mut body = text.to_string();
@@ -452,6 +487,23 @@ pub(super) fn path_facts(code: &[(String, Vec<u64>)], head: usize, heads: &[usiz
 
 #[cfg(test)]
 mod tests {
+    use crate::sepgen::Pt;
+
+    #[test]
+    fn local_byte_slices_keep_their_logical_size() {
+        let local = Pt { kind: "Mu".into(), base: "sp".into(), len: "8".into(), seq: "tmp".into(), regs: None };
+        let arg = Pt { regs: Some((1, 2)), ..local.clone() };
+        let word = Pt { kind: "Wmu".into(), ..local.clone() };
+        let pieces = [arg, local, word];
+        let view = |n: &str, i| format!("(sq_of {n} (sq_at (pseq (pnth xs {i}))))");
+        let text = format!("{} = {} /\\ {}", view("3", 2), view("8", 2), view("0", 2));
+        assert_eq!(super::local_views(text, &pieces),
+            "(sq_sub (pseq (pnth xs 2)) 0 3) = (pseq (pnth xs 2)) /\\ (sq_sub (pseq (pnth xs 2)) 0 0)");
+        for unchanged in [view("3", 0), view("3", 1), view("9", 2), view("n", 2), view("3", 3), view("3", 4)] {
+            assert_eq!(super::local_views(unchanged.clone(), &pieces), unchanged);
+        }
+    }
+
     #[test]
     fn an_alternative_goes_last_in_each_block() {
         let body = "a { apply_some cq >> { x | { y; fits \"{ p | q }\" } } } b { apply_some cq >> { z } }";

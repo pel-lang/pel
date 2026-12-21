@@ -2,6 +2,7 @@ import hashlib
 import json
 from pathlib import Path
 import runpy
+import shutil
 import tempfile
 import unittest
 
@@ -123,10 +124,9 @@ class Streams(unittest.TestCase):
             builds[image] = original
 
 
-class Commands(unittest.TestCase):
-    def setUp(self):
-        samples = CHECK["SAMPLES"]
-        labels = [row[0] for row in CHECK["utility_cases"](None, None, None, None)]
+class CommandRun(unittest.TestCase):
+    def fixture(self, phase, samples, cases):
+        labels = [row[0] for row in cases]
         receipts = {}
         artifacts = {}
         self.tools = {tool: digest(tool) for tool in ("pel", "pel-prover", "pel-check", "pel-verify")}
@@ -144,12 +144,113 @@ class Commands(unittest.TestCase):
         logs.append(f"PEL LINUX PRODUCERS {len(builds)}")
         totals = "30 traces, 300 inferences, 4096 bytes"
         replay = f"checked: {totals} by check.go; {totals} by check.py; unchecked: 0"
-        self.data = dict(receipts=receipts, executions=len(labels), independent=replay, shared_proofs=[0, 4, 4, 4],
+        self.data = dict(receipts=receipts, executions=len(labels), independent=replay, shared_proofs=[0] + [4] * (len(samples) - 1),
                          artifacts=artifacts, tools=dict(self.tools), model_archive=digest("model"),
-                         resources=sorted(CHECK["RESOURCES"]), translations={n: 1 for n in samples},
-                         delivery="missing unrelated status-absent status-unrelated header argv start body target model contract program_traces program_status".split())
-        self.system = dict(linux=labels, utilities=self.data, linux_builds=builds, linux_services=list(receipts.values()))
+                         translations={n: 1 for n in samples})
+        self.system = dict(linux=labels, linux_builds=builds, linux_services=list(receipts.values()))
+        self.system[phase] = self.data
         self.logs = "\n".join(logs)
+
+
+class Endpoints(CommandRun):
+    def test_a_library_edit_changes_both_applications_without_a_version_bump(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            projects = Path(tmp)
+            apps = ("recordpair", "recordfile")
+            for name in (*apps, "recordio"):
+                shutil.copytree(ROOT / "examples" / name, projects / name, ignore=shutil.ignore_patterns("build"))
+            read = CHECK["application_inputs"]
+            original = {name: read(projects / name) for name in apps}
+            path = projects / "recordio/records.peli"
+            path.write_bytes(path.read_bytes() + b"\n")
+            for name in apps:
+                before, after = original[name], read(projects / name)
+                self.assertEqual(after[2], before[2])
+                self.assertEqual(after[4]["recordio"]["version"], before[4]["recordio"]["version"])
+                self.assertNotEqual(after[4]["recordio"]["sha256"], before[4]["recordio"]["sha256"])
+                self.assertEqual({k for k in after[1] if after[1][k] != before[1][k]}, {"records.peli"})
+
+    def setUp(self):
+        self.cases = CHECK["endpoint_cases"](None, None, None)
+        self.fixture("endpoints", CHECK["ENDPOINTS"], self.cases)
+        self.logs += "\n" + "\n".join(CHECK["endpoint_log"](self.cases, True))
+        self.data.update(relaxed=dict(elf=digest("writecursor"), policy=digest("relaxed")), refused=list(CHECK["REFUSALS"]))
+        self.data.update(library=digest("recordio"), linked=[digest("host"), digest("guest")], applications={})
+        self.system["linux"].append("recordio-client")
+        self.system["linux_receivers"] = [dict(name="recordio", phase="endpoints", policy_sha256=self.data["library"],
+                                              exports=1, linked=2, images=self.data["linked"].copy())]
+        for name in ("recordpair", "recordfile"):
+            _, _, manifest, _, packages = CHECK["application_inputs"](ROOT / "examples" / name)
+            self.data["applications"][name] = dict(manifest=manifest, packages=packages,
+                                                   elf=digest(name), policy=digest(name + ".policy"))
+        errors = {k: v[-1] for k, v in CHECK["REFUSALS"].items()}
+        errors["relaxed policy"] = "contract differs from policy"
+        self.system["commands"] = [dict(name="refuse " + k, status=1, rejection=v, phase="endpoints") for k, v in errors.items()]
+
+    def check(self):
+        return CHECK["release_endpoints"](self.system, self.logs, ROOT, self.tools)
+
+    def test_both_clients_and_producer_replays(self):
+        self.assertEqual(self.check(), 34)
+        self.assertEqual(self.logs.count("PEL ENDPOINTS records-both 0"), 2)
+        self.assertEqual(self.logs.count("PEL ENDPOINTS cursor-complete 0"), 2)
+        for label in ["cursor-short", "records-right-shutdown", "dialog-left-invalid"]:
+            self.assertIn("PEL ENDPOINTS " + label + " 1", self.logs)
+        phase = next(row for row in self.cases if row[0] == "dialog-left-complete")
+        second, a, b = phase[4][2]
+        self.assertEqual((len(phase[2]), len(second[0])), (4096, 4096))
+        self.assertEqual((len(phase[3]), len(second[1])), (63, 62))
+        self.assertNotEqual(a[1], b[1])
+
+    def test_package_and_linked_programs_are_required(self):
+        self.system["linux_receivers"][0]["linked"] = 1
+        with self.assertRaisesRegex(ValueError, "linked record library"):
+            self.check()
+        self.system["linux_receivers"][0]["linked"] = 2
+        self.data["applications"]["recordfile"]["packages"]["recordio"]["sha256"] = digest("stale")
+        with self.assertRaisesRegex(ValueError, "different command application"):
+            self.check()
+
+    def test_changed_or_duplicated_linked_image(self):
+        receiver = self.system["linux_receivers"][0]
+        receiver["images"][1] = digest("different")
+        with self.assertRaisesRegex(ValueError, "linked record library"):
+            self.check()
+        receiver["images"][1] = self.data["linked"][1] = self.data["linked"][0]
+        with self.assertRaisesRegex(ValueError, "linked record library"):
+            self.check()
+
+    def test_missing_rebuild_or_different_status(self):
+        before = self.logs
+        for old, new in [("records-both 0", ""), ("cursor-short 1", "cursor-short 0")]:
+            self.logs = before.replace(old, new, 1)
+            with self.assertRaisesRegex(ValueError, "endpoint log"):
+                self.check()
+
+    def test_must_change_only_the_contract(self):
+        for key, value in [("elf", digest("other")), ("policy", digest("writecursor.policy"))]:
+            original = self.data["relaxed"][key]
+            self.data["relaxed"][key] = value
+            with self.assertRaisesRegex(ValueError, "alternate contract"):
+                self.check()
+            self.data["relaxed"][key] = original
+
+    def test_cannot_count_a_timeout_or_a_different_error(self):
+        item = self.system["commands"][0]
+        for key, value in [("status", 124), ("rejection", "unknown function"), ("phase", "utilities")]:
+            original = item[key]
+            item[key] = value
+            with self.assertRaisesRegex(ValueError, "endpoint refusals"):
+                self.check()
+            item[key] = original
+
+
+class Commands(CommandRun):
+    def setUp(self):
+        self.fixture("utilities", CHECK["SAMPLES"], CHECK["utility_cases"](None, None, None, None))
+        self.data["resources"] = sorted(CHECK["RESOURCES"])
+        self.data["delivery"] = ("missing unrelated status-absent status-unrelated header argv start body target "
+                                 "model contract program_traces program_status").split()
 
     def check(self):
         return CHECK["release_utilities"](self.system, self.logs, ROOT, self.tools)

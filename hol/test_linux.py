@@ -1,8 +1,10 @@
 import ctypes
 import errno
+import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import stat
 import tempfile
 import unittest
@@ -13,6 +15,31 @@ LINUX = runpy.run_path(str(Path(__file__).with_name("linux.py")))
 
 
 class GuestInputs(unittest.TestCase):
+    def test_application_uses_the_installed_dependencies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            kit = root / "kit"
+            examples = kit / "share/pel/examples"
+            for name in ("recordpair", "recordio"):
+                shutil.copytree(Path(__file__).resolve().parents[1] / "examples" / name, examples / name,
+                                ignore=shutil.ignore_patterns("build"))
+            fixture = examples / "recordio/records.peli"
+            fixture.write_bytes(fixture.read_bytes() + b"\n")
+            files = {}
+            sample = dict(Name="paired", File=None)
+            policy = root / "policy"
+            policy.write_bytes(b"retained")
+            build = "recordpair", False, policy, {}, b"lock", b"review", "paired"
+            disk = root / "guest"
+            LINUX["build_plan"](disk, files, [sample], kit, [build], {})
+            plan, = json.loads(files["builds.json"])
+            project = disk / plan["Source"].lstrip("/")
+            self.assertEqual((project / "records.peli").read_bytes(), fixture.read_bytes())
+            self.assertEqual((project / "main.pel").read_bytes(), (examples / "recordpair/main.pel").read_bytes())
+            self.assertFalse((project / "build").exists())
+            self.assertFalse((examples / "recordpair/records.peli").exists())
+            self.assertEqual(files["build-0.policy"], policy.read_bytes())
+
     def test_independent_kits_keep_bytes_and_modes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

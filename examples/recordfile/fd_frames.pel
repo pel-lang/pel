@@ -1,0 +1,56 @@
+pub fn fd_frames(f: usize, buf: &mut [u8], state: &mut [u8]) -> (r: usize)
+    requires f != 0, buf.len() >= 1, buf.len() <= 1048576, state.len() == 3
+    ensures r == 0 || r == 1 || r == 3 || r == 4,
+        frame_valid(state),
+        r == 0 ==> state[0] == 0,
+        r == 4 ==> state[0] != 0,
+        r == 0 || r == 4 ==> src.count() > 0,
+        r == 0 || r == 4 ==> src.before(src) == src.len(),
+        r == 0 || r == 4 ==> state == frame_after(frame_initial(), src, src.len()),
+        r == 0 || r == 4 ==> write == frame_replies(frame_initial(), src, src.len()),
+        frame_safe(frame_initial(), src, write),
+        r == 0 || r == 4 ==> frame_delivered(frame_initial(), src, write),
+        r == 3 ==> frame_stopped(frame_initial(), src, write),
+        write.len() <= src.len(),
+        forall j in 0..write.len(): write[j] <= 64
+    free r
+    free buf[0..]
+    free state[0..]
+    reads file f as src
+    writes
+    may not return
+{
+    state[0] = 0;
+    state[1] = 0;
+    state[2] = 0;
+    frame_start(state);
+    frame_empty(state, src, write);
+    frame_blank(src, write, state);
+    let mut st: usize = 1;
+    while true
+        invariant buf.len() >= 1, buf.len() <= 1048576, frame_valid(state),
+            st == 0 || st == 1 || st == 3 || st == 4,
+            st == 0 ==> state[0] == 0,
+            st == 4 ==> state[0] != 0,
+            st == 0 || st == 4 ==> src.count() > 0,
+            st == 0 || st == 4 ==> src.before(src) == src.len(),
+            st == 0 || st == 4 ==> state == frame_after(frame_initial(), src, src.len()),
+            st == 0 || st == 4 ==> write == frame_replies(frame_initial(), src, src.len()),
+            frame_safe(frame_initial(), src, write),
+            st == 0 || st == 4 ==> frame_delivered(frame_initial(), src, write),
+            st == 3 ==> frame_stopped(frame_initial(), src, write),
+            write.len() <= src.len(),
+            forall j in 0..write.len(): write[j] <= 64
+        invariant unless break st == 1,
+            frame_delivered(frame_initial(), src, write),
+            state == frame_after(frame_initial(), src, src.len()),
+            write == frame_replies(frame_initial(), src, src.len())
+    {
+        let result = frame_pump(f, buf, state);
+        if result != 2 {
+            st = result;
+            break;
+        }
+    }
+    return st;
+}

@@ -1,0 +1,25 @@
+pub fn main(out: &mut [u8], args: &[u8]) -> (r: usize)
+    requires out.len() == 1048576, args.len() <= 1048576
+    ensures sent.count() <= 2, sent.len() <= args.len(),
+        forall i in 0..sent.len(): sent[i] == args[i],
+        args.len() == 0 ==> sent.count() == 0,
+        r == if sent.len() == args.len() { 0 } else { 1048577 },
+        read.count() == 0, write.count() == 0,
+        forall i in 0..out.len(): out[i] == old(out)[i]
+    writes file 3 as sent
+{
+    if args.len() == 0 {
+        return 0;
+    }
+    let mut range: [u64; 2];
+    range[0] = 0;
+    range[1] = args.len() as u64;
+    let n = flush(3, args, range);
+    if range[0] != 0 && range[0] < range[1] {
+        let more = flush(3, args, range);
+    }
+    if range[0] == range[1] {
+        return 0;
+    }
+    return 1048577;
+}

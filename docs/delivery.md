@@ -158,6 +158,43 @@ verified image using a separately retained policy. Read the
 [exit rules](executables.md#command-results) before
 [running the commands](../examples/README.md#linux-arm64-commands).
 
+## Commands with dependencies
+
+Keep [recordio](../examples/recordio) next to the command directory.
+From the repository root, choose `recordfile` or `recordpair`.
+
+```sh
+name=recordfile
+work="$(mktemp -d)"
+pel policy --app "examples/$name" -o "$work/policies" --json
+cat "$work/policies/$name.json"
+```
+
+The application builder stages the selected sources and records the
+contracts of all functions. Review the source and package versions,
+the `free` clauses in the JSON report and the command policy before
+retaining it. A command can leave scratch bytes unspecified. Its
+postconditions can also permit several return values for one input.
+For example, [recordfile](../examples/recordfile/main.pel) constrains
+the output prefix and possible errors. [recordpair](../examples/recordpair/main.pel)
+fixes the status from the two input histories on return.
+
+Build against the retained policy directory. A receiver can check the
+bundle and the exact executable with a separate copy of that policy.
+
+```sh
+pel build --app "examples/$name" --policies "$work/policies" -o "$work/product"
+pel-verify "$work/product/$name.pack" --policy "$work/policies/$name.json" \
+  --elf "$work/product/linux-arm64/$name" --json
+```
+
+For `recordfile`, try the following on Linux ARM64. The reply is `02`.
+
+```sh
+printf '\003\012A\012\012' > "$work/one"
+"$work/product/linux-arm64/recordfile" "$work/one" | od -An -tx1
+```
+
 ## Stream policy compatibility
 
 The 140-byte startup for `target = "stream"` requires policy

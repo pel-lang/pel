@@ -1,0 +1,13 @@
+spec fn frame_initial() -> [u8] {
+    [].push(0).push(0).push(0)
+}
+
+proof fn frame_start(s: &[u8])
+    requires s.len() == 3, s[0] == 0, s[1] == 0, s[2] == 0
+    ensures s == frame_initial(), frame_valid(s)
+{
+    frame_initial();
+    assert frame_initial().len() == 3;
+    assert forall j in 0..3: s[j] == frame_initial()[j];
+    frame_valid(s);
+}

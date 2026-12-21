@@ -30,6 +30,13 @@ The [views library](../examples/views/pel.lib.json) depends on the
 directories next to each other when copying the example. The
 [storage guide](storage.md) explains how to build and verify the library.
 
+A library can also supply source files to a command. The manifests for
+[recordfile](../examples/recordfile/pel.app.json) and
+[recordpair](../examples/recordpair/pel.app.json) select the same version
+of [recordio](../examples/recordio/pel.lib.json). Each command proves its
+own machine code with the selected definitions. Use
+[`pel build --app`](delivery.md#commands-with-dependencies) for these projects.
+
 ## Inputs and results
 
 A parameter of type `&[u8]` is a read-only byte slice. A parameter of type

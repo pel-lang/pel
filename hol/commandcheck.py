@@ -2,6 +2,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import runpy
 import sys
 
 
@@ -9,6 +10,7 @@ TARGET = "pel-linux-arm64-command-1"
 CLAIMS = {"argv_installed", "argv_sized", "head_made", "head_sized", "linux_made", "linux_sized",
           "program_contract", "program_sized", "program_status", "program_traces", "start_installed", "start_sized"}
 SAMPLES = {"filecmp": "filecmp-equal", "filecopy": "filecopy-small", "bytecount": "bytecount-sum", "echoarg": "echoarg-first"}
+ENDPOINTS = {"writecursor": "cursor-complete", "recordpair": "records-both", "recordfile": "recordfile-complete"}
 RESOURCES = {"delayed", "observed", "reused", "aliased", "unchecked", "reversed", "unbounded"}
 
 
@@ -236,10 +238,38 @@ def digest(path):
 
 
 def sources(project):
+    if (project / "pel.app.json").is_file():
+        _, files, _, _, _ = application_inputs(project)
+        return {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
     return {p.name: digest(p) for p in sorted(project.iterdir()) if p.suffix in {".pel", ".peli", ".thy", ".toml"}}
 
 
-def utilities(s):
+def application_inputs(project):
+    return runpy.run_path(str(Path(__file__).with_name("application.py")))["read_app"](project)
+
+
+def assemble_command(s, name):
+    project = s.example(name, "source_" + name)
+    policies = s.work / (name + "-policies")
+    product = s.work / (name + "-product")
+    options = ["--app", project, "--jobs", s.env["PEL_JOBS"], "--json"]
+    draft = json.loads(s.run(s.pel, "policy", *options, "-o", policies))
+    built = json.loads(s.run(s.pel, "build", *options, "--policies", policies, "-o", product))
+    spec, files, manifest, _, packages = application_inputs(project)
+    require(spec["target"] == built["target"] == "command" and built["verified"]
+            and draft["manifest_sha256"] == built["manifest_sha256"] == manifest
+            and draft["packages"] == built["packages"] == packages and draft["sources"] == built["sources"] == sources(project)
+            and draft["lock_sha256"] == built["lock_sha256"] and draft["free"] == built["free"]
+            and draft["policy_sha256"] == built["policy_sha256"] == digest(policies / (name + ".json")),
+            "application inputs or policy changed for " + name)
+    flat = s.work / name
+    flat.mkdir()
+    for filename, data in files.items():
+        (flat / filename).write_bytes(data)
+    return built
+
+
+def commands(s, samples, tests, mismatch):
     model = None
     images = {}
     receipts = {}
@@ -248,7 +278,7 @@ def utilities(s):
     pairs = []
     bundles = {}
     artifacts = {}
-    for name, sample in SAMPLES.items():
+    for name, sample in samples.items():
         exe, bundle, policy, model, result = executable_delivery(s, name, False, shared=model, command=sample)
         project = s.example(name)
         spec = json.loads(policy.read_bytes())
@@ -271,22 +301,179 @@ def utilities(s):
         shared = group[i]["shared_model_proofs"]
         require((shared > 0 if i else shared == 0) and group[i] == dict(receipt, shared_model_proofs=shared),
                 "different command receipt with shared model")
-    s.run(s.verifier, bundles["filecopy"], "--model", model, "--policy", policies["filecmp"],
-          reject="contract differs from policy", env={"PATH": "/no-tools"})
+    first, second = list(samples)[:2]
+    s.run(s.verifier, bundles[second], "--model", model, "--policy", policies[first],
+          reject=mismatch, env={"PATH": "/no-tools"})
+    result = command_replay(s, [s.example(n) for n in samples])
+    cases = tests(*(images[name] for name in samples))
+    s.guests.extend(cases)
+    tools = {name: digest(s.bin / name) for name in ("pel", "pel-prover", "pel-check", "pel-verify")}
+    data = dict(receipts=receipts, executions=len(cases), independent=result, translations=contracts,
+                shared_proofs=[x["shared_model_proofs"] for x in group],
+                tools=tools, artifacts=artifacts, model_archive=digest(model))
+    return data, images, policies, bundles, model
+
+
+def utilities(s):
+    data, images, policies, bundles, model = commands(s, SAMPLES, utility_cases, "contract differs from policy")
     first = s.example("filecmp")
     standalone = s.work / "standalone.pack"
     s.run(s.pel, "pack", first, "-o", standalone)
     check = s.run(s.verifier, standalone, "--policy", policies["filecmp"], "--elf", images["filecmp"],
                   "--json", env={"PATH": "/no-tools"})
-    require(json.loads(check) == receipts["filecmp"], "different standalone command receipt")
-    entries = entry_checks(s, first, bundles["filecmp"], policies["filecmp"], model, command_target=True)
-    result = command_replay(s, [s.example(n) for n in SAMPLES])
-    cases = utility_cases(images["filecmp"], images["filecopy"], images["bytecount"], images["echoarg"])
-    s.guests.extend(cases)
-    tools = {name: digest(s.bin / name) for name in ("pel", "pel-prover", "pel-check", "pel-verify")}
-    return dict(receipts=receipts, executions=len(cases), independent=result, translations=contracts, resources=descriptor_checks(s),
-                delivery=entries, shared_proofs=[x["shared_model_proofs"] for x in group],
-                tools=tools, artifacts=artifacts, model_archive=digest(model))
+    require(json.loads(check) == data["receipts"]["filecmp"], "different standalone command receipt")
+    data["delivery"] = entry_checks(s, first, bundles["filecmp"], policies["filecmp"], model, command_target=True)
+    data["resources"] = descriptor_checks(s)
+    return data
+
+
+def endpoint_cases(writecursor, recordpair, recordfile):
+    cases = []
+
+    def row(label, image, modes, status, exchanges, args=()):
+        setup = ("args", {"endpoints": modes}, args)
+        if status:
+            setup = ("status", setup, status)
+        (request, reply), *rest = exchanges
+        cases.append((label, image, request, reply, ("files", setup, rest)))
+
+    for mode in ("complete", "short", "blocked", "disconnected", "closed"):
+        row("cursor-" + mode, writecursor, [mode], int(mode != "complete"), [(b"", b"")], ["alpha", "", "omega"])
+
+    a = (b"\x03\nA\n\n", b"\x02")
+    b = (b"\x01\0x\x02\0\0y", b"\x00\x01")
+    empty = (b"", b"")
+    row("records-both", recordpair, ["eof", "eof"], 0, [a, b])
+    row("records-empty", recordpair, ["eof", "eof"], 0, [empty, empty])
+    for name, mode, data in [
+        ("idle", "idle", empty), ("blocked", "blocked", (a[0], b"")), ("shutdown", "shutdown", (a[0], b"")),
+        ("truncated", "eof", (a[0][:-1], b"")), ("selector", "eof", (b"\x01\x01x", b"")),
+        ("zero", "eof", (b"\0", b"")), ("large", "eof", (a[0] + b"\x41", a[1])),
+    ]:
+        row("records-left-" + name, recordpair, [mode, "eof"], 1, [data, b])
+        row("records-right-" + name, recordpair, ["eof", mode], 1, [b, data])
+
+    full = b"\x40\n" + b"\n" * 64
+    left = (full * 62 + b"\x01\n\n\x03", b"\x40" * 62 + b"\x01")
+    right = (full * 62 + b"\x40\0\0x", b"\x40" * 62)
+    right_end = (b"\0" * 62 + b"\x01\0x", b"\x3f\0")
+    for name, code, left_end in [
+        ("complete", 0, (b"\n\nA\n\x01\nx", b"\x02\0")),
+        ("truncated", 1, (b"\n\nA\n\x01\n", b"\x02")),
+        ("invalid", 1, (b"\x09", b"")),
+    ]:
+        row("dialog-left-" + name, recordpair, ["dialog"] * 2, code, [left, right, left_end, right_end])
+        row("dialog-right-" + name, recordpair, ["dialog"] * 2, code, [right, left, right_end, left_end])
+    for name, args, content, status, answer in [
+        ("complete", ["in"], a[0] + b[0], 0, a[1] + b[1]),
+        ("empty", ["in"], b"", 0, b""),
+        ("crossing", ["in"], left[0] + b"\n\nA\n", 0, left[1] + b"\x02"),
+        ("truncated", ["in"], left[0] + b"\n\n", 4, left[1]),
+        ("invalid", ["in"], a[0] + b"\x03\x09", 3, a[1]),
+        ("missing", ["absent"], b"", 1, b""),
+        ("usage", [], b"", 2, b""),
+    ]:
+        files = {"in": content}
+        mode = ("args", ("made", ("named", False, files), files), args)
+        mode = ("stderr", mode, b"")
+        if status:
+            mode = ("status", mode, status)
+            answer = ("fails", answer)
+        cases.append(("recordfile-" + name, recordfile, b"", answer, mode))
+    return cases
+
+
+REFUSALS = {
+    "skip": ("writecursor", "flush", "(lo + n) as u64", "hi as u64", "ensures clause 6"),
+    "duplicate": ("writecursor", "flush", "&buf[lo..hi]", "&buf[0..hi]", "ensures clause 5"),
+    "index": ("writecursor", "flush", "let hi = range[1]", "let hi = range[2]", "could not show: 2 < range.len()"),
+    "descriptor": ("recordpair", "rounds", "frame_pump(4, buf, b)", "frame_pump(3, buf, b)", "part 5 of what the loop keeps"),
+    "state": ("recordpair", "rounds", "frame_pump(4, buf, b)", "frame_pump(4, buf, a)", "part 6 of what the loop keeps"),
+    "failure": ("recordpair", "main", "if status == 0 {\n        return 0;", "if status == 0 {\n        return 1048577;",
+                "ensures clause 14"),
+}
+
+
+def library_edits(s):
+    project = s.example("recordio", "editing")
+    for env in ({"PEL_APPROVED": "1"}, {"PEL_EDIT_SCOPE": "all"}):
+        s.run(s.pel, "edit", project, "frame_step", env=env, reject="has no main.pel")
+    s.run(s.pel, "build", project, reject="has no main.pel")
+    s.run(s.pel, "edit", project, "main", reject="has no main.pel")
+    disk = s.run(s.pel, "edit", project, "frame_step")
+    protocol = runpy.run_path(str(s.share / "benchmarks/editloop/snapshot.py"))
+    files = {p.name: p.read_bytes() for p in project.iterdir() if p.suffix in (".pel", ".peli") or p.name == "pel.toml"}
+    tree = protocol["root"](files)
+    name = "frame_step.pel"
+    broken = files[name].replace(b"return 66;", b"return 65;")
+    requests, inputs = [], []
+    for changes in ({}, {name: broken}, {name: files[name]}):
+        tree, line = protocol["request"](tree, "frame_step", changes)
+        inputs.append(protocol["identity"](tree))
+        requests.append(line)
+    snapshot = s.run(s.pel, "edit", project, "--snapshot", source=b"".join(requests))
+
+    def events(output):
+        return [json.loads(line.split(b"\t", 1)[1]) for line in output.splitlines() if line.startswith(b"pel-edit\t")]
+
+    first, checked = events(disk)
+    before, ok, refusal, after, restored = events(snapshot)
+    for pending, done in ((first, checked), (before, ok), (after, restored)):
+        require(pending["stage"] == "generated" and done["stage"] == "checked" and done["checker"]["OK"] is True
+                and pending["linked"] is done["linked"] is False and pending["inputs"] == done["inputs"]
+                and pending["proof_sha256"] == done["checker"]["Proof"] and done["checker"]["Name"] == "frame_step",
+                "missing local proof of library function")
+    require([e["inputs"] for e in (ok, refusal, restored)] == inputs and inputs[0] == inputs[2] != inputs[1]
+            and refusal["stage"] == "rejected" and "the ensures of frame_step" in refusal["error"]
+            and all(e["applied"] for e in (ok, refusal, restored)), "stale library edit result")
+
+
+def endpoints(s):
+    library_edits(s)
+    _, kit, policy, _ = s.component("recordio", "recordio")
+    hosts = s.link(s.share / "hol/clients/recordio.c", kit, "recordio", "recordio-client")
+    library = s.verify(kit, policy, hosts)
+    apps = {name: assemble_command(s, name) for name in ("recordpair", "recordfile")}
+    data, images, policies, bundles, model = commands(s, ENDPOINTS, endpoint_cases, "machine model differs from policy")
+    data["library"] = library["policy_sha256"]
+    data["linked"] = [image["sha256"] for image in library["linked"]]
+    data["applications"] = {}
+    for name, app in apps.items():
+        require(app["verification"] == data["receipts"][name] and app["sources"] == data["artifacts"][name]["sources"],
+                "assembled and direct builds differ for " + name)
+        data["applications"][name] = dict(manifest=app["manifest_sha256"], packages=app["packages"],
+                                          policy=app["policy_sha256"], elf=app["executables"]["linux-arm64"])
+    changed = s.example("writecursor", "relaxed")
+    path = changed / "main.pel"
+    text = path.read_text()
+    require(text.count("sent.count() <= 2") == 1, "missing write bound")
+    path.write_text(text.replace("sent.count() <= 2", "sent.count() <= 3"))
+    other = s.work / "relaxed.policy"
+    s.run(s.pel, "build", changed)
+    review = json.loads(s.run(s.pel, "review", changed, "--all", "--json"))
+    s.run(s.pel, "approve", changed, "--all", "--expect", review["proposed_lock_sha256"])
+    s.run(s.pel, "build", changed, env={"PEL_APPROVED": "1"})
+    s.run(s.pel, "policy", changed, "-o", other)
+    original, altered = (json.loads(p.read_bytes()) for p in (policies["writecursor"], other))
+    data["relaxed"] = dict(elf=digest(changed / "build/relaxed.linux"), policy=digest(other))
+    require(data["relaxed"]["elf"] == digest(images["writecursor"]) and original["model_sha256"] == altered["model_sha256"]
+            and original["contract_sha256"] != altered["contract_sha256"], "expected two contracts for identical machine code")
+    s.run(s.verifier, bundles["writecursor"], "--model", model, "--policy", other,
+          reject="contract differs from policy", env={"PATH": "/no-tools"}, name="refuse relaxed policy")
+    data["refused"] = []
+    for label, (example, function, original, replacement, expected) in REFUSALS.items():
+        project = s.work / ("bad_" + label)
+        project.mkdir()
+        for filename in data["artifacts"][example]["sources"]:
+            (project / filename).write_bytes((s.example(example) / filename).read_bytes())
+        path = project / (function + ".pel")
+        text = path.read_text()
+        require(text.count(original) == 1, "missing edit for " + label)
+        path.write_text(text.replace(original, replacement))
+        s.run(s.pel, "build", project, reject=expected, name="refuse " + label,
+              env={"PEL_FAST": "1", "PEL_FURTHEST": "1"})
+        data["refused"].append(label)
+    return data
 
 
 def producer_log(builds, logs):
@@ -301,18 +488,17 @@ def producer_log(builds, logs):
     require(sorted(observed) == sorted(expected), "Linux producer log differs from the build receipts")
 
 
-def release_utilities(system, logs, root, tools):
+def release_commands(system, logs, root, tools, phase, samples, cases, minimum):
     producer_log(system["linux_builds"], logs)
-    data = system["utilities"]
+    data = system[phase]
     receipts = data["receipts"]
-    labels = [row[0] for row in utility_cases(None, None, None, None)]
-    cases = set(labels)
-    require(data["artifacts"].keys() == SAMPLES.keys() and data["tools"] == tools
+    labels = [row[0] for row in cases]
+    require(data["artifacts"].keys() == samples.keys() and data["tools"] == tools
             and re.fullmatch("[0-9a-f]{64}", data["model_archive"]), "incomplete command inputs")
-    require(receipts.keys() == SAMPLES.keys() and len(cases) == len(labels)
-            and all(system["linux"].count(label) == 1 for label in cases)
-            and data["executions"] == len(cases) >= 46 and set(SAMPLES.values()) <= cases
-            and len({r["elf_sha256"] for r in receipts.values()}) == len(SAMPLES), "incomplete command executions")
+    require(receipts.keys() == samples.keys() and len(set(labels)) == len(labels)
+            and all(system["linux"].count(label) == 1 for label in labels)
+            and data["executions"] == len(labels) >= minimum and set(samples.values()) <= set(labels)
+            and len({r["elf_sha256"] for r in receipts.values()}) == len(samples), "incomplete command executions")
     for name, receipt in receipts.items():
         files = data["artifacts"][name]
         require(files["sources"] == sources(root / "examples" / name)
@@ -328,9 +514,59 @@ def release_utilities(system, logs, root, tools):
                 and built.get("receipt_sha256") == hashlib.sha256(payload).hexdigest()
                 and data["translations"][name] > 0, "missing command verification for " + name)
     shared = data["shared_proofs"]
-    require(set(data["resources"]) == RESOURCES and len(shared) == len(SAMPLES) and shared[0] == 0
-            and min(shared[1:]) > 0 and len(set(shared[1:])) == 1 and consistent(data["independent"])
+    require(len(shared) == len(samples) and shared[0] == 0
+            and min(shared[1:]) > 0 and len(set(shared[1:])) == 1 and consistent(data["independent"]),
+            "incomplete command replay")
+    return data
+
+
+def release_utilities(system, logs, root, tools):
+    data = release_commands(system, logs, root, tools, "utilities", SAMPLES, utility_cases(None, None, None, None), 46)
+    require(set(data["resources"]) == RESOURCES
             and {"missing", "unrelated", "status-absent", "status-unrelated", "header", "argv", "start", "body",
                  "target", "model", "contract", "program_traces", "program_status"} <= set(data["delivery"]),
             "incomplete command replay or rejection checks")
+    return data["executions"]
+
+
+def endpoint_log(cases, producers):
+    expected = []
+    for label, _, _, _, setup in cases:
+        if setup[0] != "files":
+            continue
+        mode = setup[1]
+        status = mode[2] if mode[0] == "status" else 0
+        expected.append(f"PEL ENDPOINTS {label} {status}")
+        if producers and label in ENDPOINTS.values():
+            expected.append(expected[-1])
+    return expected
+
+
+def release_endpoints(system, logs, root, tools):
+    cases = endpoint_cases(None, None, None)
+    data = release_commands(system, logs, root, tools, "endpoints", ENDPOINTS, cases, 34)
+    linked = data["linked"]
+    receivers = [r for r in system["linux_receivers"] if r["phase"] == "endpoints" and r["name"] == "recordio"]
+    require(re.fullmatch("[0-9a-f]{64}", data["library"]) and system["linux"].count("recordio-client") == 1
+            and len(linked) == len(set(linked)) == 2 and all(re.fullmatch("[0-9a-f]{64}", image) for image in linked)
+            and receivers == [dict(name="recordio", phase="endpoints", policy_sha256=data["library"],
+                                   exports=1, linked=2, images=linked)], "missing linked record library")
+    require(set(data["applications"]) == {"recordpair", "recordfile"}, "missing command applications")
+    for name, application in data["applications"].items():
+        _, _, manifest, _, packages = application_inputs(root / "examples" / name)
+        artifact = data["artifacts"][name]
+        require(set(packages) == {"recordio"} and application == dict(manifest=manifest, packages=packages,
+                elf=artifact["elf"], policy=artifact["policy"]), "different command application for " + name)
+    apps = data["applications"]
+    require(apps["recordfile"]["packages"] == apps["recordpair"]["packages"], "different record libraries")
+    observed = [line for line in logs.splitlines() if line.startswith("PEL ENDPOINTS ")]
+    require(sorted(observed) == sorted(endpoint_log(cases, True)), "incomplete endpoint log")
+    relaxed, original = data["relaxed"], data["artifacts"]["writecursor"]
+    require(relaxed["elf"] == original["elf"] and relaxed["policy"] != original["policy"]
+            and re.fullmatch("[0-9a-f]{64}", relaxed["policy"]), "missing alternate contract for the same ELF")
+    expected = [("refuse " + label, fields[-1]) for label, fields in REFUSALS.items()]
+    expected.append(("refuse relaxed policy", "contract differs from policy"))
+    actual = [(c["name"], c.get("rejection")) for c in system["commands"]
+              if c.get("phase") == "endpoints" and c["name"].startswith("refuse ") and c["status"] == 1]
+    require(sorted(actual) == sorted(expected) and data["refused"] == list(REFUSALS), "missing endpoint refusals")
     return data["executions"]

@@ -33,7 +33,7 @@ cp hol/systems.py hol/language.py hol/commandcheck.py hol/regions.py hol/calls.p
     hol/resultscheck.py hol/stackargscheck.py hol/stackgatecheck.py hol/paircheck.py hol/lendcheck.py hol/rangecheck.py hol/limitcheck.py hol/trycollectcheck.py hol/windowsafecheck.py hol/fifocheck.py hol/handoff_bad.sh \
     hol/linux.py hol/native.py "$share/hol/"
 cp hol/clients/*.c hol/clients/*.rs hol/clients/*.s hol/clients/*.h hol/clients/*.thy hol/clients/*.policy "$share/hol/clients/"
-cp hol/linux/boot.swift hol/linux/init.go "$share/hol/linux/"
+cp hol/linux/boot.swift hol/linux/init.go hol/linux/endpoints.go "$share/hol/linux/"
 cp prover/theories/obs.thy prover/theories/obsgiven.thy prover/theories/lsehistory.thy "$share/prover/theories/"
 cp lib/*.pel lib/*.peli lib/*.steps lib/*.thy lib/*.h "$share/lib/"
 mkdir -p "$share/pel/src"
@@ -64,7 +64,7 @@ for name in first mask trim reverse records generic \
     mapspan ownedslots planes results scopedvalues stackargs stackgate pairlib lendlib slicefns rangelib integers limitlib tickets trycollect unspan windowsafe fifo ring returns mapqueue mapoffer mappoll scoperead scopewrite \
     returns_alt slots rows entries partread partview cutproof units units/entry units/public units/sequence \
     stackread ringread elements searchlib editlib deltaencode deltadecode delta scanwire slotpool orderedmap \
-    hashmap mapapi stream ledgercli ledgerservice journal kv mailbox mailrelay; do
+    hashmap mapapi stream ledgercli ledgerservice journal kv mailbox mailrelay recordio recordfile recordpair writecursor; do
   mkdir -p "$share/examples/$name"
   for source in "examples/$name"/*.pel "examples/$name"/*.peli "examples/$name"/*.hints "examples/$name"/*.steps \
                 "examples/$name"/*.code "examples/$name"/*.proof "examples/$name"/*.lemmas "examples/$name"/pel.toml \

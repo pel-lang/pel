@@ -1,0 +1,147 @@
+spec fn frame_delivered(s: &[u8], data: &[u8], sent: &[u8]) -> bool {
+    sent == frame_replies(s, data, data.len()) &&
+        (forall j in 0..data.len(): frame_code(s, data, j) <= 65)
+}
+
+spec fn frame_cover(s: &[u8], data: &[u8], sent: &[u8], k: nat) -> bool {
+    k <= data.len() && (forall j in 0..k: frame_code(s, data, j) <= 65) &&
+        sent.len() <= frame_replies(s, data, k).len() &&
+        (forall j in 0..sent.len(): sent[j] == frame_replies(s, data, k)[j])
+}
+
+spec fn frame_safe(s: &[u8], data: &[u8], sent: &[u8]) -> bool {
+    exists k: nat: frame_cover(s, data, sent, k)
+}
+
+proof fn frame_safe_at(s: &[u8], data: &[u8], sent: &[u8], k: nat)
+    requires frame_cover(s, data, sent, k)
+    ensures frame_safe(s, data, sent)
+{
+    frame_safe(s, data, sent);
+    assert exists i: nat: frame_cover(s, data, sent, i);
+}
+
+proof fn frame_batch_safe(s: &[u8], data: &[u8], buf: &[u8], sent: &[u8], k: nat, n: nat)
+    requires k <= data.len(), n <= buf.len(), buf[0..n] == frame_replies(s, data, k),
+        forall j in 0..k: frame_code(s, data, j) <= 65,
+        sent.len() <= n, forall j in 0..sent.len(): sent[j] == buf[j]
+    ensures frame_safe(s, data, sent)
+{
+    assert frame_replies(s, data, k).len() == n;
+    assert forall j in 0..sent.len(): sent[j] == frame_replies(s, data, k)[j];
+    frame_cover(s, data, sent, k);
+    assert frame_cover(s, data, sent, k);
+    frame_safe_at(s, data, sent, k);
+}
+
+proof fn frame_bad_batch_safe(s: &[u8], data: &[u8], buf: &[u8], sent: &[u8], n: nat)
+    requires n <= buf.len(), sent.len() <= n, forall j in 0..sent.len(): sent[j] == buf[j],
+        exists i: nat: i < data.len() && frame_code(s, data, i) > 65 &&
+            buf[0..n] == frame_replies(s, data, i) &&
+            (forall j in 0..i: frame_code(s, data, j) <= 65)
+    ensures frame_safe(s, data, sent)
+{
+    choose i: nat: i < data.len() && frame_code(s, data, i) > 65 &&
+        buf[0..n] == frame_replies(s, data, i) &&
+        (forall j in 0..i: frame_code(s, data, j) <= 65);
+    assert i <= data.len();
+    frame_batch_safe(s, data, buf, sent, i, n);
+}
+
+proof fn frame_cover_join_at(s: &[u8], a: &[u8], b: &[u8], c: &[u8], first: &[u8],
+    last: &[u8], sent: &[u8], u: &[u8], k: nat)
+    requires c == a.concat(b), sent == first.concat(last), u == frame_after(s, a, a.len()),
+        frame_delivered(s, a, first), frame_cover(u, b, last, k)
+    ensures frame_cover(s, c, sent, a.len() + k)
+{
+    frame_delivered(s, a, first);
+    frame_cover(u, b, last, k);
+    assert first == frame_replies(s, a, a.len());
+    assert forall j in 0..a.len(): frame_code(s, a, j) <= 65;
+    assert k <= b.len();
+    assert forall j in 0..k: frame_code(u, b, j) <= 65;
+    assert last.len() <= frame_replies(u, b, k).len();
+    assert forall j in 0..last.len(): last[j] == frame_replies(u, b, k)[j];
+    assert c.len() == a.len() + b.len();
+    assert a.len() + k <= c.len();
+    frame_accepted(s, a, b, c, k, u);
+    assert forall j in 0..a.len() + k: frame_code(s, c, j) <= 65;
+    assert forall j in 0..a.len(): c[j] == a[j];
+    assert forall j in 0..k: c[a.len() + j] == b[j];
+    frame_suffix(s, a, b, c, k, u);
+    assert frame_replies(s, c, a.len() + k) == first.concat(frame_replies(u, b, k));
+    assert sent.len() == first.len() + last.len();
+    assert frame_replies(s, c, a.len() + k).len() == first.len() + frame_replies(u, b, k).len();
+    assert sent.len() <= frame_replies(s, c, a.len() + k).len();
+    assert forall j in 0..sent.len(): sent[j] == first.concat(frame_replies(u, b, k))[j];
+    assert forall j in 0..sent.len(): sent[j] == frame_replies(s, c, a.len() + k)[j];
+    frame_cover(s, c, sent, a.len() + k);
+}
+
+proof fn frame_safe_extend(s: &[u8], a: &[u8], b: &[u8], c: &[u8], first: &[u8],
+    last: &[u8], sent: &[u8], u: &[u8])
+    requires c == a.concat(b), sent == first.concat(last), u == frame_after(s, a, a.len()),
+        frame_delivered(s, a, first), frame_safe(u, b, last)
+    ensures frame_safe(s, c, sent)
+{
+    frame_safe(u, b, last);
+    choose k: nat: frame_cover(u, b, last, k);
+    frame_cover_join_at(s, a, b, c, first, last, sent, u, k);
+    assert frame_cover(s, c, sent, a.len() + k);
+    frame_safe_at(s, c, sent, a.len() + k);
+}
+
+proof fn frame_delivered_extend(s: &[u8], a: &[u8], b: &[u8], c: &[u8], first: &[u8],
+    last: &[u8], sent: &[u8], u: &[u8])
+    requires c == a.concat(b), sent == first.concat(last), u == frame_after(s, a, a.len()),
+        frame_delivered(s, a, first), frame_delivered(u, b, last)
+    ensures frame_delivered(s, c, sent)
+{
+    frame_delivered(s, a, first);
+    frame_delivered(u, b, last);
+    assert first == frame_replies(s, a, a.len());
+    assert last == frame_replies(u, b, b.len());
+    assert forall j in 0..a.len(): frame_code(s, a, j) <= 65;
+    assert forall j in 0..b.len(): frame_code(frame_after(s, a, a.len()), b, j) <= 65;
+    frame_accepted_join(s, a, b, c);
+    assert forall j in 0..c.len(): frame_code(s, c, j) <= 65;
+    frame_replies_join(s, a, b, c);
+    assert frame_replies(s, c, c.len()) == first.concat(last);
+    frame_delivered(s, c, sent);
+}
+
+proof fn frame_stopped_extend(s: &[u8], a: &[u8], b: &[u8], c: &[u8], first: &[u8],
+    last: &[u8], sent: &[u8], u: &[u8])
+    requires c == a.concat(b), sent == first.concat(last), u == frame_after(s, a, a.len()),
+        frame_delivered(s, a, first), frame_stopped(u, b, last)
+    ensures frame_stopped(s, c, sent)
+{
+    frame_delivered(s, a, first);
+    assert first == frame_replies(s, a, a.len());
+    assert forall j in 0..a.len(): frame_code(s, a, j) <= 65;
+    frame_stopped_join(s, a, b, c, u, first, last, sent);
+}
+
+proof fn frame_safe_join(s: &[u8], a: &[u8], b: &[u8], c: &[u8], first: &[u8], last: &[u8])
+    requires c == a.concat(b), frame_delivered(s, a, first),
+        frame_safe(frame_after(s, a, a.len()), b, last)
+    ensures frame_safe(s, c, first.concat(last)) == true
+{
+    frame_safe_extend(s, a, b, c, first, last);
+}
+
+proof fn frame_delivery_join(s: &[u8], a: &[u8], b: &[u8], c: &[u8], first: &[u8], last: &[u8])
+    requires c == a.concat(b), frame_delivered(s, a, first),
+        frame_delivered(frame_after(s, a, a.len()), b, last)
+    ensures frame_delivered(s, c, first.concat(last)) == true
+{
+    frame_delivered_extend(s, a, b, c, first, last);
+}
+
+proof fn frame_stop_join(s: &[u8], a: &[u8], b: &[u8], c: &[u8], first: &[u8], last: &[u8])
+    requires c == a.concat(b), frame_delivered(s, a, first),
+        frame_stopped(frame_after(s, a, a.len()), b, last)
+    ensures frame_stopped(s, c, first.concat(last)) == true
+{
+    frame_stopped_extend(s, a, b, c, first, last);
+}

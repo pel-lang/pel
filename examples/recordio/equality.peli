@@ -1,0 +1,5 @@
+proof fn same_bytes(a: &[u8], b: &[u8])
+    requires a.len() == b.len(), forall j in 0..a.len(): a[j] == b[j]
+    ensures a == b
+{
+}
