@@ -4969,3 +4969,155 @@ proof intro; apply sq_len_zero_nil; rewrite [gwrote_len]; assumption qed
 
 theorem gread_none: !e. elen e = 0 ==> gread e = SNil
 proof intro; apply sq_len_zero_nil; rewrite [gread_len]; assumption qed
+
+primrec prefixes:
+  (!K L (P:seq -> seq -> bool). prefixes Enil K L P <=> T) /\
+  (!k n (c:num -> num) e K L (P:seq -> seq -> bool). prefixes (Ev k n c e) K L P <=>
+    prefixes e K L P /\ (k = K \/ k = L ==> P (kseq K (Ev k n c e)) (kseq L (Ev k n c e))));
+
+theorem prefixes_back: !a b K L P. prefixes (eapp a b) K L P ==> prefixes b K L P
+proof
+  apply elog_induct
+  { intro; unfold_at h1 [eapp_def]; assumption }
+  { intro
+    have p "prefixes (eapp (Ev x0 x1 x2 x3) b) K L P" { assumption }
+    unfold_at p [eapp_def, prefixes_def]
+    apply h1; assumption }
+qed
+
+theorem kseq_absent: !K k m c e. ~(k = K) ==> kseq K (Ev k m c e) = kseq K e
+proof
+  intro
+  have z "klen K (Ev k m c Enil) = 0" { simp [klen_eq, h1] }
+  have q "kseq K (eapp (Ev k m c Enil) e) = kseq K e" { apply kseq_quiet; arith }
+  unfold_at q [eapp_def]; assumption
+qed
+
+theorem prefixes_keep: !a b K L P. prefixes b K L P ==> kcount K a + kcount L a = 0 ==> prefixes (eapp a b) K L P
+proof
+  apply elog_induct
+  { intro; unfold [eapp_def]; assumption }
+  { intro
+    have z "kcount K (Ev x0 x1 x2 x3) + kcount L (Ev x0 x1 x2 x3) = 0" { assumption }
+    have u "~(x0 = K) /\ kcount K x3 = 0" { apply kcount_ev0 "K" "x0" "x1" "x2" "x3"; arith }
+    have v "~(x0 = L) /\ kcount L x3 = 0" { apply kcount_ev0 "L" "x0" "x1" "x2" "x3"; arith }
+    unfold [eapp_def, prefixes_def]
+    split { apply h1 >> { assumption | arith } } { intro; cases h4 >> arith } }
+qed
+
+theorem prefixes_once: !a b K L P.
+  prefixes b K L P ==> kcount K a + kcount L a <= 1 ==>
+  P (kseq K (eapp a b)) (kseq L (eapp a b)) ==> prefixes (eapp a b) K L P
+proof
+  apply elog_induct
+  { intro; unfold [eapp_def]; assumption }
+  { intro
+    have z "kcount K (Ev x0 x1 x2 x3) + kcount L (Ev x0 x1 x2 x3) <= 1" { assumption }
+    have p "(P:seq -> seq -> bool) (kseq K (eapp (Ev x0 x1 x2 x3) b)) (kseq L (eapp (Ev x0 x1 x2 x3) b))" { assumption }
+    unfold_at p [eapp_def]
+    unfold [eapp_def, prefixes_def]; split
+    { cases "x0 = K"
+      { have y "x0 = K" { assumption }
+        have v "kcount L x3 <= kcount L (Ev x0 x1 x2 x3)" { apply kcount_le }
+        have u "kcount K (Ev x0 x1 x2 x3) = kcount K x3 + 1" { simp [kcount_eq, y] }
+        apply prefixes_keep >> { assumption | arith } }
+      { cases "x0 = L"
+        { have y "x0 = L" { assumption }
+          have v "kcount K x3 <= kcount K (Ev x0 x1 x2 x3)" { apply kcount_le }
+          have u "kcount L (Ev x0 x1 x2 x3) = kcount L x3 + 1" { simp [kcount_eq, y] }
+          apply prefixes_keep >> { assumption | arith } }
+        { have u "~(x0 = K)" { assumption }
+          have v "~(x0 = L)" { assumption }
+          have a "kseq K (Ev x0 x1 x2 (eapp x3 b)) = kseq K (eapp x3 b)" { apply kseq_absent; assumption }
+          have d "kseq L (Ev x0 x1 x2 (eapp x3 b)) = kseq L (eapp x3 b)" { apply kseq_absent; assumption }
+          have p1 "(P:seq -> seq -> bool) (kseq K (Ev x0 x1 x2 (eapp x3 b))) (kseq L (Ev x0 x1 x2 (eapp x3 b)))" { assumption }
+          unfold_at p1 [a, d]
+          simp_at z [kcount_eq, u, v]
+          apply h1 >> { assumption | arith } } } }
+    { intro; assumption } }
+qed
+
+theorem prefixes_step: !a b K L P.
+  kcount K a + kcount L a <= 1 ==>
+  (0 < kcount K a + kcount L a ==> P (kseq K (eapp a b)) (kseq L (eapp a b))) ==>
+  prefixes b K L P ==> prefixes (eapp a b) K L P
+proof
+  intro
+  cases "kcount K a + kcount L a = 0"
+  { apply prefixes_keep >> assumption }
+  { apply prefixes_once >> { assumption | { apply h2; arith } } }
+qed
+
+define watches K L P t t1 = ?e. t1 = eapp e t /\ prefixes e K L P;
+
+theorem watch_ok: !K L P t e. prefixes e K L P ==> watches K L P t (eapp e t)
+proof intro; unfold [watches_def]; exists "e"; split { simp } { assumption } qed
+
+theorem watch_empty: !K L P t. watches K L P t t
+proof intro; unfold [watches_def]; exists "Enil"; simp [eapp_def, prefixes_def] qed
+
+theorem watch_back: !K L P t e k n c.
+  watches K L P t (Ev k n c (eapp e t)) ==> watches K L P t (eapp e t)
+proof
+  intro; unfold_at h1 [watches_def]
+  have a "Ev k n c (eapp e t) = eapp e' t" { assumption }
+  have b "eapp (Ev k n c e) t = eapp e' t" { rewrite [eapp_def, a] }
+  have d "e' = Ev k n c e" { apply eapp_cancel "e'" "Ev k n c e" "t"; rewrite [b] }
+  have p "prefixes e' K L P" { assumption }
+  unfold_at p [d, prefixes_def]
+  apply watch_ok; assumption
+qed
+
+theorem contract_sys_observed: !P E t (Q:num -> 'a -> elog -> bool) Q1.
+  (!v w e. sys_only e /\ E w v (gread e) (ecount e) (gwrote e) (wcount e) (sview e) (scount e) (zview e) (zcount e) t e /\ Q v w (eapp e t) ==> Q1 v w (eapp e t)) ==>
+  contract_sys P E t Q ==> contract_sys P E t Q1
+proof
+  intro; have c "contract_sys P E t (Q:num -> 'a -> elog -> bool)" { assumption }; unfold_at c [contract_sys_def]
+  unfold [contract_sys_def]; split { assumption }
+  intro; apply h1; conjs >> { assumption | { apply h4; conjs >> assumption } }
+qed
+
+theorem prefixes_now: !e K L P. prefixes e K L P ==> 0 < kcount K e + kcount L e ==> P (kseq K e) (kseq L e)
+proof
+  apply elog_induct
+  { intro; simp_at h2 [kcount_eq]; absurd }
+  { intro
+    have p "prefixes (Ev x0 x1 x2 x3) K L P" { assumption }
+    unfold_at p [prefixes_def]
+    have q "x0 = K \/ x0 = L ==> (P:seq -> seq -> bool) (kseq K (Ev x0 x1 x2 x3)) (kseq L (Ev x0 x1 x2 x3))" { assumption }
+    cases "x0 = K"
+    { apply q; left; assumption }
+    { cases "x0 = L"
+      { apply q; right; assumption }
+      { have u "~(x0 = K)" { assumption }
+        have v "~(x0 = L)" { assumption }
+        have a "kseq K (Ev x0 x1 x2 x3) = kseq K x3" { apply kseq_absent; assumption }
+        have d "kseq L (Ev x0 x1 x2 x3) = kseq L x3" { apply kseq_absent; assumption }
+        rewrite [a, d]
+        simp_at h3 [kcount_eq, u, v]
+        apply h1 >> { assumption | arith } } } }
+qed
+
+theorem watch_prefix: !K L P t a b. watches K L P t (eapp (eapp a b) t) ==>
+  0 < kcount K b + kcount L b ==> P (kseq K b) (kseq L b)
+proof
+  intro; unfold_at h1 [watches_def]
+  have q "e = eapp a b" { apply eapp_cancel "e" "eapp a b" "t"; simp [] }
+  have p "prefixes e K L P" { assumption }
+  unfold_at p [q]
+  apply prefixes_now >> { { apply prefixes_back "a"; assumption } | assumption }
+qed
+
+theorem prefixes_idle: !a K L P. kcount K a + kcount L a = 0 ==> prefixes a K L P
+proof
+  intro
+  have q "prefixes (eapp a Enil) K L P" { apply prefixes_keep >> { assumption | { simp [prefixes_def] } } }
+  unfold_at q [eapp_nil]; assumption
+qed
+
+theorem prefixes_single: !a K L P. kcount K a + kcount L a <= 1 ==> P (kseq K a) (kseq L a) ==> prefixes a K L P
+proof
+  intro
+  have q "prefixes (eapp a Enil) K L P" { apply prefixes_once >> { assumption | { simp [prefixes_def] } | { rewrite [eapp_nil]; assumption } } }
+  unfold_at q [eapp_nil]; assumption
+qed

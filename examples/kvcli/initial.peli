@@ -1,0 +1,38 @@
+spec fn zero_bytes(n: nat) -> [u8] decreases n {
+    if n == 0 { [] } else { zero_bytes(n - 1).push(0) }
+}
+
+proof fn blank_prefix(data: &[u8], n: nat)
+    requires n <= data.len(), forall j in 0..n: data[j] == 0
+    ensures data[0..n] == zero_bytes(n)
+    decreases n
+{
+    if n == 0 {
+        assert zero_bytes(0) == [];
+        assert data[0..n] == [];
+    } else {
+        assert n - 1 <= data.len();
+        assert forall j in 0..n - 1: data[j] == 0;
+        assert data[n - 1] == 0;
+        blank_prefix(data, n - 1);
+        assert data[0..n - 1] == zero_bytes(n - 1);
+        assert data[0..n - 1].push(0).len() == n;
+        assert forall j in 0..n: data[0..n][j] == data[0..n - 1].push(0)[j];
+        assert data[0..n] == data[0..n - 1].push(0);
+        assert n == n - 1 + 1;
+        assert zero_bytes(n - 1 + 1) == zero_bytes(n - 1).push(0);
+        assert zero_bytes(n) == zero_bytes(n - 1 + 1);
+    }
+}
+
+spec fn empty_table(size: nat) -> [u8] {
+    zero_bytes(size)
+}
+
+proof fn initialized(data: &[u8], size: nat)
+    requires size <= data.len(), forall j in 0..size: data[j] == 0
+    ensures data[0..size] == empty_table(size)
+{
+    blank_prefix(data, size);
+    empty_table(size);
+}

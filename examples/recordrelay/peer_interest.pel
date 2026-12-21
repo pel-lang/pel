@@ -1,0 +1,14 @@
+pub fn peer_interest(phase: usize) -> (r: usize)
+    ensures r == interest(phase),
+        r <= 2, (r == 1) == (phase == 2),
+        (r == 2) == (phase == 5 || phase == 6)
+{
+    interest(phase);
+    if phase == 2 {
+        return 1;
+    }
+    if phase == 5 || phase == 6 {
+        return 2;
+    }
+    return 0;
+}

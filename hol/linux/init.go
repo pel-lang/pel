@@ -25,6 +25,7 @@ type test struct {
 	Dirs                                     []string
 	Args                                     []string
 	Endpoints                                []string
+	Control                                  string
 	ExtraCheck                               []bool
 	Failure, Terminal, Socket, Quota, Rounds bool
 	Full, ReadError, Rosetta, Profile        bool

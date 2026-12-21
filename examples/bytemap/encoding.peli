@@ -1,0 +1,18 @@
+spec fn entry_bytes(key: &[u8], value: &[u8]) -> [u8] {
+    [].push(key.len()).push(value.len()).concat(key).concat(value)
+}
+
+proof fn encoded_entry(dst: &[u8], key: &[u8], value: &[u8])
+    requires dst.len() == 2 + key.len() + value.len(),
+        dst[0] == key.len(), dst[1] == value.len(),
+        dst[2..2 + key.len()] == key, dst[2 + key.len()..dst.len()] == value
+    ensures dst == entry_bytes(key, value)
+{
+    entry_bytes(key, value);
+    assert dst[0..2] == [].push(key.len()).push(value.len());
+    assert 2 <= 2 + key.len() && 2 + key.len() <= dst.len();
+    join_prefix(dst, 2, 2 + key.len());
+    assert dst[0..2 + key.len()] == dst[0..2].concat(dst[2..2 + key.len()]);
+    join_parts(dst, 2 + key.len());
+    assert dst == dst[0..2 + key.len()].concat(dst[2 + key.len()..dst.len()]);
+}

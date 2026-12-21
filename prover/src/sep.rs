@@ -571,6 +571,24 @@ impl Context {
         Ok(th)
     }
 
+    fn remainder(&self, g: &Goal, value: &Term) -> Option<Thm> {
+        let (x, product) = dest_binary("WSUB", value)?;
+        let (q, n) = dest_binary("WMUL", &product).or_else(|| dest_binary("*", &product))?;
+        let (dividend, divisor) = dest_binary("DIV", &q)?;
+        if x != dividend || n != divisor || crate::arith::dest_numeral(&n).is_some() {
+            return None;
+        }
+        let natural = num_op("*", &q, &n).ok()?;
+        let rem = num_op("MOD", &x, &n).ok()?;
+        let goal = Term::eq(value, &rem).ok()?;
+        let mut script = format!("have portion \"{} <= ({})\" {{ apply div_mul_le; arith }}\n", show(&natural), show(&x));
+        if product != natural {
+            script += &format!("have mul \"{} = {}\" {{ apply wmul_small >> {{ refl | arith [WORD_def] }} }}\nrewrite [mul]\n", show(&product), show(&natural));
+        }
+        script += &format!("have sub \"WSUB ({}) ({}) = DIFF ({}) ({})\" {{ apply wsub_diff >> {{ assumption | arith [WORD_def] }} }}\nrewrite [sub]\napply diff_div_mod; arith", show(&x), show(&natural), show(&x), show(&natural));
+        self.script(g, &goal, &script).ok()
+    }
+
     fn sx_simp_plain(&self, g: &Goal, defs: &[String], t: &Term) -> Res<Thm> {
         let eq = self.sx_ready(g, defs)?.conv(t)?;
         if !super::sepdrive::driving() || !self.thms.contains_key("cs_low") {
@@ -578,6 +596,9 @@ impl Context {
         }
         let puts = |c: &Term| dest_binary("/\\", c).is_some_and(|(l, r)| l.dest_eq().is_some() && dest_binary("<", &r).is_some()) || dest_binary("<", c).is_some_and(|(l, r)| crate::arith::dest_numeral(&r).is_some() && show(&l).starts_with("r ")) || c.dest_eq().is_some_and(|(l, r)| show(l).starts_with("r ") && show(r).starts_with("r "));
         let now = rhs(&eq)?;
+        if let Some(more) = self.remainder(g, &now) {
+            return Thm::trans(&eq, &more);
+        }
         let mut cs = vec![];
         super::sepfast::conds(&now, &mut cs);
         if !cs.iter().any(|c| puts(c)) {

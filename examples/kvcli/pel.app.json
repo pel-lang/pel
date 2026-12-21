@@ -1,0 +1,12 @@
+{
+  "name": "kvcli",
+  "entry": "main.pel",
+  "target": "command",
+  "dependencies": [
+    {
+      "name": "bytemap",
+      "version": "0.1.0",
+      "path": "../bytemap"
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+pub fn reply_value(reply: &mut [u8], value: &[u8]) -> (r: usize)
+    requires reply.len() == 257, value.len() <= 255
+    ensures r == 2 + value.len(), reply[0] == 0, reply[1] == value.len(),
+        reply[2..r] == value,
+        forall j in 2..r: reply[j] == value[j - 2],
+        forall j in r..reply.len(): reply[j] == old(reply)[j]
+{
+    let n = value.len();
+    reply[0] = 0;
+    reply[1] = n as u8;
+    copy_from::<u8>(value, 0, reply, 2, n);
+    copied_bytes(value, reply, 2);
+    return 2 + n;
+}

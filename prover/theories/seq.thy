@@ -242,3 +242,6 @@ proof intro; rewrite [h1] qed
 
 theorem sq_eq_at: !(a:seq) b. a = b ==> (!i. sq_at a i = sq_at b i)
 proof intro; rewrite [h1] qed
+
+theorem sq_at_index: !(s:seq) i j. i = j ==> sq_at s i = sq_at s j
+proof intro; rewrite [h1] qed

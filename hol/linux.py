@@ -204,10 +204,13 @@ def test(kernel, cases, receiver=None, runner=None, verifier=None, libraries=(),
                 files[source_file], source = source, b""
             descriptor = None
             endpoints = []
+            control = {}
             if isinstance(terminal, dict) and "endpoints" in terminal:
                 endpoints = terminal["endpoints"]
                 if not endpoints:
                     raise ValueError("missing endpoints")
+                if "control" in terminal:
+                    control["Control"] = terminal["control"]
             elif isinstance(terminal, dict):
                 before = terminal["before"]
                 descriptor = dict(Before=base64.b64encode(before or b"").decode(), Resume=before is None,
@@ -219,7 +222,7 @@ def test(kernel, cases, receiver=None, runner=None, verifier=None, libraries=(),
                              Handled=terminal == "handled-error", WouldBlock=terminal == "would-block",
                              WriteError=terminal == "write-error", Rosetta=terminal == "rosetta", Pipe=pipe,
                              Input=base64.b64encode(source).decode(), Output=base64.b64encode(expected or b"").decode(),
-                             Profile=terminal == "profile", File=descriptor, Endpoints=endpoints, ErrCheck=errors is not None,
+                             Profile=terminal == "profile", File=descriptor, Endpoints=endpoints, **control, ErrCheck=errors is not None,
                              Errors=base64.b64encode(errors or b"").decode(),
                              Named={k: base64.b64encode(v).decode() for k, v in named.items()},
                              Made={k: base64.b64encode(v).decode() for k, v in made.items()}, Args=args, Links=links, Dirs=dirs,

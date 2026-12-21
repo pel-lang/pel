@@ -1,0 +1,19 @@
+pub fn replace_entry(data: &mut [u8], used: usize, start: usize, end: usize,
+    key: &[u8], value: &[u8]) -> (r: usize)
+    requires start <= end, end <= used, used <= data.len(),
+        key.len() <= 255, value.len() <= 255,
+        start + 2 + key.len() + value.len() + (used - end) <= data.len()
+    ensures r == start + 2 + key.len() + value.len() + (used - end), r <= data.len(),
+        data[0..start] == old(data)[0..start],
+        data[start..start + 2 + key.len() + value.len()] == entry_bytes(key, value),
+        data[start + 2 + key.len() + value.len()..r] == old(data)[end..used],
+        forall j in 0..start: data[j] == old(data)[j],
+        forall j in 0..2 + key.len() + value.len(): data[start + j] == entry_bytes(key, value)[j],
+        forall j in 0..used - end: data[start + 2 + key.len() + value.len() + j] == old(data)[end + j],
+        forall j in r..data.len(): data[j] == old(data)[j]
+{
+    let size = 2 + key.len() + value.len();
+    let n = make_room(data, used, start, end, size);
+    write_entry(&mut data[start..start + size], key, value);
+    return n;
+}

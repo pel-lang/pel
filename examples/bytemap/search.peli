@@ -1,0 +1,24 @@
+proof fn search_done(data: &[u8], key: &[u8], fuel: nat)
+    ensures locate(data, key, data.len(), fuel) == data.len()
+{
+    if fuel == 0 {
+        locate(data, key, data.len(), 0);
+    } else {
+        locate(data, key, data.len(), fuel - 1 + 1);
+        assert fuel - 1 + 1 == fuel;
+    }
+}
+
+proof fn search_step(data: &[u8], key: &[u8], p: nat, fuel: nat)
+    requires p < data.len()
+    ensures entry_end(data, p) == p + 2 + data[p] + data[p + 1],
+        p + 2 > data.len() || entry_end(data, p) > data.len() ==>
+            locate(data, key, p, fuel + 1) == data.len() + 1,
+        entry_end(data, p) <= data.len() && entry_matches(data, key, p) ==>
+            locate(data, key, p, fuel + 1) == p,
+        entry_end(data, p) <= data.len() && !entry_matches(data, key, p) ==>
+            locate(data, key, p, fuel + 1) == locate(data, key, entry_end(data, p), fuel)
+{
+    locate(data, key, p, fuel + 1);
+    entry_end(data, p);
+}

@@ -1,0 +1,17 @@
+pub fn write_block(src: &[u8]) -> (r: usize)
+    requires src.len() <= 1048576
+    ensures r <= 1, write.len() <= src.len(),
+        r == 0 ==> write.len() == src.len(),
+        r == 0 ==> write == src,
+        r == 1 ==> write.len() < src.len(),
+        forall j in 0..write.len(): write[j] == src[j]
+    writes
+{
+    match stdout_write_all(src) {
+        Ok(u) => {
+            assert forall j in 0..src.len(): write[j] == src[j];
+            return 0;
+        }
+        Err(e) => { return 1; }
+    }
+}

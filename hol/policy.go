@@ -630,6 +630,10 @@ func checkedPolicy(image []byte, output string, axioms map[string]bool, requeste
 		p.Review["program_contract"] = show(thaw(theorem("program_contract"))[0], nil)
 		p.Review["command_status"] = show(definition("command_status"), nil)
 	}
+	if (requested.stream || requested.command) && contract.names["watches"] {
+		p.Review["watches"] = show(definition("watches"), nil)
+		p.Review["prefixes"] = show(thaw(theorem("prefixes_def"))[0], nil)
+	}
 	for name := range contract.names {
 		_, builtin := base.consts[name]
 		_, defined := defs[name]

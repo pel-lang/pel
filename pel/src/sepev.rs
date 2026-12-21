@@ -315,6 +315,7 @@ pub(crate) struct CallerFrame {
     late: Vec<FrameEvent>,
     orders: Vec<(usize, String, String)>,
     pairs: Vec<(FrameEvent, FrameEvent)>,
+    throughout: Vec<crate::observation::Watch>,
 }
 
 impl CallerFrame {
@@ -342,7 +343,7 @@ impl CallerFrame {
         let orders = pairs.iter().enumerate().filter_map(|(i, (a, b))| {
             Some((i, a.try_kind(&bind)?, b.try_kind(&bind)?))
         }).collect();
-        Self { known, complete: late.is_empty().then_some(frame), late, orders, pairs }
+        Self { known, complete: late.is_empty().then_some(frame), late, orders, pairs, throughout: f.throughout.clone() }
     }
 
     fn session_views(&self, ghost: &str, session: Option<&Session>) -> (Vec<String>, Vec<(String, String)>) {
@@ -533,6 +534,11 @@ fn exit_alt(c: &str, tp: &str) -> String {
     if !opens().iter().any(|o| o == c) {
         return format!("{{ unfold [pickA_def]; simp [{upd}] }} | {{ simp [{upd}] }} | {{ intro; simp_at h1 [pickA_def, {upd}]; absurd }}");
     }
+    let pass = if watching() {
+        format!("{{ once {{ unfold [pickA_def] }}; once {{ simp [{upd}] }}; unfold [pel_{name}_allowed_def, pel_{name}_may_def, pel_{c}_allowed_def, pel_{c}_may_def]; intro; conjs >> assumption }} | ")
+    } else {
+        String::new()
+    };
     let path = with(|e| e.path.clone()).unwrap_or_default();
     let quiet = with(|e| e.quiet.clone()).unwrap_or_default();
     let mut w = "Enil".to_string();
@@ -568,7 +574,7 @@ fn exit_alt(c: &str, tp: &str) -> String {
         true => (step("exit_sys"), step("exit_sys2")),
         false => (step("exit_any"), step("exit_any2")),
     };
-    format!("{{ unfold [pickA_def, pel_{name}_allowed_def, pel_{name}_may_def]; simp [{upd}]; {{ {{ {s1} }} | {{ {s2} }} }} }} | {{ unfold [pel_{name}_allowed_def, pel_{name}_may_def]; simp [{upd}]; {{ {{ {s1} }} | {{ {s2} }} }} }} | {{ unfold [pel_{name}_allowed_def, pel_{name}_may_def]; {s1} }}")
+    format!("{pass}{{ unfold [pickA_def, pel_{name}_allowed_def, pel_{name}_may_def]; simp [{upd}]; {{ {{ {s1} }} | {{ {s2} }} }} }} | {{ unfold [pel_{name}_allowed_def, pel_{name}_may_def]; simp [{upd}]; {{ {{ {s1} }} | {{ {s2} }} }} }} | {{ unfold [pel_{name}_allowed_def, pel_{name}_may_def]; {s1} }}")
 }
 
 pub(super) fn open() -> bool {
@@ -1273,10 +1279,24 @@ pub(super) fn close(text: String) -> String {
     let cheap = format!("assumption | arith | {{ intro; arith }} | {{ diffs; arith }} | {{ ifs; arith }} | {{ intro; ifs; arith }} | {{ intro; once {{ intro }}; tabled >> {{ assumption | arith }} }} | {{ intro; once {{ intro }}; via; {{ arith | {{ simp [sq_at_sub, sq_len_sub]; {{ arith | {{ ifs; arith }} | {{ diffs; arith }} }} }} }} }} | {near} | {{ {lend} }} | {{ intro; {lend} }}");
     let lined = format!("{tails}{still}{}, {upd}, sq_at_put_if, sq_len_put, eapp_assoc, eapp_nil_left, diff_cancel, diff_cancel2, arith_add_0l", sizes());
     let mut rungs = vec![format!("{{ once {{ simp [{base}] }}; conjs >> {{ {cheap} }} }}"), format!("{{ once {{ simp [{lined}] }}; conjs >> {{ {cheap} }} }}")];
+    let project = || format!("{{ once {{ simp [{base}, eapp_nil_left, diff_cancel] }}; conjs >> {{ once {{ intro }}; once {{ simp_all [sview_def, scount_def, kseq_len, sq_len_sub, diff_none] }}; {{ assumption | arith | {{ paths 90 [] }} }} }} }}");
+    let context = || format!("{{ once {{ simp_all [{base}] }}; conjs >> {{ {plain} }} }}");
+    if watching() {
+        rungs.insert(0, context());
+    }
     if sys() {
         rungs.insert(0, "{ apply sq_prefix_frame >> { assumption | arith | { once { simp [sview_def, kseq_len, klen_app, sq_at_sub] }; assumption } } }".to_string());
+        if ghosts.is_empty() {
+            rungs.insert(0, project());
+        }
     }
     if !super::specs().is_empty() {
+        if sys() {
+            rungs.insert(0, "{ intro; once { simp_all [sview_def, scount_def, kseq_len] }; backchain; conjs >> { assumption | arith | { paths 60 [] } } }".to_string());
+            rungs.insert(0, "{ rewrite [sview_def]; matched >> { assumption | { apply sq_ext { simp [sq_len_sub, sq_len_cat, diff_none]; arith } { intro; rewrite [sq_at_sub, sq_len_sub, sq_at_cat, sq_len_cat, arith_add_0l, diff_none]; ifs >> { assumption | { apply sq_at_index; diffs; arith } } } } } }".to_string());
+        }
+        let ranges = "once { intro }; matched >> { assumption | arith | { simp [al_sub_sub0, arith_add_0l]; assumption } | { apply sq_ext { simp [sq_len_sub, sq_len_cat, diff_none]; arith } { intro; simp [sq_at_sub, sq_len_sub, sq_at_cat, sq_len_cat, arith_add_0l]; ifs >> { assumption | arith | { diffs; arith } } } } }";
+        rungs.push(format!("{{ once {{ simp [{base}] }}; conjs >> {{ {ranges} }} }}"));
         rungs.push(format!("{{ unfold [{}diff_cancel]; once {{ simp [{base}] }}; conjs >> {{ {cheap} }} }}", super::specs()));
     }
     if !pick.is_empty() {
@@ -1297,7 +1317,12 @@ pub(super) fn close(text: String) -> String {
         rungs.push(format!("{{ once {{ simp_all [{base}] }}; conjs >> {{ {search} }} }}"));
     }
     rungs.push(format!("{{ once {{ simp_all [{base}] }}; conjs >> {{ {cheap} }} }}"));
-    rungs.push(format!("{{ once {{ simp_all [{base}] }}; conjs >> {{ {plain} }} }}"));
+    if sys() && !ghosts.is_empty() {
+        rungs.push(project());
+    }
+    if !watching() {
+        rungs.push(context());
+    }
     rungs.push(format!("{{ once {{ simp [{silent}{upd}, sq_at_put_if, sq_len_put, gwrote_app, gread_app, sq_cat_nil, sq_nil_cat, gwrote_len, gread_len, sq_at_sub, sq_len_sub] }}; conjs >> {{ assumption | arith | {{ intro; ifcases >> {{ akin | arith | decide | auto }} }} | {{ intro; akin }} }} }}"));
     if io() && !super::specs().is_empty() {
         if sys() {
@@ -1314,6 +1339,9 @@ pub(super) fn close(text: String) -> String {
             let views = format!("{tails}{named}{out}, sq_len_sub, diff_cancel, gread_len, gwrote_len");
             rungs.push(format!("{{ once {{ simp [{upd}] }}; conjs >> {{ once {{ intro }}; once {{ simp_all [{views}] }}; hfrw; {{ akin | {{ paths 300 [] }} }} }} }}"));
         }
+    }
+    if watching() {
+        rungs.insert(0, prefix_steps());
     }
     let alts = format!(
         "{} | arith | {{ simp [ecount_app, ecount_nil]; arith }} | {{ simp [elen_app, elen_nil, sq_len_sub]; arith }} | {{ simp_all [elen_app, elen_nil, sq_len_sub]; arith }} | {{ unfold [pel_{n}_ensures_def, diff_cancel]; {pick}clauses{tags} >> {{ {} }} }} | ",
@@ -1553,6 +1581,9 @@ pub(super) fn head(pc: usize, l: usize, mes: &str, tr: &dyn Fn(&str) -> String, 
         prem.push_str(&format!(" /\\ {clause}"));
         le.push_str(&format!("have ef{ev} \"{clause}\" {{ assumption }}\n    "));
     }
+    for monitor in with(|e| e.frame.throughout.clone())? {
+        prem.push_str(&format!(" /\\ ({})", monitor.check(&ev)));
+    }
     let saved = with(|e| std::mem::replace(&mut e.path, vec![(format!("lg{pc}"), Some((ev.clone(), String::new())))]))?;
     Some(Head {
         var: format!("lg{pc}"),
@@ -1569,6 +1600,9 @@ pub(super) fn looping(l: usize) -> bool {
 
 pub(super) fn exit(pc: usize) -> String {
     let name = with(|e| e.name.clone()).unwrap_or_default();
+    if watching() {
+        return format!("apply tri_now; intro; apply kontx_exit; have xe{pc} \"lg{pc} = eapp ev{pc} t\" {{ assumption }}; have xs{pc} \"espent bud lg{pc}\" {{ assumption }}; once {{ simp [] }}; conjs >> {{ assumption | {{ unfold_at xs{pc} [xe{pc}]; assumption }} | {{ unfold [pel_{name}_allowed_def, pel_{name}_may_def]; once {{ rewrite [xe{pc}] }}; conjs >> {{ {{ unfold [sys_any_def]; exists \"ev{pc}\"; split {{ simp }} {{ assumption }} }} | {{ apply watch_ok; assumption }} }} }} }}");
+    }
     let bound = if sys() { "sys_any" } else if with(|e| e.own.0.is_empty()).unwrap_or(false) { "io_any" } else if io() { "io_ok" } else { "rd_ok" };
     format!(
         "apply tri_now; intro; apply kontx_exit; have xe{pc} \"lg{pc} = eapp ev{pc} t\" {{ assumption }}; have xs{pc} \"espent bud lg{pc}\" {{ assumption }}; simp []; {{ assumption | {{ unfold_at xs{pc} [xe{pc}]; assumption }} | {{ split >> {{ assumption | {{ unfold_at xs{pc} [xe{pc}]; assumption }} | {{ unfold [pel_{name}_allowed_def, pel_{name}_may_def, {bound}_def]; obtain \"?ev{pc}x. lg{pc} = eapp ev{pc}x t\" {{ exists \"ev{pc}\"; assumption }}; exists \"ev{pc}\"; conjs >> {{ assumption | arith | {{ simp []; arith }} | {{ apply elen_quiet; arith }} | {{ apply io_sys; assumption }} | {{ apply ro_sys; assumption }} | {{ focus [h]; auto }} }} }} }} }} | {{ unfold [pel_{name}_allowed_def, pel_{name}_may_def, {bound}_def]; obtain \"?ev{pc}x. lg{pc} = eapp ev{pc}x t\" {{ exists \"ev{pc}\"; assumption }}; exists \"ev{pc}\"; conjs >> {{ assumption | arith | {{ simp []; arith }} | {{ apply elen_quiet; arith }} | {{ apply io_sys; assumption }} | {{ apply ro_sys; assumption }} | {{ focus [h]; auto }} }} }} }}"
@@ -1640,6 +1674,39 @@ fn silent_views(caller: &[String], calls: &[(String, Vec<String>)]) -> (String, 
     (facts, rules)
 }
 
+fn watching() -> bool {
+    with(|e| !e.frame.throughout.is_empty()).unwrap_or(false)
+}
+
+fn prefix_steps() -> String {
+    let counts = "once { simp [kcount_app, kcount_nil] }; once { simp_all [scount_def] }; arith";
+    let claims = with(|e| e.frame.throughout.clone()).unwrap_or_default();
+    let mut rules = String::new();
+    let mut definitions = Vec::new();
+    super::SPECS.with(|s| {
+        let specs = s.borrow();
+        for (head, lemma) in &specs.lemmas {
+            if claims.iter().any(|c| &c.predicate == head) {
+                rules.push_str(&format!("{{ apply_given {lemma}; conjs >> {{ assumption | arith }} }} | "));
+            }
+        }
+        for claim in &claims {
+            let head = format!("spec_{}", claim.predicate);
+            let def = format!("{head}_def");
+            if specs.uses.contains_key(&head) && !definitions.contains(&def) {
+                definitions.push(def);
+            }
+        }
+    });
+    let simple = match definitions.is_empty() {
+        true => String::new(),
+        false => format!(" | {{ unfold [{}]; once {{ simp_all [kseq_len, klen_app, klen_nil] }}; conjs >> {{ assumption | arith }} }}", definitions.join(", ")),
+    };
+    let now = format!("once {{ simp [eapp_assoc] }}; once {{ simp_all [sview_def] }}; {{ assumption | {rules}{{ backchain; conjs >> {{ assumption | arith }} }} | {{ fwd; assumption }}{simple} }}");
+    let extend = format!("apply prefixes_step {{ {counts} }} {{ intro; {{ {{ {counts} }} | {{ {now} }} }} }}");
+    format!("{{ simp [prefixes_def] }} | {{ once {{ rewrite [eapp_assoc] }}; repeat {{ {extend} }}; {{ assumption | {{ apply prefixes_idle; {counts} }} | {{ apply prefixes_single {{ {counts} }} {{ {now} }} }} }} }}")
+}
+
 pub(super) fn witness() -> Option<String> {
     if !on() {
         return None;
@@ -1668,6 +1735,7 @@ pub(super) fn witness() -> Option<String> {
     let kv = kv();
     let ks = if sys() { ", kseq_split, anyseq_split" } else { "" };
     let mut facts = String::new();
+    let mut lengths = String::new();
     let mut wrote = String::new();
     let mut still = String::new();
     if sys() {
@@ -1703,11 +1771,16 @@ pub(super) fn witness() -> Option<String> {
             }
         }
         let sizes = format!("wlen_app, wlen_def, wcount_app, wcount_def, elen_app, elen_def, ecount_app, ecount_def, gread_len, gwrote_len{kv}");
-        wrote = format!("{{ simp [{sizes}, {upd}]; {{ arith | {{ diffs; arith }} }} }} | {{ simp [{sizes}, {upd}]; focus [h]; relevant; auto }} | {{ simp [{sizes}, {upd}]; wordsr []; {{ paths 300 [] }} }} | {{ simp_all [{sizes}, {upd}, diff_cancel]; {{ arith | {{ diffs; arith }} | {{ paths 300 [] }} | {{ wordsr []; {{ paths 300 [] }} }} | {{ focus [h]; relevant; auto }} }} }} | ");
+        lengths = format!("{{ simp [{sizes}, {upd}]; {{ arith | {{ diffs; arith }} }} }} | ");
+        wrote = format!("{{ simp [{sizes}, {upd}]; focus [h]; relevant; auto }} | {{ simp [{sizes}, {upd}]; wordsr []; {{ paths 300 [] }} }} | {{ simp_all [{sizes}, {upd}, diff_cancel]; {{ arith | {{ diffs; arith }} | {{ paths 300 [] }} | {{ wordsr []; {{ paths 300 [] }} }} | {{ focus [h]; relevant; auto }} }} }} | ");
     }
     let counts = format!(" | {{ intro; simp_all [{upd}, eapp_nil_left, elen_app, ecount_app, wlen_app, wcount_app{kv}, diff_cancel]; paths 300 [al_mod_lt] }} | {{ simp_all [{upd}, eapp_nil_left, elen_app, ecount_app, wlen_app, wcount_app{kv}, diff_cancel]; paths 300 [al_mod_lt] }}");
     let counts = format!("{counts} | {{ simp [{upd}, eapp_nil_left]; intro; akin }} | {{ intro; akin }}");
     let rules = crate::sepgen::join_rules();
+    let prior = if watching() { "[prefixes] " } else { "" };
+    let prefix = if watching() { format!("{} | ", prefix_steps()) } else { String::new() };
+    let forward = "once { fwd }; ";
+    let (shared, local) = if watching() && !rules.is_empty() { (forward, "") } else { ("", forward) };
     let mut direct = String::new();
     let counts = match rules.is_empty() {
         true => counts,
@@ -1722,21 +1795,27 @@ pub(super) fn witness() -> Option<String> {
             let laws = rules.join(", ");
             let join = format!("{parts}, {laws}");
             let lengths = format!("gwrote_len, gread_len, diff_cancel, diff_none{kv}");
-            let derive = if empty.is_empty() { "" } else { "once { fwd }; " };
-            let apply = format!("once {{ intro }}; simp_all [{parts}]; {derive}once {{ substs }}; apply_true [{laws}]");
+            let substitute = if sys() { "substs [kseq, anyseq]" } else { "substs" };
+            let apply = format!("once {{ intro }}; simp_all [{parts}]; {local}once {{ {substitute} }}; apply_true [{laws}]");
             if !empty.is_empty() {
                 facts.push_str(&empty);
                 let known = "assumption | { backchain; simp [] }";
                 let guard = format!("once {{ take condition; simp_at condition [{upd}] }}");
                 let finish = format!("{{ {known} | {{ apply_true [{laws}] >> {{ {known} }} }} | {{ rewrite [{laws}]; once {{ simp_all [kseq_len] }}; {{ {known} }} }} }}");
-                direct.push_str(&format!("{{ {guard}; simp_all [{parts}]; {derive}once {{ substs }}; {finish} }} | "));
+                direct.push_str(&format!("{{ {guard}; simp_all [{parts}]; {local}once {{ {substitute} }}; {finish} }} | "));
                 if with(|e| !e.frame.orders.is_empty()).unwrap_or(false) {
                     let project = "sview_def, scount_def, kseq_len";
-                    direct.push_str(&format!("{{ simp [{upd}, {project}, kcount_app, klen_app, kpre_app, kcount_nil, klen_nil, kpre_nil]; once {{ intro }}; simp_all [{project}]; once {{ fwd }}; ifcases >> {{ arith | {{ relevant; auto }} }} }} | "));
+                    direct.push_str(&format!("{{ simp [{upd}, {project}, kcount_app, klen_app, kpre_app, kcount_nil, klen_nil, kpre_nil]; once {{ intro }}; simp_all [{project}]; {local}ifcases >> {{ assumption | arith | {{ backchain; conjs >> {{ assumption | arith }} }} | {{ relevant; auto }} }} }} | "));
                 }
             }
-            let counts = format!("{counts} | {{ {apply} >> {{ assumption | {{ simp_all [gread_len, gwrote_len, {upd}, eapp_nil_left, diff_cancel]; {{ assumption | paths 300 [] }} }} }} }}");
-            let counts = format!("{counts} | {{ simp_all [{join}]; once {{ simp [{upd}, eapp_nil_left, diff_cancel] }}; once {{ intro }}; once {{ simp_all [{lengths}] }}; {{ simp [] | {{ hfrw; simp [] }} | {{ paths 300 [] }} }} }}");
+            let apply = format!("{{ {apply} >> {{ assumption | {{ simp_all [gread_len, gwrote_len, {upd}, eapp_nil_left, diff_cancel]; {{ assumption | paths 300 [] }} }} }} }}");
+            let rewrite = format!("{{ simp_all [{join}]; once {{ simp [{upd}, eapp_nil_left, diff_cancel] }}; once {{ intro }}; once {{ simp_all [{lengths}] }}; {{ simp [] | {{ hfrw; simp [] }} | {{ paths 300 [] }} }} }}");
+            let counts = if direct.is_empty() {
+                format!("{counts} | {apply} | {rewrite}")
+            } else {
+                direct.push_str(&format!("{apply} | {rewrite} | "));
+                counts
+            };
             format!(
                 "{counts} | {{ intro; simp_all [{upd}, eapp_nil_left, diff_cancel, {still}gread_app, gwrote_app{kv}, {r}]; {{ paths 300 [al_mod_lt] | {{ wordsr []; paths 300 [al_mod_lt] }} }} }} | {{ simp_all [{upd}, eapp_nil_left, diff_cancel, {still}gread_app, gwrote_app{kv}, {r}]; {{ paths 300 [al_mod_lt] | {{ wordsr []; paths 300 [al_mod_lt] }} }} }}",
                 r = rules.join(", ")
@@ -1747,8 +1826,14 @@ pub(super) fn witness() -> Option<String> {
         false => String::new(),
         true => format!(" | {{ intro; simp [{upd}, gwrote_split{ks}, gread_split, wlen_app, wlen_def, elen_app, elen_def, gread_len, gwrote_len{kv}, sq_at_cat, sq_len_cat, sq_at_sub, sq_len_sub]; {{ {{ paths 300 [] }} | {{ brief {{ auto }} }} | {{ ifs; {{ {{ focus [h]; relevant; auto }} | {{ brief {{ auto }} }} }} }} }} }} | {{ intro; simp_all [{upd}, diff_cancel, gwrote_split{ks}, gread_split, wlen_app, elen_app, gread_len, gwrote_len{kv}]; {{ paths 300 [] }} }} | {{ intro; simp_all [{upd}, eapp_nil_left, diff_cancel, gwrote_split{ks}, gread_split, wlen_app, elen_app, gread_len, gwrote_len{kv}, sq_at_cat, sq_len_cat, sq_at_sub, sq_len_sub]; {{ {{ paths 300 [] }} | {{ ifcases >> {{ paths 300 [] }} }} | {{ paths 1200 [] }} }} }}"),
     };
+    let basic = format!("assumption | {{ simp [{upd}]; {{ arith | {{ diffs; arith }} }} }} | ");
+    let checks = if direct.is_empty() {
+        format!("{observed}{lengths}{wrote}{basic}")
+    } else {
+        format!("{lengths}{basic}{direct}{observed}{wrote}")
+    };
     Some(format!(
-        "{{ {facts}exists \"{w}\"; clauses \"loop\" >> {{ {direct}{{ simp [{rw}eapp_assoc, eapp_def] }} | {{ simp [{eq}, {only}_def]; conjs >> {{ assumption | {{ apply ro_io1; assumption }} | {{ apply io_sys; assumption }} | {{ apply ro_sys; assumption }} }} }} | {{ simp [ecount_app, ecount_def, {upd}]; {{ arith | {{ diffs; arith }} }} }} | {{ simp [elen_app, elen_def, gread_len, {upd}]; {{ arith | {{ diffs; arith }} }} }} | {observed}{wrote}assumption | {{ simp [{upd}]; {{ arith | {{ diffs; arith }} }} }} | {{ simp [UPDATE_def, kregs_def, clob_def]; intro; simp [gread_split, elen_app, elen_def, gread_len, sq_at_cat, sq_len_cat, sq_at_sub, sq_len_sub, sq_at_put_if, sq_len_put]; {{ paths 300 [] }} }} | {{ intro; simp [{upd}, gread_split, elen_app, elen_def, gread_len, sq_at_cat, sq_len_cat, sq_at_sub, sq_len_sub]; brief {{ auto }} }}{wsplit}{counts}{fa} }} }}",
+        "{{ {facts}exists \"{w}\"; {shared}clauses {prior}\"loop\" >> {{ {prefix}{{ simp [{rw}eapp_assoc, eapp_def] }} | {{ simp [{eq}, {only}_def]; conjs >> {{ assumption | {{ apply ro_io1; assumption }} | {{ apply io_sys; assumption }} | {{ apply ro_sys; assumption }} }} }} | {{ simp [ecount_app, ecount_def, {upd}]; {{ arith | {{ diffs; arith }} }} }} | {{ simp [elen_app, elen_def, gread_len, {upd}]; {{ arith | {{ diffs; arith }} }} }} | {checks}{{ simp [UPDATE_def, kregs_def, clob_def]; intro; simp [gread_split, elen_app, elen_def, gread_len, sq_at_cat, sq_len_cat, sq_at_sub, sq_len_sub, sq_at_put_if, sq_len_put]; {{ paths 300 [] }} }} | {{ intro; simp [{upd}, gread_split, elen_app, elen_def, gread_len, sq_at_cat, sq_len_cat, sq_at_sub, sq_len_sub]; brief {{ auto }} }}{wsplit}{counts}{fa} }} }}",
         fa = match frame_alt() { f if f.is_empty() => f, f => format!(" | {f}") }
     ))
 }

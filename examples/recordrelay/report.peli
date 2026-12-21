@@ -1,0 +1,42 @@
+spec fn command_status(left: nat, right: nat, wake: nat) -> nat {
+    if left == 0 && right == 0 { 0 }
+    else if wake != 0 { wake }
+    else if left == 4 || right == 4 { 4 }
+    else { 1 }
+}
+
+proof fn terminal_status(left: nat, right: nat, ready: nat, log: &[u64])
+    requires left <= 8, right <= 8,
+        ready == 0 || ready == 6 || ready == 7,
+        woke(log, left, right, ready)
+    ensures stop_code(left, right, ready) == command_status(quiet_phase(left), quiet_phase(right), last_wake(log)),
+        log[log.len() - 4] == poll_request(5, 1)
+{
+    woke(log, left, right, ready);
+    assert last_wake(log) == wake_reason(left, right, ready);
+    stop_code(left, right, ready);
+    command_status(quiet_phase(left), quiet_phase(right), last_wake(log));
+    quiet_phase(left);
+    quiet_phase(right);
+    wake_reason(left, right, ready);
+    assert (left == 0) == (quiet_phase(left) == 0);
+    assert (right == 0) == (quiet_phase(right) == 0);
+    if left != 0 || right != 0 {
+        if ready == 0 {
+            interest(left);
+            interest(right);
+            if interest(left) == 0 && interest(right) == 0 {
+                assert last_wake(log) == 0;
+                assert (quiet_phase(left) == 4) == (left == 1 || left >= 7);
+                assert (quiet_phase(right) == 4) == (right == 1 || right >= 7);
+            } else {
+                assert last_wake(log) == 2;
+                assert stop_code(left, right, ready) == 2;
+            }
+        } else if ready == 7 {
+            assert last_wake(log) == 3;
+        } else {
+            assert last_wake(log) == 5;
+        }
+    }
+}

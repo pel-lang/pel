@@ -1,0 +1,9 @@
+{
+  "name": "bytemap",
+  "version": "0.1.0",
+  "exports": [
+    "map_read",
+    "map_put",
+    "map_delete"
+  ]
+}

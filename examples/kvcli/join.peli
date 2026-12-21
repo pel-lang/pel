@@ -1,0 +1,108 @@
+proof fn extent_join(a: &[u8], b: &[u8], c: &[u8], n: nat)
+    requires c == a.concat(b), n <= a.len()
+    ensures c[0..n] == a[0..n], c[n..c.len()] == a[n..a.len()].concat(b)
+{
+    assert c.len() == a.len() + b.len();
+    assert forall j in 0..n: c[0..n][j] == a[0..n][j];
+    assert c[n..c.len()].len() == a[n..a.len()].concat(b).len();
+    assert forall j in 0..c.len() - n: c[n..c.len()][j] == a[n..a.len()].concat(b)[j];
+}
+
+proof fn request_join(a: &[u8], b: &[u8], c: &[u8])
+    requires c == a.concat(b), request_size(a) <= a.len()
+    ensures request_size(c) <= c.len(), request_head(c) == request_head(a),
+        request_rest(c) == request_rest(a).concat(b)
+{
+    request_size(a);
+    request_size(c);
+    assert a.len() >= 3;
+    assert c[1] == a[1];
+    assert c[2] == a[2];
+    assert request_size(c) == request_size(a);
+    extent_join(a, b, c, request_size(a));
+    request_head(a);
+    request_head(c);
+    request_rest(a);
+    request_rest(c);
+    assert c.len() == a.len() + b.len();
+    assert request_size(c) <= c.len();
+    assert c[0..request_size(a)] == a[0..request_size(a)];
+    assert c[request_size(a)..c.len()] == a[request_size(a)..a.len()].concat(b);
+    assert request_head(c) == request_head(a);
+    assert request_rest(c) == request_rest(a).concat(b);
+}
+
+proof fn answer_join(a: &[u8], b: &[u8], c: &[u8])
+    requires c == a.concat(b), answer_size(a) <= a.len()
+    ensures answer_size(c) <= c.len(), answer_head(c) == answer_head(a),
+        answer_rest(c) == answer_rest(a).concat(b)
+{
+    answer_size(a);
+    answer_size(c);
+    assert a.len() >= 2;
+    assert c[1] == a[1];
+    assert answer_size(c) == answer_size(a);
+    extent_join(a, b, c, answer_size(a));
+    answer_head(a);
+    answer_head(c);
+    answer_rest(a);
+    answer_rest(c);
+    assert c.len() == a.len() + b.len();
+    assert answer_size(c) <= c.len();
+    assert c[0..answer_size(a)] == a[0..answer_size(a)];
+    assert c[answer_size(a)..c.len()] == a[answer_size(a)..a.len()].concat(b);
+    assert answer_head(c) == answer_head(a);
+    assert answer_rest(c) == answer_rest(a).concat(b);
+}
+
+proof fn replay_join(table: &[u8], middle: &[u8], last: &[u8],
+    a: &[u8], first: &[u8], b: &[u8], second: &[u8], c: &[u8], combined: &[u8], n: nat, m: nat)
+    requires c == a.concat(b), combined == first.concat(second),
+        replay(table, a, first, middle, n), replay(middle, b, second, last, m)
+    ensures replay(table, c, combined, last, n + m)
+    decreases n
+{
+    if n == 0 {
+        assert a.len() == 0 && first.len() == 0 && table == middle;
+        assert c == b;
+        assert combined == second;
+        assert n + m == m;
+    } else {
+        assert n == n - 1 + 1;
+        assert replay(table, a, first, middle, n - 1 + 1);
+        first_exchange(table, a, first, middle, n - 1);
+        assert request_size(a) <= a.len();
+        assert answer_size(first) <= first.len();
+        assert replay(command_table(table, request_head(a)), request_rest(a), answer_rest(first), middle, n - 1);
+        request_join(a, b, c);
+        answer_join(first, second, combined);
+        assert request_rest(c) == request_rest(a).concat(b);
+        assert answer_rest(combined) == answer_rest(first).concat(second);
+        replay_join(command_table(table, request_head(a)), middle, last,
+            request_rest(a), answer_rest(first), b, second,
+            request_rest(c), answer_rest(combined), n - 1, m);
+        assert request_head(c) == request_head(a);
+        assert answer_head(combined) == answer_head(first);
+        assert answered(table, request_head(a), answer_head(first));
+        assert answered(table, request_head(c), answer_head(combined));
+        assert replay(command_table(table, request_head(c)), request_rest(c), answer_rest(combined), last, n - 1 + m);
+        assert request_size(c) <= c.len();
+        assert answer_size(combined) <= combined.len();
+        prepend_exchange(table, c, combined, last, n - 1 + m);
+        assert n + m == n - 1 + m + 1;
+    }
+}
+
+proof fn completed_join(table: &[u8], middle: &[u8], last: &[u8],
+    a: &[u8], b: &[u8], c: &[u8], first: &[u8], second: &[u8])
+    requires c == a.concat(b), completed(table, a, first, middle), completed(middle, b, second, last)
+    ensures completed(table, c, first.concat(second), last) == true
+{
+    completed(table, a, first, middle);
+    completed(middle, b, second, last);
+    choose n: nat: replay(table, a, first, middle, n);
+    choose m: nat: replay(middle, b, second, last, m);
+    replay_join(table, middle, last, a, first, b, second, c, first.concat(second), n, m);
+    assert replay(table, c, first.concat(second), last, n + m);
+    completed_at(table, c, first.concat(second), last, n + m);
+}

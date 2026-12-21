@@ -179,6 +179,7 @@ pub struct FnDef {
     pub views: Vec<(String, u8, String)>,
     pub nonnull: Vec<String>,
     pub orders: Vec<(String, String)>,
+    pub(crate) throughout: Vec<crate::observation::Watch>,
     pub uses: Vec<String>,
     pub stack: Option<usize>,
     pub body: Option<Vec<Stmt>>,
@@ -1408,7 +1409,7 @@ impl Parser {
             }
             out.push(self.expr()?);
             let more = self.eat(",");
-            let done = ["{", ";", "=", "requires", "ensures", "invariant", "decreases", "loop", "within", "reads", "writes", "waits", "nonnull", "may", "free"];
+            let done = ["{", ";", "=", "requires", "ensures", "invariant", "decreases", "loop", "within", "reads", "writes", "waits", "throughout", "nonnull", "may", "free"];
             if !more || done.iter().any(|d| self.at(d)) {
                 return Ok(out);
             }
@@ -1420,7 +1421,7 @@ impl Parser {
         loop {
             out.push(self.expr()?);
             let more = self.eat(",");
-            let done = ["{", ";", "=", "requires", "ensures", "invariant", "decreases", "loop", "within", "reads", "writes", "waits", "nonnull", "may", "free"];
+            let done = ["{", ";", "=", "requires", "ensures", "invariant", "decreases", "loop", "within", "reads", "writes", "waits", "throughout", "nonnull", "may", "free"];
             if !more || done.iter().any(|d| self.at(d)) {
                 return Ok(out);
             }
@@ -1599,6 +1600,7 @@ impl Parser {
             self.need(")")?;
         }
         let (mut requires, mut ensures, mut measure) = (vec![], vec![], None);
+        let mut throughout = vec![];
         let mut names = vec![];
         let mut within = None;
         let mut reads = None;
@@ -1629,7 +1631,7 @@ impl Parser {
                     }
                     requires.push(self.expr()?);
                     let more = self.eat(",");
-                    let done = ["{", ";", "=", "requires", "ensures", "invariant", "decreases", "loop", "within", "reads", "writes", "waits", "nonnull", "may", "free"];
+                    let done = ["{", ";", "=", "requires", "ensures", "invariant", "decreases", "loop", "within", "reads", "writes", "waits", "throughout", "nonnull", "may", "free"];
                     if !more || done.iter().any(|d| self.at(d)) {
                         break;
                     }
@@ -1637,6 +1639,15 @@ impl Parser {
             } else if self.eat("ensures") {
                 let more = self.named("ensures", 0, ensures.len())?;
                 ensures.extend(more);
+            } else if self.eat("throughout") {
+                let predicate = self.name()?;
+                self.need("(")?;
+                let a = self.name()?;
+                self.need(",")?;
+                let b = self.name()?;
+                self.need(")")?;
+                self.eat(",");
+                throughout.push((predicate, a, b));
             } else if self.eat("decreases") {
                 measure = Some(self.expr()?);
                 self.eat(",");
@@ -1755,7 +1766,7 @@ impl Parser {
                         false => None,
                     };
                     free.push((name, from));
-                    if !self.eat(",") || !matches!(self.peek(), Tok::Id(n) if !["requires", "ensures", "within", "reads", "writes", "waits", "nonnull", "may", "free", "decreases"].contains(&n.as_str())) {
+                    if !self.eat(",") || !matches!(self.peek(), Tok::Id(n) if !["requires", "ensures", "within", "reads", "writes", "waits", "throughout", "nonnull", "may", "free", "decreases"].contains(&n.as_str())) {
                         break;
                     }
                 }
@@ -1950,6 +1961,10 @@ impl Parser {
                 true
             });
         }
+        if !throughout.is_empty() && (!sys || ghost || !diverges) {
+            return self.fail("throughout on an executable function that observes files and may not return");
+        }
+        let throughout = crate::observation::watches(line, &views, throughout)?;
         crate::poly::fn_item(FnDef {
             line,
             name,
@@ -1973,6 +1988,7 @@ impl Parser {
             stderr,
             views,
             orders,
+            throughout,
             nonnull,
             uses,
             stack,
@@ -2092,7 +2108,7 @@ impl Parser {
         let elem = self.scalar()?;
         self.need("]")?;
         match elem == "u8" || elem == "u64" {
-            true => Ok("[u8]".into()),
+            true => Ok(format!("[{elem}]")),
             false => Err(format!("line {line}: a slice as a value is [u8] or [u64], not [{elem}]")),
         }
     }

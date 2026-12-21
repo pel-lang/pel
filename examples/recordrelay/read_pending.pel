@@ -1,0 +1,58 @@
+pub fn read_pending(f: usize, buf: &mut [u8], state: &mut [u8], q: &mut [u64]) -> (r: usize)
+    requires f >= 3, buf.len() >= 1, buf.len() <= 1048576, frame_valid(state),
+        q.len() == 2, q[0] == q[1]
+    ensures read.count() == 0, write.count() == 0, r <= 6, frame_valid(state),
+        q[0] == 0, q[1] <= buf.len(),
+        (q[1] > 0) == (r == 5 || r == 6),
+        r == 0 ==> state[0] == 0,
+        r == 4 ==> state[0] != 0,
+        src.count() <= 1, src.before(src) == 0,
+        (src.count() == 1 && src.len() == 0) == (r == 0 || r == 4),
+        r != 3 && r != 6 ==> state == frame_after(old(state), src, src.len()),
+        r != 3 && r != 6 ==> frame_delivered(old(state), src, buf[q[0]..q[1]]),
+        r == 3 || r == 6 ==> frame_stopped(old(state), src, buf[q[0]..q[1]]),
+        r == 5 || r == 7 ==> frame_delivered(old(state), src, buf[q[0]..q[1]]),
+        r == 6 || r == 8 ==> frame_stopped(old(state), src, buf[q[0]..q[1]]),
+        r <= 2 || r == 4 ==> frame_delivered(old(state), src, []),
+        r == 3 ==> frame_stopped(old(state), src, [])
+    free r
+    free buf[0..]
+    free state[0..]
+    free q[0..]
+    reads file f as src
+{
+    q[0] = 0;
+    q[1] = 0;
+    let n = fd_read_once(f, buf);
+    if n > buf.len() {
+        frame_blank(src, &buf[0..0], old(state));
+        frame_empty(old(state), src, &buf[0..0]);
+        assert buf[0..0] == [];
+        assert frame_delivered(old(state), src, []);
+        assert frame_delivered(old(state), src, buf[q[0]..q[1]]);
+        if n == 18446744073709551605 || n == 18446744073709551612 {
+            return 2;
+        }
+        return 1;
+    }
+    assert src.len() == n;
+    if n == 0 {
+        frame_valid(state);
+        frame_blank(src, &buf[0..0], old(state));
+        frame_empty(old(state), src, &buf[0..0]);
+        assert buf[0..0] == [];
+        assert frame_delivered(old(state), src, []);
+        assert frame_delivered(old(state), src, buf[q[0]..q[1]]);
+        if state[0] == 0 {
+            return 0;
+        }
+        return 4;
+    }
+    assert forall j in 0..src.len(): src[j] == buf[j];
+    same_bytes(src, &buf[0..n]);
+    assert src == buf[0..n];
+    let k = queue_chunk(buf, state, q, n);
+    assert q[1] <= n;
+    assert q[1] == 0 ==> buf[0..q[1]] == [];
+    return k;
+}

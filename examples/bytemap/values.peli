@@ -1,0 +1,11 @@
+spec fn value_start(table: &[u8], key: &[u8]) -> nat {
+    page_start(table.len(), key) + (page_offset(table_page(table, key), key) + 2 + key.len())
+}
+
+spec fn value_size(table: &[u8], key: &[u8]) -> nat {
+    table_page(table, key)[page_offset(table_page(table, key), key) + 1]
+}
+
+spec fn map_value(table: &[u8], key: &[u8]) -> [u8] {
+    table[value_start(table, key)..value_start(table, key) + value_size(table, key)]
+}

@@ -1,0 +1,85 @@
+spec fn peer_result(data: &[u8], sent: &[u8], count: nat, before: nat) -> nat {
+    if count > 0 && before == data.len() {
+        if frame_after(frame_initial(), data, data.len())[0] == 0 { 0 } else { 1 }
+    } else if frame_stopped(frame_initial(), data, sent) { 1 } else { 4 }
+}
+
+proof fn unfinished(s: &[u8], data: &[u8], sent: &[u8], tail: &[u8])
+    requires frame_delivered(s, data, sent.concat(tail)) ||
+        (tail.len() > 0 && frame_stopped(s, data, sent.concat(tail)))
+    ensures !frame_stopped(s, data, sent)
+{
+    if frame_stopped(s, data, sent) {
+        frame_stopped(s, data, sent);
+        choose i: nat: i < data.len() && frame_code(s, data, i) > 65 &&
+            sent == frame_replies(s, data, i) &&
+            (forall k in 0..i: frame_code(s, data, k) <= 65);
+        if frame_delivered(s, data, sent.concat(tail)) {
+            frame_delivered(s, data, sent.concat(tail));
+            assert frame_code(s, data, i) <= 65;
+        } else {
+            frame_stopped(s, data, sent.concat(tail));
+            choose j: nat: j < data.len() && frame_code(s, data, j) > 65 &&
+                sent.concat(tail) == frame_replies(s, data, j) &&
+                (forall k in 0..j: frame_code(s, data, k) <= 65);
+            if i < j {
+                assert frame_code(s, data, i) <= 65;
+            } else if j < i {
+                assert frame_code(s, data, j) <= 65;
+            } else {
+                assert i == j;
+                assert sent == sent.concat(tail);
+                assert sent.len() == sent.len() + tail.len();
+            }
+        }
+    }
+}
+
+spec fn quiet_phase(phase: nat) -> nat {
+    if phase == 0 { 0 } else if phase == 3 || phase == 4 { 1 } else { 4 }
+}
+
+proof fn peer_finish(data: &[u8], sent: &[u8], state: &[u8], tail: &[u8], phase: nat, count: nat, before: nat)
+    requires phase <= 8, (tail.len() > 0) == (phase > 4),
+        phase == 0 ==> count > 0 && state[0] == 0,
+        phase == 0 ==> before == data.len(),
+        phase == 4 ==> state[0] != 0,
+        phase != 0 && phase != 4 ==> count == 0 || before < data.len(),
+        phase != 3 && phase != 6 && phase != 8 ==> state == frame_after(frame_initial(), data, data.len()),
+        phase <= 2 || phase == 4 ==> frame_delivered(frame_initial(), data, sent),
+        phase == 3 ==> frame_stopped(frame_initial(), data, sent),
+        phase == 5 || phase == 7 ==> frame_delivered(frame_initial(), data, sent.concat(tail)),
+        phase == 6 || phase == 8 ==> frame_stopped(frame_initial(), data, sent.concat(tail)),
+        phase == 4 ==> count > 0 && before == data.len()
+    ensures peer_result(data, sent, count, before) == quiet_phase(phase)
+{
+    peer_result(data, sent, count, before);
+    quiet_phase(phase);
+    if phase == 0 || phase == 4 {
+        assert state == frame_after(frame_initial(), data, data.len());
+        assert state[0] == frame_after(frame_initial(), data, data.len())[0];
+        if phase == 0 {
+            assert peer_result(data, sent, count, before) == 0;
+        } else {
+            assert peer_result(data, sent, count, before) == 1;
+        }
+    } else {
+        assert phase != 0 && phase != 4;
+        assert count == 0 || before < data.len();
+        assert !(count > 0 && before == data.len());
+        if phase == 3 {
+            assert peer_result(data, sent, count, before) == 1;
+        } else {
+            if phase > 4 {
+                assert tail.len() > 0;
+                unfinished(frame_initial(), data, sent, tail);
+                assert !frame_stopped(frame_initial(), data, sent);
+            } else {
+                assert sent.concat([]) == sent;
+                unfinished(frame_initial(), data, sent, []);
+                assert !frame_stopped(frame_initial(), data, sent);
+            }
+            assert peer_result(data, sent, count, before) == 4;
+        }
+    }
+}

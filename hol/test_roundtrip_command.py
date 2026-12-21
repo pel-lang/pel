@@ -303,6 +303,44 @@ proof
 
 
 class CommandRoundTrip(unittest.TestCase):
+    def test_throughout_binds_both_histories_to_the_same_claim(self):
+        source = """pub fn monitor() -> (r: usize)
+            ensures r == 0
+            reads file 3 as a
+            writes file 3 as b
+            throughout safe(a, b)
+            may not return
+        { return 0; }"""
+        binders = [
+            ("v_r", "num"), ("s_read", "seq"), ("n_read", "num"),
+            ("s_write", "seq"), ("n_write", "num"),
+            ("s_sys", "num -> seq"), ("n_sys", "num -> num"),
+            ("x_sys", "num -> num -> num -> seq"), ("m_sys", "num -> num -> num -> num"),
+            ("p_sys", "elog"), ("e_sys", "elog"),
+        ]
+        fixed = " /\\ ".join([
+            "(v_r = 0)", "(n_write = 0)", "(sq_len s_write = 0)", "(n_read = 0)", "(sq_len s_read = 0)",
+            "(!pel_k. 3 <= pel_k /\\ ~(pel_k = 51) /\\ ~(pel_k = 52) ==> n_sys pel_k = 0)",
+        ])
+        allowed = "sys_any t t1 /\\ watches 51 52 spec_safe t t1"
+        returned = fixed + " /\\ (prefixes e_sys 51 52 spec_safe)"
+
+        def read(live, post, src=source):
+            return compare(src, {
+                "requires": ([], "T"),
+                "may": ([("t", "elog"), ("t1", "elog")], live),
+                "ensures": (binders, post),
+            })
+
+        self.assertEqual(read(allowed, returned)[0:2], ([], 0))
+        for change in ["52 51 spec_safe", "51 68 spec_safe", "51 52 spec_other"]:
+            self.assertGreater(read(allowed.replace("51 52 spec_safe", change), returned)[1], 0)
+            self.assertGreater(read(allowed, returned.replace("51 52 spec_safe", change))[1], 0)
+        self.assertGreater(read("sys_any t t1", returned)[1], 0)
+        self.assertGreater(read(allowed, fixed)[1], 0)
+        self.assertGreater(read(allowed, returned, source.replace("safe(a, b)", "safe(a, a)"))[1], 0)
+        self.assertGreater(read(allowed, returned, source.replace("throughout safe(a, b)", ""))[1], 0)
+
     def test_packed_result_retains_its_type(self):
         source = """struct Reply { value: u32, status: u32 }
             pub fn reply() -> (r: Reply) ensures r.status == 0 {

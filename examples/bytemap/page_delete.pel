@@ -1,0 +1,27 @@
+pub fn page_delete(page: &mut [u8], key: &[u8]) -> (r: usize)
+    requires 2 <= page.len(), page.len() <= 65535
+    ensures r <= 3, r == lookup_status(old(page), key),
+        r == 0 ==> page == page_erased(old(page), key),
+        r != 0 ==> page == old(page)
+{
+    let n = 2 + (page[0] as usize) + (page[1] as usize) * 256;
+    let p = page_find(page, key);
+    assert n == page_limit(page);
+    if n > page.len() || p > n {
+        assert lookup_status(page, key) == 3;
+        return 3;
+    }
+    if p == n {
+        assert lookup_status(page, key) == 1;
+        return 1;
+    }
+    assert p < page_limit(page) && page_limit(page) <= page.len();
+    assert p + 2 + key.len() + page[p + 1] <= n;
+    let end = p + 2 + key.len() + (page[p + 1] as usize);
+    assert end == page_tail(page, key);
+    assert lookup_status(page, key) == 0;
+    let next = erase_entry(page, n, p, end);
+    page_resize(page, next);
+    assert page == page_erased(old(page), key);
+    return 0;
+}

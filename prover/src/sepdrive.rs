@@ -891,6 +891,19 @@ fn has_const(t: &Term, name: &str) -> bool {
     }
 }
 
+fn reads_updated_view(t: &Term) -> bool {
+    let Kind::App(f, x) = t.kind() else { return false };
+    if let Kind::App(h, s) = f.kind() {
+        if is_const(h, "sq_at") {
+            let (head, args) = strip_app(s);
+            if is_const(&head, "sq_sub") && args.first().is_some_and(|a| is_const(&strip_app(a).0, "sq_put")) {
+                return true;
+            }
+        }
+    }
+    reads_updated_view(f) || reads_updated_view(x)
+}
+
 fn has_spec(t: &Term) -> bool {
     match t.kind() {
         Kind::Const(n) => n.starts_with("spec_"),
@@ -1060,10 +1073,7 @@ fn mark_lemma(name: &str, specs: &str, phase: MarkPhase) -> String {
         MarkPhase::Full => format!(" | {{ unfold [{specs}]; assumption }} | {{ focus [h]; brief {{ auto [sq_at_put_if, sq_len_put, {specs}] }} }}"),
     };
     let close = if phase == MarkPhase::Basic { "" } else { " | close" };
-    let infer = match phase {
-        MarkPhase::Full => format!("{{ intro; apply_given lemma_{name} >> {{ assumption | arith | {{ conjs >> {{ assumption | arith | hfrw }} }} }} }} | "),
-        _ => String::new(),
-    };
+    let infer = format!("{{ intro; apply_given lemma_{name} >> {{ assumption | arith | {{ conjs >> {{ assumption | arith | hfrw }} }}{close} | {{ intro; insts }} }} }} | ");
     format!(concat!(
         "{{ apply lemma_{name} }} | ",
         "{{ intro; apply lemma_{name} >> {{ assumption | arith | {{ simp [] }} | ",
@@ -1115,6 +1125,23 @@ impl Context {
     fn dr_chain_from(&self, input: &Goal) -> Vec<Thm> {
         let mut sub = input.clone();
         let mut out: Vec<Thm> = vec![];
+        let cells = std::cell::OnceCell::new();
+        for (_, t) in &input.asms {
+            if !reads_updated_view(t) {
+                continue;
+            }
+            let Ok(simp) = cells.get_or_init(|| {
+                let names = ["sq_at_sub", "sq_len_sub", "sq_at_put_if", "sq_len_put"].map(String::from);
+                self.simplifier(input, &names, true, false)
+            }) else { continue };
+            let Ok(cv) = simp.conv(t) else { continue };
+            let Ok(fact) = Thm::assume(t).and_then(|th| Thm::eq_mp(&cv, &th)) else { continue };
+            if !has_const(fact.concl(), "COND") && !has_const(fact.concl(), "sq_put")
+                && !sub.asms.iter().any(|(_, x)| x == fact.concl()) {
+                sub.asms.push((sub.new_name(), fact.concl().clone()));
+                out.push(fact);
+            }
+        }
         let defer = crate::fragments::defer_implications();
         let plain = |t: &Term| !show(t).contains('!') && !show(t).contains('?');
         for _ in 0..3 {
@@ -1726,6 +1753,7 @@ impl Context {
             false => format!(" | {{ norms; {{ {tail}{open_next} | {{ intro; conjs >> {{ {tail}{open_next} }} }} }} }}"),
         };
         let quick = format!("assumption | {{ simp [] }} | {tail} | {{ simp [{up}]; {{ {tail} }} }}{nm}");
+        let equalities = "{ intro; { congruent | { openhead; congruent } } }";
         let auto = if search { format!(" | brief {{ auto [{sp}] }}") } else { String::new() };
         let first = phase == MarkPhase::Basic;
         let all = if first {
@@ -1759,7 +1787,7 @@ impl Context {
         let focus = if search { format!(" | {{ focus [h]; brief {{ auto [{sp}] }} }}") } else { String::new() };
         let close = if first { "" } else { " | close" };
         let views = if search { " | slice_reads" } else { "" };
-        format!("assumption{sq} | {quick} | frames | {{ intro; arith }}{ca}{open} | {all}{close}{focus}{views}")
+        format!("assumption | {equalities}{sq} | {quick} | frames | {{ intro; arith }}{ca}{open} | {all}{close} | {{ apply al_mod_bd; arith }}{focus}{views}")
     }
 
     pub(super) fn slice_reads(&self, g: &Goal) -> Res<Thm> {
@@ -4291,6 +4319,26 @@ fn equation_cache_follows_the_active_context() -> Res<()> {
     assert!(std::rc::Rc::ptr_eq(&cache, &equations(&first).unwrap()));
     DRV.with_borrow_mut(|stack| stack.pop());
     assert!(equations(&first).is_none());
+    Ok(())
+}
+
+#[test]
+fn view_normalization_distinguishes_the_order_of_slice_and_write() -> Res<()> {
+    let mut script = crate::script::Script::new()?;
+    for theory in [include_str!("../theories/bool.thy"), include_str!("../theories/num.thy")] {
+        script.load(theory)?;
+    }
+    script.load("define sq_at (s:num -> num) i = s i;\n\
+        define sq_sub (s:num -> num) a b = \\i. s (a + i);\n\
+        define sq_put (s:num -> num) i (v:num) = \\j. if i = j then v else s j;")?;
+    for (text, expected) in [
+        ("v = sq_at (sq_sub (sq_put s a v) b c) i", true),
+        ("sq_at (sq_put (sq_sub s b c) a v) i < n", false),
+        ("sq_at (sq_sub s b c) i = sq_at (sq_put s a v) i", false),
+        ("!i. sq_at (sq_sub (sq_put s a v) b c) i = x", false),
+    ] {
+        assert_eq!(reads_updated_view(&term(text)?), expected, "{text}");
+    }
     Ok(())
 }
 

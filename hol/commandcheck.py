@@ -201,7 +201,7 @@ def command_laws(s, build):
     return folder
 
 
-def command_replay(s, projects):
+def command_replay(s, projects, functions=()):
     builds = []
     images = []
     for project in projects:
@@ -220,6 +220,14 @@ def command_replay(s, projects):
         for unit, stem in (("program", "program"), ("traces", "linux")):
             images.extend(["--image", build / (unit + ".holproof"), stem + "_machine", build / (stem + ".bin")])
     builds.append(command_laws(s, builds[0]))
+    for project, expected in functions:
+        build = project / "build"
+        report = json.loads((build / "report.json").read_bytes())
+        require(report["shape"] == "function" and report["exact"] and not report["open"]
+                and not report["assumptions"] and digest(build / "program.bin") == expected,
+                "incomplete function proof or different code for " + project.name)
+        builds.append(build)
+        images.extend(["--image", build / "program.holproof", "program_machine", build / "program.bin"])
     log = s.run(sys.executable, "-I", "-B", s.share / "hol/checkall.py", "--go", s.bin / "pel-check",
                 "--py", "all", "--jobs", s.env["PEL_JOBS"], "--log", s.work / "command-replay", *builds, *images,
                 name="independent command replay")
@@ -581,7 +589,7 @@ def release_utilities(system, logs, root, tools):
 def endpoint_log(cases, producers):
     expected = []
     for label, _, _, _, setup in cases:
-        if setup[0] != "files":
+        if not isinstance(setup, tuple) or not setup or setup[0] != "files":
             continue
         mode = setup[1]
         status = mode[2] if mode[0] == "status" else 0

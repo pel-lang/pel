@@ -1514,8 +1514,8 @@ fn recursive(d: &SpecDef, measure: &Expr) -> Res<String> {
         }
     }
     let Some(at) = at else { return no(d.line, "a measure that is not a nat parameter") };
-    let result = &crate::spectype::hol(&d.result);
-    let gty = format!("{} -> {result}", typed.join(" -> "));
+    typed.push(crate::spectype::hol(&d.result));
+    let gty = typed.join(" -> ");
     let shift = rebuild(step, &|e| match &e.kind {
         ExprKind::Bin("-", x, y) if matches!(y.kind, ExprKind::Num(1)) => less(x, n),
         _ => None,
@@ -1542,8 +1542,13 @@ fn recursive(d: &SpecDef, measure: &Expr) -> Res<String> {
     let mut full = binders.clone();
     full.insert(at.min(full.len()), "(v_rec:num)".into());
     let (bs, list) = (binders.join(" "), args.join(" "));
-    let names: Vec<String> = args.iter().flat_map(|a| a.split(' ').map(String::from)).collect();
-    let names = names.join(" ");
+    let names = &list;
+    let quoted = args.iter().map(|x| format!("\"{x}\"")).collect::<Vec<_>>().join(" ");
+    let (base_forall, base_lambda, general) = if args.is_empty() {
+        (String::new(), String::new(), String::new())
+    } else {
+        (format!("!{bs}. "), format!("\\{bs}. "), format!("!{names}. "))
+    };
     let frame = match framable(d) {
         Some(k) => {
             let s = format!("s_{}", d.params[k].0);
@@ -1572,28 +1577,26 @@ fn recursive(d: &SpecDef, measure: &Expr) -> Res<String> {
         None => String::new(),
     };
     Ok(format!(
-        "theorem {name}_exists: ?g. (!{bs}. g 0 {list} = {a}) /\\\n  (!v_rec {names}. g (SUC v_rec) {list} = {raw})\n\
-         proof\n  use num_rec \"\\{bs}. {a}\" \"\\(g:{gty}) (v_rec:num) {bs}. {}\"\n  \
+        "theorem {name}_exists: ?g. ({base_forall}g 0 {list} = {a}) /\\\n  (!v_rec {names}. g (SUC v_rec) {list} = {raw})\n\
+         proof\n  use num_rec \"{base_lambda}{a}\" \"\\(g:{gty}) (v_rec:num) {bs}. {}\"\n  \
          exists \"g\"; split >> intro >> simp\nqed\n\n\
          specify {name}_raw_def {name}_raw {name}_exists;\n\n\
          define {name} {} = {name}_raw v_rec {list};\n\n\
-         theorem {name}_zero [simp]: !{names}. {name} {} = {a}\n\
+         theorem {name}_zero [simp]: {general}{name} {} = {a}\n\
          proof intro; unfold [{name}_def]; simp [{name}_raw_def] qed\n\n\
          theorem {name}_next [simp]: !{names} v_rec. {name} {} = {b}\n\
          proof intro; have e \"v_rec + 1 = SUC v_rec\" {{ apply plus_one_suc }}; unfold [{name}_def]; rewrite [e]; simp [{name}_raw_def, e] qed\n\n\
-         theorem {name}_one [simp]: !{names}. {name} {} = {}\n\
-         proof intro; note t {name}_next {} \"0\"; simp_at t; simp; assumption qed\n\n\
+         theorem {name}_one [simp]: {general}{name} {} = {}\n\
+         proof intro; note t {name}_next {quoted} \"0\"; simp_at t; simp; assumption qed\n\n\
          theorem {name}_pos [simp]: !{names} v_rec. ~(v_rec = 0) ==> {name} {} = {p}\n\
-         proof intro; have e \"DIFF v_rec 1 + 1 = v_rec\" {{ decide }}; note t {name}_next {} \"(DIFF v_rec 1)\"; unfold_at t [e]; assumption qed\n\n{frame}",
+         proof intro; have e \"DIFF v_rec 1 + 1 = v_rec\" {{ decide }}; note t {name}_next {quoted} \"(DIFF v_rec 1)\"; unfold_at t [e]; assumption qed\n\n{frame}",
         raw.replace("(g v_rec", "(g"),
         full.join(" "),
         all("0"),
         all("(v_rec + 1)"),
         all("1"),
         b.replace("v_rec", "0"),
-        names.split(' ').map(|x| format!("\"{x}\"")).collect::<Vec<_>>().join(" "),
         all("v_rec"),
-        names.split(' ').map(|x| format!("\"{x}\"")).collect::<Vec<_>>().join(" "),
     ))
 }
 
@@ -1626,37 +1629,64 @@ fn picked(e: &Expr) -> bool {
 }
 
 fn bind_lets(body: &[Stmt]) -> Vec<Stmt> {
-    let Some((first, rest)) = body.split_first() else { return vec![] };
-    let StmtKind::Let(_, x, _, e) = &first.kind else {
-        let kind = match &first.kind {
-            StmtKind::If(c, a, b) => StmtKind::If(c.clone(), bind_lets(a), bind_lets(b)),
-            StmtKind::Match(v, arms) => StmtKind::Match(v.clone(), arms.iter().map(|(p, b)| (p.clone(), bind_lets(b))).collect()),
-            other => other.clone(),
-        };
-        let mut out = vec![Stmt { line: first.line, kind }];
-        out.extend(bind_lets(rest));
-        return out;
-    };
+    type Values = HashMap<String, Expr>;
 
-    let put = |t: &Expr| match &t.kind {
-        ExprKind::Var(y) if y == x => Some(e.clone()),
-        _ => None,
-    };
-    let each = |list: &[Stmt]| -> Vec<Stmt> { list.iter().map(|s| Stmt { line: s.line, kind: swap(&s.kind, &put) }).collect() };
-    fn swap(k: &StmtKind, put: &dyn Fn(&Expr) -> Option<Expr>) -> StmtKind {
-        let each = |list: &[Stmt]| -> Vec<Stmt> { list.iter().map(|s| Stmt { line: s.line, kind: swap(&s.kind, put) }).collect() };
-        match k {
-            StmtKind::Let(m, y, t, v) => StmtKind::Let(*m, y.clone(), t.clone(), rebuild(v, put)),
-            StmtKind::Assert(v) => StmtKind::Assert(rebuild(v, put)),
-            StmtKind::If(c, a, b) => StmtKind::If(rebuild(c, put), each(a), each(b)),
-            StmtKind::Call(g, args) => StmtKind::Call(g.clone(), args.iter().map(|a| rebuild(a, put)).collect()),
-            StmtKind::Match(v, arms) => StmtKind::Match(rebuild(v, put), arms.iter().map(|(p, b)| (p.clone(), each(b))).collect()),
-            other => other.clone(),
+    fn expand(e: &Expr, values: &Values) -> Expr {
+        if values.is_empty() {
+            return e.clone();
         }
+        let replace = |t: &Expr| match &t.kind {
+            ExprKind::Var(x) => values.get(x).cloned(),
+            _ => None,
+        };
+        rebuild(e, &|t| {
+            let ExprKind::Quant(..) = &t.kind else { return replace(t) };
+            let names = std::cell::RefCell::new(values.keys().cloned().collect::<Vec<_>>());
+            let note = |x: &Expr| {
+                if let ExprKind::Var(v) | ExprKind::Old(v) | ExprKind::Quant(_, v, ..) = &x.kind {
+                    names.borrow_mut().push(v.clone());
+                }
+                None
+            };
+            for value in values.values() {
+                rebuild(value, &note);
+            }
+            let held = names.borrow().len();
+            rebuild(t, &note);
+            Some(rebuild(&apart(t, &names, held), &replace))
+        })
     }
-    let mut out = if picked(e) { vec![first.clone()] } else { vec![] };
-    out.extend(bind_lets(&each(rest)));
-    out
+
+    fn block(body: &[Stmt], mut values: Values) -> Vec<Stmt> {
+        let mut out = vec![];
+        for stmt in body {
+            let put = |e: &Expr| expand(e, &values);
+            let kind = match &stmt.kind {
+                StmtKind::Let(m, x, ty, e) => {
+                    let value = put(e);
+                    values.insert(x.clone(), value.clone());
+                    if !picked(e) {
+                        continue;
+                    }
+                    StmtKind::Let(*m, x.clone(), ty.clone(), value)
+                }
+                StmtKind::Assert(e) => StmtKind::Assert(put(e)),
+                StmtKind::If(c, a, b) => StmtKind::If(put(c), block(a, values.clone()), block(b, values.clone())),
+                StmtKind::Call(g, args) => StmtKind::Call(g.clone(), args.iter().map(put).collect()),
+                StmtKind::Match(e, arms) => StmtKind::Match(put(e), arms.iter().map(|(p, body)| {
+                    let mut inner = values.clone();
+                    for name in &p.binds {
+                        inner.remove(name);
+                    }
+                    (p.clone(), block(body, inner))
+                }).collect()),
+                other => other.clone(),
+            };
+            out.push(Stmt { line: stmt.line, kind });
+        }
+        out
+    }
+    block(body, Values::new())
 }
 
 pub(crate) fn lemma(f: &FnDef, defs: &str, known: &[&[Item]]) -> Res<String> {
@@ -1739,17 +1769,18 @@ pub(crate) fn lemma(f: &FnDef, defs: &str, known: &[&[Item]]) -> Res<String> {
     recursive.dedup();
     let close = recursive.iter().fold(close, |c, n| format!("{c} | {{ apply {n}_pos; {{ assumption | arith | decide }} }}"));
     #[derive(Clone)]
-    struct Ctx<'a> {
+    struct Ctx<'a, 'decl> {
         me: &'a FnDef,
+        arguments: &'a std::cell::OnceCell<crate::spectype::ProofArguments<'decl>>,
         by: Option<String>,
-        known: &'a [&'a [Item]],
+        known: &'a [&'decl [Item]],
         scope: &'a Scope,
         outer: &'a Scope,
         close: String,
         opened: Vec<String>,
         parts: Option<Vec<String>>,
     }
-    impl Ctx<'_> {
+    impl Ctx<'_, '_> {
         fn finish(&self) -> String {
             if self.opened.is_empty() {
                 return self.close.clone();
@@ -1763,14 +1794,11 @@ pub(crate) fn lemma(f: &FnDef, defs: &str, known: &[&[Item]]) -> Res<String> {
         }
         let (mut head, mut rest) = (String::new(), String::new());
         for ((x, ty), e) in params.iter().zip(args) {
-            let text = match (ty, &e.kind) {
-                (Type::Slice(..), ExprKind::Var(v)) if matches!(c.scope.get(v), Some(Place::Slice(..))) => format!(" \"s_{v}\""),
-                (Type::Slice(false, _, _), ExprKind::Call(op, _)) if op == "#sub" || op == "#cat" => {
-                    format!(" \"{}\"", spec(e, c.scope, false)?)
-                }
-                (Type::Slice(..), _) => return no(line, "a slice argument that is not a parameter, a shared range or a concatenation"),
-                _ => format!(" \"{}\"", spec(e, c.scope, false)?),
-            };
+            if matches!(ty, Type::Slice(true, ..)) {
+                return no(line, "a mutable proof argument");
+            }
+            c.arguments.get_or_init(|| crate::spectype::ProofArguments::new(c.known, &c.me.params)).check(e, ty)?;
+            let text = format!(" \"{}\"", spec(e, c.scope, false)?);
             match first == Some(x.as_str()) {
                 true => head = text,
                 false => rest += &text,
@@ -1793,7 +1821,7 @@ pub(crate) fn lemma(f: &FnDef, defs: &str, known: &[&[Item]]) -> Res<String> {
                 let (mut yes, mut other) = (a.clone(), b.clone());
                 yes.extend(rest.iter().cloned());
                 other.extend(rest.iter().cloned());
-                Ok(format!("cases \"{}\"\n  {{ {} }}\n  {{ {} }}", spec(q, c.scope, false)?, steps(c, &yes, n)?, steps(c, &other, n)?))
+                Ok(format!("by_cases \"{}\"\n  {{ {} }}\n  {{ {} }}", spec(q, c.scope, false)?, steps(c, &yes, n)?, steps(c, &other, n)?))
             }
             StmtKind::Call(g, args) if *g == c.me.name && c.parts.is_some() => {
                 let parts = c.parts.as_deref().unwrap_or(&[]);
@@ -1812,8 +1840,8 @@ pub(crate) fn lemma(f: &FnDef, defs: &str, known: &[&[Item]]) -> Res<String> {
             StmtKind::Call(g, args) if *g == c.me.name => {
                 let Some(by) = &c.by else { return no(first.line, "a proof fn that calls itself without decreases") };
                 let at = c.me.params.iter().position(|(x, _)| x == by).unwrap();
-                let less = format!("{} < v_{by}", spec(&args[at.min(args.len() - 1)], c.scope, false)?);
                 let (head, list) = pass(c, first.line, &c.me.params, args, Some(by))?;
+                let less = format!("{} < v_{by}", spec(&args[at], c.scope, false)?);
                 let more = if list.is_empty() { String::new() } else { format!("\n  note c{i} r{i}{list}") };
                 Ok(format!("have d{i} \"{less}\" {{ {{ arith }} | {} }}\n  note r{i} h1{head}{more}\n  {}", c.finish(), steps(c, rest, n)?))
             }
@@ -1873,6 +1901,7 @@ pub(crate) fn lemma(f: &FnDef, defs: &str, known: &[&[Item]]) -> Res<String> {
             }
         }
     }
+    let arguments = std::cell::OnceCell::new();
     let data = by.as_ref().and_then(|n| f.params.iter().find(|p| p.0 == *n)).and_then(|p| crate::spectype::named(&p.1)).and_then(|t| crate::spectype::find(&t));
     let (open, body) = match (&by, data) {
         (Some(n), Some(d)) => {
@@ -1914,7 +1943,9 @@ pub(crate) fn lemma(f: &FnDef, defs: &str, known: &[&[Item]]) -> Res<String> {
                     _ if !own => close.clone(),
                     k => format!("clear {} >> {{ {close} }}", (1..=k).map(|j| format!("h{j}")).collect::<Vec<_>>().join(" ")),
                 };
-                let c = Ctx { me: f, by: by.clone(), known, scope: &here, outer: &scope, opened: Vec::new(), close: bare, parts: Some(parts) };
+                let arm = crate::spectype::ProofArguments::new(known, &f.params).with_pattern(&binds, fields);
+                let arguments = std::cell::OnceCell::from(arm);
+                let c = Ctx { me: f, arguments: &arguments, by: by.clone(), known, scope: &here, outer: &scope, opened: Vec::new(), close: bare, parts: Some(parts) };
                 let intro = match names.is_empty() {
                     true => "intro".to_string(),
                     false => format!("intro_as {}; intro", names.join(" ")),
@@ -1929,7 +1960,7 @@ pub(crate) fn lemma(f: &FnDef, defs: &str, known: &[&[Item]]) -> Res<String> {
                 Some(_) if own => format!("clear h1 >> {{ {close} }}"),
                 _ => close,
             };
-            let c = Ctx { me: f, by: by.clone(), known, scope: &inner, outer: &scope, opened: Vec::new(), close, parts: None };
+            let c = Ctx { me: f, arguments: &arguments, by: by.clone(), known, scope: &inner, outer: &scope, opened: Vec::new(), close, parts: None };
             let body = steps(&c, f.body.as_deref().unwrap_or(&[]), &mut 0)?;
             let open = match &by {
                 Some(n) => format!("apply wf_induct\n  intro_as v_{n}; intro"),
@@ -2041,6 +2072,7 @@ pub(crate) fn opening(d: &SpecDef) -> FnDef {
         stderr: false,
         views: vec![],
         orders: vec![],
+        throughout: vec![],
         nonnull: vec![],
         uses: vec![],
         stack: None,
@@ -2067,9 +2099,10 @@ fn instance(d: &FnDef, args: &[Expr], line: u32) -> Res<Expr> {
         .collect();
     let args = &viewed[..];
     for ((_, ty), e) in d.params.iter().zip(args) {
-        let view = matches!(&e.kind, ExprKind::Call(op, _) if op == "#sub");
-        if matches!(ty, Type::Slice(..)) && !view && !matches!(e.kind, ExprKind::Var(_) | ExprKind::Old(_)) {
-            return no(line, "a slice argument that is not a name");
+        let named = |a: &Expr| matches!(a.kind, ExprKind::Var(_) | ExprKind::Old(_));
+        let view = matches!(&e.kind, ExprKind::Call(op, args) if op == "#sub" && matches!(args.as_slice(), [a, _, _] if named(a)));
+        if matches!(ty, Type::Slice(..)) && !view && !named(e) {
+            return Err(format!("line {line}: use a named slice or range here. Pass computed sequences inside a proof fn"));
         }
     }
     let names = std::cell::RefCell::new(d.params.iter().map(|(p, _)| p.clone()).collect::<Vec<String>>());
@@ -3174,6 +3207,20 @@ mod arm_tests {
     }
 
     #[test]
+    fn unary_recursion_has_no_empty_quantifiers_or_function_parameters() -> Res<()> {
+        let items = crate::syntax::lits(
+            "spec fn zeros(n: nat) -> [u8] decreases n {
+                 if n == 0 { [] } else { zeros(n - 1).push(0) }
+             }",
+        )?;
+        let Item::Spec(d) = &items[0] else { panic!() };
+        let text = recursive(d, d.measure.as_ref().unwrap())?;
+        assert!(text.contains("use num_rec \"SNil\" \"\\(g:seq)"), "{text}");
+        assert!(!text.contains("!.") && !text.contains("\"\""), "{text}");
+        Ok(())
+    }
+
+    #[test]
     fn a_proof_call_keeps_both_slices_in_order() -> Res<()> {
         let src = "proof fn measure(s: &[u8]) ensures s.len() >= 0 {}
             proof fn joined(a: &[u8], b: &[u8]) ensures a.len() >= 0 {
@@ -3183,6 +3230,82 @@ mod arm_tests {
         let Item::Fn(f) = &items[1] else { panic!() };
         let proof = lemma(f, "", &[&items])?;
         assert!(proof.contains("lemma_measure \"(sq_cat s_a s_b)\""), "{proof}");
+        Ok(())
+    }
+
+    #[test]
+    fn sequence_arguments_retain_the_spec_term_and_its_type() -> Res<()> {
+        let prove = |width: &str, value: &str| -> Res<String> {
+            let items = crate::syntax::lits(&format!(
+                "spec fn wrapped(a: &[u64]) -> [u64] {{ a }}
+                 proof fn measure(a: &[{width}]) ensures a.len() >= 0 {{}}
+                 proof fn use_it(a: &[u64]) ensures a.len() >= 0 {{ measure({value}); }}"
+            ))?;
+            let Item::Fn(f) = &items[2] else { panic!() };
+            lemma(f, "", &[&items])
+        };
+        let proof = prove("u64", "wrapped(wrapped(a))")?;
+        assert!(proof.contains("lemma_measure \"(spec_wrapped (spec_wrapped s_a))\""), "{proof}");
+        assert!(prove("u8", "wrapped(a)").unwrap_err().contains("element type"));
+        assert!(prove("u64", "wrapped(a, a)").unwrap_err().contains("takes 1"));
+        assert!(prove("u64", "wrapped(a).len()").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn matched_sequence_fields_keep_their_element_type() -> Res<()> {
+        for ty in ["u8", "u64"] {
+            let items = crate::syntax::lits(&format!(
+                "spec type Batch {{ Payload([{ty}]) }}
+                 spec fn id_words(a: &[u64]) -> [u64] {{ a }}
+                 proof fn part(a: &[u64]) ensures a.len() >= 0 {{}}
+                 proof fn inspect(b: Batch, bytes: &[u8]) ensures 1 == 1 decreases b {{
+                     let s = bytes;
+                     match b {{ Batch::Payload(s) => {{ part(id_words(s)); }} }}
+                 }}"
+            ))?;
+            let Item::Fn(f) = &items[3] else { panic!() };
+            let typed = crate::spectype::check(&[], &items);
+            let lowered = lemma(f, "", &[&items]);
+            if ty == "u64" {
+                typed?;
+                lowered?;
+            } else {
+                assert!(typed.unwrap_err().contains("element type"));
+                assert!(lowered.unwrap_err().contains("element type"));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn sequence_substitution_respects_inner_bindings() -> Res<()> {
+        let items = crate::syntax::lits(
+            "spec fn append(a: &[u64], n: nat) -> [u64] { a.push(n) }
+             proof fn part(a: &[u64]) ensures a.len() >= 0 {}
+             proof fn use_it(a: &[u64], n: nat) ensures a.len() >= 0 {
+                 let b = append(a, n);
+                 assert forall n in 0..1: b.len() >= n;
+                 let b = append(b, 2);
+                 part(b);
+             }"
+        )?;
+        let Item::Fn(f) = &items[2] else { panic!() };
+        let proof = lemma(f, "", &[&items])?;
+        assert!(proof.contains("sq_len (spec_append s_a v_n)"), "{proof}");
+        assert!(proof.contains("lemma_part \"(spec_append (spec_append s_a v_n) 2)\""), "{proof}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_computed_proof_argument_stays_in_proof_functions() -> Res<()> {
+        let mut items = crate::syntax::lits(
+            "proof fn size(a: &[u8]) ensures a.len() >= 0 {}
+             pub fn use_it(a: &[u8]) -> (r: usize) { size(wrapped(a)); return a.len(); }"
+        )?;
+        let Item::Fn(d) = items.remove(0) else { panic!() };
+        let error = lemma_calls(&mut items, &[d]).unwrap_err();
+        assert!(error.contains("inside a proof fn"), "{error}");
         Ok(())
     }
 

@@ -363,6 +363,7 @@ pub(super) fn lalts(jalts: &[String]) -> String {
     v.push("arith".to_string());
     v.push("{ diffs; arith }".to_string());
     v.push("close".to_string());
+    v.push(format!("{{ rewrite [{upd}]; ifs; assumption }}"));
     v.push(format!("{{ simp [{upd}]; {{ assumption | arith | {{ diffs; arith }} }} }}"));
     v.push(format!("{{ intro; simp [{upd}]; {{ assumption | arith | {{ diffs; arith }} }} }}"));
     v.push("brief { words []; { arith | { diffs; arith } } }".to_string());

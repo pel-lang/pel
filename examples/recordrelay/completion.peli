@@ -1,0 +1,75 @@
+spec fn reply_prefix(data: &[u8], sent: &[u8]) -> bool {
+    frame_safe(frame_initial(), data, sent)
+}
+
+spec fn reply_span(data: &[u8], sent: &[u8], buf: &[u8], limit: nat, lo: nat, hi: nat) -> bool {
+    lo <= hi && hi <= limit && (frame_delivered(frame_initial(), data, sent.concat(buf[lo..hi])) ||
+        frame_stopped(frame_initial(), data, sent.concat(buf[lo..hi])))
+}
+
+spec fn reply_retained(data: &[u8], sent: &[u8], buf: &[u8], limit: nat) -> bool {
+    exists lo: nat: exists hi: nat: reply_span(data, sent, buf, limit, lo, hi)
+}
+
+proof fn record_span(data: &[u8], sent: &[u8], buf: &[u8], limit: nat, lo: nat, hi: nat)
+    requires lo <= hi, hi <= limit, frame_delivered(frame_initial(), data, sent.concat(buf[lo..hi])) ||
+        frame_stopped(frame_initial(), data, sent.concat(buf[lo..hi]))
+    ensures reply_retained(data, sent, buf, limit)
+{
+    reply_span(data, sent, buf, limit, lo, hi);
+    assert reply_span(data, sent, buf, limit, lo, hi);
+    assert exists j: nat: reply_span(data, sent, buf, limit, lo, j);
+    assert exists i: nat: exists j: nat: reply_span(data, sent, buf, limit, i, j);
+    reply_retained(data, sent, buf, limit);
+}
+
+proof fn prefix_safe(data: &[u8], sent: &[u8], suffix: &[u8], s: &[u8])
+    requires frame_delivered(s, data, sent.concat(suffix)) || frame_stopped(s, data, sent.concat(suffix))
+    ensures frame_safe(s, data, sent)
+{
+    assert sent.len() <= sent.concat(suffix).len();
+    assert forall j in 0..sent.len(): sent[j] == sent.concat(suffix)[j];
+    if frame_delivered(s, data, sent.concat(suffix)) {
+        frame_delivered_write(s, data, sent.concat(suffix), sent);
+    } else {
+        frame_stopped_write(s, data, sent.concat(suffix), sent);
+    }
+}
+
+proof fn relay_prefix(data: &[u8], sent: &[u8], tail: &[u8], phase: nat)
+    requires phase <= 8,
+        phase <= 2 || phase == 4 ==> frame_delivered(frame_initial(), data, sent),
+        phase == 3 ==> frame_stopped(frame_initial(), data, sent),
+        phase == 5 || phase == 7 ==> frame_delivered(frame_initial(), data, sent.concat(tail)),
+        phase == 6 || phase == 8 ==> frame_stopped(frame_initial(), data, sent.concat(tail))
+    ensures reply_prefix(data, sent)
+{
+    if phase <= 4 {
+        assert sent.concat([]) == sent;
+        prefix_safe(data, sent, []);
+    } else {
+        prefix_safe(data, sent, tail);
+    }
+    reply_prefix(data, sent);
+}
+
+proof fn relay_finish(data: &[u8], sent: &[u8], buf: &[u8], q: &[u64], phase: nat, limit: nat)
+    requires phase <= 8, q[0] <= q[1], q[1] <= limit,
+        (q[0] < q[1]) == (phase > 4),
+        phase <= 2 || phase == 4 ==> frame_delivered(frame_initial(), data, sent),
+        phase == 3 ==> frame_stopped(frame_initial(), data, sent),
+        phase == 5 || phase == 7 ==> frame_delivered(frame_initial(), data, sent.concat(buf[q[0]..q[1]])),
+        phase == 6 || phase == 8 ==> frame_stopped(frame_initial(), data, sent.concat(buf[q[0]..q[1]]))
+    ensures frame_safe(frame_initial(), data, sent), reply_retained(data, sent, buf, limit),
+        reply_accounted(frame_initial(), data, sent, limit)
+{
+    if phase <= 4 {
+        assert buf[q[0]..q[1]] == [];
+        assert sent.concat(buf[q[0]..q[1]]) == sent;
+    }
+    assert frame_delivered(frame_initial(), data, sent.concat(buf[q[0]..q[1]])) ||
+        frame_stopped(frame_initial(), data, sent.concat(buf[q[0]..q[1]]));
+    prefix_safe(data, sent, buf[q[0]..q[1]]);
+    record_span(data, sent, buf, limit, q[0], q[1]);
+    account_for(data, sent, buf[q[0]..q[1]], limit);
+}

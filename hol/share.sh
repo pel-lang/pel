@@ -35,8 +35,9 @@ cp hol/systems.py hol/language.py hol/commandcheck.py hol/regions.py hol/calls.p
     hol/propagatecheck.py hol/tableviewcheck.py hol/wordvaluescheck.py hol/placementcheck.py \
     hol/cursorscheck.py hol/bloblibcheck.py hol/extentscheck.py hol/guardscheck.py hol/ownedslotscheck.py \
     hol/resultscheck.py hol/stackargscheck.py hol/stackgatecheck.py hol/paircheck.py hol/lendcheck.py hol/rangecheck.py hol/limitcheck.py hol/trycollectcheck.py hol/windowsafecheck.py hol/fifocheck.py hol/handoff_bad.sh \
-    hol/linux.py hol/native.py "$share/hol/"
+    hol/linux.py hol/native.py hol/programcheck.py hol/bytecheck.py hol/recordrelay.py "$share/hol/"
 cp hol/clients/*.c hol/clients/*.rs hol/clients/*.s hol/clients/*.h hol/clients/*.thy hol/clients/*.policy "$share/hol/clients/"
+cp hol/clients/map_take.pel hol/clients/prefix_*.pel hol/clients/transfer.peli "$share/hol/clients/"
 cp hol/linux/boot.swift hol/linux/init.go hol/linux/endpoints.go "$share/hol/linux/"
 cp prover/theories/obs.thy prover/theories/obsgiven.thy prover/theories/lsehistory.thy "$share/prover/theories/"
 cp lib/*.pel lib/*.peli lib/*.steps lib/*.thy lib/*.h "$share/lib/"
@@ -70,12 +71,13 @@ for name in first mask trim reverse records generic \
     mapspan ownedslots planes results scopedvalues stackargs stackgate pairlib lendlib slicefns rangelib integers limitlib tickets trycollect unspan windowsafe fifo ring returns mapqueue mapoffer mappoll scoperead scopewrite \
     returns_alt slots rows entries partread partview cutproof units units/entry units/public units/sequence \
     stackread ringread elements searchlib editlib deltaencode deltadecode delta scanwire slotpool orderedmap \
-    hashmap mapapi stream ledgercli ledgerservice journal kv mailbox mailrelay recordio recordfile recordpair writecursor writepair; do
+    hashmap mapapi stream ledgercli ledgerservice journal kv mailbox mailrelay recordio recordfile recordpair recordrelay \
+    writecursor writepair bytemap kvcli; do
   mkdir -p "$share/examples/$name"
   for source in "examples/$name"/*.pel "examples/$name"/*.peli "examples/$name"/*.hints "examples/$name"/*.steps \
                 "examples/$name"/*.code "examples/$name"/*.proof "examples/$name"/*.lemmas "examples/$name"/pel.toml \
                 "examples/$name"/pel.lib.json "examples/$name"/*.law "examples/$name"/*.thy "examples/$name"/pel.pkg.json \
-                "examples/$name"/pel.app.json "examples/$name"/entry.c; do
+                "examples/$name"/pel.app.json "examples/$name"/entry.c "examples/$name"/README.md; do
     if [ -f "$source" ]; then cp "$source" "$share/examples/$name/"; fi
   done
 done

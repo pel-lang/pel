@@ -3,6 +3,7 @@ use super::{own, Expr, ExprKind, FnDef, Item, Res, Stmt, StmtKind, Type};
 use std::{cell::RefCell, collections::BTreeMap};
 
 const PREFIX: &str = "pel__loan_";
+const FORWARD: &str = "pel__loan_forward_";
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Origin {
@@ -60,7 +61,7 @@ impl Origin {
         let ExprKind::Var(x) = &e.kind else {
             return None;
         };
-        Self::from_slot(x.split_once("_call_")?.0)
+        Self::from_slot(x.split_once("_call_").map_or(x, |(slot, _)| slot))
     }
 }
 
@@ -264,6 +265,23 @@ impl Return {
                         .map(|(p, b)| Ok((p, self.block(b, id)?)))
                         .collect::<Res<_>>()?,
                 ),
+                StmtKind::Return(e)
+                    if matches!(&e.kind, ExprKind::Call(f, _) if f != "Ok" && f != "Err") =>
+                {
+                    let name = format!("{FORWARD}{id}");
+                    *id += 1;
+                    let offset = var(line, &name);
+                    if self.origin.fallible {
+                        out.push(Source::Propagate(line, name, e));
+                        StmtKind::Return(Expr {
+                            line,
+                            kind: ExprKind::Call("Ok".into(), vec![offset]),
+                        })
+                    } else {
+                        out.push(Source::Code(line, StmtKind::Let(false, name, None, e)));
+                        StmtKind::Return(offset)
+                    }
+                }
                 StmtKind::Return(e) => {
                     let e = match (self.origin.fallible, e.kind) {
                         (false, kind) => Expr { line: e.line, kind },
@@ -351,18 +369,7 @@ fn register(name: &str, line: u32, found: Origin) -> Res<()> {
     })
 }
 
-pub(crate) fn note(items: &[Item]) -> Res<()> {
-    for item in items {
-        if let Item::Fn(f) = item {
-            if let Some(found) = origin(f) {
-                register(&f.name, f.line, found)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn generic(p: &mut super::Parser) -> Res<(String, Origin)> {
+fn header(p: &mut super::Parser) -> Res<(String, Origin)> {
     let line = p.line();
     let name = p.name()?;
     p.type_names()?;
@@ -387,8 +394,8 @@ fn generic(p: &mut super::Parser) -> Res<(String, Origin)> {
     ))
 }
 
-pub(crate) fn templates(text: &str) -> Res<()> {
-    if !text.contains('&') || !text.contains('<') || !text.contains("->") {
+pub(crate) fn signatures(text: &str) -> Res<()> {
+    if !text.contains('&') || !text.contains("->") {
         return Ok(());
     }
     let Ok(mut p) = super::Parser::new(text) else {
@@ -399,35 +406,94 @@ pub(crate) fn templates(text: &str) -> Res<()> {
         p.pos = pos;
         pos += 1;
         if !p.at("fn")
-            || !p.ahead(2, &["<"])
-            || (pos >= 2 && matches!(&p.toks[pos-2].0,super::Tok::Id(x) if x=="view"))
+            || (pos >= 2 && matches!(&p.toks[pos-2].0,super::Tok::Id(x) if matches!(x.as_str(), "view" | "spec" | "proof")))
         {
             continue;
         }
         let line = p.line();
         p.pos = pos;
-        if let Ok((name, found)) = generic(&mut p) {
+        if let Ok((name, found)) = header(&mut p) {
             register(&name, line, found)?;
         }
     }
     Ok(())
 }
 
-fn bind(body: &mut Vec<Stmt>, known: &BTreeMap<String, Origin>, id: &mut usize) -> Res<()> {
+fn bind(
+    body: &mut Vec<Stmt>,
+    known: &BTreeMap<String, Origin>,
+    result: Option<(&str, Origin)>,
+    id: &mut usize,
+) -> Res<()> {
     let mut out = Vec::with_capacity(body.len());
     let mut rest = std::mem::take(body).into_iter().peekable();
     while let Some(mut stmt) = rest.next() {
         let line = stmt.line;
         match &mut stmt.kind {
             StmtKind::If(_, a, b) => {
-                bind(a, known, id)?;
-                bind(b, known, id)?;
+                bind(a, known, result, id)?;
+                bind(b, known, result, id)?;
             }
-            StmtKind::While(_, _, _, b) => bind(b, known, id)?,
+            StmtKind::While(_, _, _, b) => bind(b, known, result, id)?,
             StmtKind::Match(_, arms) => {
                 for (_, b) in arms {
-                    bind(b, known, id)?;
+                    bind(b, known, result, id)?;
                 }
+            }
+            StmtKind::Let(false, name, None, expr) if name.starts_with(FORWARD) => {
+                let (source, target) = result.ok_or("missing return lifetime")?;
+                let ExprKind::Call(f, args) = &mut expr.kind else {
+                    return Err(format!("line {line}: expected a call returning a slice"));
+                };
+                let parent = known
+                    .get(super::instance::template(f))
+                    .filter(|p| p.fallible == target.fallible && p.write == target.write)
+                    .ok_or_else(|| format!("line {line}: {f} must return the declared slice type"))?;
+                let start = match args.get_mut(parent.index).map(|a| &mut a.kind) {
+                    Some(ExprKind::Var(x)) if x == source => None,
+                    Some(ExprKind::Part(x, lo, _, _)) if x == source => {
+                        let base = format!("{PREFIX}base_{id}");
+                        let value = std::mem::replace(lo.as_mut(), var(line, &base));
+                        out.push(Stmt {
+                            line,
+                            kind: StmtKind::Let(false, base.clone(), Some("usize".into()), value),
+                        });
+                        Some(var(line, &base))
+                    }
+                    _ => return Err(format!("line {line}: the returned range must borrow {source}")),
+                };
+                let direct = *parent == target;
+                let slot = if direct { target.slot() } else { format!("{}_call_{id}", parent.slot()) };
+                let offset = format!("{PREFIX}relative_{id}");
+                *id += 1;
+                args.push(var(line, &slot));
+                let forwarded = std::mem::replace(name, offset.clone());
+                if !direct {
+                    out.push(Stmt { line, kind: StmtKind::Array(slot.clone(), 1, true) });
+                }
+                out.push(stmt);
+                if !direct {
+                    out.push(Stmt {
+                        line,
+                        kind: StmtKind::Store(target.slot(), num(line, 0), count(line, &slot)),
+                    });
+                }
+                if target.fallible {
+                    let Some(branch @ Stmt { kind: StmtKind::If(..), .. }) = rest.next() else {
+                        return Err(format!("line {line}: missing Result propagation"));
+                    };
+                    out.push(branch);
+                }
+                let relative = var(line, &offset);
+                let absolute = match start {
+                    Some(base) => bin(line, "+", base, relative),
+                    None => relative,
+                };
+                out.push(Stmt {
+                    line,
+                    kind: StmtKind::Let(false, forwarded, Some("usize".into()), absolute),
+                });
+                continue;
             }
             StmtKind::Let(
                 false,
@@ -521,8 +587,8 @@ fn bind(body: &mut Vec<Stmt>, known: &BTreeMap<String, Origin>, id: &mut usize) 
                         yes.remove(0);
                         yes.splice(0..0, made.drain(..));
                     }
-                    bind(yes, known, id)?;
-                    bind(no, known, id)?;
+                    bind(yes, known, result, id)?;
+                    bind(no, known, result, id)?;
                     out.push(Stmt {
                         line,
                         kind: StmtKind::Array(slot, 1, true),
@@ -599,11 +665,11 @@ pub(super) fn calls(items: &mut [Item]) -> Res<()> {
             &local
         };
         for item in items {
-            if let Item::Fn(FnDef {
-                body: Some(body), ..
-            }) = item
-            {
-                bind(body, all, &mut 0)?;
+            if let Item::Fn(f) = item {
+                let result = origin(f).map(|p| (f.params[p.index].0.as_str(), p));
+                if let Some(body) = &mut f.body {
+                    bind(body, all, result, &mut 0)?;
+                }
             }
         }
         Ok(())

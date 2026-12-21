@@ -1,0 +1,26 @@
+spec fn page_limit(page: &[u8]) -> nat {
+    2 + page[0] + page[1] * 256
+}
+
+spec fn page_offset(page: &[u8], key: &[u8]) -> nat {
+    if page_limit(page) > page.len() { page.len() + 1 } else {
+        locate(page[2..page_limit(page)], key, 0, page_limit(page) - 2) + 2
+    }
+}
+
+spec fn page_tail(page: &[u8], key: &[u8]) -> nat {
+    if page_offset(page, key) < page_limit(page) {
+        entry_end(page, page_offset(page, key))
+    } else { page_limit(page) }
+}
+
+proof fn page_found(page: &[u8], key: &[u8], n: nat, p: nat)
+    requires 2 <= n, n <= page.len(), p < n - 2,
+        p + 2 + page[2..n][p] + page[2..n][p + 1] <= n - 2,
+        page[2..n][p] == key.len()
+    ensures 2 + p + 2 + key.len() + page[2 + p + 1] <= n,
+        page[2 + p] == key.len()
+{
+    assert page[2..n][p] == page[2 + p];
+    assert page[2..n][p + 1] == page[2 + p + 1];
+}

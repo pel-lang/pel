@@ -1,0 +1,18 @@
+pub fn handle(table: &mut [u8], req: &[u8], reply: &mut [u8]) -> (r: usize)
+    requires table.len() >= 4096, reply.len() == 257,
+        req.len() >= 3, req[0] <= 2, req[0] == 1 || req[2] == 0,
+        req.len() == 3 + req[1] + req[2]
+    ensures completed(old(table), req, reply[0..r], table),
+        table == command_table(old(table), req),
+        reply[0] == command_status(old(table), req),
+        r == 2 + reply[1], r <= reply.len(),
+        !(req[0] == 2 && command_status(old(table), req) == 0) ==> reply[1] == 0,
+        req[0] == 2 && command_status(old(table), req) == 0 ==> reply[1] == value_size(old(table), command_key(req)),
+        req[0] == 2 && command_status(old(table), req) == 0 ==> reply[2..r] == map_value(old(table), command_key(req)),
+        forall j in r..reply.len(): reply[j] == old(reply)[j]
+{
+    let n = dispatch(table, req, reply);
+    assert forall j in 0..n: reply[0..n][j] == reply[j];
+    full_reply(old(table), table, req, reply, reply[0..n], n);
+    return n;
+}

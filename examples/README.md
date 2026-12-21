@@ -80,11 +80,11 @@ the first unsent byte. Build `examples/writepair` and try
 were sent in full. The timeout bounds one poll. Use nonblocking
 descriptors to avoid blocking in a write.
 
-### One decoder, two commands
+### Sharing a decoder
 
 [recordio](recordio/pel.lib.json) exports a [one-byte step](recordio/frame_step.pel)
 and provides the same [decoder](recordio/frame_chunk.pel) and proofs to
-two [command applications](../docs/delivery.md#commands-with-dependencies).
+three [command applications](../docs/delivery.md#commands-with-dependencies).
 Each record starts with a one-byte length from 1 to 64 and a selector
 (NUL or LF), followed by that many payload bytes.
 The reply is one byte counting occurrences of the selector in the payload.
@@ -105,6 +105,17 @@ idle. A 250 ms timeout ends the loop. A transfer error, including
 Status 0 requires both streams to reach EOF between records. The
 [contract](recordpair/main.pel) also bounds each reply stream on failure.
 The parent supplies the descriptors and handles `SIGPIPE`.
+
+[recordrelay](recordrelay) gives each peer its own buffer. It can
+resume a blocked reply while serving the other peer. Descriptor 5
+allows the parent to cancel the relay. Its `throughout` clauses cover
+the bytes sent on both streams even if the loop never returns.
+
+### A byte store
+
+[kvcli](kvcli) reads binary PUT, GET and DELETE requests from standard
+input. It uses a [byte map](bytemap) that supports variable-length
+keys, borrowed values and replacement within a fixed memory budget.
 
 ## Functions and libraries
 

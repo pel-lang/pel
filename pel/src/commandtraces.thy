@@ -93,7 +93,7 @@ proof
         { apply installed_within { apply start_installed >> assumption } { arith } { rewrite [sz]; arith } } |
         { apply wadd_plus; arith } |
         { apply program_contract >> { assumption | arith | { have al "aligned (q + 4 * 35)" { apply aligned_far; assumption }; have e1 "q + 4 * 35 = q + 140" { arith }; unfold_at al [e1]; assumption } } } |
-        { unfold [program_allowed_def, pel_main_may_def]; apply @BOUND@_refl } |
+        { unfold [program_allowed_def, pel_main_may_def]; conjs >> { apply @BOUND@_refl | apply watch_empty } } |
         { intro; have xe "q' = A + i" { assumption }; have x "R (A + i) /\ ~(sp <= A + i + @NEED@ /\ A + i < sp) /\ h1 (A + i) = sq_at a i" { apply args; assumption }; cases x; rewrite [xe]; split >> assumption } |
         { intro_as "g" "x"; intro
           have al "pel_main_allowed g h1 Enil x" { assumption }
@@ -127,7 +127,9 @@ proof
                 unfold [program_ensures_def]
                 rewrite [eapp_empty]
                 split
-                { unfold [program_allowed_def, pel_main_may_def, @BOUND@_def]; exists "e'"; conjs >> { assumption | rewrite [eapp_empty] } }
+                { unfold [program_allowed_def, pel_main_may_def]; conjs >> {
+                  { unfold [@BOUND@_def]; exists "e'"; conjs >> { assumption | rewrite [eapp_empty] } }
+                | { unfold [watches_def]; exists "e'"; split { rewrite [eapp_empty] } { auto [pel_main_ensures_def] } } } }
                 { exists "w"; conjs >> assumption } } } } } }
 qed
 
@@ -168,7 +170,7 @@ proof
         { apply installed_within { apply argv_installed >> assumption } { arith } { rewrite [asz]; arith } } |
         { have w "WADD (p + 8) @OFFA@ = p + 8 + @OFFA@" { apply wadd_plus; arith }; rewrite [w]; arith } |
         { intro; have x "R (p + @ARGS@ + i) /\ W (p + @ARGS@ + i) /\ ~(r 31 <= p + @ARGS@ + i + @NEED@ /\ p + @ARGS@ + i < r 31)" { apply argw; assumption }; cases x; assumption } |
-        { unfold [program_allowed_def, pel_main_may_def]; apply @BOUND@_refl } |
+        { unfold [program_allowed_def, pel_main_may_def]; conjs >> { apply @BOUND@_refl | apply watch_empty } } |
         { intro
           have keep "!x. ~W x ==> h1 x = h0 x" { assumption }
           have rest "!x. ~(p + @ARGS@ <= x /\ x < p + @ARGS@ + 1048576) ==> h1 x = h0 x" { assumption }

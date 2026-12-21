@@ -1,0 +1,38 @@
+pub fn read_request(req: &mut [u8]) -> (r: usize)
+    requires req.len() == 513
+    ensures write.len() == 0,
+        read.len() <= req.len(), r <= req.len(),
+        r == 0 ==> read.len() == 0,
+        r == 2 ==> read.len() > 0,
+        r >= 3 ==> r == read.len(),
+        r >= 3 ==> req[0] <= 2,
+        r >= 3 ==> req[0] == 1 || req[2] == 0,
+        r >= 3 ==> r == 3 + req[1] + req[2],
+        forall j in 0..read.len(): req[j] == read[j],
+        forall j in read.len()..req.len(): req[j] == old(req)[j]
+    free r
+    reads
+{
+    let h = read_block(&mut req[0..3]);
+    if h == 0 {
+        return 0;
+    }
+    if h > 3 {
+        return 1;
+    }
+    if h < 3 {
+        return 2;
+    }
+    if req[0] > 2 || (req[0] != 1 && req[2] != 0) {
+        return 2;
+    }
+    let n = (req[1] as usize) + (req[2] as usize);
+    let m = read_block(&mut req[3..3 + n]);
+    if m > n {
+        return 1;
+    }
+    if m < n {
+        return 2;
+    }
+    return 3 + n;
+}

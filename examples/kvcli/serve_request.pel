@@ -1,0 +1,40 @@
+pub fn serve_request(table: &mut [u8], req: &mut [u8], reply: &mut [u8]) -> (r: usize)
+    requires table.len() >= 4096, req.len() == 513, reply.len() == 257
+    ensures r <= 4, read.len() <= 513, write.len() <= 257,
+        r == 0 ==> read.len() == 0,
+        r == 2 ==> read.len() > 0,
+        r == 0 || r == 3 ==> completed(old(table), read, write, table),
+        r < 3 ==> table == old(table),
+        r < 3 ==> write.len() == 0,
+        r >= 3 ==> read.len() >= 3,
+        r >= 3 ==> req[0..read.len()] == read,
+        r >= 3 ==> table == command_table(old(table), read),
+        r >= 3 ==> reply[0] == command_status(old(table), read),
+        r == 3 ==> write.len() == 2 + reply[1],
+        r == 4 ==> write.len() < 2 + reply[1],
+        forall j in 0..write.len(): write[j] == reply[j]
+    free r
+    free req[0..]
+    free table[0..]
+    free reply[0..]
+    reads
+    writes
+{
+    let n = read_request(req);
+    if n == 0 {
+        untouched(table, read, write);
+        return 0;
+    }
+    if n < 3 {
+        return n;
+    }
+    assert n == read.len();
+    received(read, req, n);
+    assert req[0..n] == read;
+    let m = handle(table, &req[0..n], reply);
+    let error = write_block(&reply[0..m]);
+    if error == 0 {
+        return 3;
+    }
+    return 4;
+}

@@ -69,7 +69,7 @@ proof
         { apply installed_within { apply start_installed >> assumption } { arith } { rewrite [sz]; arith } } |
         { apply wadd_plus; arith } |
         { apply program_contract >> { assumption | arith | { have a "aligned (p + 4 * 35)" { apply aligned_far; assumption }; have e "p + 4 * 35 = p + 140" { arith }; unfold_at a [e]; assumption } } } |
-        { unfold [program_allowed_def, pel_main_may_def]; apply @BOUND@_refl } |
+        { unfold [program_allowed_def, pel_main_may_def]; conjs >> { apply @BOUND@_refl | apply watch_empty } } |
         { intro_as "a" "x"; intro
           have al "pel_main_allowed a h0 Enil x" { assumption }
           have r0 "a 0 = p + @OFF@" { assumption }
@@ -96,7 +96,9 @@ proof
               unfold [program_ensures_def]
               rewrite [eapp_empty]
               split
-              { unfold [program_allowed_def, pel_main_may_def, @BOUND@_def]; exists "e"; conjs >> { assumption | rewrite [eapp_empty] } }
+              { unfold [program_allowed_def, pel_main_may_def]; conjs >> {
+                  { unfold [@BOUND@_def]; exists "e"; conjs >> { assumption | rewrite [eapp_empty] } }
+                | { unfold [watches_def]; exists "e"; split { rewrite [eapp_empty] } { auto [pel_main_ensures_def] } } } }
               { exists "w"; conjs >> assumption } } } } } }
   have k "!s2 t2. treaches R W (Mach r z c p h0 nf vf) Quiet s2 t2 ==> stream_told (program_allowed (\i. h0 (p + @OFF@ + i))) (program_ensures (\i. h0 (p + @OFF@ + i))) t2"
     { apply stream_traces "R" "W" "p" "p + linux_size" "@OFF@" "p + @OFF@" "r 31" "program_allowed (\i. h0 (p + @OFF@ + i))" "program_ensures (\i. h0 (p + @OFF@ + i))" "h0" "r 2" "r 3" "r" "z" "c" "nf" "vf" >> { assumption | simp } }
