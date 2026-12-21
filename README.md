@@ -1,16 +1,25 @@
 # Pel
 
-[Pel](https://pel-lang.org) is an experimental systems programming language
-with [proof-carrying binaries](docs/executables.md). The compiler uses
-function contracts to guide [optimization](https://pel-lang.org/#optimization).
+[Pel](https://pel-lang.org) is a systems programming language for building fast, verified software.
 
-[Language guide](docs/language.md) · [Tutorial](docs/tutorial.md) ·
-[Reference](docs/reference.md) · [Examples](examples/README.md)
+[Guide](docs/tutorial.md) · [Reference](docs/reference.md) · [Examples](examples/README.md)
+
+## Design philosophy
+
+1. [Contracts](docs/reference.md#functions-and-contracts) define what a program must do.
+2. [Implementations](https://pel-lang.org/notes#optimization) are free to change in pursuit of performance.
+3. [Proofs](docs/executables.md) establish that the machine code satisfies the contract.
+
+## Research questions
+
+- Can contracts yield faster code than conventional compilers produce?
+- Can we verify machine code regardless of how it was generated?
+- Can verification keep up with development?
 
 ## Installation
 
-The published v0.1.1 [preview](docs/install.md) runs on Apple silicon with
-macOS 13 or later. For Linux ARM64, use the [preview artifacts](docs/install.md#linux-arm64).
+The [macOS installer](docs/install.md) requires Apple silicon and macOS 13 or later.
+For Linux ARM64, see the [preview instructions](docs/install.md#linux-arm64).
 
 ```sh
 curl -fsSL https://pel.sh/install | sh
@@ -33,23 +42,18 @@ esac
 pel report hello
 ```
 
-The program prints `HELLO, PEL!`. The report shows what Pel proved for
-each target. You can [verify the Linux ARM64 binary](docs/delivery.md)
-without the compiler.
+The program prints `HELLO, PEL!`. The report shows what Pel proved for each target.
+
+[Project structure](docs/language.md) · [Independent verification](docs/delivery.md)
 
 ## Related work
 
 Pel builds on [proof-carrying code](https://homes.cs.washington.edu/~mernst/teaching/6.893/readings/necula-popl97.pdf)
 (Necula, 1997) and [certifying compilers](https://people.eecs.berkeley.edu/~necula/Papers/certcomp_pldi98.pdf)
 (Necula and Lee, 1998). Its verifier can check
-[compiled and handwritten code](https://pel-lang.org/#copy)
+[compiled and handwritten code](https://pel-lang.org/notes#copy)
 against the same contract.
-
-[STOKE](https://arxiv.org/abs/1211.0557) searches for faster x86-64 code.
-For LLVM IR, [Souper](https://arxiv.org/abs/1711.04422) synthesizes optimizations
-and [Alive2](https://users.cs.utah.edu/~regehr/alive2-pldi21.pdf) performs bounded
-[translation validation](https://link.springer.com/chapter/10.1007/BFb0054170).
 
 ---
 
-[Contributing](CONTRIBUTING.md) · [MIT](LICENSE) · [Notices](docs/notices.md)
+[Further reading](https://pel-lang.org/references) · [Contributing](CONTRIBUTING.md) · [MIT](LICENSE) · [Notices](docs/notices.md)
