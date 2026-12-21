@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"syscall"
+	"time"
 )
 
 func checkEndpoints(cmd *exec.Cmd, t test) {
@@ -18,7 +19,9 @@ func checkEndpoints(cmd *exec.Cmd, t test) {
 	var output bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &output, &output
 	var err error
-	if len(t.Endpoints) == 1 {
+	if len(t.Endpoints) == 1 && t.Endpoints[0] == "stdio" {
+		err = checkStdio(cmd, t)
+	} else if len(t.Endpoints) == 1 {
 		err = checkWriter(cmd, t.Endpoints[0])
 	} else if t.Endpoints[0] == "pipe" || t.Endpoints[0] == "full" {
 		err = checkWritePair(cmd, t)
@@ -29,6 +32,52 @@ func checkEndpoints(cmd *exec.Cmd, t test) {
 		panic(fmt.Sprintf("%s returned %v and %d bytes, expected status %d and silence", t.Name, err, output.Len(), t.Code))
 	}
 	fmt.Printf("PEL ENDPOINTS %s %d\n", t.Name, t.Code)
+}
+
+func waitConsumed(server int) {
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		var b [1]byte
+		n, _, err := syscall.Recvfrom(server, b[:], syscall.MSG_PEEK|syscall.MSG_DONTWAIT)
+		if err == syscall.EAGAIN {
+			return
+		}
+		must(err)
+		if n == 0 || time.Now().After(deadline) {
+			panic("request was not consumed")
+		}
+		time.Sleep(100 * time.Microsecond)
+	}
+}
+
+func checkStdio(cmd *exec.Cmd, t test) error {
+	input := append([][]byte{t.Input}, t.Extra...)
+	output := append([][]byte{t.Output}, t.ExtraWant...)
+	if len(input) != len(output) {
+		panic("incomplete stream script")
+	}
+	pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	must(err)
+	peer := os.NewFile(uintptr(pair[0]), "stdio peer")
+	defer peer.Close()
+	server := os.NewFile(uintptr(pair[1]), "stdio server")
+	defer server.Close()
+	cmd.Stdin, cmd.Stdout = server, server
+	must(cmd.Start())
+	for i, data := range input {
+		n, err := peer.Write(data)
+		must(err)
+		if n != len(data) {
+			panic("short stream input")
+		}
+		waitConsumed(pair[1])
+		expectBytes(peer, output[i], false)
+	}
+	must(server.Close())
+	must(syscall.Shutdown(pair[0], syscall.SHUT_WR))
+	err = cmd.Wait()
+	expectBytes(peer, nil, true)
+	return err
 }
 
 func expectBytes(reader *os.File, want []byte, last bool) {
@@ -199,13 +248,85 @@ func fillSocket(fd int) []byte {
 	panic("socket did not block")
 }
 
+func checkHandoff(cmd *exec.Cmd, peers []*os.File, held int, input, output [][]byte, stop func()) error {
+	if len(peers) != 2 || len(input) != 6 || len(output) != 6 || len(input[held]) == 0 ||
+		len(output[held]) == 0 || len(input[held+2])+len(output[held+2]) != 0 {
+		panic("invalid handoff")
+	}
+	active := 1 - held
+	server := int(cmd.ExtraFiles[held].Fd())
+	must(syscall.SetNonblock(server, true))
+	fill := fillSocket(server)
+	if _, err := syscall.Write(server, []byte{1}); err != syscall.EAGAIN {
+		panic("held socket still accepts a byte")
+	}
+	send := func(i, round int) {
+		data := input[i+2*round]
+		n, err := peers[i].Write(data)
+		must(err)
+		if n != len(data) {
+			panic("short handoff request")
+		}
+	}
+	send(held, 0)
+	must(cmd.Start())
+	waitConsumed(server)
+	for _, file := range cmd.ExtraFiles {
+		must(file.Close())
+	}
+	for round := 0; round < 2; round++ {
+		want := output[active+2*round]
+		if len(want) == 0 {
+			panic("missing active reply")
+		}
+		send(active, round)
+		expectBytes(peers[active], want, false)
+	}
+	if stop != nil {
+		stop()
+		err := cmd.Wait()
+		expectBytes(peers[held], fill, true)
+		expectBytes(peers[active], nil, true)
+		return err
+	}
+	got := make([]byte, len(fill))
+	_, err := io.ReadFull(peers[held], got)
+	must(err)
+	if !bytes.Equal(got, fill) {
+		panic("wrong socket fill")
+	}
+	expectBytes(peers[held], output[held], false)
+	for _, i := range []int{held, active} {
+		if len(input[i+4]) != 0 {
+			send(i, 2)
+		}
+		must(syscall.Shutdown(int(peers[i].Fd()), syscall.SHUT_WR))
+	}
+	err = cmd.Wait()
+	for i, peer := range peers {
+		expectBytes(peer, output[i+4], true)
+	}
+	return err
+}
+
 func checkPeers(cmd *exec.Cmd, t test) error {
 	input := append([][]byte{t.Input}, t.Extra...)
 	output := append([][]byte{t.Output}, t.ExtraWant...)
 	count := len(t.Endpoints)
 	dialog := t.Endpoints[0] == "dialog"
 	exchanges := count
-	if dialog {
+	held := -1
+	if t.Endpoints[0] == "hold" || t.Endpoints[0] == "active" {
+		if count != 2 || t.Endpoints[1] == t.Endpoints[0] ||
+			(t.Endpoints[1] != "hold" && t.Endpoints[1] != "active") {
+			panic("expected one held and one active endpoint")
+		}
+		held = 0
+		if t.Endpoints[0] == "active" {
+			held = 1
+		}
+		exchanges *= 3
+	} else if dialog {
 		exchanges *= 2
 	} else if t.Endpoints[0] == "staggered" {
 		exchanges = len(input)
@@ -244,10 +365,47 @@ func checkPeers(cmd *exec.Cmd, t test) error {
 			output[i] = fillSocket(pair[1])
 		case "shutdown":
 			must(syscall.Shutdown(pair[0], syscall.SHUT_RD))
+		case "hold", "active":
+			if held < 0 {
+				panic("missing held endpoint")
+			}
 		case "eof", "idle", "staggered":
 		default:
 			panic("unknown socket fixture")
 		}
+	}
+	var stop func()
+	if t.Control != "" {
+		if count != 2 || len(cmd.ExtraFiles) != 2 {
+			panic("expected two sockets before the control descriptor")
+		}
+		reader, writer, err := os.Pipe()
+		must(err)
+		defer writer.Close()
+		cmd.ExtraFiles = append(cmd.ExtraFiles, reader)
+		cancel := func() {
+			_, err := writer.Write([]byte{1})
+			must(err)
+		}
+		switch t.Control {
+		case "quiet":
+		case "ready":
+			cancel()
+		case "cancel":
+			stop = cancel
+		case "hangup":
+			stop = func() { must(writer.Close()) }
+		case "timeout":
+			stop = func() {}
+		default:
+			panic("unknown control fixture")
+		}
+		if stop != nil && held < 0 {
+			panic("expected a pending response")
+		}
+	}
+	if held >= 0 {
+		return checkHandoff(cmd, peers, held, input, output, stop)
 	}
 	var result error
 	for phase := 0; phase < len(input); phase += count {

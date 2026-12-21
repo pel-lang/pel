@@ -135,6 +135,8 @@ pub enum Term {
     Var(u32),
     Bound(u32),
     Len(u32),
+    SeqLen(Box<Sequence>),
+    SeqAt(Box<Sequence>, Box<Term>),
     Add(Box<Term>, Box<Term>),
     Mul(Box<Term>, Box<Term>),
     Div(Box<Term>, i128),
@@ -147,6 +149,19 @@ pub enum Term {
 pub enum Arg {
     Int(Term),
     Arr(u32),
+    Sequence(Ty, Box<Sequence>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Sequence {
+    Read(u32),
+    Apply(u32, Vec<Arg>),
+    Empty,
+    Push(Box<Sequence>, Term),
+    Set(Box<Sequence>, Term, Term),
+    Range(Box<Sequence>, Term, Term),
+    Concat(Box<Sequence>, Box<Sequence>),
+    If(Formula, Box<Sequence>, Box<Sequence>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -173,6 +188,7 @@ pub enum Kind {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tree {
     Leaf(Term),
+    Sequence(Ty),
     If(Formula, Box<Tree>, Box<Tree>),
 }
 
@@ -257,9 +273,27 @@ fn subst_args(args: &[Arg], s: &dyn Subst, depth: u32) -> Res<Vec<Arg>> {
         Ok(match a {
             Arg::Int(t) => Arg::Int(t.subst(s, depth)?),
             Arg::Arr(a) => Arg::Arr(s.arr(*a)?),
+            Arg::Sequence(ty, seq) => Arg::Sequence(*ty, seq.subst(s, depth)?),
         })
     };
     args.iter().map(go).collect()
+}
+
+impl Sequence {
+    fn subst(&self, s: &dyn Subst, depth: u32) -> Res<Box<Self>> {
+        let seq = |x: &Self| x.subst(s, depth);
+        let term = |t: &Term| t.subst(s, depth);
+        Ok(Box::new(match self {
+            Self::Read(a) => Self::Read(s.arr(*a)?),
+            Self::Apply(f, args) => Self::Apply(s.spec(*f), subst_args(args, s, depth)?),
+            Self::Empty => Self::Empty,
+            Self::Push(x, a) => Self::Push(seq(x)?, term(a)?),
+            Self::Set(x, i, a) => Self::Set(seq(x)?, term(i)?, term(a)?),
+            Self::Range(x, lo, hi) => Self::Range(seq(x)?, term(lo)?, term(hi)?),
+            Self::Concat(x, y) => Self::Concat(seq(x)?, seq(y)?),
+            Self::If(c, x, y) => Self::If(c.subst(s, depth)?, seq(x)?, seq(y)?),
+        }))
+    }
 }
 
 impl Term {
@@ -270,6 +304,8 @@ impl Term {
             Term::Var(v) => s.var_at(*v, depth)?,
             Term::Bound(i) => s.bound(*i, depth)?,
             Term::Len(a) => Term::Len(s.arr(*a)?),
+            Term::SeqLen(seq) => Term::SeqLen(seq.subst(s, depth)?),
+            Term::SeqAt(seq, i) => Term::SeqAt(seq.subst(s, depth)?, go(i)?),
             Term::Add(a, b) => Term::Add(go(a)?, go(b)?),
             Term::Mul(a, b) => Term::Mul(go(a)?, go(b)?),
             Term::Div(a, k) => Term::Div(go(a)?, *k),
@@ -299,4 +335,31 @@ impl Formula {
             Formula::Pred(p, args) => Formula::Pred(s.pred(*p), subst_args(args, s, depth)?),
         })
     }
+}
+
+#[test]
+fn substitution_descends_into_sequence_arguments_under_binders() -> Res<()> {
+    struct Rename;
+    impl Subst for Rename {
+        fn var(&self, v: u32) -> Res<Term> {
+            Ok(Term::Var(v + 1))
+        }
+        fn var_at(&self, v: u32, depth: u32) -> Res<Term> {
+            self.var(v + depth)
+        }
+        fn arr(&self, a: u32) -> Res<u32> {
+            a.checked_add(2).ok_or_else(|| "no such array".into())
+        }
+        fn spec(&self, f: u32) -> u32 {
+            f + 3
+        }
+    }
+    let make = |slot, id, v| {
+        let seq = Sequence::Range(Box::new(Sequence::Read(slot)), Term::Bound(0), Term::Var(v));
+        let call = Sequence::Apply(id, vec![Arg::Sequence(Ty::U64, Box::new(seq))]);
+        Formula::All(Box::new(Formula::Pred(5, vec![Arg::Sequence(Ty::U8, Box::new(call))])))
+    };
+    assert_eq!(make(1, 2, 3).subst(&Rename, 0)?, make(3, 5, 5));
+    assert!(make(u32::MAX, 2, 3).subst(&Rename, 0).is_err());
+    Ok(())
 }

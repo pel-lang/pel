@@ -1,7 +1,8 @@
 use super::Clause;
-use crate::derive::dest_unary;
+use crate::derive::{dest_binary, dest_unary, mp, sym};
 use crate::syntax::is_const;
 use pel_hol::term::{Kind, Term, Type};
+use pel_hol::thm::Thm;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
@@ -50,7 +51,7 @@ impl Closure {
         true
     }
 
-    fn close(&mut self) -> bool {
+    fn close(&mut self, mut record: impl FnMut(usize, usize)) -> bool {
         let mut pairs = HashMap::with_capacity(self.apps.len());
         for _ in 0..32 {
             if crate::auto::late() {
@@ -61,7 +62,10 @@ impl Closure {
             for i in 0..self.apps.len() {
                 let (id, f, x) = self.apps[i];
                 if let Some(other) = pairs.insert((self.root(f), self.root(x)), id) {
-                    changed |= self.join(id, other);
+                    if self.join(id, other) {
+                        record(id, other);
+                        changed = true;
+                    }
                 }
             }
             if !changed {
@@ -105,7 +109,7 @@ pub(super) fn consistent(clauses: &[Clause]) -> Option<bool> {
             predicates.push((closure.intern(atom, 0)?, negative.is_some()));
         }
     }
-    if !equality || !closure.close() {
+    if !equality || !closure.close(|_, _| {}) {
         return None;
     }
     if apart.iter().any(|&(x, y)| closure.root(x) == closure.root(y)) {
@@ -122,6 +126,102 @@ pub(super) fn consistent(clauses: &[Clause]) -> Option<bool> {
     Some(true)
 }
 
+struct Derivation<'a> {
+    terms: Vec<&'a Term>,
+    links: Vec<Option<(usize, Thm)>>,
+}
+
+impl Derivation<'_> {
+    fn path(&self, mut id: usize) -> Option<(usize, Thm)> {
+        let mut eq = Thm::refl(self.terms[id]).ok()?;
+        while let Some((parent, step)) = &self.links[id] {
+            eq = Thm::trans(&eq, step).ok()?;
+            id = *parent;
+        }
+        Some((id, eq))
+    }
+
+    fn explain(&self, a: usize, b: usize) -> Option<Thm> {
+        if a == b {
+            return Thm::refl(self.terms[a]).ok();
+        }
+        let (x, left) = self.path(a)?;
+        let (y, right) = self.path(b)?;
+        if x != y {
+            return None;
+        }
+        Thm::trans(&left, &sym(&right).ok()?).ok()
+    }
+
+    fn merge(&mut self, a: usize, b: usize, step: &Thm) -> Option<()> {
+        let (x, left) = self.path(a)?;
+        let (y, right) = self.path(b)?;
+        let eq = Thm::trans(&Thm::trans(&sym(&left).ok()?, step).ok()?, &right).ok()?;
+        if x > y {
+            self.links[x] = Some((y, eq));
+        } else if y > x {
+            self.links[y] = Some((x, sym(&eq).ok()?));
+        }
+        Some(())
+    }
+}
+
+pub(crate) fn equation(goal: &Term, facts: &[Thm]) -> Option<Thm> {
+    let (a, b) = goal.dest_eq()?;
+    if a.ty() == &Type::bool() || facts.len() > 512 {
+        return None;
+    }
+    if a == b {
+        return Thm::refl(a).ok();
+    }
+    let mut closure = Closure::default();
+    let left = closure.intern(a, 0)?;
+    let right = closure.intern(b, 0)?;
+    let mut steps = Vec::new();
+    for fact in facts {
+        let derived;
+        let fact = if let Some((guard, body)) = dest_binary("==>", fact.concl()) {
+            if body.dest_eq().is_none() {
+                continue;
+            }
+            let Some(premise) = facts.iter().rev().find(|f| f.concl() == &guard) else { continue };
+            derived = mp(fact, premise).ok()?;
+            &derived
+        } else {
+            fact
+        };
+        let Some((x, y)) = fact.dest_eq() else { continue };
+        if x == y || x.ty() == &Type::bool() {
+            continue;
+        }
+        let i = closure.intern(x, 0)?;
+        let j = closure.intern(y, 0)?;
+        if closure.join(i, j) {
+            steps.push((i, j, Some(fact.clone())));
+        }
+    }
+    if steps.is_empty() || !closure.close(|i, j| steps.push((i, j, None))) || closure.root(left) != closure.root(right) {
+        return None;
+    }
+    let mut terms = vec![a; closure.ids.len()];
+    for (term, &id) in &closure.ids {
+        terms[id] = term;
+    }
+    let mut proof = Derivation { links: vec![None; terms.len()], terms };
+    for (i, j, fact) in steps {
+        if let Some(fact) = fact {
+            proof.merge(i, j, &fact)?;
+        } else {
+            let Kind::App(f, x) = proof.terms[i].kind() else { return None };
+            let Kind::App(g, y) = proof.terms[j].kind() else { return None };
+            let fun = proof.explain(closure.ids[f], closure.ids[g])?;
+            let arg = proof.explain(closure.ids[x], closure.ids[y])?;
+            proof.merge(i, j, &Thm::comb(&fun, &arg).ok()?)?;
+        }
+    }
+    proof.explain(left, right)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,7 +229,6 @@ mod tests {
     use crate::meson::refute;
     use crate::simp::Simp;
     use crate::syntax::term;
-    use pel_hol::thm::Thm;
 
     fn unit(lit: Term) -> Clause {
         Clause { thm: Thm::assume(&lit).unwrap(), lits: vec![lit], vars: vec![] }
@@ -186,12 +285,52 @@ mod tests {
             for (i, a) in nodes.iter().enumerate() {
                 for (j, b) in nodes.iter().enumerate() {
                     let eq = Term::eq(&Term::app(&f, a).unwrap(), &Term::app(&f, b).unwrap()).unwrap();
+                    if i != j {
+                        let facts: Vec<_> = clauses.iter().map(|c| c.thm.clone()).collect();
+                        let proof = equation(&eq, &facts);
+                        assert_eq!(proof.is_some(), reach[i] & (1 << j) != 0);
+                        if let Some(proof) = proof {
+                            assert_eq!(proof.concl(), &eq);
+                            assert!(proof.hyps().iter().all(|t| facts.iter().any(|f| t == f.concl())));
+                        }
+                    }
                     clauses.push(unit(unary("~", &eq).unwrap()));
                     assert_eq!(consistent(&clauses), Some(reach[i] & (1 << j) == 0));
                     clauses.pop();
                 }
             }
         }
+    }
+
+    #[test]
+    fn nested_applications_require_every_link() {
+        let goal = term("(h:ind->ind->ind) ((f:ind->ind) a) b = (c:ind)").unwrap();
+        let facts = ["(h:ind->ind->ind) = k", "(a:ind) = u", "(g:ind->ind) = f", "(b:ind) = d",
+            "(c:ind) = (k:ind->ind->ind) ((g:ind->ind) u) d"];
+        let mut facts: Vec<_> = facts.iter().map(|s| Thm::assume(&term(s).unwrap()).unwrap()).collect();
+        for _ in 0..facts.len() {
+            let proof = equation(&goal, &facts).unwrap();
+            assert_eq!(proof.concl(), &goal);
+            assert!(proof.hyps().iter().all(|t| facts.iter().any(|f| t == f.concl())));
+            assert!(equation(&goal, &facts[1..]).is_none());
+            facts.rotate_left(1);
+        }
+    }
+
+    #[test]
+    fn a_guarded_equality_requires_its_premise() {
+        let goal = term("(f:ind->ind) x = f y").unwrap();
+        let rule = Thm::assume(&term("~(p:bool) ==> (x:ind) = y").unwrap()).unwrap();
+        for test in ["(p:bool)", "~(q:bool)"] {
+            let guard = Thm::assume(&term(test).unwrap()).unwrap();
+            assert!(equation(&goal, &[rule.clone(), guard]).is_none());
+        }
+        let guard = Thm::assume(&term("~(p:bool)").unwrap()).unwrap();
+        let proof = equation(&goal, &[rule.clone(), guard.clone()]).unwrap();
+        assert_eq!(proof.concl(), &goal);
+        assert_eq!(proof.hyps().len(), 2);
+        assert!(proof.hyps().contains(rule.concl()));
+        assert!(proof.hyps().contains(guard.concl()));
     }
 
     #[test]

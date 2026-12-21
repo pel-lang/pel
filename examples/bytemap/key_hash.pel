@@ -1,0 +1,16 @@
+pub fn key_hash(key: &[u8]) -> (r: usize)
+    ensures r == key_prefix(key, key.len()), r < 65536
+{
+    let mut h: usize = 0;
+    let mut i: usize = 0;
+    hash_empty(key);
+    while i < key.len()
+        invariant i <= key.len(), h == key_prefix(key, i), h < 65536
+        decreases key.len() - i
+    {
+        hash_step(key, i);
+        h = (h * 31 + (key[i] as usize)) % 65536;
+        i = i + 1;
+    }
+    return h;
+}

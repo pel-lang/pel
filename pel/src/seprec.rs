@@ -141,12 +141,3 @@ pub fn caller(out: &Path, name: &str, printed: &str, old: &str) -> Res<(String, 
     };
     Ok((fix(text), retries.map(fix)))
 }
-
-pub(crate) fn byte(start: &[crate::sepgen::Pt], a: &[u64], regs: &[crate::sepgen::Val]) -> crate::sepgen::Val {
-    use crate::sepgen::Val;
-    let (Some(Val::Orig(b)), Some(i)) = (regs.get(a[1] as usize), regs.get(a[2] as usize).and_then(|v| v.text())) else { return Val::Unk };
-    match start.iter().find(|p| p.kind == "Ro" && p.base == format!("r {b}")) {
-        Some(p) if !p.seq.contains(' ') => Val::T(format!("sq_at {} ({i})", p.seq)),
-        _ => Val::Unk,
-    }
-}

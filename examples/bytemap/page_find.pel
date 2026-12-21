@@ -1,0 +1,16 @@
+pub fn page_find(page: &[u8], key: &[u8]) -> (r: usize)
+    requires 2 <= page.len(), page.len() <= 65535
+    ensures r == page_offset(page, key), 2 <= r, r <= page.len() + 1,
+        r < page_limit(page) && page_limit(page) <= page.len() ==>
+            r + 2 + key.len() + page[r + 1] <= page_limit(page) && page[r] == key.len()
+{
+    let n = 2 + (page[0] as usize) + (page[1] as usize) * 256;
+    if n > page.len() {
+        return page.len() + 1;
+    }
+    let p = find_key(&page[2..n], key);
+    if p < n - 2 {
+        page_found(page, key, n, p);
+    }
+    return p + 2;
+}

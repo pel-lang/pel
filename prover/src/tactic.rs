@@ -1824,7 +1824,7 @@ impl Context {
         }
     }
 
-    fn clause_goals(&self, g: &Goal, t: &Term, tags: &[&str], i: usize, k: Next) -> Res<Thm> {
+    fn clause_goals(&self, g: &Goal, t: &Term, tags: &[&str], i: usize, mut reuse: Option<(&[String], &mut Vec<Thm>)>, k: Next) -> Res<Thm> {
         thread_local! {
             static RETURNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         }
@@ -1878,14 +1878,36 @@ impl Context {
             CLAUSE.with(|c| c.set(Some(h.finish())));
         };
         mark();
+        let mut prove = |c: &Term| {
+            let sub = g.to(c);
+            let result = match &reuse {
+                Some((heads, prior)) if heads.iter().any(|h| is_const(&crate::syntax::strip_app(c).0, h)) => self.dr_add(&sub, prior.to_vec(), k),
+                _ => k(&sub),
+            };
+            result.inspect_err(|e| self.wait_at(&sub, &format!("clause {} failed: {}", i + 1, e.lines().next().unwrap_or(""))))
+                .inspect_err(|_| timed(false)).map_err(|e| named(e, c)).inspect(|_| timed(true)).inspect(|_| note(None))
+        };
         match dest_binary("/\\", t) {
             Some((a, b)) => {
-                let first = k(&g.to(&a)).inspect_err(|e| self.wait_at(&g.to(&a), &format!("clause {} failed: {}", i + 1, e.lines().next().unwrap_or("")))).inspect_err(|_| timed(false)).map_err(|e| named(e, &a))?;
-                timed(true);
-                note(None);
-                conj(&first, &self.clause_goals(g, &b, tags, i + 1, k)?)
+                let first = prove(&a)?;
+                if let Some((_, prior)) = &mut reuse {
+                    for fact in conjuncts(&first)? {
+                        if has_const(fact.concl(), "sq_put") || has_const(fact.concl(), "UPDATE") {
+                            if let Ok(cv) = self.sx_simp(g, &[], fact.concl()) {
+                                let normal = Thm::eq_mp(&cv, &fact)?;
+                                if normal.concl() != fact.concl() {
+                                    prior.push(fact);
+                                    prior.push(normal);
+                                    continue;
+                                }
+                            }
+                        }
+                        prior.push(fact);
+                    }
+                }
+                conj(&first, &self.clause_goals(g, &b, tags, i + 1, reuse, k)?)
             }
-            None => k(&g.to(t)).inspect_err(|e| self.wait_at(&g.to(t), &format!("clause {} failed: {}", i + 1, e.lines().next().unwrap_or("")))).inspect_err(|_| timed(false)).map_err(|e| named(e, t)).inspect(|_| timed(true)).inspect(|_| note(None)),
+            None => prove(t),
         }
     }
 
@@ -2407,7 +2429,9 @@ impl Context {
                 } else {
                     let mut fuel = 4000usize;
                     let mut partial = m.clone();
-                    for premise in need.iter().take(128) {
+                    need.truncate(128);
+                    need.sort_by_cached_key(|p| std::cmp::Reverse(vars.iter().filter(|v| p.has_free(v)).count()));
+                    for premise in &need {
                         if fuel == 0 || vars.iter().all(|v| partial.get(v).is_some()) {
                             break;
                         }
@@ -2612,11 +2636,40 @@ impl Context {
                 }
                 self.akin(g, &extra, 2)
             }
+            ("slice_at", []) => {
+                let (a, b) = g.concl.dest_eq().ok_or("slice_at: expected an equality")?;
+                let (head, left) = crate::syntax::strip_app(a);
+                let (other, right) = crate::syntax::strip_app(b);
+                if !is_const(&head, "sq_at") || head != other || left.len() != 2 || right.len() != 2 || left[1] != right[1] {
+                    return Err("slice_at: expected two reads at the same index".into());
+                }
+                let rule = self.thms.get("sq_at_sub").ok_or("slice_at: no subrange rule")?;
+                let mut facts = vec![];
+                for (_, t) in &g.asms {
+                    let Some((sub, _)) = t.dest_eq() else { continue };
+                    let (f, args) = crate::syntax::strip_app(sub);
+                    if !is_const(&f, "sq_sub") || args.len() != 3 || args[0] != left[0] && args[0] != right[0] {
+                        continue;
+                    }
+                    let i = num_op("DIFF", &left[1], &args[1])?;
+                    let at = ap_thm(&ap_term(&head, &Thm::assume(t)?)?, &i)?;
+                    let read = args.iter().chain([&i]).try_fold(rule.clone(), |th, x| spec(x, &th))?;
+                    facts.push(Thm::trans(&sym(&read)?, &at)?);
+                }
+                if facts.is_empty() {
+                    return Err("slice_at: no matching subrange".into());
+                }
+                self.add_all(g, &facts, k)
+            }
             ("guarded_unique", offsets) => {
                 let (prems, goal) = sep::premises(&g.concl);
                 let post = prems.last().ok_or("guarded_unique: missing contract")?;
                 let mut clauses = vec![];
                 sep::conj_parts(post, &mut clauses);
+                let slices = has_const(post, "sq_sub") && dest_unary("!", &goal).is_some();
+                if slices && prems.len() >= 2 {
+                    sep::conj_parts(&prems[prems.len() - 2], &mut clauses);
+                }
                 let mut guards = vec![];
                 for clause in clauses {
                     let Some((guard, _)) = dest_binary("==>", &clause) else { continue };
@@ -2655,8 +2708,9 @@ impl Context {
                             let at = show(&self.parse(g, text, None)?);
                             steps += &format!("each_at \"DIFF {index} ({at})\" h; ");
                         }
-                        steps + "diffs; close"
+                        steps + if slices { "{ { diffs; close } | { slice_at; diffs; close } }" } else { "diffs; close" }
                     }
+                    Some(_) if slices => "simp []; each h; intro; { close | { slice_at; diffs; close } }".to_string(),
                     Some(_) => "simp []; each h; intro; close".to_string(),
                     None => "simp []; intro; close".to_string(),
                 };
@@ -3000,9 +3054,13 @@ impl Context {
                 }
             }
             ("conjs", []) => self.conj_goals(g, &g.concl, k),
+            ("clauses", [Arg::List(heads), tags @ ..]) if tags.iter().all(|a| matches!(a, Arg::Str(_))) => {
+                let tags: Vec<&str> = tags.iter().filter_map(|a| if let Arg::Str(s) = a { Some(s.as_str()) } else { None }).collect();
+                self.clause_goals(g, &g.concl, &tags, 0, Some((heads, &mut vec![])), k)
+            }
             ("clauses", tags) if tags.iter().all(|a| matches!(a, Arg::Str(_))) => {
                 let tags: Vec<&str> = tags.iter().filter_map(|a| if let Arg::Str(s) = a { Some(s.as_str()) } else { None }).collect();
-                self.clause_goals(g, &g.concl, &tags, 0, k)
+                self.clause_goals(g, &g.concl, &tags, 0, None, k)
             }
             ("probe", []) => {
                 self.wait_at(g, "probe");
@@ -3390,6 +3448,14 @@ impl Context {
                 let got = self.add(g, None, &Thm::assume(&no)?, &mut |sub| k(&sub.to(&f)))?;
                 ccontr(&g.concl, &got)
             }
+            ("by_cases", [Arg::Str(text)]) => {
+                let t = self.parse(g, text, Some(&Type::bool()))?;
+                let th = em(&t)?;
+                let (_, negative) = dest_binary("\\/", th.concl()).ok_or("expected excluded middle")?;
+                let yes = self.add(g, None, &Thm::assume(&t)?, k)?;
+                let no = self.add(g, None, &Thm::assume(&negative)?, k)?;
+                disj_cases(&th, &yes, &no)
+            }
             ("cases" | "cases_simp", [Arg::Str(text)]) | ("cases_simp", [Arg::Str(text), Arg::List(_)]) => {
                 let t = self.parse(g, text, Some(&Type::bool()))?;
                 let t = if name == "cases_simp" {
@@ -3610,7 +3676,7 @@ impl Context {
                 let goal = g.to(&Term::eq(&g.concl, truth()?.concl())?);
                 for name in rules {
                     let rule = self.lookup(g, name)?;
-                    if let Ok(th) = self.apply(&goal, &rule, false, k) {
+                    if let Ok(th) = self.apply(&goal, &rule, true, k) {
                         return eqt_elim(&th);
                     }
                 }
@@ -4392,11 +4458,17 @@ impl Context {
                 }
                 self.diffs_step(g, &found, 0, k)
             }
-            ("substs", []) => {
+            ("substs", [] | [Arg::List(_)]) => {
+                let projections = list(args);
                 let mut thms = vec![];
                 for (_, t) in &g.asms {
                     let Some((l, r)) = t.dest_eq() else { continue };
-                    if matches!(l.kind(), Kind::Var(..)) && !r.has_free(l) && !matches!(r.kind(), Kind::Var(..)) {
+                    let variable = matches!(l.kind(), Kind::Var(..)) && !r.has_free(l) && !matches!(r.kind(), Kind::Var(..));
+                    let projection = !projections.is_empty()
+                        && matches!(l.kind(), Kind::App(..))
+                        && projections.iter().any(|n| is_const(&crate::syntax::strip_app(l).0, n))
+                        && !projections.iter().any(|n| has_const(r, n));
+                    if variable || projection {
                         thms.push(Thm::assume(t)?);
                     }
                 }
@@ -4706,6 +4778,13 @@ impl Context {
                 });
                 ccontr(&g.concl, &meson::refute(&self.nnf()?, &facts, 24, budget.unwrap_or(400_000))?)
             }
+            ("congruent", []) => {
+                if g.concl.dest_eq().is_none() {
+                    return Err("congruent: expected an equation".into());
+                }
+                let facts = g.asms.iter().map(|(_, t)| Thm::assume(t)).collect::<Res<Vec<_>>>()?;
+                meson::equation(&g.concl, &facts).ok_or_else(|| "congruent: no equality follows".into())
+            }
             ("close", [] | [_]) => {
                 let deep = matches!(args.first(), Some(Arg::Id(a)) if a == "deep");
                 let mut facts = vec![];
@@ -4718,6 +4797,10 @@ impl Context {
                 crate::arith::exact::DEEP.with(|d| d.set(false));
                 let verdict = match run? {
                     crate::arith::exact::Verdict::Proved(th) => crate::arith::exact::Verdict::Proved(pel_hol::trace::seal(&Thm::eq_mp(&sym(&flat)?, &th)?)?),
+                    other if g.concl.dest_eq().is_some() => match meson::equation(&g.concl, &facts) {
+                        Some(th) => crate::arith::exact::Verdict::Proved(pel_hol::trace::seal(&th)?),
+                        None => other,
+                    },
                     other => other,
                 };
                 if std::env::var("PEL_USE_DEBUG").is_ok_and(|v| v == "2") && !matches!(verdict, crate::arith::exact::Verdict::Proved(_)) {
@@ -5883,6 +5966,51 @@ mod given {
     use super::*;
 
     #[test]
+    fn a_disjunctive_condition_has_one_positive_branch() -> Res<()> {
+        let ctx = Context::new()?;
+        let p = Term::var("p", Type::bool())?;
+        let q = Term::var("q", Type::bool())?;
+        let test = binary("\\/", &p, &q)?;
+        let goal = em(&test)?.concl().clone();
+        let g = Goal { asms: Default::default(), concl: goal.clone() };
+        let th = ctx.script(&g, &goal, "by_cases \"p \\/ q\" { left; assumption } { right; assumption }")?;
+        assert!(th.hyps().is_empty());
+        assert_eq!(th.concl(), &goal);
+        assert!(ctx.script(&g, &goal, "by_cases \"p \\/ q\" { left; left; assumption } { right; assumption }").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn only_completed_clauses_can_support_selected_goals() -> Res<()> {
+        let ctx = Context::new()?;
+        let p = Term::var("p", Type::bool())?;
+        let fact = Term::eq(&p, &p)?;
+        let g = Goal { asms: Default::default(), concl: binary("/\\", &fact, &fact)? };
+        for (head, expected) in [("=", true), ("unrelated", false)] {
+            let mut count = 0;
+            let result = ctx.clause_goals(&g, &g.concl, &[], 0, Some((&[head.into()], &mut vec![])), &mut |sub| {
+                count += 1;
+                if count == 1 {
+                    assert!(sub.asms.is_empty());
+                    Thm::refl(&p)
+                } else {
+                    ctx.script(sub, &sub.concl, "assumption")
+                }
+            });
+            assert_eq!(count, 2);
+            assert_eq!(result.is_ok(), expected);
+            if let Ok(th) = result {
+                assert_eq!(th.concl(), &g.concl);
+                assert!(th.hyps().is_empty());
+            }
+        }
+        assert!(ctx.clause_goals(&g, &g.concl, &[], 0, Some((&["=".into()], &mut vec![])), &mut |sub| {
+            ctx.script(sub, &sub.concl, "assumption")
+        }).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn only_distinct_searches_need_a_second_attempt() {
         let args = [Arg::Id("300".into()), Arg::List(vec!["arith_diff".into()])];
         assert_eq!(first_path(&args), args);
@@ -5935,6 +6063,36 @@ mod given {
         assert_eq!(th.hyps().len(), 2);
         assert!(th.hyps().contains(&p) && th.hyps().contains(&second));
         assert!(prove(&g.to(&q)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn boolean_rules_infer_a_shared_witness_and_check_both_sides() -> Res<()> {
+        let ctx = Context::new()?;
+        let x = Term::var("x", Type::bool())?;
+        let a = Term::var("a", Type::bool())?;
+        let b = Term::var("b", Type::bool())?;
+        let c = Term::var("c", Type::bool())?;
+        let left = Term::eq(&a, &x)?;
+        let right = Term::eq(&x, &c)?;
+        let goal = Term::eq(&a, &c)?;
+        let claim = Term::eq(&goal, truth()?.concl())?;
+        let join = quant("!", &x, &binary("==>", &binary("/\\", &left, &right)?, &claim)?)?;
+        let first = Term::eq(&a, &b)?;
+        let second = Term::eq(&b, &c)?;
+        let mut g = Goal {
+            asms: vec![("join".into(), join.clone()), ("first".into(), first.clone())].into(),
+            concl: goal.clone(),
+        };
+        let prove = |g: &Goal| ctx.script(g, &g.concl, "apply_true [join] >> { assumption }");
+        assert!(prove(&g).is_err());
+        g.asms.push(("mismatch".to_string(), Term::eq(&c, &c)?));
+        assert!(prove(&g).is_err());
+        g.asms.push(("second".to_string(), second.clone()));
+        let th = prove(&g)?;
+        assert_eq!(*th.concl(), goal);
+        assert_eq!(th.hyps().len(), 3);
+        assert!([join, first, second].iter().all(|t| th.hyps().contains(t)));
         Ok(())
     }
 

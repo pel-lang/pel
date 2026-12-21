@@ -7,6 +7,7 @@ use pel_hol::thm::Thm;
 use std::collections::HashMap;
 
 mod ground;
+pub(crate) use ground::equation;
 
 struct Clause {
     thm: Thm,

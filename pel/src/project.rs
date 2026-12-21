@@ -63,7 +63,7 @@ const MODEL: [(&str, &str); 34] = [
 ];
 
 const PRELUDE: &str = "digits.peli";
-const STD: [(&str, &str); 51] = [
+const STD: [(&str, &str); 53] = [
     ("args.peli", include_str!("../../lib/args.peli")),
     ("copy_within.pel", include_str!("../../lib/copy_within.pel")),
     ("copy_from.pel", include_str!("../../lib/copy_from.pel")),
@@ -82,6 +82,8 @@ const STD: [(&str, &str); 51] = [
     ("poll_one.pel", include_str!("../../lib/poll_one.pel")),
     ("poll_fd.pel", include_str!("../../lib/poll_fd.pel")),
     ("poll_pair.pel", include_str!("../../lib/poll_pair.pel")),
+    ("poll_choice.peli", include_str!("../../lib/poll_choice.peli")),
+    ("poll_cancel.pel", include_str!("../../lib/poll_cancel.pel")),
     ("poll_once.pel", include_str!("../../lib/poll_once.pel")),
     ("fd_open.pel", include_str!("../../lib/fd_open.pel")),
     ("fd_close.pel", include_str!("../../lib/fd_close.pel")),
@@ -1118,7 +1120,12 @@ impl Interfaces {
                         }
                         for (name, off, _) in f.views.clone() {
                             f.params.push((format!("{name}.count()"), Type::Name("usize".into(), None)));
-                            f.params.push((name, Type::Slice(false, if off == 5 || off == 8 { "usize" } else { "u8" }.into(), None)));
+                            let element = match off {
+                                5 | 8 => "usize",
+                                9 => "u64",
+                                _ => "u8",
+                            };
+                            f.params.push((name, Type::Slice(false, element.into(), None)));
                         }
                     }
                 }
@@ -2357,11 +2364,7 @@ fn compile_pass(
     }
     for (key, (_, text)) in &sources {
         if !reused || keys.binary_search(&key).is_err() {
-            if let Ok(items) = crate::poly::lenient(|| syntax::parse(text)) {
-                syntax::loan::note(&items)?;
-            } else {
-                syntax::loan::templates(text)?;
-            }
+            syntax::loan::signatures(text)?;
         }
     }
     crate::carry::know(contracts(&sources));
@@ -5683,6 +5686,38 @@ mod interface_tests {
 
     fn parse_items(src: &str) -> Vec<Item> {
         syntax::parse(src).unwrap()
+    }
+
+    #[test]
+    fn wait_records_are_word_sequences_even_in_nested_specs() {
+        let source = "pub fn observe(x: usize) -> (r: usize) ensures seen(events), r == x waits as events { return x; }";
+        let own = parse_items(source);
+        for body in ["s.len() == 0", "s.concat(s).len() == 0"] {
+            for elem in ["u64", "u8"] {
+                let defs = parse_items(&format!("spec fn seen(s: &[{elem}]) -> bool {{ {body} }}"));
+                let result = Interfaces::new(&defs).check(&[], &own);
+                assert_eq!(result.is_ok(), elem == "u64", "{elem} {body} {result:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn continuous_observations_require_distinct_fixed_streams() {
+        let input = "pub fn observe(d: usize) -> (r: usize) ensures r == 0 reads file 3 as a writes file 3 as b throughout safe(a, b) may not return { return 0; }";
+        let items = parse_items(input);
+        let f = public(&items)[0];
+        assert_eq!(f.throughout.len(), 1);
+        assert_eq!(f.throughout[0].check("e"), "prefixes e 51 52 spec_safe");
+        assert_eq!(f.throughout[0].allowed(), "watches 51 52 spec_safe t t1");
+        for bad in [
+            input.replace("safe(a, b)", "safe(a, a)"),
+            input.replace("safe(a, b)", "safe(a, other)"),
+            input.replace("safe(a, b)", "safe(a, b) throughout safe(a, b)"),
+            input.replace("writes file 3", "writes file d"),
+            input.replace("may not return", ""),
+        ] {
+            assert!(syntax::parse(&bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

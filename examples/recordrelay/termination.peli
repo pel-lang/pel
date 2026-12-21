@@ -1,0 +1,8 @@
+spec fn stop_code(left: nat, right: nat, event: nat) -> nat {
+    if left == 0 && right == 0 { 0 }
+    else if event == 7 { 3 }
+    else if event == 6 { 5 }
+    else if left == 2 || left == 5 || left == 6 || right == 2 || right == 5 || right == 6 { 2 }
+    else if left == 1 || left >= 7 || right == 1 || right >= 7 { 4 }
+    else { 1 }
+}

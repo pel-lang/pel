@@ -1,0 +1,21 @@
+pub fn map_read(table: &[u8], key: &[u8], out: &mut [u8]) -> (r: usize)
+    requires table.len() >= 4096, out.len() >= 256
+    ensures r <= 3, r == lookup_status(table_page(table, key), key),
+        r != 0 ==> out == old(out),
+        r == 0 ==> out[0] <= 255,
+        r == 0 ==> out[0] == value_size(table, key),
+        r == 0 ==> out[1..1 + out[0]] == map_value(table, key),
+        r == 0 ==> (forall j in 1 + out[0]..out.len(): out[j] == old(out)[j])
+{
+    match map_get(table, key) {
+        Ok(value) => {
+            let n = value.len();
+            copy_from::<u8>(value, 0, out, 1, n);
+            out[0] = n as u8;
+            copied_bytes(value, out, 1);
+            assert out[1..1 + n] == map_value(table, key);
+            return 0;
+        }
+        Err(code) => { return code; }
+    }
+}

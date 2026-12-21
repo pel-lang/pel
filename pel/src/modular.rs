@@ -211,6 +211,16 @@ fn interface_as(items: &[Item], known: &[Item], compiled: bool) -> Res<String> {
     let f = declared(items)?;
     let g = checked(f)?;
     let name = format!("pel_{}", f.name);
+    for watch in &f.throughout {
+        let valid = items.iter().chain(known.iter()).any(|item| match item {
+            Item::Spec(d) => d.name == watch.predicate && d.result == "bool" && d.tparams.is_empty()
+                && d.params.len() == 2 && d.params.iter().all(|(_, t)| matches!(t, Type::Slice(false, b, _) if b == "u8")),
+            _ => false,
+        });
+        if !valid {
+            return no(f.line, &format!("throughout requires a spec fn {} taking two byte slices and returning bool", watch.predicate));
+        }
+    }
     let mut out = private(items, &[known])?;
     let reads = match &f.reads {
         Some((times, bytes)) if !compiled && (g.wide.is_empty() || kind(f)? != "usize") => {
@@ -219,6 +229,7 @@ fn interface_as(items: &[Item], known: &[Item], compiled: bool) -> Res<String> {
         Some((times, bytes)) => Some((spec(times, &g.before, false)?, spec(bytes, &g.before, false)?)),
         None => None,
     };
+    let watch: String = f.throughout.iter().map(|m| format!(" /\\ {}", m.allowed())).collect();
     let bound = if f.sys { "sys_any" } else if f.unbounded { "io_any" } else if f.writes { "io_ok" } else { "rd_ok" };
     let limits = |k: &str, b: &str| if f.unbounded { String::new() } else { format!("({k}) ({b})") };
     let mut after = g.after.clone();
@@ -379,7 +390,7 @@ fn interface_as(items: &[Item], known: &[Item], compiled: bool) -> Res<String> {
                     post(f, &format!("{args}{ws}"), "v")?
                 ),
                 Some((k, b)) => out += &format!(
-                    "define {name}_may{list} (t:elog) (t1:elog) =\n  {bound} {lim} t t1;\n\n\
+                    "define {name}_may{list} (t:elog) (t1:elog) =\n  {bound} {lim} t t1{watch};\n\n\
                      define {name}_call{list} (t:elog) (Q:num -> (num -> seq) -> elog -> bool) =\n  \
                      {many} ({name}_requires {args}) {lim} (\\w v g{more}. {}) t Q;\n\n",
                     post_read(f, &format!("{args}{ws}"), "v", &format!(" g{more}"))?,
@@ -428,14 +439,14 @@ fn interface_as(items: &[Item], known: &[Item], compiled: bool) -> Res<String> {
             }
             if let Some((k, b)) = &reads {
                 out += &format!(
-                    "define {name}_may{list} (t:elog) (t1:elog) =\n  {bound} {lim} t t1;\n\n\
+                    "define {name}_may{list} (t:elog) (t1:elog) =\n  {bound} {lim} t t1{watch};\n\n\
                      define {name}_call{list} (t:elog) (Q:num -> seq -> elog -> bool) =\n  \
                      {one} ({name}_requires {args}) {lim} (\\w v g{more}. {}) t Q;\n\n",
                     post_read(f, &format!("{args} w"), "v", &format!(" g{more}"))?,
                     lim = limits(k, b)
                 );
                 let cell = if wide_out.is_some() { format!("load 8 h1 (r {n} + 8 * i)") } else { format!("h1 (r {n} + i)") };
-                return Ok(spec_ev(out, &name, &names_of(f, &g), format!("(\\v w t1. !h1. sq_len w = r {m} /\\ (!i. i < r {m} ==> {cell} = sq_at w i) ==> Q v h1 t1)", m = n + 1), &seen_of(f, &g), &format!("{one}_more")));
+                return Ok(spec_ev(f, out, &name, &names_of(f, &g), format!("(\\v w t1. !h1. sq_len w = r {m} /\\ (!i. i < r {m} ==> {cell} = sq_at w i) ==> Q v h1 t1)", m = n + 1), &seen_of(f, &g), &format!("{one}_more")));
             }
             out += &format!(
                 "define {name}_call{list} (Q:num -> seq -> bool) =\n  \
@@ -453,7 +464,7 @@ fn interface_as(items: &[Item], known: &[Item], compiled: bool) -> Res<String> {
         None if reads.is_some() => {
             let (k, b) = reads.as_ref().unwrap();
             out += &format!(
-                "define {name}_may{list} (t:elog) (t1:elog) =\n  {bound} {lim} t t1;\n\n\
+                "define {name}_may{list} (t:elog) (t1:elog) =\n  {bound} {lim} t t1{watch};\n\n\
                  define {name}_call{list} (t:elog) (Q:num -> num -> elog -> bool) =\n  \
                  {one} ({name}_requires {args}) {lim} (\\(w:num) v g{more}. {}) t Q;\n\n",
                 post_read(f, &args, "v", &format!(" g{more}"))?,
@@ -482,7 +493,7 @@ fn interface_as(items: &[Item], known: &[Item], compiled: bool) -> Res<String> {
         }
     };
     if reads.is_some() {
-        return Ok(spec_ev(out, &name, &names_of(f, &g), qpost, &seen_of(f, &g), &format!("{many}_more")));
+        return Ok(spec_ev(f, out, &name, &names_of(f, &g), qpost, &seen_of(f, &g), &format!("{many}_more")));
     }
     out += &format!(
         "define {name}_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (Q:num -> (num -> num) -> bool) =\n  \
@@ -522,22 +533,38 @@ fn seen_of(f: &FnDef, g: &Signature) -> String {
     seen.join(" ")
 }
 
-fn guarded(name: &str, names: &[String], call: &str, lemma: &str) -> String {
+fn guarded(f: &FnDef, name: &str, names: &[String], call: &str, lemma: &str) -> String {
     let witnesses: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
     let back = if lemma.starts_with("contract_sys") { "sys_any" } else if lemma.starts_with("contract_any") { "io_any" } else if lemma.starts_with("contract_io") { "io_ok" } else { "rd_ok" };
     let fore = if call.ends_with("(\\v (w:num) t1. !h1. Q v h1 t1)") { "all_and" } else { "fore_and" };
+    let (backward, lemma, observe, advance) = if f.throughout.is_empty() {
+        (
+            format!("apply {back}_back_any; exists \"k\" \"m\" \"c\"; assumption"),
+            lemma,
+            "intro1".to_string(),
+            format!("unfold [{name}_allowed_def, {name}_may_def, {back}_def]; exists \"e\"; simp []; conjs >> {{ assumption | arith }}"),
+        )
+    } else {
+        (
+            format!("conjs >> {{ {{ apply sys_back \"t\" \"e\" \"k\" \"m\" \"c\"; assumption }}{} }}",
+                f.throughout.iter().map(|m| format!(" | {{ apply watch_back \"{}\" \"{}\" \"spec_{}\" \"t\" \"e\" \"k\" \"m\" \"c\"; assumption }}", m.first, m.second, m.predicate)).collect::<String>()),
+            "contract_sys_observed",
+            format!("unfold [{name}_ensures_def]; take obs; cases obs"),
+            format!("unfold [{name}_allowed_def, {name}_may_def]; conjs >> {{ {{ unfold [sys_any_def]; exists \"e\"; simp []; assumption }} | {{ apply watch_ok; assumption }} }}"),
+        )
+    };
     format!(
         "theorem {name}_allowed_back: !a h t e k m c. {name}_allowed a h t (Ev k m c (eapp e t)) ==> {name}_allowed a h t (eapp e t)\n\
-         proof intro; unfold_at h1 [{name}_allowed_def, {name}_may_def]; unfold [{name}_allowed_def, {name}_may_def]; apply {back}_back_any; exists \"k\" \"m\" \"c\"; assumption qed\n\n\
+         proof intro; unfold_at h1 [{name}_allowed_def, {name}_may_def]; unfold [{name}_allowed_def, {name}_may_def]; {backward} qed\n\n\
          theorem {name}_spec_more: !U V r h t Q. {name}_spec U V r h t Q ==> {name}_spec U V r h t (\\v h1 x. Q v h1 x /\\ {name}_allowed r h t x)\n\
          proof\n  intro; have a \"{name}_spec U V r h t Q\" {{ assumption }}; unfold_at a [{name}_spec_def]\n  \
          have c \"{call}\" {{ assumption }}\n  unfold [{name}_spec_def]\n  split {{ assumption | {{ exists \"t0\"; assumption }} }}\n  {}\n  \
-         conjs >> {{ assumption | {{ revert c; unfold [{name}_call_def]; apply {lemma}; intro1; intro1; intro1; intro1; apply {fore} >> {{ assumption | {{ unfold [{name}_allowed_def, {name}_may_def, {back}_def]; exists \"e\"; simp []; conjs >> {{ assumption | arith }} }} }} }} | {{ simp [] }} }}\nqed\n\n",
+         conjs >> {{ assumption | {{ revert c; unfold [{name}_call_def]; apply {lemma}; intro1; intro1; intro1; {observe}; apply {fore} >> {{ assumption | {{ {advance} }} }} }} | {{ simp [] }} }}\nqed\n\n",
         if witnesses.is_empty() { String::new() } else { format!("exists {}", witnesses.join(" ")) }
     )
 }
 
-fn spec_ev(mut out: String, name: &str, ga: &(Vec<String>, Vec<String>, Vec<String>), qpost: String, seen: &str, lemma: &str) -> String {
+fn spec_ev(f: &FnDef, mut out: String, name: &str, ga: &(Vec<String>, Vec<String>, Vec<String>), qpost: String, seen: &str, lemma: &str) -> String {
     let (names, facts, actual) = ga;
     out += &format!("define {name}_allowed (a:num -> num) (h:num -> num) (t:elog) (t1:elog) =\n  {name}_may {seen} t t1;\n\n");
     out += &format!(
@@ -559,7 +586,7 @@ fn spec_ev(mut out: String, name: &str, ga: &(Vec<String>, Vec<String>, Vec<Stri
          conjs >> {{ assumption | {{ apply reads_grow \"U\" >> assumption }} | {{ apply readq_grow \"U\" >> assumption }} | {{ intro1; intro; auto }} }}\nqed\n\n",
         witnesses.join(" ")
     );
-    out += &guarded(name, names, &format!("{name}_call {} t {qpost}", actual.join(" ")), lemma);
+    out += &guarded(f, name, names, &format!("{name}_call {} t {qpost}", actual.join(" ")), lemma);
     out
 }
 
@@ -597,6 +624,7 @@ fn evented(f: &FnDef, g: &Signature, mut out: String, times: &Expr, bytes: &Expr
     let (requires, ensures) = (clauses(&f.requires, &g.before)?, clauses(&f.ensures, &after)?);
     let ensures = crate::observation::framed(f, ensures);
     let (k, b) = (spec(times, &g.before, false)?, spec(bytes, &g.before, false)?);
+    let watch: String = f.throughout.iter().map(|m| format!(" /\\ {}", m.allowed())).collect();
     let bound = if f.sys { "sys_any" } else if f.unbounded { "io_any" } else if f.writes { "io_ok" } else { "rd_ok" };
     let lim = if f.unbounded { String::new() } else { format!("({k}) ({b})") };
     let observation = crate::observation::Observation::of(f);
@@ -617,7 +645,7 @@ fn evented(f: &FnDef, g: &Signature, mut out: String, times: &Expr, bytes: &Expr
             no_unique(g)
         );
     }
-    out += &format!("define {name}_may{list} (t:elog) (t1:elog) =\n  {bound} {lim} t t1;\n\n");
+    out += &format!("define {name}_may{list} (t:elog) (t1:elog) =\n  {bound} {lim} t t1{watch};\n\n");
     out += &format!("define {name}_allowed (a:num -> num) (h:num -> num) (t:elog) (t1:elog) =\n  {name}_may {seen} t t1;\n\n");
     let (kept, post, wide) = match &one_out {
         Some((n, _)) => (
@@ -639,7 +667,7 @@ fn evented(f: &FnDef, g: &Signature, mut out: String, times: &Expr, bytes: &Expr
          proof intro; have a \"{name}_spec U V r h t Q\" {{ assumption }}; unfold_at a [{name}_spec_def]; exists \"t0\"; assumption qed\n\n"
     );
     let call = format!("{name}_call {} t {post}", actual.join(" "));
-    out += &guarded(&name, &names, &call, &format!("{one}_more"));
+    out += &guarded(f, &name, &names, &call, &format!("{one}_more"));
     Ok(out)
 }
 
@@ -1430,8 +1458,8 @@ pub fn caller(face: &[Item], theirs: &[Vec<Item>], items: &[Item]) -> Res<String
                                 Ok(n) if n > temps => temps = n,
                                 _ => return Err(e),
                             },
-                            Err(e) if mode == 3 && short(&e) => {
-                                mode = 4;
+                            Err(e) if short(&e) && (mode == 3 || mode == 4 && crate::sepgen::chosen()) => {
+                                mode += 1;
                                 temps = 0;
                             }
                             other => return other,
@@ -1490,6 +1518,7 @@ struct Loosen<'a> {
     arrays: Vec<(usize, usize, String, bool)>,
     stores: Vec<usize>,
     need: usize,
+    relative: bool,
 }
 
 impl Loosen<'_> {
@@ -1511,7 +1540,7 @@ impl Loosen<'_> {
     fn vids(&self, n: &Sx, out: &mut Vec<usize>) {
         if ["Read", "Readq", "Write", "Writeq"].contains(&self.head(n)) {
             if let Some(v) = n.kids.get(1).and_then(|k| self.slot(k)).filter(|v| *v > 40) {
-                if !out.contains(&v) {
+                if !self.relative && !out.contains(&v) {
                     out.push(v);
                 }
             }
@@ -1522,7 +1551,7 @@ impl Loosen<'_> {
         n.kids.iter().for_each(|k| self.vids(k, out));
     }
 
-    fn place(&self, v: usize) -> String {
+    fn offset(&self, v: usize) -> usize {
         let mut off = 0;
         for (b, n, _, w) in &self.arrays {
             if *b == v {
@@ -1530,6 +1559,11 @@ impl Loosen<'_> {
             }
             off += crate::lower::bytes(*n, *w);
         }
+        off
+    }
+
+    fn place(&self, v: usize) -> String {
+        let off = self.offset(v);
         match off {
             0 => format!("(Var {})", self.fb),
             _ => format!("(Plus (Var {}) (Lit {off}))", self.fb),
@@ -1571,6 +1605,23 @@ impl Loosen<'_> {
             }
         }
         let slotted = ["Read", "Readq", "Write", "Writeq"].contains(&head);
+        if slotted && self.relative {
+            if let Some(v) = self.slot(&n.kids[1]).filter(|v| *v > 40) {
+                let stride = if head.ends_with('q') { 8 } else { 1 };
+                let delta = self.offset(v) / stride;
+                let subscript = &n.kids[2];
+                let index = match self.head(subscript) {
+                    "Lit" => self.raw(&subscript.kids[1]).parse::<usize>().ok().and_then(|i| i.checked_add(delta)),
+                    _ => None,
+                };
+                let offset = match index {
+                    Some(i) => format!("(Lit {i})"),
+                    None => format!("(Plus (Lit {delta}) {})", self.exp(subscript, map)),
+                };
+                let value = n.kids.get(3).map(|x| format!(" {}", self.exp(x, map))).unwrap_or_default();
+                return format!("({head} {} {offset}{value})", self.fb);
+            }
+        }
         let parts: Vec<String> = n
             .kids
             .iter()
@@ -1652,10 +1703,10 @@ impl Loosen<'_> {
     }
 }
 
-fn loosen(code: &str, fb: usize, spare: &[usize]) -> Res<String> {
+fn loosen(code: &str, fb: usize, spare: &[usize], relative: bool) -> Res<String> {
     let mut at = 0;
     let tree = sx(code, &mut at)?;
-    let mut l = Loosen { t: code, fb, spare, arrays: crate::lower::peek_array(), stores: vec![], need: 0 };
+    let mut l = Loosen { t: code, fb, spare, arrays: crate::lower::peek_array(), stores: vec![], need: 0, relative };
     let text = l.prog(&tree)?;
     if l.need > spare.len() {
         return Err(format!("pel: temps {}", l.need));
@@ -1721,7 +1772,7 @@ fn lowered(face: &[Item], theirs: &[Vec<Item>], items: &[Item], mode: u8, temps:
         true => "T".to_string(),
         false => post(f, &format!("{}{outs}", g.args.join(" ")), &format!("(s {reg})"))?,
     };
-    let mut outer = Outer { lower, splits, imports, sites: vec![], exit, fb: None, descending: mode == 4 };
+    let mut outer = Outer { lower, splits, imports, sites: vec![], exit, fb: None, descending: mode >= 4 };
     outer.lower.fresh(f.line)?;
     if loop_returns(&body) && !deep {
         outer.lower.done = Some(outer.lower.fresh(f.line)?);
@@ -1789,7 +1840,7 @@ fn lowered(face: &[Item], theirs: &[Vec<Item>], items: &[Item], mode: u8, temps:
         code = format!("(Then (Run {w})\n  {code})");
     }
     if let Some(fb) = outer.fb {
-        code = loosen(&code, fb, &spare)?;
+        code = loosen(&code, fb, &spare, mode == 5)?;
         let top = crate::lower::top_name().unwrap_or(fb).max(fb);
         if top + temps - donated >= 10 {
             return Err(format!("line {}: there are not enough registers", f.line));
@@ -2193,7 +2244,7 @@ impl Layout {
         for k in &node.kids {
             d = d.max(self.need(k)?);
         }
-        Ok(if node.kids.is_empty() { 0 } else { d + 96 + node.area })
+        Ok(if node.kids.is_empty() && !node.framed { 0 } else { d + 96 + node.area })
     }
 
     fn lay_evx(&mut self, node: &Node, want: usize, x: bool) -> Res<(String, String, String)> {
@@ -2227,11 +2278,13 @@ impl Layout {
         }
         let at = self.put(format!("{m}_machine"), &format!("{m}_size"));
         self.proof += &format!("  have \"aligned ({at} + {m}_size)\" {{ note t aligned_size \"{m}_code\" \"{at}\"; unfold_at t [{m}_sized]; assumption }}\n");
-        let d = match node.kids.is_empty() {
+        let d = match node.kids.is_empty() && !node.framed {
             true => want.to_string(),
             false => {
                 let below = want.checked_sub(96 + node.area).ok_or("the depth of a call is too small")?;
-                self.block_evx(&node.kids, below, xnode(node), node.extended_selector())?;
+                if !node.kids.is_empty() {
+                    self.block_evx(&node.kids, below, xnode(node), node.extended_selector())?;
+                }
                 match node.area {
                     0 => format!("{below} + 96"),
                     a => format!("{below} + 96 + {a}"),
@@ -3152,6 +3205,38 @@ pub fn shape(items: &[Item], face: &str) -> Res<String> {
 #[cfg(test)]
 mod staged_tests {
     use super::*;
+
+    #[test]
+    fn fixed_stream_predicates_use_two_shared_byte_slices() -> Res<()> {
+        let items = crate::syntax::parse("pub trust fn observe(d: usize) -> (r: usize) ensures r == 0 reads file 3 as a writes file 3 as b throughout safe(a, b) may not return;")?;
+        let defs = crate::syntax::parse("spec fn safe(a: &[u8], b: &[u8]) -> bool { a.len() == b.len() }")?;
+        assert!(interface(&items, &defs)?.contains("prefixes e_sys 51 52 spec_safe"));
+        for signature in [
+            "",
+            "spec fn safe(a: &[u8]) -> bool { a.len() == 0 }",
+            "spec fn safe(a: &[u8], b: &[u64]) -> bool { a.len() == b.len() }",
+            "spec fn safe(a: &[u8], b: &[u8]) -> nat { b.len() }",
+        ] {
+            let defs = crate::syntax::parse(signature)?;
+            let err = interface(&items, &defs).unwrap_err();
+            assert!(err.contains("throughout requires a spec fn safe"), "{err}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn relative_array_access_uses_padded_byte_offsets_and_word_indices() -> Res<()> {
+        let t = "(Run (Seq (Writeq 41 (Lit 2) (Read 42 (Var 4))) (Write 42 (Lit 0) (Readq 41 (Read 40 (Lit 0))))))";
+        let tree = sx(t, &mut 0)?;
+        let mut layout = Loosen {
+            t, fb: 9, spare: &[], need: 0, relative: true, stores: vec![],
+            arrays: vec![(40, 3, "a".into(), false), (41, 3, "b".into(), true), (42, 5, "c".into(), false)],
+        };
+        assert_eq!(layout.prog(&tree)?, "(Run (Seq (Writeq 9 (Lit 4) (Read 9 (Plus (Lit 48) (Var 4)))) (Write 9 (Lit 48) (Readq 9 (Plus (Lit 2) (Read 9 (Lit 0)))))))");
+        assert_eq!(layout.need, 0);
+        assert_eq!(layout.stores, [41, 42]);
+        Ok(())
+    }
 
     #[test]
     fn direct_steps_only_open_requested_opaque_specs() -> Res<()> {

@@ -51,6 +51,7 @@ pub fn refuse(name: &str, why: &str) {
 struct Specs {
     all: String,
     rules: Vec<String>,
+    lemmas: Vec<(String, String)>,
     uses: std::collections::HashMap<String, Vec<String>>,
     checked: std::collections::HashSet<String>,
 }
@@ -74,6 +75,14 @@ fn collect_specs(sets: &[&[crate::syntax::Item]]) -> Specs {
         if let Item::Fn(f) = item {
             if !f.checks.is_empty() {
                 specs.checked.insert(f.name.clone());
+            }
+            if f.ghost && f.ensures.len() == 1 {
+                if let ExprKind::Call(head, _) = &f.ensures[0].kind {
+                    let entry = (head.clone(), format!("lemma_{}", f.name));
+                    if !specs.lemmas.contains(&entry) {
+                        specs.lemmas.push(entry);
+                    }
+                }
             }
         }
         let Item::Spec(d) = item else { continue };
@@ -981,7 +990,7 @@ struct Ctx<'a> {
 
 type Site = (usize, Vec<Val>, Vec<crate::sepsub::St>);
 
-fn reach(cx: &Ctx, pc: usize, regs: Vec<Val>) -> Res<(Vec<Site>, bool, Vec<Site>)> {
+fn reach(cx: &Ctx, pc: usize, regs: Vec<Val>, list: &[Pt]) -> Res<(Vec<Site>, bool, Vec<Site>)> {
     let start = pc;
     let mut todo = vec![(pc, regs, vec![], false, crate::sepsub::take_carry())];
     let mut sites = vec![];
@@ -1027,8 +1036,7 @@ fn reach(cx: &Ctx, pc: usize, regs: Vec<Val>) -> Res<(Vec<Site>, bool, Vec<Site>
                     "Movz" => Val::Num(a[1]),
                     "Mov" => regs.get(a[1] as usize).cloned().unwrap_or(Val::Unk),
                     "Adr" => Val::T(format!("q + {}", pc as u64 + a[1])),
-                    "Ldrq" => crate::separgs::word(crate::sepsub::load(&st, a, &regs), a, &regs, &st),
-                    "Ldrb" => crate::seprec::byte(&cx.fl.start, a, &regs),
+                    "Ldrq" | "Ldrb" => crate::separgs::loaded(list, a, &regs, &st, op == "Ldrq"),
                     "CsetEq" | "CsetLo" => match crate::sepsub::decided(op, a, &regs, &cmp) {
                         Some(yes) => Val::Num(yes as u64),
                         None => crate::sepsub::fold(op, a, &regs),
@@ -1072,8 +1080,7 @@ fn reach(cx: &Ctx, pc: usize, regs: Vec<Val>) -> Res<(Vec<Site>, bool, Vec<Site>
 }
 
 fn alts(cx: &Ctx, pc: usize, regs: Vec<Val>, list: Vec<Pt>) -> Res<String> {
-    crate::separgs::set_list(&list);
-    let (sites, ret, meets) = reach(cx, pc, regs)?;
+    let (sites, ret, meets) = reach(cx, pc, regs, &list)?;
     let sf = crate::sepsub::take_sites();
     let mut out = vec![];
     for (i, (p, r, st)) in sites.into_iter().enumerate() {

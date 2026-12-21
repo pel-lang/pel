@@ -6,6 +6,40 @@ fn check(items: &[Item]) -> Res<()> {
 }
 
 #[test]
+fn forward_from_the_declared_input_and_rebase_subranges() -> Res<()> {
+    reset_shared();
+    let tail = "fn tail(x: &[u8]) -> (v: &[u8]) { return &x[1..x.len()]; }";
+    let pick = "fn pick(a: &'a [u8], b: &'b [u8]) -> (r: &'b [u8]) { return tail(&b[2..b.len()]); }";
+    for arg in ["b", "&b[2..b.len()]"] {
+        let relay = pick.replace("&b[2..b.len()]", arg);
+        check(&parse(&format!("{tail} {relay}"))?)?;
+        let reverse = parse(&format!("{relay} {tail}"))?;
+        check(&[reverse[1].clone(), reverse[0].clone()])?;
+    }
+    let first = "fn first(a: &'a [u8], b: &'b [u8]) -> (r: &'a [u8]) { return pick(b, a); }";
+    check(&parse(&format!("{tail} {pick} {first}"))?)?;
+    let slot = "fn at(x: &mut [u64]) -> (r: Result<&mut [u64], usize>) { if x.len() == 0 { return Err(1); } return Ok(&mut x[0..1]); }";
+    let forward = "fn second(x: &mut [u64]) -> (r: Result<&mut [u64], usize>) { return at(&mut x[1..x.len()]); }";
+    check(&parse(&format!("{slot} {forward}"))?)?;
+    for text in [
+        format!("{tail} {}", pick.replace("&b[", "&a[")),
+        format!("{tail} {}", pick.replace("tail(&b", "missing(&b")),
+        format!("{tail} {}", pick.replace("r: &'b [u8]", "r: Result<&'b [u8], usize>")),
+        format!("{tail} {}", pick.replace("b: &'b [u8]", "b: &'b [u64]").replace("r: &'b [u8]", "r: &'b [u64]")),
+        format!("{tail} {pick} {}", first.replace("pick(b, a)", "pick(a, b)")),
+        format!("{slot} {}", forward.replace("&mut x[", "&x[")),
+        format!("{slot} {}", forward.replace("Result<&mut", "Result<&")),
+        format!("{tail} fn bad(x: &mut [u8]) -> (v: &mut [u8]) {{ return tail(x); }}"),
+        "fn size(x: &[u8]) -> (n: usize) { return x.len(); } fn bad(x: &[u8]) -> (v: &[u8]) { return size(x); }".into(),
+    ] {
+        reset_shared();
+        assert!(parse(&text).and_then(|items| check(&items)).is_err(), "accepted {text}");
+    }
+    reset_shared();
+    Ok(())
+}
+
+#[test]
 fn declared_source_controls_binding_and_edits() -> Res<()> {
     reset_shared();
     let source = "fn pick(a: &'a [u8], b: &'b [u8]) -> (r: &'a [u8]) ensures r.len() == a.len(), r.offset() == 0 { return &a[0..a.len()]; }";
@@ -16,13 +50,13 @@ fn declared_source_controls_binding_and_edits() -> Res<()> {
         .replace("a.len()", "b.len()")
         .replace("return &a", "return &b");
     let first = parse(source)?;
-    note(&first)?;
+    signatures(source)?;
     let caller = parse(use_it)?;
     check(&[first, caller.clone()].concat())?;
     let second = parse(&changed)?;
-    assert!(note(&second).is_err());
+    assert!(signatures(&changed).is_err());
     reset_shared();
-    note(&second)?;
+    signatures(&changed)?;
     let stale = [second.clone(), caller].concat();
     assert!(check(&stale)
         .unwrap_err()
@@ -36,7 +70,7 @@ fn declared_source_controls_binding_and_edits() -> Res<()> {
 fn generic_origin_survives_specialization() -> Res<()> {
     reset_shared();
     let text = include_str!("../../examples/slicefns/fit.pel");
-    templates(text)?;
+    signatures(text)?;
     for ty in ["fit__pel_u8_u64", "fit__pel_u64_u8"] {
         let expected = declared(ty).unwrap();
         assert_eq!(expected.index, 1);
@@ -90,7 +124,7 @@ fn enforce_mutability_of_returned_slice() -> Res<()> {
 fn fallible_range_hides_two_words_and_binds_only_on_success() -> Res<()> {
     reset_shared();
     let take = include_str!("../../examples/slicefns/take.pel");
-    templates(take)?;
+    signatures(take)?;
     let expected = declared("take__pel_u64").unwrap();
     assert!(expected.fallible && !expected.write && expected.index == 0);
     let Item::Fn(f) = crate::syntax::parse_as(take, "take__pel_u64")?.remove(0) else {

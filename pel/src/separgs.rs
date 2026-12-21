@@ -184,14 +184,6 @@ pub(crate) fn array_at(list: &[crate::sepgen::Pt], vid: usize) -> Option<String>
     Some(format!("sq_at {}", crate::sepsub::wrap(&p.seq)))
 }
 
-thread_local! {
-    static LIST: std::cell::RefCell<Vec<crate::sepgen::Pt>> = const { std::cell::RefCell::new(vec![]) };
-}
-
-pub(crate) fn set_list(list: &[crate::sepgen::Pt]) {
-    LIST.with(|l| *l.borrow_mut() = list.to_vec());
-}
-
 fn pieces(text: &str) -> Vec<&str> {
     let (mut out, mut depth, mut start) = (vec![], 0usize, None);
     for (i, c) in text.char_indices() {
@@ -255,48 +247,62 @@ fn under_puts(seq: &str, k: i128) -> &str {
     }
 }
 
-pub(crate) fn word(v: Val, a: &[u64], regs: &[Val], st: &[crate::sepsub::St]) -> Val {
-    use crate::sepsub::parse;
-    if v != Val::Unk {
-        return v;
-    }
-    let g = |i: usize| regs.get(a[i] as usize).cloned().unwrap_or(Val::Unk);
-    let (Some(b), Some(i)) = (g(1).text(), g(2).text().and_then(|t| parse(&t).as_num())) else { return Val::Unk };
-    let bl = parse(&b);
-    LIST.with(|l| {
-        let l = l.borrow();
-        for p in l.iter().filter(|p| p.kind == "Wmu" || p.kind == "Wro") {
-            let base = parse(&p.base);
-            let Some(d) = bl.add(&base, -1).as_num() else { continue };
-            let k = d / 8 + i;
-            let count = parse(&p.len).as_num();
-            let in_piece = match count {
-                Some(n) => k < n,
-                None => d == 0 && p.regs.is_some(),
-            };
-            if d < 0 || d % 8 != 0 || k < 0 || !in_piece || p.seq.starts_with("written") {
-                continue;
-            }
-            let hit = st.iter().any(|x| {
-                let Some(t) = x.base.text() else { return true };
-                let store = parse(&t);
-                let Some(e) = store.add(&base, -1).as_num() else {
-                    let frame = regs.get(31).and_then(Val::text).and_then(|sp| store.add(&parse(&sp), -1).as_num());
-                    return count.is_none() && frame.is_none();
-                };
-                match (x.idx.text().and_then(|j| parse(&j).as_num()), x.wide) {
-                    (Some(j), true) => (e + 8 * j - 8 * k).abs() < 8,
-                    (Some(j), false) => (0..8).contains(&(e + j - 8 * k)),
-                    (None, _) => count.is_none_or(|n| e < 8 * n),
-                }
-            });
-            if hit {
-                return Val::Unk;
-            }
-            return Val::T(put_at(&p.seq, k).unwrap_or_else(|| format!("sq_at {} {k}", crate::sepsub::wrap(under_puts(&p.seq, k)))));
+pub(crate) fn loaded(list: &[crate::sepgen::Pt], a: &[u64], regs: &[Val], st: &[crate::sepsub::St], wide: bool) -> Val {
+    use crate::sepsub::{parse, wrap};
+    if wide {
+        let v = crate::sepsub::load(st, a, regs);
+        if v != Val::Unk {
+            return v;
         }
-        Val::Unk
-    })
+    }
+    let text = |i: usize| regs.get(a[i] as usize).and_then(Val::text);
+    let (Some(b), Some(idx)) = (text(1), text(2)) else { return Val::Unk };
+    let bl = parse(&b);
+    let index = parse(&idx).as_num();
+    let unit: i128 = if wide { 8 } else { 1 };
+    for p in list {
+        if !matches!((wide, p.kind.as_str()), (true, "Wmu" | "Wro") | (false, "Mu" | "Ro"))
+            || p.seq.starts_with("written") || crate::sepsub::unknown(p)
+        {
+            continue;
+        }
+        let base = parse(&p.base);
+        let Some(d) = bl.add(&base, -1).as_num() else { continue };
+        let Some(i) = index else {
+            if !wide && d == 0 && p.kind == "Ro" && p.regs.is_some() {
+                return Val::T(format!("sq_at {} ({idx})", wrap(&p.seq)));
+            }
+            continue;
+        };
+        let k = d / unit + i;
+        let count = parse(&p.len).as_num();
+        let in_piece = match count {
+            Some(n) => k < n,
+            None => d == 0 && p.regs.is_some(),
+        };
+        if d < 0 || d % unit != 0 || k < 0 || !in_piece {
+            continue;
+        }
+        let hit = st.iter().any(|x| {
+            let Some(t) = x.base.text() else { return true };
+            let store = parse(&t);
+            let Some(e) = store.add(&base, -1).as_num() else {
+                let frame = regs.get(31).and_then(Val::text).and_then(|sp| store.add(&parse(&sp), -1).as_num());
+                return count.is_none() && frame.is_none();
+            };
+            let size = if x.wide { 8 } else { 1 };
+            let Some(j) = x.idx.text().and_then(|j| parse(&j).as_num()) else {
+                return count.is_none_or(|n| e < unit * n);
+            };
+            let offset = e + j * size - unit * k;
+            offset < unit && offset > -size
+        });
+        if hit {
+            return Val::Unk;
+        }
+        return Val::T(put_at(&p.seq, k).unwrap_or_else(|| format!("sq_at {} {k}", wrap(under_puts(&p.seq, k)))));
+    }
+    Val::Unk
 }
 
 #[cfg(test)]
@@ -309,10 +315,7 @@ mod tests {
         let mut regs: Vec<_> = (0..32).map(Val::Orig).collect();
         regs[6] = base;
         regs[7] = index;
-        set_list(std::slice::from_ref(p));
-        let value = word(Val::Unk, &[8, 6, 7], &regs, stores);
-        set_list(&[]);
-        value.text()
+        loaded(std::slice::from_ref(p), &[8, 6, 7], &regs, stores, p.kind.starts_with('W')).text()
     }
 
     fn input() -> Pt {
@@ -349,5 +352,36 @@ mod tests {
         assert!(check(Pt { seq: "written".into(), ..input() }).is_none());
         assert!(check(Pt { len: "2".into(), ..input() }).is_none());
         assert_eq!(check(Pt { len: "3".into(), ..input() }).as_deref(), Some("sq_at s_w 2"));
+    }
+
+    #[test]
+    fn byte_reads_use_the_current_piece_and_respect_overlapping_writes() {
+        let p = Pt { kind: "Mu".into(), seq: "sq_put (sq_put bytes 1 7) 2 9".into(), ..input() };
+        let read = |i, st: &[St]| load(&p, Val::Orig(3), Val::Num(i), st);
+        assert_eq!(read(1, &[]).as_deref(), Some("7"));
+        assert_eq!(read(2, &[]).as_deref(), Some("9"));
+        assert_eq!(read(3, &[]).as_deref(), Some("sq_at bytes 3"));
+        let mut store = St { base: Val::Orig(3), idx: Val::Num(1), val: Val::Unk, wide: true };
+        assert!(read(8, std::slice::from_ref(&store)).is_none());
+        assert!(read(15, std::slice::from_ref(&store)).is_none());
+        assert_eq!(read(16, std::slice::from_ref(&store)).as_deref(), Some("sq_at bytes 16"));
+        store.wide = false;
+        assert!(read(1, std::slice::from_ref(&store)).is_none());
+        assert_eq!(read(2, std::slice::from_ref(&store)).as_deref(), Some("9"));
+        store.idx = Val::Unk;
+        assert!(read(1, &[store]).is_none());
+        assert!(load(&p, Val::Orig(3), Val::Orig(4), &[]).is_none());
+    }
+
+    #[test]
+    fn byte_loads_keep_fragment_bounds_and_do_not_reuse_retired_bytes() {
+        let p = Pt { kind: "Mu".into(), len: "4".into(), regs: None, seq: "next".into(), ..input() };
+        let base = Val::T("r 3 + 2".into());
+        assert_eq!(load(&p, base.clone(), Val::Num(1), &[]).as_deref(), Some("sq_at next 3"));
+        assert!(load(&p, base.clone(), Val::Num(2), &[]).is_none());
+        let retired = Pt { seq: "written".into(), ..p.clone() };
+        assert!(load(&retired, base.clone(), Val::Num(1), &[]).is_none());
+        let unknown = Pt { seq: "?".into(), ..p };
+        assert!(load(&unknown, base, Val::Num(1), &[]).is_none());
     }
 }

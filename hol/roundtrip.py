@@ -6,7 +6,7 @@ import re
 import sys
 
 SYMS = ['<==>', '==>', '=>', '==', '!=', '<=', '>=', '<<', '>>', '&&', '||', '..', '::', '->']
-ENDS = ['{', ';', '=', 'requires', 'ensures', 'invariant', 'decreases', 'loop', 'within', 'reads', 'writes', 'waits', 'nonnull', 'free', 'may']
+ENDS = ['{', ';', '=', 'requires', 'ensures', 'invariant', 'decreases', 'loop', 'within', 'reads', 'writes', 'waits', 'throughout', 'nonnull', 'free', 'may']
 LEVELS = [['||'], ['&&'], ['==', '!=', '<=', '>=', '<', '>'], ['|'], ['^'], ['&'], ['<<', '>>'], ['+', '-'], ['*', '/', '%']]
 WORDS = {'DIFF': '-', 'DIV': '/', 'MOD': '%', 'BAND': '&', 'BOR': '|', 'BXOR': '^'}
 INFIX = {'/\\': '&&', '\\/': '||', '==>': '==>', '<=>': '<==>', '=': '==', '<': '<', '<=': '<=', '+': '+', '*': '*'}
@@ -990,6 +990,15 @@ def header(s, view=False):
             extra.append(('writes',))
         elif s.eat('nonnull'):
             extra.append(('nonnull', s.name()))
+            s.eat(',')
+        elif s.eat('throughout'):
+            predicate = s.name()
+            s.need('(')
+            first = s.name()
+            s.need(',')
+            second = s.name()
+            s.need(')')
+            extra.append(('throughout', predicate, first, second))
             s.eat(',')
         elif s.eat('waits'):
             s.need('as')
@@ -2248,7 +2257,26 @@ def ghost_names(f):
     return out
 
 
+def watch_claims(f):
+    extra = f.get('extra', [])
+    kinds = {x[1]: 16 * x[3][1] + x[2] for x in extra
+             if x[0] == 'view' and x[2] in (3, 4) and x[3][0] == 'num'}
+    claims = []
+    for x in extra:
+        if x[0] != 'throughout':
+            continue
+        _, predicate, a, b = x
+        if ('open',) not in extra or a not in kinds or b not in kinds or kinds[a] == kinds[b]:
+            raise No('throughout needs two distinct fixed file streams and may not return')
+        claim = [('num', kinds[a]), ('num', kinds[b]), ('id', 'spec_' + predicate)]
+        if claim in claims:
+            raise No('duplicate throughout clause')
+        claims.append(claim)
+    return claims
+
+
 def observations(name, f, face, ctx):
+    monitors = watch_claims(f)
     bounds = [x for x in f.get('extra', []) if x[0] == 'reads']
     writes = [x for x in f.get('extra', []) if x[0] == 'writes']
     writes = writes[:1]
@@ -2285,7 +2313,10 @@ def observations(name, f, face, ctx):
     h = Hol(hlex(text))
     t = h.term()
     if anyb:
-        if h.p != len(h.t) or t != ('app', ('id', 'sys_any' if sys else 'io_any'), [('id', 't'), ('id', 't1')]):
+        ends = [('id', 't'), ('id', 't1')]
+        expected = [('app', ('id', 'sys_any' if sys else 'io_any'), ends)]
+        expected.extend(('app', ('id', 'watches'), claim + ends) for claim in monitors)
+        if h.p != len(h.t) or conjuncts(t) != expected:
             raise No('expected no bound on the added events')
     elif (h.p != len(h.t) or t[:2] != ('app', ('id', 'io_ok' if writes else 'rd_ok')) or len(t[2]) != 4
             or t[2][-2:] != [('id', 't'), ('id', 't1')]):
@@ -2299,7 +2330,7 @@ def observations(name, f, face, ctx):
     args = face['ensures'][0]
     if [x for x in args if x[0] in ('s_read', 'n_read', 's_write', 'n_write', 's_sys', 'n_sys', 'x_sys', 'm_sys', 'p_sys', 'e_sys')] != expected or args[-len(expected):] != expected:
         raise No('read observations differ from the declared postcondition')
-    return 2
+    return 2 + len(monitors)
 
 
 def observation_binders(f, writes, sys):
@@ -2502,6 +2533,17 @@ def one(name, f, face, structs, enums):
             texts = []
         framed = [x for x in f.get('extra', []) if x[0] in ('sys', 'view')]
         if framed and part == 'ensures':
+            try:
+                for claim in reversed(watch_claims(f)):
+                    if not texts:
+                        raise No('a missing throughout clause')
+                    h = Hol(hlex(texts.pop()))
+                    if h.term() != ('app', ('id', 'prefixes'), [('id', 'e_sys')] + claim) or h.p != len(h.t):
+                        raise No('throughout differs from the postcondition')
+                    same += 1
+            except No as e:
+                lines.append(f'  {name}: {e}')
+                bad += 1
             want = frame_text(framed)
             try:
                 found = bool(texts) and Hol(hlex(texts[-1])).term() == Hol(hlex(want)).term()

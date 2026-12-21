@@ -1,0 +1,64 @@
+spec fn command_key(req: &[u8]) -> [u8] {
+    req[3..req[1] + 3]
+}
+
+spec fn command_value(req: &[u8]) -> [u8] {
+    req[req[1] + 3..req[1] + 3 + req[2]]
+}
+
+spec fn command_status(table: &[u8], req: &[u8]) -> nat {
+    if req[0] == 1 {
+        put_status(table_page(table, command_key(req)), command_key(req), command_value(req))
+    } else {
+        lookup_status(table_page(table, command_key(req)), command_key(req))
+    }
+}
+
+spec fn command_table(table: &[u8], req: &[u8]) -> [u8] {
+    if req[0] == 2 || command_status(table, req) != 0 { table } else {
+        if req[0] == 1 {
+            with_page(table, command_key(req),
+                page_written(table_page(table, command_key(req)), command_key(req), command_value(req)))
+        } else {
+            with_page(table, command_key(req),
+                page_erased(table_page(table, command_key(req)), command_key(req)))
+        }
+    }
+}
+
+proof fn after_delete(table: &[u8], req: &[u8], status: nat, next: &[u8])
+    requires req[0] == 0, status == command_status(table, req),
+        status != 0 ==> next == table,
+        status == 0 ==> next == with_page(table, command_key(req),
+            page_erased(table_page(table, command_key(req)), command_key(req)))
+    ensures next == command_table(table, req)
+{
+    command_table(table, req);
+    if status == 0 {
+        assert command_status(table, req) == 0;
+    } else {
+        assert command_status(table, req) != 0;
+    }
+}
+
+proof fn after_put(table: &[u8], req: &[u8], status: nat, next: &[u8])
+    requires req[0] == 1, status == command_status(table, req),
+        status != 0 ==> next == table,
+        status == 0 ==> next == with_page(table, command_key(req),
+            page_written(table_page(table, command_key(req)), command_key(req), command_value(req)))
+    ensures next == command_table(table, req)
+{
+    command_table(table, req);
+    if status == 0 {
+        assert command_status(table, req) == 0;
+    } else {
+        assert command_status(table, req) != 0;
+    }
+}
+
+proof fn prefix_window(data: &[u8], start: nat, end: nat)
+    requires start <= end
+    ensures data[0..end][start..end] == data[start..end]
+{
+    assert forall j in 0..end - start: data[0..end][start..end][j] == data[start..end][j];
+}

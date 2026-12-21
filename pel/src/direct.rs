@@ -59,7 +59,8 @@ pub fn proof_calls(face: &[Item], items: &mut [Item], known: &[Item]) -> Res<()>
     if lemmas.is_empty() {
         return Ok(());
     }
-    crate::elab::check("module", &module.cloned().collect::<Vec<_>>())?;
+    let module = crate::spectype::check(&[], &module.cloned().collect::<Vec<_>>())?;
+    crate::elab::check("module", &module)?;
     crate::lower::lemma_calls(items, &lemmas)
 }
 
@@ -977,9 +978,12 @@ pub fn accepted(s: &Stated) -> String {
     let proof = match s.by {
         By::Lift => format!("intro; apply lift2; apply {m}_contract >> {{ assumption | {{ apply low2; assumption }} | {{ apply to_any; assumption }} | apply meets_none }}"),
         By::Conv => format!("intro; apply any_meets2; apply {n}_contract >> assumption"),
-        By::Guard => format!(
-            "intro; apply guard_post >> {{ {{ apply {n}_contract >> {{ assumption | {{ apply installed_within {{ apply {n}_installed >> assumption }} {{ arith }} {{ rewrite [{n}_sized]; arith }} }} | arith }} }} | apply {n}_spec_more | apply {n}_allowed_back }}"
-        ),
+        By::Guard => {
+            let empty = if s.calls.is_empty() && s.framed { " | { apply tlog_lift; apply meets_none }" } else { "" };
+            format!(
+                "intro; apply guard_post >> {{ {{ apply {n}_contract >> {{ assumption | {{ apply installed_within {{ apply {n}_installed >> assumption }} {{ arith }} {{ rewrite [{n}_sized]; arith }} }} | arith{empty} }} }} | apply {n}_spec_more | apply {n}_allowed_back }}"
+            )
+        }
         By::Given => format!(
             "intro; {{ {{ apply {n}_contract >> {{ assumption | {placed} }} }} | {{ apply any_meets2; apply {n}_contract >> {{ assumption | {placed} }} }} | {{ apply guard_post >> {{ {{ apply {n}_contract >> {{ assumption | {placed} }} }} | apply {n}_spec_more | apply {n}_allowed_back }} }} }}"
         ),
@@ -1024,6 +1028,16 @@ mod proof_call_tests {
         let mut both = parse(LEMMA)?;
         both.extend(given);
         assert!(proof_calls(&face, &mut items, &both).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn logical_results_are_checked_before_inlining_a_proof_call() -> Res<()> {
+        let face = parse(FACE)?;
+        let mut items = source("below_bound(x);")?;
+        let known = parse(&format!("spec fn bad(a: &[u8]) -> [u64] {{ a }} {LEMMA}"))?;
+        let error = proof_calls(&face, &mut items, &known).unwrap_err();
+        assert!(error.contains("element type"), "{error}");
         Ok(())
     }
 

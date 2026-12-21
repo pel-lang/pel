@@ -1,0 +1,9 @@
+pub fn matches_key(data: &[u8], key: &[u8], p: usize) -> (r: usize)
+    requires p + 2 + data[p] <= data.len()
+    ensures r == 0 || r == 1, (r == 1) == entry_matches(data, key, p)
+{
+    let end = p + 2 + (data[p] as usize);
+    let same = bytes_same(&data[p + 2..end], key);
+    key_equal(data[p + 2..end], key, same);
+    return same;
+}

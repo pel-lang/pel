@@ -114,6 +114,37 @@ the contract. All `ensures` clauses still apply on return.
 `may not return` permits an unbounded I/O loop. Callers must allow that
 possibility too.
 
+### Checking intermediate transfers
+
+An `ensures` clause applies when a call returns. Use `throughout` on
+a function that `may not return` to constrain the bytes observed while
+it runs. For example, the [relay](../examples/recordrelay/main.pel)
+checks the replies to each peer separately.
+
+```pel
+    reads file 3 as first
+    reads file 4 as second
+    writes file 3 as x
+    writes file 4 as y
+    waits as waits_log
+    throughout reply_prefix(first, x)
+    throughout reply_prefix(second, y)
+    may not return
+```
+
+The predicate must be a `spec fn` taking two `&[u8]` parameters and
+returning `bool`. Each argument names a distinct read or write view on
+a fixed descriptor. After each event in either view, the predicate
+receives both byte sequences accumulated since entry. This includes
+events in callees, successful zero-byte transfers and a short write
+before the caller updates its cursor. No check is required before the
+first matching event.
+
+The guarantee covers finite prefixes, including in an unfinished call.
+It gives no bound on progress. When a helper can perform several
+matching transfers, give it a suitable prefix contract too. Its final
+output alone may not establish the intermediate steps.
+
 ### Waiting for I/O
 
 Use `waits as log` to observe Linux ARM64
@@ -124,8 +155,8 @@ holds seconds and nanoseconds. `nonnull timeout` requires a nonzero
 address for that slice. A null timeout would request an indefinite wait.
 Pel checks this address condition at the call site.
 
-Each call adds one event, including on error. For `n` rows the event
-contains `6 + 2 * n` words, in order.
+Each call adds one event, including on error. The log has type
+`&[u64]`. For `n` rows the event contains `6 + 2 * n` words, in order.
 
 | Offset | Contents |
 | --- | --- |
@@ -145,6 +176,11 @@ one-row call, [`poll_one`](../lib/poll_one.pel) decodes the raw result
 and returned row. [`poll_fd`](../lib/poll_fd.pel) combines packing,
 waiting and decoding. Check the result of the subsequent transfer too.
 Readiness can change before the next syscall.
+
+[`poll_cancel`](../lib/poll_cancel.pel) adds a third packed row to
+`poll_pair`. A ready control row takes priority over the two data
+rows and gives result 6, including on hangup. The other results use
+the same encoding as `poll_pair`.
 
 ## Values and bindings
 
@@ -220,6 +256,19 @@ spec fn digit(c: nat) -> bool {
 
 The contract uses two implications, one for digits and one for all other
 bytes. The executable branch tests the byte directly.
+
+A proof function can take a computed sequence wherever it expects a
+shared slice of the same element type. In the [relay proof](../examples/recordrelay/result.peli),
+`unfinished` takes a `&[u8]` as its first argument. The caller supplies
+the `[u8]` returned by [`frame_initial`](../examples/recordio/initial.peli).
+
+```pel
+unfinished(frame_initial(), data, sent, tail);
+```
+
+The same rule applies to `[u64]` and `&[u64]`. A computed sequence
+grants no access to memory. When calling a proof function from executable
+code, pass a named slice or a range of one.
 
 ## Bounds and branches
 

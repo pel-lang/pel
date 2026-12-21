@@ -1,0 +1,114 @@
+pub fn rounds(buf: &mut [u8], a: &mut [u8], b: &mut [u8], other: &mut [u8]) -> (r: usize)
+    requires buf.len() == 4096, a.len() == 3, b.len() == 3, other.len() == 4096
+    ensures read.count() == 0, write.count() == 0, r <= 5,
+        r == command_status(peer_result(first, x, first.count(), first.before(first)),
+            peer_result(second, y, second.count(), second.before(second)), last_wake(waits_log)),
+        waits_log.count() > 0, waits_log.len() == 12 * waits_log.count(),
+        waits_log[waits_log.len() - 4] == poll_request(5, 1),
+        first.count() <= waits_log.count(), second.count() <= waits_log.count(),
+        frame_safe(frame_initial(), first, x),
+        reply_accounted(frame_initial(), first, x, 4096),
+        reply_retained(first, x, buf, 4096),
+        frame_safe(frame_initial(), second, y),
+        reply_accounted(frame_initial(), second, y, 4096),
+        reply_retained(second, y, other, 4096),
+        first.count() > 0 && first.before(first) == first.len() ==> frame_delivered(frame_initial(), first, x),
+        second.count() > 0 && second.before(second) == second.len() ==> frame_delivered(frame_initial(), second, y),
+        first.count() > 0 && first.before(first) == first.len() ==> a == frame_after(frame_initial(), first, first.len()),
+        second.count() > 0 && second.before(second) == second.len() ==> b == frame_after(frame_initial(), second, second.len()),
+        (r == 0) == (first.count() > 0 && first.before(first) == first.len() &&
+            second.count() > 0 && second.before(second) == second.len() &&
+            frame_after(frame_initial(), first, first.len())[0] == 0 &&
+            frame_after(frame_initial(), second, second.len())[0] == 0)
+    free buf[0..]
+    free a[0..]
+    free b[0..]
+    free other[0..]
+    reads file 3 as first
+    reads file 4 as second
+    writes file 3 as x
+    writes file 4 as y
+    waits as waits_log
+    throughout reply_prefix(first, x)
+    throughout reply_prefix(second, y)
+    may not return
+{
+    a[0] = 0;
+    a[1] = 0;
+    a[2] = 0;
+    b[0] = 0;
+    b[1] = 0;
+    b[2] = 0;
+    frame_start(a);
+    frame_start(b);
+    frame_empty(a, first, x);
+    frame_empty(b, second, y);
+    frame_blank(first, x, a);
+    frame_blank(second, y, b);
+    let mut q: [u64; 2];
+    q[0] = 0;
+    q[1] = 0;
+    let mut z: [u64; 2];
+    z[0] = 0;
+    z[1] = 0;
+    let mut left: usize = 2;
+    let mut right: usize = 2;
+    let mut turn: usize = 0;
+    let mut ready: usize = 0;
+    while true
+        invariant read.count() == 0, write.count() == 0,
+            buf.len() == 4096, other.len() == 4096, turn <= 1,
+            waits_log.len() == 12 * waits_log.count(),
+            first.count() <= waits_log.count(), second.count() <= waits_log.count(),
+            frame_valid(a), left <= 8, q[0] <= q[1], q[1] <= 4096,
+            (q[0] < q[1]) == (left > 4),
+            left == 0 ==> first.count() > 0 && a[0] == 0,
+            left == 0 ==> first.before(first) == first.len(),
+            left == 4 ==> a[0] != 0,
+            left == 4 ==> first.count() > 0 && first.before(first) == first.len(),
+            left != 0 && left != 4 ==> first.count() == 0 || first.before(first) < first.len(),
+            left != 3 && left != 6 && left != 8 ==> a == frame_after(frame_initial(), first, first.len()),
+            left <= 2 || left == 4 ==> frame_delivered(frame_initial(), first, x),
+            left == 3 ==> frame_stopped(frame_initial(), first, x),
+            left == 5 || left == 7 ==> frame_delivered(frame_initial(), first, x.concat(buf[q[0]..q[1]])),
+            left == 6 || left == 8 ==> frame_stopped(frame_initial(), first, x.concat(buf[q[0]..q[1]])),
+            frame_valid(b), right <= 8, z[0] <= z[1], z[1] <= 4096,
+            (z[0] < z[1]) == (right > 4),
+            right == 0 ==> second.count() > 0 && b[0] == 0,
+            right == 0 ==> second.before(second) == second.len(),
+            right == 4 ==> b[0] != 0,
+            right == 4 ==> second.count() > 0 && second.before(second) == second.len(),
+            right != 0 && right != 4 ==> second.count() == 0 || second.before(second) < second.len(),
+            right != 3 && right != 6 && right != 8 ==> b == frame_after(frame_initial(), second, second.len()),
+            right <= 2 || right == 4 ==> frame_delivered(frame_initial(), second, y),
+            right == 3 ==> frame_stopped(frame_initial(), second, y),
+            right == 5 || right == 7 ==> frame_delivered(frame_initial(), second, y.concat(other[z[0]..z[1]])),
+            right == 6 || right == 8 ==> frame_stopped(frame_initial(), second, y.concat(other[z[0]..z[1]]))
+        invariant on break waits_log.count() > 0, ready == 0 || ready == 6 || ready == 7,
+            woke(waits_log, left, right, ready)
+    {
+        ready = await_peer(left, right, turn);
+        if ready == 0 || ready >= 6 {
+            break;
+        }
+        if ready == 1 {
+            left = read_pending(3, buf, a, q);
+            turn = 1;
+        } else if ready == 2 {
+            left = flush_peer(3, buf, q, left);
+            turn = 1;
+        } else if ready == 3 {
+            right = read_pending(4, other, b, z);
+            turn = 0;
+        } else if ready == 4 {
+            right = flush_peer(4, other, z, right);
+            turn = 0;
+        }
+    }
+    peer_finish(first, x, a, buf[q[0]..q[1]], left, first.count(), first.before(first));
+    relay_finish(first, x, buf, q, left, 4096);
+    peer_finish(second, y, b, other[z[0]..z[1]], right, second.count(), second.before(second));
+    relay_finish(second, y, other, z, right, 4096);
+    terminal_status(left, right, ready, waits_log);
+    return relay_status(left, right, ready);
+}

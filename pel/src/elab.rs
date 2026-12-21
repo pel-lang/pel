@@ -20,6 +20,7 @@ enum Bind {
     Arr(u32, Ty),
     Enum(String, u32, bool),
     Term(Term),
+    Sequence(Option<Ty>, Box<Sequence>),
 }
 
 type Scope = HashMap<String, Bind>;
@@ -312,6 +313,11 @@ impl Elab {
                 self.preds.insert(d.name.clone(), self.module.preds.len() as u32);
                 self.module.preds.push(Pred { name: d.name.clone(), params, body });
             }
+            "[u8]" | "[u64]" if self.typing => {
+                let element = self.machine(d.line, &d.result[1..d.result.len()-1])?;
+                self.specs.insert(d.name.clone(), self.module.specs.len() as u32);
+                self.module.specs.push(SpecFn { name: d.name.clone(), params, measure: None, body: Tree::Sequence(element) });
+            }
             "int" => {
                 let index = self.module.specs.len() as u32;
                 self.specs.insert(d.name.clone(), index);
@@ -355,24 +361,93 @@ impl Elab {
         }
     }
 
-    fn proof_array(&mut self, scope: &Scope, e: &ast::Expr) -> Res<(u32, Ty)> {
-        match &e.kind {
-            ExprKind::Call(op, args) if op == "#sub" => {
-                let [base, lo, hi] = args.as_slice() else { return err(e.line, "expected a slice and two bounds") };
-                self.term(scope, lo)?;
-                self.term(scope, hi)?;
-                self.array(scope, base)
-            }
-            ExprKind::Call(op, args) if op == "#cat" => {
-                let [a, b] = args.as_slice() else { return err(e.line, "expected two slices") };
-                let left = self.proof_array(scope, a)?;
-                let right = self.proof_array(scope, b)?;
-                if left.1 != right.1 {
-                    return err(e.line, "concatenated proof slices must have the same element type");
+    fn spec_args(&mut self, scope: &Scope, e: &ast::Expr, name: &str, params: &[Kind], args: &[ast::Expr]) -> Res<Vec<Arg>> {
+        if params.len() != args.len() {
+            return err(e.line, format!("{name} takes {} arguments", params.len()));
+        }
+        params.iter().zip(args).map(|(kind, a)| match kind {
+            Kind::Int => Ok(Arg::Int(self.term(scope, a)?)),
+            Kind::Arr(t) if self.ghost && self.typing => self.sequence_arg(scope, a, *t),
+            Kind::Arr(t) => {
+                let (slot, element) = self.array(scope, a)?;
+                if *t != element {
+                    return err(a.line, "slice element type does not match");
                 }
-                Ok(left)
+                Ok(Arg::Arr(slot))
             }
-            _ => self.array(scope, e),
+        }).collect()
+    }
+
+    fn sequence_arg(&mut self, scope: &Scope, e: &ast::Expr, expected: Ty) -> Res<Arg> {
+        let (element, value) = self.sequence(scope, e)?;
+        if element.is_some_and(|ty| ty != expected) {
+            return err(e.line, "the proof argument must preserve its element type");
+        }
+        Ok(Arg::Sequence(expected, value))
+    }
+
+    fn sequence(&mut self, scope: &Scope, e: &ast::Expr) -> Res<(Option<Ty>, Box<Sequence>)> {
+        let mut element = None;
+        let mut seq = |this: &mut Self, a| {
+            let (next, value) = this.sequence(scope, a)?;
+            if let (Some(left), Some(right)) = (element, next) {
+                if left != right {
+                    return err(e.line, "the sequences must have the same element type");
+                }
+            }
+            element = element.or(next);
+            Ok(value)
+        };
+        let value = match &e.kind {
+            ExprKind::Var(name) | ExprKind::Old(name) => {
+                if let Some(Bind::Sequence(ty, value)) = scope.get(name) {
+                    if matches!(e.kind, ExprKind::Old(_)) {
+                        return err(e.line, "a logical let has no entry value");
+                    }
+                    return Ok((*ty, value.clone()));
+                }
+                let (slot, ty) = self.array(scope, e)?;
+                element = Some(ty);
+                Sequence::Read(slot)
+            }
+            ExprKind::Call(op, args) if op.starts_with('#') => match (op.as_str(), args.as_slice()) {
+                ("#nil", []) => Sequence::Empty,
+                ("#cat", [a, b]) => Sequence::Concat(seq(self, a)?, seq(self, b)?),
+                ("#push", [a, x]) => Sequence::Push(seq(self, a)?, self.term(scope, x)?),
+                ("#put", [a, i, x]) => Sequence::Set(seq(self, a)?, self.term(scope, i)?, self.term(scope, x)?),
+                ("#sub", [a, lo, hi]) => {
+                    if !matches!(a.kind, ExprKind::Var(_) | ExprKind::Old(_)) {
+                        return err(a.line, "a proof range needs a named slice");
+                    }
+                    Sequence::Range(seq(self, a)?, self.term(scope, lo)?, self.term(scope, hi)?)
+                }
+                _ => return err(e.line, "expected a logical sequence"),
+            },
+            ExprKind::Call(name, args) => {
+                let Some(&index) = self.specs.get(name) else {
+                    return err(e.line, format!("{name} is not a spec fn returning a sequence"));
+                };
+                let spec = &self.module.specs[index as usize];
+                let Tree::Sequence(ty) = spec.body else {
+                    return err(e.line, format!("{name} does not return a logical sequence"));
+                };
+                element = Some(ty);
+                let params = spec.params.clone();
+                Sequence::Apply(index, self.spec_args(scope, e, name, &params, args)?)
+            }
+            ExprKind::If(c, a, b) => Sequence::If(self.formula(scope, c)?, seq(self, a)?, seq(self, b)?),
+            _ => return err(e.line, "expected a logical sequence"),
+        };
+        Ok((element, Box::new(value)))
+    }
+
+    fn is_sequence(&self, scope: &Scope, e: &ast::Expr) -> bool {
+        match &e.kind {
+            ExprKind::Var(x) | ExprKind::Old(x) => matches!(scope.get(x), Some(Bind::Arr(..) | Bind::Sequence(..))),
+            ExprKind::Call(f, _) => matches!(f.as_str(), "#nil" | "#push" | "#put" | "#sub" | "#cat")
+                || self.specs.get(f).is_some_and(|i| matches!(self.module.specs[*i as usize].body, Tree::Sequence(_))),
+            ExprKind::If(_, a, _) => self.is_sequence(scope, a),
+            _ => false,
         }
     }
 
@@ -397,6 +472,8 @@ impl Elab {
                 Some(Bind::Term(t)) => t.clone(),
                 _ => return err(e.line, format!("{x} is not a number here")),
             },
+            ExprKind::Len(a) if self.ghost && self.typing => Term::SeqLen(self.sequence(scope, a)?.1),
+            ExprKind::Index(a, i) if self.ghost && self.typing => Term::SeqAt(self.sequence(scope, a)?.1, Box::new(self.term(scope, i)?)),
             ExprKind::Len(a) => Term::Len(self.array(scope, a)?.0),
             ExprKind::Index(a, i) => {
                 let (a, _) = self.array(scope, a)?;
@@ -427,18 +504,12 @@ impl Elab {
                 let Some(&index) = self.specs.get(f) else {
                     return err(e.line, format!("{f} is not a spec fn returning nat"));
                 };
-                let params = self.module.specs[index as usize].params.clone();
-                if params.len() != args.len() {
-                    return err(e.line, format!("{f} takes {} arguments", params.len()));
+                let spec = &self.module.specs[index as usize];
+                if matches!(spec.body, Tree::Sequence(_)) {
+                    return err(e.line, format!("{f} returns a logical sequence, expected a number"));
                 }
-                let mut out = vec![];
-                for (k, a) in params.iter().zip(args) {
-                    out.push(match k {
-                        Kind::Int => Arg::Int(self.term(scope, a)?),
-                        Kind::Arr(_) => Arg::Arr(self.array(scope, a)?.0),
-                    });
-                }
-                Term::App(index, out)
+                let params = spec.params.clone();
+                Term::App(index, self.spec_args(scope, e, f, &params, args)?)
             }
             ExprKind::If(_, a, b) if self.typing => add(self.term(scope, a)?, self.term(scope, b)?),
             ExprKind::If(..) => return err(e.line, "numeric `if` is allowed only as a spec fn body"),
@@ -546,23 +617,7 @@ impl Elab {
                     return err(e.line, format!("{f} is not a spec fn returning bool"));
                 };
                 let params = self.module.preds[index as usize].params.clone();
-                if params.len() != args.len() {
-                    return err(e.line, format!("{f} takes {} arguments", params.len()));
-                }
-                let mut out = vec![];
-                for (k, a) in params.iter().zip(args) {
-                    out.push(match k {
-                        Kind::Int => Arg::Int(self.term(scope, a)?),
-                        Kind::Arr(want) => {
-                            let (slot, ty) = self.array(scope, a)?;
-                            if ty != *want {
-                                return err(e.line, "slice element type does not match");
-                            }
-                            Arg::Arr(slot)
-                        }
-                    });
-                }
-                Formula::Pred(index, out)
+                Formula::Pred(index, self.spec_args(scope, e, f, &params, args)?)
             }
             _ => return err(e.line, "expected a condition"),
         })
@@ -1014,7 +1069,17 @@ impl Elab {
                     }
                     CallArg::Val(x)
                 }
-                _ => CallArg::Arr(self.array(scope, a)?.0),
+                Slot::Slice(want) | Slot::MutSlice(want) => {
+                    let (index, got) = self.array(scope, a)?;
+                    if got != *want {
+                        return err(a.line, format!("{name} expects a slice of {}, found {}", show(want), show(&got)));
+                    }
+                    if matches!(slot, Slot::MutSlice(_)) && (matches!(a.kind, ExprKind::Part(_, _, _, false))
+                        || !matches!(self.slots.get(index as usize), Some((_, Slot::MutSlice(_))))) {
+                        return err(a.line, format!("{name} needs a writable slice"));
+                    }
+                    CallArg::Arr(index)
+                }
             });
         }
         Ok((index, out))
@@ -1035,8 +1100,13 @@ impl Elab {
                 return err(line, "a proof fn allows only let, if, assert and lemma calls");
             }
             if let (true, StmtKind::Let(_, name, _, e)) = (self.ghost, &s.kind) {
-                let t = self.term(&scope, e)?;
-                scope.insert(name.clone(), Bind::Term(t));
+                let bind = if self.typing && self.is_sequence(&scope, e) {
+                    let (ty, value) = self.sequence(&scope, e)?;
+                    Bind::Sequence(ty, value)
+                } else {
+                    Bind::Term(self.term(&scope, e)?)
+                };
+                scope.insert(name.clone(), bind);
                 continue;
             }
             let kind = match &s.kind {
@@ -1171,14 +1241,15 @@ impl Elab {
                         for ((_, slot), a) in slots.iter().zip(args) {
                             out.push(match slot {
                                 Slot::Int(_) => Arg::Int(self.term(&scope, a)?),
-                                _ if self.ghost && self.typing => {
-                                    let (cell, element) = self.proof_array(&scope, a)?;
-                                    if !matches!(slot, Slot::Slice(t) if *t == element) {
-                                        return err(line, "the proof argument must preserve its element type");
+                                Slot::Slice(t) if self.ghost && self.typing => self.sequence_arg(&scope, a, *t)?,
+                                Slot::MutSlice(_) => return err(line, "a proof parameter cannot borrow mutably"),
+                                Slot::Slice(t) => {
+                                    let (slot, ty) = self.array(&scope, a)?;
+                                    if ty != *t {
+                                        return err(a.line, "slice element type does not match");
                                     }
-                                    Arg::Arr(cell)
+                                    Arg::Arr(slot)
                                 }
-                                _ => Arg::Arr(self.array(&scope, a)?.0),
                             });
                         }
                         core::StmtKind::Lemma(index, out)
@@ -1202,6 +1273,90 @@ mod proof_ranges {
                  ensures lo == lo {{ part({expr}); }}"
         ))?;
         elab::check("ranges", &spectype::check(&[], &items)?)
+    }
+
+    fn composed(elem: &str, input: &str, expr: &str) -> Res<()> {
+        let src = format!(
+            "spec fn append(a: &[{elem}], x: nat) -> [{elem}] {{ a.push(x) }}
+             proof fn part(s: &[{elem}]) ensures s.len() >= 0 {{}}
+             proof fn outer(a: &[{input}], n: nat) ensures n == n {{ part({expr}); }}"
+        );
+        let items = syntax::parse(&src)?;
+        elab::check("composed", &spectype::check(&[], &items)?)
+    }
+
+    #[test]
+    fn a_sequence_constructed_from_one_scalar_keeps_its_element_width() -> Res<()> {
+        for (ty, other) in [("u8", "u64"), ("u64", "u8")] {
+            let check = |arg: &str| {
+                let items = syntax::parse(&format!(
+                    "spec fn singleton(x: nat) -> [{ty}] {{ [].push(x) }}
+                     proof fn part(s: &[{ty}]) ensures s.len() >= 0 {{}}
+                     proof fn outer(s: &[{arg}], n: nat)
+                         requires s == singleton(n)
+                         ensures singleton(n).len() == 1, singleton(n)[0] == n
+                     {{ part(singleton(n)); }}"
+                ))?;
+                elab::check("singleton", &spectype::check(&[], &items)?)
+            };
+            check(ty)?;
+            assert!(check(other).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn composes_logical_sequences_without_changing_width() -> Res<()> {
+        for (ty, other) in [("u8", "u64"), ("u64", "u8")] {
+            composed(ty, ty, "append(append(a[0..n], n), n).concat([])")?;
+            composed(ty, ty, "append(a, append(a, n).len() + append(a, n)[n])")?;
+            composed(ty, ty, "if n == 0 { [] } else { append(a.put(0, n), n) }")?;
+            for arg in ["append(a, n)", "append([], n).concat(a)", "if n == 0 { [] } else { a }"] {
+                let err = composed(ty, other, arg).unwrap_err();
+                assert!(err.contains("element type"), "{arg}: {err}");
+            }
+            for arg in ["append(a)", "append(a, a)", "append(a, n).len()", "append(n, n)", "absent(a)"] {
+                assert!(composed(ty, ty, arg).is_err(), "{arg}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn logical_lets_preserve_the_result_type() -> Res<()> {
+        for ty in ["u8", "u64"] {
+            let items = syntax::parse(&format!(
+                "spec fn next(a: &[u64]) -> [u64] {{ a.push(1) }}
+                 proof fn part(s: &[{ty}], n: nat) ensures n == n {{}}
+                 proof fn byte_width(s: &[u8]) ensures s.len() >= 0 {{}}
+                 proof fn outer(a: &[u64], bytes: &[u8]) ensures a.len() >= 0 {{
+                     let b = next(a);
+                     if a.len() == 0 {{
+                         let b = bytes;
+                         byte_width(b);
+                     }}
+                     part(b, b.len());
+                 }}"
+            ))?;
+            let result = spectype::check(&[], &items).and_then(|i| elab::check("logical", &i));
+            assert_eq!(result.is_ok(), ty == "u64", "{result:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn logical_return_types_are_checked_and_cannot_supply_executable_values() -> Res<()> {
+        let bad = syntax::parse("spec fn widen(a: &[u8]) -> [u64] { a }")?;
+        assert!(spectype::check(&[], &bad).unwrap_err().contains("element type"));
+        for arg in ["words(a)", "words(a).len()", "read(words(a))"] {
+            let items = syntax::parse(&format!(
+                "spec fn words(a: &[u64]) -> [u64] {{ a }}
+                 pub fn read(a: &[u64]) -> (r: usize) {{ return a.len(); }}
+                 pub fn use_words(a: &[u64]) -> (r: usize) {{ return {arg}; }}"
+            ))?;
+            assert!(spectype::check(&[], &items).unwrap_err().contains("not in code"), "{arg}");
+        }
+        Ok(())
     }
 
     #[test]

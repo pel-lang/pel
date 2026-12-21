@@ -1,0 +1,25 @@
+pub fn main(out: &mut [u8], args: &[u8]) -> (r: usize)
+    requires out.len() == 1048576, args.len() <= 1048576
+    ensures r == 0, src.count() == 0, out == old(out),
+        dst.len() == 0 || dst.len() == 2
+    reads file 3 as src
+    writes file 3 as dst
+    waits as seen
+    throughout within_pair(src, dst)
+    may not return
+{
+    if args.len() == 0 {
+        return 0;
+    }
+    let mut n: usize = 0;
+    while n < 2
+        invariant out == old(out), n <= 2, n == dst.len(), src.count() == 0, args.len() > 0
+    {
+        let wake = poll_fd(3, 2, 0, 1000000);
+        let sent = fd_write_once(3, &args[0..1]);
+        if sent == 1 {
+            n = n + 1;
+        }
+    }
+    return 0;
+}

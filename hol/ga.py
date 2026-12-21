@@ -627,6 +627,9 @@ def reference_examples(work, tools, env):
         assert receipt["verified"], name
         assert {"program_machine_code", "program_traces"} <= set(receipt["checked_theorems"]), name
 
+    relay = share / "examples/recordrelay"
+    for name in ("main.pel", "result.peli"):
+        sources.append(" ".join((relay / name).read_text().split()))
     doc = (share / "docs/reference.md").read_text()
     snippets = re.findall(r"^```pel\n(.*?)^```$", doc, re.MULTILINE | re.DOTALL)
     assert snippets, "missing Pel examples in docs/reference.md"

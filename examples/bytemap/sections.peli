@@ -1,0 +1,23 @@
+proof fn copied_bytes(src: &[u8], dst: &[u8], at: nat)
+    requires at + src.len() <= dst.len(), forall j in 0..src.len(): dst[at + j] == src[j]
+    ensures dst[at..at + src.len()] == src
+{
+    assert dst[at..at + src.len()].len() == src.len();
+    assert forall j in 0..src.len(): dst[at..at + src.len()][j] == src[j];
+}
+
+proof fn join_prefix(data: &[u8], p: nat, n: nat)
+    requires p <= n, n <= data.len()
+    ensures data[0..n] == data[0..p].concat(data[p..n])
+{
+    assert data[0..p].concat(data[p..n]).len() == n;
+    assert forall j in 0..n: data[0..n][j] == data[0..p].concat(data[p..n])[j];
+}
+
+proof fn join_parts(data: &[u8], p: nat)
+    requires p <= data.len()
+    ensures data == data[0..p].concat(data[p..data.len()])
+{
+    join_prefix(data, p, data.len());
+    assert data == data[0..data.len()];
+}

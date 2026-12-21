@@ -82,7 +82,8 @@ fn tries(name: &str) -> String {
         true => String::new(),
         false => format!(" | {{ intro; conjs >> {{ akin [{0}] | {{ intro; akin [{0}] }} }} }}", named.join(", ")),
     };
-    format!("conjs >> {{ assumption | {{ simp [] }} | arith | {lemmas}{{ unhold; focus [h]; intro; cross [{defs}]; once {{ wordsr [] }}; close }} | {{ unhold; focus [h]; auto [{defs}] }} | {{ unhold; focus [h]; auto [sq_at_put_if, sq_len_put, {defs}] }}{akin} }}")
+    let local = if defs.is_empty() { "" } else { "{ unhold; focus [h]; brief { auto [] } } | " };
+    format!("conjs >> {{ assumption | {{ simp [] }} | arith | {lemmas}{{ unhold; focus [h]; intro; cross [{defs}]; once {{ wordsr [] }}; close }} | {local}{{ unhold; focus [h]; auto [{defs}] }} | {{ unhold; focus [h]; auto [sq_at_put_if, sq_len_put, {defs}] }}{akin} }}")
 }
 
 fn local_views(text: String, pieces: &[super::Pt]) -> String {
@@ -184,7 +185,7 @@ pub(super) fn wire(out: &Path, name: &str, printed: &str, text: &str, s: &Shape,
             let ks = crate::sepgen::sepev::ksplit();
             let sizes = format!("UPDATE_def, kregs_def, clob_def, sq_at_put_if, sq_len_put, eapp_nil_left, gwrote_split, gread_split, wlen_app, elen_app, wcount_app, ecount_app, gread_len, gwrote_len, sq_at_cat, sq_len_cat, sq_at_sub, sq_len_sub, diff_cancel{}{}", crate::sepgen::sepev::ksplit(), crate::sepgen::sepev::kv());
             let empty = crate::sepgen::sepev::empty_views();
-            let projected = "conjs >> { assumption | arith | { intro; intro; simp_all [gread_len, gwrote_len, sq_at_sub, sq_len_sub, diff_none]; { akin | auto } } }";
+            let projected = "conjs >> { assumption | arith | { intro; intro; simp_all [gread_len, gwrote_len, sq_at_sub, sq_len_sub, diff_none]; { assumption | arith | { relevant; { akin | auto } } } } }";
             alts.push(format!("{{ apply pel_{name}_route \"{j}\"; {{ {{ once {{ intro }}; simp [{empty}] }} | {{ conjs >> {{ assumption | {{ simp [UPDATE_def, kregs_def, clob_def, sq_at_put_if, sq_len_put]; {{ assumption | {{ ifs; assumption }} }} }} }} }} | {{ {projected} }} | {{ simp_all [{sizes}]; {{ arith | {{ paths 300 [] }} }} }} | {{ intro; simp_all [{sizes}]; paths 300 [] }} | {proof} | {{ intro; unhold; akin }} | {{ intro; unhold; simp [gwrote_split, gread_split{ks}]; ifcases >> {{ akin | auto | {{ simp_all [anyseq_len]; auto }} }} }} }} }}"));
             continue;
         }
@@ -198,7 +199,7 @@ pub(super) fn wire(out: &Path, name: &str, printed: &str, text: &str, s: &Shape,
         return text.to_string();
     }
     let each = if logged && super::sepev::sys() {
-        "conjs >> { assumption | hfrw | arith | { hfrw; arith } | { rewrite [sview_def, scount_def, kseq_len, sq_len_sub, diff_none]; { assumption | arith | { intro; intro; simp_all [sq_at_sub, sq_len_sub, diff_none]; { akin | auto } } } } }"
+        "conjs >> { assumption | hfrw | arith | { hfrw; arith } | { rewrite [sview_def, scount_def, kseq_len, sq_len_sub, diff_none]; { assumption | arith | { intro; intro; simp_all [sq_at_sub, sq_len_sub, diff_none]; { assumption | arith | { relevant; { akin | auto } } } } } } }"
     } else {
         "conjs >> { assumption | hfrw | arith | { hfrw; arith } }"
     };
@@ -230,8 +231,11 @@ pub(super) fn wire(out: &Path, name: &str, printed: &str, text: &str, s: &Shape,
         };
     }
     let body = unwrap(&body).replace("conjs >> { assumption | arith | ", "conjs >> { assumption | hfrw | { hfrw; arith } | arith | ");
-    let mut body = body;
-    body = body.replace("apply_some cq >> { ", &format!("apply_some cq >> {{ {{ {ens} }} | "));
+    let mut body = if logged && super::sepev::sys() && body.contains("clauses ") {
+        last_alt(&body, "apply_some cq >> { ", &format!("{{ {ens} }}"))
+    } else {
+        body.replace("apply_some cq >> { ", &format!("apply_some cq >> {{ {{ {ens} }} | "))
+    };
     let i = body.find("\n  have cq \"").unwrap_or(0) + 3;
     let e = body[i..].find('\n').map(|e| i + e + 3).unwrap_or(i);
     body.insert_str(e, &marks);

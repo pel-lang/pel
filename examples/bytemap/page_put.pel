@@ -1,0 +1,36 @@
+pub fn page_put(page: &mut [u8], key: &[u8], value: &[u8]) -> (r: usize)
+    requires 2 <= page.len(), page.len() <= 65535, key.len() <= 255, value.len() <= 255
+    ensures r <= 3, r == put_status(old(page), key, value),
+        r == 0 ==> page == page_written(old(page), key, value),
+        r != 0 ==> page == old(page)
+{
+    let n = 2 + (page[0] as usize) + (page[1] as usize) * 256;
+    let p = page_find(page, key);
+    assert n == page_limit(page);
+    if n > page.len() || p > n {
+        assert put_status(page, key, value) == 3;
+        return 3;
+    }
+    let mut end = n;
+    if p < n {
+        assert p < page_limit(page) && page_limit(page) <= page.len();
+        assert p + 2 + key.len() + page[p + 1] <= n;
+        end = p + 2 + key.len() + (page[p + 1] as usize);
+    }
+    assert end == page_tail(page, key);
+    assert p <= page_tail(page, key) && page_tail(page, key) <= page_limit(page);
+    assert p <= end && end <= n;
+    let q = p + 2 + key.len() + value.len();
+    assert page_size_after(page, key, value) == q + (n - end);
+    if q + (n - end) > page.len() {
+        assert put_status(page, key, value) == 2;
+        return 2;
+    }
+    assert put_status(page, key, value) == 0;
+    let next = replace_entry(page, n, p, end, key, value);
+    page_changed(old(page), page, n, p, end, q, next);
+    assert page == page_change(old(page), n, p, end, entry_bytes(key, value));
+    page_resize(page, next);
+    assert page == page_written(old(page), key, value);
+    return 0;
+}

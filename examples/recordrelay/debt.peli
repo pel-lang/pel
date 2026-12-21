@@ -1,0 +1,43 @@
+spec fn reply_due(s: &[u8], data: &[u8], sent: &[u8], capacity: nat, k: nat) -> bool {
+    frame_cover(s, data, sent, k) &&
+        (k == data.len() || frame_code(s, data, k) > 65) &&
+        frame_replies(s, data, k).len() <= sent.len() + capacity
+}
+
+spec fn reply_accounted(s: &[u8], data: &[u8], sent: &[u8], capacity: nat) -> bool {
+    exists k: nat: reply_due(s, data, sent, capacity, k)
+}
+
+proof fn account_at(data: &[u8], sent: &[u8], tail: &[u8], capacity: nat, k: nat, s: &[u8])
+    requires tail.len() <= capacity, k <= data.len(),
+        k == data.len() || frame_code(s, data, k) > 65,
+        forall j in 0..k: frame_code(s, data, j) <= 65,
+        sent.concat(tail) == frame_replies(s, data, k)
+    ensures reply_accounted(s, data, sent, capacity)
+{
+    assert frame_replies(s, data, k).len() == sent.len() + tail.len();
+    assert forall j in 0..sent.len(): sent[j] == frame_replies(s, data, k)[j];
+    frame_cover(s, data, sent, k);
+    assert frame_cover(s, data, sent, k);
+    reply_due(s, data, sent, capacity, k);
+    assert reply_due(s, data, sent, capacity, k);
+    assert exists j: nat: reply_due(s, data, sent, capacity, j);
+    reply_accounted(s, data, sent, capacity);
+}
+
+proof fn account_for(data: &[u8], sent: &[u8], tail: &[u8], capacity: nat, s: &[u8])
+    requires tail.len() <= capacity, frame_delivered(s, data, sent.concat(tail)) ||
+        frame_stopped(s, data, sent.concat(tail))
+    ensures reply_accounted(s, data, sent, capacity)
+{
+    if frame_delivered(s, data, sent.concat(tail)) {
+        frame_delivered(s, data, sent.concat(tail));
+        account_at(data, sent, tail, capacity, data.len(), s);
+    } else {
+        frame_stopped(s, data, sent.concat(tail));
+        choose i: nat: i < data.len() && frame_code(s, data, i) > 65 &&
+            sent.concat(tail) == frame_replies(s, data, i) &&
+            (forall j in 0..i: frame_code(s, data, j) <= 65);
+        account_at(data, sent, tail, capacity, i, s);
+    }
+}

@@ -1,0 +1,31 @@
+spec fn page_change(data: &[u8], used: nat, start: nat, end: nat, add: &[u8]) -> [u8] {
+    data[0..start].concat(add).concat(data[end..used]).concat(
+        data[start + add.len() + (used - end)..data.len()])
+}
+
+proof fn page_parts(data: &[u8], p: nat, q: nat, n: nat)
+    requires p <= q, q <= n, n <= data.len()
+    ensures data == data[0..p].concat(data[p..q]).concat(data[q..n]).concat(data[n..data.len()])
+{
+    join_prefix(data, p, q);
+    assert data[0..q] == data[0..p].concat(data[p..q]);
+    join_prefix(data, q, n);
+    assert data[0..n] == data[0..q].concat(data[q..n]);
+    join_parts(data, n);
+    assert data == data[0..n].concat(data[n..data.len()]);
+}
+
+proof fn page_changed(before: &[u8], after: &[u8], used: nat, p: nat, end: nat, q: nat, n: nat)
+    requires before.len() == after.len(), p <= end, end <= used, used <= before.len(),
+        p <= q, n == q + (used - end), n <= after.len(),
+        after[0..p] == before[0..p], after[q..n] == before[end..used],
+        forall j in n..after.len(): after[j] == before[j]
+    ensures after == page_change(before, used, p, end, after[p..q])
+{
+    assert after[n..after.len()] == before[n..before.len()];
+    page_parts(after, p, q, n);
+    assert after == after[0..p].concat(after[p..q]).concat(after[q..n]).concat(after[n..after.len()]);
+    page_change(before, used, p, end, after[p..q]);
+    assert p + after[p..q].len() + (used - end) == n;
+    assert before[p + after[p..q].len() + (used - end)..before.len()] == before[n..before.len()];
+}

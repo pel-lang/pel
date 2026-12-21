@@ -160,8 +160,11 @@ verified image using a separately retained policy. Read the
 
 ## Commands with dependencies
 
-Keep [recordio](../examples/recordio) next to the command directory.
-From the repository root, choose `recordfile` or `recordpair`.
+Keep the local dependency next to the command directory.
+[`recordfile`](../examples/recordfile), [`recordpair`](../examples/recordpair)
+and [`recordrelay`](../examples/recordrelay) use [recordio](../examples/recordio).
+[`kvcli`](../examples/kvcli) uses [bytemap](../examples/bytemap).
+Choose a command from the repository root.
 
 ```sh
 name=recordfile

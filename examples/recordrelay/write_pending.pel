@@ -1,0 +1,21 @@
+pub fn write_pending(f: usize, buf: &[u8], q: &mut [u64]) -> (r: usize)
+    requires f >= 3, buf.len() <= 1048576, q.len() == 2,
+        q[0] < q[1], q[1] <= buf.len()
+    ensures read.count() == 0, write.count() == 0,
+        dst.count() <= 1, dst.len() <= old(q)[1] - old(q)[0],
+        dst.count() == 1 ==> r == dst.len(),
+        dst.count() == 0 ==> r >= 18446744073709547521 && dst.len() == 0,
+        q == old(q).put(0, old(q)[0] + dst.len()),
+        q[0] == old(q)[0] + dst.len(), q[1] == old(q)[1],
+        q[0] <= q[1], q[1] <= buf.len(),
+        r > buf.len() ==> q == old(q),
+        dst.concat(buf[q[0]..q[1]]) == buf[old(q)[0]..old(q)[1]]
+    free r
+    free q[0..]
+    writes file f as dst
+{
+    let n = fd_flush(f, buf, q);
+    assert dst.len() + (q[1] - q[0]) == old(q)[1] - old(q)[0];
+    assert forall j in 0..dst.len(): dst[j] == buf[old(q)[0] + j];
+    return n;
+}

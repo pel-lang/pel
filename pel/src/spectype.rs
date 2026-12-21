@@ -64,7 +64,7 @@ pub(crate) fn hol(t: &str) -> String {
     match t {
         "int" => "num".into(),
         "bool" => "bool".into(),
-        "[u8]" => "seq".into(),
+        "[u8]" | "[u64]" => "seq".into(),
         t if crate::poly::generic(t) => crate::poly::hol(t),
         t => format!("spec_{t}"),
     }
@@ -262,7 +262,7 @@ pub(crate) fn structural(d: &SpecDef, n: &str, t: &TypeDef) -> Res<String> {
 enum Ty {
     Nat,
     Bool,
-    Slice,
+    Slice(Option<String>),
     Data(String),
     Open,
     Any,
@@ -272,7 +272,8 @@ fn say(t: &Ty) -> String {
     match t {
         Ty::Nat => "a nat".into(),
         Ty::Bool => "a bool".into(),
-        Ty::Slice => "a slice".into(),
+        Ty::Slice(Some(t)) => format!("a slice with element type {t}"),
+        Ty::Slice(None) => "a slice".into(),
         Ty::Data(t) => format!("a {t}"),
         Ty::Open => "a value of a generic spec type".into(),
         Ty::Any => "a value of code".into(),
@@ -281,6 +282,7 @@ fn say(t: &Ty) -> String {
 
 fn fits(got: &Ty, want: &Ty) -> bool {
     match (got, want) {
+        (Ty::Slice(None), Ty::Slice(_)) | (Ty::Slice(_), Ty::Slice(None)) => true,
         (Ty::Open, _) | (_, Ty::Open) => true,
         (Ty::Any, Ty::Data(_)) | (Ty::Data(_), Ty::Any) => false,
         (Ty::Any, _) | (_, Ty::Any) => true,
@@ -359,7 +361,7 @@ pub(crate) fn wanted(item: &Item) -> bool {
         Item::Spec(d) => {
             let names = names(&d.params);
             let open = !d.tparams.is_empty() || crate::poly::generic(&d.result) || d.params.iter().any(|p| matches!(&p.1, Type::Name(n, _) if crate::poly::generic(n)));
-            open || d.result == "[u8]" || valued(&d.body, &names.iter().map(String::as_str).collect::<Vec<_>>())
+            open || matches!(d.result.as_str(), "[u8]" | "[u64]") || valued(&d.body, &names.iter().map(String::as_str).collect::<Vec<_>>())
         }
         Item::Fn(f) => {
             let names = names(&f.params);
@@ -376,13 +378,13 @@ pub(crate) fn wanted(item: &Item) -> bool {
 
 pub(crate) fn sliced(sets: &[&[Item]]) -> bool {
     sets.iter().flat_map(|s| s.iter()).any(|i| match i {
-        Item::Type(d) => d.variants.iter().any(|v| v.1.iter().any(|f| f == "[u8]")),
+        Item::Type(d) => d.variants.iter().any(|v| v.1.iter().any(|f| matches!(f.as_str(), "[u8]" | "[u64]"))),
         other => wanted(other),
     })
 }
 
 fn sum(line: u32, terms: Vec<Expr>) -> Expr {
-    terms.into_iter().reduce(|a, b| bin(line, "+", a, b)).unwrap_or(at(line, ExprKind::Num(0)))
+    terms.into_iter().fold(at(line, ExprKind::Num(0)), |a, b| bin(line, "+", a, b))
 }
 
 #[derive(Default)]
@@ -403,7 +405,7 @@ pub fn check(known: &[Item], own: &[Item]) -> Res<Vec<Item>> {
     normalize(known, own)
 }
 
-pub(crate) fn normalize(known: &[Item], own: &[Item]) -> Res<Vec<Item>> {
+fn context<'a>(known: impl IntoIterator<Item = &'a Item>) -> Check<'a> {
     let mut c = Check::default();
     c.types.extend(prelude());
     for item in known {
@@ -414,6 +416,35 @@ pub(crate) fn normalize(known: &[Item], own: &[Item]) -> Res<Vec<Item>> {
             _ => {}
         }
     }
+    c
+}
+
+pub(crate) struct ProofArguments<'a>(std::cell::RefCell<Check<'a>>);
+
+impl<'a> ProofArguments<'a> {
+    pub(crate) fn new(known: &[&'a [Item]], params: &[(String, Type)]) -> Self {
+        let mut check = context(known.iter().flat_map(|items| items.iter()));
+        for (name, ty) in params {
+            check.vars.insert(name.clone(), (check.ty(ty), None));
+        }
+        Self(std::cell::RefCell::new(check))
+    }
+
+    pub(crate) fn with_pattern(mut self, names: &[String], fields: &[String]) -> Self {
+        self.0.get_mut().bind_pattern(names, fields);
+        self
+    }
+
+    pub(crate) fn check(&self, expr: &Expr, expected: &Type) -> Res<()> {
+        let mut check = self.0.borrow_mut();
+        let (got, _) = check.walk(expr)?;
+        check.side.clear();
+        check.proof_argument(expr, &got, &check.ty(expected))
+    }
+}
+
+pub(crate) fn normalize(known: &[Item], own: &[Item]) -> Res<Vec<Item>> {
+    let mut c = context(known);
     let mut out = vec![];
     for item in own {
         match item {
@@ -438,9 +469,9 @@ impl<'a> Check<'a> {
 
     fn ty(&self, t: &Type) -> Ty {
         match t {
-            Type::Slice(..) => Ty::Slice,
+            Type::Slice(_, elem, _) => Ty::Slice(Some(elem.clone())),
             Type::Name(n, _) if n == "bool" => Ty::Bool,
-            Type::Name(n, _) if n == "[u8]" => Ty::Slice,
+            Type::Name(n, _) if matches!(n.as_str(), "[u8]" | "[u64]") => Ty::Slice(Some(n[1..n.len()-1].into())),
             Type::Name(n, _) if self.data(n).is_some() => Ty::Data(n.clone()),
             Type::Name(n, _) if crate::poly::generic(n) => Ty::Open,
             Type::Name(n, _) if ["int", "u8", "u16", "u32", "u64", "usize"].contains(&n.as_str()) => Ty::Nat,
@@ -474,8 +505,8 @@ impl<'a> Check<'a> {
                 return Err(format!("line {line}: the variant {v} of {} appears twice", d.name));
             }
             for f in fields {
-                if f != "int" && f != "bool" && f != "[u8]" && *f != d.name && self.data(f).is_none() && !crate::poly::generic(f) {
-                    return Err(format!("line {line}: a value of {}::{v} is a nat, a bool, a slice ([u8]), a {} or an earlier spec type, and {f} is none of these", d.name, d.name));
+                if f != "int" && f != "bool" && f != "[u8]" && f != "[u64]" && *f != d.name && self.data(f).is_none() && !crate::poly::generic(f) {
+                    return Err(format!("line {line}: a value of {}::{v} is a nat, a bool, a slice ([u8] or [u64]), a {} or an earlier spec type, and {f} is none of these", d.name, d.name));
                 }
             }
         }
@@ -490,7 +521,7 @@ impl<'a> Check<'a> {
     }
 
     fn touched(&self, d: &SpecDef) -> bool {
-        d.params.iter().any(|p| matches!(self.ty(&p.1), Ty::Data(_) | Ty::Open)) || matches!(self.result(&d.result), Ty::Data(_) | Ty::Slice | Ty::Open)
+        d.params.iter().any(|p| matches!(self.ty(&p.1), Ty::Data(_) | Ty::Open)) || matches!(self.result(&d.result), Ty::Data(_) | Ty::Slice(_) | Ty::Open)
     }
 
     fn mentions(&self, e: &Expr) -> bool {
@@ -535,15 +566,15 @@ impl<'a> Check<'a> {
                 _ => false,
             };
             if !fine {
-                return Err(format!("line {line}: the parameter {x} of the spec fn {} must be a nat, a slice (&[u8]) or a spec type", d.name));
+                return Err(format!("line {line}: the parameter {x} of the spec fn {} must be a nat, a slice (&[u8] or &[u64]) or a spec type", d.name));
             }
             if self.vars.insert(x.clone(), (self.ty(t), None)).is_some() {
                 return Err(format!("line {line}: the spec fn {} has two parameters named {x}", d.name));
             }
         }
         let want = self.result(&d.result);
-        if !matches!(want, Ty::Nat | Ty::Bool | Ty::Data(_) | Ty::Slice | Ty::Open) || d.result.starts_with('u') {
-            return Err(format!("line {line}: the result of the spec fn {} must be nat, bool, a slice ([u8]) or a spec type, not {}", d.name, d.result));
+        if !matches!(want, Ty::Nat | Ty::Bool | Ty::Data(_) | Ty::Slice(_) | Ty::Open) || d.result.starts_with('u') {
+            return Err(format!("line {line}: the result of the spec fn {} must be nat, bool, a slice ([u8] or [u64]) or a spec type, not {}", d.name, d.result));
         }
         if d.measure.is_none() && self.calls(&d.body, &d.name) {
             return Err(format!("line {line}: the spec fn {} calls itself, so it needs `decreases` with one of its parameters", d.name));
@@ -567,7 +598,7 @@ impl<'a> Check<'a> {
         };
         Ok(SpecDef {
             params: d.params.iter().map(|(x, t)| (x.clone(), self.plain(t))).collect(),
-            result: if want == Ty::Bool { "bool".into() } else { "int".into() },
+            result: if matches!(want, Ty::Bool | Ty::Slice(_)) { d.result.clone() } else { "int".into() },
             measure: None,
             body: at(line, body),
             ..d.clone()
@@ -633,8 +664,17 @@ impl<'a> Check<'a> {
         }
     }
 
+    fn bind_pattern(&mut self, names: &[String], fields: &[String]) {
+        for (name, field) in names.iter().zip(fields) {
+            if name != "_" {
+                self.vars.insert(name.clone(), (self.result(field), None));
+            }
+        }
+    }
+
     fn block(&mut self, body: &[Stmt], f: &FnDef) -> Res<Vec<Stmt>> {
         let mut out = vec![];
+        let mut locals = vec![];
         for s in body {
             let line = s.line;
             let kind = match &s.kind {
@@ -645,7 +685,15 @@ impl<'a> Check<'a> {
                     if f.ghost {
                         let (t, v) = self.walk(e)?;
                         self.side.clear();
-                        self.vars.insert(x.clone(), (t, None));
+                        let v = if matches!(t, Ty::Slice(_)) {
+                            if ty.is_some() || *m {
+                                return Err(format!("line {line}: bind a logical sequence with let and omit the type annotation"));
+                            }
+                            e.clone()
+                        } else {
+                            v
+                        };
+                        locals.push((x, self.vars.insert(x.clone(), (t, None))));
                         StmtKind::Let(*m, x.clone(), ty.clone(), v)
                     } else {
                         StmtKind::Let(*m, x.clone(), ty.clone(), self.value(e)?)
@@ -676,15 +724,12 @@ impl<'a> Check<'a> {
                         self.walk(&at(line, ExprKind::Call(g.clone(), args.clone())))?;
                     }
                     for (i, a) in args.iter().enumerate() {
-                        let (t, x) = match &a.kind {
-                            ExprKind::Call(op, _) if target.is_some() && matches!(op.as_str(), "#sub" | "#cat") =>
-                                (Ty::Slice, self.proof_slice(a)?),
-                            _ => self.walk(a)?,
-                        };
-                        if let Some((p, want)) = target.and_then(|d| d.params.get(i)) {
-                            let want = self.ty(want);
-                            if !fits(&t, &want) {
-                                return Err(format!("line {}: {p} of {g} is {}, and this argument is {}", a.line, say(&want), say(&t)));
+                        let (t, mut x) = self.walk(a)?;
+                        if let Some((_, ty)) = target.and_then(|d| d.params.get(i)) {
+                            let want = self.ty(ty);
+                            self.proof_argument(a, &t, &want)?;
+                            if matches!(want, Ty::Slice(_)) {
+                                x = a.clone();
                             }
                         }
                         list.push(if matches!(t, Ty::Data(_) | Ty::Open) { at(a.line, ExprKind::Num(0)) } else { x });
@@ -693,10 +738,26 @@ impl<'a> Check<'a> {
                     StmtKind::Call(g.clone(), list)
                 }
                 StmtKind::Call(g, args) => StmtKind::Call(g.clone(), args.iter().map(|a| self.value(a)).collect::<Res<_>>()?),
-                StmtKind::Match(_, arms) if f.ghost && arms.iter().any(|a| self.data(&a.0.of).is_some()) => continue,
+                StmtKind::Match(_, arms) if f.ghost && arms.iter().any(|a| self.data(&a.0.of).is_some()) => {
+                    let outer = self.vars.clone();
+                    for (p, body) in arms {
+                        if let Some((_, fields)) = self.data(&p.of).and_then(|d| d.variants.iter().find(|v| v.0 == p.variant)) {
+                            self.bind_pattern(&p.binds, fields);
+                            self.block(body, f)?;
+                            self.vars.clone_from(&outer);
+                        }
+                    }
+                    continue;
+                }
                 other => other.clone(),
             };
             out.push(Stmt { line, kind });
+        }
+        for (name, previous) in locals.into_iter().rev() {
+            match previous {
+                Some(old) => self.vars.insert(name.clone(), old),
+                None => self.vars.remove(name),
+            };
         }
         Ok(out)
     }
@@ -704,31 +765,18 @@ impl<'a> Check<'a> {
     fn join(&self, line: u32, a: Ty, b: Ty) -> Res<Ty> {
         match (a, b) {
             (a, b) if a == b => Ok(a),
+            (Ty::Slice(None), t @ Ty::Slice(_)) | (t @ Ty::Slice(_), Ty::Slice(None)) => Ok(t),
             (Ty::Open, _) | (_, Ty::Open) => Ok(Ty::Open),
             (Ty::Any, t) | (t, Ty::Any) if !matches!(t, Ty::Data(_)) => Ok(t),
             (a, b) => Err(format!("line {line}: one case gives {} and another gives {}", say(&a), say(&b))),
         }
     }
 
-    fn proof_slice(&mut self, e: &Expr) -> Res<Expr> {
-        let line = e.line;
-        match &e.kind {
-            ExprKind::Call(op, args) if op == "#sub" => {
-                let [base, lo, hi] = args.as_slice() else { return Err(format!("line {line}: expected a slice and two bounds")) };
-                self.want(base, &Ty::Slice, "proof range source")?;
-                if !matches!(base.kind, ExprKind::Var(..) | ExprKind::Old(..)) {
-                    return Err(format!("line {line}: a proof range needs a named slice"));
-                }
-                let lo = self.want(lo, &Ty::Nat, "proof range start")?;
-                let hi = self.want(hi, &Ty::Nat, "proof range end")?;
-                Ok(at(line, ExprKind::Call(op.clone(), vec![base.clone(), lo, hi])))
-            }
-            ExprKind::Call(op, args) if op == "#cat" => {
-                let [a, b] = args.as_slice() else { return Err(format!("line {line}: expected two slices")) };
-                Ok(at(line, ExprKind::Call(op.clone(), vec![self.proof_slice(a)?, self.proof_slice(b)?])))
-            }
-            _ => self.want(e, &Ty::Slice, "proof slice"),
+    fn proof_argument(&self, e: &Expr, got: &Ty, want: &Ty) -> Res<()> {
+        if !fits(got, want) || matches!(want, Ty::Slice(_)) && !matches!(got, Ty::Slice(_)) {
+            return Err(format!("line {}: the proof argument is {}, expected {}", e.line, say(got), say(want)));
         }
+        Ok(())
     }
 
     fn want(&mut self, e: &Expr, want: &Ty, what: &str) -> Res<Expr> {
@@ -756,26 +804,26 @@ impl<'a> Check<'a> {
                 None => (Ty::Any, e.clone()),
             },
             ExprKind::Old(x) => match self.vars.get(x) {
-                Some((Ty::Slice, None)) => (Ty::Slice, e.clone()),
+                Some((t @ Ty::Slice(_), None)) => (t.clone(), e.clone()),
                 _ => (Ty::Any, e.clone()),
             },
             ExprKind::Len(a) => {
                 let (t, a) = self.walk(a)?;
-                if !fits(&t, &Ty::Slice) {
+                if !fits(&t, &Ty::Slice(None)) {
                     return Err(format!("line {}: what .len() is taken of is {}, where a slice is wanted", a.line, say(&t)));
                 }
-                match t == Ty::Slice && !plain(&a) {
+                match matches!(t, Ty::Slice(_)) && !plain(&a) {
                     true => (Ty::Nat, a),
                     false => (Ty::Nat, same(ExprKind::Len(Box::new(a)))),
                 }
             }
             ExprKind::Index(a, i) => {
                 let (t, a) = self.walk(a)?;
-                if !fits(&t, &Ty::Slice) {
+                if !fits(&t, &Ty::Slice(None)) {
                     return Err(format!("line {}: what is indexed is {}, where a slice is wanted", a.line, say(&t)));
                 }
                 let i = self.want(i, &Ty::Nat, "an index")?;
-                match t == Ty::Slice && !plain(&a) {
+                match matches!(t, Ty::Slice(_)) && !plain(&a) {
                     true => (Ty::Nat, bin(line, "+", a, i)),
                     false => (if self.strict { Ty::Nat } else { Ty::Any }, same(ExprKind::Index(Box::new(a), Box::new(i)))),
                 }
@@ -795,7 +843,8 @@ impl<'a> Check<'a> {
             ExprKind::Part(x, a, b, write) => {
                 let a = self.want(a, &Ty::Nat, "a bound")?;
                 let b = self.want(b, &Ty::Nat, "a bound")?;
-                (Ty::Slice, same(ExprKind::Part(x.clone(), Box::new(a), Box::new(b), *write)))
+                let t = self.vars.get(x).map(|v| v.0.clone()).unwrap_or(Ty::Any);
+                (t, same(ExprKind::Part(x.clone(), Box::new(a), Box::new(b), *write)))
             }
             ExprKind::Bin(op, a, b) if ["==", "!="].contains(op) => {
                 let (ta, xa) = self.walk(a)?;
@@ -803,7 +852,7 @@ impl<'a> Check<'a> {
                 if !fits(&ta, &tb) {
                     return Err(format!("line {line}: {op} between {} and {}", say(&ta), say(&tb)));
                 }
-                let (xa, xb) = match ta == Ty::Slice || tb == Ty::Slice {
+                let (xa, xb) = match matches!(ta, Ty::Slice(_)) || matches!(tb, Ty::Slice(_)) {
                     true if self.code => return Err(format!("line {line}: two slices can be compared with {op} only in a specification, not in code")),
                     true => (flat(xa), flat(xb)),
                     false => (xa, xb),
@@ -825,10 +874,10 @@ impl<'a> Check<'a> {
                 let (ta, xa) = self.walk(a)?;
                 let (tb, xb) = self.walk(b)?;
                 let t = self.join(line, ta, tb)?;
-                if matches!(t, Ty::Data(_) | Ty::Slice | Ty::Open) {
+                if matches!(t, Ty::Data(_) | Ty::Slice(_) | Ty::Open) {
                     self.side.push(c);
                     match t {
-                        Ty::Slice => (t, sum(line, vec![flat(xa), flat(xb)])),
+                        Ty::Slice(_) => (t, sum(line, vec![flat(xa), flat(xb)])),
                         _ => (t, sum(line, vec![xa, xb])),
                     }
                 } else {
@@ -869,19 +918,36 @@ impl<'a> Check<'a> {
                 if self.code {
                     return Err(format!("line {line}: a slice can be built only in a specification (requires, ensures, invariant, assert, spec fn), not in code"));
                 }
-                let (what, kinds): (&str, &[Ty]) = match f.as_str() {
-                    "#nil" => ("[]", &[]),
-                    "#push" => (".push(x)", &[Ty::Slice, Ty::Nat]),
-                    "#cat" => (".concat(t)", &[Ty::Slice, Ty::Slice]),
-                    "#put" => (".put(i, x)", &[Ty::Slice, Ty::Nat, Ty::Nat]),
-                    _ => ("[a..b]", &[Ty::Slice, Ty::Nat, Ty::Nat]),
+                let (what, count) = match f.as_str() {
+                    "#nil" => ("[]", 0),
+                    "#push" => (".push(x)", 2),
+                    "#cat" => (".concat(t)", 2),
+                    "#put" => (".put(i, x)", 3),
+                    _ => ("[a..b]", 3),
                 };
-                let mut terms = vec![];
-                for (i, (a, k)) in args.iter().zip(kinds).enumerate() {
-                    let x = self.want(a, k, &format!("part {} of {what}", i + 1))?;
-                    terms.push(if *k == Ty::Slice { flat(x) } else { x });
+                if args.len() != count {
+                    return Err(format!("line {line}: {what} takes {count} arguments"));
                 }
-                (Ty::Slice, sum(line, terms))
+                let mut ty = Ty::Slice(None);
+                let mut terms = vec![];
+                for (i, a) in args.iter().enumerate() {
+                    if i == 0 || f == "#cat" {
+                        let (t, value) = self.walk(a)?;
+                        if !fits(&t, &ty) {
+                            return Err(format!("line {}: part {} of {what} is {}, expected {}", a.line, i + 1, say(&t), say(&ty)));
+                        }
+                        ty = self.join(line, ty, t)?;
+                        terms.push(flat(value));
+                    } else {
+                        let part = match (f.as_str(), i) {
+                            ("#sub", 1) => "range start".into(),
+                            ("#sub", 2) => "range end".into(),
+                            _ => format!("part {} of {what}", i + 1),
+                        };
+                        terms.push(self.want(a, &Ty::Nat, &part)?);
+                    }
+                }
+                (ty, sum(line, terms))
             }
             ExprKind::Call(f, args) => {
                 let Some(d) = self.specs.get(f.as_str()).copied() else {
@@ -909,11 +975,11 @@ impl<'a> Check<'a> {
                 for (i, a) in args.iter().enumerate() {
                     let want = d.params.get(i).map_or(Ty::Any, |p| self.ty(&p.1));
                     let x = self.want(a, &want, &format!("argument {} of {f}", i + 1))?;
-                    built |= want == Ty::Slice && !plain(&x);
+                    built |= matches!(want, Ty::Slice(_)) && !plain(&x);
                     list.push(x);
                 }
                 let out = self.result(&d.result);
-                if !built {
+                if !built && !matches!(out, Ty::Slice(_)) {
                     return Ok((out, same(ExprKind::Call(f.clone(), list))));
                 }
                 if args.len() != d.params.len() {
@@ -922,7 +988,7 @@ impl<'a> Check<'a> {
                 let mut terms = vec![];
                 for (x, p) in list.into_iter().zip(&d.params) {
                     match self.ty(&p.1) {
-                        Ty::Slice => terms.push(flat(x)),
+                        Ty::Slice(_) => terms.push(flat(x)),
                         _ => terms.push(x),
                     }
                 }
@@ -961,7 +1027,7 @@ impl<'a> Check<'a> {
                     let x = self.want(a, &want, &format!("value {} of {t}::{v}", i + 1))?;
                     match want {
                         Ty::Bool => self.side.push(x),
-                        Ty::Slice => terms.push(flat(x)),
+                        Ty::Slice(_) => terms.push(flat(x)),
                         _ => terms.push(x),
                     }
                 }
@@ -1026,7 +1092,7 @@ impl<'a> Check<'a> {
                 let t = result.unwrap_or(Ty::Any);
                 let x = match t {
                     Ty::Bool => parts.into_iter().fold(bin(line, "==", s.clone(), s), |x, p| bin(line, "&&", x, p)),
-                    _ => sum(line, std::iter::once(s).chain(parts.into_iter().map(|p| if t == Ty::Slice { flat(p) } else { p })).collect()),
+                    _ => sum(line, std::iter::once(s).chain(parts.into_iter().map(|p| if matches!(t, Ty::Slice(_)) { flat(p) } else { p })).collect()),
                 };
                 (t, x)
             }

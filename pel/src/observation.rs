@@ -1,5 +1,39 @@
 use crate::syntax::{Expr, ExprKind, FnDef};
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Watch {
+    pub predicate: String,
+    pub first: u128,
+    pub second: u128,
+}
+
+impl Watch {
+    pub fn check(&self, e: &str) -> String {
+        format!("prefixes {e} {} {} spec_{}", self.first, self.second, self.predicate)
+    }
+
+    pub fn allowed(&self) -> String {
+        format!("watches {} {} spec_{} t t1", self.first, self.second, self.predicate)
+    }
+}
+
+pub(crate) fn watches(line: u32, views: &[(String, u8, String)], clauses: Vec<(String, String, String)>) -> crate::Res<Vec<Watch>> {
+    let kind = |name: &str| {
+        views.iter().find(|(n, off, _)| n == name && matches!(off, 3 | 4))
+            .and_then(|(_, off, at)| at.parse::<u64>().ok().map(|d| 16 * u128::from(d) + u128::from(*off)))
+            .ok_or_else(|| format!("line {line}: throughout needs a read or write on a fixed file, found {name}"))
+    };
+    let mut out = vec![];
+    for (predicate, a, b) in clauses {
+        let watch = Watch { predicate, first: kind(&a)?, second: kind(&b)? };
+        if watch.first == watch.second || out.contains(&watch) {
+            return Err(format!("line {line}: throughout needs two different streams and a distinct claim"));
+        }
+        out.push(watch);
+    }
+    Ok(out)
+}
+
 pub(crate) const COUNT: &str = "read.count()";
 pub(crate) const WCOUNT: &str = "write.count()";
 pub(crate) const ECOUNT: &str = "stderr.count()";
@@ -179,7 +213,10 @@ pub(crate) fn framed(f: &FnDef, ensures: String) -> String {
     if !f.sys {
         return ensures;
     }
-    let clause = frame_clause(&frame_kinds(f), "n_sys");
+    let mut clause = frame_clause(&frame_kinds(f), "n_sys");
+    for watch in &f.throughout {
+        clause.push_str(&format!(" /\\ ({})", watch.check("e_sys")));
+    }
     let body = match ensures.as_str() {
         "T" => clause,
         _ => format!("{ensures} /\\ {clause}"),

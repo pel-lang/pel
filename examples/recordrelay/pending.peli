@@ -1,0 +1,50 @@
+spec fn pending_size(bytes: &[u8]) -> nat {
+    bytes.len()
+}
+
+proof fn append_suffix(a: &[u8], b: &[u8], c: &[u8], tail: &[u8])
+    requires c == a.concat(b)
+    ensures c.concat(tail) == a.concat(b.concat(tail))
+{
+    assert c.len() == a.len() + b.len();
+    assert forall j in 0..c.len() + tail.len():
+        c.concat(tail)[j] == a.concat(b.concat(tail))[j];
+}
+
+proof fn pending_empty(s: &[u8], a: &[u8], b: &[u8], c: &[u8], sent: &[u8])
+    requires c == a.concat(b), frame_delivered(s, a, sent),
+        frame_delivered(frame_after(s, a, a.len()), b, [])
+    ensures frame_delivered(s, c, sent) == true
+{
+    assert sent[0..0] == [];
+    assert sent.concat(sent[0..0]) == sent;
+    frame_delivery_join(s, a, b, c, sent, sent[0..0]);
+}
+
+proof fn pending_invalid(s: &[u8], a: &[u8], b: &[u8], c: &[u8], sent: &[u8])
+    requires c == a.concat(b), frame_delivered(s, a, sent),
+        frame_stopped(frame_after(s, a, a.len()), b, [])
+    ensures frame_stopped(s, c, sent) == true
+{
+    assert sent[0..0] == [];
+    assert sent.concat(sent[0..0]) == sent;
+    frame_stop_join(s, a, b, c, sent, sent[0..0]);
+}
+
+proof fn pending_paid(s: &[u8], data: &[u8], a: &[u8], b: &[u8], c: &[u8], buf: &[u8], q: &[u64])
+    requires c == a.concat(b),
+        frame_delivered(s, data, a.concat(buf[q[0]..q[1]])),
+        b.concat(buf[q.put(0, q[0] + pending_size(b))[0]..q.put(0, q[0] + pending_size(b))[1]]) == buf[q[0]..q[1]]
+    ensures frame_delivered(s, data, c.concat(buf[q.put(0, q[0] + pending_size(b))[0]..q.put(0, q[0] + pending_size(b))[1]])) == true
+{
+    append_suffix(a, b, c, buf[q.put(0, q[0] + pending_size(b))[0]..q.put(0, q[0] + pending_size(b))[1]]);
+}
+
+proof fn pending_bad(s: &[u8], data: &[u8], a: &[u8], b: &[u8], c: &[u8], buf: &[u8], q: &[u64])
+    requires c == a.concat(b),
+        frame_stopped(s, data, a.concat(buf[q[0]..q[1]])),
+        b.concat(buf[q.put(0, q[0] + pending_size(b))[0]..q.put(0, q[0] + pending_size(b))[1]]) == buf[q[0]..q[1]]
+    ensures frame_stopped(s, data, c.concat(buf[q.put(0, q[0] + pending_size(b))[0]..q.put(0, q[0] + pending_size(b))[1]])) == true
+{
+    append_suffix(a, b, c, buf[q.put(0, q[0] + pending_size(b))[0]..q.put(0, q[0] + pending_size(b))[1]]);
+}

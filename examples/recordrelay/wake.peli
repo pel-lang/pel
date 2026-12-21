@@ -1,0 +1,70 @@
+spec fn last_wake(log: &[u64]) -> nat {
+    if log[log.len() - 12] == 0 {
+        if log[log.len() - 9] == 0 { 0 } else { 2 }
+    } else if log[log.len() - 12] <= 3 && log[log.len() - 1] >= 281474976710656 {
+        3
+    } else if poll_choice(log[log.len() - 12], log[log.len() - 3],
+                         log[log.len() - 2], log[log.len() - 1]) == 5 { 5 } else { 6 }
+}
+
+spec fn wake_reason(left: nat, right: nat, ready: nat) -> nat {
+    if ready == 0 {
+        if interest(left) == 0 && interest(right) == 0 { 0 } else { 2 }
+    } else if ready == 7 { 3 } else if ready == 6 { 5 } else { 6 }
+}
+
+spec fn woke(log: &[u64], left: nat, right: nat, ready: nat) -> bool {
+    log.len() >= 12 && log[log.len() - 4] == poll_request(5, 1) &&
+        last_wake(log) == wake_reason(left, right, ready)
+}
+
+proof fn wake_check(log: &[u64], left: nat, right: nat, action: nat)
+    requires log.len() == 12,
+        log[3] == if interest(left) == 0 && interest(right) == 0 { 0 } else { 250000000 },
+        log[8] == poll_request(5, 1),
+        (action == 0) == (log[0] == 0),
+        (action == 7) == (log[0] <= 3 && log[11] >= 281474976710656),
+        (action == 6) == (poll_choice(log[0], log[9], log[10], log[11]) == 5)
+    ensures woke(log, left, right, action)
+{
+    assert log.len() - 12 == 0;
+    assert log.len() - 9 == 3;
+    assert log.len() - 4 == 8;
+    assert log.len() - 3 == 9;
+    assert log.len() - 2 == 10;
+    assert log.len() - 1 == 11;
+    last_wake(log);
+    wake_reason(left, right, action);
+    if action == 0 {
+        if interest(left) == 0 && interest(right) == 0 {
+            assert last_wake(log) == 0;
+        } else {
+            assert last_wake(log) == 2;
+        }
+    } else if action == 7 {
+        assert last_wake(log) == 3;
+    } else if action == 6 {
+        assert last_wake(log) == 5;
+    } else {
+        assert last_wake(log) == 6;
+    }
+    assert last_wake(log) == wake_reason(left, right, action);
+    woke(log, left, right, action);
+}
+
+proof fn wake_join(a: &[u64], b: &[u64], c: &[u64], left: nat, right: nat, action: nat)
+    requires c == a.concat(b), woke(b, left, right, action)
+    ensures woke(c, left, right, action) == true
+{
+    woke(b, left, right, action);
+    assert b.len() >= 12;
+    assert c.len() == a.len() + b.len();
+    assert c[c.len() - 12] == b[b.len() - 12];
+    assert c[c.len() - 9] == b[b.len() - 9];
+    assert c[c.len() - 4] == b[b.len() - 4];
+    assert c[c.len() - 3] == b[b.len() - 3];
+    assert c[c.len() - 2] == b[b.len() - 2];
+    assert c[c.len() - 1] == b[b.len() - 1];
+    assert last_wake(c) == last_wake(b);
+    woke(c, left, right, action);
+}

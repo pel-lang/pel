@@ -1,0 +1,29 @@
+spec fn page_size_after(page: &[u8], key: &[u8], value: &[u8]) -> nat {
+    page_offset(page, key) + 2 + key.len() + value.len() + (page_limit(page) - page_tail(page, key))
+}
+
+spec fn put_status(page: &[u8], key: &[u8], value: &[u8]) -> nat {
+    if page_limit(page) > page.len() || page_offset(page, key) > page_limit(page) { 3 } else {
+        if page_size_after(page, key, value) > page.len() { 2 } else { 0 }
+    }
+}
+
+spec fn lookup_status(page: &[u8], key: &[u8]) -> nat {
+    if page_limit(page) > page.len() || page_offset(page, key) > page_limit(page) { 3 } else {
+        if page_offset(page, key) == page_limit(page) { 1 } else { 0 }
+    }
+}
+
+spec fn resized_page(data: &[u8], n: nat) -> [u8] {
+    data.put(0, (n - 2) % 256).put(1, (n - 2) / 256)
+}
+
+spec fn page_written(page: &[u8], key: &[u8], value: &[u8]) -> [u8] {
+    resized_page(page_change(page, page_limit(page), page_offset(page, key), page_tail(page, key),
+        entry_bytes(key, value)), page_size_after(page, key, value))
+}
+
+spec fn page_erased(page: &[u8], key: &[u8]) -> [u8] {
+    resized_page(page_change(page, page_limit(page), page_offset(page, key), page_tail(page, key), []),
+        page_offset(page, key) + (page_limit(page) - page_tail(page, key)))
+}
