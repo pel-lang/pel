@@ -222,6 +222,8 @@ impl Plan {
             evidence::Program {
                 code: &code,
                 buffer: false,
+                stack_arguments: false,
+                pair_result: None,
                 read_window: None,
                 x86: None,
                 x86_stack: None,

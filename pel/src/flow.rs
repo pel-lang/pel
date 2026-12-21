@@ -4,6 +4,60 @@ use crate::Res;
 
 pub(crate) const FLAG: &str = "pel_break";
 
+thread_local! {
+    static EARLY: std::cell::RefCell<Option<(String, String, Vec<Expr>)>> = const { std::cell::RefCell::new(None) };
+}
+
+fn leave(list: Vec<Stmt>, flag: &str, value: &str) -> Vec<Stmt> {
+    let mut out = vec![];
+    for s in list {
+        let line = s.line;
+        match s.kind {
+            StmtKind::Return(e) => {
+                out.push(Stmt { line, kind: StmtKind::Assign(value.to_string(), e) });
+                out.push(Stmt { line, kind: StmtKind::Assign(flag.to_string(), num(line, 1)) });
+                out.push(Stmt { line, kind: StmtKind::Break });
+                return out;
+            }
+            StmtKind::If(c, a, b) => out.push(Stmt { line, kind: StmtKind::If(c, leave(a, flag, value), leave(b, flag, value)) }),
+            StmtKind::Match(e, arms) => {
+                let arms = arms.into_iter().map(|(p, b)| (p, leave(b, flag, value))).collect();
+                out.push(Stmt { line, kind: StmtKind::Match(e, arms) });
+            }
+            kind => out.push(Stmt { line, kind }),
+        }
+    }
+    out
+}
+
+fn early(line: u32, invs: &mut Vec<Expr>, body: Vec<Stmt>) -> (Vec<Stmt>, Vec<Stmt>, Vec<Stmt>) {
+    let Some((result, ty, ensures)) = EARLY.with(|e| e.borrow().clone()) else { return (vec![], body, vec![]) };
+    if !has(&body, &|s| matches!(s.kind, StmtKind::Return(_))) {
+        return (vec![], body, vec![]);
+    }
+    let (flag, value) = (format!("pel_ret{line}"), format!("pel_retv{line}"));
+    let done = bin("==", var(line, &flag), num(line, 1));
+    invs.push(bin("<=", var(line, &flag), num(line, 1)));
+    let stop = var(line, &format!("{FLAG}{line}"));
+    invs.push(match has(&body, &|s| matches!(s.kind, StmtKind::Break)) {
+        true => bin("==>", done.clone(), bin("==", stop, num(line, 1))),
+        false => bin("==", stop, var(line, &flag)),
+    });
+    for e in &ensures {
+        let held = crate::lower::rebuild(e, &|x| match &x.kind {
+            ExprKind::Var(v) if *v == result => Some(var(x.line, &value)),
+            _ => None,
+        });
+        invs.push(bin("==>", done.clone(), held));
+    }
+    let before = vec![
+        Stmt { line, kind: StmtKind::Let(true, flag.clone(), Some("u64".into()), num(line, 0)) },
+        Stmt { line, kind: StmtKind::Let(true, value.clone(), Some(ty), num(line, 0)) },
+    ];
+    let after = vec![Stmt { line, kind: StmtKind::If(done, vec![Stmt { line, kind: StmtKind::Return(var(line, &value)) }], vec![]) }];
+    (before, leave(body, &flag, &value), after)
+}
+
 
 fn ex(line: u32, kind: ExprKind) -> Expr {
     Expr { line, kind }
@@ -108,6 +162,9 @@ impl Path {
                 self.lets.retain(|l| &l.0 != x);
                 if calling(e) {
                     self.after_call(e);
+                }
+                if matches!(e.kind, ExprKind::Num(_)) && !x.contains('.') {
+                    self.conds.push(bin("==", var(s.line, x), e.clone()));
                 }
             }
             StmtKind::Store(x, _, e) => {
@@ -284,6 +341,7 @@ fn walk(list: Vec<Stmt>, top: bool, fors: &mut Vec<String>) -> Res<Vec<Stmt>> {
                     invs.insert(0, bin("<=", lo.clone(), var(line, i)));
                 }
                 let body = walk(body, false, &mut vec![])?;
+                let (before, body, after) = early(line, &mut invs, body);
                 let step = Stmt { line, kind: StmtKind::Assign(i.clone(), bin("+", var(line, i), num(line, 1))) };
                 let start = match fors.contains(i) {
                     true => StmtKind::Assign(i.clone(), lo.clone()),
@@ -294,7 +352,9 @@ fn walk(list: Vec<Stmt>, top: bool, fors: &mut Vec<String>) -> Res<Vec<Stmt>> {
                 };
                 let _ = hi;
                 out.push(Stmt { line, kind: start });
+                out.extend(before);
                 out.extend(looped(Stmt { line, kind: StmtKind::While(cond, invs, m, body) }, false, Some(step))?);
+                out.extend(after);
             }
             StmtKind::If(c, a, b) => {
                 let kind = StmtKind::If(c, walk(a, false, &mut vec![])?, walk(b, false, &mut vec![])?);
@@ -307,9 +367,12 @@ fn walk(list: Vec<Stmt>, top: bool, fors: &mut Vec<String>) -> Res<Vec<Stmt>> {
                 }
                 out.push(Stmt { line, kind: StmtKind::Match(e, list) });
             }
-            StmtKind::While(c, invs, m, body) => {
+            StmtKind::While(c, mut invs, m, body) => {
                 let body = walk(body, false, &mut vec![])?;
+                let (before, body, after) = early(line, &mut invs, body);
+                out.extend(before);
                 out.extend(looped(Stmt { line, kind: StmtKind::While(c, invs, m, body) }, top, None)?);
+                out.extend(after);
             }
             StmtKind::Break => out.push(Stmt { line, kind: StmtKind::Break }),
             kind => out.push(Stmt { line, kind }),
@@ -322,6 +385,17 @@ fn looped(s: Stmt, top: bool, step: Option<Stmt>) -> Res<Vec<Stmt>> {
     let line = s.line;
     let StmtKind::While(c, mut invs, m, body) = s.kind else { unreachable!() };
     let breaks = body.iter().any(|x| has(std::slice::from_ref(x), &|y| matches!(y.kind, StmtKind::Break)) && !matches!(x.kind, StmtKind::While(..)));
+    for e in invs.iter_mut() {
+        if let ExprKind::Call(f, a) = &e.kind {
+            if f == "#unless_break" {
+                let inner = a[0].clone();
+                *e = match breaks {
+                    true => bin("==>", bin("==", var(line, &format!("{FLAG}{line}")), num(line, 0)), inner),
+                    false => inner,
+                };
+            }
+        }
+    }
     let goes = body.iter().any(|x| has(std::slice::from_ref(x), &is_continue) && !matches!(x.kind, StmtKind::While(..)));
     let plain = |mut body: Vec<Stmt>, step: Option<Stmt>, invs: Vec<Expr>| {
         body.extend(step);
@@ -359,11 +433,91 @@ fn looped(s: Stmt, top: bool, step: Option<Stmt>) -> Res<Vec<Stmt>> {
     Ok(out)
 }
 
+fn kind_of(e: &Expr, known: &[(String, String)]) -> Option<String> {
+    match &e.kind {
+        ExprKind::Cast(_, t) => Some(t.clone()),
+        ExprKind::Len(_) => Some("usize".into()),
+        ExprKind::Bool(_) | ExprKind::Not(_) => Some("bool".into()),
+        ExprKind::Var(x) => known.iter().rev().find(|k| k.0 == *x).map(|k| k.1.clone()),
+        ExprKind::Index(s, _) => match &s.kind {
+            ExprKind::Var(x) => known.iter().rev().find(|k| k.0 == format!("{x}[]")).map(|k| k.1.clone()),
+            _ => None,
+        },
+        ExprKind::Bin(op, a, b) => match *op {
+            "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||" | "==>" => Some("bool".into()),
+            _ => kind_of(a, known).or_else(|| kind_of(b, known)),
+        },
+        ExprKind::If(_, a, b) => kind_of(a, known).or_else(|| kind_of(b, known)),
+        _ => None,
+    }
+}
+
+fn chosen(body: Vec<Stmt>, known: &mut Vec<(String, String)>, fixed: &mut Vec<String>) -> Res<Vec<Stmt>> {
+    let mut out = vec![];
+    let (types, names) = (known.len(), fixed.len());
+    for s in body {
+        let line = s.line;
+        let kind = match s.kind {
+            StmtKind::Let(mutable, name, ty, Expr { kind: ExprKind::If(c, a, b), .. }) => {
+                let Some(ty) = ty.or_else(|| kind_of(&a, known)).or_else(|| kind_of(&b, known)) else {
+                    return Err(format!("line {line}: write the type of {name}, as in `let {name}: usize = if ...`"));
+                };
+                let start = match ty.as_str() {
+                    "bool" => ExprKind::Bool(false),
+                    _ => ExprKind::Num(0),
+                };
+                known.push((name.clone(), ty.clone()));
+                out.push(Stmt { line, kind: StmtKind::Let(true, name.clone(), Some(ty), Expr { line, kind: start }) });
+                let set = |e: Expr| vec![Stmt { line, kind: StmtKind::Assign(name.clone(), e) }];
+                out.push(Stmt { line, kind: StmtKind::If(*c, set(*a), set(*b)) });
+                fixed.retain(|x| *x != name);
+                if !mutable {
+                    fixed.push(name);
+                }
+                continue;
+            }
+            StmtKind::Let(mutable, name, ty, e) => {
+                if let Some(t) = ty.clone().or_else(|| kind_of(&e, known)) {
+                    known.push((name.clone(), t));
+                }
+                fixed.retain(|x| *x != name);
+                StmtKind::Let(mutable, name, ty, e)
+            }
+            StmtKind::Assign(name, _) if fixed.contains(&name) => return Err(format!("line {line}: {name} is not a mutable variable")),
+            StmtKind::If(c, a, b) => StmtKind::If(c, chosen(a, known, fixed)?, chosen(b, known, fixed)?),
+            StmtKind::While(c, invs, m, b) => StmtKind::While(c, invs, m, chosen(b, known, fixed)?),
+            StmtKind::Match(e, arms) => StmtKind::Match(e, arms.into_iter().map(|(p, b)| Ok((p, chosen(b, known, fixed)?))).collect::<Res<Vec<_>>>()?),
+            other => other,
+        };
+        out.push(Stmt { line, kind });
+    }
+    known.truncate(types);
+    fixed.truncate(names);
+    Ok(out)
+}
+
 pub fn desugar(items: &mut [Item]) -> Res<()> {
     for item in items.iter_mut() {
         if let Item::Fn(f) = item {
             if let Some(body) = f.body.take() {
-                let body = walk(body, true, &mut vec![])?;
+                let body = match f.ghost {
+                    true => body,
+                    false => {
+                        let mut known: Vec<(String, String)> = f.params.iter().map(|(x, ty)| match ty {
+                            crate::syntax::Type::Name(t, _) => (x.clone(), t.clone()),
+                            crate::syntax::Type::Slice(_, t, _) => (format!("{x}[]"), t.clone()),
+                        }).collect();
+                        chosen(body, &mut known, &mut vec![])?
+                    }
+                };
+                let plain = match &f.result {
+                    Some((r, crate::syntax::Type::Name(t, None))) if t != "bool" && !f.ghost && (f.reads.is_some() || f.writes) => Some((r.clone(), t.clone(), f.ensures.clone())),
+                    _ => None,
+                };
+                EARLY.with(|e| *e.borrow_mut() = plain);
+                let walked = walk(body, true, &mut vec![]);
+                EARLY.with(|e| *e.borrow_mut() = None);
+                let body = walked?;
                 if has(&body, &is_continue) {
                     return Err(format!("line {}: a continue outside a loop", f.line));
                 }

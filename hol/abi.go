@@ -58,7 +58,7 @@ func abiHead(t int, name string) bool {
 	return items[h].kind == 'c' && items[h].name == name
 }
 
-func provedParameters(stack uint64) *functionParameters {
+func provedParameters(stack uint64, pair bool) (*functionParameters, resultWidth) {
 	th := thaw(theorem("program_machine_code"))[0]
 	body := th
 	for range 9 {
@@ -110,11 +110,29 @@ func provedParameters(stack uint64) *functionParameters {
 		params[i] = "&mut " + params[i][1:]
 		post = pair[1]
 	}
-	need(params.outputs() == n && machineClaim(params, stack, abiHead(post, "/\\")) == th, "function ABI differs from program_machine_code")
-	if slices.Equal(params, (*functionParameters)(nil).types()) {
-		return nil
+	var width resultWidth
+	if abiHead(post, "/\\") {
+		rhs := abiArgs(abiArgs(post, "/\\", 2)[1], "<", 2)[1]
+		width = 64
+		if pair && rhs != abiTerm("WORD") {
+			switch rhs {
+			case abiNumber(256):
+				width = 8
+			case abiNumber(65536):
+				width = 16
+			case abiNumber(4294967296):
+				width = 32
+			default:
+				need(false, "invalid Result value bound")
+			}
+		}
 	}
-	return &params
+	need(params.outputs() == n && functionResult(params, stack, false, nil, -1, width, 0) == th,
+		"function ABI differs from program_machine_code")
+	if slices.Equal(params, (*functionParameters)(nil).types()) {
+		return nil, width
+	}
+	return &params, width
 }
 
 func signedParameters(params *functionParameters) (*functionParameters, string) {
@@ -217,19 +235,15 @@ func (s sliceRegion) read(h, i int) int {
 	return app(h, abiTerm("+", s.ptr, i))
 }
 
-func machineClaim(params functionParameters, stack uint64, bound bool) int {
-	return permissionResult(params, stack, false, nil, -1, bound)
-}
-
 func entryClaim(params functionParameters, stack uint64, record bool) int {
 	return permissionClaim(params, stack, record, nil, -1)
 }
 
 func permissionClaim(params functionParameters, stack uint64, record bool, records []bufferRecord, window int) int {
-	return permissionResult(params, stack, record, records, window, false)
+	return functionResult(params, stack, record, records, window, 0, 0)
 }
 
-func permissionResult(params functionParameters, stack uint64, record bool, records []bufferRecord, window int, bound bool) int {
+func functionResult(params functionParameters, stack uint64, record bool, records []bufferRecord, window int, width resultWidth, stackWords uint64) int {
 	num := ta("num")
 	mem, perm := fun(num, num), fun(num, BOOL)
 	R, W := mkVar("R", perm), mkVar("W", perm)
@@ -242,6 +256,8 @@ func permissionResult(params functionParameters, stack uint64, record bool, reco
 	if record {
 		state = abiTerm("buffer_regs", r, h)
 		base = "buffer"
+	} else if stackWords > 0 {
+		base = "stackgate"
 	}
 	reg := func(index uint64) int { return app(state, abiNumber(index)) }
 	plus := func(a, b int) int { return abiTerm("+", a, b) }
@@ -264,6 +280,13 @@ func permissionResult(params functionParameters, stack uint64, record bool, reco
 		if ty == "usize" || ty == "i32" {
 			inputs = append(inputs, reg(next))
 			next++
+			continue
+		}
+		if stackWords > 0 {
+			end := plus(reg(31), abiTerm("*", abiNumber(8), abiNumber(stackWords)))
+			read := abiAll(op("<=", reg(31), x), op("<", x, end))
+			pre = append(pre, op("<", end, word), forall(x, op("==>", read, app(R, x))))
+			inputs = append(inputs, abiTerm("stackgate_args", r, h))
 			continue
 		}
 		length := reg(next + 1)
@@ -309,8 +332,8 @@ func permissionResult(params functionParameters, stack uint64, record bool, reco
 	}
 	args := append(slices.Concat(inputs, outputs), app(k, abiNumber(0)))
 	ensures := abiTerm("pel_main_ensures", args...)
-	if bound {
-		ensures = abiAll(ensures, op("<", app(k, abiNumber(0)), word))
+	if width != 0 {
+		ensures = abiAll(ensures, op("<", app(k, abiNumber(0)), width.limit()))
 	}
 	written = append(written, ensures)
 	start := abiTerm("Mach", r, z, w, p, h, nf, vf)
@@ -319,6 +342,245 @@ func permissionResult(params functionParameters, stack uint64, record bool, reco
 	post := abiAll(abiTerm("runs", R, W, start, finish), abiBind("?", outputs, abiAll(written...)), abiTerm("abi", k, r), preserved)
 	result := abiBind("?", []int{k, z1, w1, h1, nf1, vf1}, post)
 	return abiBind("!", []int{R, W, h, p, r, z, w, nf, vf}, op("==>", abiAll(pre...), result))
+}
+
+const pairResult = "Result<usize, usize> (payload, tag)"
+const pairSlot = "pel__outcome_payload"
+
+type resultWidth uint8
+
+func (width resultWidth) limit() int {
+	if width == 64 {
+		return abiTerm("WORD")
+	}
+	need(width == 8 || width == 16 || width == 32, "invalid Result width")
+	return abiNumber(1 << width)
+}
+
+func (width resultWidth) signature() string {
+	if width == 0 {
+		return pairResult
+	}
+	return fmt.Sprintf("Result<u%d, usize> (payload, tag)", width)
+}
+
+type sliceOutput struct {
+	index   int
+	base    uint64
+	element string
+	write   bool
+}
+
+func (s sliceOutput) signature() string {
+	access := "&"
+	if s.write {
+		access = "&mut "
+	}
+	return fmt.Sprintf("%s[%s] (from argument %d, pointer, length)", access, s.element, s.index+1)
+}
+
+func loanSlot(output string) string {
+	names := strings.Split(output, ",")
+	return names[len(names)-1]
+}
+
+func sliceResult(params functionParameters, output string) *sliceOutput {
+	if output == pairSlot {
+		return nil
+	}
+	base := uint64(0)
+	for index, ty := range params {
+		if ty == "usize" {
+			base++
+			continue
+		}
+		if output == fmt.Sprintf("pel__loan_%d_ref", index) {
+			need(ty == "&[u8]" || ty == "&[u64]", "unexpected slice source type")
+			return &sliceOutput{index, base, ty[2 : len(ty)-1], false}
+		}
+		if loanSlot(output) == fmt.Sprintf("pel__loan_%d_mut", index) {
+			names := strings.Split(output, ",")
+			need((ty == "&mut [u8]" || ty == "&mut [u64]") && len(names) == 2 && word.MatchString(names[0]) && names[0] != names[1],
+				"unexpected slice source type")
+			return &sliceOutput{index, base, ty[6 : len(ty)-1], true}
+		}
+		base += 2
+	}
+	need(false, "invalid returned slice source")
+	return nil
+}
+
+func pairSignature(ty string) bool {
+	if strings.HasPrefix(ty, "&") {
+		for i := 0; i < 5; i++ {
+			for _, elem := range []string{"u8", "u64"} {
+				for _, write := range []bool{false, true} {
+					if ty == (sliceOutput{index: i, element: elem, write: write}).signature() {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
+	switch ty {
+	case pairResult, "Result<u8, usize> (payload, tag)", "Result<u16, usize> (payload, tag)", "Result<u32, usize> (payload, tag)", "Result<u64, usize> (payload, tag)":
+		return true
+	}
+	return false
+}
+
+func resultParameters(inner *functionParameters, output string) functionParameters {
+	args := inner.types()
+	need(len(args) != 0 && args[len(args)-1] == "&mut [u64]", "invalid Result storage")
+	public := args[:len(args)-1]
+	written := 0
+	for index, ty := range public {
+		if strings.HasPrefix(ty, "&mut ") {
+			need((ty == "&mut [u8]" || ty == "&mut [u64]") && loanSlot(output) == fmt.Sprintf("pel__loan_%d_mut", index), "invalid Result storage")
+			written++
+			continue
+		}
+		need(ty == "usize" || ty == "&[u8]" || ty == "&[u64]", "invalid Result argument")
+	}
+	need(inner.outputs() == 1+written, "invalid Result storage")
+	return public
+}
+
+func resultEntry(params functionParameters, stack uint64, width resultWidth, source *sliceOutput) int {
+	num, seq := ta("num"), ta("seq")
+	mem, perm := fun(num, num), fun(num, BOOL)
+	R, W := mkVar("R", perm), mkVar("W", perm)
+	h, p, r := mkVar("h", mem), mkVar("p", num), mkVar("r", mem)
+	z, w, nf, vf := mkVar("z", BOOL), mkVar("w", BOOL), mkVar("nf", BOOL), mkVar("vf", BOOL)
+	k, h1 := mkVar("k", mem), mkVar("h1", mem)
+	z1, w1, nf1, vf1 := mkVar("z1", BOOL), mkVar("w1", BOOL), mkVar("nf1", BOOL), mkVar("vf1", BOOL)
+	i, j, x := mkVar("i", num), mkVar("j", num), mkVar("x", num)
+	v, t, u, a := mkVar("v", seq), mkVar("t", seq), mkVar("u", seq), mkVar("a", num)
+	var own *sliceRegion
+	var others []sliceRegion
+	reg := func(index uint64) int { return app(r, abiNumber(index)) }
+	plus := func(a, b int) int { return abiTerm("+", a, b) }
+	end, word, frame := plus(p, abiTerm("duo_size")), abiTerm("WORD"), abiNumber(stack)
+	outside := op("~", abiAll(op("<=", reg(31), plus(x, frame)), op("<", x, reg(31))))
+	inputs := []int{}
+	reads := []int{}
+	next := uint64(0)
+	for index, ty := range params {
+		if ty == "usize" {
+			inputs = append(inputs, reg(next))
+			next++
+			continue
+		}
+		length := reg(next + 1)
+		written := source != nil && source.write && source.index == index
+		need(written == strings.HasPrefix(ty, "&mut "), "invalid Result argument")
+		s := sliceRegion{reg(next), length, length, strings.HasSuffix(ty, "[u64]")}
+		limit := uint64(1) << 63
+		data := abiTerm("view", r, h, abiNumber(next))
+		if s.wide {
+			s.span = abiTerm("*", abiNumber(8), length)
+			limit >>= 3
+			data = abstract(i, s.read(h, i))
+		}
+		inputs = append(inputs, abiTerm("sq_of", length, data))
+		access := abiAll(app(R, x), outside)
+		if written {
+			access = abiAll(app(R, x), app(W, x), outside)
+			own = &s
+		} else {
+			others = append(others, s)
+		}
+		reads = append(reads, op("<", plus(s.ptr, s.span), word), op("<", length, abiNumber(limit)),
+			forall(x, op("==>", s.contains(x), access)))
+		next += 2
+	}
+	if own != nil {
+		for _, o := range others {
+			apart := op("~", mkEq(plus(own.ptr, i), plus(o.ptr, j)))
+			reads = append(reads, abiBind("!", []int{i, j}, op("==>", op("<", i, own.span), op("==>", op("<", j, o.span), apart))))
+		}
+	}
+	need(next <= 6, "too many Result arguments")
+	count := uint64(2)
+	if source != nil {
+		count = 1
+	}
+	size := func(t int) int { return mkEq(abiTerm("sq_len", t), abiNumber(count)) }
+	pre := []int{abiTerm("loaded", abiTerm("duo_machine"), h, p), abiTerm("aligned", p), op("<", end, word),
+		abiTerm("untouched", W, p, end), abiTerm("fine", r, h), abiTerm("stack", R, W, r, frame),
+		forall(v, op("==>", size(v), abiTerm("pel_main_requires", append(inputs, v)...)))}
+	pre = append(pre, reads...)
+	first := abiTerm("sq_at", u, abiNumber(0))
+	var facts, bound []int
+	if own == nil {
+		facts = []int{size(v), size(u), abiTerm("pel_main_ensures", append(inputs, v, u, a)...)}
+		bound = []int{v, u, a}
+	} else {
+		final := forall(i, op("==>", op("<", i, own.length), mkEq(own.read(h1, i), abiTerm("sq_at", t, i))))
+		facts = []int{size(v), size(u), mkEq(abiTerm("sq_len", t), own.length), final,
+			abiTerm("pel_main_ensures", append(inputs, v, t, u, a)...)}
+		bound = []int{v, t, u, a}
+	}
+	if width != 0 {
+		facts = append(facts, op("<", a, width.limit()))
+	}
+	if source == nil {
+		code := abiTerm("sq_at", u, abiNumber(1))
+		value := apply(mkConst("COND", fun(BOOL, num, num, num)), mkEq(first, abiNumber(0)), a, code)
+		facts = append(facts, op("<=", app(k, abiNumber(1)), abiNumber(1)), mkEq(app(k, abiNumber(1)), first), mkEq(app(k, abiNumber(0)), value))
+	} else {
+		need(width == 0, "unexpected bound on returned slice offset")
+		stride := uint64(1)
+		if source.element == "u64" {
+			stride = 8
+		}
+		address := plus(reg(source.base), abiTerm("*", abiNumber(stride), a))
+		facts = append(facts, op("<=", plus(a, first), reg(source.base+1)), mkEq(app(k, abiNumber(1)), first), mkEq(app(k, abiNumber(0)), address))
+	}
+	out := abiBind("?", bound, abiAll(facts...))
+	start := abiTerm("Mach", r, z, w, p, h, nf, vf)
+	finish := abiTerm("Mach", k, z1, w1, reg(30), h1, nf1, vf1)
+	kept := outside
+	if own != nil {
+		kept = abiAll(outside, op("~", own.contains(x)))
+	}
+	preserved := forall(x, op("==>", kept, mkEq(app(h1, x), app(h, x))))
+	post := abiAll(abiTerm("runs", R, W, start, finish), out, abiTerm("abi", k, r), preserved)
+	result := abiBind("?", []int{k, z1, w1, h1, nf1, vf1}, post)
+	return abiBind("!", []int{R, W, h, p, r, z, w, nf, vf}, op("==>", abiAll(pre...), result))
+}
+
+func stackArguments(count uint64) int {
+	num := ta("num")
+	mem := fun(num, num)
+	r, h, i := mkVar("r", mem), mkVar("h", mem), mkVar("i", num)
+	reg := func(index uint64) int { return app(r, abiNumber(index)) }
+	cond := mkConst("COND", fun(BOOL, num, num, num))
+	offset := abiTerm("*", abiNumber(8), abiTerm("DIFF", i, abiNumber(2)))
+	word := abiTerm("load", abiNumber(8), h, abiTerm("+", reg(31), offset))
+	right := apply(cond, mkEq(i, abiNumber(1)), reg(7), word)
+	argument := apply(cond, mkEq(i, abiNumber(0)), reg(6), right)
+	return lams([]int{r, h}, abiTerm("sq_of", abiNumber(count), abstract(i, argument)))
+}
+
+func stackLayout(params functionParameters) bool {
+	return slices.Equal(params, functionParameters{"usize", "usize", "usize", "usize", "usize", "usize", "&[u64]"})
+}
+
+func provedStackWords(params functionParameters, frame uint64) uint64 {
+	need(stackLayout(params), "stack arguments require six registers and a read-only word block")
+	def := definition("stackgate_args")
+	term := def
+	for range 2 {
+		need(items[term].kind == 'l', "invalid stack argument binding")
+		term = items[term].b
+	}
+	count := natural(abiArgs(term, "sq_of", 2)[0])
+	need(count >= 3 && count <= 256 && def == stackArguments(count), "invalid stack argument order or width")
+	need(thaw(theorem("stackgate_machine_code"))[0] == functionResult(params, frame, false, nil, -1, 0, count-2),
+		"unexpected stack argument entry or frame")
+	return count - 2
 }
 
 func (params *functionParameters) uniqueness(output, state string, observations ...int) []string {
@@ -482,6 +744,20 @@ func streamContract(stack uint64) int {
 	return abiBind("!", []int{m, lo, hi, p}, op("==>", pre, post))
 }
 
+func streamContractOpen(stack uint64) int {
+	num, log := ta("num"), ta("elog")
+	mem := fun(num, num)
+	m, lo, hi, p, bud := mkVar("m", mem), mkVar("lo", num), mkVar("hi", num), mkVar("p", num), mkVar("bud", num)
+	a, h, t, y := mkVar("a", mem), mkVar("h", mem), mkVar("t", log), mkVar("y", log)
+	end := abiTerm("+", p, abiTerm("program_size"))
+	pre := abiAll(abiTerm("aligned", p), abiTerm("loaded", abiTerm("program_machine"), m, p),
+		op("<=", lo, p), op("<=", end, hi), op("<", hi, abiTerm("WORD")))
+	exit := lams([]int{a, h, t, y}, abiAll(abiTerm("espent", bud, y), abiTerm("pel_main_allowed", a, h, t, y)))
+	post := op("meets2x", abiTerm("tlog"), abiTerm("sys_conv", lo, hi, m), abiNumber(stack),
+		abiTerm("pel_main_writes"), abiTerm("pel_main_allowed"), abiTerm("pel_main_spec"), exit, p)
+	return abiBind("!", []int{m, lo, hi, p, bud}, op("==>", pre, post))
+}
+
 func streamEntry(stack, offset uint64) int {
 	num := ta("num")
 	mem, perm := fun(num, num), fun(num, BOOL)
@@ -505,6 +781,94 @@ func streamEntry(stack, offset uint64) int {
 	return abiBind("!", []int{R, W, h, p, r, z, c, nf, vf}, op("==>", pre, abiBind("!", []int{u, t}, op("==>", reaches, done))))
 }
 
+func commandEntry(stack, offset uint64) int {
+	return commandClaim(stack, offset, false)
+}
+
+func commandStatus(stack, offset uint64) int {
+	return commandClaim(stack, offset, true)
+}
+
+func commandClaim(stack, offset uint64, status bool) int {
+	need(offset <= ^uint64(0)-(1<<20), "command argument offset overflow")
+	num := ta("num")
+	mem, perm := fun(num, num), fun(num, BOOL)
+	R, W := mkVar("R", perm), mkVar("W", perm)
+	h, p, r := mkVar("h", mem), mkVar("p", num), mkVar("r", mem)
+	z, c, nf, vf := mkVar("z", BOOL), mkVar("c", BOOL), mkVar("nf", BOOL), mkVar("vf", BOOL)
+	argc, ptr, length := mkVar("argc", num), mkVar("ptr", mem), mkVar("len", mem)
+	i, u, t := mkVar("i", num), mkVar("u", ta("mach")), mkVar("t", ta("trace"))
+	plus := func(a, b int) int { return abiTerm("+", a, b) }
+	end, word, frame := plus(p, abiTerm("linux_size")), abiTerm("WORD"), abiNumber(stack)
+	base, args := plus(p, abiNumber(offset)), plus(p, abiNumber(offset+(1<<20)))
+	size, sp := abiNumber(1<<20), app(r, abiNumber(31))
+	access := func(start int) int {
+		addr := plus(start, i)
+		outside := op("~", abiAll(op("<=", sp, plus(addr, frame)), op("<", addr, sp)))
+		return forall(i, op("==>", op("<", i, size), abiAll(app(R, addr), app(W, addr), outside)))
+	}
+	pre := abiAll(abiTerm("loaded", abiTerm("linux_machine"), h, p), abiTerm("aligned", p), op("<", end, word),
+		abiTerm("untouched", W, p, end), abiTerm("fine", r, h), abiTerm("stack", R, W, r, frame),
+		abiTerm("entry_args", R, W, h, sp, argc, ptr, length), op("<", plus(args, size), word), access(base), access(args))
+	start := abiTerm("Mach", r, z, c, p, h, nf, vf)
+	reaches := abiTerm("treaches", R, W, start, abiTerm("Quiet"), u, t)
+	a := abiTerm("argseq", argc, h, ptr, length)
+	b := abstract(i, app(h, plus(base, i)))
+	post := abiTerm("program_ensures", a, b)
+	var done int
+	if status {
+		done = abiTerm("command_status", post, t)
+	} else {
+		done = abiTerm("stream_told", abiTerm("program_allowed", a, b), post, t)
+	}
+	vars := []int{R, W, h, p, r, z, c, nf, vf, argc, ptr, length}
+	return abiBind("!", vars, op("==>", pre, abiBind("!", []int{u, t}, op("==>", reaches, done))))
+}
+
+func eventObservations(post, e int) (int, []int) {
+	num, seq, log := ta("num"), ta("seq"), ta("elog")
+	obs := []int{mkVar("bytes", seq)}
+	if termType[post] != BOOL {
+		post = app(post, abiTerm("ecount", e))
+		obs = append(obs, mkVar("count", num))
+	}
+	if termType[post] != BOOL {
+		post = app(app(post, abiTerm("gwrote", e)), abiTerm("wcount", e))
+		obs = append(obs, mkVar("wrote", seq), mkVar("writes", num))
+	}
+	if termType[post] != BOOL {
+		post = app(app(post, abiTerm("sview", e)), abiTerm("scount", e))
+		obs = append(obs, mkVar("calls", fun(num, seq)), mkVar("called", fun(num, num)))
+	}
+	if termType[post] != BOOL {
+		post = app(app(post, abiTerm("zview", e)), abiTerm("zcount", e))
+		obs = append(obs, mkVar("session", fun(num, fun(num, fun(num, seq)))), mkVar("sessions", fun(num, fun(num, fun(num, num)))))
+	}
+	if termType[post] != BOOL {
+		post = app(app(post, abiTerm("Enil")), e)
+		obs = append(obs, mkVar("before", log), mkVar("own", log))
+	}
+	return post, obs
+}
+
+func commandBindings() {
+	num, seq, log := ta("num"), ta("seq"), ta("elog")
+	mem := fun(num, num)
+	a, b, y := mkVar("a", seq), mkVar("b", mem), mkVar("y", mem)
+	e, w := mkVar("e", log), mkVar("w", seq)
+	i, k := mkVar("i", num), mkVar("k", num)
+	size := abiNumber(1 << 20)
+	input := abiTerm("sq_of", size, b)
+	permitted := abiTerm("pel_main_may", input, a, abiTerm("Enil"), e)
+	need(definition("program_allowed") == lams([]int{a, b, e}, permitted), "unexpected command input relation")
+	post, obs := eventObservations(abiTerm("pel_main_ensures", input, a, w, k, abiTerm("gread", e)), e)
+	need(termType[post] == BOOL && (len(obs) == 1 || len(obs) == 2 || len(obs) == 4 || len(obs) == 10), "unsupported command observations")
+	output := forall(i, op("==>", op("<", i, size), mkEq(app(y, i), abiTerm("sq_at", w, i))))
+	bound := abiAll(mkEq(abiTerm("sq_len", w), size), output, post)
+	result := abiAll(abiTerm("program_allowed", a, b, e), abiBind("?", []int{w}, bound))
+	need(definition("program_ensures") == lams([]int{a, b, e, k, y}, result), "unexpected command output relation")
+}
+
 func streamBindings() []int {
 	num, seq, log := ta("num"), ta("seq"), ta("elog")
 	mem := fun(num, num)
@@ -515,12 +879,7 @@ func streamBindings() []int {
 	input := abiTerm("sq_of", size, b)
 	permitted := abiTerm("pel_main_may", input, abiTerm("Enil"), e)
 	need(definition("program_allowed") == lams([]int{b, e}, permitted), "unexpected stream input relation")
-	post := abiTerm("pel_main_ensures", input, w, k, abiTerm("gread", e))
-	obs := []int{mkVar("bytes", seq)}
-	if termType[post] != BOOL {
-		post = app(post, abiTerm("ecount", e))
-		obs = append(obs, mkVar("count", num))
-	}
+	post, obs := eventObservations(abiTerm("pel_main_ensures", input, w, k, abiTerm("gread", e)), e)
 	output := forall(i, op("==>", op("<", i, size), mkEq(app(y, i), abiTerm("sq_at", w, i))))
 	bound := abiAll(mkEq(abiTerm("sq_len", w), size), output, post)
 	result := abiAll(abiTerm("program_allowed", b, e), abiBind("?", []int{w}, bound))
@@ -528,19 +887,24 @@ func streamBindings() []int {
 	return obs
 }
 
-func regionEntry(stack uint64, words bool) int {
+func regionEntry(stack uint64, words, scoped bool) int {
 	num := ta("num")
 	mem, perm := fun(num, num), fun(num, BOOL)
 	R, W := mkVar("R", perm), mkVar("W", perm)
 	h, p, r := mkVar("h", mem), mkVar("p", num), mkVar("r", mem)
 	z, c, nf, vf := mkVar("z", BOOL), mkVar("c", BOOL), mkVar("nf", BOOL), mkVar("vf", BOOL)
 	a, n, t := mkVar("a", num), mkVar("n", num), mkVar("t", ta("vmhistory"))
-	end := abiTerm("+", p, abiTerm("region_size"))
+	machine := "region"
+	if scoped {
+		machine = "scope"
+		need(stack >= 32, "scoped region needs its own stack frame")
+	}
+	end := abiTerm("+", p, abiTerm(machine+"_size"))
 	q := mkVar("q", num)
 	text := forall(q, op("==>", abiAll(op("<=", p, q), op("<", q, end)), abiAll(app(R, q), op("~", app(W, q)))))
 	frame := abiNumber(stack)
 	owner := abiTerm("region_owner", R, W, app(r, abiNumber(0)), app(r, abiNumber(31)), frame, h, a, n)
-	pre := abiAll(abiTerm("loaded", abiTerm("region_machine"), h, p), abiTerm("aligned", p),
+	pre := abiAll(abiTerm("loaded", abiTerm(machine+"_machine"), h, p), abiTerm("aligned", p),
 		op("<", end, abiTerm("WORD")), text, abiTerm("fine", r, h), abiTerm("stack", R, W, r, frame), owner)
 	start := abiTerm("Mach", r, z, c, p, h, nf, vf)
 	effect := abiTerm("pel_main_ensures")
@@ -548,6 +912,9 @@ func regionEntry(stack uint64, words bool) int {
 		effect = abiTerm("region_words_post", effect)
 	}
 	post := abiTerm("region_post", R, W, frame, effect, r, h, a, n, t)
+	if scoped {
+		post = abiTerm("scope_post", R, W, p, abiNumber(stack-32), effect, r, h, a, n, t)
+	}
 	run := abiTerm("vm_ends", R, W, start, abiTerm("Mapping", a, n, t), post)
 	return abiBind("!", []int{R, W, h, p, r, z, c, nf, vf, a, n, t}, op("==>", pre, run))
 }

@@ -10,6 +10,7 @@ use std::process::Command;
 #[path = "batches.rs"]
 mod batches;
 mod arguments;
+mod results;
 pub(crate) use arguments::WORDS as ARGUMENT_WORDS;
 mod callgraph;
 mod guidance;
@@ -61,12 +62,40 @@ const MODEL: [(&str, &str); 34] = [
     ("evlogic", include_str!("../../prover/theories/evlogic.thy")),
 ];
 
-const STD: [(&str, &str); 14] = [
+const PRELUDE: &str = "digits.peli";
+const STD: [(&str, &str); 41] = [
+    ("args.peli", include_str!("../../lib/args.peli")),
     ("copy_within.pel", include_str!("../../lib/copy_within.pel")),
     ("copy_from.pel", include_str!("../../lib/copy_from.pel")),
     ("fill_range.pel", include_str!("../../lib/fill_range.pel")),
     ("stdin_read.pel", include_str!("../../lib/stdin_read.pel")),
-    ("digits.peli", include_str!("../../lib/digits.peli")),
+    ("stdout_write.pel", include_str!("../../lib/stdout_write.pel")),
+    ("stderr_write.pel", include_str!("../../lib/stderr_write.pel")),
+    ("fd_read.pel", include_str!("../../lib/fd_read.pel")),
+    ("fd_write.pel", include_str!("../../lib/fd_write.pel")),
+    ("fd_open.pel", include_str!("../../lib/fd_open.pel")),
+    ("fd_close.pel", include_str!("../../lib/fd_close.pel")),
+    ("fd_truncate.pel", include_str!("../../lib/fd_truncate.pel")),
+    ("fd_stat.pel", include_str!("../../lib/fd_stat.pel")),
+    ("fd_write_all.pel", include_str!("../../lib/fd_write_all.pel")),
+    ("fd_pump.pel", include_str!("../../lib/fd_pump.pel")),
+    ("fd_copy.pel", include_str!("../../lib/fd_copy.pel")),
+    ("stdout_write_all.pel", include_str!("../../lib/stdout_write_all.pel")),
+    ("stderr_write_all.pel", include_str!("../../lib/stderr_write_all.pel")),
+    ("stderr_write3.pel", include_str!("../../lib/stderr_write3.pel")),
+    ("fd_pump_out.pel", include_str!("../../lib/fd_pump_out.pel")),
+    ("fd_copy_out.pel", include_str!("../../lib/fd_copy_out.pel")),
+    ("fd_count.pel", include_str!("../../lib/fd_count.pel")),
+    ("path_copy_out.pel", include_str!("../../lib/path_copy_out.pel")),
+    ("path_count.pel", include_str!("../../lib/path_count.pel")),
+    ("args_load.pel", include_str!("../../lib/args_load.pel")),
+    ("arg_end.pel", include_str!("../../lib/arg_end.pel")),
+    ("arg_next.pel", include_str!("../../lib/arg_next.pel")),
+    ("bytes_same.pel", include_str!("../../lib/bytes_same.pel")),
+    ("stdout_dec_line.pel", include_str!("../../lib/stdout_dec_line.pel")),
+    ("same.peli", include_str!("../../lib/same.peli")),
+    (PRELUDE, include_str!("../../lib/digits.peli")),
+    ("decimal_width.peli", include_str!("../../lib/decimal_width.peli")),
     ("span_digits.peli", include_str!("../../lib/span_digits.peli")),
     ("span_digits.pel", include_str!("../../lib/span_digits.pel")),
     ("parse_dec.peli", include_str!("../../lib/parse_dec.peli")),
@@ -77,6 +106,64 @@ const STD: [(&str, &str); 14] = [
     ("parse_dec.steps", include_str!("../../lib/parse_dec.steps")),
     ("span_digits.steps", include_str!("../../lib/span_digits.steps")),
 ];
+
+fn standard_theory(source: &str, file: &str) -> Option<&'static str> {
+    Some(match (source, file) {
+        ("std/stdin_read.pel", "stdin_read.thy") => include_str!("../../lib/stdin_read.thy"),
+        ("std/stdout_write.pel", "stdout_write.thy") => include_str!("../../lib/stdout_write.thy"),
+        ("std/stderr_write.pel", "stderr_write.thy") => include_str!("../../lib/stderr_write.thy"),
+        ("std/fd_read.pel", "fd_read.thy") => include_str!("../../lib/fd_read.thy"),
+        ("std/fd_write.pel", "fd_write.thy") => include_str!("../../lib/fd_write.thy"),
+        ("std/fd_open.pel", "fd_open.thy") => include_str!("../../lib/fd_open.thy"),
+        ("std/fd_close.pel", "fd_close.thy") => include_str!("../../lib/fd_close.thy"),
+        ("std/fd_truncate.pel", "fd_truncate.thy") => include_str!("../../lib/fd_truncate.thy"),
+        ("std/fd_stat.pel", "fd_stat.thy") => include_str!("../../lib/fd_stat.thy"),
+        _ => return None,
+    })
+}
+
+fn proof_references(root: &Path, law: Option<&str>) -> Option<String> {
+    let mut proofs = String::new();
+    let mut add = |theory: &str| {
+        if !crate::vocab::independent(theory) {
+            proofs.push_str(theory);
+            proofs.push('\n');
+        }
+    };
+    if let Some(text) = law {
+        add(text);
+    }
+    for entry in std::fs::read_dir(root).ok()? {
+        let entry = entry.ok()?;
+        let file = entry.file_name();
+        let Some(unit) = file.to_str()?.strip_suffix(".labels") else { continue };
+        let labels = crate::label::entries(root, unit).ok()?;
+        if labels.is_empty() {
+            std::fs::read_to_string(entry.path()).ok()?;
+        }
+        for (_, _, proof, goal) in labels {
+            add(&std::fs::read_to_string(proof).ok()?);
+            add(&std::fs::read_to_string(goal).ok()?);
+        }
+    }
+    Some(proofs)
+}
+
+fn select_standard(sources: &mut evidence::Sources, proofs: &str) {
+    let unused = syntax::inputs::unused_standard(sources, PRELUDE, proofs, |source, text| {
+        let files = syntax::given_files(text);
+        !files.is_empty() && files.iter().all(|file| {
+            if source.starts_with("std/") {
+                return standard_theory(source, file).is_some_and(crate::vocab::independent);
+            }
+            Path::new(source).parent().and_then(|p| std::fs::read_to_string(p.join(file)).ok())
+                .is_some_and(|text| crate::vocab::independent(&text))
+        })
+    });
+    for name in unused {
+        sources.remove(&format!("{name}.peli"));
+    }
+}
 
 #[derive(Clone)]
 struct Unit {
@@ -460,7 +547,7 @@ impl Prover {
                     cmd.arg("--use").arg(u);
                 }
                 cmd.arg("--still").arg(&lib);
-                self.worker.call(&cmd, begun, None)?.is_some_and(|r| r.ok)
+                self.worker.call(&cmd, begun, None, None)?.is_some_and(|r| r.ok)
             } else {
                 crate::proof_cache::rebind(name, &lib, uses)
             };
@@ -542,6 +629,18 @@ impl Prover {
         }
         let brief = self.out.join(format!("{name}.brief"));
         let _ = std::fs::remove_file(&brief);
+        let clause = self.out.join(format!("{name}.clause"));
+        let late = |limit: Option<u64>| {
+            let at = std::fs::read_to_string(&clause).unwrap_or_default();
+            match at.trim().is_empty() {
+                true => format!("the proof took longer than {} seconds", limit.unwrap_or(0)),
+                false => format!("the proof took longer than {} seconds\n  it was showing {}", limit.unwrap_or(0), at.trim()),
+            }
+        };
+        let each = worker::clause_budget(body, limit, std::env::var("PEL_CLAUSE_SECS").ok().as_deref());
+        if limit.is_some() || each.is_some() {
+            cmd.env("PEL_CLAUSE_LOG", &clause);
+        }
         if limit.is_some() {
             cmd.env("PEL_BRIEF_LOG", &brief);
             if std::env::var("PEL_LABEL_STEPS").is_err() {
@@ -571,6 +670,7 @@ impl Prover {
         let mut again = true;
         let (ok, status, stdout, stderr) = loop {
             reset_proof(&lib)?;
+            let _ = std::fs::remove_file(&clause);
             if let Some(error) = candidates.and_then(|units| counterexample(&self.out, name, units)) {
                 std::fs::write(&out_path, "").map_err(|e| e.to_string())?;
                 std::fs::write(&err_path, &error).map_err(|e| e.to_string())?;
@@ -583,10 +683,10 @@ impl Prover {
                         self.worker.prepare(unit, 1)?;
                     }
                 }
-                let Some(reply) = self.worker.call(&cmd, start, limit)? else {
+                let Some(reply) = self.worker.call(&cmd, start, limit, each.map(|n| (clause.as_path(), n)))? else {
                     crate::profile::run(name, begun, "timeout");
                     crate::sepgen::flowgen::ran_out(name, &brief);
-                    return Err(format!("the proof took longer than {} seconds", limit.unwrap_or(0)));
+                    return Err(late(limit));
                 };
                 std::fs::write(&out_path, reply.stdout).map_err(|e| e.to_string())?;
                 std::fs::write(&err_path, reply.stderr).map_err(|e| e.to_string())?;
@@ -596,8 +696,9 @@ impl Prover {
                 let err_file = std::fs::File::create(&err_path).map_err(|e| e.to_string())?;
                 cmd.stdout(out_file).stderr(err_file);
                 let mut child = cmd.spawn().map_err(|e| format!("cannot run {}: {e}", self.exe.display()))?;
+                let mut watch = each.map(worker::ClauseWatch::new);
                 let status = loop {
-                    if limit.is_none() {
+                    if limit.is_none() && watch.is_none() {
                         break child.wait().map_err(|e| e.to_string())?;
                     }
                     if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
@@ -613,7 +714,15 @@ impl Prover {
                         let _ = child.wait();
                         crate::profile::run(name, begun, "timeout");
                         crate::sepgen::flowgen::ran_out(name, &brief);
-                        return Err(format!("the proof took longer than {} seconds", limit.unwrap_or(0)));
+                        return Err(late(limit));
+                    }
+                    if let Some(clock) = &mut watch {
+                        if let Err(reason) = clock.check(&clause) {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            crate::profile::run(name, begun, "timeout");
+                            return Err(reason);
+                        }
                     }
                     let interval = if start.elapsed().as_secs() < 1 { 5 } else { 50 };
                     std::thread::sleep(std::time::Duration::from_millis(interval));
@@ -720,6 +829,24 @@ fn readers(out: &Path) -> HashMap<String, Vec<String>> {
 }
 
 impl Prover {
+    fn discard_standard(&self, sources: &evidence::Sources) -> Res<()> {
+        for (key, _) in STD {
+            let Some(name) = key.strip_suffix(".peli") else { continue };
+            if sources.contains_key(key) { continue; }
+            let unit = format!("vocab_{name}");
+            let lib = self.out.join(format!("{unit}.lib"));
+            if lib.try_exists().unwrap_or(true) {
+                self.forget_users(&unit);
+                forget(&self.out, &unit);
+            }
+            for ext in ["lib", "holproof", "thy"] {
+                let path = lib.with_extension(ext);
+                crate::pool::remove_if_present(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            }
+        }
+        Ok(())
+    }
+
     fn forget_users(&self, name: &str) {
         crate::pool::unmake(&self.out.join(format!("{name}.lib")));
         if !self.project {
@@ -872,6 +999,7 @@ fn unit(
     let instantiate = |file: &str, text: &str| syntax::parse_as(text, name).map_err(|e| format!("{file}: {e}"));
     let mut items = instantiate(file, text)?;
     crate::lower::lemma_calls(&mut items, lemmas).map_err(|e| format!("{file}: {e}"))?;
+    crate::lower::guard_arm_ends(&mut items);
     let found = match hints {
         Some((path, text)) => syntax::hints(text).map_err(|e| format!("{path}: {e}"))?,
         None => vec![],
@@ -950,8 +1078,35 @@ impl Interfaces {
             if let Item::Fn(f) = &mut item {
                 if f.reads.is_some() {
                     f.params.push(("read".into(), Type::Slice(false, "u8".into(), None)));
-                    if matches!(crate::observation::Observation::of(f), crate::observation::Observation::Counted) {
+                    if crate::observation::Observation::of(f).counted() {
                         f.params.push((crate::observation::COUNT.into(), Type::Name("usize".into(), None)));
+                    }
+                    if f.writes {
+                        f.params.push(("write".into(), Type::Slice(false, "u8".into(), None)));
+                        f.params.push((crate::observation::WCOUNT.into(), Type::Name("usize".into(), None)));
+                    }
+                    if f.sys {
+                        if f.ensures.iter().any(crate::observation::asks_open) {
+                            f.params.push((crate::observation::OPENED.into(), Type::Slice(false, "usize".into(), None)));
+                            f.ensures = f.ensures.iter().map(crate::observation::plain_open).collect();
+                        }
+                        f.params.push(("stderr".into(), Type::Slice(false, "u8".into(), None)));
+                        f.params.push((crate::observation::ECOUNT.into(), Type::Name("usize".into(), None)));
+                        for x in crate::observation::ghosts(f) {
+                            f.params.push((x, Type::Name("usize".into(), None)));
+                        }
+                        let mut seen: Vec<String> = f.views.iter().map(|v| v.0.clone()).collect();
+                        seen.push("read".into());
+                        seen.push("write".into());
+                        for a in &seen {
+                            for b in &seen {
+                                f.params.push((format!("{a}.before({b})"), Type::Name("usize".into(), None)));
+                            }
+                        }
+                        for (name, off, _) in f.views.clone() {
+                            f.params.push((format!("{name}.count()"), Type::Name("usize".into(), None)));
+                            f.params.push((name, Type::Slice(false, if off == 5 || off == 8 { "usize" } else { "u8" }.into(), None)));
+                        }
                     }
                 }
             }
@@ -2032,9 +2187,10 @@ fn compile_pass(
     };
     let function = target == crate::exe::Target::Function;
     let file_target = target == crate::exe::Target::File;
-    let stream = target == crate::exe::Target::Stream;
-    let region_words = target == crate::exe::Target::WordRegion;
-    let region = target == crate::exe::Target::Region || region_words;
+    let command = target == crate::exe::Target::Command;
+    let stream = target == crate::exe::Target::Stream || command;
+    let region_words = target.region_words();
+    let region = target.region();
     let atomic = target == crate::exe::Target::Atomic;
     let (x86, xcalls) = crate::x86::requested(root)?;
     if x86 && !function {
@@ -2091,7 +2247,7 @@ fn compile_pass(
         return Err("a separate unit requires a local ARM64 function project without an approval or timing claim".into());
     }
     let mut resumed = None;
-    let sources = if let Some((req,project))=request.as_mut().and_then(|r| r.project.map(|p| (r,p))) {
+    let mut sources = if let Some((req,project))=request.as_mut().and_then(|r| r.project.map(|p| (r,p))) {
         if !project.has_main() {
             return Err(format!("{dir} has no main.pel"));
         }
@@ -2123,6 +2279,34 @@ fn compile_pass(
                 }
             }
         }
+        let mut files: Vec<String> = sources.keys().filter(|k| k.ends_with(".pel")).cloned().collect();
+        files.sort();
+        for key in files {
+            let (path, text) = sources[&key].clone();
+            if path.starts_with("std/") {
+                continue;
+            }
+            let parts = syntax::split_units(&text).map_err(|e| format!("{path}: {e}"))?;
+            if parts.is_empty() {
+                continue;
+            }
+            sources.remove(&key);
+            for (name, part) in parts {
+                if sources.insert(format!("{name}.pel"), (path.clone(), part)).is_some() {
+                    return Err(format!("{path}: the function {name} also has its own file"));
+                }
+            }
+        }
+        let own: Vec<String> = sources.iter().filter(|(_, (path, _))| !path.starts_with("std/")).map(|(k, _)| k.clone()).collect();
+        for key in own {
+            let other = match key.strip_suffix(".peli") {
+                Some(base) => format!("{base}.pel"),
+                None => format!("{key}i"),
+            };
+            if sources.get(&other).is_some_and(|(path, _)| path.starts_with("std/")) {
+                sources.remove(&other);
+            }
+        }
         if !detached && !sources.contains_key("main.pel") {
             return Err(format!("{dir} has no main.pel"));
         }
@@ -2131,6 +2315,14 @@ fn compile_pass(
         }
         sources
     };
+    if !local && root != Path::new("std") {
+        if let Some(proofs) = proof_references(root, law.as_deref()) {
+            select_standard(&mut sources, &proofs);
+        }
+    }
+    if build.is_some() {
+        prover.discard_standard(&sources)?;
+    }
     let mut keys: Vec<&String> = sources.keys().collect();
     keys.sort();
     keys.retain(|k| k.ends_with(".peli") && !sources.contains_key(&k[..k.len() - 1]));
@@ -2151,7 +2343,11 @@ fn compile_pass(
     }
     for (key, (_, text)) in &sources {
         if !reused || keys.binary_search(&key).is_err() {
-            let _ = crate::poly::lenient(|| syntax::parse(text));
+            if let Ok(items) = crate::poly::lenient(|| syntax::parse(text)) {
+                syntax::loan::note(&items)?;
+            } else {
+                syntax::loan::templates(text)?;
+            }
         }
     }
     crate::carry::know(contracts(&sources));
@@ -2308,7 +2504,25 @@ fn compile_pass(
         return Err("pel.toml: read_windows does not support event functions".into());
     }
     let windows = read_windows.as_ref().map(|rules| reading::Windows::new(&units, rules)).transpose()?;
-    let eligible = windows.is_none() && assembly.is_none() && approval && function
+    let main_function = units.iter().find(|u| u.name == "main").and_then(|u| public(&u.items).first().copied());
+    if !function && main_function.and_then(syntax::loan::origin).is_some() {
+        return Err("return a slice through an ARM64 function entry or to a Pel caller".into());
+    }
+    let stack_words = main_function.and_then(arguments::stack_words);
+    let pair = match main_function {
+        Some(f) if function => results::ResultEntry::new(f)?,
+        _ => None,
+    };
+    if (stack_words.is_some() || pair.is_some()) && (!function || x86 || buffer || detached || assembly.is_some() || maps
+        || prover.timing || windows.is_some() || law.is_some() || crate::counted::step_limit(root)?.is_some()
+        || crate::freedom::exact_mode(root)?.is_some() || units.iter().any(|u| u.trusted || u.given.is_some()
+            || public(&u.items)[0].reads.is_some() || crate::freedom::clause(&checked_contract(u)).is_some())) {
+        if pair.is_some() {
+            return Err("a Result entry requires an exact compiled ARM64 function with the standard convention".into());
+        }
+        return Err("stack arguments require an exact compiled ARM64 function with the standard convention".into());
+    }
+    let eligible = stack_words.is_none() && pair.is_none() && windows.is_none() && assembly.is_none() && approval && function
         && !x86
         && !prover.timing
         && law.is_none()
@@ -2348,6 +2562,12 @@ fn compile_pass(
         crate::lower::extend_framed(&b.frames);
     }
     let ev: Vec<String> = units.iter().filter(|u| public(&u.face).first().is_some_and(|f| f.reads.is_some())).map(|u| u.name.clone()).collect();
+    let writers: Vec<String> = units.iter().filter(|u| public(&u.face).first().is_some_and(|f| f.writes)).map(|u| u.name.clone()).collect();
+    for u in &units {
+        if let Some(c) = u.calls.iter().find(|c| writers.contains(c)).filter(|_| !writers.contains(&u.name)) {
+            return Err(format!("{}: {} calls {c}, which writes, so the contract of {} must say `writes` too", u.file, u.name, u.name));
+        }
+    }
     for u in &units {
         for c in u.calls.iter().filter(|c| ev.contains(c)) {
             if !ev.contains(&u.name) {
@@ -2388,7 +2608,16 @@ fn compile_pass(
     if stream {
         let main = units.iter().find(|u| u.name == "main").ok_or("no main")?;
         let f = public(&main.items)[0];
-        if f.reads.is_none()
+        if command {
+            if !matches!(f.params.as_slice(), [(_, Type::Slice(true, t, _)), (_, Type::Slice(false, a, _))] if t == "u8" && a == "u8")
+                || !matches!(&f.result, Some((_, Type::Name(t, _))) if t == "usize")
+            {
+                return Err("the command target needs main(&mut [u8], &[u8]) -> usize".into());
+            }
+            if f.reads.is_none() {
+                return Err("main.pel: a command says what it reads and writes; one that only gives a status has `writes` after its ensures, and `write.len() == 0` in them".into());
+            }
+        } else if f.reads.is_none()
             || !matches!(f.params.as_slice(), [(_, Type::Slice(true, t, _))] if t == "u8")
             || !matches!(&f.result, Some((_, Type::Name(t, _))) if t == "usize")
         {
@@ -2461,11 +2690,14 @@ fn compile_pass(
                     }
                 }
                 false => {
-                    if !u.calls.iter().any(|c| ev.contains(c)) {
+                    if !u.calls.iter().any(|c| ev.contains(c)) && !(command && u.name == "main") {
                         return Err(format!("{}: {} is compiled and says it reads, but calls no function that reads; a compiled function reads only through a call, for now", u.file, u.name));
                     }
                     if let Some(c) = nested_event(f.body.as_deref().unwrap_or_default(), &ev) {
                         return Err(format!("{}: {} calls {c}, which reads, inside the condition of an if or a loop; call it before and test its result", u.file, u.name));
+                    }
+                    if f.unbounded && !crate::sepgen::chosen() {
+                        return Err(format!("{}: the old proof path requires read bounds for {}. Use path = \"driver\" in pel.toml for unbounded I/O", u.file, u.name));
                     }
                 }
             }
@@ -2674,7 +2906,17 @@ fn compile_pass(
             extra.push(("constant_time".to_string(), "constant_time = true".to_string()));
         }
         if u.name == "main" && function {
-            extra.push(("target".to_string(), function_abi(f)?));
+            let abi = match stack_words {
+                Some(count) => {
+                    if f.params.len() != 7 || f.params[6].0 != arguments::WORDS {
+                        return Err("stack arguments did not produce the expected word block".into());
+                    }
+                    format!("ARM64 function ({}) -> usize", vec!["usize"; 8 + count].join(", "))
+                }
+                None if pair.is_some() => pair.as_ref().unwrap().abi(),
+                None => function_abi(f)?,
+            };
+            extra.push(("target".to_string(), abi));
             if maps {
                 extra.push(("arm_model".to_string(), format!("arm_model = \"neon-map-1\" sha256 {}", pel_digest::hex(&theories.digest))));
             }
@@ -2690,15 +2932,21 @@ fn compile_pass(
             extra.push(("target".to_string(), "ARM64 LSE atomic v1 (shared aligned u64 pointer, action, argument) -> prior usize, acquire load, acquire-release compare exchange, 48-byte frame plus callback (usize, usize, usize) -> usize, finite interference".to_string()));
         }
         if u.name == "main" && region {
-            let target = if region_words {
+            let target = if target.scoped() && region_words {
+                "Linux ARM64 scope64 v1 (owner pointer, requested bytes, argument) -> (value, cleanup), callback (&mut [u64], previous bytes, requested bytes, argument), 65536-byte blocks, request < 2^48, release after success, failure per field = 2^64-1"
+            } else if target.scoped() {
+                "Linux ARM64 scope v1 (owner pointer, requested bytes, argument) -> (value, cleanup), callback (&mut [u8], previous bytes, requested bytes, argument), 65536-byte blocks, request < 2^48, release after success, failure per field = 2^64-1"
+            } else if region_words {
                 "Linux ARM64 region64 v1 (owner pointer, requested bytes, argument) -> usize, callback (&mut [u64], previous bytes, requested bytes, argument), 65536-byte blocks, request < 2^48, failure = 2^64-1"
             } else {
                 "Linux ARM64 region v1 (owner pointer, requested bytes, argument) -> usize, callback (&mut [u8], previous, requested, argument), 65536-byte blocks, request < 2^48, failure = 2^64-1"
             };
             extra.push(("target".to_string(), target.to_string()));
         }
-        if u.name == "main" && stream {
-            extra.push(("target".to_string(), "Linux ARM64 stream v1 (stdin 0, stdout 1, 1048576-byte output, no initial read)".to_string()));
+        if u.name == "main" && command {
+            extra.push(("target".to_string(), "Linux ARM64 command v1 (arguments, stdin 0, stdout 1, 1048576-byte output, no initial read)".to_string()));
+        } else if u.name == "main" && stream {
+            extra.push(("target".to_string(), "Linux ARM64 stream v2 (stdin 0, stdout 1, 1048576-byte output, no initial read, excess result is exit status capped at 125)".to_string()));
         }
         if u.name == "main" && file_target {
             extra.push(("target".to_string(), "Linux ARM64 file v1 (stdin 0, stdout 1, file 3, 1-byte transfers, 1048576-byte state)".to_string()));
@@ -2962,6 +3210,11 @@ fn compile_pass(
     }).collect();
     let driver = std::env::var("PEL_LEAF").as_deref() == Ok("drive");
     let plain_std = crate::opt::wide_homes() || std::env::var("PEL_STD_LEAF").as_deref() == Ok("1");
+    let stepped = |u: &Unit| std::env::var("PEL_STD_LEAF").as_deref() != Ok("0") && sources.contains_key(&format!("{}.steps", syntax::instance::template(&u.name)));
+    let opened = |u: &Unit| -> Option<Vec<String>> {
+        let (_, text) = sources.get(&format!("{}.steps", syntax::instance::template(&u.name)))?;
+        crate::modular::step_openings(text).ok()
+    };
     let scans = settings.scans() && !prover.timing && !detached && windows.is_none() && crate::sepgen::chosen();
     let vectors = guided && scans && settings.lanes();
     let stores = guided && settings.select();
@@ -2997,7 +3250,7 @@ fn compile_pass(
         signature.shared.iter().filter(|&&r| r < 16 && !signature.wide.contains(&r)).fold(0, |mask, &r| mask | 1 << r)
     };
     let mut widened = std::collections::HashSet::new();
-    let prefer_frame = |u: &Unit| (driver && !(synthesized && u.generated) && !scan(u) && !(plain_std && u.file.starts_with("std/"))) || (crate::sepgen::chosen() && ranges.contains_key(u.name.as_str()));
+    let prefer_frame = |u: &Unit| (driver && !(synthesized && u.generated) && !scan(u) && !((plain_std || stepped(u)) && u.file.starts_with("std/"))) || (crate::sepgen::chosen() && ranges.contains_key(u.name.as_str()));
     let direct_return = std::env::var("PEL_OPT").as_deref() == Ok("guided");
     let omit_frame = |u: &Unit| {
         matches!(std::env::var("PEL_OPT").as_deref(), Ok("lean" | "guided"))
@@ -3029,6 +3282,7 @@ fn compile_pass(
     if selected.is_none() && ev.is_empty() && GOAL.lock().map_err(|e| e.to_string())?.is_none() {
         let mut list = vec![];
         for (u, below) in work.iter().zip(&belows).filter(|(u, _)| u.given.is_none()) {
+            crate::modular::set_opened(opened(u));
             crate::caller::set_cycle(if u.again || !u.cycle.is_empty() { Some(u.cycle.clone()) } else { None });
             let _ = crate::lower::take_names();
             theirs.truncate(1);
@@ -3068,6 +3322,7 @@ fn compile_pass(
             list.push(warm::Code { name: u.name.clone(), deps, text, hints });
         }
         crate::caller::set_cycle(None);
+        crate::modular::set_opened(None);
         let _ = crate::lower::take_names();
         crate::profile::mark("precompile");
         prepared = warm::Codes::build(&prover, list);
@@ -3082,6 +3337,7 @@ fn compile_pass(
         let callees: Vec<&Unit> = u.calls.iter().filter_map(|c| work.iter().find(|x| x.name == *c)).collect();
         deps.extend(below.iter().map(|&j| &order[j]).filter(|n| **n != u.name).map(|n| faces[n].clone()));
         let lib = faces[&u.name].clone();
+        crate::modular::set_opened(opened(u));
         crate::caller::set_cycle(if u.again || !u.cycle.is_empty() { Some(u.cycle.clone()) } else { None });
         let f = public(&u.items)[0];
         if f.within.is_some() && u.given.is_none() {
@@ -3157,12 +3413,13 @@ fn compile_pass(
         }
         let mut alt: Option<Fallback> = None;
         let mut retry = crate::sepgen::Retries::default();
+        let mut xk_names: Vec<String> = vec![];
         let text = if let (Some(file), true) = (&u.given, ev.contains(&u.name)) {
             let here = Path::new(&u.file).parent().unwrap_or(Path::new("."));
             let path = here.join(file);
-            let theirs = match (u.file.as_str(), file.as_str()) {
-                ("std/stdin_read.pel", "stdin_read.thy") => include_str!("../../lib/stdin_read.thy").to_string(),
-                _ => read(&path)?,
+            let theirs = match standard_theory(&u.file, file) {
+                Some(text) => text.to_owned(),
+                None => read(&path)?,
             };
             let head = format!("define pel_{}_code =", u.name);
             let n = &u.name;
@@ -3250,6 +3507,14 @@ fn compile_pass(
             let path = here.join(file);
             let theirs = match (u.file.as_str(), file.as_str()) {
                 ("std/stdin_read.pel", "stdin_read.thy") => include_str!("../../lib/stdin_read.thy").to_string(),
+                ("std/stdout_write.pel", "stdout_write.thy") => include_str!("../../lib/stdout_write.thy").to_string(),
+                ("std/stderr_write.pel", "stderr_write.thy") => include_str!("../../lib/stderr_write.thy").to_string(),
+                ("std/fd_read.pel", "fd_read.thy") => include_str!("../../lib/fd_read.thy").to_string(),
+                ("std/fd_write.pel", "fd_write.thy") => include_str!("../../lib/fd_write.thy").to_string(),
+                ("std/fd_open.pel", "fd_open.thy") => include_str!("../../lib/fd_open.thy").to_string(),
+                ("std/fd_close.pel", "fd_close.thy") => include_str!("../../lib/fd_close.thy").to_string(),
+                ("std/fd_truncate.pel", "fd_truncate.thy") => include_str!("../../lib/fd_truncate.thy").to_string(),
+                ("std/fd_stat.pel", "fd_stat.thy") => include_str!("../../lib/fd_stat.thy").to_string(),
                 _ => read(&path)?,
             };
             let head = format!("define pel_{}_code =", u.name);
@@ -3495,6 +3760,7 @@ fn compile_pass(
                 let line = face.lines().find(|l| l.starts_with(&head)).ok_or_else(|| format!("no call of {k}"))?;
                 let list = line[head.len()..].split(" (t:elog)").next().unwrap_or_default();
                 let qty = line.split("(Q:").nth(1).and_then(|r| r.split(" -> elog -> bool)").next()).ok_or_else(|| format!("no call of {k}"))?;
+                let qty = if qty == "num -> num" { "num" } else { qty };
                 code = format!("define pel_{}_{k}_qcall{list} (Q:{qty} -> bool) = T;\n\n{}", u.name, code.replace(&format!("pel_{k}_call "), &format!("pel_{}_{k}_qcall ", u.name)));
             }
             areas.insert(u.name.clone(), crate::lower::area(&crate::lower::peek_array()));
@@ -3550,16 +3816,53 @@ fn compile_pass(
                         let theirs = read(&out.join(format!("{c}_face.thy")))?;
                         kids.push(crate::caller::Kid { observation: observation(c), name: c.clone(), event: ev.contains(c), may: crate::caller::may_of(&theirs, c) });
                     }
-                    Some(crate::caller::Reads { observation: observation(&u.name), own: (k, n), kids })
+                    Some(crate::caller::Reads { observation: observation(&u.name), own: (k, n), kids, open: public(&u.face).first().is_some_and(|f| f.diverges), xk: {
+                        let opens: Vec<String> = u.calls.iter().filter(|c| units.iter().find(|x| &x.name == *c).and_then(|x| public(&x.face).into_iter().next()).is_some_and(|f| f.diverges)).cloned().collect();
+                        let me = public(&u.face).into_iter().next();
+                        if let Some(c) = opens.first() {
+                            if !me.is_some_and(|f| f.diverges && f.unbounded) {
+                                return Err(format!("{}: {c} may not return, so {} needs `reads` with no bound and `may not return`", u.file, u.name));
+                            }
+                        }
+                        opens
+                    } })
                 }
             };
-            let evs = reads.as_ref().map(|r| crate::sepgen::sepev::Ev { head: String::new(), counted: r.observation.counted() || r.kids.iter().any(|k| k.observation.counted()), own: r.own.clone(), kids: r.kids.iter().map(|k| (k.name.clone(), k.may.clone())).collect(), path: vec![], name: String::new() });
+            xk_names = reads.as_ref().map(|r| r.xk.clone()).unwrap_or_default();
+            let face = public(&u.face).into_iter().next();
+            let frame = face.map(crate::sepgen::sepev::CallerFrame::new).unwrap_or_default();
+            let mut classes: Vec<String> = vec![];
+            for v in face.into_iter().flat_map(|f| &f.views) {
+                if v.2.starts_with('#') && !classes.contains(&v.1.to_string()) {
+                    classes.push(v.1.to_string());
+                }
+            }
+            let ghosts = face.map(crate::observation::ghosts).unwrap_or_default();
+            let frames: Vec<_> = u
+                .calls
+                .iter()
+                .filter_map(|c| units.iter().find(|x| &x.name == c).and_then(|x| public(&x.face).into_iter().next()).map(|f| (c.clone(), crate::observation::frame_events(f))))
+                .collect();
+            let cghosts: Vec<(String, Vec<String>)> = u
+                .calls
+                .iter()
+                .filter_map(|c| units.iter().find(|x| &x.name == c).and_then(|x| public(&x.face).into_iter().next()).map(|f| (c.clone(), crate::observation::ghosts(f))))
+                .filter(|x| !x.1.is_empty())
+                .collect();
+            let evs = reads.as_ref().map(|r| crate::sepgen::sepev::Ev { befores: vec![], head: String::new(), open: r.open, io: r.observation.io(), sys: r.observation.sys(), quiet: vec![], wide: vec![], classes: classes.clone(), ghosts: ghosts.clone(), theirs: vec![], done: vec![], sess: vec![], clauses: units.iter().find(|x| x.name == u.name).and_then(|x| public(&x.face).into_iter().next()).map(|f| f.ensures.iter().flat_map(clause_lines).map(|l| format!("line {l}")).collect()).unwrap_or_default(), cghosts: cghosts.clone(), frame, frames: frames.clone(), counted: r.observation.counted() || r.kids.iter().any(|k| k.observation.counted()), own: r.own.clone(), kids: r.kids.iter().map(|k| (k.name.clone(), k.may.clone())).collect(), path: vec![], name: String::new(), xk: r.xk.clone() });
             let plain = !u.again && u.cycle.is_empty() && u.back.is_none() && u.given.is_none();
             let deferred = reads.is_none() && ev.is_empty() && !u.trusted && u.given.is_none() && crate::sepgen::chosen()
                 && std::env::var_os("PEL_LINK").is_none();
             crate::caller::set_reads(reads);
-            let prepare = if deferred { crate::caller::outline } else { crate::caller::proof };
-            let made = prepare(&u.face, &theirs, &u.items, &vocab_items, &printed).map(|t| crate::steer::scripts(&t));
+            let (made, whole) = match deferred {
+                true => (crate::caller::outline(&u.face, &theirs, &u.items, &vocab_items, &printed), true),
+                false => match crate::caller::head(&u.face, &theirs, &u.items, &vocab_items, &printed) {
+                    Ok((t, whole)) => (Ok(t), whole),
+                    Err(e) => (Err(e), true),
+                },
+            };
+            let made = made.map(|t| crate::steer::scripts(&t));
+            let wide = || format!("{} has too many paths for one function: move a part of it into a function of its own", u.name);
             crate::caller::set_reads(None);
             set_specs(u);
             match (made, crate::sepgen::chosen()) {
@@ -3581,7 +3884,9 @@ fn compile_pass(
                         false => Err("sep: loops or recursion".to_string()),
                     };
                     let complete = |t: String| {
-                        if deferred {
+                        if !whole {
+                            Err(wide())
+                        } else if deferred {
                             crate::caller::proof(&u.face, &theirs, &u.items, &vocab_items, &printed).map(|t| crate::steer::scripts(&t))
                         } else {
                             Ok(t)
@@ -3595,11 +3900,11 @@ fn compile_pass(
                                     deps2.push(lib);
                                 }
                             }
-                            alt = Some(if deferred {
-                                Fallback::Caller { printed: printed.clone(), tail: String::new() }
-                            } else {
-                                Fallback::Ready(t)
-                            });
+                            alt = match (deferred, whole) {
+                                (true, _) => Some(Fallback::Caller { printed: printed.clone(), tail: String::new() }),
+                                (false, true) => Some(Fallback::Ready(t)),
+                                (false, false) => None,
+                            };
                             Ok(text)
                         }
                         Ok(_) => {
@@ -3612,6 +3917,7 @@ fn compile_pass(
                         }
                     }
                 }
+                (Ok(_), false) if !whole => Err(wide()),
                 (made, _) => made,
             }
         };
@@ -3628,6 +3934,11 @@ fn compile_pass(
             let area = areas.get(&u.name).copied().unwrap_or(0);
             let stated = crate::direct::Stated { extended, name: &u.name, module: None, ev: ev.contains(&u.name), calls: &flags, framed, conv: None, kid_conv: None, area, by };
             let tail = crate::direct::accepted(&stated);
+            let tail = match f.diverges && ev.contains(&u.name) {
+                true => crate::sepgen::sepev::budgeted(&tail, &u.name, true).replacen("apply guard_post >>", "apply guard_postx >>", 1).replacen(&format!("| apply pel_{}_allowed_back }}", u.name), &format!("| apply pel_{}_allowed_back | {{ intro; assumption }} | {{ intro; simp_at h1 []; assumption }} }}", u.name), 1),
+                false => tail,
+            };
+            let tail = crate::sepgen::sepev::xdeps(&tail, &xk_names);
             if let Some(other) = &mut alt {
                 other.append(&tail);
             }
@@ -3763,6 +4074,8 @@ fn compile_pass(
     let primary = jobs.len() - usize::from(defer);
     let weights = jobs.iter().take(primary).map(|j| std::fs::metadata(&j.4).map_or(0, |m| m.len())).collect::<Vec<_>>();
     let slots = crate::pool::Slots::new(&weights);
+    let open_names: std::collections::HashSet<String> = units.iter().filter(|x| public(&x.face).into_iter().next().is_some_and(|f| f.diverges || f.unbounded)).map(|x| x.name.clone()).collect();
+    let open_names = &open_names;
     let mut results = std::thread::scope(|scope| {
         let mut out: Vec<Res<PathBuf>> = vec![];
         {
@@ -3835,12 +4148,18 @@ fn compile_pass(
                                         println!("    {}", hint.trim());
                                     }
                                 }
-                                Err(format!("{name}: no proof on the new path"))
+                                match e.find("the proof took longer than ") {
+                                    Some(at) => Err(format!("{name}: no proof on the new path: {} (PEL_SEP_SECS sets the limit)", e[at..].lines().take(2).map(|l| l.chars().take(400).collect::<String>()).collect::<Vec<_>>().join(" |"))),
+                                    None => Err(format!("{name}: no proof on the new path\n{}", why.lines().take(6).map(|l| l.chars().take(600).collect::<String>()).collect::<Vec<_>>().join("\n"))),
+                                }
                             }
                             (Err(e), Some(a)) => {
                                 let e = first_err.take().unwrap_or(e);
                                 crate::sepgen::refuse(name, &sep_why(name, &e, names, bounds));
                                 let _ = std::fs::copy(thy, thy.with_file_name(format!("{name}_body_sep.thy")));
+                                if open_names.contains(name.as_str()) {
+                                    return Err(format!("{name}: no proof\n{}", sep_why(name, &e, names, bounds)));
+                                }
                                 if std::env::var("PEL_NEW_ONLY").is_ok() {
                                     return Err(if e.starts_with("the proof took longer than ") { e } else { format!("{name}: no proof on the new path") });
                                 }
@@ -3858,7 +4177,14 @@ fn compile_pass(
                                 crate::reflectgen::report(name, thy);
                                 Ok(l)
                             }
-                            (got, None) => got,
+                            (got, None) => got.map_err(|e| match crate::sepgen::left(name) {
+                                Some(why) => {
+                                    let why = why.strip_prefix("sep: ").unwrap_or(&why);
+                                    let old = e.lines().find(|l| !l.trim().is_empty() && !l.starts_with("    ")).unwrap_or_default().trim();
+                                    format!("{name}: no proof\n  this function is outside what the prover follows yet: {why}\n  the older path was tried and failed: {}", old.chars().take(200).collect::<String>())
+                                }
+                                None => e,
+                            }),
                         }
                     })
                 });
@@ -4023,7 +4349,15 @@ fn compile_pass(
             None
         }
     });
-    let modular::Plan { text, batches } = modular::link_project(&main.face, &graph, &claims, implementation, windows.as_ref()).map_err(|e| format!("main.pel: {e}"))?;
+    modular::set_open(units.iter().filter(|u| public(&u.face).first().is_some_and(|f| f.diverges)).map(|u| u.name.clone()).collect());
+    let modular::Plan { mut text, batches } = modular::link_project(&main.face, &graph, &claims, implementation, windows.as_ref()).map_err(|e| format!("main.pel: {e}"))?;
+    if let Some(count) = stack_words {
+        text.push('\n');
+        text += &arguments::stack_entry(&text, count)?;
+    } else if let Some(entry) = &pair {
+        text.push('\n');
+        text += &entry.proof(&text)?;
+    }
     let thy = out.join("program.thy");
     crate::pool::write_generated(&thy, &text).map_err(|e| e.to_string())?;
     let mut all = base.clone();
@@ -4115,7 +4449,11 @@ fn compile_pass(
         _ => ("r 1 = 1048576 /\\ r 2 < 1048576", "input.len() < 1048576 and out.len() == 1048576"),
     };
     let bin = out.join("program.bin");
-    let (entry_claim, entry_symbol) = if buffer {
+    let (entry_claim, entry_symbol) = if stack_words.is_some() {
+        ("stackgate_machine_code", "stackgate_machine")
+    } else if pair.is_some() {
+        ("duo_machine_code", "duo_machine")
+    } else if buffer {
         ("buffer_machine_code", "buffer_machine")
     } else {
         ("program_machine_code", "program_machine")
@@ -4199,7 +4537,7 @@ fn compile_pass(
     let served = matches!(split, crate::exe::Shape::Split | crate::exe::Shape::Arena);
     let mut result = Program {
         read_window: windows.as_ref().map(|w| w.window("main").external.as_str()),
-        code: &code, x86: None, x86_stack: None, shape: split, buffer, events: false, traces: false, serves: false, step_limit,
+        code: &code, x86: None, x86_stack: None, shape: split, buffer, stack_arguments: stack_words.is_some(), pair_result: pair.as_ref().map(|entry| entry.description()), events: false, traces: false, serves: false, step_limit,
         trusted: assumed.iter().map(|(n, _, _)| n.clone()).collect(),
         given: foreign.iter().map(|(n, _)| n.clone()).collect(),
     };
@@ -4404,7 +4742,7 @@ fn logic_one(exe: &Path, out: &Path, uses: &[PathBuf], defs: &str, o: &crate::ob
     if let Some(script) = &o.script {
         tries.insert(1, ("steps", format!("{ones}{script}")));
     }
-    let roles: String = (0..o.facts.max(1)).map(|i| format!("intro_role f{i}; ")).collect();
+    let roles: String = (0..o.facts.max(1)).map(|i| format!("intro_open f{i}; ")).collect();
     tries.push(("each", format!("{ones}{roles}each f; intro; close")));
     let library = crate::poly::library_terms(&o.statement);
     if !library.is_empty() {
@@ -4716,7 +5054,7 @@ fn unique(prover: &Prover, name: &str, face: &str, result: Option<&str>, uses: &
         hyps.push(call("b"));
         let claim = format!("!{}.\n  {} ==>\n  {goal}", binders.join(" "), hyps.join(" ==>\n  "));
         let ones = "intro1; ".repeat(binders.len());
-        let roles: String = (0..hyps.len()).map(|i| format!("intro_role f{i}; ")).collect();
+        let roles: String = (0..hyps.len()).map(|i| format!("intro_open f{i}; ")).collect();
         let tries = [
             format!("unfold [{}]; intro; close", defs.join(", ")),
             format!("unfold [{}]; {ones}{roles}each f; intro; close", defs.join(", ")),
@@ -5007,11 +5345,20 @@ fn nested_event(body: &[Stmt], ev: &[String]) -> Option<String> {
     None
 }
 
+fn clause_lines(e: &Expr) -> Vec<u32> {
+    match &e.kind {
+        ExprKind::Bin("&&", a, b) => clause_lines(a).into_iter().chain(clause_lines(b)).collect(),
+        _ => vec![e.line],
+    }
+}
+
 fn strip_event(item: &Item) -> Item {
     let mut item = item.clone();
     if let Item::Fn(f) = &mut item {
         if f.reads.take().is_some() {
-            f.ensures.retain(|e| !crate::observation::mentions(e));
+            let views: Vec<String> = f.views.iter().map(|v| v.0.clone()).collect();
+            let named = |e: &Expr| !crate::value::walk(e, &mut |x| !matches!(&x.kind, ExprKind::Var(v) if views.iter().any(|n| n == v.split('.').next().unwrap_or(v))));
+            f.ensures.retain(|e| !crate::observation::mentions(e) && !crate::observation::asks_open(e) && !named(e));
         }
     }
     item
@@ -5020,18 +5367,28 @@ fn strip_event(item: &Item) -> Item {
 #[allow(clippy::too_many_arguments)]
 fn events(prover: &Prover, root: &Path, out: &Path, mixed: &[String], mut all: Vec<PathBuf>, text: &str, foreign: &[(String, String)], build: evidence::Build, facts: Facts, observation: crate::observation::Observation, lab: &Model) -> Res<()> {
     let decode = crate::lower::DECODE.trim().strip_prefix("apply load_word { ").and_then(|d| d.strip_suffix('}')).ok_or("no decode")?.trim_end();
-    let need = text.split("meets2 tlog (sys_conv lo hi m0) ").nth(1).map(|t| t.chars().take_while(|c| c.is_ascii_digit()).collect::<String>()).ok_or("no depth")?;
+    let open = text.contains("meets2x tlog (sys_conv lo hi m0) ");
+    let need = text.split(if open { "meets2x tlog (sys_conv lo hi m0) " } else { "meets2 tlog (sys_conv lo hi m0) " }).nth(1).map(|t| t.chars().take_while(|c| c.is_ascii_digit()).collect::<String>()).ok_or("no depth")?;
     let thy = out.join("program.thy");
     crate::pool::write_generated(&thy, text).map_err(|e| e.to_string())?;
     let bin = out.join("program.bin");
     let extra = proved_bytes("program_contract", "program_machine", &bin);
     let program = prover.run("program", &all, &thy, &extra, "the linked machine code").map_err(|e| format!("main.pel: {e}"))?;
-    let (split, template) = if build.target == crate::exe::Target::Stream {
+    let command = build.target == crate::exe::Target::Command;
+    let (split, template) = if command || build.target == crate::exe::Target::Stream {
         let mut deps = needs("evtrace");
         deps.push("evtrace");
-        let runtime = lab.extend(prover, "stream", &deps, include_str!("../../prover/theories/stream.thy"), "the streaming entry and output protocol")?;
-        all.push(runtime);
-        (crate::exe::Shape::Stream, include_str!("streamtraces.thy"))
+        let stream = lab.extend(prover, "stream", &deps, include_str!("../../prover/theories/stream.thy"), "the streaming entry and output protocol")?;
+        all.push(stream.clone());
+        if command {
+            let mut uses = lab.libs(&deps);
+            uses.push(stream);
+            let argv = lab.extend_with(prover, "command", uses, include_str!("../../prover/theories/argv.thy"), "the argument entry protocol")?;
+            all.push(argv);
+            (crate::exe::Shape::Command, include_str!("commandtraces.thy"))
+        } else {
+            (crate::exe::Shape::Stream, include_str!("streamtraces.thy"))
+        }
     } else {
         (crate::exe::Shape::Split, include_str!("evtraces.thy"))
     };
@@ -5046,21 +5403,29 @@ fn events(prover: &Prover, root: &Path, out: &Path, mixed: &[String], mut all: V
     }
     println!("theorem: program_contract in {}", thy.display());
     let image = out.join("linux.bin");
+    let template = match open {
+        true => template.replace("stream_env R W", "stream_envx R W").replace("apply stream_link ", "apply stream_linkx ").replace("apply stream_traces ", "apply stream_tracesx ").replace("apply argv_traces ", "apply argv_tracesx ").replace("{ apply program_contract >> {", "{ intro; apply program_contract >> {"),
+        false => template.to_string(),
+    };
     let theory = template
-        .replace("@READ@", &observation.args("e"))
+        .replace("@READ@", &observation.args("e", if matches!(build.target, crate::exe::Target::Stream | crate::exe::Target::Command) { "Enil" } else { "t0" }))
         .replace("@CALL@", observation.contract(false))
-        .replace("@DECODE@", decode).replace("@OFF@", &crate::exe::linux_buffer(&code, split).to_string()).replace("@NEED@", &need.to_string());
+        .replace("@BOUND@", observation.bound())
+        .replace("@DECODE@", decode).replace("@OFFA@", &(crate::exe::linux_buffer(&code, split).wrapping_sub(8)).to_string()).replace("@OFFS@", &(crate::exe::linux_buffer(&code, split).wrapping_sub(100)).to_string()).replace("@ARGS@", &(crate::exe::linux_buffer(&code, split) + 1048576).to_string()).replace("@OFF@", &crate::exe::linux_buffer(&code, split).to_string()).replace("@NEED@", &need.to_string());
     let thy = out.join("traces.thy");
     crate::pool::write_generated(&thy, theory).map_err(|e| e.to_string())?;
     all.push(program);
-    let extra = proved_bytes("program_traces", "linux_machine", &image);
+    let mut extra = proved_bytes("program_traces", "linux_machine", &image);
+    if command {
+        extra.splice(..0, ["--require".into(), "program_status".into()]);
+    }
     prover.run("traces", &all, &thy, &extra, "the start code and every system call").map_err(|e| format!("main.pel: {e}"))?;
     if std::fs::read(&image).map_err(|e| e.to_string())? != crate::exe::linux_code(&code, split)? {
         return Err("the proved start code is not the start code in the Linux file".into());
     }
     build.finish(root, facts, Program {
         read_window: None,
-        code: &code, x86: None, x86_stack: None, shape: split, buffer: false, events: true, traces: true, serves: false, step_limit: None,
+        code: &code, x86: None, x86_stack: None, shape: split, buffer: false, stack_arguments: false, pair_result: None, events: true, traces: true, serves: false, step_limit: None,
         trusted: vec![], given: foreign.iter().map(|(n, _)| n.clone()).collect(),
     })?;
     println!("wrote {} (Linux arm64; no macOS file: the code makes Linux system calls)", linux.display());
@@ -5164,7 +5529,12 @@ fn range_note(line: u32, checks: &[(u32, syntax::Check)]) -> Option<String> {
 
 fn sep_why(name: &str, e: &str, names: &HashMap<usize, String>, bounds: &[(u32, syntax::Check)]) -> String {
     let first = e.lines().find(|l| l.contains("sep: ")).or_else(|| e.lines().find(|l| !l.trim().is_empty())).unwrap_or_default().trim();
-    let Some(at) = first.find("sep: ") else { return format!("sep: {first}") };
+    let Some(at) = first.find("sep: ") else {
+        return match e.lines().find(|l| l.trim_start().starts_with("it was showing ")) {
+            Some(l) => format!("sep: {first}\n  {}", l.trim()),
+            None => format!("sep: {first}"),
+        };
+    };
     let msg = &first[at + 5..];
     let pc = msg.find("q + ").and_then(|k| msg[k + 4..].chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse::<usize>().ok());
     let location = pc.and_then(|pc| crate::sepgen::line_at(name, pc));
@@ -5293,6 +5663,101 @@ mod interface_tests {
 
     fn parse_items(src: &str) -> Vec<Item> {
         syntax::parse(src).unwrap()
+    }
+
+    fn application(main: &str) -> evidence::Sources {
+        let mut sources: evidence::Sources = STD.into_iter()
+            .map(|(key, text)| (key.into(), (format!("std/{key}"), text.into())))
+            .collect();
+        sources.insert("main.pel".into(), ("main.pel".into(), main.into()));
+        sources
+    }
+
+    #[test]
+    fn standard_vocabulary_follows_contracts_and_nested_calls() {
+        for (source, args, same, width) in [
+            ("pub fn main() { return 0; }", false, false, false),
+            ("pub fn main(s: &[u8]) -> (r: usize) ensures r == arg_len(s, 0) { return 0; }", true, false, false),
+            ("pub fn main(s: &[u8]) { return arg_next(s, 0, 0); }", true, false, false),
+            ("pub fn main(out: &mut [u8]) { return stdout_dec_line(out, 0); }", false, true, true),
+            ("pub fn main(out: &mut [u8]) { return put_dec(out, 0, 9); }", false, false, true),
+            ("pub fn main() { let input = stdin(); read(input); }", false, false, false),
+            ("pub fn main() = \"external.thy\";", true, true, true),
+        ] {
+            let mut sources = application(source);
+            select_standard(&mut sources, "");
+            assert_eq!(sources.contains_key("args.peli"), args, "{source}");
+            assert_eq!(sources.contains_key("same.peli"), same, "{source}");
+            assert_eq!(sources.contains_key("decimal_width.peli"), width, "{source}");
+            for key in [PRELUDE, "put_dec.pel", "put_dec.peli", "put_dec.steps"] {
+                assert!(sources.contains_key(key), "{source} lost {key}");
+            }
+        }
+    }
+
+    #[test]
+    fn standard_vocabulary_keeps_local_proofs_and_respects_overrides() {
+        let entry = "pub fn main() -> (r: usize) ensures r == 0 { return 0; }";
+        let mut sources = application(entry);
+        let proof = "proof fn step(s: &[u8]) ensures arg_at(s, 0) == 1 {}";
+        sources.insert("check.peli".into(), ("check.peli".into(), proof.into()));
+        select_standard(&mut sources, "");
+        assert_eq!(sources["check.peli"].1, proof);
+        assert!(sources.contains_key("args.peli"));
+        let mut sources = application(entry);
+        let local = "spec fn local(x: nat) -> nat { x }";
+        sources.insert("args.peli".into(), ("args.peli".into(), local.into()));
+        select_standard(&mut sources, "");
+        assert_eq!(sources["args.peli"].1, local);
+        let mut modules = Interfaces::new(&parse_items(local));
+        let bad = parse_items("pub fn f(s: &[u8]) -> (r: usize) ensures arg_len(s, 1) == r { return 0; }");
+        assert!(modules.check(&[], &bad).is_err());
+    }
+
+    #[test]
+    fn standard_vocabulary_tracks_laws_labels_and_obsolete_artifacts() {
+        use std::fs;
+        let dir = std::env::temp_dir().join(format!("pel-std-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let root = dir.canonicalize().unwrap();
+        let mut prover = Prover::new(PathBuf::new(), root.clone(), true);
+        prover.project = true;
+        let select = |law| {
+            let mut files = application("pub fn main() { return 0; }");
+            if let Some(refs) = proof_references(&root, Some(law)) {
+                select_standard(&mut files, &refs);
+            }
+            files
+        };
+        let local = "rewrite [spec_local_def]";
+        assert!(!select(local).contains_key("args.peli"));
+        assert!(select("rewrite [spec_arg_at_def]").contains_key("args.peli"));
+        fs::write(root.join("main.labels"), "1 = \"case.proof\" for \"case.thy\"").unwrap();
+        fs::write(root.join("case.thy"), "spec_local x").unwrap();
+        assert!(select(local).contains_key("args.peli"));
+        fs::write(root.join("case.proof"), "apply lemma_shows_same").unwrap();
+        let from_proof = select(local);
+        assert!(from_proof.contains_key("same.peli"));
+        assert!(!from_proof.contains_key("args.peli"));
+        fs::write(root.join("case.proof"), "assumption").unwrap();
+        fs::write(root.join("case.thy"), "spec_arg_stop s n").unwrap();
+        let from_goal = select(local);
+        assert!(from_goal.contains_key("args.peli"));
+        assert!(!from_goal.contains_key("same.peli"));
+        for name in ["vocab_same", "vocab_digits", "vocab_args", "main_body"] {
+            for ext in ["lib", "holproof", "thy"] {
+                fs::write(root.join(format!("{name}.{ext}")), "old").unwrap();
+            }
+        }
+        fs::write(root.join("main_body.uses"), format!("{}\n", root.join("vocab_same.lib").display())).unwrap();
+        prover.discard_standard(&from_goal).unwrap();
+        assert!(!root.join("main_body.holproof").exists());
+        for ext in ["lib", "holproof", "thy"] {
+            assert!(!root.join(format!("vocab_same.{ext}")).exists());
+            assert!(root.join(format!("vocab_args.{ext}")).exists());
+            assert!(root.join(format!("vocab_digits.{ext}")).exists());
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

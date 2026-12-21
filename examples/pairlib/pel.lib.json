@@ -1,0 +1,19 @@
+{
+  "name": "pairlib",
+  "version": "1.0.0",
+  "dependencies": [
+    {
+      "name": "integers",
+      "version": "1.0.0",
+      "path": "../integers"
+    }
+  ],
+  "exports": [
+    "checked_add",
+    "extent",
+    "lookup",
+    "read_be32",
+    "read_or",
+    "word_at"
+  ]
+}

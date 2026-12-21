@@ -295,6 +295,23 @@ impl OpenRule {
     }
 }
 
+fn spec_heads(t: &Term, out: &mut Vec<String>) {
+    match t.kind() {
+        Kind::Const(n) if n.starts_with("spec_") => {
+            let def = format!("{n}_def");
+            if !out.contains(&def) {
+                out.push(def);
+            }
+        }
+        Kind::App(f, x) => {
+            spec_heads(f, out);
+            spec_heads(x, out);
+        }
+        Kind::Abs(_, b) => spec_heads(b, out),
+        _ => {}
+    }
+}
+
 impl Context {
     fn instruction(&self, name: &str, source: &Thm) -> Res<std::rc::Rc<Instruction>> {
         if let Some(rule) = self.instructions.borrow().get(name) {
@@ -991,6 +1008,29 @@ impl Context {
         Ok(th)
     }
 
+    fn spec_openers(&self, g: &Goal, of: &[Term]) -> Vec<String> {
+        let mut specs: Vec<String> = vec![];
+        for (_, h) in &g.asms {
+            let (c, n) = strip_app(h);
+            let Kind::Const(name) = c.kind() else { continue };
+            let def = format!("{name}_def");
+            let open = name.starts_with("spec_") || name.starts_with("pel_") && name.ends_with("_ensures");
+            if !open || specs.contains(&def) || !n.iter().any(|o| of.contains(o)) {
+                continue;
+            }
+            let Some(th) = self.thms.get(&def) else { continue };
+            let mut inner = vec![];
+            spec_heads(th.concl(), &mut inner);
+            specs.push(def);
+            for d in inner {
+                if !specs.contains(&d) && self.thms.contains_key(&d) {
+                    specs.push(d);
+                }
+            }
+        }
+        specs
+    }
+
     fn sx_value(&self, g: &Goal, defs: &[String], pc: &Term, l: &Term) -> Res<Term> {
         if let Some((p, off)) = dest_binary("WADD", l) {
             if p == *pc {
@@ -1046,6 +1086,11 @@ impl Context {
                         (false, None) => format!("DIFF ({x}) ({y})"),
                     };
                     return self.parse(g, &text, None);
+                }
+                let specs = self.spec_openers(g, &a);
+                if add && !specs.is_empty() && self.script(g, &t, &format!("cross [{}]; {{ arith [WORD_def] | {{ diffs; arith [WORD_def] }} }}", specs.join(", "))).is_ok() {
+                    crate::stats::count("word sum by a spec fact");
+                    return self.parse(g, &format!("{x} + {y}"), None);
                 }
             }
         }
@@ -1410,6 +1455,13 @@ impl Context {
                 if head_is(&v, "WADD") && head_is(r, "+") {
                     if let Ok(th) = self.script(g, &Term::eq(&v, r)?, "apply wadd_small >> { refl | arith [WORD_def] | { diffs; arith [WORD_def] } }") {
                         return Thm::trans(&eq, &th);
+                    }
+                    let specs = self.spec_openers(g, &strip_app(&v).1);
+                    if !specs.is_empty() {
+                        if let Ok(th) = self.script(g, &Term::eq(&v, r)?, &format!("apply wadd_small >> {{ refl | {{ cross [{}]; {{ arith [WORD_def] | {{ diffs; arith [WORD_def] }} }} }} }}", specs.join(", "))) {
+                            crate::stats::count("word sum by a spec fact");
+                            return Thm::trans(&eq, &th);
+                        }
                     }
                 }
                 seen = Some(v);

@@ -1,0 +1,21 @@
+pub fn chunk(out: &mut [u8]) -> (r: Result<usize, usize>)
+    requires out.len() == 1048576
+    ensures read.len() <= 4096,
+        r.is_ok() == (read.len() > 0),
+        r.is_ok() ==> r.value() == lines(read),
+        !r.is_ok() ==> r.error() == 0,
+        !r.is_ok() ==> lines(read) == 0,
+        forall j in 0..read.len(): out[j] == read[j],
+        forall j in read.len()..4096: out[j] == old(out)[j],
+        forall j in 4096..out.len(): out[j] == old(out)[j]
+    reads at most 1 times, at most 4096 bytes
+{
+    let input = stdin();
+    let n = input.read(&mut out[0..4096]);
+    if n == 0 || n > 4096 {
+        lines_none(read);
+        return Err(0);
+    }
+    let c = count(&out[0..n]);
+    return Ok(c);
+}

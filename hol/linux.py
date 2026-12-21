@@ -1,15 +1,31 @@
 import argparse
 import base64
+import ctypes
+import errno
 import hashlib
 import json
 import os
 from pathlib import Path
 import plistlib
 import shutil
+import stat
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parent
+CLONE = getattr(ctypes.CDLL(None, use_errno=True), "clonefile", None) if sys.platform == "darwin" else None
+
+
+def guest_copy(source, destination):
+    if CLONE and stat.S_ISREG(os.lstat(source).st_mode):
+        if CLONE(os.fsencode(source), os.fsencode(destination), 0) == 0:
+            shutil.copystat(source, destination)
+            return destination
+        reason = ctypes.get_errno()
+        if reason not in (errno.EXDEV, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EINVAL):
+            raise OSError(reason, os.strerror(reason), source, None, destination)
+    return shutil.copy2(source, destination)
 
 
 def tools(work):
@@ -44,7 +60,7 @@ def link_plan(disk, files, binaries, verifier, libraries, group="libraries"):
                 files[models[model]] = model.read_bytes()
         else:
             kit, policy, result = entry
-            shutil.copytree(kit, disk / directory)
+            shutil.copytree(kit, disk / directory, copy_function=guest_copy)
         files[directory + ".policy"] = policy.read_bytes()
         for link in result["linked"]:
             exe = Path(link["path"])
@@ -78,7 +94,7 @@ def service_plan(files, binaries, verifier, services):
 
 
 def build_plan(disk, files, plan, installation, builds, binaries):
-    shutil.copytree(installation, disk / "Linux Pel")
+    shutil.copytree(installation, disk / "Linux Pel", copy_function=guest_copy)
     tests = {item["Name"]: item for item in plan}
     requests = []
     checks = {}
@@ -130,11 +146,47 @@ def test(kernel, cases, receiver=None, runner=None, verifier=None, libraries=(),
         for label, exe, source, expected, terminal in cases:
             name = binary(exe)
             pipe = ""
+            errors = None
+            extra = []
+            named = {}
+            made = {}
+            links = {}
+            dirs = []
+            args = []
+            code = 0
+            while isinstance(terminal, tuple) and len(terminal) == 3 and terminal[0] in ("stderr", "files", "named", "made", "args", "links", "dirs", "status"):
+                if terminal[0] == "status":
+                    code = terminal[2]
+                    if not isinstance(code, int) or not 1 <= code <= 125:
+                        raise ValueError("invalid exit status")
+                elif terminal[0] == "stderr":
+                    errors = terminal[2]
+                elif terminal[0] == "named":
+                    named = dict(terminal[2])
+                elif terminal[0] == "made":
+                    made = dict(terminal[2])
+                elif terminal[0] == "args":
+                    args = list(terminal[2])
+                elif terminal[0] == "links":
+                    links = dict(terminal[2])
+                elif terminal[0] == "dirs":
+                    dirs = list(terminal[2])
+                else:
+                    extra = list(terminal[2])
+                terminal = terminal[1]
             if isinstance(terminal, tuple):
                 if len(terminal) != 2 or terminal[0] != "pipe" or receiver:
                     raise ValueError("invalid pipe test")
                 pipe = binary(terminal[1])
             source_file = ""
+            partial = isinstance(expected, tuple) and len(expected) == 2 and expected[0] == "fails"
+            if partial:
+                expected = expected[1]
+            if isinstance(expected, tuple) and len(expected) == 2 and expected[0] == "exits":
+                code = expected[1]
+                if not isinstance(code, int) or not 1 <= code <= 125:
+                    raise ValueError("invalid exit status")
+                expected = None
             if expected is None:
                 source_file = f"input-{len(plan)}"
                 files[source_file], source = source, b""
@@ -146,11 +198,17 @@ def test(kernel, cases, receiver=None, runner=None, verifier=None, libraries=(),
                                   Mode=terminal["mode"])
             plan.append(dict(Name=label, Binary=name, InputFile=source_file, Terminal=terminal is True,
                              Socket=terminal == "socket", Quota=terminal == "quota", Rounds=terminal == "rounds",
-                             Failure=expected is None, Full=terminal == "full", ReadError=terminal == "read-error",
+                             Failure=partial or expected is None, Code=code, Full=terminal == "full", ReadError=terminal == "read-error",
                              Handled=terminal == "handled-error", WouldBlock=terminal == "would-block",
                              WriteError=terminal == "write-error", Rosetta=terminal == "rosetta", Pipe=pipe,
                              Input=base64.b64encode(source).decode(), Output=base64.b64encode(expected or b"").decode(),
-                             Profile=terminal == "profile", File=descriptor))
+                             Profile=terminal == "profile", File=descriptor, ErrCheck=errors is not None,
+                             Errors=base64.b64encode(errors or b"").decode(),
+                             Named={k: base64.b64encode(v).decode() for k, v in named.items()},
+                             Made={k: base64.b64encode(v).decode() for k, v in made.items()}, Args=args, Links=links, Dirs=dirs,
+                             Extra=[base64.b64encode(x[0] if isinstance(x, tuple) else x).decode() for x in extra],
+                             ExtraCheck=[isinstance(x, tuple) for x in extra],
+                             ExtraWant=[base64.b64encode(x[1] if isinstance(x, tuple) else b"").decode() for x in extra]))
         if not plan:
             raise ValueError("empty Linux test plan")
         files["tests.json"] = json.dumps(plan).encode()

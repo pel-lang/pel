@@ -178,6 +178,11 @@ pub(crate) fn of_lin(l: Lin) -> Val {
 }
 
 pub(crate) fn fold(op: &str, a: &[u64], regs: &[Val]) -> Val {
+    if ["Addi", "Subi", "Lsli", "Lsri"].contains(&op) && a.get(2) == Some(&0) {
+        if let Some(v) = regs.get(a[1] as usize).filter(|v| **v != Val::Unk) {
+            return v.clone();
+        }
+    }
     let num = |i: usize| match regs.get(a[i] as usize) {
         Some(Val::Num(v)) => Some(*v as u128),
         _ => None,
@@ -202,6 +207,21 @@ pub(crate) fn fold(op: &str, a: &[u64], regs: &[Val]) -> Val {
         return Val::Num(x as u64);
     }
     let lin = |i: usize| regs.get(a[i] as usize).and_then(lin_of);
+    let below = |l: &Lin| l.c < 0 || l.atoms.iter().any(|(_, k)| *k < 0);
+    let text = |i: usize| regs.get(a[i] as usize).and_then(|v| v.text());
+    match op {
+        "Sub" if lin(1).is_some_and(|x| below(&x)) || lin(2).is_some_and(|y| below(&y)) => {
+            if let (Some(x), Some(y)) = (text(1), text(2)) {
+                return Val::T(format!("DIFF {} {}", wrap(&x), wrap(&y)));
+            }
+        }
+        "Subi" if lin(1).is_some_and(|x| below(&x)) => {
+            if let Some(x) = text(1) {
+                return Val::T(format!("DIFF {} {}", wrap(&x), a[2]));
+            }
+        }
+        _ => {}
+    }
     let l = match op {
         "Add" => lin(1).zip(lin(2)).map(|(x, y)| x.add(&y, 1)),
         "Sub" => lin(1).zip(lin(2)).map(|(x, y)| x.add(&y, -1)),
@@ -251,7 +271,7 @@ pub(crate) struct Split {
 }
 
 const PULL: &str = "{ simp [pcount_def] } | { simp [pnth_def] } | { simp [pdel_def] }";
-const LE: &str = "arith | { diffs; arith } | { simp [UPDATE_def, kregs_def, clob_def]; arith } | { simp [UPDATE_def, kregs_def, clob_def]; diffs; arith } | { diffs; close }";
+const LE: &str = "arith | { diffs; arith } | { simp [UPDATE_def, kregs_def, clob_def]; arith } | { simp [UPDATE_def, kregs_def, clob_def]; diffs; arith } | { diffs; close } | { simp [UPDATE_def, kregs_def, clob_def, sq_at_put_if, sq_len_put]; { arith | { diffs; arith } } }";
 
 fn pull(list: &mut Vec<Pt>, k: usize, pre: &mut Vec<String>) {
     if k == 0 {
@@ -263,9 +283,22 @@ fn pull(list: &mut Vec<Pt>, k: usize, pre: &mut Vec<String>) {
     list.insert(0, t);
 }
 
+fn flat_sum(text: &str) -> bool {
+    let mut depth = 0usize;
+    for c in text.chars() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            '+' | '*' if depth > 0 => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
 fn rebase(list: &mut [Pt], to: &str, pre: &mut Vec<String>) {
     let from = list[0].base.clone();
-    if from == to || from.replace(['(', ')'], "") == to.replace(['(', ')'], "") {
+    if from == to || flat_sum(&from) && flat_sum(to) && from.replace(['(', ')'], "") == to.replace(['(', ')'], "") {
         list[0].base = to.to_string();
         return;
     }
@@ -289,7 +322,7 @@ pub(crate) fn select(
     pre: &mut Vec<String>, splits: &mut Vec<Split>, shared_reads: bool,
 ) -> Result<Vec<Pt>, String> {
     let bases = pieces.iter().map(|p| {
-        regs[p.base].text().map(|t| parse(&t)).ok_or_else(|| format!("sep: {c} gets a pointer that is not known"))
+        regs[p.base].text().map(|t| parse(&t)).ok_or_else(|| format!("sep: {c} gets a pointer that is not known (x{})", p.base))
     }).collect::<Result<Vec<_>, _>>()?;
     let mut order: Vec<_> = (0..pieces.len()).collect();
     if order.len() > 1 {
@@ -311,7 +344,9 @@ pub(crate) fn select(
 }
 
 fn pick(list: &mut Vec<Pt>, wide: bool, mutable: bool, base: &Val, len: &Val, c: &str, pre: &mut Vec<String>, splits: &mut Vec<Split>, used: &[String]) -> Result<Pt, String> {
-    let (Some(bt), Some(lt)) = (base.text(), len.text()) else { return Err(format!("sep: {c} gets a pointer that is not known")) };
+    let (Some(bt), Some(lt)) = (base.text(), len.text()) else {
+        return Err(format!("sep: {c} gets a {} that is not known", if base.text().is_none() { "pointer" } else { "length" }));
+    };
     let kind_ok = |x: &Pt| x.kind.starts_with('W') == wide && (!mutable || x.kind == "Mu" || x.kind == "Wmu") && !used.contains(&x.text());
     if let Some(k) = list.iter().position(|x| kind_ok(x) && same(&x.base, &bt) && same(&x.len, &lt)) {
         return Ok(list[k].clone());
@@ -534,7 +569,31 @@ pub(crate) fn locals(code: &[(String, Vec<u64>)], bytes: usize, kept: usize, use
     };
     let mut regs: Vec<Val> = (0..64).map(Val::Orig).collect();
     regs[31] = Val::T(sp.clone());
-    for (op, a) in code.iter().skip(1) {
+    let mut saved: std::collections::HashMap<usize, Vec<Val>> = Default::default();
+    let mut dead = false;
+    for (i, (op, a)) in code.iter().enumerate().skip(1) {
+        if let Some(s) = saved.get(&i) {
+            for (y, v) in regs.iter_mut().enumerate() {
+                if dead || matches!(v, Val::Unk) {
+                    *v = s[y].clone();
+                }
+            }
+            dead = false;
+        }
+        if ["Branch", "Bne", "Beq", "Blo", "Bhs", "Bhi", "Bls", "Cbz", "Cbnz"].contains(&op.as_str()) {
+            let k = a.last().copied().unwrap_or(0);
+            if k != 0 && k < 1 << 40 && k % 4 == 0 {
+                let to = saved.entry(i + (k / 4) as usize).or_insert_with(|| regs.clone());
+                for (y, v) in to.iter_mut().enumerate() {
+                    if matches!(v, Val::Unk) {
+                        *v = regs[y].clone();
+                    }
+                }
+            }
+        }
+        if op == "Branch" || op == "Ret" {
+            dead = true;
+        }
         match op.as_str() {
             "Strq" | "Ldrq" => {
                 if let Some(o) = at(&regs[a[1] as usize]) {
@@ -661,7 +720,10 @@ pub(crate) fn load(st: &[St], a: &[u64], regs: &[Val]) -> Val {
         let (Some(xb), Some(xi)) = (x.base.text(), lin_of(&x.idx).and_then(|v| v.as_num())) else { return Val::Unk };
         let Some(d) = parse(&xb).add(&parse(&b), -1).as_num() else { continue };
         if !x.wide {
-            return Val::Unk;
+            if (0..8).contains(&(d + xi - 8 * i)) {
+                return Val::Unk;
+            }
+            continue;
         }
         let (p, q) = (d + 8 * xi, 8 * i);
         if p == q {
@@ -689,7 +751,7 @@ pub(crate) fn put(list: &[Pt], sts: &[St]) -> Result<Vec<Pt>, String> {
         let unit = if st.wide { 8 } else { 1 };
         let fits = |x: &Pt, o: i128| o >= 0 && o % unit == 0 && parse(&x.len).as_num().is_none_or(|n| o / unit + i.unwrap_or(0) < n);
         let Some((k, off)) = l.iter().enumerate().find_map(|(k, x)| (x.kind == kind).then(|| bl.add(&parse(&x.base), -1).as_num()).flatten().filter(|o| fits(x, *o)).map(|o| (k, o))) else {
-            return Err("sep: a store before a call goes to no piece".into());
+            return Err(format!("sep: a store before a call goes to no piece ({} bytes at {bt} + {})", unit, i.map_or("an index that is not known".to_string(), |n| (n * unit).to_string())));
         };
         let (Some(i), Some(v)) = (i, v) else {
             l[k].seq = UNKNOWN.to_string();
@@ -792,6 +854,22 @@ pub(crate) fn take_facts(pc: usize) -> Vec<String> {
     first.iter().filter(|x| all.iter().all(|l| l.contains(x))).cloned().collect()
 }
 
+pub(crate) fn decided(op: &str, a: &[u64], regs: &[Val], cmp: &Option<(Val, Val)>) -> Option<bool> {
+    let num = |v: &Val| lin_of(v).and_then(|l| l.as_num()).filter(|k| (0..W as i128).contains(k));
+    let two = || cmp.as_ref().and_then(|(x, y)| num(x).zip(num(y)));
+    match op {
+        "Beq" | "CsetEq" => two().map(|(x, y)| x == y),
+        "Bne" => two().map(|(x, y)| x != y),
+        "Blo" | "CsetLo" => two().map(|(x, y)| x < y),
+        "Bhs" => two().map(|(x, y)| x >= y),
+        "Bhi" => two().map(|(x, y)| x > y),
+        "Bls" => two().map(|(x, y)| x <= y),
+        "Cbz" => regs.get(a[0] as usize).and_then(num).map(|x| x == 0),
+        "Cbnz" => regs.get(a[0] as usize).and_then(num).map(|x| x != 0),
+        _ => None,
+    }
+}
+
 pub(crate) fn branch_facts(op: &str, a: &[u64], regs: &[Val], cmp: &Option<(Val, Val)>) -> (Vec<String>, Vec<String>) {
     let text = |v: &Val| match v {
         Val::T(t) if t.starts_with("q + ") => None,
@@ -844,6 +922,38 @@ pub(crate) fn take_sites() -> Vec<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_load_sees_past_a_byte_store_that_does_not_overlap_it() {
+        let v = |s: &str| Val::T(s.to_string());
+        let mut regs = vec![Val::Unk; 12];
+        regs[5] = v("fb");
+        regs[10] = Val::Num(1);
+        let word = St { base: v("fb"), idx: Val::Num(1), val: v("k1 0"), wide: true };
+        let far = St { base: v("fb + 112"), idx: Val::Num(0), val: Val::Num(45), wide: false };
+        let near = St { base: v("fb + 8"), idx: Val::Num(3), val: Val::Num(45), wide: false };
+        assert!(load(&[word.clone(), far.clone()], &[10, 5, 10], &regs) == v("k1 0"));
+        assert!(load(&[word.clone(), near], &[10, 5, 10], &regs) == Val::Unk);
+        assert!(load(&[far], &[10, 5, 10], &regs) == Val::Unk);
+    }
+    #[test]
+    fn a_byte_local_is_seen_past_a_call_on_another_way() {
+        let i = |o: &str, a: &[u64]| (o.to_string(), a.to_vec());
+        let code = vec![
+            i("Subsp", &[32]),
+            i("Spadd", &[5, 16]),
+            i("Cmp", &[3, 11]),
+            i("Bhs", &[12]),
+            i("Blr", &[29]),
+            i("Ret", &[]),
+            i("Movz", &[10, 0]),
+            i("Movz", &[6, 45]),
+            i("Strb", &[6, 5, 10]),
+            i("Ret", &[]),
+        ];
+        let ls = locals(&code, 32, 16, &|_| vec![]).unwrap();
+        assert_eq!(ls.iter().map(|l| (l.off, l.words, l.wide)).collect::<Vec<_>>(), vec![(16, 1, false), (24, 1, true)]);
+    }
     use crate::sepgen::Piece;
 
     fn selected(wide: bool, pointers: &[(&str, bool)], shared: bool) -> Result<(Vec<Pt>, Vec<Split>), String> {
@@ -862,6 +972,23 @@ mod tests {
         let mut splits = vec![];
         let result = select(&mut vec![p], &pieces, &regs, "callee", &mut vec![], &mut splits, shared)?;
         Ok((result, splits))
+    }
+
+    #[test]
+    fn a_branch_on_two_numbers_has_one_side() {
+        let regs = vec![Val::Num(0), Val::Num(7), Val::Orig(2)];
+        let nums = Some((Val::Num(3), Val::Num(5)));
+        assert_eq!(decided("Blo", &[8], &regs, &nums), Some(true));
+        assert_eq!(decided("Bhs", &[8], &regs, &nums), Some(false));
+        assert_eq!(decided("Beq", &[8], &regs, &nums), Some(false));
+        assert_eq!(decided("Bne", &[8], &regs, &nums), Some(true));
+        assert_eq!(decided("CsetEq", &[1], &regs, &Some((Val::Num(4), Val::Num(4)))), Some(true));
+        assert_eq!(decided("Cbz", &[0, 8], &regs, &None), Some(true));
+        assert_eq!(decided("Cbz", &[1, 8], &regs, &None), Some(false));
+        assert_eq!(decided("Cbz", &[2, 8], &regs, &None), None);
+        assert_eq!(decided("Blo", &[8], &regs, &Some((Val::Orig(2), Val::Num(5)))), None);
+        assert_eq!(decided("Blo", &[8], &regs, &None), None);
+        assert_eq!(decided("Tbz", &[0, 1, 8], &regs, &nums), None);
     }
 
     #[test]

@@ -73,6 +73,16 @@ pub(super) fn width(ty: &str) -> Option<u64> {
     })
 }
 
+pub(super) fn integer_member(ty: &str, name: &str) -> Option<i128> {
+    crate::lower::limit(ty)?;
+    let bytes = width(ty)?;
+    match name {
+        "size" | "align" => Some(bytes.into()),
+        "max" => Some((1i128 << (8 * bytes)) - 1),
+        _ => None,
+    }
+}
+
 fn align_up(value: u64, alignment: u64) -> Option<u64> {
     let mask = alignment - 1;
     value.checked_add(mask).map(|v| v & !mask)
@@ -345,12 +355,11 @@ impl Parser {
     pub(super) fn layout_member(&mut self, line: u32, name: String) -> Res<ExprKind> {
         let op = self.name()?;
         self.need("(")?;
-        if let Some(bytes) = width(&name) {
-            if op != "size" && op != "align" {
-                return Err(format!("line {line}: scalar {name} has no layout member {op}"));
-            }
+        if !self.layouts.contains_key(&name) {
+            let value = integer_member(&name, &op)
+                .ok_or_else(|| format!("line {line}: scalar {name} has no layout member {op}"))?;
             self.need(")")?;
-            return Ok(ExprKind::Num(bytes as i128));
+            return Ok(ExprKind::Num(value));
         }
         if op == "size" || op == "align" {
             self.need(")")?;

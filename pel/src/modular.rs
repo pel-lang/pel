@@ -47,10 +47,38 @@ pub(crate) fn declared(items: &[Item]) -> Res<&FnDef> {
     }
 }
 
+thread_local! {
+    static OPENED: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn set_opened(names: Option<Vec<String>>) {
+    OPENED.with(|o| *o.borrow_mut() = names);
+}
+
+pub fn step_openings(text: &str) -> Res<Vec<String>> {
+    Ok(crate::syntax::steps(text)?.into_iter().flat_map(|line| line.steps).filter_map(|step| match step {
+        crate::syntax::Step::Open(name, ..) => Some(name),
+        _ => None,
+    }).collect())
+}
+
+pub fn with_openings<T>(names: Option<Vec<String>>, emit: impl FnOnce() -> Res<T>) -> Res<T> {
+    OPENED.with(|state| {
+        let previous = state.replace(names);
+        let result = emit();
+        let _ = state.replace(previous);
+        result
+    })
+}
+
+fn folded(name: &str) -> bool {
+    OPENED.with(|o| o.borrow().as_ref().is_some_and(|names| !names.iter().any(|n| n == name)))
+}
+
 fn spec_names(items: &[Item]) -> Vec<&str> {
     items
         .iter()
-        .filter_map(|i| if let Item::Spec(d) = i { d.measure.is_none().then_some(d.name.as_str()) } else { None })
+        .filter_map(|i| if let Item::Spec(d) = i { (d.measure.is_none() && !(d.opaque && folded(&d.name))).then_some(d.name.as_str()) } else { None })
         .collect()
 }
 
@@ -177,21 +205,38 @@ fn interface_as(items: &[Item], known: &[Item], compiled: bool) -> Res<String> {
         Some((times, bytes)) => Some((spec(times, &g.before, false)?, spec(bytes, &g.before, false)?)),
         None => None,
     };
+    let bound = if f.sys { "sys_any" } else if f.unbounded { "io_any" } else if f.writes { "io_ok" } else { "rd_ok" };
+    let limits = |k: &str, b: &str| if f.unbounded { String::new() } else { format!("({k}) ({b})") };
     let mut after = g.after.clone();
     let result = f.result.as_ref().map(|(x, _)| x.clone()).unwrap_or_default();
     if after.insert(result.clone(), Place::Logic).is_some() {
         return no(f.line, "the result name");
     }
     if reads.is_some() {
-        if kind(f)? != "usize" || mutables(f, &g).is_empty() || mutables(f, &g).iter().any(|(n, _)| g.wide.contains(n)) {
-            return no(f.line, "a compiled function with events other than one that writes byte slices and returns usize");
+        kind(f)?;
+        if mutables(f, &g).is_empty() && !f.writes {
+            return no(f.line, "a compiled function with events that writes nothing");
         }
         if after.insert("read".to_string(), Place::Slice(1000, "(sq_at s_read)".to_string())).is_some() {
             return no(f.line, "a parameter named read");
         }
+        if f.writes {
+            if after.insert("write".to_string(), Place::Slice(1001, "(sq_at s_write)".to_string())).is_some() {
+                return no(f.line, "a parameter named write");
+            }
+            after.insert(crate::observation::WCOUNT.into(), Place::Value("n_write".into()));
+        }
+        if f.sys {
+            for x in crate::observation::ghosts(f) {
+                after.insert(format!("#ghost:{x}"), Place::Logic);
+                after.insert(x, Place::Logic);
+            }
+            crate::lower::views(&g.before, &mut after)?;
+        }
     }
     let observation = crate::observation::Observation::of(f);
     let (one, many) = (observation.contract(false), observation.contract(true));
+    let more = if kind(f)? == "usize" { String::new() } else { (1..observation.binders().matches('(').count()).map(|i| format!(" g{i}")).collect() };
     let gread = if reads.is_some() {
         after.insert(crate::observation::COUNT.into(), Place::Value("n_read".into()));
         observation.binders()
@@ -203,6 +248,7 @@ fn interface_as(items: &[Item], known: &[Item], compiled: bool) -> Res<String> {
         Ok(join(&parts?, "/\\", "T"))
     };
     let (requires, ensures) = (clauses(&f.requires, &g.before)?, clauses(&f.ensures, &after)?);
+    let ensures = crate::observation::framed(f, ensures);
     let (args, list) = (g.args.join(" "), &g.list);
     let ty = if kind(f)? == "bool" { "bool" } else { "num" };
     let (names, facts, actual) = given(f, &g);
@@ -319,10 +365,11 @@ fn interface_as(items: &[Item], known: &[Item], compiled: bool) -> Res<String> {
                     post(f, &format!("{args}{ws}"), "v")?
                 ),
                 Some((k, b)) => out += &format!(
-                    "define {name}_may{list} (t:elog) (t1:elog) =\n  rd_ok ({k}) ({b}) t t1;\n\n\
+                    "define {name}_may{list} (t:elog) (t1:elog) =\n  {bound} {lim} t t1;\n\n\
                      define {name}_call{list} (t:elog) (Q:num -> (num -> seq) -> elog -> bool) =\n  \
-                     {many} ({name}_requires {args}) ({k}) ({b}) (\\w v g. {} g) t Q;\n\n",
-                    post(f, &format!("{args}{ws}"), "v")?
+                     {many} ({name}_requires {args}) {lim} (\\w v g{more}. {}) t Q;\n\n",
+                    post_read(f, &format!("{args}{ws}"), "v", &format!(" g{more}"))?,
+                    lim = limits(k, b)
                 ),
             }
             let outs: Vec<String> =
@@ -367,12 +414,14 @@ fn interface_as(items: &[Item], known: &[Item], compiled: bool) -> Res<String> {
             }
             if let Some((k, b)) = &reads {
                 out += &format!(
-                    "define {name}_may{list} (t:elog) (t1:elog) =\n  rd_ok ({k}) ({b}) t t1;\n\n\
+                    "define {name}_may{list} (t:elog) (t1:elog) =\n  {bound} {lim} t t1;\n\n\
                      define {name}_call{list} (t:elog) (Q:num -> seq -> elog -> bool) =\n  \
-                     {one} ({name}_requires {args}) ({k}) ({b}) (\\w v g. {} g) t Q;\n\n",
-                    post(f, &format!("{args} w"), "v")?
+                     {one} ({name}_requires {args}) {lim} (\\w v g{more}. {}) t Q;\n\n",
+                    post_read(f, &format!("{args} w"), "v", &format!(" g{more}"))?,
+                    lim = limits(k, b)
                 );
-                return Ok(spec_ev(out, &name, &names_of(f, &g), format!("(\\v w t1. !h1. sq_len w = r {m} /\\ (!i. i < r {m} ==> h1 (r {n} + i) = sq_at w i) ==> Q v h1 t1)", m = n + 1), &seen_of(f, &g), &format!("{one}_more")));
+                let cell = if wide_out.is_some() { format!("load 8 h1 (r {n} + 8 * i)") } else { format!("h1 (r {n} + i)") };
+                return Ok(spec_ev(out, &name, &names_of(f, &g), format!("(\\v w t1. !h1. sq_len w = r {m} /\\ (!i. i < r {m} ==> {cell} = sq_at w i) ==> Q v h1 t1)", m = n + 1), &seen_of(f, &g), &format!("{one}_more")));
             }
             out += &format!(
                 "define {name}_call{list} (Q:num -> seq -> bool) =\n  \
@@ -386,6 +435,22 @@ fn interface_as(items: &[Item], known: &[Item], compiled: bool) -> Res<String> {
                 },
                 String::new(),
             )
+        }
+        None if reads.is_some() => {
+            let (k, b) = reads.as_ref().unwrap();
+            out += &format!(
+                "define {name}_may{list} (t:elog) (t1:elog) =\n  {bound} {lim} t t1;\n\n\
+                 define {name}_call{list} (t:elog) (Q:num -> num -> elog -> bool) =\n  \
+                 {one} ({name}_requires {args}) {lim} (\\(w:num) v g{more}. {}) t Q;\n\n",
+                post_read(f, &args, "v", &format!(" g{more}"))?,
+                lim = limits(k, b)
+            );
+            out += &format!(
+                "theorem {name}_reads_only: !r q. ~{name}_writes r q\nproof\n  \
+                 intro1; intro1; unfold [{name}_writes_def]; apply owned_none; {}\nqed\n\n",
+                no_unique(&g)
+            );
+            ("(\\v (w:num) t1. !h1. Q v h1 t1)".to_string(), String::new())
         }
         None => {
             out += &format!(
@@ -442,14 +507,16 @@ fn seen_of(f: &FnDef, g: &Signature) -> String {
 
 fn guarded(name: &str, names: &[String], call: &str, lemma: &str) -> String {
     let witnesses: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
+    let back = if lemma.starts_with("contract_sys") { "sys_any" } else if lemma.starts_with("contract_any") { "io_any" } else if lemma.starts_with("contract_io") { "io_ok" } else { "rd_ok" };
+    let fore = if call.ends_with("(\\v (w:num) t1. !h1. Q v h1 t1)") { "all_and" } else { "fore_and" };
     format!(
         "theorem {name}_allowed_back: !a h t e k m c. {name}_allowed a h t (Ev k m c (eapp e t)) ==> {name}_allowed a h t (eapp e t)\n\
-         proof intro; unfold_at h1 [{name}_allowed_def, {name}_may_def]; unfold [{name}_allowed_def, {name}_may_def]; apply rd_ok_back_any; exists \"k\" \"m\" \"c\"; assumption qed\n\n\
+         proof intro; unfold_at h1 [{name}_allowed_def, {name}_may_def]; unfold [{name}_allowed_def, {name}_may_def]; apply {back}_back_any; exists \"k\" \"m\" \"c\"; assumption qed\n\n\
          theorem {name}_spec_more: !U V r h t Q. {name}_spec U V r h t Q ==> {name}_spec U V r h t (\\v h1 x. Q v h1 x /\\ {name}_allowed r h t x)\n\
          proof\n  intro; have a \"{name}_spec U V r h t Q\" {{ assumption }}; unfold_at a [{name}_spec_def]\n  \
-         have c \"{call}\" {{ assumption }}\n  unfold [{name}_spec_def]\n  split {{ assumption | {{ exists \"t0\"; assumption }} }}\n  exists {}\n  \
-         conjs >> {{ assumption | {{ revert c; unfold [{name}_call_def]; apply {lemma}; intro1; intro1; intro1; intro1; apply fore_and >> {{ assumption | {{ unfold [{name}_allowed_def, {name}_may_def, rd_ok_def]; exists \"e\"; simp []; conjs >> {{ assumption | arith }} }} }} }} }}\nqed\n\n",
-        witnesses.join(" ")
+         have c \"{call}\" {{ assumption }}\n  unfold [{name}_spec_def]\n  split {{ assumption | {{ exists \"t0\"; assumption }} }}\n  {}\n  \
+         conjs >> {{ assumption | {{ revert c; unfold [{name}_call_def]; apply {lemma}; intro1; intro1; intro1; intro1; apply {fore} >> {{ assumption | {{ unfold [{name}_allowed_def, {name}_may_def, {back}_def]; exists \"e\"; simp []; conjs >> {{ assumption | arith }} }} }} }} | {{ simp [] }} }}\nqed\n\n",
+        if witnesses.is_empty() { String::new() } else { format!("exists {}", witnesses.join(" ")) }
     )
 }
 
@@ -458,8 +525,8 @@ fn spec_ev(mut out: String, name: &str, ga: &(Vec<String>, Vec<String>, Vec<Stri
     out += &format!("define {name}_allowed (a:num -> num) (h:num -> num) (t:elog) (t1:elog) =\n  {name}_may {seen} t t1;\n\n");
     out += &format!(
         "define {name}_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (t:elog) (Q:num -> (num -> num) -> elog -> bool) =\n  \
-         evlog t /\\ ?{}. {} /\\\n    {name}_call {} t {qpost};\n\n",
-        names.join(" "),
+         evlog t /\\ {}{} /\\\n    {name}_call {} t {qpost};\n\n",
+        if names.is_empty() { String::new() } else { format!("?{}. ", names.join(" ")) },
         if facts.is_empty() { "T".to_string() } else { facts.join(" /\\ ") },
         actual.join(" ")
     );
@@ -482,23 +549,39 @@ fn spec_ev(mut out: String, name: &str, ga: &(Vec<String>, Vec<String>, Vec<Stri
 fn evented(f: &FnDef, g: &Signature, mut out: String, times: &Expr, bytes: &Expr) -> Res<String> {
     let name = format!("pel_{}", f.name);
     let two = mutables(f, g);
-    let (n, x) = match two.as_slice() {
-        [(n, x)] if !g.wide.contains(n) && kind(f)? == "usize" => (*n, x.clone()),
+    let one_out = match two.as_slice() {
+        [(n, x)] if !g.wide.contains(n) && kind(f)? == "usize" => Some((*n, x.clone())),
+        [] if f.writes && kind(f)? == "usize" => None,
         _ => return no(f.line, "a function that reads input with other than one &mut [u8] and a usize result"),
     };
-    let m = n + 1;
     let result = f.result.as_ref().map(|(r, _)| r.clone()).unwrap_or_default();
     let mut after = g.after.clone();
     if after.insert(result.clone(), Place::Logic).is_some() || after.insert("read".to_string(), Place::Slice(1000, "(sq_at s_read)".to_string())).is_some() {
         return no(f.line, "the result name or a parameter named read");
     }
     after.insert(crate::observation::COUNT.into(), Place::Value("n_read".into()));
+    if f.writes {
+        if after.insert("write".to_string(), Place::Slice(1001, "(sq_at s_write)".to_string())).is_some() {
+            return no(f.line, "a parameter named write");
+        }
+        after.insert(crate::observation::WCOUNT.into(), Place::Value("n_write".into()));
+    }
+    if f.sys {
+        for x in crate::observation::ghosts(f) {
+            after.insert(format!("#ghost:{x}"), Place::Logic);
+            after.insert(x, Place::Logic);
+        }
+        crate::lower::views(&g.before, &mut after)?;
+    }
     let clauses = |list: &[Expr], scope| -> Res<String> {
         let parts: Res<Vec<_>> = list.iter().map(|e| spec(e, scope, false)).collect();
         Ok(join(&parts?, "/\\", "T"))
     };
     let (requires, ensures) = (clauses(&f.requires, &g.before)?, clauses(&f.ensures, &after)?);
+    let ensures = crate::observation::framed(f, ensures);
     let (k, b) = (spec(times, &g.before, false)?, spec(bytes, &g.before, false)?);
+    let bound = if f.sys { "sys_any" } else if f.unbounded { "io_any" } else if f.writes { "io_ok" } else { "rd_ok" };
+    let lim = if f.unbounded { String::new() } else { format!("({k}) ({b})") };
     let observation = crate::observation::Observation::of(f);
     let one = observation.contract(false);
     let gread = observation.binders();
@@ -507,23 +590,38 @@ fn evented(f: &FnDef, g: &Signature, mut out: String, times: &Expr, bytes: &Expr
     let perms = perms_of(g);
     let seen = seen_of(f, g);
     out += &format!("define {name}_requires{list} =\n  {requires};\n\n");
-    out += &format!("define {name}_ensures{list} (t_{x}:seq) (v_{result}:num){gread} =\n  {ensures};\n\n");
+    let outs = one_out.as_ref().map(|(_, x)| format!(" (t_{x}:seq)")).unwrap_or_default();
+    out += &format!("define {name}_ensures{list}{outs} (v_{result}:num){gread} =\n  {ensures};\n\n");
     out += &format!("define {name}_writes = \\r p. owned {perms} (lens r) r p;\n\n");
-    out += &format!("define {name}_may{list} (t:elog) (t1:elog) =\n  rd_ok ({k}) ({b}) t t1;\n\n");
+    if one_out.is_none() {
+        out += &format!(
+            "theorem {name}_reads_only: !r q. ~{name}_writes r q\nproof\n  \
+             intro1; intro1; unfold [{name}_writes_def]; apply owned_none; {}\nqed\n\n",
+            no_unique(g)
+        );
+    }
+    out += &format!("define {name}_may{list} (t:elog) (t1:elog) =\n  {bound} {lim} t t1;\n\n");
     out += &format!("define {name}_allowed (a:num -> num) (h:num -> num) (t:elog) (t1:elog) =\n  {name}_may {seen} t t1;\n\n");
-    out += &format!("define {name}_call{list} (t:elog) (Q:num -> seq -> elog -> bool) =\n  {one} ({name}_requires {args}) ({k}) ({b}) (\\w v g. {name}_ensures {args} w v g) t Q;\n\n");
+    let (kept, post, wide) = match &one_out {
+        Some((n, _)) => (
+            format!("(\\w v g. {name}_ensures {args} w v g)"),
+            format!("(\\v w t1. !h1. sq_len w = r {m} /\\ (!i. i < r {m} ==> h1 (r {n} + i) = sq_at w i) ==> Q v h1 t1)", m = n + 1),
+            "seq",
+        ),
+        None => (format!("(\\(w:num) v g. {name}_ensures {args} v g)"), "(\\v (w:num) t1. !h1. Q v h1 t1)".to_string(), "num"),
+    };
+    out += &format!("define {name}_call{list} (t:elog) (Q:num -> {wide} -> elog -> bool) =\n  {one} ({name}_requires {args}) {lim} {kept} t Q;\n\n");
     out += &format!(
         "define {name}_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (t:elog) (Q:num -> (num -> num) -> elog -> bool) =\n  \
-         (?t0. t = elog_of t0) /\\ ?{}. {} /\\\n    {name}_call {} t (\\v w t1. !h1. sq_len w = r {m} /\\ (!i. i < r {m} ==> h1 (r {n} + i) = sq_at w i) ==> Q v h1 t1);\n\n",
-        names.join(" "),
-        facts.join(" /\\ "),
+         (?t0. t = elog_of t0) /\\ {}\n    {name}_call {} t {post};\n\n",
+        if names.is_empty() { String::new() } else { format!("?{}. {} /\\", names.join(" "), facts.join(" /\\ ")) },
         actual.join(" ")
     );
     out += &format!(
         "theorem {name}_spec_log: !U V r h t Q. {name}_spec U V r h t Q ==> ?t0. t = elog_of t0\n\
          proof intro; have a \"{name}_spec U V r h t Q\" {{ assumption }}; unfold_at a [{name}_spec_def]; exists \"t0\"; assumption qed\n\n"
     );
-    let call = format!("{name}_call {} t (\\v w t1. !h1. sq_len w = r {m} /\\ (!i. i < r {m} ==> h1 (r {n} + i) = sq_at w i) ==> Q v h1 t1)", actual.join(" "));
+    let call = format!("{name}_call {} t {post}", actual.join(" "));
     out += &guarded(&name, &names, &call, &format!("{one}_more"));
     Ok(out)
 }
@@ -1053,7 +1151,7 @@ impl Outer<'_> {
                         return no(e.line, &format!("a call to {name}"));
                     };
                     if self.lower.scope.contains_key(x) {
-                        return no(first.line, "a name that is already in use");
+                        return no(first.line, &format!("the name {x}, which is already in use here,"));
                     }
                     if let [Stmt { kind: StmtKind::Return(Expr { kind: ExprKind::Var(y), .. }), .. }] = rest {
                         if x == y {
@@ -1088,7 +1186,7 @@ impl Outer<'_> {
             }
             StmtKind::Array(x, n, wide) => {
                 if self.lower.scope.contains_key(x) {
-                    return no(first.line, "a name that is already in use");
+                    return no(first.line, &format!("the name {x}, which is already in use here,"));
                 }
                 if self.fb.is_some() {
                     let vid = 40 + 2 * crate::lower::peek_array().len();
@@ -1151,10 +1249,27 @@ impl Outer<'_> {
                 let tail: Vec<Stmt> = other.iter().chain(rest).cloned().collect();
                 return Ok(format!("(Choose {cond}\n  {left}\n  {})", self.block(&tail, &more)?));
             }
-            StmtKind::If(c, yes, other) if needs_block(yes) || needs_block(other) || (may_return(first) && self.splits > 0) => {
+            StmtKind::If(c, yes, other) if needs_block(yes) || needs_block(other) || (may_return(first) && (self.splits > 0 || must_return(other))) => {
                 let cond = test(c, &self.lower.scope)?;
+                if must_return(other) && !yes.iter().any(may_return) {
+                    let fact = spec(c, &self.lower.scope, false)?;
+                    let (old, free) = (self.lower.scope.clone(), self.lower.next);
+                    event(Event::Branch(fact.clone()));
+                    let left = self.block(yes, known)?;
+                    self.lower.scope = old.clone();
+                    let tail = self.block(rest, known)?;
+                    event(Event::Join);
+                    (self.lower.scope, self.lower.next) = (old.clone(), free);
+                    event(Event::Branch(format!("~({fact})")));
+                    let right = self.block(other, known)?;
+                    event(Event::Join);
+                    (self.lower.scope, self.lower.next) = (old, free);
+                    return Ok(format!("(Choose {cond}\n  (Then {left}\n  {tail})\n  {right})"));
+                }
                 if may_return(first) {
-                    self.splits = self.splits.saturating_sub(1);
+                    if !must_return(other) {
+                        self.splits = self.splits.saturating_sub(1);
+                    }
                     let mut left: Vec<Stmt> = yes.clone();
                     let mut right: Vec<Stmt> = other.clone();
                     if !must_return(yes) {
@@ -1585,7 +1700,10 @@ fn lowered(face: &[Item], theirs: &[Vec<Item>], items: &[Item], mode: u8, temps:
         deep,
     };
     let outs: String = mutables(f, &g).iter().map(|(n, x)| format!(" (sq_of {} (a {n}))", crate::lower::sq_len(x))).collect();
-    let exit = post(f, &format!("{}{outs}", g.args.join(" ")), &format!("(s {reg})"))?;
+    let exit = match f.reads.is_some() || f.writes {
+        true => "T".to_string(),
+        false => post(f, &format!("{}{outs}", g.args.join(" ")), &format!("(s {reg})"))?,
+    };
     let mut outer = Outer { lower, splits, imports, sites: vec![], exit, fb: None, descending: mode == 4 };
     outer.lower.fresh(f.line)?;
     if loop_returns(&body) && !deep {
@@ -1805,6 +1923,22 @@ fn tree(parts: &[&str]) -> Res<Node> {
     nodes.pop().ok_or_else(|| "there is nothing to link".into())
 }
 
+static OPENS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+pub(crate) fn set_open(names: Vec<String>) {
+    if let Ok(mut o) = OPENS.lock() {
+        *o = names;
+    }
+}
+
+fn open_node(n: &Node) -> bool {
+    n.ev && OPENS.lock().map(|o| o.iter().any(|x| *x == n.spec)).unwrap_or(false)
+}
+
+fn xnode(n: &Node) -> bool {
+    open_node(n) && n.kids.iter().any(open_node)
+}
+
 #[derive(Clone)]
 struct Layout {
     label: String,
@@ -1816,6 +1950,7 @@ struct Layout {
     modules: Vec<String>,
     sels: usize,
     backs: Vec<String>,
+    depth: usize,
 }
 
 impl Layout {
@@ -2044,7 +2179,8 @@ impl Layout {
         Ok(if node.kids.is_empty() { 0 } else { d + 96 + node.area })
     }
 
-    fn lay_ev(&mut self, node: &Node, want: usize) -> Res<(String, String)> {
+    fn lay_evx(&mut self, node: &Node, want: usize, x: bool) -> Res<(String, String, String)> {
+        let nox = crate::sepgen::sepev::nox();
         let code = self.code.clone();
         let cv = "tlog (sys_conv lo hi m0)";
         let w = format!("pel_{}_writes", node.spec);
@@ -2059,8 +2195,15 @@ impl Layout {
             }
             let z = format!("(liftq {s})");
             self.proof += &format!("  have \"meets2 {cv} {want} {w} anyl {z} ({at})\" {{ apply tlog_lift; apply low2; assumption }}\n");
-            return Ok((w, z));
+            if x {
+                self.proof += &format!("  have \"meets2x {cv} {want} {w} anyl {z} {nox} ({at})\" {{ apply meets2_x; assumption }}\n");
+            }
+            return Ok((w, z, nox));
         }
+        if open_node(node) && !x && self.depth > 0 {
+            return Err(format!("{} may not return but its caller must return", node.spec));
+        }
+        self.depth += 1;
         let m = node.module.clone();
         if !self.modules.contains(&m) {
             self.modules.push(m.clone());
@@ -2071,7 +2214,7 @@ impl Layout {
             true => want.to_string(),
             false => {
                 let below = want.checked_sub(96 + node.area).ok_or("the depth of a call is too small")?;
-                self.block_ev(&node.kids, below)?;
+                self.block_evx(&node.kids, below, xnode(node))?;
                 match node.area {
                     0 => format!("{below} + 96"),
                     a => format!("{below} + 96 + {a}"),
@@ -2083,11 +2226,23 @@ impl Layout {
             true => String::new(),
             false => format!("have e \"{d} = {want}\" {{ arith }}; unfold_at k [e]; "),
         };
+        self.depth -= 1;
+        if open_node(node) {
+            let ex = crate::sepgen::sepev::exit_of(&node.spec);
+            self.proof += &format!(
+                "  have \"meets2x {cv} {want} {w} {al} {s} {ex} ({at})\" {{ have k \"meets2x {cv} ({d}) {w} {al} {s} {ex} ({at})\" {{ apply {m}_accepted >> {{ assumption | arith }} }}; {same}assumption }}\n  \
+                 have \"meets2x {cv} {want} {w} anyl {s} {ex} ({at})\" {{ apply meets2x_anyl \"tlog\" \"sys_conv lo hi m0\" \"{want}\" \"{w}\" \"{al}\"; assumption }}\n"
+            );
+            return Ok((w, s, ex));
+        }
         self.proof += &format!(
             "  have \"meets2 {cv} {want} {w} {al} {s} ({at})\" {{ have k \"meets2 {cv} ({d}) {w} {al} {s} ({at})\" {{ apply {m}_accepted >> {{ assumption | arith }} }}; {same}assumption }}\n  \
              have \"meets2 {cv} {want} {w} anyl {s} ({at})\" {{ apply meets2_anyl \"tlog\" \"sys_conv lo hi m0\" \"{want}\" \"{w}\" \"{al}\"; assumption }}\n"
         );
-        Ok((w, s))
+        if x {
+            self.proof += &format!("  have \"meets2x {cv} {want} {w} anyl {s} {nox} ({at})\" {{ apply meets2_x; assumption }}\n");
+        }
+        Ok((w, s, nox))
     }
 
     fn log(z: &str) -> String {
@@ -2113,18 +2268,29 @@ impl Layout {
         format!("{{ apply {z}_log }}")
     }
 
-    fn block_ev(&mut self, kids: &[Node], want: usize) -> Res<(String, String)> {
+    fn block_evx(&mut self, kids: &[Node], want: usize, x: bool) -> Res<(String, String, String)> {
         let cv = "tlog (sys_conv lo hi m0)";
         match kids {
             [] => Err("no callee".into()),
-            [k] => self.lay_ev(k, want),
+            [k] => self.lay_evx(k, want, x),
             [k, rest @ ..] => {
                 let (at, sz) = self.selector(k, false);
                 let code = self.code.clone();
-                let (m1, z1) = self.lay_ev(k, want)?;
+                let (m1, z1, x1) = self.lay_evx(k, want, x)?;
                 let next = self.pos.clone();
-                let (m2, z2) = self.block_ev(rest, want)?;
+                let (m2, z2, x2) = self.block_evx(rest, want, x)?;
                 let (m, z) = (format!("(pickm {m1} {m2})"), format!("(pick2 {z1} {z2})"));
+                let xs = format!("(pickA {x1} {x2})");
+                if x {
+                    self.proof += &format!(
+                        "  have \"selector ({sz}) {code} ({at})\" {{ unfold [selector_def]; assumption }}\n  \
+                         have \"meets2x {cv} {want} {m2} anyl {z2} {x2} ({at} + 12 + ({sz}))\" {{ have k \"meets2x {cv} {want} {m2} anyl {z2} {x2} ({next})\" {{ assumption }}; have e \"{next} = {at} + 12 + ({sz})\" {{ arith }}; unfold_at k [e]; assumption }}\n  \
+                         have \"meets2x {cv} {want} {m} anyl {z} {xs} ({at})\" {{ apply tlog_pickx \"lo\" \"hi\" \"m0\" \"{at}\" \"{sz}\" >> {{ assumption | arith | {} | {} }} }}\n",
+                        Layout::log(&z1),
+                        Layout::log(&z2)
+                    );
+                    return Ok((m, z, xs));
+                }
                 self.proof += &format!(
                     "  have \"selector ({sz}) {code} ({at})\" {{ unfold [selector_def]; assumption }}\n  \
                      have \"meets2 {cv} {want} {m2} anyl {z2} ({at} + 12 + ({sz}))\" {{ have k \"meets2 {cv} {want} {m2} anyl {z2} ({next})\" {{ assumption }}; have e \"{next} = {at} + 12 + ({sz})\" {{ arith }}; unfold_at k [e]; assumption }}\n  \
@@ -2132,7 +2298,7 @@ impl Layout {
                     Layout::log(&z1),
                     Layout::log(&z2)
                 );
-                Ok((m, z))
+                Ok((m, z, xs))
             }
         }
     }
@@ -2529,6 +2695,7 @@ fn assemble(face: &[Item], label: &str, root: Node, claims: &[(String, String)],
         modules: vec![],
         sels: 0,
         backs: vec![],
+        depth: 0,
     };
     let (depth, need) = match &flat {
         Some(fl) => (fl.depth.clone(), fl.need),
@@ -2859,18 +3026,24 @@ fn link_ev(f: &FnDef, label: &str, root: &Node) -> Res<String> {
         modules: vec![],
         sels: 0,
         backs: vec![],
+        depth: 0,
     };
     let need = lay.need(root)?;
-    lay.lay_ev(root, need)?;
+    lay.lay_evx(root, need, false)?;
+    let n = &f.name;
+    let exit = crate::sepgen::sepev::exit_of(n);
+    let (bind, claim) = match f.diverges {
+        true => (" bud", format!("meets2x tlog (sys_conv lo hi m0) {need} pel_{n}_writes pel_{n}_allowed pel_{n}_spec {exit} p")),
+        false => ("", format!("meets2 tlog (sys_conv lo hi m0) {need} pel_{n}_writes pel_{n}_allowed pel_{n}_spec p")),
+    };
     let (image, machine_defs, size_list, sel_defs, rest) = image_of(&lay, label);
     let (bytes, total) = rest.split_once('\u{1}').unwrap_or_default();
-    let n = &f.name;
     Ok(format!(
         "{}define {label}_image = {image};\n\n\
          evaluate {label}_machine {label}_made = {label}_image [{label}_image_def, {machine_defs}{sel_defs}stub_def, split_word_def];\n\n\
          evaluate {label}_size {label}_sized = blen {label}_machine [{label}_machine_def];\n\n\
-         theorem {label}_contract: !m0 lo hi p. aligned p /\\ loaded {label}_machine m0 p /\\ lo <= p /\\ p + {label}_size <= hi /\\ hi < WORD ==>\n  \
-         meets2 tlog (sys_conv lo hi m0) {need} pel_{n}_writes pel_{n}_allowed pel_{n}_spec p\nproof\n  intro\n  \
+         theorem {label}_contract: !m0 lo hi p{bind}. aligned p /\\ loaded {label}_machine m0 p /\\ lo <= p /\\ p + {label}_size <= hi /\\ hi < WORD ==>\n  \
+         {claim}\nproof\n  intro\n  \
          have total \"{label}_size = {total}\" {{ simp [{label}_size_def, {size_list}] }}\n  \
          have tame \"!x. tame ({code} x)\" {{ apply tame_within; intro; apply tame_fetch }}\n  \
          have four \"size (Cons (Branch 4) Nil) = 4\" {{ simp }}\n  \
@@ -2957,6 +3130,26 @@ pub fn shape(items: &[Item], face: &str) -> Res<String> {
 #[cfg(test)]
 mod staged_tests {
     use super::*;
+
+    #[test]
+    fn direct_steps_only_open_requested_opaque_specs() -> Res<()> {
+        let definitions = crate::syntax::parse(
+            "opaque spec fn width(v: nat) -> nat { v }
+             opaque spec fn width_max(v: nat) -> nat { v }
+             spec fn visible(v: nat) -> nat { v }",
+        )?;
+        let names = step_openings("at 1 open width(v) at 2 use invariant 1 1 (i)")?;
+        let all = unfolds(&[&definitions]);
+        assert!(all.contains("spec_width_max_def"));
+        let failure: Res<()> = with_openings(Some(names), || {
+            assert_eq!(unfolds(&[&definitions]), "spec_width_def, spec_visible_def, ");
+            Err("failed proof".into())
+        });
+        assert!(failure.is_err());
+        assert_eq!(unfolds(&[&definitions]), all);
+        assert!(step_openings("at 1 open width(").is_err());
+        Ok(())
+    }
 
     #[test]
     fn setup_releases_scratch_space_after_each_assignment() {

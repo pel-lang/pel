@@ -1,0 +1,13 @@
+pub fn store(s: &mut [u64], at: usize, value: usize) -> (r: usize)
+    ensures
+        at < s.len() ==> s == old(s).put(at, value) && r == 0,
+        at >= s.len() ==> s == old(s) && r == 1
+{
+    match slot::<u64>(s, at) {
+        Ok(p) => {
+            p[0] = value as u64;
+            return 0;
+        }
+        Err(e) => { return e; }
+    }
+}

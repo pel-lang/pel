@@ -1,0 +1,11 @@
+pub fn lookup(b: &[u8], data: &[u64], index: usize, reason: usize) -> (r: Result<usize, usize>)
+    ensures
+        index < b.len() && b[index] < data.len() ==> r.is_ok() && r.value() == data[b[index] as usize],
+        index >= b.len() ==> !r.is_ok() && r.error() == reason,
+        index < b.len() && b[index] >= data.len() ==> !r.is_ok() && r.error() == reason
+{
+    if index >= b.len() { return Err(reason); }
+    let key = b[index] as usize;
+    if key >= data.len() { return Err(reason); }
+    return Ok(data[key] as usize);
+}

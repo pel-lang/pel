@@ -266,6 +266,12 @@ mod tests {
                 panic!()
             };
             assert_eq!(e.kind, ExprKind::Num(width));
+            let high = src.replace("T::size()", "T::max()");
+            let items = parse_as(&high, &format!("size__pel_{ty}")).unwrap();
+            let Item::Fn(f) = &items[0] else { panic!() };
+            let StmtKind::Return(e) = &f.body.as_ref().unwrap()[0].kind else { panic!() };
+            assert_eq!(e.kind, ExprKind::Num((1i128 << (8 * width)) - 1));
+            assert!(parse_as(&src.replace("T::size()", "T::max(x)"), &format!("size__pel_{ty}")).is_err());
         }
         assert!(
             parse_as(&src.replace("T::size()", "T::offset(tag)"), "size__pel_u32")

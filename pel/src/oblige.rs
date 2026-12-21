@@ -302,7 +302,7 @@ impl<'a> Walk<'a> {
             false => st.facts.join(" ==>\n    "),
         };
         let statement = format!("!{}.\n    {facts}\n  ==> {goal_text}", self.binders.join(" "));
-        let roles: String = (0..st.facts.len().max(1)).map(|i| format!("intro_role f{i}; ")).collect();
+        let roles: String = (0..st.facts.len().max(1)).map(|i| format!("intro_open f{i}; ")).collect();
         let mut script = None;
         let steps = self.steps;
         for entry in steps.iter().filter(|e| e.at == line) {

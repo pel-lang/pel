@@ -102,8 +102,8 @@ proof
       have gr "pel_fill_allowed r h (elog_of t0) (elog_of (Got n b t0))" { unfold [pel_fill_allowed_def, pel_fill_may_def, elog_of_def]; apply rd_ok_one; simp [sq_len_of]; split >> arith }
       have qn "(Q:num -> (num -> num) -> elog -> bool) n (\x. if (UPDATE (UPDATE (UPDATE (UPDATE r 2 (r 1)) 1 (UPDATE r 2 (r 1) 0)) 0 0) 8 63) 1 <= x /\ x < (UPDATE (UPDATE (UPDATE (UPDATE r 2 (r 1)) 1 (UPDATE r 2 (r 1) 0)) 0 0) 8 63) 1 + n then (b:num -> num) (DIFF x ((UPDATE (UPDATE (UPDATE (UPDATE r 2 (r 1)) 1 (UPDATE r 2 (r 1) 0)) 0 0) 8 63) 1)) else h x) (eapp (Ev 0 n b Enil) (elog_of t0))" { apply qq "Ev 0 n b Enil" "sq_of (r 1) (\i. (\x. if (UPDATE (UPDATE (UPDATE (UPDATE r 2 (r 1)) 1 (UPDATE r 2 (r 1) 0)) 0 0) 8 63) 1 <= x /\ x < (UPDATE (UPDATE (UPDATE (UPDATE r 2 (r 1)) 1 (UPDATE r 2 (r 1) 0)) 0 0) 8 63) 1 + n then (b:num -> num) (DIFF x ((UPDATE (UPDATE (UPDATE (UPDATE r 2 (r 1)) 1 (UPDATE r 2 (r 1) 0)) 0 0) 8 63) 1)) else h x) (r 0 + i))" "n"
             { simp [reads_only_def] }
-            { rewrite [ecount_def]; arith }
-            { rewrite [elen_def]; arith }
+            { rewrite [ecount_def]; { arith | simp [] } }
+            { rewrite [elen_def]; { arith | simp [] } }
             { have go1 "sq_len (gread (Ev 0 n b Enil)) = n /\ (!i. i < n ==> sq_at (gread (Ev 0 n b Enil)) i = b i)" { apply gread_one }
               cases go1
               have gl "sq_len (gread (Ev 0 n b Enil)) = n" { assumption }
@@ -148,8 +148,8 @@ proof
       have s8 "go (fetch h (q + 32)) R W (UPDATE (UPDATE (UPDATE (UPDATE (UPDATE (UPDATE r 2 (r 1)) 1 (UPDATE r 2 (r 1) 0)) 0 0) 8 63) 0 v) 0 0) (UPDATE (UPDATE (UPDATE (UPDATE (UPDATE r 2 (r 1)) 1 (UPDATE r 2 (r 1) 0)) 0 0) 8 63) 0 v 2 = UPDATE (UPDATE (UPDATE (UPDATE (UPDATE r 2 (r 1)) 1 (UPDATE r 2 (r 1) 0)) 0 0) 8 63) 0 v 0) (UPDATE (UPDATE (UPDATE (UPDATE (UPDATE r 2 (r 1)) 1 (UPDATE r 2 (r 1) 0)) 0 0) 8 63) 0 v 0 <= UPDATE (UPDATE (UPDATE (UPDATE (UPDATE r 2 (r 1)) 1 (UPDATE r 2 (r 1) 0)) 0 0) 8 63) 0 v 2) (q + 32) h (aneg 1 (MOD (asum 1 1 (UPDATE (UPDATE (UPDATE (UPDATE (UPDATE r 2 (r 1)) 1 (UPDATE r 2 (r 1) 0)) 0 0) 8 63) 0 v 2) (UPDATE (UPDATE (UPDATE (UPDATE (UPDATE r 2 (r 1)) 1 (UPDATE r 2 (r 1) 0)) 0 0) 8 63) 0 v 0) T) (alim 1))) (aov 1 1 (UPDATE (UPDATE (UPDATE (UPDATE (UPDATE r 2 (r 1)) 1 (UPDATE r 2 (r 1) 0)) 0 0) 8 63) 0 v 2) (UPDATE (UPDATE (UPDATE (UPDATE (UPDATE r 2 (r 1)) 1 (UPDATE r 2 (r 1) 0)) 0 0) 8 63) 0 v 0) T) = Mach (UPDATE (UPDATE (UPDATE (UPDATE (UPDATE (UPDATE r 2 (r 1)) 1 (UPDATE r 2 (r 1) 0)) 0 0) 8 63) 0 v) 0 0) (UPDATE (UPDATE (UPDATE (UPDATE (UPDATE r 2 (r 1)) 1 (UPDATE r 2 (r 1) 0)) 0 0) 8 63) 0 v 2 = UPDATE (UPDATE (UPDATE (UPDATE (UPDATE r 2 (r 1)) 1 (UPDATE r 2 (r 1) 0)) 0 0) 8 63) 0 v 0) (UPDATE (UPDATE (UPDATE (UPDATE (UPDATE r 2 (r 1)) 1 (UPDATE r 2 (r 1) 0)) 0 0) 8 63) 0 v 0 <= UPDATE (UPDATE (UPDATE (UPDATE (UPDATE r 2 (r 1)) 1 (UPDATE r 2 (r 1) 0)) 0 0) 8 63) 0 v 2) (r 30) h (aneg 1 (MOD (asum 1 1 (UPDATE (UPDATE (UPDATE (UPDATE (UPDATE r 2 (r 1)) 1 (UPDATE r 2 (r 1) 0)) 0 0) 8 63) 0 v 2) (UPDATE (UPDATE (UPDATE (UPDATE (UPDATE r 2 (r 1)) 1 (UPDATE r 2 (r 1) 0)) 0 0) 8 63) 0 v 0) T) (alim 1))) (aov 1 1 (UPDATE (UPDATE (UPDATE (UPDATE (UPDATE r 2 (r 1)) 1 (UPDATE r 2 (r 1) 0)) 0 0) 8 63) 0 v 2) (UPDATE (UPDATE (UPDATE (UPDATE (UPDATE r 2 (r 1)) 1 (UPDATE r 2 (r 1) 0)) 0 0) 8 63) 0 v 0) T)" { rewrite [f32, go_def, r30] }
       have q0 "(Q:num -> (num -> num) -> elog -> bool) 0 h (eapp Enil (elog_of t0))" { apply qq "Enil" "s_buf" "0"
           { simp [reads_only_def] }
-          { rewrite [ecount_def]; arith }
-          { rewrite [elen_def]; arith }
+          { rewrite [ecount_def]; { arith | simp [] } }
+          { rewrite [elen_def]; { arith | simp [] } }
           { unfold [pel_fill_ensures_def]; conjs >> { arith | { rewrite [gread_nil] } | { intro; arith } } }
           { assumption }
           { intro; have a "U (r 0 + i) /\ h (r 0 + i) = sq_at s_buf i" { apply rd; assumption }; cases a; assumption } }

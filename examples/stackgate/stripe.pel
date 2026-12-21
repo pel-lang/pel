@@ -1,0 +1,6 @@
+pub fn stripe(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize, i: usize) -> (r: usize)
+    requires a < 256, b < 256, c < 256, d < 256, e < 256, f < 256, g < 256, h < 256, i < 256
+    ensures r == a + 2*b + 3*c + 4*d + 5*e + 6*f + 7*g + 8*h + 9*i
+{
+    return a + 2*b + 3*c + 4*d + 5*e + 6*f + 7*g + 8*h + 9*i;
+}

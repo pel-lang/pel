@@ -256,20 +256,94 @@ pub(crate) fn record_loop(own: String, measure: String, ret: Option<(usize, usiz
     GHOSTS.with(|l| l.borrow_mut().push(ghost));
 }
 
+pub(crate) fn viewed(e: &Expr, scope: &Scope) -> bool {
+    !crate::value::walk(e, &mut |x| match &x.kind {
+        ExprKind::Var(v) => !scope.contains_key(&format!("#view:{}", v.split('.').next().unwrap_or(v))),
+        _ => true,
+    })
+}
+
+pub(crate) fn views(scope: &Scope, target: &mut Scope) -> Res<()> {
+    target.insert("stderr".into(), Place::Value("(s_sys 36)".into()));
+    target.insert(crate::observation::ECOUNT.into(), Place::Value("(n_sys 36)".into()));
+    let found: Vec<(String, String)> = scope
+        .iter()
+        .filter_map(|(k, v)| match (k.strip_prefix("#view:"), v) {
+            (Some(n), Place::Chain(t)) => Some((n.to_string(), t.clone())),
+            _ => None,
+        })
+        .collect();
+    let mut placed: Vec<(String, String, Option<(String, String)>)> = vec![];
+    for (name, t) in found {
+        let Some((off, at)) = t.split_once(':') else { continue };
+        if at == "#any" || at == "#all" {
+            target.insert(name.clone(), Place::Value(format!("(anyseq {off} e_sys)")));
+            target.insert(format!("{name}.count()"), Place::Value(format!("(anycount {off} e_sys)")));
+            continue;
+        }
+        let kind = match at.parse::<i128>() {
+            Ok(n) => ExprKind::Num(n),
+            Err(_) => ExprKind::Var(at.to_string()),
+        };
+        let e = Expr { line: 0, kind };
+        let (at, session) = match spec(&e, scope, false) {
+            Ok(t) => (t, None),
+            Err(_) => match target.get(at) {
+                Some(Place::Logic) if target.contains_key(&format!("#ghost:{at}")) => (format!("v_{at}"), Some(format!("n_{at}"))),
+                Some(Place::Logic) => (format!("v_{at}"), Some(format!("(DIFF (n_sys (16 * v_{at} + 5)) 1)"))),
+                _ => continue,
+            },
+        };
+        placed.push((name.clone(), format!("(16 * {at} + {off})"), session.clone().map(|i| (at.clone(), i))));
+        match session {
+            Some(i) => {
+                target.insert(name.clone(), Place::Value(format!("(x_sys {at} {i} (16 * {at} + {off}))")));
+                target.insert(format!("{name}.count()"), Place::Value(format!("(m_sys {at} {i} (16 * {at} + {off}))")));
+            }
+            None => {
+                target.insert(name.clone(), Place::Value(format!("(s_sys (16 * {at} + {off}))")));
+                target.insert(format!("{name}.count()"), Place::Value(format!("(n_sys (16 * {at} + {off}))")));
+            }
+        }
+    }
+    placed.push(("read".to_string(), "0".to_string(), None));
+    placed.push(("write".to_string(), "1".to_string(), None));
+    for (a, ka, sa) in &placed {
+        for (b, kb, sb) in &placed {
+            if sa != sb {
+                continue;
+            }
+            let log = match sa {
+                Some((at, i)) => format!("(cut e_sys {at} {i})"),
+                None => "e_sys".to_string(),
+            };
+            target.insert(format!("{a}.before({b})"), Place::Value(format!("(kpre {ka} {kb} {log})")));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn ghost_split(invariants: &[Expr], scope: &Scope) -> Res<(Vec<String>, String)> {
     let (mut own, mut ghost) = (vec![], vec![]);
     for e in invariants {
-        match !scope.contains_key("read") && crate::observation::mentions(e) {
+        match !scope.contains_key("read") && (crate::observation::mentions(e) || viewed(e, scope)) {
             false => own.push(spec(e, scope, false)?),
             true => {
                 let mut seen = scope.clone();
                 seen.insert("read".into(), Place::Slice(1000, "(sq_at s_read)".into()));
                 seen.insert(crate::observation::COUNT.into(), Place::Value("n_read".into()));
+                seen.insert("write".into(), Place::Slice(1001, "(sq_at s_write)".into()));
+                seen.insert(crate::observation::WCOUNT.into(), Place::Value("n_write".into()));
+                views(scope, &mut seen)?;
                 ghost.push(spec(e, &seen, false)?);
             }
         }
     }
-    Ok((own, join(&ghost, "/\\", "T")))
+    let ghost = join(&ghost, "/\\", "T");
+    if ghost != "T" {
+        own.push(crate::observation::seen_wrap(&ghost));
+    }
+    Ok((own, ghost))
 }
 
 pub(crate) fn take_plans() -> Vec<Option<LoopPlan>> {
@@ -350,10 +424,23 @@ pub(crate) fn join(parts: &[String], op: &str, empty: &str) -> String {
 
 pub(crate) fn assertion(e: &Expr, scope: &Scope) -> Res<String> {
     let mut inner = scope.clone();
-    for place in inner.values_mut() {
+    for (key, place) in inner.iter_mut() {
+        if key.starts_with("#view:") {
+            continue;
+        }
         if let Place::Value(text) | Place::Chain(text) = place {
             *place = Place::Value(format!("(aval {text} s l a)"));
         }
+    }
+    if !scope.contains_key("read") && (crate::observation::mentions(e) || viewed(e, scope)) {
+        inner.insert("read".into(), Place::Slice(1000, "(sq_at s_read)".into()));
+        inner.insert(crate::observation::COUNT.into(), Place::Value("n_read".into()));
+        inner.insert("write".into(), Place::Slice(1001, "(sq_at s_write)".into()));
+        inner.insert(crate::observation::WCOUNT.into(), Place::Value("n_write".into()));
+        let wrapped = inner.clone();
+        views(&wrapped, &mut inner)?;
+        let seen = format!("({} {})", crate::observation::SEEN, spec(e, &inner, false)?);
+        return Ok(format!("(Assert (\\s l a. ({seen} = {seen})))"));
     }
     Ok(format!("(Assert (\\s l a. {}))", spec(e, &inner, false)?))
 }
@@ -485,6 +572,7 @@ pub(crate) fn spec(e: &Expr, scope: &Scope, measure: bool) -> Res<String> {
                 _ => return no(e.line, "this slice expression"),
             }
         }
+        ExprKind::Call(f, args) if f == "was_open" && args.len() == 1 => format!("(zheld p_sys {})", go(&args[0])?),
         ExprKind::Call(f, args) if args.len() == 2 && FLOATS.iter().any(|n| n.0 == f) => {
             format!("({} {} {})", FLOATS.iter().find(|n| n.0 == f).map(|n| n.1).unwrap_or_default(), go(&args[0])?, go(&args[1])?)
         }
@@ -1177,7 +1265,7 @@ impl Lower<'_> {
                     return no(s.line, "the type of this local");
                 }
                 if self.scope.contains_key(x) {
-                    return no(s.line, "a name that is already in use");
+                    return no(s.line, &format!("the name {x}, which is already in use here,"));
                 }
                 let (mut code, value) = self.value(e)?;
                 let stable = if !mutable && code.is_empty() && !crate::signed::checked(e) {
@@ -1641,7 +1729,11 @@ pub(crate) fn lemma(f: &FnDef, defs: &str, known: &[&[Item]]) -> Res<String> {
     let updates = COMPACT_UPDATES.load(std::sync::atomic::Ordering::Relaxed) && named.iter().any(|n| n == "spec_#put_def");
     let defs = defs.split(", ").filter(|d| named.iter().any(|n| n == d))
         .chain(updates.then_some("sq_put_def")).collect::<Vec<_>>().join(", ");
-    let close = format!("{{ close }} | {{ decide }} | {{ exhibit >> {{ {{ close }} | {{ decide }} | {{ auto 300 [] }} }} }} | {{ auto 300 [] }} | {{ simp [{defs}] }} | {{ meson 20000 }} | {{ auto 300 [{defs}] }}");
+    let close = format!("{{ close }} | {{ decide }} | {{ exhibit >> {{ {{ close }} | {{ decide }} | {{ auto 300 [] }} }} }} | {{ auto 300 [] }} | {{ simp [{defs}] }} | {{ meson 20000 }} | {{ auto 300 [{defs}] }} | {{ intro; hfrw; simp [sq_at_cat, sq_len_cat]; ifcases >> {{ {{ simp [diff_cancel, diff_cancel2] }} | arith | {{ auto 300 [diff_cancel, diff_cancel2] }} }} }} | {{ hfrw; simp [sq_at_cat, sq_len_cat]; ifcases >> {{ {{ simp [diff_cancel, diff_cancel2] }} | arith | {{ auto 300 [diff_cancel, diff_cancel2] }} }} }}");
+    let mut recursive: Vec<&str> = named.iter().filter_map(|n| n.strip_suffix("_def")).filter(|n| !n.contains('#')).collect();
+    recursive.sort();
+    recursive.dedup();
+    let close = recursive.iter().fold(close, |c, n| format!("{c} | {{ apply {n}_pos; {{ assumption | arith | decide }} }}"));
     #[derive(Clone)]
     struct Ctx<'a> {
         me: &'a FnDef,
@@ -1658,7 +1750,7 @@ pub(crate) fn lemma(f: &FnDef, defs: &str, known: &[&[Item]]) -> Res<String> {
             if self.opened.is_empty() {
                 return self.close.clone();
             }
-            format!("{{ auto 300 [{}] }} | {{ {} }}", self.opened.join(", "), self.close)
+            format!("{{ auto 300 [{o}] }} | {{ {} }} | {{ rewrite [{o}]; ifcases >> {{ arith | {{ auto 300 [] }} }} }}", self.close, o = self.opened.join(", "))
         }
     }
     fn pass(c: &Ctx, line: u32, params: &[(String, Type)], args: &[Expr], first: Option<&str>) -> Res<(String, String)> {
@@ -1669,10 +1761,10 @@ pub(crate) fn lemma(f: &FnDef, defs: &str, known: &[&[Item]]) -> Res<String> {
         for ((x, ty), e) in params.iter().zip(args) {
             let text = match (ty, &e.kind) {
                 (Type::Slice(..), ExprKind::Var(v)) if matches!(c.scope.get(v), Some(Place::Slice(..))) => format!(" \"s_{v}\""),
-                (Type::Slice(false, _, _), ExprKind::Call(op, _)) if op == "#sub" => {
+                (Type::Slice(false, _, _), ExprKind::Call(op, _)) if op == "#sub" || op == "#cat" => {
                     format!(" \"{}\"", spec(e, c.scope, false)?)
                 }
-                (Type::Slice(..), _) => return no(line, "a slice argument that is not a parameter or a shared range"),
+                (Type::Slice(..), _) => return no(line, "a slice argument that is not a parameter, a shared range or a concatenation"),
                 _ => format!(" \"{}\"", spec(e, c.scope, false)?),
             };
             match first == Some(x.as_str()) {
@@ -1843,7 +1935,59 @@ pub(crate) fn lemma(f: &FnDef, defs: &str, known: &[&[Item]]) -> Res<String> {
         }
     };
     let all = if list.is_empty() { String::new() } else { format!("!{list}. ") };
-    Ok(format!("theorem lemma_{}: {all}{goal}\nproof\n  {open}\n  {body}\nqed\n\n", f.name))
+    let mut text = format!("theorem lemma_{}: {all}{goal}\nproof\n  {open}\n  {body}\nqed\n\n", f.name);
+    if let Some((c, a, b, at)) = joined(f) {
+        let whole = format!("(sq_cat s_{a} s_{b})");
+        let cat = |text: &str| crate::sepgen::rename(text, &format!("s_{c}"), &whole);
+        let stated = cat(&join(&ensures, "/\\", "T"));
+        let sides: Vec<String> = requires.iter().enumerate().filter(|(k, _)| *k != at).map(|(_, r)| cat(r)).collect();
+        let kept: Vec<&str> = binders.iter().filter(|(x, _)| *x != c).map(|(_, bind)| bind.as_str()).collect();
+        let args: String = binders.iter().map(|(x, bind)| if *x == c { format!(" \"{whole}\"") } else { format!(" \"{}\"", bind.trim_start_matches('(').split(':').next().unwrap_or_default()) }).collect();
+        let (goal, enter) = match sides.is_empty() {
+            true => (stated, "intro"),
+            false => (format!("{} ==> {stated}", join(&sides, "/\\", "T")), "intro\n  intro"),
+        };
+        text += &format!(
+            "theorem rule_{}: !{}. {goal}\nproof\n  {enter}\n  apply lemma_{}{args} >> {{ assumption | {{ simp [] }} | {{ conjs >> {{ assumption | {{ simp [] }} }} }} }}\nqed\n\n",
+            f.name,
+            kept.join(" "),
+            f.name
+        );
+    }
+    Ok(text)
+}
+
+pub(crate) fn joins(f: &FnDef) -> Option<(String, String, String)> {
+    joined(f).map(|(c, a, b, _)| (c, a, b))
+}
+
+fn joined(f: &FnDef) -> Option<(String, String, String, usize)> {
+    if !f.ghost || f.measure.is_some() || f.ensures.len() != 1 || !matches!(f.ensures[0].kind, ExprKind::Bin("==", ..)) {
+        return None;
+    }
+    let slice = |x: &String| f.params.iter().any(|(p, ty)| p == x && matches!(ty, Type::Slice(false, ..)));
+    let cat = |e: &Expr| -> Option<(String, String, String)> {
+        let ExprKind::Bin("==", l, r) = &e.kind else { return None };
+        let (ExprKind::Var(c), ExprKind::Call(op, parts)) = (&l.kind, &r.kind) else { return None };
+        let [Expr { kind: ExprKind::Var(a), .. }, Expr { kind: ExprKind::Var(b), .. }] = parts.as_slice() else { return None };
+        (op == "#cat" && a != b && a != c && b != c && slice(a) && slice(b) && slice(c)).then(|| (c.clone(), a.clone(), b.clone()))
+    };
+    let found: Vec<(usize, (String, String, String))> = f.requires.iter().enumerate().filter_map(|(k, e)| cat(e).map(|x| (k, x))).collect();
+    let [(at, (c, a, b))] = found.as_slice() else { return None };
+    Some((c.clone(), a.clone(), b.clone(), *at))
+}
+
+pub(crate) fn join_rules(sets: &[&[Item]]) -> Vec<String> {
+    let mut names = vec![];
+    for item in sets.iter().flat_map(|s| s.iter()) {
+        if let Item::Fn(f) = item {
+            let name = format!("rule_{}", f.name);
+            if joins(f).is_some() && !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    names
 }
 
 pub(crate) fn opening(d: &SpecDef) -> FnDef {
@@ -1886,6 +2030,13 @@ pub(crate) fn opening(d: &SpecDef) -> FnDef {
         measure: None,
         within: None,
         reads: None,
+        writes: false,
+        diverges: false,
+        unbounded: false,
+        sys: false,
+        stderr: false,
+        views: vec![],
+        orders: vec![],
         uses: vec![],
         stack: None,
         body: None,
@@ -1902,8 +2053,17 @@ fn instance(d: &FnDef, args: &[Expr], line: u32) -> Res<Expr> {
     if args.len() != d.params.len() {
         return no(line, "a call with the wrong number of arguments");
     }
+    let viewed: Vec<Expr> = args
+        .iter()
+        .map(|e| match &e.kind {
+            ExprKind::Part(x, lo, hi, _) => Expr { line: e.line, kind: ExprKind::Call("#sub".into(), vec![Expr { line: e.line, kind: ExprKind::Var(x.clone()) }, (**lo).clone(), (**hi).clone()]) },
+            _ => e.clone(),
+        })
+        .collect();
+    let args = &viewed[..];
     for ((_, ty), e) in d.params.iter().zip(args) {
-        if matches!(ty, Type::Slice(..)) && !matches!(e.kind, ExprKind::Var(_) | ExprKind::Old(_)) {
+        let view = matches!(&e.kind, ExprKind::Call(op, _) if op == "#sub");
+        if matches!(ty, Type::Slice(..)) && !view && !matches!(e.kind, ExprKind::Var(_) | ExprKind::Old(_)) {
             return no(line, "a slice argument that is not a name");
         }
     }
@@ -1990,6 +2150,293 @@ pub(crate) fn lemmas_marked(name: &str) -> Vec<String> {
         .collect();
     out.dedup();
     out
+}
+
+pub(crate) fn outcome_slots(items: &mut [Item]) {
+    fn take(body: &mut Vec<Stmt>, nested: bool, found: &mut Vec<Stmt>) {
+        let mut kept = Vec::with_capacity(body.len());
+        for mut s in std::mem::take(body) {
+            match &mut s.kind {
+                StmtKind::Array(x, ..) if nested && x.starts_with("pel__outcome_word_") => {
+                    found.push(s);
+                    continue;
+                }
+                StmtKind::If(_, a, b) => {
+                    take(a, true, found);
+                    take(b, true, found);
+                }
+                StmtKind::While(_, _, _, inner) => take(inner, true, found),
+                StmtKind::Match(_, arms) => arms.iter_mut().for_each(|(_, b)| take(b, true, found)),
+                _ => {}
+            }
+            kept.push(s);
+        }
+        *body = kept;
+    }
+    for item in items.iter_mut() {
+        let Item::Fn(f) = item else { continue };
+        let Some(body) = f.body.as_mut() else { continue };
+        let mut found = vec![];
+        take(body, false, &mut found);
+        let name = |s: &Stmt| match &s.kind {
+            StmtKind::Array(x, ..) => Some(x.clone()),
+            _ => None,
+        };
+        let mut once: Vec<Stmt> = vec![];
+        for s in found {
+            if once.iter().all(|o| name(o) != name(&s)) {
+                once.push(s);
+            }
+        }
+        let early: Vec<Option<String>> = once.iter().map(name).collect();
+        body.retain(|s| !matches!(&s.kind, StmtKind::Array(x, ..) if x.starts_with("pel__outcome_word_") && early.contains(&Some(x.clone()))));
+        for s in once.into_iter().rev() {
+            body.insert(0, s);
+        }
+    }
+}
+
+pub(crate) fn byte_literals(items: &mut [Item]) -> Res<()> {
+    type Made = std::cell::RefCell<Vec<(String, Vec<Expr>)>>;
+    fn found(e: &Expr) -> bool {
+        let mut any = false;
+        crate::value::walk(e, &mut |x| {
+            any |= matches!(&x.kind, ExprKind::Call(n, _) if n == "#bytes");
+            true
+        });
+        any
+    }
+    fn spell(e: &mut Expr) {
+        if !found(e) {
+            return;
+        }
+        *e = rebuild(e, &|x| {
+            let ExprKind::Call(n, bytes) = &x.kind else { return None };
+            if n != "#bytes" {
+                return None;
+            }
+            let mut s = Expr { line: x.line, kind: ExprKind::Call("#nil".into(), vec![]) };
+            for b in bytes {
+                s = Expr { line: x.line, kind: ExprKind::Call("#push".into(), vec![s, b.clone()]) };
+            }
+            Some(s)
+        });
+    }
+    fn lift(e: &mut Expr, fname: &str, count: &std::cell::Cell<usize>, made: &Made) {
+        if !found(e) {
+            return;
+        }
+        *e = rebuild(e, &|x| {
+            let ExprKind::Call(n, bytes) = &x.kind else { return None };
+            if n != "#bytes" {
+                return None;
+            }
+            let name = format!("pel_lit_{fname}_{}", count.get());
+            count.set(count.get() + 1);
+            made.borrow_mut().push((name.clone(), bytes.clone()));
+            let num = |v: usize| Box::new(Expr { line: x.line, kind: ExprKind::Num(v as i128) });
+            Some(match bytes.is_empty() {
+                true => Expr { line: x.line, kind: ExprKind::Part(name, num(0), num(0), false) },
+                false => Expr { line: x.line, kind: ExprKind::Var(name) },
+            })
+        });
+    }
+    fn go(body: &mut Vec<Stmt>, fname: &str, count: &std::cell::Cell<usize>, all: &mut Vec<(String, usize, u32)>) -> Res<()> {
+        let mut i = 0;
+        while i < body.len() {
+            let line = body[i].line;
+            let made: Made = Default::default();
+            match &mut body[i].kind {
+                StmtKind::Let(_, x, _, e) => {
+                    if matches!(&e.kind, ExprKind::Call(n, _) if n == "#bytes") {
+                        return Err(format!("line {line}: a byte string cannot be given the name {x} yet: write it where it is used"));
+                    }
+                    lift(e, fname, count, &made);
+                }
+                StmtKind::Assign(_, e) | StmtKind::Return(e) => lift(e, fname, count, &made),
+                StmtKind::Store(_, at, e) => {
+                    lift(at, fname, count, &made);
+                    lift(e, fname, count, &made);
+                }
+                StmtKind::Call(_, args) => args.iter_mut().for_each(|a| lift(a, fname, count, &made)),
+                StmtKind::If(c, yes, no) => {
+                    lift(c, fname, count, &made);
+                    go(yes, fname, count, all)?;
+                    go(no, fname, count, all)?;
+                }
+                StmtKind::Match(e, arms) => {
+                    lift(e, fname, count, &made);
+                    for (_, b) in arms.iter_mut() {
+                        go(b, fname, count, all)?;
+                    }
+                }
+                StmtKind::While(c, invs, dec, b) => {
+                    if found(c) {
+                        return Err(format!("line {line}: a byte string cannot be in a loop condition"));
+                    }
+                    invs.iter_mut().for_each(spell);
+                    spell(dec);
+                    go(b, fname, count, all)?;
+                }
+                StmtKind::Assert(e) => spell(e),
+                _ => {}
+            }
+            let mut fill = vec![];
+            for (name, bytes) in made.into_inner() {
+                all.push((name.clone(), bytes.len(), line));
+                for (j, b) in bytes.into_iter().enumerate() {
+                    let at = Expr { line, kind: ExprKind::Num(j as i128) };
+                    fill.push(Stmt { line, kind: StmtKind::Store(name.clone(), at, b) });
+                }
+            }
+            let n = fill.len();
+            body.splice(i..i, fill);
+            i += n + 1;
+        }
+        Ok(())
+    }
+    for item in items.iter_mut() {
+        if let Item::Spec(s) = item {
+            spell(&mut s.body);
+            s.measure.iter_mut().for_each(spell);
+        }
+        let Item::Fn(f) = item else { continue };
+        let line = f.line;
+        f.requires.iter_mut().chain(f.ensures.iter_mut()).for_each(spell);
+        let Some(body) = f.body.as_mut() else { continue };
+        let count = std::cell::Cell::new(0);
+        let mut all = vec![];
+        go(body, &f.name, &count, &mut all)?;
+        for (name, n, at) in all.into_iter().rev() {
+            if n > 4000 {
+                return Err(format!("line {at}: a byte string of more than 4000 bytes"));
+            }
+            crate::flat::array(line, &name, "", 0);
+            body.insert(0, Stmt { line, kind: StmtKind::Array(name, n.max(1), false) });
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn guard_arm_ends(items: &mut [Item]) {
+    fn names(e: &Expr, out: &mut Vec<String>) {
+        crate::value::walk(e, &mut |x| {
+            if let ExprKind::Var(v) | ExprKind::Old(v) | ExprKind::Part(v, ..) = &x.kind {
+                out.push(v.clone());
+            }
+            true
+        });
+    }
+    fn calls(e: &Expr) -> bool {
+        let mut found = false;
+        crate::value::walk(e, &mut |x| {
+            found |= matches!(x.kind, ExprKind::Call(..));
+            true
+        });
+        found
+    }
+    fn touched(e: &Expr, out: &mut Vec<String>) {
+        if calls(e) {
+            names(e, out);
+        }
+    }
+    fn set(body: &[Stmt], out: &mut Vec<String>, lent: &mut Vec<String>) {
+        for s in body {
+            match &s.kind {
+                StmtKind::Let(_, x, _, e) | StmtKind::Assign(x, e) => {
+                    out.push(x.clone());
+                    touched(e, lent);
+                }
+                StmtKind::Store(x, i, e) => {
+                    out.push(x.clone());
+                    touched(i, lent);
+                    touched(e, lent);
+                }
+                StmtKind::Array(x, ..) => out.push(x.clone()),
+                StmtKind::If(c, a, b) => {
+                    touched(c, lent);
+                    set(a, out, lent);
+                    set(b, out, lent);
+                }
+                StmtKind::While(c, _, _, b) => {
+                    touched(c, lent);
+                    set(b, out, lent);
+                }
+                StmtKind::Match(e, arms) => {
+                    touched(e, lent);
+                    arms.iter().for_each(|(_, b)| set(b, out, lent));
+                }
+                StmtKind::Call(_, args) => args.iter().for_each(|a| names(a, lent)),
+                StmtKind::Return(e) => touched(e, lent),
+                _ => {}
+            }
+        }
+    }
+    fn held(e: &Expr, out: &mut Vec<String>) {
+        crate::value::walk(e, &mut |x| {
+            match &x.kind {
+                ExprKind::Index(a, _) | ExprKind::Len(a) => {
+                    if let ExprKind::Var(v) | ExprKind::Old(v) = &a.kind {
+                        out.push(v.clone());
+                    }
+                }
+                ExprKind::Part(v, ..) => out.push(v.clone()),
+                _ => {}
+            }
+            true
+        });
+    }
+    fn under(when: &Expr, fact: &mut Expr) {
+        if let ExprKind::Bin("&&", same, rest) = &mut fact.kind {
+            if matches!(&same.kind, ExprKind::Bin("==", a, b) if a == b) {
+                return under(when, rest);
+            }
+        }
+        let line = fact.line;
+        let then = std::mem::replace(fact, Expr { line, kind: ExprKind::Bool(true) });
+        *fact = Expr { line, kind: ExprKind::Bin("==>", Box::new(when.clone()), Box::new(then)) };
+    }
+    fn go(body: &mut [Stmt], guards: Option<&[Expr]>) {
+        for s in body.iter_mut() {
+            let line = s.line;
+            match &mut s.kind {
+                StmtKind::If(c, yes, no) => {
+                    let (mut read, mut slices, mut written, mut lent) = (vec![], vec![], vec![], vec![]);
+                    names(c, &mut read);
+                    held(c, &mut slices);
+                    set(yes, &mut written, &mut lent);
+                    set(no, &mut written, &mut lent);
+                    let stable = !calls(c) && !read.iter().any(|v| written.contains(v)) && !slices.iter().any(|v| lent.contains(v));
+                    let with = |extra: Expr| guards.filter(|_| stable).map(|g| g.iter().cloned().chain([extra]).collect::<Vec<_>>());
+                    let (pos, neg) = (with(c.clone()), with(Expr { line, kind: ExprKind::Not(Box::new(c.clone())) }));
+                    go(yes, pos.as_deref());
+                    go(no, neg.as_deref());
+                }
+                StmtKind::While(_, _, _, b) => go(b, Some(&[])),
+                StmtKind::Match(_, arms) => arms.iter_mut().for_each(|(_, b)| go(b, None)),
+                _ => {}
+            }
+        }
+        let Some(guards) = guards.filter(|g| !g.is_empty()) else { return };
+        for s in body.iter_mut().rev() {
+            let StmtKind::Assert(fact) = &mut s.kind else { break };
+            let line = s.line;
+            let mut when = guards[0].clone();
+            for g in &guards[1..] {
+                when = Expr { line, kind: ExprKind::Bin("&&", Box::new(when), Box::new(g.clone())) };
+            }
+            under(&when, fact);
+        }
+    }
+    for i in items.iter_mut() {
+        if let Item::Fn(f) = i {
+            if f.reads.is_some() || f.writes {
+                if let Some(body) = f.body.as_mut() {
+                    go(body, Some(&[]));
+                }
+            }
+        }
+    }
 }
 
 pub(crate) fn lemma_calls(items: &mut [Item], lemmas: &[FnDef]) -> Res<()> {
@@ -2091,11 +2538,16 @@ pub(crate) fn lemma_calls(items: &mut [Item], lemmas: &[FnDef]) -> Res<()> {
                         let mut fact = fact;
                         let slices = d.params.iter().any(|(_, ty)| matches!(ty, Type::Slice(..)));
                         let plain: Vec<&Expr> = params.iter().zip(args.iter()).filter(|((_, ty), _)| !matches!(ty, Type::Slice(..))).map(|(_, a)| a).collect();
-                        if slices && !d.trusted && !plain.is_empty() {
+                        if slices && !d.trusted && !plain.is_empty() && !crate::observation::mentions(&fact) {
                             let line = s.line;
                             for a in plain.iter().rev() {
                                 let same = Expr { line, kind: ExprKind::Bin("==", Box::new((*a).clone()), Box::new((*a).clone())) };
                                 fact = Expr { line, kind: ExprKind::Bin("&&", Box::new(same), Box::new(fact)) };
+                            }
+                            for ((_, ty), slot) in params.iter().zip(shape.iter_mut()) {
+                                if matches!(ty, Type::Slice(..)) && slot.is_none() {
+                                    *slot = Some("?".to_string());
+                                }
                             }
                             shape.push(Some("+".to_string()));
                         }
@@ -2307,6 +2759,19 @@ pub(crate) fn signature(f: &FnDef) -> Res<Signature> {
             }
             _ => return no(f.line, &format!("the type of {x}")),
         }
+    }
+    let ghosts = crate::observation::ghosts(f);
+    for (name, off, at) in &f.views {
+        if g.before.contains_key(name) || ["read", "write", "stderr"].contains(&name.as_str()) || f.views.iter().filter(|v| &v.0 == name).count() != 1 || ghosts.contains(name) {
+            return no(f.line, &format!("the file view {name} takes a name that is already used"));
+        }
+        let result = f.result.as_ref().is_some_and(|r| &r.0 == at && matches!(&r.1, Type::Name(n, _) if n == "usize"));
+        if at != "#any" && at != "#all" && at.parse::<u64>().is_err() && !matches!(g.before.get(at), Some(Place::Param(_))) && !result && !ghosts.contains(at) {
+            return no(f.line, &format!("the file of the view {name} is a number, a usize parameter, the usize result or a new name"));
+        }
+        let hidden = Place::Chain(format!("{off}:{at}"));
+        g.before.insert(format!("#view:{name}"), hidden.clone());
+        g.inside.insert(format!("#view:{name}"), hidden);
     }
     Ok(g)
 }
@@ -2638,5 +3103,143 @@ mod definitions {
         cache.install();
         assert!(Definitions::take(&items).is_none());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod arm_tests {
+    use super::*;
+
+    #[test]
+    fn a_status_array_moves_to_the_top() {
+        let src = "pub fn f(a: usize) -> (r: usize) {\n    let mut i: usize = 0;\n    while i < a\n        invariant i <= a\n        decreases a - i\n    {\n        i = i + 1;\n    }\n    return i;\n}\n";
+        let mut p = crate::syntax::lits(src).unwrap();
+        {
+            let Item::Fn(f) = &mut p[0] else { panic!() };
+            let body = f.body.as_mut().unwrap();
+            let StmtKind::While(_, _, _, inner) = &mut body[1].kind else { panic!() };
+            inner.insert(0, Stmt { line: 6, kind: StmtKind::Array("pel__outcome_word_3".into(), 2, true) });
+            inner.insert(1, Stmt { line: 6, kind: StmtKind::Array("other".into(), 2, true) });
+        }
+        outcome_slots(&mut p);
+        let Item::Fn(f) = &p[0] else { panic!() };
+        let body = f.body.as_ref().unwrap();
+        assert!(matches!(&body[0].kind, StmtKind::Array(x, 2, true) if x == "pel__outcome_word_3"));
+        let StmtKind::While(_, _, _, inner) = &body[2].kind else { panic!() };
+        assert!(matches!(&inner[0].kind, StmtKind::Array(x, 2, true) if x == "other"));
+        assert_eq!(inner.len(), 2);
+    }
+
+    #[test]
+    fn two_blocks_side_by_side_share_one_status_array() {
+        let src = "pub fn f(a: usize) -> (r: usize) {\n    if a < 1 {\n        return 0;\n    }\n    if a < 2 {\n        return 1;\n    }\n    return a;\n}\n";
+        let mut p = crate::syntax::lits(src).unwrap();
+        {
+            let Item::Fn(f) = &mut p[0] else { panic!() };
+            let body = f.body.as_mut().unwrap();
+            for k in [0, 1] {
+                let StmtKind::If(_, inner, _) = &mut body[k].kind else { panic!() };
+                inner.insert(0, Stmt { line: 2, kind: StmtKind::Array("pel__outcome_word_4".into(), 2, true) });
+            }
+            body.push(Stmt { line: 9, kind: StmtKind::Array("pel__outcome_word_4".into(), 2, true) });
+        }
+        outcome_slots(&mut p);
+        let Item::Fn(f) = &p[0] else { panic!() };
+        let body = f.body.as_ref().unwrap();
+        assert!(matches!(&body[0].kind, StmtKind::Array(x, 2, true) if x == "pel__outcome_word_4"));
+        let count = |list: &[Stmt]| list.iter().filter(|s| matches!(s.kind, StmtKind::Array(..))).count();
+        assert_eq!(count(body), 1);
+        for s in &body[1..] {
+            if let StmtKind::If(_, inner, _) = &s.kind {
+                assert_eq!(count(inner), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_concatenation_lemma_gives_a_rule() {
+        let src = "proof fn j(a: &[u8], b: &[u8], c: &[u8])\n    requires c == a.concat(b)\n    ensures c.len() == a.len() + b.len()\n{\n}\n\nproof fn k(a: &[u8], b: &[u8], c: &[u8])\n    requires c == a.concat(b), a.len() > 0\n    ensures c.len() == a.len() + b.len()\n{\n}\n";
+        let p = crate::syntax::lits(src).unwrap();
+        let Item::Fn(f) = &p[0] else { panic!() };
+        assert_eq!(joins(f), Some(("c".to_string(), "a".to_string(), "b".to_string())));
+        let Item::Fn(g) = &p[1] else { panic!() };
+        assert_eq!(joins(g), Some(("c".to_string(), "a".to_string(), "b".to_string())));
+        assert_eq!(join_rules(&[&p]), vec!["rule_j".to_string(), "rule_k".to_string()]);
+    }
+
+    #[test]
+    fn a_proof_call_keeps_both_slices_in_order() -> Res<()> {
+        let src = "proof fn measure(s: &[u8]) ensures s.len() >= 0 {}
+            proof fn joined(a: &[u8], b: &[u8]) ensures a.len() >= 0 {
+                measure(a.concat(b));
+            }";
+        let items = crate::syntax::lits(src)?;
+        let Item::Fn(f) = &items[1] else { panic!() };
+        let proof = lemma(f, "", &[&items])?;
+        assert!(proof.contains("lemma_measure \"(sq_cat s_a s_b)\""), "{proof}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_lemma_takes_a_part_of_a_slice() {
+        let src = "proof fn l(s: &[u8])\n    ensures s.len() >= 0\n{\n}\n";
+        let p = crate::syntax::lits(src).unwrap();
+        let Item::Fn(d) = &p[0] else { panic!() };
+        let at = |kind| Expr { line: 1, kind };
+        let part = at(ExprKind::Part("out".into(), Box::new(at(ExprKind::Num(0))), Box::new(at(ExprKind::Var("n".into()))), false));
+        let fact = instance(d, &[part], 1).unwrap();
+        let ExprKind::Bin(">=", l, _) = &fact.kind else { panic!("{fact:?}") };
+        let ExprKind::Len(inner) = &l.kind else { panic!("{l:?}") };
+        assert!(matches!(&inner.kind, ExprKind::Call(op, args) if op == "#sub" && args.len() == 3 && matches!(&args[0].kind, ExprKind::Var(x) if x == "out")));
+        let sum = at(ExprKind::Bin("+", Box::new(at(ExprKind::Num(1))), Box::new(at(ExprKind::Num(2)))));
+        assert!(instance(d, &[sum], 1).is_err());
+    }
+
+    #[test]
+    fn a_byte_string_becomes_a_filled_array() {
+        let src = "pub fn f(a: usize) -> (r: usize) {\n    if a > 0 {\n        let w = g(b\"a\\n\\x41\\\"\");\n        return w;\n    }\n    let e = g(b\"\");\n    return e;\n}\n";
+        let mut p = crate::syntax::lits(src).unwrap();
+        byte_literals(&mut p).unwrap();
+        let Item::Fn(f) = &p[0] else { panic!() };
+        let body = f.body.as_ref().unwrap();
+        assert!(matches!(&body[0].kind, StmtKind::Array(x, 4, false) if x == "pel_lit_f_0"));
+        assert!(matches!(&body[1].kind, StmtKind::Array(x, 1, false) if x == "pel_lit_f_1"));
+        let StmtKind::If(_, yes, _) = &body[2].kind else { panic!() };
+        let stored: Vec<i128> = yes.iter().filter_map(|s| match &s.kind {
+            StmtKind::Store(x, _, Expr { kind: ExprKind::Num(v), .. }) if x == "pel_lit_f_0" => Some(*v),
+            _ => None,
+        }).collect();
+        assert_eq!(stored, vec![97, 10, 65, 34]);
+        assert!(matches!(&yes[4].kind, StmtKind::Let(_, _, _, Expr { kind: ExprKind::Call(_, args), .. }) if matches!(&args[0].kind, ExprKind::Var(x) if x == "pel_lit_f_0")));
+        assert!(matches!(&body[3].kind, StmtKind::Let(_, _, _, Expr { kind: ExprKind::Call(_, args), .. }) if matches!(&args[0].kind, ExprKind::Part(x, ..) if x == "pel_lit_f_1")));
+        let bad = "pub fn f(a: usize) -> (r: usize) {\n    while g(b\"x\") > a {\n    }\n    return 0;\n}\n";
+        assert!(byte_literals(&mut crate::syntax::lits(bad).unwrap()).unwrap_err().contains("loop condition"));
+    }
+
+    fn last_assert(body: &[Stmt]) -> &Expr {
+        match &body.last().unwrap().kind {
+            StmtKind::Assert(e) => e,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_assert_that_ends_an_arm_carries_the_way_there() {
+        let src = "pub fn f(out: &mut [u8], a: usize) -> (r: usize)\n    ensures r == 0\n    writes\n{\n    let mut b: usize = a;\n    if a > 3 {\n        let w = g(&out[0..a]);\n        if w == 0 {\n            assert a > 3;\n        } else {\n            assert w != 0;\n        }\n    }\n    if b > 3 {\n        b = 0;\n        assert b == 0;\n    }\n    if out[0] > 3 {\n        let n = h(&mut out[0..1]);\n        assert n == n;\n    }\n    return 0;\n}\n";
+        let mut items = crate::syntax::parse(src).unwrap();
+        guard_arm_ends(&mut items);
+        let Item::Fn(f) = &items[0] else { panic!() };
+        let body = f.body.as_ref().unwrap();
+        let StmtKind::If(_, outer, _) = &body[1].kind else { panic!() };
+        let StmtKind::If(_, yes, no) = &outer[1].kind else { panic!() };
+        let ExprKind::Bin("==>", when, _) = &last_assert(yes).kind else { panic!("{:?}", last_assert(yes)) };
+        assert!(matches!(&when.kind, ExprKind::Bin("&&", ..)));
+        let ExprKind::Bin("==>", when, _) = &last_assert(no).kind else { panic!() };
+        let ExprKind::Bin("&&", _, not) = &when.kind else { panic!() };
+        assert!(matches!(&not.kind, ExprKind::Not(_)));
+        let StmtKind::If(_, changed, _) = &body[2].kind else { panic!() };
+        assert!(!matches!(&last_assert(changed).kind, ExprKind::Bin("==>", ..)));
+        let StmtKind::If(_, lent, _) = &body[3].kind else { panic!() };
+        assert!(!matches!(&last_assert(lent).kind, ExprKind::Bin("==>", ..)));
     }
 }

@@ -1,0 +1,25 @@
+pub fn fd_pump_out(f: usize, buf: &mut [u8]) -> (r: Result<usize, usize>)
+    requires buf.len() >= 1, buf.len() <= 1048576, f != 0
+    ensures src.len() <= buf.len(), write.len() <= src.len(),
+        r.is_ok() ==> write.len() == src.len(),
+        src.before(src) == 0,
+        r.is_ok() ==> src.count() == 1,
+        r.is_ok() ==> r.value() == src.len(),
+        !r.is_ok() ==> r.error() == 1,
+        src.count() <= 1,
+        forall j in 0..write.len(): write[j] == src[j]
+    free r
+    free buf[0..]
+    reads file f as src
+    writes
+{
+    let n = fd_read(f, buf);
+    if n > buf.len() {
+        return Err(1);
+    }
+    if n == 0 {
+        return Ok(0);
+    }
+    stdout_write_all(&buf[0..n])?;
+    return Ok(n);
+}

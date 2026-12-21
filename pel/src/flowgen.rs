@@ -56,6 +56,7 @@ pub(super) struct Flow {
     pub start: Vec<Pt>,
     pub depth: std::cell::Cell<usize>,
     pub exact: Option<(String, String, Vec<String>)>,
+    pub ghosts: Vec<Option<String>>,
 }
 
 const CONDS: [&str; 8] = ["Bne", "Beq", "Blo", "Bhs", "Bhi", "Bls", "Cbz", "Cbnz"];
@@ -178,7 +179,13 @@ pub(super) fn flow(out: &Path, name: &str, printed: &str, code: &[(String, Vec<u
             return Err(format!("sep: {} loops in the source and {} in the code", loops.len(), heads.len()));
         }
     }
-    Ok(Flow { ends: ends(code, &heads), heads, loops, regs: dataflow(code), done: Default::default(), lalts: String::new(), start: vec![], depth: Default::default(), exact: None })
+    let mut ghosts = vec![];
+    for l in loops.iter_mut() {
+        let (inv, ghost) = crate::observation::seen_split(&l.0);
+        l.0 = inv;
+        ghosts.push(ghost);
+    }
+    Ok(Flow { ghosts, ends: ends(code, &heads), heads, loops, regs: dataflow(code), done: Default::default(), lalts: String::new(), start: vec![], depth: Default::default(), exact: None })
 }
 
 fn conjuncts(t: &str) -> Vec<String> {
@@ -268,7 +275,7 @@ pub(super) fn loop_cut(cx: &Ctx, s: &Shape, pc: usize, ins: &[(Vec<Val>, Vec<Pt>
     let prem = prem.join(" ==> ");
     let raw = mes.clone();
     let mes = tr(mes);
-    let hd = super::sepev::head(pc, l, &mes, &tr);
+    let hd = super::sepev::head(pc, l, &mes, &tr, cx.fl.ghosts.get(l).cloned().flatten());
     let prem = match &hd {
         Some(h) => prem.replacen(" ==> abi_on", &format!(" ==> {} ==> abi_on", h.prem), 1),
         None => prem,
@@ -320,6 +327,24 @@ pub(super) fn loop_cut(cx: &Ctx, s: &Shape, pc: usize, ins: &[(Vec<Val>, Vec<Pt>
     walked?;
     inner.reverse();
     let inner = inner.concat().replace("\n  ", "\n    ");
+    if super::sepev::open() && super::sepev::looping(l) {
+        let exit = super::sepev::exit(pc);
+        let lg = format!("lg{pc}");
+        let left = format!("bud <= esize {lg} + mwa{pc}");
+        return Ok(format!(
+            "have lp{pc} \"!mwa{pc} mw{pc} {all}. {prem} ==> {left} ==> mw{pc} = {mes} ==> {goal}\" {{\n    \
+             apply wf_induct \"\\mwa{pc}. !mw{pc} {all}. {prem} ==> {left} ==> mw{pc} = {mes} ==> {goal}\"\n    \
+             intro_as \"mwa{pc}\"; take \"iha{pc}\"\n    \
+             apply wf_induct \"\\mw{pc}. !{all}. {prem} ==> {left} ==> mw{pc} = {mes} ==> {goal}\"\n    \
+             intro_as \"mw{pc}\"; take \"ih{pc}\"\n    \
+             have cut{pc} \"!{all}. {prem} ==> eprog bud {lg} mwa{pc} ({mes}) mw{pc} ==> {goal}\" {{ intro\n      \
+             have sp{pc} \"espent bud {lg} \\/ (?a1. a1 < mwa{pc} /\\ bud <= esize {lg} + a1) \\/ (bud <= esize {lg} + mwa{pc} /\\ {mes} < mw{pc})\" {{ apply eprog_split; assumption }}\n      \
+             cases sp{pc} {{ {exit} }} {{ have ia{pc} \"!mw{pc} {all}. {prem} ==> bud <= esize {lg} + a1 ==> mw{pc} = {mes} ==> {goal}\" {{ apply iha{pc}; assumption }}; apply ia{pc} \"{mes}\" >> {{ assumption | arith | {exl}simp }} }} {{ apply ih{pc} \"{mes}\" >> {{ assumption | arith | {exl}simp }} }} }}\n    \
+             {inner}intro\n    \
+             {body} }}\n  \
+             have cutl{pc} \"!{all}. {prem} ==> {goal}\" {{ intro; apply lp{pc} \"bud\" \"{mes}\" >> {{ assumption | arith | {exl}simp }} }}\n  "
+        ));
+    }
     Ok(format!(
         "have lp{pc} \"!mw{pc} {all}. {prem} ==> {mes} = mw{pc} ==> {goal}\" {{\n    \
          apply wf_induct \"\\mw{pc}. !{all}. {prem} ==> {mes} = mw{pc} ==> {goal}\"\n    \
@@ -345,6 +370,8 @@ pub(super) fn lalts(jalts: &[String]) -> String {
     v.push(format!("{{ unhold; simp [{upd}]; auto }}"));
     v.push(format!("{{ unhold; unfold [{sp}diff_cancel]; simp [{upd}]; {{ auto | {{ diffs; auto }} }} }}"));
     v.push(format!("{{ simp [{upd}, sq_put_def]; {{ assumption | arith | {{ diffs; arith }} | auto }} }}"));
+    v.push(format!("{{ simp_all [{upd}]; {{ arith | {{ paths 300 [] }} }} }}"));
+    v.push(format!("{{ intro; simp_all [{upd}]; {{ arith | {{ paths 300 [] }} }} }}"));
     v.join(" | ")
 }
 

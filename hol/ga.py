@@ -666,6 +666,40 @@ def storage_examples(work, tools, env):
     print("Storage guide examples passed", flush=True)
 
 
+def command_example(work, tools, env):
+    import hashlib
+    share = tools.parent / "share/pel"
+    project = shutil.copytree(share / "examples/echoarg", work / "echo")
+    pel = tools / "pel"
+    build = project / "build"
+    env = dict(env, PEL_FAST="1")
+    run(pel, "build", project, env=env, cwd=work)
+    review = json.loads(run(pel, "review", project, "--all", "--json", env=env, cwd=work))
+    assert not review["assumptions"] and not review["missing_facts"]
+    run(pel, "approve", project, "--all", "--expect", review["proposed_lock_sha256"], env=env, cwd=work)
+    run(pel, "build", project, env=dict(env, PEL_APPROVED="1"), cwd=work)
+    check = [sys.executable, "-I", "-B", share / "hol/roundtrip.py", project, build]
+    run(*check, env=env, cwd=work)
+    policy, bundle, output = (work / name for name in ("review.json", "echo.pack", "checked.elf"))
+    run(pel, "policy", project, "-o", policy, env=env, cwd=work)
+    run(pel, "pack", project, "-o", bundle, env=env, cwd=work)
+    original = build / "echo.linux"
+    receipt = json.loads(run(tools / "pel-verify", bundle, "--policy", policy, "--elf", original,
+                             "--extract", output, "--json", env={"PATH": "/nonexistent"}, cwd=work))
+    assert receipt["verified"] and receipt["target"] == "pel-linux-arm64-command-1"
+    assert {"program_contract", "program_traces", "program_status"} <= set(receipt["checked_theorems"])
+    assert receipt["policy_sha256"] == hashlib.sha256(policy.read_bytes()).hexdigest()
+    assert output.read_bytes() == original.read_bytes()
+    assert receipt["elf_sha256"] == hashlib.sha256(output.read_bytes()).hexdigest()
+    source = project / "main.pel"
+    body = source.read_text()
+    anchor = "    writes\n{"
+    assert body.count(anchor) == 1 and "free out[" not in body
+    source.write_text(body.replace(anchor, "    free out[0..]\n" + anchor))
+    run(*check, env=env, cwd=work, error="command free clauses differ from source")
+    print("Linux command and source contract checks passed", flush=True)
+
+
 def install(work, *, timing=True):
     import hashlib
     if os.environ.get("PEL_REQUIRE_LINUX") == "1" and not os.environ.get("PEL_LINUX_KERNEL"):
@@ -727,6 +761,7 @@ def install(work, *, timing=True):
         print(linux.strip(), flush=True)
     else:
         print("Linux receiver skipped. Set PEL_LINUX_KERNEL to include it.", flush=True)
+    command_example(work / "command", tools, env)
     if not timing:
         return
     p = shutil.copytree(examples / "chacha20", work / "timing project")

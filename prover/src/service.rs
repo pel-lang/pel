@@ -27,6 +27,7 @@ fn unpack(
                     | "PEL_LABEL_COMPACT"
                     | "PEL_FOCUS"
                     | "PEL_BRIEF_LOG"
+                    | "PEL_CLAUSE_LOG"
                     | "PEL_LABEL_STEPS"
                     | "PEL_LABEL_CERT"
                     | "PEL_PLACES"

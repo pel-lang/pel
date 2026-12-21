@@ -13,12 +13,22 @@ concurrency:
   group: preview-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  RUSTFLAGS: --remap-path-prefix=${{ github.workspace }}=.
+
 jobs:
+  compiler:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Test the compiler and prover
+        run: cargo test --workspace --release --locked
   preview:
     runs-on: macos-15
     timeout-minutes: 30
-    env:
-      RUSTFLAGS: --remap-path-prefix=${{ github.workspace }}=.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -30,9 +40,18 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: false
-      - name: Test the compiler and prover
-        run: cargo test --workspace --release --locked
-      - name: Install Pel and verify two implementations against one policy
+      - name: Test the command receiver and contract reader
+        run: |
+          go test hol/check.go hol/check_test.go
+          go test hol/check.go hol/policy.go hol/abi.go hol/records.go hol/delivery.go hol/library.go hol/artifact.go hol/owner_test.go hol/records_test.go hol/command_test.go
+          for suite in roundtrip_command commands linux ledger diagnostics distribution; do
+            python3 -IB "hol/test_$suite.py"
+          done
+      - name: Build the release tools
+        run: sh hol/tools.sh
+      - name: Replay Linux command proofs against the final images
+        run: python3 -IB hol/systems.py --phase utilities --cache build/ga-cache --jobs 2 --clause-times
+      - name: Verify installed libraries and executables
         run: python3 -IB hol/ga.py preview
       - name: Package and test the macOS installer
         run: |

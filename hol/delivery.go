@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/flate"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -64,10 +65,15 @@ type deliveryReport struct {
 	WindowClaim string   `json:"read_window_theorem"`
 	Schema      string   `json:"schema"`
 	Shape       string   `json:"shape"`
+	Contract    string   `json:"contract_theorem"`
+	Linked      uint64   `json:"linked_bytes"`
 	Approval    string   `json:"approval"`
 	Lock        string   `json:"lock_sha256"`
 	Assumptions []string `json:"assumptions"`
 	Exact       bool     `json:"exact"`
+	LooseReason *string  `json:"loose_reason"`
+	ResultFixed *bool    `json:"result_fixed"`
+	BytesFixed  *bool    `json:"bytes_fixed"`
 	Fixed       bool     `json:"main_fixed"`
 	Free        []string `json:"free"`
 	OwnerSpare  []string `json:"owner_spare"`
@@ -94,7 +100,9 @@ type packageFiles struct {
 	serve      bool
 	file       bool
 	stream     bool
+	command    bool
 	region     bool
+	scoped     bool
 	atomic     bool
 	state      string
 	law        bool
@@ -107,6 +115,151 @@ type packageFiles struct {
 	ownerLock  string
 	windowLock string
 	buffer     bool
+	stackEntry bool
+	pairEntry  bool
+}
+
+type deliveryFreedom struct {
+	Function string   `json:"function"`
+	Face     string   `json:"face"`
+	Marked   string   `json:"marked"`
+	Missing  []string `json:"exact_mode"`
+	Result   struct {
+		Name  string `json:"name"`
+		Fixed bool   `json:"fixed"`
+		Free  bool   `json:"free"`
+	} `json:"result"`
+	Steps struct {
+		Theorem string `json:"theorem"`
+	} `json:"steps"`
+	Bytes []struct {
+		Owner string `json:"owner"`
+		Fixed string `json:"fixed"`
+		Free  string `json:"free"`
+	} `json:"bytes"`
+}
+
+func commandApproval(lock []byte, scope string) map[string]string {
+	lines := strings.Split(strings.TrimSuffix(string(lock), "\n"), "\n")
+	need(scope == "all" && lines[0] == "# pel approve: every function" ||
+		scope == "main-and-trusted" && lines[0] == "# pel approve: main and every trust fn", "command approval scope differs from report")
+	approved := map[string]string{}
+	for _, line := range lines[1:] {
+		fields := strings.Fields(line)
+		need(len(fields) == 2 && line == fields[0]+" "+fields[1] && approved[fields[0]] == "", "invalid or duplicate command approval")
+		digest, err := hex.DecodeString(fields[1])
+		need(err == nil && len(digest) == sha256.Size, "invalid command approval digest")
+		need(!strings.HasSuffix(fields[0], ".assumption"), "command approval includes a trusted function")
+		approved[fields[0]] = fields[1]
+	}
+	need(approved["main.target"] == sum([]byte("Linux ARM64 command v1 (arguments, stdin 0, stdout 1, 1048576-byte output, no initial read)")), "command target differs from approval")
+	for _, key := range []string{"exact_mode", "owner", "read_window", "x86_64", "arm_model"} {
+		need(approved["main."+key] == "", "incompatible command approval")
+	}
+	return approved
+}
+
+func checkStreamApproval(lock []byte) {
+	const target = "Linux ARM64 stream v2 (stdin 0, stdout 1, 1048576-byte output, no initial read, excess result is exit status capped at 125)"
+	want := "main.target " + sum([]byte(target))
+	found := false
+	for _, line := range strings.Split(string(lock), "\n") {
+		if fields := strings.Fields(line); len(fields) != 0 && fields[0] == "main.target" {
+			need(!found && line == want, "stream v2 target differs from approval")
+			found = true
+		}
+	}
+	need(found, "stream v2 target differs from approval")
+}
+
+func checkEventImage(dir string, r deliveryReport, image []byte, startup int, dataSize uint64) {
+	const header = 256
+	need(len(image) > header+startup && len(image)%4 == 0 && r.Linked == uint64(len(image)-header-startup) &&
+		bytes.Equal(image[:header], linuxHeader(len(image)-header, dataSize)), "unexpected "+r.Shape+" image layout")
+	need(bytes.Equal(image[header:], readFile(filepath.Join(dir, "linux.bin"))) &&
+		bytes.Equal(image[header+startup:], readFile(filepath.Join(dir, "program.bin"))), r.Shape+" image differs from linked code")
+}
+
+func checkCommandBuild(dir string, r deliveryReport, main deliveryFreedom, lock, image []byte) {
+	checkEventImage(dir, r, image, 100+140, 2<<20)
+	approved := commandApproval(lock, r.Approval)
+	marks := map[string]string{}
+	for _, line := range r.Free {
+		name, mark, ok := strings.Cut(line, ": ")
+		need(ok && word.MatchString(name) && strings.HasPrefix(mark, "free ") && marks[name] == "", "invalid or duplicate command free clause")
+		if name != "main" {
+			var f deliveryFreedom
+			must(json.Unmarshal(readFile(filepath.Join(dir, name+".freedom.json")), &f))
+			need(f.Function == name && f.Marked == mark && f.Missing != nil && len(f.Missing) == 0 &&
+				f.Face == sum(readFile(filepath.Join(dir, name+"_face.thy"))), "command callee freedom differs from build")
+		}
+		if name == "main" || r.Approval == "all" && (approved[name+".requires"] != "" || approved[name+".free"] != "") {
+			need(approved[name+".free"] == sum([]byte(mark)), "command free clause differs from approval")
+		}
+		marks[name] = mark
+	}
+	if r.Approval == "all" {
+		for key := range approved {
+			name, free := strings.CutSuffix(key, ".free")
+			if !free || name == "main" || marks[name] != "" {
+				continue
+			}
+			need(word.MatchString(name), "invalid command helper name")
+			_, err := os.Stat(filepath.Join(dir, name+".freedom.json"))
+			need(os.IsNotExist(err), "command free clause differs from approval")
+		}
+	}
+	need(main.Function == "main" && main.Missing != nil && len(main.Missing) == 0 && len(main.Bytes) == 1 &&
+		main.Marked == marks["main"] && (main.Marked == "") == (approved["main.free"] == ""), "command main freedom differs from report or approval")
+	b, v := main.Bytes[0], main.Result
+	need(word.MatchString(b.Owner) && word.MatchString(v.Name) && b.Owner != v.Name && (v.Fixed || v.Free),
+		"invalid command output or result")
+	need(r.ResultFixed != nil && *r.ResultFixed == v.Fixed && r.BytesFixed != nil && *r.BytesFixed == (b.Fixed == "all") &&
+		r.Fixed == (v.Fixed && b.Fixed == "all" && main.Marked == ""), "command uniqueness differs from report")
+	var parts []string
+	if v.Free {
+		parts = append(parts, v.Name)
+	}
+	if b.Free != "" {
+		if b.Free == b.Owner {
+			need(b.Fixed == "all" || b.Fixed == "none shown" || b.Fixed == "below the result", "invalid free command output")
+		} else {
+			from, ok := strings.CutPrefix(b.Free, b.Owner+"[")
+			bound, end := strings.CutSuffix(from, "..]")
+			need(ok && end && bound != "" && !strings.ContainsAny(bound, "[],\r\n") &&
+				(b.Fixed == "below the free mark" || b.Fixed == "all"), "invalid command output free mark")
+		}
+		parts = append(parts, b.Free)
+	} else {
+		need(b.Fixed == "all", "command output needs a free mark")
+	}
+	if len(parts) == 2 && main.Marked == "free "+parts[1]+", "+parts[0] {
+		slices.Reverse(parts)
+	}
+	need(len(parts) == 0 && main.Marked == "" || len(parts) != 0 && main.Marked == "free "+strings.Join(parts, ", "),
+		"unexpected command free clause")
+	face := readFile(filepath.Join(dir, "main_face.thy"))
+	need(sum(face) == main.Face, "command freedom differs from its contract")
+	text := strings.Join(strings.Fields(string(face)), " ")
+	for _, name := range []string{"requires", "ensures", "may", "allowed", "call", "spec", "writes"} {
+		prefix := "define pel_main_" + name + " "
+		_, rest, found := strings.Cut(text, prefix)
+		body, _, end := strings.Cut(rest, ";")
+		fields := strings.Fields(prefix + body + ";")
+		key := name
+		switch name {
+		case "may":
+			key = "reads"
+		case "allowed", "call", "spec", "writes":
+			key = "layout." + name
+		}
+		need(found && end && !strings.Contains(rest, prefix) &&
+			approved["main."+key] == sum([]byte(strings.Join(fields, " "))), "command contract differs from approval")
+		if name == "ensures" {
+			need(len(fields) > 5 && fields[2] == "(s_"+b.Owner+":seq)" && fields[4] == "(t_"+b.Owner+":seq)" &&
+				fields[5] == "(v_"+v.Name+":num)", "command freedom names differ from contract")
+		}
+	}
 }
 
 func localProject(root string, serve bool) (packageFiles, string, *uint64) {
@@ -121,11 +274,18 @@ func localProject(root string, serve bool) (packageFiles, string, *uint64) {
 	if serve {
 		need(r.Shape == "split" || r.Shape == "arena", "service delivery requires a split or arena main")
 	} else {
-		need(r.Shape == "split" || r.Shape == "function" || r.Shape == "file" || r.Shape == "stream" || r.Shape == "region" || r.Shape == "atomic", "delivery requires a Linux ARM64 split batch build, file, stream, region, atomic or function target, use --serve for services")
+		need(r.Shape == "split" || r.Shape == "function" || r.Shape == "file" || r.Shape == "stream" || r.Shape == "command" || r.Shape == "region" || r.Shape == "scope" || r.Shape == "atomic", "delivery requires a Linux ARM64 split batch build, file, stream, command, region, atomic or function target, use --serve for services")
 	}
 	need(len(r.Assumptions) == 0, "delivery does not allow trusted functions")
 	need(r.Timing == nil || *r.Timing == "program_ct", "unknown timing theorem")
-	need(r.Exact && (r.Fixed || len(r.OwnerSpare) > 0 && r.Shape == "function") && len(r.Free) == 0 && len(r.Open) == 0, "delivery requires exact contracts with no free or open results")
+	if r.Shape == "command" {
+		need(r.Exact && r.LooseReason == nil && r.Assumptions != nil && r.Open != nil && len(r.Open) == 0 &&
+			r.Free != nil && len(r.OwnerSpare) == 0, "command delivery requires exact contracts without open results")
+		need(len(r.Targets) == 1 && r.Contract == "program_contract" && r.Timing == nil && r.StepLimit == nil &&
+			r.XStack == nil && r.Law == "" && r.ReadWindow == "" && r.WindowClaim == "", "invalid command report")
+	} else {
+		need(r.Exact && (r.Fixed || len(r.OwnerSpare) > 0 && r.Shape == "function") && len(r.Free) == 0 && len(r.Open) == 0, "delivery requires exact contracts with no free or open results")
+	}
 	need(r.Approval == "main-and-trusted" || r.Approval == "all", "review the contract with pel approve, then rebuild first")
 	lock := readFile(filepath.Join(path, "approved.lock"))
 	need(sum(lock) == r.Lock, "approval changed since build")
@@ -157,7 +317,7 @@ func localProject(root string, serve bool) (packageFiles, string, *uint64) {
 	need((r.StepLimit != nil) == (required != ""), "step limit is missing from the approval or report")
 	need((r.Timing == nil && timing == "") || (r.Timing != nil && timing == sum([]byte("constant_time = true"))),
 		"timing claim differs from approval")
-	pack := packageFiles{function: r.Shape == "function", serve: serve, file: r.Shape == "file", stream: r.Shape == "stream", region: r.Shape == "region", atomic: r.Shape == "atomic"}
+	pack := packageFiles{function: r.Shape == "function", serve: serve, file: r.Shape == "file", stream: r.Shape == "stream", command: r.Shape == "command", region: r.Shape == "region" || r.Shape == "scope", scoped: r.Shape == "scope", atomic: r.Shape == "atomic"}
 	pack.law = r.Law == "pel_public_law"
 	pack.ownerLock = ownerLock
 	pack.windowLock = windowLock
@@ -173,6 +333,14 @@ func localProject(root string, serve bool) (packageFiles, string, *uint64) {
 		need(len(pack.target) == 64, "missing approved function ABI")
 		target, entry, suffix = "arm64-function", "program_machine_code", ""
 		for _, t := range r.Targets {
+			if t.Target == target && t.Entry == "duo_machine_code" {
+				need(!pack.pairEntry && len(r.Targets) == 1 && pack.ownerLock == "" && !pack.law && pack.windowLock == "", "invalid Result entry report")
+				entry, pack.pairEntry = t.Entry, true
+			}
+			if t.Target == target && t.Entry == "stackgate_machine_code" {
+				need(!pack.stackEntry && len(r.Targets) == 1 && pack.ownerLock == "" && !pack.law && pack.windowLock == "", "invalid stack entry report")
+				entry, pack.stackEntry = t.Entry, true
+			}
 			if t.Target == target && t.Entry == "buffer_machine_code" {
 				need(!pack.buffer && len(r.Targets) == 1 && pack.ownerLock == "" && !pack.law, "invalid record entry report")
 				entry, pack.buffer = t.Entry, true
@@ -182,6 +350,16 @@ func localProject(root string, serve bool) (packageFiles, string, *uint64) {
 		need(strings.Contains(string(lock), "\nmain.target "+sum([]byte("ARM64 LSE atomic v1 (shared aligned u64 pointer, action, argument) -> prior usize, acquire load, acquire-release compare exchange, 48-byte frame plus callback (usize, usize, usize) -> usize, finite interference"))+"\n"), "atomic target differs from approval")
 		need(r.Stack != nil && r.Timing == nil && r.StepLimit == nil, "expected an atomic stack bound without a timing or step claim")
 		target, entry, suffix = "arm64-lse-atomic", "atomic_machine_code", ""
+	} else if pack.scoped {
+		ordinary := sum([]byte("Linux ARM64 scope v1 (owner pointer, requested bytes, argument) -> (value, cleanup), callback (&mut [u8], previous bytes, requested bytes, argument), 65536-byte blocks, request < 2^48, release after success, failure per field = 2^64-1"))
+		words := sum([]byte("Linux ARM64 scope64 v1 (owner pointer, requested bytes, argument) -> (value, cleanup), callback (&mut [u64], previous bytes, requested bytes, argument), 65536-byte blocks, request < 2^48, release after success, failure per field = 2^64-1"))
+		need(strings.Count(string(lock), "\nmain.target ") == 1, "expected a single approved scope target")
+		target, entry, suffix, pack.target = "linux-arm64-scope", "scope_machine_code", "", scopeFormat
+		if strings.Contains(string(lock), "\nmain.target "+words+"\n") {
+			target, pack.target = "linux-arm64-scope64", wordScopeFormat
+		} else {
+			need(strings.Contains(string(lock), "\nmain.target "+ordinary+"\n"), "scope target differs from approval")
+		}
 	} else if pack.region {
 		ordinary := sum([]byte("Linux ARM64 region v1 (owner pointer, requested bytes, argument) -> usize, callback (&mut [u8], previous, requested, argument), 65536-byte blocks, request < 2^48, failure = 2^64-1"))
 		words := sum([]byte("Linux ARM64 region64 v1 (owner pointer, requested bytes, argument) -> usize, callback (&mut [u64], previous bytes, requested bytes, argument), 65536-byte blocks, request < 2^48, failure = 2^64-1"))
@@ -192,8 +370,10 @@ func localProject(root string, serve bool) (packageFiles, string, *uint64) {
 		} else {
 			need(strings.Contains(string(lock), "\nmain.target "+ordinary+"\n"), "region target differs from approval")
 		}
+	} else if pack.command {
+		target = "linux-arm64-command"
 	} else if pack.stream {
-		need(strings.Contains(string(lock), "\nmain.target "+sum([]byte("Linux ARM64 stream v1 (stdin 0, stdout 1, 1048576-byte output, no initial read)"))+"\n"), "stream target differs from approval")
+		checkStreamApproval(lock)
 		target = "linux-arm64-stream"
 	} else if pack.file {
 		need(strings.Contains(string(lock), "\nmain.target "+sum([]byte("Linux ARM64 file v1 (stdin 0, stdout 1, file 3, 1-byte transfers, 1048576-byte state)"))+"\n"), "file target differs from approval")
@@ -228,18 +408,16 @@ func localProject(root string, serve bool) (packageFiles, string, *uint64) {
 		need(depth == sum([]byte(fmt.Sprintf("x86_64_stack_bytes = %d", *pack.xstack))), "x86-64 stack differs from approval")
 	}
 	need(len(pack.image) > 0 && len(pack.image) <= maxELFBytes, "missing or oversized ARM64 code")
-	var main struct {
-		Steps struct {
-			Theorem string `json:"theorem"`
-		} `json:"steps"`
-		Bytes []struct {
-			Owner string `json:"owner"`
-			Fixed string `json:"fixed"`
-		} `json:"bytes"`
+	if pack.stream {
+		checkEventImage(dir, r, pack.image, streamStartSize, 1<<20)
 	}
+	var main deliveryFreedom
 	must(json.Unmarshal(readFile(filepath.Join(dir, "main.freedom.json")), &main))
 	var owners []string
-	if pack.atomic {
+	if pack.command {
+		checkCommandBuild(dir, r, main, lock, pack.image)
+		owners = append(owners, main.Bytes[0].Owner)
+	} else if pack.atomic {
 		need(len(main.Bytes) == 0, "atomic transition must be scalar")
 	} else if pack.function {
 		for _, b := range main.Bytes {
@@ -299,6 +477,8 @@ func localProject(root string, serve bool) (packageFiles, string, *uint64) {
 	roots := []string{"traces"}
 	if pack.atomic {
 		roots = []string{"atomicentry"}
+	} else if pack.scoped {
+		roots = []string{"scopeentry"}
 	} else if pack.region {
 		roots = []string{"regionentry"}
 	} else if pack.function {
@@ -396,12 +576,16 @@ func (pack packageFiles) write(w io.Writer, modelID string, onlyModel bool) {
 			name = "program.arm64"
 		} else if pack.atomic {
 			name = "atomic.arm64"
+		} else if pack.scoped {
+			name = "scope.arm64"
 		} else if pack.region {
 			name = "region.arm64"
 		} else if pack.serve {
 			name = "service.elf"
 		} else if pack.file {
 			name = "file.elf"
+		} else if pack.command {
+			name = "command.elf"
 		} else if pack.stream {
 			name = "stream.elf"
 		}
@@ -466,9 +650,11 @@ func unpack(path, dir string, model archiveModel) packageFiles {
 	pack.serve = z.File[0].Name == "service.elf"
 	pack.file = z.File[0].Name == "file.elf"
 	pack.stream = z.File[0].Name == "stream.elf"
-	pack.region = z.File[0].Name == "region.arm64"
+	pack.command = z.File[0].Name == "command.elf"
+	pack.scoped = z.File[0].Name == "scope.arm64"
+	pack.region = pack.scoped || z.File[0].Name == "region.arm64"
 	pack.atomic = z.File[0].Name == "atomic.arm64"
-	need(pack.function || pack.serve || pack.file || pack.stream || pack.region || pack.atomic || z.File[0].Name == "program.elf", "expected ARM64 code first")
+	need(pack.function || pack.serve || pack.file || pack.stream || pack.command || pack.region || pack.atomic || z.File[0].Name == "program.elf", "expected ARM64 code first")
 	total := member(z.File[0], &image, maxELFBytes)
 	pack.image = image.Bytes()
 	entries := z.File[1:]
@@ -577,7 +763,9 @@ func (pack packageFiles) replay(output string, requested requirements, cache *mo
 	requested.serve = pack.serve
 	requested.file = pack.file
 	requested.stream = pack.stream
+	requested.command = pack.command
 	requested.region = pack.region
+	requested.scoped = pack.scoped
 	requested.atomic = pack.atomic
 	p := checkedPolicy(pack.image, output, st.axioms, requested, cache.facts)
 	var claims []string
@@ -612,6 +800,8 @@ func (pack packageFiles) localPolicy(output string, bound *uint64, pinSteps, abs
 	}
 	if pack.function {
 		need(pack.buffer == (len(p.Records) > 0), "wrong approved record entry")
+		need(pack.pairEntry == (pairSignature(p.Result)), "wrong approved Result entry")
+		need(pack.stackEntry == (p.StackWords > 0), "wrong approved stack entry")
 		need(pack.target == sum([]byte(p.functionApproval())), "proved function ABI differs from approval")
 	}
 	need(pack.law == (p.Law != ""), "public law missing from proofs or report")
@@ -629,7 +819,11 @@ func readPolicy(path string) policy {
 	b := readFile(path)
 	var p policy
 	must(json.Unmarshal(b, &p))
-	need((p.Format == policyFormat || p.Format == functionFormat || p.Format == portableFormat || p.Format == serviceFormat || p.Format == stateFormat || p.Format == fileFormat || p.Format == streamFormat || p.Format == regionFormat || p.Format == wordRegionFormat || p.Format == atomicFormat) && (p.Format == stateFormat || p.Format == fileFormat) == (p.State != "") && (p.Format == portableFormat) == (p.X86 != "") && bytes.Equal(b, encoded(p)), "expected a canonical Pel policy file")
+	need(p.Format != "pel-linux-arm64-stream-1", "stream v1 policy requires its original verifier or a rebuild and fresh approval for stream v2")
+	need((p.Format == policyFormat || p.Format == functionFormat || p.Format == portableFormat || p.Format == serviceFormat || p.Format == stateFormat || p.Format == fileFormat || p.Format == streamFormat || p.Format == commandFormat || p.Format == regionFormat || p.Format == wordRegionFormat || p.Format == scopeFormat || p.Format == wordScopeFormat || p.Format == atomicFormat) && (p.Format == stateFormat || p.Format == fileFormat) == (p.State != "") && (p.Format == portableFormat) == (p.X86 != "") && bytes.Equal(b, encoded(p)), "expected a canonical Pel policy file")
+	if p.Format == commandFormat || p.Format == streamFormat {
+		checkEventStack(p.Stack)
+	}
 	return p
 }
 
@@ -667,7 +861,8 @@ func verifyOne(path string, expected policy, cache *modelReplay, model archiveMo
 	pack := unpack(path, dir, model)
 	need(pack.function == (expected.Format == functionFormat || expected.Format == portableFormat || expected.Format == abstractFormat), "bundle target differs from policy")
 	need((pack.x86 != nil) == (expected.X86 != ""), "x86-64 target differs from policy")
-	need(pack.region == (expected.Format == regionFormat || expected.Format == wordRegionFormat), "bundle target differs from policy")
+	need(pack.scoped == (expected.Format == scopeFormat || expected.Format == wordScopeFormat), "bundle scope differs from policy")
+	need(pack.region == (expected.Format == regionFormat || expected.Format == wordRegionFormat || expected.Format == scopeFormat || expected.Format == wordScopeFormat), "bundle target differs from policy")
 	need(pack.atomic == (expected.Format == atomicFormat), "bundle target differs from policy")
 	function := pack.function && expected.Format == functionFormat
 	need(link.symbol == "" || pack.region || pack.atomic || function, "expected an ARM64 function, region or atomic bundle for --symbol")
@@ -675,6 +870,7 @@ func verifyOne(path string, expected policy, cache *modelReplay, model archiveMo
 	need(!pack.atomic || elf == "", "atomic functions do not contain an ELF")
 	need(!pack.region || elf == "", "region functions do not contain an ELF")
 	need(pack.stream == (expected.Format == streamFormat), "bundle target differs from policy")
+	need(pack.command == (expected.Format == commandFormat), "bundle target differs from policy")
 	need(pack.file == (expected.Format == fileFormat), "bundle target differs from policy")
 	need(pack.serve == (expected.Format == serviceFormat || expected.Format == stateFormat), "bundle target differs from policy")
 	need(!pack.function || (extract == "" && elf == ""), "functions do not contain an ELF")
@@ -854,13 +1050,18 @@ func delivery(args []string) {
 			if result.Symbol != "" {
 				fmt.Printf("Atomic symbol %s, checked %d linked callers.\n", result.Symbol, len(result.Linked))
 			}
-		} else if result.Target == regionFormat || result.Target == wordRegionFormat {
+		} else if result.Target == regionFormat || result.Target == wordRegionFormat || result.Target == scopeFormat || result.Target == wordScopeFormat {
 			target, label, hash = "Linux ARM64 region", "Function", result.Function
+			if result.Target == scopeFormat || result.Target == wordScopeFormat {
+				target = "Linux ARM64 scoped region"
+			}
 			if result.Symbol != "" {
 				fmt.Printf("Region symbol %s, checked %d linked callers.\n", result.Symbol, len(result.Linked))
 			}
 		} else if result.Target == streamFormat {
 			target = "Linux ARM64 stream program"
+		} else if result.Target == commandFormat {
+			target = "Linux ARM64 command"
 		}
 		fmt.Printf("Verified %s for %s, %d proofs, %d inferences, %d model proofs reused.\n", paths[i], target, result.Proofs, result.Steps, result.Shared)
 		fmt.Printf("%s SHA256 %s\nPolicy SHA256 %s\n", label, hash, result.Policy)

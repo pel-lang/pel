@@ -1,0 +1,15 @@
+pub fn fd_read(fd: usize, buf: &mut [u8]) -> (r: usize)
+    requires buf.len() <= 1048576, fd != 0
+    ensures
+        input.len() <= buf.len(),
+        r == if input.count() == 0 { buf.len() + 1 } else { input.len() },
+        input.count() == 0 ==> input.len() == 0,
+        forall j in 0..input.len(): buf[j] == input[j],
+        forall j in input.len()..buf.len(): buf[j] == old(buf)[j],
+        input.count() <= 1,
+        read.count() == 0,
+        read.len() == 0,
+        write.count() == 0,
+        write.len() == 0
+    reads file fd as input
+= "fd_read.thy";

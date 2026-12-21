@@ -1,0 +1,8 @@
+pub fn try_add<T>(x: T, y: T, reason: usize) -> (r: Result<T, usize>)
+    ensures
+        x + y <= T::max() ==> r.is_ok() && r.value() == x + y,
+        x + y > T::max() ==> !r.is_ok() && r.error() == reason
+{
+    if (y as usize) > T::max() - (x as usize) { return Err(reason); }
+    return Ok(x + y);
+}

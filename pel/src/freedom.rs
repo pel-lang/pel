@@ -575,7 +575,7 @@ fn uniques(j: &Job, flat: bool) -> Res<Vec<Unique>> {
     hyps.push(call("a"));
     hyps.push(call("b"));
     let ones = "intro1; ".repeat(binders.len());
-    let roles: String = (0..hyps.len()).map(|i| format!("intro_role f{i}; ")).collect();
+    let roles: String = (0..hyps.len()).map(|i| format!("intro_open f{i}; ")).collect();
     let split = format!(" | {{ unfold [{}]; intro; auto }}", defs.join(", "));
     let typed = ens.iter().any(|a| a.1.starts_with("spec_"));
     let body = src.split(&format!("define pel_{name}_{v}ensures ")).nth(1).and_then(|r| r.split("\n\n").next()).unwrap_or("");
@@ -775,6 +775,17 @@ fn uniques(j: &Job, flat: bool) -> Res<Vec<Unique>> {
                 c.proof.trim(), defs.join(", ")
             );
         }
+        if j.f.requires.iter().any(|e| {
+            let ExprKind::Bin("==", a, b) = &e.kind else { return false };
+            let single = |n: &Expr, k: &Expr| matches!(&n.kind, ExprKind::Len(s) if matches!(&s.kind, ExprKind::Var(y) if y == x))
+                && matches!(k.kind, ExprKind::Num(1));
+            single(a, b) || single(b, a)
+        }) {
+            c.proof = format!(
+                "  {{ {} | {{ unfold [{}]; intro; have cell \"i = 0\" {{ arith }}; rewrite [cell]; auto }} }}",
+                c.proof.trim(), defs.join(", ")
+            );
+        }
         c
     };
     let mut out = vec![];
@@ -839,7 +850,7 @@ fn uniques(j: &Job, flat: bool) -> Res<Vec<Unique>> {
     one.extend(outs.iter().map(|(n, t)| format!("({n}_a:{t})")));
     let hyps1 = hyps[..hyps.len() - 1].to_vec();
     let ones1 = "intro1; ".repeat(one.len());
-    let roles1: String = (0..hyps1.len()).map(|i| format!("intro_role f{i}; ")).collect();
+    let roles1: String = (0..hyps1.len()).map(|i| format!("intro_open f{i}; ")).collect();
     let proof1 = format!("  {{ {{ unfold [{d}]; {ones1}{roles1}each f; intro; close }} | {{ unfold [{d}]; intro; close }} }}", d = defs.join(", "));
     for o in outs.iter().filter(|o| o.1 == "seq") {
         let x = o.0.trim_start_matches("t_").to_string();
@@ -1272,7 +1283,7 @@ fn one(exe: &Path, out: &Path, j: &Job, totals: &HashMap<String, Result<u64, Str
                 None => "not shown".into(),
             },
         ));
-        let fine = all || freed(x) || kept;
+        let fine = all || freed(x) || kept || (x == crate::syntax::own::VALUE_STATUS && rname.as_deref().is_some_and(freed));
         bytes_fixed = Some(bytes_fixed.unwrap_or(true) && all);
         if !fine {
             let r = rname.clone().unwrap_or_default();
@@ -1731,6 +1742,22 @@ fn search_reason(proved: bool, failure: Option<&String>) -> String {
 
 fn place(j: &Job, title: &str, why: &str, fix: &str, free: &str) -> String {
     let sig = std::fs::read_to_string(&j.file).ok().and_then(|t| t.lines().nth(j.f.line.saturating_sub(1) as usize).map(|l| l.trim().to_string())).unwrap_or_default();
+    let hidden = "pel__outcome_payload";
+    let (title, fix, free) = match (j.f.params.iter().any(|p| p.0 == hidden), &j.f.result) {
+        (true, Some((r, _))) if title.contains(hidden) => (
+            format!("could not prove what {r} carries"),
+            format!("{r}.is_ok() ==> {r}.value() == <the value then>\n        !{r}.is_ok() ==> {r}.error() == <the error then>"),
+            r.clone(),
+        ),
+        (true, Some((r, _))) if title.starts_with("could not prove a unique result") => {
+            (format!("could not prove whether {r} is Ok or Err"), format!("{r}.is_ok() == <the condition for Ok>"), r.clone())
+        }
+        (true, Some((r, _))) => {
+            let say = |t: &str| t.replace(&format!("{hidden}[0] != 0"), &format!("!{r}.is_ok()")).replace(&format!("{hidden}[0] == 0"), &format!("{r}.is_ok()"));
+            (say(title), say(fix), say(free))
+        }
+        _ => (title.to_string(), fix.to_string(), free.to_string()),
+    };
     format!(
         "{}:{}: {}: {title}\n      {sig}\n    {}\n    if intended, add to the ensures of {}\n        {fix}\n    or, if it is open on purpose, mark it after the ensures\n        free {free}",
         j.file,

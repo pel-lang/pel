@@ -147,6 +147,19 @@ for name in $machine $compiler; do
 done
 prove shape "$(needs meets2) meets2" $t/shape.thy
 prove shape_tri "$(needs logic) logic shape" $t/shape_tri.thy
+prove cells "$(needs logic) logic" prover/tests/cells.thy
+for change in 's/sq_len s = 2/sq_len s = 1/' 's/sq_len s = 2 ==> //' 's/1 k) 0 = 1/1 k) 0 = 0/'; do
+  sed "$change" prover/tests/cells.thy > "$out/invalid_cell.thy"
+  if run ./target/release/pel-prover $(sed 's/^/--use /' "$out/cells.uses") "$out/invalid_cell.thy" \
+      --export "$out/invalid_cell.trace" indirect_cell_bound > "$out/invalid_cell.log" 2>&1; then
+    echo "accepted invalid cell equation" >&2
+    exit 1
+  fi
+  grep -Eq 'indirect_cell_bound: (unsolved goal|line [0-9]+: simp: nothing to simplify)' "$out/invalid_cell.log" || {
+    cat "$out/invalid_cell.log"
+    exit 1
+  }
+done
 model="$core"
 two="sep layout count ends conv meets2 links grow"
 prove echo1 "$model trace $two events" examples/echo1/echo1.thy
@@ -258,12 +271,15 @@ $pel interface $m/copy_word.peli $out/copy_face.thy $m/words.peli
 prove copy_face "$model" $out/copy_face.thy
 $pel interface lib/digits.peli $out/digits.thy
 prove digits "$model" $out/digits.thy
+$pel interface lib/decimal_width.peli $out/decimal_width.thy lib/digits.peli
+prove decimal_width "$model digits" $out/decimal_width.thy
+decimal="lib/digits.peli lib/decimal_width.peli"
 for x in span_digits parse_dec put_dec; do
-  $pel interface lib/$x.peli $out/${x}_face.thy lib/digits.peli
-  prove ${x}_face "$model digits" $out/${x}_face.thy
+  $pel interface lib/$x.peli $out/${x}_face.thy $decimal
+  prove ${x}_face "$model digits decimal_width" $out/${x}_face.thy
 done
-$pel interface examples/add/main.peli $out/add_face.thy lib/digits.peli
-prove add_face "$model digits" $out/add_face.thy
+$pel interface examples/add/main.peli $out/add_face.thy $decimal
+prove add_face "$model digits decimal_width" $out/add_face.thy
 
 hidden="examples/bytes $t/neon $t/fast $out/same_a $out/neon $out/fast $out/link[123] examples/prefix $out/prefix_a examples/put $out/put_a $out/link4 examples/wire $out/get_a $out/link5 examples/upper $out/upper_a $out/link6 $out/upper_io examples/shout $out/shout_a $out/link7 $out/link8"
 show=pel_all_same_contract
@@ -381,7 +397,7 @@ spawn direct caller copy_b "$model get_face put_face copy_face" $m/copy_word.pel
 
 hidden="$hidden $m/copy_word.pel$ $out/copy_b lib/span_digits.pel$ lib/parse_dec.pel$ lib/put_dec.pel$ $out/span_digits_a $out/parse_dec_a $out/put_dec_a $out/link9"
 show=pel_main_contract
-spawn direct caller add_b "$model digits span_digits_face parse_dec_face put_dec_face add_face" examples/add/main.peli examples/add/main.pel lib/digits.peli lib/span_digits.peli lib/parse_dec.peli lib/put_dec.peli
+spawn direct caller add_b "$model digits decimal_width span_digits_face parse_dec_face put_dec_face add_face" examples/add/main.peli examples/add/main.pel $decimal lib/span_digits.peli lib/parse_dec.peli lib/put_dec.peli
 hidden=""
 show=""
 
@@ -408,7 +424,7 @@ for x in firstn setn sumn shade area toggle count clearn frame applyop countadd 
 done
 spawn direct leaf grid_a "$model grid_face" $m/grid.peli $m/grid.pel
 for x in span_digits parse_dec put_dec; do
-  spawn direct leaf ${x}_a "$model digits ${x}_face" lib/$x.peli lib/$x.pel lib/digits.peli
+  spawn direct leaf ${x}_a "$model digits decimal_width ${x}_face" lib/$x.peli lib/$x.pel $decimal
 done
 neon_chain() {
   prove neon "base arm machine" $t/minv.thy $t/neon.thy
@@ -478,7 +494,7 @@ copier="get_face put_face copy_face copy_b get_a put_a"
 show="$(cat hol/model.names) spec_be32_def pel_copy_word_requires_def pel_copy_word_ensures_def eight_machine_def eight_size_def eight_machine_code"
 spawn prove link8 "$model $two $copier" $out/link8.thy
 $pel link examples/add/main.peli $out/link9.thy add 'pel_main:main(pel_span_digits:span_digits,pel_parse_dec:parse_dec,pel_put_dec:put_dec)'
-adder="digits span_digits_face parse_dec_face put_dec_face add_face add_b span_digits_a parse_dec_a put_dec_a"
+adder="digits decimal_width span_digits_face parse_dec_face put_dec_face add_face add_b span_digits_a parse_dec_a put_dec_a"
 show="$(cat hol/model.names) spec_digit_def spec_dec_def spec_dec_raw_def spec_tens_def spec_tens_raw_def spec_run_def spec_shows_def pel_main_requires_def pel_main_ensures_def add_machine_def add_size_def add_machine_code"
 spawn prove link9 "$model $two $adder" $out/link9.thy
 join
@@ -500,4 +516,4 @@ $pel exe $out/seven.bin $out/shout split
 $pel exe $out/add.bin $out/add split
 python3 -I hol/test_check.py
 PEL_CHECKER=./target/release/pel-check python3 -I hol/test_check.py
-python3 -I hol/checkall.py --go ./target/release/pel-check --py "$(echo base $machine $compiler | tr ' ' ',')" --since build/checkall/modules.start --log build/checkall/modules $out
+python3 -I hol/checkall.py --go ./target/release/pel-check --py "$(echo base $machine $compiler cells | tr ' ' ',')" --since build/checkall/modules.start --log build/checkall/modules $out

@@ -355,6 +355,27 @@ impl Elab {
         }
     }
 
+    fn proof_array(&mut self, scope: &Scope, e: &ast::Expr) -> Res<(u32, Ty)> {
+        match &e.kind {
+            ExprKind::Call(op, args) if op == "#sub" => {
+                let [base, lo, hi] = args.as_slice() else { return err(e.line, "expected a slice and two bounds") };
+                self.term(scope, lo)?;
+                self.term(scope, hi)?;
+                self.array(scope, base)
+            }
+            ExprKind::Call(op, args) if op == "#cat" => {
+                let [a, b] = args.as_slice() else { return err(e.line, "expected two slices") };
+                let left = self.proof_array(scope, a)?;
+                let right = self.proof_array(scope, b)?;
+                if left.1 != right.1 {
+                    return err(e.line, "concatenated proof slices must have the same element type");
+                }
+                Ok(left)
+            }
+            _ => self.array(scope, e),
+        }
+    }
+
     fn is_bool(&self, scope: &Scope, e: &ast::Expr) -> bool {
         match &e.kind {
             ExprKind::Bool(_) | ExprKind::Not(_) | ExprKind::Quant(..) => true,
@@ -925,9 +946,15 @@ impl Elab {
         let name = crate::syntax::instance::template(f);
         let result = callee.slots.get(callee.params as usize).filter(|_| callee.results > 0).map(|s| s.0.clone()).unwrap_or_default();
         let takes = crate::syntax::own::takes(&result);
+        use crate::syntax::loan::Origin;
+        let origin = slots.last().and_then(|s| Origin::from_slot(&s.0));
+        if origin != args.last().and_then(Origin::from_arg) {
+            return err(line, format!("bind the slice returned by {name} with its declared input and permission"));
+        }
         use crate::syntax::own::{STATUS, VALUE_STATUS};
-        let tagged = slots.last().map(|s| s.0.as_str()).filter(|s| matches!(*s, STATUS | VALUE_STATUS));
-        let matched = args.last().and_then(|e| crate::syntax::own::result_arg(e, self.lending.is_some()));
+        let hidden = usize::from(origin.is_some());
+        let tagged = slots.iter().rev().nth(hidden).map(|s| s.0.as_str()).filter(|s| matches!(*s, STATUS | VALUE_STATUS));
+        let matched = args.iter().rev().nth(hidden).and_then(|e| crate::syntax::own::result_arg(e, self.lending.is_some()));
         if tagged != matched {
             return err(line, if tagged == Some(VALUE_STATUS) {
                 format!("match the scalar Result from {name} or propagate its error")
@@ -1145,18 +1172,9 @@ impl Elab {
                             out.push(match slot {
                                 Slot::Int(_) => Arg::Int(self.term(&scope, a)?),
                                 _ if self.ghost && self.typing => {
-                                    let source = match &a.kind {
-                                        ExprKind::Call(op, args) if op == "#sub" => {
-                                            let [base, lo, hi] = args.as_slice() else { return err(line, "expected a slice and two bounds") };
-                                            self.term(&scope, lo)?;
-                                            self.term(&scope, hi)?;
-                                            base
-                                        }
-                                        _ => a,
-                                    };
-                                    let (cell, element) = self.array(&scope, source)?;
+                                    let (cell, element) = self.proof_array(&scope, a)?;
                                     if !matches!(slot, Slot::Slice(t) if *t == element) {
-                                        return err(line, "the proof range must preserve its element type");
+                                        return err(line, "the proof argument must preserve its element type");
                                     }
                                     Arg::Arr(cell)
                                 }
@@ -1180,7 +1198,7 @@ mod proof_ranges {
     fn check(source: &str, expr: &str) -> Res<()> {
         let items = syntax::parse(&format!(
             "proof fn part(s: &[u8]) ensures s.len() == s.len() {{}}
-             proof fn outer(a: &[{source}], lo: nat, hi: nat, flag: bool)
+             proof fn outer(a: &[{source}], b: &[u8], lo: nat, hi: nat, flag: bool)
                  ensures lo == lo {{ part({expr}); }}"
         ))?;
         elab::check("ranges", &spectype::check(&[], &items)?)
@@ -1195,6 +1213,23 @@ mod proof_ranges {
             ("u8", "a[flag..hi]", "range start"),
             ("u8", "a[lo..flag]", "range end"),
             ("u8", "a[lo..hi][0..0]", "named slice"),
+        ] {
+            let err = check(ty, arg).unwrap_err();
+            assert!(err.contains(expected), "{arg}: {err}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn checks_both_operands_of_a_proof_concatenation() -> Res<()> {
+        check("u8", "a.concat(b)")?;
+        check("u8", "a[lo..hi].concat(b.concat(a))")?;
+        for (ty, arg, expected) in [
+            ("u64", "b.concat(a)", "element type"),
+            ("u64", "a.concat(b)", "element type"),
+            ("u64", "a.concat(a)", "element type"),
+            ("u8", "a.concat(b[flag..hi])", "range start"),
+            ("u8", "b.concat(hi)", "slice"),
         ] {
             let err = check(ty, arg).unwrap_err();
             assert!(err.contains(expected), "{arg}: {err}");

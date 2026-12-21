@@ -26,9 +26,32 @@ fn index(line: u32, at: usize, ty: &str) -> Expr {
     }
 }
 
+pub(super) fn stack_words(f: &FnDef) -> Option<usize> {
+    (f.name == "main" && (9..=262).contains(&f.params.len())
+        && f.params.iter().all(|(_, ty)| matches!(ty, Type::Name(t, None) if t == "usize"))
+        && matches!(&f.result, Some((_, Type::Name(t, None))) if t == "usize" || t == "u64")
+        && !f.ghost && f.conv.is_none() && f.given.is_none() && f.reads.is_none()
+        && f.signed_abi.is_none() && f.storage_paths.is_empty()).then(|| f.params.len() - 8)
+}
+
+pub(super) fn entry_stack(text: &str) -> Res<(usize, usize)> {
+    let stack = text.split_once("theorem program_machine_code:").and_then(|(_, rest)| rest.split_once("stack R W r "))
+        .and_then(|(_, rest)| rest.split_whitespace().next()).and_then(|n| n.parse::<usize>().ok())
+        .ok_or("missing program stack bound at the ARM64 stack entry")?;
+    let frame = stack.checked_add(32).ok_or("stack argument frame size overflow")?;
+    Ok((stack, frame))
+}
+
+pub(super) fn stack_entry(text: &str, words: usize) -> Res<String> {
+    let (stack, frame) = entry_stack(text)?;
+    Ok(include_str!("../stackentry.thy").replace("@FRAME_LEMMAS@", include_str!("../entryframe.thy").trim_end())
+        .replace("@NEED@", &stack.to_string()).replace("@FRAME@", &frame.to_string())
+        .replace("@COUNT@", &(words + 2).to_string()).replace("@TAIL@", &words.to_string()))
+}
+
 impl Plan {
     fn new(f: &FnDef) -> Option<Self> {
-        if f.name == "main" || f.ghost || f.given.is_some() || f.conv.is_some() || f.reads.is_some()
+        if (f.name == "main" && stack_words(f).is_none()) || f.ghost || f.given.is_some() || f.conv.is_some() || f.reads.is_some()
             || f.signed_abi.is_some() || !f.storage_paths.is_empty()
         {
             return None;
@@ -267,6 +290,26 @@ mod tests {
         assert!(Plan::new(&f).is_none());
         f.params.truncate(262);
         assert_eq!(Plan::new(&f).unwrap().positions.len(), 256);
+    }
+
+    #[test]
+    fn native_stack_tail_is_contiguous_and_all_words() {
+        let mut f = sample();
+        f.name = "main".into();
+        for (_, ty) in &mut f.params {
+            *ty = Type::Name("usize".into(), None);
+        }
+        assert_eq!(stack_words(&f), Some(1));
+        assert_eq!(Plan::new(&f).unwrap().positions, [6, 7, 8]);
+        let mut packed = f.clone();
+        Plan::new(&f).unwrap().signature(&mut packed).unwrap();
+        assert_eq!(packed.params[6].0, WORDS);
+        assert_eq!(packed.params.len(), 7);
+        assert!(stack_words(&packed).is_none());
+        f.params[8].1 = Type::Name("u32".into(), None);
+        assert!(Plan::new(&f).is_none());
+        f.params.pop();
+        assert!(Plan::new(&f).is_none());
     }
 
     #[test]

@@ -1,0 +1,12 @@
+pub fn emit(buf: &[u8]) -> (r: usize)
+    requires buf.len() <= 4096
+    ensures r <= buf.len(), write.len() == r,
+        forall j in 0..write.len(): write[j] == buf[j]
+    writes
+{
+    let m = stdout().write(buf);
+    if m <= buf.len() {
+        return m;
+    }
+    return 0;
+}

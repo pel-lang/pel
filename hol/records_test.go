@@ -231,3 +231,94 @@ func TestValueCountLimit(t *testing.T) {
 		t.Fatal("should fit exactly on ARM64")
 	}
 }
+
+func TestNativeStackEntry(t *testing.T) {
+	args := functionParameters{"usize", "usize", "usize", "usize", "usize", "usize", "&[u64]"}
+	base := policy{Format: functionFormat, Parameters: &args, Stack: 32}
+	if base.publicParameters() != &args {
+		t.Fatal("ordinary word slice changed")
+	}
+	for _, tail := range []uint64{1, 2, 8, 12, 254} {
+		p := base
+		p.StackWords = tail
+		external := p.publicParameters()
+		n := int(tail) + 8
+		c, rust := exportDeclarations("native", external, nil, nil)
+		if n != len(*external) || strings.Count(c, "size_t ") != n || strings.Count(rust, ": usize") != n ||
+			strings.Contains(c, "*") || strings.Contains(rust, "*") || strings.Count(p.functionApproval(), "usize") != n+1 {
+			t.Fatalf("unexpected published signature: %q %q", c, rust)
+		}
+	}
+	base.StackWords = 1
+	for _, change := range []func(*policy){
+		func(p *policy) { p.StackWords = 255 },
+		func(p *policy) { p.StackWords = ^uint64(0) },
+		func(p *policy) { p.Stack = 16 },
+		func(p *policy) { p.Stack = 40 },
+		func(p *policy) { p.Format = portableFormat },
+		func(p *policy) { p.Result = "i32" },
+		func(p *policy) { p.Output = "write" },
+		func(p *policy) { p.Records = []bufferRecord{{}} },
+		func(p *policy) { p.Owners = []ownerRecord{{}} },
+		func(p *policy) { p.Parameters = nil },
+		func(p *policy) { p.Parameters = &functionParameters{"usize", "&[u64]"} },
+		func(p *policy) {
+			p.Parameters = &functionParameters{"usize", "usize", "usize", "usize", "usize", "usize", "&mut [u64]"}
+		},
+	} {
+		p := base
+		change(&p)
+		ownerRejected(t, "invalid public stack argument layout", func() { p.publicParameters() })
+	}
+}
+
+func TestResultEntry(t *testing.T) {
+	params := functionParameters{"&[u8]", "&[u64]", "usize", "usize", "&mut [u64]"}
+	base := policy{Format: functionFormat, Parameters: &params, Result: pairResult, Output: pairSlot, Stack: 32}
+	if got := base.functionApproval(); got != "ARM64 function (&[u8], &[u64], usize, usize) -> "+pairResult {
+		t.Fatalf("Result approval exposes hidden storage %q", got)
+	}
+	for size := 0; size <= 6; size++ {
+		p := base
+		args := make(functionParameters, size+1)
+		for i := 0; i < size; i++ {
+			args[i] = "usize"
+		}
+		args[size] = "&mut [u64]"
+		p.Parameters = &args
+		published := p.publicParameters()
+		c, rs := exportDeclarations("results", published, nil, nil)
+		if len(*published) != size || strings.Count(c, "size_t ") != size || strings.Count(rs, ": usize") != size ||
+			strings.Contains(c, "*") || strings.Contains(rs, "*") || (size == 0 && (c != "void" || rs != "")) {
+			t.Fatalf("wrong arguments %d %q %q", size, c, rs)
+		}
+	}
+	for _, change := range []func(*policy){
+		func(p *policy) { p.Stack = 16 },
+		func(p *policy) { p.Stack = 40 },
+		func(p *policy) { p.StackWords = 1 },
+		func(p *policy) { p.Owners = []ownerRecord{{}} },
+		func(p *policy) { p.Records = []bufferRecord{{}} },
+		func(p *policy) { p.Format = portableFormat },
+		func(p *policy) { p.Output = "out" },
+		func(p *policy) { p.ReadWindow = "r" },
+		func(p *policy) { p.Law = "law" },
+		func(p *policy) { p.Protocol = "p" },
+	} {
+		p := base
+		change(&p)
+		ownerRejected(t, "invalid public Result layout", func() { p.publicParameters() })
+	}
+	for _, args := range []functionParameters{{}, {"&[u64]"}, {"&mut [u8]"}, {"&mut [u8]", "&mut [u64]"}, {"&mut [u64]", "usize"}} {
+		p := base
+		p.Parameters = &args
+		ownerRejected(t, "invalid Result storage", func() { p.publicParameters() })
+	}
+	ownerRejected(t, "invalid Result argument", func() { resultParameters(&functionParameters{"i32", "&mut [u64]"}, pairSlot) })
+	ownerRejected(t, "unsupported function register layout", func() {
+		resultParameters(&functionParameters{"&[u8]", "&[u8]", "&[u8]", "usize", "&mut [u64]"}, pairSlot)
+	})
+	if (libraryPolicy{Exports: map[string]policy{"plain": {Format: functionFormat}, "pair": base}}).abi() != pairABI {
+		t.Fatal("missing mixed Result library ABI")
+	}
+}

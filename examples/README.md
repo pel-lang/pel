@@ -26,6 +26,43 @@ The program prints `Room **`. The report describes the proof for each target.
 | Stop at the first tab | [firsttab](firsttab/main.pel) and [interface](firsttab/main.peli) |
 | Pass records to functions and match a tagged value | [records](records/main.pel), [types](records/types.peli) and [match](records/step.pel) |
 
+## Linux ARM64 commands
+
+With a [source build](../docs/install.md#build-from-source), run these
+commands from the repository root.
+
+```sh
+pel build examples/filecmp
+pel build examples/filecopy
+pel build examples/bytecount
+```
+
+Each project produces `build/NAME.linux`. To
+[verify a command independently](../docs/delivery.md#verify-a-command),
+review its contract and extract the checked ELF. On Linux ARM64, put the
+three executables in one directory and run the following there.
+
+```sh
+work="$(mktemp -d)"
+printf 'hello\n' > "$work/a"
+./filecopy.linux "$work/a" "$work/b"
+./filecmp.linux "$work/a" "$work/b"
+./bytecount.linux "$work/a" "$work/b"
+```
+
+[Filecopy](filecopy/main.pel) copies the six bytes.
+[Filecmp](filecmp/main.pel) exits silently with status 0.
+[Bytecount](bytecount/main.pel) prints `12` followed by a newline.
+
+| Command | Behavior |
+| --- | --- |
+| `filecmp A B` | Status 0 for equal inputs, 1 for a difference, 2 for usage or I/O errors. |
+| `filecopy A B` | Refuses matching file identities, including hard links. Status 1 can leave a partial copy. |
+| `bytecount [FILE ...]` | Counts repeated paths each time. With no paths it prints zero. Totals above 4,294,967,295 give status 1. |
+
+The [execution model](../docs/executables.md#command-results) explains
+the limits of the file and exit guarantees.
+
 ## Functions and libraries
 
 These examples show individual functions in their project context. A

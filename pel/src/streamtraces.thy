@@ -36,8 +36,8 @@ proof
   have all "loaded (join start_machine program_machine) h0 p" { rewrite [linux_made]; assumption }
   unfold_at all [loaded_join, start_sized, start_size_def]
   have ls "loaded start_machine h0 p" { assumption }
-  have lp "loaded program_machine h0 (p + 112)" { assumption }
-  have tot "linux_size = 112 + program_size" { simp [linux_size_def, program_size_def] }
+  have lp "loaded program_machine h0 (p + 140)" { assumption }
+  have tot "linux_size = 140 + program_size" { simp [linux_size_def, program_size_def] }
   have psz "4 <= program_size" { simp [program_size_def] }
   have st "stack R W r @NEED@" { assumption }
   unfold_at st [stack_def]
@@ -58,13 +58,18 @@ proof
       have e "p + 4 * 27 = p + 108" { arith }
       unfold_at a [e]
       unfold [svc_def, word_def, add_assoc]; split { assumption } { simp } }
-  have sz "size (start_stream @OFF@) = 112" { simp [start_stream_def, size_def] }
-  have env "stream_env R W p (p + linux_size) @OFF@ (p + @OFF@) (r 31) (program_allowed (\i. h0 (p + @OFF@ + i))) (program_ensures (\i. h0 (p + @OFF@ + i))) h0"
-    { apply stream_link "R" "W" "p" "p + linux_size" "@OFF@" "p + @OFF@" "r 31" "@NEED@" "pel_main_writes" "pel_main_allowed" "pel_main_spec" "program_allowed (\i. h0 (p + @OFF@ + i))" "program_ensures (\i. h0 (p + @OFF@ + i))" "h0" >> { assumption | arith |
+  have s136 "svc h0 (p + 136)"
+    { have a "aligned (p + 4 * 34)" { apply aligned_far; assumption }
+      have e "p + 4 * 34 = p + 136" { arith }
+      unfold_at a [e]
+      unfold [svc_def, word_def, add_assoc]; split { assumption } { simp } }
+  have sz "size (start_stream @OFF@) = 140" { simp [start_stream_def, size_def] }
+  have env "stream_env R W p (p + linux_size) @OFF@ (p + @OFF@) (r 31) (program_allowed (\i. h0 (p + @OFF@ + i))) (program_ensures (\i. h0 (p + @OFF@ + i))) h0 (r 2) (r 3)"
+    { apply stream_link "R" "W" "p" "p + linux_size" "@OFF@" "p + @OFF@" "r 31" "@NEED@" "pel_main_writes" "pel_main_allowed" "pel_main_spec" "program_allowed (\i. h0 (p + @OFF@ + i))" "program_ensures (\i. h0 (p + @OFF@ + i))" "h0" "r 2" "r 3" "\q:num. F" >> { assumption | arith | { intro; absurd } |
         { apply installed_within { apply start_installed >> assumption } { arith } { rewrite [sz]; arith } } |
         { apply wadd_plus; arith } |
-        { apply program_contract >> { assumption | arith | { have a "aligned (p + 4 * 28)" { apply aligned_far; assumption }; have e "p + 4 * 28 = p + 112" { arith }; unfold_at a [e]; assumption } } } |
-        { unfold [program_allowed_def, pel_main_may_def]; apply rd_ok_refl } |
+        { apply program_contract >> { assumption | arith | { have a "aligned (p + 4 * 35)" { apply aligned_far; assumption }; have e "p + 4 * 35 = p + 140" { arith }; unfold_at a [e]; assumption } } } |
+        { unfold [program_allowed_def, pel_main_may_def]; apply @BOUND@_refl } |
         { intro_as "a" "x"; intro
           have al "pel_main_allowed a h0 Enil x" { assumption }
           have r0 "a 0 = p + @OFF@" { assumption }
@@ -91,9 +96,9 @@ proof
               unfold [program_ensures_def]
               rewrite [eapp_empty]
               split
-              { unfold [program_allowed_def, pel_main_may_def, rd_ok_def]; exists "e"; conjs >> { assumption | rewrite [eapp_empty] } }
+              { unfold [program_allowed_def, pel_main_may_def, @BOUND@_def]; exists "e"; conjs >> { assumption | rewrite [eapp_empty] } }
               { exists "w"; conjs >> assumption } } } } } }
   have k "!s2 t2. treaches R W (Mach r z c p h0 nf vf) Quiet s2 t2 ==> stream_told (program_allowed (\i. h0 (p + @OFF@ + i))) (program_ensures (\i. h0 (p + @OFF@ + i))) t2"
-    { apply stream_traces "R" "W" "p" "p + linux_size" "@OFF@" "p + @OFF@" "r 31" "program_allowed (\i. h0 (p + @OFF@ + i))" "program_ensures (\i. h0 (p + @OFF@ + i))" "h0" "r" "z" "c" "nf" "vf" >> { assumption | simp } }
+    { apply stream_traces "R" "W" "p" "p + linux_size" "@OFF@" "p + @OFF@" "r 31" "program_allowed (\i. h0 (p + @OFF@ + i))" "program_ensures (\i. h0 (p + @OFF@ + i))" "h0" "r 2" "r 3" "r" "z" "c" "nf" "vf" >> { assumption | simp } }
   apply k "s2" "t2"; assumption
 qed

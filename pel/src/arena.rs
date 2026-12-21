@@ -1647,6 +1647,9 @@ pub(super) fn lower(body: Vec<Source>, params: &[(String, Type)], owner: Option<
     if falls {
         state.records.complete(line)?;
     }
+    if falls && params.last().is_some_and(|(name,_)| super::loan::Origin::from_slot(name).is_some()) {
+        return Err(format!("line {line}: a returned slice needs a return on every path"));
+    }
     if falls && state.bound.contains(own::VALUE_STATUS) {
         return Err(format!("line {line}: a scalar Result needs a return on every path"));
     }

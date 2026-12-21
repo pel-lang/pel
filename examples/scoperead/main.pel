@@ -1,0 +1,16 @@
+pub fn main(data: &mut [u8], previous: usize, requested: usize, offset: usize) -> (r: usize)
+    requires requested <= data.len()
+    ensures
+        r <= 4294967296,
+        offset + 4 > requested ==> r == 4294967296,
+        offset + 4 <= requested ==>
+            r == 16777216 * old(data)[offset] + 65536 * old(data)[offset + 1] + 256 * old(data)[offset + 2] + old(data)[offset + 3],
+        data == old(data)
+{
+    if offset > requested { return 4294967296; }
+    if requested - offset < 4 { return 4294967296; }
+    match take_be32(data, offset, 4294967296) {
+        Ok(value) => { return value as usize; }
+        Err(code) => { return code; }
+    }
+}

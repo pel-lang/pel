@@ -1,0 +1,6 @@
+pub fn border(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize, i: usize, j: usize) -> (r: u64)
+    ensures g == i ==> r == h, g != i ==> r == j
+{
+    if g == i { return h as u64; }
+    return j as u64;
+}

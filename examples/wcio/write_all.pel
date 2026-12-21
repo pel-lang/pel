@@ -1,0 +1,24 @@
+pub fn write_all(buf: &[u8]) -> (r: usize)
+    requires buf.len() <= 4096
+    ensures r <= 1, write.len() <= buf.len(),
+        r == 0 ==> write.len() == buf.len(),
+        r == 1 ==> write.len() < buf.len(),
+        forall j in 0..write.len(): write[j] == buf[j]
+    writes
+{
+    let mut off: usize = 0;
+    let mut bad: usize = 0;
+    while off < buf.len() && bad == 0
+        invariant off <= buf.len(), bad <= 1, write.len() == off, bad == 1 ==> off < buf.len(),
+            forall j in 0..write.len(): write[j] == buf[j]
+        decreases (buf.len() - off) + (1 - bad)
+    {
+        let m = stdout().write(&buf[off..buf.len()]);
+        if m == 0 || m > buf.len() - off {
+            bad = 1;
+        } else {
+            off = off + m;
+        }
+    }
+    return bad;
+}

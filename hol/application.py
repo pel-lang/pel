@@ -22,8 +22,8 @@ parse = L["parse"]
 
 def program_sources(root, spec):
     required = {"name", "entry", "dependencies", "target"}
-    require(required <= set(spec) <= required | {"theories", "providers"} and spec["target"] in ("batch", "serve", "file", "region", "region64"),
-            "expected a Pel application target of batch, serve, file, region or region64")
+    require(required <= set(spec) <= required | {"theories", "providers"} and spec["target"] in ("batch", "serve", "file", "region", "region64", "scope", "scope64"),
+            "expected a Pel application target of batch, serve, file, region, region64, scope or scope64")
     require(not any((root / name).exists() for name in ("pel.lib.json", "pel.pkg.json")),
             "ambiguous application manifests")
     theories = spec.get("theories", [])
@@ -149,8 +149,9 @@ def program(args, root, expected, out, start):
     target = spec["target"]
     formats = {"batch": ["pel-linux-arm64-split-1"], "file": ["pel-linux-arm64-file-1"],
                "region": ["pel-linux-arm64-region-1"], "region64": ["pel-linux-arm64-region64-1"],
+               "scope": ["pel-linux-arm64-scope-1"], "scope64": ["pel-linux-arm64-scope64-1"],
                "serve": ["pel-linux-arm64-serve-1", "pel-linux-arm64-serve-state-1"]}
-    region = target in ("region", "region64")
+    region = target in ("region", "region64", "scope", "scope64")
     serve = ["--serve"] if target == "serve" else []
     filename = name + ".json"
     drafting = args.action == "policy"

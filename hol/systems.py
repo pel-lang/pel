@@ -37,6 +37,20 @@ def receiver_path(binaries):
     return share / "linux-arm64/pel-verify"
 
 
+def clause_times(path):
+    costs = []
+    if path.is_file():
+        for line in path.read_text().splitlines():
+            row = line.split("\t")
+            if len(row) == 4 and row[3] in {"ok", "no"}:
+                costs.append((float(row[0]), row[1], row[2], row[3]))
+    if not costs:
+        return ""
+    total = sum(row[0] for row in costs)
+    slow = ", ".join(f"{site}/{part} {cost:.2f}s {status}" for cost, site, part, status in sorted(costs, reverse=True)[:10])
+    return f"{len(costs)} completed clause attempts ({total:.2f}s summed), slowest site/clause: {slow}"
+
+
 class Suite:
     def __init__(self, args, work):
         self.work = work
@@ -60,6 +74,7 @@ class Suite:
         self.profiles = {}
         self.crosscheck = getattr(args, "receiver", False)
         self.commands = []
+        self.clause_times = getattr(args, "clause_times", False)
         self.features = {}
         self.measurement = None
         self.reference = False
@@ -78,6 +93,10 @@ class Suite:
     def run(self, *cmd, env=None, reject=None, source=None, name=None, profile=False):
         start = time.monotonic()
         options = dict(cwd=self.work, env=dict(self.env, **(env or {})), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        times = None
+        if self.clause_times and cmd[:2] == (self.pel, "build"):
+            times = self.work / f"clauses-{len(self.commands)}.tsv"
+            options["env"]["PEL_CLAUSE_TIMES"] = str(times)
         peak = 0
         if profile:
             require(source is None, "profiling build commands only")
@@ -100,6 +119,8 @@ class Suite:
         else:
             result = subprocess.run(cmd, input=source, timeout=self.timeout, **options)
         elapsed = round(time.monotonic() - start, 3)
+        if times and (summary := clause_times(times)):
+            print(f"{Path(cmd[2]).name} build after {elapsed}s, status {result.returncode}, {summary}", flush=True)
         record = dict(name=name or Path(cmd[0]).name, seconds=elapsed, status=result.returncode)
         if profile:
             record["peak_process_mib"] = peak
@@ -107,7 +128,10 @@ class Suite:
         if reject is None and result.returncode == 0:
             return result.stdout
         detail = (result.stdout + result.stderr).decode(errors="replace")
-        if reject and result.returncode == 1 and reject in detail:
+        plain = detail
+        for place in sorted({str(p) for p in (self.work, self.work.resolve(), *(a for a in cmd if isinstance(a, Path)))}, key=len, reverse=True):
+            plain = plain.replace(place, "")
+        if reject and result.returncode == 1 and reject in plain:
             record["rejection"] = reject
             return result.stdout
         if len(detail) > 5000:
@@ -354,7 +378,7 @@ def registers(s):
     bad.mkdir()
     (bad / "pel.toml").write_text('path = "driver"\ntarget = "function"\n')
     for args, reason in [
-        (", ".join(f"a{i}: usize" for i in range(9)), "eight argument registers"),
+        ("data: &[u8], " + ", ".join(f"a{i}: usize" for i in range(7)), "eight argument registers"),
         (", ".join(f"a{i}: &mut [u8]" for i in range(5)), "eight argument registers"),
         ("a: u8", "takes usize or i32 values"),
     ]:
@@ -1588,8 +1612,8 @@ def actors(s):
     return result
 
 
-def executable_delivery(s, name, stateful, pin=False, shared=None, file=False, stream=False):
-    service = not (file or stream)
+def executable_delivery(s, name, stateful, pin=False, shared=None, file=False, stream=None, command=None):
+    service = not (file or stream or command)
     kind = ["--serve"] if service else []
     project = s.example(name)
     for filename in ("approved.lock", "approved.text"):
@@ -1600,8 +1624,9 @@ def executable_delivery(s, name, stateful, pin=False, shared=None, file=False, s
     exe = s.work / f"{name}.elf"
     s.run(s.pel, "build", project)
     s.run(s.pel, "pack", project, "-o", bundle, *kind, reject="pel approve")
-    review = json.loads(s.run(s.pel, "review", project, "--json"))
-    s.run(s.pel, "approve", project, "--expect", review["proposed_lock_sha256"])
+    scope = ["--all"] if command else []
+    review = json.loads(s.run(s.pel, "review", project, *scope, "--json"))
+    s.run(s.pel, "approve", project, *scope, "--expect", review["proposed_lock_sha256"])
     s.run(s.pel, "build", project, env={"PEL_APPROVED": "1"})
     s.run(s.pel, "policy", project, "-o", policy, *kind, *(["--pin-steps"] if pin else []))
     if not shared:
@@ -1613,8 +1638,11 @@ def executable_delivery(s, name, stateful, pin=False, shared=None, file=False, s
     result = json.loads(s.run(s.verifier, bundle, *flags, "--elf", original, "--extract", exe,
                               env={"PATH": "/nonexistent"}, name=f"verify {name}.{extension}"))
     checked = set(result["checked_theorems"])
-    if stream:
-        target = "pel-linux-arm64-stream-1"
+    if command:
+        target = COMMANDS["TARGET"]
+        expected = COMMANDS["CLAIMS"]
+    elif stream:
+        target = "pel-linux-arm64-stream-2"
         expected = {"program_contract", "program_sized", "program_traces", "linux_made", "linux_sized",
                     "pel_main_unique", "pel_main_unique_out"}
     elif file:
@@ -1627,14 +1655,14 @@ def executable_delivery(s, name, stateful, pin=False, shared=None, file=False, s
         expected.update({"program_first", "program_next", "pel_main_unique_state"} if stateful else {"program_start"})
     spec = json.loads(policy.read_text())
     require(result["verified"] and expected <= checked and ("counted_steps" in spec) == pin
-            and result["target"] == target
+            and result["target"] == spec["format"] == target
             and result["elf_sha256"] == sha(exe) == sha(original) and result["policy_sha256"] == sha(policy)
             and ("state" in spec) == stateful, f"incomplete service verification for {name}")
     if s.crosscheck:
         s.services.append((exe, bundle, policy, result, model))
     if s.installation:
         sample = {"count": "count-sequence", "upcase": "upcase-stream", "kvwire": "kvwire-bytes-2", "filekv": "filekv-restart"}
-        s.reproduce(project, service, policy, result, name + "-partial" if stream else sample[name])
+        s.reproduce(project, service, policy, result, command or stream or sample[name])
     if service:
         s.guests.append((name + "-eof", exe, b"", b"", False))
     return exe, bundle, policy, model, result
@@ -1900,6 +1928,11 @@ LANGUAGE = runpy.run_path(str(ROOT / "hol/language.py"), init_globals={
     "changed_loop": changed_loop, "executable_delivery": executable_delivery
 })
 PHASES.update(LANGUAGE["PHASES"])
+COMMANDS = runpy.run_path(str(ROOT / "hol/commandcheck.py"), init_globals={
+    "require": require, "executable_delivery": executable_delivery, "translations": LANGUAGE["translations"],
+    "entry_checks": LANGUAGE["entry_checks"]
+})
+PHASES["utilities"] = COMMANDS["utilities"]
 ENTRY_TESTS = {
     "translations": LANGUAGE["translations"],
     "sha": sha, "require": require, "build": LANGUAGE["build"], "entry_checks": LANGUAGE["entry_checks"],
@@ -2060,6 +2093,21 @@ PHASES["results"] = runpy.run_path(str(ROOT / "hol/resultscheck.py"), init_globa
 PHASES["trycollect"] = runpy.run_path(str(ROOT / "hol/trycollectcheck.py"), init_globals={
     "record_project": RECORDS["record_project"]
 })["trycollect"]
+PHASES["limitlib"] = runpy.run_path(str(ROOT / "hol/limitcheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["limitlib"]
+PHASES["rangelib"] = runpy.run_path(str(ROOT / "hol/rangecheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["rangelib"]
+PHASES["lendlib"] = runpy.run_path(str(ROOT / "hol/lendcheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["lendlib"]
+PHASES["pairlib"] = runpy.run_path(str(ROOT / "hol/paircheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["pairlib"]
+PHASES["stackgate"] = runpy.run_path(str(ROOT / "hol/stackgatecheck.py"), init_globals={
+    "record_project": RECORDS["record_project"]
+})["stackgate"]
 PHASES["stackargs"] = runpy.run_path(str(ROOT / "hol/stackargscheck.py"), init_globals={
     "record_project": RECORDS["record_project"]
 })["stackargs"]
@@ -2073,6 +2121,7 @@ PHASES["windowsafe"] = runpy.run_path(str(ROOT / "hol/windowsafecheck.py"), init
     "record_project": RECORDS["record_project"]
 })["windowsafe"]
 PHASES["mapped"] = runpy.run_path(str(ROOT / "hol/mappedcheck.py"))["mapped"]
+PHASES["scopemap"] = runpy.run_path(str(ROOT / "hol/scopecheck.py"))["scopemap"]
 PHASES["queue"] = runpy.run_path(str(ROOT / "hol/queuecheck.py"))["queue"]
 FEATURES = dict(LANGUAGE["FEATURES"], region=REGIONS["region_loop"], calls=CALLS["call_loop"],
                 transitions=ATOMICS["transitions"], atomic=ATOMICS["atomic_loop"], codegen=CODEGEN["codegen_loop"],
@@ -2088,12 +2137,13 @@ def main():
     cli.add_argument("--phase", choices=PHASES, action="append")
     cli.add_argument("--kernel", default=os.environ.get("PEL_LINUX_KERNEL"))
     cli.add_argument("--receiver", action="store_true", help="repeat verification with the Linux receiver")
-    cli.add_argument("--producer", type=Path, help="rebuild services, file, stream, region and atomic programs with this Linux ARM64 installation")
+    cli.add_argument("--producer", type=Path, help="rebuild services, file, stream, command, region and atomic programs with this Linux ARM64 installation")
     installation = ROOT.parents[1] / "bin" if ROOT.parent.name == "share" else ROOT / "target/release"
     cli.add_argument("--bin", type=Path, default=installation)
     cli.add_argument("--client-toolchain", help="rustup toolchain for the C and Rust link tests")
     cli.add_argument("--cache", type=Path)
     cli.add_argument("--report", type=Path)
+    cli.add_argument("--clause-times", action="store_true", help="show slow proof clauses for each build")
     cli.add_argument("--jobs", type=int, default=2)
     cli.add_argument("--workers", type=int, default=1)
     cli.add_argument("--timeout", type=int, default=900)
@@ -2107,8 +2157,8 @@ def main():
         if not Path(args.kernel).is_file():
             cli.error(f"Linux kernel file missing at {args.kernel}")
     if args.producer and (not args.receiver or not (args.producer / "bin/pel").is_file()
-                          or args.phase and not set(args.phase).intersection({"services", "files", "readers", "regions", "atomics"})):
-        cli.error("--producer needs a Linux installation, --receiver and services, files, readers, regions or atomics")
+                          or args.phase and not set(args.phase).intersection({"services", "files", "readers", "utilities", "regions", "atomics"})):
+        cli.error("--producer needs a Linux installation, --receiver and services, files, readers, utilities, regions or atomics")
     start = time.monotonic()
     report = {}
     with tempfile.TemporaryDirectory(prefix="pel systems ") as tmp:

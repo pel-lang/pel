@@ -1,0 +1,22 @@
+{
+  "name": "rangelib",
+  "version": "1.0.0",
+  "dependencies": [
+    {
+      "name": "slicefns",
+      "version": "1.0.0",
+      "path": "../slicefns"
+    }
+  ],
+  "exports": [
+    "change64",
+    "change8",
+    "find64",
+    "find8",
+    "first",
+    "lookup",
+    "peek",
+    "replace",
+    "store"
+  ]
+}

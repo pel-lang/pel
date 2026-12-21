@@ -1,0 +1,7 @@
+pub fn offset(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize, i: usize, j: usize,
+    k: usize, l: usize, m: usize, n: usize, o: usize, p: usize, q: usize, s: usize, t: usize, u: usize) -> (r: usize)
+    ensures q <= a ==> r == q, q > a && u <= t ==> r == u, q > a && u > t ==> r == t
+{
+    if q <= a { return q; }
+    return adjust(u, t);
+}

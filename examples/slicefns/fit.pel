@@ -1,0 +1,10 @@
+pub fn fit<A, B>(cap: &'b [A], s: &'a [B], extra: usize) -> (part: &'a [B])
+    requires extra <= s.len()
+    ensures part.offset() == extra,
+        cap.len() <= s.len() - extra ==> part.len() == cap.len(),
+        cap.len() > s.len() - extra ==> part.len() == s.len() - extra
+{
+    let room = s.len() - extra;
+    if cap.len() < room { return &s[extra..extra + cap.len()]; }
+    return &s[extra..s.len()];
+}

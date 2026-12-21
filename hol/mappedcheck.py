@@ -156,7 +156,20 @@ def mapped(s):
     return dict(data, workload=stats, spans=spans)
 
 
-def word_regions(s, phase, apps, packages, expected, check_sources):
+SCOPE_THEOREMS = {"scope_installed", "scope_bytes", "scope_made", "scope_sized", "scope_wrapper", "scope_machine_code"}
+
+
+def mapping_layout(target):
+    require(target in ("region64", "scope", "scope64"), "unexpected mapped application " + target)
+    scoped = target.startswith("scope")
+    start = 68 if scoped else 0
+    prefix = start + 276 + (8 if target.endswith("64") else 0)
+    return start, prefix, "scope" if scoped else "region"
+
+
+def word_regions(s, phase, apps, packages, expected, check_sources, targets=None):
+    targets = targets or dict.fromkeys(apps, "region64")
+    require(targets.keys() == apps.keys(), "missing mapping targets")
     env = dict(PEL_OPT="guided", PEL_FACTS="auto", PEL_CACHE=str(s.work / "mapping-cache"), PEL_JOBS="1")
     for package in packages:
         s.example(package)
@@ -165,6 +178,7 @@ def word_regions(s, phase, apps, packages, expected, check_sources):
     objects = []
     inputs = {}
     for name in apps:
+        start, prefix, _ = mapping_layout(targets[name])
         root = s.example(name)
         policy = s.share / "hol/clients" / (name + ".policy")
         policies = s.work / (name + "-policies")
@@ -183,8 +197,8 @@ def word_regions(s, phase, apps, packages, expected, check_sources):
         objects.append(obj)
         bundle = kit / (name + ".pack")
         record.update(image=image.hex(), machine_bytes=len(image), machine=sha(machine), code=sha(build / "program.bin"),
-                      adapter=image[276:284].hex(), proofs=proofs, bundle=sha(bundle), object=sha(obj))
-        require(image[284:] == (build / "program.bin").read_bytes(), "wrong word callback")
+                      adapter=image[start + 276:prefix].hex(), proofs=proofs, bundle=sha(bundle), object=sha(obj))
+        require(record["target"] == targets[name] and image[prefix:] == (build / "program.bin").read_bytes(), "wrong mapped callback")
         outputs[name] = record
         inputs[name] = (bundle, policy, image, build)
     hosts = REGIONS["clients"](s, objects, phase, expected, profile=True)
@@ -203,19 +217,22 @@ def word_regions(s, phase, apps, packages, expected, check_sources):
         changed = s.work / (name + "-substitute")
         host = hosts[0].read_bytes()
         require(host.count(image) == 1, "ambiguous mapped image")
-        pos = host.index(image) + 280
+        pos = host.index(image) + (52 if targets[name].startswith("scope") else 280)
         changed.write_bytes(host[:pos] + bytes([host[pos] ^ 1]) + host[pos + 1:])
         bad = s.work / (name + "-rejected.o")
         denied = json.loads(s.run(*command, "--linked", changed, "--object", bad, "--json",
                                   env={"PATH": "/no-tools"}, reject="linked bytes differ", name=phase + " reject " + name))
-        require(not denied["verified"] and not bad.exists(), "word caller accepted a changed divisor")
-    _, _, image, build = inputs[phase if phase in inputs else next(iter(apps))]
+        require(not denied["verified"] and not bad.exists(), "caller accepted a changed adapter")
+    example = phase if phase in inputs else next(iter(apps))
+    _, _, image, build = inputs[example]
+    start, _, machine_name = mapping_layout(targets[example])
+    position = 48 if start else 276
     bad = s.work / "bad-word.arm64"
-    bad.write_bytes(image[:276] + bytes([image[276] ^ 32]) + image[277:])
+    bad.write_bytes(image[:position] + bytes([image[position] ^ 32]) + image[position + 1:])
     logs = s.work / "bad-word-check"
-    reason = "region_machine differs from "
+    reason = machine_name + "_machine differs from "
     s.run(sys.executable, "-IB", s.share / "hol/checkall.py", "--go", s.bin / "pel-check", "--py", "all",
-          "--jobs", "1", "--log", logs, "--image", build / "regionentry.holproof", "region_machine", bad, build,
+          "--jobs", "1", "--log", logs, "--image", build / (machine_name + "entry.holproof"), machine_name + "_machine", bad, build,
           reject=reason, name=phase + " reject conversion")
     require(all(reason + str(bad) in (logs / log).read_text() for log in ("go0.log", "py0.log")),
             "both interpreters must reject word conversion changes")
@@ -231,7 +248,10 @@ def release_mapped(root, system, logs):
     return dict(record, workload=data["workload"], spans=data["spans"])
 
 
-def release_regions(root, system, logs, phase, apps, mutants):
+def release_regions(root, system, logs, phase, apps, mutants, targets=None):
+    targets = targets or dict.fromkeys(apps, "region64")
+    require(targets.keys() == apps.keys(), "missing mapping targets")
+    formats = {"pel-linux-arm64-" + target + "-1" for target in targets.values()}
     data = system[phase]
     require(set(data["apps"]) == set(apps)
             and data["clients"] == {k: sha(root / f"hol/clients/{phase}.{k}") for k in ("c", "rs")},
@@ -240,38 +260,44 @@ def release_regions(root, system, logs, phase, apps, mutants):
     require(f'PEL LINUX REGIONS {len(system["linux_regions"])}' in logs, "missing Linux mapping replay")
     symbols = {"pel_" + name for name in apps}
     executables = [phase + "-c", phase + "-rust"]
-    receivers = [r for r in system["linux_regions"] if r["target"] == BASE and r["symbol"] in symbols]
+    receivers = [r for r in system["linux_regions"] if r["target"] in formats and r["symbol"] in symbols]
     require(len(receivers) == len(apps), "missing Linux word mapping")
     digest = HEAP["FW"]["digest"]
     hosts = None
     shared = {}
     prefix = None
     for name, (frame, helpers) in apps.items():
+        target = targets[name]
+        start, body, machine_name = mapping_layout(target)
+        adapter = "050180d22108c59a" if target.endswith("64") else ""
+        claims = THEOREMS if adapter else REGIONS["CLAIMS"] - {"pel_main_unique_data"}
+        if start:
+            claims = claims | SCOPE_THEOREMS
         row = data["apps"][name]
         spec, files, manifest, _, graph = APP["read_app"](root / "examples" / name)
         require(row["sources"] == {k: digest(v) for k, v in files.items()} and row["packages"] == graph
                 and row["manifest_sha256"] == manifest and row["entry"] == spec["entry"] and row["name"] == name
-                and row["target"] == spec["target"] == "region64", "different mapping program " + name)
+                and row["target"] == spec["target"] == target, "different mapping program " + name)
         approval = root / "hol/clients" / (name + ".policy")
         policy = json.loads(approval.read_bytes())
         verified = row["verification"]
         image = bytes.fromhex(row["image"])
-        require(row["verified"] and verified["verified"] and verified["target"] == policy["format"] == BASE
+        require(row["verified"] and verified["verified"] and verified["target"] == policy["format"] == "pel-linux-arm64-" + target + "-1"
                 and verified["symbol"] == "pel_" + name and verified["stack_bytes"] == policy["stack_bytes"] == frame
                 and verified["policy_sha256"] == sha(approval) == row["policy_sha256"]
                 and verified["object_sha256"] == row["objects"]["linux-arm64"] == row["object"]
                 and verified["function_sha256"] == row["machine"] == digest(image)
-                and len(image) == row["machine_bytes"] and len(image) > 284 and len(image) % 4 == 0
-                and image[276:284].hex() == row["adapter"] == "050180d22108c59a"
-                and (prefix is None or image[:276] == prefix) and digest(image[284:]) == row["code"]
+                and len(image) == row["machine_bytes"] and len(image) > body and len(image) % 4 == 0
+                and image[start + 276:body].hex() == row["adapter"] == adapter
+                and (prefix is None or image[:start + 276] == prefix) and digest(image[body:]) == row["code"]
                 and row["proof_bundle_bytes"] > 0 and verified["inference_steps"] > 0 and verified["proofs"] > 0
-                and THEOREMS | {"pel_main_unique_" + policy["output"]} == set(verified["checked_theorems"])
+                and claims | {"pel_main_unique_" + policy["output"]} == set(verified["checked_theorems"])
                 and all(len(bytes.fromhex(k)) == 32 for k in (row["object"], row["bundle"])),
                 "incomplete mapped code " + name)
-        prefix = image[:276]
+        prefix = image[:start + 276]
         proofs = row["proofs"]
         require({k for k in proofs if k.endswith("_body")} == {"main_body", *(k + "_body" for k in helpers)}
-                and {"program", "regionentry"} <= proofs.keys() and all(len(bytes.fromhex(v)) == 32 for v in proofs.values()),
+                and {"program", machine_name + "entry"} <= proofs.keys() and all(len(bytes.fromhex(v)) == 32 for v in proofs.values()),
                 "different mapped helpers " + name)
         for part in ("vocab_" + k for k in HEAP["VOCAB"]) if "blocks" in graph else ():
             require(proofs[part] == shared.setdefault(part, proofs[part]), "different allocation proof " + part)
@@ -296,7 +322,8 @@ def release_regions(root, system, logs, phase, apps, mutants):
         profiles[host] = row
     commands = [c for c in system["commands"] if c["phase"] == phase]
     denied = [(phase + " reject " + k, item[-1]) for k, item in mutants.items()]
-    denied.append((phase + " reject conversion", "region_machine differs from "))
+    example = phase if phase in apps else next(iter(apps))
+    denied.append((phase + " reject conversion", mapping_layout(targets[example])[2] + "_machine differs from "))
     denied.extend((phase + " reject " + k, "linked bytes differ") for k in apps)
     ok = [f"{phase} {verb} {k}" for k in apps for verb in ("build", "link")] + ["independent region replay"]
     require(data["elapsed_seconds"] > 0 and all(c["status"] == int("rejection" in c) for c in commands)

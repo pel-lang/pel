@@ -13,6 +13,14 @@ fn contract(name: &str) -> Option<FnDef> {
     CONTRACTS.with(|c| c.borrow().iter().find(|f| f.name == name).cloned())
 }
 
+pub fn heads(name: &str) -> Vec<String> {
+    let Some(f) = contract(name) else { return vec![] };
+    f.ensures.iter().filter_map(|e| match &e.kind {
+        ExprKind::Call(g, _) => Some(format!("spec_{g}")),
+        _ => None,
+    }).collect()
+}
+
 fn conjuncts(e: &Expr, out: &mut Vec<Expr>) {
     match &e.kind {
         ExprKind::Bin("&&", a, b) => {
@@ -38,6 +46,15 @@ fn olds(e: &Expr) -> bool {
         None
     });
     found.get()
+}
+
+thread_local! {
+    static FIXED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub fn fixed(params: &[(String, Type)]) {
+    let names = params.iter().filter(|p| matches!(p.1, Type::Slice(false, ..))).map(|p| p.0.clone()).collect();
+    FIXED.with(|f| *f.borrow_mut() = names);
 }
 
 thread_local! {
@@ -139,12 +156,31 @@ fn breaks(body: &[Stmt]) -> bool {
 }
 
 fn kept(e: &Expr, rest: &[Stmt]) -> bool {
+    if of(e).iter().any(|n| n == "read" || n == "write") {
+        return false;
+    }
     let mut moved = vec![];
     changed(rest, false, &mut moved);
     match pure(e) {
         true => of(e).iter().all(|n| moved.iter().all(|m| &m.0 != n)),
         false => lasting(e, rest),
     }
+}
+
+fn quantified(e: &Expr) -> bool {
+    let found = std::cell::Cell::new(false);
+    crate::lower::rebuild(e, &|x| {
+        if matches!(&x.kind, ExprKind::Quant(..)) {
+            found.set(true);
+        }
+        None
+    });
+    found.get()
+}
+
+fn bulk(e: &Expr, rest: &[Stmt]) -> bool {
+    let fixed = FIXED.with(|f| of(e).iter().any(|n| f.borrow().contains(n)));
+    !(quantified(e) && fixed) && kept(e, rest)
 }
 
 pub fn standing(body: &mut [Stmt], known: &[Expr]) {
@@ -174,14 +210,14 @@ pub fn standing(body: &mut [Stmt], known: &[Expr]) {
             StmtKind::Assert(e) if kept(e, rest) => facts.push(e.clone()),
             StmtKind::Let(_, x, _, Expr { kind: ExprKind::Call(g, list), .. }) | StmtKind::Assign(x, Expr { kind: ExprKind::Call(g, list), .. }) => {
                 for f in ensured(g, list, Some(x)) {
-                    if kept(&f, rest) && facts.iter().all(|k| shape(k) != shape(&f)) {
+                    if bulk(&f, rest) && facts.iter().all(|k| shape(k) != shape(&f)) {
                         facts.push(f);
                     }
                 }
             }
             StmtKind::Call(g, list) => {
                 for f in ensured(g, list, None) {
-                    if kept(&f, rest) && facts.iter().all(|k| shape(k) != shape(&f)) {
+                    if bulk(&f, rest) && facts.iter().all(|k| shape(k) != shape(&f)) {
                         facts.push(f);
                     }
                 }
@@ -193,9 +229,16 @@ pub fn standing(body: &mut [Stmt], known: &[Expr]) {
                     facts.push(same);
                 }
             }
-            StmtKind::If(_, a, b) => {
+            StmtKind::If(c, a, b) => {
                 standing(a, &facts);
                 standing(b, &facts);
+                let leaves = matches!(a.last().map(|s| &s.kind), Some(StmtKind::Return(_) | StmtKind::ReturnUnit | StmtKind::Break));
+                if leaves && b.is_empty() && !calls(c) {
+                    let no = Expr { line, kind: ExprKind::Not(Box::new(c.clone())) };
+                    if kept(&no, rest) && facts.iter().all(|f| !same(f, &no)) {
+                        facts.push(no);
+                    }
+                }
             }
             StmtKind::Match(_, arms) => arms.iter_mut().for_each(|(_, b)| standing(b, &facts)),
             _ => {}
@@ -234,6 +277,7 @@ fn args(e: &Expr, out: &mut Vec<String>) {
                     continue;
                 }
                 match &a.kind {
+                    ExprKind::Var(x) | ExprKind::Part(x, ..) if FIXED.with(|f| f.borrow().contains(x)) => {}
                     ExprKind::Var(x) | ExprKind::Part(x, ..) => out.push(x.clone()),
                     _ => args(a, out),
                 }
@@ -318,7 +362,7 @@ fn lasts(fact: &Expr, body: &[Stmt]) -> bool {
     let (mut vars, mut stores) = (vec![], vec![]);
     touched(body, &mut vars, &mut stores);
     let used = of(fact);
-    if used.iter().any(|n| hit(n, &vars)) {
+    if used.iter().any(|n| hit(n, &vars) || n == "read" || n == "write") {
         return false;
     }
     let written: Vec<&(String, Expr)> = stores.iter().filter(|(s, _)| used.contains(s)).collect();
@@ -455,5 +499,76 @@ pub fn ranges(body: &mut [Stmt], typed: &mut Vec<(String, i128)>) {
             StmtKind::Match(_, arms) => arms.iter_mut().for_each(|(_, b)| ranges(b, &mut typed.clone())),
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::syntax::{parse, with_hints, Expr, ExprKind, Item, StmtKind};
+
+    fn kept(src: &str) -> Vec<Expr> {
+        let mut items = parse(src).unwrap();
+        with_hints(&mut items, &[]).unwrap();
+        let Some(Item::Fn(f)) = items.into_iter().find(|i| matches!(i, Item::Fn(f) if f.name == "main")) else { panic!() };
+        f.body.iter().flatten().find_map(|s| match &s.kind {
+            StmtKind::While(_, invs, _, _) => Some(invs.clone()),
+            _ => None,
+        }).unwrap()
+    }
+
+    fn is_not_lt(e: &Expr, x: &str) -> bool {
+        matches!(&e.kind, ExprKind::Not(c) if matches!(&c.kind, ExprKind::Bin("<", a, _) if matches!(&a.kind, ExprKind::Var(v) if v == x)))
+    }
+
+    fn calls(e: &Expr, g: &str) -> bool {
+        let found = std::cell::Cell::new(false);
+        crate::lower::rebuild(e, &|x| {
+            if matches!(&x.kind, ExprKind::Call(n, _) if n == g) {
+                found.set(true);
+            }
+            None
+        });
+        found.get()
+    }
+
+    const HEAD: &str = "spec fn ok(s: &[u8], k: nat) -> bool { k <= s.len() }\nproof fn note(s: &[u8], k: nat) ensures k == k { }\n";
+
+    #[test]
+    fn a_condition_that_left_early_stands_in_a_later_loop() {
+        let src = format!("{HEAD}pub fn main(s: &[u8], a: usize) -> (r: usize) {{\n    if a < 3 {{ return 0; }}\n    let mut i: usize = 0;\n    while i < 4 invariant i <= 4 {{ i = i + 1; }}\n    return i;\n}}\n");
+        assert!(kept(&src).iter().any(|e| is_not_lt(e, "a")));
+    }
+
+    #[test]
+    fn a_condition_over_a_name_the_loop_assigns_does_not_stand() {
+        let src = format!("{HEAD}pub fn main(s: &[u8], a: usize) -> (r: usize) {{\n    let mut b: usize = a;\n    if b < 3 {{ return 0; }}\n    let mut i: usize = 0;\n    while i < 4 invariant i <= 4 {{ i = i + 1; b = 0; }}\n    return b;\n}}\n");
+        assert!(!kept(&src).iter().any(|e| is_not_lt(e, "b")));
+    }
+
+    #[test]
+    fn an_assert_over_a_read_only_slice_stands_past_a_call_that_takes_it() {
+        let src = format!("{HEAD}pub fn main(s: &[u8], a: usize) -> (r: usize) {{\n    assert ok(s, a);\n    note(s, 0);\n    let mut i: usize = 0;\n    while i < 4 invariant i <= 4 {{ i = i + 1; }}\n    return i;\n}}\n");
+        assert!(kept(&src).iter().any(|e| calls(e, "ok")));
+    }
+
+    #[test]
+    fn a_callee_guarantee_over_a_read_only_slice_stands_unless_it_is_quantified() {
+        let callee = "pub fn find(s: &[u8], from: usize) -> (r: usize)\n    requires from <= s.len()\n    ensures r <= s.len(), forall j in from..r: s[j] != 0\n{ return from; }\n";
+        let fns = parse(callee).unwrap().into_iter().filter_map(|i| match i {
+            Item::Fn(f) => Some(f),
+            _ => None,
+        }).collect();
+        super::know(fns);
+        let src = format!("{HEAD}pub fn main(s: &[u8], a: usize) -> (r: usize) {{\n    let x = find(s, 0);\n    note(s, 0);\n    let mut i: usize = 0;\n    while i < 4 invariant i <= 4 {{ i = i + 1; }}\n    return i;\n}}\n");
+        let invs = kept(&src);
+        super::know(vec![]);
+        assert!(invs.iter().any(|e| matches!(&e.kind, ExprKind::Bin("<=", a, _) if matches!(&a.kind, ExprKind::Var(v) if v == "x"))));
+        assert!(!invs.iter().any(super::quantified));
+    }
+
+    #[test]
+    fn an_assert_over_a_mutable_slice_does_not_stand_past_a_call_that_takes_it() {
+        let src = format!("{HEAD}pub fn main(s: &mut [u8], a: usize) -> (r: usize) {{\n    assert ok(s, a);\n    note(s, 0);\n    let mut i: usize = 0;\n    while i < 4 invariant i <= 4 {{ i = i + 1; }}\n    return i;\n}}\n");
+        assert!(!kept(&src).iter().any(|e| calls(e, "ok")));
     }
 }

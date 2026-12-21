@@ -941,7 +941,7 @@ fn contains(t: &Term, x: &Term) -> bool {
     }
 }
 
-fn put_reads(t: &Term, out: &mut Vec<Term>) {
+pub(super) fn put_reads(t: &Term, out: &mut Vec<Term>) {
     if let Kind::App(f, x) = t.kind() {
         if let Kind::App(h, s) = f.kind() {
             if is_const(h, "sq_at") && crate::arith::dest_numeral(x).is_some() && is_const(&strip_app(s).0, "sq_put") {
@@ -1550,7 +1550,12 @@ impl Context {
                 return Ok(step);
             }
             depth.with(|d| d.set(d.get() + 1));
-            let rest = self.script(g, &Term::eq(mid, want)?, "assumption | arith | { simp [sq_at_put_if, sq_len_put]; { assumption | arith | { ifs >> { assumption | arith | simp [] } } | casearith | { hfrw; arith } | hfrw } } | hfrw | frames");
+            let sp = drv().sp.trim_end().trim_end_matches(',').trim().to_string();
+            let opened = match sp.is_empty() {
+                true => String::new(),
+                false => format!(" | {{ unfold [{sp}]; ifs >> {{ assumption | arith | {{ apply al_mod_lt; arith }} | {{ simp []; {{ assumption | arith }} }} }} }}"),
+            };
+            let rest = self.script(g, &Term::eq(mid, want)?, &format!("assumption | arith | {{ simp [sq_at_put_if, sq_len_put]; {{ assumption | arith | {{ ifs >> {{ assumption | arith | simp [] }} }} | casearith | {{ hfrw; arith }} | hfrw }} }} | hfrw | frames{opened}"));
             depth.with(|d| d.set(d.get() - 1));
             let Ok(rest) = rest else { continue };
             return Thm::trans(&step, &rest);
@@ -1726,7 +1731,11 @@ impl Context {
         let all = if first {
             format!("{{ intro; conjs >> {{ {quick} | insts | frames }} }}")
         } else {
-            format!("{{ intro; conjs >> {{ {quick} | insts | frames | {{ cross [{sp}]; once {{ wordsr [] }}; close }}{auto} }} }}")
+            let opened = match sp.is_empty() {
+                true => String::new(),
+                false => format!(" | {{ unfold [{sp}]; ifs >> {{ assumption | arith | {{ apply al_mod_lt; arith }} }} }}"),
+            };
+            format!("{{ intro; conjs >> {{ {quick} | insts | frames | {{ cross [{sp}]; once {{ wordsr [] }}; close }} | {{ simp [{up}]; ifcase >> {{ {quick} | insts | frames{opened} }} }}{auto} }} }}")
         };
         let open = match sp.is_empty() {
             true => String::new(),
@@ -1754,8 +1763,28 @@ impl Context {
     }
 
     pub(super) fn slice_reads(&self, g: &Goal) -> Res<Thm> {
-        if !has_const(&g.concl, "sq_at") || !has_const(&g.concl, "DIFF") ||
-            !g.asms.iter().rev().any(|(_, h)| has_const(h, "sq_sub")) {
+        if !has_const(&g.concl, "sq_at") {
+            return Err("slice_reads: no element observation".into());
+        }
+        let inputs: Vec<_> = g.asms.iter().rev()
+            .filter(|(_, h)| dest_unary("!", h).is_some() && has_const(h, "sq_at") && has_const(h, "sq_sub"))
+            .map(|(_, h)| h).collect();
+        if !inputs.is_empty() {
+            let rules: Vec<_> = g.asms.iter().filter_map(|(label, fact)| {
+                let (a, b) = fact.dest_eq()?;
+                if has_sub(&g.concl, b) && !has_sub(&g.concl, a) && !has_sub(b, a)
+                    && crate::arith::dest_numeral(b).is_none() && inputs.iter().any(|h| has_sub(h, a)) {
+                    Some(&**label)
+                } else { None }
+            }).take(8).collect();
+            if !rules.is_empty() {
+                let path = format!("simp_all [{}, sq_at_sub, sq_len_sub, arith_add_0l, diff_cancel, diff_cancel2]; {{ assumption | {{ intro; brief {{ auto }} }} }}", rules.join(", "));
+                if let Ok(proof) = self.script(g, &g.concl, &path) {
+                    return Ok(proof);
+                }
+            }
+        }
+        if !has_const(&g.concl, "DIFF") || !g.asms.iter().rev().any(|(_, h)| has_const(h, "sq_sub")) {
             return Err("slice_reads: no indexed subview".into());
         }
         let rule = r#"intro; have origin "!j. DIFF j 0 = j" { intro; apply arith_diff; arith }; simp_all [sq_at_sub, sq_len_sub, arith_add_0l, origin, diff_cancel, diff_cancel2]; brief { auto }"#;
@@ -2058,6 +2087,11 @@ impl Context {
             proof += &format!(" | {{ conjs >> {{ {middle} }} }} | {{ {middle} }}");
         }
         proof += &format!(" | {{ conjs >> {{ {last} }} }} | {{ {last} }}");
+        let named: Vec<String> = d.lemmas.iter().map(|l| l.trim_end_matches('~')).filter(|l| !l.starts_with('=')).map(|l| format!("lemma_{l}")).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        if !named.is_empty() {
+            let named = named.join(", ");
+            proof += &format!(" | {{ intro; conjs >> {{ akin [{named}] | {{ intro; akin [{named}] }} }} }}");
+        }
         let optional = staged && !assume && d.lemmas.iter().all(|l| l.ends_with('~'));
         let mut sub = g.clone();
         let mut made: Vec<Thm> = vec![];
@@ -2160,7 +2194,22 @@ impl Context {
                 made.push(th.clone());
             }
             let Some(last) = conjuncts(&th)?.pop() else { continue };
-            let Some((pre, _)) = dest_binary("==>", last.concl()) else {
+            let given: Vec<Term> = conjuncts(&th)?.iter().map(|c| c.concl().clone()).filter(|c| !c.dest_eq().is_some_and(|(a, b)| a == b)).collect();
+            let asked = |pre: &Term| {
+                let mut parts = Vec::new();
+                let mut todo = vec![pre.clone()];
+                while let Some(x) = todo.pop() {
+                    match dest_binary("/\\", &x) {
+                        Some((l, r)) => {
+                            todo.push(r.clone());
+                            todo.push(l.clone());
+                        }
+                        None => parts.push(x),
+                    }
+                }
+                parts
+            };
+            let Some((pre, _)) = dest_binary("==>", last.concl()).filter(|(pre, _)| given.len() == 1 || given[..given.len() - 1] == asked(pre)[..]) else {
                 let parts = conjuncts(&th)?;
                 if parts.len() > 1 && parts[0].concl().dest_eq().is_some_and(|(a, b)| a == b) {
                     for (i, c) in parts.into_iter().enumerate() {
@@ -3286,7 +3335,12 @@ impl Context {
                     false if !joined && open_quant("!", c).is_some() && has_const(c, "sq_put") => {
                         let quick = "assumption | arith | simp [] | frames | insts";
                         let prepare = format!("simp [{UPD}, sq_at_put_if, sq_len_put]; intro; diffs");
-                        &format!("{{ {{ {prepare}; {{ {quick} | {{ ifs >> {{ {quick} }} }} | {{ words []; insts }} }} }} | {lalts} }}")
+                        let sp = d.sp.trim_end().trim_end_matches(',').trim();
+                        let opened = match sp.is_empty() {
+                            true => String::new(),
+                            false => format!(" | {{ unfold [{sp}]; ifs >> {{ assumption | arith | {{ apply al_mod_lt; arith }} }} }}"),
+                        };
+                        &format!("{{ {{ {prepare}; {{ {quick} | {{ ifs >> {{ {quick} }} }} | {{ words []; insts }} | {{ ifcase >> {{ {quick}{opened} }} }} }} }} | {lalts} }}")
                     }
                     false if !joined && !dj.is_empty() => scripts.returning.get_or_init(|| {
                         let up = format!("{UPD}, sq_at_put_if, sq_len_put, {}_ensures_def", d.name);
@@ -3586,6 +3640,22 @@ impl Context {
         Err("clash: the facts do not contradict".into())
     }
 
+    fn resolve_put_read(&self, g: &Goal, eq: &Thm) -> Option<Thm> {
+        let (_, value) = eq.concl().dest_eq()?;
+        let (head, args) = strip_app(value);
+        if !is_const(&head, "COND") || args.len() != 3 {
+            return None;
+        }
+        let (index, len) = dest_binary("<", &args[0])?;
+        crate::arith::dest_numeral(&index)?;
+        dest_unary("sq_len", &len)?;
+        let reduced = self.ifs_conv(g, value, &|c| c == &args[0]).ok()?;
+        if rhs(&reduced).ok()? == *value {
+            return None;
+        }
+        Thm::trans(eq, &reduced).ok()
+    }
+
     pub(super) fn regs(&self, g: &Goal, k: Next) -> Res<Thm> {
         fn heads(t: &Term, out: &mut Vec<Term>) {
             if let Kind::App(f, x) = t.kind() {
@@ -3612,7 +3682,11 @@ impl Context {
                 0 => put_reads(&now, &mut found),
                 _ => heads(&now, &mut found),
             }
-            let eqs: Vec<Thm> = found.iter().filter_map(|t| self.sx_simp(g, &defs, t).ok()).filter(|e| e.concl().dest_eq().is_some_and(|(l, r)| l != r)).collect();
+            let eqs: Vec<Thm> = found.iter().filter_map(|t| {
+                let eq = self.sx_simp(g, &defs, t).ok()?;
+                let eq = if pass == 0 { self.resolve_put_read(g, &eq).unwrap_or(eq) } else { eq };
+                eq.concl().dest_eq().is_some_and(|(l, r)| l != r).then_some(eq)
+            }).collect();
             if eqs.is_empty() {
                 continue;
             }
@@ -3653,7 +3727,7 @@ impl Context {
         let branches = format!("{{ openhead; simp [{}]; {{ {finish} | {{ ifs >> {{ {finish} | simp }} }} }} }}", guards.join(", "));
         let plain = match spt.is_empty() || !self.thms.contains_key("cs_low") {
             true => plain.to_string(),
-            false => plain.replacen("assumption | ", &format!("assumption | resolve_guard | absurd | {{ bytes8; unfold [{spt}]; simp [sq_at_put_if, sq_len_put]; ifs >> arith }} | near | alike_num | {{ hfrw; alike_num }} | {branches} | {snoc}{{ apply al_all; {{ assumption | near | hfrw | {{ hfrw; assumption }} }} }} | {{ apply al_snoc >> {{ assumption | arith | near | near [{spt}] | hfrw | {{ hfrw; assumption }} | alike_num | alike_num [{spt}] | {{ unfold [{spt}]; alike_num }}{xtra} }} }} | {{ norms; apply al_snoc >> {{ assumption | arith | near | near [{spt}] | hfrw | {{ hfrw; assumption }} | alike_num | alike_num [{spt}] | {{ unfold [{spt}]; alike_num }}{xtra} }} }} | {{ openhead; {{ assumption | alike_num | hfrw | {{ hfrw; assumption }} | {{ hfrw; alike_num }} | {{ cells; {{ alike_num | {{ hfrw; alike_num }} }} }} | {{ hfrw; simp [] }} }} }} | {{ apply al_of_eq >> {{ assumption | arith | {{ cells; hfrw; alike_num [{spt}] }} | {{ hfrw; alike_num [{spt}] }} | {{ cells; alike_num [{spt}] }} | near [{spt}] }} }} | {{ cells; {{ near [{spt}] | alike_num [{spt}] | {{ apply al_of_eq >> {{ arith | assumption | near [{spt}] | alike_num [{spt}] | {{ hfrw; alike_num [{spt}] }} }} }} }} }} | {{ focus [h]; unfold [{spt}]; rewrite [sq_put_fold]; simp [sq_at_put_if, sq_len_put]; {{ {{ ifs; simp [] }} | {{ simp [] }} }} }} | {{ intro; bound }} | "), 1),
+            false => plain.replacen("assumption | ", &format!("assumption | resolve_guard | absurd | {{ bytes8; unfold [{spt}]; simp [sq_at_put_if, sq_len_put]; ifs >> arith }} | {{ unfold [{spt}]; ifs >> {{ arith | {{ apply al_mod_lt; arith }} }} }} | near | alike_num | {{ hfrw; alike_num }} | {branches} | {snoc}{{ apply al_all; {{ assumption | near | hfrw | {{ hfrw; assumption }} }} }} | {{ apply al_snoc >> {{ assumption | arith | near | near [{spt}] | hfrw | {{ hfrw; assumption }} | alike_num | alike_num [{spt}] | {{ unfold [{spt}]; alike_num }}{xtra} }} }} | {{ norms; apply al_snoc >> {{ assumption | arith | near | near [{spt}] | hfrw | {{ hfrw; assumption }} | alike_num | alike_num [{spt}] | {{ unfold [{spt}]; alike_num }}{xtra} }} }} | {{ openhead; {{ assumption | alike_num | hfrw | {{ hfrw; assumption }} | {{ hfrw; alike_num }} | {{ cells; {{ alike_num | {{ hfrw; alike_num }} }} }} | {{ hfrw; simp [] }} }} }} | {{ apply al_of_eq >> {{ assumption | arith | {{ cells; hfrw; alike_num [{spt}] }} | {{ hfrw; alike_num [{spt}] }} | {{ cells; alike_num [{spt}] }} | near [{spt}] }} }} | {{ cells; {{ near [{spt}] | alike_num [{spt}] | {{ apply al_of_eq >> {{ arith | assumption | near [{spt}] | alike_num [{spt}] | {{ hfrw; alike_num [{spt}] }} }} }} }} }} | {{ focus [h]; unfold [{spt}]; rewrite [sq_put_fold]; simp [sq_at_put_if, sq_len_put]; {{ {{ ifs; simp [] }} | {{ simp [] }} }} }} | {{ intro; bound }} | "), 1),
         };
         match spt.is_empty() {
             true => plain.to_string(),

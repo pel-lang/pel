@@ -1,0 +1,8 @@
+pub fn words(s: &'a [u64], i: usize) -> (part: &'a [u64])
+    ensures
+        i <= s.len() ==> part.offset() == i && part.len() == s.len() - i,
+        i > s.len() ==> part.offset() == s.len() && part.len() == 0
+{
+    if i <= s.len() { return &s[i..s.len()]; }
+    return &s[s.len()..s.len()];
+}

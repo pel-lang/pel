@@ -1,0 +1,22 @@
+pub fn stderr_write_all(buf: &[u8]) -> (r: usize)
+    requires buf.len() <= 1048576
+    ensures r <= 1,
+        stderr.len() <= buf.len(),
+        (r == 0) == (stderr.len() == buf.len()),
+        forall j in 0..stderr.len(): stderr[j] == buf[j]
+    writes stderr
+{
+    let mut off: usize = 0;
+    while off < buf.len()
+        invariant off <= buf.len(), stderr.len() == off,
+            forall j in 0..stderr.len(): stderr[j] == buf[j]
+        decreases buf.len() - off
+    {
+        let m = stderr().write(&buf[off..buf.len()]);
+        if m == 0 || m > buf.len() - off {
+            return 1;
+        }
+        off = off + m;
+    }
+    return 0;
+}

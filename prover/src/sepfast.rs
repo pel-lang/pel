@@ -125,6 +125,173 @@ impl Context {
         Thm::eq_mp(&sym(&total)?, &k(&g.to(&now))?)
     }
 
+    pub(super) fn values(&self, g: &Goal, k: Next) -> Res<Thm> {
+        let small = |t: &Term| crate::arith::dest_numeral(t).filter(|n| (1..=256).contains(n));
+        let mut tried = 0;
+        let mut last = "values: no term of the goal has a bound of at most 256".to_string();
+        for (_, t) in g.asms.iter().rev() {
+            let Some((v, top)) = dest_binary("<", t) else { continue };
+            if crate::arith::dest_numeral(&v).is_some() || !within(&v, &g.concl) {
+                continue;
+            }
+            let mut bound = small(&top).map(|n| (n, None));
+            if bound.is_none() {
+                for (_, u) in &g.asms {
+                    let n = match (dest_binary("<=", u), dest_binary("<", u)) {
+                        (Some((x, n)), _) if x == top => small(&n),
+                        (_, Some((x, n))) if x == top => small(&n).map(|n| n - 1).filter(|n| *n >= 1),
+                        _ => None,
+                    };
+                    if let Some(n) = n {
+                        bound = Some((n, Some(u.clone())));
+                        break;
+                    }
+                }
+            }
+            let Some((n, by)) = bound else { continue };
+            if tried == 3 {
+                break;
+            }
+            tried += 1;
+            let got = match by {
+                None => self.values_in(g, &v, 0, n, k),
+                Some(u) => {
+                    let limit = binary("<", &v, &crate::arith::mk_numeral(n)?)?;
+                    let mut few = g.clone();
+                    few.asms.retain(|(_, x)| x == t || x == &u);
+                    let th = self.script(&few, &limit, "arith")?;
+                    let mut with = g.clone();
+                    with.asms.push((with.new_name(), limit));
+                    self.values_in(&with, &v, 0, n, k).and_then(|done| prove_hyp(&th, &done))
+                }
+            };
+            match got {
+                Ok(th) => return Ok(th),
+                Err(e) if e.contains("out of time") => return Err(e),
+                Err(e) => last = format!("values: {}", e.lines().next().unwrap_or("")),
+            }
+        }
+        Err(last)
+    }
+
+    pub(super) fn tabled(&self, g: &Goal, depth: usize, k: Next) -> Res<Thm> {
+        if is_const(&g.concl, "T") {
+            return truth();
+        }
+        if let Ok(th) = self.values(g, &mut |_| Err("tabled: a value is left".into())) {
+            return Ok(th);
+        }
+        let mut cs = vec![];
+        conds(&g.concl, &mut cs);
+        if cs.is_empty() || depth == 0 {
+            return k(g);
+        }
+        let first = cs[0].clone();
+        let bounded = dest_binary("<", &first).is_some_and(|(_, n)| crate::arith::dest_numeral(&n).is_some_and(|n| (1..=256).contains(&n)));
+        if bounded && !g.asms.iter().any(|(_, x)| x == &first) {
+            if let Ok(th) = self.script(g, &first, "{ arith | { diffs; arith } }") {
+                let conv = Simp::based(&[th.clone()], &self.base_rules()?)?.conv(&g.concl)?;
+                let now = rhs(&conv)?;
+                let mut with = g.to(&now);
+                with.asms.push((with.new_name(), first));
+                let got = match is_const(&now, "T") {
+                    true => truth()?,
+                    false => prove_hyp(&th, &self.tabled(&with, depth, k)?)?,
+                };
+                return Thm::eq_mp(&sym(&conv)?, &got);
+            }
+        }
+        let decided = self.ifs_conv(g, &g.concl, &|c| c == &first)?;
+        let now = rhs(&decided)?;
+        if now != g.concl {
+            if is_const(&now, "T") {
+                return Thm::eq_mp(&sym(&decided)?, &truth()?);
+            }
+            return Thm::eq_mp(&sym(&decided)?, &self.tabled(&g.to(&now), depth, k)?);
+        }
+        self.ifcase(g, &mut |sub| self.tabled(sub, depth - 1, k))
+    }
+
+    fn values_in(&self, g: &Goal, v: &Term, lo: u128, hi: u128, k: Next) -> Res<Thm> {
+        if hi - lo == 1 {
+            let eq = Term::eq(v, &crate::arith::mk_numeral(lo)?)?;
+            let th = self.script(g, &eq, "arith")?;
+            let conv = Simp::based(&[th.clone()], &self.base_rules()?)?.conv(&g.concl)?;
+            let now = rhs(&conv)?;
+            if is_const(&now, "T") {
+                return Thm::eq_mp(&sym(&conv)?, &truth()?);
+            }
+            let mut sub = g.to(&now);
+            sub.asms.push((sub.new_name(), eq));
+            let got = prove_hyp(&th, &k(&sub)?)?;
+            return Thm::eq_mp(&sym(&conv)?, &got);
+        }
+        let mid = lo + (hi - lo) / 2;
+        let c = binary("<", v, &crate::arith::mk_numeral(mid)?)?;
+        let neg = unary("~", &c)?;
+        let mut below = g.clone();
+        below.asms.push((below.new_name(), c.clone()));
+        let left = self.values_in(&below, v, lo, mid, k)?;
+        let mut above = g.clone();
+        above.asms.push((above.new_name(), neg));
+        let right = self.values_in(&above, v, mid, hi, k)?;
+        disj_cases(&em(&c)?, &left, &right)
+    }
+
+    pub(super) fn ifcases(&self, g: &Goal, depth: usize, k: Next) -> Res<Thm> {
+        let mut cs = vec![];
+        conds(&g.concl, &mut cs);
+        if cs.is_empty() || depth == 0 {
+            return k(g);
+        }
+        self.ifcase(g, &mut |sub| self.ifcases(sub, depth - 1, k))
+    }
+
+    pub(super) fn ifcase(&self, g: &Goal, k: Next) -> Res<Thm> {
+        let mut cs = vec![];
+        conds(&g.concl, &mut cs);
+        let c = cs.into_iter().next().ok_or("ifcase: no condition")?;
+        let neg = unary("~", &c)?;
+        let mut side = |cond: &Term| -> Res<Thm> {
+            let whole = Thm::assume(cond)?;
+            let mut have = std::collections::HashMap::new();
+            all_parts(whole.clone(), &mut have);
+            let mut facts: Vec<Thm> = have.into_values().collect();
+            if let Ok(plain) = Simp::based(&[], &self.base_rules()?).and_then(|s| s.conv(cond)).and_then(|eq| Thm::eq_mp(&eq, &whole)) {
+                if plain.concl() != cond && !is_const(plain.concl(), "T") {
+                    facts.push(plain);
+                }
+            }
+            if let Some((x, y)) = dest_unary("~", cond).and_then(|inner| dest_binary("/\\", &inner)) {
+                let mut with = g.clone();
+                with.asms.push((with.new_name(), cond.clone()));
+                for (no, yes) in [(&x, &y), (&y, &x)] {
+                    let text = format!("intro; have ic1 \"{}\" {{ assumption | arith | {{ diffs; arith }} }}; have ic2 \"{}\" {{ split >> assumption }}; absurd", show(yes), show(cond).trim_start_matches('~'));
+                    if let Ok(th) = self.script(&with, &unary("~", no)?, &text) {
+                        facts.push(th);
+                        break;
+                    }
+                }
+            }
+            let mut rules = facts.clone();
+            rules.push(whole);
+            let eq = Simp::based(&rules, &self.base_rules()?)?.conv(&g.concl)?;
+            let now = rhs(&eq)?;
+            let mut sub = g.to(&now);
+            for th in &facts {
+                sub.asms.push((sub.new_name(), th.concl().clone()));
+            }
+            let mut got = Thm::eq_mp(&sym(&eq)?, &k(&sub)?)?;
+            for th in facts.iter().rev() {
+                got = prove_hyp(th, &got)?;
+            }
+            Ok(got)
+        };
+        let left = side(&c)?;
+        let right = side(&neg)?;
+        disj_cases(&em(&c)?, &left, &right)
+    }
+
     fn disj_guard(&self, g: &Goal, c: &Term) -> Option<Thm> {
         let (a, b) = dest_binary("\\/", c)?;
         let rule = spec(&b, &spec(&a, self.thms.get("nnf_not_or")?).ok()?).ok()?;
@@ -174,6 +341,17 @@ impl Context {
             now = next;
         }
         Ok(total)
+    }
+}
+
+fn within(part: &Term, whole: &Term) -> bool {
+    if part == whole {
+        return true;
+    }
+    match whole.kind() {
+        Kind::App(f, a) => within(part, f) || within(part, a),
+        Kind::Abs(_, b) => within(part, b),
+        _ => false,
     }
 }
 

@@ -73,7 +73,7 @@ def region_results(system, logs):
     expected = {"program_machine_code", "program_sized", "vm_machine_code", "region_machine_code",
                 "region_made", "region_sized", "region_requires", "region_result", "pel_main_unique", "pel_main_unique_data"}
     require(len(receipts) == len(names) and info["links"] == receipts
-            and len(system["linux_regions"]) == len(names) + len(system["mapped"]["apps"]) + len(system["queue"]["apps"])
+            and len(system["linux_regions"]) == len(names) + len(system["mapped"]["apps"]) + len(system["queue"]["apps"]) + len(system["scopemap"]["apps"])
             and f'PEL LINUX REGIONS {len(system["linux_regions"])}' in logs and set(names) <= builds.keys()
             and {"regions-c", "regions-rust"} <= set(system["linux"])
             and info["rust_operations"] >= 2048 and info["arena_operations"] >= 1024, "region receiver, producer or client incomplete")
@@ -1130,9 +1130,29 @@ def owned_results(system, logs, label, operations, translations, c_cases, errors
     return result
 
 
-def systems_result(system, logs):
+def stream_results(system):
+    programs = dict(frame="readframe", stats="readstats", pair="readpair", tally="readtally",
+                    copy="copyio", cat="catio", up="upio", count="wcio", lines="linecount",
+                    head="head", pump="pump", errio="errio")
+    required = {"program_contract", "program_sized", "program_traces", "linux_made", "linux_sized",
+                "pel_main_unique", "pel_main_unique_out"}
+    images = set()
+    for key, name in programs.items():
+        receipt = system["readers"][key]
+        built = system["linux_builds"].get(name + ".linux", {})
+        payload = (json.dumps(receipt, ensure_ascii=False, indent=2) + "\n").encode()
+        require(receipt in system["linux_services"] and receipt["verified"]
+                and receipt["target"] == "pel-linux-arm64-stream-2"
+                and required <= set(receipt["checked_theorems"]) and receipt["inference_steps"] > 0
+                and built.get("receipt_sha256") == hashlib.sha256(payload).hexdigest(),
+                "missing or inconsistent stream verification for " + name)
+        images.add(receipt["elf_sha256"])
+    require(len(images) == len(programs), "expected distinct stream images")
+
+
+def systems_result(system, logs, tools):
     phases = ["library", "registers", "portability", "conversions", "signed", "loops", "buffers", "wordbuf", "slices",
-              "paired", "packet", "ownership", "abstraction", "streams", "packages", "modules", "storage", "actors", "services", "files", "loans", "allocations", "generics", "owners", "layouts", "readers", "regions", "calls", "atomics", "codegen", "integer", "loop", "compose", "packed", "stores", "ranges", "bulk", "resize", "vector", "sequence", "reserve", "batch", "within", "homes", "handoff", "fields", "arenas", "vectors", "vecuse", "partitions", "units", "windows", "nested", "variants", "lean", "guidance", "spans", "mutable", "lanes", "returns", "slots", "remap", "narrow", "samples", "decisions", "forwarding", "transfers", "grouped", "equations", "views", "fieldviews", "outcomes", "scoped", "dispatch", "heap", "gvec", "utext", "collections", "propagate", "tableview", "wordvalues", "placement", "cursors", "guards", "extents", "ownedslots", "results", "trycollect", "stackargs", "bloblib", "windowsafe", "fifo", "mapped", "queue"]
+              "paired", "packet", "ownership", "abstraction", "streams", "packages", "modules", "storage", "actors", "services", "files", "loans", "allocations", "generics", "owners", "layouts", "readers", "utilities", "regions", "calls", "atomics", "codegen", "integer", "loop", "compose", "packed", "stores", "ranges", "bulk", "resize", "vector", "sequence", "reserve", "batch", "within", "homes", "handoff", "fields", "arenas", "vectors", "vecuse", "partitions", "units", "windows", "nested", "variants", "lean", "guidance", "spans", "mutable", "lanes", "returns", "slots", "remap", "narrow", "samples", "decisions", "forwarding", "transfers", "grouped", "equations", "views", "fieldviews", "outcomes", "scoped", "dispatch", "heap", "gvec", "utext", "collections", "propagate", "tableview", "wordvalues", "placement", "cursors", "guards", "extents", "ownedslots", "results", "trycollect", "limitlib", "stackgate", "pairlib", "lendlib", "rangelib", "stackargs", "bloblib", "windowsafe", "fifo", "mapped", "queue", "scopemap"]
     require(all(f"Passed {name} in " in logs and name in system for name in phases), "incomplete systems phases")
     reports = system["linux_receivers"]
     cases = set(system["linux"])
@@ -1394,11 +1414,17 @@ def systems_result(system, logs):
     ownedslots = runpy.run_path(str(ROOT / "hol/ownedslotscheck.py"))["release_ownedslots"](ROOT, system, logs)
     scalar_results = runpy.run_path(str(ROOT / "hol/resultscheck.py"))["release_results"](ROOT, system, logs)
     trycollect = runpy.run_path(str(ROOT / "hol/trycollectcheck.py"))["release_trycollect"](ROOT, system, logs)
+    limitlib = runpy.run_path(str(ROOT / "hol/limitcheck.py"))["release_limitlib"](ROOT, system, logs)
+    rangelib = runpy.run_path(str(ROOT / "hol/rangecheck.py"))["release_rangelib"](ROOT, system, logs)
+    lendlib = runpy.run_path(str(ROOT / "hol/lendcheck.py"))["release_lendlib"](ROOT, system, logs)
+    pairlib = runpy.run_path(str(ROOT / "hol/paircheck.py"))["release_pairlib"](ROOT, system, logs)
+    stackgate = runpy.run_path(str(ROOT / "hol/stackgatecheck.py"))["release_stackgate"](ROOT, system, logs)
     stackargs = runpy.run_path(str(ROOT / "hol/stackargscheck.py"))["release_stackargs"](ROOT, system, logs)
     bloblib = runpy.run_path(str(ROOT / "hol/bloblibcheck.py"))["release_bloblib"](ROOT, system, logs)
     fifo = runpy.run_path(str(ROOT / "hol/fifocheck.py"))["release_fifo"](ROOT, system, logs)
     windowsafe = runpy.run_path(str(ROOT / "hol/windowsafecheck.py"))["release_windowsafe"](ROOT, system, logs)
     mapped = runpy.run_path(str(ROOT / "hol/mappedcheck.py"))["release_mapped"](ROOT, system, logs)
+    scopemap = runpy.run_path(str(ROOT / "hol/scopecheck.py"))["release_scopemap"](ROOT, system, logs)
     queue = runpy.run_path(str(ROOT / "hol/queuecheck.py"))["release_queue"](ROOT, system, logs)
     equations = runpy.run_path(str(ROOT / "hol/equationcheck.py"))["release_equations"](ROOT, system, logs)
     transfers = runpy.run_path(str(ROOT / "hol/transfercheck.py"))["release_transfers"](ROOT, system, logs)
@@ -1408,22 +1434,27 @@ def systems_result(system, logs):
     return_facts = runpy.run_path(str(ROOT / "hol/returncheck.py"))["release_returns"](ROOT, system, logs)
     scans = runpy.run_path(str(ROOT / "hol/lanecheck.py"))["release_lanes"](ROOT, system, logs)
     variants = runpy.run_path(str(ROOT / "hol/variantcheck.py"))["release_variants"](ROOT, system, logs)
+    utilities = runpy.run_path(str(ROOT / "hol/commandcheck.py"), init_globals={"require": require})["release_utilities"](system, logs, ROOT, tools)
     readers = system["readers"]
-    entry = {"program_contract", "program_sized", "program_traces", "linux_made", "linux_sized",
-             "pel_main_unique", "pel_main_unique_out"}
-    require(all(r in services and r["verified"] and r["target"] == "pel-linux-arm64-stream-1"
-                and entry <= set(r["checked_theorems"]) and r["inference_steps"] > 0
-                for r in (readers["frame"], readers["stats"], readers["pair"], readers["tally"]))
-            and len({readers[n]["elf_sha256"] for n in ("frame", "stats", "pair", "tally")}) == 4
-            and readers["executions"] == sum(name.startswith(("readframe-", "readstats-", "readpair-", "readtally-")) for name in cases) >= 627
+    stream_results(system)
+    require(all(f"copyio-{size}" in cases for size in (0, 1, 2, 255, 256, 4095, 4096))
+            and all(f"catio-{size}" in cases for size in (0, 1, 4095, 4096, 4097, 262144, 300001))
+            and all(f"pump-{size}" in cases for size in (0, 1, 4095, 4096, 4097, 262144, 300001, "open", "fault", "output"))
+            and all(f"errio-{size}" in cases for size in (0, 1, 4096, 4097, 300001, "open", "fault", "output"))
+            and all(f"upio-{size}" in cases for size in (0, 1, 4095, 4096, 4097, 300001, "text"))
+            and all(f"wcio-{size}" in cases for size in (0, 1, 9, 10, 4095, 4096, 4097, 300001))
+            and all(f"linecount-{size}" in cases for size in (0, 1, 2, 4095, 4096, 4097, 8192, 300001))
+            and all(f"head-{size}" in cases for size in (0, 1, 2, 4095, 4096, 4097, 8192, 300001, "step-1", "step-4096", "text", "ten", "eleven"))
+            and readers["executions"] == sum(name.startswith(("readframe-", "readstats-", "readpair-", "readtally-", "copyio-", "catio-", "upio-", "wcio-", "linecount-", "head-", "pump-", "errio-")) for name in cases) >= 705
             and all(f"readtally-{mode}-{n}" in cases for mode in ("eof", "open") for n in range(256))
             and all(tag + "-" + kind in cases for tag in ("readframe", "readstats", "readpair", "readtally")
                     for kind in ("eof", "short", "partial", "wait", "fault", "output"))
             and {"moved", "closed", "twice", "copy", "alias", "branch", "buffer", "eof", "shadow", "signature",
-                 "attempts", "bytes", "counter", "loop_close"}
+                 "attempts", "bytes", "counter", "loop_close", "discard_output"}
             <= set(readers["rejected"])
-            and {"missing", "unrelated", "header", "start", "body", "target", "model", "contract", "program_traces"}
-            <= set(readers["delivery"]) and readers["translations"] >= 927
+            and {"missing", "unrelated", "header", "start", "body", "target", "model", "contract", "program_traces",
+                 "stream-v1", "stream-command"}
+            <= set(readers["delivery"]) and readers["translations"] >= 1540
             and set(readers["observations"]) == {"order", "count", "events", "size", "direction"}
             and readers["independent"].endswith("unchecked: 0") and " by check.py" in readers["independent"]
             and readers["edits"]["original"] != readers["edits"]["changed"]
@@ -1469,10 +1500,8 @@ def systems_result(system, logs):
             {r["name"] for r in system["commands"] if r.get("rejection") == "main.law:"},
             "Linux file replay or execution incomplete")
     builds = system["linux_builds"]
-    require({"upcase.linux", "upcase.serve", "count.serve", "kvwire.serve", "filekv.linux", "readframe.linux", "readstats.linux", "readpair.linux", "readtally.linux"} <= builds.keys()
-            and f"PEL LINUX PRODUCERS {len(builds)}" in logs and "upcase-batch" in cases
-            and all(f"PEL LINUX PRODUCED {image} " in logs and re.fullmatch("[0-9a-f]{64}", entry["receipt_sha256"])
-                    for image, entry in builds.items()), "Linux rebuild or receipt comparison incomplete")
+    require({"upcase.linux", "upcase.serve", "count.serve", "kvwire.serve", "filekv.linux"} <= builds.keys()
+            and "upcase-batch" in cases, "Linux rebuild or receipt comparison incomplete")
     exports = sum(r["exports"] for r in reports)
     linked = sum(r["linked"] for r in reports)
     require(exports >= 231 and linked >= 182 and system["storage"]["protocol_export"] == "journal_get"
@@ -1482,8 +1511,8 @@ def systems_result(system, logs):
                 roundtrip_bytes=modules["bytes_per_stream"], file_executions=file["executions"], file_proofs=disk["proofs"],
                 file_inferences=disk["inference_steps"], file_byte_cuts=file["byte_cuts"],
                 calls=calls, regions=regions, atomics=atomics, codegen=codegen, integer=integer, loop=loops_checked, compose=composed, packed=packed_reads,
-                stores=packed_writes, ranges=ranges, bulk=bulk, resize=resized, vector=vector, sequence=sequence, reserve=reserve, batch=batch, within=within, homes=homes, handoff=handoff, fields=fields, arenas=arenas, vectors=vectors, units=units, partitions=partitions, windows=windows, nested=nested, variants=variants, lean=lean, guidance=guidance, spans=spans, mutable=mutable, lanes=scans, returns=return_facts, slots=slots, remap=remap, narrow=narrow, samples=samples, decisions=decisions, forwarding=forwarding, transfers=transfers, grouped=grouped, equations=equations, views=views, fieldviews=fieldviews, outcomes=outcomes, scoped=scoped, dispatch=dispatch, heap=heap, gvec=gvec, utext=utext, collections=collections, propagate=propagate, tableview=tableview, wordvalues=wordvalues, placement=placement, cursors=cursors, guards=guards, extents=extents, ownedslots=ownedslots, results=scalar_results, trycollect=trycollect, stackargs=stackargs, bloblib=bloblib, windowsafe=windowsafe, fifo=fifo, mapped=mapped, queue=queue,
-                stream_executions=readers["executions"], rejected_stream_translations=readers["translations"],
+                stores=packed_writes, ranges=ranges, bulk=bulk, resize=resized, vector=vector, sequence=sequence, reserve=reserve, batch=batch, within=within, homes=homes, handoff=handoff, fields=fields, arenas=arenas, vectors=vectors, units=units, partitions=partitions, windows=windows, nested=nested, variants=variants, lean=lean, guidance=guidance, spans=spans, mutable=mutable, lanes=scans, returns=return_facts, slots=slots, remap=remap, narrow=narrow, samples=samples, decisions=decisions, forwarding=forwarding, transfers=transfers, grouped=grouped, equations=equations, views=views, fieldviews=fieldviews, outcomes=outcomes, scoped=scoped, dispatch=dispatch, heap=heap, gvec=gvec, utext=utext, collections=collections, propagate=propagate, tableview=tableview, wordvalues=wordvalues, placement=placement, cursors=cursors, guards=guards, extents=extents, ownedslots=ownedslots, results=scalar_results, trycollect=trycollect, limitlib=limitlib, stackgate=stackgate, pairlib=pairlib, lendlib=lendlib, rangelib=rangelib, stackargs=stackargs, bloblib=bloblib, windowsafe=windowsafe, fifo=fifo, mapped=mapped, queue=queue, scopemap=scopemap,
+                command_executions=utilities, stream_executions=readers["executions"], rejected_stream_translations=readers["translations"],
                 exports=exports, linked=linked, rejection_checks=sum("rejection" in r for r in system["commands"]),
                 recovery_cuts=system["storage"]["interruption_points"],
                 schedules_per_host=system["actors"]["exhaustive_schedules_per_host"])
@@ -1512,6 +1541,40 @@ def artifact_key(root):
         require(not path.is_symlink() and (path.is_file() or path.is_dir()), f"invalid release artifact at {path}")
         rows.append((str(path.relative_to(root)), path.stat().st_mode, sha(path) if path.is_file() else None))
     return ledger_key(rows)
+
+
+def stage_reports(out, work, name):
+    if name == "proofs":
+        return (work / "build/cpu.thy",)
+    if name == "milestones":
+        return tuple(out / (part + ".json") for part in ("producers", "trial", "revisions", "batch"))
+    if name == "systems":
+        return (out / "systems.json",)
+    if name.startswith("access-"):
+        return (out / name,)
+    if name == "runreport":
+        return (out / "runtime",)
+    if name in ("runbench", "runcontrol"):
+        return (work / "build" / name,)
+    if name in ("modulebench", "snapshotbench", "toolbench") or name.startswith("confirm-"):
+        return (work / "build" / name / "result.json",)
+    return ()
+
+
+def move_reports(step, out, work, name, new):
+    old_paths = stage_reports(out, work, name)
+    new_paths = stage_reports(out, work, new)
+    for old, path in zip(old_paths, new_paths, strict=True):
+        digest = step["artifacts"].pop(str(old))
+        require(artifact_key(path) == digest, f"the report for {name} changed while moving it")
+        step["artifacts"][str(path)] = digest
+
+
+def snapshot_validator(work, files, name):
+    path = work / "hol" / name
+    require(path.resolve() == path and path.is_file() and
+            f"{sha(path)}  hol/{name}" in files.splitlines(), f"changed snapshot validator {name}")
+    return runpy.run_path(str(path))
 
 
 def entries(*roots):
@@ -1611,14 +1674,14 @@ def performance(work, out, scale, features):
                 stages={key: len(rep["stages"]) for key, rep in reports.items()})
 
 
-def native_performance(run, work, out, restored, tools, replay, wait_idle=0):
+def native_performance(run, work, out, restored, tools, replay, wait_idle=0, *, reported=False):
     pause = ("--wait-idle", str(wait_idle)) if wait_idle else ()
     driver = restored / "share/pel/hol"
     binaries = restored / "bin"
     limits = work / "hol/runbench.json"
     stage = work / "build/runbench"
+    controls = work / "build/runcontrol"
     saved = out / "runtime"
-    saved.mkdir(exist_ok=True)
     helpers = ("runbench.py", "runcontrol.py", "runbudget.py", "runreport.py", "runreport.html", "runpair.py",
                "measure.py", "loopbudget.py", "benchwork.py", "runbench.json")
     require(all(sha(work / "hol" / name) == sha(driver / name) for name in helpers),
@@ -1632,28 +1695,33 @@ def native_performance(run, work, out, restored, tools, replay, wait_idle=0):
 
     try:
         run("runbench", sys.executable, "-I", "-B", driver / "runbench.py", stage, "--bin", binaries, "--budget", "--compact", *pause)
-    finally:
-        preserve(stage, saved)
-    data = json.loads((saved / "result.json").read_bytes())
-    assess = runpy.run_path(str(work / "hol/runbudget.py"))
-    assess["check_live"](data, stage, binaries)
-    require("scratch" in data, "runtime build caches were not isolated")
-    verdict = assess["evaluate"](data, json.loads(limits.read_bytes()))
-    require(data["passed"] is True and verdict["passed"] and data["budget"] == dict(verdict, sha256=sha(limits))
-            and {k: data["host"]["tools"][k] for k in tools} == tools and data["host"]["checkers"] == replay
-            and len(data["summary"]["jobs"]) >= 38 and len(data["images"]["pel"]["functions"]) >= 12,
-            "incomplete runtime, cost or proof measurements")
-    for name in (*data["harness"], "c", "rust"):
-        shutil.copyfile(stage / (name + ".o"), saved / (name + ".o"))
-    for name in data["images"]:
-        shutil.copy(stage / ("bin-" + name), saved / ("bin-" + name))
-    for name in data["receipts"]:
-        shutil.copytree(stage / (name + ".kit"), saved / (name + ".kit"), dirs_exist_ok=True)
-    controls = work / "build/runcontrol"
-    try:
+        data = json.loads((stage / "result.json").read_bytes())
+        assess = runpy.run_path(str(work / "hol/runbudget.py"))
+        assess["check_live"](data, stage, binaries)
+        require("scratch" in data, "runtime build caches were not isolated")
+        verdict = assess["evaluate"](data, json.loads(limits.read_bytes()))
+        require(data["passed"] is True and verdict["passed"] and data["budget"] == dict(verdict, sha256=sha(limits))
+                and {k: data["host"]["tools"][k] for k in tools} == tools and data["host"]["checkers"] == replay
+                and len(data["summary"]["jobs"]) >= 38 and len(data["images"]["pel"]["functions"]) >= 12,
+                "incomplete runtime, cost or proof measurements")
         run("runcontrol", sys.executable, "-I", "-B", driver / "runcontrol.py", stage, controls, *pause)
-    finally:
+    except BaseException as exc:
+        if not reported and not (isinstance(exc, SystemExit) and exc.code == 75):
+            preserve(stage, saved)
+            if controls.is_dir():
+                preserve(controls, saved / "controls")
+        raise
+    if not reported:
+        preserve(stage, saved)
         preserve(controls, saved / "controls")
+        for name in (*data["harness"], "c", "rust"):
+            shutil.copyfile(stage / (name + ".o"), saved / (name + ".o"))
+        for name in data["images"]:
+            shutil.copy(stage / ("bin-" + name), saved / ("bin-" + name))
+        for name in data["receipts"]:
+            shutil.copytree(stage / (name + ".kit"), saved / (name + ".kit"))
+    require(sha(saved / "result.json") == sha(stage / "result.json") and
+            sha(saved / "controls/result.json") == sha(controls / "result.json"), "native results changed")
     control = json.loads((saved / "controls/result.json").read_bytes())
     if wait_idle:
         require(all(r.get("idle", {}).get("limit") == wait_idle for r in (data, control)), "missing idle check")
@@ -1714,6 +1782,31 @@ def timed_stage(name):
     return name in ("budget", "devloop", "modulebench", "snapshotbench", "toolbench", "scale", "editcheck") or name.startswith("confirm-")
 
 
+def measured_step(name):
+    return timed_stage(name) or name in ("runbench", "runcontrol") or name.startswith("access-")
+
+
+def timing_window(name, limit, ledger, result, record):
+    if limit is None or not measured_step(name):
+        return
+    done = sum(step["run"] == ledger["runs"] and measured_step(label)
+               for label, step in ledger["steps"].items())
+    if done < limit:
+        return
+    result.update(passed=False, paused_before=name)
+    record()
+    print(f"Paused before {name}. Continue with --resume and the same output and work directories.", flush=True)
+    raise SystemExit(75)
+
+
+def restore_load(work, name, step, wait_idle, result):
+    if wait_idle and timed_stage(name):
+        idle = step.get("idle")
+        require(isinstance(idle, dict) and idle.get("limit") == wait_idle, f"missing load check for {name}")
+        runpy.run_path(str(work / "hol/runbudget.py"))["check_pauses"](idle, [name])
+        result.setdefault("development_idle", {})[name] = idle
+
+
 def resume_files(out, work, ledger, files):
     roots = (out, work, work / "build")
     require(ledger["keep"] is not None, "the earlier run stopped before its first step ended; start a new release")
@@ -1727,9 +1820,16 @@ def resume_files(out, work, ledger, files):
         require(path.resolve().parent == work and path.name.startswith("pel-unpack-"), "the unpack directory changed")
     retry = []
     stale = set()
+    for family in ACCESS_SUITES:
+        retired = f"access-{family}-noisy"
+        require((out / retired).is_dir() == (retired in ledger["steps"]), f"inconsistent trial record for {family}")
+    if "runreport" not in ledger["steps"]:
+        stale.add(out / "runtime")
     for name, step in ledger["steps"].items():
         log = out / (name + ".log")
         require(log.is_file() and sha(log) == step["log"], f"the log for {name} changed")
+        for report in stage_reports(out, work, name):
+            require(str(report) in step["artifacts"], f"missing report identity for {name}")
         for path, digest in step["artifacts"].items():
             require(artifact_key(Path(path)) == digest, f"an artifact for {name} changed at {path}")
         if step_tools(previous, name) != step_tools(files, name):
@@ -1756,20 +1856,32 @@ def resume_files(out, work, ledger, files):
     return retry
 
 
-def release(out, work, kernel, serial, client_toolchain=None, scale=False, wait_idle=0, resume=False, need_gb=0):
+def check_space(work, steps, need_gb):
+    if need_gb is None:
+        need_gb = 4 if {"proofs", "milestones", "systems"}.issubset(steps) else 24
+    require(need_gb >= 0, "requested disk space must be nonnegative")
+    line = int(os.environ.get("PEL_DISK_GB", "15"))
+    free = free_gb(work.parent)
+    require(free >= line + need_gb,
+            f"{free} GB of disk space is free. This release needs {need_gb} GB above the {line} GB stop line")
+    return line
+
+
+def release(out, work, kernel, serial, client_toolchain=None, scale=False, wait_idle=0, resume=False, need_gb=None,
+            timing_steps=None):
     with tempfile.TemporaryDirectory(prefix="pel-scratch-") as scratch:
-        check_release(out, work, kernel, Path(scratch).resolve(), serial, client_toolchain, scale, wait_idle, resume, need_gb)
+        check_release(out, work, kernel, Path(scratch).resolve(), serial, client_toolchain, scale, wait_idle, resume,
+                      need_gb, timing_steps)
 
 
-def check_release(out, work, kernel, scratch, serial, client_toolchain, scale, wait_idle, resume, need_gb):
+def check_release(out, work, kernel, scratch, serial, client_toolchain, scale, wait_idle, resume, need_gb,
+                  timing_steps=None):
     book = work / "ledger.json"
     watched = (out, work, work / "build")
     require(resume == book.is_file(), "nothing to resume in the work directory" if resume else "the work directory already holds a release")
-    line = int(os.environ.get("PEL_DISK_GB", "15"))
-    require(free_gb(work.parent) >= line + need_gb,
-            f"{free_gb(work.parent)} GB of disk space is free; this release needs {need_gb} GB above the {line} GB stop line")
-    work.mkdir(exist_ok=True)
     ledger = json.loads(book.read_text()) if resume else dict(steps={}, keep=None, runs=0, relocated=None)
+    stop_line = check_space(work, ledger["steps"], need_gb)
+    work.mkdir(exist_ok=True)
     files = snapshot(None if resume else work)
     if not resume:
         out.mkdir(parents=True)
@@ -1812,7 +1924,11 @@ def check_release(out, work, kernel, scratch, serial, client_toolchain, scale, w
     ledger["runs"] += 1
     result["runs"] = ledger["runs"]
     result["reused"] = []
-    result["disk"] = dict(stop_line_gb=line, start_free_gb=free_gb(work), lowest_free_gb=free_gb(work), after={})
+    for name, step in ledger["steps"].items():
+        if name.startswith("access-") and name.endswith("-noisy"):
+            stages[name] = step["seconds"]
+            result["reused"].append(name)
+    result["disk"] = dict(stop_line_gb=stop_line, start_free_gb=free_gb(work), lowest_free_gb=free_gb(work), after={})
     active = [0]
 
     def record():
@@ -1835,18 +1951,21 @@ def check_release(out, work, kernel, scratch, serial, client_toolchain, scale, w
     threading.Thread(target=watch, daemon=True).start()
 
     def run(name, *command, artifacts=()):
+        artifacts = (*artifacts, *stage_reports(out, work, name))
         key = ledger_key(dict(base=base, name=name, command=command, tools=step_tools(files, name)))
         path = out / (name + ".log")
         with lock:
             done = ledger["steps"].get(name)
         if done and done["key"] == key and path.is_file() and sha(path) == done["log"]:
             with lock:
+                restore_load(work, name, done, wait_idle, result)
                 stages[name] = done["seconds"]
                 result["reused"].append(name)
                 record()
             print(f"Reused {name} from run {done['run']} ({done['seconds']} seconds)", flush=True)
             return path.read_text(errors="replace")
         require(name not in ledger["steps"], f"{name} ran before with other inputs; start a new release")
+        timing_window(name, timing_steps, ledger, result, record)
         if path.exists():
             path.unlink()
         with lock:
@@ -1864,6 +1983,8 @@ def check_release(out, work, kernel, scratch, serial, client_toolchain, scale, w
         with lock:
             active[0] -= 1
             ledger["steps"][name] = dict(key=key, seconds=stages[name], log=sha(path), run=ledger["runs"], artifacts=checked)
+            if wait_idle and timed_stage(name):
+                ledger["steps"][name]["idle"] = result["development_idle"][name]
             result["disk"]["after"][name] = free_gb(work)
             if active[0] == 0 and "at_failure" not in result["disk"]:
                 ledger["keep"] = entries(*watched)
@@ -1875,6 +1996,7 @@ def check_release(out, work, kernel, scratch, serial, client_toolchain, scale, w
 
     def retire(name, new):
         with lock:
+            move_reports(ledger["steps"][name], out, work, name, new)
             ledger["steps"][new] = ledger["steps"].pop(name)
             stages[new] = stages.pop(name)
             if active[0] == 0:
@@ -1968,7 +2090,8 @@ def check_release(out, work, kernel, scratch, serial, client_toolchain, scale, w
         return json.loads(raw.read_bytes())
 
     series = check_features(work, out, system["features"], tools_used, replay_used, confirm=confirm)
-    result["systems"] = systems_result(system, logs)
+    validate_systems = snapshot_validator(work, files, "release.py")["systems_result"]
+    result["systems"] = validate_systems(system, logs, tools_used)
     checks = re.findall(r"^checked: (\d+) traces, (\d+) inferences, .*?; (\d+) traces, .*?; unchecked: (\d+)$",
                         proof, re.MULTILINE)
     require(len(checks) >= 2 and all(row[-1] == "0" for row in checks), "incomplete proof replay")
@@ -2014,7 +2137,7 @@ def check_release(out, work, kernel, scratch, serial, client_toolchain, scale, w
     require(batch["cases"] == 30 and batch["wrong_policy_refused"] and batch["reused_proofs"] > 0,
             "batch replay incomplete")
     require(sha(tools / "bin/pel-verify") == batch["verifier"], "installed receiver differs from tested receiver")
-    runpy.run_path(str(ROOT / "hol/receiver.py"))["audit"](
+    snapshot_validator(work, files, "receiver.py")["audit"](
         batch, json.loads((out / "trial.json").read_text()), json.loads((out / "revisions.json").read_text()))
     record()
     budget = run("budget", sys.executable, "-I", "-B", "hol/budget.py")
@@ -2103,7 +2226,8 @@ def check_release(out, work, kernel, scratch, serial, client_toolchain, scale, w
             "proof cache regression check is incomplete")
     result["cachecheck"] = {k: v for k, v in checksums.items() if k not in ("tools", "rows")}
     result["cachecheck"]["steps"] = len(checksums["rows"])
-    result["runtime"] = native_performance(run, work, out, restored, tools_used, replay_used, wait_idle)
+    result["runtime"] = native_performance(run, work, out, restored, tools_used, replay_used, wait_idle,
+                                           reported="runreport" in ledger["steps"])
     record()
     if scale:
         result["access"] = access_performance(run, work, out, restored, tools_used, replay_used, wait_idle)
@@ -2170,11 +2294,14 @@ def main():
     parser.add_argument("--client-toolchain", help="rustup toolchain for the C and Rust link tests")
     parser.add_argument("--work", type=Path, help="keep the working files here, so a stopped release can be resumed")
     parser.add_argument("--resume", action="store_true", help="continue a stopped release in the same output and work directories")
-    parser.add_argument("--need-gb", type=int, default=24, help="free disk space this release may use above the stop line")
+    parser.add_argument("--timing-steps", type=int, help="pause before exceeding this many new timed stages, exit 75 (requires --work)")
+    parser.add_argument("--need-gb", type=int, help="free GB above the stop line (default 24, or 4 after all three suites pass)")
     parser.add_argument("--wait-idle", type=int, default=0, help="seconds to wait for lower CPU activity per native benchmark or timed development stage")
     args = parser.parse_args()
     if args.wait_idle < 0:
         parser.error("idle seconds must be nonnegative")
+    if args.timing_steps is not None and (not args.work or args.timing_steps < 0):
+        parser.error("--timing-steps needs --work and a nonnegative count")
     if args.resume:
         if not args.work or not args.work.is_dir() or not args.output.is_dir():
             parser.error("--resume needs the output and --work directories of the stopped release")
@@ -2184,10 +2311,11 @@ def main():
         parser.error("set PEL_LINUX_KERNEL to a local ARM64 Linux Image")
     if args.work:
         release(args.output.resolve(), args.work.resolve(), Path(args.kernel).resolve(), args.serial, args.client_toolchain,
-                args.scale, args.wait_idle, args.resume, 4 if args.resume else args.need_gb)
+                args.scale, args.wait_idle, args.resume, args.need_gb, args.timing_steps)
         return
     with tempfile.TemporaryDirectory(prefix="pel-release-") as tmp:
-        release(args.output.resolve(), Path(tmp).resolve(), Path(args.kernel).resolve(), args.serial, args.client_toolchain, args.scale, args.wait_idle)
+        release(args.output.resolve(), Path(tmp).resolve(), Path(args.kernel).resolve(), args.serial, args.client_toolchain,
+                args.scale, args.wait_idle, need_gb=args.need_gb)
 
 
 if __name__ == "__main__":

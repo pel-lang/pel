@@ -1,0 +1,16 @@
+pub fn split(s: &'a [u8], delimiter: usize) -> (part: &'a [u8])
+    ensures
+        part.offset() == 0,
+        part.len() <= s.len(),
+        part.len() < s.len() ==> s[part.len()] == delimiter,
+        forall j in 0..part.len(): s[j] != delimiter
+{
+    let mut i: usize = 0;
+    while i < s.len()
+        invariant forall j in 0..i: s[j] != delimiter
+    {
+        if (s[i] as usize) == delimiter { return &s[0..i]; }
+        i = i + 1;
+    }
+    return &s[0..i];
+}

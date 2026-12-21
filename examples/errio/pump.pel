@@ -1,0 +1,21 @@
+pub fn pump(out: &mut [u8]) -> (r: Result<usize, usize>)
+    requires out.len() == 1048576
+    ensures read.len() <= 4096, write.len() <= read.len(),
+        r.is_ok() == (write.len() == read.len()),
+        r.is_ok() ==> r.value() == read.len(),
+        !r.is_ok() ==> r.error() == 1,
+        forall j in 0..write.len(): write[j] == read[j],
+        forall j in 0..read.len(): out[j] == read[j],
+        forall j in read.len()..4096: out[j] == old(out)[j],
+        forall j in 4096..out.len(): out[j] == old(out)[j]
+    reads at most 1 times, at most 4096 bytes
+    writes
+{
+    let input = stdin();
+    let n = input.read(&mut out[0..4096]);
+    if n == 0 || n > 4096 {
+        return Ok(0);
+    }
+    write_all(&out[0..n])?;
+    return Ok(n);
+}

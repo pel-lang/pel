@@ -303,6 +303,8 @@ pub(crate) struct Facts {
 pub(crate) struct Program<'a> {
     pub code: &'a [u8],
     pub buffer: bool,
+    pub stack_arguments: bool,
+    pub pair_result: Option<&'static str>,
     pub read_window: Option<&'a str>,
     pub x86: Option<Vec<u8>>,
     pub x86_stack: Option<usize>,
@@ -630,6 +632,8 @@ impl Build {
         let Program {
             code,
             buffer,
+            stack_arguments,
+            pair_result,
             read_window,
             x86,
             x86_stack,
@@ -670,27 +674,36 @@ impl Build {
             None if approval.is_some() => Some(digest(&bytes(&root.join(LOCK))?)),
             None => None,
         };
-        let words = self.target == Target::WordRegion;
-        let region = self.target == Target::Region || words;
+        let words = self.target.region_words();
+        let region = self.target.region();
+        let scoped = self.target.scoped();
         let atomic = self.target == Target::Atomic;
         let function = self.target == Target::Function || region || atomic;
         let file = self.target == Target::File;
         let kind = match shape {
             _ if file => "file",
+            _ if scoped => "scope",
             _ if region => "region",
             _ if atomic => "atomic",
             _ if function => "function",
             Shape::Stream => "stream",
+            Shape::Command => "command",
             _ if events => "events",
             Shape::Split => "split",
             Shape::Whole => "whole",
             Shape::Words => "words",
             Shape::Arena => "arena",
         };
-        let mut entry = if buffer {
+        let mut entry = if pair_result.is_some() {
+            "duo_machine_code"
+        } else if stack_arguments {
+            "stackgate_machine_code"
+        } else if buffer {
             "buffer_machine_code"
         } else if atomic {
             "atomic_machine_code"
+        } else if scoped {
+            "scope_machine_code"
         } else if region {
             "region_machine_code"
         } else if events {
@@ -728,10 +741,12 @@ impl Build {
         let scopes = [
             if atomic {
                 ("arm64-lse-atomic", Some("atomic_machine_code"))
+            } else if scoped {
+                (if words { "linux-arm64-scope64" } else { "linux-arm64-scope" }, Some("scope_machine_code"))
             } else if region {
                 (if words { "linux-arm64-region64" } else { "linux-arm64-region" }, Some("region_machine_code"))
             } else if function {
-                ("arm64-function", Some(if buffer { "buffer_machine_code" } else { "program_machine_code" }))
+                ("arm64-function", Some(if pair_result.is_some() { "duo_machine_code" } else if stack_arguments { "stackgate_machine_code" } else if buffer { "buffer_machine_code" } else { "program_machine_code" }))
             } else {
                 ("macos-arm64", None)
             },
@@ -739,6 +754,8 @@ impl Build {
                 ("linux-arm64-file", Some("program_file"))
             } else if shape == Shape::Stream {
                 ("linux-arm64-stream", Some("program_traces"))
+            } else if shape == Shape::Command {
+                ("linux-arm64-command", Some("program_traces"))
             } else {
                 ("linux-arm64", traces.then_some("program_traces"))
             },
@@ -764,7 +781,11 @@ impl Build {
         let main = reports.iter().find(|r| r.name == "main");
         let steps = main.and_then(|r| r.steps.as_deref());
         let stack = main.and_then(|r| r.stack);
-        let stack = if atomic {
+        let stack = if scoped {
+            Some(stack.and_then(|n| n.checked_add(32)).ok_or("missing scoped region stack bound")?)
+        } else if stack_arguments || pair_result.is_some() {
+            Some(stack.and_then(|n| n.checked_add(32)).ok_or("missing argument stack bound")?)
+        } else if atomic {
             Some(stack.and_then(|n| n.checked_add(48)).ok_or("missing atomic stack bound")?)
         } else {
             stack
@@ -801,7 +822,13 @@ impl Build {
             text += "Atomic entry   ARM64 LSE   aligned live u64   acquire read and acquire-release compare exchange\n";
             text += "Fixed result refers to the transition. Returns the word before the successful update. Termination requires finite interference.\n";
         }
-        if words {
+        if let Some(description) = pair_result {
+            text += description;
+        }
+        if scoped {
+            let element = if words { "u64" } else { "u8" };
+            text += &format!("Scope entry   Linux ARM64   {element} elements   byte counts   16-byte owner   65536-byte blocks   (value, cleanup)   failure = 18446744073709551615 per field\n");
+        } else if words {
             text += "Region entry   Linux ARM64   u64 elements   byte counts   16-byte owner   65536-byte blocks   failure = 18446744073709551615\n";
         } else if region {
             text += "Region entry   Linux ARM64   16-byte owner   65536-byte blocks   failure = 18446744073709551615\n";

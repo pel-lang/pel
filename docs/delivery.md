@@ -92,3 +92,82 @@ PY
 Expect a nonzero exit status and `supplied ELF differs from the bundle`.
 A new implementation can be accepted under the same policy if its own proofs
 satisfy that policy. A different contract or model calls for a fresh review.
+
+## Verify a command
+
+Build both tools from the same reviewed [source revision](install.md#build-from-source).
+The version string `0.1.1` alone does not identify command support.
+
+From the repository root, choose `filecmp`, `filecopy`, `bytecount`
+or `echoarg`. This example reviews every function with `--all`
+and keeps the approval in a fresh directory.
+
+```sh
+name=filecmp
+work="$(mktemp -d)"
+project="$work/$name"
+mkdir "$project"
+cp "examples/$name/"*.pel "examples/$name/pel.toml" "$project/"
+pel build "$project"
+pel review "$project" --all --json > "$work/proposal.json"
+cat "$work/proposal.json"
+```
+
+The first build supplies proof facts for review.
+Check the argument rules, [file observations](reference.md#observing-io),
+allowed results and `free` clauses. If you accept them, enter the
+`proposed_lock_sha256` from this review.
+
+```sh
+printf 'Reviewed SHA-256 > '
+read -r reviewed
+pel approve "$project" --all --expect "$reviewed"
+PEL_APPROVED=1 pel build "$project"
+pel policy "$project" -o "$work/reviewed.json"
+cat "$work/reviewed.json"
+```
+
+Check the policy format `pel-linux-arm64-command-1`, model, axioms and
+stack bound. Compare the source contract with the policy's
+`pel_main_ensures` and `pel_main_may`. Read `program_contract`,
+`program_allowed`, `program_ensures` and `command_status`. For the final flush,
+check `stream_told`, `stream_live`, `stream_short` and `flush_step` against the
+[output protocol](executables.md).
+Delivery requires an exact build without open proof obligations or
+trusted functions. An exact build can still permit several results.
+Command policies do not support `--pin-steps` or `--serve`.
+
+Keep an independent copy of the reviewed policy. The verifier checks
+the machine code and proofs against this policy. It does not need the
+source files or use the producer's local approval as a substitute.
+Packing alone leaves verification pending.
+
+```sh
+pel pack "$project" -o "$work/$name.pack"
+pel-verify "$work/$name.pack" --policy "$work/reviewed.json" \
+  --elf "$project/build/$name.linux" --extract "$work/$name.linux" --json
+```
+
+Require a successful exit and `verified: true`. Check the target, stack
+bound, policy digest and ELF digest. The `checked_theorems` list must
+match all the keys in the policy's `theorem_sha256`, including
+`program_contract`, `program_traces` and `program_status`.
+The `--elf` check compares the local binary with the bundled image.
+A recipient can omit it and extract the
+verified image using a separately retained policy. Read the
+[exit rules](executables.md#command-results) before
+[running the commands](../examples/README.md#linux-arm64-commands).
+
+## Stream policy compatibility
+
+The 140-byte startup for `target = "stream"` requires policy
+`pel-linux-arm64-stream-2`. A return value above 1048576 now requests
+exit with status `min(r - 1048576, 125)` without a final write.
+The report target `linux-arm64-stream` and bundle member `stream.elf`
+keep their names. Check the policy format in the receipt.
+
+For an older 112-byte startup, keep the original verifier and its
+reviewed v1 policy together. To migrate, build from a fresh copy of the
+source, review the new proposal and approve it with `--expect`. Rebuild
+with `PEL_APPROVED=1`, generate a fresh policy and verify the new bundle.
+Renaming a v1 policy cannot update the machine code or its proof.

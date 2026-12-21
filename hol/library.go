@@ -18,6 +18,8 @@ func init() { libraryCommand = verifyLibrary }
 const libraryFormat = "pel-library-1"
 const libraryABI = "arm64-split-u8-1"
 const registerABI = "arm64-registers-1"
+const pairABI = "arm64-results-1"
+const stackABI = "arm64-stack-1"
 const recordABI = "arm64-records-1"
 const portableABI = "arm64-x86_64-registers-1"
 const valuesABI = "arm64-values-1"
@@ -51,16 +53,33 @@ type libraryResult struct {
 func (p libraryPolicy) abi() string {
 	abi := libraryABI
 	dual := 0
+	stack, pair := false, false
 	for _, export := range p.Exports {
+		if pairSignature(export.Result) {
+			export.publicParameters()
+			pair = true
+		}
+		if export.StackWords > 0 {
+			export.publicParameters()
+			stack = true
+		}
 		need((export.Format == portableFormat) == (export.X86 != ""), "x86-64 model differs from export format")
 		if export.X86 != "" {
 			dual++
 		}
-		need(export.Result == "" || export.Result == "i32", "unknown function result type")
+		need(export.Result == "" || export.Result == "i32" || pairSignature(export.Result), "unknown function result type")
 		if export.Parameters != nil || export.Result != "" {
 			export.Parameters.outputs()
 			abi = registerABI
 		}
+	}
+	if pair {
+		need(dual == 0 && p.Values == nil && len(p.recordTypes()) == 0, "Result returns require ARM64 scalar or slice exports")
+		return pairABI
+	}
+	if stack {
+		need(dual == 0 && p.Values == nil && len(p.recordTypes()) == 0, "stack arguments require ARM64 scalar or slice exports")
+		return stackABI
 	}
 	if len(p.recordTypes()) != 0 {
 		need(dual == 0 && p.Values == nil, "owner records require ARM64")
@@ -147,14 +166,53 @@ func libraryOutputs(p libraryPolicy, codes, x86 []exportCode) map[string][]byte 
 	var header, rust strings.Builder
 	guard := "PEL_" + strings.ToUpper(name) + "_H"
 	fmt.Fprintf(&header, "#ifndef %s\n#define %s\n#include <stddef.h>\n#include <stdint.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n", guard, guard)
+	if p.abi() == pairABI {
+		kinds := map[string]bool{}
+		for _, export := range p.Exports {
+			if pairSignature(export.Result) {
+				if source := sliceResult(*export.publicParameters(), export.Output); source != nil {
+					if source.write {
+						kinds["mut "+source.element] = true
+					} else {
+						kinds[source.element] = true
+					}
+				} else {
+					kinds["result"] = true
+				}
+			}
+		}
+		for _, elem := range []string{"u8", "u64"} {
+			if kinds[elem] {
+				fmt.Fprintf(&header, "struct %s_slice_%s { const uint%s_t *data; size_t len; };\n", name, elem, elem[1:])
+				fmt.Fprintf(&rust, "#[repr(C)]\n#[derive(Clone, Copy, Debug, Eq, PartialEq)]\npub struct PelSliceU%s { pub data: *const %s, pub len: usize }\n", elem[1:], elem)
+			}
+			if kinds["mut "+elem] {
+				fmt.Fprintf(&header, "struct %s_slice_mut_%s { uint%s_t *data; size_t len; };\n", name, elem, elem[1:])
+				fmt.Fprintf(&rust, "#[repr(C)]\n#[derive(Clone, Copy, Debug, Eq, PartialEq)]\npub struct PelSliceMutU%s { pub data: *mut %s, pub len: usize }\n", elem[1:], elem)
+			}
+		}
+		if kinds["result"] {
+			fmt.Fprintf(&header, "struct %s_result { uintptr_t payload; uintptr_t tag; };\n", name)
+			rust.WriteString("#[repr(C)]\n#[derive(Clone, Copy, Debug, Eq, PartialEq)]\npub struct PelResult { pub payload: usize, pub tag: usize }\n")
+		}
+	}
 	p.recordBindings(&header, &rust)
 	p.valueBindings(&header, &rust)
 	fmt.Fprintf(&rust, "#[link(name = \"%s\", kind = \"static\")]\nunsafe extern \"C\" {\n", name)
 	for _, c := range codes {
 		export := p.Exports[c.name]
-		cParams, rustParams := exportDeclarations(name, export.Parameters, export.Owners, export.Records)
+		cParams, rustParams := exportDeclarations(name, export.publicParameters(), export.Owners, export.Records)
 		cType, rustType := "size_t", "usize"
-		if export.Result == "i32" {
+		if pairSignature(export.Result) {
+			if source := sliceResult(*export.publicParameters(), export.Output); source != nil {
+				cType, rustType = "struct "+name+"_slice_"+source.element, "PelSliceU"+source.element[1:]
+				if source.write {
+					cType, rustType = "struct "+name+"_slice_mut_"+source.element, "PelSliceMutU"+source.element[1:]
+				}
+			} else {
+				cType, rustType = "struct "+name+"_result", "PelResult"
+			}
+		} else if export.Result == "i32" {
 			cType, rustType = "int32_t", "i32"
 		}
 		if p.Values != nil {
@@ -439,7 +497,11 @@ func verifyLibrary(args []string) {
 			sameRepresentation(&report.Representation, result.Representation)
 		}
 		entry := "program_machine"
-		if len(reviewed.Exports[c.name].Records) != 0 {
+		if pairSignature(reviewed.Exports[c.name].Result) {
+			entry = "duo_machine"
+		} else if reviewed.Exports[c.name].StackWords > 0 {
+			entry = "stackgate_machine"
+		} else if len(reviewed.Exports[c.name].Records) != 0 {
 			entry = "buffer_machine"
 		}
 		need(bytes.Equal(c.body, byteList(entry)), "proof and library bytes differ for "+c.name)

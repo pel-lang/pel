@@ -1,0 +1,39 @@
+pub fn fd_count(f: usize, buf: &mut [u8]) -> (r: Result<usize, usize>)
+    requires buf.len() >= 1, buf.len() <= 1048576, f != 0
+    ensures r.is_ok() ==> r.value() == src.len(),
+        r.is_ok() ==> src.before(src) == src.len(),
+        r.is_ok() ==> src.count() > 0,
+        !r.is_ok() ==> r.error() == 1
+    free r
+    free buf[0..]
+    reads file f as src
+    may not return
+{
+    let mut total: usize = 0;
+    let mut st: usize = 0;
+    while true
+        invariant buf.len() >= 1, buf.len() <= 1048576, st <= 2, st != 1 ==> total == src.len(),
+            st == 2 ==> src.count() > 0,
+            st == 2 ==> src.before(src) == src.len()
+        invariant unless break st == 0
+    {
+        let n = fd_read(f, buf);
+        if n > buf.len() {
+            st = 1;
+            break;
+        }
+        if n == 0 {
+            st = 2;
+            break;
+        }
+        if total > 4611686018427387904 {
+            st = 1;
+            break;
+        }
+        total = total + n;
+    }
+    if st == 2 {
+        return Ok(total);
+    }
+    return Err(1);
+}

@@ -192,6 +192,69 @@ pub(crate) fn set_list(list: &[crate::sepgen::Pt]) {
     LIST.with(|l| *l.borrow_mut() = list.to_vec());
 }
 
+fn pieces(text: &str) -> Vec<&str> {
+    let (mut out, mut depth, mut start) = (vec![], 0usize, None);
+    for (i, c) in text.char_indices() {
+        match c {
+            '(' => {
+                if depth == 0 && start.is_none() {
+                    start = Some(i);
+                }
+                depth += 1;
+            }
+            ')' => depth = depth.saturating_sub(1),
+            ' ' if depth == 0 => {
+                if let Some(s) = start.take() {
+                    out.push(&text[s..i]);
+                }
+            }
+            _ => {
+                if start.is_none() {
+                    start = Some(i);
+                }
+            }
+        }
+    }
+    if let Some(s) = start {
+        out.push(&text[s..]);
+    }
+    out
+}
+
+fn unwrapped(text: &str) -> &str {
+    let t = text.trim();
+    match t.strip_prefix('(').and_then(|x| x.strip_suffix(')')) {
+        Some(inner) if pieces(t).len() == 1 => inner.trim(),
+        _ => t,
+    }
+}
+
+fn put_at(seq: &str, k: i128) -> Option<String> {
+    let mut cur = unwrapped(seq);
+    loop {
+        let parts = pieces(cur);
+        if parts.len() != 4 || parts[0] != "sq_put" {
+            return None;
+        }
+        let at: i128 = unwrapped(parts[2]).parse().ok()?;
+        if at == k {
+            return Some(unwrapped(parts[3]).to_string());
+        }
+        cur = unwrapped(parts[1]);
+    }
+}
+
+fn under_puts(seq: &str, k: i128) -> &str {
+    let mut cur = unwrapped(seq);
+    loop {
+        let parts = pieces(cur);
+        if parts.len() != 4 || parts[0] != "sq_put" || unwrapped(parts[2]).parse::<i128>().map_or(true, |at| at == k) {
+            return cur;
+        }
+        cur = unwrapped(parts[1]);
+    }
+}
+
 pub(crate) fn word(v: Val, a: &[u64], regs: &[Val], st: &[crate::sepsub::St]) -> Val {
     use crate::sepsub::parse;
     if v != Val::Unk {
@@ -208,11 +271,22 @@ pub(crate) fn word(v: Val, a: &[u64], regs: &[Val], st: &[crate::sepsub::St]) ->
             if d < 0 || d % 8 != 0 || parse(&p.len).as_num().is_none_or(|n| k >= n) || p.seq.starts_with("written") {
                 continue;
             }
-            let hit = st.iter().any(|x| x.wide && x.base.text().is_some_and(|t| parse(&t).add(&parse(&p.base), -1).as_num().is_some_and(|e| e >= 0 && e < 8 * parse(&p.len).as_num().unwrap_or(0))));
+            let hit = st.iter().any(|x| {
+                x.base.text().is_some_and(|t| {
+                    parse(&t).add(&parse(&p.base), -1).as_num().is_some_and(|e| {
+                        let inside = e >= 0 && e < 8 * parse(&p.len).as_num().unwrap_or(0);
+                        match (x.idx.text().and_then(|j| parse(&j).as_num()), x.wide) {
+                            (Some(j), true) => inside && (e + 8 * j - 8 * k).abs() < 8,
+                            (Some(j), false) => (0..8).contains(&(e + j - 8 * k)),
+                            (None, _) => inside,
+                        }
+                    })
+                })
+            });
             if hit {
                 return Val::Unk;
             }
-            return Val::T(format!("sq_at {} {k}", crate::sepsub::wrap(&p.seq)));
+            return Val::T(put_at(&p.seq, k).unwrap_or_else(|| format!("sq_at {} {k}", crate::sepsub::wrap(under_puts(&p.seq, k)))));
         }
         Val::Unk
     })

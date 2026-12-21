@@ -1,0 +1,8 @@
+pub fn crop<T>(s: &'a [T], i: usize) -> (part: &'a [T])
+    ensures
+        i <= s.len() ==> part.offset() == i && part.len() == s.len() - i,
+        i > s.len() ==> part.offset() == s.len() && part.len() == 0
+{
+    if i <= s.len() { return &s[i..s.len()]; }
+    return &s[s.len()..s.len()];
+}

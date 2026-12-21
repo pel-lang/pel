@@ -25,7 +25,7 @@ proof
   intro
   have al "program_allowed a b t0 (Ev k m c (eapp d t0))" { assumption }
   unfold_at al [program_allowed_def, pel_main_may_def]
-  unfold [program_allowed_def, pel_main_may_def]; exists "o"; apply rd_ok_back_any; exists "k" "m" "c"; assumption
+  unfold [program_allowed_def, pel_main_may_def]; exists "o"; apply @BOUND@_back_any; exists "k" "m" "c"; assumption
 qed
 
 theorem program_traces: !R W h0 p r z c nf vf.
@@ -108,7 +108,7 @@ proof
                 split
                 { intro; apply hw; assumption }
                 { unfold [program_ensures_def]; exists "e" "w"; conjs >> { simp | assumption | { intro; simp } } } }
-              { unfold [program_allowed_def, pel_main_may_def, rd_ok_def]; exists "\i. m (p + @OFF@ + 1048576 + i)" "e"; conjs >> { simp | assumption } } } } } } }
+              { unfold [program_allowed_def, pel_main_may_def, @BOUND@_def]; exists "\i. m (p + @OFF@ + 1048576 + i)" "e"; conjs >> { simp | assumption } } } } } } }
   have k "!s2 t2. treaches R W (Mach r z c p h0 nf vf) Quiet s2 t2 ==> ev_told program_allowed (\n b t0 t1 k y. ?o u. (!i. i < 1048576 ==> (y:num -> num) i = u i) /\ program_ensures n b 1048576 o u k t0 t1) t2"
     { apply ev_split_traces "R" "W" "p" "p + linux_size" "@OFF@" "p + @OFF@" "r 31" "program_allowed" "\n b t0 t1 k y. ?o u. (!i. i < 1048576 ==> (y:num -> num) i = u i) /\ program_ensures n b 1048576 o u k t0 t1" "h0" "r" "z" "c" >> { assumption | simp } }
   apply k "s2" "t2"; assumption

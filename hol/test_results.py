@@ -17,7 +17,7 @@ class ResultContract(unittest.TestCase):
         return SOURCE["header"](SOURCE["Source"](SOURCE["lex"](source), {}, {}))
 
     def test_header_has_distinct_success_code_and_value(self):
-        for width in ("u8", "u64", "usize"):
+        for width in ("u8", "u16", "u32", "u64", "usize"):
             with self.subTest(width=width):
                 data = self.parse(self.text.replace("u8", width))
                 self.assertEqual(data["result"], ("r", width))
@@ -38,17 +38,28 @@ class ResultContract(unittest.TestCase):
         headers = "<T>" + self.text.replace("u8,", "T,")
         self.assertEqual(self.parse(headers)["result"], ("r", "T"))
         parser = SOURCE["Source"]
-        for width in ("u8", "u64", "usize"):
+        for width in ("u8", "u16", "u32", "u64", "usize"):
             source = parser(SOURCE["lex"](headers), {}, {}, {"T": width})
             self.assertEqual(SOURCE["header"](source)["result"], ("r", width))
         with self.assertRaises(SOURCE["No"]):
-            SOURCE["header"](parser(SOURCE["lex"](headers), {}, {}, {"T": "u16"}))
+            SOURCE["header"](parser(SOURCE["lex"](headers), {}, {}, {"T": "i32"}))
         with self.assertRaises(SOURCE["No"]):
             self.parse(headers[3:])
 
+    def test_maximum_tracks_the_resolved_payload_type(self):
+        src = "<T>(x: usize) -> (r: Result<T, usize>) ensures x <= T::max() ==> r.is_ok() {"
+        for bits, width in ((8, "u8"), (16, "u16"), (32, "u32"), (64, "u64"), (64, "usize")):
+            p = SOURCE["Source"](SOURCE["lex"](src), {}, {}, {"T": width})
+            parsed = SOURCE["header"](p)
+            self.assertEqual(parsed["ensures"][0][2], ("bin", "<=", ("var", "x"), ("num", (1 << bits) - 1)))
+        for call in ("T::max(x)", "T::maximum()", "T::max(0)"):
+            p = SOURCE["Source"](SOURCE["lex"](src.replace("T::max()", call)), {}, {}, {"T": "u16"})
+            with self.assertRaises(SOURCE["No"]):
+                SOURCE["header"](p)
+
     def test_observation_belongs_to_the_result(self):
         for a, b in [
-            ("u8,", "u16,"), ("usize>", "u8>"), ("r: Result", "x: Result"),
+            ("u8,", "bool,"), ("usize>", "u8>"), ("r: Result", "x: Result"),
             ("x: usize", "pel__outcome_payload: usize"), ("x: usize", "x: own [u8]"),
             ("r.is_ok()", "x.is_ok()"), ("r.value()", "r"), ("r.value()", "x.value()"),
             ("r.error()", "r.error(1)"), ("ensures", "requires"),

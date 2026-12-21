@@ -1,0 +1,10 @@
+pub fn stdout_write(buf: &[u8]) -> (r: usize)
+    requires buf.len() <= 1048576
+    ensures
+        write.len() <= buf.len(),
+        r == if write.count() == 0 { buf.len() + 1 } else { write.len() },
+        write.count() == 0 ==> write.len() == 0,
+        forall j in 0..write.len(): write[j] == buf[j],
+        write.count() <= 1
+    writes
+= "stdout_write.thy";

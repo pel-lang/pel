@@ -20,6 +20,7 @@ impl File {
         };
         let Ok(tokens) = lex(text) else {
             file.shared = true;
+            file.external = true;
             return file;
         };
         let mut declaration = false;
@@ -47,6 +48,12 @@ impl File {
                     file.shared |= matches!(word.as_str(), "layout" | "struct" | "enum");
                     if word == "read" {
                         file.uses.insert("stdin_read".into());
+                    }
+                    if word == "stdout" {
+                        file.uses.insert("stdout_write".into());
+                    }
+                    if word == "stderr" {
+                        file.uses.insert("stderr_write".into());
                     }
                     file.uses.insert(word);
                 }
@@ -92,15 +99,30 @@ impl Index {
                 self.files.insert(key.clone(), File::scan(text));
             }
         }
+        let roots = vec![super::instance::template(name)];
+        let opaque = |base: &str| root.join(format!("{base}.labels")).try_exists().unwrap_or(true);
+        if let Some(reached) = self.reachable(roots, opaque, |_, _| false) {
+            sources.retain(|key, _| reached.contains(super::instance::template(module(key))));
+        }
+    }
+
+    fn reachable<'a>(
+        &'a self,
+        mut todo: Vec<&'a str>,
+        opaque: impl Fn(&str) -> bool,
+        independent: impl Fn(&str, &str) -> bool,
+    ) -> Option<HashSet<&'a str>> {
         let mut providers = HashMap::<&str, Vec<&str>>::new();
-        let mut members = HashMap::<&str, Vec<&File>>::new();
-        let mut todo = vec![super::instance::template(name)];
+        let mut members = HashMap::<&str, Vec<(&str, &File)>>::new();
         for (key, f) in &self.files {
             let base = module(key);
             if f.shared {
                 todo.push(base);
             }
-            members.entry(base).or_default().push(f);
+            members
+                .entry(super::instance::template(base))
+                .or_default()
+                .push((key, f));
             if key.ends_with(".pel") {
                 providers.entry(base).or_default().push(base);
             } else if key.ends_with(".peli") && !self.files.contains_key(&format!("{base}.pel")) {
@@ -111,19 +133,16 @@ impl Index {
         }
         let mut reached = HashSet::new();
         while let Some(base) = todo.pop() {
+            let base = super::instance::template(base);
             if !reached.insert(base) {
                 continue;
             }
-            if root
-                .join(format!("{base}.labels"))
-                .try_exists()
-                .unwrap_or(true)
-            {
-                return;
+            if opaque(base) {
+                return None;
             }
-            for f in members.get(base).into_iter().flatten() {
-                if f.external {
-                    return;
+            for (key, f) in members.get(base).into_iter().flatten() {
+                if f.external && !independent(key, &f.text) {
+                    return None;
                 }
                 for word in &f.uses {
                     if let Some(found) = providers.get(word.as_str()) {
@@ -132,8 +151,44 @@ impl Index {
                 }
             }
         }
-        sources.retain(|key, _| reached.contains(super::instance::template(module(key))));
+        Some(reached)
     }
+}
+
+pub(crate) fn unused_standard(
+    sources: &crate::evidence::Sources,
+    prelude: &str,
+    proofs: &str,
+    independent: impl Fn(&str, &str) -> bool,
+) -> Vec<String> {
+    let mut index = Index::default();
+    let mut roots = Vec::new();
+    let mut optional = Vec::new();
+    for (key, (path, text)) in sources {
+        let base = module(key);
+        let file = File::scan(text);
+        if path.strip_prefix("std/") != Some(key.as_str()) || key == prelude {
+            roots.push(base);
+        } else if key.ends_with(".peli") && !sources.contains_key(&format!("{base}.pel")) {
+            if !proofs.is_empty() && (file.uses.contains("type") || file.names.iter().any(|name| {
+                proofs.contains(&format!("spec_{name}")) || proofs.contains(&format!("lemma_{name}"))
+            })) {
+                roots.push(base);
+            }
+            optional.push(base);
+        }
+        index.files.insert(key.clone(), file);
+    }
+    let Some(reached) = index.reachable(roots, |_| false, |key, text| independent(&sources[key].0, text)) else {
+        return Vec::new();
+    };
+    let mut unused: Vec<_> = optional
+        .into_iter()
+        .filter(|base| !reached.contains(base))
+        .map(str::to_owned)
+        .collect();
+    unused.sort();
+    unused
 }
 
 #[derive(Default)]
@@ -175,8 +230,25 @@ pub(crate) struct Project {
 }
 
 impl Project {
+    fn visible(&self, key: &str) -> bool {
+        let Some((path, _)) = self.files.get(key) else {
+            return false;
+        };
+        if path.strip_prefix("std/") != Some(key) {
+            return true;
+        }
+        let other = if let Some(base) = key.strip_suffix(".peli") {
+            format!("{base}.pel")
+        } else if key.ends_with(".pel") {
+            format!("{key}i")
+        } else {
+            return true;
+        };
+        self.files.get(&other).is_none_or(|(path, _)| path.starts_with("std/"))
+    }
+
     fn names(&self, base: &str) -> Vec<String> {
-        if self.files.contains_key(&format!("{base}.pel")) {
+        if self.visible(&format!("{base}.pel")) {
             return vec![base.to_owned()];
         }
         self.files
@@ -259,7 +331,7 @@ impl Project {
             let (path, file) = &self.files[key];
             (key.clone(), (path.clone(), file.text.clone()))
         };
-        let all = || self.files.keys().map(copy).collect();
+        let all = || self.files.keys().filter(|key| self.visible(key)).map(copy).collect();
         let Some(name) = name else {
             return (all(), None);
         };
@@ -279,7 +351,7 @@ impl Project {
                 .into_iter()
                 .flatten()
             {
-                if !selected.insert(key) {
+                if !self.visible(key) || !selected.insert(key) {
                     continue;
                 }
                 let (_, file) = &self.files[key];
@@ -411,7 +483,7 @@ impl Project {
         while let Some(file) = todo.pop() {
             for word in &file.uses {
                 for base in self.providers.get(word).into_iter().flatten() {
-                    if self.files.contains_key(&format!("{base}.pel")) || reached.contains(base) {
+                    if self.visible(&format!("{base}.pel")) || reached.contains(base) {
                         continue;
                     }
                     let key = format!("{base}.peli");
@@ -543,6 +615,79 @@ mod tests {
             &p.sources(Some("main")),
             &["right".into(), "left".into(), "main".into()],
         )
+    }
+
+    #[test]
+    fn standard_vocabulary_includes_implicit_calls_literals_and_proof_steps() {
+        let mut files: crate::evidence::Sources = [
+            ("base.peli", "spec fn base(x: nat) -> nat { x }"),
+            ("stdout_write.pel", "pub fn stdout_write() { return 0; }"),
+            ("stdout_write.peli", "pub fn stdout_write() requires fits(MAX);"),
+            ("limits.peli", "const MAX: usize = 15;"),
+            ("fits.peli", "spec fn fits(n: nat) -> bool { n <= 15 }"),
+            ("bounds.peli", "proof fn below() ensures true {}"),
+            ("extra.peli", "spec fn extra() -> bool { true }"),
+        ]
+        .into_iter()
+        .map(|(name, text)| (name.into(), (format!("std/{name}"), text.into())))
+        .collect();
+        files.insert("main.pel".into(), ("main.pel".into(), "pub fn main() { stdout(); }".into()));
+        files.insert("main.steps".into(), ("main.steps".into(), "at 1 open below()".into()));
+        let unused = |sources: &crate::evidence::Sources| unused_standard(sources, "base.peli", "", |_, _| false);
+        assert_eq!(unused(&files), ["extra"]);
+        files.remove("main.steps");
+        files.get_mut("main.pel").unwrap().1 = "pub fn main() { return 0; }".into();
+        assert_eq!(unused(&files), ["bounds", "extra", "fits", "limits"]);
+        files.get_mut("main.pel").unwrap().1 = "pub fn main() = \"external.thy\";".into();
+        assert!(unused(&files).is_empty());
+    }
+
+    #[test]
+    fn standard_vocabulary_changes_invalidate_reused_declarations() {
+        let mut project = chain();
+        project.update("vocab.peli", Some(("std/vocab.peli".into(), "const N: usize = 1;")));
+        let cached = boundary(&project).unwrap();
+        let (before, links) = project.select(Some("main"));
+        let mut disk = Index::default();
+        let mut full = project.sources(None);
+        assert!(unused_standard(&full, "base.peli", "", |_, _| false).is_empty());
+        disk.select(Path::new("unused-project"), "main", &mut full);
+        assert_eq!(full, before);
+        assert!(before.contains_key("vocab.peli"));
+        let mut changes = Changes::default();
+        project.revise(
+            "main.pel",
+            Some(("main.pel".into(), "pub fn main() { return left(right(1)); }")),
+            Some(&mut changes),
+        );
+        assert!(!links.unwrap().unchanged(&changes));
+        assert!(cached.sources(&project, "main").is_none());
+        let mut full = project.sources(None);
+        assert_eq!(unused_standard(&full, "base.peli", "", |_, _| false), ["vocab"]);
+        disk.select(Path::new("unused-project"), "main", &mut full);
+        assert_eq!(full, project.sources(Some("main")));
+        assert!(!full.contains_key("vocab.peli"));
+    }
+
+    #[test]
+    fn standard_vocabulary_shadows_are_reversible() {
+        let mut project = Project::default();
+        project.update("main.pel", Some(("main.pel".into(), "pub fn main() { return f(k()); }")));
+        project.update("defs.peli", Some(("std/defs.peli".into(), "spec fn k() -> nat { 1 }")));
+        project.update("f.pel", Some(("std/f.pel".into(), "pub fn f(x: usize) { return x; }")));
+        project.update("defs.pel", Some(("defs.pel".into(), "pub fn defs() { return 0; }")));
+        project.update("f.peli", Some(("f.peli".into(), "spec fn f(x: nat) -> nat { x }")));
+        for target in [None, Some("main")] {
+            let inputs = project.sources(target);
+            assert!(inputs.contains_key("f.peli"));
+            assert!(!inputs.contains_key("f.pel"));
+            assert!(!inputs.contains_key("defs.peli"));
+        }
+        project.update("defs.pel", None);
+        project.update("f.peli", None);
+        let restored = project.sources(Some("main"));
+        assert!(restored.contains_key("defs.peli"));
+        assert!(restored.contains_key("f.pel"));
     }
 
     #[test]

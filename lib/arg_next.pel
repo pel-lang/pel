@@ -1,0 +1,13 @@
+pub fn arg_next(buf: &[u8], at: usize, k: usize) -> (r: usize)
+    requires at <= buf.len(), at == arg_at(buf, k), k < 1048576
+    ensures at <= r, r <= buf.len(),
+        r == at + arg_len(buf, k),
+        forall j in at..r: buf[j] != 0,
+        r < buf.len() ==> buf[r] == 0,
+        arg_at(buf, k + 1) == r + 1
+{
+    let r = arg_end(buf, at);
+    arg_len(buf, k);
+    assert arg_at(buf, k + 1) == r + 1;
+    return r;
+}

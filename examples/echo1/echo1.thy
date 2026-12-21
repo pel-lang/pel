@@ -77,7 +77,7 @@ proof
     obtain "?u1. t1 = elog_of u1 /\ tnext (Mach k z c (q + 16) h nf vf) R W t0 s1 u1" { apply tlog_back; assumption }
     have te "t1 = elog_of u1" { assumption }
     have tx "tnext (Mach k z c (q + 16) h nf vf) R W t0 s1 u1" { assumption }
-    have dj "(~svc h (q + 16) /\ s1 = go (fetch h (q + 16)) R W k z c (q + 16) h nf vf /\ u1 = t0) \/ (svc h (q + 16) /\ k 8 = 63 /\ k 0 = 0 /\ (?n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (q + 16 + 4) (\x. if k 1 <= x /\ x < k 1 + n then b (DIFF x (k 1)) else h x) nf vf /\ u1 = Got n b t0)) \/ (svc h (q + 16) /\ k 8 = 64 /\ k 0 = 1 /\ (?n. n <= k 2 /\ (!i. i < n ==> R (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (q + 16 + 4) h nf vf /\ u1 = Put n (\i. h (k 1 + i)) t0)) \/ (svc h (q + 16) /\ (k 8 = 63 \/ k 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (q + 16 + 4) h nf vf /\ u1 = t0)) \/ (svc h (q + 16) /\ k 8 = 93 /\ ~closed t0 /\ s1 = Mach k z c (q + 16) h nf vf /\ u1 = Exit (k 0) t0)" { unfold_at tx [tnext_def]; assumption }
+    have dj "(~svc h (q + 16) /\ s1 = go (fetch h (q + 16)) R W k z c (q + 16) h nf vf /\ u1 = t0) \/ (svc h (q + 16) /\ k 8 = 63 /\ k 0 = 0 /\ (?n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (q + 16 + 4) (\x. if k 1 <= x /\ x < k 1 + n then b (DIFF x (k 1)) else h x) nf vf /\ u1 = Got n b t0)) \/ (svc h (q + 16) /\ k 8 = 64 /\ k 0 = 1 /\ (?n. n <= k 2 /\ (!i. i < n ==> R (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (q + 16 + 4) h nf vf /\ u1 = Put n (\i. h (k 1 + i)) t0)) \/ (svc h (q + 16) /\ (k 8 = 63 \/ k 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (q + 16 + 4) h nf vf /\ u1 = t0)) \/ (svc h (q + 16) /\ k 8 = 93 /\ ~closed t0 /\ s1 = Mach k z c (q + 16) h nf vf /\ u1 = Exit (k 0) t0) \/ (svc h (q + 16) /\ sysrun (k 8) k h R W z c (q + 16) nf vf t0 s1 u1)" { unfold_at tx [tnext_def]; assumption }
     cases dj
     { have no "~svc h (q + 16)" { assumption }; absurd }
     { have se "s1 = Mach (UPDATE k 0 n) z c (q + 16 + 4) (\x. if k 1 <= x /\ x < k 1 + n then b (DIFF x (k 1)) else h x) nf vf" { assumption }
@@ -112,7 +112,11 @@ proof
       apply tstep_one >> { assumption | { unfold [echo1_allowed_def]; left; simp } | {
         rewrite [fr, go_def]; apply ends_rule1; simp [mpc_def, regs_def, memory_def]
         conjs >> { { simp [UPDATE_def, k30] } | { intro; simp [UPDATE_def]; apply kk; conjs >> assumption } | { apply qq; right; conjs >> { simp | assumption } } } } } }
-    { have no "k 8 = 93" { assumption }; unfold_at no [k8]; arith } }
+    { have no "k 8 = 93" { assumption }; unfold_at no [k8]; arith }
+    { have other "~(k 8 = 93) /\ ~(k 8 = 63 /\ k 0 = 0) /\ ~(k 8 = 64 /\ k 0 = 1)"
+        { apply sysrun_other "k 8" "k" "h" "R" "W" "z" "c" "q + 16" "nf" "vf" "t0" "s1" "u1"; assumption }
+      have stdin "k 8 = 63 /\ k 0 = 0" { split >> assumption }
+      cases other; absurd } }
 qed
 
 theorem same4: !h m0 lo hi p. (!x. lo <= x /\ x < hi ==> h x = m0 x) /\ lo <= p /\ p + 4 <= hi ==> fetch h p = fetch m0 p /\ (svc h p <=> svc m0 p)

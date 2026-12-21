@@ -139,8 +139,34 @@ func recordLayouts(params functionParameters, output string) []bufferRecord {
 	return records
 }
 
+func (p policy) publicParameters() *functionParameters {
+	if pairSignature(p.Result) {
+		need((p.Output == pairSlot || strings.HasPrefix(loanSlot(p.Output), "pel__loan_")) && p.StackWords == 0 && len(p.Records) == 0 && len(p.Owners) == 0 && p.Format == functionFormat &&
+			p.Stack >= 32 && p.Stack%16 == 0 && p.Law == "" && p.Protocol == "" && p.ReadWindow == "", "invalid public Result layout")
+		params := resultParameters(p.Parameters, p.Output)
+		source := sliceResult(params, p.Output)
+		if source == nil {
+			need(strings.HasPrefix(p.Result, "Result<"), "missing public slice source")
+		} else {
+			need(source.signature() == p.Result, "public slice origin or element type differs")
+		}
+		return &params
+	}
+	if p.StackWords == 0 {
+		return p.Parameters
+	}
+	need(p.StackWords <= 254 && stackLayout(p.Parameters.types()) && len(p.Records) == 0 && len(p.Owners) == 0 &&
+		p.Format == functionFormat && p.Result == "" && p.Output == "" && p.Stack >= 32 && p.Stack%16 == 0,
+		"invalid public stack argument layout")
+	params := make(functionParameters, p.StackWords+8)
+	for i := range params {
+		params[i] = "usize"
+	}
+	return &params
+}
+
 func (p policy) functionApproval() string {
-	text := p.Parameters.approval(p.Result)
+	text := p.publicParameters().approval(p.Result)
 	if len(p.Records) == 0 {
 		return text
 	}

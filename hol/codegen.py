@@ -1404,6 +1404,9 @@ def reserve_rejections(s):
 
 
 def proof_sets(checker, logs, roots, functions, images, constant="program_machine"):
+    constants = constant if isinstance(constant, dict) else dict.fromkeys(roots, constant)
+    require(constants.keys() == roots.keys(), "incomplete image bindings")
+    labels = "|".join(map(re.escape, sorted(set(constants.values()) | {"xprogram_machine"})))
     pattern = runpy.run_path(str(checker))["FILE"]
     sources = {folder.resolve(): name for name, folder in roots.items()}
     expected = {name: dict(proofs=info["proofs"], image=[info["bytes"], images[name]]) for name, info in functions.items()}
@@ -1421,9 +1424,9 @@ def proof_sets(checker, logs, roots, functions, images, constant="program_machin
             with path.open() as lines:
                 for line in lines:
                     if line.startswith("image "):
-                        match = re.fullmatch("image (" + re.escape(constant) + r"|xprogram_machine) (\d+) ([a-f0-9]{64})(?: binding \d+)?", line.rstrip("\n"))
+                        match = re.fullmatch("image (" + labels + r") (\d+) ([a-f0-9]{64})(?: binding \d+)?", line.rstrip("\n"))
                         require(pending is None and match, "ambiguous image from " + implementation)
-                        pending = (match[1] == "xprogram_machine", [int(match[2]), match[3]])
+                        pending = (match[1], [int(match[2]), match[3]])
                         continue
                     match = pattern.fullmatch(line.rstrip("\n"))
                     if not match:
@@ -1432,7 +1435,9 @@ def proof_sets(checker, logs, roots, functions, images, constant="program_machin
                     file = Path(match[1])
                     name = sources.get(file.parent.resolve())
                     if pending is not None:
-                        x86, bound = pending
+                        label, bound = pending
+                        x86 = label == "xprogram_machine"
+                        require(x86 or label == constants.get(name), "different image name from " + implementation)
                         key = "x86_image" if x86 else "image"
                         require(name is not None and key in expected[name]
                                 and file.name == ("xprogram.holproof" if x86 else "program.holproof")

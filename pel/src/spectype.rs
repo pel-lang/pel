@@ -677,16 +677,8 @@ impl<'a> Check<'a> {
                     }
                     for (i, a) in args.iter().enumerate() {
                         let (t, x) = match &a.kind {
-                            ExprKind::Call(op, args) if op == "#sub" && target.is_some() => {
-                                let [base, lo, hi] = args.as_slice() else { return Err(format!("line {}: expected a slice and two bounds", a.line)) };
-                                self.want(base, &Ty::Slice, "proof range source")?;
-                                if !matches!(base.kind, ExprKind::Var(..) | ExprKind::Old(..)) {
-                                    return Err(format!("line {}: a proof range needs a named slice", a.line));
-                                }
-                                let lo = self.want(lo, &Ty::Nat, "proof range start")?;
-                                let hi = self.want(hi, &Ty::Nat, "proof range end")?;
-                                (Ty::Slice, at(a.line, ExprKind::Call(op.clone(), vec![base.clone(), lo, hi])))
-                            }
+                            ExprKind::Call(op, _) if target.is_some() && matches!(op.as_str(), "#sub" | "#cat") =>
+                                (Ty::Slice, self.proof_slice(a)?),
                             _ => self.walk(a)?,
                         };
                         if let Some((p, want)) = target.and_then(|d| d.params.get(i)) {
@@ -715,6 +707,27 @@ impl<'a> Check<'a> {
             (Ty::Open, _) | (_, Ty::Open) => Ok(Ty::Open),
             (Ty::Any, t) | (t, Ty::Any) if !matches!(t, Ty::Data(_)) => Ok(t),
             (a, b) => Err(format!("line {line}: one case gives {} and another gives {}", say(&a), say(&b))),
+        }
+    }
+
+    fn proof_slice(&mut self, e: &Expr) -> Res<Expr> {
+        let line = e.line;
+        match &e.kind {
+            ExprKind::Call(op, args) if op == "#sub" => {
+                let [base, lo, hi] = args.as_slice() else { return Err(format!("line {line}: expected a slice and two bounds")) };
+                self.want(base, &Ty::Slice, "proof range source")?;
+                if !matches!(base.kind, ExprKind::Var(..) | ExprKind::Old(..)) {
+                    return Err(format!("line {line}: a proof range needs a named slice"));
+                }
+                let lo = self.want(lo, &Ty::Nat, "proof range start")?;
+                let hi = self.want(hi, &Ty::Nat, "proof range end")?;
+                Ok(at(line, ExprKind::Call(op.clone(), vec![base.clone(), lo, hi])))
+            }
+            ExprKind::Call(op, args) if op == "#cat" => {
+                let [a, b] = args.as_slice() else { return Err(format!("line {line}: expected two slices")) };
+                Ok(at(line, ExprKind::Call(op.clone(), vec![self.proof_slice(a)?, self.proof_slice(b)?])))
+            }
+            _ => self.want(e, &Ty::Slice, "proof slice"),
         }
     }
 

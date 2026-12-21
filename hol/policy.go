@@ -19,8 +19,12 @@ const stateFormat = "pel-linux-arm64-serve-state-1"
 const fileFormat = "pel-linux-arm64-file-1"
 const atomicFormat = "pel-arm64-lse-atomic-1"
 const regionFormat = "pel-linux-arm64-region-1"
+const scopeFormat = "pel-linux-arm64-scope-1"
+const wordScopeFormat = "pel-linux-arm64-scope64-1"
 const wordRegionFormat = "pel-linux-arm64-region64-1"
-const streamFormat = "pel-linux-arm64-stream-1"
+const streamFormat = "pel-linux-arm64-stream-2"
+const streamStartSize = 140
+const commandFormat = "pel-linux-arm64-command-1"
 const functionFormat = "pel-arm64-function-1"
 const portableFormat = "pel-arm64-x86_64-function-1"
 const abstractFormat = "pel-arm64-abstract-1"
@@ -39,6 +43,7 @@ type policy struct {
 	Claims       map[string]string   `json:"theorem_sha256"`
 	Definitions  string              `json:"definitions_sha256"`
 	Stack        uint64              `json:"stack_bytes"`
+	StackWords   uint64              `json:"stack_argument_words,omitempty"`
 	XStack       *uint64             `json:"x86_64_stack_bytes,omitempty"`
 	Counted      string              `json:"counted_steps,omitempty"`
 	StepLimit    string              `json:"step_limit,omitempty"`
@@ -247,11 +252,11 @@ func checkImage(elf []byte, machine, prefix string, startBytes int, dataSize uin
 }
 
 type requirements struct {
-	pinSteps, limit, observations, function, abstract bool
-	serve, file, stream, region, atomic               bool
-	state                                             string
-	x86                                               []byte
-	spare                                             []string
+	pinSteps, limit, observations, function, abstract    bool
+	serve, file, stream, command, region, scoped, atomic bool
+	state                                                string
+	x86                                                  []byte
+	spare                                                []string
 }
 
 func abstractLaw() {
@@ -288,6 +293,21 @@ func observationClaim(stack uint64) string {
 		`(!x1. (!x2. (!x3. (!x4. (%s ==> ((x0 x1 x2 x4) = (x0 x1 x3 x4)))))))))`, stack, agrees)
 }
 
+func checkEventStack(n uint64) {
+	need(n < 1<<63 && n%16 == 0, "invalid command or stream stack")
+}
+
+func commandModel(base *delta) {
+	for name := range base.consts {
+		need(!strings.HasPrefix(name, "pel_main_") && !strings.HasPrefix(name, "program_") &&
+			name != "linux_machine" && name != "linux_size", "command definition in shared model")
+	}
+	for name := range base.named {
+		need(!strings.HasPrefix(name, "pel_main_") && !strings.HasPrefix(name, "program_") &&
+			name != "linux_made" && name != "linux_sized", "command theorem in shared model")
+	}
+}
+
 func checkedPolicy(image []byte, output string, axioms map[string]bool, requested requirements, base *delta) policy {
 	clearTerms()
 	checkLogic()
@@ -304,21 +324,61 @@ func checkedPolicy(image []byte, output string, axioms map[string]bool, requeste
 	var owners []ownerRecord
 	var records []bufferRecord
 	_, buffer := named["buffer_machine_code"]
+	_, gate := named["stackgate_machine_code"]
+	_, pair := named["duo_machine_code"]
+	var stackWords uint64
+	streamOpen := false
+	var width resultWidth
+	if pair {
+		_, signed := named["program_i32"]
+		_, window := named["program_read_window"]
+		_, law := named["pel_public_law"]
+		need(!gate && !buffer && !signed && !window && !law && requested.function && !requested.abstract && !requested.pinSteps &&
+			!requested.limit && !requested.observations && len(requested.x86) == 0 && !requested.atomic && !requested.region &&
+			!requested.stream && !requested.serve && !requested.file && requested.state == "" && len(requested.spare) == 0 &&
+			(output == pairSlot || strings.HasPrefix(loanSlot(output), "pel__loan_")), "incompatible Result entry claims")
+	}
+	if gate {
+		_, signed := named["program_i32"]
+		need(!buffer && !signed && requested.function && !requested.abstract && !requested.pinSteps && !requested.limit &&
+			!requested.observations && len(requested.x86) == 0 && !requested.atomic && !requested.region && !requested.stream &&
+			!requested.serve && !requested.file && requested.state == "" && len(requested.spare) == 0 && output == "",
+			"incompatible stack entry claims")
+	}
 	if buffer {
 		need(requested.function && !requested.abstract && !requested.pinSteps && !requested.limit && !requested.observations &&
 			len(requested.x86) == 0 && !requested.atomic && !requested.region && !requested.stream && !requested.serve && !requested.file && requested.state == "" && len(requested.spare) == 0, "incompatible owner record claims")
 		_, signed := named["program_i32"]
 		need(!signed, "owner records require unsigned parameters")
 	}
-	if requested.stream {
+	if requested.command {
+		commandModel(base)
+		output = "workspace"
+		need(!requested.function && !requested.file && !requested.stream && !requested.serve && !requested.atomic &&
+			!requested.region && !requested.scoped && !requested.abstract && !requested.pinSteps && !requested.limit &&
+			!requested.observations && len(requested.x86) == 0 && requested.state == "" && len(requested.spare) == 0 &&
+			!gate && !buffer && !pair, "incompatible command claims")
+	}
+	if requested.stream || requested.command {
 		stack = stackBytes(theorem(entry))
-		need(thaw(theorem("program_contract"))[0] == streamContract(stack), "unexpected stream calling convention")
+		checkEventStack(stack)
+		contract := thaw(theorem("program_contract"))[0]
+		if _, x := consts["meets2x"]; x && contract != streamContract(stack) {
+			need(contract == streamContractOpen(stack), "unexpected stream calling convention")
+			streamOpen = true
+		} else {
+			need(contract == streamContract(stack), "unexpected stream calling convention")
+		}
 		claims = []string{"program_contract", "program_sized"}
-		outputs := functionParameters{"&mut [u8]"}
-		claims = append(claims, outputs.uniqueness(output, "", streamBindings()...)...)
+		if requested.command {
+			commandBindings()
+		} else {
+			outputs := functionParameters{"&mut [u8]"}
+			claims = append(claims, outputs.uniqueness(output, "", streamBindings()...)...)
+		}
 	} else {
 		stack = stackBytes(theorem("program_machine_code"))
-		parameters = provedParameters(stack)
+		parameters, width = provedParameters(stack, pair)
 		if buffer {
 			records = recordLayouts(parameters.types(), output)
 			claims = append(claims, recordUniqueness(parameters.types(), output, records)...)
@@ -337,7 +397,7 @@ func checkedPolicy(image []byte, output string, axioms map[string]bool, requeste
 		parameters, result = signedParameters(parameters)
 		claims = append(claims, "program_i32")
 	}
-	if !requested.function && !requested.stream && !requested.region && !requested.atomic {
+	if !requested.function && !requested.stream && !requested.command && !requested.region && !requested.atomic {
 		if requested.state == "" {
 			need(parameters == nil, "expected split executable ABI")
 		} else {
@@ -375,17 +435,65 @@ func checkedPolicy(image []byte, output string, axioms map[string]bool, requeste
 			modelNames = append(modelNames, "region_words", "region_words_post", "region_word_bounds")
 			claims = append(claims, "region_word_loaded", "region_word_adapter", "region_word_gate")
 		}
-		need(len(image) > prefix && len(image)%4 == 0 && natural(definition("region_size")) == uint64(len(image)) &&
-			natural(definition("program_size")) == uint64(len(image)-prefix), "unexpected Linux region size")
-		need(bytes.Equal(byteList("region_machine"), image) && bytes.Equal(byteList("region_stub"), image[:156]) &&
-			bytes.Equal(byteList("vm_machine"), image[156:276]) && bytes.Equal(byteList("program_machine"), image[prefix:]),
+		inner := image
+		if requested.scoped {
+			need(stack < 1<<63 && stack%16 == 0, "invalid scoped region callback frame")
+			need(len(image) > 68 && natural(definition("scope_size")) == uint64(len(image)) &&
+				bytes.Equal(byteList("scope_machine"), image) && bytes.Equal(byteList("scope_stub"), image[:68]),
+				"scope entry or region differs from proved machine code")
+			inner = image[68:]
+			format, machine, entry = scopeFormat, "scope", "scope_machine_code"
+			if words {
+				format = wordScopeFormat
+			}
+			modelNames = append(modelNames, "scope_post", "scope_trace", "scope_result")
+			claims = append(claims, "scope_installed", "scope_bytes", "scope_made", "scope_sized", "scope_wrapper", "scope_machine_code")
+		}
+		need(len(inner) > prefix && len(inner)%4 == 0 && natural(definition("region_size")) == uint64(len(inner)) &&
+			natural(definition("program_size")) == uint64(len(inner)-prefix), "unexpected Linux region size")
+		need(bytes.Equal(byteList("region_machine"), inner) && bytes.Equal(byteList("region_stub"), inner[:156]) &&
+			bytes.Equal(byteList("vm_machine"), inner[156:276]) && bytes.Equal(byteList("program_machine"), inner[prefix:]),
 			"region entry, allocator or callback differs from proved machine code")
 		if words {
-			need(bytes.Equal(byteList("region_word_stub"), image[276:prefix]), "word region adapter differs from proved machine code")
+			need(bytes.Equal(byteList("region_word_stub"), inner[276:prefix]), "word region adapter differs from proved machine code")
 		}
-		need(thaw(theorem(entry))[0] == regionEntry(stack, words), "unexpected region entry point or callback")
+		need(thaw(theorem("region_machine_code"))[0] == regionEntry(stack, words, false), "unexpected region entry point or callback")
+		if requested.scoped {
+			stack += 32
+			need(thaw(theorem(entry))[0] == regionEntry(stack, words, true), "unexpected scoped region entry or cleanup")
+		}
 		modelNames = append(modelNames, "vm_step", "vm_live", "vm_ends", "vm_post", "region_owner", "region_post", "region_limit")
-		claims = append(claims, "vm_machine_code", "region_made", "region_sized", "region_requires", "region_result", entry)
+		claims = append(claims, "vm_machine_code", "region_made", "region_sized", "region_requires", "region_result", "region_machine_code")
+	} else if pair {
+		format, machine, entry, result = functionFormat, "duo", "duo_machine_code", width.signature()
+		need(stack < 1<<63 && stack%16 == 0, "invalid Result frame")
+		stack += 32
+		public := resultParameters(parameters, output)
+		source := sliceResult(public, output)
+		length := 48
+		if source != nil {
+			result = source.signature()
+			length = 60
+		}
+		need(thaw(theorem(entry))[0] == resultEntry(public, stack, width, source), "unexpected Result entry or payload")
+		prefix, code := byteList("duo_stub"), byteList("program_machine")
+		need(len(prefix) == length && len(code) > 0 && len(code)%4 == 0 && natural(definition("program_size")) == uint64(len(code)) &&
+			natural(definition("duo_size")) == uint64(len(image)) && len(image) == len(prefix)+len(code) &&
+			bytes.Equal(image, byteList("duo_machine")) && bytes.Equal(image[:len(prefix)], prefix) && bytes.Equal(image[len(prefix):], code),
+			"Result entry or body differs from the proved function")
+		claims = append(claims, "duo_compiled", "duo_installed", "duo_bytes", "duo_made", "duo_sized", "duo_chosen", entry)
+	} else if gate {
+		format, machine, entry = functionFormat, "stackgate", "stackgate_machine_code"
+		need(stack < 1<<63 && stack%16 == 0, "invalid stack argument frame")
+		stack += 32
+		stackWords = provedStackWords(parameters.types(), stack)
+		prefix, code := byteList("stackgate_stub"), byteList("program_machine")
+		need(len(prefix) == 44 && len(code) > 0 && len(code)%4 == 0 && natural(definition("program_size")) == uint64(len(code)) &&
+			natural(definition("stackgate_size")) == uint64(len(image)) && len(image) == len(prefix)+len(code) &&
+			bytes.Equal(image, byteList("stackgate_machine")) && bytes.Equal(image[:len(prefix)], prefix) && bytes.Equal(image[len(prefix):], code),
+			"stack entry or body differs from the proved function")
+		contractNames = append(contractNames, "stackgate_args")
+		claims = append(claims, "stackgate_compiled", "stackgate_installed", "stackgate_bytes", "stackgate_made", "stackgate_sized", entry)
 	} else if buffer {
 		format, machine, entry = functionFormat, "buffer", "buffer_machine_code"
 		checkRecordImage(image, parameters.types(), records, stack)
@@ -400,12 +508,34 @@ func checkedPolicy(image []byte, output string, axioms map[string]bool, requeste
 		}
 		need(len(image) > 0 && len(image)%4 == 0 && natural(definition("program_size")) == uint64(len(image)), "expected the proved ARM64 function size")
 		need(bytes.Equal(byteList("program_machine"), image), "function bytes differ from program_machine")
-	} else if requested.stream {
-		format = streamFormat
-		checkImage(image, machine, "start", 112, 1<<20)
+	} else if requested.stream || requested.command {
 		offset := (uint64(len(image))+65535)&^uint64(65535) - 256
-		need(thaw(theorem(entry))[0] == streamEntry(stack, offset), "unexpected stream entry point or buffer placement")
-		modelNames = append(modelNames, "treaches", "tlog", "sys_conv", "meets2", "stream_told", "rd_ok", "gread", "ecount")
+		if requested.command {
+			format = commandFormat
+			checkImage(image, machine, "head", 240, 2<<20)
+			head := byteList("head_machine")
+			need(bytes.Equal(head[:100], byteList("argv_machine")) && bytes.Equal(head[100:], byteList("start_machine")) &&
+				natural(definition("head_size")) == 240 && natural(definition("argv_size")) == 100 &&
+				natural(definition("start_size")) == 140, "unexpected command startup layout")
+			need(thaw(theorem(entry))[0] == commandEntry(stack, offset), "unexpected command entry point or buffer placement")
+			need(thaw(theorem("program_status"))[0] == commandStatus(stack, offset), "unexpected command status theorem")
+			modelNames = append(modelNames, "entry_args", "argseq", "command_status", "puts", "exit_code")
+			claims = append(claims, "argv_installed", "start_installed", "argv_sized", "start_sized", "head_made", "head_sized", "program_status")
+		} else {
+			format = streamFormat
+			checkImage(image, machine, "start", streamStartSize, 1<<20)
+			need(thaw(theorem(entry))[0] == streamEntry(stack, offset), "unexpected stream entry point or buffer placement")
+		}
+		modelNames = append(modelNames, "treaches", "tlog", "sys_conv", "meets2", "stream_told", "rd_ok", "gread", "ecount", "io_ok", "gwrote", "wcount")
+		if streamOpen {
+			modelNames = append(modelNames, "meets2x", "espent")
+		}
+		if _, x := consts["io_any"]; x {
+			modelNames = append(modelNames, "io_any")
+		}
+		if _, x := consts["sys_any"]; x {
+			modelNames = append(modelNames, "sys_any", "sview", "scount", "zview", "zcount", "cut", "zheld", "eheld")
+		}
 		contractNames = append(contractNames, "pel_main_allowed", "program_allowed", "program_ensures")
 		claims = append(claims, "linux_made", "linux_sized", entry)
 	} else if requested.file {
@@ -437,11 +567,11 @@ func checkedPolicy(image []byte, output string, axioms map[string]bool, requeste
 		contractNames = append(contractNames, "program_ensures")
 		claims = append(claims, "program_start", "linux_made", "linux_sized", entry)
 	}
-	p := policy{Format: format, Output: output, Parameters: parameters, Result: result, Owners: owners, Records: records, Stack: stack, State: requested.state, Claims: map[string]string{}, Review: map[string]string{}}
+	p := policy{Format: format, Output: output, Parameters: parameters, Result: result, Owners: owners, Records: records, Stack: stack, StackWords: stackWords, State: requested.state, Claims: map[string]string{}, Review: map[string]string{}}
 	_, inner := named["program_read_code"]
 	_, outer := named["buffer_read_code"]
 	_, bound := named["program_read_window"]
-	need(inner == bound && outer == (inner && buffer), "incomplete machine read window proof")
+	need(inner == bound && outer == (inner && buffer) && !(gate && inner), "incomplete machine read window proof")
 	if inner {
 		need(requested.function && !requested.abstract && len(requested.x86) == 0 && !requested.limit && !requested.observations, "read windows require a concrete ARM64 function")
 		p.ReadWindow = provedReadWindow(parameters.types(), owners, records, stack)
@@ -491,10 +621,19 @@ func checkedPolicy(image []byte, output string, axioms map[string]bool, requeste
 		}
 	}
 	p.Contract = contract.digest()
+	if requested.stream || requested.command {
+		for _, name := range []string{"stream_told", "stream_live", "stream_short", "flush_step"} {
+			p.Review[name] = show(definition(name), nil)
+		}
+	}
+	if requested.command {
+		p.Review["program_contract"] = show(thaw(theorem("program_contract"))[0], nil)
+		p.Review["command_status"] = show(definition("command_status"), nil)
+	}
 	for name := range contract.names {
 		_, builtin := base.consts[name]
 		_, defined := defs[name]
-		if requested.abstract && defined && !builtin || strings.HasPrefix(name, "spec_") || name == "pel_main_requires" || name == "pel_main_ensures" || name == "program_ensures" || name == "program_requires" || requested.stream && (name == "program_allowed" || name == "pel_main_may") {
+		if requested.abstract && defined && !builtin || strings.HasPrefix(name, "spec_") || name == "pel_main_requires" || name == "pel_main_ensures" || name == "program_ensures" || name == "program_requires" || (requested.stream || requested.command) && (name == "program_allowed" || name == "pel_main_may") {
 			p.Review[name] = show(definition(name), nil)
 		}
 	}
@@ -563,6 +702,7 @@ func (p policy) require(got policy) {
 	need(sameBound(p.XStack, got.XStack), "x86-64 stack requirement differs from policy")
 	need(p.Contract == got.Contract, "contract differs from policy")
 	need(p.Stack == got.Stack, "stack requirement differs from policy")
+	need(p.StackWords == got.StackWords, "stack argument count differs from policy")
 	need(p.Counted == got.Counted, "counted step theorem differs from policy")
 	need(p.StepLimit == got.StepLimit, "main step limit differs from policy")
 	need(p.ReadWindow == got.ReadWindow, "machine read window differs from policy")
