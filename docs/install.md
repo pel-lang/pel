@@ -1,6 +1,7 @@
 # Install Pel
 
-The prebuilt preview runs on Apple silicon. It is tested on macOS 15.
+The published v0.1.1 installer runs on Apple silicon with macOS 13 or later.
+For Linux ARM64, use the [preview artifacts](#linux-arm64) below.
 Apple has not notarized these tools. If your Mac requires notarization,
 build from source or check with your administrator.
 
@@ -16,7 +17,26 @@ Run the install command again to update. Keep your own projects outside
 `~/.pel/current`. The installer checks the existing files before replacing
 them and stops if you have edited them.
 
-## Inspect the installer
+## Linux ARM64
+
+The v0.1.1 release predates the Linux installer. Download the
+`pel-preview-arm64` artifact from a successful [Preview run](https://github.com/pel-lang/pel/actions/workflows/preview.yml)
+and unpack it in a new directory. Run these commands there.
+
+```sh
+sha256sum -c SHA256SUMS
+sh install.sh --archive pel-*-linux-arm64.tar.gz
+export PATH="$HOME/.pel/current/bin:$PATH"
+pel --version
+```
+
+Use the script and archive from the same run. The script selects the
+archive digest for the host and checks it before extraction. On Linux it
+uses `sha256sum`, `tar` with gzip support and `mv -T`. Run the
+[example](../README.md#getting-started) with `hello/build/hello.linux`.
+To remove the preview, run `sh install.sh --uninstall` from the same directory.
+
+## Inspect the published macOS installer
 
 You can review the script before running it. It pins the SHA-256 of the
 archive built in [CI](https://github.com/pel-lang/pel/actions/workflows/preview.yml)

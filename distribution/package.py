@@ -31,30 +31,39 @@ def notices(tools):
             manifest.write(f"{sha(path)}  {path.relative_to(tools)}\n")
 
 
-def package(dest):
-    if (platform.system(), platform.machine()) != ("Darwin", "arm64"):
-        raise SystemExit("build the macOS arm64 package on Apple silicon")
-    if output("git", "status", "--porcelain"):
-        raise SystemExit("package a clean checkout")
-    dest.mkdir(parents=True)
-    source = dest / f"pel-{VERSION}.tar.gz"
-    archive = dest / f"pel-{VERSION}-macos-arm64.tar.gz"
-    script = dest / "install.sh"
-    subprocess.run(["git", "archive", "--format=tar.gz", f"--prefix=pel-{VERSION}/",
-                    "-o", source, "HEAD"], cwd=ROOT, check=True)
+def package_tools(dest, target):
+    archive = dest / f"pel-{VERSION}-{target}.tar.gz"
+    flags = ["--linux-arm64"] if target == "linux-arm64" else []
     with tempfile.TemporaryDirectory() as work:
         tools = Path(work) / "pel-tools"
-        subprocess.run(["sh", "hol/install.sh", tools], cwd=ROOT, check=True)
+        subprocess.run(["sh", "hol/install.sh", *flags, tools], cwd=ROOT, check=True)
         notices(tools)
         sysroot = output("rustc", "--print", "sysroot").encode() + b"/lib/rustlib/"
         for binary in sorted((tools / "bin").iterdir()):
             if sysroot in binary.read_bytes():
                 raise SystemExit(f"{binary.name} contains the local Rust toolchain path")
-            subprocess.run(["codesign", "--verify", "--strict", binary], check=True)
+            if target == "macos-arm64":
+                subprocess.run(["codesign", "--verify", "--strict", binary], check=True)
         RELEASE["archive_tools"](tools, archive)
+    return archive
+
+
+def package(dest):
+    if (platform.system(), platform.machine()) != ("Darwin", "arm64"):
+        raise SystemExit("build the preview packages on Apple silicon")
+    if output("git", "status", "--porcelain"):
+        raise SystemExit("package a clean checkout")
+    dest.mkdir(parents=True)
+    source = dest / f"pel-{VERSION}.tar.gz"
+    script = dest / "install.sh"
+    subprocess.run(["git", "archive", "--format=tar.gz", f"--prefix=pel-{VERSION}/",
+                    "-o", source, "HEAD"], cwd=ROOT, check=True)
+    macos = package_tools(dest, "macos-arm64")
+    linux = package_tools(dest, "linux-arm64")
     template = (ROOT / "distribution/install.sh.in").read_text()
-    script.write_text(template.replace("@VERSION@", VERSION).replace("@SHA256@", sha(archive)))
-    sums = "".join(f"{sha(p)}  {p.name}\n" for p in (source, archive, script))
+    script.write_text(template.replace("@VERSION@", VERSION)
+                      .replace("@MACOS_SHA256@", sha(macos)).replace("@LINUX_SHA256@", sha(linux)))
+    sums = "".join(f"{sha(p)}  {p.name}\n" for p in (source, macos, linux, script))
     (dest / "SHA256SUMS").write_text(sums)
     print(sums, end="")
 

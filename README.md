@@ -9,9 +9,8 @@ function contracts to guide [optimization](https://pel-lang.org/#optimization).
 
 ## Installation
 
-The [preview](docs/install.md) runs on Apple silicon with macOS 13 or later.
-The [installer](https://pel.sh/install) checks the download against a pinned
-SHA-256 hash. This build is not notarized.
+The published v0.1.1 [preview](docs/install.md) runs on Apple silicon with
+macOS 13 or later. For Linux ARM64, use the [preview artifacts](docs/install.md#linux-arm64).
 
 ```sh
 curl -fsSL https://pel.sh/install | sh
@@ -27,7 +26,10 @@ tools="$HOME/.pel/current"
 cd "$(mktemp -d)"
 cp -R "$tools/share/pel/examples/upcase" hello
 pel build hello
-printf 'Hello, Pel!\n' | hello/build/hello
+case "$(uname -s)" in
+  Darwin) printf 'Hello, Pel!\n' | hello/build/hello ;;
+  Linux)  printf 'Hello, Pel!\n' | hello/build/hello.linux ;;
+esac
 pel report hello
 ```
 

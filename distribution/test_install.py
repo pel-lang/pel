@@ -13,16 +13,20 @@ VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package
 
 def test_install(release, work):
     script = (release / "install.sh").read_bytes()
-    archive = release / f"pel-{VERSION}-macos-arm64.tar.gz"
-    subprocess.run(["shasum", "-a", "256", "-c", "SHA256SUMS"], cwd=release, check=True)
+    linux = sys.platform == "linux"
+    macos_archive = release / f"pel-{VERSION}-macos-arm64.tar.gz"
+    linux_archive = release / f"pel-{VERSION}-linux-arm64.tar.gz"
+    archive, other = (linux_archive, macos_archive) if linux else (macos_archive, linux_archive)
+    checksum = ["sha256sum"] if linux else ["shasum", "-a", "256"]
+    subprocess.run([*checksum, "-c", "SHA256SUMS"], cwd=release, check=True)
     home = work / "user home"
     home.mkdir()
     root = home / ".pel"
     tools = root / "current"
     env = {"HOME": str(home), "PATH": "/usr/bin:/bin"}
 
-    def install(*args, error=None):
-        result = subprocess.run(["/bin/sh", "-s", "--", *args], input=script, env=env, cwd=work,
+    def install(*args, error=None, setup=b""):
+        result = subprocess.run(["/bin/sh", "-s", "--", *args], input=setup + script, env=env, cwd=work,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if error is None:
             assert result.returncode == 0, result.stderr
@@ -32,9 +36,19 @@ def test_install(release, work):
 
     bad = work / "corrupt.tar.gz"
     bad.write_bytes(b"invalid tar")
+    install(setup=b'uname() { if [ "$1" = -s ]; then echo Linux; else echo x86_64; fi; }\n',
+            error=b"this preview requires")
+    install("--archive", other, error=b"SHA-256 mismatch")
     install("--archive", bad, error=b"SHA-256 mismatch")
     assert not root.exists()
-    install("--archive", archive)
+    env["URL"] = f"https://github.com/pel-lang/pel/releases/download/v{VERSION}/{archive.name}"
+    env["ARCHIVE"] = str(archive)
+    install(setup=b'''curl() {
+        while [ "$1" != -o ]; do shift; done
+        [ "$3" = "$URL" ] || exit 1
+        cp "$ARCHIVE" "$2"
+    }
+''')
     original = tools.readlink()
     install()
     assert tools.readlink() == original
@@ -62,7 +76,8 @@ def test_install(release, work):
     hello = work / "hello"
     shutil.copytree(tools / "share/pel/examples/upcase", hello)
     pel("build", "hello")
-    assert subprocess.check_output([hello / "build/hello"], input=b"Hello, Pel!\n", env=env) == b"HELLO, PEL!\n"
+    executable = hello / ("build/hello.linux" if linux else "build/hello")
+    assert subprocess.check_output([executable], input=b"Hello, Pel!\n", env=env) == b"HELLO, PEL!\n"
     assert b"program_traces" in pel("report", "hello")
     env["PATH"] += f":{Path(sys.executable).parent}:/usr/bin:/bin"
     proposal = json.loads(pel("review", "hello", "--json"))
@@ -70,10 +85,17 @@ def test_install(release, work):
     pel("build", "hello")
     pel("policy", "hello", "-o", "reviewed.json")
     pel("pack", "hello", "-o", "hello.pack")
-    receipt = subprocess.check_output([tools / "bin/pel-verify", "hello.pack", "--policy", "reviewed.json",
-                                       "--extract", "checked.elf", "--json"], cwd=work, env={"PATH": "/nonexistent"})
+    verify = [tools / "bin/pel-verify", "hello.pack", "--policy", "reviewed.json", "--json"]
+    receipt = subprocess.check_output([*verify, "--extract", "checked.elf"], cwd=work, env={"PATH": "/nonexistent"})
     assert json.loads(receipt)["verified"]
     assert (work / "checked.elf").read_bytes() == (hello / "build/hello.linux").read_bytes()
+    changed = bytearray((work / "checked.elf").read_bytes())
+    changed[-1] ^= 1
+    (work / "changed.elf").write_bytes(changed)
+    rejected = subprocess.run([*verify, "--elf", "changed.elf"], cwd=work, env={"PATH": "/nonexistent"},
+                              capture_output=True)
+    assert rejected.returncode != 0 and json.loads(rejected.stdout)["verified"] is False
+    assert b"supplied ELF differs from the bundle" in rejected.stdout + rejected.stderr
 
     license_file = tools / "share/pel/LICENSE"
     saved = license_file.read_bytes()

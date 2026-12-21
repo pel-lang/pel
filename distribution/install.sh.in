@@ -6,14 +6,21 @@ fail() {
     exit 1
 }
 
+checksum() {
+    case "$platform" in
+        macos-arm64) shasum -a 256 "$@" ;;
+        linux-arm64) sha256sum "$@" ;;
+    esac
+}
+
 check_install() (
     cd "$1"
     [ -f SHA256SUMS ] && [ ! -L SHA256SUMS ] || fail "missing package manifest"
     [ -z "$(find . ! -type d ! -type f -print)" ] || fail "unexpected file type in $1"
-    [ "$(cat .pel-release)" = "$2 $(shasum -a 256 SHA256SUMS)" ] || fail "unknown or changed release in $1"
+    [ "$(cat .pel-release)" = "$2 $(checksum SHA256SUMS)" ] || fail "unknown or changed release in $1"
     count=$(wc -l < SHA256SUMS)
     [ "$(find . -type f | wc -l)" -eq "$((count + 2))" ] || fail "unexpected files in $1"
-    shasum -a 256 -c SHA256SUMS >/dev/null || fail "installed files in $1 have changed"
+    checksum -c SHA256SUMS >/dev/null || fail "installed files in $1 have changed"
 )
 
 cleanup() {
@@ -27,8 +34,6 @@ main() {
     export PATH
     umask 077
     version='@VERSION@'
-    sha256='@SHA256@'
-    name="pel-$version-$sha256"
     root="${HOME:?}/.pel"
     archive=
     remove=no
@@ -40,7 +45,20 @@ main() {
     elif [ "$#" -ne 0 ]; then
         fail "usage: sh install.sh [--archive FILE | --uninstall]"
     fi
-    [ "$(uname -s)-$(uname -m)" = Darwin-arm64 ] || fail "this preview requires macOS on Apple silicon"
+    case "$(uname -s)-$(uname -m)" in
+        Darwin-arm64)
+            platform=macos-arm64
+            sha256='@MACOS_SHA256@'
+            replace=-fh
+            ;;
+        Linux-aarch64|Linux-arm64)
+            platform=linux-arm64
+            sha256='@LINUX_SHA256@'
+            replace=-fT
+            ;;
+        *) fail "this preview requires macOS on Apple silicon or Linux ARM64" ;;
+    esac
+    name="pel-$version-$sha256"
     case "$root" in /*) ;; *) fail "HOME must be an absolute path" ;; esac
     [ ! -L "$root" ] || fail "$root is a symbolic link"
     mkdir -p "$root"
@@ -72,19 +90,19 @@ main() {
             cat < "$archive" > "$stage/archive"
         else
             curl -q -fsSL --proto '=https' --proto-redir '=https' --retry 2 \
-                -o "$stage/archive" "https://github.com/pel-lang/pel/releases/download/v$version/pel-$version-macos-arm64.tar.gz"
+                -o "$stage/archive" "https://github.com/pel-lang/pel/releases/download/v$version/pel-$version-$platform.tar.gz"
         fi
-        (cd "$stage" && printf '%s  archive\n' "$sha256" | shasum -a 256 -c - >/dev/null) || fail "archive SHA-256 mismatch"
+        (cd "$stage" && printf '%s  archive\n' "$sha256" | checksum -c - >/dev/null) || fail "archive SHA-256 mismatch"
     fi
     if [ "$old" != "$name" ]; then
         [ ! -e "$root/$name" ] && [ ! -L "$root/$name" ] || fail "destination already exists"
         tar -xzf "$stage/archive" -C "$stage"
-        (cd "$stage/pel-tools" && printf '%s %s\n' "$name" "$(shasum -a 256 SHA256SUMS)" > .pel-release)
+        (cd "$stage/pel-tools" && printf '%s %s\n' "$name" "$(checksum SHA256SUMS)" > .pel-release)
         check_install "$stage/pel-tools" "$name"
         [ "$("$stage/pel-tools/bin/pel" --version)" = "pel $version" ] || fail "unexpected compiler version"
         ln -s "$name" "$stage/current"
         mv "$stage/pel-tools" "$root/$name"
-        if ! mv -fh "$stage/current" "$root/current"; then
+        if ! mv "$replace" "$stage/current" "$root/current"; then
             mv "$root/$name" "$stage/pel-tools"
             fail "could not activate Pel"
         fi
