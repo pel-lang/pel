@@ -1,0 +1,21 @@
+pub fn poll_fd(fd: usize, op: usize, seconds: usize, nanos: usize) -> (hint: usize)
+    requires fd <= 2147483647, op == 1 || op == 2,
+        seconds < 9223372036854775808, nanos < 1000000000
+    ensures events.count() == 1, events.len() == 8, events[1] == 1,
+        events[2] == seconds, events[3] == nanos,
+        events[6] == poll_request(fd, op),
+        hint == poll_decision(fd, op, events[0], events[7]),
+        hint == 0 || hint == 1 || hint == 2 || hint == 4 || hint == 5 ||
+            hint == 7 || hint == 8 || hint == 9,
+        read.count() == 0, write.count() == 0, read.len() == 0, write.len() == 0
+    waits as events
+{
+    let mut rows: [u64; 1];
+    let mut timeout: [u64; 2];
+    let request = poll_word(fd, op);
+    rows[0] = request as u64;
+    timeout[0] = seconds as u64;
+    timeout[1] = nanos as u64;
+    let raw = poll_once(rows, timeout);
+    return poll_one(fd, op, raw, rows[0] as usize);
+}

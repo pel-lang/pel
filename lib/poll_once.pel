@@ -1,0 +1,24 @@
+pub fn poll_once(rows: &mut [u64], timeout: &mut [u64]) -> (r: usize)
+    nonnull timeout
+    requires rows.len() > 0, rows.len() <= 2147483647, timeout.len() == 2,
+        timeout[0] < 9223372036854775808, timeout[1] < 1000000000
+    ensures
+        r <= rows.len() || r >= 18446744073709547521,
+        forall i in 0..rows.len(): rows[i] % 281474976710656 == old(rows)[i] % 281474976710656,
+        forall i in 0..rows.len(): r == 0 ==> rows[i] < 281474976710656,
+        forall i in 0..rows.len(): r == rows.len() ==> rows[i] >= 281474976710656,
+        r <= rows.len() ==> timeout[1] < 1000000000,
+        r <= rows.len() ==> timeout[0] < old(timeout)[0] ||
+            (timeout[0] == old(timeout)[0] && timeout[1] <= old(timeout)[1]),
+        log.count() == 1, log.len() == 6 + 2 * rows.len(),
+        log[0] == r, log[1] == rows.len(),
+        log[2] == old(timeout)[0], log[3] == old(timeout)[1],
+        log[4] == timeout[0], log[5] == timeout[1],
+        forall i in 0..rows.len(): log[6 + i] == old(rows)[i],
+        forall i in 0..rows.len(): log[6 + rows.len() + i] == rows[i],
+        read.count() == 0, write.count() == 0, read.len() == 0, write.len() == 0
+    free r
+    free rows[0..]
+    free timeout[0..]
+    waits as log
+= "poll_once.thy";

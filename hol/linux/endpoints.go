@@ -20,6 +20,8 @@ func checkEndpoints(cmd *exec.Cmd, t test) {
 	var err error
 	if len(t.Endpoints) == 1 {
 		err = checkWriter(cmd, t.Endpoints[0])
+	} else if t.Endpoints[0] == "pipe" || t.Endpoints[0] == "full" {
+		err = checkWritePair(cmd, t)
 	} else {
 		err = checkPeers(cmd, t)
 	}
@@ -58,23 +60,41 @@ func argvBytes(args []string) []byte {
 	return data
 }
 
+func pagePipe(blocking bool) (*os.File, *os.File) {
+	var pipe [2]int
+	must(syscall.Pipe2(pipe[:], syscall.O_CLOEXEC))
+	page := os.Getpagesize()
+	size, _, e := syscall.Syscall(syscall.SYS_FCNTL, uintptr(pipe[1]), syscall.F_SETPIPE_SZ, uintptr(page))
+	if e != 0 || int(size) != page {
+		panic(fmt.Sprintf("cannot size pipe to one page, got %d (%v)", size, e))
+	}
+	reader := os.NewFile(uintptr(pipe[0]), "pipe")
+	writer := os.NewFile(uintptr(pipe[1]), "writer")
+	must(syscall.SetNonblock(pipe[1], !blocking))
+	return reader, writer
+}
+
+func fillPipe(writer *os.File, data []byte) {
+	fd := int(writer.Fd())
+	n, err := syscall.Write(fd, data)
+	must(err)
+	if n != os.Getpagesize() || n != len(data) {
+		panic("incomplete pipe fill")
+	}
+	if _, err := syscall.Write(fd, []byte{0}); err != syscall.EAGAIN {
+		panic("pipe was not full")
+	}
+}
+
 func checkWriter(cmd *exec.Cmd, mode string) error {
 	cmd.Args[0] = "writer"
 	var want []byte
 	var reader, writer *os.File
 	switch mode {
 	case "complete", "short", "blocked":
-		var pipe [2]int
-		must(syscall.Pipe2(pipe[:], syscall.O_CLOEXEC))
-		reader = os.NewFile(uintptr(pipe[0]), "pipe")
+		reader, writer = pagePipe(false)
 		defer reader.Close()
-		writer = os.NewFile(uintptr(pipe[1]), "writer")
 		page := os.Getpagesize()
-		size, _, e := syscall.Syscall(syscall.SYS_FCNTL, uintptr(pipe[1]), syscall.F_SETPIPE_SZ, uintptr(page))
-		if e != 0 || int(size) != page {
-			panic(fmt.Sprintf("cannot size pipe to one page, got %d (%v)", size, e))
-		}
-		must(syscall.SetNonblock(pipe[1], true))
 		want = argvBytes(cmd.Args)
 		if mode == "short" {
 			first := make([]byte, page-len(want)-1)
@@ -85,11 +105,7 @@ func checkWriter(cmd *exec.Cmd, mode string) error {
 			want = argvBytes(cmd.Args)[:page]
 		} else if mode == "blocked" {
 			want = bytes.Repeat([]byte{0xa5}, page)
-			n, err := syscall.Write(pipe[1], want)
-			must(err)
-			if n != len(want) {
-				panic("incomplete pipe fill")
-			}
+			fillPipe(writer, want)
 		}
 	case "disconnected":
 		pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
@@ -108,6 +124,60 @@ func checkWriter(cmd *exec.Cmd, mode string) error {
 	err := cmd.Wait()
 	if reader != nil {
 		expectBytes(reader, want, true)
+	}
+	return err
+}
+
+func checkWritePair(cmd *exec.Cmd, t test) error {
+	page := os.Getpagesize()
+	if len(t.Endpoints) != 2 || len(t.Extra) != 1 || len(t.ExtraWant) != 1 {
+		panic("expected two pipe fixtures")
+	}
+	seed := [2][]byte{t.Input, t.Extra[0]}
+	want := [2][]byte{t.Output, t.ExtraWant[0]}
+	var readers [2]*os.File
+	for i, mode := range t.Endpoints {
+		reader, writer := pagePipe(mode == "gate")
+		readers[i] = reader
+		defer reader.Close()
+		cmd.ExtraFiles = append(cmd.ExtraFiles, writer)
+		switch mode {
+		case "pipe":
+			if len(seed[i]) != 0 {
+				panic("unexpected pipe contents")
+			}
+		case "full":
+			fillPipe(writer, seed[i])
+			want[i] = append(bytes.Clone(seed[i]), want[i]...)
+		case "gate":
+			if i != 1 || len(seed[i]) != 0 || len(want[i]) != 2*page || len(want[0]) < page {
+				panic("bad handoff size")
+			}
+		default:
+			panic("unknown pipe fixture")
+		}
+	}
+	must(cmd.Start())
+	for _, file := range cmd.ExtraFiles {
+		must(file.Close())
+	}
+	if t.Endpoints[1] == "gate" {
+		consume := func(i, n int) {
+			got := make([]byte, n)
+			_, err := io.ReadFull(readers[i], got)
+			must(err)
+			if !bytes.Equal(got, want[i][:n]) {
+				panic("wrong prefix at pipe handoff")
+			}
+			want[i] = want[i][n:]
+		}
+		consume(1, 1)
+		consume(0, page)
+		consume(1, page-1)
+	}
+	err := cmd.Wait()
+	for i, reader := range readers {
+		expectBytes(reader, want[i], true)
 	}
 	return err
 }
@@ -137,6 +207,16 @@ func checkPeers(cmd *exec.Cmd, t test) error {
 	exchanges := count
 	if dialog {
 		exchanges *= 2
+	} else if t.Endpoints[0] == "staggered" {
+		exchanges = len(input)
+		if exchanges < 3*count || exchanges%count != 0 {
+			panic("missing client turns")
+		}
+		for _, mode := range t.Endpoints {
+			if mode != "staggered" {
+				panic("mixed client turns")
+			}
+		}
 	}
 	if len(input) != exchanges || len(output) != exchanges {
 		panic("endpoint exchange count mismatch")
@@ -164,7 +244,7 @@ func checkPeers(cmd *exec.Cmd, t test) error {
 			output[i] = fillSocket(pair[1])
 		case "shutdown":
 			must(syscall.Shutdown(pair[0], syscall.SHUT_RD))
-		case "eof", "idle":
+		case "eof", "idle", "staggered":
 		default:
 			panic("unknown socket fixture")
 		}

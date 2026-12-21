@@ -1750,11 +1750,23 @@ proof apply elog_induct { intro; rewrite [eapp_def]; assumption } { intro; unfol
 
 define evlog (t:elog) = ?t0. t = elog_of t0;
 
-theorem tlog_pick: !lo hi m0 q s n (M1:(num -> num) -> num -> bool) (M2:(num -> num) -> num -> bool) (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> elog -> (num -> (num -> num) -> elog -> bool) -> bool) (Y:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> elog -> (num -> (num -> num) -> elog -> bool) -> bool).
-  selector s (within lo hi (fetch m0)) q /\ q + 12 + s < WORD /\
+define route_event selr (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> elog -> (num -> (num -> num) -> elog -> bool) -> bool) Y U V (a:num -> num) h t Q =
+  (a selr = 0 /\ Z U V a h t Q) \/ (~(a selr = 0) /\ Y U V (UPDATE a selr (DIFF (a selr) 1)) h t Q);
+
+define route_exit selr (A1:(num -> num) -> (num -> num) -> elog -> elog -> bool) A2 (a:num -> num) h t t1 =
+  (a selr = 0 /\ A1 a h t t1) \/ (~(a selr = 0) /\ A2 (UPDATE a selr (DIFF (a selr) 1)) h t t1);
+
+define pick2_8 (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> elog -> (num -> (num -> num) -> elog -> bool) -> bool) Y U V (a:num -> num) h t Q =
+  (a 8 = 0 /\ Z U V a h t Q) \/ (~(a 8 = 0) /\ Y U V (UPDATE a 8 (DIFF (a 8) 1)) h t Q);
+
+define pickA8 (A1:(num -> num) -> (num -> num) -> elog -> elog -> bool) A2 (a:num -> num) h t t1 =
+  (a 8 = 0 /\ A1 a h t t1) \/ (~(a 8 = 0) /\ A2 (UPDATE a 8 (DIFF (a 8) 1)) h t t1);
+
+theorem tlog_route: !selr lo hi m0 q s n (M1:(num -> num) -> num -> bool) (M2:(num -> num) -> num -> bool) (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> elog -> (num -> (num -> num) -> elog -> bool) -> bool) (Y:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> elog -> (num -> (num -> num) -> elog -> bool) -> bool).
+  selr < 16 /\ route_code selr s (within lo hi (fetch m0)) q /\ q + 12 + s < WORD /\
   (!U V r h t Q. Z U V r h t Q ==> ?t0. t = elog_of t0) /\ (!U V r h t Q. Y U V r h t Q ==> ?t0. t = elog_of t0) /\
   meets2 tlog (sys_conv lo hi m0) n M1 anyl Z (q + 12) /\ meets2 tlog (sys_conv lo hi m0) n M2 anyl Y (q + 12 + s) ==>
-  meets2 tlog (sys_conv lo hi m0) n (pickm M1 M2) anyl (pick2 Z Y) q
+  meets2 tlog (sys_conv lo hi m0) n (route_writes selr M1 M2) anyl (route_event selr Z Y) q
 proof
   intro
   have zl "!U V r h t Q. (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> elog -> (num -> (num -> num) -> elog -> bool) -> bool) U V r h t Q ==> ?t0. t = elog_of t0" { assumption }
@@ -1764,11 +1776,11 @@ proof
   obtain "?f. f = within lo hi (fetch m0)" { exists "within lo hi (fetch m0)"; simp [] }
   have fdef "f = within lo hi (fetch m0)" { assumption }
   have fback "within lo hi (fetch m0) = f" { rewrite [fdef] }
-  have code "selector s f q" { rewrite [fdef]; assumption }
-  unfold_at code [selector_def, installed_def]
-  have i1 "f q = Cbz 7 12" { assumption }
+  have code "route_code selr s f q" { rewrite [fdef]; assumption }
+  unfold_at code [route_code_def, installed_def]
+  have i1 "f q = Cbz selr 12" { assumption }
   have e2 "q + 4 + 4 = q + 8" { arith }
-  have i2 "f (q + 4) = Subi 7 7 1" { assumption }
+  have i2 "f (q + 4) = Subi selr selr 1" { assumption }
   have i3a "f (q + 4 + 4) = Branch (4 + s)" { assumption }
   unfold_at i3a [e2]
   have i3 "f (q + 8) = Branch (4 + s)" { assumption }
@@ -1780,15 +1792,15 @@ proof
   have st "stack R W x0 n" { have a "stack R W (regs s') n" { assumption }; unfold_at a [se, regs_def]; assumption }
   have ag "!x. lo <= x /\ x < hi ==> x4 x = m0 x" { have a "!x. lo <= x /\ x < hi ==> memory s' x = m0 x" { assumption }; unfold_at a [se, memory_def]; assumption }
   have ut "untouched W lo hi" { assumption }
-  have pk "pick2 Z Y (\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31)) (\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31)) x0 x4 t (Q:num -> (num -> num) -> elog -> bool)"
-    { have a "pick2 Z Y (\p. R p /\ ~(regs s' 31 <= p + n /\ p < regs s' 31)) (\p. W p /\ ~(regs s' 31 <= p + n /\ p < regs s' 31)) (regs s') (memory s') t (Q:num -> (num -> num) -> elog -> bool)" { assumption }
+  have pk "route_event selr Z Y (\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31)) (\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31)) x0 x4 t (Q:num -> (num -> num) -> elog -> bool)"
+    { have a "route_event selr Z Y (\p. R p /\ ~(regs s' 31 <= p + n /\ p < regs s' 31)) (\p. W p /\ ~(regs s' 31 <= p + n /\ p < regs s' 31)) (regs s') (memory s') t (Q:num -> (num -> num) -> elog -> bool)" { assumption }
       unfold_at a [se, regs_def, memory_def]; assumption }
-  unfold_at pk [pick2_def]
-  have either "(x0 7 = 0 /\ Z (\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31)) (\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31)) x0 x4 t (Q:num -> (num -> num) -> elog -> bool)) \/ (~(x0 7 = 0) /\ Y (\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31)) (\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31)) (UPDATE x0 7 (DIFF (x0 7) 1)) x4 t (Q:num -> (num -> num) -> elog -> bool))" { assumption }
+  unfold_at pk [route_event_def]
+  have either "(x0 selr = 0 /\ Z (\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31)) (\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31)) x0 x4 t (Q:num -> (num -> num) -> elog -> bool)) \/ (~(x0 selr = 0) /\ Y (\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31)) (\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31)) (UPDATE x0 selr (DIFF (x0 selr) 1)) x4 t (Q:num -> (num -> num) -> elog -> bool))" { assumption }
   have words "!y. (x0:num -> num) y < WORD" { unfold_at fn [fine_def]; assumption }
   rewrite [se, regs_def, memory_def, pq]
-  cases "x0 7 = 0"
-  { have zero "x0 7 = 0" { assumption }
+  cases "x0 selr = 0"
+  { have zero "x0 selr = 0" { assumption }
     have zz "Z (\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31)) (\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31)) x0 x4 t (Q:num -> (num -> num) -> elog -> bool)" { cases either { assumption } { absurd } }
     obtain "?t0. t = elog_of t0" { apply zl "\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31)" "\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31)" "x0" "x4" "t" "Q"; assumption }
     have te "t = elog_of t0" { assumption }
@@ -1803,36 +1815,36 @@ proof
             { unfold [sys_conv_parts]; rewrite [regs_def, memory_def]; assumption } }
         unfold_at a [sys_conv_parts, regs_def, memory_def]; assumption }
     rewrite [te]
-    apply seg_go2 "R" "W" "lo" "hi" "m0" "Mach x0 x1 x2 q x4 x5 x6" "anyl x0 x4 (elog_of t0)" "\v t1. (mpc v = x0 30 /\ abi (regs v) x0) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~(pickm (M1:(num -> num) -> num -> bool) (M2:(num -> num) -> num -> bool)) x0 p ==> memory v p = x4 p)" "t0" >> { assumption | { intro; rewrite [memory_def]; apply ag >> assumption } | { unfold [anyl_def] } | {
+    apply seg_go2 "R" "W" "lo" "hi" "m0" "Mach x0 x1 x2 q x4 x5 x6" "anyl x0 x4 (elog_of t0)" "\v t1. (mpc v = x0 30 /\ abi (regs v) x0) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~(route_writes selr (M1:(num -> num) -> num -> bool) (M2:(num -> num) -> num -> bool)) x0 p ==> memory v p = x4 p)" "t0" >> { assumption | { intro; rewrite [memory_def]; apply ag >> assumption } | { unfold [anyl_def] } | {
       exists "Mach x0 x1 x2 (q + 12) x4 x5 x6"; split { rewrite [fback]; apply reaches_rule2; rewrite [s1]; apply reaches_rule1 }
       unfold [evg_def]; intro
       have ev0 "evs (tlog R W) (anyl x0 x4 (elog_of t0)) (\v t1. (mpc v = x0 30 /\ abi (regs v) x0) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~(M1) x0 p ==> memory v p = x4 p)) (Mach x0 x1 x2 (q + 12) x4 x5 x6) (elog_of t0)" { have a "evs (tlog R W) (anyl x0 x4 t) (\v t1. (mpc v = x0 30 /\ abi (regs v) x0) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~(M1) x0 p ==> memory v p = x4 p)) (Mach x0 x1 x2 (q + 12) x4 x5 x6) t" { assumption }; unfold_at a [te]; assumption }
-      apply evs_weak "tlog R W" "anyl x0 x4 (elog_of t0)" "anyl x0 x4 (elog_of t0)" "\v t1. (mpc v = x0 30 /\ abi (regs v) x0) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~(M1) x0 p ==> memory v p = x4 p)" "\v t1. (mpc v = x0 30 /\ abi (regs v) x0) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~(pickm (M1:(num -> num) -> num -> bool) (M2:(num -> num) -> num -> bool)) x0 p ==> memory v p = x4 p)" >> { assumption | { intro; assumption } | {
+      apply evs_weak "tlog R W" "anyl x0 x4 (elog_of t0)" "anyl x0 x4 (elog_of t0)" "\v t1. (mpc v = x0 30 /\ abi (regs v) x0) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~(M1) x0 p ==> memory v p = x4 p)" "\v t1. (mpc v = x0 30 /\ abi (regs v) x0) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~(route_writes selr (M1:(num -> num) -> num -> bool) (M2:(num -> num) -> num -> bool)) x0 p ==> memory v p = x4 p)" >> { assumption | { intro; assumption } | {
         intro_as "v" "t1"; intro
         have fr "!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~M1 x0 p ==> memory v p = x4 p" { assumption }
-        conjs >> { assumption | { intro1; intro; apply fr { assumption } { intro; have no "~pickm M1 M2 x0 p" { assumption }; simp_at no [pickm_def, zero] } } } } } } }
+        conjs >> { assumption | { intro1; intro; apply fr { assumption } { intro; have no "~route_writes selr M1 M2 x0 p" { assumption }; simp_at no [route_writes_def, zero] } } } } } } }
   }
-  { have nf "~(x0 7 = 0)" { assumption }
-    have yy "Y (\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31)) (\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31)) (UPDATE x0 7 (DIFF (x0 7) 1)) x4 t (Q:num -> (num -> num) -> elog -> bool)" { cases either { absurd } { assumption } }
-    obtain "?t0. t = elog_of t0" { apply yl "\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31)" "\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31)" "UPDATE x0 7 (DIFF (x0 7) 1)" "x4" "t" "Q"; assumption }
+  { have nf "~(x0 selr = 0)" { assumption }
+    have yy "Y (\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31)) (\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31)) (UPDATE x0 selr (DIFF (x0 selr) 1)) x4 t (Q:num -> (num -> num) -> elog -> bool)" { cases either { absurd } { assumption } }
+    obtain "?t0. t = elog_of t0" { apply yl "\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31)" "\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31)" "UPDATE x0 selr (DIFF (x0 selr) 1)" "x4" "t" "Q"; assumption }
     have te "t = elog_of t0" { assumption }
-    have one "1 <= x0 7" { note zo zero_or_more "x0 7"; cases zo { absurd } { assumption } }
-    note dd diff_spec "x0 7" "1"
-    note r7 words "7"
-    have sub "WSUB (x0 7) 1 = DIFF (x0 7) 1" { apply wsub_small { arith } { assumption } }
-    have dl "DIFF (x0 7) 1 < WORD" { arith }
+    have one "1 <= x0 selr" { note zo zero_or_more "x0 selr"; cases zo { absurd } { assumption } }
+    note dd diff_spec "x0 selr" "1"
+    note bound words "selr"
+    have sub "WSUB (x0 selr) 1 = DIFF (x0 selr) 1" { apply wsub_small { arith } { assumption } }
+    have dl "DIFF (x0 selr) 1 < WORD" { arith }
     clear dd
-    obtain "?u. u = UPDATE x0 7 (DIFF (x0 7) 1)" { exists "UPDATE x0 7 (DIFF (x0 7) 1)"; simp }
-    have ud "u = UPDATE x0 7 (DIFF (x0 7) 1)" { assumption }
-    have back "UPDATE x0 7 (DIFF (x0 7) 1) = u" { rewrite [ud] }
+    obtain "?u. u = UPDATE x0 selr (DIFF (x0 selr) 1)" { exists "UPDATE x0 selr (DIFF (x0 selr) 1)"; simp }
+    have ud "u = UPDATE x0 selr (DIFF (x0 selr) 1)" { assumption }
+    have back "UPDATE x0 selr (DIFF (x0 selr) 1) = u" { rewrite [ud] }
     unfold_at yy [back]
-    have uo "!y. ~(y = 7) ==> u y = x0 y" { intro; rewrite [ud]; apply update_same; assumption }
-    have u31 "u 31 = x0 31" { apply uo; simp }
-    have u30 "u 30 = x0 30" { apply uo; simp }
+    have uo "!y. ~(y = selr) ==> u y = x0 y" { intro; rewrite [ud]; apply update_same; assumption }
+    have u31 "u 31 = x0 31" { apply uo; arith }
+    have u30 "u 30 = x0 30" { apply uo; arith }
     have fu "fine u x4"
       { unfold_at fn [fine_def]; unfold [fine_def]; split
-        { intro; cases "y = 7"
-          { have e "y = 7" { assumption }; rewrite [e, ud, update_at]; assumption }
+        { intro; cases "y = selr"
+          { have e "y = selr" { assumption }; rewrite [e, ud, update_at]; assumption }
           { note e uo "y"; rewrite [e]; apply words } }
         { assumption } }
     have su "stack R W u n" { unfold_at st [stack_def]; unfold [stack_def, u31]; conjs >> assumption }
@@ -1841,7 +1853,7 @@ proof
     have w1 "WADD q 4 = q + 4" { apply wadd_small { simp } { arith } }
     have w2 "WADD (q + 4) 4 = q + 8" { apply wadd_small { arith } { arith } }
     have w3 "WADD (q + 8) (4 + s) = q + 12 + s" { apply wadd_small { arith } { assumption } }
-    have no "x0 7 = 0 <=> F" { split { intro; absurd } { intro; absurd } }
+    have no "x0 selr = 0 <=> F" { split { intro; absurd } { intro; absurd } }
     have s1 "step (Mach x0 x1 x2 q x4 x5 x6) f R W = Mach x0 x1 x2 (q + 4) x4 x5 x6" { rewrite [step_def, i1, go_def, no, cond_false, w1] }
     have s2 "step (Mach x0 x1 x2 (q + 4) x4 x5 x6) f R W = Mach u x1 x2 (q + 8) x4 x5 x6" { rewrite [step_def, i2, go_def, sub, back, w2] }
     have s3 "step (Mach u x1 x2 (q + 8) x4 x5 x6) f R W = Mach u x1 x2 (q + 12 + s) x4 x5 x6" { rewrite [step_def, i3, go_def, w3] }
@@ -1854,11 +1866,11 @@ proof
             { unfold [sys_conv_parts]; rewrite [regs_def, memory_def, u31]; assumption } }
         unfold_at a [sys_conv_parts, regs_def, memory_def]; assumption }
     rewrite [te]
-    apply seg_go2 "R" "W" "lo" "hi" "m0" "Mach x0 x1 x2 q x4 x5 x6" "anyl x0 x4 (elog_of t0)" "\v t1. (mpc v = x0 30 /\ abi (regs v) x0) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~(pickm (M1:(num -> num) -> num -> bool) (M2:(num -> num) -> num -> bool)) x0 p ==> memory v p = x4 p)" "t0" >> { assumption | { intro; rewrite [memory_def]; apply ag >> assumption } | { unfold [anyl_def] } | {
+    apply seg_go2 "R" "W" "lo" "hi" "m0" "Mach x0 x1 x2 q x4 x5 x6" "anyl x0 x4 (elog_of t0)" "\v t1. (mpc v = x0 30 /\ abi (regs v) x0) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~(route_writes selr (M1:(num -> num) -> num -> bool) (M2:(num -> num) -> num -> bool)) x0 p ==> memory v p = x4 p)" "t0" >> { assumption | { intro; rewrite [memory_def]; apply ag >> assumption } | { unfold [anyl_def] } | {
       exists "Mach u x1 x2 (q + 12 + s) x4 x5 x6"; split { rewrite [fback]; apply reaches_rule2; rewrite [s1]; apply reaches_rule2; rewrite [s2]; apply reaches_rule2; rewrite [s3]; apply reaches_rule1 }
       unfold [evg_def]; intro
       have ev0 "evs (tlog R W) (anyl u x4 (elog_of t0)) (\v t1. (mpc v = u 30 /\ abi (regs v) u) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(u 31 <= p + n /\ p < u 31) /\ ~(M2) u p ==> memory v p = x4 p)) (Mach u x1 x2 (q + 12 + s) x4 x5 x6) (elog_of t0)" { have a "evs (tlog R W) (anyl u x4 t) (\v t1. (mpc v = u 30 /\ abi (regs v) u) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(u 31 <= p + n /\ p < u 31) /\ ~(M2) u p ==> memory v p = x4 p)) (Mach u x1 x2 (q + 12 + s) x4 x5 x6) t" { assumption }; unfold_at a [te]; assumption }
-      apply evs_weak "tlog R W" "anyl u x4 (elog_of t0)" "anyl x0 x4 (elog_of t0)" "\v t1. (mpc v = u 30 /\ abi (regs v) u) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(u 31 <= p + n /\ p < u 31) /\ ~(M2) u p ==> memory v p = x4 p)" "\v t1. (mpc v = x0 30 /\ abi (regs v) x0) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~(pickm (M1:(num -> num) -> num -> bool) (M2:(num -> num) -> num -> bool)) x0 p ==> memory v p = x4 p)" >> { assumption | { intro; unfold [anyl_def] } | {
+      apply evs_weak "tlog R W" "anyl u x4 (elog_of t0)" "anyl x0 x4 (elog_of t0)" "\v t1. (mpc v = u 30 /\ abi (regs v) u) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(u 31 <= p + n /\ p < u 31) /\ ~(M2) u p ==> memory v p = x4 p)" "\v t1. (mpc v = x0 30 /\ abi (regs v) x0) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~(route_writes selr (M1:(num -> num) -> num -> bool) (M2:(num -> num) -> num -> bool)) x0 p ==> memory v p = x4 p)" >> { assumption | { intro; unfold [anyl_def] } | {
         intro_as "v" "t1"; intro
         have pc "mpc v = u 30" { assumption }
         have fr "!p. ~(u 31 <= p + n /\ p < u 31) /\ ~M2 u p ==> memory v p = x4 p" { assumption }
@@ -1866,8 +1878,34 @@ proof
         { rewrite [pc, u30] }
         { apply abi_link "regs v" "u" "x0" >> assumption }
         { assumption }
-        { intro1; intro; apply fr { rewrite [u31]; assumption } { intro; have np "~pickm M1 M2 x0 p" { assumption }; have yes "pickm M1 M2 x0 p" { unfold [pickm_def]; right; split { assumption } { rewrite [back]; assumption } }; absurd } } } } } }
+        { intro1; intro; apply fr { rewrite [u31]; assumption } { intro; have np "~route_writes selr M1 M2 x0 p" { assumption }; have yes "route_writes selr M1 M2 x0 p" { unfold [route_writes_def]; right; split { assumption } { rewrite [back]; assumption } }; absurd } } } } } }
   }
+qed
+
+theorem tlog_pick: !lo hi m0 q s n (M1:(num -> num) -> num -> bool) (M2:(num -> num) -> num -> bool) (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> elog -> (num -> (num -> num) -> elog -> bool) -> bool) (Y:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> elog -> (num -> (num -> num) -> elog -> bool) -> bool).
+  selector s (within lo hi (fetch m0)) q /\ q + 12 + s < WORD /\
+  (!U V r h t Q. Z U V r h t Q ==> ?t0. t = elog_of t0) /\ (!U V r h t Q. Y U V r h t Q ==> ?t0. t = elog_of t0) /\
+  meets2 tlog (sys_conv lo hi m0) n M1 anyl Z (q + 12) /\ meets2 tlog (sys_conv lo hi m0) n M2 anyl Y (q + 12 + s) ==>
+  meets2 tlog (sys_conv lo hi m0) n (pickm M1 M2) anyl (pick2 Z Y) q
+proof
+  intro
+  have z "pick2 Z Y = route_event 7 Z Y" { ext; ext; ext; ext; ext; ext; simp [pick2_def, route_event_def] }
+  have m "pickm M1 M2 = route_writes 7 M1 M2" { ext; ext; simp [pickm_def, route_writes_def] }
+  rewrite [m, z]
+  apply tlog_route "7" "lo" "hi" "m0" "q" "s" >> { assumption | simp | { unfold [route_code_def]; have i "selector s (within lo hi (fetch m0)) q" { assumption }; unfold_at i [selector_def]; assumption } }
+qed
+
+theorem tlog_pick8: !lo hi m0 q s n (M1:(num -> num) -> num -> bool) (M2:(num -> num) -> num -> bool) (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> elog -> (num -> (num -> num) -> elog -> bool) -> bool) (Y:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> elog -> (num -> (num -> num) -> elog -> bool) -> bool).
+  selector8 s (within lo hi (fetch m0)) q /\ q + 12 + s < WORD /\
+  (!U V r h t Q. Z U V r h t Q ==> ?t0. t = elog_of t0) /\ (!U V r h t Q. Y U V r h t Q ==> ?t0. t = elog_of t0) /\
+  meets2 tlog (sys_conv lo hi m0) n M1 anyl Z (q + 12) /\ meets2 tlog (sys_conv lo hi m0) n M2 anyl Y (q + 12 + s) ==>
+  meets2 tlog (sys_conv lo hi m0) n (pickm8 M1 M2) anyl (pick2_8 Z Y) q
+proof
+  intro
+  have z "pick2_8 Z Y = route_event 8 Z Y" { ext; ext; ext; ext; ext; ext; simp [pick2_8_def, route_event_def] }
+  have m "pickm8 M1 M2 = route_writes 8 M1 M2" { ext; ext; simp [pickm8_def, route_writes_def] }
+  rewrite [m, z]
+  apply tlog_route "8" "lo" "hi" "m0" "q" "s" >> { assumption | simp | { unfold [route_code_def]; have i "selector8 s (within lo hi (fetch m0)) q" { assumption }; unfold_at i [selector8_def]; assumption } }
 qed
 
 theorem pick2_first: !(Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> elog -> (num -> (num -> num) -> elog -> bool) -> bool) Y U V g h t Q.
@@ -1896,6 +1934,21 @@ proof
   cases c
   { apply zl "U" "V" "r" "h" "t" "Q"; assumption }
   { apply yl "U" "V" "UPDATE r 7 (DIFF (r 7) 1)" "h" "t" "Q"; assumption }
+qed
+
+theorem pick2_8_log: !(Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> elog -> (num -> (num -> num) -> elog -> bool) -> bool) Y.
+  (!U V r h t Q. Z U V r h t Q ==> ?t0. t = elog_of t0) /\ (!U V r h t Q. Y U V r h t Q ==> ?t0. t = elog_of t0) ==>
+  !U V r h t Q. pick2_8 Z Y U V r h t Q ==> ?t0. t = elog_of t0
+proof
+  intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro
+  have zl "!U V r h t Q. (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> elog -> (num -> (num -> num) -> elog -> bool) -> bool) U V r h t Q ==> ?t0. t = elog_of t0" { assumption }
+  have yl "!U V r h t Q. (Y:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> elog -> (num -> (num -> num) -> elog -> bool) -> bool) U V r h t Q ==> ?t0. t = elog_of t0" { assumption }
+  have p "pick2_8 Z Y U V r h t (Q:num -> (num -> num) -> elog -> bool)" { assumption }
+  unfold_at p [pick2_8_def]
+  have c "((r:num -> num) 8 = 0 /\ Z U V r h t (Q:num -> (num -> num) -> elog -> bool)) \/ (~(r 8 = 0) /\ Y U V (UPDATE r 8 (DIFF (r 8) 1)) h t Q)" { assumption }
+  cases c
+  { apply zl "U" "V" "r" "h" "t" "Q"; assumption }
+  { apply yl "U" "V" "UPDATE r 8 (DIFF (r 8) 1)" "h" "t" "Q"; assumption }
 qed
 
 define grows3 (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> elog -> (num -> (num -> num) -> elog -> bool) -> bool) =
@@ -2834,6 +2887,51 @@ proof
         rewrite [se, te, ue]; apply er >> assumption } } }
 qed
 
+theorem tnext_sysrun: !k z c p h nf vf R W t s1 u1.
+  tnext (Mach k z c p h nf vf) R W t s1 u1 /\ svc h p /\
+  ~(k 8 = 63) /\ ~(k 8 = 64) /\ ~(k 8 = 93) ==>
+  sysrun (k 8) k h R W z c p nf vf t s1 u1
+proof
+  intro; unfold_at h1 [tnext_def]; cases h1
+  { absurd }
+  { absurd }
+  { absurd }
+  { have io "k 8 = 63 \/ k 8 = 64" { assumption }; cases io >> absurd }
+  { absurd }
+  { assumption }
+qed
+
+theorem tsys_wait: !R W G j P k z c p h t nf vf.
+  svc h p /\ k 8 = 73 /\ G (elog_of t) /\ pp_args k h R W /\ (!x. h x < 256) /\
+  (!v m. pp_return (k 0) (k 1) (k 2) h m v ==>
+    ends (tlog R W) G j P (Mach (UPDATE k 0 v) z c (p + 4) m nf vf)
+      (elog_of (Sys 6 (6 + 2 * k 1) (pp_record k h m v) t))) ==>
+  ends (tlog R W) G (j + 1) P (Mach k z c p h nf vf) (elog_of t)
+proof
+  intro
+  have op "!v m. pp_return (k 0) (k 1) (k 2) h m v ==> ends (tlog R W) G j (P:mach -> elog -> bool) (Mach (UPDATE k 0 v) z c (p + 4) m nf vf) (elog_of (Sys 6 (6 + 2 * k 1) (pp_record k h m v) t))" { assumption }
+  have k8 "k 8 = 73" { assumption }
+  apply ends_rule2
+  { assumption }
+  { unfold [canstep_def]; exists "Mach (UPDATE k 0 18446744073709551615) z c (p + 4) h nf vf" "elog_of (Sys 6 (6 + 2 * k 1) (pp_record k h h 18446744073709551615) t)"
+    apply tlog_tnext; rewrite [tnext_def]; right; right; right; right; right
+    split { assumption } { rewrite [k8]; apply sysrun_wait_i { assumption }
+      { unfold [pp_return_def]; split
+        { unfold [pp_frame_def]; split { intro; simp } { intro; apply h5 } }
+        { right; unfold [WORD_def]; split >> arith } } } }
+  { intro
+    obtain "?u1. t1 = elog_of u1 /\ tnext (Mach k z c p h nf vf) R W t s1 u1" { apply tlog_back; assumption }
+    have te "t1 = elog_of u1" { assumption }
+    have so "sysrun (k 8) k h R W z c p nf vf t s1 u1"
+      { apply tnext_sysrun >> { assumption | { rewrite [k8]; simp } } }
+    unfold_at so [k8]
+    obtain "?v m. pp_return (k 0) (k 1) (k 2) h m v /\ s1 = Mach (UPDATE k 0 v) z c (p + 4) m nf vf /\ u1 = Sys 6 (6 + 2 * k 1) (pp_record k h m v) t"
+      { apply sysrun_wait "R" "W"; assumption }
+    have se "s1 = Mach (UPDATE k 0 v) z c (p + 4) m nf vf" { assumption }
+    have ue "u1 = Sys 6 (6 + 2 * k 1) (pp_record k h m v) t" { assumption }
+    rewrite [se, te, ue]; apply op; assumption }
+qed
+
 define espent (b:num) (y:elog) = (b <= esize y);
 
 theorem spent_app: !b e t. espent b t ==> espent b (eapp e t)
@@ -3064,11 +3162,11 @@ proof intro; apply any_refl qed
 theorem io_any_back_any: !t0 e. (?k m (c:num -> num). io_any t0 (Ev k m c (eapp e t0))) ==> io_any t0 (eapp e t0)
 proof intro; apply any_back_any; exists "k" "m" "c"; assumption qed
 
-theorem tlog_pickx: !lo hi m0 q s n (M1:(num -> num) -> num -> bool) (M2:(num -> num) -> num -> bool) (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> elog -> (num -> (num -> num) -> elog -> bool) -> bool) (Y:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> elog -> (num -> (num -> num) -> elog -> bool) -> bool) (X1:(num -> num) -> (num -> num) -> elog -> elog -> bool) (X2:(num -> num) -> (num -> num) -> elog -> elog -> bool).
-  selector s (within lo hi (fetch m0)) q /\ q + 12 + s < WORD /\
+theorem tlog_routex: !selr lo hi m0 q s n (M1:(num -> num) -> num -> bool) (M2:(num -> num) -> num -> bool) (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> elog -> (num -> (num -> num) -> elog -> bool) -> bool) (Y:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> elog -> (num -> (num -> num) -> elog -> bool) -> bool) (X1:(num -> num) -> (num -> num) -> elog -> elog -> bool) (X2:(num -> num) -> (num -> num) -> elog -> elog -> bool).
+  selr < 16 /\ route_code selr s (within lo hi (fetch m0)) q /\ q + 12 + s < WORD /\
   (!U V r h t Q. Z U V r h t Q ==> ?t0. t = elog_of t0) /\ (!U V r h t Q. Y U V r h t Q ==> ?t0. t = elog_of t0) /\
   meets2x tlog (sys_conv lo hi m0) n M1 anyl Z X1 (q + 12) /\ meets2x tlog (sys_conv lo hi m0) n M2 anyl Y X2 (q + 12 + s) ==>
-  meets2x tlog (sys_conv lo hi m0) n (pickm M1 M2) anyl (pick2 Z Y) (pickA X1 X2) q
+  meets2x tlog (sys_conv lo hi m0) n (route_writes selr M1 M2) anyl (route_event selr Z Y) (route_exit selr X1 X2) q
 proof
   intro
   have zl "!U V r h t Q. (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> elog -> (num -> (num -> num) -> elog -> bool) -> bool) U V r h t Q ==> ?t0. t = elog_of t0" { assumption }
@@ -3078,11 +3176,11 @@ proof
   obtain "?f. f = within lo hi (fetch m0)" { exists "within lo hi (fetch m0)"; simp [] }
   have fdef "f = within lo hi (fetch m0)" { assumption }
   have fback "within lo hi (fetch m0) = f" { rewrite [fdef] }
-  have code "selector s f q" { rewrite [fdef]; assumption }
-  unfold_at code [selector_def, installed_def]
-  have i1 "f q = Cbz 7 12" { assumption }
+  have code "route_code selr s f q" { rewrite [fdef]; assumption }
+  unfold_at code [route_code_def, installed_def]
+  have i1 "f q = Cbz selr 12" { assumption }
   have e2 "q + 4 + 4 = q + 8" { arith }
-  have i2 "f (q + 4) = Subi 7 7 1" { assumption }
+  have i2 "f (q + 4) = Subi selr selr 1" { assumption }
   have i3a "f (q + 4 + 4) = Branch (4 + s)" { assumption }
   unfold_at i3a [e2]
   have i3 "f (q + 8) = Branch (4 + s)" { assumption }
@@ -3094,15 +3192,15 @@ proof
   have st "stack R W x0 n" { have a "stack R W (regs s') n" { assumption }; unfold_at a [se, regs_def]; assumption }
   have ag "!x. lo <= x /\ x < hi ==> x4 x = m0 x" { have a "!x. lo <= x /\ x < hi ==> memory s' x = m0 x" { assumption }; unfold_at a [se, memory_def]; assumption }
   have ut "untouched W lo hi" { assumption }
-  have pk "pick2 Z Y (\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31)) (\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31)) x0 x4 t (Q:num -> (num -> num) -> elog -> bool)"
-    { have a "pick2 Z Y (\p. R p /\ ~(regs s' 31 <= p + n /\ p < regs s' 31)) (\p. W p /\ ~(regs s' 31 <= p + n /\ p < regs s' 31)) (regs s') (memory s') t (Q:num -> (num -> num) -> elog -> bool)" { assumption }
+  have pk "route_event selr Z Y (\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31)) (\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31)) x0 x4 t (Q:num -> (num -> num) -> elog -> bool)"
+    { have a "route_event selr Z Y (\p. R p /\ ~(regs s' 31 <= p + n /\ p < regs s' 31)) (\p. W p /\ ~(regs s' 31 <= p + n /\ p < regs s' 31)) (regs s') (memory s') t (Q:num -> (num -> num) -> elog -> bool)" { assumption }
       unfold_at a [se, regs_def, memory_def]; assumption }
-  unfold_at pk [pick2_def]
-  have either "(x0 7 = 0 /\ Z (\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31)) (\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31)) x0 x4 t (Q:num -> (num -> num) -> elog -> bool)) \/ (~(x0 7 = 0) /\ Y (\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31)) (\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31)) (UPDATE x0 7 (DIFF (x0 7) 1)) x4 t (Q:num -> (num -> num) -> elog -> bool))" { assumption }
+  unfold_at pk [route_event_def]
+  have either "(x0 selr = 0 /\ Z (\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31)) (\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31)) x0 x4 t (Q:num -> (num -> num) -> elog -> bool)) \/ (~(x0 selr = 0) /\ Y (\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31)) (\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31)) (UPDATE x0 selr (DIFF (x0 selr) 1)) x4 t (Q:num -> (num -> num) -> elog -> bool))" { assumption }
   have words "!y. (x0:num -> num) y < WORD" { unfold_at fn [fine_def]; assumption }
   rewrite [se, regs_def, memory_def, pq]
-  cases "x0 7 = 0"
-  { have zero "x0 7 = 0" { assumption }
+  cases "x0 selr = 0"
+  { have zero "x0 selr = 0" { assumption }
     have zz "Z (\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31)) (\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31)) x0 x4 t (Q:num -> (num -> num) -> elog -> bool)" { cases either { assumption } { absurd } }
     obtain "?t0. t = elog_of t0" { apply zl "\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31)" "\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31)" "x0" "x4" "t" "Q"; assumption }
     have te "t = elog_of t0" { assumption }
@@ -3117,40 +3215,40 @@ proof
             { unfold [sys_conv_parts]; rewrite [regs_def, memory_def]; assumption } }
         unfold_at a [sys_conv_parts, regs_def, memory_def]; assumption }
     rewrite [te]
-    apply seg_go2 "R" "W" "lo" "hi" "m0" "Mach x0 x1 x2 q x4 x5 x6" "anyl x0 x4 (elog_of t0)" "\v t1. pickA X1 X2 x0 x4 (elog_of t0) t1 \/ ((mpc v = x0 30 /\ abi (regs v) x0) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~(pickm (M1:(num -> num) -> num -> bool) (M2:(num -> num) -> num -> bool)) x0 p ==> memory v p = x4 p))" "t0" >> { assumption | { intro; rewrite [memory_def]; apply ag >> assumption } | { unfold [anyl_def] } | {
+    apply seg_go2 "R" "W" "lo" "hi" "m0" "Mach x0 x1 x2 q x4 x5 x6" "anyl x0 x4 (elog_of t0)" "\v t1. route_exit selr X1 X2 x0 x4 (elog_of t0) t1 \/ ((mpc v = x0 30 /\ abi (regs v) x0) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~(route_writes selr (M1:(num -> num) -> num -> bool) (M2:(num -> num) -> num -> bool)) x0 p ==> memory v p = x4 p))" "t0" >> { assumption | { intro; rewrite [memory_def]; apply ag >> assumption } | { unfold [anyl_def] } | {
       exists "Mach x0 x1 x2 (q + 12) x4 x5 x6"; split { rewrite [fback]; apply reaches_rule2; rewrite [s1]; apply reaches_rule1 }
       unfold [evg_def]; intro
       have ev0 "evs (tlog R W) (anyl x0 x4 (elog_of t0)) (\v t1. X1 x0 x4 (elog_of t0) t1 \/ ((mpc v = x0 30 /\ abi (regs v) x0) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~(M1) x0 p ==> memory v p = x4 p))) (Mach x0 x1 x2 (q + 12) x4 x5 x6) (elog_of t0)" { have a "evs (tlog R W) (anyl x0 x4 t) (\v t1. X1 x0 x4 t t1 \/ ((mpc v = x0 30 /\ abi (regs v) x0) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~(M1) x0 p ==> memory v p = x4 p))) (Mach x0 x1 x2 (q + 12) x4 x5 x6) t" { assumption }; unfold_at a [te]; assumption }
-      apply evs_weak "tlog R W" "anyl x0 x4 (elog_of t0)" "anyl x0 x4 (elog_of t0)" "\v t1. X1 x0 x4 (elog_of t0) t1 \/ ((mpc v = x0 30 /\ abi (regs v) x0) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~(M1) x0 p ==> memory v p = x4 p))" "\v t1. pickA X1 X2 x0 x4 (elog_of t0) t1 \/ ((mpc v = x0 30 /\ abi (regs v) x0) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~(pickm (M1:(num -> num) -> num -> bool) (M2:(num -> num) -> num -> bool)) x0 p ==> memory v p = x4 p))" >> { assumption | { intro; assumption } | {
+      apply evs_weak "tlog R W" "anyl x0 x4 (elog_of t0)" "anyl x0 x4 (elog_of t0)" "\v t1. X1 x0 x4 (elog_of t0) t1 \/ ((mpc v = x0 30 /\ abi (regs v) x0) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~(M1) x0 p ==> memory v p = x4 p))" "\v t1. route_exit selr X1 X2 x0 x4 (elog_of t0) t1 \/ ((mpc v = x0 30 /\ abi (regs v) x0) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~(route_writes selr (M1:(num -> num) -> num -> bool) (M2:(num -> num) -> num -> bool)) x0 p ==> memory v p = x4 p))" >> { assumption | { intro; assumption } | {
         intro_as "v" "t1"; intro
         have d "X1 x0 x4 (elog_of t0) t1 \/ ((mpc v = x0 30 /\ abi (regs v) x0) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~(M1) x0 p ==> memory v p = x4 p))" { assumption }
         cases d
-        { left; unfold [pickA_def]; left; split >> assumption }
+        { left; unfold [route_exit_def]; left; split >> assumption }
         { right
         have fr "!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~M1 x0 p ==> memory v p = x4 p" { assumption }
-        conjs >> { assumption | { intro1; intro; apply fr { assumption } { intro; have no "~pickm M1 M2 x0 p" { assumption }; simp_at no [pickm_def, zero] } } } } } } } }
+        conjs >> { assumption | { intro1; intro; apply fr { assumption } { intro; have no "~route_writes selr M1 M2 x0 p" { assumption }; simp_at no [route_writes_def, zero] } } } } } } } }
   }
-  { have nf "~(x0 7 = 0)" { assumption }
-    have yy "Y (\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31)) (\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31)) (UPDATE x0 7 (DIFF (x0 7) 1)) x4 t (Q:num -> (num -> num) -> elog -> bool)" { cases either { absurd } { assumption } }
-    obtain "?t0. t = elog_of t0" { apply yl "\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31)" "\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31)" "UPDATE x0 7 (DIFF (x0 7) 1)" "x4" "t" "Q"; assumption }
+  { have nf "~(x0 selr = 0)" { assumption }
+    have yy "Y (\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31)) (\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31)) (UPDATE x0 selr (DIFF (x0 selr) 1)) x4 t (Q:num -> (num -> num) -> elog -> bool)" { cases either { absurd } { assumption } }
+    obtain "?t0. t = elog_of t0" { apply yl "\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31)" "\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31)" "UPDATE x0 selr (DIFF (x0 selr) 1)" "x4" "t" "Q"; assumption }
     have te "t = elog_of t0" { assumption }
-    have one "1 <= x0 7" { note zo zero_or_more "x0 7"; cases zo { absurd } { assumption } }
-    note dd diff_spec "x0 7" "1"
-    note r7 words "7"
-    have sub "WSUB (x0 7) 1 = DIFF (x0 7) 1" { apply wsub_small { arith } { assumption } }
-    have dl "DIFF (x0 7) 1 < WORD" { arith }
+    have one "1 <= x0 selr" { note zo zero_or_more "x0 selr"; cases zo { absurd } { assumption } }
+    note dd diff_spec "x0 selr" "1"
+    note bound words "selr"
+    have sub "WSUB (x0 selr) 1 = DIFF (x0 selr) 1" { apply wsub_small { arith } { assumption } }
+    have dl "DIFF (x0 selr) 1 < WORD" { arith }
     clear dd
-    obtain "?u. u = UPDATE x0 7 (DIFF (x0 7) 1)" { exists "UPDATE x0 7 (DIFF (x0 7) 1)"; simp }
-    have ud "u = UPDATE x0 7 (DIFF (x0 7) 1)" { assumption }
-    have back "UPDATE x0 7 (DIFF (x0 7) 1) = u" { rewrite [ud] }
+    obtain "?u. u = UPDATE x0 selr (DIFF (x0 selr) 1)" { exists "UPDATE x0 selr (DIFF (x0 selr) 1)"; simp }
+    have ud "u = UPDATE x0 selr (DIFF (x0 selr) 1)" { assumption }
+    have back "UPDATE x0 selr (DIFF (x0 selr) 1) = u" { rewrite [ud] }
     unfold_at yy [back]
-    have uo "!y. ~(y = 7) ==> u y = x0 y" { intro; rewrite [ud]; apply update_same; assumption }
-    have u31 "u 31 = x0 31" { apply uo; simp }
-    have u30 "u 30 = x0 30" { apply uo; simp }
+    have uo "!y. ~(y = selr) ==> u y = x0 y" { intro; rewrite [ud]; apply update_same; assumption }
+    have u31 "u 31 = x0 31" { apply uo; arith }
+    have u30 "u 30 = x0 30" { apply uo; arith }
     have fu "fine u x4"
       { unfold_at fn [fine_def]; unfold [fine_def]; split
-        { intro; cases "y = 7"
-          { have e "y = 7" { assumption }; rewrite [e, ud, update_at]; assumption }
+        { intro; cases "y = selr"
+          { have e "y = selr" { assumption }; rewrite [e, ud, update_at]; assumption }
           { note e uo "y"; rewrite [e]; apply words } }
         { assumption } }
     have su "stack R W u n" { unfold_at st [stack_def]; unfold [stack_def, u31]; conjs >> assumption }
@@ -3159,7 +3257,7 @@ proof
     have w1 "WADD q 4 = q + 4" { apply wadd_small { simp } { arith } }
     have w2 "WADD (q + 4) 4 = q + 8" { apply wadd_small { arith } { arith } }
     have w3 "WADD (q + 8) (4 + s) = q + 12 + s" { apply wadd_small { arith } { assumption } }
-    have no "x0 7 = 0 <=> F" { split { intro; absurd } { intro; absurd } }
+    have no "x0 selr = 0 <=> F" { split { intro; absurd } { intro; absurd } }
     have s1 "step (Mach x0 x1 x2 q x4 x5 x6) f R W = Mach x0 x1 x2 (q + 4) x4 x5 x6" { rewrite [step_def, i1, go_def, no, cond_false, w1] }
     have s2 "step (Mach x0 x1 x2 (q + 4) x4 x5 x6) f R W = Mach u x1 x2 (q + 8) x4 x5 x6" { rewrite [step_def, i2, go_def, sub, back, w2] }
     have s3 "step (Mach u x1 x2 (q + 8) x4 x5 x6) f R W = Mach u x1 x2 (q + 12 + s) x4 x5 x6" { rewrite [step_def, i3, go_def, w3] }
@@ -3172,15 +3270,15 @@ proof
             { unfold [sys_conv_parts]; rewrite [regs_def, memory_def, u31]; assumption } }
         unfold_at a [sys_conv_parts, regs_def, memory_def]; assumption }
     rewrite [te]
-    apply seg_go2 "R" "W" "lo" "hi" "m0" "Mach x0 x1 x2 q x4 x5 x6" "anyl x0 x4 (elog_of t0)" "\v t1. pickA X1 X2 x0 x4 (elog_of t0) t1 \/ ((mpc v = x0 30 /\ abi (regs v) x0) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~(pickm (M1:(num -> num) -> num -> bool) (M2:(num -> num) -> num -> bool)) x0 p ==> memory v p = x4 p))" "t0" >> { assumption | { intro; rewrite [memory_def]; apply ag >> assumption } | { unfold [anyl_def] } | {
+    apply seg_go2 "R" "W" "lo" "hi" "m0" "Mach x0 x1 x2 q x4 x5 x6" "anyl x0 x4 (elog_of t0)" "\v t1. route_exit selr X1 X2 x0 x4 (elog_of t0) t1 \/ ((mpc v = x0 30 /\ abi (regs v) x0) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~(route_writes selr (M1:(num -> num) -> num -> bool) (M2:(num -> num) -> num -> bool)) x0 p ==> memory v p = x4 p))" "t0" >> { assumption | { intro; rewrite [memory_def]; apply ag >> assumption } | { unfold [anyl_def] } | {
       exists "Mach u x1 x2 (q + 12 + s) x4 x5 x6"; split { rewrite [fback]; apply reaches_rule2; rewrite [s1]; apply reaches_rule2; rewrite [s2]; apply reaches_rule2; rewrite [s3]; apply reaches_rule1 }
       unfold [evg_def]; intro
       have ev0 "evs (tlog R W) (anyl u x4 (elog_of t0)) (\v t1. X2 u x4 (elog_of t0) t1 \/ ((mpc v = u 30 /\ abi (regs v) u) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(u 31 <= p + n /\ p < u 31) /\ ~(M2) u p ==> memory v p = x4 p))) (Mach u x1 x2 (q + 12 + s) x4 x5 x6) (elog_of t0)" { have a "evs (tlog R W) (anyl u x4 t) (\v t1. X2 u x4 t t1 \/ ((mpc v = u 30 /\ abi (regs v) u) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(u 31 <= p + n /\ p < u 31) /\ ~(M2) u p ==> memory v p = x4 p))) (Mach u x1 x2 (q + 12 + s) x4 x5 x6) t" { assumption }; unfold_at a [te]; assumption }
-      apply evs_weak "tlog R W" "anyl u x4 (elog_of t0)" "anyl x0 x4 (elog_of t0)" "\v t1. X2 u x4 (elog_of t0) t1 \/ ((mpc v = u 30 /\ abi (regs v) u) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(u 31 <= p + n /\ p < u 31) /\ ~(M2) u p ==> memory v p = x4 p))" "\v t1. pickA X1 X2 x0 x4 (elog_of t0) t1 \/ ((mpc v = x0 30 /\ abi (regs v) x0) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~(pickm (M1:(num -> num) -> num -> bool) (M2:(num -> num) -> num -> bool)) x0 p ==> memory v p = x4 p))" >> { assumption | { intro; unfold [anyl_def] } | {
+      apply evs_weak "tlog R W" "anyl u x4 (elog_of t0)" "anyl x0 x4 (elog_of t0)" "\v t1. X2 u x4 (elog_of t0) t1 \/ ((mpc v = u 30 /\ abi (regs v) u) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(u 31 <= p + n /\ p < u 31) /\ ~(M2) u p ==> memory v p = x4 p))" "\v t1. route_exit selr X1 X2 x0 x4 (elog_of t0) t1 \/ ((mpc v = x0 30 /\ abi (regs v) x0) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~(route_writes selr (M1:(num -> num) -> num -> bool) (M2:(num -> num) -> num -> bool)) x0 p ==> memory v p = x4 p))" >> { assumption | { intro; unfold [anyl_def] } | {
         intro_as "v" "t1"; intro
         have d "X2 u x4 (elog_of t0) t1 \/ ((mpc v = u 30 /\ abi (regs v) u) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(u 31 <= p + n /\ p < u 31) /\ ~(M2) u p ==> memory v p = x4 p))" { assumption }
         cases d
-        { left; unfold [pickA_def]; right; split { assumption } { rewrite [back]; assumption } }
+        { left; unfold [route_exit_def]; right; split { assumption } { rewrite [back]; assumption } }
         { right
         have pc "mpc v = u 30" { assumption }
         have fr "!p. ~(u 31 <= p + n /\ p < u 31) /\ ~M2 u p ==> memory v p = x4 p" { assumption }
@@ -3188,8 +3286,36 @@ proof
         { rewrite [pc, u30] }
         { apply abi_link "regs v" "u" "x0" >> assumption }
         { assumption }
-        { intro1; intro; apply fr { rewrite [u31]; assumption } { intro; have np "~pickm M1 M2 x0 p" { assumption }; have yes "pickm M1 M2 x0 p" { unfold [pickm_def]; right; split { assumption } { rewrite [back]; assumption } }; absurd } } } } } } }
+        { intro1; intro; apply fr { rewrite [u31]; assumption } { intro; have np "~route_writes selr M1 M2 x0 p" { assumption }; have yes "route_writes selr M1 M2 x0 p" { unfold [route_writes_def]; right; split { assumption } { rewrite [back]; assumption } }; absurd } } } } } } }
   }
+qed
+
+theorem tlog_pickx: !lo hi m0 q s n (M1:(num -> num) -> num -> bool) (M2:(num -> num) -> num -> bool) (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> elog -> (num -> (num -> num) -> elog -> bool) -> bool) (Y:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> elog -> (num -> (num -> num) -> elog -> bool) -> bool) (X1:(num -> num) -> (num -> num) -> elog -> elog -> bool) (X2:(num -> num) -> (num -> num) -> elog -> elog -> bool).
+  selector s (within lo hi (fetch m0)) q /\ q + 12 + s < WORD /\
+  (!U V r h t Q. Z U V r h t Q ==> ?t0. t = elog_of t0) /\ (!U V r h t Q. Y U V r h t Q ==> ?t0. t = elog_of t0) /\
+  meets2x tlog (sys_conv lo hi m0) n M1 anyl Z X1 (q + 12) /\ meets2x tlog (sys_conv lo hi m0) n M2 anyl Y X2 (q + 12 + s) ==>
+  meets2x tlog (sys_conv lo hi m0) n (pickm M1 M2) anyl (pick2 Z Y) (pickA X1 X2) q
+proof
+  intro
+  have z "pick2 Z Y = route_event 7 Z Y" { ext; ext; ext; ext; ext; ext; simp [pick2_def, route_event_def] }
+  have m "pickm M1 M2 = route_writes 7 M1 M2" { ext; ext; simp [pickm_def, route_writes_def] }
+  have x "pickA X1 X2 = route_exit 7 X1 X2" { ext; ext; ext; ext; simp [pickA_def, route_exit_def] }
+  rewrite [m, z, x]
+  apply tlog_routex "7" "lo" "hi" "m0" "q" "s" >> { assumption | simp | { unfold [route_code_def]; have i "selector s (within lo hi (fetch m0)) q" { assumption }; unfold_at i [selector_def]; assumption } }
+qed
+
+theorem tlog_pick8x: !lo hi m0 q s n (M1:(num -> num) -> num -> bool) (M2:(num -> num) -> num -> bool) (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> elog -> (num -> (num -> num) -> elog -> bool) -> bool) (Y:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> elog -> (num -> (num -> num) -> elog -> bool) -> bool) (X1:(num -> num) -> (num -> num) -> elog -> elog -> bool) (X2:(num -> num) -> (num -> num) -> elog -> elog -> bool).
+  selector8 s (within lo hi (fetch m0)) q /\ q + 12 + s < WORD /\
+  (!U V r h t Q. Z U V r h t Q ==> ?t0. t = elog_of t0) /\ (!U V r h t Q. Y U V r h t Q ==> ?t0. t = elog_of t0) /\
+  meets2x tlog (sys_conv lo hi m0) n M1 anyl Z X1 (q + 12) /\ meets2x tlog (sys_conv lo hi m0) n M2 anyl Y X2 (q + 12 + s) ==>
+  meets2x tlog (sys_conv lo hi m0) n (pickm8 M1 M2) anyl (pick2_8 Z Y) (pickA8 X1 X2) q
+proof
+  intro
+  have z "pick2_8 Z Y = route_event 8 Z Y" { ext; ext; ext; ext; ext; ext; simp [pick2_8_def, route_event_def] }
+  have m "pickm8 M1 M2 = route_writes 8 M1 M2" { ext; ext; simp [pickm8_def, route_writes_def] }
+  have x "pickA8 X1 X2 = route_exit 8 X1 X2" { ext; ext; ext; ext; simp [pickA8_def, route_exit_def] }
+  rewrite [m, z, x]
+  apply tlog_routex "8" "lo" "hi" "m0" "q" "s" >> { assumption | simp | { unfold [route_code_def]; have i "selector8 s (within lo hi (fetch m0)) q" { assumption }; unfold_at i [selector8_def]; assumption } }
 qed
 
 theorem any_ext: !w e t lg y. y = eapp w lg ==> io_only w ==> lg = eapp e t ==> io_only e ==> io_any t y
@@ -4813,6 +4939,24 @@ theorem anyk_k8: !d. anyk 8 (16 * d + 8) proof intro; apply anyk_kind; arith qed
 theorem sq_len_zero_nil: !s. sq_len s = 0 ==> s = SNil
 proof
   intro; apply sq_ext >> { { simp [sq_len_nil]; assumption } | { intro; intro; arith } }
+qed
+
+theorem sq_prefix_frame: !s x n m l.
+  sq_len x = n /\ sq_len s = m /\
+  (!j. l <= j /\ j < n ==> sq_at x j = sq_at (sq_sub s 0 n) j) ==>
+  (!j. l <= j /\ j < sq_len s ==> sq_at (sq_cat x (sq_sub s n m)) j = sq_at s j)
+proof
+  intro
+  have len "sq_len x = n" { assumption }
+  have inside "!j. l <= j /\ j < n ==> sq_at x j = sq_at (sq_sub s 0 n) j" { assumption }
+  cases "j < n"
+  { have lo "j < n" { assumption }
+    have at "sq_at x j = sq_at (sq_sub s 0 n) j" { apply inside >> assumption }
+    simp [sq_at_cat, len, lo, at, sq_at_sub, diff_none] }
+  { have hi "~(j < n)" { assumption }
+    have sub "DIFF j n < DIFF m n" { diffs; arith }
+    have to "n + DIFF j n = j" { diffs; arith }
+    simp [sq_at_cat, len, hi, sq_at_sub, sub, to] }
 qed
 
 theorem sq_nil_cat: !a. sq_cat SNil a = a

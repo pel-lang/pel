@@ -19,6 +19,64 @@ def value(source, body):
     return compare(source, {"vrequires": ([], "T"), "vensures": ([("v_r", "num")], body)})
 
 
+class AddressTests(unittest.TestCase):
+    source = """pub fn watch(fd: usize, rows: &[u64], timeout: &mut [u64]) -> (r: usize)
+        nonnull timeout
+        ensures event.count() == 1, event[0] == r
+        waits as event
+        = "watch.thy";"""
+    layout = r"""define pel_watch_spec (U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) (t:elog) (Q:num -> (num -> num) -> elog -> bool) =
+        evlog t /\ ?s_rows s_timeout. sq_len s_rows = r 2 /\ readq U h (r 1) (r 2) (sq_at s_rows) /\
+        r 2 < 1152921504606846976 /\
+        0 < r 3 /\ sq_len s_timeout = r 4 /\ readq U h (r 3) (r 4) (sq_at s_timeout) /\
+        r 4 < 1152921504606846976 /\ (!p. r 3 <= p /\ p < r 3 + 8 * r 4 ==> V p) /\
+        (!i j. i < 8 * r 4 ==> j < 8 * r 2 ==> ~(r 3 + i = r 1 + j)) /\
+        pel_watch_call (r 0) s_rows s_timeout t
+        (\v w t1. !h1. sq_len w = r 4 /\ (!i. i < r 4 ==> load 8 h1 (r 3 + 8 * i) = sq_at w i) ==> Q v h1 t1);"""
+
+    def check(self, source, layout):
+        f = ROUND["read_source"]([source])[0]["watch"]
+        ROUND["check_addresses"]("watch", f, layout)
+        return f
+
+    def test_word_address_and_wait_event(self):
+        f = self.check(self.source, self.layout)
+        self.assertEqual(f["extra"], [("nonnull", "timeout"), ("view", "event", 9, ("num", 0))])
+        self.assertEqual(ROUND["frame_text"]([f["extra"][1]]), r"(!pel_k. 3 <= pel_k /\ ~(pel_k = 9) ==> n_sys pel_k = 0)")
+
+    def test_address_binding(self):
+        for old, changed in [
+            ("(U:num -> bool) (V:num -> bool)", "(V:num -> bool) (U:num -> bool)"),
+            ("(r:num -> num) (h:num -> num)", "(h:num -> num) (r:num -> num)"),
+            ("0 < r 3", "0 < r 4"), ("0 < r 3", "0 < r 1"), ("0 < r 3", "T"),
+            ("0 < r 3", "0 < r 3 \\/ T"), ("0 < r 3", "0 < r 3 /\\ 0 < r 3"),
+            ("readq U h (r 3)", "reads U h (r 3)"), ("readq U h (r 3)", "readq U h (r 1)"),
+            ("(sq_at s_timeout)", "(sq_at s_rows)"), ("(r 0) s_rows s_timeout", "(r 0) s_timeout s_rows"),
+            ("0 < r 3", "F /\\ 0 < r 3"), ("0 < r 3", "0 < r 3 /\\ r 3 < 1"),
+            ("load 8 h1", "load 1 h1"), ("r 3 + 8 * i", "r 1 + 8 * i"),
+            ("V p", "T"), ("r 3 + i = r 1 + j", "r 3 + i = r 3 + j"),
+            ("Q v h1 t1", "Q v h1 t"), ("evlog t", "evlog t /\\ F"),
+        ]:
+            with self.subTest(changed=changed), self.assertRaises(ROUND["No"]):
+                self.check(self.source, self.layout.replace(old, changed))
+        for target in ["", "nonnull rows", "nonnull fd", "nonnull timeout nonnull timeout"]:
+            with self.subTest(target=target), self.assertRaises(ROUND["No"]):
+                self.check(self.source.replace("nonnull timeout", target), self.layout)
+
+    def test_linked_address_requires_its_face(self):
+        functions = ROUND["read_source"]([self.source])[0]
+        files = {"watch_shape.thy": "define pel_watch_requires = T;\n"}
+        with patch.object(Path, "read_text", lambda p: files[p.name]), \
+                patch("os.listdir", lambda _: list(files)):
+            with self.assertRaisesRegex(ROUND["No"], "missing register specification"):
+                ROUND["faces"](".", {"watch"}, functions)
+            files["watch_face.thy"] = self.layout
+            self.assertIn("watch", ROUND["faces"](".", {"watch"}, functions))
+            files["watch_face.thy"] += "\n" + self.layout
+            with self.assertRaisesRegex(ROUND["No"], "duplicate register specification"):
+                ROUND["faces"](".", {"watch"}, functions)
+
+
 class CommandEntry(unittest.TestCase):
     closed = r"""theorem program_contract: !m0 lo hi p. aligned p /\ loaded program_machine m0 p /\ lo <= p /\ p + program_size <= hi /\ hi < WORD ==>
   meets2 tlog (sys_conv lo hi m0) 96 pel_main_writes pel_main_allowed pel_main_spec p

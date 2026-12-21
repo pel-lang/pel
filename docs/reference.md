@@ -82,7 +82,7 @@ The read preserves every byte past the returned prefix.
 
 Use [`fd_read`](../lib/fd_read.pel) or [`fd_write`](../lib/fd_write.pel)
 when `buf.len() + 1` suffices as the error result. The
-[write cursor](../examples/writecursor/flush.pel) advances only by
+[write cursor](../lib/fd_flush.pel) advances only by
 the number of bytes actually sent. For a pipe or socket whose peer
 can disconnect, arrange for the caller to ignore `SIGPIPE` if the
 program needs to handle the write error.
@@ -113,6 +113,38 @@ Aggregate counts alone cannot identify which descriptor was closed.
 the contract. All `ensures` clauses still apply on return.
 `may not return` permits an unbounded I/O loop. Callers must allow that
 possibility too.
+
+### Waiting for I/O
+
+Use `waits as log` to observe Linux ARM64
+[`ppoll`](https://man7.org/linux/man-pages/man2/poll.2.html) calls.
+[`poll_once`](../lib/poll_once.pel) takes two disjoint mutable word
+slices. The first holds one or more packed `pollfd` rows. The second
+holds seconds and nanoseconds. `nonnull timeout` requires a nonzero
+address for that slice. A null timeout would request an indefinite wait.
+Pel checks this address condition at the call site.
+
+Each call adds one event, including on error. For `n` rows the event
+contains `6 + 2 * n` words, in order.
+
+| Offset | Contents |
+| --- | --- |
+| 0, 1 | Raw return value and row count |
+| 2, 3 | Requested seconds and nanoseconds |
+| 4, 5 | Seconds and nanoseconds after the syscall |
+| 6 through `5 + n` | Original rows |
+| `6 + n` through `5 + 2 * n` | Returned rows |
+
+[`poll_word(fd, op)`](../lib/poll_word.pel) packs a descriptor and
+operation. Use 0 to disable a row, 1 for reading and 2 for writing.
+[`poll_pair`](../lib/poll_pair.pel) takes two packed rows and a timeout.
+It returns 0 for a timeout, 1 for the first row, 2 for the second, 3
+for both, 4 for interruption and 5 for other errors. Any nonzero
+`revents` selects a row, including hangup and error flags. For a
+one-row call, [`poll_one`](../lib/poll_one.pel) decodes the raw result
+and returned row. [`poll_fd`](../lib/poll_fd.pel) combines packing,
+waiting and decoding. Check the result of the subsequent transfer too.
+Readiness can change before the next syscall.
 
 ## Values and bindings
 
@@ -212,8 +244,11 @@ or a first byte other than `#`.
 Place `invariant` after the `while` condition and before the body. The
 invariant must hold on entry and after each iteration, including one that
 ends in `break;`. Use `invariant unless break` for a condition that need
-only hold at entry and on iterations that continue. A `decreases` clause
-gives a measure of progress. `break;` exits the innermost loop.
+only hold at entry and on iterations that continue. Use `invariant on break`
+for a fact that holds when a `break;` leaves the loop. A return lowered to
+a loop exit also has to establish that fact. Normal termination through
+the loop condition gives no such guarantee. A `decreases` clause gives a
+measure of progress. `break;` exits the innermost loop.
 
 An assignment of a numeric literal to a local, such as `st = 1; break;`,
 can contribute `st == 1` to the facts for that exit. Pel combines the

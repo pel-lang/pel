@@ -71,6 +71,15 @@ attempt after a positive short write. Status 0 means the entire block
 was sent. Build it with `pel build examples/writecursor`. On Linux ARM64,
 run `./writecursor.linux hello 3>args.bin` from the output directory.
 
+[writepair](writepair/write_turn.pel) sends two nonempty arguments to
+descriptors 3 and 4, without their NUL terminators. It tries each once.
+After a short write or `EAGAIN` on the first descriptor it waits up to
+50 ms for that descriptor to become writable and can resume once at
+the first unsent byte. Build `examples/writepair` and try
+`./writepair.linux one two 3>left 4>right`. Status 0 means both arguments
+were sent in full. The timeout bounds one poll. Use nonblocking
+descriptors to avoid blocking in a write.
+
 ### One decoder, two commands
 
 [recordio](recordio/pel.lib.json) exports a [one-byte step](recordio/frame_step.pel)
@@ -86,11 +95,13 @@ to stdout. It reads 4096 bytes at a time. Status 0 means a complete file,
 1 an I/O error, 2 invalid arguments, 3 a malformed record and 4 a truncated
 final record. Earlier replies can reach stdout before an error.
 
-[recordpair](recordpair/rounds.pel) takes two connected streams on
+[recordpair](recordpair/rounds.pel) takes two nonblocking streams on
 descriptors 3 and 4. They share a 4096-byte buffer and keep separate
 decoder states across reads.
-The loop alternates between active peers. A blocking peer can stall
-the loop. A transfer error, including `EAGAIN`, ends that stream.
+Each iteration [waits for input](recordpair/await_input.pel) on the
+active peers. A peer can receive several replies while the other is
+idle. A 250 ms timeout ends the loop. A transfer error, including
+`EAGAIN`, ends that stream.
 Status 0 requires both streams to reach EOF between records. The
 [contract](recordpair/main.pel) also bounds each reply stream on failure.
 The parent supplies the descriptors and handles `SIGPIPE`.

@@ -499,12 +499,12 @@ impl Context {
         if bh != gh || ba.len() != ga.len() || ga.is_empty() {
             return Err("akin: another shape".into());
         }
-        if let (Some((bl, br)), Some((gl, gr))) = (body.dest_eq(), goal.dest_eq()) {
+        if ba.len() == 2 && (is_const(&bh, "=") || is_const(&bh, "<") || is_const(&bh, "<=")) {
             let other = |x: &Term, y: &Term| {
                 let ((hx, ax), (hy, ay)) = (strip_app(x), strip_app(y));
                 !ax.is_empty() && !ay.is_empty() && hx != hy
             };
-            if other(&bl, &gl) || other(&br, &gr) {
+            if ba.iter().zip(&ga).any(|(x, y)| other(x, y)) {
                 return Err("akin: another shape".into());
             }
         }

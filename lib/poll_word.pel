@@ -1,0 +1,20 @@
+pub fn poll_word(fd: usize, direction: usize) -> (r: usize)
+    ensures
+        r == poll_request(fd, direction),
+        r < 281474976710656
+{
+    poll_request(fd, direction);
+    if direction == 0 {
+        return 4294967295;
+    }
+    if fd > 2147483647 {
+        return 4294967294;
+    }
+    if direction == 1 {
+        return fd + 4294967296;
+    }
+    if direction == 2 {
+        return fd + 17179869184;
+    }
+    return 4294967294;
+}

@@ -14,9 +14,9 @@ pub fn main(out: &mut [u8], args: &[u8]) -> (r: usize)
     let mut range: [u64; 2];
     range[0] = 0;
     range[1] = args.len() as u64;
-    let n = flush(3, args, range);
+    let n = fd_flush(3, args, range);
     if range[0] != 0 && range[0] < range[1] {
-        let more = flush(3, args, range);
+        let more = fd_flush(3, args, range);
     }
     if range[0] == range[1] {
         return 0;

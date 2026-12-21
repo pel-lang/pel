@@ -10,7 +10,8 @@ TARGET = "pel-linux-arm64-command-1"
 CLAIMS = {"argv_installed", "argv_sized", "head_made", "head_sized", "linux_made", "linux_sized",
           "program_contract", "program_sized", "program_status", "program_traces", "start_installed", "start_sized"}
 SAMPLES = {"filecmp": "filecmp-equal", "filecopy": "filecopy-small", "bytecount": "bytecount-sum", "echoarg": "echoarg-first"}
-ENDPOINTS = {"writecursor": "cursor-complete", "recordpair": "records-both", "recordfile": "recordfile-complete"}
+ENDPOINTS = {"writecursor": "cursor-complete", "recordpair": "records-both", "recordfile": "recordfile-complete",
+             "writepair": "pair-short-resume"}
 RESOURCES = {"delayed", "observed", "reused", "aliased", "unchecked", "reversed", "unbounded"}
 
 
@@ -327,7 +328,7 @@ def utilities(s):
     return data
 
 
-def endpoint_cases(writecursor, recordpair, recordfile):
+def endpoint_cases(writecursor, recordpair, recordfile, writepair):
     cases = []
 
     def row(label, image, modes, status, exchanges, args=()):
@@ -340,11 +341,49 @@ def endpoint_cases(writecursor, recordpair, recordfile):
     for mode in ("complete", "short", "blocked", "disconnected", "closed"):
         row("cursor-" + mode, writecursor, [mode], int(mode != "complete"), [(b"", b"")], ["alpha", "", "omega"])
 
+    page = 4096
+
+    def pattern(n, base):
+        return bytes(base + (i // page) * 8 + i % 7 for i in range(n))
+
+    for name, left, right, first, second in [
+        ("both", 113, 97, "pipe", "pipe"),
+        ("both-full", 113, 97, "full", "full"),
+        ("peer-only", 113, 97, "full", "pipe"),
+        ("primary-only", 113, 97, "pipe", "full"),
+        ("short-held", 2 * page, 97, "pipe", "pipe"),
+        ("short-peer", 113, 2 * page, "pipe", "pipe"),
+        ("complete-no-repeat", page, 2 * page, "pipe", "gate"),
+        ("again-resume", page, 2 * page, "full", "gate"),
+        ("again-short", 2 * page, 2 * page, "full", "gate"),
+        ("short-resume", 2 * page, 2 * page, "pipe", "gate"),
+        ("short-twice", 3 * page, 2 * page, "pipe", "gate"),
+    ]:
+        a, b = pattern(left, 65), pattern(right, 97)
+        x = b"\xa1" * page if first == "full" else b""
+        y = b"\xb2" * page if second == "full" else b""
+        sent = a[:page - len(x) + page * (second == "gate")]
+        peer = b if second == "gate" else b[:page - len(y)]
+        row("pair-" + name, writepair, [first, second], int(sent != a or peer != b),
+            [(x, sent), (y, peer)], [a.decode(), b.decode()])
+    for name, args in [("none", []), ("one", ["a"]), ("extra", ["a", "b", "c"]),
+                       ("empty-first", ["", "b"]), ("empty-second", ["a", ""])]:
+        row("pair-" + name, writepair, ["pipe", "pipe"], 1, [(b"", b"")] * 2, args)
+
     a = (b"\x03\nA\n\n", b"\x02")
     b = (b"\x01\0x\x02\0\0y", b"\x00\x01")
     empty = (b"", b"")
     row("records-both", recordpair, ["eof", "eof"], 0, [a, b])
     row("records-empty", recordpair, ["eof", "eof"], 0, [empty, empty])
+    turns = [
+        ((a[0] + b"\x03\nA", a[1]), empty),
+        ((b"\n\n" + b[0], a[1] + b[1]), empty),
+        (empty, (a[0] + b"\x01", a[1])),
+        (empty, (b"\0\0", b"\x01")),
+        (b, a),
+    ]
+    row("staggered-left", recordpair, ["staggered"] * 2, 0, [part for pair in turns for part in pair])
+    row("staggered-right", recordpair, ["staggered"] * 2, 0, [part for pair in turns for part in reversed(pair)])
     for name, mode, data in [
         ("idle", "idle", empty), ("blocked", "blocked", (a[0], b"")), ("shutdown", "shutdown", (a[0], b"")),
         ("truncated", "eof", (a[0][:-1], b"")), ("selector", "eof", (b"\x01\x01x", b"")),
@@ -384,13 +423,21 @@ def endpoint_cases(writecursor, recordpair, recordfile):
 
 
 REFUSALS = {
-    "skip": ("writecursor", "flush", "(lo + n) as u64", "hi as u64", "ensures clause 6"),
-    "duplicate": ("writecursor", "flush", "&buf[lo..hi]", "&buf[0..hi]", "ensures clause 5"),
-    "index": ("writecursor", "flush", "let hi = range[1]", "let hi = range[2]", "could not show: 2 < range.len()"),
-    "descriptor": ("recordpair", "rounds", "frame_pump(4, buf, b)", "frame_pump(3, buf, b)", "part 5 of what the loop keeps"),
-    "state": ("recordpair", "rounds", "frame_pump(4, buf, b)", "frame_pump(4, buf, a)", "part 6 of what the loop keeps"),
+    "skip": ("writecursor", "fd_flush", "(lo + n) as u64", "hi as u64", "could not show: ensures clause 6"),
+    "duplicate": ("writecursor", "fd_flush", "&buf[lo..hi]", "&buf[0..hi]", "could not show: ensures clause 5"),
+    "index": ("writecursor", "fd_flush", "let hi = range[1]", "let hi = range[2]", "could not show: 2 < range.len()"),
+    "arm": ("writepair", "write_turn", "poll_fd(f, 2,", "poll_fd(f, 1,", "could not show: ensures clause 5"),
+    "retry": ("writepair", "write_turn", "if ready == 2 {", "if ready != 2 {", "could not show: ensures clause 8"),
+    "request": ("recordpair", "await_input", "poll_word(4, y)", "poll_word(3, y)", "could not show: ensures clause 8"),
+    "slot": ("recordpair", "await_input", "poll_pair(a, b,", "poll_pair(b, a,", "could not show: ensures clause 7"),
+    "wait": ("recordpair", "rounds", "invariant on break waits_log.count() > 0",
+             "invariant on break waits_log.count() > 1", "could not show: part 20 of what the loop keeps"),
+    "descriptor": ("recordpair", "rounds", "frame_pump(4, buf, b)", "frame_pump(3, buf, b)",
+                   "could not show: part 6 of what the loop keeps"),
+    "state": ("recordpair", "rounds", "frame_pump(4, buf, b)", "frame_pump(4, buf, a)",
+              "could not show: part 9 of what the loop keeps"),
     "failure": ("recordpair", "main", "if status == 0 {\n        return 0;", "if status == 0 {\n        return 1048577;",
-                "ensures clause 14"),
+                "could not show: ensures clause 18"),
 }
 
 
@@ -467,6 +514,8 @@ def endpoints(s):
         for filename in data["artifacts"][example]["sources"]:
             (project / filename).write_bytes((s.example(example) / filename).read_bytes())
         path = project / (function + ".pel")
+        if not path.is_file():
+            path.write_bytes((s.share / "lib" / path.name).read_bytes())
         text = path.read_text()
         require(text.count(original) == 1, "missing edit for " + label)
         path.write_text(text.replace(original, replacement))
@@ -543,8 +592,8 @@ def endpoint_log(cases, producers):
 
 
 def release_endpoints(system, logs, root, tools):
-    cases = endpoint_cases(None, None, None)
-    data = release_commands(system, logs, root, tools, "endpoints", ENDPOINTS, cases, 34)
+    cases = endpoint_cases(None, None, None, None)
+    data = release_commands(system, logs, root, tools, "endpoints", ENDPOINTS, cases, 52)
     linked = data["linked"]
     receivers = [r for r in system["linux_receivers"] if r["phase"] == "endpoints" and r["name"] == "recordio"]
     require(re.fullmatch("[0-9a-f]{64}", data["library"]) and system["linux"].count("recordio-client") == 1

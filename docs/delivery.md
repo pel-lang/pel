@@ -195,6 +195,22 @@ printf '\003\012A\012\012' > "$work/one"
 "$work/product/linux-arm64/recordfile" "$work/one" | od -An -tx1
 ```
 
+For `recordpair`, pass two connected, nonblocking stream sockets on
+descriptors 3 and 4. Arrange for the process to ignore `SIGPIPE` so a
+disconnected peer gives a write error. Each client sends records in the
+same format as `recordfile` and shuts down its write half after the last
+record.
+
+The [event loop](../examples/recordpair/rounds.pel) waits up to 250 ms
+per poll and keeps separate parser state for each peer. One client can
+send another request while the other is idle. A timeout or poll error
+ends the loop with status 1. An interruption restarts the wait. A failed
+transfer stops that peer, and the other can still finish. The program
+returns 0 only after two clean end-of-stream reads at record boundaries.
+The contract bounds the number of reads by the number of waits for each
+peer. It makes no guarantee about scheduling or how long either peer
+will take.
+
 ## Stream policy compatibility
 
 The 140-byte startup for `target = "stream"` requires policy

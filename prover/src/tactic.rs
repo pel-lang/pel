@@ -40,7 +40,7 @@ pub struct Goal {
     pub concl: Term,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Arg {
     Id(String),
     Str(String),
@@ -3321,6 +3321,17 @@ impl Context {
                     false => Err("no assumption matches".into()),
                 },
             },
+            ("backchain", []) => {
+                for (_, t) in g.asms.iter().rev() {
+                    let Some((p, q)) = dest_binary("==>", t) else { continue };
+                    if q == g.concl {
+                        if let Ok(th) = k(&g.to(&p)) {
+                            return mp(&Thm::assume(t)?, &th);
+                        }
+                    }
+                }
+                Err("backchain: no implication with a proved premise".into())
+            }
             ("matched", []) => {
                 let (head, args) = crate::syntax::strip_app(&g.concl);
                 if args.is_empty() || !matches!(head.kind(), Kind::Const(_)) || g.concl.dest_eq().is_some() {
@@ -5115,23 +5126,20 @@ impl Context {
         if open {
             return self.intro(g, 1, &mut |h| self.paths(h, args));
         }
-        let first: Vec<Arg> = args
-            .iter()
-            .map(|a| match a {
-                Arg::List(l) => Arg::List(l.iter().filter(|n| !folded(n)).cloned().collect()),
-                Arg::Id(n) if n.parse::<usize>().is_ok() => Arg::Id("300".into()),
-                other => other.clone(),
-            })
-            .chain(std::iter::once(Arg::Id("300".into())))
-            .collect();
+        let first = first_path(args);
         let m = crate::cert::mark();
         match crate::cert::pick()? {
             Some(0) => return self.searched(g, "auto", &first, &mut |_| Err("auto left a goal".into())).inspect_err(|_| crate::cert::reset(m)),
             Some(_) => return self.searched(g, "auto", args, &mut |_| Err("auto left a goal".into())).inspect_err(|_| crate::cert::reset(m)),
             None => crate::cert::took(0),
         }
-        if let Ok(th) = self.searched(g, "auto", &first, &mut |_| Err("auto left a goal".into())) {
-            return Ok(th);
+        match self.searched(g, "auto", &first, &mut |_| Err("auto left a goal".into())) {
+            Ok(th) => return Ok(th),
+            Err(e) if first == args => {
+                crate::cert::reset(m);
+                return Err(format!("{e}\n  in the case\n{}", g.show()));
+            }
+            Err(_) => {}
         }
         crate::cert::reset(m);
         crate::cert::took(1);
@@ -5247,6 +5255,25 @@ fn byte_read(g: &Goal, small: Option<&Thm>, permission: &Term, next: &Term) -> R
 
 fn folded(name: &str) -> bool {
     name.starts_with("spec_") && name.ends_with("_def")
+}
+
+fn first_path(args: &[Arg]) -> Vec<Arg> {
+    let mut first = args.to_vec();
+    let mut limited = false;
+    for arg in &mut first {
+        match arg {
+            Arg::List(names) => names.retain(|name| !folded(name)),
+            Arg::Id(n) if n.parse::<usize>().is_ok() => {
+                *n = "300".into();
+                limited = true;
+            }
+            _ => {}
+        }
+    }
+    if !limited {
+        first.push(Arg::Id("300".into()));
+    }
+    first
 }
 
 fn spec_all_named(th: &Thm) -> Res<Thm> {
@@ -5854,6 +5881,38 @@ mod order_tests {
 #[cfg(test)]
 mod given {
     use super::*;
+
+    #[test]
+    fn only_distinct_searches_need_a_second_attempt() {
+        let args = [Arg::Id("300".into()), Arg::List(vec!["arith_diff".into()])];
+        assert_eq!(first_path(&args), args);
+        assert_eq!(first_path(&[Arg::Id("1200".into()), args[1].clone()]), args);
+        assert_eq!(first_path(&[args[0].clone(), Arg::List(vec!["spec_f_def".into(), "arith_diff".into()])]), args);
+        assert_eq!(first_path(&[]), [args[0].clone()]);
+    }
+
+    #[test]
+    fn backchain_requires_a_proof_of_the_matching_premise() -> Res<()> {
+        let ctx = Context::new()?;
+        let p = Term::var("p", Type::bool())?;
+        let q = Term::var("q", Type::bool())?;
+        let r = Term::var("r", Type::bool())?;
+        let given = binary("==>", &p, &r)?;
+        let other = binary("==>", &q, &r)?;
+        let mut g = Goal {
+            asms: vec![("given".into(), given.clone()), ("other".into(), other)].into(),
+            concl: r,
+        };
+        let prove = |goal: &Goal| ctx.script(goal, &goal.concl, "backchain; assumption");
+        assert!(prove(&g).is_err());
+        g.asms.push(("known".to_string(), p.clone()));
+        let th = prove(&g)?;
+        assert_eq!(th.concl(), &g.concl);
+        assert_eq!(th.hyps().len(), 2);
+        assert!(th.hyps().contains(&given) && th.hyps().contains(&p));
+        assert!(prove(&g.to(&q)).is_err());
+        Ok(())
+    }
 
     #[test]
     fn applying_boolean_rules_checks_their_conditions() -> Res<()> {

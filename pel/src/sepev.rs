@@ -479,6 +479,7 @@ pub fn xk_text(z: &str, opens: &[String]) -> String {
             Some(n) if opens.iter().any(|o| o == n) => out += &exit_of(n),
             Some(_) => out += &nox(),
             None if w == "pick2" => out += "pickA",
+            None if w == "pick2_8" => out += "pickA8",
             None => out += w,
         }
         rest = &rest[word..];
@@ -666,9 +667,10 @@ fn select(i: usize, m: usize, inner: &str, upd: &str) -> String {
 pub(super) fn call(cx: &Ctx, pc: usize, regs: Vec<Val>, list: Vec<Pt>) -> Res<String> {
     let site = cx.sites.get();
     cx.sites.set(site + 1);
+    let selector = super::selector(&cx.z);
     let idx = match cx.callees.len() {
         1 => 0,
-        _ => match regs[7] {
+        _ => match regs[selector] {
             Val::Num(k) => k as usize,
             _ => return Err("sep: cannot tell which function is called".into()),
         },
@@ -965,6 +967,9 @@ pub(super) fn call(cx: &Ctx, pc: usize, regs: Vec<Val>, list: Vec<Pt>) -> Res<St
     );
     for (k, y, rest) in pulls.iter().rev() {
         text = format!("{{ apply cs_pull \"{k}\" \"{y}\" \"{rest}\" >> {{ {{ simp [pcount_def] }} | {{ simp [pnth_def, pdel_def] }} | {text} }} }}");
+    }
+    if selector == 8 {
+        text = text.replace("pick2_def", "pick2_8_def").replace("pickm_def", "pickm8_def").replace("pickA_def", "pickA8_def");
     }
     Ok(crate::sepsub::wrap_all(&named_args, &crate::sepsub::wrap_all(&named, &crate::sepsub::wrap_all(&pre, &text))))
 }
@@ -1268,6 +1273,9 @@ pub(super) fn close(text: String) -> String {
     let cheap = format!("assumption | arith | {{ intro; arith }} | {{ diffs; arith }} | {{ ifs; arith }} | {{ intro; ifs; arith }} | {{ intro; once {{ intro }}; tabled >> {{ assumption | arith }} }} | {{ intro; once {{ intro }}; via; {{ arith | {{ simp [sq_at_sub, sq_len_sub]; {{ arith | {{ ifs; arith }} | {{ diffs; arith }} }} }} }} }} | {near} | {{ {lend} }} | {{ intro; {lend} }}");
     let lined = format!("{tails}{still}{}, {upd}, sq_at_put_if, sq_len_put, eapp_assoc, eapp_nil_left, diff_cancel, diff_cancel2, arith_add_0l", sizes());
     let mut rungs = vec![format!("{{ once {{ simp [{base}] }}; conjs >> {{ {cheap} }} }}"), format!("{{ once {{ simp [{lined}] }}; conjs >> {{ {cheap} }} }}")];
+    if sys() {
+        rungs.insert(0, "{ apply sq_prefix_frame >> { assumption | arith | { once { simp [sview_def, kseq_len, klen_app, sq_at_sub] }; assumption } } }".to_string());
+    }
     if !super::specs().is_empty() {
         rungs.push(format!("{{ unfold [{}diff_cancel]; once {{ simp [{base}] }}; conjs >> {{ {cheap} }} }}", super::specs()));
     }
@@ -1609,7 +1617,7 @@ pub(super) fn progress() -> Option<String> {
     let upd = "UPDATE_def, kregs_def, clob_def, sq_at_put_if, sq_len_put";
     let kv = if sys() { ", sview_def, scount_def, zview_def, zcount_def, kseq_len" } else { "" };
     Some(format!(
-        "{{ {facts}simp_all [{rw}eprog_def, esize_len, eapp_nil_left, {zs}{upd}{kv}]; {{ arith | {{ left; arith }} | {{ right; split >> {{ arith | assumption | {{ paths 300 [] }} | {{ wordsr []; {{ paths 300 [] }} }} | {{ focus [h]; relevant; auto }} }} }} | {{ left; wordsr []; {{ paths 300 [] }} }} | {{ left; focus [h]; relevant; auto }} | {{ paths 300 [] }} | {{ wordsr []; {{ paths 300 [] }} }} | {{ focus [h]; relevant; auto }} }} }}"
+        "{{ unfold [eprog_def]; {facts}simp_all [{rw}eprog_def, esize_len, eapp_nil_left, {zs}{upd}{kv}]; {{ arith | {{ left; arith }} | {{ right; split >> {{ arith | assumption | {{ paths 300 [] }} | {{ wordsr []; {{ paths 300 [] }} }} | {{ focus [h]; relevant; auto }} }} }} | {{ left; wordsr []; {{ paths 300 [] }} }} | {{ left; focus [h]; relevant; auto }} | {{ paths 300 [] }} | {{ wordsr []; {{ paths 300 [] }} }} | {{ focus [h]; relevant; auto }} }} }}"
     ))
 }
 
@@ -1718,11 +1726,14 @@ pub(super) fn witness() -> Option<String> {
             let apply = format!("once {{ intro }}; simp_all [{parts}]; {derive}once {{ substs }}; apply_true [{laws}]");
             if !empty.is_empty() {
                 facts.push_str(&empty);
+                let known = "assumption | { backchain; simp [] }";
+                let guard = format!("once {{ take condition; simp_at condition [{upd}] }}");
+                let finish = format!("{{ {known} | {{ apply_true [{laws}] >> {{ {known} }} }} | {{ rewrite [{laws}]; once {{ simp_all [kseq_len] }}; {{ {known} }} }} }}");
+                direct.push_str(&format!("{{ {guard}; simp_all [{parts}]; {derive}once {{ substs }}; {finish} }} | "));
                 if with(|e| !e.frame.orders.is_empty()).unwrap_or(false) {
                     let project = "sview_def, scount_def, kseq_len";
                     direct.push_str(&format!("{{ simp [{upd}, {project}, kcount_app, klen_app, kpre_app, kcount_nil, klen_nil, kpre_nil]; once {{ intro }}; simp_all [{project}]; once {{ fwd }}; ifcases >> {{ arith | {{ relevant; auto }} }} }} | "));
                 }
-                direct.push_str(&format!("{{ simp [{upd}]; {apply} >> assumption }} | "));
             }
             let counts = format!("{counts} | {{ {apply} >> {{ assumption | {{ simp_all [gread_len, gwrote_len, {upd}, eapp_nil_left, diff_cancel]; {{ assumption | paths 300 [] }} }} }} }}");
             let counts = format!("{counts} | {{ simp_all [{join}]; once {{ simp [{upd}, eapp_nil_left, diff_cancel] }}; once {{ intro }}; once {{ simp_all [{lengths}] }}; {{ simp [] | {{ hfrw; simp [] }} | {{ paths 300 [] }} }} }}");

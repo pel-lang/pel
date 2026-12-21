@@ -40,6 +40,22 @@ fn invariant_unless_break_is_plain_without_a_break() -> Res<()> {
 }
 
 #[test]
+fn break_invariants_cover_only_early_exits() -> Res<()> {
+    let f = only("pub fn f(n: usize) -> (r: usize) ensures r <= n { let mut i: usize = 0; while i < n invariant i <= n invariant on break i == 4, i < n decreases n - i { if i == 4 { break; } i = i + 1; } return i; }")?;
+    let body = f.body.ok_or("no body")?;
+    let Some(Stmt { kind: StmtKind::While(_, invs, _, _), .. }) = first_loop(&body) else { return Err("no loop".into()) };
+    for inv in &invs[1..3] {
+        let ExprKind::Bin("==>", a, _) = &inv.kind else { return Err("unguarded break invariant".into()) };
+        assert!(matches!(&a.kind, ExprKind::Bin("!=", flag, z)
+            if matches!(&flag.kind, ExprKind::Var(name) if name.starts_with(crate::flow::FLAG))
+            && matches!(z.kind, ExprKind::Num(0))));
+    }
+    let err = only("pub fn f(n: usize) -> (r: usize) ensures r <= n { let mut i: usize = 0; while i < n invariant on break i == 0 decreases n - i { i = i + 1; } return i; }").err().ok_or("missing break")?;
+    assert!(err.contains("invariant on break"), "{err}");
+    Ok(())
+}
+
+#[test]
 fn a_return_inside_a_loop_of_an_event_function_leaves_by_break() -> Res<()> {
     let f = only("pub fn main(out: &mut [u8]) -> (r: usize) ensures r <= 1 writes may not return { let mut i: usize = 0; while true invariant i <= 1 { if i == 1 { return 1; } i = 1; } return 0; }")?;
     let body = f.body.ok_or("no body")?;
