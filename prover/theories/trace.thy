@@ -7,6 +7,134 @@ primrec closed:
   (!c t. closed (Exit c t) <=> T) /\
   (!k n (b:num -> num) t. closed (Sys k n b t) <=> F);
 
+define pp_mask (h:num -> num) p i = load 2 h (p + 8 * i + 6);
+
+theorem pp_count_exists: ?g. (!(h:num -> num) (p:num). g 0 h p = 0) /\
+  (!n h p. g (SUC n) h p = g n h p + (if pp_mask h p n = 0 then 0 else 1))
+proof
+  use num_rec "\(h:num -> num) (p:num). 0" "\(g:(num -> num) -> num -> num) (n:num) h p. g h p + (if pp_mask h p n = 0 then 0 else 1)"
+  exists "g"; split >> intro >> simp
+qed
+
+specify pp_count_def pp_count pp_count_exists;
+
+theorem pp_count_bound: !n h p. pp_count n h p <= n
+proof
+  apply num_induct
+  { intro; rewrite [pp_count_def]; arith }
+  { intro; use h1 "h" "p"; rewrite [pp_count_def]
+    cases "pp_mask h p n = 0" >> { simp; arith } }
+qed
+
+define pp_disjoint p n q = (p + 8 * n <= q \/ q + 16 <= p);
+
+define pp_mutable p n q x =
+  ((?k. k < n /\ p + 8 * k + 6 <= x /\ x < p + 8 * k + 8) \/ (q <= x /\ x < q + 16));
+
+define pp_timeout (h:num -> num) q =
+  (load 8 h q < 9223372036854775808 /\ load 8 h (q + 8) < 1000000000);
+
+define pp_args (r:num -> num) h (R:num -> bool) (W:num -> bool) =
+  (r 3 = 0 /\ r 4 = 8 /\ r 1 <= 2147483647 /\ r 0 + 8 * r 1 <= WORD /\
+   0 < r 2 /\ r 2 + 16 <= WORD /\ pp_disjoint (r 0) (r 1) (r 2) /\ pp_timeout h (r 2) /\
+   (!j. j < 8 * r 1 ==> R (r 0 + j)) /\ (!j. j < 16 ==> R (r 2 + j)) /\
+   (!x. pp_mutable (r 0) (r 1) (r 2) x ==> W x));
+
+define pp_frame p n q (h:num -> num) (m:num -> num) =
+  ((!x. ~pp_mutable p n q x ==> m x = h x) /\ (!x. pp_mutable p n q x ==> m x < 256));
+
+define pp_success p n q (h:num -> num) (m:num -> num) v =
+  (v = pp_count n m p /\ pp_timeout m q /\
+   (load 8 m q < load 8 h q \/ (load 8 m q = load 8 h q /\ load 8 m (q + 8) <= load 8 h (q + 8))) /\
+   (!i. i < n /\ 2147483648 <= load 4 h (p + 8 * i) ==> pp_mask m p i = 0));
+
+define pp_return p n q h m v =
+  (pp_frame p n q h m /\ (pp_success p n q h m v \/ (WORD <= v + 4095 /\ v < WORD)));
+
+theorem pp_fixed: !p n q h m i x.
+  pp_disjoint p n q /\ pp_frame p n q h m /\ i < n /\ p + 8 * i <= x /\ x < p + 8 * i + 6 ==>
+  m x = h x
+proof
+  intro
+  have apart "pp_disjoint p n q" { assumption }; unfold_at apart [pp_disjoint_def]
+  have outside "~pp_mutable p n q x"
+    { intro; have wr "pp_mutable p n q x" { assumption }; unfold_at wr [pp_mutable_def]
+      have range "(?k. k < n /\ p + 8 * k + 6 <= x /\ x < p + 8 * k + 8) \/ (q <= x /\ x < q + 16)" { assumption }
+      have ab "p + 8 * n <= q \/ q + 16 <= p" { assumption }
+      cases range { cases "k < i" >> arith } { cases ab >> arith } }
+  have fr "pp_frame p n q h m" { assumption }; unfold_at fr [pp_frame_def]
+  have same "!x. ~pp_mutable p n q x ==> m x = h x" { assumption }
+  apply same; assumption
+qed
+
+theorem pp_row: !p n q h m v i.
+  pp_disjoint p n q /\ pp_return p n q h m v /\ i < n ==>
+  load 4 m (p + 8 * i) = load 4 h (p + 8 * i) /\
+  load 2 m (p + 8 * i + 4) = load 2 h (p + 8 * i + 4)
+proof
+  intro; have ret "pp_return p n q h m v" { assumption }; unfold_at ret [pp_return_def]
+  split >> { apply load_same; intro; apply pp_fixed "p" "n" "q" "h" "m" "i" >> { assumption | arith } }
+qed
+
+theorem pp_outside: !r h m v R W x.
+  pp_args r h R W /\ pp_return (r 0) (r 1) (r 2) h m v /\ ~W x ==> m x = h x
+proof
+  intro; unfold_at h1 [pp_args_def]; unfold_at h2 [pp_return_def, pp_frame_def]
+  have same "!x. ~pp_mutable (r 0) (r 1) (r 2) x ==> m x = h x" { assumption }
+  have can "!x. pp_mutable (r 0) (r 1) (r 2) x ==> W x" { assumption }
+  apply same; intro
+  have ok "W x" { apply can; assumption }; absurd
+qed
+
+theorem pp_exact_count: !p n q h m v. pp_return p n q h m v /\ v + 4095 < WORD ==>
+  v = pp_count n m p /\ v <= n
+proof
+  intro; unfold_at h1 [pp_return_def]
+  have result "pp_success p n q h m v \/ (WORD <= v + 4095 /\ v < WORD)" { assumption }
+  cases result
+  { have ok "pp_success p n q h m v" { assumption }; unfold_at ok [pp_success_def]
+    have eq "v = pp_count n m p" { assumption }
+    split { assumption } { rewrite [eq]; apply pp_count_bound } }
+  { split >> arith }
+qed
+
+define pp_record (r:num -> num) h m v i =
+  (if i = 0 then v else if i = 1 then r 1 else
+   if i = 2 then load 8 h (r 2) else if i = 3 then load 8 h (r 2 + 8) else
+   if i = 4 then load 8 m (r 2) else if i = 5 then load 8 m (r 2 + 8) else
+   if i < 6 + r 1 then load 8 h (r 0 + 8 * DIFF i 6) else
+   if i < 6 + 2 * r 1 then load 8 m (r 0 + 8 * DIFF i (6 + r 1)) else 0);
+
+theorem pp_record_end: !r h m v i.
+  6 + 2 * r 1 <= i ==> pp_record r h m v i = 0
+proof
+  intro; rewrite [pp_record_def]; ifs; simp
+qed
+
+theorem pp_keeps: !r h m v R W.
+  pp_args r h R W /\ pp_return (r 0) (r 1) (r 2) h m v ==>
+  (!q. ~W q ==> m q = h q) /\ ((!q. h q < 256) ==> (!q. m q < 256)) /\ v < WORD
+proof
+  intro
+  have input "pp_args r h R W" { assumption }; unfold_at input [pp_args_def]
+  have ret "pp_return (r 0) (r 1) (r 2) h m v" { assumption }; unfold_at ret [pp_return_def, pp_frame_def]
+  conjs
+  { intro; apply pp_outside "r" "h" "m" "v" "R" "W" >> assumption }
+  { intro; intro1
+    have old "!x. ~pp_mutable (r 0) (r 1) (r 2) x ==> m x = h x" { assumption }
+    have new "!x. pp_mutable (r 0) (r 1) (r 2) x ==> m x < 256" { assumption }
+    cases "pp_mutable (r 0) (r 1) (r 2) q"
+    { apply new; assumption }
+    { have eq "m q = h q" { apply old; assumption }
+      have small "!j. h j < 256" { assumption }; rewrite [eq]; apply small } }
+  { have retv "pp_success (r 0) (r 1) (r 2) h m v \/ (WORD <= v + 4095 /\ v < WORD)" { assumption }
+    cases retv
+    { have ok "pp_success (r 0) (r 1) (r 2) h m v" { assumption }; unfold_at ok [pp_success_def]
+      have max "pp_count (r 1) m (r 0) <= r 1" { apply pp_count_bound }
+      arith [WORD_def] }
+    { assumption } }
+qed
+
 define sysop (c:num) (r:num -> num) (h:num -> num) (R:num -> bool) (W:num -> bool) (v:num) (d:num) (n:num) (b:num -> num) (m1:num -> num) =
   ((c = 64 /\ ~(r 0 = 1) /\ v = n /\ n <= r 2 /\ (!i. i < n ==> R (r 1 + i)) /\ d = 16 * r 0 + 1 /\ b = (\i. h (r 1 + i)) /\ m1 = h) \/
    (c = 63 /\ ~(r 0 = 0) /\ v = n /\ n <= r 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (r 1 + i)) /\ d = 16 * r 0 /\
@@ -17,7 +145,9 @@ define sysop (c:num) (r:num -> num) (h:num -> num) (R:num -> bool) (W:num -> boo
    (c = 57 /\ v = 0 /\ n = 0 /\ d = 16 * r 0 + 3 /\ b = (\i. 0) /\ m1 = h) \/
    (c = 80 /\ v = 0 /\ n = 16 /\ d = 16 * r 0 + 4 /\ (!i. b i < 256) /\ (!i. i < 128 ==> W (r 1 + i)) /\
     m1 = (\q. if r 1 <= q /\ q < r 1 + 128 then b (DIFF q (r 1)) else h q)) \/
-   (c = 46 /\ v = 0 /\ n = 1 /\ d = 16 * r 0 + 5 /\ b = (\i. r 1) /\ m1 = h));
+   (c = 46 /\ v = 0 /\ n = 1 /\ d = 16 * r 0 + 5 /\ b = (\i. r 1) /\ m1 = h) \/
+   (c = 73 /\ pp_args r h R W /\ pp_return (r 0) (r 1) (r 2) h m1 v /\
+    d = 6 /\ n = 6 + 2 * r 1 /\ b = pp_record r h m1 v));
 
 primrec fdheld:
   (!d. fdheld Quiet d <=> F) /\
@@ -76,6 +206,8 @@ proof
     conjs { intro; arith } { intro; arith } { intro; arith } }
   { have c8 "c = 46" { assumption }
     conjs { intro; arith } { intro; arith } { intro; arith } }
+  { have c8 "c = 73" { assumption }
+    conjs { intro; arith } { intro; arith } { intro; arith } }
 qed
 
 theorem sysop_out: !r h R W v d n b m1. sysop 64 r h R W v d n b m1 ==>
@@ -83,6 +215,7 @@ theorem sysop_out: !r h R W v d n b m1. sysop 64 r h R W v d n b m1 ==>
 proof
   intro; unfold_at h1 [sysop_def]; cases h1
   { conjs >> assumption }
+  { absurd | { contradiction; arith } }
   { absurd | { contradiction; arith } }
   { absurd | { contradiction; arith } }
   { absurd | { contradiction; arith } }
@@ -103,6 +236,7 @@ proof
   intro; unfold_at h1 [sysop_def]; cases h1
   { absurd | { contradiction; arith } }
   { conjs >> assumption }
+  { absurd | { contradiction; arith } }
   { absurd | { contradiction; arith } }
   { absurd | { contradiction; arith } }
   { absurd | { contradiction; arith } }
@@ -153,6 +287,9 @@ proof
   { have me "m1 = h" { assumption }
     have ve "v = 0" { assumption }
     rewrite [me, ve]; conjs { intro; simp [] } { intro; have hb "!x. (h:num -> num) x < 256" { assumption }; apply hb } { intro; unfold [WORD_def]; arith } }
+  { have keep "(!q. ~W q ==> m1 q = h q) /\ ((!q. h q < 256) ==> (!q. m1 q < 256)) /\ v < WORD"
+      { apply pp_keeps "r" "h" "m1" "v" "R" >> assumption }
+    cases keep; conjs { assumption } { assumption } { intro; assumption } }
 qed
 
 theorem sysrun_other: !c r h R W z cy p nf vf t s1 t1. sysrun c r h R W z cy p nf vf t s1 t1 ==>
@@ -185,6 +322,7 @@ proof
   { absurd | { contradiction; arith } }
   { absurd | { contradiction; arith } }
   { absurd | { contradiction; arith } }
+  { absurd | { contradiction; arith } }
 qed
 
 theorem sysop_open_access: !r h R W v d n b m1. sysop 56 r h R W v d n b m1 ==>
@@ -194,6 +332,7 @@ proof
   { absurd | { contradiction; arith } }
   { absurd | { contradiction; arith } }
   { exists "l"; conjs >> assumption }
+  { absurd | { contradiction; arith } }
   { absurd | { contradiction; arith } }
   { absurd | { contradiction; arith } }
   { absurd | { contradiction; arith } }
@@ -215,11 +354,12 @@ proof
   { conjs >> assumption }
   { absurd | { contradiction; arith } }
   { absurd | { contradiction; arith } }
+  { absurd | { contradiction; arith } }
 qed
 
 theorem sysop_close_i: !r h R W. sysop 57 r h R W 0 (16 * r 0 + 3) 0 (\i. 0) h
 proof
-  intro; unfold [sysop_def]; right; right; right; conjs >> { assumption | { simp [] } }
+  intro; unfold [sysop_def]; right; right; right; left; conjs >> { assumption | { simp [] } }
 qed
 
 theorem sysrun_log: !c r h R W z cy p nf vf t s1 t1. sysrun c r h R W z cy p nf vf t s1 t1 ==> t1 = t \/ (?d n b. t1 = Sys d n b t)
@@ -2692,6 +2832,7 @@ proof
   { absurd | { contradiction; arith } }
   { conjs >> assumption }
   { absurd | { contradiction; arith } }
+  { absurd | { contradiction; arith } }
 qed
 
 theorem sysop_stat_i: !r h R W b. (!i. b i < 256) /\ (!i. i < 128 ==> W (r 1 + i)) ==>
@@ -2709,11 +2850,58 @@ proof
   { absurd | { contradiction; arith } }
   { absurd | { contradiction; arith } }
   { conjs >> assumption }
+  { absurd | { contradiction; arith } }
 qed
 
 theorem sysop_trunc_i: !r h R W. sysop 46 r h R W 0 (16 * r 0 + 5) 1 (\i. r 1) h
 proof
-  intro; unfold [sysop_def]; right; right; right; right; right; conjs >> { assumption | { simp [] } }
+  intro; unfold [sysop_def]; right; right; right; right; right; left; conjs >> { assumption | { simp [] } }
+qed
+
+theorem sysop_wait: !r h R W v d n b m1. sysop 73 r h R W v d n b m1 ==>
+  pp_args r h R W /\ pp_return (r 0) (r 1) (r 2) h m1 v /\
+  d = 6 /\ n = 6 + 2 * r 1 /\ b = pp_record r h m1 v
+proof
+  intro; unfold_at h1 [sysop_def]; cases h1
+  { absurd | { contradiction; arith } }
+  { absurd | { contradiction; arith } }
+  { absurd | { contradiction; arith } }
+  { absurd | { contradiction; arith } }
+  { absurd | { contradiction; arith } }
+  { absurd | { contradiction; arith } }
+  { conjs >> assumption }
+qed
+
+theorem sysop_wait_i: !r h R W m1 v.
+  pp_args r h R W /\ pp_return (r 0) (r 1) (r 2) h m1 v ==>
+  sysop 73 r h R W v 6 (6 + 2 * r 1) (pp_record r h m1 v) m1
+proof
+  intro; unfold [sysop_def]; right; right; right; right; right; right; conjs >> { assumption | simp }
+qed
+
+theorem sysrun_wait: !R W r h z cy p nf vf t s1 t1. sysrun 73 r h R W z cy p nf vf t s1 t1 ==>
+  ?v m1. pp_return (r 0) (r 1) (r 2) h m1 v /\ s1 = Mach (UPDATE r 0 v) z cy (p + 4) m1 nf vf /\
+    t1 = Sys 6 (6 + 2 * r 1) (pp_record r h m1 v) t
+proof
+  intro
+  obtain "?v d n b m1. sysop 73 r h R W v d n b m1 /\ s1 = Mach (UPDATE r 0 v) z cy (p + 4) m1 nf vf /\ t1 = Sys d n b t"
+    { apply sysrun_main; conjs >> { assumption | simp } }
+  have ok "pp_args r h R W /\ pp_return (r 0) (r 1) (r 2) h m1 v /\ d = 6 /\ n = 6 + 2 * r 1 /\ b = pp_record r h m1 v"
+    { apply sysop_wait "r" "h" "R" "W" "v" "d" "n" "b" "m1"; assumption }
+  cases ok
+  have event "t1 = Sys d n b t" { assumption }
+  have dk "d = 6" { assumption }; have len "n = 6 + 2 * r 1" { assumption }
+  have bytes "b = pp_record r h m1 v" { assumption }
+  exists "v" "m1"; conjs { assumption } { assumption } { rewrite [event, dk, len, bytes] }
+qed
+
+theorem sysrun_wait_i: !R W r h z cy p nf vf t m1 v.
+  pp_args r h R W /\ pp_return (r 0) (r 1) (r 2) h m1 v ==>
+  sysrun 73 r h R W z cy p nf vf t (Mach (UPDATE r 0 v) z cy (p + 4) m1 nf vf)
+    (Sys 6 (6 + 2 * r 1) (pp_record r h m1 v) t)
+proof
+  intro; unfold [sysrun_def]; left; exists "v" "6" "6 + 2 * r 1" "pp_record r h m1 v" "m1"
+  conjs { apply sysop_wait_i >> assumption } { simp } { simp } { simp } { simp }
 qed
 
 theorem sysrun_stat: !R W r h z cy p nf vf t s1 t1. sysrun 80 r h R W z cy p nf vf t s1 t1 ==>

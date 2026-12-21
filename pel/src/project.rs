@@ -63,7 +63,7 @@ const MODEL: [(&str, &str); 34] = [
 ];
 
 const PRELUDE: &str = "digits.peli";
-const STD: [(&str, &str); 43] = [
+const STD: [(&str, &str); 51] = [
     ("args.peli", include_str!("../../lib/args.peli")),
     ("copy_within.pel", include_str!("../../lib/copy_within.pel")),
     ("copy_from.pel", include_str!("../../lib/copy_from.pel")),
@@ -75,6 +75,14 @@ const STD: [(&str, &str); 43] = [
     ("fd_write.pel", include_str!("../../lib/fd_write.pel")),
     ("fd_read_once.pel", include_str!("../../lib/fd_read_once.pel")),
     ("fd_write_once.pel", include_str!("../../lib/fd_write_once.pel")),
+    ("fd_flush.pel", include_str!("../../lib/fd_flush.pel")),
+    ("poll.peli", include_str!("../../lib/poll.peli")),
+    ("poll_word.pel", include_str!("../../lib/poll_word.pel")),
+    ("poll_hint.pel", include_str!("../../lib/poll_hint.pel")),
+    ("poll_one.pel", include_str!("../../lib/poll_one.pel")),
+    ("poll_fd.pel", include_str!("../../lib/poll_fd.pel")),
+    ("poll_pair.pel", include_str!("../../lib/poll_pair.pel")),
+    ("poll_once.pel", include_str!("../../lib/poll_once.pel")),
     ("fd_open.pel", include_str!("../../lib/fd_open.pel")),
     ("fd_close.pel", include_str!("../../lib/fd_close.pel")),
     ("fd_truncate.pel", include_str!("../../lib/fd_truncate.pel")),
@@ -118,6 +126,7 @@ fn standard_theory(source: &str, file: &str) -> Option<&'static str> {
         ("std/fd_write.pel", "fd_write.thy") => include_str!("../../lib/fd_write.thy"),
         ("std/fd_read_once.pel", "fd_read_once.thy") => include_str!("../../lib/fd_read_once.thy"),
         ("std/fd_write_once.pel", "fd_write_once.thy") => include_str!("../../lib/fd_write_once.thy"),
+        ("std/poll_once.pel", "poll_once.thy") => include_str!("../../lib/poll_once.thy"),
         ("std/fd_open.pel", "fd_open.thy") => include_str!("../../lib/fd_open.thy"),
         ("std/fd_close.pel", "fd_close.thy") => include_str!("../../lib/fd_close.thy"),
         ("std/fd_truncate.pel", "fd_truncate.thy") => include_str!("../../lib/fd_truncate.thy"),
@@ -5674,6 +5683,56 @@ mod interface_tests {
 
     fn parse_items(src: &str) -> Vec<Item> {
         syntax::parse(src).unwrap()
+    }
+
+    #[test]
+    fn external_word_slices_share_the_generated_event_layout() {
+        let pair = parse_items(r#"pub fn adapt(a: &mut [u64], b: &mut [u64]) -> (r: usize)
+            ensures read.len() == 0, r == 0
+            reads at most 0 times, at most 0 bytes
+            = "adapt.thy";"#);
+        let pair = header(&pair, public(&pair)[0]);
+        let face = modular::interface(&pair, &[]).unwrap();
+        assert_eq!(face, modular::interface_compiled(&pair, &[]).unwrap());
+        assert!(face.contains("contract_evn "));
+        let shape = crate::sepgen::sepev::shape(&pair, &face).unwrap();
+        for (base, len) in [(0, 1), (2, 3)] {
+            assert!(face.contains(&format!("readq U h (r {base}) (r {len})")));
+            assert!(face.contains(&format!("p < r {base} + 8 * r {len}")));
+            assert!(face.contains(&format!("load 8 h1 (r {base} + 8 * i)")));
+            assert!(shape.contains(&format!("Wmu (r {base}) (r {len})")));
+            assert!(face.contains(&format!("(sq_of (a {len}) (\\i. load 8 h (a {base} + 8 * i)))")));
+        }
+        let bytes = parse_items(r#"pub fn legacy(a: &mut [u8]) -> (r: usize)
+            ensures read.len() == 0, r == 0
+            reads at most 0 times, at most 0 bytes
+            = "legacy.thy";"#);
+        let bytes = header(&bytes, public(&bytes)[0]);
+        let legacy = modular::interface(&bytes, &[]).unwrap();
+        assert!(legacy.contains("contract_ev "));
+        assert!(!legacy.contains("readq U h"));
+    }
+
+    #[test]
+    fn nonnull_uses_the_word_slice_address_in_both_contracts() {
+        let src = r#"pub fn watch(fd: usize, rows: &[u64], timeout: &mut [u64]) -> (r: usize)
+            nonnull timeout
+            ensures event.count() == 1, event[0] == r
+            waits as event
+            = "watch.thy";"#;
+        let items = parse_items(src);
+        let items = header(&items, public(&items)[0]);
+        let face = modular::interface(&items, &[]).unwrap();
+        let shape = crate::sepgen::sepev::shape(&items, &face).unwrap();
+        assert!(face.contains("0 < r 3 /\\ sq_len s_timeout = r 4 /\\ readq U h (r 3) (r 4)"));
+        assert!(face.contains("~(pel_k = 9)"));
+        assert!(shape.contains("0 < r 3 /\\ r 4 <"));
+        for invalid in ["fd", "missing"] {
+            let items = parse_items(&src.replace("nonnull timeout", &format!("nonnull {invalid}")));
+            let items = header(&items, public(&items)[0]);
+            assert!(modular::interface(&items, &[]).unwrap_err().contains("word slice"));
+        }
+        assert!(syntax::parse(&src.replace("nonnull timeout", "nonnull timeout nonnull timeout")).is_err());
     }
 
     fn application(main: &str) -> evidence::Sources {

@@ -57,8 +57,9 @@ python3 -IB hol/ga.py preview
 ```
 
 The two phases replay the final images in Go and Python. `utilities` checks
-file commands and altered deliveries. `endpoints` checks short writes,
-a shared decoder in two commands and two contracts for identical machine code. On a
+file commands and altered deliveries. `endpoints` checks partial writes,
+readiness on independent streams, a shared decoder in two commands
+and two contracts for identical machine code. On a
 host without a Linux kernel, these checks stop at the verified image.
 For changes to OS behavior, set `PEL_LINUX_KERNEL` to a Linux ARM64
 kernel, add `--receiver` to the relevant phase and include the guest

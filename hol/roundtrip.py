@@ -6,7 +6,7 @@ import re
 import sys
 
 SYMS = ['<==>', '==>', '=>', '==', '!=', '<=', '>=', '<<', '>>', '&&', '||', '..', '::', '->']
-ENDS = ['{', ';', '=', 'requires', 'ensures', 'invariant', 'decreases', 'loop', 'within', 'reads', 'writes', 'free', 'may']
+ENDS = ['{', ';', '=', 'requires', 'ensures', 'invariant', 'decreases', 'loop', 'within', 'reads', 'writes', 'waits', 'nonnull', 'free', 'may']
 LEVELS = [['||'], ['&&'], ['==', '!=', '<=', '>=', '<', '>'], ['|'], ['^'], ['&'], ['<<', '>>'], ['+', '-'], ['*', '/', '%']]
 WORDS = {'DIFF': '-', 'DIV': '/', 'MOD': '%', 'BAND': '&', 'BOR': '|', 'BXOR': '^'}
 INFIX = {'/\\': '&&', '\\/': '||', '==>': '==>', '<=>': '<==>', '=': '==', '<': '<', '<=': '<=', '+': '+', '*': '*'}
@@ -988,6 +988,13 @@ def header(s, view=False):
                 named.add('write')
             s.eat(',')
             extra.append(('writes',))
+        elif s.eat('nonnull'):
+            extra.append(('nonnull', s.name()))
+            s.eat(',')
+        elif s.eat('waits'):
+            s.need('as')
+            extra.append(('view', s.name(), 9, ('num', 0)))
+            s.eat(',')
         elif s.at('views') and s.peek(1) in [('id', w) for w in VIEWED]:
             off = VIEWED[s.peek(1)[1]]
             s.p += 2
@@ -2085,12 +2092,82 @@ def command_units(build):
     return bodies | machines
 
 
-def faces(build, required=None):
+def check_addresses(name, f, text):
+    wanted = [item[1] for item in f.get('extra', ()) if item[0] == 'nonnull']
+    guard = r'\b0\s*<\s*\(?r\s+\d+\b'
+    if not wanted and not re.search(guard, text):
+        return
+    parts = re.findall(r'^define pel_' + re.escape(name) + r'_spec\s+([^;=]*)=([^;]*);', text, re.M)
+    if len(parts) != 1:
+        raise No('missing or duplicate register specification for ' + name)
+    header, spec = (' '.join(part.split()) for part in parts[0])
+    if not wanted and not re.search(guard, spec.partition(f'pel_{name}_call ')[0]):
+        return
+    if not wanted or len(set(wanted)) != len(wanted) or name == 'main':
+        raise No('invalid nonnull declaration for ' + name)
+    if header != ('(U:num -> bool) (V:num -> bool) (r:num -> num) (h:num -> num) '
+                  '(t:elog) (Q:num -> (num -> num) -> elog -> bool)'):
+        raise No('unexpected register specification parameters for ' + name)
+    pos = 0
+    names, args, facts, unique, shared = [], [], [], [], []
+    bounds = {'u8': 256, 'u16': 65536, 'u32': 4294967296}
+    for param, ty in f['params']:
+        if not ty.startswith('& '):
+            if ty in bounds:
+                facts.append(f'r {pos} < {bounds[ty]}')
+            args.append(f'(r {pos})')
+            pos += 1
+            continue
+        seq = 's_' + param
+        names.append(seq)
+        args.append(seq)
+        wide = ty in ('& [ u64 ]', '& mut [ u64 ]')
+        if param in wanted:
+            if not wide:
+                raise No('nonnull expects a word slice in ' + name)
+            facts.append(f'0 < r {pos}')
+        size = pos + 1
+        read = 'readq' if wide else 'reads'
+        extent = f'8 * r {size}' if wide else f'r {size}'
+        facts.extend([f'sq_len {seq} = r {size}', f'{read} U h (r {pos}) (r {size}) (sq_at {seq})',
+                      f'r {size} < {1 << (60 if wide else 63)}'])
+        if ty.startswith('& mut '):
+            facts.append(rf'(!p. r {pos} <= p /\ p < r {pos} + {extent} ==> V p)' if wide
+                         else f'(!i. i < r {size} ==> V (r {pos} + i))')
+            unique.append((pos, extent, wide))
+        else:
+            shared.append((pos, extent, wide))
+        pos += 2
+    if pos > 8 or any('s_' + param not in names for param in wanted):
+        raise No('invalid nonnull parameter in ' + name)
+    outputs = []
+    for i, (base, extent, wide) in enumerate(unique):
+        for other, span, _ in shared + unique[i + 1:]:
+            facts.append(f'(!i j. i < {extent} ==> j < {span} ==> ~(r {base} + i = r {other} + j))')
+        target = f'(w {i})' if len(unique) > 1 else 'w'
+        cell = f'load 8 h1 (r {base} + 8 * i)' if wide else f'h1 (r {base} + i)'
+        outputs.extend([f'sq_len {target} = r {base + 1}', f'(!i. i < r {base + 1} ==> {cell} = sq_at {target} i)'])
+    post = r'(\v (w:num) t1. !h1. Q v h1 t1)'
+    if outputs:
+        post = r'(\v w t1. !h1. ' + ' /\\ '.join(outputs) + ' ==> Q v h1 t1)'
+    facts.append(f'pel_{name}_call ' + ' '.join(args) + ' t ' + post)
+    expected = 'evlog t /\\ ?' + ' '.join(names) + '. ' + ' /\\ '.join(facts)
+    if expected != spec:
+        raise No('nonnull register specification differs from source for ' + name)
+
+
+def faces(build, required=None, functions=None):
     out = {}
+    checked = set()
     for name in sorted(os.listdir(build)):
         if not name.endswith('_face.thy') and not name.endswith('_shape.thy'):
             continue
         text = Path(build, name).read_text()
+        if functions is not None and name.endswith('_face.thy'):
+            unit = name[:-len('_face.thy')]
+            if unit in functions and (required is None or unit in required):
+                check_addresses(unit, functions[unit], text)
+                checked.add(unit)
         for m in re.finditer(r'define pel_(\w+?)_(requires|ensures|vrequires|vensures|may)((?: \([^()]*\))*) =\s*(.*?);[ \t]*(?:\n|$)', text, re.S):
             unit, field = m[1], m[2]
             if required is not None:
@@ -2104,6 +2181,10 @@ def faces(build, required=None):
             out.setdefault(unit, {})[field] = (binders, m.group(4))
     if required is not None and required - out.keys():
         raise No('missing linked interfaces: ' + ', '.join(sorted(required - out.keys())))
+    if functions is not None:
+        for unit in sorted(out.keys() - checked):
+            if any(item[0] == 'nonnull' for item in functions.get(unit, {}).get('extra', ())):
+                raise No('missing register specification for ' + unit)
     return out
 
 
@@ -3454,7 +3535,7 @@ def project(src, build):
     manifest = Path(src, 'pel.toml')
     try:
         command = manifest.is_file() and command_target(manifest.read_text())
-        found = faces(build, command_units(build) if command else None)
+        found = faces(build, command_units(build) if command else None, fns)
         if command:
             command_contract(fns.get('main', {}), found.get('main', {}), Path(build, 'program.thy').read_text())
     except (No, OSError, ValueError) as e:

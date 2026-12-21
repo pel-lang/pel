@@ -105,7 +105,16 @@ pub(crate) fn clear(sets: &[&[Item]]) -> String {
 }
 
 fn checked(f: &FnDef) -> Res<Signature> {
-    signature(f)
+    let g = signature(f)?;
+    for name in &f.nonnull {
+        if f.reads.is_none() || kind(f)? != "usize" || f.name == "main" {
+            return no(f.line, "nonnull outside a function with events and a usize result");
+        }
+        if !matches!(g.before.get(name), Some(Place::Slice(n, _) | Place::Unique(n, _)) if g.wide.contains(n)) {
+            return no(f.line, &format!("nonnull on `{name}`, which must be a word slice parameter"));
+        }
+    }
+    Ok(g)
 }
 
 fn narrow(f: &FnDef) -> Res<Signature> {
@@ -155,6 +164,9 @@ pub(crate) fn given(f: &FnDef, g: &Signature) -> (Vec<String>, Vec<String>, Vec<
         match (&g.before[x], ty) {
             (Place::Slice(n, _) | Place::Unique(n, _), _) => {
                 names.push(format!("s_{x}"));
+                if f.nonnull.contains(x) {
+                    facts.push(format!("0 < r {n}"));
+                }
                 let reads = if g.wide.contains(n) { "readq" } else { "reads" };
                 facts.push(format!("sq_len s_{x} = r {}", n + 1));
                 facts.push(format!("{reads} U h (r {n}) (r {}) (sq_at s_{x})", n + 1));
@@ -201,7 +213,9 @@ fn interface_as(items: &[Item], known: &[Item], compiled: bool) -> Res<String> {
     let name = format!("pel_{}", f.name);
     let mut out = private(items, &[known])?;
     let reads = match &f.reads {
-        Some((times, bytes)) if !compiled => return evented(f, &g, out, times, bytes),
+        Some((times, bytes)) if !compiled && (g.wide.is_empty() || kind(f)? != "usize") => {
+            return evented(f, &g, out, times, bytes);
+        }
         Some((times, bytes)) => Some((spec(times, &g.before, false)?, spec(bytes, &g.before, false)?)),
         None => None,
     };
@@ -497,6 +511,9 @@ fn seen_of(f: &FnDef, g: &Signature) -> String {
     let mut seen = vec![];
     for (p, ty) in &f.params {
         match (&g.before[p], ty) {
+            (Place::Slice(s, _) | Place::Unique(s, _), _) if g.wide.contains(s) => {
+                seen.push(format!("(sq_of (a {}) (\\i. load 8 h (a {s} + 8 * i)))", s + 1));
+            }
             (Place::Slice(s, _) | Place::Unique(s, _), _) => seen.push(format!("(sq_of (a {}) (view a h {s}))", s + 1)),
             (Place::Param(s), Type::Name(..)) => seen.push(format!("(a {s})")),
             _ => {}
@@ -2214,7 +2231,7 @@ impl Layout {
             true => want.to_string(),
             false => {
                 let below = want.checked_sub(96 + node.area).ok_or("the depth of a call is too small")?;
-                self.block_evx(&node.kids, below, xnode(node))?;
+                self.block_evx(&node.kids, below, xnode(node), node.extended_selector())?;
                 match node.area {
                     0 => format!("{below} + 96"),
                     a => format!("{below} + 96 + {a}"),
@@ -2246,7 +2263,7 @@ impl Layout {
     }
 
     fn log(z: &str) -> String {
-        if let Some(rest) = z.strip_prefix("(pick2 ") {
+        if let Some((op, rest)) = ["pick2", "pick2_8"].iter().find_map(|op| z.strip_prefix(&format!("({op} ")).map(|rest| (op, rest))) {
             let inner = &rest[..rest.len() - 1];
             let mut depth = 0;
             let cut = inner
@@ -2260,7 +2277,7 @@ impl Layout {
                     *c == ' ' && depth == 0
                 })
                 .map_or(inner.len(), |(i, _)| i);
-            return format!("{{ apply pick2_log {} {} }}", Layout::log(&inner[..cut]), Layout::log(inner[cut..].trim()));
+            return format!("{{ apply {op}_log {} {} }}", Layout::log(&inner[..cut]), Layout::log(inner[cut..].trim()));
         }
         if z.starts_with("(liftq ") {
             return "{ apply liftq_log }".into();
@@ -2268,33 +2285,38 @@ impl Layout {
         format!("{{ apply {z}_log }}")
     }
 
-    fn block_evx(&mut self, kids: &[Node], want: usize, x: bool) -> Res<(String, String, String)> {
+    fn block_evx(&mut self, kids: &[Node], want: usize, x: bool, extended: bool) -> Res<(String, String, String)> {
         let cv = "tlog (sys_conv lo hi m0)";
         match kids {
             [] => Err("no callee".into()),
             [k] => self.lay_evx(k, want, x),
             [k, rest @ ..] => {
-                let (at, sz) = self.selector(k, false);
+                let (mask, pick, exit, selector, link) = if extended {
+                    ("pickm8", "pick2_8", "pickA8", "selector8", "tlog_pick8")
+                } else {
+                    ("pickm", "pick2", "pickA", "selector", "tlog_pick")
+                };
+                let (at, sz) = self.selector(k, extended);
                 let code = self.code.clone();
                 let (m1, z1, x1) = self.lay_evx(k, want, x)?;
                 let next = self.pos.clone();
-                let (m2, z2, x2) = self.block_evx(rest, want, x)?;
-                let (m, z) = (format!("(pickm {m1} {m2})"), format!("(pick2 {z1} {z2})"));
-                let xs = format!("(pickA {x1} {x2})");
+                let (m2, z2, x2) = self.block_evx(rest, want, x, extended)?;
+                let (m, z) = (format!("({mask} {m1} {m2})"), format!("({pick} {z1} {z2})"));
+                let xs = format!("({exit} {x1} {x2})");
                 if x {
                     self.proof += &format!(
-                        "  have \"selector ({sz}) {code} ({at})\" {{ unfold [selector_def]; assumption }}\n  \
+                        "  have \"{selector} ({sz}) {code} ({at})\" {{ unfold [{selector}_def]; assumption }}\n  \
                          have \"meets2x {cv} {want} {m2} anyl {z2} {x2} ({at} + 12 + ({sz}))\" {{ have k \"meets2x {cv} {want} {m2} anyl {z2} {x2} ({next})\" {{ assumption }}; have e \"{next} = {at} + 12 + ({sz})\" {{ arith }}; unfold_at k [e]; assumption }}\n  \
-                         have \"meets2x {cv} {want} {m} anyl {z} {xs} ({at})\" {{ apply tlog_pickx \"lo\" \"hi\" \"m0\" \"{at}\" \"{sz}\" >> {{ assumption | arith | {} | {} }} }}\n",
+                         have \"meets2x {cv} {want} {m} anyl {z} {xs} ({at})\" {{ apply {link}x \"lo\" \"hi\" \"m0\" \"{at}\" \"{sz}\" >> {{ assumption | arith | {} | {} }} }}\n",
                         Layout::log(&z1),
                         Layout::log(&z2)
                     );
                     return Ok((m, z, xs));
                 }
                 self.proof += &format!(
-                    "  have \"selector ({sz}) {code} ({at})\" {{ unfold [selector_def]; assumption }}\n  \
+                    "  have \"{selector} ({sz}) {code} ({at})\" {{ unfold [{selector}_def]; assumption }}\n  \
                      have \"meets2 {cv} {want} {m2} anyl {z2} ({at} + 12 + ({sz}))\" {{ have k \"meets2 {cv} {want} {m2} anyl {z2} ({next})\" {{ assumption }}; have e \"{next} = {at} + 12 + ({sz})\" {{ arith }}; unfold_at k [e]; assumption }}\n  \
-                     have \"meets2 {cv} {want} {m} anyl {z} ({at})\" {{ apply tlog_pick \"lo\" \"hi\" \"m0\" \"{at}\" \"{sz}\" >> {{ assumption | arith | {} | {} }} }}\n",
+                     have \"meets2 {cv} {want} {m} anyl {z} ({at})\" {{ apply {link} \"lo\" \"hi\" \"m0\" \"{at}\" \"{sz}\" >> {{ assumption | arith | {} | {} }} }}\n",
                     Layout::log(&z1),
                     Layout::log(&z2)
                 );
@@ -3086,7 +3108,7 @@ pub fn shape(items: &[Item], face: &str) -> Res<String> {
     let tail = &face[start..];
     let at = tail.find(&format!("\n    {name}_call ")).ok_or("no call in the spec")?;
     let tail = &tail[at + 5..tail.find(";\n").ok_or("no end of the spec")?];
-    let nums: Vec<&String> = facts.iter().filter(|x| x.starts_with("r ")).collect();
+    let nums: Vec<&String> = facts.iter().filter(|x| x.starts_with("r ") || x.starts_with("0 < r ")).collect();
     let list = names.join(" ");
     let binders: String = names.iter().map(|n| format!(" ({n}:seq)")).collect();
     let mut out = format!(

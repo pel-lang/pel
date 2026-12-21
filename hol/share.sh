@@ -70,7 +70,7 @@ for name in first mask trim reverse records generic \
     mapspan ownedslots planes results scopedvalues stackargs stackgate pairlib lendlib slicefns rangelib integers limitlib tickets trycollect unspan windowsafe fifo ring returns mapqueue mapoffer mappoll scoperead scopewrite \
     returns_alt slots rows entries partread partview cutproof units units/entry units/public units/sequence \
     stackread ringread elements searchlib editlib deltaencode deltadecode delta scanwire slotpool orderedmap \
-    hashmap mapapi stream ledgercli ledgerservice journal kv mailbox mailrelay recordio recordfile recordpair writecursor; do
+    hashmap mapapi stream ledgercli ledgerservice journal kv mailbox mailrelay recordio recordfile recordpair writecursor writepair; do
   mkdir -p "$share/examples/$name"
   for source in "examples/$name"/*.pel "examples/$name"/*.peli "examples/$name"/*.hints "examples/$name"/*.steps \
                 "examples/$name"/*.code "examples/$name"/*.proof "examples/$name"/*.lemmas "examples/$name"/pel.toml \

@@ -1,0 +1,35 @@
+pub fn write_turn(f: usize, g: usize, buf: &[u8], a: &mut [u64], b: &mut [u64]) -> (r: usize)
+    requires f >= 3, f <= 2147483647, g >= 3, f != g, buf.len() <= 1048576,
+        a.len() == 2, a[0] < a[1], a[1] <= buf.len(),
+        b.len() == 2, b[0] < b[1], b[1] <= buf.len()
+    ensures read.count() == 0, write.count() == 0,
+        waits_log.count() <= 1, waits_log.len() == 8 * waits_log.count(),
+        waits_log.count() == 1 ==> waits_log[6] == poll_request(f, 2),
+        x.count() == 2 ==> waits_log.count() == 1,
+        x.count() == 2 ==> waits_log.before(x) == 8,
+        x.count() == 2 ==> poll_decision(f, 2, waits_log[0], waits_log[7]) == 2,
+        x.count() <= 2, y.count() <= 1,
+        x.len() <= old(a)[1] - old(a)[0], y.len() <= old(b)[1] - old(b)[0],
+        forall i in 0..x.len(): x[i] == buf[old(a)[0] + i],
+        forall i in 0..y.len(): y[i] == buf[old(b)[0] + i],
+        a[0] == old(a)[0] + x.len(), a[1] == old(a)[1],
+        b[0] == old(b)[0] + y.len(), b[1] == old(b)[1],
+        a[0] <= a[1], b[0] <= b[1],
+        r == if a[0] == a[1] && b[0] == b[1] { 0 } else { 1 }
+    waits as waits_log
+    writes file f as x
+    writes file g as y
+{
+    let n = fd_flush(f, buf, a);
+    let other = fd_flush(g, buf, b);
+    if a[0] < a[1] && (n <= buf.len() || n == 18446744073709551605) {
+        let ready = poll_fd(f, 2, 0, 50000000);
+        if ready == 2 {
+            let resumed = fd_flush(f, buf, a);
+        }
+    }
+    if a[0] == a[1] && b[0] == b[1] {
+        return 0;
+    }
+    return 1;
+}

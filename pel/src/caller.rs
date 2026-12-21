@@ -104,7 +104,7 @@ fn subst(text: &str, from: &[String], to: &[String]) -> String {
 }
 
 fn z_lift(z: &str, kids: &[Kid]) -> String {
-    let mut out = z.replace("(pick ", "(pick2 ");
+    let mut out = z.replace("(pick ", "(pick2 ").replace("(pick8 ", "(pick2_8 ");
     for c in kids.iter().filter(|c| !c.event) {
         out = subst(&out, &[format!("pel_{}_spec", c.name)], &[format!("liftq pel_{}_spec", c.name)]);
     }

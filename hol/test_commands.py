@@ -171,7 +171,7 @@ class Endpoints(CommandRun):
                 self.assertEqual({k for k in after[1] if after[1][k] != before[1][k]}, {"records.peli"})
 
     def setUp(self):
-        self.cases = CHECK["endpoint_cases"](None, None, None)
+        self.cases = CHECK["endpoint_cases"](None, None, None, None)
         self.fixture("endpoints", CHECK["ENDPOINTS"], self.cases)
         self.logs += "\n" + "\n".join(CHECK["endpoint_log"](self.cases, True))
         self.data.update(relaxed=dict(elf=digest("writecursor"), policy=digest("relaxed")), refused=list(CHECK["REFUSALS"]))
@@ -191,7 +191,9 @@ class Endpoints(CommandRun):
         return CHECK["release_endpoints"](self.system, self.logs, ROOT, self.tools)
 
     def test_both_clients_and_producer_replays(self):
-        self.assertEqual(self.check(), 34)
+        self.assertEqual(self.check(), 52)
+        self.assertEqual(self.logs.count("PEL ENDPOINTS pair-short-resume 0"), 2)
+        self.assertIn("PEL ENDPOINTS pair-short-twice 1", self.logs)
         self.assertEqual(self.logs.count("PEL ENDPOINTS records-both 0"), 2)
         self.assertEqual(self.logs.count("PEL ENDPOINTS cursor-complete 0"), 2)
         for label in ["cursor-short", "records-right-shutdown", "dialog-left-invalid"]:
@@ -201,6 +203,14 @@ class Endpoints(CommandRun):
         self.assertEqual((len(phase[2]), len(second[0])), (4096, 4096))
         self.assertEqual((len(phase[3]), len(second[1])), (63, 62))
         self.assertNotEqual(a[1], b[1])
+        for name, first in (("staggered-left", 0), ("staggered-right", 1)):
+            phase = next(row for row in self.cases if row[0] == name)
+            parts = [(phase[2], phase[3]), *phase[4][2]]
+            self.assertEqual(len(parts), 10)
+            for step in range(4):
+                active = first if step < 2 else 1 - first
+                self.assertEqual(parts[2 * step + 1 - active], (b"", b""))
+                self.assertTrue(all(parts[2 * step + active]))
 
     def test_package_and_linked_programs_are_required(self):
         self.system["linux_receivers"][0]["linked"] = 1

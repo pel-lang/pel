@@ -387,10 +387,12 @@ fn looped(s: Stmt, top: bool, step: Option<Stmt>) -> Res<Vec<Stmt>> {
     let breaks = body.iter().any(|x| has(std::slice::from_ref(x), &|y| matches!(y.kind, StmtKind::Break)) && !matches!(x.kind, StmtKind::While(..)));
     for e in invs.iter_mut() {
         if let ExprKind::Call(f, a) = &e.kind {
-            if f == "#unless_break" {
+            if f == "#unless_break" || f == "#on_break" {
                 let inner = a[0].clone();
+                let op = if f == "#unless_break" { "==" } else { "!=" };
                 *e = match breaks {
-                    true => bin("==>", bin("==", var(line, &format!("{FLAG}{line}")), num(line, 0)), inner),
+                    true => bin("==>", bin(op, var(line, &format!("{FLAG}{line}")), num(line, 0)), inner),
+                    false if f == "#on_break" => return Err(format!("line {}: invariant on break needs a loop with a break", e.line)),
                     false => inner,
                 };
             }

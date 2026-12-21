@@ -947,7 +947,7 @@ pub fn statement(s: &Stated) -> String {
         let specs: Vec<String> = s.calls.iter().map(|(c, e)| if *e { format!("pel_{c}_spec") } else { format!("(liftq pel_{c}_spec)") }).collect();
         let premise = match s.calls.is_empty() {
             true => String::new(),
-            false => format!(" /\\\n  meets2 tlog (sys_conv lo hi m0) n {} anyl {} (q + {m}_size)", fold(&writes, "pickm"), fold(&specs, "pick2")),
+            false => format!(" /\\\n  meets2 tlog (sys_conv lo hi m0) n {} anyl {} (q + {m}_size)", fold(&writes, if s.extended { "pickm8" } else { "pickm" }), fold(&specs, if s.extended { "pick2_8" } else { "pick2" })),
         };
         return format!(
             "!m0 lo hi q n. aligned q /\\ loaded {m}_machine m0 q /\\ lo <= q /\\ q + {m}_size <= hi /\\ hi < WORD{premise} ==>\n  meets2 tlog (sys_conv lo hi m0) {frame} {n}_writes {n}_allowed {n}_spec q"

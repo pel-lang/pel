@@ -177,6 +177,7 @@ pub struct FnDef {
     pub sys: bool,
     pub stderr: bool,
     pub views: Vec<(String, u8, String)>,
+    pub nonnull: Vec<String>,
     pub orders: Vec<(String, String)>,
     pub uses: Vec<String>,
     pub stack: Option<usize>,
@@ -1407,7 +1408,7 @@ impl Parser {
             }
             out.push(self.expr()?);
             let more = self.eat(",");
-            let done = ["{", ";", "=", "requires", "ensures", "invariant", "decreases", "loop", "within", "reads", "writes", "may", "free"];
+            let done = ["{", ";", "=", "requires", "ensures", "invariant", "decreases", "loop", "within", "reads", "writes", "waits", "nonnull", "may", "free"];
             if !more || done.iter().any(|d| self.at(d)) {
                 return Ok(out);
             }
@@ -1419,7 +1420,7 @@ impl Parser {
         loop {
             out.push(self.expr()?);
             let more = self.eat(",");
-            let done = ["{", ";", "=", "requires", "ensures", "invariant", "decreases", "loop", "within", "reads", "writes", "may", "free"];
+            let done = ["{", ";", "=", "requires", "ensures", "invariant", "decreases", "loop", "within", "reads", "writes", "waits", "nonnull", "may", "free"];
             if !more || done.iter().any(|d| self.at(d)) {
                 return Ok(out);
             }
@@ -1609,6 +1610,7 @@ impl Parser {
         let mut stdout_named = false;
         let mut stdin_named = false;
         let mut views: Vec<(String, u8, String)> = vec![];
+        let mut nonnull = Vec::new();
         let mut free = vec![];
         loop {
             if self.eat("requires") {
@@ -1627,7 +1629,7 @@ impl Parser {
                     }
                     requires.push(self.expr()?);
                     let more = self.eat(",");
-                    let done = ["{", ";", "=", "requires", "ensures", "invariant", "decreases", "loop", "within", "reads", "writes", "may", "free"];
+                    let done = ["{", ";", "=", "requires", "ensures", "invariant", "decreases", "loop", "within", "reads", "writes", "waits", "nonnull", "may", "free"];
                     if !more || done.iter().any(|d| self.at(d)) {
                         break;
                     }
@@ -1671,6 +1673,20 @@ impl Parser {
                 self.need("as")?;
                 let name = self.name()?;
                 views.push((name, off, "#all".to_string()));
+                sys = true;
+                unbounded = true;
+                writes = true;
+                self.eat(",");
+            } else if self.eat("nonnull") {
+                let parameter = self.name()?;
+                if ghost || nonnull.contains(&parameter) {
+                    return self.fail("one nonnull clause per slice of an executable function");
+                }
+                nonnull.push(parameter);
+                self.eat(",");
+            } else if self.eat("waits") {
+                self.need("as")?;
+                views.push((self.name()?, 9, "0".to_string()));
                 sys = true;
                 unbounded = true;
                 writes = true;
@@ -1739,7 +1755,7 @@ impl Parser {
                         false => None,
                     };
                     free.push((name, from));
-                    if !self.eat(",") || !matches!(self.peek(), Tok::Id(n) if !["requires", "ensures", "within", "reads", "writes", "may", "free", "decreases"].contains(&n.as_str())) {
+                    if !self.eat(",") || !matches!(self.peek(), Tok::Id(n) if !["requires", "ensures", "within", "reads", "writes", "waits", "nonnull", "may", "free", "decreases"].contains(&n.as_str())) {
                         break;
                     }
                 }
@@ -1957,6 +1973,7 @@ impl Parser {
             stderr,
             views,
             orders,
+            nonnull,
             uses,
             stack,
             body,
@@ -2238,14 +2255,18 @@ impl Parser {
             let c = self.expr()?;
             let mut invs = vec![];
             while self.eat("invariant") {
-                let going = matches!(self.toks.get(self.pos).map(|t| &t.0), Some(Tok::Id(w)) if w == "unless") && self.toks.get(self.pos + 1).is_some_and(|t| matches!(&t.0, Tok::Id(w) if w == "break"));
-                if going {
+                let guard = match (self.toks.get(self.pos), self.toks.get(self.pos + 1)) {
+                    (Some((Tok::Id(w), _)), Some((Tok::Id(b), _))) if b == "break" && w == "unless" => Some("#unless_break"),
+                    (Some((Tok::Id(w), _)), Some((Tok::Id(b), _))) if b == "break" && w == "on" => Some("#on_break"),
+                    _ => None,
+                };
+                if guard.is_some() {
                     self.pos += 2;
                 }
                 let more = self.named("invariant", at, invs.len())?;
-                invs.extend(more.into_iter().map(|e| match going {
-                    true => Expr { line: e.line, kind: ExprKind::Call("#unless_break".to_string(), vec![e]) },
-                    false => e,
+                invs.extend(more.into_iter().map(|e| match guard {
+                    Some(name) => Expr { line: e.line, kind: ExprKind::Call(name.to_string(), vec![e]) },
+                    None => e,
                 }));
             }
             let line = self.line();

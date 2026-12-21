@@ -1,6 +1,8 @@
 pub fn rounds(buf: &mut [u8], a: &mut [u8], b: &mut [u8]) -> (r: usize)
     requires buf.len() == 4096, a.len() == 3, b.len() == 3
     ensures read.count() == 0, write.count() == 0, r <= 1,
+        waits_log.count() > 0, waits_log.len() == 10 * waits_log.count(),
+        first.count() <= waits_log.count(), second.count() <= waits_log.count(),
         frame_safe(frame_initial(), first, x),
         frame_safe(frame_initial(), second, y),
         r == 0 ==> first.count() > 0 && second.count() > 0,
@@ -24,6 +26,7 @@ pub fn rounds(buf: &mut [u8], a: &mut [u8], b: &mut [u8]) -> (r: usize)
     reads file 4 as second
     writes file 3 as x
     writes file 4 as y
+    waits as waits_log
     may not return
 {
     a[0] = 0;
@@ -42,6 +45,8 @@ pub fn rounds(buf: &mut [u8], a: &mut [u8], b: &mut [u8]) -> (r: usize)
     let mut right: usize = 2;
     while true
         invariant read.count() == 0, write.count() == 0, buf.len() == 4096,
+            waits_log.len() == 10 * waits_log.count(),
+            first.count() <= waits_log.count(), second.count() <= waits_log.count(),
             frame_valid(a), frame_valid(b),
             frame_safe(frame_initial(), first, x),
             frame_safe(frame_initial(), second, y),
@@ -58,11 +63,16 @@ pub fn rounds(buf: &mut [u8], a: &mut [u8], b: &mut [u8]) -> (r: usize)
             left == 0 || left == 2 || left == 4 ==> a == frame_after(frame_initial(), first, first.len()),
             right == 0 || right == 2 || right == 4 ==> b == frame_after(frame_initial(), second, second.len())
         invariant unless break left == 2 || right == 2
+        invariant on break waits_log.count() > 0
     {
-        if left == 2 {
+        let ready = await_input(left, right);
+        if ready == 0 || ready == 5 {
+            break;
+        }
+        if left == 2 && (ready == 1 || ready == 3) {
             left = frame_pump(3, buf, a);
         }
-        if right == 2 {
+        if right == 2 && (ready == 2 || ready == 3) {
             right = frame_pump(4, buf, b);
         }
         if left != 2 && right != 2 {

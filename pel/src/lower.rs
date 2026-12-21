@@ -2041,6 +2041,7 @@ pub(crate) fn opening(d: &SpecDef) -> FnDef {
         stderr: false,
         views: vec![],
         orders: vec![],
+        nonnull: vec![],
         uses: vec![],
         stack: None,
         body: None,

@@ -1418,13 +1418,17 @@ fn select(i: usize, m: usize, inner: &str, upd: &str) -> String {
     }
 }
 
+fn selector(z: &str) -> usize {
+    if z.starts_with("(pick8 ") || z.starts_with("(pick2_8 ") { 8 } else { 7 }
+}
+
 fn call(cx: &Ctx, pc: usize, regs: Vec<Val>, list: Vec<Pt>) -> Res<String> {
     if sepev::on() {
         return sepev::call(cx, pc, regs, list);
     }
     let site = cx.sites.get();
     cx.sites.set(site + 1);
-    let selector = if cx.z.starts_with("(pick8 ") { 8 } else { 7 };
+    let selector = selector(&cx.z);
     let idx = match cx.callees.len() {
         1 => 0,
         _ => match regs[selector] {
@@ -1965,7 +1969,7 @@ fn caller_with(out: &Path, name: &str, printed: &str, old: &str, join: bool) -> 
         }))
         .collect();
     let uses = |regs: &[Val]| -> Vec<(Val, Val, bool)> {
-        let idx = match (callees.len(), &regs[if z.starts_with("(pick8 ") { 8 } else { 7 }]) {
+        let idx = match (callees.len(), &regs[selector(z)]) {
             (1, _) => 0,
             (_, Val::Num(k)) => *k as usize,
             _ => return vec![],
@@ -2169,7 +2173,7 @@ fn caller_drive(out: &Path, name: &str, printed: &str, old: &str, window: Option
         }))
         .collect();
     let uses = |regs: &[Val]| -> Vec<(Val, Val, bool)> {
-        let idx = match (callees.len(), &regs[if z.starts_with("(pick8 ") { 8 } else { 7 }]) {
+        let idx = match (callees.len(), &regs[selector(z)]) {
             (1, _) => 0,
             (_, Val::Num(k)) => *k as usize,
             _ => return vec![],
