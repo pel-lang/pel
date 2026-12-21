@@ -45,13 +45,15 @@ primrec public_read:
   (public_read Quiet = SNil) /\
   (!n (b:num -> num) t. public_read (Got n b t) = sq_cat (public_read t) (sq_of n b)) /\
   (!k (y:num -> num) t. public_read (Put k y t) = public_read t) /\
-  (!c t. public_read (Exit c t) = public_read t);
+  (!c t. public_read (Exit c t) = public_read t) /\
+  (!k n (y:num -> num) t. public_read (Sys k n y t) = public_read t);
 
 primrec public_sent:
   (public_sent Quiet = SNil) /\
   (!n (b:num -> num) t. public_sent (Got n b t) = public_sent t) /\
   (!k (y:num -> num) t. public_sent (Put k y t) = sq_cat (public_sent t) (sq_of k y)) /\
-  (!c t. public_sent (Exit c t) = public_sent t);
+  (!c t. public_sent (Exit c t) = public_sent t) /\
+  (!k n (y:num -> num) t. public_sent (Sys k n y t) = public_sent t);
 
 define public_zero = \(s:num -> num). (!i. i < 1048576 ==> s i = 0);
 define public_initial = sq_of 1048576 (\i. 0);
@@ -158,6 +160,7 @@ proof
     unfold_at prior [public_pending_def]
     unfold [public_pending_def]; exists "a"; rewrite [public_read_def, public_sent_def, v]
     rewrite [h6, wire_assoc]; conjs >> { assumption | simp [] } }
+  { intro; unfold_at h2 [chat_def]; absurd }
   { intro; unfold_at h2 [chat_def]; absurd }
 qed
 

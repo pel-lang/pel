@@ -1,0 +1,12 @@
+{
+  "name": "scoperead",
+  "entry": "main.pel",
+  "target": "scope",
+  "dependencies": [
+    {
+      "name": "integers",
+      "version": "1.0.0",
+      "path": "../integers"
+    }
+  ]
+}

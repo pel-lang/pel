@@ -42,14 +42,24 @@ fn interface(face: &str, out: &str, known: &[&str]) -> Res<()> {
 fn direct(kind: &str, face: &str, source: &str, printed: Option<&str>, out: &str, rest: &[&str]) -> Res<()> {
     let theirs: Res<Vec<_>> = rest.iter().map(|t| parsed(t)).collect();
     let theirs = theirs?;
-    let (face, items) = (parsed(face)?, parsed(source)?);
+    let (face, mut items) = (parsed(face)?, parsed(source)?);
     let known: Vec<syntax::Item> = theirs.iter().flatten().cloned().collect();
+    pel::direct::proof_calls(&face, &mut items, &known).map_err(|e| format!("{source}: {e}"))?;
     let at = printed.unwrap_or_default();
     let printed = match printed {
         Some(p) => Some(std::fs::read_to_string(p).map_err(|e| format!("{p}: {e}"))?),
         None => None,
     };
-    let text = match (kind, printed) {
+    let mut opened = None;
+    if printed.is_some() {
+        let path = Path::new(source).with_extension("steps");
+        match std::fs::read_to_string(&path) {
+            Ok(text) => opened = Some(modular::step_openings(&text).map_err(|e| format!("{}: {e}", path.display()))?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        }
+    }
+    let text = modular::with_openings(opened, || Ok(match (kind, printed) {
         ("leaf", Some(p)) if let Some(t) = pel::sepmod::leaf(&face, &items, &known, at, &p, out)? => t,
         ("leaf", None) => pel::direct::code(&face, &items, &known)?,
         ("leaf", Some(p)) => pel::direct::proof(&face, &items, &known, &p)?,
@@ -57,7 +67,7 @@ fn direct(kind: &str, face: &str, source: &str, printed: Option<&str>, out: &str
         ("caller", Some(p)) if let Some(t) = pel::sepmod::caller(&face, &theirs, &items, &known, at, &p, out)? => t,
         ("caller", Some(p)) => pel::caller::proof(&face, &theirs, &items, &known, &p)?,
         _ => return Err("the kind should be leaf or caller".into()),
-    };
+    }))?;
     write(out, Ok(text))
 }
 

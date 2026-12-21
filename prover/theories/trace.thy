@@ -1,10 +1,49 @@
-datatype trace = Quiet | Got num (num -> num) trace | Put num (num -> num) trace | Exit num trace;
+datatype trace = Quiet | Got num (num -> num) trace | Put num (num -> num) trace | Exit num trace | Sys num num (num -> num) trace;
 
 primrec closed:
   (closed Quiet <=> F) /\
   (!n (b:num -> num) t. closed (Got n b t) <=> F) /\
   (!n (b:num -> num) t. closed (Put n b t) <=> F) /\
-  (!c t. closed (Exit c t) <=> T);
+  (!c t. closed (Exit c t) <=> T) /\
+  (!k n (b:num -> num) t. closed (Sys k n b t) <=> F);
+
+define sysop (c:num) (r:num -> num) (h:num -> num) (R:num -> bool) (W:num -> bool) (v:num) (d:num) (n:num) (b:num -> num) (m1:num -> num) =
+  ((c = 64 /\ ~(r 0 = 1) /\ v = n /\ n <= r 2 /\ (!i. i < n ==> R (r 1 + i)) /\ d = 16 * r 0 + 1 /\ b = (\i. h (r 1 + i)) /\ m1 = h) \/
+   (c = 63 /\ ~(r 0 = 0) /\ v = n /\ n <= r 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (r 1 + i)) /\ d = 16 * r 0 /\
+    m1 = (\q. if r 1 <= q /\ q < r 1 + n then b (DIFF q (r 1)) else h q)) \/
+   (c = 56 /\ v + 4095 < WORD /\ d = 16 * v + 2 /\ m1 = h /\
+    (?l. n = l + 3 /\ r 1 + l < WORD /\ (!i. i <= l ==> R (r 1 + i)) /\
+      h (r 1 + l) = 0 /\ (!i. i < l ==> ~(h (r 1 + i) = 0)) /\ b = (\i. if i < l then h (r 1 + i) else if i = l then r 2 else if i = l + 1 then r 3 else r 0))) \/
+   (c = 57 /\ v = 0 /\ n = 0 /\ d = 16 * r 0 + 3 /\ b = (\i. 0) /\ m1 = h) \/
+   (c = 80 /\ v = 0 /\ n = 16 /\ d = 16 * r 0 + 4 /\ (!i. b i < 256) /\ (!i. i < 128 ==> W (r 1 + i)) /\
+    m1 = (\q. if r 1 <= q /\ q < r 1 + 128 then b (DIFF q (r 1)) else h q)) \/
+   (c = 46 /\ v = 0 /\ n = 1 /\ d = 16 * r 0 + 5 /\ b = (\i. r 1) /\ m1 = h));
+
+primrec fdheld:
+  (!d. fdheld Quiet d <=> F) /\
+  (!n (b:num -> num) t d. fdheld (Got n b t) d <=> fdheld t d) /\
+  (!n (b:num -> num) t d. fdheld (Put n b t) d <=> fdheld t d) /\
+  (!c t d. fdheld (Exit c t) d <=> fdheld t d) /\
+  (!k n (b:num -> num) t d. fdheld (Sys k n b t) d <=> (k = 16 * d + 2 \/ (~(k = 16 * d + 3) /\ fdheld t d)));
+
+primrec fdbound:
+  (!d. fdbound Quiet d <=> F) /\
+  (!n (b:num -> num) t d. fdbound (Got n b t) d <=> fdbound t d) /\
+  (!n (b:num -> num) t d. fdbound (Put n b t) d <=> fdbound t d) /\
+  (!c t d. fdbound (Exit c t) d <=> fdbound t d) /\
+  (!k n (b:num -> num) t d. fdbound (Sys k n b t) d <=> (k = 16 * d + 4 \/ (~(k = 16 * d + 3) /\ ~(k = 16 * d + 2) /\ fdbound t d)));
+
+primrec fdino:
+  (!d j. fdino Quiet d j = 0) /\
+  (!n (b:num -> num) t d j. fdino (Got n b t) d j = fdino t d j) /\
+  (!n (b:num -> num) t d j. fdino (Put n b t) d j = fdino t d j) /\
+  (!c t d j. fdino (Exit c t) d j = fdino t d j) /\
+  (!k n (b:num -> num) t d j. fdino (Sys k n b t) d j = (if k = 16 * d + 4 then b j else fdino t d j));
+
+define sysrun (c:num) (r:num -> num) (h:num -> num) (R:num -> bool) (W:num -> bool) z cy (p:num) nf vf (t:trace) (s1:mach) (t1:trace) =
+  ((?v d n b m1. sysop c r h R W v d n b m1 /\ (c = 56 ==> ~fdheld t v) /\ (c = 80 ==> fdbound t (r 0) ==> (!j. j < 16 ==> b j = fdino t (r 0) j)) /\ s1 = Mach (UPDATE r 0 v) z cy (p + 4) m1 nf vf /\ t1 = Sys d n b t) \/
+   ((c = 56 \/ c = 80 \/ c = 46) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE r 0 v) z cy (p + 4) h nf vf /\ t1 = t)) \/
+   (c = 57 /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE r 0 v) z cy (p + 4) h nf vf /\ t1 = Sys (16 * r 0 + 3) 1 (\i. 0) t)));
 
 primrec tnext:
   (!r z c p h (R:num -> bool) (W:num -> bool) t s1 t1 nf vf. tnext (Mach r z c p h nf vf) R W t s1 t1 <=>
@@ -16,7 +55,233 @@ primrec tnext:
       s1 = Mach (UPDATE r 0 n) z c (p + 4) h nf vf /\ t1 = Put n (\i. h (r 1 + i)) t)) \/
     (svc h p /\ (r 8 = 63 \/ r 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\
       s1 = Mach (UPDATE r 0 v) z c (p + 4) h nf vf /\ t1 = t)) \/
-    (svc h p /\ r 8 = 93 /\ ~closed t /\ s1 = Mach r z c p h nf vf /\ t1 = Exit (r 0) t));
+    (svc h p /\ r 8 = 93 /\ ~closed t /\ s1 = Mach r z c p h nf vf /\ t1 = Exit (r 0) t) \/
+    (svc h p /\ sysrun (r 8) r h R W z c p nf vf t s1 t1));
+
+theorem sysop_other: !c r h R W v d n b m1. sysop c r h R W v d n b m1 ==>
+  ~(c = 93) /\ ~(c = 63 /\ r 0 = 0) /\ ~(c = 64 /\ r 0 = 1)
+proof
+  intro; unfold_at h1 [sysop_def]; cases h1
+  { have c8 "c = 64" { assumption }
+    have f1 "~(r 0 = 1)" { assumption }
+    conjs { intro; arith } { intro; arith } { intro; absurd } }
+  { have c8 "c = 63" { assumption }
+    have f1 "~(r 0 = 0)" { assumption }
+    conjs { intro; arith } { intro; absurd } { intro; arith } }
+  { have c8 "c = 56" { assumption }
+    conjs { intro; arith } { intro; arith } { intro; arith } }
+  { have c8 "c = 57" { assumption }
+    conjs { intro; arith } { intro; arith } { intro; arith } }
+  { have c8 "c = 80" { assumption }
+    conjs { intro; arith } { intro; arith } { intro; arith } }
+  { have c8 "c = 46" { assumption }
+    conjs { intro; arith } { intro; arith } { intro; arith } }
+qed
+
+theorem sysop_out: !r h R W v d n b m1. sysop 64 r h R W v d n b m1 ==>
+  ~(r 0 = 1) /\ v = n /\ n <= r 2 /\ (!i. i < n ==> R (r 1 + i)) /\ d = 16 * r 0 + 1 /\ b = (\i. h (r 1 + i)) /\ m1 = h
+proof
+  intro; unfold_at h1 [sysop_def]; cases h1
+  { conjs >> assumption }
+  { absurd | { contradiction; arith } }
+  { absurd | { contradiction; arith } }
+  { absurd | { contradiction; arith } }
+  { absurd | { contradiction; arith } }
+  { absurd | { contradiction; arith } }
+qed
+
+theorem sysop_out_i: !r h R W n. ~(r 0 = 1) /\ n <= r 2 /\ (!i. i < n ==> R (r 1 + i)) ==>
+  sysop 64 r h R W n (16 * r 0 + 1) n (\i. h (r 1 + i)) h
+proof
+  intro; unfold [sysop_def]; left; conjs >> { assumption | { simp [] } }
+qed
+
+theorem sysop_in: !r h R W v d n b m1. sysop 63 r h R W v d n b m1 ==>
+  ~(r 0 = 0) /\ v = n /\ n <= r 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (r 1 + i)) /\ d = 16 * r 0 /\
+  m1 = (\q. if r 1 <= q /\ q < r 1 + n then b (DIFF q (r 1)) else h q)
+proof
+  intro; unfold_at h1 [sysop_def]; cases h1
+  { absurd | { contradiction; arith } }
+  { conjs >> assumption }
+  { absurd | { contradiction; arith } }
+  { absurd | { contradiction; arith } }
+  { absurd | { contradiction; arith } }
+  { absurd | { contradiction; arith } }
+qed
+
+theorem sysop_in_i: !r h R W n b. ~(r 0 = 0) /\ n <= r 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (r 1 + i)) ==>
+  sysop 63 r h R W n (16 * r 0) n b (\q. if r 1 <= q /\ q < r 1 + n then b (DIFF q (r 1)) else h q)
+proof
+  intro; unfold [sysop_def]; right; left; conjs >> { assumption | { simp [] } }
+qed
+
+theorem sysop_keeps: !c r h R W v d n b m1. sysop c r h R W v d n b m1 ==>
+  (!q. ~W q ==> m1 q = h q) /\ ((!q. h q < 256) ==> (!q. m1 q < 256)) /\ ((!y. r y < WORD) ==> v < WORD)
+proof
+  intro; unfold_at h1 [sysop_def]; cases h1
+  { have me "m1 = h" { assumption }
+    have ve "v = n" { assumption }
+    have nl "n <= r 2" { assumption }
+    rewrite [me, ve]; conjs { intro; simp [] } { intro; have hb "!x. (h:num -> num) x < 256" { assumption }; apply hb } { intro; have wd "!y. (r:num -> num) y < WORD" { assumption }; have a "r 2 < WORD" { apply wd }; arith } }
+  { have me "m1 = (\q. if r 1 <= q /\ q < r 1 + n then (b:num -> num) (DIFF q (r 1)) else h q)" { assumption }
+    have ve "v = n" { assumption }
+    have nl "n <= r 2" { assumption }
+    have ww "!i. i < n ==> W (r 1 + i)" { assumption }
+    have bb "!i. (b:num -> num) i < 256" { assumption }
+    rewrite [me, ve]; conjs
+    { intro; have no "~(r 1 <= q /\ q < r 1 + n)"
+        { intro; have dd "q = r 1 + DIFF q (r 1)" { apply diff_spec; arith }; have w "W (r 1 + DIFF q (r 1))" { apply ww; arith }; have e2 "r 1 + DIFF q (r 1) = q" { arith }; unfold_at w [e2]; absurd }
+      simp [no] }
+    { intro; intro1; cases "r 1 <= q /\ q < r 1 + n" { have cc "r 1 <= q /\ q < r 1 + n" { split >> assumption }; simp [cc]; apply bb } { have cc "~(r 1 <= q /\ q < r 1 + n)" { assumption }; simp [cc]; have hb "!x. (h:num -> num) x < 256" { assumption }; apply hb } }
+    { intro; have wd "!y. (r:num -> num) y < WORD" { assumption }; have a "r 2 < WORD" { apply wd }; arith } }
+  { have me "m1 = h" { assumption }
+    have vv "v + 4095 < WORD" { assumption }
+    rewrite [me]; conjs { intro; simp [] } { intro; have hb "!x. (h:num -> num) x < 256" { assumption }; apply hb } { intro; arith } }
+  { have me "m1 = h" { assumption }
+    have ve "v = 0" { assumption }
+    rewrite [me, ve]; conjs { intro; simp [] } { intro; have hb "!x. (h:num -> num) x < 256" { assumption }; apply hb } { intro; unfold [WORD_def]; arith } }
+  { have me "m1 = (\q. if r 1 <= q /\ q < r 1 + 128 then (b:num -> num) (DIFF q (r 1)) else h q)" { assumption }
+    have ve "v = 0" { assumption }
+    have ww "!i. i < 128 ==> W (r 1 + i)" { assumption }
+    have bb "!i. (b:num -> num) i < 256" { assumption }
+    rewrite [me, ve]; conjs
+    { intro; have no "~(r 1 <= q /\ q < r 1 + 128)"
+        { intro; have dd "q = r 1 + DIFF q (r 1)" { apply diff_spec; arith }; have w "W (r 1 + DIFF q (r 1))" { apply ww; arith }; have e2 "r 1 + DIFF q (r 1) = q" { arith }; unfold_at w [e2]; absurd }
+      simp [no] }
+    { intro; intro1; cases "r 1 <= q /\ q < r 1 + 128" { have cc "r 1 <= q /\ q < r 1 + 128" { split >> assumption }; simp [cc]; apply bb } { have cc "~(r 1 <= q /\ q < r 1 + 128)" { assumption }; simp [cc]; have hb "!x. (h:num -> num) x < 256" { assumption }; apply hb } }
+    { intro; unfold [WORD_def]; arith } }
+  { have me "m1 = h" { assumption }
+    have ve "v = 0" { assumption }
+    rewrite [me, ve]; conjs { intro; simp [] } { intro; have hb "!x. (h:num -> num) x < 256" { assumption }; apply hb } { intro; unfold [WORD_def]; arith } }
+qed
+
+theorem sysrun_other: !c r h R W z cy p nf vf t s1 t1. sysrun c r h R W z cy p nf vf t s1 t1 ==>
+  ~(c = 93) /\ ~(c = 63 /\ r 0 = 0) /\ ~(c = 64 /\ r 0 = 1)
+proof
+  intro; unfold_at h1 [sysrun_def]
+  cases h1
+  { apply sysop_other "c" "r" "h" "R" "W" "v" "d" "n" "b" "m1"; assumption }
+  { have cc "c = 56 \/ c = 80 \/ c = 46" { assumption }; cases cc >> { conjs { intro; arith } { intro; arith } { intro; arith } } }
+  { have cc "c = 57" { assumption }; conjs { intro; arith } { intro; arith } { intro; arith } }
+qed
+
+theorem sysrun_main: !c r h R W z cy p nf vf t s1 t1. sysrun c r h R W z cy p nf vf t s1 t1 /\ ~(c = 56) /\ ~(c = 57) /\ ~(c = 80) /\ ~(c = 46) ==>
+  ?v d n b m1. sysop c r h R W v d n b m1 /\ s1 = Mach (UPDATE r 0 v) z cy (p + 4) m1 nf vf /\ t1 = Sys d n b t
+proof
+  intro; unfold_at h1 [sysrun_def]
+  cases h1
+  { exists "v" "d" "n" "b" "m1"; conjs >> assumption }
+  { have cc "c = 56 \/ c = 80 \/ c = 46" { assumption }; cases cc >> { absurd } }
+  { absurd }
+qed
+
+theorem sysop_open: !r h R W v d n b m1. sysop 56 r h R W v d n b m1 ==>
+  v + 4095 < WORD /\ d = 16 * v + 2 /\ m1 = h /\ (?l. n = l + 3 /\ h (r 1 + l) = 0 /\ (!i. i < l ==> ~(h (r 1 + i) = 0)) /\ b = (\i. if i < l then h (r 1 + i) else if i = l then r 2 else if i = l + 1 then r 3 else r 0))
+proof
+  intro; unfold_at h1 [sysop_def]; cases h1
+  { absurd | { contradiction; arith } }
+  { absurd | { contradiction; arith } }
+  { conjs >> { assumption | { exists "l"; conjs >> assumption } } }
+  { absurd | { contradiction; arith } }
+  { absurd | { contradiction; arith } }
+  { absurd | { contradiction; arith } }
+qed
+
+theorem sysop_open_access: !r h R W v d n b m1. sysop 56 r h R W v d n b m1 ==>
+  ?l. n = l + 3 /\ r 1 + l < WORD /\ (!i. i <= l ==> R (r 1 + i)) /\ h (r 1 + l) = 0
+proof
+  intro; unfold_at h1 [sysop_def]; cases h1
+  { absurd | { contradiction; arith } }
+  { absurd | { contradiction; arith } }
+  { exists "l"; conjs >> assumption }
+  { absurd | { contradiction; arith } }
+  { absurd | { contradiction; arith } }
+  { absurd | { contradiction; arith } }
+qed
+
+theorem sysop_open_i: !r h R W v l. v + 4095 < WORD /\ r 1 + l < WORD /\ (!i. i <= l ==> R (r 1 + i)) /\
+  h (r 1 + l) = 0 /\ (!i. i < l ==> ~(h (r 1 + i) = 0)) ==>
+  sysop 56 r h R W v (16 * v + 2) (l + 3) (\i. if i < l then h (r 1 + i) else if i = l then r 2 else if i = l + 1 then r 3 else r 0) h
+proof
+  intro; unfold [sysop_def]; right; right; left; conjs >> { assumption | { simp [] } | { exists "l"; conjs >> { assumption | { simp [] } } } }
+qed
+
+theorem sysop_close: !r h R W v d n b m1. sysop 57 r h R W v d n b m1 ==> v = 0 /\ n = 0 /\ d = 16 * r 0 + 3 /\ b = (\i. 0) /\ m1 = h
+proof
+  intro; unfold_at h1 [sysop_def]; cases h1
+  { absurd | { contradiction; arith } }
+  { absurd | { contradiction; arith } }
+  { absurd | { contradiction; arith } }
+  { conjs >> assumption }
+  { absurd | { contradiction; arith } }
+  { absurd | { contradiction; arith } }
+qed
+
+theorem sysop_close_i: !r h R W. sysop 57 r h R W 0 (16 * r 0 + 3) 0 (\i. 0) h
+proof
+  intro; unfold [sysop_def]; right; right; right; conjs >> { assumption | { simp [] } }
+qed
+
+theorem sysrun_log: !c r h R W z cy p nf vf t s1 t1. sysrun c r h R W z cy p nf vf t s1 t1 ==> t1 = t \/ (?d n b. t1 = Sys d n b t)
+proof
+  intro; unfold_at h1 [sysrun_def]; cases h1
+  { right; exists "d" "n" "b"; assumption }
+  { left; assumption }
+  { right; exists "16 * r 0 + 3" "1" "\i:num. 0"; assumption }
+qed
+
+theorem sysrun_open: !R W r h z cy p nf vf t s1 t1. sysrun 56 r h R W z cy p nf vf t s1 t1 ==>
+  (?v l. v + 4095 < WORD /\ ~fdheld t v /\ h (r 1 + l) = 0 /\ (!i. i < l ==> ~(h (r 1 + i) = 0)) /\ s1 = Mach (UPDATE r 0 v) z cy (p + 4) h nf vf /\
+     t1 = Sys (16 * v + 2) (l + 3) (\i. if i < l then h (r 1 + i) else if i = l then r 2 else if i = l + 1 then r 3 else r 0) t) \/
+  (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE r 0 v) z cy (p + 4) h nf vf /\ t1 = t)
+proof
+  intro; unfold_at h1 [sysrun_def]; cases h1
+  { left; have sp "sysop 56 r h R W v d n b m1" { assumption }
+    have iv "v + 4095 < WORD /\ d = 16 * v + 2 /\ m1 = h /\ (?l. n = l + 3 /\ h (r 1 + l) = 0 /\ (!i. i < l ==> ~(h (r 1 + i) = 0)) /\ b = (\i. if i < l then h (r 1 + i) else if i = l then r 2 else if i = l + 1 then r 3 else r 0))" { apply sysop_open "r" "h" "R" "W" "v" "d" "n" "b" "m1"; assumption }
+    cases iv
+    have de "d = 16 * v + 2" { assumption }
+    have ne "n = l + 3" { assumption }
+    have be "b = (\i. if i < l then h (r 1 + i) else if i = l then r 2 else if i = l + 1 then r 3 else r 0)" { assumption }
+    have me "m1 = h" { assumption }
+    have se "s1 = Mach (UPDATE r 0 v) z cy (p + 4) m1 nf vf" { assumption }
+    have te "t1 = Sys d n b t" { assumption }
+    have nh "~fdheld t v" { have x "56 = 56 ==> ~fdheld t v" { assumption }; apply x; arith }
+    exists "v" "l"; conjs >> { assumption | { rewrite [se, me] } | { rewrite [te, de, be, ne] } } }
+  { right; exists "v"; conjs >> assumption }
+  { absurd | { contradiction; arith } }
+qed
+
+theorem sysrun_close: !R W r h z cy p nf vf t s1 t1. sysrun 57 r h R W z cy p nf vf t s1 t1 ==>
+  (s1 = Mach (UPDATE r 0 0) z cy (p + 4) h nf vf /\ t1 = Sys (16 * r 0 + 3) 0 (\i. 0) t) \/
+  (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE r 0 v) z cy (p + 4) h nf vf /\ t1 = Sys (16 * r 0 + 3) 1 (\i. 0) t)
+proof
+  intro; unfold_at h1 [sysrun_def]; cases h1
+  { left; have sp "sysop 57 r h R W v d n b m1" { assumption }
+    have iv "v = 0 /\ n = 0 /\ d = 16 * r 0 + 3 /\ b = (\i:num. 0) /\ m1 = h" { apply sysop_close "r" "h" "R" "W" "v" "d" "n" "b" "m1"; assumption }
+    cases iv
+    have ve "v = 0" { assumption }
+    have ne "n = 0" { assumption }
+    have de "d = 16 * r 0 + 3" { assumption }
+    have be "b = (\i:num. 0)" { assumption }
+    have me "m1 = h" { assumption }
+    have se "s1 = Mach (UPDATE r 0 v) z cy (p + 4) m1 nf vf" { assumption }
+    have te "t1 = Sys d n b t" { assumption }
+    split { rewrite [se, me, ve] } { rewrite [te, de, be, ne] } }
+  { cases h1 >> { contradiction; assumption } }
+  { right; exists "v"; conjs >> assumption }
+qed
+
+theorem sysrun_fail: !r h R W z cy p nf vf t v. WORD <= v + 4095 /\ v < WORD ==>
+  sysrun 56 r h R W z cy p nf vf t (Mach (UPDATE r 0 v) z cy (p + 4) h nf vf) t
+proof
+  intro; unfold [sysrun_def]; right; left; split { simp [] } { exists "v"; conjs >> { assumption | { simp [] } } }
+qed
+
+theorem sysrun_fail_close: !r h R W z cy p nf vf t v. WORD <= v + 4095 /\ v < WORD ==>
+  sysrun 57 r h R W z cy p nf vf t (Mach (UPDATE r 0 v) z cy (p + 4) h nf vf) (Sys (16 * r 0 + 3) 1 (\i. 0) t)
+proof
+  intro; unfold [sysrun_def]; right; right; split { simp [] } { exists "v"; conjs >> { assumption | { simp [] } } }
+qed
 
 inductive treaches:
   (!(R:num -> bool) (W:num -> bool) (s:mach) (t:trace). treaches R W s t s t) /\
@@ -106,6 +371,7 @@ proof
       { absurd }
       { absurd }
       { absurd }
+      { absurd }
       { absurd } } }
 qed
 
@@ -124,19 +390,22 @@ primrec heard:
   (!n (b:num -> num). heard Quiet n b <=> n = 0) /\
   (!k (x:num -> num) t n (b:num -> num). heard (Got k x t) n b <=> (?m. n = m + k /\ (!i. i < k ==> b (m + i) = x i) /\ heard t m b)) /\
   (!k (x:num -> num) t n (b:num -> num). heard (Put k x t) n b <=> F) /\
-  (!c t n (b:num -> num). heard (Exit c t) n b <=> F);
+  (!c t n (b:num -> num). heard (Exit c t) n b <=> F) /\
+  (!k m (x:num -> num) t n (b:num -> num). heard (Sys k m x t) n b <=> F);
 
 primrec said:
   (!n (b:num -> num) j (y:num -> num). said Quiet n b j y <=> j = 0 /\ n = 0) /\
   (!k (x:num -> num) t n (b:num -> num) j (y:num -> num). said (Got k x t) n b j y <=> j = 0 /\ heard (Got k x t) n b) /\
   (!k (x:num -> num) t n (b:num -> num) j (y:num -> num). said (Put k x t) n b j y <=> (?m. j = m + k /\ (!i. i < k ==> y (m + i) = x i) /\ said t n b m y)) /\
-  (!c t n (b:num -> num) j (y:num -> num). said (Exit c t) n b j y <=> ~closed t /\ said t n b j y);
+  (!c t n (b:num -> num) j (y:num -> num). said (Exit c t) n b j y <=> ~closed t /\ said t n b j y) /\
+  (!k m (x:num -> num) t n (b:num -> num) j (y:num -> num). said (Sys k m x t) n b j y <=> F);
 
 primrec ended:
   (ended Quiet <=> F) /\
   (!n (b:num -> num) t. ended (Got n b t) <=> F) /\
   (!n (b:num -> num) t. ended (Put n b t) <=> F) /\
-  (!c t. ended (Exit c t) <=> c = 0);
+  (!c t. ended (Exit c t) <=> c = 0) /\
+  (!k n (b:num -> num) t. ended (Sys k n b t) <=> F);
 
 define told (E:num -> (num -> num) -> num -> (num -> num) -> bool) t =
   (?n b j y k. said t n b j y /\ j <= k /\ (0 < j \/ ended t ==> E n b k y) /\ (ended t ==> j = k));
@@ -157,6 +426,7 @@ proof
     { apply h1 "m" "b" { assumption } { intro; apply same; arith } } }
   { intro; unfold_at h2 [heard_def]; absurd }
   { intro; unfold_at h2 [heard_def]; absurd }
+  { intro; unfold_at h2 [heard_def]; absurd }
 qed
 
 theorem heard_open: !t n b. heard t n b ==> ~closed t /\ ~ended t
@@ -166,6 +436,7 @@ proof
   { intro; simp [closed_def, ended_def] }
   { intro; unfold_at h2 [heard_def]; absurd }
   { intro; unfold_at h2 [heard_def]; absurd }
+  { intro; unfold_at h2 [heard_def]; absurd }
 qed
 
 theorem heard_said: !t n b y. heard t n b ==> said t n b 0 y
@@ -173,6 +444,7 @@ proof
   apply trace_induct
   { intro; unfold_at h1 [heard_def]; unfold [said_def]; simp; assumption }
   { intro; unfold [said_def]; simp; assumption }
+  { intro; unfold_at h2 [heard_def]; absurd }
   { intro; unfold_at h2 [heard_def]; absurd }
   { intro; unfold_at h2 [heard_def]; absurd }
 qed
@@ -753,7 +1025,7 @@ proof
   obtain "?x. x = 0 /\ ~closed t /\ ~ended t" { exists "0"; split { simp } { apply heard_open "t" "k 20" "\i. (h:num -> num) (B + i)"; assumption } }
   have tn "tnext (Mach k z c pc h nf vf) R W t s1 t1" { assumption }
   unfold_at tn [tnext_def]
-  have way "(~svc h pc /\ s1 = go (fetch h pc) R W k z c pc h nf vf /\ t1 = t) \/ (svc h pc /\ k 8 = 63 /\ k 0 = 0 /\ (?n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) (\q. if k 1 <= q /\ q < k 1 + n then b (DIFF q (k 1)) else h q) nf vf /\ t1 = Got n b t)) \/ (svc h pc /\ k 8 = 64 /\ k 0 = 1 /\ (?n. n <= k 2 /\ (!i. i < n ==> R (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) h nf vf /\ t1 = Put n (\i. h (k 1 + i)) t)) \/ (svc h pc /\ (k 8 = 63 \/ k 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (pc + 4) h nf vf /\ t1 = t)) \/ (svc h pc /\ k 8 = 93 /\ ~closed t /\ s1 = Mach k z c pc h nf vf /\ t1 = Exit (k 0) t)" { assumption }
+  have way "(~svc h pc /\ s1 = go (fetch h pc) R W k z c pc h nf vf /\ t1 = t) \/ (svc h pc /\ k 8 = 63 /\ k 0 = 0 /\ (?n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) (\q. if k 1 <= q /\ q < k 1 + n then b (DIFF q (k 1)) else h q) nf vf /\ t1 = Got n b t)) \/ (svc h pc /\ k 8 = 64 /\ k 0 = 1 /\ (?n. n <= k 2 /\ (!i. i < n ==> R (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) h nf vf /\ t1 = Put n (\i. h (k 1 + i)) t)) \/ (svc h pc /\ (k 8 = 63 \/ k 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (pc + 4) h nf vf /\ t1 = t)) \/ (svc h pc /\ k 8 = 93 /\ ~closed t /\ s1 = Mach k z c pc h nf vf /\ t1 = Exit (k 0) t) \/ (svc h pc /\ sysrun (k 8) k h R W z c pc nf vf t s1 t1)" { assumption }
   cases way
   { absurd }
   { have s1e "s1 = Mach (UPDATE k 0 n) z c (pc + 4) (\q. if k 1 <= q /\ q < k 1 + n then (b:num -> num) (DIFF q (k 1)) else h q) nf vf" { assumption }
@@ -766,6 +1038,7 @@ proof
     rewrite [s1e, t1e, p4]
     apply start_fail36 "R" "W" "p" "e" "off" "B" "sp" "E" "h0" "UPDATE k 0 v" "z" "c" "h" "t" "nf" "vf" >> { { apply told_heard "E" "t" "k 20" "\i. (h:num -> num) (B + i)"; assumption } | { assumption | arith | { apply upd_small { arith } { assumption } } | { simp [update_at, update_same] } | { simp [update_at, update_same]; assumption } | { simp [update_at, update_same]; arith } } } }
   { have x "k 8 = 93" { assumption }; have ne "~(k 8 = 93)" { intro; arith }; absurd }
+  { have so "sysrun (k 8) k h R W z c pc nf vf t s1 t1" { assumption }; have no "~(k 8 = 93) /\ ~(k 8 = 63 /\ k 0 = 0) /\ ~(k 8 = 64 /\ k 0 = 1)" { apply sysrun_other "k 8" "k" "h" "R" "W" "z" "c" "pc" "nf" "vf" "t" "s1" "t1"; assumption }; cases no; { absurd | { have a "k 8 = 63 /\ k 0 = 0" { split >> { assumption | arith } }; absurd } | { have a "k 8 = 64 /\ k 0 = 1" { split >> { assumption | arith } }; absurd } } }
 qed
 
 theorem move_write: !R W p e off B sp E h0 k z c pc h t s1 t1 nf vf.
@@ -781,7 +1054,7 @@ proof
   have p4 "pc + 4 = p + 144" { arith }
   have tn "tnext (Mach k z c pc h nf vf) R W t s1 t1" { assumption }
   unfold_at tn [tnext_def]
-  have way "(~svc h pc /\ s1 = go (fetch h pc) R W k z c pc h nf vf /\ t1 = t) \/ (svc h pc /\ k 8 = 63 /\ k 0 = 0 /\ (?n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) (\q. if k 1 <= q /\ q < k 1 + n then b (DIFF q (k 1)) else h q) nf vf /\ t1 = Got n b t)) \/ (svc h pc /\ k 8 = 64 /\ k 0 = 1 /\ (?n. n <= k 2 /\ (!i. i < n ==> R (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) h nf vf /\ t1 = Put n (\i. h (k 1 + i)) t)) \/ (svc h pc /\ (k 8 = 63 \/ k 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (pc + 4) h nf vf /\ t1 = t)) \/ (svc h pc /\ k 8 = 93 /\ ~closed t /\ s1 = Mach k z c pc h nf vf /\ t1 = Exit (k 0) t)" { assumption }
+  have way "(~svc h pc /\ s1 = go (fetch h pc) R W k z c pc h nf vf /\ t1 = t) \/ (svc h pc /\ k 8 = 63 /\ k 0 = 0 /\ (?n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) (\q. if k 1 <= q /\ q < k 1 + n then b (DIFF q (k 1)) else h q) nf vf /\ t1 = Got n b t)) \/ (svc h pc /\ k 8 = 64 /\ k 0 = 1 /\ (?n. n <= k 2 /\ (!i. i < n ==> R (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) h nf vf /\ t1 = Put n (\i. h (k 1 + i)) t)) \/ (svc h pc /\ (k 8 = 63 \/ k 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (pc + 4) h nf vf /\ t1 = t)) \/ (svc h pc /\ k 8 = 93 /\ ~closed t /\ s1 = Mach k z c pc h nf vf /\ t1 = Exit (k 0) t) \/ (svc h pc /\ sysrun (k 8) k h R W z c pc nf vf t s1 t1)" { assumption }
   cases way
   { absurd }
   { have x "k 8 = 63" { assumption }; have ne "~(k 8 = 63)" { intro; arith }; absurd }
@@ -799,6 +1072,7 @@ proof
     rewrite [s1e, t1e, p4]
     apply start_fail144 "R" "W" "p" "e" "off" "B" "sp" "E" "h0" "UPDATE k 0 v" "z" "c" "h" "t" "nf" "vf" >> { { apply told_said "E" "t" "n0" "b0" "k 23" "\i. (h:num -> num) (B + 1048576 + i)" "k 22" >> { assumption | arith } } | { assumption | arith | { apply upd_small { arith } { assumption } } | { simp [update_at, update_same] } | { simp [update_at, update_same]; assumption } | { simp [update_at, update_same]; arith } } } }
   { have x "k 8 = 93" { assumption }; have ne "~(k 8 = 93)" { intro; arith }; absurd }
+  { have so "sysrun (k 8) k h R W z c pc nf vf t s1 t1" { assumption }; have no "~(k 8 = 93) /\ ~(k 8 = 63 /\ k 0 = 0) /\ ~(k 8 = 64 /\ k 0 = 1)" { apply sysrun_other "k 8" "k" "h" "R" "W" "z" "c" "pc" "nf" "vf" "t" "s1" "t1"; assumption }; cases no; { absurd | { have a "k 8 = 63 /\ k 0 = 0" { split >> { assumption | arith } }; absurd } | { have a "k 8 = 64 /\ k 0 = 1" { split >> { assumption | arith } }; absurd } } }
 qed
 
 theorem move_exit: !R W p e off B sp E h0 k z c pc h t s1 t1 nf vf.
@@ -813,7 +1087,7 @@ proof
   have td "closed t /\ told E t \/ ~closed t /\ told E (Exit (k 0) t)" { assumption }
   have tn "tnext (Mach k z c pc h nf vf) R W t s1 t1" { assumption }
   unfold_at tn [tnext_def]
-  have way "(~svc h pc /\ s1 = go (fetch h pc) R W k z c pc h nf vf /\ t1 = t) \/ (svc h pc /\ k 8 = 63 /\ k 0 = 0 /\ (?n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) (\q. if k 1 <= q /\ q < k 1 + n then b (DIFF q (k 1)) else h q) nf vf /\ t1 = Got n b t)) \/ (svc h pc /\ k 8 = 64 /\ k 0 = 1 /\ (?n. n <= k 2 /\ (!i. i < n ==> R (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) h nf vf /\ t1 = Put n (\i. h (k 1 + i)) t)) \/ (svc h pc /\ (k 8 = 63 \/ k 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (pc + 4) h nf vf /\ t1 = t)) \/ (svc h pc /\ k 8 = 93 /\ ~closed t /\ s1 = Mach k z c pc h nf vf /\ t1 = Exit (k 0) t)" { assumption }
+  have way "(~svc h pc /\ s1 = go (fetch h pc) R W k z c pc h nf vf /\ t1 = t) \/ (svc h pc /\ k 8 = 63 /\ k 0 = 0 /\ (?n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) (\q. if k 1 <= q /\ q < k 1 + n then b (DIFF q (k 1)) else h q) nf vf /\ t1 = Got n b t)) \/ (svc h pc /\ k 8 = 64 /\ k 0 = 1 /\ (?n. n <= k 2 /\ (!i. i < n ==> R (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) h nf vf /\ t1 = Put n (\i. h (k 1 + i)) t)) \/ (svc h pc /\ (k 8 = 63 \/ k 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (pc + 4) h nf vf /\ t1 = t)) \/ (svc h pc /\ k 8 = 93 /\ ~closed t /\ s1 = Mach k z c pc h nf vf /\ t1 = Exit (k 0) t) \/ (svc h pc /\ sysrun (k 8) k h R W z c pc nf vf t s1 t1)" { assumption }
   cases way
   { absurd }
   { have x "k 8 = 63" { assumption }; have ne "~(k 8 = 63)" { intro; arith }; absurd }
@@ -825,6 +1099,7 @@ proof
     rewrite [s1e, t1e]
     apply start_wait "R" "W" "p" "B" "sp" "E" "h0" "Mach k z c pc h nf vf" "k" "z" "c" "pc" "h" "Exit (k 0) t" "nf" "vf" >> { assumption | { apply runs_rule1 } |
       { right; right; unfold [at_exit_def]; conjs { assumption } { assumption } { left; split { simp [closed_def] } { cases td { absurd } { assumption } } } } } }
+  { have so "sysrun (k 8) k h R W z c pc nf vf t s1 t1" { assumption }; have no "~(k 8 = 93) /\ ~(k 8 = 63 /\ k 0 = 0) /\ ~(k 8 = 64 /\ k 0 = 1)" { apply sysrun_other "k 8" "k" "h" "R" "W" "z" "c" "pc" "nf" "vf" "t" "s1" "t1"; assumption }; cases no; { absurd | { have a "k 8 = 63 /\ k 0 = 0" { split >> { assumption | arith } }; absurd } | { have a "k 8 = 64 /\ k 0 = 1" { split >> { assumption | arith } }; absurd } } }
 qed
 
 theorem start_stop2: !R W p e off B sp E h0. start_env R W p e off B sp E h0 ==>
@@ -939,7 +1214,8 @@ primrec talk:
     j = 0 /\ n = k /\ (!i. i < k ==> b i = x i) /\ (t = Quiet \/ (?n1 b1 k1 y1. talk t E n1 b1 k1 y1 /\ E n1 b1 k1 y1))) /\
   (!k (x:num -> num) t E n (b:num -> num) j (y:num -> num). talk (Put k x t) (E:num -> (num -> num) -> num -> (num -> num) -> bool) n b j y <=>
     (?m. j = m + k /\ (!i. i < k ==> y (m + i) = x i) /\ talk t E n b m y)) /\
-  (!c t E n (b:num -> num) j (y:num -> num). talk (Exit c t) (E:num -> (num -> num) -> num -> (num -> num) -> bool) n b j y <=> F);
+  (!c t E n (b:num -> num) j (y:num -> num). talk (Exit c t) (E:num -> (num -> num) -> num -> (num -> num) -> bool) n b j y <=> F) /\
+  (!k m (x:num -> num) t E n (b:num -> num) j (y:num -> num). talk (Sys k m x t) (E:num -> (num -> num) -> num -> (num -> num) -> bool) n b j y <=> F);
 
 define idle (E:num -> (num -> num) -> num -> (num -> num) -> bool) t = (t = Quiet \/ (?n b k y. talk t E n b k y /\ E n b k y));
 
@@ -955,6 +1231,7 @@ proof
   { intro; unfold_at h1 [talk_def]; absurd }
   { intro; have cl "closed (Got x0 x1 x2)" { assumption }; unfold_at cl [closed_def]; absurd }
   { intro; have cl "closed (Put x0 x1 x2)" { assumption }; unfold_at cl [closed_def]; absurd }
+  { intro; unfold_at h2 [talk_def]; absurd }
   { intro; unfold_at h2 [talk_def]; absurd }
 qed
 
@@ -1467,7 +1744,7 @@ proof
   have big "1048576 + 4095 < WORD" { arith [WORD_def] }
   have tn "tnext (Mach k z c pc h nf vf) R W t s1 t1" { assumption }
   unfold_at tn [tnext_def, k1]
-  have way "(~svc h pc /\ s1 = go (fetch h pc) R W k z c pc h nf vf /\ t1 = t) \/ (svc h pc /\ k 8 = 63 /\ k 0 = 0 /\ (?n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (B + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) (\q. if B <= q /\ q < B + n then b (DIFF q (B)) else h q) nf vf /\ t1 = Got n b t)) \/ (svc h pc /\ k 8 = 64 /\ k 0 = 1 /\ (?n. n <= k 2 /\ (!i. i < n ==> R (B + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) h nf vf /\ t1 = Put n (\i. h (B + i)) t)) \/ (svc h pc /\ (k 8 = 63 \/ k 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (pc + 4) h nf vf /\ t1 = t)) \/ (svc h pc /\ k 8 = 93 /\ ~closed t /\ s1 = Mach k z c pc h nf vf /\ t1 = Exit (k 0) t)" { assumption }
+  have way "(~svc h pc /\ s1 = go (fetch h pc) R W k z c pc h nf vf /\ t1 = t) \/ (svc h pc /\ k 8 = 63 /\ k 0 = 0 /\ (?n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (B + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) (\q. if B <= q /\ q < B + n then b (DIFF q (B)) else h q) nf vf /\ t1 = Got n b t)) \/ (svc h pc /\ k 8 = 64 /\ k 0 = 1 /\ (?n. n <= k 2 /\ (!i. i < n ==> R (B + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) h nf vf /\ t1 = Put n (\i. h (B + i)) t)) \/ (svc h pc /\ (k 8 = 63 \/ k 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (pc + 4) h nf vf /\ t1 = t)) \/ (svc h pc /\ k 8 = 93 /\ ~closed t /\ s1 = Mach k z c pc h nf vf /\ t1 = Exit (k 0) t) \/ (svc h pc /\ sysrun (k 8) k h R W z c pc nf vf t s1 t1)" { assumption }
   cases way
   { absurd }
   { have s1e "s1 = Mach (UPDATE k 0 n) z c (pc + 4) (\q. if B <= q /\ q < B + n then (b:num -> num) (DIFF q B) else h q) nf vf" { assumption }
@@ -1480,6 +1757,7 @@ proof
     rewrite [s1e, t1e, p4]
     apply serve_fail36 "R" "W" "p" "e" "off" "B" "sp" "E" "h0" "UPDATE k 0 v" "z" "c" "h" "t" "nf" "vf" >> { { apply idle_good; assumption } | { apply idle_open "E"; assumption } | { assumption | arith | { apply upd_small { arith } { assumption } } | { simp [update_at, update_same] } | { simp [update_at, update_same]; assumption } | { simp [update_at, update_same]; arith } } } }
   { have x "k 8 = 93" { assumption }; have ne "~(k 8 = 93)" { intro; arith }; absurd }
+  { have so "sysrun (k 8) k h R W z c pc nf vf t s1 t1" { assumption }; have no "~(k 8 = 93) /\ ~(k 8 = 63 /\ k 0 = 0) /\ ~(k 8 = 64 /\ k 0 = 1)" { apply sysrun_other "k 8" "k" "h" "R" "W" "z" "c" "pc" "nf" "vf" "t" "s1" "t1"; assumption }; cases no; { absurd | { have a "k 8 = 63 /\ k 0 = 0" { split >> { assumption | arith } }; absurd } | { have a "k 8 = 64 /\ k 0 = 1" { split >> { assumption | arith } }; absurd } } }
 qed
 
 theorem serve_move_write: !R W p e off B sp E h0 k z c pc h t s1 t1 nf vf.
@@ -1495,7 +1773,7 @@ proof
   have big "1048576 + 4095 < WORD" { arith [WORD_def] }
   have tn "tnext (Mach k z c pc h nf vf) R W t s1 t1" { assumption }
   unfold_at tn [tnext_def]
-  have way "(~svc h pc /\ s1 = go (fetch h pc) R W k z c pc h nf vf /\ t1 = t) \/ (svc h pc /\ k 8 = 63 /\ k 0 = 0 /\ (?n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) (\q. if k 1 <= q /\ q < k 1 + n then b (DIFF q (k 1)) else h q) nf vf /\ t1 = Got n b t)) \/ (svc h pc /\ k 8 = 64 /\ k 0 = 1 /\ (?n. n <= k 2 /\ (!i. i < n ==> R (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) h nf vf /\ t1 = Put n (\i. h (k 1 + i)) t)) \/ (svc h pc /\ (k 8 = 63 \/ k 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (pc + 4) h nf vf /\ t1 = t)) \/ (svc h pc /\ k 8 = 93 /\ ~closed t /\ s1 = Mach k z c pc h nf vf /\ t1 = Exit (k 0) t)" { assumption }
+  have way "(~svc h pc /\ s1 = go (fetch h pc) R W k z c pc h nf vf /\ t1 = t) \/ (svc h pc /\ k 8 = 63 /\ k 0 = 0 /\ (?n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) (\q. if k 1 <= q /\ q < k 1 + n then b (DIFF q (k 1)) else h q) nf vf /\ t1 = Got n b t)) \/ (svc h pc /\ k 8 = 64 /\ k 0 = 1 /\ (?n. n <= k 2 /\ (!i. i < n ==> R (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) h nf vf /\ t1 = Put n (\i. h (k 1 + i)) t)) \/ (svc h pc /\ (k 8 = 63 \/ k 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (pc + 4) h nf vf /\ t1 = t)) \/ (svc h pc /\ k 8 = 93 /\ ~closed t /\ s1 = Mach k z c pc h nf vf /\ t1 = Exit (k 0) t) \/ (svc h pc /\ sysrun (k 8) k h R W z c pc nf vf t s1 t1)" { assumption }
   have tk "talk t E n0 b0 (k 23) (\i. (h:num -> num) (B + 1048576 + i))" { assumption }
   cases way
   { absurd }
@@ -1516,6 +1794,7 @@ proof
       { unfold [good_def]; right; exists "n0" "b0" "k 23" "\i. (h:num -> num) (B + 1048576 + i)"; split { assumption } { intro; exists "k 22"; split { arith } { assumption } } } |
       { apply talk_open "t" "E" "n0" "b0" "k 23" "\i. (h:num -> num) (B + 1048576 + i)"; assumption } | { assumption | arith | { apply upd_small { arith } { assumption } } | { simp [update_at, update_same] } | { simp [update_at, update_same]; assumption } | { simp [update_at, update_same]; arith } } } }
   { have x "k 8 = 93" { assumption }; have ne "~(k 8 = 93)" { intro; arith }; absurd }
+  { have so "sysrun (k 8) k h R W z c pc nf vf t s1 t1" { assumption }; have no "~(k 8 = 93) /\ ~(k 8 = 63 /\ k 0 = 0) /\ ~(k 8 = 64 /\ k 0 = 1)" { apply sysrun_other "k 8" "k" "h" "R" "W" "z" "c" "pc" "nf" "vf" "t" "s1" "t1"; assumption }; cases no; { absurd | { have a "k 8 = 63 /\ k 0 = 0" { split >> { assumption | arith } }; absurd } | { have a "k 8 = 64 /\ k 0 = 1" { split >> { assumption | arith } }; absurd } } }
 qed
 
 theorem serve_move_exit: !R W p e off B sp E h0 k z c pc h t s1 t1 nf vf.
@@ -1530,7 +1809,7 @@ proof
   have td "closed t /\ kept_word E t \/ ~closed t /\ good E t /\ kept_word E (Exit (k 0) t)" { assumption }
   have tn "tnext (Mach k z c pc h nf vf) R W t s1 t1" { assumption }
   unfold_at tn [tnext_def]
-  have way "(~svc h pc /\ s1 = go (fetch h pc) R W k z c pc h nf vf /\ t1 = t) \/ (svc h pc /\ k 8 = 63 /\ k 0 = 0 /\ (?n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) (\q. if k 1 <= q /\ q < k 1 + n then b (DIFF q (k 1)) else h q) nf vf /\ t1 = Got n b t)) \/ (svc h pc /\ k 8 = 64 /\ k 0 = 1 /\ (?n. n <= k 2 /\ (!i. i < n ==> R (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) h nf vf /\ t1 = Put n (\i. h (k 1 + i)) t)) \/ (svc h pc /\ (k 8 = 63 \/ k 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (pc + 4) h nf vf /\ t1 = t)) \/ (svc h pc /\ k 8 = 93 /\ ~closed t /\ s1 = Mach k z c pc h nf vf /\ t1 = Exit (k 0) t)" { assumption }
+  have way "(~svc h pc /\ s1 = go (fetch h pc) R W k z c pc h nf vf /\ t1 = t) \/ (svc h pc /\ k 8 = 63 /\ k 0 = 0 /\ (?n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) (\q. if k 1 <= q /\ q < k 1 + n then b (DIFF q (k 1)) else h q) nf vf /\ t1 = Got n b t)) \/ (svc h pc /\ k 8 = 64 /\ k 0 = 1 /\ (?n. n <= k 2 /\ (!i. i < n ==> R (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) h nf vf /\ t1 = Put n (\i. h (k 1 + i)) t)) \/ (svc h pc /\ (k 8 = 63 \/ k 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (pc + 4) h nf vf /\ t1 = t)) \/ (svc h pc /\ k 8 = 93 /\ ~closed t /\ s1 = Mach k z c pc h nf vf /\ t1 = Exit (k 0) t) \/ (svc h pc /\ sysrun (k 8) k h R W z c pc nf vf t s1 t1)" { assumption }
   cases way
   { absurd }
   { have x "k 8 = 63" { assumption }; have ne "~(k 8 = 63)" { intro; arith }; absurd }
@@ -1542,6 +1821,7 @@ proof
     rewrite [s1e, t1e]
     apply serve_wait "R" "W" "p" "B" "sp" "E" "h0" "Mach k z c pc h nf vf" "k" "z" "c" "pc" "h" "Exit (k 0) t" "nf" "vf" >> { assumption | { apply runs_rule1 } |
       { right; right; unfold [sv_exit_def]; conjs { assumption } { assumption } { left; split { simp [closed_def] } { cases td { absurd } { assumption } } } } } }
+  { have so "sysrun (k 8) k h R W z c pc nf vf t s1 t1" { assumption }; have no "~(k 8 = 93) /\ ~(k 8 = 63 /\ k 0 = 0) /\ ~(k 8 = 64 /\ k 0 = 1)" { apply sysrun_other "k 8" "k" "h" "R" "W" "z" "c" "pc" "nf" "vf" "t" "s1" "t1"; assumption }; cases no; { absurd | { have a "k 8 = 63 /\ k 0 = 0" { split >> { assumption | arith } }; absurd } | { have a "k 8 = 64 /\ k 0 = 1" { split >> { assumption | arith } }; absurd } } }
 qed
 
 theorem serve_stop2: !R W p e off B sp E h0. serve_env R W p e off B sp E h0 ==>
@@ -1655,7 +1935,8 @@ primrec chat:
     j = 0 /\ n = k /\ (!i. i < k ==> b i = x i) /\ (t = Quiet /\ S0 s \/ (?n1 b1 s1 k1 y1. chat t E S0 n1 b1 s1 k1 y1 /\ E n1 b1 s1 k1 y1 s))) /\
   (!k (x:num -> num) t E S0 n (b:num -> num) (s:num -> num) j (y:num -> num). chat (Put k x t) (E:num -> (num -> num) -> (num -> num) -> num -> (num -> num) -> (num -> num) -> bool) (S0:(num -> num) -> bool) n b s j y <=>
     (?m. j = m + k /\ (!i. i < k ==> y (m + i) = x i) /\ chat t E S0 n b s m y)) /\
-  (!c t E S0 n (b:num -> num) (s:num -> num) j (y:num -> num). chat (Exit c t) (E:num -> (num -> num) -> (num -> num) -> num -> (num -> num) -> (num -> num) -> bool) (S0:(num -> num) -> bool) n b s j y <=> F);
+  (!c t E S0 n (b:num -> num) (s:num -> num) j (y:num -> num). chat (Exit c t) (E:num -> (num -> num) -> (num -> num) -> num -> (num -> num) -> (num -> num) -> bool) (S0:(num -> num) -> bool) n b s j y <=> F) /\
+  (!k m (x:num -> num) t E S0 n (b:num -> num) (s:num -> num) j (y:num -> num). chat (Sys k m x t) (E:num -> (num -> num) -> (num -> num) -> num -> (num -> num) -> (num -> num) -> bool) (S0:(num -> num) -> bool) n b s j y <=> F);
 
 define calm (E:num -> (num -> num) -> (num -> num) -> num -> (num -> num) -> (num -> num) -> bool) (S0:(num -> num) -> bool) t (s:num -> num) =
   (t = Quiet /\ S0 s \/ (?n b s1 k y. chat t E S0 n b s1 k y /\ E n b s1 k y s));
@@ -1672,6 +1953,7 @@ proof
   { intro; unfold_at h1 [chat_def]; absurd }
   { intro; have cl "closed (Got x0 x1 x2)" { assumption }; unfold_at cl [closed_def]; absurd }
   { intro; have cl "closed (Put x0 x1 x2)" { assumption }; unfold_at cl [closed_def]; absurd }
+  { intro; unfold_at h2 [chat_def]; absurd }
   { intro; unfold_at h2 [chat_def]; absurd }
 qed
 
@@ -2195,7 +2477,7 @@ proof
   have big "1048576 + 4095 < WORD" { arith [WORD_def] }
   have tn "tnext (Mach k z c pc h nf vf) R W t s1 t1" { assumption }
   unfold_at tn [tnext_def, k1]
-  have way "(~svc h pc /\ s1 = go (fetch h pc) R W k z c pc h nf vf /\ t1 = t) \/ (svc h pc /\ k 8 = 63 /\ k 0 = 0 /\ (?n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (B + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) (\q. if B <= q /\ q < B + n then b (DIFF q (B)) else h q) nf vf /\ t1 = Got n b t)) \/ (svc h pc /\ k 8 = 64 /\ k 0 = 1 /\ (?n. n <= k 2 /\ (!i. i < n ==> R (B + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) h nf vf /\ t1 = Put n (\i. h (B + i)) t)) \/ (svc h pc /\ (k 8 = 63 \/ k 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (pc + 4) h nf vf /\ t1 = t)) \/ (svc h pc /\ k 8 = 93 /\ ~closed t /\ s1 = Mach k z c pc h nf vf /\ t1 = Exit (k 0) t)" { assumption }
+  have way "(~svc h pc /\ s1 = go (fetch h pc) R W k z c pc h nf vf /\ t1 = t) \/ (svc h pc /\ k 8 = 63 /\ k 0 = 0 /\ (?n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (B + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) (\q. if B <= q /\ q < B + n then b (DIFF q (B)) else h q) nf vf /\ t1 = Got n b t)) \/ (svc h pc /\ k 8 = 64 /\ k 0 = 1 /\ (?n. n <= k 2 /\ (!i. i < n ==> R (B + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) h nf vf /\ t1 = Put n (\i. h (B + i)) t)) \/ (svc h pc /\ (k 8 = 63 \/ k 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (pc + 4) h nf vf /\ t1 = t)) \/ (svc h pc /\ k 8 = 93 /\ ~closed t /\ s1 = Mach k z c pc h nf vf /\ t1 = Exit (k 0) t) \/ (svc h pc /\ sysrun (k 8) k h R W z c pc nf vf t s1 t1)" { assumption }
   cases way
   { absurd }
   { have s1e "s1 = Mach (UPDATE k 0 n) z c (pc + 4) (\q. if B <= q /\ q < B + n then (b:num -> num) (DIFF q B) else h q) nf vf" { assumption }
@@ -2208,6 +2490,7 @@ proof
     rewrite [s1e, t1e, p4]
     apply keep_fail40 "R" "W" "p" "e" "off" "B" "sp" "E" "S0" "J" "h0" "UPDATE k 0 v" "z" "c" "h" "t" "nf" "vf" >> { { apply calm_fair "E" "S0" "t" "st"; assumption } | { apply calm_open "E" "S0" "t" "st"; assumption } | { assumption | arith | { apply upd_small { arith } { assumption } } | { simp [update_at, update_same] } | { simp [update_at, update_same]; assumption } | { simp [update_at, update_same]; arith } } } }
   { have x "k 8 = 93" { assumption }; have ne "~(k 8 = 93)" { intro; arith }; absurd }
+  { have so "sysrun (k 8) k h R W z c pc nf vf t s1 t1" { assumption }; have no "~(k 8 = 93) /\ ~(k 8 = 63 /\ k 0 = 0) /\ ~(k 8 = 64 /\ k 0 = 1)" { apply sysrun_other "k 8" "k" "h" "R" "W" "z" "c" "pc" "nf" "vf" "t" "s1" "t1"; assumption }; cases no; { absurd | { have a "k 8 = 63 /\ k 0 = 0" { split >> { assumption | arith } }; absurd } | { have a "k 8 = 64 /\ k 0 = 1" { split >> { assumption | arith } }; absurd } } }
 qed
 
 theorem keep_move_write: !R W p e off B sp E S0 J h0 k z c pc h t s1 t1 nf vf.
@@ -2223,7 +2506,7 @@ proof
   have big "1048576 + 4095 < WORD" { arith [WORD_def] }
   have tn "tnext (Mach k z c pc h nf vf) R W t s1 t1" { assumption }
   unfold_at tn [tnext_def]
-  have way "(~svc h pc /\ s1 = go (fetch h pc) R W k z c pc h nf vf /\ t1 = t) \/ (svc h pc /\ k 8 = 63 /\ k 0 = 0 /\ (?n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) (\q. if k 1 <= q /\ q < k 1 + n then b (DIFF q (k 1)) else h q) nf vf /\ t1 = Got n b t)) \/ (svc h pc /\ k 8 = 64 /\ k 0 = 1 /\ (?n. n <= k 2 /\ (!i. i < n ==> R (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) h nf vf /\ t1 = Put n (\i. h (k 1 + i)) t)) \/ (svc h pc /\ (k 8 = 63 \/ k 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (pc + 4) h nf vf /\ t1 = t)) \/ (svc h pc /\ k 8 = 93 /\ ~closed t /\ s1 = Mach k z c pc h nf vf /\ t1 = Exit (k 0) t)" { assumption }
+  have way "(~svc h pc /\ s1 = go (fetch h pc) R W k z c pc h nf vf /\ t1 = t) \/ (svc h pc /\ k 8 = 63 /\ k 0 = 0 /\ (?n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) (\q. if k 1 <= q /\ q < k 1 + n then b (DIFF q (k 1)) else h q) nf vf /\ t1 = Got n b t)) \/ (svc h pc /\ k 8 = 64 /\ k 0 = 1 /\ (?n. n <= k 2 /\ (!i. i < n ==> R (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) h nf vf /\ t1 = Put n (\i. h (k 1 + i)) t)) \/ (svc h pc /\ (k 8 = 63 \/ k 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (pc + 4) h nf vf /\ t1 = t)) \/ (svc h pc /\ k 8 = 93 /\ ~closed t /\ s1 = Mach k z c pc h nf vf /\ t1 = Exit (k 0) t) \/ (svc h pc /\ sysrun (k 8) k h R W z c pc nf vf t s1 t1)" { assumption }
   have tk "chat t E S0 n0 b0 st0 (k 23) (\i. (h:num -> num) (B + 1048576 + i))" { assumption }
   cases way
   { absurd }
@@ -2245,6 +2528,7 @@ proof
       { unfold [fair_def]; right; exists "n0" "b0" "st0" "k 23" "\i. (h:num -> num) (B + 1048576 + i)"; split { assumption } { intro; exists "k 22" "st1"; split { arith } { assumption } } } |
       { apply chat_open "t" "E" "S0" "n0" "b0" "st0" "k 23" "\i. (h:num -> num) (B + 1048576 + i)"; assumption } | { assumption | arith | { apply upd_small { arith } { assumption } } | { simp [update_at, update_same] } | { simp [update_at, update_same]; assumption } | { simp [update_at, update_same]; arith } } } }
   { have x "k 8 = 93" { assumption }; have ne "~(k 8 = 93)" { intro; arith }; absurd }
+  { have so "sysrun (k 8) k h R W z c pc nf vf t s1 t1" { assumption }; have no "~(k 8 = 93) /\ ~(k 8 = 63 /\ k 0 = 0) /\ ~(k 8 = 64 /\ k 0 = 1)" { apply sysrun_other "k 8" "k" "h" "R" "W" "z" "c" "pc" "nf" "vf" "t" "s1" "t1"; assumption }; cases no; { absurd | { have a "k 8 = 63 /\ k 0 = 0" { split >> { assumption | arith } }; absurd } | { have a "k 8 = 64 /\ k 0 = 1" { split >> { assumption | arith } }; absurd } } }
 qed
 
 theorem keep_move_exit: !R W p e off B sp E S0 J h0 k z c pc h t s1 t1 nf vf.
@@ -2259,7 +2543,7 @@ proof
   have td "closed t /\ kept_state E S0 t \/ ~closed t /\ fair E S0 t /\ kept_state E S0 (Exit (k 0) t)" { assumption }
   have tn "tnext (Mach k z c pc h nf vf) R W t s1 t1" { assumption }
   unfold_at tn [tnext_def]
-  have way "(~svc h pc /\ s1 = go (fetch h pc) R W k z c pc h nf vf /\ t1 = t) \/ (svc h pc /\ k 8 = 63 /\ k 0 = 0 /\ (?n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) (\q. if k 1 <= q /\ q < k 1 + n then b (DIFF q (k 1)) else h q) nf vf /\ t1 = Got n b t)) \/ (svc h pc /\ k 8 = 64 /\ k 0 = 1 /\ (?n. n <= k 2 /\ (!i. i < n ==> R (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) h nf vf /\ t1 = Put n (\i. h (k 1 + i)) t)) \/ (svc h pc /\ (k 8 = 63 \/ k 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (pc + 4) h nf vf /\ t1 = t)) \/ (svc h pc /\ k 8 = 93 /\ ~closed t /\ s1 = Mach k z c pc h nf vf /\ t1 = Exit (k 0) t)" { assumption }
+  have way "(~svc h pc /\ s1 = go (fetch h pc) R W k z c pc h nf vf /\ t1 = t) \/ (svc h pc /\ k 8 = 63 /\ k 0 = 0 /\ (?n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) (\q. if k 1 <= q /\ q < k 1 + n then b (DIFF q (k 1)) else h q) nf vf /\ t1 = Got n b t)) \/ (svc h pc /\ k 8 = 64 /\ k 0 = 1 /\ (?n. n <= k 2 /\ (!i. i < n ==> R (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) h nf vf /\ t1 = Put n (\i. h (k 1 + i)) t)) \/ (svc h pc /\ (k 8 = 63 \/ k 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (pc + 4) h nf vf /\ t1 = t)) \/ (svc h pc /\ k 8 = 93 /\ ~closed t /\ s1 = Mach k z c pc h nf vf /\ t1 = Exit (k 0) t) \/ (svc h pc /\ sysrun (k 8) k h R W z c pc nf vf t s1 t1)" { assumption }
   cases way
   { absurd }
   { have x "k 8 = 63" { assumption }; have ne "~(k 8 = 63)" { intro; arith }; absurd }
@@ -2271,6 +2555,7 @@ proof
     rewrite [s1e, t1e]
     apply keep_wait "R" "W" "p" "B" "sp" "E" "S0" "J" "h0" "Mach k z c pc h nf vf" "k" "z" "c" "pc" "h" "Exit (k 0) t" "nf" "vf" >> { assumption | { apply runs_rule1 } |
       { right; right; unfold [kv_exit_def]; conjs { assumption } { assumption } { left; split { simp [closed_def] } { cases td { absurd } { assumption } } } } } }
+  { have so "sysrun (k 8) k h R W z c pc nf vf t s1 t1" { assumption }; have no "~(k 8 = 93) /\ ~(k 8 = 63 /\ k 0 = 0) /\ ~(k 8 = 64 /\ k 0 = 1)" { apply sysrun_other "k 8" "k" "h" "R" "W" "z" "c" "pc" "nf" "vf" "t" "s1" "t1"; assumption }; cases no; { absurd | { have a "k 8 = 63 /\ k 0 = 0" { split >> { assumption | arith } }; absurd } | { have a "k 8 = 64 /\ k 0 = 1" { split >> { assumption | arith } }; absurd } } }
 qed
 
 theorem keep_stop2: !R W p e off B sp E S0 J h0. keep_env R W p e off B sp E S0 J h0 ==>
@@ -2394,4 +2679,86 @@ proof
           use buf "2097152 + j"
           have w "W q" { rewrite [d]; assumption }
           absurd } } } }
+qed
+
+theorem sysop_stat: !r h R W v d n b m1. sysop 80 r h R W v d n b m1 ==>
+  v = 0 /\ n = 16 /\ d = 16 * r 0 + 4 /\ (!i. b i < 256) /\ (!i. i < 128 ==> W (r 1 + i)) /\
+  m1 = (\q. if r 1 <= q /\ q < r 1 + 128 then b (DIFF q (r 1)) else h q)
+proof
+  intro; unfold_at h1 [sysop_def]; cases h1
+  { absurd | { contradiction; arith } }
+  { absurd | { contradiction; arith } }
+  { absurd | { contradiction; arith } }
+  { absurd | { contradiction; arith } }
+  { conjs >> assumption }
+  { absurd | { contradiction; arith } }
+qed
+
+theorem sysop_stat_i: !r h R W b. (!i. b i < 256) /\ (!i. i < 128 ==> W (r 1 + i)) ==>
+  sysop 80 r h R W 0 (16 * r 0 + 4) 16 b (\q. if r 1 <= q /\ q < r 1 + 128 then b (DIFF q (r 1)) else h q)
+proof
+  intro; unfold [sysop_def]; right; right; right; right; left; conjs >> { assumption | { simp [] } }
+qed
+
+theorem sysop_trunc: !r h R W v d n b m1. sysop 46 r h R W v d n b m1 ==> v = 0 /\ n = 1 /\ d = 16 * r 0 + 5 /\ b = (\i. r 1) /\ m1 = h
+proof
+  intro; unfold_at h1 [sysop_def]; cases h1
+  { absurd | { contradiction; arith } }
+  { absurd | { contradiction; arith } }
+  { absurd | { contradiction; arith } }
+  { absurd | { contradiction; arith } }
+  { absurd | { contradiction; arith } }
+  { conjs >> assumption }
+qed
+
+theorem sysop_trunc_i: !r h R W. sysop 46 r h R W 0 (16 * r 0 + 5) 1 (\i. r 1) h
+proof
+  intro; unfold [sysop_def]; right; right; right; right; right; conjs >> { assumption | { simp [] } }
+qed
+
+theorem sysrun_stat: !R W r h z cy p nf vf t s1 t1. sysrun 80 r h R W z cy p nf vf t s1 t1 ==>
+  (?b. (!i. b i < 256) /\ (!i. i < 128 ==> W (r 1 + i)) /\ (fdbound t (r 0) ==> (!j. j < 16 ==> b j = fdino t (r 0) j)) /\
+     s1 = Mach (UPDATE r 0 0) z cy (p + 4) (\q. if r 1 <= q /\ q < r 1 + 128 then b (DIFF q (r 1)) else h q) nf vf /\ t1 = Sys (16 * r 0 + 4) 16 b t) \/
+  (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE r 0 v) z cy (p + 4) h nf vf /\ t1 = t)
+proof
+  intro; unfold_at h1 [sysrun_def]; cases h1
+  { left; have sp "sysop 80 r h R W v d n b m1" { assumption }
+    have iv "v = 0 /\ n = 16 /\ d = 16 * r 0 + 4 /\ (!i. b i < 256) /\ (!i. i < 128 ==> W (r 1 + i)) /\ m1 = (\q. if r 1 <= q /\ q < r 1 + 128 then b (DIFF q (r 1)) else h q)" { apply sysop_stat "r" "h" "R" "W" "v" "d" "n" "b" "m1"; assumption }
+    cases iv
+    have ve "v = 0" { assumption }
+    have ne "n = 16" { assumption }
+    have de "d = 16 * r 0 + 4" { assumption }
+    have me "m1 = (\q. if r 1 <= q /\ q < r 1 + 128 then b (DIFF q (r 1)) else h q)" { assumption }
+    have se "s1 = Mach (UPDATE r 0 v) z cy (p + 4) m1 nf vf" { assumption }
+    have te "t1 = Sys d n b t" { assumption }
+    have bd "fdbound t (r 0) ==> (!j. j < 16 ==> b j = fdino t (r 0) j)" { have x "80 = 80 ==> fdbound t (r 0) ==> (!j. j < 16 ==> b j = fdino t (r 0) j)" { assumption }; apply x; arith }
+    exists "b"; conjs >> { assumption | { rewrite [se, me, ve] } | { rewrite [te, de, ne] } } }
+  { right; exists "v"; conjs >> assumption }
+  { absurd | { contradiction; arith } }
+qed
+
+theorem sysrun_trunc: !R W r h z cy p nf vf t s1 t1. sysrun 46 r h R W z cy p nf vf t s1 t1 ==>
+  (s1 = Mach (UPDATE r 0 0) z cy (p + 4) h nf vf /\ t1 = Sys (16 * r 0 + 5) 1 (\i. r 1) t) \/
+  (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE r 0 v) z cy (p + 4) h nf vf /\ t1 = t)
+proof
+  intro; unfold_at h1 [sysrun_def]; cases h1
+  { left; have sp "sysop 46 r h R W v d n b m1" { assumption }
+    have iv "v = 0 /\ n = 1 /\ d = 16 * r 0 + 5 /\ b = (\i:num. r 1) /\ m1 = h" { apply sysop_trunc "r" "h" "R" "W" "v" "d" "n" "b" "m1"; assumption }
+    cases iv
+    have ve "v = 0" { assumption }
+    have ne "n = 1" { assumption }
+    have de "d = 16 * r 0 + 5" { assumption }
+    have be "b = (\i:num. r 1)" { assumption }
+    have me "m1 = h" { assumption }
+    have se "s1 = Mach (UPDATE r 0 v) z cy (p + 4) m1 nf vf" { assumption }
+    have te "t1 = Sys d n b t" { assumption }
+    split { rewrite [se, me, ve] } { rewrite [te, de, be, ne] } }
+  { right; exists "v"; conjs >> assumption }
+  { absurd | { contradiction; arith } }
+qed
+
+theorem sysrun_fail_more: !c r h R W z cy p nf vf t v. (c = 80 \/ c = 46) /\ WORD <= v + 4095 /\ v < WORD ==>
+  sysrun c r h R W z cy p nf vf t (Mach (UPDATE r 0 v) z cy (p + 4) h nf vf) t
+proof
+  intro; unfold [sysrun_def]; right; left; split { have cc "c = 80 \/ c = 46" { assumption }; cases cc { right; left; assumption } { right; right; assumption } } { exists "v"; conjs >> { assumption | { simp [] } } }
 qed

@@ -1,0 +1,14 @@
+pub fn fd_write(fd: usize, buf: &[u8]) -> (r: usize)
+    requires buf.len() <= 1048576, fd != 1
+    ensures
+        output.len() <= buf.len(),
+        r == if output.count() == 0 { buf.len() + 1 } else { output.len() },
+        output.count() == 0 ==> output.len() == 0,
+        forall j in 0..output.len(): output[j] == buf[j],
+        output.count() <= 1,
+        write.count() == 0,
+        write.len() == 0,
+        read.count() == 0,
+        read.len() == 0
+    writes file fd as output
+= "fd_write.thy";

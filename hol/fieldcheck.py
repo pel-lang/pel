@@ -213,6 +213,19 @@ def bad_programs(s, phase="fields", programs=invalid_inputs):
     return refused
 
 
+def register_pairs(entries):
+    return {k: e["result"] for k, e in entries.items() if e.get("result", "").startswith(("Result<", "&[", "&mut ["))}
+
+
+def slice_result(parameters, output):
+    found = re.fullmatch(r"(?:[A-Za-z_][A-Za-z0-9_']*,pel__loan_(\d)_mut)|pel__loan_(\d)_ref", output)
+    index = int(found[1] or found[2]) if found else len(parameters)
+    allowed = ("&mut [u8]", "&mut [u64]") if found and found[1] else ("&[u8]", "&[u64]")
+    require(index < len(parameters) - 1 and parameters[index] in allowed, "invalid returned slice source")
+    require(sum(t.startswith("&mut ") for t in parameters[:-1]) == (1 if found[1] else 0), "invalid returned slice source")
+    return f"{parameters[index]} (from argument {index + 1}, pointer, length)"
+
+
 def complete(whole, symbol):
     return whole if isinstance(whole, bool) else symbol in whole
 
@@ -223,13 +236,18 @@ def record_library(s, project, phase, whole=False, fixed=False, slices=False, mo
 
 
 def record_project(s, app, kit, policy, built, phase, tag, whole=False, fixed=False, slices=False, approval=None,
-                   dual=False, values=False, flags=(), rust_flags=()):
+                   dual=False, values=False, flags=(), rust_flags=(), tails=None, pairs=None):
     require(not dual or slices, "dual replay requires the register ABI")
     abi = "arm64-x86_64-registers-1" if dual else "arm64-registers-1" if slices else "arm64-records-1"
     if values:
         require(dual and slices, "expected portable values")
         abi = "arm64-x86_64-values-1"
-    constant = "program_machine" if slices else "buffer_machine"
+    if tails:
+        require(slices and not dual, "native stack arguments require ARM64")
+        abi = "arm64-stack-1"
+    if pairs:
+        require(slices and not dual and not values, "Result entries require ARM64")
+        abi = "arm64-results-1"
     require(sha(policy) == sha(CLIENTS / ((approval or phase) + ".policy")), "record policy differs from the retained version")
     manifest = json.loads((app / "pel.lib.json").read_bytes())
     entries = json.loads(policy.read_bytes())["exports"]
@@ -264,8 +282,14 @@ def record_project(s, app, kit, policy, built, phase, tag, whole=False, fixed=Fa
             functions[symbol]["x86_image"] = [alt.stat().st_size, sha(alt)]
     translations = dual_translations(s, app, len(names))
     targets = sorted(roots.values())
+    require(register_pairs(entries) == (pairs or {}),
+            "unexpected ARM64 Result entries")
+    constants = {k: "duo_machine" if pairs and k in pairs else "stackgate_machine" if tails and k in tails else "program_machine" if slices else "buffer_machine"
+                 for k in roots}
+    require({k: e["stack_argument_words"] for k, e in entries.items() if "stack_argument_words" in e} == (tails or {}),
+            "unexpected native stack arguments")
     bindings = [arg for root in targets for arg in
-                ("--image", root / "program.holproof", constant, root / root.parent.name)]
+                ("--image", root / "program.holproof", constants[phase + "_" + root.parent.name], root / root.parent.name)]
     if dual:
         bindings += [arg for root in targets for arg in
                      ("--image", root / "xprogram.holproof", "xprogram_machine", root / (root.parent.name + ".x86_64"))]
@@ -274,7 +298,7 @@ def record_project(s, app, kit, policy, built, phase, tag, whole=False, fixed=Fa
     replay = s.run(sys.executable, "-IB", script, "--go", s.bin / "pel-check", "--py", "all",
                    "--jobs", "2", "--log", logs, *bindings, *targets, name="replay " + tag + " functions").decode().strip().splitlines()[-1]
     check_replay(phase, replay, "all")
-    proofs = proof_sets(script, logs, roots, functions, built["code"], constant=constant)
+    proofs = proof_sets(script, logs, roots, functions, built["code"], constant=constants)
     report = dict(policy_sha256=sha(policy), code=built["code"], functions=functions, exports=checked["exports"],
                   proof_sets=proofs, independent=replay, translations=translations,
                   linked=[dict(platform=x["platform"], sha256=x["sha256"]) for x in checked["linked"]])
@@ -290,11 +314,18 @@ def fields(s):
                 invalid=bad_programs(s), images=reject_images(s, roots["fields_line_clear"]))
 
 
-def checked_record_proofs(root, data, phase, project, minimum, whole=False, slices=False, approval=None, scalar=False, shared=None, stack=None, buffers=None, dual=None, values=False):
+def checked_record_proofs(root, data, phase, project, minimum, whole=False, slices=False, approval=None, scalar=False, shared=None, stack=None, buffers=None, dual=None, values=False, tails=None, pairs=None):
     abi = "arm64-x86_64-registers-1" if dual is not None else "arm64-registers-1" if slices or scalar else "arm64-records-1"
     if values:
         require(dual is not None, "expected proofs for both value targets")
         abi = "arm64-x86_64-values-1"
+    if tails:
+        require(slices and buffers is not None and tails.keys() <= buffers.keys() and dual is None,
+                "expected native stack arguments")
+        abi = "arm64-stack-1"
+    if pairs:
+        require(slices and not dual and not values, "Result entries require ARM64")
+        abi = "arm64-results-1"
     target = "pel-arm64-x86_64-function-1" if dual is not None else "pel-arm64-function-1"
     stored = root / "hol/clients" / ((approval or phase) + ".policy")
     raw = stored.read_bytes()
@@ -314,12 +345,33 @@ def checked_record_proofs(root, data, phase, project, minimum, whole=False, slic
     require(len(names) >= minimum and names == entries.keys() == data["code"].keys() == data["functions"].keys() == data["exports"].keys()
             and all(hex256(v) for v in data["code"].values()), "missing owner record function")
     units, sizes = {}, {}
+    require(register_pairs(entries) == (pairs or {}),
+            "unexpected ARM64 Result signatures")
     for name, entry in entries.items():
         checked, info = data["exports"][name], data["functions"][name]
         claims = set(entry["theorem_sha256"])
         unique = "pel_main_register_unique" if values else "pel_main_unique"
         wanted = {"program_machine_code", "program_sized", unique}
         parameters = entry.get("parameters")
+        if pairs and name in pairs:
+            require(parameters and parameters[-1] == "&mut [u64]"
+                    and (entry["output"] == "pel__outcome_payload" if pairs[name].startswith("Result<")
+                         else slice_result(parameters, entry["output"]) == pairs[name])
+                    and [t for t in parameters[:-1] if t not in ("usize", "&[u8]", "&[u64]")] == (
+                        [pairs[name].partition(" (")[0]] if pairs[name].startswith("&mut ") else [])
+                    and sum(1 if t == "usize" else 2 for t in parameters[:-1]) <= 6
+                    and not entry.get("owners") and "stack_argument_words" not in entry
+                    and entry["stack_bytes"] >= 32 and entry["stack_bytes"] % 16 == 0,
+                    "invalid Result payload or status")
+            wanted.update("duo_" + k for k in ("machine_code", "installed", "made", "bytes", "sized", "compiled", "chosen"))
+        if tails and name in tails:
+            require(type(entry.get("stack_argument_words")) is int and entry["stack_argument_words"] == tails[name]
+                    and 1 <= tails[name] <= 254 and parameters == ["usize"] * 6 + ["&[u64]"]
+                    and entry["stack_bytes"] >= 32 and not entry["output"] and not entry.get("owners"),
+                    "unexpected native stack argument count")
+            wanted.update("stackgate_" + label for label in ("machine_code", "installed", "made", "bytes", "sized", "compiled"))
+        else:
+            require("stack_argument_words" not in entry, "unapproved native stack arguments")
         if dual is not None:
             require(names == dual.keys() and not scalar and not slices and shared is None and buffers is None, "wrong dual targets")
             if values:

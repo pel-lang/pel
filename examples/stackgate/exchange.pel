@@ -1,0 +1,11 @@
+pub fn exchange(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize,
+    g: usize, h: usize, i: usize, j: usize, k: usize, l: usize, m: usize, n: usize, o: usize, p: usize) -> (r: usize)
+    requires a < 256, b < 256, c < 256, d < 256, e < 256, f < 256, g < 256, h < 256,
+        i < 256, j < 256, k < 256, l < 256, m < 256, n < 256, o < 256, p < 256
+    ensures r == p + 2*b + 3*n + 4*d + 5*l + 6*f + 7*j + 8*h + 9*i +
+        a + 2*o + 3*c + 4*m + 5*e + 6*k + 7*g + 8*i + 9*h
+{
+    let x = stripe(p, b, n, d, l, f, j, h, i);
+    let y = stripe(a, o, c, m, e, k, g, i, h);
+    return x + y;
+}

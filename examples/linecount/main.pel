@@ -1,0 +1,60 @@
+pub fn main(out: &mut [u8]) -> (r: usize)
+    requires out.len() == 1048576
+    ensures r == 0,
+        write.len() >= 2 && write[write.len() - 1] == 10 ==>
+            shows(write, 0, write.len() - 1, lines(read)),
+        forall j in 0..4096: out[j] == 0,
+        forall j in 4096..out.len(): out[j] == old(out)[j]
+    reads
+    writes
+    may not return
+{
+    let mut total: u32 = 0;
+    let mut bad: usize = 0;
+    lines_none(read);
+    while true
+        invariant out.len() == 1048576, write.len() == 0, bad <= 1,
+            bad == 0 ==> total == lines(read),
+            forall j in 4096..out.len(): out[j] == old(out)[j]
+    {
+        match chunk(out) {
+            Ok(c) => {
+                if c > 4096 || total > 4294967295 - (c as u32) {
+                    bad = 1;
+                    break;
+                }
+                total = total + (c as u32);
+            }
+            Err(e) => {
+                break;
+            }
+        }
+    }
+    if bad == 0 {
+        out[4095] = 10;
+        let e = put_dec(out, 0, total);
+        if e != 0 && e <= 10 {
+            assert out[4095] == 10;
+            let w = write_all(&out[0..e]);
+            assert forall j in 0..write.len(): out[j] == write[j];
+            if w == 0 {
+                let x = write_all(&out[4095..4096]);
+                if x == 0 {
+                    assert write.len() == e + 1;
+                    assert write[e] == 10;
+                    assert forall j in 0..e: out[j] == write[j];
+                    shows_same(out, write, e, total);
+                } else {
+                    assert write.len() == e;
+                    assert forall j in 0..e: out[j] == write[j];
+                    shows_digit(out, e, total, e - 1);
+                }
+            } else {
+                assert write.len() < e;
+                shows_digit(out, e, total, write.len() - 1);
+            }
+        }
+    }
+    let done = fill_range::<u8>(out, 0, 4096, 0);
+    return 0;
+}

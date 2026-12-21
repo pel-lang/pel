@@ -17,6 +17,87 @@ pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
 bytes of `out` for standard output. The [execution model](executables.md)
 describes the guarantees for each target.
 
+## Commands
+
+In the [source build](install.md#build-from-source), set
+`target = "command"` in `pel.toml`. The Linux ARM64 entry point is
+`pub fn main(out: &mut [u8], args: &[u8]) -> (r: usize)`.
+Use `requires out.len() == 1048576, args.len() <= 1048576`.
+There is no initial read from standard input.
+
+`args` contains the argument strings in order, each including its final
+zero byte. The examples skip `argv[0]` and start at argument 1. In a contract,
+[`arg_at(args, i)` and `arg_len(args, i)`](../lib/args.peli) give the start
+and length excluding the terminator. In executable code,
+[`arg_next`](../lib/arg_next.pel) scans from a known start. Check its result
+against `args.len()` before advancing past the terminator.
+
+[Echoarg](../examples/echoarg/main.pel) writes the first user argument
+and a newline. With no user argument it writes just the newline. Its
+contract fixes the returned length `r` and the first `r` output bytes.
+It also keeps the remaining workspace bytes unchanged.
+
+The [file comparison command](../examples/filecmp/main.pel) checks for
+two nonempty paths. It passes each path to [`fd_open`](../lib/fd_open.pel)
+with the terminator, which counts toward the 4096-byte limit. See
+[command results](executables.md#command-results) for the return encoding.
+
+### Observing I/O
+
+Declare observations after the postconditions. A command that only returns
+a status can use `writes` with `ensures write.len() == 0`. These observations
+cover calls made by the function and its callees. The entry code handles
+any final output separately.
+
+| Clause | Observation |
+| --- | --- |
+| `reads` | Bytes read from standard input (`read`) |
+| `writes` and `writes stderr` | Bytes written to standard output (`write`) and standard error (`stderr`) |
+| `opens file f as names` | Successful opens of `f`, including path bytes, flags, mode and directory descriptor |
+| `reads file f as src` | Bytes returned by reads on `f` |
+| `writes file g as dst` | Bytes accepted by writes on `g` |
+| `stats file f as fid` | First 16 bytes returned by a successful [`fd_stat`](../lib/fd_stat.pel) |
+| `truncates file g as cut` | Lengths passed to successful truncations |
+| `closes file f as shuts` | Close attempts, with one element per failed close |
+
+`src.count()` counts events. `src.len()` counts bytes. A successful
+zero-byte [read](../lib/fd_read.pel) adds an event. A failed read adds
+none. `a.before(b)` counts elements of `a` before the last event of `b`,
+or zero if there was none. Both views must use the same event log.
+Descriptors opened by the function have separate logs. A helper such as
+[`fd_replace`](../examples/filecopy/fd_replace.pel) can compare events on
+descriptors supplied by the caller.
+[File comparison](../examples/filecmp/main.pel)
+describes a final successful zero-byte read with `x.count() > 0` and
+`x.before(x) == x.len()`. The observation omits the requested length.
+
+A local file name selects a descriptor and an opening ordinal. The log
+for that selection ends at the first matching close. A missing ordinal
+gives an empty log. Use the same name for related observations and
+require a successful open when the session must exist. Two names can
+select the same session unless the contract rules this out.
+
+For a two-file comparison, require two distinct descriptors once the
+second open succeeds. Give each session a name and count all successful
+opens with `views opens as opened`. The equation
+`opened.count() == na.count() + nb.count()` then rules out another
+successful open outside the two named sessions. Apply the same check
+to reads and close attempts if they matter to the contract.
+
+[`views opens as names`](../lib/fd_open.pel) observes successful opens
+across the whole function without allowing other descriptors.
+[`opens any file as names`](../examples/bytecount/count_args.pel) also
+allows opens on any descriptor. `shuts.count() == names.count()` matches
+the number of close attempts to the number of successful opens in the
+chosen views. `shuts.len() == 0` requires all those
+[`fd_close`](../lib/fd_close.pel) calls to succeed.
+Aggregate counts alone cannot identify which descriptor was closed.
+
+`free r` and `free out[0..]` allow the result and workspace to vary within
+the contract. All `ensures` clauses still apply on return.
+`may not return` permits an unbounded I/O loop. Callers must allow that
+possibility too.
+
 ## Values and bindings
 
 | Form | Meaning |
@@ -113,9 +194,16 @@ or a first byte other than `#`.
 ## Loops
 
 Place `invariant` after the `while` condition and before the body. The
-invariant must hold on entry and after each iteration that continues the
-loop. A `decreases` clause gives a measure of progress. `break;` exits the
-innermost loop.
+invariant must hold on entry and after each iteration, including one that
+ends in `break;`. Use `invariant unless break` for a condition that need
+only hold at entry and on iterations that continue. A `decreases` clause
+gives a measure of progress. `break;` exits the innermost loop.
+
+An assignment of a numeric literal to a local, such as `st = 1; break;`,
+can contribute `st == 1` to the facts for that exit. Pel combines the
+alternatives when it can retain a fact for every break. A later assignment
+can invalidate a fact. Account separately for the loop condition becoming
+false.
 
 [Trim](../examples/trim/main.pel) first skips spaces and tabs, then copies
 the remaining bytes. To establish that the unused tail is unchanged, the
@@ -171,6 +259,11 @@ A `proof fn` establishes a lemma that other proofs can call. The
 [list definitions](../examples/generic/lists.peli) use a type parameter `A`.
 In the [proofs](../examples/generic/lists_lemmas.peli), `len_rev` uses
 `len_append` to prove that reversal preserves length.
+
+Inside a proof function, a call such as `measure(a.concat(b))` passes the
+elements of `a` followed by those of `b`. Both slices must have the same
+element type. You can also pass a range such as `a[lo..hi]`. These expressions
+exist only in the proof and allocate no storage at runtime.
 
 ## Building and diagnosing failures
 

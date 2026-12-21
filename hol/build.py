@@ -12,6 +12,16 @@ import time
 import uuid
 
 
+ERROR_KINDS = (
+    ("busy", b"cannot lock project build directory"),
+    ("approval", b"contracts differ from"),
+    ("approval", b"proved facts are worse than"),
+    ("approval", b"PEL_APPROVED is set and there is no"),
+    ("approval", b"approved.text does not agree"),
+    ("approval", b"approved.text has entries missing"),
+)
+
+
 def failures(root, build_id):
     for path in sorted((root / "build").glob("*.link.json")):
         try:
@@ -49,6 +59,8 @@ def stop(child):
 def build(pel, args, tmp, result):
     control = tmp / "decision"
     env = dict(os.environ, PEL_BUILD_ID=result["build_id"], PEL_BUILD_CONTROL=str(control))
+    if args.json:
+        diagnostics = runpy.run_path(str(Path(__file__).with_name("diagnostics.py")))
     memory = None
     if args.memory_mb:
         memory = runpy.run_path(str(Path(__file__).with_name("guard.py")))["family_mb"]
@@ -89,23 +101,19 @@ def build(pel, args, tmp, result):
         if child.returncode:
             if not args.json:
                 return "build", ""
-            log.seek(max(0, log.tell() - 16384))
-            text = log.read().decode(errors="replace").strip()
+            text, kinds = diagnostics["excerpt"](log, markers=ERROR_KINDS)
             goals = result["failed_goals"] = list(failures(args.project, result["build_id"]))
             kind = "proof" if goals else "build"
-            if "cannot lock project build directory" in text:
+            if "busy" in kinds:
                 kind = "busy"
-            if any(issue in text for issue in ("contracts differ from", "proved facts are worse than",
-                                               "PEL_APPROVED is set and there is no", "approved.text does not agree",
-                                               "approved.text has entries missing")):
+            if "approval" in kinds:
                 kind = "approval"
-            start = text.find("error: ")
-            return kind, text[start:] if start >= 0 else text or f"build returned {child.returncode}"
+            return kind, text or f"build returned {child.returncode}"
     if args.json:
-        report = subprocess.run([pel, "report", args.project, "--json"], capture_output=True)
-        if report.returncode:
-            return "receipt", report.stderr.decode(errors="replace").strip()
-        data = json.loads(report.stdout)
+        report, error = diagnostics["capture"]([pel, "report", args.project, "--json"])
+        if error:
+            return "receipt", error
+        data = json.loads(report)
         if data.get("build_id") != result["build_id"]:
             return "receipt", "the project was rebuilt before the receipt could be read"
         result["report"] = data

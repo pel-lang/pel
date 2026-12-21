@@ -17,9 +17,17 @@ import (
 
 type test struct {
 	Name, Binary, InputFile, Pipe            string
-	Input, Output                            []byte
+	Input, Output, Errors                    []byte
+	ErrCheck                                 bool
+	Extra, ExtraWant                         [][]byte
+	Named, Made                              map[string][]byte
+	Links                                    map[string]string
+	Dirs                                     []string
+	Args                                     []string
+	ExtraCheck                               []bool
 	Failure, Terminal, Socket, Quota, Rounds bool
 	Full, ReadError, Rosetta, Profile        bool
+	Code                                     int
 	Handled, WouldBlock, WriteError          bool
 	File                                     *fileTest
 }
@@ -199,11 +207,20 @@ func fileProgram(cmd *exec.Cmd, t test) {
 	}
 }
 
+func checkMade(dir string, t test) {
+	for name, want := range t.Made {
+		got, err := os.ReadFile(dir + "/" + name)
+		if err != nil || !bytes.Equal(got, want) {
+			panic(fmt.Sprintf("%s left %d bytes (%x) in %s (%v), expected %d bytes (%x)", t.Name, len(got), got[:min(len(got), 24)], name, err, len(want), want[:min(len(want), 24)]))
+		}
+	}
+}
+
 func check(t test) {
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/"+t.Binary)
+	cmd := exec.CommandContext(ctx, "/"+t.Binary, t.Args...)
 	if t.Rosetta {
 		cmd = exec.CommandContext(ctx, "/rosetta/rosetta", "/"+t.Binary)
 	}
@@ -216,9 +233,49 @@ func check(t test) {
 		defer syscall.Unmount(dir, 0)
 		cmd.Dir = dir
 	}
+	if len(t.Named) > 0 || len(t.Made) > 0 || len(t.Links) > 0 || len(t.Dirs) > 0 {
+		dir, err := os.MkdirTemp(cmd.Dir, "named")
+		must(err)
+		defer os.RemoveAll(dir)
+		for _, name := range t.Dirs {
+			must(os.Mkdir(dir+"/"+name, 0700))
+		}
+		for name, data := range t.Named {
+			must(os.WriteFile(dir+"/"+name, data, 0600))
+		}
+		for name, old := range t.Links {
+			must(os.Link(dir+"/"+old, dir+"/"+name))
+		}
+		cmd.Dir = dir
+	}
 	if t.File != nil {
 		fileProgram(cmd, t)
+		checkMade(cmd.Dir, t)
 		return
+	}
+	for i, data := range t.Extra {
+		f, err := os.CreateTemp("/tmp", "extra")
+		must(err)
+		defer os.Remove(f.Name())
+		defer f.Close()
+		if i < len(t.ExtraCheck) && t.ExtraCheck[i] {
+			want, number := t.ExtraWant[i], 3+i
+			defer func() {
+				if r := recover(); r != nil {
+					panic(r)
+				}
+				got, err := os.ReadFile(f.Name())
+				must(err)
+				if !bytes.Equal(got, want) {
+					panic(fmt.Sprintf("%s left %d bytes (%x) in descriptor %d, expected %d bytes (%x)", t.Name, len(got), got[:min(len(got), 24)], number, len(want), want[:min(len(want), 24)]))
+				}
+			}()
+		}
+		_, err = f.Write(data)
+		must(err)
+		_, err = f.Seek(0, 0)
+		must(err)
+		cmd.ExtraFiles = append(cmd.ExtraFiles, f)
 	}
 	if t.WouldBlock {
 		var pipe [2]int
@@ -255,6 +312,10 @@ func check(t test) {
 	}
 	var stdout []byte
 	var err error
+	var errors bytes.Buffer
+	if t.ErrCheck {
+		cmd.Stderr = &errors
+	}
 	if t.Pipe != "" {
 		stdout, err = pipeTest(ctx, cmd, t)
 	} else if t.Socket {
@@ -281,13 +342,24 @@ func check(t test) {
 	if ctx.Err() != nil {
 		panic(t.Name + " timed out")
 	}
+	checkMade(cmd.Dir, t)
+	if t.ErrCheck && !bytes.Equal(errors.Bytes(), t.Errors) {
+		panic(fmt.Sprintf("%s wrote %d bytes (%x) to stderr, expected %d bytes (%x)", t.Name, errors.Len(), errors.Bytes()[:min(errors.Len(), 24)], len(t.Errors), t.Errors[:min(len(t.Errors), 24)]))
+	}
 	if t.Full || t.ReadError || t.WriteError {
-		if err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 2 || !bytes.Equal(stdout, t.Output) {
-			panic(fmt.Sprintf("%s returned %v and %d bytes, expected exit 2 and %d bytes", t.Name, err, len(stdout), len(t.Output)))
+		want := 2
+		if t.Code != 0 {
+			want = t.Code
+		}
+		if err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != want || !bytes.Equal(stdout, t.Output) {
+			panic(fmt.Sprintf("%s returned %v and %d bytes, expected exit %d and %d bytes", t.Name, err, len(stdout), want, len(t.Output)))
 		}
 		return
 	}
-	if t.Failure && err != nil && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() > 0 && len(stdout) == 0 {
+	if t.Failure && err != nil && cmd.ProcessState != nil && t.Code != 0 && cmd.ProcessState.ExitCode() != t.Code {
+		panic(fmt.Sprintf("%s exited with status %d, expected %d", t.Name, cmd.ProcessState.ExitCode(), t.Code))
+	}
+	if t.Failure && err != nil && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() > 0 && bytes.Equal(stdout, t.Output) {
 		return
 	}
 	if err != nil || t.Failure || !bytes.Equal(stdout, t.Output) {

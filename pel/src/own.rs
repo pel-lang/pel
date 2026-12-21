@@ -4,7 +4,7 @@ pub(super) fn internal(name: &str) -> bool {
     let Some(rest) = name.strip_prefix("pel__") else { return false };
     matches!(rest, "entry_cursor" | "outside") ||
         rest.split_once('_').is_some_and(|(kind, _)| matches!(kind,
-            "own" | "len" | "new" | "give" | "made" | "cap" | "used" | "allocated" | "lend" | "move" | "make" | "receive" | "outcome" | "arguments" | "cleanup"))
+            "own" | "len" | "new" | "give" | "made" | "cap" | "used" | "allocated" | "lend" | "move" | "make" | "receive" | "outcome" | "arguments" | "cleanup" | "loan"))
 }
 
 pub(super) fn store(b: &str) -> String {

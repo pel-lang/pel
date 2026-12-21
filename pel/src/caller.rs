@@ -17,6 +17,8 @@ pub struct Reads {
     pub(crate) observation: crate::observation::Observation,
     pub own: (String, String),
     pub kids: Vec<Kid>,
+    pub open: bool,
+    pub xk: Vec<String>,
 }
 
 thread_local! {
@@ -41,7 +43,11 @@ pub fn may_of(face: &str, name: &str) -> Option<(Vec<String>, String, String)> {
         .map(|p| p.trim().trim_start_matches('(').trim_end_matches(')').split(':').next().unwrap_or_default().to_string())
         .filter(|p| !p.is_empty())
         .collect();
-    let body = rest[rest.find("rd_ok ")? + 6..].to_string();
+    if let Some(any) = rest.find("sys_any ").or_else(|| rest.find("io_any ")).filter(|a| rest[..*a].trim_end().ends_with('=')) {
+        let _ = any;
+        return Some((params, String::new(), String::new()));
+    }
+    let body = rest[rest.find("rd_ok ").or_else(|| rest.find("io_ok "))? + 6..].to_string();
     let parts = tops(&body);
     Some((params, parts.first()?.clone(), parts.get(1)?.clone()))
 }
@@ -895,7 +901,7 @@ const CALL: &str = r#"at_state {
           have kb@N@ "!y. outs @FRAME@ y ==> k@N@ y = @K0@ y" { apply outs_trans "$R" >> { { apply kout@N@ } | repeat { assumption | apply outs_refl | apply outs_upd | { apply outs_low; simp } } } }
 @GQ@          have qe@N@ "@ENSG@" { assumption | { conjs >> assumption } | { rewrite []; { assumption | { conjs >> assumption } } } | { simp []; { assumption | { conjs >> assumption } } } }
           simp_keep qe@N@ [@CLIST@]
-@LCNT@@HW@          have mem@N@ "!x. ~(sp <= x + n /\ x < sp)@OUT@ ==> h@N@ x = $H x"
+@RESULT@@LCNT@@HW@          have mem@N@ "!x. ~(sp <= x + n /\ x < sp)@OUT@ ==> h@N@ x = $H x"
             { intro1; intro
               apply hm@N@ { assumption }
               { intro
@@ -978,6 +984,7 @@ struct Ctx<'a> {
     ghosts: Vec<String>,
     kr: Vec<u64>,
     small: Vec<(usize, usize)>,
+    lent: Option<usize>,
 }
 
 #[derive(Clone)]
@@ -1994,6 +2001,19 @@ impl Ctx<'_> {
     }
 
     fn after(&self, from: usize, path: &Path, indent: &str) -> Res<String> {
+        if HEAD_ONLY.with(|h| h.get().is_some_and(|left| left == 0)) {
+            return Ok(String::new());
+        }
+        let text = self.walk_from(from, path, indent)?;
+        HEAD_ONLY.with(|h| {
+            if let Some(left) = h.get() {
+                h.set(Some(left.saturating_sub(text.len())));
+            }
+        });
+        Ok(text)
+    }
+
+    fn walk_from(&self, from: usize, path: &Path, indent: &str) -> Res<String> {
         if path.asserted != Some(from) && self.marks.iter().any(|m| m.0 == from) {
             let mut on = path.clone();
             on.asserted = Some(from);
@@ -2023,6 +2043,9 @@ impl Ctx<'_> {
                         true => shape.iter().map(|x| format!(" \"{}\"", x.as_ref().map_or("_".to_string(), |t| {
                             if let Some(done) = t.strip_prefix('=') {
                                 return done.to_string();
+                            }
+                            if t == "?" {
+                                return "_".to_string();
                             }
                             let own = self.params.iter().find_map(|(x, place)| match place {
                                 Place::Unique(n, _) if *t == format!("s_{x}") => Some(crate::lower::whole(&format!("(r {})", n + 1), &match self.slots.iter().position(|(b, _, _)| b == n) {
@@ -2226,17 +2249,18 @@ impl Ctx<'_> {
     }
 
     fn cellq(&self, path: &Path, on: &mut Path, heap: &str, tag: &str, extra: &str) -> String {
-        if self.body.heads.is_empty() {
+        if self.body.heads.is_empty() && self.lent.is_none() {
             return String::new();
         }
-        let live = |q: &String| self.small.iter().any(|(b, _)| self.slot_index(*b).is_ok_and(|i| q.strip_prefix("wq").is_some_and(|o| o.starts_with(&format!("{}_", on.vals[i].trim_start_matches("vw")))) && on.vals[i].starts_with("vw")));
+        let words: Vec<(usize, usize)> = self.small.iter().copied().chain(self.lent.map(|b| (b, 1))).collect();
+        let live = |q: &String| words.iter().any(|(b, _)| self.slot_index(*b).is_ok_and(|i| q.strip_prefix("wq").is_some_and(|o| o.starts_with(&format!("{}_", on.vals[i].trim_start_matches("vw")))) && on.vals[i].starts_with("vw")));
         let keep: Vec<String> = path.cellq.iter().filter(|q| live(q)).cloned().collect();
         let mut out: String = path.cellq.iter().filter(|q| !keep.contains(q)).map(|q| format!("          clear {q}\n")).collect();
         for q in &path.cellq {
             on.prev = on.prev.replace(&format!(", {q}"), "");
         }
         on.cellq = keep;
-        for (b, n) in &self.small {
+        for (b, n) in &words {
             let Ok(idx) = self.slot_index(*b) else { continue };
             let (rin, val) = (&on.rins[idx], &on.vals[idx]);
             for j in 0..*n {
@@ -2264,6 +2288,19 @@ impl Ctx<'_> {
             ),
             false => String::new(),
         }
+    }
+
+    fn local(&self, b: usize) -> bool {
+        self.slots.iter().position(|s| s.0 == b).is_some_and(|i| i >= self.slots.len() - self.arrays)
+    }
+
+    fn frame_apart(&self, kept: usize, written: usize) -> Option<String> {
+        let outer = match (self.local(kept), self.local(written)) {
+            (false, true) => kept,
+            (true, false) => written,
+            _ => return None,
+        };
+        (self.area > 0 && self.wide.contains(&outer)).then(|| format!(" | {{ intro; cases apart{outer} >> arith }}"))
     }
 
     fn pick_owner(&self, from: usize) -> String {
@@ -2744,7 +2781,7 @@ impl Ctx<'_> {
         let kid = self.ev.as_ref().and_then(|r| r.kids.iter().find(|k| k.name == cf.name).cloned());
         let observation = kid.as_ref().filter(|k| k.event).map(|k| k.observation);
         let evk = observation.is_some();
-        let rd = observation.map(|o| o.args(&format!("e{n}"))).unwrap_or_default();
+        let rd = observation.map(|o| o.args(&format!("e{n}"), &format!("(elog_of {})", path.log))).unwrap_or_default();
         let hb = match self.ev.is_some() {
             true => "hq",
             false => "h2",
@@ -3074,6 +3111,7 @@ impl Ctx<'_> {
                     other => {
                         let away = match other {
                             None => String::new(),
+                            Some((_, from)) if upart.is_none() && self.frame_apart(*b, from).is_some() => self.frame_apart(*b, from).unwrap_or_default(),
                             Some((_, from)) if !stack || self.owner == Some(from) && self.wide.contains(&from) => " | { intro; focus []; auto 50 [] }".to_string(),
                             Some((_, from)) if self.wide.contains(&from) || self.slots.iter().position(|s| s.0 == from).is_some_and(|i| i >= self.slots.len() - self.arrays) => " | { intro; arith }".to_string(),
                             Some((_, from)) => format!(
@@ -3259,6 +3297,7 @@ impl Ctx<'_> {
                         from + 1,
                         self.area
                     ),
+                    Some((_, from)) if upart.is_none() => self.frame_apart(cb, from).unwrap_or_default(),
                     _ => String::new(),
                 };
                 let out = match upart.is_some() {
@@ -3514,10 +3553,16 @@ impl Ctx<'_> {
                 ("H0", self.h0.clone()),
                 ("ENSG", ensg),
                 (
+                    "RESULT",
+                    match crate::syntax::loan::origin(cf) {
+                        Some(_) => format!("          results apo{n} qe{n} [{cname}_ensures_def]\n"),
+                        None => String::new(),
+                    },
+                ),
+                (
                     "CLIST",
                     match site.parts.iter().any(|p| p.is_some()) {
-                        true if upart.is_some() => format!("{clist}, update_at, update_same{}{}", path.prev, Self::cells(path)),
-                        true => format!("{clist}, update_at, update_same{}", path.prev),
+                        true => format!("{clist}, update_at, update_same{}{}", path.prev, Self::cells(path)),
                         false => clist,
                     },
                 ),
@@ -3645,6 +3690,7 @@ pub(crate) fn leaf_run(
         ghosts: vec![],
         kr: vec![],
         small: vec![],
+        lent: None,
     };
     let path = Path {
         last: None,
@@ -3970,6 +4016,17 @@ fn in_range(f: &FnDef, g: &Signature) -> Vec<(String, usize)> {
     out.into_inner()
 }
 
+thread_local! {
+    static HEAD_ONLY: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn head(face: &[Item], theirs: &[Vec<Item>], items: &[Item], known: &[Item], printed: &str) -> Res<(String, bool)> {
+    HEAD_ONLY.with(|h| h.set(Some(512 << 20)));
+    let text = assemble(face, theirs, items, known, printed, false);
+    let whole = HEAD_ONLY.with(|h| h.replace(None)) != Some(0);
+    Ok((text?, whole))
+}
+
 pub fn proof(face: &[Item], theirs: &[Vec<Item>], items: &[Item], known: &[Item], printed: &str) -> Res<String> {
     assemble(face, theirs, items, known, printed, false)
 }
@@ -4102,9 +4159,6 @@ fn assemble(face: &[Item], theirs: &[Vec<Item>], items: &[Item], known: &[Item],
     if ev.is_some() && looped {
         return Err(format!("{} says it reads and calls itself; a recursion through a reader is not proved yet (the missing lemma is the rule that unrolls the ranked contract over evs)", f.name));
     }
-    if ev.is_some() && wide_own.is_some() {
-        return Err(format!("{} says it reads and owns a slice of words; no rule over the log covers that frame yet", f.name));
-    }
     if ev.is_some() && loops.iter().any(|l| l.2.is_some()) {
         return Err(format!("{} says it reads and returns from inside a loop; the loop rule over the log carries no early result yet, so return after the loop", f.name));
     }
@@ -4123,6 +4177,7 @@ fn assemble(face: &[Item], theirs: &[Vec<Item>], items: &[Item], known: &[Item],
                     let times = k.may.as_ref().map(|m| m.1.replace(['(', ')', ' '], "")).unwrap_or_default();
                     match times.parse::<u64>() {
                         Ok(t) => total += t,
+                        Err(_) if times.is_empty() && f.unbounded => {}
                         Err(_) => return Err(format!("{} calls {callee} inside a loop, and {callee} says it reads at most {times} times; inside a loop the generator needs a number there, so each round is bounded by a constant", f.name)),
                     }
                 }
@@ -4131,9 +4186,10 @@ fn assemble(face: &[Item], theirs: &[Vec<Item>], items: &[Item], known: &[Item],
         kr.push(total);
     }
     let ghosts: Vec<String> = (0..body.heads.len()).map(|l| ghosts.get(l).cloned().unwrap_or_else(|| "T".into())).collect();
-    crate::sepgen::sepev::loops(&ghosts, &kr);
-    if let Some(l) = (0..body.heads.len()).find(|l| !evloop[*l] && ghosts[*l] != "T" && ghosts[*l] != "") {
-        return Err(format!("{}: the loop at line {} names read in its invariant but calls no function that reads", f.name, marks.1.get(l).copied().unwrap_or(0)));
+    let open: Vec<bool> = evloop.iter().map(|e| *e && f.diverges).collect();
+    crate::sepgen::sepev::loops(&ghosts, &kr, &open);
+    if let Some(l) = (0..body.heads.len()).find(|l| ev.is_none() && ghosts[*l] != "T" && ghosts[*l] != "") {
+        return Err(format!("{}: the loop at line {} names the input or the output in its invariant, but {} neither reads nor writes", f.name, marks.1.get(l).copied().unwrap_or(0), f.name));
     }
     let lg = match ev.is_some() {
         true => " lg",
@@ -4172,7 +4228,7 @@ fn assemble(face: &[Item], theirs: &[Vec<Item>], items: &[Item], known: &[Item],
         false => "(Q:num -> (num -> num) -> bool)",
     };
     let observation = ev.as_ref().map(|e| e.observation).unwrap_or(crate::observation::Observation::Bytes);
-    let read = observation.args("e");
+    let read = observation.args("e", "(elog_of t)");
     let (be, bounds, gr, ql) = match &ev {
         Some(r) => ("e ", format!("reads_only e /\\ ecount e <= {} /\\ elen e <= {} /\\ ", r.own.0, r.own.1), read.as_str(), " (eapp e (elog_of t))"),
         None => ("", String::new(), "", ""),
@@ -4465,6 +4521,7 @@ fn assemble(face: &[Item], theirs: &[Vec<Item>], items: &[Item], known: &[Item],
             .filter(|a| wide.contains(&a.0) && a.1 <= 8 && a.2 != "pel__cells" && sites.iter().any(|s| s.slices.iter().any(|x| x.1 == a.0)))
             .map(|a| (a.0, a.1))
             .collect(),
+        lent: unique.filter(|u| wide.contains(u) && crate::syntax::loan::origin(f).is_some()),
     };
     let pp = format!("(\\u1 lg. at u1 {gpred})");
     let goal0 = match ev.is_some() {
@@ -4548,9 +4605,15 @@ fn assemble(face: &[Item], theirs: &[Vec<Item>], items: &[Item], known: &[Item],
         a => {
             let t = format!(" | {{ intro; have mg \"!x. ~(sp <= x + n /\\ x < sp) /\\ {own} ==> {hv} x = @H0@ x\" {{ assumption }}; apply mg {{ assumption }} {{ intro; have c \"owned @PERMS@ (lens r) r q' \\/ (sp + 96 <= q' /\\ q' < sp + 96 + {a})\" {{ assumption }}; cases c {{ absurd }} {{ have t \"sp + 96 <= q' /\\ q' < sp + 96 + {a}\" {{ split >> assumption }}; absurd }} }} }}");
             match wide_own {
-                Some(_) => t
-                    .replace("cases c { absurd }", &format!("cases c {{ have t0 \"{}\" {{ split >> assumption }}; absurd }}", owns.replace("x", "q'")))
-                    .replace("owned @PERMS@ (lens r) r q'", &owns.replace("x", "q'")),
+                Some(_) => {
+                    let whole = owns.replace("x", "q'");
+                    let sides = "{ split >> assumption } | { left; split >> assumption } | { right; split >> assumption } | { left; left; split >> assumption } | { left; right; split >> assumption } | { right; left; split >> assumption } | { right; right; split >> assumption }";
+                    let frame = format!("have t \"sp + 96 <= q' /\\ q' < sp + 96 + {a}\" {{ split >> assumption }}; absurd");
+                    let old = format!("cases c {{ absurd }} {{ {frame} }}");
+                    assert!(t.contains(&old));
+                    t.replace(&old, &format!("cases c >> {{ {{ have t0 \"{whole}\" {{ {sides} }}; absurd }} | {{ {frame} }} }}"))
+                        .replace("owned @PERMS@ (lens r) r q'", &whole)
+                }
                 None => t,
             }
         }

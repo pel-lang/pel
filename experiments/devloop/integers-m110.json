@@ -1,0 +1,625 @@
+{
+  "commands": [
+    {
+      "name": "build limitlib",
+      "phase": "limitlib",
+      "seconds": 10.811,
+      "status": 0
+    },
+    {
+      "name": "cc",
+      "phase": "limitlib",
+      "seconds": 0.055,
+      "status": 0
+    },
+    {
+      "name": "native",
+      "phase": "limitlib",
+      "seconds": 0.329,
+      "status": 0
+    },
+    {
+      "name": "rustc",
+      "phase": "limitlib",
+      "seconds": 0.136,
+      "status": 0
+    },
+    {
+      "name": "rust",
+      "phase": "limitlib",
+      "seconds": 0.389,
+      "status": 0
+    },
+    {
+      "name": "rustc",
+      "phase": "limitlib",
+      "seconds": 0.021,
+      "status": 0
+    },
+    {
+      "name": "cc",
+      "phase": "limitlib",
+      "seconds": 0.033,
+      "status": 0
+    },
+    {
+      "name": "rust-lld",
+      "phase": "limitlib",
+      "seconds": 0.015,
+      "status": 0
+    },
+    {
+      "name": "rustc",
+      "phase": "limitlib",
+      "seconds": 0.126,
+      "status": 0
+    },
+    {
+      "name": "replay",
+      "phase": "limitlib",
+      "seconds": 2.852,
+      "status": 0
+    },
+    {
+      "name": "python3",
+      "phase": "limitlib",
+      "seconds": 0.104,
+      "status": 0
+    },
+    {
+      "name": "python3",
+      "phase": "limitlib",
+      "seconds": 0.658,
+      "status": 0
+    },
+    {
+      "name": "replay limitlib functions",
+      "phase": "limitlib",
+      "seconds": 25.153,
+      "status": 0
+    },
+    {
+      "name": "limitlib reject limitlib_extent32",
+      "phase": "limitlib",
+      "rejection": "program_machine differs from ",
+      "seconds": 13.441,
+      "status": 1
+    },
+    {
+      "name": "limitlib reject limitlib_extent64",
+      "phase": "limitlib",
+      "rejection": "program_machine differs from ",
+      "seconds": 13.001,
+      "status": 1
+    },
+    {
+      "name": "limitlib reject limitlib_extent8",
+      "phase": "limitlib",
+      "rejection": "program_machine differs from ",
+      "seconds": 12.845,
+      "status": 1
+    },
+    {
+      "name": "limitlib reject limitlib_fetch32",
+      "phase": "limitlib",
+      "rejection": "program_machine differs from ",
+      "seconds": 11.629,
+      "status": 1
+    },
+    {
+      "name": "limitlib reject limitlib_fetch16",
+      "phase": "limitlib",
+      "rejection": "program_machine differs from ",
+      "seconds": 11.6,
+      "status": 1
+    },
+    {
+      "name": "limitlib reject limitlib_extent16",
+      "phase": "limitlib",
+      "rejection": "program_machine differs from ",
+      "seconds": 12.642,
+      "status": 1
+    },
+    {
+      "name": "limitlib reject limit",
+      "phase": "limitlib",
+      "rejection": "try_number__pel_u16: no proof on the new path",
+      "seconds": 0.314,
+      "status": 1
+    },
+    {
+      "name": "limitlib reject truncate",
+      "phase": "limitlib",
+      "rejection": "try_number__pel_u32: no proof on the new path",
+      "seconds": 0.344,
+      "status": 1
+    },
+    {
+      "name": "limitlib reject cast",
+      "phase": "limitlib",
+      "rejection": "returned value has the wrong type",
+      "seconds": 0.041,
+      "status": 1
+    },
+    {
+      "name": "limitlib reject add",
+      "phase": "limitlib",
+      "rejection": "try_add__pel_u8: no proof on the new path",
+      "seconds": 0.31,
+      "status": 1
+    },
+    {
+      "name": "limitlib reject wrap",
+      "phase": "limitlib",
+      "rejection": "try_add__pel_u64: no proof on the new path",
+      "seconds": 0.344,
+      "status": 1
+    },
+    {
+      "name": "limitlib reject order",
+      "phase": "limitlib",
+      "rejection": "try_extent__pel_u16: no proof on the new path",
+      "seconds": 0.675,
+      "status": 1
+    },
+    {
+      "name": "limitlib reject sum",
+      "phase": "limitlib",
+      "rejection": "try_extent__pel_u32: no proof on the new path",
+      "seconds": 0.488,
+      "status": 1
+    },
+    {
+      "name": "limitlib reject lost",
+      "phase": "limitlib",
+      "rejection": "try_extent__pel_u64: no proof on the new path",
+      "seconds": 0.65,
+      "status": 1
+    },
+    {
+      "name": "limitlib reject error_write",
+      "phase": "limitlib",
+      "rejection": "main: no proof on the new path",
+      "seconds": 0.513,
+      "status": 1
+    },
+    {
+      "name": "limitlib reject success_write",
+      "phase": "limitlib",
+      "rejection": "main: no proof on the new path",
+      "seconds": 0.555,
+      "status": 1
+    },
+    {
+      "name": "limitlib reject short",
+      "phase": "limitlib",
+      "rejection": "take_be16: no proof on the new path",
+      "seconds": 0.275,
+      "status": 1
+    },
+    {
+      "name": "limitlib reject index",
+      "phase": "limitlib",
+      "rejection": "take_be32: no proof on the new path",
+      "seconds": 0.38,
+      "status": 1
+    },
+    {
+      "name": "limitlib reject tag",
+      "phase": "limitlib",
+      "rejection": "main: no proof on the new path",
+      "seconds": 0.656,
+      "status": 1
+    },
+    {
+      "name": "limitlib reject code",
+      "phase": "limitlib",
+      "rejection": "main: no proof on the new path",
+      "seconds": 1.674,
+      "status": 1
+    }
+  ],
+  "features": {},
+  "limitlib": {
+    "elapsed_seconds": 123.15,
+    "failed_obligations": {
+      "add": [
+        "try_add__pel_u8",
+        "return"
+      ],
+      "code": [
+        "main",
+        "return"
+      ],
+      "error_write": [
+        "main",
+        "return"
+      ],
+      "index": [
+        "take_be32",
+        "return"
+      ],
+      "limit": [
+        "try_number__pel_u16",
+        "return"
+      ],
+      "lost": [
+        "try_extent__pel_u64",
+        "return"
+      ],
+      "order": [
+        "try_extent__pel_u16",
+        "return"
+      ],
+      "short": [
+        "take_be16",
+        "return"
+      ],
+      "success_write": [
+        "main",
+        "return"
+      ],
+      "sum": [
+        "try_extent__pel_u32",
+        "return"
+      ],
+      "tag": [
+        "main",
+        "return"
+      ],
+      "truncate": [
+        "try_number__pel_u32",
+        "return"
+      ],
+      "wrap": [
+        "try_add__pel_u64",
+        "return"
+      ]
+    },
+    "packages": {
+      "integers": {
+        "pel.pkg.json": "b5b05d1996be13afd5f6659568b420fa5933fb8449da9d0f100eb70c5b1aaead",
+        "take_be16.pel": "6d2c3af2f47efbd9e400c07e2828c9583de95e80b2204fe017a350324f8b85d2",
+        "take_be32.pel": "63cadeabf4d52a5a9e393003c79cf2db9e685497fdf1197681cf69c941ba1044",
+        "try_add.pel": "45236860702b3acb63bdad7928473c7ffaf9db531760fad1ff2b76ace88b1b6e",
+        "try_extent.pel": "68348b902f51ee190639ae442c8dc8b67b81b3d3acbf2bc3497f4f2ffb2b9401",
+        "try_number.pel": "9de42044ddba7ca5899802a04f83e3295a9e0b32b8cf95bc52af5c42a355bb6e"
+      }
+    },
+    "verified": {
+      "code": {
+        "limitlib_extent16": "9a09430dd38510a7b86725d1883ff5c3e8f37b7d4f54f7d60e0ce816c4cf10e4",
+        "limitlib_extent32": "760cabe371084774dafc8a929593a6a760c826c0807ffe7657acade95236afb7",
+        "limitlib_extent64": "b7ccea42613413d115cc420ece11d4ce49f1d30f4165f8c3b03204b2f4d469b0",
+        "limitlib_extent8": "437e1ddb567756b0924e0c0fc6c16f378a7f84b397d1d9159b1e8d0e25d8bcae",
+        "limitlib_fetch16": "6687cc45c2c025c906181897fecb302d9783837da5ddf4b92903e58019164c27",
+        "limitlib_fetch32": "5f2503b062bfe486966d9b04949d31f49b4c979460032bace930342fa7ce743a"
+      },
+      "exports": {
+        "limitlib_extent16": {
+          "checked_theorems": [
+            "pel_main_unique",
+            "pel_main_unique_out",
+            "program_machine_code",
+            "program_sized"
+          ],
+          "function_sha256": "9a09430dd38510a7b86725d1883ff5c3e8f37b7d4f54f7d60e0ce816c4cf10e4",
+          "inference_steps": 2485216,
+          "policy_sha256": "7b259414af9ea23175f79294d6acb2ad744edca7f44da50d8a5eb348dc05ea3f",
+          "proofs": 43,
+          "shared_model_proofs": 0,
+          "stack_bytes": 208,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        },
+        "limitlib_extent32": {
+          "checked_theorems": [
+            "pel_main_unique",
+            "pel_main_unique_out",
+            "program_machine_code",
+            "program_sized"
+          ],
+          "function_sha256": "760cabe371084774dafc8a929593a6a760c826c0807ffe7657acade95236afb7",
+          "inference_steps": 2494336,
+          "policy_sha256": "e9dc7620e8a1a00754de9b7538dc3d07d74549730d4a2e2ad46ff16607ab4fdf",
+          "proofs": 43,
+          "shared_model_proofs": 22,
+          "stack_bytes": 208,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        },
+        "limitlib_extent64": {
+          "checked_theorems": [
+            "pel_main_unique",
+            "pel_main_unique_out",
+            "program_machine_code",
+            "program_sized"
+          ],
+          "function_sha256": "b7ccea42613413d115cc420ece11d4ce49f1d30f4165f8c3b03204b2f4d469b0",
+          "inference_steps": 2490667,
+          "policy_sha256": "7d2ad52a82d628bf20853505c3747e43f253baf9d8a9dcfc17efa512a545b1f9",
+          "proofs": 43,
+          "shared_model_proofs": 22,
+          "stack_bytes": 208,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        },
+        "limitlib_extent8": {
+          "checked_theorems": [
+            "pel_main_unique",
+            "pel_main_unique_out",
+            "program_machine_code",
+            "program_sized"
+          ],
+          "function_sha256": "437e1ddb567756b0924e0c0fc6c16f378a7f84b397d1d9159b1e8d0e25d8bcae",
+          "inference_steps": 2485216,
+          "policy_sha256": "ad21922331267314856f697c47fcfe635cbfad7a6b49931e95768c1c3ab43725",
+          "proofs": 43,
+          "shared_model_proofs": 22,
+          "stack_bytes": 208,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        },
+        "limitlib_fetch16": {
+          "checked_theorems": [
+            "pel_main_unique",
+            "pel_main_unique_out",
+            "program_machine_code",
+            "program_sized"
+          ],
+          "function_sha256": "6687cc45c2c025c906181897fecb302d9783837da5ddf4b92903e58019164c27",
+          "inference_steps": 2365161,
+          "policy_sha256": "ee11a68df46beba9359d5c31ada0ec1015018918dd43dec3e1ec6fd73f156ff9",
+          "proofs": 33,
+          "shared_model_proofs": 22,
+          "stack_bytes": 144,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        },
+        "limitlib_fetch32": {
+          "checked_theorems": [
+            "pel_main_unique",
+            "pel_main_unique_out",
+            "program_machine_code",
+            "program_sized"
+          ],
+          "function_sha256": "5f2503b062bfe486966d9b04949d31f49b4c979460032bace930342fa7ce743a",
+          "inference_steps": 2370237,
+          "policy_sha256": "eda6963edcff04aee6bb5db8921365b5f98c7bd2c40e380342e70f12586e9d30",
+          "proofs": 33,
+          "shared_model_proofs": 22,
+          "stack_bytes": 144,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        }
+      },
+      "functions": {
+        "limitlib_extent16": {
+          "bodies": {
+            "main_body": 1447148,
+            "try_add__pel_u16_body": 586805,
+            "try_extent__pel_u16_body": 3038993,
+            "try_number__pel_u16_body": 518855
+          },
+          "bytes": 664,
+          "proofs": {
+            "main_body": "0a6547f141425b4d532103113bf5d13b250653cf74d0802d99e4e84eca5e125b",
+            "main_code": "7005b7d9589b18b8efbb9011a10d0caf87f8065e5133073fde3fe38cb12e1304",
+            "main_face": "f27bda661234e13b492d2b7ffc01a87af592c2767a6dcb749116bf472cf3ed3e",
+            "main_facts": "090e8ada9f00da0de18d3effcae0d2273f338db2374686e14d8e0e01f8aea18f",
+            "main_shape": "b1f616fa341491167910cb63149c421645e7ac0355bce1174e65e604103f52aa",
+            "program": "247085af50e699c29dd3bf9d4674ed8cb5cb0ce20c8d31fa9141864365fecb03",
+            "try_add__pel_u16_body": "58a53fe214d835d0e6ec3934c3be92b7c925fb3b7bbfe511f5c546d9fe7b0343",
+            "try_add__pel_u16_code": "daaac9af73fd3aee107e354dfa7021cbaab1b7a71f6ea19260cf7780aa6cffc6",
+            "try_add__pel_u16_face": "cde0c3f4e4fd2169e66a851686fc253e92e2aa1a2a0c4d584250b642479e11b5",
+            "try_add__pel_u16_facts": "d8add31c934848586b443c03a0ae8b9836e9f4165d2449adbf413b61deb4e849",
+            "try_add__pel_u16_shape": "e4fd41f443e54121548385c58ed569edbcf6434529d72eabf7fa5fe3b37532d7",
+            "try_extent__pel_u16_body": "8af8e145f9937a8f635f9349736a6349c85a00a89058a8a992138c954efaffa3",
+            "try_extent__pel_u16_code": "463f5c01aa091ad785110590544808297359cccb7cdb5bca937bcb02a4c3179f",
+            "try_extent__pel_u16_face": "a256f70a2ec3d365dcdfa792acee2827c626ed50b063d3372340c9967c77450c",
+            "try_extent__pel_u16_facts": "caafb49efcaf110accedba79c0b3fcda30b5b5553ad4291e41fa8d04de148512",
+            "try_extent__pel_u16_shape": "dcd405155123a317f3da4c5d748cb869449882d8ed32dc46427b3b3ab26fb622",
+            "try_number__pel_u16_body": "7a400b18d18ea6125d0d07f4c9b77841d2fe5ac64a888b9fc4315062749f1bb7",
+            "try_number__pel_u16_code": "deadd19d3deae5cca92667c7f81f37cb2a96b6c5f94a9448849e089d0c1fae50",
+            "try_number__pel_u16_face": "f1a82b52c698f521524c80205e8835dc696d33adee8c0882aa93394172febfa5",
+            "try_number__pel_u16_facts": "63dd18dbe00f063279655afc46690fe7f4851c2896261f6913f5a10832dffd33",
+            "try_number__pel_u16_shape": "7aa34099f25875bb2984788ce8c329a76d1f3d3c6fb2fc2139c516aa30f36c2d",
+            "vocab_digits": "1b61c9a5243dccebbef762f0eed7999a90a1383da262ce440203adf2e90d416c"
+          }
+        },
+        "limitlib_extent32": {
+          "bodies": {
+            "main_body": 1450675,
+            "try_add__pel_u32_body": 709359,
+            "try_extent__pel_u32_body": 3047188,
+            "try_number__pel_u32_body": 635553
+          },
+          "bytes": 704,
+          "proofs": {
+            "main_body": "41dac1989d63716bb00bb19a74c6365b64cfc280381fd4852dee191f5819c991",
+            "main_code": "09402fa8a84b206a09e13753d3864f739bfd1ab4101f7d38c43d43767e8972b3",
+            "main_face": "dfcaee32cf7dc0ad09f0e74277d38323f48c11f6fbf4976e29097cbc37bd6736",
+            "main_facts": "399a3ed6cfd273c1fe74884e3c4aeff7f256ba3784e561dcc9d7bbe1c42b46d9",
+            "main_shape": "b1f616fa341491167910cb63149c421645e7ac0355bce1174e65e604103f52aa",
+            "program": "c067cfb889769cba540e2685c34d626995206f855001d14cd6b98cfb83c06190",
+            "try_add__pel_u32_body": "34e1e80200717f8f999daf6ab6458aff0b2b6be2df826a61891ce300988b7986",
+            "try_add__pel_u32_code": "69d9e4520c32c8af9a87024017ab070792898235e4fc4933567700bd32cced6c",
+            "try_add__pel_u32_face": "c0a50ddb0806b149fb3b2bd674797093306244cde76c289ba3cacf286e3aac96",
+            "try_add__pel_u32_facts": "834c7be879f09ed87115d7b5fb990d0e14a10368d704fb542a83c1957bcb3158",
+            "try_add__pel_u32_shape": "c17e73c4c4bbcce8abbd36b754698a321ac0c74180f4776cbe3eeeef5f02c51f",
+            "try_extent__pel_u32_body": "b3d6f044d7623cc37791a0832cff28ae8f45f8ad87aaaf5ceae12ad68574996b",
+            "try_extent__pel_u32_code": "ce71248426067971d1161fa1a4deac24f3b903442a3290c14e4b2809d97a0a9c",
+            "try_extent__pel_u32_face": "9145c239483137d6390ebc74e315d72e988afe0e13dbed8273a096801d78f751",
+            "try_extent__pel_u32_facts": "097c33f50d9a432807f4d8fb0a8019fde8db52dfba68dddf6b10a3ede98c806b",
+            "try_extent__pel_u32_shape": "b12529dc93fe38d5ed83372df0a7ec6a3a32a8684100b55f3bbb075d50923577",
+            "try_number__pel_u32_body": "ea73d97204cdc9f1a493c059cf58b8ac81bf4aa573595444bc16afc62046d45a",
+            "try_number__pel_u32_code": "5933b6219f17513d5de33b8e06e6b3c58579d7b7065abde635cf929a11fbdc31",
+            "try_number__pel_u32_face": "61c9d03b244a2374c13468f43c4f968421075e60e99fcbd59f74ba05b306bd3b",
+            "try_number__pel_u32_facts": "fdafb3e0a127752f3ec4b9ff17f14472e3c550de46b20634cc1a21dd161d41dc",
+            "try_number__pel_u32_shape": "49154bf8de4ba7822971c9d53d6b7faa4715b963cc18d998615a13f337a6deb9",
+            "vocab_digits": "1b61c9a5243dccebbef762f0eed7999a90a1383da262ce440203adf2e90d416c"
+          }
+        },
+        "limitlib_extent64": {
+          "bodies": {
+            "main_body": 1460129,
+            "try_add__pel_u64_body": 708656,
+            "try_extent__pel_u64_body": 2982024,
+            "try_number__pel_u64_body": 611224
+          },
+          "bytes": 736,
+          "proofs": {
+            "main_body": "d514b18b99c59c0a0cec51181b29525fe8356ba71aae718f1b0e5089c79f0ead",
+            "main_code": "48def1dfc0abb5724b7e121631d00288cc979fcaf75eebff9300e3252fb864cb",
+            "main_face": "f5b132eba0c871a950d7898c48d7dbf3923211a0873730ca78a47259a453c830",
+            "main_facts": "6d94e3ce3fe3dc43c3c5dbec341bbc18edcd88f7279c75c1409804bbdfd25b3e",
+            "main_shape": "b1f616fa341491167910cb63149c421645e7ac0355bce1174e65e604103f52aa",
+            "program": "b733c9ba443634f31638bc6b5cd7f2be160d7d8b448cf04f1b2b9c640b7320c5",
+            "try_add__pel_u64_body": "a232eb10c405d694e7a7dcf0c9fcdc44e136d79ba7a79387532bcef00e0c6dc1",
+            "try_add__pel_u64_code": "ea82e69cc2e65a9c9d62b085a194be5841de1f5e2c4d640f52942ccb48554fa7",
+            "try_add__pel_u64_face": "8ae07d2e2c99e903772765c15964c51e215960245136ecb7bcba1c3f0805f040",
+            "try_add__pel_u64_facts": "e9e1c0a39a4aa88c8b6cdbeed821379f3d797952c1603e40bd599e4c968d8d77",
+            "try_add__pel_u64_shape": "fa799c65318fd43a0500d160d631b9f985bd8de718d51c667d82e5ef13898b06",
+            "try_extent__pel_u64_body": "9c003cc94be9f3a644a8db39ea9a854e2eae3ca262132482364f2f773f9160a3",
+            "try_extent__pel_u64_code": "6ed3f115fc0f43275b2ea36286c6a04bddfb00a52ca65fc1f25383a852573931",
+            "try_extent__pel_u64_face": "da062bc25c35c10257f6428d523e2d38b8afbbfb69e790644e2e35573986f80a",
+            "try_extent__pel_u64_facts": "12c4b586e87b2ddf478f1a9cd1acdfda247da1436da331e9e91b918d733a777e",
+            "try_extent__pel_u64_shape": "30a33586973c992850868aa63e528d2216d43ebb48d83ee429f2e05d8dd175fe",
+            "try_number__pel_u64_body": "89ef30ff6d23117acd13a17e0391ec6a6b40fcd9bd2514794279cedf7eb6aa16",
+            "try_number__pel_u64_code": "859c7f573e294026c1a61bc17dcb04a69e2964cd1f7c3062b92f3b0c848c2fd3",
+            "try_number__pel_u64_face": "a99fff3bcd8b64631790095fdea416a32d499799267171a0678a4b2e0c3d0d81",
+            "try_number__pel_u64_facts": "1d86e9cfda678f23588c3d48dc390baf3693baeda431e9c01b345cd1b931b05c",
+            "try_number__pel_u64_shape": "980f499b8b5e6788430eab9952b2d7f9d27a8d71be43dcc2719bbe477f245113",
+            "vocab_digits": "1b61c9a5243dccebbef762f0eed7999a90a1383da262ce440203adf2e90d416c"
+          }
+        },
+        "limitlib_extent8": {
+          "bodies": {
+            "main_body": 1445483,
+            "try_add__pel_u8_body": 584486,
+            "try_extent__pel_u8_body": 3034613,
+            "try_number__pel_u8_body": 516288
+          },
+          "bytes": 664,
+          "proofs": {
+            "main_body": "605e655338e4dc9abb304cb75480bc8c9b017f972e9138a35877b2cc7b21e02d",
+            "main_code": "36f605e0119c50a174aebb137a37fba17486636c8c4aa8c6999d95056d9335a9",
+            "main_face": "a32bd9cf0d114b619462f80b84f8f61dc568f5e7abb3f63bdb25bab19670a701",
+            "main_facts": "299999fc606be06d017f1206847ec67f899ee19577a7cf95655231acfc08f4bc",
+            "main_shape": "b1f616fa341491167910cb63149c421645e7ac0355bce1174e65e604103f52aa",
+            "program": "a21d8647f20e26a385656a7dd5d60f181b1543b7fd685ebf241c50f89187aca7",
+            "try_add__pel_u8_body": "1d131dd3455cbb3ae0c980333cdca6894595f4894b9f490303256c85d75038d9",
+            "try_add__pel_u8_code": "3d293340242904430760fcb70803f367d8e430f86ce441082dd7b5c78f791d77",
+            "try_add__pel_u8_face": "53434aa91819ddd07f290dfb69bedd2a24a8212f5c3f0c37ca911bb5e7c998e4",
+            "try_add__pel_u8_facts": "bed02bcdadddbbc6399e63031d0e495ea867e3d44f2a6be76f760e3661cdcf90",
+            "try_add__pel_u8_shape": "f15f1842f8ea5c1d48b51f93be4e08721984627afd07a8ddbde36617ec1fe234",
+            "try_extent__pel_u8_body": "e6c294f28ce5977795a8e8f7badb3a1ee6ea2a1f6f52484302fa52a8f8c1fc9d",
+            "try_extent__pel_u8_code": "6c07b54024eb09759984d12b301d467b135969675382a411161f9c43d4ef592b",
+            "try_extent__pel_u8_face": "834b38d6a95f911b5581d8a999afe7afa2490c6d0df0aaa1cee155f278edb5f3",
+            "try_extent__pel_u8_facts": "9e24f2bef6c14b835f70a0ad96dcf3ee644da65ba1a452f53e4964a7de24ce9b",
+            "try_extent__pel_u8_shape": "bb0e8e654570b4f98e5e4d1e7ad2b696391b10e8b010a99dc69c12ce05e84c07",
+            "try_number__pel_u8_body": "616eabfbc2cd14ee69b66621fb337587d7abba1fe0a88dddb23a988a8f0e9d03",
+            "try_number__pel_u8_code": "d58e3cbc866e0dc4bb3e01b3ba84e008edbe8e4128044587175c32a63c1da0a1",
+            "try_number__pel_u8_face": "01a77033d6764aa967bf9a78c4a42a718ae82bc557e6ad04f50ba108ba21d5d9",
+            "try_number__pel_u8_facts": "42db564e7e4545c629089766288d63c8a58004ef0bc95c20b30126f6f4f73378",
+            "try_number__pel_u8_shape": "b7fee378f8c4c0bfc85877c8f2f6d5599af3c87e5a6df98c9b141c580e3b469b",
+            "vocab_digits": "1b61c9a5243dccebbef762f0eed7999a90a1383da262ce440203adf2e90d416c"
+          }
+        },
+        "limitlib_fetch16": {
+          "bodies": {
+            "main_body": 2092618,
+            "take_be16_body": 841616
+          },
+          "bytes": 368,
+          "proofs": {
+            "main_body": "ce10d98e480c9ec9f1b3148c71b7cdd9b5463bb8bf9e4269a4da0c12424ac50f",
+            "main_code": "002194a0dbc298a9bfb9e92f91376cc3b5d2a3b56d98247369f6db173f07d082",
+            "main_face": "745e64510bc4c9bb2a4f1a7e34c30259c2a20c9a5ded62e1459eec99bab054dd",
+            "main_facts": "773827f5959d9aca1dd71ea80ab87db2c60c241c6e2764cf4ddd3df305b3a1d0",
+            "main_shape": "954f894321c1a104ffee777854762aee23e1284fa84bf9736765cc2dbe44d7c5",
+            "program": "467d0146b5fdf10a4aa2cc906abad1f3250b7861a3ecc59267edf53f277e61fc",
+            "take_be16_body": "b65a07392f3c444977003d43767293c2a3a5d6b3c75424b8068fe843dc4f0b61",
+            "take_be16_code": "b31f5b2a52a0ace1803355cedf70fa0af1ae3eb5129489871ff27f0a502b8feb",
+            "take_be16_face": "2d08f4d0b31464b169fecd9e89ffefb15d67e97c36e528c42163049e1e4ef35e",
+            "take_be16_facts": "bd1e50df7c2b7e76686720e89c6de905e0845cc7f806a1b6fd7fe1dea89d3bde",
+            "take_be16_shape": "9c398e0d09f739fd2635d8689755c93c2c4a14c4b16141a0fee7603f6c3a56d8",
+            "vocab_digits": "1b61c9a5243dccebbef762f0eed7999a90a1383da262ce440203adf2e90d416c"
+          }
+        },
+        "limitlib_fetch32": {
+          "bodies": {
+            "main_body": 2096876,
+            "take_be32_body": 975212
+          },
+          "bytes": 400,
+          "proofs": {
+            "main_body": "5f8ce98cf3c2f084e5773ec02072832ae053283f065384ed89c4b2c24da5016f",
+            "main_code": "ed8a25f33ced9d23df16092fb260627cca3963d7501eae0271af701b662ac3e9",
+            "main_face": "5076bcd0bd6491646b681da7ed77a8955ad70403b9134a4d9492608ffbfe371f",
+            "main_facts": "5047e656d7ce62e95b3a662f60517fdb4b7c0ed4929072d802ce971431b4f001",
+            "main_shape": "954f894321c1a104ffee777854762aee23e1284fa84bf9736765cc2dbe44d7c5",
+            "program": "27095111be911f4fc99cc8d6f6873abfdc3f38f5021109c8e5acd8fe1c8ee3dd",
+            "take_be32_body": "438e9e4d74cccd4149aa96c3b218c03451bcd1a2dd42a0a913fba1a78456c721",
+            "take_be32_code": "0bc9658d3e9ac297fbc3a9752e72ef6ac9467fec0d78f69b19195497d4b83459",
+            "take_be32_face": "11c2e39d443725a3ce6029156eb1b80cb2806cb4022ce3147a2349b92d238d04",
+            "take_be32_facts": "a437774485b1ca39908ac96108abfe9841e5d61d0b70d8c8839183e4f3ba797e",
+            "take_be32_shape": "8ca56b5e14bb2959a8a8748d0e2efd17bdbfe766d1dbe25bc61bc9abf7f30150",
+            "vocab_digits": "1b61c9a5243dccebbef762f0eed7999a90a1383da262ce440203adf2e90d416c"
+          }
+        }
+      },
+      "independent": "checked: 136 traces, 3622185 inferences, 117933681 bytes by check.go; 136 traces, 3622185 inferences, 117933681 bytes by check.py; unchecked: 0",
+      "linked": [
+        {
+          "platform": "macos-arm64",
+          "sha256": "e71e360687fa7b3547050afc8e1c34ae2371ebe1a1e4eb6b8519b892c597de66"
+        },
+        {
+          "platform": "macos-arm64",
+          "sha256": "175c50ed4fe8ab8bd886b8409ba336f37733c5a7e8e9288fe7c9717515f0a66b"
+        },
+        {
+          "platform": "linux-arm64",
+          "sha256": "1b8bef4e2abca2cd3935df431f4bef406545c93c32bd47829b2549f8f10feae1"
+        },
+        {
+          "platform": "linux-arm64",
+          "sha256": "876f88f602636239513bf028e639912f7d9e7666ba60b3fc1f24510b2e186e85"
+        }
+      ],
+      "policy_sha256": "3e52ac8c51ce50612a97c7dfd3d0e0294b76834d74f53cf70196ef4d71244ee8",
+      "proof_sets": {
+        "go": "25bbf79f79f904535d0468bacf85e43f804dc244e789358fc2ead206d6363358",
+        "py": "25bbf79f79f904535d0468bacf85e43f804dc244e789358fc2ead206d6363358"
+      },
+      "translations": 2062
+    }
+  },
+  "linux": [
+    "limitlib-host",
+    "limitlib-host-rust"
+  ],
+  "linux_atomics": [],
+  "linux_builds": {},
+  "linux_profiles": {},
+  "linux_receivers": [
+    {
+      "exports": 6,
+      "images": [
+        "e71e360687fa7b3547050afc8e1c34ae2371ebe1a1e4eb6b8519b892c597de66",
+        "175c50ed4fe8ab8bd886b8409ba336f37733c5a7e8e9288fe7c9717515f0a66b",
+        "1b8bef4e2abca2cd3935df431f4bef406545c93c32bd47829b2549f8f10feae1",
+        "876f88f602636239513bf028e639912f7d9e7666ba60b3fc1f24510b2e186e85"
+      ],
+      "linked": 4,
+      "name": "limitlib",
+      "phase": "limitlib",
+      "policy_sha256": "3e52ac8c51ce50612a97c7dfd3d0e0294b76834d74f53cf70196ef4d71244ee8"
+    }
+  ],
+  "linux_regions": [],
+  "linux_services": [],
+  "receiver_log": "PEL LINUX CHECKED /libraries-0 4\nPEL LINUX LIBRARIES 1\nPEL LINUX PASS 2",
+  "seconds": 127.518
+}

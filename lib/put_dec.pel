@@ -3,8 +3,11 @@ pub fn put_dec(out: &mut [u8], at: usize, v: u32) -> (r: usize)
     ensures
         r == at || shows(out, at, r, v),
         at + 10 <= out.len() ==> shows(out, at, r, v),
-        at <= r, r <= out.len(),
-        forall j in 0..out.len(): j < at || j >= r ==> out[j] == old(out)[j] free r, out[at..]
+        at <= r, r <= out.len(), r <= at + 10,
+        at + dec_width(v) <= out.len() ==> r == at + dec_width(v),
+        at + dec_width(v) > out.len() ==> r == at,
+        forall j in at..r: out[j] == 48 + tens(v, r - 1 - j) % 10,
+        forall j in 0..out.len(): j < at || j >= r ==> out[j] == old(out)[j]
 {
     let mut t = v / 10;
     let mut n: usize = 1;
@@ -27,11 +30,13 @@ pub fn put_dec(out: &mut [u8], at: usize, v: u32) -> (r: usize)
             n == 9 ==> t <= 4,
             n == 10 ==> t <= 0,
             forall j in 0..out.len(): out[j] == old(out)[j],
+            forall k in 1..n: tens(v, k) != 0,
         decreases t
     {
         t = t / 10;
         n = n + 1;
     }
+    dec_width_is(v, n);
     if at + n <= out.len() {
         t = v;
         let mut k: usize = 0;
@@ -48,6 +53,7 @@ pub fn put_dec(out: &mut [u8], at: usize, v: u32) -> (r: usize)
                 forall j in at + n - k..at + n: out[j] == 48 + tens(v, at + n - 1 - j) % 10,
                 forall j in 0..at + n - k: out[j] == old(out)[j],
                 forall j in at + n..out.len(): out[j] == old(out)[j],
+                n == dec_width(v),
             decreases n - k
         {
             out[at + n - 1 - k] = (48 + t % 10) as u8;

@@ -77,10 +77,12 @@ impl Parents {
     }
 
     pub(super) fn parents<'a>(&self, name: &str, args: &'a [Expr]) -> (Option<&'a str>, Vec<&'a str>) {
-        let Some((at, lenders)) = self.paths.get(name.strip_prefix(SUCCESS).unwrap_or(name)) else { return (None, Vec::new()) };
         let binding = |pos: &usize| match &args.get(*pos)?.kind {
             ExprKind::Var(x) => Some(x.as_str()),
             _ => None,
+        };
+        let Some((at, lenders)) = self.paths.get(name.strip_prefix(SUCCESS).unwrap_or(name)) else {
+            return (super::loan::declared(name).and_then(|p| binding(&p.index)), Vec::new());
         };
         (binding(at), lenders.iter().filter_map(binding).collect())
     }
@@ -92,11 +94,11 @@ impl View {
         let layout = |expr: &Expr| {
             let (formal, ty) = binding?;
             let ExprKind::Make(name, member, args) = &expr.kind else { return None };
-            if name != formal || !matches!(member.as_str(), "size" | "align") || !args.is_empty() {
+            if name != formal || !args.is_empty() {
                 return None;
             }
-            let bytes = super::layout::width(ty)?;
-            Some(Expr { line: expr.line, kind: ExprKind::Num(bytes.into()) })
+            let value = super::layout::integer_member(ty, member)?;
+            Some(Expr { line: expr.line, kind: ExprKind::Num(value) })
         };
         let quotient = |expr: &Expr| {
             let ExprKind::Bin("/", a, b) = &expr.kind else { return None };

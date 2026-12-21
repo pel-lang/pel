@@ -42,6 +42,27 @@ fn written_post(name: &str, n: usize, x: &str, specs: &str) -> String {
     )
 }
 
+pub fn proof_calls(face: &[Item], items: &mut [Item], known: &[Item]) -> Res<()> {
+    let declarations = known.iter().chain(face.iter().filter(|i| !matches!(i, Item::Fn(f) if !f.ghost)));
+    let module = declarations.chain(items.iter());
+    let mut lemmas = Vec::new();
+    for item in module.clone() {
+        if let Item::Fn(f) = item {
+            if f.ghost {
+                if f.trusted || f.body.is_none() {
+                    return Err(format!("line {}: {} needs a proof body", f.line, f.name));
+                }
+                lemmas.push(f.clone());
+            }
+        }
+    }
+    if lemmas.is_empty() {
+        return Ok(());
+    }
+    crate::elab::check("module", &module.cloned().collect::<Vec<_>>())?;
+    crate::lower::lemma_calls(items, &lemmas)
+}
+
 pub fn supported(face: &[Item], items: &[Item], known: &[Item]) -> bool {
     let _ = take_loops();
     let ok = leaf(face, items, known).is_ok();
@@ -964,4 +985,56 @@ pub fn accepted(s: &Stated) -> String {
         ),
     };
     format!("theorem {m}_accepted: {}\nproof\n  {proof}\nqed\n", statement(s))
+}
+
+#[cfg(test)]
+mod proof_call_tests {
+    use super::*;
+    use crate::syntax::{parse, ExprKind, StmtKind};
+
+    const FACE: &str = "pub trust fn step_value(x: usize) -> (r: usize) ensures r == x;";
+    const LEMMA: &str = "proof fn below_bound(v: nat) requires v < 8 ensures v <= 7 {}";
+
+    fn source(statement: &str) -> Res<Vec<Item>> {
+        parse(&format!("pub fn step_value(x: usize) -> (r: usize) {{ {statement} return x; }}"))
+    }
+
+    #[test]
+    fn supplied_proof_calls_preserve_the_implication_and_marker() -> Res<()> {
+        let face = parse(FACE)?;
+        let known = parse(LEMMA)?;
+        let mut items = source("below_bound(x);")?;
+        proof_calls(&face, &mut items, &known)?;
+        let Item::Fn(f) = &items[0] else { panic!() };
+        let first = &f.body.as_ref().unwrap()[0];
+        let StmtKind::Assert(assertion) = &first.kind else { panic!() };
+        assert!(matches!(&assertion.kind, ExprKind::Bin("==>", _, _)));
+        let text = code(&face, &items, &known)?;
+        assert!(text.contains("print pel_step_value_marked;"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_runtime_call_is_never_a_proof_step() -> Res<()> {
+        let face = parse(FACE)?;
+        let given = parse("pub trust fn below_bound(v: usize);")?;
+        let mut items = source("below_bound(x);")?;
+        proof_calls(&face, &mut items, &given)?;
+        assert!(code(&face, &items, &given).unwrap_err().contains("a call to below_bound"));
+        let mut both = parse(LEMMA)?;
+        both.extend(given);
+        assert!(proof_calls(&face, &mut items, &both).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_proof_arguments_are_rejected_before_substitution() -> Res<()> {
+        let face = parse(FACE)?;
+        let known = parse("proof fn trivial(unused: nat) ensures 0 == 0 {}")?;
+        for statement in ["trivial();", "trivial(missing(x));", "trivial(unknown);"] {
+            let mut items = source(statement)?;
+            assert!(proof_calls(&face, &mut items, &known).is_err(), "{statement}");
+        }
+        Ok(())
+    }
 }

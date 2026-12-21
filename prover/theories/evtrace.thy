@@ -4,15 +4,15 @@ primrec reads_only:
 
 primrec ecount:
   ecount Enil = 0 /\
-  (!k n (b:num -> num) e. ecount (Ev k n b e) = ecount e + 1);
+  (!k n (b:num -> num) e. ecount (Ev k n b e) = ecount e + (if k = 0 then 1 else 0));
 
 primrec elen:
   elen Enil = 0 /\
-  (!k n (b:num -> num) e. elen (Ev k n b e) = elen e + n);
+  (!k n (b:num -> num) e. elen (Ev k n b e) = elen e + (if k = 0 then n else 0));
 
 primrec gat:
   (!i. gat Enil i = 0) /\
-  (!k n (b:num -> num) e i. gat (Ev k n b e) i = (if i < elen e then gat e i else b (DIFF i (elen e))));
+  (!k n (b:num -> num) e i. gat (Ev k n b e) i = (if k = 0 then (if i < elen e then gat e i else b (DIFF i (elen e))) else gat e i));
 
 define gread (e:elog) = sq_of (elen e) (gat e);
 
@@ -38,6 +38,12 @@ proof
   { unfold [gread_def, sq_len_of]; simp [elen_def] }
   { intro; have d "DIFF i 0 = i" { note e diff_cancel "0" "i"; simp_at e []; assumption }; unfold [gread_def]; simp [sq_at_of_if, elen_def, gat_def, h1, d] }
 qed
+
+theorem ecount_one: !n (b:num -> num). ecount (Ev 0 n b Enil) = 1
+proof intro; simp [ecount_def] qed
+
+theorem elen_one: !n (b:num -> num). elen (Ev 0 n b Enil) = n
+proof intro; simp [elen_def] qed
 
 theorem gread_nil: sq_len (gread Enil) = 0
 proof unfold [gread_def, sq_len_of]; simp [elen_def] qed
@@ -70,6 +76,44 @@ proof
     { exists "k + 1"; rewrite [se]; apply tstep >> { assumption | { have a "ends (tlog R W) G k (\s1 e1. s1 = t /\ e1 = elog_of e) (dstep s R W) (elog_of e)" { assumption }; unfold_at a [se, dstep_def]; assumption } } } }
 qed
 
+theorem sysrun_keeps: !c r h R W z cy p nf vf t s1 t1. sysrun c r h R W z cy p nf vf t s1 t1 ==>
+  (!q. ~W q ==> memory s1 q = h q) /\ (fine r h ==> fines s1)
+proof
+  intro; unfold_at h1 [sysrun_def]; cases h1
+  { have e1 "s1 = Mach (UPDATE r 0 v) z cy (p + 4) m1 nf vf" { assumption }
+    have kp "(!q. ~W q ==> (m1:num -> num) q = h q) /\ ((!q. (h:num -> num) q < 256) ==> (!q. (m1:num -> num) q < 256)) /\ ((!y. (r:num -> num) y < WORD) ==> v < WORD)" { apply sysop_keeps "c" "r" "h" "R" "W" "v" "d" "n" "b" "m1"; assumption }
+    cases kp
+    have fr "!q. ~W q ==> (m1:num -> num) q = h q" { assumption }
+    have by "(!q. (h:num -> num) q < 256) ==> (!q. (m1:num -> num) q < 256)" { assumption }
+    have vq "(!y. (r:num -> num) y < WORD) ==> v < WORD" { assumption }
+    rewrite [e1, memory_def, fines_def]; split
+    { assumption }
+    { intro; have fn "fine r h" { assumption }; unfold_at fn [fine_def]
+      have wd "!y. (r:num -> num) y < WORD" { assumption }
+      have vl "v < WORD" { apply vq; assumption }
+      unfold [fine_def]; split
+      { apply upd_small >> assumption }
+      { apply by; assumption } } }
+  { have e1 "s1 = Mach (UPDATE r 0 v) z cy (p + 4) h nf vf" { assumption }
+    have vl "v < WORD" { assumption }
+    rewrite [e1, memory_def, fines_def]; split
+    { intro; simp [] }
+    { intro; have fn "fine r h" { assumption }; unfold_at fn [fine_def]
+      have wd "!y. (r:num -> num) y < WORD" { assumption }
+      unfold [fine_def]; split
+      { apply upd_small >> assumption }
+      { assumption } } }
+  { have e1 "s1 = Mach (UPDATE r 0 v) z cy (p + 4) h nf vf" { assumption }
+    have vl "v < WORD" { assumption }
+    rewrite [e1, memory_def, fines_def]; split
+    { intro; simp [] }
+    { intro; have fn "fine r h" { assumption }; unfold_at fn [fine_def]
+      have wd "!y. (r:num -> num) y < WORD" { assumption }
+      unfold [fine_def]; split
+      { apply upd_small >> assumption }
+      { assumption } } }
+qed
+
 theorem tlog_keeps: !R W s e s1 e1. tlog R W s e s1 e1 ==> (!q. ~W q ==> memory s1 q = memory s q) /\ (fines s ==> fines s1)
 proof
   intro; have tl "tlog R W s e s1 e1" { assumption }; unfold_at tl [tlog_def]
@@ -77,7 +121,7 @@ proof
   use mach_cases "s"
   have se "s = Mach x0 x1 x2 x3 x4 x5 x6" { assumption }
   unfold_at tn [se, tnext_def]
-  have way "(~svc x4 x3 /\ s1 = go (fetch x4 x3) R W x0 x1 x2 x3 x4 x5 x6 /\ t1 = t) \/ (svc x4 x3 /\ x0 8 = 63 /\ x0 0 = 0 /\ (?n b. n <= x0 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (x0 1 + i)) /\ s1 = Mach (UPDATE x0 0 n) x1 x2 (x3 + 4) (\q. if x0 1 <= q /\ q < x0 1 + n then b (DIFF q (x0 1)) else x4 q) x5 x6 /\ t1 = Got n b t)) \/ (svc x4 x3 /\ x0 8 = 64 /\ x0 0 = 1 /\ (?n. n <= x0 2 /\ (!i. i < n ==> R (x0 1 + i)) /\ s1 = Mach (UPDATE x0 0 n) x1 x2 (x3 + 4) x4 x5 x6 /\ t1 = Put n (\i. x4 (x0 1 + i)) t)) \/ (svc x4 x3 /\ (x0 8 = 63 \/ x0 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE x0 0 v) x1 x2 (x3 + 4) x4 x5 x6 /\ t1 = t)) \/ (svc x4 x3 /\ x0 8 = 93 /\ ~closed t /\ s1 = Mach x0 x1 x2 x3 x4 x5 x6 /\ t1 = Exit (x0 0) t)" { assumption }
+  have way "(~svc x4 x3 /\ s1 = go (fetch x4 x3) R W x0 x1 x2 x3 x4 x5 x6 /\ t1 = t) \/ (svc x4 x3 /\ x0 8 = 63 /\ x0 0 = 0 /\ (?n b. n <= x0 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (x0 1 + i)) /\ s1 = Mach (UPDATE x0 0 n) x1 x2 (x3 + 4) (\q. if x0 1 <= q /\ q < x0 1 + n then b (DIFF q (x0 1)) else x4 q) x5 x6 /\ t1 = Got n b t)) \/ (svc x4 x3 /\ x0 8 = 64 /\ x0 0 = 1 /\ (?n. n <= x0 2 /\ (!i. i < n ==> R (x0 1 + i)) /\ s1 = Mach (UPDATE x0 0 n) x1 x2 (x3 + 4) x4 x5 x6 /\ t1 = Put n (\i. x4 (x0 1 + i)) t)) \/ (svc x4 x3 /\ (x0 8 = 63 \/ x0 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE x0 0 v) x1 x2 (x3 + 4) x4 x5 x6 /\ t1 = t)) \/ (svc x4 x3 /\ x0 8 = 93 /\ ~closed t /\ s1 = Mach x0 x1 x2 x3 x4 x5 x6 /\ t1 = Exit (x0 0) t) \/ (svc x4 x3 /\ sysrun (x0 8) x0 x4 R W x1 x2 x3 x5 x6 t s1 t1)" { assumption }
   rewrite [se, memory_def, fines_def]
   cases way
   { have e1 "s1 = go (fetch x4 x3) R W x0 x1 x2 x3 x4 x5 x6" { assumption }
@@ -111,6 +155,7 @@ proof
     intro; have fn "fine x0 x4" { assumption }; unfold_at fn [fine_def]; unfold [fine_def]; split { apply upd_small >> assumption } { assumption } }
   { have e1 "s1 = Mach x0 x1 x2 x3 x4 x5 x6" { assumption }
     simp [e1, memory_def, fines_def] }
+  { apply sysrun_keeps "x0 8" "x0" "x4" "R" "W" "x1" "x2" "x3" "x5" "x6" "t" "s1" "t1"; assumption }
 qed
 
 theorem ends_keep: !N G (P:'s -> 't -> bool) (I:'s -> bool) k s t. ends N G k P s t ==> (!s t s1 t1. N s t s1 t1 ==> I s ==> I s1) ==> I s ==> ends N G k (\u e. P u e /\ I u) s t
@@ -133,13 +178,18 @@ proof
   have se "s = Mach x0 x1 x2 x3 x4 x5 x6" { assumption }
   have tn "tnext s R W t s1 t1" { assumption }
   unfold_at tn [se, tnext_def]
-  have dj "(~svc x4 x3 /\ s1 = go (fetch x4 x3) R W x0 x1 x2 x3 x4 x5 x6 /\ t1 = t) \/ (svc x4 x3 /\ x0 8 = 63 /\ x0 0 = 0 /\ (?n b. n <= x0 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (x0 1 + i)) /\ s1 = Mach (UPDATE x0 0 n) x1 x2 (x3 + 4) (\q. if x0 1 <= q /\ q < x0 1 + n then b (DIFF q (x0 1)) else x4 q) x5 x6 /\ t1 = Got n b t)) \/ (svc x4 x3 /\ x0 8 = 64 /\ x0 0 = 1 /\ (?n. n <= x0 2 /\ (!i. i < n ==> R (x0 1 + i)) /\ s1 = Mach (UPDATE x0 0 n) x1 x2 (x3 + 4) x4 x5 x6 /\ t1 = Put n (\i. x4 (x0 1 + i)) t)) \/ (svc x4 x3 /\ (x0 8 = 63 \/ x0 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE x0 0 v) x1 x2 (x3 + 4) x4 x5 x6 /\ t1 = t)) \/ (svc x4 x3 /\ x0 8 = 93 /\ ~closed t /\ s1 = Mach x0 x1 x2 x3 x4 x5 x6 /\ t1 = Exit (x0 0) t)" { assumption }
+  have dj "(~svc x4 x3 /\ s1 = go (fetch x4 x3) R W x0 x1 x2 x3 x4 x5 x6 /\ t1 = t) \/ (svc x4 x3 /\ x0 8 = 63 /\ x0 0 = 0 /\ (?n b. n <= x0 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (x0 1 + i)) /\ s1 = Mach (UPDATE x0 0 n) x1 x2 (x3 + 4) (\q. if x0 1 <= q /\ q < x0 1 + n then b (DIFF q (x0 1)) else x4 q) x5 x6 /\ t1 = Got n b t)) \/ (svc x4 x3 /\ x0 8 = 64 /\ x0 0 = 1 /\ (?n. n <= x0 2 /\ (!i. i < n ==> R (x0 1 + i)) /\ s1 = Mach (UPDATE x0 0 n) x1 x2 (x3 + 4) x4 x5 x6 /\ t1 = Put n (\i. x4 (x0 1 + i)) t)) \/ (svc x4 x3 /\ (x0 8 = 63 \/ x0 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE x0 0 v) x1 x2 (x3 + 4) x4 x5 x6 /\ t1 = t)) \/ (svc x4 x3 /\ x0 8 = 93 /\ ~closed t /\ s1 = Mach x0 x1 x2 x3 x4 x5 x6 /\ t1 = Exit (x0 0) t) \/ (svc x4 x3 /\ sysrun (x0 8) x0 x4 R W x1 x2 x3 x5 x6 t s1 t1)" { assumption }
   cases dj
   { left; have e "t1 = t" { assumption }; rewrite [e] }
   { right; have e "t1 = Got n b t" { assumption }; exists "0" "n" "b"; rewrite [e, elog_of_def] }
   { right; have e "t1 = Put n (\i. x4 (x0 1 + i)) t" { assumption }; exists "1" "n" "\i. x4 (x0 1 + i)"; rewrite [e, elog_of_def] }
   { left; have e "t1 = t" { assumption }; rewrite [e] }
   { right; have e "t1 = Exit (x0 0) t" { assumption }; exists "2" "x0 0" "\i:num. 0"; rewrite [e, elog_of_def] }
+  { have so "sysrun (x0 8) x0 x4 R W x1 x2 x3 x5 x6 t s1 t1" { assumption }
+    have lg "t1 = t \/ (?d n b. t1 = Sys d n b t)" { apply sysrun_log "x0 8" "x0" "x4" "R" "W" "x1" "x2" "x3" "x5" "x6" "t" "s1" "t1"; assumption }
+    cases lg
+    { left; have e "t1 = t" { assumption }; rewrite [e] }
+    { right; have e "t1 = Sys d n b t" { assumption }; exists "d + 3" "n" "b"; rewrite [e, elog_of_def] } }
 qed
 
 theorem tlog_grow: !R W s x s1 x1. tlog R W s x s1 x1 ==> x1 = x \/ ?k m (c:num -> num). x1 = Ev k m c x
@@ -153,6 +203,13 @@ qed
 theorem ecount_len: !a t. ecount (eapp a t) = ecount a + ecount t
 proof apply elog_induct { intro; rewrite [eapp_def, ecount_def]; arith } { intro; rewrite [eapp_def, ecount_def, h1]; arith } qed
 
+primrec esize:
+  esize Enil = 0 /\
+  (!k n (b:num -> num) e. esize (Ev k n b e) = esize e + 1);
+
+theorem esize_len: !a t. esize (eapp a t) = esize a + esize t
+proof apply elog_induct { intro; rewrite [eapp_def, esize_def]; arith } { intro; rewrite [eapp_def, esize_def, h1]; arith } qed
+
 theorem eapp_cancel: !a b t. eapp a t = eapp b t ==> a = b
 proof
   apply elog_induct
@@ -160,13 +217,13 @@ proof
     { intro; simp [] }
     { intro
       have e "eapp Enil t = eapp (Ev x0 x1 x2 x3) t" { assumption }
-      have c "ecount (eapp Enil t) = ecount (eapp (Ev x0 x1 x2 x3) t)" { rewrite [e] }
-      unfold_at c [ecount_len, ecount_def]; arith } }
+      have c "esize (eapp Enil t) = esize (eapp (Ev x0 x1 x2 x3) t)" { rewrite [e] }
+      unfold_at c [esize_len, esize_def]; arith } }
   { intro1; intro1; intro1; intro1; intro1; apply elog_induct
     { intro
       have e "eapp (Ev x0 x1 x2 x3) t = eapp Enil t" { assumption }
-      have c "ecount (eapp (Ev x0 x1 x2 x3) t) = ecount (eapp Enil t)" { rewrite [e] }
-      unfold_at c [ecount_len, ecount_def]; arith }
+      have c "esize (eapp (Ev x0 x1 x2 x3) t) = esize (eapp Enil t)" { rewrite [e] }
+      unfold_at c [esize_len, esize_def]; arith }
     { intro
       have e "eapp (Ev x0 x1 x2 x3) t = eapp (Ev x0' x1' x2' x3') t" { assumption }
       simp_at e [eapp_def]
@@ -352,7 +409,8 @@ primrec puts:
   (!t1 j (y:num -> num). puts Quiet t1 j y <=> t1 = Quiet /\ j = 0) /\
   (!k (x:num -> num) t t1 j (y:num -> num). puts (Got k x t) t1 j y <=> t1 = Got k x t /\ j = 0) /\
   (!k (x:num -> num) t t1 j (y:num -> num). puts (Put k x t) t1 j y <=> (t1 = Put k x t /\ j = 0) \/ (?m. j = m + k /\ (!i. i < k ==> y (m + i) = x i) /\ puts t t1 m y)) /\
-  (!c t t1 j (y:num -> num). puts (Exit c t) t1 j y <=> t1 = Exit c t /\ j = 0);
+  (!c t t1 j (y:num -> num). puts (Exit c t) t1 j y <=> t1 = Exit c t /\ j = 0) /\
+  (!k m (x:num -> num) t t1 j (y:num -> num). puts (Sys k m x t) t1 j y <=> t1 = Sys k m x t /\ j = 0);
 
 theorem puts_refl: !t (y:num -> num). puts t t 0 y
 proof
@@ -693,7 +751,7 @@ proof
   obtain "?x. x = 0 /\ ~closed t /\ ~ended t" { exists "0"; split { simp } { apply heard_open "t" "k 20" "\i. (h:num -> num) (B + i)"; assumption } }
   have tn "tnext (Mach k z c pc h nf vf) R W t s1 t1" { assumption }
   unfold_at tn [tnext_def]
-  have way "(~svc h pc /\ s1 = go (fetch h pc) R W k z c pc h nf vf /\ t1 = t) \/ (svc h pc /\ k 8 = 63 /\ k 0 = 0 /\ (?n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) (\q. if k 1 <= q /\ q < k 1 + n then b (DIFF q (k 1)) else h q) nf vf /\ t1 = Got n b t)) \/ (svc h pc /\ k 8 = 64 /\ k 0 = 1 /\ (?n. n <= k 2 /\ (!i. i < n ==> R (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) h nf vf /\ t1 = Put n (\i. h (k 1 + i)) t)) \/ (svc h pc /\ (k 8 = 63 \/ k 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (pc + 4) h nf vf /\ t1 = t)) \/ (svc h pc /\ k 8 = 93 /\ ~closed t /\ s1 = Mach k z c pc h nf vf /\ t1 = Exit (k 0) t)" { assumption }
+  have way "(~svc h pc /\ s1 = go (fetch h pc) R W k z c pc h nf vf /\ t1 = t) \/ (svc h pc /\ k 8 = 63 /\ k 0 = 0 /\ (?n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) (\q. if k 1 <= q /\ q < k 1 + n then b (DIFF q (k 1)) else h q) nf vf /\ t1 = Got n b t)) \/ (svc h pc /\ k 8 = 64 /\ k 0 = 1 /\ (?n. n <= k 2 /\ (!i. i < n ==> R (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) h nf vf /\ t1 = Put n (\i. h (k 1 + i)) t)) \/ (svc h pc /\ (k 8 = 63 \/ k 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (pc + 4) h nf vf /\ t1 = t)) \/ (svc h pc /\ k 8 = 93 /\ ~closed t /\ s1 = Mach k z c pc h nf vf /\ t1 = Exit (k 0) t) \/ (svc h pc /\ sysrun (k 8) k h R W z c pc nf vf t s1 t1)" { assumption }
   cases way
   { absurd }
   { have s1e "s1 = Mach (UPDATE k 0 n) z c (pc + 4) (\q. if k 1 <= q /\ q < k 1 + n then (b:num -> num) (DIFF q (k 1)) else h q) nf vf" { assumption }
@@ -706,6 +764,7 @@ proof
     rewrite [s1e, t1e, p4]
     unfold [evi_def]; left; apply ev_fail36 "R" "W" "p" "e" "off" "B" "sp" "A0" "E0" "h0" "UPDATE k 0 v" "z" "c" "h" "t" "nf" "vf" >> { { apply eo_heard "A0" "E0" "t" "k 20" "\i. (h:num -> num) (B + i)"; assumption } | { assumption | arith | { apply upd_small { arith } { assumption } } | { simp [update_at, update_same] } | { simp [update_at, update_same]; assumption } | { simp [update_at, update_same]; arith } } } }
   { have x "k 8 = 93" { assumption }; have ne "~(k 8 = 93)" { intro; arith }; absurd }
+  { have so "sysrun (k 8) k h R W z c pc nf vf t s1 t1" { assumption }; have no "~(k 8 = 93) /\ ~(k 8 = 63 /\ k 0 = 0) /\ ~(k 8 = 64 /\ k 0 = 1)" { apply sysrun_other "k 8" "k" "h" "R" "W" "z" "c" "pc" "nf" "vf" "t" "s1" "t1"; assumption }; cases no; { absurd | { have a "k 8 = 63 /\ k 0 = 0" { split >> { assumption | arith } }; absurd } | { have a "k 8 = 64 /\ k 0 = 1" { split >> { assumption | arith } }; absurd } } }
 qed
 
 theorem ev_wstep: !R W p e off B sp A0 E0 h0 k z c pc h t s1 t1 nf vf.
@@ -721,7 +780,7 @@ proof
   have p4 "pc + 4 = p + 144" { arith }
   have tn "tnext (Mach k z c pc h nf vf) R W t s1 t1" { assumption }
   unfold_at tn [tnext_def]
-  have way "(~svc h pc /\ s1 = go (fetch h pc) R W k z c pc h nf vf /\ t1 = t) \/ (svc h pc /\ k 8 = 63 /\ k 0 = 0 /\ (?n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) (\q. if k 1 <= q /\ q < k 1 + n then b (DIFF q (k 1)) else h q) nf vf /\ t1 = Got n b t)) \/ (svc h pc /\ k 8 = 64 /\ k 0 = 1 /\ (?n. n <= k 2 /\ (!i. i < n ==> R (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) h nf vf /\ t1 = Put n (\i. h (k 1 + i)) t)) \/ (svc h pc /\ (k 8 = 63 \/ k 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (pc + 4) h nf vf /\ t1 = t)) \/ (svc h pc /\ k 8 = 93 /\ ~closed t /\ s1 = Mach k z c pc h nf vf /\ t1 = Exit (k 0) t)" { assumption }
+  have way "(~svc h pc /\ s1 = go (fetch h pc) R W k z c pc h nf vf /\ t1 = t) \/ (svc h pc /\ k 8 = 63 /\ k 0 = 0 /\ (?n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) (\q. if k 1 <= q /\ q < k 1 + n then b (DIFF q (k 1)) else h q) nf vf /\ t1 = Got n b t)) \/ (svc h pc /\ k 8 = 64 /\ k 0 = 1 /\ (?n. n <= k 2 /\ (!i. i < n ==> R (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) h nf vf /\ t1 = Put n (\i. h (k 1 + i)) t)) \/ (svc h pc /\ (k 8 = 63 \/ k 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (pc + 4) h nf vf /\ t1 = t)) \/ (svc h pc /\ k 8 = 93 /\ ~closed t /\ s1 = Mach k z c pc h nf vf /\ t1 = Exit (k 0) t) \/ (svc h pc /\ sysrun (k 8) k h R W z c pc nf vf t s1 t1)" { assumption }
   cases way
   { absurd }
   { have x "k 8 = 63" { assumption }; have ne "~(k 8 = 63)" { intro; arith }; absurd }
@@ -740,6 +799,7 @@ proof
     rewrite [s1e, t1e, p4]
     apply ev_fail144 "R" "W" "p" "e" "off" "B" "sp" "A0" "E0" "h0" "UPDATE k 0 v" "z" "c" "h" "t" "nf" "vf" >> { { apply eo_put "A0" "E0" "t" "n0" "b0" "t0" "t1'" "k 23" "\i. (h:num -> num) (B + 1048576 + i)" "k 22" >> { assumption | arith } } | { assumption | arith | { apply upd_small { arith } { assumption } } | { simp [update_at, update_same] } | { simp [update_at, update_same]; assumption } | { simp [update_at, update_same]; arith } } } }
   { have x "k 8 = 93" { assumption }; have ne "~(k 8 = 93)" { intro; arith }; absurd }
+  { have so "sysrun (k 8) k h R W z c pc nf vf t s1 t1" { assumption }; have no "~(k 8 = 93) /\ ~(k 8 = 63 /\ k 0 = 0) /\ ~(k 8 = 64 /\ k 0 = 1)" { apply sysrun_other "k 8" "k" "h" "R" "W" "z" "c" "pc" "nf" "vf" "t" "s1" "t1"; assumption }; cases no; { absurd | { have a "k 8 = 63 /\ k 0 = 0" { split >> { assumption | arith } }; absurd } | { have a "k 8 = 64 /\ k 0 = 1" { split >> { assumption | arith } }; absurd } } }
 qed
 
 theorem ev_xstep: !R W p e off B sp A0 E0 h0 k z c pc h t s1 t1 nf vf.
@@ -754,7 +814,7 @@ proof
   have td "~closed t ==> ev_told A0 E0 (Exit (k 0) t)" { assumption }
   have tn "tnext (Mach k z c pc h nf vf) R W t s1 t1" { assumption }
   unfold_at tn [tnext_def]
-  have way "(~svc h pc /\ s1 = go (fetch h pc) R W k z c pc h nf vf /\ t1 = t) \/ (svc h pc /\ k 8 = 63 /\ k 0 = 0 /\ (?n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) (\q. if k 1 <= q /\ q < k 1 + n then b (DIFF q (k 1)) else h q) nf vf /\ t1 = Got n b t)) \/ (svc h pc /\ k 8 = 64 /\ k 0 = 1 /\ (?n. n <= k 2 /\ (!i. i < n ==> R (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) h nf vf /\ t1 = Put n (\i. h (k 1 + i)) t)) \/ (svc h pc /\ (k 8 = 63 \/ k 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (pc + 4) h nf vf /\ t1 = t)) \/ (svc h pc /\ k 8 = 93 /\ ~closed t /\ s1 = Mach k z c pc h nf vf /\ t1 = Exit (k 0) t)" { assumption }
+  have way "(~svc h pc /\ s1 = go (fetch h pc) R W k z c pc h nf vf /\ t1 = t) \/ (svc h pc /\ k 8 = 63 /\ k 0 = 0 /\ (?n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) (\q. if k 1 <= q /\ q < k 1 + n then b (DIFF q (k 1)) else h q) nf vf /\ t1 = Got n b t)) \/ (svc h pc /\ k 8 = 64 /\ k 0 = 1 /\ (?n. n <= k 2 /\ (!i. i < n ==> R (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (pc + 4) h nf vf /\ t1 = Put n (\i. h (k 1 + i)) t)) \/ (svc h pc /\ (k 8 = 63 \/ k 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (pc + 4) h nf vf /\ t1 = t)) \/ (svc h pc /\ k 8 = 93 /\ ~closed t /\ s1 = Mach k z c pc h nf vf /\ t1 = Exit (k 0) t) \/ (svc h pc /\ sysrun (k 8) k h R W z c pc nf vf t s1 t1)" { assumption }
   cases way
   { absurd }
   { have x "k 8 = 63" { assumption }; have ne "~(k 8 = 63)" { intro; arith }; absurd }
@@ -766,6 +826,7 @@ proof
     rewrite [s1e, t1e]
     apply ev_wait "R" "W" "p" "B" "sp" "A0" "E0" "h0" "Mach k z c pc h nf vf" "k" "z" "c" "pc" "h" "Exit (k 0) t" "nf" "vf" >> { assumption | { apply runs_rule1 } |
       { right; right; unfold [ev_exit_def]; conjs { assumption } { assumption } { apply td; assumption } { intro; have cl "closed (Exit (k 0) t)" { simp [closed_def] }; absurd } } } }
+  { have so "sysrun (k 8) k h R W z c pc nf vf t s1 t1" { assumption }; have no "~(k 8 = 93) /\ ~(k 8 = 63 /\ k 0 = 0) /\ ~(k 8 = 64 /\ k 0 = 1)" { apply sysrun_other "k 8" "k" "h" "R" "W" "z" "c" "pc" "nf" "vf" "t" "s1" "t1"; assumption }; cases no; { absurd | { have a "k 8 = 63 /\ k 0 = 0" { split >> { assumption | arith } }; absurd } | { have a "k 8 = 64 /\ k 0 = 1" { split >> { assumption | arith } }; absurd } } }
 qed
 
 theorem ev_stop2: !R W p e off B sp A0 E0 h0. ev_env R W p e off B sp A0 E0 h0 ==>
@@ -939,7 +1000,7 @@ proof
     obtain "?u1. t1 = elog_of u1 /\ tnext (Mach k z c p h nf vf) R W t s1 u1" { apply tlog_back; assumption }
     have te "t1 = elog_of u1" { assumption }
     have tx "tnext (Mach k z c p h nf vf) R W t s1 u1" { assumption }
-    have dj "(~svc h p /\ s1 = go (fetch h p) R W k z c p h nf vf /\ u1 = t) \/ (svc h p /\ k 8 = 63 /\ k 0 = 0 /\ (?n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (p + 4) (\x. if k 1 <= x /\ x < k 1 + n then b (DIFF x (k 1)) else h x) nf vf /\ u1 = Got n b t)) \/ (svc h p /\ k 8 = 64 /\ k 0 = 1 /\ (?n. n <= k 2 /\ (!i. i < n ==> R (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (p + 4) h nf vf /\ u1 = Put n (\i. h (k 1 + i)) t)) \/ (svc h p /\ (k 8 = 63 \/ k 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (p + 4) h nf vf /\ u1 = t)) \/ (svc h p /\ k 8 = 93 /\ ~closed t /\ s1 = Mach k z c p h nf vf /\ u1 = Exit (k 0) t)" { unfold_at tx [tnext_def]; assumption }
+    have dj "(~svc h p /\ s1 = go (fetch h p) R W k z c p h nf vf /\ u1 = t) \/ (svc h p /\ k 8 = 63 /\ k 0 = 0 /\ (?n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (p + 4) (\x. if k 1 <= x /\ x < k 1 + n then b (DIFF x (k 1)) else h x) nf vf /\ u1 = Got n b t)) \/ (svc h p /\ k 8 = 64 /\ k 0 = 1 /\ (?n. n <= k 2 /\ (!i. i < n ==> R (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (p + 4) h nf vf /\ u1 = Put n (\i. h (k 1 + i)) t)) \/ (svc h p /\ (k 8 = 63 \/ k 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (p + 4) h nf vf /\ u1 = t)) \/ (svc h p /\ k 8 = 93 /\ ~closed t /\ s1 = Mach k z c p h nf vf /\ u1 = Exit (k 0) t) \/ (svc h p /\ sysrun (k 8) k h R W z c p nf vf t s1 u1)" { unfold_at tx [tnext_def]; assumption }
     cases dj
     { have no "~svc h p" { assumption }; absurd }
     { have se "s1 = Mach (UPDATE k 0 n) z c (p + 4) (\x. if k 1 <= x /\ x < k 1 + n then b (DIFF x (k 1)) else h x) nf vf" { assumption }
@@ -949,7 +1010,8 @@ proof
     { have se "s1 = Mach (UPDATE k 0 v) z c (p + 4) h nf vf" { assumption }
       have ue "u1 = t" { assumption }
       rewrite [se, te, ue]; apply er >> assumption }
-    { have no "k 8 = 93" { assumption }; unfold_at no [k8]; arith } }
+    { have no "k 8 = 93" { assumption }; unfold_at no [k8]; arith }
+    { have so "sysrun (k 8) k h R W z c p nf vf t s1 u1" { assumption }; have no "~(k 8 = 93) /\ ~(k 8 = 63 /\ k 0 = 0) /\ ~(k 8 = 64 /\ k 0 = 1)" { apply sysrun_other "k 8" "k" "h" "R" "W" "z" "c" "p" "nf" "vf" "t" "s1" "u1"; assumption }; cases no; { absurd | { have a "k 8 = 63 /\ k 0 = 0" { split >> { assumption | arith } }; absurd } | { have a "k 8 = 64 /\ k 0 = 1" { split >> { assumption | arith } }; absurd } } } }
 qed
 
 theorem seg_go: !R W lo hi h0 s G (P:mach -> elog -> bool) t.
@@ -1880,6 +1942,9 @@ proof intro; have a "liftq Z U V r h t (Q:num -> (num -> num) -> elog -> bool)" 
 theorem rd_ok_back_any: !K N t0 e. (?k m (c:num -> num). rd_ok K N t0 (Ev k m c (eapp e t0))) ==> rd_ok K N t0 (eapp e t0)
 proof intro; apply rd_ok_back "K" "N" "t0" "e" "k" "m" "c"; assumption qed
 
+theorem eapp_nil_left: !a. eapp Enil a = a
+proof intro; unfold [eapp_def] qed
+
 theorem nil_step: !a b. eapp Enil a = b ==> a = b
 proof intro; have x "eapp Enil a = b" { assumption }; unfold_at x [eapp_def]; assumption qed
 
@@ -2025,22 +2090,30 @@ proof
   { intro_as "k" "n" "c" "d"; intro
     have ih "!b i. i < elen d ==> gat (eapp d b) (elen b + i) = gat d i" { assumption }
     have la "elen (eapp d b) = elen d + elen b" { apply elen_app }
-    cases "i < elen d"
-    { have il "i < elen d" { assumption }
+    cases "k = 0"
+    { have kz "k = 0" { assumption }
+      cases "i < elen d"
+      { have il "i < elen d" { assumption }
+        have g "gat (eapp d b) (elen b + i) = gat d i" { apply ih; assumption }
+        have l1 "elen b + i < elen (eapp d b)" { arith }
+        have l3 "elen b + i < elen d + elen b" { arith }
+        simp [eapp_def, gat_def, kz, l1, il, g, la, l3] }
+      { have il "~(i < elen d)" { assumption }
+        have l1 "~(elen b + i < elen (eapp d b))" { intro; arith }
+        have e2 "i = elen d + DIFF i (elen d)" { apply diff_spec; arith }
+        have e1 "elen b + i = elen (eapp d b) + DIFF i (elen d)" { rewrite [la]; arith }
+        have d0 "DIFF (elen b + i) (elen d + elen b) = DIFF i (elen d)" { have e3 "elen b + i = elen d + elen b + DIFF i (elen d)" { arith }; rewrite [e3]; apply diff_cancel }
+        have l3 "~(elen b + i < elen d + elen b)" { intro; arith }
+        have l4 "~(elen d + elen b + DIFF i (elen d) < elen d + elen b)" { intro; arith }
+        have d5 "DIFF (elen d + elen b + DIFF i (elen d)) (elen d + elen b) = DIFF i (elen d)" { apply diff_cancel }
+        simp [eapp_def, gat_def, kz, l3, il, d0]
+        simp [l4, d5] } }
+    { have kn "~(k = 0)" { assumption }
+      have hi "i < elen (Ev k n c d)" { assumption }
+      simp_at hi [elen_def, kn]
+      have il "i < elen d" { arith }
       have g "gat (eapp d b) (elen b + i) = gat d i" { apply ih; assumption }
-      have l1 "elen b + i < elen (eapp d b)" { arith }
-      have l3 "elen b + i < elen d + elen b" { arith }
-      simp [eapp_def, gat_def, l1, il, g, la, l3] }
-    { have il "~(i < elen d)" { assumption }
-      have l1 "~(elen b + i < elen (eapp d b))" { intro; arith }
-      have e2 "i = elen d + DIFF i (elen d)" { apply diff_spec; arith }
-      have e1 "elen b + i = elen (eapp d b) + DIFF i (elen d)" { rewrite [la]; arith }
-      have d0 "DIFF (elen b + i) (elen d + elen b) = DIFF i (elen d)" { have e3 "elen b + i = elen d + elen b + DIFF i (elen d)" { arith }; rewrite [e3]; apply diff_cancel }
-      have l3 "~(elen b + i < elen d + elen b)" { intro; arith }
-      have l4 "~(elen d + elen b + DIFF i (elen d) < elen d + elen b)" { intro; arith }
-      have d5 "DIFF (elen d + elen b + DIFF i (elen d)) (elen d + elen b) = DIFF i (elen d)" { apply diff_cancel }
-      simp [eapp_def, gat_def, l3, il, d0]
-      simp [l4, d5] } }
+      simp [eapp_def, gat_def, kn, g] } }
 qed
 
 theorem gread_pre: !a b i. i < elen b ==> sq_at (gread (eapp a b)) i = sq_at (gread b) i
@@ -2087,6 +2160,12 @@ proof
       unfold [gread_def]; simp [sq_at_of_if, la, n1, n2] } }
 qed
 
+theorem gread_app: !a b. gread (eapp a b) = sq_cat (gread b) (gread a)
+proof
+  intro
+  apply sq_ext >> { { simp [sq_len_cat, gread_len, elen_app]; arith } | { intro; intro; simp [gread_split, sq_at_cat, gread_len] } }
+qed
+
 define contract_observed P K N (E:'a -> num -> seq -> num -> bool) (t:elog) (Q:num -> 'a -> elog -> bool) =
   P /\ (!e w v. reads_only e /\ ecount e <= K /\ elen e <= N /\ E w v (gread e) (ecount e) ==> Q v w (eapp e t));
 
@@ -2097,3 +2176,2652 @@ proof
   unfold [contract_observed_def]; split { assumption }
   intro; apply h1; conjs >> { assumption | { apply h4; conjs >> assumption } }
 qed
+
+primrec io_only:
+  (io_only Enil <=> T) /\
+  (!k n (b:num -> num) e. io_only (Ev k n b e) <=> (k = 0 \/ k = 1) /\ io_only e);
+
+primrec wcount:
+  wcount Enil = 0 /\
+  (!k n (b:num -> num) e. wcount (Ev k n b e) = wcount e + (if k = 1 then 1 else 0));
+
+primrec wlen:
+  wlen Enil = 0 /\
+  (!k n (b:num -> num) e. wlen (Ev k n b e) = wlen e + (if k = 1 then n else 0));
+
+primrec wat:
+  (!i. wat Enil i = 0) /\
+  (!k n (b:num -> num) e i. wat (Ev k n b e) i = (if k = 1 then (if i < wlen e then wat e i else b (DIFF i (wlen e))) else wat e i));
+
+define gwrote (e:elog) = sq_of (wlen e) (wat e);
+
+define io_ok K N (t:elog) (t1:elog) = ?e. t1 = eapp e t /\ io_only e /\ ecount e <= K /\ elen e <= N;
+
+theorem wcount_app: !a b. wcount (eapp a b) = wcount a + wcount b
+proof apply elog_induct { intro; rewrite [eapp_def, wcount_def]; arith } { intro; rewrite [eapp_def, wcount_def, h1]; arith } qed
+
+theorem io_app_eq: !a b. io_only (eapp a b) <=> io_only a /\ io_only b
+proof apply elog_induct { intro; simp [eapp_def, io_only_def] } { intro; simp [eapp_def, io_only_def, h1]; auto } qed
+
+theorem io_app: !a b. io_only a /\ io_only b ==> io_only (eapp a b)
+proof intro; rewrite [io_app_eq]; split >> assumption qed
+
+theorem ro_io: !e. reads_only e ==> io_only e /\ wcount e = 0 /\ wlen e = 0
+proof
+  apply elog_induct
+  { intro; simp [io_only_def, wcount_def, wlen_def] }
+  { intro
+    have r "reads_only (Ev x0 x1 x2 x3)" { assumption }
+    simp_at r [reads_only_def]
+    have kz "x0 = 0" { assumption }
+    have ih "io_only x3 /\ wcount x3 = 0 /\ wlen x3 = 0" { apply h1; assumption }
+    cases ih
+    simp [io_only_def, wcount_def, wlen_def, kz]; conjs >> assumption }
+qed
+
+theorem ecount_put: !n (b:num -> num) e. ecount (Ev 1 n b e) = ecount e
+proof intro; simp [ecount_def] qed
+
+theorem elen_put: !n (b:num -> num) e. elen (Ev 1 n b e) = elen e
+proof intro; simp [elen_def] qed
+
+theorem wcount_one: !n (b:num -> num). wcount (Ev 1 n b Enil) = 1
+proof intro; simp [wcount_def] qed
+
+theorem wlen_one: !n (b:num -> num). wlen (Ev 1 n b Enil) = n
+proof intro; simp [wlen_def] qed
+
+theorem io_ok_refl: !K N t. io_ok K N t t
+proof
+  intro; unfold [io_ok_def]; exists "Enil"; conjs { rewrite [eapp_def] } { simp [io_only_def] } { rewrite [ecount_def]; arith } { rewrite [elen_def]; arith }
+qed
+
+theorem io_ok_put: !K N t n (b:num -> num). io_ok K N t (Ev 1 n b t)
+proof
+  intro; unfold [io_ok_def]; exists "Ev 1 n b Enil"; conjs
+  { rewrite [eapp_def] }
+  { simp [io_only_def] }
+  { simp [ecount_def]; arith }
+  { simp [elen_def]; arith }
+qed
+
+theorem rd_io: !K N t t1. rd_ok K N t t1 ==> io_ok K N t t1
+proof
+  intro; unfold_at h1 [rd_ok_def]
+  have ro "reads_only e" { assumption }
+  have w "io_only e /\ wcount e = 0 /\ wlen e = 0" { apply ro_io; assumption }
+  cases w
+  unfold [io_ok_def]; exists "e"; conjs >> assumption
+qed
+
+theorem gwrote_len: !e. sq_len (gwrote e) = wlen e
+proof intro; unfold [gwrote_def, sq_len_of] qed
+
+theorem wlen_app: !a b. wlen (eapp a b) = wlen a + wlen b
+proof apply elog_induct { intro; rewrite [eapp_def, wlen_def]; arith } { intro; rewrite [eapp_def, wlen_def, h1]; arith } qed
+
+theorem wat_pre: !a b i. i < wlen b ==> wat (eapp a b) i = wat b i
+proof
+  apply elog_induct
+  { intro; simp [eapp_def] }
+  { intro_as "k" "n" "c" "d"; intro
+    have ih "!b i. i < wlen b ==> wat (eapp d b) i = wat b i" { assumption }
+    have la "wlen (eapp d b) = wlen d + wlen b" { apply wlen_app }
+    have l2 "i < wlen (eapp d b)" { arith }
+    have g "wat (eapp d b) i = wat b i" { apply ih; assumption }
+    have l3 "i < wlen d + wlen b" { arith }
+    simp [eapp_def, wat_def, l2, g, la, l3] }
+qed
+
+theorem wat_new: !a b i. i < wlen a ==> wat (eapp a b) (wlen b + i) = wat a i
+proof
+  apply elog_induct
+  { intro; have a "i < wlen Enil" { assumption }; simp_at a [wlen_def]; arith }
+  { intro_as "k" "n" "c" "d"; intro
+    have ih "!b i. i < wlen d ==> wat (eapp d b) (wlen b + i) = wat d i" { assumption }
+    have la "wlen (eapp d b) = wlen d + wlen b" { apply wlen_app }
+    cases "k = 1"
+    { have kz "k = 1" { assumption }
+      cases "i < wlen d"
+      { have il "i < wlen d" { assumption }
+        have g "wat (eapp d b) (wlen b + i) = wat d i" { apply ih; assumption }
+        have l1 "wlen b + i < wlen (eapp d b)" { arith }
+        have l3 "wlen b + i < wlen d + wlen b" { arith }
+        simp [eapp_def, wat_def, kz, l1, il, g, la, l3] }
+      { have il "~(i < wlen d)" { assumption }
+        have l1 "~(wlen b + i < wlen (eapp d b))" { intro; arith }
+        have e2 "i = wlen d + DIFF i (wlen d)" { apply diff_spec; arith }
+        have e1 "wlen b + i = wlen (eapp d b) + DIFF i (wlen d)" { rewrite [la]; arith }
+        have d0 "DIFF (wlen b + i) (wlen d + wlen b) = DIFF i (wlen d)" { have e3 "wlen b + i = wlen d + wlen b + DIFF i (wlen d)" { arith }; rewrite [e3]; apply diff_cancel }
+        have l3 "~(wlen b + i < wlen d + wlen b)" { intro; arith }
+        have l4 "~(wlen d + wlen b + DIFF i (wlen d) < wlen d + wlen b)" { intro; arith }
+        have d5 "DIFF (wlen d + wlen b + DIFF i (wlen d)) (wlen d + wlen b) = DIFF i (wlen d)" { apply diff_cancel }
+        simp [eapp_def, wat_def, kz, l3, il, d0]
+        simp [l4, d5] } }
+    { have kn "~(k = 1)" { assumption }
+      have hi "i < wlen (Ev k n c d)" { assumption }
+      simp_at hi [wlen_def, kn]
+      have il "i < wlen d" { arith }
+      have g "wat (eapp d b) (wlen b + i) = wat d i" { apply ih; assumption }
+      simp [eapp_def, wat_def, kn, g] } }
+qed
+
+theorem gwrote_pre: !a b i. i < wlen b ==> sq_at (gwrote (eapp a b)) i = sq_at (gwrote b) i
+proof
+  intro
+  have la "wlen (eapp a b) = wlen a + wlen b" { apply wlen_app }
+  have l2 "i < wlen (eapp a b)" { arith }
+  have g "wat (eapp a b) i = wat b i" { apply wat_pre; assumption }
+  have l3 "i < wlen a + wlen b" { arith }
+  unfold [gwrote_def]; simp [l2, g, h1, la, l3]
+qed
+
+theorem gwrote_new: !a b i. i < wlen a ==> sq_at (gwrote (eapp a b)) (wlen b + i) = sq_at (gwrote a) i
+proof
+  intro
+  have la "wlen (eapp a b) = wlen a + wlen b" { apply wlen_app }
+  have l2 "wlen b + i < wlen (eapp a b)" { arith }
+  have g "wat (eapp a b) (wlen b + i) = wat a i" { apply wat_new; assumption }
+  have l3 "wlen b + i < wlen a + wlen b" { arith }
+  unfold [gwrote_def]; simp [l2, g, h1, la, l3]
+qed
+
+theorem gwrote_split: !a b j. sq_at (gwrote (eapp a b)) j = (if j < wlen b then sq_at (gwrote b) j else sq_at (gwrote a) (DIFF j (wlen b)))
+proof
+  intro
+  cases "j < wlen b"
+  { have l "j < wlen b" { assumption }; simp [l]; apply gwrote_pre; assumption }
+  { have l "~(j < wlen b)" { assumption }; simp [l]
+    have e0 "j = wlen b + DIFF j (wlen b)" { apply diff_spec; arith }
+    have e "wlen b + DIFF j (wlen b) = j" { arith }
+    cases "DIFF j (wlen b) < wlen a"
+    { have g "sq_at (gwrote (eapp a b)) (wlen b + DIFF j (wlen b)) = sq_at (gwrote a) (DIFF j (wlen b))" { apply gwrote_new; assumption }
+      simp_at g [e]; assumption }
+    { have n1 "~(DIFF j (wlen b) < wlen a)" { assumption }
+      have la "wlen (eapp a b) = wlen a + wlen b" { apply wlen_app }
+      have n2 "~(j < wlen a + wlen b)" { intro; arith }
+      unfold [gwrote_def]; simp [sq_at_of_if, la, n1, n2] } }
+qed
+
+theorem gwrote_app: !a b. gwrote (eapp a b) = sq_cat (gwrote b) (gwrote a)
+proof
+  intro
+  apply sq_ext >> { { simp [sq_len_cat, gwrote_len, wlen_app]; arith } | { intro; intro; simp [gwrote_split, sq_at_cat, gwrote_len] } }
+qed
+
+theorem elen_join: !a b. elen (eapp a b) = sq_len (sq_cat (gread b) (gread a))
+proof intro; simp [elen_app, sq_len_cat, gread_len]; arith qed
+
+theorem wlen_join: !a b. wlen (eapp a b) = sq_len (sq_cat (gwrote b) (gwrote a))
+proof intro; simp [wlen_app, sq_len_cat, gwrote_len]; arith qed
+
+theorem gread_quiet: !a b. elen a <= 0 ==> gread (eapp a b) = gread b
+proof
+  intro
+  intro
+  have z "elen a = 0" { arith }
+  apply sq_ext >> { { simp [gread_len, elen_app, z] } | { intro; intro; have i1 "i < elen b" { simp_at h2 [gread_len, elen_app, z]; assumption }; simp [gread_split, i1] } }
+qed
+
+theorem gwrote_quiet: !a b. wlen a <= 0 ==> gwrote (eapp a b) = gwrote b
+proof
+  intro
+  intro
+  have z "wlen a = 0" { arith }
+  apply sq_ext >> { { simp [gwrote_len, wlen_app, z] } | { intro; intro; have i1 "i < wlen b" { simp_at h2 [gwrote_len, wlen_app, z]; assumption }; simp [gwrote_split, i1] } }
+qed
+
+theorem gwrote_one: !n (b:num -> num). sq_len (gwrote (Ev 1 n b Enil)) = n /\ (!i. i < n ==> sq_at (gwrote (Ev 1 n b Enil)) i = b i)
+proof
+  intro; split
+  { unfold [gwrote_def, sq_len_of]; simp [wlen_def] }
+  { intro; have d "DIFF i 0 = i" { note e diff_cancel "0" "i"; simp_at e []; assumption }; unfold [gwrote_def]; simp [sq_at_of_if, wlen_def, wat_def, h1, d] }
+qed
+
+theorem ecount_le: !k n (b:num -> num) e. ecount e <= ecount (Ev k n b e)
+proof
+  intro; cases "k = 0"
+  { { simp [ecount_def, h1]; arith } | { simp [ecount_def, h1] } }
+  { { simp [ecount_def, h1]; arith } | { simp [ecount_def, h1] } }
+qed
+
+theorem elen_le: !k n (b:num -> num) e. elen e <= elen (Ev k n b e)
+proof
+  intro; cases "k = 0"
+  { { simp [elen_def, h1]; arith } | { simp [elen_def, h1] } }
+  { { simp [elen_def, h1]; arith } | { simp [elen_def, h1] } }
+qed
+
+theorem wcount_le: !k n (b:num -> num) e. wcount e <= wcount (Ev k n b e)
+proof
+  intro; cases "k = 1"
+  { { simp [wcount_def, h1]; arith } | { simp [wcount_def, h1] } }
+  { { simp [wcount_def, h1]; arith } | { simp [wcount_def, h1] } }
+qed
+
+theorem wlen_le: !k n (b:num -> num) e. wlen e <= wlen (Ev k n b e)
+proof
+  intro; cases "k = 1"
+  { { simp [wlen_def, h1]; arith } | { simp [wlen_def, h1] } }
+  { { simp [wlen_def, h1]; arith } | { simp [wlen_def, h1] } }
+qed
+
+theorem io_ok_back: !K N t0 e k m (c:num -> num). io_ok K N t0 (Ev k m c (eapp e t0)) ==> io_ok K N t0 (eapp e t0)
+proof
+  intro; unfold_at h1 [io_ok_def]
+  have eq "Ev k m c (eapp e t0) = eapp e' t0" { assumption }
+  have eq2 "eapp (Ev k m c e) t0 = eapp e' t0" { rewrite [eapp_def, eq] }
+  have ee "Ev k m c e = e'" { apply eapp_cancel "Ev k m c e" "e'" "t0"; assumption }
+  have io "io_only e'" { assumption }
+  have ec "ecount e' <= K" { assumption }
+  have el "elen e' <= N" { assumption }
+  have ee2 "e' = Ev k m c e" { rewrite [ee] }
+  unfold_at io [ee2, io_only_def]
+  unfold_at ec [ee2]
+  unfold_at el [ee2]
+  have a1 "ecount e <= ecount (Ev k m c e)" { apply ecount_le }
+  have a2 "elen e <= elen (Ev k m c e)" { apply elen_le }
+  unfold [io_ok_def]; exists "e"; conjs >> { simp [] | assumption | arith }
+qed
+
+theorem io_ok_back_any: !K N t0 e. (?k m (c:num -> num). io_ok K N t0 (Ev k m c (eapp e t0))) ==> io_ok K N t0 (eapp e t0)
+proof intro; apply io_ok_back "K" "N" "t0" "e" "k" "m" "c"; assumption qed
+
+define contract_io P K N (E:'a -> num -> seq -> num -> seq -> num -> bool) (t:elog) (Q:num -> 'a -> elog -> bool) =
+  P /\ (!e w v. io_only e /\ ecount e <= K /\ elen e <= N /\ E w v (gread e) (ecount e) (gwrote e) (wcount e) ==> Q v w (eapp e t));
+
+theorem contract_io_more: !P K N E t (Q:num -> 'a -> elog -> bool) Q1.
+  (!v w e. io_only e /\ ecount e <= K /\ elen e <= N /\ Q v w (eapp e t) ==> Q1 v w (eapp e t)) ==> contract_io P K N E t Q ==> contract_io P K N E t Q1
+proof
+  intro; have c "contract_io P K N E t (Q:num -> 'a -> elog -> bool)" { assumption }; unfold_at c [contract_io_def]
+  unfold [contract_io_def]; split { assumption }
+  intro; apply h1; conjs >> { assumption | { apply h4; conjs >> assumption } }
+qed
+
+theorem ro_io1: !e. reads_only e ==> io_only e
+proof intro; have w "io_only e /\ wcount e = 0 /\ wlen e = 0" { apply ro_io; assumption }; cases w; assumption qed
+
+theorem io_nil: io_only Enil
+proof simp [io_only_def] qed
+
+theorem elen_none: !e. ecount e = 0 ==> elen e = 0
+proof
+  apply elog_induct
+  { intro; rewrite [elen_def] }
+  { intro; cases "x0 = 0"
+    { have a "ecount (Ev x0 x1 x2 x3) = 0" { assumption }; have k "x0 = 0" { assumption }; simp_at a [ecount_def, k]; arith }
+    { have a "ecount (Ev x0 x1 x2 x3) = 0" { assumption }; have k "~(x0 = 0)" { assumption }; simp_at a [ecount_def, k]; have z "elen x3 = 0" { apply h1; assumption }; simp [elen_def, k, z] } }
+qed
+
+theorem elen_some: !e. elen e = 0 \/ 0 < ecount e
+proof
+  intro
+  cases "ecount e = 0"
+  { left; apply elen_none; assumption }
+  { right; arith }
+qed
+
+theorem elen_quiet: !e n. ecount e <= 0 ==> elen e <= n
+proof intro; have z "elen e = 0" { apply elen_none; arith }; rewrite [z]; arith qed
+
+theorem diff_none: !n. DIFF n 0 = n
+proof intro; diffs; arith qed
+
+theorem wcount_nil: wcount Enil = 0
+proof rewrite [wcount_def] qed
+
+theorem wlen_nil: wlen Enil = 0
+proof rewrite [wlen_def] qed
+
+theorem gwrote_nil: sq_len (gwrote Enil) = 0
+proof unfold [gwrote_def, sq_len_of]; simp [wlen_def] qed
+
+theorem all_and: !(X:(num -> num) -> bool) B. (!h1. X h1) ==> B ==> !h1. X h1 /\ B
+proof intro; split { apply h1 } { assumption } qed
+
+theorem twrite: !R W G j P k z c p h t nf vf.
+  svc h p /\ k 8 = 64 /\ k 0 = 1 /\ G (elog_of t) /\
+  (!n. n <= k 2 /\ (!i. i < n ==> R (k 1 + i)) ==>
+     ends (tlog R W) G j P (Mach (UPDATE k 0 n) z c (p + 4) h nf vf) (elog_of (Put n (\i. h (k 1 + i)) t))) /\
+  (!v. WORD <= v + 4095 /\ v < WORD ==> ends (tlog R W) G j P (Mach (UPDATE k 0 v) z c (p + 4) h nf vf) (elog_of t)) ==>
+  ends (tlog R W) G (j + 1) P (Mach k z c p h nf vf) (elog_of t)
+proof
+  intro
+  have wr "!n. n <= k 2 /\ (!i. i < n ==> R (k 1 + i)) ==> ends (tlog R W) G j (P:mach -> elog -> bool) (Mach (UPDATE k 0 n) z c (p + 4) h nf vf) (elog_of (Put n (\i. h (k 1 + i)) t))" { assumption }
+  have er "!v. WORD <= v + 4095 /\ v < WORD ==> ends (tlog R W) G j (P:mach -> elog -> bool) (Mach (UPDATE k 0 v) z c (p + 4) h nf vf) (elog_of t)" { assumption }
+  have k8 "k 8 = 64" { assumption }
+  apply ends_rule2
+  { assumption }
+  { unfold [canstep_def]; exists "Mach (UPDATE k 0 0) z c (p + 4) h nf vf" "elog_of (Put 0 (\i. h (k 1 + i)) t)"
+    apply tlog_tnext; rewrite [tnext_def]; right; right; left
+    conjs >> { assumption | { exists "0"; conjs >> { arith | simp } } } }
+  { intro
+    have tn "tlog R W (Mach k z c p h nf vf) (elog_of t) s1 t1" { assumption }
+    obtain "?u1. t1 = elog_of u1 /\ tnext (Mach k z c p h nf vf) R W t s1 u1" { apply tlog_back; assumption }
+    have te "t1 = elog_of u1" { assumption }
+    have tx "tnext (Mach k z c p h nf vf) R W t s1 u1" { assumption }
+    have dj "(~svc h p /\ s1 = go (fetch h p) R W k z c p h nf vf /\ u1 = t) \/ (svc h p /\ k 8 = 63 /\ k 0 = 0 /\ (?n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (p + 4) (\x. if k 1 <= x /\ x < k 1 + n then b (DIFF x (k 1)) else h x) nf vf /\ u1 = Got n b t)) \/ (svc h p /\ k 8 = 64 /\ k 0 = 1 /\ (?n. n <= k 2 /\ (!i. i < n ==> R (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (p + 4) h nf vf /\ u1 = Put n (\i. h (k 1 + i)) t)) \/ (svc h p /\ (k 8 = 63 \/ k 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (p + 4) h nf vf /\ u1 = t)) \/ (svc h p /\ k 8 = 93 /\ ~closed t /\ s1 = Mach k z c p h nf vf /\ u1 = Exit (k 0) t) \/ (svc h p /\ sysrun (k 8) k h R W z c p nf vf t s1 u1)" { unfold_at tx [tnext_def]; assumption }
+    cases dj
+    { have no "~svc h p" { assumption }; absurd }
+    { have no "k 8 = 63" { assumption }; unfold_at no [k8]; arith }
+    { have se "s1 = Mach (UPDATE k 0 n) z c (p + 4) h nf vf" { assumption }
+      have ue "u1 = Put n (\i. h (k 1 + i)) t" { assumption }
+      rewrite [se, te, ue]; apply wr; conjs >> assumption }
+    { have se "s1 = Mach (UPDATE k 0 v) z c (p + 4) h nf vf" { assumption }
+      have ue "u1 = t" { assumption }
+      rewrite [se, te, ue]; apply er >> assumption }
+    { have no "k 8 = 93" { assumption }; unfold_at no [k8]; arith }
+    { have so "sysrun (k 8) k h R W z c p nf vf t s1 u1" { assumption }; have no "~(k 8 = 93) /\ ~(k 8 = 63 /\ k 0 = 0) /\ ~(k 8 = 64 /\ k 0 = 1)" { apply sysrun_other "k 8" "k" "h" "R" "W" "z" "c" "p" "nf" "vf" "t" "s1" "u1"; assumption }; cases no; { absurd | { have a "k 8 = 63 /\ k 0 = 0" { split >> { assumption | arith } }; absurd } | { have a "k 8 = 64 /\ k 0 = 1" { split >> { assumption | arith } }; absurd } } } }
+qed
+
+theorem tsys_out: !R W G j P k z c p h t nf vf.
+  svc h p /\ k 8 = 64 /\ ~(k 0 = 1) /\ G (elog_of t) /\
+  (!n. n <= k 2 /\ (!i. i < n ==> R (k 1 + i)) ==>
+     ends (tlog R W) G j P (Mach (UPDATE k 0 n) z c (p + 4) h nf vf) (elog_of (Sys (16 * k 0 + 1) n (\i. h (k 1 + i)) t))) /\
+  (!v. WORD <= v + 4095 /\ v < WORD ==> ends (tlog R W) G j P (Mach (UPDATE k 0 v) z c (p + 4) h nf vf) (elog_of t)) ==>
+  ends (tlog R W) G (j + 1) P (Mach k z c p h nf vf) (elog_of t)
+proof
+  intro
+  have wr "!n. n <= k 2 /\ (!i. i < n ==> R (k 1 + i)) ==> ends (tlog R W) G j (P:mach -> elog -> bool) (Mach (UPDATE k 0 n) z c (p + 4) h nf vf) (elog_of (Sys (16 * k 0 + 1) n (\i. h (k 1 + i)) t))" { assumption }
+  have er "!v. WORD <= v + 4095 /\ v < WORD ==> ends (tlog R W) G j (P:mach -> elog -> bool) (Mach (UPDATE k 0 v) z c (p + 4) h nf vf) (elog_of t)" { assumption }
+  have k8 "k 8 = 64" { assumption }
+  apply ends_rule2
+  { assumption }
+  { unfold [canstep_def]; exists "Mach (UPDATE k 0 0) z c (p + 4) h nf vf" "elog_of (Sys (16 * k 0 + 1) 0 (\i. h (k 1 + i)) t)"
+    apply tlog_tnext; rewrite [tnext_def]; right; right; right; right; right
+    split { assumption } { unfold [sysrun_def]; left; exists "0" "16 * k 0 + 1" "0" "\i. h (k 1 + i)" "h"; split { rewrite [k8]; apply sysop_out_i; conjs >> { assumption | arith | { intro; arith } } } { simp [] } } }
+  { intro
+    have tn "tlog R W (Mach k z c p h nf vf) (elog_of t) s1 t1" { assumption }
+    obtain "?u1. t1 = elog_of u1 /\ tnext (Mach k z c p h nf vf) R W t s1 u1" { apply tlog_back; assumption }
+    have te "t1 = elog_of u1" { assumption }
+    have tx "tnext (Mach k z c p h nf vf) R W t s1 u1" { assumption }
+    have dj "(~svc h p /\ s1 = go (fetch h p) R W k z c p h nf vf /\ u1 = t) \/ (svc h p /\ k 8 = 63 /\ k 0 = 0 /\ (?n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (p + 4) (\x. if k 1 <= x /\ x < k 1 + n then b (DIFF x (k 1)) else h x) nf vf /\ u1 = Got n b t)) \/ (svc h p /\ k 8 = 64 /\ k 0 = 1 /\ (?n. n <= k 2 /\ (!i. i < n ==> R (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (p + 4) h nf vf /\ u1 = Put n (\i. h (k 1 + i)) t)) \/ (svc h p /\ (k 8 = 63 \/ k 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (p + 4) h nf vf /\ u1 = t)) \/ (svc h p /\ k 8 = 93 /\ ~closed t /\ s1 = Mach k z c p h nf vf /\ u1 = Exit (k 0) t) \/ (svc h p /\ sysrun (k 8) k h R W z c p nf vf t s1 u1)" { unfold_at tx [tnext_def]; assumption }
+    cases dj
+    { have no "~svc h p" { assumption }; absurd }
+    { have no "k 8 = 63" { assumption }; unfold_at no [k8]; arith }
+    { have a "k 0 = 1" { assumption }; absurd }
+    { have se "s1 = Mach (UPDATE k 0 v) z c (p + 4) h nf vf" { assumption }
+      have ue "u1 = t" { assumption }
+      rewrite [se, te, ue]; apply er >> assumption }
+    { have no "k 8 = 93" { assumption }; unfold_at no [k8]; arith }
+    { have so "sysrun (k 8) k h R W z c p nf vf t s1 u1" { assumption }
+      obtain "?v d n b m1. sysop (k 8) k h R W v d n b m1 /\ s1 = Mach (UPDATE k 0 v) z c (p + 4) m1 nf vf /\ u1 = Sys d n b t" { apply sysrun_main; conjs >> { assumption | { intro; arith } } }
+      have se "s1 = Mach (UPDATE k 0 v) z c (p + 4) m1 nf vf" { assumption }
+      have ue "u1 = Sys d n b t" { assumption }
+      have sp "sysop (k 8) k h R W v d n b m1" { assumption }; unfold_at sp [k8]
+      have iv "~(k 0 = 1) /\ v = n /\ n <= k 2 /\ (!i. i < n ==> R (k 1 + i)) /\ d = 16 * k 0 + 1 /\ b = (\i. h (k 1 + i)) /\ m1 = h" { apply sysop_out "k" "h" "R" "W" "v" "d" "n" "b" "m1"; assumption }
+      cases iv
+      have ve "v = n" { assumption }
+      have de "d = 16 * k 0 + 1" { assumption }
+      have be "b = (\i. h (k 1 + i))" { assumption }
+      have me "m1 = h" { assumption }
+      rewrite [se, te, ue, ve, de, be, me]; apply wr; conjs >> assumption } }
+qed
+
+theorem tsys_in: !R W G j P k z c p h t nf vf.
+  svc h p /\ k 8 = 63 /\ ~(k 0 = 0) /\ G (elog_of t) /\
+  (!n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (k 1 + i)) ==>
+     ends (tlog R W) G j P (Mach (UPDATE k 0 n) z c (p + 4) (\q. if k 1 <= q /\ q < k 1 + n then b (DIFF q (k 1)) else h q) nf vf) (elog_of (Sys (16 * k 0) n b t))) /\
+  (!v. WORD <= v + 4095 /\ v < WORD ==> ends (tlog R W) G j P (Mach (UPDATE k 0 v) z c (p + 4) h nf vf) (elog_of t)) ==>
+  ends (tlog R W) G (j + 1) P (Mach k z c p h nf vf) (elog_of t)
+proof
+  intro
+  have rd "!n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (k 1 + i)) ==> ends (tlog R W) G j (P:mach -> elog -> bool) (Mach (UPDATE k 0 n) z c (p + 4) (\q. if k 1 <= q /\ q < k 1 + n then b (DIFF q (k 1)) else h q) nf vf) (elog_of (Sys (16 * k 0) n b t))" { assumption }
+  have er "!v. WORD <= v + 4095 /\ v < WORD ==> ends (tlog R W) G j (P:mach -> elog -> bool) (Mach (UPDATE k 0 v) z c (p + 4) h nf vf) (elog_of t)" { assumption }
+  have k8 "k 8 = 63" { assumption }
+  apply ends_rule2
+  { assumption }
+  { unfold [canstep_def]; exists "Mach (UPDATE k 0 0) z c (p + 4) (\q. if k 1 <= q /\ q < k 1 + 0 then (\i. 0) (DIFF q (k 1)) else h q) nf vf" "elog_of (Sys (16 * k 0) 0 (\i. 0) t)"
+    apply tlog_tnext; rewrite [tnext_def]; right; right; right; right; right
+    split { assumption } { unfold [sysrun_def]; left; exists "0" "16 * k 0" "0" "\i:num. 0" "\q. if k 1 <= q /\ q < k 1 + 0 then (\i. 0) (DIFF q (k 1)) else (h:num -> num) q"; split { rewrite [k8]; unfold [sysop_def]; right; left; conjs >> { assumption | arith | { simp [] } | { intro; arith } | { intro; simp [] } } } { simp [] } } }
+  { intro
+    have tn "tlog R W (Mach k z c p h nf vf) (elog_of t) s1 t1" { assumption }
+    obtain "?u1. t1 = elog_of u1 /\ tnext (Mach k z c p h nf vf) R W t s1 u1" { apply tlog_back; assumption }
+    have te "t1 = elog_of u1" { assumption }
+    have tx "tnext (Mach k z c p h nf vf) R W t s1 u1" { assumption }
+    unfold_at tx [tnext_def]
+    have dj "(~svc h p /\ s1 = go (fetch h p) R W k z c p h nf vf /\ u1 = t) \/ (svc h p /\ k 8 = 63 /\ k 0 = 0 /\ (?n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (p + 4) (\x. if k 1 <= x /\ x < k 1 + n then b (DIFF x (k 1)) else h x) nf vf /\ u1 = Got n b t)) \/ (svc h p /\ k 8 = 64 /\ k 0 = 1 /\ (?n. n <= k 2 /\ (!i. i < n ==> R (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (p + 4) h nf vf /\ u1 = Put n (\i. h (k 1 + i)) t)) \/ (svc h p /\ (k 8 = 63 \/ k 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (p + 4) h nf vf /\ u1 = t)) \/ (svc h p /\ k 8 = 93 /\ ~closed t /\ s1 = Mach k z c p h nf vf /\ u1 = Exit (k 0) t) \/ (svc h p /\ sysrun (k 8) k h R W z c p nf vf t s1 u1)" { assumption }
+    cases dj
+    { have no "~svc h p" { assumption }; absurd }
+    { have a "k 0 = 0" { assumption }; absurd }
+    { have no "k 8 = 64" { assumption }; unfold_at no [k8]; arith }
+    { have se "s1 = Mach (UPDATE k 0 v) z c (p + 4) h nf vf" { assumption }
+      have ue "u1 = t" { assumption }
+      rewrite [se, te, ue]; apply er >> assumption }
+    { have no "k 8 = 93" { assumption }; unfold_at no [k8]; arith }
+    { have so "sysrun (k 8) k h R W z c p nf vf t s1 u1" { assumption }
+      obtain "?v d n b m1. sysop (k 8) k h R W v d n b m1 /\ s1 = Mach (UPDATE k 0 v) z c (p + 4) m1 nf vf /\ u1 = Sys d n b t" { apply sysrun_main; conjs >> { assumption | { intro; arith } } }
+      have se "s1 = Mach (UPDATE k 0 v) z c (p + 4) m1 nf vf" { assumption }
+      have ue "u1 = Sys d n b t" { assumption }
+      have sp "sysop (k 8) k h R W v d n b m1" { assumption }; unfold_at sp [k8]
+      have iv "~(k 0 = 0) /\ v = n /\ n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (k 1 + i)) /\ d = 16 * k 0 /\ m1 = (\q. if k 1 <= q /\ q < k 1 + n then b (DIFF q (k 1)) else h q)" { apply sysop_in "k" "h" "R" "W" "v" "d" "n" "b" "m1"; assumption }
+      cases iv
+      have ve "v = n" { assumption }
+      have de "d = 16 * k 0" { assumption }
+      have me "m1 = (\q. if k 1 <= q /\ q < k 1 + n then (b:num -> num) (DIFF q (k 1)) else h q)" { assumption }
+      rewrite [se, te, ue, ve, de, me]; apply rd; conjs >> assumption } }
+qed
+
+primrec eheld:
+  (!d. eheld Enil d <=> F) /\
+  (!k n (b:num -> num) e d. eheld (Ev k n b e) d <=> (k = 16 * d + 5 \/ (~(k = 16 * d + 6) /\ eheld e d)));
+
+theorem fdheld_elog: !t. !d. fdheld t d <=> eheld (elog_of t) d
+proof
+  apply trace_induct
+  { intro; rewrite [fdheld_def, elog_of_def, eheld_def] }
+  { intro; rewrite [fdheld_def, elog_of_def, eheld_def, h1]
+    have a "~(0 = 16 * d + 5)" { arith }
+    have b "~(0 = 16 * d + 6)" { arith }
+    simp [a, b] }
+  { intro; rewrite [fdheld_def, elog_of_def, eheld_def, h1]
+    have a "~(1 = 16 * d + 5)" { arith }
+    have b "~(1 = 16 * d + 6)" { arith }
+    simp [a, b] }
+  { intro; rewrite [fdheld_def, elog_of_def, eheld_def, h1]
+    have a "~(2 = 16 * d + 5)" { arith }
+    have b "~(2 = 16 * d + 6)" { arith }
+    simp [a, b] }
+  { intro; rewrite [fdheld_def, elog_of_def, eheld_def, h1]
+    have a "(x0 + 3 = 16 * d + 5) = (x0 = 16 * d + 2)" { split { intro; arith } { intro; arith } }
+    have b "(x0 + 3 = 16 * d + 6) = (x0 = 16 * d + 3)" { split { intro; arith } { intro; arith } }
+    rewrite [a, b] }
+qed
+
+theorem tsys_open: !R W G j P k z c p h t nf vf.
+  svc h p /\ k 8 = 56 /\ G (elog_of t) /\
+  (!v l. v + 4095 < WORD /\ ~eheld (elog_of t) v /\ h (k 1 + l) = 0 /\ (!i. i < l ==> ~(h (k 1 + i) = 0)) ==>
+     ends (tlog R W) G j P (Mach (UPDATE k 0 v) z c (p + 4) h nf vf) (elog_of (Sys (16 * v + 2) (l + 3) (\i. if i < l then h (k 1 + i) else if i = l then k 2 else if i = l + 1 then k 3 else k 0) t))) /\
+  (!v. WORD <= v + 4095 /\ v < WORD ==> ends (tlog R W) G j P (Mach (UPDATE k 0 v) z c (p + 4) h nf vf) (elog_of t)) ==>
+  ends (tlog R W) G (j + 1) P (Mach k z c p h nf vf) (elog_of t)
+proof
+  intro
+  have op "!v l. v + 4095 < WORD /\ ~eheld (elog_of t) v /\ h (k 1 + l) = 0 /\ (!i. i < l ==> ~(h (k 1 + i) = 0)) ==> ends (tlog R W) G j (P:mach -> elog -> bool) (Mach (UPDATE k 0 v) z c (p + 4) h nf vf) (elog_of (Sys (16 * v + 2) (l + 3) (\i. if i < l then h (k 1 + i) else if i = l then k 2 else if i = l + 1 then k 3 else k 0) t))" { assumption }
+  have er "!v. WORD <= v + 4095 /\ v < WORD ==> ends (tlog R W) G j (P:mach -> elog -> bool) (Mach (UPDATE k 0 v) z c (p + 4) h nf vf) (elog_of t)" { assumption }
+  have k8 "k 8 = 56" { assumption }
+  apply ends_rule2
+  { assumption }
+  { unfold [canstep_def]; exists "Mach (UPDATE k 0 18446744073709551615) z c (p + 4) h nf vf" "elog_of t"
+    apply tlog_tnext; rewrite [tnext_def]; right; right; right; right; right
+    split { assumption } { rewrite [k8]; apply sysrun_fail; conjs >> { unfold [WORD_def]; arith } } }
+  { intro
+    have tn "tlog R W (Mach k z c p h nf vf) (elog_of t) s1 t1" { assumption }
+    obtain "?u1. t1 = elog_of u1 /\ tnext (Mach k z c p h nf vf) R W t s1 u1" { apply tlog_back; assumption }
+    have te "t1 = elog_of u1" { assumption }
+    have tx "tnext (Mach k z c p h nf vf) R W t s1 u1" { assumption }
+    unfold_at tx [tnext_def]
+    have dj "(~svc h p /\ s1 = go (fetch h p) R W k z c p h nf vf /\ u1 = t) \/ (svc h p /\ k 8 = 63 /\ k 0 = 0 /\ (?n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (p + 4) (\x. if k 1 <= x /\ x < k 1 + n then b (DIFF x (k 1)) else h x) nf vf /\ u1 = Got n b t)) \/ (svc h p /\ k 8 = 64 /\ k 0 = 1 /\ (?n. n <= k 2 /\ (!i. i < n ==> R (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (p + 4) h nf vf /\ u1 = Put n (\i. h (k 1 + i)) t)) \/ (svc h p /\ (k 8 = 63 \/ k 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (p + 4) h nf vf /\ u1 = t)) \/ (svc h p /\ k 8 = 93 /\ ~closed t /\ s1 = Mach k z c p h nf vf /\ u1 = Exit (k 0) t) \/ (svc h p /\ sysrun (k 8) k h R W z c p nf vf t s1 u1)" { assumption }
+    cases dj
+    { have no "~svc h p" { assumption }; absurd }
+    { have no "k 8 = 63" { assumption }; unfold_at no [k8]; arith }
+    { have no "k 8 = 64" { assumption }; unfold_at no [k8]; arith }
+    { have no "k 8 = 63 \/ k 8 = 64" { assumption }; cases no { have x "k 8 = 63" { assumption }; unfold_at x [k8]; arith } { have x "k 8 = 64" { assumption }; unfold_at x [k8]; arith } }
+    { have no "k 8 = 93" { assumption }; unfold_at no [k8]; arith }
+    { have so "sysrun (k 8) k h R W z c p nf vf t s1 u1" { assumption }; unfold_at so [k8]
+      have oc "(?v l. v + 4095 < WORD /\ ~fdheld t v /\ h (k 1 + l) = 0 /\ (!i. i < l ==> ~(h (k 1 + i) = 0)) /\ s1 = Mach (UPDATE k 0 v) z c (p + 4) h nf vf /\ u1 = Sys (16 * v + 2) (l + 3) (\i. if i < l then h (k 1 + i) else if i = l then k 2 else if i = l + 1 then k 3 else k 0) t) \/ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (p + 4) h nf vf /\ u1 = t)" { apply sysrun_open "R" "W"; assumption }
+      cases oc
+      { have se "s1 = Mach (UPDATE k 0 v) z c (p + 4) h nf vf" { assumption }
+        have ue "u1 = Sys (16 * v + 2) (l + 3) (\i. if i < l then h (k 1 + i) else if i = l then k 2 else if i = l + 1 then k 3 else k 0) t" { assumption }
+        have nh "~eheld (elog_of t) v" { have x "~fdheld t v" { assumption }; unfold_at x [fdheld_elog]; assumption }
+        rewrite [se, te, ue]; apply op; conjs >> assumption }
+      { have se "s1 = Mach (UPDATE k 0 v) z c (p + 4) h nf vf" { assumption }
+        have ue "u1 = t" { assumption }
+        rewrite [se, te, ue]; apply er >> assumption } } }
+qed
+
+theorem tsys_close: !R W G j P k z c p h t nf vf.
+  svc h p /\ k 8 = 57 /\ G (elog_of t) /\
+  ends (tlog R W) G j P (Mach (UPDATE k 0 0) z c (p + 4) h nf vf) (elog_of (Sys (16 * k 0 + 3) 0 (\i. 0) t)) /\
+  (!v. WORD <= v + 4095 /\ v < WORD ==> ends (tlog R W) G j P (Mach (UPDATE k 0 v) z c (p + 4) h nf vf) (elog_of (Sys (16 * k 0 + 3) 1 (\i. 0) t))) ==>
+  ends (tlog R W) G (j + 1) P (Mach k z c p h nf vf) (elog_of t)
+proof
+  intro
+  have op "ends (tlog R W) G j (P:mach -> elog -> bool) (Mach (UPDATE k 0 0) z c (p + 4) h nf vf) (elog_of (Sys (16 * k 0 + 3) 0 (\i. 0) t))" { assumption }
+  have er "!v. WORD <= v + 4095 /\ v < WORD ==> ends (tlog R W) G j (P:mach -> elog -> bool) (Mach (UPDATE k 0 v) z c (p + 4) h nf vf) (elog_of (Sys (16 * k 0 + 3) 1 (\i. 0) t))" { assumption }
+  have k8 "k 8 = 57" { assumption }
+  apply ends_rule2
+  { assumption }
+  { unfold [canstep_def]; exists "Mach (UPDATE k 0 18446744073709551615) z c (p + 4) h nf vf" "elog_of (Sys (16 * k 0 + 3) 1 (\i. 0) t)"
+    apply tlog_tnext; rewrite [tnext_def]; right; right; right; right; right
+    split { assumption } { rewrite [k8]; apply sysrun_fail_close; conjs >> { unfold [WORD_def]; arith } } }
+  { intro
+    have tn "tlog R W (Mach k z c p h nf vf) (elog_of t) s1 t1" { assumption }
+    obtain "?u1. t1 = elog_of u1 /\ tnext (Mach k z c p h nf vf) R W t s1 u1" { apply tlog_back; assumption }
+    have te "t1 = elog_of u1" { assumption }
+    have tx "tnext (Mach k z c p h nf vf) R W t s1 u1" { assumption }
+    unfold_at tx [tnext_def]
+    have dj "(~svc h p /\ s1 = go (fetch h p) R W k z c p h nf vf /\ u1 = t) \/ (svc h p /\ k 8 = 63 /\ k 0 = 0 /\ (?n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (p + 4) (\x. if k 1 <= x /\ x < k 1 + n then b (DIFF x (k 1)) else h x) nf vf /\ u1 = Got n b t)) \/ (svc h p /\ k 8 = 64 /\ k 0 = 1 /\ (?n. n <= k 2 /\ (!i. i < n ==> R (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (p + 4) h nf vf /\ u1 = Put n (\i. h (k 1 + i)) t)) \/ (svc h p /\ (k 8 = 63 \/ k 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (p + 4) h nf vf /\ u1 = t)) \/ (svc h p /\ k 8 = 93 /\ ~closed t /\ s1 = Mach k z c p h nf vf /\ u1 = Exit (k 0) t) \/ (svc h p /\ sysrun (k 8) k h R W z c p nf vf t s1 u1)" { assumption }
+    cases dj
+    { have no "~svc h p" { assumption }; absurd }
+    { have no "k 8 = 63" { assumption }; unfold_at no [k8]; arith }
+    { have no "k 8 = 64" { assumption }; unfold_at no [k8]; arith }
+    { have no "k 8 = 63 \/ k 8 = 64" { assumption }; cases no { have x "k 8 = 63" { assumption }; unfold_at x [k8]; arith } { have x "k 8 = 64" { assumption }; unfold_at x [k8]; arith } }
+    { have no "k 8 = 93" { assumption }; unfold_at no [k8]; arith }
+    { have so "sysrun (k 8) k h R W z c p nf vf t s1 u1" { assumption }; unfold_at so [k8]
+      have oc "(s1 = Mach (UPDATE k 0 0) z c (p + 4) h nf vf /\ u1 = Sys (16 * k 0 + 3) 0 (\i. 0) t) \/ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (p + 4) h nf vf /\ u1 = Sys (16 * k 0 + 3) 1 (\i. 0) t)" { apply sysrun_close "R" "W"; assumption }
+      cases oc
+      { have se "s1 = Mach (UPDATE k 0 0) z c (p + 4) h nf vf" { assumption }
+        have ue "u1 = Sys (16 * k 0 + 3) 0 (\i. 0) t" { assumption }
+        rewrite [se, te, ue]; assumption }
+      { have se "s1 = Mach (UPDATE k 0 v) z c (p + 4) h nf vf" { assumption }
+        have ue "u1 = Sys (16 * k 0 + 3) 1 (\i. 0) t" { assumption }
+        rewrite [se, te, ue]; apply er >> assumption } } }
+qed
+
+primrec ebound:
+  (!d. ebound Enil d <=> F) /\
+  (!k n (b:num -> num) e d. ebound (Ev k n b e) d <=> (k = 16 * d + 7 \/ (~(k = 16 * d + 6) /\ ~(k = 16 * d + 5) /\ ebound e d)));
+
+primrec eino:
+  (!d j. eino Enil d j = 0) /\
+  (!k n (b:num -> num) e d j. eino (Ev k n b e) d j = (if k = 16 * d + 7 then b j else eino e d j));
+
+theorem fdbound_elog: !t. !d. fdbound t d <=> ebound (elog_of t) d
+proof
+  apply trace_induct
+  { intro; rewrite [fdbound_def, elog_of_def, ebound_def] }
+  { intro; rewrite [fdbound_def, elog_of_def, ebound_def, h1]
+    have a "~(0 = 16 * d + 7)" { arith }
+    have b "~(0 = 16 * d + 6)" { arith }
+    have c "~(0 = 16 * d + 5)" { arith }
+    simp [a, b, c] }
+  { intro; rewrite [fdbound_def, elog_of_def, ebound_def, h1]
+    have a "~(1 = 16 * d + 7)" { arith }
+    have b "~(1 = 16 * d + 6)" { arith }
+    have c "~(1 = 16 * d + 5)" { arith }
+    simp [a, b, c] }
+  { intro; rewrite [fdbound_def, elog_of_def, ebound_def, h1]
+    have a "~(2 = 16 * d + 7)" { arith }
+    have b "~(2 = 16 * d + 6)" { arith }
+    have c "~(2 = 16 * d + 5)" { arith }
+    simp [a, b, c] }
+  { intro; rewrite [fdbound_def, elog_of_def, ebound_def, h1]
+    have a "(x0 + 3 = 16 * d + 7) = (x0 = 16 * d + 4)" { split { intro; arith } { intro; arith } }
+    have b "(x0 + 3 = 16 * d + 6) = (x0 = 16 * d + 3)" { split { intro; arith } { intro; arith } }
+    have c "(x0 + 3 = 16 * d + 5) = (x0 = 16 * d + 2)" { split { intro; arith } { intro; arith } }
+    rewrite [a, b, c] }
+qed
+
+theorem fdino_elog: !t. !d j. fdino t d j = eino (elog_of t) d j
+proof
+  apply trace_induct
+  { intro; rewrite [fdino_def, elog_of_def, eino_def] }
+  { intro; rewrite [fdino_def, elog_of_def, eino_def, h1]; have a "~(0 = 16 * d + 7)" { arith }; simp [a] }
+  { intro; rewrite [fdino_def, elog_of_def, eino_def, h1]; have a "~(1 = 16 * d + 7)" { arith }; simp [a] }
+  { intro; rewrite [fdino_def, elog_of_def, eino_def, h1]; have a "~(2 = 16 * d + 7)" { arith }; simp [a] }
+  { intro; rewrite [fdino_def, elog_of_def, eino_def, h1]
+    have a "(x0 + 3 = 16 * d + 7) = (x0 = 16 * d + 4)" { split { intro; arith } { intro; arith } }
+    rewrite [a] }
+qed
+
+theorem tsys_stat: !R W G j P k z c p h t nf vf.
+  svc h p /\ k 8 = 80 /\ G (elog_of t) /\
+  (!b. (!i. b i < 256) /\ (!i. i < 128 ==> W (k 1 + i)) /\ (ebound (elog_of t) (k 0) ==> (!y. y < 16 ==> b y = eino (elog_of t) (k 0) y)) ==>
+     ends (tlog R W) G j P (Mach (UPDATE k 0 0) z c (p + 4) (\q. if k 1 <= q /\ q < k 1 + 128 then b (DIFF q (k 1)) else h q) nf vf) (elog_of (Sys (16 * k 0 + 4) 16 b t))) /\
+  (!v. WORD <= v + 4095 /\ v < WORD ==> ends (tlog R W) G j P (Mach (UPDATE k 0 v) z c (p + 4) h nf vf) (elog_of t)) ==>
+  ends (tlog R W) G (j + 1) P (Mach k z c p h nf vf) (elog_of t)
+proof
+  intro
+  have op "!b. (!i. b i < 256) /\ (!i. i < 128 ==> W (k 1 + i)) /\ (ebound (elog_of t) (k 0) ==> (!y. y < 16 ==> b y = eino (elog_of t) (k 0) y)) ==> ends (tlog R W) G j (P:mach -> elog -> bool) (Mach (UPDATE k 0 0) z c (p + 4) (\q. if k 1 <= q /\ q < k 1 + 128 then b (DIFF q (k 1)) else h q) nf vf) (elog_of (Sys (16 * k 0 + 4) 16 b t))" { assumption }
+  have er "!v. WORD <= v + 4095 /\ v < WORD ==> ends (tlog R W) G j (P:mach -> elog -> bool) (Mach (UPDATE k 0 v) z c (p + 4) h nf vf) (elog_of t)" { assumption }
+  have k8 "k 8 = 80" { assumption }
+  apply ends_rule2
+  { assumption }
+  { unfold [canstep_def]; exists "Mach (UPDATE k 0 18446744073709551615) z c (p + 4) h nf vf" "elog_of t"
+    apply tlog_tnext; rewrite [tnext_def]; right; right; right; right; right
+    split { assumption } { rewrite [k8]; apply sysrun_fail_more; conjs >> { { left; arith } | { simp [] } | { unfold [WORD_def]; arith } } } }
+  { intro
+    have tn "tlog R W (Mach k z c p h nf vf) (elog_of t) s1 t1" { assumption }
+    obtain "?u1. t1 = elog_of u1 /\ tnext (Mach k z c p h nf vf) R W t s1 u1" { apply tlog_back; assumption }
+    have te "t1 = elog_of u1" { assumption }
+    have tx "tnext (Mach k z c p h nf vf) R W t s1 u1" { assumption }
+    unfold_at tx [tnext_def]
+    have dj "(~svc h p /\ s1 = go (fetch h p) R W k z c p h nf vf /\ u1 = t) \/ (svc h p /\ k 8 = 63 /\ k 0 = 0 /\ (?n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (p + 4) (\x. if k 1 <= x /\ x < k 1 + n then b (DIFF x (k 1)) else h x) nf vf /\ u1 = Got n b t)) \/ (svc h p /\ k 8 = 64 /\ k 0 = 1 /\ (?n. n <= k 2 /\ (!i. i < n ==> R (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (p + 4) h nf vf /\ u1 = Put n (\i. h (k 1 + i)) t)) \/ (svc h p /\ (k 8 = 63 \/ k 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (p + 4) h nf vf /\ u1 = t)) \/ (svc h p /\ k 8 = 93 /\ ~closed t /\ s1 = Mach k z c p h nf vf /\ u1 = Exit (k 0) t) \/ (svc h p /\ sysrun (k 8) k h R W z c p nf vf t s1 u1)" { assumption }
+    cases dj
+    { have no "~svc h p" { assumption }; absurd }
+    { have no "k 8 = 63" { assumption }; unfold_at no [k8]; arith }
+    { have no "k 8 = 64" { assumption }; unfold_at no [k8]; arith }
+    { have no "k 8 = 63 \/ k 8 = 64" { assumption }; cases no { have x "k 8 = 63" { assumption }; unfold_at x [k8]; arith } { have x "k 8 = 64" { assumption }; unfold_at x [k8]; arith } }
+    { have no "k 8 = 93" { assumption }; unfold_at no [k8]; arith }
+    { have so "sysrun (k 8) k h R W z c p nf vf t s1 u1" { assumption }; unfold_at so [k8]
+      have oc "(?b. (!i. b i < 256) /\ (!i. i < 128 ==> W (k 1 + i)) /\ (fdbound t (k 0) ==> (!j. j < 16 ==> b j = fdino t (k 0) j)) /\ s1 = Mach (UPDATE k 0 0) z c (p + 4) (\q. if k 1 <= q /\ q < k 1 + 128 then b (DIFF q (k 1)) else h q) nf vf /\ u1 = Sys (16 * k 0 + 4) 16 b t) \/ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (p + 4) h nf vf /\ u1 = t)" { apply sysrun_stat "R" "W"; assumption }
+      cases oc
+      { have se "s1 = Mach (UPDATE k 0 0) z c (p + 4) (\q. if k 1 <= q /\ q < k 1 + 128 then b (DIFF q (k 1)) else h q) nf vf" { assumption }
+        have ue "u1 = Sys (16 * k 0 + 4) 16 b t" { assumption }
+        have bd "ebound (elog_of t) (k 0) ==> (!y. y < 16 ==> b y = eino (elog_of t) (k 0) y)" { have x "fdbound t (k 0) ==> (!j. j < 16 ==> b j = fdino t (k 0) j)" { assumption }; unfold_at x [fdbound_elog, fdino_elog]; assumption }
+        rewrite [se, te, ue]; apply op; conjs >> assumption }
+      { have se "s1 = Mach (UPDATE k 0 v) z c (p + 4) h nf vf" { assumption }
+        have ue "u1 = t" { assumption }
+        rewrite [se, te, ue]; apply er >> assumption } } }
+qed
+
+theorem tsys_trunc: !R W G j P k z c p h t nf vf.
+  svc h p /\ k 8 = 46 /\ G (elog_of t) /\
+  ends (tlog R W) G j P (Mach (UPDATE k 0 0) z c (p + 4) h nf vf) (elog_of (Sys (16 * k 0 + 5) 1 (\i. k 1) t)) /\
+  (!v. WORD <= v + 4095 /\ v < WORD ==> ends (tlog R W) G j P (Mach (UPDATE k 0 v) z c (p + 4) h nf vf) (elog_of t)) ==>
+  ends (tlog R W) G (j + 1) P (Mach k z c p h nf vf) (elog_of t)
+proof
+  intro
+  have op "ends (tlog R W) G j (P:mach -> elog -> bool) (Mach (UPDATE k 0 0) z c (p + 4) h nf vf) (elog_of (Sys (16 * k 0 + 5) 1 (\i. k 1) t))" { assumption }
+  have er "!v. WORD <= v + 4095 /\ v < WORD ==> ends (tlog R W) G j (P:mach -> elog -> bool) (Mach (UPDATE k 0 v) z c (p + 4) h nf vf) (elog_of t)" { assumption }
+  have k8 "k 8 = 46" { assumption }
+  apply ends_rule2
+  { assumption }
+  { unfold [canstep_def]; exists "Mach (UPDATE k 0 18446744073709551615) z c (p + 4) h nf vf" "elog_of t"
+    apply tlog_tnext; rewrite [tnext_def]; right; right; right; right; right
+    split { assumption } { rewrite [k8]; apply sysrun_fail_more; conjs >> { { right; arith } | { simp [] } | { unfold [WORD_def]; arith } } } }
+  { intro
+    have tn "tlog R W (Mach k z c p h nf vf) (elog_of t) s1 t1" { assumption }
+    obtain "?u1. t1 = elog_of u1 /\ tnext (Mach k z c p h nf vf) R W t s1 u1" { apply tlog_back; assumption }
+    have te "t1 = elog_of u1" { assumption }
+    have tx "tnext (Mach k z c p h nf vf) R W t s1 u1" { assumption }
+    unfold_at tx [tnext_def]
+    have dj "(~svc h p /\ s1 = go (fetch h p) R W k z c p h nf vf /\ u1 = t) \/ (svc h p /\ k 8 = 63 /\ k 0 = 0 /\ (?n b. n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (p + 4) (\x. if k 1 <= x /\ x < k 1 + n then b (DIFF x (k 1)) else h x) nf vf /\ u1 = Got n b t)) \/ (svc h p /\ k 8 = 64 /\ k 0 = 1 /\ (?n. n <= k 2 /\ (!i. i < n ==> R (k 1 + i)) /\ s1 = Mach (UPDATE k 0 n) z c (p + 4) h nf vf /\ u1 = Put n (\i. h (k 1 + i)) t)) \/ (svc h p /\ (k 8 = 63 \/ k 8 = 64) /\ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (p + 4) h nf vf /\ u1 = t)) \/ (svc h p /\ k 8 = 93 /\ ~closed t /\ s1 = Mach k z c p h nf vf /\ u1 = Exit (k 0) t) \/ (svc h p /\ sysrun (k 8) k h R W z c p nf vf t s1 u1)" { assumption }
+    cases dj
+    { have no "~svc h p" { assumption }; absurd }
+    { have no "k 8 = 63" { assumption }; unfold_at no [k8]; arith }
+    { have no "k 8 = 64" { assumption }; unfold_at no [k8]; arith }
+    { have no "k 8 = 63 \/ k 8 = 64" { assumption }; cases no { have x "k 8 = 63" { assumption }; unfold_at x [k8]; arith } { have x "k 8 = 64" { assumption }; unfold_at x [k8]; arith } }
+    { have no "k 8 = 93" { assumption }; unfold_at no [k8]; arith }
+    { have so "sysrun (k 8) k h R W z c p nf vf t s1 u1" { assumption }; unfold_at so [k8]
+      have oc "(s1 = Mach (UPDATE k 0 0) z c (p + 4) h nf vf /\ u1 = Sys (16 * k 0 + 5) 1 (\i. k 1) t) \/ (?v. WORD <= v + 4095 /\ v < WORD /\ s1 = Mach (UPDATE k 0 v) z c (p + 4) h nf vf /\ u1 = t)" { apply sysrun_trunc "R" "W"; assumption }
+      cases oc
+      { have se "s1 = Mach (UPDATE k 0 0) z c (p + 4) h nf vf" { assumption }
+        have ue "u1 = Sys (16 * k 0 + 5) 1 (\i. k 1) t" { assumption }
+        rewrite [se, te, ue]; assumption }
+      { have se "s1 = Mach (UPDATE k 0 v) z c (p + 4) h nf vf" { assumption }
+        have ue "u1 = t" { assumption }
+        rewrite [se, te, ue]; apply er >> assumption } } }
+qed
+
+define espent (b:num) (y:elog) = (b <= esize y);
+
+theorem spent_app: !b e t. espent b t ==> espent b (eapp e t)
+proof intro; have a "espent b t" { assumption }; unfold_at a [espent_def]; unfold [espent_def]; rewrite [esize_len]; arith qed
+
+theorem spent_not: !b t. ~espent b t ==> esize t < b
+proof intro; have a "~espent b t" { assumption }; unfold_at a [espent_def]; arith qed
+
+theorem io_size: !e. io_only e ==> esize e = ecount e + wcount e
+proof
+  apply elog_induct
+  { intro; rewrite [esize_def, ecount_def, wcount_def]; arith }
+  { intro
+    have r "io_only (Ev x0 x1 x2 x3)" { assumption }
+    unfold_at r [io_only_def]
+    have ih "esize x3 = ecount x3 + wcount x3" { apply h1; assumption }
+    have kk "x0 = 0 \/ x0 = 1" { assumption }
+    cases kk
+    { have k "x0 = 0" { assumption }; simp [esize_def, ecount_def, wcount_def, k, ih]; arith }
+    { have k "x0 = 1" { assumption }; simp [esize_def, ecount_def, wcount_def, k, ih]; arith } }
+qed
+
+theorem evx_seq: !N G X (P:'s -> 't -> bool) (Q:'s -> 't -> bool) s t.
+  evs N G (\s t. X t \/ P s t) s t ==> (!s1 t1. P s1 t1 ==> evs N G (\s t. X t \/ Q s t) s1 t1) ==> evs N G (\s t. X t \/ Q s t) s t
+proof
+  intro
+  apply evs_seq "N" "G" "\s t. X t \/ (P:'s -> 't -> bool) s t" >> { assumption | {
+    intro
+    have d "X t1 \/ (P:'s -> 't -> bool) s1 t1" { assumption }
+    cases d
+    { apply evs_rule1; left; assumption }
+    { apply h2; assumption } } }
+qed
+
+theorem evx_exit: !N G X (P:'s -> 't -> bool) s t. X t ==> evs N G (\s t. X t \/ P s t) s t
+proof intro; apply evs_rule1; left; assumption qed
+
+theorem evs_evx: !N G X (P:'s -> 't -> bool) s t. evs N G P s t ==> evs N G (\s t. X t \/ P s t) s t
+proof
+  intro; apply evs_weak "N" "G" "G" "P" >> { { intro; assumption } | { intro; right; assumption } | assumption }
+qed
+
+define meets2x (N:(num -> bool) -> (num -> bool) -> 's -> 't -> 's -> 't -> bool) C (n:num)
+  (M:(num -> num) -> num -> bool) (A:(num -> num) -> (num -> num) -> 't -> 't -> bool)
+  (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> 't -> (num -> (num -> num) -> 't -> bool) -> bool) (X:(num -> num) -> (num -> num) -> 't -> 't -> bool) (q:num) =
+  !R W s t Q. c_enter C s q /\ c_room C R W s n /\
+    Z (\p. R p /\ ~c_own C s n p) (\p. W p /\ ~c_own C s n p) (c_args C s) (c_mem C s) t Q ==>
+    evs (N R W) (A (c_args C s) (c_mem C s) t)
+      (\u t1. X (c_args C s) (c_mem C s) t t1 \/ (c_leave C s u /\ Q (c_result C u) (c_mem C u) t1 /\
+        (!p. ~c_own C s n p /\ ~M (c_args C s) p ==> c_mem C u p = c_mem C s p))) s t;
+
+theorem meets2_x: !N C n M (A:(num -> num) -> (num -> num) -> 't -> 't -> bool) Z X q.
+  meets2 (N:(num -> bool) -> (num -> bool) -> 's -> 't -> 's -> 't -> bool) C n M A Z q ==> meets2x N C n M A Z X q
+proof
+  intro; unfold [meets2x_def]; intro
+  have e "evs ((N:(num -> bool) -> (num -> bool) -> 's -> 't -> 's -> 't -> bool) R W) ((A:(num -> num) -> (num -> num) -> 't -> 't -> bool) (c_args C s) (c_mem C s) t) (\u t1. c_leave C s u /\ Q (c_result C u) (c_mem C u) t1 /\ (!p. ~c_own C s n p /\ ~M (c_args C s) p ==> c_mem C u p = c_mem C s p)) s t"
+    { apply meets2_at "N" "C" "n" "M" "A" "Z" "q" >> assumption }
+  apply evs_weak "N R W" "A (c_args C s) (c_mem C s) t" "A (c_args C s) (c_mem C s) t" "\u t1. c_leave C s u /\ Q (c_result C u) (c_mem C u) t1 /\ (!p. ~c_own C s n p /\ ~M (c_args C s) p ==> c_mem C u p = c_mem C s p)" >> { assumption | { intro; assumption } | { intro; right; conjs >> assumption } }
+qed
+
+theorem meets2x_at: !N C n M (A:(num -> num) -> (num -> num) -> 't -> 't -> bool) Z X q R W (s:'s) t Q.
+  meets2x N C n M A Z X q ==> c_enter C s q ==> c_room C R W s n ==>
+  Z (\p. R p /\ ~c_own C s n p) (\p. W p /\ ~c_own C s n p) (c_args C s) (c_mem C s) t Q ==>
+  evs (N R W) (A (c_args C s) (c_mem C s) t) (\u t1. X (c_args C s) (c_mem C s) t t1 \/ (c_leave C s u /\ Q (c_result C u) (c_mem C u) t1 /\ (!p. ~c_own C s n p /\ ~M (c_args C s) p ==> c_mem C u p = c_mem C s p))) s t
+proof
+  intro; unfold_at h1 [meets2x_def]; apply h1 >> assumption
+qed
+
+theorem meets2x_eqn: !N C a b M (A:(num -> num) -> (num -> num) -> elog -> elog -> bool) Z X q. meets2x N C a M A Z X q ==> a = b ==> meets2x N C b M A Z X q
+proof intro; have e "a = b" { assumption }; have m "meets2x N C a M A Z X q" { assumption }; unfold_at m [e]; assumption qed
+
+define io_any (t:elog) (t1:elog) = ?e. t1 = eapp e t /\ io_only e;
+
+define contract_any P (E:'a -> num -> seq -> num -> seq -> num -> bool) (t:elog) (Q:num -> 'a -> elog -> bool) =
+  P /\ (!e w v. io_only e /\ E w v (gread e) (ecount e) (gwrote e) (wcount e) ==> Q v w (eapp e t));
+
+theorem any_app_eq: !a b. io_only (eapp a b) <=> io_only a /\ io_only b
+proof intro; rewrite [io_app_eq] qed
+
+theorem any_app: !a b. io_only a /\ io_only b ==> io_only (eapp a b)
+proof intro; rewrite [io_app_eq]; split >> assumption qed
+
+theorem ro_any: !e. reads_only e ==> io_only e /\ wcount e = 0 /\ wlen e = 0
+proof intro; apply ro_io; assumption qed
+
+theorem ro_any1: !e. reads_only e ==> io_only e
+proof intro; apply ro_io1; assumption qed
+
+theorem any_nil: io_only Enil
+proof simp [io_only_def] qed
+
+theorem any_refl: !t. io_any t t
+proof
+  intro; unfold [io_any_def]; exists "Enil"; conjs { rewrite [eapp_def] } { simp [io_only_def] }
+qed
+
+theorem any_put: !t n (b:num -> num). io_any t (Ev 1 n b t)
+proof
+  intro; unfold [io_any_def]; exists "Ev 1 n b Enil"; conjs
+  { rewrite [eapp_def] }
+  { simp [io_only_def] }
+qed
+
+theorem io_any_of: !K N t t1. io_ok K N t t1 ==> io_any t t1
+proof
+  intro; unfold_at h1 [io_ok_def]
+  unfold [io_any_def]; exists "e"; conjs >> assumption
+qed
+
+theorem rd_any: !K N t t1. rd_ok K N t t1 ==> io_any t t1
+proof
+  intro; apply io_any_of "K" "N"; apply rd_io; assumption
+qed
+
+theorem any_back: !t0 e k m (c:num -> num). io_any t0 (Ev k m c (eapp e t0)) ==> io_any t0 (eapp e t0)
+proof
+  intro; unfold_at h1 [io_any_def]
+  have eq "Ev k m c (eapp e t0) = eapp e' t0" { assumption }
+  have eq2 "eapp (Ev k m c e) t0 = eapp e' t0" { rewrite [eapp_def, eq] }
+  have ee "Ev k m c e = e'" { apply eapp_cancel "Ev k m c e" "e'" "t0"; assumption }
+  have io "io_only e'" { assumption }
+  have ee2 "e' = Ev k m c e" { rewrite [ee] }
+  unfold_at io [ee2, io_only_def]
+  unfold [io_any_def]; exists "e"; conjs >> { simp [] | assumption }
+qed
+
+theorem any_back_any: !t0 e. (?k m (c:num -> num). io_any t0 (Ev k m c (eapp e t0))) ==> io_any t0 (eapp e t0)
+proof intro; apply any_back "t0" "e" "k" "m" "c"; assumption qed
+
+theorem contract_any_more: !P E t (Q:num -> 'a -> elog -> bool) Q1.
+  (!v w e. io_only e /\ Q v w (eapp e t) ==> Q1 v w (eapp e t)) ==> contract_any P E t Q ==> contract_any P E t Q1
+proof
+  intro; have c "contract_any P E t (Q:num -> 'a -> elog -> bool)" { assumption }; unfold_at c [contract_any_def]
+  unfold [contract_any_def]; split { assumption }
+  intro; apply h1; conjs >> { assumption | { apply h4; conjs >> assumption } }
+qed
+
+theorem evs_weakx: !N G G1 X (P:'s -> 't -> bool) P1. (!t. G t ==> G1 t) ==> (!s t. P s t ==> P1 s t) ==>
+  !s t. evs N G (\s t. X t \/ P s t) s t ==> evs N G1 (\s t. X t \/ P1 s t) s t
+proof
+  intro
+  apply evs_weak "N" "G" "G1" "\s t. X t \/ (P:'s -> 't -> bool) s t" >> { assumption | {
+    intro
+    have d "X t' \/ (P:'s -> 't -> bool) s' t'" { assumption }
+    cases d { left; assumption } { right; apply h2; assumption } } | assumption }
+qed
+
+define eprog (b:num) (y:elog) (a:num) (m:num) (k:num) = (b < esize y + a \/ (b <= esize y + a /\ m < k));
+
+theorem eprog_split: !b y a m k. eprog b y a m k ==> espent b y \/ (?a1. a1 < a /\ b <= esize y + a1) \/ (b <= esize y + a /\ m < k)
+proof
+  intro
+  have p "b < esize y + a \/ (b <= esize y + a /\ m < k)" { have p0 "eprog b y a m k" { assumption }; unfold_at p0 [eprog_def]; assumption }
+  cases p { cases "a = 0" { left; unfold [espent_def]; arith } { right; left; have d "a = 1 + DIFF a 1" { apply diff_spec; arith }; exists "DIFF a 1"; arith } } { right; right; split >> assumption }
+qed
+
+theorem prog_ev: !b e y a m k. b <= esize y + a ==> 0 < esize e ==> eprog b (eapp e y) a m k
+proof intro; unfold [eprog_def, esize_len]; left; arith qed
+
+theorem prog_m: !b e y a m k. b <= esize y + a ==> m < k ==> eprog b (eapp e y) a m k
+proof intro; unfold [eprog_def, esize_len]; right; split >> { arith | assumption } qed
+
+theorem prog_start: !b y. b <= esize y + b
+proof intro; arith qed
+
+theorem meets2x_guard: !N C n M (A:(num -> num) -> (num -> num) -> 't -> 't -> bool) A1 Z q X.
+  meets2x (N:(num -> bool) -> (num -> bool) -> 's -> 't -> 's -> 't -> bool) C n M A Z X q ==> (!a h t x. A a h t x ==> A1 a h t x) ==> meets2x N C n M A1 Z X q
+proof
+  intro; unfold [meets2x_def]; intro
+  have e "evs ((N:(num -> bool) -> (num -> bool) -> 's -> 't -> 's -> 't -> bool) R W) ((A:(num -> num) -> (num -> num) -> 't -> 't -> bool) (c_args C s) (c_mem C s) t) (\u t1. X (c_args C s) (c_mem C s) t t1 \/ (c_leave C s u /\ Q (c_result C u) (c_mem C u) t1 /\ (!p. ~c_own C s n p /\ ~M (c_args C s) p ==> c_mem C u p = c_mem C s p))) s t"
+    { apply meets2x_at "N" "C" "n" "M" "A" "Z" "X" "q" >> assumption }
+  apply evs_weakx "N R W" "A (c_args C s) (c_mem C s) t" "A1 (c_args C s) (c_mem C s) t" "X (c_args C s) (c_mem C s) t" "\u t1. c_leave C s u /\ Q (c_result C u) (c_mem C u) t1 /\ (!p. ~c_own C s n p /\ ~M (c_args C s) p ==> c_mem C u p = c_mem C s p)" "\u t1. c_leave C s u /\ Q (c_result C u) (c_mem C u) t1 /\ (!p. ~c_own C s n p /\ ~M (c_args C s) p ==> c_mem C u p = c_mem C s p)" >> { assumption | { intro; apply h2; assumption } | { intro; conjs >> assumption } }
+qed
+
+theorem meets2x_anyl: !N C n M (A:(num -> num) -> (num -> num) -> 't -> 't -> bool) Z q X.
+  meets2x (N:(num -> bool) -> (num -> bool) -> 's -> 't -> 's -> 't -> bool) C n M A Z X q ==> meets2x N C n M anyl Z X q
+proof
+  intro; apply meets2x_guard "N" "C" "n" "M" "A" >> { assumption | { intro; unfold [anyl_def] } }
+qed
+
+theorem guard_postx: !C n M (A:(num -> num) -> (num -> num) -> elog -> elog -> bool) Z q X.
+  meets2x tlog C n M anyl Z X q ==>
+  (!U V a h t Q. Z U V a h t Q ==> Z U V a h t (\v h1 x. Q v h1 x /\ A a h t x)) ==>
+  (!a h t e k m (c:num -> num). A a h t (Ev k m c (eapp e t)) ==> A a h t (eapp e t)) ==>
+  (!a h t x. X a h t x ==> A a h t x) ==>
+  meets2x tlog C n M A Z X q
+proof
+  intro; unfold [meets2x_def]; intro
+  have cl "!a h t e k m (c:num -> num). (A:(num -> num) -> (num -> num) -> elog -> elog -> bool) a h t (Ev k m c (eapp e t)) ==> A a h t (eapp e t)" { assumption }
+  have xa "!a h t x. X a h t x ==> (A:(num -> num) -> (num -> num) -> elog -> elog -> bool) a h t x" { assumption }
+  have zz "Z (\p. R p /\ ~c_own C s n p) (\p. W p /\ ~c_own C s n p) (c_args C s) (c_mem C s) t (\v h1 x. (Q:num -> (num -> num) -> elog -> bool) v h1 x /\ (A:(num -> num) -> (num -> num) -> elog -> elog -> bool) (c_args C s) (c_mem C s) t x)" { apply h2; assumption }
+  have e "evs (tlog R W) (anyl (c_args C s) (c_mem C s) t) (\u t1. X (c_args C s) (c_mem C s) t t1 \/ (c_leave C s u /\ ((Q:num -> (num -> num) -> elog -> bool) (c_result C u) (c_mem C u) t1 /\ (A:(num -> num) -> (num -> num) -> elog -> elog -> bool) (c_args C s) (c_mem C s) t t1) /\ (!p. ~c_own C s n p /\ ~M (c_args C s) p ==> c_mem C u p = c_mem C s p))) s t"
+    { note k meets2x_at "tlog" "C" "n" "M" "anyl" "Z" "X" "q" "R" "W" "s" "t" "\v h1 x. (Q:num -> (num -> num) -> elog -> bool) v h1 x /\ (A:(num -> num) -> (num -> num) -> elog -> elog -> bool) (c_args C s) (c_mem C s) t x"; simp_at k []; assumption }
+  have b "evs (tlog R W) (\x. anyl (c_args C s) (c_mem C s) t x /\ (A:(num -> num) -> (num -> num) -> elog -> elog -> bool) (c_args C s) (c_mem C s) t x) (\u t1. X (c_args C s) (c_mem C s) t t1 \/ (c_leave C s u /\ ((Q:num -> (num -> num) -> elog -> bool) (c_result C u) (c_mem C u) t1 /\ A (c_args C s) (c_mem C s) t t1) /\ (!p. ~c_own C s n p /\ ~M (c_args C s) p ==> c_mem C u p = c_mem C s p))) s t"
+    { apply evs_bound "tlog R W" "anyl (c_args C s) (c_mem C s) t" "\u t1. X (c_args C s) (c_mem C s) t t1 \/ (c_leave C s u /\ ((Q:num -> (num -> num) -> elog -> bool) (c_result C u) (c_mem C u) t1 /\ (A:(num -> num) -> (num -> num) -> elog -> elog -> bool) (c_args C s) (c_mem C s) t t1) /\ (!p. ~c_own C s n p /\ ~M (c_args C s) p ==> c_mem C u p = c_mem C s p))" "A (c_args C s) (c_mem C s) t" "\x. ?e. x = eapp e t"
+      { intro
+        have xe "x = eapp e t" { assumption }
+        have d "X (c_args C s) (c_mem C s) t x \/ (c_leave C s u /\ ((Q:num -> (num -> num) -> elog -> bool) (c_result C u) (c_mem C u) x /\ (A:(num -> num) -> (num -> num) -> elog -> elog -> bool) (c_args C s) (c_mem C s) t x) /\ (!p. ~c_own C s n p /\ ~M (c_args C s) p ==> c_mem C u p = c_mem C s p))" { assumption }
+        cases d
+        { apply xa; assumption }
+        { assumption } }
+      { intro1; intro1; intro1; intro1; intro; intro
+        have g "x1 = x \/ ?k m (c:num -> num). x1 = Ev k m c x" { apply tlog_grow "R" "W" "s'" "x" "s1"; assumption }
+        have xe "x = eapp e t" { assumption }
+        cases g
+        { have q1 "x1 = x" { assumption }; split { exists "e"; rewrite [q1, xe] } { intro; have a "A (c_args C s) (c_mem C s) t x1" { assumption }; unfold_at a [q1]; assumption } }
+        { have q1 "x1 = Ev k m c x" { assumption }
+          split { exists "Ev k m c e"; rewrite [q1, xe, eapp_def] }
+          { intro; rewrite [xe]; apply cl "c_args C s" "c_mem C s" "t" "e" "k" "m" "c"; have a "A (c_args C s) (c_mem C s) t x1" { assumption }; unfold_at a [q1, xe]; assumption } } }
+      { assumption }
+      { exists "Enil"; rewrite [eapp_def] } }
+  apply evs_weakx "tlog R W" "\x. anyl (c_args C s) (c_mem C s) t x /\ (A:(num -> num) -> (num -> num) -> elog -> elog -> bool) (c_args C s) (c_mem C s) t x" "A (c_args C s) (c_mem C s) t" "X (c_args C s) (c_mem C s) t" "\u t1. c_leave C s u /\ ((Q:num -> (num -> num) -> elog -> bool) (c_result C u) (c_mem C u) t1 /\ A (c_args C s) (c_mem C s) t t1) /\ (!p. ~c_own C s n p /\ ~M (c_args C s) p ==> c_mem C u p = c_mem C s p)" "\u t1. c_leave C s u /\ Q (c_result C u) (c_mem C u) t1 /\ (!p. ~c_own C s n p /\ ~M (c_args C s) p ==> c_mem C u p = c_mem C s p)" >> { { intro; cases h1; assumption } | { intro; conjs >> assumption } | assumption }
+qed
+
+theorem evs_weakx2: !N G G1 X X1 (P:'s -> 't -> bool) P1. (!t. G t ==> G1 t) ==> (!t. X t ==> X1 t) ==> (!s t. P s t ==> P1 s t) ==>
+  !s t. evs N G (\s t. X t \/ P s t) s t ==> evs N G1 (\s t. X1 t \/ P1 s t) s t
+proof
+  intro
+  apply evs_weak "N" "G" "G1" "\s t. X t \/ (P:'s -> 't -> bool) s t" >> { assumption | {
+    intro
+    have d "X t' \/ (P:'s -> 't -> bool) s' t'" { assumption }
+    cases d { left; apply h2; assumption } { right; apply h3; assumption } } | assumption }
+qed
+
+theorem io_any_refl: !t. io_any t t
+proof intro; apply any_refl qed
+
+theorem io_any_back_any: !t0 e. (?k m (c:num -> num). io_any t0 (Ev k m c (eapp e t0))) ==> io_any t0 (eapp e t0)
+proof intro; apply any_back_any; exists "k" "m" "c"; assumption qed
+
+theorem tlog_pickx: !lo hi m0 q s n (M1:(num -> num) -> num -> bool) (M2:(num -> num) -> num -> bool) (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> elog -> (num -> (num -> num) -> elog -> bool) -> bool) (Y:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> elog -> (num -> (num -> num) -> elog -> bool) -> bool) (X1:(num -> num) -> (num -> num) -> elog -> elog -> bool) (X2:(num -> num) -> (num -> num) -> elog -> elog -> bool).
+  selector s (within lo hi (fetch m0)) q /\ q + 12 + s < WORD /\
+  (!U V r h t Q. Z U V r h t Q ==> ?t0. t = elog_of t0) /\ (!U V r h t Q. Y U V r h t Q ==> ?t0. t = elog_of t0) /\
+  meets2x tlog (sys_conv lo hi m0) n M1 anyl Z X1 (q + 12) /\ meets2x tlog (sys_conv lo hi m0) n M2 anyl Y X2 (q + 12 + s) ==>
+  meets2x tlog (sys_conv lo hi m0) n (pickm M1 M2) anyl (pick2 Z Y) (pickA X1 X2) q
+proof
+  intro
+  have zl "!U V r h t Q. (Z:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> elog -> (num -> (num -> num) -> elog -> bool) -> bool) U V r h t Q ==> ?t0. t = elog_of t0" { assumption }
+  have yl "!U V r h t Q. (Y:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> elog -> (num -> (num -> num) -> elog -> bool) -> bool) U V r h t Q ==> ?t0. t = elog_of t0" { assumption }
+  have mz "meets2x tlog (sys_conv lo hi m0) n M1 anyl Z X1 (q + 12)" { assumption }
+  have my "meets2x tlog (sys_conv lo hi m0) n M2 anyl Y X2 (q + 12 + s)" { assumption }
+  obtain "?f. f = within lo hi (fetch m0)" { exists "within lo hi (fetch m0)"; simp [] }
+  have fdef "f = within lo hi (fetch m0)" { assumption }
+  have fback "within lo hi (fetch m0) = f" { rewrite [fdef] }
+  have code "selector s f q" { rewrite [fdef]; assumption }
+  unfold_at code [selector_def, installed_def]
+  have i1 "f q = Cbz 7 12" { assumption }
+  have e2 "q + 4 + 4 = q + 8" { arith }
+  have i2 "f (q + 4) = Subi 7 7 1" { assumption }
+  have i3a "f (q + 4 + 4) = Branch (4 + s)" { assumption }
+  unfold_at i3a [e2]
+  have i3 "f (q + 8) = Branch (4 + s)" { assumption }
+  unfold [meets2x_def, sys_conv_parts]; intro
+  use mach_cases "s'"
+  have se "s' = Mach x0 x1 x2 x3 x4 x5 x6" { assumption }
+  have pq "x3 = q" { have a "mpc s' = q" { assumption }; unfold_at a [se, mpc_def]; assumption }
+  have fn "fine x0 x4" { have a "fine (regs s') (memory s')" { assumption }; unfold_at a [se, regs_def, memory_def]; assumption }
+  have st "stack R W x0 n" { have a "stack R W (regs s') n" { assumption }; unfold_at a [se, regs_def]; assumption }
+  have ag "!x. lo <= x /\ x < hi ==> x4 x = m0 x" { have a "!x. lo <= x /\ x < hi ==> memory s' x = m0 x" { assumption }; unfold_at a [se, memory_def]; assumption }
+  have ut "untouched W lo hi" { assumption }
+  have pk "pick2 Z Y (\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31)) (\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31)) x0 x4 t (Q:num -> (num -> num) -> elog -> bool)"
+    { have a "pick2 Z Y (\p. R p /\ ~(regs s' 31 <= p + n /\ p < regs s' 31)) (\p. W p /\ ~(regs s' 31 <= p + n /\ p < regs s' 31)) (regs s') (memory s') t (Q:num -> (num -> num) -> elog -> bool)" { assumption }
+      unfold_at a [se, regs_def, memory_def]; assumption }
+  unfold_at pk [pick2_def]
+  have either "(x0 7 = 0 /\ Z (\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31)) (\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31)) x0 x4 t (Q:num -> (num -> num) -> elog -> bool)) \/ (~(x0 7 = 0) /\ Y (\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31)) (\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31)) (UPDATE x0 7 (DIFF (x0 7) 1)) x4 t (Q:num -> (num -> num) -> elog -> bool))" { assumption }
+  have words "!y. (x0:num -> num) y < WORD" { unfold_at fn [fine_def]; assumption }
+  rewrite [se, regs_def, memory_def, pq]
+  cases "x0 7 = 0"
+  { have zero "x0 7 = 0" { assumption }
+    have zz "Z (\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31)) (\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31)) x0 x4 t (Q:num -> (num -> num) -> elog -> bool)" { cases either { assumption } { absurd } }
+    obtain "?t0. t = elog_of t0" { apply zl "\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31)" "\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31)" "x0" "x4" "t" "Q"; assumption }
+    have te "t = elog_of t0" { assumption }
+    have w "WADD q 12 = q + 12" { apply wadd_small { simp } { arith } }
+    have s1 "step (Mach x0 x1 x2 q x4 x5 x6) f R W = Mach x0 x1 x2 (q + 12) x4 x5 x6" { rewrite [step_def, i1, go_def, zero, w]; simp }
+    have ev "evs (tlog R W) (anyl x0 x4 t) (\v t1. X1 x0 x4 t t1 \/ ((mpc v = x0 30 /\ abi (regs v) x0) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~(M1) x0 p ==> memory v p = x4 p))) (Mach x0 x1 x2 (q + 12) x4 x5 x6) t"
+      { have a "evs (tlog R W) (anyl (c_args (sys_conv lo hi m0) (Mach x0 x1 x2 (q + 12) x4 x5 x6)) (c_mem (sys_conv lo hi m0) (Mach x0 x1 x2 (q + 12) x4 x5 x6)) t) (\u t1. X1 (c_args (sys_conv lo hi m0) (Mach x0 x1 x2 (q + 12) x4 x5 x6)) (c_mem (sys_conv lo hi m0) (Mach x0 x1 x2 (q + 12) x4 x5 x6)) t t1 \/ (c_leave (sys_conv lo hi m0) (Mach x0 x1 x2 (q + 12) x4 x5 x6) u /\ (Q:num -> (num -> num) -> elog -> bool) (c_result (sys_conv lo hi m0) u) (c_mem (sys_conv lo hi m0) u) t1 /\ (!p. ~c_own (sys_conv lo hi m0) (Mach x0 x1 x2 (q + 12) x4 x5 x6) n p /\ ~M1 (c_args (sys_conv lo hi m0) (Mach x0 x1 x2 (q + 12) x4 x5 x6)) p ==> c_mem (sys_conv lo hi m0) u p = c_mem (sys_conv lo hi m0) (Mach x0 x1 x2 (q + 12) x4 x5 x6) p))) (Mach x0 x1 x2 (q + 12) x4 x5 x6) t"
+          { apply meets2x_at "tlog" "sys_conv lo hi m0" "n" "M1" "anyl" "Z" "X1" "q + 12" "R" "W" "Mach x0 x1 x2 (q + 12) x4 x5 x6" "t" "Q"
+            { assumption }
+            { unfold [sys_conv_parts]; rewrite [mpc_def, regs_def, memory_def]; conjs >> { assumption | rewrite [] | { intro; apply ag >> assumption } } }
+            { unfold [sys_conv_parts]; rewrite [regs_def]; conjs >> assumption }
+            { unfold [sys_conv_parts]; rewrite [regs_def, memory_def]; assumption } }
+        unfold_at a [sys_conv_parts, regs_def, memory_def]; assumption }
+    rewrite [te]
+    apply seg_go2 "R" "W" "lo" "hi" "m0" "Mach x0 x1 x2 q x4 x5 x6" "anyl x0 x4 (elog_of t0)" "\v t1. pickA X1 X2 x0 x4 (elog_of t0) t1 \/ ((mpc v = x0 30 /\ abi (regs v) x0) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~(pickm (M1:(num -> num) -> num -> bool) (M2:(num -> num) -> num -> bool)) x0 p ==> memory v p = x4 p))" "t0" >> { assumption | { intro; rewrite [memory_def]; apply ag >> assumption } | { unfold [anyl_def] } | {
+      exists "Mach x0 x1 x2 (q + 12) x4 x5 x6"; split { rewrite [fback]; apply reaches_rule2; rewrite [s1]; apply reaches_rule1 }
+      unfold [evg_def]; intro
+      have ev0 "evs (tlog R W) (anyl x0 x4 (elog_of t0)) (\v t1. X1 x0 x4 (elog_of t0) t1 \/ ((mpc v = x0 30 /\ abi (regs v) x0) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~(M1) x0 p ==> memory v p = x4 p))) (Mach x0 x1 x2 (q + 12) x4 x5 x6) (elog_of t0)" { have a "evs (tlog R W) (anyl x0 x4 t) (\v t1. X1 x0 x4 t t1 \/ ((mpc v = x0 30 /\ abi (regs v) x0) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~(M1) x0 p ==> memory v p = x4 p))) (Mach x0 x1 x2 (q + 12) x4 x5 x6) t" { assumption }; unfold_at a [te]; assumption }
+      apply evs_weak "tlog R W" "anyl x0 x4 (elog_of t0)" "anyl x0 x4 (elog_of t0)" "\v t1. X1 x0 x4 (elog_of t0) t1 \/ ((mpc v = x0 30 /\ abi (regs v) x0) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~(M1) x0 p ==> memory v p = x4 p))" "\v t1. pickA X1 X2 x0 x4 (elog_of t0) t1 \/ ((mpc v = x0 30 /\ abi (regs v) x0) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~(pickm (M1:(num -> num) -> num -> bool) (M2:(num -> num) -> num -> bool)) x0 p ==> memory v p = x4 p))" >> { assumption | { intro; assumption } | {
+        intro_as "v" "t1"; intro
+        have d "X1 x0 x4 (elog_of t0) t1 \/ ((mpc v = x0 30 /\ abi (regs v) x0) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~(M1) x0 p ==> memory v p = x4 p))" { assumption }
+        cases d
+        { left; unfold [pickA_def]; left; split >> assumption }
+        { right
+        have fr "!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~M1 x0 p ==> memory v p = x4 p" { assumption }
+        conjs >> { assumption | { intro1; intro; apply fr { assumption } { intro; have no "~pickm M1 M2 x0 p" { assumption }; simp_at no [pickm_def, zero] } } } } } } } }
+  }
+  { have nf "~(x0 7 = 0)" { assumption }
+    have yy "Y (\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31)) (\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31)) (UPDATE x0 7 (DIFF (x0 7) 1)) x4 t (Q:num -> (num -> num) -> elog -> bool)" { cases either { absurd } { assumption } }
+    obtain "?t0. t = elog_of t0" { apply yl "\p. R p /\ ~(x0 31 <= p + n /\ p < x0 31)" "\p. W p /\ ~(x0 31 <= p + n /\ p < x0 31)" "UPDATE x0 7 (DIFF (x0 7) 1)" "x4" "t" "Q"; assumption }
+    have te "t = elog_of t0" { assumption }
+    have one "1 <= x0 7" { note zo zero_or_more "x0 7"; cases zo { absurd } { assumption } }
+    note dd diff_spec "x0 7" "1"
+    note r7 words "7"
+    have sub "WSUB (x0 7) 1 = DIFF (x0 7) 1" { apply wsub_small { arith } { assumption } }
+    have dl "DIFF (x0 7) 1 < WORD" { arith }
+    clear dd
+    obtain "?u. u = UPDATE x0 7 (DIFF (x0 7) 1)" { exists "UPDATE x0 7 (DIFF (x0 7) 1)"; simp }
+    have ud "u = UPDATE x0 7 (DIFF (x0 7) 1)" { assumption }
+    have back "UPDATE x0 7 (DIFF (x0 7) 1) = u" { rewrite [ud] }
+    unfold_at yy [back]
+    have uo "!y. ~(y = 7) ==> u y = x0 y" { intro; rewrite [ud]; apply update_same; assumption }
+    have u31 "u 31 = x0 31" { apply uo; simp }
+    have u30 "u 30 = x0 30" { apply uo; simp }
+    have fu "fine u x4"
+      { unfold_at fn [fine_def]; unfold [fine_def]; split
+        { intro; cases "y = 7"
+          { have e "y = 7" { assumption }; rewrite [e, ud, update_at]; assumption }
+          { note e uo "y"; rewrite [e]; apply words } }
+        { assumption } }
+    have su "stack R W u n" { unfold_at st [stack_def]; unfold [stack_def, u31]; conjs >> assumption }
+    have abu "abi u x0" { rewrite [ud]; apply abi_upd; arith }
+    clear ud
+    have w1 "WADD q 4 = q + 4" { apply wadd_small { simp } { arith } }
+    have w2 "WADD (q + 4) 4 = q + 8" { apply wadd_small { arith } { arith } }
+    have w3 "WADD (q + 8) (4 + s) = q + 12 + s" { apply wadd_small { arith } { assumption } }
+    have no "x0 7 = 0 <=> F" { split { intro; absurd } { intro; absurd } }
+    have s1 "step (Mach x0 x1 x2 q x4 x5 x6) f R W = Mach x0 x1 x2 (q + 4) x4 x5 x6" { rewrite [step_def, i1, go_def, no, cond_false, w1] }
+    have s2 "step (Mach x0 x1 x2 (q + 4) x4 x5 x6) f R W = Mach u x1 x2 (q + 8) x4 x5 x6" { rewrite [step_def, i2, go_def, sub, back, w2] }
+    have s3 "step (Mach u x1 x2 (q + 8) x4 x5 x6) f R W = Mach u x1 x2 (q + 12 + s) x4 x5 x6" { rewrite [step_def, i3, go_def, w3] }
+    have ev "evs (tlog R W) (anyl u x4 t) (\v t1. X2 u x4 t t1 \/ ((mpc v = u 30 /\ abi (regs v) u) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(u 31 <= p + n /\ p < u 31) /\ ~(M2) u p ==> memory v p = x4 p))) (Mach u x1 x2 (q + 12 + s) x4 x5 x6) t"
+      { have a "evs (tlog R W) (anyl (c_args (sys_conv lo hi m0) (Mach u x1 x2 (q + 12 + s) x4 x5 x6)) (c_mem (sys_conv lo hi m0) (Mach u x1 x2 (q + 12 + s) x4 x5 x6)) t) (\v t1. X2 (c_args (sys_conv lo hi m0) (Mach u x1 x2 (q + 12 + s) x4 x5 x6)) (c_mem (sys_conv lo hi m0) (Mach u x1 x2 (q + 12 + s) x4 x5 x6)) t t1 \/ (c_leave (sys_conv lo hi m0) (Mach u x1 x2 (q + 12 + s) x4 x5 x6) v /\ (Q:num -> (num -> num) -> elog -> bool) (c_result (sys_conv lo hi m0) v) (c_mem (sys_conv lo hi m0) v) t1 /\ (!p. ~c_own (sys_conv lo hi m0) (Mach u x1 x2 (q + 12 + s) x4 x5 x6) n p /\ ~M2 (c_args (sys_conv lo hi m0) (Mach u x1 x2 (q + 12 + s) x4 x5 x6)) p ==> c_mem (sys_conv lo hi m0) v p = c_mem (sys_conv lo hi m0) (Mach u x1 x2 (q + 12 + s) x4 x5 x6) p))) (Mach u x1 x2 (q + 12 + s) x4 x5 x6) t"
+          { apply meets2x_at "tlog" "sys_conv lo hi m0" "n" "M2" "anyl" "Y" "X2" "q + 12 + s" "R" "W" "Mach u x1 x2 (q + 12 + s) x4 x5 x6" "t" "Q"
+            { assumption }
+            { unfold [sys_conv_parts]; rewrite [mpc_def, regs_def, memory_def]; conjs >> { assumption | rewrite [] | { intro; apply ag >> assumption } } }
+            { unfold [sys_conv_parts]; rewrite [regs_def, u31]; conjs >> assumption }
+            { unfold [sys_conv_parts]; rewrite [regs_def, memory_def, u31]; assumption } }
+        unfold_at a [sys_conv_parts, regs_def, memory_def]; assumption }
+    rewrite [te]
+    apply seg_go2 "R" "W" "lo" "hi" "m0" "Mach x0 x1 x2 q x4 x5 x6" "anyl x0 x4 (elog_of t0)" "\v t1. pickA X1 X2 x0 x4 (elog_of t0) t1 \/ ((mpc v = x0 30 /\ abi (regs v) x0) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~(pickm (M1:(num -> num) -> num -> bool) (M2:(num -> num) -> num -> bool)) x0 p ==> memory v p = x4 p))" "t0" >> { assumption | { intro; rewrite [memory_def]; apply ag >> assumption } | { unfold [anyl_def] } | {
+      exists "Mach u x1 x2 (q + 12 + s) x4 x5 x6"; split { rewrite [fback]; apply reaches_rule2; rewrite [s1]; apply reaches_rule2; rewrite [s2]; apply reaches_rule2; rewrite [s3]; apply reaches_rule1 }
+      unfold [evg_def]; intro
+      have ev0 "evs (tlog R W) (anyl u x4 (elog_of t0)) (\v t1. X2 u x4 (elog_of t0) t1 \/ ((mpc v = u 30 /\ abi (regs v) u) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(u 31 <= p + n /\ p < u 31) /\ ~(M2) u p ==> memory v p = x4 p))) (Mach u x1 x2 (q + 12 + s) x4 x5 x6) (elog_of t0)" { have a "evs (tlog R W) (anyl u x4 t) (\v t1. X2 u x4 t t1 \/ ((mpc v = u 30 /\ abi (regs v) u) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(u 31 <= p + n /\ p < u 31) /\ ~(M2) u p ==> memory v p = x4 p))) (Mach u x1 x2 (q + 12 + s) x4 x5 x6) t" { assumption }; unfold_at a [te]; assumption }
+      apply evs_weak "tlog R W" "anyl u x4 (elog_of t0)" "anyl x0 x4 (elog_of t0)" "\v t1. X2 u x4 (elog_of t0) t1 \/ ((mpc v = u 30 /\ abi (regs v) u) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(u 31 <= p + n /\ p < u 31) /\ ~(M2) u p ==> memory v p = x4 p))" "\v t1. pickA X1 X2 x0 x4 (elog_of t0) t1 \/ ((mpc v = x0 30 /\ abi (regs v) x0) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(x0 31 <= p + n /\ p < x0 31) /\ ~(pickm (M1:(num -> num) -> num -> bool) (M2:(num -> num) -> num -> bool)) x0 p ==> memory v p = x4 p))" >> { assumption | { intro; unfold [anyl_def] } | {
+        intro_as "v" "t1"; intro
+        have d "X2 u x4 (elog_of t0) t1 \/ ((mpc v = u 30 /\ abi (regs v) u) /\ (Q:num -> (num -> num) -> elog -> bool) (regs v 0) (memory v) t1 /\ (!p. ~(u 31 <= p + n /\ p < u 31) /\ ~(M2) u p ==> memory v p = x4 p))" { assumption }
+        cases d
+        { left; unfold [pickA_def]; right; split { assumption } { rewrite [back]; assumption } }
+        { right
+        have pc "mpc v = u 30" { assumption }
+        have fr "!p. ~(u 31 <= p + n /\ p < u 31) /\ ~M2 u p ==> memory v p = x4 p" { assumption }
+        conjs
+        { rewrite [pc, u30] }
+        { apply abi_link "regs v" "u" "x0" >> assumption }
+        { assumption }
+        { intro1; intro; apply fr { rewrite [u31]; assumption } { intro; have np "~pickm M1 M2 x0 p" { assumption }; have yes "pickm M1 M2 x0 p" { unfold [pickm_def]; right; split { assumption } { rewrite [back]; assumption } }; absurd } } } } } } }
+  }
+qed
+
+theorem any_ext: !w e t lg y. y = eapp w lg ==> io_only w ==> lg = eapp e t ==> io_only e ==> io_any t y
+proof
+  intro
+  have ye "y = eapp w lg" { assumption }
+  have le "lg = eapp e t" { assumption }
+  unfold [io_any_def]
+  exists "eapp w e"
+  split { rewrite [ye, le, eapp_assoc] } { apply any_app >> assumption }
+qed
+
+theorem any_trans: !t lg y. io_any t lg ==> io_any lg y ==> io_any t y
+proof
+  intro
+  have a "io_any t lg" { assumption }
+  have b "io_any lg y" { assumption }
+  unfold_at a [io_any_def]
+  have le "lg = eapp e t" { assumption }
+  have ie "io_only e" { assumption }
+  unfold_at b [io_any_def]
+  have ye "y = eapp e' lg" { assumption }
+  have iw "io_only e'" { assumption }
+  apply any_ext "e'" "e" "t" "lg" "y" >> assumption
+qed
+
+theorem exit_any: !e lg t b y P. lg = eapp e t ==> io_only e ==> (P ==> io_any lg y) ==> espent b y /\ P ==> espent b y /\ io_any t y
+proof
+  intro
+  have le "lg = eapp e t" { assumption }
+  have ie "io_only e" { assumption }
+  have k "io_any lg y" { apply h3; assumption }
+  split { assumption }
+  apply any_trans "t" "lg" "y" >> { assumption | { unfold [io_any_def]; exists "e"; split >> assumption } }
+qed
+
+theorem exit_any2: !e lg t b y P. lg = eapp e t ==> io_only e ==> (P ==> io_any lg y) ==> espent b y /\ P ==> io_any t y
+proof
+  intro
+  have k "espent b y /\ io_any t y" { apply exit_any "e" "lg" "t" "b" "y" "P" >> assumption }
+  cases k; assumption
+qed
+
+primrec kcount_r:
+  (!K. kcount_r Enil K = 0) /\
+  (!k n (b:num -> num) e K. kcount_r (Ev k n b e) K = kcount_r e K + (if k = K then 1 else 0));
+
+primrec klen_r:
+  (!K. klen_r Enil K = 0) /\
+  (!k n (b:num -> num) e K. klen_r (Ev k n b e) K = klen_r e K + (if k = K then n else 0));
+
+primrec kat_r:
+  (!K i. kat_r Enil K i = 0) /\
+  (!k n (b:num -> num) e K i. kat_r (Ev k n b e) K i = (if k = K then (if i < klen_r e K then kat_r e K i else b (DIFF i (klen_r e K))) else kat_r e K i));
+
+define kcount K (e:elog) = kcount_r e K;
+
+define klen K (e:elog) = klen_r e K;
+
+define kat K (e:elog) i = kat_r e K i;
+
+define kseq K (e:elog) = sq_of (klen K e) (kat K e);
+
+theorem kcount_eq: (!K. kcount K Enil = 0) /\ (!K k n (b:num -> num) e. kcount K (Ev k n b e) = kcount K e + (if k = K then 1 else 0))
+proof split >> { intro; unfold [kcount_def]; rewrite [kcount_r_def] } qed
+
+theorem klen_eq: (!K. klen K Enil = 0) /\ (!K k n (b:num -> num) e. klen K (Ev k n b e) = klen K e + (if k = K then n else 0))
+proof split >> { intro; unfold [klen_def]; rewrite [klen_r_def] } qed
+
+theorem kat_eq: (!K i. kat K Enil i = 0) /\ (!K k n (b:num -> num) e i. kat K (Ev k n b e) i = (if k = K then (if i < klen K e then kat K e i else b (DIFF i (klen K e))) else kat K e i))
+proof split >> { intro; unfold [kat_def, klen_def]; rewrite [kat_r_def] } qed
+
+primrec sys_only:
+  (sys_only Enil <=> T) /\
+  (!k n (b:num -> num) e. sys_only (Ev k n b e) <=> ~(k = 2) /\ sys_only e);
+
+
+theorem kcount_app: !K a b. kcount K (eapp a b) = kcount K a + kcount K b
+proof intro1; apply elog_induct { intro; rewrite [eapp_def, kcount_eq]; arith } { intro; rewrite [eapp_def, kcount_eq, h1]; arith } qed
+
+
+theorem kseq_len: !K e. sq_len (kseq K e) = klen K e
+proof intro; unfold [kseq_def, sq_len_of] qed
+
+
+theorem klen_app: !K a b. klen K (eapp a b) = klen K a + klen K b
+proof intro1; apply elog_induct { intro; rewrite [eapp_def, klen_eq]; arith } { intro; rewrite [eapp_def, klen_eq, h1]; arith } qed
+
+
+theorem kat_pre: !K a b i. i < klen K b ==> kat K (eapp a b) i = kat K b i
+proof
+  intro1; apply elog_induct
+  { intro; simp [eapp_def] }
+  { intro_as "k" "n" "c" "d"; intro
+    have ih "!b i. i < klen K b ==> kat K (eapp d b) i = kat K b i" { assumption }
+    have la "klen K (eapp d b) = klen K d + klen K b" { apply klen_app }
+    have l2 "i < klen K (eapp d b)" { arith }
+    have g "kat K (eapp d b) i = kat K b i" { apply ih; assumption }
+    have l3 "i < klen K d + klen K b" { arith }
+    simp [eapp_def, kat_eq, l2, g, la, l3] }
+qed
+
+
+theorem kat_new: !K a b i. i < klen K a ==> kat K (eapp a b) (klen K b + i) = kat K a i
+proof
+  intro1; apply elog_induct
+  { intro; have a "i < klen K Enil" { assumption }; simp_at a [klen_eq]; arith }
+  { intro_as "k" "n" "c" "d"; intro
+    have ih "!b i. i < klen K d ==> kat K (eapp d b) (klen K b + i) = kat K d i" { assumption }
+    have la "klen K (eapp d b) = klen K d + klen K b" { apply klen_app }
+    cases "k = K"
+    { have kz "k = K" { assumption }
+      cases "i < klen K d"
+      { have il "i < klen K d" { assumption }
+        have g "kat K (eapp d b) (klen K b + i) = kat K d i" { apply ih; assumption }
+        have l1 "klen K b + i < klen K (eapp d b)" { arith }
+        have l3 "klen K b + i < klen K d + klen K b" { arith }
+        simp [eapp_def, kat_eq, kz, l1, il, g, la, l3] }
+      { have il "~(i < klen K d)" { assumption }
+        have l1 "~(klen K b + i < klen K (eapp d b))" { intro; arith }
+        have e2 "i = klen K d + DIFF i (klen K d)" { apply diff_spec; arith }
+        have e1 "klen K b + i = klen K (eapp d b) + DIFF i (klen K d)" { rewrite [la]; arith }
+        have d0 "DIFF (klen K b + i) (klen K d + klen K b) = DIFF i (klen K d)" { have e3 "klen K b + i = klen K d + klen K b + DIFF i (klen K d)" { arith }; rewrite [e3]; apply diff_cancel }
+        have l3 "~(klen K b + i < klen K d + klen K b)" { intro; arith }
+        have l4 "~(klen K d + klen K b + DIFF i (klen K d) < klen K d + klen K b)" { intro; arith }
+        have d5 "DIFF (klen K d + klen K b + DIFF i (klen K d)) (klen K d + klen K b) = DIFF i (klen K d)" { apply diff_cancel }
+        simp [eapp_def, kat_eq, kz, l3, il, d0]
+        simp [l4, d5] } }
+    { have kn "~(k = K)" { assumption }
+      have hi "i < klen K (Ev k n c d)" { assumption }
+      simp_at hi [klen_eq, kn]
+      have il "i < klen K d" { arith }
+      have g "kat K (eapp d b) (klen K b + i) = kat K d i" { apply ih; assumption }
+      simp [eapp_def, kat_eq, kn, g] } }
+qed
+
+
+theorem kseq_pre: !K a b i. i < klen K b ==> sq_at (kseq K (eapp a b)) i = sq_at (kseq K b) i
+proof
+  intro
+  have la "klen K (eapp a b) = klen K a + klen K b" { apply klen_app }
+  have l2 "i < klen K (eapp a b)" { arith }
+  have g "kat K (eapp a b) i = kat K b i" { apply kat_pre; assumption }
+  have l3 "i < klen K a + klen K b" { arith }
+  unfold [kseq_def]; simp [l2, g, h1, la, l3]
+qed
+
+
+theorem kseq_new: !K a b i. i < klen K a ==> sq_at (kseq K (eapp a b)) (klen K b + i) = sq_at (kseq K a) i
+proof
+  intro
+  have la "klen K (eapp a b) = klen K a + klen K b" { apply klen_app }
+  have l2 "klen K b + i < klen K (eapp a b)" { arith }
+  have g "kat K (eapp a b) (klen K b + i) = kat K a i" { apply kat_new; assumption }
+  have l3 "klen K b + i < klen K a + klen K b" { arith }
+  unfold [kseq_def]; simp [l2, g, h1, la, l3]
+qed
+
+
+theorem kseq_split: !K a b j. sq_at (kseq K (eapp a b)) j = (if j < klen K b then sq_at (kseq K b) j else sq_at (kseq K a) (DIFF j (klen K b)))
+proof
+  intro
+  cases "j < klen K b"
+  { have l "j < klen K b" { assumption }; simp [l]; apply kseq_pre; assumption }
+  { have l "~(j < klen K b)" { assumption }; simp [l]
+    have e0 "j = klen K b + DIFF j (klen K b)" { apply diff_spec; arith }
+    have e "klen K b + DIFF j (klen K b) = j" { arith }
+    cases "DIFF j (klen K b) < klen K a"
+    { have g "sq_at (kseq K (eapp a b)) (klen K b + DIFF j (klen K b)) = sq_at (kseq K a) (DIFF j (klen K b))" { apply kseq_new; assumption }
+      simp_at g [e]; assumption }
+    { have n1 "~(DIFF j (klen K b) < klen K a)" { assumption }
+      have la "klen K (eapp a b) = klen K a + klen K b" { apply klen_app }
+      have n2 "~(j < klen K a + klen K b)" { intro; arith }
+      unfold [kseq_def]; simp [sq_at_of_if, la, n1, n2] } }
+qed
+
+
+theorem kseq_app: !K a b. kseq K (eapp a b) = sq_cat (kseq K b) (kseq K a)
+proof
+  intro
+  apply sq_ext >> { { simp [sq_len_cat, kseq_len, klen_app]; arith } | { intro; intro; simp [kseq_split, sq_at_cat, kseq_len] } }
+qed
+
+
+theorem kseq_quiet: !K a b. klen K a <= 0 ==> kseq K (eapp a b) = kseq K b
+proof
+  intro
+  intro
+  have z "klen K a = 0" { arith }
+  apply sq_ext >> { { simp [kseq_len, klen_app, z] } | { intro; intro; have i1 "i < klen K b" { simp_at h2 [kseq_len, klen_app, z]; assumption }; simp [kseq_split, i1] } }
+qed
+
+
+theorem kcount_le: !K k n (b:num -> num) e. kcount K e <= kcount K (Ev k n b e)
+proof
+  intro; cases "k = K"
+  { { simp [kcount_eq, h1]; arith } | { simp [kcount_eq, h1] } }
+  { { simp [kcount_eq, h1]; arith } | { simp [kcount_eq, h1] } }
+qed
+
+
+theorem klen_le: !K k n (b:num -> num) e. klen K e <= klen K (Ev k n b e)
+proof
+  intro; cases "k = K"
+  { { simp [klen_eq, h1]; arith } | { simp [klen_eq, h1] } }
+  { { simp [klen_eq, h1]; arith } | { simp [klen_eq, h1] } }
+qed
+
+
+theorem kcount_nil: !K. kcount K Enil = 0
+proof intro; simp [kcount_eq] qed
+
+
+theorem klen_nil: !K. klen K Enil = 0
+proof intro; simp [klen_eq] qed
+
+
+theorem kseq_nil: !K. sq_len (kseq K Enil) = 0
+proof intro; unfold [kseq_def, sq_len_of]; simp [klen_eq] qed
+
+theorem ecount_k: !e. ecount e = kcount 0 e
+proof apply elog_induct { rewrite [ecount_def, kcount_eq] } { intro; rewrite [ecount_def, kcount_eq, h1] } qed
+
+theorem elen_k: !e. elen e = klen 0 e
+proof apply elog_induct { rewrite [elen_def, klen_eq] } { intro; rewrite [elen_def, klen_eq, h1] } qed
+
+theorem wcount_k: !e. wcount e = kcount 1 e
+proof apply elog_induct { rewrite [wcount_def, kcount_eq] } { intro; rewrite [wcount_def, kcount_eq, h1] } qed
+
+theorem wlen_k: !e. wlen e = klen 1 e
+proof apply elog_induct { rewrite [wlen_def, klen_eq] } { intro; rewrite [wlen_def, klen_eq, h1] } qed
+
+theorem gat_k: !e i. gat e i = kat 0 e i
+proof apply elog_induct { intro; rewrite [gat_def, kat_eq] } { intro; rewrite [gat_def, kat_eq, elen_k, h1] } qed
+
+theorem wat_k: !e i. wat e i = kat 1 e i
+proof apply elog_induct { intro; rewrite [wat_def, kat_eq] } { intro; rewrite [wat_def, kat_eq, wlen_k, h1] } qed
+
+theorem gread_k: !e. gread e = kseq 0 e
+proof intro; apply sq_ext >> { { unfold [gread_def, kseq_def, sq_len_of]; rewrite [elen_k] } | { intro; intro; unfold [gread_def, kseq_def]; simp [sq_at_of_if, elen_k, gat_k] } } qed
+
+theorem gwrote_k: !e. gwrote e = kseq 1 e
+proof intro; apply sq_ext >> { { unfold [gwrote_def, kseq_def, sq_len_of]; rewrite [wlen_k] } | { intro; intro; unfold [gwrote_def, kseq_def]; simp [sq_at_of_if, wlen_k, wat_k] } } qed
+
+theorem sys_app_eq: !a b. sys_only (eapp a b) <=> sys_only a /\ sys_only b
+proof apply elog_induct { intro; simp [eapp_def, sys_only_def] } { intro; simp [eapp_def, sys_only_def, h1]; auto } qed
+
+theorem sys_nil: sys_only Enil
+proof simp [sys_only_def] qed
+
+theorem io_sys: !e. io_only e ==> sys_only e
+proof
+  apply elog_induct
+  { intro; simp [sys_only_def] }
+  { intro
+    have a "io_only (Ev x0 x1 x2 x3)" { assumption }
+    simp_at a [io_only_def]
+    have s "sys_only x3" { apply h1; assumption }
+    have n "~(x0 = 2)" { intro; have d "x0 = 0 \/ x0 = 1" { assumption }; cases d { arith } { arith } }
+    simp [sys_only_def, s, n] }
+qed
+
+theorem io_none: !e. io_only e ==> !K. 2 <= K ==> kcount K e = 0 /\ klen K e = 0
+proof
+  apply elog_induct
+  { intro; simp [kcount_eq, klen_eq] }
+  { intro
+    have a "io_only (Ev x0 x1 x2 x3)" { assumption }
+    simp_at a [io_only_def]
+    have ih "kcount K x3 = 0 /\ klen K x3 = 0" { apply h1 >> assumption }
+    have n "~(x0 = K)" { intro; have d "x0 = 0 \/ x0 = 1" { assumption }; cases d { arith } { arith } }
+    simp [kcount_eq, klen_eq, n, ih] }
+qed
+
+theorem kseq_one: !K n (b:num -> num). sq_len (kseq K (Ev K n b Enil)) = n /\ (!i. i < n ==> sq_at (kseq K (Ev K n b Enil)) i = b i)
+proof
+  intro; split
+  { unfold [kseq_def, sq_len_of]; simp [klen_eq] }
+  { intro; have d "DIFF i 0 = i" { note e diff_cancel "0" "i"; simp_at e []; assumption }; unfold [kseq_def]; simp [sq_at_of_if, klen_eq, kat_eq, h1, d] }
+qed
+
+theorem kcount_one: !K n (b:num -> num). kcount K (Ev K n b Enil) = 1 /\ klen K (Ev K n b Enil) = n
+proof intro; simp [kcount_eq, klen_eq] qed
+
+theorem k_other: !K k n (b:num -> num) e. ~(k = K) ==> kcount K (Ev k n b e) = kcount K e /\ klen K (Ev k n b e) = klen K e /\ (!i. kat K (Ev k n b e) i = kat K e i)
+proof intro; simp [kcount_eq, klen_eq, kat_eq, h1] qed
+
+define sys_any (t:elog) (t1:elog) = ?e. t1 = eapp e t /\ sys_only e;
+
+define sview (e:elog) (d:num) = kseq d e;
+
+define scount (e:elog) (d:num) = kcount d e;
+
+primrec cut:
+  (!d i. cut Enil d i = Enil) /\
+  (!k n (b:num -> num) e d i. cut (Ev k n b e) d i =
+    (if k = 16 * d + 5 then (if kcount (16 * d + 5) e = i then Ev k n b Enil else cut e d i)
+     else (if kcount (16 * d + 5) e = i + 1 /\ kcount (16 * d + 6) (cut e d i) = 0 then Ev k n b (cut e d i) else cut e d i)));
+
+primrec live:
+  (!d. live Enil d = Enil) /\
+  (!k n (b:num -> num) e d. live (Ev k n b e) d =
+    (if kcount (16 * d + 5) e = 0 /\ kcount (16 * d + 6) e = 0 /\ ~(k = 16 * d + 5) then Ev k n b (live e d) else live e d));
+
+define alive (e:elog) (d:num) (i:num) = (kcount (16 * d + 5) e = i + 1 /\ kcount (16 * d + 6) (cut e d i) = 0);
+
+define zview (e:elog) (d:num) (i:num) (K:num) = kseq K (cut e d i);
+
+define zcount (e:elog) (d:num) (i:num) (K:num) = kcount K (cut e d i);
+
+define zheld (e:elog) (d:num) = (d + 4095 < WORD /\ eheld e d);
+
+define contract_sys P (E:'a -> num -> seq -> num -> seq -> num -> (num -> seq) -> (num -> num) -> (num -> num -> num -> seq) -> (num -> num -> num -> num) -> elog -> elog -> bool) (t:elog) (Q:num -> 'a -> elog -> bool) =
+  P /\ (!e w v. sys_only e /\ E w v (gread e) (ecount e) (gwrote e) (wcount e) (sview e) (scount e) (zview e) (zcount e) t e ==> Q v w (eapp e t));
+
+theorem sys_app: !a b. sys_only a /\ sys_only b ==> sys_only (eapp a b)
+proof intro; rewrite [sys_app_eq]; split >> assumption qed
+
+theorem sys_put: !t k n (b:num -> num). ~(k = 2) ==> sys_any t (Ev k n b t)
+proof
+  intro; unfold [sys_any_def]; exists "Ev k n b Enil"; conjs
+  { rewrite [eapp_def] }
+  { simp [sys_only_def, h1] }
+qed
+
+theorem io_sys_of: !t t1. io_any t t1 ==> sys_any t t1
+proof
+  intro; unfold_at h1 [io_any_def]
+  unfold [sys_any_def]; exists "e"; conjs >> { assumption | { apply io_sys; assumption } }
+qed
+
+
+theorem sys_refl: !t. sys_any t t
+proof
+  intro; unfold [sys_any_def]; exists "Enil"; conjs { rewrite [eapp_def] } { simp [sys_only_def] }
+qed
+
+
+theorem sys_back: !t0 e k m (c:num -> num). sys_any t0 (Ev k m c (eapp e t0)) ==> sys_any t0 (eapp e t0)
+proof
+  intro; unfold_at h1 [sys_any_def]
+  have eq "Ev k m c (eapp e t0) = eapp e' t0" { assumption }
+  have eq2 "eapp (Ev k m c e) t0 = eapp e' t0" { rewrite [eapp_def, eq] }
+  have ee "Ev k m c e = e'" { apply eapp_cancel "Ev k m c e" "e'" "t0"; assumption }
+  have io "sys_only e'" { assumption }
+  have ee2 "e' = Ev k m c e" { rewrite [ee] }
+  unfold_at io [ee2, sys_only_def]
+  unfold [sys_any_def]; exists "e"; conjs >> { simp [] | assumption }
+qed
+
+
+theorem sys_back_any: !t0 e. (?k m (c:num -> num). sys_any t0 (Ev k m c (eapp e t0))) ==> sys_any t0 (eapp e t0)
+proof intro; apply sys_back "t0" "e" "k" "m" "c"; assumption qed
+
+
+theorem contract_sys_more: !P E t (Q:num -> 'a -> elog -> bool) Q1.
+  (!v w e. sys_only e /\ Q v w (eapp e t) ==> Q1 v w (eapp e t)) ==> contract_sys P E t Q ==> contract_sys P E t Q1
+proof
+  intro; have c "contract_sys P E t (Q:num -> 'a -> elog -> bool)" { assumption }; unfold_at c [contract_sys_def]
+  unfold [contract_sys_def]; split { assumption }
+  intro; apply h1; conjs >> { assumption | { apply h4; conjs >> assumption } }
+qed
+
+
+theorem sys_ext: !w e t lg y. y = eapp w lg ==> sys_only w ==> lg = eapp e t ==> sys_only e ==> sys_any t y
+proof
+  intro
+  have ye "y = eapp w lg" { assumption }
+  have le "lg = eapp e t" { assumption }
+  unfold [sys_any_def]
+  exists "eapp w e"
+  split { rewrite [ye, le, eapp_assoc] } { apply sys_app >> assumption }
+qed
+
+
+theorem sys_trans: !t lg y. sys_any t lg ==> sys_any lg y ==> sys_any t y
+proof
+  intro
+  have a "sys_any t lg" { assumption }
+  have b "sys_any lg y" { assumption }
+  unfold_at a [sys_any_def]
+  have le "lg = eapp e t" { assumption }
+  have ie "sys_only e" { assumption }
+  unfold_at b [sys_any_def]
+  have ye "y = eapp e' lg" { assumption }
+  have iw "sys_only e'" { assumption }
+  apply sys_ext "e'" "e" "t" "lg" "y" >> assumption
+qed
+
+
+theorem exit_sys: !e lg t b y P. lg = eapp e t ==> sys_only e ==> (P ==> sys_any lg y) ==> espent b y /\ P ==> espent b y /\ sys_any t y
+proof
+  intro
+  have le "lg = eapp e t" { assumption }
+  have ie "sys_only e" { assumption }
+  have k "sys_any lg y" { apply h3; assumption }
+  split { assumption }
+  apply sys_trans "t" "lg" "y" >> { assumption | { unfold [sys_any_def]; exists "e"; split >> assumption } }
+qed
+
+
+theorem exit_sys2: !e lg t b y P. lg = eapp e t ==> sys_only e ==> (P ==> sys_any lg y) ==> espent b y /\ P ==> sys_any t y
+proof
+  intro
+  have k "espent b y /\ sys_any t y" { apply exit_sys "e" "lg" "t" "b" "y" "P" >> assumption }
+  cases k; assumption
+qed
+
+theorem sys_any_refl: !t. sys_any t t
+proof intro; apply sys_refl qed
+
+theorem sys_any_back_any: !t0 e. (?k m (c:num -> num). sys_any t0 (Ev k m c (eapp e t0))) ==> sys_any t0 (eapp e t0)
+proof intro; apply sys_back "t0" "e" "k" "m" "c"; assumption qed
+
+theorem io_quiet12: !e. io_only e ==> kcount 12 e = 0 /\ klen 12 e = 0
+proof
+  intro; have a "!K. 2 <= K ==> kcount K e = 0 /\ klen K e = 0" { apply io_none; assumption }
+  apply a; arith
+qed
+
+theorem ro_quiet12: !e. reads_only e ==> kcount 12 e = 0 /\ klen 12 e = 0
+proof intro; apply io_quiet12; apply ro_io1; assumption qed
+
+theorem ro_sys: !e. reads_only e ==> sys_only e
+proof intro; apply io_sys; apply ro_io1; assumption qed
+
+theorem rd_sys_of: !K N t t1. rd_ok K N t t1 ==> sys_any t t1
+proof intro; apply io_sys_of; apply rd_any "K" "N"; assumption qed
+
+theorem ok_sys_of: !K N t t1. io_ok K N t t1 ==> sys_any t t1
+proof intro; apply io_sys_of; apply io_any_of "K" "N"; assumption qed
+
+theorem klen_none: !K e. kcount K e = 0 ==> klen K e = 0
+proof
+  intro1
+  apply elog_induct
+  { intro; simp [klen_eq] }
+  { intro; cases "x0 = K"
+    { have a "kcount K (Ev x0 x1 x2 x3) = 0" { assumption }; have k "x0 = K" { assumption }; simp_at a [kcount_eq, k]; arith }
+    { have a "kcount K (Ev x0 x1 x2 x3) = 0" { assumption }; have k "~(x0 = K)" { assumption }; simp_at a [kcount_eq, k]; have z "klen K x3 = 0" { apply h1; assumption }; simp [klen_eq, k, z] } }
+qed
+
+theorem klen_some: !K e. klen K e = 0 \/ 0 < kcount K e
+proof
+  intro
+  cases "kcount K e = 0"
+  { left; apply klen_none; assumption }
+  { right; arith }
+qed
+
+theorem kcount_size: !K e. kcount K e <= esize e
+proof
+  intro1
+  apply elog_induct
+  { simp [kcount_eq, esize_def] }
+  { intro; have ih "kcount K x3 <= esize x3" { assumption }
+    cases "x0 = K"
+    { have k "x0 = K" { assumption }; simp [kcount_eq, esize_def, k]; arith }
+    { have k "~(x0 = K)" { assumption }; simp [kcount_eq, esize_def, k]; arith } }
+qed
+
+theorem count_size: !e. ecount e + wcount e <= esize e
+proof
+  apply elog_induct
+  { simp [ecount_def, wcount_def, esize_def] }
+  { intro; have ih "ecount x3 + wcount x3 <= esize x3" { assumption }
+    cases "x0 = 0"
+    { have k "x0 = 0" { assumption }; simp [ecount_def, wcount_def, esize_def, k]; arith }
+    { have k "~(x0 = 0)" { assumption }
+      cases "x0 = 1"
+      { have k1 "x0 = 1" { assumption }; simp [ecount_def, wcount_def, esize_def, k1]; arith }
+      { have k1 "~(x0 = 1)" { assumption }; simp [ecount_def, wcount_def, esize_def, k, k1]; arith } } }
+qed
+
+theorem io_quietk: !K e. io_only e /\ 2 <= K ==> kcount K e = 0 /\ klen K e = 0
+proof
+  intro; have a "!K. 2 <= K ==> kcount K e = 0 /\ klen K e = 0" { apply io_none; assumption }
+  apply a; assumption
+qed
+
+theorem ro_quietk: !K e. reads_only e /\ 2 <= K ==> kcount K e = 0 /\ klen K e = 0
+proof intro; apply io_quietk >> { { apply ro_io1; assumption } | assumption } qed
+
+theorem cut_none: !d i e. kcount (16 * d + 5) e <= i ==> cut e d i = Enil
+proof
+  intro1; intro1
+  apply elog_induct
+  { intro; rewrite [cut_def] }
+  { intro
+    have a "kcount (16 * d + 5) (Ev x0 x1 x2 x3) <= i" { assumption }
+    cases "x0 = 16 * d + 5"
+    { have k "x0 = 16 * d + 5" { assumption }; simp_at a [kcount_eq, k]
+      have n "~(kcount (16 * d + 5) x3 = i)" { arith }
+      have z "cut x3 d i = Enil" { apply h1; arith }
+      simp [cut_def, k, n, z] }
+    { have k "~(x0 = 16 * d + 5)" { assumption }; simp_at a [kcount_eq, k]
+      have n "~(kcount (16 * d + 5) x3 = i + 1)" { arith }
+      have z "cut x3 d i = Enil" { apply h1; assumption }
+      simp [cut_def, k, n, z] } }
+qed
+
+theorem cut_some: !d i e K. ~(kcount K (cut e d i) = 0) ==> i < kcount (16 * d + 5) e
+proof
+  intro
+  cases "i < kcount (16 * d + 5) e"
+  { assumption }
+  { have z "cut e d i = Enil" { apply cut_none; arith }
+    have y "kcount K (cut e d i) = 0" { simp [z, kcount_eq] }
+    arith }
+qed
+
+theorem cut_new: !d b j a. cut (eapp a b) d (kcount (16 * d + 5) b + j) = cut a d j
+proof
+  intro1; intro1; intro1
+  apply elog_induct
+  { simp [eapp_def, cut_def]; apply cut_none; arith }
+  { intro
+    have e1 "(kcount (16 * d + 5) x3 + kcount (16 * d + 5) b = kcount (16 * d + 5) b + j) <=> (kcount (16 * d + 5) x3 = j)" { split { intro; arith } { intro; arith } }
+    have e2 "(kcount (16 * d + 5) x3 + kcount (16 * d + 5) b = kcount (16 * d + 5) b + j + 1) <=> (kcount (16 * d + 5) x3 = j + 1)" { split { intro; arith } { intro; arith } }
+    cases "x0 = 16 * d + 5"
+    { have k "x0 = 16 * d + 5" { assumption }
+      simp [eapp_def, cut_def, kcount_app, k, e1, h1] }
+    { have k "~(x0 = 16 * d + 5)" { assumption }
+      simp [eapp_def, cut_def, kcount_app, k, e2, h1] } }
+qed
+
+theorem kcount_ev0: !K k n (b:num -> num) e. kcount K (Ev k n b e) = 0 ==> ~(k = K) /\ kcount K e = 0
+proof
+  intro
+  have a "kcount K (Ev k n b e) = 0" { assumption }
+  cases "k = K"
+  { have kk "k = K" { assumption }; simp_at a [kcount_eq, kk]; arith }
+  { have kk "~(k = K)" { assumption }; simp_at a [kcount_eq, kk]; split >> assumption }
+qed
+
+theorem live_all: !d e. kcount (16 * d + 5) e = 0 /\ kcount (16 * d + 6) e = 0 ==> live e d = e
+proof
+  intro1
+  apply elog_induct
+  { intro; rewrite [live_def] }
+  { intro
+    have a "~(x0 = 16 * d + 5) /\ kcount (16 * d + 5) x3 = 0" { apply kcount_ev0 "16 * d + 5" "x0" "x1" "x2" "x3"; assumption }
+    have a2 "~(x0 = 16 * d + 6) /\ kcount (16 * d + 6) x3 = 0" { apply kcount_ev0 "16 * d + 6" "x0" "x1" "x2" "x3"; assumption }
+    cases a; cases a2
+    have nk "~(x0 = 16 * d + 5)" { assumption }
+    have z "kcount (16 * d + 5) x3 = 0" { assumption }
+    have z2 "kcount (16 * d + 6) x3 = 0" { assumption }
+    have ih "live x3 d = x3" { apply h1 >> assumption }
+    simp [live_def, nk, z, z2, ih] }
+qed
+
+theorem live_quiet: !K d e. kcount K e = 0 ==> kcount K (live e d) = 0 /\ klen K (live e d) = 0
+proof
+  intro1; intro1
+  have main "!e. kcount K e = 0 ==> kcount K (live e d) = 0"
+  { apply elog_induct
+    { intro; simp [live_def, kcount_eq] }
+    { intro
+      have a "~(x0 = K) /\ kcount K x3 = 0" { apply kcount_ev0 "K" "x0" "x1" "x2" "x3"; assumption }
+      cases a
+      have nk "~(x0 = K)" { assumption }
+      have ih "kcount K (live x3 d) = 0" { apply h1; assumption }
+      cases "kcount (16 * d + 5) x3 = 0 /\ kcount (16 * d + 6) x3 = 0 /\ ~(x0 = 16 * d + 5)"
+      { have c "kcount (16 * d + 5) x3 = 0 /\ kcount (16 * d + 6) x3 = 0 /\ ~(x0 = 16 * d + 5)" { conjs >> assumption }; simp [live_def, c, kcount_eq, nk, ih] }
+      { have c "~(kcount (16 * d + 5) x3 = 0 /\ kcount (16 * d + 6) x3 = 0 /\ ~(x0 = 16 * d + 5))" { assumption }; simp [live_def, c, ih] } } }
+  intro
+  have z "kcount K (live e d) = 0" { apply main; assumption }
+  split { assumption } { apply klen_none; assumption }
+qed
+
+theorem live_close: !d e. kcount (16 * d + 5) e = 0 ==> kcount (16 * d + 6) (live e d) = (if kcount (16 * d + 6) e = 0 then 0 else 1)
+proof
+  intro1
+  apply elog_induct
+  { intro; simp [live_def, kcount_eq] }
+  { intro
+    have a "~(x0 = 16 * d + 5) /\ kcount (16 * d + 5) x3 = 0" { apply kcount_ev0 "16 * d + 5" "x0" "x1" "x2" "x3"; assumption }
+    cases a
+    have nk "~(x0 = 16 * d + 5)" { assumption }
+    have z "kcount (16 * d + 5) x3 = 0" { assumption }
+    have ih "kcount (16 * d + 6) (live x3 d) = (if kcount (16 * d + 6) x3 = 0 then 0 else 1)" { apply h1; assumption }
+    cases "kcount (16 * d + 6) x3 = 0"
+    { have c "kcount (16 * d + 6) x3 = 0" { assumption }
+      have l0 "kcount (16 * d + 6) (live x3 d) = 0" { simp [ih, c] }
+      cases "x0 = 16 * d + 6"
+      { have kc "x0 = 16 * d + 6" { assumption }; simp [live_def, z, c, kcount_eq, kc, l0] }
+      { have kc "~(x0 = 16 * d + 6)" { assumption }; simp [live_def, z, c, nk, kcount_eq, kc, l0] } }
+    { have c "~(kcount (16 * d + 6) x3 = 0)" { assumption }
+      have l1 "kcount (16 * d + 6) (live x3 d) = 1" { simp [ih, c] }
+      have n1 "~(kcount (16 * d + 6) x3 + 1 = 0)" { arith }
+      cases "x0 = 16 * d + 6"
+      { have kc "x0 = 16 * d + 6" { assumption }; simp [live_def, c, kcount_eq, kc, n1, l1] }
+      { have kc "~(x0 = 16 * d + 6)" { assumption }; simp [live_def, c, kcount_eq, kc, l1] } } }
+qed
+
+theorem cut_sealed: !d i b. ~(kcount (16 * d + 6) (cut b d i) = 0) ==> (!a. cut (eapp a b) d i = cut b d i)
+proof
+  intro1; intro1; intro1; intro1
+  have s "~(kcount (16 * d + 6) (cut b d i) = 0)" { assumption }
+  have lt "i < kcount (16 * d + 5) b" { apply cut_some "d" "i" "b" "16 * d + 6"; assumption }
+  apply elog_induct
+  { simp [eapp_def] }
+  { intro
+    cases "x0 = 16 * d + 5"
+    { have k "x0 = 16 * d + 5" { assumption }
+      have n "~(kcount (16 * d + 5) x3 + kcount (16 * d + 5) b = i)" { arith }
+      simp [eapp_def, cut_def, kcount_app, k, n, h1] }
+    { have k "~(x0 = 16 * d + 5)" { assumption }
+      simp [eapp_def, cut_def, kcount_app, k, h1, s] } }
+qed
+
+theorem cut_keep: !d i b. ~(alive b d i) ==> (!a. kcount (16 * d + 5) a = 0 ==> cut (eapp a b) d i = cut b d i)
+proof
+  intro1; intro1; intro1; intro1
+  have na "~(kcount (16 * d + 5) b = i + 1 /\ kcount (16 * d + 6) (cut b d i) = 0)" { have x "~(alive b d i)" { assumption }; unfold_at x [alive_def]; assumption }
+  apply elog_induct
+  { intro; simp [eapp_def] }
+  { intro
+    have a "~(x0 = 16 * d + 5) /\ kcount (16 * d + 5) x3 = 0" { apply kcount_ev0 "16 * d + 5" "x0" "x1" "x2" "x3"; assumption }
+    cases a
+    have nk "~(x0 = 16 * d + 5)" { assumption }
+    have z "kcount (16 * d + 5) x3 = 0" { assumption }
+    have ih "cut (eapp x3 b) d i = cut b d i" { apply h2; assumption }
+    have e3 "(kcount (16 * d + 5) x3 + kcount (16 * d + 5) b = i + 1) <=> (kcount (16 * d + 5) b = i + 1)" { split { intro; arith } { intro; arith } }
+    simp [eapp_def, cut_def, kcount_app, nk, e3, ih, na] }
+qed
+
+theorem cut_ext: !d i b. alive b d i ==> (!a. cut (eapp a b) d i = eapp (live a d) (cut b d i))
+proof
+  intro1; intro1; intro1; intro1
+  have al "kcount (16 * d + 5) b = i + 1 /\ kcount (16 * d + 6) (cut b d i) = 0" { have x "alive b d i" { assumption }; unfold_at x [alive_def]; split >> assumption }
+  cases al
+  have o "kcount (16 * d + 5) b = i + 1" { assumption }
+  have c0 "kcount (16 * d + 6) (cut b d i) = 0" { assumption }
+  apply elog_induct
+  { simp [eapp_def, live_def] }
+  { intro
+    cases "x0 = 16 * d + 5"
+    { have k "x0 = 16 * d + 5" { assumption }
+      have n "~(kcount (16 * d + 5) x3 + kcount (16 * d + 5) b = i)" { arith }
+      have ih "cut (eapp x3 b) d i = eapp (live x3 d) (cut b d i)" { assumption }
+      only [k, n, ih]
+      simp [eapp_def, cut_def, live_def, kcount_app, k, n, ih] }
+    { have nk "~(x0 = 16 * d + 5)" { assumption }
+      have ih "cut (eapp x3 b) d i = eapp (live x3 d) (cut b d i)" { assumption }
+      have eA "(kcount (16 * d + 5) x3 + kcount (16 * d + 5) b = i + 1) <=> (kcount (16 * d + 5) x3 = 0)" { split { intro; arith } { intro; arith } }
+      have eB "(kcount (16 * d + 6) (live x3 d) + kcount (16 * d + 6) (cut b d i) = 0) <=> (kcount (16 * d + 6) (live x3 d) = 0)" { split { intro; arith } { intro; arith } }
+      only [nk, ih, eA, eB]
+      simp [eapp_def, cut_def, live_def, kcount_app, nk, ih, eA, eB]
+      cases "kcount (16 * d + 5) x3 = 0"
+      { have z "kcount (16 * d + 5) x3 = 0" { assumption }
+        have lc "kcount (16 * d + 6) (live x3 d) = (if kcount (16 * d + 6) x3 = 0 then 0 else 1)" { apply live_close; assumption }
+        cases "kcount (16 * d + 6) x3 = 0"
+        { have cz "kcount (16 * d + 6) x3 = 0" { assumption }
+          have l0 "kcount (16 * d + 6) (live x3 d) = 0" { simp [lc, cz] }
+          simp [z, cz, l0, eapp_def] }
+        { have cz "~(kcount (16 * d + 6) x3 = 0)" { assumption }
+          have l1 "~(kcount (16 * d + 6) (live x3 d) = 0)" { simp [lc, cz] }
+          simp [z, cz, l1] } }
+      { have z "~(kcount (16 * d + 5) x3 = 0)" { assumption }
+        simp [z] } } }
+qed
+
+theorem cut_step: !d i b a. kcount (16 * d + 5) a = 0 ==> cut (eapp a b) d i = (if alive b d i then eapp (live a d) (cut b d i) else cut b d i)
+proof
+  intro
+  cases "alive b d i"
+  { have al "alive b d i" { assumption }
+    have x "!a. cut (eapp a b) d i = eapp (live a d) (cut b d i)" { apply cut_ext; assumption }
+    simp [al, x] }
+  { have al "~(alive b d i)" { assumption }
+    have x "!a. kcount (16 * d + 5) a = 0 ==> cut (eapp a b) d i = cut b d i" { apply cut_keep; assumption }
+    have y "cut (eapp a b) d i = cut b d i" { apply x; assumption }
+    simp [al, y] }
+qed
+
+theorem alive_new: !d b j a. alive (eapp a b) d (kcount (16 * d + 5) b + j) <=> alive a d j
+proof
+  intro
+  have e "(kcount (16 * d + 5) a + kcount (16 * d + 5) b = kcount (16 * d + 5) b + j + 1) <=> (kcount (16 * d + 5) a = j + 1)" { split { intro; arith } { intro; arith } }
+  simp [alive_def, cut_new, kcount_app, e]
+qed
+
+theorem alive_keep: !d i b a. kcount (16 * d + 5) a = 0 /\ kcount (16 * d + 6) a = 0 ==> (alive (eapp a b) d i <=> alive b d i)
+proof
+  intro
+  have z "kcount (16 * d + 5) a = 0" { assumption }
+  have z2 "kcount (16 * d + 6) a = 0" { assumption }
+  have st "cut (eapp a b) d i = (if alive b d i then eapp (live a d) (cut b d i) else cut b d i)" { apply cut_step; assumption }
+  have la "live a d = a" { apply live_all >> assumption }
+  cases "alive b d i"
+  { have al "alive b d i" { assumption }
+    have al2 "kcount (16 * d + 5) b = i + 1 /\ kcount (16 * d + 6) (cut b d i) = 0" { have x "alive b d i" { assumption }; unfold_at x [alive_def]; split >> assumption }
+    cases al2
+    have y "cut (eapp a b) d i = eapp a (cut b d i)" { simp [st, al, la] }
+    simp [al]
+    unfold [alive_def]; rewrite [y, kcount_app]; split >> arith }
+  { have al "~(alive b d i)" { assumption }
+    have y "cut (eapp a b) d i = cut b d i" { simp [st, al] }
+    have na "~(kcount (16 * d + 5) b = i + 1 /\ kcount (16 * d + 6) (cut b d i) = 0)" { have x "~(alive b d i)" { assumption }; unfold_at x [alive_def]; assumption }
+    have e3 "(kcount (16 * d + 5) a + kcount (16 * d + 5) b = i + 1) <=> (kcount (16 * d + 5) b = i + 1)" { split { intro; arith } { intro; arith } }
+    simp [al]
+    unfold [alive_def]; simp [y, kcount_app, e3, na] }
+qed
+
+theorem alive_shut: !d i b a. kcount (16 * d + 5) a = 0 /\ ~(kcount (16 * d + 6) a = 0) ==> ~(alive (eapp a b) d i)
+proof
+  intro
+  have z "kcount (16 * d + 5) a = 0" { assumption }
+  have z2 "~(kcount (16 * d + 6) a = 0)" { assumption }
+  have x "kcount (16 * d + 5) (eapp a b) = i + 1 /\ kcount (16 * d + 6) (cut (eapp a b) d i) = 0" { have w "alive (eapp a b) d i" { assumption }; unfold_at w [alive_def]; split >> assumption }
+  cases x
+  have xo "kcount (16 * d + 5) (eapp a b) = i + 1" { assumption }
+  have xc "kcount (16 * d + 6) (cut (eapp a b) d i) = 0" { assumption }
+  have st "cut (eapp a b) d i = (if alive b d i then eapp (live a d) (cut b d i) else cut b d i)" { apply cut_step; assumption }
+  have lc "kcount (16 * d + 6) (live a d) = (if kcount (16 * d + 6) a = 0 then 0 else 1)" { apply live_close; assumption }
+  have l1 "kcount (16 * d + 6) (live a d) = 1" { simp [lc, z2] }
+  cases "alive b d i"
+  { have al "alive b d i" { assumption }
+    have y "cut (eapp a b) d i = eapp (live a d) (cut b d i)" { simp [st, al] }
+    have c2 "kcount (16 * d + 6) (cut (eapp a b) d i) = kcount (16 * d + 6) (live a d) + kcount (16 * d + 6) (cut b d i)" { rewrite [y, kcount_app] }
+    arith }
+  { have al "~(alive b d i)" { assumption }
+    have y "cut (eapp a b) d i = cut b d i" { simp [st, al] }
+    have o2 "kcount (16 * d + 5) (eapp a b) = kcount (16 * d + 5) a + kcount (16 * d + 5) b" { rewrite [kcount_app] }
+    have ob "kcount (16 * d + 5) b = i + 1" { arith }
+    have c3 "kcount (16 * d + 6) (cut (eapp a b) d i) = kcount (16 * d + 6) (cut b d i)" { rewrite [y] }
+    have cb "kcount (16 * d + 6) (cut b d i) = 0" { arith }
+    apply al
+    unfold [alive_def]; split >> assumption }
+qed
+
+theorem cut_quiet: !K d i e. kcount K e = 0 ==> kcount K (cut e d i) = 0 /\ klen K (cut e d i) = 0
+proof
+  intro1; intro1; intro1
+  have main "!e. kcount K e = 0 ==> kcount K (cut e d i) = 0"
+  { apply elog_induct
+    { intro; simp [cut_def, kcount_eq] }
+    { intro
+      have a "~(x0 = K) /\ kcount K x3 = 0" { apply kcount_ev0 "K" "x0" "x1" "x2" "x3"; assumption }
+      cases a
+      have nk "~(x0 = K)" { assumption }
+      have ih "kcount K (cut x3 d i) = 0" { apply h1; assumption }
+      cases "x0 = 16 * d + 5"
+      { have k "x0 = 16 * d + 5" { assumption }
+        have k2 "~(16 * d + 5 = K)" { intro; arith }
+        cases "kcount (16 * d + 5) x3 = i"
+        { have c "kcount (16 * d + 5) x3 = i" { assumption }; only [k, k2, c]; simp [cut_def, k, c, kcount_eq, k2] }
+        { have c "~(kcount (16 * d + 5) x3 = i)" { assumption }; only [k, c, ih]; simp [cut_def, k, c, ih] } }
+      { have k "~(x0 = 16 * d + 5)" { assumption }
+        cases "kcount (16 * d + 5) x3 = i + 1 /\ kcount (16 * d + 6) (cut x3 d i) = 0"
+        { have c "kcount (16 * d + 5) x3 = i + 1 /\ kcount (16 * d + 6) (cut x3 d i) = 0" { conjs >> assumption }; only [k, nk, c, ih]; simp [cut_def, k, c, kcount_eq, nk, ih] }
+        { have c "~(kcount (16 * d + 5) x3 = i + 1 /\ kcount (16 * d + 6) (cut x3 d i) = 0)" { assumption }; only [k, c, ih]; simp [cut_def, k, c, ih] } } } }
+  intro
+  have z "kcount K (cut e d i) = 0" { apply main; assumption }
+  split { assumption } { apply klen_none; assumption }
+qed
+
+theorem cut_opens: !d i e. kcount (16 * d + 5) (cut e d i) = (if i < kcount (16 * d + 5) e then 1 else 0)
+proof
+  intro1; intro1
+  apply elog_induct
+  { simp [cut_def, kcount_eq] }
+  { intro
+    have ih "kcount (16 * d + 5) (cut x3 d i) = (if i < kcount (16 * d + 5) x3 then 1 else 0)" { assumption }
+    cases "x0 = 16 * d + 5"
+    { have k "x0 = 16 * d + 5" { assumption }
+      cases "kcount (16 * d + 5) x3 = i"
+      { have c "kcount (16 * d + 5) x3 = i" { assumption }
+        have lt "i < kcount (16 * d + 5) x3 + 1" { arith }
+        only [k, c, lt]
+        have lt2 "i < i + 1" { arith }
+        simp [cut_def, k, c, kcount_eq, lt2] }
+      { have c "~(kcount (16 * d + 5) x3 = i)" { assumption }
+        have e "(i < kcount (16 * d + 5) x3 + 1) <=> (i < kcount (16 * d + 5) x3)" { split { intro; arith } { intro; arith } }
+        only [k, c, e, ih]
+        simp [cut_def, k, c, kcount_eq, e, ih] } }
+    { have k "~(x0 = 16 * d + 5)" { assumption }
+      cases "kcount (16 * d + 5) x3 = i + 1 /\ kcount (16 * d + 6) (cut x3 d i) = 0"
+      { have c "kcount (16 * d + 5) x3 = i + 1 /\ kcount (16 * d + 6) (cut x3 d i) = 0" { conjs >> assumption }
+        have ih2 "kcount (16 * d + 5) (cut x3 d i) = (if i < kcount (16 * d + 5) x3 then 1 else 0)" { assumption }
+        have v "kcount (16 * d + 5) (cut (Ev x0 x1 x2 x3) d i) = kcount (16 * d + 5) (cut x3 d i)" { only [k, c]; simp [cut_def, k, c, kcount_eq] }
+        have w "kcount (16 * d + 5) (Ev x0 x1 x2 x3) = kcount (16 * d + 5) x3" { only [k]; simp [kcount_eq, k] }
+        only [v, w, ih2]
+        rewrite [v, w]; assumption }
+      { have c "~(kcount (16 * d + 5) x3 = i + 1 /\ kcount (16 * d + 6) (cut x3 d i) = 0)" { assumption }
+        only [k, c, ih]; simp [cut_def, k, c, kcount_eq, ih] } } }
+qed
+
+theorem cut_first: !d n (b:num -> num). cut (Ev (16 * d + 5) n b Enil) d 0 = Ev (16 * d + 5) n b Enil
+proof intro; simp [cut_def, kcount_eq] qed
+
+theorem cut_nil: !d i. cut Enil d i = Enil
+proof intro; rewrite [cut_def] qed
+
+theorem live_nil: !d. live Enil d = Enil
+proof intro; rewrite [live_def] qed
+
+theorem sealed_keep: !d i b a. ~(kcount (16 * d + 6) (cut b d i) = 0) ==> ~(kcount (16 * d + 6) (cut (eapp a b) d i) = 0) /\ ~(alive (eapp a b) d i) /\ cut (eapp a b) d i = cut b d i
+proof
+  intro
+  have s "~(kcount (16 * d + 6) (cut b d i) = 0)" { assumption }
+  have x "!a. cut (eapp a b) d i = cut b d i" { apply cut_sealed; assumption }
+  have y "cut (eapp a b) d i = cut b d i" { apply x }
+  conjs
+  { rewrite [y]; assumption }
+  { unfold [alive_def]; rewrite [y]; intro; arith }
+  { assumption }
+qed
+
+theorem shut_sealed: !d i b a. alive b d i /\ kcount (16 * d + 5) a = 0 /\ ~(kcount (16 * d + 6) a = 0) ==> ~(kcount (16 * d + 6) (cut (eapp a b) d i) = 0)
+proof
+  intro
+  have al "alive b d i" { assumption }
+  have x "!a. cut (eapp a b) d i = eapp (live a d) (cut b d i)" { apply cut_ext; assumption }
+  have lc "kcount (16 * d + 6) (live a d) = (if kcount (16 * d + 6) a = 0 then 0 else 1)" { apply live_close; assumption }
+  have z2 "~(kcount (16 * d + 6) a = 0)" { assumption }
+  have l1 "kcount (16 * d + 6) (live a d) = 1" { simp [lc, z2] }
+  have c2 "kcount (16 * d + 6) (cut (eapp a b) d i) = kcount (16 * d + 6) (live a d) + kcount (16 * d + 6) (cut b d i)" { rewrite [x, kcount_app] }
+  arith
+qed
+
+theorem last_alive: !d e. kcount (16 * d + 6) e = 0 /\ ~(kcount (16 * d + 5) (cut e d (DIFF (kcount (16 * d + 5) e) 1)) = 0) ==> alive e d (DIFF (kcount (16 * d + 5) e) 1)
+proof
+  intro
+  have lt "DIFF (kcount (16 * d + 5) e) 1 < kcount (16 * d + 5) e" { apply cut_some "d" "DIFF (kcount (16 * d + 5) e) 1" "e" "16 * d + 5"; assumption }
+  have q "kcount (16 * d + 6) (cut e d (DIFF (kcount (16 * d + 5) e) 1)) = 0 /\ klen (16 * d + 6) (cut e d (DIFF (kcount (16 * d + 5) e) 1)) = 0" { apply cut_quiet; assumption }
+  cases q
+  unfold [alive_def]; split { { arith | { diffs; arith } } } { assumption }
+qed
+
+theorem last_dead: !d e. kcount (16 * d + 5) (cut e d (DIFF (kcount (16 * d + 5) e) 1)) = 0 ==> ~(alive e d (DIFF (kcount (16 * d + 5) e) 1))
+proof
+  intro
+  have x "kcount (16 * d + 5) e = DIFF (kcount (16 * d + 5) e) 1 + 1" { have w "alive e d (DIFF (kcount (16 * d + 5) e) 1)" { assumption }; unfold_at w [alive_def]; assumption }
+  have co "kcount (16 * d + 5) (cut e d (DIFF (kcount (16 * d + 5) e) 1)) = (if DIFF (kcount (16 * d + 5) e) 1 < kcount (16 * d + 5) e then 1 else 0)" { apply cut_opens }
+  have lt "DIFF (kcount (16 * d + 5) e) 1 < kcount (16 * d + 5) e" { arith }
+  have one "kcount (16 * d + 5) (cut e d (DIFF (kcount (16 * d + 5) e) 1)) = 1" { simp [co, lt] }
+  arith
+qed
+
+theorem cut_last_one: !d n (b:num -> num). cut (Ev (16 * d + 5) n b Enil) d (DIFF (kcount (16 * d + 5) (Ev (16 * d + 5) n b Enil)) 1) = Ev (16 * d + 5) n b Enil
+proof
+  intro
+  have c "kcount (16 * d + 5) (Ev (16 * d + 5) n b Enil) = 1" { simp [kcount_eq] }
+  have dd "DIFF 1 1 = 0" { { arith | { diffs; arith } } }
+  rewrite [c, dd]; apply cut_first
+qed
+
+theorem cut_diff_one: !d n (b:num -> num). cut (Ev (16 * d + 5) n b Enil) d (DIFF 1 1) = Ev (16 * d + 5) n b Enil
+proof
+  intro
+  have dd "DIFF 1 1 = 0" { { arith | { diffs; arith } } }
+  rewrite [dd]; apply cut_first
+qed
+
+theorem live_one: !d e. kcount (16 * d + 5) e = 0 /\ kcount (16 * d + 6) e <= 1 ==> kcount (16 * d + 6) (live e d) = kcount (16 * d + 6) e /\ klen (16 * d + 6) (live e d) = klen (16 * d + 6) e /\ (!i. kat (16 * d + 6) (live e d) i = kat (16 * d + 6) e i)
+proof
+  intro1
+  apply elog_induct
+  { intro; simp [live_def] }
+  { intro
+    have a "~(x0 = 16 * d + 5) /\ kcount (16 * d + 5) x3 = 0" { apply kcount_ev0 "16 * d + 5" "x0" "x1" "x2" "x3"; assumption }
+    cases a
+    have nk "~(x0 = 16 * d + 5)" { assumption }
+    have z "kcount (16 * d + 5) x3 = 0" { assumption }
+    have a2 "kcount (16 * d + 6) (Ev x0 x1 x2 x3) <= 1" { assumption }
+    cases "kcount (16 * d + 6) x3 = 0"
+    { have cz "kcount (16 * d + 6) x3 = 0" { assumption }
+      have la "live x3 d = x3" { apply live_all >> assumption }
+      only [nk, z, cz, la]
+      simp [live_def, nk, z, cz, la] }
+    { have cz "~(kcount (16 * d + 6) x3 = 0)" { assumption }
+      cases "x0 = 16 * d + 6"
+      { have kc "x0 = 16 * d + 6" { assumption }; simp_at a2 [kcount_eq, kc]; arith }
+      { have kc "~(x0 = 16 * d + 6)" { assumption }
+        simp_at a2 [kcount_eq, kc]
+        have ih "kcount (16 * d + 6) (live x3 d) = kcount (16 * d + 6) x3 /\ klen (16 * d + 6) (live x3 d) = klen (16 * d + 6) x3 /\ (!i. kat (16 * d + 6) (live x3 d) i = kat (16 * d + 6) x3 i)" { apply h1 >> { assumption | arith } }
+        cases ih
+        simp [live_def, cz, kcount_eq, klen_eq, kat_eq, kc] } } }
+qed
+
+theorem cut_quiet_step: !K d i b a. kcount (16 * d + 5) a = 0 /\ kcount K a = 0 ==> kcount K (cut (eapp a b) d i) = kcount K (cut b d i) /\ klen K (cut (eapp a b) d i) = klen K (cut b d i) /\ kseq K (cut (eapp a b) d i) = kseq K (cut b d i)
+proof
+  intro
+  have st "cut (eapp a b) d i = (if alive b d i then eapp (live a d) (cut b d i) else cut b d i)" { apply cut_step; assumption }
+  have q "kcount K (live a d) = 0 /\ klen K (live a d) = 0" { apply live_quiet; assumption }
+  cases q
+  have q1 "kcount K (live a d) = 0" { assumption }
+  have q2 "klen K (live a d) = 0" { assumption }
+  cases "alive b d i"
+  { have al "alive b d i" { assumption }
+    have y "cut (eapp a b) d i = eapp (live a d) (cut b d i)" { simp [st, al] }
+    have ks "kseq K (eapp (live a d) (cut b d i)) = kseq K (cut b d i)" { apply kseq_quiet; arith }
+    rewrite [y, kcount_app, klen_app, ks, q1, q2]; conjs >> { arith | { simp [] } } }
+  { have al "~(alive b d i)" { assumption }
+    have y "cut (eapp a b) d i = cut b d i" { simp [st, al] }
+    rewrite [y]; conjs >> { arith | { simp [] } } }
+qed
+
+theorem dead_keep: !d i b a. ~(alive b d i) /\ kcount (16 * d + 5) a = 0 ==> ~(alive (eapp a b) d i) /\ cut (eapp a b) d i = cut b d i
+proof
+  intro
+  have al "~(alive b d i)" { assumption }
+  have z "kcount (16 * d + 5) a = 0" { assumption }
+  have x "!a. kcount (16 * d + 5) a = 0 ==> cut (eapp a b) d i = cut b d i" { apply cut_keep; assumption }
+  have y "cut (eapp a b) d i = cut b d i" { apply x; assumption }
+  have na "~(kcount (16 * d + 5) b = i + 1 /\ kcount (16 * d + 6) (cut b d i) = 0)" { have w "~(alive b d i)" { assumption }; unfold_at w [alive_def]; assumption }
+  have e3 "(kcount (16 * d + 5) a + kcount (16 * d + 5) b = i + 1) <=> (kcount (16 * d + 5) b = i + 1)" { split { intro; arith } { intro; arith } }
+  split
+  { unfold [alive_def]; simp [y, kcount_app, e3, na] }
+  { assumption }
+qed
+
+theorem alive_kept: !d i b a. alive b d i /\ kcount (16 * d + 5) a = 0 /\ kcount (16 * d + 6) a = 0 ==> alive (eapp a b) d i
+proof
+  intro
+  have k "alive (eapp a b) d i <=> alive b d i" { apply alive_keep >> assumption }
+  rewrite [k]; assumption
+qed
+
+theorem alive_at: !d a b. kcount (16 * d + 6) a = 0 /\ ~(kcount (16 * d + 5) (cut a d (DIFF (kcount (16 * d + 5) a) 1)) = 0) ==> alive (eapp a b) d (kcount (16 * d + 5) b + DIFF (kcount (16 * d + 5) a) 1)
+proof
+  intro
+  have x "alive a d (DIFF (kcount (16 * d + 5) a) 1)" { apply last_alive >> assumption }
+  rewrite [alive_new]; assumption
+qed
+
+theorem dead_at: !d a b. kcount (16 * d + 5) (cut a d (DIFF (kcount (16 * d + 5) a) 1)) = 0 ==> ~(alive (eapp a b) d (kcount (16 * d + 5) b + DIFF (kcount (16 * d + 5) a) 1))
+proof
+  intro1; intro1; intro1; intro1
+  have x "~(alive a d (DIFF (kcount (16 * d + 5) a) 1))" { apply last_dead; assumption }
+  rewrite [alive_new]; assumption
+qed
+
+theorem live_shut3: !d e. kcount (16 * d + 5) e = 0 /\ kcount (16 * d + 6) e <= 1 ==> kcount (16 * d + 6) (live e d) = kcount (16 * d + 6) e /\ klen (16 * d + 6) (live e d) = klen (16 * d + 6) e /\ kseq (16 * d + 6) (live e d) = kseq (16 * d + 6) e
+proof
+  intro
+  have x "kcount (16 * d + 6) (live e d) = kcount (16 * d + 6) e /\ klen (16 * d + 6) (live e d) = klen (16 * d + 6) e /\ (!i. kat (16 * d + 6) (live e d) i = kat (16 * d + 6) e i)" { apply live_one >> assumption }
+  cases x
+  have l "klen (16 * d + 6) (live e d) = klen (16 * d + 6) e" { assumption }
+  have pt "!i. kat (16 * d + 6) (live e d) i = kat (16 * d + 6) e i" { assumption }
+  conjs
+  { assumption }
+  { assumption }
+  { unfold [kseq_def]; rewrite [l]; apply sq_of_cong; intro; apply pt }
+qed
+
+theorem live_no_open: !d e. kcount (16 * d + 5) (live e d) = 0 /\ klen (16 * d + 5) (live e d) = 0
+proof
+  intro1
+  have main "!e. kcount (16 * d + 5) (live e d) = 0"
+  { apply elog_induct
+    { simp [live_def, kcount_eq] }
+    { intro
+      have ih "kcount (16 * d + 5) (live x3 d) = 0" { assumption }
+      cases "kcount (16 * d + 5) x3 = 0 /\ kcount (16 * d + 6) x3 = 0 /\ ~(x0 = 16 * d + 5)"
+      { have nk "~(x0 = 16 * d + 5)" { assumption }
+        have c "kcount (16 * d + 5) x3 = 0 /\ kcount (16 * d + 6) x3 = 0 /\ ~(x0 = 16 * d + 5)" { conjs >> assumption }
+        only [c, nk, ih]; simp [live_def, c, kcount_eq, nk, ih] }
+      { have c "~(kcount (16 * d + 5) x3 = 0 /\ kcount (16 * d + 6) x3 = 0 /\ ~(x0 = 16 * d + 5))" { assumption }
+        only [c, ih]; simp [live_def, c, ih] } } }
+  intro
+  have z "kcount (16 * d + 5) (live e d) = 0" { apply main }
+  split { assumption } { apply klen_none; assumption }
+qed
+
+theorem cut_live_step: !K d i b a. alive b d i /\ kcount K a = 0 ==> kcount K (cut (eapp a b) d i) = kcount K (cut b d i) /\ klen K (cut (eapp a b) d i) = klen K (cut b d i) /\ kseq K (cut (eapp a b) d i) = kseq K (cut b d i)
+proof
+  intro
+  have x "!a. cut (eapp a b) d i = eapp (live a d) (cut b d i)" { apply cut_ext; assumption }
+  have y "cut (eapp a b) d i = eapp (live a d) (cut b d i)" { apply x }
+  have q "kcount K (live a d) = 0 /\ klen K (live a d) = 0" { apply live_quiet; assumption }
+  cases q
+  have q1 "kcount K (live a d) = 0" { assumption }
+  have q2 "klen K (live a d) = 0" { assumption }
+  have ks "kseq K (eapp (live a d) (cut b d i)) = kseq K (cut b d i)" { apply kseq_quiet; arith }
+  rewrite [y, kcount_app, klen_app, ks, q1, q2]; conjs >> { arith | { simp [] } }
+qed
+
+theorem cut_live_open: !d i b a. alive b d i ==> kcount (16 * d + 5) (cut (eapp a b) d i) = kcount (16 * d + 5) (cut b d i) /\ klen (16 * d + 5) (cut (eapp a b) d i) = klen (16 * d + 5) (cut b d i) /\ kseq (16 * d + 5) (cut (eapp a b) d i) = kseq (16 * d + 5) (cut b d i)
+proof
+  intro
+  have x "!a. cut (eapp a b) d i = eapp (live a d) (cut b d i)" { apply cut_ext; assumption }
+  have y "cut (eapp a b) d i = eapp (live a d) (cut b d i)" { apply x }
+  have q "kcount (16 * d + 5) (live a d) = 0 /\ klen (16 * d + 5) (live a d) = 0" { apply live_no_open }
+  cases q
+  have q1 "kcount (16 * d + 5) (live a d) = 0" { assumption }
+  have q2 "klen (16 * d + 5) (live a d) = 0" { assumption }
+  have ks "kseq (16 * d + 5) (eapp (live a d) (cut b d i)) = kseq (16 * d + 5) (cut b d i)" { apply kseq_quiet; arith }
+  rewrite [y, kcount_app, klen_app, ks, q1, q2]; conjs >> { arith | { simp [] } }
+qed
+
+theorem kseq_tail: !K a b. klen K b = 0 ==> kseq K (eapp a b) = kseq K a
+proof
+  intro
+  have e "sq_len (kseq K (eapp a b)) = klen K a + klen K b" { rewrite [kseq_len, klen_app] }
+  have e2 "sq_len (kseq K a) = klen K a" { rewrite [kseq_len] }
+  apply sq_ext >> { arith | { intro
+    have sp "sq_at (kseq K (eapp a b)) i = (if i < klen K b then sq_at (kseq K b) i else sq_at (kseq K a) (DIFF i (klen K b)))" { apply kseq_split }
+    have z "klen K b = 0" { assumption }
+    have n "~(i < 0)" { arith }
+    rewrite [sp, z, diff_none]; simp [n] } }
+qed
+
+theorem cut_live_only: !K d i b a. alive b d i /\ kcount (16 * d + 5) a = 0 /\ kcount (16 * d + 6) a = 0 /\ kcount K (cut b d i) = 0 ==> kcount K (cut (eapp a b) d i) = kcount K a /\ klen K (cut (eapp a b) d i) = klen K a /\ kseq K (cut (eapp a b) d i) = kseq K a
+proof
+  intro
+  have x "!a. cut (eapp a b) d i = eapp (live a d) (cut b d i)" { apply cut_ext; assumption }
+  have y "cut (eapp a b) d i = eapp (live a d) (cut b d i)" { apply x }
+  have la "live a d = a" { apply live_all >> assumption }
+  have z "kcount K (cut b d i) = 0" { assumption }
+  have zl "klen K (cut b d i) = 0" { apply klen_none; assumption }
+  have kt "kseq K (eapp a (cut b d i)) = kseq K a" { apply kseq_tail; assumption }
+  rewrite [y, la, kcount_app, klen_app, kt, z, zl]; conjs >> { arith | { simp [] } }
+qed
+
+theorem cut_live_shut: !d i b a. alive b d i /\ kcount (16 * d + 5) a = 0 /\ kcount (16 * d + 6) a <= 1 ==> kcount (16 * d + 6) (cut (eapp a b) d i) = kcount (16 * d + 6) a /\ klen (16 * d + 6) (cut (eapp a b) d i) = klen (16 * d + 6) a /\ kseq (16 * d + 6) (cut (eapp a b) d i) = kseq (16 * d + 6) a
+proof
+  intro
+  have x "!a. cut (eapp a b) d i = eapp (live a d) (cut b d i)" { apply cut_ext; assumption }
+  have y "cut (eapp a b) d i = eapp (live a d) (cut b d i)" { apply x }
+  have z "kcount (16 * d + 6) (cut b d i) = 0" { have w "alive b d i" { assumption }; unfold_at w [alive_def]; assumption }
+  have zl "klen (16 * d + 6) (cut b d i) = 0" { apply klen_none; assumption }
+  have ls "kcount (16 * d + 6) (live a d) = kcount (16 * d + 6) a /\ klen (16 * d + 6) (live a d) = klen (16 * d + 6) a /\ kseq (16 * d + 6) (live a d) = kseq (16 * d + 6) a" { apply live_shut3 >> assumption }
+  cases ls
+  have l1 "kcount (16 * d + 6) (live a d) = kcount (16 * d + 6) a" { assumption }
+  have l2 "klen (16 * d + 6) (live a d) = klen (16 * d + 6) a" { assumption }
+  have l3 "kseq (16 * d + 6) (live a d) = kseq (16 * d + 6) a" { assumption }
+  have kt "kseq (16 * d + 6) (eapp (live a d) (cut b d i)) = kseq (16 * d + 6) (live a d)" { apply kseq_tail; assumption }
+  rewrite [y, kcount_app, klen_app, kt, l1, l2, l3, z, zl]; conjs >> { arith | { simp [] } }
+qed
+
+theorem eheld_app: !d b. !a. eheld a d ==> eheld (eapp a b) d
+proof
+  intro1; intro1
+  apply elog_induct
+  { intro; unfold_at h1 [eheld_def]; absurd }
+  { intro; unfold_at h2 [eheld_def]; rewrite [eapp_def, eheld_def]
+    cases h2
+    { left; assumption }
+    { right; split { assumption } { apply h1; assumption } } }
+qed
+
+theorem alive_held: !d. !e. !i. alive e d i ==> eheld e d
+proof
+  intro1
+  apply elog_induct
+  { intro; unfold_at h1 [alive_def, kcount_eq]; contradiction; arith }
+  { intro
+    have al "alive (Ev x0 x1 x2 x3) d i" { assumption }
+    unfold_at al [alive_def, cut_def, kcount_eq]
+    rewrite [eheld_def]
+    cases "x0 = 16 * d + 5"
+    { left; assumption }
+    { right
+      have ne "~(x0 = 16 * d + 5)" { assumption }
+      have c1 "kcount (16 * d + 5) x3 + (if x0 = 16 * d + 5 then 1 else 0) = i + 1" { assumption }
+      have c2 "kcount (16 * d + 5) x3 = i + 1" { have x "(if x0 = 16 * d + 5 then 1 else 0) = 0" { simp [ne] }; arith }
+      have c3 "kcount (16 * d + 6) (if x0 = 16 * d + 5 then (if kcount (16 * d + 5) x3 = i then Ev x0 x1 x2 Enil else cut x3 d i) else (if kcount (16 * d + 5) x3 = i + 1 /\ kcount (16 * d + 6) (cut x3 d i) = 0 then Ev x0 x1 x2 (cut x3 d i) else cut x3 d i)) = 0" { assumption }
+      cases "kcount (16 * d + 6) (cut x3 d i) = 0"
+      { have z "kcount (16 * d + 6) (cut x3 d i) = 0" { assumption }
+        have c4 "kcount (16 * d + 6) (Ev x0 x1 x2 (cut x3 d i)) = 0" { have q "(if x0 = 16 * d + 5 then (if kcount (16 * d + 5) x3 = i then Ev x0 x1 x2 Enil else cut x3 d i) else (if kcount (16 * d + 5) x3 = i + 1 /\ kcount (16 * d + 6) (cut x3 d i) = 0 then Ev x0 x1 x2 (cut x3 d i) else cut x3 d i)) = Ev x0 x1 x2 (cut x3 d i)" { simp [ne, c2, z] }; have y "kcount (16 * d + 6) (if x0 = 16 * d + 5 then (if kcount (16 * d + 5) x3 = i then Ev x0 x1 x2 Enil else cut x3 d i) else (if kcount (16 * d + 5) x3 = i + 1 /\ kcount (16 * d + 6) (cut x3 d i) = 0 then Ev x0 x1 x2 (cut x3 d i) else cut x3 d i)) = 0" { assumption }; unfold_at y [q]; assumption }
+        have c5 "~(x0 = 16 * d + 6) /\ kcount (16 * d + 6) (cut x3 d i) = 0" { apply kcount_ev0 "16 * d + 6" "x0" "x1" "x2" "cut x3 d i"; assumption }
+        cases c5
+        split { assumption } { apply h1 "i"; unfold [alive_def]; split >> assumption } }
+      { have nz "~(kcount (16 * d + 6) (cut x3 d i) = 0)" { assumption }
+        have q "(if x0 = 16 * d + 5 then (if kcount (16 * d + 5) x3 = i then Ev x0 x1 x2 Enil else cut x3 d i) else (if kcount (16 * d + 5) x3 = i + 1 /\ kcount (16 * d + 6) (cut x3 d i) = 0 then Ev x0 x1 x2 (cut x3 d i) else cut x3 d i)) = cut x3 d i" { simp [ne, c2, nz] }
+        have y "kcount (16 * d + 6) (if x0 = 16 * d + 5 then (if kcount (16 * d + 5) x3 = i then Ev x0 x1 x2 Enil else cut x3 d i) else (if kcount (16 * d + 5) x3 = i + 1 /\ kcount (16 * d + 6) (cut x3 d i) = 0 then Ev x0 x1 x2 (cut x3 d i) else cut x3 d i)) = 0" { assumption }
+        unfold_at y [q]; { absurd | { contradiction; assumption } } } } }
+qed
+
+theorem zheld_local: !d i a b. alive a d i /\ d + 4095 < WORD ==> zheld (eapp a b) d
+proof
+  intro; unfold [zheld_def]; split { assumption } { apply eheld_app; apply alive_held "d" "a" "i"; assumption }
+qed
+
+theorem held_differs: !e a b. zheld e a /\ ~zheld e b ==> ~(b = a)
+proof
+  intro; intro; have x "zheld e b" { rewrite [h3]; assumption }; absurd
+qed
+
+theorem held_apart: !a d i b L x. alive a d i /\ d + 4095 < WORD /\ L = eapp a b /\ ~zheld L x ==> ~(x = d)
+proof
+  intro; intro
+  have z "zheld (eapp a b) d" { apply zheld_local "d" "i" "a" "b" >> assumption }
+  have le "L = eapp a b" { assumption }
+  have xd "x = d" { assumption }
+  have y "~zheld L x" { assumption }
+  unfold_at y [le, xd]
+  absurd
+qed
+
+primrec kpre_r:
+  (!K J. kpre_r Enil K J = 0) /\
+  (!k n (b:num -> num) e K J. kpre_r (Ev k n b e) K J = (if k = J then klen K e else kpre_r e K J));
+
+define kpre K J (e:elog) = kpre_r e K J;
+
+theorem kpre_eq: (!K J. kpre K J Enil = 0) /\ (!K J k n (b:num -> num) e. kpre K J (Ev k n b e) = (if k = J then klen K e else kpre K J e))
+proof split >> { intro; unfold [kpre_def]; rewrite [kpre_r_def] } qed
+
+theorem kpre_none: !K J e. kcount J e = 0 ==> kpre K J e = 0
+proof
+  intro1; intro1
+  apply elog_induct { intro; rewrite [kpre_eq] } { intro
+    have c "kcount J x3 + (if x0 = J then 1 else 0) = 0" { have a "kcount J (Ev x0 x1 x2 x3) = 0" { assumption }; unfold_at a [kcount_eq]; assumption }
+    have no "~(x0 = J)" { cases "x0 = J" { have y "(if x0 = J then 1 else 0) = 1" { simp [h3] }; arith } { assumption } }
+    have z "kcount J x3 = 0" { arith }
+    rewrite [kpre_eq]; simp [no]; apply h1; assumption }
+qed
+
+theorem kpre_low: !K J e. kpre K J e <= klen K e
+proof
+  intro1; intro1
+  apply elog_induct { rewrite [kpre_eq, klen_eq]; arith } { intro
+    rewrite [kpre_eq, klen_eq]
+    cases "x0 = J" { simp [h2]; arith } { simp [h2]; arith } }
+qed
+
+theorem kpre_quiet: !K J e. kcount K e = 0 ==> kpre K J e = 0
+proof
+  intro
+  have a "kpre K J e <= klen K e" { apply kpre_low }
+  have b "klen K e = 0" { apply klen_none; assumption }
+  arith
+qed
+
+theorem kpre_app: !K J b. !a. kpre K J (eapp a b) = (if kcount J a = 0 then kpre K J b else klen K b + kpre K J a)
+proof
+  intro1; intro1; intro1
+  apply elog_induct { rewrite [eapp_def, kcount_eq, kpre_eq]; simp [] } { intro
+    rewrite [eapp_def, kpre_eq, kcount_eq]
+    cases "x0 = J"
+    { have nz "~(kcount J x3 + 1 = 0)" { arith }; simp [h2, nz, klen_app]; arith }
+    { simp [h2, h1] } }
+qed
+
+theorem pre_quiet_step: !K J d i b a. kcount (16 * d + 5) a = 0 /\ kcount J a = 0 ==> kpre K J (cut (eapp a b) d i) = kpre K J (cut b d i)
+proof
+  intro
+  have x "cut (eapp a b) d i = (if alive b d i then eapp (live a d) (cut b d i) else cut b d i)" { apply cut_step; assumption }
+  have q "kcount J (live a d) = 0 /\ klen J (live a d) = 0" { apply live_quiet; assumption }
+  cases q
+  cases "alive b d i" { simp [x, h5, kpre_app, h3] } { simp [x, h5] }
+qed
+
+theorem pre_live_step: !K J d i b a. alive b d i /\ kcount J a = 0 ==> kpre K J (cut (eapp a b) d i) = kpre K J (cut b d i)
+proof
+  intro
+  have x "!a. cut (eapp a b) d i = eapp (live a d) (cut b d i)" { apply cut_ext; assumption }
+  have y "cut (eapp a b) d i = eapp (live a d) (cut b d i)" { apply x }
+  have q "kcount J (live a d) = 0 /\ klen J (live a d) = 0" { apply live_quiet; assumption }
+  cases q
+  simp [y, kpre_app, h3]
+qed
+
+theorem pre_live_app: !K J d i b a. alive b d i /\ kcount (16 * d + 5) a = 0 /\ kcount (16 * d + 6) a = 0 ==> kpre K J (cut (eapp a b) d i) = (if kcount J a = 0 then kpre K J (cut b d i) else klen K (cut b d i) + kpre K J a)
+proof
+  intro
+  have x "!a. cut (eapp a b) d i = eapp (live a d) (cut b d i)" { apply cut_ext; assumption }
+  have y "cut (eapp a b) d i = eapp (live a d) (cut b d i)" { apply x }
+  have l "live a d = a" { apply live_all >> assumption }
+  rewrite [y, l, kpre_app]
+qed
+
+theorem pre_cut_none: !K J d i e. kcount J e = 0 ==> kpre K J (cut e d i) = 0
+proof
+  intro
+  have q "kcount J (cut e d i) = 0 /\ klen J (cut e d i) = 0" { apply cut_quiet; assumption }
+  cases q
+  apply kpre_none; assumption
+qed
+
+theorem kpre_nil: !K J. kpre K J Enil = 0
+proof intro; rewrite [kpre_eq] qed
+
+define sq_fit (c:seq) (L:num) = sq_of L (sq_at c);
+
+define sq_over (c:seq) (o:num) (n:num) (b:num -> num) = (if n = 0 then c else sq_of (if sq_len c < o + n then o + n else sq_len c) (\i. if o <= i /\ i < o + n then b (DIFF i o) else sq_at c i));
+
+primrec foff_r:
+  (!d. foff_r Enil d = 0) /\
+  (!k n (b:num -> num) e d. foff_r (Ev k n b e) d = foff_r e d + (if k = 16 * d + 3 \/ k = 16 * d + 4 then n else 0));
+
+primrec fimg_r:
+  (!d (init:seq). fimg_r Enil d init = init) /\
+  (!k n (b:num -> num) e d (init:seq). fimg_r (Ev k n b e) d init = (if k = 16 * d + 4 then sq_over (fimg_r e d init) (foff_r e d) n b else (if k = 16 * d + 8 then sq_fit (fimg_r e d init) (b 0) else fimg_r e d init)));
+
+define foff (e:elog) (d:num) = foff_r e d;
+
+define fimg (e:elog) (d:num) (init:seq) = fimg_r e d init;
+
+theorem foff_eq: (!d. foff Enil d = 0) /\ (!k n (b:num -> num) e d. foff (Ev k n b e) d = foff e d + (if k = 16 * d + 3 \/ k = 16 * d + 4 then n else 0))
+proof split >> { intro; unfold [foff_def]; rewrite [foff_r_def] } qed
+
+theorem fimg_eq: (!d (init:seq). fimg Enil d init = init) /\ (!k n (b:num -> num) e d (init:seq). fimg (Ev k n b e) d init = (if k = 16 * d + 4 then sq_over (fimg e d init) (foff e d) n b else (if k = 16 * d + 8 then sq_fit (fimg e d init) (b 0) else fimg e d init)))
+proof split >> { intro; unfold [fimg_def, foff_def]; rewrite [fimg_r_def] } qed
+
+theorem foff_zero: !d e. klen (16 * d + 3) e = 0 /\ klen (16 * d + 4) e = 0 ==> foff e d = 0
+proof
+  intro1
+  apply elog_induct { intro; rewrite [foff_eq] } { intro
+    have a3 "klen (16 * d + 3) x3 + (if x0 = 16 * d + 3 then x1 else 0) = 0" { have a "klen (16 * d + 3) (Ev x0 x1 x2 x3) = 0" { assumption }; unfold_at a [klen_eq]; assumption }
+    have a4 "klen (16 * d + 4) x3 + (if x0 = 16 * d + 4 then x1 else 0) = 0" { have a "klen (16 * d + 4) (Ev x0 x1 x2 x3) = 0" { assumption }; unfold_at a [klen_eq]; assumption }
+    have z3 "klen (16 * d + 3) x3 = 0" { arith }
+    have z4 "klen (16 * d + 4) x3 = 0" { arith }
+    have ih "foff x3 d = 0" { apply h1 >> assumption }
+    have z "(if x0 = 16 * d + 3 \/ x0 = 16 * d + 4 then x1 else 0) = 0" {
+      cases "x0 = 16 * d + 3" { have y "(if x0 = 16 * d + 3 then x1 else 0) = x1" { simp [h4] }; have c "x0 = 16 * d + 3 \/ x0 = 16 * d + 4" { left; assumption }; simp [c]; arith }
+      { cases "x0 = 16 * d + 4" { have y "(if x0 = 16 * d + 4 then x1 else 0) = x1" { simp [h5] }; have c "x0 = 16 * d + 3 \/ x0 = 16 * d + 4" { right; assumption }; simp [c]; arith } { have c "~(x0 = 16 * d + 3 \/ x0 = 16 * d + 4)" { arith }; simp [c] } } }
+    rewrite [foff_eq, ih, z] }
+qed
+
+theorem kseq_skip: !K k n (b:num -> num) e. ~(k = K) ==> kseq K (Ev k n b e) = kseq K e
+proof
+  intro
+  apply sq_ext >> { { simp [kseq_def, klen_eq, h1] } | { intro; intro; simp [kseq_def, klen_eq, kat_eq, h1] } }
+qed
+
+theorem kseq_zero: !K (b:num -> num) e. kseq K (Ev K 0 b e) = kseq K e
+proof
+  intro
+  apply sq_ext >> { { simp [kseq_def, klen_eq] } | { intro; intro
+    have lt "i < klen K e" { simp_at h1 [kseq_def, klen_eq]; assumption }
+    simp [kseq_def, klen_eq, kat_eq, lt] } }
+qed
+
+theorem fimg_whole: !d (init:seq). !e. klen (16 * d + 3) e = 0 /\ kcount (16 * d + 8) e = 1 /\ klen (16 * d + 8) e = 1 /\ sq_at (kseq (16 * d + 8) e) 0 = 0 /\ kpre (16 * d + 4) (16 * d + 8) e = 0 ==> fimg e d init = kseq (16 * d + 4) e /\ foff e d = klen (16 * d + 4) e
+proof
+  intro1; intro1
+  apply elog_induct { intro; have z "kcount (16 * d + 8) Enil = 1" { assumption }; unfold_at z [kcount_eq]; arith } { intro
+    have a3 "klen (16 * d + 3) x3 + (if x0 = 16 * d + 3 then x1 else 0) = 0" { have a "klen (16 * d + 3) (Ev x0 x1 x2 x3) = 0" { assumption }; unfold_at a [klen_eq]; assumption }
+    have c8 "kcount (16 * d + 8) x3 + (if x0 = 16 * d + 8 then 1 else 0) = 1" { have a "kcount (16 * d + 8) (Ev x0 x1 x2 x3) = 1" { assumption }; unfold_at a [kcount_eq]; assumption }
+    have l8 "klen (16 * d + 8) x3 + (if x0 = 16 * d + 8 then x1 else 0) = 1" { have a "klen (16 * d + 8) (Ev x0 x1 x2 x3) = 1" { assumption }; unfold_at a [klen_eq]; assumption }
+    have v8 "sq_at (kseq (16 * d + 8) (Ev x0 x1 x2 x3)) 0 = 0" { assumption }
+    have p8 "(if x0 = 16 * d + 8 then klen (16 * d + 4) x3 else kpre (16 * d + 4) (16 * d + 8) x3) = 0" { have a "kpre (16 * d + 4) (16 * d + 8) (Ev x0 x1 x2 x3) = 0" { assumption }; unfold_at a [kpre_eq]; assumption }
+    have z3 "klen (16 * d + 3) x3 = 0" { arith }
+    cases "x0 = 16 * d + 8"
+    { have is8 "x0 = 16 * d + 8" { assumption }
+      have n4 "~(x0 = 16 * d + 4)" { arith }
+      have n3 "~(x0 = 16 * d + 3)" { arith }
+      have y1 "(if x0 = 16 * d + 8 then 1 else 0) = 1" { simp [is8] }
+      have y2 "(if x0 = 16 * d + 8 then x1 else 0) = x1" { simp [is8] }
+      have k0 "kcount (16 * d + 8) x3 = 0" { arith }
+      have l0 "klen (16 * d + 8) x3 = 0" { apply klen_none; assumption }
+      have n1 "x1 = 1" { arith }
+      have w0 "klen (16 * d + 4) x3 = 0" { simp_at p8 [is8]; assumption }
+      have o0 "foff x3 d = 0" { apply foff_zero >> assumption }
+      have b0 "x2 0 = 0" { simp_at v8 [kseq_def, klen_eq, kat_eq, is8, l0, n1]; assumption }
+      have no "~(x0 = 16 * d + 3 \/ x0 = 16 * d + 4)" { arith }
+      split
+      { apply sq_ext >> { { simp [fimg_eq, n4, is8, sq_fit_def, b0, kseq_def, klen_eq, w0] } | { intro; intro; simp_all [fimg_eq, n4, is8, sq_fit_def, b0, kseq_def, klen_eq, w0]; arith } } }
+      { simp [foff_eq, klen_eq, no, n4, o0, w0] } }
+    { have no8 "~(x0 = 16 * d + 8)" { assumption }
+      have y1 "(if x0 = 16 * d + 8 then 1 else 0) = 0" { simp [no8] }
+      have y2 "(if x0 = 16 * d + 8 then x1 else 0) = 0" { simp [no8] }
+      have k1 "kcount (16 * d + 8) x3 = 1" { arith }
+      have l1 "klen (16 * d + 8) x3 = 1" { arith }
+      have sk "kseq (16 * d + 8) (Ev x0 x1 x2 x3) = kseq (16 * d + 8) x3" { apply kseq_skip; assumption }
+      have v1 "sq_at (kseq (16 * d + 8) x3) 0 = 0" { unfold_at v8 [sk]; assumption }
+      have p1 "kpre (16 * d + 4) (16 * d + 8) x3 = 0" { simp_at p8 [no8]; assumption }
+      have ih "fimg x3 d init = kseq (16 * d + 4) x3 /\ foff x3 d = klen (16 * d + 4) x3" { apply h1 >> assumption }
+      cases ih
+      have i1 "fimg x3 d init = kseq (16 * d + 4) x3" { assumption }
+      have i2 "foff x3 d = klen (16 * d + 4) x3" { assumption }
+      cases "x0 = 16 * d + 4"
+      { have is4 "x0 = 16 * d + 4" { assumption }
+        have c "x0 = 16 * d + 3 \/ x0 = 16 * d + 4" { right; assumption }
+        split
+        { rewrite [fimg_eq]; simp [is4, i1, i2, sq_over_def]
+          cases "x1 = 0"
+          { have zz "kseq (16 * d + 4) (Ev (16 * d + 4) 0 x2 x3) = kseq (16 * d + 4) x3" { apply kseq_zero }; simp [h9, zz] }
+          { simp [h9]; apply sq_ext >> { { simp [kseq_def, klen_eq, is4]; ifs; { arith | { simp [] } } } | { intro; intro; simp [kseq_def, klen_eq, is4]
+            have ke "kat (16 * d + 4) (Ev (16 * d + 4) x1 x2 x3) i = (if i < klen (16 * d + 4) x3 then kat (16 * d + 4) x3 i else x2 (DIFF i (klen (16 * d + 4) x3)))" { rewrite [kat_eq]; simp [] }
+            rewrite [ke]
+            have lenq "(if klen (16 * d + 4) x3 < klen (16 * d + 4) x3 + x1 then klen (16 * d + 4) x3 + x1 else klen (16 * d + 4) x3) = klen (16 * d + 4) x3 + x1" { have c2 "klen (16 * d + 4) x3 < klen (16 * d + 4) x3 + x1" { arith }; simp [c2] }
+            rewrite [lenq]
+            cases "i < klen (16 * d + 4) x3 + x1"
+            { cases "i < klen (16 * d + 4) x3"
+              { have nle "~(klen (16 * d + 4) x3 <= i)" { arith }; have nb "~(klen (16 * d + 4) x3 <= i /\ i < klen (16 * d + 4) x3 + x1)" { arith }; simp [h12, h13, nle, nb] }
+              { have le "klen (16 * d + 4) x3 <= i" { arith }; have ib "klen (16 * d + 4) x3 <= i /\ i < klen (16 * d + 4) x3 + x1" { arith }; simp [h12, h13, le, ib] } }
+            { simp [h12] } } } } }
+        { simp [foff_eq, klen_eq, c, is4, i2] } }
+      { have n4 "~(x0 = 16 * d + 4)" { assumption }
+        have s4 "kseq (16 * d + 4) (Ev x0 x1 x2 x3) = kseq (16 * d + 4) x3" { apply kseq_skip; assumption }
+        have z "(if x0 = 16 * d + 3 \/ x0 = 16 * d + 4 then x1 else 0) = 0" {
+          cases "x0 = 16 * d + 3" { have y "(if x0 = 16 * d + 3 then x1 else 0) = x1" { simp [h10] }; have c "x0 = 16 * d + 3 \/ x0 = 16 * d + 4" { left; assumption }; simp [c]; arith }
+          { have c "~(x0 = 16 * d + 3 \/ x0 = 16 * d + 4)" { arith }; simp [c] } }
+        split
+        { rewrite [fimg_eq]; simp [n4, no8, i1, s4] }
+        { rewrite [foff_eq, z, klen_eq]; simp [n4, i2] } } } }
+qed
+
+theorem kpre_single: !K e. kcount K e <= 1 ==> kpre K K e = 0
+proof
+  intro1
+  apply elog_induct { intro; rewrite [kpre_eq] } { intro
+    have c "kcount K x3 + (if x0 = K then 1 else 0) <= 1" { have a "kcount K (Ev x0 x1 x2 x3) <= 1" { assumption }; unfold_at a [kcount_eq]; assumption }
+    rewrite [kpre_eq]
+    cases "x0 = K"
+    { have y "(if x0 = K then 1 else 0) = 1" { simp [h3] }
+      have z "kcount K x3 = 0" { arith }
+      have l "klen K x3 = 0" { apply klen_none; assumption }
+      simp [h3, l] }
+    { have y "(if x0 = K then 1 else 0) = 0" { simp [h3] }
+      have z "kcount K x3 <= 1" { arith }
+      simp [h3]; apply h1; assumption } }
+qed
+
+theorem k0_count: !e. kcount 0 e = ecount e
+proof intro; rewrite [ecount_k] qed
+
+theorem k0_len: !e. klen 0 e = elen e
+proof intro; rewrite [elen_k] qed
+
+theorem k1_count: !e. kcount 1 e = wcount e
+proof intro; rewrite [wcount_k] qed
+
+theorem k1_len: !e. klen 1 e = wlen e
+proof intro; rewrite [wlen_k] qed
+
+theorem kpre_single_read: !e. ecount e <= 1 ==> kpre 0 0 e = 0
+proof intro; apply kpre_single; rewrite [k0_count]; assumption qed
+
+theorem kpre_single_write: !e. wcount e <= 1 ==> kpre 1 1 e = 0
+proof intro; apply kpre_single; rewrite [k1_count]; assumption qed
+
+primrec vcount_r:
+  (!(P:num -> bool). vcount_r Enil P = 0) /\
+  (!k n (b:num -> num) e P. vcount_r (Ev k n b e) P = vcount_r e P + (if P k then 1 else 0));
+
+primrec vlen_r:
+  (!(P:num -> bool). vlen_r Enil P = 0) /\
+  (!k n (b:num -> num) e P. vlen_r (Ev k n b e) P = vlen_r e P + (if P k then n else 0));
+
+primrec vat_r:
+  (!(P:num -> bool) i. vat_r Enil P i = 0) /\
+  (!k n (b:num -> num) e P i. vat_r (Ev k n b e) P i = (if P k then (if i < vlen_r e P then vat_r e P i else b (DIFF i (vlen_r e P))) else vat_r e P i));
+
+define vcount (P:num -> bool) (e:elog) = vcount_r e P;
+
+define vlen (P:num -> bool) (e:elog) = vlen_r e P;
+
+define vat (P:num -> bool) (e:elog) i = vat_r e P i;
+
+define vseq (P:num -> bool) (e:elog) = sq_of (vlen P e) (vat P e);
+
+theorem vcount_eq: (!(P:num -> bool). vcount P Enil = 0) /\ (!(P:num -> bool) k n (b:num -> num) e. vcount P (Ev k n b e) = vcount P e + (if P k then 1 else 0))
+proof split >> { intro; unfold [vcount_def]; rewrite [vcount_r_def] } qed
+
+theorem vlen_eq: (!(P:num -> bool). vlen P Enil = 0) /\ (!(P:num -> bool) k n (b:num -> num) e. vlen P (Ev k n b e) = vlen P e + (if P k then n else 0))
+proof split >> { intro; unfold [vlen_def]; rewrite [vlen_r_def] } qed
+
+theorem vat_eq: (!(P:num -> bool) i. vat P Enil i = 0) /\ (!(P:num -> bool) k n (b:num -> num) e i. vat P (Ev k n b e) i = (if P k then (if i < vlen P e then vat P e i else b (DIFF i (vlen P e))) else vat P e i))
+proof split >> { intro; unfold [vat_def, vlen_def]; rewrite [vat_r_def] } qed
+
+theorem vcount_app: !(P:num -> bool) a b. vcount P (eapp a b) = vcount P a + vcount P b
+proof intro1; apply elog_induct { intro; rewrite [eapp_def, vcount_eq]; arith } { intro; rewrite [eapp_def, vcount_eq, h1]; arith } qed
+
+
+theorem vseq_len: !(P:num -> bool) e. sq_len (vseq P e) = vlen P e
+proof intro; unfold [vseq_def, sq_len_of] qed
+
+
+theorem vlen_app: !(P:num -> bool) a b. vlen P (eapp a b) = vlen P a + vlen P b
+proof intro1; apply elog_induct { intro; rewrite [eapp_def, vlen_eq]; arith } { intro; rewrite [eapp_def, vlen_eq, h1]; arith } qed
+
+
+theorem vat_pre: !(P:num -> bool) a b i. i < vlen P b ==> vat P (eapp a b) i = vat P b i
+proof
+  intro1; apply elog_induct
+  { intro; simp [eapp_def] }
+  { intro_as "k" "n" "c" "d"; intro
+    have ih "!b i. i < vlen P b ==> vat P (eapp d b) i = vat P b i" { assumption }
+    have la "vlen P (eapp d b) = vlen P d + vlen P b" { apply vlen_app }
+    have l2 "i < vlen P (eapp d b)" { arith }
+    have g "vat P (eapp d b) i = vat P b i" { apply ih; assumption }
+    have l3 "i < vlen P d + vlen P b" { arith }
+    simp [eapp_def, vat_eq, l2, g, la, l3] }
+qed
+
+
+theorem vat_new: !(P:num -> bool) a b i. i < vlen P a ==> vat P (eapp a b) (vlen P b + i) = vat P a i
+proof
+  intro1; apply elog_induct
+  { intro; have a "i < vlen P Enil" { assumption }; simp_at a [vlen_eq]; arith }
+  { intro_as "k" "n" "c" "d"; intro
+    have ih "!b i. i < vlen P d ==> vat P (eapp d b) (vlen P b + i) = vat P d i" { assumption }
+    have la "vlen P (eapp d b) = vlen P d + vlen P b" { apply vlen_app }
+    cases "P k"
+    { have kz "P k" { assumption }
+      cases "i < vlen P d"
+      { have il "i < vlen P d" { assumption }
+        have g "vat P (eapp d b) (vlen P b + i) = vat P d i" { apply ih; assumption }
+        have l1 "vlen P b + i < vlen P (eapp d b)" { arith }
+        have l3 "vlen P b + i < vlen P d + vlen P b" { arith }
+        simp [eapp_def, vat_eq, kz, l1, il, g, la, l3] }
+      { have il "~(i < vlen P d)" { assumption }
+        have l1 "~(vlen P b + i < vlen P (eapp d b))" { intro; arith }
+        have e2 "i = vlen P d + DIFF i (vlen P d)" { apply diff_spec; arith }
+        have e1 "vlen P b + i = vlen P (eapp d b) + DIFF i (vlen P d)" { rewrite [la]; arith }
+        have d0 "DIFF (vlen P b + i) (vlen P d + vlen P b) = DIFF i (vlen P d)" { have e3 "vlen P b + i = vlen P d + vlen P b + DIFF i (vlen P d)" { arith }; rewrite [e3]; apply diff_cancel }
+        have l3 "~(vlen P b + i < vlen P d + vlen P b)" { intro; arith }
+        have l4 "~(vlen P d + vlen P b + DIFF i (vlen P d) < vlen P d + vlen P b)" { intro; arith }
+        have d5 "DIFF (vlen P d + vlen P b + DIFF i (vlen P d)) (vlen P d + vlen P b) = DIFF i (vlen P d)" { apply diff_cancel }
+        simp [eapp_def, vat_eq, kz, l3, il, d0]
+        simp [l4, d5] } }
+    { have kn "~(P k)" { assumption }
+      have hi "i < vlen P (Ev k n c d)" { assumption }
+      simp_at hi [vlen_eq, kn]
+      have il "i < vlen P d" { arith }
+      have g "vat P (eapp d b) (vlen P b + i) = vat P d i" { apply ih; assumption }
+      simp [eapp_def, vat_eq, kn, g] } }
+qed
+
+
+theorem vseq_pre: !(P:num -> bool) a b i. i < vlen P b ==> sq_at (vseq P (eapp a b)) i = sq_at (vseq P b) i
+proof
+  intro
+  have la "vlen P (eapp a b) = vlen P a + vlen P b" { apply vlen_app }
+  have l2 "i < vlen P (eapp a b)" { arith }
+  have g "vat P (eapp a b) i = vat P b i" { apply vat_pre; assumption }
+  have l3 "i < vlen P a + vlen P b" { arith }
+  unfold [vseq_def]; simp [l2, g, h1, la, l3]
+qed
+
+
+theorem vseq_new: !(P:num -> bool) a b i. i < vlen P a ==> sq_at (vseq P (eapp a b)) (vlen P b + i) = sq_at (vseq P a) i
+proof
+  intro
+  have la "vlen P (eapp a b) = vlen P a + vlen P b" { apply vlen_app }
+  have l2 "vlen P b + i < vlen P (eapp a b)" { arith }
+  have g "vat P (eapp a b) (vlen P b + i) = vat P a i" { apply vat_new; assumption }
+  have l3 "vlen P b + i < vlen P a + vlen P b" { arith }
+  unfold [vseq_def]; simp [l2, g, h1, la, l3]
+qed
+
+
+theorem vseq_split: !(P:num -> bool) a b j. sq_at (vseq P (eapp a b)) j = (if j < vlen P b then sq_at (vseq P b) j else sq_at (vseq P a) (DIFF j (vlen P b)))
+proof
+  intro
+  cases "j < vlen P b"
+  { have l "j < vlen P b" { assumption }; simp [l]; apply vseq_pre; assumption }
+  { have l "~(j < vlen P b)" { assumption }; simp [l]
+    have e0 "j = vlen P b + DIFF j (vlen P b)" { apply diff_spec; arith }
+    have e "vlen P b + DIFF j (vlen P b) = j" { arith }
+    cases "DIFF j (vlen P b) < vlen P a"
+    { have g "sq_at (vseq P (eapp a b)) (vlen P b + DIFF j (vlen P b)) = sq_at (vseq P a) (DIFF j (vlen P b))" { apply vseq_new; assumption }
+      simp_at g [e]; assumption }
+    { have n1 "~(DIFF j (vlen P b) < vlen P a)" { assumption }
+      have la "vlen P (eapp a b) = vlen P a + vlen P b" { apply vlen_app }
+      have n2 "~(j < vlen P a + vlen P b)" { intro; arith }
+      unfold [vseq_def]; simp [sq_at_of_if, la, n1, n2] } }
+qed
+
+
+theorem vseq_app: !(P:num -> bool) a b. vseq P (eapp a b) = sq_cat (vseq P b) (vseq P a)
+proof
+  intro
+  apply sq_ext >> { { simp [sq_len_cat, vseq_len, vlen_app]; arith } | { intro; intro; simp [vseq_split, sq_at_cat, vseq_len] } }
+qed
+
+
+define anyk (c:num) (k:num) = (3 <= k /\ MOD k 16 = c);
+
+theorem anyk_kind: !d c. 3 <= c /\ c < 16 ==> anyk c (16 * d + c)
+proof
+  intro
+  have m "MOD (16 * d + c) 16 = c" { apply arith_mod "16 * d + c" "16" "d" "c" >> arith }
+  unfold [anyk_def]; split >> { arith | assumption }
+qed
+
+theorem anyk_only: !c c2 d. c2 < 16 /\ anyk c (16 * d + c2) ==> c2 = c
+proof
+  intro
+  have m "MOD (16 * d + c2) 16 = c2" { apply arith_mod "16 * d + c2" "16" "d" "c2" >> arith }
+  have k "anyk c (16 * d + c2)" { assumption }
+  unfold_at k [anyk_def]; arith
+qed
+
+theorem anyk_low: !c k. k < 3 ==> ~(anyk c k)
+proof intro; have a "anyk c k" { assumption }; unfold_at a [anyk_def]; arith qed
+
+
+theorem vcount_none: !(P:num -> bool) e. (!k. P k ==> kcount k e = 0) ==> vcount P e = 0
+proof
+  intro1
+  apply elog_induct { intro; rewrite [vcount_eq] } { intro
+    have all "!k. P k ==> kcount k (Ev x0 x1 x2 x3) = 0" { assumption }
+    have rest "!k. P k ==> kcount k x3 = 0" { intro; have a "kcount k (Ev x0 x1 x2 x3) = 0" { apply all; assumption }; unfold_at a [kcount_eq]; arith }
+    have ih "vcount P x3 = 0" { apply h1; assumption }
+    have no "~(P x0)" { cases "P x0" { have a "kcount x0 (Ev x0 x1 x2 x3) = 0" { apply all; assumption }; unfold_at a [kcount_eq]; have y "(if x0 = x0 then 1 else 0) = 1" { simp [] }; arith } { assumption } }
+    rewrite [vcount_eq, ih]; simp [no] }
+qed
+
+theorem vone: !(P:num -> bool) K e. P K /\ (!k. P k /\ ~(k = K) ==> kcount k e = 0) ==> vcount P e = kcount K e /\ vlen P e = klen K e /\ vseq P e = kseq K e
+proof
+  intro1; intro1
+  have step "!e. P K /\ (!k. P k /\ ~(k = K) ==> kcount k e = 0) ==> vcount P e = kcount K e /\ vlen P e = klen K e /\ (!i. vat P e i = kat K e i)" {
+    apply elog_induct { intro; rewrite [vcount_eq, vlen_eq, kcount_eq, klen_eq]; conjs >> { arith | { intro; rewrite [vat_eq, kat_eq] } } } { intro
+      have isk "P K" { assumption }
+      have all "!k. P k /\ ~(k = K) ==> kcount k (Ev x0 x1 x2 x3) = 0" { assumption }
+      have rest "!k. P k /\ ~(k = K) ==> kcount k x3 = 0" { intro; have a "kcount k (Ev x0 x1 x2 x3) = 0" { apply all >> assumption }; unfold_at a [kcount_eq]; arith }
+      have ih "vcount P x3 = kcount K x3 /\ vlen P x3 = klen K x3 /\ (!i. vat P x3 i = kat K x3 i)" { apply h1 >> assumption }
+      cases ih
+      have same "P x0 <=> x0 = K" { split { intro; cases "x0 = K" { assumption } { have a "kcount x0 (Ev x0 x1 x2 x3) = 0" { apply all >> assumption }; unfold_at a [kcount_eq]; have y "(if x0 = x0 then 1 else 0) = 1" { simp [] }; arith } } { intro; simp [h7]; assumption } }
+      conjs >> { { rewrite [vcount_eq, kcount_eq, same]; simp [h4] } | { rewrite [vlen_eq, klen_eq, same]; simp [h5] } | { intro; rewrite [vat_eq, kat_eq, same]; simp [h5, h6] } } } }
+  intro
+  have got "vcount P e = kcount K e /\ vlen P e = klen K e /\ (!i. vat P e i = kat K e i)" { apply step >> assumption }
+  cases got
+  conjs >> { assumption | { apply sq_ext >> { { simp [vseq_def, kseq_def]; assumption } | { intro; intro; simp [vseq_def, kseq_def, h3, h4, h5] } } } }
+qed
+
+define anycount (c:num) (e:elog) = vcount (anyk c) e;
+
+define anylen (c:num) (e:elog) = vlen (anyk c) e;
+
+define anyseq (c:num) (e:elog) = vseq (anyk c) e;
+
+theorem anycount_app: !c a b. anycount c (eapp a b) = anycount c a + anycount c b
+proof intro; unfold [anycount_def]; apply vcount_app qed
+
+theorem anylen_app: !c a b. anylen c (eapp a b) = anylen c a + anylen c b
+proof intro; unfold [anylen_def]; apply vlen_app qed
+
+theorem anyseq_len: !c e. sq_len (anyseq c e) = anylen c e
+proof intro; unfold [anyseq_def, anylen_def]; apply vseq_len qed
+
+theorem anyseq_app: !c a b. anyseq c (eapp a b) = sq_cat (anyseq c b) (anyseq c a)
+proof intro; unfold [anyseq_def]; apply vseq_app qed
+
+theorem anyseq_split: !c a b j. sq_at (anyseq c (eapp a b)) j = (if j < anylen c b then sq_at (anyseq c b) j else sq_at (anyseq c a) (DIFF j (anylen c b)))
+proof intro; unfold [anyseq_def, anylen_def]; apply vseq_split qed
+
+theorem anyseq_quiet: !c a b. anylen c a <= 0 ==> anyseq c (eapp a b) = anyseq c b
+proof
+  intro
+  intro
+  have z "anylen c a = 0" { arith }
+  apply sq_ext >> { { simp [anyseq_len, anylen_app, z] } | { intro; intro; have i1 "i < anylen c b" { simp_at h2 [anyseq_len, anylen_app, z]; assumption }; simp [anyseq_split, i1] } }
+qed
+
+theorem anyview_nil: !c. anycount c Enil = 0 /\ anylen c Enil = 0
+proof intro; unfold [anycount_def, anylen_def]; rewrite [vcount_eq, vlen_eq]; simp [] qed
+
+theorem anyview_none: !c e. (!k. anyk c k ==> kcount k e = 0) ==> anycount c e = 0
+proof intro; unfold [anycount_def]; apply vcount_none; assumption qed
+
+theorem anyview_one: !c d e. 3 <= c /\ c < 16 /\ (!k. anyk c k /\ ~(k = 16 * d + c) ==> kcount k e = 0) ==> anycount c e = kcount (16 * d + c) e /\ anylen c e = klen (16 * d + c) e /\ anyseq c e = kseq (16 * d + c) e
+proof
+  intro
+  have isk "anyk c (16 * d + c)" { apply anyk_kind >> assumption }
+  unfold [anycount_def, anylen_def, anyseq_def]; apply vone >> assumption
+qed
+
+theorem anyk_ge: !c k. anyk c k ==> 3 <= k
+proof intro; have a "anyk c k" { assumption }; unfold_at a [anyk_def]; arith qed
+
+theorem anyk_ne: !c k c2 d. anyk c k /\ c2 < 16 /\ ~(c2 = c) ==> ~(k = 16 * d + c2)
+proof
+  intro
+  have a "anyk c (16 * d + c2)" { have b "anyk c k" { assumption }; unfold_at b [h4]; assumption }
+  have e "c2 = c" { apply anyk_only "c" "c2" "d" >> assumption }
+  arith
+qed
+
+theorem anyk_out: !c k d. 3 <= c /\ c < 16 /\ ~(anyk c k) ==> ~(k = 16 * d + c)
+proof
+  intro
+  have a "anyk c (16 * d + c)" { apply anyk_kind >> assumption }
+  have b "anyk c k" { rewrite [h4]; assumption }
+  absurd
+qed
+
+theorem vlen_none: !(P:num -> bool) e. (!k. P k ==> kcount k e = 0) ==> vlen P e = 0
+proof
+  intro1
+  apply elog_induct { intro; rewrite [vlen_eq] } { intro
+    have all "!k. P k ==> kcount k (Ev x0 x1 x2 x3) = 0" { assumption }
+    have rest "!k. P k ==> kcount k x3 = 0" { intro; have a "kcount k (Ev x0 x1 x2 x3) = 0" { apply all; assumption }; unfold_at a [kcount_eq]; arith }
+    have ih "vlen P x3 = 0" { apply h1; assumption }
+    have no "~(P x0)" { cases "P x0" { have a "kcount x0 (Ev x0 x1 x2 x3) = 0" { apply all; assumption }; unfold_at a [kcount_eq]; have y "(if x0 = x0 then 1 else 0) = 1" { simp [] }; arith } { assumption } }
+    rewrite [vlen_eq, ih]; simp [no] }
+qed
+
+theorem anyview_quiet: !c e. (!k. anyk c k ==> kcount k e = 0) ==> anycount c e = 0 /\ anylen c e = 0
+proof
+  intro; split { unfold [anycount_def]; apply vcount_none; assumption } { unfold [anylen_def]; apply vlen_none; assumption }
+qed
+
+theorem anyview_single: !c k n (b:num -> num). anycount c (Ev k n b Enil) = (if anyk c k then 1 else 0) /\ anylen c (Ev k n b Enil) = (if anyk c k then n else 0)
+proof
+  intro; unfold [anycount_def, anylen_def]; rewrite [vcount_eq, vlen_eq]; split >> { arith }
+qed
+
+theorem anyseq_single: !c k n (b:num -> num). anyk c k ==> anyseq c (Ev k n b Enil) = kseq k (Ev k n b Enil)
+proof
+  intro
+  have a "anyk c k" { assumption }
+  have l1 "anylen c (Ev k n b Enil) = n" { simp [anyview_single, a] }
+  have l2 "klen k (Ev k n b Enil) = n" { simp [klen_eq] }
+  apply sq_ext >> { { simp [anyseq_len, kseq_len, l1, l2] } | { intro; intro; unfold [anyseq_def, vseq_def, kseq_def]; simp [vlen_eq, vat_eq, klen_eq, kat_eq, a] } }
+qed
+
+theorem anyk_other: !c c2 k. anyk c k /\ ~(c = c2) ==> ~(anyk c2 k)
+proof
+  intro; intro
+  have a "anyk c k" { assumption }
+  have b "anyk c2 k" { assumption }
+  unfold_at a [anyk_def]; unfold_at b [anyk_def]; arith
+qed
+
+theorem anyk_k3: !d. anyk 3 (16 * d + 3) proof intro; apply anyk_kind; arith qed
+theorem anyk_k4: !d. anyk 4 (16 * d + 4) proof intro; apply anyk_kind; arith qed
+theorem anyk_k5: !d. anyk 5 (16 * d + 5) proof intro; apply anyk_kind; arith qed
+theorem anyk_k6: !d. anyk 6 (16 * d + 6) proof intro; apply anyk_kind; arith qed
+theorem anyk_k7: !d. anyk 7 (16 * d + 7) proof intro; apply anyk_kind; arith qed
+theorem anyk_k8: !d. anyk 8 (16 * d + 8) proof intro; apply anyk_kind; arith qed
+
+theorem sq_len_zero_nil: !s. sq_len s = 0 ==> s = SNil
+proof
+  intro; apply sq_ext >> { { simp [sq_len_nil]; assumption } | { intro; intro; arith } }
+qed
+
+theorem sq_nil_cat: !a. sq_cat SNil a = a
+proof
+  intro; apply sq_ext >> { { simp [sq_len_cat, sq_len_nil] } | { intro; intro; simp [sq_at_cat, sq_len_nil]; have d "DIFF i 0 = i" { diffs; arith }; rewrite [d] } }
+qed
+
+theorem gwrote_none: !e. wlen e = 0 ==> gwrote e = SNil
+proof intro; apply sq_len_zero_nil; rewrite [gwrote_len]; assumption qed
+
+theorem gread_none: !e. elen e = 0 ==> gread e = SNil
+proof intro; apply sq_len_zero_nil; rewrite [gread_len]; assumption qed

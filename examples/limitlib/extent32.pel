@@ -1,0 +1,14 @@
+pub fn extent32(out: &mut [u64], start: usize, count: usize) -> (r: usize)
+    requires out.len() == 1
+    ensures
+        start > u32::max() ==> r == 1,
+        start <= u32::max() && count > u32::max() ==> r == 2,
+        start <= u32::max() && count <= u32::max() && start + count > u32::max() ==> r == 3,
+        start + count <= u32::max() ==> r == 0 && out[0] == start + count,
+        r != 0 ==> out == old(out)
+{
+    match try_extent::<u32>(start, count) {
+        Ok(end) => { out[0] = end as u64; return 0; }
+        Err(code) => { return code; }
+    }
+}

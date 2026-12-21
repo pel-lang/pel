@@ -1,0 +1,23 @@
+{
+  "name": "lendlib",
+  "version": "1.0.0",
+  "dependencies": [
+    {
+      "name": "slicefns",
+      "version": "1.0.0",
+      "path": "../slicefns"
+    }
+  ],
+  "exports": [
+    "field",
+    "seek",
+    "clip",
+    "prefix",
+    "split",
+    "tail",
+    "words",
+    "span",
+    "stamp",
+    "room"
+  ]
+}

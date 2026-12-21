@@ -1,0 +1,27 @@
+pub fn fd_write_all(g: usize, buf: &[u8]) -> (r: Result<(), usize>)
+    requires buf.len() <= 1048576, g != 1
+    ensures dst.len() <= buf.len(),
+        r.is_ok() ==> dst.len() == buf.len(),
+        !r.is_ok() ==> dst.len() < buf.len(),
+        !r.is_ok() ==> r.error() == 1,
+        write.len() == 0,
+        write.count() == 0,
+        read.len() == 0,
+        read.count() == 0,
+        forall j in 0..dst.len(): dst[j] == buf[j]
+    writes file g as dst
+{
+    let mut off: usize = 0;
+    while off < buf.len()
+        invariant off <= buf.len(), dst.len() == off, write.len() == 0, write.count() == 0, read.len() == 0, read.count() == 0,
+            forall j in 0..dst.len(): dst[j] == buf[j]
+        decreases buf.len() - off
+    {
+        let n = fd_write(g, &buf[off..buf.len()]);
+        if n == 0 || n > buf.len() - off {
+            return Err(1);
+        }
+        off = off + n;
+    }
+    return Ok(());
+}

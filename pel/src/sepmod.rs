@@ -38,7 +38,7 @@ pub fn caller(face: &[Item], theirs: &[Vec<Item>], items: &[Item], known: &[Item
         return Ok(None);
     }
     crate::value::keep(face, &[]);
-    let old = crate::steer::scripts(&crate::caller::proof(face, theirs, items, known, printed)?);
+    let old = crate::steer::scripts(&crate::caller::head(face, theirs, items, known, printed)?.0);
     let f = crate::modular::declared(face)?;
     let dir = o.with_file_name(format!("{stem}.sep"));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;

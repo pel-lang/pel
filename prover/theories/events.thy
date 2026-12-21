@@ -2,11 +2,12 @@ primrec elog_of:
   elog_of Quiet = Enil /\
   (!n (b:num -> num) t. elog_of (Got n b t) = Ev 0 n b (elog_of t)) /\
   (!n (b:num -> num) t. elog_of (Put n b t) = Ev 1 n b (elog_of t)) /\
-  (!c t. elog_of (Exit c t) = Ev 2 c (\i. 0) (elog_of t));
+  (!c t. elog_of (Exit c t) = Ev 2 c (\i. 0) (elog_of t)) /\
+  (!k n (b:num -> num) t. elog_of (Sys k n b t) = Ev (k + 3) n b (elog_of t));
 
 primrec trace_of:
   trace_of Enil = Quiet /\
-  (!k n (b:num -> num) e. trace_of (Ev k n b e) = (if k = 0 then Got n b (trace_of e) else if k = 1 then Put n b (trace_of e) else Exit n (trace_of e)));
+  (!k n (b:num -> num) e. trace_of (Ev k n b e) = (if k = 0 then Got n b (trace_of e) else if k = 1 then Put n b (trace_of e) else if k = 2 then Exit n (trace_of e) else Sys (DIFF k 3) n b (trace_of e)));
 
 theorem trace_of_elog: !t. trace_of (elog_of t) = t
 proof
@@ -15,6 +16,9 @@ proof
   { intro; rewrite [elog_of_def, trace_of_def, h1]; simp }
   { intro; rewrite [elog_of_def, trace_of_def, h1]; simp }
   { intro; rewrite [elog_of_def, trace_of_def, h1]; simp }
+  { intro; rewrite [elog_of_def, trace_of_def, h1]
+    have a "~(x0 + 3 = 0) /\ ~(x0 + 3 = 1) /\ ~(x0 + 3 = 2) /\ DIFF (x0 + 3) 3 = x0" { conjs >> { arith | { diffs; arith } } }
+    simp [a] }
 qed
 
 theorem elog_of_inj: !t u. elog_of t = elog_of u ==> t = u

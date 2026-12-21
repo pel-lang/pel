@@ -1,0 +1,6 @@
+pub fn adjust(x: usize, limit: usize) -> (r: usize)
+    ensures x <= limit ==> r == x, x > limit ==> r == limit
+{
+    if x <= limit { return x; }
+    return limit;
+}

@@ -16,6 +16,7 @@ TRIAL = ROOT / "experiments/ga-trial"
 LOCK = "8aa3854b11dac382ab29e9300cf129e5788e2c2144f6b9fa36b59c845ea2f01b"
 REVISIONS = TRIAL.parent / "ga-revisions"
 CHANGES = "318bd2126484a1887765496413db1563ce05722c0c8b493383fead686dd9ce72"
+COMMAND_MODEL = "7a54b891817b0a48c2d2b7ddc3d64c39e8fae2f74a29125c8ab0fba845af2186"
 
 
 def sha(path):
@@ -25,6 +26,31 @@ def sha(path):
 def require(ok, why):
     if not ok:
         raise ValueError(why)
+
+
+def model_reviews(names):
+    data = (TRIAL / "command-model.lock").read_bytes()
+    require(hashlib.sha256(data).hexdigest() == COMMAND_MODEL, "command model reviews changed")
+    reviews = json.loads(data)
+    expected = set(names) | {"changed/" + name for name in names}
+    require(set(reviews["cases"]) == expected, "incomplete command model reviews")
+    return reviews
+
+
+def check_review(data, name, version, original, reviews):
+    digest = hashlib.sha256(data).hexdigest()
+    if reviews is None:
+        require(digest == original, "the original reviewed policy has changed")
+        return
+    key = "changed/" + name if version == "changed" else name
+    case = reviews["cases"][key]
+    require(digest == case["policy_sha256"], "policy differs from the reviewed command model policy")
+    policy = json.loads(data)
+    require(policy["model_sha256"] == reviews["model_sha256"], "wrong command model")
+    policy["model_sha256"] = reviews["previous_model_sha256"]
+    policy["definitions_sha256"] = case["previous_definitions_sha256"]
+    previous = (json.dumps(policy, indent=2) + "\n").encode()
+    require(hashlib.sha256(previous).hexdigest() == original, "policy changed beyond the model and definitions")
 
 
 def tools_at(root):
@@ -192,13 +218,14 @@ def exercise(name, case, pairs, args, linux, result, version, change):
         shutil.copyfile(prior, policy)
     else:
         run("policy", pel, "policy", project, "-o", policy)
-    reviewed = sha(policy)
+    data = policy.read_bytes()
+    reviewed = hashlib.sha256(data).hexdigest()
     if args.strict:
         recorded = REVISIONS if version else TRIAL
         key = f"{version}/{name}" if version else name
         expected = json.loads((recorded / "results.json").read_text())["cases"][key]
         require(result["source"] == expected["source"], "the recorded implementation has changed")
-        require(reviewed == expected["policy"], "the original reviewed policy has changed")
+        check_review(data, name, version, expected["policy"], args.reviews)
     run("pack", pel, "pack", project, "-o", pack)
     verifier = Path(shutil.copy2(args.tools / "bin/pel-verify", receiver))
     require({p.name for p in receiver.iterdir()} == {verifier.name, policy.name, pack.name},
@@ -264,6 +291,7 @@ def main():
     frozen = tools_at(args.tools)
     initial = frozen == spec["initial_tools"]
     require(not args.initial or initial, "installation differs from initial tools")
+    args.reviews = model_reviews(spec["cases"]) if args.strict and not initial else None
     changes = revisions(args.baseline.resolve(strict=True), frozen, vectors) if args.baseline else {}
     if not args.kernel and (args.initial or os.environ.get("PEL_REQUIRE_LINUX") == "1"):
         parser.error("set PEL_LINUX_KERNEL to run the Linux receiver")

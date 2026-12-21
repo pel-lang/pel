@@ -32,6 +32,36 @@ struct Worker {
     jobs: mpsc::Sender<Job>,
 }
 
+pub(super) struct ClauseWatch {
+    seconds: u64,
+    clause: String,
+    since: Instant,
+}
+
+pub(super) fn clause_budget(body: bool, limit: Option<u64>, value: Option<&str>) -> Option<u64> {
+    value?.parse().ok().filter(|&seconds| seconds > 0 && (body || limit.is_some()))
+}
+
+impl ClauseWatch {
+    pub(super) fn new(seconds: u64) -> Self {
+        Self { seconds, clause: String::new(), since: Instant::now() }
+    }
+
+    pub(super) fn check(&mut self, path: &std::path::Path) -> Res<()> {
+        self.observe(std::fs::read_to_string(path).unwrap_or_default(), Instant::now())
+    }
+
+    fn observe(&mut self, at: String, now: Instant) -> Res<()> {
+        if at != self.clause {
+            self.clause = at;
+            self.since = now;
+        } else if !self.clause.trim().is_empty() && now.duration_since(self.since).as_secs() >= self.seconds {
+            return Err(format!("one clause took longer than {} seconds (PEL_CLAUSE_SECS)\n  it was showing {}", self.seconds, self.clause.trim()));
+        }
+        Ok(())
+    }
+}
+
 impl Drop for Worker {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -113,23 +143,40 @@ impl Worker {
         Ok(worker)
     }
 
-    fn call(&self, fields: Vec<String>, start: Instant, limit: Option<u64>) -> Res<Option<Reply>> {
+    fn call(&self, fields: Vec<String>, start: Instant, limit: Option<u64>, stall: Option<(&std::path::Path, u64)>) -> Res<Option<Reply>> {
         let (reply, result) = mpsc::sync_channel(1);
         self.jobs
             .send(Job { fields, reply })
             .map_err(|_| "proof worker stopped")?;
-        let answer = match limit {
-            Some(seconds) => {
-                let remaining = Duration::from_secs(seconds).saturating_sub(start.elapsed());
-                match result.recv_timeout(remaining) {
-                    Ok(answer) => answer,
-                    Err(mpsc::RecvTimeoutError::Timeout) => return Ok(None),
-                    Err(mpsc::RecvTimeoutError::Disconnected) => {
-                        return Err("proof worker stopped".to_string())
+        Self::receive(result, start, limit, stall)
+    }
+
+    fn receive(result: mpsc::Receiver<Res<Reply>>, start: Instant, limit: Option<u64>, stall: Option<(&std::path::Path, u64)>) -> Res<Option<Reply>> {
+        let answer = match (limit, stall) {
+            (None, None) => result.recv().map_err(|_| "proof worker stopped")?,
+            _ => {
+                let mut watch = stall.map(|(path, seconds)| (path, ClauseWatch::new(seconds)));
+                loop {
+                    let remaining = limit.map_or(Duration::MAX, |s| Duration::from_secs(s).saturating_sub(start.elapsed()));
+                    if remaining.is_zero() {
+                        return Ok(None);
+                    }
+                    let slice = match stall {
+                        Some(_) => remaining.min(Duration::from_millis(200)),
+                        None => remaining,
+                    };
+                    match result.recv_timeout(slice) {
+                        Ok(answer) => break answer,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            return Err("proof worker stopped".to_string())
+                        }
+                    }
+                    if let Some((path, clock)) = &mut watch {
+                        clock.check(path)?;
                     }
                 }
             }
-            None => result.recv().map_err(|_| "proof worker stopped")?,
         };
         answer.map(Some)
     }
@@ -192,7 +239,7 @@ impl Service {
             name.into(),
             count.to_string(),
         ];
-        let result = worker.call(request, Instant::now(), None);
+        let result = worker.call(request, Instant::now(), None, None);
         if let Ok(Some(reply)) = &result {
             if reply.ok {
                 if let Ok(n) = reply.stdout.parse::<usize>() {
@@ -220,6 +267,7 @@ impl Service {
         command: &Command,
         start: Instant,
         limit: Option<u64>,
+        stall: Option<(&std::path::Path, u64)>,
     ) -> Res<Option<Reply>> {
         let fields = frame(command)?;
         let mut worker = self
@@ -234,7 +282,7 @@ impl Service {
         let result = worker
             .as_ref()
             .ok_or("no proof worker")?
-            .call(fields, start, limit);
+            .call(fields, start, limit, stall);
         if !matches!(result, Ok(Some(_))) {
             worker.take();
         }
@@ -245,6 +293,46 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clause_budget_is_independent_of_the_overall_timeout() {
+        assert_eq!(clause_budget(true, None, Some("25")), Some(25));
+        assert_eq!(clause_budget(false, None, Some("25")), None);
+        assert_eq!(clause_budget(false, Some(60), Some("25")), Some(25));
+        for disabled in [None, Some("0"), Some("bad")] {
+            assert_eq!(clause_budget(true, Some(60), disabled), None);
+        }
+    }
+
+    #[test]
+    fn stalled_worker_is_polled_even_when_the_request_has_no_deadline() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let (tx, rx) = mpsc::sync_channel(1);
+        let (done, cancel) = mpsc::channel::<()>();
+        let guard = std::thread::spawn(move || {
+            let _ = cancel.recv_timeout(Duration::from_secs(5));
+            drop(tx);
+        });
+        let result = Worker::receive(rx, Instant::now(), None, Some((&path, 0)));
+        drop(done);
+        guard.join().unwrap();
+        assert!(matches!(result, Err(e) if e.contains("PEL_CLAUSE_SECS")));
+    }
+
+    #[test]
+    fn clause_budget_counts_only_uninterrupted_work_on_the_same_goal() {
+        let mut clock = ClauseWatch::new(2);
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        clock.observe(String::new(), at(10)).unwrap();
+        clock.observe("first".into(), at(11)).unwrap();
+        clock.observe("second".into(), at(12)).unwrap();
+        clock.observe(String::new(), at(13)).unwrap();
+        clock.observe("second".into(), at(24)).unwrap();
+        clock.observe("second".into(), at(25)).unwrap();
+        let error = clock.observe("second".into(), at(26)).unwrap_err();
+        assert!(error.contains("PEL_CLAUSE_SECS") && error.ends_with("showing second"));
+    }
 
     #[test]
     fn compact_search_defaults_do_not_alias_normal_or_supplied_proofs() {

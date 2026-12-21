@@ -219,6 +219,9 @@ fn execute(args: Vec<String>, cache: Option<&mut library::Cache>, prepared: Opti
     pel_prover::stats::profile(&what, begun, got.is_ok());
     if let Err(e) = got {
         eprintln!("{e}");
+        for text in pel_prover::tactic::furthest() {
+            eprintln!("{text}");
+        }
         return false;
     }
     true

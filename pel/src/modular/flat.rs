@@ -346,6 +346,7 @@ pub(super) fn link(root: &Node, label: &str, plain: bool, split: bool) -> Res<Op
             modules: vec![],
             sels: 0,
             backs: vec![],
+            depth: 0,
         };
         let (depth, need) = lay.lay(&shell)?;
         if offset(&lay.pos)? != blocks[at].size {

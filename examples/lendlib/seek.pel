@@ -1,0 +1,12 @@
+pub fn seek(s: &'a [u64], skip: usize, delimiter: usize) -> (part: &'a [u64])
+    requires skip <= s.len()
+    ensures
+        skip <= part.offset(),
+        part.offset() + part.len() == s.len(),
+        part.len() > 0 ==> s[part.offset()] == delimiter,
+        forall j in skip..part.offset(): s[j] != delimiter
+{
+    let rest = crop::<u64>(s, skip);
+    let head = before::<u64>(rest, delimiter);
+    return &s[skip + head.len()..s.len()];
+}

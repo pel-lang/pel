@@ -19,7 +19,21 @@ pub fn old_off() -> bool {
 
 static REFUSED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
 
+static LEFT: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(vec![]);
+
+pub fn left(name: &str) -> Option<String> {
+    let l = LEFT.lock().ok()?;
+    l.iter().rev().find(|x| x.0 == name).map(|x| x.1.clone())
+}
+
 pub fn refuse(name: &str, why: &str) {
+    if let Ok(mut l) = LEFT.lock() {
+        match l.iter_mut().find(|x| x.0 == name) {
+            Some(x) if x.1.split("; ").any(|w| w == why) => {}
+            Some(x) => x.1 = format!("{}; {why}", x.1),
+            None => l.push((name.to_string(), why.to_string())),
+        }
+    }
     match old_off() {
         true => {
             println!("  {name}: error: no proof on the new path ({why})");
@@ -36,6 +50,7 @@ pub fn refuse(name: &str, why: &str) {
 #[derive(Default)]
 struct Specs {
     all: String,
+    rules: Vec<String>,
     uses: std::collections::HashMap<String, Vec<String>>,
     checked: std::collections::HashSet<String>,
 }
@@ -44,13 +59,17 @@ thread_local! {
     static SPECS: std::cell::RefCell<Arc<Specs>> = std::cell::RefCell::default();
 }
 
+pub(crate) fn join_rules() -> Vec<String> {
+    SPECS.with(|s| s.borrow().rules.clone())
+}
+
 pub fn set_specs(sets: &[&[crate::syntax::Item]]) {
     SPECS.with(|s| *s.borrow_mut() = Arc::new(collect_specs(sets)));
 }
 
 fn collect_specs(sets: &[&[crate::syntax::Item]]) -> Specs {
     use crate::syntax::{ExprKind, Item};
-    let mut specs = Specs { all: crate::modular::unfolds(sets), ..Specs::default() };
+    let mut specs = Specs { all: crate::modular::unfolds(sets), rules: crate::lower::join_rules(sets), ..Specs::default() };
     for item in sets.iter().flat_map(|s| s.iter()) {
         if let Item::Fn(f) = item {
             if !f.checks.is_empty() {
@@ -74,6 +93,14 @@ fn collect_specs(sets: &[&[crate::syntax::Item]]) -> Specs {
 }
 
 fn specs() -> String { SPECS.with(|s| s.borrow().all.clone()) }
+
+pub(crate) fn plain_heads(callee: &str) -> String {
+    SPECS.with(|s| {
+        let s = s.borrow();
+        let heads = crate::carry::heads(callee);
+        heads.iter().filter(|h| s.uses.get(*h).is_some_and(|calls| !calls.contains(h))).map(|h| format!(", {h}_def")).collect()
+    })
+}
 
 impl Specs {
     fn requires_defs(&self, req: &str) -> String {
@@ -102,6 +129,7 @@ pub fn contract_specs(sets: &[&[crate::syntax::Item]], face: &str, name: &str) -
 
 pub(crate) fn new_request() {
     REFUSED.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    LEFT.lock().unwrap_or_else(|e| e.into_inner()).clear();
     PLACES.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
@@ -203,6 +231,13 @@ pub fn shape(out: &Path, name: &str) -> Res<Shape> {
         Some(i) => (&lam[..i], lam[i..].to_string()),
         None => (lam, String::new()),
     };
+    let mut head = head;
+    while let Some((rest, last)) = head.rsplit_once(' ') {
+        match last.strip_prefix('g') {
+            Some(d) if d.chars().all(|c| c.is_ascii_digit()) => head = rest,
+            _ => break,
+        }
+    }
     let vt = match value {
         true => last_arg(head).ok_or("sep: result")?,
         false => String::new(),
@@ -994,6 +1029,10 @@ fn reach(cx: &Ctx, pc: usize, regs: Vec<Val>) -> Res<(Vec<Site>, bool, Vec<Site>
                     "Adr" => Val::T(format!("q + {}", pc as u64 + a[1])),
                     "Ldrq" => crate::separgs::word(crate::sepsub::load(&st, a, &regs), a, &regs, &st),
                     "Ldrb" => crate::seprec::byte(&cx.fl.start, a, &regs),
+                    "CsetEq" | "CsetLo" => match crate::sepsub::decided(op, a, &regs, &cmp) {
+                        Some(yes) => Val::Num(yes as u64),
+                        None => crate::sepsub::fold(op, a, &regs),
+                    },
                     _ => crate::sepsub::fold(op, a, &regs),
                 };
                 if d < regs.len() {
@@ -1012,12 +1051,18 @@ fn reach(cx: &Ctx, pc: usize, regs: Vec<Val>) -> Res<(Vec<Site>, bool, Vec<Site>
                     if k == 0 || k >= 1 << 40 && !cx.fl.heads.contains(&flowgen::target(pc, k as u64)) {
                         return Err("sep: a branch goes back".into());
                     }
-                    let (yes, no) = crate::sepsub::branch_facts(op, a, &regs, &cmp);
-                    let mut fy = facts.clone();
-                    fy.extend(yes);
-                    facts.extend(no);
-                    todo.push((flowgen::target(pc, k as u64), regs.clone(), st.clone(), true, fy));
-                    pc += 4;
+                    match crate::sepsub::decided(op, a, &regs, &cmp) {
+                        Some(true) => pc = flowgen::target(pc, k as u64),
+                        Some(false) => pc += 4,
+                        None => {
+                            let (yes, no) = crate::sepsub::branch_facts(op, a, &regs, &cmp);
+                            let mut fy = facts.clone();
+                            fy.extend(yes);
+                            facts.extend(no);
+                            todo.push((flowgen::target(pc, k as u64), regs.clone(), st.clone(), true, fy));
+                            pc += 4;
+                        }
+                    }
                 }
                 _ => pc += 4,
             }
@@ -1046,7 +1091,7 @@ fn alts(cx: &Ctx, pc: usize, regs: Vec<Val>, list: Vec<Pt>) -> Res<String> {
             cx.arrivals.borrow_mut().entry(p).or_default().push((r, crate::separgs::put_meet(&list, &st)?));
         }
         out.push(match head {
-            true => sepev::witness().map(|w| format!("{w} | ")).unwrap_or_default() + &flowgen::lalts_at(cx),
+            true => sepev::witness().map(|w| format!("{w} | ")).unwrap_or_default() + &sepev::progress().map(|w| format!("{w} | ")).unwrap_or_default() + &flowgen::lalts_at(cx),
             false => flowgen::jalts_at(cx),
         });
     }
@@ -1497,13 +1542,13 @@ fn call(cx: &Ctx, pc: usize, regs: Vec<Val>, list: Vec<Pt>) -> Res<String> {
     if !cs.pieces.iter().any(|p| p.mutable) {
         std.insert(2, format!("{{ simp [pickm_def, {}owned_def] }}", cx.writes));
     }
-    std.push(crate::sepclose::dead(&cx.writes, upd));
-    if let Some(w) = wcases(cx.out, &c, upd, &cx.writes) {
-        let at = std.len() - 1;
-        std.insert(at, w);
-    }
+    let heavy = std.iter().position(|s| s.ends_with("; auto }")).unwrap_or(std.len());
+    std.insert(heavy, crate::sepclose::dead(&cx.writes, upd));
     if cs.pieces.is_empty() {
-        std.insert(std.len() - 1, flowgen::no_writes(&cx.writes, upd));
+        std.insert(heavy, flowgen::no_writes(&cx.writes, upd));
+    }
+    if let Some(w) = wcases(cx.out, &c, upd, &cx.writes) {
+        std.push(w);
     }
     let x = cx.code[pc / 4].1.first().copied().unwrap_or(29);
     let mut text = format!(
@@ -1669,7 +1714,7 @@ fn ccloser_walks(n: &str, abi: &[String]) -> String {
          conjs\n    \
          {{ simp [UPDATE_def, kregs_def, clob_def, sq_at_put_if, sq_len_put] }}\n    \
          {{ {} }}\n    \
-         {{ apply_some cq >> {{ assumption | {{ apply rb }} | {{ intro; simp [] }} | {{ simp [UPDATE_def, kregs_def, clob_def] }} | {last} }} }} }} | {{ have ab0 \"1 <= 0\" {{ arith }}; have ab1 \"~(1 <= 0)\" {{ arith }}; absurd }}",
+         {{ apply_some cq >> {{ assumption | {{ apply rb }} | {{ intro; simp [] }} | {{ simp [UPDATE_def, kregs_def, clob_def] }} | {last} | {{ simp [UPDATE_def, kregs_def, clob_def, sq_at_put_if, sq_len_put]; {{ assumption | arith }} }} }} }} }} | {{ have ab0 \"1 <= 0\" {{ arith }}; have ab1 \"~(1 <= 0)\" {{ arith }}; absurd }}",
         abi.join(" | ")
     )
 }
@@ -1830,7 +1875,7 @@ pub(crate) fn allocated_caller(out: &Path, name: &str, printed: &str, old: &str,
                 let scripts = Box::new(joins.scripts(&text).into_iter().chain(legacy.into_iter().flatten()));
                 return Ok((text, Retries { driven: true, rules, scripts }));
             }
-            Err(e) if checked || std::env::var("PEL_DRIVE").as_deref() == Ok("only") => return Err(e),
+            Err(e) if (checked && e != "drive: events") || std::env::var("PEL_DRIVE").as_deref() == Ok("only") => return Err(e),
             Err(_) => {}
         }
     }
@@ -1937,7 +1982,7 @@ fn caller_with(out: &Path, name: &str, printed: &str, old: &str, join: bool) -> 
         p.seq = fr.replacen("sq_put fr ", &format!("sq_put {} ", crate::sepsub::wrap(&p.seq)), 1);
     }
     let ncalls = code.iter().filter(|(o, _)| o == "Blr").count();
-    let joins = match join {
+    let joins = match join && !sepev::on() {
         true => join_points(&code),
         false => vec![],
     };
@@ -1994,7 +2039,7 @@ fn caller_with(out: &Path, name: &str, printed: &str, old: &str, join: bool) -> 
     let uses = cx.uses.borrow().clone();
     let fr = Fr { words, bytes, head, m: m.clone(), z: z.clone(), alts, cuts, carve, tac: None };
     let body = match sepev::on() {
-        true => sepev::build(out, name, fr)?,
+        true => sepev::xdeps(&sepev::build(out, name, fr)?, &sepev::opens()),
         false => build(out, name, printed, Some(fr), None, None, false)?,
     };
     Ok(flowgen::budget(&sepfacts::wire(out, name, printed, &format!("{wro}{uses}{body}"), &s, Some(&cx))))
@@ -2216,8 +2261,12 @@ fn caller_drive(out: &Path, name: &str, printed: &str, old: &str, window: Option
     let sp = specs();
     let list_sp: String = sp.split(',').map(|d| d.trim()).filter(|d| !d.is_empty()).map(|d| format!(", {d}")).collect();
     let each = "conjs >> { assumption | hfrw | arith | { hfrw; arith } }";
-    let ens = format!("rewrite [pel_{name}_ensures_def]; conjs >> {{ assumption | hfrw | arith | {{ hfrw; arith }} | {{ {each} }} }}");
-    let close = ccloser(name, ncalls, &saved).replace("conjs >> { assumption | arith | ", "conjs >> { assumption | hfrw | { hfrw; arith } | arith | ").replace("apply_some cq >> { ", &format!("apply_some cq >> {{ {{ {ens} }} | "));
+    let face = std::fs::read_to_string(out.join(format!("{name}_face.thy"))).map_err(|e| e.to_string())?;
+    let ranged = line(&face, &format!("define pel_{name}_ensures "))?.contains("(!v_");
+    let direct = if ncalls > 0 && ranged { " | shifted" } else { "" };
+    let shifted = if ncalls > 0 && ranged { " | { simp [UPDATE_def, kregs_def, clob_def, sq_at_put_if, sq_len_put]; shifted }" } else { "" };
+    let ens = format!("rewrite [pel_{name}_ensures_def]; conjs >> {{ assumption | hfrw | arith | {{ hfrw; arith }} | {{ {each} }}{shifted} }}");
+    let close = ccloser(name, ncalls, &saved).replace("conjs >> { assumption | arith | ", &format!("conjs >> {{ assumption | hfrw | {{ hfrw; arith }} | arith{direct} | ")).replace("apply_some cq >> { ", &format!("apply_some cq >> {{ {{ {ens} }} | "));
     let alts = format!("{close} | arith | {{ diffs; arith }} | {{ simp [UPDATE_def, kregs_def, clob_def, sq_at_put_if, sq_len_put]; {{ assumption | arith | {{ diffs; arith }} }} }}");
     let checked = SPECS.with(|s| if s.borrow().checked.contains(name) { " \"check_asserts\"" } else { "" });
     let fr = Fr { words, bytes, head, m: m.clone(), z: z.clone(), alts, cuts, carve, tac: Some(format!("drive [pel_{name}{list_sp}]{checked} \"arr={}\" \"lem={lems}\" \"ret={}\" \"join={}\"", arrs.join(","), return_pcs(name).iter().map(|p| p.to_string()).collect::<Vec<_>>().join(","), jd.shared.join(","))) };

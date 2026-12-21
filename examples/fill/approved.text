@@ -85,8 +85,8 @@ define lens (r:num -> num) = \x. r (x + 1);
 base.calls.reads cdfe4dc9b76f3fce593948d8bcdbfd65343cd85dc832483f2fb0647108645c20
 define reads U (h:num -> num) b n (g:num -> num) = b + n < WORD /\ (!i. i < n ==> U (b + i) /\ h (b + i) = g i);
 
-base.trace.trace 9f447e669013da00d145346b09c1dd4e9371b822c88a099e9c21549f06c5e71a
-datatype trace = Quiet | Got num (num -> num) trace | Put num (num -> num) trace | Exit num trace;
+base.trace.trace 30f01b8d9d4164e938739b5b3e3659822dcdad096df9ab960cdcf5cd2cf9f0cb
+datatype trace = Quiet | Got num (num -> num) trace | Put num (num -> num) trace | Exit num trace | Sys num num (num -> num) trace;
 
 base.ends.elog 02f958a3bb980ab11a59efa0d86379adb1374e7bda4e8c2c5b1ed422aa276151
 datatype elog = Enil | Ev num num (num -> num) elog;
@@ -94,20 +94,20 @@ datatype elog = Enil | Ev num num (num -> num) elog;
 base.ends.eapp 85efe897f765c7c943bdbcf3d1cebcf435a585e28ad463ff3f77f6f7621b9b01
 primrec eapp: (!e. eapp Enil e = e) /\ (!k n b d e. eapp (Ev k n b d) e = Ev k n b (eapp d e));
 
-base.events.elog_of 7971a44f97f05f4a6cebc8dc2cbab987740a2a83a204e4e5980b32098fae933f
-primrec elog_of: elog_of Quiet = Enil /\ (!n (b:num -> num) t. elog_of (Got n b t) = Ev 0 n b (elog_of t)) /\ (!n (b:num -> num) t. elog_of (Put n b t) = Ev 1 n b (elog_of t)) /\ (!c t. elog_of (Exit c t) = Ev 2 c (\i. 0) (elog_of t));
+base.events.elog_of 7724f5305fcdf707a3f362b3b1c35a3f9cc2a41e0e0e21107fef64974a2a5907
+primrec elog_of: elog_of Quiet = Enil /\ (!n (b:num -> num) t. elog_of (Got n b t) = Ev 0 n b (elog_of t)) /\ (!n (b:num -> num) t. elog_of (Put n b t) = Ev 1 n b (elog_of t)) /\ (!c t. elog_of (Exit c t) = Ev 2 c (\i. 0) (elog_of t)) /\ (!k n (b:num -> num) t. elog_of (Sys k n b t) = Ev (k + 3) n b (elog_of t));
 
 base.evtrace.reads_only fd1849ab32b6939810c5a84167dcd053878e09b5ff06b32ea23832f3df04aa13
 primrec reads_only: (reads_only Enil <=> T) /\ (!k n (b:num -> num) e. reads_only (Ev k n b e) <=> k = 0 /\ reads_only e);
 
-base.evtrace.ecount 7d51ef476d7db091e351b000db6d1f75b279e7af1af039f54492284d51c87bdc
-primrec ecount: ecount Enil = 0 /\ (!k n (b:num -> num) e. ecount (Ev k n b e) = ecount e + 1);
+base.evtrace.ecount 319e856727892a43fb78120700da18145e6180ef7ad3ffbd42454e8ce700fe6b
+primrec ecount: ecount Enil = 0 /\ (!k n (b:num -> num) e. ecount (Ev k n b e) = ecount e + (if k = 0 then 1 else 0));
 
-base.evtrace.elen a54f9e91ce6a5bf80f17925620296f561a43b81ffb7bcadfca826e6303635542
-primrec elen: elen Enil = 0 /\ (!k n (b:num -> num) e. elen (Ev k n b e) = elen e + n);
+base.evtrace.elen e932a143e67ee447f7a6ef9dee6ff6fc3e3a9bb6c56f94261ce8412599e1f8d6
+primrec elen: elen Enil = 0 /\ (!k n (b:num -> num) e. elen (Ev k n b e) = elen e + (if k = 0 then n else 0));
 
-base.evtrace.gat 1a247497aa2c499b576800fa2c38be511b9f4ca36798ed2f0f06d8905d1e0d2e
-primrec gat: (!i. gat Enil i = 0) /\ (!k n (b:num -> num) e i. gat (Ev k n b e) i = (if i < elen e then gat e i else b (DIFF i (elen e))));
+base.evtrace.gat 1fa40c6d71ef5521cb0b86b553a6e323e4dc19ddeccdb491becc471cf55de89b
+primrec gat: (!i. gat Enil i = 0) /\ (!k n (b:num -> num) e i. gat (Ev k n b e) i = (if k = 0 then (if i < elen e then gat e i else b (DIFF i (elen e))) else gat e i));
 
 base.evtrace.gread 8468de93e9b7fcdc89a67dd5f85c58f4fe511357764cc1c1443c69059d19273f
 define gread (e:elog) = sq_of (elen e) (gat e);

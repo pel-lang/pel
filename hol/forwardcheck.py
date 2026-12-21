@@ -55,12 +55,16 @@ def inventory(roots, enabled):
     return result
 
 
-def reject_image(s, build, image, key, prefix="forward"):
+def image_error(machine):
+    return machine + " differs from "
+
+
+def reject_image(s, build, image, key, prefix="forward", machine="program_machine"):
     logs = s.work / (prefix + "-" + key + "-checks")
     s.run(sys.executable, "-IB", s.share / "hol/checkall.py", "--go", s.bin / "pel-check", "--py", "all",
-          "--jobs", "1", "--log", logs, "--image", build / "program.holproof", "program_machine", image, build,
-          reject=STALE, name=prefix + " reject " + key)
-    require(all(STALE + str(image) in (logs / log).read_text() for log in ("go0.log", "py0.log")),
+          "--jobs", "1", "--log", logs, "--image", build / "program.holproof", machine, image, build,
+          reject=image_error(machine), name=prefix + " reject " + key)
+    require(all(image_error(machine) + str(image) in (logs / log).read_text() for log in ("go0.log", "py0.log")),
             "both checkers must reject " + key)
 
 
@@ -161,9 +165,9 @@ def switches(name, data, units):
     return dict(bytes=sizes, hits=hits, total=total, functions=len(units))
 
 
-def clients(root, system, logs, phase, tag, lib, name, project, approval, sig):
+def clients(root, system, logs, phase, tag, lib, name, project, approval, sig, tails=None, pairs=None):
     raw, entries, units, _, evidence = F["checked_record_proofs"](
-        root, lib, name, project, len(sig), whole=True, slices=True, buffers=sig, approval=approval)
+        root, lib, name, project, len(sig), whole=True, slices=True, buffers=sig, approval=approval, tails=tails, pairs=pairs)
     hosts = [p["sha256"] for p in lib["linked"]]
     guests = [(i, g) for i, g in enumerate(system["linux_receivers"])
               if g["name"] == name and g["phase"] == phase]

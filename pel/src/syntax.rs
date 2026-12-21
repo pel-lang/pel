@@ -171,6 +171,13 @@ pub struct FnDef {
     pub measure: Option<Expr>,
     pub within: Option<Expr>,
     pub reads: Option<(Expr, Expr)>,
+    pub writes: bool,
+    pub diverges: bool,
+    pub unbounded: bool,
+    pub sys: bool,
+    pub stderr: bool,
+    pub views: Vec<(String, u8, String)>,
+    pub orders: Vec<(String, String)>,
     pub uses: Vec<String>,
     pub stack: Option<usize>,
     pub body: Option<Vec<Stmt>>,
@@ -254,7 +261,13 @@ fn lex(src: &str) -> Res<Vec<(Tok, u32)>> {
                 });
                 rest = &rest[end..];
             } else if let Some(tail) = rest.strip_prefix('"') {
-                let Some(end) = tail.find('"') else {
+                let mut escaped = false;
+                let end = tail.char_indices().find(|(_, c)| {
+                    let done = *c == '"' && !escaped;
+                    escaped = *c == '\\' && !escaped;
+                    done
+                }).map(|(i, _)| i);
+                let Some(end) = end else {
                     return Err(format!("line {line}: unterminated string"));
                 };
                 out.push((Tok::Str(tail[..end].into()), line));
@@ -323,6 +336,8 @@ pub(crate) mod descriptor;
 mod initialized;
 #[path = "layout.rs"]
 mod layout;
+#[path = "loan.rs"]
+pub(crate) mod loan;
 #[path = "origins.rs"]
 mod origins;
 #[path = "iteration.rs"]
@@ -652,7 +667,7 @@ fn countdown(cond: &Expr) -> Option<Expr> {
     }
 }
 
-fn fill(body: &mut [Stmt], hints: &[Hint], count: &mut usize, used: &mut Vec<usize>) -> Res<()> {
+fn fill(body: &mut [Stmt], hints: &[Hint], count: &mut usize, used: &mut Vec<usize>, open: bool) -> Res<()> {
     for s in body {
         match &mut s.kind {
             StmtKind::While(cond, invariants, measure, inner) => {
@@ -676,14 +691,15 @@ fn fill(body: &mut [Stmt], hints: &[Hint], count: &mut usize, used: &mut Vec<usi
                 if missing(measure) {
                     match countdown(cond) {
                         Some(m) => *measure = slack(m, cond, inner),
-                        None => return Err(format!("line {}: loop {} needs decreases, in the code or in the hints", s.line, count)),
+                        None if open => *measure = Expr { line: s.line, kind: ExprKind::Num(0) },
+                        None => return Err(format!("line {}: loop {} needs decreases, in the code or in the hints; a loop that runs while it reads or writes needs `may not return` in the contract of its function", s.line, count)),
                     }
                 }
-                fill(inner, hints, count, used)?;
+                fill(inner, hints, count, used, open)?;
             }
             StmtKind::If(_, a, b) => {
-                fill(a, hints, count, used)?;
-                fill(b, hints, count, used)?;
+                fill(a, hints, count, used, open)?;
+                fill(b, hints, count, used, open)?;
             }
             _ => {}
         }
@@ -764,8 +780,9 @@ pub fn with_hints(items: &mut [Item], hints: &[Hint]) -> Res<()> {
                 if !f.ghost {
                     crate::flow::hoisted(body);
                 }
-                fill(body, hints, &mut count, &mut used)?;
+                fill(body, hints, &mut count, &mut used, f.diverges)?;
                 crate::flow::measures(body);
+                crate::carry::fixed(&f.params);
                 crate::carry::standing(body, &[]);
                 crate::carry::frame(body, &[], false, &mut vec![]);
                 crate::carry::ranges(body, &mut vec![]);
@@ -791,6 +808,7 @@ pub(crate) fn reset_shared() {
     LAYOUTS.with(|t| t.borrow_mut().clear());
     SHARED.with(|t| t.borrow_mut().clear());
     VIEWS.with_borrow_mut(origins::Views::clear);
+    loan::reset();
     CONSTS.with(|t| t.borrow_mut().clear());
 }
 
@@ -920,8 +938,109 @@ pub(crate) fn uses_method(src: &str, method: &str) -> bool {
     }))
 }
 
+pub(crate) fn split_units(src: &str) -> Res<Vec<(String, String)>> {
+    const STARTS: [&str; 8] = ["pub", "fn", "spec", "proof", "trust", "enum", "import", "view"];
+    let toks = lex(src)?;
+    let mut depth = 0usize;
+    let mut items: Vec<(u32, Option<String>, bool)> = vec![];
+    let mut last = 0u32;
+    let mut i = 0;
+    while i < toks.len() {
+        let (tok, line) = &toks[i];
+        match tok {
+            Tok::Sym("(") | Tok::Sym("[") | Tok::Sym("{") => depth += 1,
+            Tok::Sym(")") | Tok::Sym("]") | Tok::Sym("}") => depth = depth.saturating_sub(1),
+            Tok::Id(word) if depth == 0 && STARTS.contains(&word.as_str()) => {
+                let mut j = i;
+                while matches!(&toks[j].0, Tok::Id(w) if w != "fn" && STARTS.contains(&w.as_str())) && j + 1 < toks.len() {
+                    j += 1;
+                }
+                let plain = toks[i..j].iter().all(|t| matches!(&t.0, Tok::Id(w) if w == "pub"));
+                let name = match (&toks[j].0, toks.get(j + 1).map(|t| &t.0)) {
+                    (Tok::Id(f), Some(Tok::Id(name))) if f == "fn" && plain => Some(name.clone()),
+                    _ => None,
+                };
+                if *line == last && !items.is_empty() {
+                    return Err(format!("line {line}: start each item on its own line"));
+                }
+                items.push((*line, name, j > i));
+                i = j;
+            }
+            _ => {}
+        }
+        last = toks[i].1;
+        i += 1;
+    }
+    let count = items.iter().filter(|item| item.1.is_some()).count();
+    if count < 2 {
+        return Ok(vec![]);
+    }
+    let lines: Vec<&str> = src.split('\n').collect();
+    let mut out = vec![];
+    for (at, (start, name, open)) in items.iter().enumerate() {
+        let Some(name) = name else { continue };
+        let mut text = String::new();
+        for (n, line) in lines.iter().enumerate() {
+            let n = n as u32 + 1;
+            let owner = items.iter().rposition(|item| item.0 <= n);
+            let hidden = owner.is_some_and(|o| o != at && items[o].1.is_some());
+            if !hidden && n == *start && !open {
+                text.push_str(&line.replacen("fn ", "pub fn ", 1));
+            } else if !hidden {
+                text.push_str(line);
+            }
+            if n as usize != lines.len() {
+                text.push('\n');
+            }
+        }
+        if out.iter().any(|(other, _): &(String, String)| other == name) {
+            return Err(format!("the function {name} is defined twice"));
+        }
+        out.push((name.clone(), text));
+    }
+    Ok(out)
+}
+
+fn quiet_loops(body: &mut [Stmt], kept: &[Expr], shape: &dyn Fn(&Expr) -> String) {
+    for s in body {
+        match &mut s.kind {
+            StmtKind::If(_, a, b) => {
+                quiet_loops(a, kept, shape);
+                quiet_loops(b, kept, shape);
+            }
+            StmtKind::Match(_, arms) => {
+                for arm in arms {
+                    quiet_loops(&mut arm.1, kept, shape);
+                }
+            }
+            StmtKind::While(_, invariants, _, inner) => {
+                let written: Vec<String> = invariants.iter().map(shape).collect();
+                for e in kept {
+                    if !written.contains(&shape(e)) {
+                        let mut e = e.clone();
+                        e.line = s.line;
+                        invariants.push(e);
+                    }
+                }
+                quiet_loops(inner, kept, shape);
+            }
+            _ => {}
+        }
+    }
+}
+
 pub fn parse(src: &str) -> Res<Vec<Item>> {
     parse_as(src, "")
+}
+
+#[cfg(test)]
+pub(crate) fn lits(src: &str) -> Res<Vec<Item>> {
+    let mut p = Parser::new(src)?;
+    let mut items = vec![];
+    while *p.peek() != Tok::End {
+        items.push(p.item()?);
+    }
+    Ok(items)
 }
 
 pub(crate) fn parse_as(src: &str, name: &str) -> Res<Vec<Item>> {
@@ -952,6 +1071,9 @@ pub(crate) fn parse_as(src: &str, name: &str) -> Res<Vec<Item>> {
             spans.push(start..p.pos);
         }
     }
+    crate::lower::byte_literals(&mut items)?;
+    crate::lower::outcome_slots(&mut items);
+    loan::calls(&mut items)?;
     VIEWS.with_borrow(|shared| {
         if views.is_empty() {
             return origins::lower(&mut items, shared);
@@ -1285,7 +1407,7 @@ impl Parser {
             }
             out.push(self.expr()?);
             let more = self.eat(",");
-            let done = ["{", ";", "=", "requires", "ensures", "invariant", "decreases", "loop", "within", "reads", "free"];
+            let done = ["{", ";", "=", "requires", "ensures", "invariant", "decreases", "loop", "within", "reads", "writes", "may", "free"];
             if !more || done.iter().any(|d| self.at(d)) {
                 return Ok(out);
             }
@@ -1297,7 +1419,7 @@ impl Parser {
         loop {
             out.push(self.expr()?);
             let more = self.eat(",");
-            let done = ["{", ";", "=", "requires", "ensures", "invariant", "decreases", "loop", "within", "reads", "free"];
+            let done = ["{", ";", "=", "requires", "ensures", "invariant", "decreases", "loop", "within", "reads", "writes", "may", "free"];
             if !more || done.iter().any(|d| self.at(d)) {
                 return Ok(out);
             }
@@ -1408,6 +1530,7 @@ impl Parser {
         let mut result = None;
         self.owner_result = None;
         let mut fallible = false;
+        let mut unit = false;
         if self.eat("->") {
             self.need("(")?;
             let at = self.line();
@@ -1429,15 +1552,33 @@ impl Parser {
                 }
                 self.owner_result = Some((name, of, at));
                 fallible = true;
+            } else if self.ahead(0, &["Result", "<", "&"]) {
+                if ghost || trusted || !self.owned.is_empty() {
+                    return Err(format!("line {line}: a Result with a slice needs an executable function without an owner parameter"));
+                }
+                self.next();
+                self.need("<")?;
+                let ty = self.full_type()?;
+                self.need(",")?;
+                self.need("usize")?;
+                self.need(">")?;
+                self.value_result = Some(name.clone());
+                result = Some((name, ty));
             } else if self.ahead(0, &["Result", "<"]) {
                 if ghost || trusted || !self.owned.is_empty() {
                     return Err(format!("line {line}: a scalar Result needs an executable function without an owner parameter"));
                 }
                 self.next();
                 self.need("<")?;
-                let ty = self.scalar()?;
-                if !matches!(ty.as_str(), "usize" | "u8" | "u64") {
-                    return Err(format!("line {line}: a Result payload must be usize, u8 or u64"));
+                let ty = if self.eat("(") {
+                    self.need(")")?;
+                    unit = true;
+                    "u8".to_string()
+                } else {
+                    self.scalar()?
+                };
+                if crate::lower::limit(&ty).is_none() {
+                    return Err(format!("line {line}: a Result payload must be an unsigned integer"));
                 }
                 self.need(",")?;
                 self.need("usize")?;
@@ -1460,6 +1601,14 @@ impl Parser {
         let mut names = vec![];
         let mut within = None;
         let mut reads = None;
+        let mut writes = false;
+        let mut diverges = false;
+        let mut unbounded = false;
+        let mut sys = false;
+        let mut stderr = false;
+        let mut stdout_named = false;
+        let mut stdin_named = false;
+        let mut views: Vec<(String, u8, String)> = vec![];
         let mut free = vec![];
         loop {
             if self.eat("requires") {
@@ -1478,7 +1627,7 @@ impl Parser {
                     }
                     requires.push(self.expr()?);
                     let more = self.eat(",");
-                    let done = ["{", ";", "=", "requires", "ensures", "invariant", "decreases", "loop", "within", "reads", "free"];
+                    let done = ["{", ";", "=", "requires", "ensures", "invariant", "decreases", "loop", "within", "reads", "writes", "may", "free"];
                     if !more || done.iter().any(|d| self.at(d)) {
                         break;
                     }
@@ -1496,8 +1645,73 @@ impl Parser {
                 measure = Some(self.expr()?);
                 self.need(")")?;
                 self.eat(",");
+            } else if self.at("may") {
+                self.next();
+                self.need("not")?;
+                self.need("return")?;
+                self.eat(",");
+                diverges = true;
+            } else if self.at("views") {
+                self.next();
+                let off = if self.eat("reads") {
+                    3
+                } else if self.eat("writes") {
+                    4
+                } else if self.eat("opens") {
+                    5
+                } else if self.eat("closes") {
+                    6
+                } else if self.eat("stats") {
+                    7
+                } else if self.eat("truncates") {
+                    8
+                } else {
+                    return self.fail("`reads`, `writes`, `opens`, `closes`, `stats` or `truncates`, like `views opens as names`");
+                };
+                self.need("as")?;
+                let name = self.name()?;
+                views.push((name, off, "#all".to_string()));
+                sys = true;
+                unbounded = true;
+                writes = true;
+                self.eat(",");
+            } else if self.at("writes") {
+                self.next();
+                if self.eat("stderr") {
+                    sys = true;
+                    stderr = true;
+                    unbounded = true;
+                } else if self.at("file") || self.at("any") {
+                    views.push(self.file_view(4)?);
+                    sys = true;
+                    unbounded = true;
+                } else {
+                    stdout_named = true;
+                }
+                self.eat(",");
+                writes = true;
+            } else if (self.at("opens") || self.at("closes") || self.at("stats") || self.at("truncates")) && matches!(self.toks.get(self.pos + 1).map(|t| &t.0), Some(Tok::Id(w)) if w == "file" || w == "any") {
+                let off = if self.at("opens") { 5 } else if self.at("closes") { 6 } else if self.at("stats") { 7 } else { 8 };
+                self.next();
+                views.push(self.file_view(off)?);
+                self.eat(",");
+                sys = true;
+                unbounded = true;
+                writes = true;
+            } else if self.at("reads") && !matches!(self.toks.get(self.pos + 1).map(|t| &t.0), Some(Tok::Id(w)) if w == "at") {
+                self.next();
+                if self.at("file") || self.at("any") {
+                    views.push(self.file_view(3)?);
+                    sys = true;
+                } else {
+                    stdin_named = true;
+                }
+                self.eat(",");
+                unbounded = true;
+                writes = true;
             } else if self.at("reads") {
                 self.next();
+                stdin_named = true;
                 self.need("at")?;
                 self.need("most")?;
                 let times = self.expr()?;
@@ -1525,7 +1739,7 @@ impl Parser {
                         false => None,
                     };
                     free.push((name, from));
-                    if !self.eat(",") || !matches!(self.peek(), Tok::Id(n) if !["requires", "ensures", "within", "reads", "free", "decreases"].contains(&n.as_str())) {
+                    if !self.eat(",") || !matches!(self.peek(), Tok::Id(n) if !["requires", "ensures", "within", "reads", "writes", "may", "free", "decreases"].contains(&n.as_str())) {
                         break;
                     }
                 }
@@ -1541,6 +1755,19 @@ impl Parser {
                 break;
             }
         }
+        if let (true, Some(name)) = (unit, &self.value_result) {
+            let of = |op: &str| Expr { line, kind: ExprKind::Call(op.into(), vec![Expr { line, kind: ExprKind::Var(name.clone()) }]) };
+            let zero = Expr { line, kind: ExprKind::Bin("==", Box::new(of("#payload")), Box::new(Expr { line, kind: ExprKind::Num(0) })) };
+            ensures.push(Expr { line, kind: ExprKind::Bin("==>", Box::new(of("#success")), Box::new(zero)) });
+        }
+        let attempt = self.value_result.is_some() && matches!(result, Some((_, Type::Slice(..))));
+        let mut returned = None;
+        if attempt {
+            if ghost || self.at("=") || (trusted && !self.at(";")) || !free.is_empty() {
+                return Err(format!("line {line}: return a slice from a compiled function with a complete frame"));
+            }
+            returned = loan::signature(line, &mut params, &mut result, &mut requires, &mut ensures, true)?;
+        }
         if fallible {
             own::outcome(line, &self.owner_result.as_ref().unwrap().0, own::STATUS, &mut params, &mut requires, &mut ensures)?;
         } else if let Some(name) = &self.value_result {
@@ -1548,6 +1775,15 @@ impl Parser {
                 return Err(format!("line {line}: a scalar Result needs a separate result name and a function body"));
             }
             own::outcome(line, name, own::VALUE_STATUS, &mut params, &mut requires, &mut ensures)?;
+        }
+        if attempt {
+            let at = params.len();
+            params.swap(at - 1, at - 2);
+        } else if matches!(result, Some((_, Type::Slice(..)))) {
+            if ghost || !self.owned.is_empty() || self.at("=") || (trusted && !self.at(";")) || !free.is_empty() {
+                return Err(format!("line {line}: return a slice from a compiled function with a complete frame"));
+            }
+            returned = loan::signature(line, &mut params, &mut result, &mut requires, &mut ensures, false)?;
         }
         let records = descriptor::Records::expand(line, &self.structs, &mut params, &result, &mut requires, &mut ensures)?;
         let allocated = match &self.owner_result {
@@ -1588,7 +1824,7 @@ impl Parser {
         let mut conv = None;
         let mut uses = vec![];
         let mut stack = None;
-        let body = if trusted && self.at(";") {
+        let mut body = if trusted && self.at(";") {
             self.need(";")?;
             None
         } else if self.eat("=") {
@@ -1640,8 +1876,11 @@ impl Parser {
             self.record_arguments = records.values.iter().map(|r| {
                 (r.name.clone(), r.fields.iter().filter(|field| field.storage.is_some()).count())
             }).collect();
-            let body = self.block()?;
+            let mut body = self.block()?;
             self.record_arguments.clear();
+            if let Some(returned) = returned {
+                body = returned.lower(body)?;
+            }
             Some(arena::lower(body, &params, lent.as_ref(), line, records, &self.origins, result.as_ref(), crate::tags::OutcomeNames::in_scope(&self.structs))?)
         };
         self.owned.clear();
@@ -1649,6 +1888,52 @@ impl Parser {
         self.value_result = None;
         TPARAMS.with(|t| t.borrow_mut().clear());
         self.instance.leave();
+        if sys && !ghost {
+            let mut quiet: Vec<&str> = vec![];
+            if !stdout_named {
+                quiet.extend(["write.count() == 0", "write.len() == 0"]);
+            }
+            if !stdin_named {
+                quiet.extend(["read.count() == 0", "read.len() == 0"]);
+            }
+            let shape = |e: &Expr| -> String {
+                let text = format!("{e:?}");
+                let mut out = String::new();
+                let mut rest = text.as_str();
+                while let Some(at) = rest.find("line: ") {
+                    out.push_str(&rest[..at]);
+                    rest = rest[at + 6..].trim_start_matches(|c: char| c.is_ascii_digit());
+                }
+                out + rest
+            };
+            let written: Vec<String> = ensures.iter().map(&shape).collect();
+            let mut kept = vec![];
+            for text in quiet {
+                let mut e = Parser::new(text)?.expr()?;
+                e.line = line;
+                if !written.contains(&shape(&e)) {
+                    ensures.push(e.clone());
+                }
+                kept.push(e);
+            }
+            if let Some(body) = body.as_mut().filter(|_| given.is_none()) {
+                quiet_loops(body, &kept, &shape);
+            }
+        }
+        let mut orders: Vec<(String, String)> = vec![];
+        for e in &ensures {
+            crate::value::walk(e, &mut |x| {
+                if let ExprKind::Var(v) = &x.kind {
+                    if let Some((a, rest)) = v.split_once(".before(") {
+                        let pair = (a.to_string(), rest.trim_end_matches(')').to_string());
+                        if !orders.contains(&pair) {
+                            orders.push(pair);
+                        }
+                    }
+                }
+                true
+            });
+        }
         crate::poly::fn_item(FnDef {
             line,
             name,
@@ -1664,7 +1949,14 @@ impl Parser {
             ensures,
             measure,
             within,
-            reads,
+            reads: reads.or_else(|| writes.then(|| (Expr { line, kind: ExprKind::Num(0) }, Expr { line, kind: ExprKind::Num(0) }))),
+            writes,
+            diverges,
+            unbounded,
+            sys,
+            stderr,
+            views,
+            orders,
             uses,
             stack,
             body,
@@ -1799,6 +2091,10 @@ impl Parser {
                 if p.eat("_") {
                     return Ok("_".into());
                 }
+                if p.eat("(") {
+                    p.need(")")?;
+                    return Ok("_".into());
+                }
                 let name = p.name()?;
                 if !p.at("{") || !p.structs.iter().any(|d| d.0 == name) {
                     return Ok(name);
@@ -1842,7 +2138,7 @@ impl Parser {
         let start = self.line();
         if self.eat("let") {
             let mutable = self.eat("mut");
-            let name = self.fresh()?;
+            let name = if self.eat("_") { format!("pel__unused{}", self.pos) } else { self.fresh()? };
             if self.eat(":") && self.eat("[") {
                 let line = self.line();
                 let elem = self.scalar()?;
@@ -1880,11 +2176,59 @@ impl Parser {
             let (ty, e) = layout::borrow_binding(mutable, ty, e)?;
             return Ok(arena::Source::Code(start, StmtKind::Let(mutable, name, ty, e)));
         }
+        if self.bare_try() {
+            let name = format!("pel__unused{}", self.pos);
+            let e = self.expr()?;
+            self.need("?")?;
+            self.need(";")?;
+            return Ok(arena::Source::Propagate(start, name, e));
+        }
         Ok(arena::Source::Code(start, self.stmt_kind()?))
+    }
+
+    fn bare_try(&self) -> bool {
+        if !matches!(self.peek(), Tok::Id(s) if !KEYWORDS.contains(&s.as_str())) {
+            return false;
+        }
+        let mut depth = 0usize;
+        for (i, (tok, _)) in self.toks[self.pos..].iter().enumerate() {
+            match tok {
+                Tok::Sym("(") | Tok::Sym("[") => depth += 1,
+                Tok::Sym(")") | Tok::Sym("]") => depth = depth.saturating_sub(1),
+                Tok::Sym("{") | Tok::Sym("}") | Tok::Sym("=") => return false,
+                Tok::Sym(";") if depth == 0 => return i > 0 && matches!(self.toks[self.pos + i - 1].0, Tok::Sym("?")),
+                _ => {}
+            }
+        }
+        false
     }
 
     fn stmt_kind(&mut self) -> Res<StmtKind<arena::Source>> {
         if self.eat("if") {
+            if self.eat("let") {
+                let line = self.line();
+                let variant = self.name()?;
+                let other = match variant.as_str() {
+                    "Ok" => "Err",
+                    "Err" => "Ok",
+                    _ => return Err(format!("line {line}: if let takes Ok(name) or Err(name)")),
+                };
+                self.need("(")?;
+                let bind = if self.eat("_") {
+                    "_".to_string()
+                } else if self.eat("(") {
+                    self.need(")")?;
+                    "_".to_string()
+                } else {
+                    self.name()?
+                };
+                self.need(")")?;
+                self.need("=")?;
+                let e = self.expr()?;
+                let (yes, no) = self.branches()?;
+                let arm = |variant: &str, bind: String| Pattern { of: String::new(), variant: variant.into(), binds: vec![bind] };
+                return Ok(StmtKind::Match(e, vec![(arm(&variant, bind), yes), (arm(other, "_".into()), no)]));
+            }
             let c = self.expr()?;
             let (yes, no) = self.branches()?;
             return Ok(StmtKind::If(c, yes, no));
@@ -1894,8 +2238,15 @@ impl Parser {
             let c = self.expr()?;
             let mut invs = vec![];
             while self.eat("invariant") {
+                let going = matches!(self.toks.get(self.pos).map(|t| &t.0), Some(Tok::Id(w)) if w == "unless") && self.toks.get(self.pos + 1).is_some_and(|t| matches!(&t.0, Tok::Id(w) if w == "break"));
+                if going {
+                    self.pos += 2;
+                }
                 let more = self.named("invariant", at, invs.len())?;
-                invs.extend(more);
+                invs.extend(more.into_iter().map(|e| match going {
+                    true => Expr { line: e.line, kind: ExprKind::Call("#unless_break".to_string(), vec![e]) },
+                    false => e,
+                }));
             }
             let line = self.line();
             let m = match self.eat("decreases") {
@@ -1960,8 +2311,15 @@ impl Parser {
             return Ok(StmtKind::Assert(e));
         }
         let e = self.expr()?;
+        let op = self.compound();
+        if op.is_some() {
+            self.next();
+        }
         if self.eat("=") {
-            let value = self.expr()?;
+            let mut value = self.expr()?;
+            if let Some(op) = op {
+                value = Expr { line: e.line, kind: ExprKind::Bin(op, Box::new(e.clone()), Box::new(value)) };
+            }
             self.need(";")?;
             return match e.kind {
                 ExprKind::Var(x) => Ok(StmtKind::Assign(x, value)),
@@ -2020,6 +2378,21 @@ impl Parser {
         Ok(left)
     }
 
+    fn bounds(&mut self, whole: Expr) -> Res<(Expr, Expr)> {
+        let line = self.line();
+        let lo = if self.at("..") { Expr { line, kind: ExprKind::Num(0) } } else { self.binary(3)? };
+        self.need("..")?;
+        let hi = if self.at("]") { Expr { line, kind: ExprKind::Len(Box::new(whole)) } } else { self.binary(3)? };
+        self.need("]")?;
+        Ok((lo, hi))
+    }
+
+    fn compound(&self) -> Option<&'static str> {
+        const OPS: [&str; 10] = ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"];
+        let op = OPS.into_iter().find(|op| self.at(op))?;
+        matches!(self.toks.get(self.pos + 1).map(|t| &t.0), Some(Tok::Sym("="))).then_some(op)
+    }
+
     fn binary(&mut self, level: usize) -> Res<Expr> {
         const LEVELS: [&[&str]; 9] = [
             &["||"],
@@ -2038,6 +2411,9 @@ impl Parser {
         let line = self.line();
         let mut left = self.binary(level + 1)?;
         loop {
+            if self.compound().is_some() {
+                return Ok(left);
+            }
             let Some(op) = LEVELS[level].iter().find(|op| self.at(op)) else { return Ok(left) };
             self.next();
             let quantified = level < 2 && (self.at("forall") || self.at("exists"));
@@ -2080,13 +2456,11 @@ impl Parser {
         loop {
             if self.eat("[") {
                 let from = self.pos;
-                if let Ok(lo) = self.binary(3) {
-                    if self.eat("..") {
-                        let hi = self.binary(3)?;
-                        self.need("]")?;
-                        e = Expr { line, kind: ExprKind::Call("#sub".into(), vec![e, lo, hi]) };
-                        continue;
-                    }
+                if self.at("..") || self.binary(3).is_ok_and(|_| self.at("..")) {
+                    self.pos = from;
+                    let (lo, hi) = self.bounds(e.clone())?;
+                    e = Expr { line, kind: ExprKind::Call("#sub".into(), vec![e, lo, hi]) };
+                    continue;
                 }
                 self.pos = from;
                 let i = self.expr()?;
@@ -2101,17 +2475,37 @@ impl Parser {
                     let mut args = vec![e];
                     args.extend(self.list(")", Self::expr)?);
                     e = Expr { line, kind: ExprKind::Call(format!("#m.{m}"), args) };
+                } else if self.method("write") && matches!(&e.kind, ExprKind::Call(f, args) if (f == "stdout" || f == "stderr") && args.is_empty()) {
+                    let to = match &e.kind {
+                        ExprKind::Call(f, _) if f == "stderr" => "stderr_write",
+                        _ => "stdout_write",
+                    };
+                    self.next();
+                    self.need("(")?;
+                    let buffer = self.expr()?;
+                    self.need(")")?;
+                    e = Expr { line, kind: ExprKind::Call(to.into(), vec![buffer]) };
                 } else if self.method("read") {
                     self.next();
                     self.need("(")?;
                     let buffer = self.expr()?;
                     self.need(")")?;
                     e = Expr { line, kind: ExprKind::Call("#read".into(), vec![e, buffer]) };
-                } else if matches!(&e.kind, ExprKind::Var(name) if name == "read") && self.method("count") {
+                } else if matches!(&e.kind, ExprKind::Var(_)) && self.method("count") {
+                    let ExprKind::Var(name) = &e.kind else { return Err("count".into()) };
+                    let name = format!("{name}.count()");
                     self.next();
                     self.need("(")?;
                     self.need(")")?;
-                    e = Expr { line, kind: ExprKind::Var(crate::observation::COUNT.into()) };
+                    e = Expr { line, kind: ExprKind::Var(name) };
+                } else if matches!(&e.kind, ExprKind::Var(_)) && self.method("before") {
+                    let ExprKind::Var(name) = &e.kind else { return Err("before".into()) };
+                    let name = name.clone();
+                    self.next();
+                    self.need("(")?;
+                    let other = self.name()?;
+                    self.need(")")?;
+                    e = Expr { line, kind: ExprKind::Var(format!("{name}.before({other})")) };
                 } else if (self.method("is_ok") || self.method("error") || self.method("value"))
                     && matches!(&e.kind, ExprKind::Var(x) if Some(x) == self.value_result.as_ref())
                 {
@@ -2137,6 +2531,11 @@ impl Parser {
                     self.need("(")?;
                     self.need(")")?;
                     e = Expr { line, kind: ExprKind::Call(op.into(), vec![e]) };
+                } else if self.method("offset") {
+                    self.next();
+                    self.need("(")?;
+                    self.need(")")?;
+                    e = Expr { line, kind: ExprKind::Call("#loan_offset".into(), vec![e]) };
                 } else if self.method("capacity") {
                     self.next();
                     self.need("(")?;
@@ -2189,6 +2588,25 @@ impl Parser {
         }
     }
 
+    fn file_view(&mut self, out: u8) -> Res<(String, u8, String)> {
+        if self.eat("any") {
+            self.need("file")?;
+            self.need("as")?;
+            let name = self.name()?;
+            return Ok((name, out, "#any".to_string()));
+        }
+        self.need("file")?;
+        let at = match self.toks.get(self.pos).map(|t| t.0.clone()) {
+            Some(Tok::Id(x)) => x,
+            Some(Tok::Num(n)) => u64::try_from(n).map_err(|_| format!("line {}: file number must fit in usize", self.line()))?.to_string(),
+            _ => return Err(format!("line {}: a file is a name or a number", self.line())),
+        };
+        self.next();
+        self.need("as")?;
+        let name = self.name()?;
+        Ok((name, out, at))
+    }
+
     fn primary(&mut self) -> Res<Expr> {
         let line = self.line();
         let kind = if let Tok::Num(n) = self.peek() {
@@ -2200,12 +2618,45 @@ impl Parser {
         } else if self.eat("false") {
             ExprKind::Bool(false)
         } else if self.eat("(") {
+            if self.eat(")") {
+                return Ok(Expr { line, kind: ExprKind::Num(0) });
+            }
             let e = self.expr()?;
             self.need(")")?;
             return Ok(e);
         } else if self.eat("[") {
             self.need("]")?;
             ExprKind::Call("#nil".into(), vec![])
+        } else if self.at("b") && matches!(self.toks.get(self.pos + 1).map(|t| &t.0), Some(Tok::Str(_))) {
+            self.next();
+            let Tok::Str(text) = self.next() else { return self.fail("a byte string") };
+            let mut bytes = vec![];
+            let mut rest = text.as_str();
+            while let Some(c) = rest.chars().next() {
+                rest = &rest[c.len_utf8()..];
+                if c != '\\' {
+                    let mut buf = [0u8; 4];
+                    bytes.extend(c.encode_utf8(&mut buf).bytes());
+                    continue;
+                }
+                let Some(e) = rest.chars().next() else { return self.fail("a character after \\ in a byte string") };
+                rest = &rest[e.len_utf8()..];
+                bytes.push(match e {
+                    'n' => 10,
+                    'r' => 13,
+                    't' => 9,
+                    '0' => 0,
+                    '\\' => 92,
+                    '"' => 34,
+                    'x' => {
+                        let Some(v) = rest.get(..2).and_then(|h| u8::from_str_radix(h, 16).ok()) else { return self.fail("two hex digits after \\x") };
+                        rest = &rest[2..];
+                        v
+                    }
+                    _ => return self.fail("one of \\n \\r \\t \\0 \\\\ \\\" \\xHH in a byte string"),
+                });
+            }
+            ExprKind::Call("#bytes".into(), bytes.into_iter().map(|b| Expr { line, kind: ExprKind::Num(b.into()) }).collect())
         } else if self.eat("|") {
             let mut args = self.list("|", |p| Ok(Expr { line: p.line(), kind: ExprKind::Var(p.name()?) }))?;
             args.push(self.expr()?);
@@ -2224,10 +2675,7 @@ impl Parser {
                 return Ok(Expr { line, kind: ExprKind::Var(x) });
             }
             self.need("[")?;
-            let lo = self.binary(3)?;
-            self.need("..")?;
-            let hi = self.binary(3)?;
-            self.need("]")?;
+            let (lo, hi) = self.bounds(Expr { line, kind: ExprKind::Var(x.clone()) })?;
             ExprKind::Part(x, Box::new(lo), Box::new(hi), unique)
         } else if (self.at("move") || self.at("own")) && matches!(self.toks.get(self.pos + 1).map(|t| &t.0), Some(Tok::Id(_))) {
             let how = if self.eat("move") { own::Pass::Move } else { self.next(); own::Pass::Make };
@@ -2451,5 +2899,13 @@ mod field_range_tests;
 mod outcome_tests;
 
 #[cfg(test)]
+#[path = "choice_tests.rs"]
+mod choice_tests;
+
+#[cfg(test)]
 #[path = "record_view_tests.rs"]
 mod record_view_tests;
+
+#[cfg(test)]
+#[path = "open_tests.rs"]
+mod open_tests;

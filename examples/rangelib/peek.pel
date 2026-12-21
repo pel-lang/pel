@@ -1,0 +1,10 @@
+pub fn peek(s: &[u64], start: usize) -> (r: Result<u64, usize>)
+    ensures
+        r.is_ok() == (start < s.len()),
+        r.is_ok() ==> r.value() == s[start],
+        !r.is_ok() && start > s.len() ==> r.error() == 1,
+        !r.is_ok() && start == s.len() ==> r.error() == 2
+{
+    let p = take::<u64>(s, start, 1)?;
+    return Ok(p[0]);
+}

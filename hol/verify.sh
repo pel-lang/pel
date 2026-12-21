@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 mkdir -p build
 export PEL_CHECK_READS=1
 go test hol/check.go hol/check_test.go
-go test hol/check.go hol/policy.go hol/abi.go hol/records.go hol/delivery.go hol/library.go hol/artifact.go hol/owner_test.go hol/records_test.go
+go test hol/check.go hol/policy.go hol/abi.go hol/records.go hol/delivery.go hol/library.go hol/artifact.go hol/owner_test.go hol/records_test.go hol/command_test.go
 python3 -I -B hol/test_devloop.py
 python3 -I -B hol/test_runbench.py
 python3 -I -B hol/test_upgrade.py
@@ -22,7 +22,9 @@ python3 -I -B hol/test_edit_overlap.py
 python3 -I -B hol/test_replay_compare.py
 python3 -I -B hol/test_loopmix.py
 python3 -I -B hol/test_frames.py
+python3 -I -B hol/test_diagnostics.py
 python3 -I -B hol/test_library.py
+python3 -I -B hol/test_linux.py
 python3 -I -B hol/test_resize.py
 python3 -I -B hol/test_ownership.py
 python3 -I -B hol/test_fields.py
@@ -50,6 +52,7 @@ python3 -I -B hol/test_forwarding.py
 python3 -I -B hol/test_transfers.py
 python3 -I -B hol/test_access.py
 python3 -I -B hol/test_queue.py
+python3 -I -B hol/test_scope.py
 python3 -I -B hol/test_systems_runtime.py
 python3 -I -B hol/test_bloblib.py
 python3 -I -B hol/test_collections.py
@@ -73,12 +76,19 @@ python3 -I -B hol/test_placement.py
 python3 -I -B hol/test_propagate.py
 python3 -I -B hol/test_results.py
 python3 -I -B hol/test_stackargs.py
+python3 -I -B hol/test_stackgate.py
+python3 -I -B hol/test_pair.py
+python3 -I -B hol/test_rangelib.py
+python3 -I -B hol/test_lendlib.py
+python3 -I -B hol/test_limit.py
 python3 -I -B hol/test_tableview.py
 python3 -I -B hol/test_trycollect.py
 python3 -I -B hol/test_utext.py
 python3 -I -B hol/test_views.py
 python3 -I -B hol/test_windowsafe.py
 python3 -I -B hol/test_wordvalues.py
+python3 -I -B hol/test_roundtrip_command.py
+python3 -I -B hol/test_commands.py
 python3 -I -B hol/test_worker_memory.py
 
 modules_and_cpu() {

@@ -1,0 +1,13 @@
+pub fn change64(s: &mut [u64], start: usize, count: usize, value: usize) -> (r: usize)
+    requires start <= s.len()
+    ensures
+        count == 0 ==> r == 0 && s == old(s),
+        start == s.len() ==> r == 0 && s == old(s),
+        0 < count && start < s.len() ==> r == old(s)[start] && s == old(s).put(start, value)
+{
+    let span = window::<u64>(start, s, count);
+    if span.len() == 0 { return 0; }
+    let previous = span[0];
+    span[0] = value as u64;
+    return previous as usize;
+}

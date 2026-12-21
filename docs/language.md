@@ -15,6 +15,7 @@ The [example index](../examples/README.md) groups projects by task.
 | `name.hints` | Loop invariants and termination measures kept outside the function body |
 | `name.steps` | Instructions that guide proof search |
 | `main.tests` | Example inputs and expected outputs for checking the contract |
+| `pel.toml` | Build settings, including the executable target |
 | `pel.pkg.json` | Source files and dependencies of a reusable package |
 | `pel.lib.json` | Library exports and dependencies |
 | `pel.app.json` | Application entry point, target and dependencies |
@@ -51,6 +52,11 @@ A `spec fn` gives a name to part of a specification, such as the ASCII
 predicate in `upcase`. The implication `a ==> b` requires `b` whenever `a`
 holds.
 
+In a [command](reference.md#commands), `main` receives a workspace and the
+argument bytes. [Bytecount](../examples/bytecount/main.pel) writes the
+answer directly to standard output. Its contract relates those bytes to
+the data read across all input files.
+
 ## Loops and proof guidance
 
 A loop invariant describes the state before an iteration. Pel needs to
@@ -58,6 +64,11 @@ establish it at entry and preserve it across the body. A `decreases`
 expression supplies a measure of progress when the prover needs one.
 The [tutorial](tutorial.md) shows the relationship between a loop and
 its invariant.
+
+For a loop with several exits, put a numeric assignment such as `st = 2;`
+just before `break;`. Pel can use that value when reasoning about the exit.
+[File comparison](../examples/filecmp/cmp_fds.pel) uses separate values for
+EOF, a mismatch and an I/O error. See [loop rules](reference.md#loops).
 
 If a proof fails, use `pel build DIR --json` to locate the obligation.
 Look at the index bounds, possible aliases and what previous calls guarantee.
@@ -72,5 +83,5 @@ that a recipient is being asked to approve.
 - [Arenas](../examples/arenas) manages space inside a caller-provided region.
 - [Vectors](../examples/vectors) exercises generic operations on resizable data.
 
-These examples explore additional language features. Check the target and
-assumptions for each build before applying the [batch execution model](executables.md).
+Check the target and assumptions for each build against the
+[execution model](executables.md).

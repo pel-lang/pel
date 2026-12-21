@@ -1,0 +1,14 @@
+proof fn shows_same(s: &[u8], t: &[u8], end: nat, v: nat)
+    requires shows(s, 0, end, v), forall j in 0..end: s[j] == t[j]
+    ensures shows(t, 0, end, v)
+{
+    shows(s, 0, end, v);
+    shows(t, 0, end, v);
+}
+
+proof fn shows_digit(s: &[u8], end: nat, v: nat, j: nat)
+    requires shows(s, 0, end, v)
+    ensures j < end ==> 48 <= s[j] && s[j] <= 57
+{
+    shows(s, 0, end, v);
+}

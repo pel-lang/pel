@@ -840,8 +840,60 @@ def layouts(s):
     return result
 
 
-def read_cases(frame, stats, pair, tally):
+def read_cases(frame, stats, pair, tally, copy, cat, up, count, lines, head, pump, errio):
     cases = []
+
+    def first(data):
+        at = -1
+        for _ in range(10):
+            at = data.find(b"\n", at + 1)
+            if at < 0:
+                return data
+        return data[:at + 1]
+
+    for size in (0, 1, 2, 4095, 4096, 4097, 8192, 300001):
+        data = bytes(10 if (5 * i + size) % 7 < 2 else 97 + (i + size) % 26 for i in range(size))
+        cases.append((f"head-{size}", head, data, first(data), False))
+    for step in (1, 409, 410, 1000, 4096, 30000):
+        data = bytes(10 if i % step == step - 1 else 97 + i % 26 for i in range(300001))
+        cases.append((f"head-step-{step}", head, data, first(data), False))
+    cases.append(("head-text", head, b"one\ntwo\n\nlast", b"one\ntwo\n\nlast", False))
+    cases.append(("head-ten", head, b"a\n" * 10, b"a\n" * 10, False))
+    cases.append(("head-eleven", head, b"a\n" * 11 + b"b", b"a\n" * 10, False))
+    cases.append(("head-output", head, b"a\n", b"", ("status", "write-error", 1)))
+    for size in (0, 1, 2, 4095, 4096, 4097, 8192, 300001):
+        data = bytes(10 if (5 * i + size) % 7 < 2 else 97 + (i + size) % 26 for i in range(size))
+        cases.append((f"linecount-{size}", lines, data, b"%d\n" % data.count(b"\n"), False))
+    cases.append(("linecount-text", lines, b"one\ntwo\n\nlast", b"3\n", False))
+    for size in (0, 1, 9, 10, 4095, 4096, 4097, 300001):
+        data = bytes((7 * i + size) % 256 for i in range(size))
+        cases.append((f"wcio-{size}", count, data, b"%d\n" % size, False))
+    for size in (0, 1, 4095, 4096, 4097, 300001):
+        data = bytes((13 * i + size) % 256 for i in range(size))
+        cases.append((f"upio-{size}", up, data, bytes(c - 32 if 97 <= c <= 122 else c for c in data), False))
+    cases.append(("upio-text", up, b"Pel reads, maps and writes.\n", b"PEL READS, MAPS AND WRITES.\n", False))
+    for size in (0, 1, 4095, 4096, 4097, 262144, 300001):
+        data = bytes((11 * i + size) % 251 for i in range(size))
+        cases.append((f"catio-{size}", cat, data, data, False))
+    cases.append(("catio-open", cat, b"abc", b"abc", "would-block"))
+    for size in (0, 1, 4095, 4096, 4097, 262144, 300001):
+        data = bytes((17 * i + size) % 253 for i in range(size))
+        cases.append((f"pump-{size}", pump, data, data, False))
+    cases.append(("pump-open", pump, b"abc", b"abc", "would-block"))
+    cases.append(("pump-fault", pump, b"", b"", "handled-error"))
+    cases.append(("pump-output", pump, b"a", b"", ("status", "write-error", 1)))
+    for size in (0, 1, 4096, 4097, 300001):
+        data = bytes((19 * i + size) % 249 for i in range(size))
+        cases.append((f"errio-{size}", errio, data, data, ("stderr", False, b"")))
+    cases.append(("errio-open", errio, b"abc", b"abc", ("stderr", "would-block", b"")))
+    cases.append(("errio-fault", errio, b"", b"", ("stderr", "handled-error", b"")))
+    cases.append(("errio-output", errio, b"a", b"", ("stderr", ("status", "write-error", 1), b"e!\n")))
+    cases.append(("catio-fault", cat, b"", b"", "handled-error"))
+    for size in (0, 1, 2, 255, 256, 4095, 4096):
+        data = bytes((7 * i + size) % 256 for i in range(size))
+        cases.append((f"copyio-{size}", copy, data, data, False))
+    cases.append(("copyio-open", copy, b"abc", b"abc", "would-block"))
+    cases.append(("copyio-fault", copy, b"", b"", "handled-error"))
     for size in range(18):
         data = bytes((255 - i * 17) % 256 for i in range(size))
         cases.append((f"readframe-{size}", frame, data, bytes([min(8, size)]) + data[:8], False))
@@ -886,7 +938,7 @@ def translations(s, app):
     return int(changes.strip().splitlines()[-1].split(": ")[1].split()[0])
 
 
-def entry_checks(s, project, bundle, policy, model, *, region=False, atomic=False):
+def entry_checks(s, project, bundle, policy, model, *, region=False, atomic=False, command_target=False):
     build = project / "build"
     if atomic:
         shape, image, unit, stem = "atomic", "atomic.arm64", "atomicentry", "atomic"
@@ -895,7 +947,8 @@ def entry_checks(s, project, bundle, policy, model, *, region=False, atomic=Fals
         shape, image, unit, stem = "region", "region.arm64", "regionentry", "region"
         required, imported = "region_machine_code", "program_machine_code"
     else:
-        shape, image, unit, stem = "stream", "stream.elf", "traces", "linux"
+        shape = "command" if command_target else "stream"
+        image, unit, stem = shape + ".elf", "traces", "linux"
         required, imported = "program_traces", "program_contract"
     uses = [token for f in (build / f"{unit}.uses").read_text().splitlines() for token in ("--use", f)]
     src = s.work / "partial.thy"
@@ -906,14 +959,17 @@ def entry_checks(s, project, bundle, policy, model, *, region=False, atomic=Fals
     src.write_text(prefix)
     command = [s.bin / "pel-prover", *uses, "--save", s.work / "partial.lib", src]
     extract = ["--bytes", stem + "_machine", produced, "--export", export]
-    for wanted in (required, imported):
+    local = [required, imported]
+    if command_target:
+        local.append("program_status")
+    for wanted in local:
         s.run(*command, "--require", wanted, *extract, name="missing entry " + wanted,
               reject="missing local theorem " + wanted)
         require(not produced.exists() and not export.exists(), "an absent local theorem produced bytes or a proof")
     original = (build / f"{unit}.holproof").read_bytes()
     rejected = []
 
-    def refuse(label, reason, *, proof=None, at=None, target=None, approval=policy):
+    def variant(label, proof, at, target):
         altered = s.work / ("changed-" + label + ".pack")
         changed = 0
         with zipfile.ZipFile(bundle) as before, zipfile.ZipFile(altered, "w") as after:
@@ -929,13 +985,21 @@ def entry_checks(s, project, bundle, policy, model, *, region=False, atomic=Fals
                 elif proof is not None and body == original:
                     body = proof
                     changed += 1
-                after.writestr(entry, body)
-        require(changed + (approval != policy) == 1, "incorrect delivery mutation " + label)
+                after.writestr(entry, body, compresslevel=1)
+        require(changed == 1, "incorrect delivery mutation " + label)
+        return altered
+
+    def refuse(label, reason, *, proof=None, at=None, target=None, approval=policy):
+        require(sum((proof is not None, at is not None, target is not None, approval != policy)) == 1,
+                "expected one delivery change for " + label)
+        altered = bundle if approval != policy else variant(label, proof, at, target)
         out = s.work / ("rejected-" + label)
         flags = ["--symbol", "pel_probe", "--object", out] if region or atomic else ["--extract", out]
         s.run(s.verifier, altered, "--policy", approval, "--model", model, *flags,
               reject=reason, name=f"reject {shape} {label}", env={"PATH": "/no-tools"})
         require(not out.exists(), f"rejected {shape} produced an output")
+        if altered != bundle:
+            altered.unlink()
         rejected.append(label)
 
     s.run(*command, *extract)
@@ -946,6 +1010,16 @@ def entry_checks(s, project, bundle, policy, model, *, region=False, atomic=Fals
                    "proof intro; assumption qed\n")
     s.run(*command, "--require", required, *extract)
     refuse("unrelated", f"unexpected {shape} entry point", proof=export.read_bytes())
+    if command_target:
+        traces, sep, _ = (build / "traces.thy").read_text().partition("theorem program_status:")
+        require(sep and "theorem program_traces:" in traces, "expected local trace and status theorems")
+        src.write_text(traces)
+        s.run(*command, "--require", required, *extract)
+        refuse("status-absent", "missing checked theorem program_status", proof=export.read_bytes())
+        src.write_text(traces + f"theorem program_status: !R W r. stack R W r {bound} ==> stack R W r {bound}\n"
+                       "proof intro; assumption qed\n")
+        s.run(*command, "--require", "program_status", *extract)
+        refuse("status-unrelated", "unexpected command status theorem", proof=export.read_bytes())
     if region or atomic:
         offsets = [("load", 0), ("compare", 72), ("retry", 80), ("body", 92)] if atomic else [
             ("start", 0), ("allocator", 156), ("body", 276)]
@@ -953,13 +1027,28 @@ def entry_checks(s, project, bundle, policy, model, *, region=False, atomic=Fals
             refuse(label, "differs from proved machine code", at=offset)
     else:
         refuse("header", "ELF header", at=162)
-        refuse("start", "ELF code", at=256)
-        refuse("body", "ELF code", at=256 + 112)
+        if command_target:
+            refuse("argv", "ELF code", at=256)
+        start = 256 + (100 if command_target else 0)
+        refuse("start", "ELF code", at=start)
+        refuse("body", "ELF code", at=start + 140)
     refuse("target", "bundle target differs", target="program.elf")
-    for field, message in (("model", "machine model"), ("contract", "contract"), (required, required)):
+    if shape == "stream":
+        data = policy.read_text()
+        label = '"format": "pel-linux-arm64-stream-2"'
+        require(data.count(label) == 1, "expected a stream v2 policy")
+        for key, target, reason in (("v1", "stream-1", "stream v1 policy"),
+                                    ("command", "command-1", "bundle target differs")):
+            other = s.work / ("unexpected-stream-" + key + ".policy")
+            other.write_text(data.replace(label, f'"format": "pel-linux-arm64-{target}"'))
+            refuse("stream-" + key, reason, approval=other)
+    fields = [("model", "machine model"), ("contract", "contract"), (required, required)]
+    if command_target:
+        fields.append(("program_status", "program_status"))
+    for field, message in fields:
         data = policy.read_text()
         spec = json.loads(data)
-        key = spec[field + "_sha256"] if field != required else spec["theorem_sha256"][field]
+        key = spec["theorem_sha256"][field] if field in spec["theorem_sha256"] else spec[field + "_sha256"]
         alternate = s.work / ("unexpected-" + field + ".policy")
         alternate.write_text(data.replace(key, "0" * 64))
         refuse(field, message + " differs from policy", approval=alternate)
@@ -1030,7 +1119,7 @@ def reader_errors(s):
     (app / "main.pel").write_text((app / "main.pel").read_text().replace("main(out:", "main(s: &[u8], out:"))
     build(s, app, reject="the stream target needs")
     loop_edits = {
-        "attempts": ("reads at most limit times", "reads at most 0 times", "the loop invariant"),
+        "attempts": ("reads at most limit times", "reads at most 0 times", "does not keep the invariants"),
         "bytes": ("at most limit bytes", "at most 0 bytes", "postcondition does not follow"),
         "counter": ("read.count() == successes", "read.count() == bytes", "postcondition does not follow"),
         "loop_close": ("let n = src.read", "src.close(); let n = src.read", "was closed"),
@@ -1043,7 +1132,15 @@ def reader_errors(s):
         operation.write_text(body.replace(old, new))
         build(s, app, reject=why)
         require(not (app / "build/tally_body.holproof").is_file(), "stale proof after " + name)
-    return [*wrong, "shadow", "signature", *loop_edits]
+    app = s.example("pump", "invalid-discard-output")
+    main = app / "main.pel"
+    source = main.read_text()
+    claim = "r == 0 ==> write == read"
+    require(source.count(claim) == 1, "missing successful stream copy contract")
+    main.write_text(source.replace(claim, "r == 0 ==> write == []"))
+    build(s, app, reject="the postcondition does not follow at the return")
+    require(not (app / "build/main_body.holproof").is_file(), "stale proof for discarded output")
+    return [*wrong, "shadow", "signature", *loop_edits, "discard_output"]
 
 
 def observation_changes(s, app):
@@ -1070,22 +1167,49 @@ def observation_changes(s, app):
     return list(edits)
 
 
+STREAMS = {
+    "frame": ("readframe", "partial"),
+    "stats": ("readstats", "partial"),
+    "pair": ("readpair", "partial"),
+    "tally": ("readtally", "partial"),
+    "copy": ("copyio", "4096"),
+    "cat": ("catio", "4096"),
+    "up": ("upio", "4096"),
+    "count": ("wcio", "4096"),
+    "lines": ("linecount", "4096"),
+    "head": ("head", "4096"),
+    "pump": ("pump", "4096"),
+    "errio": ("errio", "4096"),
+}
+
+
+def stream_cases(images):
+    cases = read_cases(*(images[key] for key in STREAMS))
+    labels = {label: image for label, image, *_ in cases}
+    require(len(labels) == len(cases), "duplicate stream test")
+    for key, (name, sample) in STREAMS.items():
+        require(labels.get(f"{name}-{sample}") == images[key], "missing stream producer sample for " + name)
+    return cases
+
+
 def readers(s):
-    frame, bundle, policy, model, first = executable_delivery(s, "readframe", False, stream=True)
-    stats, other, approved, shared, second = executable_delivery(s, "readstats", False, stream=True, shared=model)
-    pair, _, _, same, third = executable_delivery(s, "readpair", False, stream=True, shared=model)
-    tally, _, _, common, fourth = executable_delivery(s, "readtally", False, stream=True, shared=model)
-    require(model == shared == same == common and len({r["elf_sha256"] for r in (first, second, third, fourth)}) == 4,
-            "expected distinct clients of one model")
-    s.run(s.verifier, other, "--policy", policy, "--model", model, reject="contract differs from policy")
-    s.run(s.verifier, bundle, "--policy", approved, "--model", model, reject="contract differs from policy")
-    cases = read_cases(frame, stats, pair, tally)
+    model = None
+    images, bundles, policies, receipts, projects = {}, {}, {}, {}, {}
+    for key, (name, sample) in STREAMS.items():
+        image, bundle, policy, shared, receipt = executable_delivery(
+            s, name, False, stream=f"{name}-{sample}", shared=model)
+        require(model is None or shared == model, "stream models differ")
+        model = shared
+        images[key], bundles[key], policies[key] = image, bundle, policy
+        receipts[key], projects[key] = receipt, s.example(name)
+    require(len({r["elf_sha256"] for r in receipts.values()}) == len(STREAMS), "expected distinct stream images")
+    for src, dst in (("stats", "frame"), ("frame", "stats")):
+        s.run(s.verifier, bundles[src], "--policy", policies[dst], "--model", model, reject="contract differs from policy")
+    cases = stream_cases(images)
     s.guests.extend(cases)
-    left, right = s.example("readframe"), s.example("readstats")
-    entries = entry_checks(s, left, bundle, policy, model)
+    entries = entry_checks(s, projects["frame"], bundles["frame"], policies["frame"], model)
     checked = []
-    dynamic = s.example("readtally")
-    for app in [left, right, s.example("readpair"), dynamic]:
+    for app in projects.values():
         checker = [sys.executable, "-I", "-B", s.share / "hol/roundtrip.py", app, app / "build"]
         same = s.run(*checker, name="read contract " + app.name).decode()
         changes = s.run(*checker, "--attack", name="change read contract " + app.name).decode()
@@ -1093,14 +1217,14 @@ def readers(s):
         checked.append(int(changes.strip().splitlines()[-1].split(": ")[1].split()[0]))
     cross = s.work / "stream-replay"
     log = s.run(sys.executable, "-I", "-B", s.share / "hol/checkall.py", "--go", s.bin / "pel-check",
-                "--py", "all", "--jobs", "2", "--log", cross, left / "build", dynamic / "build",
+                "--py", "all", "--jobs", "2", "--log", cross, *(app / "build" for app in projects.values()),
                 name="independent stream replay")
     result = log.decode().strip().splitlines()[-1]
     fields = result.replace("checked: ", "").split("; ")
     require(len(fields) == 3 and fields[0].split(" by ")[0] == fields[1].split(" by ")[0]
             and result.endswith("unchecked: 0"), "stream checkers disagree")
-    return dict(frame=first, stats=second, pair=third, tally=fourth, executions=len(cases), independent=result,
-                rejected=reader_errors(s), delivery=entries, observations=observation_changes(s, dynamic),
+    return dict(**receipts, executions=len(cases), independent=result, rejected=reader_errors(s), delivery=entries,
+                observations=observation_changes(s, projects["tally"]),
                 edits=stream_loop(s), translations=sum(checked))
 
 

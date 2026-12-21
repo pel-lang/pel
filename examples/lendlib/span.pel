@@ -1,0 +1,12 @@
+pub fn span(start: usize, s: &'a mut [u8], count: usize) -> (part: &'a mut [u8])
+    requires start <= s.len()
+    ensures
+        part.offset() == start,
+        count <= s.len() - start ==> part.len() == count,
+        count > s.len() - start ==> part.len() == s.len() - start,
+        s == old(s)
+{
+    let room = s.len() - start;
+    if count < room { return &mut s[start..start + count]; }
+    return &mut s[start..s.len()];
+}

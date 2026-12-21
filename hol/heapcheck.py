@@ -81,7 +81,8 @@ def reject_source(s, roots, edits, env, prefix, build_errors=("lemma", "stale"))
             goal = result["failed_goals"][0]
             require(goal["status"] == "failed", "inconclusive rejection " + key)
             label = goal["label"].split(".")
-            failures[key] = [goal["function"], ".".join(label[1:3] if label[1] == "call" else label[1:2])]
+            label = label[1:] if label[0].isdigit() else label
+            failures[key] = [goal["function"], ".".join(label[:2] if label[0] == "call" else label[:1])]
             require(failures[key] == helper[2], "unexpected failed obligation " + key)
     return failures
 
@@ -125,17 +126,24 @@ def release_heap(root, system, logs):
                 bytes={name: v["image"][0] for name, v in units.items()})
 
 
-def exercise(s, record, name, folder, sources, edits, build_errors, reject_settings=None):
+def exercise(s, record, name, folder, sources, edits, build_errors, reject_settings=None, tails=None, pairs=None):
     packages = {k: package(s.example(k)) for k in sources}
     env = dict(FW["SETTINGS"], PEL_FACTS="auto", PEL_CACHE=str(s.work / (name + "-cache")), PEL_JOBS="1")
     policy = s.share / "hol/clients" / (name + ".policy")
     app, kit, _, built = s.component(folder, name, policy=policy, tag=name, env=env)
-    info, roots, _, _ = record(s, app, kit, policy, built, name, name, whole=True, slices=True, approval=name)
+    info, roots, _, _ = record(s, app, kit, policy, built, name, name, whole=True, slices=True, approval=name, tails=tails, pairs=pairs)
     for symbol, directory in roots.items():
         image = s.work / (symbol + ".arm64")
         code = (directory / "program.bin").read_bytes()
-        image.write_bytes(code[:-4] + bytes(4))
-        FW["reject_image"](s, directory, image, symbol, name)
+        if pairs and symbol in pairs:
+            image.write_bytes(code[:24] + bytes(4) + code[28:])
+            FW["reject_image"](s, directory, image, symbol, name, "duo_machine")
+        elif tails and symbol in tails:
+            image.write_bytes(code[:28] + bytes(4) + code[32:])
+            FW["reject_image"](s, directory, image, symbol, name, "stackgate_machine")
+        else:
+            image.write_bytes(code[:-4] + bytes(4))
+            FW["reject_image"](s, directory, image, symbol, name)
     failures = reject_source(s, roots, edits, dict(env, **(reject_settings or {})), name, build_errors)
     result = dict(verified=info, packages=packages)
     if failures:
@@ -143,14 +151,14 @@ def exercise(s, record, name, folder, sources, edits, build_errors, reject_setti
     return result
 
 
-def validate(root, system, logs, name, folder, packages, specs, calls, edits, vocab, diagnostics=None):
+def validate(root, system, logs, name, folder, packages, specs, calls, edits, vocab, diagnostics=None, tails=None, extra=(), pairs=None):
     data = system[name]
     obligations = {k: d[2] for k, (*_, d) in edits.items() if isinstance(d, tuple) and len(d) == 3}
     require(data.get("failed_obligations", {}) == obligations, "different rejected obligations for " + name)
     require(data["packages"] == {k: package(root / "examples" / k) for k in packages},
             "different packages for " + name)
     lib = data["verified"]
-    units, evidence = FW["clients"](root, system, logs, name, name, lib, name, folder, name, specs)
+    units, evidence = FW["clients"](root, system, logs, name, name, lib, name, folder, name, specs, tails=tails, pairs=pairs)
     shared = {}
     for symbol, unit in units.items():
         bodies = {f + "_body" for f in calls[symbol]}
@@ -160,8 +168,11 @@ def validate(root, system, logs, name, folder, packages, specs, calls, edits, vo
             require(digest == shared.setdefault(proof, digest), "different shared proof " + proof)
     commands = [c for c in system["commands"] if c["phase"] == name]
     ok = ["build " + name, "replay " + name + " functions"]
-    denied = [(name + " reject " + key, FW["STALE"]) for key in specs]
+    denied = [(name + " reject " + key, FW["image_error"]("duo_machine") if pairs and key in pairs
+               else FW["image_error"]("stackgate_machine") if tails and key in tails else FW["STALE"])
+              for key in specs]
     denied.extend((name + " reject " + key, denial(key, edit[-1], diagnostics)) for key, edit in edits.items())
+    denied.extend(extra)
     require(data["elapsed_seconds"] > 0 and all(c["status"] == int("rejection" in c) for c in commands)
             and all(sum(c["name"] == k and c["status"] == 0 for c in commands) == 1 for k in ok)
             and sorted((c["name"], c["rejection"]) for c in commands if "rejection" in c) == sorted(denied),

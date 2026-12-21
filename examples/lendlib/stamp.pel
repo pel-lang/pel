@@ -1,0 +1,20 @@
+pub fn stamp(keys: &'b [u64], s: &'a mut [u8], start: usize, value: usize) -> (part: &'a mut [u8])
+    requires start <= s.len(), value < 256
+    ensures
+        part.offset() == start,
+        keys.len() <= s.len() - start ==> part.len() == keys.len(),
+        keys.len() > s.len() - start ==> part.len() == s.len() - start,
+        forall j in 0..s.len(): s[j] == (if start <= j && j < start + part.len() { value } else { old(s)[j] })
+{
+    let mut n = s.len() - start;
+    if keys.len() < n { n = keys.len(); }
+    let mut i: usize = 0;
+    while i < n
+        invariant i <= n, start + n <= s.len(),
+            forall j in 0..s.len(): s[j] == (if start <= j && j < start + i { value } else { old(s)[j] })
+    {
+        s[start + i] = value as u8;
+        i = i + 1;
+    }
+    return &mut s[start..start + n];
+}

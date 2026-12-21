@@ -1,10 +1,12 @@
+from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import re
 import sys
 
 SYMS = ['<==>', '==>', '=>', '==', '!=', '<=', '>=', '<<', '>>', '&&', '||', '..', '::', '->']
-ENDS = ['{', ';', '=', 'requires', 'ensures', 'invariant', 'decreases', 'loop', 'within', 'reads', 'free']
+ENDS = ['{', ';', '=', 'requires', 'ensures', 'invariant', 'decreases', 'loop', 'within', 'reads', 'writes', 'free', 'may']
 LEVELS = [['||'], ['&&'], ['==', '!=', '<=', '>=', '<', '>'], ['|'], ['^'], ['&'], ['<<', '>>'], ['+', '-'], ['*', '/', '%']]
 WORDS = {'DIFF': '-', 'DIV': '/', 'MOD': '%', 'BAND': '&', 'BOR': '|', 'BXOR': '^'}
 INFIX = {'/\\': '&&', '\\/': '||', '==>': '==>', '<=>': '<==>', '=': '==', '<': '<', '<=': '<=', '+': '+', '*': '*'}
@@ -16,6 +18,31 @@ BACK = {'set_in': ('contains', 2), 'set_insert': ('insert', 2), 'set_remove': ('
 
 class No(Exception):
     pass
+
+
+def literal_bytes(text):
+    out = []
+    i = 0
+    while i < len(text):
+        c = text[i]
+        i += 1
+        if c != '\\':
+            out.extend(c.encode())
+            continue
+        if i >= len(text):
+            raise No('a byte string ends after a backslash')
+        e = text[i]
+        i += 1
+        if e == 'x':
+            if not re.fullmatch(r'[0-9a-fA-F]{2}', text[i:i + 2]):
+                raise No('two hex digits after \\x')
+            out.append(int(text[i:i + 2], 16))
+            i += 2
+        elif e in 'nrt0\\"':
+            out.append({'n': 10, 'r': 13, 't': 9, '0': 0, '\\': 92, '"': 34}[e])
+        else:
+            raise No('unknown escape in a byte string')
+    return out
 
 
 def lex(src):
@@ -41,7 +68,7 @@ def lex(src):
                 j += 1
             name = src[i:j]
             if name in ('pel__entry_cursor', 'pel__outside') or re.match(
-                    r'pel__(?:record|field|view|own|len|new|give|made|cap|used|allocated|lend|move|make|receive|origin|outcome|arguments|cleanup)_', name):
+                    r'pel__(?:record|field|view|own|len|new|give|made|cap|used|allocated|lend|move|make|receive|origin|outcome|arguments|cleanup|loan)_', name):
                 raise No('reserved ownership name')
             out.append(('id', name))
             i = j
@@ -422,6 +449,13 @@ class Source:
             e = self.expr()
             self.need(')')
             return e
+        if (k, v) == ('id', 'b') and self.peek(1)[0] == 'str':
+            text = self.peek(1)[1]
+            self.p += 2
+            e = ('call', '#nil', [])
+            for byte in literal_bytes(text):
+                e = ('call', '#sq_push', [e, ('num', byte)])
+            return e
         if self.eat('['):
             self.need(']')
             return ('call', '#nil', [])
@@ -487,11 +521,12 @@ class Source:
             name = self.types.get(name, name)
             widths = {'u8': 1, 'u16': 2, 'u32': 4, 'u64': 8, 'usize': 8}
             if name in widths:
-                if variant not in ('size', 'align'):
+                if variant not in ('size', 'align', 'max'):
                     raise No('unknown scalar layout operation ' + name + '::' + variant)
                 self.need('(')
                 self.need(')')
-                return ('num', widths[name])
+                value = (1 << (8 * widths[name])) - 1 if variant == 'max' else widths[name]
+                return ('num', value)
             if ('layout', name) in self.consts:
                 return self.layout_member(self.consts[('layout', name)], variant)
             args = self.list(')', self.expr) if self.eat('(') else []
@@ -752,7 +787,7 @@ def kept_spare(data, size):
     return ('quant', True, i[1], size, ('len', ('var', data)), same)
 
 
-def owner_records(structs, params, requires, ensures, arenas):
+def owner_records(structs, params, requires, ensures, arenas, spare):
     tags = {'own[u8]': 'b', 'own[u64]': 'w', 'usize': 'n', 'u64': 'u'}
     before, after, flat, fields = [], [], [], {}
     for pos, (arg, ty) in enumerate(params):
@@ -791,6 +826,8 @@ def owner_records(structs, params, requires, ensures, arenas):
             if arena:
                 arenas[key] = (hdr, data)
             ptr, size, cap = [('idx', ('var', hdr), ('num', slot + i)) for i in range(3)]
+            if not arena:
+                spare.append((data, size))
             bound = ('bin', '<=', size, cap)
             before.extend([('bin', '==', cap, ('len', ('var', data))), bound])
             for cell in (ptr, cap):
@@ -838,6 +875,62 @@ def owner_records(structs, params, requires, ensures, arenas):
     return flat, before + lower(requires, False), lower(ensures, True) + after
 
 
+def loan_header(params, result, requires, ensures, extra, measure, formals, fallible=False):
+    def shape(ty):
+        m = re.fullmatch(r"&\s*('\w+)?\s*(mut\s+)?\[\s*(\w+)\s*\]", ty)
+        if not m or m[3] not in {'u8', 'u64'} | formals:
+            raise No('invalid returned slice type')
+        return m[1], bool(m[2]), m[3]
+
+    name, ty = result
+    lifetime, unique, elem = shape(ty)
+    candidates = []
+    for pos, (label, arg) in enumerate(params):
+        if name == label:
+            raise No('duplicate returned slice name')
+        if arg == 'usize':
+            continue
+        region, write, kind = shape(arg)
+        if not lifetime or region == lifetime:
+            candidates.append((pos, label, write, kind))
+    if len(candidates) != 1:
+        raise No('the returned slice must identify one source')
+    pos, src, write, kind = candidates[0]
+    if unique and not write or elem != kind or mentions([requires, extra, measure], name):
+        raise No('invalid source, permission or scope of a returned slice')
+    access = 'mut' if unique else 'ref'
+    slot = ('var', 'pel__loan_%d_%s' % (pos, 'try' + access if fallible else access))
+    count = ('idx', slot, ('num', 0))
+    returned = ('var', name)
+    offset = ('call', '#m.value', [returned]) if fallible else returned
+    ok = ('call', '#m.is_ok', [returned])
+
+    def transform(e):
+        if isinstance(e, list):
+            return [transform(v) for v in e]
+        if not isinstance(e, tuple):
+            return e
+        if e == ('len', returned):
+            return count
+        if e == ('call', '#m.offset', [returned]):
+            return offset
+        if fallible and e in (ok, ('call', '#m.error', [returned])):
+            return e
+        if e in (returned, ('old', name)):
+            raise No('a returned slice is observed through offset and length')
+        return tuple(transform(v) for v in e)
+    ensures = transform(ensures)
+    inside = ('bin', '<=', ('bin', '+', offset, count), ('len', ('var', src)))
+    if fallible:
+        ensures.append(('bin', '==>', ok, inside))
+        ensures.append(('bin', '==>', ('not', ok), ('bin', '==', count, ('num', 0))))
+    else:
+        ensures.append(inside)
+    params.append((slot[1], '& mut [ u64 ]'))
+    requires.append(('bin', '==', ('len', slot), ('num', 1)))
+    return (name, 'usize'), ensures
+
+
 def header(s, view=False):
     formals = set()
     if s.eat('<'):
@@ -870,6 +963,8 @@ def header(s, view=False):
         else:
             result = ('', s.type())
     requires, ensures, extra, measure = [], [], [], None
+    marks = []
+    named = set()
     while True:
         if s.at('requires') or s.at('ensures'):
             into = requires if s.at('requires') else ensures
@@ -884,7 +979,40 @@ def header(s, view=False):
         elif s.eat('decreases'):
             measure = s.expr()
             s.eat(',')
+        elif s.eat('writes'):
+            if s.eat('stderr'):
+                extra.append(('sys',))
+            elif s.at('file') or s.at('any'):
+                extra.append(file_view(s, 4))
+            else:
+                named.add('write')
+            s.eat(',')
+            extra.append(('writes',))
+        elif s.at('views') and s.peek(1) in [('id', w) for w in VIEWED]:
+            off = VIEWED[s.peek(1)[1]]
+            s.p += 2
+            s.need('as')
+            extra.append(('view', s.name(), off, ('all',)))
+            s.eat(',')
+        elif (s.at('opens') or s.at('closes') or s.at('stats') or s.at('truncates')) and s.peek(1) in (('id', 'file'), ('id', 'any')):
+            off = {'opens': 5, 'closes': 6, 'stats': 7, 'truncates': 8}[s.peek()[1]]
+            s.p += 1
+            extra.append(file_view(s, off))
+            s.eat(',')
+        elif s.at('may') and s.peek(1) == ('id', 'not') and s.peek(2) == ('id', 'return'):
+            s.p += 3
+            s.eat(',')
+            extra.append(('open',))
+        elif s.at('reads') and s.peek(1) != ('id', 'at'):
+            s.p += 1
+            if s.at('file') or s.at('any'):
+                extra.append(file_view(s, 3))
+            else:
+                named.add('read')
+            s.eat(',')
+            extra.append(('reads', None, None))
         elif s.at('reads'):
+            named.add('read')
             s.p += 1
             s.need('at')
             s.need('most')
@@ -901,11 +1029,13 @@ def header(s, view=False):
         elif s.at('free') and s.peek(1)[0] == 'id':
             s.p += 1
             while True:
-                s.name()
+                name = s.name()
+                start = None
                 if s.eat('['):
-                    s.expr()
+                    start = s.expr()
                     s.need('..')
                     s.need(']')
+                marks.append((name, start))
                 if not s.eat(',') or s.peek()[0] != 'id' or s.peek()[1] in ENDS:
                     break
         elif s.at('within'):
@@ -916,15 +1046,24 @@ def header(s, view=False):
         else:
             break
     arenas = {}
-    params, requires, ensures = owner_records(s.structs, params, requires, ensures, arenas)
+    spare = []
+    params, requires, ensures = owner_records(s.structs, params, requires, ensures, arenas, spare)
     owners = [(i, x, m[1]) for i, (x, ty) in enumerate(params) if (m := re.fullmatch(r'&mutown\[(u8|u64)\]', ty.replace(' ', '')))]
     taken = [(i, x, m[1]) for i, (x, ty) in enumerate(params) if (m := re.fullmatch(r'own\[(\w+)\]', ty.replace(' ', '')))]
     outcome = result and re.fullmatch(r'Result\s*<\s*own\s+(\w+)\s*,\s*usize\s*>', result[1])
-    scalar = result and re.fullmatch(r'Result\s*<\s*(\w+)\s*,\s*usize\s*>', result[1])
-    borrowed = view and result and re.fullmatch(r"Result\s*<\s*(&\s*(?:'\w+\s*)?(?:mut\s*)?\[\s*\w+\s*\])\s*,\s*usize\s*>", result[1])
+    empty = result and re.fullmatch(r'Result\s*<\s*\(\s*\)\s*,\s*usize\s*>', result[1])
+    value = result and re.fullmatch(r'Result\s*<\s*(\w+)\s*,\s*usize\s*>', result[1])
+    scalar = 'u8' if empty else value and value[1]
+    borrowed = result and re.fullmatch(r"Result\s*<\s*(&\s*(?:'\w+\s*)?(?:mut\s*)?\[\s*\w+\s*\])\s*,\s*usize\s*>", result[1])
     if borrowed:
         result = result[0], borrowed[1]
-    if scalar and scalar[1] not in {'u8', 'u64', 'usize'} | formals:
+    if not view and result and result[1].startswith('&') and '[' in result[1]:
+        if taken or owners or arenas or marks:
+            raise No('a returned slice needs an ordinary input')
+        result, ensures = loan_header(params, result, requires, ensures, extra, measure, formals, bool(borrowed))
+        if borrowed:
+            scalar = 'usize'
+    if scalar and scalar not in {'u8', 'u16', 'u32', 'u64', 'usize'} | formals:
         raise No('unsupported scalar Result type')
     if result and re.match(r'Result\s*<', result[1]) and not (outcome or scalar):
         raise No('unsupported Result payload or error type')
@@ -964,10 +1103,14 @@ def header(s, view=False):
                 return ok if e[1] == '#m.is_ok' else code
             return tuple(map(metadata, e))
 
-        result = name, 'own ' + outcome[1] if outcome else scalar[1]
+        result = name, 'own ' + outcome[1] if outcome else scalar
         params.append((slot[1], '& mut [ u64 ]'))
+        if borrowed:
+            params[-1], params[-2] = params[-2], params[-1]
         requires.append(('bin', '==', ('len', slot), ('num', 2)))
         ensures = metadata(ensures)
+        if empty:
+            ensures.append(('bin', '==>', ok, ('bin', '==', ('var', name), zero)))
         ensures.extend([('bin', '<=', tag, one), ('bin', '==>', ok, ('bin', '==', code, zero))])
         if scalar:
             ensures.append(('bin', '==>', ('not', ok), ('bin', '==', ('var', name), zero)))
@@ -987,6 +1130,7 @@ def header(s, view=False):
         if any(mentions(e, b) for e in requires):
             raise No('the owner %s cannot appear in requires' % b)
         new = 'pel__made_' + space
+        spare.append((space, ('var', new)))
         result = (new, 'usize')
         ensures = [made(e, b, space) for e in ensures] + [('bin', '<=', ('var', new), ('len', ('var', space)))]
     elif owners or taken:
@@ -999,6 +1143,7 @@ def header(s, view=False):
             raise No('a function with an owner returns only its length')
         store, length = 'pel__own_' + b, 'pel__len_' + b
         new = ('pel__give_' if taken else 'pel__new_') + b
+        spare.append((store, ('var', new)))
         if taken:
             c = giving[0]
             if any(mentions(e, c) for e in requires):
@@ -1008,8 +1153,20 @@ def header(s, view=False):
         result = (new, 'usize')
         requires = [owned(e, b, False) for e in requires] + [('bin', '<=', ('var', length), ('len', ('var', store)))]
         ensures = [owned(e, b, True, new) for e in ensures] + [('bin', '<=', ('var', new), ('len', ('var', store)))]
+    if any(x[0] in ('sys', 'view') for x in extra):
+        for stream in ('write', 'read'):
+            if stream in named:
+                continue
+            for text in ('%s.count() == 0' % stream, '%s.len() == 0' % stream):
+                quiet = Source(lex(text), {}, {}).expr()
+                if quiet not in ensures:
+                    ensures.append(quiet)
     info = {'params': params, 'result': result, 'requires': requires, 'ensures': ensures, 'extra': extra, 'measure': measure}
-    if borrowed:
+    if marks:
+        info['free'] = marks
+    if spare:
+        info['owner_spare'] = spare
+    if borrowed and view:
         info['fallible_view'] = True
     if arenas:
         info['arenas'] = {x: data for x, (_, data) in arenas.items()}
@@ -1319,6 +1476,13 @@ def pattern_context(ctx, variables, fresh, kinds):
     return dict(ctx, pattern=scope, types=types, depth=ctx['depth'] + 1)
 
 
+def session_index(descriptor, ctx):
+    result = ctx.get('result')
+    if result and descriptor == 'v_' + result[0]:
+        return Hol(hlex('(DIFF (n_sys (16 * %s + 5)) 1)' % descriptor)).term()
+    return ('id', 'n_' + descriptor[2:])
+
+
 def back(t, ctx):
     go = lambda u: back(u, ctx)
     kind = t[0]
@@ -1336,6 +1500,8 @@ def back(t, ctx):
             return ('call', '#nil', [])
         if v == 'n_read' and ctx.get('observed'):
             return ('call', '#m.count', [('var', 'read')])
+        if v == 'n_write' and ctx.get('observed'):
+            return ('call', '#m.count', [('var', 'write')])
         if v.startswith('v_'):
             x = v[2:]
             return ('old', x) if ctx['after'] and x in ctx['mut'] else ('var', x)
@@ -1381,6 +1547,48 @@ def back(t, ctx):
         raise No('logic: a quantifier that is not a range')
     if kind == 'app':
         head, args = t[1], t[2]
+        if head[0] == 'id' and head[1] == 'zheld' and ctx.get('observed') and len(args) == 2 and args[0][0] == 'id' and bare(args[0][1]) == 'p_sys':
+            return ('call', 'was_open', [go(args[1])])
+        if head[0] == 'id' and head[1] == 'kpre' and ctx.get('observed') and len(args) == 3:
+            log, found = args[2], []
+            for want in args[:2]:
+                name = None
+                if want in (('num', 0), ('num', 1)) and log[0] == 'id' and bare(log[1]) == 'e_sys':
+                    name = 'read' if want == ('num', 0) else 'write'
+                for view, out, at in ctx.get('views', []):
+                    if want != ('op', '+', ('op', '*', ('num', 16), at), ('num', out)):
+                        continue
+                    session = at[0] == 'id' and at[1] not in ctx.get('fixed', ())
+                    if not session and log[0] == 'id' and bare(log[1]) == 'e_sys':
+                        name = view
+                    if session:
+                        index = session_index(at[1], ctx)
+                        if log[0] == 'app' and log[1] == ('id', 'cut') and len(log[2]) == 3 and log[2][0][0] == 'id' and bare(log[2][0][1]) == 'e_sys' and log[2][1:] == [at, index]:
+                            name = view
+                if name is None:
+                    raise No('logic: an order of views of an unknown stream')
+                found.append(('var', name))
+            return ('call', '#m.before', found)
+        if head[0] == 'id' and head[1] in ('anyseq', 'anycount') and ctx.get('observed') and len(args) == 2 and args[0][0] == 'num' and args[1][0] == 'id' and bare(args[1][1]) == 'e_sys':
+            matching_views = [view for view, out, at in ctx.get('views', []) if at[0] in ('any', 'all') and out == args[0][1]]
+            if len(matching_views) != 1:
+                raise No('logic: a view over all files that the contract does not name once')
+            return ('var', matching_views[0]) if head[1] == 'anyseq' else ('call', '#m.count', [('var', matching_views[0])])
+        if head[0] == 'id' and bare(head[1]) in ('s_sys', 'n_sys', 'x_sys', 'm_sys') and ctx.get('observed'):
+            whole = bare(head[1]) in ('s_sys', 'n_sys')
+            name = 'stderr' if whole and args == [('num', 36)] else None
+            for view, out, at in ctx.get('views', []):
+                kind = ('op', '+', ('op', '*', ('num', 16), at), ('num', out))
+                session = at[0] == 'id' and at[1] not in ctx.get('fixed', ())
+                if whole and not session and args == [kind]:
+                    name = view
+                if not whole and session:
+                    index = session_index(at[1], ctx)
+                    if args == [at, index, kind]:
+                        name = view
+            if name is None:
+                raise No('logic: a view of an unknown stream')
+            return ('var', name) if bare(head[1]) in ('s_sys', 'x_sys') else ('call', '#m.count', [('var', name)])
         if head[0] == 'id':
             h = head[1]
             if h in WORDS and len(args) == 2:
@@ -1863,20 +2071,129 @@ def show(e, level=0):
     return '<%s>' % kind
 
 
-def faces(build):
+def link_inputs(build):
+    listing = Path(build, 'program.uses')
+    uses = [Path(x.strip()).name for x in listing.read_text().splitlines()] if listing.is_file() else []
+    packs = [Path(build, x).with_suffix('.thy') for x in uses if re.fullmatch(r'program_pack\d+\.lib', x)]
+    return uses, [Path(build, 'program.thy'), *packs]
+
+
+def command_units(build):
+    uses, scripts = link_inputs(build)
+    bodies = {m[1] for x in uses if (m := re.fullmatch(r'(\w+)_body\.lib', x))}
+    machines = {name for path in scripts for name in re.findall(r'\bpel_(\w+)_machine\b', path.read_text())}
+    return bodies | machines
+
+
+def faces(build, required=None):
     out = {}
     for name in sorted(os.listdir(build)):
         if not name.endswith('_face.thy') and not name.endswith('_shape.thy'):
             continue
-        text = open(os.path.join(build, name)).read()
-        for m in re.finditer(r'define pel_(\w+?)_(requires|ensures|vrequires|vensures|may)((?: \([^()]*\))*) =\s*(.*?);\n', text, re.S):
+        text = Path(build, name).read_text()
+        for m in re.finditer(r'define pel_(\w+?)_(requires|ensures|vrequires|vensures|may)((?: \([^()]*\))*) =\s*(.*?);[ \t]*(?:\n|$)', text, re.S):
+            unit, field = m[1], m[2]
+            if required is not None:
+                if unit not in required:
+                    continue
+                if field in out.get(unit, {}):
+                    raise No('duplicate definition of pel_%s_%s' % (unit, field))
+                if name not in (unit + '_face.thy', unit + '_shape.thy'):
+                    raise No('misplaced definition of pel_%s_%s' % (unit, field))
             binders = re.findall(r'\((\w+\'*):([^()]*)\)', m.group(3))
-            out.setdefault(m.group(1), {})[m.group(2)] = (binders, m.group(4))
+            out.setdefault(unit, {})[field] = (binders, m.group(4))
+    if required is not None and required - out.keys():
+        raise No('missing linked interfaces: ' + ', '.join(sorted(required - out.keys())))
+    return out
+
+
+VIEWED = {'reads': 3, 'writes': 4, 'opens': 5, 'closes': 6, 'stats': 7, 'truncates': 8}
+
+
+def frame_text(framed):
+    kinds = []
+    if any(x[0] == 'sys' for x in framed):
+        kinds.append(' /\\ ~(pel_k = 36)')
+    for x in framed:
+        if x[0] == 'view':
+            off = x[2]
+            if x[3][0] == 'all':
+                continue
+            if x[3][0] == 'any':
+                part = ' /\\ ~(anyk %d pel_k)' % off
+                if part not in kinds:
+                    kinds.append(part)
+                continue
+            kinds.append(' /\\ ~(pel_k = %s)' % (str(16 * x[3][1] + off) if x[3][0] == 'num' else '(16 * %s + %d)' % (x[3][1], off)))
+    return '(!pel_k. 3 <= pel_k%s ==> n_sys pel_k = 0)' % ''.join(kinds)
+
+
+def file_view(s, out):
+    if s.eat('any'):
+        s.need('file')
+        s.need('as')
+        return ('view', s.name(), out, ('any',))
+    s.need('file')
+    k, v = s.peek()
+    if k == 'num':
+        at = ('num', v)
+    elif k == 'id':
+        at = ('id', 'v_' + v)
+    else:
+        raise No('a file is a name or a number')
+    s.p += 1
+    s.need('as')
+    return ('view', s.name(), out, at)
+
+
+def closes_at_end(text):
+    depth = 0
+    for i, c in enumerate(text):
+        if c == '(':
+            depth += 1
+        elif c == ')':
+            depth -= 1
+            if depth == 0:
+                return i == len(text) - 1
+    return False
+
+
+def ghost_names(f):
+    bound = {x for x, _ in f['params']} | ({f['result'][0]} if f['result'] else set())
+    out = []
+    for x in f.get('extra', []):
+        if x[0] == 'view' and x[3][0] == 'id' and x[3][1][2:] not in bound and x[3][1][2:] not in out:
+            out.append(x[3][1][2:])
     return out
 
 
 def observations(name, f, face, ctx):
     bounds = [x for x in f.get('extra', []) if x[0] == 'reads']
+    writes = [x for x in f.get('extra', []) if x[0] == 'writes']
+    writes = writes[:1]
+    if len([x for x in f.get('extra', []) if x[0] == 'open']) > 1:
+        raise No('more than one may not return clause')
+    sys = [x for x in f.get('extra', []) if x[0] == 'sys']
+    if len(sys) > 1:
+        raise No('more than one writes stderr clause')
+    views = [x for x in f.get('extra', []) if x[0] == 'view']
+    names = [x[1] for x in views]
+    taken = {'read', 'write', 'stderr'} | {x for x, _ in f['params']} | ({f['result'][0]} if f['result'] else set())
+    if len(set(names)) != len(names) or (taken | set(ghost_names(f))) & set(names):
+        raise No('a file view whose name is already taken')
+    sys = sys or views
+    if views and not writes:
+        writes = [('writes',)]
+    if len(bounds) > 1 and all(b[1] is None for b in bounds):
+        bounds = bounds[:1]
+    anyb = len(bounds) == 1 and bounds[0][1] is None
+    if anyb:
+        writes = writes or [('writes',)]
+    if writes and not bounds:
+        bounds = [('reads', ('num', 0), ('num', 0))]
+    if sys and bounds[0][1] is not None and bounds[0][1:] != (('num', 0), ('num', 0)):
+        raise No('a bound on reads together with writes stderr')
+    anyb = anyb or bool(sys)
     if not bounds and 'may' not in face:
         return 0
     if len(bounds) != 1 or 'may' not in face:
@@ -1886,24 +2203,170 @@ def observations(name, f, face, ctx):
         raise No('unexpected input or event binders')
     h = Hol(hlex(text))
     t = h.term()
-    if (h.p != len(h.t) or t[:2] != ('app', ('id', 'rd_ok')) or len(t[2]) != 4
+    if anyb:
+        if h.p != len(h.t) or t != ('app', ('id', 'sys_any' if sys else 'io_any'), [('id', 't'), ('id', 't1')]):
+            raise No('expected no bound on the added events')
+    elif (h.p != len(h.t) or t[:2] != ('app', ('id', 'io_ok' if writes else 'rd_ok')) or len(t[2]) != 4
             or t[2][-2:] != [('id', 't'), ('id', 't1')]):
         raise No('expected a bound on the added read events')
-    for label, value, term in zip(('times', 'bytes'), bounds[0][1:], t[2]):
+    for label, value, term in zip(('times', 'bytes'), () if anyb else bounds[0][1:], t[2]):
         a = lenless(norm(value, ctx))
         b = lenless(back(term, ctx))
         if a != b:
             raise No(f'{label} bound differs in {name}, expected {show(a)}, got {show(b)}')
+    expected = observation_binders(f, writes, sys)
+    args = face['ensures'][0]
+    if [x for x in args if x[0] in ('s_read', 'n_read', 's_write', 'n_write', 's_sys', 'n_sys', 'x_sys', 'm_sys', 'p_sys', 'e_sys')] != expected or args[-len(expected):] != expected:
+        raise No('read observations differ from the declared postcondition')
+    return 2
+
+
+def observation_binders(f, writes, sys):
     def count(e):
         return isinstance(e, (tuple, list)) and (
             e == ('call', '#m.count', [('var', 'read')]) or any(count(x) for x in e))
     expected = [('s_read', 'seq')]
-    if count(f['ensures']):
+    if count(f['ensures']) or writes:
         expected.append(('n_read', 'num'))
-    args = face['ensures'][0]
-    if [x for x in args if x[0] in ('s_read', 'n_read')] != expected or args[-len(expected):] != expected:
-        raise No('read observations differ from the declared postcondition')
-    return 2
+    if writes:
+        expected += [('s_write', 'seq'), ('n_write', 'num')]
+    if sys:
+        expected += [('s_sys', 'num -> seq'), ('n_sys', 'num -> num'), ('x_sys', 'num -> num -> num -> seq'), ('m_sys', 'num -> num -> num -> num'), ('p_sys', 'elog'), ('e_sys', 'elog')]
+    return expected
+
+
+def command_target(manifest):
+    targets = []
+    for line in manifest.splitlines():
+        key, eq, value = line.partition('#')[0].partition('=')
+        if eq and key.strip() == 'target':
+            targets.append(value.strip())
+    if '"command"' not in targets:
+        return False
+    if len(targets) != 1:
+        raise No('duplicate command target')
+    return True
+
+
+def free_bound(expr):
+    if expr[0] in ('num', 'var'):
+        return str(expr[1])
+    if expr[0] == 'len':
+        return free_bound(expr[1]) + '.len()'
+    if expr[0] == 'idx' and expr[1][0] == 'var' and expr[1][1].startswith('pel__record_'):
+        return '%s[%s]' % (expr[1][1], free_bound(expr[2]))
+    if expr[0] == 'bin' and expr[1] in ('+', '-', '*', '/', '%'):
+        return '(%s %s %s)' % (free_bound(expr[2]), expr[1], free_bound(expr[3]))
+    raise No('cannot compare free bound ' + show(expr))
+
+
+def command_record(name, parts, result_name, record, digest):
+    if not isinstance(record, dict) or record.get('function') != name or record.get('face') != digest:
+        raise No('command freedom record differs from interface for ' + name)
+    marked = 'free ' + ', '.join(parts) if parts else None
+    if record.get('marked') != marked or ('marked' in record) != bool(parts):
+        raise No('command freedom record differs from source for ' + name)
+    claims = []
+    result, owners = record.get('result'), record.get('bytes')
+    if result is not None:
+        if not isinstance(result, dict) or not isinstance(result.get('free'), bool) or not isinstance(result.get('name'), str):
+            raise No('invalid result freedom record for ' + name)
+        if result['free']:
+            if result['name'] != result_name:
+                raise No('command result free name differs from source for ' + name)
+            claims.append(result['name'])
+    if not isinstance(owners, list):
+        raise No('missing byte freedom records for ' + name)
+    for row in owners:
+        if not isinstance(row, dict) or 'free' not in row:
+            raise No('invalid byte freedom record for ' + name)
+        mark = row['free']
+        if mark is not None:
+            if not isinstance(mark, str) or mark.partition('[')[0] != row.get('owner') or row['owner'] == result_name:
+                raise No('invalid byte free clause for ' + name)
+            claims.append(mark)
+    if sorted(claims) != sorted(parts):
+        raise No('command result or byte free clauses differ from source for ' + name)
+
+
+def same_rows(actual, expected):
+    return isinstance(actual, list) and all(isinstance(row, str) for row in actual) and sorted(actual) == sorted(expected)
+
+
+def command_freedom(fns, found, report):
+    if not isinstance(report, dict):
+        raise No('missing command report')
+    expected = {'free': [], 'owner_spare': []}
+    clauses = {}
+    for name in found:
+        clauses[name] = []
+        for key, rows in expected.items():
+            marks = fns.get(name, {}).get(key, [])
+            parts = [x if e is None else '%s[%s..]' % (x, free_bound(e)) for x, e in marks]
+            if parts:
+                rows.append('%s: free %s' % (name, ', '.join(parts)))
+                clauses[name].extend(parts)
+    for key, rows in expected.items():
+        if not same_rows(report.get(key, [] if key == 'owner_spare' else None), rows):
+            raise No('command %s clauses differ from source' % key)
+    return clauses
+
+
+def command_records(build, fns, found):
+    report = json.loads(Path(build, 'report.json').read_bytes())
+    clauses = command_freedom(fns, found, report)
+    opened = []
+    for name, parts in clauses.items():
+        record = json.loads(Path(build, name + '.freedom.json').read_bytes())
+        digest = sha256(Path(build, name + '_face.thy').read_bytes()).hexdigest()
+        result = fns.get(name, {}).get('result')
+        command_record(name, parts, result[0] if result else None, record, digest)
+        if not isinstance(record.get('exact_mode'), list):
+            raise No('missing exact mode obligations for ' + name)
+        if record['exact_mode']:
+            opened.append(name)
+    if not same_rows(report.get('open'), opened):
+        raise No('command open obligations differ from the freedom records')
+
+
+def command_contract(f, face, program):
+    params, result = f.get('params', []), f.get('result')
+    types = [re.sub(r"'\w+\s+", "", ty).replace(' ', '') for _, ty in params]
+    if types != ['&mut[u8]', '&[u8]'] or not result or not result[0] or result[1] != 'usize':
+        raise No('expected command main(&mut [u8], &[u8]) -> usize')
+    inputs = [('s_' + name, 'seq') for name, _ in params]
+    outputs = [('t_' + params[0][0], 'seq'), ('v_' + result[0], 'num')]
+    extra = f['extra']
+    system = any(x[0] in ('sys', 'view') for x in extra)
+    writes = system or ('writes',) in extra or ('reads', None, None) in extra
+    if not writes and not any(x[0] == 'reads' for x in extra):
+        raise No('missing command observations')
+    expected = {
+        'requires': inputs,
+        'may': inputs + [('t', 'elog'), ('t1', 'elog')],
+        'ensures': inputs + outputs + observation_binders(f, writes, system),
+    }
+    if set(face) != set(expected):
+        raise No('missing or unexpected command interface')
+    for key, binders in expected.items():
+        if face[key][0] != binders:
+            raise No('command ' + key + ' binders differ from source')
+    opened = extra.count(('open',))
+    if opened > 1:
+        raise No('more than one may not return clause')
+    binder = ' bud' if opened else ''
+    convention = 'meets2x' if opened else 'meets2'
+    guard = r' (\a h t y. espent bud y /\ pel_main_allowed a h t y)' if opened else ''
+    head = (rf'!m0 lo hi p{binder}. aligned p /\ loaded program_machine m0 p /\ lo <= p /\ '
+            rf'p + program_size <= hi /\ hi < WORD ==> {convention} tlog (sys_conv lo hi m0) ')
+    tail = f' pel_main_writes pel_main_allowed pel_main_spec{guard} p'
+    parts = re.split(r'^[ \t]*theorem[ \t]+program_contract[ \t]*:', program, flags=re.M)
+    if len(parts) != 2:
+        raise No('expected one command program_contract theorem')
+    header = re.split(r'^[ \t]*proof[ \t]*$', parts[1], maxsplit=1, flags=re.M)
+    if len(header) != 2 or not re.fullmatch(re.escape(head) + r'[0-9]{1,20}' + re.escape(tail),
+                                           ' '.join(header[0].split())):
+        raise No('command program_contract differs from the source calling convention and may not return clause')
 
 
 def one(name, f, face, structs, enums):
@@ -1939,10 +2402,36 @@ def one(name, f, face, structs, enums):
                 lines.append(f'  {name}: reads: {e}')
                 bad += 1
         ctx['observed'] = part == 'ensures' and 'may' in face
+        ctx['views'] = [x[1:] for x in f.get('extra', []) if x[0] == 'view']
+        ctx['fixed'] = {'v_' + x for x, _ in f['params']}
         written = f[part]
-        texts = top_clauses(face[key][1])
+        body = face[key][1]
+        ghosts = ghost_names(f) if part == 'ensures' and not value else []
+        if ghosts:
+            head = '(?%s. ' % ' '.join('(v_%s:num) (n_%s:num)' % (g, g) for g in ghosts)
+            if not (body.strip().startswith(head) and closes_at_end(body.strip())):
+                lines.append('  %s: ensures: the logic does not bind the files %s that the function opens' % (name, ', '.join(ghosts)))
+                bad += 1
+                continue
+            body = body.strip()[len(head):-1]
+            for g in ghosts:
+                ctx['types'][g] = 'usize'
+        texts = top_clauses(body)
         if texts == ['T']:
             texts = []
+        framed = [x for x in f.get('extra', []) if x[0] in ('sys', 'view')]
+        if framed and part == 'ensures':
+            want = frame_text(framed)
+            try:
+                found = bool(texts) and Hol(hlex(texts[-1])).term() == Hol(hlex(want)).term()
+            except No:
+                found = False
+            if found:
+                texts = texts[:-1]
+                ruled += 1
+            else:
+                lines.append('  %s: ensures: the frame of the declared streams is not the last clause of the logic: %s' % (name, want))
+                bad += 1
         extra = [lenless(x) for x in implied(part, ctx)] if not value else tag_limits(ctx) if part == 'ensures' else []
         if ctx.get('signed_return'):
             extra.append(('bin', '<', ('var', ctx['signed_return']), ('num', LIMITS['u32'])))
@@ -2508,7 +2997,7 @@ def instance_layout(build, name, f):
     expected = []
     slot = 0
     for x, ty in f['params']:
-        match = re.fullmatch(r'&(mut)?\[(u8|u64)\]', ty.replace(' ', ''))
+        match = re.fullmatch(r"&\s*(?:'\w+\s+)?(mut\s*)?\[\s*(u8|u64)\s*\]", ty)
         if match:
             mode, width = match.groups()
             kind = ('Wmu' if mode else 'Wro') if width == 'u64' else ('Mu' if mode else 'Ro')
@@ -2530,9 +3019,116 @@ def instance_layout(build, name, f):
         raise No(f'{name} slice layout differs from its concrete types: {actual} vs {layout}')
 
 
-def argument_block(name, f):
+def result_entry(program, f):
     params = f.get('params', [])
-    if name == 'main' or 'trust' in f.get('kinds', ()):
+    origin = params and re.fullmatch(r'pel__loan_(0|[1-4])_(ref|mut)', params[-1][0])
+    expected = bool(params and (origin or params[-1][0] == 'pel__outcome_payload'))
+    marker = 'theorem duo_machine_code:'
+    if not expected and marker not in program:
+        return
+    if (not expected or program.count(marker) != 1 or params[-1][1].replace(' ', '') != '&mut[u64]'
+            or not f.get('result') or f['result'][1] not in ('usize', 'u8', 'u16', 'u32', 'u64')):
+        raise No('wrong Result entry or hidden storage')
+    inner = program.partition('theorem program_machine_code:')[2].partition('proof')[0]
+    stack = re.search(r'\bstack R W r (\d+)\b', inner)
+    if not stack or int(stack[1]) % 16:
+        raise No('missing Result implementation frame')
+    frame = int(stack[1]) + 32
+    outside = rf'~(r 31 <= x + {frame} /\ x < r 31)'
+    args, reads, reg = [], [], 0
+    source = owned = None
+    others = []
+    for index, (_, ty) in enumerate(params[:-1]):
+        ty = re.sub(r"'\w+\s+", "", ty).replace(' ', '')
+        if ty == 'usize':
+            args.append(f'(r {reg})')
+            reg += 1
+            continue
+        chosen = bool(origin) and index == int(origin[1])
+        write = chosen and origin[2] == 'mut'
+        if ty not in (('&mut[u8]', '&mut[u64]') if write else ('&[u8]', '&[u64]')):
+            raise No('invalid public Result parameter')
+        n = reg + 1
+        wide = ty.endswith('[u64]')
+        if chosen:
+            source = reg, 8 if wide else 1
+        span = f'8 * r {n}' if wide else f'r {n}'
+        limit = 1 << (60 if wide else 63)
+        value = rf'(\i. load 8 h (r {reg} + 8 * i))' if wide else f'(view r h {reg})'
+        args.append(f'(sq_of (r {n}) {value})')
+        access = r'R x /\ W x' if write else 'R x'
+        reads.append(rf'/\ r {reg} + {span} < WORD /\ r {n} < {limit} /\ '
+                     rf'(!x. r {reg} <= x /\ x < r {reg} + {span} ==> {access} /\ {outside})')
+        if write:
+            owned = reg, span, wide
+        else:
+            others.append((reg, span))
+        reg += 2
+    if reg > 6:
+        raise No('too many Result argument registers')
+    inputs = ' '.join(args)
+    limit = {'u8': '256', 'u16': '65536', 'u32': '4294967296', 'u64': 'WORD'}.get(f['result'][1])
+    bound = rf' /\ a < {limit}' if limit else ''
+    count = 2
+    returned = r'k 1 <= 1 /\ k 1 = sq_at u 0 /\ k 0 = (if sq_at u 0 = 0 then a else sq_at u 1)'
+    if origin:
+        if source is None or bound:
+            raise No('invalid slice source or offset type')
+        count = 1
+        base, stride = source
+        returned = rf'a + sq_at u 0 <= r {base + 1} /\ k 1 = sq_at u 0 /\ k 0 = r {base} + {stride} * a'
+    bound_names, final, kept = 'v u a', '', outside
+    if owned:
+        at, span, wide = owned
+        reads += [rf'/\ (!i j. i < {span} ==> j < {other} ==> ~(r {at} + i = r {base} + j))' for base, other in others]
+        cell = f'load 8 h1 (r {at} + 8 * i)' if wide else f'h1 (r {at} + i)'
+        bound_names = 'v t u a'
+        final = rf' sq_len t = r {at + 1} /\ (!i. i < r {at + 1} ==> {cell} = sq_at t i) /\ '
+        kept = rf'{outside} /\ ~(r {at} <= x /\ x < r {at} + {span})'
+    outputs = bound_names[:-2]
+    contract = rf'''!R W h p r z w nf vf.
+        loaded duo_machine h p /\ aligned p /\ p + duo_size < WORD /\ untouched W p (p + duo_size) /\
+        fine r h /\ stack R W r {frame} /\
+        (!v. sq_len v = {count} ==> pel_main_requires {inputs} v) {' '.join(reads)} ==>
+        ?k z1 w1 h1 nf1 vf1. runs R W (Mach r z w p h nf vf) (Mach k z1 w1 (r 30) h1 nf1 vf1) /\
+        (?{bound_names}. sq_len v = {count} /\ sq_len u = {count} /\{final} pel_main_ensures {inputs} {outputs} a{bound} /\
+         {returned}) /\
+        abi k r /\ (!x. {kept} ==> h1 x = h x)'''
+    if program.partition(marker)[2].partition('proof')[0].split() != contract.split():
+        raise No('Result input, payload, tag or frame differs from the public signature')
+
+
+def stack_entry(build, f):
+    params = f.get('params', [])
+    script = Path(build) / 'program.thy'
+    if not script.is_file():
+        return False
+    program = script.read_text()
+    result_entry(program, f)
+    expected = 9 <= len(params) <= 262 and all(t == 'usize' for _, t in params) and (
+        f.get('result') and f['result'][1] in ('usize', 'u64'))
+    if 'theorem stackgate_machine_code:' not in program:
+        if expected:
+            raise No('missing native stack argument entry')
+        return False
+    count = len(params) - 6
+    layout = (f'define stackgate_args (r:num -> num) h = sq_of {count} '
+              r'(\i. if i = 0 then r 6 else if i = 1 then r 7 else load 8 h (r 31 + 8 * DIFF i 2));')
+    if not expected or layout not in ' '.join(program.split()) or program.count('define stackgate_args ') != 1:
+        raise No('native stack argument layout differs from the public signature')
+    entry = ' '.join(program.split('theorem stackgate_machine_code:', 1)[1].split('proof', 1)[0].split())
+    tail = f'r 31 + 8 * {count - 2}'
+    args = ' '.join(f'(r {i})' for i in range(6)) + ' (stackgate_args r h)'
+    if not all(part in entry for part in (
+            f'{tail} < WORD /\\ (!x. r 31 <= x /\\ x < {tail} ==> R x)',
+            f'pel_main_requires {args} ==>', f'pel_main_ensures {args} (k 0) /\\ abi k r')):
+        raise No('native stack permissions or contract differ from the public signature')
+    return True
+
+
+def argument_block(name, f, native=False):
+    params = f.get('params', [])
+    if (name == 'main' and not native) or 'trust' in f.get('kinds', ()):
         return False
     indices = []
     slots = 0
@@ -2584,7 +3180,8 @@ def argument_block(name, f):
 
 def argument_blocks(build, fns, found):
     for name in sorted(found.keys() & fns.keys()):
-        if argument_block(name, fns[name]):
+        native = name == 'main' and stack_entry(build, fns[name])
+        if argument_block(name, fns[name], native):
             instance_layout(build, name, fns[name])
 
 
@@ -2598,13 +3195,8 @@ def check_instances(build, fns, structs, bodies, found):
     required = instances(bodies, fns, structs)
     program = os.path.join(build, 'program.thy')
     if os.path.isfile(program):
-        scripts = [program]
+        uses, scripts = link_inputs(build)
         listing = os.path.join(build, 'program.uses')
-        if os.path.isfile(listing):
-            for line in Path(listing).read_text().splitlines():
-                name = os.path.basename(line.strip())
-                if re.fullmatch(r'program_pack\d+\.lib', name):
-                    scripts.append(os.path.join(build, name[:-4] + '.thy'))
         linked = {match for script in scripts
                   for match in re.findall(r'\bpel_(' + suffix + r')_machine\b', Path(script).read_text())}
         machines = set(re.findall(r'\bpel_(\w+)_machine\b', Path(program).read_text()))
@@ -2613,7 +3205,6 @@ def check_instances(build, fns, structs, bodies, found):
                     and machines == {'combined_entry'}
                     and entry_contract(build, found)):
                 raise No('missing specialized entry proof')
-            uses = [os.path.basename(line.strip()) for line in Path(listing).read_text().splitlines()]
             source = {x.removesuffix('_body.lib') for x in uses if re.fullmatch(suffix + '_body.lib', x)}
             if source != required:
                 raise No('concrete proofs differ from calls: ' + ', '.join(sorted(source ^ required)))
@@ -2860,7 +3451,14 @@ def project(src, build):
         structs.setdefault(k, v)
     for k, v in enums2.items():
         enums.setdefault(k, v)
-    found = faces(build)
+    manifest = Path(src, 'pel.toml')
+    try:
+        command = manifest.is_file() and command_target(manifest.read_text())
+        found = faces(build, command_units(build) if command else None)
+        if command:
+            command_contract(fns.get('main', {}), found.get('main', {}), Path(build, 'program.thy').read_text())
+    except (No, OSError, ValueError) as e:
+        return ['  command: ' + str(e)], 1, 0, 0, 0
     if 'combined_entry' in found and 'combined_entry' not in fns and 'main' in fns and entry_contract(build, found):
         fns['combined_entry'] = fns['main']
     try:
@@ -2868,6 +3466,11 @@ def project(src, build):
         check_forwarding(build, found, fns)
     except No as e:
         return ['  executable generics: ' + str(e)], 1, 0, 0, 0
+    if command:
+        try:
+            command_records(build, fns, found)
+        except (No, OSError, ValueError) as e:
+            return ['  command: ' + str(e)], 1, 0, 0, 0
     signed_params = {name: {i for i, (_, ty) in enumerate(f.get('params', [])) if ty == 'i32'}
                      for name, f in specs.items()}
     for f in [*fns.values(), *specs.values()]:

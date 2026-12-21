@@ -10,19 +10,27 @@ pub fn heap_words() -> u64 {
 
 pub fn settings(root: &std::path::Path) -> Result<(), String> {
     let Ok(text) = std::fs::read_to_string(root.join("pel.toml")) else { return Ok(()) };
-    let put = |k: &str, v: &str| {
+    apply_settings(&text, |k, v| {
         if std::env::var(k).is_err() {
             std::env::set_var(k, v);
         }
-    };
+    })
+}
+
+fn apply_settings(text: &str, mut put: impl FnMut(&str, &str)) -> Result<(), String> {
+    fn driver(mut put: impl FnMut(&str, &str)) {
+        put("PEL_OLD", "0");
+        put("PEL_LEAF", "drive");
+        put("PEL_ISEL", "1");
+    }
+    let (mut chosen, mut default_driver) = (false, false);
     for (i, l) in text.lines().enumerate() {
         let Some((k, v)) = l.split('#').next().unwrap_or("").split_once('=') else { continue };
-        match (k.trim(), v.trim()) {
-            ("path", "\"driver\"") => {
-                put("PEL_OLD", "0");
-                put("PEL_LEAF", "drive");
-                put("PEL_ISEL", "1");
-            }
+        let (k, v) = (k.trim(), v.trim());
+        chosen |= k == "path";
+        match (k, v) {
+            ("target", "\"command\"" | "\"stream\"") => default_driver = true,
+            ("path", "\"driver\"") => driver(&mut put),
             ("path", "\"new\"") => put("PEL_OLD", "0"),
             ("path", "\"old\"") => {}
             ("path", v) => return Err(format!("pel.toml:{}: path = {v}: write path = \"driver\", path = \"new\" or path = \"old\"", i + 1)),
@@ -33,18 +41,62 @@ pub fn settings(root: &std::path::Path) -> Result<(), String> {
             _ => {}
         }
     }
+    if default_driver && !chosen {
+        driver(put);
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod settings_tests {
+    fn options(text: &str) -> Result<Vec<String>, String> {
+        let mut options = vec![];
+        super::apply_settings(text, |k, v| options.push(format!("{k}={v}")))?;
+        Ok(options)
+    }
+
+    #[test]
+    fn stream_and_command_default_to_the_driver_only_without_a_path() {
+        let driver = ["PEL_OLD=0", "PEL_LEAF=drive", "PEL_ISEL=1"];
+        for target in ["stream", "command"] {
+            let manifest = format!(" target = \"{target}\" \n");
+            assert_eq!(options(&manifest).unwrap(), driver);
+            assert_eq!(options(&format!("path = \"driver\"\n{manifest}")).unwrap(), driver);
+            assert_eq!(options(&format!("{manifest}path = \"new\"")).unwrap(), ["PEL_OLD=0"]);
+            assert!(options(&format!("path = \"old\"\n{manifest}")).unwrap().is_empty());
+            assert!(options(&format!("{manifest}path = \"bad\"")).unwrap_err().contains("pel.toml:2"));
+        }
+        assert!(options("target = \"function\"").unwrap().is_empty());
+        assert_eq!(options("body_seconds = 7").unwrap(), ["PEL_SEP_SECS=7"]);
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Target {
     Executable,
     Stream,
+    Command,
     Region,
     WordRegion,
+    Scope,
+    WordScope,
     Atomic,
     Function,
     File,
+}
+
+impl Target {
+    pub fn scoped(self) -> bool {
+        matches!(self, Self::Scope | Self::WordScope)
+    }
+
+    pub fn region_words(self) -> bool {
+        matches!(self, Self::WordRegion | Self::WordScope)
+    }
+
+    pub fn region(self) -> bool {
+        self == Self::Region || self.region_words() || self.scoped()
+    }
 }
 
 pub fn target(root: &std::path::Path) -> Result<Target, String> {
@@ -67,10 +119,13 @@ pub fn target(root: &std::path::Path) -> Result<Target, String> {
             "\"executable\"" => Target::Executable,
             "\"file\"" => Target::File,
             "\"stream\"" => Target::Stream,
+            "\"command\"" => Target::Command,
             "\"region\"" => Target::Region,
             "\"region64\"" => Target::WordRegion,
+            "\"scope\"" => Target::Scope,
+            "\"scope64\"" => Target::WordScope,
             "\"atomic\"" => Target::Atomic,
-            _ => return Err(format!("pel.toml:{}: expected target = \"function\", \"executable\", \"file\", \"stream\", \"region\", \"region64\" or \"atomic\"", i + 1)),
+            _ => return Err(format!("pel.toml:{}: expected target = \"function\", \"executable\", \"file\", \"stream\", \"region\", \"region64\", \"scope\", \"scope64\" or \"atomic\"", i + 1)),
         });
     }
     Ok(target.unwrap_or(Target::Executable))
@@ -221,6 +276,7 @@ pub enum Os {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Shape {
     Stream,
+    Command,
     Whole,
     Split,
     Arena,
@@ -234,6 +290,7 @@ fn start_ops(shape: Shape, os: Os) -> Vec<(Option<&'static str>, Op)> {
     };
     let call = match shape {
         Shape::Stream => return stream_ops(),
+        Shape::Command => return command_ops(),
         Shape::Split => vec![
             (Some("done"), mov(0, 19)),
             (None, mov(1, 20)),
@@ -311,6 +368,40 @@ fn start_ops(shape: Shape, os: Os) -> Vec<(Option<&'static str>, Op)> {
     [head, bad.clone(), more, call, tail, bad, last].concat()
 }
 
+fn command_ops() -> Vec<(Option<&'static str>, Op)> {
+    let mut ops = vec![
+        (None, movz(21, 1024, 0)),
+        (None, mul(21, 21, 21)),
+        (None, Op::Adr(2, "buffer")),
+        (None, add(2, 2, 21)),
+        (None, Op::Word(0xf94003f9)),
+        (None, Op::Word(0x910023fa)),
+        (None, movz(3, 0, 0)),
+        (None, movz(27, 0, 0)),
+        (Some("outer"), cmp(27, 25)),
+        (None, Op::Cond(2, "tail")),
+        (None, Op::Word(0xf87b7b49)),
+        (None, movz(10, 0, 0)),
+        (Some("inner"), cmp(3, 21)),
+        (None, Op::Cond(2, "argfail")),
+        (None, Op::Word(0x386a692b)),
+        (None, Op::Word(0x3823684b)),
+        (None, Op::Word(0x91000463)),
+        (None, Op::Word(0x9100054a)),
+        (None, Op::Cbz(11, "next")),
+        (None, Op::Jump("inner")),
+        (Some("next"), Op::Word(0x9100077b)),
+        (None, Op::Jump("outer")),
+        (Some("argfail"), movz(0, 2, 0)),
+        (None, movz(8, 93, 0)),
+        (None, SVC0),
+    ];
+    let mut tail = stream_ops();
+    tail[0].0 = Some("tail");
+    ops.extend(tail);
+    ops
+}
+
 fn stream_ops() -> Vec<(Option<&'static str>, Op)> {
     vec![
         (None, Op::Adr(24, "buffer")),
@@ -322,13 +413,13 @@ fn stream_ops() -> Vec<(Option<&'static str>, Op)> {
         (None, Op::Word(0xd63f0120)),
         (None, mov(22, 0)),
         (None, cmp(21, 22)),
-        (None, Op::Cond(3, "fail")),
+        (None, Op::Cond(3, "status")),
         (None, movz(23, 0, 0)),
-        (Some("write"), cmp(23, 22)),
-        (None, Op::Cond(2, "exit")),
+        (Some("write"), sub(2, 22, 23)),
+        (None, Op::Cbz(2, "exit")),
+        (None, Op::Cbz(0, "fail")),
         (None, movz(0, 1, 0)),
         (None, add(1, 24, 23)),
-        (None, sub(2, 22, 23)),
         (None, movz(8, 64, 0)),
         (None, SVC0),
         (None, cmp(2, 0)),
@@ -340,6 +431,13 @@ fn stream_ops() -> Vec<(Option<&'static str>, Op)> {
         (None, SVC0),
         (Some("fail"), movz(0, 2, 0)),
         (None, movz(8, 93, 0)),
+        (None, SVC0),
+        (Some("status"), sub(0, 22, 21)),
+        (None, movz(9, 125, 0)),
+        (None, cmp(0, 9)),
+        (None, Op::Cond(3, "leave")),
+        (None, mov(0, 9)),
+        (Some("leave"), movz(8, 93, 0)),
         (None, SVC0),
     ]
 }
@@ -452,7 +550,7 @@ fn file_ops() -> Vec<(Option<&'static str>, Op)> {
 }
 
 pub fn start_code(buffer: i64, shape: Shape, os: Os) -> Result<Vec<u8>, String> {
-    if shape == Shape::Stream && os != Os::Linux {
+    if matches!(shape, Shape::Stream | Shape::Command) && os != Os::Linux {
         return Err("stream entry requires Linux ARM64".into());
     }
     assemble(start_ops(shape, os), buffer)
@@ -587,7 +685,7 @@ pub fn executable(main: &[u8], shape: Shape) -> Result<Vec<u8>, String> {
     let data_size = up(
         match shape {
             Shape::Whole | Shape::Stream => CAPACITY,
-            Shape::Split => 2 * CAPACITY,
+            Shape::Split | Shape::Command => 2 * CAPACITY,
             Shape::Arena => 3 * CAPACITY,
             Shape::Words => 2 * CAPACITY + 8 * heap_words(),
         },
@@ -690,7 +788,7 @@ pub fn file_elf(main: &[u8]) -> Result<Vec<u8>, String> {
 pub fn elf(main: &[u8], shape: Shape) -> Result<Vec<u8>, String> {
     let data_size = match shape {
         Shape::Whole | Shape::Stream => CAPACITY,
-        Shape::Split => 2 * CAPACITY,
+        Shape::Split | Shape::Command => 2 * CAPACITY,
         Shape::Arena => 3 * CAPACITY,
             Shape::Words => 2 * CAPACITY + 8 * heap_words(),
     };

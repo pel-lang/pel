@@ -14,7 +14,7 @@ import time
 
 FORMAT = "pel-library-1"
 STAGED_APPROVALS = True
-ABIS = ("arm64-split-u8-1", "arm64-registers-1", "arm64-x86_64-registers-1", "arm64-records-1", "arm64-values-1", "arm64-x86_64-values-1")
+ABIS = ("arm64-results-1", "arm64-stack-1", "arm64-split-u8-1", "arm64-registers-1", "arm64-x86_64-registers-1", "arm64-records-1", "arm64-values-1", "arm64-x86_64-values-1")
 SOURCE = {".pel", ".peli", ".steps", ".labels", ".hints", ".proof", ".code", ".lemmas", ".thy", ".tests", ".law"}
 
 
@@ -382,6 +382,23 @@ def build_environment(source, fast):
     return env
 
 
+def source_location(source, detail):
+    location = re.search(r"^[ \t]*(?:error: )?(?:([^:\n]+): )?line ([1-9][0-9]{0,8}):", detail, re.M)
+    if not location or location[1] and Path(location[1]).name != "main.pel":
+        return ""
+    number = int(location[2])
+    start = 0
+    for _ in range(number - 1):
+        start = source.find(b"\n", start) + 1
+        if not start:
+            return ""
+    if start >= len(source):
+        return ""
+    line = source[start:start + 321].split(b"\n", 1)[0]
+    text = line[:320].decode(errors="ignore").strip()
+    return f":{number}\n    {text}" + (" ..." if len(line) > 320 else "")
+
+
 def execute(args, root, out, work):
     start = time.monotonic()
     name, exports, files, abstract, graph, windows, values = library_inputs(root)
@@ -406,14 +423,15 @@ def execute(args, root, out, work):
     pel = args.pel.resolve(strict=True)
     verifier = pel.with_name("pel-verify")
     env = build_environment(os.environ, args.fast)
+    diagnostics = runpy.run_path(str(Path(__file__).with_name("diagnostics.py")))
 
     def call(*cmd, approved=False):
         cfg = dict(env, PEL_APPROVED="1") if approved else env
-        result = subprocess.run(cmd, cwd=work, env=cfg, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                timeout=args.timeout)
-        if result.returncode:
-            raise ValueError((result.stdout + result.stderr).decode(errors="replace")[-3500:])
-        return result.stdout
+        result, error = diagnostics["capture"](cmd, cwd=work, env=cfg, timeout=args.timeout, limit=3500,
+                                               output=cmd[:2] != (pel, "build"))
+        if error:
+            raise ValueError(error)
+        return result
 
     work_by_export = {}
     approvals = {}
@@ -433,11 +451,9 @@ def execute(args, root, out, work):
             try:
                 call(pel, "build", app)
             except ValueError as error:
-                lines = files[export + ".pel"].decode().splitlines()
                 detail = "\n".join(x for x in str(error).splitlines() if not x.startswith("contracts: not under approval"))
-                location = re.search(r"^\s*line ([0-9]+):", detail, re.M)
-                at = int(location[1]) if location else 0
-                source = f":{at}\n    {lines[at - 1].strip()}" if 0 < at <= len(lines) else ""
+                head = detail.partition(diagnostics["OMITTED"].decode())[0]
+                source = source_location(files[export + ".pel"], head)
                 raise ValueError(f"export {name}_{export} from {export}.pel{source}\n{detail}") from error
             proposal = parse(call(pel, "review", app, "--json"))
             call(pel, "approve", app, "--expect", proposal["proposed_lock_sha256"])

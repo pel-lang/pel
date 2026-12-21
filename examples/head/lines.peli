@@ -1,0 +1,114 @@
+spec fn nl(s: &[u8], n: nat) -> nat decreases n {
+    if n == 0 { 0 } else { if s[n - 1] == 10 { nl(s, n - 1) + 1 } else { nl(s, n - 1) } }
+}
+
+opaque spec fn lines(s: &[u8]) -> nat {
+    nl(s, s.len())
+}
+
+proof fn nl_step(s: &[u8], n: nat)
+    ensures s[n] == 10 ==> nl(s, n + 1) == nl(s, n) + 1,
+        s[n] != 10 ==> nl(s, n + 1) == nl(s, n)
+{
+    nl(s, n + 1);
+}
+
+proof fn nl_bound(s: &[u8], n: nat)
+    ensures nl(s, n) <= n
+    decreases n
+{
+    if n == 0 {
+        assert nl(s, 0) == 0;
+    } else {
+        nl_bound(s, n - 1);
+        nl_step(s, n - 1);
+    }
+}
+
+proof fn nl_same(a: &[u8], c: &[u8], m: nat)
+    requires forall j in 0..m: c[j] == a[j]
+    ensures nl(c, m) == nl(a, m)
+    decreases m
+{
+    if m == 0 {
+        assert nl(a, 0) == 0;
+        assert nl(c, 0) == 0;
+    } else {
+        assert forall j in 0..m - 1: c[j] == a[j];
+        assert c[m - 1] == a[m - 1];
+        nl_same(a, c, m - 1);
+        nl_step(a, m - 1);
+        nl_step(c, m - 1);
+    }
+}
+
+proof fn nl_join(a: &[u8], b: &[u8], c: &[u8], n: nat)
+    requires n <= b.len(),
+        forall j in 0..a.len(): c[j] == a[j],
+        forall j in 0..n: c[a.len() + j] == b[j]
+    ensures nl(c, a.len() + n) == nl(a, a.len()) + nl(b, n)
+    decreases n
+{
+    if n == 0 {
+        nl_same(a, c, a.len());
+        assert nl(b, 0) == 0;
+    } else {
+        assert forall j in 0..n - 1: c[a.len() + j] == b[j];
+        assert c[a.len() + (n - 1)] == b[n - 1];
+        nl_join(a, b, c, n - 1);
+        nl_step(c, a.len() + (n - 1));
+        nl_step(b, n - 1);
+    }
+}
+
+proof fn lines_is(s: &[u8])
+    ensures lines(s) == nl(s, s.len())
+{
+    lines(s);
+}
+
+proof fn lines_none(s: &[u8])
+    requires s.len() == 0
+    ensures lines(s) == 0
+{
+    lines_is(s);
+    assert nl(s, 0) == 0;
+}
+
+proof fn lines_join(a: &[u8], b: &[u8], c: &[u8])
+    requires c == a.concat(b)
+    ensures lines(c) == lines(a) + lines(b)
+{
+    assert c.len() == a.len() + b.len();
+    assert forall j in 0..a.len(): c[j] == a[j];
+    assert forall j in 0..b.len(): c[a.len() + j] == b[j];
+    nl_join(a, b, c, b.len());
+    lines_is(a);
+    lines_is(b);
+    lines_is(c);
+}
+
+proof fn nl_mono(s: &[u8], m: nat, n: nat)
+    requires m <= n
+    ensures nl(s, m) <= nl(s, n)
+    decreases n
+{
+    if n == m {
+        assert nl(s, m) <= nl(s, n);
+    } else {
+        nl_mono(s, m, n - 1);
+        nl_step(s, n - 1);
+    }
+}
+
+proof fn nl_last(s: &[u8], n: nat, k: nat)
+    requires k >= 1, nl(s, n) == k, forall j in 0..n: nl(s, j) < k
+    ensures n >= 1, s[n - 1] == 10
+{
+    if n == 0 {
+        assert nl(s, 0) == 0;
+    } else {
+        assert nl(s, n - 1) < k;
+        nl_step(s, n - 1);
+    }
+}

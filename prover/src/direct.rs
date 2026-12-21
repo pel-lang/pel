@@ -104,7 +104,11 @@ fn noisy(t: &Term) -> bool {
 impl Context {
     pub(super) fn direct(&self, g: &Goal, defs: &[String]) -> Res<Thm> {
         let before = g.asms.len();
-        self.intro(g, usize::MAX, &mut |h| self.direct_at(h, defs, before))
+        let quantified = dest_unary("!", &g.concl).is_some();
+        match self.intro(g, usize::MAX, &mut |h| self.direct_at(h, defs, before)) {
+            Err(e) if quantified => self.shifted(g, defs).map_err(|_| e),
+            done => done,
+        }
     }
 
     fn direct_at(&self, g: &Goal, defs: &[String], new: usize) -> Res<Thm> {

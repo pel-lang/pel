@@ -1,0 +1,41 @@
+pub fn fd_copy_out(f: usize, buf: &mut [u8]) -> (r: usize)
+    requires buf.len() >= 1, buf.len() <= 1048576, f != 0
+    ensures r <= 1,
+        r == 0 ==> write.len() == src.len(),
+        r == 0 ==> src.count() > 0,
+        r == 0 ==> src.before(src) == src.len(),
+        write.len() <= src.len(),
+        forall j in 0..write.len(): write[j] == src[j]
+    free r
+    free buf[0..]
+    reads file f as src
+    writes
+    may not return
+{
+    let mut st: usize = 0;
+    while true
+        invariant buf.len() >= 1, buf.len() <= 1048576, st <= 2, write.len() <= src.len(),
+            st != 1 ==> write.len() == src.len(),
+            st == 2 ==> src.count() > 0,
+            st == 2 ==> src.before(src) == src.len(),
+            forall j in 0..write.len(): write[j] == src[j]
+        invariant unless break st == 0
+    {
+        match fd_pump_out(f, buf) {
+            Ok(n) => {
+                if n == 0 {
+                    st = 2;
+                    break;
+                }
+            }
+            Err(e) => {
+                st = 1;
+                break;
+            }
+        }
+    }
+    if st == 2 {
+        return 0;
+    }
+    return 1;
+}

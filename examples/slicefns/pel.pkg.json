@@ -1,0 +1,12 @@
+{
+  "name": "slicefns",
+  "version": "1.0.0",
+  "files": [
+    "before.pel",
+    "crop.pel",
+    "fit.pel",
+    "slot.pel",
+    "take.pel",
+    "window.pel"
+  ]
+}

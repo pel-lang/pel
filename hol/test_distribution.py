@@ -15,15 +15,24 @@ class Distribution(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="pel-share-") as work:
             dest = Path(work) / "share" / "pel"
             subprocess.run(["sh", "hol/share.sh", dest], cwd=ROOT, check=True)
+            for name in ("build.py", "library.py", "diagnostics.py"):
+                self.assertEqual((ROOT / "hol" / name).read_bytes(), (dest / "hol" / name).read_bytes())
             subprocess.run([sys.executable, "-IB", dest / "hol/systems.py", "--help"], cwd=work,
                            stdout=subprocess.DEVNULL, check=True)
             examples = dest / "examples"
-            guide = dest / "docs/storage.md"
-            for link in re.findall(r"\]\(([^)#]+)(?:#[^)]*)?\)", guide.read_text()):
-                if "://" not in link:
-                    target = (guide.parent / link).resolve()
-                    self.assertIn(dest.resolve(), target.parents)
-                    self.assertTrue(target.is_file(), link)
+            for name in ("filecmp", "filecopy", "bytecount"):
+                for file in (ROOT / "examples" / name).iterdir():
+                    if file.suffix in {".pel", ".peli", ".toml"}:
+                        self.assertEqual(file.read_bytes(), (examples / name / file.name).read_bytes())
+            for guide in [dest / "README.md", dest / "CONTRIBUTING.md", examples / "README.md", *dest.glob("docs/*.md")]:
+                for link in re.findall(r"\]\(([^)#]+)(?:#[^)]*)?\)", guide.read_text()):
+                    if "://" not in link:
+                        target = (guide.parent / link).resolve()
+                        self.assertIn(dest.resolve(), target.parents)
+                        if guide.name == "storage.md" or target.suffix:
+                            self.assertTrue(target.is_file(), f"{guide.name}: {link}")
+                        else:
+                            self.assertTrue(target.exists(), f"{guide.name}: {link}")
             for path in ROOT.glob("examples/*/pel.lib.json"):
                 name = json.loads(path.read_bytes())["name"]
                 if (dest / "hol/clients" / (name + ".policy")).is_file():

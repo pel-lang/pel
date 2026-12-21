@@ -1,0 +1,506 @@
+{
+  "commands": [
+    {
+      "name": "build stackgate",
+      "phase": "stackgate",
+      "seconds": 7.922,
+      "status": 0
+    },
+    {
+      "name": "cc",
+      "phase": "stackgate",
+      "seconds": 0.054,
+      "status": 0
+    },
+    {
+      "name": "native",
+      "phase": "stackgate",
+      "seconds": 0.327,
+      "status": 0
+    },
+    {
+      "name": "rustc",
+      "phase": "stackgate",
+      "seconds": 0.097,
+      "status": 0
+    },
+    {
+      "name": "rust",
+      "phase": "stackgate",
+      "seconds": 0.393,
+      "status": 0
+    },
+    {
+      "name": "rustc",
+      "phase": "stackgate",
+      "seconds": 0.019,
+      "status": 0
+    },
+    {
+      "name": "cc",
+      "phase": "stackgate",
+      "seconds": 0.032,
+      "status": 0
+    },
+    {
+      "name": "rust-lld",
+      "phase": "stackgate",
+      "seconds": 0.013,
+      "status": 0
+    },
+    {
+      "name": "rustc",
+      "phase": "stackgate",
+      "seconds": 0.085,
+      "status": 0
+    },
+    {
+      "name": "replay",
+      "phase": "stackgate",
+      "seconds": 2.106,
+      "status": 0
+    },
+    {
+      "name": "python3",
+      "phase": "stackgate",
+      "seconds": 0.074,
+      "status": 0
+    },
+    {
+      "name": "python3",
+      "phase": "stackgate",
+      "seconds": 0.282,
+      "status": 0
+    },
+    {
+      "name": "replay stackgate functions",
+      "phase": "stackgate",
+      "seconds": 14.566,
+      "status": 0
+    },
+    {
+      "name": "stackgate reject stackgate_adjust",
+      "phase": "stackgate",
+      "rejection": "program_machine differs from ",
+      "seconds": 10.233,
+      "status": 1
+    },
+    {
+      "name": "stackgate reject stackgate_offset",
+      "phase": "stackgate",
+      "rejection": "stackgate_machine differs from ",
+      "seconds": 11.305,
+      "status": 1
+    },
+    {
+      "name": "stackgate reject stackgate_border",
+      "phase": "stackgate",
+      "rejection": "stackgate_machine differs from ",
+      "seconds": 10.571,
+      "status": 1
+    },
+    {
+      "name": "stackgate reject stackgate_exchange",
+      "phase": "stackgate",
+      "rejection": "stackgate_machine differs from ",
+      "seconds": 13.144,
+      "status": 1
+    },
+    {
+      "name": "stackgate reject stackgate_stripe",
+      "phase": "stackgate",
+      "rejection": "stackgate_machine differs from ",
+      "seconds": 15.046,
+      "status": 1
+    },
+    {
+      "name": "stackgate reject first",
+      "phase": "stackgate",
+      "rejection": "main: no proof on the new path",
+      "seconds": 0.396,
+      "status": 1
+    },
+    {
+      "name": "stackgate reject crossover",
+      "phase": "stackgate",
+      "rejection": "main: no proof on the new path",
+      "seconds": 0.596,
+      "status": 1
+    },
+    {
+      "name": "stackgate reject narrow",
+      "phase": "stackgate",
+      "rejection": "the ARM64 function target takes usize or i32",
+      "seconds": 0.583,
+      "status": 1
+    },
+    {
+      "name": "stackgate reject order",
+      "phase": "stackgate",
+      "rejection": "main: no proof on the new path",
+      "seconds": 0.456,
+      "status": 1
+    },
+    {
+      "name": "stackgate reject branch",
+      "phase": "stackgate",
+      "rejection": "main: no proof on the new path",
+      "seconds": 0.443,
+      "status": 1
+    },
+    {
+      "name": "stackgate reject nested",
+      "phase": "stackgate",
+      "rejection": "main: no proof on the new path",
+      "seconds": 1.462,
+      "status": 1
+    },
+    {
+      "name": "stackgate reject reload",
+      "phase": "stackgate",
+      "rejection": "main: no proof on the new path",
+      "seconds": 1.528,
+      "status": 1
+    },
+    {
+      "name": "stackgate reject bounds",
+      "phase": "stackgate",
+      "rejection": "main: no proof on the new path",
+      "seconds": 0.702,
+      "status": 1
+    },
+    {
+      "name": "stackgate reject last",
+      "phase": "stackgate",
+      "rejection": "main: no proof on the new path",
+      "seconds": 0.962,
+      "status": 1
+    },
+    {
+      "name": "stackgate policy more",
+      "phase": "stackgate",
+      "rejection": "stack argument count differs from policy",
+      "seconds": 2.891,
+      "status": 1
+    },
+    {
+      "name": "stackgate policy limit",
+      "phase": "stackgate",
+      "rejection": "invalid public stack argument layout",
+      "seconds": 0.074,
+      "status": 1
+    },
+    {
+      "name": "stackgate policy frame",
+      "phase": "stackgate",
+      "rejection": "stack requirement differs from policy",
+      "seconds": 3.158,
+      "status": 1
+    },
+    {
+      "name": "stackgate policy write",
+      "phase": "stackgate",
+      "rejection": "invalid public stack argument layout",
+      "seconds": 0.107,
+      "status": 1
+    },
+    {
+      "name": "stackgate policy plain",
+      "phase": "stackgate",
+      "rejection": "expected a canonical Pel ARM64 library policy",
+      "seconds": 0.021,
+      "status": 1
+    }
+  ],
+  "features": {},
+  "linux": [
+    "stackgate-host",
+    "stackgate-host-rust"
+  ],
+  "linux_atomics": [],
+  "linux_builds": {},
+  "linux_profiles": {},
+  "linux_receivers": [
+    {
+      "exports": 5,
+      "images": [
+        "306ec7c10520efb1f064d0e40bef49a43c67c6df7281a5f8a840be83a9e585ad",
+        "cd17ee86795cba5db9fe107b2e417210680edc1be470d69aa1929fff5016d388",
+        "631d0223bcd56d5f3856dee7e6c44a04c775b54f546bc1cb57f0e84f7b79ee43",
+        "47de48cc30bf2a45230849d57d324dafa591d467f6e76a2bedc1fb12683c8654"
+      ],
+      "linked": 4,
+      "name": "stackgate",
+      "phase": "stackgate",
+      "policy_sha256": "41ee5eee9ab2e9b71c3a79a2b15e1872a1f991321650c6a9b46c2dc0111db9cd"
+    }
+  ],
+  "linux_regions": [],
+  "linux_services": [],
+  "receiver_log": "PEL LINUX CHECKED /libraries-0 4\nPEL LINUX LIBRARIES 1\nPEL LINUX PASS 2",
+  "seconds": 104.263,
+  "stackgate": {
+    "elapsed_seconds": 99.706,
+    "failed_obligations": {
+      "bounds": [
+        "main",
+        "call.stripe"
+      ],
+      "branch": [
+        "main",
+        "return"
+      ],
+      "last": [
+        "main",
+        "return"
+      ],
+      "nested": [
+        "main",
+        "return"
+      ],
+      "order": [
+        "main",
+        "return"
+      ],
+      "reload": [
+        "main",
+        "return"
+      ]
+    },
+    "packages": {},
+    "rejected": {
+      "frame": "9af4150ed01afa9591b501cf949052d758496111bfb23b53763f416a22852d57",
+      "limit": "1e341224f043f75204fce309a3f1ffb7562da2ed9789c6843416cb0f9deefac9",
+      "more": "e290161edf61ef7d99188a1567de77f9544e8824dea3a3f4417f60c83bb14c4c",
+      "plain": "83eb58b0a5a70e158a2c57dbaa42f0668e7e9409a11b38d40b2891981983bfe4",
+      "write": "c10f15b04be7031e4ace0c3927af8d792d9a330e946395c45e9182ed3c2ae073"
+    },
+    "verified": {
+      "code": {
+        "stackgate_adjust": "6c86d1f048c95bde2ef7ed9ce49e0de0004a4643794f745bf4489a536b53377f",
+        "stackgate_border": "15eaa8f414249d9ee54d330cd1dbf2dc0c8538a6ad5053126bae92c1be8b94bf",
+        "stackgate_exchange": "400e4c41995975c2b4a55038c0b7724cb1b614847c65f5f1e9e133cff402baf9",
+        "stackgate_offset": "ea10ce6cd03d0c433352baf23b03f0f4b69f9cda36c33734636a845d1351582a",
+        "stackgate_stripe": "7dc3416097de82bfdcc24ccb61283d6dbf6789e8d0ad8a6742be6d691eed0e0a"
+      },
+      "exports": {
+        "stackgate_adjust": {
+          "checked_theorems": [
+            "pel_main_unique",
+            "program_machine_code",
+            "program_sized"
+          ],
+          "function_sha256": "6c86d1f048c95bde2ef7ed9ce49e0de0004a4643794f745bf4489a536b53377f",
+          "inference_steps": 2253463,
+          "policy_sha256": "a3948dd80a136196e8015e7e8f60258960387bf1c94dc7372072fa2b83cb0f36",
+          "proofs": 29,
+          "shared_model_proofs": 0,
+          "stack_bytes": 0,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        },
+        "stackgate_border": {
+          "checked_theorems": [
+            "pel_main_unique",
+            "program_machine_code",
+            "program_sized",
+            "stackgate_bytes",
+            "stackgate_compiled",
+            "stackgate_installed",
+            "stackgate_machine_code",
+            "stackgate_made",
+            "stackgate_sized"
+          ],
+          "function_sha256": "15eaa8f414249d9ee54d330cd1dbf2dc0c8538a6ad5053126bae92c1be8b94bf",
+          "inference_steps": 2295625,
+          "policy_sha256": "afc833f755a1523a6a9cc50c306602270f2dc3aedeecf93faf2d5966f28d2e8d",
+          "proofs": 29,
+          "shared_model_proofs": 22,
+          "stack_bytes": 32,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        },
+        "stackgate_exchange": {
+          "checked_theorems": [
+            "pel_main_unique",
+            "program_machine_code",
+            "program_sized",
+            "stackgate_bytes",
+            "stackgate_compiled",
+            "stackgate_installed",
+            "stackgate_machine_code",
+            "stackgate_made",
+            "stackgate_sized"
+          ],
+          "function_sha256": "400e4c41995975c2b4a55038c0b7724cb1b614847c65f5f1e9e133cff402baf9",
+          "inference_steps": 2473249,
+          "policy_sha256": "daa1b5bb2bc39e01887fd6e5d6331d4bd976217da8ee86eba93bfc5634b812f6",
+          "proofs": 35,
+          "shared_model_proofs": 22,
+          "stack_bytes": 336,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        },
+        "stackgate_offset": {
+          "checked_theorems": [
+            "pel_main_unique",
+            "program_machine_code",
+            "program_sized",
+            "stackgate_bytes",
+            "stackgate_compiled",
+            "stackgate_installed",
+            "stackgate_machine_code",
+            "stackgate_made",
+            "stackgate_sized"
+          ],
+          "function_sha256": "ea10ce6cd03d0c433352baf23b03f0f4b69f9cda36c33734636a845d1351582a",
+          "inference_steps": 2361032,
+          "policy_sha256": "6d7357a02f3f3f4454bdc148500c1d8e1091fa8c92f9e61ad071a35189244225",
+          "proofs": 33,
+          "shared_model_proofs": 22,
+          "stack_bytes": 304,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        },
+        "stackgate_stripe": {
+          "checked_theorems": [
+            "pel_main_unique",
+            "program_machine_code",
+            "program_sized",
+            "stackgate_bytes",
+            "stackgate_compiled",
+            "stackgate_installed",
+            "stackgate_machine_code",
+            "stackgate_made",
+            "stackgate_sized"
+          ],
+          "function_sha256": "7dc3416097de82bfdcc24ccb61283d6dbf6789e8d0ad8a6742be6d691eed0e0a",
+          "inference_steps": 2312951,
+          "policy_sha256": "a1c7c871e1bddba52044a628d13f7fc16712cc8fd7e96d1c6a0883b21d3f61a4",
+          "proofs": 30,
+          "shared_model_proofs": 22,
+          "stack_bytes": 32,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        }
+      },
+      "functions": {
+        "stackgate_adjust": {
+          "bodies": {
+            "main_body": 243918
+          },
+          "bytes": 28,
+          "proofs": {
+            "main_body": "665c317e040edc82198596ab0b067acef4b625ab0b2df8b2ecf2e6a623fe4a13",
+            "main_code": "566a4874ad7e94cfac1d5f122e6290e7727cc6489370d79176dd6306ec9478cf",
+            "main_face": "9c6693eadff407d9d6d3110ac62cad77f64c05d1c005deeb8e51e320cc25bff9",
+            "main_facts": "b39c481adfeb709679c584bf7c03e8695a6948bc227f4655c2c8cc8c83aaf8b0",
+            "main_shape": "54f25d74242b7b44a9b673221a276db9fec1f917b95544122ddb9dc9663d1cac",
+            "program": "f92af9952ccc9c182fdb51bc1ef8bfd554f0d50ae5cdf745f4dc722aa57a1cc0",
+            "vocab_digits": "1b61c9a5243dccebbef762f0eed7999a90a1383da262ce440203adf2e90d416c"
+          }
+        },
+        "stackgate_border": {
+          "bodies": {
+            "main_body": 409485
+          },
+          "bytes": 96,
+          "proofs": {
+            "main_body": "69595a323c1a68c014edb98adc1eac1ff7990c95eee7c3fc541a48936e467ba7",
+            "main_code": "4ab2482d4d5422c657dbc729acf8cd52ecf84aa05923f90ded09568d696730fe",
+            "main_face": "f808bce634f5a7c2f73b7d0327659746e6615285d4b210edaa6e784a64ffd83d",
+            "main_facts": "7f7863253cf66a4ca622a013c7ef5c8b97812b6037e80c8876fda714e1939708",
+            "main_shape": "e42352faab9a69c4eec652b2e5862aa37aa473947d96fffa7f7a9ffcc4c80b86",
+            "program": "44c93b757dd89ba5c92a24489411e8087b7465c051c1a03ea08631378c0c3897",
+            "vocab_digits": "1b61c9a5243dccebbef762f0eed7999a90a1383da262ce440203adf2e90d416c"
+          }
+        },
+        "stackgate_exchange": {
+          "bodies": {
+            "main_body": 4265787,
+            "stripe_body": 745352
+          },
+          "bytes": 836,
+          "proofs": {
+            "main_body": "7e550d2c54bd80328259ee96b1db3cb4155c9b638f5d32ed25d6944e7e70b634",
+            "main_code": "2e116e611d2909b0cad15a476a2a7e956f5f15f5b05d924a52f1c7ff05d12939",
+            "main_face": "c13ac831a61dfacaa4736a80555d6c11f5c6c4855d3e41c9a930271edef47bc8",
+            "main_facts": "af4e49116c7510bf2509918bf1dff0fbdc8377524ea23c23d58100d09a0c5024",
+            "main_ranges": "706a66c90364a9e1a06aee176e2c3ef7ded85a19fc548dcdd1922e495d06ae91",
+            "main_shape": "e42352faab9a69c4eec652b2e5862aa37aa473947d96fffa7f7a9ffcc4c80b86",
+            "program": "65c4fc4df0a3ea7c823264eef732c02d2970efa643ee61f618659a8c55524ec8",
+            "stripe_body": "a1b52aaa935e10a8ff79a45e82741ed7c2397dbd61177d9617abd6bb670fc8d6",
+            "stripe_code": "497bc8fc2a90403d88d447c5e78e9151b6f2d531a8c4e7a951c5ee5bef413a0a",
+            "stripe_face": "5b258f6ee1f9f3a9b30245edcc76fb0d96b707e0a59db3bedd30c13c57e3cc5c",
+            "stripe_facts": "3aed1bdcb12c26469860b7bd5345dde027c38eb8bf83667b6204980e70b5d6f1",
+            "stripe_ranges": "57b0851893daebcf785750568f55803a10fc0f37e220f3e39b19d50945d4761e",
+            "stripe_shape": "a8093e039a515bbc204fe01536c3d8fca0e56e6625b2fa925df41c72e193eb11",
+            "vocab_digits": "1b61c9a5243dccebbef762f0eed7999a90a1383da262ce440203adf2e90d416c"
+          }
+        },
+        "stackgate_offset": {
+          "bodies": {
+            "adjust_body": 244074,
+            "main_body": 1664393
+          },
+          "bytes": 460,
+          "proofs": {
+            "adjust_body": "ca56f2a47032351097ae360cd9c43f5fb8d76514fefd3c5343a7d5eadc4d5f56",
+            "adjust_code": "b35168c76c0ef7e3b0bfd40ca86b437b4566739ea0ea75ddad93ee309308f4db",
+            "adjust_face": "9c891436b99b666120cd75044114e5beeae4d12f7c69a9b86b3b9cb4be467fd4",
+            "adjust_facts": "f7d7b314d6823e62feab42e6360a69d66a6e38f5996517e294d8b414f2d0d674",
+            "adjust_shape": "ee91dd9b855049158d869879b89ce075eb7e617e476258b7df83048dc9e56f85",
+            "main_body": "6695e2a40a4b10675a0dff305c4cd0e088d24e9f8854e15c59fd9e0b7b27eaea",
+            "main_code": "0aae662447a1c10e72aae17be89c69c31d06aaf62c6812e64cc46dd1cc57dbc8",
+            "main_face": "3dd3da910bd5331ee854d3be40a7780961c95fd47a9a1220d4b6f134ddfef6d9",
+            "main_facts": "be692d5b573012d215c31f1b47c605f0ef0e7cd91167a11c46b4047df294fbaa",
+            "main_shape": "e42352faab9a69c4eec652b2e5862aa37aa473947d96fffa7f7a9ffcc4c80b86",
+            "program": "820cab073d26d9b77c86fc0257708dc9a2bee0753892e4bc61eae36affe838fb",
+            "vocab_digits": "1b61c9a5243dccebbef762f0eed7999a90a1383da262ce440203adf2e90d416c"
+          }
+        },
+        "stackgate_stripe": {
+          "bodies": {
+            "main_body": 745192
+          },
+          "bytes": 156,
+          "proofs": {
+            "main_body": "0e380c2b0fcec6d2b128444dfd05c650e5940150245af01d4e8ec4894ee8ef61",
+            "main_code": "5b446787bdb7d331774426e92f6e64d128e7db118bde2e39bef009212b92c6e2",
+            "main_face": "1c5a4d0576e43617ffb694078cd60dcad8d6f17f1b9a88cbf546a9365a73a5b1",
+            "main_facts": "c730f4f71aba35cd7d5acafa86531fc769cc47ffc1aad8790bd0a09e93b8d668",
+            "main_ranges": "f7429b21b40c068c430779f52561b0b559845f2b33b97a8158a1c3917857c900",
+            "main_shape": "e42352faab9a69c4eec652b2e5862aa37aa473947d96fffa7f7a9ffcc4c80b86",
+            "program": "894e20217c10731ed33da34d671d474d0adfda4af324fc87ff3f2ca57d174848",
+            "vocab_digits": "1b61c9a5243dccebbef762f0eed7999a90a1383da262ce440203adf2e90d416c"
+          }
+        }
+      },
+      "independent": "checked: 70 traces, 2778340 inferences, 91006830 bytes by check.go; 70 traces, 2778340 inferences, 91006830 bytes by check.py; unchecked: 0",
+      "linked": [
+        {
+          "platform": "macos-arm64",
+          "sha256": "306ec7c10520efb1f064d0e40bef49a43c67c6df7281a5f8a840be83a9e585ad"
+        },
+        {
+          "platform": "macos-arm64",
+          "sha256": "cd17ee86795cba5db9fe107b2e417210680edc1be470d69aa1929fff5016d388"
+        },
+        {
+          "platform": "linux-arm64",
+          "sha256": "631d0223bcd56d5f3856dee7e6c44a04c775b54f546bc1cb57f0e84f7b79ee43"
+        },
+        {
+          "platform": "linux-arm64",
+          "sha256": "47de48cc30bf2a45230849d57d324dafa591d467f6e76a2bedc1fb12683c8654"
+        }
+      ],
+      "policy_sha256": "41ee5eee9ab2e9b71c3a79a2b15e1872a1f991321650c6a9b46c2dc0111db9cd",
+      "proof_sets": {
+        "go": "78438681ee6512665692b4c73ec6c7b8b79de27ccfb56529ad68e899bdc42559",
+        "py": "78438681ee6512665692b4c73ec6c7b8b79de27ccfb56529ad68e899bdc42559"
+      },
+      "translations": 930
+    }
+  }
+}

@@ -102,13 +102,13 @@ proof
       have gr "pel_stdin_read_allowed r h (elog_of t0) (elog_of (Got n b t0))" { unfold [pel_stdin_read_allowed_def, pel_stdin_read_may_def, elog_of_def]; apply rd_ok_one; simp [sq_len_of]; split >> arith }
       have qn "(Q:num -> (num -> num) -> elog -> bool) n (\x. if (UPDATE (UPDATE (UPDATE (UPDATE r 2 (r 1)) 1 (UPDATE r 2 (r 1) 0)) 0 0) 8 63) 1 <= x /\ x < (UPDATE (UPDATE (UPDATE (UPDATE r 2 (r 1)) 1 (UPDATE r 2 (r 1) 0)) 0 0) 8 63) 1 + n then (b:num -> num) (DIFF x ((UPDATE (UPDATE (UPDATE (UPDATE r 2 (r 1)) 1 (UPDATE r 2 (r 1) 0)) 0 0) 8 63) 1)) else h x) (eapp (Ev 0 n b Enil) (elog_of t0))" { apply qq "Ev 0 n b Enil" "sq_of (r 1) (\i. (\x. if (UPDATE (UPDATE (UPDATE (UPDATE r 2 (r 1)) 1 (UPDATE r 2 (r 1) 0)) 0 0) 8 63) 1 <= x /\ x < (UPDATE (UPDATE (UPDATE (UPDATE r 2 (r 1)) 1 (UPDATE r 2 (r 1) 0)) 0 0) 8 63) 1 + n then (b:num -> num) (DIFF x ((UPDATE (UPDATE (UPDATE (UPDATE r 2 (r 1)) 1 (UPDATE r 2 (r 1) 0)) 0 0) 8 63) 1)) else h x) (r 0 + i))" "n"
             { simp [reads_only_def] }
-            { rewrite [ecount_def]; arith }
-            { rewrite [elen_def]; arith }
+            { rewrite [ecount_one]; arith }
+            { rewrite [elen_one]; arith }
             { have go1 "sq_len (gread (Ev 0 n b Enil)) = n /\ (!i. i < n ==> sq_at (gread (Ev 0 n b Enil)) i = b i)" { apply gread_one }
               cases go1
               have gl "sq_len (gread (Ev 0 n b Enil)) = n" { assumption }
               have ga "!i. i < n ==> sq_at (gread (Ev 0 n b Enil)) i = b i" { assumption }
-              unfold [pel_stdin_read_ensures_def]; rewrite [gl, ecount_def]; conjs
+              unfold [pel_stdin_read_ensures_def]; rewrite [gl, ecount_one]; conjs
               { arith }
               { simp }
               { simp }

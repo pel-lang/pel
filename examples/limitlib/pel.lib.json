@@ -1,0 +1,19 @@
+{
+  "name": "limitlib",
+  "version": "1.0.0",
+  "dependencies": [
+    {
+      "name": "integers",
+      "version": "1.0.0",
+      "path": "../integers"
+    }
+  ],
+  "exports": [
+    "extent16",
+    "extent32",
+    "extent64",
+    "extent8",
+    "fetch16",
+    "fetch32"
+  ]
+}

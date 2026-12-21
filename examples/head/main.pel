@@ -1,0 +1,58 @@
+pub fn main(out: &mut [u8]) -> (r: usize)
+    requires out.len() == 1048576
+    ensures (r == 0) == (write.len() == read.len() || lines(write) == 10),
+        r == 0 || r == 1048577,
+        lines(write) <= 10,
+        lines(write) == 10 ==> write[write.len() - 1] == 10,
+        write.len() <= read.len(),
+        forall j in 0..write.len(): write[j] == read[j],
+        forall j in 0..4096: out[j] == 0,
+        forall j in 4096..out.len(): out[j] == old(out)[j]
+    reads
+    writes
+    may not return
+{
+    let mut left: usize = 10;
+    let mut bad: usize = 0;
+    lines_none(write);
+    while true
+        invariant out.len() == 1048576, left <= 10, left >= 1, bad <= 1,
+            lines(write) <= 10,
+            lines(write) == 10 ==> write[write.len() - 1] == 10,
+            bad == 1 ==> lines(write) < 10,
+            bad == 1 ==> write.len() < read.len(),
+            bad == 0 ==> write.len() == read.len() || lines(write) == 10,
+            write.len() <= read.len(),
+            forall j in 0..write.len(): write[j] == read[j],
+            forall j in 4096..out.len(): out[j] == old(out)[j]
+        invariant unless break lines(write) + left == 10, write.len() == read.len(), bad == 0
+    {
+        let input = stdin();
+        let n = input.read(&mut out[0..4096]);
+        if n == 0 || n > 4096 {
+            break;
+        }
+        let i = take(&out[0..n], left);
+        let w = emit(&out[0..n], i, left);
+        if w != 0 {
+            bad = 1;
+            break;
+        }
+        if i < n {
+            nl_last(&out[0..n], i, left);
+            break;
+        }
+        let c = count(&out[0..n]);
+        lines_is(&out[0..n]);
+        if c >= left {
+            nl_last(&out[0..n], n, left);
+            break;
+        }
+        left = left - c;
+    }
+    let done = fill_range::<u8>(out, 0, 4096, 0);
+    if bad == 1 {
+        return 1048577;
+    }
+    return 0;
+}

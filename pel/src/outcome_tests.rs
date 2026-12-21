@@ -166,6 +166,37 @@ fn scalar_results_keep_the_full_error_and_payload_ranges() -> Res<()> {
 }
 
 #[test]
+fn checked_words_preserve_type_through_match_and_propagation() -> Res<()> {
+    for ty in ["u8", "u16", "u32", "u64", "usize"] {
+        let source = format!("
+            fn narrow(x: usize) -> (r: Result<{ty}, usize>)
+                ensures x <= {ty}::max() ==> r.is_ok() && r.value() == x
+            {{
+                if x > {ty}::max() {{ return Err(x); }}
+                return Ok(x as {ty});
+            }}
+            fn relay(x: usize) -> (r: Result<{ty}, usize>) {{
+                let y = narrow(x)?;
+                return Ok(y);
+            }}
+            fn consume(x: usize) -> (r: usize) {{
+                match relay(x) {{
+                    Ok(v) => {{ let typed: {ty} = v; return typed as usize; }}
+                    Err(e) => {{ return e; }}
+                }}
+            }}
+        ");
+        check_values(&source)?;
+        let mismatch = if ty == "u8" { "u32" } else { "u8" };
+        assert!(check_values(&source.replace(&format!("typed: {ty}"), &format!("typed: {mismatch}"))).is_err());
+    }
+    for ty in ["i32", "bool", "nat"] {
+        assert!(check_values(&format!("fn invalid() -> (v: Result<{ty}, usize>) {{ return Err(0); }}")).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn named_enums_keep_their_own_ok_and_err_arms() -> Res<()> {
     for ty in ["Choice", "Result"] {
         let src = format!("
