@@ -5,7 +5,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-EVIDENCE = ROOT / "experiments/devloop/views-m110.json"
+EVIDENCE = ROOT / "hol/fixtures/views.json"
 CHECK = runpy.run_path(str(ROOT / "hol/viewcheck.py"))
 replace = runpy.run_path(str(ROOT / "hol/test_guidance.py"))["replacements"]
 BAD = "0" * 64

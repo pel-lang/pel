@@ -16,7 +16,7 @@ WRONG = "0" * 64
 class Units(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.record = json.loads((ROOT / "experiments/devloop/units-m108.json").read_bytes())
+        cls.record = json.loads((ROOT / "hol/fixtures/units.json").read_bytes())
 
     def verify(self, data):
         return check["release_units"](ROOT, data, data["receiver_log"])
@@ -86,27 +86,39 @@ class Units(unittest.TestCase):
                     self.verify(data)
 
     def test_model_cache(self):
-        data = json.loads((ROOT / "experiments/devloop/unit-cache-m108.json").read_bytes())
-        self.assertEqual(data["schema"], "pel-unit-cache-1")
-        self.assertEqual(data["script"], check["sha"](ROOT / "benchmarks/units/compare.py"))
-        self.assertEqual(data["driver"], check["sha"](ROOT / "hol/units.py"))
-        self.assertEqual(len(data["trials"]), 3)
-        for rows in data["trials"]:
-            for tag in ("read", "view"):
-                first, second = (rows[tag + "-" + k] for k in ("isolated", "shared"))
-                self.assertEqual(first["image"], self.record["units"]["links"][tag]["image"])
-                self.assertEqual(first["image"], second["image"])
-                self.assertEqual(first["checked"], second["checked"])
-                self.assertEqual(first["model_unchanged"], 0)
-                self.assertGreater(first["model_files"], 0)
-                self.assertEqual(first["model_files"], second["model_files"])
-                self.assertEqual(second["model_files"], second["model_unchanged"])
-                for row in (first, second):
-                    self.assertTrue(all(row[k] > 0 for k in ("wall_s", "cpu_s", "group_rss_mib")))
-                    self.assertEqual(row["checked"]["unchecked"], 0)
-                    self.assertEqual(row["components"].keys(), check["STACK"].keys())
-                    self.assertEqual(row["components"]["get__pel_u8"]["hits"], 0)
-                    self.assertTrue(all(row["components"][n]["hits"] > 0 for n in ("peek__pel_u8", "top8", "main")))
+        bench = runpy.run_path(str(ROOT / "benchmarks/units/compare.py"))
+        with tempfile.TemporaryDirectory() as temp:
+            cache = Path(temp)
+            model = cache / "model-a" / "model.holproof"
+            project = cache / "proofs-v1" / "body.holproof"
+            for proof in (model, project):
+                proof.parent.mkdir()
+                proof.write_bytes(b"abc")
+            inventory = bench["inventory"](cache)
+            state = bench["proof_state"](cache)
+            self.assertEqual(set(inventory), {model.relative_to(cache)})
+            self.assertEqual(set(state), {project.relative_to(cache)})
+            model.write_bytes(b"xyz")
+            self.assertNotEqual(inventory, bench["inventory"](cache))
+            self.assertEqual(state, bench["proof_state"](cache))
+            project.write_bytes(b"new proof")
+            self.assertNotEqual(state, bench["proof_state"](cache))
+
+    def test_reuse_accounting(self):
+        verify = runpy.run_path(str(ROOT / "benchmarks/units/compare.py"))["check_reuse"]
+        parts = {k: {"hits": int(k != "get__pel_u8")} for k in check["STACK"]}
+        for tag in ("read", "view"):
+            rows = {tag + "-" + mode: dict(model_files=3, model_unchanged=n, components=copy.deepcopy(parts))
+                    for mode, n in (("isolated", 0), ("shared", 3))}
+            verify(rows, tag)
+            for mode in ("shared", "isolated"):
+                row = rows[tag + "-" + mode]
+                with self.subTest(mode=mode), patch.dict(row, model_unchanged=1), self.assertRaises(ValueError):
+                    verify(rows, tag)
+                for key in parts:
+                    with self.subTest(mode=mode, key=key), patch.dict(row["components"][key], hits=1 - parts[key]["hits"]):
+                        with self.assertRaises(ValueError):
+                            verify(rows, tag)
 
     def test_refuse_mixed_sources(self):
         with tempfile.TemporaryDirectory() as temp:

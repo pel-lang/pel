@@ -1,0 +1,145 @@
+{
+  "clear_until": {
+    "integer": {
+      "bound": "((1 + 9) + (9 * out.len()))",
+      "bytes": "050080d2bf0001eb220100540a6865385f0102eb41000054050000140b0080d20b682538a5040091f7ffff17e00305aac0035fd6"
+    },
+    "loop": {
+      "bound": "((2 + 8) + (8 * out.len()))",
+      "bytes": "050080d2070000140a6865385f0102ebc00000540b0080d20b682538a5040091bf0001eb23ffff54e00305aac0035fd6"
+    }
+  },
+  "common_prefix": {
+    "integer": {
+      "bound": "((1 + 10) + (10 * a.len()))",
+      "bytes": "060080d2df0001eb22010054df0003ebe20000540a6866384b6866385f010beb61000054c6040091f7ffff17e00306aac0035fd6"
+    },
+    "loop": {
+      "bound": "((1 + 10) + (10 * a.len()))",
+      "bytes": "060080d2df0001eb22010054df0003ebe20000540a6866384b6866385f010beb61000054c6040091f7ffff17e00306aac0035fd6"
+    }
+  },
+  "copy": {
+    "bound": "(1 + ((if (r 6) < 8 then 12 * (r 6) else 2 * (r 6) + 70) + 12))",
+    "bytes": "080080d21f0106ebe2010054aa00088b4b00088b0c0180d2cd0008cbbf010ceba30000540b686bf86b682af808210091f5ffff170b686b386b682a3808050091f1ffff17e00306aac0035fd6"
+  },
+  "copy_until": {
+    "integer": {
+      "bound": "((1 + 8) + (8 * input.len()))",
+      "bytes": "070080d2ff0001eb02010054086867381f0104eb410000540400001448682738e7040091f8ffff17e00307aac0035fd6"
+    },
+    "loop": {
+      "bound": "((2 + 7) + (7 * input.len()))",
+      "bytes": "070080d206000014086867381f0104eba000005448682738e7040091ff0001eb43ffff54e00307aac0035fd6"
+    }
+  },
+  "fill": {
+    "bound": "(5 + ((if (r 3) < 8 then 9 * (r 3) else 2 * (r 3) + 49) + 9))",
+    "bytes": "060080d28d1c40d3ebc300b2ad7d0b9b0b0180d2df0003eb620100544a00068b6c0006cb9f010beb830000540d682af8c6200091f8ffff1704682a38c6040091f5ffff17e00303aac0035fd6"
+  },
+  "find_byte": {
+    "integer": {
+      "bound": "((1 + 8) + (8 * xs.len()))",
+      "bytes": "050080d2bf0001ebe20000540a6865385f0102eb4100005403000014a5040091f9ffff17e00305aac0035fd6"
+    },
+    "loop": {
+      "bound": "((1 + 7) + (7 * xs.len()))",
+      "bytes": "050080d2bf0001ebc20000540a6865385f0102eb60000054a5040091faffff17e00305aac0035fd6"
+    }
+  },
+  "find_from": {
+    "integer": {
+      "bound": "((5 + 8) + (8 * xs.len()))",
+      "bytes": "7f0001eb63000054e00301aa0b000014e60303aadf0001ebe20000540a6866385f0102eb4100005403000014c6040091f9ffff17e00306aac0035fd6"
+    },
+    "loop": {
+      "bound": "((5 + 7) + (7 * xs.len()))",
+      "bytes": "7f0001eb63000054e00301aa0a000014e60303aadf0001ebc20000540a6866385f0102eb60000054c6040091faffff17e00306aac0035fd6"
+    }
+  },
+  "find_word": {
+    "integer": {
+      "bound": "((1 + 8) + (8 * xs.len()))",
+      "bytes": "050080d2bf0001ebe20000540a7865f85f0102eb4100005403000014a5040091f9ffff17e00305aac0035fd6"
+    },
+    "loop": {
+      "bound": "((1 + 7) + (7 * xs.len()))",
+      "bytes": "050080d2bf0001ebc20000540a7865f85f0102eb60000054a5040091faffff17e00305aac0035fd6"
+    }
+  },
+  "first_ge": {
+    "integer": {
+      "bound": "((1 + 7) + (7 * xs.len()))",
+      "bytes": "050080d2bf0001ebc20000540a6865385f0102eb62000054a5040091faffff17e00305aac0035fd6"
+    },
+    "loop": {
+      "bound": "((1 + 7) + (7 * xs.len()))",
+      "bytes": "050080d2bf0001ebc20000540a6865385f0102eb62000054a5040091faffff17e00305aac0035fd6"
+    }
+  },
+  "first_zero": {
+    "integer": {
+      "bound": "((1 + 9) + (9 * xs.len()))",
+      "bytes": "040080d29f0001eb020100540a6864380b0080d25f010beb410000540300001484040091f8ffff17e00304aac0035fd6"
+    },
+    "loop": {
+      "bound": "((1 + 8) + (8 * xs.len()))",
+      "bytes": "040080d29f0001ebe20000540a6864380b0080d25f010beb6000005484040091f9ffff17e00304aac0035fd6"
+    }
+  },
+  "loop_cap": {
+    "integer": {
+      "bound": "((1 + 8) + (8 * data.len()))",
+      "bytes": "040080d29f0001ebe20000540b7864f85f000beb42000054027824f884040091f9ffff17e00304aac0035fd6"
+    },
+    "rotated": {
+      "bound": "((2 + 7) + (7 * data.len()))",
+      "bytes": "040080d2060000140b7864f85f000beb42000054027824f8840400919f0001eb43ffff54e00304aac0035fd6"
+    }
+  },
+  "loop_invert": {
+    "integer": {
+      "bound": "((1 + 8) + (8 * out.len()))",
+      "bytes": "030080d27f0001ebe200005404686338eb1f80d26b0104cb0b68233863040091f9ffff17e00303aac0035fd6"
+    },
+    "rotated": {
+      "bound": "((2 + 7) + (7 * out.len()))",
+      "bytes": "030080d20600001404686338eb1f80d26b0104cb0b682338630400917f0001eb43ffff54e00303aac0035fd6"
+    }
+  },
+  "loop_mismatch": {
+    "integer": {
+      "bound": "((1 + 8) + (8 * a.len()))",
+      "bytes": "060080d2df0001ebe20000540a7866f84b7866f85f010beb61000054c6040091f9ffff17e00306aac0035fd6"
+    },
+    "rotated": {
+      "bound": "((1 + 8) + (8 * a.len()))",
+      "bytes": "060080d2df0001ebe20000540a7866f84b7866f85f010beb61000054c6040091f9ffff17e00306aac0035fd6"
+    }
+  },
+  "loop_suffix": {
+    "integer": {
+      "bound": "((1 + 5) + (5 * out.len()))",
+      "bytes": "e50302aabf0001eb8200005403682538a5040091fcffff17a00002cbc0035fd6"
+    },
+    "rotated": {
+      "bound": "((2 + 4) + (4 * out.len()))",
+      "bytes": "e50302aa0300001403682538a5040091bf0001eba3ffff54a00002cbc0035fd6"
+    }
+  },
+  "loop_width": {"integer": {"bound": "2", "bytes": "200000cbc0035fd6"}, "rotated": {"bound": "2", "bytes": "200000cbc0035fd6"}},
+  "loop_zip_add": {
+    "integer": {
+      "bound": "((1 + 8) + (8 * a.len()))",
+      "bytes": "070080d2ff0001ebe200005408686738496867380b01098b8b7827f8e7040091f9ffff17e00307aac0035fd6"
+    },
+    "rotated": {
+      "bound": "((2 + 7) + (7 * a.len()))",
+      "bytes": "070080d20600001408686738496867380b01098b8b7827f8e7040091ff0001eb43ffff54e00307aac0035fd6"
+    }
+  },
+  "within": {
+    "bound": "(3 + ((if (r 4) < 8 then 12 * (r 4) else 2 * (r 4) + 70) + 12))",
+    "bytes": "5f0003eb82020054e70304aa0a0080d25f0107eb220400540c0180d2ff000cebe3000054e72000d16a00078b4b00078b0b686bf80b682af8f5ffff17e70400d16a00078b4b00078b0b686b380b682a38efffff17080080d21f0104ebe20100546a00088b4b00088b0c0180d28d0008cbbf010ceba30000540b686bf80b682af808210091f5ffff170b686b380b682a3808050091f1ffff17e00304aac0035fd6"
+  }
+}

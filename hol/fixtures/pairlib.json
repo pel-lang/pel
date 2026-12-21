@@ -1,0 +1,509 @@
+{
+  "commands": [
+    {"name": "build pairlib", "phase": "pairlib", "seconds": 1.0, "status": 0},
+    {"name": "cc", "phase": "pairlib", "seconds": 1.0, "status": 0},
+    {"name": "native", "phase": "pairlib", "seconds": 1.0, "status": 0},
+    {"name": "rustc", "phase": "pairlib", "seconds": 1.0, "status": 0},
+    {"name": "rust", "phase": "pairlib", "seconds": 1.0, "status": 0},
+    {"name": "rustc", "phase": "pairlib", "seconds": 1.0, "status": 0},
+    {"name": "cc", "phase": "pairlib", "seconds": 1.0, "status": 0},
+    {"name": "rust-lld", "phase": "pairlib", "seconds": 1.0, "status": 0},
+    {"name": "rustc", "phase": "pairlib", "seconds": 1.0, "status": 0},
+    {"name": "replay", "phase": "pairlib", "seconds": 1.0, "status": 0},
+    {"name": "python3", "phase": "pairlib", "seconds": 1.0, "status": 0},
+    {"name": "python3", "phase": "pairlib", "seconds": 1.0, "status": 0},
+    {"name": "replay pairlib functions", "phase": "pairlib", "seconds": 1.0, "status": 0},
+    {
+      "name": "pairlib reject pairlib_read_or",
+      "phase": "pairlib",
+      "rejection": "program_machine differs from ",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "pairlib reject pairlib_extent",
+      "phase": "pairlib",
+      "rejection": "duo_machine differs from ",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "pairlib reject pairlib_checked_add",
+      "phase": "pairlib",
+      "rejection": "duo_machine differs from ",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "pairlib reject pairlib_word_at",
+      "phase": "pairlib",
+      "rejection": "duo_machine differs from ",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "pairlib reject pairlib_read_be32",
+      "phase": "pairlib",
+      "rejection": "duo_machine differs from ",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "pairlib reject pairlib_lookup",
+      "phase": "pairlib",
+      "rejection": "duo_machine differs from ",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "pairlib reject data",
+      "phase": "pairlib",
+      "rejection": "main: no proof on the new path",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "pairlib reject tag",
+      "phase": "pairlib",
+      "rejection": "main: no proof on the new path",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "pairlib reject reason",
+      "phase": "pairlib",
+      "rejection": "main: no proof on the new path",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "pairlib reject length",
+      "phase": "pairlib",
+      "rejection": "main: no proof on the new path",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "pairlib reject value",
+      "phase": "pairlib",
+      "rejection": "main: no proof on the new path",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "pairlib reject propagate",
+      "phase": "pairlib",
+      "rejection": "main: no proof on the new path",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "pairlib reject helper",
+      "phase": "pairlib",
+      "rejection": "main: no proof on the new path",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "pairlib reject fallback",
+      "phase": "pairlib",
+      "rejection": "main: no proof on the new path",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "pairlib reject width",
+      "phase": "pairlib",
+      "rejection": "the ARM64 Result entry takes usize and shared u8 or u64 slices",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "pairlib reject budget",
+      "phase": "pairlib",
+      "rejection": "the ARM64 Result entry takes up to six argument registers",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "pairlib policy registers",
+      "phase": "pairlib",
+      "rejection": "expected a canonical Pel ARM64 library policy",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "pairlib policy layout",
+      "phase": "pairlib",
+      "rejection": "unknown function result type",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "pairlib policy narrow",
+      "phase": "pairlib",
+      "rejection": "function result type differs from policy",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "pairlib policy frame",
+      "phase": "pairlib",
+      "rejection": "stack requirement differs from policy",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "pairlib policy short",
+      "phase": "pairlib",
+      "rejection": "invalid public Result layout",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "pairlib policy tag",
+      "phase": "pairlib",
+      "rejection": "invalid public Result layout",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "pairlib policy stack",
+      "phase": "pairlib",
+      "rejection": "invalid public Result layout",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "pairlib policy width",
+      "phase": "pairlib",
+      "rejection": "function parameters differ from policy",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "pairlib policy buffer",
+      "phase": "pairlib",
+      "rejection": "invalid Result storage",
+      "seconds": 1.0,
+      "status": 1
+    }
+  ],
+  "linux": ["pairlib-host", "pairlib-host-rust"],
+  "linux_receivers": [
+    {
+      "exports": 6,
+      "images": [
+        "aba23511454a982c4312fc6ed8171129e4e15dfc681f2ab1aa5d8cc28a9c84e9",
+        "c635a79d5eacf94ae2dfc8f05da48f519dc2298b82d518dc9bbd49a62a2e3d25",
+        "216947c7030d2d33452c08db69eca722b8dd14afa60aaff29c5d437c17de72f3",
+        "7be708cb159782ef8144f22001e36df2d6b0e504870f0d824e798aab0930d931"
+      ],
+      "linked": 4,
+      "name": "pairlib",
+      "phase": "pairlib",
+      "policy_sha256": "46d1559d90dfdc1e75b96893f5ea815de660c9a6efa4ea5419786119bc791acc"
+    }
+  ],
+  "pairlib": {
+    "elapsed_seconds": 1.0,
+    "failed_obligations": {
+      "data": ["main", "return"],
+      "fallback": ["main", "return"],
+      "helper": ["main", "return"],
+      "propagate": ["main", "return"],
+      "reason": ["main", "return"],
+      "tag": ["main", "return"],
+      "value": ["main", "return"]
+    },
+    "packages": {
+      "integers": {
+        "pel.pkg.json": "b5b05d1996be13afd5f6659568b420fa5933fb8449da9d0f100eb70c5b1aaead",
+        "take_be16.pel": "6d2c3af2f47efbd9e400c07e2828c9583de95e80b2204fe017a350324f8b85d2",
+        "take_be32.pel": "63cadeabf4d52a5a9e393003c79cf2db9e685497fdf1197681cf69c941ba1044",
+        "try_add.pel": "45236860702b3acb63bdad7928473c7ffaf9db531760fad1ff2b76ace88b1b6e",
+        "try_extent.pel": "68348b902f51ee190639ae442c8dc8b67b81b3d3acbf2bc3497f4f2ffb2b9401",
+        "try_number.pel": "9de42044ddba7ca5899802a04f83e3295a9e0b32b8cf95bc52af5c42a355bb6e"
+      }
+    },
+    "rejected": {
+      "buffer": "dce197496d3c1eab43a218178a185fb0f8b572498ed4425514c4695c16f5ae9a",
+      "frame": "7c88c44a1071977b18ba14097f3b9b03febcc1970f6183a305bfb8e8d60ec74d",
+      "layout": "89062e58a83f76016881e9f14ee044e7848a9b5da2d294a8aa5f1c8c8b302d4f",
+      "narrow": "213cfa0b827ba1b726b0148f7f7898c84311df8c8c6356c91f671efa80a0c2bc",
+      "registers": "791bd75d905f889a9ce5dc5d29f1d5c9ecd65e436a379afaf9c7aedfaaa91552",
+      "short": "8f51902cb3fd0b3e0ffaeaac125113e68d49ba20a32c9b2b28bac7d4d249a1ce",
+      "stack": "74578b05cc0267e2fb05f62bade550459fecc8b37f7d74fee80e4b12daacc2f4",
+      "tag": "699a3b0200579035a03ea3045f96b2cf2db55cdc88f449cf4cd3cc21ac664bc0",
+      "width": "979764606e968fff9c23d57caaebda9391b15e8226b4c982e8f549b2923864a1"
+    },
+    "verified": {
+      "code": {
+        "pairlib_checked_add": "45d78989ac68e469ca3a1b43190bdbcb733e9c483fe43ed078a1f717aa7db86d",
+        "pairlib_extent": "745980ac4d9e2315cb8a9e1721afec9d3cc3765907b802630dfc17ddff33a2e4",
+        "pairlib_lookup": "942b17a69f3bbf1fd01393adc23076c778ba8505d123579e600c5bd403314b0f",
+        "pairlib_read_be32": "7247e973a62cbda2709d1ea1ae64f46a71fa85d3061a86c347a08205bdb8708c",
+        "pairlib_read_or": "d0dbbd96709be8e9ec5f22349763d198e265b0d120a3f6d8dde5a6e22e53c3d5",
+        "pairlib_word_at": "84fa95f46659b9b90a206d08c7733f6acf89d63d1767bd7f6f10d116c98543c6"
+      },
+      "exports": {
+        "pairlib_checked_add": {
+          "checked_theorems": [
+            "duo_bytes",
+            "duo_chosen",
+            "duo_compiled",
+            "duo_installed",
+            "duo_machine_code",
+            "duo_made",
+            "duo_sized",
+            "pel_main_unique",
+            "pel_main_unique_pel__outcome_payload",
+            "program_machine_code",
+            "program_sized"
+          ],
+          "function_sha256": "45d78989ac68e469ca3a1b43190bdbcb733e9c483fe43ed078a1f717aa7db86d",
+          "inference_steps": 2317509,
+          "policy_sha256": "65ac6066224e242b1d4413ac2e2de68f8b5b0092a81b522190a3d70a1869367e",
+          "proofs": 29,
+          "shared_model_proofs": 0,
+          "stack_bytes": 32,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        },
+        "pairlib_extent": {
+          "checked_theorems": [
+            "duo_bytes",
+            "duo_chosen",
+            "duo_compiled",
+            "duo_installed",
+            "duo_machine_code",
+            "duo_made",
+            "duo_sized",
+            "pel_main_unique",
+            "pel_main_unique_pel__outcome_payload",
+            "program_machine_code",
+            "program_sized"
+          ],
+          "function_sha256": "745980ac4d9e2315cb8a9e1721afec9d3cc3765907b802630dfc17ddff33a2e4",
+          "inference_steps": 2527101,
+          "policy_sha256": "3f3e1758e98e88d4fc5aaa5d4bb2f3110bd0315e77a65c08983def75f0bd58a8",
+          "proofs": 43,
+          "shared_model_proofs": 22,
+          "stack_bytes": 224,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        },
+        "pairlib_lookup": {
+          "checked_theorems": [
+            "duo_bytes",
+            "duo_chosen",
+            "duo_compiled",
+            "duo_installed",
+            "duo_machine_code",
+            "duo_made",
+            "duo_sized",
+            "pel_main_unique",
+            "pel_main_unique_pel__outcome_payload",
+            "program_machine_code",
+            "program_sized"
+          ],
+          "function_sha256": "942b17a69f3bbf1fd01393adc23076c778ba8505d123579e600c5bd403314b0f",
+          "inference_steps": 2319925,
+          "policy_sha256": "f4a847ae66ef0855217c431e68c8d9d4d65ef697ad694d53cd5f8800e97dde9e",
+          "proofs": 29,
+          "shared_model_proofs": 22,
+          "stack_bytes": 32,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        },
+        "pairlib_read_be32": {
+          "checked_theorems": [
+            "duo_bytes",
+            "duo_chosen",
+            "duo_compiled",
+            "duo_installed",
+            "duo_machine_code",
+            "duo_made",
+            "duo_sized",
+            "pel_main_unique",
+            "pel_main_unique_pel__outcome_payload",
+            "program_machine_code",
+            "program_sized"
+          ],
+          "function_sha256": "7247e973a62cbda2709d1ea1ae64f46a71fa85d3061a86c347a08205bdb8708c",
+          "inference_steps": 2391369,
+          "policy_sha256": "a335d5c05a9e7768f420b8082963c7bb3db4576df3696ae8d8dbe337d38d6d95",
+          "proofs": 35,
+          "shared_model_proofs": 22,
+          "stack_bytes": 128,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        },
+        "pairlib_read_or": {
+          "checked_theorems": ["pel_main_unique", "program_machine_code", "program_sized"],
+          "function_sha256": "d0dbbd96709be8e9ec5f22349763d198e265b0d120a3f6d8dde5a6e22e53c3d5",
+          "inference_steps": 2398953,
+          "policy_sha256": "601b2d4f97691b5c6a98e2939222ee9456d4d33362ba860ff2e0dce4f4c592bc",
+          "proofs": 39,
+          "shared_model_proofs": 22,
+          "stack_bytes": 208,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        },
+        "pairlib_word_at": {
+          "checked_theorems": [
+            "duo_bytes",
+            "duo_chosen",
+            "duo_compiled",
+            "duo_installed",
+            "duo_machine_code",
+            "duo_made",
+            "duo_sized",
+            "pel_main_unique",
+            "pel_main_unique_pel__outcome_payload",
+            "program_machine_code",
+            "program_sized"
+          ],
+          "function_sha256": "84fa95f46659b9b90a206d08c7733f6acf89d63d1767bd7f6f10d116c98543c6",
+          "inference_steps": 2312027,
+          "policy_sha256": "c1ebd71fd4e31495ec9e8c3bb078f7773e52aa0f7ac764daae29bfc90ab483bf",
+          "proofs": 29,
+          "shared_model_proofs": 22,
+          "stack_bytes": 32,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        }
+      },
+      "functions": {
+        "pairlib_checked_add": {
+          "bodies": {"main_body": 703710},
+          "bytes": 152,
+          "proofs": {
+            "main_body": "9e01647137e49060168a1c4dcc8848becffe4183877f458f2895586c9219e093",
+            "main_code": "2052832985de6b376f5cc372eac61ea67087fa7e1191f4535bb4ae2912b8d638",
+            "main_face": "3441066e9f28660293c035a01e01064da9b3ce00cf3d4831e237f3a24f65c6d5",
+            "main_facts": "d4c3ec08b34ed1cf44e5318edf77741303645c03c8b4f7282d66d0f5d3e07f38",
+            "main_shape": "38d81a620763cabb13a0b9b2716959cd578047dc82c015e9d07205a3459b9508",
+            "program": "cb5e1606625ecd2bacfeae300f8c6c8728adff8336940afaacf2d5ba0bea13b4",
+            "vocab_digits": "1b61c9a5243dccebbef762f0eed7999a90a1383da262ce440203adf2e90d416c"
+          }
+        },
+        "pairlib_extent": {
+          "bodies": {
+            "main_body": 1170522,
+            "try_add__pel_u32_body": 709359,
+            "try_extent__pel_u32_body": 3047188,
+            "try_number__pel_u32_body": 635553
+          },
+          "bytes": 692,
+          "proofs": {
+            "main_body": "3be6ddcc0a03523b1c6661089227c0afe730854fba4c6f03e64370e32ec9aea3",
+            "main_code": "504dabc3c35f9d88651b7fe6a5d25158b5ce024d56adc2648045756ff09d4fa1",
+            "main_face": "64759266f8ab3deba2bd2f6f53724155b807c95efa0b1fb73d52c4072229c180",
+            "main_facts": "399b87201e2231f6579fcb49e908f59801e8839fbbac736f36cb03197c6abc61",
+            "main_shape": "84c019ce2aad0ff78816f85ff18bc1aaafb82d3f71943e057fe7ac7e4d1199a3",
+            "program": "601cb5fd1bd65509370b2a14d485106255cb278657c9e70962efd0a6c0995fbd",
+            "try_add__pel_u32_body": "34e1e80200717f8f999daf6ab6458aff0b2b6be2df826a61891ce300988b7986",
+            "try_add__pel_u32_code": "69d9e4520c32c8af9a87024017ab070792898235e4fc4933567700bd32cced6c",
+            "try_add__pel_u32_face": "c0a50ddb0806b149fb3b2bd674797093306244cde76c289ba3cacf286e3aac96",
+            "try_add__pel_u32_facts": "834c7be879f09ed87115d7b5fb990d0e14a10368d704fb542a83c1957bcb3158",
+            "try_add__pel_u32_shape": "c17e73c4c4bbcce8abbd36b754698a321ac0c74180f4776cbe3eeeef5f02c51f",
+            "try_extent__pel_u32_body": "b3d6f044d7623cc37791a0832cff28ae8f45f8ad87aaaf5ceae12ad68574996b",
+            "try_extent__pel_u32_code": "ce71248426067971d1161fa1a4deac24f3b903442a3290c14e4b2809d97a0a9c",
+            "try_extent__pel_u32_face": "9145c239483137d6390ebc74e315d72e988afe0e13dbed8273a096801d78f751",
+            "try_extent__pel_u32_facts": "097c33f50d9a432807f4d8fb0a8019fde8db52dfba68dddf6b10a3ede98c806b",
+            "try_extent__pel_u32_shape": "b12529dc93fe38d5ed83372df0a7ec6a3a32a8684100b55f3bbb075d50923577",
+            "try_number__pel_u32_body": "ea73d97204cdc9f1a493c059cf58b8ac81bf4aa573595444bc16afc62046d45a",
+            "try_number__pel_u32_code": "5933b6219f17513d5de33b8e06e6b3c58579d7b7065abde635cf929a11fbdc31",
+            "try_number__pel_u32_face": "61c9d03b244a2374c13468f43c4f968421075e60e99fcbd59f74ba05b306bd3b",
+            "try_number__pel_u32_facts": "fdafb3e0a127752f3ec4b9ff17f14472e3c550de46b20634cc1a21dd161d41dc",
+            "try_number__pel_u32_shape": "49154bf8de4ba7822971c9d53d6b7faa4715b963cc18d998615a13f337a6deb9",
+            "vocab_digits": "1b61c9a5243dccebbef762f0eed7999a90a1383da262ce440203adf2e90d416c"
+          }
+        },
+        "pairlib_lookup": {
+          "bodies": {"main_body": 725281},
+          "bytes": 144,
+          "proofs": {
+            "main_body": "ea4c3a1e25295b5d370f8ec21da66f09c896b684f5017530c160e28fe1fd5203",
+            "main_code": "e2c292ea2487ca8ccbfff6c36147aecb6a8dc2f0a9479cc5ae2de4c685585e9d",
+            "main_face": "bae933af804faef6e7d518d4318f55f43e1564a3b020769b3ced71cf30032750",
+            "main_facts": "8c58576c264b07941e50dba19eafafa49b583b9df519712c508e364ea99e9fef",
+            "main_shape": "0e189d505d6e10ba8880b11e5289d3f1b528e4576f36b3e2da1c7a733fb1d9b0",
+            "program": "2e2ea8c2637dd14cd92ee6bcfd163543c678f19e24949b3dcb929c43cf17cc1a",
+            "vocab_digits": "1b61c9a5243dccebbef762f0eed7999a90a1383da262ce440203adf2e90d416c"
+          }
+        },
+        "pairlib_read_be32": {
+          "bodies": {"main_body": 1423747, "take_be32_body": 975212},
+          "bytes": 316,
+          "proofs": {
+            "main_body": "ac10d58173741d9965bcb93a4cf7ea0f03753d024dc260294af6797470d290e9",
+            "main_code": "35c2e1a953e52e2e1468f515c3d3d482715d9605c6e87e9080ed93891b25c8a8",
+            "main_face": "92274a95c279b9d98254f28d80be9c3825febcabd0d8ddfe15040c3f70990ee1",
+            "main_facts": "fdd7c67d15b0c98cb0cfd5d482c46b796e94ed856e2612b15d1e3691fd57842d",
+            "main_shape": "aacbb3efba2dd70351e1d497240bc164e550e1761591592937b18329cabd5350",
+            "program": "819b30319bea95b9ce1d266fa60f7f43ff4c8150832b3e082f4b6120c9ba9a3e",
+            "take_be32_body": "438e9e4d74cccd4149aa96c3b218c03451bcd1a2dd42a0a913fba1a78456c721",
+            "take_be32_code": "0bc9658d3e9ac297fbc3a9752e72ef6ac9467fec0d78f69b19195497d4b83459",
+            "take_be32_face": "11c2e39d443725a3ce6029156eb1b80cb2806cb4022ce3147a2349b92d238d04",
+            "take_be32_facts": "a437774485b1ca39908ac96108abfe9841e5d61d0b70d8c8839183e4f3ba797e",
+            "take_be32_shape": "8ca56b5e14bb2959a8a8748d0e2efd17bdbfe766d1dbe25bc61bc9abf7f30150",
+            "vocab_digits": "1b61c9a5243dccebbef762f0eed7999a90a1383da262ce440203adf2e90d416c"
+          }
+        },
+        "pairlib_read_or": {
+          "bodies": {"main_body": 1450743, "read_be32_body": 1424182, "take_be32_body": 975212},
+          "bytes": 404,
+          "proofs": {
+            "main_body": "76e875156f8dfb59623123d9e65080fa4dfaf60607740309080ad2ccb12d7b32",
+            "main_code": "c226c17d17d000da129eda0779ea90bcddb065df4262d11af4ac47b486abc4ef",
+            "main_face": "45f5fb77e9e9f36faed6cd0a525a94ff68dc8956491601497e99a1bed595f59b",
+            "main_facts": "a4183bdb13d9ee10e1a3ea42928c407eba0175d395446b6bd5fe5a9bb38c3359",
+            "main_shape": "0aea12ecc51cdd29e23e9cc5a55a2a097368c228c8e77c6b64c0c0e10012b3c7",
+            "program": "b1618167c605d87de62816877fe7e8158927eba361b899b4dc1b470b4d6b9996",
+            "read_be32_body": "e2c896e583037767dc6f348f4f8a014c756dd9466be6ba3ac114bc7c68edcbb2",
+            "read_be32_code": "8bd56a0638723275ba49736839d2a7cdcba36d8d7cf06527c26c745ac147a8ee",
+            "read_be32_face": "84579c013b73a90971809e10af9fadf45e4adc7ed3a117fb3043d7340e223f00",
+            "read_be32_facts": "9ff369e1d65e1c04158c5361332958767cac0d2a8095dd29c07e7917af89cd5e",
+            "read_be32_shape": "5cebbcfd145319c5311e50f486c265da28d7500683c6ab1244a45b1e82ae91ac",
+            "take_be32_body": "438e9e4d74cccd4149aa96c3b218c03451bcd1a2dd42a0a913fba1a78456c721",
+            "take_be32_code": "0bc9658d3e9ac297fbc3a9752e72ef6ac9467fec0d78f69b19195497d4b83459",
+            "take_be32_face": "11c2e39d443725a3ce6029156eb1b80cb2806cb4022ce3147a2349b92d238d04",
+            "take_be32_facts": "a437774485b1ca39908ac96108abfe9841e5d61d0b70d8c8839183e4f3ba797e",
+            "take_be32_shape": "8ca56b5e14bb2959a8a8748d0e2efd17bdbfe766d1dbe25bc61bc9abf7f30150",
+            "vocab_digits": "1b61c9a5243dccebbef762f0eed7999a90a1383da262ce440203adf2e90d416c"
+          }
+        },
+        "pairlib_word_at": {
+          "bodies": {"main_body": 543433},
+          "bytes": 108,
+          "proofs": {
+            "main_body": "69eaa99fbacd66d7ce5974b8b0de6b0c549399adf29156c75971276a22745bf8",
+            "main_code": "2e3ddd066428096e004ec2d88edc1ce256843b1437ca292650687e2292392a5c",
+            "main_face": "9daba8e8bfa3f020a03f712a7dc2fe58161277eb584df315f83c4fc0801f7c90",
+            "main_facts": "89fec6d37d4730ff240144354ff046747dc1870fad81d014f31863151a021199",
+            "main_shape": "2e457cb0ab8478fdf08ecb092dd02bf4c89acc0c5993c5d263a8973b293f59ad",
+            "program": "44c9512aff63b65a2c0cfdd3afbdfc451d6e88d209701c39904a4e08e54d9eb8",
+            "vocab_digits": "1b61c9a5243dccebbef762f0eed7999a90a1383da262ce440203adf2e90d416c"
+          }
+        }
+      },
+      "independent": "checked: 96 traces, 3145922 inferences, 102867165 bytes by check.go; 96 traces, 3145922 inferences, 102867165 bytes by check.py; unchecked: 0",
+      "linked": [
+        {"platform": "macos-arm64", "sha256": "aba23511454a982c4312fc6ed8171129e4e15dfc681f2ab1aa5d8cc28a9c84e9"},
+        {"platform": "macos-arm64", "sha256": "c635a79d5eacf94ae2dfc8f05da48f519dc2298b82d518dc9bbd49a62a2e3d25"},
+        {"platform": "linux-arm64", "sha256": "216947c7030d2d33452c08db69eca722b8dd14afa60aaff29c5d437c17de72f3"},
+        {"platform": "linux-arm64", "sha256": "7be708cb159782ef8144f22001e36df2d6b0e504870f0d824e798aab0930d931"}
+      ],
+      "policy_sha256": "46d1559d90dfdc1e75b96893f5ea815de660c9a6efa4ea5419786119bc791acc",
+      "proof_sets": {
+        "go": "1db5528113db3f289a24fe1e19ac2b4c8e98404d1dafd9a79ae25a79e4e0633d",
+        "py": "1db5528113db3f289a24fe1e19ac2b4c8e98404d1dafd9a79ae25a79e4e0633d"
+      },
+      "translations": 1572
+    }
+  },
+  "receiver_log": "PEL LINUX CHECKED /libraries-0 4\nPEL LINUX LIBRARIES 1\nPEL LINUX PASS 2",
+  "seconds": 1.0
+}

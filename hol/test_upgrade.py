@@ -345,46 +345,6 @@ class RecoveryChecks(unittest.TestCase):
         tools["candidate"] = tools["previous"]
         self.assertEqual(trial("old"), [])
 
-    def test_retained_rehearsal(self):
-        path = Path(__file__).resolve().parents[1] / "experiments/release/upgrade-m76-m83.json"
-        data = json.loads(path.read_bytes())
-        self.assertEqual(data["schema"], "pel-upgrade-1")
-        self.assertTrue(data["passed"] and data["complete"] and not data["host_only"])
-        names = {"count", "distinct", "fill", "generic", "reads"}
-        roles = set(upgrade["ROLES"])
-        self.assertEqual(data["inputs"].keys(), names)
-        self.assertEqual(data["projects"].keys(), roles | {"rollback"})
-        self.assertEqual(data["receivers"].keys(), roles)
-        self.assertNotEqual(data["deliveries"]["previous"]["pack_sha256"], data["deliveries"]["candidate"]["pack_sha256"])
-        ids = {k: v["tools"]["pel-verify"] for k, v in data["releases"].items()}
-        self.assertEqual(len(set(ids.values())), 2)
-        for role in roles:
-            self.assertEqual(data["receivers"][role], data["deliveries"])
-            self.assertEqual(data["refused"][role], "machine model differs from policy")
-            self.assertEqual(data["linux"][role]["cases"], 8)
-            other, = roles - {role}
-            self.assertEqual(data["linux"][role]["delivery"], other)
-            self.assertEqual(data["linux"][role]["sha256"], data["deliveries"][other]["elf_sha256"])
-            self.assertEqual(data["replay"][role]["traces"], 91)
-            self.assertGreater(data["replay"][role]["inferences"], 5_000_000)
-            self.assertEqual(data["projects"][role].keys(), names)
-            for name, row in data["projects"][role].items():
-                self.assertEqual(row["report"]["lock_sha256"], data["inputs"][name]["approved.lock"])
-                self.assertEqual(row["after"]["changes"], 0)
-                self.assertEqual(row["after"]["missing"], [])
-                self.assertGreater(row["repeat"]["requests"], 0)
-                self.assertEqual(row["repeat"]["hits"], row["repeat"]["requests"])
-        for name in names:
-            self.assertEqual(data["projects"]["previous"][name]["repeat"], data["projects"]["rollback"][name]["return"])
-        self.assertEqual(data["changed_programs"], [])
-        for role, key in (("verifier", ids["previous"]), ("model", data["deliveries"]["previous"]["model_sha256"]),
-                          ("policy", data["deliveries"]["previous"]["policy_sha256"])):
-            self.assertEqual(data["withdrawal"][role], upgrade["withdrawal"](data["deliveries"], data["receivers"], ids, {key}))
-        for name, row in data["measurements"].items():
-            self.assertEqual(row["status"] != 0, name.startswith("reject-"))
-            self.assertTrue(all(row[k] > 0 for k in ("wall_s", "cpu_s", "peak_mib")))
-        self.assertLess(data["scratch"]["retained_bytes"], data["scratch"]["distinct_bytes"])
-
 
 class RetainedEvidence(unittest.TestCase):
     def setUp(self):
@@ -392,37 +352,6 @@ class RetainedEvidence(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.audit = runpy.run_path(str(Path(__file__).with_name("upgrade_audit.py")))
-
-    def test_rehearsal_links(self):
-        folder = Path(__file__).resolve().parents[1] / "experiments/release"
-        pairs = {p.stem[8:] for p in folder.glob("upgrade-*.json")}
-        self.assertIn("m76-m83", pairs)
-        self.assertEqual({p.stem[6:] for p in folder.glob("audit-*.json")}, pairs)
-        for name in pairs:
-            path = folder / f"upgrade-{name}.json"
-            data = json.loads(path.read_bytes())
-            result = json.loads((folder / f"audit-{name}.json").read_bytes())
-            self.assertEqual(result["schema"], "pel-upgrade-audit-1")
-            self.assertIs(result["consistent"], True)
-            self.assertTrue(data["passed"] and data["complete"] and not data["host_only"])
-            self.assertRegex(result["manifest_sha256"], r"^[0-9a-f]{64}$")
-            self.assertEqual(result["result_sha256"], sha(path))
-            self.assertEqual(result["measurements"], len(data["measurements"]))
-            self.assertEqual(result["projects"], sorted(data["inputs"]))
-            self.assertEqual(result["releases"], {k: v["manifest_sha256"] for k, v in data["releases"].items()})
-            self.assertEqual(result["proposed_steps"], data.get("proposed_steps", {}))
-            self.assertEqual(result.get("previous_steps", {}), data.get("previous_steps", {}))
-            comparisons = upgrade["step_comparison"](data.get("previous_steps", {}), result["proposed_steps"])
-            for name, item in comparisons.items():
-                for role in ("previous", "candidate"):
-                    proof = data["step_evidence"][role]["projects"][name]
-                    self.assertEqual({k + ".proved.steps": v["bound"] for k, v in proof.items()},
-                                     {k: v[role] for k, v in item["changes"].items()})
-            self.assertEqual(result.get("changed_reasons", {}), data.get("changed_reasons", {}))
-            self.assertIs(result["review_required"], bool(result["proposed_steps"] or data.get("changed_reasons")))
-            self.assertIs(result["review_required"], data.get("review_required", False))
-            self.assertEqual(result["replay"], data["replay"])
-            self.assertEqual(result["changed_programs"], data["changed_programs"])
 
     def test_complete(self):
         result = self.root / "result.json"

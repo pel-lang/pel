@@ -7,27 +7,16 @@ import subprocess
 
 
 HERE = Path(__file__).resolve()
-ROOT = HERE.parents[2]
-RECORD = ROOT / "experiments/devloop/recursion-m88"
 REPLAY = runpy.run_path(str(HERE.with_name("replay_motion.py")))
 MOTION = REPLAY["motion"]
 require = MOTION["require"]
 
 
-def baseline(output, tools):
+def baseline(output, tools, source):
     output.mkdir(parents=True)
-    source = output / "source"
-    source.mkdir()
-    for name in ("Cargo.toml", "Cargo.lock"):
-        shutil.copyfile(ROOT / name, source / name)
-    ignore = shutil.ignore_patterns("build", "target", ".DS_Store", "__pycache__")
-    for name in ("digest", "hol", "lib", "optimizer", "pel", "prover"):
-        shutil.copytree(ROOT / name, source / name, ignore=ignore)
-    subprocess.run(["patch", "-s", "-f", "-p0", "-i", RECORD / "before.patch"], cwd=source, check=True)
-    for key, digest in json.loads((RECORD / "before.json").read_bytes()).items():
-        require(MOTION["src"]["sha"](source / key) == digest, f"unexpected restored source {key}")
     target = output / "target"
-    subprocess.run(["cargo", "build", "--locked", "--offline", "--release", "--target-dir", target,
+    subprocess.run(["cargo", "build", "--locked", "--offline", "--release", "--manifest-path", source / "Cargo.toml",
+                    "--target-dir", target,
                     "--bin", "pel", "--bin", "pel-prover"], cwd=source, check=True)
     dest = output / "bin"
     dest.mkdir()
@@ -60,13 +49,14 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     build = sub.add_parser("baseline")
     build.add_argument("output", type=Path)
+    build.add_argument("--source", type=Path, required=True, help="Pel checkout to compile as the baseline")
     build.add_argument("--bin", type=Path, required=True)
     check = sub.add_parser("compare")
     check.add_argument("before", type=Path)
     check.add_argument("after", type=Path)
     args = parser.parse_args()
     if args.command == "baseline":
-        baseline(args.output.resolve(), args.bin.resolve())
+        baseline(args.output.resolve(), args.bin.resolve(), args.source.resolve())
         return
     data = compare(json.loads(args.before.read_bytes()), json.loads(args.after.read_bytes()))
     print(json.dumps(data, indent=2, allow_nan=False))

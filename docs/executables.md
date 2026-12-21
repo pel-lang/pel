@@ -133,7 +133,7 @@ proof makes no durability guarantee.
 
 A change to the machine or system call model requires a new policy review,
 even when the source contract stays the same. The [command model
-reviews](../experiments/ga-trial/command-model.lock) pin the full policies
+reviews](../benchmarks/trial/command-model.lock) pin the full policies
 for the original trial and its revised contracts. The trial checks that
 substituting the previous model and definition hashes yields each recorded
 historical policy digest. The verifier always checks the actual policy.

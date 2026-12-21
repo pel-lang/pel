@@ -46,7 +46,10 @@ def package(dest):
         tools = Path(work) / "pel-tools"
         subprocess.run(["sh", "hol/install.sh", tools], cwd=ROOT, check=True)
         notices(tools)
+        sysroot = output("rustc", "--print", "sysroot").encode() + b"/lib/rustlib/"
         for binary in sorted((tools / "bin").iterdir()):
+            if sysroot in binary.read_bytes():
+                raise SystemExit(f"{binary.name} contains the local Rust toolchain path")
             subprocess.run(["codesign", "--verify", "--strict", binary], check=True)
         RELEASE["archive_tools"](tools, archive)
     template = (ROOT / "distribution/install.sh.in").read_text()

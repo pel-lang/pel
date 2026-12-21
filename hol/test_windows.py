@@ -9,13 +9,13 @@ ROOT = Path(__file__).resolve().parents[1]
 checks = runpy.run_path(str(ROOT / "hol/readcheck.py"))
 compare = runpy.run_path(str(ROOT / "benchmarks/windows/compare.py"))
 library = checks["library"]
-evidence = ROOT / "experiments/devloop"
+evidence = ROOT / "hol/fixtures"
 
 
 class Windows(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.record = json.loads((evidence / "window-checks-m107.json").read_bytes())
+        cls.record = json.loads((evidence / "window-checks.json").read_bytes())
 
     def verify(self, data):
         return checks["release_windows"](ROOT, data, data["receiver_log"])
@@ -89,38 +89,22 @@ class Windows(unittest.TestCase):
                     library["manifest"](Path(folder), True)
 
     def test_measurements(self):
-        data = json.loads((evidence / "read-windows-m107.json").read_bytes())
-        self.assertEqual(data["schema"], "pel-window-comparison-1")
-        self.assertEqual(data["benchmark"], compare["sha"](ROOT / "benchmarks/windows/compare.py"))
-        runs = data["runs"]
-        self.assertEqual([r["reverse"] for r in runs], [False, True])
-        self.assertEqual(runs[0]["programs"], runs[1]["programs"])
-        self.assertEqual(runs[0]["tools"], runs[1]["tools"])
-        expected = {name: rules for name, _, rules in checks["programs"]()}
-        for r in runs:
-            self.assertEqual(r["schema"], "pel-read-windows-1")
-            rows, projects = r["rows"], r["programs"]
-            self.assertEqual(len(projects), 26)
-            self.assertEqual({k: p["windows"] for k, p in projects.items()}, expected)
-            self.assertEqual(compare["summarize"](rows, projects), r["summary"])
+        programs = {name: rules for name, _, rules in checks["programs"]()}
+        self.assertEqual(len(programs), 26)
+        self.assertTrue(set(checks["ENTRY"]) <= programs.keys())
+        rows = {}
+        for i, name in enumerate(programs, 1):
             for mode in compare["MODES"]:
-                checks["budget"]["check_replay"](mode, rows["replay-" + mode]["replay"], "all")
-            for name, p in projects.items():
-                if name in checks["ENTRY"]:
-                    self.assertEqual(p["sha256"], self.record["windows"]["programs"][name]["image"])
-                for mode in compare["MODES"]:
-                    key = name + "-" + mode
-                    row, repeat = rows[key], rows[key + "-warm"]
-                    self.assertEqual(row["proof"], repeat["proof"])
-                    self.assertEqual(row["image"], p["sha256"])
-                    self.assertEqual(repeat["image"], row["image"])
-                    self.assertEqual(row["stack"], p["stack"])
-                    self.assertGreater(row["proof_bytes"], 0)
-                    self.assertGreater(repeat["bodies"]["count"], 0)
-                    self.assertEqual(repeat["bodies"]["hits"], repeat["bodies"]["count"])
-                    self.assertEqual(repeat["proofs"]["hits"], repeat["proofs"]["count"])
-                    for part in (row, repeat):
-                        self.assertTrue(all(part[k] > 0 for k in ("wall_s", "cpu_s", "group_rss_mib")))
+                for warm in ("", "-warm"):
+                    rows[f"{name}-{mode}{warm}"] = dict(
+                        wall_s=i, cpu_s=2 * i, group_rss_mib=100 + i, code=8, proof_bytes=16,
+                        proofs=dict(hits=i if warm else i - 1, count=i))
+        stats = compare["summarize"](rows, programs)
+        for mode in compare["MODES"]:
+            self.assertEqual(stats[mode], dict(wall_s=351, median_s=13.5, cpu_s=702, peak_mib=126,
+                                              hits=325, requests=351, rate=325 / 351, bytes=208,
+                                              project_proof_bytes=416))
+            self.assertEqual(stats[mode + "-warm"], dict(stats[mode], hits=351, rate=1))
 
 
 if __name__ == "__main__":

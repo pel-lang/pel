@@ -4,9 +4,10 @@ import runpy
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+fixture = runpy.run_path(str(ROOT / "hol/comparison_fixture.py"))
 CHECKS = runpy.run_path(str(ROOT / "hol/windowcheck.py"))
 replace = runpy.run_path(str(ROOT / "hol/test_guidance.py"))["replacements"]
-EVIDENCE = ROOT / "experiments/devloop/spans-m109.json"
+EVIDENCE = ROOT / "hol/fixtures/spans.json"
 
 
 class Spans(unittest.TestCase):
@@ -86,9 +87,10 @@ class Measurement(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.bench = runpy.run_path(str(ROOT / "benchmarks/spans/compare.py"))
-        cls.base = ROOT / "experiments/runtime/spans-m109"
+        cls.base = fixture["directory"](cls)
         cls.system = json.loads(EVIDENCE.read_bytes())["spans"]
-        cls.records = {k: json.loads((cls.base / k / "result.json").read_bytes()) for k in cls.bench["LIBRARIES"]}
+        cls.records = {k: fixture["comparison"](cls.base / k, cls.bench, cls.system[k], cls.bench["COUNTS"][k], k)
+                       for k in cls.bench["LIBRARIES"]}
 
     def validate(self, name):
         data = self.records[name]

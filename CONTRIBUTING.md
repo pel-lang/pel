@@ -67,6 +67,11 @@ builds, include a comparison and the inputs you used.
 
 ## Release candidates
 
+Keep benchmark output in a fresh directory under `build/`. The files in
+`hol/baselines/` hold comparison values for the release checks. The tests use
+`hol/fixtures/` for inputs such as function bytes, proof hashes and expected
+rejections. They generate sample measurements in temporary directories.
+
 Maintainers run `hol/release.py --scale` on a fixed source snapshot with
 the Linux builder and receiver, full replay coverage and isolated benchmarks.
 Quick runs and CI timings are useful for diagnosis. Only complete measurements

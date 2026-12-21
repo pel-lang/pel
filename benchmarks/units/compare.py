@@ -76,6 +76,19 @@ def proof_state(cache):
             for p in (cache / "proofs-v1").rglob("*") if p.is_file() for s in [p.stat()]}
 
 
+def check_reuse(rows, tag):
+    isolated, shared = (rows[tag + "-" + k] for k in ("isolated", "shared"))
+    require(isolated["model_unchanged"] == 0 and isolated["model_files"] > 0
+            and shared["model_unchanged"] == shared["model_files"] == isolated["model_files"],
+            f"{tag}: unexpected model proof reuse")
+    for row in (isolated, shared):
+        components = row["components"]
+        require(components.keys() == {entry for entry, _ in IMPLEMENTATIONS.values()}
+                and components["get__pel_u8"]["hits"] == 0
+                and all(components[name]["hits"] > 0 for name in ("main", "top8", "peek__pel_u8")),
+                f"{tag}: unexpected component proof reuse")
+
+
 def compare(work, tools, reverse):
     rows = {}
     trial = Trial(work, tools, 2, rows)
@@ -87,6 +100,7 @@ def compare(work, tools, reverse):
         for k in ("units", "bytes", "image", "independent", "policy", "layout"):
             require(results[0][k] == results[1][k], f"cache-dependent {k}")
         require(before == proof_state(work / "cache"), "link modified a cached project proof")
+        check_reuse(rows, tag)
     return rows
 
 

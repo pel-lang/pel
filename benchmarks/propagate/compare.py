@@ -10,7 +10,7 @@ import sys
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 COMMON = HERE.parent / "contractbench.py"
-RECORD = ROOT / "experiments/devloop/propagate-m110.json"
+RECORD = ROOT / "hol/fixtures/propagate.json"
 POLICY = ROOT / "hol/clients/propagate.policy"
 shared = runpy.run_path(str(COMMON))
 facts = shared["facts"]

@@ -1,7 +1,6 @@
 from copy import deepcopy
 import hashlib
 import itertools
-import json
 from pathlib import Path
 import runpy
 import tempfile
@@ -70,22 +69,35 @@ class Selection(unittest.TestCase):
                 subject["stage"](source, dest, digest("later"))
 
 
-class Rehearsals(unittest.TestCase):
-    def retained(self, pair):
-        root = HERE.parent / "experiments/release"
-        data = json.loads((root / f"withdrawal-{pair}.json").read_bytes())
-        upgrade = json.loads((root / f"upgrade-{pair}.json").read_bytes())
-        self.assertEqual(data["deliveries"], upgrade["deliveries"])
-        self.assertEqual(data["kernel_sha256"], upgrade["kernel_sha256"])
-        for role in roles:
-            other = upgrade["releases"][role]
-            self.assertEqual(data["checkers"][role], dict(macos=other["tools"]["pel-verify"], linux=other["linux_verifier"]))
-            self.assertEqual(data["releases"][role], {k: v for k, v in other.items() if k not in ("tools", "linux_verifier")})
-        self.assertEqual(validate(data), data["summary"])
-        return data
+def rehearsal(*shared):
+    checkers, deliveries = fixtures({"model_sha256", "policy_sha256", *shared})
+    releases = {role: dict(manifest_sha256=digest(role), sources=digest(role + " tree"),
+                           archive_sha256=digest(role + " bundle")) for role in roles}
+    for row in deliveries.values():
+        row.update(verified=True, inference_steps=17)
+    cases = {}
+    for name, denied in subject["scenarios"](checkers, deliveries).items():
+        decisions = select(checkers, deliveries, denied)
+        cases[name] = dict(withdrawn=sorted(denied), deliveries=decisions)
+        for role, decision in decisions.items():
+            if decision["blocked"]:
+                continue
+            receipt = deliveries[role]
+            log = f'PEL LINUX VERIFIED 17 {receipt["elf_sha256"]}\nPEL LINUX PASS 8\n'
+            costs = {key: dict(status=0, wall_s=1, cpu_s=1, peak_mib=1, log_sha256=digest(key))
+                     for key in subject["CHECKERS"]}
+            decision["rechecked"] = dict(macos=deepcopy(receipt), linux=subject["guest"](log, receipt),
+                                         measurements=costs)
+    result = dict(schema="pel-revalidation-1", passed=True, drill=True, requested=[],
+                  releases=releases, deliveries=deliveries, checkers=checkers, kernel_sha256=digest("kernel"),
+                  cases=cases)
+    result["summary"] = validate(result)
+    return result
 
+
+class Rehearsals(unittest.TestCase):
     def test_distinct_receivers(self):
-        data = self.retained("m76-m83")
+        data = rehearsal("elf_sha256")
         self.assertEqual(data["summary"], dict(scenarios=10, rechecked=11, blocked=9, linux_cases=88))
         for case in ("previous_host", "previous_guest"):
             for decision in data["cases"][case]["deliveries"].values():
@@ -94,7 +106,7 @@ class Rehearsals(unittest.TestCase):
             self.assertEqual(decision["blocked"], ["elf_sha256"])
 
     def test_identical_receivers(self):
-        data = self.retained("m83-m84")
+        data = rehearsal("macos", "linux")
         self.assertEqual(data["summary"], dict(scenarios=10, rechecked=4, blocked=16, linux_cases=32))
         for case in ("previous_host", "previous_guest", "candidate_host", "candidate_guest"):
             for decision in data["cases"][case]["deliveries"].values():
@@ -102,8 +114,7 @@ class Rehearsals(unittest.TestCase):
         self.assertEqual(data["cases"]["executable"]["deliveries"]["candidate"]["blocked"], [])
 
     def test_shared_artifacts(self):
-        pair = "m84-m85"
-        data = self.retained(pair)
+        data = rehearsal("macos", "linux", "elf_sha256", "pack_sha256")
         self.assertEqual(data["summary"], dict(scenarios=10, rechecked=2, blocked=18, linux_cases=16))
         self.assertEqual(data["deliveries"]["previous"], data["deliveries"]["candidate"])
         self.assertEqual(data["checkers"]["previous"], data["checkers"]["candidate"])
@@ -113,7 +124,7 @@ class Rehearsals(unittest.TestCase):
                 self.assertEqual(bool(entry["blocked"]), case != "control")
 
     def test_deliberate_changes(self):
-        original = self.retained("m76-m83")
+        original = rehearsal("elf_sha256")
         for path, value in (
             ("passed", False),
             ("cases model withdrawn", []),

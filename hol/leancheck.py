@@ -42,9 +42,7 @@ def frames_app(s, name):
 
 
 def check_app(root, name, data):
-    stored = json.loads((root / "experiments/devloop" / (name + "-m109.json")).read_bytes())[name]
-    if name == "nested":
-        stored = stored["values"]
+    stored = json.loads((root / "hol/baselines/frames.json").read_bytes())[name]
     require(data["before"] == stored["code"] and data["bodies"].keys() == stored["code"].keys(),
             "wrong reference code")
     source = json.loads((root / "hol/clients" / (name + ".policy")).read_bytes())

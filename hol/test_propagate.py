@@ -14,7 +14,7 @@ class Propagate(unittest.TestCase):
         return CHECK["release_propagate"](ROOT, self.data, self.data["receiver_log"])
 
     def test_owned_results(self):
-        self.data = json.loads((ROOT / "experiments/devloop/propagate-m110.json").read_bytes())
+        self.data = json.loads((ROOT / "hol/fixtures/propagate.json").read_bytes())
         report = self.verify()
         self.assertEqual((report["exports"], report["rejections"]), (3, 17))
         bad = "0" * 64

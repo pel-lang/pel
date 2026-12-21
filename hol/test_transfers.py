@@ -9,7 +9,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK = runpy.run_path(str(ROOT / "hol/transfercheck.py"))
-RECORD = ROOT / "experiments/devloop/transfers-m109.json"
+RECORD = ROOT / "hol/fixtures/transfers.json"
 replacements = runpy.run_path(str(ROOT / "hol/test_guidance.py"))["replacements"]
 BAD = "e" * 64
 
@@ -80,18 +80,38 @@ class Transfers(unittest.TestCase):
 class ProofCost(unittest.TestCase):
     def setUp(self):
         self.bench = runpy.run_path(str(ROOT / "benchmarks/editloop/transfer_proof.py"))
-        self.data = json.loads((self.bench["HERE"] / "result.json").read_bytes())
+        self.baseline = "a" * 64
+        evidence = json.loads(RECORD.read_bytes())["transfers"]["entries"]["verified"]
+        tools = dict.fromkeys(("pel", "pel-prover", "pel-check"), "b" * 64)
+        modes = {}
+        for mode, cost in zip(self.bench["MODES"], (3, 2, 1), strict=True):
+            bodies = {}
+            for name in self.bench["functions"](False):
+                symbol = "entries_" + name
+                record = evidence["functions"][symbol]
+                proofs = record["proofs"]
+                bodies[name] = dict(code="c" * 64, machine=evidence["code"][symbol], link=proofs["program"],
+                                    face="d" * 64, linked_bytes=record["bytes"], body=("1" if cost == 1 else "2") * 64,
+                                    proof=proofs["combined_entry_body"] if cost == 1 else str(cost) * 64,
+                                    proof_bytes=record["bodies"]["combined_entry_body"] * cost,
+                                    cost=dict(cpu_s=cost, wall_s=cost, maxrss_mib=cost, status=0))
+            replay = "6 traces, 32 inferences, 256 bytes"
+            rules = self.baseline if mode == "initial" else self.bench["sha"](self.bench["STEPS"])
+            modes[mode] = dict(rules=rules, bodies=bodies, totals=self.bench["summary"](bodies),
+                               independent=f"checked: {replay} by check.go; {replay} by check.py; unchecked: 0")
+        self.data = dict(schema=self.bench["SCHEMA"], quick=False, modes=modes,
+                         tools=tools, inputs=self.bench["inputs"]())
 
     def validate(self):
-        return self.bench["validate"](self.data, retained=True)
+        return self.bench["validate"](self.data, self.baseline, retained=True)
 
     def test_body_cost(self):
         cost = self.validate()
-        for field in ("wall_s", "cpu_s", "peak_mib", "bytes"):
-            self.assertLess(cost["points"][field], cost["initial"][field])
         self.assertEqual(cost["points"]["proofs"], 6)
-        self.assertLess(cost["bytes"]["cpu_s"], cost["initial"]["cpu_s"])
-        self.assertLess(cost["points"]["cpu_s"], cost["bytes"]["cpu_s"])
+        self.assertEqual(cost["points"]["peak_mib"], 1)
+        self.assertEqual([cost[name]["cpu_s"] for name in self.bench["MODES"]], [18, 12, 6])
+        with self.assertRaisesRegex(ValueError, "wrong proof controls"):
+            self.bench["validate"](self.data, "4" * 64)
 
     def test_controls(self):
         replacements(self, self.data, {

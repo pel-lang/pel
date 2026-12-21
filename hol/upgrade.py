@@ -15,7 +15,7 @@ ROOT = HERE.parent
 measure = runpy.run_path(str(HERE / "measure.py"))["measure"]
 workspace = runpy.run_path(str(HERE / "benchwork.py"))["workspace"]
 PY = (sys.executable, "-I", "-B")
-STAGES = {"proofs", "milestones", "systems", "budget", "devloop", "cachecheck", "demo", "scale",
+STAGES = {"proofs", "programs", "systems", "budget", "devloop", "cachecheck", "demo", "scale",
           "install", "manifest", "linux-install", "linux-manifest", "relocated", "restored-manifest"}
 RECEIVER = "pel-linux-arm64-split-1"
 ROLES = ("previous", "candidate")

@@ -1344,7 +1344,7 @@ impl Parser {
         let elem = self.scalar()?;
         self.need("]")?;
         if !["u8", "u64"].contains(&elem.as_str()) {
-            return Err(format!("line {line}: an owner holds u8 or u64 until M105, not {elem}"));
+            return Err(format!("line {line}: unsupported owner element {elem}, expected u8 or u64"));
         }
         self.owned.push((name.clone(), elem.clone(), line, taken));
         Ok((name, Type::Slice(true, elem, None)))

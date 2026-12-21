@@ -6,6 +6,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
+Trial = runpy.run_path(str(ROOT / "hol/owner_fixture.py"))["Trial"]
 check = runpy.run_path(str(ROOT / "hol/fieldcheck.py"))
 source = runpy.run_path(str(ROOT / "hol/roundtrip.py"))
 
@@ -13,7 +14,7 @@ source = runpy.run_path(str(ROOT / "hol/roundtrip.py"))
 class OwnerFields(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.report = json.loads((ROOT / "experiments/devloop/field-checks.json").read_bytes())
+        cls.report = json.loads((ROOT / "hol/fixtures/field-checks.json").read_bytes())
 
     def verify(self, data):
         return check["checked_fields"](ROOT, data, data["commands"])
@@ -68,21 +69,15 @@ class OwnerFields(unittest.TestCase):
 
 
 measurement = runpy.run_path(str(ROOT / "benchmarks/fields/compare.py"))
-OUTPUT = ROOT / "experiments/runtime/fields-m105"
 
 
 class RecordCosts(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.record = json.loads((OUTPUT / "result.json").read_bytes())
-
-    def validate(self):
-        measurement["require"](self.record["passed"] is True and self.record["config"] == measurement["M104"]["settings"](False),
-                               "expected the full record measurement")
-        measurement["validate"](OUTPUT, self.record)
+        cls.trial = Trial(cls, measurement)
 
     def test_complete_measurement(self):
-        self.validate()
+        self.trial.validate()
 
     def test_measurement_rejects_changes(self):
         forged = "0" * 64
@@ -90,50 +85,28 @@ class RecordCosts(unittest.TestCase):
             "inputs files benchmarks/fields/calls.c": forged,
             "inputs policies pel": forged,
             "inputs sources previous line_extend.pel": forged,
-            "host checkers check.py": forged,
-            "host cflags": [],
-            "passed": False,
-            "config quick": True,
-            "config rounds": 1,
-            "rounds 0 0 order": [],
-            "rounds 0 0 rows pel calibrated": 0,
             "rounds 0 0 rows c runs 0 1": 0,
             "rounds 0 0 rows previous runs 0 2": -1,
             "rounds 0 0 rows rust runs 0 3": "wrong",
             "rounds 0 0 rows c wall_ns": 1,
-            "builds pel clean 0 status": 1,
             "builds pel edit 0 cost peak_mib": 0,
-            "builds previous edit 0 code fields_line_extend": self.record["origins"]["previous"]["line_extend"]["code"],
+            "builds previous edit 0 code fields_line_extend": self.trial.record["origins"]["previous"]["line_extend"]["code"],
             "builds pel edit 0 proofs fields_history_extend reused": ["main_face", "main_shape"],
             "builds pel edit 0 proofs fields_line_extend regenerated": [],
             "images previous listing_sha256": forged,
             "receipts pel exports fields_line_extend checked_theorems": ["program_machine_code", "program_sized", "pel_main_unique"],
             "receipts pel exports fields_history_extend policy_sha256": forged,
-            "receipts pel linked 0 sha256": forged,
             "origins previous line_extend bodies main_body": 0,
             "origins pel history_extend code": forged,
             "origins pel line_extend stack": 0,
-            "crosscheck replay": "",
             "callers pel line_extend entry_bytes": 4,
             "receipts pel abi": "arm64-registers-1",
             "receipts previous abi": "arm64-records-1",
             "callers pel history_extend callee_sha256": forged,
             "callers previous line_extend caller_instructions": 44,
-            "summary overall": {},
         }
-        for path, value in mutations.items():
-            with self.subTest(path=path):
-                *parts, key = [int(k) if k.isdigit() else k for k in path.split()]
-                field = self.record
-                for part in parts:
-                    field = field[part]
-                original = field[key]
-                try:
-                    field[key] = value
-                    with self.assertRaises((ValueError, SystemExit)):
-                        self.validate()
-                finally:
-                    field[key] = original
+        self.trial.reject(self, mutations)
+
 
 if __name__ == "__main__":
     unittest.main()

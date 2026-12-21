@@ -3,6 +3,7 @@ from copy import deepcopy
 import json
 from pathlib import Path
 import runpy
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -11,9 +12,15 @@ HERE = ROOT / "benchmarks/access"
 gate = runpy.run_path(str(HERE / "budget.py"))
 report = gate["report"]
 LANES = report["LANES"]
+trial = runpy.run_path(str(Path(__file__).with_name("access_fixture.py")))["trial"]
 
 
 class AccessChecks(unittest.TestCase):
+    def directory(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return Path(tmp.name)
+
     def test_separate_measurements(self):
         check = gate["check_runs"]
         row = dict(calibrated=64, calibration_ns=16_000_001, passes=1024, calls=1024, wall_ns=420_000_000, cpu_ns=400_000_000,
@@ -147,23 +154,28 @@ class AccessChecks(unittest.TestCase):
             check(suite, config, record, job, seed, order[::-1])
 
     def test_replay_and_machine_code(self):
+        directory = self.directory()
         for family in report["suites"]():
-            directory = ROOT / "experiments/runtime" / ("access-" + family)
-            data = json.loads((directory / "result.json").read_bytes())
-            report["validate"](directory, data)
+            data, _ = trial(report, directory, family)
+            report["validate"](directory, data, current=True)
             self.assertTrue(data["passed"])
             self.assertEqual(data["suite"]["after"], family)
             sample = data["rounds"][0][0]
             name = next(iter(data["suite"]["widths"]))
             symbol = data["suite"]["library"] + "_" + name
+            replay = data["crosscheck"]["replay"]
             for field, value in (("images.pel.listing_sha256", "0" * 64),
                                  ("images.previous.kernels_bytes", 4), ("images.pel.layout", {}),
                                  (f"images.pel.functions.{name}.sha256", "0" * 64),
                                  (f"origins.previous.{name}.given", ["main"]),
                                  (f"receipts.pel.exports.{symbol}.verified", False),
+                                 (f"receipts.pel.exports.{symbol}.checked_theorems", ["program_machine_code"]),
+                                 (f"receipts.previous.body_sha256.{symbol}", "0" * 64),
                                  ("receipts.previous.linked", []), ("inputs.sources.pel", {}),
                                  ("harness.floor", ""), ("builds.pel.unchanged", []),
                                  ("builds.previous.first.project_proofs.reused", 1),
+                                 ("crosscheck.replay", replay.replace("unchecked: 0", "unchecked: 1")),
+                                 ("crosscheck.replay", replay.replace(" traces,", "0 traces,", 1)),
                                  ("rounds", [[sample]]), ("summary.overall", {})):
                 with self.subTest(family=family, field=field):
                     target = data
@@ -183,7 +195,9 @@ class AccessChecks(unittest.TestCase):
         self.assertEqual(check({}, {}, {}, {}, {}, dict(seconds={})), {})
         family = "inline"
         name = "access-" + family
-        directory = ROOT / "experiments/runtime" / name
+        directory = self.directory()
+        fixture, _ = trial(report, directory, family)
+        (directory / "result.json").write_text(json.dumps(fixture, allow_nan=False))
         section = "benchmarks/access/"
         prefix = "pel-tools/share/pel/"
         budget = section + "budget-" + family + ".json"
@@ -221,35 +235,45 @@ class AccessChecks(unittest.TestCase):
                 check(files, hashes, source, tools, replay, result)
 
     def test_reference(self):
+        directory = self.directory()
         for family in report["suites"]():
-            directory = ROOT / "experiments/runtime" / ("access-" + family)
-            data, verdict = gate["assess"](directory, HERE / ("budget-" + family + ".json"))
+            data, reference = trial(report, directory, family)
+            verdict = gate["evaluate"](data, reference)
             self.assertTrue(verdict["passed"])
             self.assertFalse(verdict["warnings"])
-            baseline = gate["capture"](data)
-            self.assertEqual(baseline, json.loads((HERE / ("budget-" + family + ".json")).read_bytes()))
-            bad = deepcopy(data)
-            bad["config"]["quick"] = True
-            with self.assertRaises(ValueError):
-                gate["capture"](bad)
-            with self.assertRaises(ValueError):
-                gate["evaluate"](bad, baseline)
-            bad = deepcopy(data)
-            timing = next(v for k, v in bad["summary"]["timings"].items() if not k.startswith("floor/"))
+            baseline = json.loads(json.dumps(gate["capture"](data), allow_nan=False))
+            self.assertEqual(gate["evaluate"](data, baseline),
+                             dict(passed=True, failures=[], warnings=[], relative_time=dict(ns=1., cpu_ns=1.)))
+            for field in ("signature", "limits", "sizes", "total"):
+                self.assertEqual(baseline[field], reference[field])
+            self.assertEqual(baseline["jobs"].keys(), reference["jobs"].keys())
+            self.assertEqual(baseline["overall"], data["summary"]["overall"])
+            self.assertEqual(baseline["build"], data["summary"]["build"]["pel"])
+            for key, value in baseline["jobs"].items():
+                timing = data["summary"]["timings"][key]
+                self.assertEqual(value, dict(stats=timing["medians"]["pel"], paired=timing["pel_ratio"]))
+            with patch.dict(data["config"], quick=True):
+                with self.assertRaises(ValueError):
+                    gate["capture"](data)
+                with self.assertRaises(ValueError):
+                    gate["evaluate"](data, reference)
+            key = next(k for k in reference["jobs"] if not k.startswith("floor/"))
+            timing = data["summary"]["timings"][key]
             timing["medians"]["pel"]["relative_mad"] = .99
             with self.assertRaises(ValueError):
-                gate["capture"](bad)
-            timing["medians"]["pel"]["ns"] *= 30
-            timing["medians"]["pel"]["cpu_ns"] *= 30
-            timing["medians"]["pel"]["peak_mib"] += 100
-            bad["images"]["pel"]["kernels_bytes"] += 512
-            bad["summary"]["build"]["pel"]["clean"]["cpu_s"] *= 6
-            result = gate["evaluate"](bad, baseline)
+                gate["capture"](data)
+            for metric in ("ns", "cpu_ns", "peak_mib"):
+                timing["medians"]["pel"][metric] = reference["jobs"][key]["stats"][metric] * 30
+            for lane in ("c", "rust"):
+                timing["pel_ratio"]["wall_ns"][lane] = reference["jobs"][key]["paired"]["wall_ns"][lane] * 30
+                data["summary"]["overall"]["all"]["wall_ns"][lane] = reference["overall"]["all"]["wall_ns"][lane] * 30
+            data["images"]["pel"]["kernels_bytes"] *= 2
+            data["summary"]["build"]["pel"]["clean"]["cpu_s"] = reference["build"]["clean"]["cpu_s"] * 6
+            result = gate["evaluate"](data, reference)
             self.assertFalse(result["passed"])
-            self.assertTrue(result["warnings"])
-            self.assertTrue({"total", "clean/cpu_s"} <= set(result["failures"]))
-            for field in ("/ns", "/cpu_ns", "/rss"):
-                self.assertTrue(any(f.endswith(field) for f in result["failures"]))
+            self.assertEqual(result["warnings"], [key + "/pel"])
+            self.assertTrue({"total", "clean/cpu_s", "all/paired", key + "/paired",
+                             key + "/ns", key + "/cpu_ns", key + "/rss"} <= set(result["failures"]))
 
 
 if __name__ == "__main__":

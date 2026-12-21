@@ -1,0 +1,111 @@
+{
+  "label": "ownership",
+  "schema": "pel-feature-1",
+  "stages": {
+    "bootstrap": {
+      "caches": {
+        "auxiliary": [
+          0,
+          3
+        ],
+        "bodies": [
+          0,
+          3
+        ],
+        "proofs": [
+          0,
+          90
+        ]
+      },
+      "costs": {
+        "cpu_s": 8.243719,
+        "peak_mib": 365.031,
+        "wall_s": 8.022636
+      }
+    },
+    "joined": {
+      "caches": {
+        "auxiliary": [
+          3,
+          3
+        ],
+        "bodies": [
+          0,
+          3
+        ],
+        "proofs": [
+          21,
+          24
+        ]
+      },
+      "costs": {
+        "cpu_s": 6.70314,
+        "peak_mib": 353.062,
+        "wall_s": 6.589483
+      }
+    },
+    "paths": {
+      "caches": {
+        "auxiliary": [
+          0,
+          3
+        ],
+        "bodies": [
+          0,
+          3
+        ],
+        "proofs": [
+          3,
+          24
+        ]
+      },
+      "costs": {
+        "cpu_s": 6.289827,
+        "peak_mib": 397.031,
+        "wall_s": 6.0842
+      }
+    },
+    "repeat": {
+      "caches": {
+        "auxiliary": [
+          3,
+          3
+        ],
+        "bodies": [
+          3,
+          3
+        ],
+        "proofs": [
+          24,
+          24
+        ]
+      },
+      "costs": {
+        "cpu_s": 0.045927,
+        "peak_mib": 16.453,
+        "wall_s": 0.045554
+      }
+    },
+    "restore": {
+      "caches": {
+        "auxiliary": [
+          3,
+          3
+        ],
+        "bodies": [
+          3,
+          3
+        ],
+        "proofs": [
+          24,
+          24
+        ]
+      },
+      "costs": {
+        "cpu_s": 0.114067,
+        "peak_mib": 16.609,
+        "wall_s": 0.11876
+      }
+    }
+  }
+}

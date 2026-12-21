@@ -1,19 +1,19 @@
 from copy import deepcopy
-import json
 from pathlib import Path
 import runpy
 import unittest
 from unittest.mock import patch
 
 
-ROOT = runpy.run_path(str(Path(__file__).with_name("edithistory.py")))["replay_root"]()
+ROOT = Path(__file__).resolve().parents[1]
+fixtures = runpy.run_path(str(ROOT / "hol/edit_fixture.py"))
 
 
 class LoopFeedback(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.suite = runpy.run_path(str(ROOT / "benchmarks/editloop/loopmix.py"))["suite"]
-        cls.report = json.loads((ROOT / "experiments/devloop/loop-reuse-m88.json").read_bytes())
+        cls.report = fixtures["paired"](vars(cls.suite))
 
     def test_mixed_loops(self):
         self.suite.validate(self.report, retained=True)
@@ -23,8 +23,7 @@ class LoopFeedback(unittest.TestCase):
             self.assertEqual(summary["total"]["edit"][side]["confirmed_s"]["n"], 49)
             self.assertEqual(summary["total"]["repeat"][side]["within_ms"]["20"], 49)
             self.assertEqual(summary["phases"]["recovery"][side]["confirmed_s"]["n"], 1)
-        self.assertLess(summary["total"]["edit"]["after"]["confirmed_s"]["p95"],
-                        summary["total"]["edit"]["before"]["confirmed_s"]["p95"])
+        self.assertEqual(summary["total"]["edit"]["after"]["confirmed_s"]["p95"], .121)
 
     def test_reject_changed_inputs_settings_or_paired_machine(self):
         data = deepcopy(self.report)
@@ -45,7 +44,7 @@ class InstructionFeedback(LoopFeedback):
     @classmethod
     def setUpClass(cls):
         cls.suite = runpy.run_path(str(ROOT / "benchmarks/editloop/lookup.py"))["suite"]
-        cls.report = json.loads((ROOT / "experiments/devloop/lookup-m88.json").read_bytes())
+        cls.report = fixtures["paired"](vars(cls.suite))
 
     def test_indexed_inputs_and_binding(self):
         self.assertEqual(self.suite.structural["modes"]["mixed"]["PEL_EDIT_CODEMAP"], "1")

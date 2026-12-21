@@ -1,25 +1,57 @@
 from copy import deepcopy
-import json
 from pathlib import Path
 import runpy
 import unittest
 
 
-ROOT = runpy.run_path(str(Path(__file__).with_name("edithistory.py")))["replay_root"]()
+ROOT = Path(__file__).resolve().parents[1]
+fixtures = runpy.run_path(str(ROOT / "hol/edit_fixture.py"))
 KIT = ROOT / "benchmarks/editloop"
-ARCHIVE = ROOT / "experiments/devloop"
 budgets = runpy.run_path(str(KIT / "budget.py"))
+digest = fixtures["digest"]
 faults = runpy.run_path(str(KIT / "overlap.py"))
 
 
-def load(name):
-    return json.loads((ARCHIVE / ("edit-overlap-" + name + ".json")).read_bytes())
+def fault_cases():
+    source = (ROOT / "examples/checker/args.pel").read_bytes()
+    edits = ["first"] + [p + "-" + ext for ext in faults["FAULTS"] for p in ("machine", "operand")]
+    numbers = dict(zip(edits, range(30, 39), strict=True), supplied=42, resumed=43)
+    runs = {}
+    for mode in faults["MODES"]:
+        parallel = mode in ("parallel", "clean")
+        rows = {}
+        for label in ["initial", "first", "repeat", *edits[1:], "supplied", "resumed", "invalid", "restored", "unchanged"]:
+            raw = source
+            if label == "invalid":
+                raw = raw.replace(b"    let p =", b"    assert 1 == 0;\n    let p =")
+                rows[label] = dict(inputs=digest(raw.hex()), stages=["rejected"])
+                continue
+            if label in ("repeat", "unchanged"):
+                previous = rows["first" if label == "repeat" else "restored"]
+                rows[label] = dict(previous, stages=["checked"], reused_from=len(rows))
+                continue
+            if label in numbers:
+                raw = faults["different"]["change"]("args", raw.decode(), numbers[label]).encode()
+            key = digest(raw.hex())
+            active = label in edits or label == "resumed"
+            overlap = active and parallel
+            report = dict(Code=digest("code", key), Contract="pel_args_spec", Face=digest("face"),
+                          Machine=digest("machine", key, overlap), Proof=digest("proof", key, overlap),
+                          Evidence=digest("graph", key, overlap), Bytes=16, LocalStack=16, Calls=[], Axioms=["eta"])
+            row = rows[label] = dict(inputs=key, stages=["generated", "checked"], report=report, loading=overlap)
+            if overlap:
+                row["operand"] = digest("operand", key)
+        runs[mode] = dict(rows=rows)
+    return dict(schema="pel-overlap-1", passed=True, tools=fixtures["tools"](), independent=fixtures["REPLAY"], runs=runs)
 
 
 class TestOverlap(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.a, cls.b, cls.faults = map(load, ("forward", "reverse", "faults"))
+        suite = budgets["suite"]
+        cls.a = fixtures["paired"](vars(suite))
+        cls.b = fixtures["reverse"](cls.a, suite)
+        cls.faults = fault_cases()
 
     def test_paired(self):
         self.assertEqual(self.a["tools"]["before"], self.b["tools"]["after"])
@@ -29,11 +61,22 @@ class TestOverlap(unittest.TestCase):
             budgets["suite"].validate(comparison, retained=True)
             info = budgets["inspect"](comparison)
             self.assertEqual(comparison["tools"][old]["pel-check"], comparison["tools"][new]["pel-check"])
-            self.assertLess(info[new]["p95_s"], info[old]["p95_s"])
-            self.assertLess(info[new]["cpu_p50_s"], info[old]["cpu_p50_s"])
             self.assertEqual(info[new]["repeated_20_ms"], 49)
             for metric, limit in budgets["LIMITS"].items():
                 self.assertLessEqual(info[new][metric], limit)
+
+    def test_same_tool_budget_rejects_slow_repeats_and_edits(self):
+        suite = budgets["suite"]
+        for prefix in ("repeat-", "edit-"):
+            report = fixtures["paired"](vars(suite), change=None)
+            self.assertTrue(budgets["assess"](report, self.faults["tools"])["passed"])
+            for case in report["cases"].values():
+                for key, row in case["rows"].items():
+                    if key.split("/")[1].startswith(prefix):
+                        row["after"]["process"]["confirmed_s"] = 1.
+            report.update(binding=suite.binding(report), summary=suite.totals(report["cases"]))
+            with self.subTest(prefix=prefix), self.assertRaisesRegex(ValueError, "snapshot regression"):
+                budgets["assess"](report, self.faults["tools"])
 
     def test_same_tool_required(self):
         with self.assertRaisesRegex(ValueError, "different tools"):

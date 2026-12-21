@@ -73,7 +73,7 @@ class ResultEvidence(unittest.TestCase):
         return CHECK["release_results"](ROOT, self.data, self.data["receiver_log"])
 
     def test_partial_failure_and_cleanup(self):
-        self.data = json.loads((ROOT / "experiments/devloop/results-m110.json").read_bytes())
+        self.data = json.loads((ROOT / "hol/fixtures/results.json").read_bytes())
         report = self.verify()
         self.assertEqual((report["exports"], report["rejections"]), (6, 26))
         bad = "0" * 64

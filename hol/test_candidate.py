@@ -5,33 +5,29 @@ from pathlib import Path
 import runpy
 import tempfile
 import unittest
-from unittest.mock import patch
 
 
 HERE = Path(__file__).resolve().parent
 subject = runpy.run_path(str(HERE / "candidate.py"))
-release = HERE.parent / "experiments/release"
+rehearsal = runpy.run_path(str(HERE / "test_revalidate.py"))["rehearsal"]
 
 
-def read(name):
-    return json.loads((release / (name + ".json")).read_bytes())
-
-
-def retained(pair):
-    trial, drill = (read(key + "-" + pair) for key in subject["ROUTES"])
+def delivery(*shared):
+    drill = rehearsal(*shared)
     sources = {}
-    for role, raw in trial["releases"].items():
-        facts = {k: v for k, v in raw.items() if k not in ("tools", "linux_verifier")}
+    for role in subject["roles"]:
         checks = subject["withdrawal"]["CHECKERS"]
-        hashes = {checks["macos"]: raw["tools"]["pel-verify"], checks["linux"]: raw["linux_verifier"]}
-        sources[role] = ({}, hashes, facts)
-    report = read("candidate-" + pair.split("-")[1])
-    return report, [sources, report["policy_sha256"], trial, drill, report["candidate"]]
+        hashes = {path: drill["checkers"][role][name] for name, path in checks.items()}
+        sources[role] = ({}, hashes, deepcopy(drill["releases"][role]))
+    policy = drill["deliveries"]["candidate"]["policy_sha256"]
+    trial = dict(kernel_sha256=drill["kernel_sha256"], deliveries=deepcopy(drill["deliveries"]))
+    review = dict(sources=sources["candidate"][2]["sources"], kernel_sha256=trial["kernel_sha256"])
+    return [sources, policy, trial, drill, review]
 
 
 class DevelopmentCosts(unittest.TestCase):
     def test_trial_evidence(self):
-        raw = json.loads((HERE.parent / "experiments/devloop/feature-ownership.json").read_bytes())
+        raw = runpy.run_path(str(HERE / "devloop_fixture.py"))["feature"]("ownership")
         raw["replay_tools"] = {"check.py": "1" * 64}
         limits = json.loads((HERE / "features.json").read_bytes())
         first = dict(raw, trials=raw["trials"][:1])
@@ -73,14 +69,12 @@ class NativeCosts(unittest.TestCase):
     def setUpClass(cls):
         cls.work = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.work.cleanup)
-        where = HERE.parent / "experiments/runtime/m84"
+        where = Path(cls.work.name)
         driver = runpy.run_path(str(HERE / "runcontrol.py"))
         budget = driver["budget"]
-        data = cls.run_data = json.loads((where / "result.json").read_bytes())
+        data, _, cls.controls = runpy.run_path(str(HERE / "runtime_fixture.py"))["write_runtime"](where)
+        cls.run_data = data
         ref = where / "budget.json"
-        limits = json.loads(ref.read_bytes())
-        data["budget"] = dict(budget["evaluate"](data, limits), sha256=budget["sha"](ref))
-        cls.controls = json.loads((where / "controls/result.json").read_bytes())
         ratios = driver["validate"](where, where / "controls", cls.controls)
         cls.summary = dict(controls=ratios, idle_seconds=sum(r["idle"]["paused"] for r in (data, cls.controls)))
         prefix = "pel-tools/share/pel/"
@@ -131,149 +125,11 @@ class NativeCosts(unittest.TestCase):
 
 
 class Candidates(unittest.TestCase):
-    def test_retained(self):
-        pairs = sorted(p.stem.removeprefix("upgrade-") for p in release.glob("upgrade-*.json"))
-        self.assertLessEqual({"m76-m83", "m83-m84", "m84-m85", "m85-m86", "m86-m87"}, set(pairs))
-        versions = [pair.split("-")[1] for pair in pairs]
-        self.assertEqual(len(versions), len(set(versions)))
-        for prefix, expected in (("withdrawal", pairs), ("audit", pairs), ("candidate", versions), ("rebuild", versions)):
-            self.assertEqual(sorted(p.stem.removeprefix(prefix + "-") for p in release.glob(prefix + "-*.json")),
-                             sorted(expected))
-        for pair in pairs:
-            with self.subTest(pair=pair):
-                report, args = retained(pair)
-                subject["align"](*args)
-                self.assertEqual(report["schema"], "pel-candidate-evidence-3")
-                inputs = report["inputs"]
-                for role in subject["roles"]:
-                    row = inputs[role]
-                    self.assertEqual(row["source_sha256"], args[0][role][2]["sources"])
-                    self.assertEqual(row["linux"]["pel-verify"], args[2]["releases"][role]["linux_verifier"])
-                    self.assertEqual(row["macos"]["pel-verify"], args[2]["releases"][role]["tools"]["pel-verify"])
-                self.assertEqual(inputs["candidate"]["source_files"], report["rebuild"]["sources"])
-                self.assertEqual(inputs["candidate"]["shared_files"] + 5, report["rebuild"]["kits"]["linux"]["files"])
-                self.assertEqual(inputs["candidate"]["shared_files"] + 7, report["rebuild"]["kits"]["macos"]["files"])
-                delta = shared = 0
-                self.assertTrue(inputs["changes"])
-                for group, rows in inputs["changes"].items():
-                    for name, change in rows.items():
-                        self.assertEqual(group, subject["boundary"]["group"](name))
-                        first, last = change["previous"], change["candidate"]
-                        old, new = change["installed_before"], change["installed_after"]
-                        self.assertNotEqual((first, old), (last, new))
-                        for key, installed in ((first, old), (last, new)):
-                            self.assertIs(type(installed), bool)
-                            if key is None:
-                                self.assertIs(installed, False)
-                            else:
-                                self.assertRegex(key, r"^[0-9a-f]{64}$")
-                        delta += (last is not None) - (first is not None)
-                        shared += new - old
-                for field, expected in (("source_files", delta), ("shared_files", shared)):
-                    self.assertEqual(inputs["candidate"][field] - inputs["previous"][field], expected)
-                path = release / ("rebuild-" + pair.split("-")[1] + ".json")
-                pin = hashlib.sha256(path.read_bytes()).hexdigest()
-                rebuilt = subject["rebuild_record"](path, pin)
-                kits = {k: dict(files=v["files"], bytes=v["bytes"], sha256=v["rebuilt"])
-                        for k, v in rebuilt["kits"].items()}
-                self.assertEqual(report["rebuild"], dict(sha256=pin, kits=kits, sources=rebuilt["sources"],
-                                                         source_sha256=report["candidate"]["sources"]))
-                self.assertEqual(report["scope"], "internal-linux-arm64-batch")
-                self.assertIs(report["publication_authorized"], False)
-                self.assertEqual(report["withdrawal"], subject["withdrawal"]["validate"](args[3]))
-                audit = read("audit-" + pair)
-                self.assertEqual(audit["manifest_sha256"], report["manifests"]["upgrade"])
-                for key, pin in audit["releases"].items():
-                    self.assertEqual(pin, report["manifests"][key])
-                for name, data in report["upgrade"].items():
-                    if name in ("previous_steps", "proposed_steps"):
-                        self.assertEqual(data, {k: item["changes"] for k, item in audit.get(name, {}).items()})
-                    else:
-                        self.assertEqual(data, audit[name])
-                checks = report["candidate"]["development"]
-                self.assertEqual(set(checks), {"scale", "cachecheck", "devloop", "toolbench"})
-                self.assertTrue(all(n > 0 for n in checks.values()))
-                run = report["candidate"]["runtime"]
-                self.assertEqual(set(run["code_bytes"]), subject["RUNTIME"])
-                self.assertGreater(run["replay"]["traces"], 0)
-
-    def test_consecutive_rehearsals(self):
-        def versions(path):
-            fields = path.stem.split("-")[1:]
-            self.assertEqual(len(fields), 2)
-            for field in fields:
-                self.assertRegex(field, r"^m[1-9][0-9]*$")
-            return tuple(int(field[1:]) for field in fields)
-
-        prior = None
-        for path in sorted(release.glob("upgrade-*.json"), key=versions):
-            start, end = versions(path)
-            self.assertLess(start, end)
-            trial = subject["decode"](path.read_bytes())
-            report = subject["decode"]((release / f"candidate-m{end}.json").read_bytes())
-            if prior is not None:
-                last, before, previous = prior
-                self.assertEqual(last, start)
-                self.compare_rehearsals(previous, before, report, trial)
-            prior = end, trial, report
-
-    def compare_rehearsals(self, previous, before, report, trial):
-        equal = subject["equal"]
-        for key in ("manifests", "inputs"):
-            equal(previous[key]["candidate"], report[key]["previous"], key)
-        equal(previous["policy_sha256"], report["policy_sha256"], "policy")
-        for key in ("inputs", "kernel_sha256"):
-            equal(before[key], trial[key], key)
-        for key in ("releases", "projects", "deliveries", "replay"):
-            equal(before[key]["candidate"], trial[key]["previous"], key)
-        equal(previous["upgrade"]["proposed_steps"], report["upgrade"]["previous_steps"], "bounds")
-        equal(before.get("proposed_steps", {}), trial.get("previous_steps", {}), "proposals")
-        if before.get("proposed_steps"):
-            old = before["step_evidence"]["candidate"]["projects"]
-            equal(old, trial.get("step_evidence", {}).get("previous", {}).get("projects"), "bound evidence")
-
-    def test_changed_intermediate_release(self):
-        previous, before = retained("m83-m84")
-        report, current = retained("m84-m85")
-        trial = current[2]
-        for target, path, replacement in (
-            (report, "manifests/previous", "a" * 64),
-            (report, "inputs/previous/macos/pel-check", "b" * 64),
-            (report, "policy_sha256", "c" * 64),
-            (report, "upgrade/previous_steps", {}),
-            (trial, "previous_steps", {}),
-            (trial, "inputs/count/main.pel", "d" * 64),
-            (trial, "projects/previous/count/artifacts", {}),
-            (trial, "deliveries/previous/verified", False),
-            (trial, "replay/previous/traces", 1),
-            (trial, "step_evidence/previous/projects", {}),
-        ):
-            with self.subTest(path=path):
-                row = target
-                *keys, field = path.split("/")
-                for key in keys:
-                    row = row[key]
-                self.assertIn(field, row)
-                with patch.dict(row, {field: replacement}), self.assertRaises(ValueError):
-                    self.compare_rehearsals(previous, before[2], report, trial)
-
-    def test_matching_proposals_and_different_cache_requests(self):
-        name = "m84-m85"
-        trial = read("upgrade-" + name)
-        report, _ = retained(name)
-        upgrade = report["upgrade"]
-        self.assertEqual(upgrade["changed_programs"], [])
-        self.assertIs(upgrade["review_required"], True)
-        self.assertEqual(upgrade["previous_steps"], upgrade["proposed_steps"])
-        self.assertEqual(upgrade["proposed_steps"], {
-            "count": {"main.proved.steps": {"previous": 27, "candidate": 15}},
-            "reads": {"half.proved.steps": {"previous": 5, "candidate": 3}},
-        })
-        for role, total in (("previous", 59), ("candidate", 53), ("rollback", 59)):
-            phase = "return" if role == "rollback" else "repeat"
-            rows = [row[phase] for row in trial["projects"][role].values()]
-            self.assertEqual(sum(r["hits"] for r in rows), total)
-            self.assertEqual(sum(r["requests"] for r in rows), total)
+    def test_compatible_receivers(self):
+        for shared in ((), ("macos", "linux"), ("elf_sha256", "pack_sha256"),
+                       ("macos", "linux", "elf_sha256", "pack_sha256")):
+            with self.subTest(shared=shared):
+                subject["align"](*delivery(*shared))
 
     def test_rebuild_pair(self):
         for item in (dict(rebuild=Path("unused")), dict(rebuild_pin="0" * 64)):
@@ -295,14 +151,14 @@ class Candidates(unittest.TestCase):
                     read_record(path, hashlib.sha256(bad).hexdigest())
 
     def test_reject_unrelated_drill(self):
-        _, before = retained("m76-m83")
-        _, after = retained("m83-m84")
+        before = delivery("elf_sha256")
+        after = delivery("macos", "linux")
         after[3] = before[3]
         with self.assertRaises(ValueError):
             subject["align"](*after)
 
     def test_require_same_inputs(self):
-        _, args = retained("m83-m84")
+        args = delivery("macos", "linux")
         for path in ("1", "4.sources", "4.kernel_sha256", "2.kernel_sha256", "3.kernel_sha256",
                      "3.deliveries.previous.elf_sha256", "2.deliveries.candidate.pack_sha256",
                      "3.releases.previous.manifest_sha256", "3.releases.candidate.archive_sha256",

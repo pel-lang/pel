@@ -1,0 +1,84 @@
+{
+  "label": null,
+  "schema": "pel-toolbench-2",
+  "stages": {
+    "cold": {
+      "caches": {
+        "targets": [
+          0,
+          24
+        ]
+      },
+      "costs": {
+        "cpu_s": 99.699129,
+        "peak_mib": 1782.203,
+        "wall_s": 27.376837
+      }
+    },
+    "compiler": {
+      "caches": {
+        "targets": [
+          18,
+          24
+        ]
+      },
+      "costs": {
+        "cpu_s": 2.406305,
+        "peak_mib": 668.484,
+        "wall_s": 2.587247
+      }
+    },
+    "kernel": {
+      "caches": {
+        "targets": [
+          12,
+          24
+        ]
+      },
+      "costs": {
+        "cpu_s": 1.618464,
+        "peak_mib": 427.953,
+        "wall_s": 1.155339
+      }
+    },
+    "optimizer": {
+      "caches": {
+        "targets": [
+          15,
+          24
+        ]
+      },
+      "costs": {
+        "cpu_s": 2.261859,
+        "peak_mib": 667.062,
+        "wall_s": 1.778183
+      }
+    },
+    "prover": {
+      "caches": {
+        "targets": [
+          15,
+          24
+        ]
+      },
+      "costs": {
+        "cpu_s": 10.411618,
+        "peak_mib": 614.453,
+        "wall_s": 5.850888
+      }
+    },
+    "warm": {
+      "caches": {
+        "targets": [
+          24,
+          24
+        ]
+      },
+      "costs": {
+        "cpu_s": 0.024268,
+        "peak_mib": 22.094,
+        "wall_s": 0.043788
+      }
+    }
+  }
+}

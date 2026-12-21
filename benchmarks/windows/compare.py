@@ -71,7 +71,9 @@ def compare(work, tools, jobs, reverse):
             require(pair == baseline, f"{name}: read windows changed machine code or frame")
             warm = record(trial, app, name, mode, True)
             require(warm["image"] == row["image"] and warm["proof"] == row["proof"]
-                    and warm["bodies"]["hits"] == warm["bodies"]["count"] > 0,
+                    and warm["stack"] == row["stack"] and row["proof_bytes"] > 0
+                    and warm["bodies"]["hits"] == warm["bodies"]["count"] > 0
+                    and warm["proofs"]["hits"] == warm["proofs"]["count"] > 0,
                     f"{name}: warm proof mismatch")
         programs[name] = dict(windows=windows, sha256=baseline[0], stack=baseline[1])
     for mode in MODES:

@@ -52,7 +52,7 @@ mod tests {
 
     #[test]
     fn frames_are_unambiguous_and_reject_partial_input() {
-        let fields = vec!["a\nb".to_string(), "가\0나".to_string(), "".to_string()];
+        let fields = vec!["a\nb".to_string(), "∀\0∃".to_string(), "".to_string()];
         let mut data = Vec::new();
         send(&mut data, &fields).unwrap();
         for len in 1..data.len() {

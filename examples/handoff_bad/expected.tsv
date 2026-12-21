@@ -8,8 +8,8 @@ live_part	line 8: cannot update b while part head is live
 immutable	line 7: lending b needs a mutable buffer owner, declare it with `with mut`
 in_expression	line 7: &mut own b can only be an argument of a call statement
 spare	line 2: b[i] may name spare capacity; bound i by b.len()
-two_owners	line 1: one owner per signature until M105
-reserve_param	line 4: cannot change the storage of parameter owner b (needs an arena, M106)
+two_owners	line 1: a function accepts at most one owner parameter
+reserve_param	line 4: resizing the owner parameter b requires its arena
 give_away	line 4: cannot give away the borrowed owner b; it goes back to the caller
 lent_twice	line 7: argument 2 of push_all uses b while b is lent
 x86	owners across calls are ARM64 only

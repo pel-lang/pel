@@ -896,16 +896,16 @@ fn borrowed_owner_rejections() {
     let fixed = super::super::parse(&format!("{LENDER}pub fn sample(s: &mut [u8], src: &[u8], k: usize) -> (r: usize) requires k <= s.len() {{ with b = s.buffer(0, k) {{ give(&mut own b, src); return 0; }} else {{ return 0; }} }}"));
     assert!(fixed.unwrap_err().contains("needs a mutable buffer owner"));
     for (source, expected) in [
-        ("pub fn f(a: &mut own [u8], b: &mut own [u8]) { }", "one owner per signature until M105"),
-        ("pub fn f(b: &mut own [u8]) -> (r: usize) ensures r == 0 { return 0; }", "returns only its length until M105"),
+        ("pub fn f(a: &mut own [u8], b: &mut own [u8]) { }", "a function accepts at most one owner parameter"),
+        ("pub fn f(b: &mut own [u8]) -> (r: usize) ensures r == 0 { return 0; }", "can only return the length of the owned buffer"),
         ("pub fn f(b: &mut own [u8]) ensures b[0] == 1 { }", "b[i] may name spare capacity"),
         ("pub fn f(b: &mut own [u8]) ensures forall j in 0..b.capacity(): b[j] == 1 { }", "b[i] may name spare capacity"),
         ("pub fn f(b: &mut own [u8]) ensures forall j in 0..b.len(): old(b)[j] == 1 { }", "old(b)[i] may name spare capacity"),
         ("pub fn f(b: &mut own [u8]) ensures b == b { }", "is not a value in a contract"),
-        ("pub fn f(b: &mut own [u8]) { return 1; }", "returns only its length"),
-        ("pub fn f(b: &mut own [u8]) { if b.try_reserve(3) { } }", "cannot change the storage of parameter owner b (needs an arena, M106)"),
+        ("pub fn f(b: &mut own [u8]) { return 1; }", "use `return;` to return the length of the owned buffer"),
+        ("pub fn f(b: &mut own [u8]) { if b.try_reserve(3) { } }", "resizing the owner parameter b requires its arena"),
         ("pub fn f(b: &mut own [u8]) { let c = move b; }", "cannot give away the borrowed owner b"),
-        ("pub fn f(b: &mut own [u16]) { }", "an owner holds u8 or u64"),
+        ("pub fn f(b: &mut own [u16]) { }", "unsupported owner element u16, expected u8 or u64"),
     ] {
         let error = super::super::parse(source).map(|_| ()).unwrap_err();
         assert!(error.contains(expected), "{source}: {error}");

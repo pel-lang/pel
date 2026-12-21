@@ -41,7 +41,6 @@ def digest(path):
 def inputs():
     return {str(p.relative_to(ROOT)): digest(p) for p in [
         Path(__file__).resolve(), Path(__file__).resolve().with_name("prepare.py"),
-        ROOT / "experiments/devloop/replay-m88/before.patch",
         *(ROOT / "hol" / name for name in ("guard.py", "measure.py", "runbench.py", "runbudget.py"))
     ]}
 
@@ -154,7 +153,8 @@ def validate(report, retained=False):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("output", type=Path)
-    parser.add_argument("--baseline", type=Path, required=True)
+    parser.add_argument("--baseline", type=Path, required=True,
+                        help="Pel checkout differing only in hol/check.go among verifier sources")
     parser.add_argument("--case", nargs=3, action="append", metavar=("NAME", "KIT", "POLICY"), required=True)
     parser.add_argument("--rounds", type=int, default=6)
     parser.add_argument("--wait-idle", type=int, default=900)

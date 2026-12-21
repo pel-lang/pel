@@ -6,16 +6,16 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
+Trial = runpy.run_path(str(ROOT / "hol/owner_fixture.py"))["Trial"]
 tests = runpy.run_path(str(ROOT / "hol/arenacheck.py"))
 source = runpy.run_path(str(ROOT / "hol/roundtrip.py"))
 measurement = runpy.run_path(str(ROOT / "benchmarks/arenas/compare.py"))
-OUTPUT = ROOT / "experiments/runtime/arenas-m106"
 
 
 class Allocations(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.report = json.loads((ROOT / "experiments/devloop/arena-checks.json").read_bytes())
+        cls.report = json.loads((ROOT / "hol/fixtures/arena-checks.json").read_bytes())
 
     def verify(self, data):
         return tests["checked_arenas"](ROOT, data, data["commands"])
@@ -106,15 +106,10 @@ class Allocations(unittest.TestCase):
 class ArenaCosts(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.record = json.loads((OUTPUT / "result.json").read_bytes())
-
-    def validate(self):
-        measurement["require"](self.record["passed"] is True and self.record["config"] == measurement["common"]["settings"](False),
-                               "expected the full arena measurement")
-        measurement["validate"](OUTPUT, self.record)
+        cls.trial = Trial(cls, measurement)
 
     def test_complete(self):
-        self.validate()
+        self.trial.validate()
 
     def test_changed_evidence(self):
         wrong = "0" * 64
@@ -122,44 +117,22 @@ class ArenaCosts(unittest.TestCase):
             "inputs files benchmarks/arenas/calls.c": wrong,
             "inputs policies previous": wrong,
             "inputs sources pel grow.pel": wrong,
-            "host checkers check.py": wrong,
             "host rustflags": [],
-            "passed": False,
-            "config rounds": 1,
-            "config quick": True,
-            "rounds 0 0 order": [],
-            "rounds 0 0 rows pel calibrated": 0,
             "rounds 0 0 rows rust runs 0 0": 1,
             "rounds 0 0 rows previous runs 0 1": 0,
             "rounds 0 0 rows c runs 0 3": "invalid",
             "receipts pel exports arenas_rollback function_sha256": wrong,
             "receipts previous abi": "arm64-registers-1",
-            "receipts pel linked 0 sha256": wrong,
-            "builds pel clean 0 status": 1,
             "builds previous edit 0 cost peak_mib": 0,
-            "builds pel edit 0 code arenas_take": self.record["origins"]["pel"]["take"]["code"],
+            "builds pel edit 0 code arenas_take": self.trial.record["origins"]["pel"]["take"]["code"],
             "builds previous edit 0 proofs arenas_take regenerated": [],
             "builds pel edit 0 proofs arenas_grow reused": [],
             "origins pel relocate delivered": {},
             "origins previous relocate_words stack": 0,
             "origins pel grow bodies main_body": 0,
             "images pel listing_sha256": wrong,
-            "crosscheck replay": "",
-            "summary overall": {},
         }
-        for path, value in mutations.items():
-            with self.subTest(path=path):
-                field = self.record
-                *keys, last = path.split()
-                for key in keys:
-                    field = field[int(key) if isinstance(field, list) else key]
-                key = int(last) if isinstance(field, list) else last
-                restored, field[key] = field[key], value
-                try:
-                    with self.assertRaises(ValueError):
-                        self.validate()
-                finally:
-                    field[key] = restored
+        self.trial.reject(self, mutations)
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
+Trial = runpy.run_path(str(ROOT / "hol/owner_fixture.py"))["Trial"]
 check = runpy.run_path(str(ROOT / "hol/veccheck.py"))
 reader = runpy.run_path(str(ROOT / "hol/roundtrip.py"))
 WRONG = "0" * 64
@@ -24,7 +25,7 @@ def change(root, path, replacement):
 class Vectors(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.report = json.loads((ROOT / "experiments/devloop/vector-packages-m107.json").read_bytes())
+        cls.report = json.loads((ROOT / "hol/fixtures/vector-packages.json").read_bytes())
 
     def verify(self, record):
         return check["release_vectors"](ROOT, record, "\n".join(record["receiver_log"]))
@@ -108,26 +109,14 @@ class Vectors(unittest.TestCase):
 
 
 class Performance(unittest.TestCase):
-    def compare(self, folder, experiment, cases):
+    def compare(self, folder, cases):
         measurement = runpy.run_path(str(ROOT / "benchmarks" / folder / "compare.py"))
-        output = ROOT / "experiments/runtime" / experiment
-        data = json.loads((output / "result.json").read_bytes())
-
-        def verify(report):
-            measurement["require"](report["passed"] is True and report["config"]["quick"] is False,
-                                   "missing full comparison")
-            measurement["validate"](output, report)
-
-        verify(data)
+        trial = Trial(self, measurement)
+        trial.validate()
         cases.update({
-            "passed": False,
-            "config quick": True,
-            "config rounds": 1,
             "inputs policies pel": WRONG,
             "inputs sources previous ../vec/vec_push.pel": WRONG,
             "receipts previous linked 0 sha256": WRONG,
-            "host cflags": [],
-            "host checkers check.py": WRONG,
             "builds previous clean 0 status": 1,
             "builds pel unchanged 0 peak_mib": 0,
             "images c functions push8 sha256": WRONG,
@@ -135,24 +124,18 @@ class Performance(unittest.TestCase):
             "origins previous push8 given": ["main"],
             "origins pel extend8 delivered vec_extend__pel_u8_body": "missing",
             "crosscheck replay": "incomplete",
-            "rounds 0 0 order": [],
         })
-        for path, value in cases.items():
-            with self.subTest(path=path):
-                damaged = copy.deepcopy(data)
-                change(damaged, path, value)
-                with self.assertRaises(ValueError):
-                    verify(damaged)
+        trial.reject(self, cases)
 
     def test_abi(self):
-        self.compare("vectors", "vectors-m107", {
+        self.compare("vectors", {
             "builds pel edit 0 proofs vectors_push8 regenerated": [],
             "rounds 0 0 rows pel runs 0 0": 1,
             "inputs files benchmarks/vectors/calls.c": WRONG,
         })
 
     def test_vec(self):
-        self.compare("vecops", "vecops-m107", {
+        self.compare("vecops", {
             "builds pel unchanged 0 project_proofs reused": 0,
             "rounds 0 0 samples rust 4": -1,
             "rounds 0 0 samples c 0": 3,

@@ -120,7 +120,7 @@ class SliceBoundary(unittest.TestCase):
         return CHECK["release_lendlib"](ROOT, self.data, self.data["receiver_log"])
 
     def test_receipt(self):
-        self.data = json.loads((ROOT / "experiments/devloop/lendlib-m111.json").read_bytes())
+        self.data = json.loads((ROOT / "hol/fixtures/lendlib.json").read_bytes())
         summary = self.verify()
         self.assertEqual((summary["exports"], summary["rejections"]), (10, 42))
         bad = "0" * 64

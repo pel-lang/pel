@@ -14,7 +14,7 @@ class ElementViews(unittest.TestCase):
         return CHECK["release_cursors"](ROOT, self.data, self.data["receiver_log"])
 
     def test_lending_iterators(self):
-        self.data = json.loads((ROOT / "experiments/devloop/cursors-m113.json").read_bytes())
+        self.data = json.loads((ROOT / "hol/fixtures/cursors.json").read_bytes())
         report = self.verify()
         self.assertEqual((report["exports"], report["rejections"]), (8, 22))
         bad = "0" * 64

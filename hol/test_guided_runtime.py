@@ -5,7 +5,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-RUNTIME = ROOT / "experiments/runtime"
+fixture = runpy.run_path(str(ROOT / "hol/comparison_fixture.py"))
 FACTS = runpy.run_path(str(ROOT / "benchmarks/factbench.py"))
 replace = runpy.run_path(str(ROOT / "hol/test_guidance.py"))["replacements"]
 require = FACTS["require"]
@@ -17,10 +17,6 @@ def full(data):
             "missing full performance comparison")
 
 
-def read(folder):
-    return json.loads((folder / "result.json").read_bytes())
-
-
 def driver(name):
     return runpy.run_path(str(ROOT / "benchmarks" / name / "compare.py"))
 
@@ -28,12 +24,13 @@ def driver(name):
 class GuidedRuntime(unittest.TestCase):
     def check(self, name, native=None):
         suite = driver(name)
-        path = RUNTIME / (name + "-m109")
-        if native:
-            path = path / native
-        data = read(path)
-        evidence = json.loads((ROOT / "experiments/devloop" / (name + "-m109.json")).read_bytes())
+        path = fixture["directory"](self)
+        evidence = json.loads((ROOT / "hol/fixtures" / (name + ".json")).read_bytes())
         tested = evidence["narrow" if name == "conversions" else name]
+
+        counts = {"conversions": (98, 98), "samples": (98, 112), "decisions": (112, 128)}
+        anchors = tested if native else {"code": tested["code"]}
+        data = fixture["comparison"](path, suite, anchors, counts[name], *([native] if native else []))
 
         def validate():
             full(data)
@@ -78,8 +75,9 @@ class GuidedRuntime(unittest.TestCase):
 class CopyRuntime(unittest.TestCase):
     def check(self, variant, name):
         suite = driver("forward")
-        path = RUNTIME / (variant + "-m109") / name
-        data = read(path)
+        path = fixture["directory"](self)
+        record = json.loads(suite["record"](variant).read_bytes())[suite["PHASES"][variant]][name]
+        data = fixture["switches"](path, suite, record, name, variant)
 
         def validate():
             full(data)

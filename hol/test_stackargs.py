@@ -17,7 +17,7 @@ class InternalCalls(unittest.TestCase):
         return CHECK["release_stackargs"](ROOT, self.data, self.data["receiver_log"])
 
     def test_mixed_width_repeated_and_owner_calls(self):
-        self.data = json.loads((ROOT / "experiments/devloop/stackargs-m111.json").read_bytes())
+        self.data = json.loads((ROOT / "hol/fixtures/stackargs.json").read_bytes())
         report = self.verify()
         self.assertEqual((report["exports"], report["rejections"]), (7, 23))
         bad = "0" * 64

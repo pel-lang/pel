@@ -37,7 +37,7 @@ class MappedHeap(unittest.TestCase):
         return CHECK["release_mapped"](ROOT, self.data, self.data["receiver_log"])
 
     def test_word_regions(self):
-        self.data = json.loads((ROOT / "experiments/devloop/mapped-m112.json").read_bytes())
+        self.data = json.loads((ROOT / "hol/fixtures/mapped.json").read_bytes())
         report = self.verify()
         self.assertEqual((report["apps"], report["rejections"]), (7, 14))
         bad = "0" * 64

@@ -4,8 +4,9 @@ import runpy
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+fixture = runpy.run_path(str(ROOT / "hol/comparison_fixture.py"))
 CHECKS = runpy.run_path(str(ROOT / "hol/returncheck.py"))
-EVIDENCE = ROOT / "experiments/devloop/returns-m109.json"
+EVIDENCE = ROOT / "hol/fixtures/returns.json"
 replacements = runpy.run_path(str(ROOT / "hol/test_guidance.py"))["replacements"]
 BAD = "0" * 64
 
@@ -84,9 +85,9 @@ class Comparison(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.suite = runpy.run_path(str(ROOT / "benchmarks/returns/compare.py"))
-        cls.out = ROOT / "experiments/runtime/returns-m109"
-        cls.data = json.loads((cls.out / "result.json").read_bytes())
+        cls.out = fixture["directory"](cls)
         cls.report = json.loads(EVIDENCE.read_bytes())["returns"]
+        cls.data = fixture["comparison"](cls.out, cls.suite, cls.report, (48, 52))
 
     def validate(self):
         require = self.suite["require"]

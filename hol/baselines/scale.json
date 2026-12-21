@@ -1,0 +1,156 @@
+{
+  "label": null,
+  "schema": "pel-scale-3",
+  "stages": {
+    "cold": {
+      "caches": {
+        "auxiliary": [
+          0,
+          205
+        ],
+        "bodies": [
+          0,
+          205
+        ],
+        "proofs": [
+          0,
+          884
+        ]
+      },
+      "costs": {
+        "cpu_s": 532.644709,
+        "peak_mib": 1646.672,
+        "wall_s": 219.508316
+      }
+    },
+    "edit": {
+      "caches": {
+        "auxiliary": [
+          204,
+          205
+        ],
+        "bodies": [
+          204,
+          205
+        ],
+        "proofs": [
+          854,
+          857
+        ]
+      },
+      "costs": {
+        "cpu_s": 5.491585,
+        "peak_mib": 514.234,
+        "wall_s": 4.306521
+      }
+    },
+    "edit_replay": {
+      "caches": {},
+      "costs": {
+        "cpu_s": 47.637288,
+        "peak_mib": 593.234,
+        "wall_s": 46.708043
+      }
+    },
+    "invalid": {
+      "caches": {
+        "auxiliary": [
+          0,
+          0
+        ],
+        "bodies": [
+          204,
+          205
+        ],
+        "proofs": [
+          845,
+          847
+        ]
+      },
+      "costs": {
+        "cpu_s": 3.948416,
+        "peak_mib": 244.578,
+        "wall_s": 6.091221
+      }
+    },
+    "replay": {
+      "caches": {},
+      "costs": {
+        "cpu_s": 76.439754,
+        "peak_mib": 761.578,
+        "wall_s": 49.875096
+      }
+    },
+    "restore": {
+      "caches": {
+        "auxiliary": [
+          205,
+          205
+        ],
+        "bodies": [
+          205,
+          205
+        ],
+        "proofs": [
+          857,
+          857
+        ]
+      },
+      "costs": {
+        "cpu_s": 4.453356,
+        "peak_mib": 214.875,
+        "wall_s": 5.498782
+      }
+    },
+    "shift": {
+      "caches": {
+        "auxiliary": [
+          204,
+          205
+        ],
+        "bodies": [
+          204,
+          205
+        ],
+        "proofs": [
+          853,
+          857
+        ]
+      },
+      "costs": {
+        "cpu_s": 5.133718,
+        "peak_mib": 455.0,
+        "wall_s": 3.787205
+      }
+    },
+    "shift_replay": {
+      "caches": {},
+      "costs": {
+        "cpu_s": 53.993338,
+        "peak_mib": 568.719,
+        "wall_s": 120.806799
+      }
+    },
+    "warm": {
+      "caches": {
+        "auxiliary": [
+          205,
+          205
+        ],
+        "bodies": [
+          205,
+          205
+        ],
+        "proofs": [
+          857,
+          857
+        ]
+      },
+      "costs": {
+        "cpu_s": 4.551578,
+        "peak_mib": 212.0,
+        "wall_s": 5.513334
+      }
+    }
+  }
+}

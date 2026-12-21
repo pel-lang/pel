@@ -14,7 +14,7 @@ class RingQueue(unittest.TestCase):
         return CHECK["release_fifo"](ROOT, self.data, self.data["receiver_log"])
 
     def test_queue_contracts_and_receivers(self):
-        self.data = json.loads((ROOT / "experiments/devloop/fifo-m113.json").read_bytes())
+        self.data = json.loads((ROOT / "hol/fixtures/fifo.json").read_bytes())
         report = self.verify()
         self.assertEqual((report["exports"], report["rejections"]), (8, 23))
         bad = "0" * 64

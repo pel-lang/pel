@@ -6,7 +6,6 @@ import runpy
 
 
 ROOT = Path(__file__).resolve().parents[2]
-RECORD = ROOT / "experiments/devloop/worker-m88"
 CHECK = runpy.run_path(str(ROOT / "hol/editbudget.py"))
 require = CHECK["require"]
 
@@ -45,8 +44,8 @@ def compare(before, after, limits):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("before", type=Path, nargs="?", default=RECORD / "control.json")
-    parser.add_argument("after", type=Path, nargs="?", default=RECORD / "after.json")
+    parser.add_argument("before", type=Path)
+    parser.add_argument("after", type=Path)
     parser.add_argument("--budget", type=Path, default=ROOT / "hol/edit.json")
     args = parser.parse_args()
     print(json.dumps(compare(json.loads(args.before.read_bytes()), json.loads(args.after.read_bytes()),

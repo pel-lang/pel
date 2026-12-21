@@ -14,7 +14,7 @@ class Growing(unittest.TestCase):
         return CHECK["release_gvec"](ROOT, self.data, self.data["receiver_log"])
 
     def test_shared_allocation_proofs(self):
-        self.data = json.loads((ROOT / "experiments/devloop/gvec-m113.json").read_bytes())
+        self.data = json.loads((ROOT / "hol/fixtures/gvec.json").read_bytes())
         report = self.verify()
         self.assertEqual((report["exports"], report["rejections"]), (14, 24))
         bad = "0" * 64

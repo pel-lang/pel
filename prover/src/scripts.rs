@@ -123,7 +123,7 @@ mod tests {
             "-- end",
             "intro\r\nassumption -- note",
             "apply name \"two words\"",
-            "label \"목표\" { simp [a,b] } | brief { take \"x\"; intro }",
+            "label \"∀∃\" { simp [a,b] } | brief { take \"x\"; intro }",
             "conjs >> { arith | { assumption } | once { repeat { auto [] } } }",
             "intro; intro;\n;assumption",
             "qed\n\"open",

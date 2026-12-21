@@ -1,5 +1,4 @@
 import copy
-import hashlib
 import json
 from pathlib import Path
 import runpy
@@ -12,11 +11,44 @@ budget = runpy.run_path(str(ROOT / "benchmarks/modules/budget.py"))
 WRONG = "0" * 64
 
 
+fixture = runpy.run_path(str(ROOT / "hol/devloop_fixture.py"))
+
+
+def measurements(serial=False):
+    spec = budget["baseline"]()
+    inputs = budget["fixtures"]()
+    digest, counts = fixture["digest"], fixture["counts"]
+    graph = spec["graph"]
+    names = sorted(graph)
+    if serial:
+        graph = {name: names[:i] for i, name in enumerate(names)}
+    proofs = names + ["program"] + [f"{fn}_{kind}" for fn in ("main", "header")
+                                    for kind in ("body", "code", "face", "facts", "shape")]
+    tools = {key: digest(key) for key in budget["loop"]["TOOLS"]}
+    receivers = {key: digest(key) for key in ("check.py", "checkall.py", "guard.py")}
+    rows = {}
+    for phase, sources in inputs.items():
+        costs = spec["reference"]["cold" if phase == "bootstrap" else phase]
+        changed = {"vocab_lex"} if phase == "unrelated" else set()
+        modules = set(names) - (set() if serial else {"vocab_digits", "vocab_lex"}) if phase == "cold" else changed
+        missing = modules | set(proofs[27:36]) if phase == "cold" else changed
+        rows[phase] = dict(**costs, group_rss_mib=1, status=0, sources=sources, code={"arm64-function": digest("main")},
+                           proofs=counts(missing, 36), modules=counts(modules, 27),
+                           bodies=counts([], 2), auxiliary=counts([], 2),
+                           proof_sha256={k: digest(k, "changed") if k in changed else digest(k) for k in proofs},
+                           rebindings={"kept": proofs[:35 if serial else 9], "changed": []})
+    trials = [copy.deepcopy(dict(graph=graph, rows=rows)) for _ in range(3)]
+    trials[0]["rows"]["replay"] = dict(**spec["reference"]["warm"], group_rss_mib=1, status=0,
+                                      replay=fixture["replay"]("all"))
+    return dict(schema="pel-modules-1", jobs=4, rounds=3, script=spec["script"], tools=tools,
+                replay_tools=receivers, replay="all", trials=trials)
+
+
 class ProofModules(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.record = json.loads((ROOT / "experiments/devloop/partition-packages-m108.json").read_bytes())
-        cls.parallel = budget["stored"]("parallel")
+        cls.record = json.loads((ROOT / "hol/fixtures/partition-packages.json").read_bytes())
+        cls.parallel = measurements()
 
     def verify(self, record):
         return check["release_partitions"](ROOT, record, "\n".join(record["receiver_log"]))
@@ -81,70 +113,40 @@ class ProofModules(unittest.TestCase):
         }, self.verify)
 
     def test_reuse(self):
-        serial = budget["stored"]("serial")
+        serial = measurements(serial=True)
         self.assertEqual(budget["inspect"](serial, True), 351)
         self.assertEqual(budget["assess"](self.parallel)["edges"], 231)
-        self.assertEqual(serial["replay_tools"], self.parallel["replay_tools"])
-        for key in serial["tools"]:
-            self.assertEqual(key == "pel", serial["tools"][key] != self.parallel["tools"][key])
-        self.assertEqual(serial["trials"][0]["rows"]["cold"]["code"],
-                         self.parallel["trials"][0]["rows"]["cold"]["code"])
+        with self.assertRaisesRegex(ValueError, "excessive proof imports"):
+            budget["assess"](serial)
+        with self.assertRaisesRegex(ValueError, "excessive proof imports"):
+            budget["inspect"](self.parallel, True)
 
     def test_whole_checker(self):
-        data = budget["stored"]("scale")
-        config = ROOT / "experiments/devloop/modules-m108-budget.json"
-        historical = json.loads(config.read_bytes())
         current = json.loads((ROOT / "hol/scale.json").read_bytes())
         sources = {p.name: check["sha"](p) for p in (ROOT / "examples/checker").iterdir()
                    if p.suffix in (".pel", ".peli") or p.name == "pel.toml"}
         self.assertEqual(current["inputs"], budget["budget"]["scale_signature"](sources))
-        self.assertEqual(current, {**historical, "inputs": current["inputs"]})
+        sources["mk_app.pel"] = WRONG
+        data = dict(schema="pel-scale-3", jobs=current["jobs"], strict=True, sources=sources)
         with self.assertRaisesRegex(ValueError, "scale inputs changed"):
             budget["budget"]["assess_scale"](data, current)
-        verdict = budget["budget"]["assess_scale"](data, historical)
-        verdict["sha256"] = check["sha"](config)
-        self.assertTrue(data["passed"] and data["strict"] and verdict["passed"])
-        self.assertEqual(data["budget"], verdict)
-        self.assertEqual(data["functions"], 205)
-        self.assertEqual(data["tools"], {k: v for k, v in self.parallel["tools"].items() if k != "pel-verify"})
-        self.assertEqual(data["replay_tools"], self.parallel["replay_tools"])
 
-    def test_current_checker_after_conditional_proofs(self):
-        data = json.loads((ROOT / "experiments/devloop/scale-systems-m113.json").read_bytes())
-        config = ROOT / "hol/scale.json"
-        verdict = budget["budget"]["assess_scale"](data, json.loads(config.read_bytes()))
-        self.assertTrue(data["passed"] and data["strict"] and verdict["passed"])
-        self.assertEqual(data["budget"], {**verdict, "sha256": check["sha"](config)})
-        self.assertFalse(data["profiles"]["cold"]["failed_attempts"])
+    def test_checker_reuse(self):
+        data = json.loads((ROOT / "hol/baselines/scale.json").read_bytes())
+        self.assertEqual(data["schema"], "pel-scale-3")
+        self.assertEqual(data["stages"]["cold"]["caches"]["bodies"], [0, 205])
         for name in ("warm", "restore"):
-            row = data["profiles"][name]
-            self.assertEqual(row["proof_hits"], row["proof_requests"])
-            self.assertEqual(row["auxiliary_hits"], row["auxiliary_requests"])
-            self.assertEqual(row["prover_processes"], 0)
-        data["sources"]["mk_app.pel"] = WRONG
-        with self.assertRaisesRegex(ValueError, "scale inputs changed"):
-            budget["budget"]["assess_scale"](data, json.loads(config.read_bytes()))
+            for hits, count in data["stages"][name]["caches"].values():
+                self.assertGreater(count, 0)
+                self.assertEqual(hits, count)
 
     def test_restored_replay(self):
-        data = budget["stored"]("replay")
-        scale = budget["stored"]("scale")
-        self.assertEqual(data["schema"], "pel-checker-replay-1")
-        self.assertEqual(data["scale_sha256"], check["sha"](ROOT / "experiments/devloop/modules-m108-scale.json"))
-        entries = data["files"]
-        self.assertEqual(entries["checker/build/program.holproof"][0], scale["restored"]["program.holproof"])
-        digest = hashlib.sha256(json.dumps(entries, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-        count = len(entries)
-        steps = sum(v[1] for v in entries.values())
-        size = sum(v[2] for v in entries.values())
-        self.assertEqual((count, steps, size), (1033, 48496775, 1592467993))
-        check["check_replay"]("restored", data["summary"], "all")
-        self.assertIn(f"{count} traces, {steps} inferences, {size} bytes", data["summary"])
-        self.assertEqual(set(data["checkers"]), {"go", "py"})
-        for record in data["checkers"].values():
-            self.assertEqual(record["files_sha256"], digest)
-            self.assertEqual(record["bytes"], size)
-            self.assertEqual(record["image"], dict(name="program_machine", bytes=scale["images"]["original"]["bytes"],
-                                                  sha256=scale["restored"]["program.bin"]))
+        summary = self.parallel["trials"][0]["rows"]["replay"]["replay"]
+        check["check_replay"]("restored", summary, "all")
+        for key in ("traces", "inferences", "bytes"):
+            changed = summary.replace(" " + key, "0 " + key, 1)
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "replay coverage differs"):
+                check["check_replay"]("restored", changed, "all")
 
     def test_invalid_measurements(self):
         self.errors(self.parallel, {

@@ -343,7 +343,7 @@ def attacks():
         else:
             assert code == 1 and "fake" not in out and "T is not the standard definition" in out, out
     code, out = check(FACT + "lemma a 0 4\n", FACT + "NAMED a\ntheorem good 1 4\n",
-                      graph=True, prefix='proof "파일" ')
+                      graph=True, prefix='proof "∀∃" ')
     assert code == 0 and " good: ((\\x0. x0) = (\\x0. x0))" in out, out
     for name, (texts, deps, why) in GRAPH.items():
         code, out = check(*texts, graph=True, deps=deps)

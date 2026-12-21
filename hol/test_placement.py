@@ -72,7 +72,7 @@ class Placement(unittest.TestCase):
         return P["release_placement"](ROOT, self.data, self.data["receiver_log"])
 
     def test_replay(self):
-        self.data = json.loads((ROOT / "experiments/devloop/placement-m113.json").read_bytes())
+        self.data = json.loads((ROOT / "hol/fixtures/placement.json").read_bytes())
         report = self.verify()
         self.assertEqual(sum(r["exports"] for r in report["consumers"].values()), 49)
         self.assertEqual(report["rejections"], 6)

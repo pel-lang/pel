@@ -15,36 +15,6 @@ def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-class RetainedBuilds(unittest.TestCase):
-    def test_matches_upgrade_and_candidate(self):
-        release = HERE.parent / "experiments/release"
-        pairs = sorted(tuple(int(m[1:]) for m in p.stem.removeprefix("upgrade-").split("-"))
-                       for p in release.glob("upgrade-*.json"))
-        self.assertLessEqual({(76, 83), (83, 84), (84, 85), (85, 86), (86, 87)}, set(pairs))
-        for old, new in pairs:
-            with self.subTest(version=new):
-                result = json.loads((release / f"rebuild-m{new}.json").read_bytes())
-                trial = json.loads((release / f"upgrade-m{old}-m{new}.json").read_bytes())
-                candidate = json.loads((release / f"candidate-m{new}.json").read_bytes())
-                known = dict(trial["releases"]["candidate"])
-                self.assertEqual(result["schema"], "pel-rebuild-1")
-                self.assertIs(result["passed"], True)
-                self.assertGreater(result["sources"], 0)
-                self.assertEqual(result["release"]["sources"], candidate["candidate"]["sources"])
-                self.assertEqual(result["release"]["manifest_sha256"], candidate["manifests"]["candidate"])
-                kits = result["kits"]
-                for key, expected in known.pop("tools").items():
-                    self.assertEqual(kits["macos"]["tools"][key], expected)
-                self.assertEqual(kits["linux"]["tools"]["pel-verify"], known.pop("linux_verifier"))
-                self.assertEqual(result["release"], known)
-                for platform, kit in kits.items():
-                    key = "archive_sha256" if platform == "macos" else "linux_archive_sha256"
-                    self.assertEqual(known[key], kit["rebuilt"])
-                    self.assertEqual(kit["expected"], kit["rebuilt"])
-                    self.assertEqual(kit["different"], {})
-                    self.assertEqual(result["costs"][platform]["status"], 0)
-
-
 class Rebuild(unittest.TestCase):
     def setUp(self):
         workspace = tempfile.TemporaryDirectory()

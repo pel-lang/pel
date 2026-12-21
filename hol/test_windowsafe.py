@@ -36,7 +36,7 @@ class BorrowedResults(unittest.TestCase):
                 reader["inline_view"]("checked_range", malformed["checked_range"], changed["checked_range"][1], {"T": "u8"})
 
     def test_checked_ranges_and_propagated_loans(self):
-        self.data = json.loads((ROOT / "experiments/devloop/windowsafe-m110.json").read_bytes())
+        self.data = json.loads((ROOT / "hol/fixtures/windowsafe.json").read_bytes())
         report = self.verify()
         self.assertEqual((report["exports"], report["rejections"]), (8, 28))
         bad = "0" * 64

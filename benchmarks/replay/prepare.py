@@ -18,16 +18,6 @@ CASES = {
 }
 
 
-def baseline(work):
-    target = work / "baseline/hol"
-    target.mkdir(parents=True)
-    for name in bench["SOURCES"]:
-        shutil.copyfile(ROOT / "hol" / name, target / name)
-    delta = ROOT / "experiments/devloop/replay-m88/before.patch"
-    subprocess.run(["patch", "-s", "-f", "-p0", "-i", delta], cwd=target.parent, check=True)
-    return target.parent
-
-
 def inputs(work, tools):
     env = {k: v for k, v in os.environ.items() if not k.startswith("PEL_")}
     env.update(PEL_CACHE=str(work / "cache"), PEL_JOBS="2")
@@ -56,7 +46,6 @@ def main():
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True)
-    baseline(out)
     files = inputs(out, args.bin.resolve())
     (out / "inputs.json").write_bytes(bench["canonical"](files))
 

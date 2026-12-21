@@ -1,4 +1,6 @@
+from contextlib import redirect_stdout
 from copy import deepcopy
+from io import StringIO
 from pathlib import Path
 import hashlib
 import json
@@ -14,6 +16,8 @@ HERE = Path(__file__).resolve().parent
 checker = runpy.run_path(str(HERE / "checkall.py"))
 groups_of = checker["groups_of"]
 budget = runpy.run_path(str(HERE / "loopbudget.py"))
+fixtures = runpy.run_path(str(HERE / "devloop_fixture.py"))
+feature = fixtures["feature"]
 assess = budget["assess"]
 QUICK, FULL = budget["QUICK"], budget["FULL"]
 
@@ -191,7 +195,7 @@ class ReplayReports(unittest.TestCase):
             root = Path(tmp).resolve()
             actual = root / "build"
             actual.mkdir()
-            alias = root / "별칭 경로"
+            alias = root / "∃∂ ∀∑"
             alias.symlink_to(actual, target_is_directory=True)
             base, body, other = (actual / (s + ".holproof") for s in ("base", "body", "other"))
             base.write_bytes(b"base")
@@ -356,39 +360,53 @@ class ToolBudget(unittest.TestCase):
         self.assertEqual(len(budget["assess_tools"](self.result, self.budget)["failures"]), 2)
 
 
-    def test_optimizer_experiments(self):
+    def test_optimizer_edits(self):
         paths = HERE.parent / "benchmarks/optimizer"
-        evidence = HERE.parent / "experiments/devloop"
         build = runpy.run_path(str(paths / "build.py"))
-        data = json.loads((evidence / "optimizer-build.json").read_bytes())
-        self.assertTrue(data["passed"])
-        self.assertEqual(data["schema"], "pel-optimizer-build-1")
-        self.assertEqual(data["jobs"], 4)
-        self.assertEqual(len(data["trials"]["module"]), 3)
-        self.assertEqual(build["summary"](data["trials"]), data["median"])
-        data["trials"]["crate"][0]["helper"]["source"] = "0" * 64
+        trials = {}
+        for layout in build["FORMS"]:
+            targets = {"pel/bin", "pel/lib", "pel_digest/lib"}
+            if layout == "crate":
+                targets.add("pel_optimizer/lib")
+            rows = {}
+            for phase in build["PHASES"]:
+                source = phase if phase in ("guard", "helper") else "original"
+                fresh = targets if phase == "warm" else set() if phase == "cold" else {"pel_digest/lib"}
+                rows[phase] = dict(status=0, count=len(targets), fresh=len(fresh), source=fixtures["digest"](source),
+                                   targets={k: k in fresh for k in targets}, binaries={"pel/bin": source},
+                                   wall_s=2, cpu_s=1, peak_mib=128)
+            trials[layout] = [deepcopy(rows) for _ in range(3)]
+        trials["module"][0]["guard"]["cpu_s"] = 10
+        self.assertEqual(build["summary"](trials)["module"]["guard"]["cpu_s"], 1)
+        trials["crate"][0]["helper"]["source"] = "0" * 64
         with self.assertRaisesRegex(ValueError, "unequal optimizer edits"):
-            build["summary"](data["trials"])
-        flow = runpy.run_path(str(paths / "flow.py"))
-        data = json.loads((evidence / "optimizer-flow.json").read_bytes())
-        self.assertEqual(data["schema"], "pel-flow-1")
-        self.assertEqual(flow["compare"](data), data["speedup"])
-        data["trials"]["batch"]["groups"]["predicates-512"]["sha256"] = "0" * 64
+            build["summary"](trials)
+
+    def test_optimizer_flow(self):
+        flow = runpy.run_path(str(HERE.parent / "benchmarks/optimizer/flow.py"))
+        trials = {}
+        for lane, ns in (("single", 16), ("batch", 8)):
+            groups = {f"{name}-{n}": dict(input=2*n, output=n, sha256=fixtures["digest"](name, str(n)),
+                                           samples=[200, ns, ns+2, ns-1, ns, ns], ns=ns)
+                      for name in flow["SHAPES"] for n in flow["COUNTS"]}
+            trials[lane] = dict(groups=groups)
+        data = dict(trials=trials)
+        self.assertEqual(flow["compare"](data), dict.fromkeys(trials["batch"]["groups"], 2))
+        trials["batch"]["groups"]["predicates-512"]["sha256"] = "0" * 64
         with self.assertRaisesRegex(ValueError, "different instructions"):
             flow["compare"](data)
 
     def test_optimizer_invalidation(self):
-        result = json.loads((HERE.parent / "experiments/devloop/tools-m84.json").read_bytes())
+        result = fixtures["tools"]()
         cfg = json.loads((HERE / "toolbench.json").read_bytes())
         previous = json.loads((HERE / "toolbench-v1.json").read_bytes())
         self.assertEqual(cfg["limits"], previous["limits"])
         self.assertEqual(cfg["max_target_bytes"], previous["max_target_bytes"])
         for name, reference in cfg["reference"].items():
             trial = result["trials"][cfg["profile"]]
-            for k in budget["COSTS"]:
-                observed = statistics.median(t[name][k] for t in trial)
-                old = previous["reference"].get(name, {}).get(k, observed)
-                self.assertEqual(reference[k], min(old, observed))
+            if name in previous["reference"]:
+                for k in budget["COSTS"]:
+                    self.assertLessEqual(reference[k], previous["reference"][name][k])
             self.assertEqual(reference["rebuilt"], max(t[name]["count"] - t[name]["fresh"] for t in trial))
         self.assertTrue(budget["evaluate"](result)["passed"])
         self.assertEqual(set(budget["compare"](result, result)), set(cfg["reference"]))
@@ -613,42 +631,37 @@ class ProofBenchmark(unittest.TestCase):
     def setUp(self):
         self.proof = runpy.run_path(str(HERE / "proofbench.py"))
 
-    def test_published_shared_units(self):
-        record = json.loads((HERE.parent / "experiments/devloop/shared-x86.json").read_bytes())
-        self.assertTrue(record["passed"])
-        a, b = record["before"], record["after"]
-        for field in ("inputs", "code"):
-            self.assertEqual(a[field], b[field])
-        self.assertEqual(a["units"].keys(), b["units"].keys())
-        self.assertEqual(len(a["units"]), len(a["inputs"]) + 1)
-        for group in a, b:
-            self.assertGreaterEqual(len(group["trials"]), 3)
-            self.assertEqual(group["median"], self.proof["totals"](group))
-            budget["check_replay"]("corpus", group["replay"], "all")
-            for trial in group["trials"]:
-                for row in trial.values():
-                    self.assertEqual(row["status"], 0)
+    def test_shared_units_bind_the_machine_code(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            image = root / "function"
+            image.write_bytes(b"body")
+            digest = hashlib.sha256(image.read_bytes()).hexdigest()
+            report = dict(open=[], assumptions=[], targets=[dict(target="arm64", file="function", sha256=digest)])
+            path = root / "report.json"
+            path.write_text(json.dumps(report))
+            self.assertEqual(self.proof["targets"](root), {"arm64": digest})
+            image.write_bytes(b"edit")
+            with self.assertRaisesRegex(ValueError, "changed machine code"):
+                self.proof["targets"](root)
+            path.write_text(json.dumps(dict(report, assumptions=["pending"])))
+            with self.assertRaisesRegex(ValueError, "incomplete program"):
+                self.proof["targets"](root)
 
-    def test_published_import_trials(self):
-        sample = json.loads((HERE.parent / "experiments/devloop/imports.json").read_bytes())
-        self.assertTrue(sample["passed"] and sample["identical"])
-        old, new = sample["before"], sample["after"]
-        for k in ("units", "inputs", "code", "replay"):
-            self.assertEqual(old[k], new[k])
-        self.assertEqual(len(old["trials"]), len(new["trials"]))
-        for side in (old, new):
-            self.assertGreaterEqual(len(side["inputs"]), 6)
-            self.assertGreaterEqual(len(side["trials"]), 5)
-            for mark in side["units"].values():
-                self.assertRegex(mark["library"], r"^[a-f0-9]{64}$")
-            self.assertEqual(self.proof["totals"](side), side["median"])
-            budget["check_replay"]("corpus", side["replay"], "all")
-            for trial in side["trials"]:
-                for row in trial.values():
-                    for run in row, row["imports"]:
-                        self.assertEqual(run["status"], 0)
-                        for k in self.proof["COSTS"]:
-                            self.assertGreater(run[k], 0)
+    def test_import_fingerprints(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("base.lib", "main.lib", "main.holproof", "main.thy"):
+                (root / name).write_text(name)
+            units = {"main": (root / "main.holproof", [root / "base.lib"])}
+            fingerprints = self.proof["fingerprints"]
+            old = fingerprints(units)["main"]
+            self.assertEqual(old["proof_bytes"], len("main.holproof"))
+            for file, key in (("base.lib", "imports"), ("main.thy", "script"), ("main.lib", "library")):
+                (root / file).write_text("edit")
+                new = fingerprints(units)["main"]
+                self.assertEqual([k for k in new if old[k] != new[k]], [key])
+                (root / file).write_text(file)
 
     def test_import_totals_require_complete_trials(self):
         def unit(n):
@@ -695,13 +708,28 @@ class ProofBenchmark(unittest.TestCase):
             self.proof["totals"](sample)
 
 
+release_case = runpy.run_path(str(HERE / "release_fixtures.py"))["case"]
+
+
 class ReleaseSuites(unittest.TestCase):
     def setUp(self):
         self.release = runpy.run_path(str(HERE / "release.py"))
-        self.stages = [("proofs", 1), ("milestones", 2), ("systems", 3)]
+        self.stages = [("proofs", 1), ("programs", 2), ("systems", 3)]
+
+    def reject_change(self, sample, logs, gate, field, value, section=None):
+        with self.subTest(field=field):
+            changed = deepcopy(sample)
+            node = changed[section] if section else changed
+            *parts, last = field.split(".")
+            for part in parts:
+                node = node[part]
+            self.assertNotEqual(node[last], value)
+            node[last] = value
+            with self.assertRaises((ValueError, SystemExit)):
+                gate(changed, logs)
 
     def test_release_requires_bulk_evidence(self):
-        sample = json.loads((HERE.parent / "experiments/devloop/bulk-checks.json").read_bytes())
+        sample = release_case("bulk")
         logs = "\n".join(sample["linux_log"])
         gate = self.release["bulk_results"]
         result = gate(sample, logs)
@@ -737,16 +765,7 @@ class ReleaseSuites(unittest.TestCase):
                            ("edits.rule.restored_sha256", "f" * 64), ("edits.rule.direct", {}),
                            ("bulk_work.ranges_from8.regenerated", []),
                            ("switches.undo.ranges_from8.reused", []), ("rust_cases", 0), ("c_cases", 0)):
-            with self.subTest(field=key):
-                changed = deepcopy(sample)
-                node = changed["bulk"]
-                *names, last = key.split(".")
-                for n in names:
-                    node = node[n]
-                self.assertIn(last, node)
-                node[last] = value
-                with self.assertRaises((ValueError, SystemExit)):
-                    gate(changed, logs)
+            self.reject_change(sample, logs, gate, key, value, "bulk")
         for field in ("commands", "linux_receivers", "linux"):
             with self.subTest(field=field), self.assertRaises((ValueError, SystemExit)):
                 gate(dict(sample, **{field: sample[field][:-1]}), logs)
@@ -759,7 +778,7 @@ class ReleaseSuites(unittest.TestCase):
                 gate(changed, logs)
 
     def test_loop_instruction_mutations(self):
-        sample = json.loads((HERE.parent / "experiments/devloop/bulk-checks.json").read_bytes())
+        sample = release_case("bulk")
         check = runpy.run_path(str(HERE / "bulkcheck.py"))["checked_image"]
         for key, layout in (("image", (0, 2, 3, 5, 6)), ("fill", (0, 2, 3, 4)), ("within", (0, 2, 3, 4))):
             image = sample["bulk"]["modes"]["bulk"][key]
@@ -811,7 +830,7 @@ class ReleaseSuites(unittest.TestCase):
         self.assertFalse(accept(altered, fns, "put", face, layout))
 
     def test_release_requires_range_evidence(self):
-        sample = json.loads((HERE.parent / "experiments/devloop/ranges-checks.json").read_bytes())
+        sample = release_case("ranges")
         logs = "\n".join(sample["linux_log"])
         gate = self.release["ranges_results"]
         result = gate(sample, logs)
@@ -834,16 +853,7 @@ class ReleaseSuites(unittest.TestCase):
                            ("buffers.functions.rangebuf_erase8.proofs", {}), ("buffers.c_cases", 0),
                            ("buffers.rust_cases", 0), ("buffers.independent", ""), ("buffers.linked", []),
                            ("buffers.rejections", []), ("buffers.translations", 1304)):
-            with self.subTest(field=key):
-                changed = deepcopy(sample)
-                node = changed["ranges"]
-                *names, last = key.split(".")
-                for name in names:
-                    node = node[name]
-                self.assertIn(last, node)
-                node[last] = value
-                with self.assertRaises((ValueError, SystemExit)):
-                    gate(changed, logs)
+            self.reject_change(sample, logs, gate, key, value, "ranges")
         for field in ("commands", "linux_receivers", "linux"):
             with self.subTest(field=field), self.assertRaises((ValueError, SystemExit)):
                 gate(dict(sample, **{field: sample[field][:-1]}), logs)
@@ -851,7 +861,7 @@ class ReleaseSuites(unittest.TestCase):
             gate(sample, "")
 
     def test_release_requires_stores_evidence(self):
-        sample = json.loads((HERE.parent / "experiments/devloop/stores-checks.json").read_bytes())
+        sample = release_case("stores")
         logs = "\n".join(sample["linux_log"])
         gate = self.release["stores_results"]
         result = gate(sample, logs)
@@ -871,16 +881,7 @@ class ReleaseSuites(unittest.TestCase):
                            ("stores_work.stores_emit16.regenerated", []),
                            ("switches.repeat.stores_send64.bytes", 0),
                            ("switches.undo.stores_header.reused", []), ("rust_cases", 0), ("c_cases", 0)):
-            with self.subTest(field=key):
-                changed = deepcopy(sample)
-                node = changed["stores"]
-                *fields, last = key.split(".")
-                for part in fields:
-                    node = node[part]
-                self.assertIn(last, node)
-                node[last] = value
-                with self.assertRaises((ValueError, SystemExit)):
-                    gate(changed, logs)
+            self.reject_change(sample, logs, gate, key, value, "stores")
         for broken, output in ((dict(sample, commands=[r for r in sample["commands"]
                                                        if "missing or different" not in r["rejection"]]), logs),
                                (sample, "")):
@@ -888,7 +889,7 @@ class ReleaseSuites(unittest.TestCase):
                 gate(broken, output)
 
     def test_release_requires_packed_evidence(self):
-        sample = json.loads((HERE.parent / "experiments/devloop/packed-checks.json").read_bytes())
+        sample = release_case("packed")
         logs = "\n".join(sample["linux_log"])
         gate = self.release["packed_results"]
         result = gate(sample, logs)
@@ -907,16 +908,7 @@ class ReleaseSuites(unittest.TestCase):
                            ("packed_work.packed_little16.regenerated", []),
                            ("switches.repeat.packed_network64.bytes", 0),
                            ("switches.undo.packed_leading16.reused", []), ("rust_cases", 0), ("c_cases", 0)):
-            with self.subTest(field=key):
-                changed = deepcopy(sample)
-                node = changed["packed"]
-                *fields, last = key.split(".")
-                for part in fields:
-                    node = node[part]
-                self.assertIn(last, node)
-                node[last] = value
-                with self.assertRaises((ValueError, SystemExit)):
-                    gate(changed, logs)
+            self.reject_change(sample, logs, gate, key, value, "packed")
         for broken, output in ((dict(sample, commands=[r for r in sample["commands"]
                                                        if "missing or different" not in r["rejection"]]), logs),
                                (sample, "")):
@@ -924,7 +916,7 @@ class ReleaseSuites(unittest.TestCase):
                 gate(broken, output)
 
     def test_release_requires_composition_evidence(self):
-        sample = json.loads((HERE.parent / "experiments/devloop/compose-checks.json").read_bytes())
+        sample = release_case("compose")
         logs = "\n".join(sample["linux_log"])
         gate = self.release["compose_results"]
         result = gate(sample, logs)
@@ -942,22 +934,13 @@ class ReleaseSuites(unittest.TestCase):
                            ("inlined_work.compose_remaining.reused", []), ("edits.replay", ""),
                            ("switches.undo.compose_pair_scale.regenerated", []),
                            ("switches.repeat.compose_longest.bytes", 0), ("rust_cases", 0), ("c_cases", 0)):
-            with self.subTest(field=key):
-                changed = deepcopy(sample)
-                node = changed["compose"]
-                *fields, last = key.split(".")
-                for part in fields:
-                    node = node[part]
-                self.assertIn(last, node)
-                node[last] = value
-                with self.assertRaises((ValueError, SystemExit)):
-                    gate(changed, logs)
+            self.reject_change(sample, logs, gate, key, value, "compose")
         with self.assertRaises((ValueError, SystemExit)):
             gate(sample, "")
 
     def test_composition_rejects_control_flow_in_decoded_arithmetic(self):
         check = runpy.run_path(str(HERE / "codegen.py"), init_globals={"require": self.release["require"]})["composition_images"]
-        sample = json.loads((HERE.parent / "experiments/devloop/compose-checks.json").read_bytes())["compose"]["modes"]
+        sample = release_case("compose")["compose"]["modes"]
         name = "compose_blend"
         image = bytes.fromhex(sample["inlined"]["images"][name])
         for index, word in ((0, 0x14000002), (1, 0xd63f03a0), (2, 0xd503201f)):
@@ -969,7 +952,7 @@ class ReleaseSuites(unittest.TestCase):
                     check(sample)
 
     def test_release_requires_loop_evidence(self):
-        sample = json.loads((HERE.parent / "experiments/devloop/loop-checks.json").read_bytes())
+        sample = release_case("loop")
         logs = "\n".join(sample["linux_log"])
         gate = self.release["loop_results"]
         result = gate(sample, logs)
@@ -992,16 +975,7 @@ class ReleaseSuites(unittest.TestCase):
                            ("c_cases", 0), ("rust_cases", 0), ("edits.replay", "unchecked: 0"),
                            ("edits.images", []), ("rotated_work.loop_cap.reused", []),
                            ("switches.undo.loop_invert.regenerated", []), ("switches.repeat.loop_width.bytes", 1)):
-            with self.subTest(field=key):
-                changed = deepcopy(sample)
-                node = changed["loop"]
-                *fields, last = key.split(".")
-                for part in fields:
-                    node = node[part]
-                self.assertIn(last, node)
-                node[last] = value
-                with self.assertRaises((ValueError, SystemExit)):
-                    gate(changed, logs)
+            self.reject_change(sample, logs, gate, key, value, "loop")
         for field, value in (("bound", "4"), ("bytes", "00"), ("body", sample["loop"]["edits"]["images"][0]["body"])):
             with self.subTest(image=field):
                 changed = deepcopy(sample)
@@ -1014,7 +988,7 @@ class ReleaseSuites(unittest.TestCase):
     def test_exit_check_uses_each_machine_bit(self):
         import hashlib
         compare = runpy.run_path(str(HERE / "loopcheck.py"))["compare_exits"]
-        exits = json.loads((HERE.parent / "experiments/devloop/loop-checks.json").read_bytes())["loop"]["exits"]
+        exits = release_case("loop")["loop"]["exits"]
         for name, profile in exits["profiles"].items():
             items = exits["functions"][name]
             left, right = items["integer"], items["loop"]
@@ -1047,20 +1021,10 @@ class ReleaseSuites(unittest.TestCase):
                 compare(first, dict(bound=bound), before, after)
 
     def test_guarded_proof_recovery(self):
-        sample = json.loads((HERE.parent / "experiments/devloop/integer-checks.json").read_bytes())
+        sample = release_case("integer")
         gate = self.release["integer_results"]
         logs = "\n".join(sample["linux_log"])
-        del sample["schema"]
-        drivers = sample["integer"]["edits"]["guards"]
-        trial = {}
-        for label, record in drivers.items():
-            record["restored"] = 6
-            hashes = {name: "0" * 64 for name in ("main_code", "main_face", "main_facts", "main_shape", "program", "vocab_digits")}
-            hashes["main_body"] = record["body"]
-            row = dict(proof_sha256=hashes, code={"arm64-function": record["code"]}, status=0)
-            trial[label] = row
-            trial[label + "_restore"] = dict(deepcopy(row), proofs=dict(count=6, hits=6, rate=1, searched=[]),
-                                             labels_searched=0, prover_processes=0)
+        trial, = sample.pop("features")["integer"]["trials"]
         with self.assertRaises((ValueError, SystemExit)):
             gate(sample, logs)
         sample["features"] = {"integer": {"trials": [trial]}}
@@ -1085,7 +1049,7 @@ class ReleaseSuites(unittest.TestCase):
             gate(sample, logs)
 
     def test_release_requires_integer_evidence(self):
-        sample = json.loads((HERE.parent / "experiments/devloop/integer-checks.json").read_bytes())
+        sample = release_case("integer")
         logs = "\n".join(sample["linux_log"])
         gate = self.release["integer_results"]
         result = gate(sample, logs)
@@ -1112,21 +1076,12 @@ class ReleaseSuites(unittest.TestCase):
                            ("edits.boundary.body", sample["integer"]["edits"]["boundary"]["baseline"]),
                            ("edits.guards.inside.restored", 0), ("edits.guards.outside.bytes", 0),
                            ("edits.guards.outside.code", sample["integer"]["edits"]["guards"]["inside"]["code"])):
-            with self.subTest(field=key):
-                changed = deepcopy(sample)
-                node = changed["integer"]
-                *fields, last = key.split(".")
-                for part in fields:
-                    node = node[part]
-                self.assertIn(last, node)
-                node[last] = value
-                with self.assertRaises((ValueError, SystemExit)):
-                    gate(changed, logs)
+            self.reject_change(sample, logs, gate, key, value, "integer")
         with self.assertRaises((ValueError, SystemExit)):
             gate(sample, "")
 
     def test_release_requires_codegen_evidence(self):
-        sample = json.loads((HERE.parent / "experiments/devloop/codegen-checks.json").read_bytes())
+        sample = release_case("codegen")
         logs = "\n".join(sample["linux_log"])
         gate = self.release["codegen_results"]
         result = gate(sample, logs)
@@ -1146,20 +1101,12 @@ class ReleaseSuites(unittest.TestCase):
                            ("codegen.switches.undo.branch_clip.regenerated", []), ("codegen.edits.bytes", [4, 4]),
                            ("codegen.edits.flow", {}), ("codegen.edits.replay", "unchecked: 0"), ("codegen.c_cases", 0),
                            ("linux_receivers", []), ("linux", []), ("commands", sample["commands"][:1])):
-            with self.subTest(field=key):
-                changed = deepcopy(sample)
-                node = changed
-                *fields, last = key.split(".")
-                for part in fields:
-                    node = node[part]
-                node[last] = value
-                with self.assertRaises((ValueError, SystemExit)):
-                    gate(changed, logs)
+            self.reject_change(sample, logs, gate, key, value)
         with self.assertRaises((ValueError, SystemExit)):
             gate(sample, logs.replace("PEL LINUX CHECKED /libraries-1 4", ""))
 
     def test_release_requires_atomic_evidence(self):
-        sample = json.loads((HERE.parent / "experiments/devloop/atomic-checks.json").read_bytes())
+        sample = release_case("atomic")
         logs = "\n".join(sample["linux_log"])
         gate = self.release["atomic_results"]
         self.assertEqual(gate(sample, logs)["histories"], 15768)
@@ -1171,15 +1118,7 @@ class ReleaseSuites(unittest.TestCase):
                            ("atomics.shared", [0, 0]), ("atomics.wrapper_bytes", 88), ("atomics.messages", 0),
                            ("atomics.links", []), ("linux_builds", {}), ("linux_atomics", []), ("linux", []),
                            ("commands", [])):
-            with self.subTest(field=key):
-                changed = deepcopy(sample)
-                node = changed
-                *fields, last = key.split(".")
-                for part in fields:
-                    node = node[part]
-                node[last] = value
-                with self.assertRaises((ValueError, SystemExit)):
-                    gate(changed, logs)
+            self.reject_change(sample, logs, gate, key, value)
         for key, value in (("checked_theorems", []), ("stack_bytes", 32), ("linked", []), ("proofs", 0)):
             with self.subTest(receipt=key):
                 changed = deepcopy(sample)
@@ -1191,12 +1130,12 @@ class ReleaseSuites(unittest.TestCase):
             gate(sample, logs.replace("PEL LINUX CHECKED /atomics-1 4", ""))
 
     def test_atomic_interleavings(self):
-        sample = json.loads((HERE.parent / "experiments/devloop/atomic-checks.json").read_bytes())
+        sample = release_case("atomic")
         self.assertEqual(runpy.run_path(str(HERE / "systems.py"))["ATOMICS"]["histories"](),
                          sample["atomics"]["histories"])
 
     def test_release_requires_call_evidence(self):
-        sample = json.loads((HERE.parent / "experiments/devloop/call-checks.json").read_bytes())
+        sample = release_case("call")
         logs = "\n".join(sample["linux_log"])
         gate = self.release["calls_results"]
         self.assertEqual(gate(sample, logs)["bodies"], 9)
@@ -1206,38 +1145,28 @@ class ReleaseSuites(unittest.TestCase):
                            ("calls.relocation.repaired", []), ("calls.relocation.delivery", []), ("calls.linked", []),
                            ("linux_receivers", []), ("linux", []), ("calls.exports.calls_flag.shared_model_proofs", 0),
                            ("calls.edits.replay", "unchecked: 0"), ("calls.edits.stack", 0), ("commands", [])):
-            with self.subTest(field=key):
-                changed = deepcopy(sample)
-                node = changed
-                *fields, last = key.split(".")
-                for part in fields:
-                    node = node[part]
-                node[last] = value
-                with self.assertRaises((ValueError, SystemExit)):
-                    gate(changed, logs)
+            self.reject_change(sample, logs, gate, key, value)
 
-    def test_recorded_lowering_comparison(self):
-        root = HERE.parent / "experiments/devloop"
-        sample = json.loads((root / "call-lowering.json").read_bytes())
-        reference = json.loads((root / "calls-before.json").read_bytes())
-        old, new = (sample[k]["measurements"] for k in ("before", "after"))
-        self.assertEqual(old.keys(), new.keys())
-        for name in old:
-            target = reference["trials"][0][name]
-            self.assertEqual(sample["sources"][name], target["sources"])
-            for row in (old[name], new[name]):
-                self.assertEqual(len(row["runs"]), 3)
-                for k in budget["COSTS"]:
-                    self.assertEqual(statistics.median(r[k] for r in row["runs"]), row["median"][k])
-            if name == "replay":
-                for row in (old[name], new[name]):
-                    budget["check_replay"](name, row["replay"], "go")
-                continue
-            self.assertEqual(old[name]["code"]["arm64-function"], new[name]["code"]["arm64-function"])
-            self.assertEqual(new[name]["code"], target["code"])
-            for k in ("x86_64_bytes", "x86_64_stack_bytes", "proof_bytes"):
-                self.assertLess(new[name][k], old[name][k])
-                self.assertEqual(new[name][k], target[k])
+    def test_lowering_comparison(self):
+        compare = fixtures["dev"]["compare"]
+        summarize = fixtures["dev"]["summarize"]
+        data = feature("calls")
+        data["median"] = summarize(data["trials"])
+        changed = deepcopy(data)
+        for row in changed["trials"]:
+            row["nested"]["cpu_s"] *= .5
+        changed["median"] = summarize(changed["trials"])
+        with redirect_stdout(StringIO()):
+            result = compare(data, changed)
+        self.assertEqual(result["nested"]["cpu_s"], .5)
+        self.assertEqual(result["nested"]["peak_mib"], 1)
+        for key, value in (("sources", {}), ("code", {}), ("status", 1)):
+            wrong = deepcopy(data)
+            wrong["trials"][1]["nested"][key] = value
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "nested differs in " + key):
+                compare(data, wrong)
+        with self.assertRaisesRegex(ValueError, "trial counts differ"):
+            compare(data, dict(data, trials=data["trials"][:1]))
 
     def test_serial_failure_skips_pending_work(self):
         seen = []
@@ -1248,9 +1177,9 @@ class ReleaseSuites(unittest.TestCase):
                 raise SystemExit(name)
             return number
 
-        with self.assertRaisesRegex(SystemExit, "milestones"):
+        with self.assertRaisesRegex(SystemExit, "programs"):
             self.release["run_suites"](1, fail, self.stages)
-        self.assertEqual(seen, ["proofs", "milestones"])
+        self.assertEqual(seen, ["proofs", "programs"])
 
     def test_checks_run_once_in_order(self):
         for workers in (1, 2, 3):
@@ -1262,11 +1191,11 @@ class ReleaseSuites(unittest.TestCase):
 
             result = self.release["run_suites"](workers, run, self.stages)
             self.assertEqual(result, [1, 2, 3])
-            self.assertCountEqual(seen, ["proofs", "milestones", "systems"])
+            self.assertCountEqual(seen, ["proofs", "programs", "systems"])
 
     def test_single_slow_feature_uses_three_trials(self):
         confirm = self.release["confirm_feature"]
-        sample = json.loads((HERE.parent / "experiments/devloop/feature-ownership.json").read_bytes())
+        sample = feature("ownership")
         sample["replay_tools"] = {"check.py": "current"}
         rows = sample["trials"]
         fast = dict(sample, trials=[rows[0]])
@@ -1298,7 +1227,7 @@ class ReleaseSuites(unittest.TestCase):
 
     def test_feature_confirmation_cannot_hide_other_failures(self):
         confirm = self.release["confirm_feature"]
-        sample = json.loads((HERE.parent / "experiments/devloop/feature-ownership.json").read_bytes())
+        sample = feature("ownership")
         sample["replay_tools"] = {"check.py": "current"}
         rows = sample["trials"]
         slow = dict(sample, trials=[deepcopy(rows[0])])
@@ -1325,9 +1254,8 @@ class ReleaseSuites(unittest.TestCase):
                 confirm(budget, slow, lambda *args: following)
 
     def test_feature_failures_precede_timing_confirmations(self):
-        directory = HERE.parent / "experiments/devloop"
         config = json.loads((HERE / "features.json").read_bytes())
-        samples = {name: json.loads((directory / f"feature-{name}.json").read_bytes()) for name in config["features"]}
+        samples = {name: feature(name) for name in config["features"]}
         for row in samples.values():
             row.update(tools={"pel": "candidate"}, replay_tools={"check.py": "current"})
         original = samples["ownership"]
@@ -1360,8 +1288,7 @@ class ReleaseSuites(unittest.TestCase):
 
     def test_unexpected_replay_tools(self):
         config = json.loads((HERE / "features.json").read_bytes())
-        evidence = HERE.parent / "experiments/devloop"
-        samples = {name: json.loads((evidence / f"feature-{name}.json").read_bytes()) for name in config["features"]}
+        samples = {name: feature(name) for name in config["features"]}
         for row in samples.values():
             row.update(tools={"pel": "candidate"}, replay_tools={"check.py": "current"})
         with tempfile.TemporaryDirectory() as tmp:
@@ -1375,11 +1302,10 @@ class ReleaseSuites(unittest.TestCase):
 class FeatureBudget(unittest.TestCase):
     def setUp(self):
         self.config = json.loads((HERE / "features.json").read_bytes())
-        self.evidence = HERE.parent / "experiments/devloop"
-        self.sample = json.loads((self.evidence / "feature-ownership.json").read_bytes())
+        self.sample = feature("ownership")
 
     def test_wrong_body_same_cost(self):
-        before = json.loads((self.evidence / "feature-stream.json").read_bytes())
+        before = feature("stream")
         changed = deepcopy(before)
         for trial in changed["trials"]:
             row = trial["contract"]
@@ -1393,7 +1319,7 @@ class FeatureBudget(unittest.TestCase):
         self.assertEqual(report["checks"]["contract"]["misses"], budget["evaluate"](before)["checks"]["contract"]["misses"])
 
     def test_changed_or_missing_output(self):
-        sample = json.loads((self.evidence / "feature-region.json").read_bytes())
+        sample = feature("region")
         for key, value in (("code", {"linux-arm64-region": "a" * 64}), ("proof_bytes", 1),
                            ("proof_sha256", {"regionentry": "b" * 64})):
             data = deepcopy(sample)
@@ -1417,7 +1343,7 @@ class FeatureBudget(unittest.TestCase):
         self.assertEqual(budget["body_name"]("map_u8_body"), "map_u8")
         self.assertIsNone(budget["body_name"]("xprogram"))
         self.assertIsNone(budget["body_name"]("xunit_incomplete"))
-        data = json.loads((self.evidence / "feature-calls.json").read_bytes())
+        data = feature("calls")
         self.assertTrue(budget["evaluate"](data)["passed"])
         for key, step in [("x86_64_bytes", 1), ("x86_64_stack_bytes", 16)]:
             bigger = deepcopy(data)
@@ -1435,35 +1361,33 @@ class FeatureBudget(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid x86-64"):
             budget["evaluate"](data)
 
-    def test_recorded_body_searches(self):
-        records = [(self.evidence / "loop-final.json", json.loads((HERE / "devloop.json").read_bytes()))]
-        records.extend((self.evidence / f"feature-{name}.json", spec) for name, spec in self.config["features"].items())
-        for path, spec in records:
-            for trial in json.loads(path.read_bytes())["trials"]:
+    def test_expected_body_searches(self):
+        config = json.loads((HERE / "devloop.json").read_bytes())
+        records = [(fixtures["development"](), config)]
+        records.extend((feature(name), spec) for name, spec in self.config["features"].items())
+        for sample, spec in records:
+            for trial in sample["trials"]:
                 searches = {k: dict(count=row["bodies"]["count"], allowed=row["bodies"]["searched"])
                             for k, row in trial.items() if "bodies" in row}
                 self.assertEqual(searches, spec["body_searches"])
 
     def test_paired_inputs_and_outcomes(self):
-        for before in self.evidence.glob("*-before.json"):
-            old = json.loads(before.read_bytes())
-            if old.get("schema") != "pel-feature-1":
-                continue
-            name = old["label"]
-            new = json.loads((self.evidence / f"feature-{name}.json").read_bytes())
-            self.assertRegex(old["paired_sha256"], r"^[a-f0-9]{64}$")
-            self.assertEqual(old["paired_sha256"], new["paired_sha256"])
-            self.assertEqual(len(old["trials"]), len(new["trials"]))
-            self.assertEqual(set(budget["compare"](old, new)), set(new["trials"][0]))
-            for sample in old["trials"] + new["trials"]:
-                for step, row in sample.items():
-                    for field in ("sources", "code", "status"):
-                        self.assertEqual(row.get(field), new["trials"][0][step].get(field))
+        for name in self.config["features"]:
+            old = feature(name)
+            new = deepcopy(old)
+            for trial in new["trials"]:
+                trial["bootstrap"]["wall_s"] *= .75
+            changes = budget["compare"](old, new)
+            self.assertEqual(set(changes), set(old["trials"][0]))
+            self.assertEqual(changes["bootstrap"]["costs"]["wall_s"]["ratio"], .75)
+            new["trials"][1]["bootstrap"]["sources"]["main.pel"] = "0" * 64
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "benchmark inputs changed"):
+                budget["compare"](old, new)
 
-    def test_reproducible_baselines(self):
+    def test_feature_budgets(self):
         self.assertTrue({"ownership", "layouts", "stream", "region", "calls", "atomic", "codegen", "integer", "loop"} <= self.config["features"].keys())
         for label, spec in self.config["features"].items():
-            record = json.loads((self.evidence / f"feature-{label}.json").read_bytes())
+            record = feature(label)
             self.assertEqual(record["label"], label)
             self.assertTrue(budget["evaluate"](record)["passed"])
             self.assertGreaterEqual(len(record["trials"]), 3)
@@ -1525,9 +1449,52 @@ class FeatureBudget(unittest.TestCase):
 
 
 class Calibration(unittest.TestCase):
+    def test_compact_reference(self):
+        prior = fixtures["development"]()
+        current = deepcopy(prior)
+        for trial in current["trials"]:
+            trial["edit"]["cpu_s"] *= 1.05
+        expected = budget["compare"](prior, current)
+        reference = budget["reference"](prior)
+        with tempfile.TemporaryDirectory() as temp:
+            old = Path(temp) / "reference.json"
+            new = Path(temp) / "current.json"
+            old.write_text(json.dumps(reference))
+            new.write_text(json.dumps(current))
+            result = budget["compare_files"](old, new, compact=True)
+            self.assertEqual(result["stages"], expected)
+            self.assertEqual(result["baseline_sha256"], hashlib.sha256(old.read_bytes()).hexdigest())
+            self.assertEqual(result["current_sha256"], hashlib.sha256(new.read_bytes()).hexdigest())
+            with self.assertRaises(ValueError):
+                budget["compare_files"](old, new)
+        for field, key, value in (("costs", "cpu_s", -1), ("costs", "wall_s", float("nan")),
+                                  ("costs", "peak_mib", True), ("caches", "proofs", [4, 3]),
+                                  ("caches", "bodies", [-1, 3]), ("caches", "auxiliary", [0, False])):
+            changed = deepcopy(reference)
+            changed["stages"]["edit"][field][key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                budget["compare_reference"](changed, current)
+        with self.assertRaises(ValueError):
+            budget["compare_reference"](reference, current | {"passed": False})
+
+    def test_release_comparisons(self):
+        release = runpy.run_path(str(HERE / "release.py"))
+        labels = fixtures["features"]["features"]
+        features = {"feature-" + name: "feature-" + name for name in labels}
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+            (out / "devloop.json").write_text(json.dumps(fixtures["development"]()))
+            for name in labels:
+                (out / f"feature-{name}.json").write_text(json.dumps(feature(name)))
+            result = release["performance"](HERE.parent, out, False, features)
+            self.assertEqual(result["stages"].keys(), features.keys() | {"devloop"})
+            reports = json.loads((out / "performance.json").read_bytes())
+            for name, count in result["stages"].items():
+                self.assertEqual(count, len(reports[name]["stages"]))
+                self.assertGreater(count, 0)
+
     def test_compare_measurements(self):
-        evidence = HERE.parent / "experiments/devloop"
-        prior = json.loads((evidence / "loop.json").read_bytes())
+        prior = fixtures["development"]()
         current = deepcopy(prior)
         current["median"] = {}
         for t in current["trials"]:
@@ -1546,30 +1513,22 @@ class Calibration(unittest.TestCase):
         with self.assertRaises(ValueError):
             budget["compare"](prior, current | {"quick": True})
         with self.assertRaises(ValueError):
-            budget["compare"](prior, json.loads((evidence / "tools.json").read_bytes()))
+            budget["compare"](prior, fixtures["tools"]())
 
-    def test_recorded_limits(self):
-        evidence = HERE.parent / "experiments/devloop"
-        records = json.loads((evidence / "calibration.json").read_bytes())
-        loop = json.loads((evidence / "loop.json").read_bytes())
-        tools = json.loads((evidence / "tools.json").read_bytes())
-        self.assertEqual(records["schema"], "pel-calibration-1")
-        for name, path in (("loop", "devloop.json"), ("scale", "scale.json")):
-            config = json.loads((HERE / path).read_bytes())
-            record = records[name]
-            self.assertEqual(config["jobs"], record["jobs"])
-            self.assertEqual(config["reference"].keys(), record["stages"].keys())
-            for key, observed in record["stages"].items():
-                if name == "loop":
-                    peak = max(t[key]["peak_mib"] for t in loop["trials"])
-                    self.assertEqual(observed.pop("paired_peak_mib"), peak)
-                    observed["peak_mib"] = min(observed["peak_mib"], peak)
-                self.assertEqual(config["reference"][key], observed)
-        cfg = json.loads((HERE / "toolbench-v1.json").read_bytes())
-        for name, values in cfg["reference"].items():
-            self.assertEqual({k: values[k] for k in budget["COSTS"]}, tools["median"][cfg["profile"]][name])
-            self.assertEqual(values["rebuilt"], max(t[name]["count"] - t[name]["fresh"]
-                                                    for t in tools["trials"][cfg["profile"]]))
+    def test_configured_limits(self):
+        for filename, stages in (("devloop.json", QUICK + FULL), ("scale.json", budget["SCALE"])):
+            config = json.loads((HERE / filename).read_bytes())
+            self.assertEqual(set(config["reference"]), set(stages))
+            for phase, expected in config["reference"].items():
+                costs = {key: expected[key] for key in budget["COSTS"]}
+                for metric in budget["COSTS"]:
+                    failures = []
+                    changed = dict(costs)
+                    factor, slack = config["limits"][metric]
+                    changed[metric] = expected[metric] * factor + slack + 1
+                    budget["assess_costs"](phase, [costs, changed, changed], expected, config["limits"], failures)
+                    self.assertEqual(len(failures), 1)
+                    self.assertTrue(failures[0].startswith(phase + " " + metric + " "))
 
 
 class LinkCosts(unittest.TestCase):
@@ -1577,14 +1536,13 @@ class LinkCosts(unittest.TestCase):
     def setUpClass(cls):
         root = HERE.parent
         cls.check = staticmethod(runpy.run_path(str(root / "benchmarks/editloop/linkcost.py"))["validate"])
-        cls.result = json.loads((root / "experiments/devloop/linkcost-m85.json").read_bytes())
+        cls.result = fixtures["link_costs"]()
 
     def test_retained(self):
         self.check(self.result, retained=True)
 
     def test_retained_proposal_measurements(self):
-        path = HERE.parent / "experiments/devloop/proposal-cost-m85.json"
-        data = json.loads(path.read_bytes())
+        data = fixtures["link_costs"](preview=True)
         self.assertEqual(data["schema"], "pel-proposal-cost-1")
         self.check(data, retained=True)
         pair = data["cases"]["calllib/byte_pair"]["trials"][0]

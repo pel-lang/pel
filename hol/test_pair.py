@@ -55,7 +55,7 @@ class ResultBoundary(unittest.TestCase):
         return CHECK["release_pairlib"](ROOT, self.data, self.data["receiver_log"])
 
     def test_receipt(self):
-        self.data = json.loads((ROOT / "experiments/devloop/pairlib-m111.json").read_bytes())
+        self.data = json.loads((ROOT / "hol/fixtures/pairlib.json").read_bytes())
         summary = self.verify()
         self.assertEqual((summary["exports"], summary["rejections"]), (6, 25))
         bad = "0" * 64

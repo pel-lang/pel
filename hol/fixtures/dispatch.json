@@ -1,0 +1,224 @@
+{
+  "commands": [
+    {"name": "build dispatch", "phase": "dispatch", "seconds": 1.0, "status": 0},
+    {"name": "cc", "phase": "dispatch", "seconds": 1.0, "status": 0},
+    {"name": "native", "phase": "dispatch", "seconds": 1.0, "status": 0},
+    {"name": "rustc", "phase": "dispatch", "seconds": 1.0, "status": 0},
+    {"name": "rust", "phase": "dispatch", "seconds": 1.0, "status": 0},
+    {"name": "rustc", "phase": "dispatch", "seconds": 1.0, "status": 0},
+    {"name": "cc", "phase": "dispatch", "seconds": 1.0, "status": 0},
+    {"name": "rust-lld", "phase": "dispatch", "seconds": 1.0, "status": 0},
+    {"name": "rustc", "phase": "dispatch", "seconds": 1.0, "status": 0},
+    {"name": "replay", "phase": "dispatch", "seconds": 1.0, "status": 0},
+    {"name": "python3", "phase": "dispatch", "seconds": 1.0, "status": 0},
+    {"name": "python3", "phase": "dispatch", "seconds": 1.0, "status": 0},
+    {"name": "replay dispatch functions", "phase": "dispatch", "seconds": 1.0, "status": 0},
+    {
+      "name": "dispatch reject dispatch_save8-argument",
+      "phase": "dispatch",
+      "rejection": "program_machine differs from ",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "dispatch reject dispatch_save8-selector",
+      "phase": "dispatch",
+      "rejection": "program_machine differs from ",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "dispatch reject dispatch_save8-decrement",
+      "phase": "dispatch",
+      "rejection": "program_machine differs from ",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "dispatch reject dispatch_classify-argument",
+      "phase": "dispatch",
+      "rejection": "program_machine differs from ",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "dispatch reject dispatch_classify-selector",
+      "phase": "dispatch",
+      "rejection": "program_machine differs from ",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "dispatch reject dispatch_classify-decrement",
+      "phase": "dispatch",
+      "rejection": "program_machine differs from ",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "dispatch reject eighth",
+      "phase": "dispatch",
+      "rejection": "postcondition",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "dispatch reject route",
+      "phase": "dispatch",
+      "rejection": "could not prove that main",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "dispatch reject status",
+      "phase": "dispatch",
+      "rejection": "could not prove that insert_at__pel_u8",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "dispatch reject reuse", "phase": "dispatch", "rejection": "moved", "seconds": 1.0, "status": 1}
+  ],
+  "dispatch": {
+    "elapsed_seconds": 1.0,
+    "package": {
+      "append.pel": "c14090e3357077aede02ff988727ac5d9e04ea937df0c8be36ccdcf71d26487f",
+      "pel.pkg.json": "72f3c66c494995fe3c5c227568cbf73334030db1cadad0cebebf91c5afb7a4d8",
+      "put_or_append.pel": "35659db7fdeb236934f08def2cd971443c899428eddacf5f0a291f54449a7573",
+      "update.pel": "ccd2e335628be28b8e427acad52cfd98c6f706125126d13b31c3b5e6a1c86f23"
+    },
+    "verified": {
+      "code": {
+        "dispatch_classify": "2c7ab4d2af027816bcacebea5ec5f70ab7dd2d2187114a68b0c6b2a3080afa3b",
+        "dispatch_save8": "940aa3827cf736d0c3666d2adfc4113d8ab662f85000150080374ba546cfe158"
+      },
+      "exports": {
+        "dispatch_classify": {
+          "checked_theorems": ["pel_main_unique", "program_machine_code", "program_sized"],
+          "function_sha256": "2c7ab4d2af027816bcacebea5ec5f70ab7dd2d2187114a68b0c6b2a3080afa3b",
+          "inference_steps": 2380364,
+          "policy_sha256": "4b6b2ee0f8ec4a0b5aadf3d7f18e93e8897fd7cbded70dd4ecdfb1a1c5f70961",
+          "proofs": 45,
+          "shared_model_proofs": 0,
+          "stack_bytes": 96,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        },
+        "dispatch_save8": {
+          "checked_theorems": ["pel_main_unique", "pel_main_unique_data", "program_machine_code", "program_sized"],
+          "function_sha256": "940aa3827cf736d0c3666d2adfc4113d8ab662f85000150080374ba546cfe158",
+          "inference_steps": 2816305,
+          "policy_sha256": "e58a97d240df2e82fa95131326a0689a80d9b60ff6e7b4b0bb8674a6525c2f4b",
+          "proofs": 46,
+          "shared_model_proofs": 22,
+          "stack_bytes": 576,
+          "target": "pel-arm64-function-1",
+          "verified": true
+        }
+      },
+      "functions": {
+        "dispatch_classify": {
+          "bodies": {"earlier_body": 402667, "later_body": 402637, "main_body": 1557796, "same_body": 382030},
+          "bytes": 292,
+          "proofs": {
+            "earlier_body": "8c48b17c62889a4e8fd72ee7829b6741b5ad0affed95824acb012bc52132a608",
+            "earlier_code": "097449320159f235e0c7cd728a502dfc82a2cde0b4be73fd90f21317552ec71a",
+            "earlier_face": "9451e622de86825a0fc7410a24001b1855cc06e8d6953ec2962b7831565f4b2f",
+            "earlier_facts": "a2ada7210f282f81ed5d073d0f7e0e2e8e4568343650cf827f5514bcad5a51be",
+            "earlier_ranges": "5e31f66735ce933e07d98d2ab99c3a31a72986ddd82df7d3667fe3575cb6bf92",
+            "earlier_shape": "2bbb9a29af08c6932129168af14c92fed0064419d5d22cc05fe14b570d59f78c",
+            "later_body": "6576053ae0f56ce80da596c23406cf77970f15a9449f3cca9c7f933c043a86aa",
+            "later_code": "40637b32ce1d7b7a4133e01ec9ebfbc6ede39f5487185f7cf1803cee53e13647",
+            "later_face": "1c847251e46b638838fd1f34187922b8dd0554ebf5f9a6ae36f78ce1dc797464",
+            "later_facts": "7670368e072f053c636b3ab8701549014b26448794d17bb3e7a95bcdfdebd360",
+            "later_ranges": "27c5d927fff49d5351d838dda9f2081bec1162a466939201e9dbc34257036bd7",
+            "later_shape": "3e6cb35e125f9c3d36d06d483456372c61fcfe1fa69a720a6f81d2ca7cdc72b6",
+            "main_body": "02b685d5a3eef5eff2aee22f6b78dc6898b1cffd303562c338d7a192e60b2a91",
+            "main_code": "c716ba717c2085956f6cc09837a2b59aa2649b32c3156d9ada65d6dcae35c458",
+            "main_face": "8844f11473cad4b0a478e3342b48e592a7dddc82dc8b8e329472436471c12419",
+            "main_facts": "222ac0f64ca25615114ae62fe44b2bb12dc2b53f0c7c913852bd6582ee40fc56",
+            "main_ranges": "c013b5b0d7e6f796173925963e67b23bda78512ca85aac78c642abaa1facc588",
+            "main_shape": "38eda6cc08e6e09f96c176940d74cc3ebf9be2a663d5061d4a5c0a5e0ea40b72",
+            "program": "4b843b574fd8d6f9d6808831d5f74a8279e740a4de33d1639b7a7cccb7ffdaef",
+            "same_body": "a78e67a85596016b02c75d59fecd4a5fc773ba532343b4a17665fe473c74ad69",
+            "same_code": "cd9a926f9b005113ad4f8ac6228e433bc1f5321245cab4d3dd7e454090a5f81b",
+            "same_face": "bd1f4576c2a95f2d29b22a572beae489d5a657ed072fff854388dec6cbc7d454",
+            "same_facts": "6fd50135d1529230813896bc4376eec65d8064243d732b858553310f5a6978ff",
+            "same_ranges": "04a4e342b43e604c34d1c7fcd4bbccb3586c205c18977b4cc2b1f24efab501cb",
+            "same_shape": "2ef79f7f984ba210ac2cfb1d1f8f76058923781d6113dc1dba03b4239a010696",
+            "vocab_digits": "1b61c9a5243dccebbef762f0eed7999a90a1383da262ce440203adf2e90d416c"
+          }
+        },
+        "dispatch_save8": {
+          "bodies": {
+            "append__pel_u8_body": 857216,
+            "insert_at__pel_u8_body": 6408820,
+            "main_body": 3292133,
+            "replace_at__pel_u8_body": 3402916,
+            "update__pel_u8_body": 761842
+          },
+          "bytes": 1576,
+          "proofs": {
+            "append__pel_u8_body": "4087eecfae6bbe5e059ef1d07686bca82eab43f01ca8beb17c5238b4f99806f9",
+            "append__pel_u8_code": "c81b20895a38282796c5d60cb8151bff3d06dca0a5ee1c5f54166844a73592ef",
+            "append__pel_u8_face": "cb787e610ef6ba8f233f2765b777cbc7989ea06dd14acdba0212e83d5214e8ba",
+            "append__pel_u8_facts": "f5cf059a42fc2fbbb4134756f0326237ed91e48f936ab95884e1651da37a661c",
+            "append__pel_u8_shape": "20e2bb1d6b98cee78e17425e674d6c0fd2acbecb6537098ed036f8087efdcbd1",
+            "insert_at__pel_u8_body": "3116a08c7ad8a5d27ea5b84c43c15a11b1a2536d5a2a8f764e6c52ddeb75c768",
+            "insert_at__pel_u8_code": "8aa7b2de350e4a8b72fd30101e7c82e4f4847a75eb855d71f7b85dcdde771cf0",
+            "insert_at__pel_u8_face": "03f8698144493465926e91605804d172d20564450a2229c8f283bbc199b5bb12",
+            "insert_at__pel_u8_facts": "ae0378edec4f1344744f6b68d8b038d9220aacd64af525d48b3233c5d12ac69f",
+            "insert_at__pel_u8_shape": "a65c5b7c36934faaf87720fca4626428316aca621a09c68696f07cd4250a46e4",
+            "main_body": "a7d3ce43a821e653639dd612d6c7657a0951cee1e86ad548ce1d111b70daf154",
+            "main_code": "92082bc1da860b9c21e94145d2be417e53543fef45ecebe63a1ae2d2d3c16521",
+            "main_face": "3ace0433e7744bac05deb52e40b868f3efb550e4c48a2f349ad94f04dd501fdb",
+            "main_facts": "9a0d2d83bd9529853ec30a1d70f3bad8bbd3966c166c251d4704933dda9131ad",
+            "main_ranges": "91cc9bbdc698de9a6f183ad5a6dd167a2ed4cf040885e754b60351c0678a6af1",
+            "main_shape": "20b1075d2b73e091aa83264bc0a3ee08d1195e8076ab8937fb549849c21461f7",
+            "program": "7bcbe350d0bb7969a108baa074d2a3d6acddce79575ff2390e80af3ad29521be",
+            "replace_at__pel_u8_body": "d4bebd45195d40e043e23a74b00366992bceabfe0baece926132a06e02148fd6",
+            "replace_at__pel_u8_code": "6be8bb15d984098936904649fe6a899de985bf25e1e54079e27b415eef639feb",
+            "replace_at__pel_u8_face": "2b97168c52e7e9fcbc890937729398394070ac9fdd4ea654badd2c997be0555f",
+            "replace_at__pel_u8_facts": "e434890d9d4dfb32cf8596c5e0fb375251b5b141f2031b23738c81d56df3b997",
+            "replace_at__pel_u8_shape": "45663ca35780445dcc7fe5f3546a64956d98bea6317bfcf24ee44322c95d224d",
+            "update__pel_u8_body": "15ebb21f4b079d2ee6a6c20e2e5c9e0c2405f2e127d7166327a2ee2854ef97b5",
+            "update__pel_u8_code": "fd4f0489af096ff55c26d8449cab6771e93781e594c2b7f49add72034e8fd5d1",
+            "update__pel_u8_face": "ae49787cbe137e362b7cf82aca3dfb823ea05f614cdac5e5657727b0f76ba54c",
+            "update__pel_u8_facts": "c70edf94239b29f529606a28bbb5d938459c6e9c6b49e9b950bab808cb864133",
+            "update__pel_u8_shape": "312a94c3189d65aaf75490d4b44deb434b4257d88fc68232219c3a4654cfc2ec",
+            "vocab_digits": "1b61c9a5243dccebbef762f0eed7999a90a1383da262ce440203adf2e90d416c"
+          }
+        }
+      },
+      "independent": "checked: 76 traces, 3065833 inferences, 99092874 bytes by check.go; 76 traces, 3065833 inferences, 99092874 bytes by check.py; unchecked: 0",
+      "linked": [
+        {"platform": "macos-arm64", "sha256": "ff5e68b19020c0031c5c7ab47568bb423cf8bc0ead4f7532ad5064816f1df83c"},
+        {"platform": "macos-arm64", "sha256": "eb8d2c079a55fb9eaa33f4631bcc44c8b8f344525ec1a8d65c299aa622f607a8"},
+        {"platform": "linux-arm64", "sha256": "a3a644ef048ea3ea01b9ff8d383804f54b51637f0b9fb485ff7b64654ae2c762"},
+        {"platform": "linux-arm64", "sha256": "0683898334b07acf7b91d961ecaf444a3b7ae1bcf2056366c2531e93053f7629"}
+      ],
+      "policy_sha256": "6e409d2c34bb12c15dd1a054dfecc9fece36947c3ccaf963515e2a130a824832",
+      "proof_sets": {
+        "go": "a2f0db16a181c39f1004827d3f9234ce428b10e2d36d119a20f8ff3309b1f6af",
+        "py": "a2f0db16a181c39f1004827d3f9234ce428b10e2d36d119a20f8ff3309b1f6af"
+      },
+      "translations": 1241
+    }
+  },
+  "linux": ["dispatch-host", "dispatch-host-rust"],
+  "linux_receivers": [
+    {
+      "exports": 2,
+      "images": [
+        "ff5e68b19020c0031c5c7ab47568bb423cf8bc0ead4f7532ad5064816f1df83c",
+        "eb8d2c079a55fb9eaa33f4631bcc44c8b8f344525ec1a8d65c299aa622f607a8",
+        "a3a644ef048ea3ea01b9ff8d383804f54b51637f0b9fb485ff7b64654ae2c762",
+        "0683898334b07acf7b91d961ecaf444a3b7ae1bcf2056366c2531e93053f7629"
+      ],
+      "linked": 4,
+      "name": "dispatch",
+      "phase": "dispatch",
+      "policy_sha256": "6e409d2c34bb12c15dd1a054dfecc9fece36947c3ccaf963515e2a130a824832"
+    }
+  ],
+  "receiver_log": "PEL LINUX CHECKED /libraries-0 4\nPEL LINUX LIBRARIES 1\nPEL LINUX PASS 2"
+}

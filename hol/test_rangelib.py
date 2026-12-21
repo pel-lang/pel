@@ -91,7 +91,7 @@ class ReturnedRange(unittest.TestCase):
         return CHECK["release_rangelib"](ROOT, self.data, self.data["receiver_log"])
 
     def test_receipt(self):
-        self.data = json.loads((ROOT / "experiments/devloop/rangelib-m110.json").read_bytes())
+        self.data = json.loads((ROOT / "hol/fixtures/rangelib.json").read_bytes())
         summary = self.verify()
         self.assertEqual((summary["exports"], summary["rejections"]), (9, 32))
         bad = "0" * 64

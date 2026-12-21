@@ -4,7 +4,8 @@ import runpy
 import unittest
 
 
-ROOT = runpy.run_path(str(Path(__file__).with_name("edithistory.py")))["replay_root"]()
+ROOT = Path(__file__).resolve().parents[1]
+fixtures = runpy.run_path(str(ROOT / "hol/edit_fixture.py"))
 BENCH = runpy.run_path(str(ROOT / "benchmarks/worker-memory/compare.py"))
 CHECK = BENCH["CHECK"]
 replace = runpy.run_path(str(ROOT / "hol/test_guidance.py"))["replacements"]
@@ -14,8 +15,22 @@ BAD = "0" * 64
 class WorkerMemory(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.data = {key: json.loads((BENCH["RECORD"] / (key + ".json")).read_bytes()) for key in ("control", "after")}
         cls.limits = (ROOT / "hol/edit.json").read_bytes()
+        after = fixtures["editcheck"](CHECK)
+        control = json.loads(json.dumps(after))
+        pel = control["tools"]["pel"] = fixtures["digest"]("control")
+        control["full"]["tools"]["pel"] = pel
+        for name, trial in control["trials"].items():
+            trial["tools"]["pel"] = pel
+            peak = 350 if name in ("shared-1025", "shared-8191") else 180
+            trial["session"]["peak_mib"] = peak
+            for row in trial["phases"].values():
+                row["process"]["peak_mib"] = peak
+            trial["summary"] = CHECK["sessions"]["summarize"](trial["phases"])
+        verdict = CHECK["assess"](control, json.loads(cls.limits))
+        control["budget"].update(verdict)
+        control.update(passed=verdict["passed"], error="edit regression\n" + "\n".join(verdict["failures"]))
+        cls.data = dict(control=control, after=after)
 
     def validate(self):
         return BENCH["compare"](self.data["control"], self.data["after"], self.limits)

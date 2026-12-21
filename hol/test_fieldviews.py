@@ -12,7 +12,7 @@ BAD = "0" * 64
 
 class FieldViews(unittest.TestCase):
     def setUp(self):
-        self.data = json.loads((ROOT / "experiments/devloop/fieldviews-m110.json").read_bytes())
+        self.data = json.loads((ROOT / "hol/fixtures/fieldviews.json").read_bytes())
 
     def validate(self):
         return CHECK["release_fieldviews"](ROOT, self.data, self.data["receiver_log"])

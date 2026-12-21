@@ -15,7 +15,7 @@ replace = runpy.run_path(str(ROOT / "hol/test_guidance.py"))["replacements"]
 class Samples(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.report = json.loads((ROOT / "experiments/devloop/samples-m109.json").read_bytes())
+        cls.report = json.loads((ROOT / "hol/fixtures/samples.json").read_bytes())
 
     def validate(self):
         return CHECK["release_samples"](ROOT, self.report, self.report["receiver_log"])

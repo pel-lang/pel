@@ -2,8 +2,8 @@
 set -eu
 cd "$(dirname "$0")/.."
 triple=aarch64-unknown-linux-musl
+. ./hol/rustpaths.sh
 if [ "$(uname -s)" = Darwin ]; then
-  sysroot=$(rustc --print sysroot)
   linker="$sysroot/lib/rustlib/aarch64-apple-darwin/bin/rust-lld"
   export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER="$linker"
   export DYLD_LIBRARY_PATH="$sysroot/lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"

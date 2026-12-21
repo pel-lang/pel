@@ -1,10 +1,11 @@
-import json
+from copy import deepcopy
 from pathlib import Path
 import runpy
 import unittest
 
 
-ROOT = runpy.run_path(str(Path(__file__).with_name("edithistory.py")))["replay_root"]()
+ROOT = Path(__file__).resolve().parents[1]
+fixtures = runpy.run_path(str(ROOT / "hol/edit_fixture.py"))
 REPLAY = runpy.run_path(str(ROOT / "benchmarks/editloop/replay_motion.py"))
 WORK = REPLAY["recursive"]
 COMPARE = runpy.run_path(str(ROOT / "benchmarks/editloop/compare_recursion.py"))
@@ -15,8 +16,11 @@ OTHER = "f" * 64
 class RecursiveEdits(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.data = json.loads((COMPARE["RECORD"] / "after.json").read_bytes())
-        cls.before = json.loads((COMPARE["RECORD"] / "baseline.json").read_bytes())
+        cls.data = fixtures["graph"](REPLAY, recursion=True)
+        cls.before = deepcopy(cls.data)
+        for key in ("pel", "pel-prover"):
+            cls.before["tools"][key] = fixtures["digest"]("previous", key)
+        cls.before["binding"] = WORK["binding"](cls.before, REPLAY["motion"])
 
     def check(self):
         REPLAY["validate"](self.data, recursion=True)

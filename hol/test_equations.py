@@ -5,7 +5,8 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-EVIDENCE = ROOT / "experiments/devloop/equations-m109.json"
+fixture = runpy.run_path(str(ROOT / "hol/comparison_fixture.py"))
+EVIDENCE = ROOT / "hol/fixtures/equations.json"
 CHECK = runpy.run_path(str(ROOT / "hol/equationcheck.py"))
 replace = runpy.run_path(str(ROOT / "hol/test_guidance.py"))["replacements"]
 BAD = "0" * 64
@@ -71,8 +72,10 @@ class Runtime(unittest.TestCase):
     def test_images_and_reuse(self):
         m = runpy.run_path(str(ROOT / "benchmarks/equations/compare.py"))
         for name in CHECK["CASES"]:
-            path = ROOT / "experiments/runtime/equations-m109" / name
-            data = json.loads((path / "result.json").read_bytes())
+            path = fixture["directory"](self)
+            record = json.loads(m["RECORD"].read_bytes())["equations"][name]
+            data = fixture["switches"](path, m, record, name)
+
             def validate():
                 m["require"](data["passed"] is True and data["config"] == m["common"]["settings"](False),
                              "partial equation comparison")

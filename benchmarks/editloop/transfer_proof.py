@@ -10,10 +10,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-HERE = ROOT / "experiments/devloop/transfer-proof-m109"
-PATCH = HERE / "initial.patch"
-ORIGINAL = "c6a0f16c36f99f2c32a1e3cf55604af4def58da03cc85265df95c69eb99dedcf"
-RECORD = HERE.parent / "transfers-m109.json"
+RECORD = ROOT / "hol/fixtures/transfers.json"
 STEPS = ROOT / "prover/theories/transfersteps.thy"
 POLICY = ROOT / "hol/clients/entries.policy"
 WORK = runpy.run_path(str(ROOT / "hol/benchwork.py"))
@@ -31,7 +28,7 @@ def functions(quick):
 
 
 def inputs():
-    files = [Path(__file__).resolve(), PATCH, STEPS, STEPS.with_name("loadsteps.thy"), POLICY, RECORD, ROOT / "lib/copy_from.pel",
+    files = [Path(__file__).resolve(), STEPS, STEPS.with_name("loadsteps.thy"), POLICY, RECORD, ROOT / "lib/copy_from.pel",
              *(ROOT / "hol" / n for n in ("checkall.py", "check.py", "measure.py", "benchwork.py"))]
     for project in ("entries", "slots"):
         folder = ROOT / "examples" / project
@@ -65,7 +62,7 @@ def compile_theory(prover, out, libraries):
             "--save", out.with_suffix(".lib"), out, "--export", out.with_suffix(".holproof")]
 
 
-def rules(root, prover, source, env):
+def rules(root, prover, source, env, baseline, expected):
     live, = [p for p in deps(source / "combined_entry_body.lib") if p.name == "transfersteps.lib"]
     require(sha(live.with_suffix(".thy")) == sha(STEPS), "different transfer theory in tool")
     load, = [p for p in deps(live) if p.name == "loadsteps.lib"]
@@ -73,9 +70,8 @@ def rules(root, prover, source, env):
     place = root / "rules"
     place.mkdir()
     theory = place / "transfersteps.thy"
-    shutil.copyfile(STEPS, theory)
-    subprocess.run(["patch", "-s", "-f", "-F0", "-i", PATCH], cwd=place, check=True)
-    require(sha(theory) == ORIGINAL, "wrong restored transfer rules")
+    shutil.copyfile(baseline, theory)
+    require(sha(theory) == expected and expected != sha(STEPS), "wrong baseline transfer rules")
     uses = [p for p in deps(live) if p.name != "withinsteps.lib"]
     listing(theory, uses)
     subprocess.run(compile_theory(prover, theory, uses), env=env, cwd=place, check=True, stdout=subprocess.PIPE)
@@ -135,9 +131,9 @@ def summary(bodies):
                 bytes=sum(x["proof_bytes"] for x in bodies.values()), proofs=len(costs))
 
 
-def run(root, tools, quick, env, idle):
+def run(root, tools, quick, env, idle, baseline, expected):
     paths = prepare(root, tools, env)
-    steps = rules(root, tools / "pel-prover", paths["getwire"], env)
+    steps = rules(root, tools / "pel-prover", paths["getwire"], env, baseline, expected)
     result = dict(schema=SCHEMA, inputs=inputs(), quick=quick, modes={}, tools={
         name: sha(tools / name) for name in ("pel", "pel-prover", "pel-check")})
     for mode in MODES:
@@ -152,13 +148,14 @@ def run(root, tools, quick, env, idle):
     return result
 
 
-def validate(data, retained=False):
+def validate(data, expected, retained=False):
     quick = data["quick"]
     require(data["schema"] == SCHEMA and type(quick) is bool and (not retained or not quick)
             and data["inputs"] == inputs() and data["tools"].keys() == {"pel", "pel-check", "pel-prover"}
             and all(re.fullmatch("[0-9a-f]{64}", s) for s in data["tools"].values()), "different proof inputs")
     batches = data["modes"]
-    require(set(batches) == set(MODES) and batches["initial"]["rules"] == ORIGINAL
+    require(re.fullmatch("[0-9a-f]{64}", expected) and expected != sha(STEPS)
+            and set(batches) == set(MODES) and batches["initial"]["rules"] == expected
             and batches["bytes"]["rules"] == batches["points"]["rules"] == sha(STEPS), "wrong proof controls")
     for mode, batch in batches.items():
         CHECK(mode, batch["independent"], "all")
@@ -190,9 +187,12 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("output", type=Path)
     parser.add_argument("--bin", type=Path, required=True)
+    parser.add_argument("--baseline", type=Path, required=True, help="reference transfersteps.thy")
+    parser.add_argument("--expect", required=True, help="SHA-256 of the reference theory")
     parser.add_argument("--quick", action="store_true")
     parser.add_argument("--keep-work", action="store_true")
     args, idle = WORK["options"](parser)
+    require(sha(args.baseline) == args.expect and args.expect != sha(STEPS), "wrong baseline transfer rules")
     output = args.output.resolve()
     output.mkdir(parents=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith("PEL_")}
@@ -200,8 +200,8 @@ def main():
     data = {}
     with WORK["workspace"](output, data, not args.keep_work) as root:
         env["PEL_CACHE"] = str(root / "cache")
-        data.update(run(root, args.bin.resolve(), args.quick, env, idle))
-    print(validate(data), flush=True)
+        data.update(run(root, args.bin.resolve(), args.quick, env, idle, args.baseline.resolve(), args.expect))
+    print(validate(data, args.expect), flush=True)
     (output / "result.json").write_text(json.dumps(data, sort_keys=True, indent=2) + "\n")
 
 

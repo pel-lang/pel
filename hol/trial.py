@@ -12,9 +12,9 @@ import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-TRIAL = ROOT / "experiments/ga-trial"
+TRIAL = ROOT / "benchmarks/trial"
 LOCK = "8aa3854b11dac382ab29e9300cf129e5788e2c2144f6b9fa36b59c845ea2f01b"
-REVISIONS = TRIAL.parent / "ga-revisions"
+REVISIONS = TRIAL.parent / "revisions"
 CHANGES = "318bd2126484a1887765496413db1563ce05722c0c8b493383fead686dd9ce72"
 COMMAND_MODEL = "7a54b891817b0a48c2d2b7ddc3d64c39e8fae2f74a29125c8ab0fba845af2186"
 
@@ -72,7 +72,7 @@ def feedback(cases, version):
     recorded = REVISIONS if version else TRIAL
     select = lambda rows: {key: r for key, r in rows.items() if key.partition("/")[0] == version or not version}
     now = select(cases)
-    previous = select(json.loads((recorded / "results.json").read_text())["cases"])
+    previous = select(json.loads((recorded / "reference.json").read_bytes()))
     require(now.keys() == previous.keys() and len(now) == 10, "incomplete comparison")
     limits = json.loads((ROOT / "hol/budget.json").read_text())["limits"]
     result = {"over": []}
@@ -223,7 +223,7 @@ def exercise(name, case, pairs, args, linux, result, version, change):
     if args.strict:
         recorded = REVISIONS if version else TRIAL
         key = f"{version}/{name}" if version else name
-        expected = json.loads((recorded / "results.json").read_text())["cases"][key]
+        expected = json.loads((recorded / "reference.json").read_bytes())[key]
         require(result["source"] == expected["source"], "the recorded implementation has changed")
         check_review(data, name, version, expected["policy"], args.reviews)
     run("pack", pel, "pack", project, "-o", pack)
@@ -271,7 +271,7 @@ def exercise(name, case, pairs, args, linux, result, version, change):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Repeat the locked internal trial in a new directory.")
+    parser = argparse.ArgumentParser(description="Run the reference programs in a new directory.")
     parser.add_argument("--tools", required=True, type=Path)
     parser.add_argument("--work", required=True, type=Path)
     parser.add_argument("--cache", type=Path)
@@ -279,7 +279,7 @@ def main():
     parser.add_argument("--baseline", type=Path, help="exercise both revisions of a completed original trial")
     parser.add_argument("--initial", action="store_true")
     parser.add_argument("--strict", action="store_true")
-    parser.add_argument("--budget", action="store_true", help="enforce the internal feedback budgets")
+    parser.add_argument("--budget", action="store_true", help="enforce the feedback budgets")
     parser.add_argument("--jobs", type=int, default=1, help="projects in flight, one Linux guest at a time")
     args = parser.parse_args()
     if args.jobs < 1:

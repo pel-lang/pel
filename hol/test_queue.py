@@ -19,7 +19,7 @@ class MappedQueue(unittest.TestCase):
         self.assertEqual(host["path"], "/work/queue/queue-c")
 
     def setUp(self):
-        self.data = json.loads((ROOT / "experiments/devloop/queue-m113.json").read_bytes())
+        self.data = json.loads((ROOT / "hol/fixtures/queue.json").read_bytes())
 
     def verify(self):
         return CHECK["release_queue"](ROOT, self.data, self.data["receiver_log"])
@@ -54,7 +54,7 @@ class MappedQueue(unittest.TestCase):
             self.verify()
 
     def test_region_families_can_be_checked_together(self):
-        mapped = json.loads((ROOT / "experiments/devloop/mapped-m112.json").read_bytes())
+        mapped = json.loads((ROOT / "hol/fixtures/mapped.json").read_bytes())
         self.data["mapped"] = mapped["mapped"]
         self.data["linux_profiles"].update(mapped["linux_profiles"])
         for key in ("linux_regions", "linux", "commands"):

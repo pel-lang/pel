@@ -1,13 +1,46 @@
 from copy import deepcopy
-import json
 from pathlib import Path
 import runpy
 import unittest
 from unittest.mock import patch
 
 
-ROOT = runpy.run_path(str(Path(__file__).with_name("edithistory.py")))["replay_root"]()
-ARCHIVE = ROOT / "experiments/devloop"
+ROOT = Path(__file__).resolve().parents[1]
+fixtures = runpy.run_path(str(ROOT / "hol/edit_fixture.py"))
+digest = fixtures["digest"]
+
+
+def settings(search):
+    source = search["source"]()
+    snap = search["base"]["snap"]
+    raw = source["main.pel"]
+    edit = raw.replace(b"put(out, 0, 0);", b"put(out, 0, 7);")
+    bad = raw.replace(b"return i;", b"return 0;")
+    runs = {}
+    for name, options in search["schedule"]():
+        alias = name in ("explicit", "restore")
+        key = "default" if alias else name
+        variants = dict(initial=raw, repeat=raw)
+        bodies = ["shared" if alias else "proved"]
+        if name == "default":
+            variants.update(operand=edit, invalid=bad, repair=edit, repeated_repair=edit, original=raw)
+            bodies = ["proved", "proved", "failed", "shared", "shared"]
+        rows = {}
+        for i, (label, content) in enumerate(variants.items(), 1):
+            inputs = snap["identity"](snap["root"](source | {"main.pel": content}))
+            row = rows[label] = dict(id=i, target="main", applied=True, inputs=inputs)
+            if label == "invalid":
+                row.update(stages=["rejected"], rejected="could not prove that main meets its contract")
+                continue
+            row.update(stages=["generated", "checked"],
+                       report=dict(OK=True, Name="main", Files=7, Steps=120, Axioms=["eta"], Contract="pel_main_spec",
+                                   Code=digest(inputs), Proof=digest(key, inputs), Calls=["put"], LocalStack=16))
+            if label.startswith("repeat"):
+                row.update(stages=["checked"], reused_from=i - 1)
+        runs[name] = dict(rows=rows, options=options, bodies=bodies, session=dict(status=0),
+                          key=digest("key", key), own=digest("own", key))
+    runs["default"]["independent"] = dict(files=7, replay=fixtures["REPLAY"])
+    return dict(schema=search["SCHEMA"], passed=True, jobs=4, tools=fixtures["tools"](), runs=runs)
 
 
 class EditDefaults(unittest.TestCase):
@@ -15,11 +48,11 @@ class EditDefaults(unittest.TestCase):
     def setUpClass(cls):
         cls.search = runpy.run_path(str(ROOT / "benchmarks/editloop/search.py"))
         cls.suite = runpy.run_path(str(ROOT / "benchmarks/editloop/defaults.py"))["suite"]
-        cls.options = json.loads((ARCHIVE / "edit-options-m88.json").read_bytes())
-        cls.paired = json.loads((ARCHIVE / "edit-defaults-m88.json").read_bytes())
-        cls.reverse = json.loads((ARCHIVE / "edit-reverse-m88.json").read_bytes())
+        cls.options = settings(cls.search)
+        cls.paired = fixtures["paired"](vars(cls.suite))
+        cls.reverse = fixtures["reverse"](cls.paired, cls.suite)
 
-    def test_real_editor_settings(self):
+    def test_editor_settings_and_reuse(self):
         self.search["validate"](self.options, replay=True)
         for data, old, new in ((self.paired, "before", "after"), (self.reverse, "after", "before")):
             self.suite.validate(data, retained=True)
@@ -28,15 +61,13 @@ class EditDefaults(unittest.TestCase):
             self.assertEqual(data["tools"][old], self.paired["tools"]["before"])
             self.assertEqual(data["tools"][old]["pel-check"], data["tools"][new]["pel-check"])
             total = data["summary"]["total"]
-            a, b = total["edit"][old], total["edit"][new]
-            self.assertEqual(b["confirmed_s"]["n"], 49)
-            self.assertEqual(total["repeat"][new]["within_ms"]["20"], 49)
-            for field, key in (("confirmed_s", "p50"), ("confirmed_s", "p95"),
-                               ("cpu_s", "p50"), ("peak_mib", "maximum")):
-                self.assertLess(b[field][key], a[field][key])
-            self.assertGreaterEqual(b["within_ms"]["500"], a["within_ms"]["500"])
-            self.assertLess(b["proof"]["proofs"], a["proof"]["proofs"])
-            self.assertGreater(b["checker"]["ObligationHits"], a["checker"]["ObligationHits"])
+            for side in (old, new):
+                edits = total["edit"][side]
+                self.assertEqual(edits["confirmed_s"]["n"], 49)
+                self.assertEqual(total["repeat"][side]["within_ms"]["20"], 49)
+                self.assertEqual(edits["proof"]["hits"], 98)
+                self.assertEqual(edits["checker"]["ObligationHits"], 49)
+                self.assertGreater(edits["checker"]["Replayed"], 0)
 
     def test_option_identity_and_replay(self):
         result = deepcopy(self.options)

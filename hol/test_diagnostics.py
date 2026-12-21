@@ -82,7 +82,7 @@ class Diagnostics(unittest.TestCase):
         self.assertEqual(excerpt(BoundedLog(b"short\n"))[0], "short")
         self.assertEqual(excerpt(BoundedLog(b"tool"), BoundedLog(b"stopped"))[0], "tool\nstopped")
         self.assertEqual(self.supervise(b"", 13)[0], ("build", "build returned 13"))
-        data = FIRST + "증명".encode() * 6000 + LAST
+        data = FIRST + "∀∃".encode() * 6000 + LAST
         for limit in (3500, 16384):
             text, _ = excerpt(BoundedLog(data), limit=limit)
             self.assertNotIn("\ufffd", text)

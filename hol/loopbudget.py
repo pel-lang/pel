@@ -456,8 +456,19 @@ def cache_totals(series, name):
     return {}
 
 
+def reference(series):
+    checks = evaluate(series)["checks"]
+    stages = {name: dict(costs={key: row[key]["median"] for key in COSTS}, caches=cache_totals(series, name))
+              for name, row in checks.items()}
+    return dict(schema=series["schema"], label=series.get("label"), stages=stages)
+
+
 def compare(previous, current):
-    a, b = evaluate(previous)["checks"], evaluate(current)["checks"]
+    return compare_reference(reference(previous), current)
+
+
+def compare_reference(previous, current):
+    a, b = previous["stages"], evaluate(current)["checks"]
     if previous["schema"] == "pel-scale-1" and current["schema"] in ("pel-scale-2", "pel-scale-3"):
         require(set(a) == set(SCALE) and set(b) == set(SCALE) | {"shift", "shift_replay"},
                 "incompatible scale stages")
@@ -469,12 +480,16 @@ def compare(previous, current):
     stages = {}
     for name in a:
         costs, caches = {}, {}
+        require(a[name]["costs"].keys() == set(COSTS), "incomplete baseline costs")
         for k in COSTS:
-            old, new = (v[name][k]["median"] for v in (a, b))
+            old, new = number(a[name]["costs"][k], k, 0.000001), b[name][k]["median"]
             costs[k] = dict(before=old, after=new, ratio=round(new / old, 5))
-        before, after = cache_totals(previous, name), cache_totals(current, name)
+        before, after = a[name]["caches"], cache_totals(current, name)
+        require(before.keys() == after.keys(), "incompatible cache totals")
         for k, (hits, count) in after.items():
             old_hits, old_count = before[k]
+            require(type(old_hits) is int and type(old_count) is int and 0 <= old_hits <= old_count,
+                    "invalid baseline cache count")
             change = 100 * (hits / count - old_hits / old_count) if count and old_count else None
             caches[k] = dict(before=[old_hits, old_count], after=[hits, count],
                              percentage_points=None if change is None else round(change, 4))
@@ -482,11 +497,12 @@ def compare(previous, current):
     return stages
 
 
-def compare_files(baseline, path):
+def compare_files(baseline, path, *, compact=False):
     prior, current = baseline.read_bytes(), path.read_bytes()
+    inspect = compare_reference if compact else compare
     return dict(schema="pel-measurement-change-1", baseline_sha256=hashlib.sha256(prior).hexdigest(),
                 current_sha256=hashlib.sha256(current).hexdigest(),
-                stages=compare(json.loads(prior), json.loads(current)))
+                stages=inspect(json.loads(prior), json.loads(current)))
 
 
 def main():

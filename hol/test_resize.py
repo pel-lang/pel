@@ -16,7 +16,7 @@ class BatchBudget(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.budget = json.loads((HERE / "features.json").read_bytes())
-        cls.report = json.loads((HERE.parent / "experiments/devloop/feature-batch.json").read_bytes())
+        cls.report = runpy.run_path(str(HERE / "devloop_fixture.py"))["feature"]("batch")
         cls.assess = staticmethod(runpy.run_path(str(HERE / "loopbudget.py"))["assess_feature"])
 
     def test_release_budget_counts_search_and_replay(self):
@@ -44,7 +44,7 @@ class ReservationBudget(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.budget = json.loads((HERE / "features.json").read_bytes())
-        cls.report = json.loads((HERE.parent / "experiments/devloop/feature-reserve.json").read_bytes())
+        cls.report = runpy.run_path(str(HERE / "devloop_fixture.py"))["feature"]("reserve")
         cls.assess = staticmethod(runpy.run_path(str(HERE / "loopbudget.py"))["assess_feature"])
 
     def test_release_budget_counts_search_and_replay(self):
@@ -302,7 +302,7 @@ class Transfers(unittest.TestCase):
 class ResizeEvidence(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.record = json.loads((HERE.parent / "experiments/devloop/resize-checks.json").read_bytes())
+        cls.record = json.loads((HERE.parent / "hol/fixtures/resize-checks.json").read_bytes())
         cls.validate = staticmethod(runpy.run_path(str(HERE / "release.py"))["resize_results"])
         cls.log = "\n".join(cls.record["linux_log"])
 
@@ -384,7 +384,7 @@ class BatchEvidence(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.record = json.loads((HERE.parent / "experiments/devloop/batch-checks.json").read_bytes())
+        cls.record = json.loads((HERE.parent / "hol/fixtures/batch-checks.json").read_bytes())
         cls.validate = staticmethod(runpy.run_path(str(HERE / "release.py"))["batch_results"])
         cls.log = "\n".join(cls.record["linux_log"])
 
@@ -456,7 +456,7 @@ class BatchEvidence(unittest.TestCase):
 class ReserveEvidence(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.record = json.loads((HERE.parent / "experiments/devloop/reserve-checks.json").read_bytes())
+        cls.record = json.loads((HERE.parent / "hol/fixtures/reserve-checks.json").read_bytes())
         cls.validate = staticmethod(runpy.run_path(str(HERE / "release.py"))["reserve_results"])
         cls.log = "\n".join(cls.record["linux_log"])
 
@@ -513,7 +513,7 @@ class ReserveEvidence(unittest.TestCase):
 class SequenceEvidence(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.record = json.loads((HERE.parent / "experiments/devloop/sequence-checks.json").read_bytes())
+        cls.record = json.loads((HERE.parent / "hol/fixtures/sequence-checks.json").read_bytes())
         cls.validate = staticmethod(runpy.run_path(str(HERE / "release.py"))["sequence_results"])
         cls.log = "\n".join(cls.record["linux_log"])
 
@@ -569,7 +569,7 @@ class SequenceEvidence(unittest.TestCase):
 class VectorEvidence(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.record = json.loads((HERE.parent / "experiments/devloop/vector-checks.json").read_bytes())
+        cls.record = json.loads((HERE.parent / "hol/fixtures/vector-checks.json").read_bytes())
         cls.validate = staticmethod(runpy.run_path(str(HERE / "release.py"))["vector_results"])
         cls.log = "\n".join(cls.record["linux_log"])
 
@@ -629,7 +629,7 @@ class VectorEvidence(unittest.TestCase):
 class HandoffEvidence(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.record = json.loads((HERE.parent / "experiments/devloop/handoff-checks.json").read_bytes())
+        cls.record = json.loads((HERE.parent / "hol/fixtures/handoff-checks.json").read_bytes())
         cls.validate = staticmethod(runpy.run_path(str(HERE / "release.py"))["handoff_results"])
         cls.log = "\n".join(cls.record["linux_log"])
 

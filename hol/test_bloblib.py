@@ -14,7 +14,7 @@ class OwnedValues(unittest.TestCase):
         return CHECK["release_bloblib"](ROOT, self.data, self.data["receiver_log"])
 
     def test_replace_load_and_consume(self):
-        self.data = json.loads((ROOT / "experiments/devloop/bloblib-m113.json").read_bytes())
+        self.data = json.loads((ROOT / "hol/fixtures/bloblib.json").read_bytes())
         report = self.verify()
         self.assertEqual((report["exports"], report["rejections"]), (10, 28))
         bad = "0" * 64

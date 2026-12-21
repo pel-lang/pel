@@ -806,7 +806,7 @@ impl State {
         let owner = self.owners.iter().find(|o| o.name == name && o.mutable)
             .ok_or_else(|| format!("line {line}: {name} needs a mutable buffer owner"))?;
         if matches!(change, Change::Reserve(_)) && self.param.as_deref() == Some(name.as_str()) {
-            return Err(format!("line {line}: cannot change the storage of parameter owner {name} (needs an arena, M106)"));
+            return Err(format!("line {line}: resizing the owner parameter {name} requires its arena"));
         }
         let used = owner.length.as_ref().ok_or_else(|| format!("line {line}: {name} is not a buffer"))?;
         self.no_children(line, &name)?;
@@ -1307,7 +1307,7 @@ impl State {
                 Match(e, branches)
             }
             Return(_) if self.param.is_some() => {
-                return Err(format!("line {line}: a function with an owner returns only its length until M105; write return;"));
+                return Err(format!("line {line}: use `return;` to return the length of the owned buffer"));
             }
             ReturnUnit if self.param.is_some() => {
                 falls = false;
@@ -1400,7 +1400,7 @@ impl State {
         }
         let marked: Vec<usize> = (0..args.len()).filter(|&i| matches!(&args[i].kind, ExprKind::Call(g, _) if g == "#lend")).collect();
         if marked.len() > 1 {
-            return Err(format!("line {line}: one owner per signature until M105"));
+            return Err(format!("line {line}: a function accepts at most one owner parameter"));
         }
         let Some(&k) = marked.first() else {
             return Err(format!("line {line}: &mut own can only be a whole argument of a call"));
@@ -1505,7 +1505,7 @@ impl State {
         let name = super::instance::template(&f).to_string();
         let found: Vec<usize> = (0..args.len()).filter(|&i| matches!(&args[i].kind, ExprKind::Call(g, _) if Pass::of_marker(g).is_some())).collect();
         if found.len() > 1 {
-            return Err(format!("line {line}: one owner per signature until M105"));
+            return Err(format!("line {line}: a function accepts at most one owner parameter"));
         }
         let Some(&k) = found.first() else {
             return Err(format!("line {line}: an owner can only be a whole argument of a call"));

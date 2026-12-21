@@ -9,8 +9,9 @@ import runpy
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+fixture = runpy.run_path(str(ROOT / "hol/comparison_fixture.py"))
 CHECKS = runpy.run_path(str(ROOT / "hol/mapcheck.py"))
-EVIDENCE = ROOT / "experiments/devloop/remap-m109.json"
+EVIDENCE = ROOT / "hol/fixtures/remap.json"
 replacements = runpy.run_path(str(ROOT / "hol/test_guidance.py"))["replacements"]
 
 
@@ -134,9 +135,10 @@ class Measurement(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.bench = runpy.run_path(str(ROOT / "benchmarks/remap/compare.py"))
-        cls.base = ROOT / "experiments/runtime/remap-m109"
+        cls.base = fixture["directory"](cls)
         cls.system = json.loads(EVIDENCE.read_bytes())["remap"]
-        cls.records = {k: json.loads((cls.base / k / "result.json").read_bytes()) for k in cls.bench["NATIVE"]}
+        cls.records = {k: fixture["comparison"](cls.base / k, cls.bench, cls.system, cls.bench["COUNTS"], k)
+                       for k in cls.bench["NATIVE"]}
 
     def validate(self, name):
         data = self.records[name]

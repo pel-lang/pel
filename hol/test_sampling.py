@@ -1,6 +1,5 @@
 from copy import deepcopy
 import ctypes
-import json
 from pathlib import Path
 import runpy
 import sys
@@ -79,12 +78,20 @@ class Samplers(unittest.TestCase):
                 self.assertEqual(resident(23), 6144)
 
 
-class Retained(unittest.TestCase):
+class SamplingRecords(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         bench = runpy.run_path(str(HERE.parent / "benchmarks/verification/sampling.py"))
         cls.check = staticmethod(bench["validate"])
-        cls.data = json.loads((HERE.parent / "experiments/devloop/sampling-m87.json").read_bytes())
+        shapes = {}
+        lanes = ("table", "direct")
+        for name, tree in bench["SHAPES"].items():
+            n = bench["members"](tree)
+            samples = [{lane: dict(wall_us=40 + i, cpu_us=20, rss_kib=[8192] * n)
+                        for lane in (lanes if i % 2 == 0 else lanes[::-1])} for i in range(24)]
+            shapes[name] = dict(trials=samples, members=n, summary=bench["summarize"](samples, lanes))
+        cls.data = dict(schema="pel-sampling-1", passed=True, baseline=False, count=24, sources=bench["sources"](),
+                        shapes=shapes, idle=dict(limit=30, paused=0, groups={k: [0.1] for k in shapes}))
 
     def test_retained_sampling(self):
         self.check(self.data, retained=True)

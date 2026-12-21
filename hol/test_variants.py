@@ -5,13 +5,14 @@ import runpy
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+fixture = runpy.run_path(str(ROOT / "hol/comparison_fixture.py"))
 checks = runpy.run_path(str(ROOT / "hol/variantcheck.py"))
 
 
 class Variants(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.report = json.loads((ROOT / "experiments/devloop/variants-m109.json").read_bytes())
+        cls.report = json.loads((ROOT / "hol/fixtures/variants.json").read_bytes())
 
     def check(self, report):
         return checks["release_variants"](ROOT, report, report["receiver_log"])
@@ -128,9 +129,9 @@ class Measurement(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.measurement = runpy.run_path(str(ROOT / "benchmarks/variants/compare.py"))
-        cls.base = ROOT / "experiments/runtime/variants-m109"
-        cls.record = json.loads((cls.base / "result.json").read_bytes())
-        cls.system = json.loads((ROOT / "experiments/devloop/variants-m109.json").read_bytes())["variants"]
+        cls.base = fixture["directory"](cls)
+        cls.system = json.loads((ROOT / "hol/fixtures/variants.json").read_bytes())["variants"]
+        cls.record = fixture["comparison"](cls.base, cls.measurement, dict.fromkeys(("baseline", "code"), cls.system["code"]), (42, 42))
 
     def validate(self):
         record = self.record

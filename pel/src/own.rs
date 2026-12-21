@@ -440,12 +440,12 @@ pub(super) fn expand(declared: Declared, sig: Signature) -> Res<Option<Owned>> {
             sig.free.push((space.clone(), Some(var(line, &made(space)))));
             return Ok(Some(Owned::Made(space.clone(), b.clone())));
         }
-        ([_, (_, _, line, _), ..], _) => return Err(format!("line {line}: one owner per signature until M105")),
+        ([_, (_, _, line, _), ..], _) => return Err(format!("line {line}: a function accepts at most one owner parameter")),
         ([(b, _, line, taken)], result) => {
             match (result, taken) {
                 (None, false) => {}
                 (None, true) => return Err(format!("line {line}: {b} is taken by value; give it back with -> (c: own {b})")),
-                (Some((_, of, rl)), _) if of != b => return Err(format!("line {rl}: one owner per signature until M105")),
+                (Some((_, of, rl)), _) if of != b => return Err(format!("line {rl}: a function accepts at most one owner parameter")),
                 (Some((_, _, rl)), false) => return Err(format!("line {rl}: {b} is borrowed with &mut own and goes back by itself; take it as {b}: own [T] to return it")),
                 (Some(_), true) => {}
             }
@@ -453,7 +453,7 @@ pub(super) fn expand(declared: Declared, sig: Signature) -> Res<Option<Owned>> {
         }
     };
     if sig.result.is_some() {
-        return Err(format!("line {line}: a function with an owner returns only its length until M105"));
+        return Err(format!("line {line}: a function with an owner can only return the length of the owned buffer"));
     }
     if let (true, Some((c, _, rl))) = (taken, declared.result) {
         if sig.params.iter().any(|(x, _)| x == c) {

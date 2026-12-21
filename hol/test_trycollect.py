@@ -14,7 +14,7 @@ class MixedResults(unittest.TestCase):
         return CHECK["release_trycollect"](ROOT, self.data, self.data["receiver_log"])
 
     def test_error_after_move_and_error_during_iteration(self):
-        self.data = json.loads((ROOT / "experiments/devloop/trycollect-m110.json").read_bytes())
+        self.data = json.loads((ROOT / "hol/fixtures/trycollect.json").read_bytes())
         report = self.verify()
         self.assertEqual((report["exports"], report["rejections"]), (4, 20))
         bad = "0" * 64

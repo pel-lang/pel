@@ -11,7 +11,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 ACCESS = HERE.parent / "access"
 SHARED = HERE.parent / "contractbench.py"
-DEVLOOP = ROOT / "experiments/devloop"
+FIXTURES = ROOT / "hol/fixtures"
 common = runpy.run_path(str(SHARED))
 facts = common["facts"]
 base, bench, layouts, report, work, cfg, sha, require, PROVED = (
@@ -22,7 +22,7 @@ PHASES = {"forward": "forwarding", "transfer": "transfers", "auto": "grouped"}
 
 
 def record(variant):
-    return DEVLOOP / (PHASES[variant] + "-m109.json")
+    return FIXTURES / (PHASES[variant] + ".json")
 
 
 def suite(library, variant="forward"):

@@ -5,9 +5,50 @@ import runpy
 import tempfile
 import unittest
 
-ROOT = runpy.run_path(str(Path(__file__).with_name("edithistory.py")))["replay_root"]()
+ROOT = Path(__file__).resolve().parents[1]
+fixtures = runpy.run_path(str(ROOT / "hol/edit_fixture.py"))
 bench = runpy.run_path(str(ROOT / "benchmarks/replay/compare.py"))
 validate, checksum = (bench[k] for k in ("validate", "checksum"))
+prepare = runpy.run_path(str(ROOT / "benchmarks/replay/prepare.py"))
+
+
+def receipt(directory, path):
+    policy = json.loads(path.read_bytes())
+    name = policy["name"]
+    files = [name + ".h", name + ".rs", "linux-arm64/lib" + name + ".a", "macos-arm64/lib" + name + ".a"]
+    exports, bodies = {}, {}
+    for i, (symbol, approved) in enumerate(policy["exports"].items()):
+        bodies[symbol] = checksum([symbol, approved["theorem_sha256"]])
+        exports[symbol] = dict(verified=True, target=approved["format"], policy_sha256=checksum(approved),
+                               stack_bytes=approved["stack_bytes"], proofs=7, inference_steps=120,
+                               shared_model_proofs=2 if i else 0, checked_theorems=list(approved["theorem_sha256"]),
+                               function_sha256=bodies[symbol])
+    for relative in [*files, "proofs/shared.model", *("proofs/" + s + ".pack" for s in exports)]:
+        entry = directory / relative
+        entry.parent.mkdir(parents=True, exist_ok=True)
+        entry.write_bytes(relative.encode())
+    case = bench["inventory"](directory, path)
+    result = dict(name=name, abi=policy["abi"], format=policy["format"], verified=True, exports=exports,
+                  policy_sha256=case["policy"], body_sha256=bodies, files_sha256={k: case["files"][k] for k in files})
+    return dict(case, result=result, receipt=checksum(result))
+
+
+def comparison():
+    with tempfile.TemporaryDirectory() as scratch:
+        cases = {k: receipt(Path(scratch) / k, policy) for k, (policy, _) in prepare["CASES"].items()}
+    current = bench["verifier"](ROOT)
+    source = dict(before=dict(current, **{"check.go": checksum("other checker")}), after=current)
+    tools = {k: checksum(k) for k in bench["TOOLS"]}
+    runs = []
+    for key, case, side in bench["schedule"](cases, 6):
+        wall = .1 if side == "before" else .2
+        cost = dict(status=0, samples=5, sample_interval_s=.02, cpu_s=.06, user_s=.05, system_s=.01,
+                    wall_s=wall, group_rss_mib=20, maxrss_mib=22, peak_mib=22)
+        runs.append(dict(label=key, case=case, tool=side, verifier=tools[side], cost=cost, receipt=cases[case]["receipt"]))
+    data = dict(schema=bench["SCHEMA"], passed=True, cases=cases, rounds=6, runs=runs, source=source,
+                inputs=bench["inputs"](), gomaxprocs=4, host=dict(cpu="test", go="go version test"),
+                idle=fixtures["idle"](r["label"] for r in runs), tools=tools)
+    return dict(data, summary=bench["summarize"](data))
 
 
 class Order(unittest.TestCase):
@@ -26,7 +67,7 @@ class Order(unittest.TestCase):
 class Comparison(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.report = json.loads((ROOT / "experiments/devloop/replay-m88/result.json").read_bytes())
+        cls.report = comparison()
 
     def test_comparison(self):
         r = self.report
@@ -37,13 +78,10 @@ class Comparison(unittest.TestCase):
         self.assertEqual(r["cases"]["vectors"]["result"]["abi"], "arm64-records-1")
         self.assertEqual(r["cases"]["nested"]["accepted"]["name"], "nested")
         self.assertEqual(len(r["runs"]), r["rounds"] * 8)
+        self.assertEqual(r["summary"]["ratio"]["wall_s"], 2.)
 
-    def test_archived_comparison_matches_reproduction_inputs(self):
-        prepare = runpy.run_path(str(ROOT / "benchmarks/replay/prepare.py"))
+    def test_current_verifier_and_receiver_policies(self):
         r = self.report
-        with tempfile.TemporaryDirectory() as scratch:
-            old = prepare["baseline"](Path(scratch))
-            self.assertEqual(r["source"]["before"], bench["verifier"](old))
         self.assertEqual(r["source"]["after"], bench["verifier"](ROOT))
         self.assertEqual(set(r["cases"]), set(prepare["CASES"]))
         for name, (policy, _) in prepare["CASES"].items():
@@ -51,11 +89,11 @@ class Comparison(unittest.TestCase):
             self.assertEqual(r["cases"][name]["accepted"], json.loads(policy.read_bytes()))
 
     def test_editor_uses_the_same_compiler_and_prover_in_both_orders(self):
-        folder = ROOT / "experiments/devloop/replay-m88"
-        check = runpy.run_path(str(ROOT / "benchmarks/editloop/defaults.py"))["validate"]
-        a, b = (json.loads((folder / f"edit-{k}.json").read_bytes()) for k in ("a", "br"))
+        suite = runpy.run_path(str(ROOT / "benchmarks/editloop/defaults.py"))["suite"]
+        a = fixtures["paired"](vars(suite), change="pel-check")
+        b = fixtures["reverse"](a, suite)
         for report in (a, b):
-            check(report, retained=True)
+            suite.validate(report, retained=True)
             self.assertEqual(report["settings"], {})
             pair = report["tools"]
             changed = {tool for tool in pair["before"] if pair["before"][tool] != pair["after"][tool]}

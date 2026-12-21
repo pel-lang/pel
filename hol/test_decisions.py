@@ -16,7 +16,7 @@ BAD = "f" * 64
 class Decisions(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.report = json.loads((ROOT / "experiments/devloop/decisions-m109.json").read_bytes())
+        cls.report = json.loads((ROOT / "hol/fixtures/decisions.json").read_bytes())
 
     def validate(self):
         return D["release_decisions"](ROOT, self.report, self.report["receiver_log"])

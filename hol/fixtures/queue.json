@@ -1,0 +1,608 @@
+{
+  "commands": [
+    {"name": "queue build mapqueue", "phase": "queue", "seconds": 1.0, "status": 0},
+    {"name": "queue build mapoffer", "phase": "queue", "seconds": 1.0, "status": 0},
+    {"name": "queue build mappoll", "phase": "queue", "seconds": 1.0, "status": 0},
+    {"name": "rustc", "phase": "queue", "seconds": 1.0, "status": 0},
+    {"name": "cc", "phase": "queue", "seconds": 1.0, "status": 0},
+    {"name": "rust-lld", "phase": "queue", "seconds": 1.0, "status": 0},
+    {"name": "rustc", "phase": "queue", "seconds": 1.0, "status": 0},
+    {"name": "independent region replay", "phase": "queue", "seconds": 1.0, "status": 0},
+    {"name": "queue link mapqueue", "phase": "queue", "seconds": 1.0, "status": 0},
+    {
+      "name": "queue reject mapqueue",
+      "phase": "queue",
+      "rejection": "linked bytes differ",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "queue link mapoffer", "phase": "queue", "seconds": 1.0, "status": 0},
+    {
+      "name": "queue reject mapoffer",
+      "phase": "queue",
+      "rejection": "linked bytes differ",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "queue link mappoll", "phase": "queue", "seconds": 1.0, "status": 0},
+    {
+      "name": "queue reject mappoll",
+      "phase": "queue",
+      "rejection": "linked bytes differ",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "queue reject conversion",
+      "phase": "queue",
+      "rejection": "region_machine differs from ",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "queue reject value",
+      "phase": "queue",
+      "rejection": "the postcondition does not follow",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "queue reject state",
+      "phase": "queue",
+      "rejection": "what ring_offer__pel_u64 requires does not follow",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "queue reject capacity",
+      "phase": "queue",
+      "rejection": "the postcondition does not follow",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "queue reject prefix",
+      "phase": "queue",
+      "rejection": "could not prove uniqueness of area",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "queue reject order",
+      "phase": "queue",
+      "rejection": "the postcondition does not follow",
+      "seconds": 1.0,
+      "status": 1
+    }
+  ],
+  "linux": ["queue-c", "queue-rust"],
+  "linux_profiles": {
+    "queue-c": {"cpu_ns": 338000, "peak_kib": 2832, "wall_ns": 553583},
+    "queue-rust": {"cpu_ns": 9040000, "peak_kib": 2960, "wall_ns": 9315875}
+  },
+  "linux_regions": [
+    {
+      "checked_theorems": [
+        "pel_main_unique",
+        "pel_main_unique_area",
+        "program_machine_code",
+        "program_sized",
+        "region_machine_code",
+        "region_made",
+        "region_requires",
+        "region_result",
+        "region_sized",
+        "region_word_adapter",
+        "region_word_gate",
+        "region_word_loaded",
+        "vm_machine_code"
+      ],
+      "function_sha256": "c3facc43ebbf3805bb90a8d1424f68faf586bba86d1e9d5fbe3997ad148860bc",
+      "inference_steps": 2757725,
+      "linked": [
+        {
+          "path": "queue-c",
+          "platform": "linux-arm64",
+          "sha256": "8d0c657e35106b3ee399c5e8499d1466073256846d5a6d140c45314d6552a7c2"
+        },
+        {
+          "path": "queue-rust",
+          "platform": "linux-arm64",
+          "sha256": "95bd83bd5e1d5ab3010902bf32437d44baf2598c8766cb4d8ab0225c14b4b231"
+        }
+      ],
+      "policy_sha256": "bfecd69d77dfe463ff34185ff7059535d475c17aea48a14053fde952601c7f83",
+      "proofs": 39,
+      "shared_model_proofs": 0,
+      "stack_bytes": 272,
+      "symbol": "pel_mapqueue",
+      "target": "pel-linux-arm64-region64-1",
+      "verified": true
+    },
+    {
+      "checked_theorems": [
+        "pel_main_unique",
+        "pel_main_unique_area",
+        "program_machine_code",
+        "program_sized",
+        "region_machine_code",
+        "region_made",
+        "region_requires",
+        "region_result",
+        "region_sized",
+        "region_word_adapter",
+        "region_word_gate",
+        "region_word_loaded",
+        "vm_machine_code"
+      ],
+      "function_sha256": "a528d18d150f23643a6eb9e77f6e720137365efc1aadf7252a46d50d273187de",
+      "inference_steps": 2640559,
+      "linked": [
+        {
+          "path": "queue-c",
+          "platform": "linux-arm64",
+          "sha256": "8d0c657e35106b3ee399c5e8499d1466073256846d5a6d140c45314d6552a7c2"
+        },
+        {
+          "path": "queue-rust",
+          "platform": "linux-arm64",
+          "sha256": "95bd83bd5e1d5ab3010902bf32437d44baf2598c8766cb4d8ab0225c14b4b231"
+        }
+      ],
+      "policy_sha256": "935dbf3453196f4191942a3bd5e07e46c3b6dd219011ff0b089c5aa48db24927",
+      "proofs": 42,
+      "shared_model_proofs": 0,
+      "stack_bytes": 192,
+      "symbol": "pel_mapoffer",
+      "target": "pel-linux-arm64-region64-1",
+      "verified": true
+    },
+    {
+      "checked_theorems": [
+        "pel_main_unique",
+        "pel_main_unique_area",
+        "program_machine_code",
+        "program_sized",
+        "region_machine_code",
+        "region_made",
+        "region_requires",
+        "region_result",
+        "region_sized",
+        "region_word_adapter",
+        "region_word_gate",
+        "region_word_loaded",
+        "vm_machine_code"
+      ],
+      "function_sha256": "ff8f609c7df24c5e338805ccae07ee913004d817f545778d589b9b51d93c54f9",
+      "inference_steps": 2693658,
+      "linked": [
+        {
+          "path": "queue-c",
+          "platform": "linux-arm64",
+          "sha256": "8d0c657e35106b3ee399c5e8499d1466073256846d5a6d140c45314d6552a7c2"
+        },
+        {
+          "path": "queue-rust",
+          "platform": "linux-arm64",
+          "sha256": "95bd83bd5e1d5ab3010902bf32437d44baf2598c8766cb4d8ab0225c14b4b231"
+        }
+      ],
+      "policy_sha256": "612f221c6edd3f30129d4821f165d52513fee1fb0c92678f9a75dc2cfd3dd18d",
+      "proofs": 42,
+      "shared_model_proofs": 0,
+      "stack_bytes": 288,
+      "symbol": "pel_mappoll",
+      "target": "pel-linux-arm64-region64-1",
+      "verified": true
+    }
+  ],
+  "queue": {
+    "apps": {
+      "mapoffer": {
+        "adapter": "050180d22108c59a",
+        "bundle": "e70bc0fbcecbcc6cad307ec9e9f1955c38009f29048e406a715040a3582dbeec",
+        "code": "e04171bdcdc3a9702a2ea51e12561274f9e77986b54bd1a5e003ab76474dcecf",
+        "elapsed_seconds": 1.0,
+        "entry": "main.pel",
+        "image": "052080d2a57c059ba67c059ba67c069b3f0006eba2020054ec031eaaed0302aaee0300aaef0301aae6ff9fd22600068bc608c59aa27c069b050080d2260080d2c07965f8c17966f8a902001020013fd6fe030caa3f000feb830000544f0000b405000014810000b4000080d2000400d1c0035fd6050080d2260080d2c27966f8c07925f8c17926f8810000b4e3030faae4030daa20000014c0035fd6e90300aaea0301aaeb0302aae20000b43f0002eba2020054e10000b4230080d2081b80d20b000014010200b4e81a80d208000014e10302aa620080d2430480d2040080d2840400d1050080d2c81b80d2010000d4060080d2c6fc3fd11f0006eb62000054e1030baac0035fd6e00309aae1030aaac0035fd6050180d22108c59aff8301d1fd0300f9fe0700f9dd0500100b0480d25f000beb62000054450080d2240000148a0080d25f0101eb63000054450080d21f000014261000d14a0080d20a786af85f0106eb60000054450080d2180000140a0080d20a786af85f0106eb63000054450080d2120000142b0080d20b786bf8df000beb62000054450080d20c000014470080d20b0180d28c0080d26b7d0c9b08000b8b291000d1e10307aae20308aae30309aaa0033fd6e50300aae00305aafd0340f9fe0740f9ff830191c0035fd60100001401000014ff8301d1f30300f9f50700f9f70b00f9f90f00f9fd1300f9fe1700f9dd0400102a0080d206786af8df0003eb61000054050080d217000014e80303aa0a0080d209786af8f30300aaf50302aaf70304aaf90306aae00308aae10309aae20319aaa0033fd6ea0300aae00313aae20315aae40317aae60319aae7030aaa447827f82a0080d2cb0400910b782af8250080d2e00305aaf30340f9f50740f9f70b40f9f90f40f9fd1340f9fe1740f9ff830191c0035fd601000014010000140b0001cb5f000beb620000542300028b030000140b0001cb43000bcbe00303aac0035fd6",
+        "linked": [
+          {
+            "path": "queue-c",
+            "platform": "linux-arm64",
+            "sha256": "8d0c657e35106b3ee399c5e8499d1466073256846d5a6d140c45314d6552a7c2"
+          },
+          {
+            "path": "queue-rust",
+            "platform": "linux-arm64",
+            "sha256": "95bd83bd5e1d5ab3010902bf32437d44baf2598c8766cb4d8ab0225c14b4b231"
+          }
+        ],
+        "machine": "a528d18d150f23643a6eb9e77f6e720137365efc1aadf7252a46d50d273187de",
+        "machine_bytes": 712,
+        "manifest_sha256": "9d5bd56953dd57b4143215dd084d242b937e50f652845fee57b3782d9a7b6c18",
+        "name": "mapoffer",
+        "object": "597f953c01bf73ddc0c5570cebb41359b2ddbdd57d7be92a4b3ba9c88ab09cd3",
+        "objects": {"linux-arm64": "597f953c01bf73ddc0c5570cebb41359b2ddbdd57d7be92a4b3ba9c88ab09cd3"},
+        "packages": {
+          "ring": {
+            "dependencies": [],
+            "files": {
+              "advance_index.pel": "c481acd854f8904950a39a44ba17e27c7ffd43fe55f8fd4691ed4b0a214221f4",
+              "contiguous.pel": "90d4d6dfd93988c2d1b0c50a00db42093374e96e9dcc87e2de98a5dd6ab0243f",
+              "ring_drain.pel": "d9ac53e9d4e43aa36d484d5fd70aedcffe14619940f444e8da26af2cfa96d84c",
+              "ring_expand.pel": "e0cb132a09085e405d0bf5760874d46e4f200e408091ee1773c269368a2468c4",
+              "ring_front.peli": "f4c431860f294cd1b8a7c481a77cd3fb5873e640c4e8961f9c3c6dcb4eb08905",
+              "ring_offer.pel": "de9ad9d82d6a71332a722d7813e8599568127f0cc9ff375d940cd78379c77642",
+              "ring_poll.pel": "949d7ef3c62b0e8f2fc7e42222cfbb75f654fe6ef2e66659876e8b2dc77affe3"
+            },
+            "sha256": "59e0deee10174992dcc5c7d90ac6838a1651b5ab35586e5a29da68a784c12b4b",
+            "version": "1.0.0"
+          }
+        },
+        "policy_sha256": "935dbf3453196f4191942a3bd5e07e46c3b6dd219011ff0b089c5aa48db24927",
+        "proof_bundle_bytes": 29561138,
+        "proof_work": {
+          "bytes": 7964979,
+          "regenerated": [
+            "advance_index_body",
+            "advance_index_code",
+            "advance_index_face",
+            "advance_index_facts",
+            "advance_index_ranges",
+            "advance_index_shape",
+            "main_body",
+            "main_code",
+            "main_face",
+            "main_facts",
+            "main_shape",
+            "program",
+            "regionentry",
+            "ring_offer__pel_u64_body",
+            "ring_offer__pel_u64_code",
+            "ring_offer__pel_u64_face",
+            "ring_offer__pel_u64_facts",
+            "ring_offer__pel_u64_shape",
+            "vocab_digits"
+          ],
+          "reused": []
+        },
+        "proofs": {
+          "advance_index_body": "4caf61e161871a96a42765e9a543da31545de8ffed978c08f0bcd3c48caf3a56",
+          "advance_index_code": "8865c67a15e25f9e8152d4c2878262ab18bc620723fe6d0158d5b0e1116e45b0",
+          "advance_index_face": "fb60e047dcf52d49d9498d2ecbf99ba63fccf2d077b7945bedbe3e1239c31005",
+          "advance_index_facts": "5de3c3c6b9b08cb9ba3d778e02155825994bae8b83b57b757b17796cec018399",
+          "advance_index_ranges": "17431926bff6dcf4bc10766e87468decf95928ceb7050bf758aa7f9a019cd53b",
+          "advance_index_shape": "e5900c791412c0685c7f4d8c02f3f5ccab615ba90d36cf79e5802f56d756a37b",
+          "main_body": "09a8027c977efcc434ddc24eb621b6be9e09c4a9e70899774800840ace72b381",
+          "main_code": "a0d3977acf6a9d7e6a96b7db7995fcbf66aa7f4f53e290289faaae9aa2472a3c",
+          "main_face": "6e74b32dc0ad86ac9dcf065156b20263b447577b1a58c266580b501aaf3f073c",
+          "main_facts": "acc4f05c6e2f58c8698e89149f627f2fbe743810fef7b01c060ebc505919d2aa",
+          "main_shape": "583215c9b70bff1e02d065793880dd71a54ecc3a9d6b0959bbabd9dba5ae796f",
+          "program": "f2b0dabe84ffd9b11dea454c6a35a49ac4a8caa617082599e507ccc7050574cc",
+          "regionentry": "92349eb357cf3c5ccdf6db31322fdc8f5e1514173795b97aa1a67e7ab9630d52",
+          "ring_offer__pel_u64_body": "74e0ba92e489cb4b1804620f48f6e8524a577617bbf74778cbfcecaaced51e7c",
+          "ring_offer__pel_u64_code": "7eed85cf5df42c4101f179b29cdf2cd1c6d4c91c20342d5ce63747d663201ce5",
+          "ring_offer__pel_u64_face": "ceb327dd0adebbc47b98ea871c21bda5d904bbdb4f3fef97866a9cce617f4e9c",
+          "ring_offer__pel_u64_facts": "e960ffae45345fa6ff836f8deffd816118cf6cdcf9ea629d074848aa322b9ece",
+          "ring_offer__pel_u64_shape": "3d569e3a999d9ea0f7a3969d8427fec581edaa7cd70546caaee047e6b6fc0d17",
+          "vocab_digits": "1b61c9a5243dccebbef762f0eed7999a90a1383da262ce440203adf2e90d416c"
+        },
+        "sources": {
+          "advance_index.pel": "c481acd854f8904950a39a44ba17e27c7ffd43fe55f8fd4691ed4b0a214221f4",
+          "contiguous.pel": "90d4d6dfd93988c2d1b0c50a00db42093374e96e9dcc87e2de98a5dd6ab0243f",
+          "main.pel": "a50ce4efb9ad72b61e369d5c774732555ab21e49832f00673aeb9f50a31c76ef",
+          "pel.toml": "2e9630b84f2fe98b6ea88f7a9dfcc7374f5965ef10b5a7ce83cc989498ef5212",
+          "ring_drain.pel": "d9ac53e9d4e43aa36d484d5fd70aedcffe14619940f444e8da26af2cfa96d84c",
+          "ring_expand.pel": "e0cb132a09085e405d0bf5760874d46e4f200e408091ee1773c269368a2468c4",
+          "ring_front.peli": "f4c431860f294cd1b8a7c481a77cd3fb5873e640c4e8961f9c3c6dcb4eb08905",
+          "ring_offer.pel": "de9ad9d82d6a71332a722d7813e8599568127f0cc9ff375d940cd78379c77642",
+          "ring_poll.pel": "949d7ef3c62b0e8f2fc7e42222cfbb75f654fe6ef2e66659876e8b2dc77affe3"
+        },
+        "target": "region64",
+        "verification": {
+          "checked_theorems": [
+            "pel_main_unique",
+            "pel_main_unique_area",
+            "program_machine_code",
+            "program_sized",
+            "region_machine_code",
+            "region_made",
+            "region_requires",
+            "region_result",
+            "region_sized",
+            "region_word_adapter",
+            "region_word_gate",
+            "region_word_loaded",
+            "vm_machine_code"
+          ],
+          "function_sha256": "a528d18d150f23643a6eb9e77f6e720137365efc1aadf7252a46d50d273187de",
+          "inference_steps": 2640559,
+          "object_sha256": "597f953c01bf73ddc0c5570cebb41359b2ddbdd57d7be92a4b3ba9c88ab09cd3",
+          "policy_sha256": "935dbf3453196f4191942a3bd5e07e46c3b6dd219011ff0b089c5aa48db24927",
+          "proofs": 42,
+          "shared_model_proofs": 0,
+          "stack_bytes": 192,
+          "symbol": "pel_mapoffer",
+          "target": "pel-linux-arm64-region64-1",
+          "verified": true
+        },
+        "verified": true
+      },
+      "mappoll": {
+        "adapter": "050180d22108c59a",
+        "bundle": "1a6c585db8f9baa0ca8d53bac7554494b16bb86c204a9004648866e5bbf2351b",
+        "code": "ce07646ab22ebea9b555e127323241a9d8280c4c81797651e383dd34f3f869e9",
+        "elapsed_seconds": 1.0,
+        "entry": "main.pel",
+        "image": "052080d2a57c059ba67c059ba67c069b3f0006eba2020054ec031eaaed0302aaee0300aaef0301aae6ff9fd22600068bc608c59aa27c069b050080d2260080d2c07965f8c17966f8a902001020013fd6fe030caa3f000feb830000544f0000b405000014810000b4000080d2000400d1c0035fd6050080d2260080d2c27966f8c07925f8c17926f8810000b4e3030faae4030daa20000014c0035fd6e90300aaea0301aaeb0302aae20000b43f0002eba2020054e10000b4230080d2081b80d20b000014010200b4e81a80d208000014e10302aa620080d2430480d2040080d2840400d1050080d2c81b80d2010000d4060080d2c6fc3fd11f0006eb62000054e1030baac0035fd6e00309aae1030aaac0035fd6050180d22108c59aff4302d1f30300f9f90700f9fd0b00f9fe0f00f93d0b0010e68301910b0480d25f000beb62000054450080d24c0000148a0080d25f0101eb63000054450080d2470000140a0080d22b1000d1cb782af84a0080d20a786af80b0080d2cb786bf85f010beb60000054450080d23c0000140a0080d20a786af80b0080d2cb786bf85f010beb63000054450080d2340000140a0080d2ca786af82b0080d20b786bf85f010beb62000054450080d22c000014c98000910a0080d22a792af8c98000912b0080d22a792bf8470080d20b0180d28c0080d26b7d0c9b08000b8b291000d1c5800091f30300aaf90306aae10307aae20308aae30309aae40305aae50307aaa0033fd6ea0300aae00313aae60319aae7030aaa2a0080d2c7782af8c98000910a0080d22a796af80b0080d25f010beb410100544a0080d22b0080d2cb786bf8cb782af86b0080d2ca786af80a782bf8250080d202000014050080d2e00305aaf30340f9f90740f9fd0b40f9fe0f40f9ff430291c0035fd60100001401000014ff4302d1f30300f9f70700f9fa0b00f9fd0f00f9fe1300f9fd070010e78301910a0080d22b0080d20b786bf8eb782af80a0080d2ea786af80b0080d25f010bebe10000540a0080d22b0080d28b782af88b782bf8060080d2270000142a0080d20b0080d20b786bf8eb782af84a0080d22b0080d2eb786bf84b786bf8eb782af8ec0303aa2a0080d2ed786af82e0080d2f30300aaf70304aafa0307aae0030caae1030daae2030eaaa0033fd6ea0300aae00313aae40317aae7031aaae8030aaa6a0080d2e8782af80b0080d2ea786af80a782bf82a0080d2ec786bf88c0500d10c782af88b782bf88b782af84a0080d2e6786af8e00306aaf30340f9f70740f9fa0b40f9fd0f40f9fe1340f9ff430291c0035fd601000014010000140b0001cb5f000beb620000542300028b030000140b0001cb43000bcbe00303aac0035fd6",
+        "linked": [
+          {
+            "path": "queue-c",
+            "platform": "linux-arm64",
+            "sha256": "8d0c657e35106b3ee399c5e8499d1466073256846d5a6d140c45314d6552a7c2"
+          },
+          {
+            "path": "queue-rust",
+            "platform": "linux-arm64",
+            "sha256": "95bd83bd5e1d5ab3010902bf32437d44baf2598c8766cb4d8ab0225c14b4b231"
+          }
+        ],
+        "machine": "ff8f609c7df24c5e338805ccae07ee913004d817f545778d589b9b51d93c54f9",
+        "machine_bytes": 988,
+        "manifest_sha256": "0393533cde7e8a015464f0f9ea05b59b15ba9f4923a2746f0a231a07316095c9",
+        "name": "mappoll",
+        "object": "76ff0783199e635c0e938e11184a9bc8fb298d1c0fd729e0d882c6fe05697fdf",
+        "objects": {"linux-arm64": "76ff0783199e635c0e938e11184a9bc8fb298d1c0fd729e0d882c6fe05697fdf"},
+        "packages": {
+          "ring": {
+            "dependencies": [],
+            "files": {
+              "advance_index.pel": "c481acd854f8904950a39a44ba17e27c7ffd43fe55f8fd4691ed4b0a214221f4",
+              "contiguous.pel": "90d4d6dfd93988c2d1b0c50a00db42093374e96e9dcc87e2de98a5dd6ab0243f",
+              "ring_drain.pel": "d9ac53e9d4e43aa36d484d5fd70aedcffe14619940f444e8da26af2cfa96d84c",
+              "ring_expand.pel": "e0cb132a09085e405d0bf5760874d46e4f200e408091ee1773c269368a2468c4",
+              "ring_front.peli": "f4c431860f294cd1b8a7c481a77cd3fb5873e640c4e8961f9c3c6dcb4eb08905",
+              "ring_offer.pel": "de9ad9d82d6a71332a722d7813e8599568127f0cc9ff375d940cd78379c77642",
+              "ring_poll.pel": "949d7ef3c62b0e8f2fc7e42222cfbb75f654fe6ef2e66659876e8b2dc77affe3"
+            },
+            "sha256": "59e0deee10174992dcc5c7d90ac6838a1651b5ab35586e5a29da68a784c12b4b",
+            "version": "1.0.0"
+          }
+        },
+        "policy_sha256": "612f221c6edd3f30129d4821f165d52513fee1fb0c92678f9a75dc2cfd3dd18d",
+        "proof_bundle_bytes": 30158707,
+        "proof_work": {
+          "bytes": 9831951,
+          "regenerated": [
+            "advance_index_body",
+            "advance_index_code",
+            "advance_index_face",
+            "advance_index_facts",
+            "advance_index_ranges",
+            "advance_index_shape",
+            "main_body",
+            "main_code",
+            "main_face",
+            "main_facts",
+            "main_shape",
+            "program",
+            "regionentry",
+            "ring_poll__pel_u64_body",
+            "ring_poll__pel_u64_code",
+            "ring_poll__pel_u64_face",
+            "ring_poll__pel_u64_facts",
+            "ring_poll__pel_u64_shape",
+            "vocab_digits"
+          ],
+          "reused": []
+        },
+        "proofs": {
+          "advance_index_body": "4caf61e161871a96a42765e9a543da31545de8ffed978c08f0bcd3c48caf3a56",
+          "advance_index_code": "8865c67a15e25f9e8152d4c2878262ab18bc620723fe6d0158d5b0e1116e45b0",
+          "advance_index_face": "fb60e047dcf52d49d9498d2ecbf99ba63fccf2d077b7945bedbe3e1239c31005",
+          "advance_index_facts": "5de3c3c6b9b08cb9ba3d778e02155825994bae8b83b57b757b17796cec018399",
+          "advance_index_ranges": "17431926bff6dcf4bc10766e87468decf95928ceb7050bf758aa7f9a019cd53b",
+          "advance_index_shape": "e5900c791412c0685c7f4d8c02f3f5ccab615ba90d36cf79e5802f56d756a37b",
+          "main_body": "e1aaeb925314e9111eb143397409b27a5e9732ee8b5c60ec1fd9433b60403919",
+          "main_code": "1dfe77d2f55a286d05733c12775b6acd74445530dc899883d91086e9a79848fe",
+          "main_face": "9afcafd072e62cabfa1e9961c9c923f869dba16ea5376ca4381579dcdde00cd8",
+          "main_facts": "33a8d335d3b8744d78c227c689a11f5585b0b133227e0e4b8e7dde6f351edc6d",
+          "main_shape": "583215c9b70bff1e02d065793880dd71a54ecc3a9d6b0959bbabd9dba5ae796f",
+          "program": "cd40881f5e497e5a490df94647dacb992da00cf5e52c7d0989b1040bf21b5785",
+          "regionentry": "ed44785eacba3ff3ed6119feab87bb94478a3110a4a525639eabb9da245fc04d",
+          "ring_poll__pel_u64_body": "b3c2407fe27a434afbf7f3756612da9a35de8700b8e5710902164a1b0bb2a67c",
+          "ring_poll__pel_u64_code": "c2dbc6203e2c144fb4a009b421608e3794a5ace91504775c28fa53ea7567583c",
+          "ring_poll__pel_u64_face": "fbd91ae2adecdc631d3e148f1d5187a113a75f6cea74b2fd377cf40471d9d12d",
+          "ring_poll__pel_u64_facts": "1818966cc27c65d10d550df5564d42bc102be67237ae84715caa8e464920de46",
+          "ring_poll__pel_u64_shape": "fc427dcf55b53ffa0154c17c61e94226e9eab2a1a97fba1f09dbb87589ded9d7",
+          "vocab_digits": "1b61c9a5243dccebbef762f0eed7999a90a1383da262ce440203adf2e90d416c"
+        },
+        "sources": {
+          "advance_index.pel": "c481acd854f8904950a39a44ba17e27c7ffd43fe55f8fd4691ed4b0a214221f4",
+          "contiguous.pel": "90d4d6dfd93988c2d1b0c50a00db42093374e96e9dcc87e2de98a5dd6ab0243f",
+          "main.pel": "368aba74fa9addff07d685085ea098515a6548edbfa1a91d38afa251c764e255",
+          "pel.toml": "2e9630b84f2fe98b6ea88f7a9dfcc7374f5965ef10b5a7ce83cc989498ef5212",
+          "ring_drain.pel": "d9ac53e9d4e43aa36d484d5fd70aedcffe14619940f444e8da26af2cfa96d84c",
+          "ring_expand.pel": "e0cb132a09085e405d0bf5760874d46e4f200e408091ee1773c269368a2468c4",
+          "ring_front.peli": "f4c431860f294cd1b8a7c481a77cd3fb5873e640c4e8961f9c3c6dcb4eb08905",
+          "ring_offer.pel": "de9ad9d82d6a71332a722d7813e8599568127f0cc9ff375d940cd78379c77642",
+          "ring_poll.pel": "949d7ef3c62b0e8f2fc7e42222cfbb75f654fe6ef2e66659876e8b2dc77affe3"
+        },
+        "target": "region64",
+        "verification": {
+          "checked_theorems": [
+            "pel_main_unique",
+            "pel_main_unique_area",
+            "program_machine_code",
+            "program_sized",
+            "region_machine_code",
+            "region_made",
+            "region_requires",
+            "region_result",
+            "region_sized",
+            "region_word_adapter",
+            "region_word_gate",
+            "region_word_loaded",
+            "vm_machine_code"
+          ],
+          "function_sha256": "ff8f609c7df24c5e338805ccae07ee913004d817f545778d589b9b51d93c54f9",
+          "inference_steps": 2693658,
+          "object_sha256": "76ff0783199e635c0e938e11184a9bc8fb298d1c0fd729e0d882c6fe05697fdf",
+          "policy_sha256": "612f221c6edd3f30129d4821f165d52513fee1fb0c92678f9a75dc2cfd3dd18d",
+          "proofs": 42,
+          "shared_model_proofs": 0,
+          "stack_bytes": 288,
+          "symbol": "pel_mappoll",
+          "target": "pel-linux-arm64-region64-1",
+          "verified": true
+        },
+        "verified": true
+      },
+      "mapqueue": {
+        "adapter": "050180d22108c59a",
+        "bundle": "09e78ab2b994e3a5259864dc3b17522bbd65cd1d3bad3b45fc28d081401e41ff",
+        "code": "7c13b83936154b17fb1edbfdb1df0cff45fcb921709c19b4f8e5a5398b868360",
+        "elapsed_seconds": 1.0,
+        "entry": "main.pel",
+        "image": "052080d2a57c059ba67c059ba67c069b3f0006eba2020054ec031eaaed0302aaee0300aaef0301aae6ff9fd22600068bc608c59aa27c069b050080d2260080d2c07965f8c17966f8a902001020013fd6fe030caa3f000feb830000544f0000b405000014810000b4000080d2000400d1c0035fd6050080d2260080d2c27966f8c07925f8c17926f8810000b4e3030faae4030daa20000014c0035fd6e90300aaea0301aaeb0302aae20000b43f0002eba2020054e10000b4230080d2081b80d20b000014010200b4e81a80d208000014e10302aa620080d2430480d2040080d2840400d1050080d2c81b80d2010000d4060080d2c6fc3fd11f0006eb62000054e1030baac0035fd6e00309aae1030aaac0035fd6050180d22108c59aff4302d1f30300f9f50700f9f90b00f9fd0f00f9fe1300f9bd0e0010e68301910a0080d2c2782af82a0080d2c3782af84a0080d2c4782af88a0080d25f0101eb63000054450080d2610000146a0080d22b1000d1cb782af80a0080d2ca786af80b0480d25f010beb820100540a0080d20a782af82b0080d20a782bf84b0080d26c0080d2cd786cf80d782bf80a782cf8250080d24e0000148a0080d24b0080d20b786bf8cb782af86a0080d2ca786af88b0080d2cb786bf85f010beb62000054450080d2420000140a0080d20a786af88b0080d2cb786bf85f010beb63000054450080d23a0000148a0080d2ca786af82b0080d20b786bf85f010beb62000054450080d2320000148a0080d2ca786af86b0080d2cb786bf85f010beb61000054250080d22a0000148a0080d2ca786af80b0080d20b786bf84a010bcb2b0080d20b786bf85f010bebe30000544a0080d26b0080d2cb786bf80b782af8250080d21b0000144d0080d20b0180d28c0080d26b7d0c9b0e000b8b2f1000d18a0080d2c2786af8f30300aaf50302aaf90306aae1030daae2030eaae3030faae40315aaa0033fd6ea0300aae00313aae60319aae2030aaaaa0080d2c2782af84b0080d2ca786af80a782bf8250080d2e00305aaf30340f9f50740f9f90b40f9fd0f40f9fe1340f9ff430291c0035fd60100001401000014ff0302d1f30300f9f60700f9f90b00f9fd0f00f9fe1300f9bd090010e68301910a0080d20b0080d20b786bf8cb782af82a0080d22b0080d20b786bf8cb782af84a0080d20c0080d2cc786cf88b000ccbcb782af84a0080d2ca786af82b0080d2cb786bf85f010bebea279f9a0b0080d25f010bebea179f9a0b0080d25f010bebea179f9a9f0003ebeb179f9a0c0080d27f010cebeb179f9a4a010b8b4b0080d25f010bebea179f9a0b0080d25f010beb61000054e50303aa1d0000146a0080d24c0080d2cb786cf86b000bcbcb782af80b0080d2c7786bf8c8786af8c9786cf8f30300aaf60303aaf90306aae00302aae10316aae20307aae30308aae40309aaa0033fd6ea0300aae00313aae30316aae60319aae7030aaa0a0080d26b0080d2cb786bf80b782af8e50303aae00305aaf30340f9f60740f9f90b40f9fd0f40f9fe1340f9ff030291c0035fd601000014010000145f0003eb62010054e70304aa0a0080d25f0107eb02020054e70400d16a00078b4b00078b0b786bf80b782af8f8ffff17080080d21f0104ebe20000546a00088b4b00088b0b786bf80b782af808050091f9ffff17e00304aac0035fd6",
+        "linked": [
+          {
+            "path": "queue-c",
+            "platform": "linux-arm64",
+            "sha256": "8d0c657e35106b3ee399c5e8499d1466073256846d5a6d140c45314d6552a7c2"
+          },
+          {
+            "path": "queue-rust",
+            "platform": "linux-arm64",
+            "sha256": "95bd83bd5e1d5ab3010902bf32437d44baf2598c8766cb4d8ab0225c14b4b231"
+          }
+        ],
+        "machine": "c3facc43ebbf3805bb90a8d1424f68faf586bba86d1e9d5fbe3997ad148860bc",
+        "machine_bytes": 1216,
+        "manifest_sha256": "b7a71201a3d8e5946794ba8a85741d5b211627b44430d6c18b6e0c0862d0cedd",
+        "name": "mapqueue",
+        "object": "62afc11b496536d863bb615ffa774b63b50b144942a242e18dd69355b6ba9d3d",
+        "objects": {"linux-arm64": "62afc11b496536d863bb615ffa774b63b50b144942a242e18dd69355b6ba9d3d"},
+        "packages": {
+          "ring": {
+            "dependencies": [],
+            "files": {
+              "advance_index.pel": "c481acd854f8904950a39a44ba17e27c7ffd43fe55f8fd4691ed4b0a214221f4",
+              "contiguous.pel": "90d4d6dfd93988c2d1b0c50a00db42093374e96e9dcc87e2de98a5dd6ab0243f",
+              "ring_drain.pel": "d9ac53e9d4e43aa36d484d5fd70aedcffe14619940f444e8da26af2cfa96d84c",
+              "ring_expand.pel": "e0cb132a09085e405d0bf5760874d46e4f200e408091ee1773c269368a2468c4",
+              "ring_front.peli": "f4c431860f294cd1b8a7c481a77cd3fb5873e640c4e8961f9c3c6dcb4eb08905",
+              "ring_offer.pel": "de9ad9d82d6a71332a722d7813e8599568127f0cc9ff375d940cd78379c77642",
+              "ring_poll.pel": "949d7ef3c62b0e8f2fc7e42222cfbb75f654fe6ef2e66659876e8b2dc77affe3"
+            },
+            "sha256": "59e0deee10174992dcc5c7d90ac6838a1651b5ab35586e5a29da68a784c12b4b",
+            "version": "1.0.0"
+          }
+        },
+        "policy_sha256": "bfecd69d77dfe463ff34185ff7059535d475c17aea48a14053fde952601c7f83",
+        "proof_bundle_bytes": 30566848,
+        "proof_work": {
+          "bytes": 11838250,
+          "regenerated": [
+            "copy_within__pel_u64_body",
+            "copy_within__pel_u64_code",
+            "copy_within__pel_u64_face",
+            "copy_within__pel_u64_facts",
+            "copy_within__pel_u64_shape",
+            "main_body",
+            "main_code",
+            "main_face",
+            "main_facts",
+            "main_shape",
+            "program",
+            "regionentry",
+            "ring_expand__pel_u64_body",
+            "ring_expand__pel_u64_code",
+            "ring_expand__pel_u64_face",
+            "ring_expand__pel_u64_facts",
+            "ring_expand__pel_u64_shape",
+            "vocab_digits"
+          ],
+          "reused": []
+        },
+        "proofs": {
+          "copy_within__pel_u64_body": "d62e81c36e7ae1f67dc46e0c1533b3bfebdaaf7f72b35c66f2e31534ce3623f9",
+          "copy_within__pel_u64_code": "324c19572b17d4fb49cd7ddfc71d72ea7fd097a42be3188df89b6ba571592330",
+          "copy_within__pel_u64_face": "9463131bd27b0d5ef37b782780aa6f8bc33479bad521b6d9dd38ae1d2586aea8",
+          "copy_within__pel_u64_facts": "c34372355c4af67bf63c8fd516c8d0affb8d96ff7bd40cdd659fe7520aa10292",
+          "copy_within__pel_u64_shape": "b61ceb10700386ad514fd1afbba7bf0dd543d5d11385ac2ca87cd52bf7c4c040",
+          "main_body": "1a89d815894a9e52a26245cbbd8e219cdb5c872deefe71533609002b4c37dd18",
+          "main_code": "e5dd1cb6299a7abb188759536049ddebe26120e2f1521c00671ed6212958a4c2",
+          "main_face": "e8ef15aba23204611f9c9f392f245c62b1a157206a4a3216e2881379e254dcbc",
+          "main_facts": "ae6cd3b32365ab80d0c1d181be8615ee257b383300bbfca069951a3f6b098e98",
+          "main_shape": "f409dafe7228eb665a88db03db91642a1095b4499f09177106a5aaf4d91033ca",
+          "program": "798aa58e65a33f6ee787a9502e28f0a1bb44820fc1ffebf9cf0861890be125ce",
+          "regionentry": "ccea4b4b727da4b1d24191acdceab3982e22f49ad448a3b3a2b7a7e030dd8105",
+          "ring_expand__pel_u64_body": "fcf4c56c05c74a2d17833a4ebd57ee5160fbf164531dfad4a872b0b48271bd6c",
+          "ring_expand__pel_u64_code": "403b68739293135ca0daf7adb18399a78954b6efac22033cc1645014da0eaad2",
+          "ring_expand__pel_u64_face": "1fca6feb1c4ed11abe5486333aceb4901a0823faa90712aa915485cc84f652bb",
+          "ring_expand__pel_u64_facts": "c6489046838d4219b35ec01dc82f944a7e9554e372cf14abd01849c7d5dc49d4",
+          "ring_expand__pel_u64_shape": "8195b0659b82cfb71f5692b6f45a9702bfb8fa1ec7f7b7948f52cdd6977ef0d6",
+          "vocab_digits": "1b61c9a5243dccebbef762f0eed7999a90a1383da262ce440203adf2e90d416c"
+        },
+        "sources": {
+          "advance_index.pel": "c481acd854f8904950a39a44ba17e27c7ffd43fe55f8fd4691ed4b0a214221f4",
+          "contiguous.pel": "90d4d6dfd93988c2d1b0c50a00db42093374e96e9dcc87e2de98a5dd6ab0243f",
+          "main.pel": "b347166aa4a9a5d42d2ce68784448fb17698f7a5c20ce8f6ca4d59a1e554c374",
+          "pel.toml": "2e9630b84f2fe98b6ea88f7a9dfcc7374f5965ef10b5a7ce83cc989498ef5212",
+          "ring_drain.pel": "d9ac53e9d4e43aa36d484d5fd70aedcffe14619940f444e8da26af2cfa96d84c",
+          "ring_expand.pel": "e0cb132a09085e405d0bf5760874d46e4f200e408091ee1773c269368a2468c4",
+          "ring_front.peli": "f4c431860f294cd1b8a7c481a77cd3fb5873e640c4e8961f9c3c6dcb4eb08905",
+          "ring_offer.pel": "de9ad9d82d6a71332a722d7813e8599568127f0cc9ff375d940cd78379c77642",
+          "ring_poll.pel": "949d7ef3c62b0e8f2fc7e42222cfbb75f654fe6ef2e66659876e8b2dc77affe3"
+        },
+        "target": "region64",
+        "verification": {
+          "checked_theorems": [
+            "pel_main_unique",
+            "pel_main_unique_area",
+            "program_machine_code",
+            "program_sized",
+            "region_machine_code",
+            "region_made",
+            "region_requires",
+            "region_result",
+            "region_sized",
+            "region_word_adapter",
+            "region_word_gate",
+            "region_word_loaded",
+            "vm_machine_code"
+          ],
+          "function_sha256": "c3facc43ebbf3805bb90a8d1424f68faf586bba86d1e9d5fbe3997ad148860bc",
+          "inference_steps": 2757725,
+          "object_sha256": "62afc11b496536d863bb615ffa774b63b50b144942a242e18dd69355b6ba9d3d",
+          "policy_sha256": "bfecd69d77dfe463ff34185ff7059535d475c17aea48a14053fde952601c7f83",
+          "proofs": 39,
+          "shared_model_proofs": 0,
+          "stack_bytes": 272,
+          "symbol": "pel_mapqueue",
+          "target": "pel-linux-arm64-region64-1",
+          "verified": true
+        },
+        "verified": true
+      }
+    },
+    "clients": {
+      "c": "6959e7da56b602619a705b0f07d891e2a437d1b8012fc067f8c2689366ac939e",
+      "rs": "a4c3bd3efaabcf982c590c4e6d43b454193f4a8669a54d616fcf652425429fee"
+    },
+    "elapsed_seconds": 1.0,
+    "independent": "checked: 81 traces, 3366541 inferences, 108889435 bytes by check.go; 81 traces, 3366541 inferences, 108889435 bytes by check.py; unchecked: 0",
+    "workload": {
+      "empty": 7,
+      "peak": 24572,
+      "popped": 73288,
+      "pushed": 97857,
+      "rejected": 25456,
+      "remaining": 24569,
+      "steps": 196608
+    }
+  },
+  "receiver_log": "PEL LINUX CHECKED /regions-0 2\nPEL LINUX CHECKED /regions-1 2\nPEL LINUX CHECKED /regions-2 2\nPEL LINUX REGIONS 3\nPEL LINUX PROFILE queue-c 553583 338000 2832\nPEL LINUX PROFILE queue-rust 9315875 9040000 2960\nPEL LINUX PASS 2",
+  "seconds": 1.0
+}

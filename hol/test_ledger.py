@@ -98,7 +98,7 @@ class Space(unittest.TestCase):
     @patch.dict(os.environ, PEL_DISK_GB="15")
     def test_resume_reserves_space_for_unfinished_suites(self):
         check = release["check_space"]
-        complete = {"proofs", "milestones", "systems"}
+        complete = {"proofs", "programs", "systems"}
         with patch.dict(check.__globals__, free_gb=lambda path: 31):
             check(HERE, complete, None)
             for steps in (set(), {"rust", "install"}, *(complete - {name} for name in complete)):
@@ -109,7 +109,7 @@ class Space(unittest.TestCase):
     def test_explicit_headroom_keeps_the_configured_stop_line(self):
         check = release["check_space"]
         with patch.dict(check.__globals__, free_gb=lambda path: 26):
-            for steps in (set(), {"proofs", "milestones", "systems"}):
+            for steps in (set(), {"proofs", "programs", "systems"}):
                 self.assertEqual(check(HERE, steps, 6), 20)
                 with self.assertRaisesRegex(SystemExit, "7 GB above the 20 GB"):
                     check(HERE, steps, 7)
@@ -211,7 +211,7 @@ class Resume(unittest.TestCase):
     def test_required_reports_are_part_of_a_completed_step(self):
         reports = release["stage_reports"]
         self.assertEqual(reports(self.out, self.work, "proofs"), (self.build / "cpu.thy",))
-        self.assertEqual(set(reports(self.out, self.work, "milestones")),
+        self.assertEqual(set(reports(self.out, self.work, "programs")),
                          {self.out / (name + ".json") for name in ("trial", "revisions", "batch", "producers")})
         for name in ("modulebench", "snapshotbench", "toolbench", "confirm-heap"):
             self.assertEqual(reports(self.out, self.work, name), (self.build / name / "result.json",))

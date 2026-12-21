@@ -14,7 +14,7 @@ class TextBuffer(unittest.TestCase):
         return CHECK["release_utext"](ROOT, self.data, self.data["receiver_log"])
 
     def test_text_proofs(self):
-        self.data = json.loads((ROOT / "experiments/devloop/utext-m113.json").read_bytes())
+        self.data = json.loads((ROOT / "hol/fixtures/utext.json").read_bytes())
         report = self.verify()
         self.assertEqual((report["exports"], report["rejections"]), (6, 16))
         bad = "0" * 64

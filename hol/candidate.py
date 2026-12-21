@@ -156,8 +156,8 @@ def performance_costs(files, hashes, source, tools, replay, result, system):
     equal(hashes[prefix + "features.json"], source["hol/features.json"], "installed feature limits")
     limits = record(files, prefix + "features")
     equal(sorted(system["features"]), sorted(limits["features"]), "feature coverage")
-    baselines = {"devloop": "loop-final", "scale": "scale",
-                 "toolbench": "tools" if record(files, "toolbench")["schema"] == "pel-toolbench-1" else "tools-m84"}
+    baselines = {"devloop": "devloop", "scale": "scale",
+                 "toolbench": "tools-v1" if record(files, "toolbench")["schema"] == "pel-toolbench-1" else "tools"}
     for label, initial in system["features"].items():
         name = "feature-" + label
         baselines[name] = name
@@ -171,10 +171,10 @@ def performance_costs(files, hashes, source, tools, replay, result, system):
     comparisons = record(files, "performance")
     equal(sorted(comparisons), sorted(baselines), "performance series")
     for name, baseline in baselines.items():
-        path = "experiments/devloop/" + baseline + ".json"
+        path = "hol/baselines/" + baseline + ".json"
         prior = HERE.parent / path
         equal(upgrade["sha"](prior), source[path], "retained baseline " + name)
-        change = loops["compare_files"](prior, files[name + ".json"])
+        change = loops["compare_files"](prior, files[name + ".json"], compact=True)
         equal(change, comparisons[name], "comparison " + name)
     stages = {k: len(v["stages"]) for k, v in comparisons.items()}
     equal(result["performance"], dict(sha256=hashes["performance.json"],
@@ -383,7 +383,7 @@ def review(paths, pins, policy, *, rebuild=None, rebuild_pin=None):
     equal(drill["summary"], summary, "withdrawal totals")
     changes = {k: {name: spec["changes"] for name, spec in migration[k].items()}
                for k in ("previous_steps", "proposed_steps")}
-    report = dict(schema="pel-candidate-evidence-1", scope="internal-linux-arm64-batch", publication_authorized=False,
+    report = dict(schema="pel-candidate-evidence-1", scope="linux-arm64-batch", publication_authorized=False,
                 manifests=pins, policy_sha256=policy, candidate=candidate,
                 upgrade={k: migration[k] for k in ("measurements", "projects", "replay", "changed_programs",
                                                    "review_required")} | changes

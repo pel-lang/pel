@@ -69,7 +69,7 @@ class StackArguments(unittest.TestCase):
         return CHECK["release_stackgate"](ROOT, self.data, self.data["receiver_log"])
 
     def test_retained_library(self):
-        self.data = json.loads((ROOT / "experiments/devloop/stackgate-m111.json").read_bytes())
+        self.data = json.loads((ROOT / "hol/fixtures/stackgate.json").read_bytes())
         report = self.verify()
         self.assertEqual((report["exports"], report["rejections"]), (5, 19))
         bad = "0" * 64

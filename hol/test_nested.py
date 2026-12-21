@@ -5,13 +5,14 @@ import runpy
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+fixture = runpy.run_path(str(ROOT / "hol/comparison_fixture.py"))
 check = runpy.run_path(str(ROOT / "hol/nestedcheck.py"))
 
 
 class Nested(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.report = json.loads((ROOT / "experiments/devloop/nested-m109.json").read_bytes())
+        cls.report = json.loads((ROOT / "hol/fixtures/nested.json").read_bytes())
 
     def verify(self, data):
         return check["release_nested"](ROOT, data, data["receiver_log"])
@@ -155,10 +156,12 @@ class Measurement(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.measurement = runpy.run_path(str(ROOT / "benchmarks/nested/compare.py"))
-        cls.base = ROOT / "experiments/runtime/nested-m109"
-        cls.records = {name: json.loads((cls.base / name / "result.json").read_bytes())
-                       for name in ("values", "windows")}
-        cls.system = json.loads((ROOT / "experiments/devloop/nested-m109.json").read_bytes())["nested"]
+        cls.base = fixture["directory"](cls)
+        cls.system = json.loads((ROOT / "hol/fixtures/nested.json").read_bytes())["nested"]
+        bodies = cls.system["values"]["code"]
+        cls.records = {name: fixture["comparison"](cls.base / name, cls.measurement,
+                       dict(baseline=cls.system["code"] if name == "values" else bodies, code=bodies),
+                       (42, 42), name) for name in ("values", "windows")}
 
     def validate(self, name):
         record = self.records[name]

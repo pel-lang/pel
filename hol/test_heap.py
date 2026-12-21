@@ -15,7 +15,7 @@ class Heap(unittest.TestCase):
         return CHECK["release_heap"](ROOT, self.data, self.data["receiver_log"])
 
     def test_ledger_and_clients(self):
-        self.data = json.loads((ROOT / "experiments/devloop/heap-m112.json").read_bytes())
+        self.data = json.loads((ROOT / "hol/fixtures/heap.json").read_bytes())
         report = self.verify()
         self.assertEqual((report["exports"], report["rejections"]), (11, 20))
         bad = "0" * 64

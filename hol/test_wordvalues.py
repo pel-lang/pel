@@ -16,7 +16,7 @@ class WordValues(unittest.TestCase):
         return CHECK["release_wordvalues"](ROOT, self.data, self.data["receiver_log"])
 
     def test_replay(self):
-        self.data = json.loads((ROOT / "experiments/devloop/wordvalues-m111.json").read_bytes())
+        self.data = json.loads((ROOT / "hol/fixtures/wordvalues.json").read_bytes())
         report = self.verify()
         self.assertEqual((report["exports"], report["rejections"]), (5, 17))
         self.assertEqual(report["callbacks"]["Read"], ["readbe", "readle"])

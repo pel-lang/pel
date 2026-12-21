@@ -10,8 +10,8 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-M104 = runpy.run_path(str(HERE.parent / "ownership/compare.py"))
-bench, base, report, work, layouts = (M104[k] for k in ("bench", "base", "report", "work", "layouts"))
+ownership = runpy.run_path(str(HERE.parent / "ownership/compare.py"))
+bench, base, report, work, layouts = (ownership[k] for k in ("bench", "base", "report", "work", "layouts"))
 budget, require, sha = (bench[k] for k in ("budget", "require", "sha"))
 PROVED = report["PROVED"]
 OPERATIONS = {"line_extend": 1, "history_extend": 8}
@@ -27,7 +27,7 @@ def encoded(value):
 
 
 def suite():
-    return dict(M104["suite"](), library="fields", widths=OPERATIONS, copies={n: [0, 1] for n in OPERATIONS})
+    return dict(ownership["suite"](), library="fields", widths=OPERATIONS, copies={n: [0, 1] for n in OPERATIONS})
 
 
 def sources(lane):
@@ -44,7 +44,7 @@ def sources(lane):
 
 def policy_for(lane):
     if lane == "previous":
-        policy = json.loads(M104["source"]["registers"]("pel"))
+        policy = json.loads(ownership["source"]["registers"]("pel"))
         return encoded(dict(policy, name="fields", exports={"fields_" + n: policy["exports"][f"handoff_push_all{w * 8}"]
                                                             for n, w in sorted(OPERATIONS.items())}))
     result = (HERE / "fields-registers.policy").read_bytes()
@@ -60,7 +60,7 @@ def policy_for(lane):
 
 def inputs():
     tracked = [*(HERE / p for p in ("compare.py", "fields.h", "calls.c", "kernels.c", "kernels.rs", "fields-registers.policy")),
-               ROOT / "hol/clients/fields.policy", *(ROOT / k for k in M104["inputs"]()["files"])]
+               ROOT / "hol/clients/fields.policy", *(ROOT / k for k in ownership["inputs"]()["files"])]
     source_hash = {k: {n: digest(v) for n, v in sources(k).items()} for k in PROVED}
     return dict(files={str(p.relative_to(ROOT)): sha(p) for p in tracked}, sources=source_hash,
                 policies={k: digest(policy_for(k)) for k in PROVED})
@@ -236,12 +236,12 @@ def check_sources(lane, data):
 def validate(output, data):
     cfg = data["config"]
     require(data["schema"] == SCHEMA and data["suite"] == suite() and data["inputs"] == inputs()
-            and type(cfg["quick"]) is bool and cfg == M104["settings"](cfg["quick"]), "wrong comparison inputs")
+            and type(cfg["quick"]) is bool and cfg == ownership["settings"](cfg["quick"]), "wrong comparison inputs")
     for batch, jobs in zip(data["rounds"], report["plan"](data["suite"], cfg), strict=True):
         for row, job in zip(batch, jobs, strict=True):
             report["check_sample"](data["suite"], cfg, row, *job)
             for sample in row["rows"].values():
-                M104["check_runs"](sample, cfg["target_ms"])
+                ownership["check_runs"](sample, cfg["target_ms"])
     layouts["validate"](data)
     host = data["host"]
     require(tuple(host["cflags"]) == base["CFLAGS"] and tuple(host["rustflags"]) == base["RFLAGS"]
@@ -265,7 +265,7 @@ def validate(output, data):
     if not cfg["quick"]:
         budget["check_build"](data["crosscheck"]["cost"])
         base["check_replay"]("fields", data["crosscheck"]["replay"], "all")
-    require(data["summary"] == M104["summary"](data), "incorrect benchmark summary")
+    require(data["summary"] == ownership["summary"](data), "incorrect benchmark summary")
 
 
 def main():
@@ -278,7 +278,7 @@ def main():
     args.output, args.bin = args.output.resolve(), args.bin.resolve()
     require(sys.platform == "darwin" and os.uname().machine == "arm64", "requires ARM64 macOS")
     args.output.mkdir(parents=True)
-    cfg = M104["settings"](args.quick)
+    cfg = ownership["settings"](args.quick)
     data = dict(schema=SCHEMA, passed=False, config=cfg, suite=suite(), inputs=inputs())
     path = args.output / "result.json"
     with base["partial_result"](path, data, idle):
@@ -288,7 +288,7 @@ def main():
             layouts["samples"](run, data, idle)
         idle.record(data)
         data["callers"] = costs(args.output)
-        data["summary"] = M104["summary"](data)
+        data["summary"] = ownership["summary"](data)
         validate(args.output, data)
         data["passed"] = True
         base["write"](path, data)

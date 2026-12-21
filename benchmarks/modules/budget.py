@@ -2,7 +2,6 @@ import json
 from pathlib import Path
 import re
 import runpy
-import statistics
 import tempfile
 
 
@@ -18,8 +17,16 @@ MEASURED = ("cold", "warm", "unrelated", "restore")
 LIMITS = {"wall_s": (1.35, 0.05), "cpu_s": (1.25, 0.03), "peak_mib": (1.2, 16)}
 
 
-def stored(mode):
-    return json.loads((ROOT / "experiments/devloop" / f"modules-m108-{mode}.json").read_bytes())
+def baseline():
+    value = json.loads((HERE / "baseline.json").read_bytes())
+    require(value["script"] == sha(DRIVER) and value["inputs"] == budget["scale_signature"](fixtures()),
+            "module inputs changed")
+    require(value["reference"].keys() == set(MEASURED), "incomplete module budget")
+    for phase, costs in value["reference"].items():
+        require(costs.keys() == set(budget["COSTS"]), "incomplete module costs")
+        for v in costs.values():
+            budget["number"](v, phase, 0.000001)
+    return value
 
 
 def fixtures():
@@ -37,6 +44,16 @@ def digest(value):
     return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value)
 
 
+def graph_size(graph, nodes, serial):
+    require(graph.keys() == nodes and len(nodes) == 27, "wrong module graph")
+    for name, edges in graph.items():
+        require(edges == sorted(set(edges)) and set(edges) <= nodes - {name}
+                and all(set(graph[child]) <= set(edges) for child in edges), "invalid transitive imports")
+    edges = sum(map(len, graph.values()))
+    require(edges == 351 if serial else edges <= 231, "excessive proof imports")
+    return edges
+
+
 def inspect(report, serial=False):
     require(report["schema"] == "pel-modules-1" and report["script"] == sha(DRIVER)
             and report["jobs"] == 4 and report["replay"] == "all" and len(report["trials"]) == report["rounds"] == 3
@@ -47,13 +64,9 @@ def inspect(report, serial=False):
     nodes = {"vocab_" + Path(n).stem for n in expected["cold"] if n.endswith(".peli")} | {"vocab_digits"}
     graph = report["trials"][0]["graph"]
     first = report["trials"][0]["rows"]["cold"]
-    require(graph.keys() == nodes and len(nodes) == 27 and first["code"].keys() == {"arm64-function"}
+    require(first["code"].keys() == {"arm64-function"}
             and digest(first["code"]["arm64-function"]), "wrong project")
-    for name, edges in graph.items():
-        require(edges == sorted(set(edges)) and set(edges) <= nodes - {name}
-                and all(set(graph[child]) <= set(edges) for child in edges), "invalid transitive imports")
-    edges = sum(map(len, graph.values()))
-    require(edges == 351 if serial else edges <= 231, "excessive proof imports")
+    edges = graph_size(graph, nodes, serial)
     for i, trial in enumerate(report["trials"]):
         rows = trial["rows"]
         require(rows.keys() == expected.keys() | ({"replay"} if i == 0 else set()) and trial["graph"] == graph,
@@ -96,16 +109,16 @@ def inspect(report, serial=False):
 
 
 def assess(report):
-    baseline = stored("parallel")
-    reference = inspect(baseline)
+    spec = baseline()
     edges = inspect(report)
-    require(report["trials"][0]["graph"] == baseline["trials"][0]["graph"] or edges < reference,
+    graph = report["trials"][0]["graph"]
+    reference = graph_size(spec["graph"], graph.keys(), False)
+    require(graph == spec["graph"] or edges < reference,
             "unexpected module graph change")
     overview, failures = {}, []
     for phase in MEASURED:
-        before = [t["rows"][phase] for t in baseline["trials"]]
         after = [t["rows"][phase] for t in report["trials"]]
-        medians = {key: statistics.median(r[key] for r in before) for key in budget["COSTS"]}
+        medians = spec["reference"][phase]
         overview[phase] = budget["assess_costs"](phase, after, medians, LIMITS, failures)
         overview[phase]["module_hits"] = [r["modules"]["hits"] for r in after]
     require(not failures, "module performance regression " + ", ".join(failures))

@@ -67,7 +67,7 @@ def interfaces(work):
     for name in ("checksum", "hex"):
         p = work / name
         p.mkdir()
-        source = ROOT / "experiments/ga-trial" / name
+        source = ROOT / "benchmarks/trial" / name
         src = p / "main.pel"
         body = (source / "main.pel").read_text()
         shutil.copyfile(source / "main.peli", p / "main.peli")
@@ -551,7 +551,7 @@ def limits(work):
     p = work / "decimal"
     p.mkdir()
     for file in ("main.pel", "main.peli"):
-        shutil.copyfile(ROOT / "experiments/ga-trial/decimal" / file, p / file)
+        shutil.copyfile(ROOT / "benchmarks/trial/decimal" / file, p / file)
     verifier = BIN / "pel-verify"
     config = p / "pel.toml"
     rejected = work / "rejected.elf"
@@ -571,7 +571,7 @@ def limits(work):
     assert "meets_in" in json.loads(policy.read_text())["step_limit"]
     original = work / "original.pack"
     run(PEL, "pack", p, "-o", original)
-    shutil.copyfile(ROOT / "experiments/ga-revisions/decimal/main.pel", p / "main.pel")
+    shutil.copyfile(ROOT / "benchmarks/revisions/decimal/main.pel", p / "main.pel")
     run(PEL, "build", p, env=dict(ENV, PEL_APPROVED="1"))
     second = info(p)
     assert second["linked_bytes"] < first["linked_bytes"] and first["steps_bound"] != second["steps_bound"]
@@ -922,7 +922,7 @@ PHASES = {"exact": exact, "evidence": evidence, "delivery": delivery, "install":
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Check release milestones in scratch directories.")
+    parser = argparse.ArgumentParser(description="Check the release programs in temporary directories.")
     parser.add_argument("phase", choices=list(PHASES) + ["preview", "revisions", "all"], default="all", nargs="?")
     args = parser.parse_args()
     phases = {"preview": preview} if args.phase == "preview" else PHASES

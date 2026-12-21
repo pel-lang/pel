@@ -48,7 +48,7 @@ class Evidence(unittest.TestCase):
     def setUp(self):
         self.files = {}
         for name in ("outcomes", "scoped"):
-            self.files[name] = json.loads((ROOT / f"experiments/devloop/{name}-m110.json").read_bytes())
+            self.files[name] = json.loads((ROOT / f"hol/fixtures/{name}.json").read_bytes())
 
     def verify(self, name):
         source = "outcome" if name == "outcomes" else name

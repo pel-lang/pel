@@ -5,14 +5,14 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK = runpy.run_path(str(ROOT / "hol/groupcheck.py"))
-RECORDS = ROOT / "experiments/devloop"
+RECORDS = ROOT / "hol/fixtures"
 replacements = runpy.run_path(str(ROOT / "hol/test_guidance.py"))["replacements"]
 BAD = "a" * 64
 
 
 class Grouped(unittest.TestCase):
     def setUp(self):
-        self.data = json.loads((RECORDS / "grouped-m109.json").read_bytes())
+        self.data = json.loads((RECORDS / "grouped.json").read_bytes())
 
     def validate(self):
         return CHECK["release_grouped"](ROOT, self.data, self.data["receiver_log"])
@@ -24,7 +24,7 @@ class Grouped(unittest.TestCase):
         self.assertEqual(summary["entries"]["bytes"], [388, 296])
         self.assertEqual(summary["entries"]["hits"], [148, 156, 148])
         self.assertEqual(sum("rejection" in c for c in self.data["commands"]), 7)
-        transfer = json.loads((RECORDS / "transfers-m109.json").read_bytes())["transfers"]["entries"]
+        transfer = json.loads((RECORDS / "transfers.json").read_bytes())["transfers"]["entries"]
         control = self.data["grouped"]["entries"]["control"]
         for symbol, previous in transfer["switches"][0]["inventory"].items():
             self.assertEqual(previous, {key: control[symbol][key] for key in previous})

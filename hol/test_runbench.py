@@ -7,14 +7,26 @@ import tempfile
 import unittest
 
 HERE = Path(__file__).resolve().parent
-DATA = HERE.parent / "experiments/runtime/m83"
+write_runtime = runpy.run_path(str(HERE / "runtime_fixture.py"))["write_runtime"]
 bench = runpy.run_path(str(HERE / "runbench.py"))
 metrics = runpy.run_path(str(HERE / "runbudget.py"))
 control = runpy.run_path(str(HERE / "runcontrol.py"))
 report = runpy.run_path(str(HERE / "runreport.py"))
 suite = bench["suite"]
-evidence = json.loads((DATA / "result.json").read_bytes())
-budget = json.loads((DATA / "budget.json").read_bytes())
+
+
+def setUpModule():
+    global DATA, evidence, budget
+    temp = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(temp.cleanup)
+    DATA = Path(temp.name)
+    evidence, budget, _ = write_runtime(DATA)
+
+
+def embedded(html):
+    tag = '<script id="evidence" type="application/json">'
+    _, raw = html.split(tag)
+    return json.loads(raw.split("</script>", 1)[0])
 
 
 class LoadChecks(unittest.TestCase):
@@ -103,26 +115,39 @@ class LoadChecks(unittest.TestCase):
 class PairedBuilds(unittest.TestCase):
     def test_offline_pair(self):
         pair = runpy.run_path(str(HERE / "runpair.py"))
-        lane, names = "pel", ["copy"]
+        lane, names = "pel", []
         rows = {(s["job"], s["index"]): s["rows"][lane] for s in evidence["samples"]}
         samples = []
         for index, job, seed, order in pair["plan"](lane, names):
             key = suite["identifier"](job)
             row = rows[key, index]
             samples.append(dict(job=key, index=index, seed=seed, order=order, rows=dict(before=row, after=row)))
-        origin = pair["origin"](DATA, evidence, lane)
-        summary = pair["compare"](evidence, evidence, lane, names, samples)
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        earlier = Path(temp.name)
+        previous, old_budget, _ = write_runtime(earlier, compiler="prior")
+        self.assertTrue(metrics["evaluate"](evidence, old_budget)["passed"])
+        before = pair["origin"](earlier, previous, lane)
+        after = pair["origin"](DATA, evidence, lane)
+        self.assertNotEqual(before["compiler"], after["compiler"])
+        self.assertEqual(before["policy"], after["policy"])
+        summary = pair["compare"](previous, evidence, lane, names, samples)
         data = dict(schema="pel-native-pair-1", passed=True, lane=lane, selected=names, samples=samples,
-                    programs=dict(before=origin, after=origin), signature=metrics["signature"](evidence),
+                    programs=dict(before=before, after=after), signature=metrics["signature"](previous),
                     verifier=evidence["host"]["tools"]["pel-verify"], summary=summary)
-        self.assertEqual(pair["audit"](DATA, DATA, data)["overall"], 1.0)
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "comparison.json"
-            path.write_text(json.dumps(data))
-            payload = report["payload"](DATA, DATA, path)
-            self.assertEqual(payload["change"]["summary"], summary)
-            self.assertEqual(payload["asm"]["prior"], payload["asm"]["pel"])
-            self.assertEqual(len(payload["change"]["rounds"]["copy/4096/full"]), 12)
+        result = pair["audit"](earlier, DATA, data)
+        self.assertEqual(result["overall"], 1.0)
+        self.assertEqual(result["jobs"].keys(), evidence["summary"]["jobs"].keys())
+        self.assertEqual(result["per_function"].keys(), set(suite["names"](lane)))
+        with self.assertRaisesRegex(ValueError, "inconsistent paired provenance"):
+            pair["audit"](DATA, earlier, data)
+        path = earlier / "comparison.json"
+        path.write_text(json.dumps(data))
+        payload = report["payload"](DATA, earlier, path)
+        self.assertEqual(payload["change"]["summary"], summary)
+        self.assertEqual(embedded(report["render"](payload)), payload)
+        self.assertEqual(payload["asm"]["prior"], payload["asm"]["pel"])
+        self.assertEqual(len(payload["change"]["rounds"]["copy/4096/full"]), 12)
         for path, value in (("programs.after.evidence", "a" * 64), ("programs.before.program", "0" * 64),
                             ("summary.overall", 2), ("selected", ["copy", "copy"]), ("lane", "c"),
                             ("samples.1.seed", 0), ("samples.0.order", samples[0]["order"][::-1]),
@@ -135,7 +160,7 @@ class PairedBuilds(unittest.TestCase):
                     node = node[int(part) if part.isdecimal() else part]
                 node[last] = value
                 with self.assertRaises(ValueError):
-                    pair["audit"](DATA, DATA, changed)
+                    pair["audit"](earlier, DATA, changed)
 
     def test_compare(self):
         pair = runpy.run_path(str(HERE / "runpair.py"))
@@ -167,77 +192,63 @@ class PairedBuilds(unittest.TestCase):
             list(pair["plan"]("hand", ["sum_six"]))
 
 
-class Series(unittest.TestCase):
-    def test_cyclic_condition_regression(self):
-        folder = DATA.parent / "m84"
-        missed = folder / "rejected"
-        bad = json.loads((missed / "result.json").read_bytes())
-        verdict = metrics["evaluate"](bad, budget)
-        self.assertEqual(verdict, json.loads((missed / "verdict.json").read_bytes()))
+class Evidence(unittest.TestCase):
+    def test_regression_despite_faster_suite(self):
+        trial = deepcopy(evidence)
+        key = "upper/1048576/full"
+        for sample in trial["samples"]:
+            row = sample["rows"]["pel"]
+            for metric in ("wall_ns", "cpu_ns"):
+                row[metric] = row[metric] * 2 if sample["job"] == key else row[metric] * 4 // 5
+        trial["summary"] = metrics["summarize"](trial)
+        self.assertEqual(metrics["signature"](trial), metrics["signature"](evidence))
+        verdict = metrics["evaluate"](trial, budget)
         self.assertFalse(verdict["passed"])
         self.assertLess(verdict["overall"]["pel"]["wall_ratio"], 1)
-        key = "upper/1048576/full"
         self.assertEqual(set(verdict["failures"]), {f"pel/{key}/{metric}" for metric in ("ns", "cpu_ns", "paired")})
-        fixed = json.loads((folder / "result.json").read_bytes())
-        ns = lambda run: run["summary"]["jobs"][key]["pel"]["ns"]
-        self.assertLess(ns(fixed), ns(evidence))
-        self.assertLess(ns(evidence) * 1.9, ns(bad))
-        self.assertEqual(metrics["signature"](bad), metrics["signature"](fixed))
-        self.assertEqual(metrics["signature"](bad), metrics["signature"](evidence))
 
-    def test_successive_compilers(self):
-        pair = runpy.run_path(str(HERE / "runpair.py"))
-        earlier = DATA
-        old = budget
-        for milestone in ("m84", "m85", "m86", "m87", "m88", "m89", "m90", "m91", "m92", "m93", "m95", "m96", "m97", "m98", "m100", "m101", "m102", "m103"):
-            current = DATA.parent / milestone
-            now = json.loads((current / "result.json").read_bytes())
-            config = json.loads((current / "budget.json").read_bytes())
-            path = current / "pair.json"
-            raw = json.loads(path.read_bytes())
-            self.assertEqual(metrics["sha"](current / "result.json"), config["evidence_sha256"])
-            self.assertEqual(metrics["capture"](now), config["reference"])
-            self.assertEqual(config["limits"], old["limits"])
-            change = metrics["evaluate"](now, old)
-            self.assertTrue(change["passed"], change["failures"])
-            self.assertEqual(change["warnings"], [])
-            self.assertEqual(raw["lane"], "pel")
-            self.assertEqual(raw["selected"], [])
-            self.assertEqual(raw["verifier"], now["host"]["tools"]["pel-verify"])
-            result = pair["audit"](earlier, current, raw)
-            self.assertEqual(result["jobs"].keys(), now["summary"]["jobs"].keys())
-            self.assertEqual(result["per_function"].keys(), set(suite["names"]("pel")))
-            payload = report["payload"](current, earlier, path)
-            self.assertEqual((current / "index.html").read_text(), report["render"](payload))
-            self.assertEqual(raw["programs"]["before"]["policy"], raw["programs"]["after"]["policy"])
-            earlier, old = current, config
-        self.assertEqual((HERE / "runbench.json").read_bytes(), (earlier / "budget.json").read_bytes())
+    def test_configured_budget(self):
+        current = json.loads((HERE / "runbench.json").read_bytes())
+        self.assertEqual(current["schema"], budget["schema"])
+        self.assertEqual(current["limits"], metrics["DEFAULT_LIMITS"])
+        self.assertTrue(metrics["digest"](current["evidence_sha256"]))
+        ref = current["reference"]
+        self.assertTrue(metrics["digest"](ref["signature"]))
+        for category in ("jobs", "sizes", "builds"):
+            expected = budget["reference"][category]
+            self.assertEqual(ref[category].keys(), expected.keys())
+            for key, cells in expected.items():
+                self.assertEqual(ref[category][key].keys(), cells.keys())
 
-
-class Evidence(unittest.TestCase):
     def test_measurement(self):
-        self.assertEqual(metrics["sha"](DATA / "result.json"), budget["evidence_sha256"])
+        self.assertEqual(metrics["sha"](DATA / "reference.json"), budget["evidence_sha256"])
+        self.assertEqual(json.loads((DATA / "result.json").read_bytes()), evidence)
         self.assertEqual(json.loads((DATA / "budget.json").read_bytes()), budget)
         self.assertEqual(metrics["capture"](evidence), budget["reference"])
         self.assertEqual(metrics["DEFAULT_LIMITS"], budget["limits"])
         verdict = metrics["evaluate"](evidence, budget)
         self.assertTrue(verdict["passed"])
         self.assertEqual(verdict["warnings"], [])
+        self.assertEqual(evidence["budget"], dict(verdict, sha256=metrics["sha"](DATA / "budget.json")))
         self.assertEqual(sum(len(x["rows"]) for x in evidence["samples"]), 1500)
         self.assertEqual(len(evidence["summary"]["jobs"]), 38)
         metrics["check_sources"](evidence)
 
     def test_matched_trials(self):
         tool = runpy.run_path(str(HERE.parent / "benchmarks/native/repeats.py"))
-        folder = DATA.parent / "m85" / "reruns"
-        samples = [(folder / f"trial-{i}.json").read_bytes() for i in (1, 2)]
+        rerun = deepcopy(evidence)
+        row = rerun["samples"][0]["rows"]["pel"]
+        for metric in ("wall_ns", "cpu_ns"):
+            row[metric] *= 2
+        rerun["summary"] = metrics["summarize"](rerun)
+        samples = [(DATA / "result.json").read_bytes(), json.dumps(rerun).encode()]
         observed = tool["compare"](samples)
-        self.assertEqual(observed, json.loads((folder / "comparison.json").read_bytes()))
         self.assertEqual(observed["cases"], 1500)
         self.assertEqual(len(observed["conditions"]), 125)
         for field in ("wall_ns", "cpu_ns"):
-            row = observed["overall"][field]
-            self.assertTrue(1 <= row["p50"] <= row["p95"] <= row["peak"])
+            self.assertEqual(observed["overall"][field], dict(p50=1, p95=1, peak=2, over_25_percent=1))
+            condition = "pel/" + rerun["samples"][0]["job"]
+            self.assertEqual(observed["conditions"][condition][field], dict(p50=1, p95=2, peak=2, over_25_percent=1))
         with self.assertRaisesRegex(ValueError, "two distinct"):
             tool["compare"]([samples[0], samples[0]])
         record = json.loads(samples[0])
@@ -253,24 +264,13 @@ class Evidence(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "incorrect run summary"):
             tool["compare"]([samples[0], json.dumps(data).encode()])
 
-    def test_unchanged_reference_reruns(self):
-        files = sorted((DATA / "reruns").glob("*.json"))
-        self.assertGreaterEqual(len(files), 3)
-        for path in files:
-            with self.subTest(run=path.name):
-                r = json.loads(path.read_bytes())
-                self.assertTrue(r["passed"])
-                self.assertEqual(r["images"], evidence["images"])
-                self.assertEqual(r["host"]["tools"], evidence["host"]["tools"])
-                self.assertEqual(r["crosscheck"]["replay"], evidence["crosscheck"]["replay"])
-                verdict = metrics["evaluate"](r, budget)
-                if path.stem == "installed":
-                    self.assertTrue(verdict["passed"], verdict["failures"])
-                    self.assertEqual(r["budget"], dict(verdict, sha256=metrics["sha"](DATA / "budget.json")))
-                else:
-                    self.assertTrue(verdict["warnings"])
-                    with self.assertRaisesRegex(ValueError, "unstable reference"):
-                        metrics["capture"](r)
+    def test_staged_approvals(self):
+        for stage, wrong in (("clean", "retained"), ("unchanged", "new")):
+            with self.subTest(stage=stage):
+                trial = deepcopy(evidence)
+                trial["builds"]["pel"][stage][0]["staged_approvals"]["bench_copy"] = wrong
+                with self.assertRaisesRegex(ValueError, "unexpected staged approval reuse"):
+                    metrics["evaluate"](trial, budget)
 
     def test_sources(self):
         for lane in ("pel", "hand"):
@@ -458,7 +458,7 @@ class Evidence(unittest.TestCase):
     def test_code_and_stack_regression(self):
         limit = deepcopy(budget)
         smaller = limit["reference"]["sizes"]["pel"]["sum_six"]
-        smaller.update(stack=96, bytes=48)
+        smaller.update(stack=96, bytes=4)
         self.assertEqual(set(metrics["evaluate"](evidence, limit)["failures"]),
                          {"pel/total_bytes", "pel/sum_six/bytes", "pel/sum_six/stack"})
 
@@ -473,6 +473,7 @@ class Evidence(unittest.TestCase):
         data = json.loads((root / "result.json").read_bytes())
         ratios = control["validate"](DATA, root, data)
         self.assertEqual(len(ratios), 11)
+        self.assertEqual(set(ratios.values()), {2})
         for key, target in (("order", []), ("time_ratio", 0.25)):
             r = deepcopy(data)
             r["jobs"]["sum_six/0/full"]["pairs"][0][key] = target
@@ -485,10 +486,19 @@ class Evidence(unittest.TestCase):
     def test_offline_report(self):
         payload = report["payload"](DATA)
         self.assertEqual(payload["n"], 1500)
-        self.assertEqual((DATA / "index.html").read_text(), report["render"](payload))
+        self.assertEqual(payload["sha256"], metrics["sha"](DATA / "result.json"))
+        self.assertEqual(payload["jobs"], evidence["summary"]["jobs"])
+        self.assertEqual(len(payload["controls"]), 11)
+        self.assertEqual(set(payload["asm"]), {*suite["LANES"], *control["OPTIONS"]})
+        self.assertIsNone(payload["change"])
+        rows = [s["rows"]["pel"] for s in evidence["samples"] if s["job"] == "copy/4096/full"]
+        self.assertEqual(payload["timings"]["copy/4096/full"]["pel"], [r["wall_ns"] / r["calls"] for r in rows])
+        self.assertEqual(embedded(report["render"](payload)), payload)
         text = "</script><script>document.write(42)</script>"
         payload["host"]["cpu"] = text
-        self.assertNotIn(text, report["render"](payload))
+        html = report["render"](payload)
+        self.assertNotIn(text, html)
+        self.assertEqual(embedded(html)["host"]["cpu"], text)
         self.assertIn("madd", payload["asm"]["hand"])
 
 

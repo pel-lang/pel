@@ -7,7 +7,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 CHECK = runpy.run_path(str(ROOT / "hol/forwardcheck.py"))
 ROUND = runpy.run_path(str(ROOT / "hol/roundtrip.py"))
-RECORD = ROOT / "experiments/devloop/forwarding-m109.json"
+RECORD = ROOT / "hol/fixtures/forwarding.json"
 replacements = runpy.run_path(str(ROOT / "hol/test_guidance.py"))["replacements"]
 BAD = "e" * 64
 

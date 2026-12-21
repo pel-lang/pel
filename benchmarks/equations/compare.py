@@ -7,7 +7,7 @@ import runpy
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 COMMON = HERE.parent / "contractbench.py"
-RECORD = ROOT / "experiments/devloop/equations-m109.json"
+RECORD = ROOT / "hol/fixtures/equations.json"
 shared = runpy.run_path(str(COMMON))
 facts = shared["facts"]
 require, common, report, PROVED = (facts[k] for k in ("require", "common", "report", "PROVED"))

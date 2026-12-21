@@ -5,7 +5,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK = runpy.run_path(str(ROOT / "hol/slotcheck.py"))
-EVIDENCE = ROOT / "experiments/devloop/slots-m109.json"
+EVIDENCE = ROOT / "hol/fixtures/slots.json"
 replacements = runpy.run_path(str(ROOT / "hol/test_guidance.py"))["replacements"]
 WRONG = "f" * 64
 

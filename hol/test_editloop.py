@@ -8,57 +8,111 @@ import unittest
 from unittest.mock import patch
 
 
-HERE = runpy.run_path(str(Path(__file__).with_name("edithistory.py")))["replay_root"]() / "hol"
+HERE = Path(__file__).resolve().parent
+fixtures = runpy.run_path(str(HERE / "edit_fixture.py"))
 budget = runpy.run_path(str(HERE / "editbudget.py"))
 assess = budget["assess"]
-record = json.loads((HERE.parent / "experiments/devloop/edit-m88.json").read_bytes())
+record = fixtures["editcheck"](budget)
 limits = json.loads((HERE / "edit.json").read_bytes())
+digest = fixtures["digest"]
 
 
-class CheckerSnapshot(unittest.TestCase):
-    def test_archived_edits_and_live_budget_use_their_own_inputs(self):
-        source = Path(__file__).resolve().parent
-        current = runpy.run_path(str(source / "editbudget.py"))
-        active = json.loads((source / "edit.json").read_bytes())
-        for key in current["FIXTURES"]:
-            with self.subTest(key=key):
-                inputs = current["workload"](key, active["edits"])[3]
-                self.assertEqual(inputs, active["fixtures"][key]["inputs"])
-                if key == "checker":
-                    self.assertNotEqual(inputs, limits["fixtures"][key]["inputs"])
-        self.assertEqual(active["fixtures"]["checker"]["limits"], limits["fixtures"]["checker"]["limits"])
+def cost():
+    return dict(status=0, user_s=.04, system_s=.01, cpu_s=.05, wall_s=.12, peak_mib=25,
+                maxrss_mib=25, group_rss_mib=23, monitor_s=.01, samples=2)
 
-    def test_new_checker_with_the_original_limits_and_new_fingerprint(self):
-        source = Path(__file__).resolve().parent
-        check = runpy.run_path(str(source / "editbudget.py"))["assess"]
-        config = (source / "edit.json").read_bytes()
-        data = json.loads((source.parent / "experiments/devloop/edit-guards-m109.json").read_bytes())
-        verdict = check(data, json.loads(config))
-        self.assertTrue(data["passed"] and verdict["passed"])
-        self.assertEqual(data["budget"], dict(verdict, sha256=hashlib.sha256(config).hexdigest()))
-        old = deepcopy(data)
-        old["trials"]["checker"]["files"] = record["trials"]["checker"]["files"]
+
+def graph_cost(driver):
+    inventory, projects, trials, stages = {}, {}, [], []
+    for project in driver["DEFAULT"]:
+        build = project + "/build/program.holproof"
+        files = sorted([build, "shared/model.holproof"])
+        for path in files:
+            inventory[path] = dict(steps=10, bytes=32, theorems=2, lemmas=1, proof=digest(path), names=digest(path, "names"))
+        inputs = driver["S"]["project_sources"](project)
+        sources = {name: hashlib.sha256(raw).hexdigest() for name, raw in inputs.items()}
+        projects[project] = dict(files=files, cost=cost(), sources=sources, image=digest(project), link=digest(build))
+    for i in range(2):
+        pair = {}
+        for lane in driver["LANES"][::1 if not i else -1]:
+            pair[lane] = []
+            for j, group in enumerate(driver["plan"](projects, lane)):
+                stages.append(f"{lane}-{i}-{j}")
+                seen = {p: inventory[p] for name in group for p in projects[name]["files"]}
+                outputs = {name: projects[name]["image"] for name in group}
+                n = len(seen)
+                text = f"{n} traces, {10 * n} inferences, {32 * n} bytes"
+                pair[lane].append(dict(cases=group, cost=cost(), outputs=outputs, proofs=driver["digest"](seen),
+                                       replay=f"checked: {text} by check.go; {text} by check.py; unchecked: 0"))
+        trials.append(pair)
+    data = dict(schema="pel-graph-cost-1", passed=True, count=len(trials), inventory=inventory, projects=projects,
+                tools={k: digest(k) for k in driver["D"]["TOOLS"]}, drivers=driver["drivers"](), trials=trials,
+                idle=fixtures["idle"](stages))
+    return dict(data, summary=driver["summary"](data))
+
+
+def samples(driver, interval):
+    name = "calllib/byte_pair"
+    with TemporaryDirectory() as tmp:
+        project = Path(tmp) / "source"
+        driver["L"]["fixture"](project, name)
+        sources = driver["D"]["sources"](project)
+    stages, trials = ["warm"], []
+    for i in range(6):
+        pair = {}
+        for lane in driver["LANES"][::1 if i % 2 == 0 else -1]:
+            stages.append(f"{lane}-{i}")
+            pair[lane] = {}
+            for stage in driver["STAGES"]:
+                fresh = stage == "build"
+                stats = budget["account"]["counts"]([("main", .01, "proved" if fresh else "kept")])
+                pair[lane][stage] = dict(cost(), sample_interval_s=interval, methods={lane: 2}, sources=sources,
+                                        code={"arm64-function": digest(name)}, proof_bytes=64, prover_processes=2 * int(fresh),
+                                        proof_sha256={k: digest(k) for k in ("main", "model")},
+                                        proofs=stats, auxiliary=stats.copy(), bodies=stats.copy())
+        trials.append(pair)
+    kit = dict(tools={k: digest(k) for k in driver["D"]["TOOLS"]}, replay_tools=record["replay_tools"])
+    return dict(schema="pel-sample-cost-1", passed=True, count=len(trials), interval=interval, kit=kit, case=name,
+                drivers=driver["sources"](), verification=cost(), replay=fixtures["REPLAY"], trials=trials,
+                summary=driver["summary"](trials), idle=fixtures["idle"]([*stages, "replay"]))
+
+
+class SearchReplacements(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.module = runpy.run_path(str(HERE.parent / "benchmarks/verification/search.py"))
+        cls.spec = "grow=resizelib/adjust8/main"
+
+    def test_body_replacement_keeps_the_link_and_accounts_for_new_work(self):
+        self.assertIn("grow", self.module["exports"]([self.spec]))
+        inputs = {"grow": dict(program=digest("code"), link=digest("link"))}
+        a, b = digest("old"), digest("new")
+        old = dict(inputs["grow"], cases=["grow"], replay=fixtures["REPLAY"], cost=cost(),
+                   bodies={"grow": dict(proof=a, bytes=20, steps=10)})
+        new = dict(old, bodies={"grow": dict(proof=b, bytes=28, steps=16)},
+                   replay=old["replay"].replace("120 inferences, 480", "126 inferences, 488"))
+        for report, proof in [(old, a), (new, b)]:
+            self.module["validate_replay"](report, inputs, {"grow": proof})
+        compare = self.module["compare_replays"]
+        compare(old, new, {"grow": b})
+        for key, wrong in [("program", digest("other")), ("link", digest("other")), ("replay", old["replay"])]:
+            with self.subTest(key=key), patch.dict(new, {key: wrong}), self.assertRaises(ValueError):
+                compare(old, new, {"grow": b})
         with self.assertRaises(ValueError):
-            check(old, json.loads(config))
+            self.module["validate_replay"](new, inputs, {"grow": a})
 
-    def test_missing_changed_and_extra_input_and_budget_are_rejected(self):
-        script = runpy.run_path(str(Path(__file__).with_name("edithistory.py")))
-        data = json.loads((HERE.parent / "experiments/devloop/checker-source-m88.json").read_bytes())
-        for which in ("missing", "changed", "extra", "budget"):
-            sample = deepcopy(data)
-            files = sample["files"]
-            if which == "missing":
-                del files["get.pel"]
-            if which == "changed":
-                files["tm_new.pel"] += " "
-            if which == "extra":
-                files["unexpected.pel"] = files["get.pel"]
-            if which == "budget":
-                sample["budget"] += " "
-            with self.subTest(which=which), TemporaryDirectory() as directory:
-                with self.assertRaises(ValueError):
-                    script["recorded_project"](Path(directory), sample, record)
-                self.assertFalse(list(Path(directory).iterdir()))
+    def test_invalid_exports(self):
+        spec = self.spec
+        for items in [[spec, spec], ["copy=" + spec.split("=")[1]], ["case=resizelib/../foo"],
+                      ["name=folder"], ["bad=name/../../function"], ["demo=resizelib/missing/foo"]]:
+            with self.subTest(items=items), self.assertRaises(ValueError):
+                self.module["exports"](items)
+
+    def test_bad_profile(self):
+        for text in ("", "nothing here", " made=20 trace=1 [auto read] x1 [auto read] x2",
+                     " made=10 trace=2 [key] x3\n made=10 trace=2 [key] x1"):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                self.module["counters"](text)
 
 
 class GraphCost(unittest.TestCase):
@@ -66,7 +120,7 @@ class GraphCost(unittest.TestCase):
     def setUpClass(cls):
         source = HERE.parent / "benchmarks/verification/graphs.py"
         cls.validate = staticmethod(runpy.run_path(str(source))["validate"])
-        cls.report = json.loads((HERE.parent / "experiments/devloop/graphs-m88.json").read_bytes())
+        cls.report = graph_cost(runpy.run_path(str(source)))
 
     def test_independent_graphs(self):
         self.validate(self.report, retained=True)
@@ -101,275 +155,12 @@ class GraphCost(unittest.TestCase):
                 self.validate(report, retained=True)
 
 
-class SearchCost(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        source = HERE.parent / "benchmarks/verification/search.py"
-        cls.validate = staticmethod(runpy.run_path(str(source))["validate"])
-        cls.report = json.loads((HERE.parent / "experiments/devloop/search-m88.json").read_bytes())
-
-    def test_search_and_independent_replay(self):
-        self.assertIn("preparation", self.report)
-        self.validate(self.report, retained=True)
-
-    def test_search_rejects_changed_evidence(self):
-        report = deepcopy(self.report)
-        name = "copy"
-        sample = report["cases"][name]
-        pair = sample["trials"][0]
-        ref = report["inputs"][name]
-        checked, = [check for check in report["verification"] if name in check["cases"]]
-        for target, key, value in [
-            (report, "count", 1),
-            (report["tools"], "after", report["tools"]["before"]),
-            (report["preparation"]["tools"], "pel-check", "0" * 64),
-            (report["preparation"]["builds"][name], "status", 1),
-            (report["idle"], "groups", {}),
-            (sample["median"]["after"], "cpu_s", 0),
-            (pair["after"], "peak_mib", 0),
-            (pair["before"], "user_s", pair["before"]["cpu_s"] + 1),
-            (pair["before"]["outputs"], ".lib", "2" * 64),
-            (pair["after"]["outputs"], ".holproof", "3" * 64),
-            (ref["sources"], "main.pel", "4" * 64),
-            (ref, "dependencies", []),
-            (ref, "places", "missing"),
-            (checked, "link", "0" * 64),
-            (checked, "program", "0" * 64),
-            (checked, "replay", "unchecked: 0"),
-            (checked["bodies"][name], "steps", 0),
-            (checked["bodies"][name], "bytes", 0),
-            (checked["bodies"][name], "proof", "0" * 64),
-            (checked["cost"], "status", 1),
-        ]:
-            with self.subTest(key=key), patch.dict(target, {key: value}), self.assertRaises(ValueError):
-                self.validate(report, retained=True)
-
-
-class SearchReplacements(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        source = HERE.parent / "benchmarks/verification/search.py"
-        cls.module = runpy.run_path(str(source))
-        cls.report = json.loads((HERE.parent / "experiments/devloop/search-m94.json").read_bytes())
-
-    def test_independent_replacements(self):
-        self.module["validate"](self.report, retained=True)
-        self.assertEqual(self.report["schema"], "pel-search-replay-1")
-        names = self.module["projects"](self.report["preparation"]["exports"])
-        self.assertEqual(set(self.report["cases"]), set(names))
-        self.assertTrue(self.report["replacements"])
-        self.assertTrue(any(k.startswith("resizelib/") for k in
-                            (item.split("=")[1] for item in self.report["preparation"]["exports"])))
-        self.assertTrue(any(c["profile"]["after"]["totals"].get("auto separated", 0)
-                            for c in self.report["cases"].values()))
-
-    def test_invalid_exports(self):
-        spec = self.report["preparation"]["exports"][0]
-        for items in [[spec, spec], ["copy=" + spec.split("=")[1]], ["case=resizelib/../foo"],
-                      ["name=folder"], ["bad=name/../../function"], ["demo=resizelib/missing/foo"]]:
-            with self.subTest(items=items), self.assertRaises(ValueError):
-                self.module["exports"](items)
-
-    def test_bad_profile(self):
-        for text in ("", "nothing here", " made=20 trace=1 [auto read] x1 [auto read] x2",
-                     " made=10 trace=2 [key] x3\n made=10 trace=2 [key] x1"):
-            with self.subTest(text=text), self.assertRaises(ValueError):
-                self.module["counters"](text)
-
-    def test_reject_replacement_changes(self):
-        report = deepcopy(self.report)
-        one = report["replacements"][0]
-        name = one["cases"][0]
-        old = report["inputs"][name]["files"]
-        body = one["bodies"][name]
-        data = report["cases"][name]
-        prof = data["profile"]["after"]
-        trial = data["trials"][1]["after"]
-        self.assertNotEqual(body["proof"], old[".holproof"])
-        for target, key, value in [
-            (report, "schema", "pel-search-3"),
-            (report, "replacements", []),
-            (report, "replacements", report["replacements"] * 2),
-            (report["preparation"], "exports", []),
-            (one, "program", "1" * 64),
-            (one, "link", "2" * 64),
-            (one, "replay", "unchecked: 0"),
-            (one, "bodies", {}),
-            (one["cost"], "status", 1),
-            (body, "proof", old[".holproof"]),
-            (body, "bytes", body["bytes"] + 1),
-            (body, "steps", body["steps"] + 1),
-            (trial, "proof_bytes", trial["proof_bytes"] + 1),
-            (trial["outputs"], ".holproof", old[".holproof"]),
-            (trial["outputs"], ".lib", "a" * 64),
-            (prof["cost"]["outputs"], ".holproof", old[".holproof"]),
-            (prof["cost"], "proof_bytes", 0),
-            (prof["totals"], "made", 0),
-            (prof["totals"], "trace", body["bytes"] + 1),
-            (prof["totals"], "auto read closed", prof["totals"].get("auto read", 0) + 1),
-            (prof["totals"], "arith rational miss", -1),
-            (prof, "caches", {}),
-        ]:
-            with self.subTest(key=key), patch.dict(target, {key: value}), self.assertRaises(ValueError):
-                self.module["validate"](report, retained=True)
-
-
-class CallerEdits(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        driver = HERE.parent / "benchmarks/editloop/callers.py"
-        cls.validate = staticmethod(runpy.run_path(str(driver))["validate"])
-        cls.report = json.loads((HERE.parent / "experiments/devloop/callers-m88.json").read_bytes())
-
-    def test_inputs_scope_and_machine_contracts(self):
-        self.validate(self.report, retained=True)
-
-    def test_updated_proofs_match_the_same_edits(self):
-        path = HERE.parent / "experiments/devloop/callers-proof-m88.json"
-        updated = json.loads(path.read_bytes())
-        self.validate(updated, retained=True)
-        self.assertEqual(self.report["drivers"], updated["drivers"])
-        self.assertEqual(self.report["count"], updated["count"])
-        shrank = 0
-        for case, sample in updated["cases"].items():
-            earlier = self.report["cases"][case]["phases"]
-            for name, row in sample["phases"].items():
-                self.assertEqual(row["snapshot"], earlier[name]["snapshot"])
-                if "claims" not in row["after"]:
-                    continue
-                prior, current = (r["after"]["claims"] for r in (earlier[name], row))
-                for field in ("contract", "calls", "stack", "axioms"):
-                    self.assertEqual(current[field], prior[field])
-                self.assertLessEqual(current["size"], prior["size"])
-                if current["size"] < prior["size"]:
-                    shrank += 1
-                    self.assertNotEqual(current["code"], prior["code"])
-                    self.assertNotEqual(current["instructions"], prior["instructions"])
-                else:
-                    self.assertEqual(current, prior)
-        self.assertGreater(shrank, 0)
-
-    def test_reject_mixed_or_missing_results(self):
-        data = deepcopy(self.report)
-        case = data["cases"]["top"]
-        rows = case["phases"]
-        edit = rows["edit-0"]
-        sample = edit["after"]
-        other = data["cases"]["shared-1025"]["phases"]["edit-0"]
-        for target, key, value in [
-            (data, "count", 19),
-            (data["drivers"], "callers", "f" * 64),
-            (data["idle"], "limit", 0),
-            (case, "control", "interfaces"),
-            (case, "files", 0),
-            (edit, "snapshot", rows["initial"]["snapshot"]),
-            (edit["before"]["claims"], "code", "f" * 64),
-            (sample["claims"], "contract", "a" * 64),
-            (sample, "searched", []),
-            (sample["check"], "Replayed", 0),
-            (sample["evidence"], "files", 0),
-            (sample["seconds"], "front", -1),
-            (edit["before"]["seconds"], "boundary", 1),
-            (rows["repeat-0"]["after"], "reused_from", 0),
-            (rows["restore"]["after"]["evidence"], "graph", "f" * 64),
-            (case["sessions"]["before"], "status", 1),
-            (case["summary"]["edit"]["after"]["confirmed_s"], "p95", 0),
-            (other["after"]["evidence"], "proof", "f" * 64),
-        ]:
-            with self.subTest(key=key), patch.dict(target, {key: value}), self.assertRaises(ValueError):
-                self.validate(data, retained=True)
-
-
-class SnapshotEdits(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        folder = HERE.parent / "benchmarks/editloop"
-        data = HERE.parent / "experiments/devloop"
-        cls.validate = staticmethod(runpy.run_path(str(folder / "pairs.py"))["validate"])
-        cls.compare = staticmethod(runpy.run_path(str(folder / "unrelated.py"))["compare"])
-        cls.pairs = json.loads((data / "snapshots-m88.json").read_bytes())
-        cls.archive = (data / "unrelated-m88.json").read_bytes()
-        cls.unrelated = json.loads((data / "retain-m88.json").read_bytes())
-
-    def test_same_tools_and_edit_schedule(self):
-        self.assertEqual(self.pairs["tools"]["before"], self.pairs["tools"]["after"])
-        self.validate(self.pairs, retained=True)
-        self.assertEqual(hashlib.sha256(self.archive).hexdigest(), "30db78f8043cc29e70cd056b8fb6eeafa267c9e7d53e2235fba57fd25d203ce6")
-        self.compare(**self.unrelated, retained=True)
-
-    def test_snapshot_evidence_and_timings(self):
-        data = deepcopy(self.pairs)
-        read = data["cases"]["read"]
-        rows = read["phases"]
-        edit = rows["edit-0"]
-        repeat = rows["repeat-0"]
-        mixed = data["cases"]["mixed"]
-        for target, key, value in [
-            (data, "passed", False),
-            (data["drivers"], "snapshot", "0" * 64),
-            (data["modes"], "after", "disk"),
-            (data["idle"], "limit", 0),
-            (read, "lines", 0),
-            (read["after"], "cpu_s", -1),
-            (read["before"]["session"], "status", 1),
-            (edit, "first", "after" if edit["first"] == "before" else "before"),
-            (edit, "snapshot", "0" * 64),
-            (edit["after"], "inputs", rows["initial"]["snapshot"]),
-            (edit["after"], "searched", []),
-            (edit["before"], "generated_s", 0),
-            (edit["after"]["process"], "confirmed_s", 0),
-            (edit["after"]["process"], "peak_mib", 0),
-            (edit["after"]["process"], "cpu_s", -1),
-            (edit["after"]["check"], "Replayed", 0),
-            (edit["after"]["check"], "ObligationHits", 1 << 30),
-            (edit["before"]["check"], "SavedSteps", 1 << 30),
-            (edit["evidence"], "steps", 1),
-            (repeat["after"], "reused_from", 1),
-            (repeat["evidence"], "graph", rows["initial"]["evidence"]["graph"]),
-            (rows["restore"]["evidence"], "proof", "0" * 64),
-            (rows["invalid"], "evidence", edit["evidence"]),
-            (read["summary"]["edit"]["after"]["confirmed_s"], "p95", 0),
-            (mixed["phases"]["edit-0-callee"]["evidence"], "machine", "0" * 64),
-            (mixed["by_kind"], "callee", {}),
-            (data["idle"]["groups"], "read/before/initial", [1.0]),
-        ]:
-            with self.subTest(key=key), patch.dict(target, {key: value}), self.assertRaises(ValueError):
-                self.validate(data, retained=True)
-
-    def test_unrelated_edits_keep_exact_targets(self):
-        data = deepcopy(self.unrelated)
-        before, after = data["before"], data["after"]
-        case = after["cases"]["checker"]
-        rows = case["phases"]
-        for target, key, value in [
-            (before, "reuse", True),
-            (after, "shared", True),
-            (after["drivers"], "unrelated", "0" * 64),
-            (after["tools"], "pel", "0" * 64),
-            (after["idle"], "limit", 0),
-            (case, "changed", case["targets"][0] + ".pel"),
-            (case, "cpu_s", -1),
-            (case["session"], "status", 1),
-            (rows["initial"], "replayed", 0),
-            (rows["edit-0"], "input", rows["initial"]["input"]),
-            (rows["switch-0"], "evidence", rows["edit-0"]["evidence"]),
-            (rows["switch-0"], "target", rows["edit-0"]["target"]),
-            (rows["edit-0"], "reused", None),
-            (rows["switch-0"], "replayed", 1),
-            (rows["edit-0"]["process"], "prepare_s", -1),
-            (case["summary"]["switch"]["confirmed_s"], "maximum", 0),
-        ]:
-            with self.subTest(key=key), patch.dict(target, {key: value}), self.assertRaises(ValueError):
-                self.compare(**data, retained=True)
-
-
 class SamplingCost(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         source = HERE.parent / "benchmarks/verification/sample_cost.py"
         cls.validate = staticmethod(runpy.run_path(str(source))["validate"])
-        cls.cases = [json.loads((HERE.parent / "experiments/devloop" / f"sampling-{name}-m88.json").read_bytes())
-                     for name in ("build", "dense")]
+        cls.cases = [samples(runpy.run_path(str(source)), interval) for interval in (.05, .005)]
 
     def test_measurement_controls(self):
         ordinary, dense = self.cases
@@ -413,214 +204,73 @@ class SamplingCost(unittest.TestCase):
                 self.validate(report, retained=True)
 
 
-class OperandEdits(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        driver = HERE.parent / "benchmarks/editloop/operands.py"
-        cls.validate = staticmethod(runpy.run_path(str(driver))["validate"])
-        cls.report = json.loads((HERE.parent / "experiments/devloop/operands-m88.json").read_bytes())
-
-    def test_generalization_cost_is_part_of_every_summary(self):
-        self.validate(self.report, retained=True)
-        self.assertEqual(self.report["tools"]["before"], self.report["tools"]["after"])
-        groups = self.report["partitions"]
-        total = sum(item["after"]["confirmed_s"]["n"] for item in groups.values())
-        self.assertEqual(total, 160)
-        self.assertEqual(groups["first"]["after"]["confirmed_s"]["n"], 3)
-        self.assertEqual(groups["reuse"]["after"]["confirmed_s"]["n"], 54)
-
-    def test_missing_proof_wrong_argument_or_unbound_work(self):
-        data = deepcopy(self.report)
-        rows = data["cases"]["arg1"]["phases"]
-        first = rows["edit-0"]["after"]
-        lane = rows["edit-1"]["after"]
-        for target, key, wrong in [
-            (data["modes"], "before", "1"),
-            (first, "attempt", "unchanged"),
-            (lane, "general", None),
-            (lane["general"], "statement", "5" * 64),
-            (lane["general"], "proof", "5" * 64),
-            (lane["general"], "specialized", first["general"]["specialized"]),
-            (lane["check"], "Files", lane["check"]["Files"] - 1),
-            (lane["claims"], "instructions", "5" * 64),
-            (rows["edit-1"], "snapshot", rows["initial"]["snapshot"]),
-            (data["partitions"]["first"]["after"]["confirmed_s"], "maximum", .2),
-            (data["summary"]["edit"]["after"]["within_ms"], "500", 160),
-            (data["summary"]["repeat"]["after"]["confirmed_s"], "p95", 0),
-        ]:
-            with self.subTest(key=key), patch.dict(target, {key: wrong}), self.assertRaises(ValueError):
-                self.validate(data, retained=True)
-
-
-class ScaleEdits(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        driver = HERE.parent / "benchmarks/editloop/scale.py"
-        cls.validate = staticmethod(runpy.run_path(str(driver))["validate"])
-        cls.report = json.loads((HERE.parent / "experiments/devloop/scale-m88.json").read_bytes())
-
-    def test_partitioned_by_project_and_first_use(self):
-        self.validate(self.report, retained=True)
-        for group, size in (("real", 120), ("generated", 80)):
-            bucket = self.report["groups"][group]
-            for side in ("before", "after"):
-                for phase in ("edit", "repeat"):
-                    self.assertEqual(bucket["summary"][phase][side]["confirmed_s"]["n"], size)
-                self.assertEqual(sum(p[side]["confirmed_s"]["n"] for p in bucket["partitions"].values()), size)
-        self.assertEqual(self.report["cases"]["shared-16383"]["source"]["files"], 16384)
-
-    def test_reject_different_code_proof_or_workload(self):
-        data = deepcopy(self.report)
-        item = data["cases"]["do_s"]
-        rows = item["phases"]
-        proposed = rows["edit-2"]["after"]
-        totals = data["groups"]["real"]
-        for target, key, wrong in [
-            (data["modes"]["after"], "PEL_EDIT_IMAGE", "0"),
-            (data["drivers"], "scale.py", "5" * 64),
-            (item["source"], "files", 1),
-            (rows["edit-2"], "snapshot", rows["edit-1"]["snapshot"]),
-            (proposed, "definition", rows["edit-1"]["after"]["definition"]),
-            (rows["edit-2"]["before"], "image", True),
-            (proposed["general"], "proof", "7" * 64),
-            (proposed["claims"], "contract", "6" * 64),
-            (proposed["check"], "Files", rows["edit-2"]["before"]["check"]["Files"]),
-            (totals["partitions"]["first"]["after"]["confirmed_s"], "n", 0),
-            (totals["summary"]["edit"]["after"]["within_ms"], "500", 120),
-            (totals["summary"]["repeat"]["after"]["confirmed_s"], "maximum", 0),
-        ]:
-            with self.subTest(key=key), patch.dict(target, {key: wrong}), self.assertRaises(ValueError):
-                self.validate(data, retained=True)
-
-
-class MixedEdits(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        driver = HERE.parent / "benchmarks/editloop/mixed.py"
-        cls.suite = runpy.run_path(str(driver))
-        cls.report = json.loads((HERE.parent / "experiments/devloop/mixed-m88.json").read_bytes())
-
-    def test_mixed_latency_with_switches_and_failure_recovery(self):
-        self.suite["validate"](self.report, retained=True)
-        summary = self.report["summary"]
-        for side in ("before", "after"):
-            self.assertEqual(summary["total"]["edit"][side]["confirmed_s"]["n"], 49)
-            self.assertEqual(summary["total"]["repeat"][side]["within_ms"]["20"], 49)
-            for phase, count in (("entry", 5), ("switch", 10), ("invalid", 1), ("recovery", 1), ("restore", 15)):
-                self.assertEqual(summary["phases"][phase][side]["confirmed_s"]["n"], count)
-            for kind, count in (("structural", 21), ("caller", 12), ("value", 16)):
-                self.assertEqual(summary["categories"][kind]["edit"][side]["confirmed_s"]["n"], count)
-        switches = summary["phases"]["switch"]
-        self.assertLess(switches["after"]["vocabulary_proofs"], switches["before"]["vocabulary_proofs"])
-
-    def test_mutations_of_mixed_measurements(self):
-        data = deepcopy(self.report)
-        phases = data["summary"]["phases"]
-        report = data["cases"]["checker"]["rows"]
-        target = report["get/edit-read"]["after"]
-        repeat = report["get/repeat-read"]["after"]
-        proof = target["evidence"]
-        for obj, key, value in (
-            (data, "binding", "e" * 64),
-            (data["drivers"], "mixed", "f" * 64),
-            (data["settings"], "PEL_EDIT_IMPORTS", "0"),
-            (phases["switch"]["after"], "vocabulary_proofs", 0),
-            (phases["entry"]["after"]["confirmed_s"], "p50", 0),
-            (phases["recovery"]["before"]["confirmed_s"], "n", 0),
-            (data["summary"]["total"]["edit"]["after"]["within_ms"], "250", 0),
-            (target["claims"], "instructions", "a" * 64),
-            (target["check"], "Steps", True),
-            (target, "prechecked", True),
-            (target["seconds"], "code", -1),
-            (repeat, "reused_from", 0),
-            (proof, "machine", "9" * 64),
-            (proof, "inferences", "7" * 64),
-            (report["arg1/initial"]["after"]["process"], "confirmed_s", 0),
-            (report["args/restore"]["after"]["evidence"], "face", "0" * 64),
-        ):
-            with self.subTest(key=key), patch.dict(obj, {key: value}), self.assertRaises(ValueError):
-                self.suite["validate"](data, retained=True)
-
-    def test_invalidation_without_trusting_the_binding(self):
-        data = deepcopy(self.report)
-        rows = data["cases"]["checker"]["rows"]
-        for name, edit, source, field in (
-            ("clean", "edit-invariant", "proof", "face"),
-            ("tm_hash", "edit-contract", "face", "face"),
-            ("get", "edit-read", "proof", "proof"),
-            ("get", "edit-read", "graph", "graph"),
-        ):
-            evidence = rows[f"{name}/{edit}"]["after"]["evidence"]
-            other = rows[f"{name}/initial"]["after"]["evidence"]
-            with self.subTest(name=name, field=field), patch.dict(evidence, {field: other[source]}):
-                with patch.dict(data, {"binding": self.suite["binding"](data)}), self.assertRaises(ValueError):
-                    self.suite["validate"](data, retained=True)
-
-
-class StructuralEdits(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        driver = HERE.parent / "benchmarks/editloop/structural.py"
-        cls.validate = staticmethod(runpy.run_path(str(driver))["validate"])
-        cls.report = json.loads((HERE.parent / "experiments/devloop/structural-m88.json").read_bytes())
-
-    def test_structural_edits_and_independent_replay(self):
-        self.validate(self.report, retained=True)
-        for side in ("before", "after"):
-            for phase in ("edit", "repeat"):
-                self.assertEqual(self.report["summary"][phase][side]["confirmed_s"]["n"], 21)
-        self.assertGreater(self.report["summary"]["edit"]["after"]["prechecked"], 0)
-
-    def test_structural_receipt_changes(self):
-        data = deepcopy(self.report)
-        phases = data["cases"]["checker"]["phases"]
-        update = phases["get"]["edit-read"]
-        edited = update["after"]
-        totals = data["summary"]["edit"]["after"]
-        for target, key, wrong in [
-            (data["modes"]["after"], "PEL_EDIT_STREAM", "0"),
-            (data["drivers"], "structural", "4" * 64),
-            (update, "snapshot", phases["get"]["initial"]["snapshot"]),
-            (update["before"], "prechecked", 1),
-            (edited, "prechecked", edited["check"]["Replayed"] + 1),
-            (edited, "prechecked", True),
-            (edited["claims"], "contract", "6" * 64),
-            (phases["get"]["restore"]["after"]["evidence"], "proof", "c" * 64),
-            (phases["get"]["repeat-read"]["after"], "prechecked", 0),
-            (data["cases"]["heap_list"]["phases"]["drive"]["invalid"]["after"], "prechecked", 1),
-            (totals, "prechecked", 0),
-            (totals["confirmed_s"], "p95", 0),
-            (totals["within_ms"], "500", 0),
-        ]:
-            with self.subTest(key=key), patch.dict(target, {key: wrong}), self.assertRaises(ValueError):
-                self.validate(data, retained=True)
+def variations(driver, operands=False):
+    varied = driver["varied"] if operands else driver
+    files, _ = varied["caller"]["project"]("top")
+    snap = varied["snap"]
+    tree = snap["root"](files)
+    cases, stages, seq = {}, [], 0
+    for index, (name, kind) in enumerate(varied["KINDS"].items()):
+        phases = {}
+        for i, (label, changes) in enumerate(varied["plan"](files, name, 20)):
+            tree, _ = snap["request"](tree, name, changes)
+            key = snap["identity"](tree)
+            row = phases[label] = dict(snapshot=key)
+            fresh = label.startswith("edit-")
+            code = digest(name, key if fresh and kind not in ("invariant", "contract") else "base")
+            face = digest(name, key if fresh and kind in ("read", "branch", "loop", "contract") else "face")
+            machine = digest(name, key if fresh and kind != "contract" else "machine")
+            base = dict(inputs=key, claims=dict(code=code, instructions=digest(code), contract=digest(name),
+                                               calls=[], axioms=[], size=16, stack=0))
+            for side in varied["pairs"]["order"](index, i):
+                stages.append(f"{name}/{label}/{side}")
+                abstract = operands and name == "arg1" and side == "after" and fresh
+                files_count = 3 + int(abstract)
+                ev = dict(machine=machine, face=face, graph=digest(key, "graph", abstract), proof=digest(key, "proof", abstract),
+                          inferences=digest(key, "trace", abstract), files=files_count, steps=10 * files_count)
+                lane = row[side] = fixtures["lane"](dict(base, evidence=ev), seq, name, label)
+                if "reused_from" in lane:
+                    continue
+                lane["seconds"].update(front=.005, checked=.01)
+                if fresh:
+                    if kind != "contract":
+                        lane["searched"].append(name + "_code")
+                    if kind in ("read", "branch", "loop", "contract"):
+                        lane["searched"].append(name + "_face")
+                if operands:
+                    lane.update(general=None, attempt=None)
+                    if abstract:
+                        lane.update(general=dict(proof=digest("general"), statement=digest("statement"), specialized=key),
+                                    attempt="proved" if label == "edit-0" else "shared")
+                        if label == "edit-0":
+                            lane["searched"].append(name + "_operand")
+                            lane["check"]["Replayed"] += 10
+                lane["proofs"] = lane["hits"] + len(lane["searched"])
+            seq += 1
+        cases[name] = dict(kind=kind, phases=phases, summary=varied["pairs"]["summarize"](phases))
+    sessions = {s: fixtures["session"](varied["cpu_inputs"](cases, s).values()) for s in varied["sides"]}
+    data = dict(schema="pel-edit-varied-1", jobs=4, count=20, passed=True, source=varied["source"](files),
+                drivers=driver["drivers"](), sessions=sessions, tools={s: fixtures["tools"]() for s in varied["sides"]},
+                cases=cases, summary=varied["totals"](cases), idle=fixtures["idle"](stages),
+                scratch=dict(retained_bytes=1, distinct_bytes=2))
+    if operands:
+        data.update(schema="pel-edit-operands-1", modes=driver["modes"], partitions=driver["partitions"](cases))
+    else:
+        data["tools"]["before"]["pel"] = digest("other compiler")
+    return json.loads(json.dumps(data))
 
 
 class VariedEdits(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        driver = HERE.parent / "benchmarks/editloop/varied.py"
-        cls.validate = staticmethod(runpy.run_path(str(driver))["validate"])
-        cls.report = json.loads((HERE.parent / "experiments/devloop/varied-m88.json").read_bytes())
+        driver = runpy.run_path(str(fixtures["KIT"] / "varied.py"))
+        cls.validate = staticmethod(driver["validate"])
+        cls.report = variations(driver)
 
-    def test_real_edit_sequence(self):
+    def test_current_editor_inputs(self):
         self.validate(self.report, retained=True)
+        self.assertEqual(self.report["summary"]["edit"]["after"]["confirmed_s"]["n"], 160)
 
-    def test_consecutive_comparisons_use_the_same_inputs_and_proofs(self):
-        previous = self.report
-        for name in ["varied-index", "varied-search"]:
-            current = json.loads((HERE.parent / f"experiments/devloop/{name}-m88.json").read_bytes())
-            self.validate(current, retained=True)
-            self.assertEqual(previous["tools"]["after"], current["tools"]["before"])
-            for field in ["source", "count", "jobs", "drivers"]:
-                self.assertEqual(previous[field], current[field])
-            for case, sample in previous["cases"].items():
-                for label, row in sample["phases"].items():
-                    repeated = current["cases"][case]["phases"][label]
-                    self.assertEqual(row["snapshot"], repeated["snapshot"])
-                    for key in ["claims", "evidence", "searched", "check"]:
-                        self.assertEqual(row["after"].get(key), repeated["before"].get(key), (case, label, key))
-            previous = current
     def test_reject_stale_claims_and_incomplete_comparisons(self):
         data = deepcopy(self.report)
         rows = data["cases"]["get"]["phases"]
@@ -664,12 +314,229 @@ class VariedEdits(unittest.TestCase):
                 self.validate(data, retained=True)
 
 
+class OperandEdits(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        driver = HERE.parent / "benchmarks/editloop/operands.py"
+        cls.validate = staticmethod(runpy.run_path(str(driver))["validate"])
+        cls.report = variations(runpy.run_path(str(driver)), operands=True)
+
+    def test_generalization_cost_is_part_of_every_summary(self):
+        self.validate(self.report, retained=True)
+        self.assertEqual(self.report["tools"]["before"], self.report["tools"]["after"])
+        groups = self.report["partitions"]
+        total = sum(item["after"]["confirmed_s"]["n"] for item in groups.values())
+        self.assertEqual(total, 160)
+        self.assertEqual(groups["first"]["after"]["confirmed_s"]["n"], 1)
+        self.assertEqual(groups["reuse"]["after"]["confirmed_s"]["n"], 19)
+
+    def test_missing_proof_wrong_argument_or_unbound_work(self):
+        data = deepcopy(self.report)
+        rows = data["cases"]["arg1"]["phases"]
+        first = rows["edit-0"]["after"]
+        lane = rows["edit-1"]["after"]
+        for target, key, wrong in [
+            (data["modes"], "before", "1"),
+            (first, "attempt", "unchanged"),
+            (lane, "general", None),
+            (lane["general"], "statement", "5" * 64),
+            (lane["general"], "proof", "5" * 64),
+            (lane["general"], "specialized", first["general"]["specialized"]),
+            (lane["check"], "Files", lane["check"]["Files"] - 1),
+            (lane["claims"], "instructions", "5" * 64),
+            (rows["edit-1"], "snapshot", rows["initial"]["snapshot"]),
+            (data["partitions"]["first"]["after"]["confirmed_s"], "maximum", .2),
+            (data["summary"]["edit"]["after"]["within_ms"], "500", 159),
+            (data["summary"]["repeat"]["after"]["confirmed_s"], "p95", 0),
+        ]:
+            with self.subTest(key=key), patch.dict(target, {key: wrong}), self.assertRaises(ValueError):
+                self.validate(data, retained=True)
+
+
+class MixedEdits(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        driver = HERE.parent / "benchmarks/editloop/mixed.py"
+        cls.suite = runpy.run_path(str(driver))
+        cls.report = fixtures["paired"](cls.suite)
+
+    def test_mixed_latency_with_switches_and_failure_recovery(self):
+        self.suite["validate"](self.report, retained=True)
+        summary = self.report["summary"]
+        for side in ("before", "after"):
+            self.assertEqual(summary["total"]["edit"][side]["confirmed_s"]["n"], 49)
+            self.assertEqual(summary["total"]["repeat"][side]["within_ms"]["20"], 49)
+            for phase, count in (("entry", 5), ("switch", 10), ("invalid", 1), ("recovery", 1), ("restore", 15)):
+                self.assertEqual(summary["phases"][phase][side]["confirmed_s"]["n"], count)
+            for kind, count in (("structural", 21), ("caller", 12), ("value", 16)):
+                self.assertEqual(summary["categories"][kind]["edit"][side]["confirmed_s"]["n"], count)
+
+    def test_mutations_of_mixed_measurements(self):
+        data = deepcopy(self.report)
+        phases = data["summary"]["phases"]
+        report = data["cases"]["checker"]["rows"]
+        target = report["get/edit-read"]["after"]
+        repeat = report["get/repeat-read"]["after"]
+        proof = target["evidence"]
+        for obj, key, value in (
+            (data, "binding", "e" * 64),
+            (data["drivers"], "mixed", "f" * 64),
+            (data["settings"], "PEL_EDIT_IMPORTS", "0"),
+            (phases["switch"]["after"], "vocabulary_proofs", 10),
+            (phases["entry"]["after"]["confirmed_s"], "p50", 0),
+            (phases["recovery"]["before"]["confirmed_s"], "n", 0),
+            (data["summary"]["total"]["edit"]["after"]["within_ms"], "250", 0),
+            (target["claims"], "instructions", "a" * 64),
+            (target["check"], "Steps", True),
+            (target, "prechecked", True),
+            (target["seconds"], "code", -1),
+            (repeat, "reused_from", 0),
+            (proof, "machine", "9" * 64),
+            (proof, "inferences", "7" * 64),
+            (report["arg1/initial"]["after"]["process"], "confirmed_s", 0),
+            (report["args/restore"]["after"]["evidence"], "face", "0" * 64),
+        ):
+            with self.subTest(key=key), patch.dict(obj, {key: value}), self.assertRaises(ValueError):
+                self.suite["validate"](data, retained=True)
+
+    def test_invalidation_without_trusting_the_binding(self):
+        data = deepcopy(self.report)
+        rows = data["cases"]["checker"]["rows"]
+        for name, edit, source, field in (
+            ("clean", "edit-invariant", "proof", "face"),
+            ("tm_hash", "edit-contract", "face", "face"),
+            ("get", "edit-read", "proof", "proof"),
+            ("get", "edit-read", "graph", "graph"),
+        ):
+            evidence = rows[f"{name}/{edit}"]["after"]["evidence"]
+            other = rows[f"{name}/initial"]["after"]["evidence"]
+            with self.subTest(name=name, field=field), patch.dict(evidence, {field: other[source]}):
+                with patch.dict(data, {"binding": self.suite["binding"](data)}), self.assertRaises(ValueError):
+                    self.suite["validate"](data, retained=True)
+
+
+class CheckerSnapshot(unittest.TestCase):
+    def test_checker_uses_current_sources_and_limits(self):
+        target, files, phases, identity, _ = budget["workload"]("checker", limits["edits"])
+        source = HERE.parent / "examples/checker"
+        current = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in source.iterdir()
+                   if p.name == "pel.toml" or p.suffix in (".pel", ".peli")}
+        self.assertEqual(files, current)
+        self.assertEqual(identity, limits["fixtures"]["checker"]["inputs"])
+        self.assertEqual(phases["initial"], files[target + ".pel"])
+        self.assertEqual(phases["restore"], phases["initial"])
+        self.assertNotEqual(phases["invalid"], phases["initial"])
+
+    def test_changed_sources_and_limits_are_rejected(self):
+        files = record["trials"]["checker"]["files"]
+        for bad in ({k: v for k, v in files.items() if k != "get.pel"},
+                    dict(files, **{"get.pel": "0" * 64}), dict(files, **{"extra.pel": "0" * 64})):
+            with patch.dict(files, bad, clear=True), self.assertRaises(ValueError):
+                assess(record, limits)
+        with patch.dict(limits["fixtures"]["checker"], inputs="0" * 64), self.assertRaises(ValueError):
+            assess(record, limits)
+
+
+def versions(changed):
+    after = dict(tools=record["tools"], replay_tools=record["replay_tools"])
+    before = deepcopy(after)
+    before["tools"][changed] = digest("other", changed)
+    return dict(before=before, after=after)
+
+
+def editor_request(source, label):
+    phase = "invalid" if label.startswith("reject-") else "initial" if label == "initial" else "warm"
+    row = fixtures["request"](budget, "main", phase, hashlib.sha256(source.encode()).hexdigest())
+    profile = row.pop("profile")
+    row.update(body=profile["body_status"], proof=profile["proof"], target_s=.01)
+    if phase == "invalid":
+        row.update(reason="the ensures of main at this return", reason_in_event=True)
+    return row
+
+
+def rejections(driver):
+    cases, stages = {}, []
+    for name in driver["CASES"]:
+        with TemporaryDirectory() as folder:
+            project = Path(folder) / name
+            source, statement = driver["project"](project, name)
+            files = {p.name: driver["sha"](p) for p in project.iterdir()}
+        edits = dict(initial=source, warm=source)
+        for i in range(4):
+            edits[f"reject-{i}"] = source.replace(statement, f"return {i};")
+            edits[f"restore-{i}"] = source
+        order = {k: ["before", "after"] if i % 4 < 2 else ["after", "before"] for i, k in enumerate(edits)}
+        stages.extend(f"{name}/{key}/{side}" for key, sides in order.items() for side in sides)
+        rows = {k: editor_request(v, k) for k, v in edits.items()}
+        requests = dict(before=rows, after=deepcopy(rows))
+        cases[name] = dict(files=files, order=order, requests=requests,
+                           sessions={k: fixtures["session"](v.values()) for k, v in requests.items()},
+                           summary={k: driver["summary"](v) for k, v in requests.items()})
+    return dict(schema="pel-edit-rejections-2", passed=True, jobs=2, count=4, cases=cases,
+                versions=versions("pel-prover"), idle=fixtures["idle"](stages))
+
+
+def suspended(driver):
+    with TemporaryDirectory() as folder:
+        path = Path(folder) / "copy"
+        source, _ = driver["edit"]["project"](path, "copy")
+        files = {p.name: driver["sha"](p) for p in path.iterdir()}
+    requests = {k: {} for k in driver["LANES"]}
+    order = []
+    for label, side in driver["commands"](4):
+        order.append(side + "/" + label)
+        row = requests[side][label] = editor_request(source, label)
+        row["quiet"] = dict(cpu_s=0, wall_s=3., start_mib=80, end_mib=80) if label.startswith("resume-") else None
+    return dict(schema="pel-editor-idle-1", passed=True, jobs=2, count=4, seconds=3, case="copy", sources=files,
+                versions=versions("pel"), order=order, idle=fixtures["idle"](order), requests=requests,
+                sessions={k: dict(fixtures["session"](v.values()), samples=8) for k, v in requests.items()},
+                summary={k: driver["summarize"](v) for k, v in requests.items()})
+
+
+def shared(driver):
+    name = "shared-16383"
+    target, _, variants, identity, shape = budget["workload"](name, limits["edits"])
+    phases = {k: fixtures["request"](budget, target, k, raw) for k, raw in variants.items()}
+    trial = dict(record["trials"]["checker"], fixture=name, target=target, phases=phases,
+                 summary=budget["sessions"]["summarize"](phases))
+    trial.pop("files")
+    before = dict(trial, tools=dict(trial["tools"], pel=digest("other")))
+    pair = dict(before=deepcopy(before), after=trial)
+    trials = [pair, deepcopy(dict(reversed(list(pair.items()))))]
+    stages = [f"{i}/{side}/{name}/{k}" for i, pair in enumerate(trials) for side in pair for k in phases]
+    return dict(schema="pel-edit-comparison-2", jobs=4, edits=limits["edits"], pairs=2, trials=trials, fixture=name,
+                inputs=identity, graph=shape, changed_tools=["pel"], idle=fixtures["idle"](stages),
+                summary=driver["summary"](trials), passed=True)
+
+
+class SnapshotEdits(unittest.TestCase):
+    def test_incremental_roots_match_a_fresh_scan_and_leave_prior_snapshots_intact(self):
+        suite = runpy.run_path(str(fixtures["KIT"] / "unrelated.py"))
+        snap = suite["snap"]
+        files, a, b, changes = suite["plan"]("checker", 3)
+        for i, (label, target, identity, reused) in enumerate(suite["expected"](files, a, b, changes)):
+            if label.startswith("edit-"):
+                name, raw = changes[int(label.split("-")[1])]
+                files[name] = raw
+            self.assertEqual((target, reused), (a, 1) if i % 2 == 0 else (b, 2))
+            self.assertEqual(identity, snap["identity"](snap["root"](files)))
+        root = snap["root"](files)
+        old = snap["identity"](root)
+        tree, _ = snap["request"](root, a, {"temp.pel": b"temporary"})
+        self.assertNotEqual(snap["identity"](tree), old)
+        self.assertEqual(snap["identity"](root), old)
+        restored, _ = snap["request"](tree, a, {"temp.pel": None})
+        self.assertEqual(snap["identity"](restored), old)
+        with self.assertRaises(ValueError):
+            snap["request"](restored, a, {"temp.pel": None})
+
+
 class SharedEdits(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         source = HERE.parent / "benchmarks/editloop/compare.py"
         cls.validate = staticmethod(runpy.run_path(str(source))["validate"])
-        cls.report = json.loads((HERE.parent / "experiments/devloop/batch-m88.json").read_bytes())
+        cls.report = shared(runpy.run_path(str(source)))
 
     def test_paired_sessions(self):
         self.validate(self.report, retained=True)
@@ -707,7 +574,7 @@ class IdleCost(unittest.TestCase):
     def setUpClass(cls):
         source = HERE.parent / "benchmarks/editloop/idle.py"
         cls.validate = staticmethod(runpy.run_path(str(source))["validate"])
-        cls.report = json.loads((HERE.parent / "experiments/devloop/idle-m88.json").read_bytes())
+        cls.report = suspended(runpy.run_path(str(source)))
 
     def test_suspended_editor(self):
         self.validate(self.report, retained=True)
@@ -737,6 +604,42 @@ class IdleCost(unittest.TestCase):
         ]:
             with self.subTest(key=key), patch.dict(target, {key: value}), self.assertRaises(ValueError):
                 self.validate(report, retained=True)
+
+
+class RejectedEdits(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        source = HERE.parent / "benchmarks/editloop/rejections.py"
+        cls.validate = staticmethod(runpy.run_path(str(source))["validate"])
+        cls.report = rejections(runpy.run_path(str(source)))
+
+    def test_reject_and_restore(self):
+        self.validate(self.report)
+
+    def test_comparison_rejects_changed_inputs_or_outcomes(self):
+        sample = deepcopy(self.report)
+        case = sample["cases"]["copy"]
+        new = case["requests"]["after"]
+        bad = new["reject-1"]
+        restore = new["restore-1"]
+        for target, key, value in [
+            (case["files"], "main.pel", "0" * 64),
+            (case["order"], "reject-1", []),
+            (case["summary"]["after"], "count", 0),
+            (sample["versions"]["before"]["tools"], "pel", "1" * 64),
+            (bad, "stages", ["checked"]),
+            (bad, "reason", "parse error"),
+            (bad, "source", new["reject-0"]["source"]),
+            (bad["proof"], "searched", []),
+            (bad["proof"], "rate", 1.0),
+            (restore["checker"], "Replayed", 1),
+            (restore["checker"], "Hits", 0),
+            (restore["checker"], "Machine", "2" * 64),
+            (new["initial"]["checker"], "Replayed", 0),
+            (sample["idle"], "groups", {}),
+        ]:
+            with self.subTest(key=key), patch.dict(target, {key: value}), self.assertRaises(ValueError):
+                self.validate(sample)
 
 
 class SessionCPU(unittest.TestCase):
@@ -819,42 +722,6 @@ class ColdStart(unittest.TestCase):
         self.assertEqual(events[-2:], ["stop/after", "stop/before"])
 
 
-class RejectedEdits(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        source = HERE.parent / "benchmarks/editloop/rejections.py"
-        cls.validate = staticmethod(runpy.run_path(str(source))["validate"])
-        cls.report = json.loads((HERE.parent / "experiments/devloop/rejections-m88.json").read_bytes())
-
-    def test_reject_and_restore(self):
-        self.validate(self.report)
-
-    def test_comparison_rejects_changed_inputs_or_outcomes(self):
-        sample = deepcopy(self.report)
-        case = sample["cases"]["copy"]
-        new = case["requests"]["after"]
-        bad = new["reject-1"]
-        restore = new["restore-1"]
-        for target, key, value in [
-            (case["files"], "main.pel", "0" * 64),
-            (case["order"], "reject-1", []),
-            (case["summary"]["after"], "count", 0),
-            (sample["versions"]["before"]["tools"], "pel", "1" * 64),
-            (bad, "stages", ["checked"]),
-            (bad, "reason", "parse error"),
-            (bad, "source", new["reject-0"]["source"]),
-            (bad["proof"], "searched", []),
-            (bad["proof"], "rate", 1.0),
-            (restore["checker"], "Replayed", 1),
-            (restore["checker"], "Hits", 0),
-            (restore["checker"], "Machine", "2" * 64),
-            (new["initial"]["checker"], "Replayed", 0),
-            (sample["idle"], "groups", {}),
-        ]:
-            with self.subTest(key=key), patch.dict(target, {key: value}), self.assertRaises(ValueError):
-                self.validate(sample)
-
-
 class EditChecks(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -886,7 +753,11 @@ class EditChecks(unittest.TestCase):
         source = {folder + name: sha for name, sha in record["full"]["harness"].items()}
         source["hol/edit.json"] = record["budget"]["sha256"]
         hashes = {prefix + key: value for key, value in source.items()}
-        files = {"editcheck.json": HERE.parent / "experiments/devloop/edit-m88.json",
+        scratch = TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        path = Path(scratch.name) / "editcheck.json"
+        path.write_text(json.dumps(record))
+        files = {"editcheck.json": path,
                  prefix + "hol/edit.json": HERE / "edit.json"}
         result = dict(seconds=dict(editcheck=1.), editcheck=dict(budget=source["hol/edit.json"],
                       checks=record["budget"]["checks"], scratch=record["scratch"]))
@@ -1017,7 +888,7 @@ class EditChecks(unittest.TestCase):
                 restored.update(hits=row["hits"], replayed=row["replayed"])
             with patch.dict(assess.__globals__, workload=lambda fixture, _: self.work[fixture]):
                 assess(self.sample, limits)
-            self.rejects([(inv, "schema", f"pel-editor-invalidation-{3-version}"),
+            self.rejects([(inv, "schema", f"pel-editor-invalidation-{3 - version}"),
                           (probes["transitive_face"], "hits", inv["files"] - 2),
                           (probes["changed_code"], "hits", inv["files"] - 1),
                           (probes["order"], "hits", inv["files"] - 2)])

@@ -14,7 +14,7 @@ class CheckedCleanup(unittest.TestCase):
         return CHECK["release_guards"](ROOT, self.data, self.data["receiver_log"])
 
     def test_release_on_every_exit(self):
-        self.data = json.loads((ROOT / "experiments/devloop/guards-m110.json").read_bytes())
+        self.data = json.loads((ROOT / "hol/fixtures/guards.json").read_bytes())
         report = self.verify()
         self.assertEqual((report["exports"], report["rejections"]), (7, 22))
         bad = "0" * 64

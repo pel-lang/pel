@@ -1,0 +1,799 @@
+{
+  "commands": [
+    {"name": "build remap-test", "phase": "remap", "seconds": 1.0, "status": 0},
+    {"name": "remap switch 0", "phase": "remap", "seconds": 1.0, "status": 0},
+    {"name": "remap switch 1", "phase": "remap", "seconds": 1.0, "status": 0},
+    {"name": "remap switch 2", "phase": "remap", "seconds": 1.0, "status": 0},
+    {"name": "remap switch 3", "phase": "remap", "seconds": 1.0, "status": 0},
+    {"name": "cc", "phase": "remap", "seconds": 1.0, "status": 0},
+    {"name": "native", "phase": "remap", "seconds": 1.0, "status": 0},
+    {"name": "rustc", "phase": "remap", "seconds": 1.0, "status": 0},
+    {"name": "rust", "phase": "remap", "seconds": 1.0, "status": 0},
+    {"name": "rustc", "phase": "remap", "seconds": 1.0, "status": 0},
+    {"name": "cc", "phase": "remap", "seconds": 1.0, "status": 0},
+    {"name": "rust-lld", "phase": "remap", "seconds": 1.0, "status": 0},
+    {"name": "rustc", "phase": "remap", "seconds": 1.0, "status": 0},
+    {"name": "replay", "phase": "remap", "seconds": 1.0, "status": 0},
+    {"name": "python3", "phase": "remap", "seconds": 1.0, "status": 0},
+    {"name": "python3", "phase": "remap", "seconds": 1.0, "status": 0},
+    {"name": "replay remap-test functions", "phase": "remap", "seconds": 1.0, "status": 0},
+    {"name": "remap code guard", "phase": "remap", "seconds": 1.0, "status": 0},
+    {
+      "name": "remap reject guard",
+      "phase": "remap",
+      "rejection": "is not shown again when the code comes back to it",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "remap code limit", "phase": "remap", "seconds": 1.0, "status": 0},
+    {
+      "name": "remap reject limit",
+      "phase": "remap",
+      "rejection": "is not shown again when the code comes back to it",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "remap code source", "phase": "remap", "seconds": 1.0, "status": 0},
+    {
+      "name": "remap reject source",
+      "phase": "remap",
+      "rejection": "symex: no piece at",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "remap code start", "phase": "remap", "seconds": 1.0, "status": 0},
+    {
+      "name": "remap reject start",
+      "phase": "remap",
+      "rejection": "is not shown again when the code comes back to it",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "remap code width", "phase": "remap", "seconds": 1.0, "status": 0},
+    {
+      "name": "remap reject width",
+      "phase": "remap",
+      "rejection": "is not shown again when the code comes back to it",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "remap code negative", "phase": "remap", "seconds": 1.0, "status": 0},
+    {
+      "name": "remap reject negative",
+      "phase": "remap",
+      "rejection": "is not shown again when the code comes back to it",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "remap code compare", "phase": "remap", "seconds": 1.0, "status": 0},
+    {
+      "name": "remap reject compare",
+      "phase": "remap",
+      "rejection": "is not shown again when the code comes back to it",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "remap code mask", "phase": "remap", "seconds": 1.0, "status": 0},
+    {
+      "name": "remap reject mask",
+      "phase": "remap",
+      "rejection": "is not shown again when the code comes back to it",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "remap code result", "phase": "remap", "seconds": 1.0, "status": 0},
+    {
+      "name": "remap reject result",
+      "phase": "remap",
+      "rejection": "is not shown again when the code comes back to it",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "remap code biased", "phase": "remap", "seconds": 1.0, "status": 0},
+    {
+      "name": "remap reject biased",
+      "phase": "remap",
+      "rejection": "is not shown again when the code comes back to it",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "remap code shared", "phase": "remap", "seconds": 1.0, "status": 0},
+    {
+      "name": "remap reject shared",
+      "phase": "remap",
+      "rejection": "symex: no piece at",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "remap code value", "phase": "remap", "seconds": 1.0, "status": 0},
+    {
+      "name": "remap reject value",
+      "phase": "remap",
+      "rejection": "is not shown again when the code comes back to it",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "remap code stride", "phase": "remap", "seconds": 1.0, "status": 0},
+    {
+      "name": "remap reject stride",
+      "phase": "remap",
+      "rejection": "is not shown again when the code comes back to it",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "remap code tail", "phase": "remap", "seconds": 1.0, "status": 0},
+    {
+      "name": "remap reject tail",
+      "phase": "remap",
+      "rejection": "is not shown again when the code comes back to it",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "remap code choice", "phase": "remap", "seconds": 1.0, "status": 0},
+    {
+      "name": "remap reject choice",
+      "phase": "remap",
+      "rejection": "is not shown again when the code comes back to it",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "remap code broadcast", "phase": "remap", "seconds": 1.0, "status": 0},
+    {
+      "name": "remap reject broadcast",
+      "phase": "remap",
+      "rejection": "is not shown again when the code comes back to it",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "remap code ceiling", "phase": "remap", "seconds": 1.0, "status": 0},
+    {
+      "name": "remap reject ceiling",
+      "phase": "remap",
+      "rejection": "is not shown again when the code comes back to it",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "remap code encode", "phase": "remap", "seconds": 1.0, "status": 0},
+    {
+      "name": "remap reject encode",
+      "phase": "remap",
+      "rejection": "a condition is not provable",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "remap code address", "phase": "remap", "seconds": 1.0, "status": 0},
+    {
+      "name": "remap reject address",
+      "phase": "remap",
+      "rejection": "a condition is not provable",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "remap code repeat", "phase": "remap", "seconds": 1.0, "status": 0},
+    {
+      "name": "remap reject repeat",
+      "phase": "remap",
+      "rejection": "is not shown again when the code comes back to it",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "remap code second_read", "phase": "remap", "seconds": 1.0, "status": 0},
+    {
+      "name": "remap reject second_read",
+      "phase": "remap",
+      "rejection": "is not shown again when the code comes back to it",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "remap code second_store", "phase": "remap", "seconds": 1.0, "status": 0},
+    {
+      "name": "remap reject second_store",
+      "phase": "remap",
+      "rejection": "is not shown again when the code comes back to it",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "remap code second_alias", "phase": "remap", "seconds": 1.0, "status": 0},
+    {
+      "name": "remap reject second_alias",
+      "phase": "remap",
+      "rejection": "symex: no piece at",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "remap code second_result", "phase": "remap", "seconds": 1.0, "status": 0},
+    {
+      "name": "remap reject second_result",
+      "phase": "remap",
+      "rejection": "is not shown again when the code comes back to it",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "remap code single_value", "phase": "remap", "seconds": 1.0, "status": 0},
+    {
+      "name": "remap reject single_value",
+      "phase": "remap",
+      "rejection": "is not shown again when the code comes back to it",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "remap code equality", "phase": "remap", "seconds": 1.0, "status": 0},
+    {
+      "name": "remap reject equality",
+      "phase": "remap",
+      "rejection": "is not shown again when the code comes back to it",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "remap code half_start", "phase": "remap", "seconds": 1.0, "status": 0},
+    {
+      "name": "remap reject half_start",
+      "phase": "remap",
+      "rejection": "is not shown again when the code comes back to it",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "remap code half_width", "phase": "remap", "seconds": 1.0, "status": 0},
+    {
+      "name": "remap reject half_width",
+      "phase": "remap",
+      "rejection": "a condition is not provable",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "remap code half_store", "phase": "remap", "seconds": 1.0, "status": 0},
+    {
+      "name": "remap reject half_store",
+      "phase": "remap",
+      "rejection": "a condition is not provable",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "remap code half_value", "phase": "remap", "seconds": 1.0, "status": 0},
+    {
+      "name": "remap reject half_value",
+      "phase": "remap",
+      "rejection": "is not shown again when the code comes back to it",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "remap code half_step", "phase": "remap", "seconds": 1.0, "status": 0},
+    {
+      "name": "remap reject half_step",
+      "phase": "remap",
+      "rejection": "is not shown again when the code comes back to it",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "remap code half_limit", "phase": "remap", "seconds": 1.0, "status": 0},
+    {
+      "name": "remap reject half_limit",
+      "phase": "remap",
+      "rejection": "is not shown again when the code comes back to it",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "remap code overlap", "phase": "remap", "seconds": 1.0, "status": 0},
+    {
+      "name": "remap reject overlap",
+      "phase": "remap",
+      "rejection": "is not shown again when the code comes back to it",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "remap code drop_tail", "phase": "remap", "seconds": 1.0, "status": 0},
+    {
+      "name": "remap reject drop_tail",
+      "phase": "remap",
+      "rejection": "a condition is not provable",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "remap code alias", "phase": "remap", "seconds": 1.0, "status": 0},
+    {"name": "remap reject alias", "phase": "remap", "rejection": "symex: no piece at", "seconds": 1.0, "status": 1},
+    {"name": "remap code cut", "phase": "remap", "seconds": 1.0, "status": 0},
+    {
+      "name": "remap reject cut",
+      "phase": "remap",
+      "rejection": "is not shown again when the code comes back to it",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "extended lock",
+      "phase": "remap",
+      "rejection": "main.arm_model is in approved.lock but not in the program",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "repeated", "phase": "remap", "rejection": "expected a single arm_model", "seconds": 1.0, "status": 1},
+    {"name": "unknown", "phase": "remap", "rejection": "expected a single arm_model", "seconds": 1.0, "status": 1},
+    {
+      "name": "external",
+      "phase": "remap",
+      "rejection": "requires a compiled driver ARM64 function",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "remap weaken", "phase": "remap", "seconds": 1.0, "status": 0},
+    {"name": "remap approve", "phase": "remap", "seconds": 1.0, "status": 0},
+    {"name": "stale bound", "phase": "remap", "rejection": "the contracts differ from", "seconds": 1.0, "status": 1},
+    {
+      "name": "extended kit",
+      "phase": "remap",
+      "rejection": "machine model differs from policy",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "remap legacy", "phase": "remap", "seconds": 1.0, "status": 0},
+    {
+      "name": "legacy lock",
+      "phase": "remap",
+      "rejection": "main.arm_model is new, not in approved.lock",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "legacy kit",
+      "phase": "remap",
+      "rejection": "machine model differs from policy",
+      "seconds": 1.0,
+      "status": 1
+    }
+  ],
+  "linux": ["remap-test-host", "remap-test-host-rust"],
+  "linux_receivers": [
+    {
+      "exports": 4,
+      "images": [
+        "910a175a2fd6c3813452e676b97932d8d6f36e901caf60150a9795224e69ad81",
+        "0e71c49b4c5f0b76ac8e2451649b2204aed1168eaff81c13c5cfb7350e9a591e",
+        "0517b790d124369c1f7f5a26a97e7e8e60509e8ecf0a30ecf4ada5cc06b2c5a4",
+        "31c00fdc0e0f54f9a0f9d64bf4d36e376dd40a51089dc61c26b3c6dc9170c78f"
+      ],
+      "linked": 4,
+      "name": "remap",
+      "phase": "remap",
+      "policy_sha256": "5d1ec308310e7c12e5d5883afe773210c15b37598c202249fdd2aec58a98259a"
+    }
+  ],
+  "receiver_log": "PEL LINUX CHECKED /libraries-0 4\nPEL LINUX LIBRARIES 1\nPEL LINUX PASS 2",
+  "remap": {
+    "after": {
+      "remap_clip": "060080d2810c014e0b0480d23f000beb030200542b8000d10068e63c046c216e4468a63ccc4000910068ec3c046c216e4468ac3cc68000917f0106ebe2feff54df0001eb42030054e6030baaf3ffff170b0180d23f000beb830100542b2000d1006866fc046c216e446826fcc62000917f0106eb62ffff54df0001eb82010054e6030baaf7ffff17df0001eb02010054076866389f0007ebea20849a4a682638c6040091df0001eb43ffff54e00301aac0035fd6",
+      "remap_mark": "050080d201e4004f0c0480d23f000ceb430200542c8000d10068e53c048c216e0484244e4468a53cad4000910068ed3c048c216e0484244e4468ad3ca58000919f0105eba2feff54bf0001eba2030054e5030caaf1ffff170c0180d23f000ceba30100542c2000d1006865fc048c216e0484244e446825fca52000919f0105eb42ffff54bf0001ebc2010054e5030caaf6ffff17bf0001eb42010054066865380b0080d2ea1f80d2df000beb4a01869a4a682538a5040091bf0001eb03ffff54e00301aac0035fd6",
+      "remap_scale": "050080d261e7074f22e7014f03e5014f0c0480d23f000cebc30200542c8000d10068e53c0484214e443c246e646c246e0484244e4468a53cad4000910068ed3c0484214e443c246e646c246e0484244e4468ad3ca58000919f0105eb22feff54bf0001eb42040054e5030caaedffff170c0180d23f000cebe30100542c2000d1006865fc0484214e443c246e646c246e0484244e446825fca52000919f0105eb02ffff54bf0001eb22020054e5030caaf4ffff17bf0001eba201005406686538caa00091ab0080d2df000beb4a21869acb0780d27f0106eb4a21869a4a682538a5040091bf0001eba3feff54e00301aac0035fd6",
+      "remap_upper": "050080d2e1e7044f22e7004f03e4074f0c0480d23f000cebc30200542c8000d10068e53c0484214e443c246e646c246e0484244e4468a53cad4000910068ed3c0484214e443c246e646c246e0484244e4468ad3ca58000919f0105eb22feff54bf0001eb42040054e5030caaedffff170c0180d23f000cebe30100542c2000d1006865fc0484214e443c246e646c246e0484244e446825fca52000919f0105eb02ffff54bf0001eb22020054e5030caaf4ffff17bf0001eba201005406686538ca8000d12b0c80d2df000beb4a21869a4b0f80d27f0106eb4a21869a4a682538a5040091bf0001eba3feff54e00301aac0035fd6"
+    },
+    "baseline": {
+      "remap_clip": "c5afe1cc07e578cad1a6f03122ffeb32d816b0d8b93a6dee59c479c6fc3b27ed",
+      "remap_mark": "5b13cadbceaebd86396e62644647830a35df81c9ba2006c42e8ab9de408098c0",
+      "remap_scale": "64d0ab0c8891553a1a195fa3b783dbd74ced91866f76c75eda39583b16ee47d5",
+      "remap_upper": "35076e4acdf36f9e9c40594c51de29766c0efb98a6c0cf05620ce80871da9dca"
+    },
+    "before": {
+      "remap_clip": "060080d208000014076866389f0007eb63000054476826380200001444682638c6040091df0001eb03ffff54e00301aac0035fd6",
+      "remap_mark": "050080d20a000014066865380b0080d2df000beb81000054eb1f80d24b6825380200001446682538a5040091bf0001ebc3feff54e00301aac0035fd6",
+      "remap_scale": "050080d21100001406686538ab0080d2df000bebea279f9acb0780d27f0106ebeb279f9a4a010b8b0b0080d25f010beb81000054cba000914b6825380200001446682538a5040091bf0001ebe3fdff54e00301aac0035fd6",
+      "remap_upper": "050080d211000014066865382b0c80d2df000bebea279f9a4b0f80d27f0106ebeb279f9a4a010b8b0b0080d25f010beb81000054cb8000d14b6825380200001446682538a5040091bf0001ebe3fdff54e00301aac0035fd6"
+    },
+    "bound": "\ntheorem pel_main_bound_4_37cb80aa98a24da2b01d04efdd8e7c7479c98457e2f5e93d0ed6b0fb3137d109: ! (s_src:seq) (s_dst:seq) (v_cap:num). pel_main_requires s_src s_dst v_cap ==> v_cap <= 255\nproof\n  intro; have pre \"pel_main_requires s_src s_dst v_cap\" { assumption }; unfold_at pre [pel_main_requires_def]; arith\nqed\n",
+    "builds": [
+      {
+        "code": {
+          "remap_clip": "b55c1aaaf1f5604ad62fb8d647b51000b2d3c92d0e78b294927a4a5778bb416f",
+          "remap_mark": "53de4d4b2579de92b2ea341b606013696690e7e7f06762766491d55f30d2746b",
+          "remap_scale": "dddfd32ef7fa07b6f5be39c1249420b9718a30833fcf48a1890c324e5acc66d0",
+          "remap_upper": "b6d001a4c447ce2d8582d3b6e66493a4278fb940f8d34e168d36a3fd77d10809"
+        },
+        "mode": "select",
+        "work": {
+          "remap_clip": {
+            "bytes": 4627535,
+            "regenerated": ["main_body", "main_code", "main_facts", "program"],
+            "reused": ["main_face", "main_ranges", "main_shape", "vocab_digits"]
+          },
+          "remap_mark": {
+            "bytes": 4566018,
+            "regenerated": ["main_body", "main_code", "main_facts", "program"],
+            "reused": ["main_face", "main_shape", "vocab_digits"]
+          },
+          "remap_scale": {
+            "bytes": 6001233,
+            "regenerated": ["main_body", "main_code", "main_facts", "program"],
+            "reused": ["main_face", "main_shape", "vocab_digits"]
+          },
+          "remap_upper": {
+            "bytes": 6162032,
+            "regenerated": ["main_body", "main_code", "main_facts", "program"],
+            "reused": ["main_face", "main_shape", "vocab_digits"]
+          }
+        }
+      },
+      {
+        "code": {
+          "remap_clip": "b55c1aaaf1f5604ad62fb8d647b51000b2d3c92d0e78b294927a4a5778bb416f",
+          "remap_mark": "53de4d4b2579de92b2ea341b606013696690e7e7f06762766491d55f30d2746b",
+          "remap_scale": "dddfd32ef7fa07b6f5be39c1249420b9718a30833fcf48a1890c324e5acc66d0",
+          "remap_upper": "b6d001a4c447ce2d8582d3b6e66493a4278fb940f8d34e168d36a3fd77d10809"
+        },
+        "mode": "select",
+        "work": {
+          "remap_clip": {
+            "bytes": 4627535,
+            "regenerated": [],
+            "reused": [
+              "main_body",
+              "main_code",
+              "main_face",
+              "main_facts",
+              "main_ranges",
+              "main_shape",
+              "program",
+              "vocab_digits"
+            ]
+          },
+          "remap_mark": {
+            "bytes": 4566018,
+            "regenerated": [],
+            "reused": ["main_body", "main_code", "main_face", "main_facts", "main_shape", "program", "vocab_digits"]
+          },
+          "remap_scale": {
+            "bytes": 6001233,
+            "regenerated": [],
+            "reused": ["main_body", "main_code", "main_face", "main_facts", "main_shape", "program", "vocab_digits"]
+          },
+          "remap_upper": {
+            "bytes": 6162032,
+            "regenerated": [],
+            "reused": ["main_body", "main_code", "main_face", "main_facts", "main_shape", "program", "vocab_digits"]
+          }
+        }
+      },
+      {
+        "code": {
+          "remap_clip": "c5afe1cc07e578cad1a6f03122ffeb32d816b0d8b93a6dee59c479c6fc3b27ed",
+          "remap_mark": "5b13cadbceaebd86396e62644647830a35df81c9ba2006c42e8ab9de408098c0",
+          "remap_scale": "64d0ab0c8891553a1a195fa3b783dbd74ced91866f76c75eda39583b16ee47d5",
+          "remap_upper": "35076e4acdf36f9e9c40594c51de29766c0efb98a6c0cf05620ce80871da9dca"
+        },
+        "mode": "scalar",
+        "work": {
+          "remap_clip": {
+            "bytes": 1761228,
+            "regenerated": ["main_body", "main_code", "main_facts", "program"],
+            "reused": ["main_face", "main_ranges", "main_shape", "vocab_digits"]
+          },
+          "remap_mark": {
+            "bytes": 1724055,
+            "regenerated": ["main_body", "main_code", "main_facts", "program"],
+            "reused": ["main_face", "main_shape", "vocab_digits"]
+          },
+          "remap_scale": {
+            "bytes": 1897177,
+            "regenerated": ["main_body", "main_code", "main_facts", "program"],
+            "reused": ["main_face", "main_shape", "vocab_digits"]
+          },
+          "remap_upper": {
+            "bytes": 1918254,
+            "regenerated": ["main_body", "main_code", "main_facts", "program"],
+            "reused": ["main_face", "main_shape", "vocab_digits"]
+          }
+        }
+      },
+      {
+        "code": {
+          "remap_clip": "b55c1aaaf1f5604ad62fb8d647b51000b2d3c92d0e78b294927a4a5778bb416f",
+          "remap_mark": "53de4d4b2579de92b2ea341b606013696690e7e7f06762766491d55f30d2746b",
+          "remap_scale": "dddfd32ef7fa07b6f5be39c1249420b9718a30833fcf48a1890c324e5acc66d0",
+          "remap_upper": "b6d001a4c447ce2d8582d3b6e66493a4278fb940f8d34e168d36a3fd77d10809"
+        },
+        "mode": "select",
+        "work": {
+          "remap_clip": {
+            "bytes": 4627535,
+            "regenerated": ["main_body", "main_code", "main_facts", "program"],
+            "reused": ["main_face", "main_ranges", "main_shape", "vocab_digits"]
+          },
+          "remap_mark": {
+            "bytes": 4566018,
+            "regenerated": ["main_body", "main_code", "main_facts", "program"],
+            "reused": ["main_face", "main_shape", "vocab_digits"]
+          },
+          "remap_scale": {
+            "bytes": 6001233,
+            "regenerated": ["main_body", "main_code", "main_facts", "program"],
+            "reused": ["main_face", "main_shape", "vocab_digits"]
+          },
+          "remap_upper": {
+            "bytes": 6162032,
+            "regenerated": ["main_body", "main_code", "main_facts", "program"],
+            "reused": ["main_face", "main_shape", "vocab_digits"]
+          }
+        }
+      }
+    ],
+    "changes": {
+      "address": {
+        "code": "2fc3aa7dfe3ac193cfd0ee712c6b61219af58bebcdf32f2d6fccd09ad0314086",
+        "why": "a condition is not provable"
+      },
+      "alias": {"code": "f9792e28e8cd19d982ac7ac1079f131b9dcb584518630c9e0ac2b99b8a41c277", "why": "symex: no piece at"},
+      "biased": {
+        "code": "ab0cb0d846161d94acdd809b4f58ad5d414585a04e35ad1c122d716186facc7c",
+        "why": "is not shown again when the code comes back to it"
+      },
+      "broadcast": {
+        "code": "354e3578df9795d49578bcee9c28fe45a0e55b2617ec1fbeffc515cb2a7ac79f",
+        "why": "is not shown again when the code comes back to it"
+      },
+      "ceiling": {
+        "code": "bc737a34eabfa07e7c25873f7e74ae243ae5768299587921978a7a579a8476eb",
+        "why": "is not shown again when the code comes back to it"
+      },
+      "choice": {
+        "code": "9f0fb1407797416b82c9d2ae7ae640ca233e8d5168ce04c205204ecb1ee036da",
+        "why": "is not shown again when the code comes back to it"
+      },
+      "compare": {
+        "code": "2aba2238516a8ea9b4cb1f3e6b5ff429f0f0ff0f233250bbc69ec69b86068bc1",
+        "why": "is not shown again when the code comes back to it"
+      },
+      "cut": {
+        "code": "0f3bf7bfec7faf7fec059eb728231d5eb73717f826458c55a2906185e9cc0091",
+        "why": "is not shown again when the code comes back to it"
+      },
+      "drop_tail": {
+        "code": "a7910bdea7f2aee58f97556dacc126325ca8ede94ae90a7dd6cb54d53b5b7052",
+        "why": "a condition is not provable"
+      },
+      "encode": {
+        "code": "d823bb885bfcbc115e50bec1995b17c12b0808379f3404e3a84d6037c4df7aed",
+        "why": "a condition is not provable"
+      },
+      "equality": {
+        "code": "97a0bd3ddc391997205b3605ea400ee700db4266bfda8641464f5b37eb277a68",
+        "why": "is not shown again when the code comes back to it"
+      },
+      "guard": {
+        "code": "041a405dc33b9687beca1a2fd4f0fbed9827d184414515b025a920096511fd18",
+        "why": "is not shown again when the code comes back to it"
+      },
+      "half_limit": {
+        "code": "0d61e428d0122c1baf9b8fa11be843f7dfe26d9d667d400872eace32058e2b6b",
+        "why": "is not shown again when the code comes back to it"
+      },
+      "half_start": {
+        "code": "731245b8b9b4d9baef89c2ab9bad8a775a2b66b85ec5607da862a1d74b3cd04d",
+        "why": "is not shown again when the code comes back to it"
+      },
+      "half_step": {
+        "code": "97391e8623a1d65d2a1d3f5578b15cb10801771ba8d937b9cc6c40309d2cd1ef",
+        "why": "is not shown again when the code comes back to it"
+      },
+      "half_store": {
+        "code": "6894e13dc9ac66731d79e190c46e25781c9774c96711efdd7687673a14c7e1cf",
+        "why": "a condition is not provable"
+      },
+      "half_value": {
+        "code": "1664cf7433435f9cc862acd455b8df11e54dc9d3ebffb38cc7fc11e71c782adf",
+        "why": "is not shown again when the code comes back to it"
+      },
+      "half_width": {
+        "code": "4548e4be442484f225a436439a4edc22aa9592437871ad186824ab41a51a3d2b",
+        "why": "a condition is not provable"
+      },
+      "limit": {
+        "code": "56dc6084a7ffc09f5c6b62f3464c23515fe79620aa727d9c0be73d7b560dbe66",
+        "why": "is not shown again when the code comes back to it"
+      },
+      "mask": {
+        "code": "9a1f47d428686a35d9eea84351e3270a9d08d329b2310b58c5e836bb996450c0",
+        "why": "is not shown again when the code comes back to it"
+      },
+      "negative": {
+        "code": "84297be4cd2a810015e3488cb7d47b8ef72583cdcbad136a264337e8be080ba9",
+        "why": "is not shown again when the code comes back to it"
+      },
+      "overlap": {
+        "code": "6a23c985f5e6a21a598632d6d0542d6252437f94856d0240a98b6fd4e5b746fe",
+        "why": "is not shown again when the code comes back to it"
+      },
+      "repeat": {
+        "code": "aea0477dc3c26571aab764576f52e086b9f904f4965783529eb4bd01d8dca721",
+        "why": "is not shown again when the code comes back to it"
+      },
+      "result": {
+        "code": "24d3551c07654f0e1711eb47adaaa12557d880179319eb7d80cdc8a7ea164344",
+        "why": "is not shown again when the code comes back to it"
+      },
+      "second_alias": {"code": "9bceaeaf761ae396d8f8fe7d6f1b9a6c9dfb87a741167293a8fedb7c85b854e2", "why": "symex: no piece at"},
+      "second_read": {
+        "code": "180252b976bf334bff55ab44e2fc055afc9a66306a6b679953c7f606e094adbc",
+        "why": "is not shown again when the code comes back to it"
+      },
+      "second_result": {
+        "code": "1283f3d455f59cfa975e5a3b86a030cdfe653cbffe761afde316216985ec078d",
+        "why": "is not shown again when the code comes back to it"
+      },
+      "second_store": {
+        "code": "da203e1a6ebea6d5d816a9b7a59a1f56bd5b676cdeb258ade77cb8543de1fce1",
+        "why": "is not shown again when the code comes back to it"
+      },
+      "shared": {"code": "c4c27a9be77a7cf949c84f79071dcf52d6e7cc2e7b75912322593b404132c167", "why": "symex: no piece at"},
+      "single_value": {
+        "code": "2ae56f8077c3c6f97bc07ab2d99c1c91dcc96827dd9ed6f02e88980673cd3729",
+        "why": "is not shown again when the code comes back to it"
+      },
+      "source": {"code": "0a46e1621758d285f4a0fdb37a20e8001ff70c02c1a2f2f1d89c2a813fd7c7f0", "why": "symex: no piece at"},
+      "start": {
+        "code": "3765c4471320466fce0416aa086addb5602e3f335e23b804beba3875efd5fd5f",
+        "why": "is not shown again when the code comes back to it"
+      },
+      "stride": {
+        "code": "7c25c9475882192acacad18255d49d6c25d0c5ba4c83cf40ab26e2baf3d3c401",
+        "why": "is not shown again when the code comes back to it"
+      },
+      "tail": {
+        "code": "978fe45d8f51fe55d1f385d8ce05aad9f7ecf665663229530689d657787d5241",
+        "why": "is not shown again when the code comes back to it"
+      },
+      "value": {
+        "code": "454ce1ddcd8d7434d5cf83e522ad1c4a8d863581d7600b53f4dcec135813beb0",
+        "why": "is not shown again when the code comes back to it"
+      },
+      "width": {
+        "code": "e09f0003fe0d65944b8091476e1e0989634262a394aa13075e1f00f8dfbbdb83",
+        "why": "is not shown again when the code comes back to it"
+      }
+    },
+    "code": {
+      "remap_clip": "b55c1aaaf1f5604ad62fb8d647b51000b2d3c92d0e78b294927a4a5778bb416f",
+      "remap_mark": "53de4d4b2579de92b2ea341b606013696690e7e7f06762766491d55f30d2746b",
+      "remap_scale": "dddfd32ef7fa07b6f5be39c1249420b9718a30833fcf48a1890c324e5acc66d0",
+      "remap_upper": "b6d001a4c447ce2d8582d3b6e66493a4278fb940f8d34e168d36a3fd77d10809"
+    },
+    "elapsed_seconds": 1.0,
+    "exports": {
+      "remap_clip": {
+        "checked_theorems": ["pel_main_unique", "pel_main_unique_dst", "program_machine_code", "program_sized"],
+        "function_sha256": "b55c1aaaf1f5604ad62fb8d647b51000b2d3c92d0e78b294927a4a5778bb416f",
+        "inference_steps": 2725943,
+        "policy_sha256": "093c5e516621bccd441a15bb7b671116249e752d310388776006ace0cd6971b7",
+        "proofs": 39,
+        "shared_model_proofs": 0,
+        "stack_bytes": 0,
+        "target": "pel-arm64-function-1",
+        "verified": true
+      },
+      "remap_mark": {
+        "checked_theorems": ["pel_main_unique", "pel_main_unique_dst", "program_machine_code", "program_sized"],
+        "function_sha256": "53de4d4b2579de92b2ea341b606013696690e7e7f06762766491d55f30d2746b",
+        "inference_steps": 2722585,
+        "policy_sha256": "2230330e2e641334748310699d37b04135b03ca4aa5bf6d64169565be480af36",
+        "proofs": 38,
+        "shared_model_proofs": 31,
+        "stack_bytes": 0,
+        "target": "pel-arm64-function-1",
+        "verified": true
+      },
+      "remap_scale": {
+        "checked_theorems": ["pel_main_unique", "pel_main_unique_out", "program_machine_code", "program_sized"],
+        "function_sha256": "dddfd32ef7fa07b6f5be39c1249420b9718a30833fcf48a1890c324e5acc66d0",
+        "inference_steps": 2777812,
+        "policy_sha256": "b38cdedbd82b6f687848d619330c215442ee5cd1e9ba5e6efd28f51be546e321",
+        "proofs": 38,
+        "shared_model_proofs": 31,
+        "stack_bytes": 0,
+        "target": "pel-arm64-function-1",
+        "verified": true
+      },
+      "remap_upper": {
+        "checked_theorems": ["pel_main_unique", "pel_main_unique_out", "program_machine_code", "program_sized"],
+        "function_sha256": "b6d001a4c447ce2d8582d3b6e66493a4278fb940f8d34e168d36a3fd77d10809",
+        "inference_steps": 2784976,
+        "policy_sha256": "70f9580fa1de76d2ab6005f0b9dfb4d363b944a39efa5b9e7053b7c75d672741",
+        "proofs": 38,
+        "shared_model_proofs": 31,
+        "stack_bytes": 0,
+        "target": "pel-arm64-function-1",
+        "verified": true
+      }
+    },
+    "functions": {
+      "remap_clip": {
+        "bodies": {"main_body": 3679075},
+        "bytes": 180,
+        "proofs": {
+          "main_body": "4872f1bda752fffdb2aa0f9564f5a32e61ef62a2740659f710c5e55813990d19",
+          "main_code": "a56a66dfcdf915ab3f9c452dbc14def17c37acaad976a35112e6eff944f8900d",
+          "main_face": "e89f92fd164f0d25dff1c3633115b58dc6cfdfeb5cdb6a30d0be3aa1f55a45ce",
+          "main_facts": "bb3fad391df27db315f730eac9809066ac498826994c48725a8a18753cb63d0c",
+          "main_ranges": "894b639bb8878cb83a6cde211635ebd701c3c5f443b63c639bc926e0c72ee8bd",
+          "main_shape": "d637462c54484c9cb5a843b4ae1a5a0427811fa74778c5a9cf56d2edd5764c90",
+          "program": "b1b1c3d155b985cfeb061dff0660067895e0cbefb39336efa1a9dfedf473585f",
+          "vocab_digits": "fb58aa8a2ce2bb3e05c2ed079c4ea6996bd820fe6c14c8849df21bf817696a14"
+        }
+      },
+      "remap_mark": {
+        "bodies": {"main_body": 3662169},
+        "bytes": 200,
+        "proofs": {
+          "main_body": "d035284da24ad55c187c4e8aa92e86ae6ac44970f572ac0ee8027a5ce8bd2134",
+          "main_code": "568b2b8ff49ccd216d666887a57a5557a455d917dc21f3c09c78897779fe2e2e",
+          "main_face": "41cb688c9dc1401c58f11648d3bcc78eb7660076f9f563fc1bded0c9ce7ffa94",
+          "main_facts": "016ab5613067fec18e72c47187aaee04060ced59b2cd0261fb5d7d28995d2c2c",
+          "main_shape": "f40b71193dbbabd9cf852b556399ec3d0610d41688161d70185d48a6a742af35",
+          "program": "38159777fe95ed54c2323795b5e94c6d5e8b1db347e65594e0be29740edaa815",
+          "vocab_digits": "fb58aa8a2ce2bb3e05c2ed079c4ea6996bd820fe6c14c8849df21bf817696a14"
+        }
+      },
+      "remap_scale": {
+        "bodies": {"main_body": 5079826},
+        "bytes": 244,
+        "proofs": {
+          "main_body": "9da08e117f7f92f904c2650a81891d548fb89c577ecde87ce8439c322847bbbc",
+          "main_code": "9894f797b7b20f8e444b06b6af51e37a16e2402f2bdb772faf5c032772c813d6",
+          "main_face": "6ee9fc36d677a601ad195fcdea45e41032a5d506c36b45923041a7d492077322",
+          "main_facts": "4c59e4ed1d465b892be80e13a46bd8bd2975d69b8d07ae58687812f466aa4281",
+          "main_shape": "d5e2b0f3772d08b78b364b493f4223c8d29b1fefebf8a95bee6b83c6ee3728ee",
+          "program": "a2b29b99bfb5f5993f43efd416806154d135a90f5ed856b06a0279ff41e5e53e",
+          "vocab_digits": "fb58aa8a2ce2bb3e05c2ed079c4ea6996bd820fe6c14c8849df21bf817696a14"
+        }
+      },
+      "remap_upper": {
+        "bodies": {"main_body": 5240037},
+        "bytes": 244,
+        "proofs": {
+          "main_body": "2e97e994596720d2a7da9d5aca7bf89afebc6dc7520469b1cdf8a7bff6583fc5",
+          "main_code": "c0a77e0ced0eb79dcc94ad4741195c989c21b7c9b5ce2b34dc4b733776091918",
+          "main_face": "7aa3c387f22ba2f58bf83b8a6e6e394ecd66cf281d5ee171caaf60883558d807",
+          "main_facts": "988d166c75b61aae040010f2ad1490a98a2baf630724693d3b871bae9449d0ca",
+          "main_shape": "d5e2b0f3772d08b78b364b493f4223c8d29b1fefebf8a95bee6b83c6ee3728ee",
+          "program": "da696465f5614cdbe3deb5e7cc14b1a6c223d2874c28efc3d6aab9200adf7bd6",
+          "vocab_digits": "fb58aa8a2ce2bb3e05c2ed079c4ea6996bd820fe6c14c8849df21bf817696a14"
+        }
+      }
+    },
+    "independent": "checked: 60 traces, 3342230 inferences, 105822809 bytes by check.go; 60 traces, 3342230 inferences, 105822809 bytes by check.py; unchecked: 0",
+    "legacy": {
+      "remap_clip": "2674daae9f3c3d9dbc80cd48e094fecf323b0c998da307182977809047a3d2fb",
+      "remap_mark": "58d186ae8977a6147dd8fa4eb13a373eddd7431760981f666b307367d654c43a",
+      "remap_scale": "e9d77f61d9657dd0be0088e6246be33a9c52a1fbefcebf2f4afefbb520d56ec4",
+      "remap_upper": "3a57929482b1d5505ea9e5e3c6d93bc97b364874713bbf60a3942625f9ab7647"
+    },
+    "linked": [
+      {"platform": "macos-arm64", "sha256": "910a175a2fd6c3813452e676b97932d8d6f36e901caf60150a9795224e69ad81"},
+      {"platform": "macos-arm64", "sha256": "0e71c49b4c5f0b76ac8e2451649b2204aed1168eaff81c13c5cfb7350e9a591e"},
+      {"platform": "linux-arm64", "sha256": "0517b790d124369c1f7f5a26a97e7e8e60509e8ecf0a30ecf4ada5cc06b2c5a4"},
+      {"platform": "linux-arm64", "sha256": "31c00fdc0e0f54f9a0f9d64bf4d36e376dd40a51089dc61c26b3c6dc9170c78f"}
+    ],
+    "locks": [
+      "ccb2e2458f41cc4c71fd0997cc3d6ea737084c71b0ecbb1b5d831644659b4ccb",
+      "5190194ed5bae4fc7a269bd4bf4be4fd782047aaf908b329690d87dc65bb225e"
+    ],
+    "old_policy": "5f117e39528ab4de5e89cfd3c56f8d873f589a8180292bb26c6bad94b712ff32",
+    "policy_sha256": "5d1ec308310e7c12e5d5883afe773210c15b37598c202249fdd2aec58a98259a",
+    "previous": {
+      "remap_clip": "060080d206000014076866389f0007ebea20849a4a682638c6040091df0001eb43ffff54e00301aac0035fd6",
+      "remap_mark": "050080d208000014066865380b0080d2ea1f80d2df000beb4a01869a4a682538a5040091bf0001eb03ffff54e00301aac0035fd6",
+      "remap_scale": "050080d20b00001406686538caa00091ab0080d2df000beb4a21869acb0780d27f0106eb4a21869a4a682538a5040091bf0001eba3feff54e00301aac0035fd6",
+      "remap_upper": "050080d20b00001406686538ca8000d12b0c80d2df000beb4a21869a4b0f80d27f0106eb4a21869a4a682538a5040091bf0001eba3feff54e00301aac0035fd6"
+    },
+    "proof_sets": {
+      "go": "5bea68e476b53fb2eaf53183e91811218e1dc00b140af1c449050f393beeea5a",
+      "py": "5bea68e476b53fb2eaf53183e91811218e1dc00b140af1c449050f393beeea5a"
+    },
+    "sources": {
+      "clip.pel": "0c5a235be391063186d2d85f3b2e37409851cb70e73b069e7083857ff2be6e74",
+      "mark.pel": "c43274b8698fb2d8de25639164b39ea27eac984698ecef960684b393acec955d",
+      "pel.lib.json": "f7da371b0c17cea389c96c7802019268d7f93d149acd860ae7d520570e9e6019",
+      "pel.toml": "fba4a39f208b3ed5d73c420e36b67e732164411b6bf2b3b30b11771c8a4939ef",
+      "scale.pel": "cb8fddfa82ddef1ab8732bf332d654ef890c16ca70e9cd4ba83d572c21294b40",
+      "upper.pel": "28697473f74a941dcdd3bb0dc060600038f597380ba82a7de17c502e70e590fa"
+    },
+    "translations": 624,
+    "unbounded": "060080d206000014076866389f0007ebea20849a4a682638c6040091df0001eb43ffff54e00301aac0035fd6"
+  },
+  "seconds": 1.0
+}

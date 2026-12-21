@@ -11,7 +11,7 @@ replace = runpy.run_path(str(ROOT / "hol/test_guidance.py"))["replacements"]
 
 class ScopedMappings(unittest.TestCase):
     def setUp(self):
-        self.data = json.loads((ROOT / "experiments/devloop/scopemap-m112.json").read_bytes())
+        self.data = json.loads((ROOT / "hol/fixtures/scopemap.json").read_bytes())
 
     def verify(self):
         return CHECK["release_scopemap"](ROOT, self.data, self.data["receiver_log"])
@@ -44,7 +44,7 @@ class ScopedMappings(unittest.TestCase):
             self.verify()
 
     def test_profile_and_abi_are_separate(self):
-        queue = json.loads((ROOT / "experiments/devloop/queue-m113.json").read_bytes())
+        queue = json.loads((ROOT / "hol/fixtures/queue.json").read_bytes())
         self.data["queue"] = queue["queue"]
         self.data["linux_profiles"].update(queue["linux_profiles"])
         for key in ("linux_regions", "linux", "commands"):

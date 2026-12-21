@@ -5,13 +5,14 @@ import runpy
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+fixture = runpy.run_path(str(ROOT / "hol/comparison_fixture.py"))
 CHECK = runpy.run_path(str(ROOT / "hol/leancheck.py"))["release_lean"]
 
 
 class Leaf(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.report = json.loads((ROOT / "experiments/devloop/lean-m109.json").read_bytes())
+        cls.report = json.loads((ROOT / "hol/fixtures/lean.json").read_bytes())
 
     def check(self, report):
         return CHECK(ROOT, report, report["receiver_log"])
@@ -73,9 +74,10 @@ class Measurement(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.measurement = runpy.run_path(str(ROOT / "benchmarks/leaf/compare.py"))
-        cls.base = ROOT / "experiments/runtime/leaf-m109"
-        cls.system = json.loads((ROOT / "experiments/devloop/lean-m109.json").read_bytes())["lean"]
-        cls.records = {k: json.loads((cls.base / k / "result.json").read_bytes()) for k in ("nested", "variants")}
+        cls.base = fixture["directory"](cls)
+        cls.system = json.loads((ROOT / "hol/fixtures/lean.json").read_bytes())["lean"]
+        cls.records = {k: fixture["comparison"](cls.base / k, cls.measurement, cls.system[k], (42, 42), k)
+                       for k in ("nested", "variants")}
 
     def validate(self, name):
         record = self.records[name]

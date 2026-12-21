@@ -14,7 +14,7 @@ class AlignedAllocation(unittest.TestCase):
         return CHECK["release_extents"](ROOT, self.data, self.data["receiver_log"])
 
     def test_aligned_extents(self):
-        self.data = json.loads((ROOT / "experiments/devloop/extents-m112.json").read_bytes())
+        self.data = json.loads((ROOT / "hol/fixtures/extents.json").read_bytes())
         report = self.verify()
         self.assertEqual((report["exports"], report["rejections"]), (14, 29))
         bad = "0" * 64

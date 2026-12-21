@@ -1549,7 +1549,7 @@ def artifact_key(root):
 def stage_reports(out, work, name):
     if name == "proofs":
         return (work / "build/cpu.thy",)
-    if name == "milestones":
+    if name == "programs":
         return tuple(out / (part + ".json") for part in ("producers", "trial", "revisions", "batch"))
     if name == "systems":
         return (out / "systems.json",)
@@ -1665,11 +1665,11 @@ def check_features(work, out, features, tools, replay_tools, *, confirm=None):
 
 def performance(work, out, scale, features):
     compare = runpy.run_path(str(work / "hol/loopbudget.py"))["compare_files"]
-    series = {"devloop": "loop-final", **features}
+    series = {"devloop": "devloop", **features}
     budget_path = work / "hol/features.json"
     if scale:
-        series.update(scale="scale", toolbench="tools-m84")
-    reports = {name: compare(work / "experiments/devloop" / f"{ref}.json", out / f"{name}.json")
+        series.update(scale="scale", toolbench="tools")
+    reports = {name: compare(work / "hol/baselines" / f"{ref}.json", out / f"{name}.json", compact=True)
                for name, ref in series.items()}
     path = out / "performance.json"
     path.write_text(json.dumps(reports, indent=2, allow_nan=False) + "\n")
@@ -1861,7 +1861,7 @@ def resume_files(out, work, ledger, files):
 
 def check_space(work, steps, need_gb):
     if need_gb is None:
-        need_gb = 4 if {"proofs", "milestones", "systems"}.issubset(steps) else 24
+        need_gb = 4 if {"proofs", "programs", "systems"}.issubset(steps) else 24
     require(need_gb >= 0, "requested disk space must be nonnegative")
     line = int(os.environ.get("PEL_DISK_GB", "15"))
     free = free_gb(work.parent)
@@ -2069,7 +2069,7 @@ def check_release(out, work, kernel, scratch, serial, client_toolchain, scale, w
             "Linux archive manifest differs")
     proof, ga, logs = run_suites(workers, run, [
         ("proofs", "sh", "hol/verify.sh", "--separate-budget"),
-        ("milestones", sys.executable, "-I", "-B", "hol/ga.py", "all"),
+        ("programs", sys.executable, "-I", "-B", "hol/ga.py", "all"),
         ("systems", sys.executable, "-I", "-B", restored / "share/pel/hol/systems.py",
          "--bin", restored / "bin", "--workers", "2" if parallel else "1", "--receiver",
          "--producer", native, *client_options, "--cache", work / "build/systems-cache", "--report", out / "systems.json"),

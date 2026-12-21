@@ -11,7 +11,7 @@ replace = runpy.run_path(str(ROOT / "hol/test_guidance.py"))["replacements"]
 
 class IntegerLimits(unittest.TestCase):
     def setUp(self):
-        self.data = json.loads((ROOT / "experiments/devloop/integers-m110.json").read_bytes())
+        self.data = json.loads((ROOT / "hol/fixtures/integers.json").read_bytes())
 
     def verify(self):
         return CHECK["release_limitlib"](ROOT, self.data, self.data["receiver_log"])

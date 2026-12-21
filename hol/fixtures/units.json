@@ -1,0 +1,576 @@
+{
+  "commands": [
+    {"name": "unit start", "phase": "units", "seconds": 1.0, "status": 0},
+    {"name": "unit top", "phase": "units", "seconds": 1.0, "status": 0},
+    {"name": "unit read", "phase": "units", "seconds": 1.0, "status": 0},
+    {"name": "unit view", "phase": "units", "seconds": 1.0, "status": 0},
+    {"name": "unit get", "phase": "units", "seconds": 1.0, "status": 0},
+    {"name": "unit decode", "phase": "units", "seconds": 1.0, "status": 0},
+    {"name": "unit count", "phase": "units", "seconds": 1.0, "status": 0},
+    {"name": "unit stamp", "phase": "units", "seconds": 1.0, "status": 0},
+    {"name": "link read", "phase": "units", "seconds": 1.0, "status": 0},
+    {"name": "mach-object read", "phase": "units", "seconds": 1.0, "status": 0},
+    {"name": "object read", "phase": "units", "seconds": 1.0, "status": 0},
+    {"name": "link view", "phase": "units", "seconds": 1.0, "status": 0},
+    {"name": "mach-object view", "phase": "units", "seconds": 1.0, "status": 0},
+    {"name": "object view", "phase": "units", "seconds": 1.0, "status": 0},
+    {"name": "link packet", "phase": "units", "seconds": 1.0, "status": 0},
+    {"name": "mach-object packet", "phase": "units", "seconds": 1.0, "status": 0},
+    {"name": "object packet", "phase": "units", "seconds": 1.0, "status": 0},
+    {"name": "rustc", "phase": "units", "seconds": 1.0, "status": 0},
+    {"name": "cc", "phase": "units", "seconds": 1.0, "status": 0},
+    {"name": "units C", "phase": "units", "seconds": 1.0, "status": 0},
+    {"name": "cc", "phase": "units", "seconds": 1.0, "status": 0},
+    {"name": "rust-lld", "phase": "units", "seconds": 1.0, "status": 0},
+    {"name": "rustc", "phase": "units", "seconds": 1.0, "status": 0},
+    {"name": "rustc", "phase": "units", "seconds": 1.0, "status": 0},
+    {"name": "units Rust", "phase": "units", "seconds": 1.0, "status": 0},
+    {"name": "linked units read", "phase": "units", "seconds": 1.0, "status": 0},
+    {"name": "linked units view", "phase": "units", "seconds": 1.0, "status": 0},
+    {"name": "linked units packet", "phase": "units", "seconds": 1.0, "status": 0},
+    {
+      "name": "reject unit absent",
+      "phase": "units",
+      "rejection": "missing implementation for get__pel_u8",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "reject unit duplicate",
+      "phase": "units",
+      "rejection": "duplicate unit peek__pel_u8",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "reject unit extra",
+      "phase": "units",
+      "rejection": "unit outside the main dependency graph",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "reject unit layout",
+      "phase": "units",
+      "rejection": "public interface or layout changed",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "reject unit contract",
+      "phase": "units",
+      "rejection": "public interface or layout changed",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "reject unit definition",
+      "phase": "units",
+      "rejection": "public interface or layout changed",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "reject unit cycle",
+      "phase": "units",
+      "rejection": "recursive unit dependency at main",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "reject unit axioms",
+      "phase": "units",
+      "rejection": "bad checked component",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "reject unit unknown",
+      "phase": "units",
+      "rejection": "invalid separate compilation record",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "reject unit unexpected",
+      "phase": "units",
+      "rejection": "invalid unit fields",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {"name": "reject unit signature", "phase": "units", "rejection": "bad calls from", "seconds": 1.0, "status": 1},
+    {"name": "reject unit traversal", "phase": "units", "rejection": "bad proof in", "seconds": 1.0, "status": 1},
+    {"name": "reject unit code", "phase": "units", "rejection": "unit file changed", "seconds": 1.0, "status": 1},
+    {
+      "name": "reject unit report",
+      "phase": "units",
+      "rejection": "independent Code mismatch",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "reject unit trace",
+      "phase": "units",
+      "rejection": "independent unit replay failed",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "reject unit direct",
+      "phase": "units",
+      "rejection": "there is no top8.pel",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "reject unit missing",
+      "phase": "units",
+      "rejection": "separate compilation requires the interface top8.peli",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "reject unit trusted",
+      "phase": "units",
+      "rejection": "expected a public nonrecursive Pel implementation",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "reject unit false",
+      "phase": "units",
+      "rejection": "the postcondition does not follow at the return",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "reject unit policy",
+      "phase": "units",
+      "rejection": "contract differs from policy",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "reject unit abi",
+      "phase": "units",
+      "rejection": "stack requirement differs from policy",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "reject unit symbol",
+      "phase": "units",
+      "rejection": "missing or ambiguous linked symbol",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "reject unit changed_mac",
+      "phase": "units",
+      "rejection": "linked bytes differ",
+      "seconds": 1.0,
+      "status": 1
+    },
+    {
+      "name": "reject unit changed_linux",
+      "phase": "units",
+      "rejection": "linked bytes differ",
+      "seconds": 1.0,
+      "status": 1
+    }
+  ],
+  "linux": ["units-c", "units-rust"],
+  "receiver_log": "PEL LINUX PASS 2",
+  "units": {
+    "c_calls": 63744,
+    "elapsed_seconds": 10.0,
+    "links": {
+      "packet": {
+        "assumptions": [],
+        "bytes": 392,
+        "elapsed_seconds": 10.0,
+        "image": "68e495cabf178c08617b6a17cd862ccbbbdaf9a576afae43f230a09e27885674",
+        "independent": {"bytes": 78135456, "steps": 2371010, "traces": 40, "unchecked": 0},
+        "layout": {
+          "layouts": [
+            {
+              "align": 1,
+              "fields": [
+                {"bytes": 1, "count": null, "name": "tag", "offset": 0, "order": "byte", "stride": 1, "type": "u8"},
+                {
+                  "bytes": 4,
+                  "count": null,
+                  "name": "count",
+                  "offset": 1,
+                  "order": "big",
+                  "stride": 4,
+                  "type": "u32be"
+                },
+                {
+                  "bytes": 2,
+                  "count": null,
+                  "name": "sequence",
+                  "offset": 5,
+                  "order": "little",
+                  "stride": 2,
+                  "type": "u16le"
+                }
+              ],
+              "name": "Frame",
+              "packed": true,
+              "size": 7
+            },
+            {
+              "align": 16,
+              "fields": [
+                {
+                  "bytes": 1,
+                  "count": null,
+                  "name": "state",
+                  "offset": 0,
+                  "order": "byte",
+                  "stride": 1,
+                  "type": "u8"
+                },
+                {
+                  "bytes": 2,
+                  "count": null,
+                  "name": "flags",
+                  "offset": 2,
+                  "order": "little",
+                  "stride": 2,
+                  "type": "u16"
+                },
+                {
+                  "bytes": 4,
+                  "count": null,
+                  "name": "total",
+                  "offset": 4,
+                  "order": "little",
+                  "stride": 4,
+                  "type": "u32"
+                },
+                {
+                  "bytes": 8,
+                  "count": null,
+                  "name": "stamp",
+                  "offset": 8,
+                  "order": "little",
+                  "stride": 8,
+                  "type": "u64"
+                },
+                {
+                  "bytes": 6,
+                  "count": 3,
+                  "name": "samples",
+                  "offset": 16,
+                  "order": "little",
+                  "stride": 2,
+                  "type": "u16"
+                }
+              ],
+              "name": "Reading",
+              "packed": false,
+              "size": 32
+            }
+          ],
+          "schema": "pel-layout-1"
+        },
+        "linked": true,
+        "linked_hosts": [
+          {"platform": "macos-arm64", "sha256": "a44131ffbb6507ee9e8e90d550db89057a65f9ed092aba6c661008dbb0f7b92f"},
+          {"platform": "macos-arm64", "sha256": "0c01bf1f7f1d29333f3484ce849ead2cf2f873ffdba35efc9fe09afe948aff5d"},
+          {"platform": "linux-arm64", "sha256": "40b7618424d3f8a8a435705e8586e5115b8e2d3ef800844a9fae77080adf4d96"},
+          {"platform": "linux-arm64", "sha256": "158b37c0e5369904dec5bee5483de1f9c927ef1a380394404269a301a206219f"}
+        ],
+        "policy": "7cb9083dd2a846834dedccd36b19a714986c2027d927d93068e4bcfb81d4435b",
+        "receipt": {
+          "checked_theorems": ["pel_main_unique", "program_machine_code", "program_sized"],
+          "function_sha256": "68e495cabf178c08617b6a17cd862ccbbbdaf9a576afae43f230a09e27885674",
+          "inference_steps": 2366294,
+          "policy_sha256": "7cb9083dd2a846834dedccd36b19a714986c2027d927d93068e4bcfb81d4435b",
+          "proofs": 38,
+          "shared_model_proofs": 0,
+          "stack_bytes": 192,
+          "symbol": "pel_packet_get",
+          "target": "pel-arm64-function-1",
+          "verified": true
+        },
+        "replay_metrics": {
+          "main": {
+            "files": 31,
+            "hits": 26,
+            "obligation_hits": 0,
+            "obligations": 359,
+            "replayed": 40876,
+            "seconds": 1.0,
+            "steps": 2271270
+          },
+          "read_count": {
+            "files": 26,
+            "hits": 0,
+            "obligation_hits": 0,
+            "obligations": 310,
+            "replayed": 2253744,
+            "seconds": 1.0,
+            "steps": 2253744
+          },
+          "read_stamp": {
+            "files": 26,
+            "hits": 22,
+            "obligation_hits": 0,
+            "obligations": 339,
+            "replayed": 44389,
+            "seconds": 1.0,
+            "steps": 2270011
+          }
+        },
+        "schema": "pel-linked-units-1",
+        "units": {
+          "main": {
+            "calls": ["read_count", "read_stamp"],
+            "code": "1eb1575234b25265d8e9913f50e8a64f07fe65681119115dc970881b02bbe431",
+            "producer_inputs": "c2cb0534527bd00f9d7a43b1325a6b0b29cf266cecf8f086001de23bc2130168",
+            "proof": "f0aebf0089faf836f6128ae2ae8a023868456c06ba4be57969bdc912d8883ddf",
+            "unit": "e2895bd41c8b0684c9c5a092cf52f3872e72ab18589b820ebf0a6af7e7caf158"
+          },
+          "read_count": {
+            "calls": [],
+            "code": "d99b82a98ac22ace4448252a7b7ff899d66312687a2af85b095823bf3698dd9c",
+            "producer_inputs": "b7cb76ba405dcf28d4c0309d8f664eb79e4b08de6cd6e4a92e01e8ad062885c4",
+            "proof": "565d9e6318f3e8c698511a0512e93e6acf8e42258d55e106a6af7179c57f8cf0",
+            "unit": "1a9a2b71b854e8abd0da5934644dc82c760d2538eb9361c3ea7f9242ee4548c4"
+          },
+          "read_stamp": {
+            "calls": [],
+            "code": "9c52872641d243e90f30abaeb64c469512ed3e65ea32fa8ab93e17837f9338f6",
+            "producer_inputs": "bee6ee3c67e212e98df2f05973d161353323085aec8ac775115f265fb58dc9a9",
+            "proof": "d2b2c7e3c56862d3995f731f00e7924abac66afb3171bcd796a02a72341676c0",
+            "unit": "7a29c9d77ff7d59c48e9b9dee1505f3e0edd45b08e9fcddf6e619e50b10efc2b"
+          }
+        }
+      },
+      "read": {
+        "assumptions": [],
+        "bytes": 232,
+        "elapsed_seconds": 10.0,
+        "image": "8d3dba3e1ab29ec335024936b2c0cde9dd729f6f0ee30ec3fb5b881c644cf282",
+        "independent": {"bytes": 78546709, "steps": 2386142, "traces": 50, "unchecked": 0},
+        "layout": {"layouts": [], "schema": "pel-layout-1"},
+        "linked": true,
+        "linked_hosts": [
+          {"platform": "macos-arm64", "sha256": "a44131ffbb6507ee9e8e90d550db89057a65f9ed092aba6c661008dbb0f7b92f"},
+          {"platform": "macos-arm64", "sha256": "0c01bf1f7f1d29333f3484ce849ead2cf2f873ffdba35efc9fe09afe948aff5d"},
+          {"platform": "linux-arm64", "sha256": "40b7618424d3f8a8a435705e8586e5115b8e2d3ef800844a9fae77080adf4d96"},
+          {"platform": "linux-arm64", "sha256": "158b37c0e5369904dec5bee5483de1f9c927ef1a380394404269a301a206219f"}
+        ],
+        "policy": "619228617f519a67a67506f0bb1b02475e48ff4849863a0d071c70829ddc1d1b",
+        "receipt": {
+          "checked_theorems": ["pel_main_unique", "program_machine_code", "program_sized"],
+          "function_sha256": "8d3dba3e1ab29ec335024936b2c0cde9dd729f6f0ee30ec3fb5b881c644cf282",
+          "inference_steps": 2379997,
+          "policy_sha256": "619228617f519a67a67506f0bb1b02475e48ff4849863a0d071c70829ddc1d1b",
+          "proofs": 47,
+          "shared_model_proofs": 0,
+          "stack_bytes": 384,
+          "symbol": "pel_stack_read",
+          "target": "pel-arm64-function-1",
+          "verified": true
+        },
+        "replay_metrics": {
+          "get__pel_u8": {
+            "files": 29,
+            "hits": 0,
+            "obligation_hits": 0,
+            "obligations": 268,
+            "replayed": 2251165,
+            "seconds": 1.0,
+            "steps": 2251165
+          },
+          "main": {
+            "files": 32,
+            "hits": 27,
+            "obligation_hits": 0,
+            "obligations": 311,
+            "replayed": 27991,
+            "seconds": 1.0,
+            "steps": 2262698
+          },
+          "peek__pel_u8": {
+            "files": 32,
+            "hits": 27,
+            "obligation_hits": 0,
+            "obligations": 321,
+            "replayed": 28302,
+            "seconds": 1.0,
+            "steps": 2262964
+          },
+          "top8": {
+            "files": 32,
+            "hits": 27,
+            "obligation_hits": 0,
+            "obligations": 342,
+            "replayed": 42101,
+            "seconds": 1.0,
+            "steps": 2276808
+          }
+        },
+        "schema": "pel-linked-units-1",
+        "units": {
+          "get__pel_u8": {
+            "calls": [],
+            "code": "674a9e02aaff786c4838c43d63829d970655aaf0050d341a7a83d336f831e2b5",
+            "producer_inputs": "b0461709516f3c7be4a62cd187b925f6c785cedb86f59cf16823f7bba37dbe37",
+            "proof": "6d7fe5b74120ff801fa7a85c24a3981fa2952cba03cdf630df937754cce9e31c",
+            "unit": "834ce273476912657410f60009c6d6eeca639abe1c9998f5c68dff586ff61cfd"
+          },
+          "main": {
+            "calls": ["top8"],
+            "code": "2fda68db9728ece939bbd3ac31b8c126cdaf7f09a04e97e7b89a17273e3f5c3e",
+            "producer_inputs": "9dd8a9103731b60df7265ae488feddc22f21ed47eb593e7d056bc18fd93068f2",
+            "proof": "e571fc3774e3b4ad353f867bb7bc140dc08415de288aadec1b8d6b51f9e34c89",
+            "unit": "9e92324baf197389006796c68da68ad88f29fcebffeeede01dd1bec52dc902a9"
+          },
+          "peek__pel_u8": {
+            "calls": ["get__pel_u8"],
+            "code": "5c23ff18c66b6ce7c992715256293d3689394ffe19dbe8b0b411ddfad17719fb",
+            "producer_inputs": "22c1b13e1a587d8873a2fd03dd9edff839712f99d0230aa986945a3e4e6fbacf",
+            "proof": "21ed7c0df1f247b4dceb9369a4ddd8f11e7d76a55658944c2d0f770919a3ea82",
+            "unit": "dd105887ea1ddd8a771fd97cc0f98e9e84bb55dc8d3f102a7839ffe5c67966f5"
+          },
+          "top8": {
+            "calls": ["peek__pel_u8"],
+            "code": "6377fb13b7c6c29da38e8cde1748658235c26df100eb4949dd167e393d6c28a5",
+            "producer_inputs": "391c4204345088fa2ee7f46e4666413b266ebfab9258de0d7e713bedee7447a3",
+            "proof": "5bca37435d8fa958a1634b6f336208f8256b3553e55c941916ea8448519e3f1b",
+            "unit": "c678065b1fb515bfeb3fcbf9064eb0f3bc089db98c2fe0b3aac4b1e2ac2e43dd"
+          }
+        }
+      },
+      "view": {
+        "assumptions": [],
+        "bytes": 240,
+        "elapsed_seconds": 10.0,
+        "image": "912b090e939c4ab23d6e22c9954fb0b782572ceaf52c17a4081ad6838b00a4ba",
+        "independent": {"bytes": 78701701, "steps": 2390465, "traces": 50, "unchecked": 0},
+        "layout": {"layouts": [], "schema": "pel-layout-1"},
+        "linked": true,
+        "linked_hosts": [
+          {"platform": "macos-arm64", "sha256": "a44131ffbb6507ee9e8e90d550db89057a65f9ed092aba6c661008dbb0f7b92f"},
+          {"platform": "macos-arm64", "sha256": "0c01bf1f7f1d29333f3484ce849ead2cf2f873ffdba35efc9fe09afe948aff5d"},
+          {"platform": "linux-arm64", "sha256": "40b7618424d3f8a8a435705e8586e5115b8e2d3ef800844a9fae77080adf4d96"},
+          {"platform": "linux-arm64", "sha256": "158b37c0e5369904dec5bee5483de1f9c927ef1a380394404269a301a206219f"}
+        ],
+        "policy": "619228617f519a67a67506f0bb1b02475e48ff4849863a0d071c70829ddc1d1b",
+        "receipt": {
+          "checked_theorems": ["pel_main_unique", "program_machine_code", "program_sized"],
+          "function_sha256": "912b090e939c4ab23d6e22c9954fb0b782572ceaf52c17a4081ad6838b00a4ba",
+          "inference_steps": 2384320,
+          "policy_sha256": "619228617f519a67a67506f0bb1b02475e48ff4849863a0d071c70829ddc1d1b",
+          "proofs": 47,
+          "shared_model_proofs": 0,
+          "stack_bytes": 384,
+          "symbol": "pel_stack_view",
+          "target": "pel-arm64-function-1",
+          "verified": true
+        },
+        "replay_metrics": {
+          "get__pel_u8": {
+            "files": 29,
+            "hits": 0,
+            "obligation_hits": 0,
+            "obligations": 268,
+            "replayed": 2251165,
+            "seconds": 1.0,
+            "steps": 2251165
+          },
+          "main": {
+            "files": 32,
+            "hits": 27,
+            "obligation_hits": 0,
+            "obligations": 311,
+            "replayed": 27991,
+            "seconds": 1.0,
+            "steps": 2262698
+          },
+          "peek__pel_u8": {
+            "files": 32,
+            "hits": 27,
+            "obligation_hits": 0,
+            "obligations": 335,
+            "replayed": 32575,
+            "seconds": 1.0,
+            "steps": 2267237
+          },
+          "top8": {
+            "files": 32,
+            "hits": 27,
+            "obligation_hits": 0,
+            "obligations": 342,
+            "replayed": 42101,
+            "seconds": 1.0,
+            "steps": 2276808
+          }
+        },
+        "schema": "pel-linked-units-1",
+        "units": {
+          "get__pel_u8": {
+            "calls": [],
+            "code": "674a9e02aaff786c4838c43d63829d970655aaf0050d341a7a83d336f831e2b5",
+            "producer_inputs": "b0461709516f3c7be4a62cd187b925f6c785cedb86f59cf16823f7bba37dbe37",
+            "proof": "6d7fe5b74120ff801fa7a85c24a3981fa2952cba03cdf630df937754cce9e31c",
+            "unit": "834ce273476912657410f60009c6d6eeca639abe1c9998f5c68dff586ff61cfd"
+          },
+          "main": {
+            "calls": ["top8"],
+            "code": "2fda68db9728ece939bbd3ac31b8c126cdaf7f09a04e97e7b89a17273e3f5c3e",
+            "producer_inputs": "9dd8a9103731b60df7265ae488feddc22f21ed47eb593e7d056bc18fd93068f2",
+            "proof": "e571fc3774e3b4ad353f867bb7bc140dc08415de288aadec1b8d6b51f9e34c89",
+            "unit": "9e92324baf197389006796c68da68ad88f29fcebffeeede01dd1bec52dc902a9"
+          },
+          "peek__pel_u8": {
+            "calls": ["get__pel_u8"],
+            "code": "66cab27cab41ab194dd30cec555542698a8244b3f41977898cfe3ff2e9ad5061",
+            "producer_inputs": "39197666f5510cc488c0afeb95b9bbadf9042662f155b154a0ec740e1b49770f",
+            "proof": "c535d1df9f1777e1fa6c406b6ef5dbe90484d44f7a0648450a200166f9b81927",
+            "unit": "dbb04ab878fe434c5fadfa9b78266d3ec6d7eca9746cb80382288fb412827242"
+          },
+          "top8": {
+            "calls": ["peek__pel_u8"],
+            "code": "6377fb13b7c6c29da38e8cde1748658235c26df100eb4949dd167e393d6c28a5",
+            "producer_inputs": "391c4204345088fa2ee7f46e4666413b266ebfab9258de0d7e713bedee7447a3",
+            "proof": "5bca37435d8fa958a1634b6f336208f8256b3553e55c941916ea8448519e3f1b",
+            "unit": "c678065b1fb515bfeb3fcbf9064eb0f3bc089db98c2fe0b3aac4b1e2ac2e43dd"
+          }
+        }
+      }
+    },
+    "rejected": {
+      "abi": "stack requirement differs from policy",
+      "absent": "missing implementation for get__pel_u8",
+      "axioms": "bad checked component",
+      "changed_linux": "linked bytes differ",
+      "changed_mac": "linked bytes differ",
+      "code": "unit file changed",
+      "contract": "public interface or layout changed",
+      "cycle": "recursive unit dependency at main",
+      "definition": "public interface or layout changed",
+      "direct": "there is no top8.pel",
+      "duplicate": "duplicate unit peek__pel_u8",
+      "extra": "unit outside the main dependency graph",
+      "false": "the postcondition does not follow at the return",
+      "layout": "public interface or layout changed",
+      "missing": "separate compilation requires the interface top8.peli",
+      "policy": "contract differs from policy",
+      "report": "independent Code mismatch",
+      "signature": "bad calls from",
+      "symbol": "missing or ambiguous linked symbol",
+      "trace": "independent unit replay failed",
+      "traversal": "bad proof in",
+      "trusted": "expected a public nonrecursive Pel implementation",
+      "unexpected": "invalid unit fields",
+      "unknown": "invalid separate compilation record"
+    },
+    "rust_calls": 49152
+  }
+}

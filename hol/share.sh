@@ -14,7 +14,11 @@ mkdir -p "$share/benchmarks/ownership"
 cp benchmarks/ownership/*.py benchmarks/ownership/*.c benchmarks/ownership/*.rs "$share/benchmarks/ownership/"
 mkdir -p "$share/benchmarks/fields"
 cp benchmarks/fields/*.py benchmarks/fields/*.c benchmarks/fields/*.h benchmarks/fields/*.rs benchmarks/fields/*.policy "$share/benchmarks/fields/"
-cp benchmarks/editloop/*.py "$share/benchmarks/editloop/"
+for file in benchmarks/editloop/*.py; do
+  if [ "$file" != benchmarks/editloop/transfer_proof.py ]; then
+    cp "$file" "$share/benchmarks/editloop/"
+  fi
+done
 cp hol/editcheck.py hol/editbudget.py hol/edit.json "$share/hol/"
 cp benchmarks/native/*.c benchmarks/native/*.h benchmarks/native/*.rs benchmarks/native/*.py \
    benchmarks/native/*.policy benchmarks/native/*.pel "$share/benchmarks/native/"
@@ -41,13 +45,15 @@ cp pel/src/traces.thy pel/src/commandtraces.thy "$share/pel/src/"
 cp prover/theories/trace.thy prover/theories/argv.thy prover/theories/stream.thy "$share/prover/theories/"
 cp README.md CONTRIBUTING.md LICENSE "$share/"
 cp docs/*.md "$share/docs/"
-for tree in experiments/ga-trial experiments/ga-revisions experiments/ga-measurements experiments/devloop; do
-  for file in "$tree"/*.json "$tree"/*.lock "$tree"/*.py "$tree"/*/main.pel "$tree"/*/main.peli; do
-    if [ -f "$file" ]; then
-      mkdir -p "$share/$(dirname "$file")"
-      cp "$file" "$share/$file"
-    fi
-  done
+mkdir -p "$share/hol/baselines" "$share/benchmarks/trial" "$share/benchmarks/revisions"
+cp hol/baselines/*.json "$share/hol/baselines/"
+cp benchmarks/trial/reference.json benchmarks/trial/reference.py benchmarks/trial/trial.lock \
+   benchmarks/trial/command-model.lock "$share/benchmarks/trial/"
+cp benchmarks/revisions/reference.json benchmarks/revisions/requirements.py benchmarks/revisions/update.py \
+   benchmarks/revisions/changes.lock "$share/benchmarks/revisions/"
+for file in benchmarks/trial/*/main.pel benchmarks/trial/*/main.peli benchmarks/revisions/*/main.pel; do
+  mkdir -p "$share/$(dirname "$file")"
+  cp "$file" "$share/$file"
 done
 for name in first mask trim reverse records generic \
     checker hilbert upcase count kvwire filekv readframe readstats readpair readtally copyio catio upio wcio linecount head pump errio \

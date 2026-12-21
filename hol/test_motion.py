@@ -1,25 +1,20 @@
-import json
 from pathlib import Path
 import runpy
 import unittest
 
 
-ROOT = runpy.run_path(str(Path(__file__).with_name("edithistory.py")))["replay_root"]()
-DATA = ROOT / "experiments/devloop/motion-m88"
+ROOT = Path(__file__).resolve().parents[1]
+fixtures = runpy.run_path(str(ROOT / "hol/edit_fixture.py"))
 REPLAY = runpy.run_path(str(ROOT / "benchmarks/editloop/replay_motion.py"))
 MOTION = REPLAY["motion"]
 replace = runpy.run_path(str(ROOT / "hol/test_guidance.py"))["replacements"]
 WRONG = "0" * 64
 
 
-def read(stem):
-    return json.loads((DATA / (stem + ".json")).read_bytes())
-
-
 class Graphs(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.graphs = {mode: read("graph-" + mode) for mode in ("0", "4")}
+        cls.graphs = {mode: fixtures["graph"](REPLAY, mode) for mode in ("0", "4")}
 
     def test_machines(self):
         for mode, data in self.graphs.items():
@@ -56,8 +51,8 @@ class Graphs(unittest.TestCase):
 class Timings(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.pairs = [read("before-" + mode) for mode in ("0", "4")]
-        cls.graphs = [read("graph-" + mode) for mode in ("0", "4")]
+        cls.pairs = [fixtures["paired"](MOTION, modes=modes) for modes in (("0", "4"), ("4", "0"))]
+        cls.graphs = [fixtures["graph"](REPLAY, mode) for mode in ("0", "4")]
 
     def test_reversed_order(self):
         for data, modes in zip(self.pairs, (("0", "4"), ("4", "0"))):

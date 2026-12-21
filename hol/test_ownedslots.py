@@ -14,7 +14,7 @@ class SlotOwnership(unittest.TestCase):
         return CHECK["release_ownedslots"](ROOT, self.data, self.data["receiver_log"])
 
     def test_owner_and_ledger_are_both_checked(self):
-        self.data = json.loads((ROOT / "experiments/devloop/ownedslots-m110.json").read_bytes())
+        self.data = json.loads((ROOT / "hol/fixtures/ownedslots.json").read_bytes())
         report = self.verify()
         self.assertEqual((report["exports"], report["rejections"]), (13, 33))
         bad = "0" * 64

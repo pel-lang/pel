@@ -14,7 +14,7 @@ class Dispatch(unittest.TestCase):
         return CHECK["release_dispatch"](ROOT, self.data, self.data["receiver_log"])
 
     def test_selector_and_contract_evidence(self):
-        self.data = json.loads((ROOT / "experiments/devloop/dispatch-m111.json").read_bytes())
+        self.data = json.loads((ROOT / "hol/fixtures/dispatch.json").read_bytes())
         report = self.verify()
         self.assertEqual((report["exports"], report["rejections"]), (2, 10))
         bad = "0" * 64

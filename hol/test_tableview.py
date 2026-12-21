@@ -14,7 +14,7 @@ class RecordViews(unittest.TestCase):
         return CHECK["release_tableview"](ROOT, self.data, self.data["receiver_log"])
 
     def test_typed_ranges(self):
-        self.data = json.loads((ROOT / "experiments/devloop/tableview-m111.json").read_bytes())
+        self.data = json.loads((ROOT / "hol/fixtures/tableview.json").read_bytes())
         report = self.verify()
         self.assertEqual((report["exports"], report["rejections"]), (11, 28))
         bad = "0" * 64

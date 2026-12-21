@@ -1,0 +1,269 @@
+{
+  "label": "resize",
+  "schema": "pel-feature-1",
+  "stages": {
+    "bootstrap": {
+      "caches": {
+        "auxiliary": [
+          0,
+          3
+        ],
+        "bodies": [
+          0,
+          3
+        ],
+        "proofs": [
+          0,
+          87
+        ]
+      },
+      "costs": {
+        "cpu_s": 5.419321,
+        "peak_mib": 219.594,
+        "wall_s": 5.430667
+      }
+    },
+    "contract": {
+      "caches": {
+        "auxiliary": [
+          6,
+          9
+        ],
+        "bodies": [
+          6,
+          9
+        ],
+        "proofs": [
+          36,
+          42
+        ]
+      },
+      "costs": {
+        "cpu_s": 0.398994,
+        "peak_mib": 80.047,
+        "wall_s": 0.374973
+      }
+    },
+    "contract_replay": {
+      "caches": {},
+      "costs": {
+        "cpu_s": 17.464171,
+        "peak_mib": 232.062,
+        "wall_s": 13.677582
+      }
+    },
+    "default": {
+      "caches": {
+        "auxiliary": [
+          0,
+          9
+        ],
+        "bodies": [
+          0,
+          6
+        ],
+        "proofs": [
+          69,
+          84
+        ]
+      },
+      "costs": {
+        "cpu_s": 0.853882,
+        "peak_mib": 94.109,
+        "wall_s": 0.625042
+      }
+    },
+    "default_repeat": {
+      "caches": {
+        "auxiliary": [
+          9,
+          9
+        ],
+        "bodies": [
+          6,
+          6
+        ],
+        "proofs": [
+          30,
+          30
+        ]
+      },
+      "costs": {
+        "cpu_s": 0.051139,
+        "peak_mib": 17.859,
+        "wall_s": 0.049439
+      }
+    },
+    "default_replay": {
+      "caches": {},
+      "costs": {
+        "cpu_s": 1.611558,
+        "peak_mib": 136.75,
+        "wall_s": 1.376962
+      }
+    },
+    "move": {
+      "caches": {
+        "auxiliary": [
+          0,
+          9
+        ],
+        "bodies": [
+          0,
+          9
+        ],
+        "proofs": [
+          3,
+          42
+        ]
+      },
+      "costs": {
+        "cpu_s": 6.406694,
+        "peak_mib": 293.297,
+        "wall_s": 5.790527
+      }
+    },
+    "recover": {
+      "caches": {
+        "auxiliary": [
+          9,
+          9
+        ],
+        "bodies": [
+          9,
+          9
+        ],
+        "proofs": [
+          42,
+          42
+        ]
+      },
+      "costs": {
+        "cpu_s": 0.084007,
+        "peak_mib": 18.219,
+        "wall_s": 0.076305
+      }
+    },
+    "repeat": {
+      "caches": {
+        "auxiliary": [
+          9,
+          9
+        ],
+        "bodies": [
+          9,
+          9
+        ],
+        "proofs": [
+          42,
+          42
+        ]
+      },
+      "costs": {
+        "cpu_s": 0.057415,
+        "peak_mib": 18.219,
+        "wall_s": 0.055773
+      }
+    },
+    "replay": {
+      "caches": {},
+      "costs": {
+        "cpu_s": 2.184283,
+        "peak_mib": 145.062,
+        "wall_s": 1.871698
+      }
+    },
+    "restore": {
+      "caches": {
+        "auxiliary": [
+          9,
+          9
+        ],
+        "bodies": [
+          9,
+          9
+        ],
+        "proofs": [
+          42,
+          42
+        ]
+      },
+      "costs": {
+        "cpu_s": 0.087035,
+        "peak_mib": 18.156,
+        "wall_s": 0.07861
+      }
+    },
+    "separation_replay": {
+      "caches": {},
+      "costs": {
+        "cpu_s": 1.939343,
+        "peak_mib": 139.469,
+        "wall_s": 1.742555
+      }
+    },
+    "tail": {
+      "caches": {
+        "auxiliary": [
+          0,
+          6
+        ],
+        "bodies": [
+          0,
+          6
+        ],
+        "proofs": [
+          3,
+          30
+        ]
+      },
+      "costs": {
+        "cpu_s": 0.927196,
+        "peak_mib": 123.766,
+        "wall_s": 0.635612
+      }
+    },
+    "tail_repeat": {
+      "caches": {
+        "auxiliary": [
+          6,
+          6
+        ],
+        "bodies": [
+          6,
+          6
+        ],
+        "proofs": [
+          30,
+          30
+        ]
+      },
+      "costs": {
+        "cpu_s": 0.052258,
+        "peak_mib": 17.656,
+        "wall_s": 0.049671
+      }
+    },
+    "wrong": {
+      "caches": {
+        "auxiliary": [
+          0,
+          0
+        ],
+        "bodies": [
+          0,
+          3
+        ],
+        "proofs": [
+          9,
+          15
+        ]
+      },
+      "costs": {
+        "cpu_s": 0.184629,
+        "peak_mib": 59.078,
+        "wall_s": 0.183838
+      }
+    }
+  }
+}

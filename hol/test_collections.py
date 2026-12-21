@@ -14,7 +14,7 @@ class Handles(unittest.TestCase):
         return CHECK["release_collections"](ROOT, self.data, self.data["receiver_log"])
 
     def test_shared_handles_proofs(self):
-        self.data = json.loads((ROOT / "experiments/devloop/collections-m113.json").read_bytes())
+        self.data = json.loads((ROOT / "hol/fixtures/collections.json").read_bytes())
         report = self.verify()
         self.assertEqual((report["exports"], report["rejections"]), (18, 31))
         bad = "0" * 64
