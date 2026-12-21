@@ -1,0 +1,97 @@
+proof fn frame_left_code(s: &[u8], a: &[u8], c: &[u8], j: nat)
+    requires j < a.len(), forall i in 0..a.len(): c[i] == a[i]
+    ensures frame_code(s, c, j) == frame_code(s, a, j)
+{
+    assert j <= a.len();
+    assert forall i in 0..j: c[i] == a[i];
+    assert c[j] == a[j];
+    frame_prefix(s, a, c, j);
+    assert frame_after(s, c, j) == frame_after(s, a, j);
+    frame_code(s, c, j);
+    frame_code(s, a, j);
+}
+
+proof fn frame_right_code(s: &[u8], a: &[u8], b: &[u8], c: &[u8], u: &[u8], j: nat)
+    requires j < b.len(), u == frame_after(s, a, a.len()),
+        forall i in 0..a.len(): c[i] == a[i],
+        forall i in 0..b.len(): c[a.len() + i] == b[i]
+    ensures frame_code(s, c, a.len() + j) == frame_code(u, b, j)
+{
+    assert j <= b.len();
+    assert forall i in 0..j: c[a.len() + i] == b[i];
+    assert c[a.len() + j] == b[j];
+    frame_suffix(s, a, b, c, j, u);
+    assert frame_after(s, c, a.len() + j) == frame_after(u, b, j);
+    frame_code(s, c, a.len() + j);
+    frame_code(u, b, j);
+}
+
+proof fn frame_accepted_at(s: &[u8], a: &[u8], b: &[u8], c: &[u8], u: &[u8], n: nat, j: nat)
+    requires c == a.concat(b), u == frame_after(s, a, a.len()), n <= b.len(),
+        forall i in 0..a.len(): frame_code(s, a, i) <= 65,
+        forall i in 0..n: frame_code(u, b, i) <= 65,
+        j < a.len() + n
+    ensures frame_code(s, c, j) <= 65
+{
+    assert forall i in 0..a.len(): c[i] == a[i];
+    if j < a.len() {
+        frame_left_code(s, a, c, j);
+        assert frame_code(s, c, j) == frame_code(s, a, j);
+        assert frame_code(s, a, j) <= 65;
+    } else {
+        let k = j - a.len();
+        assert j == a.len() + k;
+        assert k < n;
+        assert k < b.len();
+        assert forall i in 0..b.len(): c[a.len() + i] == b[i];
+        frame_right_code(s, a, b, c, u, k);
+        assert frame_code(s, c, a.len() + k) == frame_code(u, b, k);
+        assert frame_code(u, b, k) <= 65;
+    }
+}
+
+proof fn frame_accepted(s: &[u8], a: &[u8], b: &[u8], c: &[u8], n: nat, u: &[u8])
+    requires c == a.concat(b), u == frame_after(s, a, a.len()), n <= b.len(),
+        forall i in 0..a.len(): frame_code(s, a, i) <= 65,
+        forall i in 0..n: frame_code(u, b, i) <= 65
+    ensures forall j in 0..a.len() + n: frame_code(s, c, j) <= 65
+{
+    frame_accepted_at(s, a, b, c, u, n);
+}
+
+proof fn frame_accepted_join(s: &[u8], a: &[u8], b: &[u8], c: &[u8])
+    requires c == a.concat(b),
+        forall i in 0..a.len(): frame_code(s, a, i) <= 65,
+        forall i in 0..b.len(): frame_code(frame_after(s, a, a.len()), b, i) <= 65
+    ensures forall j in 0..c.len(): frame_code(s, c, j) <= 65
+{
+    assert c.len() == a.len() + b.len();
+    assert b.len() <= b.len();
+    frame_accepted(s, a, b, c, b.len());
+    assert forall j in 0..a.len() + b.len(): frame_code(s, c, j) <= 65;
+}
+
+proof fn frame_first_error(s: &[u8], a: &[u8], b: &[u8], c: &[u8], n: nat, u: &[u8])
+    requires c == a.concat(b), u == frame_after(s, a, a.len()), n < b.len(),
+        forall i in 0..a.len(): frame_code(s, a, i) <= 65,
+        forall i in 0..n: frame_code(u, b, i) <= 65,
+        frame_code(u, b, n) > 65
+    ensures a.len() + n < c.len(),
+        forall j in 0..a.len() + n: frame_code(s, c, j) <= 65,
+        frame_code(s, c, a.len() + n) > 65,
+        frame_replies(s, c, a.len() + n) == frame_replies(s, a, a.len()).concat(frame_replies(u, b, n))
+{
+    assert c.len() == a.len() + b.len();
+    assert a.len() + n < c.len();
+    assert n <= b.len();
+    frame_accepted(s, a, b, c, n, u);
+    assert forall j in 0..a.len() + n: frame_code(s, c, j) <= 65;
+    assert forall i in 0..a.len(): c[i] == a[i];
+    assert forall i in 0..b.len(): c[a.len() + i] == b[i];
+    frame_right_code(s, a, b, c, u, n);
+    assert frame_code(s, c, a.len() + n) == frame_code(u, b, n);
+    assert frame_code(s, c, a.len() + n) > 65;
+    assert forall i in 0..n: c[a.len() + i] == b[i];
+    frame_suffix(s, a, b, c, n, u);
+    assert frame_replies(s, c, a.len() + n) == frame_replies(s, a, a.len()).concat(frame_replies(u, b, n));
+}

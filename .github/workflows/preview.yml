@@ -19,13 +19,25 @@ env:
 jobs:
   compiler:
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - name: Test the compiler and prover
         run: cargo test --workspace --release --locked
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Check short writes and independent stream proofs
+        run: |
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/init" hol/linux/init.go hol/linux/endpoints.go
+          sh hol/tools.sh
+          python3 -IB hol/systems.py --phase endpoints --cache build/ga-cache --jobs 2 --clause-times
   preview:
     runs-on: macos-15
     timeout-minutes: 30

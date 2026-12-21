@@ -1,0 +1,41 @@
+pub fn frame_send(f: usize, buf: &mut [u8], state: &mut [u8]) -> (r: usize)
+    requires f >= 3, buf.len() <= 1048576, frame_valid(state)
+    ensures read.count() == 0, write.count() == 0, r == 1 || r == 2 || r == 3,
+        frame_valid(state),
+        r == 2 ==> state == frame_after(old(state), old(buf), buf.len()),
+        r == 2 ==> dst == frame_replies(old(state), old(buf), buf.len()),
+        forall j in 0..buf.len(): (r == 2 ==> frame_code(old(state), old(buf), j) <= 65),
+        r == 3 ==> frame_stopped(old(state), old(buf), dst),
+        dst.len() <= frame_replies(old(state), old(buf), buf.len()).len(),
+        forall j in 0..dst.len(): dst[j] == frame_replies(old(state), old(buf), buf.len())[j],
+        frame_safe(old(state), old(buf), dst),
+        r == 2 ==> frame_delivered(old(state), old(buf), dst),
+        dst.len() <= buf.len(),
+        forall j in 0..dst.len(): dst[j] <= 64
+    free r
+    free buf[0..]
+    free state[0..]
+    writes file f as dst
+{
+    match frame_chunk(buf, state) {
+        Ok(count) => {
+            frame_ready(old(state), old(buf), &buf[0..count]);
+            let e = fd_deliver(f, &buf[0..count]);
+            frame_delivered_write(old(state), old(buf), &buf[0..count], dst);
+            frame_short_write(old(state), old(buf), buf, dst, buf.len(), count);
+            if e != 0 {
+                return 1;
+            }
+            return 2;
+        }
+        Err(prefix) => {
+            frame_error_batch(old(state), old(buf), &buf[0..prefix]);
+            let e = fd_deliver(f, &buf[0..prefix]);
+            frame_stopped_write(old(state), old(buf), &buf[0..prefix], dst);
+            if e != 0 {
+                return 1;
+            }
+            return 3;
+        }
+    }
+}

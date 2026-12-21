@@ -22,8 +22,9 @@ parse = L["parse"]
 
 def program_sources(root, spec):
     required = {"name", "entry", "dependencies", "target"}
-    require(required <= set(spec) <= required | {"theories", "providers"} and spec["target"] in ("batch", "serve", "file", "region", "region64", "scope", "scope64"),
-            "expected a Pel application target of batch, serve, file, region, region64, scope or scope64")
+    require(required <= set(spec) <= required | {"theories", "providers"}
+            and spec["target"] in ("batch", "serve", "file", "command", "region", "region64", "scope", "scope64"),
+            "expected a Pel application target of batch, serve, file, command, region, region64, scope or scope64")
     require(not any((root / name).exists() for name in ("pel.lib.json", "pel.pkg.json")),
             "ambiguous application manifests")
     theories = spec.get("theories", [])
@@ -148,6 +149,7 @@ def program(args, root, expected, out, start):
     name = spec["name"]
     target = spec["target"]
     formats = {"batch": ["pel-linux-arm64-split-1"], "file": ["pel-linux-arm64-file-1"],
+               "command": ["pel-linux-arm64-command-1"],
                "region": ["pel-linux-arm64-region-1"], "region64": ["pel-linux-arm64-region64-1"],
                "scope": ["pel-linux-arm64-scope-1"], "scope64": ["pel-linux-arm64-scope64-1"],
                "serve": ["pel-linux-arm64-serve-1", "pel-linux-arm64-serve-state-1"]}
@@ -182,16 +184,26 @@ def program(args, root, expected, out, start):
             return run([args.pel, command, staged, *options], work, args.timeout, env)
 
         call("build")
-        proposal = parse(call("review", "--json"))
-        call("approve", "--expect", proposal["proposed_lock_sha256"])
+        scope = ["--all"] if target == "command" else []
+        proposal = parse(call("review", *scope, "--json"))
+        call("approve", *scope, "--expect", proposal["proposed_lock_sha256"])
         env["PEL_APPROVED"] = "1"
         call("build")
         receipt = parse(call("report", "--json"))
-        require(receipt["exact"] and receipt["main_fixed"] and not receipt["assumptions"]
-                and not receipt["free"] and not receipt["open"], "expected an exact Pel application")
+        require(receipt["exact"] and not receipt["assumptions"] and not receipt["open"], "expected an exact Pel application")
+        if target == "command":
+            require(receipt["shape"] == "command" and receipt["approval"] == "all"
+                    and receipt["lock_sha256"] == proposal["proposed_lock_sha256"]
+                    and receipt["contract_theorem"] == "program_contract",
+                    "expected a command with full contract review")
+        else:
+            require(receipt["main_fixed"] and not receipt["free"], "expected an exact Pel application")
         report = dict(name=name, target=target, entry=spec["entry"], manifest_sha256=manifest,
                       sources={k: digest(v) for k, v in sorted(files.items())}, packages=graph,
                       proof_work=L["proof_work"](before, staged))
+        if target == "command":
+            report.update(free=receipt["free"], result_fixed=receipt["result_fixed"], bytes_fixed=receipt["bytes_fixed"],
+                          lock_sha256=receipt["lock_sha256"])
         if drafting:
             call("policy", "-o", file, *serve)
             require(parse(file.read_bytes())["format"] in formats[target], "unexpected Pel application policy")

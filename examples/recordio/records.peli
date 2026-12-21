@@ -1,0 +1,41 @@
+spec fn frame_valid(s: &[u8]) -> bool {
+    s.len() == 3 && s[0] + s[2] <= 64 &&
+        (s[0] != 0 || s[1] == 0 && s[2] == 0) &&
+        (s[1] == 0 || s[1] == 10 || s[1] == 255 && s[2] == 0)
+}
+
+spec fn frame_hits(s: &[u8], x: nat) -> nat {
+    if x == s[1] { s[2] + 1 } else { s[2] }
+}
+
+spec fn frame_result(s: &[u8], x: nat) -> nat {
+    if x == 256 {
+        if s[0] == 0 { 66 } else { 69 }
+    } else {
+        if s[0] == 0 {
+            if x == 0 || x > 64 { 67 } else { 65 }
+        } else {
+            if s[1] == 255 {
+                if x == 0 || x == 10 { 65 } else { 68 }
+            } else {
+                if s[0] == 1 { frame_hits(s, x) } else { 65 }
+            }
+        }
+    }
+}
+
+spec fn frame_next(s: &[u8], x: nat) -> [u8] {
+    if x == 256 { s } else {
+        if s[0] == 0 {
+            if x == 0 || x > 64 { s } else { s.put(0, x).put(1, 255) }
+        } else {
+            if s[1] == 255 {
+                if x == 0 || x == 10 { s.put(1, x) } else { s }
+            } else {
+                if s[0] == 1 { s.put(0, 0).put(1, 0).put(2, 0) } else {
+                    s.put(0, s[0] - 1).put(2, frame_hits(s, x))
+                }
+            }
+        }
+    }
+}

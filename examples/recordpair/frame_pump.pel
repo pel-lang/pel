@@ -1,0 +1,48 @@
+pub fn frame_pump(f: usize, buf: &mut [u8], state: &mut [u8]) -> (r: usize)
+    requires f >= 3, buf.len() >= 1, buf.len() <= 1048576, frame_valid(state)
+    ensures read.count() == 0, write.count() == 0, r <= 4,
+        frame_valid(state),
+        r == 0 ==> state[0] == 0,
+        r == 4 ==> state[0] != 0,
+        r == 0 || r == 4 ==> src.count() == 1,
+        r == 0 || r == 4 ==> src.len() == 0,
+        r == 2 ==> src.len() > 0,
+        src.count() <= 1,
+        src.count() > 0 && src.len() == 0 ==> r == 0 || r == 4,
+        src.before(src) == 0,
+        r == 0 || r == 2 || r == 4 ==> state == frame_after(old(state), src, src.len()),
+        r == 0 || r == 2 || r == 4 ==> dst == frame_replies(old(state), src, src.len()),
+        forall j in 0..src.len(): (r == 2 ==> frame_code(old(state), src, j) <= 65),
+        r == 3 ==> frame_stopped(old(state), src, dst),
+        dst.len() <= frame_replies(old(state), src, src.len()).len(),
+        forall j in 0..dst.len(): dst[j] == frame_replies(old(state), src, src.len())[j],
+        frame_safe(old(state), src, dst),
+        r == 0 || r == 2 || r == 4 ==> frame_delivered(old(state), src, dst),
+        dst.len() <= src.len(),
+        forall j in 0..dst.len(): dst[j] <= 64
+    free r
+    free buf[0..]
+    free state[0..]
+    reads file f as src
+    writes file f as dst
+{
+    let n = fd_read_once(f, buf);
+    if n > buf.len() {
+        frame_blank(src, dst, old(state));
+        return 1;
+    }
+    assert src.len() == n;
+    if n == 0 {
+        frame_blank(src, dst, old(state));
+        frame_empty(old(state), src, dst);
+        let last = frame_step(state, 256);
+        if last == 66 {
+            return 0;
+        }
+        return 4;
+    }
+    assert forall j in 0..src.len(): src[j] == buf[j];
+    same_bytes(src, &buf[0..n]);
+    assert src == buf[0..n];
+    return frame_send(f, &mut buf[0..n], state);
+}

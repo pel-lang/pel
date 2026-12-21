@@ -1,0 +1,63 @@
+proof fn frame_reply_prefix(s: &[u8], data: &[u8], k: nat, n: nat)
+    requires k <= n, n <= data.len()
+    ensures frame_replies(s, data, k).len() <= frame_replies(s, data, n).len(),
+        forall j in 0..frame_replies(s, data, k).len():
+            frame_replies(s, data, k)[j] == frame_replies(s, data, n)[j]
+    decreases n
+{
+    if k == n {
+    } else {
+        let i = n - 1;
+        assert k <= i;
+        assert i <= data.len();
+        frame_reply_prefix(s, data, k, i);
+        assert frame_replies(s, data, k).len() <= frame_replies(s, data, i).len();
+        assert forall j in 0..frame_replies(s, data, k).len():
+            frame_replies(s, data, k)[j] == frame_replies(s, data, i)[j];
+        frame_scan_step(s, data, i);
+        assert n == i + 1;
+        if frame_code(s, data, i) < 65 {
+            assert frame_replies(s, data, n) == frame_replies(s, data, i).push(frame_code(s, data, i));
+            assert frame_replies(s, data, n).len() == frame_replies(s, data, i).len() + 1;
+            assert forall j in 0..frame_replies(s, data, i).len():
+                frame_replies(s, data, i)[j] == frame_replies(s, data, n)[j];
+        } else {
+            assert frame_code(s, data, i) >= 65;
+            assert frame_replies(s, data, i + 1) == frame_replies(s, data, i);
+            assert frame_replies(s, data, n) == frame_replies(s, data, i);
+        }
+    }
+}
+
+proof fn frame_short_write(s: &[u8], data: &[u8], buf: &[u8], sent: &[u8], k: nat, n: nat)
+    requires k <= data.len(), n <= buf.len(), buf[0..n] == frame_replies(s, data, k),
+        sent.len() <= n, forall j in 0..sent.len(): sent[j] == buf[j]
+    ensures sent.len() <= frame_replies(s, data, data.len()).len(),
+        forall j in 0..sent.len(): sent[j] == frame_replies(s, data, data.len())[j]
+{
+    assert frame_replies(s, data, k).len() == n;
+    assert forall j in 0..sent.len(): sent[j] == frame_replies(s, data, k)[j];
+    assert data.len() <= data.len();
+    frame_reply_prefix(s, data, k, data.len());
+    assert frame_replies(s, data, k).len() <= frame_replies(s, data, data.len()).len();
+    assert forall j in 0..frame_replies(s, data, k).len():
+        frame_replies(s, data, k)[j] == frame_replies(s, data, data.len())[j];
+}
+
+proof fn frame_partial_join(s: &[u8], a: &[u8], b: &[u8], c: &[u8],
+    u: &[u8], first: &[u8], last: &[u8], sent: &[u8])
+    requires c == a.concat(b), u == frame_after(s, a, a.len()),
+        first == frame_replies(s, a, a.len()), sent == first.concat(last),
+        last.len() <= frame_replies(u, b, b.len()).len(),
+        forall j in 0..last.len(): last[j] == frame_replies(u, b, b.len())[j]
+    ensures sent.len() <= frame_replies(s, c, c.len()).len(),
+        forall j in 0..sent.len(): sent[j] == frame_replies(s, c, c.len())[j]
+{
+    frame_replies_join(s, a, b, c);
+    assert frame_replies(s, c, c.len()) == first.concat(frame_replies(u, b, b.len()));
+    assert sent.len() == first.len() + last.len();
+    assert frame_replies(s, c, c.len()).len() == first.len() + frame_replies(u, b, b.len()).len();
+    assert sent.len() <= frame_replies(s, c, c.len()).len();
+    assert forall j in 0..sent.len(): sent[j] == first.concat(frame_replies(u, b, b.len()))[j];
+    assert forall j in 0..sent.len(): sent[j] == frame_replies(s, c, c.len())[j];
+}

@@ -71,6 +71,22 @@ descriptors supplied by the caller.
 describes a final successful zero-byte read with `x.count() > 0` and
 `x.before(x) == x.len()`. The observation omits the requested length.
 
+For a single transfer, [`fd_read_once`](../lib/fd_read_once.pel) and
+[`fd_write_once`](../lib/fd_write_once.pel) take a nonempty buffer of at
+most 1 MiB. Both return the raw Linux result as a 64-bit `usize`.
+A result at most `buf.len()` counts the bytes transferred, including
+a possible short transfer. On failure the result is in the top 4095
+values of `usize`. The proofs bound that range. The event log records
+no transfer on failure and does not distinguish individual errors.
+The read preserves every byte past the returned prefix.
+
+Use [`fd_read`](../lib/fd_read.pel) or [`fd_write`](../lib/fd_write.pel)
+when `buf.len() + 1` suffices as the error result. The
+[write cursor](../examples/writecursor/flush.pel) advances only by
+the number of bytes actually sent. For a pipe or socket whose peer
+can disconnect, arrange for the caller to ignore `SIGPIPE` if the
+program needs to handle the write error.
+
 A local file name selects a descriptor and an opening ordinal. The log
 for that selection ends at the first matching close. A missing ordinal
 gives an empty log. Use the same name for related observations and

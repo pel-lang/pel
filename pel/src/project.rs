@@ -63,7 +63,7 @@ const MODEL: [(&str, &str); 34] = [
 ];
 
 const PRELUDE: &str = "digits.peli";
-const STD: [(&str, &str); 41] = [
+const STD: [(&str, &str); 43] = [
     ("args.peli", include_str!("../../lib/args.peli")),
     ("copy_within.pel", include_str!("../../lib/copy_within.pel")),
     ("copy_from.pel", include_str!("../../lib/copy_from.pel")),
@@ -73,6 +73,8 @@ const STD: [(&str, &str); 41] = [
     ("stderr_write.pel", include_str!("../../lib/stderr_write.pel")),
     ("fd_read.pel", include_str!("../../lib/fd_read.pel")),
     ("fd_write.pel", include_str!("../../lib/fd_write.pel")),
+    ("fd_read_once.pel", include_str!("../../lib/fd_read_once.pel")),
+    ("fd_write_once.pel", include_str!("../../lib/fd_write_once.pel")),
     ("fd_open.pel", include_str!("../../lib/fd_open.pel")),
     ("fd_close.pel", include_str!("../../lib/fd_close.pel")),
     ("fd_truncate.pel", include_str!("../../lib/fd_truncate.pel")),
@@ -114,6 +116,8 @@ fn standard_theory(source: &str, file: &str) -> Option<&'static str> {
         ("std/stderr_write.pel", "stderr_write.thy") => include_str!("../../lib/stderr_write.thy"),
         ("std/fd_read.pel", "fd_read.thy") => include_str!("../../lib/fd_read.thy"),
         ("std/fd_write.pel", "fd_write.thy") => include_str!("../../lib/fd_write.thy"),
+        ("std/fd_read_once.pel", "fd_read_once.thy") => include_str!("../../lib/fd_read_once.thy"),
+        ("std/fd_write_once.pel", "fd_write_once.thy") => include_str!("../../lib/fd_write_once.thy"),
         ("std/fd_open.pel", "fd_open.thy") => include_str!("../../lib/fd_open.thy"),
         ("std/fd_close.pel", "fd_close.thy") => include_str!("../../lib/fd_close.thy"),
         ("std/fd_truncate.pel", "fd_truncate.thy") => include_str!("../../lib/fd_truncate.thy"),
@@ -2243,12 +2247,13 @@ fn compile_pass(
     let start = if complete { "main" } else { selected.unwrap_or("main") };
     let scope = std::env::var("PEL_EDIT_SCOPE").unwrap_or_default();
     let local = !complete && scope != "all";
+    let needs_main = !detached && (!local || start == "main" || law.is_some() || prover.timing);
     if detached && ((!local && assembly.is_none()) || !function || x86 || prover.timing || law.is_some() || crate::counted::step_limit(root)?.is_some()) {
         return Err("a separate unit requires a local ARM64 function project without an approval or timing claim".into());
     }
     let mut resumed = None;
     let mut sources = if let Some((req,project))=request.as_mut().and_then(|r| r.project.map(|p| (r,p))) {
-        if !project.has_main() {
+        if needs_main && !project.has_main() {
             return Err(format!("{dir} has no main.pel"));
         }
         resumed = req.boundary.take().filter(|_| local && !matches!(scope.as_str(), "interfaces" | "transitive"));
@@ -2307,7 +2312,7 @@ fn compile_pass(
                 sources.remove(&other);
             }
         }
-        if !detached && !sources.contains_key("main.pel") {
+        if needs_main && !sources.contains_key("main.pel") {
             return Err(format!("{dir} has no main.pel"));
         }
         if let Some(r) = request.as_mut().filter(|_| local) {
@@ -3505,17 +3510,9 @@ fn compile_pass(
             }
             let here = Path::new(&u.file).parent().unwrap_or(Path::new("."));
             let path = here.join(file);
-            let theirs = match (u.file.as_str(), file.as_str()) {
-                ("std/stdin_read.pel", "stdin_read.thy") => include_str!("../../lib/stdin_read.thy").to_string(),
-                ("std/stdout_write.pel", "stdout_write.thy") => include_str!("../../lib/stdout_write.thy").to_string(),
-                ("std/stderr_write.pel", "stderr_write.thy") => include_str!("../../lib/stderr_write.thy").to_string(),
-                ("std/fd_read.pel", "fd_read.thy") => include_str!("../../lib/fd_read.thy").to_string(),
-                ("std/fd_write.pel", "fd_write.thy") => include_str!("../../lib/fd_write.thy").to_string(),
-                ("std/fd_open.pel", "fd_open.thy") => include_str!("../../lib/fd_open.thy").to_string(),
-                ("std/fd_close.pel", "fd_close.thy") => include_str!("../../lib/fd_close.thy").to_string(),
-                ("std/fd_truncate.pel", "fd_truncate.thy") => include_str!("../../lib/fd_truncate.thy").to_string(),
-                ("std/fd_stat.pel", "fd_stat.thy") => include_str!("../../lib/fd_stat.thy").to_string(),
-                _ => read(&path)?,
+            let theirs = match standard_theory(&u.file, file) {
+                Some(text) => text.to_owned(),
+                None => read(&path)?,
             };
             let head = format!("define pel_{}_code =", u.name);
             let (list, rest) = match &f.door {
@@ -5532,7 +5529,13 @@ fn sep_why(name: &str, e: &str, names: &HashMap<usize, String>, bounds: &[(u32, 
     let Some(at) = first.find("sep: ") else {
         return match e.lines().find(|l| l.trim_start().starts_with("it was showing ")) {
             Some(l) => format!("sep: {first}\n  {}", l.trim()),
-            None => format!("sep: {first}"),
+            None => {
+                let goal = e.lines().find_map(|l| l.trim_start().strip_prefix("|- "));
+                match goal.filter(|g| !g.is_empty() && g.len() <= 512 && !g.starts_with("tri ")) {
+                    Some(g) => format!("sep: {first}\n      could not show: {}", tidy(&machine(g, names))),
+                    None => format!("sep: {first}"),
+                }
+            }
         };
     };
     let msg = &first[at + 5..];
@@ -5660,6 +5663,14 @@ fn diagnose(prover: &Prover, dir: &str, units: &[Unit], name: &str, order: &[Str
 #[cfg(test)]
 mod interface_tests {
     use super::*;
+
+    #[test]
+    fn split_failure_keeps_the_original_bound() {
+        let why = |text: &str| sep_why("consume", text, &HashMap::new(), &[]);
+        assert_eq!(why("apply failed\n    |- lo + n <= size\n    |- tri f state"), "sep: apply failed\n      could not show: lo + n <= size");
+        assert_eq!(why("apply failed\n    |- tri f state\n    |- other"), "sep: apply failed");
+        assert_eq!(why("apply failed\n    it was showing x\n    |- other"), "sep: apply failed\n  it was showing x");
+    }
 
     fn parse_items(src: &str) -> Vec<Item> {
         syntax::parse(src).unwrap()

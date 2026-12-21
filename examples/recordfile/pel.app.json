@@ -1,0 +1,12 @@
+{
+  "name": "recordfile",
+  "entry": "main.pel",
+  "target": "command",
+  "dependencies": [
+    {
+      "name": "recordio",
+      "version": "0.1.0",
+      "path": "../recordio"
+    }
+  ]
+}

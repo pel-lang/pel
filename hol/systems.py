@@ -268,11 +268,11 @@ class Suite:
                     children.remove(name)
                     shutil.rmtree(path)
 
-    def linux(self):
+    def linux(self, runner=None):
         if self.kernel and self.guests:
             vm = runpy.run_path(str(ROOT / "hol/linux.py"))
             receiver = receiver_path(self.bin)
-            text = vm["test"](self.kernel, self.guests, verifier=receiver, libraries=self.receivers, services=self.services,
+            text = vm["test"](self.kernel, self.guests, runner=runner, verifier=receiver, libraries=self.receivers, services=self.services,
                               installation=self.installation, builds=self.builds, regions=self.regions, atomics=self.atomics)
             for line in text.splitlines():
                 if line.startswith("PEL LINUX PROFILE "):
@@ -1933,6 +1933,7 @@ COMMANDS = runpy.run_path(str(ROOT / "hol/commandcheck.py"), init_globals={
     "entry_checks": LANGUAGE["entry_checks"]
 })
 PHASES["utilities"] = COMMANDS["utilities"]
+PHASES["endpoints"] = COMMANDS["endpoints"]
 ENTRY_TESTS = {
     "translations": LANGUAGE["translations"],
     "sha": sha, "require": require, "build": LANGUAGE["build"], "entry_checks": LANGUAGE["entry_checks"],
@@ -2157,8 +2158,8 @@ def main():
         if not Path(args.kernel).is_file():
             cli.error(f"Linux kernel file missing at {args.kernel}")
     if args.producer and (not args.receiver or not (args.producer / "bin/pel").is_file()
-                          or args.phase and not set(args.phase).intersection({"services", "files", "readers", "utilities", "regions", "atomics"})):
-        cli.error("--producer needs a Linux installation, --receiver and services, files, readers, utilities, regions or atomics")
+                          or args.phase and not set(args.phase).intersection({"services", "files", "readers", "utilities", "endpoints", "regions", "atomics"})):
+        cli.error("--producer needs a Linux installation, --receiver and services, files, readers, utilities, endpoints, regions or atomics")
     start = time.monotonic()
     report = {}
     with tempfile.TemporaryDirectory(prefix="pel systems ") as tmp:
@@ -2171,6 +2172,7 @@ def main():
             names.insert(0, "abstraction")
         args.cache = args.cache or root / "cache"
         suite = Suite(args, root)
+        runner = runpy.run_path(str(ROOT / "hol/linux.py"))["tools"](root) if args.kernel else None
 
         def phase(name):
             work = root / name
@@ -2206,7 +2208,7 @@ def main():
         for feature in suite.features.values():
             feature["passed"] = True
         report["features"] = suite.features
-        report["linux"] = suite.linux()
+        report["linux"] = suite.linux(runner)
         report["linux_builds"] = suite.produced
         report["linux_profiles"] = suite.profiles
         report["linux_atomics"] = [r for _, _, r, _ in suite.atomics]

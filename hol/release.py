@@ -1152,7 +1152,7 @@ def stream_results(system):
 
 def systems_result(system, logs, tools):
     phases = ["library", "registers", "portability", "conversions", "signed", "loops", "buffers", "wordbuf", "slices",
-              "paired", "packet", "ownership", "abstraction", "streams", "packages", "modules", "storage", "actors", "services", "files", "loans", "allocations", "generics", "owners", "layouts", "readers", "utilities", "regions", "calls", "atomics", "codegen", "integer", "loop", "compose", "packed", "stores", "ranges", "bulk", "resize", "vector", "sequence", "reserve", "batch", "within", "homes", "handoff", "fields", "arenas", "vectors", "vecuse", "partitions", "units", "windows", "nested", "variants", "lean", "guidance", "spans", "mutable", "lanes", "returns", "slots", "remap", "narrow", "samples", "decisions", "forwarding", "transfers", "grouped", "equations", "views", "fieldviews", "outcomes", "scoped", "dispatch", "heap", "gvec", "utext", "collections", "propagate", "tableview", "wordvalues", "placement", "cursors", "guards", "extents", "ownedslots", "results", "trycollect", "limitlib", "stackgate", "pairlib", "lendlib", "rangelib", "stackargs", "bloblib", "windowsafe", "fifo", "mapped", "queue", "scopemap"]
+              "paired", "packet", "ownership", "abstraction", "streams", "packages", "modules", "storage", "actors", "services", "files", "loans", "allocations", "generics", "owners", "layouts", "readers", "utilities", "endpoints", "regions", "calls", "atomics", "codegen", "integer", "loop", "compose", "packed", "stores", "ranges", "bulk", "resize", "vector", "sequence", "reserve", "batch", "within", "homes", "handoff", "fields", "arenas", "vectors", "vecuse", "partitions", "units", "windows", "nested", "variants", "lean", "guidance", "spans", "mutable", "lanes", "returns", "slots", "remap", "narrow", "samples", "decisions", "forwarding", "transfers", "grouped", "equations", "views", "fieldviews", "outcomes", "scoped", "dispatch", "heap", "gvec", "utext", "collections", "propagate", "tableview", "wordvalues", "placement", "cursors", "guards", "extents", "ownedslots", "results", "trycollect", "limitlib", "stackgate", "pairlib", "lendlib", "rangelib", "stackargs", "bloblib", "windowsafe", "fifo", "mapped", "queue", "scopemap"]
     require(all(f"Passed {name} in " in logs and name in system for name in phases), "incomplete systems phases")
     reports = system["linux_receivers"]
     cases = set(system["linux"])
@@ -1434,7 +1434,9 @@ def systems_result(system, logs, tools):
     return_facts = runpy.run_path(str(ROOT / "hol/returncheck.py"))["release_returns"](ROOT, system, logs)
     scans = runpy.run_path(str(ROOT / "hol/lanecheck.py"))["release_lanes"](ROOT, system, logs)
     variants = runpy.run_path(str(ROOT / "hol/variantcheck.py"))["release_variants"](ROOT, system, logs)
-    utilities = runpy.run_path(str(ROOT / "hol/commandcheck.py"), init_globals={"require": require})["release_utilities"](system, logs, ROOT, tools)
+    command_checks = runpy.run_path(str(ROOT / "hol/commandcheck.py"), init_globals={"require": require})
+    utilities = command_checks["release_utilities"](system, logs, ROOT, tools)
+    endpoints = command_checks["release_endpoints"](system, logs, ROOT, tools)
     readers = system["readers"]
     stream_results(system)
     require(all(f"copyio-{size}" in cases for size in (0, 1, 2, 255, 256, 4095, 4096))
@@ -1512,7 +1514,8 @@ def systems_result(system, logs, tools):
                 file_inferences=disk["inference_steps"], file_byte_cuts=file["byte_cuts"],
                 calls=calls, regions=regions, atomics=atomics, codegen=codegen, integer=integer, loop=loops_checked, compose=composed, packed=packed_reads,
                 stores=packed_writes, ranges=ranges, bulk=bulk, resize=resized, vector=vector, sequence=sequence, reserve=reserve, batch=batch, within=within, homes=homes, handoff=handoff, fields=fields, arenas=arenas, vectors=vectors, units=units, partitions=partitions, windows=windows, nested=nested, variants=variants, lean=lean, guidance=guidance, spans=spans, mutable=mutable, lanes=scans, returns=return_facts, slots=slots, remap=remap, narrow=narrow, samples=samples, decisions=decisions, forwarding=forwarding, transfers=transfers, grouped=grouped, equations=equations, views=views, fieldviews=fieldviews, outcomes=outcomes, scoped=scoped, dispatch=dispatch, heap=heap, gvec=gvec, utext=utext, collections=collections, propagate=propagate, tableview=tableview, wordvalues=wordvalues, placement=placement, cursors=cursors, guards=guards, extents=extents, ownedslots=ownedslots, results=scalar_results, trycollect=trycollect, limitlib=limitlib, stackgate=stackgate, pairlib=pairlib, lendlib=lendlib, rangelib=rangelib, stackargs=stackargs, bloblib=bloblib, windowsafe=windowsafe, fifo=fifo, mapped=mapped, queue=queue, scopemap=scopemap,
-                command_executions=utilities, stream_executions=readers["executions"], rejected_stream_translations=readers["translations"],
+                command_executions=utilities, endpoint_executions=endpoints,
+                stream_executions=readers["executions"], rejected_stream_translations=readers["translations"],
                 exports=exports, linked=linked, rejection_checks=sum("rejection" in r for r in system["commands"]),
                 recovery_cuts=system["storage"]["interruption_points"],
                 schedules_per_host=system["actors"]["exhaustive_schedules_per_host"])

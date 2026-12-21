@@ -36,6 +36,12 @@ contract back from the generated logic and replay both the program and its
 Linux entry code. Check that the rejection concerns the intended obligation.
 A timeout or a parser error tells you little about a proposed proof.
 
+For faster feedback on a library function, run
+`"$bin/pel" edit examples/recordio frame_step`. A named edit can check a
+function without a `main.pel`. Wait for the `checked` event after `generated`.
+The proof uses the contracts of the callees. Build and verify the library
+to check their implementations and the linked image.
+
 ## Pull requests
 
 CI runs the compiler and prover tests alongside a job that builds the tools,
@@ -46,14 +52,18 @@ core checks, run the following commands.
 cargo test --workspace --release --locked
 sh hol/tools.sh
 python3 -IB hol/systems.py --phase utilities --cache build/ga-cache --jobs 2 --clause-times
+python3 -IB hol/systems.py --phase endpoints --cache build/ga-cache --jobs 2 --clause-times
 python3 -IB hol/ga.py preview
 ```
 
-The utilities check replays four command proofs in Go and Python and tests
-modified contracts, images and policies. On a host without a Linux kernel,
-these checks stop at the verified image. For changes to OS behavior, include
-the relevant guest results with the PR. For changes to code generation or
-incremental builds, include a comparison and the inputs you used.
+The two phases replay the final images in Go and Python. `utilities` checks
+file commands and altered deliveries. `endpoints` checks short writes,
+a shared decoder in two commands and two contracts for identical machine code. On a
+host without a Linux kernel, these checks stop at the verified image.
+For changes to OS behavior, set `PEL_LINUX_KERNEL` to a Linux ARM64
+kernel, add `--receiver` to the relevant phase and include the guest
+results with the PR. For changes to code generation or incremental
+builds, include a comparison and the inputs you used.
 
 ## Release candidates
 
