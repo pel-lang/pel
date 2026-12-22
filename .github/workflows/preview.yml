@@ -45,7 +45,7 @@ jobs:
   compiler:
     needs: tree
     if: needs.tree.outputs.verified != 'true'
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -76,7 +76,7 @@ jobs:
   programs:
     needs: tree
     if: needs.tree.outputs.verified != 'true'
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -98,7 +98,7 @@ jobs:
   preview:
     needs: tree
     if: needs.tree.outputs.verified != 'true'
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

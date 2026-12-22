@@ -85,6 +85,10 @@ fn run() -> Result<(), String> {
         }
         return Ok(());
     }
+    if action == "scan" {
+        let scanner = pel_core::prefix::scanner(&src)?;
+        return fs::write(out.join("scan.pel"), scanner).map_err(|e| e.to_string());
+    }
     if compile {
         let texts = callers
             .iter()

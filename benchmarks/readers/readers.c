@@ -8,10 +8,11 @@
 typedef size_t Reader(const uint8_t *, size_t, size_t, size_t);
 #define DECL(lang)                                                                                 \
     extern Reader lang##_lookup, lang##_prefix, lang##_command, lang##_header, lang##_find_from,   \
-        lang##_line_end, lang##_record_size, lang##_find_block
+        lang##_line_end, lang##_record_size, lang##_find_block, lang##_journal
 DECL(c);
 DECL(rust);
 DECL(pel);
+extern Reader pel_derived;
 
 typedef size_t Pair(uint8_t *, size_t, const uint8_t *, size_t);
 extern Pair c_common, rust_common, pel_common;
@@ -19,18 +20,20 @@ extern Pair c_copy_bytes, rust_copy_bytes, pel_copy_bytes;
 extern Pair c_copy_value, rust_copy_value, pel_copy_value;
 typedef uint8_t Equal(const uint8_t *, size_t, const uint8_t *, size_t);
 extern Equal c_equal, rust_equal, pel_equal;
-enum { LOOKUP, PREFIX, COMMAND, HEADER, SHORT, LONG, LINES, RECORD, BLOCK, KEYS, VALUES, BULK, MATCH, GUARDED, COUNT };
+enum { LOOKUP, PREFIX, COMMAND, HEADER, SHORT, LONG, LINES, RECORD, BLOCK, JOURNAL, DERIVED, KEYS, VALUES, BULK, MATCH, GUARDED, COUNT };
 enum { BATCH = 256, SIZE = 4096 };
-#define ROW(lang)                                                                                  \
+#define ROW(lang, derived)                                                                                  \
     {lang##_lookup,    lang##_prefix,    lang##_command, lang##_header,                            \
-     lang##_find_from, lang##_find_from, lang##_line_end, lang##_record_size, lang##_find_block}
-static Reader *const functions[][KEYS] = {ROW(c), ROW(rust), ROW(pel)};
+     lang##_find_from, lang##_find_from, lang##_line_end, lang##_record_size, lang##_find_block,         \
+     lang##_journal, derived}
+static Reader *const functions[][KEYS] = {
+    ROW(c, c_journal), ROW(rust, rust_journal), ROW(pel, pel_derived)};
 static Pair *const compare[] = {c_common, rust_common, pel_common};
 static Pair *const copy[] = {c_copy_bytes, rust_copy_bytes, pel_copy_bytes};
 static Pair *const guarded[] = {c_copy_value, rust_copy_value, pel_copy_value};
 static Equal *const match[] = {c_equal, rust_equal, pel_equal};
 static const char *names[] = {"lookup", "prefix", "command", "header", "short",
-                              "long", "lines", "record", "block", "keys", "values",
+                              "long", "lines", "record", "block", "journal", "derived", "keys", "values",
                               "bulk", "match", "guarded"};
 static uint8_t other[BATCH][SIZE];
 static uint8_t data[BATCH][SIZE];
@@ -45,7 +48,7 @@ static uint32_t pick(void) {
 }
 
 static uint64_t inputs(unsigned which) {
-    static const uint32_t seeds[] = {809, 810, 811, 812, 813, 814, 815, 821, 822, 816, 817, 818, 819, 820};
+    static const uint32_t seeds[] = {809, 810, 811, 812, 813, 814, 815, 821, 822, 823, 823, 816, 817, 818, 819, 820};
     seed = seeds[which];
     uint64_t total = 0;
     for (unsigned k = 0; k < BATCH; ++k) {
@@ -106,6 +109,27 @@ static uint64_t inputs(unsigned which) {
             if (k % 2 && n >= a + 7)
                 memcpy(p + a + pick() % (n - a - 6), "\nbegin\n", 7);
             break;
+        case JOURNAL:
+        case DERIVED: {
+            size_t at = 0;
+            n = 512 + pick() % (SIZE - 511);
+            while (at + 8 <= n) {
+                if (pick() % 4 == 0) {
+                    memcpy(p + at, "DONE", 4);
+                    at += 4;
+                } else {
+                    uint32_t len = pick() % 65;
+                    memcpy(p + at, "DATA", 4);
+                    memcpy(p + at + 4, &len, 4);
+                    at += 8 + len;
+                }
+            }
+            if (k % 4 == 1)
+                n = pick() % n;
+            if (k % 4 == 2)
+                p[pick() % n] ^= 1;
+            break;
+        }
         case SHORT:
             n = pick() % 65;
             b = pick() % (n + 3);
@@ -180,7 +204,9 @@ static uint64_t inputs(unsigned which) {
                 exit(2);
             }
         }
-        if (which >= SHORT && which != RECORD) {
+        if (which == JOURNAL || which == DERIVED) {
+            total += expected;
+        } else if (which >= SHORT && which != RECORD) {
             size_t start = (which == LINES || which == BLOCK) ? a : b;
             if (start < n)
                 total += expected - start + (expected < n);
@@ -246,7 +272,7 @@ int main(int argc, char **argv) {
            factor = strtoul(argv[3], NULL, 10);
     if (who >= 3 || factor > 128)
         return 1;
-    size_t loops[] = {1800, 800, 800, 900, 260, 9, 65, 900, 6, 37, 28, 4, 40, 45};
+    size_t loops[] = {1800, 800, 800, 900, 260, 9, 65, 900, 6, 9, 9, 37, 28, 4, 40, 45};
     for (size_t i = 0; i < COUNT; ++i) {
         unsigned which = (round + i) % COUNT;
         uint64_t through = inputs(which);

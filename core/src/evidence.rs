@@ -9,6 +9,7 @@ use std::fmt::Write;
 struct State {
     regs: [String; 31],
     flags: Option<(String, String)>,
+    equal: std::collections::BTreeSet<String>,
     routes: String,
     offsets: std::collections::BTreeMap<String, (String, u64)>,
     reads: std::collections::BTreeMap<String, pattern::Read>,
@@ -346,6 +347,9 @@ impl Proof<'_> {
                     }
                     self.line(format!("apply enter \"{}\" {{ assumption }}", op.term()));
                     self.line(format!("cases \"{cond}\""));
+                    let equality = matches!(op, Bne(_) | Beq(_));
+                    let repeated = s.equal.contains(a) || s.equal.contains(b);
+                    let split = repeated || (depth > 0 && self.phase == Phase::Step && !equality);
                     for positive in [true, false] {
                         let test = if positive {
                             cond.clone()
@@ -358,6 +362,9 @@ impl Proof<'_> {
                             i + 1
                         };
                         self.line(format!("{{ have guard{i} \"{test}\" {{ assumption }}"));
+                        if split {
+                            self.line("{ { have impossible \"F\" { diffs; arith }; absurd } | {");
+                        }
                         let (t, f) = if matches!(op, Bhs(_) | Beq(_)) {
                             (off, 4)
                         } else {
@@ -371,13 +378,27 @@ impl Proof<'_> {
                             ""
                         };
                         self.line(format!("rewrite [go_def{extra}, pc{i}]"));
+                        if repeated {
+                            self.line(format!(r#"once {{ rewrite [select_yes, select_no]; have step{i} "WADD {} {} = {}" {{ apply wadd_small >> arith }}; rewrite [step{i}] }}"#,pc(i),4*(j-i),pc(j)));
+                        }
                         let mut branch = s.clone();
+                        if positive && equality {
+                            branch.equal.extend(
+                                [a, b]
+                                    .into_iter()
+                                    .filter(|term| term.parse::<u64>().is_err())
+                                    .cloned(),
+                            );
+                        }
                         if self.target.is_some() && self.phase == Phase::Entry {
                             let choice = if positive { "yes" } else { "no" };
                             self.line(format!(r#"have route{i} "!(yes:bool) no. (if {cond} then yes else no) = {choice}" {{ intro; simp }}"#));
                             write!(branch.routes, ", route{i}").unwrap();
                         }
                         self.walk(j, branch, depth + 1)?;
+                        if split {
+                            self.line("} }");
+                        }
                         self.line("}");
                     }
                     return Ok(());
@@ -531,6 +552,7 @@ proof
                 routes: String::new(),
                 offsets: Default::default(),
                 reads: Default::default(),
+                equal: Default::default(),
                 patterns: String::new(),
                 stores: Vec::new(),
                 heap: "h".into(),

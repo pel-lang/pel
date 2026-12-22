@@ -224,8 +224,11 @@ python3 -IB core/verify.py "$src.pel" --prefix "$src/record.pel" --receive "$wor
 The [relation](examples/recover/record.pel) takes a slice and two offsets.
 A step consumes a nonempty interval `[start, end)` inside the slice.
 Sums are mathematical. Each alternative in the relation requires every
-byte it uses to lie in that interval. The current reader accepts up to
-sixteen alternatives after expanding the boolean expression.
+byte it uses to lie in that interval. This includes the full width of
+a little-endian read and the whole pattern in a `matches_at` test,
+even a negated test. A short record cannot establish a mismatch.
+The reader accepts up to sixteen alternatives after expanding the
+boolean expression.
 
 The result must be reachable from zero by a sequence of valid steps. No
 further valid step may start there. Memory must be unchanged. With multiple
@@ -233,6 +236,45 @@ possible steps this describes a maximal parse. To specify a unique answer,
 make the next boundary unambiguous. The same rule checks
 [frames](examples/frames/frame.pel) and [digits](examples/decimal/digit.pel).
 The recipient selects the relation independently of the implementation.
+
+## Deriving a scanner
+
+A [journal](examples/journal/entry.pel) has two kinds of entries. A
+`DATA` entry stores a four-byte length followed by that many bytes.
+A `DONE` entry has no payload.
+
+```pel
+relation entry(log: &[u8], start: usize, end: usize) {
+    log.matches_at(start, b"DATA") && end == start + 8 + log.read_u32_le(start + 4) ||
+    log.matches_at(start, b"DONE") && end == start + 4
+}
+```
+
+The compiler can derive a loop from this relation. The recipient can
+also check a [handwritten loop](examples/journal.pel) against the same
+relation. Try both in a fresh directory.
+
+```sh
+rule=core/examples/journal/entry.pel
+target/release/pel-core scan "$rule" "$work/generated"
+python3 -IB core/verify.py "$work/generated/scan.pel" --prefix "$rule" --out "$work/derived"
+python3 -IB core/verify.py core/examples/journal.pel --prefix "$rule" --out "$work/manual"
+```
+
+The generated file is ordinary Pel. Each alternative needs an equation
+for the end offset, expressed as the start plus constants and unsigned
+fields at fixed offsets from the start. Tests can compare fields and
+constants or match a byte string. The compiler checks the header before
+reading fields and guards additions that could overflow. It can share
+tests and try cheaper alternatives first. Overlapping alternatives
+may lead to different maximal prefixes.
+
+The proof checks every step and the reason for stopping. A relation can
+still serve as the recipient's policy when automatic generation fails.
+To select the policy independently, use `core/offer.py claim --prefix`
+and the [submission format](check/format.md). The theorem concerns the
+returned offset and memory. File repair and durability require separate
+guarantees.
 
 ## Language
 

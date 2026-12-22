@@ -39,6 +39,26 @@ size_t c_header(const uint8_t *p, size_t n, size_t a, size_t b) {
     return n >= 10 && !memcmp(p, "pel-hol-3\n", 10);
 }
 
+size_t c_journal(const uint8_t *p, size_t n, size_t a, size_t b) {
+    (void)a;
+    (void)b;
+    size_t at = 0;
+    while (n - at >= 4) {
+        if (!memcmp(p + at, "DONE", 4)) {
+            at += 4;
+            continue;
+        }
+        if (n - at < 8 || memcmp(p + at, "DATA", 4))
+            break;
+        uint32_t length;
+        memcpy(&length, p + at + 4, sizeof length);
+        if (length > n - at - 8)
+            break;
+        at += 8 + (size_t)length;
+    }
+    return at;
+}
+
 size_t c_record_size(const uint8_t *p, size_t n, size_t at, size_t unused) {
     (void)unused;
     if (at > n || n - at < 4)

@@ -119,6 +119,7 @@ proof
             routes: String::new(),
             offsets: Default::default(),
             reads: Default::default(),
+            equal: Default::default(),
             patterns: String::new(),
             stores: Vec::new(),
             heap: "m".into(),

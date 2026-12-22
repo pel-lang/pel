@@ -37,11 +37,13 @@ def files(root):
 class Verification(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        directory = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(directory.cleanup)
-        cls.work = Path(directory.name)
         cls.session = Session(BIN, ROOT / "prover/theories")
         cls.addClassCleanup(cls.session.close)
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.work = Path(directory.name)
 
     def test_examples(self):
         for path in sorted(EXAMPLES.glob("*.pel")):
@@ -245,7 +247,8 @@ class Verification(unittest.TestCase):
                 return data.len();
             }""")
 
-    def link(self, host, name, clients, calls=None):
+    def link(self, host, name, clients, calls=None, sources=None):
+        sources = sources or {}
         chosen_by_symbol = {}
         calls = calls or {}
         if platform.machine() not in ("arm64", "aarch64") or sys.platform not in (
@@ -260,7 +263,10 @@ class Verification(unittest.TestCase):
             out = self.work / ("linked-" + symbol)
             leaf, names = calls.get(symbol, (symbol, ()))
             self.session.check(
-                example(leaf), output=out, callers=[caller(c) for c in names], **options
+                sources[leaf] if leaf in sources else example(leaf),
+                output=out,
+                callers=[caller(c) for c in names],
+                **options,
             )
             chosen_by_symbol[symbol] = [declaration(c) for c in names]
             obj = self.work / (symbol + ".o")
@@ -280,7 +286,9 @@ class Verification(unittest.TestCase):
             out = self.work / ("linked-" + symbol)
             chosen = {k: v for k, v in options.items() if k != "proof"}
             r = self.session.receive(
-                None if "interface" in chosen else example(symbol),
+                None
+                if "interface" in chosen
+                else (sources[symbol] if symbol in sources else example(symbol)),
                 out,
                 **chosen,
                 callers=chosen_by_symbol[symbol],
@@ -290,6 +298,77 @@ class Verification(unittest.TestCase):
             self.assertEqual(r["Symbol"], symbol)
             self.assertEqual(r["Platform"], target + "-arm64")
         return exe
+
+    def scan(self, relation):
+        (src,) = self.session.compiler.render(("scan.pel",), "scan", relation, OUTPUT)
+        return src
+
+    def test_linked_scanners(self):
+        clients = {}
+        sources = {}
+        for name, kind in (
+            ("recover", "record"),
+            ("records", "record"),
+            ("journal", "entry"),
+        ):
+            relation = (EXAMPLES / name / (kind + ".pel")).read_bytes()
+            generated = "scan_" + name
+            sources[generated] = self.scan(relation)
+            clients[generated] = clients[name] = {"prefix": relation}
+        exe = self.link(CORE / "tests/scanners.c", "scanners", clients, sources=sources)
+        subprocess.run([exe], check=True, timeout=10)
+        original = self.work / "linked-journal"
+        derived = self.work / "linked-scan_journal"
+        self.assertNotEqual(
+            (original / "body.bin").read_bytes(), (derived / "body.bin").read_bytes()
+        )
+        self.assertEqual(
+            (original / "policy.thy").read_bytes(),
+            (derived / "policy.thy").read_bytes(),
+        )
+
+    def test_generated_scanners(self):
+        for rule in (
+            "end == start + 1",
+            "end == start + s.read_u16_le(start)",
+            "end == start + 8 + s.read_u64_le(start)",
+            "end == start + 16 + s.read_u64_le(start) + s.read_u64_le(start + 8)",
+            's.matches_at(start + 1, b"tag") && end == start + 4 + s[start]',
+            '!s.matches_at(start, b"END") && end == start + 3',
+            "s[start] == 1 && end == start + 2 + s[start + 1] || "
+            "s[start] == 2 && end == start + 3 + s.read_u16_le(start + 1)",
+        ):
+            with self.subTest(rule=rule):
+                relation = f"relation item(s: &[u8], start: usize, end: usize) {{ {rule} }}".encode()
+                src = self.scan(relation)
+                accepted = self.session.check(src, prefix=relation)
+                self.assertEqual(accepted["Relation"], digest(relation))
+                self.assertEqual(accepted["Files"], 12)
+
+    def test_generated_scanner_refusals(self):
+        rule = (EXAMPLES / "records/record.pel").read_bytes()
+        scan = self.scan(rule)
+        narrower = rule.replace(b"u32", b"u16")
+        out = self.work / "length-field"
+        good = self.session.check(scan, prefix=rule, output=out)
+        with self.assertRaises(Rejected):
+            self.session.receive(scan, out, prefix=narrower)
+        for other, expected in (
+            (scan.replace(b"u32", b"u16"), "consumes a valid segment"),
+            (scan.replace(b"<= remaining", b"< remaining"), "ends a maximal prefix"),
+        ):
+            with self.subTest(source=other):
+                self.assertNotEqual(scan, other)
+                self.assertTrue(self.session.check(other)["OK"])
+                with self.assertRaisesRegex(Rejected, expected):
+                    self.session.check(other, prefix=rule)
+        short = rule.replace(b"start + 4", b"start + 2")
+        self.assertNotEqual(scan, self.scan(short))
+        with self.assertRaisesRegex(Rejected, "consumes a valid segment"):
+            self.session.check(scan, prefix=short)
+        self.assertEqual(
+            self.session.receive(scan, out, prefix=rule)["Image"], good["Image"]
+        )
 
     def test_linked_readers(self):
         program = self.link(

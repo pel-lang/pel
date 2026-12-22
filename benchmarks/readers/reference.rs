@@ -65,6 +65,26 @@ pub unsafe extern "C" fn rust_record_size(p: *const u8, n: usize, at: usize, _: 
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn rust_journal(p: *const u8, n: usize, _: usize, _: usize) -> usize {
+    let mut log = slice::from_raw_parts(p, n);
+    while log.len() >= 4 {
+        if log.starts_with(b"DONE") {
+            log = &log[4..];
+            continue;
+        }
+        if log.len() < 8 || !log.starts_with(b"DATA") {
+            break;
+        }
+        let size = 8 + u32::from_le_bytes(log[4..8].try_into().unwrap()) as usize;
+        if size > log.len() {
+            break;
+        }
+        log = &log[size..];
+    }
+    n - log.len()
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn rust_find_block(p: *const u8, n: usize, start: usize, _: usize) -> usize {
     if start >= n {
         return n;
