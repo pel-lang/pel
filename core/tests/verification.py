@@ -22,6 +22,10 @@ def example(name):
     return (EXAMPLES / (name + ".pel")).read_bytes()
 
 
+def declaration(name):
+    return (EXAMPLES / name / "interface.peli").read_bytes()
+
+
 def files(root):
     return {kind: (root / (kind + ".thy")).read_bytes() for kind in ("policy", "proof")}
 
@@ -151,7 +155,10 @@ class Verification(unittest.TestCase):
             out = self.work / ("linked-" + symbol)
             chosen = {k: v for k, v in options.items() if k != "proof"}
             r = self.session.receive(
-                example(symbol), out, **chosen, linked=(exe, symbol)
+                None if "interface" in chosen else example(symbol),
+                out,
+                **chosen,
+                linked=(exe, symbol),
             )
             self.assertEqual(r["Linked"], digest(data))
             self.assertEqual(r["Symbol"], symbol)
@@ -167,6 +174,11 @@ class Verification(unittest.TestCase):
                 "decimal": {"prefix": (EXAMPLES / "decimal/digit.pel").read_bytes()},
                 "count": {},
                 "words": {},
+                "common": {"interface": declaration("common")},
+                "transfer": {"interface": declaration("transfer")},
+                "copy_bytes": {"interface": declaration("copy_bytes")},
+                "fill": {"interface": declaration("fill")},
+                "replace": {"interface": declaration("replace")},
             },
         )
         traces = [
@@ -440,6 +452,160 @@ class Verification(unittest.TestCase):
         )
         with self.assertRaises(Rejected):
             self.session.receive(src, out)
+
+    def test_interface_uses_only_a_local_declaration(self):
+        src = example("common")
+        api = declaration("common")
+        out = self.work / "public"
+        report = self.session.check(src, output=out, compact=True, interface=api)
+        roles = ("reference", "demands", "source", "candidate", "delivery", "client")
+        self.assertEqual(
+            {f.name for f in out.iterdir()},
+            {"body.bin", *(k + ".holproof" for k in roles)},
+        )
+        with self.assertRaisesRegex(Rejected, "local source or contract"):
+            self.session.receive(None, out)
+        with self.assertRaises(Rejected):
+            self.session.receive(None, out, interface=api, policy=b"")
+        with self.assertRaises(Rejected):
+            self.session.receive(None, out, interface=src)
+        with Session(BIN, ROOT / "prover/theories", ROOT / "hol/check.py") as other:
+            cold = other.receive(None, out, interface=api)
+        self.assertEqual(cold["Hits"], 0)
+        self.assertEqual(cold["Interface"], digest(api))
+        self.assertIsNone(cold["Input"])
+        self.assertTrue(cold["Python"])
+        for key in ["Image", "Policy", "Client", "Steps"]:
+            self.assertEqual(report[key], cold[key])
+        (out / "input.pel").write_bytes(b"ignored")
+        (out / "policy.holproof").write_bytes(b"ignored")
+        for name in ("reference", "demands", "client"):
+            file = out / (name + ".holproof")
+            original = file.read_bytes()
+            file.write_bytes(original[:-40])
+            with self.subTest(role=name), self.assertRaises(Rejected):
+                self.session.receive(None, out, interface=api)
+            file.write_bytes(original)
+            self.assertEqual(self.session.receive(None, out, interface=api)["Hits"], 12)
+        wrong = api.replace(b"a[i] == b[i]", b"a[i] != b[i]")
+        with self.assertRaises(Rejected):
+            self.session.receive(None, out, interface=wrong)
+        with self.assertRaises(Rejected):
+            self.session.receive(None, out, interface=api, image=bytes(report["Bytes"]))
+        same = self.session.receive(
+            None, out, interface=api.replace(b"common", b"prefix")
+        )
+        self.assertEqual(same["Policy"], cold["Policy"])
+        self.assertNotEqual(same["Interface"], cold["Interface"])
+
+    def test_interface_is_shared_across_implementations(self):
+        src = example("common")
+        api = declaration("common")
+        swapped = (
+            src.replace(b"0..left.len()", b"0..right.len()")
+            .replace(b"i >= right.len()", b"i >= left.len()")
+            .replace(b"return left.len();", b"return right.len();")
+        )
+        one = self.session.check(src, interface=api)
+        two = self.session.check(swapped, interface=api)
+        self.assertNotEqual(one["Reference"], two["Reference"])
+        self.assertNotEqual(one["Image"], two["Image"])
+        self.assertEqual(one["Policy"], two["Policy"])
+        self.assertIn(10, two["Reused"])
+        restricted = src.replace(b"ensures", b"requires left.len() > 0 ensures")
+        self.assertEqual(one["Image"], self.session.check(restricted)["Image"])
+        weaker = b"fn common(a:&[u8],b:&[u8])->usize ensures result<=a.len();"
+        kept = self.session.check(src, interface=weaker)
+        self.assertEqual(one["Image"], kept["Image"])
+        self.assertNotEqual(one["Policy"], kept["Policy"])
+        for source, claim in (
+            (restricted, api),
+            (src, api.replace(b"result <= a.len()", b"result == 0")),
+            (src, api.replace(b"!= b[result]", b"== b[result]")),
+            (src, api.replace(b"-> usize", b"-> u8")),
+            (src, api.replace(b"ensures", b"requires a.len()==1,a.len()==2 ensures")),
+            (src, api.replace(b"ensures", b"requires a[0]==0 ensures")),
+        ):
+            with self.subTest(claim=claim), self.assertRaises(Rejected):
+                self.session.check(source, interface=claim)
+
+    def test_interface_preserves_unowned_memory(self):
+        src = example("transfer")
+        api = declaration("transfer")
+        self.assertTrue(self.session.check(src, interface=api)["OK"])
+        with self.assertRaises(Rejected):
+            self.session.check(src, interface=api.replace(b"&mut", b"&"))
+        with self.assertRaises(Rejected):
+            self.session.check(src, interface=api.replace(b"old(to[i])", b"to[i]"))
+        bad = src.replace(b"    dst[at] = src[from];", b"").replace(
+            b", dst[at] == old(src[from])", b""
+        )
+        self.assertTrue(self.session.check(bad)["OK"])
+        with self.assertRaises(Rejected):
+            self.session.check(bad, interface=api)
+        self.session.check(b"""fn swap(a:&mut [u8],b:&mut [u8])->u8
+            requires a.len()>0, b.len()>0
+            ensures a[0]==old(b[0]), b[0]==old(a[0]), result==old(a[0])
+        {let x=a[0]; a[0]=b[0]; b[0]=x; return x;}""")
+
+    def test_updates_preserve_every_required_byte(self):
+        src = example("copy_bytes")
+        api = declaration("copy_bytes")
+        replace = example("replace")
+        out = self.work / "updates"
+        receipt = self.session.check(src, interface=api, compact=True, output=out)
+        for program, before, after, reason in (
+            (src, b"dst[i] = src[i]", b"dst[i] = 0", "postcondition"),
+            (src, b"dst[j] == old", b"dst[j] != old", "postcondition"),
+            (src, b"src.len() <=", b"src.len() >=", "access"),
+            (replace, b"bytes[i] == before", b"bytes[i] != before", "postcondition"),
+            (replace, b"bytes[i] = after", b"bytes[i] = 0", "postcondition"),
+        ):
+            other = program.replace(before, after)
+            self.assertNotEqual(program, other)
+            with self.subTest(before=before), self.assertRaisesRegex(Rejected, reason):
+                self.session.check(other)
+        weak = (
+            src.split(b"ensures")[0]
+            + b"""ensures result == src.len()
+        {for i in 0..src.len(){dst[i]=0;} return src.len();}"""
+        )
+        self.assertTrue(self.session.check(weak)["OK"])
+        with self.assertRaises(Rejected):
+            self.session.check(weak, interface=api)
+        incorrect = api.replace(b"dst[j] == old", b"dst[j] != old")
+        with self.assertRaises(Rejected):
+            self.session.receive(None, out, interface=incorrect)
+        image = bytearray((out / "body.bin").read_bytes())
+        body = bytes(image)
+        self.assertEqual(len(body), receipt["Bytes"])
+        store = next(
+            i
+            for i in range(0, len(body), 4)
+            if body[i + 3] == 0x38 and not body[i + 2] & 64
+        )
+        image[store] ^= 1
+        with self.assertRaises(Rejected):
+            self.session.check(src, image=bytes(image))
+        self.assertEqual(
+            self.session.receive(None, out, interface=api)["Image"], receipt["Image"]
+        )
+
+    def test_result_width_is_checked_on_all_paths(self):
+        api = b"fn level(x:usize)->u8;"
+        source = b"""fn level(x:usize)->u8
+            ensures result<=255
+        {if x<256 {return x;} return 255;}"""
+        self.assertTrue(self.session.check(source, interface=api)["OK"])
+        for clause in (b"result<=256", b"x<256 ==> result<=255", b"result<257"):
+            bad = source.replace(b"result<=255", clause).replace(
+                b"return 255", b"return 256"
+            )
+            with (
+                self.subTest(clause=clause),
+                self.assertRaisesRegex(Rejected, "postcondition"),
+            ):
+                self.session.check(bad, interface=api)
 
     def test_raw_contract_is_stronger_than_one_bound(self):
         src = example("prefix")

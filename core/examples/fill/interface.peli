@@ -1,0 +1,3 @@
+fn fill(bytes: &mut [u8], value: u8) -> usize
+    ensures result == bytes.len(),
+        forall i in 0..result: bytes[i] == value;

@@ -1,72 +1,28 @@
 use crate::model::*;
-use crate::parse::{Claim, Condition, Expr};
 use std::fmt::Write;
 
-struct Law<'a> {
-    params: &'a [String],
-    first: usize,
-    bound: Option<&'a str>,
-}
-
-impl Law<'_> {
-    fn expr(&self, e: &Expr, mem: &str) -> Result<String, String> {
-        let sub = |x: &Expr| self.expr(x, mem);
-        Ok(match e {
-            Expr::Name(x) if x == "result" => "answer".into(),
-            Expr::Name(x) if self.bound == Some(x.as_str()) => "j".into(),
-            Expr::Name(x) => {
-                let k = self
-                    .params
-                    .iter()
-                    .position(|n| n == x)
-                    .ok_or("unknown public parameter")?;
-                format!("(r {})", self.first + k)
-            }
-            Expr::Length(_) => "(r 1)".into(),
-            Expr::Num(n) | Expr::Variant(_, n) => n.to_string(),
-            Expr::At(_, i) => {
-                let idx = sub(i)?;
-                if idx == "0" {
-                    format!("({mem} (r 0))")
-                } else {
-                    format!("({mem} (r 0 + {idx}))")
-                }
-            }
-            Expr::Old(x) => self.expr(x, "h")?,
-            Expr::Plus(a, b) => format!("({} + {})", sub(a)?, sub(b)?),
-            Expr::Minus(a, b) => format!("(DIFF {} {})", sub(a)?, sub(b)?),
-        })
-    }
-    fn test(&self, t: &Condition) -> Result<String, String> {
-        let a = self.expr(&t.0, "after")?;
-        let b = self.expr(&t.2, "after")?;
-        Ok(match t.1 {
-            Cmp::Eq => format!("({a} = {b})"),
-            Cmp::Ne => format!("~({a} = {b})"),
-            Cmp::Lt => format!("({a} < {b})"),
-            Cmp::Le => format!("({a} <= {b})"),
-            Cmp::Gt => format!("({b} < {a})"),
-            Cmp::Ge => format!("({b} <= {a})"),
-        })
-    }
-    fn clause(&self, c: &Claim) -> Result<String, String> {
-        Ok(match c {
-            Claim::Check(t) => self.test(t)?,
-            Claim::When(p, t) => format!("({} ==> {})", self.test(p)?, self.test(t)?),
-            Claim::All(n, a, b, t) => {
-                let inner = Law {
-                    bound: Some(n),
-                    params: self.params,
-                    first: self.first,
-                };
-                format!(
-                    "(!j. {} <= j ==> j < {} ==> {})",
-                    self.expr(a, "after")?,
-                    self.expr(b, "after")?,
-                    inner.test(t)?
-                )
-            }
-        })
+impl<E> Graph<E> {
+    pub(super) fn clauses(&self) -> Vec<String> {
+        let mut terms = Vec::new();
+        for law in &self.laws {
+            let mut pred = law
+                .assumptions
+                .iter()
+                .map(|&a| self.predicate(a))
+                .collect::<Vec<_>>();
+            pred.push(self.predicate(law.goal));
+            let quantified = if law.range.is_some() { "!j. " } else { "" };
+            terms.push(format!("({quantified}{})", pred.join(" ==> ")));
+        }
+        if let Some(condition) = self.derived {
+            terms.push(self.predicate(condition));
+        }
+        terms.push(
+            self.signature
+                .write_set()
+                .map_or_else(|| "(after = h)".into(), |w| format!("framed {w} h after")),
+        );
+        terms
     }
 }
 
@@ -77,28 +33,38 @@ struct Derivation<'a> {
 }
 
 impl Derivation<'_> {
-    fn exit(&mut self) -> Result<(), String> {
+    fn exit(&mut self, version: Version) -> Result<(), String> {
         self.proof
             .push_str("  apply on_return; apply satisfy_laws\n");
-        let n = self.model.post.len() + usize::from(self.model.limit(self.model.result).is_some());
-        if n == 0 {
-            self.proof.push_str("  simp\n");
-        }
-        for k in 0..n {
+        for law in &self.model.laws {
             let id = self.claims.next().ok_or("missing public obligation")?;
             let c = &self.model.checks[id];
             let cursor = if c.phase == Phase::Entry {
                 ""
             } else {
-                " \"i\" \"a\""
+                " \"i\" \"a\" \"m\""
             };
             let index = if c.range.is_some() { " \"j\"" } else { "" };
-            let intro = if matches!(self.model.post.get(k), None | Some(Claim::Check(_))) {
+            let intro = if law.assumptions.is_empty() {
                 ""
             } else {
                 "intro; "
             };
             writeln!(self.proof,"  {{ {intro}apply checked_{id} \"r\" \"h\"{cursor}{index} >> {{ assumption | arith | {{ apply affirmative; assumption }} | simp }} }}").unwrap();
+        }
+        if self.model.signature.has_writes() {
+            self.proof.push_str("  {\n");
+            for store in self.model.writes(version).into_iter().rev() {
+                let member = self.model.signature.allows(store.region)?;
+                writeln!(self.proof, "    apply frame_store {{ {member} }}").unwrap();
+            }
+            if self.model.base(version) == Version::Loop {
+                self.proof.push_str("    apply live_frame; assumption }\n");
+            } else {
+                self.proof.push_str("    apply frame_empty }\n");
+            }
+        } else {
+            self.proof.push_str("  { simp }\n");
         }
         Ok(())
     }
@@ -108,15 +74,15 @@ impl Derivation<'_> {
                 self.proof.push_str("  apply on_range\n");
                 for (body, name) in [(step, "early"), (finish, "final_state")] {
                     writeln!(self.proof,r#"  {{ intro
-    have bounds "limits r h i a" {{ apply at_visit "initial r h" "stride r h" "limits r h" "i" "a"; assumption }}
+    have bounds "limits r h i a m" {{ apply at_visit "initial r h" "stride r h" "limits r h" "i" "a" "m"; assumption }}
     unfold_at bounds [limits_def, origin_def]
     unfold [{name}_def]"#).unwrap();
                     self.derive(body)?;
                     self.proof.push_str("  }\n");
                 }
             }
-            Outcome::Next(_) => self.proof.push_str("  apply on_continue\n"),
-            Outcome::Return(..) => self.exit()?,
+            Outcome::Next(..) => self.proof.push_str("  apply on_continue\n"),
+            Outcome::Return(_, v) => self.exit(*v)?,
             Outcome::Case(_, a, b) => {
                 self.proof.push_str("  apply on_branch\n  { intro\n");
                 self.derive(a)?;
@@ -129,24 +95,61 @@ impl Derivation<'_> {
     }
 }
 
+impl Signature {
+    fn writable(&self) -> impl Iterator<Item = &Buffer> {
+        self.buffers.iter().filter(|b| b.access == Access::Write)
+    }
+    pub(crate) fn write_set(&self) -> Option<String> {
+        let spans = self
+            .writable()
+            .map(|b| {
+                let base = b.region.0;
+                let len = b.region.length();
+                format!("byte_in (r {base}) (r {len})")
+            })
+            .collect::<Vec<_>>();
+        match spans.as_slice() {
+            [] => None,
+            [one] => Some(format!("({one})")),
+            _ => {
+                let choices = spans
+                    .iter()
+                    .map(|s| format!("{s} x"))
+                    .collect::<Vec<_>>()
+                    .join(r" \/ ");
+                Some(format!(r"(\x. {choices})"))
+            }
+        }
+    }
+    pub(crate) fn allows(&self, region: Region) -> Result<String, String> {
+        let pos = self
+            .writable()
+            .position(|b| b.region == region)
+            .ok_or("write outside the declared ranges")?;
+        let right = "right; ".repeat(pos);
+        let left = if pos + 1 == self.writable().count() {
+            ""
+        } else {
+            "left; "
+        };
+        Ok(format!(
+            "{right}{left}unfold [byte_in_def]; split >> arith [arith_zero_le]"
+        ))
+    }
+    pub(crate) fn excludes(&self, region: Region) -> String {
+        let base = region.0;
+        let len = region.length();
+        let proof = format!(
+            r#"apply apart_from "r {base}" "r {len}" >> {{ assumption | {{ apply separate_reverse; assumption }} | {{ unfold [byte_in_def]; split >> arith [arith_zero_le] }} }}"#
+        );
+        let left = format!("apply neither {{ {proof} }} ");
+        left.repeat(self.writable().count().saturating_sub(1)) + &proof
+    }
+}
+
 impl Model {
     pub(super) fn public_laws(&self, claims: Vec<usize>) -> Result<(String, String), String> {
-        let form = Law {
-            params: &self.parameters,
-            first: self.first_arg(),
-            bound: None,
-        };
-        let mut terms = self
-            .post
-            .iter()
-            .map(|claim| form.clause(claim))
-            .collect::<Result<Vec<_>, _>>()?;
-        if let Some(limit) = self.limit(self.result) {
-            terms.push(format!("(answer < {limit})"));
-        }
-        if terms.is_empty() {
-            terms.push("T".into());
-        }
+        let mut terms = self.clauses();
         let definitions = format!(
             r#"define laws (r:num -> num) (h:num -> num) (answer:num) (after:num -> num) = {};
 define guaranteed image = certified admitted expected laws image;
@@ -154,12 +157,15 @@ define offered = !image. request image ==> guaranteed image;
 "#,
             terms.join(" /\\ ")
         );
+        if self.derived.is_some() {
+            terms.remove(self.laws.len());
+        }
         let mut d = Derivation {
             model: self,
             claims: claims.into_iter(),
             proof: format!(
                 r#"theorem satisfy_laws: !r h answer after. {} ==> laws r h answer after
-proof intro; rewrite [laws_def]; conjs >> {{ assumption | simp }} qed
+proof intro; rewrite [laws_def]; conjs >> {{ assumption | simp | arith }} qed
 
 "#,
                 terms.join(" ==> ")

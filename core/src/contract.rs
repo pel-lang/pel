@@ -1,6 +1,7 @@
+mod interval;
 mod laws;
 use crate::model::*;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 
 pub struct Contract {
     pub reference: String,
@@ -11,11 +12,11 @@ pub struct Contract {
 
 use std::fmt::Write;
 
-pub fn address(i: u64) -> String {
-    if i == 0 {
-        "(r 0)".into()
+pub fn address(base: usize, offset: &str) -> String {
+    if offset == "0" {
+        format!("(r {base})")
     } else {
-        format!("(r 0 + {i})")
+        format!("(r {base} + {offset})")
     }
 }
 
@@ -38,29 +39,28 @@ pub(crate) fn branch_proof(
             branch_proof(buf, b, advance, stop)?;
             buf.push_str("  }\n");
         }
-        Outcome::Next(_) => buf.push_str(advance),
+        Outcome::Next(..) => buf.push_str(advance),
         Outcome::Return(..) => buf.push_str(stop),
         Outcome::Traverse { .. } => return Err("nested traversal".into()),
     }
     Ok(())
 }
 
-impl Model {
-    fn sequential(&self) -> Option<&Outcome> {
-        match &self.effect {
-            Outcome::Traverse { header, step, .. } if header.unit && header.initial.len() == 1 => {
-                Some(step)
-            }
-            _ => None,
-        }
-    }
-
+impl<E> Graph<E> {
     pub fn memory(&self, version: Version) -> String {
-        let mut h = "h".to_string();
+        if version == Version::Final {
+            return "after".into();
+        }
+        let mut h = if self.base(version) == Version::Loop {
+            "m"
+        } else {
+            "h"
+        }
+        .to_string();
         for store in self.writes(version) {
             h = format!(
                 "(UPDATE {h} {} {})",
-                address(store.index),
+                address(store.region.0, &self.formula(store.index)),
                 self.formula(store.value)
             );
         }
@@ -70,11 +70,15 @@ impl Model {
         match self.value(x) {
             Value::Num(n) | Value::Variant(_, n) => n.to_string(),
             Value::Argument(i) => format!("(r {i})"),
-            Value::Read(v, i) => format!("({} {})", self.memory(v), address(i)),
+            Value::Answer(_) => "answer".into(),
+            Value::Read(v, region, i) => format!(
+                "({} {})",
+                self.memory(v),
+                address(region.0, &self.formula(i))
+            ),
             Value::Index => "i".into(),
             Value::Carried(k, _) => format!("(a {k})"),
             Value::Bound => "j".into(),
-            Value::Element(k) => format!("(h (r 0 + {}))", self.formula(k)),
             Value::Minus(a, b) => format!("(DIFF {} {})", self.formula(a), self.formula(b)),
             Value::Plus(a, b) => format!("({} + {})", self.formula(a), self.formula(b)),
         }
@@ -91,34 +95,18 @@ impl Model {
             Cmp::Ge => format!("({b} <= {a})"),
         }
     }
-    fn passes(&self, e: &Outcome) -> String {
-        match e {
-            Outcome::Next(_) => "T".into(),
-            Outcome::Return(..) => "F".into(),
-            Outcome::Case(t, a, b) => {
-                let (l, r) = (self.passes(a), self.passes(b));
-                let guard = self.predicate(*t);
-                match (l.as_str(), r.as_str()) {
-                    ("F", "T") => format!("~({guard})"),
-                    ("F", "F") => "F".into(),
-                    ("T", "T") => "T".into(),
-                    ("F", _) => format!("(~({guard}) /\\ {r})"),
-                    ("T", "F") => guard,
-                    (_, "F") => format!("({guard} /\\ {l})"),
-                    _ => format!("(if {guard} then {l} else {r})"),
-                }
-            }
-            Outcome::Traverse { .. } => unreachable!(),
-        }
-    }
+}
 
+impl Model {
     fn transition(&self, e: &Outcome) -> String {
         match e {
-            Outcome::Next(values) => {
-                let mut steps = vec![format!("k = {}", self.formula(values[0]))];
+            Outcome::Next(values, v) => {
+                let mut steps = Vec::new();
                 for (j, x) in values[1..].iter().enumerate() {
                     steps.push(format!("b {j} = {}", self.formula(*x)));
                 }
+                steps.push(format!("k = {}", self.formula(values[0])));
+                steps.push(format!("n = {}", self.memory(*v)));
                 format!("({})", steps.join(" /\\ "))
             }
             Outcome::Return(..) => "F".into(),
@@ -146,32 +134,37 @@ impl Model {
                 self.formula(header.initial[0])
             )
             .unwrap();
-            let mut begin = vec!["i = origin r h".to_string()];
+            let mut begin = vec!["i = origin r h".to_string(), "m = h".into()];
             for (j, x) in header.initial[1..].iter().enumerate() {
                 begin.push(format!("a {j} = {}", self.formula(*x)));
             }
-            let mut bounds = vec!["origin r h <= i".to_string()];
+            let memory = self
+                .signature
+                .write_set()
+                .map_or_else(|| "m = h".into(), |w| format!("live {w} h m"));
+            let mut bounds = vec!["origin r h <= i".to_string(), memory];
             bounds.extend(header.bounds.iter().map(|&t| self.predicate(t)));
+            let length = header.length;
             let transition = self.transition(step);
             writeln!(
                 terms,
-                r#"define initial (r:num -> num) (h:num -> num) (i:num) (a:num -> num) = {};
-define stride (r:num -> num) (h:num -> num) (i:num) (a:num -> num) (k:num) (b:num -> num) =
-  i < r 1 /\ {transition};
-define limits (r:num -> num) (h:num -> num) (i:num) (a:num -> num) = {};"#,
+                r#"define initial (r:num -> num) (h:num -> num) (i:num) (a:num -> num) (m:num -> num) = {};
+define stride (r:num -> num) (h:num -> num) (i:num) (a:num -> num) (m:num -> num) (k:num) (b:num -> num) (n:num -> num) =
+  i < r {length} /\ {transition};
+define limits (r:num -> num) (h:num -> num) (i:num) (a:num -> num) (m:num -> num) = {};"#,
                 begin.join(" /\\ "),
                 bounds.join(" /\\ ")
             )
             .unwrap();
             writeln!(
                 terms,
-                "define early (r:num -> num) (h:num -> num) (t:mach) (i:num) (a:num -> num) = {};",
+                "define early (r:num -> num) (h:num -> num) (t:mach) (i:num) (a:num -> num) (m:num -> num) = {};",
                 self.effect_term(step)
             )
             .unwrap();
             writeln!(
                 terms,
-                "define final_state (r:num -> num) (h:num -> num) (t:mach) (i:num) (a:num -> num) = {};",
+                "define final_state (r:num -> num) (h:num -> num) (t:mach) (i:num) (a:num -> num) (m:num -> num) = {};",
                 self.effect_term(finish)
             )
             .unwrap();
@@ -186,11 +179,13 @@ define limits (r:num -> num) (h:num -> num) (i:num) (a:num -> num) = {};"#,
     }
     fn effect_term(&self, e: &Outcome) -> String {
         match e {
-            Outcome::Next(_) => "F".into(),
-            Outcome::Traverse { .. } => {
-                r"(?i a. tracked (initial r h) (stride r h) (limits r h) i a /\
-   (if i < r 1 then early r h t i a else final_state r h t i a))"
-                    .into()
+            Outcome::Next(..) => "F".into(),
+            Outcome::Traverse { header, .. } => {
+                format!(
+                    r"(?i a m. tracked (initial r h) (stride r h) (limits r h) i a m /\
+   (if i < r {} then early r h t i a m else final_state r h t i a m))",
+                    header.length
+                )
             }
             Outcome::Return(x, v) => {
                 format!("observed t r {} {}", self.formula(*x), self.memory(*v))
@@ -203,59 +198,88 @@ define limits (r:num -> num) (h:num -> num) (i:num) (a:num -> num) = {};"#,
             ),
         }
     }
+}
+
+impl<E> Graph<E> {
     fn domain(&self) -> Vec<String> {
         let mut facts = vec![];
-        if self.memory.is_some() {
-            facts.push("ordinary r h".to_string());
-            facts.push("r 1 < WORD".to_string());
+        for (pos, b) in self.signature.buffers.iter().enumerate() {
+            let base = b.region.0;
+            let len = b.region.length();
+            facts.push(format!("ordinary (r {base}) (r {len}) h"));
+            facts.push(format!("r {len} < WORD"));
+            for prev in &self.signature.buffers[..pos] {
+                if b.access == Access::Write || prev.access == Access::Write {
+                    facts.push(format!(
+                        "separate (r {}) (r {}) (r {base}) (r {len})",
+                        prev.region.0,
+                        prev.region.length()
+                    ));
+                }
+            }
         }
-        for (i, w) in self.args.iter().enumerate() {
+        for arg in &self.signature.scalars {
             let limit = self
-                .limit(*w)
+                .limit(arg.width)
                 .map_or_else(|| "WORD".to_string(), |n| n.to_string());
-            facts.push(format!("r {} < {limit}", i + self.first_arg()));
+            facts.push(format!("r {} < {limit}", arg.slot));
         }
         if facts.is_empty() {
             facts.push("T".to_string());
         }
         facts
     }
-    fn reads(&self, x: Id, seen: &mut HashSet<Id>, indices: &mut BTreeSet<u64>) {
+    fn admitted(&self) -> String {
+        let mut pre = self.domain();
+        pre.extend(self.requires.iter().map(|&t| self.predicate(t)));
+        for buffer in &self.signature.buffers {
+            let base = buffer.region.0;
+            let len = buffer.region.length();
+            pre.push(format!("permits R (r {base}) (r {len})"));
+            if buffer.access == Access::Write {
+                pre.push(format!("permits W (r {base}) (r {len})"));
+            }
+        }
+        pre.join(" /\\ ")
+    }
+}
+
+impl<E> Graph<E> {
+    fn dependencies(&self, x: Id, seen: &mut BTreeSet<Id>) {
         if !seen.insert(x) {
             return;
         }
         match self.value(x) {
-            Value::Read(v, i) => {
-                indices.insert(i);
+            Value::Read(v, _, i) => {
+                self.dependencies(i, seen);
                 for w in self.writes(v) {
-                    self.reads(w.value, seen, indices);
+                    self.dependencies(w.index, seen);
+                    self.dependencies(w.value, seen);
                 }
             }
-            Value::Element(i) => self.reads(i, seen, indices),
             Value::Plus(a, b) | Value::Minus(a, b) => {
-                self.reads(a, seen, indices);
-                self.reads(b, seen, indices);
+                self.dependencies(a, seen);
+                self.dependencies(b, seen);
             }
             _ => {}
         }
     }
-    fn obligation(&self, c: &Obligation, number: usize) -> (String, String) {
+    fn obligation(&self, c: &Obligation, number: &str, law: Option<usize>) -> (String, String) {
         let mut facts = self.domain();
         let mut vars = String::new();
         let cursor = c.phase != Phase::Entry;
         if cursor {
-            vars.push_str(" i (a:num -> num)");
-            facts.push("tracked (initial r h) (stride r h) (limits r h) i a".into());
+            vars.push_str(" i (a:num -> num) (m:num -> num)");
+            facts.push("tracked (initial r h) (stride r h) (limits r h) i a m".into());
         }
         if c.range.is_some() {
             vars.push_str(" j");
         }
-        let mut seen = HashSet::new();
-        let mut indices = BTreeSet::new();
+        let mut seen = BTreeSet::new();
         facts.extend(c.assumptions.iter().map(|&t| self.predicate(t)));
         for t in c.assumptions.iter().chain([&c.goal]) {
-            self.reads(t.0, &mut seen, &mut indices);
-            self.reads(t.2, &mut seen, &mut indices);
+            self.dependencies(t.0, &mut seen);
+            self.dependencies(t.2, &mut seen);
         }
         let condition = format!(
             "!(r:num -> num) (h:num -> num){vars}. {} ==> {}",
@@ -265,44 +289,51 @@ define limits (r:num -> num) (h:num -> num) (i:num) (a:num -> num) = {};"#,
         let definition = format!("define obligation_{number} = {condition};\n");
         let mut s = String::new();
         writeln!(s, "theorem checked_{number}: {condition}\nproof\n  intro").unwrap();
-        if matches!(c.why, Reason::Addition | Reason::Subtraction) {
+        if matches!(c.why, Reason::Addition | Reason::Subtraction)
+            || matches!(self.value(c.goal.2), Value::Num(u64::MAX))
+        {
             writeln!(
                 s,
                 "  have maxword \"WORD = 18446744073709551616\" {{ simp [WORD_def] }}"
             )
             .unwrap();
         }
-        if matches!(
-            c.why,
-            Reason::Byte
-                | Reason::Addition
-                | Reason::Subtraction
-                | Reason::Invariant
-                | Reason::Postcondition
-                | Reason::Assertion
-        ) {
-            for i in indices {
-                writeln!(s,"  have byte{i} \"h (r 0 + {i}) < 256\" {{ apply typed_at >> {{ assumption | arith }} }}").unwrap();
-                if i == 0 {
-                    writeln!(s, "  unfold_at byte0 [add_zero]").unwrap();
-                }
-            }
+        if let Some(k) = law {
+            writeln!(s,r#"  have history "{}" {{ apply established_{k} "r" "h" "i" "a" "m" "j" >> {{ assumption | arith }} }}"#,self.predicate(c.goal)).unwrap();
         }
-        if cursor
-            && self.sequential().is_some()
-            && c.range.is_some()
-            && c.why == Reason::Postcondition
-        {
-            writeln!(s,r#"  have prior "earlier (origin r h) (passes r h) i" {{ apply prefix_visited "r" "h" "i" "a"; assumption }}
-  have visited "passes r h j" {{ apply earlier_at "origin r h" "passes r h" "i" "j" {{ assumption }} {{ unfold [origin_def] >> arith }} {{ arith }} }}
-  unfold_at visited [passes_def]"#).unwrap();
+        let active = self.signature.write_set().filter(|_| cursor);
+        if let Some(mask) = &active {
+            writeln!(s,r#"  have region "live {mask} h m" {{ have bound "limits r h i a m" {{ apply at_visit "initial r h" "stride r h" "limits r h" "i" "a" "m"; assumption }}
+    unfold_at bound [limits_def]; assumption }}"#).unwrap();
         }
-        let mut dependencies = seen.into_iter().collect::<Vec<_>>();
-        dependencies.sort();
-        for id in dependencies {
-            if let Value::Element(k) = self.value(id) {
+        let mut rewrite = "UPDATE_def".to_string();
+        for id in seen {
+            if let Value::Read(version, region, k) = self.value(id) {
                 let index = self.formula(k);
-                writeln!(s,"  have digit{} \"h (r 0 + {index}) < 256\" {{ apply typed_at >> {{ assumption | arith }} }}",id.0).unwrap();
+                let base = region.0;
+                let len = region.length();
+                writeln!(s,"  have byte{} \"h (r {base} + {index}) < 256\" {{ apply typed_at \"r {base}\" \"r {len}\" >> {{ assumption | arith }} }}",id.0).unwrap();
+                for (position, store) in self.writes(version).iter().enumerate() {
+                    if store.region == region {
+                        continue;
+                    }
+                    let other = store.region.0;
+                    let last = store.region.length();
+                    let read = address(base, &index);
+                    let written = address(other, &self.formula(store.index));
+                    let label = format!("distinct{}_{position}", id.0);
+                    writeln!(s,"  have {label} \"~({read} = {written})\" {{ apply separate_points \"r {base}\" \"r {len}\" \"r {other}\" \"r {last}\" >> {{ assumption | {{ apply separate_reverse; assumption }} | {{ unfold [byte_in_def]; split >> arith [arith_zero_le] }} }} }}").unwrap();
+                    write!(rewrite, ", {label}").unwrap();
+                }
+                if index == "0" {
+                    writeln!(s, "  unfold_at byte{} [add_zero]", id.0).unwrap();
+                }
+                if self.base(version) == Version::Loop {
+                    if let Some(mask) = &active {
+                        let at = address(base, &index);
+                        writeln!(s,"  have current{} \"m {at} < 256\" {{ apply live_byte \"{mask}\" \"h\" >> assumption }}",id.0).unwrap();
+                    }
+                }
             }
             if let Value::Minus(a, b) = self.value(id) {
                 let (x, y) = (self.formula(a), self.formula(b));
@@ -316,55 +347,21 @@ define limits (r:num -> num) (h:num -> num) (i:num) (a:num -> num) = {};"#,
         }
         writeln!(
             s,
-            "  {{ assumption | arith | {{ diffs; arith }} | {{ simp [UPDATE_def] >> {{ arith | {{ diffs; arith }} | {{ ifs >> {{ arith | simp }} }} }} }} }}\nqed\n"
+            "  {{ assumption | arith | {{ diffs; arith }} | {{ simp [{rewrite}] >> {{ arith | {{ diffs; arith }} | {{ ifs >> {{ arith | simp }} }} }} }} }}\nqed\n"
         )
         .unwrap();
         writeln!(s,"theorem fact_{number}: obligation_{number}\nproof apply transfer_fact \"obligation_{number}\" \"{condition}\" {{ apply obligation_{number}_def }} {{ note checked checked_{number}; assumption }} qed\n").unwrap();
         (definition, s)
     }
+}
+
+impl Model {
     pub fn contract(&self) -> Result<Contract, String> {
-        let mut pre = self.domain();
-        pre.extend(self.requires.iter().map(|&t| self.predicate(t)));
-        if self.memory.is_some() {
-            pre.push("permits R r".into());
-        }
-        if self.memory == Some(Access::Write) {
-            pre.push("permits W r".into());
-        }
-        let reference=format!("define admitted (R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num) = {};\n\n{}\ndefine request image = conforms admitted expected image;\n",pre.join(" /\\ "),self.meaning());
+        let reference=format!("define admitted (R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num) = {};\n\n{}\ndefine request image = conforms admitted expected image;\n",self.admitted(),self.meaning());
         let mut seen = HashMap::new();
         let mut demands = "define possible = ?r h. admitted (\\i. T) (\\i. T) r h;\n".to_string();
-        let mut proof = self.witness()?;
-        if let Some(step) = self
-            .sequential()
-            .filter(|_| self.checks.iter().any(|c| c.range.is_some()))
-        {
-            writeln!(
-                demands,
-                "define passes (r:num -> num) (h:num -> num) (i:num) = {};",
-                self.passes(step)
-            )
-            .unwrap();
-            proof.push_str(
-                r#"theorem unit_stride: !r h i a k b.
-  entails (stride r h i a k b) (k = i + 1 /\ passes r h i)
-proof
-  intro; unfold [stride_def]; apply on_guard; intro
-"#,
-            );
-            branch_proof(&mut proof,step,"  unfold [entails_def]; intro; split { assumption }\n  simp [passes_def] >> { conjs >> { arith | simp | { ifs >> { arith | simp } } } }\n",IMPOSSIBLE)?;
-            proof.push_str("qed\n\n");
-            proof.push_str(r#"theorem prefix_visited: !r h i a.
-  tracked (initial r h) (stride r h) (limits r h) i a ==> earlier (origin r h) (passes r h) i
-proof
-  intro; apply before_visit "initial r h" "stride r h" "limits r h" "origin r h" "passes r h" "i" "a"
-  { intro; unfold_at h2 [initial_def]; assumption }
-  { intro; note one unit_stride; unfold_at one [entails_def]; apply h3 "r" "h" "k" "u" "j" "b"; assumption }
-  { assumption }
-qed
-
-"#);
-        }
+        let mut proof = self.witness("inhabited", "possible", "admitted")?;
+        let mut properties = HashMap::new();
         let mut origins = String::new();
         let mut conclusions = Vec::new();
         let mut terms = vec!["possible".to_owned()];
@@ -381,11 +378,20 @@ qed
                 self.predicate(c.goal)
             )
             .unwrap();
-            if c.why == Reason::Postcondition {
+            if c.published {
                 conclusions.push(number);
             }
             if i == number {
-                let (d, p) = self.obligation(c, i);
+                let used = if let Some(rule) = self.interval(c) {
+                    let k = *properties.entry(rule).or_insert(i);
+                    if k == i {
+                        self.establish(rule, k, &mut demands, &mut proof)?;
+                    }
+                    Some(k)
+                } else {
+                    None
+                };
+                let (d, p) = self.obligation(c, &i.to_string(), used);
                 demands.push_str(&d);
                 proof.push_str(&p);
                 terms.push(format!("obligation_{i}"));
@@ -413,5 +419,44 @@ qed
             proof,
             origins,
         })
+    }
+}
+
+impl Declaration {
+    pub fn interface(&self, prove: bool) -> Result<(String, Option<String>), String> {
+        let mut policy = format!(
+            r#"define asked (R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num) = {};
+define wanted (r:num -> num) (h:num -> num) (answer:num) (after:num -> num) = {};
+define available = ?r h. asked (\i. T) (\i. T) r h;
+"#,
+            self.admitted(),
+            self.clauses().join(" /\\ ")
+        );
+        let mut proof = String::new();
+        let mut terms = vec!["available".to_string()];
+        let mut verified = vec!["callable_def".to_string(), "witness_request".to_string()];
+        for (i, c) in self.checks.iter().enumerate() {
+            let (d, p) = self.obligation(c, &format!("input_{i}"), None);
+            policy.push_str(&d);
+            proof.push_str(&p);
+            terms.push(format!("obligation_input_{i}"));
+            verified.push(format!("fact_input_{i}"));
+        }
+        writeln!(policy, "define callable = {};", terms.join(" /\\ ")).unwrap();
+        policy.push_str("define policy image = callable /\\ complete asked wanted image;\n");
+        if !prove {
+            return Ok((policy, None));
+        }
+        proof.push_str(&self.witness("witness_request", "available", "asked")?);
+        writeln!(proof,r#"theorem applies: policy body
+proof
+  unfold [policy_def]; split {{ simp [{}] }}
+  apply replace_contract "admitted" "expected" "laws"
+  {{ note approval delivered; unfold_at approval [guaranteed_def]; assumption }}
+  {{ unfold [viable_def]; note live witness_request; unfold_at live [available_def]; exists "r"; exists "h"; assumption }}
+  {{ intro; unfold_at h1 [asked_def]; unfold [admitted_def]; conjs >> {{ assumption | arith | simp }} }}
+  {{ intro; unfold_at h1 [asked_def]; unfold_at h2 [laws_def]; unfold [wanted_def]; conjs >> {{ assumption | arith | simp }} }}
+qed"#,verified.join(", ")).unwrap();
+        Ok((policy, Some(proof)))
     }
 }

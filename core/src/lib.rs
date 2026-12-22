@@ -7,6 +7,10 @@ pub mod parse;
 pub mod prefix;
 mod witness;
 
+pub fn declaration(src: &str) -> Result<model::Declaration, String> {
+    model::declare(&parse::declaration(src)?)
+}
+
 pub fn reference(src: &str) -> Result<model::Model, String> {
     model::elaborate(&parse::parse(src)?)
 }

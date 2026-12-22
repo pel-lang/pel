@@ -1,0 +1,8 @@
+fn transfer(dst: &mut [u8], at: usize, src: &[u8], from: usize) -> u8
+    requires at < dst.len(), from < src.len()
+    ensures result == old(dst[at]), dst[at] == old(src[from])
+{
+    let previous = dst[at];
+    dst[at] = src[from];
+    return previous;
+}

@@ -4,25 +4,32 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 enum Slot {
     Register(usize),
-    Memory(u64),
+    Memory(Region, u64),
 }
 
 #[derive(Default)]
 struct Point(BTreeMap<Slot, u64>);
 
 impl Point {
-    fn value(&self, m: &Model, x: Id) -> Result<Option<u64>, ()> {
+    fn value<E>(&self, m: &Graph<E>, x: Id) -> Result<Option<u64>, ()> {
         Ok(match m.value(x) {
             Value::Num(n) | Value::Variant(_, n) => Some(n),
             Value::Argument(r) => self.0.get(&Slot::Register(r)).copied(),
-            Value::Read(Version(0), i) => {
-                if self.0.get(&Slot::Register(1)).is_some_and(|n| i >= *n) {
+            Value::Read(Version::Entry, region, index) => {
+                let Some(i) = self.value(m, index)? else {
+                    return Ok(None);
+                };
+                if self
+                    .0
+                    .get(&Slot::Register(region.length()))
+                    .is_some_and(|n| i >= *n)
+                {
                     return Err(());
                 }
-                self.0.get(&Slot::Memory(i)).copied()
+                self.0.get(&Slot::Memory(region, i)).copied()
             }
-            Value::Read(_, _)
-            | Value::Element(_)
+            Value::Answer(_)
+            | Value::Read(..)
             | Value::Bound
             | Value::Carried(..)
             | Value::Index => return Err(()),
@@ -36,7 +43,7 @@ impl Point {
             },
         })
     }
-    fn valid(&self, m: &Model) -> bool {
+    fn valid<E>(&self, m: &Graph<E>) -> bool {
         m.requires
             .iter()
             .all(|t| match (self.value(m, t.0), self.value(m, t.2)) {
@@ -45,9 +52,9 @@ impl Point {
                 _ => true,
             })
     }
-    fn explore(
+    fn explore<E>(
         &mut self,
-        m: &Model,
+        m: &Graph<E>,
         variables: &[(Slot, Width)],
         choices: &BTreeSet<u64>,
         fuel: &mut usize,
@@ -60,7 +67,7 @@ impl Point {
             return false;
         }
         let Some(((slot, width), rest)) = variables.split_first() else {
-            return true;
+            return self.allocate(m);
         };
         for &x in choices {
             if m.limit(*width).is_some_and(|bound| x >= bound) {
@@ -77,6 +84,22 @@ impl Point {
         self.0.remove(slot);
         false
     }
+    fn allocate<E>(&mut self, m: &Graph<E>) -> bool {
+        let mut base = 0u64;
+        for b in &m.signature.buffers {
+            let n = self
+                .0
+                .get(&Slot::Register(b.region.length()))
+                .copied()
+                .unwrap_or(0);
+            self.0.insert(Slot::Register(b.region.0), base);
+            let Some(next) = base.checked_add(n) else {
+                return false;
+            };
+            base = next;
+        }
+        true
+    }
     fn function(&self, registers: bool) -> String {
         let mut result = "0".to_string();
         for (&slot, &v) in &self.0 {
@@ -85,7 +108,7 @@ impl Point {
             }
             let i = match slot {
                 Slot::Register(r) if registers => r as u64,
-                Slot::Memory(i) if !registers => i,
+                Slot::Memory(region, i) if !registers => self.0[&Slot::Register(region.0)] + i,
                 _ => continue,
             };
             result = format!("(if j = {i} then {v} else {result})");
@@ -94,8 +117,13 @@ impl Point {
     }
 }
 
-impl Model {
-    pub fn witness(&self) -> Result<String, String> {
+impl<E> Graph<E> {
+    pub(crate) fn witness(
+        &self,
+        label: &str,
+        premise: &str,
+        inputs: &str,
+    ) -> Result<String, String> {
         let mut choices = BTreeSet::from([0, 1, 255, u64::MAX]);
         let mut variables = BTreeMap::new();
         let mut seen = BTreeSet::new();
@@ -115,20 +143,19 @@ impl Model {
                 Value::Argument(r) => {
                     variables.insert(
                         Slot::Register(r),
-                        if self.memory.is_some() && r == 1 {
-                            Width::Word
-                        } else {
-                            self.args[r - self.first_arg()]
-                        },
+                        self.signature.scalar(r).unwrap_or(Width::Word),
                     );
                 }
-                Value::Read(Version(0), i) => {
-                    variables.insert(Slot::Register(1), Width::Word);
-                    variables.insert(Slot::Memory(i), Width::Byte);
+                Value::Read(Version::Entry, region, index) => {
+                    let Value::Num(i) = self.value(index) else {
+                        return Err("unsupported precondition read".into());
+                    };
+                    variables.insert(Slot::Register(region.length()), Width::Word);
+                    variables.insert(Slot::Memory(region, i), Width::Byte);
                     choices.insert(i.saturating_add(1));
                 }
-                Value::Read(_, _)
-                | Value::Element(_)
+                Value::Answer(_)
+                | Value::Read(..)
                 | Value::Bound
                 | Value::Carried(..)
                 | Value::Index => return Err("unsupported precondition read".into()),
@@ -143,13 +170,13 @@ impl Model {
         let regs = point.function(true);
         let memory = point.function(false);
         Ok(format!(
-            r#"theorem inhabited: possible
+            r#"theorem {label}: {premise}
 proof
-  unfold [possible_def]
+  unfold [{premise}_def]
   exists "\j. {regs}"
   exists "\j. {memory}"
   have bytes_ok "!j. {memory} < 256" {{ intro; repeat {{ apply conditional_byte {{ simp }} }}; simp }}
-  simp [admitted_def, permits_def, ordinary_def, WORD_def, bytes_ok]
+  simp [{inputs}_def, permits_def, ordinary_def, separate_def, WORD_def, bytes_ok]
 qed
 
 "#

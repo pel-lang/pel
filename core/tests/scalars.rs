@@ -21,7 +21,7 @@ fn operation_and_outcome_are_different_types() {
 #[test]
 fn scalar_inputs_use_argument_registers() {
     let m = reference(include_str!("../examples/advance.pel")).unwrap();
-    assert_eq!(m.first_arg(), 0);
+    assert!(m.signature.buffers.is_empty());
     assert_eq!(
         m.evaluate(&mut [], &[u64::MAX - 1, u64::MAX, 1]).unwrap(),
         u64::MAX

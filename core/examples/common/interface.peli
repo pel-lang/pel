@@ -1,0 +1,5 @@
+fn common(a: &[u8], b: &[u8]) -> usize
+    ensures result <= a.len(),
+        result <= b.len(),
+        result < a.len() && result < b.len() ==> a[result] != b[result],
+        forall i in 0..result: a[i] == b[i];

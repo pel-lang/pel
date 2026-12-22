@@ -1,0 +1,5 @@
+fn copy_bytes(dst: &mut [u8], src: &[u8]) -> usize
+    requires src.len() <= dst.len()
+    ensures result == src.len(),
+        forall j in 0..result: dst[j] == src[j],
+        forall j in result..dst.len(): dst[j] == old(dst[j]);

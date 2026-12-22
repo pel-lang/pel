@@ -76,3 +76,21 @@ pub unsafe extern "C" fn rust_line_end(p: *const u8, n: usize, start: usize, _: 
     }
     n
 }
+
+#[no_mangle]
+pub unsafe extern "C" fn rust_common(p: *const u8, n: usize, q: *const u8, m: usize) -> usize {
+    let a = slice::from_raw_parts(p, n);
+    let b = slice::from_raw_parts(q, m);
+    a.iter().zip(b).take_while(|(x, y)| x == y).count()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rust_copy_bytes(
+    dst: *mut u8,
+    _: usize,
+    src: *const u8,
+    n: usize,
+) -> usize {
+    core::ptr::copy_nonoverlapping(src, dst, n);
+    n
+}

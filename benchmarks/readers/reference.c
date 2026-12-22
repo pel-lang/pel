@@ -55,3 +55,16 @@ size_t c_line_end(const uint8_t *p, size_t n, size_t start, size_t b) {
     }
     return n;
 }
+
+size_t c_common(uint8_t *p, size_t n, const uint8_t *q, size_t m) {
+    size_t i = 0;
+    while (i < n && i < m && p[i] == q[i])
+        ++i;
+    return i;
+}
+
+size_t c_copy_bytes(uint8_t *dst, size_t capacity, const uint8_t *src, size_t n) {
+    (void)capacity;
+    memcpy(dst, src, n);
+    return n;
+}

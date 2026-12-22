@@ -1,4 +1,4 @@
-use crate::model::{Cmp, Width};
+use crate::model::{Access, Cmp, Signature, Width};
 
 #[derive(Clone, Debug)]
 pub enum Expr {
@@ -16,10 +16,10 @@ pub enum Expr {
 pub struct Condition(pub Expr, pub Cmp, pub Expr);
 
 #[derive(Clone, Debug)]
-pub enum Claim {
-    Check(Condition),
-    When(Condition, Condition),
-    All(String, Expr, Expr, Condition),
+pub struct Claim {
+    pub range: Option<(String, Expr, Expr)>,
+    pub guards: Vec<Condition>,
+    pub goal: Condition,
 }
 
 #[derive(Debug)]
@@ -35,7 +35,7 @@ pub enum Stmt {
     Let(String, Expr, bool),
     Set(String, Expr),
     Snapshot(String, String),
-    Write(String, u64, Expr),
+    Write(String, Expr, Expr),
     Assert(Condition),
     For(String, Expr, Expr, Vec<Line>),
     While(Condition, Vec<Line>),
@@ -57,9 +57,7 @@ pub struct Function {
     pub enums: Vec<Enumeration>,
     pub result: Width,
     pub name: String,
-    pub range: Option<String>,
-    pub writable: bool,
-    pub args: Vec<(String, Width)>,
+    pub signature: Signature,
     pub requires: Vec<(usize, Condition)>,
     pub ensures: Vec<(usize, Claim)>,
     pub body: Vec<Line>,
@@ -113,7 +111,14 @@ fn tokenize(src: &str) -> Result<Parser<'_>, String> {
 
 pub fn parse(src: &str) -> Result<Function, String> {
     let mut p = tokenize(src)?;
-    p.function().map_err(|e| format!("line {}: {e}", p.line()))
+    p.function(false)
+        .map_err(|e| format!("line {}: {e}", p.line()))
+}
+
+pub(crate) fn declaration(src: &str) -> Result<Function, String> {
+    let mut p = tokenize(src)?;
+    p.function(true)
+        .map_err(|e| format!("line {}: {e}", p.line()))
 }
 
 pub(crate) struct Relation {
@@ -342,17 +347,27 @@ impl<'a> Parser<'a> {
         if self.eat("ensures") {
             loop {
                 let line = self.line();
-                let clause = if self.eat("forall") {
-                    let (var, lo, hi) = self.range()?;
+                let range = if self.eat("forall") {
+                    let range = self.range()?;
                     self.expect(":")?;
-                    Claim::All(var, lo, hi, self.condition()?)
+                    Some(range)
                 } else {
-                    let first = self.condition()?;
-                    if self.eat("==>") {
-                        Claim::When(first, self.condition()?)
-                    } else {
-                        Claim::Check(first)
+                    None
+                };
+                let mut guards = Vec::new();
+                let mut goal = self.condition()?;
+                if self.token() == "&&" || self.token() == "==>" {
+                    guards.push(goal);
+                    while self.eat("&&") {
+                        guards.push(self.condition()?);
                     }
+                    self.expect("==>")?;
+                    goal = self.condition()?;
+                }
+                let clause = Claim {
+                    range,
+                    guards,
+                    goal,
                 };
                 out.push((line, clause));
                 if !self.eat(",") {
@@ -426,7 +441,7 @@ impl<'a> Parser<'a> {
                     Stmt::Set(n, self.expr(0)?)
                 } else {
                     self.expect("[")?;
-                    let i = self.number()?;
+                    let i = self.expr(0)?;
                     self.expect("]")?;
                     self.expect("=")?;
                     Stmt::Write(n, i, self.expr(0)?)
@@ -485,7 +500,7 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn function(&mut self) -> Result<Function, String> {
+    fn function(&mut self, declaration: bool) -> Result<Function, String> {
         while self.eat("enum") {
             let name = self.ident()?;
             if self.enumeration(&name).is_ok() {
@@ -509,9 +524,7 @@ impl<'a> Parser<'a> {
         self.expect("fn")?;
         let name = self.ident()?;
         self.expect("(")?;
-        let mut range = None;
-        let mut writable = false;
-        let mut args = Vec::new();
+        let mut signature = Signature::default();
         let mut first = true;
         while self.token() != ")" {
             if !first {
@@ -519,15 +532,19 @@ impl<'a> Parser<'a> {
             }
             let n = self.ident()?;
             self.expect(":")?;
-            if first && self.eat("&") {
-                writable = self.eat("mut");
+            if self.eat("&") {
+                let access = if self.eat("mut") {
+                    Access::Write
+                } else {
+                    Access::Read
+                };
                 self.expect("[")?;
                 self.expect("u8")?;
                 self.expect("]")?;
-                range = Some(n);
+                signature.add_buffer(n, access);
             } else {
                 let ty = self.scalar()?;
-                args.push((n, ty));
+                signature.add_scalar(n, ty);
             }
             first = false;
         }
@@ -536,7 +553,12 @@ impl<'a> Parser<'a> {
         let result = self.scalar()?;
         let requires = self.contracts("requires")?;
         let ensures = self.post()?;
-        let body = self.block(0)?;
+        let body = if declaration {
+            self.expect(";")?;
+            Vec::new()
+        } else {
+            self.block(0)?
+        };
         if !self.token().is_empty() {
             return Err("unexpected input after function".into());
         }
@@ -544,9 +566,7 @@ impl<'a> Parser<'a> {
             enums: std::mem::take(&mut self.enums),
             result,
             name,
-            range,
-            writable,
-            args,
+            signature,
             requires,
             ensures,
             body,

@@ -23,18 +23,34 @@ fn run() -> Result<(), String> {
             }
         }
     }
+    if let [_, action, image, source, out] = argv.as_slice() {
+        if action == "prove" {
+            let bytes = fs::read(image).map_err(|e| e.to_string())?;
+            let code = pel_core::arm::inspect(&bytes)?;
+            let source = fs::read_to_string(source).map_err(|e| e.to_string())?;
+            let sig = pel_core::parse::parse(&source)?.signature;
+            sig.validate()?;
+            let proof = pel_core::evidence::evidence(&code, &sig)?;
+            fs::create_dir_all(out).map_err(|e| e.to_string())?;
+            return fs::write(Path::new(out).join("candidate.thy"), proof)
+                .map_err(|e| e.to_string());
+        }
+    }
     let [_, action, input, out] = argv.as_slice() else {
         return Err("expected a command, source and output directory".into());
     };
     let out = Path::new(out);
     fs::create_dir_all(out).map_err(|e| e.to_string())?;
-    if action == "prove" {
-        let bytes = fs::read(input).map_err(|e| e.to_string())?;
-        let code = pel_core::arm::inspect(&bytes)?;
-        let proof = pel_core::evidence::evidence(&code)?;
-        return fs::write(out.join("candidate.thy"), proof).map_err(|e| e.to_string());
-    }
     let src = fs::read_to_string(input).map_err(|e| e.to_string())?;
+    if matches!(action.as_str(), "interface" | "implement") {
+        let declaration = pel_core::declaration(&src)?;
+        let (policy, proof) = declaration.interface(action == "implement")?;
+        fs::write(out.join("policy.thy"), policy).map_err(|e| e.to_string())?;
+        if let Some(proof) = proof {
+            fs::write(out.join("client.thy"), proof).map_err(|e| e.to_string())?;
+        }
+        return Ok(());
+    }
     let m = pel_core::reference(&src)?;
     match action.as_str() {
         "reference" => {

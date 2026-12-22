@@ -1,0 +1,3 @@
+fn transfer(to: &mut [u8], i: usize, from: &[u8], j: usize) -> u8
+    requires i < to.len(), j < from.len()
+    ensures result == old(to[i]), to[i] == old(from[j]);

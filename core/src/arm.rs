@@ -84,8 +84,7 @@ pub fn bytes(code: &[Insn]) -> Vec<u8> {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Key {
     Literal(u64),
-    Input(u64),
-    Indexed(usize),
+    Indexed(Region, usize),
     Sum(usize, usize),
     Increment(usize, u16),
     Difference(usize, usize),
@@ -121,21 +120,31 @@ impl Selection {
             Value::Num(n) | Value::Variant(_, n) => self.constant(n, out),
             Value::Index => Ok(8),
             Value::Carried(k, _) => Ok(9 + k),
-            Value::Bound => Err("a quantified value has no machine representation".into()),
-            Value::Element(k) => {
-                let n = self.compute(m, k, out)?;
-                self.emit(Key::Indexed(n), |d| Insn::Ldrb(d, 0, n), out)
+            Value::Bound | Value::Answer(_) => {
+                Err("specification values have no machine representation".into())
             }
             Value::Argument(i) => Ok(i),
-            Value::Read(mut v, i) => {
+            Value::Read(mut v, region, i) => {
                 while let Some(w) = m.store(v) {
-                    if w.index == i {
-                        return self.compute(m, w.value, out);
+                    if w.region == region {
+                        if w.index == i {
+                            return self.compute(m, w.value, out);
+                        }
+                        if !matches!(
+                            (m.value(w.index), m.value(i)),
+                            (Value::Num(_), Value::Num(_))
+                        ) {
+                            return Err("read may overlap a previous dynamic write".into());
+                        }
                     }
                     v = w.parent;
                 }
-                let index = self.constant(i, out)?;
-                self.emit(Key::Input(i), |d| Insn::Ldrb(d, 0, index), out)
+                let index = self.compute(m, i, out)?;
+                self.emit(
+                    Key::Indexed(region, index),
+                    |d| Insn::Ldrb(d, region.0, index),
+                    out,
+                )
             }
             Value::Minus(a, b) => {
                 let n = self.compute(m, a, out)?;
@@ -162,9 +171,27 @@ impl Selection {
             }
         }
     }
+    fn writes(
+        &mut self,
+        m: &Model,
+        v: Version,
+        out: &mut Vec<Insn<usize>>,
+    ) -> Result<Vec<Insn<usize>>, String> {
+        let mut seen = BTreeSet::new();
+        let mut writes = Vec::new();
+        for w in m.writes(v).into_iter().rev() {
+            if seen.insert((w.region, w.index)) {
+                let data = self.compute(m, w.value, out)?;
+                let index = self.compute(m, w.index, out)?;
+                writes.push(Insn::Strb(data, w.region.0, index));
+            }
+        }
+        writes.reverse();
+        Ok(writes)
+    }
     fn lower(mut self, m: &Model, e: &Outcome, out: &mut Vec<Insn<usize>>) -> Result<(), String> {
         match e {
-            Outcome::Next(_) => return Err("continue outside loop lowering".into()),
+            Outcome::Next(..) => return Err("continue outside loop lowering".into()),
             Outcome::Traverse {
                 header,
                 step,
@@ -185,20 +212,12 @@ impl Selection {
                         _ => return Err("expected a scalar or constant initializer".into()),
                     });
                 }
-                self.traverse(m, step, finish, out)?;
+                self.traverse(m, header.length, step, finish, out)?;
             }
             Outcome::Return(x, v) => {
-                let mut seen = BTreeSet::new();
-                let mut writes = Vec::new();
-                for w in m.writes(*v).into_iter().rev() {
-                    if seen.insert(w.index) {
-                        let data = self.compute(m, w.value, out)?;
-                        let index = self.constant(w.index, out)?;
-                        writes.push(Insn::Strb(data, 0, index));
-                    }
-                }
+                let writes = self.writes(m, *v, out)?;
                 let r = self.compute(m, *x, out)?;
-                out.extend(writes.into_iter().rev());
+                out.extend(writes);
                 out.push(Insn::Mov(0, r));
                 out.push(Insn::Ret);
             }

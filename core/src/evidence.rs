@@ -1,14 +1,15 @@
 mod traverse;
 use crate::arm::{Insn, Reg};
 use crate::contract::address;
-use crate::model::Phase;
+use crate::model::{Access, Phase, Signature};
 use std::fmt::Write;
 
 #[derive(Clone)]
 struct State {
     regs: [String; 16],
     flags: Option<(String, String)>,
-    stores: Vec<u64>,
+    stores: Vec<String>,
+    heap: String,
 }
 
 impl State {
@@ -19,6 +20,7 @@ impl State {
 
 struct Proof<'a> {
     asm: &'a [Insn],
+    signature: &'a Signature,
     text: String,
     phase: Phase,
     steps: usize,
@@ -76,39 +78,62 @@ impl Proof<'_> {
             let mut facts = String::new();
             match op {
                 Ldrb(d, n, m) | Strb(d, n, m) => {
-                    if s.get(n) != "(r 0)" {
-                        return Err("expected an access through the input base".into());
-                    }
+                    let buffer = self
+                        .signature
+                        .buffers
+                        .iter()
+                        .find(|b| s.get(n) == format!("(r {})", b.region.0))
+                        .ok_or("expected an input base for a byte access")?;
+                    let base = buffer.region.0;
+                    let len = buffer.region.length();
+                    let active = self
+                        .signature
+                        .write_set()
+                        .filter(|_| self.phase != Phase::Entry);
                     let k = s.get(m);
                     let read = matches!(op, Ldrb(..));
                     let access = if read { "R" } else { "W" };
-                    self.line(format!("have addr{i} \"WADD (r 0) {k} = r 0 + {k}\" {{ apply at_offset \"r\" \"h\" >> {{ assumption | arith }} }}"));
-                    self.line(format!("have allow{i} \"{access} (r 0 + {k})\" {{ apply may_access >> {{ assumption | arith }} }}"));
+                    self.line(format!("have addr{i} \"WADD (r {base}) {k} = r {base} + {k}\" {{ apply at_offset \"r {base}\" \"r {len}\" \"h\" >> {{ assumption | arith }} }}"));
+                    self.line(format!("have allow{i} \"{access} (r {base} + {k})\" {{ apply may_access \"{access}\" \"r {base}\" \"r {len}\" >> {{ assumption | arith }} }}"));
                     if k == "0" {
-                        self.line(format!("unfold_at allow{i} [add_zero]; have allow{i} \"{access} (r 0)\" {{ assumption }}"));
+                        self.line(format!("unfold_at allow{i} [add_zero]; have allow{i} \"{access} (r {base})\" {{ assumption }}"));
                     }
                     facts = format!(", addr{i}, allow{i}");
                     if read {
                         if !s.stores.is_empty() {
                             return Err("a load after a store needs a memory version proof".into());
                         }
-                        self.line(format!("have byte{i} \"h (r 0 + {k}) < 256\" {{ apply typed_at >> {{ assumption | arith }} }}"));
+                        self.line(format!("have byte{i} \"h (r {base} + {k}) < 256\" {{ apply typed_at \"r {base}\" \"r {len}\" >> {{ assumption | arith }} }}"));
                         if k == "0" {
                             self.line(format!("unfold_at byte{i} [add_zero]"));
                         }
-                        s.regs[d as usize] = if k == "0" {
-                            "(h (r 0))".into()
-                        } else {
-                            format!("(h (r 0 + {k}))")
-                        };
+                        let at = address(base, &k);
+                        let mut heap = "h";
+                        if let Some(mask) = active {
+                            if buffer.access == Access::Read {
+                                let outside = self.signature.excludes(buffer.region);
+                                self.line(format!("have same{i} \"m {at} = h {at}\" {{ apply live_read \"{mask}\" >> {{ assumption | {{ {outside} }} }} }}"));
+                                write!(facts, ", same{i}").unwrap();
+                            } else {
+                                self.line(format!("have current{i} \"m {at} < 256\" {{ apply live_byte \"{mask}\" \"h\" >> assumption }}"));
+                                heap = "m";
+                            }
+                        }
+                        s.regs[d as usize] = format!("({heap} {at})");
                     } else {
                         let v = s.get(d);
                         self.line(format!(
                             "have byte{i} \"MOD {v} 256 = {v}\" {{ apply byte_value; arith }}"
                         ));
                         facts.push_str(&format!(", byte{i}"));
-                        s.stores
-                            .push(k.parse().map_err(|_| "unsupported store offset")?);
+                        let at = address(base, &k);
+                        if let Some(mask) = active {
+                            let member = self.signature.allows(buffer.region)?;
+                            s.heap = format!("(UPDATE {} {at} {v})", s.heap);
+                            self.line(format!("have step{i} \"live {mask} h {}\" {{ apply live_store {{ assumption }} {{ {member} }} {{ arith }} }}",s.heap));
+                            self.line(format!("have updated{i} \"live {mask} h {}\" {{ assumption }}\n  unfold_at updated{i} [UPDATE_def]",s.heap));
+                        }
+                        s.stores.push(at);
                     }
                 }
                 Movz(d, v) => s.regs[d as usize] = v.to_string(),
@@ -208,8 +233,7 @@ impl Proof<'_> {
                     self.line("unfold [expected_def]; repeat { ifs }; simp [observed_def, UPDATE_def]; repeat { ifs }");
                     let mut remaining = Vec::new();
                     let mut frame = String::new();
-                    for k in s.stores.iter().rev() {
-                        let a = address(*k);
+                    for (k, a) in s.stores.iter().rev().enumerate() {
                         write!(frame,"cases \"x = {a}\" {{ have here \"x = {a}\" {{ assumption }}; simp [here] >> {{ ifs >> {{ arith | simp }} }} }} {{ have away{k} \"~(x = {a})\" {{ assumption }}; ").unwrap();
                         remaining.push(format!("away{k}"));
                     }
@@ -231,7 +255,7 @@ impl Proof<'_> {
     }
 }
 
-pub fn evidence(code: &[Insn]) -> Result<String, String> {
+pub fn evidence(code: &[Insn], signature: &Signature) -> Result<String, String> {
     let n = 4 * code.len();
     let mut list = "Nil".to_string();
     for i in code.iter().rev() {
@@ -247,6 +271,7 @@ pub fn evidence(code: &[Insn]) -> Result<String, String> {
     }
     let mut p = Proof {
         asm: code,
+        signature,
         phase: Phase::Entry,
         steps: 0,
         header: 0,
@@ -297,6 +322,7 @@ proof
                 regs: std::array::from_fn(|i| format!("(r {i})")),
                 flags: None,
                 stores: Vec::new(),
+                heap: "h".into(),
             },
         )?;
     }
