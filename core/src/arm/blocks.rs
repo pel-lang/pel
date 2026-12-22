@@ -11,6 +11,7 @@ pub(crate) struct Transfer {
 }
 
 impl Transfer {
+    pub(crate) const WORDS: usize = 11;
     pub(super) fn select(m: &Model) -> Option<Self> {
         let Outcome::Traverse { header, step, .. } = &m.effect else {
             return None;
@@ -47,7 +48,7 @@ impl Transfer {
         })
     }
 
-    fn prefix(self) -> [Insn; 11] {
+    fn prefix(self) -> [Insn; Self::WORDS] {
         use Insn::*;
         [
             Mov(9, self.len),

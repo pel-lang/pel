@@ -273,6 +273,83 @@ class Verification(unittest.TestCase):
                 with self.assertRaises(Rejected):
                     self.session.receive(None, out, interface=spec)
 
+    def test_guarded_traversals(self):
+        for src in (
+            example("count").replace(
+                b"let mut hits",
+                b"if bytes.len() == 0 || bytes[0] != target {return 0;} let mut hits",
+            ),
+            example("count").replace(
+                b"let mut hits",
+                b"if bytes.len() != 0 && bytes[0] != target {return 0;} let mut hits",
+            ),
+            example("find_from").replace(
+                b"for i in", b"if start >= xs.len() {return xs.len();} for i in"
+            ),
+            example("find_from")
+            .replace(b"    ensures", b"    requires start <= xs.len()\n    ensures")
+            .replace(b"for i in", b"if start > xs.len() {return xs.len();} for i in"),
+            b"""fn record(data: &[u8]) -> usize
+    ensures result <= data.len()
+{
+    if !data.matches_at(0, b"DATA") { return 0; }
+    for i in 4..data.len() {
+        if data[i] == 0 { return i; }
+    }
+    return data.len();
+}""",
+            b"""fn end_at(b: &[u8], index: usize, stop: u8) -> usize
+    ensures result <= b.len(), result < b.len() ==> b[result] == stop
+{
+    if index > b.len() { return b.len(); }
+    let mut i = index;
+    while i < b.len() {
+        if b[i] == stop { return i; }
+        i = i + 1;
+    }
+    return b.len();
+}""",
+            b"""fn copy(dst: &mut [u8], src: &[u8]) -> usize
+    ensures result <= dst.len(),
+        forall j in 0..result: dst[j] == src[j],
+        forall j in result..dst.len(): dst[j] == old(dst[j])
+{
+    if src.len() <= dst.len() {
+        for i in 0..src.len() { dst[i] = src[i]; }
+        return src.len();
+    }
+    return 0;
+}""",
+        ):
+            with self.subTest(source=src.splitlines()[0]):
+                self.assertTrue(self.session.check(src)["OK"])
+
+    def test_record_entry_conditions(self):
+        src = example("try_encode")
+        contract = declaration("try_encode")
+        out = self.work / "direct"
+        grouped = self.session.check(src, output=out, interface=contract)
+        (scalar,) = self.session.compiler.render(
+            ("body.bin",), "compile-scalar", src, OUTPUT
+        )
+        slow = self.session.check(src, image=scalar, interface=contract)
+        self.assertEqual(slow["Reference"], grouped["Reference"])
+        self.assertEqual(slow["Interface"], grouped["Interface"])
+        self.assertNotEqual(slow["Image"], grouped["Image"])
+        for data in (scalar, (out / "body.bin").read_bytes()):
+            broken = bytearray(data)
+            broken[8] ^= 1
+            with self.assertRaises(Rejected):
+                self.session.check(src, image=broken, interface=contract)
+        for old, new, reason in (
+            (b"dst.len() < 4 || ", b"", "subtraction"),
+            (b"payload.len() > dst.len() - 4 || ", b"", "access"),
+            (b" || payload.len() >= 4294967296", b"", "narrowing"),
+            (b"return 4 + payload.len();", b"return 0;", "postcondition"),
+        ):
+            with self.subTest(guard=old), self.assertRaisesRegex(Rejected, reason):
+                self.session.check(src.replace(old, new))
+
     def test_shifted_transfers(self):
         for source in (
             example("encode_record"),

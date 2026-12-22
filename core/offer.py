@@ -78,6 +78,33 @@ def issue(args, out):
         (out / "predicate").write_text(predicate + "\n", encoding="ascii")
 
 
+def adapter(compiler, text, dependency):
+    (law,) = compiler.render(("policy.thy",), "caller", "1", dependency, OUTPUT)
+    inputs = re.findall(rb"define (obligation_input_[0-9]+) ", text)
+    definitions = [
+        "callable",
+        "available",
+        "asked",
+        *(k.decode("ascii") for k in inputs),
+    ]
+    rules = ", ".join(
+        f"{prefix}{name}_def" for name in definitions for prefix in ("", "published_")
+    )
+    proof = (ROOT / "core/proof/adapter.thy").read_bytes()
+    step = f"""
+theorem transforms1: !image. policy image ==> published image
+proof
+  intro; unfold_at h1 [policy_def]
+  have pre "published_asked = asked" {{ repeat {{ apply ext_eq; intro }}; simp [published_asked_def, asked_def] }}
+  have post "published_wanted = wanted" {{ repeat {{ apply ext_eq; intro }}; simp [published_wanted_def, wanted_def] }}
+  have same "published_callable = callable" {{ simp [{rules}] }}
+  unfold [published_def, pre, post, same]
+  split {{ assumption }} {{ apply relax_registers; assumption }}
+qed
+"""
+    return public_names(law, 1), proof + step.encode("ascii")
+
+
 def caller(args, out):
     if len(args.source) > 8:
         raise Rejected("expected at most eight callers")
@@ -94,6 +121,15 @@ def caller(args, out):
         policy, _ = prover.build("policy", model[:3], [text])
         for node in [*model[3:], policy]:
             shutil.copyfile(node.path, out / node.path.name)
+        if not args.source:
+            law, script = adapter(compiler, text, dependency)
+            selected, _ = prover.build("policy1", model[:3], [law])
+            operation, _ = prover.build(
+                "caller1", [*model, policy, selected], [script], "transforms1"
+            )
+            shutil.copyfile(operation.path, out / operation.path.name)
+            (out / "front1.bin").write_bytes(b"")
+            return
         outputs = ("policy.thy", "interface.peli", "caller.thy", "front.bin")
         for level, source in enumerate(args.source, 1):
             law, dependency, script, front = compiler.render(
@@ -212,7 +248,12 @@ def main():
         "caller", help="prove a caller using a callee declaration alone"
     )
     wrap.add_argument("interface", type=Path)
-    wrap.add_argument("source", type=Path, nargs="+")
+    wrap.add_argument(
+        "source",
+        type=Path,
+        nargs="*",
+        help="omit to adapt the leaf to the caller convention without adding instructions",
+    )
     wrap.add_argument("output", type=Path)
     wrap.add_argument("--bin", type=Path, default=ROOT / "target/release")
     route = commands.add_parser("routing", help="prepare the conditional linking rules")

@@ -70,6 +70,7 @@ impl Facts<'_> {
     }
     fn fold(&mut self, e: &Outcome) -> Outcome {
         match e {
+            Outcome::Enter => Outcome::Enter,
             Outcome::Next(items, v) => Outcome::Next(items.clone(), *v),
             Outcome::Tail(args) => Outcome::Tail(args.clone()),
             Outcome::Resume(args, x) => Outcome::Resume(args.clone(), Box::new(self.fold(x))),
@@ -81,16 +82,20 @@ impl Facts<'_> {
                 Outcome::Case(*t, self.assuming(*t, a), self.assuming(t.invert(), b))
             }
             Outcome::Traverse {
+                entry,
                 header,
                 step,
                 finish,
             } => {
+                let prefix = Box::new(self.fold(entry));
                 let original = self.path.len();
+                self.path.extend_from_slice(&header.assumptions);
                 self.path.extend_from_slice(&header.bounds);
                 let body = Box::new(self.fold(step));
                 let tail = Box::new(self.fold(finish));
                 self.path.truncate(original);
                 Outcome::Traverse {
+                    entry: prefix,
                     header: header.clone(),
                     step: body,
                     finish: tail,

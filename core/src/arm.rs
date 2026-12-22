@@ -280,10 +280,12 @@ impl Selection {
         let ordered = self.order(m, e, out)?;
         match e {
             Outcome::Next(..) => return Err("continue outside loop lowering".into()),
+            Outcome::Enter => out.push(Insn::Jump(0)),
             Outcome::Traverse {
                 header,
                 step,
                 finish,
+                ..
             } => {
                 if header.initial.len() > 6 {
                     return Err("loop state exceeds register capacity".into());
@@ -359,11 +361,7 @@ impl Selection {
 }
 
 pub fn compile(m: &Model) -> Result<Vec<Insn>, String> {
-    let mut code = select(m, true)?;
-    if let Some(transfer) = Transfer::select(m) {
-        transfer.lower(&mut code);
-    }
-    Ok(code)
+    select(m, true)
 }
 
 pub fn scalar(m: &Model) -> Result<Vec<Insn>, String> {
@@ -371,13 +369,40 @@ pub fn scalar(m: &Model) -> Result<Vec<Insn>, String> {
 }
 
 fn select(m: &Model, pack: bool) -> Result<Vec<Insn>, String> {
+    let effect = facts::simplify(m);
+    let Outcome::Traverse { entry, .. } = &effect else {
+        return emit(m, &effect, pack);
+    };
+    let mut code = if matches!(&**entry, Outcome::Enter) {
+        Vec::new()
+    } else {
+        let prefix = emit(m, entry, pack)?;
+        if !entry.enters() {
+            return Ok(prefix);
+        }
+        prefix
+    };
+    let mut tail = emit(m, &effect, pack)?;
+    if pack {
+        if let Some(transfer) = Transfer::select(m) {
+            transfer.lower(&mut tail);
+        }
+    }
+    code.extend(tail);
+    if code.len() > 1024 {
+        return Err("too many machine instructions".into());
+    }
+    Ok(code)
+}
+
+fn emit(m: &Model, effect: &Outcome, pack: bool) -> Result<Vec<Insn>, String> {
     let mut out = Vec::new();
     let regs = Selection {
         values: BTreeMap::new(),
         written: None,
         pack,
     };
-    regs.lower(m, &facts::simplify(m), &mut out)?;
+    regs.lower(m, effect, &mut out)?;
     let tail = out.contains(&Insn::Jump(0));
     if tail {
         if matches!(out.last(), Some(Insn::Jump(0))) && out.len() > 1 {
@@ -396,7 +421,7 @@ fn select(m: &Model, pack: bool) -> Result<Vec<Insn>, String> {
     allocate::assign(
         out,
         tail,
-        if let Outcome::Traverse { header, .. } = &m.effect {
+        if let Outcome::Traverse { header, .. } = effect {
             header.initial.len()
         } else {
             0

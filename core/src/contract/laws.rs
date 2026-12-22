@@ -101,8 +101,10 @@ impl Derivation<'_> {
     }
     fn derive(&mut self, effect: &Outcome) -> Result<(), String> {
         match effect {
+            Outcome::Enter => self.proof.push_str("  assumption\n"),
             Outcome::Traverse { step, finish, .. } => {
-                self.proof.push_str("  apply on_range\n");
+                self.proof
+                    .push_str("  unfold [loop_result_def]; apply on_range\n");
                 for (body, name) in [(step, "early"), (finish, "final_state")] {
                     writeln!(self.proof,r#"  {{ intro
     have bounds "limits r h i a m" {{ apply at_visit "initial r h" "stride r h" "limits r h" "i" "a" "m"; assumption }}
@@ -231,7 +233,21 @@ proof
   { intro; unfold_at h2 [admitted_def]; unfold [expected_def]
 "#,
         };
-        d.derive(&self.effect)?;
+        if let Outcome::Traverse { entry, .. } = &self.effect {
+            let start = d.proof.len();
+            d.derive(entry)?;
+            let prefix = d.proof.split_off(start);
+            writeln!(
+                d.proof,
+                r#"  have exit_law "entails (loop_result r h t) (promises {saved} laws r h t)" {{"#
+            )
+            .unwrap();
+            d.derive(&self.effect)?;
+            d.proof.push_str("  }\n");
+            d.proof.push_str(&prefix);
+        } else {
+            d.derive(&self.effect)?;
+        }
         if d.claims.next().is_some() {
             return Err("unexpected public obligation".into());
         }

@@ -105,3 +105,52 @@ fn quantified_postconditions_apply_at_early_returns() {
         .evaluate(&mut input.to_vec(), &[])
         .is_err());
 }
+
+#[test]
+fn paths_share_a_single_loop() {
+    let source = "fn count(data: &[u8]) -> usize
+        ensures result <= data.len()
+    {
+        if data.len() != 0 && data[0] == 0 { return 0; }
+        let mut n = 0;
+        for i in 0..data.len() {
+            if data[i] == 10 { n = n + 1; }
+        }
+        return n;
+    }";
+    let m = reference(source).unwrap();
+    let code = compile(&m).unwrap();
+    assert_eq!(
+        code.iter()
+            .filter(|x| matches!(x, pel_core::arm::Insn::Repeat(_)))
+            .count(),
+        1
+    );
+    for data in [b"".as_slice(), b"\0a\n", b"\n", b"abc", b"a\nb\n"] {
+        let mut input = data.to_vec();
+        let n = if data.first() == Some(&0) {
+            0
+        } else {
+            data.iter().filter(|&&b| b == 10).count() as u64
+        };
+        assert_eq!(m.evaluate(&mut input, &[]), Ok(n));
+        assert_eq!(input, data);
+    }
+}
+
+#[test]
+fn incompatible_loop_entries_are_rejected() {
+    for body in [
+        "let mut n = 0; if b.len() > 0 { n = 1; } for i in 0..b.len() {} return n;",
+        "if b.len() == 0 { for i in 0..b.len() {} return 1; } for i in 0..b.len() {} return 2;",
+        "b[0] = 1; for i in 0..b.len() {} return 0;",
+        "for i in 0..b.len() { for j in 0..b.len() {} } return 0;",
+    ] {
+        let input = format!("fn count(b: &mut [u8]) -> usize {{ {body} }}");
+        let error = reference(&input).err().unwrap();
+        assert!(
+            error.contains("loop inputs") || error.contains("traversal"),
+            "{error}"
+        );
+    }
+}

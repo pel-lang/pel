@@ -14,8 +14,9 @@ current build. Use `--quick` for three edits per case and one session per
 build to check the setup.
 
 Each session starts with a cold request, then makes 24 changes each to a
-function body, a postcondition, a search literal, a journal format and a
-caller two levels above a copy routine. The series also repeats requests,
+function body, a postcondition, a search literal, a journal format, a record
+size limit and a caller two levels above a copy routine. The record edit
+changes both the early return condition and its public guarantee. The series also repeats requests,
 renames a bound variable, and tries to submit a scanner for the wrong format.
 
 A sample covers a full request through independent machine-code replay. A

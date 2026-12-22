@@ -87,7 +87,7 @@ pub(crate) fn branch_proof(
         }
         Outcome::Next(..) => buf.push_str(advance),
         Outcome::Return(..) | Outcome::Tail(_) | Outcome::Resume(..) => buf.push_str(stop),
-        Outcome::Traverse { .. } => return Err("nested traversal".into()),
+        Outcome::Enter | Outcome::Traverse { .. } => return Err("nested traversal".into()),
     }
     Ok(())
 }
@@ -231,13 +231,15 @@ impl Model {
                 self.transition(x),
                 self.transition(y)
             ),
-            Outcome::Traverse { .. } => unreachable!(),
+            Outcome::Enter | Outcome::Traverse { .. } => unreachable!(),
         }
     }
 
     fn meaning(&self, saved: u8) -> String {
         let mut terms = String::new();
+        let mut expected = &self.effect;
         if let Outcome::Traverse {
+            entry,
             header,
             step,
             finish,
@@ -258,6 +260,13 @@ impl Model {
                 .write_set()
                 .map_or_else(|| "m = h".into(), |w| format!("live {w} h m"));
             let mut bounds = vec!["origin r h <= i".to_string(), memory];
+            bounds.extend(
+                header
+                    .assumptions
+                    .iter()
+                    .skip(self.requires.len())
+                    .map(|&t| self.predicate(t)),
+            );
             bounds.extend(header.bounds.iter().map(|&t| self.predicate(t)));
             let length = header.length;
             let transition = self.transition(step);
@@ -283,17 +292,25 @@ define limits (r:num -> num) (h:num -> num) (i:num) (a:num -> num) (m:num -> num
                 self.effect_term(finish,saved)
             )
             .unwrap();
+            writeln!(
+                terms,
+                "define loop_result (r:num -> num) (h:num -> num) t = {};",
+                self.effect_term(&self.effect, saved)
+            )
+            .unwrap();
+            expected = entry;
         }
         writeln!(
             terms,
             "define expected (r:num -> num) (h:num -> num) t = {};",
-            self.effect_term(&self.effect, saved)
+            self.effect_term(expected, saved)
         )
         .unwrap();
         terms
     }
     fn effect_term(&self, e: &Outcome, saved: u8) -> String {
         match e {
+            Outcome::Enter => "loop_result r h t".into(),
             Outcome::Next(..) => "F".into(),
             Outcome::Traverse { header, .. } => {
                 format!(

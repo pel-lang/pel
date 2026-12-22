@@ -89,6 +89,7 @@ impl Rule {
 
     pub fn proof(&self, m: &Model) -> Result<String, String> {
         let Outcome::Traverse {
+            entry,
             header,
             step,
             finish,
@@ -96,7 +97,8 @@ impl Rule {
         else {
             return Err("expected a traversal for a fold proof".into());
         };
-        if m.signature.buffers.len() != 1
+        if !matches!(**entry, Outcome::Enter)
+            || m.signature.buffers.len() != 1
             || m.signature.buffers[0].access != Access::Read
             || !m.signature.scalars.is_empty()
             || m.result != Width::Word
@@ -133,7 +135,7 @@ proof
   {{ apply folded_path
     {{ intro; unfold_at h2 [initial_def, origin_def]; conjs >> {{ assumption | arith }} }}
     {{ intro; apply transition; assumption }} }}
-  unfold [expected_def]; apply on_range
+  unfold [expected_def, loop_result_def]; apply on_range
   {{ intro; unfold [early_def, flag_set]
     have path "{path}" {{ apply accumulated "i" "a" "m"; assumption }}
     cases path"#

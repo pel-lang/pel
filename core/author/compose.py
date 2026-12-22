@@ -89,6 +89,9 @@ def specialize(profile, wrapper, depth, destination):
         (image,) = dest(
             result.term, "published" if level == depth else f"policy{level}", 1
         )
+    if image == const("supplied_code", BYTES):
+        t.write(destination, result)
+        return
     code = t.define("linked_code", image)
     transport = t.comb(t.refl(split(result.term)[0]), t.sym(code))
     t.write(destination, t.eqmp(transport, result))

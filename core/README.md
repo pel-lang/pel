@@ -166,10 +166,17 @@ A read observes the writes that precede it, even when fields overlap.
 a four-byte word and returns the new word. [Exchanging a word](examples/exchange_word.pel)
 returns its old value. Both contracts preserve every byte outside the update.
 
-[Encoding a record](examples/encode_record.pel) copies the payload and writes
-its length into the first four bytes. The [caller](examples/try_encode/main.pel)
-checks capacity and length before calling the encoder. A zero return leaves
-the destination unchanged. An empty payload produces a four-byte record.
+[Encoding a record](examples/try_encode.pel) checks that the payload fits
+in a 32-bit length field and that the destination can hold the record.
+The loop copies the payload, then the encoder writes its length into the
+first four bytes. A zero return leaves the destination unchanged. An
+empty payload produces a four-byte record.
+
+The [same contract](examples/try_encode/interface.peli) also covers a
+[caller](examples/try_encode/main.pel) that checks capacity and length
+before invoking a [separate encoder](examples/encode_record.pel).
+[Checking both implementations](check/README.md#one-contract-for-a-leaf-or-a-caller)
+explains how to use one approved claim for the two versions.
 
 ```sh
 ex=core/examples
@@ -404,9 +411,13 @@ edge. [Word counting](examples/words.pel) carries a counter and a mode.
 The compiler infers bounds on these values and checks them at entry and
 after each iteration. For unit strides, the compiler can derive an invariant
 from a pointwise contract over the processed prefix or untouched suffix.
-The traversal must start before any write.
+A function can return early before the loop. Several branches may reach
+the same loop when its inputs agree. The proof checks each entry path
+and uses the facts they share to verify the loop once. Paths entering
+the loop must leave memory unchanged until the loop starts.
 
-Each caller can import one function. Calls precede writes and loops.
+Each caller can import one function. A function with a call can branch
+and return early. Put any loop in the callee. Calls precede writes.
 Arguments can be expressions, constants or slices. The caller must
 establish each precondition on the values it passes, including the
 bounds of a borrowed window and the range of a `u8` argument. A

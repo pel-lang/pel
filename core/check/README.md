@@ -318,6 +318,45 @@ The resulting submission is self-contained relative to the outer profile.
 The recipient runs the ordinary proof checks on every part of it. Errors
 in the composer do not grant it authority to certify a result.
 
+## One contract for a leaf or a caller
+
+A [single function](../examples/try_encode.pel) and a
+[caller](../examples/try_encode/main.pel) with a separate encoder can
+both implement the [record interface](../examples/try_encode/interface.peli).
+Choose the caller convention, which requires the implementation to preserve
+registers from x18 onwards. A leaf preserves registers from x16 onwards.
+The [adapter proof](../proof/adapter.thy) uses this stronger guarantee
+without changing the machine code.
+
+```sh
+src=core/examples
+record=$src/try_encode/interface.peli
+python3 -IB core/offer.py claim "$record" "$work/record-claim" --caller
+record_pin=$("$accept" --identify "$work/record-claim" |
+  python3 -c 'import json, sys; print(json.load(sys.stdin)["Claim"])')
+
+python3 -IB core/verify.py "$src/try_encode.pel" --interface "$record" --out "$work/leaf-build"
+python3 -IB core/offer.py pack "$work/leaf-build" "$work/leaf-record"
+python3 -IB core/offer.py caller "$record" "$work/adapter"
+python3 -IB core/author/compose.py "$work/record-claim" "$work/adapter" \
+  "$work/leaf-record" "$work/direct-record"
+cmp "$work/leaf-record/body.bin" "$work/direct-record/body.bin"
+
+python3 -IB core/verify.py "$src/encode_record.pel" \
+  --interface "$src/encode_record/interface.peli" --caller "$src/try_encode/main.pel" \
+  --out "$work/joined-build"
+python3 -IB core/offer.py pack "$work/joined-build" "$work/joined-record"
+for package in "$work/direct-record" "$work/joined-record"
+do
+  "$accept" --verify "$work/record-claim" "$record_pin" "$package"
+done
+```
+
+With no caller source, `offer.py caller` prepares just the change of
+convention. The adapter must prove that the input conditions, claims about
+the result and memory effects agree. A caller proof alone cannot establish
+that x16 and x17 are preserved.
+
 ## What acceptance means
 
 The [target definitions](../proof/target.thy) describe a model of AArch64.

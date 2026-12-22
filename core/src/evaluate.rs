@@ -224,11 +224,16 @@ impl Evaluation<'_, '_> {
                     return Ok(Some((value, Version::Final)));
                 }
                 Outcome::Return(x, v) => return Ok(Some((self.eval(*x)?, *v))),
+                Outcome::Enter => return Ok(None),
                 Outcome::Traverse {
+                    entry,
                     header,
                     step,
                     finish,
                 } => {
+                    if let Some(answer) = self.run(entry)? {
+                        return Ok(Some(answer));
+                    }
                     self.cursor = self.eval(header.initial[0])?;
                     self.carried = header.initial[1..]
                         .iter()
