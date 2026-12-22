@@ -994,6 +994,9 @@ pub fn using<'a>(f: &'a Function, import: Option<&'a Declaration>) -> Result<Mod
     if !f.specs.is_empty() || f.ensures.iter().any(|(_, c)| c.specified()) {
         return Err("specification functions need a control graph".into());
     }
+    if !f.helpers.is_empty() {
+        return Err("several functions need a control graph".into());
+    }
     if import.is_some_and(|m| !m.library.clauses.is_empty()) {
         return Err("a caller cannot use specification functions yet".into());
     }

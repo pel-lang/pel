@@ -621,6 +621,24 @@ before a call applies it to each `v`. [sort](examples/sort.pel) proves
 that the bytes are in order and that each value occurs as often as
 before.
 
+A file can define several functions. The last one is the selected
+function, and it can call the functions before it.
+
+```
+fn skip(s: &[u8], from: usize) -> usize
+    requires from <= s.len()
+    ensures from <= result, result <= s.len()
+```
+
+The compiler proves each function once. A call relies only on the
+contract of the called function, and the caller proves what it
+requires. An argument can be a part of a slice, such as `out[10..end]`.
+After a call that writes, the bytes outside that part are unchanged.
+The functions share one image without a stack. Registers a function
+does not use keep their values across a call. Recursion is not
+supported yet. [packet](examples/packet.pel) builds a message with two
+helpers and proves its length, its checksum and its copy of the input.
+
 A caller cannot import a contract with a specification function yet.
 
 General alias reasoning between dynamic offsets is outside this subset.

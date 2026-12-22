@@ -1,6 +1,6 @@
 use super::spec::{Actual, Tree, View};
 use super::{plain, Claim, Fact, Flow, Node, Path, Slot, Term};
-use crate::model::{Cmp, Size};
+use crate::model::{Cmp, Region, Size};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
@@ -16,6 +16,7 @@ pub(super) struct Known {
     pub cases: Vec<Vec<Path>>,
     pub live: Vec<Term>,
     pub mask: String,
+    pub fixed: Vec<(Region, String)>,
 }
 
 impl Known {
@@ -81,6 +82,7 @@ pub(super) struct Solver<'a> {
     limit: usize,
     live: Vec<Term>,
     mask: String,
+    fixed: Vec<(Region, String)>,
 }
 
 const ARITH: &str = "{ assumption | arith | { diffs; arith } | close | simp }";
@@ -95,6 +97,7 @@ impl<'a> Solver<'a> {
             limit: STEPS,
             live: Vec::new(),
             mask: String::new(),
+            fixed: Vec::new(),
         }
     }
 
@@ -115,6 +118,7 @@ impl<'a> Solver<'a> {
         state.facts.extend(known.facts());
         self.live.clone_from(&known.live);
         self.mask.clone_from(&known.mask);
+        self.fixed.clone_from(&known.fixed);
         for claim in known.claims.iter().filter(|c| !c.is_plain()) {
             let name = self.fresh("rule");
             let text = self.flow.announce(claim, &plain);
@@ -162,7 +166,8 @@ impl<'a> Solver<'a> {
                 | Node::Param(_)
                 | Node::Answer
                 | Node::Memory
-                | Node::After => {}
+                | Node::After
+                | Node::Link => {}
                 Node::Load(memory, _, index, _) => {
                     visit(flow, memory, seen, out);
                     visit(flow, index, seen, out);
@@ -625,6 +630,32 @@ impl<'a> Solver<'a> {
         progress
     }
 
+    fn steady(
+        &mut self,
+        s: &State,
+        memory: Term,
+        region: Region,
+        index: Term,
+        size: Size,
+    ) -> Option<String> {
+        if !self.live.contains(&memory) {
+            return None;
+        }
+        let outside = self.fixed.iter().find(|f| f.0 == region)?.1.clone();
+        let width = self.flow.constant(size.bytes());
+        let end = self.flow.term(Node::Add(index, width));
+        let length = self.flow.term(Node::Arg(region.length()));
+        if !self.flow.entails(&s.facts, Fact(end, Cmp::Le, length)) {
+            return None;
+        }
+        let mask = &self.mask;
+        Some(if size == Size::Byte {
+            format!("apply live_read \"{mask}\" >> {{ assumption | {{ {outside} }} }}")
+        } else {
+            format!("apply live_packed_read \"{}\" \"{mask}\" {{ assumption }} {{ intro; have outside \"~({mask} x)\" {{ {outside} }}; absurd }}", size.bytes())
+        })
+    }
+
     fn inherit(&self, s: &mut State, x: Term, y: Term) {
         if let Some(&depth) = s.depth.get(&x) {
             s.depth.entry(y).or_insert(depth);
@@ -637,6 +668,14 @@ impl<'a> Solver<'a> {
         };
         if s.opened.contains(&x) {
             return false;
+        }
+        if let Some(proof) = self.steady(s, memory, to, j, read) {
+            s.opened.insert(x);
+            let entry = self.flow.term(Node::Memory);
+            let y = self.flow.term(Node::Load(entry, to, j, read));
+            self.inherit(s, x, y);
+            self.learn(s, Fact(x, Cmp::Eq, y), &proof);
+            return true;
         }
         let Node::Store(before, at, i, value, wrote) = self.flow.node(memory) else {
             let other = s
@@ -923,19 +962,38 @@ impl<'a> Solver<'a> {
                     (b, a)
                 };
                 if self.flow.node(inner) != Node::Param(p) {
-                    return None;
+                    return self.flow.invert(pattern, p, x);
                 }
                 match self.flow.node(x) {
                     Node::Add(y, c) if c == shift => Some(y),
                     Node::Add(y, c) if y == shift => Some(c),
-                    _ => {
-                        let (n, c) = (self.flow.number(x)?, self.flow.number(shift)?);
-                        Some(self.flow.constant(n.checked_sub(c)?))
-                    }
+                    _ => self.flow.invert(pattern, p, x),
                 }
             }
+            Node::Sub(..) | Node::Mul(..) => self.flow.invert(pattern, p, x),
             _ => None,
         }
+    }
+
+    fn indices(&self, f: Fact) -> Vec<Term> {
+        let mut out = Vec::new();
+        for x in self.atoms(&[], f) {
+            match self.flow.node(x) {
+                Node::Load(_, _, index, _) => out.push(index),
+                Node::Spec(_, list) => {
+                    for actual in &self.flow.lists[list] {
+                        match *actual {
+                            Actual::Slice(_, _, start, len) => out.extend([start, len]),
+                            Actual::Scalar(y) => out.push(y),
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
     }
 
     fn triggers(&self, claim: &Claim, p: usize) -> Vec<Term> {
@@ -1031,7 +1089,42 @@ impl<'a> Solver<'a> {
                     None => String::new(),
                 };
                 let close = format!(" {ARITH}").repeat(guards.len());
-                self.learn(s, fact, &format!("apply {name}{given}{close}"));
+                let text = match self.flow.show(x, &plain) {
+                    zero if zero == "0" => "(0)".to_string(),
+                    text => text,
+                };
+                let names = |slot: Slot| match (slot, claim.bound) {
+                    (Slot::Param(q), Some((p, ..))) if p == q => text.clone(),
+                    (slot, _) => plain(slot),
+                };
+                let raw = self.flow.state(claim.goal, &names);
+                let rule = format!("apply {name}{given}{close}");
+                if raw == self.state(fact) {
+                    self.learn(s, fact, &rule);
+                } else {
+                    let mut evens = String::new();
+                    let mut names_of = Vec::new();
+                    for y in self.indices(claim.goal) {
+                        let from = self.flow.show(y, &names);
+                        let to = self.flow.replace(y, &map);
+                        let to = self.flow.show(to, &plain);
+                        if from != to && from != "(0)" {
+                            let name = format!("even{}", names_of.len());
+                            write!(
+                                evens,
+                                "have {name} \"{from} = {to}\" {{ arith | {{ diffs; arith }} }}; "
+                            )
+                            .unwrap();
+                            names_of.push(name);
+                        }
+                    }
+                    names_of.push("add_zero".into());
+                    let evens = format!(
+                        "{evens}unfold_at raw [{}]; {{ assumption | arith }}",
+                        names_of.join(", ")
+                    );
+                    self.learn(s, fact, &format!("{{ {rule} }} | {{ have raw \"{raw}\" {{ {rule} }}; {{ assumption | arith | {{ {evens} }} | {{ simp [add_assoc] >> {ARITH} }} }} }}"));
+                }
                 progress = true;
             }
         }
@@ -1110,6 +1203,9 @@ impl<'a> Solver<'a> {
         }
         let mut seen = Vec::new();
         for &x in atoms {
+            if self.carried(s, x, splits) {
+                return true;
+            }
             let Node::Spec(k, list) = self.flow.node(x) else {
                 continue;
             };
@@ -1122,7 +1218,7 @@ impl<'a> Solver<'a> {
             if self.renew(s, x, k, list) {
                 return true;
             }
-            if let Some(y) = self.earlier(k, list) {
+            for y in self.earlier(s, k, list) {
                 if self.pair(s, x, y, splits) {
                     return true;
                 }
@@ -1170,19 +1266,73 @@ impl<'a> Solver<'a> {
             .find_map(|&Fact(a, op, b)| (op == Cmp::Eq && a == memory && a != b).then_some(b))
     }
 
-    fn earlier(&mut self, k: usize, list: usize) -> Option<Term> {
-        let mut words = self.flow.lists[list].clone();
-        let mut found = false;
-        for word in &mut words {
-            if let Actual::Slice(memory, ..) = word {
-                if let Node::Store(before, ..) = self.flow.node(*memory) {
-                    *memory = before;
-                    found = true;
+    fn kin(&self, s: &State, memory: Term) -> Vec<Term> {
+        if let Node::Store(before, ..) = self.flow.node(memory) {
+            return vec![before];
+        }
+        let mut out = Vec::new();
+        for (_, claim) in &s.rules {
+            let sides = [claim.goal.0, claim.goal.2].map(|x| self.flow.node(x));
+            if let [Node::Load(a, r, i, m), Node::Load(b, q, j, n)] = sides {
+                let same = claim.goal.1 == Cmp::Eq && (r, i, m) == (q, j, n);
+                if same && a == memory && a != b && !out.contains(&b) {
+                    out.push(b);
                 }
             }
         }
-        let words = self.flow.list(words);
-        found.then(|| self.flow.term(Node::Spec(k, words)))
+        out
+    }
+
+    fn earlier(&mut self, s: &State, k: usize, list: usize) -> Vec<Term> {
+        let mut out = Vec::new();
+        let mut memories = BTreeSet::new();
+        for word in &self.flow.lists[list] {
+            if let Actual::Slice(memory, ..) = word {
+                memories.insert(*memory);
+            }
+        }
+        for memory in memories {
+            for before in self.kin(s, memory) {
+                let mut words = self.flow.lists[list].clone();
+                for word in &mut words {
+                    if let Actual::Slice(m, ..) = word {
+                        if *m == memory {
+                            *m = before;
+                        }
+                    }
+                }
+                let words = self.flow.list(words);
+                out.push(self.flow.term(Node::Spec(k, words)));
+            }
+        }
+        out
+    }
+
+    fn carried(&mut self, s: &mut State, x: Term, splits: usize) -> bool {
+        let Node::Load(memory, region, index, size) = self.flow.node(x) else {
+            return false;
+        };
+        if size == Size::Byte || matches!(self.flow.node(memory), Node::Store(..)) {
+            return false;
+        }
+        for before in self.kin(s, memory) {
+            let y = self.flow.term(Node::Load(before, region, index, size));
+            let fact = Fact(x, Cmp::Eq, y);
+            if s.facts.contains(&fact) || !s.paired.insert((x, y, splits)) {
+                continue;
+            }
+            let mark = self.out.len();
+            let width = self.flow.constant(size.bytes());
+            let views = [memory, before].map(|m| (m, region, index, width));
+            if self.agree(s, views, width).is_none() {
+                self.out.truncate(mark);
+                continue;
+            }
+            self.inherit(s, x, y);
+            self.learn(s, fact, "apply load_match >> assumption");
+            return true;
+        }
+        false
     }
 
     fn pair(&mut self, s: &mut State, x: Term, y: Term, splits: usize) -> bool {

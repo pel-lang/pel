@@ -45,6 +45,17 @@ pub enum Insn<R = Reg> {
 }
 
 impl Insn {
+    pub fn written(self) -> Option<Reg> {
+        use Insn::*;
+        match self {
+            Movz(d, _) | Movk(d, ..) | Mov(d, _) | Field(d, ..) => Some(d),
+            Add(d, ..) | Mul(d, ..) | Div(d, ..) | And(d, ..) | Or(d, ..) | Xor(d, ..) => Some(d),
+            Lslv(d, ..) | Lsrv(d, ..) | Addi(d, ..) | Sub(d, ..) | Subi(d, ..) => Some(d),
+            Load(d, ..) => Some(d),
+            _ => None,
+        }
+    }
+
     pub fn encode(self) -> u32 {
         use Insn::*;
         let rd = |d: Reg| d as u32;
