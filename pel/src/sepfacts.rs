@@ -15,50 +15,11 @@ fn com(out: &Path, name: &str) -> Option<String> {
     None
 }
 
-fn pcs(printed: &str, name: &str, count: usize) -> Option<Vec<usize>> {
-    let line = printed.lines().find(|l| l.starts_with(&format!("print pel_{name}_marked")))?;
-    let list: Vec<&str> = line.split("Cons ").skip(1).collect();
-    let mut out = vec![];
-    for j in 0..count {
-        let key = format!("(Movz 10 {})", crate::direct::MARK + j);
-        let at = list.iter().position(|i| i.trim().starts_with(&key))?;
-        out.push(4 * (at.checked_sub(2 * j)?));
-    }
-    Some(out)
-}
-
-pub(super) fn arm_ends(printed: &str, name: &str, count: usize) -> Vec<bool> {
-    let Some(line) = printed.lines().find(|l| l.starts_with(&format!("print pel_{name}_marked"))) else { return vec![false; count] };
-    let list: Vec<&str> = line.split("Cons ").skip(1).collect();
-    let mut targets = vec![];
-    for (i, t) in list.iter().enumerate() {
-        let t = t.trim().trim_start_matches('(');
-        let inner = t.split(')').next().unwrap_or_default();
-        let mut words = inner.split_whitespace();
-        let op = words.next().unwrap_or_default();
-        if !["Branch", "Bne", "Beq", "Blo", "Bhs", "Bhi", "Bls", "Cbz", "Cbnz"].contains(&op) {
-            continue;
-        }
-        if let Some(k) = words.last().and_then(|w| w.parse::<usize>().ok()).filter(|k| *k < 1 << 40) {
-            targets.push(i + k / 4);
-        }
-    }
-    (0..count)
-        .map(|j| {
-            let key = format!("(Movz 10 {})", crate::direct::MARK + j);
-            list.iter().position(|i| i.trim().starts_with(&key)).is_some_and(|at| targets.contains(&(at + 2)))
-        })
-        .collect()
-}
-
-pub(super) fn marks(out: &Path, name: &str, printed: &str) -> Result<Vec<(String, usize)>, String> {
+pub(super) fn marks(out: &Path, name: &str, printed: &str) -> Result<Vec<(String, crate::points::Place)>, String> {
     let Some(com) = com(out, name) else { return Ok(vec![]) };
     let preds = crate::direct::asserts(&com).0;
-    if preds.is_empty() {
-        return Ok(vec![]);
-    }
-    let at = pcs(printed, name, preds.len()).ok_or("drive: the places of the asserts are not known")?;
-    Ok(preds.into_iter().zip(at).collect())
+    let positions = crate::points::places(printed, &format!("pel_{name}"), preds.len())?;
+    Ok(preds.into_iter().zip(positions).collect())
 }
 
 pub(super) fn unwrapped(text: &str) -> String {
@@ -114,15 +75,16 @@ fn local_views(text: String, pieces: &[super::Pt]) -> String {
     out
 }
 
-pub(super) fn wire(out: &Path, name: &str, printed: &str, text: &str, s: &Shape, cx: Option<&Ctx>) -> String {
+pub(super) fn wire(out: &Path, name: &str, printed: &str, text: &str, s: &Shape, cx: Option<&Ctx>) -> Result<String, String> {
     let text = unwrap(text);
     let text = text.as_str();
-    let Some(com) = com(out, name) else { return text.to_string() };
+    let Some(com) = com(out, name) else { return Ok(text.to_string()) };
     let preds = crate::direct::asserts(&com).0;
     if preds.is_empty() || !text.contains("\n  have cq \"") {
-        return text.to_string();
+        return Ok(text.to_string());
     }
-    let Some(at) = pcs(printed, name, preds.len()) else { return text.to_string() };
+    let places = crate::points::places(printed, &format!("pel_{name}"), preds.len())?;
+    let at: Vec<_> = places.iter().map(|p| p.pc).collect();
     let mem = |n: usize, pc: usize| -> Option<String> {
         match cx {
             None => s.pieces.iter().position(|p| p.base == n).map(|i| match s.pieces[i].mutable {
@@ -196,7 +158,7 @@ pub(super) fn wire(out: &Path, name: &str, printed: &str, text: &str, s: &Shape,
         alts.push(format!("{{ apply pel_{name}_route \"{j}\"; {proof} }}"));
     }
     if alts.is_empty() {
-        return text.to_string();
+        return Ok(text.to_string());
     }
     let each = if logged && super::sepev::sys() {
         "conjs >> { assumption | hfrw | arith | { hfrw; arith } | { rewrite [sview_def, scount_def, kseq_len, sq_len_sub, diff_none]; { assumption | arith | { intro; intro; simp_all [sq_at_sub, sq_len_sub, diff_none]; { assumption | arith | { relevant; { akin | auto } } } } } } }"
@@ -244,11 +206,11 @@ pub(super) fn wire(out: &Path, name: &str, printed: &str, text: &str, s: &Shape,
         true => format!("{hold}define pel_{name}_markl (p:num) (j:num) (P:(num -> num) -> pieces -> elog -> bool) = T;\n\n"),
         false => hold,
     };
-    format!(
+    Ok(format!(
         "define pel_{name}_mark (p:num) (j:num) (P:(num -> num) -> pieces -> bool) = T;\n\n{hold}\
          theorem pel_{name}_route: !(j:num) b. b ==> (j = j /\\ b)\n\
          proof intro; split {{ simp [] }} {{ assumption }} qed\n\n{body}"
-    )
+    ))
 }
 
 fn last_alt(body: &str, pat: &str, alt: &str) -> String {
@@ -306,10 +268,10 @@ fn unwrap(text: &str) -> String {
     out + rest
 }
 
-pub(super) fn leaf(out: &Path, name: &str, printed: &str, text: &str) -> String {
+pub(super) fn leaf(out: &Path, name: &str, printed: &str, text: &str) -> Result<String, String> {
     match super::shape(out, name) {
         Ok(s) => wire(out, name, printed, text, &s, None),
-        Err(_) => text.to_string(),
+        Err(_) => Ok(text.to_string()),
     }
 }
 

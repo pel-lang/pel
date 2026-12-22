@@ -134,25 +134,36 @@ def cases(image):
         yield row("blocked-" + str(i), b"\2\0\0" + tail, b"\1\0", 1, "would-block")
 
 
+def linked_library(suite, name, outputs, dependencies=()):
+    root = CHECK["ROOT"]
+    app, kit, policy, data = suite.component(name, name, source=root / "examples" / name)
+    packages = {name: kit, **{dep: suite.work / (dep + ".kit") for dep in dependencies}}
+    binary = suite.work / (name + "-client")
+    suite.run("cc", "-std=c17", "-Wall", "-Wextra", "-Werror", "-O2",
+              *(arg for folder in packages.values() for arg in ("-I", folder)),
+              root / "hol/clients" / (name + ".c"),
+              *(folder / "macos-arm64" / ("lib" + lib + ".a") for lib, folder in packages.items()),
+              "-o", binary)
+    receipt = suite.verify(kit, policy, [binary])
+    if set(receipt["exports"]) != {name + "_" + fn for fn in outputs} or receipt["body_sha256"] != data["code"]:
+        raise ValueError("unexpected exports or code in " + name)
+    functions = []
+    for fn, result in outputs.items():
+        symbol = name + "_" + fn
+        checked = receipt["exports"][symbol]
+        project, = (app / "build/library-1").glob("*/" + fn)
+        claims = {"program_machine_code", "program_sized", "pel_main_unique", "pel_main_unique_" + result}
+        if set(checked["checked_theorems"]) != claims or checked["function_sha256"] != data["code"][symbol]:
+            raise ValueError("missing contract or output check for " + symbol)
+        functions.append((project, checked["function_sha256"]))
+    return receipt, functions, binary
+
+
 def library(system, suite):
     source = CHECK["ROOT"] / "examples/bytemap"
-    app, kit, policy, data = suite.component("bytemap", "bytemap", source=source)
-    binary = suite.work / "client"
-    suite.run("cc", "-std=c17", "-Wall", "-Wextra", "-Werror", "-O2", "-I", kit,
-              CHECK["ROOT"] / "hol/clients/bytemap.c", kit / "macos-arm64/libbytemap.a", "-o", binary)
-    receipt = suite.verify(kit, policy, [binary])
-    expected = {"bytemap_map_put", "bytemap_map_read", "bytemap_map_delete"}
-    if set(receipt["exports"]) != expected or receipt["body_sha256"] != data["code"]:
-        raise ValueError("unexpected exports or code")
-    functions = []
-    for name, checked in receipt["exports"].items():
-        short = name.removeprefix("bytemap_")
-        project, = (app / "build/library-1").glob("*/" + short)
-        result = "out" if short == "map_read" else "table"
-        claims = {"program_machine_code", "program_sized", "pel_main_unique", "pel_main_unique_" + result}
-        if set(checked["checked_theorems"]) != claims or checked["function_sha256"] != data["code"][name]:
-            raise ValueError("missing contract or output check for " + name)
-        functions.append((project, checked["function_sha256"]))
+    receipt, functions, binary = linked_library(suite, "bytemap", {
+        "map_put": "table", "map_read": "out", "map_delete": "table",
+    })
     inputs = {p.name: p.read_bytes() for p in source.iterdir() if p.suffix in {".pel", ".peli"}}
     inputs["pel.toml"] = b'target = "function"\npath = "driver"\n'
     inputs["main.pel"] = (CHECK["ROOT"] / "hol/clients/map_take.pel").read_bytes()
@@ -162,7 +173,18 @@ def library(system, suite):
     return receipt, check_native(binary), functions, inputs
 
 
-def rejections(suite, inputs, program):
+def recovery(suite):
+    source = CHECK["ROOT"] / "examples/kvprotocol"
+    shutil.copytree(source, suite.work / "kvprotocol", ignore=shutil.ignore_patterns("build"))
+    receipt, functions, binary = linked_library(suite, "kvlog", {"recover": "table"}, ("bytemap",))
+    outcome = suite.run(binary).decode().strip()
+    print("recovery", outcome, flush=True)
+    project, _ = functions[0]
+    inputs = {p.name: p.read_bytes() for p in project.iterdir() if p.suffix in {".pel", ".peli", ".toml"}}
+    return dict(receipt=receipt, outcome=outcome), functions, inputs
+
+
+def rejections(suite, inputs, program, log):
     read = inputs["map_read.pel"].replace(b"pub fn map_read", b"pub fn main")
     cases = (
         ("stale", inputs, "main.pel",
@@ -174,6 +196,10 @@ def rejections(suite, inputs, program):
          ["error: exact mode: uniqueness unproved", "could not prove uniqueness of out"]),
         ("hash", inputs, "key_hash.pel", b"h * 31", b"h * 29",
          ["error: key_hash: no proof", "could not show: MOD (spec_key_prefix"]),
+        ("offset", log, "main.pel", b"p = p + step - 1;", b"p = p + step - 2;",
+         ["error: main: no proof", "could not show:", "spec_scanning"]),
+        ("rejected", log, "advance.pel", b"return 3;", b"return 1;",
+         ["error: advance: no proof", "could not show: 1 = spec_step_code"]),
         ("reply", program, "reply_value.pel", b"reply[0] = 0;", b"reply[0] = 1;",
          ["error: reply_value: no proof", "the ensures of reply_value at this return"]),
     )
@@ -188,7 +214,7 @@ def rejections(suite, inputs, program):
 
 def changed_dependency(suite, previous):
     other = suite.work / "changed"
-    for part in ("bytemap", "kvcli"):
+    for part in ("bytemap", "kvprotocol", "kvcli"):
         shutil.copytree(CHECK["ROOT"] / "examples" / part, other / part, ignore=shutil.ignore_patterns("build"))
     for name in ("key_hash.pel", "hash.peli"):
         path = other / "bytemap" / name
@@ -211,8 +237,11 @@ def changed_dependency(suite, previous):
 def main():
     system, suite, verifier = CHECK["setup"]("Verify variable-length byte storage and its Linux command.")
     commands = system["COMMANDS"]
+    system["LANGUAGE"]["branch_points"](suite)
     receipt, counts, functions, inputs = library(system, suite)
     print("native outcomes", counts, flush=True)
+    recovered, logs, log = recovery(suite)
+    functions.extend(logs)
     project = CHECK["ROOT"] / "examples/kvcli"
     _, sources, _, _, _ = commands["application_inputs"](project)
     shutil.copytree(project, suite.work / "source_kvcli", ignore=shutil.ignore_patterns("build"))
@@ -225,8 +254,8 @@ def main():
     suite.guests.extend(cases(image))
     replay = commands["command_replay"](suite, [target], functions)
     print(replay, flush=True)
-    data = dict(command=artifact, library=receipt, outcomes=counts, independent=replay,
-                refused=list(rejections(suite, inputs, sources)), changed=changed_dependency(suite, app))
+    data = dict(command=artifact, library=receipt, recovery=recovered, outcomes=counts, independent=replay,
+                refused=list(rejections(suite, inputs, sources, log)), changed=changed_dependency(suite, app))
     CHECK["finish"](system, suite, verifier, data)
 
 

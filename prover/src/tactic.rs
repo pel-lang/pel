@@ -22,6 +22,8 @@ mod reflect;
 mod sep;
 #[path = "sepdrive.rs"]
 mod sepdrive;
+#[path = "sepview.rs"]
+mod sepview;
 #[path = "sepfast.rs"]
 mod sepfast;
 #[path = "relevant.rs"]

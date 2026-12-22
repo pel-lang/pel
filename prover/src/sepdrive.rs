@@ -15,11 +15,18 @@ struct Drv {
     loops: Vec<(u128, Term, Term)>,
     saved: Option<String>,
     arrays: Vec<(u128, i128, i128)>,
-    marks: Vec<(u128, usize, Term, bool)>,
+    marks: Vec<Mark>,
     lemmas: Vec<String>,
     joins: Vec<(u128, u128)>,
     rets: Vec<u128>,
     back: std::cell::OnceCell<BackScripts>,
+}
+
+struct Mark {
+    pc: u128,
+    index: usize,
+    term: Term,
+    entries: Option<Vec<u128>>,
 }
 
 struct BackScripts {
@@ -891,8 +898,11 @@ fn has_const(t: &Term, name: &str) -> bool {
     }
 }
 
-fn reads_updated_view(t: &Term) -> bool {
+fn reads_view(t: &Term) -> bool {
     let Kind::App(f, x) = t.kind() else { return false };
+    if is_const(f, "sq_len") && is_const(&strip_app(x).0, "sq_sub") {
+        return true;
+    }
     if let Kind::App(h, s) = f.kind() {
         if is_const(h, "sq_at") {
             let (head, args) = strip_app(s);
@@ -901,7 +911,7 @@ fn reads_updated_view(t: &Term) -> bool {
             }
         }
     }
-    reads_updated_view(f) || reads_updated_view(x)
+    reads_view(f) || reads_view(x)
 }
 
 fn has_spec(t: &Term) -> bool {
@@ -1127,7 +1137,7 @@ impl Context {
         let mut out: Vec<Thm> = vec![];
         let cells = std::cell::OnceCell::new();
         for (_, t) in &input.asms {
-            if !reads_updated_view(t) {
+            if !reads_view(t) {
                 continue;
             }
             let Ok(simp) = cells.get_or_init(|| {
@@ -1280,6 +1290,13 @@ impl Context {
     }
 
     pub(super) fn norms(&self, g: &Goal, mode: u8, k: Next) -> Res<Thm> {
+        if mode == 0 {
+            if let Some(step) = self.canonical_views(g)? {
+                if let Ok(th) = self.norm_facts(&g.to(&rhs(&step)?), mode, k) {
+                    return Thm::eq_mp(&sym(&step)?, &th);
+                }
+            }
+        }
         let split = |t: &Term| small(t, &mut 768) && has_const(t, "sq_at") &&
             (has_const(t, "sq_cat") || (has_const(t, "sq_sub") && has_const(t, "sq_put")));
         if mode == 0 && small(&g.concl, &mut 2048) && has_const(&g.concl, "sq_at")
@@ -1895,8 +1912,17 @@ impl Context {
         let mut marks = vec![];
         for (n, t) in &g.asms {
             let Some((l, _)) = t.dest_eq() else { continue };
-            if let Some((pc, j)) = n.strip_prefix("dm").and_then(|d| d.split_once('_')).and_then(|(a, b)| Some((a.parse::<u128>().ok()?, b.trim_end_matches('e').parse::<usize>().ok()?))) {
-                marks.push((pc, j, l.clone(), n.ends_with('e')));
+            if let Some((pc, tail)) = n.strip_prefix("dm").and_then(|d| d.split_once('_')) {
+                let (idx, entries) = match tail.split_once('e') {
+                    Some((idx, edges)) => {
+                        let entries = edges.split_terminator('e').map(str::parse::<u128>).collect::<Result<Vec<_>, _>>().map_err(|_| "drive: invalid assertion edges")?;
+                        (idx, Some(entries))
+                    }
+                    None => (tail, None),
+                };
+                if let (Ok(pc), Ok(index)) = (pc.parse(), idx.parse()) {
+                    marks.push(Mark { pc, index, term: l.clone(), entries });
+                }
             }
             if let Some(pc) = n.strip_prefix("li").and_then(|d| d.parse::<u128>().ok()) {
                 let m = g.asms.iter().find(|(x, _)| *x == format!("lm{pc}")).and_then(|(_, y)| y.dest_eq().map(|e| e.0.clone())).ok_or("drive: a loop without a measure")?;
@@ -2002,6 +2028,36 @@ impl Context {
         })
     }
 
+    pub(super) fn dr_jump(&self, g: &Goal, pc: &Term, premise: &Term, k: Next) -> Res<Thm> {
+        let d = drv();
+        if d.marks.is_empty() {
+            return k(g);
+        }
+        let body = dest_binary("==>", premise).map(|(_, t)| t);
+        let (_, dest, _) = tri_parts(body.as_ref().unwrap_or(premise)).ok_or("drive: missing branch destination")?;
+        let (_, to) = super::sep::split_pc(&dest);
+        if !d.marks.iter().any(|m| m.pc == to && m.entries.is_some()) {
+            return k(g);
+        }
+        let (_, from) = super::sep::split_pc(pc);
+        let mut sub = g.clone();
+        let prefix = format!("pe{to}_");
+        sub.asms.retain(|(label, _)| !label.starts_with(&prefix));
+        let mut facts = vec![];
+        for mark in &d.marks {
+            if mark.pc == to && mark.entries.as_ref().is_some_and(|edges| edges.contains(&from)) {
+                let flag = Thm::refl(&crate::arith::mk_numeral(to * 1000 + mark.index as u128)?)?;
+                sub.asms.push((format!("{prefix}{}", mark.index), flag.concl().clone()));
+                facts.push(flag);
+            }
+        }
+        let mut th = k(&sub)?;
+        for flag in facts {
+            th = prove_hyp(&flag, &th)?;
+        }
+        Ok(th)
+    }
+
     pub(super) fn dr_head(&self, g: &Goal, defs: &[String], k: Next) -> Res<Option<Thm>> {
         let Some((_, pc, _)) = tri_parts(&g.concl) else { return Ok(None) };
         let (_, n) = super::sep::split_pc(&pc);
@@ -2011,14 +2067,6 @@ impl Context {
                 self.dr_note(g, defs, n)?;
             }
             return Ok(Some(fake(&g.concl)?));
-        }
-        let ends: Vec<(String, u128)> = drv().marks.iter().filter(|m| m.3 && m.0 == n + 4).map(|m| (format!("pe{}_{}", m.0, m.1), m.0 * 1000 + m.1 as u128)).filter(|x| !g.asms.iter().any(|(y, _)| *y == x.0)).collect();
-        if let Some((name, tag)) = ends.first() {
-            let flag = Thm::refl(&crate::arith::mk_numeral(*tag)?)?;
-            let mut sub = g.clone();
-            sub.asms.push((name.clone(), flag.concl().clone()));
-            let th = self.sx(&sub, defs, true, k)?;
-            return prove_hyp(&flag, &th).map(Some);
         }
         if drv().rets.contains(&n) && !g.asms.iter().any(|(y, _)| *y == format!("pr{n}")) {
             let flag = Thm::refl(&crate::arith::mk_numeral(7_000_000 + n)?)?;
@@ -2048,7 +2096,31 @@ impl Context {
         if let Some(j) = pending {
             return self.dr_join(g, defs, j, skip, k).map(Some);
         }
-        if skip && !drv().joins.iter().any(|j| j.0 == n) {
+        let d = drv();
+        if d.marks.iter().any(|m| m.entries.is_some() && m.pc == n + 4) {
+            let mut sub = g.clone();
+            let mut flags = vec![];
+            for mark in d.marks.iter().filter(|m| m.entries.is_some() && m.pc == n + 4) {
+                let name = format!("pe{}_{}", mark.pc, mark.index);
+                if g.asms.iter().any(|(y, _)| *y == name) {
+                    continue;
+                }
+                let flag = Thm::refl(&crate::arith::mk_numeral(mark.pc * 1000 + mark.index as u128)?)?;
+                sub.asms.push((name, flag.concl().clone()));
+                flags.push(flag);
+            }
+            if !flags.is_empty() {
+                if skip {
+                    SKIP.with(|x| x.set(Some(n)));
+                }
+                let mut th = self.sx(&sub, defs, true, k)?;
+                for flag in flags {
+                    th = prove_hyp(&flag, &th)?;
+                }
+                return Ok(Some(th));
+            }
+        }
+        if skip && !d.joins.iter().any(|j| j.0 == n) {
             return Ok(None);
         }
         self.dr_mark(g, defs, n, false, &mut |s| {
@@ -2063,9 +2135,9 @@ impl Context {
 
     fn dr_mark_in(&self, g: &Goal, defs: &[String], n: u128, back: bool, k: Next) -> Res<Option<Thm>> {
         let d = drv();
-        let live = |m: &(u128, usize, Term, bool)| m.0 == n && match m.3 {
-            true => g.asms.iter().any(|(y, _)| *y == format!("pe{}_{}", m.0, m.1)) && !g.asms.iter().any(|(y, _)| *y == format!("hf{n}x{}", m.1)),
-            false => !back,
+        let live = |m: &Mark| m.pc == n && match &m.entries {
+            Some(_) => g.asms.iter().any(|(y, _)| *y == format!("pe{}_{}", m.pc, m.index)) && !g.asms.iter().any(|(y, _)| *y == format!("hf{n}x{}", m.index)),
+            None => !back,
         };
         let assume = dry() && !back;
         if assume && !DRY.with(|x| x.borrow().last().is_some_and(|x| x.join)) || !d.marks.iter().any(live) {
@@ -2130,7 +2202,7 @@ impl Context {
         let optional = staged && !assume && d.lemmas.iter().all(|l| l.ends_with('~'));
         let mut sub = g.clone();
         let mut made: Vec<Thm> = vec![];
-        for (_, j, lam, _) in d.marks.iter().filter(|m| live(m)) {
+        for Mark { index: j, term: lam, .. } in d.marks.iter().filter(|m| live(m)) {
             let lams = [lam];
             let maps = self.dr_maps(&sub, defs, &r, &list, &lams)?;
             let mut fact = self.dr_inst(&sub, lam, &r, &maps)?;
@@ -2195,9 +2267,25 @@ impl Context {
             if is_const(&fact, "T") || sub.asms.iter().any(|(_, x)| *x == fact) {
                 continue;
             }
-            let occurrence = d.marks.iter().filter(|m| m.0 == n && m.1 < *j).count();
+            let occurrence = d.marks.iter().filter(|m| m.pc == n && m.index < *j).count();
             let line = crate::labels::line_of(n, 'a', occurrence);
             let label = line.map(|l| format!("line {l}: this assert")).unwrap_or_else(|| format!("this assert at q + {n}"));
+            let mut target = fact.clone();
+            let mut depth = 0;
+            while let Some((prefix, rest)) = dest_binary("/\\", &target) {
+                if !prefix.dest_eq().is_some_and(|(x, y)| x == y) {
+                    break;
+                }
+                target = rest;
+                depth += 1;
+            }
+            let mut declared = String::new();
+            if depth != 0 && !named.is_empty() {
+                let choices = named.iter().map(|name| format!("{{ apply {name} }}")).collect::<Vec<_>>().join(" | ");
+                declared = format!("{}{}{} | ", "{ split { simp [] } { ".repeat(depth), choices, " } }".repeat(depth));
+                declared.push_str(&proof);
+            }
+            let proof = if declared.is_empty() { &proof } else { &declared };
             let th = match assume {
                 true => fake(&fact)?,
                 false => match self.oblige_as(&sub, &fact, &proof, &label) {
@@ -3995,6 +4083,12 @@ impl Context {
             sub.push((l.clone(), self.parse(g, &m.len, Some(l.ty()))?));
             sub.push((s.clone(), self.parse(g, &m.seq, Some(s.ty()))?));
         }
+        let mut views = vec![];
+        for args in sub.chunks_exact(3) {
+            if let Some(th) = self.view_equality(g, &args[2].1)? {
+                views.push(th);
+            }
+        }
         let mut scalars = vec![];
         for (v, k) in &reg_of {
             if chain.iter().any(|c| c.1 == *v || c.2 == *v) {
@@ -4131,7 +4225,7 @@ impl Context {
              unfold_at et{site} [{}]\n\
              rewrite [ez{site}, pcat_def]",
             list_text(&zl),
-            ens_defs.iter().cloned().chain(["sq_put_fold".to_string()]).collect::<Vec<_>>().join(", ")
+            ens_defs.iter().cloned().chain(["sq_put_fold".to_string()]).chain((0..views.len()).map(|i| format!("cv{site}x{i}"))).collect::<Vec<_>>().join(", ")
         );
         let mut after = zl.clone();
         after.extend(ws.iter().cloned());
@@ -4143,7 +4237,15 @@ impl Context {
             let cargs: Vec<Arg> = call.args.iter().map(|a| Arg::Str(a.clone())).collect();
             self.apply_named(g1, &on("cs_callp"), &cargs, &mut |sub| {
                 if tri_core(&sub.concl) {
-                    return lab(None, "intro", || self.seq_k(sub, &intro, &mut |s2| lab(None, "chain", || self.dr_add(s2, self.dr_chain(s2), &mut |s4| lab(None, "back", || self.steps(s4, &back, &what, &mut |s3| lab(None, "go", || self.dr_go(s3, k)))))))).map_err(|e| if e.starts_with("sep:") { e } else { format!("sep: {what}: after the call: {e}") });
+                    let mut augmented = sub.clone();
+                    for (i, th) in views.iter().enumerate() {
+                        augmented.asms.push((format!("cv{site}x{i}"), th.concl().clone()));
+                    }
+                    let mut result = lab(None, "intro", || self.seq_k(&augmented, &intro, &mut |s2| lab(None, "chain", || self.dr_add(s2, self.dr_chain(s2), &mut |s4| lab(None, "back", || self.steps(s4, &back, &what, &mut |s3| lab(None, "go", || self.dr_go(s3, k)))))))).map_err(|e| if e.starts_with("sep:") { e } else { format!("sep: {what}: after the call: {e}") })?;
+                    for th in views.iter().rev() {
+                        result = prove_hyp(th, &result)?;
+                    }
+                    return Ok(result);
                 }
                 if dry() {
                     return fake(&sub.concl);
@@ -4324,15 +4426,18 @@ fn view_normalization_distinguishes_the_order_of_slice_and_write() -> Res<()> {
         script.load(theory)?;
     }
     script.load("define sq_at (s:num -> num) i = s i;\n\
+        define sq_len (s:num -> num) = s 0;\n\
         define sq_sub (s:num -> num) a b = \\i. s (a + i);\n\
         define sq_put (s:num -> num) i (v:num) = \\j. if i = j then v else s j;")?;
     for (text, expected) in [
+        ("sq_len (sq_sub s a b) <= c", true),
+        ("sq_len s = b", false),
         ("v = sq_at (sq_sub (sq_put s a v) b c) i", true),
         ("sq_at (sq_put (sq_sub s b c) a v) i < n", false),
         ("sq_at (sq_sub s b c) i = sq_at (sq_put s a v) i", false),
         ("!i. sq_at (sq_sub (sq_put s a v) b c) i = x", false),
     ] {
-        assert_eq!(reads_updated_view(&term(text)?), expected, "{text}");
+        assert_eq!(reads_view(&term(text)?), expected, "{text}");
     }
     Ok(())
 }

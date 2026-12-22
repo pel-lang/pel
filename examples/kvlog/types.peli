@@ -1,0 +1,9 @@
+enum Prefix { End, Incomplete, Malformed, Complete(usize) }
+
+spec fn mutation_size(s: &[u8]) -> nat {
+    if s.len() == 0 { 0 } else {
+        if s[0] > 1 || s.len() >= 3 && s[0] == 0 && s[2] != 0 { 2 } else {
+            if s.len() < 3 || s.len() < 3 + s[1] + s[2] { 1 } else { 3 + s[1] + s[2] }
+        }
+    }
+}

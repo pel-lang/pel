@@ -1,0 +1,14 @@
+{
+  "name": "kvprotocol",
+  "version": "0.1.0",
+  "files": [
+    "command.peli"
+  ],
+  "dependencies": [
+    {
+      "name": "bytemap",
+      "version": "0.1.0",
+      "path": "../bytemap"
+    }
+  ]
+}

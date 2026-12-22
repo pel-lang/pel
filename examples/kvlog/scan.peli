@@ -1,0 +1,137 @@
+spec fn step_code(table: &[u8], log: &[u8]) -> nat {
+    if mutation_size(log) < 3 { mutation_size(log) } else {
+        if command_status(table, log[0..mutation_size(log)]) == 0 { mutation_size(log) + 1 } else { 3 }
+    }
+}
+
+spec fn step_table(table: &[u8], log: &[u8]) -> [u8] {
+    if mutation_size(log) < 3 { table } else {
+        command_table(table, log[0..mutation_size(log)])
+    }
+}
+
+spec fn recovered(table: &[u8], log: &[u8], p: nat, fuel: nat) -> [u8] decreases fuel {
+    if fuel == 0 { table } else {
+        if p >= log.len() || step_code(table, log[p..log.len()]) <= 3 { table } else {
+            recovered(step_table(table, log[p..log.len()]), log,
+                p + step_code(table, log[p..log.len()]) - 1, fuel - 1)
+        }
+    }
+}
+
+spec fn stopped(table: &[u8], log: &[u8], p: nat, fuel: nat) -> nat decreases fuel {
+    if fuel == 0 { p * 4 } else {
+        if p >= log.len() { p * 4 } else {
+            if step_code(table, log[p..log.len()]) <= 3 { p * 4 + step_code(table, log[p..log.len()]) } else {
+                stopped(step_table(table, log[p..log.len()]), log,
+                    p + step_code(table, log[p..log.len()]) - 1, fuel - 1)
+            }
+        }
+    }
+}
+
+proof fn scan_done(table: &[u8], log: &[u8], fuel: nat)
+    ensures stopped(table, log, log.len(), fuel) == log.len() * 4,
+        recovered(table, log, log.len(), fuel) == table
+{
+    if fuel == 0 {
+        stopped(table, log, log.len(), 0);
+        recovered(table, log, log.len(), 0);
+    } else {
+        stopped(table, log, log.len(), fuel - 1 + 1);
+        recovered(table, log, log.len(), fuel - 1 + 1);
+        assert fuel - 1 + 1 == fuel;
+    }
+}
+
+proof fn scan_step(table: &[u8], log: &[u8], p: nat, j: nat)
+    requires p < log.len()
+    ensures
+        step_code(table, log[p..log.len()]) <= 3 ==>
+            stopped(table, log, p, j + 1) == p * 4 + step_code(table, log[p..log.len()]),
+        step_code(table, log[p..log.len()]) <= 3 ==>
+            recovered(table, log, p, j + 1) == table,
+        step_code(table, log[p..log.len()]) > 3 ==>
+            stopped(table, log, p, j + 1) == stopped(step_table(table, log[p..log.len()]), log,
+                p + step_code(table, log[p..log.len()]) - 1, j),
+        step_code(table, log[p..log.len()]) > 3 ==>
+            recovered(table, log, p, j + 1) == recovered(step_table(table, log[p..log.len()]), log,
+                p + step_code(table, log[p..log.len()]) - 1, j)
+{
+    stopped(table, log, p, j + 1);
+    recovered(table, log, p, j + 1);
+}
+
+spec fn remaining(first: &[u8], table: &[u8], log: &[u8], p: nat, fuel: nat) -> bool {
+    log.len() <= p + fuel &&
+        stopped(table, log, p, fuel) == stopped(first, log, 0, log.len()) &&
+        recovered(table, log, p, fuel) == recovered(first, log, 0, log.len())
+}
+
+spec fn scanning(first: &[u8], table: &[u8], log: &[u8], p: nat) -> bool {
+    exists n: nat: remaining(first, table, log, p, n)
+}
+
+proof fn remaining_at(first: &[u8], table: &[u8], log: &[u8], p: nat, n: nat)
+    requires remaining(first, table, log, p, n)
+    ensures scanning(first, table, log, p)
+{
+    scanning(first, table, log, p);
+    assert exists m: nat: remaining(first, table, log, p, m);
+}
+
+proof fn scan_start(first: &[u8], log: &[u8])
+    ensures scanning(first, first, log, 0)
+{
+    remaining(first, first, log, 0, log.len());
+    remaining_at(first, first, log, 0, log.len());
+}
+
+proof fn scan_end(first: &[u8], table: &[u8], log: &[u8])
+    requires scanning(first, table, log, log.len())
+    ensures stopped(first, log, 0, log.len()) == log.len() * 4,
+        recovered(first, log, 0, log.len()) == table
+{
+    scanning(first, table, log, log.len());
+    choose n: nat: remaining(first, table, log, log.len(), n);
+    remaining(first, table, log, log.len(), n);
+    scan_done(table, log, n);
+}
+
+proof fn scan_more(first: &[u8], table: &[u8], log: &[u8], p: nat, k: nat)
+    requires p < log.len(), remaining(first, table, log, p, k + 1)
+    ensures step_code(table, log[p..log.len()]) <= 3 ==>
+            stopped(first, log, 0, log.len()) == p * 4 + step_code(table, log[p..log.len()]),
+        step_code(table, log[p..log.len()]) <= 3 ==>
+            recovered(first, log, 0, log.len()) == table,
+        step_code(table, log[p..log.len()]) > 3 ==>
+            scanning(first, step_table(table, log[p..log.len()]), log,
+                p + step_code(table, log[p..log.len()]) - 1)
+{
+    remaining(first, table, log, p, k + 1);
+    scan_step(table, log, p, k);
+    if step_code(table, log[p..log.len()]) > 3 {
+        remaining(first, step_table(table, log[p..log.len()]), log, p + step_code(table, log[p..log.len()]) - 1, k);
+        assert log.len() <= p + step_code(table, log[p..log.len()]) - 1 + k;
+        assert remaining(first, step_table(table, log[p..log.len()]), log, p + step_code(table, log[p..log.len()]) - 1, k);
+        remaining_at(first, step_table(table, log[p..log.len()]), log, p + step_code(table, log[p..log.len()]) - 1, k);
+    }
+}
+
+proof fn scan_next(first: &[u8], table: &[u8], log: &[u8], p: nat)
+    requires p < log.len(), scanning(first, table, log, p)
+    ensures step_code(table, log[p..log.len()]) <= 3 ==>
+            stopped(first, log, 0, log.len()) == p * 4 + step_code(table, log[p..log.len()]),
+        step_code(table, log[p..log.len()]) <= 3 ==>
+            recovered(first, log, 0, log.len()) == table,
+        step_code(table, log[p..log.len()]) > 3 ==>
+            scanning(first, step_table(table, log[p..log.len()]), log,
+                p + step_code(table, log[p..log.len()]) - 1)
+{
+    scanning(first, table, log, p);
+    choose n: nat: remaining(first, table, log, p, n);
+    remaining(first, table, log, p, n);
+    assert n - 1 + 1 == n;
+    assert remaining(first, table, log, p, n - 1 + 1);
+    scan_more(first, table, log, p, n - 1);
+}

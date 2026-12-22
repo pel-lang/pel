@@ -116,6 +116,8 @@ the bytes sent on both streams even if the loop never returns.
 [kvcli](kvcli) reads binary PUT, GET and DELETE requests from standard
 input. It uses a [byte map](bytemap) that supports variable-length
 keys, borrowed values and replacement within a fixed memory budget.
+[kvlog](kvlog) replays PUT and DELETE records into the same map. It
+returns the offset and the reason it stopped.
 
 ## Functions and libraries
 

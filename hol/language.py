@@ -91,6 +91,15 @@ proof fn zero_is_valid()
     replay(s, app, env=settings)
 
 
+BUMP = """pub fn bump(i: usize) -> (r: usize)
+    requires i < 18446744073709551615
+    ensures r == i + 1
+{
+    return i + 1;
+}
+"""
+
+
 def scoped_loop(s, settings):
     source = """pub fn main(data: &[u8]) -> (r: usize)
     ensures r == data.len()
@@ -109,15 +118,8 @@ def scoped_loop(s, settings):
     return i;
 }
 """
-    helper = """pub fn bump(i: usize) -> (r: usize)
-    requires i < 18446744073709551615
-    ensures r == i + 1
-{
-    return i + 1;
-}
-"""
     shared = "spec fn initial(i: nat) -> bool { i == 0 }"
-    app = project(s, "scopedloop", source, {"bump.pel": helper, "initial.peli": shared}, dual=False)
+    app = project(s, "scopedloop", source, {"bump.pel": BUMP, "initial.peli": shared}, dual=False)
     build(s, app, env=settings)
     labels = (app / "build/main_body.labels.tsv").read_text().split("\n")
     checked = {row[1] for line in labels if len(row := line.split("\t")) >= 8 and row[7] in ("proved", "replayed")}
@@ -127,6 +129,51 @@ def scoped_loop(s, settings):
     (app / "initial.peli").write_text(shared)
     (app / "main.pel").write_text(source.replace("assert i == 0", "assert i != 0"))
     build(s, app, env=settings, reject="line 6: at q +")
+
+
+def branch_points(s):
+    source = """pub fn main(data: &[u8], x: usize) -> (r: usize)
+    ensures r == data.len()
+{
+    let mut i: usize = 0;
+    if data.len() > 0 {
+        if data.len() == 1 {
+            assert data.len() == 1;
+        }
+        assert data.len() > 0;
+    }
+    assert i == 0;
+    if x + 1 == 0 {
+        assert x == 18446744073709551615;
+        assert x + 1 > x;
+    }
+    if x - 1 == 18446744073709551615 {
+        assert x == 0;
+    }
+    while i < data.len()
+        invariant i <= data.len()
+        decreases data.len() - i
+    {
+        let next = bump(i);
+        i = next;
+    }
+    return i;
+}
+"""
+    app = project(s, "branchpoints", source, {"bump.pel": BUMP}, dual=False)
+    settings = dict(PEL_CHECK_READS="1", PEL_PROOF_CACHE_MB="0")
+    build(s, app, env=settings)
+    for old, new in [
+        ("data.len() == 1", "data.len() != 1"),
+        ("data.len() > 0", "data.len() == 1"),
+        ("i == 0", "i != 0"),
+        ("x == 18446744073709551615", "x == 0"),
+        ("x + 1 > x", "x + 1 == 0"),
+        ("x == 0", "x != 0"),
+    ]:
+        line = source[:source.index(f"assert {old};")].count("\n") + 1
+        (app / "main.pel").write_text(source.replace(f"assert {old};", f"assert {new};"))
+        build(s, app, env=settings, reject=f"line {line}: at q +")
 
 
 def proof_scope(s):
