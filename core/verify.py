@@ -32,6 +32,16 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def frozen(value):
+    return None if value is None else bytes(value)
+
+
+def choice(policy, prefix, interface):
+    if sum(item is not None for item in (policy, prefix, interface)) > 1:
+        raise Rejected("choose one interface, policy or prefix relation")
+    return frozen(policy), frozen(prefix), frozen(interface)
+
+
 def measure(start):
     return round((time.perf_counter() - start) * 1000, 3)
 
@@ -210,7 +220,7 @@ def basis(prover, theories):
 
 
 def explain(message, origins):
-    match = re.search(r"\bchecked_(\d+):", message)
+    match = re.search(r"\b(?:checked|established|interval|extract)_(\d+):", message)
     if match:
         for row in origins.splitlines():
             number, line, reason, predicate = row.split("\t")
@@ -279,14 +289,14 @@ class Session(contextlib.ExitStack):
     def generate(self, source, image, destination):
         with tempfile.TemporaryDirectory(dir=self.store) as name:
             folder = Path(name)
+            text = folder / "input.pel"
+            text.write_bytes(source)
             if image is None:
-                text = folder / "input.pel"
-                text.write_bytes(source)
                 invoke(self.front, "compile", text, folder)
                 shutil.copyfile(folder / "body.txt", destination / "body.txt")
             else:
                 (folder / "body.bin").write_bytes(image)
-            invoke(self.front, "prove", folder / "body.bin", folder)
+            invoke(self.front, "prove", folder / "body.bin", text, folder)
             for part in ("body.bin", "candidate.thy"):
                 shutil.copyfile(folder / part, destination / part)
 
@@ -335,20 +345,43 @@ class Session(contextlib.ExitStack):
             proof = None if source is None else (folder / "client.thy").read_bytes()
             return policy, proof
 
+    def declaration(self, signature, prove):
+        with tempfile.TemporaryDirectory(dir=self.store) as name:
+            folder = Path(name)
+            path = folder / "interface.peli"
+            path.write_bytes(signature)
+            invoke(self.front, "implement" if prove else "interface", path, folder)
+            policy = (folder / "policy.thy").read_bytes()
+            return policy, (folder / "client.thy").read_bytes() if prove else None
+
     def check(
-        self, source, image=None, output=None, *, policy=None, proof=None, prefix=None
+        self,
+        source,
+        image=None,
+        output=None,
+        *,
+        policy=None,
+        proof=None,
+        prefix=None,
+        interface=None,
+        compact=False,
     ):
-        if prefix is not None and policy is not None:
-            raise Rejected("choose either a policy or a prefix relation")
+        policy, prefix, interface = choice(policy, prefix, interface)
+        if compact and (
+            output is None or (policy is None and interface is None and prefix is None)
+        ):
+            raise Rejected("compact export requires an output and a client contract")
         if (policy is None) != (proof is None):
             raise Rejected("a policy and its proof must be supplied together")
         with self.lock:
             return self._check(
                 bytes(source),
-                None if image is None else bytes(image),
+                frozen(image),
                 output,
-                None if policy is None else (bytes(policy), bytes(proof)),
-                None if prefix is None else bytes(prefix),
+                None if policy is None else (policy, bytes(proof)),
+                prefix,
+                interface,
+                compact,
             )
 
     def select(self, text):
@@ -368,6 +401,7 @@ class Session(contextlib.ExitStack):
         output=None,
         *,
         linked=None,
+        compact=False,
         **metrics,
     ):
         binary = folder / "body.bin"
@@ -389,7 +423,7 @@ class Session(contextlib.ExitStack):
         before = time.perf_counter()
         receipt = self.receiver.receive(request)
         receipt.update(
-            Input=digest(source),
+            Input=None if source is None else digest(source),
             Mode=mode,
             ReplayMs=measure(before),
             TotalMs=measure(start),
@@ -400,35 +434,35 @@ class Session(contextlib.ExitStack):
             check_again(self.checker, folder, proofs, binary)
             receipt.update(Python=True, PythonMs=measure(before))
         if output is not None:
-            publish(output, folder, proofs, receipt, request)
+            publish(output, folder, proofs, receipt, request, compact)
         return receipt
 
     def receive(
-        self, source, bundle, *, image=None, policy=None, linked=None, prefix=None
+        self,
+        source,
+        bundle,
+        *,
+        image=None,
+        policy=None,
+        linked=None,
+        prefix=None,
+        interface=None,
     ):
         start = time.perf_counter()
-        source = bytes(source)
-        image = None if image is None else bytes(image)
-        policy = None if policy is None else bytes(policy)
+        source = frozen(source)
+        image = frozen(image)
         bundle = Path(bundle)
-        if prefix is not None and policy is not None:
-            raise Rejected("choose either a policy or a prefix relation")
-        if prefix is not None:
-            prefix = bytes(prefix)
-        if policy is None and prefix is None and (bundle / "client.holproof").exists():
-            raise Rejected("choose a local policy for the client proof")
+        policy, prefix, interface = choice(policy, prefix, interface)
+        if policy is None and prefix is None and interface is None:
+            if source is None:
+                raise Rejected("a local source or contract is required")
+            if (bundle / "client.holproof").exists():
+                raise Rejected("choose a local policy for the client proof")
         with self.lock, tempfile.TemporaryDirectory(dir=self.store) as name:
             folder = Path(name)
-            text = folder / "input.pel"
-            text.write_bytes(source)
             raw = artifact(bundle / "body.bin", 1 << 20) if image is None else image
             (folder / "body.bin").write_bytes(raw)
-            reference, _ = self.select(text)
-            proofs = [*self.base, reference]
-            demands, _ = self.demands.build(
-                "demands", proofs, [(folder / "demands.thy").read_bytes()]
-            )
-            proofs.append(demands)
+            proofs = list(self.base)
 
             def supplied(role):
                 target = folder / (role + ".holproof")
@@ -436,7 +470,20 @@ class Session(contextlib.ExitStack):
                 target.write_bytes(content)
                 return Proof(target, digest(content), "")
 
+            if source is None:
+                proofs.extend(supplied(k) for k in ("reference", "demands"))
+            else:
+                text = folder / "input.pel"
+                text.write_bytes(source)
+                reference, _ = self.select(text)
+                proofs.append(reference)
+                demands, _ = self.demands.build(
+                    "demands", proofs, [(folder / "demands.thy").read_bytes()]
+                )
+                proofs.append(demands)
             proofs.extend(supplied(k) for k in ("source", "candidate", "delivery"))
+            if interface is not None:
+                policy, _ = self.declaration(interface, False)
             if prefix is not None:
                 policy, _ = self.partition(prefix)
             if policy is not None:
@@ -450,14 +497,18 @@ class Session(contextlib.ExitStack):
                 "received",
                 linked=linked,
                 **({"Relation": digest(prefix)} if prefix is not None else {}),
+                **({"Interface": digest(interface)} if interface is not None else {}),
             )
 
-    def _check(self, source, image, output, client, prefix):
+    def _check(self, source, image, output, client, prefix, interface, compact):
         start = time.perf_counter()
         with tempfile.TemporaryDirectory(dir=self.store) as name:
             folder = Path(name)
             text = folder / "input.pel"
             text.write_bytes(source)
+            if interface is not None:
+                (folder / "interface.peli").write_bytes(interface)
+                client = self.declaration(interface, True)
             if prefix is not None:
                 (folder / "relation.pel").write_bytes(prefix)
                 client = self.partition(prefix, source)
@@ -520,6 +571,7 @@ class Session(contextlib.ExitStack):
                 start,
                 "external" if image is not None else "compiled",
                 output,
+                compact=compact,
                 PreparationMs=prepared,
                 SourceMs=safety,
                 MachineMs=machine,
@@ -527,10 +579,11 @@ class Session(contextlib.ExitStack):
                 TemplateReused=shared,
                 DeliveryMs=join,
                 **({"Relation": digest(prefix)} if prefix is not None else {}),
+                **({"Interface": digest(interface)} if interface is not None else {}),
             )
 
 
-def publish(output, folder, proofs, receipt, request):
+def publish(output, folder, proofs, receipt, request, compact):
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     if output.exists() or output.is_symlink():
@@ -538,26 +591,29 @@ def publish(output, folder, proofs, receipt, request):
     with tempfile.TemporaryDirectory(dir=output.parent) as parent:
         target = Path(parent) / "export"
         target.mkdir()
-        write_bundle(target, folder, proofs, receipt, request)
+        write_bundle(target, folder, proofs, receipt, request, compact)
         target.rename(output)
 
 
-def write_bundle(output, folder, proofs, receipt, request):
+def write_bundle(output, folder, proofs, receipt, request, compact):
     for source in folder.iterdir():
-        if source.name != "proof.list":
+        if source.name == "body.bin" or (not compact and source.name != "proof.list"):
             shutil.copyfile(source, output / source.name)
     entries = [*request["Model"], *(request[k] for k in ROLES if k in request)]
-    for p, entry in zip(proofs, entries):
+    for p, entry in zip(proofs, entries, strict=True):
+        if compact and p.path.stem in (*MODEL, "policy"):
+            continue
         data = p.path.read_bytes()
         if digest(data) != p.sha:
             raise RuntimeError("a proof changed before publication")
         (output / p.path.name).write_bytes(data)
         entry["Path"] = p.path.name
-    if (
-        digest((output / "body.bin").read_bytes()) != receipt["Image"]
-        or digest((output / "input.pel").read_bytes()) != receipt["Input"]
+    if digest((output / "body.bin").read_bytes()) != receipt["Image"] or (
+        not compact and digest((output / "input.pel").read_bytes()) != receipt["Input"]
     ):
         raise RuntimeError("program changed before publication")
+    if compact:
+        return
     request["Image"]["Path"] = "body.bin"
     (output / "request.json").write_text(json.dumps(request, indent=2) + "\n")
     (output / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
@@ -567,25 +623,28 @@ def main():
     parser = argparse.ArgumentParser(
         description="Check one function against an independently chosen reference"
     )
-    parser.add_argument("source", type=Path)
+    parser.add_argument("source", type=Path, nargs="?")
     parser.add_argument("--bin", type=Path, default=ROOT / "target/release")
     parser.add_argument("--image", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--python", action="store_true")
+    parser.add_argument("--compact", action="store_true")
     choose = parser.add_mutually_exclusive_group()
     choose.add_argument("--policy", type=Path)
+    choose.add_argument("--interface", type=Path)
     choose.add_argument("--prefix", type=Path, metavar="RELATION")
     parser.add_argument("--proof", type=Path)
     parser.add_argument("--receive", type=Path, metavar="BUNDLE")
     parser.add_argument("--linked", nargs=2, metavar=("EXECUTABLE", "SYMBOL"))
     args = parser.parse_args()
+    if not args.source and not args.receive:
+        parser.error("supply a source when building a function")
     if args.linked and not args.receive:
         parser.error("--linked requires --receive")
-    if args.receive and (args.proof or args.out):
-        parser.error(
-            "--receive takes a local source, an optional policy and an optional image"
-        )
-    source = args.source.read_bytes()
+    if args.receive and (args.proof or args.out or args.compact):
+        parser.error("--receive cannot export or take a proof script")
+    source = args.source.read_bytes() if args.source else None
+    interface = args.interface.read_bytes() if args.interface else None
     image = args.image.read_bytes() if args.image else None
     policy = args.policy.read_bytes() if args.policy else None
     prefix = args.prefix.read_bytes() if args.prefix else None
@@ -602,11 +661,19 @@ def main():
                 policy=policy,
                 linked=args.linked,
                 prefix=prefix,
+                interface=interface,
             )
         else:
             proof = args.proof.read_bytes() if args.proof else None
             receipt = session.check(
-                source, image, args.out, policy=policy, proof=proof, prefix=prefix
+                source,
+                image,
+                args.out,
+                policy=policy,
+                proof=proof,
+                compact=args.compact,
+                prefix=prefix,
+                interface=interface,
             )
         print(json.dumps(receipt, indent=2))
 

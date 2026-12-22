@@ -20,7 +20,16 @@ CORE = ROOT / "core"
 
 MEASURE = runpy.run_path(str(ROOT / "hol/measure.py"))["measure"]
 BENCH = runpy.run_path(str(ROOT / "hol/runbench.py"))
-NAMES = ("lookup", "prefix", "command", "header", "find_from", "line_end")
+NAMES = (
+    "lookup",
+    "prefix",
+    "command",
+    "header",
+    "find_from",
+    "line_end",
+    "common",
+    "copy_bytes",
+)
 MODES = ("c", "rust", "pel")
 CC = ["cc", "-O3", "-mcpu=native", "-Wall", "-Wextra", "-Werror"]
 RUST = [
@@ -227,7 +236,18 @@ def run(directory, quick):
                 )
             check(
                 seen
-                == {"lookup", "prefix", "command", "header", "short", "long", "lines"},
+                == {
+                    "lookup",
+                    "prefix",
+                    "command",
+                    "header",
+                    "short",
+                    "long",
+                    "lines",
+                    "keys",
+                    "values",
+                    "bulk",
+                },
                 "incomplete timing",
             )
         check(sha(exe) == result["executable"], "linked image changed")

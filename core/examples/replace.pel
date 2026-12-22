@@ -1,0 +1,14 @@
+fn replace(bytes: &mut [u8], before: u8, after: u8) -> usize
+    ensures result <= bytes.len(),
+        forall j in 0..bytes.len(): old(bytes[j]) == before ==> bytes[j] == after,
+        forall j in 0..bytes.len(): old(bytes[j]) != before ==> bytes[j] == old(bytes[j])
+{
+    let mut changed = 0;
+    for i in 0..bytes.len() {
+        if bytes[i] == before {
+            bytes[i] = after;
+            changed = changed + 1;
+        }
+    }
+    return changed;
+}

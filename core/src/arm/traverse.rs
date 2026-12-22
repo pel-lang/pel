@@ -12,7 +12,7 @@ struct Exit<'a> {
 
 fn continues(e: &Outcome) -> bool {
     match e {
-        Outcome::Next(_) => true,
+        Outcome::Next(..) => true,
         Outcome::Case(_, a, b) => continues(a) || continues(b),
         _ => false,
     }
@@ -48,7 +48,8 @@ impl Selection {
         deferred: &mut Vec<Exit<'a>>,
     ) -> Result<(), String> {
         match e {
-            Outcome::Next(slots) => {
+            Outcome::Next(slots, v) => {
+                let writes = self.writes(m, *v, out)?;
                 let mut pending = Vec::new();
                 for (n, &x) in slots.iter().enumerate() {
                     let value = self.compute(m, x, out)?;
@@ -56,6 +57,7 @@ impl Selection {
                         pending.push((8 + n, value));
                     }
                 }
+                out.extend(writes);
                 while let Some(&(d, src)) = pending
                     .iter()
                     .find(|&&(d, _)| !pending.iter().any(|&(_, r)| r == d))
@@ -103,6 +105,7 @@ impl Selection {
     pub(super) fn traverse(
         self,
         m: &Model,
+        length: usize,
         step: &Outcome,
         finish: &Outcome,
         out: &mut Code,
@@ -121,7 +124,7 @@ impl Selection {
             }
         }
         out[enter] = Insn::Jump(((out.len() - enter) * 4) as u32);
-        out.push(Insn::Cmp(8, 1));
+        out.push(Insn::Cmp(8, length));
         out.push(Insn::Repeat(((out.len() - enter - 1) * 4) as u32));
         self.lower(m, finish, out)?;
         for exit in exits {

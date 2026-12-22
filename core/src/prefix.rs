@@ -111,8 +111,9 @@ impl Rule {
         let Outcome::Traverse { step, finish, .. } = &m.effect else {
             return Err("expected a traversal for a prefix proof".into());
         };
-        if m.memory != Some(Access::Read)
-            || !m.args.is_empty()
+        if m.signature.buffers.len() != 1
+            || m.signature.buffers[0].access != Access::Read
+            || !m.signature.scalars.is_empty()
             || m.result != Width::Word
             || !m.requires.is_empty()
         {
@@ -137,7 +138,7 @@ impl Rule {
             }
         }
         let mut writer=Writer{
-            proof:r#"theorem covers: !r h i a k b. entails (stride r h i a k b) (segment r h i k)
+            proof:r#"theorem covers: !r h i a m k b n. entails (stride r h i a m k b n) (segment r h i k)
 proof
   intro; unfold [stride_def]; apply on_guard; intro
   have rest "r 1 = i + DIFF (r 1) i" { apply diff_spec; arith }
@@ -149,7 +150,7 @@ proof
         writer.proof.push_str(
             r#"qed
 
-theorem prefix_at: !r h i a. tracked (initial r h) (stride r h) (limits r h) i a ==>
+theorem prefix_at: !r h i a m. tracked (initial r h) (stride r h) (limits r h) i a m ==>
   partitioned (segment r h) i
 proof
   intro1; intro1; apply partition_rule
@@ -166,7 +167,7 @@ proof
             writeln!(
                 writer.proof,
                 r#"  {{ intro; unfold [{name}_def]
-    have path "partitioned (segment r h) i" {{ apply prefix_at "r" "h" "i" "a"; assumption }}"#
+    have path "partitioned (segment r h) i" {{ apply prefix_at "r" "h" "i" "a" "m"; assumption }}"#
             )
             .unwrap();
             if name == "early" {
@@ -174,7 +175,7 @@ proof
                     "    have rest \"r 1 = i + DIFF (r 1) i\" { apply diff_spec; arith }\n",
                 );
             } else {
-                writer.proof.push_str(r#"    have limit "limits r h i a" { apply at_visit "initial r h" "stride r h" "limits r h" "i" "a"; assumption }
+                writer.proof.push_str(r#"    have limit "limits r h i a m" { apply at_visit "initial r h" "stride r h" "limits r h" "i" "a" "m"; assumption }
     unfold_at limit [limits_def,origin_def]
 "#);
             }
@@ -190,7 +191,7 @@ proof
   apply project_call "admitted" "expected" "laws"
   { note checked delivered; unfold_at checked [guaranteed_def]; assumption }
   { intro; unfold_at h1 [readable_slice_def]; unfold [admitted_def]
-    conjs >> { assumption | { apply length_bound "r" "h"; assumption } } }
+    conjs >> { assumption | { apply length_bound "r 0" "r 1" "h"; assumption } } }
   { intro; apply boundaries }
 qed
 "#,

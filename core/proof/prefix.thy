@@ -2,7 +2,7 @@ inductive partitioned:
   (!(edge:num -> num -> bool). partitioned edge 0) /\
   (!edge i k. partitioned edge i ==> edge i k ==> partitioned edge k);
 
-define readable_slice R (W:num -> bool) r h = ordinary r h /\ permits R r;
+define readable_slice R (W:num -> bool) (r:num -> num) h = ordinary (r 0) (r 1) h /\ permits R (r 0) (r 1);
 
 define prefix_law relation (r:num -> num) (h:num -> num) answer after =
   after = h /\ answer <= r 1 /\ partitioned (relation r h) answer /\
@@ -12,17 +12,17 @@ define prefix_policy relation image =
   conforms readable_slice (promises (prefix_law relation)) image;
 
 theorem partition_rule: !seed edge inv relation.
-  (!i a. seed i a ==> i = 0) ==>
-  (!i a k b. entails (edge i a k b) (relation i k)) ==>
-  !i a. tracked seed edge inv i a ==> partitioned relation i
+  (!i a m. seed i a m ==> i = 0) ==>
+  (!i a m k b n. entails (edge i a m k b n) (relation i k)) ==>
+  !i a m. tracked seed edge inv i a m ==> partitioned relation i
 proof
   intro1; intro1; intro1; intro1; intro1; intro1
-  apply visit_rule "seed" "edge" "inv" "\i a. partitioned relation i"
-  { intro; have zero "i = 0" { apply h1 "i" "a"; assumption }
+  apply visit_rule "seed" "edge" "inv" "\i a m. partitioned relation i"
+  { intro; have zero "i = 0" { apply h1 "i" "a" "m"; assumption }
     rewrite [zero]; apply partitioned_rule1 }
   { intro; apply partitioned_rule2 "relation" "i" { assumption }
     unfold_at h2 [entails_def]
-    apply h2 "i" "a" "k" "b"; assumption }
+    apply h2 "i" "a" "m" "k" "b" "n"; assumption }
 qed
 
 theorem prefix_halt: !relation r h t i n.

@@ -9,12 +9,7 @@ impl Facts<'_> {
     fn bounds(&self, x: Id) -> (u64, u64) {
         let (mut lo, mut hi) = match self.model.value(x) {
             Value::Num(n) | Value::Variant(_, n) => (n, n),
-            Value::Argument(k)
-                if k >= self.model.first_arg()
-                    && self.model.args[k - self.model.first_arg()] == Width::Byte =>
-            {
-                (0, 255)
-            }
+            Value::Argument(k) if self.model.signature.scalar(k) == Some(Width::Byte) => (0, 255),
             _ => (0, u64::MAX),
         };
         for &Test(a, op, b) in &self.path {
@@ -74,7 +69,7 @@ impl Facts<'_> {
     }
     fn fold(&mut self, e: &Outcome) -> Outcome {
         match e {
-            Outcome::Next(items) => Outcome::Next(items.clone()),
+            Outcome::Next(items, v) => Outcome::Next(items.clone(), *v),
             Outcome::Return(x, v) => Outcome::Return(*x, *v),
             Outcome::Case(t, a, b) => {
                 if let Some(yes) = self.decide(*t) {

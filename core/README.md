@@ -22,11 +22,30 @@ directory for each export. To check a different implementation, pass
 
 ## What the recipient chooses
 
-Supply your own source and, if needed, a policy for a particular caller.
-The recipient reconstructs the model, reference and obligations locally.
-It takes the image and proof traces from the bundle. It ignores the sender's
-source, scripts, model, manifest and receipts. With `--image` the recipient
-also supplies the image. A local policy requires its own proof.
+Supply the source to check the exact behavior of the function. To check
+only what a caller needs, supply a declaration. This [copy contract](examples/copy_bytes/interface.peli)
+requires space for the source. It fixes the result, every byte copied
+and every byte left over.
+
+```sh
+src=core/examples/copy_bytes
+python3 -IB core/verify.py "$src.pel" --interface "$src/interface.peli" \
+  --compact --out "$work/copy"
+python3 -IB core/verify.py --interface "$src/interface.peli" \
+  --receive "$work/copy" --python
+```
+
+The second command needs only a local declaration, the machine code and
+the proof traces. Without local source, the recipient checks the contract
+on the image. A weak contract can admit many implementations. Supply both
+inputs to check both claims. Use `--image FILE` to require specific bytes.
+
+The recipient builds the model and the selected contract locally. With
+source it also reconstructs the reference and safety obligations. It ignores
+the sender's source, scripts, model, manifest and receipts. A compact bundle
+omits those files. Proof traces can still reveal implementation details.
+
+## Policies
 
 The [append decision](examples/append.pel) controls recovery and short writes.
 Its [caller](examples/append/host.c) needs to know that writes follow any
@@ -82,12 +101,16 @@ The recipient selects the relation independently of the implementation.
 
 ## Language
 
-Each file defines one total function. Arguments and results can be
-`usize` (64 bits), `u8` or an enum. The first argument may be a byte slice,
-shared or exclusively writable. It uses two registers for its address and
-length. Scalars occupy one zero-extended word each. Up to eight input words
-are available. The result is in x0. Enum tags start at zero in declaration
-order.
+Each file defines one total function. Scalar arguments and results can be
+`usize` (64 bits), `u8` or an enum. Each byte slice occupies two consecutive
+words for its address and length. A scalar occupies one word. Arguments
+use up to eight words in declaration order. The result is in x0. Enum
+tags start at zero in declaration order.
+
+Shared slices may overlap. A mutable slice must be disjoint from every
+other argument's bytes. Empty slices own no bytes. A call preserves all
+memory outside its mutable slices. Within a mutable slice, specify any
+contents the caller needs to preserve.
 
 * [lookup](examples/lookup.pel) uses an input bound. The compiler can remove
   the fallback branch. The recipient checks the code under the chosen bound.
@@ -95,21 +118,31 @@ order.
   snapshot and the final state. Snapshots and assertions have no runtime cost.
 * [find_from](examples/find_from.pel) uses a half-open range. Its contract
   states that no earlier byte in the search interval matched.
+* [common](examples/common.pel) compares two keys. Its result is the length
+  of their longest common prefix, including when one key ends first.
+* [replace](examples/replace.pel) uses `old(bytes[j])` inside a quantified
+  contract. The index comes from the quantifier. The byte comes from the
+  initial slice. The contract bounds the return value and specifies the
+  final contents. A caller that needs the exact count can select the source.
 
 Operands evaluate left to right. Boolean guards short-circuit. Addition
 and subtraction require a representable result. Discarding a computation
-preserves its obligations. Slice writes currently use constant offsets.
-A single forward loop over an immutable slice supports early returns,
-`continue` and mutable locals. A `for` loop advances by one. A
-`while cursor < bytes.len()` loop must advance the cursor on every back
+preserves its obligations. A single forward loop can read or write indexed
+bytes, return early, `continue` and update mutable locals. A `for` loop
+advances by one. A `while cursor < bytes.len()` loop must advance the cursor on every back
 edge. [Word counting](examples/words.pel) carries a counter and a mode.
 The compiler infers bounds on these values and checks them at entry and
-after each iteration. It can reject valid programs outside its instruction,
-register or proof limits.
+after each iteration. For unit strides, the compiler can derive an invariant
+from a pointwise contract over the processed prefix or untouched suffix.
+The traversal must start before any write. Nested loops, calls and general
+alias reasoning between dynamic offsets are outside this subset. The
+compiler can reject valid programs outside its instruction, register or
+proof limits.
 
 ## Trust boundary
 
-The local parser and elaborator select the typed reference and generate
+The local parser and elaborator translate the chosen contract into logic.
+When supplied with source they also select the typed reference and generate
 safety obligations. Review the generated `reference.thy` and `demands.thy`
 when evaluating that translation. The proof checks a witness for the input
 conditions, the generated obligations, and the public laws on the same

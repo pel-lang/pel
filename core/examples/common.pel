@@ -1,0 +1,13 @@
+fn common(left: &[u8], right: &[u8]) -> usize
+    ensures result <= left.len(),
+        result <= right.len(),
+        result < left.len() && result < right.len() ==> left[result] != right[result],
+        forall j in 0..result: left[j] == right[j]
+{
+    for i in 0..left.len() {
+        if i >= right.len() || left[i] != right[i] {
+            return i;
+        }
+    }
+    return left.len();
+}

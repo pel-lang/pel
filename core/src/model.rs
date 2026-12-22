@@ -1,10 +1,12 @@
 mod expansion;
 mod loops;
+mod signature;
 use crate::parse::{Claim, Condition, Expr, Function, Guard, Line, Stmt};
+pub use signature::{Buffer, Region, Scalar, Signature};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub enum Width {
     Byte,
     Word,
@@ -66,15 +68,21 @@ impl Cmp {
 pub struct Id(pub usize);
 
 #[derive(Copy, Clone, Default, Debug, PartialEq, Eq, Hash)]
-pub struct Version(pub usize);
+pub enum Version {
+    #[default]
+    Entry,
+    Loop,
+    Stored(usize),
+    Final,
+}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Value {
     Num(u64),
     Variant(usize, u64),
     Argument(usize),
-    Read(Version, u64),
-    Element(Id),
+    Answer(Width),
+    Read(Version, Region, Id),
     Index,
     Carried(usize, Option<usize>),
     Bound,
@@ -85,7 +93,8 @@ pub enum Value {
 #[derive(Copy, Clone, Debug)]
 pub struct Store {
     pub parent: Version,
-    pub index: u64,
+    pub region: Region,
+    pub index: Id,
     pub value: Id,
 }
 
@@ -100,6 +109,7 @@ impl Test {
 
 #[derive(Clone, Debug)]
 pub struct Header {
+    pub length: usize,
     pub initial: Vec<Id>,
     pub bounds: Vec<Test>,
     pub unit: bool,
@@ -112,7 +122,7 @@ pub enum Outcome {
         step: Box<Self>,
         finish: Box<Self>,
     },
-    Next(Vec<Id>),
+    Next(Vec<Id>, Version),
     Return(Id, Version),
     Case(Test, Box<Self>, Box<Self>),
 }
@@ -137,12 +147,20 @@ pub enum Phase {
     Finish,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Quantifier {
+    pub lo: Id,
+    pub hi: Id,
+    pub guards: usize,
+}
+
 #[derive(Debug)]
 pub struct Obligation {
     pub phase: Phase,
-    pub range: Option<(Id, Id)>,
+    pub range: Option<Quantifier>,
     pub line: usize,
     pub why: Reason,
+    pub(crate) published: bool,
     pub assumptions: Vec<Test>,
     pub goal: Test,
 }
@@ -154,22 +172,24 @@ pub enum Access {
 }
 
 #[derive(Debug)]
-pub struct Model {
+pub struct Graph<E> {
     pub name: String,
     pub enums: Vec<crate::parse::Enumeration>,
     pub result: Width,
-    pub memory: Option<Access>,
-    pub args: Vec<Width>,
+    pub signature: Signature,
     pub values: Vec<Value>,
     pub stores: Vec<Store>,
     pub requires: Vec<Test>,
-    pub(crate) parameters: Vec<String>,
-    pub(crate) post: Vec<Claim>,
+    pub(crate) laws: Vec<Obligation>,
+    pub(crate) derived: Option<Test>,
     pub checks: Vec<Obligation>,
-    pub effect: Outcome,
+    pub effect: E,
 }
 
-impl Model {
+pub type Model = Graph<Outcome>;
+pub type Declaration = Graph<()>;
+
+impl<E> Graph<E> {
     pub fn limit(&self, width: Width) -> Option<u64> {
         match width {
             Width::Word => None,
@@ -177,18 +197,20 @@ impl Model {
             Width::Enum(k) => Some(self.enums[k].variants.len() as u64),
         }
     }
-    pub fn first_arg(&self) -> usize {
-        if self.memory.is_some() {
-            2
-        } else {
-            0
-        }
-    }
     pub fn value(&self, id: Id) -> Value {
         self.values[id.0]
     }
     pub fn store(&self, v: Version) -> Option<Store> {
-        v.0.checked_sub(1).map(|i| self.stores[i])
+        match v {
+            Version::Stored(i) => Some(self.stores[i]),
+            Version::Entry | Version::Loop | Version::Final => None,
+        }
+    }
+    pub fn base(&self, mut v: Version) -> Version {
+        while let Some(s) = self.store(v) {
+            v = s.parent;
+        }
+        v
     }
     pub fn writes(&self, mut v: Version) -> Vec<Store> {
         let mut writes = Vec::new();
@@ -205,14 +227,14 @@ impl Model {
 enum Binding {
     Scalar(Id),
     Mutable(Id),
-    Snapshot(Version),
+    Snapshot((Region, Version)),
 }
 type Env = BTreeMap<String, Binding>;
 
 #[derive(Default, Clone)]
 struct State {
     phase: Phase,
-    range: Option<(Id, Id)>,
+    range: Option<Quantifier>,
     version: Version,
     names: Env,
     path: Vec<Test>,
@@ -259,6 +281,7 @@ struct Builder<'a> {
     line: usize,
     forks: usize,
     edges: Vec<loops::Edge>,
+    derived: Option<Test>,
 }
 
 impl<'a> Builder<'a> {
@@ -278,19 +301,15 @@ impl<'a> Builder<'a> {
             range: state.range,
             line: self.line,
             why,
+            published: false,
             assumptions: state.path.clone(),
             goal,
         });
         Ok(())
     }
-    fn bounds(&mut self, state: &State, index: u64) -> Result<(), String> {
-        let i = self.term(Value::Num(index));
-        let len = self.term(Value::Argument(1));
-        self.need(state, Reason::Access, Test(i, Cmp::Lt, len))
-    }
     fn bind(&self, state: &mut State, name: &str, x: Binding) -> Result<(), String> {
         if name == "result"
-            || Some(name) == self.function.range.as_deref()
+            || self.function.signature.buffer(name).is_some()
             || state.names.contains_key(name)
         {
             return Err(format!("reserved or repeated binding '{name}'"));
@@ -298,13 +317,14 @@ impl<'a> Builder<'a> {
         state.names.insert(name.to_owned(), x);
         Ok(())
     }
-    fn region(&self, s: &State, name: &str, mode: Mode) -> Result<Version, String> {
-        if Some(name) == self.function.range.as_deref() {
-            return Ok(if mode == Mode::Entry {
-                Version(0)
+    fn region(&self, s: &State, name: &str, mode: Mode) -> Result<(Region, Version), String> {
+        if let Some(buffer) = self.function.signature.buffer(name) {
+            let version = if mode == Mode::Entry || buffer.access == Access::Read {
+                Version::Entry
             } else {
                 s.version
-            });
+            };
+            return Ok((buffer.region, version));
         }
         if let Some(Binding::Snapshot(v)) = s.names.get(name) {
             if mode == Mode::Ghost {
@@ -318,9 +338,8 @@ impl<'a> Builder<'a> {
     }
     fn tag(&self, x: Id) -> Option<usize> {
         match self.values[x.0] {
-            Value::Argument(k) => k
-                .checked_sub(if self.function.range.is_some() { 2 } else { 0 })
-                .and_then(|i| self.function.args[i].1.tag()),
+            Value::Argument(k) => self.function.signature.scalar(k).and_then(Width::tag),
+            Value::Answer(width) => width.tag(),
             Value::Variant(k, _) => Some(k),
             Value::Carried(_, tag) => tag,
             _ => None,
@@ -337,33 +356,30 @@ impl<'a> Builder<'a> {
             Expr::Num(n) => Value::Num(*n),
             Expr::Variant(k, tag) => Value::Variant(*k, *tag),
             Expr::Name(n) => {
-                let env = if mode == Mode::Entry {
-                    &self.entry
+                let local = s.names.get(n);
+                let bound =
+                    matches!(local, Some(Binding::Scalar(id)) if self.values[id.0] == Value::Bound);
+                let value = if mode == Mode::Entry && !bound {
+                    self.entry.get(n)
                 } else {
-                    &s.names
+                    local
                 };
-                if let Some(Binding::Scalar(id) | Binding::Mutable(id)) = env.get(n) {
+                if let Some(Binding::Scalar(id) | Binding::Mutable(id)) = value {
                     return Ok(*id);
                 }
                 return Err(format!("expected a scalar in scope, found '{n}'"));
             }
             Expr::At(n, i) => {
-                let v = self.region(s, n, mode)?;
+                let (region, v) = self.region(s, n, mode)?;
                 let index = self.expr(s, i, mode)?;
                 self.number(index)?;
-                let limit = self.term(Value::Argument(1));
+                let limit = self.term(Value::Argument(region.length()));
                 self.need(s, Reason::Access, Test(index, Cmp::Lt, limit))?;
-                if let Value::Num(k) = self.values[index.0] {
-                    Value::Read(v, k)
-                } else if v.0 == 0 {
-                    Value::Element(index)
-                } else {
-                    return Err("dynamic access requires the initial byte range".into());
-                }
+                Value::Read(v, region, index)
             }
             Expr::Length(n) => {
-                self.region(s, n, mode)?;
-                Value::Argument(1)
+                let (region, _) = self.region(s, n, mode)?;
+                Value::Argument(region.length())
             }
             Expr::Old(inner) => {
                 if mode != Mode::Ghost {
@@ -432,26 +448,24 @@ impl<'a> Builder<'a> {
     }
     fn claim(&mut self, state: &State, c: &Claim) -> Result<(), String> {
         let mut s = state.clone();
-        let pred = match c {
-            Claim::Check(t) => t,
-            Claim::When(p, t) => {
-                let fact = self.test(&s, p, Mode::Ghost)?;
-                s.path.push(fact);
-                t
+        if let Some((n, lo, hi)) = &c.range {
+            let lo = self.expr(&s, lo, Mode::Ghost)?;
+            let hi = self.expr(&s, hi, Mode::Ghost)?;
+            self.number(lo)?;
+            self.number(hi)?;
+            let j = self.term(Value::Bound);
+            self.bind(&mut s, n, Binding::Scalar(j))?;
+            s.range = Some(Quantifier { lo, hi, guards: 0 });
+            s.path.extend([Test(lo, Cmp::Le, j), Test(j, Cmp::Lt, hi)]);
+        }
+        for guard in &c.guards {
+            let fact = self.test(&s, guard, Mode::Ghost)?;
+            s.path.push(fact);
+            if let Some(range) = s.range.as_mut() {
+                range.guards += 1;
             }
-            Claim::All(n, lo, hi, t) => {
-                let a = self.expr(&s, lo, Mode::Ghost)?;
-                let b = self.expr(&s, hi, Mode::Ghost)?;
-                self.number(a)?;
-                self.number(b)?;
-                let j = self.term(Value::Bound);
-                self.bind(&mut s, n, Binding::Scalar(j))?;
-                s.range = Some((a, b));
-                s.path.extend([Test(a, Cmp::Le, j), Test(j, Cmp::Lt, b)]);
-                t
-            }
-        };
-        let fact = self.test(&s, pred, Mode::Ghost)?;
+        }
+        let fact = self.test(&s, &c.goal, Mode::Ghost)?;
         self.need(&s, Reason::Postcondition, fact)?;
         Ok(())
     }
@@ -497,22 +511,30 @@ impl<'a> Builder<'a> {
                     self.bind(&mut s, n, Binding::Snapshot(v))?;
                 }
                 Stmt::Write(name, index, e) => {
-                    if Some(name.as_str()) != self.function.range.as_deref()
-                        || !self.function.writable
-                    {
+                    let Some(buffer) = self
+                        .function
+                        .signature
+                        .buffer(name)
+                        .filter(|b| b.access == Access::Write)
+                    else {
                         return Err(format!("'{name}' is not a writable range"));
-                    }
-                    self.bounds(&s, *index)?;
+                    };
+                    let region = buffer.region;
+                    let index = self.expr(&s, index, Mode::Runtime)?;
+                    self.number(index)?;
+                    let len = self.term(Value::Argument(region.length()));
+                    self.need(&s, Reason::Access, Test(index, Cmp::Lt, len))?;
                     let x = self.expr(&s, e, Mode::Runtime)?;
                     self.number(x)?;
                     let limit = self.term(Value::Num(256));
                     self.need(&s, Reason::Byte, Test(x, Cmp::Lt, limit))?;
                     self.stores.push(Store {
                         parent: s.version,
-                        index: *index,
+                        region,
+                        index,
                         value: x,
                     });
-                    s.version = Version(self.stores.len());
+                    s.version = Version::Stored(self.stores.len() - 1);
                 }
                 Stmt::Assert(c) => {
                     let test = self.test(&s, c, Mode::Ghost)?;
@@ -522,17 +544,26 @@ impl<'a> Builder<'a> {
                     let start = self.expr(&s, lo, Mode::Runtime)?;
                     let end = self.expr(&s, hi, Mode::Runtime)?;
                     self.number(start)?;
-                    if self.values[end.0] != Value::Argument(1) {
-                        return Err("the traversal must end at the range length".into());
+                    let Value::Argument(length) = self.values[end.0] else {
+                        return Err("the traversal must end at a range length".into());
+                    };
+                    if !self
+                        .function
+                        .signature
+                        .buffers
+                        .iter()
+                        .any(|b| b.region.length() == length)
+                    {
+                        return Err("the traversal must end at a range length".into());
                     }
-                    return self.traverse(s, rest, n, Some(start), body);
+                    return self.traverse(s, rest, n, Some(start), length, body);
                 }
                 Stmt::While(c, body) => {
                     let (Expr::Name(n), Cmp::Lt, Expr::Length(region)) = (&c.0, c.1, &c.2) else {
                         return Err("expected a loop cursor below the range length".into());
                     };
-                    self.region(&s, region, Mode::Runtime)?;
-                    return self.traverse(s, rest, n, None, body);
+                    let (range, _) = self.region(&s, region, Mode::Runtime)?;
+                    return self.traverse(s, rest, n, None, range.length(), body);
                 }
                 Stmt::Continue => return self.again(&s),
                 Stmt::If(c, yes, no) => {
@@ -552,22 +583,7 @@ impl<'a> Builder<'a> {
                     if self.tag(x) != self.function.result.tag() {
                         return Err("incorrect return type".into());
                     }
-                    s.names = self.entry.clone();
-                    s.names.insert("result".into(), Binding::Scalar(x));
-                    for (line, c) in &self.function.ensures {
-                        self.line = *line;
-                        self.claim(&s, c)?;
-                    }
-                    let bound = match self.function.result {
-                        Width::Word => None,
-                        Width::Byte => Some(256),
-                        Width::Enum(k) => Some(self.function.enums[k].variants.len() as u64),
-                    };
-                    if let Some(n) = bound {
-                        self.line = line.0;
-                        let b = self.term(Value::Num(n));
-                        self.need(&s, Reason::Postcondition, Test(x, Cmp::Lt, b))?;
-                    }
+                    self.post(&mut s, x, line.0)?;
                     return Ok(Outcome::Return(x, s.version));
                 }
             }
@@ -577,16 +593,59 @@ impl<'a> Builder<'a> {
         }
         Err("missing return on this path".into())
     }
-    fn build(&mut self) -> Result<Model, String> {
-        let f = self.function;
-        let first = if f.range.is_some() { 2 } else { 0 };
-        if f.range.as_deref() == Some("result") || f.args.len() + first > 8 {
-            return Err("invalid range name or too many arguments".into());
+    fn post(&mut self, s: &mut State, x: Id, exit: usize) -> Result<(), String> {
+        let first = self.checks.len();
+        s.names = self.entry.clone();
+        s.names.insert("result".into(), Binding::Scalar(x));
+        for (line, c) in &self.function.ensures {
+            self.line = *line;
+            self.claim(s, c)?;
         }
+        let (cmp, limit) = match self.function.result {
+            Width::Word => (Cmp::Le, u64::MAX),
+            Width::Byte => (Cmp::Lt, 256),
+            Width::Enum(k) => (Cmp::Lt, self.function.enums[k].variants.len() as u64),
+        };
+        self.line = exit;
+        let b = self.term(Value::Num(limit));
+        if matches!(self.values[x.0], Value::Answer(_)) {
+            let covered = self.checks[first..].iter().any(|c| {
+                if !c.assumptions.is_empty() || c.why != Reason::Postcondition {
+                    return false;
+                }
+                let Test(left, op, right) = c.goal;
+                let Value::Num(n) = self.values[right.0] else {
+                    return false;
+                };
+                left == x
+                    && match op {
+                        Cmp::Le | Cmp::Eq => cmp.test(n, limit),
+                        Cmp::Lt => n <= limit,
+                        _ => false,
+                    }
+            });
+            if covered {
+                self.derived = Some(Test(x, cmp, b));
+            }
+        }
+        if self.derived.is_none() {
+            self.need(s, Reason::Postcondition, Test(x, cmp, b))?;
+        }
+        for c in &mut self.checks[first..] {
+            c.published = true;
+        }
+        Ok(())
+    }
+    fn build<E>(
+        &mut self,
+        body: impl FnOnce(&mut Self, State) -> Result<E, String>,
+    ) -> Result<Graph<E>, String> {
+        let f = self.function;
+        f.signature.validate()?;
         let mut s = State::default();
-        for (i, (n, _)) in f.args.iter().enumerate() {
-            let value = self.term(Value::Argument(i + first));
-            self.bind(&mut s, n, Binding::Scalar(value))?;
+        for scalar in &f.signature.scalars {
+            let value = self.term(Value::Argument(scalar.slot));
+            self.bind(&mut s, &scalar.name, Binding::Scalar(value))?;
         }
         self.entry = s.names.clone();
         for (line, c) in &f.requires {
@@ -595,32 +654,33 @@ impl<'a> Builder<'a> {
             s.path.push(t);
         }
         let requires = s.path.clone();
-        let effect = self.block(s, f.body.iter().rev().map(Task::Statement).collect())?;
-        Ok(Model {
+        let entry_checks = self.checks.len();
+        let answer = self.term(Value::Answer(f.result));
+        let mut final_state = State {
+            version: Version::Final,
+            ..State::default()
+        };
+        self.post(&mut final_state, answer, 0)?;
+        let laws = self.checks.split_off(entry_checks);
+        let effect = body(self, s)?;
+        Ok(Graph {
             name: f.name.clone(),
             result: f.result,
             enums: f.enums.clone(),
-            memory: f.range.as_ref().map(|_| {
-                if f.writable {
-                    Access::Write
-                } else {
-                    Access::Read
-                }
-            }),
-            args: f.args.iter().map(|(_, w)| *w).collect(),
+            signature: f.signature.clone(),
             values: std::mem::take(&mut self.values),
             stores: std::mem::take(&mut self.stores),
             checks: std::mem::take(&mut self.checks),
             requires,
-            parameters: f.args.iter().map(|(s, _)| s.clone()).collect(),
-            post: f.ensures.iter().map(|(_, c)| c.clone()).collect(),
+            derived: self.derived,
+            laws,
             effect,
         })
     }
 }
 
-pub fn elaborate(f: &Function) -> Result<Model, String> {
-    let mut b = Builder {
+fn builder(f: &Function) -> Builder<'_> {
+    Builder {
         function: f,
         entry: Env::new(),
         ids: HashMap::new(),
@@ -630,8 +690,23 @@ pub fn elaborate(f: &Function) -> Result<Model, String> {
         line: 1,
         forks: 0,
         edges: Vec::new(),
-    };
-    b.build()
+        derived: None,
+    }
+}
+
+pub fn declare(f: &Function) -> Result<Declaration, String> {
+    let mut b = builder(f);
+    b.build(|_, _| Ok(()))
+        .and_then(|m| {
+            m.check_terms()?;
+            Ok(m)
+        })
+        .map_err(|e| format!("line {}: {e}", b.line))
+}
+
+pub fn elaborate(f: &Function) -> Result<Model, String> {
+    let mut b = builder(f);
+    b.build(|builder, s| builder.block(s, f.body.iter().rev().map(Task::Statement).collect()))
         .and_then(|m| {
             m.check_expansion()?;
             Ok(m)

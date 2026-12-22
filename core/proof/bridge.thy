@@ -50,26 +50,28 @@ proof
   { assumption }
 qed
 
-define permits R (r:num -> num) = !i. i < r 1 ==> R (r 0 + i);
+define permits R base count = !i. i < count ==> R (base + i);
 
-define ordinary (r:num -> num) (h:num -> num) =
-  r 0 + r 1 < WORD /\ (!i. i < r 1 ==> h (r 0 + i) < 256);
+define ordinary base count (h:num -> num) =
+  base + count < WORD /\ (!i. i < count ==> h (base + i) < 256);
+
+define separate p n q m = n = 0 \/ m = 0 \/ p + n <= q \/ q + m <= p;
 
 theorem byte_value: !v. v < 256 ==> MOD v 256 = v
 proof intro; apply arith_mod "v" "256" "0" "v" >> arith qed
 
-theorem typed_at: !r h i. ordinary r h ==> i < r 1 ==> h (r 0 + i) < 256
+theorem typed_at: !base count h i. ordinary base count h ==> i < count ==> h (base + i) < 256
 proof
   intro; unfold_at h1 [ordinary_def]
   apply h3; assumption
 qed
 
-theorem at_offset: !r h i. ordinary r h ==> i < r 1 ==> WADD (r 0) i = r 0 + i
+theorem at_offset: !base count h i. ordinary base count h ==> i < count ==> WADD base i = base + i
 proof
   intro; unfold_at h1 [ordinary_def]; apply wadd_small >> arith
 qed
 
-theorem may_access: !R r i. permits R r ==> i < r 1 ==> R (r 0 + i)
+theorem may_access: !R base count i. permits R base count ==> i < count ==> R (base + i)
 proof
   intro; unfold_at h1 [permits_def]; apply h1; assumption
 qed
@@ -100,7 +102,7 @@ proof
   apply arith_mod "a + DIFF WORD b" "WORD" "1" "DIFF a b" >> arith
 qed
 
-theorem length_bound: !r h. ordinary r h ==> r 1 < WORD
+theorem length_bound: !base count h. ordinary base count h ==> count < WORD
 proof intro; unfold_at h1 [ordinary_def]; arith [arith_zero_le] qed
 
 theorem forward_induct: !n (ok:num -> bool).
@@ -114,59 +116,35 @@ proof
   apply all "n" "i"; arith [arith_zero_le]
 qed
 
-define earlier (lo:num) (passes:num -> bool) i = !j. lo <= j ==> j < i ==> passes j;
+define visited (seed:num -> (num -> num) -> (num -> num) -> bool)
+    (edge:num -> (num -> num) -> (num -> num) -> num -> (num -> num) -> (num -> num) -> bool) i a m =
+  !P. (!k u h. seed k u h ==> P k u h) ==>
+    (!k u h j b n. P k u h ==> edge k u h j b n ==> P j b n) ==> P i a m;
 
-theorem vacant: !lo P. earlier lo P lo
-proof intro; unfold [earlier_def]; intro; arith qed
+define tracked seed edge inv i a m = visited seed edge i a m /\ inv i a m;
 
-theorem extend_earlier: !lo P i. earlier lo P i ==> P i ==> earlier lo P (i + 1)
-proof
-  intro; unfold_at h1 [earlier_def]; unfold [earlier_def]; intro
-  cases "j = i" { simp } { apply h1 >> arith }
-qed
-
-define visited (seed:num -> (num -> num) -> bool)
-    (edge:num -> (num -> num) -> num -> (num -> num) -> bool) i a =
-  !P. (!k u. seed k u ==> P k u) ==>
-    (!k u j b. P k u ==> edge k u j b ==> P j b) ==> P i a;
-
-define tracked seed edge inv i a = visited seed edge i a /\ inv i a;
-
-theorem first_visit: !seed edge inv i a.
-  seed i a ==> inv i a ==> tracked seed edge inv i a
+theorem first_visit: !seed edge inv i a m.
+  seed i a m ==> inv i a m ==> tracked seed edge inv i a m
 proof
   intro; unfold [tracked_def]; split
   { unfold [visited_def]; intro; apply h3; assumption }
   { assumption }
 qed
 
-theorem next_visit: !i a seed edge inv j b.
-  tracked seed edge inv i a ==> edge i a j b ==> inv j b ==>
-  tracked seed edge inv j b
+theorem next_visit: !i a m seed edge inv j b n.
+  tracked seed edge inv i a m ==> edge i a m j b n ==> inv j b n ==>
+  tracked seed edge inv j b n
 proof
   intro; unfold_at h1 [tracked_def, visited_def]
   unfold [tracked_def]; split
   { unfold [visited_def]; intro
-    apply h6 "i" "a" { apply h1 "P" >> assumption } { assumption } }
+    apply h6 "i" "a" "m" { apply h1 "P" >> assumption } { assumption } }
   { assumption }
 qed
 
-theorem at_visit: !seed edge inv i a.
-  tracked seed edge inv i a ==> inv i a
+theorem at_visit: !seed edge inv i a m.
+  tracked seed edge inv i a m ==> inv i a m
 proof intro; unfold_at h1 [tracked_def]; assumption qed
-
-theorem before_visit: !seed edge inv lo P i a.
-  (!k u. seed k u ==> k = lo) ==>
-  (!k u j b. edge k u j b ==> j = k + 1 /\ P k) ==>
-  tracked seed edge inv i a ==> earlier lo P i
-proof
-  intro; unfold_at h3 [tracked_def, visited_def]
-  apply h3 "\k u. earlier lo P k"
-  { intro; have eq "k = lo" { apply h1 "k" "u"; assumption }
-    rewrite [eq]; apply vacant }
-  { intro; have pair "j = k + 1 /\ P k" { apply h2 "k" "u" "j" "b"; assumption }
-    cases pair; rewrite [h7]; apply extend_earlier >> assumption }
-qed
 
 define kept (r:num -> num) (q:num -> num) =
   (!j. j < 8 ==> q j = r j) /\ (!j. 16 <= j ==> q j = r j);
@@ -180,14 +158,14 @@ qed
 
 define locals (v:num -> num) j = v (9 + j);
 
-define ready f R W r p h (head:num -> (num -> num) -> bool) post i =
-  !v z c nf vf. kept r v ==> v 8 = i ==> head i (locals v) ==>
-  returns f R W (Mach v z c p h nf vf) post;
+define ready f R W r p (head:num -> (num -> num) -> (num -> num) -> bool) post i =
+  !v z c m nf vf. kept r v ==> v 8 = i ==> head i (locals v) m ==>
+  returns f R W (Mach v z c p m nf vf) post;
 
-theorem resume_at: !head i f R W r p h post v z c nf vf.
-  ready f R W r p h head post i ==>
-  kept r v ==> v 8 = i ==> head i (locals v) ==>
-  returns f R W (Mach v z c p h nf vf) post
+theorem resume_at: !head i f R W r p m post v z c nf vf.
+  ready f R W r p head post i ==>
+  kept r v ==> v 8 = i ==> head i (locals v) m ==>
+  returns f R W (Mach v z c p m nf vf) post
 proof
   intro; unfold_at h1 [ready_def]
   apply h1 >> assumption
@@ -198,9 +176,6 @@ proof intro; unfold_at h1 [kept_def]; apply h3; assumption qed
 
 theorem preserved_arg: !r v. kept r v ==> !j. j < 8 ==> v j = r j
 proof intro; unfold_at h1 [kept_def]; apply h1; assumption qed
-
-theorem earlier_at: !lo P i j. earlier lo P i ==> lo <= j ==> j < i ==> P j
-proof intro; unfold_at h1 [earlier_def]; apply h1 >> assumption qed
 
 define entails (a:bool) (b:bool) = (a ==> b);
 
@@ -225,14 +200,15 @@ qed
 theorem on_continue: !p. entails F p
 proof intro; simp [entails_def] qed
 
-theorem on_range: !(head:num -> (num -> num) -> bool) stop
-    (early:num -> (num -> num) -> bool) (last:num -> (num -> num) -> bool) q.
-  (!i a. head i a ==> i < stop ==> entails (early i a) q) ==>
-  (!i a. head i a ==> stop <= i ==> entails (last i a) q) ==>
-  entails (?i a. head i a /\ (if i < stop then early i a else last i a)) q
+theorem on_range: !(head:num -> (num -> num) -> (num -> num) -> bool) stop
+    (early:num -> (num -> num) -> (num -> num) -> bool)
+    (last:num -> (num -> num) -> (num -> num) -> bool) q.
+  (!i a m. head i a m ==> i < stop ==> entails (early i a m) q) ==>
+  (!i a m. head i a m ==> stop <= i ==> entails (last i a m) q) ==>
+  entails (?i a m. head i a m /\ (if i < stop then early i a m else last i a m)) q
 proof
   intro; unfold [entails_def]; intro
-  have step "entails (if i < stop then early i a else last i a) q"
+  have step "entails (if i < stop then early i a m else last i a m) q"
   { apply on_branch
     { intro; apply h1 >> assumption }
     { intro; apply h2 >> { assumption | arith } } }
@@ -335,9 +311,9 @@ proof
 qed
 
 theorem visit_rule: !seed edge inv P.
-  (!i a. seed i a ==> P i a) ==>
-  (!i a k b. P i a ==> edge i a k b ==> P k b) ==>
-  !i a. tracked seed edge inv i a ==> P i a
+  (!i a m. seed i a m ==> P i a m) ==>
+  (!i a m k b n. P i a m ==> edge i a m k b n ==> P k b n) ==>
+  !i a m. tracked seed edge inv i a m ==> P i a m
 proof
   intro; unfold_at h3 [tracked_def, visited_def]
   apply h3 "P" >> assumption
@@ -356,4 +332,136 @@ proof
   exists "u"; split { assumption }; split { assumption }
   have law "entails (effects r h u) (promises post r h u)" { apply h3 "R" "W" >> assumption }
   unfold_at law [entails_def]; apply h15; assumption
+qed
+
+define framed (writable:num -> bool) (before:num -> num) (after:num -> num) =
+  !x. ~writable x ==> after x = before x;
+
+theorem frame_empty: !permitted h. framed permitted h h
+proof simp [framed_def] qed
+
+theorem frame_store: !permitted h m i value.
+  permitted i ==> framed permitted h m ==> framed permitted h (UPDATE m i value)
+proof
+  intro; unfold [framed_def]; intro
+  have away "~(x = i)" { intro; unfold_at h3 [h4]; absurd }
+  unfold_at h2 [framed_def]; rewrite [UPDATE_def, away, select_no]
+  apply h2; assumption
+qed
+
+define viable (inputs:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> bool) =
+  ?r h. inputs (\i. T) (\i. T) r h;
+
+define complete inputs laws image =
+  viable inputs /\
+  certified inputs (\r h t. T) laws image;
+
+define byte_in base length x = base <= x /\ x < base + length;
+
+theorem replace_contract: !accepted effect laws requested claim image.
+  certified accepted effect laws image ==>
+  viable requested ==>
+  (!R W r h. requested R W r h ==> accepted R W r h) ==>
+  (!R W r h x y. requested R W r h ==> laws r h x y ==> claim r h x y) ==>
+  complete requested claim image
+proof
+  intro; unfold_at h1 [certified_def]
+  have lift "!R W r h t. requested R W r h ==> promises laws r h t ==> promises claim r h t"
+  { intro; unfold_at h7 [promises_def]; unfold [promises_def]
+    exists "v"; exists "m"; split { assumption }
+    apply h4 "R" "W" >> assumption }
+  unfold [complete_def]; split { assumption }
+  unfold [certified_def]; split
+  { unfold_at h1 [conforms_def]
+    unfold [conforms_def]; intro
+    obtain "?u. reaches (within p (p + extent image) (fetch h)) R W (Mach r z c p h nf vf) u /\ runs R W (Mach r z c p h nf vf) u /\ effect r h u /\ promises laws r h u"
+    { apply h1 >> { assumption | { apply h3; assumption } } }
+    exists "u"; conjs >> { assumption | simp | { apply lift "R" "W"; assumption } } }
+  intro
+  have valid "runs R W (Mach r z c p h nf vf) t /\ effect r h t /\ promises laws r h t"
+  { apply h5 >> { assumption | { apply h3; assumption } } }
+  cases valid; conjs >> { assumption | simp | { apply lift "R" "W" >> assumption } }
+qed
+
+theorem separate_points: !p n q m a b.
+  separate p n q m ==> byte_in p n a ==> byte_in q m b ==> ~(a = b)
+proof
+  intro; unfold_at h2 [byte_in_def]; unfold_at h3 [byte_in_def]
+  unfold_at h1 [separate_def]
+  cases h1 >> arith
+qed
+
+theorem separate_reverse: !p n q m.
+  separate p n q m ==> separate q m p n
+proof
+  intro; unfold_at h1 [separate_def]; unfold [separate_def]
+  cases h1
+  { right; left; assumption }
+  { left; assumption }
+  { right; right; right; assumption }
+  { right; right; left; assumption }
+qed
+
+define live allowed h m =
+  framed allowed h m /\ (!x. m x = h x \/ m x < 256);
+
+theorem live_entry: !allowed h. live allowed h h
+proof intro; unfold [live_def]; split { apply frame_empty }; intro; left; simp qed
+
+theorem live_store: !allowed h m i v.
+  live allowed h m ==> allowed i ==> v < 256 ==> live allowed h (UPDATE m i v)
+proof
+  intro; unfold_at h1 [live_def]; unfold [live_def]
+  split { apply frame_store >> assumption }
+  intro; cases "x = i"
+  { right; simp [UPDATE_def] }
+  rewrite [UPDATE_def, h5, select_no]; apply h4
+qed
+
+theorem live_frame: !allowed h m. live allowed h m ==> framed allowed h m
+proof intro; unfold_at h1 [live_def]; assumption qed
+
+theorem live_byte: !allowed h m x.
+  live allowed h m ==> h x < 256 ==> m x < 256
+proof
+  intro; unfold_at h1 [live_def]
+  have choice "m x = h x \/ m x < 256" { apply h3 }
+  cases choice >> { assumption | arith }
+qed
+
+theorem live_read: !allowed h m x.
+  live allowed h m ==> ~allowed x ==> m x = h x
+proof intro; unfold_at h1 [live_def, framed_def]; apply h1; assumption qed
+
+theorem apart_from: !p n q m a.
+  separate p n q m ==> byte_in p n a ==> ~byte_in q m a
+proof intro; have other "~(a = a)" { apply separate_points "p" "n" "q" "m" >> assumption }; arith qed
+
+theorem neither: !p q. ~p ==> ~q ==> ~(p \/ q)
+proof intro; cases h3 >> absurd qed
+
+define interval_step (P:num -> (num -> num) -> num -> bool) i m k n =
+  !j. P i m j ==> P k n j;
+
+theorem advance_interval: !k i n after P m.
+  (P i m i ==> P (i + 1) after i) ==> (!j. ~(j = i) ==> P i m j ==> P (i + 1) after j) ==>
+  entails (k = i + 1 /\ n = after) (interval_step P i m k n)
+proof
+  intro; unfold [entails_def]; intro; unfold [interval_step_def]; rewrite [h3,h4]
+  intro; cases "j = i"
+  { rewrite [h6]; apply h1; simp_at h5 [h6]; assumption }
+  { apply h2 >> assumption }
+qed
+
+theorem interval_invariant: !seed edge inv P.
+  (!i a m j. seed i a m ==> P i m j) ==>
+  (!i a m k b n. entails (edge i a m k b n) (interval_step P i m k n)) ==>
+  !i a m pos. tracked seed edge inv i a m ==> P i m pos
+proof
+  intro; unfold_at h3 [tracked_def, visited_def]
+  apply h3 "\x u w. P x w pos"
+  { intro; apply h1 "k" "u" "h" "pos"; assumption }
+  { intro; have step "interval_step P k h j n" {
+      unfold_at h2 [entails_def]; apply h2 "k" "u" "h" "j" "b" "n"; assumption }
+    unfold_at step [interval_step_def]; apply h7; assumption }
 qed

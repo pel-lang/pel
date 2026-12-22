@@ -65,8 +65,8 @@ fn implied(
     if let (Test(id, Cmp::Lt, _), Value::Num(bound)) = (goal, values[goal.2 .0]) {
         let fits = match values[id.0] {
             Value::Num(n) | Value::Variant(_, n) => n < bound,
-            Value::Read(..) | Value::Element(_) => 256 <= bound,
-            Value::Argument(k) if k >= 2 => match function.args[k - 2].1 {
+            Value::Read(..) => 256 <= bound,
+            Value::Argument(k) => match function.signature.scalar(k).unwrap_or(Width::Word) {
                 Width::Byte => 256 <= bound,
                 Width::Enum(n) => function.enums[n].variants.len() as u64 <= bound,
                 Width::Word => false,
@@ -145,7 +145,7 @@ impl<'a> Builder<'a> {
             next: slots.clone(),
             path: s.path.clone(),
         });
-        Ok(Outcome::Next(slots))
+        Ok(Outcome::Next(slots, s.version))
     }
 
     pub(super) fn traverse(
@@ -154,14 +154,11 @@ impl<'a> Builder<'a> {
         rest: Vec<Task<'a>>,
         name: &str,
         first: Option<Id>,
+        length_slot: usize,
         body: &'a [Line],
     ) -> Result<Outcome, String> {
-        if s.phase != Phase::Entry
-            || self.forks > 0
-            || self.function.range.is_none()
-            || self.function.writable
-        {
-            return Err("a traversal needs an immutable range and one loop header".into());
+        if s.phase != Phase::Entry || self.forks > 0 || s.version != Version::Entry {
+            return Err("a traversal needs a single header before the first write".into());
         }
         let at = self.line;
         let unit = first.is_some();
@@ -177,10 +174,19 @@ impl<'a> Builder<'a> {
         };
         let mut initial = vec![start];
         let index = self.term(Value::Index);
-        let length = self.term(Value::Argument(1));
-        let mut candidates = vec![Test(index, Cmp::Le, length)];
+        let length = self.term(Value::Argument(length_slot));
+        let mut candidates = Vec::new();
+        let max = self.term(Value::Num(u64::MAX));
+        let mut representable = vec![Test(index, Cmp::Le, max)];
+        for buf in &self.function.signature.buffers {
+            let end = self.term(Value::Argument(buf.region.length()));
+            candidates.push(Test(index, Cmp::Le, end));
+        }
         let mut names = Vec::new();
         let mut state = s.clone();
+        if self.function.signature.has_writes() {
+            state.version = Version::Loop;
+        }
         for n in &s.mutables {
             if !unit && n == name {
                 continue;
@@ -190,6 +196,7 @@ impl<'a> Builder<'a> {
             };
             let tag = self.tag(id);
             let local = self.term(Value::Carried(names.len(), tag));
+            representable.push(Test(local, Cmp::Le, max));
             if tag.is_none() {
                 candidates.extend([Test(local, Cmp::Le, index), Test(local, Cmp::Le, length)]);
             }
@@ -244,6 +251,13 @@ impl<'a> Builder<'a> {
                 break;
             }
         }
+        for width in representable {
+            if !candidates.iter().any(|&Test(x, _, limit)| {
+                x == width.0 && matches!(self.values[limit.0], Value::Argument(_) | Value::Num(_))
+            }) {
+                candidates.push(width);
+            }
+        }
         for c in &mut self.checks[base..] {
             c.assumptions.splice(0..0, candidates.iter().copied());
         }
@@ -266,6 +280,7 @@ impl<'a> Builder<'a> {
         done.path.extend_from_slice(&candidates);
         let finish = self.block(done, rest)?;
         let header = Header {
+            length: length_slot,
             initial,
             bounds: candidates,
             unit,

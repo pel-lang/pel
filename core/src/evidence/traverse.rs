@@ -16,9 +16,12 @@ impl Proof<'_> {
         };
         let branch = start + 4;
         let header = start / 4;
-        let Some([Insn::Cmp(8, 1), test, ..]) = self.asm.get(header..) else {
+        let Some([Insn::Cmp(8, len), test, ..]) = self.asm.get(header..) else {
             return Err("unsupported traversal header".into());
         };
+        if !(1..8).contains(len) {
+            return Err("expected a slice length in an input register".into());
+        }
         let body_pc = prefix + 4;
         let (yes, no, body, forward) = match *test {
             Insn::Repeat(k) if k as usize + body_pc == branch && start > body_pc => {
@@ -51,15 +54,18 @@ impl Proof<'_> {
         self.line(format!(
             r#"theorem iteration: !f R W (r:num -> num) p (h:num -> num).
   installed code_image f p ==> p + {n} < WORD ==> admitted R W r h ==>
-  !i. ready f R W r (p + {start}) h (tracked (initial r h) (stride r h) (limits r h)) (expected r h) i
+  !i. ready f R W r (p + {start}) (tracked (initial r h) (stride r h) (limits r h)) (expected r h) i
 proof
-  intro; gen "i"; apply forward_induct "r 1"; intro
+  intro; gen "i"; apply forward_induct "r {len}"; intro
   unfold [ready_def]; intro
   have saved "kept r v" {{ assumption }}
   have idx "v 8 = i" {{ assumption }}
-  have bounds "limits r h i (locals v)" {{ apply at_visit "initial r h" "stride r h" "limits r h" "i" "locals v"; assumption }}
+  have bounds "limits r h i (locals v) m" {{ apply at_visit "initial r h" "stride r h" "limits r h" "i" "locals v" "m"; assumption }}
   unfold_at bounds [limits_def, origin_def, locals_def]"#
         ));
+        if !self.signature.has_writes() {
+            self.line("have unchanged \"m = h\" { assumption }\n  rewrite [unchanged]");
+        }
         for k in 0..8 {
             self.line(format!(
                 "have v{k} \"v {k} = r {k}\" {{ apply preserved_arg >> {{ assumption | arith }} }}"
@@ -68,14 +74,14 @@ proof
         self.line(format!(r#"have v30 "v 30 = r 30" {{ apply preserve >> {{ assumption | arith }} }}
   unfold_at h1 [code_image_def, installed_def, add_assoc]
   unfold_at h3 [admitted_def]
-  have bound "r 1 < WORD" {{ apply length_bound "r" "h"; assumption }}
+  have bound "r {len} < WORD" {{ assumption }}
   have maxword "WORD = 18446744073709551616" {{ simp [WORD_def] }}
-  apply enter "Cmp 8 1" {{ assumption }}
+  apply enter "Cmp 8 {len}" {{ assumption }}
   have cmp_pc "WADD (p + {start}) 4 = p + {branch}" {{ apply wadd_small >> arith }}
-  rewrite [go_def, idx, v1, cmp_pc]
+  rewrite [go_def, idx, v{len}, cmp_pc]
   apply enter "{test}" {{ assumption }}
-  cases "r 1 <= i"
-  {{ have select_pc "(if r 1 <= i then WADD (p + {branch}) {yes} else WADD (p + {branch}) {no}) = p + {end}" {{ apply take_yes {{ assumption }} {{ apply wadd_small >> arith }} }}
+  cases "r {len} <= i"
+  {{ have select_pc "(if r {len} <= i then WADD (p + {branch}) {yes} else WADD (p + {branch}) {no}) = p + {end}" {{ apply take_yes {{ assumption }} {{ apply wadd_small >> arith }} }}
     rewrite [go_def, select_pc]"#));
         let state = State {
             regs: std::array::from_fn(|k| match k {
@@ -85,13 +91,14 @@ proof
             }),
             flags: None,
             stores: Vec::new(),
+            heap: "m".into(),
         };
         self.phase = Phase::Finish;
         self.path(end / 4, state.clone())?;
         self.line("}");
-        self.line(format!(r#"{{ have select_pc "(if r 1 <= i then WADD (p + {branch}) {yes} else WADD (p + {branch}) {no}) = p + {body}" {{ apply take_no {{ assumption }} {{ apply {forward} >> arith }} }}
+        self.line(format!(r#"{{ have select_pc "(if r {len} <= i then WADD (p + {branch}) {yes} else WADD (p + {branch}) {no}) = p + {body}" {{ apply take_no {{ assumption }} {{ apply {forward} >> arith }} }}
     rewrite [go_def, select_pc]
-    have inrange "i < r 1" {{ arith }}"#));
+    have inrange "i < r {len}" {{ arith }}"#));
         self.phase = Phase::Step;
         self.path(body / 4, state)?;
         self.line("}");
@@ -103,6 +110,7 @@ proof
   returns f R W (Mach r z c p h nf vf) (expected r h)
 proof
   intro
+  have maxword "WORD = 18446744073709551616" {{ simp [WORD_def] }}
   have first "f p = {init}" {{ unfold_at h1 [code_image_def, installed_def]; assumption }}
   apply enter "{init}" {{ assumption }}
   have pc0 "WADD p 4 = p + 4" {{ apply wadd_small >> arith }}
@@ -112,7 +120,7 @@ proof
   {{ apply iteration >> assumption }}
   {{ unfold [kept_def]; split >> {{ intro; simp [UPDATE_def]; ifs; simp }} }}
   {{ simp [UPDATE_def, origin_def] }}
-  {{ unfold_at h3 [admitted_def]; apply first_visit >> {{ simp [initial_def, limits_def, origin_def, locals_def, UPDATE_def] >> arith }} }}"#
+  {{ unfold_at h3 [admitted_def]; apply first_visit >> {{ simp [initial_def, limits_def, origin_def, locals_def, UPDATE_def, live_entry] >> arith }} }}"#
         ));
         Ok(())
     }
@@ -130,6 +138,11 @@ proof
       rewrite [go_def, back]"#
             ));
         }
+        let same = if self.signature.has_writes() {
+            ""
+        } else {
+            ", unchanged"
+        };
         self.line(format!(
             r#"apply resume_at "tracked (initial r h) (stride r h) (limits r h)" "{cursor}" "f" "R" "W" "r"
       {{ apply h4 "{cursor}" >> arith }}
@@ -137,16 +150,16 @@ proof
         {{ intro; ifs; apply preserved_arg >> assumption }}
         {{ intro; ifs; apply preserve >> assumption }} }}
       {{ simp [UPDATE_def] }}
-      {{ apply next_visit "i" "locals v"
+      {{ apply next_visit "i" "locals v" "m"
         {{ assumption }}
-        {{ simp [stride_def, locals_def, UPDATE_def]; repeat {{ ifs }}; conjs >> {{ arith | simp }} }}
-        {{ simp [limits_def, origin_def, locals_def, UPDATE_def] >> arith }} }}"#
+        {{ simp [stride_def, locals_def, UPDATE_def{same}]; repeat {{ ifs }}; conjs >> {{ arith | simp }} }}
+        {{ simp [limits_def, origin_def, locals_def, UPDATE_def] >> {{ conjs >> {{ assumption | arith | simp }} }} }} }}"#
         ));
         Ok(())
     }
     pub(super) fn stop(&mut self) {
         self.line(
-            r#"unfold [expected_def]; exists "i"; exists "locals v"
+            r#"unfold [expected_def]; exists "i"; exists "locals v"; exists "m"
       split { assumption }
       ifs; unfold [early_def, final_state_def, locals_def]"#,
         );

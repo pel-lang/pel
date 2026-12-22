@@ -13,13 +13,20 @@ DECL(c);
 DECL(rust);
 DECL(pel);
 
-enum { LOOKUP, PREFIX, COMMAND, HEADER, SHORT, LONG, LINES, COUNT };
+typedef size_t Pair(uint8_t *, size_t, const uint8_t *, size_t);
+extern Pair c_common, rust_common, pel_common;
+extern Pair c_copy_bytes, rust_copy_bytes, pel_copy_bytes;
+enum { LOOKUP, PREFIX, COMMAND, HEADER, SHORT, LONG, LINES, KEYS, VALUES, BULK, COUNT };
 enum { BATCH = 256, SIZE = 4096 };
 #define ROW(lang)                                                                                  \
     {lang##_lookup,    lang##_prefix,    lang##_command, lang##_header,                            \
      lang##_find_from, lang##_find_from, lang##_line_end}
-static Reader *const functions[][COUNT] = {ROW(c), ROW(rust), ROW(pel)};
-static const char *names[] = {"lookup", "prefix", "command", "header", "short", "long", "lines"};
+static Reader *const functions[][KEYS] = {ROW(c), ROW(rust), ROW(pel)};
+static Pair *const compare[] = {c_common, rust_common, pel_common};
+static Pair *const copy[] = {c_copy_bytes, rust_copy_bytes, pel_copy_bytes};
+static const char *names[] = {"lookup", "prefix", "command", "header", "short",
+                              "long",   "lines",  "keys",    "values", "bulk"};
+static uint8_t other[BATCH][SIZE];
 static uint8_t data[BATCH][SIZE];
 struct input {
     size_t len, a, b;
@@ -83,6 +90,40 @@ static uint64_t inputs(unsigned which) {
             if (k % 2)
                 p[b + pick() % (n - b)] = (uint8_t)a;
             break;
+        case KEYS:
+        case VALUES:
+        case BULK: {
+            n = which == BULK ? 512 + pick() % (SIZE - 511) : pick() % 256;
+            uint8_t *q = other[k];
+            memset(q, 0xA5, SIZE);
+            if (which == KEYS) {
+                a = k % 3 == 2 ? pick() % 256 : n;
+                memcpy(q, p, n);
+                size_t end = n < a ? n : a;
+                if (k % 3 == 1 && end)
+                    q[pick() % end] ^= 1;
+                size_t equal = 0;
+                while (equal < end && p[equal] == q[equal])
+                    ++equal;
+                for (size_t i = 0; i < 3; ++i)
+                    if (compare[i](p, n, q, a) != equal)
+                        exit(2);
+                total += equal + (equal < end);
+            } else {
+                a = n + pick() % (SIZE - n + 1);
+                for (size_t i = 0; i < 3; ++i) {
+                    memset(q, 0xA5, SIZE);
+                    if (copy[i](q, a, p, n) != n || memcmp(q, p, n))
+                        exit(2);
+                    for (size_t j = n; j < SIZE; ++j)
+                        if (q[j] != 0xA5)
+                            exit(2);
+                }
+                total += n;
+            }
+            args[k] = (struct input){n, a, 0};
+            continue;
+        }
         case LINES:
             n = 1 + pick() % 512;
             a = pick() % 12;
@@ -125,6 +166,28 @@ __attribute__((noinline)) static uint64_t run(Reader *reader, size_t count) {
     return sum;
 }
 
+__attribute__((noinline)) static uint64_t pairs(Pair *fn, size_t count, int keys) {
+    size_t sum = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (keys) {
+            for (size_t k = 0; k < BATCH; ++k)
+                sum += fn(data[k], args[k].len, other[k], args[k].a);
+        } else {
+            for (size_t k = 0; k < BATCH; ++k)
+                sum += fn(other[k], args[k].a, data[k], args[k].len);
+        }
+    }
+    return sum;
+}
+
+static uint64_t time_case(size_t who, unsigned which, size_t count) {
+    if (which < KEYS)
+        return run(functions[who][which], count);
+    if (which == KEYS)
+        return pairs(compare[who], count, 1);
+    return pairs(copy[who], count, 0);
+}
+
 int main(int argc, char **argv) {
     if (argc != 4)
         return 1;
@@ -132,16 +195,15 @@ int main(int argc, char **argv) {
            factor = strtoul(argv[3], NULL, 10);
     if (who >= 3 || factor > 128)
         return 1;
-    size_t loops[] = {1800, 800, 800, 900, 260, 9, 65};
+    size_t loops[] = {1800, 800, 800, 900, 260, 9, 65, 37, 28, 4};
     for (size_t i = 0; i < COUNT; ++i) {
         unsigned which = (round + i) % COUNT;
         uint64_t through = inputs(which);
-        Reader *read = functions[who][which];
         size_t n = factor * loops[which];
-        volatile uint64_t warm = run(read, loops[which]);
+        volatile uint64_t warm = time_case(who, which, loops[which]);
         uint64_t cpu = ns(CLOCK_PROCESS_CPUTIME_ID);
         uint64_t first = ns(CLOCK_MONOTONIC);
-        uint64_t sum = run(read, n);
+        uint64_t sum = time_case(who, which, n);
         uint64_t elapsed = ns(CLOCK_MONOTONIC) - first;
         cpu = ns(CLOCK_PROCESS_CPUTIME_ID) - cpu;
         if (sum != warm * factor)
