@@ -4,6 +4,34 @@ use std::collections::HashMap;
 
 type File = (String, String, Vec<Item>);
 
+pub(crate) fn proof_inputs(items: &[Item], names: &[String]) -> Res<String> {
+    let mut allowed = std::collections::BTreeSet::new();
+    for name in names {
+        match items.iter().find(|i| match i {
+            Item::Spec(d) => d.name == *name,
+            Item::Fn(f) => f.ghost && f.name == *name,
+            _ => false,
+        }) {
+            Some(Item::Spec(d)) => {
+                allowed.insert(format!("d.spec_{name}"));
+                allowed.insert(format!("f.spec_{name}_def"));
+                if d.measure.is_some() {
+                    allowed.insert(format!("d.spec_{name}_raw"));
+                    for tag in ["exists", "raw_def", "zero", "next", "one", "pos"] {
+                        allowed.insert(format!("f.spec_{name}_{tag}"));
+                    }
+                }
+            }
+            Some(Item::Fn(_)) => {
+                allowed.insert(format!("f.lemma_{name}"));
+                allowed.insert(format!("f.rule_{name}"));
+            }
+            _ => return Err(format!("using expects a shared spec fn or proof fn, found {name}")),
+        }
+    }
+    Ok(allowed.into_iter().collect::<Vec<_>>().join(" "))
+}
+
 fn defined(items: &[Item]) -> Vec<String> {
     items
         .iter()
@@ -179,6 +207,29 @@ pub(crate) fn by_use(files: Vec<File>, texts: &HashMap<String, (String, String)>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scoped_inputs_belong_to_the_body() -> Res<()> {
+        let shared = crate::syntax::parse("spec fn value(x: nat) -> nat { x }
+            spec fn values(x: nat) -> nat { x }
+            proof fn law(x: nat) ensures value(x) == x {}")?;
+        let body = |scope: &str| crate::syntax::parse(&format!(
+            "pub fn main(x: usize) -> (r: usize) ensures r == x {scope} {{ return x; }}"
+        ));
+        let after_free = body("free r, using (value,)")?;
+        assert_eq!(crate::modular::proof_scope(&[&after_free]).unwrap(), ["value"]);
+        let code = body("using (value, law)")?;
+        let sets = &[shared.as_slice(), code.as_slice()];
+        let names = crate::modular::proof_scope(sets).unwrap();
+        assert_eq!(proof_inputs(&shared, names)?, "d.spec_value f.lemma_law f.rule_law f.spec_value_def");
+        assert_eq!(crate::modular::unfolds(sets), "spec_value_def, ");
+        assert_eq!(crate::modular::unfolds(&[&shared, &body("using ()")?]), "");
+        assert_eq!(crate::modular::unfolds(&[&shared, &body("")?]), "spec_value_def, spec_values_def, ");
+        assert!(body("using (law, law)").is_err());
+        assert!(body("using (law) using (value)").is_err());
+        assert!(proof_inputs(&shared, &["other".into()]).is_err());
+        Ok(())
+    }
 
     #[test]
     fn proof_modules_import_their_emitted_names_and_transitive_suppliers() -> Res<()> {

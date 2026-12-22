@@ -181,6 +181,7 @@ pub struct FnDef {
     pub orders: Vec<(String, String)>,
     pub(crate) throughout: Vec<crate::observation::Watch>,
     pub uses: Vec<String>,
+    pub proof_scope: Option<Vec<String>>,
     pub stack: Option<usize>,
     pub body: Option<Vec<Stmt>>,
     pub names: Vec<(String, usize)>,
@@ -1409,7 +1410,7 @@ impl Parser {
             }
             out.push(self.expr()?);
             let more = self.eat(",");
-            let done = ["{", ";", "=", "requires", "ensures", "invariant", "decreases", "loop", "within", "reads", "writes", "waits", "throughout", "nonnull", "may", "free"];
+            let done = ["{", ";", "=", "requires", "ensures", "invariant", "decreases", "loop", "within", "reads", "writes", "waits", "throughout", "nonnull", "may", "free", "using"];
             if !more || done.iter().any(|d| self.at(d)) {
                 return Ok(out);
             }
@@ -1421,7 +1422,7 @@ impl Parser {
         loop {
             out.push(self.expr()?);
             let more = self.eat(",");
-            let done = ["{", ";", "=", "requires", "ensures", "invariant", "decreases", "loop", "within", "reads", "writes", "waits", "throughout", "nonnull", "may", "free"];
+            let done = ["{", ";", "=", "requires", "ensures", "invariant", "decreases", "loop", "within", "reads", "writes", "waits", "throughout", "nonnull", "may", "free", "using"];
             if !more || done.iter().any(|d| self.at(d)) {
                 return Ok(out);
             }
@@ -1614,8 +1615,21 @@ impl Parser {
         let mut views: Vec<(String, u8, String)> = vec![];
         let mut nonnull = Vec::new();
         let mut free = vec![];
+        let mut proof_scope = None;
         loop {
-            if self.eat("requires") {
+            if self.eat("using") {
+                if ghost || trusted || !public || proof_scope.is_some() {
+                    return Err(format!("line {line}: a compiled public function can have one using clause"));
+                }
+                self.need("(")?;
+                let scope = self.list(")", Self::name)?;
+                for (i, name) in scope.iter().enumerate() {
+                    if scope[..i].contains(name) {
+                        return Err(format!("line {line}: repeated proof input {name}"));
+                    }
+                }
+                proof_scope = Some(scope);
+            } else if self.eat("requires") {
                 loop {
                     let label = match (self.peek().clone(), self.toks.get(self.pos + 1).map(|t| &t.0)) {
                         (Tok::Id(n), Some(Tok::Sym(":"))) if ghost && !KEYWORDS.contains(&n.as_str()) => Some(n),
@@ -1631,7 +1645,7 @@ impl Parser {
                     }
                     requires.push(self.expr()?);
                     let more = self.eat(",");
-                    let done = ["{", ";", "=", "requires", "ensures", "invariant", "decreases", "loop", "within", "reads", "writes", "waits", "throughout", "nonnull", "may", "free"];
+                    let done = ["{", ";", "=", "requires", "ensures", "invariant", "decreases", "loop", "within", "reads", "writes", "waits", "throughout", "nonnull", "may", "free", "using"];
                     if !more || done.iter().any(|d| self.at(d)) {
                         break;
                     }
@@ -1766,7 +1780,7 @@ impl Parser {
                         false => None,
                     };
                     free.push((name, from));
-                    if !self.eat(",") || !matches!(self.peek(), Tok::Id(n) if !["requires", "ensures", "within", "reads", "writes", "waits", "throughout", "nonnull", "may", "free", "decreases"].contains(&n.as_str())) {
+                    if !self.eat(",") || !matches!(self.peek(), Tok::Id(n) if !["requires", "ensures", "within", "reads", "writes", "waits", "throughout", "nonnull", "may", "free", "decreases", "using"].contains(&n.as_str())) {
                         break;
                     }
                 }
@@ -1846,6 +1860,9 @@ impl Parser {
                 free: &mut free,
             })?
         };
+        if proof_scope.is_some() && self.at("=") {
+            return Err(format!("line {line}: using needs a compiled body"));
+        }
         let mut given = None;
         let mut door = None;
         let mut conv = None;
@@ -1991,6 +2008,7 @@ impl Parser {
             throughout,
             nonnull,
             uses,
+            proof_scope,
             stack,
             body,
             names,

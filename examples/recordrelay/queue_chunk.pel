@@ -12,6 +12,8 @@ pub fn queue_chunk(buf: &mut [u8], state: &mut [u8], q: &mut [u64], n: usize) ->
     free buf[0..]
     free state[0..]
     free q[0..]
+    using (frame_after, frame_replies, frame_code, frame_scan_step, frame_ready,
+           frame_stopped_at, frame_stopped, frame_delivered)
 {
     q[0] = 0;
     let mut i: usize = 0;

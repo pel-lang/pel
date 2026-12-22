@@ -10,6 +10,7 @@ pub fn poll_cancel(a: usize, b: usize, stop: usize, seconds: usize, nanos: usize
         (events[0] <= 3 && events[11] >= 281474976710656) == (ready == 6),
         read.count() == 0, write.count() == 0, read.len() == 0, write.len() == 0
     waits as events
+    using (poll_choice)
 {
     let mut rows: [u64; 3];
     let mut timeout: [u64; 2];

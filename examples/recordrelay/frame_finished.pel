@@ -1,0 +1,11 @@
+pub fn frame_finished(s: &[u8]) -> (r: usize)
+    requires frame_valid(s)
+    ensures (r == 1) == frame_complete(s), r <= 1
+    using (frame_valid, frame_complete)
+{
+    frame_valid(s);
+    if s[0] == 0 {
+        return 1;
+    }
+    return 0;
+}

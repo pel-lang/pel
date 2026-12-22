@@ -12,7 +12,6 @@ pub fn handle(table: &mut [u8], req: &[u8], reply: &mut [u8]) -> (r: usize)
         forall j in r..reply.len(): reply[j] == old(reply)[j]
 {
     let n = dispatch(table, req, reply);
-    assert forall j in 0..n: reply[0..n][j] == reply[j];
     full_reply(old(table), table, req, reply, reply[0..n], n);
     return n;
 }

@@ -61,6 +61,8 @@ impl Plan {
         let mut build = Reader {
             nodes: Table::with_capacity(self.terms, self.binders),
             types: Vec::new(),
+            scope: None,
+            vocabulary: false,
         };
         for row in &self.rows {
             build.read(
@@ -86,14 +88,77 @@ pub fn load(s: &mut Script, text: &str) -> Res<()> {
 }
 
 #[derive(Default)]
-struct Reader<'a> {
-    types: Vec<Type>,
-    nodes: Table<'a>,
+pub struct Scope {
+    allowed: BTreeSet<(char, String)>,
+    hidden: BTreeSet<(char, String)>,
+    visible: BTreeSet<(char, String)>,
+    prefix: Option<usize>,
 }
 
-impl<'a> Reader<'a> {
+impl Scope {
+    pub fn new(names: &str) -> Res<Self> {
+        let mut scope = Self { prefix: Some(0), ..Self::default() };
+        for symbol in names.split_whitespace() {
+            let item = match symbol.split_once('.') {
+                Some(("d", name)) => ('d', name.to_string()),
+                Some(("f", name)) => ('f', name.to_string()),
+                _ => return Err(format!("invalid proof input {symbol}")),
+            };
+            scope.allowed.insert(item);
+        }
+        Ok(scope)
+    }
+
+    pub fn load(&mut self, s: &mut Script, text: &str, vocabulary: bool) -> Res<()> {
+        if vocabulary {
+            self.prefix = None;
+        }
+        if let Some(n) = &mut self.prefix {
+            self.visible.insert(('i', n.to_string()));
+            *n += 1;
+            return load(s, text);
+        }
+        let mut build = Reader { scope: Some(self), vocabulary, ..Reader::default() };
+        for line in text.lines() {
+            build.read(s, parse(line)?)?;
+        }
+        Ok(())
+    }
+
+    fn hide(&mut self, kind: char, name: &str, vocabulary: bool) -> bool {
+        let key = (kind, name.to_owned());
+        if vocabulary && !self.allowed.contains(&key) {
+            if kind == 'd' {
+                self.visible.insert(('c', name.to_owned()));
+            }
+            self.hidden.insert(key);
+            true
+        } else {
+            self.visible.insert(key);
+            false
+        }
+    }
+
+    pub fn include(mut self, reads: &mut BTreeSet<(char, String)>) -> Res<()> {
+        if let Some((_, name)) = self.hidden.intersection(reads).next() {
+            return Err(format!("the proof depends on hidden {name}"));
+        }
+        reads.append(&mut self.visible);
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Reader<'a, 's> {
+    types: Vec<Type>,
+    nodes: Table<'a>,
+    scope: Option<&'s mut Scope>,
+    vocabulary: bool,
+}
+
+impl<'a> Reader<'a, '_> {
     fn read(&mut self, s: &mut Script, row: Line<&'a str>) -> Res<()> {
-        let Self { types, nodes } = self;
+        let Self { types, nodes, scope, vocabulary } = self;
         let line = match row {
             Line::App(f, x) => return nodes.app(f, x),
             Line::Abs(name, t, body) => {
@@ -127,8 +192,12 @@ impl<'a> Reader<'a> {
                 if words.next().is_some() {
                     return Err(bad());
                 }
+                let hidden = scope.as_mut().is_some_and(|scope| scope.hide('d', name, *vocabulary));
                 if const_type(name).is_none() {
-                    crate::replay::remember(&define(name, &nodes.root(n, rename)?)?);
+                    let definition = define(name, &nodes.root(n, rename)?)?;
+                    if !hidden {
+                        crate::replay::remember(&definition);
+                    }
                 }
             }
             "deftype" => {
@@ -139,6 +208,9 @@ impl<'a> Reader<'a> {
                 }
                 let t = nodes.root(n, rename)?;
                 define_type(name, abs, rep, &external("witness", &t)?)?;
+                if let Some(scope) = scope {
+                    scope.visible.insert(('t', name.into()));
+                }
             }
             "fact" => {
                 let name = field()?;
@@ -147,8 +219,10 @@ impl<'a> Reader<'a> {
                 if words.next().is_some() {
                     return Err(bad());
                 }
-                let t = nodes.root(n, rename)?;
-                s.admit(name, &external(name, &t)?, simp)?;
+                let th = external(name, &nodes.root(n, rename)?)?;
+                if !scope.as_mut().is_some_and(|scope| scope.hide('f', name, *vocabulary)) {
+                    s.admit(name, &th, simp)?;
+                }
             }
             _ => return Err(bad()),
         }

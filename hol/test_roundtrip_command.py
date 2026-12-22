@@ -19,6 +19,34 @@ def value(source, body):
     return compare(source, {"vrequires": ([], "T"), "vensures": ([("v_r", "num")], body)})
 
 
+class ProofInputs(unittest.TestCase):
+    def test_scope_preserves_contracts_and_generic_calls(self):
+        source = """pub fn first<T>(s: &[T]) -> (r: usize)
+            requires s.len() > 0
+            ensures r == s[0]
+        {
+            return s[0];
+        }
+        pub fn main(s: &[u8]) -> (r: usize)
+            requires s.len() > 0,
+            ensures r == s[0]
+        {
+            let x = first::<u8>(s);
+            return x;
+        }"""
+        for clause in ("using ()", "using (law, other,)"):
+            bodies = {}
+            scoped = source.replace("requires s.len() > 0,", f"requires s.len() > 0, {clause}")
+            functions, structs, _ = ROUND["read_source"]([scoped], bodies)
+            self.assertEqual(functions["main"], ROUND["read_source"]([source])[0]["main"])
+            self.assertEqual(ROUND["instances"](bodies, functions, structs), {"first__pel_u8"})
+
+    def test_bad_scope_cannot_hide_a_later_clause(self):
+        for clause in ("using (bad, bad)", "using () using (bad)", "using (bad"):
+            source = f"pub fn main(x: usize) -> (r: usize) {clause} ensures r == x {{ return x; }}"
+            self.assertIn("error", ROUND["read_source"]([source])[0]["main"])
+
+
 class AddressTests(unittest.TestCase):
     source = """pub fn watch(fd: usize, rows: &[u64], timeout: &mut [u64]) -> (r: usize)
         nonnull timeout

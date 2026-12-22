@@ -61,11 +61,25 @@ fn run(args: Vec<String>, mut cache: Option<&mut library::Cache>, prepared: Opti
     let after = |flag: &str| -> Vec<&String> {
         args.windows(2).filter(|w| w[0] == flag).map(|w| &w[1]).collect()
     };
+    let mut scope = match after("--scope").as_slice() {
+        [] => None,
+        [names] if cache.is_none() && prepared.is_none() => Some(library::Scope::new(names)?),
+        _ => return Err("a proof scope requires fresh imports and one list of names".into()),
+    };
+    let inputs = args.windows(2).filter(|arg| arg[0] == "--use" || arg[0] == "--vocab");
+    let mut vocabulary = std::collections::BTreeSet::new();
+    for pair in inputs.clone().filter(|arg| arg[0] == "--vocab") {
+        if scope.is_none() {
+            return Err("a vocabulary import needs a proof scope".into());
+        }
+        vocabulary.insert(&pair[1]);
+    }
     let reading = std::time::Instant::now();
     let (script, prefix) = prepared.unzip();
     let mut prefix = prefix.unwrap_or_default().into_iter();
     let ready = prefix.len();
-    let libraries = after("--use").into_iter().map(|path| {
+    let libraries = inputs.map(|pair| {
+        let path = &pair[1];
         let text = match prefix.next() {
             Some(text) => text,
             None => read(path)?,
@@ -122,9 +136,10 @@ fn run(args: Vec<String>, mut cache: Option<&mut library::Cache>, prepared: Opti
     pel_prover::stats::add("prepare script", prepare.elapsed());
     let loading = std::time::Instant::now();
     for (path, text) in &libraries[ready..] {
-        match cache.as_deref_mut() {
-            Some(cache) => cache.apply(&mut s, path, text),
-            None => library::load(&mut s, text),
+        match (scope.as_mut(), cache.as_deref_mut()) {
+            (Some(scope), _) => scope.load(&mut s, text, vocabulary.contains(path)),
+            (_, Some(cache)) => cache.apply(&mut s, path, text),
+            _ => library::load(&mut s, text),
         }.map_err(|e| format!("{path}: {e}"))?;
     }
     pel_prover::stats::add("load libraries", loading.elapsed());
@@ -160,6 +175,9 @@ fn run(args: Vec<String>, mut cache: Option<&mut library::Cache>, prepared: Opti
                 let encoding = std::time::Instant::now();
                 let mut reads = export.reads;
                 reads.append(&mut extraction);
+                if let Some(scope) = scope.take() {
+                    scope.include(&mut reads)?;
+                }
                 let text = library::save_with(&s, &kinds, &libraries, &keys, &reads, cache.as_deref());
                 pel_prover::stats::add("save library", encoding.elapsed());
                 std::fs::write(path, text).map_err(|e| format!("{path}: {e}"))?;
@@ -186,7 +204,7 @@ fn run(args: Vec<String>, mut cache: Option<&mut library::Cache>, prepared: Opti
             println!("wrote {} bytes of {name} to {out}", bytes.len());
             continue;
         }
-        if path == "--use" || path == "--save" {
+        if matches!(path.as_str(), "--use" | "--save" | "--scope" | "--vocab") {
             args.next();
             continue;
         }

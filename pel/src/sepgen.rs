@@ -50,6 +50,7 @@ pub fn refuse(name: &str, why: &str) {
 #[derive(Default)]
 struct Specs {
     all: String,
+    abstract_specs: bool,
     rules: Vec<String>,
     lemmas: Vec<(String, String)>,
     uses: std::collections::HashMap<String, Vec<String>>,
@@ -70,13 +71,17 @@ pub fn set_specs(sets: &[&[crate::syntax::Item]]) {
 
 fn collect_specs(sets: &[&[crate::syntax::Item]]) -> Specs {
     use crate::syntax::{ExprKind, Item};
+    let scope = crate::modular::proof_scope(sets);
     let mut specs = Specs { all: crate::modular::unfolds(sets), rules: crate::lower::join_rules(sets), ..Specs::default() };
+    if let Some(names) = scope {
+        specs.rules.retain(|r| names.iter().any(|n| r.strip_prefix("rule_") == Some(n)));
+    }
     for item in sets.iter().flat_map(|s| s.iter()) {
         if let Item::Fn(f) = item {
             if !f.checks.is_empty() {
                 specs.checked.insert(f.name.clone());
             }
-            if f.ghost && f.ensures.len() == 1 {
+            if f.ghost && f.ensures.len() == 1 && scope.is_none_or(|names| names.contains(&f.name)) {
                 if let ExprKind::Call(head, _) = &f.ensures[0].kind {
                     let entry = (head.clone(), format!("lemma_{}", f.name));
                     if !specs.lemmas.contains(&entry) {
@@ -86,6 +91,10 @@ fn collect_specs(sets: &[&[crate::syntax::Item]]) -> Specs {
             }
         }
         let Item::Spec(d) = item else { continue };
+        if scope.is_some_and(|names| !names.contains(&d.name)) {
+            specs.abstract_specs = true;
+            continue;
+        }
         if d.measure.is_some() || d.opaque {
             continue;
         }
@@ -102,6 +111,10 @@ fn collect_specs(sets: &[&[crate::syntax::Item]]) -> Specs {
 }
 
 fn specs() -> String { SPECS.with(|s| s.borrow().all.clone()) }
+
+fn has_specs() -> bool {
+    SPECS.with_borrow(|s| s.abstract_specs || !s.all.is_empty())
+}
 
 pub(crate) fn plain_heads(callee: &str) -> String {
     SPECS.with(|s| {

@@ -1239,7 +1239,7 @@ pub(super) fn close(text: String) -> String {
     step.push_str(&class_text);
     step.push_str(&order_facts(names.iter(), "\n    "));
     let mut silent = String::new();
-    if io() && !super::specs().is_empty() {
+    if io() && super::has_specs() {
         for e in names.iter().filter(|n| n.as_str() != "Enil") {
             step.push_str(&format!("once {{ have gz{e} \"gwrote {e} = SNil\" {{ apply gwrote_none; {{ assumption | arith }} }} }}\n    once {{ have gy{e} \"gread {e} = SNil\" {{ apply gread_none; {{ assumption | arith }} }} }}\n    "));
             silent.push_str(&format!("maybe_gz{e}, maybe_gy{e}, "));
@@ -1260,9 +1260,9 @@ pub(super) fn close(text: String) -> String {
         values
     };
     let one = format!("seqsame; split {{ simp [sq_len_sub, sq_len_cat, gread_len, gwrote_len{kv}]; {{ arith | {{ diffs; arith }} | {{ ifs; arith }} | {{ focus [h]; relevant; auto }} }} }} {{ intro; intro; simp_all [sq_at_sub, sq_len_sub, sq_at_cat, sq_len_cat, gread_len, gwrote_len{kv}]; {{ {{ paths 300 [] }} | {{ focus [h]; relevant; auto }} }} }}", kv = kv());
-    let values = match super::specs().is_empty() {
-        true => values,
-        false => {
+    let values = match super::has_specs() {
+        false => values,
+        true => {
             let args = format!("assumption | arith | {{ unfold [zview_def, sview_def]; rewrite [kseq_len]; arith }} | {{ simp [gread_len, gwrote_len{kv}]; {{ arith | {{ diffs; arith }} }} }}", kv = kv());
             let whole = format!("simp [{silent}gwrote_app, gread_app, sq_cat_nil, sq_nil_cat, gwrote_len, gread_len]; conjs >> {{ assumption | arith | {{ matched >> {{ {args} }} }} }}");
             format!("{values} | {{ {one} }} | {{ intro; {one} }} | {{ hfrw; {one} }} | {{ intro; hfrw; {one} }} | {{ {whole} }} | {{ intro; {whole} }}")
@@ -1290,7 +1290,7 @@ pub(super) fn close(text: String) -> String {
             rungs.insert(0, project());
         }
     }
-    if !super::specs().is_empty() {
+    if super::has_specs() {
         if sys() {
             rungs.insert(0, "{ intro; once { simp_all [sview_def, scount_def, kseq_len] }; backchain; conjs >> { assumption | arith | { paths 60 [] } } }".to_string());
             rungs.insert(0, "{ rewrite [sview_def]; matched >> { assumption | { apply sq_ext { simp [sq_len_sub, sq_len_cat, diff_none]; arith } { intro; rewrite [sq_at_sub, sq_len_sub, sq_at_cat, sq_len_cat, arith_add_0l, diff_none]; ifs >> { assumption | { apply sq_at_index; diffs; arith } } } } } }".to_string());
@@ -1324,7 +1324,7 @@ pub(super) fn close(text: String) -> String {
         rungs.push(context());
     }
     rungs.push(format!("{{ once {{ simp [{silent}{upd}, sq_at_put_if, sq_len_put, gwrote_app, gread_app, sq_cat_nil, sq_nil_cat, gwrote_len, gread_len, sq_at_sub, sq_len_sub] }}; conjs >> {{ assumption | arith | {{ intro; ifcases >> {{ akin | arith | decide | auto }} }} | {{ intro; akin }} }} }}"));
-    if io() && !super::specs().is_empty() {
+    if io() && super::has_specs() {
         if sys() {
             let lengths = "sview_def, zview_def, cut_nil, kseq_nil, gread_nil, gwrote_nil, gread_len, gwrote_len, kseq_len, elen_nil, wlen_nil, klen_nil, elen_app, wlen_app, klen_app, eapp_assoc, anyseq_len, anyview_nil";
             let project = format!("once {{ rewrite [eapp_assoc] }}; once {{ simp [{lengths}, gwrote_app, gread_app, gwrote_none, gread_none, sq_nil_cat, sq_cat_nil] }}");

@@ -53,6 +53,137 @@ def function(body, *, params="s: &mut [u8]", requires="s.len() >= 8", ensures="r
     return header + "{\n" + textwrap.indent(textwrap.dedent(body).strip(), "    ") + "\n}\n"
 
 
+def scoped_call(s, settings):
+    entry = """pub fn main(x: usize) -> (r: usize)
+    requires valid(x)
+    ensures r == x
+{
+    return identity(x);
+}
+"""
+    helper = """pub fn identity(x: usize) -> (r: usize)
+    requires valid(x)
+    ensures r == x
+    using (zero_is_valid)
+{
+    zero_is_valid();
+    assert valid(0);
+    return x;
+}
+"""
+    shared = """spec fn valid(x: nat) -> bool { x < 16 }
+proof fn zero_is_valid()
+    ensures valid(0)
+{
+    valid(0);
+}
+"""
+    app = project(s, "scopedcall", entry, {"identity.pel": helper, "valid.peli": shared})
+    path = app / "identity.pel"
+    path.write_text(helper.replace("using (zero_is_valid)", "using ()"))
+    build(s, app, env=settings, reject="zero_is_valid, which is missing from its using clause")
+    path.write_text(helper)
+    build(s, app, env=settings)
+    for body in ("identity_body", "xprogram"):
+        inputs = (app / f"build/{body}.lib").read_text()
+        require("read f lemma_zero_is_valid " in inputs and "read d spec_valid " not in inputs
+                and "read f spec_valid_def " not in inputs, f"incorrect proof inputs for {body}")
+    replay(s, app, env=settings)
+
+
+def scoped_loop(s, settings):
+    source = """pub fn main(data: &[u8]) -> (r: usize)
+    ensures r == data.len()
+    using (initial)
+{
+    let mut i: usize = 0;
+    assert i == 0;
+    assert initial(i);
+    while i < data.len()
+        invariant i <= data.len()
+        decreases data.len() - i
+    {
+        let next = bump(i);
+        i = next;
+    }
+    return i;
+}
+"""
+    helper = """pub fn bump(i: usize) -> (r: usize)
+    requires i < 18446744073709551615
+    ensures r == i + 1
+{
+    return i + 1;
+}
+"""
+    shared = "spec fn initial(i: nat) -> bool { i == 0 }"
+    app = project(s, "scopedloop", source, {"bump.pel": helper, "initial.peli": shared}, dual=False)
+    build(s, app, env=settings)
+    labels = (app / "build/main_body.labels.tsv").read_text().split("\n")
+    checked = {row[1] for line in labels if len(row := line.split("\t")) >= 8 and row[7] in ("proved", "replayed")}
+    require({"6.assert", "7.assert"} <= checked, "missing loop entry assertions")
+    (app / "initial.peli").write_text(shared.replace("== 0", "!= 0"))
+    build(s, app, env=settings, reject="line 7: at q +")
+    (app / "initial.peli").write_text(shared)
+    (app / "main.pel").write_text(source.replace("assert i == 0", "assert i != 0"))
+    build(s, app, env=settings, reject="line 6: at q +")
+
+
+def proof_scope(s):
+    source = """pub fn main(x: usize) -> (r: usize)
+    requires state(x)
+    ensures r == x
+    using (local)
+{
+    assert local(0);
+    return x;
+}
+"""
+    definitions = """spec fn state(x: nat) -> bool { x == 0 }
+spec fn local(x: nat) -> bool { x == 0 }
+"""
+    app = project(s, "proofscope", source, {"state.peli": definitions}, dual=False)
+    out = app / "build"
+    proof = out / "main_body.holproof"
+    body = app / "main.pel"
+    state = app / "state.peli"
+    settings = dict(PEL_CHECK_READS="1", PEL_PROOF_CACHE_MB="0")
+    scoped_call(s, settings)
+    scoped_loop(s, settings)
+    build(s, app, env=settings)
+    expected = sha(out / "program.bin")
+    saved = sha(proof)
+    require(b"spec_local" not in proof.read_bytes(), "the assertion must be absent from the exported proof")
+    summary = (out / "main_body.lib").read_text().splitlines()
+    reads = {tuple(row.split()[1:3]) for row in summary if row.startswith("read ")}
+    require(("c", "spec_state") in reads and ("d", "spec_state") not in reads
+            and ("f", "spec_state_def") not in reads and ("d", "spec_local") in reads,
+            "incorrect proof scope")
+    changed = definitions.replace("== 0", "== 17", 1)
+    state.write_text(changed)
+    profile = s.work / "private-edit.tsv"
+    build(s, app, env=dict(settings, PEL_PROFILE=str(profile)))
+    kept = [r.split("\t")[-1] for r in profile.read_text().splitlines() if r.startswith("run\tmain_body\t")]
+    require(kept == ["kept"] and sha(proof) == saved, "a private change should retain the body proof")
+    state.write_text(changed.replace("== 0", "== 17"))
+    build(s, app, env=settings, reject="this is asserted here and does not follow")
+    state.write_text(definitions)
+    specialized = source.replace("local(0)", "x == 0")
+    body.write_text(specialized)
+    build(s, app, env=settings, reject="this is asserted here and does not follow")
+    body.write_text(specialized.replace("using (local)", "using (state)"))
+    build(s, app, env=settings)
+    state.write_text(changed)
+    build(s, app, env=settings, reject="this is asserted here and does not follow")
+    body.write_text(source.replace("using (local)", "using ()"))
+    build(s, app, env=settings, reject="this is asserted here and does not follow")
+    body.write_text(source)
+    state.write_text(definitions)
+    build(s, app, env=dict(settings, PEL_FRESH="1"))
+    require(sha(out / "program.bin") == expected, "proof inputs changed the executable")
+    return app, expected
+
+
 def guarded_assertions(s):
     text = """pub fn main(s: &mut [u64], x: usize) -> (r: usize)
     ensures

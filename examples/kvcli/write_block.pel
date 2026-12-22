@@ -9,7 +9,6 @@ pub fn write_block(src: &[u8]) -> (r: usize)
 {
     match stdout_write_all(src) {
         Ok(u) => {
-            assert forall j in 0..src.len(): write[j] == src[j];
             return 0;
         }
         Err(e) => { return 1; }

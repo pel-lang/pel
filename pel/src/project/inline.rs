@@ -384,6 +384,15 @@ fn expand(units: &[Unit]) -> Option<Unit> {
     Some(unit)
 }
 
+pub(super) fn common_scope(units: &[Unit]) -> Option<Vec<String>> {
+    let mut scopes = units.iter().filter_map(|u| crate::modular::proof_scope(&[&u.items]));
+    let mut common = scopes.next()?.to_vec();
+    for names in scopes {
+        common.retain(|n| names.contains(n));
+    }
+    Some(common)
+}
+
 pub(super) enum Strategy {
     Expand,
     Transfer,
@@ -396,11 +405,13 @@ pub(super) fn append(
     vocab: &[Item],
     strategy: Strategy,
 ) -> Option<&'static str> {
-    let entry = match strategy {
+    let mut entry = match strategy {
         Strategy::Expand => expand(units)?,
         Strategy::Transfer => transfer::propose(units)?,
         Strategy::Equation => equation::propose(units)?,
     };
+    let [Item::Fn(implementation)] = entry.items.as_mut_slice() else { return None };
+    implementation.proof_scope = common_scope(units);
     if !crate::direct::supported(&entry.face, &entry.items, vocab) {
         return None;
     }
@@ -454,6 +465,26 @@ mod tests {
             }
             _ => panic!("expected a pure arithmetic expression"),
         }
+    }
+
+    #[test]
+    fn an_inlined_proof_can_only_open_shared_inputs() {
+        let scoped = |name: &str, names: &str, body: &str| {
+            let src = format!(
+                "pub fn {name}(a: usize, b: usize) -> (r: usize) ensures r == a + b using ({names}) {{ {body} }}"
+            );
+            super::super::unit(name, "unit.pel", &src, None, None, &[], &[]).unwrap()
+        };
+        let mut units = vec![
+            scoped("first", "a_law, common", "return a + b;"),
+            make("second", "return first(a, b);"),
+            scoped("main", "common, b_law", "return second(a, b);"),
+        ];
+        let mut order = units.iter().map(|u| u.name.clone()).collect();
+        assert_eq!(append(&mut units, &mut order, &[], Strategy::Expand), Some(NAME));
+        assert_eq!(public(&units.last().unwrap().items)[0].proof_scope, Some(vec!["common".into()]));
+        units[0] = scoped("first", "", "return a + b;");
+        assert_eq!(common_scope(&units), Some(vec![]));
     }
 
     #[test]
