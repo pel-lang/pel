@@ -10,7 +10,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from verify import Rejected, Session, digest
+from verify import Compiler, OUTPUT, Proof, Rejected, Session, check_again, digest
 
 CORE = Path(__file__).resolve().parents[1]
 ROOT = CORE.parent
@@ -20,6 +20,10 @@ BIN = ROOT / "target/release"
 
 def example(name):
     return (EXAMPLES / (name + ".pel")).read_bytes()
+
+
+def caller(name):
+    return (EXAMPLES / name / "main.pel").read_bytes()
 
 
 def declaration(name):
@@ -126,7 +130,9 @@ class Verification(unittest.TestCase):
                 return data.len();
             }""")
 
-    def link(self, host, name, clients):
+    def link(self, host, name, clients, calls=None):
+        chosen_by_symbol = {}
+        calls = calls or {}
         if platform.machine() not in ("arm64", "aarch64") or sys.platform not in (
             "linux",
             "darwin",
@@ -137,7 +143,11 @@ class Verification(unittest.TestCase):
         objects = []
         for symbol, options in clients.items():
             out = self.work / ("linked-" + symbol)
-            self.session.check(example(symbol), output=out, **options)
+            leaf, names = calls.get(symbol, (symbol, ()))
+            self.session.check(
+                example(leaf), output=out, callers=[caller(c) for c in names], **options
+            )
+            chosen_by_symbol[symbol] = [declaration(c) for c in names]
             obj = self.work / (symbol + ".o")
             obj.write_bytes(
                 subprocess.check_output(
@@ -158,6 +168,7 @@ class Verification(unittest.TestCase):
                 None if "interface" in chosen else example(symbol),
                 out,
                 **chosen,
+                callers=chosen_by_symbol[symbol],
                 linked=(exe, symbol),
             )
             self.assertEqual(r["Linked"], digest(data))
@@ -179,6 +190,16 @@ class Verification(unittest.TestCase):
                 "copy_bytes": {"interface": declaration("copy_bytes")},
                 "fill": {"interface": declaration("fill")},
                 "replace": {"interface": declaration("replace")},
+                "equal": {"interface": declaration("common")},
+                "copy_value": {"interface": declaration("copy_bytes")},
+                "same_key": {"interface": declaration("common")},
+                "read_value": {"interface": declaration("copy_bytes")},
+            },
+            {
+                "equal": ("common", ["equal"]),
+                "copy_value": ("copy_bytes", ["copy_if_fits", "copy_value"]),
+                "same_key": ("common", ["equal", "same_key"]),
+                "read_value": ("copy_bytes", ["read_value"]),
             },
         )
         traces = [
@@ -186,6 +207,30 @@ class Verification(unittest.TestCase):
             for name in ("words", "decimal", "frames")
         ]
         subprocess.run([program, *traces], check=True, timeout=20)
+        out = self.work / "linked-equal"
+        options = dict(interface=declaration("common"), callers=[declaration("equal")])
+        with self.assertRaises(Rejected):
+            self.session.receive(None, out, linked=(program, "common"), **options)
+        data = bytearray(program.read_bytes())
+        body = (out / "body.bin").read_bytes()
+        starts = []
+        pos = data.find(body)
+        while pos >= 0:
+            starts.append(pos)
+            pos = data.find(body, pos + len(body))
+        self.assertTrue(starts)
+        for part, offset in (
+            ("branch", 0),
+            ("target", len((out / "front1.bin").read_bytes())),
+        ):
+            changed = self.work / ("changed-" + part)
+            for start in starts:
+                data[start + offset] ^= 1
+            changed.write_bytes(data)
+            with self.subTest(part=part), self.assertRaises(Rejected):
+                self.session.receive(None, out, linked=(changed, "equal"), **options)
+            for start in starts:
+                data[start + offset] ^= 1
 
     def test_linked_log(self):
         chosen = files(EXAMPLES / "append")
@@ -528,6 +573,392 @@ class Verification(unittest.TestCase):
         ):
             with self.subTest(claim=claim), self.assertRaises(Rejected):
                 self.session.check(source, interface=claim)
+
+    def test_compiler_snapshots_follow_direct_inputs(self):
+        api = declaration("copy_bytes")
+        main = bytearray(caller("copy_value"))
+        child = caller("copy_if_fits")
+        out = self.work / "snapshots"
+        with Session(BIN, ROOT / "prover/theories") as s:
+
+            def check(dep=child, **kw):
+                return s.check(
+                    example("copy_bytes"), interface=api, callers=[dep, main], **kw
+                )
+
+            first = check(output=out)
+            self.assertEqual((first["CompilerJobs"], first["CompilerHits"]), (6, 0))
+            self.assertNotIn(b"return", (out / "interface1.peli").read_bytes())
+            (out / "body.bin").write_bytes(b"changed")
+            (out / "caller1.thy").write_bytes(b"changed")
+            second = check()
+            self.assertEqual(first["Image"], second["Image"])
+            self.assertEqual(second["CompilerHits"], 6)
+            self.assertEqual(second["Hits"], 18)
+            alternative = child.replace(
+                b"to.len() < from.len()", b"from.len() > to.len()"
+            )
+            variant = check(alternative)
+            self.assertNotEqual(variant["CallerInputs"], first["CallerInputs"])
+            self.assertEqual(variant["CompilerHits"], 5)
+            self.assertIn(16, variant["Reused"])
+            main[:] = main.replace(b"255", b"254")
+            changed = check()
+            self.assertNotEqual(changed["Image"], first["Image"])
+            self.assertEqual(changed["CompilerHits"], 5)
+            self.assertEqual(changed["Reused"], list(range(15)))
+            with self.assertRaisesRegex(Rejected, "caller 2"):
+                check(
+                    child.replace(
+                        b"from.len() <= to.len() ==> result == from.len(),", b""
+                    )
+                )
+            main[:] = main.replace(b"return 0", b"return 1")
+            with self.assertRaisesRegex(Rejected, "caller 2"):
+                check()
+            main[:] = caller("copy_value")
+            self.assertEqual(check()["Image"], first["Image"])
+
+    def test_compiler_cache_is_bounded_and_excludes_failed_work(self):
+        with tempfile.TemporaryDirectory(dir=self.work) as name:
+            compiler = Compiler(BIN / "pel-core", Path(name), budget=48)
+
+            def build(source):
+                return compiler.render(("body.bin",), "compile", source, OUTPUT)[0]
+
+            first = b"fn one()->usize { return 1; }"
+            second = first.replace(b"1", b"2")
+            original = build(first)
+            self.assertEqual(original, build(first))
+            self.assertEqual(compiler.hits, 1)
+            self.assertNotEqual(original, build(second))
+            for _ in range(2):
+                with self.assertRaises(Rejected):
+                    build(b"fn")
+            self.assertEqual(build(first), original)
+            self.assertLessEqual(compiler.used, 48)
+            self.assertEqual(compiler.hits, 1)
+            self.assertEqual(compiler.calls, 6)
+            large = first + b" " * 64
+            for _ in range(2):
+                self.assertEqual(build(large), original)
+            self.assertEqual(compiler.hits, 1)
+            self.assertEqual(build(first), original)
+            self.assertEqual(compiler.hits, 2)
+
+    def test_loop_alignment_preserves_text_on_both_targets(self):
+        for name, power in (("lookup", 4), ("copy_bytes", 5), ("common", 6)):
+            out = self.work / ("alignment-" + name)
+            self.session.check(example(name), output=out)
+            body = (out / "body.bin").read_bytes()
+            for target in ("macos", "linux"):
+                with self.subTest(name=name, target=target):
+                    obj = subprocess.check_output(
+                        [BIN / "pel-receive", "--object", target, "function"],
+                        input=body,
+                    )
+                    if target == "macos":
+                        offset, align = struct.unpack_from("<II", obj, 152)
+                        alignment = 1 << align
+                    else:
+                        (sections,) = struct.unpack_from("<Q", obj, 40)
+                        (offset,) = struct.unpack_from("<Q", obj, sections + 64 + 24)
+                        (alignment,) = struct.unpack_from("<Q", obj, sections + 64 + 48)
+                    self.assertEqual(alignment, 1 << power)
+                    self.assertEqual(offset % alignment, 0)
+                    self.assertEqual(obj[offset : offset + len(body)], body)
+
+    def test_calls_check_borrowed_ranges_at_the_caller(self):
+        for leaf, names, bad, wanted in (
+            (
+                "common",
+                ["equal"],
+                caller("same_key").replace(b"x > a.len() || ", b""),
+                "range",
+            ),
+            (
+                "common",
+                ["equal"],
+                caller("same_key").replace(b"a[3..x]", b"a[x..3]"),
+                "range",
+            ),
+            (
+                "copy_bytes",
+                [],
+                caller("read_value").replace(b" || record[2] > to.len()", b""),
+                "precondition",
+            ),
+            (
+                "copy_bytes",
+                [],
+                caller("copy_at").replace(b"to.len() - at", b"to.len()"),
+                "addition|range",
+            ),
+        ):
+            with (
+                self.subTest(leaf=leaf, body=bad),
+                self.assertRaisesRegex(
+                    Rejected, rf"caller \d+, line \d+: cannot prove ({wanted})"
+                ),
+            ):
+                self.session.check(
+                    example(leaf),
+                    interface=declaration(leaf),
+                    callers=[*map(caller, names), bad],
+                )
+        out = self.work / "at"
+        r = self.session.check(
+            example("copy_bytes"),
+            interface=declaration("copy_bytes"),
+            callers=[caller("copy_at")],
+            output=out,
+            compact=True,
+        )
+        self.assertEqual(r["Files"], 15)
+        opts = dict(
+            interface=declaration("copy_bytes"), callers=[declaration("copy_at")]
+        )
+        self.assertEqual(self.session.receive(None, out, **opts)["Image"], r["Image"])
+        with self.assertRaises(Rejected):
+            self.session.receive(
+                None,
+                out,
+                interface=declaration("copy_bytes"),
+                callers=[declaration("read_value")],
+            )
+
+    def test_imports_are_by_contract(self):
+        src = example("common")
+        api = declaration("common")
+        use = caller("equal")
+        public = declaration("equal")
+        second = (
+            src.replace(b"0..left.len()", b"0..right.len()")
+            .replace(b"i >= right.len()", b"i >= left.len()")
+            .replace(b"return left.len();", b"return right.len();")
+        )
+        opts = dict(interface=api, callers=[use], compact=True)
+        out = self.work / "equal-one"
+        alt = self.work / "equal-two"
+        first = self.session.check(src, output=out, **opts)
+        other = self.session.check(second, output=alt, **opts)
+        self.assertNotEqual(first["Image"], other["Image"])
+        self.assertNotEqual(first["Reference"], other["Reference"])
+        self.assertEqual(first["Layers"][0]["Caller"], other["Layers"][0]["Caller"])
+        self.assertIn(13, other["Reused"])
+        self.assertNotIn(14, other["Reused"])
+        self.assertEqual(
+            (out / "caller1.holproof").read_bytes(),
+            (alt / "caller1.holproof").read_bytes(),
+        )
+        self.assertEqual(len(list(out.iterdir())), 9)
+        selected = dict(interface=api, callers=[public])
+        for group, r in [(out, first), (alt, other)]:
+            result = self.session.receive(None, group, **selected)
+            self.assertEqual(r["Layers"], result["Layers"])
+            self.assertEqual(result["CallerInputs"], [digest(public)])
+        with self.assertRaises(Rejected):
+            self.session.receive(
+                None, out, image=(alt / "body.bin").read_bytes(), **selected
+            )
+        with self.assertRaises(Rejected):
+            self.session.receive(None, out, interface=api)
+        bad = public.replace(b"result == (a == b)", b"result == false")
+        self.assertNotEqual(bad, public)
+        with self.assertRaises(Rejected):
+            self.session.receive(None, out, interface=api, callers=[bad])
+        with self.assertRaises(Rejected):
+            self.session.check(
+                src,
+                **{
+                    **opts,
+                    "callers": [use.replace(b"return false", b"return true")],
+                },
+            )
+
+    def test_returning_calls_need_the_full_contract(self):
+        api = declaration("common")
+        src = example("common")
+        use = caller("equal")
+        weak = b"fn common(a:&[u8],b:&[u8])->usize ensures result<=a.len(),result<=b.len();"
+        self.session.check(src, interface=weak)
+        with self.assertRaises(Rejected):
+            self.session.check(src, interface=weak, callers=[use])
+        for error in (
+            use.replace(b"n == a.len()", b"n != a.len()"),
+            use.replace(b"return false", b"return true"),
+            use.replace(b"n == a.len()", b"true"),
+            use.replace(b"let n =", b"let overflow = a.len()+1; let n ="),
+        ):
+            with self.subTest(program=error), self.assertRaises(Rejected):
+                self.session.check(src, interface=api, callers=[error])
+        out = self.work / "returning"
+        report = self.session.check(src, interface=api, callers=[use], output=out)
+        body = (out / "body.bin").read_bytes()
+        self.assertEqual(report["Image"], digest(body))
+        self.assertEqual(
+            body, (out / "front1.bin").read_bytes() + (out / "leaf.bin").read_bytes()
+        )
+        calls = [
+            i
+            for i, (word,) in enumerate(struct.iter_unpack("<I", body))
+            if word >> 26 == 37
+        ]
+        self.assertEqual(len(calls), 1)
+        pc = calls[0] * 4
+        changed = bytearray(body)
+        changed[pc] ^= 1
+        opts = dict(interface=api, callers=[declaration("equal")])
+        with self.assertRaises(Rejected):
+            self.session.receive(None, out, image=changed, **opts)
+        self.assertEqual(
+            self.session.receive(None, out, image=body, **opts)["Hits"], 15
+        )
+        with self.assertRaises(Rejected):
+            self.session.receive(
+                None, out, image=(out / "leaf.bin").read_bytes(), **opts
+            )
+
+    def test_boolean_values_at_the_abi(self):
+        self.session.check(
+            b"fn small(n:usize)->bool ensures result==(n<8){return n<8;}"
+        )
+        self.session.check(b"fn select(x:bool)->bool ensures result==x {return x;}")
+        self.session.check(b"fn active(mode:bool, n:usize)->bool {return mode && n>0;}")
+        for bad in (
+            b"fn wrong()->bool {return 1;}",
+            b"fn opposite(n:usize)->bool ensures result==(n<8){return n>=8;}",
+            b"fn open(x:u8)->bool {return x;}",
+        ):
+            with self.subTest(src=bad), self.assertRaises(Rejected):
+                self.session.check(bad)
+        leaf = b"fn pick(x:usize)->usize ensures result==x {return x;}"
+        api = b"fn pick(x:usize)->usize ensures result==x;"
+        caller = b"fn classify(x:usize)->bool ensures result==(x==0) { let y=pick(x); return y==0; }"
+        self.session.check(leaf, interface=api, callers=[caller])
+
+    def test_independent_receivers_require_the_import_rule(self):
+        out = self.work / "wrong-rule"
+        self.session.check(
+            example("common"),
+            interface=declaration("common"),
+            callers=[caller("equal")],
+            output=out,
+        )
+        policy = [
+            self.session.policies.build(
+                "test-" + name,
+                self.session.base,
+                [(out / (name + ".thy")).read_bytes()],
+            )[0]
+            for name in ("policy", "policy1")
+        ]
+        text = (out / "caller1.thy").read_bytes().split(b"theorem transforms1:")[0]
+        unrelated = b"theorem transforms1: !target. policy target ==> policy target\nproof intro; assumption qed\n"
+        bad, _ = self.session.transforms.build(
+            "other", [*self.session.base, *policy], [text + unrelated], "transforms1"
+        )
+        (out / "caller1.holproof").write_bytes(bad.path.read_bytes())
+        with self.assertRaisesRegex(Rejected, "policy1"):
+            self.session.receive(
+                None,
+                out,
+                interface=declaration("common"),
+                callers=[declaration("equal")],
+            )
+        files = (
+            "base",
+            "arm",
+            "machine",
+            "decoding",
+            "bridge",
+            "reference",
+            "demands",
+            "source",
+            "candidate",
+            "delivery",
+            "policy",
+            "client",
+            "policy1",
+            "caller1",
+            "assembly1",
+        )
+        nodes = []
+        for name in files:
+            path = out / (name + ".holproof")
+            nodes.append(Proof(path, digest(path.read_bytes()), ""))
+        binary = out / "body.bin"
+        with self.assertRaisesRegex(Rejected, "incorrect statement of transforms1"):
+            check_again(
+                ROOT / "hol/check.py", nodes, binary, digest(binary.read_bytes())
+            )
+
+    def test_imports_require_a_complete_chain(self):
+        out = self.work / "values"
+        src = example("copy_bytes")
+        api = declaration("copy_bytes")
+        middle, outer = "copy_if_fits", "copy_value"
+        impls = [caller(middle), caller(outer)]
+        decls = [declaration(middle), declaration(outer)]
+        report = self.session.check(
+            src, output=out, compact=True, interface=api, callers=impls
+        )
+        self.assertEqual(len(list(out.iterdir())), 11)
+        opts = dict(interface=api, callers=decls)
+        self.assertEqual(report["Files"], 18)
+        self.assertEqual(len(report["Layers"]), 2)
+        with Session(BIN, ROOT / "prover/theories", ROOT / "hol/check.py") as other:
+            cold = other.receive(None, out, **opts)
+        self.assertTrue(cold["Python"])
+        self.assertEqual(cold["Hits"], 0)
+        self.assertEqual(cold["Image"], report["Image"])
+        self.assertEqual(cold["Layers"], report["Layers"])
+        self.assertEqual(cold["CallerInputs"], list(map(digest, decls)))
+        for name in ("caller1", "caller2", "assembly1", "assembly2"):
+            proof = out / (name + ".holproof")
+            original = proof.read_bytes()
+            proof.write_bytes(
+                (
+                    out
+                    / (
+                        "assembly1.holproof"
+                        if name != "assembly1"
+                        else "caller1.holproof"
+                    )
+                ).read_bytes()
+            )
+            with self.subTest(role=name), self.assertRaises(Rejected):
+                self.session.receive(None, out, **opts)
+            proof.write_bytes(original)
+            self.assertEqual(self.session.receive(None, out, **opts)["Hits"], 18)
+        for bad in (
+            decls[:1],
+            decls[1:],
+            decls[::-1],
+            [decls[0], decls[0]],
+            [decls[0].replace(b"== from[i]", b"!= from[i]"), decls[1]],
+            [decls[0], decls[1].replace(b"255", b"256")],
+        ):
+            with self.subTest(bad=bad), self.assertRaises(Rejected):
+                self.session.receive(None, out, interface=api, callers=bad)
+        skipped = b"fn unchecked(to: &mut [u8], from: &[u8])->usize {\nreturn copy_bytes(to,from);\n}"
+        with self.assertRaisesRegex(
+            Rejected, "caller 1, line 2: cannot prove precondition"
+        ):
+            self.session.check(src, interface=api, callers=[skipped])
+        for invalid in (
+            impls[::-1],
+            impls * 5,
+            [impls[0].replace(b"< from.len() {", b"> from.len() {")],
+            [
+                impls[0],
+                impls[1].replace(b"if from.len() > 255", b"if from.len() > 256"),
+            ],
+        ):
+            with self.subTest(bad=invalid), self.assertRaises(Rejected):
+                self.session.check(src, interface=api, callers=invalid)
+        with self.assertRaises(Rejected):
+            self.session.check(src, callers=impls)
 
     def test_interface_preserves_unowned_memory(self):
         src = example("transfer")

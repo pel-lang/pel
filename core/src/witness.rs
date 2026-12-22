@@ -28,7 +28,10 @@ impl Point {
                 }
                 self.0.get(&Slot::Memory(region, i)).copied()
             }
-            Value::Answer(_)
+            Value::Same(..)
+            | Value::Decide(_)
+            | Value::Reply
+            | Value::Answer(_)
             | Value::Read(..)
             | Value::Bound
             | Value::Carried(..)
@@ -154,7 +157,10 @@ impl<E> Graph<E> {
                     variables.insert(Slot::Memory(region, i), Width::Byte);
                     choices.insert(i.saturating_add(1));
                 }
-                Value::Answer(_)
+                Value::Same(..)
+                | Value::Decide(_)
+                | Value::Reply
+                | Value::Answer(_)
                 | Value::Read(..)
                 | Value::Bound
                 | Value::Carried(..)

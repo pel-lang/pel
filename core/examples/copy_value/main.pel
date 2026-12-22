@@ -1,0 +1,13 @@
+fn copy_value(to: &mut [u8], from: &[u8]) -> usize
+    ensures result <= to.len(),
+        from.len() > 255 ==> result == 0,
+        from.len() <= 255 && from.len() <= to.len() ==> result == from.len(),
+        to.len() < from.len() ==> result == 0,
+        forall i in 0..result: to[i] == from[i],
+        forall i in result..to.len(): to[i] == old(to[i])
+{
+    if from.len() > 255 {
+        return 0;
+    }
+    return copy_if_fits(to, from);
+}

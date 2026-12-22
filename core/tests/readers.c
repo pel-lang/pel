@@ -9,6 +9,10 @@ extern size_t decimal(const uint8_t *, size_t);
 extern size_t count(const uint8_t *, size_t, size_t);
 extern size_t words(const uint8_t *, size_t);
 
+extern uint8_t same_key(const uint8_t *, size_t, const uint8_t *, size_t);
+extern size_t read_value(uint8_t *, size_t, const uint8_t *, size_t);
+extern uint8_t equal(const uint8_t *, size_t, const uint8_t *, size_t);
+extern size_t copy_value(uint8_t *, size_t, const uint8_t *, size_t);
 extern size_t common(const uint8_t *, size_t, const uint8_t *, size_t);
 extern uint8_t transfer(uint8_t *, size_t, size_t, const uint8_t *, size_t, size_t);
 
@@ -16,11 +20,55 @@ extern size_t copy_bytes(uint8_t *, size_t, const uint8_t *, size_t);
 extern size_t fill(uint8_t *, size_t, uint8_t);
 extern size_t replace(uint8_t *, size_t, uint8_t, uint8_t);
 
+static void records(void) {
+    uint8_t src[514], other[514], dst[258], wanted[258];
+    for (size_t i = 0; i < sizeof src; ++i)
+        src[i] = (uint8_t)(i * 7);
+    for (size_t n = 0; n < 256; ++n) {
+        src[1] = (uint8_t)n;
+        for (size_t m = 0; m < 256; ++m) {
+            src[2] = (uint8_t)m;
+            memcpy(other, src, sizeof src);
+            other[1] = (uint8_t)m;
+            other[2] = 0;
+            size_t size = 3 + n + m;
+            if (same_key(src, size, other, m + 3) != (n == m))
+                abort();
+            if (!same_key(src, size, src, n + 3) || same_key(src, n + 2, src, size))
+                abort();
+            if (n && m == n) {
+                other[2 + n] ^= 1;
+                if (same_key(src, size, other, n + 3))
+                    abort();
+            }
+            size_t lengths[] = {0, 1, 2, size - 1, size, size + 1, size};
+            for (size_t k = 0; k < sizeof lengths / sizeof *lengths; ++k) {
+                size_t cap = k == 6 ? n : 256;
+                size_t count = lengths[k] == size && m <= cap ? m : 0;
+                memset(dst, 39, sizeof dst);
+                memset(wanted, 39, sizeof wanted);
+                memcpy(wanted + 1, src + 3 + n, count);
+                if (read_value(dst + 1, cap, src, lengths[k]) != count ||
+                    memcmp(dst, wanted, sizeof dst))
+                    abort();
+            }
+        }
+    }
+}
+
 static void updates(void) {
     uint8_t src[257], dst[sizeof src + 2], expected[sizeof dst];
     for (size_t i = 0; i < sizeof src; ++i)
         src[i] = (uint8_t)i;
     for (size_t n = 0; n <= sizeof src; ++n) {
+        for (size_t cap = 0; cap <= sizeof src; ++cap) {
+            memset(dst, 91, sizeof dst);
+            memset(expected, 91, sizeof expected);
+            size_t need = n <= 255 && n <= cap ? n : 0;
+            memcpy(expected + 1, src, need);
+            if (copy_value(dst + 1, cap, src, n) != need || memcmp(dst, expected, sizeof dst))
+                abort();
+        }
         memset(dst, 91, sizeof dst);
         memcpy(expected, dst, sizeof dst);
         if (fill(dst + 1, n, 255) != n)
@@ -54,6 +102,8 @@ static void compare(const uint8_t *a, size_t n, const uint8_t *b, size_t m) {
     size_t end = 0;
     while (end < n && end < m && a[end] == b[end])
         ++end;
+    if (equal(a, n, b, m) != (n == m && end == n))
+        abort();
     if (common(a, n, b, m) != end)
         abort();
 }
@@ -83,6 +133,12 @@ static void ranges(void) {
 static void check(const uint8_t *s, size_t n) {
     compare(s, n, (const uint8_t *)"theorem ", 8);
     compare(s, n, (const uint8_t *)"lemma ", 6);
+    size_t command = 0;
+    while (command < n && s[command] != ' ')
+        ++command;
+    compare((const uint8_t *)"REFL", 4, s, command);
+    compare((const uint8_t *)"DEF", 3, s, command);
+    compare((const uint8_t *)"COMB", 4, s, command);
     size_t fields = 0, spaces = 0;
     for (size_t i = 0; i < n; ++i) {
         if (s[i] == ' ')
@@ -121,6 +177,7 @@ static void traces(const char *path) {
 int main(int argc, char **argv) {
     ranges();
     updates();
+    records();
     uint8_t buffer[132] = {0};
     for (size_t a = 0; a <= 65; ++a) {
         for (size_t b = 0; b <= 65; ++b) {

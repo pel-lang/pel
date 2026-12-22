@@ -31,6 +31,7 @@ impl Insn<usize> {
             Mov(_, n) | Subi(_, n, _) | Addi(_, n, _) => vec![n],
             Add(_, n, m) | Sub(_, n, m) | Ldrb(_, n, m) | Cmp(n, m) => vec![n, m],
             Strb(t, n, m) => vec![t, n, m],
+            Call(_) => (0..8).collect(),
             Ret => vec![0],
             Back(_) | Repeat(_) => (0..=8).collect(),
             Movz(..) | Beq(_) | Jump(_) | Bhs(_) | Blo(_) | Bne(_) => vec![],
@@ -55,14 +56,44 @@ impl Insn<usize> {
             Back(k) => Back(k),
             Beq(k) => Beq(k),
             Jump(k) => Jump(k),
+            Call(k) => Call(k),
             Repeat(k) => Repeat(k),
         }
     }
 }
 
-pub(super) fn assign(code: Vec<Insn<usize>>, loop_slots: usize) -> Result<Vec<Insn>, String> {
+pub(super) fn parallel_moves(out: &mut Vec<Insn<usize>>, mut moves: Vec<(usize, usize)>) {
+    while !moves.is_empty() {
+        if let Some(index) = moves
+            .iter()
+            .position(|&(dst, _)| !moves.iter().any(|&(_, source)| source == dst))
+        {
+            let (dst, src) = moves.swap_remove(index);
+            out.push(Insn::Mov(dst, src));
+        } else {
+            let reg = moves[0].0;
+            let temp = 16 + out.len();
+            out.push(Insn::Mov(temp, reg));
+            for (_, src) in &mut moves {
+                if *src == reg {
+                    *src = temp;
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn assign(
+    code: Vec<Insn<usize>>,
+    tail: bool,
+    loop_slots: usize,
+) -> Result<Vec<Insn>, String> {
     use Insn::*;
+    let mut forbidden = vec![0u16; 16 + code.len()];
     let mut live = vec![BTreeSet::new(); code.len() + 1];
+    if tail {
+        live[code.len()].extend(0..8);
+    }
     for i in (0..code.len()).rev() {
         let op = code[i];
         let mut uses = if matches!(op, Ret | Back(_) | Jump(_)) {
@@ -75,6 +106,16 @@ pub(super) fn assign(code: Vec<Insn<usize>>, loop_slots: usize) -> Result<Vec<In
         }
         if let Some(d) = op.destination() {
             uses.remove(&d);
+            if d < 16 {
+                for &v in &live[i + 1] {
+                    if v >= 16 {
+                        forbidden[v] |= 1 << d;
+                    }
+                }
+            }
+        }
+        if matches!(op, Call(_)) {
+            uses.remove(&8);
         }
         uses.extend(op.inputs());
         live[i] = uses;
@@ -86,7 +127,7 @@ pub(super) fn assign(code: Vec<Insn<usize>>, loop_slots: usize) -> Result<Vec<In
     for (i, op) in code.iter().copied().enumerate() {
         labels.push(out.len());
         if let Some(d) = op.destination().filter(|&d| d >= 16) {
-            let mut busy = [false; 16];
+            let mut busy: [bool; 16] = std::array::from_fn(|i| forbidden[d] & (1 << i) != 0);
             if loop_slots > 0 {
                 busy[..8 + loop_slots].fill(true);
             }
@@ -111,14 +152,42 @@ pub(super) fn assign(code: Vec<Insn<usize>>, loop_slots: usize) -> Result<Vec<In
                     as Reg;
             }
         }
+        if matches!(op, Call(_)) {
+            let mut kept = live[i + 1].iter().copied().filter(|&v| v != 8);
+            let saved = kept.next();
+            if saved.is_some_and(|k| k >= 8) || kept.next().is_some() {
+                return Err(
+                    "the call needs more than one live word besides its return address".into(),
+                );
+            }
+            out.push((i, Mov(16, 30)));
+            if let Some(k) = saved {
+                out.push((i, Mov(17, k as Reg)));
+            }
+            out.push((i, Call(0)));
+            out.push((i, Mov(30, 16)));
+            if live[i + 1].contains(&8) {
+                out.push((i, Mov(8, 0)));
+            }
+            if let Some(k) = saved {
+                out.push((i, Mov(k as Reg, 17)));
+            }
+            continue;
+        }
         let op = op.color(&reg);
         if !matches!(op,Mov(d,n) if d==n) {
             out.push((i, op));
         }
     }
+    labels.push(out.len());
+    let end = out.len();
     Ok(out
         .into_iter()
-        .map(|(i, op)| {
+        .enumerate()
+        .map(|(pos, (i, op))| {
+            if matches!(op, Call(_)) {
+                return Call(((end - pos) * 4) as u32);
+            }
             if let Repeat(_) = op {
                 return Repeat(((labels[i] - labels[loop_slots + 1]) * 4) as u32);
             }

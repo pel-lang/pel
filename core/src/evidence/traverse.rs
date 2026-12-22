@@ -90,6 +90,7 @@ proof
                 _ => format!("(v {k})"),
             }),
             flags: None,
+            routes: String::new(),
             stores: Vec::new(),
             heap: "m".into(),
         };

@@ -39,7 +39,9 @@ impl Derivation<'_> {
         for law in &self.model.laws {
             let id = self.claims.next().ok_or("missing public obligation")?;
             let c = &self.model.checks[id];
-            let cursor = if c.phase == Phase::Entry {
+            let cursor = if c.phase == Phase::Resume {
+                " \"reply\""
+            } else if c.phase == Phase::Entry {
                 ""
             } else {
                 " \"i\" \"a\" \"m\""
@@ -68,6 +70,24 @@ impl Derivation<'_> {
         }
         Ok(())
     }
+    fn forward(&mut self, args: &[Id]) {
+        let projected = args
+            .iter()
+            .enumerate()
+            .any(|(slot, &arg)| self.model.value(arg) != Value::Argument(slot));
+        self.proof.push_str("  have full \"WORD = 18446744073709551616\" { simp [WORD_def] }\n  apply refine_result; unfold [import_law_def, laws_def, rebind_def]; ");
+        if projected {
+            self.proof
+                .push_str("rewrite [UPDATE_def, select_yes, select_no, reflexive, add_assoc]; ");
+        }
+        let mut frames = String::new();
+        let mut unchanged = String::new();
+        if let Some(mask) = self.model.borrowed(args) {
+            write!(frames,r#" | {{ apply frame_widen "{mask}" {{ assumption }} {{ unfold [byte_in_def]; intro; split >> {{ arith [arith_zero_le] | {{ diffs; arith [arith_zero_le] }} }} }} }}"#).unwrap();
+            write!(unchanged,r#" | {{ apply frame_at "{mask}" {{ assumption }} {{ unfold [byte_in_def]; intro; {{ arith [arith_zero_le] | {{ diffs; arith [arith_zero_le] }} }} }} }}"#).unwrap();
+        }
+        writeln!(self.proof,"intro; conjs >> {{ assumption | arith | {{ diffs; arith }}{frames} | {{ intro; {{ assumption | arith | {{ diffs; arith }} | absurd{unchanged} | simp }} }} }}").unwrap();
+    }
     fn derive(&mut self, effect: &Outcome) -> Result<(), String> {
         match effect {
             Outcome::Traverse { step, finish, .. } => {
@@ -82,6 +102,11 @@ impl Derivation<'_> {
                 }
             }
             Outcome::Next(..) => self.proof.push_str("  apply on_continue\n"),
+            Outcome::Resume(next) => {
+                self.proof.push_str("  apply on_call; intro\n");
+                self.derive(next)?;
+            }
+            Outcome::Tail(args) => self.forward(args),
             Outcome::Return(_, v) => self.exit(*v)?,
             Outcome::Case(_, a, b) => {
                 self.proof.push_str("  apply on_branch\n  { intro\n");
@@ -148,11 +173,30 @@ impl Signature {
 }
 
 impl Model {
-    pub(super) fn public_laws(&self, claims: Vec<usize>) -> Result<(String, String), String> {
+    fn borrowed(&self, args: &[Id]) -> Option<String> {
+        let mut regions = self
+            .signature
+            .writable()
+            .map(|b| b.region)
+            .filter(|r| r.length() < args.len());
+        let first = regions.next()?;
+        if regions.next().is_some() {
+            return None;
+        }
+        let base = self.formula(args[first.0]);
+        let len = self.formula(args[first.length()]);
+        Some(format!("byte_in {base} {len}"))
+    }
+
+    pub(super) fn public_laws(
+        &self,
+        claims: Vec<usize>,
+        saved: u8,
+    ) -> Result<(String, String), String> {
         let mut terms = self.clauses();
         let definitions = format!(
             r#"define laws (r:num -> num) (h:num -> num) (answer:num) (after:num -> num) = {};
-define guaranteed image = certified admitted expected laws image;
+define guaranteed image = certified {saved} admitted expected laws image;
 define offered = !image. request image ==> guaranteed image;
 "#,
             terms.join(" /\\ ")

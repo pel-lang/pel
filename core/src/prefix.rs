@@ -158,7 +158,7 @@ proof
   { intro; apply covers }
 qed
 
-theorem boundaries: !r h t. entails (expected r h t) (promises (prefix_law segment) r h t)
+theorem boundaries: !r h t. entails (expected r h t) (promises 16 (prefix_law segment) r h t)
 proof
   intro; unfold [expected_def]; apply on_range
 "#,

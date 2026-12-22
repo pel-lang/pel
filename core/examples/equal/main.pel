@@ -1,0 +1,9 @@
+fn equal(a: &[u8], b: &[u8]) -> bool
+    ensures result == (a == b)
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    let n = common(a, b);
+    return n == a.len();
+}

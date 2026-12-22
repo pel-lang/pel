@@ -1,13 +1,14 @@
 mod traverse;
 use crate::arm::{Insn, Reg};
-use crate::contract::address;
+use crate::contract::{address, call_law, Abi};
 use crate::model::{Access, Phase, Signature};
 use std::fmt::Write;
 
 #[derive(Clone)]
 struct State {
-    regs: [String; 16],
+    regs: [String; 31],
     flags: Option<(String, String)>,
+    routes: String,
     stores: Vec<String>,
     heap: String,
 }
@@ -20,6 +21,7 @@ impl State {
 
 struct Proof<'a> {
     asm: &'a [Insn],
+    target: Option<(Abi, usize)>,
     signature: &'a Signature,
     text: String,
     phase: Phase,
@@ -40,7 +42,9 @@ impl Proof<'_> {
         writeln!(self.text, "  {}", s.as_ref()).unwrap();
     }
     fn aliases(&self) -> &'static str {
-        if self.phase == Phase::Entry {
+        if self.phase == Phase::Resume {
+            ", reply_word, link_word, kept_word"
+        } else if self.phase == Phase::Entry {
             ""
         } else {
             ", idx, v0, v1, v2, v3, v4, v5, v6, v7, v30"
@@ -55,6 +59,53 @@ impl Proof<'_> {
         ));
         let aliases = self.aliases();
         self.line(format!("rewrite [go_def, select_yes, select_no, reflexive, add_zero, UPDATE_def, pc{i}{extra}{aliases}]"));
+    }
+    fn invoke(&mut self, i: usize, off: u32, mut s: State, depth: usize) -> Result<(), String> {
+        if !matches!(self.target, Some((Abi::Leaf, _)))
+            || self.phase != Phase::Entry
+            || self.signature.has_writes()
+            || i + 1 >= self.asm.len()
+            || off as usize != 4 * (self.asm.len() - i)
+            || s.get(16) != "(r 30)"
+        {
+            return Err(
+                "expected a returning call with a saved link register to a read-only leaf".into(),
+            );
+        }
+        let saved = s.get(17);
+        let target = pc(self.asm.len());
+        let call = pc(i);
+        let next = pc(i + 1);
+        self.line(format!(
+            r#"apply enter "Ext (Bl {off})" {{ assumption }}
+  have pc{i} "WADD {call} 4 = {next}" {{ apply wadd_small >> arith }}
+  have taken{i} "WADD {call} {off} = {target}" {{ apply wadd_small >> arith }}
+  rewrite [go_def, ago_def, pc{i}, taken{i}]
+  apply restored_call "import_input" "import_law" "r" "{saved}"
+  {{ assumption }}
+  {{ simp [UPDATE_def]; arith }}
+  {{ unfold [import_input_def]; rewrite [UPDATE_def, select_yes, select_no, reflexive]; conjs >> {{ assumption | arith }} }}
+  {{ simp [UPDATE_def] }}
+  {{ simp [UPDATE_def] }}
+  {{ intro; simp [UPDATE_def]; ifs >> {{ arith | simp }} }}
+  {{ unfold [import_law_def]; simp [UPDATE_def]; intro; conjs >> {{ assumption | simp | arith }} }}
+  intro
+  have reply_word "u 0 = reply" {{ assumption }}
+  have link_word "u 16 = r 30" {{ assumption }}
+  have kept_word "u 17 = {saved}" {{ assumption }}
+  have protected "!j. 18 <= j ==> ~(j = 30) ==> u j = r j" {{ assumption }}
+  rewrite [UPDATE_def, select_yes, select_no, reflexive]"#
+        ));
+        for k in 0..16 {
+            s.regs[k] = format!("(u {k})");
+        }
+        s.regs[0] = "reply".into();
+        s.regs[30] = next;
+        s.flags = None;
+        self.phase = Phase::Resume;
+        let proof = self.walk(i + 1, s, depth + 1);
+        self.phase = Phase::Entry;
+        proof
     }
     fn path(&mut self, i: usize, s: State) -> Result<(), String> {
         self.walk(i, s, 0)
@@ -74,9 +125,43 @@ impl Proof<'_> {
             {
                 return Err("proof expansion exceeds the instruction budget".into());
             }
+            if let Some((target, slots)) = self.target.filter(|_| i == self.asm.len()) {
+                let saved = target.preserved();
+                let projected = call_law(s.regs.iter().take(slots).cloned());
+                let mut spans = String::new();
+                for (index, buf) in self.signature.buffers.iter().enumerate() {
+                    let base = buf.region.0;
+                    let len = buf.region.length();
+                    for left in &self.signature.buffers[..index] {
+                        if left.access == Access::Write || buf.access == Access::Write {
+                            let a = left.region.0;
+                            let n = left.region.length();
+                            write!(spans, r#" | {{ apply separate_views "r {a}" "r {n}" "r {base}" "r {len}" >> {{ assumption | arith [arith_zero_le] | {{ diffs; arith [arith_zero_le] }} }} }}"#).unwrap();
+                        }
+                    }
+                    for rule in [
+                        "ordinary_view",
+                        "permits_view",
+                        "ordinary_prefix",
+                        "permits_prefix",
+                    ] {
+                        write!(spans,r#" | {{ apply {rule} "r {base}" "r {len}" >> {{ assumption | arith | {{ diffs; arith }} }} }}"#).unwrap();
+                    }
+                }
+                self.line(format!(r#"apply forward_call "import_input" "import_law" "r" "{saved}" "{projected}"
+  {{ assumption }}
+  {{ simp [UPDATE_def] }}
+  {{ unfold [import_input_def]; conjs >> {{ assumption | arith | {{ simp [UPDATE_def] >> {{ assumption | arith{spans} }} }} }} }}
+  {{ intro; {{ arith | {{ ifs >> {{ arith | simp }} }} | simp }} }}
+  {{ unfold [import_law_def, rebind_def]; {{ {{ simp [UPDATE_def, cond_false] >> {{ intro; conjs >> {{ assumption | arith | simp }} }} }} | {{ intro; conjs >> assumption }} }} }}
+  {{ intro; unfold [expected_def]; repeat {{ ifs }}; assumption }}
+  {{ arith }}"#));
+                return Ok(());
+            }
             let op = *self.asm.get(i).ok_or("path falls off the end")?;
             let mut facts = String::new();
             match op {
+                Call(off) => return self.invoke(i, off, s, depth),
                 Ldrb(d, n, m) | Strb(d, n, m) => {
                     let buffer = self
                         .signature
@@ -174,7 +259,10 @@ impl Proof<'_> {
                         format!("{b} <= {a}")
                     };
                     let target = i + (off / 4) as usize;
-                    if target <= i || target >= self.asm.len() || off % 4 != 0 {
+                    if target <= i
+                        || target >= self.asm.len() + usize::from(self.target.is_some())
+                        || off % 4 != 0
+                    {
                         return Err("invalid branch target".into());
                     }
                     self.line(format!("apply enter \"{}\" {{ assumption }}", op.term()));
@@ -204,7 +292,13 @@ impl Proof<'_> {
                             ""
                         };
                         self.line(format!("rewrite [go_def{extra}, pc{i}]"));
-                        self.walk(j, s.clone(), depth + 1)?;
+                        let mut branch = s.clone();
+                        if self.target.is_some() && self.phase == Phase::Entry {
+                            let choice = if positive { "yes" } else { "no" };
+                            self.line(format!(r#"have route{i} "!(yes:bool) no. (if {cond} then yes else no) = {choice}" {{ intro; simp }}"#));
+                            write!(branch.routes, ", route{i}").unwrap();
+                        }
+                        self.walk(j, branch, depth + 1)?;
                         self.line("}");
                     }
                     return Ok(());
@@ -212,7 +306,10 @@ impl Proof<'_> {
                 Repeat(_) => return Err("loop test reached outside its header".into()),
                 Jump(off) => {
                     let j = i + (off / 4) as usize;
-                    if off % 4 != 0 || j <= i || j >= self.asm.len() {
+                    if off % 4 != 0
+                        || j <= i
+                        || j >= self.asm.len() + usize::from(self.target.is_some())
+                    {
                         return Err("invalid jump".into());
                     }
                     self.line(format!("apply enter \"{}\" {{ assumption }}", op.term()));
@@ -226,6 +323,13 @@ impl Proof<'_> {
                     let aliases = self.aliases();
                     self.line(format!("rewrite [go_def, select_yes, select_no, reflexive, add_zero, UPDATE_def{aliases}]"));
                     self.line("apply leave");
+                    if self.phase == Phase::Resume {
+                        self.line(format!("rewrite [expected_def{}]", s.routes));
+                        self.line(r#"unfold [through_def]; exists "reply"; split { assumption }
+  repeat { ifs }; simp [observed_def, UPDATE_def, reply_word, link_word, kept_word]; repeat { ifs }
+  conjs >> { assumption | arith | { intro; cases "i = 30" >> { { ifs >> { arith | simp | { apply protected >> assumption } } } | { simp; apply protected >> assumption } } } }"#);
+                        return Ok(());
+                    }
                     if self.phase != Phase::Entry {
                         self.stop();
                         return Ok(());
@@ -256,6 +360,13 @@ impl Proof<'_> {
 }
 
 pub fn evidence(code: &[Insn], signature: &Signature) -> Result<String, String> {
+    generate(code, signature, None)
+}
+pub(crate) fn generate(
+    code: &[Insn],
+    signature: &Signature,
+    target: Option<(Abi, usize)>,
+) -> Result<String, String> {
     let n = 4 * code.len();
     let mut list = "Nil".to_string();
     for i in code.iter().rev() {
@@ -271,6 +382,7 @@ pub fn evidence(code: &[Insn], signature: &Signature) -> Result<String, String> 
     }
     let mut p = Proof {
         asm: code,
+        target,
         signature,
         phase: Phase::Entry,
         steps: 0,
@@ -305,9 +417,15 @@ qed
     {
         p.traverse()?;
     } else {
+        let import = if let Some((target, _)) = target {
+            let saved = target.preserved();
+            format!("callee {saved} import_input import_law f R W (p + {n}) h (r 30) ==>")
+        } else {
+            String::new()
+        };
         p.line(format!(
             r#"theorem implements: !f R W (r:num -> num) z c p (h:num -> num) nf vf.
-  installed code_image f p ==> p + {n} < WORD ==> admitted R W r h ==>
+  installed code_image f p ==> p + {n} < WORD ==> admitted R W r h ==> {import}
   returns f R W (Mach r z c p h nf vf) (expected r h)
 proof
   intro
@@ -316,15 +434,45 @@ proof
   have maxword "WORD = 18446744073709551616" {{ simp [WORD_def] }}
 "#
         ));
+        if target.is_some() {
+            for buf in &signature.buffers {
+                let base = buf.region.0;
+                let len = buf.region.length();
+                p.line(format!(r#"have end{base} "r {base} + r {len} < WORD" {{ apply span_end "r {base}" "r {len}" "h"; assumption }}"#));
+            }
+        }
         p.path(
             0,
             State {
                 regs: std::array::from_fn(|i| format!("(r {i})")),
                 flags: None,
+                routes: String::new(),
                 stores: Vec::new(),
                 heap: "h".into(),
             },
         )?;
+    }
+    if let Some((target, _)) = target {
+        let saved = target.preserved();
+        writeln!(
+            p.text,
+            r#"qed
+
+theorem dispatch: !target. import_policy target ==> request (join body target)
+proof
+  intro; unfold_at h1 [import_policy_def]; unfold [request_def]
+  apply link_call "admitted" "expected" "code_image" "{n}" "body" "import_input" "import_law" "target" "{saved}"
+  {{ assumption }}
+  {{ simp [body_def, extent_def] }}
+  {{ simp [code_image_def, size_def] }}
+  {{ intro; unfold_at h3 [aligned_def]; unfold [aligned_def]; exists "k + {}"; arith }}
+  {{ apply decode_image }}
+  {{ apply implements }}
+qed"#,
+            code.len()
+        )
+        .unwrap();
+        return Ok(p.text);
     }
     writeln!(
         p.text,

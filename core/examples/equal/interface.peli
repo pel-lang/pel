@@ -1,0 +1,2 @@
+fn equal(a: &[u8], b: &[u8]) -> bool
+    ensures result == (a == b);

@@ -3,10 +3,12 @@ use crate::model::{Access, Cmp, Signature, Width};
 #[derive(Clone, Debug)]
 pub enum Expr {
     Num(u64),
-    Variant(usize, u64),
+    Predicate(Box<Condition>),
+    Variant(Width, u64),
     Name(String),
     Length(String),
     At(String, Box<Expr>),
+    Slice(String, Box<Expr>, Box<Expr>),
     Old(Box<Expr>),
     Plus(Box<Expr>, Box<Expr>),
     Minus(Box<Expr>, Box<Expr>),
@@ -42,6 +44,8 @@ pub enum Stmt {
     Continue,
     If(Guard, Vec<Line>, Vec<Line>),
     Return(Expr),
+    Call(String, Vec<Expr>),
+    BindCall(String, String, Vec<Expr>, bool),
 }
 
 #[derive(Debug)]
@@ -61,6 +65,7 @@ pub struct Function {
     pub requires: Vec<(usize, Condition)>,
     pub ensures: Vec<(usize, Claim)>,
     pub body: Vec<Line>,
+    pub(crate) interface: String,
 }
 
 struct Parser<'a> {
@@ -135,7 +140,7 @@ pub(crate) fn relation(src: &str) -> Result<Relation, String> {
 
 fn exits(lines: &[Line]) -> bool {
     match lines.last().map(|line| &line.1) {
-        Some(Stmt::Return(_) | Stmt::Continue) => true,
+        Some(Stmt::Return(_) | Stmt::Continue | Stmt::Call(..)) => true,
         Some(Stmt::If(_, a, b)) => exits(a) && exits(b),
         _ => false,
     }
@@ -171,6 +176,9 @@ impl<'a> Parser<'a> {
                 "fn" | "enum"
                     | "usize"
                     | "u8"
+                    | "bool"
+                    | "true"
+                    | "false"
                     | "let"
                     | "assert"
                     | "snapshot"
@@ -207,13 +215,22 @@ impl<'a> Parser<'a> {
         }
         if self.eat("(") {
             let x = self.expr(depth + 1)?;
+            let value = if let Some(op) = self.comparison() {
+                Expr::Predicate(Box::new(Condition(x, op, self.expr(depth + 1)?)))
+            } else {
+                x
+            };
             self.expect(")")?;
-            Ok(x)
+            Ok(value)
         } else if self.eat("old") {
             self.expect("(")?;
             let x = self.expr(depth + 1)?;
             self.expect(")")?;
             Ok(Expr::Old(Box::new(x)))
+        } else if self.eat("true") {
+            Ok(Expr::Variant(Width::Bool, 1))
+        } else if self.eat("false") {
+            Ok(Expr::Variant(Width::Bool, 0))
         } else if self.token().starts_with(|c: char| c.is_ascii_digit()) {
             Ok(Expr::Num(self.number()?))
         } else {
@@ -226,11 +243,16 @@ impl<'a> Parser<'a> {
                     .iter()
                     .position(|x| x == &label)
                     .ok_or_else(|| format!("unknown variant '{name}::{label}'"))?;
-                Ok(Expr::Variant(ty, tag as u64))
+                Ok(Expr::Variant(Width::Enum(ty), tag as u64))
             } else if self.eat("[") {
-                let i = self.expr(depth + 1)?;
+                let lo = Box::new(self.expr(depth + 1)?);
+                let selected = if self.eat("..") {
+                    Expr::Slice(name, lo, Box::new(self.expr(depth + 1)?))
+                } else {
+                    Expr::At(name, lo)
+                };
                 self.expect("]")?;
-                Ok(Expr::At(name, Box::new(i)))
+                Ok(selected)
             } else if self.eat(".") {
                 self.expect("len")?;
                 self.expect("(")?;
@@ -262,19 +284,29 @@ impl<'a> Parser<'a> {
         }
         Ok(x)
     }
-    fn condition(&mut self) -> Result<Condition, String> {
-        let left = self.expr(0)?;
-        let kind = match self.token() {
+    fn comparison(&mut self) -> Option<Cmp> {
+        let op = match self.token() {
             "<" => Cmp::Lt,
             ">" => Cmp::Gt,
             "<=" => Cmp::Le,
             ">=" => Cmp::Ge,
             "==" => Cmp::Eq,
             "!=" => Cmp::Ne,
-            _ => return Err("expected a comparison".into()),
+            _ => return None,
         };
         self.pos += 1;
-        Ok(Condition(left, kind, self.expr(0)?))
+        Some(op)
+    }
+
+    fn condition(&mut self) -> Result<Condition, String> {
+        let x = self.expr(0)?;
+        if let Some(op) = self.comparison() {
+            Ok(Condition(x, op, self.expr(0)?))
+        } else if let Expr::Predicate(c) = x {
+            Ok(*c)
+        } else {
+            Ok(Condition(x, Cmp::Eq, Expr::Variant(Width::Bool, 1)))
+        }
     }
     fn grouped_condition(&self) -> bool {
         if self.token() != "(" {
@@ -389,6 +421,28 @@ impl<'a> Parser<'a> {
         }
         Ok(v)
     }
+    fn call(&mut self) -> Result<Option<(String, Vec<Expr>)>, String> {
+        if self.token() != "old"
+            && self.token() != "("
+            && self.tokens.get(self.pos + 1).is_some_and(|t| t.1 == "(")
+        {
+            let name = self.ident()?;
+            self.expect("(")?;
+            let mut args = vec![];
+            if !self.eat(")") {
+                loop {
+                    args.push(self.expr(0)?);
+                    if self.eat(")") {
+                        break;
+                    }
+                    self.expect(",")?;
+                }
+            }
+            Ok(Some((name, args)))
+        } else {
+            Ok(None)
+        }
+    }
     fn block(&mut self, depth: usize) -> Result<Vec<Line>, String> {
         if depth > 48 {
             return Err("too many nested blocks".into());
@@ -426,7 +480,11 @@ impl<'a> Parser<'a> {
                 let mutable = self.eat("mut");
                 let n = self.ident()?;
                 self.expect("=")?;
-                Stmt::Let(n, self.expr(0)?, mutable)
+                if let Some((name, args)) = self.call()? {
+                    Stmt::BindCall(n, name, args, mutable)
+                } else {
+                    Stmt::Let(n, self.expr(0)?, mutable)
+                }
             } else if self.eat("snapshot") {
                 let n = self.ident()?;
                 self.expect("=")?;
@@ -434,7 +492,23 @@ impl<'a> Parser<'a> {
             } else if self.eat("assert") {
                 Stmt::Assert(self.condition()?)
             } else if self.eat("return") {
-                Stmt::Return(self.expr(0)?)
+                if let Some((name, args)) = self.call()? {
+                    Stmt::Call(name, args)
+                } else {
+                    let start = self.pos;
+                    let value = self.expr(0);
+                    if self.token() == ";"
+                        && matches!(&value,Ok(e) if !matches!(e,Expr::Predicate(_)))
+                    {
+                        Stmt::Return(value?)
+                    } else {
+                        self.pos = start;
+                        let test = self.guard(0, 0)?;
+                        let answer =
+                            |v| vec![Line(line, Stmt::Return(Expr::Variant(Width::Bool, v)))];
+                        Stmt::If(test, answer(1), answer(0))
+                    }
+                }
             } else {
                 let n = self.ident()?;
                 if self.eat("=") {
@@ -464,6 +538,9 @@ impl<'a> Parser<'a> {
         }
         if self.eat("u8") {
             return Ok(Width::Byte);
+        }
+        if self.eat("bool") {
+            return Ok(Width::Bool);
         }
         let name = self.ident()?;
         self.enumeration(&name).map(Width::Enum)
@@ -553,6 +630,12 @@ impl<'a> Parser<'a> {
         let result = self.scalar()?;
         let requires = self.contracts("requires")?;
         let ensures = self.post()?;
+        let interface = self.tokens[..self.pos]
+            .iter()
+            .map(|(_, s)| *s)
+            .collect::<Vec<_>>()
+            .join(" ")
+            + ";";
         let body = if declaration {
             self.expect(";")?;
             Vec::new()
@@ -563,6 +646,7 @@ impl<'a> Parser<'a> {
             return Err("unexpected input after function".into());
         }
         Ok(Function {
+            interface,
             enums: std::mem::take(&mut self.enums),
             result,
             name,

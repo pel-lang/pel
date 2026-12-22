@@ -19,7 +19,7 @@ inductive history:
         (clean /\ r 0 = 4 /\ r 1 = 1 /\ before = r 4));
 
 define policy image =
-  conforms (\R W r h. append_input r) (\r h t. ?v m. observed t r v m) image /\
+  conforms (\R W r h. append_input r) (\r h t. ?v m. observed t 16 r v m) image /\
   (!tail total sent trimmed clean durable.
     history image tail total 3 sent trimmed clean durable ==> clean /\ sent < total) /\
   (!tail total sent trimmed clean durable.

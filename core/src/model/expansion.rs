@@ -12,6 +12,18 @@ impl<E> Budget<'_, E> {
         }
         self.remaining -= 1;
         match self.model.value(x) {
+            Value::Same(a, b) => {
+                for v in [a, b] {
+                    self.value(v.start, depth + 1)?;
+                    self.value(v.length, depth + 1)?;
+                    self.memory(v.version, depth + 1)?;
+                }
+                Ok(())
+            }
+            Value::Decide(Test(a, _, b)) => {
+                self.value(a, depth + 1)?;
+                self.value(b, depth + 1)
+            }
             Value::Read(v, _, k) => {
                 self.value(k, depth + 1)?;
                 self.memory(v, depth + 1)
@@ -38,6 +50,8 @@ impl<E> Budget<'_, E> {
     }
     fn visit(&mut self, out: &Outcome) -> Result<(), String> {
         match out {
+            Outcome::Resume(next) => self.visit(next),
+            Outcome::Tail(args) => args.iter().try_for_each(|&x| self.value(x, 0)),
             Outcome::Return(x, v) => {
                 self.value(*x, 0)?;
                 self.memory(*v, 0)

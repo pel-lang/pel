@@ -68,6 +68,7 @@ fn implied(
             Value::Read(..) => 256 <= bound,
             Value::Argument(k) => match function.signature.scalar(k).unwrap_or(Width::Word) {
                 Width::Byte => 256 <= bound,
+                Width::Bool => 2 <= bound,
                 Width::Enum(n) => function.enums[n].variants.len() as u64 <= bound,
                 Width::Word => false,
             },
@@ -200,7 +201,11 @@ impl<'a> Builder<'a> {
             if tag.is_none() {
                 candidates.extend([Test(local, Cmp::Le, index), Test(local, Cmp::Le, length)]);
             }
-            let bound = tag.map_or(256, |t| self.function.enums[t].variants.len() as u64);
+            let bound = match tag {
+                Some(Width::Enum(i)) => self.function.enums[i].variants.len() as u64,
+                Some(Width::Bool) => 2,
+                _ => 256,
+            };
             let limit = self.term(Value::Num(bound));
             candidates.push(Test(local, Cmp::Lt, limit));
             initial.push(id);

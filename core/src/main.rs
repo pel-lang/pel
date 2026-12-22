@@ -1,6 +1,36 @@
 use std::{env, fs, path::Path, process::ExitCode};
 fn run() -> Result<(), String> {
     let argv = env::args().collect::<Vec<_>>();
+    if let [_, action, level, source, out, rest @ ..] = argv.as_slice() {
+        if action == "caller" {
+            let source = fs::read_to_string(source).map_err(|e| e.to_string())?;
+            let level = level.parse().map_err(|_| "expected a call depth")?;
+            let out = Path::new(out);
+            fs::create_dir_all(out).map_err(|e| e.to_string())?;
+            let save = |name: &str, data: &[u8]| {
+                fs::write(out.join(name), data).map_err(|e| e.to_string())
+            };
+            match rest {
+                [] => {
+                    return save(
+                        "policy.thy",
+                        pel_core::module::contract(level, &source)?.as_bytes(),
+                    )
+                }
+                [dependency] => {
+                    let dependency = fs::read_to_string(dependency).map_err(|e| e.to_string())?;
+                    let layer = pel_core::module::caller(level, &source, &dependency)?;
+                    save("interface.peli", layer.interface.as_bytes())?;
+                    save("origins.tsv", layer.origins.as_bytes())?;
+                    save("front.bin", &layer.image)?;
+                    save("policy.thy", layer.policy.as_bytes())?;
+                    save("caller.thy", layer.proof.as_bytes())?;
+                    return save("assembly.thy", layer.assembly.as_bytes());
+                }
+                _ => return Err("expected at most one import".into()),
+            }
+        }
+    }
     if let [_, action, relation, out, rest @ ..] = argv.as_slice() {
         if action == "prefix" {
             let dir = Path::new(out);
@@ -36,9 +66,12 @@ fn run() -> Result<(), String> {
                 .map_err(|e| e.to_string());
         }
     }
-    let [_, action, input, out] = argv.as_slice() else {
+    let [_, action, input, out, callers @ ..] = argv.as_slice() else {
         return Err("expected a command, source and output directory".into());
     };
+    if !callers.is_empty() && action != "compile" {
+        return Err("unexpected arguments".into());
+    }
     let out = Path::new(out);
     fs::create_dir_all(out).map_err(|e| e.to_string())?;
     let src = fs::read_to_string(input).map_err(|e| e.to_string())?;
@@ -50,6 +83,19 @@ fn run() -> Result<(), String> {
             fs::write(out.join("client.thy"), proof).map_err(|e| e.to_string())?;
         }
         return Ok(());
+    }
+    if action == "compile" {
+        let texts = callers
+            .iter()
+            .map(fs::read_to_string)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        let stack = texts.iter().map(String::as_str).collect::<Vec<_>>();
+        let program = pel_core::module::Program::parse(&src, &stack)?;
+        let code = program.compile()?;
+        fs::write(out.join("body.bin"), pel_core::arm::bytes(&code)).map_err(|e| e.to_string())?;
+        let listing = code.iter().map(|i| i.term()).collect::<Vec<_>>().join("\n");
+        return fs::write(out.join("body.txt"), listing + "\n").map_err(|e| e.to_string());
     }
     let m = pel_core::reference(&src)?;
     match action.as_str() {
@@ -63,13 +109,6 @@ fn run() -> Result<(), String> {
             ] {
                 fs::write(out.join(name), text).map_err(|e| e.to_string())?;
             }
-        }
-        "compile" => {
-            let code = pel_core::arm::compile(&m)?;
-            fs::write(out.join("body.bin"), pel_core::arm::bytes(&code))
-                .map_err(|e| e.to_string())?;
-            let listing = code.iter().map(|i| i.term()).collect::<Vec<_>>().join("\n");
-            fs::write(out.join("body.txt"), listing + "\n").map_err(|e| e.to_string())?;
         }
         _ => return Err(format!("unknown command {action}")),
     }

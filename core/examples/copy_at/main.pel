@@ -1,0 +1,9 @@
+fn copy_at(to: &mut [u8], from: &[u8], at: usize) -> usize
+    requires at <= to.len(), from.len() <= to.len() - at
+    ensures result == from.len(),
+        forall i in 0..at: to[i] == old(to[i]),
+        forall i in 0..result: to[at + i] == from[i],
+        forall i in at + result..to.len(): to[i] == old(to[i])
+{
+    return copy_bytes(to[at..at + from.len()], from);
+}

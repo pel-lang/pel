@@ -1,0 +1,7 @@
+fn same_key(a: &[u8], b: &[u8]) -> bool
+    ensures a.len() < 3 ==> result == false,
+        b.len() < 3 ==> result == false,
+        a.len() >= 3 && 3 + a[1] > a.len() ==> result == false,
+        b.len() >= 3 && 3 + b[1] > b.len() ==> result == false,
+        a.len() >= 3 && b.len() >= 3 && 3 + a[1] <= a.len() && 3 + b[1] <= b.len()
+            ==> result == (a[3..3 + a[1]] == b[3..3 + b[1]]);

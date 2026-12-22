@@ -9,7 +9,7 @@ define prefix_law relation (r:num -> num) (h:num -> num) answer after =
   (!k. relation r h answer k ==> F);
 
 define prefix_policy relation image =
-  conforms readable_slice (promises (prefix_law relation)) image;
+  conforms readable_slice (promises 16 (prefix_law relation)) image;
 
 theorem partition_rule: !seed edge inv relation.
   (!i a m. seed i a m ==> i = 0) ==>
@@ -28,7 +28,7 @@ qed
 theorem prefix_halt: !relation r h t i n.
   partitioned (relation r h) i ==> n = i ==> i <= r 1 ==>
   (!k. relation r h i k ==> F) ==>
-  entails (observed t r n h) (promises (prefix_law relation) r h t)
+  entails (observed t 16 r n h) (promises 16 (prefix_law relation) r h t)
 proof
   intro; apply on_return; unfold [prefix_law_def]; rewrite [h2]
   conjs >> { assumption | simp }
