@@ -1,0 +1,2 @@
+fn twice(x: u8) -> usize
+    ensures result == x + x;

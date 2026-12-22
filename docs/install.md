@@ -21,7 +21,9 @@ them and stops if you have edited them.
 
 The v0.1.1 release predates the Linux installer. Download the
 `pel-preview-arm64` artifact from a successful [Preview run](https://github.com/pel-lang/pel/actions/workflows/preview.yml)
-and unpack it in a new directory. Run these commands there.
+and unpack it in a new directory. When the same tree has already passed
+verification, the run summary links to the original checks and artifact.
+Use **Run workflow** for a fresh build. Run these commands in the unpacked directory.
 
 ```sh
 sha256sum -c SHA256SUMS

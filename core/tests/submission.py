@@ -1,0 +1,570 @@
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from offer import pack
+from verify import Session
+
+CORE = Path(__file__).resolve().parents[1]
+ROOT = CORE.parent
+SOURCE = CORE / "examples/submit"
+BIN = ROOT / "target/release"
+PY = (sys.executable, "-IB")
+
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def claim(source, folder, *args):
+    subprocess.run(
+        [*PY, CORE / "offer.py", "claim", source, folder, "--bin", BIN, *args],
+        check=True,
+    )
+    return folder
+
+
+def compile_example(name, output, leaf, *callers):
+    examples = CORE / "examples"
+    source = examples / (leaf + ".pel")
+    contract = examples / leaf / "interface.peli"
+    if not contract.is_file():
+        contract = source.with_suffix(".peli")
+    with Session(BIN, ROOT / "prover/theories") as session:
+        session.check(
+            source.read_bytes(),
+            output=output / (name + "-export"),
+            interface=contract.read_bytes(),
+            callers=[(examples / c / "main.pel").read_bytes() for c in callers],
+        )
+    dest = output / name
+    dest.mkdir()
+    pack(output / (name + "-export"), dest)
+    return dest
+
+
+class Submission(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temporary = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temporary.cleanup)
+        work = Path(temporary.name)
+        cls.profile = claim(SOURCE / "double.peli", work / "claim")
+        cls.build = compile_example("compiled", work, "submit/double")
+        support = cls.library = work / "library"
+        subprocess.run([*PY, SOURCE / "prepare.py", support, "--bin", BIN], check=True)
+        cls.hand = support / "hand"
+
+        cls.bare = work / "standalone"
+        cls.bare.mkdir()
+        for source, path in (
+            (ROOT / "hol/check.py", "hol/check.py"),
+            (CORE / "check/submission.py", "core/check/submission.py"),
+        ):
+            dest = cls.bare / path
+            dest.parent.mkdir(parents=True)
+            shutil.copyfile(source, dest)
+        shutil.copy(BIN / "pel-accept", cls.bare)
+        cls.go = (cls.bare / "pel-accept",)
+        cls.py = (*PY, cls.bare / "core/check/submission.py")
+        for name in (
+            "arithmetic.py",
+            "hol.py",
+            "compute.py",
+            "statement.py",
+            "compose.py",
+        ):
+            shutil.copyfile(CORE / "author" / name, cls.bare / name)
+        cls.raw = cls.author(cls.profile, work / "third", "e10300aa2000018bc0035fd6")
+        cls.pin = json.loads(cls.run_bare(*cls.go, "--identify", cls.profile).stdout)[
+            "Claim"
+        ]
+
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.work = Path(work.name)
+
+    @classmethod
+    def run_bare(cls, *cmd, check=True):
+        return subprocess.run(
+            cmd,
+            env={**os.environ, "PATH": str(cls.bare)},
+            cwd=cls.bare,
+            capture_output=True,
+            text=True,
+            check=check,
+        )
+
+    @classmethod
+    def author(cls, profile, package, code, *options):
+        cls.run_bare(
+            *PY,
+            cls.bare / "arithmetic.py",
+            profile,
+            cls.library,
+            code,
+            package,
+            *options,
+        )
+        return package
+
+    def verify(self, profile, pin, package, *options, failure=None, both=True):
+        reports = []
+        for checker in (self.go, self.py) if both else (self.go,):
+            p = self.run_bare(
+                *checker, "--verify", profile, pin, package, *options, check=False
+            )
+            if failure is not None:
+                self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+                self.assertIn("rejected:", p.stdout + p.stderr)
+                self.assertIn(failure, p.stdout + p.stderr)
+                continue
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            report = json.loads(p.stdout)
+            self.assertTrue(report["Accepted"])
+            self.assertEqual(report["Claim"], pin)
+            self.assertEqual(report["Image"], sha(package / "body.bin"))
+            reports.append(report)
+        if reports:
+            self.assertEqual(reports[0], reports[-1])
+            return reports[0]
+
+    def test_one_statement_three_producers(self):
+        shown = json.loads(
+            self.run_bare(*self.py, "--identify", self.profile, "--show").stdout
+        )
+        self.assertFalse(shown["Accepted"])
+        self.assertEqual(shown["Claim"], self.pin)
+        self.assertIn("complete", shown["Definitions"]["policy"])
+        packages = [self.build, self.hand, self.raw]
+        reports = [
+            self.verify(self.profile, self.pin, p, "--image", p / "body.bin")
+            for p in packages
+        ]
+        self.assertEqual(len({r["Image"] for r in reports}), 3)
+        self.assertEqual(len({r["Evidence"] for r in reports}), 3)
+        self.assertEqual([r["Bytes"] for r in reports], [8, 12, 12])
+
+    def test_source_and_image(self):
+        source = CORE / "examples/advance.pel"
+        local = claim(source, self.work / "advance", "--reference")
+        pin = json.loads(self.run_bare(*self.go, "--identify", local).stdout)["Claim"]
+        export = self.work / "ordinary"
+        with Session(BIN, ROOT / "prover/theories") as session:
+            session.check(source.read_bytes(), output=export)
+        pkg = self.work / "exact"
+        pkg.mkdir()
+        pack(export, pkg)
+        self.assertEqual(self.verify(local, pin, pkg)["Predicate"], "implements")
+        changed = self.work / "changed.pel"
+        changed.write_text(
+            source.read_text().replace(
+                "ensures result == sent + written", "ensures result == sent"
+            )
+        )
+        other = claim(changed, self.work / "condition", "--reference")
+        new_pin = json.loads(self.run_bare(*self.go, "--identify", other).stdout)[
+            "Claim"
+        ]
+        self.assertNotEqual(pin, new_pin)
+        self.verify(other, new_pin, pkg, failure="EQMP")
+        sorted(pkg.glob("*.holproof"))[-1].unlink()
+        self.verify(local, pin, pkg, failure="wrong final predicate", both=False)
+
+    def test_log_records(self):
+        src = CORE / "examples"
+        relation = src / "recover/record.pel"
+        selected = claim(relation, self.work / "records", "--prefix")
+        pin = json.loads(self.run_bare(*self.go, "--identify", selected).stdout)[
+            "Claim"
+        ]
+        export = self.work / "reader"
+        with Session(BIN, ROOT / "prover/theories") as session:
+            session.check(
+                (src / "recover.pel").read_bytes(),
+                output=export,
+                prefix=relation.read_bytes(),
+            )
+        prefix = self.work / "prefix"
+        prefix.mkdir()
+        pack(export, prefix)
+        self.verify(selected, pin, prefix)
+        local = claim(src / "recover.pel", self.work / "recover", "--reference")
+        exact_pin = json.loads(self.run_bare(*self.go, "--identify", local).stdout)[
+            "Claim"
+        ]
+        exact = self.work / "loop"
+        exact.mkdir()
+        pack(export, exact, reference=True)
+        self.assertEqual(sha(exact / "body.bin"), sha(prefix / "body.bin"))
+        self.verify(local, exact_pin, exact, both=False)
+        self.verify(
+            selected,
+            exact_pin,
+            exact,
+            failure="differs from the selected claim",
+            both=False,
+        )
+
+    def test_direct_expression(self):
+        selected = claim(
+            SOURCE / "product.thy", self.work / "product", "--theory", "product"
+        )
+        pin = json.loads(self.run_bare(*self.go, "--identify", selected).stdout)[
+            "Claim"
+        ]
+        self.assertNotEqual(self.pin, pin)
+        own = self.work / "independent"
+        self.run_bare(*PY, self.bare / "statement.py", self.profile, own)
+        issued = json.loads(self.run_bare(*self.go, "--identify", own).stdout)
+        self.assertNotEqual(pin, issued["Claim"])
+        forms = ["007c019bc0035fd6", "e80301aa007c089bc0035fd6"]
+        for i, code in enumerate(forms):
+            other = self.author(own, self.work / f"form{i}", code, "--word")
+            a = self.verify(own, issued["Claim"], other)
+            b = self.verify(selected, pin, other, both=False)
+            self.assertEqual(a["Evidence"], b["Evidence"])
+            self.assertEqual(a["Target"], b["Target"])
+            self.assertNotEqual(a["Policy"], b["Policy"])
+
+    def caller(self, name, declaration, *sources):
+        dest = self.work / name
+        subprocess.run(
+            [
+                *PY,
+                CORE / "offer.py",
+                "caller",
+                declaration,
+                *sources,
+                dest,
+                "--bin",
+                BIN,
+            ],
+            check=True,
+        )
+        return dest
+
+    def compose(self, selected, wrapper, package, name):
+        out = self.work / name
+        self.run_bare(*PY, self.bare / "compose.py", selected, wrapper, package, out)
+        return out
+
+    def test_arbitrary_names_in_a_callee(self):
+        caller = self.work / "wrapper.pel"
+        caller.write_text(
+            "fn scale(x: u8) -> usize ensures result == x + x { return twice(x); }"
+        )
+        contract = caller.with_suffix(".peli")
+        contract.write_text("fn scale(x: u8) -> usize ensures result == x + x;")
+        wrapper = self.caller("wrapped", SOURCE / "double.peli", caller)
+        selected = claim(contract, self.work / "scale", "--caller")
+        pin = json.loads(self.run_bare(*self.go, "--identify", selected).stdout)[
+            "Claim"
+        ]
+        proofs = set()
+        for i, package in enumerate((self.build, self.hand, self.raw)):
+            out = self.compose(selected, wrapper, package, f"wrapped{i}")
+            self.verify(selected, pin, out, both=(i == 2))
+            proofs.add(sha(sorted(out.glob("*.holproof"))[-1]))
+        self.assertEqual(len(proofs), 1)
+
+    def test_only_outer_contract_is_local(self):
+        selected = claim(
+            CORE / "examples/same_key/interface.peli", self.work / "keys", "--caller"
+        )
+        pin = json.loads(self.run_bare(*self.go, "--identify", selected).stdout)[
+            "Claim"
+        ]
+        pkg = compile_example("compare", self.work, "common", "equal", "same_key")
+        self.verify(selected, pin, pkg)
+        src = CORE / "examples"
+        wrapper = self.caller(
+            "two",
+            src / "common/interface.peli",
+            src / "equal/main.pel",
+            src / "same_key/main.pel",
+        )
+        leaf = compile_example("common", self.work, "common")
+        independent = self.compose(selected, wrapper, leaf, "same")
+        self.assertEqual(sha(pkg / "body.bin"), sha(independent / "body.bin"))
+        self.verify(selected, pin, independent, both=False)
+
+    def test_linked_code(self):
+        if platform.machine() not in ("arm64", "aarch64") or sys.platform not in (
+            "darwin",
+            "linux",
+        ):
+            self.skipTest("native AArch64 required")
+        target = "macos" if sys.platform == "darwin" else "linux"
+        selected = claim(
+            SOURCE / "product.thy", self.work / "native", "--theory", "product"
+        )
+        pin = json.loads(self.run_bare(*self.go, "--identify", selected).stdout)[
+            "Claim"
+        ]
+        first = self.author(selected, self.work / "a", "007c019bc0035fd6", "--word")
+        second = self.author(
+            selected, self.work / "b", "e80301aa007c089bc0035fd6", "--word"
+        )
+        objects = []
+        program = self.work / "native-test"
+        routines = [
+            ("compiled_twice", self.profile, self.pin, self.build),
+            ("multiply_twice", self.profile, self.pin, self.hand),
+            ("move_twice", self.profile, self.pin, self.raw),
+            ("product_a", selected, pin, first),
+            ("product_b", selected, pin, second),
+        ]
+        for symbol, _, _, package in routines:
+            obj = self.work / (symbol + ".o")
+            obj.write_bytes(
+                subprocess.check_output(
+                    [BIN / "pel-receive", "--object", target, symbol],
+                    input=(package / "body.bin").read_bytes(),
+                )
+            )
+            objects.append(obj)
+        subprocess.run(
+            [
+                "cc",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-O2",
+                CORE / "tests/submit.c",
+                *objects,
+                "-o",
+                program,
+            ],
+            check=True,
+        )
+        for symbol, profile, chosen, package in routines:
+            report = self.verify(
+                profile, chosen, package, "--linked", program, symbol, both=False
+            )
+            self.assertEqual(report["Linked"], sha(program))
+            self.assertEqual(report["Symbol"], symbol)
+        self.verify(
+            self.profile,
+            self.pin,
+            self.raw,
+            "--linked",
+            program,
+            "multiply_twice",
+            failure="linked bytes differ",
+            both=False,
+        )
+        subprocess.run([program], check=True)
+
+    def test_reverse_substitution(self):
+        transfer = self.library / "reverse"
+        leaf = claim(
+            CORE / "examples/copy_bytes/interface.peli", self.work / "transfer"
+        )
+        leaf_pin = json.loads(self.run_bare(*self.go, "--identify", leaf).stdout)[
+            "Claim"
+        ]
+        self.verify(leaf, leaf_pin, transfer)
+        selected = claim(
+            CORE / "examples/read_value/interface.peli",
+            self.work / "reader",
+            "--caller",
+        )
+        pin = json.loads(self.run_bare(*self.go, "--identify", selected).stdout)[
+            "Claim"
+        ]
+        src = CORE / "examples"
+        partial = self.caller(
+            "reading", src / "copy_bytes/interface.peli", src / "read_value/main.pel"
+        )
+        alternate = self.compose(selected, partial, transfer, "reversed")
+        replaced = self.verify(selected, pin, alternate)
+        default = compile_example("read", self.work, "copy_bytes", "read_value")
+        original = self.verify(selected, pin, default, both=False)
+        self.assertNotEqual(original["Image"], replaced["Image"])
+        caller = (partial / "front1.bin").read_bytes()
+        self.assertEqual(caller, (self.work / "read-export/front1.bin").read_bytes())
+        self.assertEqual(
+            sha(partial / "caller1.holproof"), sha(default / "009.holproof")
+        )
+        self.assertEqual(
+            (alternate / "body.bin").read_bytes(),
+            caller + (transfer / "body.bin").read_bytes(),
+        )
+        shutil.copyfile(default / "body.bin", alternate / "body.bin")
+        self.verify(
+            selected,
+            pin,
+            alternate,
+            failure="differs from the proved image",
+            both=False,
+        )
+
+    def test_replay_session(self):
+        profile = shutil.copytree(self.profile, self.work / "fixed")
+        package = shutil.copytree(self.raw, self.work / "edited")
+        edited = self.author(
+            profile, self.work / "different-code", "ee0300aac0010e8bc0035fd6"
+        )
+
+        def request(path):
+            return json.loads(self.run_bare(*self.py, "--request", path).stdout)
+
+        initial, changed = request(package), request(edited)
+        first = self.verify(profile, self.pin, package, both=False)
+        next_report = self.verify(profile, self.pin, edited)
+        with subprocess.Popen(
+            [*self.go, "--serve", profile, self.pin],
+            cwd=self.bare,
+            env={**os.environ, "PATH": str(self.bare)},
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        ) as worker:
+            header = json.loads(worker.stdout.readline())
+            self.assertFalse(header["Accepted"])
+            self.assertEqual(header["Claim"], self.pin)
+
+            def send(item, expected=None, hits=None):
+                worker.stdin.write(json.dumps(item) + "\n")
+                worker.stdin.flush()
+                reply = json.loads(worker.stdout.readline())
+                if expected is None:
+                    self.assertFalse(reply["Result"]["Accepted"])
+                    self.assertTrue(reply["Error"])
+                else:
+                    self.assertEqual(reply["Result"], expected, reply["Error"])
+                    self.assertEqual(reply["ReusedFiles"], hits)
+                    self.assertGreaterEqual(reply["ReusedSteps"], header["Steps"])
+                    self.assertLess(reply["ReusedSteps"], expected["Steps"])
+                return reply
+
+            send(initial, first, 4)
+            shutil.rmtree(profile)
+            send(initial, first, 6)
+            send(changed, next_report, 6)
+            send({})
+            send({**initial, "Image": changed["Image"]})
+            send({**initial, "Evidence": changed["Evidence"]})
+            send(initial, first, 6)
+            image = package / "body.bin"
+            data = image.read_bytes()
+            image.write_bytes((edited / "body.bin").read_bytes())
+            send(initial)
+            send(request(package))
+            image.write_bytes(data)
+            for i in range(3):
+                file = package / f"{i:03}.holproof"
+                original = file.read_bytes()
+                file.write_bytes(original[:-1])
+                send(initial)
+                send(request(package))
+                file.write_bytes(original)
+                send(initial, first, 6)
+            dependency = package / "000.holproof"
+            saved = dependency.read_bytes()
+            dependency.write_bytes(
+                b"pel-hol-3\nbegin\nta bool\nc T 0\ndefine extra 0\n"
+            )
+            send(request(package))
+            dependency.write_bytes(saved + b"begin\nta bool\nc T 0\ndefine extra 0\n")
+            replaced = request(package)
+            send(initial)
+            comparison = self.verify(self.profile, self.pin, package, both=False)
+            self.assertNotEqual(comparison["Evidence"], first["Evidence"])
+            send(replaced, comparison, 4)
+            dependency.write_bytes(saved)
+            send(initial, first, 4)
+            send(
+                request(self.hand),
+                self.verify(self.profile, self.pin, self.hand, both=False),
+                5,
+            )
+            send(initial, first, 5)
+            worker.stdin.close()
+            self.assertEqual(worker.wait(timeout=15), 0)
+
+    def test_controlled_inputs(self):
+        self.verify(
+            self.profile,
+            self.pin,
+            self.raw,
+            "--image",
+            self.hand / "body.bin",
+            failure="wrong requested image",
+        )
+        swapped = shutil.copytree(self.raw, self.work / "swapped")
+        shutil.copyfile(self.hand / "body.bin", swapped / "body.bin")
+        self.verify(
+            self.profile, self.pin, swapped, failure="differs from the proved image"
+        )
+        other = shutil.copytree(self.profile, self.work / "other")
+        with (other / "machine.holproof").open("ab") as f:
+            f.write(b"begin\nta bool\nc T 0\ndefine extra 0\n")
+        self.verify(
+            other, self.pin, self.raw, failure="differs from the selected claim"
+        )
+        changed = self.work / "different.peli"
+        changed.write_bytes(
+            (SOURCE / "double.peli").read_bytes().replace(b"x + x", b"x + 1")
+        )
+        local = claim(changed, self.work / "different")
+        self.verify(
+            local,
+            self.pin,
+            self.raw,
+            failure="differs from the selected claim",
+            both=False,
+        )
+        new_pin = json.loads(self.run_bare(*self.go, "--identify", local).stdout)[
+            "Claim"
+        ]
+        self.verify(local, new_pin, self.raw, failure="TRANS")
+
+    def test_final_conclusion(self):
+        pkg = shutil.copytree(self.raw, self.work / "forged")
+        proof = pkg / "002.holproof"
+        lines = proof.read_text("ascii").splitlines()
+        label, _, index, goal = lines[-1].split()
+        self.assertEqual(label, "theorem")
+        lines[-2] = "ASSUME " + goal
+        proof.write_text("\n".join(lines) + "\n")
+        self.verify(self.profile, self.pin, pkg, failure="hypotheses")
+        proof.write_bytes(
+            b"pel-hol-3\nbegin\nta bool\nta fun 0 0\nta fun 0 1\nc T 0\nc = 2\na 1 0\na 2 0\nREFL 0\ntheorem applies 0 3\n"
+        )
+        self.verify(self.profile, self.pin, pkg, failure="wrong final predicate")
+        proof.write_bytes(
+            (self.raw / proof.name).read_bytes()
+            + f"theorem second {index} {goal}\n".encode()
+        )
+        self.verify(
+            self.profile, self.pin, pkg, failure="single final theorem", both=False
+        )
+        proof.write_bytes((self.raw / proof.name).read_bytes()[:-1])
+        self.verify(self.profile, self.pin, pkg, failure="cut short", both=False)
+        proof.write_bytes(
+            (self.raw / proof.name).read_bytes().replace(b"EQMP", b"CERTIFY", 1)
+        )
+        self.verify(self.profile, self.pin, pkg, failure="CERTIFY")
+        proof.unlink()
+        proof.symlink_to(self.raw / proof.name)
+        self.verify(self.profile, self.pin, pkg, failure="invalid", both=False)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--bin", type=Path, default=BIN)
+    args, other = parser.parse_known_args()
+    BIN = args.bin.resolve()
+    unittest.main(argv=[sys.argv[0], *other], verbosity=2)

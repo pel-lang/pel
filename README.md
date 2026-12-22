@@ -13,7 +13,7 @@
 ## Research questions
 
 - Can contracts yield faster code than conventional compilers produce?
-- Can we verify machine code regardless of how it was generated?
+- Can we verify machine code [regardless of how it was generated](https://github.com/pel-lang/pel/blob/main/core/check/README.md)?
 - Can verification keep up with development?
 
 ## Installation

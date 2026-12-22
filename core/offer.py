@@ -1,0 +1,220 @@
+import argparse
+import contextlib
+from pathlib import Path
+import re
+import shutil
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from author.hol import BOOL, BYTES, Trace, atom, bound, const, declarations, lam
+from verify import (
+    Compiler,
+    MODEL,
+    OUTPUT,
+    Prover,
+    ROOT,
+    Rejected,
+    Worker,
+    basis,
+)
+
+
+@contextlib.contextmanager
+def publish(output):
+    if output.exists():
+        raise Rejected(f"{output} already exists")
+    output.parent.mkdir(exist_ok=True, parents=True)
+    with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+        target = Path(tmp) / "export"
+        target.mkdir()
+        yield target
+        target.rename(output)
+
+
+def public_names(text, level):
+    n = str(level).encode()
+    text = re.sub(rb"\bpolicy" + n + rb"(?=_def\b|\b)", b"published", text)
+    return re.sub(rb"\blayer" + n + rb"_", b"published_", text)
+
+
+def issue(args, out):
+    policy = args.source.read_bytes()
+    with tempfile.TemporaryDirectory() as tmp:
+        store = Path(tmp)
+        if args.theory:
+            predicate = args.theory
+        else:
+            compiler = Compiler(args.bin / "pel-core", store)
+            if args.prefix:
+                policy, _ = compiler.partition(policy)
+                predicate = "policy"
+            elif args.reference:
+                reference, demands = compiler.render(
+                    ("reference.thy", "demands.thy"), "reference", policy, OUTPUT
+                )
+                predicate = "implements"
+                policy = b"\n".join(
+                    (
+                        reference,
+                        demands,
+                        b"define implements image = definition_ok /\\ guaranteed image;\n",
+                    )
+                )
+            else:
+                mode = ("caller", "1") if args.caller else ("interface",)
+                (policy,) = compiler.render(("policy.thy",), *mode, policy, OUTPUT)
+                predicate = "policy"
+                if args.caller:
+                    policy = public_names(policy, 1)
+                    predicate = "published"
+        with contextlib.closing(Worker(args.bin / "pel-prover", "--worker")) as worker:
+            prover = Prover(worker, store)
+            foundation = basis(prover, ROOT / "prover/theories", MODEL[:3])
+            law, _ = prover.build("policy", foundation, [policy])
+            for part in [*foundation, law]:
+                shutil.copyfile(part.path, out / part.path.name)
+        (out / "predicate").write_text(predicate + "\n", encoding="ascii")
+
+
+def caller(args, out):
+    if len(args.source) > 8:
+        raise Rejected("expected at most eight callers")
+    with (
+        tempfile.TemporaryDirectory() as tmp,
+        contextlib.closing(Worker(args.bin / "pel-prover", "--worker")) as worker,
+    ):
+        store = Path(tmp)
+        compiler = Compiler(args.bin / "pel-core", store)
+        prover = Prover(worker, store)
+        model = basis(prover, ROOT / "prover/theories")
+        dependency = args.interface.read_bytes()
+        (text,) = compiler.render(("policy.thy",), "interface", dependency, OUTPUT)
+        policy, _ = prover.build("policy", model[:3], [text])
+        for node in [*model[3:], policy]:
+            shutil.copyfile(node.path, out / node.path.name)
+        outputs = ("policy.thy", "interface.peli", "caller.thy", "front.bin")
+        for level, source in enumerate(args.source, 1):
+            law, dependency, script, front = compiler.render(
+                outputs, "caller", str(level), source.read_bytes(), OUTPUT, dependency
+            )
+            outer = level == len(args.source)
+            if outer:
+                law = public_names(law, level)
+                script = public_names(script, level)
+            selected, _ = prover.build(f"policy{level}", model[:3], [law])
+            operation, _ = prover.build(
+                f"caller{level}",
+                [*model, policy, selected],
+                [script],
+                f"transforms{level}",
+            )
+            if not outer:
+                shutil.copyfile(selected.path, out / selected.path.name)
+            shutil.copyfile(operation.path, out / operation.path.name)
+            (out / f"front{level}.bin").write_bytes(front)
+            policy = selected
+
+
+def exact(source, out):
+    if next(source.glob("assembly*.holproof"), None):
+        raise Rejected("the reference selects the leaf alone, export it separately")
+    roles = ("decoding", "bridge", "source", "candidate", "delivery")
+    for i, role in enumerate(roles):
+        shutil.copyfile(source / (role + ".holproof"), out / f"{i:03}.holproof")
+    names = dict(declarations(source / "base.holproof", {"T", "/\\"}))
+    names["source_valid"] = ok = const("definition_ok", BOOL)
+    image = const("body", BYTES)
+    names["delivered"] = atom("guaranteed", BOOL, image)
+    promised = atom("guaranteed", BOOL, bound(0, BYTES))
+    names["implements"] = lam(BYTES, atom("/\\", BOOL, ok, promised))
+    t = Trace(names)
+    pair = t.conjunction(t.named("source_valid"), t.named("delivered"))
+    seal = t.reduce(t.definition("implements"), image)
+    t.write(out / f"{len(roles):03}.holproof", t.eqmp(t.sym(seal), pair))
+
+
+def pack(source, out, reference=False):
+    shutil.copyfile(source / "body.bin", out / "body.bin")
+    if reference or not (source / "client.holproof").exists():
+        return exact(source, out)
+    roles = [
+        "decoding",
+        "bridge",
+        "reference",
+        "demands",
+        "source",
+        "candidate",
+        "delivery",
+    ]
+    depth = len(list(source.glob("assembly*.holproof")))
+    if depth:
+        roles.append("policy")
+    roles.append("client")
+    for level in range(1, depth + 1):
+        if level < depth:
+            roles.append(f"policy{level}")
+        roles.extend([f"caller{level}", f"assembly{level}"])
+    for i, name in enumerate(roles):
+        path = source / (name + ".holproof")
+        dest = out / f"{i:03}.holproof"
+        if depth and i >= len(roles) - 2:
+            dest.write_bytes(public_names(path.read_bytes(), depth))
+        else:
+            shutil.copyfile(path, dest)
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Prepare a local claim or a submission"
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+    claim = commands.add_parser("claim", help="choose a local specification")
+    claim.add_argument("source", type=Path)
+    claim.add_argument("output", type=Path)
+    claim.add_argument("--bin", type=Path, default=ROOT / "target/release")
+    mode = claim.add_mutually_exclusive_group()
+    mode.add_argument("--prefix", action="store_true", help="select a record relation")
+    mode.add_argument(
+        "--reference",
+        action="store_true",
+        help="select exact behavior and source obligations",
+    )
+    mode.add_argument(
+        "--caller", action="store_true", help="preserve registers from x18"
+    )
+    mode.add_argument(
+        "--theory",
+        metavar="PREDICATE",
+        help="use a HOL theory instead of a Pel declaration",
+    )
+    wrap = commands.add_parser(
+        "caller", help="prove a caller using a callee declaration alone"
+    )
+    wrap.add_argument("interface", type=Path)
+    wrap.add_argument("source", type=Path, nargs="+")
+    wrap.add_argument("output", type=Path)
+    wrap.add_argument("--bin", type=Path, default=ROOT / "target/release")
+    submit = commands.add_parser("pack", help="package a full verify.py export")
+    submit.add_argument("source", type=Path)
+    submit.add_argument("output", type=Path)
+    submit.add_argument(
+        "--reference",
+        action="store_true",
+        help="export a source proof even with a client contract",
+    )
+    args = parser.parse_args()
+    try:
+        with publish(args.output) as out:
+            if args.command == "claim":
+                issue(args, out)
+            elif args.command == "caller":
+                caller(args, out)
+            else:
+                pack(args.source, out, args.reference)
+    except (Rejected, OSError, ValueError) as e:
+        sys.exit(str(e))
+
+
+if __name__ == "__main__":
+    main()
