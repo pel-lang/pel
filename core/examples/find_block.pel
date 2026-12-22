@@ -1,0 +1,14 @@
+fn find_block(s: &[u8], start: usize) -> usize
+    ensures result <= s.len(),
+        start <= s.len() ==> start <= result,
+        start > s.len() ==> result == s.len(),
+        result < s.len() ==> s.matches_at(result, b"\nbegin\n"),
+        forall j in start..result: s.matches_at(j, b"\nbegin\n") == false
+{
+    for i in start..s.len() {
+        if s.matches_at(i, b"\nbegin\n") {
+            return i;
+        }
+    }
+    return s.len();
+}

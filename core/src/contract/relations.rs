@@ -20,7 +20,7 @@ impl Consequences {
             }
             if check.range.is_none() {
                 for id in [check.goal.0, check.goal.2] {
-                    if let Value::Read(_, _, index) = import.value(id) {
+                    if let Value::Read(_, _, index, _) = import.value(id) {
                         let term = specialize(&import.formula(index));
                         if !result.witnesses.contains(&term) {
                             result.witnesses.push(term);
@@ -56,11 +56,24 @@ impl Consequences {
         let Test(a, op, b) = check.goal;
         let same = matches!(source.value(a), Value::Same(..))
             || matches!(source.value(b), Value::Same(..));
-        let lifted = matches!(source.value(a), Value::Decide(_))
-            || matches!(source.value(b), Value::Decide(_));
+        let lifted = matches!(source.value(a), Value::Decide(_) | Value::And(..))
+            || matches!(source.value(b), Value::Decide(_) | Value::And(..));
         let mut extra = String::new();
+        if matches!(source.value(a), Value::And(..))
+            && op == Cmp::Lt
+            && source.value(b) == Value::Num(2)
+        {
+            extra.push_str(" | { repeat { apply conditional_flag }; arith }");
+        }
         if lifted {
             extra.push_str(" | { ifs >> { assumption | arith | simp } }");
+        }
+        if check
+            .assumptions
+            .iter()
+            .any(|&Test(x, op, _)| op == Cmp::Ne && matches!(source.value(x), Value::And(..)))
+        {
+            extra.push_str(" | absurd");
         }
         if same && op == Cmp::Eq {
             extra.push_str(" | { apply different_size; { assumption | arith } }");

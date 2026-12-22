@@ -6,7 +6,8 @@ qed
 
 specify octet_limit_def octet_limit octet_limit_exists;
 
-theorem octet_limit_word: octet_limit 8 = WORD
+theorem read_limits:
+  octet_limit 2 = 65536 /\ octet_limit 4 = 4294967296 /\ octet_limit 8 = 18446744073709551616
 proof
   have step "!n m. n = SUC m ==> octet_limit n = 256 * octet_limit m" { intro; rewrite [h1, octet_limit_def] }
   have a0 "octet_limit 0 = 1" { rewrite [octet_limit_def] }
@@ -18,8 +19,11 @@ proof
   have a6 "octet_limit 6 = 256 * octet_limit 5" { apply step; arith }
   have a7 "octet_limit 7 = 256 * octet_limit 6" { apply step; arith }
   have a8 "octet_limit 8 = 256 * octet_limit 7" { apply step; arith }
-  rewrite [a8, a7, a6, a5, a4, a3, a2, a1, a0, WORD_def]; simp
+  rewrite [a8, a7, a6, a5, a4, a3, a2, a1, a0]; simp
 qed
+
+theorem octet_limit_word: octet_limit 8 = WORD
+proof rewrite [read_limits, WORD_def] qed
 
 theorem packed_bound: !n h a. (!j. j < n ==> h (a + j) < 256) ==> load n h a < octet_limit n
 proof

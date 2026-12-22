@@ -78,6 +78,13 @@ impl Selection {
                 out.push(Insn::Jump(0));
             }
             Outcome::Case(t, a, b) if continues(a) || continues(b) => {
+                if super::pattern::guard(m, *t) {
+                    let mut success = self.clone();
+                    let (rejected, _) = success.match_tests(m, t.0, out)?;
+                    success.iteration(m, a, out, deferred)?;
+                    super::pattern::join(out, rejected);
+                    return self.iteration(m, b, out, deferred);
+                }
                 let (hot, cold, guard) = if continues(a) {
                     (a, b, t.invert())
                 } else {
@@ -116,11 +123,11 @@ impl Selection {
         self.clone().iteration(m, step, out, &mut exits)?;
         if matches!(out.last(), Some(Insn::Jump(0))) {
             out.pop();
-            let next = out.len();
-            for (k, op) in out.iter_mut().enumerate().skip(enter + 1) {
-                if *op == Insn::Jump(0) {
-                    *op = Insn::Jump(((next - k) * 4) as u32);
-                }
+        }
+        let next = out.len();
+        for (k, op) in out.iter_mut().enumerate().skip(enter + 1) {
+            if *op == Insn::Jump(0) {
+                *op = Insn::Jump(((next - k) * 4) as u32);
             }
         }
         out[enter] = Insn::Jump(((out.len() - enter) * 4) as u32);

@@ -1,5 +1,6 @@
 use pel_core::{
     arm::{bytes, compile, Insn::*},
+    model::Size,
     reference,
 };
 
@@ -10,7 +11,12 @@ fn ordinary_memory_has_no_observable_transient_write() {
     let asm = compile(&model).unwrap();
     assert_eq!(model.stores.len(), 3);
     assert_eq!(asm.iter().filter(|i| matches!(i, Strb(..))).count(), 2);
-    assert_eq!(asm.iter().filter(|i| matches!(i, Ldrb(..))).count(), 1);
+    assert_eq!(
+        asm.iter()
+            .filter(|i| matches!(i, Load(_, _, _, Size::Byte)))
+            .count(),
+        1
+    );
     let simple = src
         .replace("snapshot staged = page;", "")
         .replace("assert staged[1] == key;", "");
@@ -19,7 +25,13 @@ fn ordinary_memory_has_no_observable_transient_write() {
 
 #[test]
 fn assembled_control() {
-    let code = [Movz(3, 0), Ldrb(4, 0, 3), Strb(2, 0, 3), Mov(0, 4), Ret];
+    let code = [
+        Movz(3, 0),
+        Load(4, 0, 3, Size::Byte),
+        Strb(2, 0, 3),
+        Mov(0, 4),
+        Ret,
+    ];
     assert_eq!(
         bytes(&code),
         [
@@ -68,7 +80,7 @@ fn evidence_is_driven_by_the_final_bytes() {
 fn contracts_and_path_conditions_are_optimizer_inputs() {
     let src = include_str!("../examples/lookup.pel");
     let tight = reference(src).unwrap();
-    assert_eq!(compile(&tight).unwrap(), [Ldrb(0, 0, 2), Ret]);
+    assert_eq!(compile(&tight).unwrap(), [Load(0, 0, 2, Size::Byte), Ret]);
     assert!(tight.contract().unwrap().reference.contains("if "));
     let weak = src.replace("requires index < data.len()", "").replace(
         "ensures result == data[index]",

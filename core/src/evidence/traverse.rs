@@ -117,6 +117,9 @@ proof
             }),
             flags: None,
             routes: String::new(),
+            offsets: Default::default(),
+            reads: Default::default(),
+            patterns: String::new(),
             stores: Vec::new(),
             heap: "m".into(),
         };
@@ -142,7 +145,13 @@ proof
         ));
         Ok(())
     }
-    pub(super) fn resume(&mut self, i: usize, off: u32, cursor: &str) -> Result<(), String> {
+    pub(super) fn resume(
+        &mut self,
+        i: usize,
+        off: u32,
+        cursor: &str,
+        patterns: &str,
+    ) -> Result<(), String> {
         if self.phase != Phase::Step || off as usize + self.header * 4 != i * 4 {
             return Err("unsupported backward edge".into());
         }
@@ -170,17 +179,20 @@ proof
       {{ simp [UPDATE_def] }}
       {{ apply next_visit "i" "locals v" "m"
         {{ assumption }}
-        {{ simp [stride_def, locals_def, UPDATE_def{same}]; repeat {{ ifs }}; conjs >> {{ arith | simp }} }}
+        {{ simp [stride_def, locals_def, UPDATE_def{same}{patterns}]; repeat {{ ifs }}; conjs >> {{ arith | simp }} }}
         {{ simp [limits_def, origin_def, locals_def, UPDATE_def] >> {{ conjs >> {{ assumption | arith | simp }} }} }} }}"#
         ));
         Ok(())
     }
-    pub(super) fn stop(&mut self) {
+    pub(super) fn stop(&mut self, patterns: &str) {
         self.line(
             r#"unfold [expected_def]; exists "i"; exists "locals v"; exists "m"
       split { assumption }
       ifs; unfold [early_def, final_state_def, locals_def]"#,
         );
+        if !patterns.is_empty() {
+            self.line(format!("rewrite [locals_def{patterns}] | repeat {{ ifs }}"));
+        }
         self.line("repeat { ifs }; simp [observed_def, UPDATE_def]; repeat { ifs }; conjs >> { { intro; ifs; apply preserve >> assumption } | arith }");
     }
 }

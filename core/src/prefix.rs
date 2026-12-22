@@ -42,7 +42,7 @@ impl Relation {
             Expr::Name(n) if n == &self.begin => "i".into(),
             Expr::Name(n) if n == &self.end => "k".into(),
             Expr::Length(n) if n == &self.slice => "(r 1)".into(),
-            Expr::At(n, index) if n == &self.slice => {
+            Expr::At(n, index, crate::model::Size::Byte) if n == &self.slice => {
                 let idx = self.expr(index, reads)?;
                 reads.insert(idx.clone());
                 format!("(h (r 0 + {idx}))")

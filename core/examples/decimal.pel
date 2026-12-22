@@ -1,11 +1,11 @@
 fn decimal(s: &[u8]) -> usize
     ensures result <= s.len(),
-        forall j in 0..result: s[j] >= 48,
-        forall j in 0..result: s[j] <= 57
+        forall j in 0..result: s[j] >= b'0',
+        forall j in 0..result: s[j] <= b'9'
 {
     for i in 0..s.len() {
         let ch = s[i];
-        if ch < 48 || ch > 57 {
+        if ch < b'0' || ch > b'9' {
             return i;
         }
     }

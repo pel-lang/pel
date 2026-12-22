@@ -99,7 +99,7 @@ fn quantified_postconditions_apply_at_early_returns() {
             .unwrap(),
         3
     );
-    let wrong = src.replace("s[j] <= 57", "s[j] <= 50");
+    let wrong = src.replace("s[j] <= b'9'", "s[j] <= b'2'");
     assert!(reference(&wrong)
         .unwrap()
         .evaluate(&mut input.to_vec(), &[])

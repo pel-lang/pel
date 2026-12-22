@@ -1,4 +1,5 @@
-use crate::model::{Access, Cmp, Signature, Width};
+mod literal;
+use crate::model::{Access, Cmp, Signature, Size, Width};
 
 #[derive(Clone, Debug)]
 pub enum Expr {
@@ -7,7 +8,8 @@ pub enum Expr {
     Variant(Width, u64),
     Name(String),
     Length(String),
-    At(String, Box<Expr>),
+    At(String, Box<Expr>, Size),
+    Matches(String, Box<Expr>, Vec<u8>),
     Slice(String, Box<Expr>, Box<Expr>),
     Old(Box<Expr>),
     Plus(Box<Expr>, Box<Expr>),
@@ -83,7 +85,9 @@ fn tokenize(src: &str) -> Result<Parser<'_>, String> {
         let mut s = line.trim_start();
         while !s.is_empty() {
             let first = s.as_bytes()[0];
-            let n = if first.is_ascii_alphanumeric() || first == b'_' {
+            let n = if s.starts_with("b'") || s.starts_with("b\"") {
+                literal::length(s).map_err(|e| format!("line {}: {e}", i + 1))?
+            } else if first.is_ascii_alphanumeric() || first == b'_' {
                 s.bytes()
                     .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
                     .count()
@@ -231,6 +235,13 @@ impl<'a> Parser<'a> {
             Ok(Expr::Variant(Width::Bool, 1))
         } else if self.eat("false") {
             Ok(Expr::Variant(Width::Bool, 0))
+        } else if self.token().starts_with("b'") {
+            let bytes = literal::decode(self.token())?;
+            let [b] = bytes.as_slice() else {
+                return Err("a byte literal must contain exactly one byte".into());
+            };
+            self.pos += 1;
+            Ok(Expr::Num(u64::from(*b)))
         } else if self.token().starts_with(|c: char| c.is_ascii_digit()) {
             Ok(Expr::Num(self.number()?))
         } else {
@@ -249,15 +260,46 @@ impl<'a> Parser<'a> {
                 let selected = if self.eat("..") {
                     Expr::Slice(name, lo, Box::new(self.expr(depth + 1)?))
                 } else {
-                    Expr::At(name, lo)
+                    Expr::At(name, lo, Size::Byte)
                 };
                 self.expect("]")?;
                 Ok(selected)
             } else if self.eat(".") {
-                self.expect("len")?;
+                if self.eat("len") {
+                    self.expect("(")?;
+                    self.expect(")")?;
+                    return Ok(Expr::Length(name));
+                }
+                if matches!(self.token(), "starts_with" | "matches_at") {
+                    let at = self.token() == "matches_at";
+                    self.pos += 1;
+                    self.expect("(")?;
+                    let offset = if at {
+                        let offset = self.expr(depth + 1)?;
+                        self.expect(",")?;
+                        offset
+                    } else {
+                        Expr::Num(0)
+                    };
+                    if !self.token().starts_with("b\"") {
+                        return Err("expected a byte string".into());
+                    }
+                    let pattern = literal::decode(self.token())?;
+                    self.pos += 1;
+                    self.expect(")")?;
+                    return Ok(Expr::Matches(name, Box::new(offset), pattern));
+                }
+                let size = match self.token() {
+                    "read_u16_le" => Size::Half,
+                    "read_u32_le" => Size::Word,
+                    "read_u64_le" => Size::Double,
+                    method => return Err(format!("unknown slice method '{method}'")),
+                };
+                self.pos += 1;
                 self.expect("(")?;
+                let index = Box::new(self.expr(depth + 1)?);
                 self.expect(")")?;
-                Ok(Expr::Length(name))
+                Ok(Expr::At(name, index, size))
             } else {
                 Ok(Expr::Name(name))
             }

@@ -1,5 +1,5 @@
 use super::{Insn, Reg};
-use crate::model::{Model, Outcome, Value, Version};
+use crate::model::{Model, Outcome, Size, Value, Version};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Transfer {
@@ -20,7 +20,7 @@ impl Transfer {
             return None;
         };
         let store = m.store(*memory)?;
-        let Value::Read(Version::Entry, src, j) = m.value(store.value) else {
+        let Value::Read(Version::Entry, src, j, Size::Byte) = m.value(store.value) else {
             return None;
         };
         if m.value(start) != Value::Num(0)

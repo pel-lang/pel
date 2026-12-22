@@ -1,7 +1,8 @@
+mod pattern;
 mod traverse;
 use crate::arm::{Insn, Reg};
 use crate::contract::{address, call_law, Abi};
-use crate::model::{Access, Phase, Signature};
+use crate::model::{Access, Phase, Signature, Size};
 use std::fmt::Write;
 
 #[derive(Clone)]
@@ -9,6 +10,9 @@ struct State {
     regs: [String; 31],
     flags: Option<(String, String)>,
     routes: String,
+    offsets: std::collections::BTreeMap<String, (String, u64)>,
+    reads: std::collections::BTreeMap<String, pattern::Read>,
+    patterns: String,
     stores: Vec<String>,
     heap: String,
 }
@@ -114,7 +118,7 @@ impl Proof<'_> {
         use Insn::*;
         loop {
             if self.phase == Phase::Step && i == self.header {
-                return self.resume(i, 0, &s.regs[8]);
+                return self.resume(i, 0, &s.regs[8], &s.patterns);
             }
             self.steps += 1;
             if depth > 96
@@ -162,7 +166,61 @@ impl Proof<'_> {
             let mut facts = String::new();
             match op {
                 Call(off) => return self.invoke(i, off, s, depth),
-                Ldrb(d, n, m) | Strb(d, n, m) => {
+                Load(d, n, m, size) if size != Size::Byte => {
+                    let buf = self
+                        .signature
+                        .buffers
+                        .iter()
+                        .find(|b| s.get(n) == format!("(r {})", b.region.0))
+                        .ok_or("expected a slice base for a wide read")?;
+                    if !s.stores.is_empty() {
+                        return Err("a load after a store needs a memory version proof".into());
+                    }
+                    let base = buf.region.0;
+                    let len = buf.region.length();
+                    let k = s.get(m);
+                    let width = size.bytes();
+                    let limit = size.limit();
+                    self.line(format!(r#"have fits{i} "{k} + {width} <= r {len}" {{ arith | {{ diffs; arith }} }}
+  have addr{i} "WADD (r {base}) {k} = r {base} + {k}" {{ apply at_offset "r {base}" "r {len}" "h" >> {{ assumption | arith }} }}
+  have allow{i} "permits R (r {base} + {k}) {width}" {{ apply access_window "R" "r {base}" "r {len}" >> assumption }}
+  have end{i} "r {base} + r {len} < WORD" {{ apply span_end "r {base}" "r {len}" "h"; assumption }}
+  have room{i} "r {base} + {k} + {width} <= WORD" {{ arith }}
+  have idx{i} "{k} < WORD" {{ arith [arith_zero_le] }}
+  have bound{i} "load {width} h (r {base} + {k}) < {limit}" {{ apply read_bound "r {base}" "r {len}" >> {{ assumption | {{ rewrite [read_limits]; simp }} }} }}
+  have loaded{i} "load {width} h (r {base} + {k}) < WORD" {{ unfold [WORD_def]; arith }}"#));
+                    if k == "0" {
+                        self.line(format!("unfold_at allow{i} [add_zero]; unfold_at room{i} [add_zero]; unfold_at loaded{i} [add_zero]; unfold_at bound{i} [add_zero]"));
+                    }
+                    let at = address(base, &k);
+                    self.line(format!(r#"have readable{i} "!j. j < {width} ==> R ({at} + j)" {{ have ok "permits R {at} {width}" {{ assumption }}; unfold_at ok [permits_def]; assumption }}
+  have extent{i} "{at} + {width} <= WORD" {{ assumption }}"#));
+                    let previous = pc(i);
+                    let next = pc(i + 1);
+                    let step = op.term();
+                    let aliases = self.aliases();
+                    self.line(format!(r#"have index{i} "MOD {k} WORD = {k}" {{ apply within_word; assumption }}
+  have value{i} "MOD (load {width} h {at}) WORD = load {width} h {at}" {{ apply within_word; assumption }}
+  apply enter "{step}" {{ assumption }}
+  have pc{i} "WADD {previous} 4 = {next}" {{ apply wadd_small >> arith }}
+  rewrite [go_def, select_yes, select_no, add_zero, reflexive, wide_read, amem_def, aok_def, aldv_def, aput_def, alim_def, UPDATE_def, pc{i}, addr{i}, readable{i}, extent{i}, index{i}, value{i}, pow2_1, pow2_2, pow2_three{aliases}]; simp"#));
+                    let value = format!("(load {width} h {at})");
+                    let origin = s.offsets.get(&k).cloned();
+                    s.reads.insert(
+                        value.clone(),
+                        pattern::Read {
+                            base,
+                            len,
+                            offset: k,
+                            width,
+                            origin,
+                        },
+                    );
+                    s.regs[d as usize] = value;
+                    i += 1;
+                    continue;
+                }
+                Load(d, n, m, _) | Strb(d, n, m) => {
                     let buffer = self
                         .signature
                         .buffers
@@ -176,7 +234,7 @@ impl Proof<'_> {
                         .write_set()
                         .filter(|_| self.phase != Phase::Entry);
                     let k = s.get(m);
-                    let read = matches!(op, Ldrb(..));
+                    let read = matches!(op, Load(..));
                     let access = if read { "R" } else { "W" };
                     self.line(format!("have addr{i} \"WADD (r {base}) {k} = r {base} + {k}\" {{ apply at_offset \"r {base}\" \"r {len}\" \"h\" >> {{ assumption | arith }} }}"));
                     self.line(format!("have allow{i} \"{access} (r {base} + {k})\" {{ apply may_access \"{access}\" \"r {base}\" \"r {len}\" >> {{ assumption | arith }} }}"));
@@ -222,6 +280,17 @@ impl Proof<'_> {
                     }
                 }
                 Movz(d, v) => s.regs[d as usize] = v.to_string(),
+                Movk(d, lane, v) => {
+                    let x = s
+                        .get(d)
+                        .parse::<u64>()
+                        .map_err(|_| "expected a constant before a wide move")?;
+                    let shift = 16 * lane;
+                    let y = (x & !(0xffffu64 << shift)) | (u64::from(v) << shift);
+                    self.line(format!(r#"have literal{i} "MOD (ains (MOD {x} WORD) {shift} 16 {v}) WORD = {y}" {{ simp [ains_def, afield_def, WORD_def, pow2_num] }}"#));
+                    facts = format!(", ago_def, aget_def, aput_def, alim_def, literal{i}");
+                    s.regs[d as usize] = y.to_string();
+                }
                 Mov(d, n) => s.regs[d as usize] = s.get(n),
                 Sub(d, n, _) | Subi(d, n, _) => {
                     let a = s.get(n);
@@ -248,9 +317,19 @@ impl Proof<'_> {
                         "have sum{i} \"WADD {a} {b} = {a} + {b}\" {{ apply wadd_small >> {{ arith | {{ diffs; arith }} }} }}"
                     ));
                     facts = format!(", sum{i}");
-                    s.regs[d as usize] = format!("({a} + {b})");
+                    let sum = format!("({a} + {b})");
+                    if let Ok(n) = b.parse::<u64>() {
+                        s.offsets.insert(sum.clone(), (a, n));
+                    }
+                    s.regs[d as usize] = sum;
                 }
-                Cmp(a, b) => s.flags = Some((s.get(a), s.get(b))),
+                Cmp(a, b) => {
+                    let (left, right) = (s.get(a), s.get(b));
+                    if let (Some(read), Ok(value)) = (s.reads.get(&left), right.parse::<u64>()) {
+                        self.literal(i, read, value, &mut s.patterns);
+                    }
+                    s.flags = Some((left, right));
+                }
                 Bhs(off) | Blo(off) | Bne(off) | Beq(off) => {
                     let (a, b) = s.flags.as_ref().ok_or("missing compare")?;
                     let cond = if matches!(op, Bne(_) | Beq(_)) {
@@ -320,7 +399,7 @@ impl Proof<'_> {
                 LoadPair(..) | StorePair(..) | RepeatHs(_) => {
                     return Err("unexpected instruction outside a block transfer".into())
                 }
-                Back(off) => return self.resume(i, off, &s.regs[8]),
+                Back(off) => return self.resume(i, off, &s.regs[8], &s.patterns),
                 Ret => {
                     self.line("apply enter \"Ret\" { assumption }");
                     let aliases = self.aliases();
@@ -334,10 +413,10 @@ impl Proof<'_> {
                         return Ok(());
                     }
                     if self.phase != Phase::Entry {
-                        self.stop();
+                        self.stop(&s.patterns);
                         return Ok(());
                     }
-                    self.line("unfold [expected_def]; repeat { ifs }; simp [observed_def, UPDATE_def]; repeat { ifs }");
+                    self.line(format!("rewrite [expected_def{}]; repeat {{ ifs }}; simp [observed_def, UPDATE_def]; repeat {{ ifs }}", s.patterns));
                     let mut remaining = Vec::new();
                     let mut frame = String::new();
                     for (k, a) in s.stores.iter().rev().enumerate() {
@@ -450,6 +529,9 @@ proof
                 regs: std::array::from_fn(|i| format!("(r {i})")),
                 flags: None,
                 routes: String::new(),
+                offsets: Default::default(),
+                reads: Default::default(),
+                patterns: String::new(),
                 stores: Vec::new(),
                 heap: "h".into(),
             },

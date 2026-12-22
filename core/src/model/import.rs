@@ -86,6 +86,7 @@ impl Builder<'_> {
                     ids.push(words[i]);
                     continue;
                 }
+                Value::And(Test(a, cmp, b), tail) => Value::And(Test(id(a), cmp, id(b)), id(tail)),
                 Value::Decide(Test(a, cmp, b)) => Value::Decide(Test(id(a), cmp, id(b))),
                 Value::Same(a, b) if a.version == Version::Entry && b.version == Version::Entry => {
                     let mut remap = |view: View| View {
@@ -97,8 +98,8 @@ impl Builder<'_> {
                 }
                 Value::Plus(a, b) => Value::Plus(id(a), id(b)),
                 Value::Minus(a, b) => Value::Minus(id(a), id(b)),
-                Value::Read(Version::Entry, r, i) => {
-                    Value::Read(Version::Entry, r, self.shift(offsets[r.0], id(i)))
+                Value::Read(Version::Entry, r, i, size) => {
+                    Value::Read(Version::Entry, r, self.shift(offsets[r.0], id(i)), size)
                 }
                 _ => return Err("unsupported expression in entry condition".into()),
             };
