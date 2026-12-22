@@ -1,7 +1,6 @@
 name: Preview
 on:
   pull_request:
-    branches: [main]
   push:
     branches: [main]
   workflow_dispatch:
@@ -10,14 +9,42 @@ permissions:
   contents: read
 
 concurrency:
-  group: preview-${{ github.ref }}
+  group: preview-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
   RUSTFLAGS: --remap-path-prefix=${{ github.workspace }}=.
 
 jobs:
+  tree:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      verified: ${{ steps.decision.outputs.verified }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Test verification selection
+        run: python3 -IB .github/test_verification.py
+      - name: Look for a verified tree
+        id: decision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python3 -IB .github/verification.py
+      - name: Confirm the pull request and checkout have the same tree
+        if: steps.decision.outputs.match == 'true'
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: git diff --exit-code --quiet "$PR_HEAD" "$GITHUB_SHA" --
   compiler:
+    needs: tree
+    if: needs.tree.outputs.verified != 'true'
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -47,6 +74,8 @@ jobs:
       - name: Verify independent submissions and proof reuse
         run: python3 -IB core/tests/submission.py
   programs:
+    needs: tree
+    if: needs.tree.outputs.verified != 'true'
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -67,6 +96,8 @@ jobs:
       - name: Check byte storage, borrowing and the linked command
         run: python3 -IB hol/bytecheck.py --host-only --bin target/release --work "$RUNNER_TEMP/byte" --cache build/ga-cache --jobs 2
   preview:
+    needs: tree
+    if: needs.tree.outputs.verified != 'true'
     runs-on: macos-15
     timeout-minutes: 30
     steps:
