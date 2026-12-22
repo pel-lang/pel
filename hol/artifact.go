@@ -187,8 +187,20 @@ func libraryArchive(codes []exportCode, mac bool) []byte {
 	return archive.Bytes()
 }
 
+func imageOverlap(start, length, base, size uint64) bool {
+	need(size == 0 || size-1 <= ^uint64(0)-base, "invalid mapped address range")
+	if size == 0 || length == 0 {
+		return false
+	}
+	if start < base {
+		return base-start < length
+	}
+	return start-base < size
+}
+
 func textMatch(file []byte, code exportCode, address, base, length, offset uint64) {
 	size := uint64(len(code.body))
+	need(length > 0 && length-1 <= ^uint64(0)-base, "invalid text address range")
 	need((code.x86 || address%4 == 0) && address >= base && length >= size && address-base <= length-size, "symbol is outside text: "+code.name)
 	need(offset <= uint64(len(file)) && length <= uint64(len(file))-offset, "invalid text extent")
 	at := offset + (address - base)
@@ -206,6 +218,13 @@ func checkLinkedImage(image []byte, arm, x86 []exportCode) string {
 			need(f.Machine == elf.EM_AARCH64, "no approved library for ELF architecture")
 		}
 		need(f.Class == elf.ELFCLASS64 && f.Data == elf.ELFDATA2LSB && (f.Type == elf.ET_EXEC || f.Type == elf.ET_DYN), "expected a linked Linux image")
+		tables := 0
+		for _, s := range f.Sections {
+			if s.Type == elf.SHT_SYMTAB {
+				tables++
+			}
+		}
+		need(tables == 1, "expected one ELF symbol table")
 		syms, err := f.Symbols()
 		must(err)
 		for _, c := range codes {
@@ -220,8 +239,8 @@ func checkLinkedImage(image []byte, arm, x86 []exportCode) string {
 				textMatch(image, c, s.Value, sec.Addr, sec.Size, sec.Offset)
 				loads := 0
 				for _, p := range f.Progs {
-					if p.Type == elf.PT_LOAD && s.Value >= p.Vaddr && s.Value-p.Vaddr < p.Memsz {
-						need(p.Flags&(elf.PF_X|elf.PF_W) == elf.PF_X && s.Value-p.Vaddr < p.Filesz && p.Filesz <= p.Memsz,
+					if p.Type == elf.PT_LOAD && imageOverlap(s.Value, s.Size, p.Vaddr, p.Memsz) {
+						need(p.Flags&(elf.PF_X|elf.PF_W) == elf.PF_X && p.Filesz <= p.Memsz,
 							"ELF function must have one executable mapping")
 						textMatch(image, c, s.Value, p.Vaddr, p.Filesz, p.Off)
 						need(p.Off+(s.Value-p.Vaddr) == sec.Offset+(s.Value-sec.Addr), "ELF load address differs")
@@ -243,7 +262,19 @@ func checkLinkedImage(image []byte, arm, x86 []exportCode) string {
 		need(f.Cpu == macho.CpuArm64, "no approved library for Mach-O architecture")
 	}
 	need(f.Magic == macho.Magic64 && f.Type == macho.TypeExec && f.Symtab != nil, "expected an unstripped macOS executable")
-	text := f.Segment("__TEXT")
+	var text *macho.Segment
+	var segments []*macho.Segment
+	var before, sections int
+	for _, load := range f.Loads {
+		if s, ok := load.(*macho.Segment); ok {
+			segments = append(segments, s)
+			if s.Name == "__TEXT" {
+				need(text == nil, "ambiguous Mach-O text segment")
+				text, before = s, sections
+			}
+			sections += int(s.Nsect)
+		}
+	}
 	need(text != nil && text.Prot&6 == 4 && text.Filesz <= text.Memsz, "expected executable Mach-O text")
 	for _, c := range codes {
 		hits := 0
@@ -251,10 +282,15 @@ func checkLinkedImage(image []byte, arm, x86 []exportCode) string {
 			if s.Name != "_"+c.name || s.Type&0xe != 0xe {
 				continue
 			}
-			need(s.Sect > 0 && int(s.Sect) <= len(f.Sections), "missing Mach-O function section")
+			need(int(s.Sect) > before && int(s.Sect) <= before+int(text.Nsect) && int(s.Sect) <= len(f.Sections), "missing Mach-O function section")
 			sec := f.Sections[s.Sect-1]
 			need(sec.Seg == "__TEXT" && sec.Name == "__text", "expected Mach-O function in __text")
 			textMatch(image, c, s.Value, sec.Addr, sec.Size, uint64(sec.Offset))
+			for _, other := range segments {
+				if imageOverlap(s.Value, uint64(len(c.body)), other.Addr, other.Memsz) {
+					need(other == text, "ambiguous Mach-O load address")
+				}
+			}
 			textMatch(image, c, s.Value, text.Addr, text.Filesz, text.Offset)
 			need(text.Offset+(s.Value-text.Addr) == uint64(sec.Offset)+(s.Value-sec.Addr), "Mach-O load address differs")
 			hits++

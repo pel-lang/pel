@@ -29,8 +29,9 @@ def image_name(data):
 
 
 class Namespace:
-    def __init__(self, witness):
+    def __init__(self, witness, prefix=b""):
         self.witness = witness
+        self.prefix = prefix
         self.symbols = {}
         self.types = {}
         self.facts = {}
@@ -41,9 +42,14 @@ class Namespace:
         if table is self.symbols and name == self.witness:
             result = b"supplied_code"
         else:
-            result = b"private_" + str(len(table)).encode()
-        table[name] = result
-        return result
+            kind = b"private_"
+            if table is self.facts:
+                kind = b"lemma_"
+            elif table is self.types:
+                kind = b"type_"
+            result = kind + str(len(table)).encode()
+        table[name] = self.prefix + result
+        return table[name]
 
     def relocate(self, data, last):
         output = bytearray()
@@ -64,7 +70,7 @@ class Namespace:
             elif op == b"NAMED":
                 args[0] = self.facts.get(args[0], args[0])
             elif last and op == b"theorem":
-                op, args[0] = b"lemma", b"implementation"
+                op, args[0] = b"lemma", self.prefix + b"implementation"
             output.extend(b" ".join((op, *args)) + b"\n")
         return output
 

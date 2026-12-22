@@ -14,8 +14,9 @@ target/release/pel-accept --help
 
 There is a second implementation in Python. It needs only
 [submission.py](submission.py), [the Python kernel](../../hol/check.py)
-and the standard library. Both implementations start from empty proof
-tables for a new invocation.
+and the standard library. To check a linked executable, also copy
+[linked.py](linked.py) next to `submission.py`. Both implementations
+start from empty proof tables for a new invocation.
 
 ## Choose the statement
 
@@ -88,10 +89,10 @@ done
 
 All three proofs establish the same contract. They have different image
 and evidence digests. Require a successful exit and `Accepted` set to true.
-Pass `--image FILE` to compare with bytes already in hand. The Go verifier
-also accepts `--linked EXECUTABLE SYMBOL` to check a function in a final
-ARM64 Mach-O or ELF file. Match the receipt to the bytes you actually use.
-Checking never runs the submitted code.
+Pass `--image FILE` to compare with bytes already in hand. Both verifiers
+accept `--linked EXECUTABLE SYMBOL` to locate a function in an unstripped
+ARM64 Mach-O or ELF file and compare its bytes. Match the executable digest
+in the receipt to the file you use. Checking never runs the submitted code.
 
 ## Checking a source program
 
@@ -150,6 +151,74 @@ done
 
 The example writer supports a small set of straight-line arithmetic
 instructions. The receiver has no dependency on that list.
+
+## Choosing an implementation at run time
+
+A branch can be an implementation detail. Here a test of x0 selects
+the compiled function on zero and the direct implementation otherwise.
+Both must prove the same contract. The recipient keeps the original pin.
+
+```sh
+python3 -IB core/offer.py routing "$work/rules"
+dispatch=core/author/dispatch.py
+python3 -IB "$dispatch" choose "$work/rules" 0 "$work/claim" \
+  "$work/compiled" "$work/direct" "$work/switched"
+"$accept" --verify "$work/claim" "$pin" "$work/switched"
+python3 -IB core/check/submission.py --verify "$work/claim" "$pin" "$work/switched"
+```
+
+The [proof writer](../author/dispatch.py) recognizes declarations built
+from `complete` and `conforms`, including the fold and record contracts.
+It derives preservation of the original statement from the two proofs.
+The verifier checks the resulting primitive steps without recognizing
+the writer or the shape of the contract.
+
+## Choosing between operations
+
+When the operations differ, the recipient specifies the selection rule.
+For example, x2 equal to zero requests doubling a byte in x0. Any other
+value requests the product of the two words in x0 and x1. The selector
+can be any argument register from x0 through x7. Both operations see the
+original arguments.
+
+Build this profile from local, reviewed definitions on the same target.
+Review the combined statement before pinning it.
+
+```sh
+python3 -IB "$dispatch" claim "$work/rules" 2 "$work/claim" "$work/product" "$work/either"
+python3 -IB core/check/submission.py --identify "$work/either" --show
+either=$("$accept" --identify "$work/either" |
+  python3 -c 'import json, sys; print(json.load(sys.stdin)["Claim"])')
+```
+
+An author can now supply either of these implementations.
+
+```sh
+python3 -IB "$dispatch" link "$work/rules" 2 "$work/claim" "$work/product" \
+  "$work/compiled" "$work/mul" "$work/a"
+python3 -IB "$dispatch" link "$work/rules" 2 "$work/claim" "$work/product" \
+  "$work/direct" "$work/move-mul" "$work/b"
+for package in "$work/a" "$work/b"
+do
+  "$accept" --verify "$work/either" "$either" "$package"
+  python3 -IB core/check/submission.py --verify "$work/either" "$either" "$package"
+done
+```
+
+[The rule](../proof/routing.thy) requires an implementation of each
+operation. The combined code satisfies every pair of execution contracts
+entailed by the respective policies, under the selected precondition.
+Choose policies that constrain execution. A predicate about the size of
+an image alone says little about its behavior. Check that the selector
+and preconditions admit the calls you intend to make.
+
+Preparing the [general lemmas](../proof/dispatch.thy) once uses the Pel
+prover. Composing submissions needs only Python, the selected profiles
+and these proof files. The writer proves the branch encoding and offset,
+the sizes and placement of the components and the behavior of the combined
+image. It can also use a linked submission as a component. The usual
+[submission limits](format.md#submitted-directory) still apply. Only the
+final verification checks the complete result.
 
 ## Checking a sequence of records
 

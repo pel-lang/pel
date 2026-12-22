@@ -126,8 +126,19 @@ Every line ends in LF. Use these fields in order.
 A pin is a `Claim`. Different derivations of the same statement may
 require different pins. A verifier never accepts a pin supplied in place
 of replaying the proof. `Files` and `Steps` include the four local proofs.
-The optional linked check reports the executable digest in `Linked` and
-the selected `Symbol` and `Platform`.
+Both verifiers accept `--linked EXECUTABLE SYMBOL` in place of `--image FILE`.
+Use a little-endian ARM64 ELF executable or shared object with a symbol
+table, or an unstripped ARM64 Mach-O executable. Supply the C symbol name
+without the leading underscore added by Mach-O. The reader locates a
+unique definition and compares the proved bytes at its address in both
+the text section and the executable, nonwritable file mapping. ELF also
+records the function size. On Mach-O the proof determines how many bytes
+to check.
+
+`Linked` is the digest of the entire file. `Symbol` and `Platform` identify
+the checked entry point and target. The theorem covers the submitted
+code under the selected model. Verification makes no claim about other
+functions, loader behavior or changes to memory at run time.
 
 For a series of local submissions, start `pel-accept --serve CLAIM_DIR PIN`.
 The first output line identifies the pinned statement. Send one JSON

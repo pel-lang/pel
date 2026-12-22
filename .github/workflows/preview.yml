@@ -122,7 +122,7 @@ jobs:
         run: |
           sh core/build.sh
           python3 -IB core/tests/verification.py -k test_linked_
-          python3 -IB core/tests/submission.py Submission.test_linked_code
+          python3 -IB core/tests/submission.py -k test_linked_
       - name: Verify installed libraries and executables
         run: python3 -IB hol/ga.py preview
       - name: Package both ARM64 targets and test installation on macOS

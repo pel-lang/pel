@@ -10,6 +10,9 @@ import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fields import exercise
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from offer import pack
 from verify import OUTPUT, Session
@@ -69,9 +72,10 @@ class Submission(unittest.TestCase):
         for source, path in (
             (ROOT / "hol/check.py", "hol/check.py"),
             (CORE / "check/submission.py", "core/check/submission.py"),
+            (CORE / "check/linked.py", "core/check/linked.py"),
         ):
             dest = cls.bare / path
-            dest.parent.mkdir(parents=True)
+            dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, dest)
         shutil.copy(BIN / "pel-accept", cls.bare)
         cls.go = (cls.bare / "pel-accept",)
@@ -82,6 +86,7 @@ class Submission(unittest.TestCase):
             "compute.py",
             "statement.py",
             "compose.py",
+            "dispatch.py",
         ):
             shutil.copyfile(CORE / "author" / name, cls.bare / name)
         cls.raw = cls.author(cls.profile, work / "third", "e10300aa2000018bc0035fd6")
@@ -238,6 +243,11 @@ class Submission(unittest.TestCase):
                 self.verify(profile, pin, package)
         self.assertEqual(len(images), 2)
 
+        switched = self.choose(
+            "scan", 1, profile, self.work / "loop", self.work / "derived"
+        )
+        self.verify(profile, pin, switched)
+
     def test_numeric_policy(self):
         root = CORE / "examples"
         relation = root / "parse_index/numeral.pel"
@@ -257,6 +267,10 @@ class Submission(unittest.TestCase):
                 pack(export, package)
                 images.add(self.verify(selected, pin, package)["Image"])
         self.assertEqual(len(images), 2)
+        switched = self.choose(
+            "fast", 1, selected, self.work / "ascending", self.work / "descending"
+        )
+        self.verify(selected, pin, switched)
         other = claim(root / "read_be32/word.pel", self.work / "word", "--fold")
         self.verify(other, pin, package, failure="differs from the selected claim")
 
@@ -350,32 +364,44 @@ class Submission(unittest.TestCase):
         self.assertEqual(sha(pkg / "body.bin"), sha(independent / "body.bin"))
         self.verify(selected, pin, independent, both=False)
 
-    def test_linked_code(self):
+    def routes(self):
+        support = self.library.parent / "routing"
+        if support.is_dir():
+            return support
+        subprocess.run(
+            [*PY, CORE / "offer.py", "routing", support, "--bin", BIN], check=True
+        )
+        return support
+
+    def choose(self, name, register, profile, first, second):
+        return self.dispatch("choose", name, register, profile, first, second)
+
+    def route(self, name, register, zero, other, *packages):
+        mode = "link" if packages else "claim"
+        return self.dispatch(mode, name, register, zero, other, *packages)
+
+    def dispatch(self, mode, name, register, *parts):
+        out = self.work / name
+        self.run_bare(
+            *PY,
+            self.bare / "dispatch.py",
+            mode,
+            self.routes(),
+            str(register),
+            *parts,
+            out,
+        )
+        return out
+
+    def native(self, stem, sources, routines):
         if platform.machine() not in ("arm64", "aarch64") or sys.platform not in (
             "darwin",
             "linux",
         ):
             self.skipTest("native AArch64 required")
         target = "macos" if sys.platform == "darwin" else "linux"
-        selected = claim(
-            SOURCE / "product.thy", self.work / "native", "--theory", "product"
-        )
-        pin = json.loads(self.run_bare(*self.go, "--identify", selected).stdout)[
-            "Claim"
-        ]
-        first = self.author(selected, self.work / "a", "007c019bc0035fd6", "--word")
-        second = self.author(
-            selected, self.work / "b", "e80301aa007c089bc0035fd6", "--word"
-        )
+        program = self.work / stem
         objects = []
-        program = self.work / "native-test"
-        routines = [
-            ("compiled_twice", self.profile, self.pin, self.build),
-            ("multiply_twice", self.profile, self.pin, self.hand),
-            ("move_twice", self.profile, self.pin, self.raw),
-            ("product_a", selected, pin, first),
-            ("product_b", selected, pin, second),
-        ]
         for symbol, _, _, package in routines:
             obj = self.work / (symbol + ".o")
             obj.write_bytes(
@@ -392,7 +418,7 @@ class Submission(unittest.TestCase):
                 "-Wextra",
                 "-Werror",
                 "-O2",
-                CORE / "tests/submit.c",
+                *(CORE / "tests" / src for src in sources),
                 *objects,
                 "-o",
                 program,
@@ -400,11 +426,43 @@ class Submission(unittest.TestCase):
             check=True,
         )
         for symbol, profile, chosen, package in routines:
-            report = self.verify(
-                profile, chosen, package, "--linked", program, symbol, both=False
-            )
+            report = self.verify(profile, chosen, package, "--linked", program, symbol)
             self.assertEqual(report["Linked"], sha(program))
             self.assertEqual(report["Symbol"], symbol)
+        return program
+
+    def test_linked_code(self):
+        selected = claim(
+            SOURCE / "product.thy", self.work / "native", "--theory", "product"
+        )
+        pin = json.loads(self.run_bare(*self.go, "--identify", selected).stdout)[
+            "Claim"
+        ]
+        first = self.author(selected, self.work / "a", "007c019bc0035fd6", "--word")
+        second = self.author(
+            selected, self.work / "b", "e80301aa007c089bc0035fd6", "--word"
+        )
+        both = self.route("combined", 2, self.profile, selected)
+        choice = json.loads(self.run_bare(*self.py, "--identify", both).stdout)["Claim"]
+        generated = self.route(
+            "generated", 2, self.profile, selected, self.build, first
+        )
+        external = self.route("external", 2, self.profile, selected, self.hand, second)
+        self.assertNotEqual(sha(generated / "body.bin"), sha(external / "body.bin"))
+        switched = self.choose("switched", 0, self.profile, self.build, self.raw)
+        multiplied = self.choose("multiplied", 1, selected, first, second)
+        routines = [
+            ("compiled_twice", self.profile, self.pin, self.build),
+            ("multiply_twice", self.profile, self.pin, self.hand),
+            ("move_twice", self.profile, self.pin, self.raw),
+            ("product_a", selected, pin, first),
+            ("product_b", selected, pin, second),
+            ("choose_a", both, choice, generated),
+            ("choose_b", both, choice, external),
+            ("same_twice", self.profile, self.pin, switched),
+            ("same_product", selected, pin, multiplied),
+        ]
+        program = self.native("native-test", ["submit.c"], routines)
         self.verify(
             self.profile,
             self.pin,
@@ -413,9 +471,155 @@ class Submission(unittest.TestCase):
             program,
             "multiply_twice",
             failure="linked bytes differ",
-            both=False,
         )
         subprocess.run([program], check=True)
+        code = (external / "body.bin").read_bytes()
+        executable = program.read_bytes()
+        self.assertEqual(executable.count(code), 1)
+        changed = self.work / "changed"
+        changed.write_bytes(executable.replace(code, bytes([code[0] ^ 1]) + code[1:]))
+        self.verify(
+            both,
+            choice,
+            external,
+            "--linked",
+            changed,
+            "choose_b",
+            failure="linked bytes differ",
+        )
+
+    def test_conditional_refusals(self):
+        selected = self.route("valid", 3, self.profile, self.profile)
+        pin = json.loads(self.run_bare(*self.go, "--identify", selected).stdout)[
+            "Claim"
+        ]
+        package = self.route(
+            "branch", 3, self.profile, self.profile, self.hand, self.raw
+        )
+        self.verify(selected, pin, package, both=False)
+        changed = self.route("other", 4, self.profile, self.profile)
+        altered = json.loads(self.run_bare(*self.go, "--identify", changed).stdout)[
+            "Claim"
+        ]
+        self.assertNotEqual(pin, altered)
+        self.verify(changed, altered, package, failure="TRANS")
+        body = package / "body.bin"
+        original = body.read_bytes()
+        for mask in (1, 32):
+            body.write_bytes(bytes([original[0] ^ mask]) + original[1:])
+            self.verify(
+                selected,
+                pin,
+                package,
+                failure="differs from the proved image",
+                both=(mask == 32),
+            )
+        bad = self.work / "bad"
+        result = self.run_bare(
+            *PY,
+            self.bare / "dispatch.py",
+            "choose",
+            self.routes(),
+            "1",
+            self.profile,
+            self.raw,
+            package,
+            bad,
+            check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("component byte differs", result.stderr)
+        self.assertFalse(bad.exists())
+        other = shutil.copytree(self.profile, self.work / "mismatch")
+        with (other / "machine.holproof").open("ab") as f:
+            f.write(b"begin\nta bool\nc T 0\ndefine extra 0\n")
+        result = self.run_bare(
+            *PY,
+            self.bare / "dispatch.py",
+            "claim",
+            self.routes(),
+            "2",
+            self.profile,
+            other,
+            bad,
+            check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("different claim targets", result.stderr)
+        self.assertFalse(bad.exists())
+
+    def test_linked_reader(self):
+        examples = CORE / "examples"
+        claims = {}
+        packages = {}
+        folds = {"parse_index": "numeral", "read_be32": "word"}
+        calls = {
+            "next_line": ("find_from", ["next_line"]),
+            "field_end": ("find_from", ["field_end"]),
+            "token_is": ("common", ["equal", "token_is"]),
+        }
+        with Session(BIN, ROOT / "prover/theories") as session:
+            for name in [*folds, *calls]:
+                if name in folds:
+                    leaf = name
+                    policy = examples / name / (folds[name] + ".pel")
+                    args = {"fold": policy.read_bytes()}
+                    mode = "--fold"
+                else:
+                    leaf, steps = calls[name]
+                    policy = examples / name / "interface.peli"
+                    args = {
+                        "interface": (examples / leaf / "interface.peli").read_bytes(),
+                        "callers": [
+                            (examples / step / "main.pel").read_bytes()
+                            for step in steps
+                        ],
+                    }
+                    mode = "--caller"
+                claims[name] = claim(policy, self.work / (name + "-claim"), mode)
+                folder = self.work / (name + "-export")
+                session.check(
+                    (examples / (leaf + ".pel")).read_bytes(), output=folder, **args
+                )
+                packages[name] = self.work / (name + "-pack")
+                packages[name].mkdir()
+                pack(folder, packages[name])
+
+        selections = [
+            ("number", 2, "parse_index", "read_be32"),
+            ("boundary", 4, "field_end", "next_line"),
+            ("value", 7, "number", "boundary"),
+            ("inspect", 6, "token_is", "value"),
+        ]
+        for name, slot, zero, other in selections:
+            claims[name] = self.route(
+                name + "-claim", slot, claims[zero], claims[other]
+            )
+        selected = claims["inspect"]
+        pin = json.loads(self.run_bare(*self.go, "--identify", selected).stdout)[
+            "Claim"
+        ]
+        for name, slot, zero, other in selections:
+            packages[name] = self.route(
+                name + "-pack",
+                slot,
+                claims[zero],
+                claims[other],
+                packages[zero],
+                packages[other],
+            )
+        package = packages["inspect"]
+        program = self.native(
+            "reader", ["fields.c", "dispatch.c"], [("inspect", selected, pin, package)]
+        )
+        parts = sorted(package.glob("*.holproof"))
+        exercise(self, program, [parts[0], parts[len(parts) // 2], parts[-1]])
+        pair = self.route("more-claim", 5, selected, claims["value"])
+        other = packages["value"]
+        large = self.route("more", 5, selected, claims["value"], package, other)
+        report = json.loads(self.run_bare(*self.go, "--identify", pair).stdout)
+        self.verify(pair, report["Claim"], large)
+        self.assertLessEqual(len(list(large.glob("*.holproof"))), 64)
 
     def test_reverse_substitution(self):
         transfer = self.library / "reverse"
