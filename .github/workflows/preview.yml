@@ -24,6 +24,8 @@ jobs:
       actions: read
     outputs:
       verified: ${{ steps.decision.outputs.verified }}
+      commands: ${{ steps.decision.outputs.commands }}
+      inputs: ${{ steps.decision.outputs.inputs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -108,15 +110,31 @@ jobs:
           done
       - name: Build the release tools
         run: sh hol/tools.sh
+      - name: Build tools in the command checkout
+        if: needs.tree.outputs.commands != 'true'
+        env:
+          INPUTS: ${{ needs.tree.outputs.inputs }}
+        run: |
+          python3 -IB .github/command_tree.py "$RUNNER_TEMP/commands" "$INPUTS"
+          cd "$RUNNER_TEMP/commands"
+          RUSTFLAGS="--remap-path-prefix=$PWD=." sh hol/tools.sh
       - name: Replay Linux command proofs against the final images
+        if: needs.tree.outputs.commands != 'true'
+        working-directory: ${{ runner.temp }}/commands
         run: python3 -IB hol/systems.py --phase utilities --cache build/ga-cache --jobs 2 --clause-times
       - name: Check short writes and independent stream proofs
+        if: needs.tree.outputs.commands != 'true'
+        working-directory: ${{ runner.temp }}/commands
         run: |
           GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/init" hol/linux/init.go hol/linux/endpoints.go
           python3 -IB hol/systems.py --phase endpoints --cache build/ga-cache --jobs 2 --clause-times
       - name: Check buffered transfers and intermediate observations
+        if: needs.tree.outputs.commands != 'true'
+        working-directory: ${{ runner.temp }}/commands
         run: python3 -IB hol/recordrelay.py --host-only --bin target/release --work "$RUNNER_TEMP/relay" --cache build/ga-cache --jobs 2
       - name: Check byte storage, borrowing and the linked command
+        if: needs.tree.outputs.commands != 'true'
+        working-directory: ${{ runner.temp }}/commands
         run: python3 -IB hol/bytecheck.py --host-only --bin target/release --work "$RUNNER_TEMP/byte" --cache build/ga-cache --jobs 2
       - name: Verify linked Mach-O symbols and independent submissions
         run: |

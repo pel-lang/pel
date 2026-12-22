@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent))
+import command_tree as bundle
 import verification as ci
 
 NOW = datetime.datetime(2026, 1, 2, tzinfo=datetime.timezone.utc)
@@ -16,13 +17,13 @@ HEAD = "b" * 40
 REPO = "owner/project"
 
 
-def evidence(number=8):
+def evidence(number=8, tree=TREE):
     run = dict(
         id=number,
         repository=dict(full_name=REPO),
         head_repository=dict(full_name=REPO),
         path=".github/workflows/preview.yml",
-        head_commit=dict(tree_id=TREE, id=HEAD),
+        head_commit=dict(tree_id=tree, id=HEAD),
         head_sha=HEAD,
         status="completed",
         conclusion="success",
@@ -41,19 +42,58 @@ def evidence(number=8):
         for name in ["tree", "compiler", "programs", "preview", "linux-installer"]
     ]
     jobs[0]["steps"].append(dict(name=ci.MATCH, conclusion="success"))
+    jobs[3]["steps"] = [
+        dict(name=name, conclusion="success") for name in ci.COMMAND_STEPS
+    ]
     return run, jobs
 
 
-def decide(*records):
+OTHER = "c" * 40
+
+
+def item(path):
+    return dict(path=path, type="blob", mode="100644", sha="d" * 40)
+
+
+def snapshot(tree=OTHER):
+    return dict(
+        sha=tree,
+        truncated=False,
+        tree=[
+            item(path)
+            for path in sorted(
+                bundle.WORKSPACE
+                | {
+                    ".github/workflows/preview.yml",
+                    "hol/systems.py",
+                    "pel/src/main.rs",
+                    "prover/src/main.rs",
+                    "lib/test.pel",
+                    "Cargo.lock",
+                    "core/src/arm.rs",
+                    "benchmarks/readers/run.py",
+                }
+            )
+        ],
+    )
+
+
+def selection(*records, data=None):
     def read(endpoint):
         if "/workflows/preview.yml/runs?" in endpoint:
             return dict(workflow_runs=[run for run, _ in records])
         for run, jobs in records:
             if f"/runs/{run['id']}/jobs?" in endpoint:
                 return dict(total_count=5, jobs=jobs)
+        if f"/git/trees/{OTHER}?recursive=1" in endpoint:
+            return snapshot() if data is None else data
         raise AssertionError(endpoint)
 
-    return ci.verified(REPO, TREE, 10, NOW, read)
+    return ci.verified(REPO, TREE, 10, NOW, bundle.prior(snapshot(), OTHER), read)
+
+
+def decide(*records):
+    return selection(*records)[0]
 
 
 class Verification(unittest.TestCase):
@@ -98,6 +138,130 @@ class Verification(unittest.TestCase):
         latest["conclusion"] = "failure"
         self.assertIsNone(decide((latest, jobs), evidence()))
 
+    def test_only_isolated_programs_can_be_reused(self):
+        full = evidence(7, OTHER)
+        self.assertEqual(selection(full), (None, 7))
+        partial = evidence(8)
+        for s in partial[1][3]["steps"]:
+            s["conclusion"] = "skipped"
+        self.assertEqual(selection(partial), (None, None))
+        self.assertEqual(selection(partial, full), (8, 7))
+        self.assertEqual(selection(partial, (full[0], [])), (None, None))
+        later = evidence(9)
+        for job in later[1][1:]:
+            job["conclusion"] = "skipped"
+        self.assertEqual(selection(later, partial, full), (8, 7))
+        self.assertEqual(selection(later, partial), (None, None))
+        for step in full[1][3]["steps"]:
+            for status in ("cancelled", "failure", "skipped", "timed_out"):
+                with patch.dict(step, conclusion=status):
+                    self.assertEqual(selection(partial, full), (None, None))
+        with patch.dict(full[0], conclusion="failure"):
+            self.assertEqual(selection(partial, full, evidence(5, OTHER)), (None, None))
+        with patch.dict(full[0], created_at="2025-12-26T00:00:00Z"):
+            self.assertEqual(selection(partial, full), (None, None))
+
+    def test_command_history_needs_a_matching_checkout(self):
+        run, jobs = evidence(7, OTHER)
+        for change in (
+            dict(head_repository=dict(full_name="other/project")),
+            dict(status="in_progress"),
+            dict(event="push"),
+            dict(id=10),
+            dict(path=".github/workflows/other.yml"),
+            dict(head_sha=TREE),
+        ):
+            self.assertEqual(selection((run | change, jobs)), (None, None))
+        for name in ("tree", "preview", "programs", "compiler", "linux-installer"):
+            with patch.dict(
+                next(j for j in jobs if j["name"] == name), conclusion="failure"
+            ):
+                self.assertEqual(selection((run, jobs)), (None, None))
+        jobs[0]["steps"].clear()
+        self.assertEqual(selection((run, jobs)), (None, None))
+
+    def test_input_changes_and_incomplete_listings(self):
+        data = snapshot()
+        record = evidence(tree=OTHER)
+        for entry in data["tree"]:
+            separate = {"core/src/arm.rs", "benchmarks/readers/run.py"}
+            expected = (None, 8 if entry["path"] in separate else None)
+            for key, value in (("mode", "100755"), ("sha", HEAD)):
+                with patch.dict(entry, {key: value}):
+                    self.assertEqual(selection(record, data=data), expected)
+        data["tree"].append(item("hol/new.pel"))
+        self.assertEqual(selection(record, data=data), (None, None))
+        data["tree"].pop()
+        for change in (
+            dict(sha=TREE),
+            dict(truncated=True),
+            dict(tree=[]),
+            dict(tree=data["tree"] + [item("Cargo.lock")]),
+        ):
+            with self.assertRaises(ValueError):
+                selection(record, data=data | change)
+        data["tree"].reverse()
+        self.assertEqual(selection(record, data=data), (None, 8))
+
+    def test_unrelated_trees_cannot_authorize_all_jobs(self):
+        cached = evidence(9, OTHER)
+        partial = evidence(8, OTHER)
+        for step in partial[1][3]["steps"]:
+            step["conclusion"] = "skipped"
+        self.assertEqual(selection(partial), (None, None))
+        self.assertEqual(selection(partial, cached), (None, 9))
+        self.assertEqual(selection(cached, evidence(7)), (7, 7))
+        with patch.dict(cached[1][3], steps=cached[1][3]["steps"][:-1]):
+            self.assertEqual(selection(cached), (None, None))
+        failed = evidence(6)
+        failed[0]["conclusion"] = "failure"
+        self.assertEqual(selection(cached, failed, evidence(5)), (None, None))
+
+    def test_workflow_runs_each_command_suite_in_isolation(self):
+        workflow = (Path(__file__).parent / "workflows/preview.yml").read_text()
+        for i, label in enumerate(ci.COMMAND_STEPS):
+            self.assertEqual(workflow.count("- name: " + label), 1)
+            step = workflow.split("- name: " + label)[1].split("\n      - ")[0]
+            self.assertIn("if: needs.tree.outputs.commands != 'true'", step)
+            if i == 0:
+                self.assertIn(
+                    '.github/command_tree.py "$RUNNER_TEMP/commands" "$INPUTS"', step
+                )
+                self.assertIn('cd "$RUNNER_TEMP/commands"', step)
+            else:
+                self.assertIn("working-directory: ${{ runner.temp }}/commands", step)
+        self.assertEqual(
+            workflow.count("if: needs.tree.outputs.commands"), len(ci.COMMAND_STEPS)
+        )
+
+    def test_isolated_checkout(self):
+        files = bundle.listing()
+        identity = bundle.identity(files)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "commands"
+            with self.assertRaises(ValueError):
+                bundle.checkout(root, "broken")
+            self.assertFalse(root.exists())
+            bundle.checkout(root, identity)
+            actual = {
+                p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()
+            }
+            self.assertEqual(actual, {p for p, *_ in files})
+            self.assertTrue(bundle.WORKSPACE <= actual)
+            self.assertIn("hol/bytecheck.py", actual)
+            self.assertEqual(
+                (root / "hol/bytecheck.py").read_bytes(),
+                subprocess.check_output(["git", "show", "HEAD:hol/bytecheck.py"]),
+            )
+            self.assertEqual(
+                {p for p in actual if (root / p).stat().st_mode & 0o100},
+                {p for p, mode, *_ in files if mode == "100755"},
+            )
+            self.assertNotIn("core/verify.py", actual)
+            self.assertNotIn("benchmarks/readers/run.py", actual)
+            with self.assertRaises(FileExistsError):
+                bundle.checkout(root, identity)
+
     def test_live_checkout(self):
         head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
         tree = subprocess.check_output(
@@ -126,13 +290,19 @@ class Verification(unittest.TestCase):
             with patch.dict(os.environ, env), patch.object(ci, "verified") as lookup:
                 ci.main()
                 lookup.assert_not_called()
+                subprocess.run([sys.executable, "-IB", ci.__file__], check=True)
                 self.assertIn("verified=false", out.read_text())
                 os.environ["GITHUB_EVENT_NAME"] = "push"
                 lookup.side_effect = OSError()
                 ci.main()
                 self.assertTrue(out.read_text().endswith("verified=false\n"))
                 lookup.side_effect = None
-                lookup.return_value = 7
+                lookup.return_value = (None, 6)
+                ci.main()
+                self.assertTrue(
+                    out.read_text().endswith("commands=true\nverified=false\n")
+                )
+                lookup.return_value = (7, 7)
                 ci.main()
                 self.assertTrue(out.read_text().endswith("verified=true\n"))
                 os.environ["GITHUB_RUN_ATTEMPT"] = "2"
