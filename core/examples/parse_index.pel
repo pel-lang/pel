@@ -1,0 +1,19 @@
+fn parse_index(s: &[u8]) -> usize
+    ensures s.len() == 0 ==> result == 9223372036854775808
+{
+    let mut acc = 0;
+    for i in 0..s.len() {
+        let c = s[i];
+        if c < b'0' || c > b'9' {
+            return 9223372036854775808;
+        }
+        if acc > 922337203685477580 || (acc == 922337203685477580 && c > b'7') {
+            return 9223372036854775808;
+        }
+        acc = acc * 10 + (c - b'0');
+    }
+    if s.len() == 0 {
+        return 9223372036854775808;
+    }
+    return acc;
+}

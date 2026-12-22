@@ -120,6 +120,7 @@ pub enum Value {
     Carried(usize, Option<Width>),
     Bound,
     Plus(Id, Id),
+    Times(Id, Id),
     Minus(Id, Id),
 }
 
@@ -168,6 +169,7 @@ pub enum Reason {
     Range,
     Byte,
     Addition,
+    Multiplication,
     Subtraction,
     Assertion,
     Precondition,
@@ -470,15 +472,19 @@ impl<'a> Builder<'a> {
                 self.need(s, Reason::Subtraction, Test(y, Cmp::Le, x))?;
                 Value::Minus(x, y)
             }
-            Expr::Plus(a, b) => {
+            Expr::Plus(a, b) | Expr::Times(a, b) => {
                 let x = self.expr(s, a, mode)?;
                 let y = self.expr(s, b, mode)?;
                 self.number(x)?;
                 self.number(y)?;
-                let sum = self.sum(x, y);
+                let (value, why) = if matches!(e, Expr::Times(..)) {
+                    (self.term(Value::Times(x, y)), Reason::Multiplication)
+                } else {
+                    (self.sum(x, y), Reason::Addition)
+                };
                 let max = self.term(Value::Num(u64::MAX));
-                self.need(s, Reason::Addition, Test(sum, Cmp::Le, max))?;
-                return Ok(sum);
+                self.need(s, why, Test(value, Cmp::Le, max))?;
+                return Ok(value);
             }
         };
         Ok(self.term(v))

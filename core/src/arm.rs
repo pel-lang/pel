@@ -15,6 +15,7 @@ pub enum Insn<R = Reg> {
     Movk(R, u8, u16),
     Mov(R, R),
     Add(R, R, R),
+    Mul(R, R, R),
     Addi(R, R, u16),
     Sub(R, R, R),
     Subi(R, R, u16),
@@ -45,6 +46,7 @@ impl Insn {
             Movz(d, n) => 0xd2800000 | (n as u32) << 5 | rd(d),
             Movk(d, lane, n) => 0xf2800000 | (lane as u32) << 21 | (n as u32) << 5 | rd(d),
             Mov(d, n) => 0xaa0003e0 | rm(n) | rd(d),
+            Mul(d, n, m) => 0x9b007c00 | rm(m) | rn(n) | rd(d),
             Add(d, n, m) => 0x8b000000 | rm(m) | rn(n) | rd(d),
             Sub(d, n, m) => 0xcb000000 | rm(m) | rn(n) | rd(d),
             Subi(d, n, i) => 0xd1000000 | (i as u32) << 10 | rn(n) | rd(d),
@@ -72,6 +74,7 @@ impl Insn {
             Movz(d, n) => format!("Movz {d} {n}"),
             Movk(d, lane, n) => format!("Ext (Movw 1 3 {d} {lane} {n})"),
             Mov(d, n) => format!("Mov {d} {n}"),
+            Mul(d, n, m) => format!("Mul {d} {n} {m}"),
             Add(d, n, m) => format!("Add {d} {n} {m}"),
             Sub(d, n, m) => format!("Sub {d} {n} {m}"),
             Subi(d, n, i) => format!("Subi {d} {n} {i}"),
@@ -105,6 +108,7 @@ enum Key {
     Literal(u64),
     Indexed(Region, usize, Size),
     Sum(usize, usize),
+    Product(usize, usize),
     Increment(usize, u16),
     Difference(usize, usize),
     Decrement(usize, u16),
@@ -192,6 +196,11 @@ impl Selection {
                     let r = self.compute(m, b, out)?;
                     self.emit(Key::Difference(n, r), |d| Insn::Sub(d, n, r), out)
                 }
+            }
+            Value::Times(a, b) => {
+                let n = self.compute(m, a, out)?;
+                let r = self.compute(m, b, out)?;
+                self.emit(Key::Product(n, r), |d| Insn::Mul(d, n, r), out)
             }
             Value::Plus(a, b) => {
                 let n = self.compute(m, a, out)?;
@@ -382,6 +391,7 @@ pub fn inspect(data: &[u8]) -> Result<Vec<Insn>, String> {
                 Movk(d, ((word >> 21) & 3) as u8, (word >> 5) as u16),
                 Mov((word & 31) as u8, ((word >> 16) & 31) as u8),
                 Call((word & 0x03ffffff) * 4),
+                Mul(d, n, m),
                 Add(d, n, m),
                 Sub(d, n, m),
                 Subi(d, n, ((word >> 10) & 4095) as u16),

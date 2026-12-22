@@ -2,6 +2,7 @@ pub mod arm;
 mod contract;
 mod evaluate;
 pub mod evidence;
+pub mod fold;
 pub mod model;
 pub mod module;
 pub mod parse;

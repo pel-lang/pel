@@ -40,6 +40,10 @@ impl Point {
                 .value(m, a)?
                 .checked_sub(self.value(m, b)?)
                 .ok_or(Probe::Invalid),
+            Value::Times(a, b) => self
+                .value(m, a)?
+                .checked_mul(self.value(m, b)?)
+                .ok_or(Probe::Invalid),
             Value::Plus(a, b) => self
                 .value(m, a)?
                 .checked_add(self.value(m, b)?)
@@ -174,7 +178,7 @@ impl<E> Graph<E> {
                 | Value::Bound
                 | Value::Carried(..)
                 | Value::Index => return Err("unsupported precondition read".into()),
-                Value::Plus(a, b) | Value::Minus(a, b) => stack.extend([a, b]),
+                Value::Plus(a, b) | Value::Minus(a, b) | Value::Times(a, b) => stack.extend([a, b]),
             }
         }
         let mut point = Point::default();

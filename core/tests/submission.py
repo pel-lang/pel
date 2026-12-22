@@ -238,6 +238,28 @@ class Submission(unittest.TestCase):
                 self.verify(profile, pin, package)
         self.assertEqual(len(images), 2)
 
+    def test_numeric_policy(self):
+        root = CORE / "examples"
+        relation = root / "parse_index/numeral.pel"
+        selected = claim(relation, self.work / "numeral", "--fold")
+        pin = json.loads(self.run_bare(*self.go, "--identify", selected).stdout)[
+            "Claim"
+        ]
+        source = (root / "parse_index.pel").read_bytes()
+        reverse = source.replace(b"c < b'0' || c > b'9'", b"c > b'9' || c < b'0'")
+        images = set()
+        with Session(BIN, ROOT / "prover/theories") as session:
+            for name, impl in [("ascending", source), ("descending", reverse)]:
+                export = self.work / (name + "-export")
+                session.check(impl, output=export, fold=relation.read_bytes())
+                package = self.work / name
+                package.mkdir()
+                pack(export, package)
+                images.add(self.verify(selected, pin, package)["Image"])
+        self.assertEqual(len(images), 2)
+        other = claim(root / "read_be32/word.pel", self.work / "word", "--fold")
+        self.verify(other, pin, package, failure="differs from the selected claim")
+
     def test_projected_search(self):
         contract = CORE / "examples/field_end/interface.peli"
         profile = claim(contract, self.work / "claim", "--caller")
