@@ -1,5 +1,15 @@
 use super::*;
 
+pub(super) struct Pending<'a> {
+    site: &'a Line,
+    state: State,
+    rest: Vec<Task<'a>>,
+    name: &'a str,
+    first: Option<Id>,
+    length: usize,
+    body: &'a [Line],
+}
+
 pub(super) struct Bindings {
     cursor: String,
     rest: Vec<String>,
@@ -149,18 +159,86 @@ impl<'a> Builder<'a> {
         Ok(Outcome::Next(slots, s.version))
     }
 
-    pub(super) fn traverse(
+    pub(super) fn enter(
         &mut self,
-        mut s: State,
+        s: State,
         rest: Vec<Task<'a>>,
-        name: &str,
-        first: Option<Id>,
-        length_slot: usize,
-        body: &'a [Line],
+        site: &'a Line,
     ) -> Result<Outcome, String> {
-        if s.phase != Phase::Entry || self.forks > 0 || s.version != Version::Entry {
+        let (name, first, length, body) = match &site.1 {
+            Stmt::For(n, lo, hi, body) => {
+                let start = self.expr(&s, lo, Mode::Runtime)?;
+                let end = self.expr(&s, hi, Mode::Runtime)?;
+                self.number(start)?;
+                let Value::Argument(length) = self.values[end.0] else {
+                    return Err("the traversal must end at a range length".into());
+                };
+                if !self
+                    .function
+                    .signature
+                    .buffers
+                    .iter()
+                    .any(|b| b.region.length() == length)
+                {
+                    return Err("the traversal must end at a range length".into());
+                }
+                (n.as_str(), Some(start), length, body)
+            }
+            Stmt::While(c, body) => {
+                let (Expr::Name(n), Cmp::Lt, Expr::Length(region)) = (&c.0, c.1, &c.2) else {
+                    return Err("expected a loop cursor below the range length".into());
+                };
+                let (range, _) = self.region(&s, region, Mode::Runtime)?;
+                (n.as_str(), None, range.length(), body)
+            }
+            _ => return Err("expected a traversal".into()),
+        };
+        if s.phase != Phase::Entry || s.version != Version::Entry {
             return Err("a traversal needs a single header before the first write".into());
         }
+        if self.import.is_some() {
+            return Err("cannot combine a traversal and a call in the same function".into());
+        }
+        if let Some(prior) = &mut self.pending {
+            if !std::ptr::eq(site, prior.site) {
+                return Err("expected a single traversal".into());
+            }
+            if prior.state.names != s.names
+                || prior.state.mutables != s.mutables
+                || prior.first != first
+            {
+                return Err("loop inputs differ between entry paths".into());
+            }
+            prior.state.path.retain(|t| s.path.contains(t));
+        } else {
+            self.pending = Some(Pending {
+                site,
+                state: s,
+                rest,
+                name,
+                first,
+                length,
+                body,
+            });
+        }
+        Ok(Outcome::Enter)
+    }
+
+    pub(super) fn traverse(&mut self, entry: Outcome) -> Result<Outcome, String> {
+        let Some(Pending {
+            site,
+            state: mut s,
+            rest,
+            name,
+            first,
+            length: length_slot,
+            body,
+        }) = self.pending.take()
+        else {
+            return Ok(entry);
+        };
+        self.line = site.0;
+        let assumptions = s.path.clone();
         let at = self.line;
         let implicit = first.is_some();
         let start = match first {
@@ -293,9 +371,11 @@ impl<'a> Builder<'a> {
             length: length_slot,
             initial,
             bounds: candidates,
+            assumptions,
             unit_step,
         };
         Ok(Outcome::Traverse {
+            entry: Box::new(entry),
             header,
             step: Box::new(step),
             finish: Box::new(finish),

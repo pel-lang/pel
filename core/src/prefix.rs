@@ -185,10 +185,17 @@ impl Rule {
     }
 
     pub fn proof(&self, m: &Model) -> Result<String, String> {
-        let Outcome::Traverse { step, finish, .. } = &m.effect else {
+        let Outcome::Traverse {
+            entry,
+            step,
+            finish,
+            ..
+        } = &m.effect
+        else {
             return Err("expected a traversal for a prefix proof".into());
         };
-        if m.signature.buffers.len() != 1
+        if !matches!(**entry, Outcome::Enter)
+            || m.signature.buffers.len() != 1
             || m.signature.buffers[0].access != Access::Read
             || !m.signature.scalars.is_empty()
             || m.result != Width::Word
@@ -248,7 +255,7 @@ qed
 
 theorem boundaries: !r h t. entails (expected r h t) (promises 16 (prefix_law segment) r h t)
 proof
-  intro; unfold [expected_def]; apply on_range
+  intro; unfold [expected_def, loop_result_def]; apply on_range
 "#,
         );
         for (body, name) in [(step, "early"), (finish, "final_state")] {

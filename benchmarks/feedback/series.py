@@ -86,6 +86,11 @@ def run(tree, count, output):
                 else:
                     raise ValueError("accepted a scanner for a different tag")
 
+        record = source("try_encode")
+        for i in range(count):
+            size = str(4096 + i).encode()
+            edit("guard", images, record.replace(b"4294967296", size))
+
         leaf = source("copy_bytes")
         declaration = (EXAMPLES / "copy_bytes/interface.peli").read_bytes()
         child = source("copy_if_fits/main")

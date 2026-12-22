@@ -80,6 +80,5 @@ and a payload of 0 to 255 or 512 to 4092 bytes respectively. They include
 short destinations. The harness checks the header, copied bytes and
 untouched suffix against an independent byte model before timing.
 `units` counts bytes written, including the header. Failed calls count
-toward elapsed time and contribute zero bytes. The Pel image includes
-the [capacity check](../../core/examples/try_encode/main.pel) and the
-[encoder](../../core/examples/encode_record.pel).
+toward elapsed time and contribute zero bytes. The [Pel encoder](../../core/examples/try_encode.pel) checks capacity,
+copies the payload and writes the length field in a single function.

@@ -19,6 +19,18 @@ struct State {
 }
 
 impl State {
+    fn initial() -> Self {
+        State {
+            regs: std::array::from_fn(|i| format!("(r {i})")),
+            flags: None,
+            routes: String::new(),
+            offsets: Default::default(),
+            reads: Default::default(),
+            equal: Default::default(),
+            patterns: String::new(),
+            heap: "h".into(),
+        }
+    }
     fn get(&self, r: Reg) -> String {
         self.regs[r as usize].clone()
     }
@@ -32,6 +44,7 @@ struct Proof<'a> {
     phase: Phase,
     steps: usize,
     header: usize,
+    loop_setup: Option<(usize, String)>,
 }
 
 fn pc(i: usize) -> String {
@@ -146,6 +159,14 @@ impl Proof<'_> {
     fn walk(&mut self, mut i: usize, mut s: State, depth: usize) -> Result<(), String> {
         use Insn::*;
         loop {
+            if self.phase == Phase::Entry {
+                if let Some((start, proof)) = &self.loop_setup {
+                    if i == *start {
+                        self.line(proof.clone());
+                        return Ok(());
+                    }
+                }
+            }
             if self.phase == Phase::Step && i == self.header {
                 return self.resume(i, 0, &s.regs[8], &s.patterns);
             }
@@ -406,6 +427,7 @@ pub(crate) fn generate(
         phase: Phase::Entry,
         steps: 0,
         header: 0,
+        loop_setup: None,
         text: format!(
             r#"define code_image = {list};
 compute body = assemble code_image [code_image_def, split_word_def];
@@ -460,19 +482,7 @@ proof
                 p.line(format!(r#"have end{base} "r {base} + r {len} < WORD" {{ apply span_end "r {base}" "r {len}" "h"; assumption }}"#));
             }
         }
-        p.path(
-            0,
-            State {
-                regs: std::array::from_fn(|i| format!("(r {i})")),
-                flags: None,
-                routes: String::new(),
-                offsets: Default::default(),
-                reads: Default::default(),
-                equal: Default::default(),
-                patterns: String::new(),
-                heap: "h".into(),
-            },
-        )?;
+        p.path(0, State::initial())?;
     }
     if let Some((target, _)) = target {
         let saved = target.preserved();

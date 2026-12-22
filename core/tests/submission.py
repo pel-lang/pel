@@ -415,6 +415,25 @@ class Submission(unittest.TestCase):
             proofs.add(sha(sorted(out.glob("*.holproof"))[-1]))
         self.assertEqual(len(proofs), 1)
 
+    def test_leaf_and_caller_share_a_claim(self):
+        interface = CORE / "examples/try_encode/interface.peli"
+        selected = claim(interface, self.work / "record", "--caller")
+        pin = json.loads(self.run_bare(*self.go, "--identify", selected).stdout)[
+            "Claim"
+        ]
+        joined = compile_example("joined", self.work, "encode_record", "try_encode")
+        direct = compile_example("direct", self.work, "try_encode")
+        wrapper = self.caller("adapter", interface)
+        adapted = self.compose(selected, wrapper, direct, "entry")
+        self.assertEqual(sha(direct / "body.bin"), sha(adapted / "body.bin"))
+        first = self.verify(selected, pin, joined)
+        second = self.verify(selected, pin, adapted)
+        self.assertEqual(first["Claim"], second["Claim"])
+        self.assertNotEqual(first["Evidence"], second["Evidence"])
+        self.verify(selected, pin, direct, failure="")
+        wrong = self.compose(selected, wrapper, self.hand, "wrong")
+        self.verify(selected, pin, wrong, failure="")
+
     def test_only_outer_contract_is_local(self):
         selected = claim(
             CORE / "examples/same_key/interface.peli", self.work / "keys", "--caller"

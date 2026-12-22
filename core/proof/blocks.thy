@@ -307,14 +307,14 @@ define pair_block (f:num -> instr) p dst src len target origin =
   f (p + 8) = Addi 11 src origin /\ f (p + 12) = Addi 12 dst target /\
   f (p + 16) = Branch 16 /\ pair_body f p /\ pair_test f p len;
 
-theorem stream_start: !head dst src len target origin f R W (r:num -> num) z c p m nf vf post.
+theorem stream_start: !head dst src len target origin (r:num -> num) f R W v z c p m nf vf post.
   dst < 8 ==> src < 8 ==> len < 8 ==>
   pair_block f p dst src len target origin ==> p + 44 < WORD ==>
   r src + origin + r len < WORD ==> r dst + target + r len < WORD ==>
   permits R (r src + origin) (r len) ==> permits W (r dst + target) (r len) ==>
   head 0 m ==> transfer_from head (r dst + target) (r src + origin) (r len) ==>
-  handoff f R W r (p + 44) head post ==>
-  returns f R W (Mach r z c p m nf vf) post
+  handoff f R W r (p + 44) head post ==> kept r v ==>
+  returns f R W (Mach v z c p m nf vf) post
 proof
   intro; unfold_at h4 [pair_block_def]
   have p4 "WADD p 4 = p + 4" { apply wadd_small >> arith }
@@ -340,13 +340,18 @@ proof
   rewrite [go_def, p16]
   apply enter "Branch 16" { assumption }
   rewrite [go_def, p32]
-  unfold_at start [streaming_def]; apply h19
-  { unfold [kept_def]; split >> { intro; simp [UPDATE_def]; ifs; simp } }
+  have source "v src = r src" { apply preserved_arg >> assumption }
+  have target_at "v dst = r dst" { apply preserved_arg >> assumption }
+  have count "v len = r len" { apply preserved_arg >> assumption }
+  unfold_at start [streaming_def]; apply h20
+  { unfold [kept_def]; split
+    { intro; simp [UPDATE_def]; ifs; apply preserved_arg >> assumption }
+    { intro; simp [UPDATE_def]; ifs; apply preserve >> assumption } }
   { assumption }
-  { simp [UPDATE_def, src_at, dst_at] }
-  { simp [UPDATE_def, src_at, dst_at] }
-  { simp [UPDATE_def, src_at, dst_at] }
-  { simp [UPDATE_def, src_at, dst_at] }
+  { simp [UPDATE_def, source, target_at, count, src_at, dst_at] }
+  { simp [UPDATE_def, source, target_at, count, src_at, dst_at] }
+  { simp [UPDATE_def, source, target_at, count, src_at, dst_at] }
+  { simp [UPDATE_def, source, target_at, count, src_at, dst_at] }
 qed
 
 define cursor (states:num -> (num -> num) -> (num -> num) -> bool) i m = !a. states i a m;
@@ -392,7 +397,7 @@ proof
     split { assumption }; rewrite [same]; apply typed_at "src" "count" >> assumption }
 qed
 
-theorem checked_transfer: !changed seed edge inv dst cap src span len target origin skip at f R W (r:num -> num) z c p h nf vf post.
+theorem checked_transfer: !changed seed edge inv dst cap src span len target origin skip at (r:num -> num) f R W v z c p h nf vf post.
   dst < 8 ==> src < 8 ==> len < 8 ==>
   pair_block f p dst src len target origin ==> f (p + 44) = Branch skip ==> 44 + skip = at ==> p + at < WORD ==>
   ordinary (r dst) cap h ==> ordinary (r src) span h ==>
@@ -405,10 +410,10 @@ theorem checked_transfer: !changed seed edge inv dst cap src span len target ori
   (!i a m. i <= r len ==> live changed h m ==> inv i a m) ==>
   (!i a b m. i < r len ==> edge i a m (i + 1) b (UPDATE m (r dst + target + i) (h (r src + origin + i)))) ==>
   (!i. ready f R W r (p + at) (tracked seed edge inv) post i) ==>
-  returns f R W (Mach r z c p h nf vf) post
+  kept r v ==> returns f R W (Mach v z c p h nf vf) post
 proof
   intro
-  apply stream_start "cursor (tracked seed edge inv)" "dst" "src" "len" "target" "origin"
+  apply stream_start "cursor (tracked seed edge inv)" "dst" "src" "len" "target" "origin" "r"
   { assumption } { assumption } { assumption } { assumption } { arith [arith_zero_le] }
   { unfold_at h9 [ordinary_def]; arith }
   { unfold_at h8 [ordinary_def]; arith }
@@ -421,4 +426,5 @@ proof
     { assumption } { assumption }
     { assumption } { assumption } { assumption } }
   { apply resume_scalar "skip" "at" >> assumption }
+  { assumption }
 qed

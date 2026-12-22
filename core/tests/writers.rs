@@ -150,3 +150,30 @@ fn store_encodings_match_aarch64_register_offsets() {
         assert_eq!(inspect(&word.to_le_bytes()).unwrap(), [inst]);
     }
 }
+
+#[test]
+fn a_record_guard_leaves_short_outputs_untouched() {
+    let m = reference(include_str!("../examples/try_encode.pel")).unwrap();
+    let packed = compile(&m).unwrap();
+    let plain = scalar(&m).unwrap();
+    assert!(packed.iter().any(|op| matches!(op, Insn::StorePair(..))));
+    assert!(!plain.iter().any(|op| matches!(op, Insn::StorePair(..))));
+    for n in 0..=65 {
+        for capacity in 0..=72 {
+            let mut memory: [u8; 160] = std::array::from_fn(|j| (13 * j + 91) as u8);
+            let mut expected = memory;
+            let size = if capacity >= n + 4 {
+                expected[1..5].copy_from_slice(&(n as u32).to_le_bytes());
+                expected.copy_within(81..81 + n, 5);
+                (n + 4) as u64
+            } else {
+                0
+            };
+            assert_eq!(
+                m.evaluate_in(&mut memory, &[1..1 + capacity, 81..81 + n], &[]),
+                Ok(size)
+            );
+            assert_eq!(memory, expected);
+        }
+    }
+}

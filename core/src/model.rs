@@ -147,12 +147,15 @@ pub struct Header {
     pub length: usize,
     pub initial: Vec<Id>,
     pub bounds: Vec<Test>,
+    pub assumptions: Vec<Test>,
     pub unit_step: bool,
 }
 
 #[derive(Debug)]
 pub enum Outcome {
+    Enter,
     Traverse {
+        entry: Box<Self>,
         header: Header,
         step: Box<Self>,
         finish: Box<Self>,
@@ -162,6 +165,16 @@ pub enum Outcome {
     Tail(Vec<Id>),
     Resume(Vec<Id>, Box<Self>),
     Case(Test, Box<Self>, Box<Self>),
+}
+
+impl Outcome {
+    pub(crate) fn enters(&self) -> bool {
+        match self {
+            Self::Enter => true,
+            Self::Case(_, left, right) => left.enters() || right.enters(),
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -279,7 +292,7 @@ impl<E> Graph<E> {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Binding {
     Scalar(Id),
     Mutable(Id),
@@ -338,6 +351,7 @@ struct Builder<'a> {
     checks: Vec<Obligation>,
     line: usize,
     forks: usize,
+    pending: Option<loops::Pending<'a>>,
     edges: Vec<loops::Edge>,
     derived: Option<Test>,
 }
@@ -668,31 +682,7 @@ impl<'a> Builder<'a> {
                     let test = self.test(&s, c, Mode::Ghost)?;
                     self.need(&s, Reason::Assertion, test)?;
                 }
-                Stmt::For(n, lo, hi, body) => {
-                    let start = self.expr(&s, lo, Mode::Runtime)?;
-                    let end = self.expr(&s, hi, Mode::Runtime)?;
-                    self.number(start)?;
-                    let Value::Argument(length) = self.values[end.0] else {
-                        return Err("the traversal must end at a range length".into());
-                    };
-                    if !self
-                        .function
-                        .signature
-                        .buffers
-                        .iter()
-                        .any(|b| b.region.length() == length)
-                    {
-                        return Err("the traversal must end at a range length".into());
-                    }
-                    return self.traverse(s, rest, n, Some(start), length, body);
-                }
-                Stmt::While(c, body) => {
-                    let (Expr::Name(n), Cmp::Lt, Expr::Length(region)) = (&c.0, c.1, &c.2) else {
-                        return Err("expected a loop cursor below the range length".into());
-                    };
-                    let (range, _) = self.region(&s, region, Mode::Runtime)?;
-                    return self.traverse(s, rest, n, None, range.length(), body);
-                }
+                Stmt::For(..) | Stmt::While(..) => return self.enter(s, rest, line),
                 Stmt::Continue => return self.again(&s),
                 Stmt::If(c, yes, no) => {
                     let d = Decision::build(
@@ -841,6 +831,7 @@ fn builder(f: &Function) -> Builder<'_> {
         checks: Vec::new(),
         line: 1,
         forks: 0,
+        pending: None,
         edges: Vec::new(),
         derived: None,
     }
@@ -863,10 +854,13 @@ pub fn elaborate(f: &Function) -> Result<Model, String> {
 pub fn using<'a>(f: &'a Function, import: Option<&'a Declaration>) -> Result<Model, String> {
     let mut b = builder(f);
     b.import = import;
-    b.build(|builder, s| builder.block(s, f.body.iter().rev().map(Task::Statement).collect()))
-        .and_then(|m| {
-            m.check_expansion()?;
-            Ok(m)
-        })
-        .map_err(|e| format!("line {}: {e}", b.line))
+    b.build(|builder, s| {
+        let entry = builder.block(s, f.body.iter().rev().map(Task::Statement).collect())?;
+        builder.traverse(entry)
+    })
+    .and_then(|m| {
+        m.check_expansion()?;
+        Ok(m)
+    })
+    .map_err(|e| format!("line {}: {e}", b.line))
 }

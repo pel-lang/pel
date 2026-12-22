@@ -1,21 +1,45 @@
-use super::{Insn, Phase, Proof, State};
+use super::{pc, Insn, Phase, Proof, State};
 use crate::arm::Transfer;
 use crate::model::{Region, Signature};
+
+fn entry_point(code: &[Insn]) -> Result<usize, String> {
+    for (i, op) in code.iter().enumerate() {
+        if let Insn::Repeat(off) = op {
+            let jump = i
+                .checked_sub(*off as usize / 4 + 1)
+                .ok_or("invalid traversal header")?;
+            if !matches!(code[jump], Insn::Jump(_)) {
+                return Err("invalid traversal header".into());
+            }
+            if let Some(entry) = jump.checked_sub(Transfer::WORDS) {
+                if Transfer::inspect(&code[entry..]).is_some() {
+                    return Ok(entry);
+                }
+            }
+            return code[..jump]
+                .iter()
+                .rposition(|op| matches!(op, Insn::Mov(8, _) | Insn::Movz(8, _)))
+                .ok_or_else(|| "missing traversal header".into());
+        }
+    }
+    Ok(0)
+}
 
 impl Proof<'_> {
     pub(super) fn traverse(&mut self) -> Result<(), String> {
         let n = self.asm.len() * 4;
-        let init = self.asm[0].term();
-        let grouped = Transfer::inspect(self.asm);
-        let count = grouped.map_or_else(
-            || {
-                self.asm
-                    .iter()
-                    .take_while(|op| matches!(op, Insn::Mov(..) | Insn::Movz(..)))
-                    .count()
-            },
-            |(_, count)| count,
-        );
+        let entry = entry_point(self.asm)?;
+        let grouped = Transfer::inspect(&self.asm[entry..]);
+        let count = entry
+            + grouped.map_or_else(
+                || {
+                    self.asm[entry..]
+                        .iter()
+                        .take_while(|op| matches!(op, Insn::Mov(..) | Insn::Movz(..)))
+                        .count()
+                },
+                |(_, count)| count,
+            );
         let prefix = count * 4;
         let start = match self.asm.get(count) {
             Some(Insn::Jump(k)) => prefix + *k as usize,
@@ -43,44 +67,46 @@ impl Proof<'_> {
         if end <= 12 || end >= n || !end.is_multiple_of(4) {
             return Err("invalid loop exit".into());
         }
-        let setup = if let Some((block, count)) = grouped {
+        let setup = if let Some((block, _)) = grouped {
             let Some(Insn::Jump(skip)) = self.asm.get(count) else {
                 return Err("missing transfer tail".into());
             };
-            block.setup(self.signature, *skip, start)?
+            block.setup(self.signature, *skip, start, entry)?
         } else {
             let mut redirect = String::new();
-            for j in 1..count + usize::from(matches!(self.asm.get(count), Some(Insn::Jump(_)))) {
+            for j in entry..count + usize::from(matches!(self.asm.get(count), Some(Insn::Jump(_))))
+            {
                 let offset = j * 4;
+                let at = pc(j);
                 let term = self.asm[j].term();
                 let distance = match self.asm[j] {
                     Insn::Jump(d) => d as usize,
                     _ => 4,
                 };
                 let dest = offset + distance;
-                redirect.push_str(&format!(r#"have next{j} "f (p + {offset}) = {term}" {{ unfold_at h1 [code_image_def, installed_def, add_assoc]; assumption }}
+                redirect.push_str(&format!(r#"have next{j} "f {at} = {term}" {{ unfold_at h1 [code_image_def, installed_def, add_assoc]; assumption }}
   apply enter "{term}" {{ assumption }}
-  have init{j} "WADD (p + {offset}) {distance} = p + {dest}" {{ apply wadd_small >> arith }}
+  have init{j} "WADD {at} {distance} = p + {dest}" {{ apply wadd_small >> arith }}
   rewrite [go_def, init{j}]
   "#));
             }
             format!(
-                r#"have first "f p = {init}" {{ unfold_at h1 [code_image_def, installed_def]; assumption }}
-  apply enter "{init}" {{ assumption }}
-  have pc0 "WADD p 4 = p + 4" {{ apply wadd_small >> arith }}
-  rewrite [go_def, pc0]
-  {redirect}
+                r#"{redirect}
   apply resume_at "tracked (initial r h) (stride r h) (limits r h)" "origin r h" "f" "R" "W" "r"
   {{ apply iteration >> assumption }}
-  {{ unfold [kept_def]; split >> {{ intro; simp [UPDATE_def]; ifs; simp }} }}
+  {{ unfold [kept_def, UPDATE_def]; split >> {{ intro; repeat {{ ifs }}; simp }} }}
   {{ simp [UPDATE_def, origin_def] }}
   {{ unfold_at h3 [admitted_def]; apply first_visit >> {{ simp [initial_def, limits_def, origin_def, locals_def, UPDATE_def, live_entry] >> arith }} }}"#
             )
         };
+        let prefix = r#"have path_result "expected r h = loop_result r h"
+  { apply ext_eq; intro; unfold [expected_def]; repeat { ifs | simp }; simp }
+  rewrite [path_result]"#;
+        self.loop_setup = Some((entry, format!("{prefix}\n  {setup}")));
         self.line(format!(
             r#"theorem iteration: !f R W (r:num -> num) p (h:num -> num).
   installed code_image f p ==> p + {n} < WORD ==> admitted R W r h ==>
-  !i. ready f R W r (p + {start}) (tracked (initial r h) (stride r h) (limits r h)) (expected r h) i
+  !i. ready f R W r (p + {start}) (tracked (initial r h) (stride r h) (limits r h)) (loop_result r h) i
 proof
   intro; gen "i"; apply forward_induct "r {len}"; intro
   unfold [ready_def]; intro
@@ -141,9 +167,20 @@ proof
 proof
   intro
   have maxword "WORD = 18446744073709551616" {{ simp [WORD_def] }}
-  {setup}"#
+"#
         ));
-        Ok(())
+        self.phase = Phase::Entry;
+        self.line(
+            r#"have allowed "admitted R W r h" { assumption }
+  unfold_at allowed [admitted_def]"#,
+        );
+        if entry != 0 {
+            self.line(
+                r#"have image "installed code_image f p" { assumption }
+  unfold_at image [code_image_def, installed_def, add_assoc]"#,
+            );
+        }
+        self.path(0, State::initial())
     }
     pub(super) fn resume(
         &mut self,
@@ -185,8 +222,9 @@ proof
         Ok(())
     }
     pub(super) fn stop(&mut self, patterns: &str) {
+        self.line("unfold [loop_result_def]");
         self.line(
-            r#"unfold [expected_def]; exists "i"; exists "locals v"; exists "m"
+            r#"exists "i"; exists "locals v"; exists "m"
       split { assumption }
       ifs; unfold [early_def, final_state_def, locals_def]"#,
         );
@@ -198,7 +236,15 @@ proof
 }
 
 impl Transfer {
-    fn setup(self, signature: &Signature, skip: u32, start: usize) -> Result<String, String> {
+    fn setup(
+        self,
+        signature: &Signature,
+        skip: u32,
+        start: usize,
+        entry: usize,
+    ) -> Result<String, String> {
+        let base = pc(entry);
+        let offset = start - entry * 4;
         let Self {
             dst,
             src,
@@ -214,16 +260,17 @@ impl Transfer {
         let to = signature.allows(Region(dst as usize))?;
         let from = signature.excludes(Region(src as usize));
         Ok(format!(
-            r#"have loop_code "pair_block f p {dst} {src} {len} {target} {origin}"
+            r#"have loop_code "pair_block f {base} {dst} {src} {len} {target} {origin}"
   {{ unfold_at h1 [code_image_def, installed_def, add_assoc]
-    unfold [pair_block_def, pair_body_def, pair_test_def]; conjs >> assumption }}
-  have tail "f (p + 44) = Branch {skip}"
-  {{ unfold_at h1 [code_image_def, installed_def, add_assoc]; assumption }}
+    unfold [pair_block_def, pair_body_def, pair_test_def, add_assoc]; conjs >> assumption }}
+  have tail "f ({base} + 44) = Branch {skip}"
+  {{ unfold_at h1 [code_image_def, installed_def, add_assoc]; repeat {{ rewrite [add_assoc] }}; assumption }}
+  have header_pc "{base} + {offset} = p + {start}" {{ arith }}
   have dest "{target} + r {len} <= r {cap}"
   {{ unfold_at h3 [admitted_def]; {{ arith [arith_zero_le] | {{ diffs; arith [arith_zero_le] }} }} }}
   have source "{origin} + r {len} <= r {span}"
   {{ unfold_at h3 [admitted_def]; {{ arith [arith_zero_le] | {{ diffs; arith [arith_zero_le] }} }} }}
-  apply checked_transfer "{mask}" "initial r h" "stride r h" "limits r h" "{dst}" "r {cap}" "{src}" "r {span}" "{len}" "{target}" "{origin}" "{skip}" "{start}"
+  apply checked_transfer "{mask}" "initial r h" "stride r h" "limits r h" "{dst}" "r {cap}" "{src}" "r {span}" "{len}" "{target}" "{origin}" "{skip}" "{offset}" "r"
   {{ arith }} {{ arith }} {{ arith }} {{ assumption }} {{ assumption }} {{ arith }} {{ arith }}
   {{ unfold_at h3 [admitted_def]; assumption }}
   {{ unfold_at h3 [admitted_def]; assumption }}
@@ -238,7 +285,8 @@ impl Transfer {
   {{ intro; have dst_at "r {dst} + {target} + i = r {dst} + (i + {target})" {{ arith }}
     have src_at "r {src} + {origin} + i = r {src} + (i + {origin})" {{ arith }}
     rewrite [dst_at, src_at]; simp [stride_def] }}
-  {{ intro; apply iteration >> assumption }}"#
+  {{ intro; repeat {{ rewrite [header_pc] }}; apply iteration >> assumption }}
+  {{ unfold [kept_def, UPDATE_def]; split >> {{ intro; repeat {{ ifs }}; simp }} }}"#
         ))
     }
 }

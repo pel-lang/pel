@@ -50,7 +50,7 @@ CALLS = {
     "field_end": ("find_from", ("field_end",)),
     "equal": ("common", ("equal",)),
     "copy_value": ("copy_bytes", ("copy_if_fits", "copy_value")),
-    "try_encode": ("encode_record", ("try_encode",)),
+    "try_encode": ("try_encode", ()),
 }
 MODES = ("c", "rust", "pel")
 CC = ["cc", "-O3", "-mcpu=native", "-Wall", "-Wextra", "-Werror"]
