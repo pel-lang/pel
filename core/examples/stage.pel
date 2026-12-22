@@ -1,0 +1,12 @@
+fn stage(page: &mut [u8], key: u8, value: u8) -> usize
+    requires page.len() >= 2
+    ensures page[0] == key, page[1] == value, result == old(page[1])
+{
+    let saved = page[1];
+    page[1] = key;
+    snapshot staged = page;
+    page[0] = page[1];
+    page[1] = value;
+    assert staged[1] == key;
+    return saved;
+}

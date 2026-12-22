@@ -1,0 +1,261 @@
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import runpy
+from statistics import median
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "core"))
+from verify import Session
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+BIN = ROOT / "target/release"
+CORE = ROOT / "core"
+
+MEASURE = runpy.run_path(str(ROOT / "hol/measure.py"))["measure"]
+BENCH = runpy.run_path(str(ROOT / "hol/runbench.py"))
+NAMES = ("lookup", "prefix", "command", "header", "find_from", "line_end")
+MODES = ("c", "rust", "pel")
+CC = ["cc", "-O3", "-mcpu=native", "-Wall", "-Wextra", "-Werror"]
+RUST = [
+    "rustc",
+    "--edition",
+    "2021",
+    "--crate-type",
+    "lib",
+    "--emit",
+    "obj",
+    "-C",
+    "opt-level=3",
+    "-C",
+    "target-cpu=native",
+    "-C",
+    "panic=abort",
+]
+
+
+def check(ok, message):
+    if not ok:
+        raise RuntimeError(message)
+
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def inputs():
+    paths = [
+        HERE / name for name in ("run.py", "readers.c", "reference.rs", "reference.c")
+    ]
+    paths.extend(BIN / name for name in ("pel-core", "pel-prover", "pel-receive"))
+    paths.extend(
+        [CORE / "verify.py", ROOT / "hol/measure.py", ROOT / "hol/runbench.py"]
+    )
+    paths.extend(CORE.glob("proof/*.thy"))
+    paths.extend((ROOT / "prover/theories").glob("*.thy"))
+    paths.extend(source(name) for name in NAMES)
+    return {str(p.relative_to(ROOT)): sha(p) for p in paths}
+
+
+def source(name):
+    return CORE / "examples" / (name + ".pel")
+
+
+def export(folder):
+    with Session(BIN, ROOT / "prover/theories") as client:
+        for name in NAMES:
+            client.check(source(name).read_bytes(), output=folder / name)
+
+
+def tool(*args):
+    return subprocess.check_output(args, text=True).strip()
+
+
+def sizes(obj):
+    symbols = {}
+    for line in tool("nm", "-n", obj).splitlines():
+        words = line.split()
+        if len(words) == 3 and words[1] == "T":
+            symbols[words[2].lstrip("_")] = int(words[0], 16)
+    end = int(tool("size", "-m", obj).split("__text): ")[1].split()[0])
+    starts = sorted(symbols.values()) + [end]
+    return {k: starts[starts.index(v) + 1] - v for k, v in symbols.items()}
+
+
+def link(directory):
+    exe = directory / "cases"
+    parts = [directory / "c.o", directory / "rust.o"]
+    for name in NAMES:
+        image = directory / name / "body.bin"
+        obj = directory / (name + ".o")
+        obj.write_bytes(
+            subprocess.check_output(
+                [BIN / "pel-receive", "--object", "macos", "pel_" + name],
+                input=image.read_bytes(),
+            )
+        )
+        parts.append(obj)
+    subprocess.run([*CC, HERE / "readers.c", *parts, "-o", exe], check=True)
+    with Session(BIN, ROOT / "prover/theories") as recipient:
+        for name in NAMES:
+            row = recipient.receive(
+                source(name).read_bytes(), directory / name, linked=(exe, "pel_" + name)
+            )
+            (directory / name / "linked.json").write_text(
+                json.dumps(row, indent=2) + "\n"
+            )
+    (directory / "asm.txt").write_text(tool("xcrun", "llvm-objdump", "-d", exe) + "\n")
+    return exe
+
+
+def run(directory, quick):
+    rounds, factor, builds = (1, 1, 1) if quick else (12, 48, 3)
+    directory.mkdir(parents=True)
+    idle = BENCH["Idle"](180)
+    rows = []
+    costs = {}
+    result = dict(
+        host=platform.platform(),
+        cpu=tool("sysctl", "-n", "machdep.cpu.brand_string"),
+        c=tool("cc", "--version"),
+        rust=tool("rustc", "-vV"),
+        c_args=CC,
+        rust_args=RUST,
+        snapshot=inputs(),
+        quick=quick,
+        rounds=rounds,
+        factor=factor,
+        builds=builds,
+        runs=costs,
+        time=rows,
+    )
+
+    def sample(label, cmd):
+        log = directory / (label + ".txt")
+        row = MEASURE(
+            cmd, env=dict(os.environ), cwd=ROOT, log=log, timeout=120, interval=0.01
+        )
+        check(row["status"] == 0, f"failed {label}, see {log}")
+        row["after"] = BENCH["cpu_share"]()
+        costs[label] = row
+        return log
+
+    def record():
+        check(inputs() == result["snapshot"], "benchmark inputs changed")
+        (directory / "readings.json").write_text(
+            json.dumps(idle.record(result), indent=2) + "\n"
+        )
+
+    def build(i, folder):
+        idle.before(f"build {i}")
+        c, rust = folder / "c.o", folder / "rust.o"
+        sample(f"{i}-c-obj", [*CC, "-c", HERE / "reference.c", "-o", c])
+        sample(f"{i}-rust-obj", [*RUST, HERE / "reference.rs", "-o", rust])
+        raw = folder / "raw"
+        for name in NAMES:
+            sample(
+                f"{i}-raw-{name}",
+                [BIN / "pel-core", "compile", source(name), raw / name],
+            )
+        sample(
+            f"{i}-pel-proof",
+            [sys.executable, "-IB", HERE / "run.py", folder, "--export"],
+        )
+        hashes = {p.name: sha(p) for p in (c, rust)}
+        for name in NAMES:
+            receipt = json.loads((folder / name / "receipt.json").read_bytes())
+            hashes[name] = sha(folder / name / "body.bin")
+            check(
+                receipt["OK"]
+                and receipt["Files"] == 10
+                and hashes[name] == receipt["Image"] == sha(raw / name / "body.bin"),
+                "image mismatch for " + name,
+            )
+        check(
+            hashes == result.setdefault("images", hashes), "inconsistent object files"
+        )
+        result["sizes"] = {
+            **sizes(c),
+            **sizes(rust),
+            **{"pel_" + n: (folder / n / "body.bin").stat().st_size for n in NAMES},
+        }
+        record()
+
+    build(0, directory)
+    for i in range(1, builds):
+        with tempfile.TemporaryDirectory(dir=directory) as tmp:
+            build(i, Path(tmp))
+    exe = link(directory)
+    result["executable"] = sha(exe)
+    expected = {}
+    for i in range(rounds):
+        idle.before(f"round {i}")
+        for j in range(3):
+            idx = (i + j * (1 if i % 2 else -1)) % 3
+            log = sample(f"{i}-time-{MODES[idx]}", [exe, str(idx), str(i), str(factor)])
+            seen = set()
+            for line in log.read_text().splitlines():
+                name, *values = line.split()
+                count, units, ns, cpu, checksum = map(int, values)
+                check(
+                    name not in seen and min(count, units, ns, cpu) > 0,
+                    "invalid timing",
+                )
+                seen.add(name)
+                data = count, units, checksum
+                check(
+                    data == expected.setdefault(name, data),
+                    "workload mismatch for " + name,
+                )
+                rows.append(
+                    dict(
+                        index=i,
+                        mode=MODES[idx],
+                        case=name,
+                        ns=ns,
+                        cpu=cpu,
+                        count=count,
+                        units=units,
+                        sum=checksum,
+                    )
+                )
+            check(
+                seen
+                == {"lookup", "prefix", "command", "header", "short", "long", "lines"},
+                "incomplete timing",
+            )
+        check(sha(exe) == result["executable"], "linked image changed")
+        record()
+    print("Median ns per call   C       Rust     Pel")
+    for name in expected:
+        values = [
+            median(
+                r["ns"] / r["count"]
+                for r in rows
+                if r["case"] == name and r["mode"] == mode
+            )
+            for mode in MODES
+        ]
+        print(f"{name:16}", *(f"{v:8.3f}" for v in values))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(
+        description="Time verified readers on Apple silicon"
+    )
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("--quick", action="store_true")
+    parser.add_argument("--export", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if platform.system() != "Darwin" or platform.machine() != "arm64":
+        parser.error("requires Apple silicon")
+    if args.export:
+        export(args.directory)
+    else:
+        run(args.directory.resolve(), args.quick)

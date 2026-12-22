@@ -1,0 +1,6 @@
+fn remaining(data: &[u8], used: usize) -> usize
+    requires used <= data.len()
+    ensures result + used == data.len()
+{
+    return data.len() - used;
+}

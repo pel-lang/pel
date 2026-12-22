@@ -15,6 +15,9 @@ private paths and data before posting.
 
 ## During development
 
+For the experimental compiler, see [Executable references](https://github.com/pel-lang/pel/tree/main/core)
+for its build, proof and native tests.
+
 On Apple silicon, install the [build tools](docs/install.md#build-from-source).
 Start with the affected program and a case that should fail. For example,
 to check an edit to a Linux command, run these from the repository root.

@@ -1,0 +1,555 @@
+use crate::model::{Cmp, Width};
+
+#[derive(Clone, Debug)]
+pub enum Expr {
+    Num(u64),
+    Variant(usize, u64),
+    Name(String),
+    Length(String),
+    At(String, Box<Expr>),
+    Old(Box<Expr>),
+    Plus(Box<Expr>, Box<Expr>),
+    Minus(Box<Expr>, Box<Expr>),
+}
+
+#[derive(Clone, Debug)]
+pub struct Condition(pub Expr, pub Cmp, pub Expr);
+
+#[derive(Clone, Debug)]
+pub enum Claim {
+    Check(Condition),
+    When(Condition, Condition),
+    All(String, Expr, Expr, Condition),
+}
+
+#[derive(Debug)]
+pub enum Guard {
+    Test(usize, Condition),
+    And(Box<Self>, Box<Self>),
+    Or(Box<Self>, Box<Self>),
+    Not(Box<Self>),
+}
+
+#[derive(Debug)]
+pub enum Stmt {
+    Let(String, Expr, bool),
+    Set(String, Expr),
+    Snapshot(String, String),
+    Write(String, u64, Expr),
+    Assert(Condition),
+    For(String, Expr, Expr, Vec<Line>),
+    While(Condition, Vec<Line>),
+    Continue,
+    If(Guard, Vec<Line>, Vec<Line>),
+    Return(Expr),
+}
+
+#[derive(Debug)]
+pub struct Line(pub usize, pub Stmt);
+
+#[derive(Debug, Clone)]
+pub struct Enumeration {
+    pub name: String,
+    pub variants: Vec<String>,
+}
+
+pub struct Function {
+    pub enums: Vec<Enumeration>,
+    pub result: Width,
+    pub name: String,
+    pub range: Option<String>,
+    pub writable: bool,
+    pub args: Vec<(String, Width)>,
+    pub requires: Vec<(usize, Condition)>,
+    pub ensures: Vec<(usize, Claim)>,
+    pub body: Vec<Line>,
+}
+
+struct Parser<'a> {
+    tokens: Vec<(usize, &'a str)>,
+    pos: usize,
+    enums: Vec<Enumeration>,
+}
+
+fn tokenize(src: &str) -> Result<Parser<'_>, String> {
+    if src.len() > 262144 {
+        return Err("function source exceeds 256 KiB".into());
+    }
+    let mut tokens = Vec::new();
+    for (i, line) in src.lines().enumerate() {
+        let mut s = line.trim_start();
+        while !s.is_empty() {
+            let first = s.as_bytes()[0];
+            let n = if first.is_ascii_alphanumeric() || first == b'_' {
+                s.bytes()
+                    .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                    .count()
+            } else if s.starts_with("==>") {
+                3
+            } else if ["::", "..", "->", "==", "!=", "<=", ">=", "&&", "||"]
+                .iter()
+                .any(|p| s.starts_with(p))
+            {
+                2
+            } else if b"()[]{}:;,.&=<>+!-".contains(&first) {
+                1
+            } else {
+                return Err(format!("line {}: unexpected character", i + 1));
+            };
+            if tokens.len() >= 8192 || n > 256 {
+                return Err(format!("line {}: function or token is too large", i + 1));
+            }
+            tokens.push((i + 1, &s[..n]));
+            s = s[n..].trim_start();
+        }
+    }
+    tokens.push((src.lines().count() + 1, ""));
+    Ok(Parser {
+        tokens,
+        pos: 0,
+        enums: Vec::new(),
+    })
+}
+
+pub fn parse(src: &str) -> Result<Function, String> {
+    let mut p = tokenize(src)?;
+    p.function().map_err(|e| format!("line {}: {e}", p.line()))
+}
+
+pub(crate) struct Relation {
+    pub slice: String,
+    pub begin: String,
+    pub end: String,
+    pub guard: Guard,
+}
+
+pub(crate) fn relation(src: &str) -> Result<Relation, String> {
+    let mut p = tokenize(src)?;
+    p.relation().map_err(|e| format!("line {}: {e}", p.line()))
+}
+
+fn exits(lines: &[Line]) -> bool {
+    match lines.last().map(|line| &line.1) {
+        Some(Stmt::Return(_) | Stmt::Continue) => true,
+        Some(Stmt::If(_, a, b)) => exits(a) && exits(b),
+        _ => false,
+    }
+}
+
+impl<'a> Parser<'a> {
+    fn token(&self) -> &'a str {
+        self.tokens[self.pos].1
+    }
+    fn line(&self) -> usize {
+        self.tokens[self.pos].0
+    }
+    fn eat(&mut self, t: &str) -> bool {
+        if self.token() == t {
+            self.pos += 1;
+            true
+        } else {
+            false
+        }
+    }
+    fn expect(&mut self, t: &str) -> Result<(), String> {
+        if self.eat(t) {
+            Ok(())
+        } else {
+            Err(format!("expected '{t}', found '{}'", self.token()))
+        }
+    }
+    fn ident(&mut self) -> Result<String, String> {
+        let t = self.token();
+        if !t.starts_with(|c: char| c == '_' || c.is_ascii_alphabetic())
+            || matches!(
+                t,
+                "fn" | "enum"
+                    | "usize"
+                    | "u8"
+                    | "let"
+                    | "assert"
+                    | "snapshot"
+                    | "old"
+                    | "return"
+                    | "if"
+                    | "else"
+                    | "mut"
+                    | "requires"
+                    | "ensures"
+                    | "for"
+                    | "while"
+                    | "in"
+                    | "forall"
+                    | "continue"
+            )
+        {
+            return Err(format!("expected a name, found '{t}'"));
+        }
+        self.pos += 1;
+        Ok(t.to_string())
+    }
+    fn number(&mut self) -> Result<u64, String> {
+        let value = self
+            .token()
+            .parse()
+            .map_err(|_| format!("expected an unsigned word, found '{}'", self.token()))?;
+        self.pos += 1;
+        Ok(value)
+    }
+    fn atom(&mut self, depth: usize) -> Result<Expr, String> {
+        if depth > 64 {
+            return Err("expression too deep".into());
+        }
+        if self.eat("(") {
+            let x = self.expr(depth + 1)?;
+            self.expect(")")?;
+            Ok(x)
+        } else if self.eat("old") {
+            self.expect("(")?;
+            let x = self.expr(depth + 1)?;
+            self.expect(")")?;
+            Ok(Expr::Old(Box::new(x)))
+        } else if self.token().starts_with(|c: char| c.is_ascii_digit()) {
+            Ok(Expr::Num(self.number()?))
+        } else {
+            let name = self.ident()?;
+            if self.eat("::") {
+                let label = self.ident()?;
+                let ty = self.enumeration(&name)?;
+                let tag = self.enums[ty]
+                    .variants
+                    .iter()
+                    .position(|x| x == &label)
+                    .ok_or_else(|| format!("unknown variant '{name}::{label}'"))?;
+                Ok(Expr::Variant(ty, tag as u64))
+            } else if self.eat("[") {
+                let i = self.expr(depth + 1)?;
+                self.expect("]")?;
+                Ok(Expr::At(name, Box::new(i)))
+            } else if self.eat(".") {
+                self.expect("len")?;
+                self.expect("(")?;
+                self.expect(")")?;
+                Ok(Expr::Length(name))
+            } else {
+                Ok(Expr::Name(name))
+            }
+        }
+    }
+    fn expr(&mut self, depth: usize) -> Result<Expr, String> {
+        let mut x = self.atom(depth)?;
+        let mut count = 0;
+        while matches!(self.token(), "+" | "-") {
+            let plus = self.eat("+");
+            if !plus {
+                self.expect("-")?;
+            }
+            count += 1;
+            if count > 64 {
+                return Err("too many operands".into());
+            }
+            let y = self.atom(depth)?;
+            x = if plus {
+                Expr::Plus(Box::new(x), Box::new(y))
+            } else {
+                Expr::Minus(Box::new(x), Box::new(y))
+            };
+        }
+        Ok(x)
+    }
+    fn condition(&mut self) -> Result<Condition, String> {
+        let left = self.expr(0)?;
+        let kind = match self.token() {
+            "<" => Cmp::Lt,
+            ">" => Cmp::Gt,
+            "<=" => Cmp::Le,
+            ">=" => Cmp::Ge,
+            "==" => Cmp::Eq,
+            "!=" => Cmp::Ne,
+            _ => return Err("expected a comparison".into()),
+        };
+        self.pos += 1;
+        Ok(Condition(left, kind, self.expr(0)?))
+    }
+    fn grouped_condition(&self) -> bool {
+        if self.token() != "(" {
+            return false;
+        }
+        let mut level = 0;
+        for (pos, (_, t)) in self.tokens.iter().enumerate().skip(self.pos) {
+            match *t {
+                "(" => level += 1,
+                ")" => {
+                    level -= 1;
+                    if level == 0 {
+                        return !matches!(
+                            self.tokens[pos + 1].1,
+                            "+" | "-" | "==" | "!=" | "<" | "<=" | ">" | ">="
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+    fn guard(&mut self, minimum: u8, depth: usize) -> Result<Guard, String> {
+        if depth > 64 {
+            return Err("condition too deep".into());
+        }
+        let mut node = if self.eat("!") {
+            Guard::Not(Box::new(self.guard(3, depth + 1)?))
+        } else if self.grouped_condition() {
+            self.expect("(")?;
+            let inner = self.guard(0, depth + 1)?;
+            self.expect(")")?;
+            inner
+        } else {
+            Guard::Test(self.line(), self.condition()?)
+        };
+        let mut count = 0;
+        loop {
+            let power = match self.token() {
+                "&&" => 2,
+                "||" => 1,
+                _ => 0,
+            };
+            if power == 0 || power < minimum {
+                return Ok(node);
+            }
+            count += 1;
+            if count > 64 {
+                return Err("too many boolean terms".into());
+            }
+            self.pos += 1;
+            let rhs = self.guard(power + 1, depth + 1)?;
+            node = if power == 2 {
+                Guard::And(Box::new(node), Box::new(rhs))
+            } else {
+                Guard::Or(Box::new(node), Box::new(rhs))
+            };
+        }
+    }
+    fn range(&mut self) -> Result<(String, Expr, Expr), String> {
+        let var = self.ident()?;
+        self.expect("in")?;
+        let lo = self.expr(0)?;
+        self.expect("..")?;
+        Ok((var, lo, self.expr(0)?))
+    }
+    fn post(&mut self) -> Result<Vec<(usize, Claim)>, String> {
+        let mut out = Vec::new();
+        if self.eat("ensures") {
+            loop {
+                let line = self.line();
+                let clause = if self.eat("forall") {
+                    let (var, lo, hi) = self.range()?;
+                    self.expect(":")?;
+                    Claim::All(var, lo, hi, self.condition()?)
+                } else {
+                    let first = self.condition()?;
+                    if self.eat("==>") {
+                        Claim::When(first, self.condition()?)
+                    } else {
+                        Claim::Check(first)
+                    }
+                };
+                out.push((line, clause));
+                if !self.eat(",") {
+                    break;
+                }
+            }
+        }
+        Ok(out)
+    }
+    fn contracts(&mut self, key: &str) -> Result<Vec<(usize, Condition)>, String> {
+        let mut v = Vec::new();
+        if self.eat(key) {
+            loop {
+                v.push((self.line(), self.condition()?));
+                if !self.eat(",") {
+                    break;
+                }
+            }
+        }
+        Ok(v)
+    }
+    fn block(&mut self, depth: usize) -> Result<Vec<Line>, String> {
+        if depth > 48 {
+            return Err("too many nested blocks".into());
+        }
+        self.expect("{")?;
+        let mut out = Vec::new();
+        while !self.eat("}") {
+            if exits(&out) {
+                return Err("statement after unconditional exit".into());
+            }
+            let line = self.line();
+            let stmt = if self.eat("for") {
+                let (var, lo, hi) = self.range()?;
+                let body = self.block(depth + 1)?;
+                out.push(Line(line, Stmt::For(var, lo, hi, body)));
+                continue;
+            } else if self.eat("while") {
+                let cond = self.condition()?;
+                let body = self.block(depth + 1)?;
+                out.push(Line(line, Stmt::While(cond, body)));
+                continue;
+            } else if self.eat("continue") {
+                Stmt::Continue
+            } else if self.eat("if") {
+                let c = self.guard(0, 0)?;
+                let yes = self.block(depth + 1)?;
+                let no = if self.eat("else") {
+                    self.block(depth + 1)?
+                } else {
+                    Vec::new()
+                };
+                out.push(Line(line, Stmt::If(c, yes, no)));
+                continue;
+            } else if self.eat("let") {
+                let mutable = self.eat("mut");
+                let n = self.ident()?;
+                self.expect("=")?;
+                Stmt::Let(n, self.expr(0)?, mutable)
+            } else if self.eat("snapshot") {
+                let n = self.ident()?;
+                self.expect("=")?;
+                Stmt::Snapshot(n, self.ident()?)
+            } else if self.eat("assert") {
+                Stmt::Assert(self.condition()?)
+            } else if self.eat("return") {
+                Stmt::Return(self.expr(0)?)
+            } else {
+                let n = self.ident()?;
+                if self.eat("=") {
+                    Stmt::Set(n, self.expr(0)?)
+                } else {
+                    self.expect("[")?;
+                    let i = self.number()?;
+                    self.expect("]")?;
+                    self.expect("=")?;
+                    Stmt::Write(n, i, self.expr(0)?)
+                }
+            };
+            self.expect(";")?;
+            out.push(Line(line, stmt));
+        }
+        Ok(out)
+    }
+    fn enumeration(&self, name: &str) -> Result<usize, String> {
+        self.enums
+            .iter()
+            .position(|e| e.name == name)
+            .ok_or_else(|| format!("unknown type '{name}'"))
+    }
+    fn scalar(&mut self) -> Result<Width, String> {
+        if self.eat("usize") {
+            return Ok(Width::Word);
+        }
+        if self.eat("u8") {
+            return Ok(Width::Byte);
+        }
+        let name = self.ident()?;
+        self.enumeration(&name).map(Width::Enum)
+    }
+    fn relation(&mut self) -> Result<Relation, String> {
+        self.expect("relation")?;
+        self.ident()?;
+        self.expect("(")?;
+        let slice = self.ident()?;
+        for token in [":", "&", "[", "u8", "]", ","] {
+            self.expect(token)?;
+        }
+        let begin = self.ident()?;
+        for token in [":", "usize", ","] {
+            self.expect(token)?;
+        }
+        let end = self.ident()?;
+        if slice == begin || slice == end || begin == end {
+            return Err("duplicate relation parameter".into());
+        }
+        for token in [":", "usize", ")", "{"] {
+            self.expect(token)?;
+        }
+        let guard = self.guard(0, 0)?;
+        self.expect("}")?;
+        if !self.token().is_empty() {
+            return Err("unexpected input after relation".into());
+        }
+        Ok(Relation {
+            slice,
+            begin,
+            end,
+            guard,
+        })
+    }
+
+    fn function(&mut self) -> Result<Function, String> {
+        while self.eat("enum") {
+            let name = self.ident()?;
+            if self.enumeration(&name).is_ok() {
+                return Err(format!("duplicate type '{name}'"));
+            }
+            self.expect("{")?;
+            let mut variants = vec![];
+            loop {
+                let v = self.ident()?;
+                if variants.contains(&v) {
+                    return Err(format!("duplicate variant '{v}'"));
+                }
+                variants.push(v);
+                if !self.eat(",") || self.token() == "}" {
+                    break;
+                }
+            }
+            self.expect("}")?;
+            self.enums.push(Enumeration { name, variants });
+        }
+        self.expect("fn")?;
+        let name = self.ident()?;
+        self.expect("(")?;
+        let mut range = None;
+        let mut writable = false;
+        let mut args = Vec::new();
+        let mut first = true;
+        while self.token() != ")" {
+            if !first {
+                self.expect(",")?;
+            }
+            let n = self.ident()?;
+            self.expect(":")?;
+            if first && self.eat("&") {
+                writable = self.eat("mut");
+                self.expect("[")?;
+                self.expect("u8")?;
+                self.expect("]")?;
+                range = Some(n);
+            } else {
+                let ty = self.scalar()?;
+                args.push((n, ty));
+            }
+            first = false;
+        }
+        self.expect(")")?;
+        self.expect("->")?;
+        let result = self.scalar()?;
+        let requires = self.contracts("requires")?;
+        let ensures = self.post()?;
+        let body = self.block(0)?;
+        if !self.token().is_empty() {
+            return Err("unexpected input after function".into());
+        }
+        Ok(Function {
+            enums: std::mem::take(&mut self.enums),
+            result,
+            name,
+            range,
+            writable,
+            args,
+            requires,
+            ensures,
+            body,
+        })
+    }
+}

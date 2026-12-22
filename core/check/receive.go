@@ -1,0 +1,286 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+)
+
+type object struct {
+	Path   string
+	SHA256 string
+}
+
+type linked struct {
+	Path   string
+	SHA256 string
+	Symbol string
+}
+
+type request struct {
+	Model     []object
+	Reference object
+	Demands   object
+	Source    object
+	Candidate object
+	Delivery  object
+	Policy    *object `json:",omitempty"`
+	Client    *object `json:",omitempty"`
+	Image     object
+	Linked    *linked `json:",omitempty"`
+}
+
+type receipt struct {
+	OK        bool
+	Error     string `json:",omitempty"`
+	Model     string
+	Reference string
+	Demands   string
+	Source    string
+	Reused    []int
+	Candidate string
+	Delivery  string
+	Policy    string `json:",omitempty"`
+	Client    string `json:",omitempty"`
+	Image     string
+	Linked    string `json:",omitempty"`
+	Symbol    string `json:",omitempty"`
+	Platform  string `json:",omitempty"`
+	Bytes     int
+	Files     int
+	Hits      int
+	Steps     int
+	Replayed  int
+}
+
+type checked struct {
+	key     [32]byte
+	exports *delta
+	steps   int
+	image   []byte
+}
+
+type session struct {
+	model   []*checked
+	recent  []*checked
+	scratch tables
+}
+
+func init() { deliveryCommand = receive }
+
+func must(err error) {
+	if err != nil {
+		panic(Bad{err.Error()})
+	}
+}
+
+var symbolName = regexp.MustCompile("^[a-zA-Z_][a-zA-Z_0-9]{0,254}$")
+
+func receive(args []string) {
+	if len(args) == 3 && args[0] == "--object" {
+		need(symbolName.MatchString(args[2]), "invalid symbol name")
+		data, err := io.ReadAll(io.LimitReader(os.Stdin, 1<<20))
+		must(err)
+		need(len(data) > 0 && len(data)%4 == 0 && len(data) < 1<<20, "invalid image")
+		code := exportCode{name: args[2], body: data}
+		var obj []byte
+		switch args[1] {
+		case "macos":
+			obj = code.machObject()
+		case "linux":
+			obj = code.elfObject()
+		default:
+			panic(Bad{"expected macos or linux"})
+		}
+		_, err = os.Stdout.Write(obj)
+		must(err)
+		return
+	}
+	need(len(args) == 1, "expected one request file or --serve")
+	s := new(session)
+	enc := json.NewEncoder(os.Stdout)
+	if args[0] == "--serve" {
+		lines := bufio.NewScanner(os.Stdin)
+		lines.Buffer(nil, 1<<20)
+		for lines.Scan() {
+			if err := enc.Encode(s.verify(lines.Bytes())); err != nil {
+				panic(err)
+			}
+		}
+		if err := lines.Err(); err != nil {
+			panic(err)
+		}
+		return
+	}
+	data, err := os.ReadFile(args[0])
+	need(err == nil, "cannot read request")
+	need(os.Chdir(filepath.Dir(args[0])) == nil, "cannot enter request directory")
+	r := s.verify(data)
+	if err := enc.Encode(r); err != nil {
+		panic(err)
+	}
+	if !r.OK {
+		os.Exit(1)
+	}
+}
+
+func (s *session) find(i int, key [32]byte) *checked {
+	if i < len(s.model) && s.model[i].key == key {
+		return s.model[i]
+	}
+	for idx, n := range s.recent {
+		if n.key == key {
+			copy(s.recent[1:idx+1], s.recent[:idx])
+			s.recent[0] = n
+			return n
+		}
+	}
+	return nil
+}
+
+func (s *session) remember(i int, n *checked) {
+	if i < 5 {
+		s.model = append(s.model[:i], n)
+		return
+	}
+	if len(s.recent) >= 24 {
+		s.recent = s.recent[:23]
+	}
+	s.recent = append(s.recent, nil)
+	copy(s.recent[1:], s.recent)
+	s.recent[0] = n
+}
+
+func approved(d *delta, st *state, role int) []byte {
+	switch role {
+	case 4:
+		for _, name := range []string{"conforms", "certified", "invocation"} {
+			_, defined := d.defs[name]
+			need(defined, "missing target relation "+name)
+		}
+	case 5:
+		for _, name := range []string{"admitted", "expected", "request"} {
+			_, defined := d.defs[name]
+			need(defined, "missing reference definition "+name)
+		}
+	case 6:
+		for _, name := range []string{"possible", "definition_ok", "safe_steps", "laws", "guaranteed", "offered"} {
+			_, defined := d.defs[name]
+			need(defined, "missing obligation definition "+name)
+		}
+	case 7:
+		need(len(st.proved) == 1 && st.proved[0].label == "source_valid", "expected the source theorem")
+		editApp(thaw(st.proved[0].concl)[0], "definition_ok", 0)
+	case 8:
+		_, defined := d.defs["body"]
+		need(defined, "missing local image")
+		need(len(st.proved) == 1 && st.proved[0].label == "exact_image", "expected one image theorem")
+		term := editApp(thaw(st.proved[0].concl)[0], "request", 1)[0]
+		editApp(term, "body", 0)
+		return byteList("body")
+	case 9:
+		need(len(st.proved) == 1 && st.proved[0].label == "delivered", "expected the delivery theorem")
+		term := editApp(thaw(st.proved[0].concl)[0], "guaranteed", 1)[0]
+		editApp(term, "body", 0)
+	case 10:
+		_, present := d.defs["policy"]
+		need(present, "missing client policy")
+	case 11:
+		need(len(st.proved) == 1 && st.proved[0].label == "applies", "expected the client theorem")
+		term := editApp(thaw(st.proved[0].concl)[0], "policy", 1)[0]
+		editApp(term, "body", 0)
+	}
+	return nil
+}
+
+func (s *session) verify(line []byte) (r receipt) {
+	defer func() {
+		if e := recover(); e != nil {
+			cur = nil
+			r.OK = false
+			r.Error = fmt.Sprint(e)
+			if bad, ok := e.(Bad); ok {
+				r.Error = bad.why
+			}
+		}
+	}()
+	var q request
+	dec := json.NewDecoder(bytes.NewReader(line))
+	dec.DisallowUnknownFields()
+	need(dec.Decode(&q) == nil && dec.Decode(new(any)) == io.EOF, "invalid request")
+	need(len(q.Model) == 5, "expected five approved model proofs")
+	data, err := os.ReadFile(q.Image.Path)
+	need(err == nil && len(data) > 0 && len(data)%4 == 0 && len(data) < 1<<20, "invalid image")
+	r.Image = fmt.Sprintf("%x", sha256.Sum256(data))
+	need(r.Image == q.Image.SHA256, "wrong image digest")
+	r.Reference, r.Candidate = q.Reference.SHA256, q.Candidate.SHA256
+	r.Demands, r.Source = q.Demands.SHA256, q.Source.SHA256
+	r.Delivery = q.Delivery.SHA256
+	var parts []*delta
+	var keys [][32]byte
+	defer s.scratch.release()
+	files := append(q.Model, q.Reference, q.Demands, q.Source, q.Candidate, q.Delivery)
+	need((q.Policy == nil) == (q.Client == nil), "a policy and its proof must be supplied together")
+	if q.Policy != nil {
+		files = append(files, *q.Policy, *q.Client)
+		r.Policy, r.Client = q.Policy.SHA256, q.Client.SHA256
+	}
+	for i, file := range files {
+		parents := parts
+		if i == 8 {
+			parents = parts[:6]
+		} else if i == 10 {
+			parents = parts[:5]
+		}
+		h, err := hex.DecodeString(file.SHA256)
+		need(err == nil && len(h) == 32 && hex.EncodeToString(h) == file.SHA256, "invalid proof digest")
+		payload := append([]byte("pel-arm64-reference-1"), byte(i))
+		for _, prev := range keys[:len(parents)] {
+			payload = append(payload, prev[:]...)
+		}
+		key := sha256.Sum256(append(payload, h...))
+		keys = append(keys, key)
+		if i == 4 {
+			r.Model = hex.EncodeToString(key[:])
+		}
+		n := s.find(i, key)
+		if n != nil {
+			r.Hits++
+			r.Reused = append(r.Reused, i)
+		} else {
+			st := &state{axioms: map[string]bool{}, tables: s.scratch}
+			exports, steps, _, hash := readDelta(file.Path, parents, st)
+			need(hash == file.SHA256, "wrong proof digest for "+file.Path)
+			n = &checked{key: key, exports: exports, steps: steps, image: approved(exports, st, i)}
+			s.scratch = st.tables
+			s.remember(i, n)
+			r.Replayed += steps
+		}
+		parts = append(parts, n.exports)
+		r.Files++
+		r.Steps += n.steps
+		if i == 8 {
+			need(bytes.Equal(n.image, data), "the submitted bytes differ from the proved image")
+		}
+	}
+	if q.Linked != nil {
+		l := q.Linked
+		need(symbolName.MatchString(l.Symbol), "invalid symbol name")
+		executable, err := os.ReadFile(l.Path)
+		must(err)
+		r.Linked = fmt.Sprintf("%x", sha256.Sum256(executable))
+		need(r.Linked == l.SHA256, "wrong executable digest")
+		r.Symbol = l.Symbol
+		r.Platform = checkLinkedImage(executable, []exportCode{{name: l.Symbol, body: data}}, nil)
+	}
+	r.OK = true
+	r.Bytes = len(data)
+	return
+}

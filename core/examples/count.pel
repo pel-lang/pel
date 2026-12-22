@@ -1,0 +1,11 @@
+fn count(bytes: &[u8], target: u8) -> usize
+    ensures result <= bytes.len()
+{
+    let mut hits = 0;
+    for i in 0..bytes.len() {
+        if bytes[i] == target {
+            hits = hits + 1;
+        }
+    }
+    return hits;
+}

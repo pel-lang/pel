@@ -1,0 +1,5 @@
+relation record(log: &[u8], start: usize, end: usize) {
+    log[start] <= 1 &&
+    (log[start] != 0 || log[start + 2] == 0) &&
+    end == start + 3 + log[start + 1] + log[start + 2]
+}

@@ -1,0 +1,23 @@
+fn recover(log: &[u8]) -> usize
+    ensures result <= log.len()
+{
+    let mut at = 0;
+    while at < log.len() {
+        let remaining = log.len() - at;
+        if remaining < 3 {
+            return at;
+        }
+        let op = log[at];
+        let key = log[at + 1];
+        let value = log[at + 2];
+        if op > 1 || op == 0 && value != 0 {
+            return at;
+        }
+        let size = 3 + key + value;
+        if size > remaining {
+            return at;
+        }
+        at = at + size;
+    }
+    return at;
+}

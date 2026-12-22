@@ -11,6 +11,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "pel-core"
+version = "0.1.1"
+
+[[package]]
 name = "pel-digest"
 version = "0.1.1"
 

@@ -1,0 +1,56 @@
+enum Action { Start, Trim, SyncTrim, Write, SyncData, Acknowledge, Fail }
+enum Event { Begin, Success, Retry, Error }
+
+fn append(action: Action, event: Event, tail: usize, sent: usize, total: usize) -> Action
+    requires total > 0, sent <= total
+    ensures result == Action::Acknowledge ==> action == Action::SyncData,
+        result == Action::Acknowledge ==> event == Event::Success,
+        result == Action::Acknowledge ==> sent == total,
+        result == Action::SyncData ==> sent == total,
+        result == Action::Write ==> sent < total,
+        event == Event::Error ==> result == Action::Fail
+{
+    if action == Action::Start {
+        if event != Event::Begin || sent != 0 {
+            return Action::Fail;
+        }
+        if tail != 0 {
+            return Action::Trim;
+        }
+        return Action::Write;
+    }
+    if event == Event::Error || event == Event::Begin {
+        return Action::Fail;
+    }
+    if action == Action::Trim {
+        if event == Event::Retry {
+            return Action::Trim;
+        }
+        return Action::SyncTrim;
+    }
+    if action == Action::SyncTrim {
+        if sent != 0 {
+            return Action::Fail;
+        }
+        if event == Event::Retry {
+            return Action::SyncTrim;
+        }
+        return Action::Write;
+    }
+    if action == Action::Write {
+        if sent < total {
+            return Action::Write;
+        }
+        if event == Event::Retry {
+            return Action::Fail;
+        }
+        return Action::SyncData;
+    }
+    if action == Action::SyncData && sent == total {
+        if event == Event::Retry {
+            return Action::SyncData;
+        }
+        return Action::Acknowledge;
+    }
+    return Action::Fail;
+}

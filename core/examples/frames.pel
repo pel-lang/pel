@@ -1,0 +1,17 @@
+fn frames(bytes: &[u8]) -> usize
+    ensures result <= bytes.len()
+{
+    let mut pos = 0;
+    while pos < bytes.len() {
+        let size = bytes[pos];
+        if size == 0 || size > 64 {
+            return pos;
+        }
+        let span = size + 1;
+        if span > bytes.len() - pos {
+            return pos;
+        }
+        pos = pos + span;
+    }
+    return pos;
+}

@@ -1,0 +1,618 @@
+import argparse
+import contextlib
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import threading
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+ROLES = ("Reference", "Demands", "Source", "Candidate", "Delivery", "Policy", "Client")
+MODEL = ("base", "arm", "machine", "decoding", "bridge")
+BASE = ("bool", "num", "tree", "arith", "pel", "borrow", "seq", "specs")
+
+
+class Rejected(Exception):
+    pass
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def measure(start):
+    return round((time.perf_counter() - start) * 1000, 3)
+
+
+def identity(*fields):
+    return digest(json.dumps(fields, separators=(",", ":")).encode())
+
+
+def environment():
+    return {
+        key: value for key, value in os.environ.items() if not key.startswith("PEL_")
+    }
+
+
+def artifact(path, limit):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size < limit:
+                raise Rejected(f"invalid file or size for {path.name}")
+            data = stream.read(info.st_size)
+            if len(data) != info.st_size or stream.read(1):
+                raise Rejected(f"size changed while reading {path.name}")
+            return data
+    except OSError as e:
+        raise Rejected(f"cannot read {path.name}: {e.strerror}") from e
+
+
+def invoke(*args):
+    p = subprocess.run(args, env=environment(), capture_output=True)
+    if p.returncode:
+        raise Rejected(
+            (p.stderr or p.stdout).decode(errors="replace")
+            or f"{args[0]} stopped with {p.returncode}"
+        )
+    return p.stdout
+
+
+def model_id(nodes):
+    keys = []
+    for i, obj in enumerate(nodes):
+        data = (
+            b"pel-arm64-reference-1"
+            + bytes([i])
+            + b"".join(keys)
+            + bytes.fromhex(obj["SHA256"])
+        )
+        keys.append(hashlib.sha256(data).digest())
+    return keys[-1].hex()
+
+
+def word(n):
+    return struct.pack(">I", n)
+
+
+class Worker:
+    def __init__(self, *args):
+        self.process = subprocess.Popen(
+            args, env=environment(), stdin=subprocess.PIPE, stdout=subprocess.PIPE
+        )
+
+    def close(self):
+        self.process.stdin.close()
+        try:
+            code = self.process.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait()
+            raise
+        finally:
+            self.process.stdout.close()
+        if code:
+            raise RuntimeError(f"worker exited with {code}")
+
+    def read(self, length):
+        data = self.process.stdout.read(length)
+        if len(data) != length:
+            raise RuntimeError("truncated worker response")
+        return data
+
+    def count(self):
+        return struct.unpack(">I", self.read(4))[0]
+
+    def prove(self, args):
+        fields = [str(a).encode() for a in [len(args), *args]]
+        payload = word(len(fields)) + b"".join(word(len(f)) + f for f in fields)
+        self.process.stdin.write(payload)
+        self.process.stdin.flush()
+        if self.count() != 3:
+            raise RuntimeError("invalid prover response")
+        status, out, error = [self.read(self.count()).decode() for _ in range(3)]
+        if status != "ok":
+            raise Rejected(error or out)
+
+    def receive(self, request):
+        self.process.stdin.write(json.dumps(request).encode() + b"\n")
+        self.process.stdin.flush()
+        reply = json.loads(self.process.stdout.readline())
+        if not reply["OK"]:
+            raise Rejected(reply["Error"])
+        if reply["Model"] != model_id(request["Model"]) or reply["Files"] != 10 + 2 * (
+            "Policy" in request
+        ):
+            raise RuntimeError("mismatched model or proof count")
+        for key in (*ROLES, "Image"):
+            if reply.get(key) != request.get(key, {}).get("SHA256"):
+                raise RuntimeError("mismatched receipt for " + key)
+        link = request.get("Linked", {})
+        if reply.get("Linked") != link.get("SHA256") or reply.get("Symbol") != link.get(
+            "Symbol"
+        ):
+            raise RuntimeError("mismatched receipt for linked function")
+        return reply
+
+
+@dataclass(frozen=True)
+class Proof:
+    path: Path
+    sha: str
+    key: str
+
+    @property
+    def library(self):
+        return self.path.with_suffix(".lib")
+
+    def object(self):
+        return {"Path": str(self.path), "SHA256": self.sha}
+
+
+class Prover:
+    def __init__(self, worker, store):
+        self.worker = worker
+        self.store = store
+        self.cache = OrderedDict()
+
+    def build(self, name, dependencies, inputs, export=None):
+        hashes = [digest(data) for data in inputs]
+        key = identity(name, [p.key for p in dependencies], hashes, export)
+        if key in self.cache:
+            self.cache.move_to_end(key)
+            return self.cache[key], True
+        folder = Path(tempfile.mkdtemp(dir=self.store, prefix=name + "-"))
+        try:
+            lib = folder / (name + ".lib")
+            trace = folder / (name + ".holproof")
+            args = [arg for dep in dependencies for arg in ("--use", dep.library)]
+            for i, data in enumerate(inputs):
+                source = folder / f"{name}{i}.thy"
+                source.write_bytes(data)
+                args.append(source)
+            args.extend(("--save", lib, "--export", trace))
+            if export:
+                args.append(export)
+            self.worker.prove(args)
+            p = Proof(trace, digest(trace.read_bytes()), key)
+        except BaseException:
+            shutil.rmtree(folder)
+            raise
+        self.cache[key] = p
+        if len(self.cache) > 48:
+            _, old = self.cache.popitem(last=False)
+            shutil.rmtree(old.path.parent)
+        return p, False
+
+
+def basis(prover, theories):
+    proofs = []
+    for name in MODEL:
+        folder = HERE / "proof" if name == "bridge" else theories
+        parts = BASE if name == "base" else (name,)
+        inputs = [(folder / (part + ".thy")).read_bytes() for part in parts]
+        node, _ = prover.build(name, proofs, inputs)
+        proofs.append(node)
+    return proofs
+
+
+def explain(message, origins):
+    match = re.search(r"\bchecked_(\d+):", message)
+    if match:
+        for row in origins.splitlines():
+            number, line, reason, predicate = row.split("\t")
+            if number == match[1]:
+                info = f"line {line}: cannot prove {reason.lower()} ({predicate})"
+                return info + "\n" + message
+    return message
+
+
+def check_again(checker, folder, proofs, image):
+    rows = []
+    for i, proof in enumerate(proofs):
+        deps = proofs[: {8: 6, 10: 5}.get(i, i)]
+        rows.append(json.dumps([str(p.path) for p in [proof, *deps]]))
+    graph = folder / "proof.list"
+    graph.write_text("\n".join(rows) + "\n")
+    return invoke(
+        sys.executable,
+        "-IB",
+        checker,
+        "--graph",
+        graph,
+        "--image",
+        proofs[8].path,
+        "body",
+        image,
+    ).decode()
+
+
+class Session(contextlib.ExitStack):
+    def __init__(self, binaries, theories, checker=None):
+        super().__init__()
+        try:
+            self.bin = binaries.resolve()
+            self.store = Path(self.enter_context(tempfile.TemporaryDirectory()))
+            self.checker = checker
+            self.pool = self.enter_context(ThreadPoolExecutor(max_workers=2))
+            left = self.worker("pel-prover", "--worker")
+            right = self.worker("pel-prover", "--worker")
+            self.receiver = self.worker("pel-receive", "--serve")
+            self.base = basis(Prover(left, self.store), theories)
+            self.reference = Prover(left, self.store)
+            self.demands = Prover(left, self.store)
+            self.source = Prover(left, self.store)
+            self.candidate = Prover(right, self.store)
+            self.delivery = Prover(left, self.store)
+            self.template = None
+            self.linked_delivery = Prover(left, self.store)
+            self.policies = Prover(left, self.store)
+            self.clients = Prover(left, self.store)
+            self.linker = (HERE / "proof/deliver.thy").read_bytes()
+            self.prefix = (HERE / "proof/prefix.thy").read_bytes()
+            self.front = self.store / "pel-core"
+            shutil.copyfile(self.bin / "pel-core", self.front)
+            self.front.chmod(0o500)
+            self.lock = threading.Lock()
+        except BaseException:
+            self.close()
+            raise
+
+    def worker(self, *cmd):
+        child = Worker(self.bin / cmd[0], *cmd[1:])
+        self.callback(child.close)
+        return child
+
+    def generate(self, source, image, destination):
+        with tempfile.TemporaryDirectory(dir=self.store) as name:
+            folder = Path(name)
+            if image is None:
+                text = folder / "input.pel"
+                text.write_bytes(source)
+                invoke(self.front, "compile", text, folder)
+                shutil.copyfile(folder / "body.txt", destination / "body.txt")
+            else:
+                (folder / "body.bin").write_bytes(image)
+            invoke(self.front, "prove", folder / "body.bin", folder)
+            for part in ("body.bin", "candidate.thy"):
+                shutil.copyfile(folder / part, destination / part)
+
+    def authorize(self, common, folder):
+        start = time.perf_counter()
+        demands, hit = self.demands.build(
+            "demands", common, [(folder / "demands.thy").read_bytes()]
+        )
+        try:
+            checks, cached = self.source.build(
+                "source",
+                [*common, demands],
+                [(folder / "source.thy").read_bytes()],
+                "source_valid",
+            )
+        except Rejected as e:
+            raise Rejected(explain(str(e), (folder / "origins.tsv").read_text())) from e
+        return demands, checks, hit + cached, measure(start)
+
+    def certify(self, common, folder):
+        start = time.perf_counter()
+        node, hit = self.candidate.build(
+            "candidate",
+            common,
+            [(folder / "candidate.thy").read_bytes()],
+            "exact_image",
+        )
+        return node, hit, measure(start)
+
+    def partition(self, rule, source=None):
+        with tempfile.TemporaryDirectory(dir=self.store) as name:
+            folder = Path(name)
+            relation = folder / "relation.pel"
+            relation.write_bytes(rule)
+            program = folder / "input.pel"
+            if source is not None:
+                program.write_bytes(source)
+            invoke(
+                self.front,
+                "prefix",
+                relation,
+                folder,
+                *([program] if source is not None else []),
+            )
+            policy = self.prefix + b"\n" + (folder / "policy.thy").read_bytes()
+            proof = None if source is None else (folder / "client.thy").read_bytes()
+            return policy, proof
+
+    def check(
+        self, source, image=None, output=None, *, policy=None, proof=None, prefix=None
+    ):
+        if prefix is not None and policy is not None:
+            raise Rejected("choose either a policy or a prefix relation")
+        if (policy is None) != (proof is None):
+            raise Rejected("a policy and its proof must be supplied together")
+        with self.lock:
+            return self._check(
+                bytes(source),
+                None if image is None else bytes(image),
+                output,
+                None if policy is None else (bytes(policy), bytes(proof)),
+                None if prefix is None else bytes(prefix),
+            )
+
+    def select(self, text):
+        folder = text.parent
+        invoke(self.front, "reference", text, folder)
+        return self.reference.build(
+            "reference", self.base, [(folder / "reference.thy").read_bytes()]
+        )
+
+    def accept(
+        self,
+        folder,
+        proofs,
+        source,
+        start,
+        mode,
+        output=None,
+        *,
+        linked=None,
+        **metrics,
+    ):
+        binary = folder / "body.bin"
+        request = {
+            "Model": [p.object() for p in self.base],
+            "Image": {"Path": str(binary), "SHA256": digest(binary.read_bytes())},
+        }
+        request.update(
+            {key: p.object() for key, p in zip(ROLES, proofs[len(self.base) :])}
+        )
+        if linked is not None:
+            path, symbol = linked
+            path = Path(path).resolve()
+            request["Linked"] = {
+                "Path": str(path),
+                "SHA256": digest(path.read_bytes()),
+                "Symbol": symbol,
+            }
+        before = time.perf_counter()
+        receipt = self.receiver.receive(request)
+        receipt.update(
+            Input=digest(source),
+            Mode=mode,
+            ReplayMs=measure(before),
+            TotalMs=measure(start),
+            **metrics,
+        )
+        if self.checker is not None:
+            before = time.perf_counter()
+            check_again(self.checker, folder, proofs, binary)
+            receipt.update(Python=True, PythonMs=measure(before))
+        if output is not None:
+            publish(output, folder, proofs, receipt, request)
+        return receipt
+
+    def receive(
+        self, source, bundle, *, image=None, policy=None, linked=None, prefix=None
+    ):
+        start = time.perf_counter()
+        source = bytes(source)
+        image = None if image is None else bytes(image)
+        policy = None if policy is None else bytes(policy)
+        bundle = Path(bundle)
+        if prefix is not None and policy is not None:
+            raise Rejected("choose either a policy or a prefix relation")
+        if prefix is not None:
+            prefix = bytes(prefix)
+        if policy is None and prefix is None and (bundle / "client.holproof").exists():
+            raise Rejected("choose a local policy for the client proof")
+        with self.lock, tempfile.TemporaryDirectory(dir=self.store) as name:
+            folder = Path(name)
+            text = folder / "input.pel"
+            text.write_bytes(source)
+            raw = artifact(bundle / "body.bin", 1 << 20) if image is None else image
+            (folder / "body.bin").write_bytes(raw)
+            reference, _ = self.select(text)
+            proofs = [*self.base, reference]
+            demands, _ = self.demands.build(
+                "demands", proofs, [(folder / "demands.thy").read_bytes()]
+            )
+            proofs.append(demands)
+
+            def supplied(role):
+                target = folder / (role + ".holproof")
+                content = artifact(bundle / target.name, 1 << 28)
+                target.write_bytes(content)
+                return Proof(target, digest(content), "")
+
+            proofs.extend(supplied(k) for k in ("source", "candidate", "delivery"))
+            if prefix is not None:
+                policy, _ = self.partition(prefix)
+            if policy is not None:
+                chosen, _ = self.policies.build("policy", self.base, [policy])
+                proofs.extend([chosen, supplied("client")])
+            return self.accept(
+                folder,
+                proofs,
+                source,
+                start,
+                "received",
+                linked=linked,
+                **({"Relation": digest(prefix)} if prefix is not None else {}),
+            )
+
+    def _check(self, source, image, output, client, prefix):
+        start = time.perf_counter()
+        with tempfile.TemporaryDirectory(dir=self.store) as name:
+            folder = Path(name)
+            text = folder / "input.pel"
+            text.write_bytes(source)
+            if prefix is not None:
+                (folder / "relation.pel").write_bytes(prefix)
+                client = self.partition(prefix, source)
+            backend = self.pool.submit(self.generate, source, image, folder)
+            try:
+                reference, ref_hit = self.select(text)
+            finally:
+                backend.exception()
+            backend.result()
+            prepared = measure(start)
+            common = [*self.base, reference]
+            certificate = self.pool.submit(self.certify, common, folder)
+            try:
+                demands, checks, hits, safety = self.authorize(common, folder)
+            finally:
+                certificate.exception()
+            candidate, hit, machine = certificate.result()
+            proofs = [*common, demands, checks, candidate]
+            join_start = time.perf_counter()
+            if client is not None:
+                delivered, shared = self.linked_delivery.build(
+                    "delivery", proofs, [self.linker], "delivered"
+                )
+            else:
+                shared = self.template is not None
+                if not shared:
+                    self.template, _ = self.delivery.build(
+                        "delivery", proofs, [self.linker], "delivered"
+                    )
+                delivered = self.template
+            proofs.append(delivered)
+            join = measure(join_start)
+            if client is not None:
+                policy_text, proof_text = client
+                (folder / "policy.thy").write_bytes(policy_text)
+                (folder / "client.thy").write_bytes(proof_text)
+                policy, hit1 = self.policies.build("policy", self.base, [policy_text])
+                proofs.append(policy)
+                try:
+                    binding, hit2 = self.clients.build(
+                        "client", proofs, [proof_text], "applies"
+                    )
+                except Rejected as e:
+                    if prefix is not None:
+                        if "covers:" in str(e):
+                            raise Rejected(
+                                f"cannot prove each step consumes a valid segment\n{e}"
+                            ) from e
+                        if "boundaries:" in str(e):
+                            raise Rejected(
+                                f"cannot prove the result ends a maximal prefix\n{e}"
+                            ) from e
+                    raise
+                proofs.append(binding)
+                hits += int(hit1) + int(hit2)
+            return self.accept(
+                folder,
+                proofs,
+                source,
+                start,
+                "external" if image is not None else "compiled",
+                output,
+                PreparationMs=prepared,
+                SourceMs=safety,
+                MachineMs=machine,
+                ReusedBuilds=int(ref_hit) + hits + int(hit),
+                TemplateReused=shared,
+                DeliveryMs=join,
+                **({"Relation": digest(prefix)} if prefix is not None else {}),
+            )
+
+
+def publish(output, folder, proofs, receipt, request):
+    output = Path(output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    if output.exists() or output.is_symlink():
+        raise FileExistsError(f"destination already exists: {output}")
+    with tempfile.TemporaryDirectory(dir=output.parent) as parent:
+        target = Path(parent) / "export"
+        target.mkdir()
+        write_bundle(target, folder, proofs, receipt, request)
+        target.rename(output)
+
+
+def write_bundle(output, folder, proofs, receipt, request):
+    for source in folder.iterdir():
+        if source.name != "proof.list":
+            shutil.copyfile(source, output / source.name)
+    entries = [*request["Model"], *(request[k] for k in ROLES if k in request)]
+    for p, entry in zip(proofs, entries):
+        data = p.path.read_bytes()
+        if digest(data) != p.sha:
+            raise RuntimeError("a proof changed before publication")
+        (output / p.path.name).write_bytes(data)
+        entry["Path"] = p.path.name
+    if (
+        digest((output / "body.bin").read_bytes()) != receipt["Image"]
+        or digest((output / "input.pel").read_bytes()) != receipt["Input"]
+    ):
+        raise RuntimeError("program changed before publication")
+    request["Image"]["Path"] = "body.bin"
+    (output / "request.json").write_text(json.dumps(request, indent=2) + "\n")
+    (output / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Check one function against an independently chosen reference"
+    )
+    parser.add_argument("source", type=Path)
+    parser.add_argument("--bin", type=Path, default=ROOT / "target/release")
+    parser.add_argument("--image", type=Path)
+    parser.add_argument("--out", type=Path)
+    parser.add_argument("--python", action="store_true")
+    choose = parser.add_mutually_exclusive_group()
+    choose.add_argument("--policy", type=Path)
+    choose.add_argument("--prefix", type=Path, metavar="RELATION")
+    parser.add_argument("--proof", type=Path)
+    parser.add_argument("--receive", type=Path, metavar="BUNDLE")
+    parser.add_argument("--linked", nargs=2, metavar=("EXECUTABLE", "SYMBOL"))
+    args = parser.parse_args()
+    if args.linked and not args.receive:
+        parser.error("--linked requires --receive")
+    if args.receive and (args.proof or args.out):
+        parser.error(
+            "--receive takes a local source, an optional policy and an optional image"
+        )
+    source = args.source.read_bytes()
+    image = args.image.read_bytes() if args.image else None
+    policy = args.policy.read_bytes() if args.policy else None
+    prefix = args.prefix.read_bytes() if args.prefix else None
+    with Session(
+        args.bin,
+        ROOT / "prover/theories",
+        ROOT / "hol/check.py" if args.python else None,
+    ) as session:
+        if args.receive:
+            receipt = session.receive(
+                source,
+                args.receive,
+                image=image,
+                policy=policy,
+                linked=args.linked,
+                prefix=prefix,
+            )
+        else:
+            proof = args.proof.read_bytes() if args.proof else None
+            receipt = session.check(
+                source, image, args.out, policy=policy, proof=proof, prefix=prefix
+            )
+        print(json.dumps(receipt, indent=2))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, Rejected) as e:
+        sys.exit(str(e))
