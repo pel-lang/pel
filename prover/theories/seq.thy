@@ -209,6 +209,29 @@ proof
   { intro; unfold_at h1 [sq_len_sub, d]; have z "0 + i = i" { arith }; simp [d, h1, z] }
 qed
 
+theorem sq_sub_compose: !s a b i j.
+  i <= j ==> a + j <= b ==>
+  sq_sub (sq_sub s a b) i j = sq_sub s (a + i) (a + j)
+proof
+  intro
+  have d "DIFF (a + j) (a + i) = DIFF j i" { apply arith_diff; diffs; arith }
+  apply sq_ext
+  { simp [d] }
+  { intro; unfold_at h3 [sq_len_sub]
+    have inb "i + i' < DIFF b a" { diffs; arith }
+    have add "a + (i + i') = a + i + i'" { arith }
+    simp [d, h3, inb, add] }
+qed
+
+theorem sq_sub_prefix: !s b i j.
+  i <= j ==> j <= b ==> sq_sub (sq_sub s 0 b) i j = sq_sub s i j
+proof
+  intro
+  use sq_sub_compose "s" "0" "b" "i" "j"
+  simp_at h3 [arith_add_0l]
+  apply h3 >> assumption
+qed
+
 theorem sq_cat_nil [simp]: !a. sq_cat a SNil = a
 proof
   intro; apply sq_ext

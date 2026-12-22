@@ -10,41 +10,29 @@ pub fn dispatch(table: &mut [u8], req: &[u8], reply: &mut [u8]) -> (r: usize)
         req[0] == 2 && command_status(old(table), req) == 0 ==> reply[2..r] == map_value(old(table), command_key(req)),
         forall j in r..reply.len(): reply[j] == old(reply)[j]
 {
-    let k = (req[1] as usize) + 3;
-    assert req[3..k] == command_key(req);
+    let k = 3 + (req[1] as usize);
     if req[0] == 0 {
         let d = map_delete(table, &req[3..k]);
-        assert d == command_status(old(table), req);
         after_delete(old(table), req, d, table);
         reply[0] = d as u8;
         reply[1] = 0;
         return 2;
     }
     if req[0] == 1 {
-        let end = k + (req[2] as usize);
-        assert end == req.len();
-        prefix_window(req, 3, k);
-        assert req[k..end] == command_value(req);
-        let p = map_put(table, &req[3..k], &req[k..end]);
-        assert p == command_status(old(table), req);
+        let p = map_put(table, &req[3..k], &req[k..req.len()]);
         after_put(old(table), req, p, table);
         reply[0] = p as u8;
         reply[1] = 0;
         return 2;
     }
-    assert req[0] == 2;
-    assert table == command_table(old(table), req);
     match map_get(table, &req[3..k]) {
         Err(code) => {
-            assert code == command_status(table, req);
             reply[0] = code as u8;
             reply[1] = 0;
             return 2;
         }
         Ok(value) => {
-            assert command_status(table, req) == 0;
             let n = reply_value(reply, value);
-            assert reply[2..n] == map_value(table, command_key(req));
             return n;
         }
     }

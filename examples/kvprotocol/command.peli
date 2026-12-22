@@ -55,10 +55,3 @@ proof fn after_put(table: &[u8], req: &[u8], status: nat, next: &[u8])
         assert command_status(table, req) != 0;
     }
 }
-
-proof fn prefix_window(data: &[u8], start: nat, end: nat)
-    requires start <= end
-    ensures data[0..end][start..end] == data[start..end]
-{
-    assert forall j in 0..end - start: data[0..end][start..end][j] == data[start..end][j];
-}

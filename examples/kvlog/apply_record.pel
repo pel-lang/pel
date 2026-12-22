@@ -1,0 +1,19 @@
+pub fn apply_record(table: &mut [u8], record: &[u8]) -> (r: usize)
+    requires table.len() >= 4096, record.len() >= 3,
+        record[0] <= 1, record[0] == 1 || record[2] == 0,
+        record.len() == 3 + record[1] + record[2]
+    ensures r == command_status(old(table), record),
+        table == command_table(old(table), record),
+        r != 0 ==> table == old(table)
+    using (command_key, command_value, command_status, after_delete, after_put)
+{
+    let split = 3 + (record[1] as usize);
+    if record[0] == 0 {
+        let d = map_delete(table, &record[3..split]);
+        after_delete(old(table), record, d, table);
+        return d;
+    }
+    let p = map_put(table, &record[3..split], &record[split..record.len()]);
+    after_put(old(table), record, p, table);
+    return p;
+}

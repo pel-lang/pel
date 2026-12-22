@@ -72,7 +72,7 @@ for name in first mask trim reverse records generic \
     returns_alt slots rows entries partread partview cutproof units units/entry units/public units/sequence \
     stackread ringread elements searchlib editlib deltaencode deltadecode delta scanwire slotpool orderedmap \
     hashmap mapapi stream ledgercli ledgerservice journal kv mailbox mailrelay recordio recordfile recordpair recordrelay \
-    writecursor writepair bytemap kvcli; do
+    writecursor writepair bytemap kvprotocol kvcli kvlog; do
   mkdir -p "$share/examples/$name"
   for source in "examples/$name"/*.pel "examples/$name"/*.peli "examples/$name"/*.hints "examples/$name"/*.steps \
                 "examples/$name"/*.code "examples/$name"/*.proof "examples/$name"/*.lemmas "examples/$name"/pel.toml \

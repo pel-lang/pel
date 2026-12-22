@@ -24,6 +24,7 @@ pub mod label;
 pub mod lower;
 pub mod modular;
 mod narrow;
+mod points;
 mod signed;
 mod observation;
 pub mod oblige;

@@ -4,9 +4,9 @@
   "target": "command",
   "dependencies": [
     {
-      "name": "bytemap",
+      "name": "kvprotocol",
       "version": "0.1.0",
-      "path": "../bytemap"
+      "path": "../kvprotocol"
     }
   ]
 }

@@ -227,6 +227,12 @@ executable or part of a specification.
 Write `48 <= c && c <= 57` for an inclusive interval. Comparisons cannot
 be chained. Implication groups to the right.
 
+In executable code, `usize` addition and subtraction wrap at 64 bits.
+In an assertion or contract, addition on the corresponding natural
+numbers has no upper bound. For example, the guard `x + 1 == 0` can
+hold when `x` is the largest `usize`. In that branch, `assert x + 1 > x;`
+still holds. To rule out overflow, require the sum to fit in a word.
+
 ## Functions and contracts
 
 Write the contract between the function signature and the body. Each

@@ -667,10 +667,11 @@ pub(crate) fn leaf_proof(out: &Path, name: &str, printed: &str, plans: &[Option<
     let exited = (flags != 0).then(|| crate::opt::registers(&crate::caller::instrs(printed))).flatten()
         .map(|used| flags & !(used as u16)).filter(|mask| *mask != 0).map(|mask| (mask, plans));
     if let (Ok(code), Ok(hs)) = (instrs(printed, name), heads(printed)) {
-        let marks: Vec<usize> = sepfacts::marks(out, name, printed).map(|m| m.iter().map(|x| x.1).collect()).unwrap_or_default();
+        let marks: Vec<usize> = sepfacts::marks(out, name, printed)?.into_iter().map(|(_, p)| p.pc).collect();
         note_places(name, &code, &hs, &marks);
     }
-    build(out, name, printed, None, exited, None, transfer).map(|t| flowgen::budget(&sepfacts::leaf(out, name, printed, &t)))
+    let script = build(out, name, printed, None, exited, None, transfer)?;
+    Ok(flowgen::budget(&sepfacts::leaf(out, name, printed, &script)?))
 }
 
 struct Fr {
@@ -936,20 +937,7 @@ pub(crate) fn list_text(xs: &[Pt]) -> String {
 }
 
 fn instrs(printed: &str, name: &str) -> Res<Vec<(String, Vec<u64>)>> {
-    let head = format!("print pel_{name}_code = ");
-    let line = printed.lines().find(|l| l.starts_with(&head)).ok_or("sep: no code")?;
-    crate::caller::instrs(line)
-        .into_iter()
-        .map(|ins| {
-            if ins.starts_with("Ext ") || ins.starts_with("Vector ") {
-                return crate::opt::decode_extended(&ins).ok_or_else(|| format!("sep: instruction {ins}"));
-            }
-            let mut it = ins.split_whitespace();
-            let op = it.next().ok_or("sep: code")?.to_string();
-            let args = it.map(|a| a.parse::<u64>().map_err(|_| format!("sep: operand {a}"))).collect::<Res<Vec<u64>>>()?;
-            Ok((op, args))
-        })
-        .collect()
+    crate::points::instructions(printed, &format!("pel_{name}"), "code")
 }
 
 fn reg_of(t: &str) -> Option<usize> {
@@ -2066,7 +2054,7 @@ fn caller_with(out: &Path, name: &str, printed: &str, old: &str, join: bool) -> 
         true => sepev::xdeps(&sepev::build(out, name, fr)?, &sepev::opens()),
         false => build(out, name, printed, Some(fr), None, None, false)?,
     };
-    Ok(flowgen::budget(&sepfacts::wire(out, name, printed, &format!("{wro}{uses}{body}"), &s, Some(&cx))))
+    Ok(flowgen::budget(&sepfacts::wire(out, name, printed, &format!("{wro}{uses}{body}"), &s, Some(&cx))?))
 }
 
 pub(crate) fn guarded(out: &Path, name: &str, printed: &str, old: &str, window: &Window) -> Res<(String, Retries)> {
@@ -2224,16 +2212,19 @@ fn caller_drive(out: &Path, name: &str, printed: &str, old: &str, window: Option
         cuts += &format!("have sv \"({saved}) = ({saved})\" {{ simp [] }}\n  ");
     }
     let all_marks = sepfacts::marks(out, name, printed)?;
-    let ends = sepfacts::arm_ends(printed, name, all_marks.len());
-    for (j, (p, pc)) in all_marks.iter().enumerate() {
+    for (j, (p, place)) in all_marks.iter().enumerate() {
+        let pc = place.pc;
         let t = s.scalars.iter().fold(p.split_whitespace().collect::<Vec<_>>().join(" "), |t, (n, a)| rename(&t, n, &format!("({a})")));
-        let e = if ends.get(j).copied().unwrap_or(false) { "e" } else { "" };
+        let e = match &place.entries {
+            Some(incoming) => format!("e{}", incoming.iter().map(usize::to_string).collect::<Vec<_>>().join("e")),
+            None => String::new(),
+        };
         cuts += &format!("have dm{pc}_{j}{e} \"({lam} {t}) = ({lam} {t})\" {{ simp [] }}\n  ");
         if t.contains("(aval ") {
             cuts += "unfold_last [aval_def]\n  ";
         }
     }
-    let mark_pcs: Vec<usize> = sepfacts::marks(out, name, printed)?.iter().map(|m| m.1).collect();
+    let mark_pcs: Vec<usize> = all_marks.iter().map(|m| m.1.pc).collect();
     note_places(name, &code, &fl.heads, &mark_pcs);
     let lems = crate::lower::lemmas_marked(name).join(",");
     let arrs: Vec<String> = crate::sepsub::arrays().iter().map(|a| format!("{}:{}:{}", a.0, a.1, a.2)).collect();

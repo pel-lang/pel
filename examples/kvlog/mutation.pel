@@ -1,0 +1,28 @@
+pub fn mutation(s: &[u8]) -> (r: Prefix)
+    ensures match r {
+        End => s.len() == 0,
+        Incomplete => s.len() > 0 && s[0] <= 1 &&
+            (s.len() < 3 || (s[0] == 1 || s[2] == 0) && s.len() < 3 + s[1] + s[2]),
+        Malformed => s.len() > 0 && (s[0] > 1 || s.len() >= 3 && s[0] == 0 && s[2] != 0),
+        Complete(n) => s.len() >= 3 && s[0] <= 1 && (s[0] == 1 || s[2] == 0) &&
+            n == 3 + s[1] + s[2] && n <= s.len() && n <= 513,
+    }
+{
+    if s.len() == 0 {
+        return Prefix::End;
+    }
+    if s[0] > 1 {
+        return Prefix::Malformed;
+    }
+    if s.len() < 3 {
+        return Prefix::Incomplete;
+    }
+    if s[0] == 0 && s[2] != 0 {
+        return Prefix::Malformed;
+    }
+    let n = 3 + (s[1] as usize) + (s[2] as usize);
+    if s.len() < n {
+        return Prefix::Incomplete;
+    }
+    return Prefix::Complete(n);
+}

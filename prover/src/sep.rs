@@ -258,10 +258,23 @@ pub(super) fn conj_parts(t: &Term, out: &mut Vec<Term>) {
 pub(super) struct Instruction {
     source: Thm,
     open: Option<OpenRule>,
+    jump: Option<usize>,
     vars: Vec<Term>,
     body: Thm,
     prems: Vec<Term>,
     concl: Term,
+}
+
+fn jump_premise(prems: &[Term]) -> Option<usize> {
+    let target = prems.iter().find_map(|prem| {
+        let (lhs, rhs) = prem.dest_eq()?;
+        let (_, offset) = dest_binary("WADD", lhs)?;
+        matches!(offset.kind(), Kind::Var(_)).then_some(rhs)
+    })?;
+    prems.iter().position(|p| {
+        let body = dest_binary("==>", p).map(|(_, t)| t);
+        tri_parts(body.as_ref().unwrap_or(p)).is_some_and(|(_, pc, _)| pc == *target)
+    })
 }
 
 struct OpenRule {
@@ -329,7 +342,8 @@ impl Context {
         } else {
             None
         };
-        let rule = std::rc::Rc::new(Instruction { source: source.clone(), vars, body, prems, concl, open });
+        let jump = jump_premise(&prems);
+        let rule = std::rc::Rc::new(Instruction { source: source.clone(), vars, body, prems, concl, open, jump });
         self.instructions.borrow_mut().insert(name.into(), rule.clone());
         Ok(rule)
     }
@@ -1002,14 +1016,20 @@ impl Context {
                 m.terms.push((x.clone(), v));
             }
         }
+        let mut solve = |i: usize, a: &Term| {
+            if let Some(th) = ready.iter().find(|r| r.concl() == a) {
+                return Ok(th.clone());
+            }
+            if rule.jump == Some(i) && super::sepdrive::driving() {
+                return self.dr_jump(g, &pc, a, &mut |edge| self.sx_prem(edge, defs, &pc, a, k));
+            }
+            self.sx_prem(g, defs, &pc, a, k)
+        };
         if let Some(open) = &rule.open {
             if let Some((mut th, goals)) = open.specialize(&m, &g.concl)? {
                 crate::stats::count("specialized instruction");
-                for a in goals {
-                    let got = match ready.iter().find(|r| *r.concl() == a) {
-                        Some(r) => r.clone(),
-                        None => self.sx_prem(g, defs, &pc, &a, k)?,
-                    };
+                for (i, a) in goals.into_iter().enumerate() {
+                    let got = solve(i, &a)?;
                     if got.concl() != &a {
                         return Err("symex: premise mismatch".into());
                     }
@@ -1019,11 +1039,10 @@ impl Context {
             }
         }
         let mut th = beta_rule(&m.instantiate(body)?)?;
+        let mut index = 0;
         while let Some((a, _)) = dest_binary("==>", th.concl()) {
-            let got = match ready.iter().find(|r| *r.concl() == a) {
-                Some(r) => r.clone(),
-                None => self.sx_prem(g, defs, &pc, &a, k)?,
-            };
+            let got = solve(index, &a)?;
+            index += 1;
             th = mp(&th, &got)?;
         }
         Ok(th)
@@ -1287,6 +1306,19 @@ impl Context {
         Simp::new(&equalities).ok()?.conv(condition).ok()
     }
 
+    fn word_condition(&self, condition: &Term) -> Res<Vec<Thm>> {
+        if !has_const(condition, "WADD") && !has_const(condition, "WSUB") {
+            return Ok(vec![]);
+        }
+        let Some(word) = self.thms.get("WORD_def") else { return Ok(vec![]) };
+        let defs = ["WADD_def", "WSUB_def", "WORD_def"].iter().filter_map(|s| self.thms.get(*s).cloned()).collect::<Vec<_>>();
+        let eq = Simp::new(&defs)?.conv(condition)?;
+        if rhs(&eq)? == *condition {
+            return Ok(vec![]);
+        }
+        Ok(vec![word.clone(), Thm::eq_mp(&eq, &Thm::assume(condition)?)?])
+    }
+
     fn single_flag(&self, g: &Goal, condition: &Term) -> Option<Thm> {
         let test = dest_unary("~", condition).unwrap_or_else(|| condition.clone());
         let (sum, expected) = test.dest_eq()?;
@@ -1390,6 +1422,7 @@ impl Context {
                         }
                     }
                 }
+                got.extend(self.word_condition(&c2)?);
                 if dest_binary("/\\", &c2).is_some() {
                     got.extend(conjuncts(&Thm::assume(&c2)?)?);
                 }

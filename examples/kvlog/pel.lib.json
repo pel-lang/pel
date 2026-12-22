@@ -1,0 +1,14 @@
+{
+  "name": "kvlog",
+  "version": "0.1.0",
+  "exports": [
+    "recover"
+  ],
+  "dependencies": [
+    {
+      "name": "kvprotocol",
+      "version": "0.1.0",
+      "path": "../kvprotocol"
+    }
+  ]
+}

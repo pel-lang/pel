@@ -216,25 +216,11 @@ pub(crate) fn marks(name: &str, kind: &str, text: &str, printed: &str) -> Res<(S
         return Ok((main, (vec![], loops, calls, returns)));
     }
     let known = asserted.len() == preds.len();
-    let line = printed.lines().find(|l| l.starts_with(&tag)).ok_or("direct: the marked code is missing")?;
-    let list: Vec<&str> = line.split("Cons ").skip(1).collect();
-    let mut out = vec![];
-    for (j, p) in preds.into_iter().enumerate() {
-        let key = format!("(Movz 10 {})", MARK + j);
-        if main.contains(&key) {
-            return Err("direct: the code uses a marker number".into());
-        }
-        let at = list.iter().position(|i| i.trim().starts_with(&key)).ok_or("direct: an assert marker is missing")?;
-        out.push((4 * (at - 2 * j), p, if known { self::nth(&lines, j) } else { 0 }));
-    }
-    if list.len() != main.split("Cons ").count() - 1 + 2 * out.len() {
-        return Err("direct: the marked code has an unexpected size".into());
-    }
+    let places = crate::points::places(printed, name, preds.len())?;
+    let out = preds.into_iter().zip(places).enumerate().map(|(j, (p, place))| {
+        (place.pc, p, if known { asserted[j] } else { 0 })
+    }).collect();
     Ok((main, (out, loops, calls, returns)))
-}
-
-fn nth(lines: &[(char, u32)], j: usize) -> u32 {
-    lines.iter().filter(|l| l.0 == 'a').nth(j).map(|l| l.1).unwrap_or(0)
 }
 
 pub(crate) fn ident_replace(text: &str, from: &str, to: &str) -> String {

@@ -3,7 +3,8 @@
 Each invocation starts with an empty 64 KiB [byte map](../bytemap).
 The command reads requests from standard input and writes one reply
 per complete request to standard output. All header fields are single
-bytes. No padding or terminators are needed.
+bytes. No padding or terminators are needed. The command and the
+[log reader](../kvlog) share the [definition of an update](../kvprotocol/command.peli).
 
 | Operation | Request | Reply |
 | --- | --- | --- |
