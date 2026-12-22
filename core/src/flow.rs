@@ -6,7 +6,7 @@ mod proof;
 mod solve;
 mod spec;
 
-use crate::model::{Cmp, Declaration, Id, Obligation, Reason, Region, Size, Test, Value};
+use crate::model::{Cmp, Declaration, Id, Obligation, Reason, Region, Size, Test, Value, Version};
 use crate::parse::Op;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -39,7 +39,10 @@ pub enum Node {
     Answer,
     Decide(Term, Cmp, Term),
     Spec(usize, usize),
-    Load(Region, Term, Size),
+    Load(Term, Region, Term, Size),
+    Store(Term, Region, Term, Term, Size),
+    Memory,
+    After,
     Add(Term, Term),
     Sub(Term, Term),
     Mul(Term, Term),
@@ -94,6 +97,7 @@ enum Item {
     Need(usize, Reason, Claim),
     Typed(Term, Fact),
     Learned(Claim, usize, usize, usize),
+    Write(Term),
 }
 
 impl Item {
@@ -102,14 +106,15 @@ impl Item {
             Self::Need(_, _, claim) => claim.is_plain().then_some(claim.goal),
             Self::Typed(_, fact) => Some(*fact),
             Self::Learned(claim, ..) => claim.is_plain().then_some(claim.goal),
+            Self::Write(_) => None,
         }
     }
 
-    fn claim(&self) -> Claim {
+    fn claim(&self) -> Option<Claim> {
         match self {
-            Self::Need(_, _, claim) => claim.clone(),
-            Self::Typed(_, fact) => (*fact).into(),
-            Self::Learned(claim, ..) => claim.clone(),
+            Self::Need(_, _, claim) | Self::Learned(claim, ..) => Some(claim.clone()),
+            Self::Typed(_, fact) => Some((*fact).into()),
+            Self::Write(_) => None,
         }
     }
 }
@@ -155,10 +160,17 @@ struct Block {
     items: Vec<Item>,
     loops: Vec<usize>,
     rank: Option<(Term, Term)>,
+    memory: Option<Term>,
+    left: Option<Term>,
+    fresh: Option<usize>,
     end: End,
 }
 
 impl Block {
+    fn owned(&self) -> impl Iterator<Item = usize> + '_ {
+        self.params.iter().copied().chain(self.fresh)
+    }
+
     fn targets(&self) -> Vec<usize> {
         match &self.end {
             End::Jump(to, _) => vec![*to],
@@ -289,19 +301,28 @@ impl Flow {
         }
         let x = Term(self.nodes.len());
         self.free.push(match node {
-            Node::Num(_) | Node::Arg(_) | Node::Answer => BTreeSet::new(),
+            Node::Num(_) | Node::Arg(_) | Node::Answer | Node::Memory | Node::After => {
+                BTreeSet::new()
+            }
             Node::Spec(_, list) => {
                 let mut out = BTreeSet::new();
                 for actual in &self.lists[list] {
                     match actual {
-                        Actual::Slice(_, a, b) => out.extend(&self.free[a.0] | &self.free[b.0]),
+                        Actual::Slice(m, _, a, b) => {
+                            for x in [m, a, b] {
+                                out.extend(&self.free[x.0]);
+                            }
+                        }
                         Actual::Scalar(a) => out.extend(&self.free[a.0]),
                     }
                 }
                 out
             }
             Node::Param(p) => BTreeSet::from([p]),
-            Node::Load(_, index, _) => self.free[index.0].clone(),
+            Node::Load(m, _, index, _) => &self.free[m.0] | &self.free[index.0],
+            Node::Store(m, _, index, x, _) => {
+                &(&self.free[m.0] | &self.free[index.0]) | &self.free[x.0]
+            }
             Node::Wrap(a) | Node::Pow2(a) => self.free[a.0].clone(),
             Node::Decide(a, _, b)
             | Node::Add(a, b)
@@ -320,64 +341,53 @@ impl Flow {
         self.term(Node::Num(n))
     }
 
+    fn children(&mut self, x: Term, with: &mut dyn FnMut(&mut Self, Term) -> Term) -> Term {
+        let node = match self.node(x) {
+            Node::Num(_)
+            | Node::Arg(_)
+            | Node::Param(_)
+            | Node::Answer
+            | Node::Memory
+            | Node::After => return x,
+            Node::Wrap(a) => Node::Wrap(with(self, a)),
+            Node::Pow2(a) => Node::Pow2(with(self, a)),
+            Node::Decide(a, op, b) => Node::Decide(with(self, a), op, with(self, b)),
+            Node::Add(a, b) => Node::Add(with(self, a), with(self, b)),
+            Node::Sub(a, b) => Node::Sub(with(self, a), with(self, b)),
+            Node::Mul(a, b) => Node::Mul(with(self, a), with(self, b)),
+            Node::Div(a, b) => Node::Div(with(self, a), with(self, b)),
+            Node::Mod(a, b) => Node::Mod(with(self, a), with(self, b)),
+            Node::Bits(op, a, b) => Node::Bits(op, with(self, a), with(self, b)),
+            Node::Load(m, region, index, size) => {
+                Node::Load(with(self, m), region, with(self, index), size)
+            }
+            Node::Store(m, region, index, value, size) => Node::Store(
+                with(self, m),
+                region,
+                with(self, index),
+                with(self, value),
+                size,
+            ),
+            Node::Spec(k, list) => {
+                let mut out = Vec::new();
+                for actual in self.lists[list].clone() {
+                    out.push(match actual {
+                        Actual::Slice(m, region, a, b) => {
+                            Actual::Slice(with(self, m), region, with(self, a), with(self, b))
+                        }
+                        Actual::Scalar(a) => Actual::Scalar(with(self, a)),
+                    });
+                }
+                Node::Spec(k, self.list(out))
+            }
+        };
+        self.term(node)
+    }
+
     fn replace(&mut self, x: Term, with: &BTreeMap<usize, Term>) -> Term {
         match self.node(x) {
-            Node::Num(_) | Node::Arg(_) | Node::Answer => x,
-            Node::Spec(k, list) => {
-                let list = self.lists[list]
-                    .clone()
-                    .into_iter()
-                    .map(|actual| match actual {
-                        Actual::Slice(region, a, b) => {
-                            Actual::Slice(region, self.replace(a, with), self.replace(b, with))
-                        }
-                        Actual::Scalar(a) => Actual::Scalar(self.replace(a, with)),
-                    })
-                    .collect();
-                let list = self.list(list);
-                self.term(Node::Spec(k, list))
-            }
             Node::Param(p) => with.get(&p).copied().unwrap_or(x),
-            Node::Div(a, b) => {
-                let (a, b) = (self.replace(a, with), self.replace(b, with));
-                self.term(Node::Div(a, b))
-            }
-            Node::Mod(a, b) => {
-                let (a, b) = (self.replace(a, with), self.replace(b, with));
-                self.term(Node::Mod(a, b))
-            }
-            Node::Bits(op, a, b) => {
-                let (a, b) = (self.replace(a, with), self.replace(b, with));
-                self.term(Node::Bits(op, a, b))
-            }
-            Node::Wrap(a) => {
-                let a = self.replace(a, with);
-                self.term(Node::Wrap(a))
-            }
-            Node::Pow2(a) => {
-                let a = self.replace(a, with);
-                self.term(Node::Pow2(a))
-            }
-            Node::Decide(a, op, b) => {
-                let (a, b) = (self.replace(a, with), self.replace(b, with));
-                self.term(Node::Decide(a, op, b))
-            }
-            Node::Load(region, index, size) => {
-                let index = self.replace(index, with);
-                self.term(Node::Load(region, index, size))
-            }
-            Node::Add(a, b) => {
-                let (a, b) = (self.replace(a, with), self.replace(b, with));
-                self.term(Node::Add(a, b))
-            }
-            Node::Sub(a, b) => {
-                let (a, b) = (self.replace(a, with), self.replace(b, with));
-                self.term(Node::Sub(a, b))
-            }
-            Node::Mul(a, b) => {
-                let (a, b) = (self.replace(a, with), self.replace(b, with));
-                self.term(Node::Mul(a, b))
-            }
+            _ => self.children(x, &mut |flow, y| flow.replace(y, with)),
         }
     }
 
@@ -441,8 +451,14 @@ impl Flow {
                 };
                 Node::Param(p)
             }
-            Value::Read(_, region, index, size) => {
-                Node::Load(region, self.import(law, index)?, size)
+            Value::Read(version, region, index, size) => {
+                let memory = self.term(match version {
+                    Version::Entry => Node::Memory,
+                    Version::Final if law.signature.writes(region) => Node::After,
+                    Version::Final => Node::Memory,
+                    _ => return None,
+                });
+                Node::Load(memory, region, self.import(law, index)?, size)
             }
             Value::Plus(a, b) => Node::Add(self.import(law, a)?, self.import(law, b)?),
             Value::Times(a, b) => Node::Mul(self.import(law, a)?, self.import(law, b)?),
@@ -455,8 +471,8 @@ impl Flow {
         Some(self.term(node))
     }
 
-    fn finished(&mut self, claim: &Claim, answer: Term) -> Claim {
-        let mut swap = |x: Term| self.answered(x, answer);
+    fn finished(&mut self, claim: &Claim, answer: Term, memory: Term) -> Claim {
+        let mut swap = |x: Term| self.answered(x, answer, memory);
         Claim {
             bound: claim.bound.map(|(p, lo, hi)| (p, swap(lo), swap(hi))),
             guards: claim
@@ -468,66 +484,11 @@ impl Flow {
         }
     }
 
-    fn answered(&mut self, x: Term, answer: Term) -> Term {
+    fn answered(&mut self, x: Term, answer: Term, memory: Term) -> Term {
         match self.node(x) {
             Node::Answer => answer,
-            Node::Num(_) | Node::Arg(_) | Node::Param(_) => x,
-            Node::Div(a, b) => {
-                let (a, b) = (self.answered(a, answer), self.answered(b, answer));
-                self.term(Node::Div(a, b))
-            }
-            Node::Mod(a, b) => {
-                let (a, b) = (self.answered(a, answer), self.answered(b, answer));
-                self.term(Node::Mod(a, b))
-            }
-            Node::Bits(op, a, b) => {
-                let (a, b) = (self.answered(a, answer), self.answered(b, answer));
-                self.term(Node::Bits(op, a, b))
-            }
-            Node::Wrap(a) => {
-                let a = self.answered(a, answer);
-                self.term(Node::Wrap(a))
-            }
-            Node::Pow2(a) => {
-                let a = self.answered(a, answer);
-                self.term(Node::Pow2(a))
-            }
-            Node::Decide(a, op, b) => {
-                let (a, b) = (self.answered(a, answer), self.answered(b, answer));
-                self.term(Node::Decide(a, op, b))
-            }
-            Node::Load(region, index, size) => {
-                let index = self.answered(index, answer);
-                self.term(Node::Load(region, index, size))
-            }
-            Node::Add(a, b) => {
-                let (a, b) = (self.answered(a, answer), self.answered(b, answer));
-                self.term(Node::Add(a, b))
-            }
-            Node::Sub(a, b) => {
-                let (a, b) = (self.answered(a, answer), self.answered(b, answer));
-                self.term(Node::Sub(a, b))
-            }
-            Node::Mul(a, b) => {
-                let (a, b) = (self.answered(a, answer), self.answered(b, answer));
-                self.term(Node::Mul(a, b))
-            }
-            Node::Spec(k, list) => {
-                let list = self.lists[list]
-                    .clone()
-                    .into_iter()
-                    .map(|actual| match actual {
-                        Actual::Slice(region, a, b) => Actual::Slice(
-                            region,
-                            self.answered(a, answer),
-                            self.answered(b, answer),
-                        ),
-                        Actual::Scalar(a) => Actual::Scalar(self.answered(a, answer)),
-                    })
-                    .collect();
-                let list = self.list(list);
-                self.term(Node::Spec(k, list))
-            }
+            Node::After => memory,
+            _ => self.children(x, &mut |flow, y| flow.answered(y, answer, memory)),
         }
     }
 
@@ -581,7 +542,7 @@ impl Flow {
             .entries
             .iter()
             .map(|&from| {
-                let map = match &self.blocks[from].end {
+                let mut map: BTreeMap<_, _> = match &self.blocks[from].end {
                     End::Jump(_, args) => self.blocks[to]
                         .params
                         .iter()
@@ -590,6 +551,8 @@ impl Flow {
                         .collect(),
                     _ => BTreeMap::new(),
                 };
+                let block = &self.blocks[from];
+                map.extend(self.blocks[to].fresh.zip(block.left));
                 (from, map)
             })
             .collect()

@@ -601,6 +601,26 @@ is a state machine over bytes with a stack of open arrays and objects.
 The result `Valid` or `Invalid` agrees with it. The function answers
 `Deep` past 61 open levels. It does not check UTF-8.
 
+A loop can write to a slice. Each write makes a new version of memory,
+and a clause names the version at its place. `old(...)` reads the
+version at entry, and `snapshot before = a;` keeps the current one. An
+invariant states which bytes a loop has written and which it left alone.
+
+```
+while i < src.len()
+    invariant i <= src.len(),
+        forall j in 0..i: dst[j] == src[j],
+        forall j in i..dst.len(): dst[j] == old(dst[j])
+```
+
+The compiler proves that a specification function gives the same value
+for two views with equal bytes in the part it reads.
+[strip](examples/strip.pel) uses this to relate a hash of its output to
+its input. A lemma can compare two slices, and `forall v in 0..256:`
+before a call applies it to each `v`. [sort](examples/sort.pel) proves
+that the bytes are in order and that each value occurs as often as
+before.
+
 A caller cannot import a contract with a specification function yet.
 
 General alias reasoning between dynamic offsets is outside this subset.

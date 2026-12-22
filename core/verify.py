@@ -250,6 +250,7 @@ def basis(prover, theories, model=MODEL):
                 "blocks",
                 "reads",
                 "writes",
+                "stores",
                 "search",
             )
         inputs = [(folder / (part + ".thy")).read_bytes() for part in parts]

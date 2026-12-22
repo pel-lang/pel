@@ -33,7 +33,8 @@ impl Flow {
             },
             Node::Pow2(_) => (1, 1 << 63),
             Node::Arg(_) | Node::Answer | Node::Spec(..) => (0, MAX),
-            Node::Load(_, _, size) => (0, size.limit() - 1),
+            Node::Load(.., size) => (0, size.limit() - 1),
+            Node::Store(..) | Node::Memory | Node::After => return None,
             Node::Add(a, b) => {
                 let (a, b) = (self.range(a, known, facts)?, self.range(b, known, facts)?);
                 (a.0 + b.0, (a.1 + b.1).min(MAX))
@@ -169,7 +170,7 @@ impl Flow {
     pub(super) fn reaches(&self, block: usize, param: usize) -> bool {
         let mut at = self.blocks[block].above;
         while let Some(k) = at {
-            if self.blocks[k].params.contains(&param) {
+            if self.blocks[k].params.contains(&param) || self.blocks[k].fresh == Some(param) {
                 return true;
             }
             at = self.blocks[k].above;

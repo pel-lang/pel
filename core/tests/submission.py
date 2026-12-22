@@ -1,4 +1,5 @@
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import hashlib
 import json
@@ -689,73 +690,58 @@ class Submission(unittest.TestCase):
             "refers_back": ("parse_index", "main"),
         }
         between = {"refers_back": ["operand/main.pel"]}
-        with Session(BIN, ROOT / "prover/theories") as session:
-            for name, (leaf, body) in fields.items():
-                outer = "field_index" if name == "field_loop" else name
-                rule = examples / leaf / (folds[leaf] + ".pel")
-                if name == outer:
-                    claims[name] = claim(
-                        examples / name / "interface.peli",
-                        self.work / (name + "-claim"),
-                        "--caller",
-                        "--relation",
-                        rule,
-                    )
-                texts = [
-                    declare([rule.read_bytes()], (examples / path).read_bytes())
-                    for path in (
-                        f"{leaf}/main.pel",
-                        f"{leaf}/interface.peli",
-                        *between.get(name, ()),
-                        f"{outer}/{body}.pel",
-                    )
-                ]
-                export = self.work / (name + "-export")
-                session.check(
-                    texts[0], interface=texts[1], callers=texts[2:], output=export
-                )
-                packages[name] = self.work / (name + "-pack")
-                packages[name].mkdir()
-                pack(export, packages[name])
-            for name in [*folds, *calls]:
-                if name in folds:
-                    leaf = name
-                    policy = examples / name / (folds[name] + ".pel")
-                    args = {"fold": policy.read_bytes()}
-                    mode = "--fold"
-                else:
-                    leaf, steps = calls[name]
-                    policy = examples / name / "interface.peli"
-                    args = {
-                        "interface": (examples / leaf / "interface.peli").read_bytes(),
-                        "callers": [
-                            (examples / step / "main.pel").read_bytes()
-                            for step in steps
-                        ],
-                    }
-                    mode = "--caller"
-                claims[name] = claim(policy, self.work / (name + "-claim"), mode)
-                folder = self.work / (name + "-export")
-                session.check(
-                    (examples / (leaf + ".pel")).read_bytes(), output=folder, **args
-                )
-                packages[name] = self.work / (name + "-pack")
-                packages[name].mkdir()
-                pack(folder, packages[name])
 
-            alternate = self.work / "field-loop"
-            session.check(
-                (examples / "common.pel").read_bytes(),
-                interface=(examples / "common/interface.peli").read_bytes(),
-                callers=[
-                    (examples / "equal/main.pel").read_bytes(),
-                    (examples / "field_is/loop.pel").read_bytes(),
-                ],
-                output=alternate,
-            )
-            loop = self.work / "loop-pack"
-            loop.mkdir()
-            pack(alternate, loop)
+        def export(name, source, **options):
+            folder = self.work / (name + "-export")
+            with Session(BIN, ROOT / "prover/theories") as session:
+                session.check(source, output=folder, **options)
+            packages[name] = self.work / (name + "-pack")
+            packages[name].mkdir()
+            pack(folder, packages[name])
+
+        tasks = []
+        for name, (leaf, body) in fields.items():
+            outer = "field_index" if name == "field_loop" else name
+            rule = examples / leaf / (folds[leaf] + ".pel")
+            if name == outer:
+                claims[name] = claim(
+                    examples / name / "interface.peli",
+                    self.work / (name + "-claim"),
+                    "--caller",
+                    "--relation",
+                    rule,
+                )
+            source, interface, *callers = [
+                declare([rule.read_bytes()], (examples / path).read_bytes())
+                for path in (
+                    f"{leaf}/main.pel",
+                    f"{leaf}/interface.peli",
+                    *between.get(name, ()),
+                    f"{outer}/{body}.pel",
+                )
+            ]
+            tasks.append((name, source, {"interface": interface, "callers": callers}))
+        for name, rule in folds.items():
+            policy = examples / name / (rule + ".pel")
+            claims[name] = claim(policy, self.work / (name + "-claim"), "--fold")
+            source = (examples / (name + ".pel")).read_bytes()
+            tasks.append((name, source, {"fold": policy.read_bytes()}))
+        steps = {name: [step + "/main" for step in calls[name][1]] for name in calls}
+        steps["loop"] = ["equal/main", "field_is/loop"]
+        for name, callers in steps.items():
+            leaf = "common" if name == "loop" else calls[name][0]
+            if name != "loop":
+                policy = examples / name / "interface.peli"
+                claims[name] = claim(policy, self.work / (name + "-claim"), "--caller")
+            options = {
+                "interface": (examples / leaf / "interface.peli").read_bytes(),
+                "callers": [(examples / (c + ".pel")).read_bytes() for c in callers],
+            }
+            tasks.append((name, (examples / (leaf + ".pel")).read_bytes(), options))
+        with ThreadPoolExecutor(5) as pool:
+            for done in [pool.submit(export, n, s, **o) for n, s, o in tasks]:
+                done.result()
+        loop = packages["loop"]
 
         selections = [
             ("number", 2, "parse_index", "read_be32"),
