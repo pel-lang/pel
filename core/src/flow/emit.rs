@@ -76,7 +76,12 @@ impl Flow {
 
     fn operands(&self, x: Term) -> Vec<Term> {
         match self.node(x) {
-            Node::Num(_) | Node::Arg(_) | Node::Param(_) => Vec::new(),
+            Node::Num(_)
+            | Node::Arg(_)
+            | Node::Param(_)
+            | Node::Answer
+            | Node::Spec(..)
+            | Node::Decide(..) => Vec::new(),
             Node::Load(region, index, _) => {
                 let base = self.ids[&Node::Arg(region.0)];
                 vec![base, index]
@@ -292,6 +297,9 @@ impl Flow {
             }),
             Node::Mul(..) => m.code.push(Insn::Mul(d, regs[0], regs[1])),
             Node::Arg(_) | Node::Param(_) => return Err("missing register for an input".into()),
+            Node::Answer | Node::Spec(..) | Node::Decide(..) => {
+                return Err("a specification function has no machine code".into())
+            }
         }
         m.hold(x, d);
         Ok(())

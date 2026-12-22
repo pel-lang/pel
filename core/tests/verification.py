@@ -748,6 +748,62 @@ class Verification(unittest.TestCase):
         with self.assertRaisesRegex(Rejected, "cannot prove progress"):
             self.session.check(b"fn f() -> usize " + endless)
 
+    def test_specification_functions(self):
+        def reject(source, cause):
+            with self.subTest(cause=cause), self.assertRaisesRegex(Rejected, cause):
+                self.session.check(source)
+
+        def swap(text, old, new):
+            self.assertIn(old, text)
+            return text.replace(old, new, 1)
+
+        for name in ("checksum", "quoted"):
+            source = example(name)
+            body = source.index(b"\n{\n", source.index(b"\nfn "))
+            with self.subTest(name=name):
+                self.session.check(source, interface=source[:body] + b";")
+        source = example("checksum")
+        body = source.index(b"\n{\n", source.index(b"\nfn "))
+        weaker = swap(source[:body], b"0 } else", b"1 } else") + b";"
+        with self.assertRaisesRegex(Rejected, "selected contract"):
+            self.session.check(source, interface=weaker)
+        reject(swap(source, b"n + s[i]", b"n + s[0]"), "line 9: cannot prove invariant")
+        reject(
+            swap(source, b"n == total(s, i), ", b""), "line 12: cannot prove postcond"
+        )
+        reject(swap(source, b"return n;", b"return total(s, 0);"), "no machine code")
+        reject(swap(source, b"total(s, n - 1)", b"total(s, n)"), "line 1: .* n - 1")
+        reject(swap(source, b"total(s, n - 1)", b"total(s)"), "takes 2 arguments")
+        quoted = example("quoted")
+        reject(
+            swap(quoted, b"m = Mode::Escaped", b"m = Mode::Inside"), "prove invariant"
+        )
+
+    def test_quantified_invariants(self):
+        source = b"""fn first(s: &[u8], x: u8) -> usize
+    ensures result <= s.len(),
+        forall j in 0..result: s[j] != x,
+        result < s.len() ==> s[result] == x
+{
+    let mut i = 0;
+    while i < s.len()
+        invariant i <= s.len(), forall j in 0..i: s[j] != x
+    {
+        if s[i] == x { return i; }
+        i = i + 1;
+    }
+    return i;
+}"""
+        self.session.check(source, interface=source[: source.index(b"\n{")] + b";")
+        for old, new, cause in (
+            (b"return i; }", b"return i + 1; }", "postcondition"),
+            (b"s[i] == x", b"s[0] == x", "postcondition"),
+            (b"0..i: s[j] != x\n    {", b"0..i + 1: s[j] != x\n    {", "invariant"),
+        ):
+            self.assertIn(old, source)
+            with self.subTest(new=new), self.assertRaisesRegex(Rejected, cause):
+                self.session.check(source.replace(old, new))
+
     def test_searches_in_a_window(self):
         head = (
             b"fn after(s: &[u8], at: usize, x: usize) -> usize "

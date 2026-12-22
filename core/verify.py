@@ -819,7 +819,9 @@ class Session(contextlib.ExitStack):
                         "client", proofs, [proof_text], "applies"
                     )
                 except Rejected as e:
-                    if interface is not None and "instance:" in str(e):
+                    if interface is not None and re.search(
+                        r"\b(instance|same_\w+):", str(e)
+                    ):
                         raise Rejected(
                             f"the source does not establish the selected contract\n{e}"
                         ) from e

@@ -80,7 +80,12 @@ fn lower(expr: &mut Expr, line: usize, out: &mut Vec<Line>) -> Result<(), String
             lower(&mut c.2, line, out)?;
         }
         Expr::At(_, i, _) | Expr::Matches(_, i, _) => lower(i, line, out)?,
-        Expr::Num(_) | Expr::Variant(..) | Expr::Old(_) | Expr::Name(_) | Expr::Length(_) => {}
+        Expr::Num(_)
+        | Expr::Variant(..)
+        | Expr::Old(_)
+        | Expr::Name(_)
+        | Expr::Length(_)
+        | Expr::Spec(..) => {}
     }
     Ok(())
 }

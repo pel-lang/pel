@@ -66,6 +66,7 @@ impl<E> super::Terms<'_, E> {
             terms.extend(derived);
             terms.extend(self.relation());
         }
+        terms.extend(self.source.library.clauses.iter().cloned());
         terms.push(self.frame());
         terms
     }

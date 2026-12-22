@@ -544,6 +544,31 @@ the two sides of its condition closer on every back edge. The recipient
 checks the contract directly against the machine code. Folds, searches
 and writes in such functions are not supported yet.
 
+## Specification functions
+
+A `spec fn` describes a value for contracts and invariants. It has no
+machine code. Its numbers are natural numbers without a width.
+
+```
+spec fn total(s: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else { total(s, n - 1) + s[n - 1] }
+}
+```
+
+It can use slices, scalars, enums, `let`, `if` and other specification
+functions defined before it. A recursive function starts with
+`if n == 0` and calls itself with `n - 1`. Reading past a slice or
+subtracting below zero gives an unspecified value.
+
+A loop states what it keeps true with `invariant`. The compiler checks
+each clause at entry and on every back edge. A clause can use `forall`
+and `==>`. [checksum](examples/checksum.pel) sums a slice.
+[quoted](examples/quoted.pel) follows a state machine with escapes. A
+declaration carries the specification functions it uses, so a recipient
+can accept another implementation of the same contract.
+
+A caller cannot import a contract with a specification function yet.
+
 General alias reasoning between dynamic offsets is outside this subset.
 The compiler can reject valid programs outside its instruction, register
 or proof limits.

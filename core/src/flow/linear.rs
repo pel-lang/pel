@@ -54,7 +54,12 @@ impl Flow {
                     out.atoms.insert(x, 1);
                 }
             },
-            Node::Arg(_) | Node::Param(_) | Node::Load(..) => {
+            Node::Arg(_)
+            | Node::Param(_)
+            | Node::Load(..)
+            | Node::Answer
+            | Node::Spec(..)
+            | Node::Decide(..) => {
                 out.atoms.insert(x, 1);
             }
         }
@@ -91,11 +96,6 @@ impl Flow {
         match op {
             Cmp::Eq => {
                 self.entails(facts, Fact(a, Cmp::Le, b)) && self.entails(facts, Fact(b, Cmp::Le, a))
-            }
-            Cmp::Ne => {
-                facts.contains(&Fact(b, op, a))
-                    || self.entails(facts, Fact(a, Cmp::Lt, b))
-                    || self.entails(facts, Fact(b, Cmp::Lt, a))
             }
             _ => {
                 let mut scope = self.scope(goal);
@@ -138,16 +138,6 @@ impl Flow {
                 return false;
             }
         }
-        for Fact(a, op, b) in facts.iter().filter(|f| f.1 == Cmp::Ne) {
-            for (low, high) in [(*a, *b), (*b, *a)] {
-                let weak = Fact(low, Cmp::Le, high);
-                let strict = Fact(low, Cmp::Lt, high);
-                if *op == Cmp::Ne && facts.contains(&weak) && self.rows(strict, &mut rest).is_none()
-                {
-                    return false;
-                }
-            }
-        }
         loop {
             let before = rows.len();
             rest.retain(|row| {
@@ -168,7 +158,80 @@ impl Flow {
         }));
         rows.sort();
         rows.dedup();
-        self.contradiction(rows)
+        let mut apart = Vec::new();
+        for &Fact(a, op, b) in facts {
+            if op == Cmp::Ne {
+                let mut pair = Vec::new();
+                if self.rows(Fact(a, Cmp::Lt, b), &mut pair).is_none()
+                    || self.rows(Fact(b, Cmp::Lt, a), &mut pair).is_none()
+                {
+                    return false;
+                }
+                if pair[0].atoms.keys().all(|x| atoms.contains(x)) {
+                    apart.push(pair);
+                }
+            }
+        }
+        self.absurd(rows, apart)
+    }
+
+    pub(super) fn inconsistent(&self, facts: &[Fact]) -> bool {
+        let mut groups = Vec::<(BTreeSet<Term>, Vec<Fact>)>::new();
+        for &fact in facts {
+            let mut rows = Vec::new();
+            let apart = Fact(fact.0, Cmp::Le, fact.2);
+            let shape = if fact.1 == Cmp::Ne { apart } else { fact };
+            if self.rows(shape, &mut rows).is_none() {
+                return false;
+            }
+            let mut atoms = rows[0].atoms.keys().copied().collect::<BTreeSet<_>>();
+            let mut members = vec![fact];
+            groups.retain(|(other, facts)| {
+                let apart = other.is_disjoint(&atoms);
+                if !apart {
+                    atoms.extend(other);
+                    members.extend(facts);
+                }
+                apart
+            });
+            groups.push((atoms, members));
+        }
+        groups.iter().any(|(_, facts)| {
+            facts
+                .iter()
+                .find(|f| f.1 != Cmp::Ne)
+                .is_some_and(|&first| self.refuted(facts, first))
+        })
+    }
+
+    fn absurd(&self, mut rows: Vec<Row>, mut apart: Vec<Vec<Row>>) -> bool {
+        if self.contradiction(rows.clone()) {
+            return true;
+        }
+        loop {
+            let before = apart.len();
+            let mut absurd = false;
+            apart.retain(|pair| {
+                let closed = [0, 1].map(|side| {
+                    let mut with = rows.clone();
+                    with.push(pair[side].clone());
+                    self.contradiction(with)
+                });
+                match closed {
+                    [true, true] => absurd = true,
+                    [true, false] => rows.push(pair[1].clone()),
+                    [false, true] => rows.push(pair[0].clone()),
+                    [false, false] => return true,
+                }
+                false
+            });
+            if absurd {
+                return true;
+            }
+            if apart.len() == before {
+                return false;
+            }
+        }
     }
 
     fn contradiction(&self, mut rows: Vec<Row>) -> bool {

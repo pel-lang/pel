@@ -1,9 +1,8 @@
-use super::{Block, End, Fact, Flow, Item, Node, Term};
+use super::spec::{tag, Env, Tag};
+use super::{Block, Claim, End, Fact, Flow, Item, Node, Term};
 use crate::model::{Cmp, Reason, Region, Size, Width};
 use crate::parse::{Condition, Expr, Function, Guard, Line, Stmt};
 use std::collections::{BTreeMap, HashMap};
-
-type Tag = Option<Width>;
 
 #[derive(Clone)]
 struct Slot {
@@ -30,15 +29,7 @@ struct Builder<'a> {
     function: &'a Function,
     flow: Flow,
     loops: Vec<Loop>,
-    pure: bool,
     line: usize,
-}
-
-fn tag(width: Width) -> Tag {
-    match width {
-        Width::Bool | Width::Enum(_) => Some(width),
-        Width::Byte | Width::Word => None,
-    }
 }
 
 fn assigned(lines: &[Line], out: &mut Vec<String>) {
@@ -63,8 +54,8 @@ fn brief(rest: &[Line]) -> bool {
             .all(|line| matches!(line.1, Stmt::Let(..) | Stmt::Set(..)))
 }
 
-pub fn build(function: &Function) -> Result<Flow, String> {
-    let mut b = Builder {
+fn builder(function: &Function) -> Builder<'_> {
+    Builder {
         function,
         flow: Flow {
             nodes: Vec::new(),
@@ -74,19 +65,46 @@ pub fn build(function: &Function) -> Result<Flow, String> {
             order: Vec::new(),
             params: 0,
             globals: Vec::new(),
+            specs: Vec::new(),
+            lists: Vec::new(),
+            labels: BTreeMap::new(),
+            ensures: Vec::new(),
+            rich: false,
         },
         loops: Vec::new(),
-        pure: true,
         line: 1,
-    };
+    }
+}
+
+pub fn build(function: &Function) -> Result<Flow, String> {
+    let mut b = builder(function);
     b.run().map_err(|e| format!("line {}: {e}", b.line))?;
+    Ok(b.flow)
+}
+
+pub(super) fn contract(function: &Function) -> Result<Flow, String> {
+    let mut b = builder(function);
+    b.prepare().map_err(|e| format!("line {}: {e}", b.line))?;
     Ok(b.flow)
 }
 
 impl Builder<'_> {
     fn run(&mut self) -> Result<(), String> {
+        let cursor = self.prepare()?;
+        self.start(cursor.block);
+        if !self.lines(cursor, &self.function.body)?.is_empty() {
+            return Err("missing return on this path".into());
+        }
+        Ok(())
+    }
+
+    fn prepare(&mut self) -> Result<Cursor, String> {
         let f = self.function;
         f.signature.validate()?;
+        for (index, spec) in f.specs.iter().enumerate() {
+            self.line = spec.line;
+            self.flow.define(index, spec)?;
+        }
         if f.signature.has_writes() {
             return Err("the control graph does not support writable slices yet".into());
         }
@@ -120,17 +138,39 @@ impl Builder<'_> {
             block: entry,
             names,
         };
-        for (_, c) in &f.requires {
-            if let Ok(fact) = self.condition(&cursor, c) {
-                self.flow.globals.push(fact);
+        let mut env = self.environment(&cursor);
+        for (line, c) in &f.requires {
+            self.line = *line;
+            let fact = self.flow.compare(&env, c)?;
+            self.flow.globals.push(fact);
+        }
+        let answer = self.flow.term(Node::Answer);
+        env.scalars.insert("result".into(), (answer, tag(f.result)));
+        for (line, c) in &f.ensures {
+            self.line = *line;
+            if c.specified() {
+                let claim = self.flow.claim(&env, c)?;
+                self.flow.ensures.push(claim);
+            } else {
+                self.flow.rich |= c.range.is_some() || !c.guards.is_empty();
             }
         }
-        self.pure = false;
-        self.start(entry);
-        if self.lines(cursor, &f.body)?.is_some() {
-            return Err("missing return on this path".into());
+        self.flow.rich |= !f.specs.is_empty();
+        Ok(cursor)
+    }
+
+    fn environment(&mut self, s: &Cursor) -> Env {
+        let zero = self.flow.constant(0);
+        let mut env = Env::default();
+        for (name, slot) in &s.names {
+            env.scalars.insert(name.clone(), (slot.term, slot.tag));
         }
-        Ok(())
+        for buffer in &self.function.signature.buffers {
+            let len = self.flow.term(Node::Arg(buffer.region.length()));
+            env.slices
+                .insert(buffer.name.clone(), (buffer.region, zero, len));
+        }
+        env
     }
 
     fn block(&mut self, above: Option<usize>, via: Option<Fact>) -> usize {
@@ -166,19 +206,28 @@ impl Builder<'_> {
         Ok(())
     }
 
-    fn need(&mut self, block: usize, why: Reason, fact: Fact) {
-        if self.pure {
-            return;
+    fn require(&mut self, block: usize, line: usize, why: Reason, claim: Claim) {
+        if claim.is_plain() {
+            let before = std::mem::replace(&mut self.line, line);
+            self.need(block, why, claim.goal);
+            self.line = before;
+        } else {
+            self.flow.blocks[block]
+                .items
+                .push(Item::Need(line, why, claim));
         }
+    }
+
+    fn need(&mut self, block: usize, why: Reason, fact: Fact) {
         let trivial = match (self.flow.number(fact.0), self.flow.number(fact.2)) {
             (Some(a), Some(b)) => fact.1.test(a, b),
             _ => fact.0 == fact.2 && fact.1.test(0, 0),
         };
         let items = &self.flow.blocks[block].items;
-        if !trivial && !items.iter().any(|i| i.fact() == fact) {
+        if !trivial && !items.iter().any(|i| i.fact() == Some(fact)) {
             self.flow.blocks[block]
                 .items
-                .push(Item::Need(self.line, why, fact));
+                .push(Item::Need(self.line, why, fact.into()));
         }
     }
 
@@ -226,7 +275,7 @@ impl Builder<'_> {
                     let limit = self.flow.constant(limit);
                     let fact = Fact(value, Cmp::Le, limit);
                     let seen = self.flow.facts_after(s.block).contains(&fact);
-                    if !self.pure && !seen {
+                    if !seen {
                         self.flow.blocks[s.block]
                             .items
                             .push(Item::Typed(value, fact));
@@ -250,6 +299,9 @@ impl Builder<'_> {
                 let (a, b) = (self.scalar(s, a)?, self.scalar(s, b)?);
                 self.need(s.block, Reason::Subtraction, Fact(b, Cmp::Le, a));
                 Node::Sub(a, b)
+            }
+            Expr::Spec(..) => {
+                return Err("a specification function has no machine code".into());
             }
             Expr::Predicate(_) => {
                 return Err("compare values in a condition or a return statement".into())
@@ -301,13 +353,43 @@ impl Builder<'_> {
 
     fn settle(&mut self, block: usize, split: usize) {
         self.flow.blocks[block].above = Some(split);
-        if let [from] = self.flow.blocks[block].entries[..] {
-            if let End::Branch(fact, yes, _) = self.flow.blocks[from].end {
-                let via = if yes == block { fact } else { fact.invert() };
+        let entries = self.flow.blocks[block].entries.clone();
+        let taken = |flow: &Flow, from: usize| match flow.blocks[from].end {
+            End::Branch(fact, yes, _) if yes == block => Some(fact),
+            End::Branch(fact, ..) => Some(fact.invert()),
+            _ => None,
+        };
+        if let [from] = entries[..] {
+            if let Some(via) = taken(&self.flow, from) {
                 self.flow.blocks[block].above = Some(from);
                 self.flow.blocks[block].via = Some(via);
             }
+            return;
         }
+        let mut paths = Vec::new();
+        for from in entries {
+            let mut facts = self.route(from, split, block);
+            facts.extend(taken(&self.flow, from));
+            paths.push(facts);
+        }
+        if paths.iter().all(|p| !p.is_empty()) {
+            self.flow.blocks[block].cases = paths;
+        }
+    }
+
+    fn route(&self, from: usize, split: usize, block: usize) -> Vec<Fact> {
+        let mut facts = Vec::new();
+        let mut at = Some(from);
+        while let Some(k) = at.filter(|&k| k != split) {
+            facts.extend(self.flow.blocks[k].via);
+            at = self.flow.blocks[k].above;
+        }
+        facts.reverse();
+        facts.retain(|&f| {
+            let used = self.flow.scope(f);
+            used.iter().all(|&p| self.flow.reaches(block, p))
+        });
+        facts
     }
 
     fn join(
@@ -323,6 +405,10 @@ impl Builder<'_> {
             return Ok(incoming.pop());
         }
         let block = self.block(Some(split), None);
+        let mut paths = Vec::new();
+        for s in &incoming {
+            paths.push(self.route(s.block, split, block));
+        }
         let mut names = outer.clone();
         let mut args = vec![Vec::new(); incoming.len()];
         for (name, slot) in &mut names {
@@ -335,9 +421,16 @@ impl Builder<'_> {
                 continue;
             }
             slot.term = self.param(block);
-            for (out, value) in args.iter_mut().zip(values) {
+            for ((out, value), path) in args.iter_mut().zip(values).zip(&mut paths) {
                 out.push(value);
+                let used = self.flow.scope(Fact(value, Cmp::Eq, value));
+                if used.iter().all(|&p| self.flow.reaches(block, p)) {
+                    path.push(Fact(slot.term, Cmp::Eq, value));
+                }
             }
+        }
+        if paths.iter().all(|p| !p.is_empty()) {
+            self.flow.blocks[block].cases = paths;
         }
         for (s, args) in incoming.iter().zip(args) {
             self.finish(s.block, End::Jump(block, args))?;
@@ -346,7 +439,7 @@ impl Builder<'_> {
         Ok(Some(Cursor { block, names }))
     }
 
-    fn lines(&mut self, mut s: Cursor, lines: &[Line]) -> Result<Option<Cursor>, String> {
+    fn lines(&mut self, mut s: Cursor, lines: &[Line]) -> Result<Vec<Cursor>, String> {
         for (at, Line(line, stmt)) in lines.iter().enumerate() {
             self.line = *line;
             let rest = &lines[at + 1..];
@@ -394,7 +487,7 @@ impl Builder<'_> {
                         self.need(s.block, Reason::Byte, Fact(term, Cmp::Le, limit));
                     }
                     self.finish(s.block, End::Return(*line, term))?;
-                    return Ok(None);
+                    return Ok(Vec::new());
                 }
                 Stmt::If(guard, yes, no) => {
                     let split = s.block;
@@ -409,20 +502,20 @@ impl Builder<'_> {
                             block,
                             names: s.names.clone(),
                         };
-                        if let Some(mut arm) = self.lines(arm, body)? {
+                        for mut arm in self.lines(arm, body)? {
+                            arm.names.retain(|name, _| s.names.contains_key(name));
                             if copy {
-                                arm.names.retain(|name, _| s.names.contains_key(name));
                                 self.lines(arm, rest)?;
                             } else {
                                 ends.push(arm);
                             }
                         }
                     }
-                    if copy {
-                        return Ok(None);
+                    if rest.is_empty() || copy {
+                        return Ok(ends);
                     }
                     let Some(next) = self.join(split, &s.names, ends)? else {
-                        return Ok(None);
+                        return Ok(Vec::new());
                     };
                     s = next;
                 }
@@ -432,23 +525,19 @@ impl Builder<'_> {
                     if s.names.contains_key(name) {
                         return Err(format!("reserved or repeated binding '{name}'"));
                     }
-                    let (header, carried, mut inside) = self.enter(&s, body, Some(lo))?;
+                    let (header, carried, inside) =
+                        self.enter(&s, body, Some((name.as_str(), lo)))?;
                     let counter = self.flow.blocks[header].params[0];
                     let counter = self.flow.term(Node::Param(counter));
                     self.flow.blocks[header].rank = Some((hi, counter));
                     let fact = Fact(counter, Cmp::Lt, hi);
-                    inside.names.insert(
-                        name.clone(),
-                        Slot {
-                            term: counter,
-                            tag: None,
-                            mutable: false,
-                        },
-                    );
-                    let Some(next) =
-                        self.traverse(&s, header, carried, Some(counter), inside, fact, body)?
-                    else {
-                        return Ok(None);
+                    let ends =
+                        self.traverse(&s, header, carried, Some(counter), inside, fact, body)?;
+                    if rest.is_empty() {
+                        return Ok(ends.1);
+                    }
+                    let Some(next) = self.join(header, &ends.0, ends.1)? else {
+                        return Ok(Vec::new());
                     };
                     s = next;
                 }
@@ -473,22 +562,25 @@ impl Builder<'_> {
                         Cmp::Eq => return Err("a loop condition must bound its progress".into()),
                     };
                     self.flow.blocks[header].rank = Some(rank);
-                    let Some(next) =
-                        self.traverse(&s, header, carried, None, inside, fact, body)?
-                    else {
-                        return Ok(None);
+                    let ends = self.traverse(&s, header, carried, None, inside, fact, body)?;
+                    if rest.is_empty() {
+                        return Ok(ends.1);
+                    }
+                    let Some(next) = self.join(header, &ends.0, ends.1)? else {
+                        return Ok(Vec::new());
                     };
                     s = next;
                 }
+                Stmt::Invariant(_) => {}
                 Stmt::Continue => {
                     self.again(&s)?;
-                    return Ok(None);
+                    return Ok(Vec::new());
                 }
                 Stmt::Break => {
                     let scope = self.loops.last_mut().ok_or("break outside a loop")?;
                     s.names.retain(|name, _| scope.outside.contains_key(name));
                     scope.exits.push(s);
-                    return Ok(None);
+                    return Ok(Vec::new());
                 }
                 Stmt::Snapshot(..) | Stmt::Write(..) => {
                     return Err("the control graph does not support memory updates yet".into())
@@ -498,14 +590,14 @@ impl Builder<'_> {
                 }
             }
         }
-        Ok(Some(s))
+        Ok(vec![s])
     }
 
     fn enter(
         &mut self,
         s: &Cursor,
         body: &[Line],
-        counter: Option<Term>,
+        counter: Option<(&str, Term)>,
     ) -> Result<(usize, Vec<String>, Cursor), String> {
         let header = self.block(Some(s.block), None);
         self.flow.blocks[header].loops.push(header);
@@ -514,8 +606,16 @@ impl Builder<'_> {
         carried.retain(|name| s.names.contains_key(name));
         let mut names = s.names.clone();
         let mut args = Vec::new();
-        if let Some(start) = counter {
-            self.param(header);
+        if let Some((name, start)) = counter {
+            let term = self.param(header);
+            names.insert(
+                name.into(),
+                Slot {
+                    term,
+                    tag: None,
+                    mutable: false,
+                },
+            );
             args.push(start);
         }
         for name in &carried {
@@ -523,16 +623,36 @@ impl Builder<'_> {
             let term = self.param(header);
             names.get_mut(name).ok_or("missing loop variable")?.term = term;
         }
+        let inside = Cursor {
+            block: header,
+            names,
+        };
+        if let Some(Line(_, Stmt::Invariant(claims))) = body.first() {
+            let env = self.environment(&inside);
+            for (line, claim) in claims {
+                self.line = *line;
+                let claim = self.flow.claim(&env, claim)?;
+                self.flow.blocks[header].stated.push((*line, claim));
+            }
+            self.flow.rich = true;
+        }
+        self.establish(s.block, header, &args);
         self.finish(s.block, End::Jump(header, args))?;
         self.start(header);
-        Ok((
-            header,
-            carried,
-            Cursor {
-                block: header,
-                names,
-            },
-        ))
+        Ok((header, carried, inside))
+    }
+
+    fn establish(&mut self, from: usize, header: usize, args: &[Term]) {
+        let map = self.flow.blocks[header]
+            .params
+            .iter()
+            .copied()
+            .zip(args.iter().copied())
+            .collect();
+        for (line, claim) in self.flow.blocks[header].stated.clone() {
+            let claim = self.flow.replace_claim(&claim, &map);
+            self.require(from, line, Reason::Invariant, claim);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -545,7 +665,7 @@ impl Builder<'_> {
         inside: Cursor,
         fact: Fact,
         body: &[Line],
-    ) -> Result<Option<Cursor>, String> {
+    ) -> Result<(BTreeMap<String, Slot>, Vec<Cursor>), String> {
         let after = self.block(None, None);
         self.loops.push(Loop {
             header,
@@ -567,7 +687,7 @@ impl Builder<'_> {
             block,
             names: inside.names,
         };
-        if let Some(end) = self.lines(arm, body)? {
+        for end in self.lines(arm, body)? {
             self.again(&end)?;
         }
         let scope = self.loops.pop().ok_or("missing loop scope")?;
@@ -577,7 +697,10 @@ impl Builder<'_> {
             names: outside.clone(),
         }];
         ends.extend(scope.exits);
-        self.join(header, &outside, ends)
+        for end in &mut ends {
+            end.names.retain(|name, _| outside.contains_key(name));
+        }
+        Ok((outside, ends))
     }
 
     fn again(&mut self, s: &Cursor) -> Result<(), String> {
@@ -617,6 +740,7 @@ impl Builder<'_> {
             Fact(after, Cmp::Lt, before)
         };
         self.need(s.block, Reason::Progress, fact);
+        self.establish(s.block, header, &args);
         self.finish(s.block, End::Jump(header, args))
     }
 }

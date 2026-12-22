@@ -689,14 +689,21 @@ impl Declaration {
         abi: Abi,
         leaf: bool,
     ) -> Result<(String, Option<String>), String> {
+        let own = |text: &str| {
+            let names = crate::module::declared(&self.library.definitions)
+                .map(|name| (name, format!("policy_{name}")))
+                .collect();
+            crate::module::rename(&names, text)
+        };
         let mut policy = format!(
             r#"define asked (R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num) = {};
 define wanted (r:num -> num) (h:num -> num) (answer:num) (after:num -> num) = {};
 define available = ?r h. asked (\i. T) (\i. T) r h;
 "#,
             self.admitted(),
-            self.clauses().join(" /\\ ")
+            own(&self.clauses().join(" /\\ "))
         );
+        policy.insert_str(0, &own(&self.library.definitions));
         let mut proof = String::new();
         let mut terms = vec!["available".to_string()];
         let mut verified = vec!["callable_def".to_string(), "witness_request".to_string()];
@@ -724,6 +731,20 @@ define available = ?r h. asked (\i. T) (\i. T) r h;
             return Ok((policy, None));
         }
         proof.push_str(&self.witness("witness_request", "available", "asked")?);
+        let all = crate::module::declared(&self.library.definitions)
+            .map(|name| format!("policy_{name}_def, {name}_def"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut same = Vec::new();
+        for (name, formals) in &self.library.functions {
+            writeln!(proof, "theorem same_{name}: !{formals}. policy_{name} {formals} = {name} {formals}\nproof intro; unfold [{all}] >> simp qed").unwrap();
+            same.push(format!("same_{name}"));
+        }
+        let expand = if same.is_empty() {
+            String::new()
+        } else {
+            format!("rewrite [{}]; ", same.join(", "))
+        };
         writeln!(proof,r#"theorem instance: !image. guaranteed image ==> policy image
 proof
   intro; unfold [policy_def]; split {{ simp [{}] }}
@@ -731,7 +752,7 @@ proof
   {{ unfold_at h1 [guaranteed_def]; assumption }}
   {{ unfold [viable_def]; note live witness_request; unfold_at live [available_def]; exists "r"; exists "h"; assumption }}
   {{ intro; unfold_at h2 [asked_def]; unfold [admitted_def]; conjs >> {{ assumption | arith | simp }} }}
-  {{ intro; unfold_at h2 [asked_def]; unfold_at h3 [laws_def]; unfold [wanted_def]; conjs >> {{ assumption | arith | simp{} }} }}
+  {{ intro; unfold_at h2 [asked_def]; unfold_at h3 [laws_def]; unfold [wanted_def]; {expand}conjs >> {{ assumption | arith | simp{} }} }}
 qed"#,verified.join(", "),self.exhibit()).unwrap();
         if leaf {
             proof.push_str(
