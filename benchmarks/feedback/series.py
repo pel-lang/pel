@@ -18,7 +18,7 @@ def require(condition, reason):
 
 def run(tree, count, output):
     sys.path.insert(0, str(tree / "core"))
-    from verify import OUTPUT, Rejected, Session, digest
+    from verify import OUTPUT, Rejected, Session, declare, digest
 
     rows = []
     denied = 0
@@ -90,6 +90,28 @@ def run(tree, count, output):
         for i in range(count):
             size = str(4096 + i).encode()
             edit("guard", images, record.replace(b"4294967296", size))
+
+        common = source("common")
+        api = (EXAMPLES / "common/interface.peli").read_bytes()
+        equal = source("equal/main")
+        field = source("field_is/main")
+        for i in range(count):
+            changed = field.replace(b"text.find(delimiter)", f"text.find({i})".encode())
+            report = edit(
+                "field", images, common, interface=api, callers=[equal, changed]
+            )
+            if i:
+                require(report["Reused"] == list(range(15)), "lost comparison proofs")
+
+        numeral = [source("parse_index/numeral")]
+        index = declare(numeral, source("parse_index/main"))
+        law = declare(numeral, (EXAMPLES / "parse_index/interface.peli").read_bytes())
+        first = declare(numeral, source("field_index/main"))
+        for i in range(count):
+            changed = first.replace(b"line.find(delimiter)", f"line.find({i})".encode())
+            report = edit("result", images, index, interface=law, callers=[changed])
+            if i:
+                require(report["Reused"] == list(range(12)), "lost decimal proofs")
 
         leaf = source("copy_bytes")
         declaration = (EXAMPLES / "copy_bytes/interface.peli").read_bytes()

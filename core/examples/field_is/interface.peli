@@ -1,0 +1,2 @@
+fn field_is(text: &[u8], key: &[u8], delimiter: usize) -> bool
+    ensures result == (text[0..text.find(delimiter)] == key);

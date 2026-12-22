@@ -12,6 +12,15 @@ impl<E> Budget<'_, E> {
         }
         self.remaining -= 1;
         match self.model.value(x) {
+            Value::Find(v, x) => {
+                for _ in 0..2 {
+                    self.value(v.start, depth + 1)?;
+                    self.value(v.length, depth + 1)?;
+                    self.memory(v.version, depth + 1)?;
+                    self.value(x, depth + 1)?;
+                }
+                Ok(())
+            }
             Value::Same(a, b) => {
                 for v in [a, b] {
                     self.value(v.start, depth + 1)?;
@@ -96,6 +105,13 @@ impl<E> Graph<E> {
             model: self,
             remaining: 131072,
         };
+        if let Some(super::Reduction { rule, view, .. }) = &self.reduction {
+            for (count, id) in rule.uses().into_iter().zip([view.start, view.length]) {
+                for _ in 0..count {
+                    budget.value(id, 0)?;
+                }
+            }
+        }
         for t in &self.requires {
             budget.test(*t)?;
         }

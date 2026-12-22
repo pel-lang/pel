@@ -9,7 +9,9 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from author.hol import BOOL, BYTES, Trace, atom, bound, const, declarations, lam
 from verify import (
+    CALLER,
     Compiler,
+    LEAF,
     MODEL,
     OUTPUT,
     Prover,
@@ -17,6 +19,7 @@ from verify import (
     Rejected,
     Worker,
     basis,
+    declare,
 )
 
 
@@ -38,8 +41,14 @@ def public_names(text, level):
     return re.sub(rb"\blayer" + n + rb"_", b"published_", text)
 
 
+def load(args, path):
+    return declare([rule.read_bytes() for rule in args.relation], path.read_bytes())
+
+
 def issue(args, out):
-    policy = args.source.read_bytes()
+    if args.relation and (args.theory or args.prefix or args.fold):
+        raise Rejected("a relation belongs to a Pel declaration")
+    policy = load(args, args.source)
     with tempfile.TemporaryDirectory() as tmp:
         store = Path(tmp)
         if args.theory:
@@ -63,8 +72,11 @@ def issue(args, out):
                     )
                 )
             else:
-                mode = ("caller", "1") if args.caller else ("interface",)
-                (policy,) = compiler.render(("policy.thy",), *mode, policy, OUTPUT)
+                if args.caller:
+                    call = ("caller", "1", policy, OUTPUT, CALLER)
+                else:
+                    call = ("interface", policy, OUTPUT)
+                (policy,) = compiler.render(("policy.thy",), *call)
                 predicate = "policy"
                 if args.caller:
                     policy = public_names(policy, 1)
@@ -79,7 +91,7 @@ def issue(args, out):
 
 
 def adapter(compiler, text, dependency):
-    (law,) = compiler.render(("policy.thy",), "caller", "1", dependency, OUTPUT)
+    (law,) = compiler.render(("policy.thy",), "caller", "1", dependency, OUTPUT, CALLER)
     inputs = re.findall(rb"define (obligation_input_[0-9]+) ", text)
     definitions = [
         "callable",
@@ -116,7 +128,7 @@ def caller(args, out):
         compiler = Compiler(args.bin / "pel-core", store)
         prover = Prover(worker, store)
         model = basis(prover, ROOT / "prover/theories")
-        dependency = args.interface.read_bytes()
+        dependency = load(args, args.interface)
         (text,) = compiler.render(("policy.thy",), "interface", dependency, OUTPUT)
         policy, _ = prover.build("policy", model[:3], [text])
         for node in [*model[3:], policy]:
@@ -130,12 +142,20 @@ def caller(args, out):
             shutil.copyfile(operation.path, out / operation.path.name)
             (out / "front1.bin").write_bytes(b"")
             return
-        outputs = ("policy.thy", "interface.peli", "caller.thy", "front.bin")
+        outputs = ("policy.thy", "interface.peli", "caller.thy", "front.bin", "saved")
+        saved = LEAF.encode("ascii")
         for level, source in enumerate(args.source, 1):
-            law, dependency, script, front = compiler.render(
-                outputs, "caller", str(level), source.read_bytes(), OUTPUT, dependency
-            )
             outer = level == len(args.source)
+            law, dependency, script, front, saved = compiler.render(
+                outputs,
+                "caller",
+                str(level),
+                load(args, source),
+                OUTPUT,
+                dependency,
+                saved.decode("ascii"),
+                "outer" if outer else "inner",
+            )
             if outer:
                 law = public_names(law, level)
                 script = public_names(script, level)
@@ -256,6 +276,14 @@ def main():
     )
     wrap.add_argument("output", type=Path)
     wrap.add_argument("--bin", type=Path, default=ROOT / "target/release")
+    for command in (claim, wrap):
+        command.add_argument(
+            "--relation",
+            type=Path,
+            action="append",
+            default=[],
+            help="make a fold available to the declarations and sources",
+        )
     route = commands.add_parser("routing", help="prepare the conditional linking rules")
     route.add_argument("output", type=Path)
     route.add_argument("--bin", type=Path, default=ROOT / "target/release")

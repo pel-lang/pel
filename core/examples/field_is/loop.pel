@@ -1,0 +1,10 @@
+fn field_is(text: &[u8], key: &[u8], delimiter: usize) -> bool
+    ensures result == (text[0..text.find(delimiter)] == key)
+{
+    for i in 0..text.len() {
+        if text[i] == delimiter {
+            return equal(text[0..i], key);
+        }
+    }
+    return equal(text, key);
+}

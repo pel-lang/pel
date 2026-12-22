@@ -1,4 +1,4 @@
-use super::{Cmp, Insn, Model, Outcome, Selection, Test};
+use super::{bind, Cmp, Exits, Insn, Model, Outcome, Selection, Test};
 
 type Code = Vec<Insn<usize>>;
 type Jump = fn(u32) -> Insn<usize>;
@@ -46,6 +46,7 @@ impl Selection {
         e: &'a Outcome,
         out: &mut Code,
         deferred: &mut Vec<Exit<'a>>,
+        targets: &mut Exits,
     ) -> Result<(), String> {
         match e {
             Outcome::Next(slots, v) => {
@@ -79,6 +80,7 @@ impl Selection {
                         }
                     }
                 }
+                targets.advance.push(out.len());
                 out.push(Insn::Jump(0));
             }
             Outcome::Case(t, a, b) if continues(a) || continues(b) => {
@@ -86,9 +88,9 @@ impl Selection {
                 if super::pattern::guard(m, *t) {
                     let mut success = self.clone();
                     let (rejected, _) = success.match_tests(m, t.0, out)?;
-                    success.iteration(m, a, out, deferred)?;
+                    success.iteration(m, a, out, deferred, targets)?;
                     super::pattern::join(out, rejected);
-                    return self.iteration(m, b, out, deferred);
+                    return self.iteration(m, b, out, deferred, targets);
                 }
                 let (hot, cold, guard) = if continues(a) {
                     (a, b, t.invert())
@@ -97,9 +99,9 @@ impl Selection {
                 };
                 let (from, op) = self.conditional(m, guard, out)?;
                 if continues(cold) {
-                    self.clone().iteration(m, hot, out, deferred)?;
+                    self.clone().iteration(m, hot, out, deferred, targets)?;
                     out[from] = op(((out.len() - from) * 4) as u32);
-                    self.iteration(m, cold, out, deferred)?;
+                    self.iteration(m, cold, out, deferred, targets)?;
                 } else {
                     deferred.push(Exit {
                         from,
@@ -107,10 +109,10 @@ impl Selection {
                         pending: self.clone(),
                         body: cold,
                     });
-                    self.iteration(m, hot, out, deferred)?;
+                    self.iteration(m, hot, out, deferred, targets)?;
                 }
             }
-            _ => return self.lower(m, e, out),
+            _ => return self.lower(m, e, out, targets),
         }
         Ok(())
     }
@@ -121,27 +123,25 @@ impl Selection {
         step: &Outcome,
         finish: &Outcome,
         out: &mut Code,
+        targets: &mut Exits,
     ) -> Result<(), String> {
         let mut exits = Vec::new();
         let enter = out.len();
         out.push(Insn::Jump(0));
-        self.clone().iteration(m, step, out, &mut exits)?;
-        if matches!(out.last(), Some(Insn::Jump(0))) {
-            out.pop();
-        }
-        let next = out.len();
-        for (k, op) in out.iter_mut().enumerate().skip(enter + 1) {
-            if *op == Insn::Jump(0) {
-                *op = Insn::Jump(((next - k) * 4) as u32);
-            }
-        }
+        self.clone().iteration(m, step, out, &mut exits, targets)?;
+        bind(out, &mut targets.advance, false);
         out[enter] = Insn::Jump(((out.len() - enter) * 4) as u32);
         out.push(Insn::Cmp(8, length));
         out.push(Insn::Repeat(((out.len() - enter - 1) * 4) as u32));
-        self.lower(m, finish, out)?;
+        let exit_point = out.len();
+        self.lower(m, finish, out, targets)?;
         for exit in exits {
-            out[exit.from] = (exit.op)(((out.len() - exit.from) * 4) as u32);
-            exit.pending.lower(m, exit.body, out)?;
+            let shared = !m.signature.has_writes() && exit.body == finish;
+            let target = if shared { exit_point } else { out.len() };
+            out[exit.from] = (exit.op)(((target - exit.from) * 4) as u32);
+            if !shared {
+                exit.pending.lower(m, exit.body, out, targets)?;
+            }
         }
         Ok(())
     }

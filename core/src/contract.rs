@@ -2,6 +2,7 @@ mod interval;
 mod laws;
 mod memory;
 mod relations;
+mod search;
 use crate::model::*;
 use relations::Consequences;
 use std::collections::{BTreeSet, HashMap};
@@ -16,6 +17,13 @@ impl Abi {
         match self {
             Self::Leaf => 16,
             Self::Caller => 18,
+        }
+    }
+    pub(crate) fn from(saved: &str) -> Result<Self, String> {
+        match saved {
+            "16" => Ok(Self::Leaf),
+            "18" => Ok(Self::Caller),
+            _ => Err("expected registers to be preserved from x16 or x18".into()),
         }
     }
 }
@@ -166,6 +174,7 @@ impl<'a, E> Terms<'a, E> {
             Value::Argument(i) => self.register(i),
             Value::Answer(_) if self.arguments.is_some() => "reply".into(),
             Value::Answer(_) => "answer".into(),
+            Value::Decoded => "decoded".into(),
             Value::Reply => "reply".into(),
             Value::And(t, tail) => format!(
                 "(if {} then {} else 0)",
@@ -173,6 +182,15 @@ impl<'a, E> Terms<'a, E> {
                 self.formula(tail)
             ),
             Value::Decide(t) => format!("(if {} then 1 else 0)", self.predicate(t)),
+            Value::Find(v, needle) => {
+                let h = self.memory(v.version);
+                let p = self.address(v.region.0, v.start);
+                let n = self.formula(v.length);
+                let x = self.formula(needle);
+                format!(
+                    r"(@pos. pos <= {n} /\ (pos < {n} ==> {h} ({p} + pos) = {x}) /\ (!k. k < pos ==> ~({h} ({p} + k) = {x})))"
+                )
+            }
             Value::Same(a, b) => format!(
                 "(same_bytes {} {} {} {} {} {})",
                 self.memory(a.version),
@@ -395,6 +413,17 @@ impl<E> Graph<E> {
             return;
         }
         match self.value(x) {
+            Value::Find(v, needle) => {
+                self.dependencies(v.start, seen, guarded);
+                self.dependencies(v.length, seen, guarded);
+                self.dependencies(needle, seen, guarded);
+            }
+            Value::Same(a, b) => {
+                for v in [a, b] {
+                    self.dependencies(v.start, seen, guarded);
+                    self.dependencies(v.length, seen, guarded);
+                }
+            }
             Value::Read(v, _, i, _) => {
                 self.dependencies(i, seen, guarded);
                 for w in self.writes(v) {
@@ -417,12 +446,19 @@ impl<E> Graph<E> {
             _ => {}
         }
     }
+    fn references(&self, c: &Obligation, seen: &mut BTreeSet<Id>) {
+        for t in c.assumptions.iter().chain([&c.goal]) {
+            self.dependencies(t.0, seen, false);
+            self.dependencies(t.2, seen, false);
+        }
+    }
     fn obligation(
         &self,
         c: &Obligation,
         number: &str,
         law: Option<usize>,
         facts_from_calls: &Consequences,
+        facts_at_loop: &search::LoopFacts,
     ) -> (String, String) {
         let mut facts = self.domain();
         let mut vars = String::new();
@@ -442,10 +478,7 @@ impl<E> Graph<E> {
         }
         let mut seen = BTreeSet::new();
         facts.extend(c.assumptions.iter().map(|&t| self.predicate(t)));
-        for t in c.assumptions.iter().chain([&c.goal]) {
-            self.dependencies(t.0, &mut seen, false);
-            self.dependencies(t.2, &mut seen, false);
-        }
+        self.references(c, &mut seen);
         let condition = format!(
             "!(r:num -> num) (h:num -> num){vars}. {} ==> {}",
             facts.join(" ==> "),
@@ -502,9 +535,19 @@ impl<E> Graph<E> {
             .any(|&arg| matches!(self.value(arg), Value::Times(..)));
         let mut packed = Vec::new();
         let mut simplify = String::new();
-        for id in seen {
+        for &id in &seen {
             self.after_writes(id, &mut simplify, &mut packed);
             self.read_basis(id, &mut s, &mut rewrite);
+            if let Value::Find(view, _) = self.value(id) {
+                writeln!(
+                    s,
+                    "  have upper{} \"{} <= {}\" {{ apply find_bounded }}",
+                    id.0,
+                    self.formula(id),
+                    self.formula(view.length)
+                )
+                .unwrap();
+            }
             if let Value::Minus(a, b) = self.value(id) {
                 let (x, y) = (self.formula(a), self.formula(b));
                 writeln!(
@@ -516,6 +559,14 @@ impl<E> Graph<E> {
             }
         }
         let mut extra = facts_from_calls.establish(self, c, &mut s);
+        if cursor {
+            facts_at_loop.locate(&seen, c.phase, &mut s);
+        } else if seen
+            .iter()
+            .any(|id| matches!(self.value(*id), Value::Find(..)))
+        {
+            extra.push_str(" | { apply find_nonbyte >> { assumption | arith } }");
+        }
         if !packed.is_empty() {
             write!(
                 extra,
@@ -553,6 +604,7 @@ impl Model {
         let mut seen = HashMap::new();
         let mut demands = "define possible = ?r h. admitted (\\i. T) (\\i. T) r h;\n".to_string();
         let mut proof = self.witness("inhabited", "possible", "admitted")?;
+        let loop_facts = self.loop_facts(&mut demands, &mut proof)?;
         let mut properties = HashMap::new();
         let mut origins = String::new();
         let mut conclusions = Vec::new();
@@ -596,14 +648,14 @@ impl Model {
                     }
                     _ => &none,
                 };
-                let (d, p) = self.obligation(c, &i.to_string(), used, consequences);
+                let (d, p) = self.obligation(c, &i.to_string(), used, consequences, &loop_facts);
                 demands.push_str(&d);
                 proof.push_str(&p);
                 terms.push(format!("obligation_{i}"));
                 proofs.push(format!("fact_{i}"));
             }
         }
-        let (definitions, derivation) = self.public_laws(conclusions, saved)?;
+        let (definitions, derivation) = self.public_laws(conclusions, saved, &loop_facts)?;
         demands.push_str(&definitions);
         proof.push_str(&derivation);
         writeln!(demands, "define safe_steps = {};", terms.join(" /\\ ")).unwrap();
@@ -629,12 +681,13 @@ impl Model {
 
 impl Declaration {
     pub fn interface(&self, prove: bool) -> Result<(String, Option<String>), String> {
-        self.declare_interface(prove, Abi::Leaf)
+        self.declare_interface(prove, Abi::Leaf, prove)
     }
     pub(crate) fn declare_interface(
         &self,
         prove: bool,
         abi: Abi,
+        leaf: bool,
     ) -> Result<(String, Option<String>), String> {
         let mut policy = format!(
             r#"define asked (R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num) = {};
@@ -648,7 +701,13 @@ define available = ?r h. asked (\i. T) (\i. T) r h;
         let mut terms = vec!["available".to_string()];
         let mut verified = vec!["callable_def".to_string(), "witness_request".to_string()];
         for (i, c) in self.checks.iter().enumerate() {
-            let (d, p) = self.obligation(c, &format!("input_{i}"), None, &Consequences::default());
+            let (d, p) = self.obligation(
+                c,
+                &format!("input_{i}"),
+                None,
+                &Consequences::default(),
+                &search::LoopFacts::default(),
+            );
             policy.push_str(&d);
             proof.push_str(&p);
             terms.push(format!("obligation_input_{i}"));
@@ -672,9 +731,9 @@ proof
   {{ unfold_at h1 [guaranteed_def]; assumption }}
   {{ unfold [viable_def]; note live witness_request; unfold_at live [available_def]; exists "r"; exists "h"; assumption }}
   {{ intro; unfold_at h2 [asked_def]; unfold [admitted_def]; conjs >> {{ assumption | arith | simp }} }}
-  {{ intro; unfold_at h2 [asked_def]; unfold_at h3 [laws_def]; unfold [wanted_def]; conjs >> {{ assumption | arith | simp }} }}
-qed"#,verified.join(", ")).unwrap();
-        if abi == Abi::Leaf {
+  {{ intro; unfold_at h2 [asked_def]; unfold_at h3 [laws_def]; unfold [wanted_def]; conjs >> {{ assumption | arith | simp{} }} }}
+qed"#,verified.join(", "),self.exhibit()).unwrap();
+        if leaf {
             proof.push_str(
                 "\n\ntheorem applies: policy body\nproof apply instance; apply delivered qed\n",
             );

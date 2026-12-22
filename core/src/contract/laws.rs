@@ -5,44 +5,96 @@ impl<E> Graph<E> {
     pub(super) fn clauses(&self) -> Vec<String> {
         super::Terms::local(self).clauses()
     }
+    fn named(&self) -> bool {
+        self.reduction.as_ref().is_some_and(|r| r.named)
+    }
+    pub(super) fn exhibit(&self) -> &'static str {
+        if self.named() {
+            r#" | { exists "decoded"; conjs >> { assumption | arith | simp } }"#
+        } else {
+            ""
+        }
+    }
 }
 
 impl<E> super::Terms<'_, E> {
+    fn relation(&self) -> Option<String> {
+        let Reduction { rule, view, named } = self.source.reduction.as_ref()?;
+        let answer = if *named {
+            "decoded".into()
+        } else if self.arguments.is_some() {
+            "reply".into()
+        } else {
+            String::from("answer")
+        };
+        Some(rule.claim(
+            &self.address(view.region.0, view.start),
+            &self.formula(view.length),
+            &answer,
+        ))
+    }
+    fn stated(&self) -> Vec<String> {
+        self.source
+            .laws
+            .iter()
+            .map(|law| {
+                let mut pred = law
+                    .assumptions
+                    .iter()
+                    .map(|&a| self.predicate(a))
+                    .collect::<Vec<_>>();
+                pred.push(self.predicate(law.goal));
+                let quantified = if law.range.is_some() { "!j. " } else { "" };
+                format!("({quantified}{})", pred.join(" ==> "))
+            })
+            .collect()
+    }
+    fn frame(&self) -> String {
+        self.source
+            .signature
+            .write_set()
+            .map_or_else(|| "(after = h)".into(), |w| format!("framed {w} h after"))
+    }
     pub(super) fn clauses(&self) -> Vec<String> {
-        let mut terms = Vec::new();
-        for law in &self.source.laws {
-            let mut pred = law
-                .assumptions
-                .iter()
-                .map(|&a| self.predicate(a))
-                .collect::<Vec<_>>();
-            pred.push(self.predicate(law.goal));
-            let quantified = if law.range.is_some() { "!j. " } else { "" };
-            terms.push(format!("({quantified}{})", pred.join(" ==> ")));
+        let mut terms = self.stated();
+        let derived = self.source.derived.map(|t| self.predicate(t));
+        if self.source.named() {
+            terms.extend(self.relation());
+            terms = vec![format!(r"(?decoded:num. {})", terms.join(" /\\ "))];
+            terms.extend(derived);
+        } else {
+            terms.extend(derived);
+            terms.extend(self.relation());
         }
-        if let Some(condition) = self.source.derived {
-            terms.push(self.predicate(condition));
-        }
-        terms.push(
-            self.source
-                .signature
-                .write_set()
-                .map_or_else(|| "(after = h)".into(), |w| format!("framed {w} h after")),
-        );
+        terms.push(self.frame());
         terms
     }
 }
 
 struct Derivation<'a> {
     model: &'a Model,
+    phase: Phase,
+    facts: &'a super::search::LoopFacts,
+    published: super::BTreeSet<Id>,
     proof: String,
     claims: std::vec::IntoIter<usize>,
+    related: bool,
+    imported: Option<String>,
 }
 
 impl Derivation<'_> {
-    fn exit(&mut self, version: Version) -> Result<(), String> {
-        self.proof
-            .push_str("  apply on_return; apply satisfy_laws\n");
+    fn exit(&mut self, value: Id, version: Version) -> Result<(), String> {
+        self.proof.push_str("  apply on_return; apply satisfy_laws");
+        if self.model.named() {
+            write!(
+                self.proof,
+                r#" "r" "h" "{}" "{}" "reply""#,
+                self.model.formula(value),
+                self.model.memory(version)
+            )
+            .unwrap();
+        }
+        self.proof.push('\n');
         for law in &self.model.laws {
             let id = self.claims.next().ok_or("missing public obligation")?;
             let c = &self.model.checks[id];
@@ -60,6 +112,14 @@ impl Derivation<'_> {
                 "intro; "
             };
             writeln!(self.proof,"  {{ {intro}apply checked_{id} \"r\" \"h\"{cursor}{index} >> {{ assumption | arith | {{ apply affirmative; assumption }} | simp }} }}").unwrap();
+        }
+        if self.related {
+            self.proof.push_str("  { ");
+            if let Some(input) = &self.imported {
+                write!(self.proof,r#"have contract "{input} r h reply h" {{ assumption }}; unfold_at contract [rebind_def, import_law_def, UPDATE_def, select_yes, select_no, reflexive, add_assoc]; "#).unwrap();
+            }
+            self.proof
+                .push_str("{ assumption | { rewrite [reflexive, add_assoc]; assumption } | { left; split >> { arith | simp } } } }\n");
         }
         if self.model.signature.has_writes() {
             self.proof.push_str("  {\n");
@@ -87,9 +147,28 @@ impl Derivation<'_> {
             .enumerate()
             .any(|(slot, &arg)| self.model.value(arg) != Value::Argument(slot));
         self.proof.push_str("  have full \"WORD = 18446744073709551616\" { simp [WORD_def] }\n  apply refine_result; unfold [import_law_def, laws_def, rebind_def]; ");
+        if self.phase != Phase::Entry {
+            self.facts
+                .locate(&self.published, self.phase, &mut self.proof);
+        }
         if projected {
-            self.proof
-                .push_str("rewrite [UPDATE_def, select_yes, select_no, reflexive, add_assoc]; ");
+            let mut end = "";
+            if self.phase == Phase::Finish && !self.facts.searches.is_empty() {
+                if let Outcome::Traverse { header, .. } = &self.model.effect {
+                    writeln!(
+                        self.proof,
+                        r#"  have end_index "i = r {}" {{ arith }}"#,
+                        header.length
+                    )
+                    .unwrap();
+                    end = ", end_index";
+                }
+            }
+            write!(
+                self.proof,
+                "rewrite [UPDATE_def, select_yes, select_no, reflexive, add_assoc{end}]; "
+            )
+            .unwrap();
         }
         let mut frames = String::new();
         let mut unchanged = String::new();
@@ -97,7 +176,7 @@ impl Derivation<'_> {
             write!(frames,r#" | {{ apply frame_widen "{mask}" {{ assumption }} {{ unfold [byte_in_def]; intro; split >> {{ arith [arith_zero_le] | {{ diffs; arith [arith_zero_le] }} }} }} }}"#).unwrap();
             write!(unchanged,r#" | {{ apply frame_at "{mask}" {{ assumption }} {{ unfold [byte_in_def]; intro; {{ arith [arith_zero_le] | {{ diffs; arith [arith_zero_le] }} }} }} }}"#).unwrap();
         }
-        writeln!(self.proof,"intro; conjs >> {{ assumption | arith | {{ diffs; arith }}{frames} | {{ intro; {{ assumption | arith | {{ diffs; arith }} | absurd{unchanged} | simp | close }} }} | close }}").unwrap();
+        writeln!(self.proof,"intro; conjs >> {{ assumption | arith | {{ diffs; arith }}{frames} | {{ intro; {{ assumption | arith | {{ diffs; arith }} | absurd{unchanged} | simp | close }} }}{} | close }}", self.model.exhibit()).unwrap();
     }
     fn derive(&mut self, effect: &Outcome) -> Result<(), String> {
         match effect {
@@ -105,7 +184,11 @@ impl Derivation<'_> {
             Outcome::Traverse { step, finish, .. } => {
                 self.proof
                     .push_str("  unfold [loop_result_def]; apply on_range\n");
-                for (body, name) in [(step, "early"), (finish, "final_state")] {
+                for (body, name, phase) in [
+                    (step, "early", Phase::Step),
+                    (finish, "final_state", Phase::Finish),
+                ] {
+                    self.phase = phase;
                     writeln!(self.proof,r#"  {{ intro
     have bounds "limits r h i a m" {{ apply at_visit "initial r h" "stride r h" "limits r h" "i" "a" "m"; assumption }}
     unfold_at bounds [limits_def, origin_def]
@@ -115,12 +198,16 @@ impl Derivation<'_> {
                 }
             }
             Outcome::Next(..) => self.proof.push_str("  apply on_continue\n"),
-            Outcome::Resume(_, next) => {
+            Outcome::Resume(args, next) => {
                 self.proof.push_str("  apply on_call; intro\n");
+                self.imported = Some(super::call_law(
+                    args.iter().map(|&arg| self.model.formula(arg)),
+                ));
                 self.derive(next)?;
+                self.imported = None;
             }
             Outcome::Tail(args) => self.forward(args),
-            Outcome::Return(_, v) => self.exit(*v)?,
+            Outcome::Return(x, v) => self.exit(*x, *v)?,
             Outcome::Case(_, a, b) => {
                 self.proof.push_str("  apply on_branch\n  { intro\n");
                 self.derive(a)?;
@@ -205,33 +292,81 @@ impl Model {
         &self,
         claims: Vec<usize>,
         saved: u8,
+        facts: &super::search::LoopFacts,
     ) -> Result<(String, String), String> {
-        let mut terms = self.clauses();
+        let clauses = self.clauses();
+        let source = super::Terms::local(self);
+        let relation = source.relation();
+        let direct = self
+            .reduction
+            .as_ref()
+            .filter(|_| !self.effect.calls())
+            .map(|Reduction { rule, view, .. }| {
+                let whole = self.signature.buffers.first().is_some_and(|b| {
+                    view.region == b.region
+                        && self.value(view.start) == Value::Num(0)
+                        && self.value(view.length) == Value::Argument(b.region.length())
+                });
+                if !whole {
+                    return Err(format!(
+                        "fold '{}' must cover the whole input without a call",
+                        rule.name()
+                    ));
+                }
+                Ok(rule)
+            })
+            .transpose()?;
         let definitions = format!(
             r#"define laws (r:num -> num) (h:num -> num) (answer:num) (after:num -> num) = {};
 define guaranteed image = certified {saved} admitted expected laws image;
 define offered = !image. request image ==> guaranteed image;
 "#,
-            terms.join(" /\\ ")
+            clauses.join(" /\\ ")
         );
-        if self.derived.is_some() {
-            terms.remove(self.laws.len());
+        let mut terms = source.stated();
+        let mut basic = String::new();
+        let law = if direct.is_some() {
+            let plain = clauses
+                .into_iter()
+                .filter(|term| Some(term) != relation.as_ref())
+                .collect::<Vec<_>>();
+            writeln!(basic, "define basic (r:num -> num) (h:num -> num) (answer:num) (after:num -> num) = {};\n", plain.join(" /\\ ")).unwrap();
+            "basic"
+        } else {
+            terms.extend(relation);
+            "laws"
+        };
+        terms.push(source.frame());
+        let decoded = if self.named() { " decoded" } else { "" };
+        let mut published = super::BTreeSet::new();
+        if !facts.searches.is_empty() {
+            if let Some(Reduction { view: v, .. }) = &self.reduction {
+                self.dependencies(v.start, &mut published, true);
+                self.dependencies(v.length, &mut published, true);
+            }
+            for law in &self.laws {
+                self.references(law, &mut published);
+            }
         }
         let mut d = Derivation {
+            published,
             model: self,
+            phase: Phase::Entry,
+            facts,
             claims: claims.into_iter(),
+            related: self.reduction.is_some() && direct.is_none(),
+            imported: None,
             proof: format!(
-                r#"theorem satisfy_laws: !r h answer after. {} ==> laws r h answer after
-proof intro; rewrite [laws_def]; conjs >> {{ assumption | simp | arith }} qed
+                r#"{basic}theorem satisfy_laws: !r h answer after{decoded}. {} ==> {law} r h answer after
+proof unfold [{law}_def]; intro; conjs >> {{ assumption | simp | arith{} }} qed
 
-"#,
-                terms.join(" ==> ")
-            ) + r#"theorem public_valid: offered
+theorem direct: !R W r h t. admitted R W r h ==> entails (expected r h t) (promises {saved} {law} r h t)
 proof
-  unfold [offered_def, guaranteed_def, request_def]; intro
-  apply certify
-  { intro; unfold_at h2 [admitted_def]; unfold [expected_def]
+  intro; unfold_at h1 [admitted_def]; unfold [expected_def]
 "#,
+                terms.join(" ==> "),
+                self.exhibit()
+            ),
         };
         if let Outcome::Traverse { entry, .. } = &self.effect {
             let start = d.proof.len();
@@ -239,7 +374,7 @@ proof
             let prefix = d.proof.split_off(start);
             writeln!(
                 d.proof,
-                r#"  have exit_law "entails (loop_result r h t) (promises {saved} laws r h t)" {{"#
+                r#"  have exit_law "entails (loop_result r h t) (promises {saved} {law} r h t)" {{"#
             )
             .unwrap();
             d.derive(&self.effect)?;
@@ -251,7 +386,24 @@ proof
         if d.claims.next().is_some() {
             return Err("unexpected public obligation".into());
         }
-        d.proof.push_str("  }\n  { assumption }\nqed\n\n");
+        d.proof.push_str("qed\n\n");
+        let theorem = if let Some(rule) = direct {
+            d.proof.push_str(&rule.evidence(self)?);
+            "source_combined"
+        } else {
+            "direct"
+        };
+        writeln!(
+            d.proof,
+            r#"
+theorem public_valid: offered
+proof
+  unfold [offered_def, guaranteed_def, request_def]; intro
+  apply certify {{ intro; apply {theorem} "R" "W"; assumption }} {{ assumption }}
+qed
+"#
+        )
+        .unwrap();
         Ok((definitions, d.proof))
     }
 }

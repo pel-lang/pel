@@ -46,7 +46,7 @@ impl Model {
         demands: &mut String,
         proof: &mut String,
     ) -> Result<(), String> {
-        let Outcome::Traverse { header, step, .. } = &self.effect else {
+        let Outcome::Traverse { header, .. } = &self.effect else {
             return Err("range law requires a traversal".into());
         };
         let frontier = |x| match self.value(x) {
@@ -62,6 +62,19 @@ impl Model {
             write!(point, "{} ==> ", self.predicate(g)).unwrap();
         }
         point.push_str(&claim);
+        self.history(&k.to_string(), &point, &claim, demands, proof)
+    }
+    pub(super) fn history(
+        &self,
+        k: &str,
+        point: &str,
+        claim: &str,
+        demands: &mut String,
+        proof: &mut String,
+    ) -> Result<(), String> {
+        let Outcome::Traverse { header, step, .. } = &self.effect else {
+            return Err("history requires a traversal".into());
+        };
         let mut buffers = self
             .signature
             .buffers

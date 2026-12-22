@@ -1,0 +1,2 @@
+fn parse_index(s: &[u8]) -> usize
+    ensures numeral(s, result);

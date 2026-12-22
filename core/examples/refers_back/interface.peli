@@ -1,0 +1,4 @@
+fn refers_back(line: &[u8], at: usize, step: usize) -> bool
+    requires at <= line.len()
+    ensures let n = numeral(line[at..at + line[at..].find(b' ')]),
+        result == (n < step);

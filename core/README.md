@@ -103,8 +103,8 @@ The optional source and build-time `--image` select the innermost function.
 On receipt `--image` selects the complete image. The outer declarations
 specify the observable result and memory effects of the linked function.
 A source claim for the innermost function applies only to its own bytes.
-Both checkers verify the closed statements and the final image. Go also
-compares the submitted image with the executable symbol for `--linked`.
+Both checkers verify the closed statements and the final image. Use
+`--linked` to compare the image with the executable symbol as well.
 
 ## Borrowing a subrange
 
@@ -117,6 +117,37 @@ keys before passing them to `equal`. [Reading a value](examples/read_value/main.
 checks the whole record and copies the value into a separate buffer.
 [Writing at an offset](examples/copy_at/main.pel) borrows a mutable window.
 Its contract guarantees that the bytes on either side keep their old values.
+
+## Finding a delimiter
+
+`bytes.find(x)` returns the first index holding `x`, or `bytes.len()` if
+there is no match. An empty slice returns zero. A value above 255 never
+matches. The same expression works in a postcondition.
+
+```pel
+fn field_is(text: &[u8], key: &[u8], delimiter: usize) -> bool
+    ensures result == (text[0..text.find(delimiter)] == key)
+{
+    return equal(text[0..text.find(delimiter)], key);
+}
+```
+
+The [explicit loop](examples/field_is/loop.pel) returns from two places
+and satisfies the [same contract](examples/field_is/interface.peli).
+Both versions pass a borrowed field to [equal](examples/equal/main.pel).
+The proof covers the entire field, including the case with no delimiter.
+
+To search from an offset, write `bytes[at..].find(x)`. The offset must not
+exceed the length. The result counts from `at`, so `bytes.len() - at`
+means no match. `bytes[at..]` is short for `bytes[at..bytes.len()]`.
+A contract can search any slice. A runtime search runs to the end.
+
+At runtime, `find` evaluates the offset and the needle once and uses the
+function's one forward loop. Bind its result to reuse the position. For a conditional
+search, put the binding inside the branch that needs it.
+[Replacing a byte](examples/replace_first.pel) uses `old(bytes.find(from))`
+to specify which position changed and a quantified clause to preserve
+every other byte.
 
 ## Reading binary data
 
@@ -367,6 +398,70 @@ from `invalid`. Returning `invalid` requires a reachable prefix whose next
 byte allows no transition. A relation with several possible paths can
 admit several answers.
 
+### Results in a contract
+
+A function can state its result as a fold over a slice of its input.
+This reader parses the first field of a line.
+
+```pel
+fn field_index(line: &[u8], delimiter: usize) -> usize
+    ensures numeral(line[0..line.find(delimiter)], result)
+{
+    return parse_index(line[0..line.find(delimiter)]);
+}
+```
+
+Pass the fold with `--relation`. It becomes available to the source and
+to every declaration, so its text lives in one file. The generated
+interface includes only the fold it uses.
+
+```sh
+src=core/examples
+rule="$src/parse_index/numeral.pel"
+python3 -IB core/verify.py "$src/parse_index/main.pel" --relation "$rule" \
+  --interface "$src/parse_index/interface.peli" \
+  --caller "$src/field_index/main.pel" --out "$work/field"
+python3 -IB core/offer.py claim "$src/field_index/interface.peli" \
+  "$work/first" --caller --relation "$rule"
+python3 -IB core/offer.py pack "$work/field" "$work/first-package"
+```
+
+The claim needs only the declaration and the fold. A caller with an
+[explicit loop](examples/field_index/loop.pel) satisfies the same claim
+with different machine code. [read_size](examples/read_size/main.pel)
+applies the big-endian rule to four bytes at a checked offset.
+[operand](examples/operand/main.pel) reads the number that starts at a
+given offset in a proof line and ends at the next space.
+
+The proof of a loop covers its entire input slice. The function takes
+that one shared slice, has no precondition and returns `usize`. A caller
+can have preconditions, narrow the slice, return the call directly or
+bind it with `let` first, and pass its own result on to another caller.
+A contract holds at most one fold result, next to any other
+postconditions. The reference
+evaluator checks the result too. It needs an equation for the next value
+and rejects a relation without one.
+
+A contract can also name the decoded value and state the result in terms
+of it. [refers_back](examples/refers_back/main.pel) checks that an operand
+in a proof line names an earlier step.
+
+```pel
+fn refers_back(line: &[u8], at: usize, step: usize) -> bool
+    requires at <= line.len()
+    ensures let n = numeral(line[at..at + line[at..].find(b' ')]),
+        result == (n < step)
+{
+    let n = operand(line, at);
+    return n < step;
+}
+```
+
+The named value must come from a call. Its name is visible to every
+clause that follows it. Any result type is allowed.
+
+### Relations and limits
+
 Relations use conjunctions of comparisons over natural numbers. A
 subtraction requires a nonnegative difference. Products and sums in a
 relation have no machine width. In the program each operation must fit.
@@ -405,8 +500,9 @@ Operands evaluate left to right. Boolean guards short-circuit. Multiplication
 binds more tightly than addition and subtraction. All three operations
 require a representable result. Discarding a computation
 preserves its obligations. A single forward loop can read or write indexed
-bytes, return early, `continue` and update mutable locals. A `for` loop
-advances by one. A `while cursor < bytes.len()` loop must advance the cursor on every back
+bytes, return early and update mutable locals. `break` leaves the loop
+immediately. `continue` starts the next iteration. A `for` loop advances
+by one. A `while cursor < bytes.len()` loop must advance the cursor on every back
 edge. [Word counting](examples/words.pel) carries a counter and a mode.
 The compiler infers bounds on these values and checks them at entry and
 after each iteration. For unit strides, the compiler can derive an invariant
@@ -417,24 +513,27 @@ and uses the facts they share to verify the loop once. Paths entering
 the loop must leave memory unchanged until the loop starts.
 
 Each caller can import one function. A function with a call can branch
-and return early. Put any loop in the callee. Calls precede writes.
-Arguments can be expressions, constants or slices. The caller must
+and return early. A read-only loop can return a call directly on a match
+or after the last iteration. Calls precede writes. Arguments can be
+expressions, constants or slices. The caller must
 establish each precondition on the values it passes, including the
 bounds of a borrowed window and the range of a `u8` argument. A
 read-only caller can pass shared slices more than once or in any order.
 A caller with writable memory keeps each slice in its original argument
 slots and can narrow it for a tail call.
 
-A call bound with `let` can return from a read-only leaf and keep one
-argument word live across the call. [next_line](examples/next_line/main.pel)
+A call bound with `let` can keep one argument word live across the call.
+The function it reaches must be read-only and must not bind a call
+itself. It can return a call directly, as `operand` does. [next_line](examples/next_line/main.pel)
 passes a newline to [find_from](examples/find_from.pel) and adjusts the
 result. [field_end](examples/field_end/main.pel) searches within one line
 and returns an offset in the original input. [token_is](examples/token_is/main.pel)
 compares a field with a key through two calls.
 
 Chains allow up to eight callers. The receiver
-checks that leaf functions preserve registers from x16 up. A composed
-entry may use x16 and x17 as scratch registers and must preserve x18
+checks that leaf functions preserve registers from x16 up. A caller that
+only returns calls to such functions keeps the same guarantee inside a
+chain. A composed entry may use x16 and x17 as scratch registers and must preserve x18
 and above, including the link register and stack pointer.
 
 Nested loops and general alias reasoning between dynamic offsets are

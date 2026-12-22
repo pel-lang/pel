@@ -28,9 +28,21 @@ def api(endpoint):
     return json.loads(raw)
 
 
+def unstarted(jobs):
+    waiting = [job for job in jobs if job["conclusion"] != "success"]
+    return any(job["conclusion"] == "cancelled" for job in waiting) and all(
+        job["conclusion"] in ("cancelled", "skipped") and not job["steps"]
+        for job in waiting
+    )
+
+
 def checked(run, prefix, read):
     number = run["id"]
-    if run["status"] != "completed" or run["conclusion"] != "success":
+    if run["status"] != "completed" or run["conclusion"] not in (
+        "success",
+        "failure",
+        "cancelled",
+    ):
         return None
     data = read(f"{prefix}/actions/runs/{number}/jobs?filter=latest&per_page=100")
     jobs = data["jobs"]
@@ -46,6 +58,8 @@ def checked(run, prefix, read):
     checks = {job["name"]: job for job in jobs}
     if checks.keys() != JOBS | {"tree"} or checks["tree"]["conclusion"] != "success":
         return None
+    if run["conclusion"] != "success":
+        return "unstarted" if unstarted(jobs) else None
     results = {checks[name]["conclusion"] for name in JOBS}
     if results == {"skipped"}:
         return "skipped"

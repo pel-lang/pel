@@ -196,9 +196,6 @@ impl<'a> Builder<'a> {
         if s.phase != Phase::Entry || s.version != Version::Entry {
             return Err("a traversal needs a single header before the first write".into());
         }
-        if self.import.is_some() {
-            return Err("cannot combine a traversal and a call in the same function".into());
-        }
         if let Some(prior) = &mut self.pending {
             if !std::ptr::eq(site, prior.site) {
                 return Err("expected a single traversal".into());
@@ -309,7 +306,10 @@ impl<'a> Builder<'a> {
             .path
             .extend([Test(start, Cmp::Le, index), Test(index, Cmp::Lt, length)]);
         let base = self.checks.len();
-        let step = self.block(state, body.iter().rev().map(Task::Statement).collect())?;
+        let exit = Rc::new((done.names.clone(), rest.clone()));
+        let mut tasks = vec![Task::BackEdge(exit)];
+        tasks.extend(body.iter().rev().map(Task::Statement));
+        let step = self.block(state, tasks)?;
         candidates.retain(|&t| {
             implied(
                 &self.values,

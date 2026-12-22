@@ -1,0 +1,2 @@
+fn read_be32(s: &[u8]) -> usize
+    ensures word(s, result);

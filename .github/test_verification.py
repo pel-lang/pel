@@ -138,6 +138,38 @@ class Verification(unittest.TestCase):
         latest["conclusion"] = "failure"
         self.assertIsNone(decide((latest, jobs), evidence()))
 
+    def test_a_job_without_a_runner_has_no_result(self):
+        for conclusion in ("failure", "cancelled"):
+            for tree, older, expected in (
+                (TREE, evidence(7), (7, 7)),
+                (OTHER, evidence(7, OTHER), (None, 7)),
+            ):
+                run, jobs = evidence(9, tree)
+                run["conclusion"] = conclusion
+                jobs[3].update(conclusion="cancelled", steps=[])
+                jobs[4]["conclusion"] = "skipped"
+                self.assertEqual(selection((run, jobs)), (None, None))
+                self.assertEqual(selection((run, jobs), older), expected)
+                started = [dict(name="Set up job", conclusion="success")]
+                for index, change in (
+                    (3, dict(steps=started)),
+                    (3, dict(conclusion="failure")),
+                    (3, dict(conclusion="timed_out")),
+                    (3, dict(conclusion="skipped")),
+                    (1, dict(conclusion="failure")),
+                    (2, dict(conclusion="cancelled", steps=started)),
+                    (0, dict(conclusion="cancelled", steps=[])),
+                    (1, dict(status="in_progress")),
+                    (1, dict(head_sha="c" * 40)),
+                ):
+                    with (
+                        self.subTest(index=index, change=change),
+                        patch.dict(jobs[index], change),
+                    ):
+                        self.assertEqual(selection((run, jobs), older), (None, None))
+                with patch.dict(run, conclusion="timed_out"):
+                    self.assertEqual(selection((run, jobs), older), (None, None))
+
     def test_only_isolated_programs_can_be_reused(self):
         full = evidence(7, OTHER)
         self.assertEqual(selection(full), (None, 7))

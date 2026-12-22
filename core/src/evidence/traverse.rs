@@ -28,6 +28,7 @@ fn entry_point(code: &[Insn]) -> Result<usize, String> {
 impl Proof<'_> {
     pub(super) fn traverse(&mut self) -> Result<(), String> {
         let n = self.asm.len() * 4;
+        let import = self.callee();
         let entry = entry_point(self.asm)?;
         let grouped = Transfer::inspect(&self.asm[entry..]);
         let count = entry
@@ -64,7 +65,7 @@ impl Proof<'_> {
         let end = branch + yes as usize;
         let test = test.term();
         self.header = header;
-        if end <= 12 || end >= n || !end.is_multiple_of(4) {
+        if end <= 12 || end >= n + usize::from(self.target.is_some()) || !end.is_multiple_of(4) {
             return Err("invalid loop exit".into());
         }
         let setup = if let Some((block, _)) = grouped {
@@ -105,10 +106,11 @@ impl Proof<'_> {
         self.loop_setup = Some((entry, format!("{prefix}\n  {setup}")));
         self.line(format!(
             r#"theorem iteration: !f R W (r:num -> num) p (h:num -> num).
-  installed code_image f p ==> p + {n} < WORD ==> admitted R W r h ==>
+  installed code_image f p ==> p + {n} < WORD ==> admitted R W r h ==>{import}
   !i. ready f R W r (p + {start}) (tracked (initial r h) (stride r h) (limits r h)) (loop_result r h) i
 proof
   intro; gen "i"; apply forward_induct "r {len}"; intro
+  have later "!j. i < r {len} ==> i < j ==> ready f R W r (p + {start}) (tracked (initial r h) (stride r h) (limits r h)) (loop_result r h) j" {{ assumption }}
   unfold [ready_def]; intro
   have saved "kept r v" {{ assumption }}
   have idx "v 8 = i" {{ assumption }}
@@ -123,12 +125,15 @@ proof
                 "have v{k} \"v {k} = r {k}\" {{ apply preserved_arg >> {{ assumption | arith }} }}"
             ));
         }
-        self.line(format!(r#"have v30 "v 30 = r 30" {{ apply preserve >> {{ assumption | arith }} }}
+        self.line(format!(
+            r#"have v30 "v 30 = r 30" {{ apply preserve >> {{ assumption | arith }} }}
   unfold_at h1 [code_image_def, installed_def, add_assoc]
   unfold_at h3 [admitted_def]
   have bound "r {len} < WORD" {{ assumption }}
-  have maxword "WORD = 18446744073709551616" {{ simp [WORD_def] }}
-  apply enter "Cmp 8 {len}" {{ assumption }}
+  have maxword "WORD = 18446744073709551616" {{ simp [WORD_def] }}"#
+        ));
+        self.extents();
+        self.line(format!(r#"apply enter "Cmp 8 {len}" {{ assumption }}
   have cmp_pc "WADD (p + {start}) 4 = p + {branch}" {{ apply wadd_small >> arith }}
   rewrite [go_def, idx, v{len}, cmp_pc]
   apply enter "{test}" {{ assumption }}
@@ -162,7 +167,7 @@ proof
         self.line("");
         self.line(format!(
             r#"theorem implements: !f R W (r:num -> num) z c p (h:num -> num) nf vf.
-  installed code_image f p ==> p + {n} < WORD ==> admitted R W r h ==>
+  installed code_image f p ==> p + {n} < WORD ==> admitted R W r h ==>{import}
   returns f R W (Mach r z c p h nf vf) (expected r h)
 proof
   intro
@@ -209,7 +214,7 @@ proof
         };
         self.line(format!(
             r#"apply resume_at "tracked (initial r h) (stride r h) (limits r h)" "{cursor}" "f" "R" "W" "r"
-      {{ apply h4 "{cursor}" >> arith }}
+      {{ apply later "{cursor}" >> arith }}
       {{ unfold [kept_def]; split
         {{ intro; ifs; apply preserved_arg >> assumption }}
         {{ intro; ifs; apply preserve >> assumption }} }}
@@ -221,7 +226,7 @@ proof
         ));
         Ok(())
     }
-    pub(super) fn stop(&mut self, patterns: &str) {
+    pub(super) fn exit_path(&mut self, patterns: &str) {
         self.line("unfold [loop_result_def]");
         self.line(
             r#"exists "i"; exists "locals v"; exists "m"
@@ -231,6 +236,9 @@ proof
         if !patterns.is_empty() {
             self.line(format!("rewrite [locals_def{patterns}] | repeat {{ ifs }}"));
         }
+    }
+    pub(super) fn stop(&mut self, patterns: &str) {
+        self.exit_path(patterns);
         self.line("repeat { ifs }; simp [observed_def, UPDATE_def]; repeat { ifs }; conjs >> { { intro; ifs; apply preserve >> assumption } | arith }");
     }
 }

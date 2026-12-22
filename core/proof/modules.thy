@@ -115,35 +115,35 @@ proof
 qed
 
 
-theorem same_observation: !t q v m r preserve_from.
-  observed t preserve_from q v m ==> preserve_from <= 18 ==>
-  (!j. 18 <= j ==> q j = r j) ==> observed t 18 r v m
+theorem same_observation: !t q v m r preserve_from keep.
+  observed t preserve_from q v m ==> preserve_from <= keep ==> keep <= 30 ==>
+  (!j. keep <= j ==> q j = r j) ==> observed t keep r v m
 proof
   apply mach_induct; intro; unfold_at h1 [observed_def]
-  have link "q 30 = r 30" { apply h3; arith }
-  unfold [observed_def]; conjs >> { assumption | arith | { intro; have prior "x0 i = q i" { apply h6; arith }; have after "q i = r i" { apply h3; assumption }; arith } }
+  have link "q 30 = r 30" { apply h4; assumption }
+  unfold [observed_def]; conjs >> { assumption | arith | { intro; have prior "x0 i = q i" { apply h7; arith }; have after "q i = r i" { apply h4; assumption }; arith } }
 qed
 
-theorem forward_result: !law q r preserve_from h t after.
-  (!j. 18 <= j ==> q j = r j) ==>
+theorem forward_result: !law q r preserve_from keep h t after.
+  (!j. keep <= j ==> q j = r j) ==>
   (!v m. law q h v m ==> after r h v m) ==>
-  promises preserve_from law q h t ==> preserve_from <= 18 ==> promises 18 after r h t
+  promises preserve_from law q h t ==> preserve_from <= keep ==> keep <= 30 ==> promises keep after r h t
 proof
   intro; unfold_at h3 [promises_def]; unfold [promises_def]
   exists "v"; exists "m"; split
-  { apply same_observation "t" "q" "v" "m" "r" "preserve_from" >> assumption }
+  { apply same_observation "t" "q" "v" "m" "r" "preserve_from" "keep" >> assumption }
   { apply h2; assumption }
 qed
 
-theorem forward_call: !input law r preserve_from after f R W p h q z c nf vf P.
+theorem forward_call: !input law r preserve_from keep after f R W p h q z c nf vf P.
   callee preserve_from input law f R W p h (r 30) ==> q 30 = r 30 ==> input R W q h ==>
-  (!j. 18 <= j ==> q j = r j) ==>
+  (!j. keep <= j ==> q j = r j) ==>
   (!v m. law q h v m ==> after r h v m) ==>
-  (!t. promises 18 after r h t ==> P t) ==> preserve_from <= 18 ==>
+  (!t. promises keep after r h t ==> P t) ==> preserve_from <= keep ==> keep <= 30 ==>
   returns f R W (Mach q z c p h nf vf) P
 proof
   intro; apply invoke "input" "law" "r 30" "preserve_from" { assumption } { assumption } { assumption }
-  intro; apply h6; apply forward_result "law" "q" "r" "preserve_from" >> assumption
+  intro; apply h6; apply forward_result "law" "q" "r" "preserve_from" "keep" >> assumption
 qed
 
 theorem returns_through: !f R W s t. reaches f R W s t ==>
