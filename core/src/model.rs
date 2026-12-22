@@ -401,7 +401,20 @@ struct Builder<'a> {
 }
 
 impl<'a> Builder<'a> {
+    fn constant(&self, x: Value) -> Option<u64> {
+        let number = |id: Id| match self.values[id.0] {
+            Value::Num(n) => Some(n),
+            _ => None,
+        };
+        match x {
+            Value::Plus(a, b) => number(a)?.checked_add(number(b)?),
+            Value::Times(a, b) => number(a)?.checked_mul(number(b)?),
+            Value::Minus(a, b) => number(a)?.checked_sub(number(b)?),
+            _ => None,
+        }
+    }
     fn term(&mut self, x: Value) -> Id {
+        let x = self.constant(x).map_or(x, Value::Num);
         *self.ids.entry(x).or_insert_with(|| {
             let id = Id(self.values.len());
             self.values.push(x);

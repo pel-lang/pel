@@ -2,6 +2,7 @@ pub mod arm;
 mod contract;
 mod evaluate;
 pub mod evidence;
+pub mod flow;
 pub mod fold;
 pub mod model;
 pub mod module;
@@ -11,6 +12,25 @@ mod witness;
 
 pub fn declaration(src: &str) -> Result<model::Declaration, String> {
     model::declare(&parse::declaration(src)?)
+}
+
+pub enum Route {
+    Tree(Box<model::Model>),
+    Graph(Box<flow::Unit>),
+}
+
+pub fn route(src: &str) -> Result<Route, String> {
+    let tree = reference(src).and_then(|m| {
+        m.contract()?;
+        arm::compile(&m)?;
+        Ok(m)
+    });
+    match tree {
+        Ok(m) => Ok(Route::Tree(Box::new(m))),
+        Err(e) => flow::compile(src)
+            .map(|unit| Route::Graph(Box::new(unit)))
+            .map_err(|_| e),
+    }
 }
 
 pub fn reference(src: &str) -> Result<model::Model, String> {

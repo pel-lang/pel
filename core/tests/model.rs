@@ -80,7 +80,7 @@ fn reject_unchecked_tails_and_excessive_expansion() {
     for src in [
         "return 0; assert missing == 2;".to_string(),
         "if 2 == 2 { return 0; } else { return 2; } let z = 8;".to_string(),
-        format!("let mut x=0; {} return x;", "x = x + x;".repeat(45)),
+        format!("let mut x=v.len(); {} return x;", "x = x + x;".repeat(45)),
         format!("{} return 0;", "v[0] = v[0];".repeat(45)),
     ] {
         let f = format!("fn f(v:&mut [u8])->usize {{ {src} }}");
