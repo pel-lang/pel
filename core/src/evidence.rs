@@ -317,6 +317,9 @@ impl Proof<'_> {
                     i = j;
                     continue;
                 }
+                LoadPair(..) | StorePair(..) | RepeatHs(_) => {
+                    return Err("unexpected instruction outside a block transfer".into())
+                }
                 Back(off) => return self.resume(i, off, &s.regs[8]),
                 Ret => {
                     self.line("apply enter \"Ret\" { assumption }");

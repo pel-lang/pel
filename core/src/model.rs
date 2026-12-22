@@ -126,7 +126,7 @@ pub struct Header {
     pub length: usize,
     pub initial: Vec<Id>,
     pub bounds: Vec<Test>,
-    pub unit: bool,
+    pub unit_step: bool,
 }
 
 #[derive(Debug)]
@@ -436,7 +436,13 @@ impl<'a> Builder<'a> {
                 let y = self.expr(s, b, mode)?;
                 self.number(x)?;
                 self.number(y)?;
-                let sum = self.term(Value::Plus(x, y));
+                let sum = if matches!(self.values[x.0], Value::Num(_))
+                    && !matches!(self.values[y.0], Value::Num(_))
+                {
+                    self.term(Value::Plus(y, x))
+                } else {
+                    self.term(Value::Plus(x, y))
+                };
                 let max = self.term(Value::Num(u64::MAX));
                 self.need(s, Reason::Addition, Test(sum, Cmp::Le, max))?;
                 return Ok(sum);

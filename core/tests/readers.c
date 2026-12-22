@@ -1,8 +1,12 @@
+#define _DARWIN_C_SOURCE
+#define _DEFAULT_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
 extern size_t frames(const uint8_t *, size_t);
 extern size_t decimal(const uint8_t *, size_t);
@@ -54,6 +58,40 @@ static void records(void) {
             }
         }
     }
+}
+
+static void boundaries(void) {
+    long page = sysconf(_SC_PAGESIZE);
+    if (page < 512)
+        abort();
+    size_t span = (size_t)page;
+    uint8_t *base = mmap(NULL, 5 * span, PROT_NONE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    if (base == MAP_FAILED)
+        abort();
+    uint8_t *src = base + 2 * span;
+    uint8_t *dst = base + 4 * span;
+    if (mprotect(src - span, span, PROT_READ | PROT_WRITE) ||
+        mprotect(dst - span, span, PROT_READ | PROT_WRITE))
+        abort();
+    for (size_t i = 1; i <= span; ++i)
+        *(src - i) = (uint8_t)(17 * i + 3);
+    if (mprotect(src - span, span, PROT_READ))
+        abort();
+    for (size_t n = 0; n <= 129; ++n) {
+        for (size_t gap = 0; gap < 32; ++gap) {
+            const uint8_t *s = src - n - (gap < 16 ? 0 : gap - 16);
+            uint8_t *d = dst - n - (gap < 16 ? gap : 0);
+            memset(dst - 160, 0x5a, 160);
+            if (copy_bytes(d, n, s, n) != n)
+                abort();
+            for (uint8_t *p = dst - 160; p != dst; ++p) {
+                if (*p != (p >= d && p < d + n ? s[p - d] : 0x5a))
+                    abort();
+            }
+        }
+    }
+    if (munmap(base, 5 * span))
+        abort();
 }
 
 static void updates(void) {
@@ -176,6 +214,7 @@ static void traces(const char *path) {
 
 int main(int argc, char **argv) {
     ranges();
+    boundaries();
     updates();
     records();
     uint8_t buffer[132] = {0};

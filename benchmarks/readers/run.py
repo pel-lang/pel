@@ -105,8 +105,8 @@ def contract(name, receiving):
     )
 
 
-def export(folder):
-    with Session(BIN, ROOT / "prover/theories") as client:
+def export(folder, scalar):
+    with Session(BIN, ROOT / "prover/theories", scalar=scalar) as client:
         for name in NAMES:
             client.check(
                 sources(name)[0].read_bytes(),
@@ -164,7 +164,7 @@ def link(directory):
     return exe
 
 
-def run(directory, quick):
+def run(directory, quick, scalar):
     rounds, factor, builds = (1, 1, 1) if quick else (12, 48, 3)
     directory.mkdir(parents=True)
     idle = BENCH["Idle"](180)
@@ -179,6 +179,7 @@ def run(directory, quick):
         rust_args=RUST,
         snapshot=inputs(),
         quick=quick,
+        scalar=scalar,
         rounds=rounds,
         factor=factor,
         builds=builds,
@@ -213,7 +214,7 @@ def run(directory, quick):
                 f"{i}-raw-{name}",
                 [
                     BIN / "pel-core",
-                    "compile",
+                    "compile-scalar" if scalar else "compile",
                     sources(name)[0],
                     raw / name,
                     *sources(name)[1:],
@@ -221,7 +222,8 @@ def run(directory, quick):
             )
         sample(
             f"{i}-pel-proof",
-            [sys.executable, "-IB", HERE / "run.py", folder, "--export"],
+            [sys.executable, "-IB", HERE / "run.py", folder, "--export"]
+            + (["--scalar"] if scalar else []),
         )
         hashes = {p.name: sha(p) for p in (c, rust)}
         for name in NAMES:
@@ -322,12 +324,13 @@ if __name__ == "__main__":
         description="Time verified readers on Apple silicon"
     )
     parser.add_argument("directory", type=Path)
+    parser.add_argument("--scalar", action="store_true", help="disable block transfers")
     parser.add_argument("--quick", action="store_true")
     parser.add_argument("--export", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         parser.error("requires Apple silicon")
     if args.export:
-        export(args.directory)
+        export(args.directory, args.scalar)
     else:
-        run(args.directory.resolve(), args.quick)
+        run(args.directory.resolve(), args.quick, args.scalar)

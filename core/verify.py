@@ -218,7 +218,7 @@ def basis(prover, theories):
         folder = HERE / "proof" if name == "bridge" else theories
         parts = BASE if name == "base" else (name,)
         if name == "bridge":
-            parts = (*parts, "modules")
+            parts = (*parts, "modules", "blocks")
         inputs = [(folder / (part + ".thy")).read_bytes() for part in parts]
         node, _ = prover.build(name, proofs, inputs)
         proofs.append(node)
@@ -318,12 +318,13 @@ class Compiler:
 
 
 class Session(contextlib.ExitStack):
-    def __init__(self, binaries, theories, checker=None):
+    def __init__(self, binaries, theories, checker=None, *, scalar=False):
         super().__init__()
         try:
             self.bin = binaries.resolve()
             self.store = Path(self.enter_context(tempfile.TemporaryDirectory()))
             self.checker = checker
+            self.compilation = "compile-scalar" if scalar else "compile"
             self.pool = self.enter_context(ThreadPoolExecutor(max_workers=2))
             left = self.worker("pel-prover", "--worker")
             right = self.worker("pel-prover", "--worker")
@@ -356,7 +357,7 @@ class Session(contextlib.ExitStack):
     def generate(self, source, image, destination):
         if image is None:
             image, listing = self.compiler.render(
-                ("body.bin", "body.txt"), "compile", source, OUTPUT
+                ("body.bin", "body.txt"), self.compilation, source, OUTPUT
             )
             (destination / "body.txt").write_bytes(listing)
         (destination / "body.bin").write_bytes(image)

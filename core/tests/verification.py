@@ -646,11 +646,73 @@ class Verification(unittest.TestCase):
             self.assertEqual(build(first), original)
             self.assertEqual(compiler.hits, 2)
 
+    def test_grouped_steps_preserve_the_scalar_contract(self):
+        variant = b"""fn ingress(input: &[u8], token: usize, output: &mut [u8]) -> usize
+    requires output.len() <= input.len()
+    ensures result == token, forall k in 0..output.len(): output[k] == input[k]
+{
+    let mut at = 0;
+    while at < output.len() {
+        let element = input[at];
+        output[at] = element;
+        at = 1 + at;
+    }
+    return token;
+}"""
+        extra = variant.replace(b"token: usize,", b"token: usize, spare: &mut [u8],")
+        for name, src in (
+            ("copy_bytes", example("copy_bytes")),
+            ("multiple", extra),
+            ("ingress", variant),
+        ):
+            with self.subTest(name=name):
+                out = self.work / (name + "-grouped")
+                fast = self.session.check(src, output=out)
+                image = (out / "body.bin").read_bytes()
+                pair = struct.pack("<II", 0xA8C1396D, 0xA881398D)
+                index = image.index(pair)
+                (scalar,) = self.session.compiler.render(
+                    ("body.bin",), "compile-scalar", src, OUTPUT
+                )
+                self.assertNotIn(pair, scalar)
+                slow = self.session.check(src, image=scalar)
+                self.assertNotEqual(fast["Image"], slow["Image"])
+                self.assertEqual(fast["Input"], slow["Input"])
+                self.assertEqual(fast["Source"], slow["Source"])
+                with self.assertRaises(Rejected):
+                    self.session.receive(src, out, image=scalar)
+                swapped = (
+                    image[: index + 4]
+                    + struct.pack("<I", 0xA881358E)
+                    + image[index + 8 :]
+                )
+                with self.assertRaisesRegex(
+                    Rejected, "traversal header|loop condition|block transfer"
+                ):
+                    self.session.check(src, image=swapped)
+                self.assertEqual(self.session.check(src)["Image"], fast["Image"])
+                alias = image[:10] + image[14:16] + image[12:]
+                with self.assertRaisesRegex(Rejected, "candidate|separate|apart_from"):
+                    self.session.check(src, image=alias)
+        wrong = variant.replace(b"return token;", b"return output.len();").replace(
+            b"result == token", b"result == output.len()"
+        )
+        with self.assertRaisesRegex(Rejected, "candidate|final_state"):
+            self.session.check(wrong, image=image)
+
     def test_loop_alignment_preserves_text_on_both_targets(self):
-        for name, power in (("lookup", 4), ("copy_bytes", 5), ("common", 6)):
+        for name in ("lookup", "copy_bytes", "common"):
             out = self.work / ("alignment-" + name)
             self.session.check(example(name), output=out)
             body = (out / "body.bin").read_bytes()
+            spans = []
+            for i, (word,) in enumerate(struct.iter_unpack("<I", body)):
+                if word & 0xFF000010 == 0x54000000 and word & (1 << 23):
+                    delta = (word >> 5 & 0x7FFFF) - (1 << 19)
+                    spans.append((4 * (i + delta), 4 * i))
+            power = max(
+                [4] + [(a ^ b).bit_length() for a, b in spans if a // 64 == b // 64]
+            )
             for target in ("macos", "linux"):
                 with self.subTest(name=name, target=target):
                     obj = subprocess.check_output(

@@ -33,7 +33,9 @@ impl Insn<usize> {
             Strb(t, n, m) => vec![t, n, m],
             Call(_) => (0..8).collect(),
             Ret => vec![0],
-            Back(_) | Repeat(_) => (0..=8).collect(),
+            Back(_) | Repeat(_) | RepeatHs(_) => (0..=8).collect(),
+            LoadPair(_, _, b) => vec![b],
+            StorePair(t, u, b) => vec![t, u, b],
             Movz(..) | Beq(_) | Jump(_) | Bhs(_) | Blo(_) | Bne(_) => vec![],
         }
     }
@@ -48,6 +50,9 @@ impl Insn<usize> {
             Addi(d, n, k) => Addi(reg[d], reg[n], k),
             Ldrb(t, n, m) => Ldrb(reg[t], reg[n], reg[m]),
             Strb(t, n, m) => Strb(reg[t], reg[n], reg[m]),
+            LoadPair(t, u, b) => LoadPair(reg[t], reg[u], reg[b]),
+            StorePair(t, u, b) => StorePair(reg[t], reg[u], reg[b]),
+            RepeatHs(k) => RepeatHs(k),
             Cmp(n, m) => Cmp(reg[n], reg[m]),
             Bhs(k) => Bhs(k),
             Blo(k) => Blo(k),
@@ -89,6 +94,12 @@ pub(super) fn assign(
     loop_slots: usize,
 ) -> Result<Vec<Insn>, String> {
     use Insn::*;
+    if code
+        .iter()
+        .any(|op| matches!(op, LoadPair(..) | StorePair(..) | RepeatHs(_)))
+    {
+        return Err("block schedules require assigned registers".into());
+    }
     let mut forbidden = vec![0u16; 16 + code.len()];
     let mut live = vec![BTreeSet::new(); code.len() + 1];
     if tail {

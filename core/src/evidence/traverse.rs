@@ -1,14 +1,21 @@
 use super::{Insn, Phase, Proof, State};
+use crate::arm::Transfer;
+use crate::model::{Region, Signature};
 
 impl Proof<'_> {
     pub(super) fn traverse(&mut self) -> Result<(), String> {
         let n = self.asm.len() * 4;
         let init = self.asm[0].term();
-        let count = self
-            .asm
-            .iter()
-            .take_while(|op| matches!(op, Insn::Mov(..) | Insn::Movz(..)))
-            .count();
+        let grouped = Transfer::inspect(self.asm);
+        let count = grouped.map_or_else(
+            || {
+                self.asm
+                    .iter()
+                    .take_while(|op| matches!(op, Insn::Mov(..) | Insn::Movz(..)))
+                    .count()
+            },
+            |(_, count)| count,
+        );
         let prefix = count * 4;
         let start = match self.asm.get(count) {
             Some(Insn::Jump(k)) => prefix + *k as usize,
@@ -32,25 +39,44 @@ impl Proof<'_> {
         };
         let end = branch + yes as usize;
         let test = test.term();
-        let mut redirect = String::new();
-        for j in 1..count + usize::from(matches!(self.asm.get(count), Some(Insn::Jump(_)))) {
-            let offset = j * 4;
-            let term = self.asm[j].term();
-            let distance = match self.asm[j] {
-                Insn::Jump(d) => d as usize,
-                _ => 4,
-            };
-            let dest = offset + distance;
-            redirect.push_str(&format!(r#"have next{j} "f (p + {offset}) = {term}" {{ unfold_at h1 [code_image_def, installed_def, add_assoc]; assumption }}
-  apply enter "{term}" {{ assumption }}
-  have init{j} "WADD (p + {offset}) {distance} = p + {dest}" {{ apply wadd_small >> arith }}
-  rewrite [go_def, init{j}]
-  "#));
-        }
         self.header = header;
         if end <= 12 || end >= n || !end.is_multiple_of(4) {
             return Err("invalid loop exit".into());
         }
+        let setup = if let Some((block, count)) = grouped {
+            let Some(Insn::Jump(skip)) = self.asm.get(count) else {
+                return Err("missing transfer tail".into());
+            };
+            block.setup(self.signature, *skip, start)?
+        } else {
+            let mut redirect = String::new();
+            for j in 1..count + usize::from(matches!(self.asm.get(count), Some(Insn::Jump(_)))) {
+                let offset = j * 4;
+                let term = self.asm[j].term();
+                let distance = match self.asm[j] {
+                    Insn::Jump(d) => d as usize,
+                    _ => 4,
+                };
+                let dest = offset + distance;
+                redirect.push_str(&format!(r#"have next{j} "f (p + {offset}) = {term}" {{ unfold_at h1 [code_image_def, installed_def, add_assoc]; assumption }}
+  apply enter "{term}" {{ assumption }}
+  have init{j} "WADD (p + {offset}) {distance} = p + {dest}" {{ apply wadd_small >> arith }}
+  rewrite [go_def, init{j}]
+  "#));
+            }
+            format!(
+                r#"have first "f p = {init}" {{ unfold_at h1 [code_image_def, installed_def]; assumption }}
+  apply enter "{init}" {{ assumption }}
+  have pc0 "WADD p 4 = p + 4" {{ apply wadd_small >> arith }}
+  rewrite [go_def, pc0]
+  {redirect}
+  apply resume_at "tracked (initial r h) (stride r h) (limits r h)" "origin r h" "f" "R" "W" "r"
+  {{ apply iteration >> assumption }}
+  {{ unfold [kept_def]; split >> {{ intro; simp [UPDATE_def]; ifs; simp }} }}
+  {{ simp [UPDATE_def, origin_def] }}
+  {{ unfold_at h3 [admitted_def]; apply first_visit >> {{ simp [initial_def, limits_def, origin_def, locals_def, UPDATE_def, live_entry] >> arith }} }}"#
+            )
+        };
         self.line(format!(
             r#"theorem iteration: !f R W (r:num -> num) p (h:num -> num).
   installed code_image f p ==> p + {n} < WORD ==> admitted R W r h ==>
@@ -112,16 +138,7 @@ proof
 proof
   intro
   have maxword "WORD = 18446744073709551616" {{ simp [WORD_def] }}
-  have first "f p = {init}" {{ unfold_at h1 [code_image_def, installed_def]; assumption }}
-  apply enter "{init}" {{ assumption }}
-  have pc0 "WADD p 4 = p + 4" {{ apply wadd_small >> arith }}
-  rewrite [go_def, pc0]
-  {redirect}
-  apply resume_at "tracked (initial r h) (stride r h) (limits r h)" "origin r h" "f" "R" "W" "r"
-  {{ apply iteration >> assumption }}
-  {{ unfold [kept_def]; split >> {{ intro; simp [UPDATE_def]; ifs; simp }} }}
-  {{ simp [UPDATE_def, origin_def] }}
-  {{ unfold_at h3 [admitted_def]; apply first_visit >> {{ simp [initial_def, limits_def, origin_def, locals_def, UPDATE_def, live_entry] >> arith }} }}"#
+  {setup}"#
         ));
         Ok(())
     }
@@ -165,5 +182,40 @@ proof
       ifs; unfold [early_def, final_state_def, locals_def]"#,
         );
         self.line("repeat { ifs }; simp [observed_def, UPDATE_def]; repeat { ifs }; conjs >> { { intro; ifs; apply preserve >> assumption } | arith }");
+    }
+}
+
+impl Transfer {
+    fn setup(self, signature: &Signature, skip: u32, start: usize) -> Result<String, String> {
+        let Self { dst, src, len } = self;
+        let span = src + 1;
+        let cap = dst + 1;
+        let mask = signature
+            .write_set()
+            .ok_or("no writable transfer destination")?;
+        let to = signature.allows(Region(dst as usize))?;
+        let from = signature.excludes(Region(src as usize));
+        Ok(format!(
+            r#"have loop_code "pair_block f p {dst} {src} {len}"
+  {{ unfold_at h1 [code_image_def, installed_def, add_assoc]
+    unfold [pair_block_def, pair_body_def, pair_test_def]; conjs >> assumption }}
+  have tail "f (p + 44) = Branch {skip}"
+  {{ unfold_at h1 [code_image_def, installed_def, add_assoc]; assumption }}
+  apply checked_transfer "{mask}" "initial r h" "stride r h" "limits r h" "{dst}" "r {cap}" "{src}" "r {span}" "{len}" "{skip}" "{start}"
+  {{ arith }} {{ arith }} {{ arith }} {{ assumption }} {{ assumption }} {{ arith }} {{ arith }}
+  {{ unfold_at h3 [admitted_def]; assumption }}
+  {{ unfold_at h3 [admitted_def]; assumption }}
+  {{ unfold_at h3 [admitted_def]; arith [arith_zero_le] }}
+  {{ unfold_at h3 [admitted_def]; arith [arith_zero_le] }}
+  {{ unfold_at h3 [admitted_def]; intro; {to} }}
+  {{ unfold_at h3 [admitted_def]; intro1; intro1; {from} }}
+  {{ unfold_at h3 [admitted_def]; assumption }}
+  {{ unfold_at h3 [admitted_def]; assumption }}
+  {{ intro; simp [initial_def, origin_def] }}
+  {{ unfold [limits_def]; intro; assumption }}
+  {{ unfold_at h3 [admitted_def]; intro; unfold [limits_def, origin_def]; conjs >> {{ assumption | arith [arith_zero_le] }} }}
+  {{ intro; simp [stride_def] }}
+  {{ intro; apply iteration >> assumption }}"#
+        ))
     }
 }

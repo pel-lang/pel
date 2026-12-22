@@ -111,6 +111,26 @@ checks the whole record and copies the value into a separate buffer.
 [Writing at an offset](examples/copy_at/main.pel) borrows a mutable window.
 Its contract guarantees that the bytes on either side keep their old values.
 
+## Block transfers
+
+[Copying a slice](examples/copy_bytes.pel) can use two 64-bit loads and
+two stores per iteration. Each pair uses one AArch64 instruction.
+The [transfer proof](proof/blocks.thy) connects those instructions to
+sixteen successive byte updates. It checks access to every byte, preservation
+of unread input, pointer arithmetic and the transition to the scalar loop.
+The final iteration never reads past the end of either slice.
+
+The compiler looks for a zero-based cursor, a single write from a separate
+input at the same index and a unit step on every continuing path. It can
+infer the step in a `while` loop or a `for` loop. To compare both schedules
+under the same reference, pass the scalar image to the verifier.
+
+```sh
+src=core/examples/copy_bytes.pel
+target/release/pel-core compile-scalar "$src" "$work/scalar"
+python3 -IB core/verify.py "$src" --image "$work/scalar/body.bin" --python
+```
+
 ## Repeated checks
 
 A Python `Session` pins its compiler, proof workers and target model.

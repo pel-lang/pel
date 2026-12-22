@@ -1,4 +1,6 @@
 mod allocate;
+mod blocks;
+pub(crate) use blocks::Transfer;
 mod facts;
 mod traverse;
 use crate::model::*;
@@ -16,6 +18,8 @@ pub enum Insn<R = Reg> {
     Subi(R, R, u16),
     Ldrb(R, R, R),
     Strb(R, R, R),
+    LoadPair(R, R, R),
+    StorePair(R, R, R),
     Cmp(R, R),
     Bhs(u32),
     Blo(u32),
@@ -23,6 +27,7 @@ pub enum Insn<R = Reg> {
     Jump(u32),
     Call(u32),
     Repeat(u32),
+    RepeatHs(u32),
     Beq(u32),
     Back(u32),
     Ret,
@@ -43,6 +48,8 @@ impl Insn {
             Addi(d, n, i) => 0x91000000 | (i as u32) << 10 | rn(n) | rd(d),
             Ldrb(t, n, m) => 0x38606800 | rm(m) | rn(n) | rd(t),
             Strb(t, n, m) => 0x38206800 | rm(m) | rn(n) | rd(t),
+            LoadPair(t, u, b) => 0xa8c10000 | (rd(u) << 10) | rn(b) | rd(t),
+            StorePair(t, u, b) => 0xa8810000 | (rd(u) << 10) | rn(b) | rd(t),
             Cmp(n, m) => 0xeb00001f | rm(m) | rn(n),
             Bhs(off) => 0x54000002 | (off / 4) << 5,
             Blo(off) => 0x54000003 | (off / 4) << 5,
@@ -50,6 +57,7 @@ impl Insn {
             Call(off) => 0x94000000 | (off / 4),
             Jump(off) => 0x14000000 | (off / 4),
             Beq(off) => 0x54000000 | (off / 4) << 5,
+            RepeatHs(off) => 0x54000002 | ((0u32.wrapping_sub(off / 4) & 0x7ffff) << 5),
             Repeat(off) => 0x54000003 | ((0u32.wrapping_sub(off / 4) & 0x7ffff) << 5),
             Back(off) => 0x14000000 | (0u32.wrapping_sub(off / 4) & 0x03ffffff),
             Ret => 0xd65f03c0,
@@ -66,6 +74,8 @@ impl Insn {
             Addi(d, n, i) => format!("Addi {d} {n} {i}"),
             Ldrb(d, n, m) => format!("Ldrb {d} {n} {m}"),
             Strb(d, n, m) => format!("Strb {d} {n} {m}"),
+            LoadPair(t, u, b) => format!("Ext (Ldp 2 1 {t} {u} {b} 2 16)"),
+            StorePair(t, u, b) => format!("Ext (Ldp 2 0 {t} {u} {b} 2 16)"),
             Cmp(n, m) => format!("Cmp {n} {m}"),
             Bhs(off) => format!("Bhs {off}"),
             Blo(off) => format!("Blo {off}"),
@@ -73,6 +83,7 @@ impl Insn {
             Call(off) => format!("Ext (Bl {off})"),
             Jump(off) => format!("Branch {off}"),
             Beq(off) => format!("Ext (Bcond 0 {off})"),
+            RepeatHs(off) => format!("Bhs {}", 0u64.wrapping_sub(u64::from(off))),
             Repeat(off) => format!("Blo {}", 0u64.wrapping_sub(u64::from(off))),
             Back(off) => format!("Branch {}", 0u64.wrapping_sub(u64::from(off))),
             Ret => "Ret".into(),
@@ -261,6 +272,14 @@ impl Selection {
 }
 
 pub fn compile(m: &Model) -> Result<Vec<Insn>, String> {
+    let mut code = scalar(m)?;
+    if let Some(transfer) = Transfer::select(m) {
+        transfer.lower(&mut code);
+    }
+    Ok(code)
+}
+
+pub fn scalar(m: &Model) -> Result<Vec<Insn>, String> {
     let mut out = Vec::new();
     let regs = Selection {
         values: BTreeMap::new(),
@@ -317,6 +336,8 @@ pub fn inspect(data: &[u8]) -> Result<Vec<Insn>, String> {
                 Addi(d, n, ((word >> 10) & 4095) as u16),
                 Ldrb(d, n, m),
                 Strb(d, n, m),
+                LoadPair(d, ((word >> 10) & 15) as u8, n),
+                StorePair(d, ((word >> 10) & 15) as u8, n),
                 Cmp(n, m),
                 if offset >= 1 << 20 {
                     Repeat((1 << 21) - offset)
@@ -324,7 +345,11 @@ pub fn inspect(data: &[u8]) -> Result<Vec<Insn>, String> {
                     Blo(offset)
                 },
                 Beq(offset),
-                Bhs(offset),
+                if offset >= 1 << 20 {
+                    RepeatHs((1 << 21) - offset)
+                } else {
+                    Bhs(offset)
+                },
                 Bne(offset),
                 if word & 0x02000000 == 0 {
                     Jump((word & 0x03ffffff) * 4)
