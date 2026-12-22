@@ -137,6 +137,19 @@ def examine(k, args):
             k.byte_list(witness) == image,
             "the submitted image differs from the proved image",
         )
+        if args.linked:
+            path, symbol = args.linked
+            file = Path(path).read_bytes()
+            spec = importlib.util.spec_from_file_location(
+                "linked", Path(__file__).resolve().with_name("linked.py")
+            )
+            linked = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(linked)
+            result.update(
+                Linked=hashlib.sha256(file).hexdigest(),
+                Symbol=symbol,
+                Platform=linked.check(file, symbol, image),
+            )
         result.update(
             Image=hashlib.sha256(image).hexdigest(),
             Evidence=sequence_id("evidence", hashes[4:]),
@@ -155,15 +168,19 @@ def main():
     mode.add_argument("--request", type=Path)
     parser.add_argument("pin", nargs="?")
     parser.add_argument("package", nargs="?", type=Path)
-    parser.add_argument("--image", type=Path)
+    image = parser.add_mutually_exclusive_group()
+    image.add_argument("--image", type=Path)
+    image.add_argument("--linked", nargs=2, metavar=("EXECUTABLE", "SYMBOL"))
     parser.add_argument("--show", action="store_true")
     args = parser.parse_args()
     if args.verify and (not args.pin or not args.package or args.show):
-        parser.error("expected --verify CLAIM ID PACKAGE [--image FILE]")
-    if args.identify and (args.pin or args.package or args.image):
+        parser.error(
+            "expected --verify CLAIM ID PACKAGE [--image FILE | --linked EXECUTABLE SYMBOL]"
+        )
+    if args.identify and (args.pin or args.package or args.image or args.linked):
         parser.error("expected --identify CLAIM [--show]")
     if args.request:
-        if args.pin or args.package or args.image or args.show:
+        if args.pin or args.package or args.image or args.linked or args.show:
             parser.error("expected --request PACKAGE")
         try:
             print(json.dumps(request(args.request), sort_keys=True))

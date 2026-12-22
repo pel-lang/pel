@@ -165,6 +165,24 @@ def pack(source, out, reference=False):
             shutil.copyfile(path, dest)
 
 
+def routing(args, out):
+    root = ROOT / "core/proof"
+    with (
+        tempfile.TemporaryDirectory() as tmp,
+        contextlib.closing(Worker(args.bin / "pel-prover", "--worker")) as worker,
+    ):
+        prover = Prover(worker, Path(tmp))
+        model = basis(prover, ROOT / "prover/theories")
+        semantics, _ = prover.build(
+            "routing", model[:3], [(root / "routing.thy").read_bytes()]
+        )
+        rule, _ = prover.build(
+            "dispatch", [*model, semantics], [(root / "dispatch.thy").read_bytes()]
+        )
+        for part in [*model[3:], semantics, rule]:
+            shutil.copyfile(part.path, out / part.path.name)
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Prepare a local claim or a submission"
@@ -197,6 +215,9 @@ def main():
     wrap.add_argument("source", type=Path, nargs="+")
     wrap.add_argument("output", type=Path)
     wrap.add_argument("--bin", type=Path, default=ROOT / "target/release")
+    route = commands.add_parser("routing", help="prepare the conditional linking rules")
+    route.add_argument("output", type=Path)
+    route.add_argument("--bin", type=Path, default=ROOT / "target/release")
     submit = commands.add_parser("pack", help="package a full verify.py export")
     submit.add_argument("source", type=Path)
     submit.add_argument("output", type=Path)
@@ -212,6 +233,8 @@ def main():
                 issue(args, out)
             elif args.command == "caller":
                 caller(args, out)
+            elif args.command == "routing":
+                routing(args, out)
             else:
                 pack(args.source, out, args.reference)
     except (Rejected, OSError, ValueError) as e:

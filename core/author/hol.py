@@ -107,11 +107,8 @@ def specialize(t, ty):
 def declarations(path, names):
     for block in path.read_bytes().split(b"\nbegin\n"):
         end = block.rstrip().rsplit(b"\n", 1)[-1].split()
-        if (
-            not end
-            or end[0] not in (b"define", b"lemma")
-            or end[1].decode() not in names
-        ):
+        selected = end and end[0] in (b"define", b"lemma") and end[1].decode() in names
+        if not selected and b"\ndefine " not in block:
             continue
         types = []
         terms = []
@@ -127,7 +124,8 @@ def declarations(path, names):
                 terms.append(app(*(terms[int(i)] for i in fields)))
             elif op == "l":
                 terms.append(lam(types[int(fields[0])][1], terms[int(fields[1])]))
-        yield end[1].decode(), terms[int(end[-1])]
+            elif op in ("define", "lemma") and fields[0] in names:
+                yield fields[0], terms[int(fields[-1])]
 
 
 class Fact(NamedTuple):
