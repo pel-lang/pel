@@ -7,6 +7,7 @@ mod solve;
 mod spec;
 
 use crate::model::{Cmp, Declaration, Id, Obligation, Reason, Region, Size, Test, Value};
+use crate::parse::Op;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub use build::build;
@@ -42,6 +43,18 @@ pub enum Node {
     Add(Term, Term),
     Sub(Term, Term),
     Mul(Term, Term),
+    Div(Term, Term),
+    Mod(Term, Term),
+    Bits(Logic, Term, Term),
+    Wrap(Term),
+    Pow2(Term),
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Logic {
+    And,
+    Or,
+    Xor,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -183,6 +196,21 @@ impl Flow {
                 .number(a)
                 .zip(self.number(b))
                 .and_then(|(a, b)| a.checked_mul(b)),
+            Node::Div(a, b) => self
+                .number(a)
+                .zip(self.number(b))
+                .and_then(|(a, b)| a.checked_div(b)),
+            Node::Mod(a, b) => self
+                .number(a)
+                .zip(self.number(b))
+                .and_then(|(a, b)| a.checked_rem(b)),
+            Node::Bits(op, a, b) => self.number(a).zip(self.number(b)).map(|(a, b)| match op {
+                Logic::And => a & b,
+                Logic::Or => a | b,
+                Logic::Xor => a ^ b,
+            }),
+            Node::Wrap(a) => self.number(a),
+            Node::Pow2(a) => self.number(a).filter(|&n| n < 64).map(|n| 1 << n),
             _ => None,
         };
         let node = match folded {
@@ -191,6 +219,21 @@ impl Flow {
                 Node::Add(a, b) if self.number(b) == Some(0) => return a,
                 Node::Add(a, b) if self.number(a) == Some(0) => return b,
                 Node::Sub(a, b) if self.number(b) == Some(0) => return a,
+                Node::Mul(a, b) if self.number(b) == Some(1) => return a,
+                Node::Mul(a, b) if self.number(a) == Some(1) => return b,
+                Node::Mul(a, b) if self.number(a).is_some() => Node::Mul(b, a),
+                Node::Div(a, b) if self.number(b) == Some(1) => return a,
+                Node::Bits(op, a, b) if self.number(a).is_some() => {
+                    return self.term(Node::Bits(op, b, a))
+                }
+                Node::Bits(Logic::And, a, b)
+                    if self
+                        .number(b)
+                        .is_some_and(|m| m != u64::MAX && (m + 1).is_power_of_two()) =>
+                {
+                    let size = self.constant(self.number(b).unwrap() + 1);
+                    return self.term(Node::Mod(a, size));
+                }
                 Node::Add(a, b) if self.number(a).is_some() => return self.term(Node::Add(b, a)),
                 Node::Add(a, b) => match (self.node(a), self.number(b)) {
                     (Node::Add(x, c), Some(d)) => match self.number(c) {
@@ -233,9 +276,14 @@ impl Flow {
             }
             Node::Param(p) => BTreeSet::from([p]),
             Node::Load(_, index, _) => self.free[index.0].clone(),
-            Node::Decide(a, _, b) | Node::Add(a, b) | Node::Sub(a, b) | Node::Mul(a, b) => {
-                &self.free[a.0] | &self.free[b.0]
-            }
+            Node::Wrap(a) | Node::Pow2(a) => self.free[a.0].clone(),
+            Node::Decide(a, _, b)
+            | Node::Add(a, b)
+            | Node::Sub(a, b)
+            | Node::Mul(a, b)
+            | Node::Div(a, b)
+            | Node::Mod(a, b)
+            | Node::Bits(_, a, b) => &self.free[a.0] | &self.free[b.0],
         });
         self.nodes.push(node);
         self.ids.insert(node, x);
@@ -264,6 +312,26 @@ impl Flow {
                 self.term(Node::Spec(k, list))
             }
             Node::Param(p) => with.get(&p).copied().unwrap_or(x),
+            Node::Div(a, b) => {
+                let (a, b) = (self.replace(a, with), self.replace(b, with));
+                self.term(Node::Div(a, b))
+            }
+            Node::Mod(a, b) => {
+                let (a, b) = (self.replace(a, with), self.replace(b, with));
+                self.term(Node::Mod(a, b))
+            }
+            Node::Bits(op, a, b) => {
+                let (a, b) = (self.replace(a, with), self.replace(b, with));
+                self.term(Node::Bits(op, a, b))
+            }
+            Node::Wrap(a) => {
+                let a = self.replace(a, with);
+                self.term(Node::Wrap(a))
+            }
+            Node::Pow2(a) => {
+                let a = self.replace(a, with);
+                self.term(Node::Pow2(a))
+            }
             Node::Decide(a, op, b) => {
                 let (a, b) = (self.replace(a, with), self.replace(b, with));
                 self.term(Node::Decide(a, op, b))
@@ -378,6 +446,26 @@ impl Flow {
         match self.node(x) {
             Node::Answer => answer,
             Node::Num(_) | Node::Arg(_) | Node::Param(_) => x,
+            Node::Div(a, b) => {
+                let (a, b) = (self.answered(a, answer), self.answered(b, answer));
+                self.term(Node::Div(a, b))
+            }
+            Node::Mod(a, b) => {
+                let (a, b) = (self.answered(a, answer), self.answered(b, answer));
+                self.term(Node::Mod(a, b))
+            }
+            Node::Bits(op, a, b) => {
+                let (a, b) = (self.answered(a, answer), self.answered(b, answer));
+                self.term(Node::Bits(op, a, b))
+            }
+            Node::Wrap(a) => {
+                let a = self.answered(a, answer);
+                self.term(Node::Wrap(a))
+            }
+            Node::Pow2(a) => {
+                let a = self.answered(a, answer);
+                self.term(Node::Pow2(a))
+            }
             Node::Decide(a, op, b) => {
                 let (a, b) = (self.answered(a, answer), self.answered(b, answer));
                 self.term(Node::Decide(a, op, b))
@@ -495,7 +583,7 @@ pub fn compile(src: &str) -> Result<Unit, String> {
 }
 
 pub(crate) fn library(function: &crate::parse::Function) -> Result<crate::model::Library, String> {
-    if function.specs.is_empty() {
+    if !function.ensures.iter().any(|(_, c)| c.specified()) {
         return Ok(crate::model::Library::default());
     }
     let mut flow = build::contract(function)?;
@@ -513,3 +601,149 @@ pub(crate) fn library(function: &crate::parse::Function) -> Result<crate::model:
             .collect(),
     })
 }
+
+fn exponent(n: u64) -> Option<u8> {
+    n.is_power_of_two().then(|| n.trailing_zeros() as u8)
+}
+
+struct Axiom {
+    guard: Option<Fact>,
+    fact: Fact,
+    proof: String,
+}
+
+impl Flow {
+    fn axioms(&mut self, x: Term) -> Vec<Axiom> {
+        let max = self.constant(u64::MAX);
+        let one = self.constant(1);
+        let zero = self.constant(0);
+        let show = |flow: &Self, x: Term| flow.show(x, &plain);
+        let mut out = Vec::new();
+        let mut add = |guard: Option<Fact>, fact: Fact, proof: String| {
+            out.push(Axiom { guard, fact, proof });
+        };
+        match self.node(x) {
+            Node::Div(a, b) => {
+                let guard = self.number(b).is_none().then_some(Fact(zero, Cmp::Lt, b));
+                let proof = format!(
+                    "have positive \"0 < {}\" {POSITIVE}; note bounds quotient_bounds \"{}\" \"{}\"; arith",
+                    show(self, b),
+                    show(self, a),
+                    show(self, b)
+                );
+                let whole = self.term(Node::Mul(b, x));
+                let next = self.term(Node::Add(whole, b));
+                add(guard, Fact(x, Cmp::Le, a), proof.clone());
+                add(guard, Fact(whole, Cmp::Le, a), proof.clone());
+                add(guard, Fact(a, Cmp::Lt, next), proof);
+            }
+            Node::Mod(a, b) => {
+                let guard = self.number(b).is_none().then_some(Fact(zero, Cmp::Lt, b));
+                let proof = format!(
+                    "have positive \"0 < {}\" {POSITIVE}; note parts div_mod \"{}\" \"{}\"; arith",
+                    show(self, b),
+                    show(self, a),
+                    show(self, b)
+                );
+                let quotient = self.term(Node::Div(a, b));
+                let whole = self.term(Node::Mul(b, quotient));
+                let sum = self.term(Node::Add(whole, x));
+                add(guard, Fact(x, Cmp::Lt, b), proof.clone());
+                add(guard, Fact(a, Cmp::Eq, sum), proof);
+            }
+            Node::Bits(op, a, b) => {
+                let (left, right) = (show(self, a), show(self, b));
+                let rule = match op {
+                    Logic::And => "band",
+                    Logic::Or => "bor",
+                    Logic::Xor => "bxor",
+                };
+                let proof = format!("note bounds {rule}_facts \"{left}\" \"{right}\"; arith");
+                add(None, Fact(x, Cmp::Le, max), proof.clone());
+                let sum = self.term(Node::Add(a, b));
+                match op {
+                    Logic::And => {
+                        add(None, Fact(x, Cmp::Le, a), proof.clone());
+                        add(None, Fact(x, Cmp::Le, b), proof);
+                    }
+                    Logic::Or => {
+                        let proof = format!("have small \"{left} < WORD\" {{ arith }}; note bounds or_bounds \"{left}\" \"{right}\"; arith");
+                        let guard = Some(Fact(a, Cmp::Le, max));
+                        add(guard, Fact(a, Cmp::Le, x), proof.clone());
+                        add(guard, Fact(x, Cmp::Le, sum), proof);
+                        let proof = format!("have small \"{right} < WORD\" {{ arith }}; note bounds or_bounds \"{right}\" \"{left}\"; note swap bor_comm \"{left}\" \"{right}\"; arith");
+                        add(Some(Fact(b, Cmp::Le, max)), Fact(b, Cmp::Le, x), proof);
+                    }
+                    Logic::Xor => add(
+                        None,
+                        Fact(x, Cmp::Le, sum),
+                        format!("note bounds xor_bounds \"{left}\" \"{right}\"; arith"),
+                    ),
+                }
+            }
+            Node::Wrap(a) => {
+                let text = show(self, a);
+                add(None, Fact(x, Cmp::Le, max), "arith".into());
+                add(
+                    Some(Fact(a, Cmp::Le, max)),
+                    Fact(x, Cmp::Eq, a),
+                    format!("apply arith_mod \"{text}\" \"18446744073709551616\" \"0\" \"{text}\" >> arith"),
+                );
+            }
+            Node::Pow2(b) => {
+                let text = show(self, b);
+                add(
+                    None,
+                    Fact(one, Cmp::Le, x),
+                    format!("note bounds pow2_pos \"{text}\"; arith"),
+                );
+                let limit = self.constant(63);
+                let top = self.constant(1 << 63);
+                add(
+                    Some(Fact(b, Cmp::Le, limit)),
+                    Fact(x, Cmp::Le, top),
+                    "apply power_bounds; arith".into(),
+                );
+            }
+            _ => {}
+        }
+        out
+    }
+
+    fn bitwise(&self) -> bool {
+        self.nodes.iter().any(|n| {
+            matches!(
+                n,
+                Node::Div(..) | Node::Mod(..) | Node::Bits(..) | Node::Wrap(_) | Node::Pow2(_)
+            )
+        })
+    }
+
+    fn operate(&mut self, op: Op, a: Term, b: Term) -> Result<Node, String> {
+        Ok(match op {
+            Op::Div => Node::Div(a, b),
+            Op::Rem => Node::Mod(a, b),
+            Op::And => Node::Bits(Logic::And, a, b),
+            Op::Or => Node::Bits(Logic::Or, a, b),
+            Op::Xor => Node::Bits(Logic::Xor, a, b),
+            Op::Shl | Op::Shr => {
+                let power = match self.number(b) {
+                    Some(n) if n > 63 => return Err("a shift distance must be below 64".into()),
+                    Some(n) => self.constant(1 << n),
+                    None => self.term(Node::Pow2(b)),
+                };
+                if op == Op::Shr {
+                    Node::Div(a, power)
+                } else {
+                    let product = self.term(Node::Mul(a, power));
+                    if self.number(power) == Some(1) {
+                        return Ok(self.node(a));
+                    }
+                    Node::Wrap(product)
+                }
+            }
+        })
+    }
+}
+
+const POSITIVE: &str = "{ arith | assumption | { apply pow2_pos } }";

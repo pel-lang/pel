@@ -29,14 +29,16 @@ pub fn route(src: &str) -> Result<Route, String> {
         Ok(m) => Ok(Route::Tree(Box::new(m))),
         Err(e) => flow::compile(src)
             .map(|unit| Route::Graph(Box::new(unit)))
-            .map_err(|found| if annotated(src) { found } else { e }),
+            .map_err(|found| {
+                if e.contains("a control graph") {
+                    found
+                } else {
+                    e
+                }
+            }),
     }
 }
 
 pub fn reference(src: &str) -> Result<model::Model, String> {
     model::elaborate(&parse::parse(src)?)
-}
-
-fn annotated(src: &str) -> bool {
-    parse::parse(src).is_ok_and(|f| !f.specs.is_empty() || f.invariants())
 }

@@ -71,7 +71,11 @@ fn lower(expr: &mut Expr, line: usize, out: &mut Vec<Line>) -> Result<(), String
             ]);
             *expr = found;
         }
-        Expr::Plus(x, y) | Expr::Minus(x, y) | Expr::Times(x, y) | Expr::Slice(_, x, y) => {
+        Expr::Plus(x, y)
+        | Expr::Minus(x, y)
+        | Expr::Times(x, y)
+        | Expr::Binary(_, x, y)
+        | Expr::Slice(_, x, y) => {
             lower(x, line, out)?;
             lower(y, line, out)?;
         }

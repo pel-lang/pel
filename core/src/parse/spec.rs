@@ -140,7 +140,7 @@ impl Parser<'_> {
 impl Expr {
     pub(crate) fn specified(&self) -> bool {
         match self {
-            Self::Spec(..) => true,
+            Self::Spec(..) | Self::Binary(..) => true,
             Self::Num(_) | Self::Variant(..) | Self::Name(_) | Self::Length(_) => false,
             Self::Predicate(c) => c.0.specified() || c.2.specified(),
             Self::At(_, a, _) | Self::Matches(_, a, _) | Self::Old(a) => a.specified(),

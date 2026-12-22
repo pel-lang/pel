@@ -779,6 +779,42 @@ class Verification(unittest.TestCase):
             swap(quoted, b"m = Mode::Escaped", b"m = Mode::Inside"), "prove invariant"
         )
 
+    def test_word_operators(self):
+        for params, body, claims in (
+            (b"x: usize", b"x >> 3", (b"result == x / 8",)),
+            (b"x: usize", b"x & 31", (b"result < 32", b"result == x % 32")),
+            (b"x: usize", b"x << 4", (b"result == x << 4",)),
+            (b"x: usize", b"x % 10", (b"result < 10", b"result == x % 10")),
+            (b"x: usize, y: usize", b"x & y | 7 ^ x", (b"result == (x & y | 7 ^ x)",)),
+            (b"x: u8, y: u8", b"x | y", (b"result <= x + y", b"result >= y")),
+        ):
+            head = b"fn f(%s) -> usize ensures %s" % (params, b", ".join(claims))
+            with self.subTest(body=body):
+                self.session.check(head + b" { return %s; }" % body)
+                with self.assertRaisesRegex(Rejected, "postcondition"):
+                    self.session.check(head + b" { return 77; }")
+        wide = (
+            b"fn f(x: usize, y: usize) -> usize requires %s ensures %s { return %s; }"
+        )
+        for need, claim, body, cause in (
+            (b"y > 0", b"result == x / y, result <= x", b"x / y", "division"),
+            (b"y > 0", b"result == x % y, result < y", b"x % y", "division"),
+            (b"y < 64", b"result == x >> y", b"x >> y", "shift"),
+            (b"y < 64", b"result == x << y", b"x << y", "shift"),
+        ):
+            with self.subTest(body=body):
+                self.session.check(wide % (need, claim, body))
+                with self.assertRaisesRegex(Rejected, cause):
+                    self.session.check(wide % (b"y < 65", claim, body))
+        space = example("space")
+        self.session.check(space)
+        for old, new in ((b"4294977024", b"4294977025"), (b"c > 32", b"c > 31")):
+            self.assertIn(old, space)
+            with self.subTest(new=new), self.assertRaisesRegex(Rejected, "postcond"):
+                self.session.check(space.replace(old, new))
+        with self.assertRaisesRegex(Rejected, "below 64"):
+            self.session.check(b"fn f(x: usize) -> usize { return x >> 64; }")
+
     def test_quantified_invariants(self):
         source = b"""fn first(s: &[u8], x: u8) -> usize
     ensures result <= s.len(),

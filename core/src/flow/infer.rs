@@ -1,4 +1,4 @@
-use super::{End, Fact, Flow, Node, Term};
+use super::{End, Fact, Flow, Logic, Node, Term};
 use crate::model::Cmp;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -11,6 +11,27 @@ impl Flow {
             Node::Num(n) => (u128::from(n), u128::from(n)),
             Node::Param(p) => *known.get(&p)?,
             Node::Decide(..) => (0, 1),
+            Node::Div(a, b) => {
+                let (a, b) = (self.range(a, known, facts)?, self.range(b, known, facts)?);
+                (a.0 / b.1.max(1), a.1 / b.0.max(1))
+            }
+            Node::Mod(a, b) => {
+                let (a, b) = (self.range(a, known, facts)?, self.range(b, known, facts)?);
+                (0, a.1.min(b.1.saturating_sub(1)))
+            }
+            Node::Bits(op, a, b) => {
+                let (a, b) = (self.range(a, known, facts)?, self.range(b, known, facts)?);
+                match op {
+                    Logic::And => (0, a.1.min(b.1)),
+                    Logic::Or => (a.0, (a.1 + b.1).min(MAX)),
+                    Logic::Xor => (0, (a.1 + b.1).min(MAX)),
+                }
+            }
+            Node::Wrap(a) => match self.range(a, known, facts)? {
+                (lo, hi) if hi < MAX => (lo, hi),
+                _ => (0, MAX),
+            },
+            Node::Pow2(_) => (1, 1 << 63),
             Node::Arg(_) | Node::Answer | Node::Spec(..) => (0, MAX),
             Node::Load(_, _, size) => (0, size.limit() - 1),
             Node::Add(a, b) => {

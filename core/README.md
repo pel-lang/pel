@@ -544,6 +544,15 @@ the two sides of its condition closer on every back edge. The recipient
 checks the contract directly against the machine code. Folds, searches
 and writes in such functions are not supported yet.
 
+## Operators
+
+Numbers support `+ - * / % & | ^ << >>` with the precedence of Rust.
+Addition, subtraction and multiplication require a representable result.
+Division and remainder require a nonzero divisor. Shifts require a
+distance below 64, and `<<` drops the bits above 64. A contract can use
+the same operators. [space](examples/space.pel) classifies white space
+with a bit mask. `//` starts a comment.
+
 ## Specification functions
 
 A `spec fn` describes a value for contracts and invariants. It has no
