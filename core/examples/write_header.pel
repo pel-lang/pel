@@ -1,0 +1,17 @@
+fn write_header(dst: &mut [u8], flags: usize, length: usize, sequence: usize) -> usize
+    ensures result != 0 ==> result == 14,
+        result == 14 ==> dst.len() >= 14,
+        result == 14 ==> dst.read_u16_le(0) == flags,
+        result == 14 ==> dst.read_u32_le(2) == length,
+        result == 14 ==> dst.read_u64_le(6) == sequence,
+        dst.len() >= 14 && flags < 65536 && length < 4294967296 ==> result == 14,
+        forall i in result..dst.len(): dst[i] == old(dst[i])
+{
+    if dst.len() < 14 || flags >= 65536 || length >= 4294967296 {
+        return 0;
+    }
+    dst.write_u16_le(0, flags);
+    dst.write_u32_le(2, length);
+    dst.write_u64_le(6, sequence);
+    return 14;
+}

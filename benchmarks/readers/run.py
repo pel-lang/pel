@@ -43,12 +43,14 @@ NAMES = (
     "copy_bytes",
     "equal",
     "copy_value",
+    "try_encode",
 )
 CALLS = {
     "next_line": ("find_from", ("next_line",)),
     "field_end": ("find_from", ("field_end",)),
     "equal": ("common", ("equal",)),
     "copy_value": ("copy_bytes", ("copy_if_fits", "copy_value")),
+    "try_encode": ("encode_record", ("try_encode",)),
 }
 MODES = ("c", "rust", "pel")
 CC = ["cc", "-O3", "-mcpu=native", "-Wall", "-Wextra", "-Werror"]
@@ -344,6 +346,8 @@ def run(directory, quick, scalar):
                     "bulk",
                     "match",
                     "guarded",
+                    "encode",
+                    "encode_large",
                 },
                 "incomplete timing",
             )

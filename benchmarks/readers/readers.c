@@ -19,11 +19,13 @@ typedef size_t Pair(uint8_t *, size_t, const uint8_t *, size_t);
 extern Pair c_common, rust_common, pel_common;
 extern Pair c_copy_bytes, rust_copy_bytes, pel_copy_bytes;
 extern Pair c_copy_value, rust_copy_value, pel_copy_value;
+extern Pair c_try_encode, rust_try_encode, pel_try_encode;
 typedef uint8_t Equal(const uint8_t *, size_t, const uint8_t *, size_t);
 extern Equal c_equal, rust_equal, pel_equal;
 enum {
     LOOKUP, PREFIX, COMMAND, HEADER, SHORT, LONG, LINES, RECORD, BLOCK, JOURNAL,
-    DERIVED, NEWLINE, FIELD, INDEX, BIGEND, KEYS, VALUES, BULK, MATCH, GUARDED, COUNT
+    DERIVED, NEWLINE, FIELD, INDEX, BIGEND, KEYS, VALUES, BULK, MATCH, GUARDED, ENCODE,
+    ENCODE_LARGE, COUNT
 };
 enum { BATCH = 256, SIZE = 4096 };
 #define ROW(lang, derived)                                                                        \
@@ -36,11 +38,12 @@ static Reader *const functions[][KEYS] = {
 static Pair *const compare[] = {c_common, rust_common, pel_common};
 static Pair *const copy[] = {c_copy_bytes, rust_copy_bytes, pel_copy_bytes};
 static Pair *const guarded[] = {c_copy_value, rust_copy_value, pel_copy_value};
+static Pair *const encode[] = {c_try_encode, rust_try_encode, pel_try_encode};
 static Equal *const match[] = {c_equal, rust_equal, pel_equal};
 static const char *names[] = {"lookup", "prefix", "command", "header", "short",
                               "long", "lines", "record", "block", "journal", "derived", "newline",
                               "field", "index", "bigend", "keys", "values", "bulk", "match",
-                              "guarded"};
+                              "guarded", "encode", "encode_large"};
 static uint8_t other[BATCH][SIZE];
 static uint8_t data[BATCH][SIZE];
 struct input {
@@ -55,7 +58,7 @@ static uint32_t pick(void) {
 
 static uint64_t inputs(unsigned which) {
     static const uint32_t seeds[] = {809, 810, 811, 812, 813, 814, 815, 821, 822,
-                                     823, 823, 824, 825, 826, 827, 816, 817, 818, 819, 820};
+                                     823, 823, 824, 825, 826, 827, 816, 817, 818, 819, 820, 828, 829};
     _Static_assert(sizeof seeds / sizeof *seeds == COUNT, "missing seed");
     seed = seeds[which];
     uint64_t total = 0;
@@ -153,6 +156,31 @@ static uint64_t inputs(unsigned which) {
             if (k % 2)
                 p[b + pick() % (n - b)] = (uint8_t)a;
             break;
+        case ENCODE:
+        case ENCODE_LARGE: {
+            n = which == ENCODE ? k : 512 + pick() % (SIZE - 515);
+            a = n + 4;
+            if (k % 8 == 1)
+                a = pick() % a;
+            else if (k % 8 == 2)
+                a += pick() % (SIZE - a + 1);
+            size_t expected = a >= n + 4 ? n + 4 : 0;
+            uint8_t *q = other[k];
+            for (size_t i = 0; i < 3; ++i) {
+                memset(q, 0xA5, SIZE);
+                if (encode[i](q, a, p, n) != expected)
+                    exit(2);
+                if (expected && (q[0] != (uint8_t)n || q[1] != (n >> 8) || q[2] || q[3] ||
+                                 memcmp(q + 4, p, n)))
+                    exit(2);
+                for (size_t j = expected; j < SIZE; ++j)
+                    if (q[j] != 0xA5)
+                        exit(2);
+            }
+            total += expected;
+            args[k] = (struct input){n, a, 0};
+            continue;
+        }
         case KEYS:
         case MATCH:
         case GUARDED:
@@ -311,6 +339,8 @@ static uint64_t time_case(size_t who, unsigned which, size_t count) {
         return pairs(compare[who], count, 1);
     if (which == MATCH)
         return matches(match[who], count);
+    if (which == ENCODE || which == ENCODE_LARGE)
+        return pairs(encode[who], count, 0);
     return pairs(which == GUARDED ? guarded[who] : copy[who], count, 0);
 }
 
@@ -321,7 +351,7 @@ int main(int argc, char **argv) {
            factor = strtoul(argv[3], NULL, 10);
     if (who >= 3 || factor > 128)
         return 1;
-    size_t loops[] = {1800, 800, 800, 900, 260, 9, 65, 900, 6, 9, 9, 85, 115, 240, 350, 37, 28, 4, 40, 45};
+    size_t loops[] = {1800, 800, 800, 900, 260, 9, 65, 900, 6, 9, 9, 85, 115, 240, 350, 37, 28, 4, 40, 45, 28, 4};
     _Static_assert(sizeof loops / sizeof *loops == COUNT, "missing iteration count");
     _Static_assert(sizeof names / sizeof *names == COUNT, "missing case name");
     for (size_t i = 0; i < COUNT; ++i) {

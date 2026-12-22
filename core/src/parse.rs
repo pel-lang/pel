@@ -40,7 +40,7 @@ pub enum Stmt {
     Let(String, Expr, bool),
     Set(String, Expr),
     Snapshot(String, String),
-    Write(String, Expr, Expr),
+    Write(String, Expr, Expr, Size),
     Assert(Condition),
     For(String, Expr, Expr, Vec<Line>),
     While(Condition, Vec<Line>),
@@ -580,12 +580,26 @@ impl<'a> Parser<'a> {
                 let n = self.ident()?;
                 if self.eat("=") {
                     Stmt::Set(n, self.expr(0)?)
+                } else if self.eat(".") {
+                    let size = match self.token() {
+                        "write_u16_le" => Size::Half,
+                        "write_u32_le" => Size::Word,
+                        "write_u64_le" => Size::Double,
+                        method => return Err(format!("unknown slice write '{method}'")),
+                    };
+                    self.pos += 1;
+                    self.expect("(")?;
+                    let i = self.expr(0)?;
+                    self.expect(",")?;
+                    let value = self.expr(0)?;
+                    self.expect(")")?;
+                    Stmt::Write(n, i, value, size)
                 } else {
                     self.expect("[")?;
                     let i = self.expr(0)?;
                     self.expect("]")?;
                     self.expect("=")?;
-                    Stmt::Write(n, i, self.expr(0)?)
+                    Stmt::Write(n, i, self.expr(0)?, Size::Byte)
                 }
             };
             self.expect(";")?;

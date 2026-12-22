@@ -10,7 +10,12 @@ fn ordinary_memory_has_no_observable_transient_write() {
     let model = reference(src).unwrap();
     let asm = compile(&model).unwrap();
     assert_eq!(model.stores.len(), 3);
-    assert_eq!(asm.iter().filter(|i| matches!(i, Strb(..))).count(), 2);
+    assert_eq!(
+        asm.iter()
+            .filter(|i| matches!(i, Store(_, _, _, Size::Byte)))
+            .count(),
+        2
+    );
     assert_eq!(
         asm.iter()
             .filter(|i| matches!(i, Load(_, _, _, Size::Byte)))
@@ -28,7 +33,7 @@ fn assembled_control() {
     let code = [
         Movz(3, 0),
         Load(4, 0, 3, Size::Byte),
-        Strb(2, 0, 3),
+        Store(2, 0, 3, Size::Byte),
         Mov(0, 4),
         Ret,
     ];

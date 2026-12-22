@@ -236,7 +236,7 @@ def basis(prover, theories, model=MODEL):
         folder = HERE / "proof" if name == "bridge" else theories
         parts = BASE if name == "base" else (name,)
         if name == "bridge":
-            parts = ("execution", *parts, "modules", "blocks", "reads")
+            parts = ("execution", *parts, "modules", "blocks", "reads", "writes")
         inputs = [(folder / (part + ".thy")).read_bytes() for part in parts]
         if name == "machine":
             inputs.append((HERE / "proof/target.thy").read_bytes())

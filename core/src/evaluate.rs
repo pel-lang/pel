@@ -29,9 +29,15 @@ impl Evaluation<'_, '_> {
             self.input[at]
         } as u64;
         while let Some(store) = self.m.store(version) {
-            if region == store.region && self.address(region, store.index)? == at {
-                x = self.eval(store.value)?;
-                break;
+            if region == store.region {
+                let start = self.address(region, store.index)?;
+                if let Some(i) = at
+                    .checked_sub(start)
+                    .filter(|&i| i < store.size.bytes() as usize)
+                {
+                    x = self.eval(store.value)?.to_le_bytes()[i] as u64;
+                    break;
+                }
             }
             version = store.parent;
         }
@@ -154,11 +160,16 @@ impl Evaluation<'_, '_> {
         let mut updates = Vec::new();
         for w in self.m.writes(v) {
             let i = self.address(w.region, w.index)?;
-            let x = u8::try_from(self.eval(w.value)?).map_err(|_| "not a byte")?;
-            updates.push((i, x));
+            let n = w.size.bytes() as usize;
+            let end = self.words[w.region.0] + self.words[w.region.length()];
+            let x = self.eval(w.value)?;
+            if i as u64 + w.size.bytes() > end || u128::from(x) >= w.size.limit() {
+                return Err("invalid slice write".into());
+            }
+            updates.push((i, n, x.to_le_bytes()));
         }
-        for (i, x) in updates {
-            self.heap.to_mut()[i] = x;
+        for (i, n, bytes) in updates {
+            self.heap.to_mut()[i..i + n].copy_from_slice(&bytes[..n]);
         }
         Ok(())
     }

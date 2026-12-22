@@ -153,6 +153,37 @@ bytes are present whenever the expression is evaluated.
 field before reading it, then checks that the payload fits. It returns
 the total number of bytes or zero for an incomplete record.
 
+## Writing records
+
+On a writable slice, `write_u16_le(at, value)`, `write_u32_le(at, value)`
+and `write_u64_le(at, value)` store an unsigned integer in little-endian
+order. The byte offset can be unaligned. The proof must establish that
+the entire field fits and that the value fits in the field. A value of
+65536 cannot be stored in two bytes.
+
+A read observes the writes that precede it, even when fields overlap.
+[Updating a field](examples/patch_field.pel) changes the middle two bytes of
+a four-byte word and returns the new word. [Exchanging a word](examples/exchange_word.pel)
+returns its old value. Both contracts preserve every byte outside the update.
+
+[Encoding a record](examples/encode_record.pel) copies the payload and writes
+its length into the first four bytes. The [caller](examples/try_encode/main.pel)
+checks capacity and length before calling the encoder. A zero return leaves
+the destination unchanged. An empty payload produces a four-byte record.
+
+```sh
+ex=core/examples
+python3 -IB core/verify.py "$ex/encode_record.pel" \
+  --interface "$ex/encode_record/interface.peli" --caller "$ex/try_encode/main.pel" \
+  --compact --out "$work/record"
+python3 -IB core/verify.py --interface "$ex/encode_record/interface.peli" \
+  --caller "$ex/try_encode/interface.peli" --receive "$work/record" --python
+```
+
+The [linked test](tests/writers.c) passes these records to the
+[reader](examples/record_size.pel) and [prefix scanner](examples/records.pel).
+It cuts the last record at every byte and checks where reading stops.
+
 ## Block transfers
 
 [Copying a slice](examples/copy_bytes.pel) can use two 64-bit loads and
@@ -162,10 +193,12 @@ sixteen successive byte updates. It checks access to every byte, preservation
 of unread input, pointer arithmetic and the transition to the scalar loop.
 The final iteration never reads past the end of either slice.
 
-The compiler looks for a zero-based cursor, a single write from a separate
-input at the same index and a unit step on every continuing path. It can
-infer the step in a `while` loop or a `for` loop. To compare both schedules
-under the same reference, pass the scalar image to the verifier.
+The compiler looks for a zero-based cursor, a single byte copied from a
+separate input and a unit step on every continuing path. Each slice index
+can add a constant byte offset up to 4095 to the cursor. The proof checks
+both windows, including the offsets. The compiler can infer the step in a
+`while` loop or a `for` loop. To compare both schedules under the same
+reference, pass the scalar image to the verifier.
 
 ```sh
 src=core/examples/copy_bytes.pel
