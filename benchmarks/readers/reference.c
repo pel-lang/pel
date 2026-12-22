@@ -39,6 +39,26 @@ size_t c_header(const uint8_t *p, size_t n, size_t a, size_t b) {
     return n >= 10 && !memcmp(p, "pel-hol-3\n", 10);
 }
 
+size_t c_journal(const uint8_t *p, size_t n, size_t a, size_t b) {
+    (void)a;
+    (void)b;
+    size_t at = 0;
+    while (n - at >= 4) {
+        if (!memcmp(p + at, "DONE", 4)) {
+            at += 4;
+            continue;
+        }
+        if (n - at < 8 || memcmp(p + at, "DATA", 4))
+            break;
+        uint32_t length;
+        memcpy(&length, p + at + 4, sizeof length);
+        if (length > n - at - 8)
+            break;
+        at += 8 + (size_t)length;
+    }
+    return at;
+}
+
 size_t c_record_size(const uint8_t *p, size_t n, size_t at, size_t unused) {
     (void)unused;
     if (at > n || n - at < 4)
@@ -72,6 +92,24 @@ size_t c_line_end(const uint8_t *p, size_t n, size_t start, size_t b) {
             return i;
     }
     return n;
+}
+
+size_t c_next_line(const uint8_t *p, size_t n, size_t start, size_t b) {
+    (void)b;
+    for (size_t i = start; i < n; ++i) {
+        if (p[i] == '\n')
+            return i + 1;
+    }
+    return 0;
+}
+
+size_t c_field_end(const uint8_t *p, size_t n, size_t start, size_t limit) {
+    (void)n;
+    for (size_t i = start; i < limit; ++i) {
+        if (p[i] == ' ')
+            return i;
+    }
+    return limit;
 }
 
 size_t c_common(uint8_t *p, size_t n, const uint8_t *q, size_t m) {

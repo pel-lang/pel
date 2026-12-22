@@ -104,6 +104,7 @@ pub(super) fn assign(
     }
     let mut forbidden = vec![0u16; 16 + code.len()];
     let mut live = vec![BTreeSet::new(); code.len() + 1];
+    let mut saves = vec![None; code.len()];
     if tail {
         live[code.len()].extend(0..8);
     }
@@ -127,8 +128,19 @@ pub(super) fn assign(
                 }
             }
         }
-        if matches!(op, Call(_)) {
+        if let Call(start) = op {
+            let mut kept = live[i + 1].iter().copied().filter(|&v| v != 8);
+            let saved = kept.next();
+            if saved.is_some_and(|k| k >= 8) || kept.next().is_some() {
+                return Err(
+                    "the call needs more than one live word besides its return address".into(),
+                );
+            }
+            saves[start as usize] = saved;
             uses.remove(&8);
+        }
+        if let Some(k) = saves[i] {
+            uses.insert(k);
         }
         uses.extend(op.inputs());
         live[i] = uses;
@@ -139,6 +151,9 @@ pub(super) fn assign(
     let mut out = Vec::with_capacity(code.len());
     for (i, op) in code.iter().copied().enumerate() {
         labels.push(out.len());
+        if let Some(k) = saves[i] {
+            out.push((i, Mov(17, k as Reg)));
+        }
         if let Some(d) = op.destination().filter(|&d| d >= 16) {
             let mut busy: [bool; 16] = std::array::from_fn(|i| forbidden[d] & (1 << i) != 0);
             if loop_slots > 0 {
@@ -165,18 +180,9 @@ pub(super) fn assign(
                     as Reg;
             }
         }
-        if matches!(op, Call(_)) {
-            let mut kept = live[i + 1].iter().copied().filter(|&v| v != 8);
-            let saved = kept.next();
-            if saved.is_some_and(|k| k >= 8) || kept.next().is_some() {
-                return Err(
-                    "the call needs more than one live word besides its return address".into(),
-                );
-            }
+        if let Call(start) = op {
+            let saved = saves[start as usize];
             out.push((i, Mov(16, 30)));
-            if let Some(k) = saved {
-                out.push((i, Mov(17, k as Reg)));
-            }
             out.push((i, Call(0)));
             out.push((i, Mov(30, 16)));
             if live[i + 1].contains(&8) {

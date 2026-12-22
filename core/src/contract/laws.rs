@@ -3,8 +3,14 @@ use std::fmt::Write;
 
 impl<E> Graph<E> {
     pub(super) fn clauses(&self) -> Vec<String> {
+        super::Terms::local(self).clauses()
+    }
+}
+
+impl<E> super::Terms<'_, E> {
+    pub(super) fn clauses(&self) -> Vec<String> {
         let mut terms = Vec::new();
-        for law in &self.laws {
+        for law in &self.source.laws {
             let mut pred = law
                 .assumptions
                 .iter()
@@ -14,11 +20,12 @@ impl<E> Graph<E> {
             let quantified = if law.range.is_some() { "!j. " } else { "" };
             terms.push(format!("({quantified}{})", pred.join(" ==> ")));
         }
-        if let Some(condition) = self.derived {
+        if let Some(condition) = self.source.derived {
             terms.push(self.predicate(condition));
         }
         terms.push(
-            self.signature
+            self.source
+                .signature
                 .write_set()
                 .map_or_else(|| "(after = h)".into(), |w| format!("framed {w} h after")),
         );
@@ -86,7 +93,7 @@ impl Derivation<'_> {
             write!(frames,r#" | {{ apply frame_widen "{mask}" {{ assumption }} {{ unfold [byte_in_def]; intro; split >> {{ arith [arith_zero_le] | {{ diffs; arith [arith_zero_le] }} }} }} }}"#).unwrap();
             write!(unchanged,r#" | {{ apply frame_at "{mask}" {{ assumption }} {{ unfold [byte_in_def]; intro; {{ arith [arith_zero_le] | {{ diffs; arith [arith_zero_le] }} }} }} }}"#).unwrap();
         }
-        writeln!(self.proof,"intro; conjs >> {{ assumption | arith | {{ diffs; arith }}{frames} | {{ intro; {{ assumption | arith | {{ diffs; arith }} | absurd{unchanged} | simp }} }} }}").unwrap();
+        writeln!(self.proof,"intro; conjs >> {{ assumption | arith | {{ diffs; arith }}{frames} | {{ intro; {{ assumption | arith | {{ diffs; arith }} | absurd{unchanged} | simp | close }} }} | close }}").unwrap();
     }
     fn derive(&mut self, effect: &Outcome) -> Result<(), String> {
         match effect {
@@ -102,7 +109,7 @@ impl Derivation<'_> {
                 }
             }
             Outcome::Next(..) => self.proof.push_str("  apply on_continue\n"),
-            Outcome::Resume(next) => {
+            Outcome::Resume(_, next) => {
                 self.proof.push_str("  apply on_call; intro\n");
                 self.derive(next)?;
             }

@@ -180,6 +180,18 @@ declaration for a call. The session can reuse the generated artifacts.
 to the independent receiver. Its `Hits` and `Files` count proofs with matching
 content and dependencies. A new session starts with empty caches.
 
+The proof workers prepare the common imports for the next task while they
+work on the current one. A prepared import must match its path and contents.
+The receiver can replay completed proofs while the producer works on later
+ones. Preparation never authorizes an image. Every final request checks the
+proof dependencies, the selected claim and the submitted bytes. The standalone
+[submission checkers](check/README.md) need no session or preparation protocol.
+
+`Replayed` includes steps checked early in this request. Only work retained
+from earlier requests counts toward `Hits`. `ReplayMs` sums early and final
+replay time, which can overlap with proof production. See the
+[edit benchmark](../benchmarks/feedback) for a comparison across builds.
+
 ## Policies
 
 The [append decision](examples/append.pel) controls recovery and short writes.
@@ -224,8 +236,11 @@ python3 -IB core/verify.py "$src.pel" --prefix "$src/record.pel" --receive "$wor
 The [relation](examples/recover/record.pel) takes a slice and two offsets.
 A step consumes a nonempty interval `[start, end)` inside the slice.
 Sums are mathematical. Each alternative in the relation requires every
-byte it uses to lie in that interval. The current reader accepts up to
-sixteen alternatives after expanding the boolean expression.
+byte it uses to lie in that interval. This includes the full width of
+a little-endian read and the whole pattern in a `matches_at` test,
+even a negated test. A short record cannot establish a mismatch.
+The reader accepts up to sixteen alternatives after expanding the
+boolean expression.
 
 The result must be reachable from zero by a sequence of valid steps. No
 further valid step may start there. Memory must be unchanged. With multiple
@@ -233,6 +248,45 @@ possible steps this describes a maximal parse. To specify a unique answer,
 make the next boundary unambiguous. The same rule checks
 [frames](examples/frames/frame.pel) and [digits](examples/decimal/digit.pel).
 The recipient selects the relation independently of the implementation.
+
+## Deriving a scanner
+
+A [journal](examples/journal/entry.pel) has two kinds of entries. A
+`DATA` entry stores a four-byte length followed by that many bytes.
+A `DONE` entry has no payload.
+
+```pel
+relation entry(log: &[u8], start: usize, end: usize) {
+    log.matches_at(start, b"DATA") && end == start + 8 + log.read_u32_le(start + 4) ||
+    log.matches_at(start, b"DONE") && end == start + 4
+}
+```
+
+The compiler can derive a loop from this relation. The recipient can
+also check a [handwritten loop](examples/journal.pel) against the same
+relation. Try both in a fresh directory.
+
+```sh
+rule=core/examples/journal/entry.pel
+target/release/pel-core scan "$rule" "$work/generated"
+python3 -IB core/verify.py "$work/generated/scan.pel" --prefix "$rule" --out "$work/derived"
+python3 -IB core/verify.py core/examples/journal.pel --prefix "$rule" --out "$work/manual"
+```
+
+The generated file is ordinary Pel. Each alternative needs an equation
+for the end offset, expressed as the start plus constants and unsigned
+fields at fixed offsets from the start. Tests can compare fields and
+constants or match a byte string. The compiler checks the header before
+reading fields and guards additions that could overflow. It can share
+tests and try cheaper alternatives first. Overlapping alternatives
+may lead to different maximal prefixes.
+
+The proof checks every step and the reason for stopping. A relation can
+still serve as the recipient's policy when automatic generation fails.
+To select the policy independently, use `core/offer.py claim --prefix`
+and the [submission format](check/format.md). The theorem concerns the
+returned offset and memory. File repair and durability require separate
+guarantees.
 
 ## Language
 
@@ -270,11 +324,24 @@ edge. [Word counting](examples/words.pel) carries a counter and a mode.
 The compiler infers bounds on these values and checks them at entry and
 after each iteration. For unit strides, the compiler can derive an invariant
 from a pointwise contract over the processed prefix or untouched suffix.
-The traversal must start before any write. Each caller can import one
-function. Calls precede writes and loops. A tail call forwards a prefix of
-the entry arguments in order and may narrow shared or mutable slices.
-A call bound with `let` forwards the original arguments to a read-only
-leaf and can keep one argument word live across the call. Chains allow up to eight callers. The receiver
+The traversal must start before any write.
+
+Each caller can import one function. Calls precede writes and loops.
+Arguments can be expressions, constants or slices. The caller must
+establish each precondition on the values it passes, including the
+bounds of a borrowed window and the range of a `u8` argument. A
+read-only caller can pass shared slices more than once or in any order.
+A caller with writable memory keeps each slice in its original argument
+slots and can narrow it for a tail call.
+
+A call bound with `let` can return from a read-only leaf and keep one
+argument word live across the call. [next_line](examples/next_line/main.pel)
+passes a newline to [find_from](examples/find_from.pel) and adjusts the
+result. [field_end](examples/field_end/main.pel) searches within one line
+and returns an offset in the original input. [token_is](examples/token_is/main.pel)
+compares a field with a key through two calls.
+
+Chains allow up to eight callers. The receiver
 checks that leaf functions preserve registers from x16 up. A composed
 entry may use x16 and x17 as scratch registers and must preserve x18
 and above, including the link register and stack pointer.

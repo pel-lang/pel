@@ -54,6 +54,7 @@ type request struct {
 
 type receipt struct {
 	OK        bool
+	Prepared  bool   `json:",omitempty"`
 	Error     string `json:",omitempty"`
 	Model     string
 	Reference string
@@ -142,7 +143,14 @@ func receive(args []string) {
 		lines := bufio.NewScanner(os.Stdin)
 		lines.Buffer(nil, 1<<20)
 		for lines.Scan() {
-			if err := enc.Encode(s.verify(lines.Bytes())); err != nil {
+			line := lines.Bytes()
+			var reply receipt
+			if raw, ok := bytes.CutPrefix(line, []byte("prepare ")); ok {
+				reply = s.prepare(raw)
+			} else {
+				reply = s.verify(line)
+			}
+			if err := enc.Encode(reply); err != nil {
 				panic(err)
 			}
 		}
@@ -283,44 +291,10 @@ func dependencies[T any](nodes []T) []T {
 	}
 }
 
-func (s *session) verify(line []byte) (r receipt) {
-	defer func() {
-		if e := recover(); e != nil {
-			cur = nil
-			r.OK = false
-			r.Error = fmt.Sprint(e)
-			if bad, ok := e.(Bad); ok {
-				r.Error = bad.why
-			}
-		}
-	}()
-	var q request
-	dec := json.NewDecoder(bytes.NewReader(line))
-	dec.DisallowUnknownFields()
-	need(dec.Decode(&q) == nil && dec.Decode(new(any)) == io.EOF, "invalid request")
-	need(len(q.Model) == 5, "expected five approved model proofs")
-	data, err := os.ReadFile(q.Image.Path)
-	need(err == nil && len(data) > 0 && len(data)%4 == 0 && len(data) < 1<<20, "invalid image")
-	r.Image = fmt.Sprintf("%x", sha256.Sum256(data))
-	need(r.Image == q.Image.SHA256, "wrong image digest")
-	r.Reference, r.Candidate = q.Reference.SHA256, q.Candidate.SHA256
-	r.Demands, r.Source = q.Demands.SHA256, q.Source.SHA256
-	r.Delivery = q.Delivery.SHA256
+func (s *session) replay(files []object, r *receipt) (nodes []*checked) {
 	var parts []*delta
 	var keys [][32]byte
 	defer s.scratch.release()
-	files := append(q.Model, q.Reference, q.Demands, q.Source, q.Candidate, q.Delivery)
-	need((q.Policy == nil) == (q.Client == nil), "a policy and its proof must be supplied together")
-	if q.Policy != nil {
-		files = append(files, *q.Policy, *q.Client)
-		r.Policy, r.Client = q.Policy.SHA256, q.Client.SHA256
-	}
-	need(len(q.Layers) <= 8 && (len(q.Layers) == 0 || q.Client != nil), "invalid linked proof chain")
-	for _, x := range q.Layers {
-		files = append(files, x.Policy, x.Caller, x.Assembly)
-		r.Layers = append(r.Layers, composition{x.Policy.SHA256, x.Caller.SHA256, x.Assembly.SHA256, 0})
-	}
-	var image []byte
 	for i, file := range files {
 		parents := dependencies(parts)
 		h, err := hex.DecodeString(file.SHA256)
@@ -350,6 +324,63 @@ func (s *session) verify(line []byte) (r receipt) {
 		parts = append(parts, n.exports)
 		r.Files++
 		r.Steps += n.steps
+		nodes = append(nodes, n)
+	}
+	return
+}
+
+func decode(line []byte, out any) {
+	dec := json.NewDecoder(bytes.NewReader(line))
+	dec.DisallowUnknownFields()
+	need(dec.Decode(out) == nil && dec.Decode(new(any)) == io.EOF, "invalid request")
+}
+
+func failure(r *receipt) {
+	if e := recover(); e != nil {
+		cur = nil
+		r.OK = false
+		r.Error = fmt.Sprint(e)
+		if bad, ok := e.(Bad); ok {
+			r.Error = bad.why
+		}
+	}
+}
+
+func (s *session) prepare(line []byte) (r receipt) {
+	defer failure(&r)
+	var files []object
+	decode(line, &files)
+	need(len(files) >= 5 && len(files) <= 9, "expected a proof prefix through the model, source or candidate")
+	s.replay(files, &r)
+	r.Prepared = true
+	return
+}
+
+func (s *session) verify(line []byte) (r receipt) {
+	defer failure(&r)
+	var q request
+	decode(line, &q)
+	need(len(q.Model) == 5, "expected five approved model proofs")
+	data, err := os.ReadFile(q.Image.Path)
+	need(err == nil && len(data) > 0 && len(data)%4 == 0 && len(data) < 1<<20, "invalid image")
+	r.Image = fmt.Sprintf("%x", sha256.Sum256(data))
+	need(r.Image == q.Image.SHA256, "wrong image digest")
+	r.Reference, r.Candidate = q.Reference.SHA256, q.Candidate.SHA256
+	r.Demands, r.Source = q.Demands.SHA256, q.Source.SHA256
+	r.Delivery = q.Delivery.SHA256
+	files := append(q.Model, q.Reference, q.Demands, q.Source, q.Candidate, q.Delivery)
+	need((q.Policy == nil) == (q.Client == nil), "a policy and its proof must be supplied together")
+	if q.Policy != nil {
+		files = append(files, *q.Policy, *q.Client)
+		r.Policy, r.Client = q.Policy.SHA256, q.Client.SHA256
+	}
+	need(len(q.Layers) <= 8 && (len(q.Layers) == 0 || q.Client != nil), "invalid linked proof chain")
+	for _, x := range q.Layers {
+		files = append(files, x.Policy, x.Caller, x.Assembly)
+		r.Layers = append(r.Layers, composition{x.Policy.SHA256, x.Caller.SHA256, x.Assembly.SHA256, 0})
+	}
+	var image []byte
+	for i, n := range s.replay(files, &r) {
 		if i == 8 {
 			image = n.image
 		} else if i >= 12 && i%3 == 1 {

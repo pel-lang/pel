@@ -1,0 +1,10 @@
+fn field_end(input: &[u8], start: usize, limit: usize) -> usize
+    requires start <= limit, limit <= input.len()
+    ensures start <= result,
+        result <= limit,
+        result < limit ==> input[result] == b' ',
+        forall j in start..result: input[j] != b' '
+{
+    let n = find_from(input[start..limit], b' ', 0);
+    return start + n;
+}

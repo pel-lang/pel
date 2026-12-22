@@ -72,7 +72,7 @@ impl Facts<'_> {
         match e {
             Outcome::Next(items, v) => Outcome::Next(items.clone(), *v),
             Outcome::Tail(args) => Outcome::Tail(args.clone()),
-            Outcome::Resume(x) => Outcome::Resume(Box::new(self.fold(x))),
+            Outcome::Resume(args, x) => Outcome::Resume(args.clone(), Box::new(self.fold(x))),
             Outcome::Return(x, v) => Outcome::Return(*x, *v),
             Outcome::Case(t, a, b) => {
                 if let Some(yes) = self.decide(*t) {

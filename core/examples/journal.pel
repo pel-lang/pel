@@ -1,0 +1,21 @@
+fn journal(log: &[u8]) -> usize
+    ensures result <= log.len()
+{
+    let mut at = 0;
+    while at < log.len() {
+        if log.matches_at(at, b"DONE") {
+            at = at + 4;
+            continue;
+        }
+        let remaining = log.len() - at;
+        if !log.matches_at(at, b"DATA") || remaining < 8 {
+            return at;
+        }
+        let size = 8 + log.read_u32_le(at + 4);
+        if size > remaining {
+            return at;
+        }
+        at = at + size;
+    }
+    return at;
+}

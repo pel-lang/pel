@@ -174,6 +174,16 @@ impl Pending {
             self.stop();
             return job.fresh(stack);
         };
+        self.dispatch(job, inputs, stack, background)
+    }
+
+    fn dispatch(
+        self,
+        job: Job,
+        inputs: Vec<String>,
+        stack: usize,
+        background: Option<&mut Option<thread::JoinHandle<()>>>,
+    ) -> Result<Response, String> {
         if let Err(e) = self.tx.send((job, inputs)) {
             self.stop();
             let (job, _) = e.0;
@@ -296,6 +306,28 @@ impl Plans {
         }
     }
 
+    fn preload(&mut self, job: Job, stack: usize, count: usize) -> Result<Response, String> {
+        let paths: Vec<_> = imports(&job.args).take(count).map(str::to_owned).collect();
+        let mut result = if let Some(ready) = self.ready.take() {
+            if let Some(inputs) = ready.prefix.inputs(imports(&job.args)) {
+                self.ready = Pending::start(ready.prefix.clone(), stack);
+                ready.dispatch(job, inputs, stack, Some(&mut self.retiring))?
+            } else {
+                ready.stop();
+                job.fresh(stack)?
+            }
+        } else {
+            job.fresh(stack)?
+        };
+        if result.1[0] != "ok" {
+            self.stop();
+        } else if paths.len() == count && self.ready.is_none() {
+            self.ready = result.0.imports.prefix(paths.iter().map(String::as_str))
+                .and_then(|prefix| Pending::start(prefix, stack));
+        }
+        Ok(result)
+    }
+
     fn run(&mut self, job: Job, stack: usize) -> Result<Response, String> {
         let Some((role, name, file)) = output(&job.args, self.pipeline) else {
             return job.fresh(stack);
@@ -369,7 +401,14 @@ impl Drop for Plans {
     }
 }
 
-pub fn serve(stack: usize, pipeline: bool) -> Result<(), String> {
+pub enum Mode {
+    Standard,
+    Pipeline,
+    Preload(usize),
+}
+
+pub fn serve(stack: usize, mode: Mode) -> Result<(), String> {
+    let pipeline = matches!(mode, Mode::Pipeline);
     let mut cache = Caches::default();
     let mut plans = Plans::default();
     plans.pipeline = pipeline;
@@ -378,7 +417,7 @@ pub fn serve(stack: usize, pipeline: bool) -> Result<(), String> {
     while let Some(message) = protocol::receive(&mut input).map_err(|e| e.to_string())? {
         let (args, options) = unpack(message)?;
         let response = if args.first().is_some_and(|a| a == "--prepare") {
-            if pipeline {
+            if !matches!(mode, Mode::Standard) {
                 return Err("automatic preparation is already active".into());
             }
             let [_, name, count] = args.as_slice() else {
@@ -392,14 +431,11 @@ pub fn serve(stack: usize, pipeline: bool) -> Result<(), String> {
             plans.start(name, count, stack);
             ["ok".into(), plans.pending.len().to_string(), String::new()]
         } else {
-            let (next, response) = plans.run(
-                Job {
-                    args,
-                    options,
-                    cache,
-                },
-                stack,
-            )?;
+            let job = Job { args, options, cache };
+            let (next, response) = match mode {
+                Mode::Preload(count) => plans.preload(job, stack, count)?,
+                _ => plans.run(job, stack)?,
+            };
             cache = next;
             response
         };
@@ -448,6 +484,40 @@ mod tests {
         let results = [run("", invalid), run(invalid, invalid), run(invalid, ""), run("", "")];
         std::fs::remove_file(file).unwrap();
         assert_eq!(results, ["failed", "failed", "ok", "ok"]);
+    }
+
+    #[test]
+    fn preloading_rechecks_each_current_import_and_recovers() {
+        let dir = std::env::temp_dir().join(format!("pel-preload-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.lib");
+        let b = dir.join("b.lib");
+        let c = dir.join("c.lib");
+        std::fs::write(&a, "").unwrap();
+        std::fs::write(&b, "").unwrap();
+        std::fs::write(&c, "a 1 999\n").unwrap();
+        let mut plans = Plans::default();
+        let mut cache = Caches::default();
+        let mut run = |files: &[&std::path::Path]| {
+            let args = files.iter().flat_map(|p| ["--use".into(), p.display().to_string()]).collect();
+            let job = Job { args, options: Default::default(), cache: std::mem::take(&mut cache) };
+            let (next, reply) = plans.preload(job, 16 << 20, 2).unwrap();
+            cache = next;
+            (reply[0] == "ok", plans.ready.is_some())
+        };
+        assert_eq!(run(&[&a]), (true, false));
+        assert_eq!(run(&[&a, &b]), (true, true));
+        assert_eq!(run(&[&a, &b]), (true, true));
+        assert_eq!(run(&[&a, &c]), (false, false));
+        assert_eq!(run(&[&a, &b]), (true, true));
+        std::fs::write(&b, "a 1 999\n").unwrap();
+        assert_eq!(run(&[&a, &b]), (false, false));
+        std::fs::write(&b, "").unwrap();
+        assert_eq!(run(&[&a, &b]), (true, true));
+        assert_eq!(run(&[&a, &b, &c]), (false, false));
+        assert_eq!(run(&[&a, &b]), (true, true));
+        assert_eq!(run(&[&a]), (true, false));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

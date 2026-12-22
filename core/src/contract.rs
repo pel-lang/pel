@@ -29,10 +29,14 @@ pub struct Contract {
 use std::fmt::Write;
 
 pub fn address(base: usize, offset: &str) -> String {
+    indexed(format!("(r {base})"), offset)
+}
+
+fn indexed(ptr: String, offset: &str) -> String {
     if offset == "0" {
-        format!("(r {base})")
+        ptr
     } else {
-        format!("(r {base} + {offset})")
+        format!("({ptr} + {offset})")
     }
 }
 
@@ -70,7 +74,7 @@ pub(crate) fn branch_proof(
             buf.push_str("  }\n");
         }
         Outcome::Next(..) => buf.push_str(advance),
-        Outcome::Return(..) | Outcome::Tail(_) | Outcome::Resume(_) => buf.push_str(stop),
+        Outcome::Return(..) | Outcome::Tail(_) | Outcome::Resume(..) => buf.push_str(stop),
         Outcome::Traverse { .. } => return Err("nested traversal".into()),
     }
     Ok(())
@@ -97,9 +101,46 @@ impl<E> Graph<E> {
         h
     }
     pub fn formula(&self, x: Id) -> String {
-        match self.value(x) {
+        Terms::local(self).formula(x)
+    }
+    pub fn predicate(&self, t: Test) -> String {
+        Terms::local(self).predicate(t)
+    }
+}
+
+struct Terms<'a, E> {
+    source: &'a Graph<E>,
+    arguments: Option<&'a [String]>,
+}
+
+impl<'a, E> Terms<'a, E> {
+    fn local(source: &'a Graph<E>) -> Self {
+        Self {
+            source,
+            arguments: None,
+        }
+    }
+    fn register(&self, i: usize) -> String {
+        match self.arguments {
+            Some(values) => values[i].clone(),
+            None => format!("(r {i})"),
+        }
+    }
+    fn memory(&self, version: Version) -> String {
+        if self.arguments.is_some() && version == Version::Final {
+            "h".into()
+        } else {
+            self.source.memory(version)
+        }
+    }
+    fn address(&self, base: usize, index: Id) -> String {
+        indexed(self.register(base), &self.formula(index))
+    }
+    fn formula(&self, x: Id) -> String {
+        match self.source.value(x) {
             Value::Num(n) | Value::Variant(_, n) => n.to_string(),
-            Value::Argument(i) => format!("(r {i})"),
+            Value::Argument(i) => self.register(i),
+            Value::Answer(_) if self.arguments.is_some() => "reply".into(),
             Value::Answer(_) => "answer".into(),
             Value::Reply => "reply".into(),
             Value::And(t, tail) => format!(
@@ -111,23 +152,21 @@ impl<E> Graph<E> {
             Value::Same(a, b) => format!(
                 "(same_bytes {} {} {} {} {} {})",
                 self.memory(a.version),
-                address(a.region.0, &self.formula(a.start)),
+                self.address(a.region.0, a.start),
                 self.formula(a.length),
                 self.memory(b.version),
-                address(b.region.0, &self.formula(b.start)),
+                self.address(b.region.0, b.start),
                 self.formula(b.length)
             ),
             Value::Read(v, region, i, size) if size != Size::Byte => format!(
                 "(load {} {} {})",
                 size.bytes(),
                 self.memory(v),
-                address(region.0, &self.formula(i))
+                self.address(region.0, i)
             ),
-            Value::Read(v, region, i, _) => format!(
-                "({} {})",
-                self.memory(v),
-                address(region.0, &self.formula(i))
-            ),
+            Value::Read(v, region, i, _) => {
+                format!("({} {})", self.memory(v), self.address(region.0, i))
+            }
             Value::Index => "i".into(),
             Value::Carried(k, _) => format!("(a {k})"),
             Value::Bound => "j".into(),
@@ -135,10 +174,10 @@ impl<E> Graph<E> {
             Value::Plus(a, b) => format!("({} + {})", self.formula(a), self.formula(b)),
         }
     }
-    pub fn predicate(&self, t: Test) -> String {
+    fn predicate(&self, t: Test) -> String {
         if t.1 == Cmp::Eq
-            && matches!(self.value(t.2), Value::Same(..))
-            && !matches!(self.value(t.0), Value::Same(..))
+            && matches!(self.source.value(t.2), Value::Same(..))
+            && !matches!(self.source.value(t.0), Value::Same(..))
         {
             return self.predicate(Test(t.2, Cmp::Eq, t.0));
         }
@@ -167,7 +206,7 @@ impl Model {
                 steps.push(format!("n = {}", self.memory(*v)));
                 format!("({})", steps.join(" /\\ "))
             }
-            Outcome::Return(..) | Outcome::Tail(_) | Outcome::Resume(_) => "F".into(),
+            Outcome::Return(..) | Outcome::Tail(_) | Outcome::Resume(..) => "F".into(),
             Outcome::Case(t, x, y) => format!(
                 "(if {} then {} else {})",
                 self.predicate(*t),
@@ -245,8 +284,9 @@ define limits (r:num -> num) (h:num -> num) (i:num) (a:num -> num) (m:num -> num
                     header.length
                 )
             }
-            Outcome::Resume(next) => format!(
-                "through import_law r h (\\reply. {})",
+            Outcome::Resume(args, next) => format!(
+                "through {} r h (\\reply. {})",
+                call_law(args.iter().map(|&arg| self.formula(arg))),
                 self.effect_term(next, saved)
             ),
             Outcome::Tail(args) => {
@@ -349,9 +389,11 @@ impl<E> Graph<E> {
         let mut facts = self.domain();
         let mut vars = String::new();
         let cursor = matches!(c.phase, Phase::Step | Phase::Finish);
-        if c.phase == Phase::Resume {
+        let imported = (c.phase == Phase::Resume)
+            .then(|| call_law(c.arguments.iter().map(|&arg| self.formula(arg))));
+        if let Some(input) = &imported {
             vars.push_str(" reply");
-            facts.push("import_law r h reply h".into());
+            facts.push(format!("{input} r h reply h"));
         }
         if cursor {
             vars.push_str(" i (a:num -> num) (m:num -> num)");
@@ -374,8 +416,8 @@ impl<E> Graph<E> {
         let definition = format!("define obligation_{number} = {condition};\n");
         let mut s = String::new();
         writeln!(s, "theorem checked_{number}: {condition}\nproof\n  intro").unwrap();
-        if c.phase == Phase::Resume {
-            writeln!(s, "  have contract \"import_law r h reply h\" {{ assumption }}\n  unfold_at contract [import_law_def]").unwrap();
+        if let Some(input) = imported {
+            writeln!(s, "  have contract \"{input} r h reply h\" {{ assumption }}\n  unfold_at contract [rebind_def, import_law_def, UPDATE_def, select_yes, select_no, reflexive]").unwrap();
         }
         if matches!(c.why, Reason::Addition | Reason::Subtraction)
             || matches!(self.value(c.goal.2), Value::Num(u64::MAX))
@@ -429,7 +471,7 @@ impl<E> Graph<E> {
                     }
                     continue;
                 }
-                writeln!(s,"  have byte{} \"h (r {base} + {index}) < 256\" {{ apply typed_at \"r {base}\" \"r {len}\" >> {{ assumption | arith }} }}",id.0).unwrap();
+                writeln!(s,"  have byte{} \"h (r {base} + {index}) < 256\" {{ apply typed_at \"r {base}\" \"r {len}\" >> {{ assumption | arith | close }} }}",id.0).unwrap();
                 for (position, store) in self.writes(version).iter().enumerate() {
                     if store.region == region {
                         continue;
@@ -456,7 +498,7 @@ impl<E> Graph<E> {
                 let (x, y) = (self.formula(a), self.formula(b));
                 writeln!(
                     s,
-                    "  have sub{} \"{x} = {y} + DIFF {x} {y}\" {{ apply diff_spec; arith }}",
+                    "  have sub{} \"{x} = {y} + DIFF {x} {y}\" {{ apply diff_spec; {{ arith | close }} }}",
                     id.0
                 )
                 .unwrap();
@@ -483,7 +525,8 @@ impl Model {
         import: Option<&Declaration>,
     ) -> Result<Contract, String> {
         let saved = abi.preserved();
-        let consequences = import.map(Consequences::from).unwrap_or_default();
+        let mut calls = HashMap::new();
+        let none = Consequences::default();
         let reference=format!("define admitted (R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num) = {};\n\n{}\ndefine request image = conforms admitted expected image;\n",self.admitted(),self.meaning(saved));
         let mut seen = HashMap::new();
         let mut demands = "define possible = ?r h. admitted (\\i. T) (\\i. T) r h;\n".to_string();
@@ -495,7 +538,7 @@ impl Model {
         let mut proofs = vec!["definition_ok_def".to_owned(), "inhabited".to_owned()];
         for (i, c) in self.checks.iter().enumerate() {
             let number = *seen
-                .entry((c.phase, c.range, &c.assumptions, c.goal))
+                .entry((c.phase, &c.arguments, c.range, &c.assumptions, c.goal))
                 .or_insert(i);
             writeln!(
                 origins,
@@ -518,7 +561,20 @@ impl Model {
                 } else {
                     None
                 };
-                let (d, p) = self.obligation(c, &i.to_string(), used, &consequences);
+                let consequences = match import {
+                    Some(decl) if c.phase == Phase::Resume => {
+                        calls.entry(&c.arguments).or_insert_with(|| {
+                            let words = c
+                                .arguments
+                                .iter()
+                                .map(|&arg| self.formula(arg))
+                                .collect::<Vec<_>>();
+                            Consequences::from(decl, &words)
+                        })
+                    }
+                    _ => &none,
+                };
+                let (d, p) = self.obligation(c, &i.to_string(), used, consequences);
                 demands.push_str(&d);
                 proof.push_str(&p);
                 terms.push(format!("obligation_{i}"));

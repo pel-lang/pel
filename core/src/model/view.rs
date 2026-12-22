@@ -53,7 +53,7 @@ impl Builder<'_> {
         match (self.values[a.0], self.values[b.0]) {
             (Value::Num(0), _) => b,
             (_, Value::Num(0)) => a,
-            _ => self.term(Value::Plus(a, b)),
+            _ => self.sum(a, b),
         }
     }
 }

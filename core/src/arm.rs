@@ -223,6 +223,23 @@ impl Selection {
         writes.reverse();
         Ok(writes)
     }
+    fn arguments(
+        &mut self,
+        m: &Model,
+        args: &[Id],
+        out: &mut Vec<Insn<usize>>,
+    ) -> Result<(), String> {
+        let mut moves = Vec::new();
+        for (slot, &value) in args.iter().enumerate() {
+            let reg = self.compute(m, value, out)?;
+            if reg != slot {
+                moves.push((slot, reg));
+            }
+        }
+        allocate::parallel_moves(out, moves);
+        Ok(())
+    }
+
     fn lower(mut self, m: &Model, e: &Outcome, out: &mut Vec<Insn<usize>>) -> Result<(), String> {
         match e {
             Outcome::Next(..) => return Err("continue outside loop lowering".into()),
@@ -249,18 +266,13 @@ impl Selection {
                 self.traverse(m, header.length, step, finish, out)?;
             }
             Outcome::Tail(args) => {
-                let mut moves = Vec::new();
-                for (slot, &value) in args.iter().enumerate() {
-                    let reg = self.compute(m, value, out)?;
-                    if reg != slot {
-                        moves.push((slot, reg));
-                    }
-                }
-                allocate::parallel_moves(out, moves);
+                self.arguments(m, args, out)?;
                 out.push(Insn::Jump(0));
             }
-            Outcome::Resume(next) => {
-                out.push(Insn::Call(0));
+            Outcome::Resume(args, next) => {
+                let start = out.len();
+                self.arguments(m, args, out)?;
+                out.push(Insn::Call(start as u32));
                 self.values.clear();
                 self.lower(m, next, out)?;
             }
